@@ -1,4 +1,4 @@
-name: Build and Test
+name: Build
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  build-and-test:
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,6 +26,3 @@ jobs:
       # are warning-clean under GCC.
       - name: Build
         run: make NS_WERROR=0
-
-      - name: Test
-        run: make test NS_WERROR=0

@@ -1,0 +1,26 @@
+name: Test
+
+on:
+  push:
+    branches: [main, master, 'claude/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libreadline-dev libffi-dev
+
+      # `make test` builds libns.a and the C test binaries, then runs them.
+      # -Werror is disabled for the same GCC 13 warnings noted in build.yml.
+      - name: Test
+        run: make test NS_WERROR=0
