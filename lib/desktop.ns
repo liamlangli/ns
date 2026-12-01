@@ -74,4 +74,13 @@ ref fn desktop_overlay_visible(v: ref view, visible: bool)
 // Cover the current display without entering a separate macOS Space, so other
 // applications stay captureable. Windowed mode keeps native window controls.
 ref fn desktop_overlay_fullscreen(v: ref view, fullscreen: bool)
+ref fn desktop_overlay_transparent(v: ref view, enabled: bool)
+ref fn desktop_overlay_passthrough(v: ref view, passthrough: bool)
+ref fn desktop_pointer_x(v: ref view) f64
+ref fn desktop_pointer_y(v: ref view) f64
+ref fn desktop_window_close_intercept(v: ref view, enabled: bool)
+ref fn desktop_take_close_request() bool
+ref fn desktop_status_menu(title: str, items: str)
+ref fn desktop_take_status_menu() i32
+ref fn desktop_reduce_motion() bool
 ref fn desktop_last_error() str

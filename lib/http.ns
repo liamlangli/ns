@@ -67,3 +67,11 @@ ref fn http_serve_static(port: i32, root: str) i32
 // Connect to `host`:`port` and send "GET `path`". Returns a connected fd whose
 // response can be read with net.net_recv(), or -1.
 ref fn http_get(host: str, port: i32, path: str) i32
+
+// Async HTTP/HTTPS client (macOS uses NSURLSession).
+// `headers` is newline-separated "Key: Value" lines.
+// http_fetch_status: 0 pending, >0 HTTP status code, -1 network/timeout error, -2 invalid handle.
+ref fn http_fetch_start(method: str, url: str, headers: str, body: str, timeout_ms: i32) i32
+ref fn http_fetch_status(handle: i32) i32
+ref fn http_fetch_body(handle: i32) str
+ref fn http_fetch_release(handle: i32)

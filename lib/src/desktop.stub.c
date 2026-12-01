@@ -29,4 +29,13 @@ void desktop_shortcuts_stop(void) {}
 i32 desktop_take_action(void) { return 0; }
 void desktop_overlay_visible(view *v, ns_bool visible) { (void)v; (void)visible; }
 void desktop_overlay_fullscreen(view *v, ns_bool fullscreen) { view_set_fullscreen(v, fullscreen); }
+void desktop_overlay_transparent(view *v, ns_bool enabled) { (void)v; (void)enabled; }
+void desktop_overlay_passthrough(view *v, ns_bool passthrough) { (void)v; (void)passthrough; }
+f64 desktop_pointer_x(view *v) { return v ? v->mouse_x : 0.0; }
+f64 desktop_pointer_y(view *v) { return v ? v->mouse_y : 0.0; }
+void desktop_window_close_intercept(view *v, ns_bool enabled) { (void)v; (void)enabled; }
+ns_bool desktop_take_close_request(void) { return false; }
+void desktop_status_menu(const char *title, const char *items) { (void)title; (void)items; }
+i32 desktop_take_status_menu(void) { return -1; }
+ns_bool desktop_reduce_motion(void) { return false; }
 const char *desktop_last_error(void) { return "Desktop capture requires macOS 13 or later"; }

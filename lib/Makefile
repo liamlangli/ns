@@ -20,6 +20,7 @@ ifeq ($(NS_OS), $(NS_DARWIN))
 	NS_DYLIB_CREATE = -dynamiclib
 	NS_DYLIB_COMMON = -fPIC -g -Wl,-install_name,@rpath/$(@F) -Wl,-rpath,@loader_path -undefined dynamic_lookup
 	NS_DYLIB_DEPS = $(NS_LDFLAGS)
+	NS_HTTP_DYLIB_DEPS = $(NS_DYLIB_DEPS) -framework Foundation
 	NS_OS_DYLIB_DEPS = $(NS_DYLIB_DEPS) $(NS_COCOA_LDFLAGS) -framework CoreServices -framework CoreHaptics
 	NS_VIEW_DYLIB_DEPS = $(NS_LDFLAGS) $(NS_COCOA_LDFLAGS) $(NS_METAL_LDFLAGS) -framework GameController
 	NS_GPU_DYLIB_DEPS = $(NS_LDFLAGS) $(NS_METAL_LDFLAGS) -framework CoreVideo
@@ -49,6 +50,7 @@ else
 endif
 
 NS_OS_DYLIB_DEPS ?= $(NS_DYLIB_DEPS)
+NS_HTTP_DYLIB_DEPS ?= $(NS_DYLIB_DEPS)
 NS_VIEW_DYLIB_DEPS ?= $(NS_DYLIB_DEPS)
 NS_GPU_DYLIB_DEPS ?= $(NS_DYLIB_DEPS)
 NS_UI_DYLIB_DEPS ?= $(NS_GPU_DYLIB_DEPS)
@@ -112,6 +114,7 @@ ifeq ($(NS_OS), $(NS_LINUX))
 	NS_GPU_OBJS += $(NS_BINDIR)/lib/gpu.vulkan.o
 	NS_STORAGE_OBJS += $(NS_BINDIR)/lib/storage.json.o
 else ifeq ($(NS_OS), $(NS_DARWIN))
+	NS_HTTP_OBJS += $(NS_BINDIR)/lib/http.apple.o
 	NS_OS_OBJS += $(NS_BINDIR)/lib/os.osx.o $(NS_BINDIR)/lib/os.haptic.apple.o $(NS_BINDIR)/lib/os.motion.apple.o
 	NS_TERM_OBJS = $(NS_BINDIR)/lib/term.posix.o
 	NS_VIEW_OBJS += $(NS_BINDIR)/lib/view.osx.o $(NS_BINDIR)/lib/view.gamepad.apple.o
@@ -200,8 +203,11 @@ $(NS_OS_DYLIB): $(NS_OS_OBJS) | $(NS_BINDIR)
 $(NS_NET_DYLIB): $(NS_NET_OBJS) | $(NS_BINDIR)
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $^ -o $@ $(NS_DYLIB_DEPS)
 
+$(NS_BINDIR)/lib/http.apple.o: lib/src/http.apple.m lib/include/http.h | $(NS_DIRS)
+	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -fobjc-arc -g $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS)
+
 $(NS_HTTP_DYLIB): $(NS_HTTP_OBJS) $(NS_NET_DYLIB) | $(NS_BINDIR)
-	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $(NS_HTTP_OBJS) $(NS_NET_DYLIB) -o $@ $(NS_DYLIB_DEPS)
+	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $(NS_HTTP_OBJS) $(NS_NET_DYLIB) -o $@ $(NS_HTTP_DYLIB_DEPS)
 
 $(NS_WASM_DEV_DYLIB): $(NS_WASM_DEV_OBJS) | $(NS_BINDIR)
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $^ -o $@ $(NS_DYLIB_DEPS)

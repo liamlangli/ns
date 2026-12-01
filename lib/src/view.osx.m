@@ -79,6 +79,10 @@ static void view_osx_apply_frame_rate(void) {
 
 static void view_osx_activate_window(void) {
     if (!view_window) return;
+    if (!view_window.isOpaque && view_window.level > NSNormalWindowLevel) {
+        [view_window orderFrontRegardless];
+        return;
+    }
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     [[NSRunningApplication currentApplication]
         activateWithOptions:NSApplicationActivateAllWindows];
@@ -537,6 +541,11 @@ static void view_osx_touch_tap(NSView *view, NSEvent *event, NSSet<NSTouch*> *to
 // client that cannot accept composed text.
 - (NSTextInputContext*)inputContext {
     return nil;
+}
+
+- (BOOL)acceptsFirstMouse:(NSEvent*)event {
+    (void)event;
+    return YES;
 }
 
 - (void)mouseDown:(NSEvent*)event {

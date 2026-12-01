@@ -38,3 +38,5 @@ ref fn audio_seek(handle: i32, seconds: f64) bool
 
 // Most recent load, session, handle, or playback diagnostic; empty when none.
 ref fn audio_last_error() str
+// Speak UTF-8 text using the platform speech synthesizer (Apple AVSpeechSynthesizer).
+ref fn audio_speak(text: str, lang: str, rate: f64)

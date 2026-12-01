@@ -90,3 +90,9 @@ ns_bool audio_seek(i32 handle, f64 seconds) {
 const char *audio_last_error(void) {
     return audio_stub_error;
 }
+
+void audio_speak(const char *text, const char *lang, f64 rate) {
+    ns_unused(text);
+    ns_unused(lang);
+    ns_unused(rate);
+}
