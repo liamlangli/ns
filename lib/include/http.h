@@ -73,4 +73,10 @@ int http_serve_static(int port, const char *root);
 // connected socket fd whose response can be read with net_recv(), or -1.
 int http_get(const char *host, int port, const char *path);
 
+int http_fetch_start(const char *method, const char *url, const char *headers,
+                     const char *body, int timeout_ms);
+int http_fetch_status(int handle);
+const char *http_fetch_body(int handle);
+void http_fetch_release(int handle);
+
 #endif // NS_HTTP_H

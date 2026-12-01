@@ -653,3 +653,244 @@ void desktop_overlay_fullscreen(view *v, ns_bool fullscreen) {
         overlay_cover(window);
     }
 }
+
+#import <MetalKit/MetalKit.h>
+
+static BOOL overlay_transparent_active = NO;
+static __weak NSWindow *overlay_transparent_window = nil;
+static id overlay_screen_observer = nil;
+static BOOL has_saved_window = NO;
+static NSRect saved_frame;
+static NSWindowStyleMask saved_style;
+static NSWindowCollectionBehavior saved_behavior;
+static NSSize saved_min_size;
+static NSColor *saved_bg = nil;
+static MTLClearColor saved_clear;
+
+static void overlay_fit_screen(NSWindow *window) {
+    if (!window) return;
+    NSScreen *screen = window.screen ?: NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+    if (!screen) return;
+    NSRect visible = screen.visibleFrame;
+    if (!NSEqualRects(window.frame, visible)) {
+        [window setFrame:visible display:YES];
+    }
+}
+
+void desktop_overlay_transparent(view *v, ns_bool enabled) {
+    if (!v || !v->native_window) return;
+    NSWindow *window = (__bridge NSWindow *)v->native_window;
+    MTKView *surface = [window.contentView isKindOfClass:MTKView.class] ? (MTKView *)window.contentView : nil;
+    if (!has_saved_window) {
+        saved_frame = window.frame;
+        saved_style = window.styleMask;
+        saved_behavior = window.collectionBehavior;
+        saved_min_size = window.contentMinSize;
+        saved_bg = window.backgroundColor;
+        saved_clear = surface ? surface.clearColor : MTLClearColorMake(0.012, 0.012, 0.012, 1.0);
+        has_saved_window = YES;
+    }
+    if (enabled) {
+        if (!overlay_transparent_active) {
+            saved_frame = window.frame;
+        }
+        overlay_transparent_active = YES;
+        overlay_transparent_window = window;
+        if (!overlay_screen_observer) {
+            overlay_screen_observer = [NSNotificationCenter.defaultCenter
+                addObserverForName:NSApplicationDidChangeScreenParametersNotification
+                            object:nil
+                             queue:NSOperationQueue.mainQueue
+                        usingBlock:^(NSNotification *note) {
+                            (void)note;
+                            if (overlay_transparent_active && overlay_transparent_window) {
+                                overlay_fit_screen(overlay_transparent_window);
+                            }
+                        }];
+        }
+        if (window.keyWindow) [window resignKeyWindow];
+        window.ignoresMouseEvents = YES;
+        window.styleMask = NSWindowStyleMaskBorderless;
+        window.contentMinSize = NSMakeSize(1, 1);
+        window.level = NSFloatingWindowLevel;
+        window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
+        window.opaque = NO;
+        window.hasShadow = NO;
+        window.backgroundColor = NSColor.clearColor;
+        if (surface) {
+            surface.clearColor = MTLClearColorMake(0, 0, 0, 0);
+            surface.layer.opaque = NO;
+        }
+        overlay_fit_screen(window);
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        [window orderFrontRegardless];
+    } else {
+        overlay_transparent_active = NO;
+        overlay_transparent_window = nil;
+        window.ignoresMouseEvents = NO;
+        window.styleMask = saved_style;
+        window.contentMinSize = (saved_min_size.width > 1 && saved_min_size.height > 1) ? saved_min_size : NSMakeSize(830, 610);
+        window.level = NSNormalWindowLevel;
+        window.collectionBehavior = saved_behavior;
+        window.opaque = YES;
+        window.hasShadow = YES;
+        window.backgroundColor = saved_bg ?: [NSColor colorWithSRGBRed:0.012 green:0.012 blue:0.012 alpha:1.0];
+        if (surface) {
+            surface.clearColor = saved_clear;
+            surface.layer.opaque = YES;
+        }
+        if (!NSIsEmptyRect(saved_frame)) {
+            [window setFrame:saved_frame display:YES];
+        }
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [NSApp activateIgnoringOtherApps:YES];
+        [window makeKeyAndOrderFront:nil];
+        [window makeMainWindow];
+        if (surface) [window makeFirstResponder:surface];
+    }
+}
+
+void desktop_overlay_passthrough(view *v, ns_bool passthrough) {
+    if (!v || !v->native_window) return;
+    NSWindow *window = (__bridge NSWindow *)v->native_window;
+    BOOL ignore = passthrough ? YES : NO;
+    if (window.ignoresMouseEvents != ignore) {
+        window.ignoresMouseEvents = ignore;
+    }
+}
+
+f64 desktop_pointer_x(view *v) {
+    if (!v || !v->native_window) return v ? v->mouse_x : 0.0;
+    NSWindow *window = (__bridge NSWindow *)v->native_window;
+    NSPoint p = NSEvent.mouseLocation;
+    NSRect cr = [window contentRectForFrameRect:window.frame];
+    return (f64)(p.x - cr.origin.x);
+}
+
+f64 desktop_pointer_y(view *v) {
+    if (!v || !v->native_window) return v ? v->mouse_y : 0.0;
+    NSWindow *window = (__bridge NSWindow *)v->native_window;
+    NSPoint p = NSEvent.mouseLocation;
+    NSRect cr = [window contentRectForFrameRect:window.frame];
+    return (f64)(cr.size.height - (p.y - cr.origin.y));
+}
+
+static BOOL close_intercept_enabled = NO;
+static BOOL close_requested = NO;
+
+@interface NSDesktopCloseProxy : NSObject <NSWindowDelegate>
+@property(nonatomic, weak) id<NSWindowDelegate> innerDelegate;
+@end
+
+@implementation NSDesktopCloseProxy
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    if (close_intercept_enabled) {
+        close_requested = YES;
+        return NO;
+    }
+    if ([self.innerDelegate respondsToSelector:@selector(windowShouldClose:)]) {
+        return [self.innerDelegate windowShouldClose:sender];
+    }
+    return YES;
+}
+- (BOOL)respondsToSelector:(SEL)selector {
+    return [super respondsToSelector:selector] || [self.innerDelegate respondsToSelector:selector];
+}
+- (id)forwardingTargetForSelector:(SEL)selector {
+    if ([self.innerDelegate respondsToSelector:selector]) return self.innerDelegate;
+    return [super forwardingTargetForSelector:selector];
+}
+@end
+
+static NSDesktopCloseProxy *close_proxy = nil;
+
+void desktop_window_close_intercept(view *v, ns_bool enabled) {
+    close_intercept_enabled = enabled ? YES : NO;
+    if (!v || !v->native_window) return;
+    NSWindow *window = (__bridge NSWindow *)v->native_window;
+    if (![window.delegate isKindOfClass:NSDesktopCloseProxy.class]) {
+        close_proxy = [NSDesktopCloseProxy new];
+        close_proxy.innerDelegate = window.delegate;
+        window.delegate = close_proxy;
+    }
+}
+
+ns_bool desktop_take_close_request(void) {
+    ns_bool requested = close_requested ? true : false;
+    close_requested = NO;
+    return requested;
+}
+
+static NSStatusItem *status_item = nil;
+static NSString *last_status_items = nil;
+static i32 status_picked = -1;
+
+@interface NSDesktopStatusTarget : NSObject
+- (void)picked:(NSMenuItem *)sender;
+@end
+
+@implementation NSDesktopStatusTarget
+- (void)picked:(NSMenuItem *)sender {
+    status_picked = (i32)sender.tag;
+}
+@end
+
+static NSDesktopStatusTarget *status_target = nil;
+
+void desktop_status_menu(const char *title, const char *items) {
+    if (!title || !title[0]) {
+        if (status_item) {
+            [NSStatusBar.systemStatusBar removeStatusItem:status_item];
+            status_item = nil;
+        }
+        last_status_items = nil;
+        return;
+    }
+    if (!status_target) status_target = [NSDesktopStatusTarget new];
+    if (!status_item) {
+        status_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+    }
+    NSString *titleStr = [NSString stringWithUTF8String:title] ?: @"";
+    if (![status_item.button.title isEqualToString:titleStr]) {
+        status_item.button.title = titleStr;
+    }
+    NSString *itemsStr = items ? ([NSString stringWithUTF8String:items] ?: @"") : @"";
+    if (!status_item.menu || ![last_status_items isEqualToString:itemsStr]) {
+        last_status_items = [itemsStr copy];
+        NSMenu *menu = [NSMenu new];
+        menu.autoenablesItems = NO;
+        NSArray<NSString *> *lines = [itemsStr componentsSeparatedByString:@"\n"];
+        for (NSUInteger idx = 0; idx < lines.count; idx++) {
+            NSString *line = lines[idx];
+            if ([line isEqualToString:@"-"]) {
+                [menu addItem:NSMenuItem.separatorItem];
+                continue;
+            }
+            BOOL checked = NO;
+            BOOL disabled = NO;
+            while (line.length > 0) {
+                unichar ch = [line characterAtIndex:0];
+                if (ch == '*') { checked = YES; line = [line substringFromIndex:1]; }
+                else if (ch == '~') { disabled = YES; line = [line substringFromIndex:1]; }
+                else break;
+            }
+            if (!line.length) continue;
+            NSMenuItem *item = [menu addItemWithTitle:line action:@selector(picked:) keyEquivalent:@""];
+            item.target = status_target;
+            item.tag = (NSInteger)idx;
+            item.state = checked ? NSControlStateValueOn : NSControlStateValueOff;
+            item.enabled = !disabled;
+        }
+        status_item.menu = menu;
+    }
+}
+
+i32 desktop_take_status_menu(void) {
+    i32 picked = status_picked;
+    status_picked = -1;
+    return picked;
+}
+
+ns_bool desktop_reduce_motion(void) {
+    return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? true : false;
+}

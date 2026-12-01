@@ -30,3 +30,4 @@ f64 audio_position(i32 handle);
 ns_bool audio_seek(i32 handle, f64 seconds);
 
 const char *audio_last_error(void);
+void audio_speak(const char *text, const char *lang, f64 rate);

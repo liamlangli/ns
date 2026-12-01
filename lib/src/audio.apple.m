@@ -661,3 +661,20 @@ ns_bool audio_seek(i32 handle, f64 seconds) {
 const char *audio_last_error(void) {
     return audio_error;
 }
+
+void audio_speak(const char *text, const char *lang, f64 rate) {
+    @autoreleasepool {
+        static AVSpeechSynthesizer *voice;
+        if (!voice) voice = [[AVSpeechSynthesizer alloc] init];
+        [voice stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+        if (!text || !text[0]) return;
+        NSString *str = [NSString stringWithUTF8String:text];
+        if (!str || !str.length) return;
+        NSString *language = (lang && lang[0]) ? [NSString stringWithUTF8String:lang] : @"en-US";
+        AVSpeechUtterance *utterance = [AVSpeechUtterance speechUtteranceWithString:str];
+        utterance.voice = [AVSpeechSynthesisVoice voiceWithLanguage:language ?: @"en-US"];
+        f64 clamped = rate <= 0.0 ? 0.43 : (rate < 0.1 ? 0.1 : (rate > 1.0 ? 1.0 : rate));
+        utterance.rate = (float)clamped;
+        [voice speakUtterance:utterance];
+    }
+}

@@ -424,3 +424,25 @@ int http_get(const char *host, int port, const char *path) {
     }
     return fd;
 }
+
+#ifndef __APPLE__
+int http_fetch_start(const char *method, const char *url, const char *headers,
+                     const char *body, int timeout_ms) {
+    (void)method; (void)url; (void)headers; (void)body; (void)timeout_ms;
+    return 0;
+}
+
+int http_fetch_status(int handle) {
+    (void)handle;
+    return -2;
+}
+
+const char *http_fetch_body(int handle) {
+    (void)handle;
+    return "";
+}
+
+void http_fetch_release(int handle) {
+    (void)handle;
+}
+#endif
