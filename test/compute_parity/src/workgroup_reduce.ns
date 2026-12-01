@@ -1,0 +1,35 @@
+use shader
+
+lit TILE_WIDTH = 8
+lit TILE_LANES = TILE_WIDTH * TILE_WIDTH
+
+fn workgroup_lane() i32 {
+    return shader_local_id_y() * TILE_WIDTH + shader_local_id_x()
+}
+
+// Every lane supplies one value and receives the result. Use a different
+// scratch bank for a following reduction, or synchronize before reusing it.
+fn workgroup_reduce_f32(lane: i32, base: i32, value: f32, find_max: bool) f32 {
+    let index = base + lane
+    shader_shared_store_f32(index, value)
+    shader_workgroup_barrier()
+    let offset = TILE_LANES / 2
+    for step in 0 to 6 {
+        if lane < offset {
+            let left = shader_shared_f32(index)
+            let right = shader_shared_f32(index + offset)
+            let combined = left
+            if find_max {
+                if right > left {
+                    combined = right
+                }
+            } else {
+                combined = left + right
+            }
+            shader_shared_store_f32(index, combined)
+        }
+        shader_workgroup_barrier()
+        offset = offset / 2
+    }
+    return shader_shared_f32(base)
+}

@@ -1,0 +1,70 @@
+use gpu
+use view
+
+// The JS test reads back the result through WebGPU's asynchronous map API.
+fn vector_web_dispatch() u64 {
+    let v = view_create("f32 vector parity", 64, 64)
+    assert gpu_request_device(v)
+    return dispatch_vector().out
+}
+
+fn reduction_web_dispatch() u64 {
+    return dispatch_reduction().output
+}
+
+fn ml_web_case_count() i32 {
+    return ML_CASE_COUNT
+}
+
+fn softmax_web_count(case_index: i32) i32 {
+    let shape = softmax_shape(case_index)
+    return shape.rows * shape.output_stride
+}
+
+fn softmax_web_dispatch(case_index: i32) u64 {
+    let shape = softmax_shape(case_index)
+    return dispatch_softmax(shape, softmax_input(shape)).out
+}
+
+fn softmax_web_mismatch(case_index: i32, data: [f32]) i32 {
+    let shape = softmax_shape(case_index)
+    return softmax_mismatch(shape, softmax_input(shape), data)
+}
+
+fn matmul_web_count(case_index: i32) i32 {
+    return matmul_output_count(matmul_shape(case_index))
+}
+
+fn matmul_web_dispatch(case_index: i32) u64 {
+    let shape = matmul_shape(case_index)
+    let a = matmul_input(shape.rows, shape.inner, shape.a_stride, 7)
+    let b = matmul_input(shape.inner, shape.columns, shape.b_stride, 11)
+    return dispatch_matmul(shape, a, b).out
+}
+
+fn matmul_web_mismatch(case_index: i32, data: [f32]) i32 {
+    let shape = matmul_shape(case_index)
+    let a = matmul_input(shape.rows, shape.inner, shape.a_stride, 7)
+    let b = matmul_input(shape.inner, shape.columns, shape.b_stride, 11)
+    return matmul_mismatch(shape, a, b, data)
+}
+
+fn packed_web_dispatch(case_index: i32, format: i32) u64 {
+    let shape = matmul_shape(case_index)
+    let a = matmul_input(shape.rows, shape.inner, shape.a_stride, 7)
+    let b = matmul_input(shape.inner, shape.columns, shape.b_stride, 11)
+    return dispatch_packed_matmul(shape, a, b, format).out
+}
+
+fn packed_web_mismatch(case_index: i32, format: i32, data: [f32]) i32 {
+    let shape = matmul_shape(case_index)
+    let a = matmul_input(shape.rows, shape.inner, shape.a_stride, 7)
+    let b = matmul_input(shape.inner, shape.columns, shape.b_stride, 11)
+    return packed_matmul_mismatch(shape, a, b, format, data)
+}
+
+fn packed_decode_web_dispatch() u64 {
+    return dispatch_packed_decode().out
+}
+
+fn main() {}

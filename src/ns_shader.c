@@ -1,4 +1,6 @@
 #include "ns_shader.h"
+#include "ns_workgroup.h"
+#include "ns_native_rt.h"
 
 // ns fn -> shader source transcoder. The emitter walks the fn-body AST directly
 // (like ns_ast_print.c) because shader source needs structured control flow;
@@ -49,6 +51,7 @@ typedef struct ns_shader_local {
     ns_type t;
     // Length of a fixed-capacity local array, 0 for every other binding.
     i32 array_len;
+    ns_bool uniform, iterator;
 } ns_shader_local;
 
 // Resources a fn reaches through the stage intrinsics. GLSL and WGSL declare
@@ -69,6 +72,14 @@ enum ns_shader_use {
     NS_SHADER_USE_STORAGE_BUFFER = 1 << 9,
     NS_SHADER_USE_WRITE_TEXTURE_SECONDARY = 1 << 10,
     NS_SHADER_USE_INSTANCE_ID = 1 << 11,
+    NS_SHADER_USE_LOCAL_ID = 1 << 12,
+    NS_SHADER_USE_WORKGROUP_ID = 1 << 13,
+    NS_SHADER_USE_SHARED = 1 << 14,
+    NS_SHADER_USE_BARRIER = 1 << 15,
+    NS_SHADER_USE_F16 = 1 << 16,
+    NS_SHADER_USE_BF16 = 1 << 17,
+    NS_SHADER_USE_WORKGROUP = NS_SHADER_USE_LOCAL_ID | NS_SHADER_USE_WORKGROUP_ID |
+                             NS_SHADER_USE_SHARED | NS_SHADER_USE_BARRIER,
 };
 
 typedef struct ns_shader_resource_binding {
@@ -81,6 +92,9 @@ typedef struct ns_shader_resource_binding {
 // Declaration order, shared by entry signatures, helper signatures and calls.
 static const ns_shader_resource_binding ns_shader_resources[] = {
     {NS_SHADER_USE_GLOBAL_ID, "uint3 ns_global_id", "uint3 ns_global_id", "ns_global_id"},
+    {NS_SHADER_USE_LOCAL_ID, "uint3 ns_local_id", "uint3 ns_local_id", "ns_local_id"},
+    {NS_SHADER_USE_WORKGROUP_ID, "uint3 ns_workgroup_id", "uint3 ns_workgroup_id", "ns_workgroup_id"},
+    {NS_SHADER_USE_SHARED, "threadgroup float* ns_shared_f32", ns_null, "ns_shared_f32"},
     {NS_SHADER_USE_VERTEX_ID, "uint ns_vertex_id", "uint ns_vertex_id", "ns_vertex_id"},
     {NS_SHADER_USE_INSTANCE_ID, "uint ns_instance_id", "uint ns_instance_id", "ns_instance_id"},
     {NS_SHADER_USE_WRITE_TEXTURE, "texture2d<float, access::write> ns_write_texture", ns_null, "ns_write_texture"},
@@ -104,6 +118,7 @@ typedef struct ns_shader_emit {
     ns_vm *vm;
     ns_ast_ctx *ctx;
     ns_shader_target target;
+    ns_bool control_only;
 
     ns_str out; // final shader source
     ns_str pre; // hoisted lines (struct-literal temps) for the current statement
@@ -121,10 +136,13 @@ typedef struct ns_shader_emit {
     i32 *stage_ios; // struct symbol indices used as stage io (vs out == fs in)
 
     ns_shader_local *locals;
+    ns_str *assigned_names;
+    ns_bool collecting_assignments;
     ns_bool uses_shadow_map;
     ns_bool uses_texture_map;
     ns_bool uses_mask_map;
     ns_bool uses_scene_uniforms;
+    u32 compute_use;
     ns_bool uses_global_id;
     ns_bool uses_vertex_id;
     ns_bool uses_instance_id;
@@ -485,6 +503,7 @@ static const ns_shader_builtin ns_shader_builtins[] = {
     {"atan2", "atan2", "atan", "atan2", false},
     {"abs", "abs", "abs", "abs", false},           {"floor", "floor", "floor", "floor", false},
     {"ceil", "ceil", "ceil", "ceil", false},       {"pow", "pow", "pow", "pow", false},
+    {"exp", "exp", "exp", "exp", false},
     {"min", "min", "min", "min", false},           {"max", "max", "max", "max", false},
     {"clamp", "clamp", "clamp", "clamp", false},   {"normalize", "normalize", "normalize", "normalize", false},
     {"cross", "cross", "cross", "cross", false},   {"dot", "dot", "dot", "dot", true},
@@ -504,6 +523,15 @@ static const ns_shader_builtin ns_shader_builtins[] = {
     {"shader_scene_selected", "ns_scene_selected", "ns_scene_selected", "ns_scene_selected", true},
     {"shader_scene_textured", "ns_scene_textured", "ns_scene_textured", "ns_scene_textured", true},
     {"shader_scene_receives_shadow", "ns_scene_receives_shadow", "ns_scene_receives_shadow", "ns_scene_receives_shadow", true},
+    {"shader_local_id_x", "ns_local_id", "gl_LocalInvocationID", "ns_local_id", true},
+    {"shader_local_id_y", "ns_local_id", "gl_LocalInvocationID", "ns_local_id", true},
+    {"shader_local_id_z", "ns_local_id", "gl_LocalInvocationID", "ns_local_id", true},
+    {"shader_workgroup_id_x", "ns_workgroup_id", "gl_WorkGroupID", "ns_workgroup_id", true},
+    {"shader_workgroup_id_y", "ns_workgroup_id", "gl_WorkGroupID", "ns_workgroup_id", true},
+    {"shader_workgroup_id_z", "ns_workgroup_id", "gl_WorkGroupID", "ns_workgroup_id", true},
+    {"shader_shared_f32", "ns_shared_f32", "ns_shared_f32", "ns_shared_f32", true},
+    {"shader_shared_store_f32", "ns_shared_f32", "ns_shared_f32", "ns_shared_f32", true},
+    {"shader_workgroup_barrier", "threadgroup_barrier", "barrier", "GroupMemoryBarrierWithGroupSync", true},
     {"shader_global_id_x", "ns_global_id_x", "ns_global_id_x", "ns_global_id_x", true},
     {"shader_global_id_y", "ns_global_id_y", "ns_global_id_y", "ns_global_id_y", true},
     {"shader_global_id_z", "ns_global_id_z", "ns_global_id_z", "ns_global_id_z", true},
@@ -512,6 +540,8 @@ static const ns_shader_builtin ns_shader_builtins[] = {
     {"shader_root_f32", "ns_root_f32", "ns_root_f32", "ns_root_f32", true},
     {"shader_buffer_i32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
     {"shader_buffer_store_i32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
+    {"shader_buffer_f16", "ns_read_f16", "ns_read_f16", "ns_read_f16", true},
+    {"shader_buffer_bf16", "ns_read_bf16", "ns_read_bf16", "ns_read_bf16", true},
     {"shader_buffer_f32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
     {"shader_buffer_store_f32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
     {"shader_read_texture", "ns_read_texture", "ns_read_texture", "ns_read_texture", false},
@@ -790,7 +820,7 @@ static ns_return_void ns_shader_collect_type(ns_shader_emit *e, ns_type t, ns_co
 }
 
 static u32 ns_shader_use_mask(ns_shader_emit *e) {
-    u32 mask = 0;
+    u32 mask = e->compute_use;
     if (e->uses_global_id) mask |= NS_SHADER_USE_GLOBAL_ID;
     if (e->uses_vertex_id) mask |= NS_SHADER_USE_VERTEX_ID;
     if (e->uses_instance_id) mask |= NS_SHADER_USE_INSTANCE_ID;
@@ -807,6 +837,7 @@ static u32 ns_shader_use_mask(ns_shader_emit *e) {
 }
 
 static void ns_shader_set_use_mask(ns_shader_emit *e, u32 mask) {
+    e->compute_use = mask & (NS_SHADER_USE_WORKGROUP | NS_SHADER_USE_F16 | NS_SHADER_USE_BF16);
     e->uses_global_id = (mask & NS_SHADER_USE_GLOBAL_ID) != 0;
     e->uses_vertex_id = (mask & NS_SHADER_USE_VERTEX_ID) != 0;
     e->uses_instance_id = (mask & NS_SHADER_USE_INSTANCE_ID) != 0;
@@ -845,6 +876,8 @@ static const char *ns_shader_resource_param(ns_shader_target target, const ns_sh
     if (target == NS_SHADER_MSL) return r->msl_param;
     if (target == NS_SHADER_HLSL) return r->hlsl_param;
     if (target == NS_SHADER_WGSL && r->bit == NS_SHADER_USE_GLOBAL_ID) return "ns_global_id: vec3<u32>";
+    if (target == NS_SHADER_WGSL && r->bit == NS_SHADER_USE_LOCAL_ID) return "ns_local_id: vec3<u32>";
+    if (target == NS_SHADER_WGSL && r->bit == NS_SHADER_USE_WORKGROUP_ID) return "ns_workgroup_id: vec3<u32>";
     if (target == NS_SHADER_WGSL && r->bit == NS_SHADER_USE_VERTEX_ID) return "ns_vertex_id: u32";
     if (target == NS_SHADER_WGSL && r->bit == NS_SHADER_USE_INSTANCE_ID) return "ns_instance_id: u32";
     return ns_null;
@@ -878,6 +911,32 @@ static void ns_shader_emit_storage_buffer_list(ns_shader_emit *e, ns_str *dst, i
 static ns_return_void ns_shader_collect_fn(ns_shader_emit *e, i32 fn_index, ns_bool is_entry, i32 depth);
 static ns_return_void ns_shader_collect_fn_body(ns_shader_emit *e, i32 fn_index, ns_bool is_entry, i32 depth);
 
+static u32 ns_shader_workgroup_use(ns_str name) {
+    if (name.len > 0 && name.data[name.len - 1] >= 'x' && name.data[name.len - 1] <= 'z') {
+        if (name.len == sizeof("shader_local_id_x") - 1 &&
+            ns_str_starts_with(name, ns_str_cstr("shader_local_id_"))) return NS_SHADER_USE_LOCAL_ID;
+        if (name.len == sizeof("shader_workgroup_id_x") - 1 &&
+            ns_str_starts_with(name, ns_str_cstr("shader_workgroup_id_"))) return NS_SHADER_USE_WORKGROUP_ID;
+    }
+    if (ns_str_equals_STR(name, "shader_shared_f32") ||
+        ns_str_equals_STR(name, "shader_shared_store_f32")) return NS_SHADER_USE_SHARED;
+    if (ns_str_equals_STR(name, "shader_workgroup_barrier")) return NS_SHADER_USE_BARRIER;
+    return 0;
+}
+
+static u32 ns_shader_packed_use(ns_str name) {
+    if (ns_str_equals_STR(name, "shader_buffer_f16")) return NS_SHADER_USE_F16;
+    if (ns_str_equals_STR(name, "shader_buffer_bf16")) return NS_SHADER_USE_BF16;
+    return 0;
+}
+
+static ns_symbol *ns_shader_callee(ns_shader_emit *e, ns_ast_t *call, ns_str name) {
+    i32 index = call->call_expr.rt;
+    if (index >= 0 && index < (i32)ns_array_length(e->vm->symbols) &&
+        e->vm->symbols[index].type == NS_SYMBOL_FN) return &e->vm->symbols[index];
+    return ns_shader_find_fn(e->vm, e->ctx, name);
+}
+
 static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth) {
     if (i == 0) return ns_return_ok_void;
     if (depth > NS_SHADER_MAX_DEPTH) return ns_return_error(void, ns_code_loc_nil, NS_ERR_EVAL, "shader: expression nesting too deep.");
@@ -892,75 +951,80 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
     case NS_AST_CAST_EXPR: return ns_shader_collect_expr(e, n->cast_expr.expr, depth + 1);
     case NS_AST_CALL_EXPR: {
         ns_ast_t *callee = &e->ctx->nodes[n->call_expr.callee];
-        if (callee->type == NS_AST_PRIMARY_EXPR &&
-            ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_shadow"))) {
-            e->uses_shadow_map = true;
+        if (callee->type == NS_AST_PRIMARY_EXPR) {
+            e->compute_use |= ns_shader_workgroup_use(callee->primary_expr.token.val);
         }
-        if (callee->type == NS_AST_PRIMARY_EXPR &&
-            (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_texture")) ||
-             ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_texture_nearest")))) {
-            e->uses_texture_map = true;
+        if (callee->type == NS_AST_PRIMARY_EXPR) {
+            e->compute_use |= ns_shader_packed_use(callee->primary_expr.token.val);
         }
-        if (callee->type == NS_AST_PRIMARY_EXPR &&
-            ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_mask"))) {
-            e->uses_mask_map = true;
-        }
-        if (callee->type == NS_AST_PRIMARY_EXPR &&
-            ns_str_starts_with(callee->primary_expr.token.val, ns_str_cstr("shader_global_id_"))) {
-            e->uses_global_id = true;
-        }
-        if (callee->type == NS_AST_PRIMARY_EXPR &&
-            ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_vertex_id"))) {
-            e->uses_vertex_id = true;
-        }
-        if (callee->type == NS_AST_PRIMARY_EXPR &&
-            ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_instance_id"))) {
-            e->uses_instance_id = true;
-        }
-        if (callee->type == NS_AST_PRIMARY_EXPR &&
-            ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_root_f32"))) {
-            e->uses_root = true;
-        }
-        if (callee->type == NS_AST_PRIMARY_EXPR &&
-            ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_read_texture"))) {
-            e->uses_read_texture = true;
-        }
-        if (callee->type == NS_AST_PRIMARY_EXPR &&
-            ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_write_texture"))) {
-            e->uses_write_texture = true;
-        }
-        if (callee->type == NS_AST_PRIMARY_EXPR &&
-            ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_write_texture_secondary"))) {
-            e->uses_write_texture_secondary = true;
-        }
-        if (callee->type == NS_AST_PRIMARY_EXPR &&
-            (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_i32")) ||
-             ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_store_i32")) ||
-             ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_f32")) ||
-             ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_store_f32")))) {
-            i32 buffer_index = 0;
-            ns_shader_try(ns_shader_storage_buffer_index(e, n->next, &buffer_index, ns_shader_loc(e, n)));
-            ns_shader_add_storage_buffer(&e->storage_buffers, buffer_index);
-            // Writability is a property of the buffer across the whole program,
-            // so it is recorded outside the per-fn set the caller inherits.
-            if (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_store_i32")) ||
-                ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_store_f32"))) {
-                ns_shader_add_storage_buffer(&e->storage_writes, buffer_index);
+        if (!e->control_only) {
+            if (callee->type == NS_AST_PRIMARY_EXPR &&
+                ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_shadow"))) {
+                e->uses_shadow_map = true;
             }
-        }
-        if (callee->type == NS_AST_PRIMARY_EXPR &&
-            (ns_str_starts_with(callee->primary_expr.token.val, ns_str_cstr("shader_transform_")) ||
-             ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_shadow_clip_position")) ||
-             ns_str_starts_with(callee->primary_expr.token.val, ns_str_cstr("shader_scene_")))) {
-            e->uses_scene_uniforms = true;
+            if (callee->type == NS_AST_PRIMARY_EXPR &&
+                (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_texture")) ||
+                 ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_texture_nearest")))) {
+                e->uses_texture_map = true;
+            }
+            if (callee->type == NS_AST_PRIMARY_EXPR &&
+                ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_mask"))) {
+                e->uses_mask_map = true;
+            }
+            if (callee->type == NS_AST_PRIMARY_EXPR &&
+                ns_str_starts_with(callee->primary_expr.token.val, ns_str_cstr("shader_global_id_"))) {
+                e->uses_global_id = true;
+            }
+            if (callee->type == NS_AST_PRIMARY_EXPR &&
+                ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_vertex_id"))) {
+                e->uses_vertex_id = true;
+            }
+            if (callee->type == NS_AST_PRIMARY_EXPR &&
+                ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_instance_id"))) {
+                e->uses_instance_id = true;
+            }
+            if (callee->type == NS_AST_PRIMARY_EXPR &&
+                ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_root_f32"))) {
+                e->uses_root = true;
+            }
+            if (callee->type == NS_AST_PRIMARY_EXPR &&
+                ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_read_texture"))) {
+                e->uses_read_texture = true;
+            }
+            if (callee->type == NS_AST_PRIMARY_EXPR &&
+                ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_write_texture"))) {
+                e->uses_write_texture = true;
+            }
+            if (callee->type == NS_AST_PRIMARY_EXPR &&
+                ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_write_texture_secondary"))) {
+                e->uses_write_texture_secondary = true;
+            }
+            if (callee->type == NS_AST_PRIMARY_EXPR &&
+                (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_i32")) ||
+                 ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_store_i32")) ||
+                 ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_f32")) ||
+                 ns_shader_packed_use(callee->primary_expr.token.val) ||
+                 ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_store_f32")))) {
+                i32 buffer_index = 0;
+                ns_shader_try(ns_shader_storage_buffer_index(e, n->next, &buffer_index, ns_shader_loc(e, n)));
+                ns_shader_add_storage_buffer(&e->storage_buffers, buffer_index);
+                // Writability is a property of the buffer across the whole program,
+                // so it is recorded outside the per-fn set the caller inherits.
+                if (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_store_i32")) ||
+                    ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_store_f32"))) {
+                    ns_shader_add_storage_buffer(&e->storage_writes, buffer_index);
+                }
+            }
+            if (callee->type == NS_AST_PRIMARY_EXPR &&
+                (ns_str_starts_with(callee->primary_expr.token.val, ns_str_cstr("shader_transform_")) ||
+                 ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_shadow_clip_position")) ||
+                 ns_str_starts_with(callee->primary_expr.token.val, ns_str_cstr("shader_scene_")))) {
+                e->uses_scene_uniforms = true;
+            }
         }
         if (callee->type == NS_AST_PRIMARY_EXPR && !ns_shader_find_builtin(callee->primary_expr.token.val)) {
-            ns_symbol *s = ns_null;
-            if (n->call_expr.rt >= 0 && n->call_expr.rt < (i32)ns_array_length(e->vm->symbols)) {
-                s = &e->vm->symbols[n->call_expr.rt];
-            }
-            if (!s || s->type != NS_SYMBOL_FN) s = ns_shader_find_fn(e->vm, e->ctx, callee->primary_expr.token.val);
-            if (s && s->type == NS_SYMBOL_FN) {
+            ns_symbol *s = ns_shader_callee(e, n, callee->primary_expr.token.val);
+            if (s && s->type == NS_SYMBOL_FN && (!e->control_only || !s->fn.fn.t.ref)) {
                 ns_shader_try(ns_shader_collect_fn(e, (i32)(s - e->vm->symbols), false, depth + 1));
             }
             // unresolved callees fail later in ns_shader_emit_expr with a location
@@ -972,9 +1036,12 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
         }
         return ns_return_ok_void;
     }
+    case NS_AST_INDEX_EXPR:
+        ns_shader_try(ns_shader_collect_expr(e, n->index_expr.table, depth + 1));
+        return ns_shader_collect_expr(e, n->index_expr.expr, depth + 1);
     case NS_AST_DESIG_EXPR: {
         i32 st = ns_shader_struct_index(e->vm, n->desig_expr.name.val);
-        if (st >= 0) {
+        if (!e->control_only && st >= 0) {
             ns_shader_try(ns_shader_collect_struct(e, st, ns_shader_loc(e, n), 0));
         }
         i32 fi = n->next;
@@ -1002,8 +1069,9 @@ static ns_return_void ns_shader_collect_stmt(ns_shader_emit *e, i32 i, i32 depth
         }
         return ns_return_ok_void;
     }
+    case NS_AST_ASSERT_STMT: return ns_shader_collect_expr(e, n->assert_stmt.expr, depth + 1);
     case NS_AST_VAR_DEF: {
-        if (n->var_def.type != 0) {
+        if (!e->control_only && n->var_def.type != 0) {
             ns_return_type rt = ns_vm_parse_type(e->vm, e->ctx, &e->ctx->nodes[n->var_def.type]);
             if (!ns_return_is_error(rt)) {
                 ns_shader_try(ns_shader_collect_type(e, rt.r, ns_shader_loc(e, n)));
@@ -1059,11 +1127,13 @@ static ns_return_void ns_shader_collect_fn(ns_shader_emit *e, i32 fn_index, ns_b
 
 static ns_return_void ns_shader_collect_fn_body(ns_shader_emit *e, i32 fn_index, ns_bool is_entry, i32 depth) {
     ns_symbol *s = &e->vm->symbols[fn_index];
-    ns_ast_t *fn_node = &e->ctx->nodes[s->fn.ast];
-    ns_code_loc loc = ns_shader_loc(e, fn_node);
-    ns_shader_try(ns_shader_collect_type(e, s->fn.ret, loc));
-    for (i32 a = 0, l = (i32)ns_array_length(s->fn.args); a < l; ++a) {
-        ns_shader_try(ns_shader_collect_type(e, s->fn.args[a].val.t, loc));
+    if (!e->control_only) {
+        ns_ast_t *fn_node = &e->ctx->nodes[s->fn.ast];
+        ns_code_loc loc = ns_shader_loc(e, fn_node);
+        ns_shader_try(ns_shader_collect_type(e, s->fn.ret, loc));
+        for (i32 a = 0, l = (i32)ns_array_length(s->fn.args); a < l; ++a) {
+            ns_shader_try(ns_shader_collect_type(e, s->fn.args[a].val.t, loc));
+        }
     }
 
     // Collect this fn's resource usage on its own, then fold it back into the
@@ -1254,7 +1324,7 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
         case NS_TOKEN_FLT_LITERAL: {
             ns_token_t tok = n->primary_expr.token;
             if (tok.suffix == NS_NUM_SUFFIX_F16 || tok.suffix == NS_NUM_SUFFIX_BF16) {
-                if (tok.suffix == NS_NUM_SUFFIX_BF16) ns_warn("shader", "brain-float literal fallback to half.\n");
+                if (tok.suffix == NS_NUM_SUFFIX_BF16) ns_warn_to(stderr, "shader", "brain-float literal fallback to half.\n");
                 ns_shader_cstr(dst, ns_shader_half_type(e->target));
                 ns_shader_cstr(dst, "(");
                 ns_shader_str(dst, ns_shader_literal_body(tok));
@@ -1390,6 +1460,34 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
         i32 *callee_storage_buffers = ns_null;
         const ns_shader_builtin *b = ns_shader_find_builtin(name);
         if (b) {
+            u32 group_use = ns_shader_workgroup_use(name);
+            if (group_use == NS_SHADER_USE_LOCAL_ID || group_use == NS_SHADER_USE_WORKGROUP_ID) {
+                ns_shader_cstr(dst, e->target == NS_SHADER_WGSL ? "i32(" : "int(");
+                ns_shader_cstr(dst, e->target == NS_SHADER_WGSL ? b->msl : ns_shader_builtin_name(b, e->target));
+                ns_shader_cstr(dst, ".");
+                ns_str_append_len(dst, name.data + name.len - 1, 1);
+                ns_shader_cstr(dst, ")");
+                return ns_return_ok_void;
+            }
+            if (group_use == NS_SHADER_USE_BARRIER) {
+                if (e->target == NS_SHADER_WGSL) ns_shader_cstr(dst, "workgroupBarrier()");
+                else if (e->target == NS_SHADER_MSL) ns_shader_cstr(dst, "threadgroup_barrier(mem_flags::mem_threadgroup)");
+                else {
+                    ns_shader_cstr(dst, ns_shader_builtin_name(b, e->target));
+                    ns_shader_cstr(dst, "()");
+                }
+                return ns_return_ok_void;
+            }
+            if (group_use == NS_SHADER_USE_SHARED) {
+                ns_shader_cstr(dst, "ns_shared_f32[");
+                ns_shader_try(ns_shader_emit_expr(e, n->next, dst));
+                ns_shader_cstr(dst, "]");
+                if (ns_str_equals_STR(name, "shader_shared_store_f32")) {
+                    ns_shader_cstr(dst, " = ");
+                    ns_shader_try(ns_shader_emit_expr(e, e->ctx->nodes[n->next].next, dst));
+                }
+                return ns_return_ok_void;
+            }
             ns_bool transform_position = ns_str_equals(name, ns_str_cstr("shader_transform_position"));
             ns_bool transform_normal = ns_str_equals(name, ns_str_cstr("shader_transform_normal"));
             ns_bool shadow_position = ns_str_equals(name, ns_str_cstr("shader_shadow_clip_position"));
@@ -1446,6 +1544,23 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
                 if (n->call_expr.arg_count != 1) return ns_return_error(void, loc, NS_ERR_EVAL, "shader: shader_root_f32 expects one word index.");
                 ns_shader_cstr(dst, e->target == NS_SHADER_MSL ? "ns_root_f32(ns_root, " : "ns_root_f32(");
                 ns_shader_try(ns_shader_emit_expr(e, n->next, dst));
+                ns_shader_cstr(dst, ")");
+                return ns_return_ok_void;
+            }
+            if (ns_shader_packed_use(name)) {
+                i32 slot;
+                ns_shader_try(ns_shader_storage_buffer_index(e, n->next, &slot, loc));
+                ns_shader_cstr(dst, b->msl);
+                if (e->target == NS_SHADER_MSL) {
+                    ns_shader_cstr(dst, "(ns_storage_buffer_");
+                    ns_shader_i32(dst, slot);
+                    ns_shader_cstr(dst, ", ");
+                } else {
+                    ns_shader_cstr(dst, "_");
+                    ns_shader_i32(dst, slot);
+                    ns_shader_cstr(dst, "(");
+                }
+                ns_shader_try(ns_shader_emit_expr(e, e->ctx->nodes[n->next].next, dst));
                 ns_shader_cstr(dst, ")");
                 return ns_return_ok_void;
             }
@@ -1749,31 +1864,33 @@ static void ns_shader_flush_pre(ns_shader_emit *e) {
     }
 }
 
-static ns_return_void ns_shader_emit_block(ns_shader_emit *e, i32 i) {
+static ns_return_void ns_shader_emit_block_with_prefix(ns_shader_emit *e, i32 i, const char *prefix) {
     ns_ast_t *n = &e->ctx->nodes[i];
-    if (n->type != NS_AST_COMPOUND_STMT) {
-        // single-statement bodies still emit a block for uniform formatting
-        ns_shader_cstr(&e->out, "{\n");
-        e->indent++;
-        ns_shader_try(ns_shader_emit_stmt(e, i));
-        e->indent--;
-        ns_shader_pad(&e->out, e->indent);
-        ns_shader_cstr(&e->out, "}");
-        return ns_return_ok_void;
-    }
     i32 mark = (i32)ns_array_length(e->locals);
     ns_shader_cstr(&e->out, "{\n");
     e->indent++;
-    ns_ast_t *stmt = n;
-    for (i32 s = 0; s < n->compound_stmt.count; ++s) {
-        ns_shader_try(ns_shader_emit_stmt(e, stmt->next));
-        stmt = &e->ctx->nodes[stmt->next];
+    if (prefix) {
+        ns_shader_pad(&e->out, e->indent);
+        ns_shader_cstr(&e->out, prefix);
+    }
+    if (n->type == NS_AST_COMPOUND_STMT) {
+        ns_ast_t *stmt = n;
+        for (i32 count = 0; count < n->compound_stmt.count; ++count) {
+            ns_shader_try(ns_shader_emit_stmt(e, stmt->next));
+            stmt = &e->ctx->nodes[stmt->next];
+        }
+    } else {
+        ns_shader_try(ns_shader_emit_stmt(e, i));
     }
     e->indent--;
     ns_shader_pad(&e->out, e->indent);
     ns_shader_cstr(&e->out, "}");
     ns_array_set_length(e->locals, mark);
     return ns_return_ok_void;
+}
+
+static ns_return_void ns_shader_emit_block(ns_shader_emit *e, i32 i) {
+    return ns_shader_emit_block_with_prefix(e, i, ns_null);
 }
 
 static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
@@ -2150,6 +2267,29 @@ static ns_return_void ns_shader_emit_struct(ns_shader_emit *e, i32 st_index) {
 // ---------------------------------------------------------------------------
 // fn emission
 // ---------------------------------------------------------------------------
+static ns_bool ns_shader_emit_compute_ids(ns_shader_emit *e, u32 mask) {
+    ns_bool first = true;
+    static const struct {
+        u32 bit;
+        const char *wgsl, *msl, *hlsl;
+    } ids[] = {
+        {NS_SHADER_USE_GLOBAL_ID, "@builtin(global_invocation_id) ns_global_id: vec3<u32>",
+            "uint3 ns_global_id [[thread_position_in_grid]]", "uint3 ns_global_id : SV_DispatchThreadID"},
+        {NS_SHADER_USE_LOCAL_ID, "@builtin(local_invocation_id) ns_local_id: vec3<u32>",
+            "uint3 ns_local_id [[thread_position_in_threadgroup]]", "uint3 ns_local_id : SV_GroupThreadID"},
+        {NS_SHADER_USE_WORKGROUP_ID, "@builtin(workgroup_id) ns_workgroup_id: vec3<u32>",
+            "uint3 ns_workgroup_id [[threadgroup_position_in_grid]]", "uint3 ns_workgroup_id : SV_GroupID"},
+    };
+    for (szt i = 0; i < sizeof(ids) / sizeof(ids[0]); ++i) {
+        if (!(mask & ids[i].bit)) continue;
+        if (!first) ns_shader_cstr(&e->out, ", ");
+        ns_shader_cstr(&e->out, e->target == NS_SHADER_WGSL ? ids[i].wgsl :
+                               e->target == NS_SHADER_MSL ? ids[i].msl : ids[i].hlsl);
+        first = false;
+    }
+    return !first;
+}
+
 static ns_return_void ns_shader_emit_fn_body(ns_shader_emit *e, i32 fn_index, ns_shader_stage stage);
 
 static ns_return_void ns_shader_emit_fn(ns_shader_emit *e, i32 fn_index, ns_shader_stage stage) {
@@ -2169,10 +2309,11 @@ static ns_return_void ns_shader_emit_fn_body(ns_shader_emit *e, i32 fn_index, ns
         ns_array_push(e->locals, ((ns_shader_local){.name = s->fn.args[a].name, .t = s->fn.args[a].val.t}));
     }
 
+    u32 mask = ns_shader_fn_mask(e, fn_index);
     if (e->target == NS_SHADER_WGSL) {
         if (stage == NS_SHADER_STAGE_VERTEX) ns_shader_cstr(&e->out, "@vertex ");
         if (stage == NS_SHADER_STAGE_FRAGMENT) ns_shader_cstr(&e->out, "@fragment ");
-        if (stage == NS_SHADER_STAGE_COMPUTE) ns_shader_cstr(&e->out, "@compute @workgroup_size(8, 8, 1) ");
+        if (stage == NS_SHADER_STAGE_COMPUTE) ns_shader_cstr(&e->out, "@compute @workgroup_size(" NS_WORKGROUP_SIZE_TEXT ") ");
         ns_shader_cstr(&e->out, "fn ");
         ns_shader_str(&e->out, s->name);
         ns_shader_cstr(&e->out, "(");
@@ -2187,10 +2328,7 @@ static ns_return_void ns_shader_emit_fn_body(ns_shader_emit *e, i32 fn_index, ns
             ns_bool first_resource = ns_array_length(s->fn.args) == 0;
             ns_shader_emit_resource_list(e, &e->out, ns_shader_fn_mask(e, fn_index), true, &first_resource);
         }
-        if (stage == NS_SHADER_STAGE_COMPUTE && e->uses_global_id) {
-            if (ns_array_length(s->fn.args) > 0) ns_shader_cstr(&e->out, ", ");
-            ns_shader_cstr(&e->out, "@builtin(global_invocation_id) ns_global_id: vec3<u32>");
-        }
+        if (stage == NS_SHADER_STAGE_COMPUTE) ns_shader_emit_compute_ids(e, mask);
         if (stage == NS_SHADER_STAGE_VERTEX && e->uses_vertex_id) {
             if (ns_array_length(s->fn.args) > 0) ns_shader_cstr(&e->out, ", ");
             ns_shader_cstr(&e->out, "@builtin(vertex_index) ns_vertex_id: u32");
@@ -2242,7 +2380,7 @@ static ns_return_void ns_shader_emit_fn_body(ns_shader_emit *e, i32 fn_index, ns
         if (stage == NS_SHADER_STAGE_COMPUTE) ns_shader_cstr(&e->out, "kernel ");
     }
     if (e->target == NS_SHADER_HLSL && stage == NS_SHADER_STAGE_COMPUTE) {
-        ns_shader_cstr(&e->out, "[numthreads(8, 8, 1)]\n");
+        ns_shader_cstr(&e->out, "[numthreads(" NS_WORKGROUP_SIZE_TEXT ")]\n");
     }
     ns_shader_try(ns_shader_type_name(e, s->fn.ret, &e->out, loc));
     ns_shader_cstr(&e->out, " ");
@@ -2256,11 +2394,7 @@ static ns_return_void ns_shader_emit_fn_body(ns_shader_emit *e, i32 fn_index, ns
         if (e->target == NS_SHADER_MSL && stage != NS_SHADER_STAGE_AUTO) ns_shader_cstr(&e->out, " [[stage_in]]");
     }
     ns_bool has_hidden_arg = false;
-    if (e->target == NS_SHADER_MSL && stage == NS_SHADER_STAGE_COMPUTE && e->uses_global_id) {
-        if (ns_array_length(s->fn.args) > 0) ns_shader_cstr(&e->out, ", ");
-        ns_shader_cstr(&e->out, "uint3 ns_global_id [[thread_position_in_grid]]");
-        has_hidden_arg = true;
-    }
+    if (stage == NS_SHADER_STAGE_COMPUTE) has_hidden_arg = ns_shader_emit_compute_ids(e, mask);
     if (e->target == NS_SHADER_MSL && stage == NS_SHADER_STAGE_VERTEX && e->uses_vertex_id) {
         if (ns_array_length(s->fn.args) > 0 || has_hidden_arg) ns_shader_cstr(&e->out, ", ");
         ns_shader_cstr(&e->out, "uint ns_vertex_id [[vertex_id]]");
@@ -2315,10 +2449,6 @@ static ns_return_void ns_shader_emit_fn_body(ns_shader_emit *e, i32 fn_index, ns
     if (e->target == NS_SHADER_MSL && stage == NS_SHADER_STAGE_VERTEX && e->uses_scene_uniforms) {
         ns_shader_cstr(&e->out, ", constant ns_scene_uniforms& ns_uniforms [[buffer(1)]]");
     }
-    if (e->target == NS_SHADER_HLSL && stage == NS_SHADER_STAGE_COMPUTE && e->uses_global_id) {
-        if (ns_array_length(s->fn.args) > 0) ns_shader_cstr(&e->out, ", ");
-        ns_shader_cstr(&e->out, "uint3 ns_global_id : SV_DispatchThreadID");
-    }
     if (e->target == NS_SHADER_HLSL && stage == NS_SHADER_STAGE_VERTEX && e->uses_vertex_id) {
         if (ns_array_length(s->fn.args) > 0) ns_shader_cstr(&e->out, ", ");
         ns_shader_cstr(&e->out, "uint ns_vertex_id : SV_VertexID");
@@ -2342,7 +2472,11 @@ static ns_return_void ns_shader_emit_fn_body(ns_shader_emit *e, i32 fn_index, ns
     }
     ns_shader_cstr(&e->out, " ");
     e->indent = 0;
-    ns_shader_try(ns_shader_emit_block(e, s->fn.body));
+    const char *shared = e->target == NS_SHADER_MSL && stage == NS_SHADER_STAGE_COMPUTE &&
+                         (mask & NS_SHADER_USE_SHARED)
+        ? "threadgroup float ns_shared_f32[" NS_WORKGROUP_TEXT(NS_WORKGROUP_SHARED_F32_COUNT) "];\n"
+        : ns_null;
+    ns_shader_try(ns_shader_emit_block_with_prefix(e, s->fn.body, shared));
     ns_shader_cstr(&e->out, "\n\n");
     return ns_return_ok_void;
 }
@@ -2354,7 +2488,7 @@ static ns_return_void ns_shader_emit_glsl_wrapper(ns_shader_emit *e, ns_shader_e
     ns_ast_t *fn_node = &e->ctx->nodes[s->fn.ast];
     ns_code_loc loc = ns_shader_loc(e, fn_node);
     if (entry->stage == NS_SHADER_STAGE_COMPUTE) {
-        ns_shader_cstr(&e->out, "layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;\n\nvoid main() {\n    ");
+        ns_shader_cstr(&e->out, "layout(local_size_x = " NS_WORKGROUP_TEXT(NS_WORKGROUP_X) ", local_size_y = " NS_WORKGROUP_TEXT(NS_WORKGROUP_Y) ", local_size_z = " NS_WORKGROUP_TEXT(NS_WORKGROUP_Z) ") in;\n\nvoid main() {\n    ");
         ns_shader_str(&e->out, s->name);
         ns_shader_cstr(&e->out, "();\n}\n");
         return ns_return_ok_void;
@@ -2588,6 +2722,245 @@ static ns_return_void ns_shader_classify_entry(ns_shader_emit *e, ns_shader_entr
 // ---------------------------------------------------------------------------
 // program transpile
 // ---------------------------------------------------------------------------
+// A conservative proof of workgroup-uniform control. Constants and immutable
+// locals used here are independent of lanes; ordinary mutable variables,
+// memory loads and arbitrary helper results need a separate dataflow proof.
+static const ns_shader_local *ns_shader_control_local(ns_shader_emit *e, ns_str name) {
+    for (i32 i = (i32)ns_array_length(e->locals) - 1; i >= 0; --i) {
+        if (ns_str_equals(e->locals[i].name, name)) return &e->locals[i];
+    }
+    return ns_null;
+}
+
+static ns_bool ns_shader_name_assigned(ns_shader_emit *e, ns_str name) {
+    for (szt i = 0; i < ns_array_length(e->assigned_names); ++i) {
+        if (ns_str_equals(e->assigned_names[i], name)) return true;
+    }
+    return false;
+}
+
+static ns_bool ns_shader_uniform_expr(ns_shader_emit *e, i32 i) {
+    if (!i) return false;
+    ns_ast_t *n = &e->ctx->nodes[i];
+    switch (n->type) {
+    case NS_AST_EXPR: return ns_shader_uniform_expr(e, n->expr.body);
+    case NS_AST_UNARY_EXPR: return ns_shader_uniform_expr(e, n->unary_expr.expr);
+    case NS_AST_CAST_EXPR: return ns_shader_uniform_expr(e, n->cast_expr.expr);
+    case NS_AST_BINARY_EXPR:
+        if (n->binary_expr.op.type == NS_TOKEN_ASSIGN || n->binary_expr.op.type == NS_TOKEN_ASSIGN_OP) return false;
+        return ns_shader_uniform_expr(e, n->binary_expr.left) && ns_shader_uniform_expr(e, n->binary_expr.right);
+    case NS_AST_PRIMARY_EXPR: {
+        ns_token_t token = n->primary_expr.token;
+        if (token.type == NS_TOKEN_INT_LITERAL || token.type == NS_TOKEN_FLT_LITERAL ||
+            token.type == NS_TOKEN_TRUE || token.type == NS_TOKEN_FALSE) return true;
+        if (token.type != NS_TOKEN_IDENTIFIER) return false;
+        const ns_shader_local *local = ns_shader_control_local(e, token.val);
+        return local ? local->uniform : ns_shader_lit_symbol(e, token.val) != ns_null;
+    }
+    case NS_AST_MEMBER_EXPR:
+        return n->member_expr.rt.kind == NS_MEMBER_CACHE_ENUM;
+    case NS_AST_CALL_EXPR: {
+        ns_ast_t *callee = &e->ctx->nodes[n->call_expr.callee];
+        if (callee->type != NS_AST_PRIMARY_EXPR) return false;
+        ns_str name = callee->primary_expr.token.val;
+        return ns_shader_workgroup_use(name) == NS_SHADER_USE_WORKGROUP_ID ||
+               (ns_str_equals_STR(name, "shader_root_f32") && ns_shader_uniform_expr(e, n->next));
+    }
+    default: return false;
+    }
+}
+
+typedef struct ns_shader_control {
+    i32 barrier;
+    ns_bool divergent_return, divergent_break, divergent_continue;
+    ns_bool writes_iterator;
+} ns_shader_control;
+
+static ns_return_void ns_shader_divergent_barrier(ns_shader_emit *e, i32 i) {
+    return ns_return_error(void, ns_shader_loc(e, &e->ctx->nodes[i]), NS_ERR_EVAL,
+        "shader: workgroup barrier must be reached in uniform control flow by every lane.");
+}
+
+static ns_return_void ns_shader_check_barrier_expr(ns_shader_emit *e, i32 i, ns_bool varying, ns_shader_control *flow) {
+    if (!i) return ns_return_ok_void;
+    ns_ast_t *n = &e->ctx->nodes[i];
+    switch (n->type) {
+    case NS_AST_EXPR: return ns_shader_check_barrier_expr(e, n->expr.body, varying, flow);
+    case NS_AST_CAST_EXPR: return ns_shader_check_barrier_expr(e, n->cast_expr.expr, varying, flow);
+    case NS_AST_UNARY_EXPR: return ns_shader_check_barrier_expr(e, n->unary_expr.expr, varying, flow);
+    case NS_AST_MEMBER_EXPR: return ns_shader_check_barrier_expr(e, n->member_expr.left, varying, flow);
+    case NS_AST_INDEX_EXPR:
+        ns_shader_try(ns_shader_check_barrier_expr(e, n->index_expr.table, varying, flow));
+        return ns_shader_check_barrier_expr(e, n->index_expr.expr, varying, flow);
+    case NS_AST_BINARY_EXPR: {
+        if (n->binary_expr.op.type == NS_TOKEN_ASSIGN || n->binary_expr.op.type == NS_TOKEN_ASSIGN_OP) {
+            ns_ast_t *lhs = &e->ctx->nodes[n->binary_expr.left];
+            while (lhs->type == NS_AST_EXPR) lhs = &e->ctx->nodes[lhs->expr.body];
+            if (lhs->type == NS_AST_PRIMARY_EXPR) {
+                ns_str name = lhs->primary_expr.token.val;
+                if (e->collecting_assignments) {
+                    if (!ns_shader_name_assigned(e, name)) ns_array_push(e->assigned_names, name);
+                } else {
+                    const ns_shader_local *local = ns_shader_control_local(e, name);
+                    if (local && local->iterator) flow->writes_iterator = true;
+                }
+            }
+        }
+        ns_shader_try(ns_shader_check_barrier_expr(e, n->binary_expr.left, varying, flow));
+        ns_bool short_circuit = n->binary_expr.op.type == NS_TOKEN_LOGIC_OP &&
+                                !ns_shader_uniform_expr(e, n->binary_expr.left);
+        return ns_shader_check_barrier_expr(e, n->binary_expr.right, varying || short_circuit, flow);
+    }
+    case NS_AST_CALL_EXPR: {
+        ns_ast_t *callee = &e->ctx->nodes[n->call_expr.callee];
+        if (callee->type == NS_AST_PRIMARY_EXPR) {
+            ns_str name = callee->primary_expr.token.val;
+            u32 use = ns_shader_workgroup_use(name);
+            if (!ns_shader_find_builtin(name)) {
+                ns_symbol *symbol = ns_shader_callee(e, n, name);
+                if (symbol) use |= ns_shader_fn_mask(e, (i32)(symbol - e->vm->symbols));
+            }
+            if (!e->collecting_assignments && (use & NS_SHADER_USE_BARRIER)) {
+                if (varying) return ns_shader_divergent_barrier(e, i);
+                if (!flow->barrier) flow->barrier = i;
+            }
+        }
+        i32 arg = n->next;
+        for (i32 a = 0; a < n->call_expr.arg_count; ++a) {
+            ns_shader_try(ns_shader_check_barrier_expr(e, arg, varying, flow));
+            arg = e->ctx->nodes[arg].next;
+        }
+        return ns_return_ok_void;
+    }
+    case NS_AST_DESIG_EXPR: {
+        i32 field = n->next;
+        for (i32 f = 0; f < n->desig_expr.count; ++f) {
+            ns_ast_t *arg = &e->ctx->nodes[field];
+            ns_shader_try(ns_shader_check_barrier_expr(e, arg->field_def.expr, varying, flow));
+            field = arg->next;
+        }
+        return ns_return_ok_void;
+    }
+    default: return ns_return_ok_void;
+    }
+}
+
+static void ns_shader_merge_control(ns_shader_control *flow, ns_shader_control child) {
+    if (!flow->barrier) flow->barrier = child.barrier;
+    flow->divergent_return |= child.divergent_return;
+    flow->divergent_break |= child.divergent_break;
+    flow->divergent_continue |= child.divergent_continue;
+    flow->writes_iterator |= child.writes_iterator;
+}
+
+static ns_return_void ns_shader_check_barrier_stmt(ns_shader_emit *e, i32 i, ns_bool varying, ns_shader_control *flow) {
+    if (!i) return ns_return_ok_void;
+    varying |= flow->divergent_return || flow->divergent_break || flow->divergent_continue;
+    ns_ast_t *n = &e->ctx->nodes[i];
+    i32 mark = (i32)ns_array_length(e->locals);
+    switch (n->type) {
+    case NS_AST_COMPOUND_STMT: {
+        i32 stmt = n->next;
+        for (i32 j = 0; j < n->compound_stmt.count; ++j) {
+            ns_shader_try(ns_shader_check_barrier_stmt(e, stmt, varying, flow));
+            stmt = e->ctx->nodes[stmt].next;
+        }
+        ns_array_set_length(e->locals, mark);
+        return ns_return_ok_void;
+    }
+    case NS_AST_VAR_DEF: {
+        ns_shader_try(ns_shader_check_barrier_expr(e, n->var_def.expr, varying, flow));
+        ns_str name = n->var_def.name.val;
+        ns_bool uniform = !ns_shader_name_assigned(e, name) && ns_shader_uniform_expr(e, n->var_def.expr);
+        ns_array_push(e->locals, ((ns_shader_local){.name = name, .uniform = n->var_def.is_lit || uniform}));
+        return ns_return_ok_void;
+    }
+    case NS_AST_ASSERT_STMT:
+        return ns_shader_check_barrier_expr(e, n->assert_stmt.expr, varying, flow);
+    case NS_AST_JUMP_STMT:
+        ns_shader_try(ns_shader_check_barrier_expr(e, n->jump_stmt.expr, varying, flow));
+        flow->divergent_return |= varying && n->jump_stmt.label.type == NS_TOKEN_RETURN;
+        flow->divergent_break |= varying && n->jump_stmt.label.type == NS_TOKEN_BREAK;
+        flow->divergent_continue |= varying && n->jump_stmt.label.type == NS_TOKEN_CONTINUE;
+        return ns_return_ok_void;
+    case NS_AST_IF_STMT: {
+        i32 cond = n->if_stmt.condition;
+        ns_shader_try(ns_shader_check_barrier_expr(e, cond, varying, flow));
+        ns_bool branch_varying = varying || !ns_shader_uniform_expr(e, cond);
+        ns_shader_control then_flow = {0}, else_flow = {0};
+        ns_shader_try(ns_shader_check_barrier_stmt(e, n->if_stmt.body, branch_varying, &then_flow));
+        ns_array_set_length(e->locals, mark);
+        ns_shader_try(ns_shader_check_barrier_stmt(e, n->if_stmt.else_body, branch_varying, &else_flow));
+        ns_array_set_length(e->locals, mark);
+        ns_shader_merge_control(flow, then_flow);
+        ns_shader_merge_control(flow, else_flow);
+        return ns_return_ok_void;
+    }
+    case NS_AST_FOR_STMT:
+    case NS_AST_LOOP_STMT: {
+        ns_shader_control loop = {0};
+        ns_bool uniform;
+        i32 body;
+        if (n->type == NS_AST_FOR_STMT) {
+            ns_ast_t *gen = &e->ctx->nodes[n->for_stmt.generator];
+            ns_shader_try(ns_shader_check_barrier_expr(e, gen->gen_expr.from, varying, flow));
+            uniform = ns_shader_uniform_expr(e, gen->gen_expr.from) && ns_shader_uniform_expr(e, gen->gen_expr.to);
+            ns_shader_try(ns_shader_check_barrier_expr(e, gen->gen_expr.to, varying || !uniform, &loop));
+            ns_str name = gen->gen_expr.name.val;
+            ns_array_push(e->locals, ((ns_shader_local){.name = name, .iterator = true,
+                .uniform = uniform && !ns_shader_name_assigned(e, name)}));
+            body = n->for_stmt.body;
+        } else {
+            uniform = ns_shader_uniform_expr(e, n->loop_stmt.condition);
+            ns_shader_try(ns_shader_check_barrier_expr(e, n->loop_stmt.condition, varying || !uniform, &loop));
+            body = n->loop_stmt.body;
+        }
+        ns_shader_try(ns_shader_check_barrier_stmt(e, body, varying || !uniform, &loop));
+        ns_array_set_length(e->locals, mark);
+        if (loop.barrier && (loop.divergent_return || loop.divergent_break || loop.writes_iterator)) {
+            return ns_shader_divergent_barrier(e, loop.barrier);
+        }
+        // A break or continue stays inside this loop. A return can prevent
+        // a lane from reaching a later barrier in the containing function.
+        loop.divergent_break = false;
+        loop.divergent_continue = false;
+        ns_shader_merge_control(flow, loop);
+        return ns_return_ok_void;
+    }
+    default: return ns_shader_check_barrier_expr(e, i, varying, flow);
+    }
+}
+
+static ns_return_void ns_shader_check_barrier_fn(ns_shader_emit *e, i32 fn_index) {
+    ns_symbol *fn = &e->vm->symbols[fn_index];
+    ns_ast_ctx *outer = ns_shader_enter_unit(e, fn);
+    ns_array_set_length(e->locals, 0);
+    for (szt i = 0; i < ns_array_length(fn->fn.args); ++i) {
+        ns_array_push(e->locals, ((ns_shader_local){.name = fn->fn.args[i].name}));
+    }
+    ns_shader_control flow = {0};
+    e->collecting_assignments = true;
+    ns_return_void checked = ns_shader_check_barrier_stmt(e, fn->fn.body, false, &flow);
+    e->collecting_assignments = false;
+    if (!ns_return_is_error(checked)) {
+        flow = (ns_shader_control){0};
+        checked = ns_shader_check_barrier_stmt(e, fn->fn.body, false, &flow);
+    }
+    ns_array_free(e->assigned_names);
+    e->ctx = outer;
+    ns_array_set_length(e->locals, 0);
+    return checked;
+}
+
+static ns_return_void ns_shader_check_barriers(ns_shader_emit *e) {
+    for (szt i = 0; i < ns_array_length(e->fn_uses); ++i) {
+        if (e->fn_uses[i].mask & NS_SHADER_USE_BARRIER) {
+            ns_shader_try(ns_shader_check_barrier_fn(e, e->fn_uses[i].fn_index));
+        }
+    }
+    return ns_return_ok_void;
+}
+
 ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_entry_desc *entries, i32 count, ns_shader_target target) {
     if (target == NS_SHADER_TARGET_UNKNOWN) {
         return ns_return_error(str, ns_code_loc_nil, NS_ERR_EVAL, "shader: unknown target, expected msl | glsl | hlsl | wgsl.");
@@ -2674,12 +3047,38 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
         if (ns_return_is_error(r)) ns_shader_fail(r);
     }
 
+    for (i32 i = 0, l = (i32)ns_array_length(e.entries); i < l; ++i) {
+        ns_shader_entry_desc entry = e.entries[i];
+        u32 mask = ns_shader_fn_mask(&e, entry.fn_index);
+        if ((mask & NS_SHADER_USE_WORKGROUP) && entry.stage != NS_SHADER_STAGE_COMPUTE) {
+            ns_symbol *fn = &vm->symbols[entry.fn_index];
+            ns_return_void r = ns_return_error(void, ns_ast_state_loc(ctx, ctx->nodes[fn->fn.ast].state),
+                                               NS_ERR_EVAL, "shader: workgroup intrinsics require a compute entry.");
+            ns_shader_fail(r);
+        }
+    }
+    ns_return_void checked = ns_shader_check_barriers(&e);
+    if (ns_return_is_error(checked)) ns_shader_fail(checked);
+
     // header
     ns_shader_cstr(&e.out, "// generated by ns_shader (");
     ns_shader_str(&e.out, ns_shader_target_name(target));
     ns_shader_cstr(&e.out, ")\n");
     if (target == NS_SHADER_MSL) ns_shader_cstr(&e.out, "#include <metal_stdlib>\nusing namespace metal;\n\n");
     if (target == NS_SHADER_GLSL_VULKAN) ns_shader_cstr(&e.out, "#version 450\n\n");
+    if (target == NS_SHADER_MSL && (e.compute_use & NS_SHADER_USE_WORKGROUP)) ns_shader_cstr(&e.out, NS_WORKGROUP_METAL_MARKER "\n");
+    if (e.compute_use & NS_SHADER_USE_SHARED) {
+        if (target == NS_SHADER_WGSL) {
+            ns_shader_cstr(&e.out, "var<workgroup> ns_shared_f32: array<f32, "
+                           NS_WORKGROUP_TEXT(NS_WORKGROUP_SHARED_F32_COUNT) ">;\n\n");
+        } else if (target == NS_SHADER_GLSL_VULKAN) {
+            ns_shader_cstr(&e.out, "shared float ns_shared_f32["
+                           NS_WORKGROUP_TEXT(NS_WORKGROUP_SHARED_F32_COUNT) "];\n\n");
+        } else if (target == NS_SHADER_HLSL) {
+            ns_shader_cstr(&e.out, "groupshared float ns_shared_f32["
+                           NS_WORKGROUP_TEXT(NS_WORKGROUP_SHARED_F32_COUNT) "];\n\n");
+        }
+    }
     // A GLSL vertex fn reads the vertex id through the same name MSL declares
     // as a hidden entry parameter; here it is a file-scope value the wrapper's
     // main fills in before the call.
@@ -2938,6 +3337,78 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
             "}\n\n");
     }
 
+    if (e.compute_use & NS_SHADER_USE_F16) {
+        if (target == NS_SHADER_WGSL) {
+            ns_shader_cstr(&e.out,
+                "fn ns_decode_f16(word: u32, lane: i32) -> f32 {\n"
+                "    let bits = word >> u32(lane * 16);\n"
+                "    if ((bits & 31744u) == 0u) {\n"
+                "        let magnitude = f32(bits & 1023u) * 0.000000059604644775390625;\n"
+                "        return bitcast<f32>(bitcast<u32>(magnitude) | ((bits & 32768u) << 16u));\n"
+                "    }\n"
+                "    return unpack2x16float(word)[lane]; // ns optional shader-f16\n"
+                "}\n");
+        } else {
+            const char *bitcast = target == NS_SHADER_MSL ? "as_type<float>" :
+                                  target == NS_SHADER_GLSL_VULKAN ? "uintBitsToFloat" : "asfloat";
+            const char *to_bits = target == NS_SHADER_MSL ? "as_type<uint>" :
+                                  target == NS_SHADER_GLSL_VULKAN ? "floatBitsToUint" : "asuint";
+            ns_shader_cstr(&e.out, "float ns_decode_f16(uint word, int lane) {\n"
+                "    uint bits = word >> (lane * 16);\n"
+                "    if ((bits & 31744u) == 0u) {\n"
+                "        float magnitude = float(bits & 1023u) * 0.000000059604644775390625;\n"
+                "        return ");
+            ns_shader_cstr(&e.out, bitcast);
+            ns_shader_cstr(&e.out, "(");
+            ns_shader_cstr(&e.out, to_bits);
+            ns_shader_cstr(&e.out, "(magnitude) | ((bits & 32768u) << 16));\n"
+                "    }\n    return ");
+            if (target == NS_SHADER_MSL) ns_shader_cstr(&e.out, "float(as_type<half2>(word)[lane])");
+            else if (target == NS_SHADER_GLSL_VULKAN) ns_shader_cstr(&e.out, "unpackHalf2x16(word)[lane]");
+            else ns_shader_cstr(&e.out, "f16tof32(bits & 65535u)");
+            ns_shader_cstr(&e.out, ";\n}\n");
+        }
+    }
+    if (e.compute_use & NS_SHADER_USE_BF16) {
+        if (target == NS_SHADER_WGSL) {
+            ns_shader_cstr(&e.out, "fn ns_decode_bf16(word: u32, lane: i32) -> f32 { "
+                "return bitcast<f32>((word >> u32(lane * 16)) << 16u); }\n");
+        } else {
+            const char *bitcast = target == NS_SHADER_MSL ? "as_type<float>" :
+                                  target == NS_SHADER_GLSL_VULKAN ? "uintBitsToFloat" : "asfloat";
+            ns_shader_cstr(&e.out, "float ns_decode_bf16(uint word, int lane) { return ");
+            ns_shader_cstr(&e.out, bitcast);
+            ns_shader_cstr(&e.out, "((word >> (lane * 16)) << 16); }\n");
+        }
+    }
+    for (i32 format = 0; format < 2; ++format) {
+        u32 mask = format == 0 ? NS_SHADER_USE_F16 : NS_SHADER_USE_BF16;
+        if (!(e.compute_use & mask)) continue;
+        const char *load = format == 0 ? "ns_read_f16" : "ns_read_bf16";
+        const char *decode = format == 0 ? "ns_decode_f16" : "ns_decode_bf16";
+        if (target == NS_SHADER_MSL) {
+            ns_shader_cstr(&e.out, "float ");
+            ns_shader_cstr(&e.out, load);
+            ns_shader_cstr(&e.out, "(device const int* data, int i) { return ");
+            ns_shader_cstr(&e.out, decode);
+            ns_shader_cstr(&e.out, "(uint(data[i / 2]), i & 1); }\n");
+            continue;
+        }
+        for (i32 slot = 0, count = (i32)ns_array_length(e.storage_buffers); slot < count; ++slot) {
+            i32 index = e.storage_buffers[slot];
+            ns_shader_cstr(&e.out, target == NS_SHADER_WGSL ? "fn " : "float ");
+            ns_shader_cstr(&e.out, load);
+            ns_shader_cstr(&e.out, "_");
+            ns_shader_i32(&e.out, index);
+            ns_shader_cstr(&e.out, target == NS_SHADER_WGSL ? "(i: i32) -> f32 { return " : "(int i) { return ");
+            ns_shader_cstr(&e.out, decode);
+            ns_shader_cstr(&e.out, target == NS_SHADER_WGSL ? "(u32(ns_storage_buffer_" : "(uint(ns_storage_buffer_");
+            ns_shader_i32(&e.out, index);
+            ns_shader_cstr(&e.out, target == NS_SHADER_HLSL ? ".Load((i / 2) * 4)), i & 1); }\n" :
+                           "[i / 2]), i & 1); }\n");
+        }
+    }
+
     // structs (dependency order), helper fns (callees first), entries
     for (i32 i = 0, l = (i32)ns_array_length(e.structs); i < l; ++i) {
         ns_return_void r = ns_shader_emit_struct(&e, e.structs[i]);
@@ -2979,6 +3450,28 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
 ns_return_str ns_shader_transpile(ns_vm *vm, ns_ast_ctx *ctx, i32 fn_index, ns_shader_target target, ns_shader_stage stage) {
     ns_shader_entry_desc entry = {.fn_index = fn_index, .stage = stage};
     return ns_shader_transpile_program(vm, ctx, &entry, 1, target);
+}
+
+ns_return_bool ns_shader_check_workgroups(ns_vm *vm, ns_ast_ctx *ctx) {
+    const ns_str barrier = ns_str_cstr("shader_workgroup_barrier");
+    if (!ns_vm_find_symbol(vm, barrier, false)) return ns_return_ok(bool, true);
+
+    ns_shader_emit e = {.vm = vm, .ctx = ctx, .control_only = true};
+    ns_return_void checked = ns_return_ok_void;
+    for (i32 i = 0, count = (i32)ns_array_length(vm->symbols); i < count; ++i) {
+        ns_symbol *fn = &vm->symbols[i];
+        if (fn->type != NS_SYMBOL_FN || fn->fn.fn.t.ref || !ns_shader_in_unit(ctx, fn) ||
+            !ns_str_starts_with(fn->name, ns_str_cstr("cs_"))) continue;
+        checked = ns_shader_collect_fn(&e, i, true, 0);
+        if (ns_return_is_error(checked)) break;
+    }
+    if (!ns_return_is_error(checked)) checked = ns_shader_check_barriers(&e);
+    ns_array_free(e.fns);
+    ns_array_free(e.fn_visit);
+    ns_shader_free_fn_uses(e.fn_uses);
+    ns_array_free(e.locals);
+    if (ns_return_is_error(checked)) return ns_return_change_type(bool, checked);
+    return ns_return_ok(bool, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -3103,6 +3596,7 @@ typedef struct ns_shader_host {
     f32 *write;
     f32 *write_secondary;
     f32 *buffers[32];
+    u32 *packed[32];
     szt buffer_lengths[32];
     i32 width, height;
     f32 root[NS_SHADER_ROOT_WORDS];
@@ -3118,12 +3612,68 @@ static i32 ns_shader_host_texel(i32 x, i32 y) {
 }
 
 static ns_return_bool ns_shader_host_vm_call(ns_vm *vm, ns_str name, ns_call *call) {
+    u32 use = ns_shader_workgroup_use(name);
+    i32 local[3], group[3];
+    f32 *shared = ns_task_shader_lane(vm, local, group);
+    if (use) {
+        if (!shared) return ns_return_error(bool, vm->loc, NS_ERR_EVAL, "shader: workgroup intrinsics need shader_host_workgroup on CPU.");
+        if (use == NS_SHADER_USE_LOCAL_ID || use == NS_SHADER_USE_WORKGROUP_ID) {
+            i32 axis = name.data[name.len - 1] - 'x';
+            call->ret = (ns_value){.t = ns_type_i32, .i32 = use == NS_SHADER_USE_LOCAL_ID ? local[axis] : group[axis]};
+        } else if (use == NS_SHADER_USE_SHARED) {
+            i32 index = ns_eval_number_i32(vm, vm->symbol_stack[call->arg_offset].val);
+            if (index < 0 || index >= NS_WORKGROUP_SHARED_F32_COUNT) {
+                return ns_return_error(bool, vm->loc, NS_ERR_EVAL, "shader: workgroup shared index is out of bounds.");
+            }
+            if (ns_str_equals_STR(name, "shader_shared_f32")) {
+                call->ret = (ns_value){.t = ns_type_f32, .f32 = shared[index]};
+            } else {
+                shared[index] = ns_eval_number_f32(vm, vm->symbol_stack[call->arg_offset + 1].val);
+                call->ret = ns_nil;
+            }
+        } else {
+            // Suspending may reallocate the call-stack array on another lane.
+            // The task runtime restores this lane before we access vm again.
+            if (!ns_task_shader_barrier(vm)) {
+                return ns_return_error(bool, vm->loc, NS_ERR_EVAL, "shader: workgroup lanes did not reach the same barrier.");
+            }
+            ns_array_last(vm->call_stack)->ret = ns_nil;
+        }
+        return ns_return_ok(bool, true);
+    }
     if (ns_str_equals(name, ns_str_cstr("shader_host_buffer"))) {
         i32 index = ns_eval_number_i32(vm, vm->symbol_stack[call->arg_offset].val);
         f32 *values = (f32 *)ns_eval_array_raw(vm, vm->symbol_stack[call->arg_offset + 1].val);
         ns_bool ok = index >= 0 && index < 32 && values;
-        if (ok) { _host.buffers[index] = values; _host.buffer_lengths[index] = ns_array_length(values); }
+        if (ok) { _host.buffers[index] = values; _host.packed[index] = ns_null; _host.buffer_lengths[index] = ns_array_length(values); }
         call->ret = (ns_value){.t = ns_type_bool, .b = ok};
+        return ns_return_ok(bool, true);
+    }
+    if (ns_str_equals_STR(name, "shader_host_buffer_u32")) {
+        i32 slot = ns_eval_number_i32(vm, vm->symbol_stack[call->arg_offset].val);
+        u32 *words = (u32 *)ns_eval_array_raw(vm, vm->symbol_stack[call->arg_offset + 1].val);
+        ns_bool ok = slot >= 0 && slot < 32 && words;
+        if (ok) {
+            _host.packed[slot] = words;
+            _host.buffers[slot] = ns_null;
+            _host.buffer_lengths[slot] = ns_array_length(words);
+        }
+        call->ret = (ns_value){.t = ns_type_bool, .b = ok};
+        return ns_return_ok(bool, true);
+    }
+    u32 packed_use = ns_shader_packed_use(name);
+    if (packed_use) {
+        i32 slot = ns_eval_number_i32(vm, vm->symbol_stack[call->arg_offset].val);
+        i32 index = ns_eval_number_i32(vm, vm->symbol_stack[call->arg_offset + 1].val);
+        u32 bits = 0;
+        if (slot >= 0 && slot < 32 && _host.packed[slot] && index >= 0 &&
+            (szt)(index / 2) < _host.buffer_lengths[slot]) {
+            bits = (_host.packed[slot][index / 2] >> ((index & 1) * 16)) & 0xffffu;
+        }
+        u32 word = ns_rt_widen_storage16((u16)bits, packed_use == NS_SHADER_USE_BF16);
+        f32 value;
+        memcpy(&value, &word, sizeof(value));
+        call->ret = (ns_value){.t = ns_type_f32, .f32 = value};
         return ns_return_ok(bool, true);
     }
     if (ns_str_equals(name, ns_str_cstr("shader_buffer_f32")) ||
@@ -3207,7 +3757,10 @@ static ns_return_bool ns_shader_host_vm_call(ns_vm *vm, ns_str name, ns_call *ca
     ns_bool global_y = ns_str_equals(name, ns_str_cstr("shader_global_id_y"));
     ns_bool global_z = ns_str_equals(name, ns_str_cstr("shader_global_id_z"));
     if (global_x || global_y || global_z) {
-        call->ret = (ns_value){.t = ns_type_i32, .i32 = _host.global_id[global_x ? 0 : global_y ? 1 : 2]};
+        i32 axis = global_x ? 0 : global_y ? 1 : 2;
+        const i32 size[] = {NS_WORKGROUP_X, NS_WORKGROUP_Y, NS_WORKGROUP_Z};
+        i32 id = shared ? group[axis] * size[axis] + local[axis] : _host.global_id[axis];
+        call->ret = (ns_value){.t = ns_type_i32, .i32 = id};
         return ns_return_ok(bool, true);
     }
     if (ns_str_equals(name, ns_str_cstr("shader_root_f32"))) {
@@ -3290,7 +3843,33 @@ ns_return_bool ns_shader_vm_call(ns_vm *vm, ns_ast_ctx *ctx) {
     ns_call *call = ns_array_last(vm->call_stack);
     ns_str name = call->callee->name;
 
-    if (ns_str_starts_with(name, ns_str_cstr("shader_host_")) || ns_str_starts_with(name, ns_str_cstr("shader_global_id_")) ||
+    if (ns_str_equals_STR(name, "shader_host_workgroup")) {
+        ns_value f = vm->symbol_stack[call->arg_offset].val;
+        if (!ns_type_is(f.t, NS_TYPE_FN)) {
+            return ns_return_error(bool, vm->loc, NS_ERR_EVAL, "shader: shader_host_workgroup requires a compute fn.");
+        }
+        i32 fn = (i32)ns_type_index(f.t);
+        if (fn < 0 || fn >= (i32)ns_array_length(vm->symbols) || vm->symbols[fn].type != NS_SYMBOL_FN) {
+            return ns_return_error(bool, vm->loc, NS_ERR_EVAL, "shader: shader_host_workgroup requires a concrete compute fn.");
+        }
+        const i32 size[] = {NS_WORKGROUP_X, NS_WORKGROUP_Y, NS_WORKGROUP_Z};
+        i32 id[3];
+        for (i32 i = 0; i < 3; ++i) {
+            id[i] = ns_eval_number_i32(vm, vm->symbol_stack[call->arg_offset + 1 + i].val);
+            if (id[i] < 0 || id[i] > (INT32_MAX - size[i] + 1) / size[i]) {
+                return ns_return_error(bool, vm->loc, NS_ERR_EVAL, "shader: workgroup ID is out of bounds.");
+            }
+        }
+        ns_ast_ctx *unit = vm->symbols[fn].fn.ctx ? vm->symbols[fn].fn.ctx : ctx;
+        ns_return_str shader = ns_shader_transpile(vm, unit, fn, NS_SHADER_WGSL, NS_SHADER_STAGE_COMPUTE);
+        if (ns_return_is_error(shader)) return ns_return_change_type(bool, shader);
+        ns_array_free(shader.r.data);
+        ns_bool ok = ns_task_run_shader_workgroup(vm, unit, fn, id);
+        ns_array_last(vm->call_stack)->ret = (ns_value){.t = ns_type_bool, .b = ok};
+        return ns_return_ok(bool, true);
+    }
+
+    if (ns_shader_workgroup_use(name) || ns_shader_packed_use(name) || ns_str_starts_with(name, ns_str_cstr("shader_host_")) || ns_str_starts_with(name, ns_str_cstr("shader_global_id_")) ||
         ns_str_equals(name, ns_str_cstr("shader_root_f32")) || ns_str_equals(name, ns_str_cstr("shader_read_texture")) ||
         ns_str_equals(name, ns_str_cstr("shader_write_texture")) || ns_str_equals(name, ns_str_cstr("shader_write_texture_secondary")) || ns_str_equals(name, ns_str_cstr("shader_buffer_i32")) ||
         ns_str_equals(name, ns_str_cstr("shader_buffer_store_i32")) ||

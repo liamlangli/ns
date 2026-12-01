@@ -1,0 +1,58 @@
+use shader
+
+lit REDUCE_WIDTH = 17
+lit REDUCE_HEIGHT = 9
+lit REDUCE_INPUT_COUNT = REDUCE_WIDTH * REDUCE_HEIGHT
+lit REDUCE_GROUP_X = 3
+lit REDUCE_GROUP_Y = 2
+lit REDUCE_OUTPUT_COUNT = 8
+lit REDUCE_SENTINEL = -4096.0
+
+fn cs_reduction() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let value = 0.0
+    // Padded lanes contribute zero and still participate in every barrier.
+    if x < REDUCE_WIDTH && y < REDUCE_HEIGHT {
+        value = shader_buffer_f32(0, y * REDUCE_WIDTH + x)
+    }
+    let lane = workgroup_lane()
+    let sum = workgroup_reduce_f32(lane, 0, value, false)
+    if lane == 0 {
+        let group = shader_workgroup_id_y() * REDUCE_GROUP_X + shader_workgroup_id_x()
+        shader_buffer_store_f32(1, group, sum)
+    }
+}
+
+fn reduction_input() [f32] {
+    let data = [f32](REDUCE_INPUT_COUNT)
+    for i in 0 to REDUCE_INPUT_COUNT {
+        data[i] = (i % 19 - 9) as f32 * 0.5
+    }
+    return data
+}
+
+fn reduction_output() [f32] {
+    let data = [f32](REDUCE_OUTPUT_COUNT)
+    for i in 0 to REDUCE_OUTPUT_COUNT {
+        data[i] = REDUCE_SENTINEL
+    }
+    return data
+}
+
+fn reduction_verify(data: [f32]) {
+    let expected = reduction_output()
+    for y in 0 to REDUCE_HEIGHT {
+        for x in 0 to REDUCE_WIDTH {
+            let group = (y / 8) * REDUCE_GROUP_X + x / 8
+            let i = y * REDUCE_WIDTH + x
+            if x % 8 == 0 && y % 8 == 0 {
+                expected[group] = 0.0
+            }
+            expected[group] = expected[group] + (i % 19 - 9) as f32 * 0.5
+        }
+    }
+    for i in 0 to REDUCE_OUTPUT_COUNT {
+        assert data[i] == expected[i]
+    }
+}

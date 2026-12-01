@@ -401,6 +401,7 @@ test: $(NS_TEST_TARGETS) $(TARGET) std
 	$(NS_BINDIR)/ns_expr_test
 	$(NS_BINDIR)/ns_compile_test
 	$(NS_BINDIR)/ns_shader_test
+	sh test/ns_workgroup_check_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	$(NS_BINDIR)/ns_ssa_test
 	$(NS_BINDIR)/ns_cpu_test
 	$(NS_BINDIR)/ns_compile_gpu_test
@@ -426,6 +427,7 @@ test: $(NS_TEST_TARGETS) $(TARGET) std
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) run --cpu test/shader_float_buffer_test.ns
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) build --exe test/shader_float_buffer_test.ns -o $(NS_BINDIR)/shader_float_buffer_test
 	$(NS_BINDIR)/shader_float_buffer_test
+	sh test/compute_parity/run.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	NS_REQUIRE_COOK_TESTS=$${NS_REQUIRE_COOK_TESTS:-0} python3 test/ns_cook_test.py
 	sh nscode/ns_lens/test/batch_native_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_project_cli_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
@@ -444,6 +446,7 @@ test: $(NS_TEST_TARGETS) $(TARGET) std
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_tex
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_vision
 	sh nscode/ns_tex/test/integration.sh
+	sh test/ns_check_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_wasm_project_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_cross_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/storage_apple_compile.sh

@@ -1,0 +1,79 @@
+use gpu
+
+fn upload_ml_buffer(data: [f32], label: str) u64 {
+    let bytes = (data.len * 4) as u64
+    let address = gpu_malloc(bytes, GPU_MEM_SHARED, label)
+    assert address != 0ul
+    gpu_write(address, data, bytes)
+    return address
+}
+
+fn dispatch_softmax(shape: softmax_case, input: [f32]) compute_dispatch {
+    let shader = gpu_shader_compute(cs_softmax).resource_id
+    assert shader != 0u
+    let a = upload_ml_buffer(input, "softmax logits with row padding")
+    let out = upload_ml_buffer(filled_f32(shape.rows * shape.output_stride, ML_OUTPUT_SENTINEL), "softmax probability readback")
+    gpu_set_shader(shader)
+    gpu_set_storage_at(0, a)
+    gpu_set_storage_at(1, out)
+    gpu_set_root_data(softmax_root(shape), 16ul)
+    gpu_dispatch("f32 row softmax", TILE_WIDTH, shape.rows * TILE_WIDTH, 1)
+    gpu_commit()
+    return compute_dispatch(a, 0ul, out, shader)
+}
+
+fn upload_packed_buffer(data: [u32], label: str) u64 {
+    let bytes = (data.len * 4) as u64
+    let address = gpu_malloc(bytes, GPU_MEM_SHARED, label)
+    assert address != 0ul
+    gpu_write(address, data, bytes)
+    return address
+}
+
+fn run_matmul_buffers(shape: matmul_case, shader: u32, a: u64, b: u64) compute_dispatch {
+    assert shader != 0u
+    let out = upload_ml_buffer(filled_f32(matmul_output_count(shape), ML_OUTPUT_SENTINEL), "matmul matrix c readback")
+    gpu_set_shader(shader)
+    gpu_set_storage_at(0, a)
+    gpu_set_storage_at(1, b)
+    gpu_set_storage_at(2, out)
+    gpu_set_root_data(matmul_root(shape), 24ul)
+    gpu_dispatch("tiled matmul with f32 accumulation", shape.columns, shape.rows, 1)
+    gpu_commit()
+    return compute_dispatch(a, b, out, shader)
+}
+
+fn dispatch_matmul(shape: matmul_case, a_data: [f32], b_data: [f32]) compute_dispatch {
+    let shader = gpu_shader_compute(cs_tiled_matmul).resource_id
+    let a = upload_ml_buffer(a_data, "matmul matrix a with row padding")
+    let b = upload_ml_buffer(b_data, "matmul matrix b with row padding")
+    return run_matmul_buffers(shape, shader, a, b)
+}
+
+fn dispatch_packed_matmul(shape: matmul_case, a_data: [f32], b_data: [f32], format: i32) compute_dispatch {
+    let shader = 0u
+    if format == MATMUL_F16 {
+        shader = gpu_shader_compute(cs_tiled_matmul_f16).resource_id
+    } else {
+        shader = gpu_shader_compute(cs_tiled_matmul_bf16).resource_id
+    }
+    let a = upload_packed_buffer(pack_matmul(a_data, format), "matmul packed matrix a")
+    let b = upload_packed_buffer(pack_matmul(b_data, format), "matmul packed matrix b")
+    return run_matmul_buffers(shape, shader, a, b)
+}
+
+fn dispatch_packed_decode() compute_dispatch {
+    let shader = gpu_shader_compute(cs_packed_decode).resource_id
+    assert shader != 0u
+    let a = upload_packed_buffer(packed_decode_input(MATMUL_F16), "binary16 decoder edge cases")
+    let b = upload_packed_buffer(packed_decode_input(MATMUL_BF16), "bfloat16 decoder edge cases")
+    let decoded = [f32](12)
+    let out = upload_ml_buffer(decoded, "packed decoder readback")
+    gpu_set_shader(shader)
+    gpu_set_storage_at(0, a)
+    gpu_set_storage_at(1, b)
+    gpu_set_storage_at(2, out)
+    gpu_dispatch("packed decoding edge cases", 6, 1, 1)
+    gpu_commit()
+    return compute_dispatch(a, b, out, shader)
+}

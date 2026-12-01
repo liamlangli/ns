@@ -1,0 +1,125 @@
+use std
+
+fn narrow_matmul(value: f32, format: i32) u32 {
+    if format == MATMUL_F16 {
+        return f32_to_f16_bits(value)
+    }
+    return f32_to_bf16_bits(value)
+}
+
+fn widen_matmul(bits: u32, format: i32) f32 {
+    if format == MATMUL_F16 {
+        return f16_bits_to_f32(bits)
+    }
+    return bf16_bits_to_f32(bits)
+}
+
+fn pack_matmul(input: [f32], format: i32) [u32] {
+    let words = [u32]((input.len + 1) / 2)
+    for i in 0 to input.len {
+        let bits = narrow_matmul(input[i], format)
+        let shift = ((i & 1) * 16) as u32
+        words[i / 2] = words[i / 2] | (bits << shift)
+    }
+    return words
+}
+
+fn rounded_matmul(input: [f32], format: i32) [f32] {
+    let output = [f32](input.len)
+    for i in 0 to input.len {
+        output[i] = widen_matmul(narrow_matmul(input[i], format), format)
+    }
+    return output
+}
+
+fn packed_matmul_mismatch(shape: matmul_case, a: [f32], b: [f32], format: i32, output: [f32]) i32 {
+    let mismatch = matmul_mismatch(shape, rounded_matmul(a, format), rounded_matmul(b, format), output)
+    if mismatch != 0 {
+        return mismatch
+    }
+    // For the normal-range fixture inputs the relative input rounding error
+    // is at most u. Each multiply contributes at most (2u + u*u) * |a*b|.
+    let u: f64 = 0.00390625d
+    if format == MATMUL_F16 {
+        u = 0.00048828125d
+    }
+    for row in 0 to shape.rows {
+        for column in 0 to shape.columns {
+            let expected = 0.0d
+            let total_magnitude = 0.0d
+            for k in 0 to shape.inner {
+                let term = (a[row * shape.a_stride + k] as f64) * (b[k * shape.b_stride + column] as f64)
+                expected = expected + term
+                let magnitude = term
+                if magnitude < 0.0d {
+                    magnitude = -magnitude
+                }
+                total_magnitude = total_magnitude + magnitude
+            }
+            let index = row * shape.c_stride + column
+            let margin = (2.0d * u + u * u) * total_magnitude + ML_ABS_TOL + ML_REL_TOL * total_magnitude
+            let error = output[index] as f64 - expected
+            if !(error >= -margin && error <= margin) {
+                return index + 1
+            }
+        }
+    }
+    return 0
+}
+
+fn low_precision_bits_valid() bool {
+    if f32_to_f16_bits(f32_from_bits(0x3f801000u)) != 0x3c00u ||
+        f32_to_f16_bits(f32_from_bits(0x3f803000u)) != 0x3c02u ||
+        f32_to_f16_bits(f32_from_bits(0x33000000u)) != 0u ||
+        f32_to_f16_bits(f32_from_bits(0x33000001u)) != 1u ||
+        f32_to_f16_bits(f32_from_bits(0x477fe000u)) != 0x7bffu ||
+        f32_to_f16_bits(f32_from_bits(0x477ff000u)) != 0x7c00u ||
+        f32_to_bf16_bits(f32_from_bits(0x3f808000u)) != 0x3f80u ||
+        f32_to_bf16_bits(f32_from_bits(0x3f818000u)) != 0x3f82u ||
+        f32_bits(f16_bits_to_f32(0x8000u)) != 0x80000000u ||
+        f32_bits(bf16_bits_to_f32(1u)) != 0x00010000u {
+        return false
+    }
+    let inputs = [1.0, -2.0, 0.5]
+    let packed = pack_matmul(inputs, MATMUL_F16)
+    if packed.len != 2 || packed[0] != 0xc0003c00u || packed[1] != 0x3800u {
+        return false
+    }
+    // Round-trip every code, with all NaNs mapped to one quiet encoding.
+    for i in 0 to 65536 {
+        let bits = i as u32
+        let expected_f16 = bits
+        let expected_bf16 = bits
+        if (bits & 0x7fffu) > 0x7c00u {
+            expected_f16 = 0x7e00u
+        }
+        if (bits & 0x7fffu) > 0x7f80u {
+            expected_bf16 = 0x7fc0u
+        }
+        if f32_to_f16_bits(f16_bits_to_f32(bits)) != expected_f16 ||
+            f32_to_bf16_bits(bf16_bits_to_f32(bits)) != expected_bf16 {
+            return false
+        }
+    }
+    return true
+}
+
+fn packed_decode_input(format: i32) [u32] {
+    if format == MATMUL_F16 {
+        let words = [0x80010001u, 0x040003ffu, 0x80000000u]
+        return words
+    }
+    let words = [0xc0003f80u, 0x00800000u, 0x80003f81u]
+    return words
+}
+
+fn packed_decode_valid(values: [f32]) bool {
+    let expected = [0x33800000u, 0xb3800000u, 0x387fc000u, 0x38800000u, 0u, 0x80000000u,
+        0x3f800000u, 0xc0000000u, 0u, 0x00800000u, 0x3f810000u, 0x80000000u]
+    for i in 0 to expected.len {
+        if f32_bits(values[i]) != expected[i] {
+            return false
+        }
+    }
+    return true
+}

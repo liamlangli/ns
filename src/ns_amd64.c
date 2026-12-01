@@ -613,6 +613,8 @@ static const char *ns_amd64_map_std(ns_str module, ns_str name) {
     if (ns_str_equals(name, ns_str_cstr("atan2"))) return "ns_rt_atan2";
     if (ns_str_equals(name, ns_str_cstr("floor"))) return "ns_rt_math_floor";
     if (ns_str_equals(name, ns_str_cstr("ceil"))) return "ns_rt_ceil";
+    if (ns_str_equals_STR(name, "f32_bits")) return "ns_rt_f32_bits";
+    if (ns_str_equals_STR(name, "f32_from_bits")) return "ns_rt_f32_from_bits";
     if (ns_str_equals(name, ns_str_cstr("exp"))) return "ns_rt_exp";
     if (ns_str_equals(name, ns_str_cstr("pow"))) return "ns_rt_pow";
     if (ns_str_equals(name, ns_str_cstr("ftos"))) return "ns_rt_ftos";
@@ -1572,6 +1574,7 @@ static void ns_amd64_emit_inst(ns_amd64_ctx *c, ns_ssa_inst *inst) {
         ns_amd64_load_value(c, c->int_regs[1], inst->b);
         ns_amd64_emit_const_u64(c, c->int_regs[2], (u64)stride);
         ns_amd64_emit_rt_call(c, "ns_rt_array_index");
+        if (ns_type_is(inst->type, NS_TYPE_U32)) ns_amd64_narrow_reg(c, NS_AMD64_RAX, inst->type);
         ns_amd64_store_value(c, inst->dst, NS_AMD64_RAX);
     } break;
     case NS_SSA_OP_FNADDR: {

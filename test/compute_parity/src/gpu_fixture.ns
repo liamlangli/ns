@@ -1,0 +1,29 @@
+use gpu
+
+lit VECTOR_BYTES = (VECTOR_COUNT * 4) as u64
+
+struct compute_dispatch {
+    a: u64,
+    b: u64,
+    out: u64,
+    shader: u32
+}
+
+fn dispatch_vector() compute_dispatch {
+    let shader = gpu_shader_compute(cs_vector).resource_id
+    assert shader != 0u
+    let a = gpu_malloc(VECTOR_BYTES, GPU_MEM_SHARED, "vector parity input a")
+    let b = gpu_malloc(VECTOR_BYTES, GPU_MEM_SHARED, "vector parity input b")
+    let out = gpu_malloc(VECTOR_BYTES, GPU_MEM_SHARED, "vector parity output and sentinels")
+    assert a != 0ul && b != 0ul && out != 0ul
+    gpu_write(a, vector_input_a(), VECTOR_BYTES)
+    gpu_write(b, vector_input_b(), VECTOR_BYTES)
+    gpu_write(out, vector_output(), VECTOR_BYTES)
+    gpu_set_shader(shader)
+    gpu_set_storage_at(0, a)
+    gpu_set_storage_at(1, b)
+    gpu_set_storage_at(2, out)
+    gpu_dispatch("f32 vector parity", VECTOR_WIDTH, VECTOR_HEIGHT, 1)
+    gpu_commit()
+    return compute_dispatch(a, b, out, shader)
+}

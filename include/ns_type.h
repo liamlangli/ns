@@ -55,17 +55,19 @@
 
 #ifdef NS_DEBUG
     #define ns_error(t, m, ...)     (fprintf(stderr, ns_color_bld "[%s:%d] " ns_color_err "%s: " ns_color_nil m, __FILE__, __LINE__, t, ##__VA_ARGS__), ns_assert_or_recover())
-    #define ns_warn(t, m, ...)      fprintf(stdout, ns_color_bld "[%s:%d] " ns_color_wrn "%s: " ns_color_nil m, __FILE__, __LINE__, t, ##__VA_ARGS__)
+    #define ns_warn_to(stream, t, m, ...) fprintf(stream, ns_color_bld "[%s:%d] " ns_color_wrn "%s: " ns_color_nil m, __FILE__, __LINE__, t, ##__VA_ARGS__)
     #define ns_info(t, m, ...)      fprintf(stdout, ns_color_bld "[%s:%d] " ns_color_log "%s: " ns_color_nil m, __FILE__, __LINE__, t, ##__VA_ARGS__)
     #define ns_exit(c, t, m, ...)   fprintf(stderr, ns_color_bld "[%s:%d] " ns_color_err "%s: " ns_color_nil m, __FILE__, __LINE__, t, ##__VA_ARGS__), exit(c)
     #define ns_exit_safe(t, m, ...) fprintf(stdout, ns_color_bld "[%s:%d] " ns_color_log "%s: " ns_color_nil m, __FILE__, __LINE__, t, ##__VA_ARGS__), exit(0)
 #else
     #define ns_error(t, m, ...)     (fprintf(stderr, ns_color_err "%s: " ns_color_nil m, t, ##__VA_ARGS__), ns_assert_or_recover())
-    #define ns_warn(t, m, ...)      fprintf(stdout, ns_color_wrn "%s: " ns_color_nil m, t, ##__VA_ARGS__)
+    #define ns_warn_to(stream, t, m, ...) fprintf(stream, ns_color_wrn "%s: " ns_color_nil m, t, ##__VA_ARGS__)
     #define ns_info(t, m, ...)      fprintf(stdout, ns_color_log "%s: " ns_color_nil m, t, ##__VA_ARGS__)
     #define ns_exit(c, t, m, ...)   fprintf(stderr, ns_color_err "%s: " ns_color_nil m, t, ##__VA_ARGS__), exit(c)
     #define ns_exit_safe(t, m, ...) fprintf(stdout, ns_color_log "%s: " ns_color_nil m, t, ##__VA_ARGS__), exit(0)
 #endif // NS_DEBUG
+
+#define ns_warn(t, m, ...) ns_warn_to(stdout, t, m, ##__VA_ARGS__)
 
 #define ns_max(a, b) ((a) > (b) ? (a) : (b))
 #define ns_min(a, b) ((a) < (b) ? (a) : (b))
@@ -151,6 +153,7 @@ ns_str ns_str_from_i32(i32 i);
 ns_str ns_str_unescape(ns_str s);
 i32 ns_str_append_len(ns_str *a, const i8 *data, i32 len);
 i32 ns_str_append_i32(ns_str *a, i32 i);
+void ns_str_append_json_string(ns_str *out, ns_str value);
 i32 ns_str_append_f64(ns_str *s, f64 n, i32 precision);
 i32 ns_str_index_of(ns_str s, ns_str sub);
 ns_str ns_str_sub_expr(ns_str s); // get inplace sub expr from first space to end of line
@@ -494,6 +497,7 @@ ns_return_define(ptr, void *);
 #define ns_return_ok(t, v) ((ns_return_##t){.r = (v)})
 
 void ns_return_print_error(ns_return_state s, ns_return e);
+void ns_return_set_error_handler(void (*handler)(ns_return_state, ns_return));
 
 #ifdef NS_DEBUG
     #define ns_return_error(t, l, err, m) (ns_return_print_error(err, (ns_return){.msg = ns_str_cstr(m), .loc = l}), (ns_return_##t){.s = err, .e = {.msg = ns_str_cstr(m), .loc = l}})

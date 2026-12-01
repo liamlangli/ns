@@ -426,9 +426,88 @@ void gpu_dispatch(const char *label, i32 x, i32 y, i32 z);
 void gpu_dispatch_indirect(const char *label, gpu_addr args);
 ```
 
-Compute uses the same flow: `gpu_set_shader(compute)`, `gpu_set_root*`,
-`gpu_dispatch`. Each dispatch is its own compute pass, so it carries its own
-label.
+Compute uses `gpu_set_shader(compute)`, `gpu_set_root*` or storage bindings,
+and a labeled `gpu_dispatch`. The three arguments are logical invocation
+extents, for example `gpu_dispatch("filter image", width, height, 1)`. Any
+nonpositive dimension skips the dispatch. Backends may pad to full workgroups,
+so the kernel must reject out-of-range invocation IDs before accessing its
+resources. Generated WGSL uses `8 × 8 × 1` groups. A raw WGSL entry used with
+direct dispatch must declare literal sizes in its `@workgroup_size` attribute.
+Browser code that used to divide the extent into workgroups before calling
+`gpu_dispatch` now passes the extent directly. Indirect dispatch arguments
+still contain workgroup counts.
+
+**Workgroup storage and synchronization.** A Nano Script compute entry can
+read its lane coordinates with `shader_local_id_x/y/z()` and its group
+coordinates with `shader_workgroup_id_x/y/z()`. A compute entry using these
+intrinsics, shared memory, or a barrier uses full `8 × 8 × 1` groups on Metal
+and WebGPU, including edge groups. Its global ID is the workgroup ID times the
+group size plus the local ID.
+
+Each group owns a 256-element `f32` scratch array accessed with
+`shader_shared_f32(index)` and `shader_shared_store_f32(index, value)`. Indices
+must stay in bounds and reads require a preceding write by the same lane or
+by a lane synchronized through `shader_workgroup_barrier()`. The barrier
+waits for every lane in the group and makes prior shared writes visible
+within that group.
+
+Every lane must reach the same barrier calls in the same order. For partial
+groups, conditionally load input or use the reduction identity for padded
+lanes, then let all lanes reach the barrier. A guard that returns some lanes
+before a barrier is invalid. `ns check` reports nonuniform barrier sites and
+calls to helpers that contain barriers. The check proves uniformity for
+literals, workgroup IDs, uniform root reads, immutable local expressions, and
+range loops with uniform bounds. It conservatively treats mutable local values
+and arbitrary helper results as unknown. The shader compiler applies the same
+rule when emitting source.
+
+Use `shader_host_workgroup(fn, group_x, group_y, group_z)` to execute an entire
+group in the AST interpreter with host buffers already bound. The interpreter
+maintains separate lane stacks, one scratch array, and a rendezvous for each
+barrier. This API is intended for testing and requires an interpreted target.
+The `test/compute_parity` fixture compares CPU, Metal, and WebGPU against
+independent scalar references. Its row-wise `f32` softmax reuses the workgroup
+reduction for the row maximum and the sum of shifted exponentials. One group
+handles each row and its lanes stride over columns. The tiled `f32` matrix
+multiply stages two `8 × 8` input tiles in shared memory and zero-fills elements
+past the logical shape. Both kernels accept row strides in elements and keep
+output padding intact. The tests compare results with a serial `f64` reference
+using an absolute tolerance of `2e-6` plus `2e-5 × abs(expected)`.
+
+**Packed `f16` and `bf16` inputs.** Import `std` and call
+`f32_to_f16_bits` or `f32_to_bf16_bits` to round an `f32` to the low 16 bits
+of a `u32`.
+Narrowing rounds to nearest, ties to even. It preserves the signs of zero and
+infinity, allows subnormals, and rounds overflow to signed infinity. NaNs
+encode as the quiet NaN `0x7e00` (binary16) or `0x7fc0` (bfloat16).
+`f16_bits_to_f32` and `bf16_bits_to_f32` widen the low 16 bits exactly for
+non-NaNs and return the canonical quiet `f32` NaN for NaN codes.
+
+Upload a `[u32]` with two elements per 32-bit word. The even element goes in
+bits 0–15 and the odd element in bits 16–31. Round an odd-length buffer up
+to a full word and zero its unused high half. Row strides and the index passed
+to `shader_buffer_f16` or `shader_buffer_bf16` count logical elements, so an
+odd stride can place the first element of a row in a high half. The shader
+loads widen to `f32`, including binary16 subnormals and signed zero. NaN
+payloads in raw GPU inputs are implementation-dependent. Bind the same packed
+words on the CPU with `shader_host_buffer_u32`.
+
+Metal uses native half decoding. WebGPU enables the native decoder when the
+adapter advertises `shader-f16`, and otherwise uses core WGSL's
+`unpack2x16float`. `GPU_CAP_NATIVE_F16` reports native decoding capability.
+Bfloat16 widens by bit operations. These choices leave the buffer layout and
+the caller's input format intact. The tiled matmul uses `f32` shared tiles,
+multiplication, accumulation, and output in all three variants.
+
+Run the measured comparison with
+`python3 bench/ml/run.py --chrome <Chrome-executable>`. It collects medians
+after three warmup rounds, rotates variant order, and records raw samples
+under `bin/matmul-bench/results.json`. Metal uses GPU command-buffer timestamps
+for a compute-only submission. WebGPU uses compute-pass timestamp queries
+when the adapter supports them. End-to-end wall time starts from prepacked
+host inputs and includes upload, dispatch, and a full output copy back to the
+host. Input generation, packing, buffer allocation, and pipeline compilation
+happen before timing.
 
 **Texture table.** The root's first words name the one to three textures a
 shader binds as `ns_texture_map`, `ns_mask_map` or `ns_shadow_map`. A batch
@@ -635,7 +714,7 @@ And a compute-fed indirect draw:
 ```ns
 gpu_set_shader(g_cull_compute)
 gpu_set_root_data(ref cull_args, 32)
-gpu_dispatch("instance cull", instance_count / 64 + 1, 1, 1)  // writes draw args + count
+gpu_dispatch("instance cull", instance_count, 1, 1)  // writes draw args + count
 
 gpu_screen_pass_begin("scene", 0.0, 0.0, 0.0, 1.0)
 gpu_set_shader(g_scene_shader)

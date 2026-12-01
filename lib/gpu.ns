@@ -99,6 +99,8 @@ lit GPU_CAP_BINDLESS_TEXTURES = 2u
 lit GPU_CAP_INDIRECT_DRAW = 4u
 lit GPU_CAP_ASYNC_COMPUTE = 8u
 lit GPU_CAP_READBACK = 16u
+// Device can decode packed binary16 using native half types.
+lit GPU_CAP_NATIVE_F16 = 32u
 
 lit GPU_MEM_DEVICE = 0u
 lit GPU_MEM_SHARED = 1u
@@ -214,9 +216,12 @@ ref fn gpu_set_root_data(data: [any], size: u64)
 ref fn gpu_draw_vertices(vertex_base: i32, vertex_count: i32, instance_count: i32)
 ref fn gpu_draw_indexed(indices: u64, index_type: i32, index_count: i32, instance_count: i32, base_vertex: i32)
 ref fn gpu_draw_indirect(args: u64, draw_count: i32, stride: i32)
-// Each dispatch is its own compute pass; label names it in a frame capture the
-// same way a render pass label does.
+// x/y/z are logical invocation extents. A nonpositive extent is a no-op.
+// Backends may round up to whole groups. Guard edge invocations before accessing
+// resources. A kernel using workgroup intrinsics must keep padded lanes active
+// at every barrier. Each dispatch is its own compute pass, named by label.
 ref fn gpu_dispatch(label: str, x: i32, y: i32, z: i32)
+// Indirect arguments contain workgroup counts.
 ref fn gpu_dispatch_indirect(label: str, args: u64)
 
 // Futex-style split barriers; degrade to the implicit inter-pass barrier on

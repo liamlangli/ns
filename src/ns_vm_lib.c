@@ -131,6 +131,16 @@ ns_return_bool ns_vm_call_std(ns_vm *vm) {
         call->ret = (ns_value){.t = ns_type_f64, .f64 = floor(ns_eval_number_f64(vm, vm->symbol_stack[call->arg_offset].val))};
     } else if (ns_str_equals_STR(call->callee->name, "ceil")) {
         call->ret = (ns_value){.t = ns_type_f64, .f64 = ceil(ns_eval_number_f64(vm, vm->symbol_stack[call->arg_offset].val))};
+    } else if (ns_str_equals_STR(call->callee->name, "f32_bits")) {
+        f32 value = ns_eval_number_f32(vm, vm->symbol_stack[call->arg_offset].val);
+        u32 bits;
+        memcpy(&bits, &value, sizeof(bits));
+        call->ret = (ns_value){.t = ns_type_u32, .u32 = bits};
+    } else if (ns_str_equals_STR(call->callee->name, "f32_from_bits")) {
+        u32 bits = ns_eval_number_u32(vm, vm->symbol_stack[call->arg_offset].val);
+        f32 value;
+        memcpy(&value, &bits, sizeof(value));
+        call->ret = (ns_value){.t = ns_type_f32, .f32 = value};
     } else if (ns_str_equals_STR(call->callee->name, "exp")) {
         call->ret = (ns_value){.t = ns_type_f64, .f64 = exp(ns_eval_number_f64(vm, vm->symbol_stack[call->arg_offset].val))};
     } else if (ns_str_equals_STR(call->callee->name, "pow")) {

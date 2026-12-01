@@ -1,0 +1,62 @@
+use shader
+
+lit VECTOR_WIDTH = 17
+lit VECTOR_HEIGHT = 9
+lit VECTOR_STRIDE = 24
+lit VECTOR_ROWS = 16
+lit VECTOR_COUNT = VECTOR_STRIDE * VECTOR_ROWS
+lit VECTOR_SENTINEL = -4096.0
+
+fn cs_vector() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    // Exactly one invocation can report a grid rounded past the expected
+    // padded width. A workgroup-count/extent mix-up must trip this sentinel.
+    if x == VECTOR_STRIDE && y == 0 {
+        shader_buffer_store_f32(2, VECTOR_COUNT - 1, 0.0)
+    }
+    if x >= VECTOR_WIDTH || y >= VECTOR_HEIGHT {
+        return
+    }
+    let i = y * VECTOR_STRIDE + x
+    let a = shader_buffer_f32(0, i)
+    let b = shader_buffer_f32(1, i)
+    shader_buffer_store_f32(2, i, a * 0.5 + b)
+}
+
+fn vector_input_a() [f32] {
+    let data = [f32](VECTOR_COUNT)
+    for i in 0 to VECTOR_COUNT {
+        data[i] = (i - 100) as f32
+    }
+    return data
+}
+
+fn vector_input_b() [f32] {
+    let data = [f32](VECTOR_COUNT)
+    for i in 0 to VECTOR_COUNT {
+        data[i] = (i % 7 - 3) as f32
+    }
+    return data
+}
+
+fn vector_output() [f32] {
+    let data = [f32](VECTOR_COUNT)
+    for i in 0 to VECTOR_COUNT {
+        data[i] = VECTOR_SENTINEL
+    }
+    return data
+}
+
+fn vector_verify(data: [f32]) {
+    for y in 0 to VECTOR_ROWS {
+        for x in 0 to VECTOR_STRIDE {
+            let i = y * VECTOR_STRIDE + x
+            let expected = VECTOR_SENTINEL
+            if x < VECTOR_WIDTH && y < VECTOR_HEIGHT {
+                expected = (i - 100) as f32 * 0.5 + (i % 7 - 3) as f32
+            }
+            assert data[i] == expected
+        }
+    }
+}

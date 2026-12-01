@@ -124,7 +124,14 @@ static void ns_return_exit_or_recover(void) {
     }
 }
 
+static void (*ns_return_error_handler)(ns_return_state, ns_return);
+
+void ns_return_set_error_handler(void (*handler)(ns_return_state, ns_return)) {
+    ns_return_error_handler = handler;
+}
+
 void ns_return_print_error(ns_return_state s, ns_return e) {
+    if (ns_return_error_handler) ns_return_error_handler(s, e);
     ns_str state = ns_return_state_str(s);
     fprintf(stderr, ns_color_err "%.*s: " ns_color_nil "%.*s\n", state.len, state.data, e.msg.len, e.msg.data);
     if (e.loc.f.len > 0 && e.loc.f.data != ns_null) {
@@ -567,6 +574,32 @@ i32 ns_str_index_of(ns_str s, ns_str sub) {
         i++;
     }
     return -1;
+}
+
+void ns_str_append_json_string(ns_str *out, ns_str value) {
+    static const char hex[] = "0123456789abcdef";
+    ns_str_append_len(out, "\"", 1);
+    for (i32 i = 0; i < value.len; ++i) {
+        u8 c = (u8)value.data[i];
+        switch (c) {
+        case '\"': ns_str_append_len(out, "\\\"", 2); break;
+        case '\\': ns_str_append_len(out, "\\\\", 2); break;
+        case '\b': ns_str_append_len(out, "\\b", 2); break;
+        case '\f': ns_str_append_len(out, "\\f", 2); break;
+        case '\n': ns_str_append_len(out, "\\n", 2); break;
+        case '\r': ns_str_append_len(out, "\\r", 2); break;
+        case '\t': ns_str_append_len(out, "\\t", 2); break;
+        default:
+            if (c < 0x20) {
+                char escaped[6] = {'\\', 'u', '0', '0', hex[c >> 4], hex[c & 15]};
+                ns_str_append_len(out, escaped, 6);
+            } else {
+                ns_str_append_len(out, (const i8 *)&value.data[i], 1);
+            }
+            break;
+        }
+    }
+    ns_str_append_len(out, "\"", 1);
 }
 
 i32 ns_str_append_i32(ns_str *s, i32 n) {

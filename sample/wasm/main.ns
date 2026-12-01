@@ -365,7 +365,7 @@ fn frame(time_ms: f64, width: i32, height: i32) {
     ]
     gpu_set_shader(path_shader)
     gpu_set_root_data(root, 64)
-    gpu_dispatch("path trace", (trace_width + 7) / 8, (trace_height + 7) / 8, 1)
+    gpu_dispatch("path trace", trace_width, trace_height, 1)
 
     let display_root = [
         output_texture as f32, 0.0, 0.0, 0.0,

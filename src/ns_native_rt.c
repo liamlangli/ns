@@ -1202,6 +1202,9 @@ int64_t ns_rt_asin(int64_t bits) { return ns_rt_f64_unop(bits, asin); }
 int64_t ns_rt_acos(int64_t bits) { return ns_rt_f64_unop(bits, acos); }
 int64_t ns_rt_math_floor(int64_t bits) { return ns_rt_f64_unop(bits, floor); }
 int64_t ns_rt_ceil(int64_t bits) { return ns_rt_f64_unop(bits, ceil); }
+// Native ns registers carry f32 as a zero-extended 32-bit word.
+int64_t ns_rt_f32_bits(int64_t word) { return (uint32_t)word; }
+int64_t ns_rt_f32_from_bits(int64_t word) { return (uint32_t)word; }
 int64_t ns_rt_exp(int64_t bits) { return ns_rt_f64_unop(bits, exp); }
 
 int64_t ns_rt_atan2(int64_t y_bits, int64_t x_bits) {
@@ -1522,6 +1525,7 @@ int64_t ns_rt_union_as(int64_t u, int64_t want_tag) {
 static struct {
     float *read, *write, *write_secondary;
     float *buffers[32];
+    uint32_t *packed[32];
     int64_t buffer_lengths[32];
     int32_t width, height;
     float root[NS_RT_SHADER_ROOT_WORDS];
@@ -1542,8 +1546,58 @@ int64_t ns_rt_shader_host_buffer(int64_t slot, int64_t array) {
     float *values = ns_rt_f32_array(array, &length);
     if (slot < 0 || slot >= 32 || !values) return 0;
     ns_rt_shader.buffers[slot] = values;
+    ns_rt_shader.packed[slot] = NULL;
     ns_rt_shader.buffer_lengths[slot] = length;
     return 1;
+}
+
+uint32_t ns_rt_widen_storage16(uint16_t bits, int bfloat) {
+    uint32_t word;
+    if (bfloat) {
+        word = (uint32_t)bits << 16;
+    } else {
+        uint32_t sign = ((uint32_t)bits & 0x8000u) << 16;
+        uint32_t exponent = (bits >> 10) & 31u;
+        uint32_t fraction = bits & 1023u;
+        if (exponent == 0 && fraction) {
+            exponent = 113;
+            while (fraction < 1024u) {
+                fraction <<= 1;
+                exponent--;
+            }
+        } else if (exponent == 31) {
+            exponent = 255;
+        } else if (exponent > 0) {
+            exponent += 112;
+        }
+        word = sign | (exponent << 23) | ((fraction & 1023u) << 13);
+    }
+    return (word & 0x7fffffffu) > 0x7f800000u ? 0x7fc00000u : word;
+}
+
+int64_t ns_rt_shader_host_buffer_u32(int64_t slot, int64_t array) {
+    if (slot < 0 || slot >= 32 || array <= 0) return 0;
+    int64_t data = ns_rt_load(array, 0, 4);
+    if (data <= 0) return 0;
+    ns_rt_shader.buffers[slot] = NULL;
+    ns_rt_shader.packed[slot] = (uint32_t *)(void *)ns_rt_ptr(data);
+    ns_rt_shader.buffer_lengths[slot] = ns_rt_load(array, 4, 4);
+    return 1;
+}
+
+static int64_t ns_rt_shader_buffer_16(int64_t slot, int64_t index, int bfloat) {
+    if (slot < 0 || slot >= 32 || index < 0 || !ns_rt_shader.packed[slot] ||
+        index / 2 >= ns_rt_shader.buffer_lengths[slot]) return 0;
+    uint32_t word = ns_rt_shader.packed[slot][index / 2];
+    return ns_rt_widen_storage16((uint16_t)(word >> ((index & 1) * 16)), bfloat);
+}
+
+int64_t ns_rt_shader_buffer_f16(int64_t slot, int64_t index) {
+    return ns_rt_shader_buffer_16(slot, index, 0);
+}
+
+int64_t ns_rt_shader_buffer_bf16(int64_t slot, int64_t index) {
+    return ns_rt_shader_buffer_16(slot, index, 1);
 }
 
 int64_t ns_rt_shader_buffer_f32(int64_t slot, int64_t index) {
