@@ -171,7 +171,7 @@ static void ns_cpu_gen_const_value(ns_cpu_gen *g, ns_ssa_inst *inst, u8 *kind, u
         return;
     }
     if (!ns_number_literal_bits(inst->name, inst->token.suffix, value)) {
-        ns_warn("cpu", "unsupported const '%.*s' in fn %.*s, using 0\n",
+        ns_warn_to(stderr, "cpu", "unsupported const '%.*s' in fn %.*s, using 0\n",
                 inst->name.len, inst->name.data, g->fn->name.len, g->fn->name.data);
         *value = 0;
     }
@@ -409,6 +409,7 @@ static const char *ns_cpu_map_std(ns_str module, ns_str name) {
         {"sin", "ns_rt_sin"}, {"cos", "ns_rt_cos"}, {"tan", "ns_rt_tan"},
         {"asin", "ns_rt_asin"}, {"acos", "ns_rt_acos"}, {"atan2", "ns_rt_atan2"},
         {"floor", "ns_rt_math_floor"}, {"ceil", "ns_rt_ceil"}, {"exp", "ns_rt_exp"},
+        {"f32_bits", "ns_rt_f32_bits"}, {"f32_from_bits", "ns_rt_f32_from_bits"},
         {"pow", "ns_rt_pow"}, {"ftos", "ns_rt_ftos"}, {"stof", "ns_rt_stof"},
         {"substr", "ns_rt_substr"}, {"unescape", "ns_rt_unescape"}, {"utf8_len", "ns_rt_utf8_len"},
     };
@@ -899,6 +900,7 @@ static void ns_cpu_gen_inst(ns_cpu_gen *g, i32 pos, i32 index) {
         }
         if (op != NS_CPU_NOP) {
             ns_cpu_gen_rrr(g, op, d, a, b);
+            if (ns_type_is(inst->type, NS_TYPE_U32)) ns_cpu_gen_narrow(g, d, d, inst->type);
         } else if (stride > 8) {
             // ns_rt_array_index hands back the element address for wide strides.
             ns_cpu_gen_rrr(g, NS_CPU_ASLOT, d, a, b);

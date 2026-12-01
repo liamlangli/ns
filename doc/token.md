@@ -80,3 +80,6 @@ to an `f64` field is an `f64`.
 When shader source is emitted, `h` literals are emitted as half literals/casts.
 `hb` literals fall back to half when bfloat16 is not available in the shader
 target and emit a warning.
+
+Packed storage uses the explicit `std` conversions and the shader buffer
+loads specified in [the GPU guide](gpu.md).

@@ -1477,11 +1477,17 @@ static ns_bool ns_ssa_shader_name(ns_str name) {
 }
 
 static ns_bool ns_ssa_shader_stage_intrinsic(ns_str name) {
-    return ns_str_equals_STR(name, "ddx") ||
+    return ns_str_starts_with(name, ns_str_cstr("shader_local_id_")) ||
+           ns_str_starts_with(name, ns_str_cstr("shader_workgroup_")) ||
+           ns_str_equals_STR(name, "shader_shared_f32") ||
+           ns_str_equals_STR(name, "shader_shared_store_f32") ||
+           ns_str_equals_STR(name, "ddx") ||
            ns_str_equals_STR(name, "ddy") ||
            ns_str_equals_STR(name, "shader_discard") ||
            ns_str_equals_STR(name, "shader_buffer_i32") ||
            ns_str_equals_STR(name, "shader_buffer_f32") ||
+           ns_str_equals_STR(name, "shader_buffer_f16") ||
+           ns_str_equals_STR(name, "shader_buffer_bf16") ||
            ns_str_equals_STR(name, "shader_buffer_store_f32") ||
            ns_str_equals_STR(name, "shader_buffer_store_i32") ||
            ns_str_equals_STR(name, "shader_sample_mask") ||
@@ -2004,9 +2010,17 @@ static i32 ns_ssa_shader_source_const(ns_ssa_builder *b, ns_symbol *fn_sym, ns_s
 // when reached, as it errors in the interpreter.
 static i32 ns_ssa_lower_shader_intrinsic(ns_ssa_builder *b, ns_str name, i32 *args, i32 nargs,
                                          ns_type ret, i32 ast) {
+    if (ns_str_equals_STR(name, "shader_host_workgroup")) {
+        b->fold_error = ns_return_error(str, ns_ast_state_loc(b->ctx, b->ctx->nodes[ast].state), NS_ERR_EVAL,
+                                        "shader: shader_host_workgroup requires the AST interpreter.");
+        return -1;
+    }
     static const char *const host[][2] = {
         {"shader_host_bind", "ns_rt_shader_host_bind"},
         {"shader_host_buffer", "ns_rt_shader_host_buffer"},
+        {"shader_host_buffer_u32", "ns_rt_shader_host_buffer_u32"},
+        {"shader_buffer_f16", "ns_rt_shader_buffer_f16"},
+        {"shader_buffer_bf16", "ns_rt_shader_buffer_bf16"},
         {"shader_buffer_f32", "ns_rt_shader_buffer_f32"},
         {"shader_buffer_store_f32", "ns_rt_shader_buffer_store_f32"},
         {"shader_host_bind_secondary", "ns_rt_shader_host_bind_secondary"},

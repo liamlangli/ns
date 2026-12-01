@@ -157,7 +157,7 @@ afterwards.
 
 `gpu_shader_compute` transpiles an ordinary Nano Script function once to MSL
 on Metal, HLSL on DirectX 12, WGSL in the browser, or GLSL on the fallback
-target. Bind that persistent v2 shader and dispatch workgroups through the
+target. Bind that persistent v2 shader and dispatch a logical grid through the
 platform GPU dynamic library:
 
 ```ns
@@ -170,13 +170,14 @@ fn cs_prepare() void {
 // A device must already have been acquired with gpu_request_device(view).
 let shader = gpu_shader_compute(cs_prepare)
 gpu_shader_bind(shader)
-gpu_dispatch(8, 1, 1)
+gpu_dispatch("prepare inputs", 8, 1, 1)
 ```
 
 The compute entry accepts a zero-parameter function with an explicit `void`
-result. The three dimensions are workgroup counts; generated shaders use an
-`8 x 8 x 1` local size. Invocation IDs, one root-data block, and sampled plus
-storage textures are available through the shader intrinsics.
+result. The three dimensions are invocation extents. A backend can round up
+to whole workgroups, so a kernel should guard the edges using the invocation
+IDs. One root-data block and sampled plus storage textures are also available
+through the shader intrinsics.
 
 ## kernel fns (future work)
 

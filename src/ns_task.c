@@ -1,3 +1,4 @@
+#include "ns_workgroup.h"
 #include "ns_vm.h"
 #include "ns_profile.h"
 
@@ -82,6 +83,13 @@ typedef struct ns_task_ectx {
     ns_profile_thread_ctx profile; // parked open stack across VM-lock handoffs
 } ns_task_ectx;
 
+typedef struct ns_task_workgroup {
+    i32 id[3];
+    f32 shared[NS_WORKGROUP_SHARED_F32_COUNT];
+    i32 finished, waiting, generation;
+    ns_bool failed;
+} ns_task_workgroup;
+
 typedef struct ns_task {
     i32 id;
     volatile i32 state;      // ns_task_state; written under the vm lock
@@ -97,6 +105,8 @@ typedef struct ns_task {
     ns_value *args;          // snapshot args of an async fn call (ns_array)
     ns_task_ectx ectx;       // saved eval context while not holding the vm lock
     ns_str profile_name;     // stable profiler lane label (`main`, callee, or task#N)
+    ns_task_workgroup *workgroup;
+    i32 lane;
     ns_task_thread thread;
     struct ns_task *next;
 } ns_task;
@@ -455,7 +465,7 @@ static void *ns_task_thread_main(void *arg) {
 
     ns_bool failed = false;
     ns_value ret = ns_nil;
-    if (!t->cancel) {
+    if (!t->cancel && (!t->workgroup || !t->workgroup->failed)) {
         ns_return_value r = ns_task_invoke(vm, t->ctx, t);
         if (ns_return_is_error(r)) {
             failed = true;
@@ -471,6 +481,12 @@ static void *ns_task_thread_main(void *arg) {
     } else {
         t->result = ns_nil;
         t->state = NS_TASK_CANCELLED;
+    }
+    if (t->workgroup) {
+        t->workgroup->finished++;
+        // A lane returning while peers wait in the current generation
+        // makes that rendezvous impossible.
+        t->workgroup->failed |= failed || t->cancel || t->workgroup->waiting > 0;
     }
     rt->live--;
 
@@ -507,6 +523,62 @@ static void ns_task_thread_join(ns_task_thread th) {
     pthread_join(th, ns_null);
 }
 #endif
+
+ns_bool ns_task_run_shader_workgroup(ns_vm *vm, ns_ast_ctx *ctx, i32 callee, const i32 id[3]) {
+    ns_task_rt *rt = ns_task_rt_get(vm);
+    if (rt->current->workgroup) return false;
+
+    ns_task_workgroup group = {.id = {id[0], id[1], id[2]}};
+    ns_task *lanes = ns_malloc(NS_WORKGROUP_LANES * sizeof(*lanes));
+    if (!lanes) return false;
+    i32 started = 0;
+    for (; started < NS_WORKGROUP_LANES; ++started) {
+        ns_task *lane = &lanes[started];
+        *lane = (ns_task){.vm = vm, .ctx = ctx, .callee = callee, .workgroup = &group,
+                          .lane = started, .level = NS_QUEUE_WORKER, .state = NS_TASK_PENDING,
+                          .profile_name = ns_str_cstr("shader workgroup")};
+        if (!ns_task_thread_create(&lane->thread, lane)) {
+            group.failed = true;
+            break;
+        }
+        rt->live++;
+    }
+    while (group.finished < started) ns_task_wait_done(vm);
+    for (i32 i = 0; i < started; ++i) ns_task_thread_join(lanes[i].thread);
+    ns_free(lanes);
+    return !group.failed;
+}
+
+f32 *ns_task_shader_lane(ns_vm *vm, i32 local[3], i32 group[3]) {
+    ns_task_rt *rt = vm->task_rt;
+    ns_task *lane = rt ? rt->current : ns_null;
+    if (!lane || !lane->workgroup) return ns_null;
+    local[0] = lane->lane % NS_WORKGROUP_X;
+    local[1] = lane->lane / NS_WORKGROUP_X % NS_WORKGROUP_Y;
+    local[2] = lane->lane / (NS_WORKGROUP_X * NS_WORKGROUP_Y);
+    memcpy(group, lane->workgroup->id, sizeof(lane->workgroup->id));
+    return lane->workgroup->shared;
+}
+
+ns_bool ns_task_shader_barrier(ns_vm *vm) {
+    ns_task_rt *rt = vm->task_rt;
+    ns_task_workgroup *group = rt->current->workgroup;
+    if (group->finished > 0) group->failed = true;
+    if (group->failed) {
+        ns_task_cond_broadcast(&rt->done_cv);
+        return false;
+    }
+    i32 generation = group->generation;
+    group->waiting++;
+    if (group->waiting == NS_WORKGROUP_LANES) {
+        group->waiting = 0;
+        group->generation++;
+        ns_task_cond_broadcast(&rt->done_cv);
+    } else {
+        while (!group->failed && generation == group->generation) ns_task_wait_done(vm);
+    }
+    return generation != group->generation;
+}
 
 static ns_task *ns_task_create(ns_vm *vm, ns_ast_ctx *ctx, ns_queue_level level) {
     ns_task_rt *rt = ns_task_rt_get(vm);

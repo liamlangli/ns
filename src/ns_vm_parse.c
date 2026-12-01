@@ -3,6 +3,7 @@
 #include "ns_type.h"
 #include "ns_vm.h"
 #include "ns_os.h"
+#include "ns_shader.h"
 
 ns_return_void ns_vm_parse_compound_stmt(ns_vm *vm, ns_ast_ctx *ctx, i32 i);
 ns_bool ns_vm_assign_number_compatible(ns_vm *vm, ns_type dst, ns_type src);
@@ -1436,10 +1437,10 @@ ns_return_type ns_vm_parse_primary_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i, ns_ty
         // unsuffixed: adopt the expected float type, f32 otherwise
         ns_type lt;
         if (n->primary_expr.token.suffix == NS_NUM_SUFFIX_F16) {
-            ns_warn("numeric", "half-float literal fallback to f32 on CPU.\n");
+            ns_warn_to(stderr, "numeric", "half-float literal fallback to f32 on CPU.\n");
             lt = ns_type_f32;
         } else if (n->primary_expr.token.suffix == NS_NUM_SUFFIX_BF16) {
-            ns_warn("numeric", "brain-float literal fallback to f32 on CPU.\n");
+            ns_warn_to(stderr, "numeric", "brain-float literal fallback to f32 on CPU.\n");
             lt = ns_type_f32;
         } else if (n->primary_expr.token.suffix == NS_NUM_SUFFIX_F64) {
             lt = ns_type_f64;
@@ -2551,7 +2552,7 @@ ns_return_void ns_vm_parse_global_expr(ns_vm *vm, ns_ast_ctx *ctx) {
             default: {
                 ns_str type = ns_ast_type_to_string(n->type);
                 // stmt or expr can not be defined in global level
-                if (!vm->repl) ns_warn("vm parse", "invalid global ast %.*s\n", type.len, type.data);
+                if (!vm->repl) ns_warn_to(stderr, "vm parse", "invalid global ast %.*s\n", type.len, type.data);
             } break;
         }
     }
@@ -2607,7 +2608,7 @@ ns_return_void ns_vm_parse_global_as_main(ns_vm *vm, ns_ast_ctx *ctx) {
                 break; // already parsed
             default: {
                 ns_str type = ns_ast_type_to_string(n->type);
-                if (!vm->repl) ns_warn("vm parse", "invalid global ast %.*s\n", type.len, type.data);
+                if (!vm->repl) ns_warn_to(stderr, "vm parse", "invalid global ast %.*s\n", type.len, type.data);
             } break;
         }
     }
@@ -2662,5 +2663,6 @@ ns_return_bool ns_vm_parse(ns_vm *vm, ns_ast_ctx *ctx) {
     }
 
     vm->symbol_top = ns_array_length(vm->symbols);
+    if (ctx->check_workgroups) return ns_shader_check_workgroups(vm, ctx);
     return ns_return_ok(bool, true);
 }

@@ -140,8 +140,12 @@ ref fn shader_host_bind_secondary(write: [f32]) bool
 // Slots 0..31; bindings live until release. Out-of-range accesses read zero
 // or ignore the write. Keep arrays alive and do not resize while bound.
 ref fn shader_host_buffer(index: i32, values: [f32]) bool
+ref fn shader_host_buffer_u32(index: i32, words: [u32]) bool
 ref fn shader_host_root(words: [f32]) bool
 ref fn shader_host_invocation(x: i32, y: i32, z: i32)
+// Run all lanes of one 8 x 8 x 1 workgroup in the AST interpreter. The
+// coordinates are workgroup IDs. Existing host buffers and root stay bound.
+ref fn shader_host_workgroup(f: any, x: i32, y: i32, z: i32) bool
 // Swap the bound read and write images, as a dispatch boundary does.
 ref fn shader_host_swap()
 ref fn shader_host_release()
@@ -154,6 +158,18 @@ ref fn shader_host_release()
 ref fn shader_global_id_x() i32
 ref fn shader_global_id_y() i32
 ref fn shader_global_id_z() i32
+// Available in compute shaders and shader_host_workgroup.
+ref fn shader_local_id_x() i32
+ref fn shader_local_id_y() i32
+ref fn shader_local_id_z() i32
+ref fn shader_workgroup_id_x() i32
+ref fn shader_workgroup_id_y() i32
+ref fn shader_workgroup_id_z() i32
+// A 256-element f32 scratch array belongs to each workgroup. Initialize an
+// element before reading it and use uniform barriers between lane accesses.
+ref fn shader_shared_f32(index: i32) f32
+ref fn shader_shared_store_f32(index: i32, value: f32)
+ref fn shader_workgroup_barrier()
 ref fn shader_vertex_id() i32
 // Instance index of a vertex fn invocation, from gpu_draw_vertices /
 // gpu_draw_indexed instance_count (first instance 0).
@@ -170,6 +186,10 @@ ref fn shader_buffer_store_i32(buffer_index: i32, index: i32, value: i32)
 // Float views of the same 32-bit storage slots, preserving IEEE-754 bits.
 ref fn shader_buffer_f32(buffer_index: i32, index: i32) f32
 ref fn shader_buffer_store_f32(buffer_index: i32, index: i32, value: f32)
+// Packed read-only inputs. Each u32 stores two elements, even index in the
+// low 16 bits. Index is in elements. Both loads widen to f32 before math.
+ref fn shader_buffer_f16(buffer_index: i32, index: i32) f32
+ref fn shader_buffer_bf16(buffer_index: i32, index: i32) f32
 ref fn shader_read_texture(x: i32, y: i32) float4
 ref fn shader_write_texture(x: i32, y: i32, color: float4)
 // Write the secondary compute output texture. Its bindless texture ID is root

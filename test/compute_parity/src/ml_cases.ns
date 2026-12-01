@@ -1,0 +1,171 @@
+use std
+
+lit ML_CASE_COUNT = 2
+lit ML_OUTPUT_SENTINEL = -4096.0
+lit ML_INPUT_SENTINEL = 8192.0
+lit ML_ABS_TOL = 0.000002d
+lit ML_REL_TOL = 0.00002d
+
+struct softmax_case {
+    rows: i32,
+    columns: i32,
+    input_stride: i32,
+    output_stride: i32
+}
+
+struct matmul_case {
+    rows: i32,
+    inner: i32,
+    columns: i32,
+    a_stride: i32,
+    b_stride: i32,
+    c_stride: i32
+}
+
+fn softmax_shape(case_index: i32) softmax_case {
+    if case_index == 0 {
+        return softmax_case(3, 67, 73, 79)
+    }
+    return softmax_case(2, 13, 19, 23)
+}
+
+fn matmul_shape(case_index: i32) matmul_case {
+    if case_index == 0 {
+        return matmul_case(11, 13, 9, 17, 18, 19)
+    }
+    return matmul_case(5, 3, 7, 11, 10, 13)
+}
+
+fn softmax_root(shape: softmax_case) [f32] {
+    return [shape.rows as f32, shape.columns as f32, shape.input_stride as f32, shape.output_stride as f32]
+}
+
+fn matmul_root(shape: matmul_case) [f32] {
+    return [shape.rows as f32, shape.inner as f32, shape.columns as f32,
+        shape.a_stride as f32, shape.b_stride as f32, shape.c_stride as f32]
+}
+
+fn tile_count(extent: i32) i32 {
+    return (extent + TILE_WIDTH - 1) / TILE_WIDTH
+}
+
+fn matmul_output_count(shape: matmul_case) i32 {
+    return tile_count(shape.rows) * TILE_WIDTH * shape.c_stride
+}
+
+fn filled_f32(count: i32, value: f32) [f32] {
+    let data = [f32](count)
+    for i in 0 to count {
+        data[i] = value
+    }
+    return data
+}
+
+fn softmax_input(shape: softmax_case) [f32] {
+    let data = filled_f32(shape.rows * shape.input_stride, ML_INPUT_SENTINEL)
+    for row in 0 to shape.rows {
+        for column in 0 to shape.columns {
+            let value = 1200.0
+            if row == 0 {
+                value = 1000.0 + ((column * 7) % 31 - 15) as f32 / 3.0
+                if column % 13 == 0 {
+                    value = 800.0
+                }
+                // The wide case must find its maximum on a lane's second pass.
+                if column == shape.columns - 1 {
+                    value = 1006.0
+                }
+            }
+            if row == 1 {
+                value = -1000.0 + ((column * 13) % 37 - 18) as f32 / 4.0
+            }
+            data[row * shape.input_stride + column] = value
+        }
+    }
+    return data
+}
+
+fn matmul_input(rows: i32, columns: i32, stride: i32, seed: i32) [f32] {
+    let data = filled_f32(tile_count(rows) * TILE_WIDTH * stride, ML_INPUT_SENTINEL)
+    for row in 0 to rows {
+        for column in 0 to columns {
+            let value = ((row * 13 + column * seed) % 29 - 14) as f32 / 19.0
+            data[row * stride + column] = value
+        }
+    }
+    return data
+}
+
+fn ml_close(actual: f64, expected: f64) bool {
+    let magnitude = expected
+    if magnitude < 0.0d {
+        magnitude = -magnitude
+    }
+    let error = actual - expected
+    let tolerance = ML_ABS_TOL + ML_REL_TOL * magnitude
+    return error >= -tolerance && error <= tolerance
+}
+
+// Return 0 on success or a one-based index of the first mismatch. Both
+// references use serial f64 arithmetic on the actual f32 inputs.
+fn softmax_mismatch(shape: softmax_case, input: [f32], output: [f32]) i32 {
+    for row in 0 to shape.rows {
+        let input_base = row * shape.input_stride
+        let output_base = row * shape.output_stride
+        let maximum = input[input_base] as f64
+        for column in 1 to shape.columns {
+            let value = input[input_base + column] as f64
+            if value > maximum {
+                maximum = value
+            }
+        }
+        let denominator: f64 = 0.0d
+        for column in 0 to shape.columns {
+            denominator = denominator + exp(input[input_base + column] as f64 - maximum)
+        }
+        let row_sum: f64 = 0.0d
+        for column in 0 to shape.columns {
+            let expected = exp(input[input_base + column] as f64 - maximum) / denominator
+            let actual = output[output_base + column] as f64
+            if actual < 0.0d || actual > 1.0d || !ml_close(actual, expected) {
+                return output_base + column + 1
+            }
+            row_sum = row_sum + actual
+        }
+        if !ml_close(row_sum, 1.0d) {
+            return output_base + 1
+        }
+        for column in shape.columns to shape.output_stride {
+            if output[output_base + column] != ML_OUTPUT_SENTINEL {
+                return output_base + column + 1
+            }
+        }
+    }
+    return 0
+}
+
+fn matmul_mismatch(shape: matmul_case, a: [f32], b: [f32], output: [f32]) i32 {
+    for row in 0 to shape.rows {
+        for column in 0 to shape.columns {
+            let expected: f64 = 0.0d
+            for k in 0 to shape.inner {
+                expected = expected + (a[row * shape.a_stride + k] as f64) * (b[k * shape.b_stride + column] as f64)
+            }
+            let index = row * shape.c_stride + column
+            if !ml_close(output[index] as f64, expected) {
+                return index + 1
+            }
+        }
+        for column in shape.columns to shape.c_stride {
+            if output[row * shape.c_stride + column] != ML_OUTPUT_SENTINEL {
+                return row * shape.c_stride + column + 1
+            }
+        }
+    }
+    for index in shape.rows * shape.c_stride to output.len {
+        if output[index] != ML_OUTPUT_SENTINEL {
+            return index + 1
+        }
+    }
+    return 0
+}

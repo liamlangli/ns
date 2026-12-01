@@ -312,6 +312,7 @@ typedef enum gpu_caps_flags {
     GPU_CAP_INDIRECT_DRAW     = 1 << 2,
     GPU_CAP_ASYNC_COMPUTE     = 1 << 3, // split barriers overlap for real
     GPU_CAP_READBACK          = 1 << 4,
+    GPU_CAP_NATIVE_F16        = 1 << 5,
 } gpu_caps_flags;
 
 typedef enum gpu_mem_flags {

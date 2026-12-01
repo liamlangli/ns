@@ -14,6 +14,7 @@
 #import <QuartzCore/CoreAnimation.h> // needed for CAMetalDrawable
 
 #include "gpu.h"
+#include "ns_workgroup.h"
 
 // Metal exposes 31 buffer argument indices (0...30) per shader stage. Nano
 // Script reserves 0...2 for root/uniform plumbing, leaving the rest as
@@ -331,6 +332,7 @@ typedef struct gpu_shader_mtl {
     u64 cache_hash;
     gpu_mtl_pipeline_key archive_keys[GPU_MTL_ARCHIVE_KEY_SLOTS];
     u32 archive_key_count;
+    bool fixed_workgroup;
     bool uses_root;
     bool uses_read_texture;
     bool uses_write_texture;
@@ -630,7 +632,7 @@ ns_bool gpu_request_device(view* v) {
         return false;
     }
     gpu_v2_set_backend(&_mtl_v2_ops,
-                       GPU_CAP_BINDLESS_TEXTURES | GPU_CAP_INDIRECT_DRAW | GPU_CAP_READBACK,
+                       GPU_CAP_BINDLESS_TEXTURES | GPU_CAP_INDIRECT_DRAW | GPU_CAP_READBACK | GPU_CAP_NATIVE_F16,
                        _state.v2_storage_slot_count);
     
     return true;
@@ -1500,6 +1502,7 @@ static u32 mtl_v2_shader_compute_create(const char *src, const char *entry,
     record.compute_lib = library;
     record.compute_func = function;
     record.compute_pso = pipeline;
+    record.fixed_workgroup = strstr(src, NS_WORKGROUP_METAL_MARKER) != NULL;
     record.uses_root = mtl_source_uses(src, "ns_root");
     record.uses_read_texture = mtl_source_uses(src, "ns_read_texture");
     record.uses_write_texture = mtl_source_uses(src, "ns_write_texture");
@@ -1990,10 +1993,13 @@ static void mtl_v2_dispatch(const char *label, i32 x, i32 y, i32 z) {
     mtl_v2_label_encoder(encoder, label);
     [encoder setComputePipelineState:shader->compute_pso];
     mtl_v2_bind_root(shader, encoder, true);
-    MTLSize group = mtl_v2_threadgroup_size(shader->compute_pso, x, y, z);
-    MTLSize count = MTLSizeMake((NSUInteger)x / group.width,
-                              (NSUInteger)y / group.height,
-                              (NSUInteger)z / group.depth);
+    // Kernels that observe workgroups use the same full groups as WGSL.
+    // Existing kernels can use groups that divide the logical extent.
+    MTLSize group = shader->fixed_workgroup ? MTLSizeMake(NS_WORKGROUP_X, NS_WORKGROUP_Y, NS_WORKGROUP_Z)
+                                         : mtl_v2_threadgroup_size(shader->compute_pso, x, y, z);
+    MTLSize count = MTLSizeMake(((NSUInteger)x + group.width - 1) / group.width,
+                              ((NSUInteger)y + group.height - 1) / group.height,
+                              ((NSUInteger)z + group.depth - 1) / group.depth);
     [encoder dispatchThreadgroups:count threadsPerThreadgroup:group];
     [encoder endEncoding];
 }
@@ -2011,7 +2017,8 @@ static void mtl_v2_dispatch_indirect(const char *label, u32 slot, u64 offset) {
     mtl_v2_bind_root(shader, encoder, true);
     [encoder dispatchThreadgroupsWithIndirectBuffer:_state.v2_memory[slot]
                               indirectBufferOffset:(NSUInteger)offset
-                             threadsPerThreadgroup:MTLSizeMake(8, 1, 1)];
+                             threadsPerThreadgroup:shader->fixed_workgroup ? MTLSizeMake(NS_WORKGROUP_X, NS_WORKGROUP_Y, NS_WORKGROUP_Z)
+                                                                       : MTLSizeMake(8, 1, 1)];
     [encoder endEncoding];
 }
 

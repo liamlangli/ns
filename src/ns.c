@@ -79,6 +79,8 @@ typedef struct ns_compile_option_t {
     ns_bool profile_view: 2; // `ns profiler [file]` - open the GUI viewer
     ns_bool run: 2;     // `ns run <file>`  - compile project scope and execute
     ns_bool test: 2;    // `ns test <path>` - compile and run test entries
+    ns_bool check: 2;   // `ns check [path|target]`
+    ns_bool check_json: 2;
     ns_bool build: 2;   // `ns build <path>` - compile project scope to an artifact
     ns_bool force: 2;   // `--force` - rebuild even when the recorded inputs are unchanged
     ns_bool clean: 2;   // `ns clean [path]` - remove the files a build generates
@@ -127,6 +129,10 @@ ns_compile_option_t parse_options(i32 argc, i8** argv) {
             option.run = true;
         } else if (i == 1 && strcmp(argv[i], "test") == 0) {
             option.test = true;
+        } else if (i == 1 && strcmp(argv[i], "check") == 0) {
+            option.check = true;
+        } else if (option.check && strcmp(argv[i], "--json") == 0) {
+            option.check_json = true;
         } else if (i == 1 && strcmp(argv[i], "build") == 0) {
             option.build = true;
         } else if (i == 1 && strcmp(argv[i], "clean") == 0) {
@@ -344,6 +350,9 @@ void ns_help() {
     printf("                    nscode app ns_<app> or <app> beside ns (`ns lens`, `ns tex`)\n");
     printf("  test [path]       run <project>/test/*_test.ns, a test file, or a test dir\n");
     printf("                    --cpu runs each entry on the ns_cpu interpreter\n");
+    printf("  check [path|target] check a file or the selected project entry without running it\n");
+    printf("       --target <eval|native|cpu|wasm>  override the manifest mode\n");
+    printf("       --json     print compiler diagnostics as JSON\n");
     printf("  build [path|target] compile and link a script/module to an executable or static lib\n");
     printf("                    uses ns.mod type when path is omitted or a module dir\n");
     printf("                    type app | cli | library picks app | executable | .a\n");
@@ -2539,20 +2548,25 @@ static void ns_build_cache_add_linked(ns_build_cache *cache, ns_line_loc *map, n
     }
 }
 
-static ns_ssa_module *ns_compile_build_input(ns_build_input *in, ns_build_cache *cache) {
-    ns_line_loc *map = ns_null;
+static ns_str ns_link_build_input(ns_build_input *in, ns_build_cache *cache, ns_line_loc **map) {
     ns_str *external = ns_null;
     f64 link_start = ns_build_profile_begin("link_sources");
     ns_str merged = in->has_manifest
-                        ? ns_project_link_all(in->scope, in->source, in->filename, false, &map, &external)
-                        : ns_project_link(in->scope, in->source, in->filename, &map, &external);
+                        ? ns_project_link_all(in->scope, in->source, in->filename, false, map, &external)
+                        : ns_project_link(in->scope, in->source, in->filename, map, &external);
     ns_build_profile_end("link_sources", link_start);
 
     f64 dependency_start = ns_build_profile_begin("track_dependencies");
-    if (cache != ns_null) ns_build_cache_add_linked(cache, map, external);
+    if (cache != ns_null) ns_build_cache_add_linked(cache, *map, external);
     for (i32 i = 0, l = (i32)ns_array_length(external); i < l; i++) ns_str_free(external[i]);
     ns_array_free(external);
     ns_build_profile_end("track_dependencies", dependency_start);
+    return merged;
+}
+
+static ns_ssa_module *ns_compile_build_input(ns_build_input *in, ns_build_cache *cache) {
+    ns_line_loc *map = ns_null;
+    ns_str merged = ns_link_build_input(in, cache, &map);
     return ns_compile_source_to_ssa(merged, in->filename, map, ns_build_target_is_wasm(in->target));
 }
 
@@ -4630,6 +4644,79 @@ static ns_bool ns_build_platform_is_foreign(ns_str platform) {
     if (!ns_build_parse_triple(platform, &parsed)) return false;
     ns_asm_get_host_target(&host);
     return parsed.os != host.os || parsed.arch != host.arch;
+}
+
+static const char *ns_check_target_name;
+
+static void ns_check_json_result(ns_return_state state, ns_return diagnostic) {
+    ns_str json = ns_str_null;
+    ns_str_append(&json, ns_str_cstr("{\"target\":"));
+    ns_str_append_json_string(&json, ns_str_cstr(ns_check_target_name));
+    if (state == NS_OK) {
+        ns_str_append(&json, ns_str_cstr(",\"ok\":true,\"diagnostics\":[]}"));
+    } else {
+        ns_str_append(&json, ns_str_cstr(",\"ok\":false,\"diagnostics\":[{\"code\":"));
+        ns_str_append_i32(&json, state);
+        ns_str_append(&json, ns_str_cstr(",\"message\":"));
+        ns_str_append_json_string(&json, diagnostic.msg);
+        if (diagnostic.loc.f.len > 0) {
+            ns_str_append(&json, ns_str_cstr(",\"file\":"));
+            ns_str_append_json_string(&json, diagnostic.loc.f);
+            ns_str_append(&json, ns_str_cstr(",\"line\":"));
+            ns_str_append_i32(&json, diagnostic.loc.l);
+            ns_str_append(&json, ns_str_cstr(",\"column\":"));
+            ns_str_append_i32(&json, diagnostic.loc.o);
+        }
+        ns_str_append(&json, ns_str_cstr("}]}"));
+    }
+    printf("%.*s\n", json.len, json.data);
+    ns_str_free(json);
+}
+
+static void ns_check_json_error(ns_return_state state, ns_return diagnostic) {
+    ns_check_json_result(state, diagnostic);
+    exit(1);
+}
+
+static void ns_exec_check(ns_str path, ns_str target, ns_bool json) {
+    ns_str root = ns_str_null, target_name = ns_str_null;
+    if (ns_target_arg_select(path, &root, &target_name)) path = root;
+    ns_build_input in = ns_build_input_resolve(path, target_name);
+    ns_run_mode mode = in.mode;
+    if (target.len > 0) {
+        if (ns_str_equals_STR(target, "eval")) mode = NS_RUN_EVAL;
+        else if (ns_str_equals_STR(target, "native")) mode = NS_RUN_EXEC;
+        else if (ns_str_equals_STR(target, "cpu")) mode = NS_RUN_EMU;
+        else if (ns_str_equals_STR(target, "wasm")) mode = NS_RUN_WASM;
+        else ns_exit(1, "check", "unknown target %.*s, expected eval, native, cpu or wasm.\n",
+                     target.len, target.data);
+    }
+    ns_check_target_name = mode == NS_RUN_WASM ? "wasm" : mode == NS_RUN_EMU ? "cpu" :
+                           mode == NS_RUN_EVAL ? "eval" : "native";
+    if (json) ns_return_set_error_handler(ns_check_json_error);
+
+    ns_line_loc *map = ns_null;
+    ns_str merged = ns_link_build_input(&in, ns_null, &map);
+    ctx.check_workgroups = mode != NS_RUN_WASM;
+    if (mode == NS_RUN_EVAL) {
+        ctx.line_map = map;
+        ns_return_bool parsed = ns_ast_parse(&ctx, merged, in.filename);
+        ns_return_assert(parsed);
+        ns_return_bool checked = ns_vm_parse(&vm, &ctx);
+        ns_return_assert(checked);
+    } else {
+        ns_ssa_module *ssa = ns_compile_source_to_ssa(merged, in.filename, map, mode == NS_RUN_WASM);
+        if (mode == NS_RUN_WASM) {
+            ns_return_bool checked = ns_wasm_check(ssa);
+            ns_return_assert(checked);
+        } else if (mode == NS_RUN_EMU) {
+            ns_return_ptr image = ns_cpu_image_from_ssa(ssa);
+            ns_return_assert(image);
+            ns_array_free(image.r);
+        }
+        ns_ssa_module_free(ssa);
+    }
+    if (json) ns_check_json_result(NS_OK, (ns_return){0});
 }
 
 // `ns build [path|target]`. `target_name` is the manifest target to compile;
@@ -7220,7 +7307,7 @@ static void ns_publish_program_args(i32 argc, i8 **argv) {
 // The first words parse_options reads as commands. Any other first word that
 // names no file is looked up as an installed app before it fails as a script.
 static const char *ns_command_words[] = {
-    "run", "test", "build", "clean", "project", "init", "create", "update",
+    "run", "test", "check", "build", "clean", "project", "init", "create", "update",
     "patch", "profile", "profiler", "lint", "lint_fix", "lint-fix", "cook",
 };
 
@@ -7523,6 +7610,8 @@ i32 main(i32 argc, i8** argv) {
     } else if (option.test) {
         ns_cli_cpu = option.cpu;
         ns_exec_test(option.filename);
+    } else if (option.check) {
+        ns_exec_check(option.filename, option.build_target, option.check_json);
     } else if (option.build) {
         if (option.build_target.len > 0) {
             ns_cli_build_target = option.build_target;

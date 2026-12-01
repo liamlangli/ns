@@ -26,3 +26,74 @@ ref fn stof(x: str) f64
 ref fn substr(s: str, start: i32, len: i32) str
 ref fn unescape(s: str) str
 ref fn utf8_len(s: str) i32
+
+// IEEE binary32 bit reinterpretation and 16-bit storage conversions. The
+// 16-bit code is in the low bits of the result; products/accumulators use f32.
+ref fn f32_bits(value: f32) u32
+ref fn f32_from_bits(bits: u32) f32
+
+fn round_u32_even(value: u32, shift: u32) u32 {
+    let truncated = value >> shift
+    let bias = (1u << (shift - 1u)) - 1u
+    return (value + bias + (truncated & 1u)) >> shift
+}
+
+fn f32_to_f16_bits(value: f32) u32 {
+    let bits = f32_bits(value)
+    let sign = (bits >> 16u) & 0x8000u
+    let exponent = (bits >> 23u) & 255u
+    let fraction = bits & 0x7fffffu
+    if exponent == 255u && fraction != 0u {
+        return 0x7e00u
+    }
+    if exponent >= 143u {
+        return sign | 0x7c00u
+    }
+    if exponent >= 113u {
+        return sign | (((exponent - 112u) << 10u) + round_u32_even(fraction, 13u))
+    }
+    if exponent < 102u {
+        return sign
+    }
+    return sign | round_u32_even(fraction | 0x800000u, 126u - exponent)
+}
+
+fn f16_bits_to_f32(bits: u32) f32 {
+    let sign = (bits & 0x8000u) << 16u
+    let exponent = (bits >> 10u) & 31u
+    let fraction = bits & 1023u
+    if exponent == 31u {
+        if fraction != 0u {
+            return f32_from_bits(0x7fc00000u)
+        }
+        return f32_from_bits(sign | 0x7f800000u)
+    }
+    if exponent == 0u {
+        if fraction == 0u {
+            return f32_from_bits(sign)
+        }
+        let normalized_exponent = 113u
+        loop fraction < 1024u {
+            fraction = fraction << 1u
+            normalized_exponent = normalized_exponent - 1u
+        }
+        return f32_from_bits(sign | (normalized_exponent << 23u) | ((fraction & 1023u) << 13u))
+    }
+    return f32_from_bits(sign | ((exponent + 112u) << 23u) | (fraction << 13u))
+}
+
+fn f32_to_bf16_bits(value: f32) u32 {
+    let bits = f32_bits(value)
+    if (bits & 0x7fffffffu) > 0x7f800000u {
+        return 0x7fc0u
+    }
+    return round_u32_even(bits, 16u)
+}
+
+fn bf16_bits_to_f32(bits: u32) f32 {
+    let word = bits << 16u
+    if (word & 0x7fffffffu) > 0x7f800000u {
+        return f32_from_bits(0x7fc00000u)
+    }
+    return f32_from_bits(word)
+}

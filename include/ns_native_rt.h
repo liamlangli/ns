@@ -91,6 +91,8 @@ int64_t ns_rt_acos(int64_t bits);
 int64_t ns_rt_atan2(int64_t y_bits, int64_t x_bits);
 int64_t ns_rt_math_floor(int64_t bits);
 int64_t ns_rt_ceil(int64_t bits);
+int64_t ns_rt_f32_bits(int64_t word);
+int64_t ns_rt_f32_from_bits(int64_t word);
 int64_t ns_rt_exp(int64_t bits);
 int64_t ns_rt_pow(int64_t x_bits, int64_t y_bits);
 
@@ -120,6 +122,10 @@ int64_t ns_rt_callback(int64_t fnval);
 
 // Shader stage intrinsics for a shader fn a program calls on the CPU.
 int64_t ns_rt_shader_host_buffer(int64_t slot, int64_t array);
+uint32_t ns_rt_widen_storage16(uint16_t bits, int bfloat);
+int64_t ns_rt_shader_host_buffer_u32(int64_t slot, int64_t array);
+int64_t ns_rt_shader_buffer_f16(int64_t slot, int64_t index);
+int64_t ns_rt_shader_buffer_bf16(int64_t slot, int64_t index);
 int64_t ns_rt_shader_buffer_f32(int64_t slot, int64_t index);
 void ns_rt_shader_buffer_store_f32(int64_t slot, int64_t index, int64_t bits);
 int64_t ns_rt_shader_host_bind(int64_t read, int64_t write, int64_t width, int64_t height);

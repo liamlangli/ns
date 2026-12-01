@@ -1,0 +1,37 @@
+use std
+use shader
+
+fn verify_host_packed_decode() {
+    let half = packed_decode_input(MATMUL_F16)
+    let brain = packed_decode_input(MATMUL_BF16)
+    let output = [f32](12)
+    assert shader_host_buffer_u32(0, half)
+    assert shader_host_buffer_u32(1, brain)
+    assert shader_host_buffer(2, output)
+    for i in 0 to 6 {
+        shader_host_invocation(i, 0, 0)
+        cs_packed_decode()
+    }
+    shader_host_release()
+    assert packed_decode_valid(output)
+}
+
+fn main() {
+    verify_host_packed_decode()
+    let a = vector_input_a()
+    let b = vector_input_b()
+    let out = vector_output()
+    assert shader_host_buffer(0, a)
+    assert shader_host_buffer(1, b)
+    assert shader_host_buffer(2, out)
+    // Simulate the entire rounded WebGPU grid, including edge invocations.
+    for y in 0 to VECTOR_ROWS {
+        for x in 0 to VECTOR_STRIDE {
+            shader_host_invocation(x, y, 0)
+            cs_vector()
+        }
+    }
+    shader_host_release()
+    vector_verify(out)
+    print("PASS: CPU f32 vector kernel and edge sentinels\n")
+}

@@ -203,6 +203,10 @@ ns_bool ns_task_step(ns_vm *vm);              // statement safepoint; false when
 ns_return_value ns_task_spawn_async_call(ns_vm *vm, ns_ast_ctx *ctx, ns_symbol *sym, i32 call_i);
 ns_return_value ns_task_await(ns_vm *vm, ns_value task_v, ns_code_loc loc);
 ns_return_bool ns_task_vm_call(ns_vm *vm, ns_ast_ctx *ctx); // `task` module intrinsics (dispatch/wait/...)
+// Synchronous AST workgroup execution reuses the task VM contexts.
+ns_bool ns_task_run_shader_workgroup(ns_vm *vm, ns_ast_ctx *ctx, i32 callee, const i32 id[3]);
+f32 *ns_task_shader_lane(ns_vm *vm, i32 local[3], i32 group[3]);
+ns_bool ns_task_shader_barrier(ns_vm *vm);
 ns_str ns_task_fmt(ns_vm *vm, ns_value task_v);
 void ns_task_eval_enter(ns_vm *vm); // re-acquire the vm lock when a top-level eval begins
 void ns_task_eval_exit(ns_vm *vm);  // cancel + join outstanding tasks when a top-level eval ends

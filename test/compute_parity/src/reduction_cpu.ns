@@ -1,0 +1,82 @@
+use shader
+use std
+
+fn verify_cpu_softmax(case_index: i32) {
+    let shape = softmax_shape(case_index)
+    let input = softmax_input(shape)
+    let output = filled_f32(shape.rows * shape.output_stride, ML_OUTPUT_SENTINEL)
+    assert shader_host_buffer(0, input)
+    assert shader_host_buffer(1, output)
+    assert shader_host_root(softmax_root(shape))
+    for row in 0 to shape.rows {
+        assert shader_host_workgroup(cs_softmax, 0, row, 0)
+    }
+    shader_host_release()
+    assert softmax_mismatch(shape, input, output) == 0
+}
+
+fn verify_cpu_matmul(case_index: i32) {
+    let shape = matmul_shape(case_index)
+    let a = matmul_input(shape.rows, shape.inner, shape.a_stride, 7)
+    let b = matmul_input(shape.inner, shape.columns, shape.b_stride, 11)
+    let output = filled_f32(matmul_output_count(shape), ML_OUTPUT_SENTINEL)
+    assert shader_host_buffer(0, a)
+    assert shader_host_buffer(1, b)
+    assert shader_host_buffer(2, output)
+    assert shader_host_root(matmul_root(shape))
+    for y in 0 to tile_count(shape.rows) {
+        for x in 0 to tile_count(shape.columns) {
+            assert shader_host_workgroup(cs_tiled_matmul, x, y, 0)
+        }
+    }
+    shader_host_release()
+    assert matmul_mismatch(shape, a, b, output) == 0
+}
+
+fn verify_cpu_packed(case_index: i32, format: i32) {
+    let shape = matmul_shape(case_index)
+    let a = matmul_input(shape.rows, shape.inner, shape.a_stride, 7)
+    let b = matmul_input(shape.inner, shape.columns, shape.b_stride, 11)
+    let a_words = pack_matmul(a, format)
+    let b_words = pack_matmul(b, format)
+    let output = filled_f32(matmul_output_count(shape), ML_OUTPUT_SENTINEL)
+    assert shader_host_buffer_u32(0, a_words)
+    assert shader_host_buffer_u32(1, b_words)
+    assert shader_host_buffer(2, output)
+    assert shader_host_root(matmul_root(shape))
+    for y in 0 to tile_count(shape.rows) {
+        for x in 0 to tile_count(shape.columns) {
+            if format == MATMUL_F16 {
+                assert shader_host_workgroup(cs_tiled_matmul_f16, x, y, 0)
+            } else {
+                assert shader_host_workgroup(cs_tiled_matmul_bf16, x, y, 0)
+            }
+        }
+    }
+    shader_host_release()
+    assert packed_matmul_mismatch(shape, a, b, format, output) == 0
+}
+
+fn main() {
+    assert low_precision_bits_valid()
+    let input = reduction_input()
+    let output = reduction_output()
+    assert shader_host_buffer(0, input)
+    assert shader_host_buffer(1, output)
+    for y in 0 to REDUCE_GROUP_Y {
+        for x in 0 to REDUCE_GROUP_X {
+            assert shader_host_workgroup(cs_reduction, x, y, 0)
+        }
+    }
+    shader_host_release()
+    reduction_verify(output)
+    print("PASS: CPU workgroup f32 reduction and edge sentinels\n")
+    for case_index in 0 to ML_CASE_COUNT {
+        verify_cpu_softmax(case_index)
+        verify_cpu_matmul(case_index)
+        verify_cpu_packed(case_index, MATMUL_F16)
+        verify_cpu_packed(case_index, MATMUL_BF16)
+    }
+    print("PASS: CPU stable f32 softmax and tiled matmul with strides\n")
+    print("PASS: CPU IEEE f16/bf16 conversions and packed matmul\n")
+}

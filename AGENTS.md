@@ -105,6 +105,17 @@ The common commands are:
   `<target>_test.ns` uses the exclusions of the matching named target.
   `ns test --cpu` runs the same entries on the ns_cpu interpreter, as a project
   whose default target is `emu` always does.
+- `ns check [file.ns | project | target]`: type-check a file or the selected
+  project entry without running it or producing an artifact. The project
+  target selects the default mode. Use `--target eval|native|cpu|wasm` to
+  override the mode. The native check lowers to host SSA and transpiles
+  statically referenced shaders. The Wasm check applies the browser
+  restrictions and checks WGSL generation. The browser validates the generated
+  shader against the active device when the program runs. Checks reject
+  workgroup barriers in control flow that cannot be proved uniform.
+  Use `--json` for a result with `target`, `ok`, and `diagnostics`. A compiler
+  error includes its numeric code, message and available source location
+  (1-based line, 0-based byte column).
 - `ns build [path | target]`: compile a script or module to native machine
   code. With no target name it builds every `[[targets]]` table the manifest
   declares; a bare word builds that one target independently, as with `ns run`.

@@ -188,6 +188,8 @@ static const u8 ns_wasm_version[4] = {0x01, 0x00, 0x00, 0x00};
 #define NS_WASM_F64_CONVERT_I64_S  0xB9
 #define NS_WASM_F64_CONVERT_I64_U  0xBA
 #define NS_WASM_F64_PROMOTE_F32    0xBB
+#define NS_WASM_I32_REINTERPRET_F32 0xBC
+#define NS_WASM_F32_REINTERPRET_I32 0xBE
 #define NS_WASM_I32_TRUNC_F32_S    0xA8
 #define NS_WASM_I32_TRUNC_F32_U    0xA9
 #define NS_WASM_I32_TRUNC_F64_S    0xAA
@@ -1025,6 +1027,8 @@ static void ns_wasm_emit_inst(ns_wasm_fn_ctx *ctx, ns_ssa_inst *inst) {
             if (ns_str_equals(callee_name, ns_str_cstr("floor"))) math_op = NS_WASM_F64_FLOOR;
             else if (ns_str_equals(callee_name, ns_str_cstr("ceil"))) math_op = NS_WASM_F64_CEIL;
             else if (ns_str_equals(callee_name, ns_str_cstr("sqrt"))) math_op = NS_WASM_F64_SQRT;
+            else if (ns_str_equals_STR(callee_name, "f32_bits")) math_op = NS_WASM_I32_REINTERPRET_F32;
+            else if (ns_str_equals_STR(callee_name, "f32_from_bits")) math_op = NS_WASM_F32_REINTERPRET_I32;
             if (math_op != 0) {
                 ns_wasm_u8(&ctx->code, math_op);
                 if (inst->dst >= 0) ns_wasm_local_set(ctx, inst->dst);
@@ -2310,32 +2314,6 @@ static void ns_wasm_str_append_cstr(ns_str *out, const char *text) {
     ns_str_append_len(out, text, (i32)strlen(text));
 }
 
-static void ns_wasm_json_string(ns_str *out, ns_str value) {
-    static const char hex[] = "0123456789abcdef";
-    ns_str_append_len(out, "\"", 1);
-    for (i32 i = 0; i < value.len; ++i) {
-        u8 c = (u8)value.data[i];
-        switch (c) {
-        case '\"': ns_str_append_len(out, "\\\"", 2); break;
-        case '\\': ns_str_append_len(out, "\\\\", 2); break;
-        case '\b': ns_str_append_len(out, "\\b", 2); break;
-        case '\f': ns_str_append_len(out, "\\f", 2); break;
-        case '\n': ns_str_append_len(out, "\\n", 2); break;
-        case '\r': ns_str_append_len(out, "\\r", 2); break;
-        case '\t': ns_str_append_len(out, "\\t", 2); break;
-        default:
-            if (c < 0x20) {
-                char escaped[6] = {'\\', 'u', '0', '0', hex[c >> 4], hex[c & 15]};
-                ns_str_append_len(out, escaped, 6);
-            } else {
-                ns_str_append_len(out, (const i8 *)&value.data[i], 1);
-            }
-            break;
-        }
-    }
-    ns_str_append_len(out, "\"", 1);
-}
-
 static void ns_wasm_base64_vlq(ns_str *out, i64 signed_value) {
     static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     u64 value = signed_value < 0 ? (((u64)(-signed_value) << 1u) | 1u)
@@ -2393,17 +2371,17 @@ static ns_return_bool ns_wasm_write_source_map(ns_ssa_module *ssa, ns_str map_pa
     if (map_url.len > 4 && strncmp(map_url.data + map_url.len - 4, ".map", 4) == 0) {
         generated_name = ns_str_slice(map_url, 0, map_url.len - 4);
     }
-    ns_wasm_json_string(&json, generated_name);
+    ns_str_append_json_string(&json, generated_name);
     ns_wasm_str_append_cstr(&json, ",\"sources\":[");
     for (i32 i = 0, l = (i32)ns_array_length(sources); i < l; ++i) {
         if (i > 0) ns_str_append_len(&json, ",", 1);
-        ns_wasm_json_string(&json, sources[i].name);
+        ns_str_append_json_string(&json, sources[i].name);
     }
     ns_wasm_str_append_cstr(&json, "],\"sourcesContent\":[");
     for (i32 i = 0, l = (i32)ns_array_length(sources); i < l; ++i) {
         if (i > 0) ns_str_append_len(&json, ",", 1);
         if (sources[i].content.data == ns_null) ns_wasm_str_append_cstr(&json, "null");
-        else ns_wasm_json_string(&json, sources[i].content);
+        else ns_str_append_json_string(&json, sources[i].content);
     }
     ns_wasm_str_append_cstr(&json, "],\"names\":[],\"mappings\":\"");
 
@@ -2502,7 +2480,7 @@ static ns_bool ns_wasm_name_in(ns_str name, const char *names) {
 static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
     if (ns_str_equals(module, ns_str_cstr("std"))) {
         return ns_wasm_name_in(name,
-            "print|sqrt|sin|cos|tan|asin|acos|atan2|floor|ceil|exp|pow|ftos|stof|itos|stoi|substr|unescape|utf8_len|"
+            "print|sqrt|sin|cos|tan|asin|acos|atan2|floor|ceil|exp|pow|f32_bits|f32_from_bits|ftos|stof|itos|stoi|substr|unescape|utf8_len|"
             "open|close|read|write");
     }
     if (ns_str_equals(module, ns_str_cstr("audio"))) {
@@ -2811,11 +2789,11 @@ static ns_return_bool ns_wasm_validate(ns_ssa_module *ssa) {
 
 static ns_return_bool ns_wasm_emit_internal(ns_ssa_module *ssa, ns_str output_path,
                                             ns_str map_path, ns_str map_url,
-                                            ns_str source_root) {
+                                            ns_str source_root, ns_bool check_only) {
     if (!ssa) {
         return ns_return_error(bool, ns_code_loc_nil, NS_ERR_SYNTAX, "null ssa module");
     }
-    if (ns_str_is_empty(output_path)) {
+    if (!check_only && ns_str_is_empty(output_path)) {
         return ns_return_error(bool, ns_code_loc_nil, NS_ERR_SYNTAX, "empty output path");
     }
     // Shader entry functions and shader-only helper functions (those that
@@ -2899,7 +2877,7 @@ static ns_return_bool ns_wasm_emit_internal(ns_ssa_module *ssa, ns_str output_pa
     }
 
     ns_return_bool validation = ns_wasm_validate(&host);
-    if (ns_return_is_error(validation)) {
+    if (check_only || ns_return_is_error(validation)) {
         ns_array_free(host.fns);
         ns_array_free(host.imports);
         return validation;
@@ -2995,12 +2973,16 @@ static ns_return_bool ns_wasm_emit_internal(ns_ssa_module *ssa, ns_str output_pa
     return ret;
 }
 
+ns_return_bool ns_wasm_check(ns_ssa_module *ssa) {
+    return ns_wasm_emit_internal(ssa, ns_str_null, ns_str_null, ns_str_null, ns_str_null, true);
+}
+
 ns_return_bool ns_wasm_emit(ns_ssa_module *ssa, ns_str output_path) {
-    return ns_wasm_emit_internal(ssa, output_path, ns_str_null, ns_str_null, ns_str_null);
+    return ns_wasm_emit_internal(ssa, output_path, ns_str_null, ns_str_null, ns_str_null, false);
 }
 
 ns_return_bool ns_wasm_emit_source_mapped(ns_ssa_module *ssa, ns_str output_path,
                                           ns_str map_path, ns_str map_url,
                                           ns_str source_root) {
-    return ns_wasm_emit_internal(ssa, output_path, map_path, map_url, source_root);
+    return ns_wasm_emit_internal(ssa, output_path, map_path, map_url, source_root, false);
 }

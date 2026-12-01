@@ -1,0 +1,132 @@
+use shader
+use std
+
+// Root words: rows, columns, input row stride, output row stride. Strides
+// are in elements. Dispatch logical extent (8, rows * 8, 1), one group per
+// row. Input and output are separate buffers. Each nonempty row is finite.
+fn cs_softmax() void {
+    let rows = shader_root_f32(0) as i32
+    let columns = shader_root_f32(1) as i32
+    let input_stride = shader_root_f32(2) as i32
+    let output_stride = shader_root_f32(3) as i32
+    let row = shader_workgroup_id_y()
+    if row >= rows || columns <= 0 {
+        return
+    }
+    let lane = workgroup_lane()
+    let input_base = row * input_stride
+    let output_base = row * output_stride
+
+    // Seed every lane from a valid logit. Lanes without columns contribute
+    // that same value to max and zero to sum.
+    let local_max = shader_buffer_f32(0, input_base)
+    let column = lane
+    loop column < columns {
+        let logit = shader_buffer_f32(0, input_base + column)
+        if logit > local_max {
+            local_max = logit
+        }
+        column = column + TILE_LANES
+    }
+    let row_max = workgroup_reduce_f32(lane, 0, local_max, true)
+
+    let local_sum = 0.0
+    column = lane
+    loop column < columns {
+        let shifted = shader_buffer_f32(0, input_base + column) - row_max
+        local_sum = local_sum + exp(shifted as f64) as f32
+        column = column + TILE_LANES
+    }
+    let row_sum = workgroup_reduce_f32(lane, TILE_LANES, local_sum, false)
+
+    column = lane
+    loop column < columns {
+        let shifted = shader_buffer_f32(0, input_base + column) - row_max
+        let probability = (exp(shifted as f64) as f32) / row_sum
+        shader_buffer_store_f32(1, output_base + column, probability)
+        column = column + TILE_LANES
+    }
+}
+
+// Root words: rows, inner dimension, columns, A/B/C row strides. Strides
+// are in elements. Dispatch logical extent (columns, rows, 1). Each group
+// computes one 8 x 8 output tile and stages two 8 x 8 input tiles in scratch.
+lit MATMUL_F32 = 0
+lit MATMUL_F16 = 1
+lit MATMUL_BF16 = 2
+
+fn cs_tiled_matmul() void {
+    tiled_matmul(MATMUL_F32)
+}
+
+fn cs_tiled_matmul_f16() void {
+    tiled_matmul(MATMUL_F16)
+}
+
+fn cs_tiled_matmul_bf16() void {
+    tiled_matmul(MATMUL_BF16)
+}
+
+fn tiled_matmul(format: i32) void {
+    let rows = shader_root_f32(0) as i32
+    let inner = shader_root_f32(1) as i32
+    let columns = shader_root_f32(2) as i32
+    let a_stride = shader_root_f32(3) as i32
+    let b_stride = shader_root_f32(4) as i32
+    let c_stride = shader_root_f32(5) as i32
+    let row = shader_global_id_y()
+    let column = shader_global_id_x()
+    let local_x = shader_local_id_x()
+    let local_y = shader_local_id_y()
+    let lane = workgroup_lane()
+    let tiles = (inner + TILE_WIDTH - 1) / TILE_WIDTH
+
+    let sum = 0.0
+    for tile in 0 to tiles {
+        let a_column = tile * TILE_WIDTH + local_x
+        let b_row = tile * TILE_WIDTH + local_y
+        let a = 0.0
+        let b = 0.0
+        if row < rows && a_column < inner {
+            let index = row * a_stride + a_column
+            if format == MATMUL_F16 {
+                a = shader_buffer_f16(0, index)
+            } else if format == MATMUL_BF16 {
+                a = shader_buffer_bf16(0, index)
+            } else {
+                a = shader_buffer_f32(0, index)
+            }
+        }
+        if b_row < inner && column < columns {
+            let index = b_row * b_stride + column
+            if format == MATMUL_F16 {
+                b = shader_buffer_f16(1, index)
+            } else if format == MATMUL_BF16 {
+                b = shader_buffer_bf16(1, index)
+            } else {
+                b = shader_buffer_f32(1, index)
+            }
+        }
+        shader_shared_store_f32(lane, a)
+        shader_shared_store_f32(TILE_LANES + lane, b)
+        shader_workgroup_barrier()
+        for k in 0 to TILE_WIDTH {
+            let left = shader_shared_f32(local_y * TILE_WIDTH + k)
+            let right = shader_shared_f32(TILE_LANES + k * TILE_WIDTH + local_x)
+            sum = sum + left * right
+        }
+        // All readers must finish before any lane overwrites the staged tiles.
+        shader_workgroup_barrier()
+    }
+    if row < rows && column < columns {
+        shader_buffer_store_f32(2, row * c_stride + column, sum)
+    }
+}
+
+fn cs_packed_decode() void {
+    let index = shader_global_id_x()
+    if index < 6 {
+        shader_buffer_store_f32(2, index, shader_buffer_f16(0, index))
+        shader_buffer_store_f32(2, index + 6, shader_buffer_bf16(1, index))
+    }
+}

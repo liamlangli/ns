@@ -326,12 +326,18 @@ const alphaState = runtime.gpu('gpu_state_create', [4, 0, 0, 5, false, 1, 15]);
 assert.equal(runtime.graphicsPipeline(reverseShader, alphaState).desc.fragment.targets[0].blend.color.srcFactor, 'src-alpha');
 runtime.activeColorFormats = null;
 runtime.activeDepthFormat = null;
-const computeSource = runtime.writeString('@compute @workgroup_size(1) fn cs() {}');
+const computeSource = runtime.writeString(`
+  @compute @workgroup_size(1) fn other() {}
+  /* /* nested */ // still a block comment */ @workgroup_size(8, 8,) @compute
+  fn cs() {}
+`);
 const computeEntry = runtime.writeString('cs');
 const computeShader = runtime.gpu('gpu_shader_compute_create', [computeSource, computeEntry]);
 runtime.gpu('gpu_set_shader', [computeShader]);
-runtime.gpu('gpu_dispatch', [runtime.writeString('unit test dispatch'), 2, 3, 4]);
-assert.deepEqual(computeDispatch, [2, 3, 4]);
+runtime.gpu('gpu_dispatch', [runtime.writeString('unit test dispatch'), 17, 9, 4]);
+assert.deepEqual(computeDispatch, [3, 2, 4]);
+runtime.gpu('gpu_dispatch', [runtime.writeString('empty dispatch'), 0, 9, 4]);
+assert.deepEqual(computeDispatch, [3, 2, 4]);
 // The pass label names the compute pass for frame capture tools.
 assert.equal(computePassLabel, 'unit test dispatch');
 const oversizedStorageSource = runtime.writeString('@group(0) @binding(15) var<storage, read_write> ns_storage_buffer_8: array<i32>;');

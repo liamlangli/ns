@@ -1,0 +1,26 @@
+use gpu
+
+lit REDUCE_INPUT_BYTES = (REDUCE_INPUT_COUNT * 4) as u64
+lit REDUCE_OUTPUT_BYTES = (REDUCE_OUTPUT_COUNT * 4) as u64
+
+struct reduction_dispatch {
+    input: u64,
+    output: u64,
+    shader: u32
+}
+
+fn dispatch_reduction() reduction_dispatch {
+    let shader = gpu_shader_compute(cs_reduction).resource_id
+    assert shader != 0u
+    let input = gpu_malloc(REDUCE_INPUT_BYTES, GPU_MEM_SHARED, "reduction parity input")
+    let output = gpu_malloc(REDUCE_OUTPUT_BYTES, GPU_MEM_SHARED, "reduction parity partial sums")
+    assert input != 0ul && output != 0ul
+    gpu_write(input, reduction_input(), REDUCE_INPUT_BYTES)
+    gpu_write(output, reduction_output(), REDUCE_OUTPUT_BYTES)
+    gpu_set_shader(shader)
+    gpu_set_storage_at(0, input)
+    gpu_set_storage_at(1, output)
+    gpu_dispatch("f32 reduction parity", REDUCE_WIDTH, REDUCE_HEIGHT, 1)
+    gpu_commit()
+    return reduction_dispatch(input, output, shader)
+}
