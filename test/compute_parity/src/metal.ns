@@ -64,6 +64,26 @@ fn verify_metal_packed_decode() {
     gpu_free(work.out)
 }
 
+fn verify_metal_fp4_shaders() {
+    let decode_work = dispatch_fp4_decode()
+    wait_for_readback()
+    let decoded = [f32](16)
+    assert gpu_read(decode_work.out, decoded, 64ul)
+    assert fp4_decode_valid(decoded)
+    gpu_shader_destroy(decode_work.shader)
+    gpu_free(decode_work.a)
+    gpu_free(decode_work.out)
+
+    let rt_work = dispatch_fp4_roundtrip()
+    wait_for_readback()
+    let rt_out = [f32](130)
+    assert gpu_read(rt_work.out, rt_out, 520ul)
+    assert fp4_roundtrip_valid(rt_out)
+    gpu_shader_destroy(rt_work.shader)
+    gpu_free(rt_work.a)
+    gpu_free(rt_work.out)
+}
+
 fn main() {
     assert low_precision_bits_valid()
     let v = view_create("f32 vector parity", 64, 64)
@@ -71,6 +91,7 @@ fn main() {
     assert gpu_shader_target() == "msl"
     assert (gpu_caps() & GPU_CAP_NATIVE_F16) != 0u
     verify_metal_packed_decode()
+    verify_metal_fp4_shaders()
     let work = dispatch_vector()
     wait_for_readback()
     let out = [f32](VECTOR_COUNT)
@@ -94,8 +115,9 @@ fn main() {
         verify_metal_ml(case_index)
         verify_metal_packed(case_index, MATMUL_F16)
         verify_metal_packed(case_index, MATMUL_BF16)
+        verify_metal_packed(case_index, MATMUL_FP4)
     }
     print("PASS: Metal stable f32 softmax and tiled matmul with strides\n")
-    print("PASS: Metal IEEE f16/bf16 conversions and packed matmul\n")
+    print("PASS: Metal IEEE f16/bf16 and E2M1 fp4 conversions and packed matmul\n")
     gpu_destroy_device()
 }

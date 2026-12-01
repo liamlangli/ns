@@ -1,3 +1,4 @@
+#include "ns_fp4.h"
 // ns_wasm.c — WebAssembly binary emitter for NanoScript
 //
 // Translates SSA IR into a .wasm binary (MVP / WebAssembly 1.0).
@@ -54,6 +55,7 @@ static const u8 ns_wasm_version[4] = {0x01, 0x00, 0x00, 0x00};
 #define NS_WASM_RETURN       0x0F
 #define NS_WASM_CALL         0x10
 #define NS_WASM_DROP         0x1A
+#define NS_WASM_SELECT       0x1B
 #define NS_WASM_LOCAL_GET    0x20
 #define NS_WASM_LOCAL_SET    0x21
 #define NS_WASM_LOCAL_TEE    0x22
@@ -296,7 +298,7 @@ static void ns_wasm_section(u8 **out, u8 id, u8 *content) {
 
 static u8 ns_wasm_valtype(ns_value_type t) {
     switch (t) {
-    case NS_TYPE_I8:  case NS_TYPE_U8:
+    case NS_TYPE_I8:  case NS_TYPE_U8: case NS_TYPE_FP4:
     case NS_TYPE_I16: case NS_TYPE_U16:
     case NS_TYPE_I32: case NS_TYPE_U32:
     case NS_TYPE_BOOL: case NS_TYPE_TYPE:
@@ -362,7 +364,8 @@ static ns_bool ns_wasm_is_float_lit(ns_str s) {
 // Returns n_values (= max value index + 1).
 static ns_bool ns_wasm_type_unsigned(ns_type t) {
     return ns_type_is(t, NS_TYPE_U8) || ns_type_is(t, NS_TYPE_U16) ||
-           ns_type_is(t, NS_TYPE_U32) || ns_type_is(t, NS_TYPE_U64);
+           ns_type_is(t, NS_TYPE_U32) || ns_type_is(t, NS_TYPE_U64) ||
+           ns_type_is_fp4(t);
 }
 
 static u8 ns_wasm_global_valtype(ns_ssa_global *globals, i32 n_globals, i32 index) {
@@ -641,7 +644,7 @@ static void ns_wasm_memarg(ns_wasm_fn_ctx *ctx, u32 offset) {
 
 static u8 ns_wasm_load_op(ns_type type) {
     if (ns_type_is(type, NS_TYPE_I8)) return NS_WASM_I32_LOAD8_S;
-    if (ns_type_is(type, NS_TYPE_U8)) return NS_WASM_I32_LOAD8_U;
+    if (ns_type_is(type, NS_TYPE_U8) || ns_type_is_fp4(type)) return NS_WASM_I32_LOAD8_U;
     if (ns_type_is(type, NS_TYPE_I16)) return NS_WASM_I32_LOAD16_S;
     if (ns_type_is(type, NS_TYPE_U16)) return NS_WASM_I32_LOAD16_U;
     u8 valtype = ns_wasm_type_valtype(type);
@@ -651,7 +654,8 @@ static u8 ns_wasm_load_op(ns_type type) {
 }
 
 static u8 ns_wasm_store_op(ns_type type) {
-    if (ns_type_is(type, NS_TYPE_I8) || ns_type_is(type, NS_TYPE_U8)) return NS_WASM_I32_STORE8;
+    if (ns_type_is(type, NS_TYPE_I8) || ns_type_is(type, NS_TYPE_U8) ||
+        ns_type_is_fp4(type)) return NS_WASM_I32_STORE8;
     if (ns_type_is(type, NS_TYPE_I16) || ns_type_is(type, NS_TYPE_U16)) return NS_WASM_I32_STORE16;
     u8 valtype = ns_wasm_type_valtype(type);
     return valtype == NS_WASM_I64 ? NS_WASM_I64_STORE :
@@ -711,6 +715,63 @@ static void ns_wasm_convert(ns_wasm_fn_ctx *ctx, u8 src_vt, u8 dst_vt,
 }
 
 // Emit one non-terminator instruction
+static void ns_wasm_i32_const(ns_wasm_fn_ctx *ctx, i32 value) {
+    ns_wasm_u8(&ctx->code, NS_WASM_I32_CONST);
+    ns_wasm_i64leb(&ctx->code, value);
+}
+
+static void ns_wasm_fp4_encode(ns_wasm_fn_ctx *ctx, i32 source, i32 magnitude) {
+    ns_wasm_local_get(ctx, source);
+    ns_wasm_u8(&ctx->code, NS_WASM_I32_REINTERPRET_F32);
+    ns_wasm_i32_const(ctx, NS_FP4_F32_ABS_MASK);
+    ns_wasm_u8(&ctx->code, NS_WASM_I32_AND);
+    ns_wasm_local_set(ctx, magnitude);
+
+    // Select positive MAXNORM for NaN. Otherwise start with the sign nibble
+    // and count the midpoints the magnitude has crossed.
+    ns_wasm_i32_const(ctx, 7);
+    ns_wasm_local_get(ctx, source);
+    ns_wasm_u8(&ctx->code, NS_WASM_I32_REINTERPRET_F32);
+    ns_wasm_i32_const(ctx, 28);
+    ns_wasm_u8(&ctx->code, NS_WASM_I32_SHR_U);
+    ns_wasm_i32_const(ctx, 8);
+    ns_wasm_u8(&ctx->code, NS_WASM_I32_AND);
+    for (u32 i = 0; i < NS_FP4_MIDPOINT_COUNT; ++i) {
+        ns_wasm_local_get(ctx, magnitude);
+        ns_wasm_i32_const(ctx, (i32)ns_fp4_midpoint(i));
+        ns_wasm_u8(&ctx->code, (i & 1) ? NS_WASM_I32_GE_U : NS_WASM_I32_GT_U);
+        ns_wasm_u8(&ctx->code, NS_WASM_I32_ADD);
+    }
+    ns_wasm_local_get(ctx, magnitude);
+    ns_wasm_i32_const(ctx, NS_FP4_F32_INFINITY);
+    ns_wasm_u8(&ctx->code, NS_WASM_I32_GT_U);
+    ns_wasm_u8(&ctx->code, NS_WASM_SELECT);
+}
+
+static void ns_wasm_fp4_decode(ns_wasm_fn_ctx *ctx, i32 source) {
+    ns_wasm_i32_const(ctx, (i32)NS_FP4_HALF_UNITS);
+    ns_wasm_local_get(ctx, source);
+    ns_wasm_i32_const(ctx, 7);
+    ns_wasm_u8(&ctx->code, NS_WASM_I32_AND);
+    ns_wasm_i32_const(ctx, 2);
+    ns_wasm_u8(&ctx->code, NS_WASM_I32_SHL);
+    ns_wasm_u8(&ctx->code, NS_WASM_I32_SHR_U);
+    ns_wasm_i32_const(ctx, 15);
+    ns_wasm_u8(&ctx->code, NS_WASM_I32_AND);
+    ns_wasm_u8(&ctx->code, NS_WASM_F32_CONVERT_I32_U);
+    ns_wasm_u8(&ctx->code, NS_WASM_F32_CONST);
+    ns_wasm_f32bytes(&ctx->code, 0.5f);
+    ns_wasm_u8(&ctx->code, NS_WASM_F32_MUL);
+    ns_wasm_u8(&ctx->code, NS_WASM_I32_REINTERPRET_F32);
+    ns_wasm_local_get(ctx, source);
+    ns_wasm_i32_const(ctx, 8);
+    ns_wasm_u8(&ctx->code, NS_WASM_I32_AND);
+    ns_wasm_i32_const(ctx, 28);
+    ns_wasm_u8(&ctx->code, NS_WASM_I32_SHL);
+    ns_wasm_u8(&ctx->code, NS_WASM_I32_OR);
+    ns_wasm_u8(&ctx->code, NS_WASM_F32_REINTERPRET_I32);
+}
+
 static void ns_wasm_emit_inst(ns_wasm_fn_ctx *ctx, ns_ssa_inst *inst) {
     u32 instruction_offset = (u32)ns_array_length(ctx->code);
     switch (inst->op) {
@@ -1023,6 +1084,14 @@ static void ns_wasm_emit_inst(ns_wasm_fn_ctx *ctx, ns_ssa_inst *inst) {
             if (def) callee_name = def->name;
         }
         if (ns_str_equals(inst->module, ns_str_cstr("std"))) {
+            if (ns_str_equals_STR(callee_name, "fp4_bits") ||
+                ns_str_equals_STR(callee_name, "fp4_from_bits")) {
+                ns_wasm_i32_const(ctx, 15);
+                ns_wasm_u8(&ctx->code, NS_WASM_I32_AND);
+                if (inst->dst >= 0) ns_wasm_local_set(ctx, inst->dst);
+                else ns_wasm_u8(&ctx->code, NS_WASM_DROP);
+                break;
+            }
             u8 math_op = 0;
             if (ns_str_equals(callee_name, ns_str_cstr("floor"))) math_op = NS_WASM_F64_FLOOR;
             else if (ns_str_equals(callee_name, ns_str_cstr("ceil"))) math_op = NS_WASM_F64_CEIL;
@@ -1107,8 +1176,15 @@ static void ns_wasm_emit_inst(ns_wasm_fn_ctx *ctx, ns_ssa_inst *inst) {
         u8 dst_vt = (inst->dst < ctx->n_values) ? ctx->vtypes[inst->dst] : NS_WASM_I32;
         ns_bool src_unsigned = inst->a < ctx->n_values && ctx->unsigneds[inst->a];
         ns_bool dst_unsigned = inst->dst < ctx->n_values && ctx->unsigneds[inst->dst];
-        ns_wasm_local_get(ctx, inst->a);
-        ns_wasm_convert(ctx, src_vt, dst_vt, src_unsigned, dst_unsigned);
+        ns_type source_type = ns_wasm_value_ns_type(ctx->fn, inst->a);
+        if (ns_type_is_fp4(inst->type) && src_vt == NS_WASM_F32) {
+            ns_wasm_fp4_encode(ctx, inst->a, inst->dst);
+        } else if (ns_type_is_fp4(source_type) && dst_vt == NS_WASM_F32) {
+            ns_wasm_fp4_decode(ctx, inst->a);
+        } else {
+            ns_wasm_local_get(ctx, inst->a);
+            ns_wasm_convert(ctx, src_vt, dst_vt, src_unsigned, dst_unsigned);
+        }
         ns_wasm_local_set(ctx, inst->dst);
     } break;
 
@@ -2480,7 +2556,7 @@ static ns_bool ns_wasm_name_in(ns_str name, const char *names) {
 static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
     if (ns_str_equals(module, ns_str_cstr("std"))) {
         return ns_wasm_name_in(name,
-            "print|sqrt|sin|cos|tan|asin|acos|atan2|floor|ceil|exp|pow|f32_bits|f32_from_bits|ftos|stof|itos|stoi|substr|unescape|utf8_len|"
+            "print|sqrt|sin|cos|tan|asin|acos|atan2|floor|ceil|exp|pow|f32_bits|f32_from_bits|fp4_bits|fp4_from_bits|ftos|stof|itos|stoi|substr|unescape|utf8_len|"
             "open|close|read|write");
     }
     if (ns_str_equals(module, ns_str_cstr("audio"))) {

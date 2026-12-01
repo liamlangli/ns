@@ -54,8 +54,10 @@ fn dispatch_packed_matmul(shape: matmul_case, a_data: [f32], b_data: [f32], form
     let shader = 0u
     if format == MATMUL_F16 {
         shader = gpu_shader_compute(cs_tiled_matmul_f16).resource_id
-    } else {
+    } else if format == MATMUL_BF16 {
         shader = gpu_shader_compute(cs_tiled_matmul_bf16).resource_id
+    } else {
+        shader = gpu_shader_compute(cs_tiled_matmul_fp4).resource_id
     }
     let a = upload_packed_buffer(pack_matmul(a_data, format), "matmul packed matrix a")
     let b = upload_packed_buffer(pack_matmul(b_data, format), "matmul packed matrix b")
@@ -76,4 +78,30 @@ fn dispatch_packed_decode() compute_dispatch {
     gpu_dispatch("packed decoding edge cases", 6, 1, 1)
     gpu_commit()
     return compute_dispatch(a, b, out, shader)
+}
+
+fn dispatch_fp4_decode() compute_dispatch {
+    let shader = gpu_shader_compute(cs_fp4_decode).resource_id
+    assert shader != 0u
+    let a = upload_packed_buffer(fp4_decode_input(), "E2M1 fp4 decoder codes")
+    let out = upload_ml_buffer([f32](16), "fp4 decoder readback")
+    gpu_set_shader(shader)
+    gpu_set_storage_at(0, a)
+    gpu_set_storage_at(1, out)
+    gpu_dispatch("fp4 packed decoding", 16, 1, 1)
+    gpu_commit()
+    return compute_dispatch(a, 0ul, out, shader)
+}
+
+fn dispatch_fp4_roundtrip() compute_dispatch {
+    let shader = gpu_shader_compute(cs_fp4_roundtrip).resource_id
+    assert shader != 0u
+    let a = upload_ml_buffer(fp4_roundtrip_input(), "E2M1 fp4 roundtrip inputs")
+    let out = upload_ml_buffer([f32](130), "fp4 roundtrip readback")
+    gpu_set_shader(shader)
+    gpu_set_storage_at(0, a)
+    gpu_set_storage_at(1, out)
+    gpu_dispatch("fp4 shader roundtrip", 64, 1, 1)
+    gpu_commit()
+    return compute_dispatch(a, 0ul, out, shader)
 }

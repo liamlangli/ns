@@ -244,6 +244,7 @@ i32 ns_type_size(ns_vm *vm, ns_type t) {
     {
     case NS_TYPE_NIL: return 0;
     case NS_TYPE_I8:
+    case NS_TYPE_FP4:
     case NS_TYPE_U8: return 1;
     case NS_TYPE_I16:
     case NS_TYPE_U16: return 2;
@@ -425,6 +426,7 @@ ns_str ns_vm_get_type_name(ns_vm *vm, ns_type t) {
     case NS_TYPE_U32: return is_ref ? ns_str_cstr("ref_u32") : ns_str_cstr("u32");
     case NS_TYPE_I64: return is_ref ? ns_str_cstr("ref_i64") : ns_str_cstr("i64");
     case NS_TYPE_U64: return is_ref ? ns_str_cstr("ref_u64") : ns_str_cstr("u64");
+    case NS_TYPE_FP4: return is_ref ? ns_str_cstr("ref_fp4") : ns_str_cstr("fp4");
     case NS_TYPE_F32: return is_ref ? ns_str_cstr("ref_f32") : ns_str_cstr("f32");
     case NS_TYPE_F64: return is_ref ? ns_str_cstr("ref_f64") : ns_str_cstr("f64");
     case NS_TYPE_BOOL: return is_ref ? ns_str_cstr("ref_bool") : ns_str_cstr("bool");
@@ -540,6 +542,7 @@ ns_type ns_vm_parse_generic_type(ns_token_t t) {
     case NS_TOKEN_TYPE_U32: ret.type = NS_TYPE_U32; break;
     case NS_TOKEN_TYPE_I64: ret.type = NS_TYPE_I64; break;
     case NS_TOKEN_TYPE_U64: ret.type = NS_TYPE_U64; break;
+    case NS_TOKEN_TYPE_FP4: ret.type = NS_TYPE_FP4; break;
     case NS_TOKEN_TYPE_F32: ret.type = NS_TYPE_F32; break;
     case NS_TOKEN_TYPE_F64: ret.type = NS_TYPE_F64; break;
     case NS_TOKEN_TYPE_STR: ret.type = NS_TYPE_STRING; break;
@@ -1156,7 +1159,8 @@ static ns_bool ns_vm_lit_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
         if (t == NS_TOKEN_INT_LITERAL || t == NS_TOKEN_FLT_LITERAL ||
             t == NS_TOKEN_STR_LITERAL || t == NS_TOKEN_TRUE || t == NS_TOKEN_FALSE)
             return true;
-        if (t == NS_TOKEN_TYPE || (t >= NS_TOKEN_TYPE_I8 && t <= NS_TOKEN_TYPE_VOID))
+        if (t == NS_TOKEN_TYPE || t == NS_TOKEN_TYPE_FP4 ||
+            (t >= NS_TOKEN_TYPE_I8 && t <= NS_TOKEN_TYPE_VOID))
             return true;
         if (t == NS_TOKEN_IDENTIFIER) {
             ns_symbol *s = ns_vm_find_symbol(vm, n->primary_expr.token.val, false);
@@ -1189,7 +1193,7 @@ static ns_bool ns_vm_lit_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
 }
 
 static ns_bool ns_vm_lit_type(ns_type t) {
-    return ns_type_is_number(t) || ns_type_is(t, NS_TYPE_STRING) ||
+    return ns_type_is_fp4(t) || ns_type_is_number(t) || ns_type_is(t, NS_TYPE_STRING) ||
            ns_type_is(t, NS_TYPE_ENUM) || ns_type_is(t, NS_TYPE_TYPE);
 }
 
@@ -1472,6 +1476,7 @@ ns_return_type ns_vm_parse_primary_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i, ns_ty
     case NS_TOKEN_TYPE_U16:
     case NS_TOKEN_TYPE_U32:
     case NS_TOKEN_TYPE_U64:
+    case NS_TOKEN_TYPE_FP4:
     case NS_TOKEN_TYPE_F32:
     case NS_TOKEN_TYPE_F64:
     case NS_TOKEN_TYPE_BOOL:
@@ -2055,6 +2060,12 @@ ns_return_type ns_vm_parse_cast_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
         return ns_return_ok(type, t);
     }
 
+    if (!ns_type_is_array(t) && !ns_type_is_array(cast) && !ns_type_is_ref(cast) &&
+        ((ns_type_is(t, NS_TYPE_FP4) && ns_type_is(cast, NS_TYPE_F32)) ||
+         (ns_type_is(t, NS_TYPE_F32) && ns_type_is_fp4(cast)))) {
+        return ns_return_ok(type, cast);
+    }
+
     ns_type source_number = ns_vm_numeric_type(vm, t);
     ns_type cast_number = ns_vm_numeric_type(vm, cast);
     if (ns_type_is(cast, NS_TYPE_ENUM)) {
@@ -2207,6 +2218,10 @@ ns_return_type ns_vm_parse_assign_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
     if (ns_return_is_error(ret_r)) return ret_r;
     ns_type l = ret_l.r;
     ns_type r = ret_r.r;
+    if (ns_type_is_fp4(ns_type_set_ref(l, false)) && n->binary_expr.op.type == NS_TOKEN_ASSIGN_OP) {
+        return ns_return_error(type, ns_ast_state_loc(ctx, n->state), NS_ERR_EVAL,
+                               "fp4 arithmetic requires an explicit conversion to f32.");
+    }
     if (!ns_type_equals(l, r)) {
         if (ns_vm_assign_number_compatible(vm, l, r)) {
             return ns_return_ok(type, l);
@@ -2231,6 +2246,10 @@ ns_return_type ns_vm_parse_binary_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i, ns_typ
 
     ns_type r = ns_vm_numeric_type(vm, ret_r.r);
 
+    if (ns_type_is_fp4(ns_type_set_ref(l, false)) || ns_type_is_fp4(ns_type_set_ref(r, false))) {
+        return ns_return_error(type, ns_ast_state_loc(ctx, n->state), NS_ERR_EVAL,
+                               "fp4 operators require an explicit conversion to f32.");
+    }
     if (ns_type_equals(l, r)) {
         return ns_vm_parse_binary_ops(vm, ctx, l, i);
     }

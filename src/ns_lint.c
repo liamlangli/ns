@@ -410,6 +410,7 @@ static ns_bool ns_lint_ends_value(ns_token_type type) {
     case NS_TOKEN_TYPE_U16:
     case NS_TOKEN_TYPE_U32:
     case NS_TOKEN_TYPE_U64:
+    case NS_TOKEN_TYPE_FP4:
     case NS_TOKEN_TYPE_F32:
     case NS_TOKEN_TYPE_F64:
     case NS_TOKEN_TYPE_BOOL:

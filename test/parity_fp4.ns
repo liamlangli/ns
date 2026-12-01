@@ -1,0 +1,167 @@
+use std
+
+type weight = fp4
+lit midpoint: fp4 = 1.25 as fp4
+lit negative_zero = (-0.25) as fp4
+lit decoded_zero = negative_zero as f32
+
+struct pair {
+    left: weight,
+    right: fp4,
+    tag: u8
+}
+
+struct nested_pair {
+    inner: pair,
+    bias: fp4
+}
+
+let g_weight: fp4 = 1.5 as fp4
+
+fn round_trip(value: f32) u8 {
+    let narrowed = value as fp4
+    return fp4_bits(narrowed)
+}
+
+fn widen(value: fp4) u32 {
+    return f32_bits(value as f32)
+}
+
+fn change(value: ref fp4) {
+    assert (value as f32) == 1.0
+    value = 2.0 as fp4
+}
+
+fn quantize_ref(value: ref f32) fp4 {
+    return value as fp4
+}
+
+fn bump_global() u8 {
+    let next = ((g_weight as f32) + 0.5) as fp4
+    g_weight = next
+    return fp4_bits(g_weight)
+}
+
+fn local_constant() fp4 {
+    lit offset = 0.5
+    lit local: weight = ((midpoint as f32) + offset) as weight
+    return local
+}
+
+fn main() {
+    assert fp4 != f32
+    let referenced = 1.0 as fp4
+    change(ref referenced)
+    assert fp4_bits(referenced) == 4ub
+    assert fp4_bits(midpoint) == 2ub
+    assert widen(negative_zero) == 0x80000000u
+    assert f32_bits(decoded_zero) == 0x80000000u
+
+    let local = local_constant()
+    assert fp4_bits(local) == 3ub
+
+    let numbers = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0]
+    for index in 0 to 16 {
+        let code = index as u8
+        let value = fp4_from_bits(code | 0xf0ub)
+        let sign = ((index & 8) as u32) << 28u
+        assert fp4_bits(value) == code
+        assert widen(value) == (f32_bits(numbers[index & 7]) | sign)
+        assert round_trip(value as f32) == code
+    }
+
+    let midpoints = [0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0]
+    for index in 0 to midpoints.len {
+        let lower = index as u8
+        let upper = (index + 1) as u8
+        let even = (index + index % 2) as u8
+        let bits = f32_bits(midpoints[index])
+        for sign in 0 to 2 {
+            let input_sign = (sign as u32) << 31u
+            let output_sign = (sign * 8) as u8
+            assert round_trip(f32_from_bits((bits - 1u) | input_sign)) == (lower | output_sign)
+            assert round_trip(f32_from_bits(bits | input_sign)) == (even | output_sign)
+            assert round_trip(f32_from_bits((bits + 1u) | input_sign)) == (upper | output_sign)
+        }
+    }
+
+    assert round_trip(f32_from_bits(0x7fc00000u)) == 7ub
+    assert round_trip(f32_from_bits(0xff800001u)) == 7ub
+    assert round_trip(f32_from_bits(0x7f800000u)) == 7ub
+    assert round_trip(f32_from_bits(0xff800000u)) == 15ub
+    assert round_trip(100.0) == 7ub
+    assert round_trip(-100.0) == 15ub
+
+    let values = [fp4_from_bits(1ub), negative_zero, 9.0 as fp4]
+    let packed = fp4_pack(values)
+    assert packed.len == 2
+    assert packed[0] == 0x81ub
+    assert packed[1] == 0x07ub
+    let restored = fp4_unpack(packed, 3)
+    assert restored.len == 3
+    for index in 0 to restored.len {
+        assert fp4_bits(restored[index]) == fp4_bits(values[index])
+    }
+    assert fp4_unpack(fp4_pack([fp4](0)), 0).len == 0
+
+    let record = pair { values[0], restored[1], 42ub }
+    assert fp4_bits(record.left) == 1ub
+    assert fp4_bits(record.right) == 8ub
+    record.left = local
+    assert fp4_bits(record.left) == 3ub
+    assert record.tag == 42ub
+
+    // Mutable global, ref f32 cast, identity/alias casts, and foreach iteration.
+    assert fp4_bits(g_weight) == 3ub
+    assert bump_global() == 4ub
+    assert fp4_bits(g_weight) == 4ub
+    let ref_source: f32 = -1.5
+    let ref_q = quantize_ref(ref ref_source)
+    assert fp4_bits(ref_q) == 11ub
+    let id_q = (ref_q as fp4) as weight
+    assert fp4_bits(id_q) == 11ub
+
+    let iter_sum = 0.0
+    for item in values {
+        iter_sum = iter_sum + (item as f32)
+    }
+    assert iter_sum == 6.5
+
+    // Nested struct and array of structs with fp4 fields.
+    let nested = [nested_pair { pair { 0.5 as fp4, 1.0 as fp4, 7ub }, (-2.0) as fp4 },
+                  nested_pair { pair { 3.0 as fp4, 4.0 as fp4, 9ub }, 6.0 as fp4 }]
+    assert fp4_bits(nested[0].inner.left) == 1ub
+    assert fp4_bits(nested[0].bias) == 12ub
+    assert fp4_bits(nested[1].inner.right) == 6ub
+    assert nested[1].inner.tag == 9ub
+
+    // Word-packed fp4_pack_u32 / fp4_unpack_u32 across boundary lengths.
+    assert fp4_pack_u32([fp4](0)).len == 0
+    assert fp4_unpack_u32([u32](0), 0).len == 0
+    let lengths = [1, 7, 8, 9, 16]
+    for li in 0 to lengths.len {
+        let count = lengths[li]
+        let items = [fp4](count)
+        for i in 0 to count {
+            items[i] = fp4_from_bits(((i * 3 + 1) & 15) as u8)
+        }
+        let byte_packed = fp4_pack(items)
+        let word_packed = fp4_pack_u32(items)
+        assert word_packed.len == (count + 7) / 8
+        for wi in 0 to word_packed.len {
+            let expected_word = 0u
+            for bi in 0 to 4 {
+                let byte_idx = wi * 4 + bi
+                if byte_idx < byte_packed.len {
+                    expected_word = expected_word | ((byte_packed[byte_idx] as u32) << ((bi * 8) as u32))
+                }
+            }
+            assert word_packed[wi] == expected_word
+        }
+        let unpacked = fp4_unpack_u32(word_packed, count)
+        assert unpacked.len == count
+        for i in 0 to count {
+            assert fp4_bits(unpacked[i]) == fp4_bits(items[i])
+        }
+    }
+}

@@ -48,13 +48,36 @@ fn verify_cpu_packed(case_index: i32, format: i32) {
         for x in 0 to tile_count(shape.columns) {
             if format == MATMUL_F16 {
                 assert shader_host_workgroup(cs_tiled_matmul_f16, x, y, 0)
-            } else {
+            } else if format == MATMUL_BF16 {
                 assert shader_host_workgroup(cs_tiled_matmul_bf16, x, y, 0)
+            } else {
+                assert shader_host_workgroup(cs_tiled_matmul_fp4, x, y, 0)
             }
         }
     }
     shader_host_release()
     assert packed_matmul_mismatch(shape, a, b, format, output) == 0
+}
+
+fn verify_cpu_fp4_shaders() {
+    let decoded = [f32](16)
+    assert shader_host_buffer_u32(0, fp4_decode_input())
+    assert shader_host_buffer(1, decoded)
+    for x in 0 to 2 {
+        assert shader_host_workgroup(cs_fp4_decode, x, 0, 0)
+    }
+    shader_host_release()
+    assert fp4_decode_valid(decoded)
+
+    let roundtrip_in = fp4_roundtrip_input()
+    let roundtrip_out = [f32](130)
+    assert shader_host_buffer(0, roundtrip_in)
+    assert shader_host_buffer(1, roundtrip_out)
+    for x in 0 to 8 {
+        assert shader_host_workgroup(cs_fp4_roundtrip, x, 0, 0)
+    }
+    shader_host_release()
+    assert fp4_roundtrip_valid(roundtrip_out)
 }
 
 fn main() {
@@ -76,7 +99,9 @@ fn main() {
         verify_cpu_matmul(case_index)
         verify_cpu_packed(case_index, MATMUL_F16)
         verify_cpu_packed(case_index, MATMUL_BF16)
+        verify_cpu_packed(case_index, MATMUL_FP4)
     }
+    verify_cpu_fp4_shaders()
     print("PASS: CPU stable f32 softmax and tiled matmul with strides\n")
-    print("PASS: CPU IEEE f16/bf16 conversions and packed matmul\n")
+    print("PASS: CPU IEEE f16/bf16 and E2M1 fp4 conversions and packed matmul\n")
 }

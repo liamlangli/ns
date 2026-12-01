@@ -67,4 +67,12 @@ fn packed_decode_web_dispatch() u64 {
     return dispatch_packed_decode().out
 }
 
+fn fp4_decode_web_dispatch() u64 {
+    return dispatch_fp4_decode().out
+}
+
+fn fp4_roundtrip_web_dispatch() u64 {
+    return dispatch_fp4_roundtrip().out
+}
+
 fn main() {}

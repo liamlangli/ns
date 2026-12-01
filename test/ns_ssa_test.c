@@ -237,5 +237,67 @@ int main(void) {
         remove(shadow_out.data);
         ns_ssa_module_free(module);
     }
+
+    const char *fp4_source =
+        "use std\n"
+        "use shader\n"
+        "type cell = fp4 | f32\n"
+        "fn encode_decode(x: f32) f32 {\n"
+        "    let w = x as fp4\n"
+        "    return w as f32\n"
+        "}\n"
+        "fn fmt_fp4(w: fp4) str {\n"
+        "    return `{w}`\n"
+        "}\n"
+        "fn read_buf() f32 {\n"
+        "    return shader_buffer_fp4(0, 0)\n"
+        "}\n"
+        "fn wrap_fp4(w: fp4) cell {\n"
+        "    return w\n"
+        "}\n"
+        "fn main() i32 { return 0 }\n";
+    ns_ast_ctx fp4_ctx = {0};
+    parsed = ns_ast_parse(&fp4_ctx, ns_str_cstr((i8 *)fp4_source), ns_str_cstr("<ns_ssa_fp4_test>"));
+    ns_expect(!ns_return_is_error(parsed) && parsed.r, "fp4 SSA test source parses.");
+    built = ns_ssa_build_with_runtime_paths_options(&fp4_ctx, ns_str_cstr("lib"), ns_str_cstr("lib"), ns_str_null, false);
+    ns_expect(!ns_return_is_error(built), "fp4 SSA test source lowers natively.");
+    if (!ns_return_is_error(built)) {
+        module = built.r;
+        ns_bool saw_encode = false, saw_decode = false, saw_fmt_decode = false, saw_fmtf = false;
+        ns_bool saw_buf_fp4 = false, saw_union_tag = false;
+        for (i32 i = 0; i < (i32)ns_array_length(module->fns); ++i) {
+            ns_ssa_fn *fn = &module->fns[i];
+            if (ns_str_equals_STR(fn->name, "encode_decode")) {
+                for (i32 j = 0; j < (i32)ns_array_length(fn->insts); ++j) {
+                    ns_ssa_inst *inst = &fn->insts[j];
+                    if (inst->op == NS_SSA_OP_CALL && ns_str_equals_STR(inst->name, "ns_rt_fp4_encode")) saw_encode = true;
+                    if (inst->op == NS_SSA_OP_CALL && ns_str_equals_STR(inst->name, "ns_rt_fp4_decode")) saw_decode = true;
+                }
+            } else if (ns_str_equals_STR(fn->name, "fmt_fp4")) {
+                for (i32 j = 0; j < (i32)ns_array_length(fn->insts); ++j) {
+                    ns_ssa_inst *inst = &fn->insts[j];
+                    if (inst->op == NS_SSA_OP_CALL && ns_str_equals_STR(inst->name, "ns_rt_fp4_decode")) saw_fmt_decode = true;
+                    if (inst->op == NS_SSA_OP_CALL && ns_str_equals_STR(inst->name, "ns_rt_fmtf")) saw_fmtf = true;
+                }
+            } else if (ns_str_equals_STR(fn->name, "read_buf")) {
+                for (i32 j = 0; j < (i32)ns_array_length(fn->insts); ++j) {
+                    ns_ssa_inst *inst = &fn->insts[j];
+                    if (inst->op == NS_SSA_OP_CALL && ns_str_equals_STR(inst->name, "ns_rt_shader_buffer_fp4")) saw_buf_fp4 = true;
+                }
+            } else if (ns_str_equals_STR(fn->name, "wrap_fp4")) {
+                for (i32 j = 0; j < (i32)ns_array_length(fn->insts); ++j) {
+                    ns_ssa_inst *inst = &fn->insts[j];
+                    if (inst->op == NS_SSA_OP_CONST && ns_str_equals_STR(inst->name, "28")) {
+                        saw_union_tag = true;
+                    }
+                }
+            }
+        }
+        ns_expect(saw_encode && saw_decode, "fp4 casts lower to ns_rt_fp4_encode and ns_rt_fp4_decode.");
+        ns_expect(saw_fmt_decode && saw_fmtf, "fp4 format strings widen via ns_rt_fp4_decode before ns_rt_fmtf.");
+        ns_expect(saw_buf_fp4, "shader_buffer_fp4 lowers to ns_rt_shader_buffer_fp4.");
+        ns_expect(saw_union_tag, "fp4 union wrapping emits type tag 28.");
+        ns_ssa_module_free(module);
+    }
     return 0;
 }

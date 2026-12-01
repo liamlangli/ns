@@ -912,5 +912,142 @@ int main() {
         ns_expect(ns_shader_eval_bool(src), "gpu v2 compute path transpiles once and safely reaches the headless backend.");
     }
 
+    // --- fp4 in compute and graphics shaders across all 4 targets ---
+    {
+        const char *fp4_shader_src =
+            "use std\n"
+            "use simd\n"
+            "use shader\n"
+            "lit bias_q: fp4 = 0.5 as fp4\n"
+            "struct q_pair { a: fp4, b: fp4 }\n"
+            "struct vs_in { position: float3 }\n"
+            "struct vs_out { position: float4, q: fp4 }\n"
+            "fn quantize_pair(x: f32) q_pair {\n"
+            "    return q_pair { a: x as fp4, b: bias_q }\n"
+            "}\n"
+            "fn widen_fp4(q: fp4) f32 {\n"
+            "    return q as f32\n"
+            "}\n"
+            "fn vs_fp4(input: vs_in) vs_out {\n"
+            "    let p = input.position\n"
+            "    return vs_out {\n"
+            "        position: float4 { x: p.x, y: p.y, z: p.z, w: 1.0 },\n"
+            "        q: p.x as fp4,\n"
+            "    }\n"
+            "}\n"
+            "fn fs_fp4(input: vs_out) float4 {\n"
+            "    let v = widen_fp4(input.q)\n"
+            "    return float4 { x: v, y: 0.0, z: 0.0, w: 1.0 }\n"
+            "}\n"
+            "fn cs_fp4_all() void {\n"
+            "    let idx = shader_global_id_x()\n"
+            "    let local_q = [fp4](4)\n"
+            "    local_q[0] = fp4_from_bits(3ub)\n"
+            "    let loaded = shader_buffer_fp4(0, idx)\n"
+            "    let pair = quantize_pair(loaded)\n"
+            "    let bits = fp4_bits(pair.a)\n"
+            "    let sum = (fp4_from_bits(bits) as f32) + widen_fp4(pair.b) + (local_q[0] as f32)\n"
+            "    shader_buffer_store_f32(1, idx, sum)\n"
+            "}\n"
+            "fn cs_fp4_constant() void {\n"
+            "    let folded = [i32]((((99 as f32) as fp4) as f32) as i32)\n"
+            "    folded[0] = 42\n"
+            "    shader_buffer_store_i32(((bias_q as f32) + ((5.0 as fp4) as f32)) as i32, 0, folded[0])\n"
+            "}\n"
+            "fn cs_fp4_bad_length() void {\n"
+            "    let folded = [i32]((((99 as f32) as fp4) as f32) as i32 / (2 - 2))\n"
+            "    folded[0] = 42\n"
+            "}\n";
+        ns_ast_ctx fp4_ctx = {0};
+        ns_return_bool fp4_parsed = ns_ast_parse(&fp4_ctx, ns_str_cstr((i8 *)fp4_shader_src), ns_str_cstr("<fp4_shader_test>"));
+        ns_expect(!ns_return_is_error(fp4_parsed) && fp4_parsed.r, "fp4 shader test source parses.");
+        ns_vm fp4_vm = {0};
+        ns_return_bool fp4_sem = ns_vm_parse(&fp4_vm, &fp4_ctx);
+        ns_expect(!ns_return_is_error(fp4_sem) && fp4_sem.r, "fp4 shader test source type-checks.");
+        i32 cs_fn = ns_shader_test_fn(&fp4_vm, "cs_fp4_all");
+        i32 cs_constant = ns_shader_test_fn(&fp4_vm, "cs_fp4_constant");
+        i32 cs_bad_length = ns_shader_test_fn(&fp4_vm, "cs_fp4_bad_length");
+        ns_return_str bad = ns_shader_transpile(&fp4_vm, &fp4_ctx, cs_bad_length,
+                                               NS_SHADER_WGSL, NS_SHADER_STAGE_COMPUTE);
+        ns_expect(ns_return_is_error(bad), "fp4 shader lengths still reject integer division by zero.");
+        if (!ns_return_is_error(bad)) ns_array_free(bad.r.data);
+        i32 vs_fn = ns_shader_test_fn(&fp4_vm, "vs_fp4");
+        i32 fs_fn = ns_shader_test_fn(&fp4_vm, "fs_fp4");
+        ns_shader_target targets[4] = {NS_SHADER_MSL, NS_SHADER_WGSL, NS_SHADER_GLSL_VULKAN, NS_SHADER_HLSL};
+        for (i32 t = 0; t < 4; ++t) {
+            ns_return_str r = ns_shader_transpile(&fp4_vm, &fp4_ctx, cs_fn, targets[t], NS_SHADER_STAGE_COMPUTE);
+            ns_expect(!ns_return_is_error(r) &&
+                          ns_shader_test_has(r.r, "ns_fp4_encode") &&
+                          ns_shader_test_has(r.r, "ns_fp4_decode") &&
+                          ns_shader_test_has(r.r, "<< 28u));") &&
+                          ns_shader_test_has(r.r, "ns_read_fp4"),
+                      "fp4 compute shader transpiles encode, decode, and packed loads across all 4 targets.");
+            if (!ns_return_is_error(r)) ns_array_free(r.r.data);
+
+            r = ns_shader_transpile(&fp4_vm, &fp4_ctx, cs_constant, targets[t], NS_SHADER_STAGE_COMPUTE);
+            ns_expect(!ns_return_is_error(r) &&
+                          ns_shader_test_has(r.r, targets[t] == NS_SHADER_WGSL ? "array<i32, 6>" : "folded[6]") &&
+                          ns_shader_test_has(r.r, "ns_storage_buffer_4") &&
+                          !ns_shader_test_has(r.r, "ns_storage_buffer_5"),
+                      "fp4 casts fold in shader array lengths and storage bindings.");
+            if (!ns_return_is_error(r)) ns_array_free(r.r.data);
+        }
+        {
+            ns_shader_entry_desc gfx[2] = {{.fn_index = vs_fn, .stage = NS_SHADER_STAGE_VERTEX},
+                                           {.fn_index = fs_fn, .stage = NS_SHADER_STAGE_FRAGMENT}};
+            ns_return_str wgsl = ns_shader_transpile_program(&fp4_vm, &fp4_ctx, gfx, 2, NS_SHADER_WGSL);
+            ns_expect(!ns_return_is_error(wgsl) &&
+                          ns_shader_test_has(wgsl.r, "@interpolate(flat) q: u32") &&
+                          ns_shader_test_has(wgsl.r, "ns_fp4_encode") &&
+                          ns_shader_test_has(wgsl.r, "ns_fp4_decode"),
+                      "fp4 inter-stage struct fields in WGSL emit @interpolate(flat) u32.");
+            if (!ns_return_is_error(wgsl)) ns_array_free(wgsl.r.data);
+        }
+        {
+            ns_return_str vertex = ns_shader_transpile(&fp4_vm, &fp4_ctx, vs_fn,
+                                                      NS_SHADER_GLSL_VULKAN, NS_SHADER_STAGE_VERTEX);
+            ns_return_str fragment = ns_shader_transpile(&fp4_vm, &fp4_ctx, fs_fn,
+                                                        NS_SHADER_GLSL_VULKAN, NS_SHADER_STAGE_FRAGMENT);
+            ns_expect(!ns_return_is_error(vertex) && !ns_return_is_error(fragment) &&
+                          ns_shader_test_has(vertex.r, "layout(location = 0) flat out uint ns_out_q;") &&
+                          ns_shader_test_has(fragment.r, "layout(location = 0) flat in uint ns_in_q;"),
+                      "Vulkan FP4 stage varyings are flat at both ends.");
+            if (!ns_return_is_error(vertex)) ns_array_free(vertex.r.data);
+            if (!ns_return_is_error(fragment)) ns_array_free(fragment.r.data);
+        }
+    }
+
+    // --- fp4 bind group value_type and CPU host execution ---
+    {
+        const char *src =
+            "use std\n"
+            "use shader\n"
+            "struct q_group { weights: shader_buffer }\n"
+            "lit output_slot = 1.5 as fp4\n"
+            "fn cs_unpack_fp4() void {\n"
+            "    let i = shader_global_id_x()\n"
+            "    let w = shader_buffer_fp4(0, i)\n"
+            "    let q = (w + 0.5) as fp4\n"
+            "    shader_buffer_store_f32((output_slot as f32) as i32, i, q as f32)\n"
+            "}\n"
+            "fn main() bool {\n"
+            "    let group = q_group { weights: shader_buffer { object: 99ul, slot: 0, value_type: fp4 } }\n"
+            "    if shader_group_binding_value_type(group, 0) != fp4 { return false }\n"
+            "    assert shader_transpile_stage(cs_unpack_fp4, \"wgsl\", \"compute\").len > 0\n"
+            "    let packed = fp4_pack_u32([0.0 as fp4, 1.0 as fp4, (-1.5) as fp4])\n"
+            "    let out = [f32](3)\n"
+            "    assert shader_host_buffer_u32(0, packed)\n"
+            "    assert shader_host_buffer(1, out)\n"
+            "    for i in 0 to 3 {\n"
+            "        shader_host_invocation(i, 0, 0)\n"
+            "        cs_unpack_fp4()\n"
+            "    }\n"
+            "    shader_host_release()\n"
+            "    return out[0] == 0.5 && out[1] == 1.5 && out[2] == -1.0\n"
+            "}\n";
+        ns_expect(ns_shader_eval_bool(src),
+                  "shader_group_binding_value_type accepts fp4 and CPU host executes shader_buffer_fp4 + fp4 casts.");
+    }
+
     return 0;
 }

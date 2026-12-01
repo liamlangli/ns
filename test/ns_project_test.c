@@ -525,6 +525,11 @@ int main(void) {
                   !text_has(emu_bridge, "ns_program_main"),
               "Xcode emu app runs the image on ns_cpu with the embedded native call shims.");
     ns_expect(access(emu_cpu, R_OK) == 0, "Xcode emu app copies ns_cpu.c into its embedded runtime.");
+    char emu_fp4_hdr[PATH_MAX], emu_wg_hdr[PATH_MAX];
+    path(emu_fp4_hdr, emu_root, "bin/demo-app.nsproject/Runtime/include/ns_fp4.h");
+    path(emu_wg_hdr, emu_root, "bin/demo-app.nsproject/Runtime/include/ns_workgroup.h");
+    ns_expect(access(emu_fp4_hdr, R_OK) == 0 && access(emu_wg_hdr, R_OK) == 0,
+              "Xcode project runtime copies ns_fp4.h and ns_workgroup.h.");
     ns_expect(!text_has(emu_bridge, "ns_patch_update"), "Xcode app without a patch URL never checks for patches.");
     char emu_patch[PATH_MAX];
     path(emu_patch, emu_root, "bin/demo-app.nsproject/Runtime/src/ns_patch.c");

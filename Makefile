@@ -346,7 +346,7 @@ $(TARGET): $(NS_LIB_OBJS) $(NS_ENTRY_OBJ) $(NS_NATIVE_RT_OBJ) $(NS_HOST_ZLIB_OBJ
 $(NS_APPIMAGE_RUNTIME): src/ns_appimage_runtime.c $(NS_HOST_ZLIB_OBJS) | $(NS_BINDIR)
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) -O2 $(NS_WARN_CFLAGS) $(NS_HOST_ZLIB_CFLAGS) $< $(NS_HOST_ZLIB_OBJS) -o $@
 
-$(NS_NATIVE_RT_OBJ): src/ns_native_rt.c include/ns_native_rt.h | $(NS_BINDIR)
+$(NS_NATIVE_RT_OBJ): src/ns_native_rt.c include/ns_native_rt.h include/ns_fp4.h | $(NS_BINDIR)
 	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c $< -o $@ $(NS_INC) $(NS_RELEASE_CFLAGS)
 
 $(NS_LIB_OBJS): $(NS_BINDIR)/%.o : %.c $(NS_HEADERS) | $(NS_DIRS)
@@ -439,6 +439,7 @@ test: $(NS_TEST_TARGETS) $(TARGET) std
 	sh test/ns_patch_cli_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_build_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_parity_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	sh test/ns_fp4_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_scope_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_assert_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_profile_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"

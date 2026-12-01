@@ -242,6 +242,7 @@ ns_str ns_type_name(ns_type t) {
     case NS_TYPE_U16: return ns_str_cstr("u16");
     case NS_TYPE_U32: return ns_str_cstr("u32");
     case NS_TYPE_U64: return ns_str_cstr("u64");
+    case NS_TYPE_FP4: return ns_str_cstr("fp4");
     case NS_TYPE_F32: return ns_str_cstr("f32");
     case NS_TYPE_F64: return ns_str_cstr("f64");
     case NS_TYPE_BOOL: return ns_str_cstr("bool");

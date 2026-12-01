@@ -1,6 +1,7 @@
 #include "ns_shader.h"
 #include "ns_workgroup.h"
 #include "ns_native_rt.h"
+#include "ns_fp4.h"
 
 // ns fn -> shader source transcoder. The emitter walks the fn-body AST directly
 // (like ns_ast_print.c) because shader source needs structured control flow;
@@ -78,6 +79,9 @@ enum ns_shader_use {
     NS_SHADER_USE_BARRIER = 1 << 15,
     NS_SHADER_USE_F16 = 1 << 16,
     NS_SHADER_USE_BF16 = 1 << 17,
+    NS_SHADER_USE_FP4 = 1 << 18,
+    NS_SHADER_USE_FP4_ENCODE = 1 << 19,
+    NS_SHADER_USE_FP4_DECODE = 1 << 20,
     NS_SHADER_USE_WORKGROUP = NS_SHADER_USE_LOCAL_ID | NS_SHADER_USE_WORKGROUP_ID |
                              NS_SHADER_USE_SHARED | NS_SHADER_USE_BARRIER,
 };
@@ -436,6 +440,7 @@ static ns_return_void ns_shader_type_name(ns_shader_emit *e, ns_type t, ns_str *
     if (ns_type_is_ref(t)) return ns_return_error(void, loc, NS_ERR_EVAL, "shader: ref types are not supported in shader fns.");
     if (ns_type_is_array(t)) return ns_return_error(void, loc, NS_ERR_EVAL, "shader: array types are not supported in shader fns.");
     switch (t.type) {
+    case NS_TYPE_FP4: ns_shader_cstr(dst, e->target == NS_SHADER_WGSL ? "u32" : "uint"); break;
     case NS_TYPE_F32:
     case NS_TYPE_F64: ns_shader_cstr(dst, e->target == NS_SHADER_WGSL ? "f32" : "float"); break; // f64 demoted: shaders are f32
     case NS_TYPE_I8:
@@ -471,6 +476,7 @@ static ns_return_void ns_shader_zero_value(ns_shader_emit *e, ns_type t, ns_str 
     case NS_TYPE_U8:
     case NS_TYPE_U16:
     case NS_TYPE_U32: ns_shader_cstr(dst, "0"); break;
+    case NS_TYPE_FP4: ns_shader_cstr(dst, "0u"); break;
     case NS_TYPE_BOOL: ns_shader_cstr(dst, "false"); break;
     case NS_TYPE_STRUCT: {
         ns_symbol *s = &e->vm->symbols[ns_type_index(t)];
@@ -542,6 +548,9 @@ static const ns_shader_builtin ns_shader_builtins[] = {
     {"shader_buffer_store_i32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
     {"shader_buffer_f16", "ns_read_f16", "ns_read_f16", "ns_read_f16", true},
     {"shader_buffer_bf16", "ns_read_bf16", "ns_read_bf16", "ns_read_bf16", true},
+    {"shader_buffer_fp4", "ns_read_fp4", "ns_read_fp4", "ns_read_fp4", true},
+    {"fp4_bits", "fp4_bits", "fp4_bits", "fp4_bits", true},
+    {"fp4_from_bits", "fp4_from_bits", "fp4_from_bits", "fp4_from_bits", true},
     {"shader_buffer_f32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
     {"shader_buffer_store_f32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
     {"shader_read_texture", "ns_read_texture", "ns_read_texture", "ns_read_texture", false},
@@ -605,60 +614,98 @@ static ns_symbol *ns_shader_lit_symbol(ns_shader_emit *e, ns_str name) {
     return s && s->type == NS_SYMBOL_VALUE && s->is_lit ? s : ns_null;
 }
 
-// Integer constant expression over literals and `lit` bindings: the same
-// arithmetic a `lit` initializer allows, which is what a local array length is
-// written with (`[i32](FACES * 3)`).
-static ns_return_void ns_shader_const_expr(ns_shader_emit *e, i32 node, i64 *out, ns_code_loc loc) {
-    const char *shape = "shader: a local array needs a constant length, for example [float3](4).";
-    if (node == 0) return ns_return_error(void, loc, NS_ERR_EVAL, shape);
+// Admit only scalar constants and built-in arithmetic before entering the
+// evaluator. Snapshot each global lit into the isolated evaluation scope so
+// a caller's locals cannot affect shader source generation.
+static ns_bool ns_shader_const_operand(ns_shader_emit *e, i32 node, i32 depth) {
+    if (node <= 0 || depth > NS_SHADER_MAX_DEPTH) return false;
     ns_ast_t *n = &e->ctx->nodes[node];
-    if (n->type == NS_AST_EXPR) return ns_shader_const_expr(e, n->expr.body, out, loc);
-    if (n->type == NS_AST_CAST_EXPR) return ns_shader_const_expr(e, n->cast_expr.expr, out, loc);
-    if (n->type == NS_AST_UNARY_EXPR) {
-        i64 operand = 0;
-        ns_shader_try(ns_shader_const_expr(e, n->unary_expr.expr, &operand, loc));
-        if (n->unary_expr.op.type != NS_TOKEN_ADD_OP) return ns_return_error(void, loc, NS_ERR_EVAL, shape);
-        if (ns_str_equals(n->unary_expr.op.val, ns_str_cstr("-"))) operand = -operand;
-        *out = operand;
-        return ns_return_ok_void;
+    switch (n->type) {
+    case NS_AST_EXPR:
+        return ns_shader_const_operand(e, n->expr.body, depth + 1);
+    case NS_AST_CAST_EXPR: {
+        ns_return_type target = ns_vm_parse_type(e->vm, e->ctx, n);
+        if (ns_return_is_error(target)) return false;
+        ns_type t = ns_enum_underlying_type(e->vm, target.r);
+        return !ns_type_is_ref(t) && !ns_type_is_array(t) &&
+               (ns_type_is_number(t) || ns_type_is_fp4(t)) &&
+               ns_shader_const_operand(e, n->cast_expr.expr, depth + 1);
     }
-    if (n->type == NS_AST_BINARY_EXPR) {
-        i64 left = 0;
-        i64 right = 0;
-        ns_shader_try(ns_shader_const_expr(e, n->binary_expr.left, &left, loc));
-        ns_shader_try(ns_shader_const_expr(e, n->binary_expr.right, &right, loc));
-        ns_str op = n->binary_expr.op.val;
-        if (ns_str_equals(op, ns_str_cstr("+"))) *out = left + right;
-        else if (ns_str_equals(op, ns_str_cstr("-"))) *out = left - right;
-        else if (ns_str_equals(op, ns_str_cstr("*"))) *out = left * right;
-        else if (ns_str_equals(op, ns_str_cstr("/")) && right != 0) *out = left / right;
-        else if (ns_str_equals(op, ns_str_cstr("%")) && right != 0) *out = left % right;
-        else return ns_return_error(void, loc, NS_ERR_EVAL, shape);
-        return ns_return_ok_void;
+    case NS_AST_UNARY_EXPR:
+        return n->unary_expr.op.type == NS_TOKEN_ADD_OP &&
+               ns_shader_const_operand(e, n->unary_expr.expr, depth + 1);
+    case NS_AST_BINARY_EXPR: {
+        ns_token_type op = n->binary_expr.op.type;
+        return (op == NS_TOKEN_ADD_OP || op == NS_TOKEN_MUL_OP) &&
+               ns_shader_const_operand(e, n->binary_expr.left, depth + 1) &&
+               ns_shader_const_operand(e, n->binary_expr.right, depth + 1);
     }
-    if (n->type != NS_AST_PRIMARY_EXPR) return ns_return_error(void, loc, NS_ERR_EVAL, shape);
+    case NS_AST_PRIMARY_EXPR: {
+        ns_token_t token = n->primary_expr.token;
+        if (token.type == NS_TOKEN_INT_LITERAL || token.type == NS_TOKEN_FLT_LITERAL) return true;
+        if (token.type != NS_TOKEN_IDENTIFIER) return false;
+        ns_symbol *symbol = ns_shader_lit_symbol(e, token.val);
+        if (!symbol) return false;
+        ns_type t = ns_enum_underlying_type(e->vm, symbol->val.t);
+        if (ns_type_is_ref(t) || ns_type_is_array(t) ||
+            (!ns_type_is_number(t) && !ns_type_is_fp4(t))) return false;
+        ns_array_push(e->vm->symbol_stack, *symbol);
+        return true;
+    }
+    default:
+        return false;
+    }
+}
 
-    if (n->primary_expr.token.type == NS_TOKEN_INT_LITERAL) {
-        char digits[32];
-        ns_str body = ns_shader_literal_body(n->primary_expr.token);
-        if (body.len <= 0 || body.len >= (i32)sizeof(digits)) return ns_return_error(void, loc, NS_ERR_EVAL, shape);
-        memcpy(digits, body.data, (szt)body.len);
-        digits[body.len] = 0;
-        *out = strtoll(digits, ns_null, 10);
-        return ns_return_ok_void;
+static ns_bool ns_shader_const_integer(ns_vm *vm, ns_value v, i64 *out) {
+    v = ns_eval_enum_underlying_value(vm, v);
+    switch (v.t.type) {
+    case NS_TYPE_I8: *out = ns_eval_number_i8(vm, v); return true;
+    case NS_TYPE_I16: *out = ns_eval_number_i16(vm, v); return true;
+    case NS_TYPE_I32: *out = ns_eval_number_i32(vm, v); return true;
+    case NS_TYPE_I64: *out = ns_eval_number_i64(vm, v); return true;
+    case NS_TYPE_U8: *out = ns_eval_number_u8(vm, v); return true;
+    case NS_TYPE_U16: *out = ns_eval_number_u16(vm, v); return true;
+    case NS_TYPE_U32: *out = ns_eval_number_u32(vm, v); return true;
+    case NS_TYPE_U64: {
+        u64 value = ns_eval_number_u64(vm, v);
+        if (value > INT64_MAX) return false;
+        *out = (i64)value;
+        return true;
     }
-    if (n->primary_expr.token.type == NS_TOKEN_IDENTIFIER) {
-        ns_symbol *s = ns_shader_lit_symbol(e, n->primary_expr.token.val);
-        ns_type t = s ? ns_enum_underlying_type(e->vm, s->val.t) : ns_type_unknown;
-        if (!s || ns_type_is_float(t) || !ns_type_is_number(t)) return ns_return_error(void, loc, NS_ERR_EVAL, shape);
-        ns_value v = s->val;
-        v.t = t;
-        if (ns_type_is(t, NS_TYPE_I32)) *out = ns_eval_number_i32(e->vm, v);
-        else if (ns_type_is(t, NS_TYPE_U32)) *out = ns_eval_number_u32(e->vm, v);
-        else *out = ns_eval_number_i64(e->vm, v);
-        return ns_return_ok_void;
+    default:
+        return false;
     }
-    return ns_return_error(void, loc, NS_ERR_EVAL, shape);
+}
+
+// Evaluate with Nano Script's scalar rules, including the intermediate FP4
+// rounding and saturation, then require an integer for the shader operand.
+static ns_return_void ns_shader_const_expr(ns_shader_emit *e, i32 node, i64 *out, ns_code_loc loc) {
+    ns_vm *vm = e->vm;
+    ns_call call = {.scope_top = ns_array_length(vm->scope_stack)};
+    ns_scope_enter(vm);
+    ns_array_push(vm->call_stack, call);
+    ns_return_void result = ns_return_ok_void;
+    ns_bool integer = false;
+    if (ns_shader_const_operand(e, node, 0)) {
+        // Array constructors can leave the length AST untyped.
+        ns_return_type type = ns_vm_parse_expr(vm, e->ctx, node, ns_type_i32);
+        if (ns_return_is_error(type)) {
+            result = ns_return_change_type(void, type);
+        } else if (ns_type_signed(type.r) || ns_type_unsigned(type.r) || ns_type_is(type.r, NS_TYPE_ENUM)) {
+            ns_return_value evaluated = ns_eval_expr(vm, e->ctx, node);
+            if (ns_return_is_error(evaluated)) {
+                result = ns_return_change_type(void, evaluated);
+            } else {
+                integer = ns_shader_const_integer(vm, evaluated.r, out);
+            }
+        }
+    }
+    (void)ns_array_pop(vm->call_stack);
+    ns_scope_exit(vm);
+    if (integer || ns_return_is_error(result)) return result;
+    return ns_return_error(void, loc, NS_ERR_EVAL,
+                           "shader: a local array needs a constant length, for example [float3](4).");
 }
 
 // Constant length of a local array declaration. A shader array is sized at
@@ -750,6 +797,8 @@ static ns_type ns_shader_infer(ns_shader_emit *e, i32 i) {
         ns_str name = callee->primary_expr.token.val;
         const ns_shader_builtin *b = ns_shader_find_builtin(name);
         if (b) {
+            if (ns_str_equals_STR(name, "fp4_bits")) return ns_type_u8;
+            if (ns_str_equals_STR(name, "fp4_from_bits")) return ns_type_fp4;
             if (ns_str_starts_with(name, ns_str_cstr("shader_"))) {
                 ns_symbol *decl = ns_shader_find_global(e->vm, name);
                 if (decl && decl->type == NS_SYMBOL_FN) return decl->fn.ret;
@@ -806,6 +855,7 @@ static ns_return_void ns_shader_collect_struct(ns_shader_emit *e, i32 st_index, 
     if (ns_shader_index_in(e->structs, st_index)) return ns_return_ok_void;
     for (i32 f = 0, l = (i32)ns_array_length(s->st.fields); f < l; ++f) {
         ns_type t = s->st.fields[f].t;
+        if (ns_type_is_fp4(t)) e->compute_use |= NS_SHADER_USE_FP4_DECODE;
         if (ns_type_is(t, NS_TYPE_STRUCT)) {
             ns_shader_try(ns_shader_collect_struct(e, (i32)ns_type_index(t), loc, depth + 1));
         }
@@ -815,6 +865,9 @@ static ns_return_void ns_shader_collect_struct(ns_shader_emit *e, i32 st_index, 
 }
 
 static ns_return_void ns_shader_collect_type(ns_shader_emit *e, ns_type t, ns_code_loc loc) {
+    if (ns_type_is_fp4(t) || (ns_type_is_array(t) && ns_type_is(t, NS_TYPE_FP4))) {
+        e->compute_use |= NS_SHADER_USE_FP4_DECODE;
+    }
     if (ns_type_is(t, NS_TYPE_STRUCT)) return ns_shader_collect_struct(e, (i32)ns_type_index(t), loc, 0);
     return ns_return_ok_void;
 }
@@ -837,7 +890,8 @@ static u32 ns_shader_use_mask(ns_shader_emit *e) {
 }
 
 static void ns_shader_set_use_mask(ns_shader_emit *e, u32 mask) {
-    e->compute_use = mask & (NS_SHADER_USE_WORKGROUP | NS_SHADER_USE_F16 | NS_SHADER_USE_BF16);
+    e->compute_use = mask & (NS_SHADER_USE_WORKGROUP | NS_SHADER_USE_F16 | NS_SHADER_USE_BF16 |
+                             NS_SHADER_USE_FP4 | NS_SHADER_USE_FP4_ENCODE | NS_SHADER_USE_FP4_DECODE);
     e->uses_global_id = (mask & NS_SHADER_USE_GLOBAL_ID) != 0;
     e->uses_vertex_id = (mask & NS_SHADER_USE_VERTEX_ID) != 0;
     e->uses_instance_id = (mask & NS_SHADER_USE_INSTANCE_ID) != 0;
@@ -927,6 +981,7 @@ static u32 ns_shader_workgroup_use(ns_str name) {
 static u32 ns_shader_packed_use(ns_str name) {
     if (ns_str_equals_STR(name, "shader_buffer_f16")) return NS_SHADER_USE_F16;
     if (ns_str_equals_STR(name, "shader_buffer_bf16")) return NS_SHADER_USE_BF16;
+    if (ns_str_equals_STR(name, "shader_buffer_fp4")) return NS_SHADER_USE_FP4;
     return 0;
 }
 
@@ -942,13 +997,28 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
     if (depth > NS_SHADER_MAX_DEPTH) return ns_return_error(void, ns_code_loc_nil, NS_ERR_EVAL, "shader: expression nesting too deep.");
     ns_ast_t *n = &e->ctx->nodes[i];
     switch (n->type) {
+    case NS_AST_PRIMARY_EXPR: {
+        if (!e->control_only && n->primary_expr.token.type == NS_TOKEN_IDENTIFIER) {
+            ns_symbol *lit = ns_shader_lit_symbol(e, n->primary_expr.token.val);
+            if (lit && ns_type_is_fp4(lit->val.t)) e->compute_use |= NS_SHADER_USE_FP4_DECODE;
+        }
+        return ns_return_ok_void;
+    }
     case NS_AST_EXPR: return ns_shader_collect_expr(e, n->expr.body, depth + 1);
     case NS_AST_BINARY_EXPR:
         ns_shader_try(ns_shader_collect_expr(e, n->binary_expr.left, depth + 1));
         return ns_shader_collect_expr(e, n->binary_expr.right, depth + 1);
     case NS_AST_UNARY_EXPR: return ns_shader_collect_expr(e, n->unary_expr.expr, depth + 1);
     case NS_AST_MEMBER_EXPR: return ns_shader_collect_expr(e, n->member_expr.left, depth + 1);
-    case NS_AST_CAST_EXPR: return ns_shader_collect_expr(e, n->cast_expr.expr, depth + 1);
+    case NS_AST_CAST_EXPR: {
+        if (!e->control_only) {
+            ns_return_type rt = ns_vm_parse_type_by_token(e->vm, n->cast_expr.type, ns_shader_loc(e, n));
+            if (!ns_return_is_error(rt) && ns_type_is_fp4(rt.r)) {
+                e->compute_use |= NS_SHADER_USE_FP4_ENCODE | NS_SHADER_USE_FP4_DECODE;
+            }
+        }
+        return ns_shader_collect_expr(e, n->cast_expr.expr, depth + 1);
+    }
     case NS_AST_CALL_EXPR: {
         ns_ast_t *callee = &e->ctx->nodes[n->call_expr.callee];
         if (callee->type == NS_AST_PRIMARY_EXPR) {
@@ -956,6 +1026,9 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
         }
         if (callee->type == NS_AST_PRIMARY_EXPR) {
             e->compute_use |= ns_shader_packed_use(callee->primary_expr.token.val);
+            if (!e->control_only && ns_str_equals_STR(callee->primary_expr.token.val, "fp4_from_bits")) {
+                e->compute_use |= NS_SHADER_USE_FP4_DECODE;
+            }
         }
         if (!e->control_only) {
             if (callee->type == NS_AST_PRIMARY_EXPR &&
@@ -1075,6 +1148,12 @@ static ns_return_void ns_shader_collect_stmt(ns_shader_emit *e, i32 i, i32 depth
             ns_return_type rt = ns_vm_parse_type(e->vm, e->ctx, &e->ctx->nodes[n->var_def.type]);
             if (!ns_return_is_error(rt)) {
                 ns_shader_try(ns_shader_collect_type(e, rt.r, ns_shader_loc(e, n)));
+            }
+        }
+        if (!e->control_only && n->var_def.expr != 0 && e->ctx->nodes[n->var_def.expr].type == NS_AST_ARRAY_EXPR) {
+            ns_type element = ns_shader_array_element(e->ctx->nodes[n->var_def.expr].array_expr.rt);
+            if (!ns_type_is_unknown(element)) {
+                ns_shader_try(ns_shader_collect_type(e, element, ns_shader_loc(e, n)));
             }
         }
         return ns_shader_collect_expr(e, n->var_def.expr, depth + 1);
@@ -1286,6 +1365,7 @@ static ns_return_void ns_shader_emit_lit(ns_shader_emit *e, ns_symbol *s, ns_cod
     case NS_TYPE_I32: len = snprintf(literal, sizeof(literal), "%d", ns_eval_number_i32(e->vm, v)); break;
     case NS_TYPE_I64: len = snprintf(literal, sizeof(literal), "%lld", (long long)ns_eval_number_i64(e->vm, v)); break;
     case NS_TYPE_U8: len = snprintf(literal, sizeof(literal), "%u", (u32)ns_eval_number_u8(e->vm, v)); break;
+    case NS_TYPE_FP4: len = snprintf(literal, sizeof(literal), "%uu", (u32)ns_eval_number_u8(e->vm, v)); break;
     case NS_TYPE_U16: len = snprintf(literal, sizeof(literal), "%u", (u32)ns_eval_number_u16(e->vm, v)); break;
     case NS_TYPE_U32: len = snprintf(literal, sizeof(literal), "%u", ns_eval_number_u32(e->vm, v)); break;
     case NS_TYPE_U64: len = snprintf(literal, sizeof(literal), "%llu", (unsigned long long)ns_eval_number_u64(e->vm, v)); break;
@@ -1547,6 +1627,15 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
                 ns_shader_cstr(dst, ")");
                 return ns_return_ok_void;
             }
+            if (ns_str_equals_STR(name, "fp4_bits") || ns_str_equals_STR(name, "fp4_from_bits")) {
+                if (n->call_expr.arg_count != 1) {
+                    return ns_return_error(void, loc, NS_ERR_EVAL, "shader: fp4 bit conversion expects one argument.");
+                }
+                ns_shader_cstr(dst, e->target == NS_SHADER_WGSL ? "(u32(" : "(uint(");
+                ns_shader_try(ns_shader_emit_expr(e, n->next, dst));
+                ns_shader_cstr(dst, ") & 15u)");
+                return ns_return_ok_void;
+            }
             if (ns_shader_packed_use(name)) {
                 i32 slot;
                 ns_shader_try(ns_shader_storage_buffer_index(e, n->next, &slot, loc));
@@ -1781,6 +1870,25 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
         ns_return_type rt = ns_vm_parse_type_by_token(e->vm, n->cast_expr.type, loc);
         if (ns_return_is_error(rt)) return ns_return_change_type(void, rt);
         ns_type t = ns_enum_underlying_type(e->vm, rt.r);
+        ns_type src_t = ns_enum_underlying_type(e->vm, ns_shader_infer(e, n->cast_expr.expr));
+        if (ns_type_is_fp4(t) || ns_type_is_fp4(src_t)) {
+            if (ns_type_is_fp4(t) && ns_type_is_fp4(src_t)) {
+                return ns_shader_emit_expr(e, n->cast_expr.expr, dst);
+            }
+            if (ns_type_is_fp4(t) && ns_type_is(src_t, NS_TYPE_F32)) {
+                ns_shader_cstr(dst, "ns_fp4_encode(");
+                ns_shader_try(ns_shader_emit_expr(e, n->cast_expr.expr, dst));
+                ns_shader_cstr(dst, ")");
+                return ns_return_ok_void;
+            }
+            if (ns_type_is_fp4(src_t) && ns_type_is(t, NS_TYPE_F32)) {
+                ns_shader_cstr(dst, "ns_fp4_decode(");
+                ns_shader_try(ns_shader_emit_expr(e, n->cast_expr.expr, dst));
+                ns_shader_cstr(dst, ")");
+                return ns_return_ok_void;
+            }
+            return ns_return_error(void, loc, NS_ERR_EVAL, "shader: fp4 only casts to and from f32.");
+        }
         if (!ns_type_is_number(t) && !ns_type_is(t, NS_TYPE_BOOL)) {
             return ns_return_error(void, loc, NS_ERR_EVAL, "shader: only numeric casts are supported in shader fns.");
         }
@@ -2208,7 +2316,8 @@ static ns_return_void ns_shader_emit_struct(ns_shader_emit *e, i32 st_index) {
                 ns_shader_cstr(&e->out, "@location("); ns_shader_i32(&e->out, texcoord++); ns_shader_cstr(&e->out, ") ");
                 ns_type ft = ns_enum_underlying_type(e->vm, field->t);
                 if (ns_type_is(ft, NS_TYPE_I8) || ns_type_is(ft, NS_TYPE_I16) || ns_type_is(ft, NS_TYPE_I32) ||
-                    ns_type_is(ft, NS_TYPE_U8) || ns_type_is(ft, NS_TYPE_U16) || ns_type_is(ft, NS_TYPE_U32)) {
+                    ns_type_is(ft, NS_TYPE_U8) || ns_type_is(ft, NS_TYPE_U16) || ns_type_is(ft, NS_TYPE_U32) ||
+                    ns_type_is(ft, NS_TYPE_FP4)) {
                     ns_shader_cstr(&e->out, "@interpolate(flat) ");
                 }
             }
@@ -2515,7 +2624,7 @@ static ns_return_void ns_shader_emit_glsl_wrapper(ns_shader_emit *e, ns_shader_e
             if (ns_shader_is_position_field(e->vm, &io_st->st.fields[f])) continue;
             ns_shader_cstr(&e->out, "layout(location = ");
             ns_shader_i32(&e->out, out_loc++);
-            ns_shader_cstr(&e->out, ") out ");
+            ns_shader_cstr(&e->out, ns_type_is_fp4(io_st->st.fields[f].t) ? ") flat out " : ") out ");
             ns_shader_try(ns_shader_type_name(e, io_st->st.fields[f].t, &e->out, loc));
             ns_shader_cstr(&e->out, " ns_out_");
             ns_shader_str(&e->out, io_st->st.fields[f].name);
@@ -2562,7 +2671,7 @@ static ns_return_void ns_shader_emit_glsl_wrapper(ns_shader_emit *e, ns_shader_e
             if (ns_shader_is_position_field(e->vm, &in_st->st.fields[f])) continue;
             ns_shader_cstr(&e->out, "layout(location = ");
             ns_shader_i32(&e->out, in_loc++);
-            ns_shader_cstr(&e->out, ") in ");
+            ns_shader_cstr(&e->out, ns_type_is_fp4(in_st->st.fields[f].t) ? ") flat in " : ") in ");
             ns_shader_try(ns_shader_type_name(e, in_st->st.fields[f].t, &e->out, loc));
             ns_shader_cstr(&e->out, " ns_in_");
             ns_shader_str(&e->out, in_st->st.fields[f].name);
@@ -2959,6 +3068,83 @@ static ns_return_void ns_shader_check_barriers(ns_shader_emit *e) {
         }
     }
     return ns_return_ok_void;
+}
+
+static void ns_shader_emit_fp4_helpers(ns_shader_emit *e) {
+    ns_shader_target target = e->target;
+    const char *bitcast = target == NS_SHADER_MSL ? "as_type<float>" :
+                          target == NS_SHADER_GLSL_VULKAN ? "uintBitsToFloat" :
+                          target == NS_SHADER_WGSL ? "bitcast<f32>" : "asfloat";
+    const char *to_bits = target == NS_SHADER_MSL ? "as_type<uint>" :
+                          target == NS_SHADER_GLSL_VULKAN ? "floatBitsToUint" :
+                          target == NS_SHADER_WGSL ? "bitcast<u32>" : "asuint";
+    char buf[512];
+    if (e->compute_use & NS_SHADER_USE_FP4_ENCODE) {
+        if (target == NS_SHADER_WGSL) {
+            ns_shader_cstr(&e->out, "fn ns_fp4_encode(value: f32) -> u32 {\n"
+                                    "    let bits = bitcast<u32>(value);\n");
+        } else {
+            ns_shader_cstr(&e->out, "uint ns_fp4_encode(float value) {\n"
+                                    "    uint bits = ");
+            ns_shader_cstr(&e->out, to_bits);
+            ns_shader_cstr(&e->out, "(value);\n");
+        }
+        snprintf(buf, sizeof(buf),
+                 "    %s magnitude = bits & 0x%08xu;\n"
+                 "    if (magnitude > 0x%08xu) { return 7u; }\n"
+                 "    %s code = (bits >> 28u) & 8u;\n",
+                 target == NS_SHADER_WGSL ? "let" : "uint", NS_FP4_F32_ABS_MASK,
+                 NS_FP4_F32_INFINITY, target == NS_SHADER_WGSL ? "var" : "uint");
+        ns_shader_cstr(&e->out, buf);
+        for (u32 i = 0; i < NS_FP4_MIDPOINT_COUNT; ++i) {
+            snprintf(buf, sizeof(buf),
+                     "    if (magnitude %s 0x%08xu) { code = code + 1u; }\n",
+                     (i & 1u) ? ">=" : ">", ns_fp4_midpoint(i));
+            ns_shader_cstr(&e->out, buf);
+        }
+        ns_shader_cstr(&e->out, "    return code;\n}\n");
+    }
+    if (e->compute_use & (NS_SHADER_USE_FP4 | NS_SHADER_USE_FP4_DECODE)) {
+        if (target == NS_SHADER_WGSL) {
+            snprintf(buf, sizeof(buf),
+                     "fn ns_fp4_decode(code: u32) -> f32 {\n"
+                     "    let units = (0x%08xu >> ((code & 7u) * 4u)) & 15u;\n"
+                     "    let magnitude = f32(units) * 0.5;\n"
+                     "    return bitcast<f32>(bitcast<u32>(magnitude) | ((code & 8u) << 28u));\n"
+                     "}\n",
+                     NS_FP4_HALF_UNITS);
+            ns_shader_cstr(&e->out, buf);
+        } else {
+            snprintf(buf, sizeof(buf),
+                     "float ns_fp4_decode(uint code) {\n"
+                     "    uint units = (0x%08xu >> ((code & 7u) * 4u)) & 15u;\n"
+                     "    float magnitude = float(units) * 0.5;\n"
+                     "    return %s(%s(magnitude) | ((code & 8u) << 28u));\n"
+                     "}\n",
+                     NS_FP4_HALF_UNITS, bitcast, to_bits);
+            ns_shader_cstr(&e->out, buf);
+        }
+    }
+    if (e->compute_use & NS_SHADER_USE_FP4) {
+        if (target == NS_SHADER_MSL) {
+            ns_shader_cstr(&e->out,
+                "float ns_read_fp4(device const int* data, int i) {\n"
+                "    return ns_fp4_decode((uint(data[i / 8]) >> uint((i & 7) * 4)) & 15u);\n"
+                "}\n");
+        } else {
+            for (i32 slot = 0, count = (i32)ns_array_length(e->storage_buffers); slot < count; ++slot) {
+                i32 index = e->storage_buffers[slot];
+                ns_shader_cstr(&e->out, target == NS_SHADER_WGSL ? "fn ns_read_fp4_" : "float ns_read_fp4_");
+                ns_shader_i32(&e->out, index);
+                ns_shader_cstr(&e->out, target == NS_SHADER_WGSL ? "(i: i32) -> f32 { return ns_fp4_decode((u32(ns_storage_buffer_" :
+                                                                   "(int i) { return ns_fp4_decode((uint(ns_storage_buffer_");
+                ns_shader_i32(&e->out, index);
+                ns_shader_cstr(&e->out, target == NS_SHADER_HLSL ? ".Load((i / 8) * 4)) >> uint((i & 7) * 4)) & 15u); }\n" :
+                               target == NS_SHADER_WGSL ? "[i / 8]) >> u32((i & 7) * 4)) & 15u); }\n" :
+                               "[i / 8]) >> uint((i & 7) * 4)) & 15u); }\n");
+            }
+        }
+    }
 }
 
 ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_entry_desc *entries, i32 count, ns_shader_target target) {
@@ -3408,6 +3594,7 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
                            "[i / 2]), i & 1); }\n");
         }
     }
+    ns_shader_emit_fp4_helpers(&e);
 
     // structs (dependency order), helper fns (callees first), entries
     for (i32 i = 0, l = (i32)ns_array_length(e.structs); i < l; ++i) {
@@ -3553,7 +3740,7 @@ static ns_return_bool ns_shader_group_resource_at(ns_vm *vm, ns_value group, i32
     memcpy(&resource.slot, resource_data + slot->o, sizeof(resource.slot));
     i32 type_id = 0;
     memcpy(&type_id, resource_data + value_type->o, sizeof(type_id));
-    if (type_id < NS_TYPE_I8 || type_id > NS_TYPE_BOOL) {
+    if ((type_id < NS_TYPE_I8 || type_id > NS_TYPE_BOOL) && type_id != NS_TYPE_FP4) {
         return ns_return_error(bool, vm->loc, NS_ERR_EVAL,
                                "shader: resource value_type must be a concrete builtin scalar type.");
     }
@@ -3665,12 +3852,22 @@ static ns_return_bool ns_shader_host_vm_call(ns_vm *vm, ns_str name, ns_call *ca
     if (packed_use) {
         i32 slot = ns_eval_number_i32(vm, vm->symbol_stack[call->arg_offset].val);
         i32 index = ns_eval_number_i32(vm, vm->symbol_stack[call->arg_offset + 1].val);
-        u32 bits = 0;
-        if (slot >= 0 && slot < 32 && _host.packed[slot] && index >= 0 &&
-            (szt)(index / 2) < _host.buffer_lengths[slot]) {
-            bits = (_host.packed[slot][index / 2] >> ((index & 1) * 16)) & 0xffffu;
+        u32 word;
+        if (packed_use == NS_SHADER_USE_FP4) {
+            u32 bits = 0;
+            if (slot >= 0 && slot < 32 && _host.packed[slot] && index >= 0 &&
+                (szt)(index / 8) < _host.buffer_lengths[slot]) {
+                bits = (_host.packed[slot][index / 8] >> ((index & 7) * 4)) & 15u;
+            }
+            word = ns_fp4_decode((u8)bits);
+        } else {
+            u32 bits = 0;
+            if (slot >= 0 && slot < 32 && _host.packed[slot] && index >= 0 &&
+                (szt)(index / 2) < _host.buffer_lengths[slot]) {
+                bits = (_host.packed[slot][index / 2] >> ((index & 1) * 16)) & 0xffffu;
+            }
+            word = ns_rt_widen_storage16((u16)bits, packed_use == NS_SHADER_USE_BF16);
         }
-        u32 word = ns_rt_widen_storage16((u16)bits, packed_use == NS_SHADER_USE_BF16);
         f32 value;
         memcpy(&value, &word, sizeof(value));
         call->ret = (ns_value){.t = ns_type_f32, .f32 = value};
@@ -3993,7 +4190,7 @@ ns_return_bool ns_shader_vm_call(ns_vm *vm, ns_ast_ctx *ctx) {
 
     ns_return_str src = ns_shader_transpile(vm, ctx, fn_index, target, stage);
     if (ns_return_is_error(src)) return ns_return_change_type(bool, src);
-    call->ret = (ns_value){.t = ns_type_str, .o = ns_vm_push_string(vm, src.r)};
+    ns_array_last(vm->call_stack)->ret = (ns_value){.t = ns_type_str, .o = ns_vm_push_string(vm, src.r)};
     ns_array_free(src.r.data);
     return ns_return_ok(bool, true);
 }

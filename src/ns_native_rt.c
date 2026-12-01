@@ -1,3 +1,4 @@
+#include "ns_fp4.h"
 #include "ns_native_rt.h"
 
 #include <math.h>
@@ -1203,6 +1204,9 @@ int64_t ns_rt_acos(int64_t bits) { return ns_rt_f64_unop(bits, acos); }
 int64_t ns_rt_math_floor(int64_t bits) { return ns_rt_f64_unop(bits, floor); }
 int64_t ns_rt_ceil(int64_t bits) { return ns_rt_f64_unop(bits, ceil); }
 // Native ns registers carry f32 as a zero-extended 32-bit word.
+int64_t ns_rt_fp4_encode(int64_t word) { return ns_fp4_encode((uint32_t)word); }
+int64_t ns_rt_fp4_decode(int64_t word) { return ns_fp4_decode((uint8_t)word); }
+int64_t ns_rt_fp4_bits(int64_t word) { return word & 15; }
 int64_t ns_rt_f32_bits(int64_t word) { return (uint32_t)word; }
 int64_t ns_rt_f32_from_bits(int64_t word) { return (uint32_t)word; }
 int64_t ns_rt_exp(int64_t bits) { return ns_rt_f64_unop(bits, exp); }
@@ -1453,6 +1457,7 @@ void ns_rt_close(int64_t fd) {
 #define NS_RT_T_F32 13
 #define NS_RT_T_F64 14
 #define NS_RT_T_BOOL 15
+#define NS_RT_T_FP4 28
 
 int64_t ns_rt_union_new(int64_t tag, int64_t payload) {
     int64_t u = ns_rt_alloc(16);
@@ -1494,6 +1499,8 @@ int64_t ns_rt_union_as(int64_t u, int64_t want_tag) {
     int64_t payload = ns_rt_load(u, 8, 8);
     int32_t want = (int32_t)want_tag;
     if (tag == want) return payload;
+    if (tag == NS_RT_T_FP4 && want == NS_RT_T_F32) return ns_fp4_decode((uint8_t)payload);
+    if (tag == NS_RT_T_F32 && want == NS_RT_T_FP4) return ns_fp4_encode((uint32_t)payload);
     if ((ns_rt_is_int_tag(tag) || ns_rt_is_float_tag(tag) || tag == NS_RT_T_BOOL) &&
         (ns_rt_is_int_tag(want) || ns_rt_is_float_tag(want) || want == NS_RT_T_BOOL)) {
         double d = ns_rt_payload_as_double(tag, payload);
@@ -1598,6 +1605,13 @@ int64_t ns_rt_shader_buffer_f16(int64_t slot, int64_t index) {
 
 int64_t ns_rt_shader_buffer_bf16(int64_t slot, int64_t index) {
     return ns_rt_shader_buffer_16(slot, index, 1);
+}
+
+int64_t ns_rt_shader_buffer_fp4(int64_t slot, int64_t index) {
+    if (slot < 0 || slot >= 32 || index < 0 || !ns_rt_shader.packed[slot] ||
+        index / 8 >= ns_rt_shader.buffer_lengths[slot]) return 0;
+    uint32_t word = ns_rt_shader.packed[slot][index / 8];
+    return ns_fp4_decode((uint8_t)((word >> ((index & 7) * 4)) & 15u));
 }
 
 int64_t ns_rt_shader_buffer_f32(int64_t slot, int64_t index) {

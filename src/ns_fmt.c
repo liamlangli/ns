@@ -1,4 +1,5 @@
 #include "ns_fmt.h"
+#include "ns_fp4.h"
 
 #define ns_fmt_print_number(_t_) \
 { \
@@ -50,7 +51,7 @@ ns_str ns_fmt_value(ns_vm *vm, ns_value n) {
     switch (n.t.type) {
     case NS_TYPE_TYPE: {
         i32 id = ns_type_in_stack(n.t) ? *(i32 *)&vm->stack[n.o] : n.i32;
-        if (id < NS_TYPE_UNKNOWN || id > NS_TYPE_TYPE) return ns_str_cstr("unknown");
+        if (id < NS_TYPE_UNKNOWN || id > NS_TYPE_FP4) return ns_str_cstr("unknown");
         return ns_type_name((ns_type){.type = (ns_value_type)id});
     }
     case NS_TYPE_I8: ns_fmt_print_number(i8)
@@ -62,6 +63,16 @@ ns_str ns_fmt_value(ns_vm *vm, ns_value n) {
     case NS_TYPE_I64: ns_fmt_print_number(i64)
     case NS_TYPE_U64: ns_fmt_print_number(u64)
     case NS_TYPE_F32: ns_fmt_print_number(f32)
+    case NS_TYPE_FP4: {
+        u32 bits = ns_fp4_decode(ns_eval_number_u8(vm, n));
+        f32 v;
+        memcpy(&v, &bits, sizeof(v));
+        ns_str pattern = ns_fmt_type_str(n.t);
+        i32 s = snprintf(ns_null, 0, pattern.data, v);
+        char *d = ns_malloc(s + 1);
+        snprintf(d, s + 1, pattern.data, v);
+        return (ns_str){.data = d, .len = s, .dynamic = 1};
+    }
     case NS_TYPE_F64: ns_fmt_print_number(f64)
     case NS_TYPE_BOOL:
         return ns_eval_bool(vm, n) ? ns_str_true : ns_str_false;
@@ -100,6 +111,7 @@ ns_str ns_fmt_type_str(ns_type t) {
     case NS_TYPE_U16:
     case NS_TYPE_U32: return ns_str_cstr("%u");
     case NS_TYPE_U64: return ns_str_cstr("%" PRIu64);
+    case NS_TYPE_FP4:
     case NS_TYPE_F32: return ns_str_cstr("%.2f");
     case NS_TYPE_F64: return ns_str_cstr("%.2lf");
     default:

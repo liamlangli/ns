@@ -16,6 +16,39 @@ def run(*args, cwd=ROOT):
     return subprocess.check_output(args, cwd=cwd, text=True)
 
 
+FP4_MIDPOINTS = (
+    0x3E800000,
+    0x3F400000,
+    0x3FA00000,
+    0x3FE00000,
+    0x40200000,
+    0x40600000,
+    0x40A00000,
+)
+
+
+def encode_fp4(bits):
+    magnitude = bits & 0x7FFFFFFF
+    if magnitude > 0x7F800000:
+        return 7
+    code = (bits >> 28) & 8
+    for idx, midpoint in enumerate(FP4_MIDPOINTS):
+        if magnitude > midpoint or (magnitude == midpoint and (idx & 1)):
+            code += 1
+    return code
+
+
+def pack_fp4(f32_bytes):
+    codes = [encode_fp4(bits) for bits, in struct.iter_unpack("<I", f32_bytes)]
+    words = []
+    for base in range(0, len(codes), 8):
+        word = 0
+        for lane, code in enumerate(codes[base : base + 8]):
+            word |= code << (lane * 4)
+        words.append(struct.pack("<I", word))
+    return b"".join(words)
+
+
 def write_matrix(out, suffix, rows, columns, stride, seed):
     f32 = b"".join(
         struct.pack("<f", ((row * 13 + col * seed) % 29 - 14) / 19 if col < columns else 8192)
@@ -28,7 +61,8 @@ def write_matrix(out, suffix, rows, columns, stride, seed):
         struct.pack("<H", (bits + 0x7FFF + ((bits >> 16) & 1)) >> 16)
         for bits, in struct.iter_unpack("<I", f32)
     )
-    for kind, packed in (("f16", half), ("bf16", brain)):
+    fp4 = pack_fp4(f32)
+    for kind, packed in (("f16", half), ("bf16", brain), ("fp4", fp4)):
         (out / f"{kind}-{suffix}.bin").write_bytes(packed + bytes((-len(packed)) % 4))
 
 
@@ -47,7 +81,7 @@ def main():
     a_stride, b_stride, c_stride = 525, 515, 517
     variants = [
         {"format": fmt, "entry": "cs_tiled_matmul" + suffix}
-        for fmt, suffix in (("f32", ""), ("f16", "_f16"), ("bf16", "_bf16"))
+        for fmt, suffix in (("f32", ""), ("f16", "_f16"), ("bf16", "_bf16"), ("fp4", "_fp4"))
     ]
     spec = {"dims": [rows, inner, columns, a_stride, b_stride, c_stride],
             "variants": variants, "rounds": args.rounds}

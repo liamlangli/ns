@@ -97,3 +97,58 @@ fn bf16_bits_to_f32(bits: u32) f32 {
     }
     return f32_from_bits(word)
 }
+
+// E2M1 raw bits occupy the low nibble.
+ref fn fp4_bits(value: fp4) u8
+ref fn fp4_from_bits(bits: u8) fp4
+
+// Even indices use the low nibble. An odd tail leaves a zero high nibble.
+fn fp4_pack(values: [fp4]) [u8] {
+    let count = values.len
+    let packed = [u8](count / 2 + count % 2)
+    for index in 0 to count {
+        let bits = fp4_bits(values[index])
+        let byte = index / 2
+        if index % 2 == 0 {
+            packed[byte] = bits
+        } else {
+            packed[byte] = packed[byte] | (bits << 4ub)
+        }
+    }
+    return packed
+}
+
+fn fp4_unpack(packed: [u8], count: i32) [fp4] {
+    assert count >= 0 && count / 2 + count % 2 <= packed.len
+    let values = [fp4](count)
+    for index in 0 to count {
+        let byte = packed[index / 2]
+        let shift = ((index % 2) * 4) as u8
+        values[index] = fp4_from_bits(byte >> shift)
+    }
+    return values
+}
+
+// Eight E2M1 elements per u32 in little-endian nibble order. Unused tail nibbles are zero.
+fn fp4_pack_u32(values: [fp4]) [u32] {
+    let count = values.len
+    let packed = [u32]((count + 7) / 8)
+    for index in 0 to count {
+        let word = index / 8
+        let shift = ((index & 7) * 4) as u32
+        let bits = fp4_bits(values[index]) as u32
+        packed[word] = packed[word] | (bits << shift)
+    }
+    return packed
+}
+
+fn fp4_unpack_u32(packed: [u32], count: i32) [fp4] {
+    assert count >= 0 && (count + 7) / 8 <= packed.len
+    let values = [fp4](count)
+    for index in 0 to count {
+        let word = packed[index / 8]
+        let shift = ((index & 7) * 4) as u32
+        values[index] = fp4_from_bits(((word >> shift) & 15u) as u8)
+    }
+    return values
+}

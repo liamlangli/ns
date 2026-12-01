@@ -1270,5 +1270,59 @@ int main() {
                   "a plain struct assigned to a ref still writes through to its referent.");
     }
 
+    {
+        ns_vm vm = {0};
+        ns_return_value r = ns_eval(&vm, ns_str_cstr((i8 *)"fn main() type { return fp4 }\n"),
+                                    ns_str_cstr("<fp4-type-fmt>"));
+        ns_str text = ns_return_is_error(r) ? ns_str_null : ns_fmt_value(&vm, r.r);
+        ns_expect(!ns_return_is_error(r) && ns_str_equals_STR(text, "fp4"),
+                  "fp4 formats as its type name when returned as a type value.");
+    }
+
+    {
+        const char *src =
+            "use std\n"
+            "type cell = fp4 | f32\n"
+            "type fp4_reader = (fp4) -> f32\n"
+            "let g_weight: fp4 = 1.5 as fp4\n"
+            "fn main() bool {\n"
+            "    let t: type = fp4\n"
+            "    if t != fp4 || fp4 == f32 || fp4 == u8 { return false }\n"
+            "    let a = 1.5 as fp4\n"
+            "    let b = (-6.0) as fp4\n"
+            "    let fmt = `{a} {b}`\n"
+            "    if fmt != \"1.50 -6.00\" { return false }\n"
+            "    let d = [fp4: i32](8)\n"
+            "    d[a] = 11\n"
+            "    d[b] = 22\n"
+            "    if !has(d, 1.5 as fp4) || d[a] != 11 || d[b] != 22 { return false }\n"
+            "    let s = set[fp4](8)\n"
+            "    if !insert(s, a) || insert(s, 1.5 as fp4) || !has(s, a) || !remove(s, a) || has(s, a) { return false }\n"
+            "    let u: cell = a\n"
+            "    let f = u as f32\n"
+            "    let back = (f + 0.5) as fp4\n"
+            "    let reader: fp4_reader = { x in\n"
+            "        return (g_weight as f32) + (back as f32) + (x as f32)\n"
+            "    }\n"
+            "    g_weight = 3.0 as fp4\n"
+            "    return f == 1.5 && fp4_bits(u as fp4) == 3ub && reader(0.5 as fp4) == 5.5\n"
+            "}\n";
+        ns_expect(ns_expr_eval_bool(src),
+                  "fp4 supports type values, formatting, dicts, sets, unions, closures, and globals.");
+    }
+
+    ns_expect(ns_expr_error_contains("fn main() { let x: fp4 = 1.0 }\n", "type mismatch"),
+              "fp4 rejects implicit float initialization.");
+    ns_expect(ns_expr_error_contains("fn main() { let x = 1.0d as fp4 }\n", "cast expr type mismatch"),
+              "fp4 rejects direct cast from f64.");
+    ns_expect(ns_expr_error_contains("fn main() { let x = (1.0 as fp4) as i32 }\n", "cast expr type mismatch"),
+              "fp4 rejects direct cast to i32.");
+    ns_expect(ns_expr_error_contains("fn main() { let x = (1.0 as fp4) + (1.0 as fp4) }\n", "fp4 operators"),
+              "fp4 rejects direct binary arithmetic.");
+    ns_expect(ns_expr_error_contains("fn main() { let x = -(1.0 as fp4) }\n", "unary expr type mismatch"),
+              "fp4 rejects unary negation.");
+    ns_expect(ns_expr_error_contains("enum bad: fp4 { a = 0, }\n", "integer type"),
+              "fp4 is rejected as an enum underlying type.");
+
     return 0;
 }

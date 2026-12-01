@@ -81,7 +81,7 @@ try {
       throw new Error('packed decoding edge cases failed with native f16 ' + variant);
     }
     for (let test = 0; test < wasm.ml_web_case_count(); test++) {
-      for (const format of variant ? [1] : [1, 2]) {
+      for (const format of variant ? [1] : [1, 2, 3]) {
         const actual = await readback(() => wasm.packed_web_dispatch(test, format), wasm.matmul_web_count(test));
         const mismatch = wasm.packed_web_mismatch(test, format, arrayDescriptor(actual));
         if (mismatch !== 0) throw new Error('packed matmul format ' + format + ', native f16 ' + variant + ', case ' + test + ' mismatch at index ' + (mismatch - 1));
@@ -89,6 +89,14 @@ try {
     }
   }
   runtime.nativeF16 = nativeF16;
+  const fp4Decoded = await readback(wasm.fp4_decode_web_dispatch, 16);
+  if (!wasm.fp4_decode_valid(arrayDescriptor(fp4Decoded))) {
+    throw new Error('fp4 packed decoding failed');
+  }
+  const fp4Roundtrip = await readback(wasm.fp4_roundtrip_web_dispatch, 130);
+  if (!wasm.fp4_roundtrip_valid(arrayDescriptor(fp4Roundtrip))) {
+    throw new Error('fp4 shader roundtrip failed');
+  }
   if (${Boolean(bench)}) {
     const { benchmarkMatmul } = await import('/bench/matmul.mjs');
     const benchmark = await benchmarkMatmul(runtime.shaders, specializeComputeSource);
@@ -110,7 +118,7 @@ const assets = new Map([
 if (bench) {
   assets.set('/bench/matmul.mjs', ['text/javascript', await readFile(new URL('../../bench/ml/webgpu.mjs', import.meta.url))]);
   assets.set('/bench/case.json', ['application/json', await readFile(join(bench, 'case.json'))]);
-  for (const format of ['f32', 'f16', 'bf16']) {
+  for (const format of ['f32', 'f16', 'bf16', 'fp4']) {
     for (const field of ['a', 'b']) {
       const name = format + '-' + field + '.bin';
       assets.set('/bench/' + name, ['application/octet-stream', await readFile(join(bench, name))]);
@@ -162,7 +170,7 @@ const timeout = setTimeout(() => rejectResult(new Error('Timed out waiting for W
 try {
   const adapter = await result;
   if (bench) console.log(JSON.stringify(adapter.benchmark));
-  else console.log(`PASS: WebGPU f32 vector, reduction, stable softmax, and f32/f16/bf16 tiled matmul (${JSON.stringify(adapter)})`);
+  else console.log(`PASS: WebGPU f32 vector, reduction, stable softmax, and f32/f16/bf16/fp4 tiled matmul (${JSON.stringify(adapter)})`);
 } finally {
   clearTimeout(timeout);
   browser.kill();
