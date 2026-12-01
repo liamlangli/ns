@@ -32,6 +32,7 @@ ns_str ns_token_type_to_string(ns_token_type t) {
         ns_str_case(NS_TOKEN_TYPE_U16);
         ns_str_case(NS_TOKEN_TYPE_U32);
         ns_str_case(NS_TOKEN_TYPE_U64);
+        ns_str_case(NS_TOKEN_TYPE_FP4);
         ns_str_case(NS_TOKEN_TYPE_F32);
         ns_str_case(NS_TOKEN_TYPE_F64);
         ns_str_case(NS_TOKEN_TYPE_BOOL);
@@ -364,6 +365,8 @@ i32 ns_next_token(ns_token_t *t, ns_str src, ns_str filename, i32 f) {
             ns_range_token(NS_TOKEN_FN, 2)
         } else if (strncmp(s + f, "for", 3) == 0) {
             ns_range_token(NS_TOKEN_FOR, 3)
+        } else if (strncmp(s + f, "fp4", 3) == 0) {
+            ns_range_token(NS_TOKEN_TYPE_FP4, 3)
         } else if (strncmp(s + f, "f32", 3) == 0 || strncmp(s + f, "f64", 3) == 0) {
             sep = ns_token_separator(s, i + 3);
             if (sep == 0 && ns_identifier_follow(s[i + 3]))

@@ -126,7 +126,8 @@ int main(int argc, char **argv) {
         for (NSDictionary *job in jobs) {
             NSString *format = job[@"format"];
             NSString *decode = [format isEqualToString:@"f16"] ? @"Metal half2" :
-                               [format isEqualToString:@"bf16"] ? @"integer widen" : @"f32";
+                               [format isEqualToString:@"bf16"] ? @"integer widen" :
+                               [format isEqualToString:@"fp4"] ? @"E2M1 nibble" : @"f32";
             [results addObject:@{@"format": format, @"decode": decode,
                 @"gpu_ms": job[@"gpu_ms"], @"e2e_ms": job[@"e2e_ms"]}];
         }

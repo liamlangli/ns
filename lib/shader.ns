@@ -186,10 +186,12 @@ ref fn shader_buffer_store_i32(buffer_index: i32, index: i32, value: i32)
 // Float views of the same 32-bit storage slots, preserving IEEE-754 bits.
 ref fn shader_buffer_f32(buffer_index: i32, index: i32) f32
 ref fn shader_buffer_store_f32(buffer_index: i32, index: i32, value: f32)
-// Packed read-only inputs. Each u32 stores two elements, even index in the
-// low 16 bits. Index is in elements. Both loads widen to f32 before math.
+// Packed read-only inputs. For f16/bf16 each u32 stores two elements, even
+// index in the low 16 bits. For fp4 each u32 stores eight E2M1 elements in
+// little-endian nibble order. Index is in elements; loads widen to f32.
 ref fn shader_buffer_f16(buffer_index: i32, index: i32) f32
 ref fn shader_buffer_bf16(buffer_index: i32, index: i32) f32
+ref fn shader_buffer_fp4(buffer_index: i32, index: i32) f32
 ref fn shader_read_texture(x: i32, y: i32) float4
 ref fn shader_write_texture(x: i32, y: i32, color: float4)
 // Write the secondary compute output texture. Its bindless texture ID is root

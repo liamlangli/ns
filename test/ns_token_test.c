@@ -45,6 +45,14 @@ int main() {
                   "enum is a keyword only at an identifier boundary.");
     }
 
+    {
+        i32 n = ns_token_lex("fp4 fp4_bits fp40", ts, 16);
+        ns_expect(n == 3 && ns_token_is(ts[0], NS_TOKEN_TYPE_FP4, "fp4") &&
+                      ns_token_is(ts[1], NS_TOKEN_IDENTIFIER, "fp4_bits") &&
+                      ns_token_is(ts[2], NS_TOKEN_IDENTIFIER, "fp40"),
+                  "fp4 is a type keyword only at an identifier boundary.");
+    }
+
     // utf8 identifiers tokenize as single NS_TOKEN_IDENTIFIER tokens
     {
         i32 n = ns_token_lex("let 名字 = 1", ts, 16);

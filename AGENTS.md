@@ -371,15 +371,30 @@ PascalCase.
 - A `lit` initializer may contain literal values, preceding `lit` bindings,
   enum members, parentheses, casts, and pure unary or binary operators. Calls,
   ordinary `let`/`ref` values, containers, structs, blocks, and other runtime
-  expressions are not allowed. Supported result types are numbers, `bool`,
-  `str`, and enums.
+  expressions are not allowed. Supported result types include numbers, `fp4`,
+  `bool`, `str`, and enums.
 - Scalar `lit` bindings remain immediate values in the interpreter rather than
   occupying writable stack slots. Native compilation evaluates global numeric,
   boolean, and enum `lit` expressions and seeds functions with the resulting
-  SSA constants; local `lit` bindings retain an immutable SSA value.
+  SSA constants. Local `lit` bindings also lower to SSA constants.
 - Integer literals default to `i32`; floating-point literals default to `f32`.
 - Scalar types are `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`,
-  `f32`, `f64`, `bool`, `str`, `any`, and `void`.
+  `fp4`, `f32`, `f64`, `bool`, `str`, `any`, and `void`.
+- `fp4` uses E2M1 in the interpreter, native code, ns_cpu, Wasm, and GPU
+  shaders. Use `value as fp4` to quantize an `f32` and `value as f32` to widen
+  exactly for arithmetic, comparisons, and `%.2f` format-string interpolation.
+  Quantization rounds to nearest with ties to even, preserves signed zero,
+  saturates overflow and infinities to ±6, and maps NaN to +6.
+  A scalar, struct field, or ordinary array element occupies one byte on the
+  host (or one 32-bit word in transpiled shaders).
+  With `use std`, `fp4_bits` and `fp4_from_bits` access the low four bits.
+  `fp4_pack([fp4])` returns a `[u8]` with even indices in the low nibble
+  and zero padding at an odd tail; `fp4_pack_u32([fp4])` packs 8 elements per
+  `u32` word in little-endian nibble order for GPU buffers. `fp4_unpack(bytes,
+  count)` and `fp4_unpack_u32(words, count)` restore the requested number of
+  elements and assert that the packed array holds them. In shaders,
+  `shader_buffer_fp4` loads packed `fp4` elements from `[u32]` storage buffers
+  and widens them to `f32`.
 - `str` is UTF-8. Standard substring offsets are byte offsets; use `utf8_len`
   when code-point count is required. String literals decode escape sequences
   (`\n`, `\t`, `\"`, `\\`, `\u{...}`) when they become values, and `s[i]`

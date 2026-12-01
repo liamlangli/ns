@@ -1,3 +1,4 @@
+#include "ns_fp4.h"
 #include "ns_vm.h"
 #include "ns_fmt.h"
 #include "ns_shader.h"
@@ -182,8 +183,8 @@ static u64 ns_eval_hash_value(ns_vm *vm, ns_value v) {
         ns_str s = ns_eval_str(vm, v);
         return ns_hash_bytes((u8 *)s.data, s.len);
     }
-    if (ns_type_is_number(v.t)) {
-        u64 n = ns_eval_to_u64(vm, v);
+    if (ns_type_is_number(v.t) || ns_type_is_fp4(ns_type_set_ref(v.t, false))) {
+        u64 n = ns_type_is_fp4(ns_type_set_ref(v.t, false)) ? (u64)ns_eval_number_u8(vm, v) : ns_eval_to_u64(vm, v);
         n ^= n >> 33;
         n *= 0xff51afd7ed558ccdULL;
         n ^= n >> 33;
@@ -200,6 +201,9 @@ static ns_bool ns_eval_value_equals(ns_vm *vm, ns_value a, ns_value b) {
     b = ns_eval_enum_underlying_value(vm, b);
     if (ns_type_is(a.t, NS_TYPE_STRING) && ns_type_is(b.t, NS_TYPE_STRING)) {
         return ns_str_equals(ns_eval_str(vm, a), ns_eval_str(vm, b));
+    }
+    if (ns_type_is_fp4(ns_type_set_ref(a.t, false)) && ns_type_is_fp4(ns_type_set_ref(b.t, false))) {
+        return ns_eval_number_u8(vm, a) == ns_eval_number_u8(vm, b);
     }
     if (ns_type_is_number(a.t) && ns_type_is_number(b.t)) {
         if (ns_type_is_float(a.t) || ns_type_is_float(b.t)) return ns_eval_to_f64(vm, a) == ns_eval_to_f64(vm, b);
@@ -258,7 +262,9 @@ static ns_value ns_eval_dict_value(ns_dict_table *table, u8 *ptr, ns_bool write_
 }
 
 static ns_bool ns_eval_dict_key_hashable(ns_vm *vm, ns_value key) {
-    return ns_type_is_number(ns_enum_underlying_type(vm, key.t)) || ns_type_is(key.t, NS_TYPE_STRING);
+    return ns_type_is_number(ns_enum_underlying_type(vm, key.t)) ||
+           ns_type_is_fp4(ns_type_set_ref(key.t, false)) ||
+           ns_type_is(key.t, NS_TYPE_STRING);
 }
 
 // Probe the open-addressed table for `key`. Slot states: 0 empty, 1 occupied,
@@ -446,6 +452,7 @@ ns_return_value ns_eval_copy(ns_vm *vm, ns_value dst, ns_value src, i32 size) {
         case NS_TYPE_I16: *(i16*)dptr = src.i16; break;
         case NS_TYPE_I32: *(i32*)dptr = src.i32; break;
         case NS_TYPE_I64: *(i64*)dptr = src.i64; break;
+        case NS_TYPE_FP4:
         case NS_TYPE_U8: *(u8*)dptr = src.u8; break;
         case NS_TYPE_U16: *(u16*)dptr = src.u16; break;
         case NS_TYPE_U32: *(u32*)dptr = src.u32; break;
@@ -511,7 +518,9 @@ ns_symbol* ns_vm_find_symbol_cached(ns_vm *vm, ns_str s, ns_sym_cache *c) {
         ns_call *call = &vm->call_stack[l];
         i32 symbol_top = vm->scope_stack[call->scope_top].symbol_top;
         i32 symbol_count = ns_array_length(vm->symbol_stack);
-        ns_bool frame_stable = c && l == call_count - 1;
+        // A synthetic top-level frame may hold temporary constant bindings.
+        // Its slots must not be cached for a later invocation of the same AST.
+        ns_bool frame_stable = c && call->callee && l == call_count - 1;
 
         for (i32 j = symbol_count - 1; j >= symbol_top; --j) {
             if (ns_str_equals(vm->symbol_stack[j].name, s)) {
@@ -881,6 +890,18 @@ ns_value ns_eval_number_mod(ns_vm *vm, ns_value l, ns_value r) {
 ns_return_value ns_eval_binary_ops_number(ns_vm *vm, ns_ast_ctx *ctx, ns_value l, ns_value r, i32 i) {
     ns_ast_t *n = &ctx->nodes[i];
     ns_token_t op = n->binary_expr.op;
+    if (op.type == NS_TOKEN_MUL_OP && op.val.data[0] != '*' && !ns_type_is_float(l.t)) {
+        ns_code_loc loc = ns_ast_state_loc(ctx, n->state);
+        if (ns_eval_to_u64(vm, r) == 0) {
+            return ns_return_error(value, loc, NS_ERR_EVAL, "integer division or remainder by zero.");
+        }
+        if ((ns_type_is(l.t, NS_TYPE_I32) && ns_eval_number_i32(vm, l) == INT32_MIN &&
+             ns_eval_number_i32(vm, r) == -1) ||
+            (ns_type_is(l.t, NS_TYPE_I64) && ns_eval_number_i64(vm, l) == INT64_MIN &&
+             ns_eval_number_i64(vm, r) == -1)) {
+            return ns_return_error(value, loc, NS_ERR_EVAL, "integer division or remainder overflow.");
+        }
+    }
     switch (n->binary_expr.rt) {
     case NS_BINARY_CACHE_ADD: return ns_return_ok(value, ns_eval_binary_add(vm, l, r));
     case NS_BINARY_CACHE_SUB: return ns_return_ok(value, ns_eval_binary_sub(vm, l, r));
@@ -1113,7 +1134,7 @@ ns_return_value ns_eval_call_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
         // parameter alone and assigning the parameter leaves the caller's
         // binding alone. Refs, strings and containers keep sharing storage.
         if (!ns_type_is_const(v.t) && !ns_type_is_ref(v.t) &&
-            (ns_type_is_number(ns_enum_underlying_type(vm, v.t)) || ns_type_is(v.t, NS_TYPE_BOOL))) {
+            (ns_type_is_number(ns_enum_underlying_type(vm, v.t)) || ns_type_is_fp4(v.t))) {
             i32 v_size = ns_type_size(vm, v.t);
             ns_value copy = (ns_value){.t = ns_type_set_stack(v.t, true), .o = ns_eval_alloc(vm, v_size)};
             ns_return_value copy_ret = ns_eval_copy(vm, copy, v, v_size);
@@ -1893,6 +1914,7 @@ ns_return_value ns_eval_primary_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
     case NS_TOKEN_TYPE_U16:
     case NS_TOKEN_TYPE_U32:
     case NS_TOKEN_TYPE_U64:
+    case NS_TOKEN_TYPE_FP4:
     case NS_TOKEN_TYPE_F32:
     case NS_TOKEN_TYPE_F64:
     case NS_TOKEN_TYPE_BOOL:
@@ -2033,6 +2055,8 @@ static ns_return_value ns_eval_store_struct_field(ns_vm *vm, i32 o, ns_struct_fi
         default:
             break;
         }
+    } else if (ns_type_is_fp4(t)) {
+        *(u8*)dst = ns_eval_number_u8(vm, val);
     } else if (ns_type_is(t, NS_TYPE_TYPE)) {
         *(i32*)dst = ns_eval_type_value(vm, val);
     } else if (ns_type_is(t, NS_TYPE_STRUCT)) {
@@ -2184,6 +2208,18 @@ ns_return_value ns_eval_cast_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
     }
 
     if (ns_type_equals(t, v.t)) return ns_return_ok(value, v);
+    if (ns_type_is_fp4(t) && ns_type_is(v.t, NS_TYPE_F32) && !ns_type_is_array(v.t)) {
+        f32 number = ns_eval_number_f32(vm, v);
+        u32 bits;
+        memcpy(&bits, &number, sizeof(bits));
+        return ns_return_ok(value, ((ns_value){.t = ns_type_fp4, .u8 = ns_fp4_encode(bits)}));
+    }
+    if (ns_type_is_fp4(ns_type_set_ref(v.t, false)) && ns_type_is(t, NS_TYPE_F32)) {
+        u32 bits = ns_fp4_decode(ns_eval_number_u8(vm, v));
+        ns_value out = {.t = ns_type_f32};
+        memcpy(&out.f32, &bits, sizeof(bits));
+        return ns_return_ok(value, out);
+    }
     // Union widening: the value already carries its concrete member tag, so
     // casting it to the union type is an identity at runtime.
     if (ns_type_is(t, NS_TYPE_UNION)) return ns_return_ok(value, v);
@@ -2673,6 +2709,7 @@ static ns_value ns_eval_lit_value(ns_vm *vm, ns_value v, ns_type t) {
     case NS_TYPE_I16: out.i16 = ns_eval_number_i16(vm, value); break;
     case NS_TYPE_I32: out.i32 = ns_eval_number_i32(vm, value); break;
     case NS_TYPE_I64: out.i64 = ns_eval_number_i64(vm, value); break;
+    case NS_TYPE_FP4:
     case NS_TYPE_U8: out.u8 = ns_eval_number_u8(vm, value); break;
     case NS_TYPE_U16: out.u16 = ns_eval_number_u16(vm, value); break;
     case NS_TYPE_U32: out.u32 = ns_eval_number_u32(vm, value); break;

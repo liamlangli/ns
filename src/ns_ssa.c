@@ -14,6 +14,7 @@ typedef struct ns_ssa_binding {
     ns_str name;
     i32 value;
     ns_type type;
+    ns_value literal;
 } ns_ssa_binding;
 
 typedef struct ns_ssa_global_const {
@@ -163,6 +164,7 @@ static ns_type ns_ssa_type_from_token(ns_token_type t) {
     case NS_TOKEN_TYPE_U16: return ns_type_u16;
     case NS_TOKEN_TYPE_U32: return ns_type_u32;
     case NS_TOKEN_TYPE_U64: return ns_type_u64;
+    case NS_TOKEN_TYPE_FP4: return ns_type_fp4;
     case NS_TOKEN_TYPE_F32: return ns_type_f32;
     case NS_TOKEN_TYPE_F64: return ns_type_f64;
     case NS_TOKEN_TYPE_BOOL: return ns_type_bool;
@@ -707,6 +709,7 @@ static ns_bool ns_ssa_heap_payload(ns_type t) {
 }
 
 static i32 ns_ssa_type_tag(ns_type t) {
+    _Static_assert(NS_TYPE_FP4 == 28, "NS_RT_T_FP4 must match NS_TYPE_FP4");
     t = ns_type_set_ref(t, false);
     if (ns_type_is(t, NS_TYPE_STRUCT) || ns_type_is(t, NS_TYPE_UNION) ||
         ns_type_is(t, NS_TYPE_FN) || ns_type_is(t, NS_TYPE_BLOCK) ||
@@ -1131,7 +1134,8 @@ static i32 ns_ssa_wasm32_size(ns_ssa_builder *b, ns_type type) {
         ns_type_is(type, NS_TYPE_BLOCK) || ns_type_is(type, NS_TYPE_UNION) ||
         ns_type_is(type, NS_TYPE_DICT) || ns_type_is(type, NS_TYPE_SET) ||
         ns_type_is(type, NS_TYPE_TASK)) return 4;
-    if (ns_type_is(type, NS_TYPE_I8) || ns_type_is(type, NS_TYPE_U8)) return 1;
+    if (ns_type_is(type, NS_TYPE_I8) || ns_type_is(type, NS_TYPE_U8) ||
+        ns_type_is_fp4(type)) return 1;
     if (ns_type_is(type, NS_TYPE_I16) || ns_type_is(type, NS_TYPE_U16)) return 2;
     if (ns_type_is(type, NS_TYPE_I64) || ns_type_is(type, NS_TYPE_U64) ||
         ns_type_is(type, NS_TYPE_F64)) return 8;
@@ -1276,6 +1280,7 @@ static ns_bool ns_ssa_const_from_value(ns_ssa_builder *b, ns_value value, ns_tok
     case NS_TYPE_I16: len = snprintf(text, sizeof(text), "%d", (i32)ns_eval_number_i16(b->vm, value)); break;
     case NS_TYPE_I32: len = snprintf(text, sizeof(text), "%d", ns_eval_number_i32(b->vm, value)); break;
     case NS_TYPE_I64: len = snprintf(text, sizeof(text), "%lld", (long long)ns_eval_number_i64(b->vm, value)); break;
+    case NS_TYPE_FP4:
     case NS_TYPE_U8: len = snprintf(text, sizeof(text), "%u", (u32)ns_eval_number_u8(b->vm, value)); break;
     case NS_TYPE_U16: len = snprintf(text, sizeof(text), "%u", (u32)ns_eval_number_u16(b->vm, value)); break;
     case NS_TYPE_U32: len = snprintf(text, sizeof(text), "%u", ns_eval_number_u32(b->vm, value)); break;
@@ -1411,7 +1416,7 @@ static ns_ssa_op ns_ssa_binary_op(ns_token_t op) {
 
 static i32 ns_ssa_lower_primary(ns_ssa_builder *b, ns_ast_t *n, i32 i) {
     ns_token_t token = n->primary_expr.token;
-    if (token.type == NS_TOKEN_TYPE ||
+    if (token.type == NS_TOKEN_TYPE || token.type == NS_TOKEN_TYPE_FP4 ||
         (token.type >= NS_TOKEN_TYPE_I8 && token.type <= NS_TOKEN_TYPE_VOID)) {
         ns_type represented = ns_vm_parse_generic_type(token);
         char literal[16];
@@ -1458,8 +1463,13 @@ static i32 ns_ssa_lower_primary(ns_ssa_builder *b, ns_ast_t *n, i32 i) {
             return ns_ssa_emit_value(b, NS_SSA_OP_CONST, -1, -1, ns_type_i32, owned, id_token, i);
         }
         ns_symbol *fn_sym = ns_vm_find_symbol(b->vm, token.val, false);
-        if (fn_sym && fn_sym->type == NS_SYMBOL_FN && !fn_sym->fn.fn.t.ref) {
-            return ns_ssa_named_fn_value(b, fn_sym, i);
+        if (fn_sym && fn_sym->type == NS_SYMBOL_FN) {
+            // These std intrinsics already use the internal calling convention
+            // through the backend runtime maps, so they can be wrapped as values.
+            ns_bool fp4_intrinsic = ns_str_equals_STR(fn_sym->lib, "std") &&
+                (ns_str_equals_STR(fn_sym->name, "fp4_bits") ||
+                 ns_str_equals_STR(fn_sym->name, "fp4_from_bits"));
+            if (!fn_sym->fn.fn.t.ref || fp4_intrinsic) return ns_ssa_named_fn_value(b, fn_sym, i);
         }
         return ns_ssa_emit_value(b, NS_SSA_OP_PARAM, -1, -1, ns_type_unknown, token.val, token, i);
     }
@@ -1488,6 +1498,7 @@ static ns_bool ns_ssa_shader_stage_intrinsic(ns_str name) {
            ns_str_equals_STR(name, "shader_buffer_f32") ||
            ns_str_equals_STR(name, "shader_buffer_f16") ||
            ns_str_equals_STR(name, "shader_buffer_bf16") ||
+           ns_str_equals_STR(name, "shader_buffer_fp4") ||
            ns_str_equals_STR(name, "shader_buffer_store_f32") ||
            ns_str_equals_STR(name, "shader_buffer_store_i32") ||
            ns_str_equals_STR(name, "shader_sample_mask") ||
@@ -2021,6 +2032,7 @@ static i32 ns_ssa_lower_shader_intrinsic(ns_ssa_builder *b, ns_str name, i32 *ar
         {"shader_host_buffer_u32", "ns_rt_shader_host_buffer_u32"},
         {"shader_buffer_f16", "ns_rt_shader_buffer_f16"},
         {"shader_buffer_bf16", "ns_rt_shader_buffer_bf16"},
+        {"shader_buffer_fp4", "ns_rt_shader_buffer_fp4"},
         {"shader_buffer_f32", "ns_rt_shader_buffer_f32"},
         {"shader_buffer_store_f32", "ns_rt_shader_buffer_store_f32"},
         {"shader_host_bind_secondary", "ns_rt_shader_host_bind_secondary"},
@@ -2676,6 +2688,9 @@ static i32 ns_ssa_lower_expr(ns_ssa_builder *b, i32 i) {
                 ai < (i32)ns_array_length(callee_sym->fn.args)) {
                 ns_type pt = callee_sym->fn.args[ai].val.t;
                 ns_type at = ns_ssa_value_type(b, av);
+                if (ns_type_is_unknown(at)) {
+                    at = ns_ssa_type_literal(b, av, pt);
+                }
                 if (!ns_type_is_ref(pt) && !ns_type_is(pt, NS_TYPE_ENUM) &&
                     ns_type_is_number(ns_enum_underlying_type(b->vm, pt)) &&
                     ns_type_is_number(ns_enum_underlying_type(b->vm, at)) &&
@@ -2738,6 +2753,15 @@ static i32 ns_ssa_lower_expr(ns_ssa_builder *b, i32 i) {
         ns_type dst = ns_return_is_error(parsed) ? ns_type_unknown : parsed.r;
         dst = ns_enum_underlying_type(b->vm, dst);
         ns_type src_t = ns_ssa_value_type(b, src);
+        if (ns_type_is_unknown(src_t)) {
+            src_t = ns_ssa_type_literal(b, src, ns_type_unknown);
+        }
+        if (!b->wasm_target && ns_type_is_fp4(dst) && ns_type_is(src_t, NS_TYPE_F32)) {
+            return ns_ssa_emit_named_call(b, "ns_rt_fp4_encode", &src, 1, dst, i);
+        }
+        if (!b->wasm_target && ns_type_is_fp4(src_t) && ns_type_is(dst, NS_TYPE_F32)) {
+            return ns_ssa_emit_named_call(b, "ns_rt_fp4_decode", &src, 1, dst, i);
+        }
         if (ns_type_is(dst, NS_TYPE_UNION)) return ns_ssa_union_wrap(b, src, dst, i);
         if (ns_type_is(src_t, NS_TYPE_UNION) && !ns_type_is(dst, NS_TYPE_UNION)) {
             return ns_ssa_union_unwrap(b, src, dst, i);
@@ -2937,6 +2961,12 @@ static i32 ns_ssa_lower_expr(ns_ssa_builder *b, i32 i) {
             if (!ns_type_is(vt, NS_TYPE_STRING)) {
                 ns_str callee = ns_ssa_to_str_symbol_name(b, vt);
                 if (callee.len == 0) {
+                    if (ns_type_is_fp4(vt)) {
+                        val = b->wasm_target
+                            ? ns_ssa_emit_value(b, NS_SSA_OP_CAST, val, -1, ns_type_f32, ns_str_null, (ns_token_t){0}, i)
+                            : ns_ssa_emit_named_call(b, "ns_rt_fp4_decode", &val, 1, ns_type_f32, i);
+                        vt = ns_type_f32;
+                    }
                     const char *helper = ns_type_is_float(vt) ? (b->wasm_target ? "ftos" : "ns_rt_fmtf") :
                                          ns_type_is(vt, NS_TYPE_BOOL) ? (b->wasm_target ? "btos" : "ns_rt_btos") :
                                          ns_type_is(vt, NS_TYPE_STRUCT) ? NULL :
@@ -3455,17 +3485,54 @@ static void ns_ssa_lower_for(ns_ssa_builder *b, i32 i) {
     b->env = header_env;
 }
 
+// Reuse the interpreter's constant evaluator with the literal bindings
+// visible at this statement. The semantic pass has already checked purity.
+static ns_value ns_ssa_fold_local_lit(ns_ssa_builder *b, i32 ast) {
+    ns_vm *vm = b->vm;
+    ns_call call = {.scope_top = ns_array_length(vm->scope_stack)};
+    ns_scope_enter(vm);
+    ns_array_push(vm->call_stack, call);
+    for (i32 j = 0, n = (i32)ns_array_length(b->env); j < n; ++j) {
+        ns_ssa_binding *binding = &b->env[j];
+        if (ns_type_is_unknown(binding->literal.t)) continue;
+        ns_symbol symbol = {.type = NS_SYMBOL_VALUE, .name = binding->name,
+                            .val = binding->literal, .parsed = true, .is_lit = true};
+        ns_array_push(vm->symbol_stack, symbol);
+    }
+    ns_return_value result = ns_eval_local_var_def(vm, b->ctx, ast);
+    (void)ns_array_pop(vm->call_stack);
+    ns_scope_exit(vm);
+    if (ns_return_is_error(result)) {
+        b->fold_error = ns_return_change_type(str, result);
+        return (ns_value){0};
+    }
+    return result.r;
+}
+
 static void ns_ssa_lower_stmt(ns_ssa_builder *b, i32 i) {
     if (i <= 0) return;
     ns_ast_t *n = &b->ctx->nodes[i];
     switch (n->type) {
     case NS_AST_VAR_DEF: {
+        if (n->var_def.is_lit) {
+            ns_value literal = ns_ssa_fold_local_lit(b, i);
+            if (ns_return_is_error(b->fold_error)) break;
+            ns_token_t token = {0};
+            ns_type type;
+            if (ns_ssa_const_from_value(b, literal, &token, &type)) {
+                i32 value = ns_ssa_emit_value(b, NS_SSA_OP_CONST, -1, -1, type, token.val, token, i);
+                ns_ssa_env_push(b, n->var_def.name.val, value, type);
+                ns_array_last(b->env)->literal = literal;
+                break;
+            }
+        }
         i32 value = -1;
         if (n->var_def.expr > 0) {
             value = ns_ssa_lower_expr(b, n->var_def.expr);
             value = ns_ssa_clone_struct(b, value, n->var_def.expr);
         } else {
-            value = ns_ssa_emit_value(b, NS_SSA_OP_UNDEF, -1, -1, ns_type_unknown, n->var_def.name.val, n->var_def.name, i);
+            ns_type undef_t = !ns_type_is_unknown(n->var_def.rt) ? n->var_def.rt : ns_type_unknown;
+            value = ns_ssa_emit_value(b, NS_SSA_OP_UNDEF, -1, -1, undef_t, n->var_def.name.val, n->var_def.name, i);
         }
         i32 global = ns_ssa_global_index(b, n->var_def.name.val);
         if (global >= 0 && ns_str_equals(b->fn->name, ns_str_cstr("__module_init"))) {
@@ -3662,6 +3729,9 @@ static ns_str ns_ssa_ensure_block_fn(ns_ssa_builder *b, i32 symbol_index) {
             b->fn->insts[ns_array_last(b->fn->blocks[b->block].insts)[0]].target0 =
                 ns_ssa_wasm32_size(b, cap_t);
             ns_ssa_env_bind(b, f->name, v, cap_t);
+            i32 outer = ns_ssa_env_find(saved_env, f->name);
+            i32 inner = ns_ssa_env_find(b->env, f->name);
+            if (outer >= 0) b->env[inner].literal = saved_env[outer].literal;
             ns_ssa_capture cap = {.name = f->name, .offset = off, .type = cap_t, .loaded = v};
             ns_array_push(b->captures, cap);
         }
@@ -3729,6 +3799,9 @@ static i32 ns_ssa_named_fn_value(ns_ssa_builder *b, ns_symbol *sym, i32 ast) {
         }
         i32 ret = ns_ssa_emit_value(b, NS_SSA_OP_CALL, -1, nargs, sfn.ret, sym->name,
                                     (ns_token_t){0}, ast);
+        if (sym->fn.fn.t.ref) {
+            b->fn->insts[ns_array_last(b->fn->blocks[b->block].insts)[0]].module = sym->lib;
+        }
         ns_ssa_emit_ret(b, ret, ast);
         ns_array_free(avals);
         ns_array_free(b->env);
@@ -3742,7 +3815,7 @@ static i32 ns_ssa_named_fn_value(ns_ssa_builder *b, ns_symbol *sym, i32 ast) {
         b->block = saved_block;
         b->fn = saved_fn >= 0 ? &b->m->fns[saved_fn] : ns_null;
     }
-    return ns_ssa_emit_callable(b, wrap, ns_null, sym->fn.fn.t, ast);
+    return ns_ssa_emit_callable(b, wrap, ns_null, ns_type_set_ref(sym->fn.fn.t, false), ast);
 }
 
 static void ns_ssa_lower_fn(ns_ssa_builder *b, i32 ast, ns_str name, i32 body, i32 arg_head, i32 arg_count) {
@@ -4577,6 +4650,7 @@ static ns_str ns_ssa_type_to_str(ns_type t) {
     case NS_TYPE_U16: return ns_str_cstr("u16");
     case NS_TYPE_U32: return ns_str_cstr("u32");
     case NS_TYPE_U64: return ns_str_cstr("u64");
+    case NS_TYPE_FP4: return ns_str_cstr("fp4");
     case NS_TYPE_F32: return ns_str_cstr("f32");
     case NS_TYPE_F64: return ns_str_cstr("f64");
     case NS_TYPE_BOOL: return ns_str_cstr("bool");

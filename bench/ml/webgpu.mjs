@@ -38,7 +38,8 @@ export async function benchmarkMatmul(shaders, specialize) {
         { binding: 9, resource: { buffer: output } },
       ] });
       const decode = format === 'f16' ? (typedF16 ? 'shader-f16' : 'unpack2x16float') :
-                     format === 'bf16' ? 'integer widen' : 'f32';
+                     format === 'bf16' ? 'integer widen' :
+                     format === 'fp4' ? 'E2M1 nibble' : 'f32';
       jobs.push({ format, decode, a, b, aData, bData, pipeline, bindings, gpu_ms: [], e2e_ms: [] });
     }
   }

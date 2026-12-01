@@ -613,6 +613,7 @@ static const char *ns_amd64_map_std(ns_str module, ns_str name) {
     if (ns_str_equals(name, ns_str_cstr("atan2"))) return "ns_rt_atan2";
     if (ns_str_equals(name, ns_str_cstr("floor"))) return "ns_rt_math_floor";
     if (ns_str_equals(name, ns_str_cstr("ceil"))) return "ns_rt_ceil";
+    if (ns_str_equals_STR(name, "fp4_bits") || ns_str_equals_STR(name, "fp4_from_bits")) return "ns_rt_fp4_bits";
     if (ns_str_equals_STR(name, "f32_bits")) return "ns_rt_f32_bits";
     if (ns_str_equals_STR(name, "f32_from_bits")) return "ns_rt_f32_from_bits";
     if (ns_str_equals(name, ns_str_cstr("exp"))) return "ns_rt_exp";
@@ -691,7 +692,7 @@ static ns_type ns_amd64_value_type(ns_ssa_fn *fn, i32 value) {
 
 static i32 ns_amd64_load_size(ns_type t) {
     if (ns_type_is(t, NS_TYPE_I8)) return 1;
-    if (ns_type_is(t, NS_TYPE_U8)) return -1;
+    if (ns_type_is(t, NS_TYPE_U8) || ns_type_is_fp4(t)) return -1;
     if (ns_type_is(t, NS_TYPE_I16)) return 2;
     if (ns_type_is(t, NS_TYPE_U16)) return -2;
     if (ns_type_is_ref(t) || ns_type_is(t, NS_TYPE_ANY) ||
@@ -720,7 +721,7 @@ static void ns_amd64_narrow_reg(ns_amd64_ctx *c, i32 reg, ns_type t) {
     if (ns_type_is(t, NS_TYPE_I8)) {        /* MOVSX r64, r8  */
         ns_amd64_emit_u8(c, ns_amd64_rex(reg, reg)); ns_amd64_emit_u8(c, 0x0F);
         ns_amd64_emit_u8(c, 0xBE); ns_amd64_emit_u8(c, ns_amd64_modrm(3, reg, reg));
-    } else if (ns_type_is(t, NS_TYPE_U8)) { /* MOVZX r64, r8  */
+    } else if (ns_type_is(t, NS_TYPE_U8) || ns_type_is_fp4(t)) { /* MOVZX r64, r8  */
         ns_amd64_emit_u8(c, ns_amd64_rex(reg, reg)); ns_amd64_emit_u8(c, 0x0F);
         ns_amd64_emit_u8(c, 0xB6); ns_amd64_emit_u8(c, ns_amd64_modrm(3, reg, reg));
     } else if (ns_type_is(t, NS_TYPE_I16)) { /* MOVSX r64, r16 */
@@ -1568,7 +1569,7 @@ static void ns_amd64_emit_inst(ns_amd64_ctx *c, ns_ssa_inst *inst) {
         }
         /* String byte index is emitted as i32 with stride 1; load it unsigned. */
         if (stride == 1 && ns_type_is(inst->type, NS_TYPE_I32)) stride = -1;
-        else if (ns_type_is(inst->type, NS_TYPE_U8)) stride = -1;
+        else if (ns_type_is(inst->type, NS_TYPE_U8) || ns_type_is_fp4(inst->type)) stride = -1;
         else if (ns_type_is(inst->type, NS_TYPE_U16)) stride = -2;
         ns_amd64_load_value(c, c->int_regs[0], inst->a);
         ns_amd64_load_value(c, c->int_regs[1], inst->b);

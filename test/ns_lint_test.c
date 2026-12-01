@@ -274,6 +274,27 @@ int main() {
                   "a clean file is not rewritten.");
     }
 
+    {
+        const char *fp4_src =
+            "use std\n\n"
+            "struct quantized_pair {\n"
+            "    left: fp4,\n"
+            "    right: fp4\n"
+            "}\n\n"
+            "fn quantize(value: f32) fp4 {\n"
+            "    return value as fp4\n"
+            "}\n\n"
+            "fn main() {\n"
+            "    let weights = [fp4](2)\n"
+            "    weights[0] = quantize(1.5)\n"
+            "    weights[1] = 2.0 as fp4\n"
+            "    let pair = quantized_pair { weights[0], weights[1] }\n"
+            "    let packed = fp4_pack_u32([pair.left, pair.right])\n"
+            "    print(`{pair.left} {packed.len}\\n`)\n"
+            "}\n";
+        ns_expect(ns_lint_test_total(&cfg, fp4_src) == 0, "clean fp4 code passes linting with zero findings.");
+    }
+
     // An empty or whitespace-only buffer has nothing to report.
     {
         ns_expect(ns_lint_test_total(&cfg, "") == 0, "an empty file is clean.");

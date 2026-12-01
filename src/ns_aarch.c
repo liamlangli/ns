@@ -276,6 +276,7 @@ static const char *ns_aarch_map_std(ns_str module, ns_str name) {
     if (ns_str_equals(name, ns_str_cstr("atan2"))) return "ns_rt_atan2";
     if (ns_str_equals(name, ns_str_cstr("floor"))) return "ns_rt_math_floor";
     if (ns_str_equals(name, ns_str_cstr("ceil"))) return "ns_rt_ceil";
+    if (ns_str_equals_STR(name, "fp4_bits") || ns_str_equals_STR(name, "fp4_from_bits")) return "ns_rt_fp4_bits";
     if (ns_str_equals_STR(name, "f32_bits")) return "ns_rt_f32_bits";
     if (ns_str_equals_STR(name, "f32_from_bits")) return "ns_rt_f32_from_bits";
     if (ns_str_equals(name, ns_str_cstr("exp"))) return "ns_rt_exp";
@@ -354,7 +355,7 @@ static ns_type ns_aarch_value_type(ns_ssa_fn *fn, i32 value) {
 
 static i32 ns_aarch_load_size(ns_type t) {
     if (ns_type_is(t, NS_TYPE_I8)) return 1;
-    if (ns_type_is(t, NS_TYPE_U8)) return -1;
+    if (ns_type_is(t, NS_TYPE_U8) || ns_type_is_fp4(t)) return -1;
     if (ns_type_is(t, NS_TYPE_I16)) return 2;
     if (ns_type_is(t, NS_TYPE_U16)) return -2;
     if (ns_type_is_ref(t) || ns_type_is(t, NS_TYPE_ANY) ||
@@ -601,7 +602,7 @@ static void ns_aarch_emit_float_binop(ns_aarch_ctx *c, ns_ssa_inst *inst) {
 static void ns_aarch_narrow_reg(ns_aarch_ctx *c, i32 reg, ns_type t) {
     u32 rn_rd = ((u32)reg << 5) | (u32)reg;
     if (ns_type_is(t, NS_TYPE_I8))       ns_aarch_emit_u32(c, 0x93401C00u | rn_rd); /* SXTB Xd, Wn */
-    else if (ns_type_is(t, NS_TYPE_U8))  ns_aarch_emit_u32(c, 0x12001C00u | rn_rd); /* AND Wd, Wn, #0xFF */
+    else if (ns_type_is(t, NS_TYPE_U8) || ns_type_is_fp4(t))  ns_aarch_emit_u32(c, 0x12001C00u | rn_rd); /* AND Wd, Wn, #0xFF */
     else if (ns_type_is(t, NS_TYPE_I16)) ns_aarch_emit_u32(c, 0x93403C00u | rn_rd); /* SXTH Xd, Wn */
     else if (ns_type_is(t, NS_TYPE_U16)) ns_aarch_emit_u32(c, 0x12003C00u | rn_rd); /* AND Wd, Wn, #0xFFFF */
     else if (ns_type_is(t, NS_TYPE_I32)) ns_aarch_emit_u32(c, 0x93407C00u | rn_rd); /* SXTW Xd, Wn */
@@ -1404,7 +1405,7 @@ static void ns_aarch_emit_inst(ns_aarch_ctx *c, ns_ssa_inst *inst) {
         }
         /* String byte index is emitted as i32 with stride 1; load it unsigned. */
         if (stride == 1 && ns_type_is(inst->type, NS_TYPE_I32)) stride = -1;
-        else if (ns_type_is(inst->type, NS_TYPE_U8)) stride = -1;
+        else if (ns_type_is(inst->type, NS_TYPE_U8) || ns_type_is_fp4(inst->type)) stride = -1;
         else if (ns_type_is(inst->type, NS_TYPE_U16)) stride = -2;
         ns_aarch_load_value(c, NS_AARCH_X0, inst->a);
         ns_aarch_load_value(c, 1, inst->b);

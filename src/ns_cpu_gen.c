@@ -248,7 +248,7 @@ static ns_bool ns_cpu_is_inline_struct(ns_type t) {
 // ns_amd64_load_size: the width a scalar of type `t` occupies in memory.
 static i32 ns_cpu_load_size(ns_type t) {
     if (ns_type_is(t, NS_TYPE_I8)) return 1;
-    if (ns_type_is(t, NS_TYPE_U8)) return -1;
+    if (ns_type_is(t, NS_TYPE_U8) || ns_type_is_fp4(t)) return -1;
     if (ns_type_is(t, NS_TYPE_I16)) return 2;
     if (ns_type_is(t, NS_TYPE_U16)) return -2;
     if (ns_type_is_ref(t) || ns_type_is(t, NS_TYPE_ANY) || ns_type_is(t, NS_TYPE_I64) ||
@@ -260,7 +260,7 @@ static i32 ns_cpu_load_size(ns_type t) {
 static void ns_cpu_gen_narrow(ns_cpu_gen *g, i32 d, i32 a, ns_type t) {
     ns_cpu_op op = NS_CPU_MOV;
     if (ns_type_is(t, NS_TYPE_I8)) op = NS_CPU_SEXT8;
-    else if (ns_type_is(t, NS_TYPE_U8)) op = NS_CPU_ZEXT8;
+    else if (ns_type_is(t, NS_TYPE_U8) || ns_type_is_fp4(t)) op = NS_CPU_ZEXT8;
     else if (ns_type_is(t, NS_TYPE_I16)) op = NS_CPU_SEXT16;
     else if (ns_type_is(t, NS_TYPE_U16)) op = NS_CPU_ZEXT16;
     else if (ns_type_is(t, NS_TYPE_I32)) op = NS_CPU_SEXT32;
@@ -409,6 +409,7 @@ static const char *ns_cpu_map_std(ns_str module, ns_str name) {
         {"sin", "ns_rt_sin"}, {"cos", "ns_rt_cos"}, {"tan", "ns_rt_tan"},
         {"asin", "ns_rt_asin"}, {"acos", "ns_rt_acos"}, {"atan2", "ns_rt_atan2"},
         {"floor", "ns_rt_math_floor"}, {"ceil", "ns_rt_ceil"}, {"exp", "ns_rt_exp"},
+        {"fp4_bits", "ns_rt_fp4_bits"}, {"fp4_from_bits", "ns_rt_fp4_bits"},
         {"f32_bits", "ns_rt_f32_bits"}, {"f32_from_bits", "ns_rt_f32_from_bits"},
         {"pow", "ns_rt_pow"}, {"ftos", "ns_rt_ftos"}, {"stof", "ns_rt_stof"},
         {"substr", "ns_rt_substr"}, {"unescape", "ns_rt_unescape"}, {"utf8_len", "ns_rt_utf8_len"},
@@ -463,6 +464,7 @@ static u8 ns_cpu_ffi_kind_of(ns_type t) {
     case NS_TYPE_F32: return NS_CPU_FFI_F32;
     case NS_TYPE_F64: return NS_CPU_FFI_F64;
     case NS_TYPE_I8: return NS_CPU_FFI_I8;
+    case NS_TYPE_FP4:
     case NS_TYPE_U8: return NS_CPU_FFI_U8;
     case NS_TYPE_I16: return NS_CPU_FFI_I16;
     case NS_TYPE_U16: return NS_CPU_FFI_U16;
@@ -886,7 +888,7 @@ static void ns_cpu_gen_inst(ns_cpu_gen *g, i32 pos, i32 index) {
         }
         // A string byte index is emitted as i32 with stride 1; load it unsigned.
         if (stride == 1 && ns_type_is(inst->type, NS_TYPE_I32)) stride = -1;
-        else if (ns_type_is(inst->type, NS_TYPE_U8)) stride = -1;
+        else if (ns_type_is(inst->type, NS_TYPE_U8) || ns_type_is_fp4(inst->type)) stride = -1;
         else if (ns_type_is(inst->type, NS_TYPE_U16)) stride = -2;
         ns_cpu_op op = NS_CPU_NOP;
         switch (stride) {

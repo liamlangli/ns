@@ -257,7 +257,8 @@ typedef enum {
 
     // Keep new language tokens after EOF so the existing numeric token ABI
     // used by NSCode's WebAssembly tokenizer remains stable.
-    NS_TOKEN_ENUM
+    NS_TOKEN_ENUM,
+    NS_TOKEN_TYPE_FP4,
 } ns_token_type;
 
 typedef enum {
@@ -318,6 +319,7 @@ typedef enum {
     NS_TYPE_ENUM,
     // First-class type descriptor. Runtime payload is an ns_value_type i32.
     NS_TYPE_TYPE,
+    NS_TYPE_FP4,
 } ns_value_type;
 
 typedef enum {
@@ -354,7 +356,8 @@ typedef struct ns_type {
 #define ns_type_set_ref(t, r) ((ns_type){.ref = r, .stack = t.stack, .mut = t.mut, .type = t.type, .array = t.array, .index = t.index})
 #define ns_type_unknown (ns_type){.type = NS_TYPE_UNKNOWN}
 
-#define ns_type_equals(a, b) (a.type == b.type && a.index == b.index)
+#define ns_type_equals(a, b) (a.type == b.type && a.index == b.index && \
+                              (a.type != NS_TYPE_FP4 || a.array == b.array))
 #define ns_type_encode(t, i, r, m, s) ((ns_type){.type = t, .index = i, .ref = r, .mut = m, .stack = s})
 
 #define ns_type_infer   (ns_type){.type = NS_TYPE_INFER}
@@ -373,10 +376,12 @@ typedef struct ns_type {
 #define ns_type_u16 (ns_type){.type = NS_TYPE_U16, .mut = 0}
 #define ns_type_u32 (ns_type){.type = NS_TYPE_U32, .mut = 0}
 #define ns_type_u64 (ns_type){.type = NS_TYPE_U64, .mut = 0}
+#define ns_type_fp4 (ns_type){.type = NS_TYPE_FP4, .mut = 0}
 #define ns_type_f32 (ns_type){.type = NS_TYPE_F32, .mut = 0}
 #define ns_type_f64 (ns_type){.type = NS_TYPE_F64, .mut = 0}
 
 #define ns_type_is(t, tt) (t.type == tt)
+#define ns_type_is_fp4(t) (ns_type_is(t, NS_TYPE_FP4) && !ns_type_is_array(t) && !ns_type_is_ref(t))
 #define ns_type_is_float(t) (ns_type_is(t, NS_TYPE_F32) || ns_type_is(t, NS_TYPE_F64))
 #define ns_type_signed(t) (ns_type_is(t, NS_TYPE_I8) || ns_type_is(t, NS_TYPE_I16) || ns_type_is(t, NS_TYPE_I32) || ns_type_is(t, NS_TYPE_I64))
 #define ns_type_unsigned(t) (ns_type_is(t, NS_TYPE_U8) || ns_type_is(t, NS_TYPE_U16) || ns_type_is(t, NS_TYPE_U32) || ns_type_is(t, NS_TYPE_U64))

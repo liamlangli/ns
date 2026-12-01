@@ -131,6 +131,11 @@ ns_return_bool ns_vm_call_std(ns_vm *vm) {
         call->ret = (ns_value){.t = ns_type_f64, .f64 = floor(ns_eval_number_f64(vm, vm->symbol_stack[call->arg_offset].val))};
     } else if (ns_str_equals_STR(call->callee->name, "ceil")) {
         call->ret = (ns_value){.t = ns_type_f64, .f64 = ceil(ns_eval_number_f64(vm, vm->symbol_stack[call->arg_offset].val))};
+    } else if (ns_str_equals_STR(call->callee->name, "fp4_bits") ||
+               ns_str_equals_STR(call->callee->name, "fp4_from_bits")) {
+        u8 bits = ns_eval_number_u8(vm, vm->symbol_stack[call->arg_offset].val);
+        ns_type type = ns_str_equals_STR(call->callee->name, "fp4_bits") ? ns_type_u8 : ns_type_fp4;
+        call->ret = (ns_value){.t = type, .u8 = bits & 15};
     } else if (ns_str_equals_STR(call->callee->name, "f32_bits")) {
         f32 value = ns_eval_number_f32(vm, vm->symbol_stack[call->arg_offset].val);
         u32 bits;
@@ -296,6 +301,7 @@ ffi_type ns_ffi_map_type(ns_vm *vm, ns_type t) {
         case NS_TYPE_I32:
         case NS_TYPE_TYPE: return ffi_type_sint32; break;
         case NS_TYPE_I64: return ffi_type_sint64; break;
+        case NS_TYPE_FP4:
         case NS_TYPE_U8: return ffi_type_uint8; break;
         case NS_TYPE_U16: return ffi_type_uint16;
         case NS_TYPE_U32: return ffi_type_uint32;

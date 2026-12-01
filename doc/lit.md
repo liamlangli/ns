@@ -19,7 +19,7 @@ members, casts, parentheses, and pure unary or binary operators. Calls,
 ordinary `let`/`ref` bindings, arrays, dictionaries, sets, structs, and blocks
 are runtime values and cannot initialize a `lit`.
 
-Literal constants support numbers, `bool`, `str`, and enum values. They cannot
+Literal constants support numbers, `fp4`, `bool`, `str`, and enum values. They cannot
 be reassigned or mutated through an index/member expression. Scalar literals
 remain immediate values in the interpreter instead of occupying writable stack
 storage. Native compilation evaluates global numeric, boolean, and enum `lit`

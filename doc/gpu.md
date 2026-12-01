@@ -474,30 +474,36 @@ past the logical shape. Both kernels accept row strides in elements and keep
 output padding intact. The tests compare results with a serial `f64` reference
 using an absolute tolerance of `2e-6` plus `2e-5 × abs(expected)`.
 
-**Packed `f16` and `bf16` inputs.** Import `std` and call
+**Packed `f16`, `bf16`, and `fp4` inputs.** Import `std` and call
 `f32_to_f16_bits` or `f32_to_bf16_bits` to round an `f32` to the low 16 bits
-of a `u32`.
-Narrowing rounds to nearest, ties to even. It preserves the signs of zero and
+of a `u32`, or cast `value as fp4` and call `fp4_pack_u32` to pack 8 E2M1
+values per `u32` word.
+Narrowing `f16`/`bf16` rounds to nearest, ties to even. It preserves the signs of zero and
 infinity, allows subnormals, and rounds overflow to signed infinity. NaNs
 encode as the quiet NaN `0x7e00` (binary16) or `0x7fc0` (bfloat16).
 `f16_bits_to_f32` and `bf16_bits_to_f32` widen the low 16 bits exactly for
 non-NaNs and return the canonical quiet `f32` NaN for NaN codes.
+`fp4` uses E2M1 (nearest, ties to even, preserving signed zero, saturating
+overflow and infinities to ±6, and mapping NaN to +6); `fp4_unpack_u32`
+restores packed words on the host.
 
-Upload a `[u32]` with two elements per 32-bit word. The even element goes in
-bits 0–15 and the odd element in bits 16–31. Round an odd-length buffer up
-to a full word and zero its unused high half. Row strides and the index passed
-to `shader_buffer_f16` or `shader_buffer_bf16` count logical elements, so an
-odd stride can place the first element of a row in a high half. The shader
-loads widen to `f32`, including binary16 subnormals and signed zero. NaN
-payloads in raw GPU inputs are implementation-dependent. Bind the same packed
-words on the CPU with `shader_host_buffer_u32`.
+For `f16`/`bf16`, upload a `[u32]` with two elements per 32-bit word: the even element goes in
+bits 0–15 and the odd element in bits 16–31. For `fp4`, upload a `[u32]` with eight elements per
+32-bit word in little-endian nibble order (`index & 7` at bits `4 * (index & 7)..+3`). Round a
+partial trailing word up to a full `u32` and zero unused high bits. Row strides and the index
+passed to `shader_buffer_f16`, `shader_buffer_bf16`, or `shader_buffer_fp4` count logical
+elements, so an odd or unaligned stride works directly. The shader loads widen to `f32`,
+including binary16 subnormals and signed zero. NaN payloads in raw `f16`/`bf16` GPU inputs are
+implementation-dependent. Shader functions also support `fp4` values, `as fp4`/`as f32` casts,
+`fp4_bits`, and `fp4_from_bits` directly. Bind the same packed words on the CPU with
+`shader_host_buffer_u32`.
 
 Metal uses native half decoding. WebGPU enables the native decoder when the
 adapter advertises `shader-f16`, and otherwise uses core WGSL's
 `unpack2x16float`. `GPU_CAP_NATIVE_F16` reports native decoding capability.
-Bfloat16 widens by bit operations. These choices leave the buffer layout and
+Bfloat16 and E2M1 `fp4` widen by bit operations. These choices leave the buffer layout and
 the caller's input format intact. The tiled matmul uses `f32` shared tiles,
-multiplication, accumulation, and output in all three variants.
+multiplication, accumulation, and output across the variants.
 
 Run the measured comparison with
 `python3 bench/ml/run.py --chrome <Chrome-executable>`. It collects medians
