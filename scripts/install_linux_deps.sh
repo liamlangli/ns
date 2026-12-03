@@ -13,7 +13,7 @@ set -eu
 # downloaded and extracted into $HOME/.local/ns-deps (override with
 # NS_LINUX_DEPS). The Makefile searches that prefix automatically.
 
-pkgs="build-essential libreadline-dev libffi-dev libsqlite3-dev libssl-dev pkg-config curl"
+pkgs="build-essential libreadline-dev libffi-dev libsqlite3-dev libssl-dev libpng-dev libjpeg-dev pkg-config curl"
 feature_pkgs="libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev libshaderc-dev"
 optional_pkgs="nodejs"
 dev_pkgs="libreadline-dev libffi-dev libsqlite3-dev"
@@ -44,16 +44,18 @@ have_feature_headers() {
     test -f /usr/include/wayland-client.h &&
         test -f /usr/include/vulkan/vulkan.h &&
         test -f /usr/include/shaderc/shaderc.h &&
-        test -f /usr/include/openssl/ssl.h
+        test -f /usr/include/openssl/ssl.h &&
+        test -f /usr/include/png.h &&
+        test -f /usr/include/jpeglib.h
 }
 
 warn_missing_feature_headers() {
     if have_feature_headers; then
         return 0
     fi
-    printf 'warning: Wayland, Vulkan, shaderc or OpenSSL headers are missing;\n' >&2
-    printf '         the view, gpu and secure modules will not build.\n' >&2
-    printf '         install: sudo apt-get install -y %s libssl-dev\n' "$feature_pkgs" >&2
+    printf 'warning: Wayland, Vulkan, shaderc, OpenSSL, libpng or libjpeg headers are missing;\n' >&2
+    printf '         the io, view, gpu and secure modules will not build.\n' >&2
+    printf '         install: sudo apt-get install -y %s libssl-dev libpng-dev libjpeg-dev\n' "$feature_pkgs" >&2
 }
 
 have_prefix_headers() {

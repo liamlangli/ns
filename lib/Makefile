@@ -20,6 +20,7 @@ ifeq ($(NS_OS), $(NS_DARWIN))
 	NS_DYLIB_CREATE = -dynamiclib
 	NS_DYLIB_COMMON = -fPIC -g -Wl,-install_name,@rpath/$(@F) -Wl,-rpath,@loader_path -undefined dynamic_lookup
 	NS_DYLIB_DEPS = $(NS_LDFLAGS)
+	NS_IO_DYLIB_DEPS = $(NS_DYLIB_DEPS) -framework ImageIO -framework CoreGraphics -framework CoreFoundation
 	NS_HTTP_DYLIB_DEPS = $(NS_DYLIB_DEPS) -framework Foundation
 	NS_OS_DYLIB_DEPS = $(NS_DYLIB_DEPS) $(NS_COCOA_LDFLAGS) -framework CoreServices -framework CoreHaptics
 	NS_VIEW_DYLIB_DEPS = $(NS_LDFLAGS) $(NS_COCOA_LDFLAGS) $(NS_METAL_LDFLAGS) -framework GameController
@@ -30,6 +31,8 @@ else ifeq ($(NS_OS), $(NS_LINUX))
 	NS_DYLIB_CREATE = -shared
 	NS_DYLIB_COMMON = -fPIC -g -Wl,-soname,$(@F) -Wl,-rpath,'$$ORIGIN'
 	NS_DYLIB_DEPS = $(NS_LDFLAGS)
+	NS_IO_LINUX_LIBS ?= -lpng -ljpeg
+	NS_IO_DYLIB_DEPS = $(NS_DYLIB_DEPS) $(NS_IO_LINUX_LIBS)
 	# Wayland and Vulkan are the Linux view and GPU backends. shaderc compiles
 	# the GLSL the shader module emits into SPIR-V at runtime, exactly as the
 	# Metal backend compiles MSL.
@@ -44,11 +47,13 @@ else
 	NS_DYLIB_CREATE = -shared
 	NS_DYLIB_COMMON = -fPIC -g
 	NS_DYLIB_DEPS = $(NS_LDFLAGS)
+	NS_IO_DYLIB_DEPS = $(NS_DYLIB_DEPS) -lwindowscodecs -lole32 -luuid
 	NS_OS_DYLIB_DEPS = $(NS_DYLIB_DEPS) -lcomdlg32 -lshell32 -lole32
 	NS_VIEW_DYLIB_DEPS = $(NS_DYLIB_DEPS) -lxinput
 	NS_GPU_DYLIB_DEPS = $(NS_LDFLAGS) $(NS_GPU_LDFLAGS)
 endif
 
+NS_IO_DYLIB_DEPS ?= $(NS_DYLIB_DEPS)
 NS_OS_DYLIB_DEPS ?= $(NS_DYLIB_DEPS)
 NS_HTTP_DYLIB_DEPS ?= $(NS_DYLIB_DEPS)
 NS_VIEW_DYLIB_DEPS ?= $(NS_DYLIB_DEPS)
@@ -108,12 +113,14 @@ NS_STORAGE_OBJS = $(NS_BINDIR)/lib/storage.db.o $(NS_BINDIR)/lib/storage.cache.o
 NS_SONO_OBJS = $(NS_BINDIR)/lib/sono.o
 
 ifeq ($(NS_OS), $(NS_LINUX))
+	NS_IO_OBJS += $(NS_BINDIR)/lib/io.image.linux.o
 	NS_OS_OBJS += $(NS_BINDIR)/lib/os.linux.o
 	NS_TERM_OBJS = $(NS_BINDIR)/lib/term.posix.o
 	NS_VIEW_OBJS += $(NS_BINDIR)/lib/view.linux.o $(NS_BINDIR)/lib/xdg-shell-protocol.o
 	NS_GPU_OBJS += $(NS_BINDIR)/lib/gpu.vulkan.o
 	NS_STORAGE_OBJS += $(NS_BINDIR)/lib/storage.json.o
 else ifeq ($(NS_OS), $(NS_DARWIN))
+	NS_IO_OBJS += $(NS_BINDIR)/lib/io.image.apple.o
 	NS_HTTP_OBJS += $(NS_BINDIR)/lib/http.apple.o
 	NS_OS_OBJS += $(NS_BINDIR)/lib/os.osx.o $(NS_BINDIR)/lib/os.haptic.apple.o $(NS_BINDIR)/lib/os.motion.apple.o
 	NS_TERM_OBJS = $(NS_BINDIR)/lib/term.posix.o
@@ -122,6 +129,7 @@ else ifeq ($(NS_OS), $(NS_DARWIN))
 	NS_AUDIO_OBJS = $(NS_BINDIR)/lib/audio.apple.o
 	NS_STORAGE_OBJS += $(NS_BINDIR)/lib/storage.apple.o
 else ifeq ($(NS_OS), $(NS_WIN))
+	NS_IO_OBJS += $(NS_BINDIR)/lib/io.image.win.o
 	# A DLL cannot import from the ns executable, so the file helpers os.c
 	# shares with the host are linked into the module itself.
 	NS_OS_OBJS += $(NS_BINDIR)/lib/os.win.o $(NS_BINDIR)/src/ns_os.o $(NS_BINDIR)/src/ns_type.o
@@ -130,6 +138,8 @@ else ifeq ($(NS_OS), $(NS_WIN))
 	NS_GPU_OBJS += $(NS_BINDIR)/lib/gpu.dx12.o
 	NS_STORAGE_OBJS += $(NS_BINDIR)/lib/storage.json.o
 endif
+
+$(NS_IO_OBJS): lib/include/io.internal.h
 
 # The adapter itself sees the zlib headers, and must be built with the same
 # Z_PREFIX renaming as the zlib objects it links against.
@@ -195,7 +205,7 @@ $(NS_ZLIB_OBJDIR)/%.o: $(NS_ZLIB_DIR)/%.c $(NS_ZLIB_HEADERS) | $(NS_ZLIB_OBJDIR)
 	$(Q)$(call ns_step,CC,$<,hide) $(NS_CC) -c -fPIC -g -O2 -fvisibility=hidden $< -o $@ $(NS_ZLIB_INC) $(NS_ZLIB_DEF) $(NS_PLATFORM_DEF) -Wno-error
 
 $(NS_IO_DYLIB): $(NS_IO_OBJS) | $(NS_BINDIR)
-	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $^ -o $@ $(NS_DYLIB_DEPS)
+	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $^ -o $@ $(NS_IO_DYLIB_DEPS)
 
 $(NS_OS_DYLIB): $(NS_OS_OBJS) | $(NS_BINDIR)
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $^ -o $@ $(NS_OS_DYLIB_DEPS)

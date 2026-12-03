@@ -451,6 +451,7 @@ test: $(NS_TEST_TARGETS) $(TARGET) std
 	sh test/ns_wasm_project_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_cross_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/storage_apple_compile.sh
+	sh test/io_apple_compile.sh
 	sh test/camera_apple_compile.sh
 	sh test/view_hands_apple_compile.sh
 	node test/ns_wasm_runtime_test.mjs
@@ -552,15 +553,15 @@ install: all
 	$(Q)cp lib/std.ns lib/nn.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns lib/os.ns lib/gpu.ns lib/io.ns \
 		lib/net.ns lib/secure.ns lib/compress.ns lib/storage.ns lib/audio.ns lib/camera.ns lib/sono.ns \
 		$(NS_INSTALL_ROOT)/share/ns-runtime/ref/
-	$(Q)cp lib/src/io.c lib/src/secure.c lib/src/net.c lib/src/os.c lib/src/os.git.c lib/src/os.ssh.c lib/src/os.git.build.sh lib/src/os.osx.m lib/src/os.ios.m lib/src/os.haptic.apple.m lib/src/os.motion.apple.m \
+	$(Q)cp lib/src/io.c lib/src/io.image.apple.c lib/src/secure.c lib/src/net.c lib/src/os.c lib/src/os.git.c lib/src/os.ssh.c lib/src/os.git.build.sh lib/src/os.osx.m lib/src/os.ios.m lib/src/os.haptic.apple.m lib/src/os.motion.apple.m \
 		lib/src/view.c lib/src/view.osx.m lib/src/view.ios.m lib/src/view.gamepad.apple.m \
 		lib/src/gpu.c lib/src/gpu.metal.m lib/src/NSApp.swift lib/src/view.hands.vision.swift \
 		lib/src/ui.c lib/src/storage.db.c lib/src/storage.cache.c lib/src/storage.apple.m lib/src/compress.c \
 		lib/src/audio.apple.m lib/src/camera.apple.m lib/src/sono.c \
 		$(NS_INSTALL_ROOT)/share/ns-runtime/feature/src/
-	$(Q)cp lib/include/secure.h lib/include/net.h lib/include/os.h lib/include/view.h lib/include/gpu.h lib/include/gpu_const.h \
+	$(Q)cp lib/include/io.internal.h lib/include/secure.h lib/include/net.h lib/include/os.h lib/include/view.h lib/include/gpu.h lib/include/gpu_const.h \
 		lib/include/storage.h lib/include/storage.internal.h lib/include/compress.h lib/include/audio.h lib/include/camera.h \
-		lib/include/sono.h lib/include/stb_image.h lib/include/stb_image_resize2.h lib/include/stb_image_write.h \
+		lib/include/sono.h \
 		$(NS_INSTALL_ROOT)/share/ns-runtime/feature/include/
 	$(Q)cp lib/assets/latin_mono.json lib/assets/latin_mono.png \
 		lib/assets/bitmap_font.json lib/assets/bitmap_font.png \
@@ -628,7 +629,7 @@ IOS_FEATURE_HEADERS := $(wildcard lib/include/*.h include/*.h include/asm/*.h in
 IOS_FEATURE_CFLAGS := -target arm64-apple-ios$(IOS_MIN_VER) -isysroot $(IOS_SDK) -fembed-bitcode -fPIC -g -O0 \
 	-DNS_DEBUG -DNS_XCLIB -DNS_DARWIN
 
-IOS_IO_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/io.o
+IOS_IO_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/io.o $(IOS_FEATURE_OBJDIR)/lib/src/io.image.apple.o
 IOS_OS_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/os.o $(IOS_FEATURE_OBJDIR)/lib/src/os.ios.o \
 	$(IOS_FEATURE_OBJDIR)/lib/src/os.haptic.apple.o $(IOS_FEATURE_OBJDIR)/lib/src/os.motion.apple.o
 IOS_NET_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/net.o

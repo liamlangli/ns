@@ -1,14 +1,89 @@
 use std
 use io
+use os
 
-fn main() i32 {
-    let image = io_load_image("lib/assets/latin_mono.png")
-    assert image.width > 0
-    assert image.height > 0
-    assert image.channels >= 3
+fn check_load(path: str, min_w: i32, min_h: i32, expected_channels: i32) {
+    let image = io_load_image(path)
+    assert image.width >= min_w
+    assert image.height >= min_h
+    assert image.channels == expected_channels
     let bytes = image.width * image.height * image.channels
     let pixels = [u8](bytes)
     assert io_image_copy_data(image, pixels, bytes) == bytes
     io_image_destroy(image)
+}
+
+fn check_roundtrip(path: str, w: i32, h: i32, ch: i32, pixels: [u8]) {
+    let image = io_image { w, h, ch, pixels }
+    assert io_save_image(path, ref image)
+    let loaded = io_load_image(path)
+    assert loaded.width == w
+    assert loaded.height == h
+    assert loaded.channels == ch
+    let count = w * h * ch
+    let decoded = [u8](count)
+    assert io_image_copy_data(loaded, decoded, count) == count
+    for i in 0 to count {
+        assert decoded[i] == pixels[i]
+    }
+    io_image_destroy(loaded)
+}
+
+fn main() i32 {
+    os_make_dirs("bin")
+
+    check_load("lib/assets/latin_mono.png", 512, 512, 4)
+    check_load("lib/assets/bitmap_font.png", 128, 64, 1)
+    check_load("lib/assets/bitmap_zh_cn.png", 1024, 1024, 1)
+    check_load("nscode/ns_vision/assets/ns_vision.png", 512, 512, 3)
+    check_load("nscode/ns_vision/assets/warehouse_floor.png", 1536, 1024, 4)
+
+    // 1-channel Gray round-trip
+    let gray = [u8](6)
+    for i in 0 to 6 { gray[i] = (i * 41 + 10) as u8 }
+    check_roundtrip("bin/io-test-gray.png", 3, 2, 1, gray)
+
+    // 3-channel RGB round-trip
+    let rgb = [u8](18)
+    for i in 0 to 18 { rgb[i] = (i * 13 + 7) as u8 }
+    check_roundtrip("bin/io-test-rgb.png", 3, 2, 3, rgb)
+
+    // 4-channel straight RGBA round-trip with partial alpha
+    let rgba = [u8](24)
+    for p in 0 to 6 {
+        rgba[p * 4 + 0] = (40 + p * 35) as u8
+        rgba[p * 4 + 1] = (200 - p * 25) as u8
+        rgba[p * 4 + 2] = (15 + p * 40) as u8
+        rgba[p * 4 + 3] = (51 + p * 30) as u8
+    }
+    check_roundtrip("bin/io-test-rgba.png", 3, 2, 4, rgba)
+
+    // GLB embedded PNG image decode via io_image_info_memory / io_image_decode_memory
+    let png_size = os_file_size("bin/io-test-rgba.png") as i32
+    assert png_size > 0
+    let png_bytes = [u8](png_size)
+    assert os_read_file_bytes("bin/io-test-rgba.png", png_bytes, png_size) == (png_size as i64)
+
+    let size_str = `{png_size}`
+    let json_text = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":" + size_str + "}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":" + size_str + "}],\"images\":[{\"bufferView\":0,\"mimeType\":\"image/png\"}]}"
+    let json_size = utf8_len(json_text)
+    let json = [u8](json_size)
+    let at = 0
+    for byte in json_text {
+        json[at] = byte as u8
+        at = at + 1
+    }
+    let glb = io_glb_create(json, json_size, png_bytes, png_size)
+    assert io_glb_valid(glb)
+    assert io_glb_image_count(glb) == 1
+    assert io_glb_image_width(glb, 0) == 3
+    assert io_glb_image_height(glb, 0) == 2
+    let glb_pixels = [u8](24)
+    assert io_glb_copy_image(glb, 0, glb_pixels, 24) == 24
+    for i in 0 to 24 {
+        assert glb_pixels[i] == rgba[i]
+    }
+    io_glb_destroy(glb)
+
     return 0
 }

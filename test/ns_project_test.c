@@ -158,7 +158,7 @@ int main(void) {
 
     char pbx[PATH_MAX], linked[PATH_MAX], xlocal[PATH_MAX], xgenerated[PATH_MAX], bridge_header[PATH_MAX];
     char view_osx[PATH_MAX], view_ios[PATH_MAX], view_gamepad[PATH_MAX], os_ios[PATH_MAX];
-    char gpu_metal[PATH_MAX], ui_native[PATH_MAX], net_native[PATH_MAX];
+    char gpu_metal[PATH_MAX], ui_native[PATH_MAX], net_native[PATH_MAX], io_apple[PATH_MAX], io_header[PATH_MAX];
     char storage_db[PATH_MAX], storage_apple[PATH_MAX], storage_module[PATH_MAX];
     char compress_native[PATH_MAX], compress_header[PATH_MAX], compress_module[PATH_MAX];
     char audio_native[PATH_MAX], audio_header[PATH_MAX], audio_module[PATH_MAX];
@@ -179,6 +179,8 @@ int main(void) {
     path(gpu_metal, app_root, "bin/demo-app.nsproject/Native/src/gpu.metal.m");
     path(ui_native, app_root, "bin/demo-app.nsproject/Native/src/ui.c");
     path(net_native, app_root, "bin/demo-app.nsproject/Native/src/net.c");
+    path(io_apple, app_root, "bin/demo-app.nsproject/Native/src/io.image.apple.c");
+    path(io_header, app_root, "bin/demo-app.nsproject/Native/include/io.internal.h");
     path(storage_db, app_root, "bin/demo-app.nsproject/Native/src/storage.db.c");
     path(storage_apple, app_root, "bin/demo-app.nsproject/Native/src/storage.apple.m");
     path(storage_module, app_root, "bin/demo-app.nsproject/Resources/storage.ns");
@@ -231,8 +233,14 @@ int main(void) {
               "Xcode app targets compile the ns_cpu interpreter into the embedded runtime.");
     ns_expect(access(view_ios, R_OK) == 0 && access(view_gamepad, R_OK) == 0 &&
                   access(os_ios, R_OK) == 0 && access(gpu_metal, R_OK) == 0 &&
-                  access(ui_native, R_OK) == 0 && access(net_native, R_OK) == 0,
+                  access(ui_native, R_OK) == 0 && access(net_native, R_OK) == 0 &&
+                  access(io_apple, R_OK) == 0 && access(io_header, R_OK) == 0,
               "Xcode project copies Apple feature sources into the managed project.");
+    ns_expect(text_has(pbx, "io.image.apple.c in Sources") &&
+                  text_has(pbx, "\"-framework\", ImageIO") &&
+                  text_has(pbx, "\"-framework\", CoreGraphics") &&
+                  !text_has(pbx, "stb_image"),
+              "Xcode app targets use native ImageIO/CoreGraphics image codecs without stb_image.");
     ns_expect(text_has(view_ios, "multipleTouchEnabled = YES"),
               "iOS application views accept simultaneous touch contacts.");
     ns_expect(text_has(view_ios, "delaysTouchesEnded = NO"),
