@@ -1,0 +1,105 @@
+use std
+
+fn fps_near(a: f32, b: f32) bool {
+    return a > b - 0.001 && a < b + 0.001
+}
+
+fn fps_near64(a: f64, b: f64) bool {
+    return a > b - 0.001 && a < b + 0.001
+}
+
+fn main() {
+    // 1. Identity pose round-trip.
+    let ident = [f32](16)
+    ident[0] = 1.0
+    ident[4] = 1.0
+    ident[8] = 1.0
+    ident[9] = 1.5
+    ident[10] = 2.0
+    ident[11] = -3.0
+    ident[12] = 290.0
+    ident[13] = 290.0
+    ident[14] = 191.5
+    ident[15] = 191.5
+    let pos = [f32](3)
+    let angles = [f32](2)
+    fps_extract_pose(ident, pos, angles)
+    assert fps_near(pos[0], 1.5) && fps_near(pos[1], 2.0) && fps_near(pos[2], -3.0)
+    assert fps_near(angles[0], 0.0) && fps_near(angles[1], 0.0)
+    let cam = [f32](16)
+    fps_build_camera(ident, pos, angles[0], angles[1], cam)
+    assert valid_pose(cam, SIDE)
+    assert fps_near(cam[1], 0.0)
+    for k in 0 to 16 { assert fps_near(cam[k], ident[k]) }
+
+    // 2. Rotated pose round-trip (zero roll) and gimbal-pole fallback.
+    let rot_yaw: f32 = 0.65
+    let rot_pitch: f32 = -0.35
+    let target = [f32](16)
+    fps_build_camera(ident, pos, rot_yaw, rot_pitch, target)
+    assert valid_pose(target, SIDE)
+    assert fps_near(target[1], 0.0)
+    let ext_pos = [f32](3)
+    let ext_ang = [f32](2)
+    fps_extract_pose(target, ext_pos, ext_ang)
+    assert fps_near(ext_ang[0], rot_yaw) && fps_near(ext_ang[1], rot_pitch)
+    let rebuilt = [f32](16)
+    fps_build_camera(ident, ext_pos, ext_ang[0], ext_ang[1], rebuilt)
+    for k in 0 to 16 { assert fps_near(rebuilt[k], target[k]) }
+
+    // Gimbal-pole fallback when looking straight up (fx = 0, fy = 1, fz = 0).
+    let pole = [f32](16)
+    let pole_yaw: f32 = 0.8
+    pole[0] = cos(pole_yaw as f64) as f32
+    pole[2] = sin(pole_yaw as f64) as f32
+    pole[3] = 0.0
+    pole[4] = 0.0
+    pole[5] = 0.0
+    pole[6] = 0.0
+    pole[7] = -1.0
+    pole[8] = 0.0
+    fps_extract_pose(pole, ext_pos, ext_ang)
+    assert fps_near(ext_ang[0], pole_yaw) && fps_near(ext_ang[1], FPS_PITCH_LIMIT)
+
+    // 3. Joystick clamping inside and outside max_travel.
+    let axis = [f64](2)
+    fps_joystick_clamp(15.0, -20.0, 50.0, axis)
+    assert fps_near64(axis[0], 0.3) && fps_near64(axis[1], -0.4)
+    fps_joystick_clamp(60.0, -80.0, 50.0, axis)
+    assert fps_near64(axis[0], 0.6) && fps_near64(axis[1], -0.8)
+
+    // 4. Joystick deadzone, monotonicity, and sign convention (up ay < 0 -> +forward).
+    let mv = [f64](2)
+    fps_joystick_response(0.05, -0.05, mv)
+    assert mv[0] == 0.0 && mv[1] == 0.0
+    fps_joystick_response(0.0, -0.5, mv)
+    let mid_fwd = mv[1]
+    assert mv[0] == 0.0 && mid_fwd > 0.0
+    fps_joystick_response(0.0, -1.0, mv)
+    assert mv[1] > mid_fwd && fps_near64(mv[1], 1.0)
+    fps_joystick_response(0.8, 0.0, mv)
+    assert mv[0] > 0.0 && mv[1] == 0.0
+
+    // 5. Horizontal movement at yaw = 0 and yaw = pi / 2; eye height stays constant.
+    let walk = [f32](3)
+    walk[1] = 1.65
+    fps_step_move(walk, 0.0, 0.5, 1.0, 2.0, 0.5)
+    assert fps_near(walk[0], 0.5) && fps_near(walk[1], 1.65) && fps_near(walk[2], -1.0)
+    let half_pi = 1.5707963 as f32
+    walk[0] = 0.0
+    walk[2] = 0.0
+    fps_step_move(walk, half_pi, 0.5, 1.0, 2.0, 0.5)
+    assert fps_near(walk[0], 1.0) && fps_near(walk[1], 1.65) && fps_near(walk[2], 0.5)
+
+    // 6. Look rotation signs and pitch clamping.
+    let look = [f32](2)
+    fps_apply_look(look, 100.0, -50.0, 240.0)
+    assert look[0] > 0.0 && look[1] > 0.0
+    assert fps_near(look[0], 1.0) && fps_near(look[1], 0.5)
+    fps_apply_look(look, 0.0, -1000.0, 240.0)
+    assert fps_near(look[1], FPS_PITCH_LIMIT)
+    fps_apply_look(look, 0.0, 2000.0, 240.0)
+    assert fps_near(look[1], -FPS_PITCH_LIMIT)
+
+    print("FPS camera and joystick controls passed\n")
+}

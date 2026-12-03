@@ -1,6 +1,7 @@
 schema = "ns.mod/v2"
 name = "ns_cap"
 display_name = "NS Capture"
+icon = "icon.png"
 version = "0.1.0"
 type = "app"
 target = "exec"

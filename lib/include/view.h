@@ -285,6 +285,16 @@ void view_set_fullscreen(view *v, ns_bool fullscreen);
 // clamped to 0. Backends call this whenever their metrics change; the UI
 // module reads the fields to keep application content clear of native chrome.
 void view_set_safe_area(view *v, f64 top, f64 right, f64 bottom, f64 left);
+// Optional native controls. The host and the frame callback use the UI thread.
+// Snapshot strings are borrowed only for the duration of the sink call.
+typedef void (*view_overlay_sink)(i32 mode, const char *status, const char *badge, f64 progress);
+void view_overlay_register(view_overlay_sink sink);
+void view_overlay_send_action(i32 action);
+void view_overlay_send_value(i32 action, const char *value);
+ns_bool view_overlay_available(void);
+i32 view_overlay_poll_action(void);
+const char *view_overlay_action_value(void);
+void view_overlay_publish(i32 mode, const char *status, const char *badge, f64 progress);
 void view_capture_require(view *v);
 
 // Schedule a bounded burst of frames. Native backends keep the last presented

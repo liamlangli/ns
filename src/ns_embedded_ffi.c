@@ -25,6 +25,10 @@ extern void view_set_app_name(void *, const char *);
 extern void view_set_fullscreen(void *, ns_bool);
 extern void view_set_cursor(void *, i32);
 extern void view_set_safe_area(void *, f64, f64, f64, f64);
+extern ns_bool view_overlay_available(void);
+extern i32 view_overlay_poll_action(void);
+extern const char *view_overlay_action_value(void);
+extern void view_overlay_publish(i32, const char *, const char *, f64);
 extern void view_capture_require(void *);
 extern void view_set_dock_menu(void *, const char *);
 extern i32 view_take_dock_menu(void *);
@@ -567,9 +571,14 @@ extern i32 camera_record_status(void);
 extern f64 camera_record_duration(void);
 extern const char * camera_last_error(void);
 extern ns_bool camera_tracking_open(void);
+extern ns_bool camera_tracking_open_room(void);
 extern void camera_tracking_close(void);
 extern f64 camera_tracking_read(void *, i32, i32, void *, i32, f64);
 extern f64 camera_tracking_preview(void *, i32, i32, void *, i32, f64);
+extern f64 camera_tracking_room(void *, i32, i32, void *, i32, f64);
+extern ns_bool camera_tracking_open_room_view(i32);
+extern ns_bool camera_tracking_room_video(u32, u32, void *, i32);
+extern i32 camera_tracking_room_views(void);
 
 static ns_value ns_embedded_arg(ns_vm *vm, i32 index) {
     ns_call *call = ns_array_last(vm->call_stack);
@@ -2944,6 +2953,36 @@ static u64 ns_embedded_cpu213(void *target, const u64 *a) {
     return 0;
 }
 
+static ns_return_bool ns_embedded_sig214(ns_vm *vm, void *target) {
+    ((void (*)(i32, const char *, const char *, f64))target)(
+        ns_eval_number_i32(vm, ns_embedded_arg(vm, 0)),
+        ns_embedded_arg_str(vm, 1), ns_embedded_arg_str(vm, 2),
+        ns_eval_number_f64(vm, ns_embedded_arg(vm, 3)));
+    ns_call *call = ns_array_last(vm->call_stack);
+    call->ret = ns_nil;
+    return ns_return_ok(bool, true);
+}
+
+static u64 ns_embedded_cpu214(void *target, const u64 *a) {
+    ((void (*)(i32, const char *, const char *, f64))target)(
+        (i32)a[0], (const char *)(uintptr_t)a[1], (const char *)(uintptr_t)a[2], ns_cpu_shim_f64(a[3]));
+    return 0;
+}
+
+static ns_return_bool ns_embedded_sig215(ns_vm *vm, void *target) {
+    ns_bool result = ((ns_bool (*)(u32, u32, void *, i32))target)(
+        ns_eval_number_u32(vm, ns_embedded_arg(vm, 0)),
+        ns_eval_number_u32(vm, ns_embedded_arg(vm, 1)),
+        ns_embedded_arg_pointer(vm, 2), ns_eval_number_i32(vm, ns_embedded_arg(vm, 3)));
+    ns_embedded_return_scalar(vm, &result, sizeof(result));
+    return ns_return_ok(bool, true);
+}
+
+static u64 ns_embedded_cpu215(void *target, const u64 *a) {
+    return (u64)((ns_bool (*)(u32, u32, void *, i32))target)(
+        (u32)a[0], (u32)a[1], (void *)(uintptr_t)a[2], (i32)a[3]);
+}
+
 typedef struct ns_embedded_entry {
     const char *name;
     void *target;
@@ -2985,8 +3024,13 @@ static const ns_embedded_entry ns_embedded_entries[] = {
     { "camera_status", (void *)camera_status, ns_embedded_sig14, ns_embedded_cpu14 },
     { "camera_tracking_close", (void *)camera_tracking_close, ns_embedded_sig11, ns_embedded_cpu11 },
     { "camera_tracking_open", (void *)camera_tracking_open, ns_embedded_sig1, ns_embedded_cpu1 },
+    { "camera_tracking_open_room", (void *)camera_tracking_open_room, ns_embedded_sig1, ns_embedded_cpu1 },
+    { "camera_tracking_open_room_view", (void *)camera_tracking_open_room_view, ns_embedded_sig2, ns_embedded_cpu2 },
     { "camera_tracking_preview", (void *)camera_tracking_preview, ns_embedded_sig18, ns_embedded_cpu18 },
     { "camera_tracking_read", (void *)camera_tracking_read, ns_embedded_sig18, ns_embedded_cpu18 },
+    { "camera_tracking_room", (void *)camera_tracking_room, ns_embedded_sig18, ns_embedded_cpu18 },
+    { "camera_tracking_room_video", (void *)camera_tracking_room_video, ns_embedded_sig215, ns_embedded_cpu215 },
+    { "camera_tracking_room_views", (void *)camera_tracking_room_views, ns_embedded_sig14, ns_embedded_cpu14 },
     { "compress_adler32", (void *)compress_adler32, ns_embedded_sig19, ns_embedded_cpu19 },
     { "compress_crc32", (void *)compress_crc32, ns_embedded_sig19, ns_embedded_cpu19 },
     { "compress_deflate", (void *)compress_deflate, ns_embedded_sig20, ns_embedded_cpu20 },
@@ -3491,6 +3535,10 @@ static const ns_embedded_entry ns_embedded_entries[] = {
     { "view_on_scroll", (void *)view_on_scroll, ns_embedded_sig210, ns_embedded_cpu210 },
     { "view_on_text_input", (void *)view_on_text_input, ns_embedded_sig123, ns_embedded_cpu123 },
     { "view_on_tool_action", (void *)view_on_tool_action, ns_embedded_sig212, ns_embedded_cpu212 },
+    { "view_overlay_action_value", (void *)view_overlay_action_value, ns_embedded_sig3, ns_embedded_cpu3 },
+    { "view_overlay_available", (void *)view_overlay_available, ns_embedded_sig1, ns_embedded_cpu1 },
+    { "view_overlay_poll_action", (void *)view_overlay_poll_action, ns_embedded_sig14, ns_embedded_cpu14 },
+    { "view_overlay_publish", (void *)view_overlay_publish, ns_embedded_sig214, ns_embedded_cpu214 },
     { "view_request_frame", (void *)view_request_frame, ns_embedded_sig140, ns_embedded_cpu140 },
     { "view_request_frame_after", (void *)view_request_frame_after, ns_embedded_sig140, ns_embedded_cpu140 },
     { "view_run", (void *)view_run, ns_embedded_sig68, ns_embedded_cpu68 },

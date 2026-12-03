@@ -17,6 +17,18 @@ i32 camera_record_status(void);
 f64 camera_record_duration(void);
 const char *camera_last_error(void);
 ns_bool camera_tracking_open(void);
+ns_bool camera_tracking_open_room(void);
+enum {
+    CAMERA_ROOM_WIDE = 1,
+    CAMERA_ROOM_ULTRAWIDE = 2,
+    CAMERA_ROOM_TELEPHOTO = 4,
+    CAMERA_ROOM_CROP_2X = 8
+};
+i32 camera_tracking_room_views(void);
+i32 camera_tracking_room_view(void);
+ns_bool camera_tracking_open_room_view(i32 choice);
+ns_bool camera_tracking_room_video(u32 luma, u32 chroma, f32 *info, i32 info_count);
 void camera_tracking_close(void);
 f64 camera_tracking_read(u8 *rgb, i32 capacity, i32 side, f32 *pose, i32 pose_count, f64 after);
 f64 camera_tracking_preview(u8 *rgb, i32 capacity, i32 side, f32 *pose, i32 pose_count, f64 after);
+f64 camera_tracking_room(u8 *sample, i32 capacity, i32 side, f32 *pose, i32 pose_count, f64 after);

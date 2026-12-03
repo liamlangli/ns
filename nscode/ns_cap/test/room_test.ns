@@ -1,0 +1,90 @@
+use os
+use std
+
+fn room_near(a: f32, b: f32) bool {
+    return a > b - 0.001 && a < b + 0.001
+}
+
+fn main() {
+    let data = [u8](8 + 2 * ROOM_FRAME_BYTES)
+    let p = [f32](16)
+    p[0] = 1
+    p[4] = 1
+    p[8] = 1
+    p[12] = 290
+    p[13] = 220
+    p[14] = 191.5
+    p[15] = 191.5
+    put_word(data, 0, ROOM_CAP_MAGIC)
+    put_word(data, 4, 2u)
+    for f in 0 to 2 {
+        let at = frame_offset(data, f, SIDE)
+        put_values(data, at, p)
+        for y in 19 to 45 {
+            for x in 19 to 45 {
+                let px = x * 6 + 3
+                let py = y * 6 + 3
+                let rgb = at + 64 + (py * SIDE + px) * 3
+                data[rgb] = 191u as u8
+                let depth = at + 64 + CHANNELS + (y * ROOM_DEPTH_SIDE + x) * 2
+                data[depth] = 208u as u8
+                data[depth + 1] = 135u as u8 // high confidence, 2000 mm
+            }
+        }
+        put_word(data, at + 64 + ROOM_SAMPLE_BYTES, (f * 800) as u32)
+    }
+    assert capture_side(data) == SIDE && capture_count(data, SIDE) == 2
+    assert room_near(room_unproject(p, 31, 31, 2).z, -2)
+
+    let poses = [f32](32)
+    for f in 0 to 2 {
+        let frame = frame_pose(data, f, SIDE)
+        for k in 0 to 16 { poses[f * 16 + k] = frame[k] }
+    }
+    let covered = set[u64](256)
+    let cells = [u64](8)
+    for i in 0 to 8 { cells[i] = (i + 1) as u64 }
+    assert !room_keyframe(p, poses, 1, covered, cells, cells.len)
+    p[9] = 0.09
+    assert room_keyframe(p, poses, 1, covered, cells, cells.len)
+    for i in 0 to 8 { insert(covered, cells[i]) }
+    assert !room_keyframe(p, poses, 1, covered, cells, cells.len)
+    p[9] = 0.21
+    assert room_keyframe(p, poses, 1, covered, cells, 0)
+
+    let values = [f32](MAX_SPLATS * SPLAT_FLOATS)
+    let n = seed_room(data, values, poses, 2)
+    assert n == 676 // repeated views share voxels
+    assert room_near(values[2], -2) && room_near(values[12], 191.0 / 255.0)
+
+    let path = capture_path_poses(data, 2)
+    assert room_near(path[path.len - 1], 0.8)
+    path[PATH_WORDS] = -1
+    path[PATH_WORDS + 8] = -1
+    path[PATH_WORDS + 9] = 2
+    let midpoint = [f32](16)
+    path_camera(path, 0.4, midpoint)
+    assert valid_pose(midpoint, SIDE)
+    assert room_near(midpoint[9], 1) && room_near(midpoint[8], 0)
+    path_camera(path, 0.8, midpoint)
+    assert room_near(midpoint[0], -1) && room_near(midpoint[9], 2)
+    let splat = [f32](SPLAT_FLOATS)
+    for k in 0 to splat.len { splat[k] = values[k] }
+    let model = pack_room_model(p, splat, path)
+    assert model_version(model) == 4 && model_count(model) == 1
+    let restored = model_path(model, 1)
+    assert restored.len == path.len && restored[PATH_WORDS + 9] == 2
+    put_word(model, 72 + SPLAT_FLOATS * 4, 99u)
+    assert model_count(model) == 0
+
+    if os_platform() == OS_PLATFORM_MACOS {
+        assert fit_begin(data, values, 512, SIDE, 2, false, true)
+        assert fit_n == n && fit_depth_grad.len > 0
+        assert fit_step() == 0 && fit_step() == 1
+        assert fit_last_mse_e6 > 0
+        fit_cleanup()
+    }
+    put_word(data, frame_offset(data, 1, SIDE) + 64 + ROOM_SAMPLE_BYTES, 0u)
+    assert capture_count(data, SIDE) == 0
+    print("Room coverage, LiDAR geometry, Metal fitting and path round trip passed\n")
+}

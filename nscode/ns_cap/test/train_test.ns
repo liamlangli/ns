@@ -577,7 +577,7 @@ fn verify_metal_step(p: [f32], values: [f32], target: [u8], gain: [f32], bias: [
     gpu_write(buf[RGB], rgb, 16384ul)
     let args = [f32](24)
     args[23] = 64.0
-    let groups = dispatch_fit(tile_shader, adam_shader, buf, args, p, 64, 0, gain, bias, n, pairs, 1, 1.0, 1.0, 1.0)
+    let groups = dispatch_fit(tile_shader, adam_shader, buf, args, p, 64, 0, gain, bias, n, pairs, 1, 1.0, 1.0, 1.0, [f32](0))
     let losses = [f32](tiles * 7)
     let out_pg = [f32](6)
     assert gpu_read(buf[FIRST], moments, bytes) && gpu_read(buf[LOSS], losses, (tiles * 28) as u64) && gpu_read(buf[POSE_GRAD], out_pg, (groups * 24) as u64)

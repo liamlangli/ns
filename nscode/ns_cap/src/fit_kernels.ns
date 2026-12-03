@@ -326,6 +326,8 @@ fn cs_fit_adam() void {
             let fx = shader_root_f32(12)
             let fy = shader_root_f32(13)
             let side_f = shader_root_f32(23)
+            let room_depth = side_f < 0
+            if room_depth { side_f = -side_f }
             if side_f <= 0.0 { side_f = 384.0 }
             let inv_d = 1.0 / depth
             let inv_d2 = inv_d * inv_d
@@ -449,6 +451,9 @@ fn cs_fit_adam() void {
             let g_tx = j00 * gu + g_tx_cov
             let g_ty = j11 * gv + g_ty_cov
             let g_d = (-fx * tx * inv_d2) * gu + (fy * ty * inv_d2) * gv + g_d_cov
+            if room_depth {
+                g_d = g_d + shader_buffer_f32(1, (shader_root_f32(16) as i32) * 12 + s)
+            }
 
             let dx = shader_buffer_f32(0, at) - shader_root_f32(9)
             let dy = shader_buffer_f32(0, at + 1) - shader_root_f32(10)

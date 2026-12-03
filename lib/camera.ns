@@ -57,3 +57,23 @@ ref fn camera_tracking_read(rgb: [u8], capacity: i32, side: i32, pose: [f32], po
 // A negative timestamp marks a preview-only frame. Pass its absolute value
 // as after on the next call. Only positive timestamps have a trainable pose.
 ref fn camera_tracking_preview(rgb: [u8], capacity: i32, side: i32, pose: [f32], pose_count: i32, after: f64) f64
+// Room tracking requests scene depth when supported. The same signed timestamp
+// contract applies. The buffer contains the full portrait image resampled to
+// side by side RGB8 and 64 by 64 aligned little-endian u16 depth samples.
+// Depth is in millimetres, with zero for missing or low confidence and the high
+// bit set for high confidence. Intrinsics describe the resampled RGB grid.
+ref fn camera_tracking_open_room() bool
+ref fn camera_tracking_room(sample: [u8], capacity: i32, side: i32, pose: [f32], pose_count: i32, after: f64) f64
+
+// Room camera choices. Physical lenses come from ARKit's world-tracking video
+// formats. The 2x option uses a calibrated center crop of the main camera.
+lit CAMERA_ROOM_WIDE = 1
+lit CAMERA_ROOM_ULTRAWIDE = 2
+lit CAMERA_ROOM_TELEPHOTO = 4
+lit CAMERA_ROOM_CROP_2X = 8
+ref fn camera_tracking_room_views() i32
+ref fn camera_tracking_open_room_view(choice: i32) bool
+// Import the live ARFrame's two video planes for the current Metal frame.
+// Pass two existing texture IDs and nine floats for the aspect ratio, zoom
+// and YCbCr conversion. This preview is independent of the RGB/depth readback.
+ref fn camera_tracking_room_video(luma: u32, chroma: u32, info: [f32], info_count: i32) bool

@@ -1,0 +1,65 @@
+use std
+
+fn record_has_suffix(text: str, suffix: str) bool {
+    if text.len < suffix.len { return false }
+    let off = text.len - suffix.len
+    for i in 0 to suffix.len {
+        if text[off + i] != suffix[i] { return false }
+    }
+    return true
+}
+
+fn record_stem_path(path: str) str {
+    if record_has_suffix(path, ".nscap") { return substr(path, 0, path.len - 6) }
+    if record_has_suffix(path, ".nsgs") { return substr(path, 0, path.len - 5) }
+    return ""
+}
+
+fn record_sibling_path(path: str, ext: str) str {
+    let stem = record_stem_path(path)
+    if stem == "" { return "" }
+    return `{stem}{ext}`
+}
+
+fn record_video_times(data: [u8], side: i32, count: i32) [f32] {
+    if count <= 0 || side == 0 { return [f32](0) }
+    let times = [f32](count + 1)
+    times[0] = 0.0
+    let room = room_capture(data)
+    for f in 1 to count {
+        let interval: f32 = 0.25
+        if room {
+            interval = bounded(((frame_time(data, f) - frame_time(data, f - 1)) as f32) * 0.001, 0.12, 0.75)
+        }
+        times[f] = times[f - 1] + interval
+    }
+    times[count] = times[count - 1] + 0.25
+    return times
+}
+
+fn record_video_frame_index(times: [f32], elapsed: f32) i32 {
+    let count = times.len - 1
+    if count <= 1 { return 0 }
+    let idx = 0
+    loop idx + 1 < count && times[idx + 1] <= elapsed {
+        idx = idx + 1
+    }
+    return idx
+}
+
+fn record_decode_frame(data: [u8], side: i32, index: i32, out_rgb: [u8]) {
+    let src_base = frame_offset(data, index, side) + 64
+    if side == SIDE {
+        for k in 0 to CHANNELS { out_rgb[k] = data[src_base + k] }
+        return
+    }
+    for y in 0 to SIDE {
+        let sy = y / 6
+        for x in 0 to SIDE {
+            let sx = x / 6
+            let src = src_base + (sy * 64 + sx) * 3
+            let dst = (y * SIDE + x) * 3
+            for c in 0 to 3 { out_rgb[dst + c] = data[src + c] }
+        }
+    }
+}
