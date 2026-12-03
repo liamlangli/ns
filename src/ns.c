@@ -3171,7 +3171,8 @@ static ns_bool ns_build_darwin_make_icns(ns_str icon, ns_str resources_dir, ns_s
 static void ns_build_darwin_write_plist(ns_build_input *in, ns_str app_dir, ns_str executable_name, ns_str icon_file) {
     ns_str contents_dir = ns_path_join(app_dir, ns_str_cstr("Contents"));
     ns_str plist_path = ns_path_join(contents_dir, ns_str_cstr("Info.plist"));
-    ns_str name = ns_xml_escape(in->name);
+    ns_str display_src = in->has_manifest ? ns_build_manifest_value(in->scope, "display_name") : ns_str_null;
+    ns_str name = (display_src.data != ns_null && display_src.len > 0) ? ns_xml_escape(display_src) : ns_xml_escape(in->name);
     ns_str executable = ns_xml_escape(executable_name);
     ns_str identifier_src = ns_str_concat(ns_str_cstr("ns."), in->name);
     ns_str identifier = ns_xml_escape(identifier_src);
@@ -3207,6 +3208,7 @@ static void ns_build_darwin_write_plist(ns_build_input *in, ns_str app_dir, ns_s
 
     ns_str_free(contents_dir);
     ns_str_free(plist_path);
+    ns_str_free(display_src);
     ns_str_free(name);
     ns_str_free(executable);
     ns_str_free(identifier_src);
@@ -3698,10 +3700,11 @@ static void ns_build_darwin_link_executable(ns_ssa_module *ssa, ns_str executabl
     i32 nlib_dirs = 0;
     ns_str installed_lib = ns_path_join(root, ns_str_cstr("lib"));
     ns_str home = ns_path_home();
-    ns_str home_lib = ns_path_join(home, ns_str_cstr("ns/lib"));
+    ns_str home_lib = home.data != ns_null ? ns_path_join(home, ns_str_cstr("ns/lib")) : ns_str_null;
+    ns_str dot_ns_lib = home.data != ns_null ? ns_path_join(home, ns_str_cstr(".ns/lib")) : ns_str_null;
     lib_dirs[nlib_dirs++] = bin;
     lib_dirs[nlib_dirs++] = installed_lib;
-    lib_dirs[nlib_dirs++] = home_lib;
+    if (home_lib.data != ns_null) lib_dirs[nlib_dirs++] = home_lib;
     ns_str *linked = ns_null;
     ns_str rpath_dir = ns_str_null;
     for (i32 i = 0, l = (i32)ns_array_length(ssa->imports); i < l; ++i) {
@@ -3739,6 +3742,12 @@ static void ns_build_darwin_link_executable(ns_ssa_module *ssa, ns_str executabl
         ns_str_append_cstr(&cmd, " -Wl,-rpath,");
         ns_str_append(&cmd, rpath_dir);
     }
+    if (dot_ns_lib.data != ns_null && (rpath_dir.data == ns_null || !ns_str_equals(dot_ns_lib, rpath_dir))) {
+        ns_str q_dot_ns_lib = ns_shell_quote(dot_ns_lib);
+        ns_str_append_cstr(&cmd, " -Wl,-rpath,");
+        ns_str_append(&cmd, q_dot_ns_lib);
+        ns_str_free(q_dot_ns_lib);
+    }
     ns_str_append_cstr(&cmd, " -Wl,-rpath,@executable_path");
     ns_str_append_cstr(&cmd, " -Wl,-rpath,@executable_path/../../../");
     ns_str_append_cstr(&cmd, " -Wl,-rpath,@executable_path/../../../../lib");
@@ -3750,6 +3759,7 @@ static void ns_build_darwin_link_executable(ns_ssa_module *ssa, ns_str executabl
     ns_str_free(installed_lib);
     ns_str_free(home);
     ns_str_free(home_lib);
+    ns_str_free(dot_ns_lib);
     ns_str_free(rpath_dir);
 
     ns_str_append_cstr(&cmd, " -o ");
@@ -6167,7 +6177,7 @@ static ns_str ns_tool_find_compiled(const ns_tool_app *tool) {
     ns_str share_artifact = ns_path_join(share, artifact);
     ns_str executable = ns_project_current_executable();
     ns_str home = ns_path_home();
-    ns_str candidates[6];
+    ns_str candidates[10];
     i32 n = 0;
     if (executable.data != ns_null) {
         ns_str bin = ns_path_dirname_safe(executable);
@@ -6178,6 +6188,18 @@ static ns_str ns_tool_find_compiled(const ns_tool_app *tool) {
         ns_str_free(bin);
         ns_str_free(root);
     }
+#if defined(NS_DARWIN)
+    const char *app_dir = getenv("NS_APP_INSTALL_DIR");
+    if (app_dir != ns_null && app_dir[0] != '\0') {
+        candidates[n++] = ns_path_join(ns_str_cstr((char *)app_dir), artifact);
+    }
+    candidates[n++] = ns_path_join(ns_str_cstr("/Applications"), artifact);
+    if (home.data != ns_null) {
+        ns_str user_apps = ns_path_join(home, ns_str_cstr("Applications"));
+        candidates[n++] = ns_path_join(user_apps, artifact);
+        ns_str_free(user_apps);
+    }
+#endif
     if (home.data != ns_null) {
         ns_str ns_home = ns_path_join(home, ns_str_cstr("ns"));
         candidates[n++] = ns_path_join(ns_home, share_artifact);
@@ -7387,6 +7409,34 @@ static ns_bool ns_app_find(const char *word, ns_app_hit *hit) {
             found = true;
         }
     }
+#if defined(NS_DARWIN)
+    if (!found) {
+        const char *env_apps = getenv("NS_APP_INSTALL_DIR");
+        ns_str home = ns_path_home();
+        ns_str user_apps = home.data != ns_null ? ns_path_join(home, ns_str_cstr("Applications")) : ns_str_null;
+        ns_str app_dirs[3];
+        i32 app_dir_count = 0;
+        if (env_apps != ns_null && env_apps[0] != '\0') {
+            app_dirs[app_dir_count++] = ns_str_cstr((char *)env_apps);
+        }
+        app_dirs[app_dir_count++] = ns_str_cstr("/Applications");
+        if (user_apps.data != ns_null) {
+            app_dirs[app_dir_count++] = user_apps;
+        }
+        for (i32 d = 0; d < app_dir_count && !found; d++) {
+            for (i32 i = 0; i < 2 && !found; i++) {
+                if (snprintf(path, sizeof(path), "%.*s/%s.app", app_dirs[d].len, app_dirs[d].data, names[i]) >= (i32)sizeof(path)) continue;
+                if (ns_is_dir(ns_str_cstr(path)) && ns_app_bundle_executable(path, names[i], hit->exe)) {
+                    snprintf(hit->bundle_path, sizeof(hit->bundle_path), "%s", path);
+                    hit->bundle = true;
+                    found = true;
+                }
+            }
+        }
+        ns_str_free(user_apps);
+        ns_str_free(home);
+    }
+#endif
     const char *sources[2] = {"share/nscode", "nscode"};
     for (i32 i = 0; i < 2 && !found; i++) {
         for (i32 j = 0; j < 2 && !found; j++) {

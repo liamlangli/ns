@@ -1,19 +1,22 @@
 #!/bin/sh
 # Build and install every nscode project that has an ns.mod.
 #
-#   nscode_apps.sh build   NS BINDIR   build each app and copy it beside NS
-#   nscode_apps.sh install NS ROOT     the same into ROOT/bin, with its source
-#                                      under ROOT/share/nscode/<project>
+#   nscode_apps.sh build   NS BINDIR           build each app and copy it beside NS
+#   nscode_apps.sh install NS ROOT [APPDIR]   install binaries into ROOT/bin,
+#                                             .app bundles into APPDIR (and remove
+#                                             any legacy .app in ROOT/bin), and
+#                                             source under ROOT/share/nscode/<project>
 #
 # An app is what `ns build` writes for its manifest: bin/<name>.app on Darwin,
 # bin/<name>.AppImage or bin/<name> elsewhere. A project that keeps an
 # executable launcher named after its manifest at its root (ns_tex) installs
 # that launcher instead of building. `ns <word>` finds either one by the name
-# ns_<word> or <word> beside ns.
+# ns_<word> or <word> beside ns or in APPDIR (/Applications on Darwin).
 set -eu
 mode=${1:?mode}
 ns=${2:?ns executable}
 dest=${3:?destination}
+appdir=${4:-}
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 
 case "$mode" in
@@ -56,7 +59,24 @@ for manifest in "$repo"/nscode/*/ns.mod; do
                 continue
             fi
             if [ -e "$artifact" ]; then
-                replace "$artifact" "$bindir/$(basename "$artifact")"
+                base=$(basename "$artifact")
+                if [ "$mode" = install ]; then
+                    case "$base" in
+                    *.app)
+                        rm -rf "$bindir/$base"
+                        if [ -n "$appdir" ]; then
+                            mkdir -p "$appdir"
+                            replace "$artifact" "$appdir/$base"
+                            printf '  INSTALL %s/%s\n' "$appdir" "$base"
+                        fi
+                        ;;
+                    *)
+                        replace "$artifact" "$bindir/$base"
+                        ;;
+                    esac
+                else
+                    replace "$artifact" "$bindir/$base"
+                fi
                 found=1
                 break
             fi

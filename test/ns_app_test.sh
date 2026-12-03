@@ -122,6 +122,21 @@ EOF
         i=$((i + 1))
     done
     [ "$(cat "$tmp/win.out" 2>/dev/null)" = "$tmp/work/sub|$tmp/work/sub" ] || fail "ns win bundle got '$(cat "$tmp/win.out" 2>/dev/null)'"
+
+    mkdir -p "$tmp/apps/ns_sysapp.app/Contents/MacOS"
+    cat > "$tmp/apps/ns_sysapp.app/Contents/MacOS/ns_sysapp" <<EOF
+#!/bin/sh
+printf '%s|%s\n' "\$*" "\$NS_ARG0" > "$tmp/sysapp.tmp"
+mv "$tmp/sysapp.tmp" "$tmp/sysapp.out"
+EOF
+    chmod +x "$tmp/apps/ns_sysapp.app/Contents/MacOS/ns_sysapp"
+    NS_APP_INSTALL_DIR="$tmp/apps" "$sdk_ns" sysapp sub >/dev/null 2>&1
+    i=0
+    while [ ! -f "$tmp/sysapp.out" ] && [ "$i" -lt 50 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    [ "$(cat "$tmp/sysapp.out" 2>/dev/null)" = "$tmp/work/sub|$tmp/work/sub" ] || fail "ns sysapp bundle got '$(cat "$tmp/sysapp.out" 2>/dev/null)'"
 fi
 
 echo "ns app fallback: passed"
