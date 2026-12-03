@@ -102,15 +102,20 @@ fn fit_alloc(words: i32, label: str) u64 {
     return gpu_malloc((words * 4) as u64, GPU_MEM_SHARED, label)
 }
 
+fn upload_frame_rgb(data: [u8], frame: i32, side: i32, rgb: [i32], dest: u64) {
+    let pixels = side * side
+    let offset = frame_offset(data, frame, side) + 64
+    for px in 0 to pixels {
+        let j = offset + px * 3
+        rgb[px] = (data[j] as i32) | ((data[j + 1] as i32) << 8) | ((data[j + 2] as i32) << 16)
+    }
+    gpu_write(dest, rgb, (pixels * 4) as u64)
+}
+
 fn upload_all_rgb(data: [u8], frames: i32, side: i32, rgb: [i32], dest: u64) {
     let pixels = side * side
     for frame in 0 to frames {
-        let offset = 72 + frame * (64 + pixels * 3)
-        for px in 0 to pixels {
-            let j = offset + px * 3
-            rgb[px] = (data[j] as i32) | ((data[j + 1] as i32) << 8) | ((data[j + 2] as i32) << 16)
-        }
-        gpu_write(dest + (frame * pixels * 4) as u64, rgb, (pixels * 4) as u64)
+        upload_frame_rgb(data, frame, side, rgb, dest + (frame * pixels * 4) as u64)
         if frame % 4 == 3 { gpu_commit() }
     }
     gpu_wait_idle()
@@ -127,6 +132,30 @@ fn pick_extra_neighbour(frame: i32, other: i32, frames: i32, step: i32) i32 {
     return other
 }
 
+fn room_seed_neighbour(poses: [f32], frames: i32, frame: i32, exclude: i32, fallback: i32) i32 {
+    let at = frame * 16
+    let best = 1.0
+    let selected = fallback
+    for f in 0 to frames {
+        if f == frame || f == exclude { continue }
+        let q = f * 16
+        let heading = poses[at + 6] * poses[q + 6] + poses[at + 7] * poses[q + 7] + poses[at + 8] * poses[q + 8]
+        if heading < 0.82 { continue }
+        let dx = poses[at + 9] - poses[q + 9]
+        let dy = poses[at + 10] - poses[q + 10]
+        let dz = poses[at + 11] - poses[q + 11]
+        let d2 = dx * dx + dy * dy + dz * dz
+        if d2 < 0.0025 || d2 > 0.64 { continue }
+        let baseline = (sqrt(d2 as f64) as f32) - 0.22
+        let cost = baseline * baseline + (1.0 - heading) * 0.75
+        if cost < best {
+            best = cost
+            selected = f
+        }
+    }
+    return selected
+}
+
 fn seed_gpu(data: [u8], values: [f32], init_n: i32, side: i32, frames: i32, model_buf: u64, rgb_buf: u64, detail: bool, orig_poses: [f32]) bool {
     let kernel = gpu_shader_compute(cs_seed_depth).resource_id
     if kernel == 0u { return false }
@@ -135,6 +164,7 @@ fn seed_gpu(data: [u8], values: [f32], init_n: i32, side: i32, frames: i32, mode
     let pixels = side * side
     let views = init_n / (grid * grid)
     let neighbours = 1
+    let room = room_capture(data)
     if frames >= 3 { neighbours = 2 }
     let step = 1
     if frames >= 16 {
@@ -159,8 +189,12 @@ fn seed_gpu(data: [u8], values: [f32], init_n: i32, side: i32, frames: i32, mode
         if other >= frames { other = frame - step }
         if other < 0 { other = frame - 1 }
         if other < 0 { other = frame + 1 }
+        if room { other = room_seed_neighbour(orig_poses, frames, frame, -1, other) }
         let extra = other
-        if neighbours == 2 { extra = pick_extra_neighbour(frame, other, frames, step) }
+        if neighbours == 2 {
+            extra = pick_extra_neighbour(frame, other, frames, step)
+            if room { extra = room_seed_neighbour(orig_poses, frames, frame, other, extra) }
+        }
         let p = frame_pose(data, frame, side)
         let q = frame_pose(data, other, side)
         for k in 0 to 16 {
@@ -221,9 +255,13 @@ fn seed_gpu(data: [u8], values: [f32], init_n: i32, side: i32, frames: i32, mode
     return ok
 }
 
-fn dispatch_fit(tile_shader: u32, adam_shader: u32, buf: [u64], args: [f32], p: [f32], side: i32, frame_index: i32, gain: [f32], bias: [f32], n: i32, pairs: i32, step: i32, pos_rate_scale: f32, color_rate_scale: f32, sh1_scale: f32) i32 {
+fn dispatch_fit(tile_shader: u32, adam_shader: u32, buf: [u64], args: [f32], p: [f32], side: i32, frame_index: i32, gain: [f32], bias: [f32], n: i32, pairs: i32, step: i32, pos_rate_scale: f32, color_rate_scale: f32, sh1_scale: f32, depth_grad: [f32]) i32 {
     let tiles = (side / 8) * (side / 8)
-    gpu_write(buf[PROJECTION], projected, (n * PROJ_FLOATS * 4) as u64)
+    let projection_bytes = (n * PROJ_FLOATS * 4) as u64
+    gpu_write(buf[PROJECTION], projected, projection_bytes)
+    if depth_grad.len > 0 {
+        gpu_write(buf[PROJECTION] + projection_bytes, depth_grad, (n * 4) as u64)
+    }
     gpu_write(buf[TILE_OFFSETS], tile_start, ((tiles + 1) * 4) as u64)
     gpu_write(buf[SPLAT_OFFSETS], splat_start, ((n + 1) * 4) as u64)
     if pairs > 0 {
@@ -263,6 +301,7 @@ fn dispatch_fit(tile_shader: u32, adam_shader: u32, buf: [u64], args: [f32], p: 
     if groups_x < groups { args[21] = groups_x as f32 }
     args[22] = color_rate_scale
     args[23] = side as f32
+    if depth_grad.len > 0 { args[23] = -args[23] }
     gpu_set_shader(adam_shader)
     gpu_set_root_data(args, 96ul)
     gpu_set_storage_at(0, buf[PARAMS])
@@ -565,6 +604,9 @@ let fit_adam_shader = 0u
 let fit_buf = [u64](13)
 let fit_capacity = 0
 let fit_values = [f32](0)
+let fit_room_data = [u8](0)
+let fit_room_rgb = [i32](0)
+let fit_depth_grad = [f32](0)
 let fit_first = [f32](0)
 let fit_second = [f32](0)
 let fit_poses = [f32](0)
@@ -624,6 +666,9 @@ fn fit_cleanup() {
         fit_adam_shader = 0u
     }
     fit_values = [f32](0)
+    fit_room_data = [u8](0)
+    fit_room_rgb = [i32](0)
+    fit_depth_grad = [f32](0)
     fit_first = [f32](0)
     fit_second = [f32](0)
     fit_poses = [f32](0)
@@ -678,12 +723,33 @@ fn fit_begin(data: [u8], values: [f32], init_n: i32, side: i32, frames: i32, det
     fit_detail = detail
     fit_pixels = side * side
     fit_tiles = fit_pixels / 64
+    let room = room_capture(data)
+    fit_poses = [f32](frames * 16)
+    fit_orig_poses = [f32](frames * 16)
+    for f in 0 to frames {
+        let fp = frame_pose(data, f, side)
+        for k in 0 to 16 {
+            fit_poses[f * 16 + k] = fp[k]
+            fit_orig_poses[f * 16 + k] = fp[k]
+        }
+    }
+    if room {
+        fit_room_data = data
+        fit_room_rgb = [i32](fit_pixels)
+        let lidar_n = seed_room(data, values, fit_orig_poses, frames)
+        if lidar_n >= 32 {
+            fit_n = lidar_n
+            fit_depth_grad = [f32](MAX_SPLATS)
+        }
+    }
     let sizes = [i32](10)
     sizes[PARAMS] = MAX_SPLATS * SPLAT_FLOATS
     sizes[PROJECTION] = MAX_SPLATS * PROJ_FLOATS
+    if fit_depth_grad.len > 0 { sizes[PROJECTION] = sizes[PROJECTION] + MAX_SPLATS }
     sizes[TILE_OFFSETS] = fit_tiles + 1
     sizes[SPLAT_OFFSETS] = MAX_SPLATS + 1
     sizes[RGB] = frames * fit_pixels
+    if fit_depth_grad.len > 0 { sizes[RGB] = fit_pixels }
     sizes[LOSS] = fit_tiles * 7
     sizes[FIRST] = MAX_SPLATS * SPLAT_FLOATS
     sizes[SECOND] = MAX_SPLATS * SPLAT_FLOATS
@@ -704,8 +770,6 @@ fn fit_begin(data: [u8], values: [f32], init_n: i32, side: i32, frames: i32, det
         gpu_write(fit_buf[SECOND], fit_second, (fit_second.len * 4) as u64)
         gpu_write(fit_buf[STATS], grad_stats, (grad_stats.len * 4) as u64)
     }
-    fit_poses = [f32](frames * 16)
-    fit_orig_poses = [f32](frames * 16)
     fit_exp_gain = [f32](frames * 3)
     fit_exp_bias = [f32](frames * 3)
     fit_exp_m = [f32](frames * 6)
@@ -713,20 +777,25 @@ fn fit_begin(data: [u8], values: [f32], init_n: i32, side: i32, frames: i32, det
     fit_pose_m = [f32](frames * 6)
     fit_pose_v = [f32](frames * 6)
     for f in 0 to frames {
-        let fp = frame_pose(data, f, side)
-        for k in 0 to 16 {
-            fit_poses[f * 16 + k] = fp[k]
-            fit_orig_poses[f * 16 + k] = fp[k]
-        }
         for c in 0 to 3 { fit_exp_gain[f * 3 + c] = 1.0 }
     }
     let cam = frame_pose(data, 0, side)
     scale_intrinsics(cam, side, SIDE)
     for k in 0 to 16 { fit_camera[k] = cam[k] }
-    let rgb = [i32](fit_pixels)
     if ok {
-        upload_all_rgb(data, frames, side, rgb, fit_buf[RGB])
-        ok = seed_gpu(data, fit_values, fit_n, side, frames, fit_buf[PARAMS], fit_buf[RGB], detail, fit_orig_poses)
+        if fit_depth_grad.len > 0 {
+            gpu_write(fit_buf[PARAMS], fit_values, (fit_n * SPLAT_FLOATS * 4) as u64)
+            gpu_wait_idle()
+        } else {
+            let rgb = [i32](fit_pixels)
+            upload_all_rgb(data, frames, side, rgb, fit_buf[RGB])
+            ok = seed_gpu(data, fit_values, fit_n, side, frames, fit_buf[PARAMS], fit_buf[RGB], detail, fit_orig_poses)
+            if ok && room {
+                gpu_free(fit_buf[RGB])
+                fit_buf[RGB] = fit_alloc(fit_pixels, "Room training RGB keyframe")
+                ok = fit_buf[RGB] != 0ul
+            }
+        }
     }
     if !ok {
         fit_err = "Depth initialization or buffer allocation failed."
@@ -742,6 +811,7 @@ fn fit_begin(data: [u8], values: [f32], init_n: i32, side: i32, frames: i32, det
     fit_losses = [f32](fit_tiles * 7)
     fit_pose_grad = [f32](POSE_GROUPS_CAP * 6)
     print(`Metal training: {side} x {side}, {fit_n} initial Gaussians, {frames} frames\n`)
+    if fit_depth_grad.len > 0 { print("Room initialized from LiDAR.\n") }
     fit_epochs = 30
     if detail { fit_epochs = 80 }
     if frames < 12 {
@@ -749,6 +819,19 @@ fn fit_begin(data: [u8], values: [f32], init_n: i32, side: i32, frames: i32, det
         if detail { target_steps = 640 }
         let min_epochs = (target_steps + frames - 1) / frames
         if min_epochs > fit_epochs { fit_epochs = min_epochs }
+    }
+    if room {
+        let steps = 720
+        let min_epochs = 8
+        let max_epochs = 45
+        if detail {
+            steps = 1440
+            min_epochs = 12
+            max_epochs = 90
+        }
+        fit_epochs = (steps + frames - 1) / frames
+        if fit_epochs < min_epochs { fit_epochs = min_epochs }
+        if fit_epochs > max_epochs { fit_epochs = max_epochs }
     }
     fit_view_scale_pos = bounded((sqrt(8.0 / (frames as f64)) as f32), 0.65, 1.0)
     fit_view_scale = bounded((sqrt(6.0 / (frames as f64)) as f32), 0.35, 1.0)
@@ -762,6 +845,28 @@ fn fit_begin(data: [u8], values: [f32], init_n: i32, side: i32, frames: i32, det
     fit_last_mse_e6 = 0
     fit_active = true
     return true
+}
+
+fn room_depth_gradients(data: [u8], frame: i32, active: i32, n: i32, grad: [f32]) {
+    let offset = frame_offset(data, frame, SIDE) + 64 + CHANNELS
+    let stride = (SIDE / ROOM_DEPTH_SIDE) as f32
+    for s in 0 to n { grad[s] = 0 }
+    for i in 0 to active {
+        let s = depth_order[i]
+        let at = s * PROJ_FLOATS
+        let x = projected[at] + 0.5
+        let y = projected[at + 1] + 0.5
+        if x < 0 || x >= SIDE || y < 0 || y >= SIDE { continue }
+        let sample = room_depth(data, offset, (x / stride) as i32, (y / stride) as i32)
+        let mm = sample & 32767
+        if mm < 200 || mm > 8000 { continue }
+        let error = projected[at + 2] - (mm as f32) * 0.001
+        // Ignore likely occlusions and inconsistent measurements at depth edges.
+        if error < -0.18 || error > 0.12 { continue }
+        let weight = 0.0025
+        if sample >= 32768 { weight = 0.005 }
+        grad[s] = weight * bounded(error, -0.04, 0.04)
+    }
 }
 
 // Advance training by one view: returns 0 mid-epoch, 1 at epoch end, 2 when done, -1 on error.
@@ -796,6 +901,7 @@ fn fit_step() i32 {
         if fit_epochs > 1 { progress = (fit_epoch as f32) / ((fit_epochs - 1) as f32) }
         let cos_w = 0.5 * (1.0 + (cos((progress * 3.14159265) as f64) as f32))
         fit_pos_rate_scale = (0.10 + 0.90 * cos_w) * fit_view_scale_pos
+        if fit_depth_grad.len > 0 && fit_epoch < 2 { fit_pos_rate_scale = fit_pos_rate_scale * 0.25 }
         fit_col_rate_scale = (0.20 + 0.80 * cos_w) * fit_view_scale
         fit_pose_decay = 0.15 + 0.85 * cos_w
         fit_sh1_scale = 1.0
@@ -833,7 +939,13 @@ fn fit_step() i32 {
         }
     }
     let bytes = (fit_n * SPLAT_FLOATS * 4) as u64
-    let groups = dispatch_fit(fit_tile_shader, fit_adam_shader, fit_buf, fit_args, fit_frame_p, fit_side, frame, fit_frame_gain, fit_frame_bias, fit_n, pairs, fit_epoch * fit_frames + fit_frame_cursor + 1, fit_pos_rate_scale, fit_col_rate_scale, fit_sh1_scale)
+    let rgb_frame = frame
+    if fit_room_data.len > 0 {
+        upload_frame_rgb(fit_room_data, frame, fit_side, fit_room_rgb, fit_buf[RGB])
+        rgb_frame = 0
+    }
+    if fit_depth_grad.len > 0 { room_depth_gradients(fit_room_data, frame, active, fit_n, fit_depth_grad) }
+    let groups = dispatch_fit(fit_tile_shader, fit_adam_shader, fit_buf, fit_args, fit_frame_p, fit_side, rgb_frame, fit_frame_gain, fit_frame_bias, fit_n, pairs, fit_epoch * fit_frames + fit_frame_cursor + 1, fit_pos_rate_scale, fit_col_rate_scale, fit_sh1_scale, fit_depth_grad)
     let ok = gpu_read(fit_buf[PARAMS], fit_values, bytes) && gpu_read(fit_buf[LOSS], fit_losses, (fit_tiles * 28) as u64)
     if !ok {
         fit_err = "Training buffer allocation, tile capacity or readback failed."
@@ -844,7 +956,7 @@ fn fit_step() i32 {
         fit_frame_steps[frame] = fit_frame_steps[frame] + 1
         let fstep = fit_frame_steps[frame]
         update_exposure(fit_losses, fit_tiles, fit_exp_gain, fit_exp_bias, fit_exp_m, fit_exp_v, frame, fstep)
-        if fit_epoch >= fit_pose_warmup && gpu_read(fit_buf[POSE_GRAD], fit_pose_grad, (groups * 24) as u64) {
+        if fit_depth_grad.len == 0 && fit_epoch >= fit_pose_warmup && gpu_read(fit_buf[POSE_GRAD], fit_pose_grad, (groups * 24) as u64) {
             update_pose(fit_pose_grad, groups, fit_poses, fit_orig_poses, fit_pose_m, fit_pose_v, frame, fstep, fit_pose_decay)
         }
     }

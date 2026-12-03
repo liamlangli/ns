@@ -25,6 +25,57 @@ static f64 view_pointer_y[VIEW_POINTER_SLOTS];
 static ns_bool view_pointer_known[VIEW_POINTER_SLOTS];
 static i32 view_requested_frames;
 static i32 view_fps;
+static view_overlay_sink view_overlay_receive;
+static i32 view_overlay_pending_action;
+static char *view_overlay_pending_value;
+static char *view_overlay_polled_value;
+
+void view_overlay_register(view_overlay_sink sink) {
+    if (view_overlay_receive == sink) return;
+    view_overlay_receive = sink;
+    view_overlay_pending_action = 0;
+    free(view_overlay_pending_value);
+    view_overlay_pending_value = NULL;
+}
+
+void view_overlay_send_action(i32 action) {
+    view_overlay_send_value(action, NULL);
+}
+
+void view_overlay_send_value(i32 action, const char *value) {
+    if (!view_overlay_receive) return;
+    char *copy = NULL;
+    if (value) {
+        size_t size = strlen(value) + 1;
+        copy = malloc(size);
+        if (!copy) return;
+        memcpy(copy, value, size);
+    }
+    free(view_overlay_pending_value);
+    view_overlay_pending_value = copy;
+    view_overlay_pending_action = action;
+}
+
+ns_bool view_overlay_available(void) {
+    return view_overlay_receive != NULL;
+}
+
+i32 view_overlay_poll_action(void) {
+    i32 action = view_overlay_pending_action;
+    view_overlay_pending_action = 0;
+    free(view_overlay_polled_value);
+    view_overlay_polled_value = view_overlay_pending_value;
+    view_overlay_pending_value = NULL;
+    return action;
+}
+
+const char *view_overlay_action_value(void) {
+    return view_overlay_polled_value ? view_overlay_polled_value : "";
+}
+
+void view_overlay_publish(i32 mode, const char *status, const char *badge, f64 progress) {
+    if (view_overlay_receive) view_overlay_receive(mode, status, badge, progress);
+}
 
 void view_request_frame(view *v, i32 frames) {
     if (!v || frames <= 0) return;

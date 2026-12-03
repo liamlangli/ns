@@ -1,3 +1,4 @@
+use camera
 use gpu
 use std
 use shader
@@ -150,6 +151,47 @@ fn fs_cap_splat(input: splat_vertex) float4 {
     return float4 { input.color.x * alpha, input.color.y * alpha, input.color.z * alpha, alpha }
 }
 
+struct camera_vertex {
+    position: float4,
+    uv: float2
+}
+
+fn vs_cap_camera() camera_vertex {
+    let id = shader_vertex_id()
+    let x = 0.0
+    let y = 0.0
+    if id == 1 { x = 2.0 }
+    if id == 2 { y = 2.0 }
+    return camera_vertex { float4 { 2.0 * x - 1.0, 1.0 - 2.0 * y, 0.5, 1.0 }, float2 { x, y } }
+}
+
+fn fs_cap_camera(input: camera_vertex) float4 {
+    let zoom = shader_root_f32(2)
+    // The rear sensor arrives in landscape. This is the same portrait mapping
+    // and optical crop used by the calibrated RGB/depth capture.
+    let uv = float2 { 0.5 + (input.uv.y - 0.5) / zoom, 0.5 - (input.uv.x - 0.5) / zoom }
+    let cp = shader_sample_mask(uv)
+    let y = (shader_sample_texture(uv).x - shader_root_f32(3)) * shader_root_f32(4)
+    let cb = (cp.x - 128.0 / 255.0) * shader_root_f32(5)
+    let cr = (cp.y - 128.0 / 255.0) * shader_root_f32(5)
+    let r = y + shader_root_f32(6) * cr
+    let g = y - shader_root_f32(7) * cb - shader_root_f32(8) * cr
+    let b = y + shader_root_f32(9) * cb
+    return float4 { bounded(r, 0, 1), bounded(g, 0, 1), bounded(b, 0, 1), 1.0 }
+}
+
+lit CAMERA_PREVIEW_WIDTH = 1080
+lit CAMERA_PREVIEW_HEIGHT = 1440
+let live_preview_configured = false
+let live_preview_ready = false
+let live_preview_atlas = 0
+let live_preview_tex = 0u
+let live_luma = 0u
+let live_chroma = 0u
+let live_shader = 0u
+let live_info = [f32](9)
+let live_args = [f32](10)
+
 let scene_tex = 0u
 let scene_atlas = 0
 let preview_tex = [u32](3)
@@ -186,6 +228,41 @@ fn viewer_release() {
     if order_buffer != 0ul { gpu_free(order_buffer) }
     if instance_buffer != 0ul { gpu_free(instance_buffer) }
     if scene_shader != 0u { gpu_shader_destroy(scene_shader) }
+    if live_luma != 0u { gpu_texture_destroy(live_luma) }
+    if live_chroma != 0u { gpu_texture_destroy(live_chroma) }
+    if live_shader != 0u { gpu_shader_destroy(live_shader) }
+}
+
+fn update_live_preview(r: ref ui_renderer) bool {
+    if !live_preview_configured {
+        live_preview_configured = true
+        if gpu_shader_target() != "msl" { return false }
+        // Reserve IDs. Metal replaces their small placeholders with the
+        // ARFrame's IOSurface planes and retains them until the draw completes.
+        live_luma = gpu_texture_create(1, 1, 1, GPU_PIXELFORMAT_R8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, "camera luma slot")
+        live_chroma = gpu_texture_create(1, 1, 1, GPU_PIXELFORMAT_R8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, "camera chroma slot")
+        live_shader = gpu_shader_graphics(vs_cap_camera, fs_cap_camera).resource_id
+        if live_luma == 0u || live_chroma == 0u || live_shader == 0u { return false }
+        live_preview_tex = gpu_texture_create(CAMERA_PREVIEW_WIDTH, CAMERA_PREVIEW_HEIGHT, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "high-resolution room viewfinder")
+        if live_preview_tex == 0u { return false }
+        live_preview_atlas = ui_atlas_adopt(r, live_preview_tex, CAMERA_PREVIEW_WIDTH, CAMERA_PREVIEW_HEIGHT)
+        if live_preview_atlas == 0 { gpu_texture_destroy(live_preview_tex) }
+    }
+    if live_preview_atlas == 0 || !camera_tracking_room_video(live_luma, live_chroma, live_info, live_info.len) { return false }
+    // The first two root words select the two input textures.
+    live_args[0] = live_luma as f32
+    live_args[1] = live_chroma as f32
+    for i in 1 to live_info.len { live_args[i + 1] = live_info[i] }
+    gpu_pass_begin("Room viewfinder", live_preview_tex, 0u, 0u, 0u, 0u, GPU_LOAD_DONTCARE, 0, 0, 0, 1, GPU_DEPTH_CLEAR)
+    gpu_set_viewport(0, 0, CAMERA_PREVIEW_WIDTH, CAMERA_PREVIEW_HEIGHT)
+    gpu_set_scissor(0, 0, CAMERA_PREVIEW_WIDTH, CAMERA_PREVIEW_HEIGHT)
+    gpu_set_shader(live_shader)
+    gpu_set_state(scene_state)
+    gpu_set_root_data(live_args, 40ul)
+    gpu_draw_vertices(0, 3, 1)
+    gpu_pass_end()
+    live_preview_ready = true
+    return true
 }
 
 fn update_preview(data: [u8]) {

@@ -30,16 +30,15 @@ fn main() i32 {
         return 1
     }
     let started = os_time_us()
-    let data = read_blob(input, 8 + MAX_FRAMES * FRAME_BYTES)
-    if data.len < 8 || (get_word(data, 0) != CAP_MAGIC && get_word(data, 0) != OLD_CAP) {
+    let data = read_blob(input, CAPTURE_LIMIT)
+    let side = capture_side(data)
+    if side == 0 {
         print("Invalid capture header or size\n")
         return 1
     }
-    let side = SIDE
-    if get_word(data, 0) == OLD_CAP { side = 64 }
-    let count = get_word(data, 4) as i32
-    if count < 2 || count > MAX_FRAMES || data.len != 8 + count * (64 + side * side * 3) {
-        print("Expected 2 to 48 complete frames\n")
+    let count = capture_count(data, side)
+    if count < 2 {
+        print("Expected at least 2 complete keyframes\n")
         return 1
     }
     for i in 0 to count {
@@ -59,7 +58,13 @@ fn main() i32 {
     for k in 0 to final_values.len { final_values[k] = values[k] }
     let camera = frame_pose(data, 0, side)
     scale_intrinsics(camera, side, SIDE)
-    let bytes = pack_model(camera, final_values)
+    let path = capture_path_poses(data, count)
+    let bytes = [u8](0)
+    if path.len > 0 {
+        bytes = pack_room_model(camera, final_values, path)
+    } else {
+        bytes = pack_model(camera, final_values)
+    }
     if os_write_file_bytes_atomic(output, bytes, bytes.len) != 1 {
         print("Cannot write model\n")
         return 1

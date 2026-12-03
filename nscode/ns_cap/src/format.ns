@@ -3,15 +3,22 @@ use os
 
 lit SIDE = 384
 lit CHANNELS = SIDE * SIDE * 3
-lit FRAME_BYTES = 64 + CHANNELS
 lit MAX_FRAMES = 48
+lit ROOM_MAX_FRAMES = 120
+lit ROOM_DEPTH_SIDE = 64
+lit ROOM_SAMPLE_BYTES = CHANNELS + ROOM_DEPTH_SIDE * ROOM_DEPTH_SIDE * 2
+lit ROOM_FRAME_BYTES = 68 + ROOM_SAMPLE_BYTES
+lit CAPTURE_LIMIT = 8 + ROOM_MAX_FRAMES * ROOM_FRAME_BYTES
 lit MAX_SPLATS = 131072
 lit SPLAT_FLOATS = 24
 lit OLD_CAP = 0x31504143u
 lit CAP_MAGIC = 0x32504143u
+lit ROOM_CAP_MAGIC = 0x33504143u
 lit OLD_MODEL = 0x3153474eu
 lit MODEL_MAGIC = 0x3253474eu
 lit MODEL3_MAGIC = 0x3353474eu
+lit ROOM_MODEL_MAGIC = 0x3453474eu
+lit PATH_WORDS = 17
 
 fn put_word(b: [u8], at: i32, word: u32) {
     for j in 0 to 4 {
@@ -56,9 +63,49 @@ fn read_blob(path: str, limit: i32) [u8] {
     return bytes
 }
 
+fn capture_side(data: [u8]) i32 {
+    if data.len < 8 { return 0 }
+    let magic = get_word(data, 0)
+    if magic == OLD_CAP { return 64 }
+    if magic == CAP_MAGIC || magic == ROOM_CAP_MAGIC { return SIDE }
+    return 0
+}
+
+fn room_capture(data: [u8]) bool {
+    return data.len >= 8 && get_word(data, 0) == ROOM_CAP_MAGIC
+}
+
+fn frame_offset(data: [u8], index: i32, side: i32) i32 {
+    if room_capture(data) { return 8 + index * ROOM_FRAME_BYTES }
+    return 8 + index * (64 + side * side * 3)
+}
+
+fn frame_time(data: [u8], index: i32) u32 {
+    return get_word(data, 8 + index * ROOM_FRAME_BYTES + 64 + ROOM_SAMPLE_BYTES)
+}
+
+fn capture_count(data: [u8], side: i32) i32 {
+    if side == 0 { return 0 }
+    let room = room_capture(data)
+    let limit = MAX_FRAMES
+    if room { limit = ROOM_MAX_FRAMES }
+    let count = get_word(data, 4)
+    if count < 1u || count > limit as u32 || data.len != frame_offset(data, count as i32, side) { return 0 }
+    if room {
+        let previous_time = frame_time(data, 0)
+        if previous_time != 0u { return 0 }
+        for i in 1 to count as i32 {
+            let time = frame_time(data, i)
+            if time <= previous_time { return 0 }
+            previous_time = time
+        }
+    }
+    return count as i32
+}
+
 fn frame_pose(data: [u8], index: i32, side: i32) [f32] {
     let p = [f32](16)
-    if get_values(data, 8 + index * (64 + side * side * 3), p) && valid_pose(p, side) {
+    if get_values(data, frame_offset(data, index, side), p) && valid_pose(p, side) {
         return p
     }
     return [f32](0)
@@ -92,12 +139,25 @@ fn pack_model(p: [f32], values: [f32]) [u8] {
     return bytes
 }
 
+fn pack_room_model(p: [f32], values: [f32], path: [f32]) [u8] {
+    let end = 72 + 4 * values.len
+    let bytes = [u8](end + 4 + path.len * 4)
+    put_word(bytes, 0, ROOM_MODEL_MAGIC)
+    put_word(bytes, 4, (values.len / SPLAT_FLOATS) as u32)
+    put_values(bytes, 8, p)
+    put_values(bytes, 72, values)
+    put_word(bytes, end, (path.len / PATH_WORDS) as u32)
+    put_values(bytes, end + 4, path)
+    return bytes
+}
+
 fn model_version(bytes: [u8]) i32 {
     if bytes.len < 72 { return 0 }
     let magic = get_word(bytes, 0)
     if magic == OLD_MODEL { return 1 }
     if magic == MODEL_MAGIC { return 2 }
     if magic == MODEL3_MAGIC { return 3 }
+    if magic == ROOM_MODEL_MAGIC { return 4 }
     return 0
 }
 
@@ -105,12 +165,33 @@ fn model_count(bytes: [u8]) i32 {
     let ver = model_version(bytes)
     if ver == 0 { return 0 }
     let n = get_word(bytes, 4)
+    if n < 1u || n > MAX_SPLATS as u32 { return 0 }
     let stride = 32
-    if ver == 3 { stride = SPLAT_FLOATS * 4 }
-    if n < 1u || n > MAX_SPLATS as u32 || bytes.len != 72 + stride * (n as i32) {
+    if ver >= 3 { stride = SPLAT_FLOATS * 4 }
+    let end = 72 + stride * (n as i32)
+    if ver == 4 {
+        if bytes.len < end + 4 { return 0 }
+        let count = get_word(bytes, end)
+        if count < 2u || count > ROOM_MAX_FRAMES as u32 || bytes.len != end + 4 + (count as i32) * PATH_WORDS * 4 { return 0 }
+    } else if bytes.len != end {
         return 0
     }
     return n as i32
+}
+
+fn model_path(bytes: [u8], n: i32) [f32] {
+    let start = 72 + n * SPLAT_FLOATS * 4 + 4
+    let path = [f32]((bytes.len - start) / 4)
+    let pose = [f32](16)
+    if !get_values(bytes, start, path) { return [f32](0) }
+    for i in 0 to path.len / PATH_WORDS {
+        let at = i * PATH_WORDS
+        if i == 0 && path[at + 16] != 0 { return [f32](0) }
+        if i > 0 && path[at + 16] <= path[at - 1] { return [f32](0) }
+        for k in 0 to 16 { pose[k] = path[at + k] }
+        if !valid_pose(pose, SIDE) { return [f32](0) }
+    }
+    return path
 }
 
 fn scale_intrinsics(p: [f32], source_side: i32, to_side: i32) {

@@ -12,6 +12,7 @@ struct NSGeneratedApp: App {
             #if os(iOS) || os(visionOS)
             NSGameView()
                 .ignoresSafeArea()
+                // NS_PROJECT_IOS_OVERLAY
                 #if os(visionOS)
                 .modifier(NSImmersiveControl())
                 #endif

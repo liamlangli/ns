@@ -996,6 +996,54 @@ static ns_bool ns_xcode_append_app_enter(ns_xcode_buffer *out, const ns_project_
         "\n", spec->link_emu ? "NS_PATCH_MODE_EMU" : "NS_PATCH_MODE_EVAL");
 }
 
+static ns_bool ns_xcode_append_file(ns_xcode_buffer *out, const char *path) {
+    FILE *input = fopen(path, "rb");
+    if (!input) return false;
+    char chunk[4096];
+    size_t count;
+    ns_bool ok = true;
+    while ((count = fread(chunk, 1, sizeof(chunk), input)) != 0) {
+        if (!ns_xcode_buffer_append_len(out, chunk, count)) {
+            ok = false;
+            break;
+        }
+    }
+    if (ferror(input)) ok = false;
+    if (fclose(input) != 0) ok = false;
+    return ok;
+}
+
+// An optional project view shares the existing Swift source build entry so
+// adding or removing the overlay does not replace the user's Xcode project.
+static ns_bool ns_xcode_add_ios_overlay(const ns_project_spec *spec, const char *swift) {
+    char *root = ns_xcode_str_dup(spec->root);
+    char *overlay = root ? ns_xcode_path_join(root, "apple/NSAppOverlay.swift") : NULL;
+    free(root);
+    if (!overlay) return false;
+    if (!ns_xcode_file_exists(overlay)) {
+        free(overlay);
+        return true;
+    }
+
+    ns_xcode_buffer base = {0};
+    ns_xcode_buffer result = {0};
+    const char marker[] = "                // NS_PROJECT_IOS_OVERLAY";
+    ns_bool ok = ns_xcode_append_file(&base, swift) && base.data;
+    const char *slot = ok ? strstr(base.data, marker) : NULL;
+    ok = slot && ns_xcode_buffer_append_len(&result, base.data, (size_t)(slot - base.data)) &&
+         ns_xcode_buffer_append(&result, "                #if os(iOS)\n                .overlay { NSAppOverlay() }\n                #endif") &&
+         ns_xcode_buffer_append(&result, slot + sizeof(marker) - 1) &&
+         ns_xcode_buffer_append(&result, "\n#if os(iOS)\n") &&
+         ns_xcode_append_file(&result, overlay) &&
+         ns_xcode_buffer_append(&result, "\n#endif\n") &&
+         ns_xcode_write(swift, result.data, result.len, true);
+    if (!ok) fprintf(stderr, "project: could not add SwiftUI overlay %s\n", overlay);
+    ns_xcode_buffer_free(&base);
+    ns_xcode_buffer_free(&result);
+    free(overlay);
+    return ok;
+}
+
 static ns_bool ns_xcode_write_app_sources(const ns_project_spec *spec, const char *managed_root, const char *runtime_root) {
     ns_bool link_native = spec->link_native;
     ns_bool link_emu = spec->link_emu;
@@ -1008,6 +1056,13 @@ static ns_bool ns_xcode_write_app_sources(const ns_project_spec *spec, const cha
         "#include <TargetConditionals.h>\n"
         "#if TARGET_OS_IOS || TARGET_OS_TV || (defined(TARGET_OS_VISION) && TARGET_OS_VISION)\n"
         "void view_ios_set_host_view(void * _Nonnull view);\n"
+        "#if TARGET_OS_IOS\n"
+        "void view_overlay_register(void (* _Nullable sink)(int, const char * _Nonnull, const char * _Nonnull, double));\n"
+        "void view_overlay_send_action(int action);\n"
+        "void view_overlay_send_value(int action, const char * _Nonnull value);\n"
+        "int camera_tracking_room_views(void);\n"
+        "int camera_tracking_room_view(void);\n"
+        "#endif\n"
         "int gpu_metal_import_pixel_plane(unsigned int slot, void * _Nonnull pixel, int plane, const char * _Nullable name);\n"
         "#endif\n"
         "#if TARGET_OS_VISION\n"
@@ -1165,6 +1220,7 @@ static ns_bool ns_xcode_write_app_sources(const ns_project_spec *spec, const cha
     char *header = sources ? ns_xcode_path_join(sources, "NSBridge.h") : NULL;
     char *bridge = sources ? ns_xcode_path_join(sources, "NSBridge.c") : NULL;
     ns_bool ok = swift && header && bridge && ns_xcode_copy_feature(runtime_root, managed_root, "src", "Sources", "NSApp.swift") &&
+                 ns_xcode_add_ios_overlay(spec, swift) &&
                  ns_xcode_write(header, bridge_header, sizeof(bridge_header) - 1, true) &&
                  ns_xcode_write(bridge, bridge_text.data, bridge_text.len, true);
     free(bridge_text.data);

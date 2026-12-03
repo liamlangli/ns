@@ -1,0 +1,80 @@
+use std
+
+lit FPS_PITCH_LIMIT: f32 = 1.45
+lit FPS_JOY_DEADZONE: f64 = 0.08
+lit FPS_LOOK_RADIANS: f64 = 2.4
+
+fn fps_extract_pose(pose: [f32], pos: [f32], angles: [f32]) {
+    for i in 0 to 3 { pos[i] = pose[9 + i] }
+    let fx = -pose[6]
+    let fy = -pose[7]
+    let fz = -pose[8]
+    angles[1] = bounded(asin(bounded(fy, -1.0, 1.0) as f64) as f32, -FPS_PITCH_LIMIT, FPS_PITCH_LIMIT)
+    if fx * fx + fz * fz > 0.0001 {
+        angles[0] = atan2(fx as f64, (-fz) as f64) as f32
+    } else {
+        angles[0] = atan2(pose[2] as f64, pose[0] as f64) as f32
+    }
+}
+
+fn fps_build_camera(initial: [f32], pos: [f32], yaw: f32, pitch: f32, out: [f32]) {
+    let sy = sin(yaw as f64) as f32
+    let cy = cos(yaw as f64) as f32
+    let sp = sin(pitch as f64) as f32
+    let cp = cos(pitch as f64) as f32
+    out[0] = cy
+    out[1] = 0.0
+    out[2] = sy
+    out[3] = -sp * sy
+    out[4] = cp
+    out[5] = sp * cy
+    out[6] = -cp * sy
+    out[7] = -sp
+    out[8] = cp * cy
+    for i in 0 to 3 { out[9 + i] = pos[i] }
+    for i in 12 to 16 { out[i] = initial[i] }
+}
+
+fn fps_joystick_clamp(dx: f64, dy: f64, max_travel: f64, out_axis: [f64]) {
+    let span = max_travel
+    if span < 1.0 { span = 1.0 }
+    let nx = dx / span
+    let ny = dy / span
+    let mag = sqrt(nx * nx + ny * ny)
+    if mag > 1.0 {
+        nx = nx / mag
+        ny = ny / mag
+    }
+    out_axis[0] = nx
+    out_axis[1] = ny
+}
+
+fn fps_joystick_response(ax: f64, ay: f64, out_move: [f64]) {
+    let mag = sqrt(ax * ax + ay * ay)
+    if mag <= FPS_JOY_DEADZONE {
+        out_move[0] = 0.0
+        out_move[1] = 0.0
+        return
+    }
+    let clamped = mag
+    if clamped > 1.0 { clamped = 1.0 }
+    let t = (clamped - FPS_JOY_DEADZONE) / (1.0 - FPS_JOY_DEADZONE)
+    let gain = t * (0.35 + 0.65 * t) / mag
+    out_move[0] = ax * gain
+    out_move[1] = -ay * gain
+}
+
+fn fps_step_move(pos: [f32], yaw: f32, strafe: f32, forward: f32, speed: f32, dt: f32) {
+    let sy = sin(yaw as f64) as f32
+    let cy = cos(yaw as f64) as f32
+    pos[0] = pos[0] + (sy * forward + cy * strafe) * speed * dt
+    pos[2] = pos[2] + (-cy * forward + sy * strafe) * speed * dt
+}
+
+fn fps_apply_look(angles: [f32], dx: f64, dy: f64, span: f64) {
+    let s = span
+    if s < 1.0 { s = 1.0 }
+    let sens = FPS_LOOK_RADIANS / s
+    angles[0] = angles[0] + (dx * sens) as f32
+    angles[1] = bounded(angles[1] - (dy * sens) as f32, -FPS_PITCH_LIMIT, FPS_PITCH_LIMIT)
+}

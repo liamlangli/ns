@@ -5,23 +5,48 @@ use std
 use ui
 use view
 
-let frames = [u8](8 + FRAME_BYTES * MAX_FRAMES)
-let preview = [u8](CHANNELS)
+let frames = [u8](0)
+let preview = [u8](ROOM_SAMPLE_BYTES)
 let pose = [f32](16)
-let previous = [f32](16)
+let captured_poses = [f32](ROOM_MAX_FRAMES * 16)
+let covered_cells = set[u64](16384)
+let visible_cells = [u64](64)
 let frame_count = 0
 let flushed_count = 0
 let capture_path = ""
 let recording = false
 let awaiting_permission = false
 let picking = false
+let library_open = false
+let camera_review = false
+let room_camera_open = false
+let room_camera_failed = false
+let room_camera_choice = CAMERA_ROOM_WIDE
+let camera_permission_requested = false
 let preview_ready = false
 let tracking_limited = false
 let last_read: f64 = 0
 let last_saved: f64 = 0
-let status = "Capture a scene or open a file."
+let first_saved: f64 = 0
+let room_preview = false
+let lidar_frames = 0
+lit RECORD_MODE_CAPTURE = 0
+lit RECORD_MODE_MODEL = 1
+
+let view_path = [f32](0)
+let record_mode = RECORD_MODE_CAPTURE
+let video_data = [u8](0)
+let video_side = 0
+let video_count = 0
+let video_times = [f32](0)
+let video_playing = false
+let video_elapsed: f32 = 0.0
+let video_frame = -1
+let video_last_us: u64 = 0ul
+let status = ""
 let model = [f32](0)
 let model_n = 0
+let model_file_path = ""
 let last_capture_path = ""
 let last_capture_frames = 0
 let training = false
@@ -31,23 +56,45 @@ let train_started: u64 = 0ul
 let train_values = [f32](0)
 let initial = [f32](16)
 let orbit = [f32](16)
-let angle = 0.0
-let pitch = 0.0
-let pivot = [f32](3)
+let cam_pos = [f32](3)
+let cam_angles = [f32](2)
+let move_speed: f32 = 1.5
+let last_frame_us: u64 = 0ul
 let reorder = true
 let viewer_fps = 15
-let pivot_depth = 1.0
-let distance = 1.0
 let dirty = false
-let dragging = false
-let panning = false
-let drag_x: f64 = 0
-let drag_y: f64 = 0
-let pan_prev_x: f64 = 0
-let pan_prev_y: f64 = 0
+let joy_pointer = -1
+let joy_axis = [f64](2)
+let joy_disp = [f64](2)
+let joy_move = [f64](2)
+let look_pointer = -1
+let look_prev_x: f64 = 0
+let look_prev_y: f64 = 0
 let active_button = ""
 
-fn init_viewer_from_splats(camera: [f32], values: [f32], n: i32, reset_orbit: bool) bool {
+lit KEY_W = 87
+lit KEY_A = 65
+lit KEY_S = 83
+lit KEY_D = 68
+lit KEY_RIGHT = 262
+lit KEY_LEFT = 263
+lit KEY_DOWN = 264
+lit KEY_UP = 265
+
+fn reset_viewer_input() {
+    joy_pointer = -1
+    look_pointer = -1
+    joy_axis[0] = 0.0
+    joy_axis[1] = 0.0
+    joy_disp[0] = 0.0
+    joy_disp[1] = 0.0
+}
+
+fn set_camera_from_pose(p: [f32]) {
+    fps_extract_pose(p, cam_pos, cam_angles)
+}
+
+fn init_viewer_from_splats(camera: [f32], values: [f32], n: i32, reset_view: bool) bool {
     let frustum_depths = 0.0
     let frustum_weights = 0.0
     let all_depths = 0.0
@@ -80,77 +127,183 @@ fn init_viewer_from_splats(camera: [f32], values: [f32], n: i32, reset_orbit: bo
     model = values
     model_n = n
     initial = camera
-    if reset_orbit {
-        pivot_depth = bounded(mean_depth, 0.1, 8.0)
-        distance = pivot_depth
-        for i in 0 to 3 { pivot[i] = camera[i + 9] - pivot_depth * camera[i + 6] }
-        angle = 0
-        pitch = 0
+    if reset_view {
+        move_speed = bounded(mean_depth * 0.75, 0.4, 2.5)
+        set_camera_from_pose(camera)
+        reset_viewer_input()
     }
     reorder = true
-    dragging = false
-    panning = false
     dirty = true
     return true
 }
 
-fn open_model_bytes(bytes: [u8]) {
+fn clear_capture_video() {
+    video_data = [u8](0)
+    video_side = 0
+    video_count = 0
+    video_times = [f32](0)
+    video_playing = false
+    video_elapsed = 0.0
+    video_frame = -1
+    video_last_us = 0ul
+}
+
+fn validate_capture_file(path: str) i32 {
+    let bytes = read_blob(path, CAPTURE_LIMIT)
+    let side = capture_side(bytes)
+    if side == 0 { return 0 }
+    let count = capture_count(bytes, side)
+    if count == 0 { return 0 }
+    for i in 0 to count {
+        if frame_pose(bytes, i, side).len != 16 { return 0 }
+    }
+    return count
+}
+
+fn load_capture_video(path: str) bool {
+    let bytes = read_blob(path, CAPTURE_LIMIT)
+    if bytes.len < 8 { return false }
+    let side = capture_side(bytes)
+    if side == 0 { return false }
+    let count = capture_count(bytes, side)
+    if count == 0 { return false }
+    for i in 0 to count {
+        if frame_pose(bytes, i, side).len != 16 { return false }
+    }
+    video_data = bytes
+    video_side = side
+    video_count = count
+    video_times = record_video_times(bytes, side, count)
+    last_capture_path = path
+    last_capture_frames = count
+    room_preview = room_capture(bytes)
+    video_elapsed = 0.0
+    video_frame = -1
+    video_playing = count >= 2
+    video_last_us = os_time_us()
+    record_decode_frame(video_data, video_side, 0, preview)
+    update_preview(preview)
+    preview_ready = true
+    video_frame = 0
+    return true
+}
+
+fn update_capture_video() {
+    if video_count < 2 || video_data.len == 0 || video_times.len <= video_count { return }
+    let now_us = os_time_us()
+    if video_playing {
+        let dt: f64 = 0.0
+        if video_last_us > 0ul && now_us > video_last_us {
+            dt = ((now_us - video_last_us) as f64) * 0.000001
+        }
+        if dt > 0.1 { dt = 0.1 }
+        let duration = video_times[video_count]
+        if duration > 0.0 {
+            video_elapsed = video_elapsed + (dt as f32)
+            loop video_elapsed >= duration { video_elapsed = video_elapsed - duration }
+        }
+    }
+    video_last_us = now_us
+    let idx = record_video_frame_index(video_times, video_elapsed)
+    if idx != video_frame {
+        record_decode_frame(video_data, video_side, idx, preview)
+        update_preview(preview)
+        preview_ready = true
+        video_frame = idx
+    }
+}
+
+fn showing_model() bool {
+    return model_n > 0 && (record_mode == RECORD_MODE_MODEL || training)
+}
+
+fn open_model_bytes(bytes: [u8], file_path: str) bool {
     let ver = model_version(bytes)
     let n = model_count(bytes)
     let camera = [f32](16)
     status = "Invalid .nsgs model."
     let source_side = SIDE
     if n > 0 && ver == 1 { source_side = 64 }
-    if n == 0 || !get_values(bytes, 8, camera) || !valid_pose(camera, source_side) { return }
+    if n == 0 || !get_values(bytes, 8, camera) || !valid_pose(camera, source_side) { return false }
     scale_intrinsics(camera, source_side, SIDE)
     let values = [f32](0)
-    if ver == 3 {
+    if ver >= 3 {
         values = [f32](n * SPLAT_FLOATS)
-        if !get_values(bytes, 72, values) { return }
+        if !get_values(bytes, 72, values) { return false }
         for i in 0 to n {
             let at = i * SPLAT_FLOATS
             for k in 3 to 6 {
-                if values[at + k] < -10.0 || values[at + k] > 2.0 { return }
+                if values[at + k] < -10.0 || values[at + k] > 2.0 { return false }
             }
-            if values[at + 10] < -12.0 || values[at + 10] > 12.0 { return }
+            if values[at + 10] < -12.0 || values[at + 10] > 12.0 { return false }
         }
     } else {
         let legacy = [f32](n * 8)
-        if !get_values(bytes, 72, legacy) { return }
+        if !get_values(bytes, 72, legacy) { return false }
         for i in 0 to n {
             let at = i * 8
-            if legacy[at + 3] <= 0 || legacy[at + 3] > 1 || legacy[at + 4] < 0 || legacy[at + 4] >= 1 { return }
+            if legacy[at + 3] <= 0 || legacy[at + 3] > 1 || legacy[at + 4] < 0 || legacy[at + 4] >= 1 { return false }
             for k in 5 to 8 {
-                if legacy[at + k] < 0 || legacy[at + k] > 1 { return }
+                if legacy[at + k] < 0 || legacy[at + k] > 1 { return false }
             }
         }
         values = upgrade_legacy_model(legacy, n)
     }
-    if !init_viewer_from_splats(camera, values, n, true) { return }
-    last_capture_path = ""
-    last_capture_frames = 0
-    status = `{n} Gaussians. Drag to orbit. Pinch to zoom.`
+    let path = [f32](0)
+    if ver == 4 {
+        path = model_path(bytes, n)
+        if path.len == 0 { return false }
+    }
+    if !init_viewer_from_splats(camera, values, n, true) { return false }
+    model_file_path = file_path
+    camera_review = true
+    view_path = path
+    room_preview = ver == 4
+    record_mode = RECORD_MODE_MODEL
+    clear_capture_video()
+    let sibling = record_sibling_path(file_path, ".nscap")
+    if sibling != "" && os_file_size(sibling) >= 8 {
+        let frames_n = validate_capture_file(sibling)
+        if frames_n > 0 {
+            last_capture_path = sibling
+            last_capture_frames = frames_n
+        } else {
+            last_capture_path = ""
+            last_capture_frames = 0
+        }
+    } else {
+        last_capture_path = ""
+        last_capture_frames = 0
+    }
+    status = `{n} Gaussians. Use stick to move. Swipe to look.`
+    if last_capture_path != "" { status = `{n} Gaussians. Use stick to walk or switch to Capture.` }
+    return true
 }
 
 fn open_file(path: str) {
-    let bytes = read_blob(path, 8 + MAX_FRAMES * FRAME_BYTES)
+    let bytes = read_blob(path, CAPTURE_LIMIT)
     if bytes.len < 8 {
         status = "Cannot read file."
         return
     }
-    let magic = get_word(bytes, 0)
-    if magic == MODEL3_MAGIC || magic == MODEL_MAGIC || magic == OLD_MODEL {
-        open_model_bytes(bytes)
+    if model_version(bytes) > 0 {
+        open_model_bytes(bytes, path)
         return
     }
-    if magic != CAP_MAGIC && magic != OLD_CAP {
+    let sibling_model = record_sibling_path(path, ".nsgs")
+    if sibling_model != "" && os_file_size(sibling_model) >= 8 {
+        let model_bytes = read_blob(sibling_model, CAPTURE_LIMIT)
+        if model_version(model_bytes) > 0 && open_model_bytes(model_bytes, sibling_model) {
+            return
+        }
+    }
+    let side = capture_side(bytes)
+    if side == 0 {
         status = "Unsupported file. Pick a .nsgs model or .nscap capture."
         return
     }
-    let side = SIDE
-    if magic == OLD_CAP { side = 64 }
-    let count = get_word(bytes, 4) as i32
-    if count < 2 || count > MAX_FRAMES || bytes.len != 8 + count * (64 + side * side * 3) {
+    let count = capture_count(bytes, side)
+    if count == 0 {
         status = "Invalid .nscap capture."
         return
     }
@@ -160,31 +313,35 @@ fn open_file(path: str) {
             return
         }
     }
-    last_capture_path = path
-    last_capture_frames = count
     model = [f32](0)
     model_n = 0
-    if side == SIDE {
-        for k in 0 to CHANNELS { preview[k] = bytes[72 + k] }
-    } else {
-        for y in 0 to SIDE {
-            let sy = y / 6
-            for x in 0 to SIDE {
-                let sx = x / 6
-                let src = 72 + (sy * 64 + sx) * 3
-                let dst = (y * SIDE + x) * 3
-                for c in 0 to 3 { preview[dst + c] = bytes[src + c] }
-            }
-        }
-    }
+    model_file_path = ""
+    view_path = [f32](0)
+    video_data = bytes
+    video_side = side
+    video_count = count
+    video_times = record_video_times(bytes, side, count)
+    last_capture_path = path
+    last_capture_frames = count
+    camera_review = true
+    room_preview = room_capture(bytes)
+    record_mode = RECORD_MODE_CAPTURE
+    video_elapsed = 0.0
+    video_frame = -1
+    video_playing = count >= 2
+    video_last_us = os_time_us()
+    reset_viewer_input()
+    record_decode_frame(video_data, video_side, 0, preview)
     update_preview(preview)
     preview_ready = true
-    status = `{count} frames loaded. Tap Train or Train detail.`
+    video_frame = 0
+    status = `{count} frames. Tap Train to build 3D model.`
+    if count == 1 { status = "This scan has one keyframe. Training needs at least two." }
 }
 
 fn flush_capture() bool {
     if frame_count <= flushed_count { return true }
-    let total_bytes = 8 + frame_count * FRAME_BYTES
+    let total_bytes = 8 + frame_count * ROOM_FRAME_BYTES
     if os_write_file_bytes_atomic(capture_path, frames, total_bytes) != 1 {
         return false
     }
@@ -193,28 +350,30 @@ fn flush_capture() bool {
 }
 
 fn close_capture() {
+    if !recording && !awaiting_permission { return }
     let saved_ok = true
     if recording && frame_count > flushed_count {
         saved_ok = flush_capture()
     }
-    camera_tracking_close()
+    if !view_overlay_available() { stop_room_camera() }
     recording = false
     awaiting_permission = false
+    frames = [u8](0)
     if !saved_ok {
         last_capture_path = ""
         last_capture_frames = 0
+        clear_capture_video()
         status = "Save failed. Check free space in Files."
-    } else if frame_count >= 2 {
-        last_capture_path = capture_path
-        last_capture_frames = frame_count
+    } else if frame_count >= 1 {
+        open_file(capture_path)
     }
 }
 
 fn begin_training(detail: bool) {
-    if training || training_pending || recording || last_capture_path == "" { return }
+    if training || training_pending || recording || last_capture_frames < 2 || last_capture_path == "" { return }
     training_pending = true
     training_detail = detail
-    status = "Seeding depth on GPU..."
+    status = "Preparing room geometry..."
     os_keep_awake(true)
 }
 
@@ -226,20 +385,25 @@ fn cancel_training(msg: str) {
     train_values = [f32](0)
     model = [f32](0)
     model_n = 0
+    view_path = [f32](0)
+    if last_capture_path != "" && load_capture_video(last_capture_path) {
+        record_mode = RECORD_MODE_CAPTURE
+        camera_review = true
+    }
     status = msg
 }
 
 fn launch_pending_training() {
-    let data = read_blob(last_capture_path, 8 + MAX_FRAMES * FRAME_BYTES)
-    if data.len < 8 || (get_word(data, 0) != CAP_MAGIC && get_word(data, 0) != OLD_CAP) {
+    clear_capture_video()
+    let data = read_blob(last_capture_path, CAPTURE_LIMIT)
+    let side = capture_side(data)
+    if side == 0 {
         cancel_training("Cannot read capture file.")
         return
     }
-    let side = SIDE
-    if get_word(data, 0) == OLD_CAP { side = 64 }
-    let count = get_word(data, 4) as i32
-    if count < 2 || count > MAX_FRAMES || data.len != 8 + count * (64 + side * side * 3) {
-        cancel_training("Capture needs 2 to 48 complete frames.")
+    let count = capture_count(data, side)
+    if count < 2 {
+        cancel_training("Capture needs at least 2 complete keyframes.")
         return
     }
     for i in 0 to count {
@@ -260,9 +424,12 @@ fn launch_pending_training() {
         return
     }
     training = true
+    record_mode = RECORD_MODE_MODEL
+    view_path = capture_path_poses(data, count)
     train_started = os_time_us()
     init_viewer_from_splats(fit_camera, fit_values, fit_n, true)
     status = `Training epoch 1 / {fit_epochs} · {fit_n} splats`
+    if fit_depth_grad.len > 0 { status = `LiDAR initialized {fit_n} splats. Training on device.` }
 }
 
 fn finish_training() {
@@ -276,56 +443,127 @@ fn finish_training() {
     os_keep_awake(false)
     training = false
     train_values = [f32](0)
+    record_mode = RECORD_MODE_MODEL
+    camera_review = true
     init_viewer_from_splats(cam, final_values, final_n, false)
     let elapsed_tenths = (os_time_us() - train_started) / 100000ul
-    let out_path = `{os_documents_dir("ns_cap")}/model-{os_time_us()}.nsgs`
-    let bytes = pack_model(cam, final_values)
+    let out_path = record_sibling_path(last_capture_path, ".nsgs")
+    if out_path == "" { out_path = `{os_documents_dir("ns_cap")}/model-{os_time_us()}.nsgs` }
+    let bytes = [u8](0)
+    if view_path.len > 0 {
+        bytes = pack_room_model(cam, final_values, view_path)
+    } else {
+        bytes = pack_model(cam, final_values)
+    }
     if os_write_file_bytes_atomic(out_path, bytes, bytes.len) != 1 {
         status = `Trained {final_n} splats ({psnr_t / 10}.{psnr_t % 10} dB), but save failed.`
         return
     }
+    model_file_path = out_path
     status = `Saved {final_n} splats ({psnr_t / 10}.{psnr_t % 10} dB) in {elapsed_tenths / 10}.{elapsed_tenths % 10}s.`
 }
 
-fn start_capture() {
-    if camera_permission() == 0 {
-        if !awaiting_permission { camera_request_permission() }
-        awaiting_permission = true
+fn ensure_room_camera() bool {
+    if room_camera_open { return true }
+    let access = camera_permission()
+    if access == 0 {
+        if !camera_permission_requested {
+            camera_permission_requested = true
+            camera_request_permission()
+        }
         status = "Waiting for camera permission."
+        return false
+    }
+    if access != 1 {
+        status = "Allow camera access in Settings."
+        return false
+    }
+    if room_camera_failed { return false }
+    if !camera_tracking_open_room_view(room_camera_choice) {
+        room_camera_failed = true
+        status = "World tracking needs a supported iPhone."
+        return false
+    }
+    room_camera_open = true
+    room_preview = true
+    preview_ready = false
+    live_preview_ready = false
+    last_read = 0
+    if status == "" || status == "Waiting for camera permission." || status == "Allow camera access in Settings." {
+        status = "Starting camera…"
+    }
+    return true
+}
+
+fn stop_room_camera() {
+    if !room_camera_open { return }
+    camera_tracking_close()
+    room_camera_open = false
+    live_preview_ready = false
+}
+
+fn choose_room_camera(choice: i32) {
+    if recording || awaiting_permission || camera_review || library_open || !room_camera_open { return }
+    if choice == room_camera_choice || (camera_tracking_room_views() & choice) == 0 { return }
+    let previous = room_camera_choice
+    stop_room_camera()
+    room_camera_choice = choice
+    status = "Switching camera…"
+    if !ensure_room_camera() {
+        room_camera_choice = previous
+        room_camera_failed = false
+        ensure_room_camera()
+        status = "This camera view could not be opened."
+    }
+}
+
+fn start_capture() {
+    room_camera_failed = false
+    if !ensure_room_camera() {
+        awaiting_permission = camera_permission() == 0
         return
     }
     awaiting_permission = false
-    if camera_permission() != 1 {
-        status = "Allow camera access in Settings."
-        return
-    }
-    if !camera_tracking_open() {
-        status = "World tracking needs a supported iPhone."
-        return
-    }
     recording = true
-    preview_ready = false
+    camera_review = false
     tracking_limited = false
     model = [f32](0)
     model_n = 0
+    model_file_path = ""
     last_capture_path = ""
     last_capture_frames = 0
-    last_read = 0
+    clear_capture_video()
+    record_mode = RECORD_MODE_CAPTURE
     last_saved = 0
     frame_count = 0
+    lidar_frames = 0
     flushed_count = 0
+    room_preview = true
+    view_path = [f32](0)
+    frames = [u8](CAPTURE_LIMIT)
+    covered_cells = set[u64](16384)
     capture_path = `{os_documents_dir("ns_cap")}/capture-{os_time_us()}.nscap`
-    put_word(frames, 0, CAP_MAGIC)
+    put_word(frames, 0, ROOM_CAP_MAGIC)
     status = "Move slowly until tracking starts."
 }
 
-fn collect() {
-    let t = camera_tracking_preview(preview, CHANNELS, SIDE, pose, 16, last_read)
+fn poll_room_camera(fallback_preview: bool) {
+    if !recording && !fallback_preview {
+        if status == "Starting camera…" || status == "Switching camera…" { status = "" }
+        return
+    }
+    let t = camera_tracking_room(preview, preview.len, SIDE, pose, 16, last_read)
     if t == 0 { return }
     last_read = t
     if t < 0 { last_read = -t }
-    update_preview(preview)
-    preview_ready = true
+    if fallback_preview {
+        update_preview(preview)
+        preview_ready = true
+    }
+    if !recording {
+        if status == "Starting camera…" || status == "Switching camera…" { status = "" }
+        return
+    }
     if t < 0 {
         tracking_limited = true
         status = "Tracking limited. Move slowly over a textured area."
@@ -333,50 +571,38 @@ fn collect() {
     }
     if tracking_limited {
         tracking_limited = false
-        status = `{frame_count} / 48 saved. Move around the subject.`
+        status = "Walk slowly and aim at uncovered walls and corners."
     }
-    if t - last_saved < 0.35 { return }
-    let shift = 0.0
-    for k in 9 to 12 {
-        let delta = pose[k] - previous[k]
-        shift = shift + delta * delta
-    }
-    if frame_count > 0 && shift < 0.0009 { return }
-    let at = 8 + frame_count * FRAME_BYTES
+    if t - last_saved < 0.22 { return }
+    let count = room_coverage(preview, pose, visible_cells)
+    if !room_keyframe(pose, captured_poses, frame_count, covered_cells, visible_cells, count) { return }
+    for i in 0 to count { insert(covered_cells, visible_cells[i]) }
+    if count >= 8 { lidar_frames = lidar_frames + 1 }
+    if frame_count == 0 { first_saved = t }
+    let at = 8 + frame_count * ROOM_FRAME_BYTES
     put_values(frames, at, pose)
-    for k in 0 to CHANNELS { frames[at + 64 + k] = preview[k] }
+    for k in 0 to ROOM_SAMPLE_BYTES { frames[at + 64 + k] = preview[k] }
+    put_word(frames, at + 64 + ROOM_SAMPLE_BYTES, ((t - first_saved) * 1000.0) as u32)
     put_word(frames, 4, (frame_count + 1) as u32)
-    for k in 0 to 16 { previous[k] = pose[k] }
+    for k in 0 to 16 { captured_poses[frame_count * 16 + k] = pose[k] }
     frame_count = frame_count + 1
     last_saved = t
-    if frame_count % 8 == 0 || frame_count == MAX_FRAMES {
+    if frame_count % 8 == 0 || frame_count == ROOM_MAX_FRAMES {
         if !flush_capture() {
             close_capture()
             status = "Save failed. Check free space in Files."
             return
         }
     }
-    status = `{frame_count} / 48 saved. Move around the subject.`
-    if frame_count == MAX_FRAMES {
+    status = "Walk slowly and aim at uncovered walls and corners."
+    if frame_count == ROOM_MAX_FRAMES {
         close_capture()
-        status = "48 frames saved. Tap Train or Train detail."
+        if last_capture_path != "" { status = "Room scan saved. Tap Train." }
     }
 }
 
 fn update_camera() {
-    let c = cos(angle as f64) as f32
-    let s = sin(angle as f64) as f32
-    let cp = cos(pitch as f64) as f32
-    let sp = sin(pitch as f64) as f32
-    for i in 0 to 16 { orbit[i] = initial[i] }
-    for i in 0 to 3 {
-        orbit[i] = initial[i] * c - initial[i + 6] * s
-        let back = initial[i] * s + initial[i + 6] * c
-        orbit[i + 3] = cp * initial[i + 3] - sp * back
-        orbit[i + 6] = sp * initial[i + 3] + cp * back
-        orbit[i + 9] = pivot[i] + distance * orbit[i + 6]
-    }
-
+    fps_build_camera(initial, cam_pos, cam_angles[0], cam_angles[1], orbit)
 }
 
 fn cap_button(r: ref ui_renderer, widgets: ref ui_widgets, v: ref view, id: str, x: f64, y: f64, width: f64, height: f64, label: str, primary: bool, enabled: bool) bool {
@@ -424,21 +650,512 @@ fn cap_button(r: ref ui_renderer, widgets: ref ui_widgets, v: ref view, id: str,
     return clicked
 }
 
+struct cap_knob_geom {
+    cx: f64,
+    cy: f64,
+    outer_r: f64,
+    thumb_r: f64,
+    max_travel: f64,
+    hit_r: f64
+}
+
+fn cap_knob_layout(r: ref ui_renderer, left: f64, top: f64, width: f64, height: f64, native: bool) cap_knob_geom {
+    if native {
+        let cw = ui_canvas_width(r) as f64
+        let ch = ui_canvas_height(r) as f64
+        let outer_r = cw * 0.16
+        if outer_r > 54.0 { outer_r = 54.0 }
+        if outer_r < 36.0 { outer_r = 36.0 }
+        let thumb_r = outer_r * 0.42
+        let max_travel = outer_r - thumb_r * 0.55
+        return cap_knob_geom {
+            cw * 0.5,
+            ch - 78.0 - outer_r,
+            outer_r,
+            thumb_r,
+            max_travel,
+            outer_r + 18.0
+        }
+    }
+    let outer_r = width * 0.14
+    if height * 0.14 < outer_r { outer_r = height * 0.14 }
+    if outer_r > 44.0 { outer_r = 44.0 }
+    if outer_r < 28.0 { outer_r = 28.0 }
+    let thumb_r = outer_r * 0.42
+    let max_travel = outer_r - thumb_r * 0.55
+    let bottom_margin = 22.0
+    if training { bottom_margin = 30.0 }
+    return cap_knob_geom {
+        left + width * 0.5,
+        top + height - bottom_margin - outer_r,
+        outer_r,
+        thumb_r,
+        max_travel,
+        outer_r + 10.0
+    }
+}
+
+fn cap_draw_knob(r: ref ui_renderer, left: f64, top: f64, width: f64, height: f64, native: bool) {
+    let g = cap_knob_layout(r, left, top, width, height, native)
+    let active = joy_pointer != -1 || joy_disp[0] != 0.0 || joy_disp[1] != 0.0
+    let base_bg = 0x55121212u
+    let ring_col = 0x44ffffffu
+    let knob_col = 0xb8ffffffu
+    if active {
+        base_bg = 0x77121212u
+        ring_col = 0x88ffffffu
+        knob_col = 0xe8ffffffu
+    }
+    ui_fill_circle(r, g.cx, g.cy, g.outer_r, base_bg, 1.5)
+    ui_stroke_circle(r, g.cx, g.cy, g.outer_r, 1.5, ring_col, 1.0)
+    let dot_r = g.outer_r * 0.72
+    ui_fill_circle(r, g.cx, g.cy - dot_r, 2.0, 0x44ffffffu, 0.8)
+    ui_fill_circle(r, g.cx, g.cy + dot_r, 2.0, 0x44ffffffu, 0.8)
+    ui_fill_circle(r, g.cx - dot_r, g.cy, 2.0, 0x44ffffffu, 0.8)
+    ui_fill_circle(r, g.cx + dot_r, g.cy, 2.0, 0x44ffffffu, 0.8)
+    let tx = g.cx + joy_disp[0] * g.max_travel
+    let ty = g.cy + joy_disp[1] * g.max_travel
+    if joy_disp[0] * joy_disp[0] + joy_disp[1] * joy_disp[1] > 0.01 {
+        ui_stroke_line(r, g.cx, g.cy, tx, ty, 2.0, 0x38ffffffu, 0.8)
+    }
+    ui_fill_circle(r, tx, ty + 2.0, g.thumb_r, 0x44000000u, 3.0)
+    ui_fill_circle(r, tx, ty, g.thumb_r, knob_col, 1.2)
+    ui_stroke_circle(r, tx, ty, g.thumb_r, 1.2, 0xccffffffu, 1.0)
+    ui_stroke_circle(r, tx, ty, g.thumb_r * 0.52, 1.0, 0x33000000u, 0.8)
+}
+
+fn cap_viewer_frame(r: ref ui_renderer, v: ref view, left: f64, top: f64, width: f64, height: f64, native: bool) {
+    let now_us = os_time_us()
+    let dt: f64 = 0.016
+    if last_frame_us > 0ul && now_us > last_frame_us {
+        dt = ((now_us - last_frame_us) as f64) * 0.000001
+    }
+    last_frame_us = now_us
+    if dt < 0.0 { dt = 0.0 }
+    if dt > 0.1 { dt = 0.1 }
+
+    if !showing_model() {
+        reset_viewer_input()
+        if record_mode == RECORD_MODE_CAPTURE && video_count >= 2 && video_data.len > 0 {
+            update_capture_video()
+        }
+        return
+    }
+
+    let g = cap_knob_layout(r, left, top, width, height, native)
+    let look_dx: f64 = 0.0
+    let look_dy: f64 = 0.0
+    let count = view_input_count(v)
+    for i in 0 to count {
+        let e = view_input_at(v, i)
+        if e.device == VIEW_INPUT_DEVICE_TOOL || e.phase == VIEW_INPUT_PHASE_HOVER { continue }
+        let px = ui_content_x(r, e.x)
+        let py = ui_content_y(r, e.y)
+        if e.phase == VIEW_INPUT_PHASE_BEGAN {
+            let ox = px - g.cx
+            let oy = py - g.cy
+            if joy_pointer == -1 && ox * ox + oy * oy <= g.hit_r * g.hit_r {
+                joy_pointer = e.pointer_id
+                fps_joystick_clamp(ox, oy, g.max_travel, joy_axis)
+            } else if look_pointer == -1 && px >= left && px <= left + width && py >= top && py <= top + height {
+                look_pointer = e.pointer_id
+                look_prev_x = px
+                look_prev_y = py
+            }
+        } else if e.phase == VIEW_INPUT_PHASE_MOVED {
+            if e.pointer_id == joy_pointer {
+                fps_joystick_clamp(px - g.cx, py - g.cy, g.max_travel, joy_axis)
+            } else if e.pointer_id == look_pointer {
+                look_dx = look_dx + (px - look_prev_x)
+                look_dy = look_dy + (py - look_prev_y)
+                look_prev_x = px
+                look_prev_y = py
+            }
+        } else if e.phase == VIEW_INPUT_PHASE_ENDED || e.phase == VIEW_INPUT_PHASE_CANCELLED {
+            if e.pointer_id == joy_pointer {
+                joy_pointer = -1
+                joy_axis[0] = 0.0
+                joy_axis[1] = 0.0
+            }
+            if e.pointer_id == look_pointer {
+                look_pointer = -1
+            }
+        }
+    }
+    if !v.mouse_down {
+        joy_pointer = -1
+        look_pointer = -1
+        joy_axis[0] = 0.0
+        joy_axis[1] = 0.0
+    }
+
+    let strafe: f64 = 0.0
+    let forward: f64 = 0.0
+    if joy_pointer != -1 {
+        joy_disp[0] = joy_axis[0]
+        joy_disp[1] = joy_axis[1]
+        fps_joystick_response(joy_axis[0], joy_axis[1], joy_move)
+        strafe = joy_move[0]
+        forward = joy_move[1]
+    } else {
+        let kx: f64 = 0.0
+        let ky: f64 = 0.0
+        if !native {
+            if view_is_key_pressed(v, KEY_A) || view_is_key_pressed(v, KEY_LEFT) { kx = kx - 1.0 }
+            if view_is_key_pressed(v, KEY_D) || view_is_key_pressed(v, KEY_RIGHT) { kx = kx + 1.0 }
+            if view_is_key_pressed(v, KEY_W) || view_is_key_pressed(v, KEY_UP) { ky = ky - 1.0 }
+            if view_is_key_pressed(v, KEY_S) || view_is_key_pressed(v, KEY_DOWN) { ky = ky + 1.0 }
+            let kmag = sqrt(kx * kx + ky * ky)
+            if kmag > 1.0 {
+                kx = kx / kmag
+                ky = ky / kmag
+            }
+        }
+        joy_disp[0] = kx
+        joy_disp[1] = ky
+        strafe = kx
+        forward = -ky
+    }
+
+    if look_dx != 0.0 || look_dy != 0.0 {
+        let span = width
+        if height < span { span = height }
+        fps_apply_look(cam_angles, look_dx, look_dy, span)
+        reorder = true
+        dirty = true
+    }
+    if strafe != 0.0 || forward != 0.0 {
+        fps_step_move(cam_pos, cam_angles[0], strafe as f32, forward as f32, move_speed, dt as f32)
+        dirty = true
+    }
+    if dirty {
+        update_camera()
+        draw_model(orbit, model, model_n, reorder)
+        dirty = false
+        reorder = false
+    }
+}
+
+// These values also drive the project's native SwiftUI controls.
+enum cap_action {
+    none,
+    scan,
+    open,
+    train,
+    detail,
+    cancel,
+    toggle_playback,
+    show_capture,
+    show_model,
+    reset,
+    library_show,
+    library_close,
+    library_select,
+    camera,
+    library_rename,
+    camera_choice,
+}
+
+enum cap_mode {
+    idle,
+    permission,
+    scanning,
+    capture_playing,
+    capture_paused,
+    training,
+    model,
+    record_model,
+    record_capture_playing,
+    record_capture_paused,
+    opening,
+    single_frame,
+}
+
+fn cap_return_to_camera() {
+    camera_review = false
+    model = [f32](0)
+    model_n = 0
+    model_file_path = ""
+    last_capture_path = ""
+    last_capture_frames = 0
+    view_path = [f32](0)
+    record_mode = RECORD_MODE_CAPTURE
+    clear_capture_video()
+    reset_viewer_input()
+    preview_ready = false
+    room_camera_failed = false
+    status = ""
+}
+
+fn cap_refresh_open_file() {
+    if model_file_path != "" && os_file_size(model_file_path) < 0 {
+        model = [f32](0)
+        model_n = 0
+        model_file_path = ""
+        view_path = [f32](0)
+    }
+    if last_capture_path != "" && os_file_size(last_capture_path) < 0 {
+        last_capture_path = ""
+        last_capture_frames = 0
+        clear_capture_video()
+    }
+    if model_n == 0 && last_capture_path == "" {
+        if camera_review { cap_return_to_camera() }
+        return
+    }
+    if record_mode == RECORD_MODE_MODEL && model_n == 0 {
+        record_mode = RECORD_MODE_CAPTURE
+        if !load_capture_video(last_capture_path) { cap_return_to_camera() }
+    } else if record_mode == RECORD_MODE_CAPTURE && last_capture_path == "" {
+        record_mode = RECORD_MODE_MODEL
+        reorder = true
+        dirty = true
+    }
+}
+
+fn cap_update_library_file(change: str) {
+    let sep = change.len - 1
+    loop sep >= 0 && change[sep] != 10 { sep = sep - 1 }
+    if sep <= 0 || sep >= change.len - 1 { return }
+    let directory = os_documents_dir("ns_cap")
+    let old_name = substr(change, 0, sep)
+    let new_name = substr(change, sep + 1, change.len - sep - 1)
+    let old_cap = `{directory}/{old_name}.nscap`
+    let new_cap = `{directory}/{new_name}.nscap`
+    let old_mod = `{directory}/{old_name}.nsgs`
+    let new_mod = `{directory}/{new_name}.nsgs`
+    if last_capture_path == `{directory}/{old_name}` {
+        last_capture_path = `{directory}/{new_name}`
+    } else if last_capture_path == old_cap {
+        last_capture_path = new_cap
+    }
+    if model_file_path == `{directory}/{old_name}` {
+        model_file_path = `{directory}/{new_name}`
+    } else if model_file_path == old_mod {
+        model_file_path = new_mod
+    }
+}
+
+fn cap_handle_action(action: cap_action) {
+    if action == cap_action.library_rename {
+        cap_update_library_file(view_overlay_action_value())
+        return
+    }
+    if action == cap_action.library_close || action == cap_action.library_select {
+        library_open = false
+        cap_refresh_open_file()
+        if action == cap_action.library_select {
+            let name = view_overlay_action_value()
+            if name != "" { open_file(`{os_documents_dir("ns_cap")}/{name}`) }
+        }
+        return
+    }
+    if action == cap_action.cancel {
+        if training || training_pending { cancel_training("Training cancelled.") }
+        return
+    }
+    if training || training_pending || picking { return }
+    if action == cap_action.camera_choice {
+        let value = view_overlay_action_value()
+        if value == "1" { choose_room_camera(CAMERA_ROOM_WIDE) }
+        if value == "2" { choose_room_camera(CAMERA_ROOM_ULTRAWIDE) }
+        if value == "4" { choose_room_camera(CAMERA_ROOM_TELEPHOTO) }
+        if value == "8" { choose_room_camera(CAMERA_ROOM_CROP_2X) }
+    } else if action == cap_action.library_show {
+        library_open = true
+        video_playing = false
+        reset_viewer_input()
+    } else if action == cap_action.camera {
+        cap_return_to_camera()
+    } else if action == cap_action.scan {
+        if recording || awaiting_permission {
+            let had_frames = recording && frame_count > 0
+            close_capture()
+            if !had_frames {
+                status = "No frames captured."
+            } else if frame_count == 1 {
+                if flushed_count == 1 { status = "1 keyframe saved. Scan at least 2 keyframes to train." }
+            } else if last_capture_path != "" {
+                status = `{frame_count} keyframes saved. Tap Train.`
+            }
+        } else if os_platform() == OS_PLATFORM_IOS { start_capture() } else { status = "Capture on iPhone. Open a .nsgs or .nscap file." }
+    } else if action == cap_action.open && !recording && !awaiting_permission {
+        if os_platform() == OS_PLATFORM_IOS {
+            picking = os_dialog_file_begin("Open .nsgs or .nscap", 0) == 1
+            if !picking { status = "File picker unavailable." }
+        } else {
+            let path = os_open_file_dialog("Open .nsgs or .nscap")
+            if path != "" { open_file(path) }
+        }
+    } else if action == cap_action.train || action == cap_action.detail {
+        begin_training(action == cap_action.detail)
+    } else if action == cap_action.toggle_playback {
+        if record_mode == RECORD_MODE_CAPTURE && video_count >= 2 {
+            video_playing = !video_playing
+            video_last_us = os_time_us()
+        }
+    } else if action == cap_action.show_capture && last_capture_path != "" {
+        reset_viewer_input()
+        if video_data.len == 0 {
+            if !load_capture_video(last_capture_path) {
+                status = "Cannot read capture video."
+                return
+            }
+        } else {
+            video_elapsed = 0.0
+            video_playing = video_count >= 2
+            video_last_us = os_time_us()
+        }
+        record_mode = RECORD_MODE_CAPTURE
+        if model_n > 0 {
+            status = ""
+        } else if last_capture_frames >= 2 {
+            status = `{last_capture_frames} frames. Tap Train to build 3D model.`
+        }
+    } else if action == cap_action.show_model && model_n > 0 {
+        clear_capture_video()
+        reset_viewer_input()
+        record_mode = RECORD_MODE_MODEL
+        reorder = true
+        dirty = true
+        status = `{model_n} Gaussians. Use stick to walk or switch to Capture.`
+    } else if action == cap_action.reset && showing_model() {
+        set_camera_from_pose(initial)
+        reset_viewer_input()
+        reorder = true
+        dirty = true
+    }
+}
+
+fn cap_native_overlay(r: ref ui_renderer, surface: ref ui_rect, aspect: f64) {
+    let atlas = 0
+    let image_aspect = aspect
+    if showing_model() {
+        atlas = scene_atlas
+    } else if room_camera_open && live_preview_ready {
+        atlas = live_preview_atlas
+        image_aspect = live_info[0] as f64
+    } else if preview_ready {
+        atlas = preview_atlas[preview_slot]
+    }
+
+    if atlas > 0 && surface.w > 0 && surface.h > 0 {
+        // Aspect-fill the drawable without changing camera intrinsics or the saved frame.
+        let full_w = ui_atlas_width(r, atlas) as f64
+        let full_h = ui_atlas_height(r, atlas) as f64
+        let crop_w = full_w
+        let crop_h = full_h
+        let screen_aspect = surface.w / surface.h
+        if screen_aspect < image_aspect {
+            crop_w = full_w * screen_aspect / image_aspect
+        } else {
+            crop_h = full_h * image_aspect / screen_aspect
+        }
+        let crop_x = (full_w - crop_w) * 0.5
+        let crop_y = (full_h - crop_h) * 0.5
+        ui_atlas_draw_region(r, atlas, surface.x, surface.y, surface.w, surface.h, crop_x, crop_y, crop_w, crop_h, 0xffffffffu)
+    }
+    if showing_model() {
+        cap_draw_knob(r, surface.x, surface.y, surface.w, surface.h, true)
+    }
+
+    let mode = cap_mode.idle
+    let badge = ""
+    let message = status
+    let progress: f64 = -1
+    if picking || library_open {
+        mode = cap_mode.opening
+    } else if awaiting_permission {
+        mode = cap_mode.permission
+    } else if recording {
+        mode = cap_mode.scanning
+        badge = `{frame_count} keyframes`
+        if lidar_frames > 0 { badge = `{frame_count} keyframes · LiDAR` }
+        if tracking_limited { badge = "Tracking limited" }
+    } else if training || training_pending {
+        mode = cap_mode.training
+        if training && fit_epochs > 0 && fit_frames > 0 {
+            let done = fit_epoch * fit_frames + fit_frame_cursor
+            let total = fit_epochs * fit_frames
+            progress = (done as f64) / (total as f64)
+        }
+    } else if showing_model() {
+        mode = cap_mode.model
+        if last_capture_path != "" { mode = cap_mode.record_model }
+    } else if last_capture_path != "" {
+        if last_capture_frames == 1 && model_n == 0 {
+            mode = cap_mode.single_frame
+            badge = "1 keyframe"
+        } else {
+            if video_count >= 2 && video_times.len > video_count && video_times[video_count] > 0.0 {
+                progress = (video_elapsed / video_times[video_count]) as f64
+            }
+            if model_n > 0 {
+                message = ""
+                if video_playing {
+                    mode = cap_mode.record_capture_playing
+                } else {
+                    mode = cap_mode.record_capture_paused
+                }
+            } else {
+                badge = `{last_capture_frames} frames`
+                if video_playing {
+                    mode = cap_mode.capture_playing
+                } else {
+                    mode = cap_mode.capture_paused
+                }
+            }
+        }
+    }
+    view_overlay_publish(mode, message, badge, progress)
+}
+
+fn cap_end_frame(r: ref ui_renderer, widgets: ref ui_widgets, v: ref view, native: bool) {
+    ui_widgets_end_frame(widgets)
+    let shade = 0.055
+    if native { shade = 0.0 }
+    ui_flush(r, ui_color_rgba { shade, shade, shade, 1.0 })
+    let fps = 15
+    if native && room_camera_open { fps = 30 }
+    if record_mode == RECORD_MODE_CAPTURE && video_playing && video_count >= 2 { fps = 30 }
+    if showing_model() || training || training_pending { fps = 60 }
+    if library_open { fps = 15 }
+    if fps != viewer_fps {
+        view_set_frame_per_second(v, fps)
+        viewer_fps = fps
+    }
+    view_input_reset(v)
+}
+
 fn cap_frame(r: ref ui_renderer, widgets: ref ui_widgets, theme: ref ui_theme, v: ref view) {
     ui_resize(r)
     ui_begin_frame(r)
     ui_widgets_begin_view(widgets, theme, v, false)
+    let native = view_overlay_available()
+    if native { cap_handle_action(view_overlay_poll_action() as cap_action) }
     let w = ui_canvas_width(r) as f64
     let h = ui_canvas_height(r) as f64
     let pad = 16.0
-    let size = w - pad * 2.0
-    if size > h - 210.0 { size = h - 210.0 }
-    if size < 1.0 { size = 1.0 }
-    let left = (w - size) * 0.5
-    let top = 48.0
-    let controls = top + size + 14.0
     if awaiting_permission && camera_permission() != 0 { start_capture() }
-    if recording { collect() }
+    let live_preview = native && !library_open && !camera_review && model_n == 0 && !training && !training_pending
+    if recording || live_preview {
+        if ensure_room_camera() {
+            if native { update_live_preview(r) }
+            poll_room_camera(!native || !live_preview_ready)
+        }
+    } else {
+        stop_room_camera()
+    }
+    let aspect: f64 = 1.0
+    if room_preview { aspect = 0.75 }
+    let width = w - pad * 2.0
+    let height = width / aspect
+    if height > h - 210.0 { height = h - 210.0 }
+    if height < 1.0 { height = 1.0 }
+    width = height * aspect
+    let left = (w - width) * 0.5
+    let top = 48.0
+    let controls = top + height + 14.0
     if training_pending {
         training_pending = false
         launch_pending_training()
@@ -473,10 +1190,18 @@ fn cap_frame(r: ref ui_renderer, widgets: ref ui_widgets, theme: ref ui_theme, v
             picking = false
         }
     }
+    if native {
+        let surface = ui_surface_rect(r)
+        cap_viewer_frame(r, v, surface.x, surface.y, surface.w, surface.h, true)
+        cap_native_overlay(r, surface, aspect)
+        cap_end_frame(r, widgets, v, true)
+        return
+    }
     ui_draw_text(r, pad, 13.0, "NS Capture", 20.0, 0xfff5f5f5u, 0)
     let badge = ""
     if recording {
-        badge = `{frame_count} / 48`
+        badge = `{frame_count} keyframes`
+        if lidar_frames > 0 { badge = `{frame_count} keyframes · LiDAR` }
     } else if training_pending {
         badge = "Seeding"
     } else if training {
@@ -493,97 +1218,24 @@ fn cap_frame(r: ref ui_renderer, widgets: ref ui_widgets, theme: ref ui_theme, v
         ui_stroke_round_rect(r, bx, 13.0, bw, 22.0, 11.0, 1.0, 0xff2e2e2eu, 0.5)
         ui_draw_text(r, bx + 9.0, ui_text_v_center_y(r, 13.0, 22.0, 11.0, 0), badge, 11.0, 0xffb0b0b0u, 0)
     }
-    if model_n > 0 {
-        let x = ui_widgets_mouse_x(widgets)
-        let y = ui_widgets_mouse_y(widgets)
-        let inside = x >= left && x <= left + size && y >= top && y < top + size
-        let gesture = view_gesture(v)
-        let dx: f64 = 0
-        let dy: f64 = 0
-        let pdx: f64 = 0
-        let pdy: f64 = 0
-        let ios = os_platform() == OS_PLATFORM_IOS
-        if ios {
-            if inside {
-                dx = gesture.orbit_x
-                dy = gesture.orbit_y
-            }
-        } else {
-            if ui_is_mouse_pressed(widgets) && inside {
-                dragging = true
-                drag_x = x
-                drag_y = y
-            }
-            if !ui_is_mouse_down(widgets) { dragging = false }
-            if dragging {
-                dx = x - drag_x
-                dy = y - drag_y
-                drag_x = x
-                drag_y = y
-            }
-            if (v.mouse_right_pressed || v.mouse_middle_pressed) && inside {
-                panning = true
-                pan_prev_x = x
-                pan_prev_y = y
-            }
-            if !v.mouse_right_down && !v.mouse_middle_down { panning = false }
-            if panning {
-                pdx = x - pan_prev_x
-                pdy = y - pan_prev_y
-                pan_prev_x = x
-                pan_prev_y = y
-            }
-        }
-        if dx != 0 || dy != 0 {
-            angle = angle + (dx / size * 3.14) as f32
-            pitch = bounded(pitch + (dy / size * 3.14) as f32, -1.56, 1.56)
-            reorder = true
-            dirty = true
-        }
-        if (ios || inside) && gesture.zoom_factor > 0 && gesture.zoom_factor != 1 {
-            distance = bounded(distance / (gesture.zoom_factor as f32), 0.05, 20)
-            dirty = true
-        }
-        if inside && v.scroll_y != 0 {
-            distance = bounded(distance * (exp(bounded((-v.scroll_y * 0.04) as f32, -1, 1) as f64) as f32), 0.05, 20)
-            dirty = true
-        }
-        if ios && (gesture.pan_x != 0 || gesture.pan_y != 0) {
-            pdx = pdx + gesture.pan_x
-            pdy = pdy + gesture.pan_y
-        } else if inside && (gesture.pan_x != 0 || gesture.pan_y != 0) {
-            pdx = pdx + gesture.pan_x
-            pdy = pdy + gesture.pan_y
-        }
-        if pdx != 0 || pdy != 0 {
-            let mx = (pdx / size) as f32 * distance * SIDE / initial[12]
-            let my = (pdy / size) as f32 * distance * SIDE / initial[13]
-            for i in 0 to 3 { pivot[i] = pivot[i] - mx * orbit[i] + my * orbit[i + 3] }
-            dirty = true
-        }
-        if dirty {
-            update_camera()
-            draw_model(orbit, model, model_n, reorder)
-            dirty = false
-            reorder = false
-        }
-    }
-    ui_push_clip_round(r, left, top, size, size, 24.0)
-    if model_n > 0 {
-        ui_atlas_draw(r, scene_atlas, left, top, size, size)
+    cap_viewer_frame(r, v, left, top, width, height, false)
+    ui_push_clip_round(r, left, top, width, height, 24.0)
+    if showing_model() {
+        ui_atlas_draw(r, scene_atlas, left, top, width, height)
+        cap_draw_knob(r, left, top, width, height, false)
     } else if preview_ready {
-        ui_atlas_draw(r, preview_atlas[preview_slot], left, top, size, size)
+        ui_atlas_draw(r, preview_atlas[preview_slot], left, top, width, height)
     } else {
-        ui_fill_rect(r, left, top, size, size, 0xff161616u, 0.0)
-        let empty_msg = "Capture or open a scene"
+        ui_fill_rect(r, left, top, width, height, 0xff161616u, 0.0)
+        let empty_msg = "Scan or open a room"
         let emw = ui_text_width(r, empty_msg, 13.0, 0)
-        ui_draw_text(r, left + (size - emw) * 0.5, top + (size - 13.0) * 0.5, empty_msg, 13.0, 0xff666666u, 0)
+        ui_draw_text(r, left + (width - emw) * 0.5, top + (height - 13.0) * 0.5, empty_msg, 13.0, 0xff666666u, 0)
     }
     ui_pop_clip(r)
-    ui_stroke_round_rect(r, left, top, size, size, 24.0, 1.0, 0xff2c2c2cu, 0.5)
+    ui_stroke_round_rect(r, left, top, width, height, 24.0, 1.0, 0xff2c2c2cu, 0.5)
     let bar_x = left + 18.0
-    let bar_y = top + size - 16.0
-    let bar_w = size - 36.0
+    let bar_y = top + height - 16.0
+    let bar_w = width - 36.0
     if bar_w < 12.0 { bar_w = 12.0 }
     if recording {
         ui_fill_round_rect(r, bar_x, bar_y, bar_w, 6.0, 3.0, 0xaa111111u, 0.5)
@@ -591,7 +1243,7 @@ fn cap_frame(r: ref ui_renderer, widgets: ref ui_widgets, theme: ref ui_theme, v
         if frame_count > 0 {
             let bar_color = 0xfff2f2f2u
             if tracking_limited { bar_color = 0xff8a8a8au }
-            let fill_w = bar_w * (frame_count as f64) / (MAX_FRAMES as f64)
+            let fill_w = bar_w * (frame_count as f64) / (ROOM_MAX_FRAMES as f64)
             if fill_w < 6.0 { fill_w = 6.0 }
             if fill_w > bar_w { fill_w = bar_w }
             ui_fill_round_rect(r, bar_x, bar_y, fill_w, 6.0, 3.0, bar_color, 0.5)
@@ -607,76 +1259,70 @@ fn cap_frame(r: ref ui_renderer, widgets: ref ui_widgets, theme: ref ui_theme, v
             if fill_w > bar_w { fill_w = bar_w }
             ui_fill_round_rect(r, bar_x, bar_y, fill_w, 6.0, 3.0, 0xfff2f2f2u, 0.5)
         }
+    } else if record_mode == RECORD_MODE_CAPTURE && video_count >= 2 && video_times.len > video_count && video_times[video_count] > 0.0 {
+        ui_fill_round_rect(r, bar_x, bar_y, bar_w, 6.0, 3.0, 0xaa111111u, 0.5)
+        let fraction = video_elapsed / video_times[video_count]
+        if fraction > 0 {
+            ui_fill_round_rect(r, bar_x, bar_y, bar_w * (fraction as f64), 6.0, 3.0, 0xfff2f2f2u, 0.5)
+        }
     }
     let gap = 10.0
     let half = (w - pad * 2.0 - gap) * 0.5
+    let third = (w - pad * 2.0 - gap * 2.0) / 3.0
+    let paired = model_n > 0 && last_capture_path != "" && !training && !training_pending
     if training || training_pending {
         if cap_button(r, widgets, v, "cancel_train", pad, controls, w - pad * 2.0, 40.0, "Cancel training", false, true) {
-            cancel_training("Training cancelled.")
+            cap_handle_action(cap_action.cancel)
+        }
+    } else if paired {
+        if cap_button(r, widgets, v, "mode_capture", pad, controls, third, 40.0, "Capture", record_mode == RECORD_MODE_CAPTURE, !picking) {
+            cap_handle_action(cap_action.show_capture)
+        }
+        if cap_button(r, widgets, v, "mode_model", pad + third + gap, controls, third, 40.0, "Model", record_mode == RECORD_MODE_MODEL, !picking) {
+            cap_handle_action(cap_action.show_model)
+        }
+        if cap_button(r, widgets, v, "import", pad + 2.0 * (third + gap), controls, third, 40.0, "Open", false, !picking) {
+            cap_handle_action(cap_action.open)
         }
     } else {
-        let label = "Capture"
+        let label = "Scan room"
         if recording || awaiting_permission { label = "Stop" }
         if cap_button(r, widgets, v, "capture", pad, controls, half, 40.0, label, true, !picking) {
-            if recording || awaiting_permission {
-                close_capture()
-                if frame_count == 0 {
-                    status = "No frames captured."
-                } else if frame_count == 1 {
-                    status = "1 frame saved in Files. Capture at least 2 frames to train."
-                } else {
-                    status = `{frame_count} frames saved. Tap Train or Train detail.`
-                }
-            } else if os_platform() == OS_PLATFORM_IOS { start_capture() } else { status = "Capture on iPhone. Open a .nsgs or .nscap file." }
+            cap_handle_action(cap_action.scan)
         }
         if cap_button(r, widgets, v, "import", pad + half + gap, controls, half, 40.0, "Open", false, !recording && !awaiting_permission && !picking) {
-            if os_platform() == OS_PLATFORM_IOS {
-                picking = os_dialog_file_begin("Open .nsgs or .nscap", 0) == 1
-                if !picking { status = "File picker unavailable." }
-            } else {
-                let path = os_open_file_dialog("Open .nsgs or .nscap")
-                if path != "" { open_file(path) }
-            }
+            cap_handle_action(cap_action.open)
         }
     }
-    if model_n > 0 {
-        let third = (w - pad * 2.0 - gap * 2.0) / 3.0
-        if cap_button(r, widgets, v, "closer", pad, controls + 48.0, third, 36.0, "Zoom in", false, true) {
-            distance = bounded(distance * 0.85, 0.05, 20)
-            dirty = true
-        }
-        if cap_button(r, widgets, v, "farther", pad + third + gap, controls + 48.0, third, 36.0, "Zoom out", false, true) {
-            distance = bounded(distance / 0.85, 0.05, 20)
-            dirty = true
-        }
-        if cap_button(r, widgets, v, "reset", pad + 2.0 * (third + gap), controls + 48.0, third, 36.0, "Reset", false, true) {
-            angle = 0
-            pitch = 0
-            distance = pivot_depth
-            for i in 0 to 3 { pivot[i] = initial[i + 9] - pivot_depth * initial[i + 6] }
-            reorder = true
-            dirty = true
-        }
-    } else if !recording && !awaiting_permission && !training && !training_pending && last_capture_path != "" {
-        if cap_button(r, widgets, v, "train", pad, controls + 48.0, half, 36.0, "Train", true, !picking) {
-            begin_training(false)
-        }
-        if cap_button(r, widgets, v, "train_detail", pad + half + gap, controls + 48.0, half, 36.0, "Train detail", false, !picking) {
-            begin_training(true)
+    if !training && !training_pending {
+        if showing_model() {
+            if cap_button(r, widgets, v, "reset", pad, controls + 48.0, w - pad * 2.0, 36.0, "Reset view", false, !picking) {
+                cap_handle_action(cap_action.reset)
+            }
+        } else if !recording && !awaiting_permission && record_mode == RECORD_MODE_CAPTURE && last_capture_frames >= 2 {
+            let play_label = "Play"
+            if video_playing { play_label = "Pause" }
+            if model_n > 0 {
+                if cap_button(r, widgets, v, "toggle_play", pad, controls + 48.0, w - pad * 2.0, 36.0, play_label, true, !picking) {
+                    cap_handle_action(cap_action.toggle_playback)
+                }
+            } else {
+                if cap_button(r, widgets, v, "toggle_play", pad, controls + 48.0, third, 36.0, play_label, false, !picking) {
+                    cap_handle_action(cap_action.toggle_playback)
+                }
+                if cap_button(r, widgets, v, "train", pad + third + gap, controls + 48.0, third, 36.0, "Train", true, !picking) {
+                    cap_handle_action(cap_action.train)
+                }
+                if cap_button(r, widgets, v, "train_detail", pad + 2.0 * (third + gap), controls + 48.0, third, 36.0, "Train detail", false, !picking) {
+                    cap_handle_action(cap_action.detail)
+                }
+            }
         }
     }
     ui_fill_round_rect(r, pad, controls + 94.0, w - pad * 2.0, 40.0, 14.0, 0xff141414u, 0.5)
     ui_stroke_round_rect(r, pad, controls + 94.0, w - pad * 2.0, 40.0, 14.0, 1.0, 0xff242424u, 0.5)
     ui_draw_text_wrapped(r, pad + 12.0, controls + 103.0, w - pad * 2.0 - 24.0, status, 12.5, 0xffb4b4b4u, 0)
-    ui_widgets_end_frame(widgets)
-    ui_flush(r, ui_color_rgba { 0.055, 0.055, 0.055, 1.0 })
-    let fps = 15
-    if model_n > 0 || training || training_pending { fps = 60 }
-    if fps != viewer_fps {
-        view_set_frame_per_second(v, fps)
-        viewer_fps = fps
-    }
-    view_input_reset(v)
+    cap_end_frame(r, widgets, v, false)
 }
 
 fn main() {
@@ -712,6 +1358,7 @@ fn main() {
             os_keep_awake(false)
         }
         close_capture()
+        stop_room_camera()
         viewer_release()
         ui_widgets_destroy(widgets)
         ui_renderer_destroy(r)

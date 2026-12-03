@@ -1,0 +1,171 @@
+use simd
+use std
+
+fn room_depth(data: [u8], offset: i32, x: i32, y: i32) i32 {
+    let at = offset + (y * ROOM_DEPTH_SIDE + x) * 2
+    return (data[at] as i32) | ((data[at + 1] as i32) << 8)
+}
+
+fn room_unproject(p: [f32], x: i32, y: i32, meters: f32) float3 {
+    let stride = (SIDE / ROOM_DEPTH_SIDE) as f32
+    let u = ((x as f32) + 0.5) * stride - 0.5
+    let v = ((y as f32) + 0.5) * stride - 0.5
+    let tx = (u - p[14]) * meters / p[12]
+    let ty = (p[15] - v) * meters / p[13]
+    return float3 {
+        p[9] + tx * p[0] + ty * p[3] - meters * p[6],
+        p[10] + tx * p[1] + ty * p[4] - meters * p[7],
+        p[11] + tx * p[2] + ty * p[5] - meters * p[8]
+    }
+}
+
+fn room_voxel(p: float3, cell: f32) u64 {
+    let x = (floor((p.x / cell) as f64) as i64) as u64
+    let y = (floor((p.y / cell) as f64) as i64) as u64
+    let z = (floor((p.z / cell) as f64) as i64) as u64
+    return (x & 0x1ffffful) | ((y & 0x1ffffful) << 21ul) | ((z & 0x1ffffful) << 42ul)
+}
+
+fn room_coverage(sample: [u8], p: [f32], cells: [u64]) i32 {
+    let count = 0
+    for j in 0 to 8 {
+        for i in 0 to 8 {
+            let x = i * 8 + 4
+            let y = j * 8 + 4
+            let mm = room_depth(sample, CHANNELS, x, y) & 32767
+            if mm < 200 || mm > 8000 { continue }
+            cells[count] = room_voxel(room_unproject(p, x, y, (mm as f32) * 0.001), 0.25)
+            count = count + 1
+        }
+    }
+    return count
+}
+
+fn room_keyframe(p: [f32], poses: [f32], frames: i32, covered: set[u64], cells: [u64], count: i32) bool {
+    if frames == 0 { return true }
+    let novel_view = true
+    let last = false
+    for f in 0 to frames {
+        let at = f * 16
+        let dx = p[9] - poses[at + 9]
+        let dy = p[10] - poses[at + 10]
+        let dz = p[11] - poses[at + 11]
+        let shift = dx * dx + dy * dy + dz * dz
+        let heading = p[6] * poses[at + 6] + p[7] * poses[at + 7] + p[8] * poses[at + 8]
+        if shift < 0.0324 && heading > 0.978 { novel_view = false }
+        if f == frames - 1 {
+            if shift < 0.0016 && heading > 0.997 { return false }
+            // Keep a connecting view when walking back through scanned space.
+            last = shift >= 0.16 || heading <= 0.906
+        }
+    }
+    if novel_view || last { return true }
+    let unseen = 0
+    for i in 0 to count {
+        if !has(covered, cells[i]) { unseen = unseen + 1 }
+    }
+    return count >= 8 && unseen * 4 >= count
+}
+
+fn seed_room(data: [u8], values: [f32], poses: [f32], frames: i32) i32 {
+    let capacity = MAX_SPLATS / 2
+    let voxels = set[u64](capacity * 4)
+    let count = 0
+    let p = [f32](16)
+    let stride = SIDE / ROOM_DEPTH_SIDE
+    // Prefer high confidence samples when multiple frames touch the same cell.
+    for pass in 0 to 2 {
+        for f in 0 to frames {
+            let rgb = frame_offset(data, f, SIDE) + 64
+            for k in 0 to 16 { p[k] = poses[f * 16 + k] }
+            for y in 0 to ROOM_DEPTH_SIDE {
+                for x in 0 to ROOM_DEPTH_SIDE {
+                    let sample = room_depth(data, rgb + CHANNELS, x, y)
+                    let mm = sample & 32767
+                    if mm < 200 || mm > 8000 || (sample >> 15) != 1 - pass { continue }
+                    let meters = mm as f32 * 0.001
+                    let point = room_unproject(p, x, y, meters)
+                    let key = room_voxel(point, 0.04)
+                    if has(voxels, key) { continue }
+                    insert(voxels, key)
+                    let splat = count * SPLAT_FLOATS
+                    values[splat] = point.x
+                    values[splat + 1] = point.y
+                    values[splat + 2] = point.z
+                    let focal = p[12]
+                    if p[13] < focal { focal = p[13] }
+                    let log_scale = ln_f32(bounded(meters * (stride as f32) * 0.55 / focal, 0.025, 0.14))
+                    for k in 3 to 6 { values[splat + k] = log_scale }
+                    values[splat + 6] = 1
+                    for k in 7 to SPLAT_FLOATS { values[splat + k] = 0 }
+                    values[splat + 10] = 0.7
+                    let pixel = rgb + ((y * stride + stride / 2) * SIDE + x * stride + stride / 2) * 3
+                    for k in 0 to 3 { values[splat + 12 + k] = (data[pixel + k] as f32) / 255.0 }
+                    count = count + 1
+                    if count == capacity { return count }
+                }
+            }
+        }
+    }
+    return count
+}
+
+fn capture_path_poses(data: [u8], count: i32) [f32] {
+    if !room_capture(data) { return [f32](0) }
+    let path = [f32](count * PATH_WORDS)
+    let elapsed = 0.0
+    for f in 0 to count {
+        let p = frame_pose(data, f, SIDE)
+        for k in 0 to 16 { path[f * PATH_WORDS + k] = p[k] }
+        if f > 0 {
+            let interval = (frame_time(data, f) - frame_time(data, f - 1)) as f32 * 0.001
+            elapsed = elapsed + bounded(interval, 0.2, 1.2)
+        }
+        path[f * PATH_WORDS + 16] = elapsed
+    }
+    return path
+}
+
+fn path_rotation(path: [f32], i: i32) float4 {
+    let trace = path[i] + path[i + 4] + path[i + 8]
+    if trace > 0 {
+        let s = 2.0 * (sqrt((1.0 + trace) as f64) as f32)
+        return float4 { (path[i + 5] - path[i + 7]) / s, (path[i + 6] - path[i + 2]) / s, (path[i + 1] - path[i + 3]) / s, s * 0.25 }
+    }
+    if path[i] >= path[i + 4] && path[i] >= path[i + 8] {
+        let s = 2.0 * (sqrt((1.0 + path[i] - path[i + 4] - path[i + 8]) as f64) as f32)
+        return float4 { s * 0.25, (path[i + 3] + path[i + 1]) / s, (path[i + 6] + path[i + 2]) / s, (path[i + 5] - path[i + 7]) / s }
+    }
+    if path[i + 4] >= path[i + 8] {
+        let s = 2.0 * (sqrt((1.0 + path[i + 4] - path[i] - path[i + 8]) as f64) as f32)
+        return float4 { (path[i + 3] + path[i + 1]) / s, s * 0.25, (path[i + 7] + path[i + 5]) / s, (path[i + 6] - path[i + 2]) / s }
+    }
+    let s = 2.0 * (sqrt((1.0 + path[i + 8] - path[i] - path[i + 4]) as f64) as f32)
+    return float4 { (path[i + 6] + path[i + 2]) / s, (path[i + 7] + path[i + 5]) / s, s * 0.25, (path[i + 1] - path[i + 3]) / s }
+}
+
+fn path_camera(path: [f32], elapsed: f32, camera: [f32]) {
+    let end = path.len - PATH_WORDS
+    let a = 0
+    loop a + PATH_WORDS < end && elapsed > path[a + PATH_WORDS + 16] { a = a + PATH_WORDS }
+    let b = a + PATH_WORDS
+    let t = bounded((elapsed - path[a + 16]) / (path[b + 16] - path[a + 16]), 0, 1)
+    let qa = path_rotation(path, a)
+    let qb = path_rotation(path, b)
+    if dot(qa, qb) < 0 { qb = qb * -1.0 }
+    let q = normalize(qa * (1.0 - t) + qb * t)
+    let x = q.x
+    let y = q.y
+    let z = q.z
+    let w = q.w
+    camera[0] = 1.0 - 2.0 * (y * y + z * z)
+    camera[1] = 2.0 * (x * y + w * z)
+    camera[2] = 2.0 * (x * z - w * y)
+    camera[3] = 2.0 * (x * y - w * z)
+    camera[4] = 1.0 - 2.0 * (x * x + z * z)
+    camera[5] = 2.0 * (y * z + w * x)
+    camera[6] = 2.0 * (x * z + w * y)
+    camera[7] = 2.0 * (y * z - w * x)
+    camera[8] = 1.0 - 2.0 * (x * x + y * y)
+    for k in 9 to 16 { camera[k] = lerp(path[a + k], path[b + k], t) }
+}

@@ -178,6 +178,14 @@ ref fn view_set_cursor(v: ref view, cursor: i32)
 // their metric sync; applications only need it when they host the view inside
 // their own chrome. Negative values are clamped to 0.
 ref fn view_set_safe_area(v: ref view, top: f64, right: f64, bottom: f64, left: f64)
+// Native Apple app controls provided by a project's SwiftUI overlay. Use from
+// the view frame callback. The project defines its modes and action IDs;
+// zero means no pending action and negative progress hides the progress bar.
+ref fn view_overlay_available() bool
+ref fn view_overlay_poll_action() i32
+// Value supplied with the last polled action. Read before polling again.
+ref fn view_overlay_action_value() str
+ref fn view_overlay_publish(mode: i32, status: str, badge: str, progress: f64)
 ref fn view_capture_require(v: ref view)
 
 // Items for the application's dock menu (right-click on the macOS Dock icon),

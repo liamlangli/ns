@@ -1,0 +1,70 @@
+use std
+
+fn record_near(a: f32, b: f32) bool {
+    return a > b - 0.001 && a < b + 0.001
+}
+
+fn main() {
+    // 1. Stem and sibling pairing helpers.
+    assert record_stem_path("/tmp/capture-123.nscap") == "/tmp/capture-123"
+    assert record_stem_path("/tmp/capture-123.nsgs") == "/tmp/capture-123"
+    assert record_stem_path("/tmp/capture-123.txt") == ""
+    assert record_sibling_path("/tmp/capture-123.nscap", ".nsgs") == "/tmp/capture-123.nsgs"
+    assert record_sibling_path("/tmp/capture-123.nsgs", ".nscap") == "/tmp/capture-123.nscap"
+    assert record_sibling_path("/tmp/other.bin", ".nsgs") == ""
+
+    // 2. CAP3 room video timing (clamped to [0.12, 0.75]s + 0.25s tail hold).
+    let room_data = [u8](8 + 3 * ROOM_FRAME_BYTES)
+    put_word(room_data, 0, ROOM_CAP_MAGIC)
+    put_word(room_data, 4, 3u)
+    put_word(room_data, frame_offset(room_data, 0, SIDE) + 64 + ROOM_SAMPLE_BYTES, 0u)
+    put_word(room_data, frame_offset(room_data, 1, SIDE) + 64 + ROOM_SAMPLE_BYTES, 50u)
+    put_word(room_data, frame_offset(room_data, 2, SIDE) + 64 + ROOM_SAMPLE_BYTES, 2050u)
+    let room_times = record_video_times(room_data, SIDE, 3)
+    assert room_times.len == 4
+    assert record_near(room_times[0], 0.0)
+    assert record_near(room_times[1], 0.12)
+    assert record_near(room_times[2], 0.87)
+    assert record_near(room_times[3], 1.12)
+
+    assert record_video_frame_index(room_times, 0.0) == 0
+    assert record_video_frame_index(room_times, 0.119) == 0
+    assert record_video_frame_index(room_times, 0.12) == 1
+    assert record_video_frame_index(room_times, 0.869) == 1
+    assert record_video_frame_index(room_times, 0.87) == 2
+    assert record_video_frame_index(room_times, 1.11) == 2
+
+    // 3. CAP2 timing (fixed 0.25s spacing).
+    let cap2_stride = 64 + CHANNELS
+    let cap2_data = [u8](8 + 2 * cap2_stride)
+    put_word(cap2_data, 0, CAP_MAGIC)
+    put_word(cap2_data, 4, 2u)
+    let cap2_times = record_video_times(cap2_data, SIDE, 2)
+    assert cap2_times.len == 3
+    assert record_near(cap2_times[0], 0.0)
+    assert record_near(cap2_times[1], 0.25)
+    assert record_near(cap2_times[2], 0.5)
+
+    // 4. Frame decoding for 384x384 (CAP3) and 64x64 (CAP1).
+    let out_rgb = [u8](ROOM_SAMPLE_BYTES)
+    let room_at1 = frame_offset(room_data, 1, SIDE) + 64
+    room_data[room_at1] = 17u as u8
+    room_data[room_at1 + 1] = 88u as u8
+    room_data[room_at1 + 2] = 201u as u8
+    record_decode_frame(room_data, SIDE, 1, out_rgb)
+    assert out_rgb[0] == (17u as u8) && out_rgb[1] == (88u as u8) && out_rgb[2] == (201u as u8)
+
+    let cap1_stride = 64 + 64 * 64 * 3
+    let cap1_data = [u8](8 + 2 * cap1_stride)
+    put_word(cap1_data, 0, OLD_CAP)
+    put_word(cap1_data, 4, 2u)
+    let cap1_at1 = frame_offset(cap1_data, 1, 64) + 64
+    cap1_data[cap1_at1 + (1 * 64 + 2) * 3] = 42u as u8
+    cap1_data[cap1_at1 + (1 * 64 + 2) * 3 + 1] = 99u as u8
+    cap1_data[cap1_at1 + (1 * 64 + 2) * 3 + 2] = 155u as u8
+    record_decode_frame(cap1_data, 64, 1, out_rgb)
+    let dst = (7 * SIDE + 13) * 3
+    assert out_rgb[dst] == (42u as u8) && out_rgb[dst + 1] == (99u as u8) && out_rgb[dst + 2] == (155u as u8)
+
+    print("Record pairing, timing and video frame decoding passed\n")
+}

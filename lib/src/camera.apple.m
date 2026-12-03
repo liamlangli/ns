@@ -281,41 +281,163 @@ const char *camera_last_error(void) {
 #if TARGET_OS_IOS && !TARGET_OS_MACCATALYST
 #import <ARKit/ARKit.h>
 static ARSession *tracking_session;
-ns_bool camera_tracking_open(void) {
+enum { room_depth_side = 64 };
+static f32 room_zoom = 1.f;
+static i32 room_view = CAMERA_ROOM_WIDE;
+
+// Video remains optional for clients linking only the camera feature.
+extern ns_bool gpu_metal_import_pixel_plane(u32 slot, void *pixel, i32 plane,
+                                           const char *name) __attribute__((weak_import));
+
+static ARVideoFormat *room_video_format(i32 choice) {
+    NSArray<ARVideoFormat *> *formats = ARWorldTrackingConfiguration.supportedVideoFormats;
+    AVCaptureDeviceType lens;
+    switch (choice) {
+    case CAMERA_ROOM_WIDE:
+    case CAMERA_ROOM_CROP_2X: lens = AVCaptureDeviceTypeBuiltInWideAngleCamera; break;
+    case CAMERA_ROOM_ULTRAWIDE: lens = AVCaptureDeviceTypeBuiltInUltraWideCamera; break;
+    case CAMERA_ROOM_TELEPHOTO: lens = AVCaptureDeviceTypeBuiltInTelephotoCamera; break;
+    default: return nil;
+    }
+    for (ARVideoFormat *format in formats) {
+        if (format.captureDevicePosition == AVCaptureDevicePositionBack &&
+            [format.captureDeviceType isEqualToString:lens]) return format;
+    }
+    if (choice == CAMERA_ROOM_WIDE || choice == CAMERA_ROOM_CROP_2X) return formats.firstObject;
+    return nil;
+}
+
+i32 camera_tracking_room_views(void) {
+    if (!ARWorldTrackingConfiguration.isSupported || !room_video_format(CAMERA_ROOM_WIDE)) return 0;
+    i32 choices = CAMERA_ROOM_WIDE | CAMERA_ROOM_CROP_2X;
+    if (room_video_format(CAMERA_ROOM_ULTRAWIDE)) choices |= CAMERA_ROOM_ULTRAWIDE;
+    if (room_video_format(CAMERA_ROOM_TELEPHOTO)) choices |= CAMERA_ROOM_TELEPHOTO;
+    return choices;
+}
+
+i32 camera_tracking_room_view(void) { return tracking_session ? room_view : 0; }
+
+static ns_bool tracking_open(ns_bool room, i32 choice) {
     if (!ARWorldTrackingConfiguration.isSupported || camera_permission() != 1) return false;
+    ARWorldTrackingConfiguration *config = [[ARWorldTrackingConfiguration alloc] init];
+    if (room && choice != 0) {
+        ARVideoFormat *format = room_video_format(choice);
+        if (!format) return false;
+        config.videoFormat = format;
+    }
+    if (room && [ARWorldTrackingConfiguration supportsFrameSemantics:ARFrameSemanticSceneDepth]) {
+        config.frameSemantics |= ARFrameSemanticSceneDepth;
+    }
     if (!tracking_session) tracking_session = [[ARSession alloc] init];
-    [tracking_session runWithConfiguration:[[ARWorldTrackingConfiguration alloc] init]
-                                   options:ARSessionRunOptionResetTracking];
+    room_view = choice ? choice : CAMERA_ROOM_WIDE;
+    room_zoom = room_view == CAMERA_ROOM_CROP_2X ? 2.f : 1.f;
+    [tracking_session runWithConfiguration:config options:ARSessionRunOptionResetTracking];
     return true;
 }
+ns_bool camera_tracking_open(void) { return tracking_open(false, 0); }
+ns_bool camera_tracking_open_room(void) { return tracking_open(true, 0); }
+ns_bool camera_tracking_open_room_view(i32 choice) { return tracking_open(true, choice); }
 void camera_tracking_close(void) {
     [tracking_session pause];
     tracking_session = nil;
 }
-static f64 tracking_sample(ARFrame *frame, u8 *rgb, i32 capacity, i32 side, f32 *pose, i32 pose_count, f64 after) {
+ns_bool camera_tracking_room_video(u32 luma, u32 chroma, f32 *info, i32 info_count) {
+    if (!info || info_count < 9 || !gpu_metal_import_pixel_plane) return false;
+    ARFrame *frame = tracking_session.currentFrame;
+    if (!frame) return false;
+    CVPixelBufferRef pixel = frame.capturedImage;
+    OSType type = CVPixelBufferGetPixelFormatType(pixel);
+    ns_bool full = type == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+    if (!full && type != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) return false;
+    size_t width = CVPixelBufferGetWidth(pixel), height = CVPixelBufferGetHeight(pixel);
+    if (!width || !height ||
+        !gpu_metal_import_pixel_plane(luma, pixel, 0, "room camera luma") ||
+        !gpu_metal_import_pixel_plane(chroma, pixel, 1, "room camera chroma")) return false;
+    info[0] = (f32)height / (f32)width;
+    info[1] = room_zoom;
+    info[2] = full ? 0.f : 16.f / 255.f;
+    info[3] = full ? 1.f : 255.f / 219.f;
+    info[4] = full ? 1.f : 255.f / 224.f;
+    CFTypeRef matrix = CVBufferCopyAttachment(pixel, kCVImageBufferYCbCrMatrixKey, NULL);
+    f32 kr = .2126f, kb = .0722f;
+    if (matrix && CFEqual(matrix, kCVImageBufferYCbCrMatrix_ITU_R_601_4)) {
+        kr = .299f;
+        kb = .114f;
+    } else if (matrix && CFEqual(matrix, kCVImageBufferYCbCrMatrix_ITU_R_2020)) {
+        kr = .2627f;
+        kb = .0593f;
+    }
+    if (matrix) CFRelease(matrix);
+    f32 kg = 1.f - kr - kb;
+    info[5] = 2.f * (1.f - kr);
+    info[6] = 2.f * kb * (1.f - kb) / kg;
+    info[7] = 2.f * kr * (1.f - kr) / kg;
+    info[8] = 2.f * (1.f - kb);
+    return true;
+}
+
+static void tracking_depth(ARDepthData *sample, u8 *out, f32 zoom) {
+    memset(out, 0, 2 * room_depth_side * room_depth_side);
+    CVPixelBufferRef depth = sample.depthMap, confidence = sample.confidenceMap;
+    if (!depth || !confidence ||
+        CVPixelBufferGetPixelFormatType(depth) != kCVPixelFormatType_DepthFloat32 ||
+        CVPixelBufferGetPixelFormatType(confidence) != kCVPixelFormatType_OneComponent8 ||
+        CVPixelBufferLockBaseAddress(depth, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return;
+    if (CVPixelBufferLockBaseAddress(confidence, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess) {
+        size_t width = CVPixelBufferGetWidth(depth), height = CVPixelBufferGetHeight(depth);
+        if (width == CVPixelBufferGetWidth(confidence) && height == CVPixelBufferGetHeight(confidence)) {
+            const u8 *meters = CVPixelBufferGetBaseAddress(depth);
+            const u8 *levels = CVPixelBufferGetBaseAddress(confidence);
+            size_t depth_stride = CVPixelBufferGetBytesPerRow(depth);
+            size_t confidence_stride = CVPixelBufferGetBytesPerRow(confidence);
+            for (size_t y = 0; y < room_depth_side; y++) for (size_t x = 0; x < room_depth_side; x++) {
+                size_t u = (size_t)(width * (.5 + (((y + .5) / room_depth_side) - .5) / zoom));
+                size_t v = height - 1 - (size_t)(height * (.5 + (((x + .5) / room_depth_side) - .5) / zoom));
+                f32 d = ((const f32 *)(meters + v * depth_stride))[u];
+                u8 level = levels[v * confidence_stride + u];
+                if (level < ARConfidenceLevelMedium || !(d >= .2f && d <= 8.f)) continue;
+                u16 value = (u16)(d * 1000.f + .5f);
+                if (level == ARConfidenceLevelHigh) value |= 0x8000;
+                size_t i = 2 * (y * room_depth_side + x);
+                out[i] = (u8)value;
+                out[i + 1] = (u8)(value >> 8);
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(confidence, kCVPixelBufferLock_ReadOnly);
+    }
+    CVPixelBufferUnlockBaseAddress(depth, kCVPixelBufferLock_ReadOnly);
+}
+
+static f64 tracking_sample(ARFrame *frame, u8 *rgb, i32 capacity, i32 side, f32 *pose, i32 pose_count,
+                           f64 after, ns_bool room) {
     if (!rgb || !pose || pose_count < 16 || side < 1 || side > 2048 || capacity < side * side * 3) return 0;
+    if (room && capacity < side * side * 3 + 2 * room_depth_side * room_depth_side) return 0;
     if (!frame || frame.timestamp <= after) return 0;
     CVPixelBufferRef buf = frame.capturedImage;
-    if (CVPixelBufferGetPixelFormatType(buf) != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+    OSType pixel_format = CVPixelBufferGetPixelFormatType(buf);
+    ns_bool full = pixel_format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+    if ((!full && pixel_format != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) ||
         CVPixelBufferLockBaseAddress(buf, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return 0;
     size_t w = CVPixelBufferGetWidth(buf), h = CVPixelBufferGetHeight(buf);
     if (w < 2 || h < 2) {
         CVPixelBufferUnlockBaseAddress(buf, kCVPixelBufferLock_ReadOnly);
         return 0;
     }
-    double scale = (double)MIN(w, h) / side;
+    f32 zoom = room ? room_zoom : 1.f;
+    double scale_u = (double)(room ? w : MIN(w, h)) / (side * zoom);
+    double scale_v = (double)(room ? h : MIN(w, h)) / (side * zoom);
     size_t ys = CVPixelBufferGetBytesPerRowOfPlane(buf, 0), cs = CVPixelBufferGetBytesPerRowOfPlane(buf, 1);
     const u8 *yp = CVPixelBufferGetBaseAddressOfPlane(buf, 0), *cp = CVPixelBufferGetBaseAddressOfPlane(buf, 1);
     double max_u = (double)(w - 1), max_v = (double)(h - 1);
     for (int y = 0; y < side; y++) for (int x = 0; x < side; x++) {
         // Sample four quarter-pixel locations across the output footprint.
         // This reduces aliasing in small textures during AR image decimation.
-        double centerU = w * .5 + (y + .5 - side * .5) * scale;
-        double centerV = h * .5 - (x + .5 - side * .5) * scale;
-        size_t u0 = (size_t)fmin(max_u, fmax(0.0, centerU - .25 * scale));
-        size_t u1 = (size_t)fmin(max_u, fmax(0.0, centerU + .25 * scale));
-        size_t v0 = (size_t)fmin(max_v, fmax(0.0, centerV - .25 * scale));
-        size_t v1 = (size_t)fmin(max_v, fmax(0.0, centerV + .25 * scale));
+        double centerU = w * .5 + (y + .5 - side * .5) * scale_u;
+        double centerV = h * .5 - (x + .5 - side * .5) * scale_v;
+        size_t u0 = (size_t)fmin(max_u, fmax(0.0, centerU - .25 * scale_u));
+        size_t u1 = (size_t)fmin(max_u, fmax(0.0, centerU + .25 * scale_u));
+        size_t v0 = (size_t)fmin(max_v, fmax(0.0, centerV - .25 * scale_v));
+        size_t v1 = (size_t)fmin(max_v, fmax(0.0, centerV + .25 * scale_v));
         double l = .25 * (yp[v0 * ys + u0] + yp[v0 * ys + u1] +
                           yp[v1 * ys + u0] + yp[v1 * ys + u1]);
         const u8 *c00 = cp + (v0 / 2) * cs + (u0 / 2) * 2;
@@ -324,6 +446,11 @@ static f64 tracking_sample(ARFrame *frame, u8 *rgb, i32 capacity, i32 side, f32 
         const u8 *c11 = cp + (v1 / 2) * cs + (u1 / 2) * 2;
         double cb = .25 * (c00[0] + c01[0] + c10[0] + c11[0]) - 128;
         double cr = .25 * (c00[1] + c01[1] + c10[1] + c11[1]) - 128;
+        if (!full) {
+            l = (l - 16.0) * (255.0 / 219.0);
+            cb *= 255.0 / 224.0;
+            cr *= 255.0 / 224.0;
+        }
         u8 *p = rgb + 3 * (y * side + x);
         p[0] = (u8)fmin(255, fmax(0, l + 1.402 * cr));
         p[1] = (u8)fmin(255, fmax(0, l - .344136 * cb - .714136 * cr));
@@ -336,20 +463,36 @@ static f64 tracking_sample(ARFrame *frame, u8 *rgb, i32 capacity, i32 side, f32 
         pose[6+i] = t.columns[2][i]; pose[9+i] = t.columns[3][i];
     }
     matrix_float3x3 k = frame.camera.intrinsics;
-    pose[12] = k.columns[1][1] / scale;
-    pose[13] = k.columns[0][0] / scale;
-    pose[14] = (side - 1) * .5 - (k.columns[2][1] - (h - 1) * .5) / scale;
-    pose[15] = (side - 1) * .5 + (k.columns[2][0] - (w - 1) * .5) / scale;
+    pose[12] = k.columns[1][1] / scale_v;
+    pose[13] = k.columns[0][0] / scale_u;
+    pose[14] = (side - 1) * .5 - (k.columns[2][1] - (h - 1) * .5) / scale_v;
+    pose[15] = (side - 1) * .5 + (k.columns[2][0] - (w - 1) * .5) / scale_u;
+    if (room && frame.camera.trackingState == ARTrackingStateNormal) {
+        tracking_depth(frame.sceneDepth, rgb + side * side * 3, zoom);
+    }
     return frame.camera.trackingState == ARTrackingStateNormal ? frame.timestamp : -frame.timestamp;
 }
 f64 camera_tracking_preview(u8 *rgb, i32 capacity, i32 side, f32 *pose, i32 pose_count, f64 after) {
-    return tracking_sample(tracking_session.currentFrame, rgb, capacity, side, pose, pose_count, after);
+    return tracking_sample(tracking_session.currentFrame, rgb, capacity, side, pose, pose_count, after, false);
+}
+f64 camera_tracking_room(u8 *sample, i32 capacity, i32 side, f32 *pose, i32 pose_count, f64 after) {
+    return tracking_sample(tracking_session.currentFrame, sample, capacity, side, pose, pose_count, after, true);
 }
 #else
 ns_bool camera_tracking_open(void) { return false; }
+ns_bool camera_tracking_open_room(void) { return false; }
+i32 camera_tracking_room_views(void) { return 0; }
+i32 camera_tracking_room_view(void) { return 0; }
+ns_bool camera_tracking_open_room_view(i32 choice) { (void)choice; return false; }
+ns_bool camera_tracking_room_video(u32 luma, u32 chroma, f32 *info, i32 info_count) {
+    (void)luma; (void)chroma; (void)info; (void)info_count; return false;
+}
 void camera_tracking_close(void) {}
 f64 camera_tracking_preview(u8 *rgb, i32 capacity, i32 side, f32 *pose, i32 pose_count, f64 after) {
     (void)rgb; (void)capacity; (void)side; (void)pose; (void)pose_count; (void)after; return 0;
+}
+f64 camera_tracking_room(u8 *sample, i32 capacity, i32 side, f32 *pose, i32 pose_count, f64 after) {
+    return camera_tracking_preview(sample, capacity, side, pose, pose_count, after);
 }
 #endif
 
@@ -357,7 +500,7 @@ f64 camera_tracking_read(u8 *rgb, i32 capacity, i32 side, f32 *pose, i32 pose_co
 #if TARGET_OS_IOS && !TARGET_OS_MACCATALYST
     ARFrame *frame = tracking_session.currentFrame;
     if (!frame || frame.camera.trackingState != ARTrackingStateNormal) return 0;
-    return tracking_sample(frame, rgb, capacity, side, pose, pose_count, after);
+    return tracking_sample(frame, rgb, capacity, side, pose, pose_count, after, false);
 #else
     return camera_tracking_preview(rgb, capacity, side, pose, pose_count, after);
 #endif
