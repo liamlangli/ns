@@ -785,22 +785,21 @@ internally to `RGBA16F` when the feature is unavailable.
 - Whether pass attachments beyond 4 colors matter for ns programs before
   Vulkan lands.
 
-## MetalFX upscaling, frame interpolation, and MPS denoising
+## MetalFX upscaling and frame interpolation
 
-The Metal backend exposes optional image effects through the same scalar-ID API:
+The Metal backend exposes three optional effects through the same scalar-ID API:
 
 | Kind | Purpose | Minimum Apple OS |
 | --- | --- | --- |
 | `GPU_FX_SPATIAL` | Upscale linear HDR color without history | macOS 13 / iOS 16 |
 | `GPU_FX_TEMPORAL` | Temporal antialiasing and upscaling | macOS 13 / iOS 16 |
 | `GPU_FX_FRAME_INTERPOLATION` | Generate a midpoint between consecutive real frames | macOS 26 / iOS 26 |
-| `GPU_FX_SVGF` | Depth- and normal-guided spatial denoising with MPSSVGF | macOS 10.15 / iOS 13 |
 
 Always query `gpu_fx_supported(kind)` on the active device. OS version alone
 is insufficient. Vulkan, DX12, the browser, visionOS, an old Apple SDK, and
 headless execution without a device return false; create returns 0 and encode
-returns false. MetalFX and Metal Performance Shaders are dynamically loaded
-by the GPU feature library.
+returns false. MetalFX is dynamically loaded by the GPU feature library, so
+it adds no mandatory framework dependency to `bin/ns` or generated projects.
 
 `gpu_fx_create(kind, color, depth, motion, output)` uses texture dimensions and
 formats as its immutable configuration. Spatial scaling ignores depth and
@@ -816,12 +815,7 @@ reverse-Z (Depth32F or R32F); transient or memoryless depth is unsuitable.
 For temporal scaling, color, motion and depth have the same dimensions. Output
 is at least as large as input. For frame interpolation, both color frames are
 at output resolution, and depth/motion can have lower matching dimensions.
-SVGF takes matching RGBA16F textures. Pack HDR RGB and luminance variance in
-the color texture and linear depth with signed world normals in the guide
-texture. Pass the guide as `depth` and zero for `motion` and `previous`. The
-effect encodes two spatial bilateral passes, with no temporal state.
-
-Each successful creation owns persistent effect resources; reuse it across frames
+Each successful creation owns persistent MetalFX state; reuse it across frames
 and destroy it with `gpu_fx_destroy(effect)` on a resize or shutdown. A destroyed
 handle never becomes valid when another effect is allocated.
 

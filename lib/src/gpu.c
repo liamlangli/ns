@@ -973,14 +973,13 @@ u32 gpu_texture_load_cooked(const char *path) {
 }
 
 ns_bool gpu_fx_supported(i32 kind) {
-    return kind >= GPU_FX_SPATIAL && kind <= GPU_FX_SVGF &&
+    return kind >= GPU_FX_SPATIAL && kind <= GPU_FX_FRAME_INTERPOLATION &&
            _v2.ops && _v2.ops->fx_supported && _v2.ops->fx_supported(kind);
 }
 
 u32 gpu_fx_create(i32 kind, u32 color, u32 depth, u32 motion, u32 output) {
     if (!color || !output || color == output || !gpu_fx_supported(kind) || !_v2.ops->fx_create) return 0;
-    if (kind == GPU_FX_SVGF && (!depth || motion)) return 0;
-    if ((kind == GPU_FX_TEMPORAL || kind == GPU_FX_FRAME_INTERPOLATION) && (!depth || !motion)) return 0;
+    if (kind != GPU_FX_SPATIAL && (!depth || !motion)) return 0;
     return _v2.ops->fx_create(kind, color, depth, motion, output);
 }
 
