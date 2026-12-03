@@ -76,6 +76,8 @@ lit GPU_FACE_WINDING_CW = 1
 // `nil` selects a headless/default device. Browser Wasm projects pass the
 // `ref view` returned by view_create, whose native window is the HTML canvas.
 ref fn gpu_request_device(v: ref view) bool
+// Request the native default device for windowless compute.
+ref fn gpu_request_default_device() bool
 ref fn gpu_destroy_device()
 
 // Active backend shader language used by shader constructors.
@@ -83,6 +85,7 @@ ref fn gpu_shader_target() str
 ref fn gpu_set_viewport(x: i32, y: i32, width: i32, height: i32)
 ref fn gpu_set_scissor(x: i32, y: i32, width: i32, height: i32)
 ref fn gpu_commit()
+ref fn gpu_wait_idle()
 
 // ---- the GPU as a processor with memory (doc/gpu.md) ----------------------
 //

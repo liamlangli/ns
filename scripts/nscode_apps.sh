@@ -48,7 +48,9 @@ for manifest in "$repo"/nscode/*/ns.mod; do
         printf '  BUILD   nscode/%s\n' "$dir"
         "$ns" build "$project" >/dev/null
         found=0
-        for artifact in "$project/bin/$name.app" "$project/bin/$name.AppImage" "$project/bin/$name"; do
+        # A named manifest target owns bin/<target>/.
+        for artifact in "$project/bin/$name/$name.app" "$project/bin/$name/$name.AppImage" "$project/bin/$name/$name" \
+                        "$project/bin/$name.app" "$project/bin/$name.AppImage" "$project/bin/$name"; do
             # bin/<name> may instead be a directory the app keeps state in.
             if [ -d "$artifact" ] && [ "${artifact%.app}" = "$artifact" ]; then
                 continue

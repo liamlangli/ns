@@ -1,0 +1,228 @@
+use gpu
+use std
+use shader
+use simd
+use ui
+
+struct splat_vertex {
+    position: float4,
+    offset: float2,
+    conic: float3,
+    color: float4
+}
+
+fn vs_cap_splat() splat_vertex {
+    let corner = shader_vertex_id() % 6
+    let sx = -1.0
+    let sy = -1.0
+    if corner == 1 || corner == 2 || corner == 4 { sx = 1.0 }
+    if corner == 2 || corner == 4 || corner == 5 { sy = 1.0 }
+    let n = shader_root_f32(16) as i32
+    let at = shader_buffer_i32(1, n - 1 - shader_instance_id()) * 24
+    let wx = shader_buffer_f32(0, at) - shader_root_f32(9)
+    let wy = shader_buffer_f32(0, at + 1) - shader_root_f32(10)
+    let wz = shader_buffer_f32(0, at + 2) - shader_root_f32(11)
+    let tx = shader_root_f32(0) * wx + shader_root_f32(1) * wy + shader_root_f32(2) * wz
+    let ty = shader_root_f32(3) * wx + shader_root_f32(4) * wy + shader_root_f32(5) * wz
+    let depth = -(shader_root_f32(6) * wx + shader_root_f32(7) * wy + shader_root_f32(8) * wz)
+    if depth < 0.04 {
+        return splat_vertex { float4 { 2, 2, 0, 1 }, float2 { 0, 0 }, float3 { 0, 0, 0 }, float4 { 0, 0, 0, 0 } }
+    }
+    let fx = shader_root_f32(12)
+    let fy = shader_root_f32(13)
+    let u = shader_root_f32(14) + fx * tx / depth
+    let v = shader_root_f32(15) - fy * ty / depth
+
+    let qw = shader_buffer_f32(0, at + 6)
+    let qx = shader_buffer_f32(0, at + 7)
+    let qy = shader_buffer_f32(0, at + 8)
+    let qz = shader_buffer_f32(0, at + 9)
+    let qnorm = sqrt((qw * qw + qx * qx + qy * qy + qz * qz) as f64) as f32
+    if qnorm < 0.00000001 {
+        qw = 1.0
+        qx = 0.0
+        qy = 0.0
+        qz = 0.0
+    } else {
+        let inv_q = 1.0 / qnorm
+        qw = qw * inv_q
+        qx = qx * inv_q
+        qy = qy * inv_q
+        qz = qz * inv_q
+    }
+    let r0x = 1.0 - 2.0 * (qy * qy + qz * qz)
+    let r0y = 2.0 * (qx * qy + qw * qz)
+    let r0z = 2.0 * (qx * qz - qw * qy)
+    let r1x = 2.0 * (qx * qy - qw * qz)
+    let r1y = 1.0 - 2.0 * (qx * qx + qz * qz)
+    let r1z = 2.0 * (qy * qz + qw * qx)
+    let r2x = 2.0 * (qx * qz + qw * qy)
+    let r2y = 2.0 * (qy * qz - qw * qx)
+    let r2z = 1.0 - 2.0 * (qx * qx + qy * qy)
+
+    let scx = exp(shader_buffer_f32(0, at + 3) as f64) as f32
+    let scy = exp(shader_buffer_f32(0, at + 4) as f64) as f32
+    let scz = exp(shader_buffer_f32(0, at + 5) as f64) as f32
+    let m0x = scx * r0x
+    let m0y = scx * r0y
+    let m0z = scx * r0z
+    let m1x = scy * r1x
+    let m1y = scy * r1y
+    let m1z = scy * r1z
+    let m2x = scz * r2x
+    let m2y = scz * r2y
+    let m2z = scz * r2z
+
+    let inv_d = 1.0 / depth
+    let inv_d2 = inv_d * inv_d
+    let limx = 1.3 * (0.5 * (SIDE as f32)) / fx
+    let limy = 1.3 * (0.5 * (SIDE as f32)) / fy
+    let tx_c = tx
+    let ty_c = ty
+    let txtz = tx * inv_d
+    let tytz = ty * inv_d
+    if txtz > limx { tx_c = limx * depth }
+    if txtz < -limx { tx_c = -limx * depth }
+    if tytz > limy { ty_c = limy * depth }
+    if tytz < -limy { ty_c = -limy * depth }
+    let w0x = shader_root_f32(0) * m0x + shader_root_f32(1) * m0y + shader_root_f32(2) * m0z
+    let w0y = shader_root_f32(3) * m0x + shader_root_f32(4) * m0y + shader_root_f32(5) * m0z
+    let w0d = -(shader_root_f32(6) * m0x + shader_root_f32(7) * m0y + shader_root_f32(8) * m0z)
+    let e0x = fx * inv_d * w0x - fx * tx_c * inv_d2 * w0d
+    let e0y = -fy * inv_d * w0y + fy * ty_c * inv_d2 * w0d
+
+    let w1x = shader_root_f32(0) * m1x + shader_root_f32(1) * m1y + shader_root_f32(2) * m1z
+    let w1y = shader_root_f32(3) * m1x + shader_root_f32(4) * m1y + shader_root_f32(5) * m1z
+    let w1d = -(shader_root_f32(6) * m1x + shader_root_f32(7) * m1y + shader_root_f32(8) * m1z)
+    let e1x = fx * inv_d * w1x - fx * tx_c * inv_d2 * w1d
+    let e1y = -fy * inv_d * w1y + fy * ty_c * inv_d2 * w1d
+
+    let w2x = shader_root_f32(0) * m2x + shader_root_f32(1) * m2y + shader_root_f32(2) * m2z
+    let w2y = shader_root_f32(3) * m2x + shader_root_f32(4) * m2y + shader_root_f32(5) * m2z
+    let w2d = -(shader_root_f32(6) * m2x + shader_root_f32(7) * m2y + shader_root_f32(8) * m2z)
+    let e2x = fx * inv_d * w2x - fx * tx_c * inv_d2 * w2d
+    let e2y = -fy * inv_d * w2y + fy * ty_c * inv_d2 * w2d
+
+    let sxx = e0x * e0x + e1x * e1x + e2x * e2x + 0.3
+    let sxy = e0x * e0y + e1x * e1y + e2x * e2y
+    let syy = e0y * e0y + e1y * e1y + e2y * e2y + 0.3
+    let det = sxx * syy - sxy * sxy
+    if det <= 0.000001 {
+        return splat_vertex { float4 { 2, 2, 0, 1 }, float2 { 0, 0 }, float3 { 0, 0, 0 }, float4 { 0, 0, 0, 0 } }
+    }
+    let inv_det = 1.0 / det
+    let conic = float3 { syy * inv_det, -sxy * inv_det, sxx * inv_det }
+    let rx = 3.0 * (sqrt(sxx as f64) as f32)
+    let ry = 3.0 * (sqrt(syy as f64) as f32)
+    let dx = sx * rx
+    let dy = sy * ry
+    let x = (u + 0.5 + dx) / (SIDE as f32)
+    let y = (v + 0.5 + dy) / (SIDE as f32)
+
+    let dist3 = sqrt((wx * wx + wy * wy + wz * wz) as f64) as f32
+    if dist3 < 0.000001 { dist3 = 0.000001 }
+    let inv_l = 1.0 / dist3
+    let dir_x = wx * inv_l
+    let dir_y = wy * inv_l
+    let dir_z = wz * inv_l
+    let cr = shader_buffer_f32(0, at + 12) + shader_buffer_f32(0, at + 15) * dir_x + shader_buffer_f32(0, at + 18) * dir_y + shader_buffer_f32(0, at + 21) * dir_z
+    let cg = shader_buffer_f32(0, at + 13) + shader_buffer_f32(0, at + 16) * dir_x + shader_buffer_f32(0, at + 19) * dir_y + shader_buffer_f32(0, at + 22) * dir_z
+    let cb = shader_buffer_f32(0, at + 14) + shader_buffer_f32(0, at + 17) * dir_x + shader_buffer_f32(0, at + 20) * dir_y + shader_buffer_f32(0, at + 23) * dir_z
+    if cr < 0.0 { cr = 0.0 }
+    if cr > 1.0 { cr = 1.0 }
+    if cg < 0.0 { cg = 0.0 }
+    if cg > 1.0 { cg = 1.0 }
+    if cb < 0.0 { cb = 0.0 }
+    if cb > 1.0 { cb = 1.0 }
+    let op = (1.0 / (1.0 + exp((-shader_buffer_f32(0, at + 10)) as f64))) as f32
+    let color = float4 { cr, cg, cb, op }
+    return splat_vertex { float4 { 2.0 * x - 1.0, 1.0 - 2.0 * y, 0.5, 1.0 }, float2 { dx, dy }, conic, color }
+}
+
+fn fs_cap_splat(input: splat_vertex) float4 {
+    let ox = input.offset.x
+    let oy = input.offset.y
+    let d = input.conic.x * ox * ox + 2.0 * input.conic.y * ox * oy + input.conic.z * oy * oy
+    if d > 9.0 { shader_discard() }
+    let alpha = input.color.w * (exp((-0.5 * d) as f64) as f32)
+    // With an opaque clear, premultiplied blending keeps the resulting
+    // texture opaque for the following UI pass.
+    return float4 { input.color.x * alpha, input.color.y * alpha, input.color.z * alpha, alpha }
+}
+
+let scene_tex = 0u
+let scene_atlas = 0
+let preview_tex = [u32](3)
+let preview_atlas = [i32](3)
+let preview_slot = 0
+let rgba = [u32](SIDE * SIDE)
+let scene_shader = 0u
+let scene_state = 0u
+let draw_args = [f32](17)
+let order_buffer = 0ul
+let instance_buffer = 0ul
+
+fn viewer_init(r: ref ui_renderer) bool {
+    scene_shader = gpu_shader_graphics(vs_cap_splat, fs_cap_splat).resource_id
+    scene_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_ALWAYS, false, GPU_BLEND_PREMULTIPLIED, GPU_COLOR_MASK_ALL)
+    instance_buffer = gpu_malloc((MAX_SPLATS * SPLAT_FLOATS * 4) as u64, GPU_MEM_SHARED, "Gaussian model")
+    order_buffer = gpu_malloc((MAX_SPLATS * 4) as u64, GPU_MEM_SHARED, "Gaussian depth order")
+    scene_tex = gpu_texture_create(SIDE, SIDE, 1, GPU_PIXELFORMAT_RGBA16F, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "Gaussian scene")
+    scene_atlas = ui_atlas_adopt(r, scene_tex, SIDE, SIDE)
+    if scene_atlas == 0 { gpu_texture_destroy(scene_tex) }
+    if scene_shader == 0u || scene_state == 0u || instance_buffer == 0ul || order_buffer == 0ul || scene_atlas == 0 { return false }
+    for i in 0 to 3 {
+        preview_tex[i] = gpu_texture_create(SIDE, SIDE, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, "capture preview")
+        preview_atlas[i] = ui_atlas_adopt(r, preview_tex[i], SIDE, SIDE)
+        if preview_atlas[i] == 0 {
+            gpu_texture_destroy(preview_tex[i])
+            return false
+        }
+    }
+    return true
+}
+
+fn viewer_release() {
+    if order_buffer != 0ul { gpu_free(order_buffer) }
+    if instance_buffer != 0ul { gpu_free(instance_buffer) }
+    if scene_shader != 0u { gpu_shader_destroy(scene_shader) }
+}
+
+fn update_preview(data: [u8]) {
+    for i in 0 to rgba.len {
+        let k = i * 3
+        rgba[i] = 0xff000000u | (data[k] as u32) | ((data[k + 1] as u32) << 8u) | ((data[k + 2] as u32) << 16u)
+    }
+    preview_slot = (preview_slot + 1) % 3
+    gpu_texture_upload(preview_tex[preview_slot], 0, 0, rgba, (rgba.len * 4) as u64)
+}
+
+fn draw_model(p: [f32], values: [f32], n: i32, reorder: bool) {
+    // Translating the eye adds one constant to every depth. Only rotations
+    // and loading a new scene change the back-to-front draw order.
+    if reorder {
+        for i in 0 to n {
+            let at = i * SPLAT_FLOATS
+            let z = -(values[at] * p[6] + values[at + 1] * p[7] + values[at + 2] * p[8])
+            let bits = f32_bits(z)
+            let key = bits ^ 0x80000000u
+            if (bits & 0x80000000u) != 0u { key = ~bits }
+            depth_key[i] = key
+            depth_order[i] = i
+        }
+        sort_depth_keys(n)
+        gpu_write(order_buffer, depth_order, (n * 4) as u64)
+    }
+    for k in 0 to 16 { draw_args[k] = p[k] }
+    draw_args[16] = n as f32
+    gpu_pass_begin("Gaussian viewer", scene_tex, 0u, 0u, 0u, 0u, GPU_LOAD_CLEAR, 0, 0, 0, 1, GPU_DEPTH_CLEAR)
+    gpu_set_viewport(0, 0, SIDE, SIDE)
+    gpu_set_scissor(0, 0, SIDE, SIDE)
+    gpu_set_shader(scene_shader)
+    gpu_set_state(scene_state)
+    gpu_set_storage(instance_buffer)
+    gpu_set_storage_at(1, order_buffer)
+    gpu_set_root_data(draw_args, 68ul)
+    gpu_draw_vertices(0, 6, n)
+    gpu_pass_end()
+}

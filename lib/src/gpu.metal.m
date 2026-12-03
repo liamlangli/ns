@@ -812,6 +812,34 @@ void gpu_commit() {
     gpu_v2_frame_end();
 }
 
+void gpu_wait_idle() {
+    if (immersive_frame) return;
+    gpu_v2_flush_uploads();
+    if (!_state.valid) {
+        gpu_v2_frame_end();
+        return;
+    }
+    id<MTLCommandBuffer> buf = _state.cmd_buffer;
+    if (nil != buf) {
+        assert(nil == _state.cmd_encoder);
+        assert(nil == _state.blit_encoder);
+        [buf commit];
+        _state.cmd_buffer = nil;
+    }
+    gpu_v2_frame_end();
+    if (nil != buf) {
+        [buf waitUntilCompleted];
+    }
+    if (_state.semaphore != nil) {
+        for (i32 i = 0; i < GPU_SWAP_BUFFER_COUNT; ++i) {
+            dispatch_semaphore_wait(_state.semaphore, DISPATCH_TIME_FOREVER);
+        }
+        for (i32 i = 0; i < GPU_SWAP_BUFFER_COUNT; ++i) {
+            dispatch_semaphore_signal(_state.semaphore);
+        }
+    }
+}
+
 id<MTLLibrary> _mtl_library_from_bytecode(ns_data src) {
     NSError *err = nil;
     dispatch_data_t data = dispatch_data_create(src.data, src.len, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);

@@ -146,6 +146,7 @@ i32 os_dialog_poll(void);
 const char *os_dialog_value(i32 index);
 
 void os_dialog_clear(void);
+void os_keep_awake(ns_bool enabled);
 
 i32 os_ssh_open(const char *host, i32 port, const char *user, const char *folder, i32 cols, i32 rows);
 i32 os_ssh_state(i32 handle);

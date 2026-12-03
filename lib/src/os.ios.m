@@ -307,12 +307,19 @@ i32 os_share_file(const char *path) {
     });
     return 1;
 }
+void os_keep_awake(ns_bool enabled) {
+    BOOL flag = enabled ? YES : NO;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIApplication.sharedApplication.idleTimerDisabled = flag;
+    });
+}
 #else
 i32 os_share_file(const char *path) { ns_unused(path); return 0; }
 #if TARGET_OS_IOS
 i32 os_dialog_file_begin(const char *title, i32 kind) { ns_unused(title); ns_unused(kind); return 0; }
 i32 os_dialog_prompt_begin(const char *title, const char *fields, i32 mask) { ns_unused(title); ns_unused(fields); ns_unused(mask); return 0; }
 void os_dialog_clear(void) {}
+void os_keep_awake(ns_bool enabled) { ns_unused(enabled); }
 i32 os_dialog_poll(void) { return -1; }
 const char *os_dialog_value(i32 index) { ns_unused(index); return ""; }
 #endif

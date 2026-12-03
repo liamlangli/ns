@@ -2636,8 +2636,8 @@ static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
             "gpu_texture_release|gpu_sampler_new|gpu_sampler_valid|gpu_sampler_release|gpu_render_state_new|"
             "gpu_render_state_bind|gpu_memory_alloc|gpu_memory_valid|gpu_memory_at|gpu_memory_write|gpu_frame_write|"
             "gpu_memory_read|gpu_memory_free|gpu_shader_graphics|gpu_shader_compute|gpu_shader_valid|"
-            "gpu_shader_bind|gpu_shader_release|gpu_pass_begin_target|gpu_request_device|gpu_destroy_device|"
-            "gpu_shader_target|gpu_set_viewport|gpu_set_scissor|gpu_commit|"
+            "gpu_shader_bind|gpu_shader_release|gpu_pass_begin_target|gpu_request_device|gpu_request_default_device|gpu_destroy_device|"
+            "gpu_shader_target|gpu_set_viewport|gpu_set_scissor|gpu_commit|gpu_wait_idle|"
             "gpu_fx_supported|gpu_fx_create|gpu_fx_encode|gpu_fx_destroy|gpu_caps|gpu_storage_slot_count|gpu_malloc|gpu_free|gpu_write|gpu_read|gpu_frame_alloc|gpu_texture_create|"
             "gpu_texture_upload|gpu_texture_destroy|gpu_sampler_create|gpu_sampler_destroy|"
             "gpu_shader_graphics_create|gpu_shader_compute_create|gpu_shader_destroy|gpu_state_create|gpu_state_stencil|"
@@ -2665,7 +2665,7 @@ static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
             // 3D panel: a canvas has no perspective, so it maps affinely
             "ui_set_panel|ui_clear_panel|ui_panel_touch_update|"
             // image atlases
-            "ui_atlas_load|ui_atlas_destroy|ui_atlas_width|ui_atlas_height|"
+            "ui_atlas_load|ui_atlas_adopt|ui_atlas_destroy|ui_atlas_width|ui_atlas_height|"
             "ui_atlas_draw|ui_atlas_draw_region|"
             "ui_preview_load|ui_preview_release|ui_preview_width|ui_preview_height|ui_preview_draw|"
             // shapes
@@ -2705,10 +2705,11 @@ static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
 }
 
 static ns_bool ns_wasm_portable_use(ns_str module) {
-    // simd is pure Nano Script and carries no native imports of its own;
+    // simd and nn are pure Nano Script and carry no native imports of their own;
     // browser-safe services are implemented by the generated JavaScript
     // middleware.
-    return ns_wasm_supported_module(module) || ns_str_equals(module, ns_str_cstr("simd"));
+    return ns_wasm_supported_module(module) || ns_str_equals(module, ns_str_cstr("simd")) ||
+           ns_str_equals(module, ns_str_cstr("nn"));
 }
 
 static ns_bool ns_wasm_unsupported_type(ns_type type) {

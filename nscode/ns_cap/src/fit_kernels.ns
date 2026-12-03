@@ -1,0 +1,704 @@
+use nn
+use shader
+use std
+
+// 8x8 workgroup = 64 threads = one thread per pixel in an 8x8 tile.
+// Zero per-thread arrays; tile reductions use 256-float workgroup shared memory.
+fn cs_fit_tile() void {
+    let tx = shader_workgroup_id_x()
+    let ty = shader_workgroup_id_y()
+    let lx = shader_local_id_x()
+    let ly = shader_local_id_y()
+    let tid = ly * 8 + lx
+    let side = shader_root_f32(0) as i32
+    let across = side / 8
+    if tx >= across || ty >= across { return }
+    let frame_base = (shader_root_f32(1) as i32) * side * side
+    let gain0 = shader_root_f32(2)
+    let gain1 = shader_root_f32(3)
+    let gain2 = shader_root_f32(4)
+    let bias0 = shader_root_f32(5)
+    let bias1 = shader_root_f32(6)
+    let bias2 = shader_root_f32(7)
+    if gain0 == 0.0 && gain1 == 0.0 && gain2 == 0.0 {
+        gain0 = 1.0
+        gain1 = 1.0
+        gain2 = 1.0
+    }
+    let tile = ty * across + tx
+    let begin = shader_buffer_i32(1, tile)
+    let end = shader_buffer_i32(1, tile + 1)
+    let px = tx * 8 + lx
+    let py = ty * 8 + ly
+    let px_f = px as f32
+    let py_f = py as f32
+    let rem0 = 0.0
+    let rem1 = 0.0
+    let rem2 = 0.0
+    let trans = 1.0
+    for j in begin to end {
+        if trans > 0.0001 {
+            let pair = shader_buffer_i32(2, j)
+            let po = shader_buffer_i32(3, pair) * 12
+            let dx = px_f - shader_buffer_f32(0, po)
+            let dy = py_f - shader_buffer_f32(0, po + 1)
+            let ca = shader_buffer_f32(0, po + 3)
+            let cb = shader_buffer_f32(0, po + 4)
+            let cc = shader_buffer_f32(0, po + 5)
+            let dist = ca * dx * dx + 2.0 * cb * dx * dy + cc * dy * dy
+            if dist <= 9.0 {
+                let a = shader_buffer_f32(0, po + 6) * (exp((-0.5 * dist) as f64) as f32)
+                let w = trans * a
+                rem0 = rem0 + w * shader_buffer_f32(0, po + 7)
+                rem1 = rem1 + w * shader_buffer_f32(0, po + 8)
+                rem2 = rem2 + w * shader_buffer_f32(0, po + 9)
+                trans = trans * (1.0 - a)
+            }
+        }
+    }
+    let rgb = shader_buffer_i32(4, frame_base + py * side + px)
+    let e0 = gain0 * rem0 + bias0 - ((rgb & 255) as f32) / 255.0
+    let e1 = gain1 * rem1 + bias1 - (((rgb >> 8) & 255) as f32) / 255.0
+    let e2 = gain2 * rem2 + bias2 - (((rgb >> 16) & 255) as f32) / 255.0
+    let inv_n = 2.0 / ((side * side * 3) as f32)
+    let res0 = inv_n * e0 * gain0
+    let res1 = inv_n * e1 * gain1
+    let res2 = inv_n * e2 * gain2
+    let pix_loss = e0 * e0 + e1 * e1 + e2 * e2
+    shader_shared_store_f32(tid * 4, pix_loss)
+    shader_shared_store_f32(tid * 4 + 1, inv_n * e0 * rem0)
+    shader_shared_store_f32(tid * 4 + 2, inv_n * e1 * rem1)
+    shader_shared_store_f32(tid * 4 + 3, inv_n * e2 * rem2)
+    shader_workgroup_barrier()
+    for step in 0 to 6 {
+        let span = 32 >> step
+        if tid < span {
+            for m in 0 to 4 {
+                shader_shared_store_f32(tid * 4 + m, shader_shared_f32(tid * 4 + m) + shader_shared_f32((tid + span) * 4 + m))
+            }
+        }
+        shader_workgroup_barrier()
+    }
+    if tid == 0 {
+        for m in 0 to 4 { shader_buffer_store_f32(6, tile * 7 + m, shader_shared_f32(m)) }
+    }
+    shader_shared_store_f32(tid * 4, inv_n * e0)
+    shader_shared_store_f32(tid * 4 + 1, inv_n * e1)
+    shader_shared_store_f32(tid * 4 + 2, inv_n * e2)
+    shader_shared_store_f32(tid * 4 + 3, 0.0)
+    shader_workgroup_barrier()
+    for step in 0 to 6 {
+        let span = 32 >> step
+        if tid < span {
+            for m in 0 to 3 {
+                shader_shared_store_f32(tid * 4 + m, shader_shared_f32(tid * 4 + m) + shader_shared_f32((tid + span) * 4 + m))
+            }
+        }
+        shader_workgroup_barrier()
+    }
+    if tid == 0 {
+        for m in 0 to 3 { shader_buffer_store_f32(6, tile * 7 + 4 + m, shader_shared_f32(m)) }
+    }
+
+    trans = 1.0
+    for j in begin to end {
+        let pair = shader_buffer_i32(2, j)
+        let p0 = 0.0
+        let p1 = 0.0
+        let p2 = 0.0
+        let p3 = 0.0
+        let p4 = 0.0
+        let p5 = 0.0
+        let p6 = 0.0
+        let p7 = 0.0
+        let p8 = 0.0
+        if trans > 0.0001 {
+            let po = shader_buffer_i32(3, pair) * 12
+            let dx = px_f - shader_buffer_f32(0, po)
+            let dy = py_f - shader_buffer_f32(0, po + 1)
+            let ca = shader_buffer_f32(0, po + 3)
+            let cb = shader_buffer_f32(0, po + 4)
+            let cc = shader_buffer_f32(0, po + 5)
+            let dist = ca * dx * dx + 2.0 * cb * dx * dy + cc * dy * dy
+            if dist <= 9.0 {
+                let g = exp((-0.5 * dist) as f64) as f32
+                let a = shader_buffer_f32(0, po + 6) * g
+                let t = trans
+                trans = t * (1.0 - a)
+                let w = t * a
+                let c0 = shader_buffer_f32(0, po + 7)
+                let c1 = shader_buffer_f32(0, po + 8)
+                let c2 = shader_buffer_f32(0, po + 9)
+                rem0 = rem0 - w * c0
+                rem1 = rem1 - w * c1
+                rem2 = rem2 - w * c2
+                let inv_1ma = 1.0 / (1.0 - a)
+                let da = res0 * (t * c0 - rem0 * inv_1ma) +
+                         res1 * (t * c1 - rem1 * inv_1ma) +
+                         res2 * (t * c2 - rem2 * inv_1ma)
+                p0 = da * a * (ca * dx + cb * dy)
+                p1 = da * a * (cb * dx + cc * dy)
+                p2 = -0.5 * da * a * dx * dx
+                p3 = -da * a * dx * dy
+                p4 = -0.5 * da * a * dy * dy
+                p5 = da * g
+                p6 = res0 * w
+                p7 = res1 * w
+                p8 = res2 * w
+            }
+        }
+        shader_shared_store_f32(tid * 4, p0)
+        shader_shared_store_f32(tid * 4 + 1, p1)
+        shader_shared_store_f32(tid * 4 + 2, p2)
+        shader_shared_store_f32(tid * 4 + 3, p3)
+        shader_workgroup_barrier()
+        let s0 = 0.0
+        let s1 = 0.0
+        let s2 = 0.0
+        let s3 = 0.0
+        if tid < 32 {
+            s0 = p0 + shader_shared_f32((tid + 32) * 4)
+            s1 = p1 + shader_shared_f32((tid + 32) * 4 + 1)
+            s2 = p2 + shader_shared_f32((tid + 32) * 4 + 2)
+            s3 = p3 + shader_shared_f32((tid + 32) * 4 + 3)
+        }
+        shader_workgroup_barrier()
+        shader_shared_store_f32(tid * 4, p4)
+        shader_shared_store_f32(tid * 4 + 1, p5)
+        shader_shared_store_f32(tid * 4 + 2, p6)
+        shader_shared_store_f32(tid * 4 + 3, p7)
+        shader_workgroup_barrier()
+        let s4 = 0.0
+        let s5 = 0.0
+        let s6 = 0.0
+        let s7 = 0.0
+        if tid < 32 {
+            s4 = p4 + shader_shared_f32((tid + 32) * 4)
+            s5 = p5 + shader_shared_f32((tid + 32) * 4 + 1)
+            s6 = p6 + shader_shared_f32((tid + 32) * 4 + 2)
+            s7 = p7 + shader_shared_f32((tid + 32) * 4 + 3)
+        }
+        shader_workgroup_barrier()
+        shader_shared_store_f32(tid, p8)
+        shader_workgroup_barrier()
+        let s8 = 0.0
+        if tid < 32 {
+            s8 = p8 + shader_shared_f32(tid + 32)
+        }
+        shader_workgroup_barrier()
+        if tid < 32 {
+            shader_shared_store_f32(tid * 8, s0)
+            shader_shared_store_f32(tid * 8 + 1, s1)
+            shader_shared_store_f32(tid * 8 + 2, s2)
+            shader_shared_store_f32(tid * 8 + 3, s3)
+            shader_shared_store_f32(tid * 8 + 4, s4)
+            shader_shared_store_f32(tid * 8 + 5, s5)
+            shader_shared_store_f32(tid * 8 + 6, s6)
+            shader_shared_store_f32(tid * 8 + 7, s7)
+        }
+        shader_workgroup_barrier()
+        if tid < 16 {
+            for m in 0 to 8 {
+                shader_shared_store_f32(tid * 8 + m, shader_shared_f32(tid * 8 + m) + shader_shared_f32((tid + 16) * 8 + m))
+            }
+        }
+        shader_workgroup_barrier()
+        if tid < 32 {
+            shader_shared_store_f32(128 + tid, s8)
+        }
+        shader_workgroup_barrier()
+        if tid < 16 {
+            shader_shared_store_f32(128 + tid, shader_shared_f32(128 + tid) + shader_shared_f32(144 + tid))
+        }
+        shader_workgroup_barrier()
+        for step in 0 to 4 {
+            let span = 8 >> step
+            if tid < span {
+                for m in 0 to 8 {
+                    shader_shared_store_f32(tid * 8 + m, shader_shared_f32(tid * 8 + m) + shader_shared_f32((tid + span) * 8 + m))
+                }
+                shader_shared_store_f32(128 + tid, shader_shared_f32(128 + tid) + shader_shared_f32(128 + tid + span))
+            }
+            shader_workgroup_barrier()
+        }
+        if tid == 0 {
+            for m in 0 to 8 { shader_buffer_store_f32(5, pair * 9 + m, shader_shared_f32(m)) }
+            shader_buffer_store_f32(5, pair * 9 + 8, shader_shared_f32(128))
+        }
+        shader_workgroup_barrier()
+    }
+}
+
+fn cs_fit_adam() void {
+    let groups_x = shader_root_f32(21) as i32
+    let wg_id = shader_workgroup_id_x() + shader_workgroup_id_y() * groups_x
+    let tid = shader_local_id_y() * 8 + shader_local_id_x()
+    let s = wg_id * 64 + tid
+    let count = shader_root_f32(16) as i32
+    let pg0 = 0.0
+    let pg1 = 0.0
+    let pg2 = 0.0
+    let pg3 = 0.0
+    let pg4 = 0.0
+    let pg5 = 0.0
+    if s < count {
+        let begin = shader_buffer_i32(2, s)
+        let end = shader_buffer_i32(2, s + 1)
+        if end > begin {
+            let gu = 0.0
+            let gv = 0.0
+            let ga = 0.0
+            let gb = 0.0
+            let gc = 0.0
+            let g_op = 0.0
+            let g_r = 0.0
+            let g_g = 0.0
+            let g_b = 0.0
+            for j in begin to end {
+                let pbase = j * 9
+                gu = gu + shader_buffer_f32(3, pbase)
+                gv = gv + shader_buffer_f32(3, pbase + 1)
+                ga = ga + shader_buffer_f32(3, pbase + 2)
+                gb = gb + shader_buffer_f32(3, pbase + 3)
+                gc = gc + shader_buffer_f32(3, pbase + 4)
+                g_op = g_op + shader_buffer_f32(3, pbase + 5)
+                g_r = g_r + shader_buffer_f32(3, pbase + 6)
+                g_g = g_g + shader_buffer_f32(3, pbase + 7)
+                g_b = g_b + shader_buffer_f32(3, pbase + 8)
+            }
+            shader_buffer_store_f32(6, s * 2, shader_buffer_f32(6, s * 2) + (sqrt((gu * gu + gv * gv) as f64) as f32))
+            shader_buffer_store_f32(6, s * 2 + 1, shader_buffer_f32(6, s * 2 + 1) + 1.0)
+
+            let at = s * 24
+            let po = s * 12
+            let depth = shader_buffer_f32(1, po + 2)
+            let ca = shader_buffer_f32(1, po + 3)
+            let cb = shader_buffer_f32(1, po + 4)
+            let cc = shader_buffer_f32(1, po + 5)
+            let op = shader_buffer_f32(1, po + 6)
+            let tx = shader_buffer_f32(1, po + 10)
+            let ty = shader_buffer_f32(1, po + 11)
+
+            let g_sxx = -(ca * ca * ga + ca * cb * gb + cb * cb * gc)
+            let g_sxy = -(2.0 * ca * cb * ga + (ca * cc + cb * cb) * gb + 2.0 * cb * cc * gc)
+            let g_syy = -(cb * cb * ga + cb * cc * gb + cc * cc * gc)
+
+            let qw_raw = shader_buffer_f32(0, at + 6)
+            let qx_raw = shader_buffer_f32(0, at + 7)
+            let qy_raw = shader_buffer_f32(0, at + 8)
+            let qz_raw = shader_buffer_f32(0, at + 9)
+            let qnorm = sqrt((qw_raw * qw_raw + qx_raw * qx_raw + qy_raw * qy_raw + qz_raw * qz_raw) as f64) as f32
+            let inv_q = 1.0
+            let qw = 1.0
+            let qx = 0.0
+            let qy = 0.0
+            let qz = 0.0
+            if qnorm >= 0.00000001 {
+                inv_q = 1.0 / qnorm
+                qw = qw_raw * inv_q
+                qx = qx_raw * inv_q
+                qy = qy_raw * inv_q
+                qz = qz_raw * inv_q
+            }
+            let r0x = 1.0 - 2.0 * (qy * qy + qz * qz)
+            let r0y = 2.0 * (qx * qy + qw * qz)
+            let r0z = 2.0 * (qx * qz - qw * qy)
+            let r1x = 2.0 * (qx * qy - qw * qz)
+            let r1y = 1.0 - 2.0 * (qx * qx + qz * qz)
+            let r1z = 2.0 * (qy * qz + qw * qx)
+            let r2x = 2.0 * (qx * qz + qw * qy)
+            let r2y = 2.0 * (qy * qz - qw * qx)
+            let r2z = 1.0 - 2.0 * (qx * qx + qy * qy)
+
+            let sc0 = exp(shader_buffer_f32(0, at + 3) as f64) as f32
+            let sc1 = exp(shader_buffer_f32(0, at + 4) as f64) as f32
+            let sc2 = exp(shader_buffer_f32(0, at + 5) as f64) as f32
+            let m0x = sc0 * r0x
+            let m0y = sc0 * r0y
+            let m0z = sc0 * r0z
+            let m1x = sc1 * r1x
+            let m1y = sc1 * r1y
+            let m1z = sc1 * r1z
+            let m2x = sc2 * r2x
+            let m2y = sc2 * r2y
+            let m2z = sc2 * r2z
+
+            let fx = shader_root_f32(12)
+            let fy = shader_root_f32(13)
+            let side_f = shader_root_f32(23)
+            if side_f <= 0.0 { side_f = 384.0 }
+            let inv_d = 1.0 / depth
+            let inv_d2 = inv_d * inv_d
+            let limx = 1.3 * (0.5 * side_f) / fx
+            let limy = 1.3 * (0.5 * side_f) / fy
+            let txtz = tx * inv_d
+            let tytz = ty * inv_d
+            let tx_c = tx
+            let ty_c = ty
+            let clamp_x = 0
+            let clamp_y = 0
+            if txtz > limx {
+                tx_c = limx * depth
+                clamp_x = 1
+            } else if txtz < -limx {
+                tx_c = -limx * depth
+                clamp_x = 1
+            }
+            if tytz > limy {
+                ty_c = limy * depth
+                clamp_y = 1
+            } else if tytz < -limy {
+                ty_c = -limy * depth
+                clamp_y = 1
+            }
+            let j00 = fx * inv_d
+            let j02 = -fx * tx_c * inv_d2
+            let j11 = -fy * inv_d
+            let j12 = fy * ty_c * inv_d2
+
+            let w0x = shader_root_f32(0) * m0x + shader_root_f32(1) * m0y + shader_root_f32(2) * m0z
+            let w0y = shader_root_f32(3) * m0x + shader_root_f32(4) * m0y + shader_root_f32(5) * m0z
+            let w0d = -(shader_root_f32(6) * m0x + shader_root_f32(7) * m0y + shader_root_f32(8) * m0z)
+            let e0x = j00 * w0x + j02 * w0d
+            let e0y = j11 * w0y + j12 * w0d
+
+            let w1x = shader_root_f32(0) * m1x + shader_root_f32(1) * m1y + shader_root_f32(2) * m1z
+            let w1y = shader_root_f32(3) * m1x + shader_root_f32(4) * m1y + shader_root_f32(5) * m1z
+            let w1d = -(shader_root_f32(6) * m1x + shader_root_f32(7) * m1y + shader_root_f32(8) * m1z)
+            let e1x = j00 * w1x + j02 * w1d
+            let e1y = j11 * w1y + j12 * w1d
+
+            let w2x = shader_root_f32(0) * m2x + shader_root_f32(1) * m2y + shader_root_f32(2) * m2z
+            let w2y = shader_root_f32(3) * m2x + shader_root_f32(4) * m2y + shader_root_f32(5) * m2z
+            let w2d = -(shader_root_f32(6) * m2x + shader_root_f32(7) * m2y + shader_root_f32(8) * m2z)
+            let e2x = j00 * w2x + j02 * w2d
+            let e2y = j11 * w2y + j12 * w2d
+
+            let ge0x = 2.0 * g_sxx * e0x + g_sxy * e0y
+            let ge0y = g_sxy * e0x + 2.0 * g_syy * e0y
+            let ge1x = 2.0 * g_sxx * e1x + g_sxy * e1y
+            let ge1y = g_sxy * e1x + 2.0 * g_syy * e1y
+            let ge2x = 2.0 * g_sxx * e2x + g_sxy * e2y
+            let ge2y = g_sxy * e2x + 2.0 * g_syy * e2y
+
+            let gw0x = j00 * ge0x
+            let gw0y = j11 * ge0y
+            let gw0d = j02 * ge0x + j12 * ge0y
+            let gw1x = j00 * ge1x
+            let gw1y = j11 * ge1y
+            let gw1d = j02 * ge1x + j12 * ge1y
+            let gw2x = j00 * ge2x
+            let gw2y = j11 * ge2y
+            let gw2d = j02 * ge2x + j12 * ge2y
+
+            let gm0x = shader_root_f32(0) * gw0x + shader_root_f32(3) * gw0y - shader_root_f32(6) * gw0d
+            let gm0y = shader_root_f32(1) * gw0x + shader_root_f32(4) * gw0y - shader_root_f32(7) * gw0d
+            let gm0z = shader_root_f32(2) * gw0x + shader_root_f32(5) * gw0y - shader_root_f32(8) * gw0d
+            let gm1x = shader_root_f32(0) * gw1x + shader_root_f32(3) * gw1y - shader_root_f32(6) * gw1d
+            let gm1y = shader_root_f32(1) * gw1x + shader_root_f32(4) * gw1y - shader_root_f32(7) * gw1d
+            let gm1z = shader_root_f32(2) * gw1x + shader_root_f32(5) * gw1y - shader_root_f32(8) * gw1d
+            let gm2x = shader_root_f32(0) * gw2x + shader_root_f32(3) * gw2y - shader_root_f32(6) * gw2d
+            let gm2y = shader_root_f32(1) * gw2x + shader_root_f32(4) * gw2y - shader_root_f32(7) * gw2d
+            let gm2z = shader_root_f32(2) * gw2x + shader_root_f32(5) * gw2y - shader_root_f32(8) * gw2d
+
+            let g_ls0 = gm0x * m0x + gm0y * m0y + gm0z * m0z
+            let g_ls1 = gm1x * m1x + gm1y * m1y + gm1z * m1z
+            let g_ls2 = gm2x * m2x + gm2y * m2y + gm2z * m2z
+
+            let gr0x = sc0 * gm0x
+            let gr0y = sc0 * gm0y
+            let gr0z = sc0 * gm0z
+            let gr1x = sc1 * gm1x
+            let gr1y = sc1 * gm1y
+            let gr1z = sc1 * gm1z
+            let gr2x = sc2 * gm2x
+            let gr2y = sc2 * gm2y
+            let gr2z = sc2 * gm2z
+
+            let uqw = 2.0 * (qz * gr0y - qy * gr0z - qz * gr1x + qx * gr1z + qy * gr2x - qx * gr2y)
+            let uqx = 2.0 * (qy * gr0y + qz * gr0z + qy * gr1x - 2.0 * qx * gr1y + qw * gr1z + qz * gr2x - qw * gr2y - 2.0 * qx * gr2z)
+            let uqy = 2.0 * (-2.0 * qy * gr0x + qx * gr0y - qw * gr0z + qx * gr1x + qz * gr1z + qw * gr2x + qz * gr2y - 2.0 * qy * gr2z)
+            let uqz = 2.0 * (-2.0 * qz * gr0x + qw * gr0y + qx * gr0z - qw * gr1x - 2.0 * qz * gr1y + qy * gr1z + qx * gr2x + qy * gr2y)
+            let qdot = uqw * qw + uqx * qx + uqy * qy + uqz * qz
+            let g_qw = (uqw - qdot * qw) * inv_q
+            let g_qx = (uqx - qdot * qx) * inv_q
+            let g_qy = (uqy - qdot * qy) * inv_q
+            let g_qz = (uqz - qdot * qz) * inv_q
+
+            let dj_tx = -fx * inv_d2
+            let x_mult = 2.0
+            if clamp_x != 0 {
+                dj_tx = 0.0
+                x_mult = 1.0
+            }
+            let dj_ty = fy * inv_d2
+            let y_mult = 2.0
+            if clamp_y != 0 {
+                dj_ty = 0.0
+                y_mult = 1.0
+            }
+            let inv_d3 = inv_d2 * inv_d
+            let g_tx_cov = dj_tx * (w0d * ge0x + w1d * ge1x + w2d * ge2x)
+            let g_ty_cov = dj_ty * (w0d * ge0y + w1d * ge1y + w2d * ge2y)
+            let g_d_cov = ge0x * (-fx * inv_d2 * w0x + x_mult * fx * tx_c * inv_d3 * w0d) +
+                          ge0y * (fy * inv_d2 * w0y - y_mult * fy * ty_c * inv_d3 * w0d) +
+                          ge1x * (-fx * inv_d2 * w1x + x_mult * fx * tx_c * inv_d3 * w1d) +
+                          ge1y * (fy * inv_d2 * w1y - y_mult * fy * ty_c * inv_d3 * w1d) +
+                          ge2x * (-fx * inv_d2 * w2x + x_mult * fx * tx_c * inv_d3 * w2d) +
+                          ge2y * (fy * inv_d2 * w2y - y_mult * fy * ty_c * inv_d3 * w2d)
+            let g_tx = j00 * gu + g_tx_cov
+            let g_ty = j11 * gv + g_ty_cov
+            let g_d = (-fx * tx * inv_d2) * gu + (fy * ty * inv_d2) * gv + g_d_cov
+
+            let dx = shader_buffer_f32(0, at) - shader_root_f32(9)
+            let dy = shader_buffer_f32(0, at + 1) - shader_root_f32(10)
+            let dz = shader_buffer_f32(0, at + 2) - shader_root_f32(11)
+            let dist3 = sqrt((dx * dx + dy * dy + dz * dz) as f64) as f32
+            if dist3 < 0.000001 { dist3 = 0.000001 }
+            let inv_l = 1.0 / dist3
+            let dir_x = dx * inv_l
+            let dir_y = dy * inv_l
+            let dir_z = dz * inv_l
+
+            let raw_r = shader_buffer_f32(0, at + 12) + shader_buffer_f32(0, at + 15) * dir_x + shader_buffer_f32(0, at + 18) * dir_y + shader_buffer_f32(0, at + 21) * dir_z
+            let raw_g = shader_buffer_f32(0, at + 13) + shader_buffer_f32(0, at + 16) * dir_x + shader_buffer_f32(0, at + 19) * dir_y + shader_buffer_f32(0, at + 22) * dir_z
+            let raw_b = shader_buffer_f32(0, at + 14) + shader_buffer_f32(0, at + 17) * dir_x + shader_buffer_f32(0, at + 20) * dir_y + shader_buffer_f32(0, at + 23) * dir_z
+            if raw_r <= 0.0 || raw_r >= 1.0 { g_r = 0.0 }
+            if raw_g <= 0.0 || raw_g >= 1.0 { g_g = 0.0 }
+            if raw_b <= 0.0 || raw_b >= 1.0 { g_b = 0.0 }
+
+            let g_dir_x = g_r * shader_buffer_f32(0, at + 15) + g_g * shader_buffer_f32(0, at + 16) + g_b * shader_buffer_f32(0, at + 17)
+            let g_dir_y = g_r * shader_buffer_f32(0, at + 18) + g_g * shader_buffer_f32(0, at + 19) + g_b * shader_buffer_f32(0, at + 20)
+            let g_dir_z = g_r * shader_buffer_f32(0, at + 21) + g_g * shader_buffer_f32(0, at + 22) + g_b * shader_buffer_f32(0, at + 23)
+            let dir_dot = g_dir_x * dir_x + g_dir_y * dir_y + g_dir_z * dir_z
+            let g_px_sh = (g_dir_x - dir_dot * dir_x) * inv_l
+            let g_py_sh = (g_dir_y - dir_dot * dir_y) * inv_l
+            let g_pz_sh = (g_dir_z - dir_dot * dir_z) * inv_l
+
+            let g_px = g_tx * shader_root_f32(0) + g_ty * shader_root_f32(3) - g_d * shader_root_f32(6) + g_px_sh
+            let g_py = g_tx * shader_root_f32(1) + g_ty * shader_root_f32(4) - g_d * shader_root_f32(7) + g_py_sh
+            let g_pz = g_tx * shader_root_f32(2) + g_ty * shader_root_f32(5) - g_d * shader_root_f32(8) + g_pz_sh
+            let g_op_logit = g_op * op * (1.0 - op)
+
+            pg0 = (g_d * ty - g_ty * depth) + (gw0d * w0y - gw0y * w0d) + (gw1d * w1y - gw1y * w1d) + (gw2d * w2y - gw2y * w2d)
+            pg1 = (g_tx * depth - g_d * tx) + (gw0x * w0d - gw0d * w0x) + (gw1x * w1d - gw1d * w1x) + (gw2x * w2d - gw2d * w2x)
+            pg2 = (g_tx * ty - g_ty * tx) + (gw0x * w0y - gw0y * w0x) + (gw1x * w1y - gw1y * w1x) + (gw2x * w2y - gw2y * w2x)
+            pg3 = -(g_tx + g_px_sh * shader_root_f32(0) + g_py_sh * shader_root_f32(1) + g_pz_sh * shader_root_f32(2))
+            pg4 = -(g_ty + g_px_sh * shader_root_f32(3) + g_py_sh * shader_root_f32(4) + g_pz_sh * shader_root_f32(5))
+            pg5 = -(g_d - g_px_sh * shader_root_f32(6) - g_py_sh * shader_root_f32(7) - g_pz_sh * shader_root_f32(8))
+
+            let corr = shader_root_f32(17)
+            let eps = shader_root_f32(18)
+            let pos_scale = shader_root_f32(19)
+            let sh1_scale = shader_root_f32(20)
+            let col_scale = shader_root_f32(22)
+            if col_scale == 0.0 { col_scale = 1.0 }
+            let pixel_world = bounded(depth / fx, 0.0002, 0.01)
+            let lr_pos = 0.5 * pixel_world * pos_scale
+            let lr_ls = 0.04 * col_scale
+            let lr_q = 0.012 * col_scale
+            let lr_op = 0.08 * col_scale
+            let lr_sh0 = 0.025 * col_scale
+            let lr_sh1 = 0.004 * col_scale * sh1_scale
+
+            let grad = [f32](24)
+            let rates = [f32](24)
+            grad[0] = g_px
+            grad[1] = g_py
+            grad[2] = g_pz
+            grad[3] = g_ls0
+            grad[4] = g_ls1
+            grad[5] = g_ls2
+            grad[6] = g_qw
+            grad[7] = g_qx
+            grad[8] = g_qy
+            grad[9] = g_qz
+            grad[10] = g_op_logit
+            grad[11] = 0.0
+            grad[12] = g_r
+            grad[13] = g_g
+            grad[14] = g_b
+            grad[15] = g_r * dir_x
+            grad[16] = g_g * dir_x
+            grad[17] = g_b * dir_x
+            grad[18] = g_r * dir_y
+            grad[19] = g_g * dir_y
+            grad[20] = g_b * dir_y
+            grad[21] = g_r * dir_z
+            grad[22] = g_g * dir_z
+            grad[23] = g_b * dir_z
+            for k in 0 to 3 { rates[k] = lr_pos }
+            for k in 3 to 6 { rates[k] = lr_ls }
+            for k in 6 to 10 { rates[k] = lr_q }
+            rates[10] = lr_op
+            rates[11] = 0.0
+            for k in 12 to 15 { rates[k] = lr_sh0 }
+            for k in 15 to 24 { rates[k] = lr_sh1 }
+
+            for k in 0 to 24 {
+                if k != 11 {
+                    let idx = at + k
+                    let gk = grad[k]
+                    let m = nn_adam_first(shader_buffer_f32(4, idx), gk)
+                    let v = nn_adam_second(shader_buffer_f32(5, idx), gk)
+                    shader_buffer_store_f32(4, idx, m)
+                    shader_buffer_store_f32(5, idx, v)
+                    let val = shader_buffer_f32(0, idx) - nn_adam_delta(m, v, rates[k] * corr, eps)
+                    if k >= 3 && k <= 5 { val = bounded(val, -8.5, -1.2) }
+                    if k == 10 { val = bounded(val, -6.0, 4.5) }
+                    if k >= 12 && k <= 14 { val = bounded(val, -0.2, 1.2) }
+                    if k >= 15 { val = bounded(val, -0.5, 0.5) }
+                    shader_buffer_store_f32(0, idx, val)
+                }
+            }
+            let ls0 = shader_buffer_f32(0, at + 3)
+            let ls1 = shader_buffer_f32(0, at + 4)
+            let ls2 = shader_buffer_f32(0, at + 5)
+            let max_ls = ls0
+            if ls1 > max_ls { max_ls = ls1 }
+            if ls2 > max_ls { max_ls = ls2 }
+            let min_allowed = max_ls - 3.0
+            if ls0 < min_allowed { shader_buffer_store_f32(0, at + 3, min_allowed) }
+            if ls1 < min_allowed { shader_buffer_store_f32(0, at + 4, min_allowed) }
+            if ls2 < min_allowed { shader_buffer_store_f32(0, at + 5, min_allowed) }
+            let nqw = shader_buffer_f32(0, at + 6)
+            let nqx = shader_buffer_f32(0, at + 7)
+            let nqy = shader_buffer_f32(0, at + 8)
+            let nqz = shader_buffer_f32(0, at + 9)
+            let nnorm = sqrt((nqw * nqw + nqx * nqx + nqy * nqy + nqz * nqz) as f64) as f32
+            if nnorm < 0.00000001 {
+                shader_buffer_store_f32(0, at + 6, 1.0)
+                shader_buffer_store_f32(0, at + 7, 0.0)
+                shader_buffer_store_f32(0, at + 8, 0.0)
+                shader_buffer_store_f32(0, at + 9, 0.0)
+            } else {
+                let ninv = 1.0 / nnorm
+                shader_buffer_store_f32(0, at + 6, nqw * ninv)
+                shader_buffer_store_f32(0, at + 7, nqx * ninv)
+                shader_buffer_store_f32(0, at + 8, nqy * ninv)
+                shader_buffer_store_f32(0, at + 9, nqz * ninv)
+            }
+        }
+    }
+    shader_shared_store_f32(tid * 4, pg0)
+    shader_shared_store_f32(tid * 4 + 1, pg1)
+    shader_shared_store_f32(tid * 4 + 2, pg2)
+    shader_shared_store_f32(tid * 4 + 3, pg3)
+    shader_workgroup_barrier()
+    for step in 0 to 6 {
+        let span = 32 >> step
+        if tid < span {
+            for m in 0 to 4 {
+                shader_shared_store_f32(tid * 4 + m, shader_shared_f32(tid * 4 + m) + shader_shared_f32((tid + span) * 4 + m))
+            }
+        }
+        shader_workgroup_barrier()
+    }
+    if tid == 0 {
+        for m in 0 to 4 { shader_buffer_store_f32(7, wg_id * 6 + m, shader_shared_f32(m)) }
+    }
+    shader_shared_store_f32(tid * 4, pg4)
+    shader_shared_store_f32(tid * 4 + 1, pg5)
+    shader_shared_store_f32(tid * 4 + 2, 0.0)
+    shader_shared_store_f32(tid * 4 + 3, 0.0)
+    shader_workgroup_barrier()
+    for step in 0 to 6 {
+        let span = 32 >> step
+        if tid < span {
+            for m in 0 to 2 {
+                shader_shared_store_f32(tid * 4 + m, shader_shared_f32(tid * 4 + m) + shader_shared_f32((tid + span) * 4 + m))
+            }
+        }
+        shader_workgroup_barrier()
+    }
+    if tid == 0 {
+        shader_buffer_store_f32(7, wg_id * 6 + 4, shader_shared_f32(0))
+        shader_buffer_store_f32(7, wg_id * 6 + 5, shader_shared_f32(1))
+    }
+}
+
+// One lane per seed cell. Match a 3x3 patch along its epipolar line.
+// Root words 0..15, 16..31 and 34..49 contain calibrated cameras;
+// 52 holds grid stride; 53..54 hold neighbour frame indices in buffer 1.
+fn cs_seed_depth() void {
+    let stride = shader_root_f32(52) as i32
+    if stride <= 0 { stride = 4 }
+    let x = shader_global_id_x() * stride + stride / 2
+    let y = shader_global_id_y() * stride + stride / 2
+    let side = shader_root_f32(32) as i32
+    if x >= side || y >= side { return }
+    let rx = ((x as f32) - shader_root_f32(14)) / shader_root_f32(12)
+    let ry = (shader_root_f32(15) - (y as f32)) / shader_root_f32(13)
+    let ray = [f32](3)
+    for k in 0 to 3 {
+        ray[k] = rx * shader_root_f32(k) + ry * shader_root_f32(3 + k) - shader_root_f32(6 + k)
+    }
+    let best = 1.0
+    let lowest = 4000000
+    let best_matches = 0
+    let trials = 64
+    let neighbours = shader_root_f32(50) as i32
+    if shader_root_f32(51) > 0 { trials = 128 }
+    let inv_step = 5.38 / ((trials - 1) as f32)
+    for trial in 0 to trials {
+        let depth = 1.0 / (0.12 + (trial as f32) * inv_step)
+        let cost = 0
+        let matches = 0
+        for view_index in 0 to neighbours {
+            let cam = 16 + view_index * 18
+            let view_offset = (shader_root_f32(53 + view_index) as i32) * side * side
+            let sx = 0.0
+            let sy = 0.0
+            let sz = 0.0
+            for k in 0 to 3 {
+                let point = (shader_root_f32(9 + k) - shader_root_f32(cam + 9 + k)) + depth * ray[k]
+                sx = sx + shader_root_f32(cam + k) * point
+                sy = sy + shader_root_f32(cam + 3 + k) * point
+                sz = sz - shader_root_f32(cam + 6 + k) * point
+            }
+            if sz > 0.04 {
+                let u = (shader_root_f32(cam + 14) + shader_root_f32(cam + 12) * sx / sz + 0.5) as i32
+                let v = (shader_root_f32(cam + 15) - shader_root_f32(cam + 13) * sy / sz + 0.5) as i32
+                if u >= 1 && u < side - 1 && v >= 1 && v < side - 1 {
+                    matches = matches + 1
+                    for dy in 0 to 3 {
+                        for dx in 0 to 3 {
+                            let a = shader_buffer_i32(0, (y + dy - 1) * side + x + dx - 1)
+                            let b = shader_buffer_i32(1, view_offset + (v + dy - 1) * side + u + dx - 1)
+                            for c in 0 to 3 {
+                                let diff = ((a >> (8 * c)) & 255) - ((b >> (8 * c)) & 255)
+                                cost = cost + diff * diff
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if matches > 0 {
+            cost = cost / matches
+            if matches > best_matches || (matches == best_matches && cost < lowest) {
+                best = depth
+                lowest = cost
+                best_matches = matches
+            }
+        }
+    }
+    let cell = (shader_root_f32(33) as i32) + (y / stride) * (side / stride) + x / stride
+    let at = cell * 24
+    for k in 0 to 3 { shader_buffer_store_f32(2, at + k, shader_root_f32(9 + k) + best * ray[k]) }
+    let r = bounded((0.40 * (stride as f32)) * best / shader_root_f32(12), 0.0002, 0.6)
+    shader_buffer_store_f32(2, at + 3, r)
+    shader_buffer_store_f32(2, at + 4, r)
+    shader_buffer_store_f32(2, at + 5, r)
+    shader_buffer_store_f32(2, at + 6, 1.0)
+    shader_buffer_store_f32(2, at + 7, 0.0)
+    shader_buffer_store_f32(2, at + 8, 0.0)
+    shader_buffer_store_f32(2, at + 9, 0.0)
+    shader_buffer_store_f32(2, at + 10, 0.85)
+    shader_buffer_store_f32(2, at + 11, 0.0)
+    let rgb = shader_buffer_i32(0, y * side + x)
+    for c in 0 to 3 {
+        shader_buffer_store_f32(2, at + 12 + c, (((rgb >> (8 * c)) & 255) as f32) / 255.0)
+    }
+    for k in 15 to 24 { shader_buffer_store_f32(2, at + k, 0.0) }
+}

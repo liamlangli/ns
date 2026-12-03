@@ -1,0 +1,171 @@
+use std
+use os
+
+lit SIDE = 384
+lit CHANNELS = SIDE * SIDE * 3
+lit FRAME_BYTES = 64 + CHANNELS
+lit MAX_FRAMES = 48
+lit MAX_SPLATS = 131072
+lit SPLAT_FLOATS = 24
+lit OLD_CAP = 0x31504143u
+lit CAP_MAGIC = 0x32504143u
+lit OLD_MODEL = 0x3153474eu
+lit MODEL_MAGIC = 0x3253474eu
+lit MODEL3_MAGIC = 0x3353474eu
+
+fn put_word(b: [u8], at: i32, word: u32) {
+    for j in 0 to 4 {
+        b[at + j] = (word >> ((8 * j) as u32)) as u8
+    }
+}
+
+fn get_word(b: [u8], at: i32) u32 {
+    let word = 0u
+    for j in 0 to 4 {
+        word = word | ((b[at + j] as u32) << ((8 * j) as u32))
+    }
+    return word
+}
+
+fn put_values(b: [u8], at: i32, values: [f32]) {
+    for j in 0 to values.len {
+        put_word(b, at + j * 4, f32_bits(values[j]))
+    }
+}
+
+fn get_values(b: [u8], at: i32, values: [f32]) bool {
+    for j in 0 to values.len {
+        let bits = get_word(b, at + j * 4)
+        if (bits & 0x7fffffffu) > 0x49742400u {
+            return false
+        }
+        values[j] = f32_from_bits(bits)
+    }
+    return true
+}
+
+fn read_blob(path: str, limit: i32) [u8] {
+    let size = os_file_size(path)
+    if size < 8 || size > limit as i64 {
+        return [u8](0)
+    }
+    let bytes = [u8](size as i32)
+    if os_read_file_bytes(path, bytes, bytes.len) != size {
+        return [u8](0)
+    }
+    return bytes
+}
+
+fn frame_pose(data: [u8], index: i32, side: i32) [f32] {
+    let p = [f32](16)
+    if get_values(data, 8 + index * (64 + side * side * 3), p) && valid_pose(p, side) {
+        return p
+    }
+    return [f32](0)
+}
+
+fn valid_pose(p: [f32], side: i32) bool {
+    for i in 0 to 3 {
+        for j in i to 3 {
+            let dot = 0.0
+            for k in 0 to 3 {
+                dot = dot + p[3 * i + k] * p[3 * j + k]
+            }
+            if i == j {
+                dot = dot - 1.0
+            }
+            if dot < -0.01 || dot > 0.01 {
+                return false
+            }
+        }
+    }
+    return p[12] > 1.0 && p[12] < 8 * side && p[13] > 1.0 && p[13] < 8 * side &&
+        p[14] >= 0.0 && p[14] < side as f32 && p[15] >= 0.0 && p[15] < side as f32
+}
+
+fn pack_model(p: [f32], values: [f32]) [u8] {
+    let bytes = [u8](72 + 4 * values.len)
+    put_word(bytes, 0, MODEL3_MAGIC)
+    put_word(bytes, 4, (values.len / SPLAT_FLOATS) as u32)
+    put_values(bytes, 8, p)
+    put_values(bytes, 72, values)
+    return bytes
+}
+
+fn model_version(bytes: [u8]) i32 {
+    if bytes.len < 72 { return 0 }
+    let magic = get_word(bytes, 0)
+    if magic == OLD_MODEL { return 1 }
+    if magic == MODEL_MAGIC { return 2 }
+    if magic == MODEL3_MAGIC { return 3 }
+    return 0
+}
+
+fn model_count(bytes: [u8]) i32 {
+    let ver = model_version(bytes)
+    if ver == 0 { return 0 }
+    let n = get_word(bytes, 4)
+    let stride = 32
+    if ver == 3 { stride = SPLAT_FLOATS * 4 }
+    if n < 1u || n > MAX_SPLATS as u32 || bytes.len != 72 + stride * (n as i32) {
+        return 0
+    }
+    return n as i32
+}
+
+fn scale_intrinsics(p: [f32], source_side: i32, to_side: i32) {
+    let scale = (to_side as f32) / (source_side as f32)
+    for k in 12 to 14 { p[k] = p[k] * scale }
+    for k in 14 to 16 { p[k] = (p[k] + 0.5) * scale - 0.5 }
+}
+
+fn ln_f32(x: f32) f32 {
+    if x <= 0.0000000001 { return -23.02585 }
+    let bits = f32_bits(x)
+    let exp2 = ((bits >> 23u) & 255u) as i32 - 127
+    let mant = f32_from_bits((bits & 0x007fffffu) | 0x3f800000u)
+    let z = ((mant - 1.0) / (mant + 1.0)) as f64
+    let z2 = z * z
+    let ln_m = 2.0 * z * (1.0 + z2 * (1.0 / 3.0 + z2 * (1.0 / 5.0 + z2 * (1.0 / 7.0 + z2 / 9.0))))
+    return (ln_m + (exp2 as f64) * 0.6931471805599453) as f32
+}
+
+fn sigmoid_f32(x: f32) f32 {
+    return (1.0 / (1.0 + exp((-x) as f64))) as f32
+}
+
+fn logit_f32(p: f32) f32 {
+    let c = p
+    if c < 0.002 { c = 0.002 }
+    if c > 0.998 { c = 0.998 }
+    return ln_f32(c / (1.0 - c))
+}
+
+fn psnr_db(mse: f32) f32 {
+    if mse <= 0.0000000001 { return 100.0 }
+    return (-10.0 * (ln_f32(mse) as f64) / 2.302585092994046) as f32
+}
+
+fn upgrade_legacy_model(legacy: [f32], n: i32) [f32] {
+    let values = [f32](n * SPLAT_FLOATS)
+    for i in 0 to n {
+        let src = i * 8
+        let dst = i * SPLAT_FLOATS
+        values[dst] = legacy[src]
+        values[dst + 1] = legacy[src + 1]
+        values[dst + 2] = legacy[src + 2]
+        let r = legacy[src + 3]
+        if r < 0.0002 { r = 0.0002 }
+        if r > 0.6 { r = 0.6 }
+        let ls = ln_f32(r)
+        values[dst + 3] = ls
+        values[dst + 4] = ls
+        values[dst + 5] = ls
+        values[dst + 6] = 1.0
+        values[dst + 10] = logit_f32(legacy[src + 4])
+        values[dst + 12] = legacy[src + 5]
+        values[dst + 13] = legacy[src + 6]
+        values[dst + 14] = legacy[src + 7]
+    }
+    return values
+}
