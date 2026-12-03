@@ -315,6 +315,11 @@ void gpu_commit(void) {
     gpu_v2_frame_end();
 }
 
+void gpu_wait_idle(void) {
+    gpu_commit();
+    if (_state.valid) gpu_dx12_wait_for_gpu();
+}
+
 // The host's end of a frame (view.win.c, after on_frame), matching
 // gpu_mtl_end_frame and gpu_vk_end_frame: work the frame encoded without a
 // gpu_commit of its own - ui_flush does not commit - is submitted and

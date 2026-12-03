@@ -1,0 +1,777 @@
+use gpu
+use nn
+use os
+use std
+
+fn set_aniso_splat(values: [f32], s: i32, px: f32, py: f32, pz: f32, lsx: f32, lsy: f32, lsz: f32, qw: f32, qx: f32, qy: f32, qz: f32, op_l: f32, r: f32, g: f32, b: f32) {
+    let at = s * SPLAT_FLOATS
+    values[at] = px
+    values[at + 1] = py
+    values[at + 2] = pz
+    values[at + 3] = lsx
+    values[at + 4] = lsy
+    values[at + 5] = lsz
+    values[at + 6] = qw
+    values[at + 7] = qx
+    values[at + 8] = qy
+    values[at + 9] = qz
+    values[at + 10] = op_l
+    values[at + 11] = 0.0
+    values[at + 12] = r
+    values[at + 13] = g
+    values[at + 14] = b
+    values[at + 15] = 0.08
+    values[at + 16] = -0.05
+    values[at + 17] = 0.04
+    values[at + 18] = -0.06
+    values[at + 19] = 0.09
+    values[at + 20] = -0.03
+    values[at + 21] = 0.05
+    values[at + 22] = -0.04
+    values[at + 23] = 0.07
+}
+
+fn check_close(a: f32, b: f32, tol: f32) {
+    let d = a - b
+    assert d > -tol && d < tol
+}
+
+fn main() i32 {
+    let p = [f32](16)
+    p[0] = 0.72
+    p[1] = 0.55
+    p[2] = -0.42
+    p[3] = -0.48
+    p[4] = 0.78
+    p[5] = 0.39
+    orthonormalize_pose(p, 0)
+    p[9] = 0.35
+    p[10] = -0.22
+    p[11] = 0.48
+    p[12] = 48
+    p[13] = 48
+    p[14] = 31.5
+    p[15] = 31.5
+
+    // Check math helpers and NGS1/NGS2/NGS3 serialization & upgrade.
+    check_close(ln_f32(1.0), 0.0, 0.0001)
+    check_close(ln_f32(0.01), -4.60517, 0.001)
+    check_close(sigmoid_f32(0.0), 0.5, 0.0001)
+    check_close(logit_f32(sigmoid_f32(1.3)), 1.3, 0.001)
+    check_close(psnr_db(0.01), 20.0, 0.01)
+    check_close(psnr_db(0.0001), 40.0, 0.01)
+
+    let legacy = [f32](16)
+    legacy[2] = -1.0
+    legacy[3] = 0.1
+    legacy[4] = 0.6
+    legacy[5] = 0.7
+    legacy[10] = -1.3
+    legacy[11] = 0.12
+    legacy[12] = 0.7
+    legacy[14] = 0.8
+    let upgraded = upgrade_legacy_model(legacy, 2)
+    assert upgraded.len == 2 * SPLAT_FLOATS
+    check_close(exp(upgraded[3] as f64) as f32, 0.1, 0.0001)
+    check_close(sigmoid_f32(upgraded[10]), 0.6, 0.0001)
+
+    let values = [f32](2 * SPLAT_FLOATS)
+    let w0x = p[9] + 0.025 * p[0] + 0.018 * p[3] - 1.05 * p[6]
+    let w0y = p[10] + 0.025 * p[1] + 0.018 * p[4] - 1.05 * p[7]
+    let w0z = p[11] + 0.025 * p[2] + 0.018 * p[5] - 1.05 * p[8]
+    let w1x = p[9] + 0.012 * p[0] + 0.022 * p[3] - 1.35 * p[6]
+    let w1y = p[10] + 0.012 * p[1] + 0.022 * p[4] - 1.35 * p[7]
+    let w1z = p[11] + 0.012 * p[2] + 0.022 * p[5] - 1.35 * p[8]
+    set_aniso_splat(values, 0, w0x, w0y, w0z, -2.1, -2.5, -2.7, 0.92, 0.25, -0.18, 0.24, 0.5, 0.55, 0.35, 0.25)
+    set_aniso_splat(values, 1, w1x, w1y, w1z, -2.0, -2.3, -2.6, 0.88, -0.22, 0.31, -0.28, 0.8, 0.25, 0.65, 0.75)
+
+    let pack_cam = [f32](16)
+    pack_cam[0] = 1
+    pack_cam[4] = 1
+    pack_cam[8] = 1
+    pack_cam[12] = 48
+    pack_cam[13] = 48
+    pack_cam[14] = 31.5
+    pack_cam[15] = 31.5
+    let data = pack_model(pack_cam, values)
+    assert model_version(data) == 3 && model_count(data) == 2
+    let restored = [f32](2 * SPLAT_FLOATS)
+    assert get_values(data, 72, restored)
+    for k in 0 to values.len { assert restored[k] == values[k] }
+    put_word(data, 4, 3u)
+    assert model_count(data) == 0
+
+    let target = [u8](12288)
+    for y in 24 to 40 {
+        for x in 24 to 40 {
+            let base = (y * 64 + x) * 3
+            target[base] = ((x * 7 + y * 13) % 160) as u8
+            target[base + 1] = ((x * 11 + y * 5) % 160) as u8
+            target[base + 2] = ((x * 3 + y * 17) % 160) as u8
+        }
+    }
+    let gain = [f32](3)
+    gain[0] = 1.07
+    gain[1] = 0.96
+    gain[2] = 1.03
+    let bias = [f32](3)
+    bias[0] = 0.02
+    bias[1] = -0.015
+    bias[2] = 0.01
+
+    let image = [f32](12288)
+    let grad = [f32](2 * SPLAT_FLOATS)
+    let exp_grad = [f32](6)
+    let pose_grad = [f32](6)
+    let empty = [f32](0)
+    let loss = raster(p, values, target, gain, bias, grad, exp_grad, pose_grad, image)
+    assert loss > 0.001
+
+    // Central finite differences on ALL 23 active NGS3 parameters of splat 0.
+    for k in 0 to SPLAT_FLOATS {
+        if k == 11 { continue }
+        let original = values[k]
+        let eps = 0.0001
+        values[k] = original + eps
+        let plus = raster(p, values, target, gain, bias, empty, empty, empty, image)
+        values[k] = original - eps
+        let minus = raster(p, values, target, gain, bias, empty, empty, empty, image)
+        values[k] = original
+        check_close(grad[k], (plus - minus) / (2.0 * eps), 0.0002)
+    }
+
+    // Central finite differences on all 6 exposure parameters (gain[0..2], bias[0..2]).
+    for c in 0 to 3 {
+        let eps = 0.0001
+        let og = gain[c]
+        gain[c] = og + eps
+        let pg = raster(p, values, target, gain, bias, empty, empty, empty, image)
+        gain[c] = og - eps
+        let mg = raster(p, values, target, gain, bias, empty, empty, empty, image)
+        gain[c] = og
+        check_close(exp_grad[c], (pg - mg) / (2.0 * eps), 0.0002)
+
+        let ob = bias[c]
+        bias[c] = ob + eps
+        let pb = raster(p, values, target, gain, bias, empty, empty, empty, image)
+        bias[c] = ob - eps
+        let mb = raster(p, values, target, gain, bias, empty, empty, empty, image)
+        bias[c] = ob
+        check_close(exp_grad[3 + c], (pb - mb) / (2.0 * eps), 0.0002)
+    }
+
+    // Central finite differences on all 6 camera pose DOF (3 rotation + 3 translation).
+    for axis in 0 to 6 {
+        let eps = 0.0001
+        let p_plus = perturb_pose(p, axis, eps)
+        let p_minus = perturb_pose(p, axis, -eps)
+        let pl = raster(p_plus, values, target, gain, bias, empty, empty, empty, image)
+        let mn = raster(p_minus, values, target, gain, bias, empty, empty, empty, image)
+        check_close(pose_grad[axis], (pl - mn) / (2.0 * eps), 0.0005)
+    }
+
+    verify_metal_step(p, values, target, gain, bias, grad, exp_grad, pose_grad, loss)
+
+    // Verify nn_adam_step multi-step convergence on a quadratic.
+    let quad_x = [f32](2)
+    quad_x[0] = 2.0
+    quad_x[1] = -3.0
+    let quad_g = [f32](2)
+    let quad_m = [f32](2)
+    let quad_v = [f32](2)
+    let quad_r = [f32](2)
+    quad_r[0] = 0.2
+    quad_r[1] = 0.2
+    for step in 1 to 25 {
+        quad_g[0] = 2.0 * quad_x[0]
+        quad_g[1] = 2.0 * quad_x[1]
+        nn_adam_step(quad_x, quad_g, quad_m, quad_v, quad_r, step)
+    }
+    assert quad_x[0] * quad_x[0] + quad_x[1] * quad_x[1] < 0.5
+
+    print("Gaussian projection, gradients and model round trip passed\n")
+    return 0
+}
+
+fn perturb_pose(p: [f32], axis: i32, eps: f32) [f32] {
+    let q = [f32](16)
+    for k in 0 to 16 { q[k] = p[k] }
+    if axis == 0 {
+        for k in 0 to 3 {
+            q[3 + k] = p[3 + k] + eps * p[6 + k]
+            q[6 + k] = p[6 + k] - eps * p[3 + k]
+        }
+    } else if axis == 1 {
+        for k in 0 to 3 {
+            q[k] = p[k] - eps * p[6 + k]
+            q[6 + k] = p[6 + k] + eps * p[k]
+        }
+    } else if axis == 2 {
+        for k in 0 to 3 {
+            q[k] = p[k] + eps * p[3 + k]
+            q[3 + k] = p[3 + k] - eps * p[k]
+        }
+    } else if axis == 3 {
+        for k in 0 to 3 { q[9 + k] = p[9 + k] + eps * p[k] }
+    } else if axis == 4 {
+        for k in 0 to 3 { q[9 + k] = p[9 + k] + eps * p[3 + k] }
+    } else {
+        for k in 0 to 3 { q[9 + k] = p[9 + k] - eps * p[6 + k] }
+    }
+    if axis < 3 { orthonormalize_pose(q, 0) }
+    return q
+}
+
+fn pixel_bound(x: f32) i32 {
+    return bounded(x, 0.0, 64 as f32) as i32
+}
+
+let prefix = [f32](12288)
+let trans = [f32](64 * 64)
+
+fn raster(p: [f32], values: [f32], target: [u8], gain: [f32], bias: [f32], grad: [f32], exp_grad: [f32], pose_grad: [f32], out: [f32]) f32 {
+    let n = values.len / SPLAT_FLOATS
+    let active = prepare_view(p, values, n, 64)
+    let want_grad = grad.len > 0
+    let passes = 1
+    if want_grad {
+        passes = 2
+        for k in 0 to 12288 { prefix[k] = 0.0 }
+        for k in 0 to grad.len { grad[k] = 0.0 }
+        for k in 0 to 6 {
+            exp_grad[k] = 0.0
+            pose_grad[k] = 0.0
+        }
+    }
+    for k in 0 to 12288 { out[k] = 0.0 }
+    let inv_n = 2.0 / 12288.0
+    for pass in 0 to passes {
+        for k in 0 to trans.len { trans[k] = 1.0 }
+        for j in 0 to active {
+            let s = depth_order[j]
+            let at = s * SPLAT_FLOATS
+            let po = s * PROJ_FLOATS
+            let u = projected[po]
+            let v = projected[po + 1]
+            let depth = projected[po + 2]
+            let ca = projected[po + 3]
+            let cb = projected[po + 4]
+            let cc = projected[po + 5]
+            let op = projected[po + 6]
+            let tx = projected[po + 10]
+            let ty = projected[po + 11]
+            let rx = proj_rx[s]
+            let ry = proj_ry[s]
+            let gu = 0.0
+            let gv = 0.0
+            let ga = 0.0
+            let gb = 0.0
+            let gc = 0.0
+            let g_op = 0.0
+            let g_r = 0.0
+            let g_g = 0.0
+            let g_b = 0.0
+            for y in pixel_bound(v - ry) to pixel_bound(v + ry + 1) {
+                for x in pixel_bound(u - rx) to pixel_bound(u + rx + 1) {
+                    let dx = (x as f32) - u
+                    let dy = (y as f32) - v
+                    let dist = ca * dx * dx + 2.0 * cb * dx * dy + cc * dy * dy
+                    if dist > 9.0 { continue }
+                    let px = y * 64 + x
+                    let t = trans[px]
+                    if t <= 0.0001 { continue }
+                    let g = exp((-0.5 * dist) as f64) as f32
+                    let a = op * g
+                    trans[px] = t * (1.0 - a)
+                    let da = 0.0
+                    let w = t * a
+                    for c in 0 to 3 {
+                        let k = px * 3 + c
+                        let color = projected[po + 7 + c]
+                        let add = w * color
+                        if pass == 0 {
+                            out[k] = out[k] + add
+                        } else {
+                            prefix[k] = prefix[k] + add
+                            let err = gain[c] * out[k] + bias[c] - (target[k] as f32) / 255.0
+                            let res = inv_n * err * gain[c]
+                            if c == 0 { g_r = g_r + res * w }
+                            if c == 1 { g_g = g_g + res * w }
+                            if c == 2 { g_b = g_b + res * w }
+                            da = da + res * (t * color - (out[k] - prefix[k]) / (1.0 - a))
+                        }
+                    }
+                    if pass == 1 {
+                        gu = gu + da * a * (ca * dx + cb * dy)
+                        gv = gv + da * a * (cb * dx + cc * dy)
+                        ga = ga - 0.5 * da * a * dx * dx
+                        gb = gb - da * a * dx * dy
+                        gc = gc - 0.5 * da * a * dy * dy
+                        g_op = g_op + da * g
+                    }
+                }
+            }
+            if pass == 1 {
+                let g_sxx = -(ca * ca * ga + ca * cb * gb + cb * cb * gc)
+                let g_sxy = -(2.0 * ca * cb * ga + (ca * cc + cb * cb) * gb + 2.0 * cb * cc * gc)
+                let g_syy = -(cb * cb * ga + cb * cc * gb + cc * cc * gc)
+
+                let qw_raw = values[at + 6]
+                let qx_raw = values[at + 7]
+                let qy_raw = values[at + 8]
+                let qz_raw = values[at + 9]
+                let qnorm = sqrt((qw_raw * qw_raw + qx_raw * qx_raw + qy_raw * qy_raw + qz_raw * qz_raw) as f64) as f32
+                let inv_q = 1.0 / qnorm
+                let qw = qw_raw * inv_q
+                let qx = qx_raw * inv_q
+                let qy = qy_raw * inv_q
+                let qz = qz_raw * inv_q
+                let r0x = 1.0 - 2.0 * (qy * qy + qz * qz)
+                let r0y = 2.0 * (qx * qy + qw * qz)
+                let r0z = 2.0 * (qx * qz - qw * qy)
+                let r1x = 2.0 * (qx * qy - qw * qz)
+                let r1y = 1.0 - 2.0 * (qx * qx + qz * qz)
+                let r1z = 2.0 * (qy * qz + qw * qx)
+                let r2x = 2.0 * (qx * qz + qw * qy)
+                let r2y = 2.0 * (qy * qz - qw * qx)
+                let r2z = 1.0 - 2.0 * (qx * qx + qy * qy)
+                let sc0 = exp(values[at + 3] as f64) as f32
+                let sc1 = exp(values[at + 4] as f64) as f32
+                let sc2 = exp(values[at + 5] as f64) as f32
+                let m0x = sc0 * r0x
+                let m0y = sc0 * r0y
+                let m0z = sc0 * r0z
+                let m1x = sc1 * r1x
+                let m1y = sc1 * r1y
+                let m1z = sc1 * r1z
+                let m2x = sc2 * r2x
+                let m2y = sc2 * r2y
+                let m2z = sc2 * r2z
+
+                let fx = p[12]
+                let fy = p[13]
+                let inv_d = 1.0 / depth
+                let inv_d2 = inv_d * inv_d
+                let limx = 1.3 * 32.0 / fx
+                let limy = 1.3 * 32.0 / fy
+                let txtz = tx * inv_d
+                let tytz = ty * inv_d
+                let tx_c = tx
+                let ty_c = ty
+                let clamp_x = 0
+                let clamp_y = 0
+                if txtz > limx {
+                    tx_c = limx * depth
+                    clamp_x = 1
+                } else if txtz < -limx {
+                    tx_c = -limx * depth
+                    clamp_x = 1
+                }
+                if tytz > limy {
+                    ty_c = limy * depth
+                    clamp_y = 1
+                } else if tytz < -limy {
+                    ty_c = -limy * depth
+                    clamp_y = 1
+                }
+                let j00 = fx * inv_d
+                let j02 = -fx * tx_c * inv_d2
+                let j11 = -fy * inv_d
+                let j12 = fy * ty_c * inv_d2
+
+                let w0x = p[0] * m0x + p[1] * m0y + p[2] * m0z
+                let w0y = p[3] * m0x + p[4] * m0y + p[5] * m0z
+                let w0d = -(p[6] * m0x + p[7] * m0y + p[8] * m0z)
+                let e0x = j00 * w0x + j02 * w0d
+                let e0y = j11 * w0y + j12 * w0d
+                let w1x = p[0] * m1x + p[1] * m1y + p[2] * m1z
+                let w1y = p[3] * m1x + p[4] * m1y + p[5] * m1z
+                let w1d = -(p[6] * m1x + p[7] * m1y + p[8] * m1z)
+                let e1x = j00 * w1x + j02 * w1d
+                let e1y = j11 * w1y + j12 * w1d
+                let w2x = p[0] * m2x + p[1] * m2y + p[2] * m2z
+                let w2y = p[3] * m2x + p[4] * m2y + p[5] * m2z
+                let w2d = -(p[6] * m2x + p[7] * m2y + p[8] * m2z)
+                let e2x = j00 * w2x + j02 * w2d
+                let e2y = j11 * w2y + j12 * w2d
+
+                let ge0x = 2.0 * g_sxx * e0x + g_sxy * e0y
+                let ge0y = g_sxy * e0x + 2.0 * g_syy * e0y
+                let ge1x = 2.0 * g_sxx * e1x + g_sxy * e1y
+                let ge1y = g_sxy * e1x + 2.0 * g_syy * e1y
+                let ge2x = 2.0 * g_sxx * e2x + g_sxy * e2y
+                let ge2y = g_sxy * e2x + 2.0 * g_syy * e2y
+
+                let gw0x = j00 * ge0x
+                let gw0y = j11 * ge0y
+                let gw0d = j02 * ge0x + j12 * ge0y
+                let gw1x = j00 * ge1x
+                let gw1y = j11 * ge1y
+                let gw1d = j02 * ge1x + j12 * ge1y
+                let gw2x = j00 * ge2x
+                let gw2y = j11 * ge2y
+                let gw2d = j02 * ge2x + j12 * ge2y
+
+                let gm0x = p[0] * gw0x + p[3] * gw0y - p[6] * gw0d
+                let gm0y = p[1] * gw0x + p[4] * gw0y - p[7] * gw0d
+                let gm0z = p[2] * gw0x + p[5] * gw0y - p[8] * gw0d
+                let gm1x = p[0] * gw1x + p[3] * gw1y - p[6] * gw1d
+                let gm1y = p[1] * gw1x + p[4] * gw1y - p[7] * gw1d
+                let gm1z = p[2] * gw1x + p[5] * gw1y - p[8] * gw1d
+                let gm2x = p[0] * gw2x + p[3] * gw2y - p[6] * gw2d
+                let gm2y = p[1] * gw2x + p[4] * gw2y - p[7] * gw2d
+                let gm2z = p[2] * gw2x + p[5] * gw2y - p[8] * gw2d
+
+                grad[at + 3] = gm0x * m0x + gm0y * m0y + gm0z * m0z
+                grad[at + 4] = gm1x * m1x + gm1y * m1y + gm1z * m1z
+                grad[at + 5] = gm2x * m2x + gm2y * m2y + gm2z * m2z
+
+                let gr0x = sc0 * gm0x
+                let gr0y = sc0 * gm0y
+                let gr0z = sc0 * gm0z
+                let gr1x = sc1 * gm1x
+                let gr1y = sc1 * gm1y
+                let gr1z = sc1 * gm1z
+                let gr2x = sc2 * gm2x
+                let gr2y = sc2 * gm2y
+                let gr2z = sc2 * gm2z
+
+                let uqw = 2.0 * (qz * gr0y - qy * gr0z - qz * gr1x + qx * gr1z + qy * gr2x - qx * gr2y)
+                let uqx = 2.0 * (qy * gr0y + qz * gr0z + qy * gr1x - 2.0 * qx * gr1y + qw * gr1z + qz * gr2x - qw * gr2y - 2.0 * qx * gr2z)
+                let uqy = 2.0 * (-2.0 * qy * gr0x + qx * gr0y - qw * gr0z + qx * gr1x + qz * gr1z + qw * gr2x + qz * gr2y - 2.0 * qy * gr2z)
+                let uqz = 2.0 * (-2.0 * qz * gr0x + qw * gr0y + qx * gr0z - qw * gr1x - 2.0 * qz * gr1y + qy * gr1z + qx * gr2x + qy * gr2y)
+                let qdot = uqw * qw + uqx * qx + uqy * qy + uqz * qz
+                grad[at + 6] = (uqw - qdot * qw) * inv_q
+                grad[at + 7] = (uqx - qdot * qx) * inv_q
+                grad[at + 8] = (uqy - qdot * qy) * inv_q
+                grad[at + 9] = (uqz - qdot * qz) * inv_q
+
+                let dj_tx = -fx * inv_d2
+                let x_mult = 2.0
+                if clamp_x != 0 {
+                    dj_tx = 0.0
+                    x_mult = 1.0
+                }
+                let dj_ty = fy * inv_d2
+                let y_mult = 2.0
+                if clamp_y != 0 {
+                    dj_ty = 0.0
+                    y_mult = 1.0
+                }
+                let inv_d3 = inv_d2 * inv_d
+                let g_tx = j00 * gu + dj_tx * (w0d * ge0x + w1d * ge1x + w2d * ge2x)
+                let g_ty = j11 * gv + dj_ty * (w0d * ge0y + w1d * ge1y + w2d * ge2y)
+                let g_d = (-fx * tx * inv_d2) * gu + (fy * ty * inv_d2) * gv +
+                          ge0x * (-fx * inv_d2 * w0x + x_mult * fx * tx_c * inv_d3 * w0d) +
+                          ge0y * (fy * inv_d2 * w0y - y_mult * fy * ty_c * inv_d3 * w0d) +
+                          ge1x * (-fx * inv_d2 * w1x + x_mult * fx * tx_c * inv_d3 * w1d) +
+                          ge1y * (fy * inv_d2 * w1y - y_mult * fy * ty_c * inv_d3 * w1d) +
+                          ge2x * (-fx * inv_d2 * w2x + x_mult * fx * tx_c * inv_d3 * w2d) +
+                          ge2y * (fy * inv_d2 * w2y - y_mult * fy * ty_c * inv_d3 * w2d)
+
+                let dx = values[at] - p[9]
+                let dy = values[at + 1] - p[10]
+                let dz = values[at + 2] - p[11]
+                let dist3 = sqrt((dx * dx + dy * dy + dz * dz) as f64) as f32
+                let inv_l = 1.0 / dist3
+                let dir_x = dx * inv_l
+                let dir_y = dy * inv_l
+                let dir_z = dz * inv_l
+
+                let raw_r = values[at + 12] + values[at + 15] * dir_x + values[at + 18] * dir_y + values[at + 21] * dir_z
+                let raw_g = values[at + 13] + values[at + 16] * dir_x + values[at + 19] * dir_y + values[at + 22] * dir_z
+                let raw_b = values[at + 14] + values[at + 17] * dir_x + values[at + 20] * dir_y + values[at + 23] * dir_z
+                if raw_r <= 0.0 || raw_r >= 1.0 { g_r = 0.0 }
+                if raw_g <= 0.0 || raw_g >= 1.0 { g_g = 0.0 }
+                if raw_b <= 0.0 || raw_b >= 1.0 { g_b = 0.0 }
+
+                let g_dir_x = g_r * values[at + 15] + g_g * values[at + 16] + g_b * values[at + 17]
+                let g_dir_y = g_r * values[at + 18] + g_g * values[at + 19] + g_b * values[at + 20]
+                let g_dir_z = g_r * values[at + 21] + g_g * values[at + 22] + g_b * values[at + 23]
+                let dir_dot = g_dir_x * dir_x + g_dir_y * dir_y + g_dir_z * dir_z
+                let g_px_sh = (g_dir_x - dir_dot * dir_x) * inv_l
+                let g_py_sh = (g_dir_y - dir_dot * dir_y) * inv_l
+                let g_pz_sh = (g_dir_z - dir_dot * dir_z) * inv_l
+
+                grad[at] = g_tx * p[0] + g_ty * p[3] - g_d * p[6] + g_px_sh
+                grad[at + 1] = g_tx * p[1] + g_ty * p[4] - g_d * p[7] + g_py_sh
+                grad[at + 2] = g_tx * p[2] + g_ty * p[5] - g_d * p[8] + g_pz_sh
+                grad[at + 10] = g_op * op * (1.0 - op)
+                grad[at + 12] = g_r
+                grad[at + 13] = g_g
+                grad[at + 14] = g_b
+                grad[at + 15] = g_r * dir_x
+                grad[at + 16] = g_g * dir_x
+                grad[at + 17] = g_b * dir_x
+                grad[at + 18] = g_r * dir_y
+                grad[at + 19] = g_g * dir_y
+                grad[at + 20] = g_b * dir_y
+                grad[at + 21] = g_r * dir_z
+                grad[at + 22] = g_g * dir_z
+                grad[at + 23] = g_b * dir_z
+
+                pose_grad[0] = pose_grad[0] + (g_d * ty - g_ty * depth) + (gw0d * w0y - gw0y * w0d) + (gw1d * w1y - gw1y * w1d) + (gw2d * w2y - gw2y * w2d)
+                pose_grad[1] = pose_grad[1] + (g_tx * depth - g_d * tx) + (gw0x * w0d - gw0d * w0x) + (gw1x * w1d - gw1d * w1x) + (gw2x * w2d - gw2d * w2x)
+                pose_grad[2] = pose_grad[2] + (g_tx * ty - g_ty * tx) + (gw0x * w0y - gw0y * w0x) + (gw1x * w1y - gw1y * w1x) + (gw2x * w2y - gw2y * w2x)
+                pose_grad[3] = pose_grad[3] - (g_tx + g_px_sh * p[0] + g_py_sh * p[1] + g_pz_sh * p[2])
+                pose_grad[4] = pose_grad[4] - (g_ty + g_px_sh * p[3] + g_py_sh * p[4] + g_pz_sh * p[5])
+                pose_grad[5] = pose_grad[5] - (g_d - g_px_sh * p[6] - g_py_sh * p[7] - g_pz_sh * p[8])
+            }
+        }
+    }
+    let loss: f64 = 0.0
+    for px in 0 to 4096 {
+        for c in 0 to 3 {
+            let k = px * 3 + c
+            let e = (gain[c] * out[k] + bias[c] - (target[k] as f32) / 255.0) as f64
+            loss = loss + e * e
+            if want_grad {
+                exp_grad[c] = exp_grad[c] + inv_n * (e as f32) * out[k]
+                exp_grad[3 + c] = exp_grad[3 + c] + inv_n * (e as f32)
+            }
+        }
+    }
+    return (loss / 12288.0) as f32
+}
+
+fn verify_metal_step(p: [f32], values: [f32], target: [u8], gain: [f32], bias: [f32], grad: [f32], exp_grad: [f32], pose_grad: [f32], loss: f32) {
+    if os_platform() != OS_PLATFORM_MACOS { return }
+    assert gpu_request_default_device()
+    let n = values.len / SPLAT_FLOATS
+    let active = prepare_view(p, values, n, 64)
+    let pairs = make_tiles(n, active, 64)
+    let tile_shader = gpu_shader_compute(cs_fit_tile).resource_id
+    let adam_shader = gpu_shader_compute(cs_fit_adam).resource_id
+    assert tile_shader != 0u && adam_shader != 0u
+    let tiles = 64
+    let buf = [u64](13)
+    let sizes = [i32](13)
+    sizes[PARAMS] = values.len
+    sizes[PROJECTION] = n * PROJ_FLOATS
+    sizes[TILE_OFFSETS] = tiles + 1
+    sizes[SPLAT_OFFSETS] = n + 1
+    sizes[RGB] = 4096
+    sizes[LOSS] = tiles * 7
+    sizes[FIRST] = values.len
+    sizes[SECOND] = values.len
+    sizes[STATS] = n * 2
+    sizes[POSE_GRAD] = 6
+    sizes[PAIRS] = pairs
+    sizes[OWNERS] = pairs
+    sizes[PARTIALS] = pairs * 9
+    for i in 0 to 13 {
+        buf[i] = fit_alloc(sizes[i], "parity")
+        assert buf[i] != 0ul
+    }
+    let bytes = (values.len * 4) as u64
+    let moments = [f32](values.len)
+    let rgb = [i32](4096)
+    for px in 0 to 4096 {
+        let j = px * 3
+        rgb[px] = (target[j] as i32) | ((target[j + 1] as i32) << 8) | ((target[j + 2] as i32) << 16)
+    }
+    gpu_write(buf[PARAMS], values, bytes)
+    gpu_write(buf[FIRST], moments, bytes)
+    gpu_write(buf[SECOND], moments, bytes)
+    gpu_write(buf[STATS], [f32](n * 2), (n * 8) as u64)
+    gpu_write(buf[RGB], rgb, 16384ul)
+    let args = [f32](24)
+    args[23] = 64.0
+    let groups = dispatch_fit(tile_shader, adam_shader, buf, args, p, 64, 0, gain, bias, n, pairs, 1, 1.0, 1.0, 1.0)
+    let losses = [f32](tiles * 7)
+    let out_pg = [f32](6)
+    assert gpu_read(buf[FIRST], moments, bytes) && gpu_read(buf[LOSS], losses, (tiles * 28) as u64) && gpu_read(buf[POSE_GRAD], out_pg, (groups * 24) as u64)
+    for i in 0 to values.len {
+        check_close(moments[i] * 10.0, grad[i], 0.00001)
+    }
+    let sum_loss = 0.0
+    let sum_eg = [f32](6)
+    for t in 0 to tiles {
+        let tb = t * 7
+        sum_loss = sum_loss + losses[tb]
+        for k in 0 to 6 { sum_eg[k] = sum_eg[k] + losses[tb + 1 + k] }
+    }
+    check_close(sum_loss / 12288.0, loss, 0.00001)
+    for k in 0 to 6 {
+        check_close(sum_eg[k], exp_grad[k], 0.00001)
+        check_close(out_pg[k], pose_grad[k], 0.00001)
+    }
+    for i in 0 to 13 { gpu_free(buf[i]) }
+    gpu_shader_destroy(tile_shader)
+    gpu_shader_destroy(adam_shader)
+    verify_metal_adam_skip_and_seed()
+    verify_metal_incremental_session()
+    gpu_destroy_device()
+}
+
+fn fill_plane_view(rgb: [i32], base: i32, cam_x: f32) {
+    for y in 0 to 16 {
+        for x in 0 to 16 {
+            let wx = cam_x + 0.2 * (((x as f32) - 8.0) / 32.0)
+            let wy = 0.2 * ((8.0 - (y as f32)) / 32.0)
+            let tx = (wx * 120.0) as f64
+            let ty = (wy * 120.0) as f64
+            let cr = bounded((0.5 + 0.45 * sin(tx) * cos(ty * 0.7)) as f32, 0.0, 1.0) * 255.0
+            let cg = bounded((0.5 + 0.45 * cos(tx * 1.3 + 0.5)) as f32, 0.0, 1.0) * 255.0
+            let cb = bounded((0.5 + 0.45 * sin(ty * 1.1 - tx * 0.4)) as f32, 0.0, 1.0) * 255.0
+            rgb[base + y * 16 + x] = (cr as i32) | ((cg as i32) << 8) | ((cb as i32) << 16)
+        }
+    }
+}
+
+fn verify_metal_adam_skip_and_seed() {
+    let adam_shader = gpu_shader_compute(cs_fit_adam).resource_id
+    let seed_shader = gpu_shader_compute(cs_seed_depth).resource_id
+    assert adam_shader != 0u && seed_shader != 0u
+
+    // Verify cs_fit_adam leaves an invisible splat (end == begin) untouched.
+    let params = [f32](SPLAT_FLOATS)
+    let proj = [f32](PROJ_FLOATS)
+    let offsets = [i32](2)
+    let partials = [f32](9)
+    let first = [f32](SPLAT_FLOATS)
+    let second = [f32](SPLAT_FLOATS)
+    for k in 0 to SPLAT_FLOATS {
+        params[k] = 0.3 + (k as f32) * 0.01
+        first[k] = 0.25
+        second[k] = 0.125
+    }
+    let b_params = fit_alloc(SPLAT_FLOATS, "skip params")
+    let b_proj = fit_alloc(PROJ_FLOATS, "skip proj")
+    let b_off = fit_alloc(2, "skip offsets")
+    let b_part = fit_alloc(9, "skip partials")
+    let b_first = fit_alloc(SPLAT_FLOATS, "skip first")
+    let b_second = fit_alloc(SPLAT_FLOATS, "skip second")
+    let b_stats = fit_alloc(2, "skip stats")
+    let b_pg = fit_alloc(6, "skip pose grad")
+    let bytes = (SPLAT_FLOATS * 4) as u64
+    gpu_write(b_params, params, bytes)
+    gpu_write(b_proj, proj, (PROJ_FLOATS * 4) as u64)
+    gpu_write(b_off, offsets, 8ul)
+    gpu_write(b_part, partials, 36ul)
+    gpu_write(b_first, first, bytes)
+    gpu_write(b_second, second, bytes)
+    gpu_write(b_stats, [f32](2), 8ul)
+    let adam_args = [f32](24)
+    adam_args[12] = 32.0
+    adam_args[13] = 32.0
+    adam_args[16] = 1.0
+    adam_args[17] = 1.0
+    adam_args[18] = 0.00000001
+    adam_args[19] = 1.0
+    adam_args[20] = 1.0
+    adam_args[21] = 1.0
+    adam_args[22] = 1.0
+    adam_args[23] = 64.0
+    gpu_set_shader(adam_shader)
+    gpu_set_root_data(adam_args, 96ul)
+    gpu_set_storage_at(0, b_params)
+    gpu_set_storage_at(1, b_proj)
+    gpu_set_storage_at(2, b_off)
+    gpu_set_storage_at(3, b_part)
+    gpu_set_storage_at(4, b_first)
+    gpu_set_storage_at(5, b_second)
+    gpu_set_storage_at(6, b_stats)
+    gpu_set_storage_at(7, b_pg)
+    gpu_dispatch("Adam invisible skip", 8, 8, 1)
+    gpu_wait_idle()
+    let out_p = [f32](SPLAT_FLOATS)
+    let out_f = [f32](SPLAT_FLOATS)
+    let out_s = [f32](SPLAT_FLOATS)
+    let out_pg = [f32](6)
+    assert gpu_read(b_params, out_p, bytes) && gpu_read(b_first, out_f, bytes) && gpu_read(b_second, out_s, bytes) && gpu_read(b_pg, out_pg, 24ul)
+    for k in 0 to SPLAT_FLOATS {
+        assert out_p[k] == params[k] && out_f[k] == first[k] && out_s[k] == second[k]
+    }
+    for k in 0 to 6 { assert out_pg[k] == 0.0 }
+    gpu_free(b_params)
+    gpu_free(b_proj)
+    gpu_free(b_off)
+    gpu_free(b_part)
+    gpu_free(b_first)
+    gpu_free(b_second)
+    gpu_free(b_stats)
+    gpu_free(b_pg)
+
+    // Verify cs_seed_depth recovers a 0.20m textured plane across two views in NGS3 layout.
+    let rgb = [i32](512)
+    fill_plane_view(rgb, 0, 0.0)
+    fill_plane_view(rgb, 256, 0.025)
+    let b_rgb = fit_alloc(512, "seed rgb")
+    let b_model = fit_alloc(16 * SPLAT_FLOATS, "seed model")
+    gpu_write(b_rgb, rgb, 2048ul)
+    let seed_args = [f32](55)
+    seed_args[0] = 1.0
+    seed_args[4] = 1.0
+    seed_args[8] = 1.0
+    seed_args[12] = 32.0
+    seed_args[13] = 32.0
+    seed_args[14] = 8.0
+    seed_args[15] = 8.0
+    seed_args[16] = 1.0
+    seed_args[20] = 1.0
+    seed_args[24] = 1.0
+    seed_args[25] = 0.025
+    seed_args[28] = 32.0
+    seed_args[29] = 32.0
+    seed_args[30] = 8.0
+    seed_args[31] = 8.0
+    seed_args[32] = 16.0
+    seed_args[50] = 1.0
+    seed_args[52] = 4.0
+    seed_args[53] = 1.0
+    gpu_set_shader(seed_shader)
+    gpu_set_root_data(seed_args, 220ul)
+    gpu_set_storage_at(0, b_rgb)
+    gpu_set_storage_at(1, b_rgb)
+    gpu_set_storage_at(2, b_model)
+    gpu_dispatch("Seed close plane", 4, 4, 1)
+    gpu_wait_idle()
+    let seeded = [f32](16 * SPLAT_FLOATS)
+    assert gpu_read(b_model, seeded, (16 * SPLAT_FLOATS * 4) as u64)
+    let at = (2 * 4 + 2) * SPLAT_FLOATS
+    check_close(-seeded[at + 2], 0.2, 0.03)
+    assert seeded[at + 3] >= 0.0002 && seeded[at + 3] <= 0.6
+    assert seeded[at + 6] == 1.0 && seeded[at + 10] == 0.85
+    gpu_free(b_rgb)
+    gpu_free(b_model)
+    gpu_shader_destroy(adam_shader)
+    gpu_shader_destroy(seed_shader)
+}
+
+fn verify_metal_incremental_session() {
+    let frame_bytes = 64 + 64 * 64 * 3
+    let cap = [u8](8 + 2 * frame_bytes)
+    put_word(cap, 0, OLD_CAP)
+    put_word(cap, 4, 2u)
+    let cam = [f32](16)
+    cam[0] = 1.0
+    cam[4] = 1.0
+    cam[8] = 1.0
+    cam[12] = 32.0
+    cam[13] = 32.0
+    cam[14] = 31.5
+    cam[15] = 31.5
+    for f in 0 to 2 {
+        cam[9] = (f as f32) * 0.025
+        let at = 8 + f * frame_bytes
+        put_values(cap, at, cam)
+        for y in 0 to 64 {
+            for x in 0 to 64 {
+                let p = at + 64 + (y * 64 + x) * 3
+                cap[p] = ((x * 5 + y * 3 + 20) & 255) as u8
+                cap[p + 1] = ((x * 3 + y * 7 + 40) & 255) as u8
+                cap[p + 2] = ((x * 2 + y * 9 + 60) & 255) as u8
+            }
+        }
+    }
+    let stride = seed_stride(64, 2)
+    let views = seed_views(64, 2)
+    let init_n = views * (64 / stride) * (64 / stride)
+    let vals = [f32](MAX_SPLATS * SPLAT_FLOATS)
+    assert fit_begin(cap, vals, init_n, 64, 2, false, false)
+    assert fit_step() >= 0
+    assert fit_step() >= 0
+    assert fit_n > 0 && fit_epoch == 1 && fit_frame_cursor == 0
+    fit_cleanup()
+}

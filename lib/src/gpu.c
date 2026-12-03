@@ -31,6 +31,7 @@ void gpu_destroy_device(void) {}
 void gpu_set_viewport(int x, int y, int width, int height) { ns_unused(x); ns_unused(y); ns_unused(width); ns_unused(height); }
 void gpu_set_scissor(int x, int y, int width, int height) { ns_unused(x); ns_unused(y); ns_unused(width); ns_unused(height); }
 void gpu_commit(void) { gpu_v2_flush_uploads(); gpu_v2_frame_end(); }
+void gpu_wait_idle(void) { gpu_commit(); }
 
 #endif
 
@@ -258,11 +259,20 @@ void gpu_v2_set_backend(const gpu_v2_ops *ops, u32 caps, u32 storage_slot_count)
     _v2.ops = ops;
     _v2.caps = ops ? caps : 0;
     _v2.storage_slot_count = ops ? storage_slot_count : 0;
+    if (!ops) {
+        _v2.ring_base = 0;
+        _v2.ring_slot = 0;
+        _v2.ring_head = 0;
+        _v2.ring_section_size = 0;
+        _v2.upload_count = 0;
+    }
 }
 
 u32 gpu_caps(void) {
     return _v2.caps;
 }
+
+ns_bool gpu_request_default_device(void) { return gpu_request_device(NULL); }
 
 u32 gpu_storage_slot_count(void) {
     return _v2.storage_slot_count;

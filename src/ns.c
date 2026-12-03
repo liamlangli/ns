@@ -3480,6 +3480,7 @@ static void ns_build_linux_link_executable(ns_ssa_module *ssa, ns_str executable
         if (module.len == 0) continue;
         if (ns_str_equals(module, ns_str_cstr("std")) ||
             ns_str_equals(module, ns_str_cstr("task")) ||
+            ns_str_equals(module, ns_str_cstr("nn")) ||
             ns_str_equals(module, ns_str_cstr("simd")) ||
             ns_str_equals(module, ns_str_cstr("shader"))) continue;
         ns_bool already = false;
@@ -3708,6 +3709,7 @@ static void ns_build_darwin_link_executable(ns_ssa_module *ssa, ns_str executabl
         if (module.len == 0) continue;
         if (ns_str_equals(module, ns_str_cstr("std")) ||
             ns_str_equals(module, ns_str_cstr("task")) ||
+            ns_str_equals(module, ns_str_cstr("nn")) ||
             ns_str_equals(module, ns_str_cstr("simd")) ||
             ns_str_equals(module, ns_str_cstr("shader"))) continue;
         ns_bool already = false;
@@ -5186,6 +5188,7 @@ static ns_bool ns_project_module_embeddable(ns_str module) {
     return ns_str_equals(module, ns_str_cstr("std")) ||
            ns_str_equals(module, ns_str_cstr("task")) ||
            ns_str_equals(module, ns_str_cstr("shader")) ||
+           ns_str_equals(module, ns_str_cstr("nn")) ||
            ns_str_equals(module, ns_str_cstr("simd")) ||
            ns_str_equals(module, ns_str_cstr("view")) ||
            ns_str_equals(module, ns_str_cstr("ui")) ||

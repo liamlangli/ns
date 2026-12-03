@@ -2872,8 +2872,20 @@ static ns_bool ns_shader_uniform_expr(ns_shader_emit *e, i32 i) {
         ns_ast_t *callee = &e->ctx->nodes[n->call_expr.callee];
         if (callee->type != NS_AST_PRIMARY_EXPR) return false;
         ns_str name = callee->primary_expr.token.val;
-        return ns_shader_workgroup_use(name) == NS_SHADER_USE_WORKGROUP_ID ||
-               (ns_str_equals_STR(name, "shader_root_f32") && ns_shader_uniform_expr(e, n->next));
+        if (ns_shader_workgroup_use(name) == NS_SHADER_USE_WORKGROUP_ID ||
+            (ns_str_equals_STR(name, "shader_root_f32") && ns_shader_uniform_expr(e, n->next))) {
+            return true;
+        }
+        if ((ns_str_equals_STR(name, "shader_buffer_i32") || ns_str_equals_STR(name, "shader_buffer_f32")) &&
+            n->next && e->ctx->nodes[n->next].next) {
+            i32 buf_idx = 0;
+            ns_return_void parsed = ns_shader_storage_buffer_index(e, n->next, &buf_idx, ns_shader_loc(e, n));
+            if (!ns_return_is_error(parsed) && ns_shader_storage_is_const(e, buf_idx) &&
+                ns_shader_uniform_expr(e, e->ctx->nodes[n->next].next)) {
+                return true;
+            }
+        }
+        return false;
     }
     default: return false;
     }

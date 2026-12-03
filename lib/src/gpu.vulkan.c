@@ -1642,6 +1642,11 @@ void gpu_commit(void) {
     gpu_vk_open_commands();
 }
 
+void gpu_wait_idle(void) {
+    gpu_commit();
+    if (_vk.valid && _vk.device) vkDeviceWaitIdle(_vk.device);
+}
+
 // ---- memory -----------------------------------------------------------------
 
 static ns_bool gpu_vk_mem_create(u32 slot, u64 size, u32 flags, const char *name, u64 *base_va) {

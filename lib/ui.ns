@@ -377,6 +377,9 @@ ref fn ui_fill_surface(r: ref ui_renderer, rgba: u32)
 // Load an image file into a renderer-owned atlas texture. PNG/JPEG channel
 // layouts are normalized to RGBA by the native UI library.
 ref fn ui_atlas_load(r: ref ui_renderer, path: str) i32
+// Transfer ownership of a native GPU texture to the renderer on success.
+// Pass its pixel dimensions; returns an atlas id, or zero on failure.
+ref fn ui_atlas_adopt(r: ref ui_renderer, texture: u32, width: i32, height: i32) i32
 ref fn ui_atlas_destroy(r: ref ui_renderer, atlas: i32)
 ref fn ui_atlas_width(r: ref ui_renderer, atlas: i32) i32
 ref fn ui_atlas_height(r: ref ui_renderer, atlas: i32) i32

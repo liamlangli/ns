@@ -2192,6 +2192,18 @@ static i32 ui_register_rgba_texture(ui_renderer *r, const u8 *data, i32 width, i
     return 0;
 }
 
+i32 ui_atlas_adopt(ui_renderer *r, u32 texture, i32 width, i32 height) {
+    if (!r || !texture || width <= 0 || height <= 0) return 0;
+    for (i32 slot = 0; slot < UI_MAX_TEXTURES; slot++) {
+        if (r->textures[slot]) continue;
+        r->textures[slot] = texture;
+        r->texture_widths[slot] = width;
+        r->texture_heights[slot] = height;
+        return slot + 3;
+    }
+    return 0;
+}
+
 i32 ui_atlas_load(ui_renderer *r, const char *path) {
     if (!r || !path || !path[0]) return 0;
     for (i32 slot = 0; slot < UI_MAX_TEXTURES; slot++) {

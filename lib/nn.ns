@@ -1,0 +1,30 @@
+mod nn
+use std
+
+// Bias-corrected Adam. Keep one first/second moment per trainable scalar.
+// rate may vary by parameter group. Step starts at one.
+fn nn_adam_step(values: [f32], gradients: [f32], first: [f32], second: [f32], rates: [f32], step: i32) {
+    assert step > 0 && values.len == gradients.len && values.len == first.len &&
+        values.len == second.len && values.len == rates.len
+    let scale = sqrt(1.0 - pow(0.999, step as f64))
+    let correction = (scale / (1.0 - pow(0.9, step as f64))) as f32
+    let epsilon = (0.00000001 * scale) as f32
+    for i in 0 to values.len {
+        let g = gradients[i]
+        first[i] = nn_adam_first(first[i], g)
+        second[i] = nn_adam_second(second[i], g)
+        values[i] = values[i] - nn_adam_delta(first[i], second[i], rates[i] * correction, epsilon)
+    }
+}
+
+// Scalar Adam primitives can also be called from NS compute shaders. The
+// caller precomputes the bias-corrected rate and epsilon once per step.
+fn nn_adam_first(moment: f32, gradient: f32) f32 {
+    return 0.9 * moment + 0.1 * gradient
+}
+fn nn_adam_second(moment: f32, gradient: f32) f32 {
+    return 0.999 * moment + 0.001 * gradient * gradient
+}
+fn nn_adam_delta(first: f32, second: f32, rate: f32, epsilon: f32) f32 {
+    return rate * first / ((sqrt(second as f64) as f32) + epsilon)
+}

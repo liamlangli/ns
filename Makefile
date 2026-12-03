@@ -549,7 +549,7 @@ install: all
 		mv -f $(NS_INSTALL_ROOT)/lib/ns-appimage-runtime.new $(NS_INSTALL_ROOT)/lib/ns-appimage-runtime; \
 	fi
 	$(Q)$(NS_CP) include/. $(NS_INSTALL_ROOT)/share/ns-runtime/include/
-	$(Q)cp lib/std.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns lib/os.ns lib/gpu.ns lib/io.ns \
+	$(Q)cp lib/std.ns lib/nn.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns lib/os.ns lib/gpu.ns lib/io.ns \
 		lib/net.ns lib/secure.ns lib/compress.ns lib/storage.ns lib/audio.ns lib/camera.ns lib/sono.ns \
 		$(NS_INSTALL_ROOT)/share/ns-runtime/ref/
 	$(Q)cp lib/src/io.c lib/src/secure.c lib/src/net.c lib/src/os.c lib/src/os.git.c lib/src/os.ssh.c lib/src/os.git.build.sh lib/src/os.osx.m lib/src/os.ios.m lib/src/os.haptic.apple.m lib/src/os.motion.apple.m \

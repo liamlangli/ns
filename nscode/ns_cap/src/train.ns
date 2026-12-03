@@ -1,0 +1,70 @@
+use nn
+use os
+use std
+
+fn main() i32 {
+    let input = ""
+    let output = ""
+    let detail = false
+    let bad = os_env("NS_ARG3") != ""
+    let raw = [str](3)
+    raw[0] = os_env("NS_ARG0")
+    raw[1] = os_env("NS_ARG1")
+    raw[2] = os_env("NS_ARG2")
+    for k in 0 to 3 {
+        let arg = raw[k]
+        if arg == "" { continue }
+        if arg == "--detail" {
+            if detail { bad = true }
+            detail = true
+        } else if input == "" {
+            input = arg
+        } else if output == "" {
+            output = arg
+        } else {
+            bad = true
+        }
+    }
+    if bad || input == "" || output == "" || input == output {
+        print("Usage: ns run train INPUT.nscap OUTPUT.nsgs [--detail]\n")
+        return 1
+    }
+    let started = os_time_us()
+    let data = read_blob(input, 8 + MAX_FRAMES * FRAME_BYTES)
+    if data.len < 8 || (get_word(data, 0) != CAP_MAGIC && get_word(data, 0) != OLD_CAP) {
+        print("Invalid capture header or size\n")
+        return 1
+    }
+    let side = SIDE
+    if get_word(data, 0) == OLD_CAP { side = 64 }
+    let count = get_word(data, 4) as i32
+    if count < 2 || count > MAX_FRAMES || data.len != 8 + count * (64 + side * side * 3) {
+        print("Expected 2 to 48 complete frames\n")
+        return 1
+    }
+    for i in 0 to count {
+        if frame_pose(data, i, side).len != 16 {
+            print("Invalid calibration\n")
+            return 1
+        }
+    }
+    let stride = seed_stride(side, count)
+    let views = seed_views(side, count)
+    let per_view = (side / stride) * (side / stride)
+    let init_n = views * per_view
+    let values = [f32](MAX_SPLATS * SPLAT_FLOATS)
+    let final_n = fit_gpu(data, values, init_n, side, count, detail)
+    if final_n <= 0 { return 1 }
+    let final_values = [f32](final_n * SPLAT_FLOATS)
+    for k in 0 to final_values.len { final_values[k] = values[k] }
+    let camera = frame_pose(data, 0, side)
+    scale_intrinsics(camera, side, SIDE)
+    let bytes = pack_model(camera, final_values)
+    if os_write_file_bytes_atomic(output, bytes, bytes.len) != 1 {
+        print("Cannot write model\n")
+        return 1
+    }
+    let elapsed_tenths = (os_time_us() - started) / 100000ul
+    print(`Saved {output} in {elapsed_tenths / 10}.{elapsed_tenths % 10}s\n`)
+    return 0
+}

@@ -277,3 +277,88 @@ const char *camera_last_error(void) {
 }
 
 #endif
+
+#if TARGET_OS_IOS && !TARGET_OS_MACCATALYST
+#import <ARKit/ARKit.h>
+static ARSession *tracking_session;
+ns_bool camera_tracking_open(void) {
+    if (!ARWorldTrackingConfiguration.isSupported || camera_permission() != 1) return false;
+    if (!tracking_session) tracking_session = [[ARSession alloc] init];
+    [tracking_session runWithConfiguration:[[ARWorldTrackingConfiguration alloc] init]
+                                   options:ARSessionRunOptionResetTracking];
+    return true;
+}
+void camera_tracking_close(void) {
+    [tracking_session pause];
+    tracking_session = nil;
+}
+static f64 tracking_sample(ARFrame *frame, u8 *rgb, i32 capacity, i32 side, f32 *pose, i32 pose_count, f64 after) {
+    if (!rgb || !pose || pose_count < 16 || side < 1 || side > 2048 || capacity < side * side * 3) return 0;
+    if (!frame || frame.timestamp <= after) return 0;
+    CVPixelBufferRef buf = frame.capturedImage;
+    if (CVPixelBufferGetPixelFormatType(buf) != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+        CVPixelBufferLockBaseAddress(buf, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return 0;
+    size_t w = CVPixelBufferGetWidth(buf), h = CVPixelBufferGetHeight(buf);
+    if (w < 2 || h < 2) {
+        CVPixelBufferUnlockBaseAddress(buf, kCVPixelBufferLock_ReadOnly);
+        return 0;
+    }
+    double scale = (double)MIN(w, h) / side;
+    size_t ys = CVPixelBufferGetBytesPerRowOfPlane(buf, 0), cs = CVPixelBufferGetBytesPerRowOfPlane(buf, 1);
+    const u8 *yp = CVPixelBufferGetBaseAddressOfPlane(buf, 0), *cp = CVPixelBufferGetBaseAddressOfPlane(buf, 1);
+    double max_u = (double)(w - 1), max_v = (double)(h - 1);
+    for (int y = 0; y < side; y++) for (int x = 0; x < side; x++) {
+        // Sample four quarter-pixel locations across the output footprint.
+        // This reduces aliasing in small textures during AR image decimation.
+        double centerU = w * .5 + (y + .5 - side * .5) * scale;
+        double centerV = h * .5 - (x + .5 - side * .5) * scale;
+        size_t u0 = (size_t)fmin(max_u, fmax(0.0, centerU - .25 * scale));
+        size_t u1 = (size_t)fmin(max_u, fmax(0.0, centerU + .25 * scale));
+        size_t v0 = (size_t)fmin(max_v, fmax(0.0, centerV - .25 * scale));
+        size_t v1 = (size_t)fmin(max_v, fmax(0.0, centerV + .25 * scale));
+        double l = .25 * (yp[v0 * ys + u0] + yp[v0 * ys + u1] +
+                          yp[v1 * ys + u0] + yp[v1 * ys + u1]);
+        const u8 *c00 = cp + (v0 / 2) * cs + (u0 / 2) * 2;
+        const u8 *c01 = cp + (v0 / 2) * cs + (u1 / 2) * 2;
+        const u8 *c10 = cp + (v1 / 2) * cs + (u0 / 2) * 2;
+        const u8 *c11 = cp + (v1 / 2) * cs + (u1 / 2) * 2;
+        double cb = .25 * (c00[0] + c01[0] + c10[0] + c11[0]) - 128;
+        double cr = .25 * (c00[1] + c01[1] + c10[1] + c11[1]) - 128;
+        u8 *p = rgb + 3 * (y * side + x);
+        p[0] = (u8)fmin(255, fmax(0, l + 1.402 * cr));
+        p[1] = (u8)fmin(255, fmax(0, l - .344136 * cb - .714136 * cr));
+        p[2] = (u8)fmin(255, fmax(0, l + 1.772 * cb));
+    }
+    CVPixelBufferUnlockBaseAddress(buf, kCVPixelBufferLock_ReadOnly);
+    matrix_float4x4 t = frame.camera.transform;
+    for (int i = 0; i < 3; i++) {
+        pose[i] = t.columns[1][i]; pose[3+i] = -t.columns[0][i];
+        pose[6+i] = t.columns[2][i]; pose[9+i] = t.columns[3][i];
+    }
+    matrix_float3x3 k = frame.camera.intrinsics;
+    pose[12] = k.columns[1][1] / scale;
+    pose[13] = k.columns[0][0] / scale;
+    pose[14] = (side - 1) * .5 - (k.columns[2][1] - (h - 1) * .5) / scale;
+    pose[15] = (side - 1) * .5 + (k.columns[2][0] - (w - 1) * .5) / scale;
+    return frame.camera.trackingState == ARTrackingStateNormal ? frame.timestamp : -frame.timestamp;
+}
+f64 camera_tracking_preview(u8 *rgb, i32 capacity, i32 side, f32 *pose, i32 pose_count, f64 after) {
+    return tracking_sample(tracking_session.currentFrame, rgb, capacity, side, pose, pose_count, after);
+}
+#else
+ns_bool camera_tracking_open(void) { return false; }
+void camera_tracking_close(void) {}
+f64 camera_tracking_preview(u8 *rgb, i32 capacity, i32 side, f32 *pose, i32 pose_count, f64 after) {
+    (void)rgb; (void)capacity; (void)side; (void)pose; (void)pose_count; (void)after; return 0;
+}
+#endif
+
+f64 camera_tracking_read(u8 *rgb, i32 capacity, i32 side, f32 *pose, i32 pose_count, f64 after) {
+#if TARGET_OS_IOS && !TARGET_OS_MACCATALYST
+    ARFrame *frame = tracking_session.currentFrame;
+    if (!frame || frame.camera.trackingState != ARTrackingStateNormal) return 0;
+    return tracking_sample(frame, rgb, capacity, side, pose, pose_count, after);
+#else
+    return camera_tracking_preview(rgb, capacity, side, pose, pose_count, after);
+#endif
+}

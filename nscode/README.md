@@ -3,6 +3,7 @@
 Editors for Nano Script. This directory groups the NSCode app and its supporting
 tools:
 
+- **`ns_cap/`** — capture calibrated iPhone frames, train a Gaussian scene on the Mac, and open the result on the phone. See [ns_cap/README.md](ns_cap/README.md).
 - **`ns_lens/`** — a perspective treemap code atlas with distance LOD, bounded
   source streaming and a focused editor. See `ns_lens/README.md`.
 - **`ns_profiler/`** — the native timeline viewer for `bin/ns.profile` reports

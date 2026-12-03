@@ -1,0 +1,186 @@
+use std
+
+lit PROJ_FLOATS = 12
+
+fn bounded(x: f32, low: f32, high: f32) f32 {
+    if x < low { return low }
+    if x > high { return high }
+    return x
+}
+
+let projected = [f32](MAX_SPLATS * PROJ_FLOATS)
+let proj_rx = [f32](MAX_SPLATS)
+let proj_ry = [f32](MAX_SPLATS)
+let depth_key = [u32](MAX_SPLATS)
+let depth_order = [i32](MAX_SPLATS)
+let depth_scratch = [i32](MAX_SPLATS)
+let radix_counts = [i32](256)
+
+// Project an NGS3 24-float anisotropic 3D Gaussian into projected[out_idx * 12..]
+// and tight 3-sigma pixel bounds proj_rx[out_idx], proj_ry[out_idx].
+fn project_splat(p: [f32], values: [f32], at: i32, out_idx: i32, side: i32) bool {
+    let dx = values[at] - p[9]
+    let dy = values[at + 1] - p[10]
+    let dz = values[at + 2] - p[11]
+    let tx = p[0] * dx + p[1] * dy + p[2] * dz
+    let ty = p[3] * dx + p[4] * dy + p[5] * dz
+    let d = -(p[6] * dx + p[7] * dy + p[8] * dz)
+    if d < 0.04 { return false }
+    let fx = p[12]
+    let fy = p[13]
+    let u = p[14] + fx * tx / d
+    let v = p[15] - fy * ty / d
+
+    let qw = values[at + 6]
+    let qx = values[at + 7]
+    let qy = values[at + 8]
+    let qz = values[at + 9]
+    let qnorm = sqrt((qw * qw + qx * qx + qy * qy + qz * qz) as f64) as f32
+    if qnorm < 0.00000001 {
+        qw = 1.0
+        qx = 0.0
+        qy = 0.0
+        qz = 0.0
+    } else {
+        let inv_q = 1.0 / qnorm
+        qw = qw * inv_q
+        qx = qx * inv_q
+        qy = qy * inv_q
+        qz = qz * inv_q
+    }
+    let r0x = 1.0 - 2.0 * (qy * qy + qz * qz)
+    let r0y = 2.0 * (qx * qy + qw * qz)
+    let r0z = 2.0 * (qx * qz - qw * qy)
+    let r1x = 2.0 * (qx * qy - qw * qz)
+    let r1y = 1.0 - 2.0 * (qx * qx + qz * qz)
+    let r1z = 2.0 * (qy * qz + qw * qx)
+    let r2x = 2.0 * (qx * qz + qw * qy)
+    let r2y = 2.0 * (qy * qz - qw * qx)
+    let r2z = 1.0 - 2.0 * (qx * qx + qy * qy)
+
+    let sx = exp(values[at + 3] as f64) as f32
+    let sy = exp(values[at + 4] as f64) as f32
+    let sz = exp(values[at + 5] as f64) as f32
+    let m0x = sx * r0x
+    let m0y = sx * r0y
+    let m0z = sx * r0z
+    let m1x = sy * r1x
+    let m1y = sy * r1y
+    let m1z = sy * r1z
+    let m2x = sz * r2x
+    let m2y = sz * r2y
+    let m2z = sz * r2z
+
+    let inv_d = 1.0 / d
+    let inv_d2 = inv_d * inv_d
+    let limx = 1.3 * (0.5 * (side as f32)) / fx
+    let limy = 1.3 * (0.5 * (side as f32)) / fy
+    let tx_c = bounded(tx * inv_d, -limx, limx) * d
+    let ty_c = bounded(ty * inv_d, -limy, limy) * d
+    let w0x = p[0] * m0x + p[1] * m0y + p[2] * m0z
+    let w0y = p[3] * m0x + p[4] * m0y + p[5] * m0z
+    let w0d = -(p[6] * m0x + p[7] * m0y + p[8] * m0z)
+    let e0x = fx * inv_d * w0x - fx * tx_c * inv_d2 * w0d
+    let e0y = -fy * inv_d * w0y + fy * ty_c * inv_d2 * w0d
+
+    let w1x = p[0] * m1x + p[1] * m1y + p[2] * m1z
+    let w1y = p[3] * m1x + p[4] * m1y + p[5] * m1z
+    let w1d = -(p[6] * m1x + p[7] * m1y + p[8] * m1z)
+    let e1x = fx * inv_d * w1x - fx * tx_c * inv_d2 * w1d
+    let e1y = -fy * inv_d * w1y + fy * ty_c * inv_d2 * w1d
+
+    let w2x = p[0] * m2x + p[1] * m2y + p[2] * m2z
+    let w2y = p[3] * m2x + p[4] * m2y + p[5] * m2z
+    let w2d = -(p[6] * m2x + p[7] * m2y + p[8] * m2z)
+    let e2x = fx * inv_d * w2x - fx * tx_c * inv_d2 * w2d
+    let e2y = -fy * inv_d * w2y + fy * ty_c * inv_d2 * w2d
+
+    let sxx = e0x * e0x + e1x * e1x + e2x * e2x + 0.3
+    let sxy = e0x * e0y + e1x * e1y + e2x * e2y
+    let syy = e0y * e0y + e1y * e1y + e2y * e2y + 0.3
+    let det = sxx * syy - sxy * sxy
+    if det <= 0.000001 { return false }
+    let inv_det = 1.0 / det
+    let conic_a = syy * inv_det
+    let conic_b = -sxy * inv_det
+    let conic_c = sxx * inv_det
+
+    let dist3 = sqrt((dx * dx + dy * dy + dz * dz) as f64) as f32
+    if dist3 < 0.000001 { dist3 = 0.000001 }
+    let inv_l = 1.0 / dist3
+    let dir_x = dx * inv_l
+    let dir_y = dy * inv_l
+    let dir_z = dz * inv_l
+    let col_r = bounded(values[at + 12] + values[at + 15] * dir_x + values[at + 18] * dir_y + values[at + 21] * dir_z, 0.0, 1.0)
+    let col_g = bounded(values[at + 13] + values[at + 16] * dir_x + values[at + 19] * dir_y + values[at + 22] * dir_z, 0.0, 1.0)
+    let col_b = bounded(values[at + 14] + values[at + 17] * dir_x + values[at + 20] * dir_y + values[at + 23] * dir_z, 0.0, 1.0)
+    let op = sigmoid_f32(values[at + 10])
+
+    let po = out_idx * PROJ_FLOATS
+    projected[po] = u
+    projected[po + 1] = v
+    projected[po + 2] = d
+    projected[po + 3] = conic_a
+    projected[po + 4] = conic_b
+    projected[po + 5] = conic_c
+    projected[po + 6] = op
+    projected[po + 7] = col_r
+    projected[po + 8] = col_g
+    projected[po + 9] = col_b
+    projected[po + 10] = tx
+    projected[po + 11] = ty
+    proj_rx[out_idx] = 3.0 * (sqrt(sxx as f64) as f32)
+    proj_ry[out_idx] = 3.0 * (sqrt(syy as f64) as f32)
+    return true
+}
+
+// Stable depth order shared by the training tiles and the mobile draw pass.
+fn prepare_view(p: [f32], values: [f32], count: i32, side: i32) i32 {
+    let n = 0
+    for i in 0 to count {
+        if !project_splat(p, values, i * SPLAT_FLOATS, i, side) { continue }
+        let po = i * PROJ_FLOATS
+        let u = projected[po]
+        let v = projected[po + 1]
+        let d = projected[po + 2]
+        let rx = proj_rx[i]
+        let ry = proj_ry[i]
+        if u + rx < 0 || v + ry < 0 || u - rx >= side || v - ry >= side { continue }
+        if rx > (side as f32) * 0.5 || ry > (side as f32) * 0.5 { continue }
+        depth_key[i] = f32_bits(d)
+        depth_order[n] = i
+        n = n + 1
+    }
+    sort_depth_keys(n)
+    return n
+}
+
+fn sort_depth_keys(n: i32) {
+    let src = depth_order
+    let dst = depth_scratch
+    for pass in 0 to 4 {
+        let shift = (pass * 8) as u32
+        for bucket in 0 to 256 { radix_counts[bucket] = 0 }
+        for j in 0 to n {
+            let key = depth_key[src[j]]
+            let bucket = ((key >> shift) & 255u) as i32
+            radix_counts[bucket] = radix_counts[bucket] + 1
+        }
+        let base = 0
+        for bucket in 0 to 256 {
+            let count = radix_counts[bucket]
+            radix_counts[bucket] = base
+            base = base + count
+        }
+        for j in 0 to n {
+            let id = src[j]
+            let key = depth_key[id]
+            let bucket = ((key >> shift) & 255u) as i32
+            dst[radix_counts[bucket]] = id
+            radix_counts[bucket] = radix_counts[bucket] + 1
+        }
+        let swap = src
+        src = dst
+        dst = swap
+    }
+}

@@ -300,3 +300,6 @@ ref fn os_dialog_value(index: i32) str
 
 // Wipe completed dialog values, including temporary secret text.
 ref fn os_dialog_clear()
+
+// Keep the screen awake on iOS during long on-device work such as Metal training; no-op elsewhere.
+ref fn os_keep_awake(enabled: bool)
