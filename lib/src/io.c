@@ -1,11 +1,9 @@
 #include "ns_type.h"
 
 #include <errno.h>
+#include <stddef.h>
 
-#define STB_IMAGE_IMPLEMENTATION
-#include "stb_image.h"
-#define STB_IMAGE_WRITE_IMPLEMENTATION
-#include "stb_image_write.h"
+#include "io.internal.h"
 
 typedef struct io_image {
     i32 width;
@@ -316,25 +314,25 @@ i32 io_glb_image_count(const io_glb *glb) {
 i32 io_glb_image_width(const io_glb *glb, i32 image_index) {
     const u8 *bytes = NULL;
     i32 size = 0;
-    int w = 0, h = 0, ch = 0;
+    i32 w = 0, h = 0;
     if (!io_glb_image_bytes(glb, image_index, &bytes, &size)) return 0;
-    return stbi_info_from_memory(bytes, size, &w, &h, &ch) ? w : 0;
+    return io_image_info_memory(bytes, (size_t)size, &w, &h) ? w : 0;
 }
 
 i32 io_glb_image_height(const io_glb *glb, i32 image_index) {
     const u8 *bytes = NULL;
     i32 size = 0;
-    int w = 0, h = 0, ch = 0;
+    i32 w = 0, h = 0;
     if (!io_glb_image_bytes(glb, image_index, &bytes, &size)) return 0;
-    return stbi_info_from_memory(bytes, size, &w, &h, &ch) ? h : 0;
+    return io_image_info_memory(bytes, (size_t)size, &w, &h) ? h : 0;
 }
 
 i32 io_glb_copy_image(const io_glb *glb, i32 image_index, u8 *values, i32 capacity) {
     const u8 *bytes = NULL;
     i32 size = 0;
     if (!values || capacity <= 0 || !io_glb_image_bytes(glb, image_index, &bytes, &size)) return 0;
-    int w = 0, h = 0, ch = 0;
-    u8 *decoded = stbi_load_from_memory(bytes, size, &w, &h, &ch, 4);
+    i32 w = 0, h = 0, ch = 0;
+    u8 *decoded = io_image_decode_memory(bytes, (size_t)size, &w, &h, &ch, 4);
     if (!decoded) return 0;
     const i64 count = (i64)w * h * 4;
     i32 copied = 0;
@@ -342,7 +340,7 @@ i32 io_glb_copy_image(const io_glb *glb, i32 image_index, u8 *values, i32 capaci
         memcpy(values, decoded, (size_t)count);
         copied = (i32)count;
     }
-    stbi_image_free(decoded);
+    free(decoded);
     return copied;
 }
 
@@ -587,9 +585,10 @@ static ns_bool io_gltf_image(io_glb_mesh *mesh, const io_glb *glb, io_json_span 
     const i32 offset = io_json_int(io_json_prop(view, "byteOffset"), 0);
     const i32 size = io_json_int(io_json_prop(view, "byteLength"), -1);
     if (!image.begin || !view.begin || offset < 0 || size <= 0 || (i64)offset + size > glb->data_size) return true;
-    int source_channels = 0;
-    u8 *decoded = stbi_load_from_memory(glb->data + offset, size, &mesh->image_width, &mesh->image_height,
-                                        &source_channels, 4);
+    i32 source_channels = 0;
+    u8 *decoded = io_image_decode_memory(glb->data + offset, (size_t)size,
+                                         &mesh->image_width, &mesh->image_height,
+                                         &source_channels, 4);
     if (!decoded) return false;
     mesh->image = decoded;
     mesh->image_channels = 4;
@@ -732,7 +731,7 @@ void io_glb_mesh_destroy(io_glb_mesh *mesh) {
     free(mesh->weights);
     free(mesh->joint_positions);
     free(mesh->indices);
-    stbi_image_free(mesh->image);
+    free(mesh->image);
     free(mesh);
 }
 
@@ -749,8 +748,7 @@ io_image* io_load_image(const char *path) {
     img->width = 0;
     img->height = 0;
     img->channels = 0;
-    img->data = NULL;
-    img->data = stbi_load(path, &img->width, &img->height, &img->channels, 0);
+    img->data = io_image_decode_file(path, &img->width, &img->height, &img->channels, 0);
     if (img->data == NULL) {
         ns_error("io", "Failed to load image from file: %s\n", path);
         return img;
@@ -769,7 +767,7 @@ io_image* io_try_load_image(const char *path) {
     img->width = 0;
     img->height = 0;
     img->channels = 0;
-    img->data = stbi_load(path, &img->width, &img->height, &img->channels, 0);
+    img->data = io_image_decode_file(path, &img->width, &img->height, &img->channels, 0);
     if (img->data == NULL) {
         ns_free(img);
         return NULL;
@@ -787,7 +785,7 @@ i32 io_image_copy_data(const io_image *img, u8 *values, i32 capacity) {
 
 void io_image_destroy(io_image *img) {
     if (img == NULL) return;
-    stbi_image_free(img->data);
+    free(img->data);
     ns_free(img);
 }
 
@@ -796,8 +794,13 @@ i32 io_save_image(const char *path, const io_image *img) {
         ns_error("io", "Image is NULL\n");
         return 0;
     }
+    if (!path || !path[0] || !img->data || img->width <= 0 || img->height <= 0 ||
+        img->channels < 1 || img->channels > 4) {
+        ns_error("io", "Failed to save image to file: %s\n", path ? path : "");
+        return 0;
+    }
 
-    i32 result = stbi_write_png(path, img->width, img->height, img->channels, img->data, img->width * img->channels);
+    i32 result = io_image_encode_png_file(path, img->width, img->height, img->channels, img->data) ? 1 : 0;
     if (result == 0) {
         ns_error("io", "Failed to save image to file: %s\n", path);
     }

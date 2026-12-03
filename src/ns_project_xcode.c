@@ -657,6 +657,7 @@ static const char *const ns_xcode_runtime_sources[] = {
 
 static const char *const ns_xcode_feature_sources[] = {
     "io.c",
+    "io.image.apple.c",
     "net.c",
     "secure.c",
     "os.c",
@@ -684,15 +685,13 @@ static const char *const ns_xcode_feature_sources[] = {
 };
 
 static const char *const ns_xcode_feature_headers[] = {
+    "io.internal.h",
     "net.h",
     "secure.h",
     "os.h",
     "view.h",
     "gpu.h",
     "gpu_const.h",
-    "stb_image.h",
-    "stb_image_resize2.h",
-    "stb_image_write.h",
     "storage.h",
     "storage.internal.h",
     "compress.h",
@@ -1499,12 +1498,12 @@ static ns_bool ns_xcode_append_app_target_config(ns_xcode_buffer *pbx, unsigned 
         ok_ld = ns_xcode_buffer_append(&ldflags, ", \"-framework\", ARKit");
     if (ok_ld) {
         ok_ld = macos ? ns_xcode_buffer_append(&ldflags,
-                                               ", \"-framework\", AVFAudio, \"-framework\", Security, \"-framework\", AVFoundation, \"-framework\", CoreMedia, \"-framework\", CoreVideo, \"-framework\", AppKit, \"-framework\", CoreHaptics, "
-                                               "\"-framework\", CoreServices, \"-framework\", Foundation, \"-framework\", GameController, \"-framework\", Metal, "
+                                               ", \"-framework\", AVFAudio, \"-framework\", Security, \"-framework\", AVFoundation, \"-framework\", CoreMedia, \"-framework\", CoreVideo, \"-framework\", AppKit, \"-framework\", CoreGraphics, \"-framework\", CoreHaptics, "
+                                               "\"-framework\", CoreServices, \"-framework\", Foundation, \"-framework\", GameController, \"-framework\", ImageIO, \"-framework\", Metal, "
                                                "\"-framework\", MetalKit, \"-framework\", QuartzCore, \"-lsqlite3\", \"-lz\")")
                       : ns_xcode_buffer_append(&ldflags,
-                                               ", \"-framework\", AVFAudio, \"-framework\", Security, \"-framework\", AVFoundation, \"-framework\", CoreMedia, \"-framework\", CoreVideo, \"-framework\", CoreHaptics, \"-framework\", CoreMotion, \"-framework\", Foundation, \"-framework\", GameController, "
-                                               "\"-framework\", Metal, \"-framework\", MetalKit, \"-framework\", QuartzCore, "
+                                               ", \"-framework\", AVFAudio, \"-framework\", Security, \"-framework\", AVFoundation, \"-framework\", CoreMedia, \"-framework\", CoreVideo, \"-framework\", CoreGraphics, \"-framework\", CoreHaptics, \"-framework\", CoreMotion, \"-framework\", Foundation, \"-framework\", GameController, "
+                                               "\"-framework\", ImageIO, \"-framework\", Metal, \"-framework\", MetalKit, \"-framework\", QuartzCore, "
                                                "\"-framework\", UIKit, \"-framework\", UniformTypeIdentifiers, \"-lsqlite3\", \"-lz\")");
     }
     ns_xcode_buffer plist_path = {0};

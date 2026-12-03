@@ -25,7 +25,7 @@ cc() {
     -o "$obj/compress.o" "${root}/lib/src/compress.c"
 
 # Keep this list in step with the Linux modules lib/Makefile builds natively.
-for src in io os os.linux net http wasm_dev term.posix view view.linux xdg-shell-protocol gpu gpu.vulkan ui audio.stub storage.db storage.cache storage.json sono secure desktop.stub; do
+for src in io io.image.linux os os.linux net http wasm_dev term.posix view view.linux xdg-shell-protocol gpu gpu.vulkan ui audio.stub storage.db storage.cache storage.json sono secure desktop.stub; do
     cc "$obj/${src}.o" "" "${root}/lib/src/${src}.c"
 done
 
@@ -43,7 +43,7 @@ link() {
     "$gcc" $soflags -Wl,-soname,"${name}.so" "$@" -o "$out/${name}.so"
 }
 
-link io "$obj/io.o"
+link io "$obj/io.o" "$obj/io.image.linux.o" -lpng -ljpeg
 link os "$obj/os.o" "$obj/os.linux.o"
 link net "$obj/net.o"
 link http "$obj/http.o" "$out/net.so"
