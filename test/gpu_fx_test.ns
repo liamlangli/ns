@@ -21,64 +21,8 @@ fn fx_clear(color: u32, depth: u32, red: f64) {
     gpu_pass_end()
 }
 
-fn svgf_test_input() void {
-    let x = shader_global_id_x()
-    let y = shader_global_id_y()
-    let base = 0.25
-    let guide = float4 { 2, 0, 0, 1 }
-    if x >= 32 {
-        base = 0.75
-        guide = float4 { 8, 1, 0, 0 }
-    }
-    let value = base + 0.16
-    if (x + y) % 2 == 0 { value = base - 0.16 }
-    shader_write_texture(x, y, float4 { value, value, value, 0.10 })
-    shader_write_texture_secondary(x, y, guide)
-}
-
-fn verify_svgf(shader: u32) {
-    let usage = GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_WRITE
-    let noisy = fx_texture(64, GPU_PIXELFORMAT_RGBA16F, usage, "SVGF test noisy color")
-    let guide = fx_texture(64, GPU_PIXELFORMAT_RGBA16F, usage, "SVGF test surface guide")
-    let output = fx_texture(64, GPU_PIXELFORMAT_RGBA16F, usage, "SVGF test filtered color")
-    let wrong_size = fx_texture(32, GPU_PIXELFORMAT_RGBA16F, usage, "SVGF test mismatched output")
-    let fill_shader = gpu_shader_compute(svgf_test_input).resource_id
-    let readback = gpu_malloc((64 * 64 * 4) as u64, GPU_MEM_SHARED, "SVGF test color readback")
-    let effect = gpu_fx_create(GPU_FX_SVGF, noisy, guide, 0u, output)
-    assert fill_shader != 0u && readback != 0ul && effect != 0u
-    assert gpu_fx_create(GPU_FX_SVGF, noisy, guide, 0u, wrong_size) == 0u
-    let frame = gpu_fx_frame_default()
-    assert !gpu_fx_encode(effect, noisy, 0u, 0u, 0u, output, ref frame)
-    assert !gpu_fx_encode(effect, noisy, guide, 0u, 0u, wrong_size, ref frame)
-    let input_root = [0.0, noisy as f32, guide as f32, 0.0]
-    gpu_set_shader(fill_shader)
-    gpu_set_root_data(input_root, 16)
-    gpu_dispatch("write SVGF test noise and guide", 64, 64, 1)
-    assert gpu_fx_encode(effect, noisy, guide, 0u, 0u, output, ref frame)
-    let read_root = [output as f32, 0.0, 0.0, 0.0, 64.0, 0.0, 0.0, 0.0]
-    gpu_set_shader(shader)
-    gpu_set_root_data(read_root, 32)
-    gpu_set_storage(readback)
-    gpu_dispatch("read SVGF test filtered color", 64, 64, 1)
-    gpu_commit()
-    gpu_wait_idle()
-    let pixels = [i32](64 * 64)
-    assert gpu_read(readback, pixels, (64 * 64 * 4) as u64)
-    assert abs(pixels[32 * 64 + 16] - 250) < 65
-    assert abs(pixels[32 * 64 + 17] - 250) < 65
-    assert pixels[32 * 64 + 32] - pixels[32 * 64 + 31] > 400
-    gpu_fx_destroy(effect)
-    gpu_free(readback)
-    gpu_shader_destroy(fill_shader)
-    gpu_texture_destroy(noisy)
-    gpu_texture_destroy(guide)
-    gpu_texture_destroy(output)
-    gpu_texture_destroy(wrong_size)
-    print("SVGF: reduced noise and preserved the geometry edge\n")
-}
-
 fn main() {
-    assert !gpu_fx_supported(0) && !gpu_fx_supported(GPU_FX_SVGF + 1)
+    assert !gpu_fx_supported(0) && !gpu_fx_supported(4)
     assert !gpu_fx_supported(GPU_FX_SPATIAL)
     assert gpu_fx_create(GPU_FX_SPATIAL, 1u, 0u, 0u, 2u) == 0u
     let frame = gpu_fx_frame_default()
@@ -89,15 +33,13 @@ fn main() {
         print("MetalFX: no GPU, skipped\n")
         return
     }
-    if !gpu_fx_supported(GPU_FX_SPATIAL) && !gpu_fx_supported(GPU_FX_TEMPORAL) &&
-        !gpu_fx_supported(GPU_FX_FRAME_INTERPOLATION) && !gpu_fx_supported(GPU_FX_SVGF) {
+    if !gpu_fx_supported(GPU_FX_SPATIAL) && !gpu_fx_supported(GPU_FX_TEMPORAL) && !gpu_fx_supported(GPU_FX_FRAME_INTERPOLATION) {
         gpu_destroy_device()
         print("MetalFX: unavailable on this backend, skipped\n")
         return
     }
     let shader = gpu_shader_compute(fx_probe).resource_id
     assert shader != 0u
-    if gpu_fx_supported(GPU_FX_SVGF) { verify_svgf(shader) }
     let read_usage = GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET
     let color = fx_texture(64, GPU_PIXELFORMAT_RGBA16F, read_usage, "MetalFX test current color")
     let previous = fx_texture(64, GPU_PIXELFORMAT_RGBA16F, read_usage, "MetalFX test previous color")

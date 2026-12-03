@@ -493,14 +493,13 @@ fn gpu_pass_begin_target(label: str, color: gpu_texture, depth: gpu_texture, loa
 // Keep source image loading as the development fallback. No RGBA decode occurs.
 ref fn gpu_texture_load_cooked(path: str) u32
 
-// MetalFX and Metal Performance Shaders: capability-query before allocating.
+// MetalFX: capability-query before allocating; other backends return false/0.
 // Spatial scaling takes linear HDR color. Temporal scaling and interpolation
 // require current-to-previous motion vectors (pixels after motion_scale).
 // Encode between passes, then sample the output in a normal render pass.
 lit GPU_FX_SPATIAL = 1
 lit GPU_FX_TEMPORAL = 2
 lit GPU_FX_FRAME_INTERPOLATION = 3
-lit GPU_FX_SVGF = 4
 
 struct gpu_fx_frame {
     jitter_x: f32,
@@ -522,8 +521,6 @@ fn gpu_fx_frame_default() gpu_fx_frame {
 ref fn gpu_fx_supported(kind: i32) bool
 // Template textures set dimensions/formats. Output needs READ|WRITE (private
 // on Metal); input color/depth/motion need READ. A failure returns 0.
-// SVGF uses same-sized RGBA16F HDR color with variance in alpha, and linear
-// depth with signed normals in GBA. Pass 0 for motion and previous.
 ref fn gpu_fx_create(kind: i32, color: u32, depth: u32, motion: u32, output: u32) u32
 // previous is the previous real color for interpolation, 0 otherwise. Set reset
 // on cuts, first frame and discontinuities. Reverse-Z depth only. Interpolation
