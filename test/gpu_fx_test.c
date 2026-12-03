@@ -3,9 +3,10 @@
 #include <stdio.h>
 
 static int creates, encodes, destroys;
-static ns_bool supported(i32 kind) { return kind == GPU_FX_SPATIAL || kind == GPU_FX_TEMPORAL; }
+static ns_bool supported(i32 kind) { return kind == GPU_FX_SPATIAL || kind == GPU_FX_TEMPORAL || kind == GPU_FX_SVGF; }
 static u32 create(i32 kind, u32 c, u32 d, u32 m, u32 o) {
-    assert(kind == GPU_FX_TEMPORAL && c == 1 && d == 2 && m == 3 && o == 4);
+    assert(c == 1 && d == 2 && o == 4);
+    assert((kind == GPU_FX_TEMPORAL && m == 3) || (kind == GPU_FX_SVGF && m == 0));
     creates++;
     return 17;
 }
@@ -26,14 +27,17 @@ int main(void) {
     const gpu_v2_ops ops = {.fx_supported = supported, .fx_create = create, .fx_encode = encode, .fx_destroy = destroy};
     gpu_v2_set_backend(&ops, 0, 0);
     assert(gpu_fx_supported(GPU_FX_SPATIAL));
-    assert(!gpu_fx_supported(0) && !gpu_fx_supported(4));
+    assert(!gpu_fx_supported(0) && !gpu_fx_supported(GPU_FX_SVGF + 1));
     assert(!gpu_fx_create(GPU_FX_FRAME_INTERPOLATION, 1, 2, 3, 4));
     assert(!gpu_fx_create(GPU_FX_TEMPORAL, 1, 0, 3, 4));
     assert(!gpu_fx_create(GPU_FX_TEMPORAL, 1, 2, 0, 4));
     assert(!gpu_fx_create(GPU_FX_TEMPORAL, 0, 2, 3, 4));
     assert(!gpu_fx_create(GPU_FX_TEMPORAL, 1, 2, 3, 1));
+    assert(!gpu_fx_create(GPU_FX_SVGF, 1, 0, 0, 4));
+    assert(!gpu_fx_create(GPU_FX_SVGF, 1, 2, 3, 4));
     assert(creates == 0);
     assert(gpu_fx_create(GPU_FX_TEMPORAL, 1, 2, 3, 4) == 17 && creates == 1);
+    assert(gpu_fx_create(GPU_FX_SVGF, 1, 2, 0, 4) == 17 && creates == 2);
     assert(!gpu_fx_encode(0, 1, 2, 3, 5, 4, &f));
     assert(!gpu_fx_encode(17, 1, 2, 3, 5, 4, NULL));
     assert(!gpu_fx_encode(17, 1, 2, 3, 4, 4, &f));
