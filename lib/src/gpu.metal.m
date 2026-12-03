@@ -2050,10 +2050,13 @@ static void mtl_v2_dispatch_indirect(const char *label, u32 slot, u64 offset) {
     [encoder endEncoding];
 }
 
-// MetalFX is loaded only by the feature dylib. The interpreter and generated
-// projects do not gain a mandatory framework dependency; older OSes fall back.
+// Load optional Metal image effects only when the GPU backend uses them.
 #if __has_include(<MetalFX/MetalFX.h>) && !(defined(TARGET_OS_VISION) && TARGET_OS_VISION)
 #import <MetalFX/MetalFX.h>
+#if __has_include(<MetalPerformanceShaders/MetalPerformanceShaders.h>)
+#import <MetalPerformanceShaders/MetalPerformanceShaders.h>
+#define NS_MTL_SVGF 1
+#endif
 #include <math.h>
 #define GPU_MTL_FX_COUNT 64
 
@@ -2066,11 +2069,25 @@ typedef struct {
     u32 handle;
     i32 kind;
     id effect;
+    id<MTLTexture> scratch;
     gpu_mtl_fx_texture color, depth, motion, output;
     bool history;
 } gpu_mtl_fx;
 static gpu_mtl_fx mtl_fx[GPU_MTL_FX_COUNT];
 static u32 mtl_fx_serial;
+
+#if NS_MTL_SVGF
+static Class mtl_svgf_class(void) {
+    static void *framework;
+    if (!framework) {
+        framework = dlopen("/System/Library/Frameworks/MetalPerformanceShaders.framework/MetalPerformanceShaders",
+                           RTLD_LAZY | RTLD_LOCAL);
+    }
+    if (!framework) return Nil;
+    BOOL (*supports_device)(id<MTLDevice>) = dlsym(framework, "MPSSupportsMTLDevice");
+    return supports_device && supports_device(_state.device.device) ? NSClassFromString(@"MPSSVGF") : Nil;
+}
+#endif
 
 static Class mtl_fx_class(i32 kind) {
     static void *framework;
@@ -2086,6 +2103,9 @@ static Class mtl_fx_class(i32 kind) {
 
 static ns_bool mtl_v2_fx_supported(i32 kind) {
     if (!_state.valid || !_state.device.device) return false;
+#if NS_MTL_SVGF
+    if (kind == GPU_FX_SVGF) return mtl_svgf_class() != Nil;
+#endif
     Class cls = mtl_fx_class(kind);
     if (!cls || ![cls respondsToSelector:@selector(supportsDevice:)]) return false;
     if (@available(macOS 13.0, iOS 16.0, *)) {
@@ -2124,7 +2144,8 @@ static u32 mtl_v2_fx_create(i32 kind, u32 color, u32 depth, u32 motion, u32 outp
         o.width < c.width || o.height < c.height) return 0;
     if (kind == GPU_FX_FRAME_INTERPOLATION && !mtl_fx_shape(c, o)) return 0;
     if (kind == GPU_FX_TEMPORAL && !mtl_fx_shape(c, d)) return 0;
-    if (kind != GPU_FX_SPATIAL && (!d || !m || !mtl_fx_shape(d, m) ||
+    const bool temporal = kind == GPU_FX_TEMPORAL || kind == GPU_FX_FRAME_INTERPOLATION;
+    if (temporal && (!d || !m || !mtl_fx_shape(d, m) ||
         d.width > c.width || d.height > c.height ||
         (m.pixelFormat != MTLPixelFormatRG16Float && m.pixelFormat != MTLPixelFormatRG32Float) ||
         (d.pixelFormat != MTLPixelFormatDepth32Float && d.pixelFormat != MTLPixelFormatR32Float))) return 0;
@@ -2132,7 +2153,30 @@ static u32 mtl_v2_fx_create(i32 kind, u32 color, u32 depth, u32 motion, u32 outp
     for (u32 i = 0; i < GPU_MTL_FX_COUNT; i++) if (!mtl_fx[i].handle) { slot = &mtl_fx[i]; break; }
     if (!slot || mtl_fx_serial == UINT32_MAX) return 0;
     id effect = nil;
+    id<MTLTexture> scratch = nil;
     MTLTextureUsage cu = 0, du = 0, mu = 0, ou = 0;
+#if NS_MTL_SVGF
+    if (kind == GPU_FX_SVGF) {
+        cu = du = MTLTextureUsageShaderRead;
+        ou = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        if (m || c == d || o == d || !mtl_fx_shape(c, d) || !mtl_fx_shape(c, o) ||
+            c.pixelFormat != MTLPixelFormatRGBA16Float || d.pixelFormat != c.pixelFormat ||
+            o.pixelFormat != c.pixelFormat || !mtl_fx_usage(c, cu) ||
+            !mtl_fx_usage(d, du) || !mtl_fx_usage(o, ou)) return 0;
+        MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:c.pixelFormat
+                                                                                       width:c.width height:c.height mipmapped:NO];
+        desc.storageMode = MTLStorageModePrivate;
+        desc.usage = ou;
+        scratch = [_state.device.device newTextureWithDescriptor:desc];
+        scratch.label = @"SVGF intermediate color and variance";
+        MPSSVGF *filter = [[mtl_svgf_class() alloc] initWithDevice:_state.device.device];
+        filter.depthWeight = 0.12f;
+        filter.normalWeight = 32.0f;
+        filter.luminanceWeight = 6.0f;
+        filter.bilateralFilterRadius = 1;
+        effect = filter;
+    }
+#endif
     if (@available(macOS 13.0, iOS 16.0, *)) {
         if (kind == GPU_FX_SPATIAL) {
             MTLFXSpatialScalerDescriptor *desc = [mtl_fx_class(kind) new];
@@ -2179,15 +2223,17 @@ static u32 mtl_v2_fx_create(i32 kind, u32 color, u32 depth, u32 motion, u32 outp
     }
 #endif
     if (!effect || !mtl_fx_usage(c, cu) || !mtl_fx_usage(o, ou) ||
-        (kind != GPU_FX_SPATIAL && (!mtl_fx_usage(d, du) || !mtl_fx_usage(m, mu)))) {
+        (kind == GPU_FX_SVGF && !scratch) ||
+        (temporal && (!mtl_fx_usage(d, du) || !mtl_fx_usage(m, mu)))) {
 #ifndef ENABLE_ARC
         [effect release];
+        [scratch release];
 #endif
         return 0;
     }
     // Keep scalar keys: encodes may replace all bound textures, and destroying
     // an input must not leave a dangling template pointer in this record.
-    *slot = (gpu_mtl_fx){ .handle = ++mtl_fx_serial, .kind = kind, .effect = effect,
+    *slot = (gpu_mtl_fx){ .handle = ++mtl_fx_serial, .kind = kind, .effect = effect, .scratch = scratch,
                          .color = mtl_fx_key(c, cu), .depth = mtl_fx_key(d, du),
                          .motion = mtl_fx_key(m, mu), .output = mtl_fx_key(o, ou) };
     return slot->handle;
@@ -2197,6 +2243,7 @@ static void mtl_v2_fx_destroy(u32 handle) {
     for (u32 i = 0; i < GPU_MTL_FX_COUNT; i++) if (mtl_fx[i].handle == handle) {
 #ifndef ENABLE_ARC
         [mtl_fx[i].effect release];
+        [mtl_fx[i].scratch release];
 #endif
         memset(&mtl_fx[i], 0, sizeof(mtl_fx[i]));
         return;
@@ -2217,7 +2264,8 @@ static ns_bool mtl_v2_fx_encode(u32 handle, u32 color, u32 depth, u32 motion,
     if (!mtl_fx_match(c, slot->color) ||
         !mtl_fx_match(o, slot->output) ||
         o.storageMode != MTLStorageModePrivate || c == o || o == d || o == m || o == prev) return false;
-    if (slot->kind != GPU_FX_SPATIAL &&
+    if (slot->kind == GPU_FX_SVGF && (motion || previous || c == d || !mtl_fx_match(d, slot->depth))) return false;
+    if ((slot->kind == GPU_FX_TEMPORAL || slot->kind == GPU_FX_FRAME_INTERPOLATION) &&
         (!mtl_fx_match(d, slot->depth) ||
          !mtl_fx_match(m, slot->motion) ||
          !isfinite(p->jitter_x) || !isfinite(p->jitter_y) ||
@@ -2232,6 +2280,18 @@ static ns_bool mtl_v2_fx_encode(u32 handle, u32 color, u32 depth, u32 motion,
     mtl_v2_ensure_frame();
     if (!_state.cmd_buffer) return false;
     if (_state.blit_encoder) mtl_v2_mem_copy_end();
+#if NS_MTL_SVGF
+    if (slot->kind == GPU_FX_SVGF) {
+        MPSSVGF *filter = slot->effect;
+        [_state.cmd_buffer pushDebugGroup:@"MPS SVGF spatial denoise"];
+        [filter encodeBilateralFilterToCommandBuffer:_state.cmd_buffer stepDistance:1
+                                      sourceTexture:c destinationTexture:slot->scratch depthNormalTexture:d];
+        [filter encodeBilateralFilterToCommandBuffer:_state.cmd_buffer stepDistance:2
+                                      sourceTexture:slot->scratch destinationTexture:o depthNormalTexture:d];
+        [_state.cmd_buffer popDebugGroup];
+        return true;
+    }
+#endif
     bool reset = p->reset || !slot->history;
     if (@available(macOS 13.0, iOS 16.0, *)) {
         if (slot->kind == GPU_FX_SPATIAL) {

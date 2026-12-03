@@ -92,9 +92,9 @@ u32  gpu_sampler_create(i32 min_filter, i32 mag_filter, i32 mip_filter,
                         i32 compare_func, i32 max_anisotropy);
 void gpu_sampler_destroy(u32 smp);
 
-// MetalFX effects. Unsupported devices/backends return false/0. Spatial input
-// is linear HDR. All textures are single-sample 2D; output is private READ|WRITE.
-enum { GPU_FX_SPATIAL = 1, GPU_FX_TEMPORAL = 2, GPU_FX_FRAME_INTERPOLATION = 3 };
+// Native image effects. Unsupported devices/backends return false/0. Spatial
+// input is linear HDR. All textures are single-sample 2D; output is private READ|WRITE.
+enum { GPU_FX_SPATIAL = 1, GPU_FX_TEMPORAL = 2, GPU_FX_FRAME_INTERPOLATION = 3, GPU_FX_SVGF = 4 };
 typedef struct gpu_fx_frame {
     f32 jitter_x, jitter_y;
     f32 motion_scale_x, motion_scale_y;
@@ -103,7 +103,9 @@ typedef struct gpu_fx_frame {
 } gpu_fx_frame;
 ns_bool gpu_fx_supported(i32 kind);
 u32 gpu_fx_create(i32 kind, u32 color, u32 depth, u32 motion, u32 output);
-// Current-to-previous motion in pixels after scaling. Reverse-Z is mandatory.
+// Temporal MetalFX uses current-to-previous motion in pixels and reverse-Z.
+// SVGF uses same-sized RGBA16F textures: HDR color with variance in alpha and
+// depth with linear distance in R and signed world normals in GBA. No motion or previous.
 // previous is required only for frame interpolation and must be the last color.
 // Encode between passes. This writes a texture; presentation stays with caller.
 ns_bool gpu_fx_encode(u32 effect, u32 color, u32 depth, u32 motion,
