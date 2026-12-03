@@ -79,6 +79,17 @@ fn main() i32 {
         changed = os_watch_poll() != 0
     }
     check("workspace watcher reports file changes", changed)
+    sleep(100)
+    os_watch_poll()
+    let watch_moved = "/tmp/ns_workspace_watch_moved_" + itos((os_time() * 1000.0) as i32)
+    check("removed file moves out of watch root", os_rename_path(watch_root + "/change.ns", watch_moved) != 0)
+    check("re-starting watcher on same root succeeds", os_watch_start(watch_root) != 0)
+    let removed = false
+    let remove_deadline = os_time() + 1.0
+    loop removed == false && os_time() < remove_deadline {
+        removed = os_watch_poll() != 0
+    }
+    check("same-root watch restart preserves deletion event", removed)
     os_watch_stop()
 
     check("temporary workspace opens", workspace_open_root(watch_root))

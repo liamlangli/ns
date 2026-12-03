@@ -12,6 +12,7 @@
 static FSEventStreamRef os_watch_stream = NULL;
 static dispatch_queue_t os_watch_queue = NULL;
 static _Atomic i32 os_watch_changed = 0;
+static char os_watch_path[4096] = {0};
 
 static void os_watch_callback(ConstFSEventStreamRef stream, void *info, size_t count,
                               void *event_paths, const FSEventStreamEventFlags flags[],
@@ -37,12 +38,19 @@ void os_watch_stop(void) {
         FSEventStreamRelease(os_watch_stream);
         os_watch_stream = NULL;
     }
+    os_watch_path[0] = '\0';
     atomic_store(&os_watch_changed, 0);
 }
 
 i32 os_watch_start(const char *path) {
+    if (!path || !path[0]) {
+        os_watch_stop();
+        return 0;
+    }
+    if (os_watch_stream && strcmp(os_watch_path, path) == 0) {
+        return 1;
+    }
     os_watch_stop();
-    if (!path || !path[0]) return 0;
     CFStringRef root = CFStringCreateWithCString(kCFAllocatorDefault, path, kCFStringEncodingUTF8);
     if (!root) return 0;
     const void *values[] = {root};
@@ -60,6 +68,7 @@ i32 os_watch_start(const char *path) {
         os_watch_stop();
         return 0;
     }
+    snprintf(os_watch_path, sizeof(os_watch_path), "%s", path);
     return 1;
 }
 

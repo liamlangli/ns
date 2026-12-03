@@ -775,6 +775,7 @@ fn check_branches(base: str) {
     finish_job()
     assert g_lens_message == "switched to main" && g_lens_branch == "main"
     assert os_file_size(work + "/feature.ns") < 0
+    assert workspace_find("feature.ns") < 0
     assert g_lens_patch_wanted
     // Picking the branch already checked out does nothing.
     lens_branch_switch("main")
@@ -856,6 +857,91 @@ fn check_branches(base: str) {
     g_workspace_active = -1
 }
 
+// Pulling (or an external pull detected when HEAD moves) drops removed files
+// from the workspace snapshot and treemap leaves.
+fn check_pull_removes_leaf(base: str) {
+    let remote = base + "/pull_leaf.git"
+    let work = base + "/pull_leaf_work"
+    let other = base + "/pull_leaf_other"
+    git(base, "init\n-q\n--bare\npull_leaf.git")
+    make_repo(work)
+    git(work, "symbolic-ref\nHEAD\nrefs/heads/main")
+    git(work, "remote\nadd\norigin\n" + remote)
+    assert os_write_file_atomic(work + "/.gitignore", "bin/\n") != 0
+    assert os_write_file_atomic(work + "/kept.ns", "fn kept() {}\n") != 0
+    assert os_write_file_atomic(work + "/gone.ns", "fn gone() {}\n") != 0
+    for step in lens_commit_steps("initial") {
+        git(work, step)
+    }
+    git(work, "push\n-q\n-u\norigin\nmain")
+    git(base, "clone\n-q\n" + remote + "\npull_leaf_other")
+    git(other, "config\nuser.name\nns_lens test")
+    git(other, "config\nuser.email\nlens@example.com")
+    git(other, "config\ncommit.gpgsign\nfalse")
+
+    g_lens_editing = false
+    g_lens_reading = false
+    g_lens_selected = -1
+    g_lens_selected_path = ""
+    g_lens_scope = -1
+    g_lens_scope_path = ""
+    g_workspace_active = -1
+    g_workspace_tab_count = 0
+    g_workspace_streaming = true
+    g_workspace_root = work
+    workspace_init()
+    g_lens_view_mode = LENS_MODE_CODE
+    lens_rebuild()
+    let gone_idx = workspace_find("gone.ns")
+    assert gone_idx >= 0 && g_lens_files[gone_idx] == 1 && lens_file_count() == 2
+    g_lens_selected = gone_idx
+    g_lens_selected_path = os_entry_path(gone_idx)
+    lens_job_start(LENS_JOB_STATUS, [str](0))
+    finish_job()
+
+    git(other, "rm\n-q\ngone.ns")
+    for step in lens_commit_steps("remove gone") {
+        git(other, step)
+    }
+    git(other, "push\n-q")
+
+    lens_pull()
+    finish_job()
+    assert g_lens_message == "pull done"
+    assert workspace_find("gone.ns") < 0
+    assert g_lens_generation != g_workspace_generation
+    assert lens_sync_generation()
+    assert lens_file_count() == 1
+    assert g_lens_selected == -1 && g_lens_selected_path == ""
+    for i in 0 to g_workspace_count {
+        assert os_entry_name(i) != "gone.ns"
+    }
+    assert g_lens_files[g_workspace_count] == 0
+
+    // External git pull removing a file is picked up when status sees HEAD move.
+    assert os_write_file_atomic(other + "/gone2.ns", "fn gone2() {}\n") != 0
+    for step in lens_commit_steps("add gone2") {
+        git(other, step)
+    }
+    git(other, "push\n-q")
+    lens_pull()
+    finish_job()
+    assert lens_sync_generation()
+    assert workspace_find("gone2.ns") >= 0 && lens_file_count() == 2
+
+    git(other, "rm\n-q\ngone2.ns")
+    for step in lens_commit_steps("remove gone2") {
+        git(other, step)
+    }
+    git(other, "push\n-q")
+    git(work, "pull\n-q")
+    lens_job_start(LENS_JOB_STATUS, [str](0))
+    finish_job()
+    assert workspace_find("gone2.ns") < 0
+    assert lens_sync_generation()
+    assert lens_file_count() == 1
+}
+
 fn main() {
     let base = "/tmp/ns_lens_vcs_test_" + itos((os_time() * 1000.0) as i32)
     check_text_helpers()
@@ -869,5 +955,7 @@ fn main() {
     check_head(base)
     check_diff_seed(base)
     check_branches(base)
+    check_pull_removes_leaf(base)
+    os_watch_stop()
     print("vcs_test: passed\n")
 }

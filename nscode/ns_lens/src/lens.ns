@@ -173,9 +173,6 @@ let g_lens_clock: i32 = 0
 let g_lens_generation: i32 = -1
 let g_lens_distance: f64 = 1600.0
 let g_lens_target_distance: f64 = 1600.0
-let g_lens_ref_return_distance: f64 = 1600.0
-let g_lens_ref_return_x: f64 = 0.0
-let g_lens_ref_return_y: f64 = 0.0
 let g_lens_center_x: f64 = 0.0
 let g_lens_center_y: f64 = 0.0
 let g_lens_target_x: f64 = 0.0
@@ -454,12 +451,7 @@ fn lens_scope_set(index: i32) {
     }
     g_lens_scope = index
     g_lens_scope_path = os_entry_path(index)
-    // Scoping is a treemap action; ref mode returns to the map it filters.
-    if g_lens_view_mode == LENS_MODE_REF {
-        lens_set_mode(LENS_MODE_CODE)
-    } else {
-        lens_rebuild()
-    }
+    lens_rebuild()
     lens_map_home()
 }
 
@@ -521,19 +513,9 @@ fn lens_set_mode(mode: i32) {
         return
     }
     let from = g_lens_view_mode
-    // History mode has its own camera; the map's comes back first, so Ref
-    // remembers the map rather than the commit.
+    // History mode has its own camera; the map's comes back first.
     if from == LENS_MODE_HISTORY {
         lens_history_leave()
-    }
-    if mode == LENS_MODE_REF {
-        g_lens_ref_return_distance = g_lens_target_distance
-        g_lens_ref_return_x = g_lens_target_x
-        g_lens_ref_return_y = g_lens_target_y
-    } else if g_lens_view_mode == LENS_MODE_REF {
-        g_lens_target_distance = g_lens_ref_return_distance
-        g_lens_target_x = g_lens_ref_return_x
-        g_lens_target_y = g_lens_ref_return_y
     }
     g_lens_view_mode = mode
     if mode == LENS_MODE_CHANGE {
@@ -542,8 +524,6 @@ fn lens_set_mode(mode: i32) {
     } else if g_lens_message == lens_git_unavailable() {
         g_lens_message = ""
     }
-    if mode == LENS_MODE_REF { g_lens_ref_root = g_lens_selected_path }
-    g_lens_ref_drag = -1
     lens_rebuild()
     g_lens_changes_dirty = false
     if mode == LENS_MODE_HISTORY {
@@ -568,6 +548,19 @@ fn lens_entry_names_sync(index: i32) {
     }
 }
 
+fn lens_sync_generation() bool {
+    if g_lens_generation == g_workspace_generation {
+        return false
+    }
+    if g_lens_view_mode == LENS_MODE_CHANGE {
+        g_lens_change_poll = os_time() + 2.0
+        lens_changes_request(true)
+    }
+    lens_rebuild()
+    g_lens_changes_dirty = false
+    return true
+}
+
 fn lens_rebuild() {
     lens_scope_sync()
     if g_lens_view_mode == LENS_MODE_CHANGE && g_lens_change_root != g_workspace_root {
@@ -586,6 +579,9 @@ fn lens_rebuild() {
     g_lens_ready_index = -1
     g_lens_ready_text = ""
     g_lens_selected = workspace_find_path(g_lens_selected_path)
+    if g_lens_selected < 0 {
+        g_lens_selected_path = ""
+    }
     if g_lens_reading && g_lens_selected < 0 {
         g_lens_reading = false
     }
@@ -603,6 +599,13 @@ fn lens_rebuild() {
         if lens_entry_shown(i) {
             lens_include_file(i)
         }
+    }
+    for i in g_workspace_count to 4096 {
+        g_lens_weight[i] = 0.0
+        g_lens_files[i] = 0
+        g_lens_folder_header[i] = 0.0
+        g_lens_leaf_fit[i] = 0.0
+        g_lens_on_screen[i] = 0
     }
     let i = g_workspace_count - 1
     loop i >= 0 {
@@ -630,7 +633,6 @@ fn lens_rebuild() {
         lens_store_layout(signature)
     }
     lens_leaf_fits()
-    if g_lens_view_mode == LENS_MODE_REF { lens_ref_build() }
     g_lens_generation = g_workspace_generation
 }
 
@@ -654,10 +656,6 @@ fn lens_preview(index: i32, allow_read: bool) str {
     let offset: i64 = 0
     for slot in 0 to LENS_CACHE_SLOTS {
         if g_lens_cache_id[slot] == index && g_lens_cache_offset[slot] == offset {
-            if g_lens_view_mode == LENS_MODE_REF && g_lens_editing && index == g_workspace_active && g_lens_cache_text[slot] != g_doc {
-                g_lens_cache_text[slot] = g_doc
-                lens_build_preview(slot, g_doc)
-            }
             g_lens_cache_age[slot] = g_lens_clock
             g_lens_preview_slot = slot
             return g_lens_cache_text[slot]
@@ -666,16 +664,12 @@ fn lens_preview(index: i32, allow_read: bool) str {
             victim = slot
         }
     }
-    let ref_document = g_lens_view_mode == LENS_MODE_REF && g_lens_editing && index == g_workspace_active
-    if allow_read == false && !ref_document {
+    if allow_read == false {
         return ""
     }
-    g_lens_preview_read = !ref_document
-    let text = g_doc
-    if !ref_document {
-        let path = os_entry_path(index)
-        text = lens_read_source(path, offset, lens_source_bytes(path))
-    }
+    g_lens_preview_read = true
+    let path = os_entry_path(index)
+    let text = lens_read_source(path, offset, lens_source_bytes(path))
     g_lens_slot_block[victim] = 0
     g_lens_cache_offset[victim] = offset
     g_lens_cache_id[victim] = index
@@ -910,16 +904,11 @@ fn lens_open_root(root: str) bool {
         return false
     }
     recent_add(root)
-    // A project without a saved view opens on its whole map, in the current
-    // mode unless that is Ref, whose root file belonged to the last project.
+    // A project without a saved view opens on its whole map, in the current mode.
     g_lens_target_x = 0.0
     g_lens_target_y = 0.0
     g_lens_target_distance = 1600.0
-    g_lens_ref_root = ""
     panel_state_load()
-    if g_panel_view_loaded == false && g_lens_view_mode == LENS_MODE_REF {
-        g_lens_view_mode = LENS_MODE_CODE
-    }
     lens_apply_panel_state()
     lens_rebuild()
     return true
@@ -939,19 +928,18 @@ fn lens_mode_y() f64 { return main_menu_h() + (LENS_TOP_BAR_H - LENS_MODE_H) * 0
 
 fn lens_mode_popup_y() f64 { return lens_mode_y() + LENS_MODE_H + 2.0 }
 
-lit LENS_MODE_ROWS = 6
+lit LENS_MODE_ROWS = 5
 
 fn lens_mode_at(row: i32) i32 {
-    if row == 1 { return LENS_MODE_REF }
-    if row == 4 { return LENS_MODE_HISTORY }
-    if row == 5 { return LENS_MODE_DEBUG }
-    if row > 1 { return row - 1 }
+    if row == 1 { return LENS_MODE_CHANGE }
+    if row == 2 { return LENS_MODE_FULL }
+    if row == 3 { return LENS_MODE_HISTORY }
+    if row == 4 { return LENS_MODE_DEBUG }
     return LENS_MODE_CODE
 }
 
 fn lens_mode_label(mode: i32) str {
     if mode == LENS_MODE_DEBUG { return "debug" }
-    if mode == LENS_MODE_REF { return "ref" }
     if mode == LENS_MODE_HISTORY { return "history" }
     if mode == LENS_MODE_CHANGE {
         return "change"
@@ -963,36 +951,34 @@ fn lens_mode_label(mode: i32) str {
 }
 
 fn lens_mode_key_label(mode: i32) str {
-    if mode == LENS_MODE_DEBUG { return "cmd+6" }
-    if mode == LENS_MODE_REF { return "cmd+2" }
-    if mode == LENS_MODE_CHANGE { return "cmd+3" }
-    if mode == LENS_MODE_FULL { return "cmd+4" }
-    if mode == LENS_MODE_HISTORY { return "cmd+5" }
+    if mode == LENS_MODE_DEBUG { return "cmd+5" }
+    if mode == LENS_MODE_CHANGE { return "cmd+2" }
+    if mode == LENS_MODE_FULL { return "cmd+3" }
+    if mode == LENS_MODE_HISTORY { return "cmd+4" }
     return "cmd+1"
 }
 
-// Cmd+1..5 selects code, ref, change, full and history. The caller has already checked
-// that the command modifier is down, so a matching digit belongs to Lens.
+// Cmd+1..5 selects code, change, full, history and debug. The caller has already
+// checked that the command modifier is down, so a matching digit belongs to Lens.
 fn lens_mode_shortcut_keys(v: ref view) bool {
     if key_edge(v, 49) {
         lens_set_mode(LENS_MODE_CODE)
         return true
     }
     if key_edge(v, 50) {
-        lens_set_mode(LENS_MODE_REF)
-        return true
-    }
-    if key_edge(v, 51) {
         lens_set_mode(LENS_MODE_CHANGE)
         return true
     }
-    if key_edge(v, 52) {
+    if key_edge(v, 51) {
         lens_set_mode(LENS_MODE_FULL)
         return true
     }
-    if key_edge(v, 54) { lens_set_mode(LENS_MODE_DEBUG); return true }
-    if key_edge(v, 53) {
+    if key_edge(v, 52) {
         lens_set_mode(LENS_MODE_HISTORY)
+        return true
+    }
+    if key_edge(v, 53) {
+        lens_set_mode(LENS_MODE_DEBUG)
         return true
     }
     return false
@@ -1281,14 +1267,7 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     g_lens_render_serial = g_lens_render_serial + 1
     lens_batch_window_reset()
     lens_io_poll()
-    if g_lens_generation != g_workspace_generation {
-        if g_lens_view_mode == LENS_MODE_CHANGE {
-            g_lens_change_poll = os_time() + 2.0
-            lens_changes_request(true)
-        }
-        lens_rebuild()
-        g_lens_changes_dirty = false
-    }
+    lens_sync_generation()
     lens_mini_update(r)
     g_lens_canvas_h = h
     g_lens_screen_h = ui_surface_height(r) as f64
@@ -1332,7 +1311,6 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     } else {
         view_set_cursor(v, VIEW_CURSOR_ARROW)
     }
-    if g_lens_view_mode == LENS_MODE_REF { lens_ref_tick() }
     // The map is laid out flat and seen through the plane camera: every map
     // interaction runs on the flat plane, under the unprojected pointer.
     let screen_x = g_mouse_x
@@ -1340,7 +1318,7 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     let over_map = hit(v, 0.0, 0.0, map_w, h)
     if shown {
         let over_panel = lens_debug_blocks(v) || outline_blocks_pointer(v) || terminal_blocks_pointer(v) || lens_history_blocks_pointer(v, w)
-        over_map = g_lens_mode_block == false && lens_menu_blocks() == false && over_panel == false && !lens_ref_depth_hit(v, w) && hit(v, 0.0, bar_bottom, map_w, h - STATUS_BAR_H - bar_bottom)
+        over_map = g_lens_mode_block == false && lens_menu_blocks() == false && over_panel == false && hit(v, 0.0, bar_bottom, map_w, h - STATUS_BAR_H - bar_bottom)
     }
     let now = os_time()
     if over_map && v.mouse_middle_down {
@@ -1381,10 +1359,8 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
             lens_pinch_at(g_mouse_x, g_mouse_y, w, top, body_h, view_gesture(v).zoom_factor)
         }
     }
-    let cell_drag = false
-    if g_lens_view_mode == LENS_MODE_REF { cell_drag = lens_ref_input(v, over_map, w, top, body_h) }
     lens_sound_input(v, over_map)
-    lens_pan_input(v, over_map && !cell_drag)
+    lens_pan_input(v, over_map)
     let dt = clamp(os_time() - g_lens_last_time, 0.001, 0.05)
     g_lens_last_time = os_time()
     let blend = dt / (dt + 0.071)
@@ -1394,6 +1370,9 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     let moving = lens_camera_moving(v)
     lens_git_tick(moving)
     lens_vcs_tick(moving)
+    if lens_sync_generation() {
+        lens_mini_update(r)
+    }
     lens_patch_tick(moving)
     panel_state_tick(moving)
     lens_search_tick()
@@ -1434,7 +1413,6 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     lens_sound_frame()
     for i in 0 to g_workspace_count {
         g_lens_on_screen[i] = 0
-        if !lens_ref_visible(i) { continue }
         if g_lens_files[i] == 2 && g_lens_weight[i] > 0.0 {
             lens_draw_plain_leaf(r, v, i, w, top, body_h, vx0, vy0, vx1, vy1, over_map)
         } else if g_lens_files[i] == 1 && g_lens_weight[i] > 0.0 {
@@ -1461,8 +1439,8 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
                 // plane is smaller than its flat layout.
                 let gain = lens_depth_gain(clamp(px + pw * 0.5, vx0, vx1), clamp(py + ph * 0.5, vy0, vy1))
                 let hovered = over_map && hit(v, px, py, pw, ph)
-                let resident = g_lens_view_mode != LENS_MODE_REF && g_lens_editing && g_workspace_active == i
-                let paged = g_lens_view_mode != LENS_MODE_REF && g_lens_reading && g_lens_selected == i
+                let resident = g_lens_editing && g_workspace_active == i
+                let paged = g_lens_reading && g_lens_selected == i
                 if !resident && !paged && g_lens_mini_document[i] && g_workspace_buffers[i] != "" {
                     lens_mini_build(r, i, g_workspace_buffers[i])
                 }
@@ -1579,7 +1557,7 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
                         code_ready = code_ready + 1
                     }
                 }
-                if g_lens_view_mode != LENS_MODE_REF && lod == 0 && hovered && moving == false {
+                if lod == 0 && hovered && moving == false {
                     lens_request_near(i)
                 }
                 if glyphs {
@@ -1607,11 +1585,10 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
             }
         }
     }
-    if g_lens_view_mode == LENS_MODE_REF { lens_ref_links(r, w, top, body_h) }
     if lens_history_active() { lens_history_draw_map(r, v, w, top, body_h, over_map, moving) }
     // Once the open file, or the whole view, is down to minimap bars, the file
     // stops taking edits.
-    if g_lens_editing && g_lens_view_mode != LENS_MODE_REF && (resident_lod > 1 || close_view == false) {
+    if g_lens_editing && (resident_lod > 1 || close_view == false) {
         lens_leave_editing()
     }
     // No file took this tap or right click: it landed on empty map.
@@ -1694,7 +1671,6 @@ fn lens_draw_controls(r: ref ui_renderer, v: ref view, w: f64, h: f64, top: f64,
         draw_centered_text(r, w - 84.0, h - 68.0, 70.0, 28.0, "Next", small_px(), col_blue())
     }
     draw_status_bar(r, 0.0, h - STATUS_BAR_H, w, lens_detail_of(code_ready, code_total, bars_ready, bars_total))
-    if g_lens_view_mode == LENS_MODE_REF { lens_ref_controls(r, v, w) }
     lens_draw_overlay(r, v, w, h)
     if lens_history_active() { lens_history_draw_panels(r, v, w, h) }
     outline_draw(r, v, w, h)
@@ -2053,7 +2029,6 @@ fn lens_draw_label(r: ref ui_renderer, v: ref view, i: i32, leaf: lens_leaf_rect
 // still pans the map, so a pointer that moved more than a few pixels between
 // the two dragged the map instead.
 fn lens_label_click(v: ref view, i: i32, hovered: bool, path: str) {
-    if g_lens_view_mode == LENS_MODE_REF { return }
     if v.mouse_pressed && hovered {
         g_lens_label_press = i
         g_lens_label_press_x = g_mouse_x
@@ -2200,12 +2175,7 @@ fn lens_sign(v: f64) f64 {
     return 1.0
 }
 
-// Ref graphs grow with depth and dragging. Keep at least ten times the old
-// range, and enough extra distance to pull back beyond the whole graph.
 fn lens_zoom_farthest() f64 {
-    if g_lens_view_mode == LENS_MODE_REF {
-        return clamp(lens_ref_fit_distance(lens_ref_bounds()) * 2.0, 60000.0, LENS_DISTANCE_LIMIT)
-    }
     return 6000.0
 }
 
@@ -2224,7 +2194,7 @@ fn lens_zoom_nearest(mx: f64, my: f64, w: f64, top: f64, body_h: f64) f64 {
     }
     let fit: f64 = 1.0
     for index in 0 to g_workspace_count {
-        if g_lens_files[index] != 0 && lens_ref_visible(index) {
+        if g_lens_files[index] != 0 {
             let box = lens_project_leaf(index, w, top, body_h)
             if mx >= box.x && mx < box.x + box.w && my >= box.y && my < box.y + box.h {
                 let lines = g_lens_source_rows[index]
@@ -2679,7 +2649,6 @@ fn lens_pan_input(v: ref view, over_map: bool) {
     if v.mouse_pressed {
         g_lens_panning = over_map
     }
-    if g_lens_view_mode == LENS_MODE_REF && g_lens_ref_drag >= 0 { g_lens_panning = false }
     // Three fingers tilt the map instead of dragging it, on a screen or a
     // trackpad.
     if g_lens_touch_tilt || g_lens_pad_many { g_lens_panning = false }
@@ -2696,7 +2665,7 @@ fn lens_pan_input(v: ref view, over_map: bool) {
 }
 
 fn lens_camera_moving(v: ref view) bool {
-    if g_lens_ref_drag >= 0 || g_lens_panning || v.mouse_middle_down || g_lens_touch_tilt || v.scroll_y != 0.0 || view_gesture(v).zoom_factor != 1.0 || view_gesture(v).rotation != 0.0 || view_gesture(v).orbit_y != 0.0 {
+    if g_lens_panning || v.mouse_middle_down || g_lens_touch_tilt || v.scroll_y != 0.0 || view_gesture(v).zoom_factor != 1.0 || view_gesture(v).rotation != 0.0 || view_gesture(v).orbit_y != 0.0 {
         return true
     }
     let dx = g_lens_target_x - g_lens_center_x

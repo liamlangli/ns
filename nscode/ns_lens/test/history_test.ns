@@ -128,8 +128,8 @@ fn main() {
     lens_rebuild()
     lens_set_mode(LENS_MODE_HISTORY)
     assert g_lens_view_mode == LENS_MODE_HISTORY
-    assert lens_mode_label(LENS_MODE_HISTORY) == "history" && lens_mode_key_label(LENS_MODE_HISTORY) == "cmd+5"
-    assert lens_mode_at(4) == LENS_MODE_HISTORY && lens_mode_at(3) == LENS_MODE_FULL
+    assert lens_mode_label(LENS_MODE_HISTORY) == "history" && lens_mode_key_label(LENS_MODE_HISTORY) == "cmd+4"
+    assert lens_mode_at(3) == LENS_MODE_HISTORY && lens_mode_at(2) == LENS_MODE_FULL
     // No workspace file is a leaf in history mode.
     assert lens_file_count() == 0
     settle()

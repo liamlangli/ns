@@ -2,9 +2,9 @@ use std
 use os
 
 fn main() {
-    assert lens_mode_at(5) == LENS_MODE_DEBUG
+    assert lens_mode_at(4) == LENS_MODE_DEBUG
     assert lens_mode_label(LENS_MODE_DEBUG) == "debug"
-    assert lens_mode_key_label(LENS_MODE_DEBUG) == "cmd+6"
+    assert lens_mode_key_label(LENS_MODE_DEBUG) == "cmd+5"
     assert lens_debug_text_line("a\nb\n", 0) == "a"
     assert lens_debug_text_line("a\nb\n", 1) == "b"
     assert lens_debug_text_line("a\nb\n", 2) == ""
