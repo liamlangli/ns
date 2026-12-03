@@ -1,6 +1,6 @@
 schema = "ns.mod/v2"
 name = "ns_vision"
-display_name = "NS Vision"
+display_name = "ns vision"
 version = "0.1.0"
 type = "app"
 target = "exec"

@@ -1,5 +1,6 @@
 schema = "ns.mod/v2"
 name = "ns_profiler"
+display_name = "ns profiler"
 version = "0.1.0"
 author = "liamlangli <lilang8936@gmail.com>"
 type = "app"

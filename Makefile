@@ -50,6 +50,12 @@ endif
 NS_INC += $(NS_PLATFORM_DEF)
 NS_HEADERS = $(wildcard include/*.h include/asm/*.h include/os/*.h)
 
+ifeq ($(NS_OS), $(NS_DARWIN))
+	NS_APP_INSTALL_DIR ?= /Applications
+else
+	NS_APP_INSTALL_DIR ?=
+endif
+
 # OPTIONS
 NS_DEBUG ?= 1
 NS_WERROR ?= 1
@@ -324,7 +330,7 @@ apps: $(TARGET) std
 # yet, so a Windows install has no app to install.
 install-apps: $(TARGET) std
 ifneq ($(NS_OS), $(NS_WIN))
-	$(Q)sh scripts/nscode_apps.sh install $(CURDIR)/$(TARGET)$(NS_SUFFIX) $(NS_INSTALL_ROOT)
+	$(Q)sh scripts/nscode_apps.sh install $(CURDIR)/$(TARGET)$(NS_SUFFIX) $(NS_INSTALL_ROOT) "$(NS_APP_INSTALL_DIR)"
 endif
 
 $(NS_DIRS):
@@ -541,7 +547,6 @@ install: all
 	$(Q)cp lib/ns-cook.py $(NS_INSTALL_ROOT)/ref/ns-cook.py
 	$(Q)if [ -f bin/astcenc ]; then cp bin/astcenc $(NS_INSTALL_ROOT)/bin/astcenc; fi
 	$(Q)cp sample/ns.svg $(NS_INSTALL_ROOT)/ref/ns.svg
-	$(Q)$(MAKE) install-apps
 	$(Q)$(NS_CP) lib/assets $(NS_INSTALL_ROOT)/ref
 	$(Q)cp $(NS_EMBED_RUNTIME_SRCS) $(NS_INSTALL_ROOT)/share/ns-runtime/src/
 	$(Q)cp $(NS_NATIVE_RT_OBJ) $(NS_INSTALL_ROOT)/lib/ns_native_rt.o
@@ -573,6 +578,7 @@ install: all
 			cp "$$ns_lib_file" "$(NS_INSTALL_ROOT)/lib/$$ns_lib_name.new"; \
 			mv -f "$(NS_INSTALL_ROOT)/lib/$$ns_lib_name.new" "$(NS_INSTALL_ROOT)/lib/$$ns_lib_name"; \
 		done' sh {} +
+	$(Q)$(MAKE) install-apps
 	$(Q)if [ -d $(NS_BINDIR)/linux-x86_64 ]; then \
 		$(NS_MKDIR) $(NS_INSTALL_ROOT)/lib/linux-x86_64; \
 		find $(NS_BINDIR)/linux-x86_64 -maxdepth 1 -type f \( -name '*.so' -o -name ns-appimage-runtime \) -exec sh -c '\
