@@ -9,10 +9,12 @@
 #include <unistd.h>
 
 static int os_watch_fd = -1;
+static char os_watch_path[4096] = {0};
 
 void os_watch_stop(void) {
     if (os_watch_fd >= 0) close(os_watch_fd);
     os_watch_fd = -1;
+    os_watch_path[0] = '\0';
 }
 
 static void os_watch_add_tree(const char *path) {
@@ -33,10 +35,19 @@ static void os_watch_add_tree(const char *path) {
 }
 
 i32 os_watch_start(const char *path) {
+    if (!path || !path[0]) {
+        os_watch_stop();
+        return 0;
+    }
+    if (os_watch_fd >= 0 && strcmp(os_watch_path, path) == 0) {
+        os_watch_add_tree(path);
+        return 1;
+    }
     os_watch_stop();
     os_watch_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
     if (os_watch_fd < 0) return 0;
     os_watch_add_tree(path);
+    snprintf(os_watch_path, sizeof(os_watch_path), "%s", path);
     return 1;
 }
 

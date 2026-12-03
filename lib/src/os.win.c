@@ -4,6 +4,8 @@
 #include <windows.h>
 #include <commdlg.h>
 #include <shlobj.h>
+#include <stdio.h>
+#include <string.h>
 
 // Windows-specific OS functions
 // File system, process management, etc.
@@ -11,19 +13,29 @@
 #endif // NS_WIN
 
 static HANDLE os_watch_handle = INVALID_HANDLE_VALUE;
+static char os_watch_path[4096] = {0};
 
 void os_watch_stop(void) {
     if (os_watch_handle != INVALID_HANDLE_VALUE) FindCloseChangeNotification(os_watch_handle);
     os_watch_handle = INVALID_HANDLE_VALUE;
+    os_watch_path[0] = '\0';
 }
 
 i32 os_watch_start(const char *path) {
+    if (!path || !path[0]) {
+        os_watch_stop();
+        return 0;
+    }
+    if (os_watch_handle != INVALID_HANDLE_VALUE && strcmp(os_watch_path, path) == 0) {
+        return 1;
+    }
     os_watch_stop();
-    if (!path || !path[0]) return 0;
     os_watch_handle = FindFirstChangeNotificationA(path, TRUE,
         FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
         FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_ATTRIBUTES);
-    return os_watch_handle != INVALID_HANDLE_VALUE;
+    if (os_watch_handle == INVALID_HANDLE_VALUE) return 0;
+    snprintf(os_watch_path, sizeof(os_watch_path), "%s", path);
+    return 1;
 }
 
 i32 os_watch_poll(void) {

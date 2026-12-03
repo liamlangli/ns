@@ -70,6 +70,7 @@ lit LENS_HINT_COUNT = 9
 // The hints fold into a "?" button; a tap toggles them. They start folded on
 // a phone, where they would cover much of the map.
 lit LENS_HINT_BUTTON = 22.0
+lit LENS_HINT_BG_ALPHA = 128
 let g_lens_hints_open = true
 let g_lens_hints_ready = false
 lit LENS_ACTIVITY_H = 22.0
@@ -247,7 +248,6 @@ fn lens_hint_action(i: i32) str {
     if i == 0 { return "zoom" }
     if i == 1 && g_lens_view_mode == LENS_MODE_HISTORY { return "commit" }
     if i == 1 { return "scroll code" }
-    if i == 2 && g_lens_view_mode == LENS_MODE_REF { return "move cell / pan" }
     if i == 2 { return "pan" }
     if i == 3 { return "select" }
     if i == 4 { return "tilt" }
@@ -1079,14 +1079,22 @@ fn lens_draw_search(r: ref ui_renderer, v: ref view, w: f64) {
     draw_text_clipped(r, x + 10.0, ty, lens_search_width() - 20.0, LENS_SEARCH_ROW_H, note, small_px(), col_muted())
 }
 
-fn lens_draw_button(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, h: f64, label: str, strong: bool) {
+fn lens_hint_button_bg() u32 {
+    return (col_editor_panel_hi() & 0x00ffffffu) | ((LENS_HINT_BG_ALPHA as u32) << 24)
+}
+
+fn lens_draw_button_fill(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, h: f64, label: str, strong: bool, fill: u32) {
     let border = col_muted()
     if strong || raw_hit(v, x, y, w, h) {
         border = col_accent()
     }
-    ui_fill_round_rect(r, x, y, w, h, 3.0, col_editor_panel_hi(), 0.0)
+    ui_fill_round_rect(r, x, y, w, h, 3.0, fill, 0.0)
     ui_stroke_round_rect(r, x, y, w, h, 3.0, 1.0, border, 0.0)
     draw_centered_text(r, x, y, w, h, label, small_px(), col_text())
+}
+
+fn lens_draw_button(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, h: f64, label: str, strong: bool) {
+    lens_draw_button_fill(r, v, x, y, w, h, label, strong, col_editor_panel_hi())
 }
 
 // A 14 px tick box: a tick when `checked`, a dash when only `partial`.
@@ -1293,7 +1301,7 @@ fn lens_hints_mouse(v: ref view, h: f64) bool {
 
 fn lens_draw_hints(r: ref ui_renderer, v: ref view, h: f64) {
     let by = lens_hints_button_y(h)
-    lens_draw_button(r, v, 12.0, by, LENS_HINT_BUTTON, LENS_HINT_BUTTON, "?", lens_hints_shown())
+    lens_draw_button_fill(r, v, 12.0, by, LENS_HINT_BUTTON, LENS_HINT_BUTTON, "?", lens_hints_shown(), lens_hint_button_bg())
     if lens_hints_shown() == false {
         return
     }

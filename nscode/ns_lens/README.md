@@ -120,7 +120,7 @@ snaps back to orthographic.
   untracked in the opened folder. **full** shows every scanned file. A file
   that is not text is a name tile; a deleted file has no leaf. **history**
   shows the folder's commits (below). Cmd+1, Cmd+2, Cmd+3, Cmd+4 and Cmd+5
-  select **code**, **ref**, **change**, **full** and **history** directly;
+  select **code**, **change**, **full**, **history** and **debug** directly;
   the dropdown labels each shortcut.
 - **View** (right of **File**) opens two floating panels, each of which can
   be dragged by its title bar, resized from every edge and corner (the grip in
@@ -132,11 +132,10 @@ snaps back to orthographic.
   that file returns both panels to their built-in defaults.
 - The same file keeps the map's view: the camera's offset, zoom and tilt, the
   map mode, the scoped folder, the selected file and the outline's scroll and
-  selection (and, in **ref**, its root file and the map camera it returns
-  to). It is written a second after the camera comes to rest, when another
+  selection. It is written a second after the camera comes to rest, when another
   project is opened and on quit, so launching or reopening a project starts
   where it was left. A saved folder or file the project no longer has is
-  dropped, and a **ref** view whose root file is gone opens on **code**.
+  dropped.
   - **Outline** is a tree of every scanned folder and file. Every folder starts
     folded; the button left of a folder unfolds and folds it. The open folders
     are remembered in the project's `bin/ns_lens/outline` (one
@@ -165,36 +164,6 @@ snaps back to orthographic.
     a build continues while the panel is hidden. Reopen it from **View**. The
     panel's size is sent to the shell, so terminal-aware programs reflow.
     Windows hosts have no terminal backend and report that in the panel.
-- **ref**, immediately below **code**, shows the selected source file between
-  two sets of columns: files that reference it on the left, and files it
-  references on the right. Dependencies continue rightward and callers continue
-  leftward as **<** / **>** changes the depth (0–16). The depth group floats
-  below the menu bar at the upper right and keeps its right margin when resized.
-  Ref zoom-out starts with a 60000 camera-distance limit and expands to twice
-  the distance needed to frame the whole graph, including dragged cells.
-  A faint world-anchored dot grid provides motion cues in the map's empty areas;
-  dot density changes gradually with zoom and follows the tilted plane.
-  Files have a 72-unit vertical gap and 240-unit column gap. A layer with
-  more than six dependencies or callers alternates between two columns,
-  staggered vertically by half a row. Later depths move outward to leave room
-  for both columns.
-  Each file appears once; in a cycle a file reachable in both directions goes
-  on the dependency side. Left-drag a cell to move it; left-drag empty canvas
-  to pan. Cells retain their positions when depth changes unless their side,
-  column, or layer width changes, and dragging keeps a 24-unit minimum gap. Click a cell to
-  make it the new source; search also chooses a source.
-  A translucent rounded outline marks one representative `use` or symbol use
-  per file pair. Smooth cubic Bezier curves connect the vertical midpoints of
-  facing left/right file borders, with horizontal tangents at each end.
-  Curves follow dragging,
-  camera zoom and the tilted plane, and remain visible over minimaps.
-  Reference analysis covers `.ns` files in the scanned workspace: `use`
-  resolves a module declaration or filename, and direct names resolve unique
-  top-level functions, types, enums and bindings. Comments, strings, member
-  names and local declarations are excluded; ambiguous names and SDK files
-  outside the workspace are omitted. This is a lexical dependency view.
-  Ref code is read-only and preserves an open editor's unsaved buffer.
-  Filesystem changes refresh the graph; **code** restores the treemap.
 - **history** is a read-only view of the commits that touched the opened
   folder (`git log -- .`), newest first, in a floating list at the left: each
   commit is one line with its short hash, message, author and commit time; a
@@ -433,7 +402,7 @@ app, and check Chinese input and keyboard/rotation behavior on iPhone and iPad.
 
 ## Debug mode
 
-Choose **debug** from the mode dropdown, or press **Cmd+6**. For a local
+Choose **debug** from the mode dropdown, or press **Cmd+5**. For a local
 project with an `ns.mod`, **Run** launches the default target; enter a target
 name in the field to select another `[[targets]]` entry. Lens saves the active
 editor document before launching. The program initially pauses at its first

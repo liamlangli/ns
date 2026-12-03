@@ -531,6 +531,7 @@ fn workspace_refresh_from_disk() {
         }
     }
 
+    os_watch_start(g_workspace_root)
     g_workspace_generation = g_workspace_generation + 1
     g_workspace_count = os_dir_scan(g_workspace_root)
     if g_workspace_count < 0 {
@@ -593,7 +594,6 @@ fn workspace_refresh_from_disk() {
         }
     }
     workspace_mark_visibility_dirty()
-    os_watch_start(g_workspace_root)
 }
 
 fn workspace_poll_changes() {

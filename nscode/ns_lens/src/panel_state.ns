@@ -82,14 +82,6 @@ fn panel_state_view_text() str {
     text = text + "render.fringe=" + ftos(g_render_fringe) + "\n"
     text = text + "view.scope=" + panel_state_relative(g_lens_scope_path) + "\n"
     text = text + "view.selected=" + panel_state_relative(g_lens_selected_path) + "\n"
-    if mode == LENS_MODE_REF {
-        // Ref mode lays out around its root file and returns to the map's
-        // own camera when left.
-        text = text + "view.ref_root=" + panel_state_relative(g_lens_ref_root) + "\n"
-        text = text + "view.ref_x=" + ftos(g_lens_ref_return_x) + "\n"
-        text = text + "view.ref_y=" + ftos(g_lens_ref_return_y) + "\n"
-        text = text + "view.ref_distance=" + ftos(g_lens_ref_return_distance) + "\n"
-    }
     text = text + "history.list_w=" + ftos(g_lens_history_list_w) + "\n"
     text = text + "history.list_open=" + panel_state_flag(g_lens_history_list_open) + "\n"
     text = text + "history.info_open=" + panel_state_flag(g_lens_history_info_open) + "\n"
@@ -189,8 +181,10 @@ fn panel_state_apply(key: str, value: str) {
     } else if key == "view.mode" {
         g_panel_view_loaded = true
         let mode = n as i32
-        if (mode >= LENS_MODE_CODE && mode <= LENS_MODE_REF) || mode == LENS_MODE_DEBUG {
+        if (mode >= LENS_MODE_CODE && mode <= LENS_MODE_FULL) || mode == LENS_MODE_DEBUG {
             g_lens_view_mode = mode
+        } else {
+            g_lens_view_mode = LENS_MODE_CODE
         }
     } else if key == "view.x" {
         g_panel_view_loaded = true
@@ -220,16 +214,6 @@ fn panel_state_apply(key: str, value: str) {
         g_lens_scope = -1
     } else if key == "view.selected" {
         g_lens_selected_path = panel_state_entry_path(value)
-    } else if key == "view.ref_root" {
-        g_lens_ref_root = panel_state_entry_path(value)
-    } else if key == "view.ref_x" {
-        g_lens_ref_return_x = n
-    } else if key == "view.ref_y" {
-        g_lens_ref_return_y = n
-    } else if key == "view.ref_distance" {
-        if n >= LENS_DISTANCE_MIN && n <= LENS_DISTANCE_LIMIT {
-            g_lens_ref_return_distance = n
-        }
     } else if key == "history.list_w" {
         if n >= LENS_HISTORY_LIST_MIN_W { g_lens_history_list_w = n }
     } else if key == "history.list_open" {
@@ -244,15 +228,8 @@ fn panel_state_apply(key: str, value: str) {
 }
 
 // Adopt a loaded view: the camera starts where it was left rather than
-// gliding there, and a Ref view whose root file is gone falls back to the
-// code map at the camera Ref mode would have returned to.
+// gliding there.
 fn panel_state_view_finish() {
-    if g_lens_view_mode == LENS_MODE_REF && g_lens_ref_root == "" {
-        g_lens_view_mode = LENS_MODE_CODE
-        g_lens_target_x = g_lens_ref_return_x
-        g_lens_target_y = g_lens_ref_return_y
-        g_lens_target_distance = g_lens_ref_return_distance
-    }
     g_lens_center_x = g_lens_target_x
     g_lens_center_y = g_lens_target_y
     g_lens_distance = g_lens_target_distance

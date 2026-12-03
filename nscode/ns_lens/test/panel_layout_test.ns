@@ -417,11 +417,11 @@ fn check_view_state(root: str, path: str) {
     check("outline scroll and selection are restored", g_outline_scroll == 40.0 && g_outline_selected_path == file)
     check("a fresh load leaves nothing to save", g_panel_view_saved == panel_state_view_text())
 
-    // A Ref view whose root file is gone returns to the code map's camera.
-    assert os_write_file_atomic(path, "view.mode=3\nview.x=5\nview.ref_root=src/gone.ns\nview.ref_x=7\nview.ref_y=8\nview.ref_distance=700\nview.scope=missing\n") != 0
+    // An unsupported mode leaves the code map active and restores the saved camera.
+    assert os_write_file_atomic(path, "view.mode=3\nview.x=5\nview.y=8\nview.distance=700\nview.scope=missing\n") != 0
     panel_state_load()
-    check("ref without its root falls back to code", g_lens_view_mode == LENS_MODE_CODE)
-    check("fallback takes the camera ref returns to", g_lens_target_x == 7.0 && g_lens_target_y == 8.0 && g_lens_target_distance == 700.0)
+    check("unsupported mode falls back to code", g_lens_view_mode == LENS_MODE_CODE)
+    check("fallback restores the saved camera", g_lens_target_x == 5.0 && g_lens_target_y == 8.0 && g_lens_target_distance == 700.0)
     check("a folder the project lost clears the scope", g_lens_scope_path == "")
     // Without view keys an older file leaves the camera alone.
     assert os_write_file_atomic(path, "outline.open=0\n") != 0

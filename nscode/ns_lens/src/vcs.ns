@@ -41,8 +41,8 @@ let g_lens_job_output = [str](1)
 let g_lens_job_counts = [str](1)
 // 1 when the counts are against the branch's upstream.
 let g_lens_job_upstream = [i32](1)
-// The branch, the detached commit, the local and the remote branch listings.
-let g_lens_job_refs = [str](4)
+// The branch, the detached commit, the local and the remote branch listings, and HEAD.
+let g_lens_job_refs = [str](5)
 // The branch a job acts on, for its message.
 let g_lens_job_subject = ""
 // A job the user asked for while another one runs starts after it.
@@ -56,6 +56,8 @@ let g_lens_sync_ahead: i32 = -1
 let g_lens_sync_behind: i32 = -1
 let g_lens_sync_upstream = false
 let g_lens_sync_root = ""
+let g_lens_head = ""
+let g_lens_head_root = ""
 let g_lens_fetch_next: f64 = 0.0
 let g_lens_fetch_last: f64 = 0.0
 let g_lens_status_next: f64 = 0.0
@@ -269,6 +271,10 @@ fn lens_job_begin(kind: i32, steps: [str], subject: str) {
         }
         // The branch, the counts and the lists read the refs the steps just
         // moved.
+        let head = lens_one_line(os_git_run(root, "rev-parse\nHEAD"))
+        if os_git_status() != 0 {
+            head = ""
+        }
         let branch = lens_one_line(os_git_run(root, "symbolic-ref\n--short\n-q\nHEAD"))
         if os_git_status() != 0 {
             branch = ""
@@ -314,6 +320,7 @@ fn lens_job_begin(kind: i32, steps: [str], subject: str) {
         refs[1] = detached
         refs[2] = locals
         refs[3] = remotes
+        refs[4] = head
         done[0] = 1
         os_lock_release(lock)
     }
@@ -405,6 +412,7 @@ fn lens_job_poll() {
     let detached = g_lens_job_refs[1]
     let locals = g_lens_job_refs[2]
     let remotes = g_lens_job_refs[3]
+    let head = g_lens_job_refs[4]
     os_lock_release(g_lens_job_lock)
     if ready == false {
         return
@@ -412,7 +420,12 @@ fn lens_job_poll() {
     g_lens_job_running = false
     g_lens_status_next = os_time() + LENS_STATUS_INTERVAL
     let kind = g_lens_job_kind
-    if g_lens_job_root == g_workspace_root {
+    let same_root = g_lens_job_root == g_workspace_root
+    let head_moved = false
+    if same_root {
+        head_moved = g_lens_head_root == g_workspace_root && g_lens_head != "" && head != "" && head != g_lens_head
+        g_lens_head = head
+        g_lens_head_root = g_workspace_root
         let behind = g_lens_sync_behind
         let was = g_lens_branch
         lens_sync_parse(counts, upstream)
@@ -432,7 +445,12 @@ fn lens_job_poll() {
         }
     }
     // A delete that switched branches but could not delete moved files too.
-    if kind == LENS_JOB_SWITCH || kind == LENS_JOB_DELETE || ((lens_job_commits(kind) || kind == LENS_JOB_PULL) && status == 0) {
+    let tree_changed = same_root && (kind == LENS_JOB_PULL || kind == LENS_JOB_SWITCH || kind == LENS_JOB_DELETE || (head_moved && !lens_job_commits(kind)))
+    if tree_changed {
+        workspace_refresh_from_disk()
+        g_lens_input_dirty = true
+    }
+    if tree_changed || (same_root && lens_job_commits(kind) && status == 0) {
         // A commit cleans files; a pull or a branch switch moves HEAD and
         // files: refresh the change view, the leaves' patches and the open
         // file's diff against the new HEAD now rather than at the next poll.
@@ -467,6 +485,8 @@ fn lens_vcs_tick(moving: bool) {
         g_lens_sync_behind = -1
         g_lens_sync_upstream = false
         g_lens_sync_root = g_workspace_root
+        g_lens_head = ""
+        g_lens_head_root = g_workspace_root
         lens_branch_clear()
         g_lens_fetch_next = os_time() + 2.0
         lens_job_start(LENS_JOB_STATUS, [str](0))
@@ -934,7 +954,6 @@ fn lens_patch_tick(moving: bool) {
 
 // The patch a leaf shows, "" when its file is unchanged.
 fn lens_leaf_patch(i: i32) str {
-    if g_lens_view_mode == LENS_MODE_REF { return "" }
     let path = lens_relative_path(os_entry_path(i))
     if has(g_lens_patches, path) {
         return g_lens_patches[path]

@@ -65,7 +65,9 @@ fn main() {
     assert view_on_text_input(v, "unconsumed")
     view_input_reset(v)
     assert view_take_text(v) == ""
-    // The "?" button folds and unfolds the hints; a press elsewhere does not.
+    // The "?" button has 0.5 opacity background and folds/unfolds the hints.
+    assert (lens_hint_button_bg() >> 24) == 0x80u
+    assert (lens_hint_button_bg() & 0x00ffffffu) == (col_editor_panel_hi() & 0x00ffffffu)
     g_lens_hints_ready = true
     g_lens_hints_open = true
     g_mouse_x = 20.0
