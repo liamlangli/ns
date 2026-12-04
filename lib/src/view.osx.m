@@ -69,7 +69,7 @@ static void view_osx_update_mouse(NSEvent *event);
 static void view_osx_request_terminate(void);
 
 static void view_osx_apply_frame_rate(void) {
-    if (!view_mtk_view) return;
+    if (!view_mtk_view || view_osx_finished) return;
     const BOOL continuous = view_continuous_render() ? YES : NO;
     [view_mtk_view setPaused: continuous ? NO : YES];
     [view_mtk_view setEnableSetNeedsDisplay: continuous ? NO : YES];
@@ -103,6 +103,8 @@ static void view_osx_request_activation(void) {
 static void view_osx_finish(void) {
     if (view_osx_finished) return;
     view_osx_finished = true;
+    [view_mtk_view setPaused:YES];
+    [view_mtk_view setEnableSetNeedsDisplay:NO];
     view_on_terminate terminate = (view_on_terminate)_view.on_terminate;
     if (terminate) terminate(&_view);
     if (view_osx_done) dispatch_semaphore_signal(view_osx_done);
@@ -512,6 +514,8 @@ static void view_osx_touch_tap(NSView *view, NSEvent *event, NSSet<NSTouch*> *to
 }
 
 - (void)drawInMTKView:(nonnull MTKView*)view {
+    // AppKit can deliver an already queued draw while finishing termination.
+    if (view_osx_finished) return;
     view_osx_sync_mtk_view_metrics(view);
     const ns_bool size_changed = _view.framebuffer_width != view_osx_last_fb_w ||
                                  _view.framebuffer_height != view_osx_last_fb_h;
@@ -854,7 +858,9 @@ ns_bool view_is_active(view *v) {
 void view_platform_request_frame(view *v) {
     (void)v;
     if (!view_mtk_view) return;
-    void (^request)(void) = ^{ [view_mtk_view setNeedsDisplay:YES]; };
+    void (^request)(void) = ^{
+        if (!view_osx_finished) [view_mtk_view setNeedsDisplay:YES];
+    };
     if ([NSThread isMainThread]) request();
     else dispatch_async(dispatch_get_main_queue(), request);
 }
