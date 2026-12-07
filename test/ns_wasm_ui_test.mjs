@@ -123,6 +123,14 @@ fn draw_frame() {
     ui_flush(r, ui_clear_color())
 }
 
+fn feather_frame() {
+    ui_begin_frame(r)
+    ui_fill_round_rect(r, 10.0, 12.0, 48.0, 20.0, 8.0, 0x80334455, 6.0)
+    ui_fill_round_rect_per_corner(r, 10.0, 42.0, 48.0, 12.0, 4.0, 5.0, 0.0, 6.0, 0x80334455, 10.0)
+    ui_fill_round_rect(r, 10.0, 62.0, 48.0, 20.0, 4.0, 0xff334455, 0.8)
+    ui_flush(r, ui_clear_color())
+}
+
 // A panel one unit in front of an identity camera, covering the middle half of
 // the screen.
 let panel_view_proj = [f32](16)
@@ -218,9 +226,19 @@ const { NSBrowserRuntime } = await import(`data:text/javascript;base64,${Buffer.
 const painted = [];
 const arcs = [];
 const images = [];
+const roundRects = [];
+const canvasStates = [];
 const context = {
-  save() {}, restore() {}, setTransform() {}, translate() {}, beginPath() {}, clip() {},
-  rect() {}, roundRect() {}, arc(...args) { arcs.push(args); }, moveTo() {}, lineTo() {}, closePath() {},
+  matrix: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }, shadowBlur: 0, shadowOffsetX: 0,
+  save() { canvasStates.push({ matrix: this.matrix, shadowBlur: this.shadowBlur, shadowOffsetX: this.shadowOffsetX }); },
+  restore() { Object.assign(this, canvasStates.pop()); },
+  setTransform(a, b, c, d, e, f) { this.matrix = { a, b, c, d, e, f }; },
+  getTransform() { return this.matrix; },
+  translate() {}, beginPath() {}, clip() {}, rect() {},
+  roundRect(...path) {
+    roundRects.push({ path, blur: this.shadowBlur, offsetX: this.shadowOffsetX, translationX: this.matrix.e });
+  },
+  arc(...args) { arcs.push(args); }, moveTo() {}, lineTo() {}, closePath() {},
   fill() { painted.push('fill'); }, stroke() { painted.push('stroke'); },
   fillRect() { painted.push('fillRect'); }, strokeRect() { painted.push('strokeRect'); },
   clearRect() { painted.push('clearRect'); },
@@ -286,6 +304,18 @@ assert(painted.filter(entry => entry.startsWith('text:天') || entry.startsWith(
 assert(painted.includes('stroke'), 'strokes are painted');
 assert(arcs.some(args => JSON.stringify(args) === '[40,40,14,0.1,1.5]'));
 assert(arcs.some(args => JSON.stringify(args) === '[40,40,10,1.5,0.1,true]'));
+
+// Both Wasm imports carry the feather to the canvas. The blur scales with DPR,
+// wide feathers fit within the shape, and the next fill keeps its normal edge.
+window.devicePixelRatio = 2;
+roundRects.length = 0;
+instance.exports.feather_frame();
+window.devicePixelRatio = 1;
+assert.deepEqual(roundRects, [
+  { path: [13, 15, 42, 14, 5], blur: 12, offsetX: 117, translationX: -117 },
+  { path: [13, 45, 42, 6, [1, 2, 3, 0]], blur: 12, offsetX: 117, translationX: -117 },
+  { path: [10, 62, 48, 20, 4], blur: 0, offsetX: 0, translationX: 0 },
+]);
 
 const glyphAtlas = { width: 1024, height: 1024 };
 runtime.bitmapFont.atlases[0] = glyphAtlas;
