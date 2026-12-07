@@ -84,6 +84,10 @@ fn line_height() f64 {
     return ui_text_line_height(r, 12.0, UI_FONT_MONO)
 }
 
+fn v_center_y(y: f64, h: f64, px: f64, face: i32) f64 {
+    return ui_text_v_center_y(r, y, h, px, face)
+}
+
 fn draw_frame() {
     ui_begin_frame(r)
     ui_fill_surface(r, ui_pack_color("#101418"))
@@ -294,6 +298,54 @@ assert.equal(images.length, 3, 'reuse the isolated sprite for the second glyph')
 assert(images.slice(1).every(({ args, smoothing }) => args.length === 5 &&
   args[0].width === 5 && args[0].height === 7 && smoothing === false));
 runtime.bitmapFont.loaded = false;
+
+// UI_FONT_MAIN (0), UI_FONT_MONO (1), and UI_FONT_ZH (2) return identical
+// ui_text_v_center_y values and shift Canvas 2D fillText from each face's
+// measured ink center so side-by-side labels share the same visual midline.
+const tyMain = instance.exports.v_center_y(10, 30, 16, 0);
+const tyMono = instance.exports.v_center_y(10, 30, 16, 1);
+const tyZh = instance.exports.v_center_y(10, 30, 16, 2);
+assert(Math.abs(tyMain - tyMono) < 1e-6 && Math.abs(tyMono - tyZh) < 1e-6,
+  'non-bitmap faces must share ui_text_v_center_y');
+const alignCalls = [];
+const alignCtx = {
+  font: '',
+  textBaseline: 'alphabetic',
+  save() { alignCtx._savedFont = alignCtx.font; alignCtx._savedBase = alignCtx.textBaseline; },
+  restore() { alignCtx.font = alignCtx._savedFont; alignCtx.textBaseline = alignCtx._savedBase; },
+  measureText(text) {
+    // At 100px with textBaseline='top', simulate distinct ink centers:
+    // monospace=0.45*px, main=0.52*px, chinese=0.61*px.
+    if (String(alignCtx.font).includes('monospace')) {
+      return { width: [...text].length * 8, actualBoundingBoxAscent: -10, actualBoundingBoxDescent: 80 };
+    }
+    if (text === '中') {
+      return { width: [...text].length * 10, actualBoundingBoxAscent: -16, actualBoundingBoxDescent: 106 };
+    }
+    return { width: [...text].length * 8, actualBoundingBoxAscent: -17, actualBoundingBoxDescent: 87 };
+  },
+  fillText(text, x, y) { alignCalls.push({ text, x, y, font: alignCtx.font }); },
+};
+const inkCenterFor = (face, drawY, px) => {
+  const ratio = face === 1 ? 0.45 : (face === 2 ? 0.61 : 0.52);
+  return drawY + ratio * px;
+};
+[0, 1, 2].forEach((face) => {
+  const ty = instance.exports.v_center_y(10, 30, 16, face);
+  runtime.paintUICommand(alignCtx, { kind: 'text', fontType: face, text: face === 2 ? '中' : '0',
+    x: 0, y: ty, px: 16, color: 0xffffffff });
+  const call = alignCalls[alignCalls.length - 1];
+  assert(Math.abs(inkCenterFor(face, call.y, 16) - 25.0) < 1e-6,
+    `centered face ${face} visual midpoint landed at ${inkCenterFor(face, call.y, 16)}`);
+});
+const rawBefore = alignCalls.length;
+[0, 1, 2].forEach((face) => {
+  runtime.paintUICommand(alignCtx, { kind: 'text', fontType: face, text: face === 2 ? '中' : 'H',
+    x: 0, y: 12, px: 20, color: 0xffffffff });
+});
+const rawMids = [0, 1, 2].map((face, idx) => inkCenterFor(face, alignCalls[rawBefore + idx].y, 20));
+assert(Math.abs(rawMids[0] - rawMids[1]) < 1e-6 && Math.abs(rawMids[1] - rawMids[2]) < 1e-6,
+  `side-by-side raw-y midpoints diverged: ${rawMids.join(', ')}`);
 
 // A 3D panel maps the canvas affinely onto its projected corners: with an
 // identity camera the panel spans the middle half of the 480 x 270 screen.

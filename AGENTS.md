@@ -582,6 +582,16 @@ check the implementation/declaration for the target platform.
   game UI. A web shell may host the game canvas and start the runtime. If the
   user explicitly confirms that the game should use platform-native UI, remove
   this rule from that game's `AGENTS.md`.
+- Always position single-line UI text in buttons, pills, bars, badges, and
+  table rows with `ui_text_v_center_y(r, y, h, font_px, font_type)` rather
+  than `y + (h - font_px) * 0.5`. When placing different font faces on the
+  same horizontal row (such as Chinese labels in `UI_FONT_ZH` beside numbers,
+  clocks, or currency in `UI_FONT_MONO` or `UI_FONT_MAIN`), pass the same
+  `(y, h)` to `ui_text_v_center_y` for each piece (or the same `y` when sharing
+  `font_px`, since `ui` aligns all non-bitmap faces to a shared visual
+  midline), instead of adding manual per-font Y offsets. When labels on the
+  same row use different `font_px` sizes, compute `ui_text_v_center_y`
+  separately for each `font_px`.
 
 - Use reverse-Z throughout rendering: near depth 1, far/clear depth 0. Clear
   depth passes to `GPU_DEPTH_CLEAR` and test with `GPU_COMPARE_NEARER` /

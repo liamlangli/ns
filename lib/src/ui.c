@@ -32,6 +32,10 @@
 #define UI_FONT_BITMAP 3
 #define UI_FONT_BITMAP_ZH 4
 #define UI_FONT_COUNT 5
+// Canonical visual midline ratio relative to font_px for non-bitmap faces.
+// Keeps UI_FONT_MAIN, UI_FONT_MONO and UI_FONT_ZH aligned on the same midline
+// even when each atlas has its own line box and cap offset.
+#define UI_CANONICAL_MIDDLE 0.56
 // A command's texture_id: a solid shape samples nothing, the main/mono and
 // Chinese faces live in the MSDF font pack, the bitmap faces and atlases are
 // RGBA textures of their own.
@@ -568,6 +572,7 @@ void ui_fill_arc(ui_renderer *r, f64 cx, f64 cy, f64 radius, f64 thickness, f64 
 void ui_fill_ring_sector(ui_renderer *r, f64 cx, f64 cy, f64 inner, f64 outer, f64 angle_start, f64 angle_end, u32 rgba);
 void ui_stroke_round_rect(ui_renderer *r, f64 x, f64 y, f64 w, f64 h, f64 radius, f64 thickness, u32 rgba, f64 feather);
 void ui_draw_text(ui_renderer *r, f64 x, f64 y, const char *text, f64 font_px, u32 rgba, i32 font_type);
+f64 ui_text_v_center_y(ui_renderer *r, f64 y, f64 h, f64 font_px, i32 font_type);
 void ui_draw_text_arc(ui_renderer *r, f64 cx, f64 cy, f64 radius, f64 center_angle, const char *text, f64 font_px, u32 rgba, i32 font_type);
 void ui_draw_text_vertical(ui_renderer *r, f64 x, f64 y, const char *text, f64 font_px, u32 rgba, i32 font_type);
 f64 ui_text_vertical_column_width(ui_renderer *r, f64 font_px, i32 font_type);
@@ -1017,8 +1022,14 @@ static void ui_detect_cap_metrics(ui_font *font) {
         }
     }
     font->middle = (font->cap_top + font->baseline) * 0.5;
-    ui_glyph *ideograph = ui_font_glyph(font, 0x4E2D);
-    if (ideograph && ideograph->height > 0) font->middle = ideograph->y_offset + ideograph->height * 0.5;
+    static const i32 cjk_refs[] = {0x4E2D, 0x6C38, 0x56FD, 0x65E5};
+    for (u32 i = 0; i < sizeof(cjk_refs) / sizeof(cjk_refs[0]); i++) {
+        ui_glyph *ideograph = ui_font_glyph(font, cjk_refs[i]);
+        if (ideograph && ideograph->height > 0) {
+            font->middle = ideograph->y_offset + ideograph->height * 0.5;
+            break;
+        }
+    }
 }
 
 static ns_bool ui_load_font_face(char *json, const char *face_name, i32 tex_w, i32 tex_h, ui_font *font) {
@@ -1132,6 +1143,7 @@ static ns_bool ui_load_bitmap_chinese_face(char *json, i32 tex_w, i32 tex_h, ui_
     font->line_height = UI_BITMAP_FONT_SIZE;
     font->cap_top = 0.0;
     font->baseline = UI_BITMAP_FONT_SIZE;
+    font->middle = (font->cap_top + font->baseline) * 0.5;
 
     char *cursor = json;
     while ((cursor = strchr(cursor, '"')) != NULL) {
@@ -3853,7 +3865,10 @@ ns_bool ui_button(ui_widgets *w, const char *id, f64 x, f64 y, f64 width, f64 he
     u32 text_color = w->light ? 0xff292521u : 0xffedf2f7u;
     ui_fill_round_rect(w->renderer, x, y, width, height, 7.0, bg, 0.0);
     ui_stroke_round_rect(w->renderer, x, y, width, height, 7.0, 1.0, border, 0.0);
-    if (label) ui_draw_text(w->renderer, x + 9.0, y + (height - 13.0) * 0.5, label, 13.0, text_color, UI_FONT_MAIN);
+    if (label) {
+        f64 text_y = ui_text_v_center_y(w->renderer, y, height, 13.0, UI_FONT_MAIN);
+        ui_draw_text(w->renderer, x + 9.0, text_y, label, 13.0, text_color, UI_FONT_MAIN);
+    }
     u32 hash = ui_widget_hash(id);
     if (hover && w->input.mouse_pressed) w->active_id = hash;
     ns_bool clicked = hover && w->input.mouse_released && w->active_id == hash;
@@ -4104,14 +4119,18 @@ static ns_bool ui_font_is_bitmap(ui_renderer *r, ui_font *font) {
     return font == &r->fonts[UI_FONT_BITMAP] || font == &r->fonts[UI_FONT_BITMAP_ZH];
 }
 
-// How far down, at font_px, a glyph that `font` draws in place of `primary`
-// moves so its middle meets the primary face's: each face lays its glyphs
-// out from its own line top, and Chinese would otherwise sit well above the
-// Latin beside it. The bitmap faces share one pixel grid and stay put.
-static f64 ui_fallback_shift(ui_renderer *r, ui_font *primary, ui_font *font, f64 font_px) {
-    if (font == primary || ui_font_is_bitmap(r, font) || ui_font_is_bitmap(r, primary) ||
-        primary->font_size <= 0.0 || font->font_size <= 0.0) return 0.0;
-    return primary->middle * (font_px / primary->font_size) - font->middle * (font_px / font->font_size);
+static f64 ui_font_middle(const ui_font *font) {
+    return font->middle > 0.0 ? font->middle : (font->cap_top + font->baseline) * 0.5;
+}
+
+// How far down, at font_px, a non-bitmap glyph moves so its visual middle
+// meets UI_CANONICAL_MIDDLE * font_px. Each atlas lays its glyphs out from its
+// own line top (e.g. FONT_MONO vs FONT_MAIN vs CJK), so normalizing every face
+// to a shared midline aligns both fallback runs and side-by-side draw calls.
+// Bitmap faces share one pixel grid and stay put.
+static f64 ui_face_align_shift(ui_renderer *r, ui_font *font, f64 font_px) {
+    if (ui_font_is_bitmap(r, font) || font->font_size <= 0.0) return 0.0;
+    return UI_CANONICAL_MIDDLE * font_px - ui_font_middle(font) * (font_px / font->font_size);
 }
 
 static i32 ui_font_texture_id(ui_renderer *r, ui_font *font) {
@@ -4149,7 +4168,7 @@ static void ui_draw_text_scaled_n(ui_renderer *r, f64 x, f64 y, const char *text
         f64 scale = font_px / font->font_size;
         if (g->width > 0 && g->height > 0) {
             f64 x0 = cx + g->x_offset * scale * scale_x;
-            f64 y0 = cy + (g->y_offset * scale + ui_fallback_shift(r, primary, font, font_px)) * scale_y;
+            f64 y0 = cy + (g->y_offset * scale + ui_face_align_shift(r, font, font_px)) * scale_y;
             const ns_bool bitmap = ui_font_is_bitmap(r, font);
             if (bitmap && scale_x == 1.0 && scale_y == 1.0) {
                 x0 = floor(x0);
@@ -4227,7 +4246,7 @@ static void ui_rect_batch_text_range(ui_renderer *r, i32 batch_id, f64 x, f64 y,
             if (batch->kind == kind && batch->texture_id == texture_id && ui_rect_batch_reserve(batch, 6)) {
                 batch->dirty = true;
                 f32 x0 = (f32)(cx + g->x_offset * scale);
-                f32 y0 = (f32)(cy + g->y_offset * scale + ui_fallback_shift(r, primary, font, font_px));
+                f32 y0 = (f32)(cy + g->y_offset * scale + ui_face_align_shift(r, font, font_px));
                 f32 x1 = x0 + (f32)(g->width * scale);
                 f32 y1 = y0 + (f32)(g->height * scale);
                 f32 u0 = (f32)(g->atlas_x / font->texture_width);
@@ -4300,7 +4319,7 @@ void ui_draw_text_arc(ui_renderer *r, f64 cx, f64 cy, f64 radius, f64 center_ang
         const f64 origin_x = cx + cos(angle) * radius;
         const f64 origin_y = cy + sin(angle) * radius;
         if (g->width > 0 && g->height > 0) {
-            const f64 line_top = -(font->cap_top + font->baseline) * 0.5 * scale;
+            const f64 line_top = -ui_font_middle(font) * scale;
             const f64 x0 = g->x_offset * scale - advance * 0.5;
             const f64 y0 = line_top + g->y_offset * scale;
             const f64 x1 = x0 + g->width * scale;
@@ -4383,14 +4402,16 @@ f64 ui_text_line_height(ui_renderer *r, f64 font_px, i32 font_type) {
 }
 
 f64 ui_text_v_center_y(ui_renderer *r, f64 y, f64 h, f64 font_px, i32 font_type) {
-    if (!r) return y + (h - font_px) * 0.5;
+    if (!r) return y + h * 0.5 - UI_CANONICAL_MIDDLE * font_px;
     ui_font *font = ui_primary_font(r, font_type);
-    if (font->font_size <= 0.0) return y + (h - font_px) * 0.5;
-    // ui_draw_text takes the top of the line box, whose glyphs sit below
-    // center (the box reserves room for descenders and line gap). Return the
-    // top that centers the cap band (cap top .. baseline) in the rect instead,
-    // so the visible ink is what ends up in the middle.
-    return y + h * 0.5 - (font->cap_top + font->baseline) * 0.5 * (font_px / font->font_size);
+    if (ui_font_is_bitmap(r, font)) {
+        if (font->font_size <= 0.0) return y + (h - font_px) * 0.5;
+        return y + h * 0.5 - ui_font_middle(font) * (font_px / font->font_size);
+    }
+    // Non-bitmap faces align their visible midline to UI_CANONICAL_MIDDLE * font_px
+    // via ui_face_align_shift, so returning y + h*0.5 - UI_CANONICAL_MIDDLE*font_px
+    // centers any face's visible ink identically inside [y, y + h].
+    return y + h * 0.5 - UI_CANONICAL_MIDDLE * font_px;
 }
 
 f64 ui_text_width(ui_renderer *r, const char *text, f64 font_px, i32 font_type) {
