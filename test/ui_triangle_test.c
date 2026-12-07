@@ -433,8 +433,56 @@ static void test_mixed_faces_share_a_middle(void) {
     // Each quad's top and bottom: its first vertex and its third.
     const f64 latin_middle = (vertices[0].y + vertices[2].y) * 0.5;
     const f64 chinese_middle = (vertices[6].y + vertices[8].y) * 0.5;
-    assert(fabs(latin_middle - (10 + 54.0 * 20 / 64)) < 1e-4);
+    assert(fabs(latin_middle - (10.0 + UI_CANONICAL_MIDDLE * 20.0)) < 1e-4);
     assert(fabs(chinese_middle - latin_middle) < 1e-4);
+    free(r);
+}
+
+// Separate draw calls in UI_FONT_MAIN, UI_FONT_MONO, and UI_FONT_ZH share the
+// exact same visual vertical midpoint both at the same raw y and when centered
+// with ui_text_v_center_y, even when each atlas carries a different cap offset.
+static void test_separate_faces_and_v_center_align(void) {
+    ui_renderer *r = calloc(1, sizeof(*r));
+    assert(r);
+    ui_vertex vertices[64];
+    r->rect = r->safe_rect = (ui_rect){0, 0, 200, 100};
+    r->vertices = vertices;
+    r->vertex_capacity = 64;
+    ui_glyph main_glyphs[] = {{.code = 'H', .width = 28, .height = 34, .y_offset = 6, .x_advance = 30}};
+    ui_glyph mono_glyphs[] = {{.code = '0', .width = 22, .height = 36, .y_offset = 14, .x_advance = 24},
+                              {.code = 'H', .width = 21, .height = 35, .y_offset = 14, .x_advance = 24}};
+    ui_glyph zh_glyphs[] = {{.code = 0x4E2D, .width = 38, .height = 43, .y_offset = 4, .x_advance = 42}};
+    r->fonts[UI_FONT_MAIN] = (ui_font){.glyphs = main_glyphs, .glyph_count = 1, .texture_width = 512, .texture_height = 512, .font_size = 42};
+    r->fonts[UI_FONT_MONO] = (ui_font){.glyphs = mono_glyphs, .glyph_count = 2, .texture_width = 512, .texture_height = 512, .font_size = 42};
+    r->fonts[UI_FONT_ZH] = (ui_font){.glyphs = zh_glyphs, .glyph_count = 1, .texture_width = 2541, .texture_height = 2620, .font_size = 42};
+    ui_detect_cap_metrics(&r->fonts[UI_FONT_MAIN]);
+    ui_detect_cap_metrics(&r->fonts[UI_FONT_MONO]);
+    ui_detect_cap_metrics(&r->fonts[UI_FONT_ZH]);
+    assert(r->fonts[UI_FONT_MONO].middle == 31.5 && r->fonts[UI_FONT_ZH].middle == 25.5);
+
+    const f64 ty_main = ui_text_v_center_y(r, 20.0, 40.0, 16.0, UI_FONT_MAIN);
+    const f64 ty_mono = ui_text_v_center_y(r, 20.0, 40.0, 16.0, UI_FONT_MONO);
+    const f64 ty_zh = ui_text_v_center_y(r, 20.0, 40.0, 16.0, UI_FONT_ZH);
+    assert(fabs(ty_main - ty_mono) < 1e-6 && fabs(ty_mono - ty_zh) < 1e-6);
+
+    ui_draw_text(r, 0.0, ty_main, "H", 16.0, 0xffffffffu, UI_FONT_MAIN);
+    ui_draw_text(r, 20.0, ty_mono, "H", 16.0, 0xffffffffu, UI_FONT_MONO);
+    ui_draw_text(r, 40.0, ty_zh, "\xe4\xb8\xad", 16.0, 0xffffffffu, UI_FONT_ZH);
+    assert(r->vertex_count == 18);
+    for (i32 i = 0; i < 3; i++) {
+        const f64 mid = (vertices[i * 6 + 0].y + vertices[i * 6 + 2].y) * 0.5;
+        assert(fabs(mid - 40.0) < 1e-4);
+    }
+
+    r->vertex_count = 0;
+    ui_draw_text(r, 0.0, 12.0, "H", 20.0, 0xffffffffu, UI_FONT_MAIN);
+    ui_draw_text(r, 20.0, 12.0, "H", 20.0, 0xffffffffu, UI_FONT_MONO);
+    ui_draw_text(r, 40.0, 12.0, "\xe4\xb8\xad", 20.0, 0xffffffffu, UI_FONT_ZH);
+    assert(r->vertex_count == 18);
+    for (i32 i = 0; i < 3; i++) {
+        const f64 mid = (vertices[i * 6 + 0].y + vertices[i * 6 + 2].y) * 0.5;
+        assert(fabs(mid - (12.0 + UI_CANONICAL_MIDDLE * 20.0)) < 1e-4);
+    }
     free(r);
 }
 
@@ -561,6 +609,7 @@ int main(void) {
     test_preview();
     test_plane_spin();
     test_mixed_faces_share_a_middle();
+    test_separate_faces_and_v_center_align();
     test_batch_gpu_pressure();
     test_one_draw();
     test_batch_text_range("@@AB\nA!!", 2, 4, "AB\nA");

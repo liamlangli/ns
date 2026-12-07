@@ -506,6 +506,9 @@ ref fn ui_rect_batch_draw_range(r: ref ui_renderer, batch_id: i32, first: i32, c
 // Renderer: text
 // ===========================================================================
 
+// Non-bitmap faces (UI_FONT_MAIN, UI_FONT_MONO, UI_FONT_ZH) align to a
+// shared visual vertical midpoint at a given font_px, so side-by-side calls
+// in different faces stay vertically aligned.
 ref fn ui_draw_text(r: ref ui_renderer, x: f64, y: f64, text: str, font_px: f64, rgba: u32, font_type: i32)
 // Scale glyph geometry independently on each axis, matching retained text batches.
 ref fn ui_draw_text_scaled(r: ref ui_renderer, x: f64, y: f64, text: str, font_px: f64, rgba: u32, font_type: i32, scale_x: f64, scale_y: f64)
@@ -518,6 +521,7 @@ ref fn ui_text_index_at_x(r: ref ui_renderer, text: str, font_px: f64, font_type
 ref fn ui_draw_text_arc(r: ref ui_renderer, cx: f64, cy: f64, radius: f64, center_angle: f64, text: str, font_px: f64, rgba: u32, font_type: i32)
 ref fn ui_draw_text_wrapped(r: ref ui_renderer, x: f64, y: f64, w: f64, text: str, font_px: f64, rgba: u32, font_type: i32) f64
 ref fn ui_text_line_height(r: ref ui_renderer, font_px: f64, font_type: i32) f64
+// Return the y to pass to ui_draw_text so visible ink is centered inside [y, y + h].
 ref fn ui_text_v_center_y(r: ref ui_renderer, y: f64, h: f64, font_px: f64, font_type: i32) f64
 ref fn ui_measure_text(r: ref ui_renderer, text: str, font_px: f64, font_type: i32) ref ui_text_size
 ref fn ui_text_width(r: ref ui_renderer, text: str, font_px: f64, font_type: i32) f64
