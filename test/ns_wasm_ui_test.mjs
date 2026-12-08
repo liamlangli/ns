@@ -472,5 +472,51 @@ assert.equal(overlay.style.width, '320px');
 assert.equal(overlay.width, 320, 'one overlay point is one application-canvas point');
 assert.equal(overlay.height, 200);
 
+// WebGPU UI keeps the same ui imports and records all flat geometry in one pass.
+globalThis.GPUTextureUsage = { TEXTURE_BINDING: 1, COPY_DST: 2, RENDER_ATTACHMENT: 4 };
+globalThis.GPUBufferUsage = { UNIFORM: 1, STORAGE: 2, COPY_DST: 4 };
+const gpuPasses = [];
+const gpuContext = { configure() {}, getCurrentTexture() { return { createView() { return {}; } }; } };
+const createElement = document.createElement;
+document.createElement = tag => {
+  const element = createElement(tag);
+  if (tag === 'canvas') element.getContext = kind => {
+    assert.equal(kind, 'webgpu', 'built-in WebGPU UI does not create a Canvas 2D context');
+    return gpuContext;
+  };
+  return element;
+};
+const gpuRuntime = new NSBrowserRuntime(sceneCanvas);
+gpuRuntime.context = gpuContext;
+gpuRuntime.format = 'rgba8unorm';
+gpuRuntime.device = {
+  createShaderModule() { return {}; },
+  createRenderPipeline() { return { getBindGroupLayout() { return {}; } }; },
+  createSampler() { return {}; },
+  createTexture() { return gpuContext.getCurrentTexture(); },
+  createBindGroup() { return {}; },
+  createBuffer({ size }) { return { size }; },
+  queue: { writeTexture() {}, writeBuffer() {} },
+  createCommandEncoder() {
+    return { beginRenderPass(descriptor) {
+      const draws = [];
+      gpuPasses.push({ descriptor, draws });
+      return { setPipeline() {}, setBindGroup() {}, draw(...args) { draws.push(args); }, end() {} };
+    } };
+  },
+};
+const gpuInstance = new WebAssembly.Instance(module, gpuRuntime.importsFor(module));
+gpuRuntime.instance = gpuInstance;
+gpuRuntime.memory = gpuInstance.exports.memory;
+await gpuRuntime.initializeWebGPUUI({});
+const gpuUI = gpuRuntime.ui('ui_renderer_create', [0]);
+gpuRuntime.ui('ui_fill_rect', [gpuUI, 2, 3, 20, 18, 0xff626262]);
+gpuRuntime.ui('ui_fill_round_rect', [gpuUI, 5, 8, 28, 22, 4, 0xff334455, 1]);
+gpuRuntime.ui('ui_fill_triangle', [gpuUI, 1, 1, 10, 10, 12, 0, 0xffffffff]);
+gpuRuntime.ui('ui_flush_overlay', [gpuUI, 0]);
+assert.equal(gpuPasses.length, 1);
+assert.equal(gpuPasses[0].descriptor.colorAttachments[0].clearValue.a, 0);
+assert.deepEqual(gpuPasses[0].draws, [[6, 3, 0, 0]], 'solid UI commands are batched together');
+
 fs.rmSync(root, { recursive: true, force: true });
 console.log('PASS: the ui module compiles to wasm and runs on the browser middleware (renderer, widgets, text metrics, selection).');
