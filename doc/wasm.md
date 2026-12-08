@@ -130,8 +130,16 @@ the layout above and `ns-wasm.js` reads the fields at those offsets.
 
 ## The `ui` module in the browser
 
+Applications can select the built-in WebGPU backend with
+`boot(url, { webgpuUI: { fonts } })`. The flat UI renderer consumes the same
+`ui` commands and draws them in a single pass on a transparent WebGPU surface.
+The `fonts` object maps numeric `UI_FONT_*` values to
+`[metricsURL, atlasURL, optionalFaceName]` using the native MSDF atlas format.
+This backend supports flat rectangles, shapes, gradients, text, clipping and
+image atlases. Use the default backend for 3D panels and text arcs.
+
 Every `ui` entry point `lib/src/ui.c` implements is available on the Wasm
-target, backed by a Canvas 2D renderer in `ns-wasm.js`: the batched renderer
+target's default Canvas 2D backend in `ns-wasm.js`: the batched renderer
 (shapes, arcs, triangles, polylines, textured atlases, clipping, retained
 rectangle batches), text (single line, wrapped, arced, vertical, measurement,
 caret hit-testing), the safe-area and layout helpers, the immediate-mode widget

@@ -19,8 +19,8 @@ use gpu
 // pixels as `f64`. Colours are packed `0xAABBGGRR` values held in a `u32`.
 //
 // The declarations below are the entry points lib/src/ui.c backs. They run on
-// native desktop, generated Apple apps, and the Wasm target, which draws
-// through a Canvas 2D backend in lib/ns-wasm.js (doc/wasm.md).
+// native desktop, generated Apple apps, and the Wasm target. The browser
+// runtime can draw flat UI through its WebGPU backend (doc/wasm.md).
 
 // ---- font primitives ------------------------------------------------------
 
