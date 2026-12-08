@@ -478,7 +478,6 @@ static void ns_build_profile_end(const char *name, f64 start_ms) {
 }
 
 void ns_exec_run(ns_str filename, i32 port, ns_bool port_set, ns_bool honor_link);
-static void ns_build_write_strtab_c(ns_ssa_module *ssa, ns_str path);
 
 void ns_exec_tokenize(ns_str filename) {
     if (filename.len == 0) ns_error("ns", "no input file.\n");
@@ -714,9 +713,7 @@ void ns_exec_macho_object(ns_str filename, ns_str output, ns_bool embed_main, ns
     if (ns_return_is_error(ssa_ret)) ns_return_assert(ssa_ret);
     ns_ssa_module *ssa = ssa_ret.r;
 
-    if (strtab.len > 0) ns_build_write_strtab_c(ssa, strtab);
-
-    ns_return_bool emit_ret = ns_macho_emit_object_ex(ssa, output, embed_main, platform);
+    ns_return_bool emit_ret = ns_macho_emit_object_with_strtab(ssa, output, embed_main, platform, strtab);
     ns_ssa_module_free(ssa);
     if (ns_return_is_error(emit_ret)) ns_return_assert(emit_ret);
 
@@ -742,9 +739,7 @@ void ns_exec_elf_object(ns_str filename, ns_str output, ns_str strtab) {
     if (ns_return_is_error(ssa_ret)) ns_return_assert(ssa_ret);
     ns_ssa_module *ssa = ssa_ret.r;
 
-    if (strtab.len > 0) ns_build_write_strtab_c(ssa, strtab);
-
-    ns_return_bool emit_ret = ns_elf_emit_object(ssa, output);
+    ns_return_bool emit_ret = ns_elf_emit_object_with_strtab(ssa, output, strtab);
     ns_ssa_module_free(ssa);
     if (ns_return_is_error(emit_ret)) ns_return_assert(emit_ret);
 
@@ -3290,70 +3285,6 @@ static ns_str ns_native_rt_object_path(void) {
 
 #endif // NS_DARWIN || NS_LINUX
 
-static void ns_build_write_strtab_c(ns_ssa_module *ssa, ns_str path) {
-    FILE *f = fopen(path.data, "w");
-    if (!f) ns_exit(1, "build", "failed to write runtime string table %.*s.\n", path.len, path.data);
-    ns_str *tab = ns_null;
-    for (i32 fi = 0, fl = (i32)ns_array_length(ssa->fns); fi < fl; ++fi) {
-        ns_ssa_fn *fn = &ssa->fns[fi];
-        for (i32 ii = 0, il = (i32)ns_array_length(fn->insts); ii < il; ++ii) {
-            ns_ssa_inst *inst = &fn->insts[ii];
-            if (getenv("NS_DEBUG_SESSION")) {
-                ns_str loc = ns_ssa_assert_loc(ssa, inst);
-                if (loc.len > 0) {
-                    ns_bool seen = false;
-                    for (i32 si = 0; si < (i32)ns_array_length(tab); ++si)
-                        if (ns_str_equals(tab[si], loc)) { seen = true; break; }
-                    if (!seen) ns_array_push(tab, loc);
-                    else ns_str_free(loc);
-                } else ns_str_free(loc);
-            }
-            ns_str value;
-            if (inst->op == NS_SSA_OP_ASSERT) {
-                // The backends intern assert locations in this same scan order.
-                value = ns_ssa_assert_loc(ssa, inst);
-                if (value.len == 0) continue;
-            } else if (inst->op == NS_SSA_OP_CONST && ns_type_is(inst->type, NS_TYPE_STRING)) {
-                value = ns_str_unescape(inst->name);
-            } else {
-                continue;
-            }
-            ns_bool seen = false;
-            for (i32 s = 0, sl = (i32)ns_array_length(tab); s < sl; ++s) {
-                if (ns_str_equals(tab[s], value)) { seen = true; break; }
-            }
-            if (!seen) ns_array_push(tab, value);
-            else ns_str_free(value);
-        }
-    }
-    i32 n = (i32)ns_array_length(tab);
-    fprintf(f, "void ns_rt_set_strtab(const char **tab, const int *lens, int n);\n");
-    fprintf(f, "static const char *ns_rt_strtab_data[] = {\n");
-    if (n == 0) fprintf(f, "    \"\"\n");
-    for (i32 i = 0; i < n; ++i) {
-        fprintf(f, "    \"");
-        for (i32 k = 0; k < tab[i].len; ++k) {
-            unsigned char ch = (unsigned char)tab[i].data[k];
-            if (ch == '\\' || ch == '"') fprintf(f, "\\%c", ch);
-            else if (ch == '\n') fputs("\\n", f);
-            else if (ch == '\t') fputs("\\t", f);
-            else if (ch < 32 || ch > 126) fprintf(f, "\\%03o", ch); /* octal: at most 3 digits, so a following hex digit never extends it */
-            else fputc(ch, f);
-        }
-        fprintf(f, "\",\n");
-    }
-    fprintf(f, "};\nstatic const int ns_rt_strlen_data[] = {");
-    if (n == 0) fprintf(f, "0");
-    for (i32 i = 0; i < n; ++i) fprintf(f, "%s%d", i ? ", " : "", tab[i].len);
-    fprintf(f, "};\n");
-    fprintf(f, "static void ns_rt_strtab_ctor(void) __attribute__((constructor));\n");
-    fprintf(f, "static void ns_rt_strtab_ctor(void) { ns_rt_set_strtab(ns_rt_strtab_data, ns_rt_strlen_data, %d); }\n", n);
-    fclose(f);
-    for (i32 i = 0; i < n; ++i) ns_str_free(tab[i]);
-    ns_array_free(tab);
-}
-
-
 #if !defined(_WIN32)
 // True when `name` is executable on PATH or names an executable file.
 static ns_bool ns_command_exists(const char *name) {
@@ -3397,8 +3328,9 @@ static ns_str ns_linux_cross_cc(void) {
 static void ns_build_linux_link_executable(ns_ssa_module *ssa, ns_str executable_path,
                                            ns_bool cross, ns_bool package) {
     ns_str object_path = ns_str_concat(executable_path, ns_str_cstr(".o"));
+    ns_str strtab_path = ns_str_concat(executable_path, ns_str_cstr(".strtab.c"));
     f64 object_start = ns_build_profile_begin("emit_object");
-    ns_return_bool emit_ret = ns_elf_emit_object(ssa, object_path);
+    ns_return_bool emit_ret = ns_elf_emit_object_with_strtab(ssa, object_path, strtab_path);
     if (ns_return_is_error(emit_ret)) ns_return_assert(emit_ret);
     ns_build_profile_end("emit_object", object_start);
 
@@ -3408,8 +3340,6 @@ static void ns_build_linux_link_executable(ns_ssa_module *ssa, ns_str executable
         ns_exit(1, "build", "cannot find ns_native_rt.c next to the ns toolchain.\n");
     }
     ns_str rt_object = ns_native_rt_object_path();
-    ns_str strtab_path = ns_str_concat(executable_path, ns_str_cstr(".strtab.c"));
-    ns_build_write_strtab_c(ssa, strtab_path);
 
     ns_str rt_dir = ns_path_dirname_safe(rt_path);
     ns_str inc_dir = ns_path_join(ns_path_parent(rt_dir), ns_str_cstr("include"));
@@ -3661,8 +3591,9 @@ static void ns_build_linux_link_executable(ns_ssa_module *ssa, ns_str executable
 
 static void ns_build_darwin_link_executable(ns_ssa_module *ssa, ns_str executable_path) {
     ns_str object_path = ns_str_concat(executable_path, ns_str_cstr(".o"));
+    ns_str strtab_path = ns_str_concat(executable_path, ns_str_cstr(".strtab.c"));
     f64 object_start = ns_build_profile_begin("emit_object");
-    ns_return_bool emit_ret = ns_macho_emit_object(ssa, object_path);
+    ns_return_bool emit_ret = ns_macho_emit_object_with_strtab(ssa, object_path, false, ns_str_null, strtab_path);
     if (ns_return_is_error(emit_ret)) ns_return_assert(emit_ret);
     ns_build_profile_end("emit_object", object_start);
 
@@ -3672,8 +3603,6 @@ static void ns_build_darwin_link_executable(ns_ssa_module *ssa, ns_str executabl
         ns_exit(1, "build", "cannot find ns_native_rt.c next to the ns toolchain.\n");
     }
     ns_str rt_object = ns_native_rt_object_path();
-    ns_str strtab_path = ns_str_concat(executable_path, ns_str_cstr(".strtab.c"));
-    ns_build_write_strtab_c(ssa, strtab_path);
 
     ns_str rt_dir = ns_path_dirname_safe(rt_path);
     ns_str inc_dir = ns_path_join(ns_path_parent(rt_dir), ns_str_cstr("include"));

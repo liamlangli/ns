@@ -126,6 +126,10 @@ static u32 ns_elf_str_push_ns(u8 **tab, ns_str name) {
 }
 
 ns_return_bool ns_elf_emit_object(ns_ssa_module *ssa, ns_str output_path) {
+    return ns_elf_emit_object_with_strtab(ssa, output_path, ns_str_null);
+}
+
+ns_return_bool ns_elf_emit_object_with_strtab(ns_ssa_module *ssa, ns_str output_path, ns_str strtab_path) {
     if (!ssa) {
         return ns_return_error(bool, ns_code_loc_nil, NS_ERR_SYNTAX, "null ssa module");
     }
@@ -139,6 +143,13 @@ ns_return_bool ns_elf_emit_object(ns_ssa_module *ssa, ns_str output_path) {
     }
 
     ns_amd64_module_bin *amd64 = amd64_ret.r;
+    if (!ns_str_is_empty(strtab_path)) {
+        ns_return_bool written = ns_ssa_write_native_strtab(strtab_path, amd64->strtab, amd64->strlens, amd64->nstr);
+        if (ns_return_is_error(written)) {
+            ns_amd64_free(amd64);
+            return written;
+        }
+    }
     i32 nfns = (i32)ns_array_length(amd64->fns);
     if (nfns == 0) {
         ns_amd64_free(amd64);

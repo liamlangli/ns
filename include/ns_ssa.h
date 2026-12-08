@@ -167,5 +167,9 @@ ns_code_loc ns_ssa_inst_loc(ns_ssa_module *m, ns_ssa_inst *inst);
 // reports when it fails; ns_str_null when the location is unknown. The caller
 // frees the result with ns_str_free.
 ns_str ns_ssa_assert_loc(ns_ssa_module *m, ns_ssa_inst *inst);
+// Assign native string IDs and return their bytes and lengths in ID order.
+// The caller frees each string with ns_free and each array with ns_array_free.
+void ns_ssa_native_strtab(ns_ssa_module *m, char ***strings, i32 **lengths, i32 *count);
+ns_return_bool ns_ssa_write_native_strtab(ns_str path, char **strings, const i32 *lens, i32 n);
 void ns_ssa_print(ns_ssa_module *m);
 void ns_ssa_module_free(ns_ssa_module *m);

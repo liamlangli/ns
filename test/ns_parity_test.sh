@@ -17,7 +17,8 @@ ns=$1
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
 case "$(uname -s)-$(uname -m)" in
-Darwin-arm64|Linux-x86_64) ;;
+Darwin-arm64) object_flag=--macho-o ;;
+Linux-x86_64) object_flag=--elf-o ;;
 *)
     printf '%s\n' 'SKIP: compile/interpret parity requires Darwin arm64 or Linux x86_64.'
     exit 0
@@ -91,6 +92,43 @@ run_one "$root/test/parity_coerce.ns"
 run_one "$root/test/parity_ref_alias.ns"
 run_one "$root/test/parity_wrap.ns"
 run_one "$root/test/lang_test.ns"
+
+# UTF-8 and control bytes must round-trip before every ASCII hex digit.
+# Repeating the same values with different spellings exercises reused IDs
+# after the table grows. Suffixes after NUL must still distinguish strings.
+python3 - "$tmp" <<'PYTHON'
+from pathlib import Path
+import sys
+
+out = Path(sys.argv[1])
+literals = [('""', b"")]
+for digit in "0123456789abcdefABCDEF":
+    literals.append((fr'"prefix\0{digit}"', b"prefix\0" + digit.encode()))
+    for value in ("é", "中", "😀", "\n", "\t", "\r"):
+        escaped = "\\u{" + format(ord(value), "x") + "}"
+        source = escaped if ord(value) < 32 else value
+        expected = (value + digit).encode("utf-8")
+        literals.extend([(f'"{source}{digit}"', expected), (f'"{escaped}{digit}"', expected)])
+for suffix in "=/'()!<>-":
+    value = f"??{suffix}n"
+    literals.append((f'"{value}"', value.encode()))
+literals += list(reversed(literals))
+(out / "native_strings.ns").write_text(
+    "use std\nfn show(piece: str) { print(piece) }\nfn main() {\n"
+    + "".join(f"    show({source})\n" for source, _ in literals) + "}\n",
+    encoding="utf-8",
+)
+(out / "native_strings.expected").write_bytes(b"".join(expected for _, expected in literals))
+PYTHON
+"$ns" build --exe "$tmp/native_strings.ns" -o "$tmp/native_strings.bin" >/dev/null
+"$tmp/native_strings.bin" > "$tmp/native_strings.out"
+if ! cmp -s "$tmp/native_strings.expected" "$tmp/native_strings.out"; then
+    printf '%s\n' 'FAIL: generated native string literals did not round-trip byte for byte.' >&2
+    exit 1
+fi
+"$ns" "$object_flag" --strtab "$tmp/native_strings.c" -o "$tmp/native_strings.o" "$tmp/native_strings.ns" >/dev/null
+cc -std=c17 -Werror=trigraphs -fsyntax-only "$tmp/native_strings.c"
+printf '%s\n' 'PASS: generated native string literals round-trip byte for byte and compile as C17.'
 
 # Image structs contain array handles in SSA; both compiled backends must
 # translate them to C pixel pointers at the FFI boundary, preserving bytes.
