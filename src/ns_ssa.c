@@ -4593,6 +4593,118 @@ ns_str ns_ssa_assert_loc(ns_ssa_module *m, ns_ssa_inst *inst) {
     return ns_str_range(data, n);
 }
 
+typedef struct ns_native_strtab_slot {
+    u64 hash;
+    i32 id_plus_one;
+} ns_native_strtab_slot;
+
+typedef struct ns_native_strtab {
+    char **strings;
+    i32 *lengths;
+    ns_native_strtab_slot *slots;
+    szt capacity;
+} ns_native_strtab;
+
+static void ns_native_strtab_grow(ns_native_strtab *tab) {
+    szt capacity = tab->capacity ? tab->capacity * 2 : 16;
+    ns_native_strtab_slot *slots = ns_malloc(capacity * sizeof(*slots));
+    memset(slots, 0, capacity * sizeof(*slots));
+    for (szt i = 0; i < tab->capacity; ++i) {
+        ns_native_strtab_slot slot = tab->slots[i];
+        if (!slot.id_plus_one) continue;
+        szt index = (szt)slot.hash & (capacity - 1);
+        while (slots[index].id_plus_one) index = (index + 1) & (capacity - 1);
+        slots[index] = slot;
+    }
+    ns_free(tab->slots);
+    tab->slots = slots;
+    tab->capacity = capacity;
+}
+
+// Takes ownership of value. Append order determines IDs, including after a
+// grow. The index stays at most half full so every probe reaches an empty slot.
+static i32 ns_native_strtab_intern(ns_native_strtab *tab, ns_str value) {
+    szt count = ns_array_length(tab->strings);
+    if (count >= tab->capacity / 2) ns_native_strtab_grow(tab);
+    u64 hash = 14695981039346656037ULL;
+    for (i32 i = 0; i < value.len; ++i) {
+        hash = (hash ^ (u8)value.data[i]) * 1099511628211ULL;
+    }
+    szt mask = tab->capacity - 1;
+    szt index = (szt)hash & mask;
+    while (tab->slots[index].id_plus_one) {
+        i32 id = tab->slots[index].id_plus_one - 1;
+        if (tab->slots[index].hash == hash && tab->lengths[id] == value.len &&
+            memcmp(tab->strings[id], value.data, (szt)value.len) == 0) {
+            ns_str_free(value);
+            return id;
+        }
+        index = (index + 1) & mask;
+    }
+    ns_array_push(tab->strings, (char *)value.data);
+    ns_array_push(tab->lengths, value.len);
+    tab->slots[index] = (ns_native_strtab_slot){hash, (i32)count + 1};
+    return (i32)count;
+}
+
+void ns_ssa_native_strtab(ns_ssa_module *m, char ***strings, i32 **lengths, i32 *count) {
+    ns_native_strtab tab = {0};
+    ns_bool debug = getenv("NS_DEBUG_SESSION") != ns_null;
+    for (i32 i = 0, nf = (i32)ns_array_length(m->fns); i < nf; ++i) {
+        ns_ssa_fn *fn = &m->fns[i];
+        for (i32 j = 0, ni = (i32)ns_array_length(fn->insts); j < ni; ++j) {
+            ns_ssa_inst *inst = &fn->insts[j];
+            inst->debug_location = -1;
+            if (debug || inst->op == NS_SSA_OP_ASSERT) {
+                ns_str loc = ns_ssa_assert_loc(m, inst);
+                i32 id = loc.len > 0 ? ns_native_strtab_intern(&tab, loc) : -1;
+                if (debug) inst->debug_location = id;
+                if (inst->op == NS_SSA_OP_ASSERT) inst->c = id;
+            }
+            if (inst->op == NS_SSA_OP_CONST && ns_type_is(inst->type, NS_TYPE_STRING)) {
+                inst->c = ns_native_strtab_intern(&tab, ns_str_unescape(inst->name));
+            }
+        }
+    }
+    ns_free(tab.slots);
+    *strings = tab.strings;
+    *lengths = tab.lengths;
+    *count = (i32)ns_array_length(tab.strings);
+}
+
+ns_return_bool ns_ssa_write_native_strtab(ns_str path, char **strings, const i32 *lens, i32 n) {
+    ns_code_loc loc = {.f = path};
+    FILE *f = fopen(path.data, "w");
+    if (!f) return ns_return_error(bool, loc, NS_ERR_RUNTIME, "failed to open native string table");
+    fprintf(f, "void ns_rt_set_strtab(const char **tab, const int *lens, int n);\n");
+    fprintf(f, "static const char *ns_rt_strtab_data[] = {\n");
+    if (n == 0) fprintf(f, "    \"\"\n");
+    // Three-digit octal escapes keep following ASCII digits separate.
+    for (i32 i = 0; i < n; ++i) {
+        fprintf(f, "    \"");
+        for (i32 k = 0; k < lens[i]; ++k) {
+            unsigned char ch = (unsigned char)strings[i][k];
+            if (ch == '\\' || ch == '"' || ch == '?') fprintf(f, "\\%c", ch);
+            else if (ch == '\n') fputs("\\n", f);
+            else if (ch == '\t') fputs("\\t", f);
+            else if (ch < 32 || ch > 126) fprintf(f, "\\%03o", ch);
+            else fputc(ch, f);
+        }
+        fprintf(f, "\",\n");
+    }
+    fprintf(f, "};\nstatic const int ns_rt_strlen_data[] = {");
+    if (n == 0) fprintf(f, "0");
+    for (i32 i = 0; i < n; ++i) fprintf(f, "%s%d", i ? ", " : "", lens[i]);
+    fprintf(f, "};\n");
+    fprintf(f, "static void ns_rt_strtab_ctor(void) __attribute__((constructor));\n");
+    fprintf(f, "static void ns_rt_strtab_ctor(void) { ns_rt_set_strtab(ns_rt_strtab_data, ns_rt_strlen_data, %d); }\n", n);
+    ns_bool failed = ferror(f) != 0;
+    if (fclose(f) != 0 || failed) {
+        return ns_return_error(bool, loc, NS_ERR_RUNTIME, "failed to write native string table");
+    }
+    return ns_return_ok(bool, true);
+}
+
 ns_return_ptr ns_ssa_build(ns_ast_ctx *ctx) {
     return ns_ssa_build_with_runtime_paths(ctx, ns_str_null, ns_str_null, ns_str_null);
 }

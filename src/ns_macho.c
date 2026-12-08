@@ -215,6 +215,10 @@ ns_return_bool ns_macho_emit_object(ns_ssa_module *ssa, ns_str output_path) {
 }
 
 ns_return_bool ns_macho_emit_object_ex(ns_ssa_module *ssa, ns_str output_path, ns_bool embed_main, ns_str platform) {
+    return ns_macho_emit_object_with_strtab(ssa, output_path, embed_main, platform, ns_str_null);
+}
+
+ns_return_bool ns_macho_emit_object_with_strtab(ns_ssa_module *ssa, ns_str output_path, ns_bool embed_main, ns_str platform, ns_str strtab_path) {
     if (!ssa) {
         return ns_return_error(bool, ns_code_loc_nil, NS_ERR_SYNTAX, "null ssa module");
     }
@@ -228,6 +232,13 @@ ns_return_bool ns_macho_emit_object_ex(ns_ssa_module *ssa, ns_str output_path, n
     }
 
     ns_aarch_module_bin *aarch = aarch_ret.r;
+    if (!ns_str_is_empty(strtab_path)) {
+        ns_return_bool written = ns_ssa_write_native_strtab(strtab_path, aarch->strtab, aarch->strlens, aarch->nstr);
+        if (ns_return_is_error(written)) {
+            ns_aarch_free(aarch);
+            return written;
+        }
+    }
     i32 nfns = (i32)ns_array_length(aarch->fns);
     if (nfns == 0) {
         ns_aarch_free(aarch);

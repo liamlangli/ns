@@ -1631,26 +1631,6 @@ static ns_aarch_fn_bin ns_aarch_lower_fn(ns_ssa_module *ssa, ns_ssa_fn *fn, ns_b
     return (ns_aarch_fn_bin){.name = fn->name, .text = c.text, .call_fixups = c.call_fixups};
 }
 
-/* Index of `value` in the module string table, appending a copy when new. */
-static i32 ns_aarch_intern(ns_aarch_module_bin *m, ns_str value) {
-    for (i32 s = 0; s < m->nstr; ++s) {
-        if (m->strlens[s] == value.len &&
-            memcmp(m->strtab[s], value.data, (szt)value.len) == 0) {
-            return s;
-        }
-    }
-    i32 id = m->nstr;
-    m->strtab = realloc(m->strtab, sizeof(char *) * (szt)(id + 1));
-    m->strlens = realloc(m->strlens, sizeof(i32) * (szt)(id + 1));
-    char *copy = ns_malloc((szt)value.len + 1);
-    if (value.len > 0) memcpy(copy, value.data, (szt)value.len);
-    copy[value.len] = 0;
-    m->strtab[id] = copy;
-    m->strlens[id] = value.len;
-    m->nstr = id + 1;
-    return id;
-}
-
 /* ── public API ───────────────────────────────────────────────────────────── */
 ns_return_ptr ns_aarch_from_ssa(ns_ssa_module *ssa) {
     if (!ssa) {
@@ -1672,27 +1652,8 @@ ns_return_ptr ns_aarch_from_ssa(ns_ssa_module *ssa) {
     for (i32 i = 0, l = (i32)ns_array_length(ssa->fns); i < l; ++i) {
         if (ns_str_equals_STR(ssa->fns[i].name, "__module_init")) has_init = true;
         if (ns_str_equals_STR(ssa->fns[i].name, "main")) has_main = true;
-        for (i32 ii = 0, il = (i32)ns_array_length(ssa->fns[i].insts); ii < il; ++ii) {
-            ns_ssa_inst *inst = &ssa->fns[i].insts[ii];
-            inst->debug_location = -1;
-            if (getenv("NS_DEBUG_SESSION")) {
-                ns_str loc = ns_ssa_assert_loc(ssa, inst);
-                if (loc.len > 0) inst->debug_location = ns_aarch_intern(m, loc);
-                ns_str_free(loc);
-            }
-            if (inst->op == NS_SSA_OP_ASSERT) {
-                /* A failing assert reports its file:line from the string table. */
-                ns_str loc = ns_ssa_assert_loc(ssa, inst);
-                inst->c = loc.len > 0 ? ns_aarch_intern(m, loc) : -1;
-                ns_str_free(loc);
-                continue;
-            }
-            if (inst->op != NS_SSA_OP_CONST || !ns_type_is(inst->type, NS_TYPE_STRING)) continue;
-            ns_str value = ns_str_unescape(inst->name);
-            inst->c = ns_aarch_intern(m, value);
-            ns_str_free(value);
-        }
     }
+    ns_ssa_native_strtab(ssa, &m->strtab, &m->strlens, &m->nstr);
 
     i32 **gpu_last_uses = ns_compile_gpu_prepare(ssa);
     for (i32 i = 0, l = (i32)ns_array_length(ssa->fns); i < l; ++i) {
@@ -1758,7 +1719,7 @@ void ns_aarch_free(ns_aarch_module_bin *m) {
     }
     ns_array_free(m->fns);
     for (i32 i = 0; i < m->nstr; ++i) ns_free(m->strtab[i]);
-    free(m->strtab);
-    free(m->strlens);
+    ns_array_free(m->strtab);
+    ns_array_free(m->strlens);
     ns_free(m);
 }

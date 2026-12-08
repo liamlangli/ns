@@ -205,19 +205,19 @@ int main(void) {
     }
 
     const char *shadow_source =
-        "fn shadow_check() i32 {\n"
+        "fn shadow_check(limit: i32, skip: i32, outer: i32) i32 {\n"
         "    let total = 0\n"
-        "    for r in 0 to 4 { total += r }\n"
-        "    let x = 10\n"
-        "    for id in 0 to 4 {\n"
-        "        if id == 1 { continue }\n"
+        "    for r in 0 to limit { total += r }\n"
+        "    let x = outer\n"
+        "    for id in 0 to limit {\n"
+        "        if id == skip { continue }\n"
         "        let r = 0.5\n"
         "        let x = 1.5\n"
         "        if r > 0.0 && x > 1.0 { total += id }\n"
         "    }\n"
         "    return total + x\n"
         "}\n"
-        "fn main() i32 { return shadow_check() }\n";
+        "fn main() i32 { return shadow_check(4, 1, 10) }\n";
     ns_ast_ctx shadow_ctx = {0};
     parsed = ns_ast_parse(&shadow_ctx, ns_str_cstr((i8 *)shadow_source), ns_str_cstr("<ns_ssa_shadow_test>"));
     ns_expect(!ns_return_is_error(parsed) && parsed.r, "lexical shadow source parses.");
@@ -232,7 +232,11 @@ int main(void) {
             "node -e \"const fs=require('fs');const b=fs.readFileSync('/tmp/ns_ssa_shadow_test.wasm');"
             "if(!WebAssembly.validate(b))process.exit(1);const m=new WebAssembly.Module(b);"
             "const i=new WebAssembly.Instance(m,{});i.exports.__ns_init();"
-            "if(i.exports.main()!==21)process.exit(2);\"");
+            "if(i.exports.main()!==21)process.exit(2);"
+            "for(let n=0;n<=8;n++)for(let skip=-1;skip<=n;skip++)for(const outer of [-10,0,10]){"
+            "const expected=outer+n*(n-1)-(skip>=0&&skip<n?skip:0);"
+            "const actual=i.exports.shadow_check(n,skip,outer);"
+            "if(actual!==expected){console.error({n,skip,outer,expected,actual});process.exit(3);}}\"");
         ns_expect(shadow_status == 0, "lexical shadow Wasm validates and executes with outer bindings preserved.");
         remove(shadow_out.data);
         ns_ssa_module_free(module);
