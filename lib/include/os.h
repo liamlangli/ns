@@ -133,6 +133,9 @@ i32 os_process_stop(i32 pid);
 i32 os_launch_self(const char *arg);
 
 i32 os_share_file(const char *path);
+// Schedule a copy of a local image into the iOS photo library. Returns 1 when
+// queued, 0 when the path is invalid or the host has no Photos write API.
+i32 os_save_to_photos(const char *path);
 
 ns_bool os_git_embedded(void);
 ns_bool os_git_identity_import(const char *key, const char *passphrase);

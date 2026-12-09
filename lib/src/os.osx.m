@@ -208,4 +208,9 @@ i32 os_share_file(const char *path) {
     return 1;
 }
 
+i32 os_save_to_photos(const char *path) {
+    ns_unused(path);
+    return 0;
+}
+
 #endif
