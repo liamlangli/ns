@@ -3797,6 +3797,43 @@ void ui_flush_overlay(ui_renderer *r, ui_color_rgba *clear) {
     ui_flush(r, clear);
 }
 
+void ui_flush_to(ui_renderer *r, ui_color_rgba *clear, u32 texture, i32 width, i32 height, ns_bool load) {
+    if (!r || !r->gpu_ready || !texture || width <= 0 || height <= 0) {
+        if (r) {
+            r->vertex_count = 0;
+            r->command_count = 0;
+            r->draw_count = 0;
+        }
+        return;
+    }
+    f64 clear_r = 0.0, clear_g = 0.0, clear_b = 0.0, clear_a = 0.0;
+    if (!load && clear) {
+        clear_r = ui_clamp_f64(clear->r, 0.0, 1.0);
+        clear_g = ui_clamp_f64(clear->g, 0.0, 1.0);
+        clear_b = ui_clamp_f64(clear->b, 0.0, 1.0);
+        clear_a = ui_clamp_f64(clear->a, 0.0, 1.0);
+    }
+    static ui_flush_frame f;
+    memset(&f, 0, sizeof(f));
+    ui_preview_sync(r);
+    if (!ui_plan_draws(r, false, false)) return;
+    if (!ui_upload_storage(r, &f.clip_offset, &f.root_offset)) return;
+    f.width = width;
+    f.height = height;
+    if (r->rect.w > 0.0 && r->rect.h > 0.0) {
+        ui_upload_projections(r, (f64)width / r->rect.w, (f64)height / r->rect.h, f.projection_words);
+    }
+    f.pack = r->plan_msdf ? ui_font_pack(r, r->plan_zh) : r->font_pack;
+    u32 load_flags = load ? 1u : 0u; // GPU_LOAD_LOAD / GPU_LOAD_CLEAR for color0
+    gpu_pass_begin("ui export", texture, 0, 0, 0, 0, load_flags, clear_r, clear_g, clear_b, clear_a, 0.0);
+    ui_encode_draws(r, &f, 0, r->draw_count);
+    gpu_pass_end();
+    r->vertex_count = 0;
+    r->command_count = 0;
+    r->draw_count = 0;
+    ui_age_retired_buffers(r);
+}
+
 static u32 ui_pack_rgba01(f64 r, f64 g, f64 b, f64 a) {
     r = ui_clamp_f64(r, 0.0, 1.0); g = ui_clamp_f64(g, 0.0, 1.0);
     b = ui_clamp_f64(b, 0.0, 1.0); a = ui_clamp_f64(a, 0.0, 1.0);

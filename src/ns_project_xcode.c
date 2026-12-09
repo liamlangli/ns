@@ -1292,6 +1292,7 @@ static ns_bool ns_xcode_write_plist(const char *managed_root, const char *platfo
     // usage string would terminate the app at that call instead.
     if (!ns_xcode_buffer_append(&plist,
             "  <key>NSCameraUsageDescription</key><string>Capture video for on-device processing.</string>\n"
+            "  <key>NSPhotoLibraryAddUsageDescription</key><string>Save exported room photos to your library.</string>\n"
             "  <key>NSLocalNetworkUsageDescription</key><string>Connect to devices and services on the local network.</string>\n"
             // The service a Debug build advertises for `ns profiler --device`.
             "  <key>NSBonjourServices</key><array><string>_nsprofile._tcp</string></array>\n")) {

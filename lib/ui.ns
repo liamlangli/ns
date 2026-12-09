@@ -213,6 +213,12 @@ ref fn ui_flush(r: ref ui_renderer, clear: ui_color_rgba)
 // Alias used after scene submission; scene and widgets retain their ordering in
 // one renderer batch and land in the same frame command buffer.
 ref fn ui_flush_overlay(r: ref ui_renderer, clear: ui_color_rgba)
+// Encode the recorded commands into an existing RGBA render-target texture of
+// `width`×`height` pixels. Layout stays in the renderer's logical coordinates
+// and is projected into the texture the same way a screen flush uses the
+// drawable. When `load` is true the previous texture contents are kept and
+// `clear` is ignored, so text can composite over an already-drawn image.
+ref fn ui_flush_to(r: ref ui_renderer, clear: ui_color_rgba, texture: u32, width: i32, height: i32, load: bool)
 
 // Size of the safe drawing area, in logical points. This is the drawable minus
 // the device safe-area insets, so a UI laid out from (0, 0) to

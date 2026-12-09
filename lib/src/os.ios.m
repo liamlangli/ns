@@ -307,6 +307,16 @@ i32 os_share_file(const char *path) {
     });
     return 1;
 }
+i32 os_save_to_photos(const char *path) {
+    if (!path || !path[0]) return 0;
+    NSString *name = [NSString stringWithUTF8String:path];
+    if (!name || ![[NSFileManager defaultManager] fileExistsAtPath:name]) return 0;
+    UIImage *image = [UIImage imageWithContentsOfFile:name];
+    if (!image) return 0;
+    // Add-only Photos write; the usage string lives in the generated Info.plist.
+    UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil);
+    return 1;
+}
 void os_keep_awake(ns_bool enabled) {
     BOOL flag = enabled ? YES : NO;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -315,6 +325,7 @@ void os_keep_awake(ns_bool enabled) {
 }
 #else
 i32 os_share_file(const char *path) { ns_unused(path); return 0; }
+i32 os_save_to_photos(const char *path) { ns_unused(path); return 0; }
 #if TARGET_OS_IOS
 i32 os_dialog_file_begin(const char *title, i32 kind) { ns_unused(title); ns_unused(kind); return 0; }
 i32 os_dialog_prompt_begin(const char *title, const char *fields, i32 mask) { ns_unused(title); ns_unused(fields); ns_unused(mask); return 0; }

@@ -187,6 +187,12 @@ ref fn os_save_file_dialog(title: str, suggested_name: str) str
 // Returns 1 when scheduled, 0 when unsupported/invalid. Completion is user-owned.
 ref fn os_share_file(path: str) i32
 
+// Try to copy an existing local image into the system photo library (iOS).
+// Returns 1 when the write was scheduled, 0 when unsupported/invalid. The
+// Photos permission prompt appears on first use when the Info.plist carries
+// NSPhotoLibraryAddUsageDescription.
+ref fn os_save_to_photos(path: str) i32
+
 // Project/window helpers. Folder selection is native where the platform UI
 // backend supports it. os_launch_ns_project starts this interpreter again with
 // `run entry`, using `folder` as the child process working directory.
