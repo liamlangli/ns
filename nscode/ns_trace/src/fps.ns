@@ -1,0 +1,33 @@
+use std
+
+lit TRACE_FPS_WINDOW = 30
+lit TRACE_FPS_STALE_MS = 2000.0
+
+struct trace_fps {
+    intervals: [f64],
+    count: i32,
+    next: i32,
+    total: f64,
+    last: f64
+}
+
+fn trace_fps_record(meter: trace_fps, time_ms: f64) trace_fps {
+    let updated = meter
+    if meter.last < 0.0 {
+        updated.last = time_ms
+        return updated
+    }
+    let interval = time_ms - meter.last
+    if interval <= 0.0 { return meter }
+    updated.total = meter.total - meter.intervals[meter.next] + interval
+    updated.intervals[meter.next] = interval
+    updated.next = (meter.next + 1) % TRACE_FPS_WINDOW
+    updated.count = min(meter.count + 1, TRACE_FPS_WINDOW)
+    updated.last = time_ms
+    return updated
+}
+
+fn trace_fps_value(meter: trace_fps, time_ms: f64) f64 {
+    if meter.count == 0 || time_ms - meter.last >= TRACE_FPS_STALE_MS { return 0.0 }
+    return 1000.0 * (meter.count as f64) / meter.total
+}

@@ -1,0 +1,120 @@
+use shader
+use std
+
+fn test_filter_stage(stage: i32, width: i32, height: i32) {
+    for y in 0 to height {
+        for x in 0 to width {
+            shader_host_invocation(x, y, 0)
+            if stage == 0 { cs_reblur_prepass() }
+            if stage == 1 { cs_reblur_temporal() }
+            if stage == 2 { cs_reblur_history_fix() }
+            if stage == 3 { cs_reblur_resolve() }
+        }
+    }
+}
+
+fn main() {
+    let width = 8
+    let height = 8
+    let current = [f32](width * height * GUIDE_WORDS)
+    let history = [f32](width * height * HISTORY_WORDS)
+    let scratch = [f32](width * height * HISTORY_WORDS)
+    let next = [f32](width * height * HISTORY_WORDS)
+    let reflectance = [f32](width * height * 3)
+    let input = [f32](width * height * 4)
+    let output = [f32](width * height * 4)
+    let root = [f32](39)
+    root[3] = width as f32
+    root[4] = height as f32
+    root[27] = -1.0
+    root[35] = -1.0
+    root[36] = 1.0
+    let scale = 2.0 / ((height as f32) * TRACE_FOCAL)
+    for y in 0 to height {
+        for x in 0 to width {
+            let i = (y * width + x) * GUIDE_WORDS
+            current[i] = ((x as f32) + 0.5 - ((width as f32) * 0.5)) * scale
+            current[i + 1] = (((height as f32) * 0.5) - (y as f32) - 0.5) * scale
+            current[i + 2] = -1.0
+            current[i + 6] = 1.0
+            current[i + 7] = 0.5
+            current[i + 8] = 2.0
+            current[i + 9] = 2.0
+            current[i + 10] = 2.0
+            current[i + 11] = 0.2
+            current[i + 15] = 0.2
+            current[i + 16] = 0.5
+            current[i + 17] = 0.25
+            current[i + 18] = 0.125
+            current[i + 19] = 1.0
+        }
+    }
+    assert shader_host_bind(input, output, width, height)
+    assert shader_host_buffer(1, current)
+    assert shader_host_buffer(2, current)
+    assert shader_host_root(root)
+    assert shader_host_buffer(5, scratch)
+    test_filter_stage(0, width, height)
+    assert shader_host_buffer(3, scratch)
+    assert shader_host_buffer(4, history)
+    assert shader_host_buffer(5, next)
+    test_filter_stage(1, width, height)
+    assert next[4] == 1.0
+    root[22] = 1.0
+    assert shader_host_root(root)
+    assert shader_host_buffer(4, next)
+    assert shader_host_buffer(5, history)
+    test_filter_stage(1, width, height)
+    let sample = (4 * width + 4) * HISTORY_WORDS
+    assert history[sample + 4] > 1.5
+    assert shader_host_buffer(3, history)
+    assert shader_host_buffer(5, scratch)
+    test_filter_stage(2, width, height)
+    assert shader_host_buffer(3, scratch)
+    assert shader_host_buffer(4, reflectance)
+    test_filter_stage(3, width, height)
+    for i in 0 to width * height {
+        assert test_near(output[i * 4], 1.0)
+        assert test_near(output[i * 4 + 1], 0.5)
+        assert test_near(output[i * 4 + 2], 0.25)
+        assert output[i * 4 + 3] == 1.0
+    }
+
+    // Mobile submits separate row strips. The resolve of a later strip can
+    // read neighbors above it and must leave their output pixels untouched.
+    root[38] = 4.0
+    assert shader_host_root(root)
+    for i in 0 to output.len { output[i] = -1.0 }
+    test_filter_stage(3, width, 4)
+    for i in 0 to width * 4 { assert output[i * 4] == -1.0 }
+    for i in width * 4 to width * height { assert test_near(output[i * 4], 1.0) }
+    root[38] = 0.0
+
+    root[27] = 0.0
+    assert shader_host_root(root)
+    assert shader_host_buffer(4, history)
+    assert shader_host_buffer(5, next)
+    current[8] = 8.0
+    test_filter_stage(1, width, height)
+    assert next[0] == 8.0 && next[4] == 1.0
+    root[27] = 1.0
+    assert shader_host_root(root)
+    assert shader_host_buffer(4, next)
+    assert shader_host_buffer(5, history)
+    current[8] = 2.0
+    test_filter_stage(1, width, height)
+    assert history[0] == 5.0 && history[4] == 2.0
+    root[27] = 2.0
+    assert shader_host_root(root)
+    assert shader_host_buffer(4, history)
+    assert shader_host_buffer(5, next)
+    current[8] = 2.0
+    test_filter_stage(1, width, height)
+    assert next[0] == 4.0 && next[4] == 3.0
+    shader_host_release()
+    print("PASS: ReBLUR accumulation, history repair, and HDR remodulation\n")
+}
+
+fn test_near(a: f32, b: f32) bool {
+    return a > b - 0.0001 && a < b + 0.0001
+}

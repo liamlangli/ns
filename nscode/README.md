@@ -11,6 +11,7 @@ tools:
 - **`ns_tex/`** — the texture cooker used by `ns cook` and `ns patch`; it reads
   PNG/JPEG/EXR sources and emits GPU-ready atlases and compressed textures.
   See `ns_tex/README.md`.
+- **`ns_trace/`** — a real-time path tracer for Metal and WebGPU with Sponza, analytic geometry, and ReBLUR. See [ns_trace/README.md](ns_trace/README.md).
 - **`ns_vision/`** — a live desktop window dome written in Nano Script, used as
   a showcase for the desktop capture and GPU passes. See `ns_vision/README.md`.
 - **`nslang/`** — a VS Code extension providing syntax highlighting for `.ns`

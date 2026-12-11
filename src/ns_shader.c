@@ -549,6 +549,8 @@ static const ns_shader_builtin ns_shader_builtins[] = {
     {"shader_buffer_f16", "ns_read_f16", "ns_read_f16", "ns_read_f16", true},
     {"shader_buffer_bf16", "ns_read_bf16", "ns_read_bf16", "ns_read_bf16", true},
     {"shader_buffer_fp4", "ns_read_fp4", "ns_read_fp4", "ns_read_fp4", true},
+    {"f32_bits", "as_type<uint>", "floatBitsToUint", "asuint", true},
+    {"f32_from_bits", "as_type<float>", "uintBitsToFloat", "asfloat", true},
     {"fp4_bits", "fp4_bits", "fp4_bits", "fp4_bits", true},
     {"fp4_from_bits", "fp4_from_bits", "fp4_from_bits", "fp4_from_bits", true},
     {"shader_buffer_f32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
@@ -567,6 +569,8 @@ static const ns_shader_builtin *ns_shader_find_builtin(ns_str name) {
 
 static const char *ns_shader_builtin_name(const ns_shader_builtin *b, ns_shader_target t) {
     if (t == NS_SHADER_WGSL) {
+        if (strcmp(b->name, "f32_bits") == 0) return "bitcast<u32>";
+        if (strcmp(b->name, "f32_from_bits") == 0) return "bitcast<f32>";
         if (ns_str_equals(ns_str_cstr(b->name), ns_str_cstr("atan2"))) return "atan2";
         if (ns_str_equals(ns_str_cstr(b->name), ns_str_cstr("ddx"))) return "dpdx";
         if (ns_str_equals(ns_str_cstr(b->name), ns_str_cstr("ddy"))) return "dpdy";
@@ -797,6 +801,8 @@ static ns_type ns_shader_infer(ns_shader_emit *e, i32 i) {
         ns_str name = callee->primary_expr.token.val;
         const ns_shader_builtin *b = ns_shader_find_builtin(name);
         if (b) {
+            if (ns_str_equals_STR(name, "f32_bits")) return ns_type_u32;
+            if (ns_str_equals_STR(name, "f32_from_bits")) return ns_type_f32;
             if (ns_str_equals_STR(name, "fp4_bits")) return ns_type_u8;
             if (ns_str_equals_STR(name, "fp4_from_bits")) return ns_type_fp4;
             if (ns_str_starts_with(name, ns_str_cstr("shader_"))) {
@@ -3894,7 +3900,12 @@ static ns_return_bool ns_shader_host_vm_call(ns_vm *vm, ns_str name, ns_call *ca
             if (valid) _host.buffers[slot][index] = ns_eval_number_f32(vm, vm->symbol_stack[call->arg_offset + 2].val);
             call->ret = ns_nil;
         } else {
-            call->ret = (ns_value){.t = ns_type_f32, .f32 = valid ? _host.buffers[slot][index] : 0.0f};
+            f32 value = valid ? _host.buffers[slot][index] : 0.0f;
+            if (slot >= 0 && slot < 32 && _host.packed[slot] && index >= 0 &&
+                (szt)index < _host.buffer_lengths[slot]) {
+                memcpy(&value, &_host.packed[slot][index], sizeof(value));
+            }
+            call->ret = (ns_value){.t = ns_type_f32, .f32 = value};
         }
         return ns_return_ok(bool, true);
     }

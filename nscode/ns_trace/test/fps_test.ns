@@ -1,0 +1,21 @@
+use std
+
+fn main() {
+    let meter = trace_fps { [f64](TRACE_FPS_WINDOW), 0, 0, 0.0, -1.0 }
+    meter = trace_fps_record(meter, 0.0)
+    assert meter.count == 0
+    assert trace_fps_value(meter, 0.0) == 0.0
+    for i in 1 to 31 {
+        meter = trace_fps_record(meter, (i as f64) * 20.0)
+    }
+    assert meter.count == 30 && meter.total == 600.0
+    assert trace_fps_value(meter, 600.0) == 50.0
+
+    meter = trace_fps_record(meter, 700.0)
+    assert meter.count == 30 && meter.total == 680.0
+    assert trace_fps_value(meter, 700.0) == 30000.0 / 680.0
+    meter = trace_fps_record(meter, 700.0)
+    assert meter.count == 30 && meter.total == 680.0
+    assert trace_fps_value(meter, 2700.0) == 0.0
+    print("PASS: FPS rolling window, replacement, and stale readings\n")
+}

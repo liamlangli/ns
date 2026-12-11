@@ -1,0 +1,13 @@
+Crytek Sponza, © 2010 Frank Meinl / Crytek
+Inspired by Marko Dabrovic's original Sponza Atrium.
+
+Source: Morgan McGuire, Computer Graphics Archive, July 2017
+https://casual-effects.com/data/
+https://casual-effects.com/g3d/data10/common/model/crytek_sponza/sponza.zip
+
+Creative Commons Attribution 3.0 Unported
+https://creativecommons.org/licenses/by/3.0/
+
+McGuire corrected the OBJ export, cleaned the texture masks and adjusted the
+materials. Nano Script converted the mesh and base-color textures to GLB,
+then normalized the scene and packed the geometry, textures and BVH for WebGPU.

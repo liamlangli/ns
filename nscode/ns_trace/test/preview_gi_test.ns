@@ -1,0 +1,77 @@
+use shader
+use std
+use trace
+
+fn main() {
+    let width = 5
+    let height = 3
+    let albedo = float3 { 0.8, 0.3, 0.15 }
+    let triangles = [trace_primitive](1)
+    let left = float3 { -10.0, -10.0, 0.0 }
+    let right = float3 { 10.0, -10.0, 0.0 }
+    let top = float3 { 0.0, 10.0, 0.0 }
+    triangles[0] = trace_triangle(left, right, top, albedo, 0.5, 0.0)
+    let tree = trace_build(triangles, triangles.len, 1)
+    let packed = trace_pack_primitives(tree)
+    let binary_words = tree.node_count * TRACE_NODE_WORDS
+    let scene = [f32](binary_words + packed.len)
+    for i in 0 to binary_words { scene[i] = tree.nodes[i] }
+    for i in 0 to packed.len { scene[binary_words + i] = packed[i] }
+
+    let guide = [f32](width * height * PREVIEW_GUIDE_WORDS)
+    let input = [f32](width * height * 4)
+    let output = [f32](width * height * 4)
+    let root = [f32](39)
+    root[3] = width as f32
+    root[4] = height as f32
+    root[6] = binary_words as f32
+    root[9] = 2.0
+    root[23] = -1.0
+    root[26] = (binary_words + TRACE_PRIMITIVE_WORDS) as f32
+    root[30] = -1.0
+    root[31] = 1.0
+    assert shader_host_bind(input, output, width, height)
+    assert shader_host_buffer(0, scene)
+    assert shader_host_buffer(1, guide)
+    assert shader_host_root(root)
+    // Without direct light, the sky bounce must light both materials,
+    // including pixels without a bounce ray of their own.
+    for metal in 0 to 2 {
+        scene[binary_words + TRACE_PRIMITIVE_WORDS + 3] = metal as f32
+        scene[binary_words + 7] = 0.0
+        for y in 0 to height {
+            for x in 0 to width {
+                shader_host_invocation(x, y, 0)
+                cs_trace_preview()
+            }
+        }
+        for y in 0 to (height + 1) / 2 {
+            for x in 0 to (width + 1) / 2 {
+                shader_host_invocation(x, y, 0)
+                cs_trace_preview_gi()
+            }
+        }
+        for y in 0 to height {
+            for x in 0 to width {
+                shader_host_invocation(x, y, 0)
+                cs_trace_preview_resolve()
+                let pixel = (y * width + x) * 4
+                assert output[pixel] > albedo.x * 0.10
+                assert output[pixel + 1] > albedo.y * 0.10
+                assert output[pixel + 2] > albedo.z * 0.10
+                assert output[pixel + 3] == 1.0
+            }
+        }
+    }
+    let edge = preview_anchor(2, 1, width, height)
+    assert edge.x == 4 && edge.y == 2
+    let origin = float3 { 0.0, 0.0, 0.0 }
+    let normal = float3 { 0.0, 0.0, 1.0 }
+    let center = preview_surface { origin, normal, 2.0, -1.0 }
+    assert preview_weight(center, preview_surface { origin, normal, 2.0, -1.0 }, 24) == 1.0
+    assert preview_weight(center, preview_surface { origin, normal * -1.0, 2.0, -1.0 }, 24) == 0.0
+    assert preview_weight(center, preview_surface { normal, normal, 3.0, -1.0 }, 24) == 0.0
+    assert preview_weight(center, preview_surface { origin, normal, 2.0, 0.5 }, 24) == 0.0
+    shader_host_release()
+    print("PASS: sparse preview GI lights unsampled pixels and rejects unrelated surfaces\n")
+}

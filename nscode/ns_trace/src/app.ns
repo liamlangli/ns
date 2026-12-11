@@ -1,0 +1,354 @@
+use std
+use trace
+use view
+use gpu
+use os
+
+lit TRACE_SETTLED_SAMPLES = 64
+lit TRACE_MOBILE_PIXELS = 230400
+
+let trace_view: ref view = nil
+let trace_pipeline = 0u
+let prepass_pipeline = 0u
+let temporal_pipeline = 0u
+let repair_pipeline = 0u
+let resolve_pipeline = 0u
+let present_pipeline = 0u
+let present_state = 0u
+let trace_presented = false
+let scene_memory = 0ul
+let scene_primitive_base = 0
+let scene_wide_base = 0
+let scene_surface_base = 0
+let scene_atlas_base = 0
+let scene_material_base = 0
+let use_wide_bvh = true
+let light = float3 { 0.0, 0.0, 0.0 }
+let light_extent = 0.0
+let light_power = 0.0
+let trace_width = 0
+let trace_height = 0
+let trace_output = 0u
+let trace_mobile = false
+let last_guide = 0ul
+let guide_a = 0ul
+let guide_b = 0ul
+let history_a = 0ul
+let history_b = 0ul
+let prepass = 0ul
+let reflectance = 0ul
+let frame_number = 0
+let has_history = false
+let still_samples = 0
+let eye = float3 { 0.0, 0.0, 0.0 }
+let yaw = 0.0
+let pitch = 0.0
+let previous_eye = float3 { 0.0, 0.0, 0.0 }
+let previous_yaw = 0.0
+let previous_pitch = 0.0
+let last_x = 0.0
+let last_y = 0.0
+let dragging = false
+let last_frame_time: f64 = 0.0
+
+fn trace_release_frame() {
+    if trace_output != 0u { gpu_texture_destroy(trace_output) }
+    if guide_a != 0ul { gpu_free(guide_a) }
+    if guide_b != 0ul { gpu_free(guide_b) }
+    if history_a != 0ul { gpu_free(history_a) }
+    if history_b != 0ul { gpu_free(history_b) }
+    if prepass != 0ul { gpu_free(prepass) }
+    if reflectance != 0ul { gpu_free(reflectance) }
+    trace_output = 0u
+    guide_a = 0ul
+    guide_b = 0ul
+    history_a = 0ul
+    history_b = 0ul
+    prepass = 0ul
+    reflectance = 0ul
+    last_guide = 0ul
+    trace_width = 0
+    trace_height = 0
+    still_samples = 0
+    has_history = false
+}
+
+fn trace_resize(width: i32, height: i32) bool {
+    if width == trace_width && height == trace_height { return true }
+    gpu_wait_idle()
+    trace_release_frame()
+    let pixels = (width * height) as u64
+    let usage = (GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_WRITE) as u32
+    trace_output = gpu_texture_create(width, height, 1, GPU_PIXELFORMAT_RG11B10F, usage, 1, GPU_TEXTURE_2D, "ReBLUR HDR output")
+    if trace_output == 0u && gpu_shader_target() == "msl" {
+        trace_output = gpu_texture_create(width, height, 1, GPU_PIXELFORMAT_RGBA16F, usage, 1, GPU_TEXTURE_2D, "ReBLUR HDR fallback")
+    }
+    guide_a = gpu_malloc(pixels * ((GUIDE_WORDS * 4) as u64), GPU_MEM_DEVICE, "trace guides a")
+    guide_b = gpu_malloc(pixels * ((GUIDE_WORDS * 4) as u64), GPU_MEM_DEVICE, "trace guides b")
+    history_a = gpu_malloc(pixels * ((HISTORY_WORDS * 4) as u64), GPU_MEM_DEVICE, "ReBLUR history a")
+    history_b = gpu_malloc(pixels * ((HISTORY_WORDS * 4) as u64), GPU_MEM_DEVICE, "ReBLUR history b")
+    prepass = gpu_malloc(pixels * ((HISTORY_WORDS * 4) as u64), GPU_MEM_DEVICE, "ReBLUR prepass")
+    reflectance = gpu_malloc(pixels * 12ul, GPU_MEM_DEVICE, "trace reflectance")
+    if trace_output == 0u || guide_a == 0ul || guide_b == 0ul || history_a == 0ul || history_b == 0ul ||
+        prepass == 0ul || reflectance == 0ul {
+        trace_release_frame()
+        return false
+    }
+    trace_width = width
+    trace_height = height
+    has_history = false
+    return true
+}
+
+fn trace_camera_move(camera: trace_camera, forward: f32, side: f32, rise: f32, distance: f32) float3 {
+    let direction = camera.forward * forward + camera.right * side + float3 { 0.0, rise, 0.0 }
+    return camera.eye + direction * distance
+}
+
+fn trace_camera_input(window: ref view, time_ms: f64) {
+    let mouse_x = window.mouse_x as f32
+    let mouse_y = window.mouse_y as f32
+    if window.mouse_down && dragging {
+        yaw = yaw + (mouse_x - last_x) * 0.004
+        pitch = trace_clamp(pitch - (mouse_y - last_y) * 0.004, -1.39, 1.39)
+    }
+    last_x = mouse_x
+    last_y = mouse_y
+    dragging = window.mouse_down
+
+    let delta = trace_clamp(((time_ms - last_frame_time) * 0.001) as f32, 0.0, 0.1)
+    last_frame_time = time_ms
+    let forward = 0.0
+    let side = 0.0
+    let rise = 0.0
+    if view_is_key_pressed(window, 87) || view_is_key_pressed(window, 265) { forward = forward + 1.0 }
+    if view_is_key_pressed(window, 83) || view_is_key_pressed(window, 264) { forward = forward - 1.0 }
+    if view_is_key_pressed(window, 68) || view_is_key_pressed(window, 262) { side = side + 1.0 }
+    if view_is_key_pressed(window, 65) || view_is_key_pressed(window, 263) { side = side - 1.0 }
+    if view_is_key_pressed(window, 69) { rise = rise + 1.0 }
+    if view_is_key_pressed(window, 81) { rise = rise - 1.0 }
+    if view_take_key_press(window, 66) >= 0 {
+        use_wide_bvh = !use_wide_bvh
+        has_history = false
+    }
+    let camera = camera_basis(eye, yaw, pitch)
+    eye = trace_camera_move(camera, forward, side, rise, delta * 3.0)
+    let gesture = view_gesture(window)
+    if gesture.zoom_factor > 0.0 {
+        eye = eye + camera.forward * trace_clamp(((gesture.zoom_factor - 1.0) as f32) * 0.7, -0.2, 0.2)
+    }
+}
+
+fn trace_present_texture(texture: u32, width: i32, height: i32, texture_width: i32, texture_height: i32) {
+    let display = [texture as f32, width as f32, height as f32, texture_width as f32, texture_height as f32]
+    gpu_screen_pass_begin("trace present", 0.0, 0.0, 0.0, 1.0)
+    gpu_set_shader(present_pipeline)
+    gpu_set_state(present_state)
+    gpu_set_root_data(display, 20ul)
+    gpu_draw_vertices(0, 3, 1)
+    gpu_pass_end()
+    trace_presented = true
+}
+
+fn trace_present() {
+    trace_present_texture(trace_output, trace_width, trace_height, trace_width, trace_height)
+}
+
+fn trace_frame_root(output: u32, width: i32, height: i32, prior_samples: f32, history: bool, row: i32) [f32] {
+    let active = 0.0
+    if history { active = 1.0 }
+    let wide_base = -1.0
+    if use_wide_bvh { wide_base = scene_wide_base as f32 }
+    let camera = camera_basis(eye, yaw, pitch)
+    let previous = camera_basis(previous_eye, previous_yaw, previous_pitch)
+    return [
+        0.0, output as f32, 0.0, width as f32, height as f32, frame_number as f32,
+        scene_primitive_base as f32, eye.x, eye.y, eye.z, yaw, pitch,
+        previous_eye.x, previous_eye.y, previous_eye.z, previous_yaw, previous_pitch,
+        light.x, light.y, light.z, light_extent, light_power, active, wide_base,
+        scene_surface_base as f32, scene_atlas_base as f32, scene_material_base as f32, prior_samples,
+        camera.forward.x, camera.forward.y, camera.forward.z, camera.right.x, camera.right.z,
+        previous.forward.x, previous.forward.y, previous.forward.z, previous.right.x, previous.right.z,
+        row as f32,
+    ]
+}
+
+fn trace_dispatch_frame(width: i32, height: i32, present: bool) {
+    if trace_pipeline == 0u || width <= 0 || height <= 0 { return }
+    if !trace_resize(width, height) { return }
+
+    let moving = has_history && (eye.x != previous_eye.x || eye.y != previous_eye.y || eye.z != previous_eye.z ||
+        yaw != previous_yaw || pitch != previous_pitch)
+    if present && has_history && !moving && still_samples >= TRACE_SETTLED_SAMPLES {
+        trace_present()
+        gpu_commit()
+        return
+    }
+    if moving || !has_history { still_samples = 0 }
+    let prior_samples = -1.0
+    if !moving { prior_samples = still_samples as f32 }
+
+    // Keep the primary surface in place during progressive accumulation.
+    // A moving frame must write a different guide from the one it reprojects.
+    let current_guide = last_guide
+    if prior_samples <= 0.0 {
+        current_guide = guide_a
+        if last_guide == guide_a { current_guide = guide_b }
+    }
+    let previous_guide = last_guide
+    if previous_guide == 0ul { previous_guide = guide_b }
+    let current_history = history_a
+    let previous_history = history_b
+    if (frame_number % 2) != 0 {
+        current_history = history_b
+        previous_history = history_a
+    }
+    let root = trace_frame_root(trace_output, width, height, prior_samples, has_history, 0)
+    // All trace kernels guard the logical extent. Padding the grid keeps Metal
+    // in full SIMD groups even when the viewport has odd dimensions.
+    let grid_width = ((width + 7) / 8) * 8
+    let grid_height = ((height + 7) / 8) * 8
+
+    gpu_set_shader(trace_pipeline)
+    gpu_set_root_data(root, (root.len as u64) * 4ul)
+    gpu_set_storage_at(0, scene_memory)
+    gpu_set_storage_at(1, current_guide)
+    gpu_set_storage_at(4, reflectance)
+    let ray_label = "trace primary, shadow and bounce rays"
+    if prior_samples > 0.0 { ray_label = "trace shadow and bounce rays" }
+    gpu_dispatch(ray_label, grid_width, grid_height, 1)
+
+    if moving {
+        gpu_set_shader(prepass_pipeline)
+        gpu_set_storage_at(5, prepass)
+        gpu_dispatch("ReBLUR pre-pass", grid_width, grid_height, 1)
+    }
+
+    gpu_set_shader(temporal_pipeline)
+    gpu_set_storage_at(2, previous_guide)
+    gpu_set_storage_at(3, prepass)
+    gpu_set_storage_at(4, previous_history)
+    gpu_set_storage_at(5, current_history)
+    gpu_dispatch("ReBLUR temporal accumulation", grid_width, grid_height, 1)
+
+    let resolved_history = current_history
+    if prior_samples < 3.0 {
+        gpu_set_shader(repair_pipeline)
+        gpu_set_storage_at(3, current_history)
+        gpu_set_storage_at(5, prepass)
+        gpu_dispatch("ReBLUR disocclusion repair", grid_width, grid_height, 1)
+        resolved_history = prepass
+    }
+
+    gpu_set_shader(resolve_pipeline)
+    gpu_set_storage_at(3, resolved_history)
+    gpu_set_storage_at(4, reflectance)
+    gpu_dispatch("ReBLUR spatial resolve and remodulation", grid_width, grid_height, 1)
+
+    if present { trace_present() }
+    gpu_commit()
+
+    last_guide = current_guide
+    previous_eye = eye
+    previous_yaw = yaw
+    previous_pitch = pitch
+    frame_number = (frame_number + 1) % 65536
+    if !moving && still_samples < 65535 { still_samples = still_samples + 1 }
+    has_history = true
+}
+
+fn trace_render(time_ms: f64, width: i32, height: i32) {
+    if width <= 0 || height <= 0 { return }
+    trace_camera_input(trace_view, time_ms)
+    let scale = trace_min(0.75, trace_min(960.0 / (width as f32), 540.0 / (height as f32)))
+    if trace_mobile {
+        let area = (width as f64) * (height as f64)
+        scale = trace_min(scale, sqrt((TRACE_MOBILE_PIXELS as f64) / area) as f32)
+    }
+    let render_width = trace_max(1.0, (width as f32) * scale) as i32
+    let render_height = trace_max(1.0, (height as f32) * scale) as i32
+    trace_dispatch_frame(render_width, render_height, true)
+}
+
+fn trace_create_present_pipeline() {
+    present_pipeline = gpu_shader_graphics(vs_trace_present, fs_trace_present).resource_id
+    present_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, 0, 0, false, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
+    assert present_pipeline != 0u && present_state != 0u
+}
+
+fn trace_create_pipelines(present: bool) {
+    trace_pipeline = gpu_shader_compute(cs_trace_radiance).resource_id
+    prepass_pipeline = gpu_shader_compute(cs_reblur_prepass).resource_id
+    temporal_pipeline = gpu_shader_compute(cs_reblur_temporal).resource_id
+    repair_pipeline = gpu_shader_compute(cs_reblur_history_fix).resource_id
+    resolve_pipeline = gpu_shader_compute(cs_reblur_resolve).resource_id
+    if present { trace_create_present_pipeline() }
+    assert trace_pipeline != 0u && prepass_pipeline != 0u && temporal_pipeline != 0u && repair_pipeline != 0u && resolve_pipeline != 0u
+
+}
+
+fn trace_apply_scene(info: trace_cache_info) {
+    scene_wide_base = info.binary_words
+    scene_primitive_base = info.binary_words + info.wide_words
+    scene_material_base = info.material_base
+    scene_surface_base = info.surface_base
+    scene_atlas_base = info.atlas_base
+    light = info.light
+    light_extent = info.light_extent
+    light_power = info.light_power
+    eye = info.camera
+    yaw = info.yaw
+    print(`{info.name}: {info.primitives} primitives, {info.binary_words / TRACE_NODE_WORDS} binary nodes, {info.wide_words / TRACE_WIDE_WORDS} BVH4 nodes\n`)
+}
+
+fn trace_upload_scene(scene: trace_scene_buffers) {
+    let info = scene.info
+    let size = (trace_buffer_words(scene) as u64) * 4ul
+    scene_memory = gpu_malloc(size, GPU_MEM_SHARED, "trace scene")
+    assert scene_memory != 0ul
+    gpu_write(scene_memory, scene.tree.nodes, (info.binary_words as u64) * 4ul)
+    gpu_write(scene_memory + (info.binary_words as u64) * 4ul, scene.wide.nodes, (info.wide_words as u64) * 4ul)
+    gpu_write(scene_memory + ((info.binary_words + info.wide_words) as u64) * 4ul, scene.packed, (scene.packed.len as u64) * 4ul)
+    if scene.atlas_words > 0 {
+        gpu_write(scene_memory + (info.surface_base as u64) * 4ul, scene.surfaces, (scene.surfaces.len as u64) * 4ul)
+        gpu_write(scene_memory + (info.atlas_base as u64) * 4ul, scene.atlas, (scene.atlas_words as u64) * 4ul)
+    }
+    trace_apply_scene(info)
+}
+
+fn trace_upload_cache(path: str) bool {
+    let file_size = os_file_size(path)
+    if file_size <= (TRACE_CACHE_FOOTER_BYTES as i64) || file_size > (TRACE_CACHE_LIMIT as i64) { return false }
+    let bytes = [u8](file_size as i32)
+    if os_read_file_bytes(path, bytes, bytes.len) != file_size { return false }
+    let info = trace_read_cache(bytes)
+    if info.primitives == 0 { return false }
+    let size = (bytes.len - TRACE_CACHE_FOOTER_BYTES) as u64
+    scene_memory = gpu_malloc(size, GPU_MEM_SHARED, "trace scene cache")
+    assert scene_memory != 0ul
+    gpu_write(scene_memory, bytes, size)
+    trace_apply_scene(info)
+    return true
+}
+
+fn trace_start() bool {
+    trace_mobile = os_platform() == OS_PLATFORM_IOS || os_env("NS_MOBILE") == "1"
+    trace_view = view_create("ns trace", 1024, 640)
+    if !gpu_request_device(trace_view) {
+        print("ns trace requires a Metal or WebGPU device\n")
+        return false
+    }
+    if trace_mobile && gpu_shader_target() == "wgsl" {
+        trace_create_present_pipeline()
+    } else {
+        trace_create_pipelines(true)
+    }
+    if trace_upload_cache("assets/sponza.trace") {
+        view_set_title(trace_view, "ns trace — Sponza")
+    } else {
+        let scene = scene_load_glb("assets/sponza.glb")
+        trace_upload_scene(trace_build_scene(scene, 1))
+        view_set_title(trace_view, `ns trace — {scene.name}`)
+    }
+    return true
+}

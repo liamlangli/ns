@@ -48,7 +48,21 @@ A custom shell can call `boot(wasmURL, { prepare, wasmCache })` from
 the module and its browser backends initialize. A promise returned by
 `prepare` must resolve before `__ns_init` and `main` run. `wasmCache` is the
 Fetch request cache mode for the module and defaults to `"no-store"`. A shell
-with versioned URLs can pass `"default"` to use ordinary HTTP caching.
+with versioned URLs can pass `"default"` to use ordinary HTTP caching. Pass
+`env` as a map of string values to expose configuration to the program via
+`os_env`.
+
+Entries in `assets` can be URL strings or gzip descriptors of the form
+`{ url, path, gzipBytes }`. A descriptor streams a gzip file from `url`,
+checks that the decoded size matches `gzipBytes`, and exposes the decoded
+file at `path`. Asset progress counts bytes transferred from the URL. Use
+`assetCache: "force-cache"` for URLs that change with the file contents.
+
+`maxPixelRatio` caps the canvas backing size relative to its CSS size.
+For a GPU-bound app, `paceGPU: true` waits for submitted GPU work to finish
+before running another frame. If the module exports
+`fn gpu_frame_time(ms: f64)`, it receives elapsed time from the start of
+the submitted frame through GPU queue completion.
 
 The Wasm module carries the standard `sourceMappingURL` custom section pointing
 to its sibling Source Map v3 file. Generated columns are absolute byte offsets

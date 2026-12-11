@@ -25,7 +25,7 @@ const source = (answer = 84) => `use std
 use view
 use gpu
 struct point { x: i32, y: i32 }
-struct box { p: point, name: str, values: [i32] }
+struct box { p: point, name: str, values: [i32], points: [point] }
 let global_counter = 40
 let browser_view = view_create("Wasm test", 640, 360)
 fn touch(q: point) i32 {
@@ -44,14 +44,17 @@ fn answer() i32 {
     p2.x = 100
     let touched = touch(p)
     let shared = [7, 8]
-    let box1 = box { p: p, name: text, values: shared }
+    let points = [point](1)
+    points[0] = p
+    let box1 = box { p: p, name: text, values: shared, points: points }
     let box2 = box1
     box2.p.x = 70
     box2.values[0] = 9
+    box2.points[0] = point { 17, 23 }
     global_counter = global_counter + 1
     return p.x + p.y + global_counter + values.len - 3 + text.len - 4 + text[0] - 119 +
         p.x - 6 + p2.x - 100 + touched - 99 + box1.p.x - 6 + box2.p.x - 70 +
-        box1.name.len - 4 + box1.values[0] - 9
+        box1.name.len - 4 + box1.values[0] - 9 + box1.points.len - 1 + box1.points[0].x - 17
 }
 fn string_ops() i32 {
     let joined = "nano" + "script"

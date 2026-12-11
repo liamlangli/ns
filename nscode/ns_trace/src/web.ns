@@ -1,0 +1,54 @@
+use std
+use ui
+use view
+
+let web_fps_ui: ref ui_renderer = nil
+let web_fps_meter = trace_fps { [f64](TRACE_FPS_WINDOW), 0, 0, 0.0, -1.0 }
+let web_fps_refresh: f64 = 0.0
+let web_fps_width = 0
+let web_fps_height = 0
+
+fn main() {
+    if !trace_start() { return }
+    if trace_mobile { use_wide_bvh = false }
+    web_fps_ui = ui_renderer_create(trace_view)
+}
+
+fn trace_web_fps(time_ms: f64, width: i32, height: i32) {
+    if trace_presented { web_fps_meter = trace_fps_record(web_fps_meter, time_ms) }
+    if time_ms < web_fps_refresh && width == web_fps_width && height == web_fps_height { return }
+    web_fps_refresh = time_ms + 250.0
+    web_fps_width = width
+    web_fps_height = height
+
+    let fps = trace_fps_value(web_fps_meter, time_ms)
+    let tenths = (fps * 10.0 + 0.5) as i32
+    let label = `{tenths / 10}.{tenths % 10} FPS`
+    if web_fps_meter.count == 0 { label = "-- FPS" }
+    let font = 14.0
+    let box_height = 26.0
+    let box_width = ui_text_width(web_fps_ui, label, font, UI_FONT_MONO) + 16.0
+    let x = ((ui_canvas_width(web_fps_ui) as f64) - box_width) - 8.0
+    let y = 8.0
+    ui_begin_frame(web_fps_ui)
+    ui_fill_rect(web_fps_ui, x, y, box_width, box_height, 0xc4000000u, 0.0)
+    let text_y = ui_text_v_center_y(web_fps_ui, y, box_height, font, UI_FONT_MONO)
+    ui_draw_text(web_fps_ui, x + 8.0, text_y, label, font, 0xffffffffu, UI_FONT_MONO)
+    ui_flush_overlay(web_fps_ui, ui_color_rgba { 0.0, 0.0, 0.0, 0.0 })
+}
+
+fn frame(time_ms: f64, width: i32, height: i32) {
+    if present_pipeline == 0u { return }
+    trace_presented = false
+    if trace_mobile {
+        trace_web_render(time_ms, width, height)
+    } else {
+        trace_render(time_ms, width, height)
+    }
+    trace_web_fps(time_ms, width, height)
+    view_input_reset(trace_view)
+}
+
+fn gpu_frame_time(ms: f64) {
+    trace_web_frame_time(ms)
+}

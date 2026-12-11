@@ -1,0 +1,506 @@
+use gpu
+use shader
+use trace
+
+lit GUIDE_WORDS = 20
+lit HISTORY_WORDS = 12
+lit TRACE_FOCAL = 1.45
+
+struct scene_hit {
+    index: i32,
+    distance: f32,
+    u: f32,
+    v: f32
+}
+
+struct trace_camera {
+    eye: float3,
+    forward: float3,
+    right: float3,
+    up: float3
+}
+
+fn camera_basis(eye: float3, yaw: f32, pitch: f32) trace_camera {
+    let cosine = cos(pitch as f64) as f32
+    let forward = float3 { (sin(yaw as f64) as f32) * cosine, sin(pitch as f64) as f32, -(cos(yaw as f64) as f32) * cosine }
+    let right = normalize(cross(forward, float3 { 0.0, 1.0, 0.0 }))
+    return trace_camera { eye, forward, right, cross(right, forward) }
+}
+
+fn trace_scene_vector(offset: i32) float3 {
+    return float3 {
+        shader_buffer_f32(0, offset),
+        shader_buffer_f32(0, offset + 1),
+        shader_buffer_f32(0, offset + 2)
+    }
+}
+
+fn trace_scene_primitive(offset: i32, index: i32) trace_primitive {
+    let material = (shader_root_f32(26) as i32) + index * TRACE_MATERIAL_WORDS
+    return trace_primitive {
+        trace_scene_vector(offset), trace_scene_vector(offset + 4), trace_scene_vector(offset + 8),
+        trace_scene_vector(material), shader_buffer_f32(0, offset + 7),
+        shader_buffer_f32(0, material + 3), shader_buffer_f32(0, offset + 3) as i32
+    }
+}
+
+fn trace_surface_offset(geometry: i32) i32 {
+    let original = shader_buffer_f32(0, geometry + 11) as i32
+    return (shader_root_f32(24) as i32) + original * TRACE_SURFACE_WORDS
+}
+
+fn trace_texture_word(surface: i32, tile: i32, u: f32, v: f32) u32 {
+    let w = 1.0 - u - v
+    let s = shader_buffer_f32(0, surface) * w + shader_buffer_f32(0, surface + 2) * u + shader_buffer_f32(0, surface + 4) * v
+    let t = shader_buffer_f32(0, surface + 1) * w + shader_buffer_f32(0, surface + 3) * u + shader_buffer_f32(0, surface + 5) * v
+    let size = TRACE_ATLAS_SIZE as f32
+    let x = min(TRACE_ATLAS_SIZE - 1, ((s - (floor(s as f64) as f32)) * size) as i32)
+    let y = min(TRACE_ATLAS_SIZE - 1, ((t - (floor(t as f64) as f32)) * size) as i32)
+    let atlas = shader_root_f32(25) as i32
+    return trace_word(atlas + ((tile - 1) * TRACE_ATLAS_SIZE + y) * TRACE_ATLAS_SIZE + x)
+}
+
+fn trace_alpha_pass(geometry: i32, result: trace_candidate) bool {
+    if shader_root_f32(25) == 0.0 { return true }
+    let offset = trace_surface_offset(geometry)
+    if shader_buffer_f32(0, offset + 7) < 0.5 { return true }
+    let tile = shader_buffer_f32(0, offset + 6) as i32
+    if tile <= 0 { return true }
+    return (trace_texture_word(offset, tile, result.u, result.v) >> 24u) >= 128u
+}
+
+fn trace_base_color(geometry: i32, hit: scene_hit, material: trace_primitive) float3 {
+    if shader_root_f32(25) == 0.0 { return material.color }
+    let offset = trace_surface_offset(geometry)
+    let tile = shader_buffer_f32(0, offset + 6) as i32
+    if tile <= 0 { return material.color }
+    let word = trace_texture_word(offset, tile, hit.u, hit.v)
+    let encoded = float3 { (word & 255u) as f32, ((word >> 8u) & 255u) as f32, ((word >> 16u) & 255u) as f32 } * (1.0 / 255.0)
+    return float3 { trace_srgb(encoded.x), trace_srgb(encoded.y), trace_srgb(encoded.z) }
+}
+
+fn trace_srgb(value: f32) f32 {
+    if value <= 0.04045 { return value / 12.92 }
+    return pow(((value + 0.055) / 1.055) as f64, 2.4) as f32
+}
+
+fn trace_scene_intersect(ray: trace_ray, geometry: i32) trace_candidate {
+    let a = trace_scene_vector(geometry)
+    let b = trace_scene_vector(geometry + 4)
+    let c = trace_scene_vector(geometry + 8)
+    let kind = shader_buffer_f32(0, geometry + 3) as i32
+    return trace_primitive_hit(ray, trace_primitive { a, b, c, float3 { 0.0, 0.0, 0.0 }, 0.0, 0.0, kind })
+}
+
+fn trace_scene_bounds(node: i32) trace_bounds {
+    let offset = node * TRACE_NODE_WORDS
+    return trace_bounds { trace_scene_vector(offset), trace_scene_vector(offset + 3) }
+}
+
+fn trace_binary_cast(input: trace_ray, prim_base: i32, any_hit: bool) scene_hit {
+    let ray = input
+    let inverse = trace_inverse(ray.direction)
+    let pending = [i32](32)
+    let top = 0
+    let node = 0
+    let best = scene_hit { -1, ray.maximum, 0.0, 0.0 }
+    if trace_bounds_entry(ray, inverse, trace_scene_bounds(node)) == TRACE_INFINITY { return best }
+    loop true {
+        let offset = node * TRACE_NODE_WORDS
+        let first = shader_buffer_f32(0, offset + 6) as i32
+        let second = shader_buffer_f32(0, offset + 7) as i32
+        if second < 0 {
+            for i in first to first - second {
+                let geometry = prim_base + i * TRACE_PRIMITIVE_WORDS
+                let result = trace_scene_intersect(ray, geometry)
+                if result.distance < ray.maximum && trace_alpha_pass(geometry, result) {
+                    best = scene_hit { i, result.distance, result.u, result.v }
+                    if any_hit { return best }
+                    ray.maximum = result.distance
+                }
+            }
+        } else {
+            let near = first
+            let far = second
+            let near_t = trace_bounds_entry(ray, inverse, trace_scene_bounds(first))
+            let far_t = trace_bounds_entry(ray, inverse, trace_scene_bounds(second))
+            if far_t < near_t {
+                near = second
+                far = first
+                let saved = near_t
+                near_t = far_t
+                far_t = saved
+            }
+            if near_t < ray.maximum {
+                if far_t < ray.maximum {
+                    pending[top] = far
+                    top = top + 1
+                }
+                node = near
+                continue
+            }
+        }
+        if top == 0 { break }
+        top = top - 1
+        node = pending[top]
+    }
+    return best
+}
+
+fn trace_word(index: i32) u32 {
+    return f32_bits(shader_buffer_f32(0, index))
+}
+
+fn trace_quant_select(bit: u32, when_clear: f32, when_set: f32) f32 {
+    let mask: u32 = 0u - bit
+    return f32_from_bits((f32_bits(when_clear) & ~mask) | (f32_bits(when_set) & mask))
+}
+
+fn trace_quant_slab(relative: f32, inverse: f32, step: f32, low: u32, high: u32) float2 {
+    let low_plane = relative + (low as f32) * step
+    let high_plane = relative + (high as f32) * step
+    let parallel = (inverse == 0.0) as u32
+    let outside = ((low_plane > 0.0) as u32) | ((high_plane < 0.0) as u32)
+    let a = low_plane * inverse
+    let b = high_plane * inverse
+    let parallel_low = trace_quant_select(outside, -TRACE_INFINITY, TRACE_INFINITY)
+    let parallel_high = -parallel_low
+    return float2 { trace_quant_select(parallel, min(a, b), parallel_low), trace_quant_select(parallel, max(a, b), parallel_high) }
+}
+
+struct trace_quant_node {
+    relative: float3,
+    step: float3,
+    low_x: u32,
+    low_y: u32,
+    low_z: u32,
+    high_x: u32,
+    high_y: u32,
+    high_z: u32
+}
+
+fn trace_wide_load(offset: i32, ray: trace_ray) trace_quant_node {
+    let exponents = trace_word(offset + 3)
+    let step = float3 {
+        trace_quant_step(exponents & 255u), trace_quant_step((exponents >> 8u) & 255u),
+        trace_quant_step((exponents >> 16u) & 255u)
+    }
+    return trace_quant_node { trace_scene_vector(offset) - ray.origin, step,
+        trace_word(offset + 4), trace_word(offset + 5), trace_word(offset + 6),
+        trace_word(offset + 7), trace_word(offset + 8), trace_word(offset + 9) }
+}
+
+fn trace_wide_key(node: trace_quant_node, slot: u32, ray: trace_ray, inverse: float3) u32 {
+    let shift = slot * 8u
+    let x = trace_quant_slab(node.relative.x, inverse.x, node.step.x, (node.low_x >> shift) & 255u, (node.high_x >> shift) & 255u)
+    let y = trace_quant_slab(node.relative.y, inverse.y, node.step.y, (node.low_y >> shift) & 255u, (node.high_y >> shift) & 255u)
+    let z = trace_quant_slab(node.relative.z, inverse.z, node.step.z, (node.low_z >> shift) & 255u, (node.high_z >> shift) & 255u)
+    let entry = trace_max(ray.minimum, trace_max(x.x, trace_max(y.x, z.x)))
+    let exit = trace_min(x.y, trace_min(y.y, z.y))
+    if entry > exit || entry >= ray.maximum { return TRACE_WIDE_SKIP }
+    return (f32_bits(entry) & 0xfffffffcu) | slot
+}
+
+struct trace_key_pair {
+    low: u32,
+    high: u32
+}
+
+fn trace_key_pair_sort(a: u32, b: u32) trace_key_pair {
+    // All finite positive float keys and the sentinel fit in signed i32.
+    return trace_key_pair { min(a as i32, b as i32) as u32, max(a as i32, b as i32) as u32 }
+}
+
+struct trace_keys {
+    a: u32,
+    b: u32,
+    c: u32,
+    d: u32
+}
+
+fn trace_sort_keys(a: u32, b: u32, c: u32, d: u32) trace_keys {
+    let ab = trace_key_pair_sort(a, b)
+    let cd = trace_key_pair_sort(c, d)
+    let low = trace_key_pair_sort(ab.low, cd.low)
+    let high = trace_key_pair_sort(ab.high, cd.high)
+    let middle = trace_key_pair_sort(low.high, high.low)
+    return trace_keys { low.low, middle.low, middle.high, high.high }
+}
+
+fn trace_wide_present(key: u32, offset: i32, slot: i32) u32 {
+    if trace_word(offset + 10 + slot) == TRACE_WIDE_SKIP { return TRACE_WIDE_SKIP }
+    return key
+}
+
+fn trace_wide_order(offset: i32, ray: trace_ray, inverse: float3) trace_keys {
+    let node = trace_wide_load(offset, ray)
+    return trace_sort_keys(trace_wide_present(trace_wide_key(node, 0u, ray, inverse), offset, 0), trace_wide_present(trace_wide_key(node, 1u, ray, inverse), offset, 1), trace_wide_present(trace_wide_key(node, 2u, ray, inverse), offset, 2), trace_wide_present(trace_wide_key(node, 3u, ray, inverse), offset, 3))
+}
+
+fn trace_wide_cast(input: trace_ray, wide_base: i32, prim_base: i32, any_hit: bool) scene_hit {
+    let ray = input
+    let inverse = trace_inverse(ray.direction)
+    let pending = [u32](32)
+    let top = 0
+    let node = 0
+    let slot = -1
+    let best = scene_hit { -1, ray.maximum, 0.0, 0.0 }
+    loop true {
+        let offset = wide_base + node * TRACE_WIDE_WORDS
+        if slot < 0 {
+            let order = trace_wide_order(offset, ray, inverse)
+            if order.a != TRACE_WIDE_SKIP {
+                slot = (order.a & 3u) as i32
+                if order.b != TRACE_WIDE_SKIP {
+                    // Low two bits store count minus one. The next six bits
+                    // store pending child slots in traversal order.
+                    let word = ((node as u32) << 8u) | ((order.b & 3u) << 2u)
+                    if order.c != TRACE_WIDE_SKIP { word |= 1u | ((order.c & 3u) << 4u) }
+                    if order.d != TRACE_WIDE_SKIP { word = (word & 0xfffffffcu) | 2u | ((order.d & 3u) << 6u) }
+                    pending[top] = word
+                    top = top + 1
+                }
+            }
+        }
+        if slot >= 0 {
+            let reference = trace_word(offset + 10 + slot) as i32
+            let count = ((trace_word(offset + 14 + slot / 2) >> (((slot % 2) * 16) as u32)) & 65535u) as i32
+            if count == 0 {
+                node = reference
+                slot = -1
+                continue
+            }
+            for i in reference to reference + count {
+                let geometry = prim_base + i * TRACE_PRIMITIVE_WORDS
+                let result = trace_scene_intersect(ray, geometry)
+                if result.distance < ray.maximum && trace_alpha_pass(geometry, result) {
+                    best = scene_hit { i, result.distance, result.u, result.v }
+                    if any_hit { return best }
+                    ray.maximum = result.distance
+                }
+            }
+        }
+        if top == 0 { break }
+        let word = pending[top - 1]
+        node = (word >> 8u) as i32
+        slot = ((word >> 2u) & 3u) as i32
+        let count = word & 3u
+        if count == 0u {
+            top = top - 1
+        } else {
+            pending[top - 1] = (word & 0xffffff00u) | ((word >> 2u) & 60u) | (count - 1u)
+        }
+    }
+    return best
+}
+
+fn scene_raycast(ray: trace_ray, prim_base: i32, any_hit: bool) scene_hit {
+    let wide_base = shader_root_f32(23) as i32
+    if wide_base >= 0 { return trace_wide_cast(ray, wide_base, prim_base, any_hit) }
+    return trace_binary_cast(ray, prim_base, any_hit)
+}
+
+fn trace_random(seed: u32) f32 {
+    let state = seed * 747796405u + 2891336453u
+    let bits = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u
+    return (((bits >> 22u) ^ bits) >> 8u) as f32 * 0.000000059604645
+}
+
+fn trace_world_normal(primitive: trace_primitive, point: float3, direction: float3) float3 {
+    let normal = trace_hit_normal(primitive, point)
+    if dot(normal, direction) > 0.0 { return normal * -1.0 }
+    return normal
+}
+
+fn trace_sample_lobe(normal: float3, u: f32, v: f32) float3 {
+    let axis = float3 { 0.0, 1.0, 0.0 }
+    if normal.y > 0.95 || normal.y < -0.95 { axis = float3 { 1.0, 0.0, 0.0 } }
+    let tangent = normalize(cross(axis, normal))
+    let radius = sqrt(u as f64) as f32
+    let angle = (6.2831853 * v) as f64
+    let z = sqrt((1.0 - u) as f64) as f32
+    return tangent * ((cos(angle) as f32) * radius) + cross(normal, tangent) * ((sin(angle) as f32) * radius) + normal * z
+}
+
+fn trace_reflect(direction: float3, normal: float3) float3 {
+    return direction - normal * (2.0 * dot(normal, direction))
+}
+
+fn trace_sample_ggx(direction: float3, normal: float3, roughness: f32, u: f32, v: f32) float3 {
+    let alpha = trace_max(0.002, roughness * roughness)
+    let cos_theta = sqrt(((1.0 - u) / (1.0 + (alpha * alpha - 1.0) * u)) as f64) as f32
+    let half_vector = trace_sample_lobe(normal, 1.0 - cos_theta * cos_theta, v)
+    return trace_reflect(direction, half_vector)
+}
+
+fn trace_sky(direction: float3) float3 {
+    let amount = trace_clamp(direction.y * 0.5 + 0.5, 0.0, 1.0)
+    return float3 { 0.52, 0.59, 0.74 } * (0.24 + 0.60 * amount)
+}
+
+fn trace_eye(eye_base: i32, basis_base: i32) trace_camera {
+    let eye = float3 { shader_root_f32(eye_base), shader_root_f32(eye_base + 1), shader_root_f32(eye_base + 2) }
+    let forward = float3 { shader_root_f32(basis_base), shader_root_f32(basis_base + 1), shader_root_f32(basis_base + 2) }
+    let right = float3 { shader_root_f32(basis_base + 3), 0.0, shader_root_f32(basis_base + 4) }
+    return trace_camera { eye, forward, right, cross(right, forward) }
+}
+
+fn trace_direct(point: float3, normal: float3, seed: u32, prim_base: i32) float3 {
+    let extent = shader_root_f32(20)
+    let light = float3 { shader_root_f32(17), shader_root_f32(18), shader_root_f32(19) }
+    let target = light + float3 { (trace_random(seed) * 2.0 - 1.0) * extent, 0.0, (trace_random(seed + 1u) * 2.0 - 1.0) * extent }
+    let delta = target - point
+    let squared = dot(delta, delta)
+    if squared <= 0.0001 { return float3 { 0.0, 0.0, 0.0 } }
+    let distance = sqrt(squared as f64) as f32
+    let direction = delta / distance
+    let cosine = dot(normal, direction)
+    if cosine <= 0.0 || direction.y <= 0.0 { return float3 { 0.0, 0.0, 0.0 } }
+    let shadow = scene_raycast(trace_ray { point, direction, 0.001, distance - 0.002 }, prim_base, true)
+    if shadow.index >= 0 { return float3 { 0.0, 0.0, 0.0 } }
+    return float3 { 1.0, 0.90, 0.73 } * (shader_root_f32(21) * cosine * direction.y / (squared + 0.4))
+}
+
+struct trace_light_sample {
+    color: float3,
+    distance: f32
+}
+
+fn trace_bounce(point: float3, direction: float3, seed: u32, prim_base: i32) trace_light_sample {
+    let hit = scene_raycast(trace_ray { point, direction, 0.001, 500.0 }, prim_base, false)
+    if hit.index < 0 { return trace_light_sample { trace_sky(direction), 500.0 } }
+    let geometry = prim_base + hit.index * TRACE_PRIMITIVE_WORDS
+    let primitive = trace_scene_primitive(geometry, hit.index)
+    let position = point + direction * hit.distance
+    let normal = trace_world_normal(primitive, position, direction)
+    let color = trace_base_color(geometry, hit, primitive) * trace_direct(position + normal * 0.002, normal, seed, prim_base) * (1.0 - primitive.metalness)
+    return trace_light_sample { color, hit.distance }
+}
+
+fn trace_guide_vector(offset: i32) float3 {
+    return float3 { shader_buffer_f32(1, offset), shader_buffer_f32(1, offset + 1), shader_buffer_f32(1, offset + 2) }
+}
+
+fn trace_write_guide(offset: i32, value: float3) void {
+    shader_buffer_store_f32(1, offset, value.x)
+    shader_buffer_store_f32(1, offset + 1, value.y)
+    shader_buffer_store_f32(1, offset + 2, value.z)
+}
+
+fn trace_camera_direction(camera: trace_camera, x: i32, y: i32, width: i32, height: i32) float3 {
+    let sx = (2.0 * ((x as f32) + 0.5) - (width as f32)) / (height as f32)
+    let sy = 1.0 - 2.0 * ((y as f32) + 0.5) / (height as f32)
+    return normalize(camera.forward * TRACE_FOCAL + camera.right * sx + camera.up * sy)
+}
+
+fn cs_trace_radiance() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y() + (shader_root_f32(38) as i32)
+    let width = shader_root_f32(3) as i32
+    let height = shader_root_f32(4) as i32
+    if x >= width || y >= height { return }
+
+    let pixel = y * width + x
+    let index = pixel * GUIDE_WORDS
+    let seed = (pixel as u32) ^ ((shader_root_f32(5) as u32) * 16777619u)
+    let prim_base = shader_root_f32(6) as i32
+    let camera = trace_eye(7, 28)
+    let direction = trace_camera_direction(camera, x, y, width, height)
+    let hit_index = -1
+    let normal = direction
+    let position = camera.eye
+    let roughness = 1.0
+    if shader_root_f32(27) > 0.0 {
+        hit_index = shader_buffer_f32(1, index + 3) as i32
+        if hit_index >= 0 {
+            position = trace_guide_vector(index)
+            normal = trace_guide_vector(index + 4)
+            roughness = shader_buffer_f32(1, index + 7)
+        }
+    } else {
+        let hit = scene_raycast(trace_ray { camera.eye, direction, 0.001, 500.0 }, prim_base, false)
+        hit_index = hit.index
+        position = camera.eye + direction * hit.distance
+        let albedo = float3 { 1.0, 1.0, 1.0 }
+        let specular_weight = float3 { 0.0, 0.0, 0.0 }
+        if hit_index >= 0 {
+            let geometry = prim_base + hit_index * TRACE_PRIMITIVE_WORDS
+            let primitive = trace_scene_primitive(geometry, hit_index)
+            normal = trace_world_normal(primitive, position, direction)
+            roughness = primitive.roughness
+            let material_color = trace_base_color(geometry, hit, primitive)
+            albedo = material_color * (1.0 - primitive.metalness)
+            let grazing = 1.0 + dot(normal, direction)
+            let grazing2 = grazing * grazing
+            let fresnel = grazing2 * grazing2 * grazing
+            let f0 = float3 { 0.04, 0.04, 0.04 } * (1.0 - primitive.metalness) + material_color * primitive.metalness
+            specular_weight = f0 + (float3 { 1.0, 1.0, 1.0 } - f0) * fresnel
+        }
+        trace_write_guide(index, position)
+        shader_buffer_store_f32(1, index + 3, hit_index as f32)
+        trace_write_guide(index + 4, normal)
+        shader_buffer_store_f32(1, index + 7, roughness)
+        trace_write_guide(index + 16, albedo)
+        shader_buffer_store_f32(1, index + 19, hit.distance)
+        let weight = pixel * 3
+        shader_buffer_store_f32(4, weight, specular_weight.x)
+        shader_buffer_store_f32(4, weight + 1, specular_weight.y)
+        shader_buffer_store_f32(4, weight + 2, specular_weight.z)
+    }
+
+    let diffuse = trace_sky(direction)
+    let specular = float3 { 0.0, 0.0, 0.0 }
+    let diffuse_distance = 500.0
+    let specular_distance = 500.0
+    if hit_index >= 0 {
+        let point = position + normal * 0.002
+        let sample_direction = trace_sample_lobe(normal, trace_random(seed + 4u), trace_random(seed + 5u))
+        let indirect = trace_bounce(point, sample_direction, seed + 6u, prim_base)
+        diffuse = trace_direct(point, normal, seed, prim_base) + indirect.color
+        diffuse_distance = indirect.distance
+        let reflection = trace_sample_ggx(direction, normal, roughness, trace_random(seed + 12u), trace_random(seed + 13u))
+        if dot(normal, reflection) > 0.0 {
+            let reflected = trace_bounce(point, reflection, seed + 14u, prim_base)
+            specular = reflected.color
+            specular_distance = reflected.distance
+        }
+    }
+    trace_write_guide(index + 8, diffuse)
+    shader_buffer_store_f32(1, index + 11, diffuse_distance)
+    trace_write_guide(index + 12, specular)
+    shader_buffer_store_f32(1, index + 15, specular_distance)
+}
+
+struct trace_present_input {
+    position: float4,
+    uv: float2
+}
+
+fn vs_trace_present() trace_present_input {
+    let index = shader_vertex_id()
+    let x = -1.0
+    let y = -1.0
+    if index == 1 { x = 3.0 }
+    if index == 2 { y = 3.0 }
+    return trace_present_input { float4 { x, y, 0.0, 1.0 }, float2 { (x + 1.0) * 0.5, (1.0 - y) * 0.5 } }
+}
+
+fn trace_tone(value: f32) f32 {
+    let mapped = value * (2.51 * value + 0.03) / (value * (2.43 * value + 0.59) + 0.14)
+    return sqrt(trace_clamp(mapped, 0.0, 1.0) as f64) as f32
+}
+
+fn fs_trace_present(input: trace_present_input) float4 {
+    let uv = input.uv
+    let width = shader_root_f32(1)
+    let height = shader_root_f32(2)
+    let texture_width = shader_root_f32(3)
+    let texture_height = shader_root_f32(4)
+    if width != texture_width || height != texture_height {
+        let u = trace_clamp(uv.x * width, 0.5, width - 0.5) / texture_width
+        let v = trace_clamp(uv.y * height, 0.5, height - 0.5) / texture_height
+        uv = float2 { u, v }
+    }
+    let source = shader_sample_texture(uv)
+    return float4 { trace_tone(source.x), trace_tone(source.y), trace_tone(source.z), 1.0 }
+}

@@ -1,0 +1,222 @@
+use trace
+use io
+
+lit TRACE_ATLAS_SIZE = 128
+lit TRACE_SURFACE_WORDS = 8
+
+struct trace_scene {
+    primitives: [trace_primitive],
+    population: [i32],
+    camera: float3,
+    yaw: f32,
+    light: float3,
+    light_extent: f32,
+    light_power: f32,
+    name: str,
+    surfaces: [f32],
+    atlas: [u32]
+}
+
+fn scene_add(scene: trace_scene, primitive: trace_primitive) {
+    scene.primitives[scene.population[0]] = primitive
+    scene.population[0] = scene.population[0] + 1
+}
+
+fn scene_quad(scene: trace_scene, a: float3, b: float3, c: float3, d: float3, color: float3) {
+    scene_add(scene, trace_triangle(a, b, c, color, 0.8, 0.0))
+    scene_add(scene, trace_triangle(a, c, d, color, 0.8, 0.0))
+}
+
+fn scene_demo() trace_scene {
+    let scene = trace_scene { [trace_primitive](164), [i32](2), float3 { 0.0, 1.6, 5.25 }, 0.0,
+        float3 { 0.2, 4.6, 1.4 }, 0.85, 145.0, "Geometry gallery", [f32](0), [u32](0) }
+    let stone = float3 { 0.68, 0.58, 0.45 }
+    let plaster = float3 { 0.74, 0.70, 0.59 }
+    let teal = float3 { 0.04, 0.34, 0.35 }
+    let coral = float3 { 0.70, 0.15, 0.08 }
+    for z in 0 to 8 {
+        for x in 0 to 8 {
+            let low_x = (x as f32) * 1.5 - 6.0
+            let low_z = (z as f32) * 1.5 - 7.0
+            let color = stone
+            if ((x + z) % 2) == 0 { color = color * 0.53 }
+            scene_quad(scene, float3 { low_x, 0.0, low_z }, float3 { low_x, 0.0, low_z + 1.5 }, float3 { low_x + 1.5, 0.0, low_z + 1.5 }, float3 { low_x + 1.5, 0.0, low_z }, color)
+        }
+    }
+    scene_quad(scene, float3 { -6.0, 0.0, -7.0 }, float3 { 6.0, 0.0, -7.0 }, float3 { 6.0, 6.0, -7.0 }, float3 { -6.0, 6.0, -7.0 }, plaster)
+    for i in 0 to 5 {
+        let z = 3.0 - (i as f32) * 2.12
+        for side in 0 to 2 {
+            let x = ((side as f32) * 2.0 - 1.0) * 3.1
+            scene_add(scene, trace_shape(TRACE_BOX, float3 { x, 0.16, z }, float3 { 0.56, 0.16, 0.56 }, stone, 0.8, 0.0))
+            scene_add(scene, trace_shape(TRACE_CYLINDER, float3 { x, 2.05, z }, float3 { 0.37, 1.80, 0.37 }, plaster, 0.8, 0.0))
+            scene_add(scene, trace_shape(TRACE_BOX, float3 { x, 3.94, z }, float3 { 0.53, 0.17, 0.53 }, stone, 0.8, 0.0))
+        }
+    }
+    scene_add(scene, trace_shape(TRACE_ELLIPSOID, float3 { -1.25, 0.82, -0.56 }, float3 { 0.82, 0.82, 0.82 }, teal, 0.20, 0.1))
+    scene_add(scene, trace_shape(TRACE_ELLIPSOID, float3 { 1.23, 1.15, -1.15 }, float3 { 0.68, 1.15, 0.68 }, float3 { 0.86, 0.66, 0.22 }, 0.23, 0.86))
+    scene_add(scene, trace_shape(TRACE_CAPSULE, float3 { 0.1, 0.88, -3.6 }, float3 { 0.43, 0.88, 0.43 }, coral, 0.54, 0.0))
+    return scene
+}
+
+fn scene_mesh_count(glb: u64) i32 {
+    let total = 0
+    let mesh = 0
+    loop true {
+        let part = 0
+        loop true {
+            let handle = io_glb_mesh_read(glb, mesh, part)
+            if !io_glb_mesh_valid(handle) { break }
+            total = total + io_glb_mesh_index_count(handle) / 3
+            io_glb_mesh_destroy(handle)
+            part = part + 1
+        }
+        if part == 0 { break }
+        mesh = mesh + 1
+    }
+    return total
+}
+
+fn scene_vertex(positions: [f32], index: i32) float3 {
+    return float3 { positions[index * 3], positions[index * 3 + 1], positions[index * 3 + 2] }
+}
+
+fn scene_texture_count(glb: u64) i32 {
+    let tiles = 0
+    let mesh = 0
+    loop true {
+        let part = 0
+        loop true {
+            let handle = io_glb_mesh_read(glb, mesh, part)
+            if !io_glb_mesh_valid(handle) { break }
+            if io_glb_mesh_image_width(handle) > 0 { tiles = tiles + 1 }
+            io_glb_mesh_destroy(handle)
+            part = part + 1
+        }
+        if part == 0 { break }
+        mesh = mesh + 1
+    }
+    return tiles
+}
+
+struct scene_texture {
+    tile: i32,
+    mask: bool
+}
+
+fn scene_copy_tile(scene: trace_scene, handle: u64) scene_texture {
+    let width = io_glb_mesh_image_width(handle)
+    let height = io_glb_mesh_image_height(handle)
+    // Normalize decoded glTF color images to packed RGBA8.
+    if width <= 0 || height <= 0 || width > 4096 || height > 4096 { return scene_texture { 0, false } }
+    let source = [u8](width * height * 4)
+    let copied = io_glb_mesh_copy_image(handle, source, source.len)
+    let channels = copied / (width * height)
+    if channels != 3 && channels != 4 { return scene_texture { 0, false } }
+    let offset = scene.population[1] * TRACE_ATLAS_SIZE * TRACE_ATLAS_SIZE
+    scene.population[1] = scene.population[1] + 1
+    let masked = false
+    for y in 0 to TRACE_ATLAS_SIZE {
+        let v = (y * height + height / 2) / TRACE_ATLAS_SIZE
+        for x in 0 to TRACE_ATLAS_SIZE {
+            let u = (x * width + width / 2) / TRACE_ATLAS_SIZE
+            let p = (v * width + u) * channels
+            let alpha = 255u
+            if channels == 4 { alpha = source[p + 3] as u32 }
+            if alpha < 128u { masked = true }
+            scene.atlas[offset + y * TRACE_ATLAS_SIZE + x] = (source[p] as u32) |
+                ((source[p + 1] as u32) << 8u) | ((source[p + 2] as u32) << 16u) | (alpha << 24u)
+        }
+    }
+    return scene_texture { scene.population[1], masked }
+}
+
+fn scene_store_surface(scene: trace_scene, tile: scene_texture, uv: [f32], a: i32, b: i32, c: i32) {
+    if tile.tile <= 0 { return }
+    let base = scene.population[0] * TRACE_SURFACE_WORDS
+    scene.surfaces[base] = uv[a * 2]
+    scene.surfaces[base + 1] = uv[a * 2 + 1]
+    scene.surfaces[base + 2] = uv[b * 2]
+    scene.surfaces[base + 3] = uv[b * 2 + 1]
+    scene.surfaces[base + 4] = uv[c * 2]
+    scene.surfaces[base + 5] = uv[c * 2 + 1]
+    scene.surfaces[base + 6] = tile.tile as f32
+    if tile.mask { scene.surfaces[base + 7] = 1.0 }
+}
+
+// Load one static glTF scene with its node transforms baked into mesh positions.
+fn scene_load_glb(path: str) trace_scene {
+    let glb = io_glb_read(path)
+    if !io_glb_valid(glb) { return scene_demo() }
+    let count = scene_mesh_count(glb)
+    if count <= 0 || count > 1000000 {
+        io_glb_destroy(glb)
+        return scene_demo()
+    }
+
+    let atlas_tiles = scene_texture_count(glb)
+    let scene = trace_scene { [trace_primitive](count + 2), [i32](2), float3 { 0.0, 1.65, 0.0 }, 0.0,
+        float3 { 0.0, 6.5, 0.0 }, 1.4, 290.0, "Sponza", [f32]((count + 2) * TRACE_SURFACE_WORDS), [u32](atlas_tiles * TRACE_ATLAS_SIZE * TRACE_ATLAS_SIZE) }
+    let bounds = trace_bounds_empty()
+    let mesh = 0
+    loop true {
+        let part = 0
+        loop true {
+            let handle = io_glb_mesh_read(glb, mesh, part)
+            if !io_glb_mesh_valid(handle) { break }
+            let vertex_count = io_glb_mesh_vertex_count(handle)
+            let index_count = io_glb_mesh_index_count(handle)
+            let positions = [f32](vertex_count * 3)
+            let indices = [u32](index_count)
+            let color = float3 { 0.57, 0.46, 0.34 }
+            let texcoords = [f32](vertex_count * 2)
+            let tile = scene_texture { 0, false }
+            if io_glb_mesh_copy_texcoords(handle, texcoords, texcoords.len) == texcoords.len {
+                tile = scene_copy_tile(scene, handle)
+            }
+            let copied_vertices = io_glb_mesh_copy_positions(handle, positions, positions.len)
+            let copied_indices = io_glb_mesh_copy_indices(handle, indices, indices.len)
+            if copied_vertices == positions.len && copied_indices == indices.len {
+                for i in 0 to index_count / 3 {
+                    let a = indices[i * 3] as i32
+                    let b = indices[i * 3 + 1] as i32
+                    let c = indices[i * 3 + 2] as i32
+                    if a < 0 || b < 0 || c < 0 || a >= vertex_count || b >= vertex_count || c >= vertex_count { continue }
+                    let primitive = trace_triangle(scene_vertex(positions, a), scene_vertex(positions, b), scene_vertex(positions, c), color, 0.78, 0.0)
+                    bounds = trace_bounds_merge(bounds, trace_primitive_bounds(primitive))
+                    scene_store_surface(scene, tile, texcoords, a, b, c)
+                    scene_add(scene, primitive)
+                }
+            }
+            io_glb_mesh_destroy(handle)
+            part = part + 1
+        }
+        if part == 0 { break }
+        mesh = mesh + 1
+    }
+    io_glb_destroy(glb)
+    if scene.population[0] == 0 { return scene_demo() }
+    let span = bounds.high - bounds.low
+    let center = trace_centroid(bounds)
+    let extent = trace_max(span.x, span.z)
+    if extent <= 0.0 { return scene_demo() }
+    let scale = 24.0 / extent
+    let offset = float3 { center.x, bounds.low.y, center.z }
+    for i in 0 to scene.population[0] {
+        let primitive = scene.primitives[i]
+        primitive.a = (primitive.a - offset) * scale
+        primitive.b = primitive.b * scale
+        primitive.c = primitive.c * scale
+        scene.primitives[i] = primitive
+    }
+    if span.x >= span.z {
+        scene.camera = float3 { -span.x * scale * 0.32, 1.65, 0.0 }
+        scene.yaw = 1.5707963
+    } else {
+        scene.camera = float3 { 0.0, 1.65, span.z * scale * 0.32 }
+    }
+    scene.light.y = trace_max(3.2, span.y * scale * 0.73)
+    scene_add(scene, trace_shape(TRACE_ELLIPSOID, float3 { -0.9, 0.68, 0.5 }, float3 { 0.68, 0.68, 0.68 }, float3 { 0.77, 0.64, 0.29 }, 0.19, 0.85))
+    scene_add(scene, trace_shape(TRACE_ELLIPSOID, float3 { 1.0, 0.93, -0.2 }, float3 { 0.51, 0.93, 0.51 }, float3 { 0.10, 0.27, 0.31 }, 0.33, 0.05))
+    return scene
+}
