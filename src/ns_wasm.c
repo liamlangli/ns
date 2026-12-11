@@ -986,7 +986,8 @@ static void ns_wasm_emit_inst(ns_wasm_fn_ctx *ctx, ns_ssa_inst *inst) {
     case NS_SSA_OP_LOAD:
         if (inst->dst >= 0 && inst->a >= 0 && inst->c >= 0) {
             ns_wasm_local_get(ctx, inst->a);
-            if (ns_type_is(inst->type, NS_TYPE_STRUCT) && !ns_type_is_ref(inst->type)) {
+            if (ns_type_is(inst->type, NS_TYPE_STRUCT) &&
+                !ns_type_is_ref(inst->type) && !ns_type_is_array(inst->type)) {
                 ns_wasm_u8(&ctx->code, NS_WASM_I32_CONST);
                 ns_wasm_i64leb(&ctx->code, inst->c);
                 ns_wasm_u8(&ctx->code, NS_WASM_I32_ADD);
@@ -1001,7 +1002,8 @@ static void ns_wasm_emit_inst(ns_wasm_fn_ctx *ctx, ns_ssa_inst *inst) {
     case NS_SSA_OP_STORE:
         if (inst->a >= 0 && inst->b >= 0 && inst->c >= 0) {
             ns_wasm_local_get(ctx, inst->a);
-            if (ns_type_is(inst->type, NS_TYPE_STRUCT) && !ns_type_is_ref(inst->type)) {
+            if (ns_type_is(inst->type, NS_TYPE_STRUCT) &&
+                !ns_type_is_ref(inst->type) && !ns_type_is_array(inst->type)) {
                 ns_wasm_u8(&ctx->code, NS_WASM_I32_CONST);
                 ns_wasm_i64leb(&ctx->code, inst->c);
                 ns_wasm_u8(&ctx->code, NS_WASM_I32_ADD);
@@ -2705,11 +2707,12 @@ static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
 }
 
 static ns_bool ns_wasm_portable_use(ns_str module) {
-    // simd and nn are pure Nano Script and carry no native imports of their own;
+    // simd, nn, and trace are pure Nano Script and carry no native imports of their own;
     // browser-safe services are implemented by the generated JavaScript
     // middleware.
     return ns_wasm_supported_module(module) || ns_str_equals(module, ns_str_cstr("simd")) ||
-           ns_str_equals(module, ns_str_cstr("nn"));
+           ns_str_equals(module, ns_str_cstr("nn")) ||
+           ns_str_equals(module, ns_str_cstr("trace"));
 }
 
 static ns_bool ns_wasm_unsupported_type(ns_type type) {

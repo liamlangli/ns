@@ -1,0 +1,93 @@
+use gpu
+use os
+use std
+
+fn bench_run(wide: bool, width: i32, height: i32, heading: f32, moving: bool) {
+    use_wide_bvh = wide
+    frame_number = 0
+    has_history = false
+    let samples = [f64](24)
+    let warmup = 8
+    for i in 0 to warmup + samples.len {
+        let t = ((i % 24) as f64) * 0.16
+        yaw = heading
+        if moving { yaw = heading + (sin(t) as f32) * 0.15 }
+        let start = os_time()
+        trace_dispatch_frame(width, height, false)
+        gpu_wait_idle()
+        let elapsed = (os_time() - start) * 1000.0
+        assert trace_width == width && trace_height == height
+        if i >= warmup { samples[i - warmup] = elapsed }
+    }
+    for i in 1 to samples.len {
+        let value = samples[i]
+        let prior = i
+        loop prior > 0 {
+            if samples[prior - 1] <= value { break }
+            samples[prior] = samples[prior - 1]
+            prior = prior - 1
+        }
+        samples[prior] = value
+    }
+    let mode = "binary BVH"
+    if wide { mode = "quantized BVH4" }
+    let camera = "stationary"
+    if moving { camera = "moving" }
+    let median = (samples[11] + samples[12]) * 0.5
+    let p95 = samples[22]
+    print(`{mode}, {camera}, {width}x{height}, 1 spp with ReBLUR: submit+GPU wait P50 {median} ms, P95 {p95} ms\n`)
+}
+
+fn main() {
+    let arg = os_env("NS_ARG0")
+    if arg == "--prepare" {
+        let input = os_env("NS_ARG1")
+        let output = os_env("NS_ARG2")
+        if input == "" { input = "assets/sponza.glb" }
+        if output == "" { output = "assets/sponza.trace" }
+        let start = os_time()
+        let scene = scene_load_glb(input)
+        assert scene.name == "Sponza"
+        let loaded = os_time()
+        let prepared = trace_build_scene(scene, 1)
+        let built = os_time()
+        assert trace_save_cache(prepared, output)
+        let saved = os_time()
+        let import_ms = (loaded - start) * 1000.0
+        let build_ms = (built - loaded) * 1000.0
+        let save_ms = (saved - built) * 1000.0
+        print(`Sponza: {prepared.info.primitives} primitives, {trace_buffer_words(prepared) * 4} GPU bytes\n`)
+        print(`Import {import_ms} ms, BVH build and packing {build_ms} ms, cache write {save_ms} ms\n`)
+        return
+    }
+    if !gpu_request_default_device() {
+        print("No headless GPU device available\n")
+        return
+    }
+    trace_create_pipelines(false)
+    let heading = 0.0
+    if arg != "--demo" && trace_upload_cache("assets/sponza.trace") {
+        heading = yaw
+    } else {
+        let scene = scene_demo()
+        if arg != "--demo" { scene = scene_load_glb("assets/sponza.glb") }
+        trace_upload_scene(trace_build_scene(scene, 1))
+        heading = scene.yaw
+    }
+    let width = 320
+    let height = 180
+    if arg == "--viewport" {
+        width = 913
+        height = 431
+    }
+    if arg == "--mobile" {
+        width = 640
+        height = 360
+    }
+    bench_run(false, width, height, heading, true)
+    bench_run(true, width, height, heading, true)
+    bench_run(true, width, height, heading, false)
+    trace_release_frame()
+    gpu_free(scene_memory)
+    gpu_destroy_device()
+}

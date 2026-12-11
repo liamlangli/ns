@@ -1075,6 +1075,9 @@ static u32 mtl_v2_texture_create(i32 width, i32 height, i32 depth_or_layers,
     if (slot >= GPU_RESOURCE_POOL_SIZE) return 0;
     MTLPixelFormat pixel_format = _mtl_pixel_format((gpu_pixel_format)format);
     if (pixel_format == MTLPixelFormatInvalid) return 0;
+    // Apple2 and Mac2 can sample this format but lack compute texture writes.
+    if (format == PIXELFORMAT_RG11B10F && (usage & TEXTURE_USAGE_WRITE) &&
+        ![_state.device.device supportsFamily:MTLGPUFamilyApple3]) return 0;
     bool block_compressed = mtl_block_compressed((gpu_pixel_format)format);
     if (block_compressed && !mtl_block_format_supported((gpu_pixel_format)format)) return 0;
     MTLTextureDescriptor *desc = [MTLTextureDescriptor new];

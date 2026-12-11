@@ -1,0 +1,763 @@
+mod trace
+
+use std
+use simd
+
+lit TRACE_TRIANGLE = 0
+lit TRACE_ELLIPSOID = 1
+lit TRACE_BOX = 2
+lit TRACE_CYLINDER = 3
+lit TRACE_CAPSULE = 4
+lit TRACE_MAX_DEPTH = 31
+lit TRACE_NODE_WORDS = 8
+lit TRACE_PRIMITIVE_WORDS = 12
+lit TRACE_MATERIAL_WORDS = 4
+lit TRACE_INFINITY = 100000000000000000000.0
+
+struct trace_ray {
+    origin: float3,
+    direction: float3,
+    minimum: f32,
+    maximum: f32
+}
+
+struct trace_bounds {
+    low: float3,
+    high: float3
+}
+
+struct trace_candidate {
+    distance: f32,
+    u: f32,
+    v: f32
+}
+
+struct trace_primitive {
+    // Triangle: anchor and two edges. Analytic geometry: center and half extents.
+    a: float3,
+    b: float3,
+    c: float3,
+    color: float3,
+    roughness: f32,
+    metalness: f32,
+    kind: i32
+}
+
+fn trace_min(a: f32, b: f32) f32 {
+    return min(a, b)
+}
+
+fn trace_max(a: f32, b: f32) f32 {
+    return max(a, b)
+}
+
+fn trace_clamp(x: f32, low: f32, high: f32) f32 {
+    return trace_min(trace_max(x, low), high)
+}
+
+fn trace_min3(a: float3, b: float3) float3 {
+    return float3 { trace_min(a.x, b.x), trace_min(a.y, b.y), trace_min(a.z, b.z) }
+}
+
+fn trace_max3(a: float3, b: float3) float3 {
+    return float3 { trace_max(a.x, b.x), trace_max(a.y, b.y), trace_max(a.z, b.z) }
+}
+
+fn trace_axis(v: float3, axis: i32) f32 {
+    if axis == 0 { return v.x }
+    if axis == 1 { return v.y }
+    return v.z
+}
+
+fn trace_bounds_empty() trace_bounds {
+    return trace_bounds {
+        float3 { TRACE_INFINITY, TRACE_INFINITY, TRACE_INFINITY },
+        float3 { -TRACE_INFINITY, -TRACE_INFINITY, -TRACE_INFINITY }
+    }
+}
+
+fn trace_bounds_merge(a: trace_bounds, b: trace_bounds) trace_bounds {
+    return trace_bounds { trace_min3(a.low, b.low), trace_max3(a.high, b.high) }
+}
+
+fn trace_bounds_area(bounds: trace_bounds) f32 {
+    let size = bounds.high - bounds.low
+    return 2.0 * (size.x * size.y + size.x * size.z + size.y * size.z)
+}
+
+fn trace_triangle(a: float3, b: float3, c: float3, color: float3, roughness: f32, metalness: f32) trace_primitive {
+    return trace_primitive { a, b - a, c - a, color, roughness, metalness, TRACE_TRIANGLE }
+}
+
+fn trace_shape(kind: i32, center: float3, half_extent: float3, color: float3, roughness: f32, metalness: f32) trace_primitive {
+    return trace_primitive { center, half_extent, float3 { 0.0, 0.0, 0.0 }, color, roughness, metalness, kind }
+}
+
+fn trace_primitive_bounds(primitive: trace_primitive) trace_bounds {
+    if primitive.kind == TRACE_TRIANGLE {
+        let b = primitive.a + primitive.b
+        let c = primitive.a + primitive.c
+        return trace_bounds {
+            trace_min3(primitive.a, trace_min3(b, c)),
+            trace_max3(primitive.a, trace_max3(b, c))
+        }
+    }
+    return trace_bounds { primitive.a - primitive.b, primitive.a + primitive.b }
+}
+
+fn trace_reciprocal(x: f32) f32 {
+    if x == 0.0 { return 0.0 }
+    return trace_clamp(1.0 / x, -1000000000000000000.0, 1000000000000000000.0)
+}
+
+fn trace_inverse(direction: float3) float3 {
+    return float3 { trace_reciprocal(direction.x), trace_reciprocal(direction.y), trace_reciprocal(direction.z) }
+}
+
+fn trace_slab(origin: f32, inverse: f32, low: f32, high: f32) float2 {
+    if inverse == 0.0 {
+        if origin >= low && origin <= high { return float2 { -TRACE_INFINITY, TRACE_INFINITY } }
+        return float2 { TRACE_INFINITY, -TRACE_INFINITY }
+    }
+    let a = (low - origin) * inverse
+    let b = (high - origin) * inverse
+    return float2 { trace_min(a, b), trace_max(a, b) }
+}
+
+fn trace_bounds_interval(origin: float3, inverse: float3, bounds: trace_bounds) float2 {
+    let x = trace_slab(origin.x, inverse.x, bounds.low.x, bounds.high.x)
+    let y = trace_slab(origin.y, inverse.y, bounds.low.y, bounds.high.y)
+    let z = trace_slab(origin.z, inverse.z, bounds.low.z, bounds.high.z)
+    return float2 { trace_max(x.x, trace_max(y.x, z.x)), trace_min(x.y, trace_min(y.y, z.y)) }
+}
+
+fn trace_bounds_entry(ray: trace_ray, inverse: float3, bounds: trace_bounds) f32 {
+    let interval = trace_bounds_interval(ray.origin, inverse, bounds)
+    let entry = trace_max(interval.x, ray.minimum)
+    if entry <= interval.y && entry < ray.maximum { return entry }
+    return TRACE_INFINITY
+}
+
+fn trace_triangle_hit(ray: trace_ray, anchor: float3, edge_a: float3, edge_b: float3) trace_candidate {
+    let n = cross(edge_a, edge_b)
+    let det = -dot(ray.direction, n)
+    let d = ray.origin - anchor
+    let crossed = cross(d, ray.direction)
+    let inv = 1.0 / det
+    let u = dot(edge_b, crossed) * inv
+    let v = -dot(edge_a, crossed) * inv
+    let t = dot(d, n) * inv
+    if (det < -0.000000000001 || det > 0.000000000001) &&
+        u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t >= ray.minimum && t < ray.maximum {
+        return trace_candidate { t, u, v }
+    }
+    return trace_candidate { ray.maximum, 0.0, 0.0 }
+}
+
+// A * t² + 2 * B * t + C = 0. Keep both roots for rays originating inside.
+fn trace_quadratic(a: f32, b: f32, c: f32) float2 {
+    let discriminant = b * b - a * c
+    if discriminant < 0.0 || a <= 0.0 { return float2 { TRACE_INFINITY, TRACE_INFINITY } }
+    let root = sqrt(discriminant as f64) as f32
+    let q = -b - root
+    if b < 0.0 { q = -b + root }
+    if q == 0.0 {
+        let t = -b / a
+        return float2 { t, t }
+    }
+    let first = q / a
+    let second = c / q
+    return float2 { trace_min(first, second), trace_max(first, second) }
+}
+
+fn trace_root_in_range(roots: float2, low: f32, high: f32) f32 {
+    if roots.x >= low && roots.x < high { return roots.x }
+    if roots.y >= low && roots.y < high { return roots.y }
+    return high
+}
+
+fn trace_ellipsoid_hit(ray: trace_ray, center: float3, radius: float3) f32 {
+    let origin = (ray.origin - center) / radius
+    let direction = ray.direction / radius
+    return trace_root_in_range(trace_quadratic(dot(direction, direction), dot(origin, direction), dot(origin, origin) - 1.0), ray.minimum, ray.maximum)
+}
+
+fn trace_capped_hit(ray: trace_ray, kind: i32, center: float3, extent: float3) f32 {
+    let p = ray.origin - center
+    let d = ray.direction
+    let radius = extent.x
+    let height = extent.y
+    if kind == TRACE_CAPSULE { height = trace_max(0.0, extent.y - radius) }
+    let roots = trace_quadratic(d.x * d.x + d.z * d.z, p.x * d.x + p.z * d.z, p.x * p.x + p.z * p.z - radius * radius)
+    let nearest = ray.maximum
+    for side in 0 to 2 {
+        let t = roots.x
+        if side == 1 { t = roots.y }
+        let y = p.y + d.y * t
+        if t >= ray.minimum && t < nearest && y >= -height && y <= height { nearest = t }
+    }
+    for cap in 0 to 2 {
+        let sign = (cap as f32) * 2.0 - 1.0
+        if kind == TRACE_CYLINDER {
+            if d.y == 0.0 { continue }
+            let t = (height * sign - p.y) / d.y
+            let x = p.x + d.x * t
+            let z = p.z + d.z * t
+            if t >= ray.minimum && t < nearest && x * x + z * z <= radius * radius { nearest = t }
+        } else {
+            let relative = p - float3 { 0.0, height * sign, 0.0 }
+            let cap_roots = trace_quadratic(dot(d, d), dot(relative, d), dot(relative, relative) - radius * radius)
+            for root in 0 to 2 {
+                let t = cap_roots.x
+                if root == 1 { t = cap_roots.y }
+                if t >= ray.minimum && t < nearest && (relative.y + d.y * t) * sign >= 0.0 { nearest = t }
+            }
+        }
+    }
+    return nearest
+}
+
+fn trace_primitive_hit(ray: trace_ray, primitive: trace_primitive) trace_candidate {
+    if primitive.kind == TRACE_TRIANGLE { return trace_triangle_hit(ray, primitive.a, primitive.b, primitive.c) }
+    let t = ray.maximum
+    if primitive.kind == TRACE_ELLIPSOID {
+        t = trace_ellipsoid_hit(ray, primitive.a, primitive.b)
+    } else if primitive.kind == TRACE_BOX {
+        let interval = trace_bounds_interval(ray.origin, trace_inverse(ray.direction), trace_primitive_bounds(primitive))
+        if interval.x <= interval.y { t = trace_root_in_range(interval, ray.minimum, ray.maximum) }
+    } else {
+        t = trace_capped_hit(ray, primitive.kind, primitive.a, primitive.b)
+    }
+    return trace_candidate { t, 0.0, 0.0 }
+}
+
+fn trace_hit_normal(primitive: trace_primitive, position: float3) float3 {
+    if primitive.kind == TRACE_TRIANGLE { return normalize(cross(primitive.b, primitive.c)) }
+    let p = position - primitive.a
+    if primitive.kind == TRACE_ELLIPSOID { return normalize((p / primitive.b) / primitive.b) }
+    if primitive.kind == TRACE_CAPSULE {
+        let height = trace_max(0.0, primitive.b.y - primitive.b.x)
+        return normalize(p - float3 { 0.0, trace_clamp(p.y, -height, height), 0.0 })
+    }
+    if primitive.kind == TRACE_CYLINDER {
+        if p.y >= primitive.b.y - 0.0001 { return float3 { 0.0, 1.0, 0.0 } }
+        if p.y <= -primitive.b.y + 0.0001 { return float3 { 0.0, -1.0, 0.0 } }
+        return normalize(float3 { p.x, 0.0, p.z })
+    }
+    let scaled = p / primitive.b
+    let ax = trace_max(scaled.x, -scaled.x)
+    let ay = trace_max(scaled.y, -scaled.y)
+    let az = trace_max(scaled.z, -scaled.z)
+    if ax >= ay && ax >= az { return float3 { scaled.x / ax, 0.0, 0.0 } }
+    if ay >= az { return float3 { 0.0, scaled.y / ay, 0.0 } }
+    return float3 { 0.0, 0.0, scaled.z / az }
+}
+
+struct trace_bvh {
+    nodes: [f32],
+    primitives: [trace_primitive],
+    order: [i32],
+    bounds: [trace_bounds],
+    node_count: i32
+}
+
+fn trace_centroid(bounds: trace_bounds) float3 {
+    return (bounds.low + bounds.high) * 0.5
+}
+
+fn trace_bucket(bounds: trace_bounds, axis: i32, low: f32, multiplier: f32) i32 {
+    return trace_clamp((trace_axis(trace_centroid(bounds), axis) - low) * multiplier, 0.0, 11.0) as i32
+}
+
+struct trace_split {
+    axis: i32,
+    bucket: i32,
+    low: f32,
+    multiplier: f32,
+    cost: f32
+}
+
+fn trace_find_split(tree: trace_bvh, first: i32, last: i32, parent: trace_bounds, centers: trace_bounds) trace_split {
+    let best = trace_split { -1, 0, 0.0, 0.0, trace_bounds_area(parent) * ((last - first) as f32) }
+    for axis in 0 to 3 {
+        let low = trace_axis(centers.low, axis)
+        let span = trace_axis(centers.high, axis) - low
+        if span <= 0.0000001 { continue }
+        let multiplier = 12.0 / span
+        let counts = [i32](12)
+        let boxes = [trace_bounds](12)
+        let right_cost = [f32](12)
+        for bin in 0 to 12 { boxes[bin] = trace_bounds_empty() }
+        for i in first to last {
+            let bounds = tree.bounds[tree.order[i]]
+            let bin = trace_bucket(bounds, axis, low, multiplier)
+            counts[bin] = counts[bin] + 1
+            boxes[bin] = trace_bounds_merge(boxes[bin], bounds)
+        }
+        let right = trace_bounds_empty()
+        let right_count = 0
+        for i in 0 to 11 {
+            let bin = 11 - i
+            right = trace_bounds_merge(right, boxes[bin])
+            right_count = right_count + counts[bin]
+            if right_count > 0 { right_cost[bin - 1] = trace_bounds_area(right) * (right_count as f32) }
+        }
+        let left = trace_bounds_empty()
+        let left_count = 0
+        for bin in 0 to 11 {
+            left = trace_bounds_merge(left, boxes[bin])
+            left_count = left_count + counts[bin]
+            if left_count == 0 || left_count == last - first { continue }
+            let cost = trace_bounds_area(left) * (left_count as f32) + right_cost[bin] + trace_bounds_area(parent)
+            if cost < best.cost { best = trace_split { axis, bin, low, multiplier, cost } }
+        }
+    }
+    return best
+}
+
+fn trace_write_vector(words: [f32], offset: i32, v: float3) {
+    words[offset] = v.x
+    words[offset + 1] = v.y
+    words[offset + 2] = v.z
+}
+
+fn trace_build_node(tree: trace_bvh, used: [i32], first: i32, last: i32, depth: i32, leaf_target: i32) i32 {
+    let node = used[0]
+    used[0] = node + 1
+    let bounds = trace_bounds_empty()
+    let centers = trace_bounds_empty()
+    for i in first to last {
+        let primitive_bounds = tree.bounds[tree.order[i]]
+        let center = trace_centroid(primitive_bounds)
+        bounds = trace_bounds_merge(bounds, primitive_bounds)
+        centers = trace_bounds_merge(centers, trace_bounds { center, center })
+    }
+    let offset = node * TRACE_NODE_WORDS
+    trace_write_vector(tree.nodes, offset, bounds.low)
+    trace_write_vector(tree.nodes, offset + 3, bounds.high)
+    if last - first > leaf_target && (depth < TRACE_MAX_DEPTH - 8 || last - first <= 65535) && depth < TRACE_MAX_DEPTH {
+        let split = trace_find_split(tree, first, last, bounds, centers)
+        if split.axis >= 0 {
+            let middle = first
+            for i in first to last {
+                if trace_bucket(tree.bounds[tree.order[i]], split.axis, split.low, split.multiplier) <= split.bucket {
+                    let saved = tree.order[middle]
+                    tree.order[middle] = tree.order[i]
+                    tree.order[i] = saved
+                    middle = middle + 1
+                }
+            }
+            if middle > first && middle < last {
+                let left = trace_build_node(tree, used, first, middle, depth + 1, leaf_target)
+                let right = trace_build_node(tree, used, middle, last, depth + 1, leaf_target)
+                tree.nodes[offset + 6] = left as f32
+                tree.nodes[offset + 7] = right as f32
+                return node
+            }
+        }
+    }
+    if last - first > 65535 {
+        assert depth < TRACE_MAX_DEPTH
+        let middle = first + (last - first) / 2
+        let left = trace_build_node(tree, used, first, middle, depth + 1, leaf_target)
+        let right = trace_build_node(tree, used, middle, last, depth + 1, leaf_target)
+        tree.nodes[offset + 6] = left as f32
+        tree.nodes[offset + 7] = right as f32
+        return node
+    }
+    tree.nodes[offset + 6] = first as f32
+    tree.nodes[offset + 7] = (first - last) as f32
+    return node
+}
+
+fn trace_build(primitives: [trace_primitive], count: i32, leaf_target: i32) trace_bvh {
+    assert count > 0 && count <= primitives.len && count < 8388608 && leaf_target > 0
+    let tree = trace_bvh {
+        [f32]((2 * count - 1) * TRACE_NODE_WORDS), primitives, [i32](count), [trace_bounds](count), 0
+    }
+    for i in 0 to count {
+        tree.order[i] = i
+        tree.bounds[i] = trace_primitive_bounds(primitives[i])
+    }
+    let used = [i32](1)
+    trace_build_node(tree, used, 0, count, 0, leaf_target)
+    tree.node_count = used[0]
+    return tree
+}
+
+fn trace_pack_primitives(tree: trace_bvh) [f32] {
+    let material_base = tree.order.len * TRACE_PRIMITIVE_WORDS
+    let words = [f32](material_base + tree.order.len * TRACE_MATERIAL_WORDS)
+    for i in 0 to tree.order.len {
+        let original = tree.order[i]
+        let primitive = tree.primitives[original]
+        let offset = i * TRACE_PRIMITIVE_WORDS
+        let material = material_base + i * TRACE_MATERIAL_WORDS
+        trace_write_vector(words, offset, primitive.a)
+        trace_write_vector(words, offset + 4, primitive.b)
+        trace_write_vector(words, offset + 8, primitive.c)
+        words[offset + 3] = primitive.kind as f32
+        words[offset + 7] = primitive.roughness
+        words[offset + 11] = original as f32
+        trace_write_vector(words, material, primitive.color)
+        words[material + 3] = primitive.metalness
+    }
+    return words
+}
+
+// BVH4 nodes have 16 u32 words. A leaf occupies a slot in its parent.
+// The first 10 words encode a shared origin, axis exponents, and child bounds
+// (one byte per lane). Next come four references and two packed leaf counts.
+lit TRACE_WIDE_WORDS = 16
+lit TRACE_WIDE_SKIP = 0x7f800000u
+
+struct trace_wide_bvh {
+    tree: trace_bvh,
+    nodes: [u32],
+    costs: [f32],
+    splits: [i32],
+    node_count: i32
+}
+
+fn trace_node_bounds(tree: trace_bvh, node: i32) trace_bounds {
+    let i = node * TRACE_NODE_WORDS
+    return trace_bounds { float3 { tree.nodes[i], tree.nodes[i + 1], tree.nodes[i + 2] },
+        float3 { tree.nodes[i + 3], tree.nodes[i + 4], tree.nodes[i + 5] } }
+}
+
+fn trace_wide_plan(wide: trace_wide_bvh) {
+    let tree = wide.tree
+    for index in 0 to tree.node_count {
+        let binary = tree.node_count - 1 - index
+        let offset = binary * TRACE_NODE_WORDS
+        let area = trace_bounds_area(trace_node_bounds(tree, binary))
+        let left = tree.nodes[offset + 6] as i32
+        let right = tree.nodes[offset + 7] as i32
+        if right < 0 {
+            wide.costs[binary * 4] = area
+            for slots in 1 to 4 { wide.costs[binary * 4 + slots] = TRACE_INFINITY }
+            continue
+        }
+        let cheapest = TRACE_INFINITY
+        for slots in 2 to 5 {
+            let cost = TRACE_INFINITY
+            let split = 0
+            for left_slots in 1 to slots {
+                let right_slots = slots - left_slots
+                let value = wide.costs[left * 4 + left_slots - 1] + wide.costs[right * 4 + right_slots - 1]
+                if value < cost {
+                    cost = value
+                    split = left_slots
+                }
+            }
+            wide.costs[binary * 4 + slots - 1] = cost
+            wide.splits[binary * 4 + slots - 1] = split
+            cheapest = trace_min(cheapest, cost)
+        }
+        wide.costs[binary * 4] = area + cheapest
+    }
+}
+
+fn trace_wide_frontier(wide: trace_wide_bvh, binary: i32, slots: i32, children: [i32], start: i32) {
+    if slots == 1 {
+        children[start] = binary
+        return
+    }
+    let left_slots = wide.splits[binary * 4 + slots - 1]
+    let offset = binary * TRACE_NODE_WORDS
+    trace_wide_frontier(wide, wide.tree.nodes[offset + 6] as i32, left_slots, children, start)
+    trace_wide_frontier(wide, wide.tree.nodes[offset + 7] as i32, slots - left_slots, children, start + left_slots)
+}
+
+fn trace_quant_exponent(span: f32) u32 {
+    let minimum_step = 0.00000095367431640625
+    let step = trace_max(span / 253.0, minimum_step)
+    let bits = f32_bits(step)
+    return ((bits >> 23u) & 255u) + ((bits & 8388607u) != 0u) as u32
+}
+
+fn trace_quant_step(exponent: u32) f32 {
+    return f32_from_bits(exponent << 23u)
+}
+
+fn trace_quant_low(value: f32, origin: f32, step: f32) u32 {
+    let scaled = ((value as f64) - (origin as f64)) / (step as f64)
+    return trace_clamp((floor(scaled) as f32) - 1.0, 0.0, 255.0) as u32
+}
+
+fn trace_quant_high(value: f32, origin: f32, step: f32) u32 {
+    let scaled = ((value as f64) - (origin as f64)) / (step as f64)
+    return trace_clamp((ceil(scaled) as f32) + 1.0, 0.0, 255.0) as u32
+}
+
+fn trace_wide_encode(wide: trace_wide_bvh, used: [i32], binary: i32) i32 {
+    let index = used[0]
+    used[0] = index + 1
+    let offset = index * TRACE_WIDE_WORDS
+    let tree = wide.tree
+    let slots = 1
+    if (tree.nodes[binary * TRACE_NODE_WORDS + 7] as i32) >= 0 {
+        let best = TRACE_INFINITY
+        for candidate in 2 to 5 {
+            let cost = wide.costs[binary * 4 + candidate - 1]
+            if cost <= best && wide.splits[binary * 4 + candidate - 1] > 0 {
+                slots = candidate
+                best = cost
+            }
+        }
+    }
+    let children = [i32](4)
+    trace_wide_frontier(wide, binary, slots, children, 0)
+    let bounds = trace_node_bounds(tree, binary)
+    let span = bounds.high - bounds.low
+    let ex = trace_quant_exponent(span.x)
+    let ey = trace_quant_exponent(span.y)
+    let ez = trace_quant_exponent(span.z)
+    let dx = trace_quant_step(ex)
+    let dy = trace_quant_step(ey)
+    let dz = trace_quant_step(ez)
+    wide.nodes[offset] = f32_bits(bounds.low.x)
+    wide.nodes[offset + 1] = f32_bits(bounds.low.y)
+    wide.nodes[offset + 2] = f32_bits(bounds.low.z)
+    wide.nodes[offset + 3] = ex | (ey << 8u) | (ez << 16u)
+    for child in 0 to 4 {
+        if child >= slots {
+            wide.nodes[offset + 10 + child] = TRACE_WIDE_SKIP
+            continue
+        }
+        let source = children[child]
+        let child_bounds = trace_node_bounds(tree, source)
+        let shift = (child * 8) as u32
+        wide.nodes[offset + 4] |= trace_quant_low(child_bounds.low.x, bounds.low.x, dx) << shift
+        wide.nodes[offset + 5] |= trace_quant_low(child_bounds.low.y, bounds.low.y, dy) << shift
+        wide.nodes[offset + 6] |= trace_quant_low(child_bounds.low.z, bounds.low.z, dz) << shift
+        wide.nodes[offset + 7] |= trace_quant_high(child_bounds.high.x, bounds.low.x, dx) << shift
+        wide.nodes[offset + 8] |= trace_quant_high(child_bounds.high.y, bounds.low.y, dy) << shift
+        wide.nodes[offset + 9] |= trace_quant_high(child_bounds.high.z, bounds.low.z, dz) << shift
+        let marker = tree.nodes[source * TRACE_NODE_WORDS + 7] as i32
+        if marker < 0 {
+            wide.nodes[offset + 10 + child] = tree.nodes[source * TRACE_NODE_WORDS + 6] as u32
+            let count = -marker
+            assert count <= 65535
+            wide.nodes[offset + 14 + child / 2] |= (count as u32) << (((child % 2) * 16) as u32)
+        } else {
+            wide.nodes[offset + 10 + child] = trace_wide_encode(wide, used, source) as u32
+        }
+    }
+    return index
+}
+
+fn trace_pack_wide(tree: trace_bvh) trace_wide_bvh {
+    let wide = trace_wide_bvh { tree, [u32](tree.node_count * TRACE_WIDE_WORDS),
+        [f32](tree.node_count * 4), [i32](tree.node_count * 4), 0 }
+    trace_wide_plan(wide)
+    let used = [i32](1)
+    trace_wide_encode(wide, used, 0)
+    wide.node_count = used[0]
+    return wide
+}
+
+// Columns of an affine object-to-world transform. The inverse rows are
+// derived once per query so pruning runs in object space.
+struct trace_affine {
+    x: float3,
+    y: float3,
+    z: float3,
+    translation: float3
+}
+
+struct trace_point_hit {
+    distance_squared: f32,
+    point: float3,
+    index: i32
+}
+
+fn trace_affine_point(transform: trace_affine, point: float3) float3 {
+    return transform.translation + transform.x * point.x + transform.y * point.y + transform.z * point.z
+}
+
+fn trace_closest_segment(point: float3, a: float3, b: float3) float3 {
+    let edge = b - a
+    let denominator = dot(edge, edge)
+    if denominator <= 0.0 { return a }
+    return a + edge * trace_clamp(dot(point - a, edge) / denominator, 0.0, 1.0)
+}
+
+fn trace_closest_triangle(point: float3, a: float3, b: float3, c: float3) float3 {
+    let ab = b - a
+    let ac = c - a
+    let normal = cross(ab, ac)
+    let area = dot(normal, normal)
+    if area > 0.0 {
+        let p = point - a
+        let v = dot(cross(p, ac), normal) / area
+        let w = dot(cross(ab, p), normal) / area
+        if v >= 0.0 && w >= 0.0 && v + w <= 1.0 { return a + ab * v + ac * w }
+    }
+    let nearest = trace_closest_segment(point, a, b)
+    for edge in 0 to 2 {
+        let start = b
+        if edge == 1 { start = a }
+        let candidate = trace_closest_segment(point, start, c)
+        let best_delta = nearest - point
+        let delta = candidate - point
+        if dot(delta, delta) < dot(best_delta, best_delta) { nearest = candidate }
+    }
+    return nearest
+}
+
+fn trace_positive_gap(point: float3, bounds: trace_bounds) float3 {
+    return trace_max3(float3 { 0.0, 0.0, 0.0 }, trace_max3(bounds.low - point, point - bounds.high))
+}
+
+fn trace_weighted_box_gap(point: float3, bounds: trace_bounds, weight: float3) f32 {
+    let gap = trace_positive_gap(point, bounds)
+    return dot(gap * gap, weight)
+}
+
+fn trace_mesh_closest_point(tree: trace_bvh, point: float3, transform: trace_affine, maximum: f32) trace_point_hit {
+    let row_x = cross(transform.y, transform.z)
+    let row_y = cross(transform.z, transform.x)
+    let row_z = cross(transform.x, transform.y)
+    let determinant = dot(transform.x, row_x)
+    let relative = point - transform.translation
+    let local = float3 { 0.0, 0.0, 0.0 }
+    let weights = float3 { 0.0, 0.0, 0.0 }
+    if determinant != 0.0 {
+        local = float3 { dot(row_x, relative), dot(row_y, relative), dot(row_z, relative) } / determinant
+        // Subtract the absolute off-diagonal row sum from the Gram diagonal.
+        // This keeps the bound conservative under shear. Singular transforms
+        // use zero weights and still measure each candidate in world space.
+        let xy = dot(transform.x, transform.y)
+        let xz = dot(transform.x, transform.z)
+        let yz = dot(transform.y, transform.z)
+        let ax = trace_max(-xy, xy)
+        let bx = trace_max(-xz, xz)
+        let cy = trace_max(-yz, yz)
+        weights = trace_max3(weights, float3 {
+            dot(transform.x, transform.x) - ax - bx,
+            dot(transform.y, transform.y) - ax - cy,
+            dot(transform.z, transform.z) - bx - cy
+        })
+        // A negative Gershgorin bound on any axis cannot be clamped separately.
+        // Disable pruning in that case by falling back to the zero bound.
+        if dot(transform.x, transform.x) < ax + bx || dot(transform.y, transform.y) < ax + cy ||
+            dot(transform.z, transform.z) < bx + cy { weights = float3 { 0.0, 0.0, 0.0 } }
+    }
+
+    let squared = maximum * maximum
+    let chosen = -1
+    let pending = [i32](TRACE_MAX_DEPTH + 9)
+    let top = 0
+    let node = 0
+    loop true {
+        let offset = node * TRACE_NODE_WORDS
+        let first = tree.nodes[offset + 6] as i32
+        let second = tree.nodes[offset + 7] as i32
+        if second < 0 {
+            for i in first to first - second {
+                let index = tree.order[i]
+                let primitive = tree.primitives[index]
+                if primitive.kind != TRACE_TRIANGLE { continue }
+                let a = trace_affine_point(transform, primitive.a)
+                let b = trace_affine_point(transform, primitive.a + primitive.b)
+                let c = trace_affine_point(transform, primitive.a + primitive.c)
+                let candidate = trace_closest_triangle(point, a, b, c)
+                let delta = candidate - point
+                let distance = dot(delta, delta)
+                if distance < squared {
+                    squared = distance
+                    chosen = index
+                }
+            }
+        } else {
+            let near = first
+            let far = second
+            let near_gap = trace_weighted_box_gap(local, trace_node_bounds(tree, near), weights)
+            let far_gap = trace_weighted_box_gap(local, trace_node_bounds(tree, far), weights)
+            if far_gap < near_gap {
+                near = second
+                far = first
+                let temp = near_gap
+                near_gap = far_gap
+                far_gap = temp
+            }
+            if near_gap < squared {
+                if far_gap < squared {
+                    pending[top] = far
+                    top = top + 1
+                }
+                node = near
+                continue
+            }
+        }
+        if top == 0 { break }
+        top = top - 1
+        node = pending[top]
+    }
+
+    let closest = point
+    if chosen >= 0 {
+        let primitive = tree.primitives[chosen]
+        let a = trace_affine_point(transform, primitive.a)
+        let b = trace_affine_point(transform, primitive.a + primitive.b)
+        let c = trace_affine_point(transform, primitive.a + primitive.c)
+        closest = trace_closest_triangle(point, a, b, c)
+    }
+    return trace_point_hit { squared, closest, chosen }
+}
+
+struct trace_hit {
+    primitive: i32,
+    candidate: trace_candidate
+}
+
+// CPU query over the same SAH tree used to produce the packed GPU layout.
+// With any_hit the returned primitive is an occluder within the ray interval.
+fn trace_cast(tree: trace_bvh, input: trace_ray, any_hit: bool) trace_hit {
+    let ray = input
+    let inverse = trace_inverse(ray.direction)
+    let hit = trace_hit { -1, trace_candidate { ray.maximum, 0.0, 0.0 } }
+    if trace_bounds_entry(ray, inverse, trace_node_bounds(tree, 0)) == TRACE_INFINITY { return hit }
+    let pending = [i32](TRACE_MAX_DEPTH + 1)
+    let top = 0
+    let node = 0
+    loop true {
+        let offset = node * TRACE_NODE_WORDS
+        let first = tree.nodes[offset + 6] as i32
+        let second = tree.nodes[offset + 7] as i32
+        if second < 0 {
+            for i in first to first - second {
+                let primitive = tree.order[i]
+                let candidate = trace_primitive_hit(ray, tree.primitives[primitive])
+                if candidate.distance < ray.maximum {
+                    hit = trace_hit { primitive, candidate }
+                    if any_hit { return hit }
+                    ray.maximum = candidate.distance
+                }
+            }
+        } else {
+            let left = trace_bounds_entry(ray, inverse, trace_node_bounds(tree, first))
+            let right = trace_bounds_entry(ray, inverse, trace_node_bounds(tree, second))
+            if left < ray.maximum && left <= right {
+                if right < ray.maximum {
+                    pending[top] = second
+                    top = top + 1
+                }
+                node = first
+                continue
+            }
+            if right < ray.maximum {
+                if left < ray.maximum {
+                    pending[top] = first
+                    top = top + 1
+                }
+                node = second
+                continue
+            }
+        }
+        if top == 0 { return hit }
+        top = top - 1
+        node = pending[top]
+    }
+}

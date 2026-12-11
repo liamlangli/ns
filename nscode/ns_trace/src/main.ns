@@ -1,0 +1,11 @@
+use view
+use os
+
+fn main() {
+    if !trace_start() { return }
+    trace_view.on_frame({ window in
+        trace_render(os_time() * 1000.0, window.framebuffer_width, window.framebuffer_height)
+        view_input_reset(window)
+    })
+    view_run(trace_view)
+}

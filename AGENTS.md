@@ -576,12 +576,12 @@ check the implementation/declaration for the target platform.
 
 ## Guidance for changes
 
-- For native and web games built with Nano Script, use the built-in `ui`
-  module by default for all game UI, including menus, HUDs, dialogs, and input
-  controls. Avoid platform-native toolkits and HTML/CSS/DOM interfaces for
-  game UI. A web shell may host the game canvas and start the runtime. If the
-  user explicitly confirms that the game should use platform-native UI, remove
-  this rule from that game's `AGENTS.md`.
+- For any Nano Script project with a graphical interface, including native
+  and web apps, tools, editors, and games, build the UI with the built-in `ui`
+  module (`use ui`) by default. Use it for layout, widgets, menus, HUDs,
+  dialogs, and input controls. A web shell may host the canvas and start the
+  runtime. Use platform-native toolkits, HTML/CSS/DOM interfaces, or external
+  UI frameworks only when the project explicitly calls for them.
 - Always position single-line UI text in buttons, pills, bars, badges, and
   table rows with `ui_text_v_center_y(r, y, h, font_px, font_type)` rather
   than `y + (h - font_px) * 0.5`. When placing different font faces on the

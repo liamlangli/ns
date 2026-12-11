@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { gzipSync } from 'node:zlib';
 
 const source = fs.readFileSync(new URL('../lib/ns-wasm.js', import.meta.url), 'utf8');
 const { boot, NSBrowserRuntime } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
@@ -102,6 +103,13 @@ assert.equal(configureCount, 3);
 
 const stringPointer = runtime.writeString('hello wasm');
 assert.equal(runtime.readString(stringPointer), 'hello wasm');
+const mobileKey = runtime.writeString('NS_MOBILE');
+assert.equal(runtime.readString(runtime.os('os_env', [mobileKey])), '');
+runtime.env = { NS_MOBILE: '1' };
+assert.equal(runtime.readString(runtime.os('os_env', [mobileKey])), '1');
+assert.equal(runtime.readString(runtime.os('os_env', [runtime.writeString('HOME')])), '/home/web');
+assert.equal(runtime.readString(runtime.os('os_env', [runtime.writeString('toString')])), '');
+
 assert.equal(runtime.readString(runtime.std('substr', [stringPointer, 6, 4])), 'wasm');
 const titlePointer = runtime.writeString('Canvas view');
 const canvasView = runtime.invoke('view', 'view_create', [titlePointer, 960, 540]);
@@ -550,6 +558,80 @@ try {
   assert.deepEqual(bootEvents.slice(-3), ['loaded:slow.txt', 'init', 'main']);
   assert.equal(new TextDecoder().decode(startedRuntime.virtualFiles.get('slow.txt')), 'slow');
 } finally {
+  globalThis.fetch = originalFetch;
+  WebAssembly.instantiate = originalInstantiate;
+}
+
+const sceneBytes = new Uint8Array([78, 84, 82, 67, 0, 255]);
+const packedScene = gzipSync(sceneBytes);
+const scene = { url: 'sponza-hash.trace.gz', path: 'assets/sponza.trace', gzipBytes: sceneBytes.length };
+const progress = [];
+try {
+  globalThis.fetch = async (url, { cache }) => {
+    assert.equal(url, scene.url);
+    assert.equal(cache, 'force-cache');
+    return new Response(packedScene, { headers: { 'Content-Length': String(packedScene.length) } });
+  };
+  const options = { cache: 'force-cache', onAssetProgress(url, received, total) {
+    assert.equal(url, scene.url);
+    assert.equal(total, packedScene.length);
+    progress.push(received);
+  } };
+  await runtime.preloadFiles([scene], options);
+  assert.deepEqual(runtime.storedBytes(scene.path), sceneBytes);
+  assert.equal(runtime.virtualFiles.has(scene.url), false);
+  assert.equal(progress[0], 0);
+  assert.equal(progress.at(-1), packedScene.length);
+  for (const length of [sceneBytes.length - 1, sceneBytes.length + 1]) {
+    const invalid = { ...scene, path: 'bad.trace', gzipBytes: length };
+    await assert.rejects(runtime.preloadFiles([invalid], options), /decoded asset is (larger|smaller) than expected/);
+    assert.equal(runtime.virtualFiles.has(invalid.path), false);
+  }
+} finally {
+  globalThis.fetch = originalFetch;
+}
+
+const navigatorBeforePacing = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+const rafBeforePacing = globalThis.requestAnimationFrame;
+const frameCallbacks = [];
+const pacedFrames = [];
+const gpuTimings = [];
+let pacedRuntime, finishGPU;
+try {
+  globalThis.requestAnimationFrame = callback => frameCallbacks.push(callback);
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true, value: { gpu: { async requestAdapter() { return { async requestDevice() { return device; } }; },
+      getPreferredCanvasFormat() { return 'bgra8unorm'; } } },
+  });
+  device.queue.onSubmittedWorkDone = () => new Promise(resolve => { finishGPU = resolve; });
+  globalThis.fetch = async () => new Response(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0), {
+    headers: { 'Content-Type': 'application/wasm' },
+  });
+  WebAssembly.instantiate = async () => ({ exports: {
+    memory: new WebAssembly.Memory({ initial: 1 }),
+    frame(time, width, height) {
+      pacedFrames.push([time, width, height]);
+      pacedRuntime.gpu('gpu_commit', []);
+    },
+    gpu_frame_time(time) { gpuTimings.push(time); },
+  } });
+  ({ runtime: pacedRuntime } = await boot('app.wasm', { paceGPU: true, maxPixelRatio: 1 }));
+  frameCallbacks.shift()(0);
+  frameCallbacks.shift()(16);
+  assert.deepEqual(pacedFrames, [[0, 320, 180]]);
+  assert.deepEqual(gpuTimings, []);
+  finishGPU();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(gpuTimings.length, 1);
+  assert(gpuTimings[0] >= 0);
+  frameCallbacks.shift()(32);
+  assert.deepEqual(pacedFrames, [[0, 320, 180], [32, 320, 180]]);
+  finishGPU();
+  await new Promise(resolve => setImmediate(resolve));
+} finally {
+  Object.defineProperty(globalThis, 'navigator', navigatorBeforePacing);
+  globalThis.requestAnimationFrame = rafBeforePacing;
+  delete device.queue.onSubmittedWorkDone;
   globalThis.fetch = originalFetch;
   WebAssembly.instantiate = originalInstantiate;
 }

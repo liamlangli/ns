@@ -1805,6 +1805,7 @@ static ns_return_bool ns_ssa_collect_shaders(ns_ssa_builder *b) {
 // imports, because nothing else compiles their bodies in.
 static ns_bool ns_ssa_embed_module(ns_str lib) {
     return ns_str_equals(lib, ns_str_cstr("simd")) ||
+           ns_str_equals(lib, ns_str_cstr("trace")) ||
            ns_str_equals(lib, ns_str_cstr("std")) ||
            ns_str_equals(lib, ns_str_cstr("task"));
 }

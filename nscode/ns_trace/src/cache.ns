@@ -1,0 +1,129 @@
+use trace
+use os
+
+lit TRACE_CACHE_MAGIC = 0x4352544eu
+lit TRACE_CACHE_VERSION = 1u
+lit TRACE_CACHE_FOOTER_BYTES = 96
+lit TRACE_CACHE_LIMIT = 120000000
+
+struct trace_cache_info {
+    name: str,
+    primitives: i32,
+    binary_words: i32,
+    wide_words: i32,
+    material_base: i32,
+    surface_base: i32,
+    atlas_base: i32,
+    camera: float3,
+    yaw: f32,
+    light: float3,
+    light_extent: f32,
+    light_power: f32
+}
+
+struct trace_scene_buffers {
+    info: trace_cache_info,
+    tree: trace_bvh,
+    wide: trace_wide_bvh,
+    packed: [f32],
+    surfaces: [f32],
+    atlas: [u32],
+    atlas_words: i32
+}
+
+fn trace_build_scene(scene: trace_scene, leaf_target: i32) trace_scene_buffers {
+    let count = scene.population[0]
+    let tree = trace_build(scene.primitives, count, leaf_target)
+    let wide = trace_pack_wide(tree)
+    let packed = trace_pack_primitives(tree)
+    let binary_words = tree.node_count * TRACE_NODE_WORDS
+    let wide_words = wide.node_count * TRACE_WIDE_WORDS
+    let primitive_base = binary_words + wide_words
+    let material_base = primitive_base + count * TRACE_PRIMITIVE_WORDS
+    let surface_base = primitive_base + packed.len
+    let atlas_words = scene.population[1] * TRACE_ATLAS_SIZE * TRACE_ATLAS_SIZE
+    let atlas_base = 0
+    if atlas_words > 0 { atlas_base = surface_base + scene.surfaces.len }
+    let info = trace_cache_info { scene.name, count, binary_words, wide_words, material_base, surface_base,
+        atlas_base, scene.camera, scene.yaw, scene.light, scene.light_extent, scene.light_power }
+    return trace_scene_buffers { info, tree, wide, packed, scene.surfaces, scene.atlas, atlas_words }
+}
+
+fn trace_buffer_words(scene: trace_scene_buffers) i32 {
+    if scene.atlas_words == 0 { return scene.info.surface_base }
+    return scene.info.atlas_base + scene.atlas_words
+}
+
+fn trace_store_word(bytes: [u8], offset: i32, word: u32) {
+    bytes[offset] = (word & 255u) as u8
+    bytes[offset + 1] = ((word >> 8u) & 255u) as u8
+    bytes[offset + 2] = ((word >> 16u) & 255u) as u8
+    bytes[offset + 3] = (word >> 24u) as u8
+}
+
+fn trace_read_word(bytes: [u8], offset: i32) u32 {
+    return (bytes[offset] as u32) | ((bytes[offset + 1] as u32) << 8u) |
+        ((bytes[offset + 2] as u32) << 16u) | ((bytes[offset + 3] as u32) << 24u)
+}
+
+fn trace_read_float(bytes: [u8], offset: i32) f32 {
+    return f32_from_bits(trace_read_word(bytes, offset))
+}
+
+fn trace_save_cache(scene: trace_scene_buffers, path: str) bool {
+    let info = scene.info
+    let payload = trace_buffer_words(scene) * 4
+    if payload <= 0 || payload > TRACE_CACHE_LIMIT { return false }
+    let bytes = [u8](payload + TRACE_CACHE_FOOTER_BYTES)
+    for i in 0 to info.binary_words {
+        trace_store_word(bytes, i * 4, f32_bits(scene.tree.nodes[i]))
+    }
+    for i in 0 to info.wide_words {
+        trace_store_word(bytes, (info.binary_words + i) * 4, scene.wide.nodes[i])
+    }
+    for i in 0 to scene.packed.len {
+        trace_store_word(bytes, (info.binary_words + info.wide_words + i) * 4, f32_bits(scene.packed[i]))
+    }
+    if scene.atlas_words > 0 {
+        for i in 0 to scene.surfaces.len {
+            trace_store_word(bytes, (info.surface_base + i) * 4, f32_bits(scene.surfaces[i]))
+        }
+        for i in 0 to scene.atlas_words {
+            trace_store_word(bytes, (info.atlas_base + i) * 4, scene.atlas[i])
+        }
+    }
+    let footer = [
+        TRACE_CACHE_MAGIC, TRACE_CACHE_VERSION, payload as u32, info.primitives as u32,
+        info.binary_words as u32, info.wide_words as u32, info.material_base as u32,
+        info.surface_base as u32, info.atlas_base as u32, f32_bits(info.camera.x),
+        f32_bits(info.camera.y), f32_bits(info.camera.z), f32_bits(info.yaw), f32_bits(info.light.x),
+        f32_bits(info.light.y), f32_bits(info.light.z), f32_bits(info.light_extent), f32_bits(info.light_power),
+    ]
+    for i in 0 to footer.len { trace_store_word(bytes, payload + i * 4, footer[i]) }
+    return os_write_file_bytes_atomic(path, bytes, bytes.len) != 0
+}
+
+fn trace_read_cache(bytes: [u8]) trace_cache_info {
+    let zero = float3 { 0.0, 0.0, 0.0 }
+    let empty = trace_cache_info { "", 0, 0, 0, 0, 0, 0, zero, 0.0, zero, 0.0, 0.0 }
+    let offset = bytes.len - TRACE_CACHE_FOOTER_BYTES
+    if trace_read_word(bytes, offset) != TRACE_CACHE_MAGIC || trace_read_word(bytes, offset + 4) != TRACE_CACHE_VERSION ||
+        trace_read_word(bytes, offset + 8) != (offset as u32) || offset % 4 != 0 { return empty }
+    let count = trace_read_word(bytes, offset + 12) as i32
+    let binary = trace_read_word(bytes, offset + 16) as i32
+    let wide = trace_read_word(bytes, offset + 20) as i32
+    let material = trace_read_word(bytes, offset + 24) as i32
+    let surface = trace_read_word(bytes, offset + 28) as i32
+    let atlas = trace_read_word(bytes, offset + 32) as i32
+    let total = offset / 4
+    if count <= 0 || count > 1000002 || binary <= 0 || binary > total || wide <= 0 || wide > total ||
+        binary % TRACE_NODE_WORDS != 0 || wide % TRACE_WIDE_WORDS != 0 ||
+        material != binary + wide + count * TRACE_PRIMITIVE_WORDS ||
+        surface != material + count * TRACE_MATERIAL_WORDS || surface > total { return empty }
+    if atlas == 0 && surface != total { return empty }
+    if atlas != 0 && (atlas != surface + count * TRACE_SURFACE_WORDS || atlas >= total) { return empty }
+    let camera = float3 { trace_read_float(bytes, offset + 36), trace_read_float(bytes, offset + 40), trace_read_float(bytes, offset + 44) }
+    let light = float3 { trace_read_float(bytes, offset + 52), trace_read_float(bytes, offset + 56), trace_read_float(bytes, offset + 60) }
+    return trace_cache_info { "Sponza", count, binary, wide, material, surface, atlas, camera,
+        trace_read_float(bytes, offset + 48), light, trace_read_float(bytes, offset + 64), trace_read_float(bytes, offset + 68) }
+}

@@ -1,0 +1,209 @@
+use gpu
+use trace
+use view
+
+lit TRACE_PREVIEW_MAX_PIXELS = 65536
+lit TRACE_PREVIEW_MIN_PIXELS = 6144
+lit TRACE_REFINE_PIXELS = 98304
+lit TRACE_REFINE_MIN_TILE = 1024
+lit TRACE_REFINE_MAX_TILE = 16384
+lit TRACE_REFINE_SAMPLES = 32
+lit TRACE_REFINE_DELAY_MS = 140.0
+
+struct trace_extent {
+    width: i32,
+    height: i32
+}
+
+struct trace_budget {
+    pixels: i32,
+    over: i32,
+    under: i32
+}
+
+enum trace_web_work {
+    idle,
+    preview,
+    refine,
+}
+
+let web_preview_budget = trace_budget { 24576, 0, 0 }
+let web_refine_budget = trace_budget { 4096, 0, 0 }
+let web_preview_shader = 0u
+let web_preview_gi_shader = 0u
+let web_preview_resolve_shader = 0u
+let web_preview_guides = 0ul
+let web_preview_output = 0u
+let web_preview_storage = trace_extent { 0, 0 }
+let web_refined_output = 0u
+let web_viewport = trace_extent { 0, 0 }
+let web_frame_work = trace_web_work.idle
+let web_last_motion: f64 = 0.0
+let web_sample = 0
+let web_pass = 0
+let web_row = 0
+
+fn trace_adjust_budget(budget: trace_budget, ms: f64, minimum: i32, maximum: i32) trace_budget {
+    // Leave room in a 16.7 ms frame for browser rendering and input.
+    if ms > 11.0 {
+        if budget.over >= 1 {
+            return trace_budget { max(minimum, budget.pixels * 3 / 4), 0, 0 }
+        }
+        return trace_budget { budget.pixels, budget.over + 1, 0 }
+    }
+    if ms < 6.0 {
+        if budget.under >= 11 {
+            return trace_budget { min(maximum, budget.pixels * 5 / 4), 0, 0 }
+        }
+        return trace_budget { budget.pixels, 0, budget.under + 1 }
+    }
+    return trace_budget { budget.pixels, 0, 0 }
+}
+
+fn trace_web_frame_time(ms: f64) {
+    if web_frame_work == trace_web_work.preview {
+        web_preview_budget = trace_adjust_budget(web_preview_budget, ms, TRACE_PREVIEW_MIN_PIXELS, TRACE_PREVIEW_MAX_PIXELS)
+    }
+    if web_frame_work == trace_web_work.refine {
+        web_refine_budget = trace_adjust_budget(web_refine_budget, ms, TRACE_REFINE_MIN_TILE, TRACE_REFINE_MAX_TILE)
+    }
+    web_frame_work = trace_web_work.idle
+}
+
+fn trace_web_extent(width: i32, height: i32, budget: i32) trace_extent {
+    let area = (width as f64) * (height as f64)
+    let scale = min(1.0, sqrt((budget as f64) / area))
+    return trace_extent { max(1, ((width as f64) * scale) as i32), max(1, ((height as f64) * scale) as i32) }
+}
+
+fn trace_web_hdr(extent: trace_extent, label: str) u32 {
+    let usage = (GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_WRITE) as u32
+    return gpu_texture_create(extent.width, extent.height, 1, GPU_PIXELFORMAT_RG11B10F, usage, 1, GPU_TEXTURE_2D, label)
+}
+
+fn trace_web_preview(width: i32, height: i32) {
+    if web_preview_shader == 0u { web_preview_shader = gpu_shader_compute(cs_trace_preview).resource_id }
+    if web_preview_gi_shader == 0u { web_preview_gi_shader = gpu_shader_compute(cs_trace_preview_gi).resource_id }
+    if web_preview_resolve_shader == 0u { web_preview_resolve_shader = gpu_shader_compute(cs_trace_preview_resolve).resource_id }
+    if web_preview_shader == 0u || web_preview_gi_shader == 0u || web_preview_resolve_shader == 0u { return }
+    if web_preview_guides == 0ul {
+        let bytes = (TRACE_PREVIEW_MAX_PIXELS * PREVIEW_GUIDE_WORDS * 4) as u64
+        web_preview_guides = gpu_malloc(bytes, GPU_MEM_DEVICE, "mobile preview surface and sparse lighting")
+    }
+    if web_preview_guides == 0ul { return }
+    let storage = trace_web_extent(width, height, TRACE_PREVIEW_MAX_PIXELS)
+    if storage.width != web_preview_storage.width || storage.height != web_preview_storage.height || web_preview_output == 0u {
+        if web_preview_output != 0u { gpu_texture_destroy(web_preview_output) }
+        web_preview_output = trace_web_hdr(storage, "mobile indirect lighting HDR preview")
+        web_preview_storage = storage
+    }
+    if web_preview_output == 0u { return }
+    let extent = trace_web_extent(width, height, web_preview_budget.pixels)
+    let root = trace_frame_root(web_preview_output, extent.width, extent.height, 0.0, false, 0)
+    gpu_set_shader(web_preview_shader)
+    gpu_set_root_data(root, (root.len as u64) * 4ul)
+    gpu_set_storage_at(0, scene_memory)
+    gpu_set_storage_at(1, web_preview_guides)
+    gpu_dispatch("mobile preview primary rays", extent.width, extent.height, 1)
+    gpu_set_shader(web_preview_gi_shader)
+    gpu_dispatch("mobile sparse GI and visibility rays", (extent.width + 1) / 2, (extent.height + 1) / 2, 1)
+    gpu_set_shader(web_preview_resolve_shader)
+    gpu_dispatch("mobile edge-aware GI resolve", extent.width, extent.height, 1)
+    trace_present_texture(web_preview_output, extent.width, extent.height, storage.width, storage.height)
+    gpu_commit()
+    web_frame_work = trace_web_work.preview
+}
+
+fn trace_web_refine_strip() {
+    // Intermediate strips never present. Keep displaying the previous complete
+    // image until every row of this sample has been resolved.
+    let rows = max(8, ((web_refine_budget.pixels / trace_width) / 8) * 8)
+    let height = min(rows, trace_height - web_row)
+    let root = trace_frame_root(trace_output, trace_width, trace_height, web_sample as f32, false, web_row)
+    gpu_set_root_data(root, (root.len as u64) * 4ul)
+    gpu_set_storage_at(1, guide_a)
+    let current = history_a
+    let previous = history_b
+    if web_sample % 2 != 0 {
+        current = history_b
+        previous = history_a
+    }
+    if web_pass == 0 {
+        gpu_set_shader(trace_pipeline)
+        gpu_set_storage_at(0, scene_memory)
+        gpu_set_storage_at(4, reflectance)
+        gpu_dispatch("mobile ReBLUR trace strip", trace_width, height, 1)
+    } else if web_pass == 1 {
+        gpu_set_shader(temporal_pipeline)
+        gpu_set_storage_at(2, guide_b)
+        gpu_set_storage_at(3, prepass)
+        gpu_set_storage_at(4, previous)
+        gpu_set_storage_at(5, current)
+        gpu_dispatch("mobile ReBLUR temporal strip", trace_width, height, 1)
+    } else if web_pass == 2 {
+        gpu_set_shader(repair_pipeline)
+        gpu_set_storage_at(3, current)
+        gpu_set_storage_at(5, prepass)
+        gpu_dispatch("mobile ReBLUR history repair strip", trace_width, height, 1)
+    } else {
+        gpu_set_shader(resolve_pipeline)
+        let resolved = current
+        if web_sample < 3 { resolved = prepass }
+        gpu_set_storage_at(3, resolved)
+        gpu_set_storage_at(4, reflectance)
+        gpu_dispatch("mobile ReBLUR resolve strip", trace_width, height, 1)
+    }
+
+    web_row = web_row + height
+    if web_row == trace_height {
+        web_row = 0
+        web_pass = web_pass + 1
+        if web_pass == 2 && web_sample >= 3 { web_pass = 3 }
+        if web_pass == 4 {
+            trace_present()
+            let rendered = trace_output
+            trace_output = web_refined_output
+            web_refined_output = rendered
+            frame_number = (frame_number + 1) % 65536
+            web_sample = web_sample + 1
+            web_pass = 0
+        }
+    }
+    gpu_commit()
+    web_frame_work = trace_web_work.refine
+}
+
+fn trace_web_refine(width: i32, height: i32) {
+    if web_sample >= TRACE_REFINE_SAMPLES { return }
+    let extent = trace_web_extent(width, height, TRACE_REFINE_PIXELS)
+    if extent.width != trace_width || extent.height != trace_height {
+        if web_refined_output != 0u { gpu_texture_destroy(web_refined_output) }
+        web_refined_output = 0u
+    }
+    if !trace_resize(extent.width, extent.height) { return }
+    if web_refined_output == 0u { web_refined_output = trace_web_hdr(extent, "mobile completed ReBLUR HDR") }
+    if web_refined_output == 0u { return }
+    if trace_pipeline == 0u { trace_create_pipelines(false) }
+    trace_web_refine_strip()
+}
+
+fn trace_web_render(time_ms: f64, width: i32, height: i32) {
+    if present_pipeline == 0u || width <= 0 || height <= 0 { return }
+    let old_eye = eye
+    let old_yaw = yaw
+    let old_pitch = pitch
+    let old_bvh = use_wide_bvh
+    trace_camera_input(trace_view, time_ms)
+    let resized = width != web_viewport.width || height != web_viewport.height
+    let moved = eye.x != old_eye.x || eye.y != old_eye.y || eye.z != old_eye.z || yaw != old_yaw || pitch != old_pitch
+    if moved || resized || use_wide_bvh != old_bvh || web_preview_output == 0u {
+        web_viewport = trace_extent { width, height }
+        web_sample = 0
+        web_pass = 0
+        web_row = 0
+        web_last_motion = time_ms
+        trace_web_preview(width, height)
+        return
+    }
+    if !dragging && time_ms - web_last_motion >= TRACE_REFINE_DELAY_MS { trace_web_refine(width, height) }
+}

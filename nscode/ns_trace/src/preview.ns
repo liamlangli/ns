@@ -1,0 +1,153 @@
+use shader
+use trace
+
+lit PREVIEW_GUIDE_WORDS = 14
+
+struct preview_surface {
+    position: float3,
+    normal: float3,
+    depth: f32,
+    roughness: f32
+}
+
+struct preview_coord {
+    x: i32,
+    y: i32
+}
+
+fn preview_anchor(block_x: i32, block_y: i32, width: i32, height: i32) preview_coord {
+    let bits = (trace_random(((block_x as u32) * 374761393u) ^ ((block_y as u32) * 668265263u)) * 4.0) as i32
+    return preview_coord { min(width - 1, block_x * 2 + (bits & 1)), min(height - 1, block_y * 2 + (bits >> 1)) }
+}
+
+fn preview_surface_seed(position: float3) u32 {
+    // A stationary point uses the same sample as the screen moves over it.
+    let x = ((floor((position.x as f64) * 4.0) as i32) as u32)
+    let y = ((floor((position.y as f64) * 4.0) as i32) as u32)
+    let z = ((floor((position.z as f64) * 4.0) as i32) as u32)
+    return (x * 374761393u) ^ (y * 668265263u) ^ (z * 2246822519u)
+}
+
+fn cs_trace_preview() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let width = shader_root_f32(3) as i32
+    let height = shader_root_f32(4) as i32
+    if x >= width || y >= height { return }
+    let index = (y * width + x) * PREVIEW_GUIDE_WORDS
+    let camera = trace_eye(7, 28)
+    let direction = trace_camera_direction(camera, x, y, width, height)
+    let prim_base = shader_root_f32(6) as i32
+    let hit = trace_binary_cast(trace_ray { camera.eye, direction, 0.001, 500.0 }, prim_base, false)
+    if hit.index < 0 {
+        shader_buffer_store_f32(1, index + 6, -1.0)
+        trace_write_guide(index + 7, trace_sky(direction))
+        return
+    }
+
+    let geometry = prim_base + hit.index * TRACE_PRIMITIVE_WORDS
+    let primitive = trace_scene_primitive(geometry, hit.index)
+    let point = camera.eye + direction * hit.distance
+    let normal = trace_world_normal(primitive, point, direction)
+    let material_color = trace_base_color(geometry, hit, primitive)
+    let albedo = material_color * (1.0 - primitive.metalness)
+    let roughness = -1.0
+    // Spend the same ray on the dominant lobe of strongly metallic surfaces.
+    if primitive.metalness >= 0.5 {
+        albedo = material_color * primitive.metalness
+        roughness = primitive.roughness
+    }
+    trace_write_guide(index, point)
+    trace_write_guide(index + 3, normal)
+    shader_buffer_store_f32(1, index + 6, hit.distance)
+    trace_write_guide(index + 7, albedo)
+    shader_buffer_store_f32(1, index + 13, roughness)
+}
+
+fn cs_trace_preview_gi() void {
+    let block_x = shader_global_id_x()
+    let block_y = shader_global_id_y()
+    let width = shader_root_f32(3) as i32
+    let height = shader_root_f32(4) as i32
+    if block_x * 2 >= width || block_y * 2 >= height { return }
+    let anchor = preview_anchor(block_x, block_y, width, height)
+    let index = (anchor.y * width + anchor.x) * PREVIEW_GUIDE_WORDS
+    if shader_buffer_f32(1, index + 6) < 0.0 { return }
+
+    let point = trace_guide_vector(index)
+    let normal = trace_guide_vector(index + 3)
+    let prim_base = shader_root_f32(6) as i32
+    let origin = point + normal * 0.002
+    let seed = preview_surface_seed(point)
+    let u = trace_random(seed + 4u)
+    let v = trace_random(seed + 5u)
+    let roughness = shader_buffer_f32(1, index + 13)
+    let direct = float3 { 0.0, 0.0, 0.0 }
+    let bounce = normal
+    if roughness >= 0.0 {
+        let eye = float3 { shader_root_f32(7), shader_root_f32(8), shader_root_f32(9) }
+        bounce = trace_sample_ggx(normalize(point - eye), normal, roughness, u, v)
+        if dot(normal, bounce) <= 0.0 {
+            trace_write_guide(index + 10, direct)
+            return
+        }
+    } else {
+        bounce = trace_sample_lobe(normal, u, v)
+        direct = trace_direct(origin, normal, seed, prim_base)
+    }
+    trace_write_guide(index + 10, direct + trace_bounce(origin, bounce, seed + 6u, prim_base).color)
+}
+
+fn preview_weight(center: preview_surface, sample: preview_surface, height: i32) f32 {
+    if (center.roughness < 0.0) != (sample.roughness < 0.0) { return 0.0 }
+    let normal = trace_clamp((dot(center.normal, sample.normal) - 0.75) * 4.0, 0.0, 1.0)
+    let separation = dot(center.normal, sample.position - center.position)
+    let footprint = trace_max(0.015, center.depth * 3.0 / (height as f32))
+    let plane = trace_clamp(1.0 - trace_max(separation, -separation) / footprint, 0.0, 1.0)
+    return normal * plane
+}
+
+fn preview_irradiance(x: i32, y: i32, width: i32, height: i32, center: preview_surface) float3 {
+    let base_x = max(0, (x - 1) / 2)
+    let base_y = max(0, (y - 1) / 2)
+    let sum = float3 { 0.0, 0.0, 0.0 }
+    let total = 0.0
+    for dy in 0 to 2 {
+        let block_y = base_y + dy
+        if block_y * 2 >= height { continue }
+        for dx in 0 to 2 {
+            let block_x = base_x + dx
+            if block_x * 2 >= width { continue }
+            let pixel = preview_anchor(block_x, block_y, width, height)
+            let index = (pixel.y * width + pixel.x) * PREVIEW_GUIDE_WORDS
+            let depth = shader_buffer_f32(1, index + 6)
+            if depth < 0.0 { continue }
+            let sample = preview_surface { trace_guide_vector(index), trace_guide_vector(index + 3), depth, shader_buffer_f32(1, index + 13) }
+            let px = pixel.x - x
+            let py = pixel.y - y
+            let weight = preview_weight(center, sample, height) / (1.0 + 0.5 * ((px * px + py * py) as f32))
+            if weight <= 0.0 { continue }
+            sum = sum + trace_guide_vector(index + 10) * weight
+            total = total + weight
+        }
+    }
+    // Keep very thin surfaces readable when no sparse sample lands on them.
+    let floor_light = 0.018 + 0.025 * trace_max(0.0, center.normal.y)
+    return sum / trace_max(total, 0.05) + float3 { floor_light, floor_light, floor_light }
+}
+
+fn cs_trace_preview_resolve() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let width = shader_root_f32(3) as i32
+    let height = shader_root_f32(4) as i32
+    if x >= width || y >= height { return }
+    let index = (y * width + x) * PREVIEW_GUIDE_WORDS
+    let depth = shader_buffer_f32(1, index + 6)
+    let color = trace_guide_vector(index + 7)
+    if depth >= 0.0 {
+        let center = preview_surface { trace_guide_vector(index), trace_guide_vector(index + 3), depth, shader_buffer_f32(1, index + 13) }
+        color = color * preview_irradiance(x, y, width, height, center)
+    }
+    shader_write_texture(x, y, float4 { color.x, color.y, color.z, 1.0 })
+}

@@ -5129,6 +5129,7 @@ static ns_bool ns_project_module_embeddable(ns_str module) {
            ns_str_equals(module, ns_str_cstr("shader")) ||
            ns_str_equals(module, ns_str_cstr("nn")) ||
            ns_str_equals(module, ns_str_cstr("simd")) ||
+           ns_str_equals(module, ns_str_cstr("trace")) ||
            ns_str_equals(module, ns_str_cstr("view")) ||
            ns_str_equals(module, ns_str_cstr("ui")) ||
            ns_str_equals(module, ns_str_cstr("os")) ||
