@@ -36,7 +36,31 @@ fn check_close(a: f32, b: f32, tol: f32) {
     assert d > -tol && d < tol
 }
 
+fn verify_residual_splits() {
+    // One outlier must not prevent the next most useful split.
+    let values = [f32](8 * SPLAT_FLOATS)
+    let first = [f32](values.len)
+    let second = [f32](values.len)
+    let stats = [f32](16)
+    for s in 0 to 6 {
+        let at = s * SPLAT_FLOATS
+        values[at + 1] = s as f32
+        for k in 3 to 6 { values[at + k] = -4.0 }
+        values[at + 6] = 1.0
+        stats[2 * s] = (s + 1) as f32
+        stats[2 * s + 1] = 1.0
+    }
+    stats[0] = 1000.0
+    stats[11] = 0.0
+    let poses = [f32](0)
+    assert densify_and_prune(values, first, second, stats, 6, false, -3.0, poses, 0) == 8
+    assert values[6 * SPLAT_FLOATS + 1] == 0.0
+    assert values[7 * SPLAT_FLOATS + 1] == 4.0
+    assert densify_and_prune(values, first, second, stats, 8, false, -3.0, poses, 0) == 8
+}
+
 fn main() i32 {
+    verify_residual_splits()
     let p = [f32](16)
     p[0] = 0.72
     p[1] = 0.55
@@ -558,7 +582,7 @@ fn verify_metal_step(p: [f32], values: [f32], target: [u8], gain: [f32], bias: [
     sizes[POSE_GRAD] = 6
     sizes[PAIRS] = pairs
     sizes[OWNERS] = pairs
-    sizes[PARTIALS] = pairs * 9
+    sizes[PARTIALS] = pairs * FIT_PARTIALS
     for i in 0 to 13 {
         buf[i] = fit_alloc(sizes[i], "parity")
         assert buf[i] != 0ul
@@ -592,6 +616,15 @@ fn verify_metal_step(p: [f32], values: [f32], target: [u8], gain: [f32], bias: [
         for k in 0 to 6 { sum_eg[k] = sum_eg[k] + losses[tb + 1 + k] }
     }
     check_close(sum_loss / 12288.0, loss, 0.00001)
+    // Visible alpha weights sum to at most one at each pixel.
+    let stats = [f32](n * 2)
+    assert gpu_read(buf[STATS], stats, (n * 8) as u64)
+    let attributed = 0.0
+    for s in 0 to n {
+        assert stats[2 * s] >= 0
+        attributed = attributed + stats[2 * s]
+    }
+    assert attributed > 0 && attributed <= sum_loss + 0.0001
     for k in 0 to 6 {
         check_close(sum_eg[k], exp_grad[k], 0.00001)
         check_close(out_pg[k], pose_grad[k], 0.00001)
@@ -628,7 +661,7 @@ fn verify_metal_adam_skip_and_seed() {
     let params = [f32](SPLAT_FLOATS)
     let proj = [f32](PROJ_FLOATS)
     let offsets = [i32](2)
-    let partials = [f32](9)
+    let partials = [f32](FIT_PARTIALS)
     let first = [f32](SPLAT_FLOATS)
     let second = [f32](SPLAT_FLOATS)
     for k in 0 to SPLAT_FLOATS {
@@ -639,7 +672,7 @@ fn verify_metal_adam_skip_and_seed() {
     let b_params = fit_alloc(SPLAT_FLOATS, "skip params")
     let b_proj = fit_alloc(PROJ_FLOATS, "skip proj")
     let b_off = fit_alloc(2, "skip offsets")
-    let b_part = fit_alloc(9, "skip partials")
+    let b_part = fit_alloc(FIT_PARTIALS, "skip partials")
     let b_first = fit_alloc(SPLAT_FLOATS, "skip first")
     let b_second = fit_alloc(SPLAT_FLOATS, "skip second")
     let b_stats = fit_alloc(2, "skip stats")
@@ -648,7 +681,7 @@ fn verify_metal_adam_skip_and_seed() {
     gpu_write(b_params, params, bytes)
     gpu_write(b_proj, proj, (PROJ_FLOATS * 4) as u64)
     gpu_write(b_off, offsets, 8ul)
-    gpu_write(b_part, partials, 36ul)
+    gpu_write(b_part, partials, (FIT_PARTIALS * 4) as u64)
     gpu_write(b_first, first, bytes)
     gpu_write(b_second, second, bytes)
     gpu_write(b_stats, [f32](2), 8ul)

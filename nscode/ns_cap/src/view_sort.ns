@@ -1,0 +1,153 @@
+use gpu
+
+// Stable LSD radix sort. Each pass ranks 256 consecutive ids per 8x8 group,
+// scans the group counts per digit, then scatters to the other index buffer.
+// Metal threadgroup atomics allow equal digits to share a bit mask without
+// losing the input order. The CPU never reads the indices during rendering.
+fn viewer_sort_source() str {
+    return "
+#include <metal_stdlib>
+using namespace metal;
+// ns_workgroup_size(8, 8, 1)
+kernel void cap_sort(constant float *ns_root [[buffer(0)]],
+    device const float *model [[buffer(3)]], device const uint *src [[buffer(4)]],
+    device uint *dst [[buffer(5)]], device uint *keys [[buffer(6)]],
+    device uint *ranks [[buffer(7)]], device uint *counts [[buffer(8)]],
+    device uint *bases [[buffer(9)]], uint lane [[thread_index_in_threadgroup]],
+    uint3 group [[threadgroup_position_in_grid]]) {
+    uint block = group.x, n = uint(ns_root[0]), blocks = (n + 255) / 256;
+    uint shift = uint(ns_root[1]), stage = uint(ns_root[2]);
+    threadgroup atomic_uint masks[256 * 8];
+    threadgroup uint scan[64];
+    if (stage == 0) {
+        for (uint j = lane; j < 2048; j += 64)
+            atomic_store_explicit(&masks[j], 0u, memory_order_relaxed);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        uint digits[4];
+        for (uint k = 0; k < 4; ++k) {
+            uint local = lane + k * 64, i = block * 256 + local;
+            if (i >= n) break;
+            uint key;
+            if (shift == 0) {
+                device const float *p = model + i * 24;
+                float z = -(p[0] * ns_root[3] + p[1] * ns_root[4] + p[2] * ns_root[5]);
+                uint bits = as_type<uint>(z);
+                key = bits ^ ((bits >> 31) ? 0xffffffffu : 0x80000000u);
+                keys[i] = key;
+            } else {
+                key = keys[src[i]];
+            }
+            uint digit = (key >> shift) & 255;
+            digits[k] = digit;
+            atomic_fetch_or_explicit(&masks[digit * 8 + local / 32], 1u << (local % 32), memory_order_relaxed);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint k = 0; k < 4; ++k) {
+            uint local = lane + k * 64, i = block * 256 + local;
+            uint total = 0, rank = 0;
+            for (uint j = 0; j < 8; ++j) {
+                total += popcount(atomic_load_explicit(&masks[local * 8 + j], memory_order_relaxed));
+                if (i < n && j <= local / 32) {
+                    uint mask = atomic_load_explicit(&masks[digits[k] * 8 + j], memory_order_relaxed);
+                    if (j == local / 32) mask &= (1u << (local % 32)) - 1u;
+                    rank += popcount(mask);
+                }
+            }
+            counts[local * blocks + block] = total;
+            if (i < n) ranks[i] = rank;
+        }
+    } else if (stage == 1) {
+        uint span = (blocks + 63) / 64, start = lane * span;
+        uint end = min(start + span, blocks), total = 0;
+        device uint *row = counts + block * blocks;
+        for (uint j = start; j < end; ++j) total += row[j];
+        scan[lane] = total;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint d = 1; d < 64; d *= 2) {
+            uint prev = lane >= d ? scan[lane - d] : 0;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            scan[lane] += prev;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        if (lane == 63) bases[block] = scan[63];
+        uint offset = scan[lane] - total;
+        for (uint j = start; j < end; ++j) {
+            uint size = row[j];
+            row[j] = offset;
+            offset += size;
+        }
+    } else if (stage == 2) {
+        if (lane == 0) {
+            uint offset = 0;
+            for (uint j = 0; j < 256; ++j) {
+                uint size = bases[j];
+                bases[j] = offset;
+                offset += size;
+            }
+        }
+    } else {
+        for (uint i = block * 256 + lane; i < min(n, block * 256 + 256); i += 64) {
+            uint id = shift == 0 ? i : src[i];
+            uint digit = (keys[id] >> shift) & 255;
+            dst[bases[digit] + counts[digit * blocks + block] + ranks[i]] = id;
+        }
+    }
+}
+"
+}
+
+let viewer_sort_shader = 0u
+let viewer_sort_work = [u64](5)
+let viewer_sort_args = [f32](6)
+
+fn release_view_sort() {
+    for i in 0 to 5 {
+        if viewer_sort_work[i] != 0ul { gpu_free(viewer_sort_work[i]) }
+        viewer_sort_work[i] = 0ul
+    }
+    if viewer_sort_shader != 0u { gpu_shader_destroy(viewer_sort_shader) }
+    viewer_sort_shader = 0u
+}
+
+fn init_view_sort() {
+    if gpu_shader_target() != "msl" || gpu_storage_slot_count() < 7u { return }
+    viewer_sort_shader = gpu_shader_compute_create(viewer_sort_source(), "cap_sort")
+    if viewer_sort_shader == 0u { return }
+    for i in 0 to 5 {
+        let words = MAX_SPLATS
+        if i == 4 { words = 256 }
+        viewer_sort_work[i] = gpu_malloc((words * 4) as u64, GPU_MEM_SHARED, "Viewer radix scratch")
+        if viewer_sort_work[i] == 0ul {
+            release_view_sort()
+            return
+        }
+    }
+}
+
+fn sort_view_gpu(p: [f32], n: i32, instances: u64, order: u64) {
+    let blocks = (n + 255) / 256
+    let src = order
+    let dst = viewer_sort_work[0]
+    let args = viewer_sort_args
+    args[0] = n as f32
+    for k in 0 to 3 { args[3 + k] = p[6 + k] }
+    gpu_set_shader(viewer_sort_shader)
+    gpu_set_storage_at(0, instances)
+    for k in 1 to 5 { gpu_set_storage_at(k + 2, viewer_sort_work[k]) }
+    for pass in 0 to 4 {
+        args[1] = (pass * 8) as f32
+        gpu_set_storage_at(1, src)
+        gpu_set_storage_at(2, dst)
+        for stage in 0 to 4 {
+            args[2] = stage as f32
+            gpu_set_root_data(args, 24ul)
+            let groups = blocks
+            if stage == 1 { groups = 256 }
+            if stage == 2 { groups = 1 }
+            gpu_dispatch("Viewer depth radix", groups * 8, 8, 1)
+        }
+        let swap = src
+        src = dst
+        dst = swap
+    }
+}

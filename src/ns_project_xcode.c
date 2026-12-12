@@ -1254,7 +1254,33 @@ static ns_bool ns_xcode_append_orientations(ns_xcode_buffer *plist, const char *
     return ns_xcode_buffer_append(plist, "  </array>\n");
 }
 
-static ns_bool ns_xcode_write_plist(const char *managed_root, const char *platform, const char *display_name, const char *version,
+// An app overlay may browse additional Bonjour services, one type per line.
+static ns_bool ns_xcode_bonjour_services(const ns_project_spec *spec, ns_xcode_buffer *plist) {
+    char *root = ns_xcode_str_dup(spec->root);
+    char *path = root ? ns_xcode_path_join(root, "apple/BonjourServices.txt") : NULL;
+    free(root);
+    if (!path) return false;
+    ns_xcode_buffer types = {0};
+    ns_bool ok = !ns_xcode_file_exists(path) || ns_xcode_append_file(&types, path);
+    char *save = NULL;
+    for (char *type = types.data ? strtok_r(types.data, " \r\n\t", &save) : NULL;
+         ok && type; type = strtok_r(NULL, " \r\n\t", &save)) {
+        const char *suffix = strchr(type, '.');
+        if (type[0] != '_' || !suffix || suffix <= type + 1 || suffix - type > 16 ||
+            (strcmp(suffix, "._tcp") && strcmp(suffix, "._udp")) ||
+            strspn(type + 1, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != (size_t)(suffix - type - 1)) {
+            fprintf(stderr, "project: invalid Bonjour service in %s: %s\n", path, type);
+            ok = false;
+        } else {
+            ok = ns_xcode_buffer_appendf(plist, "<string>%s</string>", type);
+        }
+    }
+    ns_xcode_buffer_free(&types);
+    free(path);
+    return ok;
+}
+
+static ns_bool ns_xcode_write_plist(const ns_project_spec *spec, const char *managed_root, const char *platform, const char *display_name, const char *version,
                                     u32 orientations, ns_bool share_files) {
     ns_xcode_buffer plist = {0};
     ns_bool mobile = strcmp(platform, "macOS") != 0;
@@ -1295,7 +1321,9 @@ static ns_bool ns_xcode_write_plist(const char *managed_root, const char *platfo
             "  <key>NSPhotoLibraryAddUsageDescription</key><string>Save exported room photos to your library.</string>\n"
             "  <key>NSLocalNetworkUsageDescription</key><string>Connect to devices and services on the local network.</string>\n"
             // The service a Debug build advertises for `ns profiler --device`.
-            "  <key>NSBonjourServices</key><array><string>_nsprofile._tcp</string></array>\n")) {
+            "  <key>NSBonjourServices</key><array><string>_nsprofile._tcp</string>") ||
+        (strcmp(platform, "iOS") == 0 && !ns_xcode_bonjour_services(spec, &plist)) ||
+        !ns_xcode_buffer_append(&plist, "</array>\n")) {
         free(escaped_name); free(escaped_version); ns_xcode_buffer_free(&plist); return false;
     }
     // A program that keeps its documents in os_documents_dir() publishes that
@@ -1454,9 +1482,9 @@ static ns_bool ns_xcode_refresh_app(const ns_project_spec *spec, const char *man
     char *display_name = spec->display_name.data && spec->display_name.len > 0 ? ns_xcode_str_dup(spec->display_name) : NULL;
     const char *shown = display_name ? display_name : safe_name;
     ns_bool ok = linked && ns_xcode_write(linked, linked_source, strlen(linked_source), true) &&
-                 ns_xcode_write_plist(managed_root, "macOS", shown, version, spec->orientations, share_files) &&
-                 ns_xcode_write_plist(managed_root, "iOS", shown, version, spec->orientations, share_files) &&
-                 ns_xcode_write_plist(managed_root, "visionOS", shown, version, spec->orientations, share_files);
+                 ns_xcode_write_plist(spec, managed_root, "macOS", shown, version, spec->orientations, share_files) &&
+                 ns_xcode_write_plist(spec, managed_root, "iOS", shown, version, spec->orientations, share_files) &&
+                 ns_xcode_write_plist(spec, managed_root, "visionOS", shown, version, spec->orientations, share_files);
     free(display_name);
     // An eval app with a shipped patch runs those bytes. The file is absent
     // when no patch was written, and generation still succeeds.

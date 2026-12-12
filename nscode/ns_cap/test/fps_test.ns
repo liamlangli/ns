@@ -32,6 +32,17 @@ fn main() {
     assert fps_near(cam[1], 0.0)
     for k in 0 to 16 { assert fps_near(cam[k], ident[k]) }
 
+    assert fps_near(fps_pinch_zoom(1.0, 0.1), 0.325)
+    assert fps_near(fps_pinch_zoom(2.0, 3.0), 5.0)
+    assert fps_near(fps_pinch_zoom(1.25, 0.0), 1.25)
+    assert fps_near(fps_pinch_zoom(fps_pinch_zoom(1.0, 2.0), 0.5), 1.0)
+    fps_zoom_camera(cam, 2.0)
+    assert fps_near(cam[12], 580.0) && fps_near(cam[13], 580.0)
+    for k in 0 to 16 {
+        if k != 12 && k != 13 { assert fps_near(cam[k], ident[k]) }
+    }
+    fps_build_camera(ident, pos, angles[0], angles[1], cam)
+
     // 2. Rotated pose round-trip (zero roll) and gimbal-pole fallback.
     let rot_yaw: f32 = 0.65
     let rot_pitch: f32 = -0.35

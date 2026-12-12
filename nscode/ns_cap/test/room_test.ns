@@ -13,18 +13,18 @@ fn main() {
     p[8] = 1
     p[12] = 290
     p[13] = 220
-    p[14] = 191.5
-    p[15] = 191.5
+    p[14] = 223.5
+    p[15] = 223.5
     put_word(data, 0, ROOM_CAP_MAGIC)
     put_word(data, 4, 2u)
     for f in 0 to 2 {
-        let at = frame_offset(data, f, SIDE)
+        let at = frame_offset(data, f, CAPTURE_SIDE)
         put_values(data, at, p)
         for y in 19 to 45 {
             for x in 19 to 45 {
-                let px = x * 6 + 3
-                let py = y * 6 + 3
-                let rgb = at + 64 + (py * SIDE + px) * 3
+                let px = x * 7 + 3
+                let py = y * 7 + 3
+                let rgb = at + 64 + (py * CAPTURE_SIDE + px) * 3
                 data[rgb] = 191u as u8
                 let depth = at + 64 + CHANNELS + (y * ROOM_DEPTH_SIDE + x) * 2
                 data[depth] = 208u as u8
@@ -33,12 +33,12 @@ fn main() {
         }
         put_word(data, at + 64 + ROOM_SAMPLE_BYTES, (f * 800) as u32)
     }
-    assert capture_side(data) == SIDE && capture_count(data, SIDE) == 2
-    assert room_near(room_unproject(p, 31, 31, 2).z, -2)
+    assert capture_side(data) == CAPTURE_SIDE && capture_count(data, CAPTURE_SIDE) == 2
+    assert room_near(room_unproject(p, 31, 31, 2, CAPTURE_SIDE).z, -2)
 
     let poses = [f32](32)
     for f in 0 to 2 {
-        let frame = frame_pose(data, f, SIDE)
+        let frame = frame_pose(data, f, CAPTURE_SIDE)
         for k in 0 to 16 { poses[f * 16 + k] = frame[k] }
     }
     let covered = set[u64](256)
@@ -57,8 +57,18 @@ fn main() {
     assert n == 676 // repeated views share voxels
     assert room_near(values[2], -2) && room_near(values[12], 191.0 / 255.0)
 
+    assert values[4] - values[5] > 1.0
+    // A vertical edge should rotate the major axis from x to y.
+    let pixel = frame_offset(data, 0, CAPTURE_SIDE) + 64 + (136 * CAPTURE_SIDE + 136) * 3
+    data[pixel + 6] = 255u as u8
+    assert seed_room(data, values, poses, 2) == n
+    assert values[3] - values[4] > 1.0
+    assert room_near(values[9] * values[9], 0.5)
+    data[pixel + 6] = 0u as u8
+
     let path = capture_path_poses(data, 2)
     assert room_near(path[path.len - 1], 0.8)
+    assert room_near(path[14], 191.5) && room_near(path[15], 191.5)
     path[PATH_WORDS] = -1
     path[PATH_WORDS + 8] = -1
     path[PATH_WORDS + 9] = 2
@@ -70,6 +80,7 @@ fn main() {
     assert room_near(midpoint[0], -1) && room_near(midpoint[9], 2)
     let splat = [f32](SPLAT_FLOATS)
     for k in 0 to splat.len { splat[k] = values[k] }
+    scale_intrinsics(p, CAPTURE_SIDE, SIDE)
     let model = pack_room_model(p, splat, path)
     assert model_version(model) == 4 && model_count(model) == 1
     let restored = model_path(model, 1)
@@ -78,13 +89,13 @@ fn main() {
     assert model_count(model) == 0
 
     if os_platform() == OS_PLATFORM_MACOS {
-        assert fit_begin(data, values, 512, SIDE, 2, false, true)
+        assert fit_begin(data, values, 512, CAPTURE_SIDE, 2, false, true)
         assert fit_n == n && fit_depth_grad.len > 0
         assert fit_step() == 0 && fit_step() == 1
         assert fit_last_mse_e6 > 0
         fit_cleanup()
     }
-    put_word(data, frame_offset(data, 1, SIDE) + 64 + ROOM_SAMPLE_BYTES, 0u)
-    assert capture_count(data, SIDE) == 0
+    put_word(data, frame_offset(data, 1, CAPTURE_SIDE) + 64 + ROOM_SAMPLE_BYTES, 0u)
+    assert capture_count(data, CAPTURE_SIDE) == 0
     print("Room coverage, LiDAR geometry, Metal fitting and path round trip passed\n")
 }

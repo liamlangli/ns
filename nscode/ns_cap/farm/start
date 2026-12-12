@@ -1,0 +1,24 @@
+#!/bin/zsh
+set -eu
+cd "${0:A:h}/.."
+label=local.ns-cap.train-farm
+case "${1:-}" in
+    --stop) exec launchctl remove "$label" ;;
+    --code) cat bin/train/pairing-code; echo; exit ;;
+    --background|"") ;;
+    *) echo 'Usage: farm/start [--background | --stop | --code]' >&2; exit 2 ;;
+esac
+if launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
+    echo 'Train Farm is already running. Use farm/start --stop before restarting.'
+    exit 0
+fi
+compiler=../../bin/ns
+[[ -x "$compiler" ]] || compiler=ns
+"$compiler" build train
+swiftc -O apple/NSAppOverlay.swift farm/main.swift -o bin/train/ns-cap-farm
+if [[ "${1:-}" == --background ]]; then
+    launchctl submit -l "$label" -o "$PWD/bin/train/farm.log" -e "$PWD/bin/train/farm-error.log" -- "$PWD/bin/train/ns-cap-farm" "$PWD/bin/train/train"
+    echo 'Train Farm submitted for this login session. See bin/train/farm.log and farm/start --code.'
+else
+    exec bin/train/ns-cap-farm "$PWD/bin/train/train"
+fi

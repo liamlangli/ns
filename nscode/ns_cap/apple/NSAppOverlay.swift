@@ -1,15 +1,177 @@
+// Shared by the iOS overlay and the macOS Farm executable.
+import Foundation
+import Network
+import CryptoKit
+
+enum FarmProtocol {
+    static let service = "_nscapfarm._tcp"
+    static let port: UInt16 = 9644
+    static let hello: UInt32 = 0x4e534632 // NSF2
+    static let maxCapture = 8 + 120 * (68 + 448 * 448 * 3 + 8192)
+    static let maxModel = 76 + 262144 * 96 + 120 * 68
+
+    static func parameters(_ code: String) -> NWParameters {
+        let tls = NWProtocolTLS.Options()
+        let options = tls.securityProtocolOptions
+        let key = Data(SHA256.hash(data: Data(("ns-cap-farm-v1/" + code).utf8)))
+        let identity = Data("ns-cap-v1".utf8)
+        sec_protocol_options_add_pre_shared_key(options,
+            key.withUnsafeBytes { DispatchData(bytes: $0) } as __DispatchData,
+            identity.withUnsafeBytes { DispatchData(bytes: $0) } as __DispatchData)
+        sec_protocol_options_append_tls_ciphersuite(options, tls_ciphersuite_t(rawValue: 0x00a8)!)
+        let tcp = NWProtocolTCP.Options()
+        tcp.connectionTimeout = 10
+        return NWParameters(tls: tls, tcp: tcp)
+    }
+}
+
+struct FarmError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+// All integers are big endian. Bound both the message size and each I/O wait.
+// Network.framework serializes TLS records, including the server greeting.
+final class FarmLink: Sendable {
+    let connection: NWConnection
+    init(_ connection: NWConnection) {
+        self.connection = connection
+        connection.stateUpdateHandler = { [weak connection] state in
+            if case .waiting = state { connection?.cancel() }
+        }
+        connection.start(queue: .global(qos: .userInitiated))
+    }
+
+    func deadline() -> DispatchWorkItem {
+        let timer = DispatchWorkItem { [weak connection] in connection?.cancel() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: timer)
+        return timer
+    }
+
+    func send(_ data: Data) async throws {
+        try Task.checkCancellation()
+        let timer = deadline()
+        defer { timer.cancel() }
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            connection.send(content: data, completion: .contentProcessed { error in
+                if let error { c.resume(throwing: error) } else { c.resume() }
+            })
+        }
+    }
+
+    func word(_ value: UInt32) async throws {
+        try await send(withUnsafeBytes(of: value.bigEndian) { Data($0) })
+    }
+
+    func read(_ size: Int) async throws -> Data {
+        var result = Data()
+        while result.count < size {
+            try Task.checkCancellation()
+            let timer = deadline()
+            defer { timer.cancel() }
+            let chunk: Data = try await withCheckedThrowingContinuation { c in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: min(size - result.count, 262144)) {
+                    data, _, _, error in
+                    if let data, !data.isEmpty { c.resume(returning: data) }
+                    else if let error { c.resume(throwing: error) }
+                    else { c.resume(throwing: FarmError("Farm disconnected. Check the address and pairing code.")) }
+                }
+            }
+            result.append(chunk)
+        }
+        return result
+    }
+
+    func nextWord() async throws -> UInt32 {
+        try await read(4).withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self)) }
+    }
+
+    func sendJSON<T: Encodable>(_ value: T) async throws {
+        let data = try JSONEncoder().encode(value)
+        try await word(UInt32(data.count))
+        try await send(data)
+    }
+
+    func receiveJSON<T: Decodable>(_ type: T.Type, limit: Int) async throws -> T {
+        let count = Int(try await nextWord())
+        guard (1...limit).contains(count) else { throw FarmError("Invalid Farm message size.") }
+        let data = try await read(count)
+        return try JSONDecoder().decode(type, from: data)
+    }
+
+    func request(_ command: FarmCommand, upload: Data? = nil,
+                 progress: @Sendable (Double) -> Void = { _ in }) async throws -> FarmReply {
+        guard try await nextWord() == FarmProtocol.hello else {
+            throw FarmError("Update the Mac Farm to use the job queue.")
+        }
+        try await sendJSON(command)
+        if let upload {
+            for i in stride(from: 0, to: upload.count, by: 524288) {
+                let end = min(i + 524288, upload.count)
+                try await send(upload.subdata(in: i..<end))
+                progress(Double(end) / Double(upload.count))
+            }
+        }
+        let reply = try await receiveJSON(FarmReply.self, limit: 2_000_000)
+        if let error = reply.error { throw FarmError(error) }
+        return reply
+    }
+
+    func download(_ job: FarmJob, progress: @Sendable (Double) -> Void) async throws -> Data {
+        let reply = try await request(FarmCommand(action: .claim, id: job.id))
+        guard let size = reply.size, (72...FarmProtocol.maxModel).contains(size) else {
+            throw FarmError("Invalid model size.")
+        }
+        var data = Data()
+        while data.count < size {
+            data.append(try await read(min(size - data.count, 524288)))
+            progress(Double(data.count) / Double(size))
+        }
+        return data
+    }
+}
+
+struct FarmJob: Codable, Identifiable, Sendable {
+    enum State: String, Codable { case queued, training, ready, failed, cancelled }
+    let id: UUID
+    let name: String
+    let detail: Bool
+    let created: Date
+    let digest: Data
+    var state: State = .queued
+    var progress = 0
+    var error: String?
+}
+
+struct FarmCommand: Codable, Sendable {
+    enum Action: String, Codable { case submit, list, claim, cancel, remove }
+    let action: Action
+    var id: UUID?
+    var name: String?
+    var detail: Bool?
+    var size: Int?
+}
+
+struct FarmReply: Codable, Sendable {
+    var jobs: [FarmJob] = []
+    var size: Int?
+    var error: String?
+}
+
+#if os(iOS)
 import CoreTransferable
 import UniformTypeIdentifiers
 
 // State and action values match main.ns.
 private enum CaptureMode: Int32 {
     case idle, permission, scanning, capturePlaying, capturePaused, training
-    case model, recordModel, recordCapturePlaying, recordCapturePaused, opening, singleFrame
+    case model, recordModel, recordCapturePlaying, recordCapturePaused, opening, singleFrame, retrainableModel, recordStill
 }
 
 private enum CaptureAction: Int32 {
     case scan = 1, open, train, detail, cancel, togglePlayback, showCapture, showModel
-    case reset, libraryShow, libraryClose, librarySelect, camera, libraryRename, cameraChoice
+    case reset, libraryShow, libraryClose, librarySelect, camera, libraryRename, cameraChoice, farmDone
 }
 
 private enum RoomCameraChoice: Int32, CaseIterable {
@@ -34,11 +196,693 @@ private enum RoomCameraChoice: Int32, CaseIterable {
     }
 }
 
+private struct StickGeometry: Equatable, Sendable {
+    let center: CGPoint
+    let base, thumb: CGFloat
+    let offset: CGSize
+
+    init?(_ payload: String) {
+        guard payload.hasPrefix("stick,") else { return nil }
+        let fields = payload.dropFirst(6).split(separator: ",").compactMap { Int($0) }
+        guard fields.count == 6 else { return nil }
+        let v = fields.map { CGFloat($0) / 10 }
+        center = CGPoint(x: v[0], y: v[1])
+        base = v[2]
+        thumb = v[3]
+        offset = CGSize(width: v[4], height: v[5])
+    }
+}
+
+// Keep motion updates independent of the toolbar and its dialogs.
+@MainActor
+private final class StickDisplay: ObservableObject {
+    static let shared = StickDisplay()
+    @Published var geometry: StickGeometry?
+}
+
+private struct GlassStick: View {
+    @ObservedObject private var display = StickDisplay.shared
+
+    var body: some View {
+        if let g = display.geometry {
+            ZStack {
+                if #available(iOS 26.0, *) {
+                    Color.clear.frame(width: g.base, height: g.base)
+                        .glassEffect(.clear, in: Circle())
+                    Color.clear.frame(width: g.thumb, height: g.thumb)
+                        .glassEffect(.regular.tint(.white.opacity(0.32)), in: Circle())
+                        .offset(g.offset)
+                } else {
+                    Circle().fill(.ultraThinMaterial).frame(width: g.base, height: g.base)
+                    Circle().fill(.white.opacity(0.55)).frame(width: g.thumb, height: g.thumb)
+                        .offset(g.offset)
+                }
+            }
+            .position(g.center)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+import Security
+
+private struct FarmRequest: Identifiable {
+    let id = UUID()
+    let capture: URL?
+    let replacing: Bool
+}
+
+private enum FarmPairing {
+    static let service = "ns.cap.train-farm"
+    static func query(_ id: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+         kSecAttrAccount as String: id]
+    }
+    static func load(_ id: String) -> String {
+        var request = query(id)
+        request[kSecReturnData as String] = true
+        var object: CFTypeRef?
+        guard SecItemCopyMatching(request as CFDictionary, &object) == errSecSuccess,
+              let data = object as? Data else { return "" }
+        return String(decoding: data, as: UTF8.self)
+    }
+    static func save(_ id: String, _ code: String) throws {
+        let request = query(id)
+        let values: [String: Any] = [kSecValueData as String: Data(code.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        var status = SecItemUpdate(request as CFDictionary, values as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(request.merging(values) { _, new in new } as CFDictionary, nil)
+        }
+        if status != errSecSuccess { throw FarmError("Could not save pairing to Keychain.") }
+        UserDefaults.standard.set(id, forKey: "farm.destination")
+    }
+
+    // A development install can stage a pairing over the paired device cable.
+    static func importPairing() {
+        let file = URL.cachesDirectory.appendingPathComponent("ns-cap-pair.json")
+        guard let data = try? Data(contentsOf: file),
+              let config = try? JSONDecoder().decode([String: String].self, from: data),
+              let name = config["name"], let code = config["code"], code.count == 16 else { return }
+        do {
+            try save("service:" + name, code)
+            try FileManager.default.removeItem(at: file)
+        } catch { return }
+    }
+}
+
+@MainActor
+private final class FarmBrowser: ObservableObject {
+    @Published var names: [String] = []
+    @Published var message = "Searching the local network…"
+    private var browser: NWBrowser?
+
+    func start() {
+        stop()
+        let browser = NWBrowser(for: .bonjour(type: FarmProtocol.service, domain: "local."), using: .tcp)
+        self.browser = browser
+        browser.browseResultsChangedHandler = { [weak self] results, _ in
+            let names = Set(results.compactMap { item -> String? in
+                if case let .service(name, _, _, _) = item.endpoint { return name }
+                return nil
+            })
+            Task { @MainActor in self?.names = names.sorted() }
+        }
+        browser.stateUpdateHandler = { [weak self] state in
+            let text: String
+            switch state {
+            case .waiting, .failed: text = "Discovery unavailable. Check Local Network access in Settings."
+            default: text = "Searching the local network…"
+            }
+            Task { @MainActor in self?.message = text }
+        }
+        browser.start(queue: .main)
+    }
+
+    func stop() {
+        browser?.cancel()
+        browser = nil
+    }
+}
+
+@MainActor
+private struct FarmSheet: View {
+    let request: FarmRequest
+    let finish: (CaptureAction, String?) -> Void
+
+    init(request: FarmRequest, finish: @escaping (CaptureAction, String?) -> Void) {
+        self.request = request
+        self.finish = finish
+        let saved = UserDefaults.standard.string(forKey: "farm.destination") ?? ""
+        let paired = !saved.isEmpty && FarmPairing.load(saved).count == 16
+        _remote = State(initialValue: request.capture == nil || UserDefaults.standard.bool(forKey: "farm.useRemote"))
+        _editing = State(initialValue: !paired)
+        if paired, let data = UserDefaults.standard.data(forKey: "farm.jobs.\(saved)"),
+           let cached = try? JSONDecoder().decode([FarmJob].self, from: data) {
+            _jobs = State(initialValue: cached)
+        }
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var browser = FarmBrowser()
+    @State private var detail = false
+    @State private var remote = false
+    @State private var manual = false
+    @State private var name = ""
+    @State private var host = ""
+    @State private var port = String(FarmProtocol.port)
+    @State private var code = ""
+    @State private var failure = ""
+    @State private var listError = ""
+    @State private var stage = ""
+    @State private var fraction = 0.0
+    @State private var transferTask: Task<Void, Never>?
+    @State private var link: FarmLink?
+    @State private var awakeBefore = false
+    @State private var editing = false
+    @State private var transferring = false
+    @State private var jobs: [FarmJob] = []
+    @State private var refreshed = false
+    @State private var destructive: PendingFarmAction?
+
+    private struct PendingFarmAction {
+        let action: FarmCommand.Action
+        let job: FarmJob
+    }
+
+    private static let relativeTime: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter
+    }()
+
+    private var id: String {
+        manual ? "host:\(host.trimmingCharacters(in: .whitespaces)):\(port)" : "service:" + name
+    }
+    private var savedID: String { UserDefaults.standard.string(forKey: "farm.destination") ?? "" }
+    private var hasSaved: Bool { !savedID.isEmpty && FarmPairing.load(savedID).count == 16 }
+    private var showsQueue: Bool { remote && hasSaved && !editing }
+    private var pollKey: String { showsQueue ? savedID : "" }
+    private var farmLabel: String {
+        if savedID.hasPrefix("service:") { return String(savedID.dropFirst(8)) }
+        if savedID.hasPrefix("host:") { return String(savedID.dropFirst(5)) }
+        return savedID
+    }
+    private var endpoint: NWEndpoint? {
+        if manual {
+            let address = host.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !address.isEmpty, let p = UInt16(port), p > 0 else { return nil }
+            return .hostPort(host: NWEndpoint.Host(address), port: NWEndpoint.Port(rawValue: p)!)
+        }
+        return name.isEmpty ? nil : .service(name: name, type: FarmProtocol.service, domain: "local.", interface: nil)
+    }
+
+    private func endpoint(for saved: String) -> NWEndpoint? {
+        if saved.hasPrefix("host:") {
+            let body = saved.dropFirst(5)
+            guard let split = body.lastIndex(of: ":") else { return nil }
+            let address = String(body[..<split])
+            guard !address.isEmpty, let p = UInt16(body[body.index(after: split)...]), p > 0 else { return nil }
+            return .hostPort(host: NWEndpoint.Host(address), port: NWEndpoint.Port(rawValue: p)!)
+        }
+        guard saved.hasPrefix("service:") else { return nil }
+        let service = String(saved.dropFirst(8))
+        guard !service.isEmpty else { return nil }
+        return .service(name: service, type: FarmProtocol.service, domain: "local.", interface: nil)
+    }
+
+    private func isSafeStem(_ stem: String) -> Bool {
+        !stem.isEmpty && stem.utf8.count <= 255 && !stem.hasPrefix(".") && !stem.contains("/")
+            && stem.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+
+    private func describe(_ error: Error) -> String {
+        if error is FarmError { return error.localizedDescription }
+        return error.localizedDescription + " Check the Farm and pairing code."
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if transferring {
+                    Section {
+                        Text(stage)
+                        ProgressView(value: min(max(fraction, 0), 1))
+                    } footer: {
+                        Text("You can leave when this transfer finishes. Training keeps running on the Mac.")
+                    }
+                }
+                if request.capture != nil {
+                    Section("Train on") {
+                        Picker("Destination", selection: $remote) {
+                            Text("This iPhone").tag(false)
+                            Text("Train Farm").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .disabled(transferring)
+                        Picker("Quality", selection: $detail) {
+                            Text("Standard").tag(false)
+                            Text("Detail").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .disabled(transferring)
+                    }
+                }
+                if remote {
+                    if editing || !hasSaved {
+                        destinations
+                        Section {
+                            Button("Save Farm") { saveFarm() }
+                                .disabled(transferring || endpoint == nil || normalizedCode.count != 16)
+                            if hasSaved {
+                                Button("Keep saved Farm") {
+                                    restoreSavedFields()
+                                    editing = false
+                                }
+                                .disabled(transferring)
+                            }
+                        }
+                    } else {
+                        Section {
+                            LabeledContent("Farm", value: farmLabel)
+                            Button("Change") { editing = true }
+                                .disabled(transferring)
+                        }
+                        if let capture = request.capture {
+                            Section {
+                                Button(request.replacing ? "Add retrain to queue" : "Add to queue") {
+                                    sendScan(capture)
+                                }
+                                .disabled(transferring)
+                            } footer: {
+                                Text(request.replacing
+                                     ? "The scan trains on the Mac. This iPhone's model changes only when you claim that task."
+                                     : "The scan trains on the Mac. Leave whenever you want, then claim it here when it is ready.")
+                            }
+                        }
+                        queueSection
+                    }
+                } else if request.capture != nil {
+                    Section {
+                        Button(request.replacing ? "Retrain" : "Start training") {
+                            finish(detail ? .detail : .train, nil)
+                        }
+                        .disabled(transferring)
+                    } footer: {
+                        if request.replacing {
+                            Text("The current model is replaced only after a successful training run.")
+                        }
+                    }
+                }
+                if !failure.isEmpty {
+                    Text(failure).foregroundStyle(.red)
+                }
+            }
+            .navigationTitle(request.capture == nil ? "Train Farm" : (request.replacing ? "Retrain" : "Train"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        transferTask?.cancel()
+                        link?.connection.cancel()
+                        dismiss()
+                    }
+                }
+                if showsQueue {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            Task { await refresh() }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .accessibilityLabel("Refresh")
+                        .disabled(transferring)
+                    }
+                }
+            }
+        }
+        .interactiveDismissDisabled(transferring)
+        .onAppear {
+            restoreSavedFields()
+            remote = request.capture == nil || UserDefaults.standard.bool(forKey: "farm.useRemote")
+            editing = !hasSaved
+            awakeBefore = UIApplication.shared.isIdleTimerDisabled
+        }
+        .onChange(of: id) { value in
+            code = FarmPairing.load(value)
+            failure = ""
+        }
+        .onDisappear {
+            browser.stop()
+            transferTask?.cancel()
+            link?.connection.cancel()
+            UIApplication.shared.isIdleTimerDisabled = awakeBefore
+        }
+        .task(id: pollKey) {
+            guard !pollKey.isEmpty else { return }
+            while !Task.isCancelled {
+                if !transferring { await refresh() }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+        .confirmationDialog(
+            destructive?.action == .cancel ? "Cancel this task?" : "Remove this task from the Farm?",
+            isPresented: Binding(get: { destructive != nil }, set: { if !$0 { destructive = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button(destructive?.action == .cancel ? "Cancel task" : "Remove", role: .destructive) {
+                if let destructive { update(destructive.action, destructive.job) }
+                destructive = nil
+            }
+            Button("Keep", role: .cancel) {}
+        } message: {
+            Text(destructive?.job.name ?? "")
+        }
+    }
+
+    private var normalizedCode: String {
+        code.uppercased().filter { !$0.isWhitespace && $0 != "-" }
+    }
+
+    @ViewBuilder private var queueSection: some View {
+        Section {
+            if jobs.isEmpty && !refreshed && listError.isEmpty {
+                ProgressView("Loading queue…")
+            } else if jobs.isEmpty {
+                Text(listError.isEmpty ? "No tasks yet." : listError)
+                    .foregroundStyle(listError.isEmpty ? Color.secondary : Color.red)
+            } else {
+                ForEach(jobs) { item in
+                    queueRow(item)
+                }
+                if !listError.isEmpty {
+                    Text(listError).font(.footnote).foregroundStyle(Color.red)
+                }
+            }
+        } header: {
+            Text("Queue")
+        } footer: {
+            if request.capture == nil {
+                Text("Training runs on the Mac. Claim a ready task to save it on this iPhone.")
+            }
+        }
+    }
+
+    private func queueRow(_ item: FarmJob) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.name).lineLimit(1)
+                    Text(queueCaption(item))
+                        .font(.caption)
+                        .foregroundStyle(item.state == .failed ? Color.red : Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                queueButtons(item)
+            }
+            if item.state == .training {
+                ProgressView(value: Double(min(max(item.progress, 0), 1000)) / 1000)
+                    .accessibilityLabel("Training progress")
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder private func queueButtons(_ item: FarmJob) -> some View {
+        HStack(spacing: 10) {
+            if item.state == .ready {
+                Button("Claim") { claim(item) }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(transferring)
+                    .accessibilityLabel("Claim \(item.name)")
+            } else if item.state == .queued || item.state == .training {
+                Button("Cancel") { destructive = PendingFarmAction(action: .cancel, job: item) }
+                    .buttonStyle(.borderless)
+                    .disabled(transferring)
+            }
+            if item.state == .ready || item.state == .failed || item.state == .cancelled {
+                Button("Remove", role: .destructive) {
+                    destructive = PendingFarmAction(action: .remove, job: item)
+                }
+                .buttonStyle(.borderless)
+                .disabled(transferring)
+            }
+        }
+    }
+
+    private func queueCaption(_ item: FarmJob) -> String {
+        let quality = item.detail ? "Detail" : "Standard"
+        let when = Self.relativeTime.localizedString(for: item.created, relativeTo: Date())
+        switch item.state {
+        case .queued:
+            return "\(quality) · Queued · \(when)"
+        case .training:
+            let progress = item.progress > 0 ? "Training \(item.progress / 10)%" : "Training"
+            return "\(quality) · \(progress) · \(when)"
+        case .ready:
+            let saved = modelOnPhone(item) ? "Ready · On this iPhone" : "Ready"
+            return "\(quality) · \(saved) · \(when)"
+        case .failed:
+            return "\(quality) · \(item.error ?? "Failed")"
+        case .cancelled:
+            return "\(quality) · Cancelled · \(when)"
+        }
+    }
+
+    private func modelOnPhone(_ item: FarmJob) -> Bool {
+        guard isSafeStem(item.name) else { return false }
+        let url = CaptureLibraryEntry.directory.appendingPathComponent("\(item.name).nsgs")
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    private func restoreSavedFields() {
+        let saved = savedID
+        manual = false
+        host = ""
+        port = String(FarmProtocol.port)
+        name = ""
+        if saved.hasPrefix("host:"), let split = saved.lastIndex(of: ":") {
+            manual = true
+            host = String(saved[..<split].dropFirst(5))
+            port = String(saved[saved.index(after: split)...])
+        } else if saved.hasPrefix("service:") {
+            name = String(saved.dropFirst(8))
+        }
+        code = FarmPairing.load(saved)
+    }
+
+    private func loadCachedJobs() {
+        let key = "farm.jobs.\(savedID)"
+        guard hasSaved, let data = UserDefaults.standard.data(forKey: key),
+              let saved = try? JSONDecoder().decode([FarmJob].self, from: data) else {
+            jobs = []
+            return
+        }
+        jobs = saved
+    }
+
+    private func storeCachedJobs() {
+        guard hasSaved, let data = try? JSONEncoder().encode(jobs) else { return }
+        UserDefaults.standard.set(data, forKey: "farm.jobs.\(savedID)")
+    }
+
+    private func openSaved() -> FarmLink? {
+        let saved = savedID
+        guard let target = endpoint(for: saved) else { return nil }
+        let credential = FarmPairing.load(saved)
+        guard credential.count == 16 else { return nil }
+        return FarmLink(NWConnection(to: target, using: FarmProtocol.parameters(credential)))
+    }
+
+    private func refresh() async {
+        guard let session = openSaved() else {
+            listError = "Saved Farm is missing a host or pairing code."
+            refreshed = true
+            return
+        }
+        let saved = savedID
+        await withTaskCancellationHandler {
+            defer { session.connection.cancel() }
+            do {
+                let reply = try await session.request(FarmCommand(action: .list))
+                try Task.checkCancellation()
+                jobs = Array(reply.jobs.reversed())
+                listError = ""
+                if let data = try? JSONEncoder().encode(jobs) {
+                    UserDefaults.standard.set(data, forKey: "farm.jobs.\(saved)")
+                }
+            } catch {
+                if !Task.isCancelled { listError = describe(error) }
+            }
+            if !Task.isCancelled { refreshed = true }
+        } onCancel: {
+            session.connection.cancel()
+        }
+    }
+
+    @ViewBuilder private var destinations: some View {
+        Section("Train Farm") {
+            Picker("Connection", selection: $manual) {
+                Text("Nearby").tag(false)
+                Text("Manual").tag(true)
+            }.pickerStyle(.segmented)
+            if manual {
+                TextField("Host or IP address", text: $host)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField("Port", text: $port).keyboardType(.numberPad)
+            } else {
+                if browser.names.isEmpty { Text(browser.message).foregroundStyle(.secondary) }
+                ForEach(browser.names, id: \.self) { item in
+                    Button { name = item } label: {
+                        HStack {
+                            Label(item, systemImage: "desktopcomputer")
+                            Spacer()
+                            if name == item { Image(systemName: "checkmark") }
+                        }
+                    }
+                }
+                if !name.isEmpty && !browser.names.contains(name) {
+                    Text("Saved: \(name) · Not visible").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .onAppear { browser.start() }
+        .onDisappear { browser.stop() }
+        Section {
+            SecureField("Pairing code", text: $code)
+                .textInputAutocapitalization(.characters).autocorrectionDisabled()
+        } footer: {
+            Text("Use the 16-character code shown by the Mac. Only the selected scan is sent, over an encrypted connection.")
+        }
+    }
+
+    private func saveFarm() {
+        do {
+            try FarmPairing.save(id, normalizedCode)
+            UserDefaults.standard.set(true, forKey: "farm.useRemote")
+            editing = false
+            failure = ""
+            refreshed = false
+            loadCachedJobs()
+            Task { await refresh() }
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+
+    private func beginTransfer(_ label: String, _ work: @escaping @Sendable (FarmLink) async throws -> Void) {
+        guard let session = openSaved() else {
+            failure = "Save a Farm first."
+            return
+        }
+        failure = ""
+        stage = label
+        fraction = 0
+        transferring = true
+        UIApplication.shared.isIdleTimerDisabled = true
+        link = session
+        transferTask = Task {
+            await withTaskCancellationHandler {
+                defer {
+                    session.connection.cancel()
+                    transferring = false
+                    UIApplication.shared.isIdleTimerDisabled = awakeBefore
+                    transferTask = nil
+                    link = nil
+                }
+                do {
+                    try await work(session)
+                } catch {
+                    if !Task.isCancelled { failure = describe(error) }
+                }
+            } onCancel: {
+                session.connection.cancel()
+            }
+        }
+    }
+
+    private func sendScan(_ capture: URL) {
+        let stem = capture.deletingPathExtension().lastPathComponent
+        guard isSafeStem(stem) else {
+            failure = "This scan's name can't be sent to the Farm."
+            return
+        }
+        let precise = detail
+        beginTransfer("Sending scan…") { session in
+            let data = try await Task.detached(priority: .userInitiated) {
+                try Data(contentsOf: capture, options: .mappedIfSafe)
+            }.value
+            let reply = try await session.request(
+                FarmCommand(action: .submit, name: stem, detail: precise, size: data.count),
+                upload: data
+            ) { value in
+                Task { @MainActor in fraction = value }
+            }
+            guard let accepted = reply.jobs.first else { throw FarmError("Farm did not accept the scan.") }
+            await MainActor.run {
+                UserDefaults.standard.set(true, forKey: "farm.useRemote")
+                jobs.removeAll { $0.id == accepted.id }
+                jobs.insert(accepted, at: 0)
+                storeCachedJobs()
+            }
+            await refresh()
+        }
+    }
+
+    private func claim(_ item: FarmJob) {
+        guard isSafeStem(item.name) else {
+            failure = "This task name can't be saved."
+            return
+        }
+        let stem = item.name
+        beginTransfer("Claiming \(stem)…") { session in
+            let data = try await session.download(item) { value in
+                Task { @MainActor in fraction = value }
+            }
+            try Task.checkCancellation()
+            let temp = FileManager.default.temporaryDirectory.appendingPathComponent("farm-\(item.id.uuidString).nsgs")
+            do {
+                try data.write(to: temp, options: .atomic)
+                _ = try InspectedFile.inspect(temp)
+            } catch {
+                try? FileManager.default.removeItem(at: temp)
+                throw FarmError("Farm returned an invalid model.")
+            }
+            await MainActor.run { finish(.farmDone, "\(stem)\n\(temp.path)") }
+        }
+    }
+
+    private func update(_ action: FarmCommand.Action, _ item: FarmJob) {
+        failure = ""
+        Task {
+            guard let session = openSaved() else {
+                failure = "Save a Farm first."
+                return
+            }
+            await withTaskCancellationHandler {
+                defer { session.connection.cancel() }
+                do {
+                    _ = try await session.request(FarmCommand(action: action, id: item.id))
+                    await refresh()
+                } catch {
+                    if !Task.isCancelled { failure = describe(error) }
+                }
+            } onCancel: {
+                session.connection.cancel()
+            }
+        }
+    }
+}
+
 private struct CaptureSnapshot: Equatable, Sendable {
     let mode: Int32
     let status: String
     let badge: String
     let progress: Double
+    let capturePath: String
     let cameraView: Int32
 }
 
@@ -46,7 +890,7 @@ private struct CaptureSnapshot: Equatable, Sendable {
 private final class CaptureControls: ObservableObject {
     static let shared = CaptureControls()
     @Published private(set) var snapshot = CaptureSnapshot(
-        mode: CaptureMode.idle.rawValue, status: "", badge: "", progress: -1, cameraView: 0
+        mode: CaptureMode.idle.rawValue, status: "", badge: "", progress: -1, capturePath: "", cameraView: 0
     )
 
     func receive(_ value: CaptureSnapshot) {
@@ -57,23 +901,34 @@ private final class CaptureControls: ObservableObject {
 private func publishCaptureControls(
     _ mode: Int32, _ status: UnsafePointer<CChar>, _ badge: UnsafePointer<CChar>, _ progress: Double
 ) {
+    let parts = String(cString: badge).split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+    let label = String(parts[0])
+    let stick = StickGeometry(label)
     let snapshot = CaptureSnapshot(mode: mode, status: String(cString: status),
-                                   badge: String(cString: badge), progress: progress,
+                                   badge: stick == nil ? label : "", progress: progress,
+                                   capturePath: parts.count == 2 ? String(parts[1]) : "",
                                    cameraView: camera_tracking_room_view())
-    DispatchQueue.main.async { CaptureControls.shared.receive(snapshot) }
+    DispatchQueue.main.async {
+        CaptureControls.shared.receive(snapshot)
+        if StickDisplay.shared.geometry != stick { StickDisplay.shared.geometry = stick }
+    }
 }
 
 private struct NSAppOverlay: View {
     @ObservedObject private var controls = CaptureControls.shared
     @State private var showingLibrary = false
+    @State private var farmRequest: FarmRequest?
+    @State private var pendingAction = CaptureAction.libraryClose
+    @State private var pendingValue: String?
     @State private var selectedFile: URL?
 
     private var snapshot: CaptureSnapshot { controls.snapshot }
     private var mode: CaptureMode { CaptureMode(rawValue: snapshot.mode) ?? .idle }
+    private var isRecordModel: Bool { mode == .recordModel || mode == .retrainableModel }
     private var hasRecordSwitcher: Bool {
-        mode == .recordModel || mode == .recordCapturePlaying || mode == .recordCapturePaused
+        isRecordModel || mode == .recordStill || mode == .recordCapturePlaying || mode == .recordCapturePaused
     }
-    private var showsTopStatus: Bool { mode == .model || mode == .recordModel || mode == .training }
+    private var showsTopStatus: Bool { mode == .model || hasRecordSwitcher || mode == .training }
     private static let availableCameras: Int32 = {
         let choices = camera_tracking_room_views()
         let labels = RoomCameraChoice.allCases.filter { choices & $0.rawValue != 0 }.map(\.label)
@@ -112,10 +967,20 @@ private struct NSAppOverlay: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay { GlassStick().allowsHitTesting(false) }
         .environment(\.colorScheme, .dark)
         .onAppear {
             _ = Self.availableCameras
+            FarmPairing.importPairing()
             view_overlay_register(publishCaptureControls)
+        }
+        .sheet(item: $farmRequest, onDismiss: closeFarm) { request in
+            FarmSheet(request: request) { action, value in
+                pendingAction = action
+                pendingValue = value
+                farmRequest = nil
+            }
         }
         .fullScreenCover(isPresented: $showingLibrary, onDismiss: closeLibrary) {
             CaptureLibraryView(open: { entry in
@@ -126,7 +991,7 @@ private struct NSAppOverlay: View {
     }
 
     private var recordModePicker: some View {
-        let inModel = mode == .recordModel
+        let inModel = isRecordModel
         return HStack(spacing: 4) {
             recordModeButton("Capture", "play.rectangle", active: !inModel, action: .showCapture)
             recordModeButton("Model", "cube", active: inModel, action: .showModel)
@@ -137,7 +1002,7 @@ private struct NSAppOverlay: View {
 
     private func recordModeButton(_ title: String, _ symbol: String, active: Bool, action: CaptureAction) -> some View {
         Button {
-            view_overlay_send_action(action.rawValue)
+            if !active { view_overlay_send_action(action.rawValue) }
         } label: {
             Label(title, systemImage: symbol)
                 .font(.subheadline.weight(.semibold))
@@ -230,44 +1095,69 @@ private struct NSAppOverlay: View {
             action("Cancel", "xmark", .scan)
         case .scanning:
             action("Stop", "stop.fill", .scan, prominent: true, tint: .red)
-        case .capturePlaying, .capturePaused:
-            HStack(spacing: 10) {
-                libraryButton
-                icon(mode == .capturePlaying ? "Pause" : "Play",
-                     mode == .capturePlaying ? "pause.fill" : "play.fill", .togglePlayback)
-                action("Train", "cube", .train, prominent: true)
-                icon("Train detail", "sparkles", .detail)
-                icon("Camera", "camera", .camera)
-            }
         case .training:
             action("Cancel training", "xmark", .cancel)
-        case .recordCapturePlaying, .recordCapturePaused:
-            HStack(spacing: 12) {
+        case .capturePlaying, .capturePaused, .recordCapturePlaying, .recordCapturePaused,
+             .retrainableModel, .recordModel, .model, .singleFrame, .recordStill:
+            HStack(spacing: 6) {
                 libraryButton
-                action(mode == .recordCapturePlaying ? "Pause" : "Play",
-                       mode == .recordCapturePlaying ? "pause.fill" : "play.fill",
-                       .togglePlayback, prominent: true)
+                farmButton("Train Farm", "desktopcomputer", settings: true)
+                Spacer(minLength: 0)
+                reviewActions
+                Spacer(minLength: 0)
                 icon("Camera", "camera", .camera)
             }
-        case .recordModel, .model:
-            HStack(spacing: 12) {
-                libraryButton
-                action("Camera", "camera", .camera, prominent: true)
-                icon("Reset view", "arrow.counterclockwise", .reset)
-            }
-        case .singleFrame:
-            HStack(spacing: 12) {
-                libraryButton
-                action("Camera", "camera", .camera, prominent: true)
-            }
+            .frame(maxWidth: 370)
         case .idle:
             HStack(spacing: 12) {
                 libraryButton
                 action("Scan room", "viewfinder", .scan, prominent: true)
+                farmButton("Train Farm", "desktopcomputer", settings: true)
             }
         case .opening:
             EmptyView()
         }
+    }
+
+    @ViewBuilder
+    private var reviewActions: some View {
+        if isRecordModel || mode == .model {
+            if mode == .retrainableModel {
+                farmButton("Retrain", "arrow.triangle.2.circlepath", replacing: true)
+            }
+            icon("Reset view", "arrow.counterclockwise", .reset)
+        } else if mode != .singleFrame && mode != .recordStill {
+            let playing = mode == .capturePlaying || mode == .recordCapturePlaying
+            icon(playing ? "Pause" : "Play", playing ? "pause.fill" : "play.fill", .togglePlayback)
+            if !hasRecordSwitcher {
+                farmButton("Train", "sparkles")
+            }
+        }
+    }
+
+    private func farmButton(_ title: String, _ symbol: String, replacing: Bool = false, settings: Bool = false) -> some View {
+        Button {
+            guard settings || !snapshot.capturePath.isEmpty else { return }
+            farmRequest = FarmRequest(capture: settings ? nil : URL(fileURLWithPath: snapshot.capturePath), replacing: replacing)
+            view_overlay_send_action(CaptureAction.libraryShow.rawValue)
+        } label: {
+            Image(systemName: symbol).font(.title3.weight(.medium)).frame(width: 32, height: 34)
+        }
+        .accessibilityLabel(title)
+        .modifier(CaptureGlassButton(prominent: !settings && !replacing, circular: true))
+    }
+
+    private func closeFarm() {
+        if let value = pendingValue {
+            value.withCString { view_overlay_send_value(CaptureAction.farmDone.rawValue, $0) }
+        } else {
+            if pendingAction == .train || pendingAction == .detail {
+                UserDefaults.standard.set(false, forKey: "farm.useRemote")
+            }
+            view_overlay_send_action(pendingAction.rawValue)
+        }
+        pendingAction = .libraryClose
+        pendingValue = nil
     }
 
     private var libraryButton: some View {
@@ -313,7 +1203,7 @@ private struct NSAppOverlay: View {
         .modifier(CaptureGlassButton(prominent: prominent))
     }
 
-    private func icon(_ title: String, _ symbol: String, _ action: CaptureAction) -> some View {
+    private func icon(_ title: String, _ symbol: String, _ action: CaptureAction, prominent: Bool = false) -> some View {
         Button {
             view_overlay_send_action(action.rawValue)
         } label: {
@@ -321,7 +1211,7 @@ private struct NSAppOverlay: View {
                 .frame(width: 32, height: 34)
         }
         .accessibilityLabel(title)
-        .modifier(CaptureGlassButton(prominent: false, circular: true))
+        .modifier(CaptureGlassButton(prominent: prominent, circular: true))
     }
 }
 
@@ -341,9 +1231,13 @@ private struct CaptureGlassButton: ViewModifier {
     let prominent: Bool
     var circular = false
 
+    private var border: ButtonBorderShape {
+        if #available(iOS 17.0, *), circular { return .circle }
+        return .capsule
+    }
+
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            let border: ButtonBorderShape = circular ? .circle : .capsule
             if prominent {
                 content.buttonBorderShape(border).buttonStyle(.glassProminent).controlSize(.large)
             } else {
@@ -351,9 +1245,9 @@ private struct CaptureGlassButton: ViewModifier {
             }
         } else {
             if prominent {
-                content.buttonBorderShape(.capsule).buttonStyle(.borderedProminent).controlSize(.large)
+                content.buttonBorderShape(border).buttonStyle(.borderedProminent).controlSize(.large)
             } else {
-                content.buttonBorderShape(.capsule).buttonStyle(.bordered).controlSize(.large)
+                content.buttonBorderShape(border).buttonStyle(.bordered).controlSize(.large)
             }
         }
     }
@@ -388,16 +1282,16 @@ private struct InspectedFile: Sendable {
         let count = header.withUnsafeBytes { Int(UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self))) }
         let kind: Kind
         switch magic {
-        case "CAP1", "CAP2", "CAP3":
-            let side = magic == "CAP1" ? 64 : 384
-            let room = magic == "CAP3"
+        case "CAP1", "CAP2", "CAP3", "CAP4":
+            let side = magic == "CAP1" ? 64 : (magic == "CAP4" ? 448 : 384)
+            let room = magic == "CAP3" || magic == "CAP4"
             let frameBytes = 64 + side * side * 3 + (room ? 4 + 64 * 64 * 2 : 0)
             guard ext == "nscap", (1...(room ? 120 : 48)).contains(count),
                   size == 8 + count * frameBytes else { throw CaptureImportError.invalidFile }
             kind = .scan(side: side)
         case "NGS1", "NGS2", "NGS3", "NGS4":
             let stride = magic == "NGS1" || magic == "NGS2" ? 32 : 96
-            guard ext == "nsgs", (1...131_072).contains(count) else { throw CaptureImportError.invalidFile }
+            guard ext == "nsgs", (1...262_144).contains(count) else { throw CaptureImportError.invalidFile }
             let end = 72 + stride * count
             if magic == "NGS4" {
                 guard size >= end + 4 else { throw CaptureImportError.invalidFile }
@@ -997,3 +1891,4 @@ private struct CaptureLibraryTile: View {
         }
     }
 }
+#endif

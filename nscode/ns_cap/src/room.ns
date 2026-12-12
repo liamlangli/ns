@@ -6,8 +6,8 @@ fn room_depth(data: [u8], offset: i32, x: i32, y: i32) i32 {
     return (data[at] as i32) | ((data[at + 1] as i32) << 8)
 }
 
-fn room_unproject(p: [f32], x: i32, y: i32, meters: f32) float3 {
-    let stride = (SIDE / ROOM_DEPTH_SIDE) as f32
+fn room_unproject(p: [f32], x: i32, y: i32, meters: f32, side: i32) float3 {
+    let stride = (side / ROOM_DEPTH_SIDE) as f32
     let u = ((x as f32) + 0.5) * stride - 0.5
     let v = ((y as f32) + 0.5) * stride - 0.5
     let tx = (u - p[14]) * meters / p[12]
@@ -34,7 +34,7 @@ fn room_coverage(sample: [u8], p: [f32], cells: [u64]) i32 {
             let y = j * 8 + 4
             let mm = room_depth(sample, CHANNELS, x, y) & 32767
             if mm < 200 || mm > 8000 { continue }
-            cells[count] = room_voxel(room_unproject(p, x, y, (mm as f32) * 0.001), 0.25)
+            cells[count] = room_voxel(room_unproject(p, x, y, (mm as f32) * 0.001, CAPTURE_SIDE), 0.25)
             count = count + 1
         }
     }
@@ -67,25 +67,75 @@ fn room_keyframe(p: [f32], poses: [f32], frames: i32, covered: set[u64], cells: 
     return count >= 8 && unseen * 4 >= count
 }
 
+// Central differences only across locally consistent depth samples.
+fn room_slope(data: [u8], at: i32, step: i32, mm: i32) f32 {
+    let a = ((data[at - step] as i32) | ((data[at - step + 1] as i32) << 8)) & 32767
+    let b = ((data[at + step] as i32) | ((data[at + step + 1] as i32) << 8)) & 32767
+    let limit = 20 + mm / 25
+    if a < mm - limit || a > mm + limit || b < mm - limit || b > mm + limit { return 0 }
+    return ((b - a) as f32) * 0.0005
+}
+
+// Orient the long tangent along the strongest channel's colour contour.
+fn seed_shape(data: [u8], pixel: i32, side: i32, stride: i32, right: float3, up: float3, radius: f32, basis: [f32], values: [f32], at: i32) {
+    let normal = normalize(cross(right, up))
+    let tangent = normalize(right)
+    let energy = 0.0
+    let reach = 3
+    if stride >= 6 { reach = 6 }
+    for c in 0 to 3 {
+        let i = pixel + c
+        let gx = (data[i + reach] as f32) - (data[i - reach] as f32)
+        let gy = (data[i - side * reach] as f32) - (data[i + side * reach] as f32)
+        let strength = gx * gx + gy * gy
+        if strength > energy {
+            tangent = normalize(right * gy - up * gx)
+            energy = strength
+        }
+    }
+    let edge = bounded(energy / 6400.0, 0, 1)
+    let minor = cross(normal, tangent)
+    basis[0] = tangent.x
+    basis[1] = tangent.y
+    basis[2] = tangent.z
+    basis[3] = minor.x
+    basis[4] = minor.y
+    basis[5] = minor.z
+    basis[6] = normal.x
+    basis[7] = normal.y
+    basis[8] = normal.z
+    let q = path_rotation(basis, 0)
+    values[at + 3] = ln_f32(radius * (1.08 + 0.32 * edge))
+    values[at + 4] = ln_f32(radius * (0.94 - 0.48 * edge))
+    values[at + 5] = ln_f32(radius * 0.24)
+    values[at + 6] = q.w
+    values[at + 7] = q.x
+    values[at + 8] = q.y
+    values[at + 9] = q.z
+}
+
 fn seed_room(data: [u8], values: [f32], poses: [f32], frames: i32) i32 {
-    let capacity = MAX_SPLATS / 2
+    let basis = [f32](9)
+    let capacity = MAX_SPLATS / 3
     let voxels = set[u64](capacity * 4)
     let count = 0
     let p = [f32](16)
-    let stride = SIDE / ROOM_DEPTH_SIDE
+    let side = capture_side(data)
+    let channels = side * side * 3
+    let stride = side / ROOM_DEPTH_SIDE
     // Prefer high confidence samples when multiple frames touch the same cell.
     for pass in 0 to 2 {
         for f in 0 to frames {
-            let rgb = frame_offset(data, f, SIDE) + 64
+            let rgb = frame_offset(data, f, side) + 64
             for k in 0 to 16 { p[k] = poses[f * 16 + k] }
             for y in 0 to ROOM_DEPTH_SIDE {
                 for x in 0 to ROOM_DEPTH_SIDE {
-                    let sample = room_depth(data, rgb + CHANNELS, x, y)
+                    let sample = room_depth(data, rgb + channels, x, y)
                     let mm = sample & 32767
                     if mm < 200 || mm > 8000 || (sample >> 15) != 1 - pass { continue }
                     let meters = mm as f32 * 0.001
-                    let point = room_unproject(p, x, y, meters)
-                    let key = room_voxel(point, 0.04)
+                    let point = room_unproject(p, x, y, meters, side)
+                    let key = room_voxel(point, 0.032)
                     if has(voxels, key) { continue }
                     insert(voxels, key)
                     let splat = count * SPLAT_FLOATS
@@ -94,12 +144,19 @@ fn seed_room(data: [u8], values: [f32], poses: [f32], frames: i32) i32 {
                     values[splat + 2] = point.z
                     let focal = p[12]
                     if p[13] < focal { focal = p[13] }
-                    let log_scale = ln_f32(bounded(meters * (stride as f32) * 0.55 / focal, 0.025, 0.14))
-                    for k in 3 to 6 { values[splat + k] = log_scale }
-                    values[splat + 6] = 1
-                    for k in 7 to SPLAT_FLOATS { values[splat + k] = 0 }
+                    let radius = bounded(meters * (stride as f32) * 0.67 / focal, 0.029, 0.14)
+                    let d = rgb + channels + (y * ROOM_DEPTH_SIDE + x) * 2
+                    let dx = 0.0
+                    let dy = 0.0
+                    if x > 0 && x + 1 < ROOM_DEPTH_SIDE { dx = room_slope(data, d, 2, mm) }
+                    if y > 0 && y + 1 < ROOM_DEPTH_SIDE { dy = room_slope(data, d, ROOM_DEPTH_SIDE * 2, mm) }
+                    let ray = (point - float3 { p[9], p[10], p[11] }) / meters
+                    let right = float3 { p[0], p[1], p[2] } * (meters * (stride as f32) / p[12])
+                    let up = float3 { p[3], p[4], p[5] } * (meters * (stride as f32) / p[13])
+                    let pixel = rgb + ((y * stride + stride / 2) * side + x * stride + stride / 2) * 3
+                    seed_shape(data, pixel, side, stride, right + ray * dx, up - ray * dy, radius, basis, values, splat)
                     values[splat + 10] = 0.7
-                    let pixel = rgb + ((y * stride + stride / 2) * SIDE + x * stride + stride / 2) * 3
+                    for k in 11 to SPLAT_FLOATS { values[splat + k] = 0 }
                     for k in 0 to 3 { values[splat + 12 + k] = (data[pixel + k] as f32) / 255.0 }
                     count = count + 1
                     if count == capacity { return count }
@@ -112,10 +169,12 @@ fn seed_room(data: [u8], values: [f32], poses: [f32], frames: i32) i32 {
 
 fn capture_path_poses(data: [u8], count: i32) [f32] {
     if !room_capture(data) { return [f32](0) }
+    let side = capture_side(data)
     let path = [f32](count * PATH_WORDS)
     let elapsed = 0.0
     for f in 0 to count {
-        let p = frame_pose(data, f, SIDE)
+        let p = frame_pose(data, f, side)
+        scale_intrinsics(p, side, SIDE)
         for k in 0 to 16 { path[f * PATH_WORDS + k] = p[k] }
         if f > 0 {
             let interval = (frame_time(data, f) - frame_time(data, f - 1)) as f32 * 0.001

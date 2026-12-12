@@ -143,6 +143,11 @@ int main(void) {
     path(app_asset_file, app_root, "assets/project-asset.txt");
     ns_expect(mkdir(app_assets, 0755) == 0 && append_text(app_asset_file, "bundled\n"),
               "project test creates a project asset fixture.");
+    char apple_dir[PATH_MAX], services[PATH_MAX];
+    path(apple_dir, app_root, "apple");
+    path(services, app_root, "apple/BonjourServices.txt");
+    ns_expect(mkdir(apple_dir, 0755) == 0 && append_text(services, "_example._tcp\n_example._udp\n"),
+              "project test creates additional service declarations.");
     ns_project_spec app = app_spec(
         app_root, runtime,
         "use std\nuse task\nuse net\nuse storage\nuse compress\nuse audio\nfn main() { print(`generated`) }\n",
@@ -335,6 +340,11 @@ int main(void) {
                   access(vision_middle_image, R_OK) == 0 && access(vision_back_image, R_OK) == 0,
               "Xcode project generation creates a valid multi-layer visionOS AppIcon stack from the manifest icon.");
 #endif
+    ns_expect(text_has(ios_plist, "<string>_example._tcp</string>") &&
+                  text_has(ios_plist, "<string>_example._udp</string>") &&
+                  text_has(ios_plist, "<string>_nsprofile._tcp</string>") &&
+                  !text_has(vision_plist, "_example._tcp"),
+              "iOS app Bonjour services preserve profiler discovery and stay platform scoped.");
     ns_expect(text_has(ios_plist, "UIInterfaceOrientationPortraitUpsideDown") &&
                   text_has(ios_plist, "UISupportedInterfaceOrientations~ipad"),
               "Xcode iOS app declares every supported phone and tablet orientation.");

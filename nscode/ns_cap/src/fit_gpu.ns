@@ -1,5 +1,6 @@
 use gpu
 use nn
+use os
 use std
 
 lit PARAMS = 0
@@ -15,8 +16,9 @@ lit POSE_GRAD = 9
 lit PAIRS = 10
 lit OWNERS = 11
 lit PARTIALS = 12
+lit FIT_PARTIALS = 10
 
-lit TILE_COUNT = SIDE * SIDE / 64
+lit TILE_COUNT = CAPTURE_SIDE * CAPTURE_SIDE / 64
 lit POSE_GROUPS_CAP = (MAX_SPLATS + 63) / 64
 
 let tile_start = [i32](TILE_COUNT + 1)
@@ -32,13 +34,13 @@ let adc_key = [u32](MAX_SPLATS)
 let grad_stats = [f32](MAX_SPLATS * 2)
 
 fn seed_stride(side: i32, frames: i32) i32 {
-    if side == 384 && frames >= 5 { return 6 }
+    if side >= SIDE && frames >= 5 { return side / ROOM_DEPTH_SIDE }
     return 4
 }
 
 fn seed_views(side: i32, frames: i32) i32 {
     let limit = 4
-    if seed_stride(side, frames) == 6 { limit = 9 }
+    if seed_stride(side, frames) >= 6 { limit = 9 }
     if frames < limit { return frames }
     return limit
 }
@@ -223,12 +225,19 @@ fn seed_gpu(data: [u8], values: [f32], init_n: i32, side: i32, frames: i32, mode
     let seed_bytes = (init_n * SPLAT_FLOATS * 4) as u64
     let ok = gpu_read(model_buf, values, seed_bytes)
     if ok {
+        let basis = [f32](9)
         for s in 0 to init_n {
             let at = s * SPLAT_FLOATS
-            let ls = ln_f32(values[at + 3])
-            values[at + 3] = ls
-            values[at + 4] = ls
-            values[at + 5] = ls
+            let view = s / (grid * grid)
+            let frame = 0
+            if views > 1 { frame = view * (frames - 1) / (views - 1) }
+            let i = frame * 16
+            let right = float3 { orig_poses[i], orig_poses[i + 1], orig_poses[i + 2] }
+            let up = float3 { orig_poses[i + 3], orig_poses[i + 4], orig_poses[i + 5] }
+            let x = (s % grid) * stride + stride / 2
+            let y = ((s / grid) % grid) * stride + stride / 2
+            let pixel = frame_offset(data, frame, side) + 64 + (y * side + x) * 3
+            seed_shape(data, pixel, side, stride, right, up, values[at + 3] * 1.3, basis, values, at)
             values[at + 10] = 0.0
             if frames >= 6 {
                 let near_cam = false
@@ -391,7 +400,7 @@ fn densify_and_prune(values: [f32], first: [f32], second: [f32], stats: [f32], n
         let hits = stats[s * 2 + 1]
         if hits >= 1.0 {
             let avg = stats[s * 2] / hits
-            if avg > 0.00000001 {
+            if avg > 0.0001 {
                 adc_key[s] = f32_bits(avg)
                 adc_ids[eligible] = s
                 eligible = eligible + 1
@@ -399,9 +408,12 @@ fn densify_and_prune(values: [f32], first: [f32], second: [f32], stats: [f32], n
         }
     }
     let cur = kept
-    let add_cap = eligible / 5
-    if kept / 5 < add_cap { add_cap = kept / 5 }
-    if MAX_SPLATS - kept < add_cap { add_cap = MAX_SPLATS - kept }
+    // Rank visible residuals instead of using the mean, which is dominated
+    // by a few outliers. Never duplicate unseen or already converged splats.
+    let add_cap = kept / 3
+    if eligible < add_cap { add_cap = eligible }
+    let available = first.len / SPLAT_FLOATS - kept
+    if available < add_cap { add_cap = available }
     if add_cap > 0 && eligible > 0 {
         sort_adc_keys(eligible)
         for k in 0 to add_cap {
@@ -447,11 +459,11 @@ fn densify_and_prune(values: [f32], first: [f32], second: [f32], stats: [f32], n
             let op = sigmoid_f32(values[pa + 10])
             let op_new = 1.0 - (sqrt((1.0 - op) as f64) as f32)
             let pair_logit = logit_f32(bounded(op_new, 0.02, 0.98))
-            let shift_scale = 0.15
+            let shift_scale = 0.38
             let shrink = 0.12
             if max_ls > split_thresh {
-                shift_scale = 0.35
-                shrink = 0.40
+                shift_scale = 0.58
+                shrink = 0.26
             }
             let shift = shift_scale * (exp(max_ls as f64) as f32)
             values[pa] = values[pa] - shift * ax
@@ -460,12 +472,12 @@ fn densify_and_prune(values: [f32], first: [f32], second: [f32], stats: [f32], n
             values[ca] = values[ca] + shift * ax
             values[ca + 1] = values[ca + 1] + shift * ay
             values[ca + 2] = values[ca + 2] + shift * az
-            for m in 3 to 6 {
-                let shrunk = values[pa + m] - shrink
-                if shrunk < -8.5 { shrunk = -8.5 }
-                values[pa + m] = shrunk
-                values[ca + m] = shrunk
-            }
+            // Preserve coverage perpendicular to the split.
+            let m = 3 + axis
+            let shrunk = values[pa + m] - shrink
+            if shrunk < -8.5 { shrunk = -8.5 }
+            values[pa + m] = shrunk
+            values[ca + m] = shrunk
             values[pa + 10] = pair_logit
             values[ca + 10] = pair_logit
             cur = cur + 1
@@ -632,6 +644,7 @@ let fit_frames = 0
 let fit_tiles = 0
 let fit_pixels = 0
 let fit_detail = false
+let fit_rounds = 0
 let fit_epochs = 0
 let fit_epoch = 0
 let fit_frame_cursor = 0
@@ -742,18 +755,29 @@ fn fit_begin(data: [u8], values: [f32], init_n: i32, side: i32, frames: i32, det
             fit_depth_grad = [f32](MAX_SPLATS)
         }
     }
+    // Bound storage by the most splats reachable after all split rounds.
+    fit_rounds = 5
+    if detail { fit_rounds = 8 }
+    let budget = fit_n
+    for i in 0 to fit_rounds {
+        budget = budget + budget / 3
+        if budget >= MAX_SPLATS {
+            budget = MAX_SPLATS
+            break
+        }
+    }
     let sizes = [i32](10)
-    sizes[PARAMS] = MAX_SPLATS * SPLAT_FLOATS
-    sizes[PROJECTION] = MAX_SPLATS * PROJ_FLOATS
-    if fit_depth_grad.len > 0 { sizes[PROJECTION] = sizes[PROJECTION] + MAX_SPLATS }
+    sizes[PARAMS] = budget * SPLAT_FLOATS
+    sizes[PROJECTION] = budget * PROJ_FLOATS
+    if fit_depth_grad.len > 0 { sizes[PROJECTION] = sizes[PROJECTION] + budget }
     sizes[TILE_OFFSETS] = fit_tiles + 1
-    sizes[SPLAT_OFFSETS] = MAX_SPLATS + 1
+    sizes[SPLAT_OFFSETS] = budget + 1
     sizes[RGB] = frames * fit_pixels
     if fit_depth_grad.len > 0 { sizes[RGB] = fit_pixels }
     sizes[LOSS] = fit_tiles * 7
-    sizes[FIRST] = MAX_SPLATS * SPLAT_FLOATS
-    sizes[SECOND] = MAX_SPLATS * SPLAT_FLOATS
-    sizes[STATS] = MAX_SPLATS * 2
+    sizes[FIRST] = budget * SPLAT_FLOATS
+    sizes[SECOND] = budget * SPLAT_FLOATS
+    sizes[STATS] = budget * 2
     sizes[POSE_GRAD] = POSE_GROUPS_CAP * 6
     let ok = true
     for i in 0 to 10 {
@@ -762,13 +786,13 @@ fn fit_begin(data: [u8], values: [f32], init_n: i32, side: i32, frames: i32, det
     }
     fit_capacity = 0
     fit_values = values
-    fit_first = [f32](MAX_SPLATS * SPLAT_FLOATS)
-    fit_second = [f32](MAX_SPLATS * SPLAT_FLOATS)
-    for k in 0 to grad_stats.len { grad_stats[k] = 0.0 }
+    fit_first = [f32](budget * SPLAT_FLOATS)
+    fit_second = [f32](budget * SPLAT_FLOATS)
+    for k in 0 to budget * 2 { grad_stats[k] = 0.0 }
     if ok {
         gpu_write(fit_buf[FIRST], fit_first, (fit_first.len * 4) as u64)
         gpu_write(fit_buf[SECOND], fit_second, (fit_second.len * 4) as u64)
-        gpu_write(fit_buf[STATS], grad_stats, (grad_stats.len * 4) as u64)
+        gpu_write(fit_buf[STATS], grad_stats, (budget * 8) as u64)
     }
     fit_exp_gain = [f32](frames * 3)
     fit_exp_bias = [f32](frames * 3)
@@ -821,13 +845,13 @@ fn fit_begin(data: [u8], values: [f32], init_n: i32, side: i32, frames: i32, det
         if min_epochs > fit_epochs { fit_epochs = min_epochs }
     }
     if room {
-        let steps = 720
-        let min_epochs = 8
-        let max_epochs = 45
+        let steps = 1080
+        let min_epochs = 12
+        let max_epochs = 75
         if detail {
-            steps = 1440
-            min_epochs = 12
-            max_epochs = 90
+            steps = 2880
+            min_epochs = 24
+            max_epochs = 180
         }
         fit_epochs = (steps + frames - 1) / frames
         if fit_epochs < min_epochs { fit_epochs = min_epochs }
@@ -848,24 +872,27 @@ fn fit_begin(data: [u8], values: [f32], init_n: i32, side: i32, frames: i32, det
 }
 
 fn room_depth_gradients(data: [u8], frame: i32, active: i32, n: i32, grad: [f32]) {
-    let offset = frame_offset(data, frame, SIDE) + 64 + CHANNELS
-    let stride = (SIDE / ROOM_DEPTH_SIDE) as f32
+    let side = capture_side(data)
+    let offset = frame_offset(data, frame, side) + 64 + side * side * 3
+    let stride = (side / ROOM_DEPTH_SIDE) as f32
     for s in 0 to n { grad[s] = 0 }
+    let prior = bounded(1.0 - 1.5 * (fit_epoch as f32) / (fit_epochs as f32), 0, 1)
+    if prior == 0 { return }
     for i in 0 to active {
         let s = depth_order[i]
         let at = s * PROJ_FLOATS
         let x = projected[at] + 0.5
         let y = projected[at + 1] + 0.5
-        if x < 0 || x >= SIDE || y < 0 || y >= SIDE { continue }
+        if x < 0 || x >= side || y < 0 || y >= side { continue }
         let sample = room_depth(data, offset, (x / stride) as i32, (y / stride) as i32)
         let mm = sample & 32767
         if mm < 200 || mm > 8000 { continue }
         let error = projected[at + 2] - (mm as f32) * 0.001
         // Ignore likely occlusions and inconsistent measurements at depth edges.
         if error < -0.18 || error > 0.12 { continue }
-        let weight = 0.0025
-        if sample >= 32768 { weight = 0.005 }
-        grad[s] = weight * bounded(error, -0.04, 0.04)
+        let weight = 0.0003
+        if sample >= 32768 { weight = 0.002 }
+        grad[s] = prior * weight * bounded(error, -0.04, 0.04)
     }
 }
 
@@ -873,8 +900,11 @@ fn room_depth_gradients(data: [u8], frame: i32, active: i32, n: i32, grad: [f32]
 fn fit_step() i32 {
     if !fit_active { return -1 }
     if fit_frame_cursor == 0 {
-        let do_adc = (!fit_detail && (fit_epoch == fit_epochs / 6 || fit_epoch == fit_epochs / 3 || fit_epoch == fit_epochs / 2 || fit_epoch == (fit_epochs * 2) / 3)) ||
-                     (fit_detail && (fit_epoch == fit_epochs / 12 || fit_epoch == fit_epochs / 6 || fit_epoch == fit_epochs / 4 || fit_epoch == fit_epochs / 3 || fit_epoch == (fit_epochs * 5) / 12 || fit_epoch == fit_epochs / 2 || fit_epoch == (fit_epochs * 7) / 12))
+        // Reserve the final third for refining the new children.
+        let do_adc = false
+        for round in 1 to fit_rounds + 1 {
+            if fit_epoch == (2 * round * fit_epochs) / (3 * fit_rounds) { do_adc = true }
+        }
         if do_adc {
             let bytes = (fit_n * SPLAT_FLOATS * 4) as u64
             let sbytes = (fit_n * 8) as u64
@@ -932,7 +962,7 @@ fn fit_step() i32 {
         fit_capacity = pairs + pairs / 4 + 1
         fit_buf[PAIRS] = fit_alloc(fit_capacity, "depth sorted tile references")
         fit_buf[OWNERS] = fit_alloc(fit_capacity, "tile gradient owners")
-        fit_buf[PARTIALS] = fit_alloc(fit_capacity * 9, "tile gradient partials")
+        fit_buf[PARTIALS] = fit_alloc(fit_capacity * FIT_PARTIALS, "tile gradient partials")
         if fit_buf[PAIRS] == 0ul || fit_buf[OWNERS] == 0ul || fit_buf[PARTIALS] == 0ul {
             fit_err = "Training buffer allocation, tile capacity or readback failed."
             return -1
@@ -979,8 +1009,13 @@ fn fit_gpu(data: [u8], values: [f32], init_n: i32, side: i32, frames: i32, detai
         return 0
     }
     let ok = true
+    let progress_file = os_env("NS_CAP_PROGRESS")
     loop true {
         let step_res = fit_step()
+        if progress_file != "" && step_res > 0 {
+            let permille = fit_epoch * 1000 / fit_epochs
+            os_write_file_atomic(progress_file, `{permille}`)
+        }
         if step_res < 0 {
             ok = false
             break
