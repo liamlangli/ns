@@ -5,7 +5,6 @@ icon = "icon.png"
 version = "0.1.0"
 type = "app"
 source = "src"
-assets = ["assets"]
 
 [[targets]]
 name = "ns_trace"

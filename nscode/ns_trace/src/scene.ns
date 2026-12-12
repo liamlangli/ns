@@ -27,9 +27,26 @@ fn scene_quad(scene: trace_scene, a: float3, b: float3, c: float3, d: float3, co
     scene_add(scene, trace_triangle(a, c, d, color, 0.8, 0.0))
 }
 
-fn scene_demo() trace_scene {
-    let scene = trace_scene { [trace_primitive](164), [i32](2), float3 { 0.0, 1.6, 5.25 }, 0.0,
-        float3 { 0.2, 4.6, 1.4 }, 0.85, 145.0, "Geometry gallery", [f32](0), [u32](0) }
+// A negative extent stores the direction toward a distant light in light.
+lit TRACE_DIRECTIONAL = -1.0
+
+fn scene_interior() trace_scene {
+    return scene_gallery(false)
+}
+
+fn scene_outdoor() trace_scene {
+    return scene_gallery(true)
+}
+
+fn scene_gallery(outdoor: bool) trace_scene {
+    let scene = trace_scene { [trace_primitive](176), [i32](2), float3 { 0.0, 1.6, 4.65 }, 0.0,
+        float3 { 0.2, 3.98, 1.4 }, 1.25, 68.0, "Indoor gallery", [f32](0), [u32](0) }
+    if outdoor {
+        scene.name = "Open colonnade"
+        scene.light = normalize(float3 { -0.62, 1.0, 0.42 })
+        scene.light_extent = TRACE_DIRECTIONAL
+        scene.light_power = 0.85
+    }
     let stone = float3 { 0.68, 0.58, 0.45 }
     let plaster = float3 { 0.74, 0.70, 0.59 }
     let teal = float3 { 0.04, 0.34, 0.35 }
@@ -43,9 +60,25 @@ fn scene_demo() trace_scene {
             scene_quad(scene, float3 { low_x, 0.0, low_z }, float3 { low_x, 0.0, low_z + 1.5 }, float3 { low_x + 1.5, 0.0, low_z + 1.5 }, float3 { low_x + 1.5, 0.0, low_z }, color)
         }
     }
-    scene_quad(scene, float3 { -6.0, 0.0, -7.0 }, float3 { 6.0, 0.0, -7.0 }, float3 { 6.0, 6.0, -7.0 }, float3 { -6.0, 6.0, -7.0 }, plaster)
+    if outdoor {
+        scene_quad(scene, float3 { -160.0, -0.02, -160.0 }, float3 { -160.0, -0.02, 160.0 }, float3 { 160.0, -0.02, 160.0 }, float3 { 160.0, -0.02, -160.0 }, float3 { 0.32, 0.35, 0.36 })
+    } else {
+        scene_quad(scene, float3 { -6.0, 0.0, -7.0 }, float3 { 6.0, 0.0, -7.0 }, float3 { 6.0, 6.0, -7.0 }, float3 { -6.0, 6.0, -7.0 }, plaster)
+        // Enclose the tiled floor. The area light sits below the ceiling beams.
+        scene_add(scene, trace_shape(TRACE_BOX, float3 { 0.0, 5.1, -1.0 }, float3 { 6.0, 0.1, 6.0 }, plaster, 0.9, 0.0))
+        scene_add(scene, trace_shape(TRACE_BOX, float3 { 0.0, 2.5, 5.1 }, float3 { 6.0, 2.5, 0.1 }, plaster, 0.9, 0.0))
+        for side in 0 to 2 {
+            let x = (side as f32) * 12.2 - 6.1
+            let tint = teal
+            if side == 1 { tint = coral }
+            scene_add(scene, trace_shape(TRACE_BOX, float3 { x, 2.5, -1.0 }, float3 { 0.1, 2.5, 6.0 }, tint, 0.9, 0.0))
+        }
+    }
     for i in 0 to 5 {
         let z = 3.0 - (i as f32) * 2.12
+        if !outdoor {
+            scene_add(scene, trace_shape(TRACE_BOX, float3 { 0.0, 4.55, z }, float3 { 6.0, 0.44, 0.27 }, stone, 0.8, 0.0))
+        }
         for side in 0 to 2 {
             let x = ((side as f32) * 2.0 - 1.0) * 3.1
             scene_add(scene, trace_shape(TRACE_BOX, float3 { x, 0.16, z }, float3 { 0.56, 0.16, 0.56 }, stone, 0.8, 0.0))
@@ -147,11 +180,11 @@ fn scene_store_surface(scene: trace_scene, tile: scene_texture, uv: [f32], a: i3
 // Load one static glTF scene with its node transforms baked into mesh positions.
 fn scene_load_glb(path: str) trace_scene {
     let glb = io_glb_read(path)
-    if !io_glb_valid(glb) { return scene_demo() }
+    if !io_glb_valid(glb) { return scene_interior() }
     let count = scene_mesh_count(glb)
     if count <= 0 || count > 1000000 {
         io_glb_destroy(glb)
-        return scene_demo()
+        return scene_interior()
     }
 
     let atlas_tiles = scene_texture_count(glb)
@@ -195,11 +228,11 @@ fn scene_load_glb(path: str) trace_scene {
         mesh = mesh + 1
     }
     io_glb_destroy(glb)
-    if scene.population[0] == 0 { return scene_demo() }
+    if scene.population[0] == 0 { return scene_interior() }
     let span = bounds.high - bounds.low
     let center = trace_centroid(bounds)
     let extent = trace_max(span.x, span.z)
-    if extent <= 0.0 { return scene_demo() }
+    if extent <= 0.0 { return scene_interior() }
     let scale = 24.0 / extent
     let offset = float3 { center.x, bounds.low.y, center.z }
     for i in 0 to scene.population[0] {

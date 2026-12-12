@@ -1,0 +1,81 @@
+use shader
+
+fn taa_ycocg(c: float3) float3 {
+    return float3 { (c.x + 2.0 * c.y + c.z) * 0.25, (c.x - c.z) * 0.5, (2.0 * c.y - c.x - c.z) * 0.25 }
+}
+
+fn taa_clip(old: float3, lo: float3, hi: float3) float3 {
+    let c = taa_ycocg(old)
+    let y = trace_clamp(c.x, lo.x, hi.x)
+    let co = trace_clamp(c.y, lo.y, hi.y)
+    let cg = trace_clamp(c.z, lo.z, hi.z)
+    return float3 { trace_max(0.0, y + co - cg), trace_max(0.0, y + cg), trace_max(0.0, y - co - cg) }
+}
+
+// Slot 3 holds the complete current HDR image. Only this pass updates the
+// moving guide's shaded RGB, so neighboring reads never see partial results.
+fn cs_trace_taa() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let width = shader_root_f32(3) as i32
+    let height = shader_root_f32(4) as i32
+    if x >= width || y >= height { return }
+    let pixel = y * width + x
+    let center = reblur_current(pixel)
+    let color = reblur_history(pixel * HISTORY_WORDS)
+    if center.id >= 0.0 && shader_root_f32(22) > 0.0 {
+        let uv = reblur_reproject(center, width, height)
+        let tx = floor(uv.x as f64) as i32
+        let ty = floor(uv.y as f64) as i32
+        let total = 0.0
+        let old = float3 { 0.0, 0.0, 0.0 }
+        let footprint = trace_max(0.001, center.depth * 3.0 / (height as f32))
+        for tap in 0 to 4 {
+            let xx = tx + tap % 2
+            let yy = ty + tap / 2
+            if xx < 0 || yy < 0 || xx >= width || yy >= height { continue }
+            let neighbor = yy * width + xx
+            let guide = reblur_previous(neighbor)
+            if guide.id != center.id { continue }
+            let delta = guide.position - center.position
+            if dot(delta, delta) > footprint * footprint * 4.0 { continue }
+            let dx = uv.x - (xx as f32)
+            let dy = uv.y - (yy as f32)
+            let w = reblur_signal_weight(center, guide, footprint, true) *
+                (1.0 - trace_max(dx, -dx)) * (1.0 - trace_max(dy, -dy))
+            let index = neighbor * GUIDE_WORDS + 23
+            let rgb = float3 { shader_buffer_f32(2, index), shader_buffer_f32(2, index + 1), shader_buffer_f32(2, index + 2) }
+            old = old + rgb * w
+            total = total + w
+        }
+        if total > 0.05 {
+            let lo = taa_ycocg(color)
+            let hi = lo
+            let sum = color
+            let count = 1.0
+            for tap in 0 to 4 {
+                let xx = x
+                let yy = y
+                let sign = (tap % 2) * 2 - 1
+                if tap < 2 { xx = xx + sign } else { yy = yy + sign }
+                if xx < 0 || yy < 0 || xx >= width || yy >= height { continue }
+                let rgb = reblur_history((yy * width + xx) * HISTORY_WORDS)
+                let c = taa_ycocg(rgb)
+                lo = float3 { trace_min(lo.x, c.x), trace_min(lo.y, c.y), trace_min(lo.z, c.z) }
+                hi = float3 { trace_max(hi.x, c.x), trace_max(hi.y, c.y), trace_max(hi.z, c.z) }
+                sum = sum + rgb
+                count = count + 1.0
+            }
+            let dx = uv.x - (x as f32)
+            let dy = uv.y - (y as f32)
+            let motion = sqrt((dx * dx + dy * dy) as f64) as f32
+            let blend = trace_min(1.0, total * 2.0) * trace_clamp(0.8 - motion * 0.013, 0.35, 0.8)
+            let sharp = 0.12 / (1.0 + 8.0 * (hi.x - lo.x))
+            let detail = (color - sum / count) * sharp
+            color = color + (taa_clip(old / total, lo, hi) - color) * blend + detail
+            color = float3 { trace_max(color.x, 0.0), trace_max(color.y, 0.0), trace_max(color.z, 0.0) }
+        }
+    }
+    trace_write_guide(pixel * GUIDE_WORDS + 23, color)
+    shader_write_texture(x, y, float4 { color.x, color.y, color.z, 1.0 })
+}

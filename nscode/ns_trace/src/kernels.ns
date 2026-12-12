@@ -2,8 +2,13 @@ use gpu
 use shader
 use trace
 
-lit GUIDE_WORDS = 20
-lit HISTORY_WORDS = 12
+// Extra words hold directional irradiance (blue), diffuse mean and variance.
+// 23..25 accumulate shaded RGB, 26 marks mixed coverage.
+lit GUIDE_WORDS = 27
+// Sine of the apparent solar half-angle (two degrees).
+lit TRACE_SUN_RADIUS = 0.0348995
+// Two six-word lobes followed by sun irradiance and two luminance variances.
+lit HISTORY_WORDS = 15
 lit TRACE_FOCAL = 1.45
 
 struct scene_hit {
@@ -312,6 +317,37 @@ fn trace_world_normal(primitive: trace_primitive, point: float3, direction: floa
     return normal
 }
 
+// Rank within a cross to suppress low spatial frequencies in the digital shift.
+// Independent jitter fills each rank interval uniformly.
+fn trace_scramble(key: u32) u32 {
+    let value = trace_random(key)
+    let rank = 0.0
+    if trace_random(key + 1u) < value { rank = rank + 1.0 }
+    if trace_random(key - 1u) < value { rank = rank + 1.0 }
+    if trace_random(key + 65536u) < value { rank = rank + 1.0 }
+    if trace_random(key - 65536u) < value { rank = rank + 1.0 }
+    return ((rank + trace_random(key ^ 37289157u)) * 3355443.0) as u32
+}
+
+// Two Sobol dimensions, digitally shifted per pixel and per lobe.
+fn trace_sobol(key: u32, sequence: u32) float2 {
+    let a = trace_scramble(key)
+    let b = trace_scramble(key ^ 185381123u)
+    let dx = 8388608u
+    let dy = dx
+    let bits = sequence
+    for i in 0 to 8 {
+        if (bits & 1u) != 0u {
+            a = a ^ dx
+            b = b ^ dy
+        }
+        bits = bits >> 1u
+        dx = dx >> 1u
+        dy = dy ^ (dy >> 1u)
+    }
+    return float2 { (a as f32) / 16777216.0, (b as f32) / 16777216.0 }
+}
+
 fn trace_sample_lobe(normal: float3, u: f32, v: f32) float3 {
     let axis = float3 { 0.0, 1.0, 0.0 }
     if normal.y > 0.95 || normal.y < -0.95 { axis = float3 { 1.0, 0.0, 0.0 } }
@@ -328,12 +364,23 @@ fn trace_reflect(direction: float3, normal: float3) float3 {
 
 fn trace_sample_ggx(direction: float3, normal: float3, roughness: f32, u: f32, v: f32) float3 {
     let alpha = trace_max(0.002, roughness * roughness)
-    let cos_theta = sqrt(((1.0 - u) / (1.0 + (alpha * alpha - 1.0) * u)) as f64) as f32
-    let half_vector = trace_sample_lobe(normal, 1.0 - cos_theta * cos_theta, v)
+    // GGX visible normals via a spherical cap in stretched view space.
+    let view = direction * -1.0
+    let vertical = normal * dot(view, normal)
+    let stretched = normalize(vertical + (view - vertical) * alpha)
+    let z = 1.0 - u * (1.0 + dot(stretched, normal))
+    let cap = trace_sample_lobe(normal, trace_max(0.0, 1.0 - z * z), v)
+    let h = stretched + cap + normal * (z - dot(cap, normal))
+    let axis = normal * dot(normal, h)
+    let half_vector = normalize(axis + (h - axis) * alpha)
     return trace_reflect(direction, half_vector)
 }
 
 fn trace_sky(direction: float3) float3 {
+    if shader_root_f32(20) == TRACE_DIRECTIONAL {
+        let elevation = trace_clamp(direction.y, 0.0, 1.0)
+        return float3 { 0.76, 0.83, 0.92 } - float3 { 0.43, 0.32, 0.14 } * elevation
+    }
     let amount = trace_clamp(direction.y * 0.5 + 0.5, 0.0, 1.0)
     return float3 { 0.52, 0.59, 0.74 } * (0.24 + 0.60 * amount)
 }
@@ -345,25 +392,57 @@ fn trace_eye(eye_base: i32, basis_base: i32) trace_camera {
     return trace_camera { eye, forward, right, cross(right, forward) }
 }
 
+fn trace_stbn(x: i32, y: i32, frame: i32) f32 {
+    let offset = (frame % 32) * 256 + (y % 16) * 16 + x % 16
+    let packed = shader_buffer_i32(2, offset / 4) as u32
+    let value = (packed >> ((offset % 4) as u32 * 8u)) & 255u
+    return ((value as f32) + 0.5) / 256.0
+}
+
+fn trace_motion_pair(x: i32, y: i32, phase: i32) float2 {
+    let frame = shader_root_f32(5) as i32
+    return float2 { trace_stbn(x + phase, y, frame), trace_stbn(y + 7, x + phase, frame + 13) }
+}
+
 fn trace_direct(point: float3, normal: float3, seed: u32, prim_base: i32) float3 {
+    return trace_direct_uv(point, normal, float2 { trace_random(seed), trace_random(seed + 1u) }, prim_base)
+}
+
+fn trace_direct_uv(point: float3, normal: float3, uv: float2, prim_base: i32) float3 {
     let extent = shader_root_f32(20)
     let light = float3 { shader_root_f32(17), shader_root_f32(18), shader_root_f32(19) }
-    let target = light + float3 { (trace_random(seed) * 2.0 - 1.0) * extent, 0.0, (trace_random(seed + 1u) * 2.0 - 1.0) * extent }
-    let delta = target - point
-    let squared = dot(delta, delta)
-    if squared <= 0.0001 { return float3 { 0.0, 0.0, 0.0 } }
-    let distance = sqrt(squared as f64) as f32
-    let direction = delta / distance
+    let direction = light
+    if extent == TRACE_DIRECTIONAL {
+        let radial = uv.x * TRACE_SUN_RADIUS * TRACE_SUN_RADIUS
+        direction = trace_sample_lobe(light, radial, uv.y)
+    }
+    let distance = 500.0
+    let intensity = float3 { 0.88, 0.94, 1.0 }
+    if extent != TRACE_DIRECTIONAL {
+        let target = light + float3 { (uv.x * 2.0 - 1.0) * extent, 0.0, (uv.y * 2.0 - 1.0) * extent }
+        let delta = target - point
+        let squared = dot(delta, delta)
+        if squared <= 0.0001 { return float3 { 0.0, 0.0, 0.0 } }
+        distance = sqrt(squared as f64) as f32
+        direction = delta / distance
+        intensity = float3 { 1.0, 0.90, 0.73 } * (direction.y / (squared + 0.4))
+    }
     let cosine = dot(normal, direction)
     if cosine <= 0.0 || direction.y <= 0.0 { return float3 { 0.0, 0.0, 0.0 } }
     let shadow = scene_raycast(trace_ray { point, direction, 0.001, distance - 0.002 }, prim_base, true)
     if shadow.index >= 0 { return float3 { 0.0, 0.0, 0.0 } }
-    return float3 { 1.0, 0.90, 0.73 } * (shader_root_f32(21) * cosine * direction.y / (squared + 0.4))
+    return intensity * (shader_root_f32(21) * cosine)
 }
 
 struct trace_light_sample {
     color: float3,
     distance: f32
+}
+
+// Keep isolated high-energy area-light samples from dominating history.
+fn trace_limit_bounce(color: float3) float3 {
+    let peak = trace_max(color.x, trace_max(color.y, color.z))
+    return color * (8.0 / trace_max(8.0, peak))
 }
 
 fn trace_bounce(point: float3, direction: float3, seed: u32, prim_base: i32) trace_light_sample {
@@ -373,8 +452,10 @@ fn trace_bounce(point: float3, direction: float3, seed: u32, prim_base: i32) tra
     let primitive = trace_scene_primitive(geometry, hit.index)
     let position = point + direction * hit.distance
     let normal = trace_world_normal(primitive, position, direction)
-    let color = trace_base_color(geometry, hit, primitive) * trace_direct(position + normal * 0.002, normal, seed, prim_base) * (1.0 - primitive.metalness)
-    return trace_light_sample { color, hit.distance }
+    let uv = float2 { trace_random(seed), trace_random(seed + 1u) }
+    let bounce_light = trace_direct_uv(position + normal * 0.002, normal, uv, prim_base)
+    let color = trace_base_color(geometry, hit, primitive) * bounce_light * (1.0 - primitive.metalness)
+    return trace_light_sample { trace_limit_bounce(color), hit.distance }
 }
 
 fn trace_guide_vector(offset: i32) float3 {
@@ -387,9 +468,19 @@ fn trace_write_guide(offset: i32, value: float3) void {
     shader_buffer_store_f32(1, offset + 2, value.z)
 }
 
+// R2 sequence with a per-pixel shift independent of the bounce sequence.
+fn trace_jitter(key: u32, sample: f32) float2 {
+    let x = trace_random(key ^ 3481561u) + sample * 0.754877666
+    let y = trace_random(key ^ 938237u) + sample * 0.569840296
+    return float2 { x - (floor(x as f64) as f32), y - (floor(y as f64) as f32) }
+}
+
 fn trace_camera_direction(camera: trace_camera, x: i32, y: i32, width: i32, height: i32) float3 {
-    let sx = (2.0 * ((x as f32) + 0.5) - (width as f32)) / (height as f32)
-    let sy = 1.0 - 2.0 * ((y as f32) + 0.5) / (height as f32)
+    let sample = shader_root_f32(27)
+    if sample < 0.0 { sample = ((shader_root_f32(5) as i32) % 128) as f32 }
+    let jitter = trace_jitter((x as u32) + (y as u32) * 65536u, sample)
+    let sx = (2.0 * ((x as f32) + jitter.x) - (width as f32)) / (height as f32)
+    let sy = 1.0 - 2.0 * ((y as f32) + jitter.y) / (height as f32)
     return normalize(camera.forward * TRACE_FOCAL + camera.right * sx + camera.up * sy)
 }
 
@@ -410,61 +501,120 @@ fn cs_trace_radiance() void {
     let normal = direction
     let position = camera.eye
     let roughness = 1.0
-    if shader_root_f32(27) > 0.0 {
-        hit_index = shader_buffer_f32(1, index + 3) as i32
-        if hit_index >= 0 {
-            position = trace_guide_vector(index)
-            normal = trace_guide_vector(index + 4)
-            roughness = shader_buffer_f32(1, index + 7)
-        }
-    } else {
-        let hit = scene_raycast(trace_ray { camera.eye, direction, 0.001, 500.0 }, prim_base, false)
-        hit_index = hit.index
-        position = camera.eye + direction * hit.distance
-        let albedo = float3 { 1.0, 1.0, 1.0 }
-        let specular_weight = float3 { 0.0, 0.0, 0.0 }
-        if hit_index >= 0 {
-            let geometry = prim_base + hit_index * TRACE_PRIMITIVE_WORDS
-            let primitive = trace_scene_primitive(geometry, hit_index)
-            normal = trace_world_normal(primitive, position, direction)
-            roughness = primitive.roughness
-            let material_color = trace_base_color(geometry, hit, primitive)
-            albedo = material_color * (1.0 - primitive.metalness)
-            let grazing = 1.0 + dot(normal, direction)
-            let grazing2 = grazing * grazing
-            let fresnel = grazing2 * grazing2 * grazing
-            let f0 = float3 { 0.04, 0.04, 0.04 } * (1.0 - primitive.metalness) + material_color * primitive.metalness
-            specular_weight = f0 + (float3 { 1.0, 1.0, 1.0 } - f0) * fresnel
-        }
-        trace_write_guide(index, position)
-        shader_buffer_store_f32(1, index + 3, hit_index as f32)
-        trace_write_guide(index + 4, normal)
-        shader_buffer_store_f32(1, index + 7, roughness)
-        trace_write_guide(index + 16, albedo)
-        shader_buffer_store_f32(1, index + 19, hit.distance)
-        let weight = pixel * 3
-        shader_buffer_store_f32(4, weight, specular_weight.x)
-        shader_buffer_store_f32(4, weight + 1, specular_weight.y)
-        shader_buffer_store_f32(4, weight + 2, specular_weight.z)
+    let prior = shader_root_f32(27)
+    let previous_id = -1
+    let mixed = 0.0
+    if prior > 0.0 {
+        previous_id = shader_buffer_f32(1, index + 3) as i32
+        mixed = shader_buffer_f32(1, index + 26)
     }
+    let hit = scene_raycast(trace_ray { camera.eye, direction, 0.001, 500.0 }, prim_base, false)
+    hit_index = hit.index
+    position = camera.eye + direction * hit.distance
+    let albedo = float3 { 1.0, 1.0, 1.0 }
+    let specular_weight = float3 { 0.0, 0.0, 0.0 }
+    if hit_index >= 0 {
+        let geometry = prim_base + hit_index * TRACE_PRIMITIVE_WORDS
+        let primitive = trace_scene_primitive(geometry, hit_index)
+        normal = trace_world_normal(primitive, position, direction)
+        roughness = primitive.roughness
+        let material_color = trace_base_color(geometry, hit, primitive)
+        albedo = material_color * (1.0 - primitive.metalness)
+        let grazing = 1.0 + dot(normal, direction)
+        let grazing2 = grazing * grazing
+        let fresnel = grazing2 * grazing2 * grazing
+        let f0 = float3 { 0.04, 0.04, 0.04 } * (1.0 - primitive.metalness) + material_color * primitive.metalness
+        specular_weight = f0 + (float3 { 1.0, 1.0, 1.0 } - f0) * fresnel
+    }
+    trace_write_guide(index, position)
+    shader_buffer_store_f32(1, index + 3, hit_index as f32)
+    trace_write_guide(index + 4, normal)
+    shader_buffer_store_f32(1, index + 7, roughness)
+    trace_write_guide(index + 16, albedo)
+    shader_buffer_store_f32(1, index + 19, hit.distance)
+    let weight = pixel * 3
+    shader_buffer_store_f32(4, weight, specular_weight.x)
+    shader_buffer_store_f32(4, weight + 1, specular_weight.y)
+    shader_buffer_store_f32(4, weight + 2, specular_weight.z)
+    if prior > 0.0 && previous_id != hit_index { mixed = 1.0 }
+    shader_buffer_store_f32(1, index + 26, mixed)
 
+    let sunlight = float3 { 0.0, 0.0, 0.0 }
     let diffuse = trace_sky(direction)
     let specular = float3 { 0.0, 0.0, 0.0 }
     let diffuse_distance = 500.0
     let specular_distance = 500.0
     if hit_index >= 0 {
         let point = position + normal * 0.002
-        let sample_direction = trace_sample_lobe(normal, trace_random(seed + 4u), trace_random(seed + 5u))
+        let key = (x as u32) + (y as u32) * 65536u
+        let sequence = shader_root_f32(5) as u32
+        if prior >= 0.0 { sequence = prior as u32 }
+        let uv = trace_sobol(key, sequence)
+        if shader_root_f32(2) > 0.0 { uv = trace_motion_pair(x, y, 0) }
+        let sample_direction = trace_sample_lobe(normal, uv.x, uv.y)
         let indirect = trace_bounce(point, sample_direction, seed + 6u, prim_base)
-        diffuse = trace_direct(point, normal, seed, prim_base) + indirect.color
+        if shader_root_f32(20) == TRACE_DIRECTIONAL {
+            shader_buffer_store_f32(5, pixel * RESTIR_WORDS + 3, 0.0)
+            let rays = 2
+            if prior == 0.0 { rays = 4 }
+            for tap in 0 to rays {
+                let sun_seed = (seed ^ 178472391u) + (tap as u32) * 2u
+                let sun_uv = float2 { trace_random(sun_seed), trace_random(sun_seed + 1u) }
+                if shader_root_f32(2) > 0.0 {
+                    sun_uv = trace_motion_pair(x, y, 9 + tap * 3)
+                    sun_uv.y = (sun_uv.y + (tap as f32)) * 0.5
+                }
+                let contribution = trace_direct_uv(point, normal, sun_uv, prim_base)
+                sunlight = sunlight + contribution
+            }
+            sunlight = sunlight / (rays as f32)
+            diffuse = indirect.color
+        } else {
+            diffuse = restir_direct(pixel, width, height, point, normal, seed * 1664525u, prim_base) + indirect.color
+        }
         diffuse_distance = indirect.distance
-        let reflection = trace_sample_ggx(direction, normal, roughness, trace_random(seed + 12u), trace_random(seed + 13u))
+        let mean = reblur_luma(indirect.color)
+        let variance = 0.0
+        if prior > 0.0 && mixed == 0.0 {
+            let previous = shader_buffer_f32(1, index + 21)
+            let old_variance = shader_buffer_f32(1, index + 22)
+            if prior >= 4.0 && old_variance > 0.035 {
+                let extra = trace_sobol(key, sequence + 128u)
+                let ray = trace_sample_lobe(normal, extra.x, extra.y)
+                let second = trace_bounce(point, ray, seed + 19u, prim_base)
+                // Only the indirect term is resampled.
+                diffuse = diffuse + (second.color - indirect.color) * 0.5
+                diffuse_distance = (indirect.distance + second.distance) * 0.5
+            }
+            let delta = mean - previous
+            mean = previous + delta / (prior + 1.0)
+            variance = (old_variance * prior + delta * delta * prior / (prior + 1.0)) / (prior + 1.0)
+        }
+        shader_buffer_store_f32(1, index + 21, mean)
+        shader_buffer_store_f32(1, index + 22, variance)
+        let glossy = trace_sobol(key + 193727513u, sequence)
+        if shader_root_f32(2) > 0.0 { glossy = trace_motion_pair(x, y, 5) }
+        let reflection = trace_sample_ggx(direction, normal, roughness, glossy.x, glossy.y)
         if dot(normal, reflection) > 0.0 {
             let reflected = trace_bounce(point, reflection, seed + 14u, prim_base)
             specular = reflected.color
             specular_distance = reflected.distance
         }
+    } else {
+        shader_buffer_store_f32(5, pixel * RESTIR_WORDS + 3, 0.0)
     }
+    // Average fully shaded samples across silhouettes and material boundaries.
+    // A sky miss also contributes, with unit albedo and zero reflectance.
+    let shaded = (diffuse + sunlight) * albedo + specular * specular_weight
+    let sun = sunlight.z
+    if prior > 0.0 {
+        let old = trace_guide_vector(index + 23)
+        shaded = old + (shaded - old) / (prior + 1.0)
+        let old_sun = shader_buffer_f32(1, index + 20)
+        sun = old_sun + (sun - old_sun) / (prior + 1.0)
+    }
+    shader_buffer_store_f32(1, index + 20, sun)
+    trace_write_guide(index + 23, shaded)
     trace_write_guide(index + 8, diffuse)
     shader_buffer_store_f32(1, index + 11, diffuse_distance)
     trace_write_guide(index + 12, specular)

@@ -1,7 +1,7 @@
 use trace
 use shader
 
-// Static scene guides use unjittered world positions. Reprojection derives
+// Scene guides store jittered world positions. Reprojection derives
 // previous-frame motion from the two cameras with no extra motion texture.
 struct reblur_guide {
     position: float3,
@@ -66,6 +66,9 @@ fn reblur_prepass_pixel(x: i32, y: i32, width: i32, height: i32, lobe: i32, cent
     if lobe == 1 { roughness = center.roughness }
     let distance = reblur_normalize_hit_distance(shader_buffer_f32(1, index + 3), center.depth, roughness)
     let sum = trace_guide_vector(index)
+    // Reuse the guide-weighted taps for neighborhood clipping.
+    let first = reblur_luma(sum)
+    let second = first * first
     let total = 1.0
     let footprint = trace_max(0.01, center.depth * 4.0 / (height as f32))
     if center.id >= 0.0 {
@@ -80,6 +83,9 @@ fn reblur_prepass_pixel(x: i32, y: i32, width: i32, height: i32, lobe: i32, cent
             let weight = reblur_signal_weight(center, guide, footprint, lobe == 1) * 0.25
             if weight <= 0.0 { continue }
             let sample = trace_guide_vector(neighbor * GUIDE_WORDS + 8 + lobe * 4)
+            let lum = reblur_luma(sample)
+            first = first + lum * weight
+            second = second + lum * lum * weight
             sum = sum + sample * weight
             total = total + weight
         }
@@ -90,6 +96,8 @@ fn reblur_prepass_pixel(x: i32, y: i32, width: i32, height: i32, lobe: i32, cent
     shader_buffer_store_f32(5, output + 1, color.y)
     shader_buffer_store_f32(5, output + 2, color.z)
     shader_buffer_store_f32(5, output + 3, distance)
+    let mean = first / total
+    shader_buffer_store_f32(5, output + 4, trace_max(0.0, second / total - mean * mean))
 }
 
 fn cs_reblur_prepass() void {
@@ -118,9 +126,15 @@ fn reblur_reproject(center: reblur_guide, width: i32, height: i32) float2 {
 fn reblur_accumulate(x: i32, y: i32, width: i32, height: i32, lobe: i32, center: reblur_guide, position: float2) void {
     let pixel = y * width + x
     let index = pixel * HISTORY_WORDS + lobe * 6
+    let moments = pixel * HISTORY_WORDS + 13 + lobe
+    let sun = shader_buffer_f32(1, pixel * GUIDE_WORDS + 20)
+    if lobe == 0 { shader_buffer_store_f32(5, moments - 1, sun) }
     let prior_samples = shader_root_f32(27)
+    let initial_variance = 0.0
+    if prior_samples < 0.0 { initial_variance = shader_buffer_f32(3, index + 4) }
+    shader_buffer_store_f32(5, moments, initial_variance)
     if prior_samples >= 0.0 {
-        // An unjittered, stationary camera samples the same surface at each pixel.
+        // Mixed-coverage pixels use their shaded RGB average at resolve.
         let raw = pixel * GUIDE_WORDS + 8 + lobe * 4
         let sample = trace_guide_vector(raw)
         let roughness = 1.0
@@ -152,6 +166,9 @@ fn reblur_accumulate(x: i32, y: i32, width: i32, height: i32, lobe: i32, center:
     let old_color = float3 { 0.0, 0.0, 0.0 }
     let old_samples = 0.0
     let old_fast = 0.0
+    let second = 0.0
+    let old_sun = 0.0
+    let sun_weight = 0.0
     for tap in 0 to 4 {
         let dx = tap % 2
         let dy = tap / 2
@@ -160,20 +177,35 @@ fn reblur_accumulate(x: i32, y: i32, width: i32, height: i32, lobe: i32, center:
         if xx < 0 || yy < 0 || xx >= width || yy >= height { continue }
         let previous_pixel = yy * width + xx
         let sample = reblur_previous(previous_pixel)
+        if sample.id != center.id { continue }
         let delta = sample.position - center.position
         if dot(delta, delta) > footprint * footprint * 4.0 { continue }
         let old = previous_pixel * HISTORY_WORDS + lobe * 6
         let old_distance = shader_buffer_f32(4, old + 3)
         let change = trace_max(old_distance - distance, distance - old_distance)
         let hit_weight = trace_clamp(1.0 - change * 2.0, 0.0, 1.0)
-        let weight = reblur_signal_weight(center, sample, footprint, lobe == 1) * hit_weight *
+        let coverage = reblur_signal_weight(center, sample, footprint, lobe == 1) *
             (1.0 - trace_max(fx - (dx as f32), (dx as f32) - fx)) * (1.0 - trace_max(fy - (dy as f32), (dy as f32) - fy))
+        if lobe == 0 {
+            old_sun = old_sun + shader_buffer_f32(4, previous_pixel * HISTORY_WORDS + 12) * coverage
+            sun_weight = sun_weight + coverage
+        }
+        let weight = coverage * hit_weight
         if weight <= 0.0 { continue }
         let color = float3 { shader_buffer_f32(4, old), shader_buffer_f32(4, old + 1), shader_buffer_f32(4, old + 2) }
         total = total + weight
+        let lum = reblur_luma(color)
+        second = second + (shader_buffer_f32(4, previous_pixel * HISTORY_WORDS + 13 + lobe) + lum * lum) * weight
         old_color = old_color + color * weight
         old_samples = old_samples + shader_buffer_f32(4, old + 4) * weight
         old_fast = old_fast + shader_buffer_f32(4, old + 5) * weight
+    }
+    let mx = position.x - (x as f32)
+    let my = position.y - (y as f32)
+    let speed = trace_clamp((sqrt((mx * mx + my * my) as f64) as f32) / 40.0, 0.0, 1.0)
+    if lobe == 0 && sun_weight > 0.05 {
+        let confidence = trace_min(1.0, sun_weight * 2.0) * (0.88 - 0.32 * speed)
+        shader_buffer_store_f32(5, moments - 1, sun + (old_sun / sun_weight - sun) * confidence)
     }
     if total < 0.05 {
         reblur_write(index, current, distance, 1.0, center_luma)
@@ -181,30 +213,22 @@ fn reblur_accumulate(x: i32, y: i32, width: i32, height: i32, lobe: i32, center:
     }
     old_color = old_color / total
     old_fast = old_fast / total
-    let minimum = center_luma
-    let maximum = center_luma
-    for row in -1 to 2 {
-        for col in -1 to 2 {
-            let xx = x + col
-            let yy = y + row
-            if xx < 0 || yy < 0 || xx >= width || yy >= height { continue }
-            let neighbor = yy * width + xx
-            if reblur_signal_weight(center, reblur_current(neighbor), footprint, lobe == 1) <= 0.15 { continue }
-            let lum = reblur_luma(reblur_history(neighbor * HISTORY_WORDS + lobe * 6))
-            minimum = trace_min(minimum, lum)
-            maximum = trace_max(maximum, lum)
-        }
-    }
     let old_luma = reblur_luma(old_color)
-    let padding = trace_max(0.03, (maximum - minimum) * 0.5)
-    let clamped = trace_clamp(old_luma, trace_max(0.0, minimum - padding), maximum + padding)
+    let local_variance = shader_buffer_f32(3, index + 4)
+    let radius = 0.035 + 1.75 * (sqrt(local_variance as f64) as f32)
+    let clamped = trace_clamp(old_luma, trace_max(0.0, center_luma - radius), center_luma + radius)
     old_color = old_color * (clamped / trace_max(old_luma, 0.0001))
     let fast = old_fast * 0.70 + center_luma * 0.30
     let disagreement = trace_max(fast - clamped, clamped - fast) / (0.08 + trace_max(fast, clamped))
-    let cap = 24.0
-    if lobe == 1 { cap = 5.0 + center.roughness * 11.0 }
+    let cap = 48.0 - 40.0 * speed
+    if lobe == 1 { cap = 4.0 + (4.0 + center.roughness * 16.0) * (1.0 - speed) }
     let count = trace_min(old_samples / total + 1.0, cap)
-    let weight = (1.0 - 1.0 / count) * trace_clamp(1.0 - disagreement, 0.25, 1.0)
+    let weight = (1.0 - 1.0 / count) * trace_clamp(1.0 - disagreement * disagreement, 0.25, 1.0)
+    // Parallel variance update including the between-mean term.
+    let residual = center_luma - old_luma
+    let variance = trace_max(0.0, second / total - old_luma * old_luma) * weight +
+        residual * residual * weight * (1.0 - weight)
+    shader_buffer_store_f32(5, moments, trace_max(variance, local_variance / count))
     reblur_write(index, current * (1.0 - weight) + old_color * weight, distance, count, fast)
 }
 
@@ -223,13 +247,49 @@ fn cs_reblur_temporal() void {
     reblur_accumulate(x, y, width, height, 1, center, position)
 }
 
-fn reblur_repair(x: i32, y: i32, width: i32, height: i32, lobe: i32, center: reblur_guide) void {
+fn reblur_repair(stride: i32, x: i32, y: i32, width: i32, height: i32, lobe: i32, center: reblur_guide) void {
     let pixel = y * width + x
     let index = pixel * HISTORY_WORDS + lobe * 6
     let current = reblur_history(index)
     let distance = shader_buffer_f32(3, index + 3)
     let count = shader_buffer_f32(3, index + 4)
     let repair = trace_clamp((4.0 - count) / 3.0, 0.0, 1.0)
+    // First à-trous level. Keep filtered values out of temporal history.
+    if center.id >= 0.0 && lobe == 0 && count >= 4.0 && shader_root_f32(27) >= 0.0 {
+        let variance = shader_buffer_f32(1, pixel * GUIDE_WORDS + 22)
+        repair = trace_clamp(variance * 24.0, 0.0, 1.0) * trace_clamp((16.0 - count) / 12.0, 0.0, 1.0)
+    }
+    let variance = shader_buffer_f32(3, pixel * HISTORY_WORDS + 13 + lobe)
+    if shader_root_f32(27) < 0.0 {
+        let strength = trace_clamp(variance * 80.0 / count, 0.0, 1.0)
+        if lobe == 1 { strength = strength * center.roughness }
+        repair = trace_max(repair, strength) / (stride as f32)
+        if repair < 0.035 { repair = 0.0 }
+    }
+    if lobe == 0 {
+        let sun_index = pixel * HISTORY_WORDS + 12
+        let sun = shader_buffer_f32(3, sun_index)
+        if stride == 1 && shader_root_f32(27) < 0.0 && center.id >= 0.0 {
+            let sum_sun = sun
+            let norm = 1.0
+            for tap in 0 to 4 {
+                let xx = x
+                let yy = y
+                let sign = (tap % 2) * 2 - 1
+                if tap < 2 { xx = xx + sign } else { yy = yy + sign }
+                if xx < 0 || yy < 0 || xx >= width || yy >= height { continue }
+                let neighbor = yy * width + xx
+                let other_sun = shader_buffer_f32(3, neighbor * HISTORY_WORDS + 12)
+                let diff = other_sun - sun
+                let w = reblur_signal_weight(center, reblur_current(neighbor), center.depth * 4.0 / (height as f32), false) / (2.0 + 48.0 * diff * diff)
+                sum_sun = sum_sun + w * other_sun
+                norm = norm + w
+            }
+            sun = sum_sun / norm
+        }
+        shader_buffer_store_f32(5, sun_index, sun)
+    }
+    shader_buffer_store_f32(5, pixel * HISTORY_WORDS + 13 + lobe, variance)
     let color = current
     if repair > 0.0 && center.id >= 0.0 {
         let sum = current
@@ -238,8 +298,9 @@ fn reblur_repair(x: i32, y: i32, width: i32, height: i32, lobe: i32, center: reb
         for row in -1 to 2 {
             for col in -1 to 2 {
                 if row == 0 && col == 0 { continue }
-                let xx = x + col * 2
-                let yy = y + row * 2
+                if stride == 2 && row != 0 && col != 0 { continue }
+                let xx = x + col * stride
+                let yy = y + row * stride
                 if xx < 0 || xx >= width || yy < 0 || yy >= height { continue }
                 let neighbor = yy * width + xx
                 let other = neighbor * HISTORY_WORDS + lobe * 6
@@ -269,8 +330,19 @@ fn cs_reblur_history_fix() void {
     let height = shader_root_f32(4) as i32
     if x >= width || y >= height { return }
     let center = reblur_current(y * width + x)
-    reblur_repair(x, y, width, height, 0, center)
-    reblur_repair(x, y, width, height, 1, center)
+    reblur_repair(1, x, y, width, height, 0, center)
+    reblur_repair(1, x, y, width, height, 1, center)
+}
+
+fn cs_svgf_wave() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let width = shader_root_f32(3) as i32
+    let height = shader_root_f32(4) as i32
+    if x >= width || y >= height { return }
+    let center = reblur_current(y * width + x)
+    reblur_repair(2, x, y, width, height, 0, center)
+    reblur_repair(2, x, y, width, height, 1, center)
 }
 
 fn reblur_blur(x: i32, y: i32, width: i32, height: i32, lobe: i32, center: reblur_guide) float3 {
@@ -281,16 +353,30 @@ fn reblur_blur(x: i32, y: i32, width: i32, height: i32, lobe: i32, center: reblu
     let total = 1.0
     let count = shader_buffer_f32(3, index + 4)
     let spatial = 1.0
-    if shader_root_f32(27) >= 0.0 { spatial = trace_clamp((64.0 - count) / 60.0, 0.0, 1.0) }
+    if shader_root_f32(27) >= 0.0 { spatial = trace_clamp((128.0 - count) / 124.0, 0.0, 1.0) }
+    if lobe == 0 && count > 4.0 && shader_root_f32(27) >= 0.0 {
+        let variance = shader_buffer_f32(1, pixel * GUIDE_WORDS + 22)
+        spatial = spatial * trace_clamp(variance * 40.0, 0.12, 1.0)
+    }
+    if shader_root_f32(27) < 0.0 {
+        let variance = shader_buffer_f32(3, pixel * HISTORY_WORDS + 13 + lobe)
+        spatial = trace_clamp(variance * 32.0 / count, 0.0, 0.5)
+        if count < 3.0 { spatial = 0.35 }
+        if lobe == 1 { spatial = spatial * center.roughness }
+        if spatial < 0.04 { spatial = 0.0 }
+    }
     if spatial == 0.0 { return sum }
     let hit_distance = shader_buffer_f32(3, index + 3)
     let radius = (1.0 + 3.0 * hit_distance) / (1.0 + 0.12 * count)
     if lobe == 1 { radius = radius * (0.3 + 0.7 * center.roughness) }
     let step = (trace_max(1.0, radius) + 0.5) as i32
+    if shader_root_f32(27) < 0.0 { step = 4 }
+    if lobe == 0 && count < 16.0 && shader_root_f32(27) >= 0.0 { step = 2 }
     let footprint = trace_max(0.01, center.depth * 5.0 * (step as f32) / (height as f32))
     for row in -1 to 2 {
         for col in -1 to 2 {
             if col == 0 && row == 0 { continue }
+            if step == 4 && col != 0 && row != 0 { continue }
             let xx = x + col * step
             let yy = y + row * step
             if xx < 0 || yy < 0 || xx >= width || yy >= height { continue }
@@ -317,10 +403,25 @@ fn cs_reblur_resolve() void {
     let pixel = y * width + x
     let center = reblur_current(pixel)
     let diffuse = reblur_blur(x, y, width, height, 0, center)
+    if center.id >= 0.0 && shader_root_f32(20) == TRACE_DIRECTIONAL {
+        let sun = shader_buffer_f32(1, pixel * GUIDE_WORDS + 20)
+        if shader_root_f32(27) < 0.0 { sun = shader_buffer_f32(3, pixel * HISTORY_WORDS + 12) }
+        diffuse = diffuse + float3 { 0.88, 0.94, 1.0 } * sun
+    }
     let specular = reblur_blur(x, y, width, height, 1, center)
     let albedo = trace_guide_vector(pixel * GUIDE_WORDS + 16)
     let i = pixel * 3
     let reflectance = float3 { shader_buffer_f32(4, i), shader_buffer_f32(4, i + 1), shader_buffer_f32(4, i + 2) }
     let color = diffuse * albedo + specular * reflectance
+    if shader_buffer_f32(1, pixel * GUIDE_WORDS + 26) > 0.0 {
+        color = trace_guide_vector(pixel * GUIDE_WORDS + 23)
+    }
+    if shader_root_f32(2) > 0.0 {
+        let offset = pixel * HISTORY_WORDS
+        shader_buffer_store_f32(5, offset, color.x)
+        shader_buffer_store_f32(5, offset + 1, color.y)
+        shader_buffer_store_f32(5, offset + 2, color.z)
+        return
+    }
     shader_write_texture(x, y, float4 { color.x, color.y, color.z, 1.0 })
 }
