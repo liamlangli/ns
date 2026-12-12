@@ -9,6 +9,8 @@ fn test_filter_stage(stage: i32, width: i32, height: i32) {
             if stage == 1 { cs_reblur_temporal() }
             if stage == 2 { cs_reblur_history_fix() }
             if stage == 3 { cs_reblur_resolve() }
+            if stage == 4 { cs_svgf_wave() }
+            if stage == 5 { cs_trace_taa() }
         }
     }
 }
@@ -90,6 +92,56 @@ fn main() {
     for i in width * 4 to width * height { assert test_near(output[i * 4], 1.0) }
     root[38] = 0.0
 
+    // Motion history must smooth a noisy penumbra but reject a new surface.
+    let previous = [f32](current.len)
+    for i in 0 to current.len { previous[i] = current[i] }
+    assert shader_host_buffer(2, previous)
+    root[2] = 1.0
+    assert shader_host_root(root)
+    let px = 4 * width + 4
+    let guide = px * GUIDE_WORDS
+    current[guide + 20] = 0.8
+    current[guide + 8] = 3.0
+    assert shader_host_buffer(5, scratch)
+    test_filter_stage(0, width, height)
+    assert shader_host_buffer(3, scratch)
+    assert shader_host_buffer(4, next)
+    assert shader_host_buffer(5, history)
+    test_filter_stage(1, width, height)
+    assert history[sample + 12] > 0.0 && history[sample + 12] < 0.8
+    assert history[sample + 13] > 0.0
+    previous[guide + 3] = 91.0
+    test_filter_stage(1, width, height)
+    assert history[sample + 12] == 0.8 && history[sample + 4] == 1.0
+    assert shader_host_buffer(3, history)
+    assert shader_host_buffer(5, scratch)
+    test_filter_stage(2, width, height)
+    assert shader_host_buffer(3, scratch)
+    assert shader_host_buffer(5, next)
+    test_filter_stage(4, width, height)
+    assert shader_host_buffer(3, next)
+    assert shader_host_buffer(4, reflectance)
+    assert shader_host_buffer(5, scratch)
+    test_filter_stage(3, width, height)
+    assert shader_host_buffer(3, scratch)
+    test_filter_stage(5, width, height)
+    assert test_near(output[px * 4], scratch[sample])
+    assert output[px * 4] > 0.0
+    previous[guide + 3] = 0.0
+    previous[guide + 23] = 100.0
+    test_filter_stage(5, width, height)
+    assert output[px * 4] > 0.0 && output[px * 4] < 2.0
+    assert current[guide + 23] == output[px * 4]
+    let tile = trace_noise_tile()
+    assert tile.len == 2048
+    assert shader_host_buffer_u32(2, tile)
+    for frame in 0 to 32 {
+        let noise = trace_stbn(3, 5, frame)
+        assert noise > 0.0 && noise < 1.0
+        assert noise == trace_stbn(19, 21, frame + 32)
+    }
+    assert shader_host_buffer(2, current)
+    root[2] = 0.0
     root[27] = 0.0
     assert shader_host_root(root)
     assert shader_host_buffer(4, history)

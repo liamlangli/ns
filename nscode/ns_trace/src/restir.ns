@@ -1,0 +1,96 @@
+use shader
+use trace
+
+// Slots 3 and 5 ping-pong across complete samples. Keep the previous surface
+// here because stationary frames overwrite their guide buffer in place.
+lit RESTIR_WORDS = 10
+
+struct restir_reservoir {
+    x: f32,
+    z: f32,
+    total: f32,
+    count: f32
+}
+
+fn restir_update(r: restir_reservoir, x: f32, z: f32, weight: f32, count: f32, random: f32) restir_reservoir {
+    let total = r.total + weight
+    if random * total < weight {
+        return restir_reservoir { x, z, total, r.count + count }
+    }
+    return restir_reservoir { r.x, r.z, total, r.count + count }
+}
+
+// Uniform measure on the emitter. Its integrated power already includes area.
+fn restir_target(point: float3, normal: float3, x: f32, z: f32) f32 {
+    let delta = float3 { x, shader_root_f32(18), z } - point
+    let d2 = dot(delta, delta)
+    if d2 <= 0.0001 || delta.y <= 0.0 { return 0.0 }
+    return trace_max(0.0, dot(normal, delta)) * delta.y / (d2 * (d2 + 0.4))
+}
+
+fn restir_merge(r: restir_reservoir, point: float3, normal: float3, offset: i32, radius: f32, limit: f32, random: f32) restir_reservoir {
+    let count = trace_min(limit, shader_buffer_f32(3, offset + 3))
+    if count <= 0.0 { return r }
+    let previous = float3 { shader_buffer_f32(3, offset + 4), shader_buffer_f32(3, offset + 5), shader_buffer_f32(3, offset + 6) }
+    let old_normal = float3 { shader_buffer_f32(3, offset + 7), shader_buffer_f32(3, offset + 8), shader_buffer_f32(3, offset + 9) }
+    let delta = previous - point
+    if dot(delta, delta) > radius * radius || dot(normal, old_normal) < 0.95 { return r }
+    let x = shader_buffer_f32(3, offset)
+    let z = shader_buffer_f32(3, offset + 1)
+    let weight = restir_target(point, normal, x, z) * shader_buffer_f32(3, offset + 2) * count
+    return restir_update(r, x, z, weight, count, random)
+}
+
+fn restir_direct(pixel: i32, width: i32, height: i32, point: float3, normal: float3, seed: u32, prim_base: i32) float3 {
+    let r = restir_reservoir { 0.0, 0.0, 0.0, 0.0 }
+    let extent = shader_root_f32(20)
+    for i in 0 to 4 {
+        let key = seed + 32u + (i as u32) * 3u
+        let x = shader_root_f32(17) + (trace_random(key) * 2.0 - 1.0) * extent
+        let z = shader_root_f32(19) + (trace_random(key + 1u) * 2.0 - 1.0) * extent
+        r = restir_update(r, x, z, restir_target(point, normal, x, z), 1.0, trace_random(key + 2u))
+    }
+    if shader_root_f32(22) > 0.0 {
+        let center = reblur_current(pixel)
+        let px = pixel % width
+        let py = pixel / width
+        if shader_root_f32(27) < 0.0 {
+            let uv = reblur_reproject(center, width, height)
+            px = floor((uv.x + 0.5) as f64) as i32
+            py = floor((uv.y + 0.5) as f64) as i32
+        }
+        if px >= 0 && px < width && py >= 0 && py < height {
+            let radius = trace_max(0.02, center.depth * 4.0 / (height as f32))
+            r = restir_merge(r, point, normal, (py * width + px) * RESTIR_WORDS, radius, 16.0, trace_random(seed + 45u))
+            // Gather from the immutable previous frame, including on strip dispatches.
+            let nx = px + ((trace_random(seed + 46u) * 5.0) as i32) - 2
+            let ny = py + ((trace_random(seed + 47u) * 5.0) as i32) - 2
+            if nx >= 0 && nx < width && ny >= 0 && ny < height && (nx != px || ny != py) {
+                r = restir_merge(r, point, normal, (ny * width + nx) * RESTIR_WORDS, radius * 2.0, 4.0, trace_random(seed + 48u))
+            }
+        }
+    }
+    let offset = pixel * RESTIR_WORDS
+    let black = float3 { 0.0, 0.0, 0.0 }
+    if r.total <= 0.0 {
+        shader_buffer_store_f32(5, offset + 3, 0.0)
+        return black
+    }
+    let mean = r.total / r.count
+    shader_buffer_store_f32(5, offset, r.x)
+    shader_buffer_store_f32(5, offset + 1, r.z)
+    shader_buffer_store_f32(5, offset + 2, mean / restir_target(point, normal, r.x, r.z))
+    shader_buffer_store_f32(5, offset + 3, r.count)
+    shader_buffer_store_f32(5, offset + 4, point.x)
+    shader_buffer_store_f32(5, offset + 5, point.y)
+    shader_buffer_store_f32(5, offset + 6, point.z)
+    shader_buffer_store_f32(5, offset + 7, normal.x)
+    shader_buffer_store_f32(5, offset + 8, normal.y)
+    shader_buffer_store_f32(5, offset + 9, normal.z)
+
+    let delta = float3 { r.x, shader_root_f32(18), r.z } - point
+    let distance = sqrt(dot(delta, delta) as f64) as f32
+    let shadow = scene_raycast(trace_ray { point, delta / distance, 0.001, distance - 0.002 }, prim_base, true)
+    if shadow.index >= 0 { return black }
+    return float3 { 1.0, 0.90, 0.73 } * (shader_root_f32(21) * mean)
+}

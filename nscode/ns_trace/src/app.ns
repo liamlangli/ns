@@ -4,11 +4,16 @@ use view
 use gpu
 use os
 
-lit TRACE_SETTLED_SAMPLES = 64
+lit TRACE_DESKTOP_WIDTH = 1600
+lit TRACE_DESKTOP_HEIGHT = 1000
+lit TRACE_SETTLED_SAMPLES = 128
 lit TRACE_MOBILE_PIXELS = 230400
 
 let trace_view: ref view = nil
 let trace_pipeline = 0u
+let motion_tile = 0ul
+let wave_pipeline = 0u
+let taa_pipeline = 0u
 let prepass_pipeline = 0u
 let temporal_pipeline = 0u
 let repair_pipeline = 0u
@@ -33,6 +38,8 @@ let trace_mobile = false
 let last_guide = 0ul
 let guide_a = 0ul
 let guide_b = 0ul
+let reservoir_a = 0ul
+let reservoir_b = 0ul
 let history_a = 0ul
 let history_b = 0ul
 let prepass = 0ul
@@ -55,13 +62,19 @@ fn trace_release_frame() {
     if trace_output != 0u { gpu_texture_destroy(trace_output) }
     if guide_a != 0ul { gpu_free(guide_a) }
     if guide_b != 0ul { gpu_free(guide_b) }
+    if reservoir_a != 0ul { gpu_free(reservoir_a) }
+    if reservoir_b != 0ul { gpu_free(reservoir_b) }
     if history_a != 0ul { gpu_free(history_a) }
     if history_b != 0ul { gpu_free(history_b) }
+    if motion_tile != 0ul { gpu_free(motion_tile) }
+    motion_tile = 0ul
     if prepass != 0ul { gpu_free(prepass) }
     if reflectance != 0ul { gpu_free(reflectance) }
     trace_output = 0u
     guide_a = 0ul
     guide_b = 0ul
+    reservoir_a = 0ul
+    reservoir_b = 0ul
     history_a = 0ul
     history_b = 0ul
     prepass = 0ul
@@ -78,6 +91,11 @@ fn trace_resize(width: i32, height: i32) bool {
     gpu_wait_idle()
     trace_release_frame()
     let pixels = (width * height) as u64
+    let noise = trace_noise_tile()
+    let bytes = (noise.len as u64) * 4ul
+    motion_tile = gpu_malloc(bytes, GPU_MEM_SHARED, "motion STBN")
+    if motion_tile == 0ul { return false }
+    gpu_write(motion_tile, noise, bytes)
     let usage = (GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_WRITE) as u32
     trace_output = gpu_texture_create(width, height, 1, GPU_PIXELFORMAT_RG11B10F, usage, 1, GPU_TEXTURE_2D, "ReBLUR HDR output")
     if trace_output == 0u && gpu_shader_target() == "msl" {
@@ -85,12 +103,15 @@ fn trace_resize(width: i32, height: i32) bool {
     }
     guide_a = gpu_malloc(pixels * ((GUIDE_WORDS * 4) as u64), GPU_MEM_DEVICE, "trace guides a")
     guide_b = gpu_malloc(pixels * ((GUIDE_WORDS * 4) as u64), GPU_MEM_DEVICE, "trace guides b")
+    let reservoir_bytes = pixels * ((RESTIR_WORDS * 4) as u64)
+    reservoir_a = gpu_malloc(reservoir_bytes, GPU_MEM_DEVICE, "ReSTIR DI a")
+    reservoir_b = gpu_malloc(reservoir_bytes, GPU_MEM_DEVICE, "ReSTIR DI b")
     history_a = gpu_malloc(pixels * ((HISTORY_WORDS * 4) as u64), GPU_MEM_DEVICE, "ReBLUR history a")
     history_b = gpu_malloc(pixels * ((HISTORY_WORDS * 4) as u64), GPU_MEM_DEVICE, "ReBLUR history b")
     prepass = gpu_malloc(pixels * ((HISTORY_WORDS * 4) as u64), GPU_MEM_DEVICE, "ReBLUR prepass")
     reflectance = gpu_malloc(pixels * 12ul, GPU_MEM_DEVICE, "trace reflectance")
     if trace_output == 0u || guide_a == 0ul || guide_b == 0ul || history_a == 0ul || history_b == 0ul ||
-        prepass == 0ul || reflectance == 0ul {
+        reservoir_a == 0ul || reservoir_b == 0ul || prepass == 0ul || reflectance == 0ul {
         trace_release_frame()
         return false
     }
@@ -173,6 +194,16 @@ fn trace_frame_root(output: u32, width: i32, height: i32, prior_samples: f32, hi
     ]
 }
 
+fn trace_bind_reservoirs(sample_index: i32) {
+    if sample_index % 2 == 0 {
+        gpu_set_storage_at(3, reservoir_b)
+        gpu_set_storage_at(5, reservoir_a)
+    } else {
+        gpu_set_storage_at(3, reservoir_a)
+        gpu_set_storage_at(5, reservoir_b)
+    }
+}
+
 fn trace_dispatch_frame(width: i32, height: i32, present: bool) {
     if trace_pipeline == 0u || width <= 0 || height <= 0 { return }
     if !trace_resize(width, height) { return }
@@ -188,7 +219,7 @@ fn trace_dispatch_frame(width: i32, height: i32, present: bool) {
     let prior_samples = -1.0
     if !moving { prior_samples = still_samples as f32 }
 
-    // Keep the primary surface in place during progressive accumulation.
+    // Keep per-pixel coverage and irradiance statistics during accumulation.
     // A moving frame must write a different guide from the one it reprojects.
     let current_guide = last_guide
     if prior_samples <= 0.0 {
@@ -204,6 +235,7 @@ fn trace_dispatch_frame(width: i32, height: i32, present: bool) {
         previous_history = history_a
     }
     let root = trace_frame_root(trace_output, width, height, prior_samples, has_history, 0)
+    if moving { root[2] = 1.0 }
     // All trace kernels guard the logical extent. Padding the grid keeps Metal
     // in full SIMD groups even when the viewport has odd dimensions.
     let grid_width = ((width + 7) / 8) * 8
@@ -213,10 +245,10 @@ fn trace_dispatch_frame(width: i32, height: i32, present: bool) {
     gpu_set_root_data(root, (root.len as u64) * 4ul)
     gpu_set_storage_at(0, scene_memory)
     gpu_set_storage_at(1, current_guide)
+    gpu_set_storage_at(2, motion_tile)
     gpu_set_storage_at(4, reflectance)
-    let ray_label = "trace primary, shadow and bounce rays"
-    if prior_samples > 0.0 { ray_label = "trace shadow and bounce rays" }
-    gpu_dispatch(ray_label, grid_width, grid_height, 1)
+    trace_bind_reservoirs(frame_number)
+    gpu_dispatch("trace primary, shadow and bounce rays", grid_width, grid_height, 1)
 
     if moving {
         gpu_set_shader(prepass_pipeline)
@@ -232,7 +264,7 @@ fn trace_dispatch_frame(width: i32, height: i32, present: bool) {
     gpu_dispatch("ReBLUR temporal accumulation", grid_width, grid_height, 1)
 
     let resolved_history = current_history
-    if prior_samples < 3.0 {
+    if prior_samples < 15.0 {
         gpu_set_shader(repair_pipeline)
         gpu_set_storage_at(3, current_history)
         gpu_set_storage_at(5, prepass)
@@ -240,11 +272,25 @@ fn trace_dispatch_frame(width: i32, height: i32, present: bool) {
         resolved_history = prepass
     }
 
+    // Temporal has consumed previous_history. Reuse it for stride two.
+    if moving {
+        gpu_set_shader(wave_pipeline)
+        gpu_set_storage_at(3, prepass)
+        gpu_set_storage_at(5, previous_history)
+        gpu_dispatch("SVGF stride 2", grid_width, grid_height, 1)
+        resolved_history = previous_history
+    }
     gpu_set_shader(resolve_pipeline)
+    if moving { gpu_set_storage_at(5, prepass) } else { gpu_set_storage_at(5, previous_history) }
     gpu_set_storage_at(3, resolved_history)
     gpu_set_storage_at(4, reflectance)
     gpu_dispatch("ReBLUR spatial resolve and remodulation", grid_width, grid_height, 1)
 
+    if moving {
+        gpu_set_shader(taa_pipeline)
+        gpu_set_storage_at(3, prepass)
+        gpu_dispatch("HDR temporal antialiasing", grid_width, grid_height, 1)
+    }
     if present { trace_present() }
     gpu_commit()
 
@@ -261,6 +307,16 @@ fn trace_render(time_ms: f64, width: i32, height: i32) {
     if width <= 0 || height <= 0 { return }
     trace_camera_input(trace_view, time_ms)
     let scale = trace_min(0.75, trace_min(960.0 / (width as f32), 540.0 / (height as f32)))
+    if !trace_mobile {
+        let limit_x = TRACE_DESKTOP_WIDTH as f32
+        let limit_y = TRACE_DESKTOP_HEIGHT as f32
+        // Keep each 27-word guide below the WebGPU 128 MiB binding budget.
+        if gpu_shader_target() == "wgsl" {
+            limit_x = 1280.0
+            limit_y = 800.0
+        }
+        scale = trace_min(1.0, trace_min(limit_x / (width as f32), limit_y / (height as f32)))
+    }
     if trace_mobile {
         let area = (width as f64) * (height as f64)
         scale = trace_min(scale, sqrt((TRACE_MOBILE_PIXELS as f64) / area) as f32)
@@ -278,6 +334,9 @@ fn trace_create_present_pipeline() {
 
 fn trace_create_pipelines(present: bool) {
     trace_pipeline = gpu_shader_compute(cs_trace_radiance).resource_id
+    wave_pipeline = gpu_shader_compute(cs_svgf_wave).resource_id
+    taa_pipeline = gpu_shader_compute(cs_trace_taa).resource_id
+    assert wave_pipeline != 0u && taa_pipeline != 0u
     prepass_pipeline = gpu_shader_compute(cs_reblur_prepass).resource_id
     temporal_pipeline = gpu_shader_compute(cs_reblur_temporal).resource_id
     repair_pipeline = gpu_shader_compute(cs_reblur_history_fix).resource_id
@@ -333,7 +392,12 @@ fn trace_upload_cache(path: str) bool {
 
 fn trace_start() bool {
     trace_mobile = os_platform() == OS_PLATFORM_IOS || os_env("NS_MOBILE") == "1"
-    trace_view = view_create("ns trace", 1024, 640)
+    // Cocoa clamps oversized requests to the visible frame including title bar.
+    if os_platform() == OS_PLATFORM_MACOS {
+        trace_view = view_create("ns trace", 8192, 8192)
+    } else {
+        trace_view = view_create("ns trace", 1440, 900)
+    }
     if !gpu_request_device(trace_view) {
         print("ns trace requires a Metal or WebGPU device\n")
         return false
@@ -343,12 +407,10 @@ fn trace_start() bool {
     } else {
         trace_create_pipelines(true)
     }
-    if trace_upload_cache("assets/sponza.trace") {
-        view_set_title(trace_view, "ns trace — Sponza")
-    } else {
-        let scene = scene_load_glb("assets/sponza.glb")
-        trace_upload_scene(trace_build_scene(scene, 1))
-        view_set_title(trace_view, `ns trace — {scene.name}`)
-    }
+    // The small colonnade is faster with binary traversal during motion.
+    use_wide_bvh = false
+    let scene = scene_outdoor()
+    trace_upload_scene(trace_build_scene(scene, 1))
+    view_set_title(trace_view, `ns trace — {scene.name}`)
     return true
 }

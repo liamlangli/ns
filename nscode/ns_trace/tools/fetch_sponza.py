@@ -12,7 +12,7 @@ from urllib.request import urlopen
 
 REVISION = "e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea"
 BASE = f"https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/{REVISION}/Models/Sponza"
-ASSETS = Path(__file__).resolve().parents[1] / "assets"
+ASSETS = Path(__file__).resolve().parents[1] / "bin" / "optional-scene"
 
 
 def fetch(path):

@@ -58,7 +58,7 @@ fn test_traversal() {
     for i in 0 to wide_size { words[wide_base + i] = wide.nodes[i] }
     for i in 0 to packed.len { words[prim_base + i] = f32_bits(packed[i]) }
     assert shader_host_buffer_u32(0, words)
-    let root = [f32](38)
+    let root = [f32](39)
     assert shader_host_root(root)
 
     for sample in 0 to 384 {
@@ -85,6 +85,8 @@ fn test_radiance(root: [f32], wide_base: i32, prim_base: i32, count: i32) {
     let guides = [f32](width * height * GUIDE_WORDS)
     let reflectance = [f32](width * height * 3)
     assert shader_host_buffer(1, guides)
+    let reservoirs = [f32](width * height * RESTIR_WORDS)
+    assert shader_host_buffer(5, reservoirs)
     assert shader_host_buffer(4, reflectance)
     root[3] = width as f32
     root[4] = height as f32
@@ -123,8 +125,8 @@ fn test_radiance(root: [f32], wide_base: i32, prim_base: i32, count: i32) {
     }
     assert hits > 0 && hits < width * height
 
-    // Repeating the same random seed must produce the same lighting when
-    // the invocation reuses its primary surface.
+    // Subpixel samples advance and replay deterministically.
+    let changed = 0
     root[27] = 1.0
     assert shader_host_root(root)
     for y in 0 to height {
@@ -134,8 +136,106 @@ fn test_radiance(root: [f32], wide_base: i32, prim_base: i32, count: i32) {
             for i in 0 to GUIDE_WORDS { expected[i] = guides[offset + i] }
             shader_host_invocation(x, y, 0)
             cs_trace_radiance()
-            for i in 0 to GUIDE_WORDS { assert guides[offset + i] == expected[i] }
+            if guides[offset + 3] != expected[3] { assert guides[offset + 26] == 1.0 }
+            if guides[offset + 8] != expected[8] { changed = changed + 1 }
+            // Replay the second sample with identical input statistics.
+            let replay = [f32](GUIDE_WORDS)
+            for i in 0 to GUIDE_WORDS { replay[i] = guides[offset + i] }
+            for i in 0 to GUIDE_WORDS { guides[offset + i] = expected[i] }
+            cs_trace_radiance()
+            for i in 0 to GUIDE_WORDS { assert guides[offset + i] == replay[i] }
         }
+    }
+
+    assert changed > 0
+
+    // With an unchanged camera, reprojection must recover the same pixel.
+    root[22] = 1.0
+    root[5] = 1.0  // Match the preceding subpixel position.
+    root[27] = -1.0
+    for i in 0 to 3 { root[12 + i] = root[7 + i] }
+    for i in 0 to 5 { root[33 + i] = root[28 + i] }
+    assert shader_host_root(root)
+    let next_frame = [f32](reservoirs.len)
+    assert shader_host_buffer(3, reservoirs)
+    assert shader_host_buffer(5, next_frame)
+    let reused = 0
+    for y in 0 to height {
+        for x in 0 to width {
+            let offset = (y * width + x) * RESTIR_WORDS
+            shader_host_invocation(x, y, 0)
+            cs_trace_radiance()
+            if reservoirs[offset + 3] > 0.0 {
+                assert reservoirs[offset + 3] == 4.0
+                assert next_frame[offset + 3] >= 8.0
+                assert next_frame[offset + 2] > 0.0
+                reused = reused + 1
+            }
+        }
+    }
+    assert reused > 0
+    // Old surfaces far from this one cannot supply a sample.
+    let empty = restir_reservoir { 0.0, 0.0, 0.0, 0.0 }
+    for i in 0 to width * height {
+        let offset = i * RESTIR_WORDS
+        if reservoirs[offset + 3] == 0.0 { continue }
+        let normal = trace_guide_vector(i * GUIDE_WORDS + 4)
+        let rejected = restir_merge(empty, float3 { 500.0, 0.0, 0.0 }, normal, offset, 0.1, 16.0, 0.0)
+        assert rejected.count == 0.0
+    }
+
+    // Vertical sunlight grazing the x=0 column of test shapes.
+    root[17] = 0.0
+    root[18] = 1.0
+    root[19] = 0.0
+    root[20] = TRACE_DIRECTIONAL
+    root[21] = 1.0
+    assert shader_host_root(root)
+    let up = float3 { 0.0, 1.0, 0.0 }
+    let visible = 0
+    for i in 0 to 64 {
+        let seed = (i * 2) as u32
+        let sample = trace_direct(float3 { 0.35, -0.698, 0.0 }, up, seed, prim_base)
+        if sample.z > 0.0 { visible = visible + 1 }
+    }
+    assert visible > 0 && visible < 64
+    assert trace_direct(float3 { 0.0, -0.698, 0.0 }, up, 1u, prim_base).z == 0.0
+    assert trace_direct(float3 { 0.5, -0.698, 0.0 }, up, 1u, prim_base).z > 0.99
+}
+
+fn test_sampling() {
+    let quadrants = [i32](4)
+    for i in 0 to 128 {
+        let offset = trace_jitter(123456u, i as f32)
+        assert offset.x >= 0.0 && offset.x < 1.0 && offset.y >= 0.0 && offset.y < 1.0
+        let quadrant = ((offset.x * 2.0) as i32) + 2 * ((offset.y * 2.0) as i32)
+        quadrants[quadrant] = quadrants[quadrant] + 1
+    }
+    for n in quadrants { assert n > 26 && n < 38 }
+    let bins = [i32](256)
+    for i in 0 to 256 {
+        let uv = trace_sobol(123456u, i as u32)
+        assert uv.x >= 0.0 && uv.x < 1.0 && uv.y >= 0.0 && uv.y < 1.0
+        let bin = ((uv.y * 16.0) as i32) * 16 + ((uv.x * 16.0) as i32)
+        assert bins[bin] == 0
+        bins[bin] = 1
+    }
+    let limited = trace_limit_bounce(float3 { 16.0, 8.0, 4.0 })
+    assert limited.x == 8.0 && limited.y == 4.0
+}
+
+fn test_interior() {
+    let plaza = scene_outdoor()
+    let open_tree = trace_build_scene(plaza, 1)
+    assert open_tree.info.light_extent == TRACE_DIRECTIONAL
+    assert trace_cast(open_tree.tree, trace_ray { plaza.camera, plaza.light, 0.001, 500.0 }, false).primitive < 0
+    let room = scene_interior()
+    let buffers = trace_build_scene(room, 1)
+    assert buffers.atlas_words == 0 && buffers.wide.node_count > 0
+    let axes = [float3 { 1.0, 0.0, 0.0 }, float3 { 0.0, 1.0, 0.0 }, float3 { 0.0, 0.0, 1.0 }]
+    for axis in axes {
+        assert trace_cast(buffers.tree, trace_ray { room.camera, axis, 0.001, 20.0 }, false).primitive >= 0
+        assert trace_cast(buffers.tree, trace_ray { room.camera, axis * -1.0, 0.001, 20.0 }, false).primitive >= 0
     }
 }
 
@@ -191,10 +291,12 @@ fn test_web_render_budget() {
 }
 
 fn main() {
+    test_sampling()
+    test_interior()
     test_camera_flight()
     test_web_render_budget()
     test_analytic_shapes()
     test_traversal()
     test_closest_point()
-    print("PASS: camera flight, analytic intersections, 384 BVH parity rays, and closest point under affine transforms\n")
+    print("PASS: indoor scene, ReSTIR reuse and rejection, camera flight, analytic intersections, 384 BVH parity rays, and closest point under affine transforms\n")
 }

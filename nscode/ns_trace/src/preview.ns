@@ -93,7 +93,8 @@ fn cs_trace_preview_gi() void {
         }
     } else {
         bounce = trace_sample_lobe(normal, u, v)
-        direct = trace_direct(origin, normal, seed, prim_base)
+        let sun_uv = float2 { trace_random(seed), trace_random(seed + 1u) }
+        direct = trace_direct_uv(origin, normal, sun_uv, prim_base)
     }
     trace_write_guide(index + 10, direct + trace_bounce(origin, bounce, seed + 6u, prim_base).color)
 }
