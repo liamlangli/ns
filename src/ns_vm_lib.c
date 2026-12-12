@@ -235,7 +235,12 @@ ns_lib* ns_lib_import(ns_vm *vm, ns_str lib_name) {
 
     ns_str path = ns_path_join(ref_path, ns_str_concat(lib_name, ns_str_cstr(".ns")));
     ns_str source = ns_os_read_file(path);
-    ns_ast_parse(ctx, source, path);
+    if (source.data == ns_null || source.len == 0) {
+        ns_exit(1, "ns", "cannot read module `%.*s` (%.*s).\n",
+                lib_name.len, lib_name.data, path.len, path.data);
+    }
+    ns_return_bool parsed = ns_ast_parse(ctx, source, path);
+    if (ns_return_is_error(parsed)) ns_return_assert(parsed);
 
     // the task module's declarations reference the `task` type; register it
     // before parsing the module source
