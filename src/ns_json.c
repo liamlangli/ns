@@ -15,10 +15,9 @@ static ns_bool ns_json_has_prefix(ns_str s, i32 i, const i8 *lit, i32 n) {
 }
 
 ns_json_ref ns_json_make(ns_json_type type) {
+    if (!ns_array_length(_ns_json_stack)) ns_array_push(_ns_json_stack, (ns_json){0});
     ns_json_ref i = ns_array_length(_ns_json_stack);
     ns_array_push(_ns_json_stack, (ns_json){.type = type});
-    ns_json *json = ns_array_last(_ns_json_stack);
-    json->next = json->prop = 0;
     return i;
 }
 
@@ -125,73 +124,24 @@ i32 ns_json_skip_whitespace_comma(ns_json_ctx *ctx) {
     return i;
 }
 
-i32 ns_json_parse_string(ns_json_ctx *ctx) {
+// Keep the original escaped bytes for both object keys and string values.
+static ns_str ns_json_scan_string(ns_json_ctx *ctx) {
     ns_str s = ctx->s;
-    i32 i = ctx->i;
-    if (i < s.len && s.data[i] == '"') {
-        i++;
-        i32 start = i;
-        while (i < s.len) {
-            if (s.data[i] == '"') {
-                i32 bs = 0;
-                i32 j = i - 1;
-                while (j >= start && s.data[j] == '\\') {
-                    bs++;
-                    j--;
-                }
-                if ((bs & 1) == 0) {
-                    break;
-                }
-            }
-            if (s.data[i] == '\n' || s.data[i] == '\r') {
-                ns_error("ns_json", "invalid string value\n");
-                break;
-            }
-            i++;
+    i32 start = ctx->i;
+    if (start >= s.len || s.data[start] != '"') return ns_str_null;
+    start++;
+    ns_bool escaped = false;
+    for (i32 i = start; i < s.len; ++i) {
+        i8 c = s.data[i];
+        if (c == '"' && !escaped) {
+            ctx->i = i + 1;
+            return ns_str_range(s.data + start, i - start);
         }
-        if (i >= s.len || s.data[i] != '"') {
-            ns_error("ns_json", "unterminated string value\n");
-            return 0;
-        }
-        ns_str str = ns_str_range(s.data + start, i - start);
-        i++;
-        ctx->i = i;
-        return ns_json_make_string(str);
+        if (c == '\n' || c == '\r') break;
+        escaped = c == '\\' && !escaped;
     }
-    return 0;
-}
-
-i32 ns_json_parse_true(ns_json_ctx *ctx) {
-    ns_str s = ctx->s;
-    i32 i = ctx->i;
-    if (ns_json_has_prefix(s, i, "true", 4)) {
-        i += 4;
-        ctx->i = i;
-        return ns_json_make_bool(true);
-    }
-    return 0;
-}
-
-i32 ns_json_parse_false(ns_json_ctx *ctx) {
-    ns_str s = ctx->s;
-    i32 i = ctx->i;
-    if (ns_json_has_prefix(s, i, "false", 5)) {
-        i += 5;
-        ctx->i = i;
-        return ns_json_make_bool(false);
-    }
-    return 0;
-}
-
-i32 ns_json_parse_null(ns_json_ctx *ctx) {
-    ns_str s = ctx->s;
-    i32 i = ctx->i;
-    if (ns_json_has_prefix(s, i, "null", 4)) {
-        i += 4;
-        ctx->i = i;
-        return ns_json_make_null();
-    }
-    return 0;
+    ns_error("ns_json", "unterminated string value\n");
+    return ns_str_null;
 }
 
 i32 ns_json_parse_number(ns_json_ctx *ctx) {
@@ -219,69 +169,16 @@ i32 ns_json_parse_number(ns_json_ctx *ctx) {
 }
 
 void ns_json_push(ns_json_ref j, ns_json_ref c) {
-    ns_json *json = &_ns_json_stack[j];
-    if (json->prop == 0) {
-        json->prop = c;
-        return;
-    }
-
-    ns_json *prop = ns_json_get(json->prop);
-    while (prop->next) {
-        prop = &_ns_json_stack[prop->next];
-    }
-    prop->next = c;
+    if (!c) return;
+    ns_json *json = ns_json_get(j);
+    if (json->tail) ns_json_get(json->tail)->next = c;
+    else json->prop = c;
+    json->tail = c;
 }
 
 void ns_json_set(ns_json_ref j, ns_str key, ns_json_ref c) {
-    ns_json *json = &_ns_json_stack[j];
-    if (json->prop == 0) {
-        json->prop = c;
-        ns_json_get(c)->key = key;
-        return;
-    }
-
-    ns_json *prop = ns_json_get(json->prop);
-    while (prop->next) {
-        prop = &_ns_json_stack[prop->next];
-    }
-    ns_json_get(c)->key = key;
-    prop->next = c;
-}
-
-ns_str ns_json_parse_key(ns_json_ctx *ctx) {
-    ns_str s = ctx->s;
-    i32 i = ctx->i;
-    while (i < s.len && ns_json_is_space(s.data[i])) {
-        i++;
-    }
-    ctx->i = i;
-
-    if (i < s.len && s.data[i] == '"') {
-        i++;
-        i32 start = i;
-        while (i < s.len) {
-            if (s.data[i] == '"') {
-                i32 bs = 0;
-                i32 j = i - 1;
-                while (j >= start && s.data[j] == '\\') {
-                    bs++;
-                    j--;
-                }
-                if ((bs & 1) == 0) {
-                    break;
-                }
-            }
-            i++;
-        }
-        if (i >= s.len || s.data[i] != '"') {
-            return ns_str_null;
-        }
-        ns_str key = ns_str_range(s.data + start, i - start);
-        i++;
-        ctx->i = i;
-        return key;
-    }
-    return ns_str_null;
+    if (c) ns_json_get(c)->key = key;
+    ns_json_push(j, c);
 }
 
 ns_json_ref ns_json_parse_object(ns_json_ctx *ctx) {
@@ -290,7 +187,8 @@ ns_json_ref ns_json_parse_object(ns_json_ctx *ctx) {
         ctx->i++;
         ns_json_ref j = ns_json_make_object();
         while (ctx->i < s.len && s.data[ctx->i] != '}') {
-            ns_str key = ns_json_parse_key(ctx);
+            ns_json_skip_whitespace(ctx);
+            ns_str key = ns_json_scan_string(ctx);
             if (key.len == 0) {
                 ns_error("ns_json", "invalid object key\n");
             }
@@ -351,14 +249,22 @@ i32 ns_json_parse_value(ns_json_ctx *ctx) {
         return ns_json_parse_object(ctx);
     case '[':
         return ns_json_parse_array(ctx);
-    case '"':
-        return ns_json_parse_string(ctx);
+    case '"': {
+        ns_str value = ns_json_scan_string(ctx);
+        return value.data ? ns_json_make_string(value) : 0;
+    }
     case 't':
-        return ns_json_parse_true(ctx);
+        if (!ns_json_has_prefix(s, ctx->i, "true", 4)) return 0;
+        ctx->i += 4;
+        return ns_json_make_bool(true);
     case 'f':
-        return ns_json_parse_false(ctx);
+        if (!ns_json_has_prefix(s, ctx->i, "false", 5)) return 0;
+        ctx->i += 5;
+        return ns_json_make_bool(false);
     case 'n':
-        return ns_json_parse_null(ctx);
+        if (!ns_json_has_prefix(s, ctx->i, "null", 4)) return 0;
+        ctx->i += 4;
+        return ns_json_make_null();
     case '-':
     case '.':
     case '0' ... '9':
@@ -371,7 +277,7 @@ i32 ns_json_parse_value(ns_json_ctx *ctx) {
 }
 
 ns_json_ref ns_json_parse(ns_str s) {
-    ns_array_set_length(_ns_json_stack, 1); // 0 is reserved for invalid
+    ns_array_set_length(_ns_json_stack, 0); // 0 is reserved for invalid
     ns_array_push(_ns_json_stack, (ns_json){.type = NS_JSON_INVALID});
     return ns_json_parse_value(&(ns_json_ctx){.s = s});
 }
@@ -424,31 +330,22 @@ ns_str ns_json_stringify_append(ns_json *json) {
         ns_json_append_escaped(json->str);
         ns_str_append_char(_ns_json_str, '"');
     } break;
-    case NS_JSON_ARRAY: {
-        ns_str_append_char(_ns_json_str, '[');
-        i32 c = json->prop;
-        while (c) {
-            ns_json *child = ns_json_get(c);
-            ns_json_stringify_append(child);
-            c = child->next;
-            if (c == 0) break; else ns_str_append_char(_ns_json_str, ',');
-        }
-        ns_str_append_char(_ns_json_str, ']');
-    } break;
+    case NS_JSON_ARRAY:
     case NS_JSON_OBJECT: {
-        ns_str_append_char(_ns_json_str, '{');
-        i32 c = json->prop;
-        while (c) {
+        ns_bool object = json->type == NS_JSON_OBJECT;
+        ns_str_append_char(_ns_json_str, object ? '{' : '[');
+        for (i32 c = json->prop; c; c = ns_json_get(c)->next) {
             ns_json *child = ns_json_get(c);
-            ns_str_append_char(_ns_json_str, '"');
-            ns_json_append_escaped(child->key);
-            ns_str_append_char(_ns_json_str, '"');
-            ns_str_append_char(_ns_json_str, ':');
+            if (c != json->prop) ns_str_append_char(_ns_json_str, ',');
+            if (object) {
+                ns_str_append_char(_ns_json_str, '"');
+                ns_json_append_escaped(child->key);
+                ns_str_append_char(_ns_json_str, '"');
+                ns_str_append_char(_ns_json_str, ':');
+            }
             ns_json_stringify_append(child);
-            c = child->next;
-            if (c == 0) break; else ns_str_append_char(_ns_json_str, ',');
         }
-        ns_str_append_char(_ns_json_str, '}');
+        ns_str_append_char(_ns_json_str, object ? '}' : ']');
     } break;
     default:
         break;

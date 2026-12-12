@@ -876,6 +876,21 @@ ns_return_void ns_vm_parse_enum_def(ns_vm *vm, ns_ast_ctx *ctx) {
     return ns_return_ok_void;
 }
 
+// Slots store symbol indices plus one. Only finalized names enter the set.
+static ns_bool ns_record_fn_name(ns_vm *vm, i32 *slots, szt mask, i32 index) {
+    ns_str name = vm->symbols[index].name;
+    u32 hash = 2166136261u;
+    for (i32 i = 0; i < name.len && name.data[i]; ++i)
+        hash = (hash ^ (u8)name.data[i]) * 16777619u;
+    szt pos = hash & mask;
+    while (slots[pos]) {
+        if (ns_str_equals(vm->symbols[slots[pos] - 1].name, name)) return false;
+        pos = (pos + 1) & mask;
+    }
+    slots[pos] = index + 1;
+    return true;
+}
+
 ns_return_void ns_vm_parse_fn_def_type(ns_vm *vm, ns_ast_ctx *ctx) {
     ns_bool main_mod = vm->lib.len == 0 || ns_str_equals(vm->lib, ns_str_cstr("main"));
     for (i32 i = vm->symbol_top, l = ns_array_length(vm->symbols); i < l; ++i) {
@@ -942,28 +957,28 @@ ns_return_void ns_vm_parse_fn_def_type(ns_vm *vm, ns_ast_ctx *ctx) {
     // `length(float2)` can coexist with `length(float3)`. The first definition
     // keeps the bare name. `ref fn` FFI symbols keep their exported name.
     i32 n_syms = (i32)ns_array_length(vm->symbols);
-    for (i32 i = vm->symbol_top; i < n_syms; ++i) {
+    if (vm->symbol_top >= n_syms) return ns_return_ok_void;
+    szt capacity = 2;
+    while (capacity / 2 < (szt)n_syms) capacity *= 2;
+    i32 *slots = ns_malloc(capacity * sizeof(*slots));
+    memset(slots, 0, capacity * sizeof(*slots));
+    for (i32 i = 0; i < n_syms; ++i) {
         ns_symbol *fn = &vm->symbols[i];
         if (fn->type != NS_SYMBOL_FN) continue;
+        if (ns_record_fn_name(vm, slots, capacity - 1, i) || i < vm->symbol_top) continue;
         ns_ast_t *n = &ctx->nodes[fn->fn.ast];
         if (n->type != NS_AST_FN_DEF || n->fn_def.is_ref) continue;
         if (ns_str_equals_STR(fn->name, "main")) continue;
         if ((i32)ns_array_length(fn->fn.args) < 1) continue;
         if (ns_type_is(fn->fn.args[0].val.t, NS_TYPE_UNKNOWN)) continue;
-        ns_bool earlier = false;
-        for (i32 j = 0; j < i; ++j) {
-            ns_symbol *prev = &vm->symbols[j];
-            if (prev->type == NS_SYMBOL_FN && ns_str_equals(prev->name, fn->name)) {
-                earlier = true;
-                break;
-            }
-        }
-        if (!earlier) continue;
         ns_str type_name = ns_vm_get_type_name(vm, fn->fn.args[0].val.t);
         ns_str mangled = ns_fn_overload_name(fn->name, type_name);
-        if (!ns_str_is_empty(mangled)) fn->name = mangled;
-        else ns_str_free(mangled);
+        if (!ns_str_is_empty(mangled)) {
+            fn->name = mangled;
+            ns_record_fn_name(vm, slots, capacity - 1, i);
+        } else ns_str_free(mangled);
     }
+    ns_free(slots);
     return ns_return_ok_void;
 }
 

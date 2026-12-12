@@ -1,0 +1,44 @@
+// 48dd484: constructors must agree with explicit numeric conversions.
+struct numeric_pair { x: f64, y: f64 }
+
+fn offset(x: i32) i32 { return x + 1 }
+fn offset(x: f32) f32 { return x + 2.0 }
+
+// 756efce: writing the global must not change an argument copied from it.
+let original = 0
+fn overwrite_original(copy: i32, expected: i32) {
+    original = expected + 1
+    assert copy == expected
+}
+
+// 77e1698: a shadowed local cannot affect the outer slot across loop edges.
+fn check_scope(limit: i32, skip: i32) {
+    let x = limit
+    let total = 0
+    for i in 0 to limit {
+        if i == skip { continue }
+        let x = 1.5
+        if x > 1.0 { total += i }
+    }
+    assert x == limit
+    let expected = limit * (limit - 1) / 2
+    if skip < limit { expected -= skip }
+    assert total == expected
+}
+
+fn main() {
+    for i in 0 to 257 {
+        let n = i - 128
+        original = n
+        overwrite_original(original, n)
+        let p = numeric_pair(-800.0, n)
+        let q = numeric_pair { y: n, x: -800.0 }
+        assert p.x == -800.0 && q.x == p.x
+        assert p.y == (n as f64) && q.y == p.y
+        assert offset(n) == n + 1
+        assert offset(n as f32) == ((n + 2) as f32)
+    }
+    for limit in 0 to 24 {
+        for skip in 0 to (limit + 1) { check_scope(limit, skip) }
+    }
+}
