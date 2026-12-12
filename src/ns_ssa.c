@@ -467,16 +467,6 @@ static const char *ns_ssa_cstr(ns_ssa_builder *b, ns_str s) {
     return owned.data;
 }
 
-static ns_str ns_ssa_fn_symbol_name(ns_ssa_builder *b, i32 ast, ns_str fallback) {
-    for (i32 i = 0, l = (i32)ns_array_length(b->vm->symbols); i < l; ++i) {
-        ns_symbol *s = &b->vm->symbols[i];
-        if (s->type != NS_SYMBOL_FN || s->fn.ast != ast) continue;
-        if (s->fn.ctx && b->ctx && s->fn.ctx != b->ctx) continue;
-        return s->name;
-    }
-    return fallback;
-}
-
 static ns_str ns_ssa_to_str_symbol_name(ns_ssa_builder *b, ns_type t) {
     ns_symbol *s = ns_vm_find_fn_overload(b->vm, ns_str_cstr("to_str"), 1, t, true);
     if (s && s->type == NS_SYMBOL_FN && ns_type_is(s->fn.ret, NS_TYPE_STRING) &&
@@ -3819,14 +3809,14 @@ static i32 ns_ssa_named_fn_value(ns_ssa_builder *b, ns_symbol *sym, i32 ast) {
     return ns_ssa_emit_callable(b, wrap, ns_null, ns_type_set_ref(sym->fn.fn.t, false), ast);
 }
 
-static void ns_ssa_lower_fn(ns_ssa_builder *b, i32 ast, ns_str name, i32 body, i32 arg_head, i32 arg_count) {
+static void ns_ssa_lower_fn(ns_ssa_builder *b, ns_symbol *fn_symbol, i32 ast, ns_str name, i32 body, i32 arg_head, i32 arg_count) {
     ns_str profile_lib = ns_str_cstr("compiler.ssa.fn");
     f64 profile_start = ns_ssa_profile_begin(name, profile_lib);
     ns_ssa_fn fn = {0};
     fn.name = name;
     fn.ast = ast;
     fn.entry = 0;
-    ns_symbol *fn_symbol = ns_vm_find_symbol(b->vm, name, false);
+    if (!fn_symbol) fn_symbol = ns_vm_find_symbol(b->vm, name, false);
     fn.ret = fn_symbol && fn_symbol->type == NS_SYMBOL_FN
         ? ns_enum_underlying_type(b->vm, fn_symbol->fn.ret) : ns_type_void;
     ns_ast_t *definition = &b->ctx->nodes[ast];
@@ -3934,10 +3924,10 @@ static void ns_ssa_lower_imported_fns(ns_ssa_builder *b) {
             b->ctx = fn_ctx;
             ns_ssa_collect_ref_in(b, sym->fn.body);
             if (n->type == NS_AST_FN_DEF) {
-                ns_ssa_lower_fn(b, sym->fn.ast, sym->name, n->fn_def.body, n->next, n->fn_def.arg_count);
+                ns_ssa_lower_fn(b, NULL, sym->fn.ast, sym->name, n->fn_def.body, n->next, n->fn_def.arg_count);
                 lowered = true;
             } else if (n->type == NS_AST_OP_FN_DEF) {
-                ns_ssa_lower_fn(b, sym->fn.ast, sym->name, n->ops_fn_def.body, n->ops_fn_def.left, 2);
+                ns_ssa_lower_fn(b, NULL, sym->fn.ast, sym->name, n->ops_fn_def.body, n->ops_fn_def.left, 2);
                 lowered = true;
             }
             if (ns_return_is_error(b->fold_error)) break;
@@ -4490,17 +4480,30 @@ ns_return_ptr ns_ssa_build_with_runtime_paths_options(ns_ast_ctx *ctx, ns_str re
     ns_bool has_init = false;
     i32 init_ast = 0;
     f64 functions_start = ns_ssa_profile_phase_begin("lower_functions");
+    // Match by definition, since overloads can share a source name. Store
+    // indices so the table remains valid if the symbol array moves.
+    i32 node_count = (i32)ns_array_length(ctx->nodes);
+    i32 *by_ast = ns_malloc(sizeof(*by_ast) * node_count);
+    memset(by_ast, 0, sizeof(*by_ast) * node_count);
+    for (i32 i = 0; i < (i32)ns_array_length(b.vm->symbols); ++i) {
+        ns_symbol *sym = &b.vm->symbols[i];
+        if (sym->type != NS_SYMBOL_FN || (sym->fn.ctx && sym->fn.ctx != ctx)) continue;
+        i32 ast = sym->fn.ast;
+        if (ast > 0 && ast < node_count && !by_ast[ast]) by_ast[ast] = i + 1;
+    }
     for (i32 i = ctx->section_begin; i < ctx->section_end; ++i) {
         i32 s = ctx->sections[i];
         ns_ast_t *n = &ctx->nodes[s];
         switch (n->type) {
-        case NS_AST_FN_DEF:
+        case NS_AST_FN_DEF: {
             if (ns_ssa_name_listed(b.shader_only, n->fn_def.name.val)) break;
-            ns_ssa_lower_fn(&b, s, ns_ssa_fn_symbol_name(&b, s, n->fn_def.name.val),
+            ns_symbol *sym = by_ast[s] ? &b.vm->symbols[by_ast[s] - 1] : NULL;
+            ns_ssa_lower_fn(&b, sym, s, sym ? sym->name : n->fn_def.name.val,
                             n->fn_def.body, n->next, n->fn_def.arg_count);
             break;
+        }
         case NS_AST_OP_FN_DEF:
-            ns_ssa_lower_fn(&b, s, ns_ssa_ops_fn_name(&b, n), n->ops_fn_def.body, n->ops_fn_def.left, 2);
+            ns_ssa_lower_fn(&b, NULL, s, ns_ssa_ops_fn_name(&b, n), n->ops_fn_def.body, n->ops_fn_def.left, 2);
             break;
         default:
             if (!has_init) {
@@ -4510,6 +4513,7 @@ ns_return_ptr ns_ssa_build_with_runtime_paths_options(ns_ast_ctx *ctx, ns_str re
             break;
         }
     }
+    ns_free(by_ast);
     ns_ssa_profile_phase_end("lower_functions", functions_start);
 
     if (has_init) {

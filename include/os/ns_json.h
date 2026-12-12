@@ -32,6 +32,7 @@ typedef struct ns_json {
     union {
         ns_str str;
         f64 n;
+        ns_json_ref tail; // last child of an array or object, zero when empty
     };
 } ns_json;
 
@@ -53,6 +54,7 @@ ns_json_ref ns_json_get_prop(ns_json_ref i, ns_str key);
 ns_json_ref ns_json_get_item(ns_json_ref i, i32 index);
 ns_json *ns_json_get(ns_json_ref i);
 
+// Append a fresh, unattached child. Each node belongs to at most one parent.
 void ns_json_set(ns_json_ref j, ns_str key, ns_json_ref c);
 void ns_json_push(ns_json_ref j, ns_json_ref c);
 
