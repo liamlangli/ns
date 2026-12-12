@@ -67,6 +67,10 @@ let joy_pointer = -1
 let joy_axis = [f64](2)
 let joy_disp = [f64](2)
 let joy_move = [f64](2)
+let camera_zoom = 1.0
+let pinch_pointer = -1
+let pinch_x: f64 = 0
+let pinch_y: f64 = 0
 let look_pointer = -1
 let look_prev_x: f64 = 0
 let look_prev_y: f64 = 0
@@ -84,6 +88,7 @@ lit KEY_UP = 265
 fn reset_viewer_input() {
     joy_pointer = -1
     look_pointer = -1
+    pinch_pointer = -1
     joy_axis[0] = 0.0
     joy_axis[1] = 0.0
     joy_disp[0] = 0.0
@@ -91,6 +96,7 @@ fn reset_viewer_input() {
 }
 
 fn set_camera_from_pose(p: [f32]) {
+    camera_zoom = 1.0
     fps_extract_pose(p, cam_pos, cam_angles)
 }
 
@@ -191,7 +197,7 @@ fn load_capture_video(path: str) bool {
 fn update_capture_video() {
     if video_count < 2 || video_data.len == 0 || video_times.len <= video_count { return }
     let now_us = os_time_us()
-    if video_playing {
+    if video_playing && !library_open {
         let dt: f64 = 0.0
         if video_last_us > 0ul && now_us > video_last_us {
             dt = ((now_us - video_last_us) as f64) * 0.000001
@@ -386,6 +392,10 @@ fn cancel_training(msg: str) {
     model = [f32](0)
     model_n = 0
     view_path = [f32](0)
+    if model_file_path != "" && open_model_bytes(read_blob(model_file_path, CAPTURE_LIMIT), model_file_path) {
+        status = msg
+        return
+    }
     if last_capture_path != "" && load_capture_video(last_capture_path) {
         record_mode = RECORD_MODE_CAPTURE
         camera_review = true
@@ -552,7 +562,11 @@ fn poll_room_camera(fallback_preview: bool) {
         if status == "Starting camera…" || status == "Switching camera…" { status = "" }
         return
     }
-    let t = camera_tracking_room(preview, preview.len, SIDE, pose, 16, last_read)
+    // The live texture is independent. Skip RGB conversion for frames
+    // inside the minimum keyframe interval unless needed for preview.
+    let after = last_read
+    if !fallback_preview && recording && last_saved + 0.22 > after { after = last_saved + 0.22 }
+    let t = camera_tracking_room(preview, preview.len, CAPTURE_SIDE, pose, 16, after)
     if t == 0 { return }
     last_read = t
     if t < 0 { last_read = -t }
@@ -603,6 +617,7 @@ fn poll_room_camera(fallback_preview: bool) {
 
 fn update_camera() {
     fps_build_camera(initial, cam_pos, cam_angles[0], cam_angles[1], orbit)
+    fps_zoom_camera(orbit, camera_zoom)
 }
 
 fn cap_button(r: ref ui_renderer, widgets: ref ui_widgets, v: ref view, id: str, x: f64, y: f64, width: f64, height: f64, label: str, primary: bool, enabled: bool) bool {
@@ -697,31 +712,10 @@ fn cap_knob_layout(r: ref ui_renderer, left: f64, top: f64, width: f64, height: 
 
 fn cap_draw_knob(r: ref ui_renderer, left: f64, top: f64, width: f64, height: f64, native: bool) {
     let g = cap_knob_layout(r, left, top, width, height, native)
-    let active = joy_pointer != -1 || joy_disp[0] != 0.0 || joy_disp[1] != 0.0
-    let base_bg = 0x55121212u
-    let ring_col = 0x44ffffffu
-    let knob_col = 0xb8ffffffu
-    if active {
-        base_bg = 0x77121212u
-        ring_col = 0x88ffffffu
-        knob_col = 0xe8ffffffu
-    }
-    ui_fill_circle(r, g.cx, g.cy, g.outer_r, base_bg, 1.5)
-    ui_stroke_circle(r, g.cx, g.cy, g.outer_r, 1.5, ring_col, 1.0)
-    let dot_r = g.outer_r * 0.72
-    ui_fill_circle(r, g.cx, g.cy - dot_r, 2.0, 0x44ffffffu, 0.8)
-    ui_fill_circle(r, g.cx, g.cy + dot_r, 2.0, 0x44ffffffu, 0.8)
-    ui_fill_circle(r, g.cx - dot_r, g.cy, 2.0, 0x44ffffffu, 0.8)
-    ui_fill_circle(r, g.cx + dot_r, g.cy, 2.0, 0x44ffffffu, 0.8)
     let tx = g.cx + joy_disp[0] * g.max_travel
     let ty = g.cy + joy_disp[1] * g.max_travel
-    if joy_disp[0] * joy_disp[0] + joy_disp[1] * joy_disp[1] > 0.01 {
-        ui_stroke_line(r, g.cx, g.cy, tx, ty, 2.0, 0x38ffffffu, 0.8)
-    }
-    ui_fill_circle(r, tx, ty + 2.0, g.thumb_r, 0x44000000u, 3.0)
-    ui_fill_circle(r, tx, ty, g.thumb_r, knob_col, 1.2)
-    ui_stroke_circle(r, tx, ty, g.thumb_r, 1.2, 0xccffffffu, 1.0)
-    ui_stroke_circle(r, tx, ty, g.thumb_r * 0.52, 1.0, 0x33000000u, 0.8)
+    ui_fill_circle(r, g.cx, g.cy, g.outer_r, 0x30ffffffu, 1.5)
+    ui_fill_circle(r, tx, ty, g.thumb_r, 0x99ffffffu, 1.2)
 }
 
 fn cap_viewer_frame(r: ref ui_renderer, v: ref view, left: f64, top: f64, width: f64, height: f64, native: bool) {
@@ -745,6 +739,10 @@ fn cap_viewer_frame(r: ref ui_renderer, v: ref view, left: f64, top: f64, width:
     let g = cap_knob_layout(r, left, top, width, height, native)
     let look_dx: f64 = 0.0
     let look_dy: f64 = 0.0
+    // UIKit also recognizes a pinch between the joystick and a look
+    // finger. Reserve that combination for simultaneous walking and turning.
+    let used_stick = joy_pointer != -1
+    let pinching = pinch_pointer != -1
     let count = view_input_count(v)
     for i in 0 to count {
         let e = view_input_at(v, i)
@@ -755,16 +753,27 @@ fn cap_viewer_frame(r: ref ui_renderer, v: ref view, left: f64, top: f64, width:
             let ox = px - g.cx
             let oy = py - g.cy
             if joy_pointer == -1 && ox * ox + oy * oy <= g.hit_r * g.hit_r {
+                used_stick = true
                 joy_pointer = e.pointer_id
                 fps_joystick_clamp(ox, oy, g.max_travel, joy_axis)
-            } else if look_pointer == -1 && px >= left && px <= left + width && py >= top && py <= top + height {
-                look_pointer = e.pointer_id
-                look_prev_x = px
-                look_prev_y = py
+            } else if px >= left && px <= left + width && py >= top && py <= top + height {
+                if look_pointer == -1 {
+                    look_pointer = e.pointer_id
+                    look_prev_x = px
+                    look_prev_y = py
+                } else if pinch_pointer == -1 && joy_pointer == -1 {
+                    pinch_pointer = e.pointer_id
+                    pinch_x = px
+                    pinch_y = py
+                    pinching = true
+                }
             }
         } else if e.phase == VIEW_INPUT_PHASE_MOVED {
             if e.pointer_id == joy_pointer {
                 fps_joystick_clamp(px - g.cx, py - g.cy, g.max_travel, joy_axis)
+            } else if e.pointer_id == pinch_pointer {
+                pinch_x = px
+                pinch_y = py
             } else if e.pointer_id == look_pointer {
                 look_dx = look_dx + (px - look_prev_x)
                 look_dy = look_dy + (py - look_prev_y)
@@ -778,13 +787,20 @@ fn cap_viewer_frame(r: ref ui_renderer, v: ref view, left: f64, top: f64, width:
                 joy_axis[1] = 0.0
             }
             if e.pointer_id == look_pointer {
-                look_pointer = -1
+                // Continue with the surviving finger at its own last position.
+                look_pointer = pinch_pointer
+                look_prev_x = pinch_x
+                look_prev_y = pinch_y
+                pinch_pointer = -1
+            } else if e.pointer_id == pinch_pointer {
+                pinch_pointer = -1
             }
         }
     }
     if !v.mouse_down {
         joy_pointer = -1
         look_pointer = -1
+        pinch_pointer = -1
         joy_axis[0] = 0.0
         joy_axis[1] = 0.0
     }
@@ -817,7 +833,15 @@ fn cap_viewer_frame(r: ref ui_renderer, v: ref view, left: f64, top: f64, width:
         forward = -ky
     }
 
-    if look_dx != 0.0 || look_dy != 0.0 {
+    let factor = view_gesture(v).zoom_factor
+    if !used_stick && factor != 1.0 && (pinching || !native) {
+        let zoom = fps_pinch_zoom(camera_zoom, factor)
+        if zoom != camera_zoom {
+            camera_zoom = zoom
+            dirty = true
+        }
+    }
+    if !pinching && (look_dx != 0.0 || look_dy != 0.0) {
         let span = width
         if height < span { span = height }
         fps_apply_look(cam_angles, look_dx, look_dy, span)
@@ -854,6 +878,7 @@ enum cap_action {
     camera,
     library_rename,
     camera_choice,
+    farm_done,
 }
 
 enum cap_mode {
@@ -869,6 +894,8 @@ enum cap_mode {
     record_capture_paused,
     opening,
     single_frame,
+    retrainable_model,
+    record_still,
 }
 
 fn cap_return_to_camera() {
@@ -936,13 +963,54 @@ fn cap_update_library_file(change: str) {
     }
 }
 
+fn cap_farm_name_ok(name: str) bool {
+    if name.len == 0 || name.len > 255 || name[0] == 46 { return false }
+    for i in 0 to name.len {
+        if name[i] == 47 || name[i] < 32 { return false }
+    }
+    return true
+}
+
 fn cap_handle_action(action: cap_action) {
+    if action == cap_action.farm_done {
+        library_open = false
+        let value = view_overlay_action_value()
+        let sep = 0
+        loop sep < value.len && value[sep] != 10 { sep = sep + 1 }
+        let stem = ""
+        let temp = ""
+        if sep > 0 && sep < value.len - 1 {
+            stem = substr(value, 0, sep)
+            temp = substr(value, sep + 1, value.len - sep - 1)
+        }
+        let destination = ""
+        if cap_farm_name_ok(stem) { destination = `{os_documents_dir("ns_cap")}/{stem}.nsgs` }
+        let bytes = read_blob(temp, CAPTURE_LIMIT)
+        let busy = training || training_pending || recording
+        if destination == "" || model_count(bytes) == 0 {
+            status = "Farm returned an invalid model. Original file kept."
+        } else if busy {
+            if os_write_file_bytes_atomic(destination, bytes, bytes.len) != 1 {
+                status = "Cannot save Farm model. Check free space."
+            } else {
+                status = `Farm model saved · {stem}`
+            }
+        } else if !open_model_bytes(bytes, destination) {
+            status = "Farm returned an invalid model. Original file kept."
+        } else if os_write_file_bytes_atomic(destination, bytes, bytes.len) != 1 {
+            status = "Cannot save Farm model. Check free space."
+        } else {
+            status = `Farm completed · {model_n} splats`
+        }
+        return
+    }
     if action == cap_action.library_rename {
         cap_update_library_file(view_overlay_action_value())
         return
     }
     if action == cap_action.library_close || action == cap_action.library_select {
         library_open = false
+        video_last_us = os_time_us()
         cap_refresh_open_file()
         if action == cap_action.library_select {
             let name = view_overlay_action_value()
@@ -963,7 +1031,6 @@ fn cap_handle_action(action: cap_action) {
         if value == "8" { choose_room_camera(CAMERA_ROOM_CROP_2X) }
     } else if action == cap_action.library_show {
         library_open = true
-        video_playing = false
         reset_viewer_input()
     } else if action == cap_action.camera {
         cap_return_to_camera()
@@ -988,13 +1055,14 @@ fn cap_handle_action(action: cap_action) {
             if path != "" { open_file(path) }
         }
     } else if action == cap_action.train || action == cap_action.detail {
+        library_open = false
         begin_training(action == cap_action.detail)
     } else if action == cap_action.toggle_playback {
         if record_mode == RECORD_MODE_CAPTURE && video_count >= 2 {
             video_playing = !video_playing
             video_last_us = os_time_us()
         }
-    } else if action == cap_action.show_capture && last_capture_path != "" {
+    } else if action == cap_action.show_capture && record_mode != RECORD_MODE_CAPTURE && last_capture_path != "" {
         reset_viewer_input()
         if video_data.len == 0 {
             if !load_capture_video(last_capture_path) {
@@ -1002,8 +1070,6 @@ fn cap_handle_action(action: cap_action) {
                 return
             }
         } else {
-            video_elapsed = 0.0
-            video_playing = video_count >= 2
             video_last_us = os_time_us()
         }
         record_mode = RECORD_MODE_CAPTURE
@@ -1012,8 +1078,8 @@ fn cap_handle_action(action: cap_action) {
         } else if last_capture_frames >= 2 {
             status = `{last_capture_frames} frames. Tap Train to build 3D model.`
         }
-    } else if action == cap_action.show_model && model_n > 0 {
-        clear_capture_video()
+    } else if action == cap_action.show_model && record_mode != RECORD_MODE_MODEL && model_n > 0 {
+        // Keep the playback position and play/pause choice until this record closes.
         reset_viewer_input()
         record_mode = RECORD_MODE_MODEL
         reorder = true
@@ -1055,16 +1121,13 @@ fn cap_native_overlay(r: ref ui_renderer, surface: ref ui_rect, aspect: f64) {
         let crop_y = (full_h - crop_h) * 0.5
         ui_atlas_draw_region(r, atlas, surface.x, surface.y, surface.w, surface.h, crop_x, crop_y, crop_w, crop_h, 0xffffffffu)
     }
-    if showing_model() {
-        cap_draw_knob(r, surface.x, surface.y, surface.w, surface.h, true)
-    }
-
     let mode = cap_mode.idle
     let badge = ""
     let message = status
     let progress: f64 = -1
     if picking || library_open {
         mode = cap_mode.opening
+        message = ""
     } else if awaiting_permission {
         mode = cap_mode.permission
     } else if recording {
@@ -1081,10 +1144,14 @@ fn cap_native_overlay(r: ref ui_renderer, surface: ref ui_rect, aspect: f64) {
         }
     } else if showing_model() {
         mode = cap_mode.model
-        if last_capture_path != "" { mode = cap_mode.record_model }
+        if last_capture_path != "" {
+            mode = cap_mode.record_model
+            if last_capture_frames >= 2 { mode = cap_mode.retrainable_model }
+        }
     } else if last_capture_path != "" {
-        if last_capture_frames == 1 && model_n == 0 {
+        if last_capture_frames == 1 {
             mode = cap_mode.single_frame
+            if model_n > 0 { mode = cap_mode.record_still }
             badge = "1 keyframe"
         } else {
             if video_count >= 2 && video_times.len > video_count && video_times[video_count] > 0.0 {
@@ -1106,6 +1173,23 @@ fn cap_native_overlay(r: ref ui_renderer, surface: ref ui_rect, aspect: f64) {
                 }
             }
         }
+    }
+    // Model and training have no text badge. Send the exact hit-test
+    // geometry to the non-interactive SwiftUI glass in tenths of a point.
+    if showing_model() && mode != cap_mode.opening {
+        let g = cap_knob_layout(r, surface.x, surface.y, surface.w, surface.h, true)
+        let cx = (g.cx * 10.0) as i32
+        let cy = (g.cy * 10.0) as i32
+        let base = (g.outer_r * 20.0) as i32
+        let thumb = (g.thumb_r * 20.0) as i32
+        let dx = (joy_disp[0] * g.max_travel * 10.0) as i32
+        let dy = (joy_disp[1] * g.max_travel * 10.0) as i32
+        badge = `stick,{cx},{cy},{base},{thumb},{dx},{dy}`
+    }
+    // The first line is the badge or joystick, the remainder is the exact
+    // capture path for the training sheet (including renamed records).
+    if mode == cap_mode.retrainable_model || mode == cap_mode.capture_playing || mode == cap_mode.capture_paused {
+        badge = `{badge}\n{last_capture_path}`
     }
     view_overlay_publish(mode, message, badge, progress)
 }
@@ -1296,7 +1380,17 @@ fn cap_frame(r: ref ui_renderer, widgets: ref ui_widgets, theme: ref ui_theme, v
     }
     if !training && !training_pending {
         if showing_model() {
-            if cap_button(r, widgets, v, "reset", pad, controls + 48.0, w - pad * 2.0, 36.0, "Reset view", false, !picking) {
+            let reset_width = w - pad * 2.0
+            if paired && last_capture_frames >= 2 {
+                reset_width = third
+                if cap_button(r, widgets, v, "retrain", pad + third + gap, controls + 48.0, third, 36.0, "Retrain", true, !picking) {
+                    begin_training(false)
+                }
+                if cap_button(r, widgets, v, "retrain_detail", pad + 2.0 * (third + gap), controls + 48.0, third, 36.0, "Retrain detail", false, !picking) {
+                    begin_training(true)
+                }
+            }
+            if cap_button(r, widgets, v, "reset", pad, controls + 48.0, reset_width, 36.0, "Reset view", false, !picking) {
                 cap_handle_action(cap_action.reset)
             }
         } else if !recording && !awaiting_permission && record_mode == RECORD_MODE_CAPTURE && last_capture_frames >= 2 {

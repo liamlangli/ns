@@ -49,16 +49,16 @@ fn record_video_frame_index(times: [f32], elapsed: f32) i32 {
 
 fn record_decode_frame(data: [u8], side: i32, index: i32, out_rgb: [u8]) {
     let src_base = frame_offset(data, index, side) + 64
-    if side == SIDE {
+    if side == CAPTURE_SIDE {
         for k in 0 to CHANNELS { out_rgb[k] = data[src_base + k] }
         return
     }
-    for y in 0 to SIDE {
-        let sy = y / 6
-        for x in 0 to SIDE {
-            let sx = x / 6
-            let src = src_base + (sy * 64 + sx) * 3
-            let dst = (y * SIDE + x) * 3
+    for y in 0 to CAPTURE_SIDE {
+        let sy = y * side / CAPTURE_SIDE
+        for x in 0 to CAPTURE_SIDE {
+            let sx = x * side / CAPTURE_SIDE
+            let src = src_base + (sy * side + sx) * 3
+            let dst = (y * CAPTURE_SIDE + x) * 3
             for c in 0 to 3 { out_rgb[dst + c] = data[src + c] }
         }
     }

@@ -78,3 +78,15 @@ fn fps_apply_look(angles: [f32], dx: f64, dy: f64, span: f64) {
     angles[0] = angles[0] + (dx * sens) as f32
     angles[1] = bounded(angles[1] - (dy * sens) as f32, -FPS_PITCH_LIMIT, FPS_PITCH_LIMIT)
 }
+
+// Zoom scales both focal lengths equally. Keep the calibrated principal
+// point and world pose unchanged, and always start from the base camera.
+fn fps_pinch_zoom(zoom: f32, factor: f64) f32 {
+    if !(factor > 0.0) { return zoom }
+    return bounded(zoom * (factor as f32), 0.325, 5.0)
+}
+
+fn fps_zoom_camera(camera: [f32], zoom: f32) {
+    camera[12] = camera[12] * zoom
+    camera[13] = camera[13] * zoom
+}

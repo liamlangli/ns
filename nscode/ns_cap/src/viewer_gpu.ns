@@ -76,8 +76,8 @@ fn vs_cap_splat() splat_vertex {
 
     let inv_d = 1.0 / depth
     let inv_d2 = inv_d * inv_d
-    let limx = 1.3 * (0.5 * (SIDE as f32)) / fx
-    let limy = 1.3 * (0.5 * (SIDE as f32)) / fy
+    let limx = 1.3 * (0.5 * (CAPTURE_SIDE as f32)) / fx
+    let limy = 1.3 * (0.5 * (CAPTURE_SIDE as f32)) / fy
     let tx_c = tx
     let ty_c = ty
     let txtz = tx * inv_d
@@ -117,8 +117,8 @@ fn vs_cap_splat() splat_vertex {
     let ry = 3.0 * (sqrt(syy as f64) as f32)
     let dx = sx * rx
     let dy = sy * ry
-    let x = (u + 0.5 + dx) / (SIDE as f32)
-    let y = (v + 0.5 + dy) / (SIDE as f32)
+    let x = (u + 0.5 + dx) / (CAPTURE_SIDE as f32)
+    let y = (v + 0.5 + dy) / (CAPTURE_SIDE as f32)
 
     let dist3 = sqrt((wx * wx + wy * wy + wz * wz) as f64) as f32
     if dist3 < 0.000001 { dist3 = 0.000001 }
@@ -197,7 +197,7 @@ let scene_atlas = 0
 let preview_tex = [u32](3)
 let preview_atlas = [i32](3)
 let preview_slot = 0
-let rgba = [u32](SIDE * SIDE)
+let rgba = [u32](CAPTURE_SIDE * CAPTURE_SIDE)
 let scene_shader = 0u
 let scene_state = 0u
 let draw_args = [f32](17)
@@ -205,17 +205,18 @@ let order_buffer = 0ul
 let instance_buffer = 0ul
 
 fn viewer_init(r: ref ui_renderer) bool {
+    init_view_sort()
     scene_shader = gpu_shader_graphics(vs_cap_splat, fs_cap_splat).resource_id
     scene_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_ALWAYS, false, GPU_BLEND_PREMULTIPLIED, GPU_COLOR_MASK_ALL)
     instance_buffer = gpu_malloc((MAX_SPLATS * SPLAT_FLOATS * 4) as u64, GPU_MEM_SHARED, "Gaussian model")
     order_buffer = gpu_malloc((MAX_SPLATS * 4) as u64, GPU_MEM_SHARED, "Gaussian depth order")
-    scene_tex = gpu_texture_create(SIDE, SIDE, 1, GPU_PIXELFORMAT_RGBA16F, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "Gaussian scene")
-    scene_atlas = ui_atlas_adopt(r, scene_tex, SIDE, SIDE)
+    scene_tex = gpu_texture_create(CAPTURE_SIDE, CAPTURE_SIDE, 1, GPU_PIXELFORMAT_RGBA16F, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "Gaussian scene")
+    scene_atlas = ui_atlas_adopt(r, scene_tex, CAPTURE_SIDE, CAPTURE_SIDE)
     if scene_atlas == 0 { gpu_texture_destroy(scene_tex) }
     if scene_shader == 0u || scene_state == 0u || instance_buffer == 0ul || order_buffer == 0ul || scene_atlas == 0 { return false }
     for i in 0 to 3 {
-        preview_tex[i] = gpu_texture_create(SIDE, SIDE, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, "capture preview")
-        preview_atlas[i] = ui_atlas_adopt(r, preview_tex[i], SIDE, SIDE)
+        preview_tex[i] = gpu_texture_create(CAPTURE_SIDE, CAPTURE_SIDE, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, "capture preview")
+        preview_atlas[i] = ui_atlas_adopt(r, preview_tex[i], CAPTURE_SIDE, CAPTURE_SIDE)
         if preview_atlas[i] == 0 {
             gpu_texture_destroy(preview_tex[i])
             return false
@@ -225,6 +226,7 @@ fn viewer_init(r: ref ui_renderer) bool {
 }
 
 fn viewer_release() {
+    release_view_sort()
     if order_buffer != 0ul { gpu_free(order_buffer) }
     if instance_buffer != 0ul { gpu_free(instance_buffer) }
     if scene_shader != 0u { gpu_shader_destroy(scene_shader) }
@@ -277,7 +279,9 @@ fn update_preview(data: [u8]) {
 fn draw_model(p: [f32], values: [f32], n: i32, reorder: bool) {
     // Translating the eye adds one constant to every depth. Only rotations
     // and loading a new scene change the back-to-front draw order.
-    if reorder {
+    if reorder && viewer_sort_shader != 0u {
+        sort_view_gpu(p, n, instance_buffer, order_buffer)
+    } else if reorder {
         for i in 0 to n {
             let at = i * SPLAT_FLOATS
             let z = -(values[at] * p[6] + values[at + 1] * p[7] + values[at + 2] * p[8])
@@ -291,10 +295,11 @@ fn draw_model(p: [f32], values: [f32], n: i32, reorder: bool) {
         gpu_write(order_buffer, depth_order, (n * 4) as u64)
     }
     for k in 0 to 16 { draw_args[k] = p[k] }
+    scale_intrinsics(draw_args, SIDE, CAPTURE_SIDE)
     draw_args[16] = n as f32
     gpu_pass_begin("Gaussian viewer", scene_tex, 0u, 0u, 0u, 0u, GPU_LOAD_CLEAR, 0, 0, 0, 1, GPU_DEPTH_CLEAR)
-    gpu_set_viewport(0, 0, SIDE, SIDE)
-    gpu_set_scissor(0, 0, SIDE, SIDE)
+    gpu_set_viewport(0, 0, CAPTURE_SIDE, CAPTURE_SIDE)
+    gpu_set_scissor(0, 0, CAPTURE_SIDE, CAPTURE_SIDE)
     gpu_set_shader(scene_shader)
     gpu_set_state(scene_state)
     gpu_set_storage(instance_buffer)

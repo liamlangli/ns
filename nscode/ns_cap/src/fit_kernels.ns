@@ -112,6 +112,7 @@ fn cs_fit_tile() void {
         let p6 = 0.0
         let p7 = 0.0
         let p8 = 0.0
+        let error_mass = 0.0
         if trans > 0.0001 {
             let po = shader_buffer_i32(3, pair) * 12
             let dx = px_f - shader_buffer_f32(0, po)
@@ -145,6 +146,8 @@ fn cs_fit_tile() void {
                 p6 = res0 * w
                 p7 = res1 * w
                 p8 = res2 * w
+                // Attribute residuals before signed gradients cancel across an edge.
+                error_mass = pix_loss * w
             }
         }
         shader_shared_store_f32(tid * 4, p0)
@@ -180,10 +183,13 @@ fn cs_fit_tile() void {
         }
         shader_workgroup_barrier()
         shader_shared_store_f32(tid, p8)
+        shader_shared_store_f32(64 + tid, error_mass)
         shader_workgroup_barrier()
         let s8 = 0.0
+        let s9 = 0.0
         if tid < 32 {
             s8 = p8 + shader_shared_f32(tid + 32)
+            s9 = error_mass + shader_shared_f32(tid + 96)
         }
         shader_workgroup_barrier()
         if tid < 32 {
@@ -205,10 +211,12 @@ fn cs_fit_tile() void {
         shader_workgroup_barrier()
         if tid < 32 {
             shader_shared_store_f32(128 + tid, s8)
+            shader_shared_store_f32(160 + tid, s9)
         }
         shader_workgroup_barrier()
         if tid < 16 {
             shader_shared_store_f32(128 + tid, shader_shared_f32(128 + tid) + shader_shared_f32(144 + tid))
+            shader_shared_store_f32(160 + tid, shader_shared_f32(160 + tid) + shader_shared_f32(176 + tid))
         }
         shader_workgroup_barrier()
         for step in 0 to 4 {
@@ -218,12 +226,14 @@ fn cs_fit_tile() void {
                     shader_shared_store_f32(tid * 8 + m, shader_shared_f32(tid * 8 + m) + shader_shared_f32((tid + span) * 8 + m))
                 }
                 shader_shared_store_f32(128 + tid, shader_shared_f32(128 + tid) + shader_shared_f32(128 + tid + span))
+                shader_shared_store_f32(160 + tid, shader_shared_f32(160 + tid) + shader_shared_f32(160 + tid + span))
             }
             shader_workgroup_barrier()
         }
         if tid == 0 {
-            for m in 0 to 8 { shader_buffer_store_f32(5, pair * 9 + m, shader_shared_f32(m)) }
-            shader_buffer_store_f32(5, pair * 9 + 8, shader_shared_f32(128))
+            for m in 0 to 8 { shader_buffer_store_f32(5, pair * FIT_PARTIALS + m, shader_shared_f32(m)) }
+            shader_buffer_store_f32(5, pair * FIT_PARTIALS + 8, shader_shared_f32(128))
+            shader_buffer_store_f32(5, pair * FIT_PARTIALS + 9, shader_shared_f32(160))
         }
         shader_workgroup_barrier()
     }
@@ -245,6 +255,7 @@ fn cs_fit_adam() void {
         let begin = shader_buffer_i32(2, s)
         let end = shader_buffer_i32(2, s + 1)
         if end > begin {
+            let residual = 0.0
             let gu = 0.0
             let gv = 0.0
             let ga = 0.0
@@ -255,7 +266,8 @@ fn cs_fit_adam() void {
             let g_g = 0.0
             let g_b = 0.0
             for j in begin to end {
-                let pbase = j * 9
+                let pbase = j * FIT_PARTIALS
+                residual = residual + shader_buffer_f32(3, pbase + 9)
                 gu = gu + shader_buffer_f32(3, pbase)
                 gv = gv + shader_buffer_f32(3, pbase + 1)
                 ga = ga + shader_buffer_f32(3, pbase + 2)
@@ -266,7 +278,7 @@ fn cs_fit_adam() void {
                 g_g = g_g + shader_buffer_f32(3, pbase + 7)
                 g_b = g_b + shader_buffer_f32(3, pbase + 8)
             }
-            shader_buffer_store_f32(6, s * 2, shader_buffer_f32(6, s * 2) + (sqrt((gu * gu + gv * gv) as f64) as f32))
+            shader_buffer_store_f32(6, s * 2, shader_buffer_f32(6, s * 2) + residual)
             shader_buffer_store_f32(6, s * 2 + 1, shader_buffer_f32(6, s * 2 + 1) + 1.0)
 
             let at = s * 24

@@ -1,0 +1,39 @@
+use gpu
+use os
+use std
+
+fn main() {
+    if os_platform() != OS_PLATFORM_MACOS { return }
+    assert gpu_request_default_device()
+    init_view_sort()
+    assert viewer_sort_shader != 0u
+    // Exercise duplicate depths, negative keys and a partial final block.
+    let n = 1031
+    let values = [f32](n * SPLAT_FLOATS)
+    let size = (values.len * 4) as u64
+    let instances = gpu_malloc(size, GPU_MEM_SHARED, "Test model")
+    let order = gpu_malloc((n * 4) as u64, GPU_MEM_SHARED, "Test indices")
+    for i in 0 to n { values[i * SPLAT_FLOATS + 2] = ((i * 47) % 71 - 35) as f32 }
+    gpu_write(instances, values, size)
+    let p = [f32](16)
+    let ids = [i32](n)
+    for turn in 0 to 2 {
+        p[8] = (1 - turn * 2) as f32
+        sort_view_gpu(p, n, instances, order)
+        gpu_wait_idle()
+        assert gpu_read(order, ids, (n * 4) as u64)
+        for i in 0 to n {
+            assert ids[i] >= 0 && ids[i] < n
+            if i > 0 {
+                let a = values[ids[i - 1] * SPLAT_FLOATS + 2] * p[8]
+                let b = values[ids[i] * SPLAT_FLOATS + 2] * p[8]
+                assert a > b || (a == b && ids[i - 1] < ids[i])
+            }
+        }
+    }
+    gpu_free(order)
+    gpu_free(instances)
+    release_view_sort()
+    gpu_destroy_device()
+    print("Stable Metal viewer depth ordering passed\n")
+}

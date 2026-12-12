@@ -1,19 +1,22 @@
 use std
 use os
 
+// NGS2–4 always store intrinsics in the original 384-pixel coordinate system.
 lit SIDE = 384
-lit CHANNELS = SIDE * SIDE * 3
+lit CAPTURE_SIDE = 448
+lit CHANNELS = CAPTURE_SIDE * CAPTURE_SIDE * 3
 lit MAX_FRAMES = 48
 lit ROOM_MAX_FRAMES = 120
 lit ROOM_DEPTH_SIDE = 64
 lit ROOM_SAMPLE_BYTES = CHANNELS + ROOM_DEPTH_SIDE * ROOM_DEPTH_SIDE * 2
 lit ROOM_FRAME_BYTES = 68 + ROOM_SAMPLE_BYTES
 lit CAPTURE_LIMIT = 8 + ROOM_MAX_FRAMES * ROOM_FRAME_BYTES
-lit MAX_SPLATS = 131072
+lit MAX_SPLATS = 262144
 lit SPLAT_FLOATS = 24
 lit OLD_CAP = 0x31504143u
 lit CAP_MAGIC = 0x32504143u
-lit ROOM_CAP_MAGIC = 0x33504143u
+lit CAP3_MAGIC = 0x33504143u
+lit ROOM_CAP_MAGIC = 0x34504143u
 lit OLD_MODEL = 0x3153474eu
 lit MODEL_MAGIC = 0x3253474eu
 lit MODEL3_MAGIC = 0x3353474eu
@@ -67,25 +70,28 @@ fn capture_side(data: [u8]) i32 {
     if data.len < 8 { return 0 }
     let magic = get_word(data, 0)
     if magic == OLD_CAP { return 64 }
-    if magic == CAP_MAGIC || magic == ROOM_CAP_MAGIC { return SIDE }
+    if magic == CAP_MAGIC || magic == CAP3_MAGIC { return SIDE }
+    if magic == ROOM_CAP_MAGIC { return CAPTURE_SIDE }
     return 0
 }
 
 fn room_capture(data: [u8]) bool {
-    return data.len >= 8 && get_word(data, 0) == ROOM_CAP_MAGIC
+    if data.len < 8 { return false }
+    let magic = get_word(data, 0)
+    return magic == CAP3_MAGIC || magic == ROOM_CAP_MAGIC
 }
 
 fn frame_offset(data: [u8], index: i32, side: i32) i32 {
-    if room_capture(data) { return 8 + index * ROOM_FRAME_BYTES }
+    if room_capture(data) { return 8 + index * (68 + side * side * 3 + ROOM_DEPTH_SIDE * ROOM_DEPTH_SIDE * 2) }
     return 8 + index * (64 + side * side * 3)
 }
 
 fn frame_time(data: [u8], index: i32) u32 {
-    return get_word(data, 8 + index * ROOM_FRAME_BYTES + 64 + ROOM_SAMPLE_BYTES)
+    return get_word(data, frame_offset(data, index + 1, capture_side(data)) - 4)
 }
 
 fn capture_count(data: [u8], side: i32) i32 {
-    if side == 0 { return 0 }
+    if side == 0 || side != capture_side(data) { return 0 }
     let room = room_capture(data)
     let limit = MAX_FRAMES
     if room { limit = ROOM_MAX_FRAMES }
