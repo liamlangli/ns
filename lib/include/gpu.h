@@ -74,6 +74,10 @@ gpu_addr gpu_frame_alloc(u64 size, u32 align);  // transient, recycled by gpu_co
 u32  gpu_texture_create(i32 width, i32 height, i32 depth_or_layers,
                         i32 format, u32 usage, i32 mip_count, i32 kind,
                         const char *name); // non-empty debug name, like gpu_malloc
+// Transient multisampled 2D render-target texture (sample_count 1 or 4
+// portably; WebGPU supports 1 and 4 only). Tile GPUs keep it memoryless.
+u32  gpu_texture_create_msaa(i32 width, i32 height, i32 format,
+                             i32 sample_count, const char *name);
 void gpu_texture_upload(u32 tex, i32 mip, i32 layer, const void *data, u64 size);
 void gpu_texture_destroy(u32 tex);
 #if defined(NS_DARWIN)
@@ -142,6 +146,12 @@ void gpu_pass_begin(const char *label,
                     u32 color0, u32 color1, u32 color2, u32 color3,
                     u32 depth, u32 load_flags,
                     f64 r, f64 g, f64 b, f64 a, f64 depth_clear);
+// Multisampled pass that hardware-resolves in-tile into single-sample
+// `color_resolve` and discards multisampled attachments at pass end.
+void gpu_pass_begin_msaa(const char *label,
+                         u32 color_msaa, u32 color_resolve, u32 depth_msaa,
+                         u32 load_flags,
+                         f64 r, f64 g, f64 b, f64 a, f64 depth_clear);
 void gpu_screen_pass_begin(const char *label, f64 r, f64 g, f64 b, f64 a);
 // The screen pass with the screen depth buffer under test: states' depth
 // compare and depth write apply. The frame's first depth screen pass clears
@@ -229,6 +239,8 @@ typedef struct gpu_v2_ops {
     u32  (*texture_create)(i32 width, i32 height, i32 depth_or_layers,
                            i32 format, u32 usage, i32 mip_count, i32 kind,
                            const char *name);
+    u32  (*texture_create_msaa)(i32 width, i32 height, i32 format,
+                                i32 sample_count, const char *name);
     void (*texture_upload)(u32 tex, i32 mip, i32 layer, const void *data, u64 size);
     void (*texture_destroy)(u32 tex);
     u32  (*sampler_create)(i32 min_filter, i32 mag_filter, i32 mip_filter,
@@ -249,6 +261,9 @@ typedef struct gpu_v2_ops {
     void (*pass_begin)(const char *label,
                        u32 color0, u32 color1, u32 color2, u32 color3,
                        u32 depth, u32 load_flags, gpu_color clear, f32 depth_clear);
+    void (*pass_begin_msaa)(const char *label,
+                            u32 color_msaa, u32 color_resolve, u32 depth_msaa,
+                            u32 load_flags, gpu_color clear, f32 depth_clear);
     // depth: test and write the screen depth buffer (gpu_screen_pass_begin_depth).
     void (*screen_pass_begin)(const char *label, gpu_color clear, ns_bool depth, f32 depth_clear);
     void (*pass_end)(void);

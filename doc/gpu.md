@@ -227,6 +227,8 @@ tools (for example, as an `MTLBuffer` label or a DirectX 12 object name).
 u32  gpu_texture_create(i32 width, i32 height, i32 depth_or_layers,
                         i32 format, u32 usage, i32 mip_count, i32 kind,
                         const char *name);
+u32  gpu_texture_create_msaa(i32 width, i32 height, i32 format,
+                             i32 sample_count, const char *name);
 void gpu_texture_upload(u32 tex, i32 mip, i32 layer,
                         const void *data, u64 size);
 void gpu_texture_destroy(u32 tex);
@@ -346,12 +348,57 @@ void gpu_pass_begin(const char *label,
                     u32 color0, u32 color1, u32 color2, u32 color3,
                     u32 depth, u32 load_flags,
                     f64 r, f64 g, f64 b, f64 a, f64 depth_clear);
+void gpu_pass_begin_msaa(const char *label,
+                         u32 color_msaa, u32 color_resolve, u32 depth_msaa,
+                         u32 load_flags,
+                         f64 r, f64 g, f64 b, f64 a, f64 depth_clear);
 void gpu_screen_pass_begin(const char *label, f64 r, f64 g, f64 b, f64 a);
 void gpu_pass_end(void);
 
 void gpu_set_viewport(i32 x, i32 y, i32 w, i32 h);
 void gpu_set_scissor(i32 x, i32 y, i32 w, i32 h);
 ```
+
+### Multisample anti-aliasing (MSAA) on tile GPUs
+
+```c
+u32  gpu_texture_create_msaa(i32 width, i32 height, i32 format,
+                             i32 sample_count, const char *name);
+void gpu_pass_begin_msaa(const char *label,
+                         u32 color_msaa, u32 color_resolve, u32 depth_msaa,
+                         u32 load_flags,
+                         f64 r, f64 g, f64 b, f64 a, f64 depth_clear);
+```
+
+On mobile and Apple Silicon tile-based GPUs (TBDR) as well as WebGPU, MSAA is
+nearly free in memory bandwidth only when configured properly:
+
+1. **Transient/memoryless attachments with in-tile resolve.**
+   `gpu_texture_create_msaa` creates a render-target-only multisampled attachment
+   (`RENDER_ATTACHMENT` only in WebGPU, `MTLStorageModeMemoryless` on Apple tile
+   GPUs, `VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT` + lazily allocated memory in
+   Vulkan). `gpu_pass_begin_msaa` binds the multisampled color (and optional
+   multisampled depth) attachment, resolves in-tile into single-sample
+   `color_resolve` (`resolveTarget` / `MTLStoreActionMultisampleResolve` /
+   `VK_RESOLVE_MODE_AVERAGE_BIT`), and sets store action to discard/don't-care on
+   all multisampled attachments so 4× sample buffers never leave on-chip tile
+   memory or consume DRAM bandwidth.
+2. **4× MSAA as the portable count.** WebGPU supports only `sample_count` 1 and
+   4, so portable code should request 4× MSAA and fall back cleanly if creation
+   returns `0`.
+3. **Half-resolution + 4× MSAA on mobile.** For dense sub-pixel geometry (such
+   as grass blades), running an offscreen pass at half resolution with 4× MSAA
+   yields full-resolution edge coverage samples (`(w/2) × (h/2) × 4 = w × h`) at
+   one quarter of the fragment-shader invocations and zero extra DRAM writeback —
+   avoiding the heavy tile-split and fillrate cost of 4× MSAA on a full-res
+   target.
+4. **Pixel-rate shading, no `discard`, and clamped varyings.** Keep fragment
+   shaders evaluating at pixel rate (not per-sample) and keep steady-state opaque
+   geometry free of `discard` so TBDR Early-Z and Hidden Surface Removal stay
+   active. When MSAA evaluates a fragment shader at the pixel center of a pixel
+   whose triangle only covers off-center subsamples, interpolated attributes can
+   extrapolate outside vertex bounds; clamp interpolated varyings (UVs, edge
+   coordinates, weights, roughness) before shading.
 
 ### Immersive frames
 

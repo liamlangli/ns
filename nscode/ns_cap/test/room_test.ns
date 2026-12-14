@@ -15,6 +15,34 @@ fn main() {
     p[13] = 220
     p[14] = 223.5
     p[15] = 223.5
+    scale_intrinsics(p, CAP4_SIDE, CAPTURE_SIDE)
+    let shifted = [f32](16)
+    for k in 0 to 16 { shifted[k] = p[k] }
+    assert still_pose(p, shifted)
+    shifted[9] = 0.014
+    assert still_pose(p, shifted)
+    shifted[9] = 0.016
+    assert !still_pose(p, shifted)
+    shifted[9] = 0.0
+    shifted[0] = 0.9999
+    assert still_pose(p, shifted)
+    shifted[0] = 0.999
+    assert !still_pose(p, shifted)
+    let shot = [f32](18)
+    for k in 0 to 16 { shot[k] = p[k] }
+    shot[16] = 2.0
+    shot[17] = 0.01
+    assert !reject_motion(exposure_motion(shot, p, 0, 0.05), false)
+    shot[9] = 0.02
+    assert !reject_motion(exposure_motion(shot, p, 0, 0.05), false)
+    shot[17] = 0.05
+    assert reject_motion(exposure_motion(shot, p, 0, 0.05), true)
+    assert reject_motion(3.0, false) && !reject_motion(3.0, true)
+    let sample_rgb = [u8](CHANNELS)
+    assert !still_sharp(sample_rgb, CAPTURE_SIDE)
+    for i in 0 to CAPTURE_SIDE * 4 { sample_rgb[i * 12 + 7] = 255u as u8 }
+    assert still_sharp(sample_rgb, CAPTURE_SIDE)
+    let stride = CAPTURE_SIDE / ROOM_DEPTH_SIDE
     put_word(data, 0, ROOM_CAP_MAGIC)
     put_word(data, 4, 2u)
     for f in 0 to 2 {
@@ -22,8 +50,8 @@ fn main() {
         put_values(data, at, p)
         for y in 19 to 45 {
             for x in 19 to 45 {
-                let px = x * 7 + 3
-                let py = y * 7 + 3
+                let px = x * stride + stride / 4
+                let py = y * stride + stride / 4
                 let rgb = at + 64 + (py * CAPTURE_SIDE + px) * 3
                 data[rgb] = 191u as u8
                 let depth = at + 64 + CHANNELS + (y * ROOM_DEPTH_SIDE + x) * 2
@@ -54,12 +82,13 @@ fn main() {
 
     let values = [f32](MAX_SPLATS * SPLAT_FLOATS)
     let n = seed_room(data, values, poses, 2)
-    assert n == 676 // repeated views share voxels
+    assert n == 676 * 4 // repeated views share voxels
     assert room_near(values[2], -2) && room_near(values[12], 191.0 / 255.0)
 
-    assert values[4] - values[5] > 1.0
+    assert values[11] == 1.0 && values[5] == -9.0
     // A vertical edge should rotate the major axis from x to y.
-    let pixel = frame_offset(data, 0, CAPTURE_SIDE) + 64 + (136 * CAPTURE_SIDE + 136) * 3
+    let center = 19 * stride + stride / 4
+    let pixel = frame_offset(data, 0, CAPTURE_SIDE) + 64 + (center * CAPTURE_SIDE + center) * 3
     data[pixel + 6] = 255u as u8
     assert seed_room(data, values, poses, 2) == n
     assert values[3] - values[4] > 1.0

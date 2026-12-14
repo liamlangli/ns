@@ -1,0 +1,85 @@
+use os
+use std
+
+// Each part remains a self-contained CAP5 recording. All poses are from
+// one uninterrupted AR session, including across preview resets.
+lit LIVE_PART = 24
+
+fn live_path(first: str, part: i32) str {
+    if part == 0 { return first }
+    let stem = record_stem_path(first)
+    return `{stem}-part{part + 1}.nscap`
+}
+
+fn live_parts(first: str) i32 {
+    let count = 1
+    if record_has_suffix(first, "-live.nscap") {
+        loop os_file_size(live_path(first, count)) > 0 { count = count + 1 }
+    }
+    return count
+}
+
+struct live_fit {
+    first: str,
+    parts: i32,
+    part: i32,
+    pass: i32,
+    shifts: [i32]
+}
+
+fn live_begin(first: str, parts: i32) live_fit {
+    return live_fit { first, parts, 0, 0, [i32](parts * ROOM_MAX_FRAMES) }
+}
+
+// Replay all hit observations before carving free space. On overflow,
+// discard the partial fit and replay from the first part at half density.
+fn live_step(state: ref live_fit, job: ref voxel_job) i32 {
+    let end = (state.pass + 1) * job.frames * 16
+    if job.batch == end {
+        state.part = state.part + 1
+        if state.part == state.parts {
+            state.part = 0
+            state.pass = state.pass + 1
+            if state.pass == 2 { return 1 }
+        }
+        let path = live_path(state.first, state.part)
+        let data = read_blob(path, CAPTURE_LIMIT)
+        let count = capture_count(data, job.side)
+        if count < 1 || !room_capture(data) { return -1 }
+        for f in 0 to count {
+            if frame_pose(data, f, job.side).len != 16 { return -1 }
+        }
+        job.data = data
+        job.frames = count
+        job.batch = state.pass * count * 16
+        return 0
+    }
+    let index = state.part * ROOM_MAX_FRAMES + (job.batch / 16) % job.frames
+    if state.pass == 1 { job.correction[3] = state.shifts[index] }
+    if !voxel_batch(job) {
+        if job.level >= 24 || state.pass != 0 { return -1 }
+        let first = read_blob(state.first, CAPTURE_LIMIT)
+        let count = capture_count(first, job.side)
+        if count < 2 || !room_capture(first) { return -1 }
+        let next = voxel_start(first, job.side, count)
+        job.data = next.data
+        job.eye = next.eye
+        job.frames = count
+        job.words = next.words
+        job.used = next.used
+        job.keys = next.keys
+        job.sums = next.sums
+        job.n = 0
+        job.batch = 0
+        job.level = job.level + 1
+        state.part = 0
+        return 0
+    }
+    if state.pass == 0 { state.shifts[index] = job.correction[3] }
+    return 0
+}
+
+fn live_progress(state: ref live_fit, job: ref voxel_job) f64 {
+    let fraction = (job.batch as f64) / ((job.frames * 16) as f64) - (state.pass as f64)
+    return (((state.pass * state.parts + state.part) as f64) + fraction) / ((state.parts * 2) as f64)
+}

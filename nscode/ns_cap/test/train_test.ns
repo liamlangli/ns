@@ -16,7 +16,7 @@ fn set_aniso_splat(values: [f32], s: i32, px: f32, py: f32, pz: f32, lsx: f32, l
     values[at + 8] = qy
     values[at + 9] = qz
     values[at + 10] = op_l
-    values[at + 11] = 0.0
+    values[at + 11] = 1.0
     values[at + 12] = r
     values[at + 13] = g
     values[at + 14] = b
@@ -60,6 +60,25 @@ fn verify_residual_splits() {
 }
 
 fn main() i32 {
+    // A failed first pass must leave no stale offsets on a smaller retry.
+    for i in 0 to 2 {
+        projected[i * PROJ_FLOATS] = 32
+        projected[i * PROJ_FLOATS + 1] = 32
+        proj_rx[i] = 30
+        proj_ry[i] = 30
+        depth_order[i] = 1 - i
+    }
+    assert bounded_tiles(2, 2, 64, 64, 32) < 0
+    assert bounded_tiles(2, 2, 64, 8, 32) == 18
+    assert splat_start[1] == 9 && splat_start[2] == 18 && tile_start[64] == 18
+    assert pair_owner[tile_pair[0]] == 1 && pair_owner[tile_pair[1]] == 0
+    // Equal pixel offsets on a tilted disk have different local radii.
+    let far_hit = disk_sample(2.0, 0.0, 4.0, 0.0, 0.2, 0.0, 4.0, 0.0)
+    let near_hit = disk_sample(-2.0, 0.0, 4.0, 0.0, 0.2, 0.0, 4.0, 0.0)
+    check_close(far_hit.a, 2.0 / 3.6, 0.00001)
+    check_close(near_hit.a, -2.0 / 4.4, 0.00001)
+    let edge_hit = disk_sample(0.0, 0.5, 4.0, 0.0, 0.0, 0.0, 0.0, 0.2)
+    check_close(edge_hit.dist, 0.5, 0.00001)
     verify_residual_splits()
     let p = [f32](16)
     p[0] = 0.72
@@ -151,11 +170,12 @@ fn main() i32 {
     let loss = raster(p, values, target, gain, bias, grad, exp_grad, pose_grad, image)
     assert loss > 0.001
 
-    // Central finite differences on ALL 23 active NGS3 parameters of splat 0.
+    // Keep perturbations below the nearest three-sigma cutoff crossing.
+    // Central finite differences on all 22 active NGS3 parameters of splat 0.
     for k in 0 to SPLAT_FLOATS {
         if k == 11 { continue }
         let original = values[k]
-        let eps = 0.0001
+        let eps = 0.00002
         values[k] = original + eps
         let plus = raster(p, values, target, gain, bias, empty, empty, empty, image)
         values[k] = original - eps
@@ -166,7 +186,7 @@ fn main() i32 {
 
     // Central finite differences on all 6 exposure parameters (gain[0..2], bias[0..2]).
     for c in 0 to 3 {
-        let eps = 0.0001
+        let eps = 0.00002
         let og = gain[c]
         gain[c] = og + eps
         let pg = raster(p, values, target, gain, bias, empty, empty, empty, image)
@@ -186,7 +206,7 @@ fn main() i32 {
 
     // Central finite differences on all 6 camera pose DOF (3 rotation + 3 translation).
     for axis in 0 to 6 {
-        let eps = 0.0001
+        let eps = 0.00002
         let p_plus = perturb_pose(p, axis, eps)
         let p_minus = perturb_pose(p, axis, -eps)
         let pl = raster(p_plus, values, target, gain, bias, empty, empty, empty, image)
@@ -288,9 +308,12 @@ fn raster(p: [f32], values: [f32], target: [u8], gain: [f32], bias: [f32], grad:
             let ry = proj_ry[s]
             let gu = 0.0
             let gv = 0.0
-            let ga = 0.0
-            let gb = 0.0
-            let gc = 0.0
+            let ge0x = 0.0
+            let ge0y = 0.0
+            let gh0 = 0.0
+            let ge1x = 0.0
+            let ge1y = 0.0
+            let gh1 = 0.0
             let g_op = 0.0
             let g_r = 0.0
             let g_g = 0.0
@@ -299,7 +322,8 @@ fn raster(p: [f32], values: [f32], target: [u8], gain: [f32], bias: [f32], grad:
                 for x in pixel_bound(u - rx) to pixel_bound(u + rx + 1) {
                     let dx = (x as f32) - u
                     let dy = (y as f32) - v
-                    let dist = ca * dx * dx + 2.0 * cb * dx * dy + cc * dy * dy
+                    let hit = disk_sample(dx, dy, ca, cb, cc, projected[po + 12], projected[po + 13], projected[po + 14])
+                    let dist = hit.dist
                     if dist > 9.0 { continue }
                     let px = y * 64 + x
                     let t = trans[px]
@@ -326,20 +350,22 @@ fn raster(p: [f32], values: [f32], target: [u8], gain: [f32], bias: [f32], grad:
                         }
                     }
                     if pass == 1 {
-                        gu = gu + da * a * (ca * dx + cb * dy)
-                        gv = gv + da * a * (cb * dx + cc * dy)
-                        ga = ga - 0.5 * da * a * dx * dx
-                        gb = gb - da * a * dx * dy
-                        gc = gc - 0.5 * da * a * dy * dy
+                        let gx = da * a * hit.gx
+                        let gy = da * a * hit.gy
+                        let slope = -(gx * dx + gy * dy)
+                        gu = gu + gx * hit.scale
+                        gv = gv + gy * hit.scale
+                        ge0x = ge0x + gx * hit.a
+                        ge0y = ge0y + gy * hit.a
+                        gh0 = gh0 + slope * hit.a
+                        ge1x = ge1x + gx * hit.b
+                        ge1y = ge1y + gy * hit.b
+                        gh1 = gh1 + slope * hit.b
                         g_op = g_op + da * g
                     }
                 }
             }
             if pass == 1 {
-                let g_sxx = -(ca * ca * ga + ca * cb * gb + cb * cb * gc)
-                let g_sxy = -(2.0 * ca * cb * ga + (ca * cc + cb * cb) * gb + 2.0 * cb * cc * gc)
-                let g_syy = -(cb * cb * ga + cb * cc * gb + cc * cc * gc)
-
                 let qw_raw = values[at + 6]
                 let qx_raw = values[at + 7]
                 let qy_raw = values[at + 8]
@@ -356,85 +382,36 @@ fn raster(p: [f32], values: [f32], target: [u8], gain: [f32], bias: [f32], grad:
                 let r1x = 2.0 * (qx * qy - qw * qz)
                 let r1y = 1.0 - 2.0 * (qx * qx + qz * qz)
                 let r1z = 2.0 * (qy * qz + qw * qx)
-                let r2x = 2.0 * (qx * qz + qw * qy)
-                let r2y = 2.0 * (qy * qz - qw * qx)
-                let r2z = 1.0 - 2.0 * (qx * qx + qy * qy)
                 let sc0 = exp(values[at + 3] as f64) as f32
                 let sc1 = exp(values[at + 4] as f64) as f32
-                let sc2 = exp(values[at + 5] as f64) as f32
                 let m0x = sc0 * r0x
                 let m0y = sc0 * r0y
                 let m0z = sc0 * r0z
                 let m1x = sc1 * r1x
                 let m1y = sc1 * r1y
                 let m1z = sc1 * r1z
-                let m2x = sc2 * r2x
-                let m2y = sc2 * r2y
-                let m2z = sc2 * r2z
 
                 let fx = p[12]
                 let fy = p[13]
                 let inv_d = 1.0 / depth
                 let inv_d2 = inv_d * inv_d
-                let limx = 1.3 * 32.0 / fx
-                let limy = 1.3 * 32.0 / fy
-                let txtz = tx * inv_d
-                let tytz = ty * inv_d
-                let tx_c = tx
-                let ty_c = ty
-                let clamp_x = 0
-                let clamp_y = 0
-                if txtz > limx {
-                    tx_c = limx * depth
-                    clamp_x = 1
-                } else if txtz < -limx {
-                    tx_c = -limx * depth
-                    clamp_x = 1
-                }
-                if tytz > limy {
-                    ty_c = limy * depth
-                    clamp_y = 1
-                } else if tytz < -limy {
-                    ty_c = -limy * depth
-                    clamp_y = 1
-                }
                 let j00 = fx * inv_d
-                let j02 = -fx * tx_c * inv_d2
+                let j02 = -fx * tx * inv_d2
                 let j11 = -fy * inv_d
-                let j12 = fy * ty_c * inv_d2
+                let j12 = fy * ty * inv_d2
 
                 let w0x = p[0] * m0x + p[1] * m0y + p[2] * m0z
                 let w0y = p[3] * m0x + p[4] * m0y + p[5] * m0z
                 let w0d = -(p[6] * m0x + p[7] * m0y + p[8] * m0z)
-                let e0x = j00 * w0x + j02 * w0d
-                let e0y = j11 * w0y + j12 * w0d
                 let w1x = p[0] * m1x + p[1] * m1y + p[2] * m1z
                 let w1y = p[3] * m1x + p[4] * m1y + p[5] * m1z
                 let w1d = -(p[6] * m1x + p[7] * m1y + p[8] * m1z)
-                let e1x = j00 * w1x + j02 * w1d
-                let e1y = j11 * w1y + j12 * w1d
-                let w2x = p[0] * m2x + p[1] * m2y + p[2] * m2z
-                let w2y = p[3] * m2x + p[4] * m2y + p[5] * m2z
-                let w2d = -(p[6] * m2x + p[7] * m2y + p[8] * m2z)
-                let e2x = j00 * w2x + j02 * w2d
-                let e2y = j11 * w2y + j12 * w2d
-
-                let ge0x = 2.0 * g_sxx * e0x + g_sxy * e0y
-                let ge0y = g_sxy * e0x + 2.0 * g_syy * e0y
-                let ge1x = 2.0 * g_sxx * e1x + g_sxy * e1y
-                let ge1y = g_sxy * e1x + 2.0 * g_syy * e1y
-                let ge2x = 2.0 * g_sxx * e2x + g_sxy * e2y
-                let ge2y = g_sxy * e2x + 2.0 * g_syy * e2y
-
                 let gw0x = j00 * ge0x
                 let gw0y = j11 * ge0y
-                let gw0d = j02 * ge0x + j12 * ge0y
+                let gw0d = gh0 * inv_d + j02 * ge0x + j12 * ge0y
                 let gw1x = j00 * ge1x
                 let gw1y = j11 * ge1y
-                let gw1d = j02 * ge1x + j12 * ge1y
-                let gw2x = j00 * ge2x
-                let gw2y = j11 * ge2y
-                let gw2d = j02 * ge2x + j12 * ge2y
+                let gw1d = gh1 * inv_d + j02 * ge1x + j12 * ge1y
 
                 let gm0x = p[0] * gw0x + p[3] * gw0y - p[6] * gw0d
                 let gm0y = p[1] * gw0x + p[4] * gw0y - p[7] * gw0d
@@ -442,13 +419,9 @@ fn raster(p: [f32], values: [f32], target: [u8], gain: [f32], bias: [f32], grad:
                 let gm1x = p[0] * gw1x + p[3] * gw1y - p[6] * gw1d
                 let gm1y = p[1] * gw1x + p[4] * gw1y - p[7] * gw1d
                 let gm1z = p[2] * gw1x + p[5] * gw1y - p[8] * gw1d
-                let gm2x = p[0] * gw2x + p[3] * gw2y - p[6] * gw2d
-                let gm2y = p[1] * gw2x + p[4] * gw2y - p[7] * gw2d
-                let gm2z = p[2] * gw2x + p[5] * gw2y - p[8] * gw2d
 
                 grad[at + 3] = gm0x * m0x + gm0y * m0y + gm0z * m0z
                 grad[at + 4] = gm1x * m1x + gm1y * m1y + gm1z * m1z
-                grad[at + 5] = gm2x * m2x + gm2y * m2y + gm2z * m2z
 
                 let gr0x = sc0 * gm0x
                 let gr0y = sc0 * gm0y
@@ -456,43 +429,25 @@ fn raster(p: [f32], values: [f32], target: [u8], gain: [f32], bias: [f32], grad:
                 let gr1x = sc1 * gm1x
                 let gr1y = sc1 * gm1y
                 let gr1z = sc1 * gm1z
-                let gr2x = sc2 * gm2x
-                let gr2y = sc2 * gm2y
-                let gr2z = sc2 * gm2z
 
-                let uqw = 2.0 * (qz * gr0y - qy * gr0z - qz * gr1x + qx * gr1z + qy * gr2x - qx * gr2y)
-                let uqx = 2.0 * (qy * gr0y + qz * gr0z + qy * gr1x - 2.0 * qx * gr1y + qw * gr1z + qz * gr2x - qw * gr2y - 2.0 * qx * gr2z)
-                let uqy = 2.0 * (-2.0 * qy * gr0x + qx * gr0y - qw * gr0z + qx * gr1x + qz * gr1z + qw * gr2x + qz * gr2y - 2.0 * qy * gr2z)
-                let uqz = 2.0 * (-2.0 * qz * gr0x + qw * gr0y + qx * gr0z - qw * gr1x - 2.0 * qz * gr1y + qy * gr1z + qx * gr2x + qy * gr2y)
+                let uqw = 2.0 * (qz * gr0y - qy * gr0z - qz * gr1x + qx * gr1z)
+                let uqx = 2.0 * (qy * gr0y + qz * gr0z + qy * gr1x - 2.0 * qx * gr1y + qw * gr1z)
+                let uqy = 2.0 * (-2.0 * qy * gr0x + qx * gr0y - qw * gr0z + qx * gr1x + qz * gr1z)
+                let uqz = 2.0 * (-2.0 * qz * gr0x + qw * gr0y + qx * gr0z - qw * gr1x - 2.0 * qz * gr1y + qy * gr1z)
                 let qdot = uqw * qw + uqx * qx + uqy * qy + uqz * qz
                 grad[at + 6] = (uqw - qdot * qw) * inv_q
                 grad[at + 7] = (uqx - qdot * qx) * inv_q
                 grad[at + 8] = (uqy - qdot * qy) * inv_q
                 grad[at + 9] = (uqz - qdot * qz) * inv_q
 
-                let dj_tx = -fx * inv_d2
-                let x_mult = 2.0
-                if clamp_x != 0 {
-                    dj_tx = 0.0
-                    x_mult = 1.0
-                }
-                let dj_ty = fy * inv_d2
-                let y_mult = 2.0
-                if clamp_y != 0 {
-                    dj_ty = 0.0
-                    y_mult = 1.0
-                }
-                let inv_d3 = inv_d2 * inv_d
-                let g_tx = j00 * gu + dj_tx * (w0d * ge0x + w1d * ge1x + w2d * ge2x)
-                let g_ty = j11 * gv + dj_ty * (w0d * ge0y + w1d * ge1y + w2d * ge2y)
-                let g_d = (-fx * tx * inv_d2) * gu + (fy * ty * inv_d2) * gv +
-                          ge0x * (-fx * inv_d2 * w0x + x_mult * fx * tx_c * inv_d3 * w0d) +
-                          ge0y * (fy * inv_d2 * w0y - y_mult * fy * ty_c * inv_d3 * w0d) +
-                          ge1x * (-fx * inv_d2 * w1x + x_mult * fx * tx_c * inv_d3 * w1d) +
-                          ge1y * (fy * inv_d2 * w1y - y_mult * fy * ty_c * inv_d3 * w1d) +
-                          ge2x * (-fx * inv_d2 * w2x + x_mult * fx * tx_c * inv_d3 * w2d) +
-                          ge2y * (fy * inv_d2 * w2y - y_mult * fy * ty_c * inv_d3 * w2d)
-
+                // E = J(center) * tangent, h = tangent.depth / depth.
+                let g_tx = j00 * gu - fx * inv_d2 * (w0d * ge0x + w1d * ge1x)
+                let g_ty = j11 * gv + fy * inv_d2 * (w0d * ge0y + w1d * ge1y)
+                let g_d = j02 * gu + j12 * gv - inv_d * (ge0x * (j00 * w0x + 2.0 * j02 * w0d) +
+                    ge0y * (j11 * w0y + 2.0 * j12 * w0d) +
+                    ge1x * (j00 * w1x + 2.0 * j02 * w1d) +
+                    ge1y * (j11 * w1y + 2.0 * j12 * w1d) +
+                    inv_d * (gh0 * w0d + gh1 * w1d))
                 let dx = values[at] - p[9]
                 let dy = values[at + 1] - p[10]
                 let dz = values[at + 2] - p[11]
@@ -534,9 +489,9 @@ fn raster(p: [f32], values: [f32], target: [u8], gain: [f32], bias: [f32], grad:
                 grad[at + 22] = g_g * dir_z
                 grad[at + 23] = g_b * dir_z
 
-                pose_grad[0] = pose_grad[0] + (g_d * ty - g_ty * depth) + (gw0d * w0y - gw0y * w0d) + (gw1d * w1y - gw1y * w1d) + (gw2d * w2y - gw2y * w2d)
-                pose_grad[1] = pose_grad[1] + (g_tx * depth - g_d * tx) + (gw0x * w0d - gw0d * w0x) + (gw1x * w1d - gw1d * w1x) + (gw2x * w2d - gw2d * w2x)
-                pose_grad[2] = pose_grad[2] + (g_tx * ty - g_ty * tx) + (gw0x * w0y - gw0y * w0x) + (gw1x * w1y - gw1y * w1x) + (gw2x * w2y - gw2y * w2x)
+                pose_grad[0] = pose_grad[0] + (g_d * ty - g_ty * depth) + (gw0d * w0y - gw0y * w0d) + (gw1d * w1y - gw1y * w1d)
+                pose_grad[1] = pose_grad[1] + (g_tx * depth - g_d * tx) + (gw0x * w0d - gw0d * w0x) + (gw1x * w1d - gw1d * w1x)
+                pose_grad[2] = pose_grad[2] + (g_tx * ty - g_ty * tx) + (gw0x * w0y - gw0y * w0x) + (gw1x * w1y - gw1y * w1x)
                 pose_grad[3] = pose_grad[3] - (g_tx + g_px_sh * p[0] + g_py_sh * p[1] + g_pz_sh * p[2])
                 pose_grad[4] = pose_grad[4] - (g_ty + g_px_sh * p[3] + g_py_sh * p[4] + g_pz_sh * p[5])
                 pose_grad[5] = pose_grad[5] - (g_d - g_px_sh * p[6] - g_py_sh * p[7] - g_pz_sh * p[8])

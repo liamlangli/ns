@@ -602,6 +602,13 @@ check the implementation/declaration for the target platform.
   projection, depth-only passes, UI panel depth and PCSS consistent.
 - Shadow blocker maps default to single-channel R16F; comparison maps use
   D16_UNORM. Keep the main perspective depth buffer floating point.
+- Use `gpu_texture_create_msaa` + `gpu_pass_begin_msaa` (4× portable) for
+  mobile/tile-GPU MSAA: keep MSAA color/depth attachments transient/memoryless
+  with discard store actions and in-tile resolve into a single-sample texture so
+  samples never spill to DRAM; pair half-resolution rendering with 4× MSAA for
+  dense thin geometry on mobile; keep pixel-rate shading without steady-state
+  `discard`; and clamp interpolated varyings to prevent pixel-center
+  extrapolation artifacts on sub-pixel triangles.
 - Preserve Nano Script's explicit, minimal, data-oriented design. Prefer a
   concrete type and a small function over hidden behavior or a generic
   abstraction.

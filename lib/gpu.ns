@@ -156,6 +156,10 @@ ref fn gpu_frame_alloc(size: u64, align: u32) u64
 // debugging tools ("hdr color", "shadow depth"); a cooked texture is named
 // by its source path.
 ref fn gpu_texture_create(width: i32, height: i32, depth_or_layers: i32, format: i32, usage: u32, mip_count: i32, kind: i32, name: str) u32
+// Transient multisampled 2D render-target texture (sample_count 1 or 4
+// portably; WebGPU supports 1 and 4 only). Always render-target-only:
+// tile GPUs keep it memoryless and discard its samples after resolve.
+ref fn gpu_texture_create_msaa(width: i32, height: i32, format: i32, sample_count: i32, name: str) u32
 ref fn gpu_texture_upload(tex: u32, mip: i32, layer: i32, data: [any], size: u64)
 ref fn gpu_texture_destroy(tex: u32)
 ref fn gpu_sampler_create(min_filter: i32, mag_filter: i32, mip_filter: i32, wrap_u: i32, wrap_v: i32, wrap_w: i32, compare_func: i32, max_anisotropy: i32) u32
@@ -184,6 +188,11 @@ ref fn gpu_state_stencil(state: u32, compare: i32, pass_op: i32) u32
 // names the command encoder, so a Metal or RenderDoc frame capture reads as
 // the render graph. Required and non-empty, like the gpu_malloc name.
 ref fn gpu_pass_begin(label: str, color0: u32, color1: u32, color2: u32, color3: u32, depth: u32, load_flags: u32, r: f64, g: f64, b: f64, a: f64, depth_clear: f64)
+// Multisampled render pass: draws into transient `color_msaa` (and optional
+// transient `depth_msaa`, 0u = none) and hardware-resolves in-tile into
+// single-sample `color_resolve`. Multisampled attachments are discarded at
+// pass end so tile GPUs never write MSAA samples to main memory.
+ref fn gpu_pass_begin_msaa(label: str, color_msaa: u32, color_resolve: u32, depth_msaa: u32, load_flags: u32, r: f64, g: f64, b: f64, a: f64, depth_clear: f64)
 // In a visionOS immersive frame the screen pass also clears the eye's reverse-Z
 // depth to 0, and the compositor shows a pixel still at depth 0 as black.
 // Full-screen passes there must write depth (doc/gpu.md, "Immersive frames").

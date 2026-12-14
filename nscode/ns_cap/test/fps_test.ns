@@ -9,6 +9,13 @@ fn fps_near64(a: f64, b: f64) bool {
 }
 
 fn main() {
+    let flight = [f32](3)
+    let aim = [f32](2)
+    aim[1] = 0.5235988
+    fps_fly(flight, aim, 0, 1, 0, 2, 1)
+    assert fps_near(flight[1], 1.0) && fps_near(flight[2], -1.73205)
+    fps_fly(flight, aim, 0, 0, -1, 2, 1)
+    assert fps_near(flight[1], -1.0) && fps_near(flight[2], -1.73205)
     // 1. Identity pose round-trip.
     let ident = [f32](16)
     ident[0] = 1.0
@@ -32,6 +39,14 @@ fn main() {
     assert fps_near(cam[1], 0.0)
     for k in 0 to 16 { assert fps_near(cam[k], ident[k]) }
 
+    // Asymmetric pinch, stationary frame, then both fingers drift together.
+    let mode = fps_touch_mode(FPS_PENDING, 0.0, 12.0, 12.0, 1.0)
+    assert mode == FPS_ZOOM
+    assert fps_touch_mode(mode, 10.0, 11.0, 1.0, 1.0) == FPS_ZOOM
+    assert fps_touch_mode(FPS_PENDING, 9.0, 10.0, 1.0, 0.98) == FPS_ZOOM
+    assert fps_touch_mode(FPS_PENDING, 0.0, 3.0, 3.0, 1.0) == FPS_PENDING
+    assert fps_touch_mode(FPS_PENDING, -9.0, -8.0, 1.0, 1.0) == FPS_LIFT
+    assert fps_touch_mode(FPS_LIFT, 8.0, 18.0, 10.0, 1.08) == FPS_ZOOM
     assert fps_near(fps_pinch_zoom(1.0, 0.1), 0.325)
     assert fps_near(fps_pinch_zoom(2.0, 3.0), 5.0)
     assert fps_near(fps_pinch_zoom(1.25, 0.0), 1.25)

@@ -5,6 +5,12 @@ use std
 fn main() {
     if os_platform() != OS_PLATFORM_MACOS { return }
     assert gpu_request_default_device()
+    let pipeline = gpu_shader_graphics(vs_cap_splat, fs_cap_splat).resource_id
+    assert pipeline != 0u
+    gpu_shader_destroy(pipeline)
+    let coverage = gpu_shader_graphics(vs_photo_patch, fs_photo_patch).resource_id
+    assert coverage != 0u
+    gpu_shader_destroy(coverage)
     init_view_sort()
     assert viewer_sort_shader != 0u
     // Exercise duplicate depths, negative keys and a partial final block.

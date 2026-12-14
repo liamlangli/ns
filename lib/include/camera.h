@@ -32,3 +32,6 @@ void camera_tracking_close(void);
 f64 camera_tracking_read(u8 *rgb, i32 capacity, i32 side, f32 *pose, i32 pose_count, f64 after);
 f64 camera_tracking_preview(u8 *rgb, i32 capacity, i32 side, f32 *pose, i32 pose_count, f64 after);
 f64 camera_tracking_room(u8 *sample, i32 capacity, i32 side, f32 *pose, i32 pose_count, f64 after);
+f64 camera_tracking_room_pose(f32 *pose, i32 count, i32 side);
+void camera_tracking_cancel_photo(void);
+f64 camera_tracking_room_photo(u8 *sample, i32 capacity, i32 side, f32 *pose, i32 pose_count, f64 after);

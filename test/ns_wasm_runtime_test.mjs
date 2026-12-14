@@ -33,6 +33,7 @@ const canvas = {
 };
 
 const writes = [];
+const renderPasses = [];
 let computeDispatch = null;
 let computePassLabel = null;
 const device = {
@@ -40,13 +41,13 @@ const device = {
   limits: { maxStorageBuffersPerShaderStage: 8, maxBindingsPerBindGroup: 1000 },
   queue: { writeBuffer(...args) { writes.push(args); }, submit() {} },
   createBuffer(desc) { return { desc, size: desc.size, destroy() {} }; },
-  createTexture(desc) { return { desc, createView() { return {}; }, destroy() {} }; },
+  createTexture(desc) { return { desc, createView() { return { textureDesc: desc }; }, destroy() {} }; },
   createSampler(desc) { return { desc }; },
   createShaderModule(desc) { return { desc }; },
   createRenderPipeline(desc) { return { desc }; },
   createComputePipeline(desc) { return { desc, getBindGroupLayout() { return {}; } }; },
   createCommandEncoder() { return {
-    beginRenderPass() { return { end() {}, draw() {}, setPipeline() {}, setVertexBuffer() {}, setIndexBuffer() {} }; },
+    beginRenderPass(desc) { renderPasses.push(desc); return { end() {}, draw() {}, setPipeline() {}, setVertexBuffer() {}, setIndexBuffer() {} }; },
     beginComputePass(desc) { computePassLabel = desc?.label ?? null; return { end() {}, setPipeline() {}, setBindGroup() {}, dispatchWorkgroups(...args) { computeDispatch = args; } }; },
     finish() { return {}; },
   }; },
@@ -334,6 +335,49 @@ const alphaState = runtime.gpu('gpu_state_create', [4, 0, 0, 5, false, 1, 15]);
 assert.equal(runtime.graphicsPipeline(reverseShader, alphaState).desc.fragment.targets[0].blend.color.srcFactor, 'src-alpha');
 runtime.activeColorFormats = null;
 runtime.activeDepthFormat = null;
+
+// Transient single-sample targets keep RENDER_ATTACHMENT usage only and discard on store.
+const transientColor = runtime.gpu('gpu_texture_create', [16, 8, 1, 23, 4, 1, 0, runtime.writeString('transient color')]);
+const transientDepth = runtime.gpu('gpu_texture_create', [16, 8, 1, 43, 4, 1, 0, runtime.writeString('transient depth')]);
+assert.equal(runtime.texture(transientColor).texture.desc.usage, GPUTextureUsage.RENDER_ATTACHMENT);
+assert.equal(runtime.texture(transientDepth).texture.desc.usage, GPUTextureUsage.RENDER_ATTACHMENT);
+runtime.gpu('gpu_pass_begin', [runtime.writeString('transient pass'), transientColor, 0, 0, 0, transientDepth, 0, 0, 0, 0, 1, 0]);
+const transientPassDesc = renderPasses[renderPasses.length - 1];
+assert.equal(transientPassDesc.colorAttachments[0].storeOp, 'discard');
+assert.equal(transientPassDesc.depthStencilAttachment.depthStoreOp, 'discard');
+runtime.gpu('gpu_pass_end', []);
+
+// 4x MSAA transient targets resolve in-tile into single-sample color and discard samples.
+assert.equal(runtime.gpu('gpu_texture_create_msaa', [16, 8, 23, 2, runtime.writeString('invalid 2x')]), 0);
+assert.equal(runtime.gpu('gpu_texture_create_msaa', [16, 8, 23, 8, runtime.writeString('invalid 8x')]), 0);
+assert.equal(runtime.gpu('gpu_texture_create_msaa', [16, 8, 23, 4, runtime.writeString('')]), 0);
+const msaaColor = runtime.gpu('gpu_texture_create_msaa', [16, 8, 23, 4, runtime.writeString('msaa color')]);
+const msaaDepth = runtime.gpu('gpu_texture_create_msaa', [16, 8, 43, 4, runtime.writeString('msaa depth')]);
+const resolveColor = runtime.gpu('gpu_texture_create', [16, 8, 1, 23, 5, 1, 0, runtime.writeString('resolve color')]);
+assert.equal(runtime.texture(msaaColor).texture.desc.sampleCount, 4);
+assert.equal(runtime.texture(msaaColor).texture.desc.usage, GPUTextureUsage.RENDER_ATTACHMENT);
+assert.equal(runtime.texture(msaaDepth).texture.desc.sampleCount, 4);
+assert.equal(runtime.texture(msaaDepth).texture.desc.usage, GPUTextureUsage.RENDER_ATTACHMENT);
+runtime.gpu('gpu_pass_begin_msaa', [runtime.writeString('msaa pass'), msaaColor, resolveColor, msaaDepth, 0, 0.1, 0.2, 0.3, 1, 0]);
+const msaaPassDesc = renderPasses[renderPasses.length - 1];
+assert.equal(msaaPassDesc.colorAttachments[0].loadOp, 'clear');
+assert.equal(msaaPassDesc.colorAttachments[0].storeOp, 'discard');
+assert.equal(msaaPassDesc.colorAttachments[0].resolveTarget.textureDesc.label, 'resolve color');
+assert.equal(msaaPassDesc.depthStencilAttachment.depthLoadOp, 'clear');
+assert.equal(msaaPassDesc.depthStencilAttachment.depthStoreOp, 'discard');
+assert.equal(runtime.activeSampleCount, 4);
+const msaaPipeline = runtime.graphicsPipeline(reverseShader, reverseState);
+const singlePipeline = (() => {
+  runtime.gpu('gpu_pass_end', []);
+  runtime.gpu('gpu_pass_begin', [runtime.writeString('single pass'), resolveColor, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0]);
+  assert.equal(runtime.activeSampleCount, 1);
+  return runtime.graphicsPipeline(reverseShader, reverseState);
+})();
+assert.equal(msaaPipeline.desc.multisample.count, 4);
+assert.equal(singlePipeline.desc.multisample, undefined);
+assert.notEqual(msaaPipeline, singlePipeline);
+runtime.gpu('gpu_pass_end', []);
+runtime.gpu('gpu_commit', []);
 const computeSource = runtime.writeString(`
   @compute @workgroup_size(1) fn other() {}
   /* /* nested */ // still a block comment */ @workgroup_size(8, 8,) @compute

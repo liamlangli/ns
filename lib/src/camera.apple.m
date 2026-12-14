@@ -281,6 +281,18 @@ const char *camera_last_error(void) {
 #if TARGET_OS_IOS && !TARGET_OS_MACCATALYST
 #import <ARKit/ARKit.h>
 static ARSession *tracking_session;
+static ARFrame *room_still;
+static unsigned still_generation;
+static BOOL still_pending, still_failed;
+
+void camera_tracking_cancel_photo(void) {
+    ++still_generation;
+#if !__has_feature(objc_arc)
+    [room_still release];
+#endif
+    room_still = nil;
+    still_pending = still_failed = NO;
+}
 enum { room_depth_side = 64 };
 static f32 room_zoom = 1.f;
 static i32 room_view = CAMERA_ROOM_WIDE;
@@ -298,6 +310,13 @@ static ARVideoFormat *room_video_format(i32 choice) {
     case CAMERA_ROOM_ULTRAWIDE: lens = AVCaptureDeviceTypeBuiltInUltraWideCamera; break;
     case CAMERA_ROOM_TELEPHOTO: lens = AVCaptureDeviceTypeBuiltInTelephotoCamera; break;
     default: return nil;
+    }
+    if (@available(iOS 16.0, *)) {
+        for (ARVideoFormat *format in formats) {
+            if (format.captureDevicePosition == AVCaptureDevicePositionBack &&
+                [format.captureDeviceType isEqualToString:lens] &&
+                format.isRecommendedForHighResolutionFrameCapturing) return format;
+        }
     }
     for (ARVideoFormat *format in formats) {
         if (format.captureDevicePosition == AVCaptureDevicePositionBack &&
@@ -331,6 +350,7 @@ static ns_bool tracking_open(ns_bool room, i32 choice) {
     if (!tracking_session) tracking_session = [[ARSession alloc] init];
     room_view = choice ? choice : CAMERA_ROOM_WIDE;
     room_zoom = room_view == CAMERA_ROOM_CROP_2X ? 2.f : 1.f;
+    camera_tracking_cancel_photo();
     [tracking_session runWithConfiguration:config options:ARSessionRunOptionResetTracking];
     return true;
 }
@@ -338,6 +358,7 @@ ns_bool camera_tracking_open(void) { return tracking_open(false, 0); }
 ns_bool camera_tracking_open_room(void) { return tracking_open(true, 0); }
 ns_bool camera_tracking_open_room_view(i32 choice) { return tracking_open(true, choice); }
 void camera_tracking_close(void) {
+    camera_tracking_cancel_photo();
     [tracking_session pause];
     tracking_session = nil;
 }
@@ -408,6 +429,30 @@ static void tracking_depth(ARDepthData *sample, u8 *out, f32 zoom) {
     CVPixelBufferUnlockBaseAddress(depth, kCVPixelBufferLock_ReadOnly);
 }
 
+static void tracking_pose(ARFrame *frame, i32 side, f32 *pose, f32 zoom, ns_bool room) {
+    CGSize resolution = frame.camera.imageResolution;
+    double w = resolution.width, h = resolution.height;
+    double scale_u = (room ? w : MIN(w, h)) / (side * zoom);
+    double scale_v = (room ? h : MIN(w, h)) / (side * zoom);
+    matrix_float4x4 t = frame.camera.transform;
+    for (int i = 0; i < 3; i++) {
+        pose[i] = t.columns[1][i]; pose[3+i] = -t.columns[0][i];
+        pose[6+i] = t.columns[2][i]; pose[9+i] = t.columns[3][i];
+    }
+    matrix_float3x3 k = frame.camera.intrinsics;
+    pose[12] = k.columns[1][1] / scale_v;
+    pose[13] = k.columns[0][0] / scale_u;
+    pose[14] = (side - 1) * .5 - (k.columns[2][1] - (h - 1) * .5) / scale_v;
+    pose[15] = (side - 1) * .5 + (k.columns[2][0] - (w - 1) * .5) / scale_u;
+}
+
+f64 camera_tracking_room_pose(f32 *pose, i32 count, i32 side) {
+    ARFrame *frame = tracking_session.currentFrame;
+    if (!frame || !pose || count < 16 || side <= 0 || frame.camera.trackingState != ARTrackingStateNormal) return 0;
+    tracking_pose(frame, side, pose, room_zoom, true);
+    return frame.timestamp;
+}
+
 static f64 tracking_sample(ARFrame *frame, u8 *rgb, i32 capacity, i32 side, f32 *pose, i32 pose_count,
                            f64 after, ns_bool room) {
     if (!rgb || !pose || pose_count < 16 || side < 1 || side > 2048 || capacity < side * side * 3) return 0;
@@ -457,16 +502,7 @@ static f64 tracking_sample(ARFrame *frame, u8 *rgb, i32 capacity, i32 side, f32 
         p[2] = (u8)fmin(255, fmax(0, l + 1.772 * cb));
     }
     CVPixelBufferUnlockBaseAddress(buf, kCVPixelBufferLock_ReadOnly);
-    matrix_float4x4 t = frame.camera.transform;
-    for (int i = 0; i < 3; i++) {
-        pose[i] = t.columns[1][i]; pose[3+i] = -t.columns[0][i];
-        pose[6+i] = t.columns[2][i]; pose[9+i] = t.columns[3][i];
-    }
-    matrix_float3x3 k = frame.camera.intrinsics;
-    pose[12] = k.columns[1][1] / scale_v;
-    pose[13] = k.columns[0][0] / scale_u;
-    pose[14] = (side - 1) * .5 - (k.columns[2][1] - (h - 1) * .5) / scale_v;
-    pose[15] = (side - 1) * .5 + (k.columns[2][0] - (w - 1) * .5) / scale_u;
+    tracking_pose(frame, side, pose, zoom, room);
     if (room && frame.camera.trackingState == ARTrackingStateNormal) {
         tracking_depth(frame.sceneDepth, rgb + side * side * 3, zoom);
     }
@@ -478,7 +514,72 @@ f64 camera_tracking_preview(u8 *rgb, i32 capacity, i32 side, f32 *pose, i32 pose
 f64 camera_tracking_room(u8 *sample, i32 capacity, i32 side, f32 *pose, i32 pose_count, f64 after) {
     return tracking_sample(tracking_session.currentFrame, sample, capacity, side, pose, pose_count, after, true);
 }
+f64 camera_tracking_room_photo(u8 *sample, i32 capacity, i32 side, f32 *pose, i32 count, f64 after) {
+    if (still_pending) return 0;
+    if (still_failed || room_still) {
+        // Keep ownership through RGB, calibration and feature extraction.
+        ARFrame *frame = room_still;
+        f64 t = tracking_sample(frame, sample, capacity, side, pose, count, after, true);
+        if (t > 0 && count >= 18) pose[17] = (f32)frame.camera.exposureDuration;
+        // Optional preview-only range from tracked features in the photo frustum.
+        if (t > 0 && count >= 17) {
+            ARPointCloud *cloud = frame.rawFeaturePoints;
+            matrix_float4x4 view = simd_inverse(frame.camera.transform);
+            unsigned bins[81] = {0}, hits = 0;
+            for (NSUInteger i = 0; i < cloud.count; i++) {
+                vector_float4 point = simd_mul(view, simd_make_float4(cloud.points[i], 1.f));
+                float d = -point.z;
+                if (!(d >= .2f && d <= 8.f)) continue;
+                float x = pose[14] + pose[12] * point.y / d;
+                float y = pose[15] + pose[13] * point.x / d;
+                if (x < 0 || x >= side || y < 0 || y >= side) continue;
+                bins[(int)(d * 10)]++;
+                hits++;
+            }
+            pose[16] = 3.f;
+            unsigned sum = 0;
+            for (int i = 2; hits && i <= 80; i++) {
+                sum += bins[i];
+                if (sum * 2 >= hits) { pose[16] = .1f * i; break; }
+            }
+        }
+        f64 result = t;
+        if (!frame) result = -1;
+        else if (frame.timestamp <= after) result = -2;
+        else if (t < 0) result = -3;
+        else if (t == 0) result = -4;
+        camera_tracking_cancel_photo();
+        return result;
+    }
+    if (@available(iOS 16.0, *)) {
+        if (!tracking_session) return -1;
+        unsigned generation = ++still_generation;
+        still_pending = YES;
+        [tracking_session captureHighResolutionFrameWithCompletion:^(ARFrame *frame, NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (generation != still_generation) return;
+                still_pending = NO;
+                still_failed = error != nil || !frame;
+                // Generated iOS projects also build this file without ARC.
+                // The completion block only owns the frame until it returns.
+                room_still = still_failed ? nil : frame;
+#if !__has_feature(objc_arc)
+                [room_still retain];
+#endif
+            });
+        }];
+        return 0;
+    }
+    return -1;
+}
 #else
+void camera_tracking_cancel_photo(void) {}
+f64 camera_tracking_room_pose(f32 *pose, i32 count, i32 side) {
+    (void)pose; (void)count; (void)side; return 0;
+}
+f64 camera_tracking_room_photo(u8 *sample, i32 capacity, i32 side, f32 *pose, i32 count, f64 after) {
+    (void)sample; (void)capacity; (void)side; (void)pose; (void)count; (void)after; return -1;
+}
 ns_bool camera_tracking_open(void) { return false; }
 ns_bool camera_tracking_open_room(void) { return false; }
 i32 camera_tracking_room_views(void) { return 0; }
