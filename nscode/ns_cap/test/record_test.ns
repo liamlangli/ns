@@ -45,7 +45,7 @@ fn main() {
     assert record_near(cap2_times[1], 0.25)
     assert record_near(cap2_times[2], 0.5)
 
-    // 4. Frame decoding for 448x448 (CAP4) and 64x64 (CAP1).
+    // 4. Frame decoding for 1024x1024 (CAP5) and 64x64 (CAP1).
     let out_rgb = [u8](ROOM_SAMPLE_BYTES)
     let room_at1 = frame_offset(room_data, 1, CAPTURE_SIDE) + 64
     room_data[room_at1] = 17u as u8
@@ -53,6 +53,14 @@ fn main() {
     room_data[room_at1 + 2] = 201u as u8
     record_decode_frame(room_data, CAPTURE_SIDE, 1, out_rgb)
     assert out_rgb[0] == (17u as u8) && out_rgb[1] == (88u as u8) && out_rgb[2] == (201u as u8)
+
+    let cap4 = [u8](8 + 2 * (68 + CAP4_SIDE * CAP4_SIDE * 3 + 8192))
+    put_word(cap4, 0, CAP4_MAGIC)
+    put_word(cap4, 4, 2u)
+    put_word(cap4, cap4.len - 4, 123u)
+    assert capture_count(cap4, CAP4_SIDE) == 2 && frame_time(cap4, 1) == 123u
+    assert capture_count(cap4, CAPTURE_SIDE) == 0
+    assert seed_stride(CAPTURE_SIDE, 4) == 8
 
     // CAP3 keeps its original RGB stride, depth offset and timestamp.
     let old_stride = 68 + SIDE * SIDE * 3 + ROOM_DEPTH_SIDE * ROOM_DEPTH_SIDE * 2
@@ -75,7 +83,7 @@ fn main() {
     cap1_data[cap1_at1 + (1 * 64 + 2) * 3 + 1] = 99u as u8
     cap1_data[cap1_at1 + (1 * 64 + 2) * 3 + 2] = 155u as u8
     record_decode_frame(cap1_data, 64, 1, out_rgb)
-    let dst = (7 * CAPTURE_SIDE + 14) * 3
+    let dst = (CAPTURE_SIDE + 2) * (CAPTURE_SIDE / 64) * 3
     assert out_rgb[dst] == (42u as u8) && out_rgb[dst + 1] == (99u as u8) && out_rgb[dst + 2] == (155u as u8)
 
     print("Record pairing, timing and video frame decoding passed\n")

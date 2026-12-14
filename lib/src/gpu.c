@@ -657,6 +657,14 @@ u32 gpu_texture_create(i32 width, i32 height, i32 depth_or_layers,
                                    format, usage, mip_count < 1 ? 1 : mip_count, kind, name);
 }
 
+u32 gpu_texture_create_msaa(i32 width, i32 height, i32 format,
+                            i32 sample_count, const char *name) {
+    if (width <= 0 || height <= 0 || !name || !name[0]) return 0;
+    if (sample_count != 1 && sample_count != 2 && sample_count != 4) return 0;
+    if (!_v2.ops || !_v2.ops->texture_create_msaa) return 0;
+    return _v2.ops->texture_create_msaa(width, height, format, sample_count, name);
+}
+
 void gpu_texture_upload(u32 tex, i32 mip, i32 layer, const void *data, u64 size) {
     if (!tex || !data || size == 0) return;
     if (_v2.ops && _v2.ops->texture_upload) {
@@ -784,6 +792,17 @@ void gpu_pass_begin(const char *label,
     gpu_color clear = {(f32)r, (f32)g, (f32)b, (f32)a};
     _v2.ops->pass_begin(gpu_v2_label(label, "unnamed pass"),
                         color0, color1, color2, color3, depth, load_flags, clear, (f32)depth_clear);
+}
+
+void gpu_pass_begin_msaa(const char *label,
+                         u32 color_msaa, u32 color_resolve, u32 depth_msaa,
+                         u32 load_flags,
+                         f64 r, f64 g, f64 b, f64 a, f64 depth_clear) {
+    gpu_v2_flush_uploads();
+    if (!_v2.ops || !_v2.ops->pass_begin_msaa) return;
+    gpu_color clear = {(f32)r, (f32)g, (f32)b, (f32)a};
+    _v2.ops->pass_begin_msaa(gpu_v2_label(label, "unnamed msaa pass"),
+                             color_msaa, color_resolve, depth_msaa, load_flags, clear, (f32)depth_clear);
 }
 
 void gpu_screen_pass_begin(const char *label, f64 r, f64 g, f64 b, f64 a) {

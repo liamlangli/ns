@@ -71,12 +71,38 @@ fn fps_step_move(pos: [f32], yaw: f32, strafe: f32, forward: f32, speed: f32, dt
     pos[2] = pos[2] + (-cy * forward + sy * strafe) * speed * dt
 }
 
+fn fps_fly(pos: [f32], angles: [f32], strafe: f32, forward: f32, lift: f32, speed: f32, dt: f32) {
+    let pitch = angles[1] as f64
+    fps_step_move(pos, angles[0], strafe, forward * (cos(pitch) as f32), speed, dt)
+    pos[1] = pos[1] + (lift + forward * (sin(pitch) as f32)) * speed * dt
+}
+
 fn fps_apply_look(angles: [f32], dx: f64, dy: f64, span: f64) {
     let s = span
     if s < 1.0 { s = 1.0 }
     let sens = FPS_LOOK_RADIANS / s
     angles[0] = angles[0] + (dx * sens) as f32
     angles[1] = bounded(angles[1] - (dy * sens) as f32, -FPS_PITCH_LIMIT, FPS_PITCH_LIMIT)
+}
+
+// Once a pinch starts, even frames with no scale change must ignore
+// centroid drift. Require both fingers to travel together before lifting.
+lit FPS_PENDING = 0
+lit FPS_ZOOM = 1
+lit FPS_LIFT = 2
+
+fn fps_touch_mode(mode: i32, dy1: f64, dy2: f64, spread: f64, factor: f64) i32 {
+    if mode == FPS_ZOOM { return FPS_ZOOM }
+    if spread > 5.0 || spread < -5.0 { return FPS_ZOOM }
+    if mode == FPS_LIFT { return FPS_LIFT }
+    if factor != 1.0 { return FPS_ZOOM }
+    if spread > 3.0 || spread < -3.0 { return FPS_PENDING }
+    if (dy1 > 6.0 && dy2 > 6.0) || (dy1 < -6.0 && dy2 < -6.0) { return FPS_LIFT }
+    return FPS_PENDING
+}
+
+fn fps_touch_span(dx: f64, dy: f64) f64 {
+    return sqrt(dx * dx + dy * dy)
 }
 
 // Zoom scales both focal lengths equally. Keep the calibrated principal

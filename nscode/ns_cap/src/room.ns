@@ -107,7 +107,8 @@ fn seed_shape(data: [u8], pixel: i32, side: i32, stride: i32, right: float3, up:
     let q = path_rotation(basis, 0)
     values[at + 3] = ln_f32(radius * (1.08 + 0.32 * edge))
     values[at + 4] = ln_f32(radius * (0.94 - 0.48 * edge))
-    values[at + 5] = ln_f32(radius * 0.24)
+    values[at + 5] = -9.0
+    values[at + 11] = 1.0
     values[at + 6] = q.w
     values[at + 7] = q.x
     values[at + 8] = q.y
@@ -123,6 +124,9 @@ fn seed_room(data: [u8], values: [f32], poses: [f32], frames: i32) i32 {
     let side = capture_side(data)
     let channels = side * side * 3
     let stride = side / ROOM_DEPTH_SIDE
+    // Short HD scans can afford four RGB samples on each local depth plane.
+    // Five full grids still fit the seed budget before deduplication.
+    let dense = side >= 1024 && frames <= 5
     // Prefer high confidence samples when multiple frames touch the same cell.
     for pass in 0 to 2 {
         for f in 0 to frames {
@@ -135,16 +139,6 @@ fn seed_room(data: [u8], values: [f32], poses: [f32], frames: i32) i32 {
                     if mm < 200 || mm > 8000 || (sample >> 15) != 1 - pass { continue }
                     let meters = mm as f32 * 0.001
                     let point = room_unproject(p, x, y, meters, side)
-                    let key = room_voxel(point, 0.032)
-                    if has(voxels, key) { continue }
-                    insert(voxels, key)
-                    let splat = count * SPLAT_FLOATS
-                    values[splat] = point.x
-                    values[splat + 1] = point.y
-                    values[splat + 2] = point.z
-                    let focal = p[12]
-                    if p[13] < focal { focal = p[13] }
-                    let radius = bounded(meters * (stride as f32) * 0.67 / focal, 0.029, 0.14)
                     let d = rgb + channels + (y * ROOM_DEPTH_SIDE + x) * 2
                     let dx = 0.0
                     let dy = 0.0
@@ -153,13 +147,41 @@ fn seed_room(data: [u8], values: [f32], poses: [f32], frames: i32) i32 {
                     let ray = (point - float3 { p[9], p[10], p[11] }) / meters
                     let right = float3 { p[0], p[1], p[2] } * (meters * (stride as f32) / p[12])
                     let up = float3 { p[3], p[4], p[5] } * (meters * (stride as f32) / p[13])
-                    let pixel = rgb + ((y * stride + stride / 2) * side + x * stride + stride / 2) * 3
-                    seed_shape(data, pixel, side, stride, right + ray * dx, up - ray * dy, radius, basis, values, splat)
-                    values[splat + 10] = 0.7
-                    for k in 11 to SPLAT_FLOATS { values[splat + k] = 0 }
-                    for k in 0 to 3 { values[splat + 12 + k] = (data[pixel + k] as f32) / 255.0 }
-                    count = count + 1
-                    if count == capacity { return count }
+                    let tangent_x = right + ray * dx
+                    let tangent_y = up - ray * dy
+                    let focal = p[12]
+                    if p[13] < focal { focal = p[13] }
+                    let samples = 1
+                    let cell = 0.032
+                    let radius = bounded(meters * (stride as f32) * 0.67 / focal, 0.029, 0.14)
+                    if dense {
+                        samples = 4
+                        radius = bounded(meters * (stride as f32) * 0.32 / focal, 0.001, 0.14)
+                        cell = 0.003
+                    }
+                    for j in 0 to samples {
+                        let ox = 0
+                        let oy = 0
+                        if dense {
+                            ox = (2 * (j % 2) - 1) * (stride / 4)
+                            oy = (2 * (j / 2) - 1) * (stride / 4)
+                        }
+                        let center = point + tangent_x * ((ox as f32) / (stride as f32)) - tangent_y * ((oy as f32) / (stride as f32))
+                        let key = room_voxel(center, cell)
+                        if has(voxels, key) { continue }
+                        insert(voxels, key)
+                        let splat = count * SPLAT_FLOATS
+                        values[splat] = center.x
+                        values[splat + 1] = center.y
+                        values[splat + 2] = center.z
+                        let pixel = rgb + ((y * stride + stride / 2 + oy) * side + x * stride + stride / 2 + ox) * 3
+                        seed_shape(data, pixel, side, stride, tangent_x, tangent_y, radius, basis, values, splat)
+                        values[splat + 10] = 0.7
+                        for k in 12 to SPLAT_FLOATS { values[splat + k] = 0 }
+                        for k in 0 to 3 { values[splat + 12 + k] = (data[pixel + k] as f32) / 255.0 }
+                        count = count + 1
+                        if count == capacity { return count }
+                    }
                 }
             }
         }
@@ -227,4 +249,63 @@ fn path_camera(path: [f32], elapsed: f32, camera: [f32]) {
     camera[7] = 2.0 * (y * z - w * x)
     camera[8] = 1.0 - 2.0 * (x * x + y * y)
     for k in 9 to 16 { camera[k] = lerp(path[a + k], path[b + k], t) }
+}
+
+// Compare against the start of the hold, so slow drift also resets the shutter.
+fn still_pose(a: [f32], b: [f32]) bool {
+    let distance = 0.0
+    for k in 9 to 12 {
+        let delta = a[k] - b[k]
+        distance = distance + delta * delta
+    }
+    if distance > 0.000225 { return false }
+    for axis in 0 to 3 {
+        let i = axis * 3
+        if a[i] * b[i] + a[i + 1] * b[i + 1] + a[i + 2] * b[i + 2] < 0.9998477 { return false }
+    }
+    return true
+}
+
+// Require distributed high-frequency detail in the resampled green channel.
+fn still_sharp(rgb: [u8], side: i32) bool {
+    let sharp_blocks = 0
+    let span = side / 8
+    for by in 0 to 8 {
+        for bx in 0 to 8 {
+            let edges = 0
+            for j in 0 to span / 4 {
+                for i in 0 to span / 4 {
+                    let k = ((by * span + j * 4 + 2) * side + bx * span + i * 4 + 2) * 3 + 1
+                    let lap = 4 * (rgb[k] as i32) - (rgb[k - 3] as i32) - (rgb[k + 3] as i32) -
+                        (rgb[k - side * 3] as i32) - (rgb[k + side * 3] as i32)
+                    if lap > 24 || lap < -24 { edges = edges + 1 }
+                }
+            }
+            if edges >= 8 { sharp_blocks = sharp_blocks + 1 }
+        }
+    }
+    return sharp_blocks >= 4
+}
+
+// Estimate sensor motion in output pixels from the last pose before the photo.
+// Small-angle rotation comes from the squared change of the three basis axes.
+fn exposure_motion(p: [f32], history: [f32], at: i32, interval: f32) f32 {
+    let rotation = 0.0
+    let travel = 0.0
+    for k in 0 to 12 {
+        let delta = p[k] - history[at + k]
+        if k < 9 { rotation = rotation + delta * delta } else { travel = travel + delta * delta }
+    }
+    let depth = bounded(p[16], 0.3, 8.0)
+    let angular = sqrt((rotation * 0.5) as f64) as f32
+    let shift = (sqrt(travel as f64) as f32) / depth
+    let focal = p[12]
+    if p[13] > focal { focal = p[13] }
+    let duration = p[17]
+    if duration <= 0.0 { duration = 0.01667 }
+    return focal * (angular + shift) * duration / interval
+}
+
+fn reject_motion(pixels: f32, sharp: bool) bool {
+    return pixels > 5.0 || (pixels > 2.5 && !sharp)
 }

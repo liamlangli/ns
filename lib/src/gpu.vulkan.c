@@ -69,6 +69,8 @@ typedef struct gpu_vk_texture {
     VkDeviceMemory memory;
     VkImageLayout layout;
     VkFormat vk_format;
+    VkSampleCountFlagBits samples;
+    u32 sample_count;
     i32 width, height, depth_layers;
     i32 mips, layers, kind;
     u32 usage;
@@ -81,6 +83,7 @@ typedef struct gpu_vk_pipeline_entry {
     VkFormat colors[4];
     VkFormat depth;
     VkFormat stencil;
+    VkSampleCountFlagBits samples;
     ns_bool depth_test;
     VkPipeline pipeline;
 } gpu_vk_pipeline_entry;
@@ -162,6 +165,7 @@ typedef struct gpu_vk_state {
     VkFormat pass_colors[4];
     VkFormat pass_depth;
     VkFormat pass_stencil;
+    VkSampleCountFlagBits pass_samples;
     // A screen pass always carries the screen depth plane (one pipeline
     // format for every screen pass); only a depth screen pass tests it.
     ns_bool pass_depth_test;
@@ -246,16 +250,23 @@ static ns_bool gpu_vk_has_extension(const char *name, VkExtensionProperties *ext
     return false;
 }
 
-static u32 gpu_vk_memory_type(u32 type_bits, VkMemoryPropertyFlags properties) {
+static ns_bool gpu_vk_memory_type_try(u32 type_bits, VkMemoryPropertyFlags properties, u32 *out) {
     VkPhysicalDeviceMemoryProperties memory;
     vkGetPhysicalDeviceMemoryProperties(_vk.physical, &memory);
     for (u32 i = 0; i < memory.memoryTypeCount; i++) {
         if ((type_bits & (1u << i)) &&
             (memory.memoryTypes[i].propertyFlags & properties) == properties) {
-            return i;
+            *out = i;
+            return true;
         }
     }
-    return 0;
+    return false;
+}
+
+static u32 gpu_vk_memory_type(u32 type_bits, VkMemoryPropertyFlags properties) {
+    u32 index = 0;
+    gpu_vk_memory_type_try(type_bits, properties, &index);
+    return index;
 }
 
 static VkFormat gpu_vk_format(gpu_pixel_format format) {
@@ -828,11 +839,13 @@ static VkShaderModule gpu_vk_compile(const char *source, const char *name, shade
 
 static VkPipeline gpu_vk_graphics_pipeline(gpu_vk_shader *shader) {
     if (!shader->vs || !shader->fs || shader->layout == VK_NULL_HANDLE) return VK_NULL_HANDLE;
+    VkSampleCountFlagBits samples = _vk.pass_samples ? _vk.pass_samples : VK_SAMPLE_COUNT_1_BIT;
     for (u32 i = 0; i < shader->pipeline_count; i++) {
         gpu_vk_pipeline_entry *entry = &shader->pipelines[i];
         if (memcmp(&entry->state, &_vk.current_state, sizeof(gpu_v2_state_desc)) == 0 &&
             memcmp(entry->colors, _vk.pass_colors, sizeof(entry->colors)) == 0 &&
             entry->depth == _vk.pass_depth && entry->stencil == _vk.pass_stencil &&
+            entry->samples == samples &&
             entry->depth_test == _vk.pass_depth_test) {
             return entry->pipeline;
         }
@@ -866,7 +879,7 @@ static VkPipeline gpu_vk_graphics_pipeline(gpu_vk_shader *shader) {
     };
     VkPipelineMultisampleStateCreateInfo multisample = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-        .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+        .rasterizationSamples = samples,
     };
     ns_bool depth_enabled = _vk.pass_depth != VK_FORMAT_UNDEFINED && _vk.pass_depth_test;
     ns_bool stencil_enabled = _vk.pass_stencil != VK_FORMAT_UNDEFINED &&
@@ -970,6 +983,7 @@ static VkPipeline gpu_vk_graphics_pipeline(gpu_vk_shader *shader) {
     memcpy(entry->colors, _vk.pass_colors, sizeof(entry->colors));
     entry->depth = _vk.pass_depth;
     entry->stencil = _vk.pass_stencil;
+    entry->samples = samples;
     entry->depth_test = _vk.pass_depth_test;
     entry->pipeline = pipeline;
     return pipeline;
@@ -1842,6 +1856,8 @@ static u32 gpu_vk_texture_create(i32 width, i32 height, i32 depth_or_layers,
         return 0;
     }
     texture->vk_format = vk_format;
+    texture->samples = VK_SAMPLE_COUNT_1_BIT;
+    texture->sample_count = 1;
     texture->width = width;
     texture->height = height;
     texture->depth_layers = depth_or_layers;
@@ -1851,6 +1867,107 @@ static u32 gpu_vk_texture_create(i32 width, i32 height, i32 depth_or_layers,
     texture->usage = usage;
     texture->depth = depth;
     texture->transient = transient;
+    texture->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    return _vk.texture_count++;
+}
+
+static VkSampleCountFlagBits gpu_vk_sample_count(i32 count) {
+    if (count == 2) return VK_SAMPLE_COUNT_2_BIT;
+    if (count == 4) return VK_SAMPLE_COUNT_4_BIT;
+    return VK_SAMPLE_COUNT_1_BIT;
+}
+
+static u32 gpu_vk_texture_create_msaa(i32 width, i32 height, i32 format,
+                                      i32 sample_count, const char *name) {
+    (void)name;
+    if (width <= 0 || height <= 0 || !name || !name[0]) return 0;
+    if (sample_count != 1 && sample_count != 2 && sample_count != 4) return 0;
+    if (sample_count == 1) {
+        return gpu_vk_texture_create(width, height, 1, format, TEXTURE_USAGE_RENDER_TARGET, 1, TEXTURE_2D, name);
+    }
+    if (_vk.texture_count >= GPU_RESOURCE_POOL_SIZE) return 0;
+    VkFormat vk_format = gpu_vk_format((gpu_pixel_format)format);
+    if (vk_format == VK_FORMAT_UNDEFINED) return 0;
+    ns_bool depth = format == PIXELFORMAT_DEPTH || format == PIXELFORMAT_DEPTH16 || format == PIXELFORMAT_DEPTH_STENCIL;
+    VkSampleCountFlagBits samples = gpu_vk_sample_count(sample_count);
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(_vk.physical, &props);
+    VkSampleCountFlags supported = depth ? props.limits.framebufferDepthSampleCounts
+                                         : props.limits.framebufferColorSampleCounts;
+    if ((supported & samples) != samples) return 0;
+
+    VkImageUsageFlags image_usage = VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT |
+                                    (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                                           : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    VkImageCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = vk_format,
+        .extent = {(u32)width, (u32)height, 1},
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = samples,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = image_usage,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    gpu_vk_texture *texture = &_vk.textures[_vk.texture_count];
+    if (vkCreateImage(_vk.device, &info, NULL, &texture->image) != VK_SUCCESS) return 0;
+    VkMemoryRequirements requirements;
+    vkGetImageMemoryRequirements(_vk.device, texture->image, &requirements);
+    u32 memory_type = 0;
+    if (!gpu_vk_memory_type_try(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT, &memory_type) &&
+        !gpu_vk_memory_type_try(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &memory_type)) {
+        memory_type = gpu_vk_memory_type(requirements.memoryTypeBits, 0);
+    }
+    VkMemoryAllocateInfo allocate = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .allocationSize = requirements.size,
+        .memoryTypeIndex = memory_type,
+    };
+    if (vkAllocateMemory(_vk.device, &allocate, NULL, &texture->memory) != VK_SUCCESS) {
+        vkDestroyImage(_vk.device, texture->image, NULL);
+        memset(texture, 0, sizeof(*texture));
+        return 0;
+    }
+    if (vkBindImageMemory(_vk.device, texture->image, texture->memory, 0) != VK_SUCCESS) {
+        vkDestroyImage(_vk.device, texture->image, NULL);
+        vkFreeMemory(_vk.device, texture->memory, NULL);
+        memset(texture, 0, sizeof(*texture));
+        return 0;
+    }
+    VkImageViewCreateInfo view = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = texture->image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = vk_format,
+        .subresourceRange = {
+            .aspectMask = depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
+            .baseMipLevel = 0,
+            .levelCount = 1,
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        },
+    };
+    if (vkCreateImageView(_vk.device, &view, NULL, &texture->view) != VK_SUCCESS) {
+        vkDestroyImage(_vk.device, texture->image, NULL);
+        vkFreeMemory(_vk.device, texture->memory, NULL);
+        memset(texture, 0, sizeof(*texture));
+        return 0;
+    }
+    texture->vk_format = vk_format;
+    texture->samples = samples;
+    texture->sample_count = (u32)sample_count;
+    texture->width = width;
+    texture->height = height;
+    texture->depth_layers = 1;
+    texture->mips = 1;
+    texture->layers = 1;
+    texture->kind = TEXTURE_2D;
+    texture->usage = TEXTURE_USAGE_RENDER_TARGET;
+    texture->depth = depth;
+    texture->transient = true;
     texture->layout = VK_IMAGE_LAYOUT_UNDEFINED;
     return _vk.texture_count++;
 }
@@ -2133,6 +2250,7 @@ static void gpu_vk_pass_begin(const char *label,
     memset(&depth_attachment, 0, sizeof(depth_attachment));
     _vk.pass_depth = VK_FORMAT_UNDEFINED;
     _vk.pass_stencil = VK_FORMAT_UNDEFINED;
+    _vk.pass_samples = VK_SAMPLE_COUNT_1_BIT;
     _vk.pass_depth_test = true;
     if (gpu_vk_texture_valid(depth)) {
         gpu_vk_texture *texture = &_vk.textures[depth];
@@ -2151,6 +2269,73 @@ static void gpu_vk_pass_begin(const char *label,
         }
     }
     if (extent.width == 0 || extent.height == 0) return;
+    gpu_vk_begin_rendering(label, attachments, 4,
+                           _vk.pass_depth != VK_FORMAT_UNDEFINED ? &depth_attachment : NULL,
+                           NULL, extent);
+}
+
+static void gpu_vk_pass_begin_msaa(const char *label,
+                                   u32 color_msaa, u32 color_resolve, u32 depth_msaa,
+                                   u32 load_flags, gpu_color clear, f32 depth_clear) {
+    if (!_vk.valid || !_vk.frame_active || !_vk.commands_active || _vk.pass_open) return;
+    if (!gpu_vk_texture_valid(color_msaa) || !gpu_vk_texture_valid(color_resolve)) return;
+    gpu_vk_texture *msaa = &_vk.textures[color_msaa];
+    gpu_vk_texture *resolve = &_vk.textures[color_resolve];
+    if (msaa->sample_count <= 1 || resolve->sample_count != 1) return;
+    if (msaa->width != resolve->width || msaa->height != resolve->height ||
+        msaa->vk_format != resolve->vk_format) return;
+    gpu_vk_texture *depth = NULL;
+    if (depth_msaa) {
+        if (!gpu_vk_texture_valid(depth_msaa)) return;
+        depth = &_vk.textures[depth_msaa];
+        if (depth->sample_count != msaa->sample_count ||
+            depth->width != msaa->width || depth->height != msaa->height) return;
+    }
+    if (gpu_vk_trace()) gpu_vk_trace_line("nsvk pass msaa %s msaa %u resolve %u depth %u\n", label, color_msaa, color_resolve, depth_msaa);
+
+    gpu_vk_texture_transition(_vk.commands, msaa, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    gpu_vk_texture_transition(_vk.commands, resolve, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+
+    VkRenderingAttachmentInfo attachments[4];
+    memset(attachments, 0, sizeof(attachments));
+    for (u32 i = 0; i < 4; i++) {
+        _vk.pass_colors[i] = VK_FORMAT_UNDEFINED;
+        attachments[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    }
+    attachments[0].imageView = msaa->view;
+    attachments[0].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    attachments[0].resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+    attachments[0].resolveImageView = resolve->view;
+    attachments[0].resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    attachments[0].loadOp = (((load_flags >> GPU_PASS_COLOR0_SHIFT) & GPU_PASS_LOAD_MASK) == LOAD_ACTION_DONTCARE)
+                              ? VK_ATTACHMENT_LOAD_OP_DONT_CARE
+                              : VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attachments[0].clearValue.color.float32[0] = clear.r;
+    attachments[0].clearValue.color.float32[1] = clear.g;
+    attachments[0].clearValue.color.float32[2] = clear.b;
+    attachments[0].clearValue.color.float32[3] = clear.a;
+    _vk.pass_colors[0] = msaa->vk_format;
+
+    VkRenderingAttachmentInfo depth_attachment;
+    memset(&depth_attachment, 0, sizeof(depth_attachment));
+    _vk.pass_depth = VK_FORMAT_UNDEFINED;
+    _vk.pass_stencil = VK_FORMAT_UNDEFINED;
+    _vk.pass_samples = msaa->samples;
+    _vk.pass_depth_test = true;
+    if (depth) {
+        gpu_vk_texture_transition(_vk.commands, depth, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+        depth_attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        depth_attachment.imageView = depth->view;
+        depth_attachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        depth_attachment.loadOp = (((load_flags >> GPU_PASS_DEPTH_SHIFT) & GPU_PASS_LOAD_MASK) == LOAD_ACTION_DONTCARE)
+                                      ? VK_ATTACHMENT_LOAD_OP_DONT_CARE
+                                      : VK_ATTACHMENT_LOAD_OP_CLEAR;
+        depth_attachment.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        depth_attachment.clearValue.depthStencil.depth = depth_clear;
+        _vk.pass_depth = depth->vk_format;
+    }
+    VkExtent2D extent = {(u32)msaa->width, (u32)msaa->height};
     gpu_vk_begin_rendering(label, attachments, 4,
                            _vk.pass_depth != VK_FORMAT_UNDEFINED ? &depth_attachment : NULL,
                            NULL, extent);
@@ -2188,6 +2373,7 @@ static void gpu_vk_screen_pass_begin(const char *label, gpu_color clear, ns_bool
     _vk.pass_colors[0] = _vk.swapchain_format;
     _vk.pass_depth = VK_FORMAT_UNDEFINED;
     _vk.pass_stencil = VK_FORMAT_UNDEFINED;
+    _vk.pass_samples = VK_SAMPLE_COUNT_1_BIT;
     _vk.pass_depth_test = depth;
     if (_vk.screen_pass_count == 0) _vk.screen_depth_cleared = false;
     VkRenderingAttachmentInfo stencil_attachment;
@@ -2600,6 +2786,7 @@ static const gpu_v2_ops _vulkan_v2_ops = {
     .mem_copy = gpu_vk_mem_copy,
     .mem_copy_end = gpu_vk_mem_copy_end,
     .texture_create = gpu_vk_texture_create,
+    .texture_create_msaa = gpu_vk_texture_create_msaa,
     .texture_upload = gpu_vk_texture_upload,
     .texture_destroy = gpu_vk_texture_destroy,
     .sampler_create = gpu_vk_sampler_create,
@@ -2608,6 +2795,7 @@ static const gpu_v2_ops _vulkan_v2_ops = {
     .shader_compute_create = gpu_vk_shader_compute_create,
     .shader_destroy = gpu_vk_shader_destroy,
     .pass_begin = gpu_vk_pass_begin,
+    .pass_begin_msaa = gpu_vk_pass_begin_msaa,
     .screen_pass_begin = gpu_vk_screen_pass_begin,
     .pass_end = gpu_vk_pass_end,
     .set_shader = gpu_vk_set_shader,

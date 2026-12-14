@@ -6,6 +6,8 @@ fn main() i32 {
     let input = ""
     let output = ""
     let detail = false
+    let voxel = true
+    let selected = false
     let bad = os_env("NS_ARG3") != ""
     let raw = [str](3)
     raw[0] = os_env("NS_ARG0")
@@ -14,9 +16,11 @@ fn main() i32 {
     for k in 0 to 3 {
         let arg = raw[k]
         if arg == "" { continue }
-        if arg == "--detail" {
-            if detail { bad = true }
-            detail = true
+        if arg == "--detail" || arg == "--standard" || arg == "--voxel" {
+            if selected { bad = true }
+            selected = true
+            detail = arg == "--detail"
+            voxel = arg == "--voxel"
         } else if input == "" {
             input = arg
         } else if output == "" {
@@ -26,7 +30,7 @@ fn main() i32 {
         }
     }
     if bad || input == "" || output == "" || input == output {
-        print("Usage: ns run train INPUT.nscap OUTPUT.nsgs [--detail]\n")
+        print("Usage: ns run train INPUT.nscap OUTPUT.nsgs [--standard|--detail|--voxel]\n")
         return 1
     }
     let started = os_time_us()
@@ -46,6 +50,25 @@ fn main() i32 {
             print("Invalid calibration\n")
             return 1
         }
+    }
+    if voxel {
+        let job = voxel_start(data, side, count)
+        if job.frames == 0 { return 1 }
+        job.align = true
+        let fit = live_begin(input, live_parts(input))
+        loop true {
+            let code = live_step(ref fit, ref job)
+            if code < 0 { return 1 }
+            if code == 1 { break }
+        }
+        let result = voxel_finish(ref job)
+        if result.len == 0 {
+            print("Voxel requires valid CAP3–5 depth within the sparse grid budget.\n")
+            return 1
+        }
+        if os_write_file_bytes_atomic(output, result, result.len) != 1 { return 1 }
+        print(`Saved {model_count(result)} voxels to {output}\n`)
+        return 0
     }
     let stride = seed_stride(side, count)
     let views = seed_views(side, count)

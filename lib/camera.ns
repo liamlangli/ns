@@ -64,6 +64,15 @@ ref fn camera_tracking_preview(rgb: [u8], capacity: i32, side: i32, pose: [f32],
 // bit set for high confidence. Intrinsics describe the resampled RGB grid.
 ref fn camera_tracking_open_room() bool
 ref fn camera_tracking_room(sample: [u8], capacity: i32, side: i32, pose: [f32], pose_count: i32, after: f64) f64
+// Current calibrated pose without copying pixels. Zero when tracking is limited.
+ref fn camera_tracking_room_pose(pose: [f32], count: i32, side: i32) f64
+ref fn camera_tracking_cancel_photo()
+// With 17 pose slots, slot 16 receives the median feature depth in metres (default 3).
+// Slot 17 optionally receives the exposure duration in seconds.
+// Start or poll one ARKit still. Same layout as room. Zero pending, positive
+// timestamp on success. Errors: -1 capture, -2 stale, -3 tracking, -4 conversion.
+// Keep after fixed until completion.
+ref fn camera_tracking_room_photo(sample: [u8], capacity: i32, side: i32, pose: [f32], pose_count: i32, after: f64) f64
 
 // Room camera choices. Physical lenses come from ARKit's world-tracking video
 // formats. The 2x option uses a calibrated center crop of the main camera.

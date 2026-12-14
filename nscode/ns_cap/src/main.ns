@@ -8,8 +8,18 @@ use view
 let frames = [u8](0)
 let preview = [u8](ROOM_SAMPLE_BYTES)
 let pose = [f32](16)
-let captured_poses = [f32](ROOM_MAX_FRAMES * 16)
-let covered_cells = set[u64](16384)
+let hold_pose = [f32](16)
+let photo_pose = [f32](18)
+let pose_history = [f32](160 * 12)
+let pose_times = [f64](160)
+let pose_count = 0
+let attempt_start: f64 = 0
+let retries = 0
+let retry_reason = ""
+let shutter = false
+let hold_start: f64 = 0
+let last_pose_time: f64 = 0
+let exposure_start: f64 = 0
 let visible_cells = [u64](64)
 let frame_count = 0
 let flushed_count = 0
@@ -26,7 +36,6 @@ let camera_permission_requested = false
 let preview_ready = false
 let tracking_limited = false
 let last_read: f64 = 0
-let last_saved: f64 = 0
 let first_saved: f64 = 0
 let room_preview = false
 let lidar_frames = 0
@@ -69,6 +78,10 @@ let joy_disp = [f64](2)
 let joy_move = [f64](2)
 let camera_zoom = 1.0
 let pinch_pointer = -1
+let touch_mode = FPS_PENDING
+let touch_start_span: f64 = 0.0
+let first_start_y: f64 = 0.0
+let second_start_y: f64 = 0.0
 let pinch_x: f64 = 0
 let pinch_y: f64 = 0
 let look_pointer = -1
@@ -76,6 +89,8 @@ let look_prev_x: f64 = 0
 let look_prev_y: f64 = 0
 let active_button = ""
 
+lit KEY_Q = 81
+lit KEY_E = 69
 lit KEY_W = 87
 lit KEY_A = 65
 lit KEY_S = 83
@@ -130,6 +145,7 @@ fn init_viewer_from_splats(camera: [f32], values: [f32], n: i32, reset_view: boo
         mean_depth = all_depths / all_weights
     }
     gpu_write(instance_buffer, values, (n * SPLAT_FLOATS * 4) as u64)
+    voxel_release()
     model = values
     model_n = n
     initial = camera
@@ -233,7 +249,16 @@ fn open_model_bytes(bytes: [u8], file_path: str) bool {
     if n == 0 || !get_values(bytes, 8, camera) || !valid_pose(camera, source_side) { return false }
     scale_intrinsics(camera, source_side, SIDE)
     let values = [f32](0)
-    if ver >= 3 {
+    if ver == 5 {
+        if !voxel_upload(bytes) { return false }
+        model = [f32](0)
+        model_n = n
+        initial = camera
+        move_speed = 1.5
+        set_camera_from_pose(camera)
+        reset_viewer_input()
+        dirty = true
+    } else if ver >= 3 {
         values = [f32](n * SPLAT_FLOATS)
         if !get_values(bytes, 72, values) { return false }
         for i in 0 to n {
@@ -260,7 +285,7 @@ fn open_model_bytes(bytes: [u8], file_path: str) bool {
         path = model_path(bytes, n)
         if path.len == 0 { return false }
     }
-    if !init_viewer_from_splats(camera, values, n, true) { return false }
+    if ver != 5 && !init_viewer_from_splats(camera, values, n, true) { return false }
     model_file_path = file_path
     camera_review = true
     view_path = path
@@ -283,6 +308,7 @@ fn open_model_bytes(bytes: [u8], file_path: str) bool {
     }
     status = `{n} Gaussians. Use stick to move. Swipe to look.`
     if last_capture_path != "" { status = `{n} Gaussians. Use stick to walk or switch to Capture.` }
+    if ver == 5 { status = `{n} voxels. Two fingers up/down to fly.` }
     return true
 }
 
@@ -320,6 +346,7 @@ fn open_file(path: str) {
         }
     }
     model = [f32](0)
+    voxel_release()
     model_n = 0
     model_file_path = ""
     view_path = [f32](0)
@@ -345,6 +372,19 @@ fn open_file(path: str) {
     if count == 1 { status = "This scan has one keyframe. Training needs at least two." }
 }
 
+let realtime_scan = false
+let realtime_preview = false
+let realtime_stamp: f64 = 0
+let realtime_last_pose = [f32](16)
+let realtime_poses = [f32](ROOM_MAX_FRAMES * 16)
+let realtime_cells = set[u64](16384)
+let realtime_uploaded = 0
+let realtime_refresh: f64 = 0
+let live_first = ""
+let live_part = 0
+let preview_start = 0
+let post = live_begin("", 1)
+
 fn flush_capture() bool {
     if frame_count <= flushed_count { return true }
     let total_bytes = 8 + frame_count * ROOM_FRAME_BYTES
@@ -357,6 +397,8 @@ fn flush_capture() bool {
 
 fn close_capture() {
     if !recording && !awaiting_permission { return }
+    reset_shutter()
+    release_coverage()
     let saved_ok = true
     if recording && frame_count > flushed_count {
         saved_ok = flush_capture()
@@ -365,6 +407,21 @@ fn close_capture() {
     recording = false
     awaiting_permission = false
     frames = [u8](0)
+    if realtime_scan {
+        realtime_scan = false
+        realtime_preview = false
+        voxel_release()
+        os_keep_awake(false)
+        local_voxels = voxel_idle()
+        if saved_ok && live_part * LIVE_PART + frame_count >= 2 {
+            last_capture_path = live_first
+            last_capture_frames = live_part * LIVE_PART + frame_count
+            camera_review = true
+            begin_training(false, true)
+            status = "Aligning all live frames…"
+            return
+        }
+    }
     if !saved_ok {
         last_capture_path = ""
         last_capture_frames = 0
@@ -375,21 +432,31 @@ fn close_capture() {
     }
 }
 
-fn begin_training(detail: bool) {
+let training_voxel = false
+let local_voxels = voxel_idle()
+
+fn begin_training(detail: bool, voxel: bool) {
+    if os_platform() == OS_PLATFORM_IOS && !voxel {
+        status = "Use Train Farm on your Mac."
+        return
+    }
     if training || training_pending || recording || last_capture_frames < 2 || last_capture_path == "" { return }
     training_pending = true
+    training_voxel = voxel
     training_detail = detail
     status = "Preparing room geometry..."
     os_keep_awake(true)
 }
 
 fn cancel_training(msg: str) {
+    local_voxels = voxel_idle()
     fit_cleanup()
     os_keep_awake(false)
     training = false
     training_pending = false
     train_values = [f32](0)
     model = [f32](0)
+    voxel_release()
     model_n = 0
     view_path = [f32](0)
     if model_file_path != "" && open_model_bytes(read_blob(model_file_path, CAPTURE_LIMIT), model_file_path) {
@@ -401,6 +468,43 @@ fn cancel_training(msg: str) {
         camera_review = true
     }
     status = msg
+}
+
+fn step_local_voxels() {
+    let start = os_time_us()
+    loop true {
+        let result_code = live_step(ref post, ref local_voxels)
+        if result_code < 0 {
+            cancel_training("Cannot finish this scan. Check the saved parts.")
+            return
+        }
+        if result_code == 1 { break }
+        let part = post.part + 1
+        let parts = post.parts
+        let mm = 8 << local_voxels.level
+        status = `Aligning views · {part}/{parts} · {mm} mm`
+        if post.pass == 1 { status = `Checking free space · {part}/{parts}` }
+        if os_time_us() - start >= 6000ul { return }
+    }
+    let result = voxel_finish(ref local_voxels)
+    local_voxels = voxel_idle()
+    let dest = record_sibling_path(last_capture_path, ".nsgs")
+    if result.len == 0 {
+        cancel_training("No usable depth. Original file kept.")
+        return
+    }
+    if dest == "" || !open_model_bytes(result, dest) {
+        cancel_training("Cannot initialise voxel renderer.")
+        return
+    }
+    training = false
+    os_keep_awake(false)
+    if os_write_file_bytes_atomic(dest, result, result.len) != 1 {
+        status = "Cannot save voxel model."
+    } else if get_word(result, 0) == VOX_ADAPTIVE {
+        let size_mm = 8 << ((result[79] as i32) >> 1)
+        status = `Full scan saved · {size_mm} mm voxels`
+    }
 }
 
 fn launch_pending_training() {
@@ -421,6 +525,23 @@ fn launch_pending_training() {
             cancel_training("Invalid camera calibration.")
             return
         }
+    }
+    if training_voxel {
+        let parts = live_parts(last_capture_path)
+        if last_capture_path == live_first && parts < live_part + 1 {
+            cancel_training("Missing live scan part. Original files kept.")
+            return
+        }
+        post = live_begin(last_capture_path, parts)
+        local_voxels = voxel_start(data, side, count)
+        local_voxels.align = true
+        if local_voxels.frames == 0 {
+            cancel_training("Voxel needs a scan with depth.")
+            return
+        }
+        training = true
+        status = "Building voxels…"
+        return
     }
     let stride = seed_stride(side, count)
     let views = seed_views(side, count)
@@ -538,77 +659,265 @@ fn start_capture() {
     camera_review = false
     tracking_limited = false
     model = [f32](0)
+    voxel_release()
     model_n = 0
     model_file_path = ""
     last_capture_path = ""
     last_capture_frames = 0
     clear_capture_video()
     record_mode = RECORD_MODE_CAPTURE
-    last_saved = 0
     frame_count = 0
     lidar_frames = 0
     flushed_count = 0
     room_preview = true
     view_path = [f32](0)
-    frames = [u8](CAPTURE_LIMIT)
-    covered_cells = set[u64](16384)
+    let capacity = CAPTURE_LIMIT
+    if realtime_scan { capacity = 8 + LIVE_PART * ROOM_FRAME_BYTES }
+    frames = [u8](capacity)
     capture_path = `{os_documents_dir("ns_cap")}/capture-{os_time_us()}.nscap`
     put_word(frames, 0, ROOM_CAP_MAGIC)
-    status = "Move slowly until tracking starts."
+    status = "Aim and tap Photo. Teal marks photographed areas."
+    if realtime_scan {
+        realtime_preview = false
+        realtime_stamp = 0
+        realtime_refresh = 0
+        realtime_uploaded = 0
+        live_first = `{os_documents_dir("ns_cap")}/capture-{os_time_us()}-live.nscap`
+        capture_path = live_first
+        live_part = 0
+        preview_start = 0
+        realtime_cells = set[u64](16384)
+        os_keep_awake(true)
+        status = "Move slowly to scan with LiDAR."
+    }
 }
 
-fn poll_room_camera(fallback_preview: bool) {
-    if !recording && !fallback_preview {
-        if status == "Starting camera…" || status == "Switching camera…" { status = "" }
+fn reset_shutter() {
+    camera_tracking_cancel_photo()
+    shutter = false
+    retries = 0
+    retry_reason = ""
+    attempt_start = 0
+    pose_count = 0
+    hold_start = 0
+    last_pose_time = 0
+    exposure_start = 0
+}
+
+fn retry_photo(reason: str) {
+    let next_retry = retries + 1
+    reset_shutter()
+    print(`Photo attempt {next_retry}: {reason}\n`)
+    if next_retry > 2 {
+        status = `{reason} Tap Photo to retry.`
         return
     }
-    // The live texture is independent. Skip RGB conversion for frames
-    // inside the minimum keyframe interval unless needed for preview.
-    let after = last_read
-    if !fallback_preview && recording && last_saved + 0.22 > after { after = last_saved + 0.22 }
-    let t = camera_tracking_room(preview, preview.len, CAPTURE_SIDE, pose, 16, after)
-    if t == 0 { return }
-    last_read = t
-    if t < 0 { last_read = -t }
-    if fallback_preview {
-        update_preview(preview)
-        preview_ready = true
-    }
-    if !recording {
-        if status == "Starting camera…" || status == "Switching camera…" { status = "" }
-        return
-    }
-    if t < 0 {
-        tracking_limited = true
-        status = "Tracking limited. Move slowly over a textured area."
-        return
-    }
-    if tracking_limited {
-        tracking_limited = false
-        status = "Walk slowly and aim at uncovered walls and corners."
-    }
-    if t - last_saved < 0.22 { return }
-    let count = room_coverage(preview, pose, visible_cells)
-    if !room_keyframe(pose, captured_poses, frame_count, covered_cells, visible_cells, count) { return }
-    for i in 0 to count { insert(covered_cells, visible_cells[i]) }
-    if count >= 8 { lidar_frames = lidar_frames + 1 }
+    retries = next_retry
+    retry_reason = reason
+    shutter = true
+    status = `{reason} Hold still. Retrying {retries}/2…`
+}
+
+fn append_room_frame(t: f64) bool {
     if frame_count == 0 { first_saved = t }
     let at = 8 + frame_count * ROOM_FRAME_BYTES
     put_values(frames, at, pose)
     for k in 0 to ROOM_SAMPLE_BYTES { frames[at + 64 + k] = preview[k] }
     put_word(frames, at + 64 + ROOM_SAMPLE_BYTES, ((t - first_saved) * 1000.0) as u32)
     put_word(frames, 4, (frame_count + 1) as u32)
-    for k in 0 to 16 { captured_poses[frame_count * 16 + k] = pose[k] }
     frame_count = frame_count + 1
-    last_saved = t
     if frame_count % 8 == 0 || frame_count == ROOM_MAX_FRAMES {
         if !flush_capture() {
             close_capture()
             status = "Save failed. Check free space in Files."
-            return
+            return false
         }
     }
-    status = "Walk slowly and aim at uncovered walls and corners."
+    return true
+}
+
+fn poll_realtime(now: f64) {
+    if frame_count > 0 && local_voxels.batch < frame_count * 16 && preview_start < frame_count {
+        let started = os_time_us()
+        loop local_voxels.batch < frame_count * 16 && preview_start < frame_count {
+            if !voxel_integrate(ref local_voxels, frame_count, 1) {
+                // Preview capacity is independent of the recording. Start
+                // a new local grid on the next accepted frame.
+                preview_start = frame_count
+                local_voxels = voxel_idle()
+                realtime_uploaded = 0
+                break
+            }
+            if os_time_us() - started >= 10000ul { break }
+        }
+    }
+    if tracking_limited {
+        status = "Tracking limited. Aim at a textured area."
+        return
+    }
+    if realtime_preview && local_voxels.n > 0 {
+        if realtime_uploaded != local_voxels.batch && now - realtime_refresh >= 0.25 {
+            realtime_refresh = now
+            if voxel_live_upload(ref local_voxels) {
+                realtime_uploaded = local_voxels.batch
+            } else {
+                status = "Voxel preview unavailable. Scanning continues."
+            }
+        }
+        if voxel_buffer != 0ul && realtime_preview {
+            let camera = [f32](16)
+            for k in 0 to 16 { camera[k] = live_pose[k] }
+            scale_intrinsics(camera, CAPTURE_SIDE, SIDE)
+            draw_voxel(camera, local_voxels.eye)
+        }
+    }
+    if local_voxels.batch < frame_count * 16 && preview_start < frame_count { return }
+    if now - realtime_stamp < 0.16 { return }
+    if (frame_count > 0 || live_part > 0) && still_pose(live_pose, realtime_last_pose) {
+        status = "Move slowly to cover new areas."
+        return
+    }
+    let t = camera_tracking_room(preview, preview.len, CAPTURE_SIDE, pose, 16, realtime_stamp)
+    realtime_stamp = now
+    if t <= 0 || !valid_pose(pose, CAPTURE_SIDE) { return }
+    realtime_stamp = t
+    if !live_preview_ready {
+        update_preview(preview)
+        preview_ready = true
+    }
+    let count = room_coverage(preview, pose, visible_cells)
+    if count < 8 {
+        status = "Need LiDAR depth. Aim at a nearby surface."
+        return
+    }
+    status = "Move slowly to cover new areas."
+    if frame_count == LIVE_PART {
+        if !flush_capture() {
+            status = "Storage full. Stop to save."
+            return
+        }
+        live_part = live_part + 1
+        capture_path = live_path(live_first, live_part)
+        frame_count = 0
+        flushed_count = 0
+        preview_start = 0
+        realtime_uploaded = 0
+        realtime_cells = set[u64](16384)
+        // Keep accumulated preview colours across file boundaries.
+        local_voxels.batch = 0
+        // Reuse the buffer. Only the valid prefix is written to disk.
+        put_word(frames, 4, 0u)
+    }
+    if !room_keyframe(pose, realtime_poses, frame_count, realtime_cells, visible_cells, count) { return }
+    for k in 0 to 16 {
+        realtime_last_pose[k] = pose[k]
+        realtime_poses[frame_count * 16 + k] = pose[k]
+    }
+    for i in 0 to count { insert(realtime_cells, visible_cells[i]) }
+    if !append_room_frame(t) { return }
+    lidar_frames = frame_count
+    if local_voxels.frames > 0 {
+        let dx = pose[9] - local_voxels.eye[9]
+        let dy = pose[10] - local_voxels.eye[10]
+        let dz = pose[11] - local_voxels.eye[11]
+        if dx * dx + dy * dy + dz * dz > 25.0 {
+            preview_start = frame_count - 1
+            realtime_uploaded = 0
+            local_voxels = voxel_idle()
+        }
+    }
+    if local_voxels.frames == 0 {
+        local_voxels = voxel_start(frames, CAPTURE_SIDE, LIVE_PART)
+        local_voxels.batch = preview_start * 16
+        local_voxels.eye = frame_pose(frames, preview_start, CAPTURE_SIDE)
+        if live_part == 0 && frame_count == 1 { status = "Move to another angle for a second frame." }
+    }
+}
+
+fn poll_room_camera(fallback_preview: bool) {
+    if fallback_preview && !realtime_scan {
+        let stamp = camera_tracking_room(preview, preview.len, CAPTURE_SIDE, pose, 16, last_read)
+        if stamp != 0 {
+            last_read = stamp
+            if stamp < 0 { last_read = -stamp }
+            update_preview(preview)
+            preview_ready = true
+        }
+    }
+    if !recording {
+        if status == "Starting camera…" || status == "Switching camera…" { status = "" }
+        return
+    }
+    let now = camera_tracking_room_pose(live_pose, 16, CAPTURE_SIDE)
+    tracking_limited = now <= 0
+    patch_tracking = !tracking_limited
+    if realtime_scan {
+        poll_realtime(now)
+        return
+    }
+    if !shutter {
+        if tracking_limited { status = "Tracking limited. Aim at a textured area." }
+        if !tracking_limited && status == "Tracking limited. Aim at a textured area." { status = "Aim and tap Photo." }
+        return
+    }
+    let clock = os_time()
+    if attempt_start == 0 { attempt_start = clock }
+    if exposure_start == 0 {
+        if clock - attempt_start > 4.0 {
+            if tracking_limited { retry_photo("Tracking lost.") } else { retry_photo("Phone still moving.") }
+            return
+        }
+        if tracking_limited {
+            hold_start = 0
+            status = "Waiting for tracking. Aim at a textured area."
+            return
+        }
+        let gap = now - last_pose_time
+        last_pose_time = now
+        if hold_start == 0 || gap > 0.15 || !still_pose(live_pose, hold_pose) {
+            for k in 0 to 16 { hold_pose[k] = live_pose[k] }
+            hold_start = now
+            pose_count = 0
+            if retries == 0 { status = "Hold still…" }
+        }
+    }
+    if !tracking_limited && pose_count < 160 && (pose_count == 0 || now > pose_times[pose_count - 1]) {
+        pose_times[pose_count] = now
+        for k in 0 to 12 { pose_history[pose_count * 12 + k] = live_pose[k] }
+        pose_count = pose_count + 1
+    }
+    if exposure_start == 0 {
+        if now - hold_start < 0.15 { return }
+        exposure_start = now
+        attempt_start = clock
+        status = "Taking photo…"
+        if retries > 0 { status = `{retry_reason} Retrying {retries}/2…` }
+    }
+    let t = camera_tracking_room_photo(preview, preview.len, CAPTURE_SIDE, photo_pose, 18, exposure_start)
+    if t == 0 {
+        if clock - attempt_start > 4.0 { retry_photo("Camera timed out.") }
+        return
+    }
+    if t < 0 {
+        if t == -2 { retry_photo("Stale photo.") } else if t == -3 { retry_photo("Tracking lost during exposure.") } else if t == -4 { retry_photo("Photo conversion failed.") } else { retry_photo("Camera capture failed.") }
+        return
+    }
+    // Ignore movement after the photo timestamp, even if delivery was delayed.
+    let index = pose_count - 1
+    loop index > 0 && t - pose_times[index] < 0.025 { index = index - 1 }
+    let motion = exposure_motion(photo_pose, pose_history, index * 12, (t - pose_times[index]) as f32)
+    if reject_motion(motion, still_sharp(preview, CAPTURE_SIDE)) {
+        retry_photo("Motion blur likely. Hold steady or add light.")
+        return
+    }
+    reset_shutter()
+    for k in 0 to 16 { pose[k] = photo_pose[k] }
+    let count = room_coverage(preview, pose, visible_cells)
+    let mapped = add_coverage(preview, pose, photo_pose[16])
+    if count >= 8 { lidar_frames = lidar_frames + 1 }
+    if !append_room_frame(t) { return }
+    status = "Photo added. Overlap the teal edge."
+    if !mapped { status = "Photo added. Coverage preview unavailable." }
     if frame_count == ROOM_MAX_FRAMES {
         close_capture()
         if last_capture_path != "" { status = "Room scan saved. Tap Train." }
@@ -742,6 +1051,7 @@ fn cap_viewer_frame(r: ref ui_renderer, v: ref view, left: f64, top: f64, width:
     // UIKit also recognizes a pinch between the joystick and a look
     // finger. Reserve that combination for simultaneous walking and turning.
     let used_stick = joy_pointer != -1
+    let pan_y: f64 = 0.0
     let pinching = pinch_pointer != -1
     let count = view_input_count(v)
     for i in 0 to count {
@@ -765,6 +1075,10 @@ fn cap_viewer_frame(r: ref ui_renderer, v: ref view, left: f64, top: f64, width:
                     pinch_pointer = e.pointer_id
                     pinch_x = px
                     pinch_y = py
+                    touch_mode = FPS_PENDING
+                    first_start_y = look_prev_y
+                    second_start_y = py
+                    touch_start_span = fps_touch_span(px - look_prev_x, py - look_prev_y)
                     pinching = true
                 }
             }
@@ -772,9 +1086,11 @@ fn cap_viewer_frame(r: ref ui_renderer, v: ref view, left: f64, top: f64, width:
             if e.pointer_id == joy_pointer {
                 fps_joystick_clamp(px - g.cx, py - g.cy, g.max_travel, joy_axis)
             } else if e.pointer_id == pinch_pointer {
+                pan_y = pan_y + (py - pinch_y)
                 pinch_x = px
                 pinch_y = py
             } else if e.pointer_id == look_pointer {
+                if pinch_pointer != -1 { pan_y = pan_y + (py - look_prev_y) }
                 look_dx = look_dx + (px - look_prev_x)
                 look_dy = look_dy + (py - look_prev_y)
                 look_prev_x = px
@@ -834,7 +1150,11 @@ fn cap_viewer_frame(r: ref ui_renderer, v: ref view, left: f64, top: f64, width:
     }
 
     let factor = view_gesture(v).zoom_factor
-    if !used_stick && factor != 1.0 && (pinching || !native) {
+    if pinch_pointer != -1 {
+        let spread = fps_touch_span(pinch_x - look_prev_x, pinch_y - look_prev_y) - touch_start_span
+        touch_mode = fps_touch_mode(touch_mode, look_prev_y - first_start_y, pinch_y - second_start_y, spread, factor)
+    }
+    if !used_stick && factor != 1.0 && (pinching || !native) && (!pinching || touch_mode != FPS_LIFT) {
         let zoom = fps_pinch_zoom(camera_zoom, factor)
         if zoom != camera_zoom {
             camera_zoom = zoom
@@ -848,13 +1168,26 @@ fn cap_viewer_frame(r: ref ui_renderer, v: ref view, left: f64, top: f64, width:
         reorder = true
         dirty = true
     }
-    if strafe != 0.0 || forward != 0.0 {
-        fps_step_move(cam_pos, cam_angles[0], strafe as f32, forward as f32, move_speed, dt as f32)
+    let lift = 0.0
+    if !native {
+        if view_is_key_pressed(v, KEY_E) { lift = lift + 1.0 }
+        if view_is_key_pressed(v, KEY_Q) { lift = lift - 1.0 }
+    }
+    if pinch_pointer != -1 && touch_mode == FPS_LIFT && pan_y != 0.0 && height > 0.0 {
+        cam_pos[1] = cam_pos[1] - ((pan_y / height) as f32) * move_speed
+        dirty = true
+    }
+    if strafe != 0.0 || forward != 0.0 || lift != 0.0 {
+        fps_fly(cam_pos, cam_angles, strafe as f32, forward as f32, lift, move_speed, dt as f32)
         dirty = true
     }
     if dirty {
         update_camera()
-        draw_model(orbit, model, model_n, reorder)
+        if voxel_buffer != 0ul {
+            draw_voxel(orbit, initial)
+        } else {
+            draw_model(orbit, model, model_n, reorder)
+        }
         dirty = false
         reorder = false
     }
@@ -879,6 +1212,9 @@ enum cap_action {
     library_rename,
     camera_choice,
     farm_done,
+    photo,
+    live_scan,
+    live_toggle,
 }
 
 enum cap_mode {
@@ -901,6 +1237,7 @@ enum cap_mode {
 fn cap_return_to_camera() {
     camera_review = false
     model = [f32](0)
+    voxel_release()
     model_n = 0
     model_file_path = ""
     last_capture_path = ""
@@ -917,6 +1254,7 @@ fn cap_return_to_camera() {
 fn cap_refresh_open_file() {
     if model_file_path != "" && os_file_size(model_file_path) < 0 {
         model = [f32](0)
+        voxel_release()
         model_n = 0
         model_file_path = ""
         view_path = [f32](0)
@@ -1000,7 +1338,7 @@ fn cap_handle_action(action: cap_action) {
         } else if os_write_file_bytes_atomic(destination, bytes, bytes.len) != 1 {
             status = "Cannot save Farm model. Check free space."
         } else {
-            status = `Farm completed · {model_n} splats`
+            status = "Farm completed."
         }
         return
     }
@@ -1034,10 +1372,21 @@ fn cap_handle_action(action: cap_action) {
         reset_viewer_input()
     } else if action == cap_action.camera {
         cap_return_to_camera()
-    } else if action == cap_action.scan {
+    } else if action == cap_action.live_toggle && recording && realtime_scan {
+        realtime_preview = !realtime_preview
+    } else if action == cap_action.photo && recording && !realtime_scan && !shutter {
+        shutter = true
+        status = "Hold still…"
+    } else if action == cap_action.scan || action == cap_action.live_scan {
         if recording || awaiting_permission {
             let had_frames = recording && frame_count > 0
+            let was_live = realtime_scan
             close_capture()
+            if training || training_pending { return }
+            if was_live && had_frames && frame_count == 1 && last_capture_path != "" {
+                status = "One frame saved. Scan two angles for a model."
+                return
+            }
             if !had_frames {
                 status = "No frames captured."
             } else if frame_count == 1 {
@@ -1045,7 +1394,10 @@ fn cap_handle_action(action: cap_action) {
             } else if last_capture_path != "" {
                 status = `{frame_count} keyframes saved. Tap Train.`
             }
-        } else if os_platform() == OS_PLATFORM_IOS { start_capture() } else { status = "Capture on iPhone. Open a .nsgs or .nscap file." }
+        } else if os_platform() == OS_PLATFORM_IOS {
+            realtime_scan = action == cap_action.live_scan
+            start_capture()
+        } else { status = "Capture on iPhone. Open a .nsgs or .nscap file." }
     } else if action == cap_action.open && !recording && !awaiting_permission {
         if os_platform() == OS_PLATFORM_IOS {
             picking = os_dialog_file_begin("Open .nsgs or .nscap", 0) == 1
@@ -1056,7 +1408,7 @@ fn cap_handle_action(action: cap_action) {
         }
     } else if action == cap_action.train || action == cap_action.detail {
         library_open = false
-        begin_training(action == cap_action.detail)
+        begin_training(action == cap_action.detail, action == cap_action.train)
     } else if action == cap_action.toggle_playback {
         if record_mode == RECORD_MODE_CAPTURE && video_count >= 2 {
             video_playing = !video_playing
@@ -1084,7 +1436,7 @@ fn cap_handle_action(action: cap_action) {
         record_mode = RECORD_MODE_MODEL
         reorder = true
         dirty = true
-        status = `{model_n} Gaussians. Use stick to walk or switch to Capture.`
+        status = `Model ready. Use stick to walk or switch to Capture.`
     } else if action == cap_action.reset && showing_model() {
         set_camera_from_pose(initial)
         reset_viewer_input()
@@ -1096,7 +1448,7 @@ fn cap_handle_action(action: cap_action) {
 fn cap_native_overlay(r: ref ui_renderer, surface: ref ui_rect, aspect: f64) {
     let atlas = 0
     let image_aspect = aspect
-    if showing_model() {
+    if showing_model() || (recording && realtime_preview && voxel_buffer != 0ul && !tracking_limited) {
         atlas = scene_atlas
     } else if room_camera_open && live_preview_ready {
         atlas = live_preview_atlas
@@ -1132,12 +1484,18 @@ fn cap_native_overlay(r: ref ui_renderer, surface: ref ui_rect, aspect: f64) {
         mode = cap_mode.permission
     } else if recording {
         mode = cap_mode.scanning
-        badge = `{frame_count} keyframes`
-        if lidar_frames > 0 { badge = `{frame_count} keyframes · LiDAR` }
+        badge = `{frame_count} photos`
+        if lidar_frames > 0 { badge = `{frame_count} photos · LiDAR` }
+        if realtime_scan {
+            let total_frames = live_part * LIVE_PART + frame_count
+            badge = `{total_frames} frames · {local_voxels.n} preview voxels`
+        }
         if tracking_limited { badge = "Tracking limited" }
     } else if training || training_pending {
         mode = cap_mode.training
-        if training && fit_epochs > 0 && fit_frames > 0 {
+        if training && training_voxel {
+            progress = live_progress(ref post, ref local_voxels)
+        } else if training && fit_epochs > 0 && fit_frames > 0 {
             let done = fit_epoch * fit_frames + fit_frame_cursor
             let total = fit_epochs * fit_frames
             progress = (done as f64) / (total as f64)
@@ -1224,8 +1582,8 @@ fn cap_frame(r: ref ui_renderer, widgets: ref ui_widgets, theme: ref ui_theme, v
     let live_preview = native && !library_open && !camera_review && model_n == 0 && !training && !training_pending
     if recording || live_preview {
         if ensure_room_camera() {
-            if native { update_live_preview(r) }
             poll_room_camera(!native || !live_preview_ready)
+            if native && room_camera_open { live_preview_ready = update_live_preview(r) }
         }
     } else {
         stop_room_camera()
@@ -1243,6 +1601,8 @@ fn cap_frame(r: ref ui_renderer, widgets: ref ui_widgets, theme: ref ui_theme, v
     if training_pending {
         training_pending = false
         launch_pending_training()
+    } else if training && training_voxel {
+        step_local_voxels()
     } else if training {
         let step_res = fit_step()
         if step_res < 0 {
@@ -1284,14 +1644,16 @@ fn cap_frame(r: ref ui_renderer, widgets: ref ui_widgets, theme: ref ui_theme, v
     ui_draw_text(r, pad, 13.0, "NS Capture", 20.0, 0xfff5f5f5u, 0)
     let badge = ""
     if recording {
-        badge = `{frame_count} keyframes`
-        if lidar_frames > 0 { badge = `{frame_count} keyframes · LiDAR` }
+        badge = `{frame_count} photos`
+        if lidar_frames > 0 { badge = `{frame_count} photos · LiDAR` }
     } else if training_pending {
         badge = "Seeding"
     } else if training {
         badge = `{fit_epoch + 1} / {fit_epochs}`
+        if training_voxel { badge = "Voxel" }
     } else if model_n > 0 {
         badge = `{model_n} splats`
+        if voxel_buffer != 0ul { badge = `{model_n} voxels` }
     } else if last_capture_frames > 0 {
         badge = `{last_capture_frames} frames`
     }
@@ -1374,7 +1736,11 @@ fn cap_frame(r: ref ui_renderer, widgets: ref ui_widgets, theme: ref ui_theme, v
         if cap_button(r, widgets, v, "capture", pad, controls, half, 40.0, label, true, !picking) {
             cap_handle_action(cap_action.scan)
         }
-        if cap_button(r, widgets, v, "import", pad + half + gap, controls, half, 40.0, "Open", false, !recording && !awaiting_permission && !picking) {
+        if recording {
+            if cap_button(r, widgets, v, "photo", pad + half + gap, controls, half, 40.0, "Photo", true, !shutter) {
+                cap_handle_action(cap_action.photo)
+            }
+        } else if cap_button(r, widgets, v, "import", pad + half + gap, controls, half, 40.0, "Open", false, !awaiting_permission && !picking) {
             cap_handle_action(cap_action.open)
         }
     }
@@ -1383,11 +1749,16 @@ fn cap_frame(r: ref ui_renderer, widgets: ref ui_widgets, theme: ref ui_theme, v
             let reset_width = w - pad * 2.0
             if paired && last_capture_frames >= 2 {
                 reset_width = third
-                if cap_button(r, widgets, v, "retrain", pad + third + gap, controls + 48.0, third, 36.0, "Retrain", true, !picking) {
-                    begin_training(false)
+                if cap_button(r, widgets, v, "retrain", pad + third + gap, controls + 48.0, third, 36.0, "Voxel", true, !picking) {
+                    begin_training(false, true)
                 }
-                if cap_button(r, widgets, v, "retrain_detail", pad + 2.0 * (third + gap), controls + 48.0, third, 36.0, "Retrain detail", false, !picking) {
-                    begin_training(true)
+                let half = (third - gap) * 0.5
+                let start = pad + 2.0 * (third + gap)
+                if cap_button(r, widgets, v, "retrain_detail", start, controls + 48.0, half, 36.0, "Detail", false, !picking) {
+                    begin_training(true, false)
+                }
+                if cap_button(r, widgets, v, "retrain_standard", start + half + gap, controls + 48.0, half, 36.0, "Standard", false, !picking) {
+                    begin_training(false, false)
                 }
             }
             if cap_button(r, widgets, v, "reset", pad, controls + 48.0, reset_width, 36.0, "Reset view", false, !picking) {
@@ -1404,11 +1775,16 @@ fn cap_frame(r: ref ui_renderer, widgets: ref ui_widgets, theme: ref ui_theme, v
                 if cap_button(r, widgets, v, "toggle_play", pad, controls + 48.0, third, 36.0, play_label, false, !picking) {
                     cap_handle_action(cap_action.toggle_playback)
                 }
-                if cap_button(r, widgets, v, "train", pad + third + gap, controls + 48.0, third, 36.0, "Train", true, !picking) {
+                if cap_button(r, widgets, v, "train", pad + third + gap, controls + 48.0, third, 36.0, "Voxel", true, !picking) {
                     cap_handle_action(cap_action.train)
                 }
-                if cap_button(r, widgets, v, "train_detail", pad + 2.0 * (third + gap), controls + 48.0, third, 36.0, "Train detail", false, !picking) {
-                    cap_handle_action(cap_action.detail)
+                let half = (third - gap) * 0.5
+                let start = pad + 2.0 * (third + gap)
+                if cap_button(r, widgets, v, "train_detail", start, controls + 48.0, half, 36.0, "Detail", false, !picking) {
+                    begin_training(true, false)
+                }
+                if cap_button(r, widgets, v, "train_standard", start + half + gap, controls + 48.0, half, 36.0, "Standard", false, !picking) {
+                    begin_training(false, false)
                 }
             }
         }

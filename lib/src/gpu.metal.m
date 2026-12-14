@@ -289,6 +289,7 @@ typedef struct gpu_mtl_pipeline_key {
     MTLPixelFormat colors[4];
     MTLPixelFormat depth;
     MTLPixelFormat stencil;
+    u32 sample_count;
 } gpu_mtl_pipeline_key;
 
 typedef struct gpu_mtl_pso_entry {
@@ -350,6 +351,7 @@ typedef struct gpu_texture_mtl {
     gpu_texture_type type;
     MTLResourceOptions resource_options;
     bool transient_render_target;
+    u32 sample_count;
 } gpu_texture_mtl;
 
 typedef struct gpu_sampler_mtl {
@@ -426,6 +428,7 @@ typedef struct gpu_state_mtl {
     MTLPixelFormat v2_pass_colors[4];
     MTLPixelFormat v2_pass_depth;
     MTLPixelFormat v2_pass_stencil;
+    u32 v2_pass_sample_count;
     // A screen pass always carries the screen depth plane (one pipeline
     // format for every screen pass); only a depth screen pass tests it.
     bool v2_pass_depth_test;
@@ -1067,12 +1070,33 @@ static bool mtl_block_format_supported(gpu_pixel_format format) {
     return false;
 }
 
+static MTLResourceOptions mtl_transient_resource_options(void) {
+    MTLResourceOptions resource_options = MTLResourceStorageModePrivate;
+#if TARGET_OS_SIMULATOR
+    // Simulator does not provide tile memory, even on an Apple GPU host.
+#elif TARGET_OS_IOS || TARGET_OS_TV || (defined(TARGET_OS_VISION) && TARGET_OS_VISION)
+    resource_options = MTLResourceStorageModeMemoryless;
+#elif TARGET_OS_OSX
+    if (@available(macOS 11.0, *)) {
+        if ([_state.device.device supportsFamily:MTLGPUFamilyApple1]) {
+            resource_options = MTLResourceStorageModeMemoryless;
+        }
+    }
+#endif
+    return resource_options;
+}
+
+static u32 mtl_alloc_texture_slot(void) {
+    u32 slot = 1;
+    while (slot < _state.texture_count && _state.textures[slot].texture) ++slot;
+    return slot < GPU_RESOURCE_POOL_SIZE ? slot : 0;
+}
+
 static u32 mtl_v2_texture_create(i32 width, i32 height, i32 depth_or_layers,
                                  i32 format, u32 usage, i32 mip_count, i32 kind, const char *name) {
     if (width <= 0 || height <= 0 || depth_or_layers <= 0) return 0;
-    u32 slot = 1;
-    while (slot < _state.texture_count && _state.textures[slot].texture) ++slot;
-    if (slot >= GPU_RESOURCE_POOL_SIZE) return 0;
+    u32 slot = mtl_alloc_texture_slot();
+    if (!slot) return 0;
     MTLPixelFormat pixel_format = _mtl_pixel_format((gpu_pixel_format)format);
     if (pixel_format == MTLPixelFormatInvalid) return 0;
     // Apple2 and Mac2 can sample this format but lack compute texture writes.
@@ -1103,17 +1127,7 @@ static u32 mtl_v2_texture_create(i32 width, i32 height, i32 depth_or_layers,
                                              ? MTLResourceStorageModePrivate
                                              : MTLResourceStorageModeShared;
     if (transient_render_target) {
-#if TARGET_OS_SIMULATOR
-        // Simulator does not provide tile memory, even on an Apple GPU host.
-#elif TARGET_OS_IOS || TARGET_OS_TV || (defined(TARGET_OS_VISION) && TARGET_OS_VISION)
-        resource_options = MTLResourceStorageModeMemoryless;
-#elif TARGET_OS_OSX
-        if (@available(macOS 11.0, *)) {
-            if ([_state.device.device supportsFamily:MTLGPUFamilyApple1]) {
-                resource_options = MTLResourceStorageModeMemoryless;
-            }
-        }
-#endif
+        resource_options = mtl_transient_resource_options();
     }
     // Block-compressed pictures live in private storage on every Apple GPU,
     // filled by a blit (mtl_v2_texture_upload_private). The GPU lays the
@@ -1148,6 +1162,52 @@ static u32 mtl_v2_texture_create(i32 width, i32 height, i32 depth_or_layers,
         .type = (gpu_texture_type)kind,
         .resource_options = resource_options,
         .transient_render_target = transient_render_target,
+        .sample_count = 1,
+    };
+    return slot;
+}
+
+static u32 mtl_v2_texture_create_msaa(i32 width, i32 height, i32 format,
+                                      i32 sample_count, const char *name) {
+    if (width <= 0 || height <= 0 || !name || !name[0]) return 0;
+    if (sample_count != 1 && sample_count != 2 && sample_count != 4) return 0;
+    if (sample_count == 1) {
+        return mtl_v2_texture_create(width, height, 1, format, TEXTURE_USAGE_RENDER_TARGET, 1, TEXTURE_2D, name);
+    }
+    if (mtl_block_compressed((gpu_pixel_format)format)) return 0;
+    MTLPixelFormat pixel_format = _mtl_pixel_format((gpu_pixel_format)format);
+    if (pixel_format == MTLPixelFormatInvalid) return 0;
+    if (![_state.device.device supportsTextureSampleCount:(NSUInteger)sample_count]) return 0;
+    u32 slot = mtl_alloc_texture_slot();
+    if (!slot) return 0;
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor new];
+    desc.textureType = MTLTextureType2DMultisample;
+    desc.pixelFormat = pixel_format;
+    desc.width = (NSUInteger)width;
+    desc.height = (NSUInteger)height;
+    desc.mipmapLevelCount = 1;
+    desc.arrayLength = 1;
+    desc.sampleCount = (NSUInteger)sample_count;
+    MTLResourceOptions resource_options = mtl_transient_resource_options();
+    desc.resourceOptions = resource_options;
+    desc.usage = MTLTextureUsageRenderTarget;
+    id<MTLTexture> texture = [_state.device.device newTextureWithDescriptor:desc];
+#ifndef ENABLE_ARC
+    [desc release];
+#endif
+    if (!texture) return 0;
+    texture.label = [NSString stringWithUTF8String:name];
+    if (slot == _state.texture_count) ++_state.texture_count;
+    _state.textures[slot] = (gpu_texture_mtl){
+        .texture = texture,
+        .width = (NSUInteger)width,
+        .height = (NSUInteger)height,
+        .depth = 1,
+        .format = (gpu_pixel_format)format,
+        .type = TEXTURE_2D,
+        .resource_options = resource_options,
+        .transient_render_target = true,
+        .sample_count = (u32)sample_count,
     };
     return slot;
 }
@@ -1581,6 +1641,7 @@ static void mtl_v2_pass_begin(const char *label,
     memset(_state.v2_pass_colors, 0, sizeof(_state.v2_pass_colors));
     _state.v2_pass_depth = MTLPixelFormatInvalid;
     _state.v2_pass_stencil = MTLPixelFormatInvalid;
+    _state.v2_pass_sample_count = 1;
     _state.v2_pass_depth_test = true;
     for (u32 i = 0; i < 4; ++i) {
         if (!colors[i] || colors[i] >= _state.texture_count) continue;
@@ -1603,6 +1664,58 @@ static void mtl_v2_pass_begin(const char *label,
         desc.depthAttachment.clearDepth = depth_clear;
         _state.v2_pass_depth = _mtl_pixel_format(texture->format);
     }
+    _state.cmd_encoder = [_state.cmd_buffer renderCommandEncoderWithDescriptor:desc];
+    mtl_v2_label_encoder(_state.cmd_encoder, label);
+}
+
+static void mtl_v2_pass_begin_msaa(const char *label,
+                                   u32 color_msaa, u32 color_resolve, u32 depth_msaa,
+                                   u32 load_flags, gpu_color clear, f32 depth_clear) {
+    mtl_v2_ensure_frame();
+    if (_state.blit_encoder) mtl_v2_mem_copy_end();
+    if (_state.cmd_buffer == nil || _state.cmd_encoder != nil) return;
+    if (!color_msaa || color_msaa >= _state.texture_count ||
+        !color_resolve || color_resolve >= _state.texture_count) return;
+    gpu_texture_mtl *msaa = &_state.textures[color_msaa];
+    gpu_texture_mtl *resolve = &_state.textures[color_resolve];
+    if (!msaa->texture || !resolve->texture) return;
+    if (msaa->sample_count <= 1 || resolve->sample_count != 1) return;
+    if (msaa->width != resolve->width || msaa->height != resolve->height ||
+        msaa->format != resolve->format) return;
+    gpu_texture_mtl *depth = NULL;
+    if (depth_msaa) {
+        if (depth_msaa >= _state.texture_count) return;
+        depth = &_state.textures[depth_msaa];
+        if (!depth->texture || depth->sample_count != msaa->sample_count ||
+            depth->width != msaa->width || depth->height != msaa->height) return;
+    }
+
+    MTLRenderPassDescriptor *desc = [MTLRenderPassDescriptor renderPassDescriptor];
+    memset(_state.v2_pass_colors, 0, sizeof(_state.v2_pass_colors));
+    _state.v2_pass_colors[0] = _mtl_pixel_format(msaa->format);
+    _state.v2_pass_depth = MTLPixelFormatInvalid;
+    _state.v2_pass_stencil = MTLPixelFormatInvalid;
+    _state.v2_pass_sample_count = msaa->sample_count;
+    _state.v2_pass_depth_test = true;
+
+    desc.colorAttachments[0].texture = msaa->texture;
+    desc.colorAttachments[0].resolveTexture = resolve->texture;
+    desc.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+    desc.colorAttachments[0].loadAction = (((load_flags >> GPU_PASS_COLOR0_SHIFT) & GPU_PASS_LOAD_MASK) == LOAD_ACTION_DONTCARE)
+                                             ? MTLLoadActionDontCare
+                                             : MTLLoadActionClear;
+    desc.colorAttachments[0].clearColor = MTLClearColorMake(clear.r, clear.g, clear.b, clear.a);
+
+    if (depth) {
+        desc.depthAttachment.texture = depth->texture;
+        desc.depthAttachment.storeAction = MTLStoreActionDontCare;
+        desc.depthAttachment.loadAction = (((load_flags >> GPU_PASS_DEPTH_SHIFT) & GPU_PASS_LOAD_MASK) == LOAD_ACTION_DONTCARE)
+                                              ? MTLLoadActionDontCare
+                                              : MTLLoadActionClear;
+        desc.depthAttachment.clearDepth = depth_clear;
+        _state.v2_pass_depth = _mtl_pixel_format(depth->format);
+    }
+
     _state.cmd_encoder = [_state.cmd_buffer renderCommandEncoderWithDescriptor:desc];
     mtl_v2_label_encoder(_state.cmd_encoder, label);
 }
@@ -1643,6 +1756,7 @@ static void mtl_v2_screen_pass_begin(const char *label, gpu_color clear, ns_bool
     _state.v2_pass_colors[0] = screen.pixelFormat;
     _state.v2_pass_depth = MTLPixelFormatInvalid;
     _state.v2_pass_stencil = MTLPixelFormatInvalid;
+    _state.v2_pass_sample_count = screen.sampleCount > 1 ? (u32)screen.sampleCount : 1;
     _state.v2_pass_depth_test = depth;
     // The immersive eye targets come from the compositor with their own depth
     // and no stencil plane, so stencil states draw unmasked there.
@@ -1806,12 +1920,14 @@ static id<MTLRenderPipelineState> mtl_v2_ensure_pipeline(gpu_shader_mtl *shader)
     memcpy(key.colors, _state.v2_pass_colors, sizeof(key.colors));
     key.depth = _state.v2_pass_depth;
     key.stencil = _state.v2_pass_stencil;
+    key.sample_count = _state.v2_pass_sample_count > 1 ? _state.v2_pass_sample_count : 1;
     for (u32 i = 0; i < shader->v2_pso_count; ++i) {
         if (memcmp(&shader->v2_psos[i].key, &key, sizeof(key)) == 0) return shader->v2_psos[i].pso;
     }
     MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
     desc.vertexFunction = shader->vertex_func;
     desc.fragmentFunction = shader->fragment_func;
+    desc.rasterSampleCount = (NSUInteger)key.sample_count;
     for (u32 i = 0; i < 4; ++i) {
         desc.colorAttachments[i].pixelFormat = _state.v2_pass_colors[i];
         desc.colorAttachments[i].writeMask = (MTLColorWriteMask)_state.v2_render_state.color_mask;
@@ -2298,6 +2414,7 @@ static const gpu_v2_ops _mtl_v2_ops = {
     .mem_copy = mtl_v2_mem_copy,
     .mem_copy_end = mtl_v2_mem_copy_end,
     .texture_create = mtl_v2_texture_create,
+    .texture_create_msaa = mtl_v2_texture_create_msaa,
     .texture_upload = mtl_v2_texture_upload,
     .texture_destroy = mtl_v2_texture_destroy,
     .sampler_create = mtl_v2_sampler_create,
@@ -2306,6 +2423,7 @@ static const gpu_v2_ops _mtl_v2_ops = {
     .shader_compute_create = mtl_v2_shader_compute_create,
     .shader_destroy = mtl_v2_shader_destroy,
     .pass_begin = mtl_v2_pass_begin,
+    .pass_begin_msaa = mtl_v2_pass_begin_msaa,
     .screen_pass_begin = mtl_v2_screen_pass_begin,
     .pass_end = mtl_v2_pass_end,
     .set_shader = mtl_v2_set_shader,

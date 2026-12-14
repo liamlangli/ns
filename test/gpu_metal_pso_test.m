@@ -18,6 +18,7 @@ static void test_pass(MTLPixelFormat color, MTLPixelFormat depth) {
     _state.v2_pass_colors[0] = color;
     _state.v2_pass_depth = depth;
     _state.v2_pass_stencil = MTLPixelFormatInvalid;
+    _state.v2_pass_sample_count = 1;
 }
 
 int main(void) {
@@ -86,6 +87,21 @@ int main(void) {
         }
         assert(shader->v2_pso_count == GPU_MTL_PSO_SLOTS);
         assert(mtl_v2_ensure_pipeline(shader) == last);
+
+        // 4x MSAA pass selects and caches a distinct multisampled PSO, and
+        // transient MSAA textures use 4x sample count.
+        _state.texture_count = 1;
+        u32 msaa_tex = mtl_v2_texture_create_msaa(16, 16, PIXELFORMAT_RGBA8, 4, "test msaa");
+        assert(msaa_tex != 0 && _state.textures[msaa_tex].sample_count == 4 &&
+               _state.textures[msaa_tex].transient_render_target &&
+               _state.textures[msaa_tex].texture.sampleCount == 4);
+        mtl_v2_texture_destroy(msaa_tex);
+
+        _state.v2_render_state = opaque;
+        test_pass(MTLPixelFormatRGBA16Float, MTLPixelFormatDepth32Float);
+        _state.v2_pass_sample_count = 4;
+        id<MTLRenderPipelineState> msaa_pso = mtl_v2_ensure_pipeline(shader);
+        assert(msaa_pso && msaa_pso != main_pso && mtl_v2_ensure_pipeline(shader) == msaa_pso);
 
         mtl_v2_shader_destroy(shader_id);
         assert(shader->v2_pso_count == 0);

@@ -45,14 +45,14 @@ actor FarmQueue {
         try JSONEncoder().encode(jobs).write(to: root.appendingPathComponent("queue.json"), options: .atomic)
     }
 
-    func submit(_ data: Data, name: String, detail: Bool) throws -> FarmJob {
+    func submit(_ data: Data, name: String, detail: Bool, voxel: Bool) throws -> FarmJob {
         guard jobs.count < 500, jobs.filter({ $0.state == .queued }).count < 32 else {
             throw FarmError("Queue full. Remove old tasks or wait for training to finish.")
         }
-        guard ["CAP1","CAP2","CAP3","CAP4"].contains(String(decoding: data.prefix(4), as: UTF8.self)),
+        guard ["CAP1","CAP2","CAP3","CAP4","CAP5"].contains(String(decoding: data.prefix(4), as: UTF8.self)),
               !name.isEmpty, name.utf8.count <= 255, !name.contains("/"), !name.hasPrefix("."),
               name.rangeOfCharacter(from: .controlCharacters) == nil else { throw FarmError("Invalid scan.") }
-        let job = FarmJob(id: UUID(), name: name, detail: detail, created: Date(), digest: Data(SHA256.hash(data: data)))
+        let job = FarmJob(id: UUID(), name: name, detail: detail, voxel: voxel, created: Date(), digest: Data(SHA256.hash(data: data)))
         let folder = dir(job.id)
         try fm.createDirectory(at: folder, withIntermediateDirectories: false)
         do {
@@ -89,7 +89,8 @@ actor FarmQueue {
             var env = ["NS_ARG0": folder.appendingPathComponent("input.nscap").path,
                        "NS_ARG1": folder.appendingPathComponent("output.nsgs").path,
                        "NS_CAP_PROGRESS": progress.path]
-            if jobs[i].detail { env["NS_ARG2"] = "--detail" }
+            if jobs[i].voxel == true { env["NS_ARG2"] = "--voxel" }
+            else { env["NS_ARG2"] = jobs[i].detail ? "--detail" : "--standard" }
             task.environment = env
             task.terminationHandler = { process in
                 Task { await self.finished(id, status: process.terminationStatus) }
@@ -125,6 +126,11 @@ actor FarmQueue {
         }
         do {
             try save()
+            if jobs[i].state == .failed {
+                // Keep the scan for reproduction until the user removes the job.
+                try? fm.removeItem(at: folder.appendingPathComponent("output.nsgs"))
+                return
+            }
             try? fm.removeItem(at: folder.appendingPathComponent("input.nscap"))
             try? fm.removeItem(at: folder.appendingPathComponent("progress"))
             if jobs[i].state != .ready { try? fm.removeItem(at: folder) }
@@ -160,12 +166,12 @@ func serve(_ link: FarmLink, store: FarmQueue) async throws {
     switch request.action {
     case .list:
         try await link.sendJSON(FarmReply(jobs: store.list()))
-    case .submit:
+    case .submit, .submitVoxel:
         guard let size = request.size, (8...FarmProtocol.maxCapture).contains(size), let name = request.name else {
             throw FarmError("Invalid submission.")
         }
         let data = try await link.read(size)
-        let job = try await store.submit(data, name: name, detail: request.detail ?? false)
+        let job = try await store.submit(data, name: name, detail: request.detail ?? false, voxel: request.action == .submitVoxel)
         try await link.sendJSON(FarmReply(jobs: [job]))
     case .cancel, .remove:
         guard let id = request.id else { throw FarmError("Missing job ID.") }
@@ -175,7 +181,12 @@ func serve(_ link: FarmLink, store: FarmQueue) async throws {
         guard let id = request.id else { throw FarmError("Missing job ID.") }
         let model = try await store.model(id)
         try await link.sendJSON(FarmReply(size: model.count))
-        try await link.send(model)
+        // contentProcessed only confirms local buffering. Keep TLS open until
+        // the client closes after reading the entire model (bounded by deadline).
+        for start in stride(from: 0, to: model.count, by: 262144) {
+            try await link.send(model.subdata(in: start..<min(start + 262144, model.count)))
+        }
+        _ = try? await link.read(1)
     }
 }
 

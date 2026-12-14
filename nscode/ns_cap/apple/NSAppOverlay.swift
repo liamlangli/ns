@@ -7,7 +7,7 @@ enum FarmProtocol {
     static let service = "_nscapfarm._tcp"
     static let port: UInt16 = 9644
     static let hello: UInt32 = 0x4e534632 // NSF2
-    static let maxCapture = 8 + 120 * (68 + 448 * 448 * 3 + 8192)
+    static let maxCapture = 8 + 120 * (68 + 1024 * 1024 * 3 + 8192)
     static let maxModel = 76 + 262144 * 96 + 120 * 68
 
     static func parameters(_ code: String) -> NWParameters {
@@ -25,6 +25,10 @@ enum FarmProtocol {
     }
 }
 
+struct FarmDisconnect: LocalizedError {
+    var errorDescription: String? { "Farm disconnected before the transfer finished." }
+}
+
 struct FarmError: LocalizedError {
     let message: String
     init(_ message: String) { self.message = message }
@@ -37,9 +41,7 @@ final class FarmLink: Sendable {
     let connection: NWConnection
     init(_ connection: NWConnection) {
         self.connection = connection
-        connection.stateUpdateHandler = { [weak connection] state in
-            if case .waiting = state { connection?.cancel() }
-        }
+        // Bonjour may briefly wait for a route. The I/O deadline bounds it.
         connection.start(queue: .global(qos: .userInitiated))
     }
 
@@ -75,7 +77,7 @@ final class FarmLink: Sendable {
                     data, _, _, error in
                     if let data, !data.isEmpty { c.resume(returning: data) }
                     else if let error { c.resume(throwing: error) }
-                    else { c.resume(throwing: FarmError("Farm disconnected. Check the address and pairing code.")) }
+                    else { c.resume(throwing: FarmDisconnect()) }
                 }
             }
             result.append(chunk)
@@ -137,6 +139,7 @@ struct FarmJob: Codable, Identifiable, Sendable {
     let id: UUID
     let name: String
     let detail: Bool
+    var voxel: Bool?
     let created: Date
     let digest: Data
     var state: State = .queued
@@ -145,7 +148,7 @@ struct FarmJob: Codable, Identifiable, Sendable {
 }
 
 struct FarmCommand: Codable, Sendable {
-    enum Action: String, Codable { case submit, list, claim, cancel, remove }
+    enum Action: String, Codable { case submit, submitVoxel, list, claim, cancel, remove }
     let action: Action
     var id: UUID?
     var name: String?
@@ -171,7 +174,7 @@ private enum CaptureMode: Int32 {
 
 private enum CaptureAction: Int32 {
     case scan = 1, open, train, detail, cancel, togglePlayback, showCapture, showModel
-    case reset, libraryShow, libraryClose, librarySelect, camera, libraryRename, cameraChoice, farmDone
+    case reset, libraryShow, libraryClose, librarySelect, camera, libraryRename, cameraChoice, farmDone, photo, liveScan, liveToggle
 }
 
 private enum RoomCameraChoice: Int32, CaseIterable {
@@ -336,7 +339,6 @@ private struct FarmSheet: View {
         self.finish = finish
         let saved = UserDefaults.standard.string(forKey: "farm.destination") ?? ""
         let paired = !saved.isEmpty && FarmPairing.load(saved).count == 16
-        _remote = State(initialValue: request.capture == nil || UserDefaults.standard.bool(forKey: "farm.useRemote"))
         _editing = State(initialValue: !paired)
         if paired, let data = UserDefaults.standard.data(forKey: "farm.jobs.\(saved)"),
            let cached = try? JSONDecoder().decode([FarmJob].self, from: data) {
@@ -346,8 +348,12 @@ private struct FarmSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @StateObject private var browser = FarmBrowser()
-    @State private var detail = false
-    @State private var remote = false
+    private var multipleParts: Bool {
+        guard let url = request.capture, url.lastPathComponent.hasSuffix("-live.nscap") else { return false }
+        return FileManager.default.fileExists(atPath: url.deletingPathExtension().path + "-part2.nscap")
+    }
+
+    @State private var trainingMode = 2
     @State private var manual = false
     @State private var name = ""
     @State private var host = ""
@@ -382,7 +388,7 @@ private struct FarmSheet: View {
     }
     private var savedID: String { UserDefaults.standard.string(forKey: "farm.destination") ?? "" }
     private var hasSaved: Bool { !savedID.isEmpty && FarmPairing.load(savedID).count == 16 }
-    private var showsQueue: Bool { remote && hasSaved && !editing }
+    private var showsQueue: Bool { hasSaved && !editing }
     private var pollKey: String { showsQueue ? savedID : "" }
     private var farmLabel: String {
         if savedID.hasPrefix("service:") { return String(savedID.dropFirst(8)) }
@@ -419,7 +425,7 @@ private struct FarmSheet: View {
 
     private func describe(_ error: Error) -> String {
         if error is FarmError { return error.localizedDescription }
-        return error.localizedDescription + " Check the Farm and pairing code."
+        return error.localizedDescription
     }
 
     var body: some View {
@@ -434,66 +440,61 @@ private struct FarmSheet: View {
                     }
                 }
                 if request.capture != nil {
-                    Section("Train on") {
-                        Picker("Destination", selection: $remote) {
-                            Text("This iPhone").tag(false)
-                            Text("Train Farm").tag(true)
+                    Section("Training mode") {
+                        Picker("Mode", selection: $trainingMode) {
+                            Text("Standard").tag(0)
+                            Text("Detail").tag(1)
+                            Text("Voxel").tag(2)
                         }
                         .pickerStyle(.segmented)
                         .disabled(transferring)
-                        Picker("Quality", selection: $detail) {
-                            Text("Standard").tag(false)
-                            Text("Detail").tag(true)
+                        if trainingMode == 2 {
+                            Button {
+                                finish(.train, nil)
+                            } label: {
+                                Label(request.replacing ? "Retrain on iPhone" : "Train on iPhone", systemImage: "iphone")
+                            }
+                            .disabled(transferring)
+                            Text(multipleParts
+                             ? "All numbered parts train together on iPhone. Keep the app open and the files together. The Farm accepts one recording at a time."
+                             : "Uses this scan’s depth data. Keep the app open. A successful run replaces the matching model and keeps the scan.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
                         }
-                        .pickerStyle(.segmented)
-                        .disabled(transferring)
                     }
                 }
-                if remote {
-                    if editing || !hasSaved {
-                        destinations
-                        Section {
-                            Button("Save Farm") { saveFarm() }
-                                .disabled(transferring || endpoint == nil || normalizedCode.count != 16)
-                            if hasSaved {
-                                Button("Keep saved Farm") {
-                                    restoreSavedFields()
-                                    editing = false
-                                }
-                                .disabled(transferring)
-                            }
-                        }
-                    } else {
-                        Section {
-                            LabeledContent("Farm", value: farmLabel)
-                            Button("Change") { editing = true }
-                                .disabled(transferring)
-                        }
-                        if let capture = request.capture {
-                            Section {
-                                Button(request.replacing ? "Add retrain to queue" : "Add to queue") {
-                                    sendScan(capture)
-                                }
-                                .disabled(transferring)
-                            } footer: {
-                                Text(request.replacing
-                                     ? "The scan trains on the Mac. This iPhone's model changes only when you claim that task."
-                                     : "The scan trains on the Mac. Leave whenever you want, then claim it here when it is ready.")
-                            }
-                        }
-                        queueSection
-                    }
-                } else if request.capture != nil {
+                if editing || !hasSaved {
+                    destinations
                     Section {
-                        Button(request.replacing ? "Retrain" : "Start training") {
-                            finish(detail ? .detail : .train, nil)
-                        }
-                        .disabled(transferring)
-                    } footer: {
-                        if request.replacing {
-                            Text("The current model is replaced only after a successful training run.")
+                        Button("Save Farm") { saveFarm() }
+                            .disabled(transferring || endpoint == nil || normalizedCode.count != 16)
+                        if hasSaved {
+                            Button("Keep saved Farm") {
+                                restoreSavedFields()
+                                editing = false
+                            }
+                            .disabled(transferring)
                         }
                     }
+                } else {
+                    Section {
+                        LabeledContent("Farm", value: farmLabel)
+                        Button("Change") { editing = true }
+                            .disabled(transferring)
+                    }
+                    if let capture = request.capture {
+                        Section {
+                            Button(request.replacing ? "Retrain on Mac" : "Train on Mac") {
+                                sendScan(capture)
+                            }
+                            .disabled(transferring)
+                        } footer: {
+                            Text(request.replacing
+                                 ? "The scan trains on the Mac. This iPhone's model changes only when you claim that task."
+                                 : "The scan trains on the Mac. Leave whenever you want, then claim it here when it is ready.")
+                        }
+                    }
+                    queueSection
                 }
                 if !failure.isEmpty {
                     Text(failure).foregroundStyle(.red)
@@ -525,7 +526,6 @@ private struct FarmSheet: View {
         .interactiveDismissDisabled(transferring)
         .onAppear {
             restoreSavedFields()
-            remote = request.capture == nil || UserDefaults.standard.bool(forKey: "farm.useRemote")
             editing = !hasSaved
             awakeBefore = UIApplication.shared.isIdleTimerDisabled
         }
@@ -634,7 +634,7 @@ private struct FarmSheet: View {
     }
 
     private func queueCaption(_ item: FarmJob) -> String {
-        let quality = item.detail ? "Detail" : "Standard"
+        let quality = item.voxel == true ? "Voxel" : (item.detail ? "Detail" : "Standard")
         let when = Self.relativeTime.localizedString(for: item.created, relativeTo: Date())
         switch item.state {
         case .queued:
@@ -762,7 +762,6 @@ private struct FarmSheet: View {
     private func saveFarm() {
         do {
             try FarmPairing.save(id, normalizedCode)
-            UserDefaults.standard.set(true, forKey: "farm.useRemote")
             editing = false
             failure = ""
             refreshed = false
@@ -773,7 +772,7 @@ private struct FarmSheet: View {
         }
     }
 
-    private func beginTransfer(_ label: String, _ work: @escaping @Sendable (FarmLink) async throws -> Void) {
+    private func beginTransfer(_ label: String, retries: Int = 0, _ work: @escaping @Sendable (FarmLink) async throws -> Void) {
         guard let session = openSaved() else {
             failure = "Save a Farm first."
             return
@@ -787,16 +786,35 @@ private struct FarmSheet: View {
         transferTask = Task {
             await withTaskCancellationHandler {
                 defer {
-                    session.connection.cancel()
+                    link?.connection.cancel()
                     transferring = false
                     UIApplication.shared.isIdleTimerDisabled = awakeBefore
                     transferTask = nil
                     link = nil
                 }
-                do {
-                    try await work(session)
-                } catch {
-                    if !Task.isCancelled { failure = describe(error) }
+                var current = session
+                for attempt in 0...retries {
+                    do {
+                        try Task.checkCancellation()
+                        try await work(current)
+                        return
+                    } catch {
+                        current.connection.cancel()
+                        guard !Task.isCancelled else { return }
+                        guard attempt < retries, error is NWError || error is FarmDisconnect else {
+                            failure = describe(error)
+                            return
+                        }
+                        stage = "Reconnecting… (\(attempt + 1)/\(retries))"
+                        fraction = 0
+                        do { try await Task.sleep(nanoseconds: 600_000_000) } catch { return }
+                        guard let next = openSaved() else {
+                            failure = "Saved Farm is unavailable."
+                            return
+                        }
+                        current = next
+                        link = next
+                    }
                 }
             } onCancel: {
                 session.connection.cancel()
@@ -805,25 +823,29 @@ private struct FarmSheet: View {
     }
 
     private func sendScan(_ capture: URL) {
+        if multipleParts {
+            failure = "This scan spans multiple files. Choose Voxel and train on iPhone to include all parts."
+            return
+        }
         let stem = capture.deletingPathExtension().lastPathComponent
         guard isSafeStem(stem) else {
             failure = "This scan's name can't be sent to the Farm."
             return
         }
-        let precise = detail
+        let precise = trainingMode == 1
+        let voxel = trainingMode == 2
         beginTransfer("Sending scan…") { session in
             let data = try await Task.detached(priority: .userInitiated) {
                 try Data(contentsOf: capture, options: .mappedIfSafe)
             }.value
             let reply = try await session.request(
-                FarmCommand(action: .submit, name: stem, detail: precise, size: data.count),
+                FarmCommand(action: voxel ? .submitVoxel : .submit, name: stem, detail: precise, size: data.count),
                 upload: data
             ) { value in
                 Task { @MainActor in fraction = value }
             }
             guard let accepted = reply.jobs.first else { throw FarmError("Farm did not accept the scan.") }
             await MainActor.run {
-                UserDefaults.standard.set(true, forKey: "farm.useRemote")
                 jobs.removeAll { $0.id == accepted.id }
                 jobs.insert(accepted, at: 0)
                 storeCachedJobs()
@@ -838,7 +860,7 @@ private struct FarmSheet: View {
             return
         }
         let stem = item.name
-        beginTransfer("Claiming \(stem)…") { session in
+        beginTransfer("Claiming \(stem)…", retries: 2) { session in
             let data = try await session.download(item) { value in
                 Task { @MainActor in fraction = value }
             }
@@ -916,6 +938,8 @@ private func publishCaptureControls(
 
 private struct NSAppOverlay: View {
     @ObservedObject private var controls = CaptureControls.shared
+    @State private var liveScan = true
+    @State private var voxelPreview = false
     @State private var showingLibrary = false
     @State private var farmRequest: FarmRequest?
     @State private var pendingAction = CaptureAction.libraryClose
@@ -1029,6 +1053,15 @@ private struct NSAppOverlay: View {
             if !showsTopStatus {
                 statusPanel
             }
+            if mode == .idle {
+                Picker("Capture mode", selection: $liveScan) {
+                    Text("Live").tag(true)
+                    Text("Photo").tag(false)
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 240)
+                .modifier(CaptureGlassPanel(shape: Capsule()))
+            }
             cameraChoices
             actions
         }
@@ -1094,7 +1127,21 @@ private struct NSAppOverlay: View {
         case .permission:
             action("Cancel", "xmark", .scan)
         case .scanning:
-            action("Stop", "stop.fill", .scan, prominent: true, tint: .red)
+            HStack(spacing: 16) {
+                action("Stop", "stop.fill", .scan, tint: .red)
+                if liveScan {
+                    Button {
+                        voxelPreview.toggle()
+                        view_overlay_send_action(CaptureAction.liveToggle.rawValue)
+                    } label: {
+                        Label(voxelPreview ? "Camera" : "Voxel", systemImage: voxelPreview ? "camera" : "cube")
+                            .font(.body.weight(.semibold)).frame(minHeight: 34)
+                    }
+                    .modifier(CaptureGlassButton(prominent: true))
+                } else {
+                    action("Photo", "camera.fill", .photo, prominent: true)
+                }
+            }
         case .training:
             action("Cancel training", "xmark", .cancel)
         case .capturePlaying, .capturePaused, .recordCapturePlaying, .recordCapturePaused,
@@ -1111,7 +1158,8 @@ private struct NSAppOverlay: View {
         case .idle:
             HStack(spacing: 12) {
                 libraryButton
-                action("Scan room", "viewfinder", .scan, prominent: true)
+                action(liveScan ? "Start live" : "Scan room", "viewfinder", liveScan ? .liveScan : .scan, prominent: true)
+                    .onAppear { voxelPreview = false }
                 farmButton("Train Farm", "desktopcomputer", settings: true)
             }
         case .opening:
@@ -1151,9 +1199,6 @@ private struct NSAppOverlay: View {
         if let value = pendingValue {
             value.withCString { view_overlay_send_value(CaptureAction.farmDone.rawValue, $0) }
         } else {
-            if pendingAction == .train || pendingAction == .detail {
-                UserDefaults.standard.set(false, forKey: "farm.useRemote")
-            }
             view_overlay_send_action(pendingAction.rawValue)
         }
         pendingAction = .libraryClose
@@ -1282,13 +1327,18 @@ private struct InspectedFile: Sendable {
         let count = header.withUnsafeBytes { Int(UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self))) }
         let kind: Kind
         switch magic {
-        case "CAP1", "CAP2", "CAP3", "CAP4":
-            let side = magic == "CAP1" ? 64 : (magic == "CAP4" ? 448 : 384)
-            let room = magic == "CAP3" || magic == "CAP4"
+        case "CAP1", "CAP2", "CAP3", "CAP4", "CAP5":
+            let side = magic == "CAP5" ? 1024 : (magic == "CAP4" ? 448 : (magic == "CAP1" ? 64 : 384))
+            let room = magic == "CAP3" || magic == "CAP4" || magic == "CAP5"
             let frameBytes = 64 + side * side * 3 + (room ? 4 + 64 * 64 * 2 : 0)
             guard ext == "nscap", (1...(room ? 120 : 48)).contains(count),
                   size == 8 + count * frameBytes else { throw CaptureImportError.invalidFile }
             kind = .scan(side: side)
+        case "NVX1", "NVX2", "NVX3", "NVX4":
+            guard ext == "nsgs", (1...1_048_576).contains(count), size == 72 + 8 * count else {
+                throw CaptureImportError.invalidFile
+            }
+            kind = .model(stride: 8, side: 384)
         case "NGS1", "NGS2", "NGS3", "NGS4":
             let stride = magic == "NGS1" || magic == "NGS2" ? 32 : 96
             guard ext == "nsgs", (1...262_144).contains(count) else { throw CaptureImportError.invalidFile }
@@ -1478,7 +1528,22 @@ private struct CaptureLibraryEntry: Identifiable, Sendable {
             for index in 0..<count {
                 if Task.isCancelled { break }
                 let at = 72 + index * stride
-                let point = SIMD3(float(at), float(at + 4), float(at + 8)) - eye
+                let point: SIMD3<Float>
+                if stride == 8 {
+                    let key = UInt32(littleEndian: source.loadUnaligned(fromByteOffset: at, as: UInt32.self))
+                    if source[3] != 49 { // NVX2–4
+                        let level = source[3] == 52 ? min(Int(source[79] >> 1), 24) : 0
+                        let cell: Float = source[3] == 50 ? 0.01 : 0.008 * Float(1 << level)
+                        let address = UInt64(key) | (UInt64(source[at + 7] & 1) << 32)
+                        func coord(_ shift: Int) -> Float { (Float((address >> shift) & 2047) - 1023.5) * cell }
+                        point = SIMD3(coord(0), coord(11), coord(22))
+                    } else {
+                        func coord(_ shift: Int) -> Float { (Float((key >> shift) & 511) - 255.5) * 0.05 }
+                        point = SIMD3(coord(0), coord(9), coord(18))
+                    }
+                } else {
+                    point = SIMD3(float(at), float(at + 4), float(at + 8)) - eye
+                }
                 let depth = -dot(point, back)
                 guard depth.isFinite, depth > 0.04 else { continue }
                 let x = (camera[14] + camera[12] * dot(point, right) / depth) * scale
@@ -1492,6 +1557,10 @@ private struct CaptureLibraryEntry: Identifiable, Sendable {
                         guard depth < depths[pixel] else { continue }
                         depths[pixel] = depth
                         for channel in 0..<3 {
+                            if stride == 8 {
+                                rgb[pixel * 3 + channel] = source[at + 4 + channel]
+                                continue
+                            }
                             let value = float(color + 4 * channel)
                             if value.isFinite { rgb[pixel * 3 + channel] = UInt8(max(0, min(1, value)) * 255) }
                         }

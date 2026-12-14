@@ -39,13 +39,14 @@ fn cs_fit_tile() void {
     for j in begin to end {
         if trans > 0.0001 {
             let pair = shader_buffer_i32(2, j)
-            let po = shader_buffer_i32(3, pair) * 12
+            let po = shader_buffer_i32(3, pair) * PROJ_FLOATS
             let dx = px_f - shader_buffer_f32(0, po)
             let dy = py_f - shader_buffer_f32(0, po + 1)
             let ca = shader_buffer_f32(0, po + 3)
             let cb = shader_buffer_f32(0, po + 4)
             let cc = shader_buffer_f32(0, po + 5)
-            let dist = ca * dx * dx + 2.0 * cb * dx * dy + cc * dy * dy
+            let hit = disk_sample(dx, dy, ca, cb, cc, shader_buffer_f32(0, po + 12), shader_buffer_f32(0, po + 13), shader_buffer_f32(0, po + 14))
+            let dist = hit.dist
             if dist <= 9.0 {
                 let a = shader_buffer_f32(0, po + 6) * (exp((-0.5 * dist) as f64) as f32)
                 let w = trans * a
@@ -112,15 +113,19 @@ fn cs_fit_tile() void {
         let p6 = 0.0
         let p7 = 0.0
         let p8 = 0.0
+        let p10 = 0.0
+        let p11 = 0.0
+        let p12 = 0.0
         let error_mass = 0.0
         if trans > 0.0001 {
-            let po = shader_buffer_i32(3, pair) * 12
+            let po = shader_buffer_i32(3, pair) * PROJ_FLOATS
             let dx = px_f - shader_buffer_f32(0, po)
             let dy = py_f - shader_buffer_f32(0, po + 1)
             let ca = shader_buffer_f32(0, po + 3)
             let cb = shader_buffer_f32(0, po + 4)
             let cc = shader_buffer_f32(0, po + 5)
-            let dist = ca * dx * dx + 2.0 * cb * dx * dy + cc * dy * dy
+            let hit = disk_sample(dx, dy, ca, cb, cc, shader_buffer_f32(0, po + 12), shader_buffer_f32(0, po + 13), shader_buffer_f32(0, po + 14))
+            let dist = hit.dist
             if dist <= 9.0 {
                 let g = exp((-0.5 * dist) as f64) as f32
                 let a = shader_buffer_f32(0, po + 6) * g
@@ -137,11 +142,17 @@ fn cs_fit_tile() void {
                 let da = res0 * (t * c0 - rem0 * inv_1ma) +
                          res1 * (t * c1 - rem1 * inv_1ma) +
                          res2 * (t * c2 - rem2 * inv_1ma)
-                p0 = da * a * (ca * dx + cb * dy)
-                p1 = da * a * (cb * dx + cc * dy)
-                p2 = -0.5 * da * a * dx * dx
-                p3 = -da * a * dx * dy
-                p4 = -0.5 * da * a * dy * dy
+                let gx = da * a * hit.gx
+                let gy = da * a * hit.gy
+                let slope = -(gx * dx + gy * dy)
+                p0 = gx * hit.scale
+                p1 = gy * hit.scale
+                p2 = gx * hit.a
+                p3 = gy * hit.a
+                p4 = slope * hit.a
+                p10 = gx * hit.b
+                p11 = gy * hit.b
+                p12 = slope * hit.b
                 p5 = da * g
                 p6 = res0 * w
                 p7 = res1 * w
@@ -150,6 +161,24 @@ fn cs_fit_tile() void {
                 error_mass = pix_loss * w
             }
         }
+        // Reduce the second tangent before reusing shared memory.
+        shader_shared_store_f32(tid * 3, p10)
+        shader_shared_store_f32(tid * 3 + 1, p11)
+        shader_shared_store_f32(tid * 3 + 2, p12)
+        shader_workgroup_barrier()
+        for step in 0 to 6 {
+            let span = 32 >> step
+            if tid < span {
+                for m in 0 to 3 {
+                    shader_shared_store_f32(tid * 3 + m, shader_shared_f32(tid * 3 + m) + shader_shared_f32((tid + span) * 3 + m))
+                }
+            }
+            shader_workgroup_barrier()
+        }
+        if tid == 0 {
+            for m in 0 to 3 { shader_buffer_store_f32(5, pair * FIT_PARTIALS + 10 + m, shader_shared_f32(m)) }
+        }
+        shader_workgroup_barrier()
         shader_shared_store_f32(tid * 4, p0)
         shader_shared_store_f32(tid * 4 + 1, p1)
         shader_shared_store_f32(tid * 4 + 2, p2)
@@ -258,9 +287,12 @@ fn cs_fit_adam() void {
             let residual = 0.0
             let gu = 0.0
             let gv = 0.0
-            let ga = 0.0
-            let gb = 0.0
-            let gc = 0.0
+            let ge0x = 0.0
+            let ge0y = 0.0
+            let gh0 = 0.0
+            let ge1x = 0.0
+            let ge1y = 0.0
+            let gh1 = 0.0
             let g_op = 0.0
             let g_r = 0.0
             let g_g = 0.0
@@ -270,9 +302,12 @@ fn cs_fit_adam() void {
                 residual = residual + shader_buffer_f32(3, pbase + 9)
                 gu = gu + shader_buffer_f32(3, pbase)
                 gv = gv + shader_buffer_f32(3, pbase + 1)
-                ga = ga + shader_buffer_f32(3, pbase + 2)
-                gb = gb + shader_buffer_f32(3, pbase + 3)
-                gc = gc + shader_buffer_f32(3, pbase + 4)
+                ge0x = ge0x + shader_buffer_f32(3, pbase + 2)
+                ge0y = ge0y + shader_buffer_f32(3, pbase + 3)
+                gh0 = gh0 + shader_buffer_f32(3, pbase + 4)
+                ge1x = ge1x + shader_buffer_f32(3, pbase + 10)
+                ge1y = ge1y + shader_buffer_f32(3, pbase + 11)
+                gh1 = gh1 + shader_buffer_f32(3, pbase + 12)
                 g_op = g_op + shader_buffer_f32(3, pbase + 5)
                 g_r = g_r + shader_buffer_f32(3, pbase + 6)
                 g_g = g_g + shader_buffer_f32(3, pbase + 7)
@@ -282,18 +317,11 @@ fn cs_fit_adam() void {
             shader_buffer_store_f32(6, s * 2 + 1, shader_buffer_f32(6, s * 2 + 1) + 1.0)
 
             let at = s * 24
-            let po = s * 12
+            let po = s * PROJ_FLOATS
             let depth = shader_buffer_f32(1, po + 2)
-            let ca = shader_buffer_f32(1, po + 3)
-            let cb = shader_buffer_f32(1, po + 4)
-            let cc = shader_buffer_f32(1, po + 5)
             let op = shader_buffer_f32(1, po + 6)
             let tx = shader_buffer_f32(1, po + 10)
             let ty = shader_buffer_f32(1, po + 11)
-
-            let g_sxx = -(ca * ca * ga + ca * cb * gb + cb * cb * gc)
-            let g_sxy = -(2.0 * ca * cb * ga + (ca * cc + cb * cb) * gb + 2.0 * cb * cc * gc)
-            let g_syy = -(cb * cb * ga + cb * cc * gb + cc * cc * gc)
 
             let qw_raw = shader_buffer_f32(0, at + 6)
             let qx_raw = shader_buffer_f32(0, at + 7)
@@ -318,92 +346,40 @@ fn cs_fit_adam() void {
             let r1x = 2.0 * (qx * qy - qw * qz)
             let r1y = 1.0 - 2.0 * (qx * qx + qz * qz)
             let r1z = 2.0 * (qy * qz + qw * qx)
-            let r2x = 2.0 * (qx * qz + qw * qy)
-            let r2y = 2.0 * (qy * qz - qw * qx)
-            let r2z = 1.0 - 2.0 * (qx * qx + qy * qy)
 
             let sc0 = exp(shader_buffer_f32(0, at + 3) as f64) as f32
             let sc1 = exp(shader_buffer_f32(0, at + 4) as f64) as f32
-            let sc2 = exp(shader_buffer_f32(0, at + 5) as f64) as f32
             let m0x = sc0 * r0x
             let m0y = sc0 * r0y
             let m0z = sc0 * r0z
             let m1x = sc1 * r1x
             let m1y = sc1 * r1y
             let m1z = sc1 * r1z
-            let m2x = sc2 * r2x
-            let m2y = sc2 * r2y
-            let m2z = sc2 * r2z
 
             let fx = shader_root_f32(12)
             let fy = shader_root_f32(13)
-            let side_f = shader_root_f32(23)
-            let room_depth = side_f < 0
-            if room_depth { side_f = -side_f }
-            if side_f <= 0.0 { side_f = 384.0 }
+            let room_depth = shader_root_f32(23) < 0.0
             let inv_d = 1.0 / depth
             let inv_d2 = inv_d * inv_d
-            let limx = 1.3 * (0.5 * side_f) / fx
-            let limy = 1.3 * (0.5 * side_f) / fy
-            let txtz = tx * inv_d
-            let tytz = ty * inv_d
-            let tx_c = tx
-            let ty_c = ty
-            let clamp_x = 0
-            let clamp_y = 0
-            if txtz > limx {
-                tx_c = limx * depth
-                clamp_x = 1
-            } else if txtz < -limx {
-                tx_c = -limx * depth
-                clamp_x = 1
-            }
-            if tytz > limy {
-                ty_c = limy * depth
-                clamp_y = 1
-            } else if tytz < -limy {
-                ty_c = -limy * depth
-                clamp_y = 1
-            }
             let j00 = fx * inv_d
-            let j02 = -fx * tx_c * inv_d2
+            let j02 = -fx * tx * inv_d2
             let j11 = -fy * inv_d
-            let j12 = fy * ty_c * inv_d2
+            let j12 = fy * ty * inv_d2
 
             let w0x = shader_root_f32(0) * m0x + shader_root_f32(1) * m0y + shader_root_f32(2) * m0z
             let w0y = shader_root_f32(3) * m0x + shader_root_f32(4) * m0y + shader_root_f32(5) * m0z
             let w0d = -(shader_root_f32(6) * m0x + shader_root_f32(7) * m0y + shader_root_f32(8) * m0z)
-            let e0x = j00 * w0x + j02 * w0d
-            let e0y = j11 * w0y + j12 * w0d
 
             let w1x = shader_root_f32(0) * m1x + shader_root_f32(1) * m1y + shader_root_f32(2) * m1z
             let w1y = shader_root_f32(3) * m1x + shader_root_f32(4) * m1y + shader_root_f32(5) * m1z
             let w1d = -(shader_root_f32(6) * m1x + shader_root_f32(7) * m1y + shader_root_f32(8) * m1z)
-            let e1x = j00 * w1x + j02 * w1d
-            let e1y = j11 * w1y + j12 * w1d
-
-            let w2x = shader_root_f32(0) * m2x + shader_root_f32(1) * m2y + shader_root_f32(2) * m2z
-            let w2y = shader_root_f32(3) * m2x + shader_root_f32(4) * m2y + shader_root_f32(5) * m2z
-            let w2d = -(shader_root_f32(6) * m2x + shader_root_f32(7) * m2y + shader_root_f32(8) * m2z)
-            let e2x = j00 * w2x + j02 * w2d
-            let e2y = j11 * w2y + j12 * w2d
-
-            let ge0x = 2.0 * g_sxx * e0x + g_sxy * e0y
-            let ge0y = g_sxy * e0x + 2.0 * g_syy * e0y
-            let ge1x = 2.0 * g_sxx * e1x + g_sxy * e1y
-            let ge1y = g_sxy * e1x + 2.0 * g_syy * e1y
-            let ge2x = 2.0 * g_sxx * e2x + g_sxy * e2y
-            let ge2y = g_sxy * e2x + 2.0 * g_syy * e2y
 
             let gw0x = j00 * ge0x
             let gw0y = j11 * ge0y
-            let gw0d = j02 * ge0x + j12 * ge0y
+            let gw0d = gh0 * inv_d + j02 * ge0x + j12 * ge0y
             let gw1x = j00 * ge1x
             let gw1y = j11 * ge1y
-            let gw1d = j02 * ge1x + j12 * ge1y
-            let gw2x = j00 * ge2x
-            let gw2y = j11 * ge2y
-            let gw2d = j02 * ge2x + j12 * ge2y
+            let gw1d = gh1 * inv_d + j02 * ge1x + j12 * ge1y
 
             let gm0x = shader_root_f32(0) * gw0x + shader_root_f32(3) * gw0y - shader_root_f32(6) * gw0d
             let gm0y = shader_root_f32(1) * gw0x + shader_root_f32(4) * gw0y - shader_root_f32(7) * gw0d
@@ -411,13 +387,9 @@ fn cs_fit_adam() void {
             let gm1x = shader_root_f32(0) * gw1x + shader_root_f32(3) * gw1y - shader_root_f32(6) * gw1d
             let gm1y = shader_root_f32(1) * gw1x + shader_root_f32(4) * gw1y - shader_root_f32(7) * gw1d
             let gm1z = shader_root_f32(2) * gw1x + shader_root_f32(5) * gw1y - shader_root_f32(8) * gw1d
-            let gm2x = shader_root_f32(0) * gw2x + shader_root_f32(3) * gw2y - shader_root_f32(6) * gw2d
-            let gm2y = shader_root_f32(1) * gw2x + shader_root_f32(4) * gw2y - shader_root_f32(7) * gw2d
-            let gm2z = shader_root_f32(2) * gw2x + shader_root_f32(5) * gw2y - shader_root_f32(8) * gw2d
 
             let g_ls0 = gm0x * m0x + gm0y * m0y + gm0z * m0z
             let g_ls1 = gm1x * m1x + gm1y * m1y + gm1z * m1z
-            let g_ls2 = gm2x * m2x + gm2y * m2y + gm2z * m2z
 
             let gr0x = sc0 * gm0x
             let gr0y = sc0 * gm0y
@@ -425,46 +397,27 @@ fn cs_fit_adam() void {
             let gr1x = sc1 * gm1x
             let gr1y = sc1 * gm1y
             let gr1z = sc1 * gm1z
-            let gr2x = sc2 * gm2x
-            let gr2y = sc2 * gm2y
-            let gr2z = sc2 * gm2z
 
-            let uqw = 2.0 * (qz * gr0y - qy * gr0z - qz * gr1x + qx * gr1z + qy * gr2x - qx * gr2y)
-            let uqx = 2.0 * (qy * gr0y + qz * gr0z + qy * gr1x - 2.0 * qx * gr1y + qw * gr1z + qz * gr2x - qw * gr2y - 2.0 * qx * gr2z)
-            let uqy = 2.0 * (-2.0 * qy * gr0x + qx * gr0y - qw * gr0z + qx * gr1x + qz * gr1z + qw * gr2x + qz * gr2y - 2.0 * qy * gr2z)
-            let uqz = 2.0 * (-2.0 * qz * gr0x + qw * gr0y + qx * gr0z - qw * gr1x - 2.0 * qz * gr1y + qy * gr1z + qx * gr2x + qy * gr2y)
+            let uqw = 2.0 * (qz * gr0y - qy * gr0z - qz * gr1x + qx * gr1z)
+            let uqx = 2.0 * (qy * gr0y + qz * gr0z + qy * gr1x - 2.0 * qx * gr1y + qw * gr1z)
+            let uqy = 2.0 * (-2.0 * qy * gr0x + qx * gr0y - qw * gr0z + qx * gr1x + qz * gr1z)
+            let uqz = 2.0 * (-2.0 * qz * gr0x + qw * gr0y + qx * gr0z - qw * gr1x - 2.0 * qz * gr1y + qy * gr1z)
             let qdot = uqw * qw + uqx * qx + uqy * qy + uqz * qz
             let g_qw = (uqw - qdot * qw) * inv_q
             let g_qx = (uqx - qdot * qx) * inv_q
             let g_qy = (uqy - qdot * qy) * inv_q
             let g_qz = (uqz - qdot * qz) * inv_q
 
-            let dj_tx = -fx * inv_d2
-            let x_mult = 2.0
-            if clamp_x != 0 {
-                dj_tx = 0.0
-                x_mult = 1.0
-            }
-            let dj_ty = fy * inv_d2
-            let y_mult = 2.0
-            if clamp_y != 0 {
-                dj_ty = 0.0
-                y_mult = 1.0
-            }
-            let inv_d3 = inv_d2 * inv_d
-            let g_tx_cov = dj_tx * (w0d * ge0x + w1d * ge1x + w2d * ge2x)
-            let g_ty_cov = dj_ty * (w0d * ge0y + w1d * ge1y + w2d * ge2y)
-            let g_d_cov = ge0x * (-fx * inv_d2 * w0x + x_mult * fx * tx_c * inv_d3 * w0d) +
-                          ge0y * (fy * inv_d2 * w0y - y_mult * fy * ty_c * inv_d3 * w0d) +
-                          ge1x * (-fx * inv_d2 * w1x + x_mult * fx * tx_c * inv_d3 * w1d) +
-                          ge1y * (fy * inv_d2 * w1y - y_mult * fy * ty_c * inv_d3 * w1d) +
-                          ge2x * (-fx * inv_d2 * w2x + x_mult * fx * tx_c * inv_d3 * w2d) +
-                          ge2y * (fy * inv_d2 * w2y - y_mult * fy * ty_c * inv_d3 * w2d)
-            let g_tx = j00 * gu + g_tx_cov
-            let g_ty = j11 * gv + g_ty_cov
-            let g_d = (-fx * tx * inv_d2) * gu + (fy * ty * inv_d2) * gv + g_d_cov
+            // E = J(center) * tangent, h = tangent.depth / depth.
+            let g_tx = j00 * gu - fx * inv_d2 * (w0d * ge0x + w1d * ge1x)
+            let g_ty = j11 * gv + fy * inv_d2 * (w0d * ge0y + w1d * ge1y)
+            let g_d = j02 * gu + j12 * gv - inv_d * (ge0x * (j00 * w0x + 2.0 * j02 * w0d) +
+                ge0y * (j11 * w0y + 2.0 * j12 * w0d) +
+                ge1x * (j00 * w1x + 2.0 * j02 * w1d) +
+                ge1y * (j11 * w1y + 2.0 * j12 * w1d) +
+                inv_d * (gh0 * w0d + gh1 * w1d))
             if room_depth {
-                g_d = g_d + shader_buffer_f32(1, (shader_root_f32(16) as i32) * 12 + s)
+                g_d = g_d + shader_buffer_f32(1, (shader_root_f32(16) as i32) * PROJ_FLOATS + s)
             }
 
             let dx = shader_buffer_f32(0, at) - shader_root_f32(9)
@@ -497,9 +450,9 @@ fn cs_fit_adam() void {
             let g_pz = g_tx * shader_root_f32(2) + g_ty * shader_root_f32(5) - g_d * shader_root_f32(8) + g_pz_sh
             let g_op_logit = g_op * op * (1.0 - op)
 
-            pg0 = (g_d * ty - g_ty * depth) + (gw0d * w0y - gw0y * w0d) + (gw1d * w1y - gw1y * w1d) + (gw2d * w2y - gw2y * w2d)
-            pg1 = (g_tx * depth - g_d * tx) + (gw0x * w0d - gw0d * w0x) + (gw1x * w1d - gw1d * w1x) + (gw2x * w2d - gw2d * w2x)
-            pg2 = (g_tx * ty - g_ty * tx) + (gw0x * w0y - gw0y * w0x) + (gw1x * w1y - gw1y * w1x) + (gw2x * w2y - gw2y * w2x)
+            pg0 = (g_d * ty - g_ty * depth) + (gw0d * w0y - gw0y * w0d) + (gw1d * w1y - gw1y * w1d)
+            pg1 = (g_tx * depth - g_d * tx) + (gw0x * w0d - gw0d * w0x) + (gw1x * w1d - gw1d * w1x)
+            pg2 = (g_tx * ty - g_ty * tx) + (gw0x * w0y - gw0y * w0x) + (gw1x * w1y - gw1y * w1x)
             pg3 = -(g_tx + g_px_sh * shader_root_f32(0) + g_py_sh * shader_root_f32(1) + g_pz_sh * shader_root_f32(2))
             pg4 = -(g_ty + g_px_sh * shader_root_f32(3) + g_py_sh * shader_root_f32(4) + g_pz_sh * shader_root_f32(5))
             pg5 = -(g_d - g_px_sh * shader_root_f32(6) - g_py_sh * shader_root_f32(7) - g_pz_sh * shader_root_f32(8))
@@ -525,7 +478,6 @@ fn cs_fit_adam() void {
             grad[2] = g_pz
             grad[3] = g_ls0
             grad[4] = g_ls1
-            grad[5] = g_ls2
             grad[6] = g_qw
             grad[7] = g_qx
             grad[8] = g_qy
@@ -545,7 +497,7 @@ fn cs_fit_adam() void {
             grad[22] = g_g * dir_z
             grad[23] = g_b * dir_z
             for k in 0 to 3 { rates[k] = lr_pos }
-            for k in 3 to 6 { rates[k] = lr_ls }
+            for k in 3 to 5 { rates[k] = lr_ls }
             for k in 6 to 10 { rates[k] = lr_q }
             rates[10] = lr_op
             rates[11] = 0.0
@@ -553,7 +505,7 @@ fn cs_fit_adam() void {
             for k in 15 to 24 { rates[k] = lr_sh1 }
 
             for k in 0 to 24 {
-                if k != 11 {
+                if k != 5 && k != 11 {
                     let idx = at + k
                     let gk = grad[k]
                     let m = nn_adam_first(shader_buffer_f32(4, idx), gk)
@@ -561,7 +513,7 @@ fn cs_fit_adam() void {
                     shader_buffer_store_f32(4, idx, m)
                     shader_buffer_store_f32(5, idx, v)
                     let val = shader_buffer_f32(0, idx) - nn_adam_delta(m, v, rates[k] * corr, eps)
-                    if k >= 3 && k <= 5 { val = bounded(val, -8.5, -1.2) }
+                    if k >= 3 && k <= 4 { val = bounded(val, -8.5, -1.2) }
                     if k == 10 { val = bounded(val, -6.0, 4.5) }
                     if k >= 12 && k <= 14 { val = bounded(val, -0.2, 1.2) }
                     if k >= 15 { val = bounded(val, -0.5, 0.5) }
@@ -570,14 +522,11 @@ fn cs_fit_adam() void {
             }
             let ls0 = shader_buffer_f32(0, at + 3)
             let ls1 = shader_buffer_f32(0, at + 4)
-            let ls2 = shader_buffer_f32(0, at + 5)
             let max_ls = ls0
             if ls1 > max_ls { max_ls = ls1 }
-            if ls2 > max_ls { max_ls = ls2 }
             let min_allowed = max_ls - 3.0
             if ls0 < min_allowed { shader_buffer_store_f32(0, at + 3, min_allowed) }
             if ls1 < min_allowed { shader_buffer_store_f32(0, at + 4, min_allowed) }
-            if ls2 < min_allowed { shader_buffer_store_f32(0, at + 5, min_allowed) }
             let nqw = shader_buffer_f32(0, at + 6)
             let nqx = shader_buffer_f32(0, at + 7)
             let nqy = shader_buffer_f32(0, at + 8)

@@ -1,0 +1,171 @@
+use simd
+use gpu
+use shader
+use std
+
+fn cs_voxel_pixel() void {
+    if shader_global_id_x() != 0 || shader_global_id_y() != 0 { return }
+    let color = shader_read_texture(512, 512)
+    shader_buffer_store_f32(0, 0, color.x)
+    shader_buffer_store_f32(0, 1, color.y)
+}
+
+let test_voxels = voxel_idle()
+
+fn main() {
+    let p = [f32](16)
+    p[0] = 1.0
+    p[4] = 1.0
+    p[8] = 1.0
+    p[12] = 384.0
+    p[13] = 384.0
+    p[14] = 191.5
+    p[15] = 191.5
+    // Two calibrated observations of the same cell should average RGB.
+    let data = [u8](8 + 2 * (68 + SIDE * SIDE * 3 + 8192))
+    put_word(data, 0, CAP3_MAGIC)
+    put_word(data, 4, 2u)
+    for f in 0 to 2 {
+        let start = frame_offset(data, f, SIDE)
+        put_values(data, start, p)
+        let pixel = start + 64 + (193 * SIDE + 193) * 3
+        data[pixel] = (40 + 100 * f) as u8
+        data[pixel + 3 * 3 + 1] = 210
+        let depth = start + 64 + SIDE * SIDE * 3 + (32 * 64 + 32) * 2
+        put_word(data, depth, 800u)
+        put_word(data, frame_offset(data, f + 1, SIDE) - 4, f as u32)
+    }
+    // The viewer can drop a partial job and start again without stale votes.
+    test_voxels = voxel_start(data, SIDE, 2)
+    assert voxel_batch(ref test_voxels)
+    assert test_voxels.batch == 1
+    test_voxels = voxel_idle()
+    assert test_voxels.words.len == 0 && test_voxels.data.len == 0
+    test_voxels = voxel_start(data, SIDE, 2)
+    for batch in 0 to 64 {
+        assert voxel_batch(ref test_voxels)
+        assert test_voxels.batch == batch + 1
+    }
+    let stepped = voxel_finish(ref test_voxels)
+    test_voxels = voxel_idle()
+    let fitted = voxel_fit(data, SIDE, 2)
+    assert stepped.len == fitted.len
+    for i in 0 to fitted.len { assert stepped[i] == fitted[i] }
+    assert model_count(fitted) == 4 && get_word(fitted, 76) == 90u
+    assert get_word(fitted, 84) == 53760u
+    let fine = voxel_tree { [i32](VOX_ROOT + 256), VOX_ROOT }
+    assert voxel_decode(fitted, ref fine)
+    let bytes = [u8](88)
+    put_word(bytes, 0, VOX_MAGIC)
+    put_word(bytes, 4, 2u)
+    put_values(bytes, 8, p)
+    let key = 256 + 255 * 512 + 210 * 262144
+    put_word(bytes, 72, key as u32)
+    put_word(bytes, 76, 255u)
+    put_word(bytes, 80, key as u32)
+    let tree = voxel_tree { [i32](VOX_ROOT + 256), VOX_ROOT }
+    assert !voxel_decode(bytes, ref tree)
+    put_word(bytes, 80, (key - 32 * 262144) as u32)
+    put_word(bytes, 84, 65280u)
+    assert model_count(bytes) == 2
+    let grid = voxel_tree { [i32](VOX_ROOT + 256), VOX_ROOT }
+    assert voxel_decode(bytes, ref grid)
+    let words = [f32](grid.used)
+    for i in 0 to grid.used { words[i] = grid.words[i] as f32 }
+    assert shader_host_bind([f32](4), [f32](4), 1, 1)
+    assert shader_host_buffer(0, words)
+    let args_host = [f32](17)
+    for k in 0 to 16 { args_host[k] = p[k] }
+    args_host[9] = 256.5
+    args_host[10] = 255.5
+    args_host[11] = 256.0
+    for j in 0 to 3 {
+        if j == 1 { args_host[11] = 536.0 }
+        if j == 2 { args_host[11] = 196.0 }
+        assert shader_host_root(args_host)
+        let hit = fs_voxel(camera_vertex { float4 { 0, 0, 0, 1 }, float2 { 0.5, 0.5 } })
+        if j < 2 {
+            assert hit.x == 1.0 && hit.y == 0.0
+        } else {
+            assert hit.x == 0.0 && hit.y == 1.0
+        }
+    }
+    // Off-centre rays retain the full colour, including former seam positions.
+    args_host[9] = 256.6
+    args_host[11] = 256.0
+    assert shader_host_root(args_host)
+    let hit_edge = fs_voxel(camera_vertex { float4 { 0, 0, 0, 1 }, float2 { 0.5, 0.5 } })
+    assert hit_edge.x == 1.0 && hit_edge.y == 0.0
+    shader_host_release()
+    if !gpu_request_default_device() {
+        print("Host rays passed. No GPU for texture readback.\n")
+        return
+    }
+    // Live preview after one frame, then stop partway through the next.
+    test_voxels = voxel_start(data, SIDE, ROOM_MAX_FRAMES)
+    assert voxel_integrate(ref test_voxels, 1, 32)
+    assert test_voxels.batch == 16 && test_voxels.n == 4
+    assert voxel_live_upload(ref test_voxels)
+    assert voxel_integrate(ref test_voxels, 2, 3)
+    assert test_voxels.batch == 19
+    voxel_seal(ref test_voxels, 2)
+    loop test_voxels.batch < test_voxels.frames * 32 {
+        assert voxel_batch(ref test_voxels)
+    }
+    let live_result = voxel_finish(ref test_voxels)
+    assert live_result.len == fitted.len
+    for i in 0 to fitted.len { assert live_result[i] == fitted[i] }
+    test_voxels = voxel_idle()
+    assert voxel_upload(bytes)
+    scene_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_ALWAYS, false, GPU_BLEND_PREMULTIPLIED, GPU_COLOR_MASK_ALL)
+    scene_tex = gpu_texture_create(1024, 1024, 1, GPU_PIXELFORMAT_RGBA16F, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "Voxel test")
+    let kernel = gpu_shader_compute(cs_voxel_pixel).resource_id
+    let buf = gpu_malloc(8ul, GPU_MEM_SHARED, "Pixel")
+    let args = [f32](3)
+    args[0] = scene_tex as f32
+    let result = [f32](2)
+    let eye = [f32](16)
+    p[9] = 0.025
+    p[10] = -0.025
+    // Aim the centre of pixel (512, 512) at the column of cubes.
+    p[14] = 191.6875
+    p[15] = 191.6875
+    for i in 0 to 6 {
+        if i == 3 {
+            assert voxel_upload(fitted)
+            p[9] = 0.004
+            p[10] = -0.004
+            p[11] = 0.0
+        }
+        if i == 4 { p[9] = 0.012 }
+        if i == 1 { p[11] = 14.0 }
+        if i == 2 { p[11] = -3.0 }
+        if i == 5 { p[11] = 3.0 }
+        draw_voxel(p, eye)
+        gpu_set_shader(kernel)
+        gpu_set_storage(buf)
+        gpu_set_root_data(args, 12ul)
+        gpu_dispatch("Check hit", 1, 1, 1)
+        gpu_commit()
+        gpu_wait_idle()
+        assert gpu_read(buf, result, 8ul)
+        if i < 2 {
+            assert result[0] == 1.0 && result[1] == 0.0
+        } else if i == 2 {
+            assert result[0] == 0.0 && result[1] == 1.0
+        } else if i == 3 {
+            assert result[0] > 0.35 && result[0] < 0.36 && result[1] == 0.0
+        } else if i == 5 {
+            assert result[0] > 0.08 && result[0] < 0.10
+            assert result[1] > 0.20 && result[1] < 0.22
+        } else {
+            assert result[0] == 0.0 && result[1] > 0.82 && result[1] < 0.83
+        }
+    }
+    gpu_free(buf)
+    gpu_shader_destroy(kernel)
+    gpu_texture_destroy(scene_tex)
+    voxel_release()
+    gpu_shader_destroy(voxel_shader)
+    gpu_destroy_device()
+}

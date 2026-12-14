@@ -16,7 +16,7 @@ lit POSE_GRAD = 9
 lit PAIRS = 10
 lit OWNERS = 11
 lit PARTIALS = 12
-lit FIT_PARTIALS = 10
+lit FIT_PARTIALS = 13
 
 lit TILE_COUNT = CAPTURE_SIDE * CAPTURE_SIDE / 64
 lit POSE_GROUPS_CAP = (MAX_SPLATS + 63) / 64
@@ -35,6 +35,8 @@ let grad_stats = [f32](MAX_SPLATS * 2)
 
 fn seed_stride(side: i32, frames: i32) i32 {
     if side >= SIDE && frames >= 5 { return side / ROOM_DEPTH_SIDE }
+    // Keep short HD scans within a 128 x 128 seed grid per view.
+    if side >= 1024 { return side / 128 }
     return 4
 }
 
@@ -45,7 +47,15 @@ fn seed_views(side: i32, frames: i32) i32 {
     return limit
 }
 
+lit FIT_PAIR_LIMIT = 8000000
+
 fn make_tiles(n: i32, active: i32, side: i32) i32 {
+    return bounded_tiles(n, active, side, side, FIT_PAIR_LIMIT)
+}
+
+// Rebuild both prefix sums on each retry. Only clip the largest footprints,
+// retaining depth order and the original projected parameters for shading.
+fn bounded_tiles(n: i32, active: i32, side: i32, radius: i32, limit: i32) i32 {
     let across = side / 8
     let tiles = across * across
     for i in 0 to tiles + 1 { tile_start[i] = 0 }
@@ -58,6 +68,8 @@ fn make_tiles(n: i32, active: i32, side: i32) i32 {
         let v = projected[po + 1]
         let rx = proj_rx[s]
         let ry = proj_ry[s]
+        if rx > radius { rx = radius as f32 }
+        if ry > radius { ry = radius as f32 }
         let b = s * 4
         bounds[b] = (bounded(u - rx, 0, (side - 1) as f32) as i32) / 8
         bounds[b + 1] = (bounded(v - ry, 0, (side - 1) as f32) as i32) / 8
@@ -65,7 +77,7 @@ fn make_tiles(n: i32, active: i32, side: i32) i32 {
         bounds[b + 3] = (bounded(v + ry, 0, (side - 1) as f32) as i32) / 8 + 1
         splat_start[s + 1] = (bounds[b + 2] - bounds[b]) * (bounds[b + 3] - bounds[b + 1])
         total = total + splat_start[s + 1]
-        if total > 8000000 { return -1 }
+        if total > limit { return -total }
         for y in bounds[b + 1] to bounds[b + 3] {
             for x in bounds[b] to bounds[b + 2] {
                 let t = y * across + x
@@ -363,7 +375,6 @@ fn densify_and_prune(values: [f32], first: [f32], second: [f32], stats: [f32], n
         let op = sigmoid_f32(values[at + 10])
         let max_ls = values[at + 3]
         if values[at + 4] > max_ls { max_ls = values[at + 4] }
-        if values[at + 5] > max_ls { max_ls = values[at + 5] }
         if op < 0.01 || max_ls > -1.2 { continue }
         if frames >= 6 {
             if max_ls > -2.5 && op < 0.15 { continue }
@@ -411,6 +422,13 @@ fn densify_and_prune(values: [f32], first: [f32], second: [f32], stats: [f32], n
     // Rank visible residuals instead of using the mean, which is dominated
     // by a few outliers. Never duplicate unseen or already converged splats.
     let add_cap = kept / 3
+    // Estimate growth from the worst view since the last split. The per-view
+    // retry below handles changes in projected size during optimization.
+    if fit_peak_pairs > FIT_PAIR_LIMIT * 3 / 4 {
+        let room = FIT_PAIR_LIMIT - fit_peak_pairs
+        let allowed = ((kept as i64) * (room as i64) / (fit_peak_pairs as i64)) as i32
+        if allowed < add_cap { add_cap = allowed }
+    }
     if eligible < add_cap { add_cap = eligible }
     let available = first.len / SPLAT_FLOATS - kept
     if available < add_cap { add_cap = available }
@@ -425,10 +443,6 @@ fn densify_and_prune(values: [f32], first: [f32], second: [f32], stats: [f32], n
             if values[pa + 4] > max_ls {
                 max_ls = values[pa + 4]
                 axis = 1
-            }
-            if values[pa + 5] > max_ls {
-                max_ls = values[pa + 5]
-                axis = 2
             }
             for m in 0 to SPLAT_FLOATS {
                 values[ca + m] = values[pa + m]
@@ -447,14 +461,10 @@ fn densify_and_prune(values: [f32], first: [f32], second: [f32], stats: [f32], n
                 ax = 1.0 - 2.0 * (qy * qy + qz * qz)
                 ay = 2.0 * (qx * qy + qw * qz)
                 az = 2.0 * (qx * qz - qw * qy)
-            } else if axis == 1 {
+            } else {
                 ax = 2.0 * (qx * qy - qw * qz)
                 ay = 1.0 - 2.0 * (qx * qx + qz * qz)
                 az = 2.0 * (qy * qz + qw * qx)
-            } else {
-                ax = 2.0 * (qx * qz + qw * qy)
-                ay = 2.0 * (qy * qz - qw * qx)
-                az = 1.0 - 2.0 * (qx * qx + qy * qy)
             }
             let op = sigmoid_f32(values[pa + 10])
             let op_new = 1.0 - (sqrt((1.0 - op) as f64) as f32)
@@ -615,6 +625,7 @@ let fit_tile_shader = 0u
 let fit_adam_shader = 0u
 let fit_buf = [u64](13)
 let fit_capacity = 0
+let fit_peak_pairs = 0
 let fit_values = [f32](0)
 let fit_room_data = [u8](0)
 let fit_room_rgb = [i32](0)
@@ -863,6 +874,7 @@ fn fit_begin(data: [u8], values: [f32], init_n: i32, side: i32, frames: i32, det
     fit_frame_steps = [i32](frames)
     fit_random_state = 71ul
     fit_epoch = 0
+    fit_peak_pairs = 0
     fit_frame_cursor = 0
     fit_epoch_loss = 0.0
     fit_last_psnr_tenths = 0
@@ -896,6 +908,20 @@ fn room_depth_gradients(data: [u8], frame: i32, active: i32, n: i32, grad: [f32]
     }
 }
 
+fn reserve_pairs(pairs: i32) bool {
+    if fit_capacity > 0 && pairs <= fit_capacity && fit_buf[PAIRS] != 0ul && fit_buf[OWNERS] != 0ul && fit_buf[PARTIALS] != 0ul { return true }
+    for b in PAIRS to PARTIALS + 1 {
+        if fit_buf[b] != 0ul { gpu_free(fit_buf[b]) }
+        fit_buf[b] = 0ul
+    }
+    fit_capacity = pairs + pairs / 4 + 1
+    if fit_capacity > FIT_PAIR_LIMIT { fit_capacity = FIT_PAIR_LIMIT }
+    fit_buf[PAIRS] = fit_alloc(fit_capacity, "depth sorted tile references")
+    fit_buf[OWNERS] = fit_alloc(fit_capacity, "tile gradient owners")
+    fit_buf[PARTIALS] = fit_alloc(fit_capacity * FIT_PARTIALS, "tile gradient partials")
+    return fit_buf[PAIRS] != 0ul && fit_buf[OWNERS] != 0ul && fit_buf[PARTIALS] != 0ul
+}
+
 // Advance training by one view: returns 0 mid-epoch, 1 at epoch end, 2 when done, -1 on error.
 fn fit_step() i32 {
     if !fit_active { return -1 }
@@ -910,6 +936,7 @@ fn fit_step() i32 {
             let sbytes = (fit_n * 8) as u64
             if gpu_read(fit_buf[FIRST], fit_first, bytes) && gpu_read(fit_buf[SECOND], fit_second, bytes) && gpu_read(fit_buf[STATS], grad_stats, sbytes) {
                 fit_n = densify_and_prune(fit_values, fit_first, fit_second, grad_stats, fit_n, false, fit_split_thresh, fit_orig_poses, fit_frames)
+                fit_peak_pairs = 0
                 let new_bytes = (fit_n * SPLAT_FLOATS * 4) as u64
                 let new_sbytes = (fit_n * 8) as u64
                 gpu_write(fit_buf[PARAMS], fit_values, new_bytes)
@@ -947,28 +974,26 @@ fn fit_step() i32 {
         fit_frame_bias[c] = fit_exp_bias[frame * 3 + c]
     }
     let active = prepare_view(fit_frame_p, fit_values, fit_n, fit_side)
-    let pairs = make_tiles(fit_n, active, fit_side)
-    if pairs < 0 {
-        fit_err = "Training buffer allocation, tile capacity or readback failed."
-        return -1
-    }
-    if fit_capacity == 0 || pairs > fit_capacity {
-        for b in 10 to 13 {
-            if fit_buf[b] != 0ul {
-                gpu_free(fit_buf[b])
-                fit_buf[b] = 0ul
-            }
+    let radius = fit_side
+    let pairs = 0
+    loop true {
+        pairs = bounded_tiles(fit_n, active, fit_side, radius, FIT_PAIR_LIMIT)
+        if pairs >= 0 && reserve_pairs(pairs) { break }
+        fit_peak_pairs = FIT_PAIR_LIMIT
+        if pairs < 0 {
+            fit_err = `Tile budget exceeded at {-pairs} references`
+        } else {
+            fit_err = `GPU allocation failed for {fit_capacity * (FIT_PARTIALS + 2) * 4} bytes ({pairs} references)`
         }
-        fit_capacity = pairs + pairs / 4 + 1
-        fit_buf[PAIRS] = fit_alloc(fit_capacity, "depth sorted tile references")
-        fit_buf[OWNERS] = fit_alloc(fit_capacity, "tile gradient owners")
-        fit_buf[PARTIALS] = fit_alloc(fit_capacity * FIT_PARTIALS, "tile gradient partials")
-        if fit_buf[PAIRS] == 0ul || fit_buf[OWNERS] == 0ul || fit_buf[PARTIALS] == 0ul {
-            fit_err = "Training buffer allocation, tile capacity or readback failed."
-            return -1
-        }
+        fit_err = `{fit_err}, epoch {fit_epoch + 1}, frame {frame}, radius {radius}.`
+        if radius <= 4 { return -1 }
+        radius = radius / 2
+        if radius > 128 { radius = 128 }
+        print(`{fit_err} Retrying at {radius}px.\n`)
+        fit_err = ""
     }
     let bytes = (fit_n * SPLAT_FLOATS * 4) as u64
+    if pairs > fit_peak_pairs { fit_peak_pairs = pairs }
     let rgb_frame = frame
     if fit_room_data.len > 0 {
         upload_frame_rgb(fit_room_data, frame, fit_side, fit_room_rgb, fit_buf[RGB])
@@ -976,9 +1001,12 @@ fn fit_step() i32 {
     }
     if fit_depth_grad.len > 0 { room_depth_gradients(fit_room_data, frame, active, fit_n, fit_depth_grad) }
     let groups = dispatch_fit(fit_tile_shader, fit_adam_shader, fit_buf, fit_args, fit_frame_p, fit_side, rgb_frame, fit_frame_gain, fit_frame_bias, fit_n, pairs, fit_epoch * fit_frames + fit_frame_cursor + 1, fit_pos_rate_scale, fit_col_rate_scale, fit_sh1_scale, fit_depth_grad)
-    let ok = gpu_read(fit_buf[PARAMS], fit_values, bytes) && gpu_read(fit_buf[LOSS], fit_losses, (fit_tiles * 28) as u64)
-    if !ok {
-        fit_err = "Training buffer allocation, tile capacity or readback failed."
+    if !gpu_read(fit_buf[PARAMS], fit_values, bytes) {
+        fit_err = `Parameter readback failed at epoch {fit_epoch + 1}, frame {frame}, {bytes} bytes.`
+        return -1
+    }
+    if !gpu_read(fit_buf[LOSS], fit_losses, (fit_tiles * 28) as u64) {
+        fit_err = `Loss readback failed at epoch {fit_epoch + 1}, frame {frame}, {fit_tiles * 28} bytes.`
         return -1
     }
     for t in 0 to fit_tiles { fit_epoch_loss = fit_epoch_loss + fit_losses[t * 7] }
