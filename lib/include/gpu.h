@@ -28,6 +28,7 @@ void gpu_set_viewport(int x, int y, int width, int height);
 void gpu_set_scissor(int x, int y, int width, int height);
 void gpu_commit(void);
 void gpu_wait_idle(void);
+void gpu_set_hud(ns_bool enabled);
 
 const char *gpu_shader_target(void);
 

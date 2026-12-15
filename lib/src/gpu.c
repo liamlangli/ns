@@ -32,6 +32,7 @@ void gpu_set_viewport(int x, int y, int width, int height) { ns_unused(x); ns_un
 void gpu_set_scissor(int x, int y, int width, int height) { ns_unused(x); ns_unused(y); ns_unused(width); ns_unused(height); }
 void gpu_commit(void) { gpu_v2_flush_uploads(); gpu_v2_frame_end(); }
 void gpu_wait_idle(void) { gpu_commit(); }
+void gpu_set_hud(ns_bool enabled) { ns_unused(enabled); }
 
 #endif
 

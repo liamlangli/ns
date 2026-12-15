@@ -406,7 +406,7 @@ fn cs_reblur_resolve() void {
     if center.id >= 0.0 && shader_root_f32(20) == TRACE_DIRECTIONAL {
         let sun = shader_buffer_f32(1, pixel * GUIDE_WORDS + 20)
         if shader_root_f32(27) < 0.0 { sun = shader_buffer_f32(3, pixel * HISTORY_WORDS + 12) }
-        diffuse = diffuse + float3 { 0.88, 0.94, 1.0 } * sun
+        diffuse = diffuse + float3 { TRACE_SUN_R, TRACE_SUN_G, TRACE_SUN_B } * sun
     }
     let specular = reblur_blur(x, y, width, height, 1, center)
     let albedo = trace_guide_vector(pixel * GUIDE_WORDS + 16)

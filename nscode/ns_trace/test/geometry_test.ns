@@ -227,8 +227,12 @@ fn test_sampling() {
 fn test_interior() {
     let plaza = scene_outdoor()
     let open_tree = trace_build_scene(plaza, 1)
+    assert plaza.population[0] > 500 && plaza.population[0] <= plaza.primitives.len
+    assert open_tree.atlas_words > 0
     assert open_tree.info.light_extent == TRACE_DIRECTIONAL
     assert trace_cast(open_tree.tree, trace_ray { plaza.camera, plaza.light, 0.001, 500.0 }, false).primitive < 0
+    let forward = camera_basis(plaza.camera, plaza.yaw, 0.0).forward
+    assert trace_cast(open_tree.tree, trace_ray { plaza.camera, forward, 0.001, 500.0 }, false).primitive >= 0
     let room = scene_interior()
     let buffers = trace_build_scene(room, 1)
     assert buffers.atlas_words == 0 && buffers.wide.node_count > 0

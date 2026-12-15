@@ -1,0 +1,1062 @@
+use gpu
+use shader
+use trace
+
+lit RT_WORDS = 12
+lit HYBRID_NEAR = 0.05
+
+struct hybrid_vs_out {
+    position: float4,
+    world_pos: float3,
+    world_normal: float3,
+    color: float3,
+    uv_tile: float4,
+    mat_prim: float4
+}
+
+struct hybrid_gbuf_out {
+    color0: float4,
+    color1: float4
+}
+
+struct hybrid_rt_sample {
+    gi: float3,
+    shadow: f32,
+    ao: f32,
+    refl: float3
+}
+
+struct hybrid_fan_hit {
+    hit: bool,
+    distance: f32,
+    normal: float3,
+    color: float3,
+    roughness: f32,
+    metalness: f32
+}
+
+fn hybrid_oct_encode(n: float3) float2 {
+    let denom = trace_max(0.00001, trace_max(n.x, -n.x) + trace_max(n.y, -n.y) + trace_max(n.z, -n.z))
+    let p = float2 { n.x / denom, n.y / denom }
+    if n.z < 0.0 {
+        let sx = 1.0
+        if p.x < 0.0 { sx = -1.0 }
+        let sy = 1.0
+        if p.y < 0.0 { sy = -1.0 }
+        return float2 { (1.0 - trace_max(p.y, -p.y)) * sx, (1.0 - trace_max(p.x, -p.x)) * sy }
+    }
+    return p
+}
+
+fn hybrid_oct_decode(e: float2) float3 {
+    let ax = trace_max(e.x, -e.x)
+    let ay = trace_max(e.y, -e.y)
+    let z = 1.0 - ax - ay
+    let nx = e.x
+    let ny = e.y
+    if z < 0.0 {
+        let sx = 1.0
+        if nx < 0.0 { sx = -1.0 }
+        let sy = 1.0
+        if ny < 0.0 { sy = -1.0 }
+        let tx = (1.0 - ay) * sx
+        let ty = (1.0 - ax) * sy
+        nx = tx
+        ny = ty
+    }
+    return normalize(float3 { nx, ny, z })
+}
+
+fn hybrid_pack_oct(e: float2) f32 {
+    let qx = floor((trace_clamp(e.x * 0.5 + 0.5, 0.0, 1.0) * 2047.0 + 0.5) as f64) as f32
+    let qy = floor((trace_clamp(e.y * 0.5 + 0.5, 0.0, 1.0) * 2047.0 + 0.5) as f64) as f32
+    return qx * 2048.0 + qy
+}
+
+fn hybrid_unpack_oct(packed: f32) float2 {
+    let qx = floor(((packed + 0.25) / 2048.0) as f64) as f32
+    let qy = packed - qx * 2048.0
+    return float2 { qx * (2.0 / 2047.0) - 1.0, qy * (2.0 / 2047.0) - 1.0 }
+}
+
+fn hybrid_encode_depth_hi(cz: f32) f32 {
+    return (floor((cz * 4.0) as f64) as f32) * 0.25
+}
+
+fn hybrid_encode_depth_lo(cz: f32, hi: f32) f32 {
+    return cz - hi
+}
+
+fn hybrid_pack_rm(roughness: f32, metalness: f32) f32 {
+    let qr = floor((trace_clamp(roughness, 0.0, 1.0) * 31.0 + 0.5) as f64) as f32
+    let qm = floor((trace_clamp(metalness, 0.0, 1.0) * 31.0 + 0.5) as f64) as f32
+    return qr + qm * 32.0
+}
+
+fn hybrid_unpack_roughness(packed: f32) f32 {
+    let qm = floor(((packed + 0.25) / 32.0) as f64) as f32
+    return trace_clamp((packed - qm * 32.0) / 31.0, 0.02, 1.0)
+}
+
+fn hybrid_unpack_metalness(packed: f32) f32 {
+    let qm = floor(((packed + 0.25) / 32.0) as f64) as f32
+    return trace_clamp(qm / 31.0, 0.0, 1.0)
+}
+
+fn hybrid_reconstruct_pos(gx: i32, gy: i32, width: i32, height: i32, cz: f32, camera: trace_camera) float3 {
+    let sx = (2.0 * ((gx as f32) + 0.5) - (width as f32)) / (height as f32)
+    let sy = 1.0 - 2.0 * ((gy as f32) + 0.5) / (height as f32)
+    return camera.eye + camera.forward * cz + camera.right * (cz * sx / TRACE_FOCAL) + camera.up * (cz * sy / TRACE_FOCAL)
+}
+
+fn hybrid_rt_gbuf_x(rx: i32, rt_w: i32, gbuf_w: i32) i32 {
+    if gbuf_w > rt_w { return min(gbuf_w - 1, rx * 2) }
+    return rx
+}
+
+fn hybrid_rt_gbuf_y(ry: i32, rt_h: i32, gbuf_h: i32) i32 {
+    if gbuf_h > rt_h { return min(gbuf_h - 1, ry * 2) }
+    return ry
+}
+
+fn hybrid_rt_world_pos(rx: i32, ry: i32, rt_w: i32, rt_h: i32, gbuf_w: i32, gbuf_h: i32, cz: f32, camera: trace_camera) float3 {
+    return hybrid_reconstruct_pos(hybrid_rt_gbuf_x(rx, rt_w, gbuf_w), hybrid_rt_gbuf_y(ry, rt_h, gbuf_h), gbuf_w, gbuf_h, cz, camera)
+}
+
+fn hybrid_limit_gi(color: float3) float3 {
+    let peak = trace_max(color.x, trace_max(color.y, color.z))
+    return color * (4.5 / trace_max(4.5, peak))
+}
+
+fn hybrid_atlas_texel(atlas: i32, tile: i32, tx: i32, ty: i32) float3 {
+    let size = TRACE_ATLAS_SIZE
+    let x = ((tx % size) + size) % size
+    let y = ((ty % size) + size) % size
+    let word = f32_bits(shader_buffer_f32(0, atlas + ((tile - 1) * size + y) * size + x))
+    return float3 { trace_srgb(((word & 255u) as f32) * (1.0 / 255.0)), trace_srgb((((word >> 8u) & 255u) as f32) * (1.0 / 255.0)), trace_srgb((((word >> 16u) & 255u) as f32) * (1.0 / 255.0)) }
+}
+
+fn hybrid_eval_albedo(uv: float2, tile_id: f32, alpha_mask: f32, fallback: float3) float3 {
+    let atlas = shader_root_f32(25) as i32
+    let tile = (tile_id + 0.5) as i32
+    if atlas <= 0 || tile <= 0 { return fallback }
+    let u = uv.x - (floor(uv.x as f64) as f32)
+    let v = uv.y - (floor(uv.y as f64) as f32)
+    let size = TRACE_ATLAS_SIZE as f32
+    if alpha_mask > 0.5 {
+        let tx = min(TRACE_ATLAS_SIZE - 1, max(0, (u * size) as i32))
+        let ty = min(TRACE_ATLAS_SIZE - 1, max(0, (v * size) as i32))
+        let word = f32_bits(shader_buffer_f32(0, atlas + ((tile - 1) * TRACE_ATLAS_SIZE + ty) * TRACE_ATLAS_SIZE + tx))
+        if (word >> 24u) < 128u { shader_discard() }
+        return float3 { trace_srgb(((word & 255u) as f32) * (1.0 / 255.0)), trace_srgb((((word >> 8u) & 255u) as f32) * (1.0 / 255.0)), trace_srgb((((word >> 16u) & 255u) as f32) * (1.0 / 255.0)) }
+    }
+    let px = u * size - 0.5
+    let py = v * size - 0.5
+    let x0 = floor(px as f64) as i32
+    let y0 = floor(py as f64) as i32
+    let fx = px - (x0 as f32)
+    let fy = py - (y0 as f32)
+    let c00 = hybrid_atlas_texel(atlas, tile, x0, y0)
+    let c10 = hybrid_atlas_texel(atlas, tile, x0 + 1, y0)
+    let c01 = hybrid_atlas_texel(atlas, tile, x0, y0 + 1)
+    let c11 = hybrid_atlas_texel(atlas, tile, x0 + 1, y0 + 1)
+    return (c00 * (1.0 - fx) + c10 * fx) * (1.0 - fy) + (c01 * (1.0 - fx) + c11 * fx) * fy
+}
+
+fn vs_hybrid_mesh() hybrid_vs_out {
+    let base = shader_vertex_id() * 16
+    let pos = float3 { shader_buffer_f32(2, base), shader_buffer_f32(2, base + 1), shader_buffer_f32(2, base + 2) }
+    let norm = float3 { shader_buffer_f32(2, base + 3), shader_buffer_f32(2, base + 4), shader_buffer_f32(2, base + 5) }
+    let uv = float2 { shader_buffer_f32(2, base + 6), shader_buffer_f32(2, base + 7) }
+    let col = float3 { shader_buffer_f32(2, base + 8), shader_buffer_f32(2, base + 9), shader_buffer_f32(2, base + 10) }
+    let roughness = shader_buffer_f32(2, base + 11)
+    let metalness = shader_buffer_f32(2, base + 12)
+    let tile_id = shader_buffer_f32(2, base + 13)
+    let alpha_mask = shader_buffer_f32(2, base + 14)
+    let prim_id = shader_buffer_f32(2, base + 15)
+
+    if prim_id < -0.5 && shader_root_f32(44) > 0.5 {
+        let fc = shader_root_f32(45)
+        let fs = shader_root_f32(46)
+        let cx = shader_root_f32(49)
+        let cz = shader_root_f32(51)
+        let lx = pos.x - cx
+        let lz = pos.z - cz
+        pos = float3 { cx + lx * fc - lz * fs, pos.y, cz + lx * fs + lz * fc }
+        norm = normalize(float3 { norm.x * fc - norm.z * fs, norm.y, norm.x * fs + norm.z * fc })
+    }
+
+    let camera = trace_eye(7, 28)
+    let rel = pos - camera.eye
+    let cx = dot(rel, camera.right)
+    let cy = dot(rel, camera.up)
+    let cz = dot(rel, camera.forward)
+    let aspect = shader_root_f32(3) / trace_max(1.0, shader_root_f32(4))
+    let clip = float4 { (cx * TRACE_FOCAL) / aspect, cy * TRACE_FOCAL, HYBRID_NEAR, cz }
+    return hybrid_vs_out { clip, pos, norm, col, float4 { uv.x, uv.y, tile_id, alpha_mask }, float4 { roughness, metalness, prim_id, 0.0 } }
+}
+
+fn fs_hybrid_gbuffer(input: hybrid_vs_out) hybrid_gbuf_out {
+    let albedo = hybrid_eval_albedo(float2 { input.uv_tile.x, input.uv_tile.y }, input.uv_tile.z, input.uv_tile.w, input.color)
+    let camera = trace_eye(7, 28)
+    let cz = dot(input.world_pos - camera.eye, camera.forward)
+    let normal = normalize(input.world_normal)
+    if dot(normal, camera.eye - input.world_pos) < 0.0 { normal = normal * -1.0 }
+    let oct = hybrid_oct_encode(normal)
+    let signed_rough = trace_clamp(input.mat_prim.x, 0.02, 1.0)
+    if input.mat_prim.z < -0.5 { signed_rough = -signed_rough }
+    let packed_rm = hybrid_pack_rm(input.mat_prim.x, input.mat_prim.y)
+    return hybrid_gbuf_out { float4 { oct.x, oct.y, cz, signed_rough }, float4 { albedo.x, albedo.y, albedo.z, packed_rm } }
+}
+
+fn hybrid_alpha_discard(uv: float2, tile_id: f32) void {
+    let atlas = shader_root_f32(25) as i32
+    let tile = (tile_id + 0.5) as i32
+    if atlas <= 0 || tile <= 0 { return }
+    let u = uv.x - (floor(uv.x as f64) as f32)
+    let v = uv.y - (floor(uv.y as f64) as f32)
+    let size = TRACE_ATLAS_SIZE as f32
+    let tx = min(TRACE_ATLAS_SIZE - 1, max(0, (u * size) as i32))
+    let ty = min(TRACE_ATLAS_SIZE - 1, max(0, (v * size) as i32))
+    let word = f32_bits(shader_buffer_f32(0, atlas + ((tile - 1) * TRACE_ATLAS_SIZE + ty) * TRACE_ATLAS_SIZE + tx))
+    if (word >> 24u) < 128u { shader_discard() }
+}
+
+fn fs_hybrid_geo_only(input: hybrid_vs_out) float4 {
+    if input.uv_tile.w > 0.5 {
+        hybrid_alpha_discard(float2 { input.uv_tile.x, input.uv_tile.y }, input.uv_tile.z)
+    }
+    let camera = trace_eye(7, 28)
+    let cz = dot(input.world_pos - camera.eye, camera.forward)
+    let normal = normalize(input.world_normal)
+    if dot(normal, camera.eye - input.world_pos) < 0.0 { normal = normal * -1.0 }
+    let oct = hybrid_oct_encode(normal)
+    let signed_rough = trace_clamp(input.mat_prim.x, 0.02, 1.0)
+    if input.mat_prim.z < -0.5 { signed_rough = -signed_rough }
+    return float4 { oct.x, oct.y, cz, signed_rough }
+}
+
+fn hybrid_blade_cos(k: i32) f32 {
+    if k == 0 { return 1.0 }
+    if k == 1 || k == 4 { return 0.30901699 }
+    return -0.80901699
+}
+
+fn hybrid_blade_sin(k: i32) f32 {
+    if k == 0 { return 0.0 }
+    if k == 1 { return 0.95105652 }
+    if k == 2 { return 0.58778525 }
+    if k == 3 { return -0.58778525 }
+    return -0.95105652
+}
+
+fn hybrid_fan_raycast(ray: trace_ray, any_hit: bool) hybrid_fan_hit {
+    let miss = hybrid_fan_hit { false, ray.maximum, float3 { 0.0, 1.0, 0.0 }, float3 { 0.0, 0.0, 0.0 }, 0.38, 0.78 }
+    if shader_root_f32(44) < 0.5 { return miss }
+    let center = float3 { shader_root_f32(49), shader_root_f32(50), shader_root_f32(51) }
+    let bounds = trace_bounds {
+        center - float3 { FAN_AABB_R, FAN_AABB_H, FAN_AABB_R },
+        center + float3 { FAN_AABB_R, FAN_AABB_H, FAN_AABB_R }
+    }
+    if trace_bounds_entry(ray, trace_inverse(ray.direction), bounds) == TRACE_INFINITY { return miss }
+
+    let fc = shader_root_f32(45)
+    let fs = shader_root_f32(46)
+    let rel = ray.origin - center
+    let ro = float3 { rel.x * fc + rel.z * fs, rel.y, -rel.x * fs + rel.z * fc }
+    let rd = float3 { ray.direction.x * fc + ray.direction.z * fs, ray.direction.y, -ray.direction.x * fs + ray.direction.z * fc }
+    let box_lo = float3 { FAN_INNER_R, -FAN_HALF_THICK, -FAN_HALF_CHORD }
+    let box_hi = float3 { FAN_OUTER_R, FAN_HALF_THICK, FAN_HALF_CHORD }
+
+    let best_t = ray.maximum
+    let hit_k = -1
+    let best_local = float3 { 0.0, 0.0, 0.0 }
+    for k in 0 to FAN_BLADE_COUNT {
+        let bc = hybrid_blade_cos(k)
+        let bs = hybrid_blade_sin(k)
+        let ox = ro.x * bc + ro.z * bs
+        let oz0 = -ro.x * bs + ro.z * bc
+        let oy = ro.y * FAN_PITCH_COS + oz0 * FAN_PITCH_SIN
+        let oz = -ro.y * FAN_PITCH_SIN + oz0 * FAN_PITCH_COS
+        let dx = rd.x * bc + rd.z * bs
+        let dz0 = -rd.x * bs + rd.z * bc
+        let dy = rd.y * FAN_PITCH_COS + dz0 * FAN_PITCH_SIN
+        let dz = -rd.y * FAN_PITCH_SIN + dz0 * FAN_PITCH_COS
+        let bo = float3 { ox, oy, oz }
+        let bd = float3 { dx, dy, dz }
+        let inv = trace_inverse(bd)
+        let interval = trace_bounds_interval(bo, inv, trace_bounds { box_lo, box_hi })
+        let t_enter = trace_max(interval.x, ray.minimum)
+        if t_enter <= interval.y && t_enter < best_t {
+            if any_hit {
+                return hybrid_fan_hit { true, t_enter, float3 { 0.0, 1.0, 0.0 }, float3 { 0.30, 0.32, 0.31 }, 0.38, 0.78 }
+            }
+            best_t = t_enter
+            hit_k = k
+            best_local = bo + bd * t_enter
+        }
+    }
+    if hit_k < 0 { return miss }
+
+    let cx = best_local.x - (FAN_INNER_R + FAN_OUTER_R) * 0.5
+    let hx = (FAN_OUTER_R - FAN_INNER_R) * 0.5
+    let nx = trace_max(cx, -cx) / hx
+    let ny = trace_max(best_local.y, -best_local.y) / FAN_HALF_THICK
+    let nz = trace_max(best_local.z, -best_local.z) / FAN_HALF_CHORD
+    let ln = float3 { 0.0, 1.0, 0.0 }
+    if best_local.y < 0.0 { ln = float3 { 0.0, -1.0, 0.0 } }
+    if nx >= ny && nx >= nz {
+        ln = float3 { 1.0, 0.0, 0.0 }
+        if cx < 0.0 { ln = float3 { -1.0, 0.0, 0.0 } }
+    } else if nz >= ny && nz >= nx {
+        ln = float3 { 0.0, 0.0, 1.0 }
+        if best_local.z < 0.0 { ln = float3 { 0.0, 0.0, -1.0 } }
+    }
+    let py = ln.y * FAN_PITCH_COS - ln.z * FAN_PITCH_SIN
+    let pz = ln.y * FAN_PITCH_SIN + ln.z * FAN_PITCH_COS
+    let bc = hybrid_blade_cos(hit_k)
+    let bs = hybrid_blade_sin(hit_k)
+    let ax = ln.x * bc - pz * bs
+    let az = ln.x * bs + pz * bc
+    let wn = normalize(float3 { ax * fc - az * fs, py, ax * fs + az * fc })
+    if dot(wn, ray.direction) > 0.0 { wn = wn * -1.0 }
+
+    let color = float3 { 0.30, 0.32, 0.31 }
+    let rough = 0.38
+    let metal = 0.78
+    if best_local.x >= FAN_TIP_SPLIT_R {
+        color = float3 { 0.56, 0.42, 0.14 }
+        rough = 0.48
+        metal = 0.35
+    }
+    return hybrid_fan_hit { true, best_t, wn, color, rough, metal }
+}
+
+fn hybrid_shade_hit(origin: float3, dir: float3, bvh_hit: scene_hit, fan_hit: hybrid_fan_hit, prim_base: i32, extent: f32, light_pos: float3, seed: u32, peak_limit: f32) float3 {
+    let hit_pt = origin
+    let hit_n = float3 { 0.0, 1.0, 0.0 }
+    let hit_albedo = float3 { 0.0, 0.0, 0.0 }
+    if fan_hit.hit {
+        hit_pt = origin + dir * fan_hit.distance
+        hit_n = fan_hit.normal
+        hit_albedo = fan_hit.color * (1.0 - fan_hit.metalness * 0.45)
+    } else {
+        let geometry = prim_base + bvh_hit.index * TRACE_PRIMITIVE_WORDS
+        let primitive = trace_scene_primitive(geometry, bvh_hit.index)
+        hit_pt = origin + dir * bvh_hit.distance
+        hit_n = trace_world_normal(primitive, hit_pt, dir)
+        hit_albedo = trace_base_color(geometry, bvh_hit, primitive) * (1.0 - primitive.metalness * 0.5)
+    }
+    let b_origin = hit_pt + hit_n * 0.004
+    let b_direct = float3 { 0.0, 0.0, 0.0 }
+    if extent == TRACE_DIRECTIONAL {
+        let b_cos = dot(hit_n, light_pos)
+        if b_cos > 0.0 && light_pos.y > 0.0 {
+            let b_ray = trace_ray { b_origin, light_pos, 0.002, 500.0 }
+            let b_shad = scene_raycast(b_ray, prim_base, true)
+            if b_shad.index < 0 && !hybrid_fan_raycast(b_ray, true).hit {
+                b_direct = float3 { TRACE_SUN_R, TRACE_SUN_G, TRACE_SUN_B } * (shader_root_f32(21) * b_cos)
+            }
+        }
+    } else {
+        let b_uv = float2 { trace_random(seed), trace_random(seed + 1u) }
+        b_direct = trace_direct_uv(b_origin, hit_n, b_uv, prim_base)
+    }
+    let sky_fill = float3 { 0.14, 0.17, 0.21 } * (0.45 + 0.55 * trace_max(0.0, hit_n.y))
+    let shaded = hit_albedo * (b_direct + sky_fill)
+    let peak = trace_max(shaded.x, trace_max(shaded.y, shaded.z))
+    return shaded * (peak_limit / trace_max(peak_limit, peak))
+}
+
+fn cs_hybrid_trace() void {
+    let rx = shader_global_id_x()
+    let ry = shader_global_id_y()
+    let rt_w = shader_root_f32(38) as i32
+    let rt_h = shader_root_f32(39) as i32
+    if rx >= rt_w || ry >= rt_h { return }
+
+    let gbuf_w = shader_root_f32(40) as i32
+    let gbuf_h = shader_root_f32(41) as i32
+    let gx = hybrid_rt_gbuf_x(rx, rt_w, gbuf_w)
+    let gy = hybrid_rt_gbuf_y(ry, rt_h, gbuf_h)
+
+    let geo = shader_read_texture(gx, gy)
+    let cz = geo.z
+    let raw_r = geo.w
+    let surf_rough = trace_clamp(trace_max(raw_r, -raw_r), 0.02, 1.0)
+    let out_base = (ry * rt_w + rx) * RT_WORDS
+    if cz <= 0.01 {
+        shader_buffer_store_f32(1, out_base, 0.0)
+        shader_buffer_store_f32(1, out_base + 1, 0.0)
+        shader_buffer_store_f32(1, out_base + 2, 0.0)
+        shader_buffer_store_f32(1, out_base + 3, 1.0)
+        shader_buffer_store_f32(1, out_base + 4, 1.0)
+        shader_buffer_store_f32(1, out_base + 5, 0.0)
+        shader_buffer_store_f32(1, out_base + 6, 0.0)
+        shader_buffer_store_f32(1, out_base + 7, 0.0)
+        shader_buffer_store_f32(1, out_base + 8, 0.0)
+        shader_buffer_store_f32(1, out_base + 9, 0.0)
+        shader_buffer_store_f32(1, out_base + 10, 0.0)
+        shader_buffer_store_f32(1, out_base + 11, 0.0)
+        return
+    }
+
+    let camera = trace_eye(7, 28)
+    let oct = float2 { geo.x, geo.y }
+    let normal = hybrid_oct_decode(oct)
+    let world_pos = hybrid_reconstruct_pos(gx, gy, gbuf_w, gbuf_h, cz, camera)
+    let origin = world_pos + normal * trace_max(0.008, cz * 0.0015)
+    let prim_base = shader_root_f32(6) as i32
+    let seed = ((ry * rt_w + rx) as u32) ^ ((shader_root_f32(5) as u32) * 16777619u)
+
+    // 1. Ray-Traced Soft Shadow (static BVH + dynamic fan blades)
+    let sun_uv = trace_motion_pair(rx, ry, 9)
+    let extent = shader_root_f32(20)
+    let light_pos = float3 { shader_root_f32(17), shader_root_f32(18), shader_root_f32(19) }
+    let shadow = 0.0
+    if extent == TRACE_DIRECTIONAL {
+        let radial = sun_uv.x * TRACE_SUN_RADIUS * TRACE_SUN_RADIUS
+        let sdir = trace_sample_lobe(light_pos, radial, sun_uv.y)
+        if dot(normal, sdir) > 0.0 && sdir.y > 0.0 {
+            let sray = trace_ray { origin, sdir, 0.002, 500.0 }
+            let hit_s = scene_raycast(sray, prim_base, true)
+            if hit_s.index < 0 && !hybrid_fan_raycast(sray, true).hit { shadow = 1.0 }
+        }
+    } else {
+        let target = light_pos + float3 { (sun_uv.x * 2.0 - 1.0) * extent, 0.0, (sun_uv.y * 2.0 - 1.0) * extent }
+        let delta = target - origin
+        let d2 = dot(delta, delta)
+        if d2 > 0.0001 {
+            let dist = sqrt(d2 as f64) as f32
+            let sdir = delta / dist
+            if dot(normal, sdir) > 0.0 && sdir.y > 0.0 {
+                let sray = trace_ray { origin, sdir, 0.002, dist - 0.004 }
+                let hit_s = scene_raycast(sray, prim_base, true)
+                if hit_s.index < 0 && !hybrid_fan_raycast(sray, true).hit { shadow = 1.0 }
+            }
+        }
+    }
+
+    // 2. Ray-Traced 1-Bounce GI + Hemisphere AO
+    let gi_uv = trace_motion_pair(rx, ry, 0)
+    let gi_dir = trace_sample_lobe(normal, gi_uv.x, gi_uv.y)
+    let gi_hit = scene_raycast(trace_ray { origin, gi_dir, 0.002, 160.0 }, prim_base, false)
+    let gi_max = 160.0
+    if gi_hit.index >= 0 { gi_max = gi_hit.distance }
+    let gi_fan = hybrid_fan_raycast(trace_ray { origin, gi_dir, 0.002, gi_max }, false)
+    let gi = float3 { 0.0, 0.0, 0.0 }
+    let ao1 = 1.0
+    if gi_hit.index < 0 && !gi_fan.hit {
+        gi = trace_sky(gi_dir)
+    } else {
+        let gdist = gi_max
+        if gi_fan.hit { gdist = gi_fan.distance }
+        ao1 = trace_clamp(gdist / 2.6, 0.0, 1.0)
+        gi = hybrid_shade_hit(origin, gi_dir, gi_hit, gi_fan, prim_base, extent, light_pos, seed + 6u, 4.5)
+    }
+
+    // 3. Dedicated short-range Ray-Traced AO ray
+    let ao_uv = trace_motion_pair(rx, ry, 5)
+    let ao_dir = trace_sample_lobe(normal, ao_uv.x, ao_uv.y)
+    let ao_hit = scene_raycast(trace_ray { origin, ao_dir, 0.002, 2.0 }, prim_base, false)
+    let ao_max = 2.0
+    if ao_hit.index >= 0 { ao_max = ao_hit.distance }
+    let ao_fan = hybrid_fan_raycast(trace_ray { origin, ao_dir, 0.002, ao_max }, true)
+    let ao2 = 1.0
+    if ao_fan.hit {
+        ao2 = trace_clamp(ao_fan.distance / 2.0, 0.0, 1.0)
+    } else if ao_hit.index >= 0 {
+        ao2 = trace_clamp(ao_hit.distance / 2.0, 0.0, 1.0)
+    }
+    let ao = (ao1 + ao2) * 0.5
+
+    // 4. Dynamic Ray-Traced Specular Reflection for smooth/glossy surfaces (puddles, steel, pipes, windows, fan)
+    let refl = gi * 0.85
+    if surf_rough <= 0.55 {
+        let view_dir = normalize(camera.eye - world_pos)
+        let refl_dir = normalize(trace_reflect(view_dir * -1.0, normal))
+        if surf_rough > 0.08 {
+            let r_uv = trace_motion_pair(rx, ry, 13)
+            let lobe_scale = surf_rough * surf_rough * 0.45
+            let j_dir = normalize(trace_sample_lobe(refl_dir, r_uv.x * lobe_scale, r_uv.y))
+            if dot(j_dir, normal) > 0.02 { refl_dir = j_dir }
+        }
+        let r_hit = scene_raycast(trace_ray { origin, refl_dir, 0.004, 160.0 }, prim_base, false)
+        let r_max = 160.0
+        if r_hit.index >= 0 { r_max = r_hit.distance }
+        let r_fan = hybrid_fan_raycast(trace_ray { origin, refl_dir, 0.004, r_max }, false)
+        if r_hit.index < 0 && !r_fan.hit {
+            refl = trace_sky(refl_dir)
+        } else {
+            refl = hybrid_shade_hit(origin, refl_dir, r_hit, r_fan, prim_base, extent, light_pos, seed + 17u, 6.0)
+        }
+    }
+
+    shader_buffer_store_f32(1, out_base, gi.x)
+    shader_buffer_store_f32(1, out_base + 1, gi.y)
+    shader_buffer_store_f32(1, out_base + 2, gi.z)
+    shader_buffer_store_f32(1, out_base + 3, shadow)
+    shader_buffer_store_f32(1, out_base + 4, ao)
+    shader_buffer_store_f32(1, out_base + 5, cz)
+    shader_buffer_store_f32(1, out_base + 6, hybrid_pack_oct(oct))
+    shader_buffer_store_f32(1, out_base + 7, 1.0)
+    shader_buffer_store_f32(1, out_base + 8, refl.x)
+    shader_buffer_store_f32(1, out_base + 9, refl.y)
+    shader_buffer_store_f32(1, out_base + 10, refl.z)
+    shader_buffer_store_f32(1, out_base + 11, raw_r)
+}
+
+fn hybrid_kernel_weight(dx: i32, dy: i32) f32 {
+    let ax = dx
+    if ax < 0 { ax = -ax }
+    let ay = dy
+    if ay < 0 { ay = -ay }
+    let sum = ax + ay
+    if sum == 0 { return 1.0 }
+    if sum == 1 { return 0.5 }
+    return 0.25
+}
+
+fn cs_hybrid_prepass() void {
+    let rx = shader_global_id_x()
+    let ry = shader_global_id_y()
+    let rt_w = shader_root_f32(38) as i32
+    let rt_h = shader_root_f32(39) as i32
+    if rx >= rt_w || ry >= rt_h { return }
+
+    let base = (ry * rt_w + rx) * RT_WORDS
+    let gi = float3 { shader_buffer_f32(1, base), shader_buffer_f32(1, base + 1), shader_buffer_f32(1, base + 2) }
+    let shadow = shader_buffer_f32(1, base + 3)
+    let ao = shader_buffer_f32(1, base + 4)
+    let cz = shader_buffer_f32(1, base + 5)
+    let packed_oct = shader_buffer_f32(1, base + 6)
+    let refl = float3 { shader_buffer_f32(1, base + 8), shader_buffer_f32(1, base + 9), shader_buffer_f32(1, base + 10) }
+    let raw_r = shader_buffer_f32(1, base + 11)
+    let surf_rough = trace_clamp(trace_max(raw_r, -raw_r), 0.02, 1.0)
+
+    if cz > 0.01 {
+        let gbuf_w = shader_root_f32(40) as i32
+        let gbuf_h = shader_root_f32(41) as i32
+        let camera = trace_eye(7, 28)
+        let normal = hybrid_oct_decode(hybrid_unpack_oct(packed_oct))
+        let c_pos = hybrid_rt_world_pos(rx, ry, rt_w, rt_h, gbuf_w, gbuf_h, cz, camera)
+        let sum_gi = gi
+        let sum_sh = shadow
+        let sum_ao = ao
+        let sum_refl = refl
+        let total = 1.0
+        let total_refl = 1.0
+        let refl_blur = 0.15 + 0.85 * trace_clamp((surf_rough - 0.06) / 0.18, 0.0, 1.0)
+        for dy in -1 to 2 {
+            for dx in -1 to 2 {
+                if dx == 0 && dy == 0 { continue }
+                let nx = rx + dx
+                let ny = ry + dy
+                if nx < 0 || ny < 0 || nx >= rt_w || ny >= rt_h { continue }
+                let nb = (ny * rt_w + nx) * RT_WORDS
+                let ncz = shader_buffer_f32(1, nb + 5)
+                if ncz <= 0.01 { continue }
+                let nn = hybrid_oct_decode(hybrid_unpack_oct(shader_buffer_f32(1, nb + 6)))
+                let nw = trace_clamp((dot(normal, nn) - 0.78) * 4.54545, 0.0, 1.0)
+                if nw <= 0.0 { continue }
+                let n_pos = hybrid_rt_world_pos(nx, ny, rt_w, rt_h, gbuf_w, gbuf_h, ncz, camera)
+                let diff = n_pos - c_pos
+                let dist_limit = trace_max(0.5, cz * 0.14)
+                if dot(diff, diff) > dist_limit * dist_limit { continue }
+                let plane_dist = trace_max(dot(normal, diff), -dot(normal, diff))
+                let pw = trace_clamp(1.0 - plane_dist / trace_max(0.08, cz * 0.045), 0.0, 1.0)
+                let w = hybrid_kernel_weight(dx, dy) * nw * nw * pw
+                if w <= 0.0 { continue }
+                sum_gi = sum_gi + float3 { shader_buffer_f32(1, nb), shader_buffer_f32(1, nb + 1), shader_buffer_f32(1, nb + 2) } * w
+                sum_sh = sum_sh + shader_buffer_f32(1, nb + 3) * w
+                sum_ao = sum_ao + shader_buffer_f32(1, nb + 4) * w
+                total = total + w
+
+                let nraw = shader_buffer_f32(1, nb + 11)
+                let nr = trace_clamp(trace_max(nraw, -nraw), 0.02, 1.0)
+                let dr = nr - surf_rough
+                let rw = 1.0 / (1.0 + 18.0 * dr * dr)
+                let wr = w * rw * refl_blur
+                sum_refl = sum_refl + float3 { shader_buffer_f32(1, nb + 8), shader_buffer_f32(1, nb + 9), shader_buffer_f32(1, nb + 10) } * wr
+                total_refl = total_refl + wr
+            }
+        }
+        let inv = 1.0 / total
+        gi = sum_gi * inv
+        shadow = sum_sh * inv
+        ao = sum_ao * inv
+        refl = sum_refl / total_refl
+    }
+
+    shader_buffer_store_f32(2, base, gi.x)
+    shader_buffer_store_f32(2, base + 1, gi.y)
+    shader_buffer_store_f32(2, base + 2, gi.z)
+    shader_buffer_store_f32(2, base + 3, shadow)
+    shader_buffer_store_f32(2, base + 4, ao)
+    shader_buffer_store_f32(2, base + 5, cz)
+    shader_buffer_store_f32(2, base + 6, packed_oct)
+    shader_buffer_store_f32(2, base + 7, 1.0)
+    shader_buffer_store_f32(2, base + 8, refl.x)
+    shader_buffer_store_f32(2, base + 9, refl.y)
+    shader_buffer_store_f32(2, base + 10, refl.z)
+    shader_buffer_store_f32(2, base + 11, raw_r)
+}
+
+fn cs_hybrid_temporal() void {
+    let rx = shader_global_id_x()
+    let ry = shader_global_id_y()
+    let rt_w = shader_root_f32(38) as i32
+    let rt_h = shader_root_f32(39) as i32
+    if rx >= rt_w || ry >= rt_h { return }
+
+    let idx = ry * rt_w + rx
+    let base = idx * RT_WORDS
+    let gi = float3 { shader_buffer_f32(1, base), shader_buffer_f32(1, base + 1), shader_buffer_f32(1, base + 2) }
+    let shadow = shader_buffer_f32(1, base + 3)
+    let ao = shader_buffer_f32(1, base + 4)
+    let cz = shader_buffer_f32(1, base + 5)
+    let packed_oct = shader_buffer_f32(1, base + 6)
+    let refl = float3 { shader_buffer_f32(1, base + 8), shader_buffer_f32(1, base + 9), shader_buffer_f32(1, base + 10) }
+    let raw_r = shader_buffer_f32(1, base + 11)
+    let surf_rough = trace_clamp(trace_max(raw_r, -raw_r), 0.02, 1.0)
+    let hist_len = 1.0
+    let fan_active = shader_root_f32(44) > 0.5
+
+    if cz > 0.01 && shader_root_f32(22) >= 0.5 {
+        let gbuf_w = shader_root_f32(40) as i32
+        let gbuf_h = shader_root_f32(41) as i32
+        let camera = trace_eye(7, 28)
+        let normal = hybrid_oct_decode(hybrid_unpack_oct(packed_oct))
+        let world_pos = hybrid_rt_world_pos(rx, ry, rt_w, rt_h, gbuf_w, gbuf_h, cz, camera)
+        let reproj_pos = world_pos
+        let reproj_normal = normal
+        if raw_r < 0.0 && fan_active {
+            let fc = shader_root_f32(45)
+            let fs = shader_root_f32(46)
+            let pfc = shader_root_f32(47)
+            let pfs = shader_root_f32(48)
+            let fcx = shader_root_f32(49)
+            let fcz = shader_root_f32(51)
+            let dx = world_pos.x - fcx
+            let dz = world_pos.z - fcz
+            let lx = dx * fc + dz * fs
+            let lz = -dx * fs + dz * fc
+            reproj_pos = float3 { fcx + lx * pfc - lz * pfs, world_pos.y, fcz + lx * pfs + lz * pfc }
+            let nlx = normal.x * fc + normal.z * fs
+            let nlz = -normal.x * fs + normal.z * fc
+            reproj_normal = normalize(float3 { nlx * pfc - nlz * pfs, normal.y, nlx * pfs + nlz * pfc })
+        }
+
+        let prev = trace_eye(12, 33)
+        let rel = reproj_pos - prev.eye
+        let pz = dot(rel, prev.forward)
+        if pz > 0.01 {
+            let pf = TRACE_FOCAL * (gbuf_h as f32) * 0.5 / pz
+            let pgx = (gbuf_w as f32) * 0.5 + dot(rel, prev.right) * pf
+            let pgy = (gbuf_h as f32) * 0.5 - dot(rel, prev.up) * pf
+            let px = pgx - 0.5
+            let py = pgy - 0.5
+            if gbuf_w > rt_w { px = (pgx - 0.5) * 0.5 }
+            if gbuf_h > rt_h { py = (pgy - 0.5) * 0.5 }
+            let tx = floor(px as f64) as i32
+            let ty = floor(py as f64) as i32
+            let fx = px - (tx as f32)
+            let fy = py - (ty as f32)
+            let h_gi = float3 { 0.0, 0.0, 0.0 }
+            let h_sh = 0.0
+            let h_ao = 0.0
+            let h_len = 0.0
+            let h_w = 0.0
+            let h_refl = float3 { 0.0, 0.0, 0.0 }
+            let h_refl_w = 0.0
+            let dist_limit = trace_max(0.45, cz * 0.16)
+            for tap in 0 to 4 {
+                let ox = tap % 2
+                let oy = tap / 2
+                let hx = tx + ox
+                let hy = ty + oy
+                if hx < 0 || hy < 0 || hx >= rt_w || hy >= rt_h { continue }
+                let hb = (hy * rt_w + hx) * RT_WORDS
+                let hcz = shader_buffer_f32(2, hb + 5)
+                if hcz <= 0.01 { continue }
+                let hn = hybrid_oct_decode(hybrid_unpack_oct(shader_buffer_f32(2, hb + 6)))
+                let nw = trace_clamp((dot(reproj_normal, hn) - 0.75) * 4.0, 0.0, 1.0)
+                if nw <= 0.0 { continue }
+                let h_pos = hybrid_rt_world_pos(hx, hy, rt_w, rt_h, gbuf_w, gbuf_h, hcz, prev)
+                let diff = h_pos - reproj_pos
+                if dot(diff, diff) > dist_limit * dist_limit { continue }
+                let plane_dist = trace_max(dot(reproj_normal, diff), -dot(reproj_normal, diff))
+                let pw = trace_clamp(1.0 - plane_dist / trace_max(0.08, cz * 0.05), 0.0, 1.0)
+                if pw <= 0.0 { continue }
+                let bw = (1.0 - trace_max(fx - (ox as f32), (ox as f32) - fx)) * (1.0 - trace_max(fy - (oy as f32), (oy as f32) - fy))
+                let w = bw * nw * pw
+                if w <= 0.0 { continue }
+                h_gi = h_gi + float3 { shader_buffer_f32(2, hb), shader_buffer_f32(2, hb + 1), shader_buffer_f32(2, hb + 2) } * w
+                h_sh = h_sh + shader_buffer_f32(2, hb + 3) * w
+                h_ao = h_ao + shader_buffer_f32(2, hb + 4) * w
+                h_len = h_len + shader_buffer_f32(2, hb + 7) * w
+                h_w = h_w + w
+
+                let hraw = shader_buffer_f32(2, hb + 11)
+                let hr = trace_clamp(trace_max(hraw, -hraw), 0.02, 1.0)
+                let dr = hr - surf_rough
+                let rw = 1.0 / (1.0 + 18.0 * dr * dr)
+                let wr = w * rw
+                h_refl = h_refl + float3 { shader_buffer_f32(2, hb + 8), shader_buffer_f32(2, hb + 9), shader_buffer_f32(2, hb + 10) } * wr
+                h_refl_w = h_refl_w + wr
+            }
+            if h_w > 0.02 {
+                let inv_hw = 1.0 / h_w
+                h_gi = h_gi * inv_hw
+                h_sh = h_sh * inv_hw
+                h_ao = h_ao * inv_hw
+                let max_hist = 40.0
+                if shader_root_f32(2) > 0.0 { max_hist = 28.0 }
+                hist_len = trace_min(max_hist, h_len * inv_hw + 1.0)
+                let alpha = 1.0 / hist_len
+                gi = h_gi + (gi - h_gi) * alpha
+                ao = h_ao + (ao - h_ao) * alpha
+
+                let alpha_sh = alpha
+                if fan_active {
+                    let sh_hist = trace_min(16.0, hist_len)
+                    alpha_sh = 1.0 / sh_hist
+                    let sdiff = trace_max(shadow - h_sh, h_sh - shadow)
+                    let dynamic_sh = trace_clamp((sdiff - 0.25) * 1.35, 0.0, 0.35)
+                    alpha_sh = trace_max(alpha_sh, dynamic_sh)
+                }
+                shadow = h_sh + (shadow - h_sh) * alpha_sh
+
+                if h_refl_w > 0.02 {
+                    h_refl = h_refl / h_refl_w
+                    let alpha_refl = alpha
+                    if surf_rough < 0.12 {
+                        alpha_refl = 0.50
+                        if shader_root_f32(2) > 0.0 { alpha_refl = 0.70 }
+                    } else if surf_rough <= 0.55 {
+                        alpha_refl = 1.0 / trace_min(14.0, hist_len)
+                        let l_curr = gi_luma(refl)
+                        let l_hist = gi_luma(h_refl)
+                        let rdelta = trace_max(l_curr - l_hist, l_hist - l_curr) / trace_max(0.15, l_curr + l_hist)
+                        alpha_refl = trace_max(alpha_refl, trace_clamp(rdelta * 0.45, 0.0, 0.35))
+                    }
+                    refl = h_refl + (refl - h_refl) * alpha_refl
+                }
+            }
+        }
+    }
+
+    shader_buffer_store_f32(3, base, gi.x)
+    shader_buffer_store_f32(3, base + 1, gi.y)
+    shader_buffer_store_f32(3, base + 2, gi.z)
+    shader_buffer_store_f32(3, base + 3, shadow)
+    shader_buffer_store_f32(3, base + 4, ao)
+    shader_buffer_store_f32(3, base + 5, cz)
+    shader_buffer_store_f32(3, base + 6, packed_oct)
+    shader_buffer_store_f32(3, base + 7, hist_len)
+    shader_buffer_store_f32(3, base + 8, refl.x)
+    shader_buffer_store_f32(3, base + 9, refl.y)
+    shader_buffer_store_f32(3, base + 10, refl.z)
+    shader_buffer_store_f32(3, base + 11, raw_r)
+}
+
+fn gi_luma(c: float3) f32 {
+    return c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722
+}
+
+fn cs_hybrid_denoise() void {
+    let rx = shader_global_id_x()
+    let ry = shader_global_id_y()
+    let rt_w = shader_root_f32(38) as i32
+    let rt_h = shader_root_f32(39) as i32
+    if rx >= rt_w || ry >= rt_h { return }
+
+    let base = (ry * rt_w + rx) * RT_WORDS
+    let gi = float3 { shader_buffer_f32(1, base), shader_buffer_f32(1, base + 1), shader_buffer_f32(1, base + 2) }
+    let shadow = shader_buffer_f32(1, base + 3)
+    let ao = shader_buffer_f32(1, base + 4)
+    let cz = shader_buffer_f32(1, base + 5)
+    let packed_oct = shader_buffer_f32(1, base + 6)
+    let hist_len = shader_buffer_f32(1, base + 7)
+    let refl = float3 { shader_buffer_f32(1, base + 8), shader_buffer_f32(1, base + 9), shader_buffer_f32(1, base + 10) }
+    let raw_r = shader_buffer_f32(1, base + 11)
+    let surf_rough = trace_clamp(trace_max(raw_r, -raw_r), 0.02, 1.0)
+    let stride = max(1, (shader_root_f32(42) + 0.5) as i32)
+
+    if cz > 0.01 {
+        let gbuf_w = shader_root_f32(40) as i32
+        let gbuf_h = shader_root_f32(41) as i32
+        let camera = trace_eye(7, 28)
+        let normal = hybrid_oct_decode(hybrid_unpack_oct(packed_oct))
+        let c_pos = hybrid_rt_world_pos(rx, ry, rt_w, rt_h, gbuf_w, gbuf_h, cz, camera)
+        let sum_gi = gi
+        let sum_sh = shadow
+        let sum_ao = ao
+        let sum_refl = refl
+        let total = 1.0
+        let total_sh = 1.0
+        let total_refl = 1.0
+        let refl_blur = trace_clamp((surf_rough - 0.08) / 0.16, 0.0, 1.0)
+        if stride == 1 && surf_rough < 0.08 { refl_blur = 0.0 }
+        let dist_limit = trace_max(0.6, cz * 0.12 * (stride as f32))
+        let plane_limit = trace_max(0.06, cz * 0.035 * (stride as f32))
+        for dy in -1 to 2 {
+            for dx in -1 to 2 {
+                if dx == 0 && dy == 0 { continue }
+                let nx = rx + dx * stride
+                let ny = ry + dy * stride
+                if nx < 0 || ny < 0 || nx >= rt_w || ny >= rt_h { continue }
+                let nb = (ny * rt_w + nx) * RT_WORDS
+                let ncz = shader_buffer_f32(1, nb + 5)
+                if ncz <= 0.01 { continue }
+                let nn = hybrid_oct_decode(hybrid_unpack_oct(shader_buffer_f32(1, nb + 6)))
+                let nw = trace_clamp((dot(normal, nn) - 0.78) * 4.54545, 0.0, 1.0)
+                if nw <= 0.0 { continue }
+                let n_pos = hybrid_rt_world_pos(nx, ny, rt_w, rt_h, gbuf_w, gbuf_h, ncz, camera)
+                let diff = n_pos - c_pos
+                if dot(diff, diff) > dist_limit * dist_limit { continue }
+                let plane_dist = trace_max(dot(normal, diff), -dot(normal, diff))
+                let pw = trace_clamp(1.0 - plane_dist / plane_limit, 0.0, 1.0)
+                let w = hybrid_kernel_weight(dx, dy) * nw * nw * pw
+                if w <= 0.0 { continue }
+                let nsh = shader_buffer_f32(1, nb + 3)
+                let w_sh = w
+                if stride >= 4 && hist_len >= 8.0 {
+                    let ds = nsh - shadow
+                    w_sh = w / (1.0 + 3.0 * ds * ds)
+                }
+                sum_gi = sum_gi + float3 { shader_buffer_f32(1, nb), shader_buffer_f32(1, nb + 1), shader_buffer_f32(1, nb + 2) } * w
+                sum_sh = sum_sh + nsh * w_sh
+                sum_ao = sum_ao + shader_buffer_f32(1, nb + 4) * w
+                total = total + w
+                total_sh = total_sh + w_sh
+
+                if refl_blur > 0.001 {
+                    let nraw = shader_buffer_f32(1, nb + 11)
+                    let nr = trace_clamp(trace_max(nraw, -nraw), 0.02, 1.0)
+                    let dr = nr - surf_rough
+                    let rw = 1.0 / (1.0 + 18.0 * dr * dr)
+                    let wr = w * rw * refl_blur
+                    sum_refl = sum_refl + float3 { shader_buffer_f32(1, nb + 8), shader_buffer_f32(1, nb + 9), shader_buffer_f32(1, nb + 10) } * wr
+                    total_refl = total_refl + wr
+                }
+            }
+        }
+        let inv = 1.0 / total
+        gi = sum_gi * inv
+        ao = sum_ao * inv
+        shadow = sum_sh / total_sh
+        refl = sum_refl / total_refl
+    }
+
+    shader_buffer_store_f32(2, base, gi.x)
+    shader_buffer_store_f32(2, base + 1, gi.y)
+    shader_buffer_store_f32(2, base + 2, gi.z)
+    shader_buffer_store_f32(2, base + 3, shadow)
+    shader_buffer_store_f32(2, base + 4, ao)
+    shader_buffer_store_f32(2, base + 5, cz)
+    shader_buffer_store_f32(2, base + 6, packed_oct)
+    shader_buffer_store_f32(2, base + 7, hist_len)
+    shader_buffer_store_f32(2, base + 8, refl.x)
+    shader_buffer_store_f32(2, base + 9, refl.y)
+    shader_buffer_store_f32(2, base + 10, refl.z)
+    shader_buffer_store_f32(2, base + 11, raw_r)
+}
+
+fn hybrid_sample_rt(uv: float2, world_pos: float3, cz: f32, normal: float3, surf_rough: f32, rt_w: i32, rt_h: i32, gbuf_w: i32, gbuf_h: i32, camera: trace_camera) hybrid_rt_sample {
+    let px = uv.x * (rt_w as f32) - 0.5
+    let py = uv.y * (rt_h as f32) - 0.5
+    if gbuf_w > rt_w { px = (uv.x * (gbuf_w as f32) - 0.5) * 0.5 }
+    if gbuf_h > rt_h { py = (uv.y * (gbuf_h as f32) - 0.5) * 0.5 }
+    let tx = floor(px as f64) as i32
+    let ty = floor(py as f64) as i32
+    let fx = px - (tx as f32)
+    let fy = py - (ty as f32)
+    let sum_gi = float3 { 0.0, 0.0, 0.0 }
+    let sum_sh = 0.0
+    let sum_ao = 0.0
+    let sum_refl = float3 { 0.0, 0.0, 0.0 }
+    let total = 0.0
+    let total_refl = 0.0
+    let best_idx = -1
+    let best_dz = 1000000.0
+    let plane_limit = trace_max(0.06, cz * 0.04)
+    for tap in 0 to 4 {
+        let ox = tap % 2
+        let oy = tap / 2
+        let rx = min(rt_w - 1, max(0, tx + ox))
+        let ry = min(rt_h - 1, max(0, ty + oy))
+        let rb = (ry * rt_w + rx) * RT_WORDS
+        let rcz = shader_buffer_f32(1, rb + 5)
+        if rcz <= 0.01 { continue }
+        let dz = trace_max(rcz - cz, cz - rcz)
+        if dz < best_dz {
+            best_dz = dz
+            best_idx = rb
+        }
+        let rn = hybrid_oct_decode(hybrid_unpack_oct(shader_buffer_f32(1, rb + 6)))
+        let nw = trace_clamp((dot(normal, rn) - 0.72) * 3.5714, 0.0, 1.0)
+        if nw <= 0.0 { continue }
+        let r_pos = hybrid_rt_world_pos(rx, ry, rt_w, rt_h, gbuf_w, gbuf_h, rcz, camera)
+        let diff = r_pos - world_pos
+        let plane_dist = trace_max(dot(normal, diff), -dot(normal, diff))
+        let pw = trace_clamp(1.0 - plane_dist / plane_limit, 0.0, 1.0)
+        let bw = (1.0 - trace_max(fx - (ox as f32), (ox as f32) - fx)) * (1.0 - trace_max(fy - (oy as f32), (oy as f32) - fy))
+        let w = (0.01 + bw) * nw * nw * (0.02 + pw)
+        sum_gi = sum_gi + float3 { shader_buffer_f32(1, rb), shader_buffer_f32(1, rb + 1), shader_buffer_f32(1, rb + 2) } * w
+        sum_sh = sum_sh + shader_buffer_f32(1, rb + 3) * w
+        sum_ao = sum_ao + shader_buffer_f32(1, rb + 4) * w
+        total = total + w
+
+        let rraw = shader_buffer_f32(1, rb + 11)
+        let rr = trace_clamp(trace_max(rraw, -rraw), 0.02, 1.0)
+        let dr = rr - surf_rough
+        let rw = 1.0 / (1.0 + 18.0 * dr * dr)
+        let wr = w * rw
+        sum_refl = sum_refl + float3 { shader_buffer_f32(1, rb + 8), shader_buffer_f32(1, rb + 9), shader_buffer_f32(1, rb + 10) } * wr
+        total_refl = total_refl + wr
+    }
+    if total <= 0.0001 {
+        if best_idx >= 0 {
+            return hybrid_rt_sample {
+                float3 { shader_buffer_f32(1, best_idx), shader_buffer_f32(1, best_idx + 1), shader_buffer_f32(1, best_idx + 2) },
+                shader_buffer_f32(1, best_idx + 3), shader_buffer_f32(1, best_idx + 4),
+                float3 { shader_buffer_f32(1, best_idx + 8), shader_buffer_f32(1, best_idx + 9), shader_buffer_f32(1, best_idx + 10) }
+            }
+        }
+        let sky_ambient = float3 { 0.24, 0.27, 0.31 } * (0.4 + 0.6 * trace_max(0.0, normal.y))
+        return hybrid_rt_sample { sky_ambient, 0.5, 0.85, sky_ambient }
+    }
+    let inv = 1.0 / total
+    let gi_out = sum_gi * inv
+    let refl_out = gi_out
+    if total_refl > 0.0001 { refl_out = sum_refl / total_refl }
+    return hybrid_rt_sample { gi_out, sum_sh * inv, sum_ao * inv, refl_out }
+}
+
+fn hybrid_shade_surface(world_pos: float3, normal: float3, base_color: float3, roughness: f32, metalness: f32, rt: hybrid_rt_sample, camera: trace_camera) float3 {
+    let view_dir = normalize(camera.eye - world_pos)
+    let n_dot_v = trace_max(0.001, dot(normal, view_dir))
+    let f0 = float3 { 0.04, 0.04, 0.04 } * (1.0 - metalness) + base_color * metalness
+    let albedo_diff = base_color * (1.0 - metalness)
+
+    let extent = shader_root_f32(20)
+    let light_vec = float3 { shader_root_f32(17), shader_root_f32(18), shader_root_f32(19) }
+    let light_power = shader_root_f32(21)
+    let ldir = light_vec
+    let radiance = float3 { TRACE_SUN_R, TRACE_SUN_G, TRACE_SUN_B } * light_power
+    if extent != TRACE_DIRECTIONAL {
+        let delta = light_vec - world_pos
+        let d2 = dot(delta, delta)
+        if d2 > 0.0001 {
+            ldir = delta / (sqrt(d2 as f64) as f32)
+            radiance = float3 { 1.0, 0.90, 0.73 } * (light_power * trace_max(0.0, ldir.y) / (d2 + 0.4))
+        } else {
+            radiance = float3 { 0.0, 0.0, 0.0 }
+        }
+    }
+
+    let n_dot_l = trace_max(0.0, dot(normal, ldir))
+    let direct = float3 { 0.0, 0.0, 0.0 }
+    if n_dot_l > 0.0 && rt.shadow > 0.001 {
+        let half_v = normalize(view_dir + ldir)
+        let n_dot_h = trace_max(0.0, dot(normal, half_v))
+        let v_dot_h = trace_max(0.0, dot(view_dir, half_v))
+        let a = trace_max(0.04, roughness * roughness)
+        let a2 = a * a
+        let denom = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0
+        let ndf = a2 / trace_max(0.0001, 3.14159265 * denom * denom)
+        let k = ((roughness + 1.0) * (roughness + 1.0)) * 0.125
+        let g = (n_dot_v / (n_dot_v * (1.0 - k) + k)) * (n_dot_l / (n_dot_l * (1.0 - k) + k))
+        let omt = 1.0 - v_dot_h
+        let omt2 = omt * omt
+        let fresnel = f0 + (float3 { 1.0, 1.0, 1.0 } - f0) * (omt2 * omt2 * omt)
+        let spec_d = (fresnel * (ndf * g / trace_max(0.001, 4.0 * n_dot_v * n_dot_l))) * 1.25
+        let kd = (float3 { 1.0, 1.0, 1.0 } - fresnel) * (1.0 - metalness)
+        direct = (base_color * kd + spec_d) * radiance * (n_dot_l * rt.shadow)
+    }
+
+    let ao_shaped = rt.ao * rt.ao * 0.35 + rt.ao * 0.65
+    let indirect_diff = albedo_diff * rt.gi * ao_shaped
+
+    let refl_dir = normalize(trace_reflect(view_dir * -1.0, normal))
+    let env_refl = trace_sky(float3 { refl_dir.x, trace_max(0.02, refl_dir.y), refl_dir.z })
+    if refl_dir.y < 0.0 { env_refl = float3 { 0.14, 0.14, 0.13 } * (1.0 + trace_max(-0.5, refl_dir.y)) }
+    let sky_vis = trace_clamp((refl_dir.y - 0.08) / 0.32, 0.0, 1.0)
+    let env_courtyard = rt.gi * 0.65 + (env_refl - rt.gi * 0.65) * sky_vis
+    let env_fallback = env_courtyard * (1.0 - roughness * 0.55) + rt.gi * (0.40 * roughness)
+    let refl_weight = trace_clamp((0.55 - roughness) / 0.15, 0.0, 1.0)
+    let env_color = env_fallback + (rt.refl - env_fallback) * refl_weight
+    let gv = 1.0 - n_dot_v
+    let gv2 = gv * gv
+    let env_f = f0 + (float3 { trace_max(1.0 - roughness, f0.x), trace_max(1.0 - roughness, f0.y), trace_max(1.0 - roughness, f0.z) } - f0) * (gv2 * gv2 * gv)
+    let spec_occ = ao_shaped + (1.0 - ao_shaped) * refl_weight
+    let indirect_spec = env_color * env_f * (spec_occ * (0.85 + 0.15 * refl_weight))
+    return direct + indirect_diff + indirect_spec
+}
+
+fn fs_hybrid_composite(input: trace_present_input) float4 {
+    let uv = input.uv
+    let geo = shader_sample_texture_nearest(uv)
+    let cz = geo.z
+    let width = shader_root_f32(3) as i32
+    let height = shader_root_f32(4) as i32
+    let camera = trace_eye(7, 28)
+    if cz <= 0.01 {
+        let sx = (2.0 * uv.x - 1.0) * ((width as f32) / trace_max(1.0, height as f32))
+        let sy = 1.0 - 2.0 * uv.y
+        let sky = trace_sky(normalize(camera.forward * TRACE_FOCAL + camera.right * sx + camera.up * sy))
+        return float4 { trace_tone(sky.x), trace_tone(sky.y), trace_tone(sky.z), 1.0 }
+    }
+    let mat = shader_sample_mask(uv)
+    let base_color = float3 { mat.x, mat.y, mat.z }
+    let roughness = hybrid_unpack_roughness(mat.w)
+    let metalness = hybrid_unpack_metalness(mat.w)
+    let normal = hybrid_oct_decode(float2 { geo.x, geo.y })
+    let gx = min(width - 1, max(0, (uv.x * (width as f32)) as i32))
+    let gy = min(height - 1, max(0, (uv.y * (height as f32)) as i32))
+    let world_pos = hybrid_reconstruct_pos(gx, gy, width, height, cz, camera)
+    let rt_w = shader_root_f32(38) as i32
+    let rt_h = shader_root_f32(39) as i32
+    let gbuf_w = shader_root_f32(40) as i32
+    let gbuf_h = shader_root_f32(41) as i32
+    let rt = hybrid_sample_rt(uv, world_pos, cz, normal, roughness, rt_w, rt_h, gbuf_w, gbuf_h, camera)
+    let hdr = hybrid_shade_surface(world_pos, normal, base_color, roughness, metalness, rt, camera)
+    return float4 { trace_tone(hdr.x), trace_tone(hdr.y), trace_tone(hdr.z), 1.0 }
+}
+
+fn fs_hybrid_forward(input: hybrid_vs_out) float4 {
+    let base_color = hybrid_eval_albedo(float2 { input.uv_tile.x, input.uv_tile.y }, input.uv_tile.z, input.uv_tile.w, input.color)
+    let camera = trace_eye(7, 28)
+    let cz = dot(input.world_pos - camera.eye, camera.forward)
+    let normal = normalize(input.world_normal)
+    if dot(normal, camera.eye - input.world_pos) < 0.0 { normal = normal * -1.0 }
+    let vp_w = trace_max(1.0, shader_root_f32(42))
+    let vp_h = trace_max(1.0, shader_root_f32(43))
+    let uv = float2 { trace_clamp(input.position.x / vp_w, 0.0, 1.0), trace_clamp(input.position.y / vp_h, 0.0, 1.0) }
+    let rt_w = shader_root_f32(38) as i32
+    let rt_h = shader_root_f32(39) as i32
+    let gbuf_w = shader_root_f32(40) as i32
+    let gbuf_h = shader_root_f32(41) as i32
+    let rt = hybrid_sample_rt(uv, input.world_pos, cz, normal, input.mat_prim.x, rt_w, rt_h, gbuf_w, gbuf_h, camera)
+    let hdr = hybrid_shade_surface(input.world_pos, normal, base_color, input.mat_prim.x, input.mat_prim.y, rt, camera)
+    return float4 { trace_tone(hdr.x), trace_tone(hdr.y), trace_tone(hdr.z), 1.0 }
+}
+
+fn vs_hybrid_sky() trace_present_input {
+    let index = shader_vertex_id()
+    let x = -1.0
+    let y = -1.0
+    if index == 1 { x = 3.0 }
+    if index == 2 { y = 3.0 }
+    return trace_present_input { float4 { x, y, 0.0, 1.0 }, float2 { (x + 1.0) * 0.5, (1.0 - y) * 0.5 } }
+}
+
+fn fs_hybrid_sky(input: trace_present_input) float4 {
+    let camera = trace_eye(7, 28)
+    let aspect = shader_root_f32(3) / trace_max(1.0, shader_root_f32(4))
+    let sx = (2.0 * input.uv.x - 1.0) * aspect
+    let sy = 1.0 - 2.0 * input.uv.y
+    let sky = trace_sky(normalize(camera.forward * TRACE_FOCAL + camera.right * sx + camera.up * sy))
+    return float4 { trace_tone(sky.x), trace_tone(sky.y), trace_tone(sky.z), 1.0 }
+}

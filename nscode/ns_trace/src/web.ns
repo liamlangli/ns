@@ -10,7 +10,10 @@ let web_fps_height = 0
 
 fn main() {
     if !trace_start() { return }
-    if trace_mobile { use_wide_bvh = false }
+    if trace_mobile {
+        use_wide_bvh = false
+        hybrid_forward = true
+    }
     web_fps_ui = ui_renderer_create(trace_view)
 }
 
@@ -38,13 +41,9 @@ fn trace_web_fps(time_ms: f64, width: i32, height: i32) {
 }
 
 fn frame(time_ms: f64, width: i32, height: i32) {
-    if present_pipeline == 0u { return }
+    if composite_pipeline == 0u || forward_pipeline == 0u { return }
     trace_presented = false
-    if trace_mobile {
-        trace_web_render(time_ms, width, height)
-    } else {
-        trace_render(time_ms, width, height)
-    }
+    trace_render(time_ms, width, height)
     trace_web_fps(time_ms, width, height)
     view_input_reset(trace_view)
 }

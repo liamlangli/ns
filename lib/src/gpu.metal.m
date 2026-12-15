@@ -5,6 +5,10 @@
 #import <MetalKit/MetalKit.h>
 #import <CoreVideo/CoreVideo.h>
 #include <objc/objc.h>
+#if TARGET_OS_OSX
+#include <mach-o/dyld.h>
+#include <objc/runtime.h>
+#endif
 #include <assert.h>
 #include <dlfcn.h>
 #include <stdio.h>
@@ -450,9 +454,98 @@ static id<MTLTexture> immersive_depth;
 static bool immersive_frame;
 static u32 immersive_slice;
 static const gpu_v2_ops _mtl_v2_ops;
+static i32 _hud_mode = 0;
 static void mtl_v2_fx_destroy_all(void);
 static void mtl_v2_ensure_frame(void);
 static void mtl_v2_label_encoder(id<MTLCommandEncoder> encoder, const char *label);
+
+static bool gpu_mtl_hud_env_disabled(void) {
+    const char *env = getenv("MTL_HUD_ENABLED");
+    return env != NULL && strcmp(env, "0") == 0;
+}
+
+static bool gpu_mtl_hud_env_enabled(void) {
+    const char *env = getenv("MTL_HUD_ENABLED");
+    return env != NULL && env[0] != '\0' && strcmp(env, "0") != 0;
+}
+
+#if TARGET_OS_OSX
+// Apple's libMTLHud on recent macOS builds has two startup bugs:
+// 1. HUDMTLLayerTracking._initCommon calls _bridgeMetrics, and
+//    HUDInitLayerTracking immediately calls setIsMainLayer:YES which calls
+//    _bridgeMetrics a second time on the same tracker, logging three
+//    "[libMTLHud] Metric ... already exist" messages via NSLog.
+// 2. libMTLHud builds AppKit menu-bar items with NSEventModifierFlagFunction,
+//    which AppKit warns is only supported for system-provided menu items.
+//    MTL_HUD_DISABLE_MENU_BAR=1 skips that menu (the Cocoa backend has no
+//    menu bar).
+static void (*_hud_orig_bridge_metrics)(id, SEL) = NULL;
+static char _hud_bridged_assoc_key = 0;
+
+static void gpu_mtl_hud_bridge_metrics(id self, SEL _cmd) {
+    if (objc_getAssociatedObject(self, &_hud_bridged_assoc_key) != nil) {
+        return;
+    }
+    objc_setAssociatedObject(self, &_hud_bridged_assoc_key, self, OBJC_ASSOCIATION_ASSIGN);
+    void (*orig)(id, SEL) = __atomic_load_n(&_hud_orig_bridge_metrics, __ATOMIC_ACQUIRE);
+    if (orig != NULL) {
+        orig(self, _cmd);
+    }
+}
+
+static void gpu_mtl_hud_patch_if_loaded(void) {
+    if (__atomic_load_n(&_hud_orig_bridge_metrics, __ATOMIC_ACQUIRE) != NULL) return;
+    Class cls = objc_getClass("HUDMTLLayerTracking");
+    if (cls == Nil) return;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        SEL sel = sel_registerName("_bridgeMetrics");
+        Method method = class_getInstanceMethod(cls, sel);
+        if (method != NULL) {
+            const char *enc = method_getTypeEncoding(method);
+            if (enc != NULL && enc[0] == 'v') {
+                IMP orig = method_getImplementation(method);
+                if (orig != NULL && orig != (IMP)gpu_mtl_hud_bridge_metrics) {
+                    __atomic_store_n(&_hud_orig_bridge_metrics, (void (*)(id, SEL))orig, __ATOMIC_RELEASE);
+                    method_setImplementation(method, (IMP)gpu_mtl_hud_bridge_metrics);
+                }
+            }
+        }
+    });
+}
+
+static void gpu_mtl_hud_on_add_image(const struct mach_header *mh, intptr_t vmaddr_slide) {
+    (void)mh;
+    (void)vmaddr_slide;
+    gpu_mtl_hud_patch_if_loaded();
+}
+
+static void gpu_mtl_install_hud_fixes(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        _dyld_register_func_for_add_image(gpu_mtl_hud_on_add_image);
+    });
+}
+#endif
+
+static void gpu_mtl_apply_hud(MTKView *view) {
+#if TARGET_OS_OSX
+    if ((_hud_mode > 0 && !gpu_mtl_hud_env_disabled()) || gpu_mtl_hud_env_enabled()) {
+        setenv("MTL_HUD_DISABLE_MENU_BAR", "1", 0);
+        gpu_mtl_install_hud_fixes();
+    }
+#endif
+    if (view == nil || _hud_mode == 0) return;
+    CAMetalLayer *layer = (CAMetalLayer *)[view layer];
+    if (layer == nil) return;
+    if (@available(macOS 13.0, iOS 16.0, tvOS 16.0, *)) {
+        if (_hud_mode > 0 && !gpu_mtl_hud_env_disabled()) {
+            layer.developerHUDProperties = @{ @"mode": @"default", @"alignment": @"topright" };
+        } else {
+            layer.developerHUDProperties = @{ @"mode": @"disabled" };
+        }
+    }
+}
 
 static void gpu_mtl_configure_view(MTKView *view, id<MTLDevice> device) {
     if (view == nil) return;
@@ -465,6 +558,7 @@ static void gpu_mtl_configure_view(MTKView *view, id<MTLDevice> device) {
 #if TARGET_OS_OSX
     [layer setDisplaySyncEnabled:GPU_PRESENT_SYNC_INTERVAL != 0];
 #endif
+    gpu_mtl_apply_hud(view);
 }
 
 static NSURL *gpu_mtl_capture_output_url(void) {
@@ -840,6 +934,28 @@ void gpu_wait_idle() {
         for (i32 i = 0; i < GPU_SWAP_BUFFER_COUNT; ++i) {
             dispatch_semaphore_signal(_state.semaphore);
         }
+    }
+}
+
+void gpu_set_hud(ns_bool enabled) {
+    _hud_mode = enabled ? 1 : -1;
+    if (enabled) {
+        setenv("MTL_HUD_ENABLED", "1", 0);
+        setenv("MTL_HUD_ALIGNMENT", "topright", 0);
+#if TARGET_OS_OSX
+        if (!gpu_mtl_hud_env_disabled()) {
+            setenv("MTL_HUD_DISABLE_MENU_BAR", "1", 0);
+            gpu_mtl_install_hud_fixes();
+        }
+#endif
+    } else {
+        setenv("MTL_HUD_ENABLED", "0", 1);
+    }
+    if (_state.view != nil) {
+        MTKView *view = _state.view;
+        void (^apply)(void) = ^{ gpu_mtl_apply_hud(view); };
+        if ([NSThread isMainThread]) apply();
+        else dispatch_sync(dispatch_get_main_queue(), apply);
     }
 }
 

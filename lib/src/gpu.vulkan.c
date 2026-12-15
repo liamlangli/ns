@@ -1661,6 +1661,8 @@ void gpu_wait_idle(void) {
     if (_vk.valid && _vk.device) vkDeviceWaitIdle(_vk.device);
 }
 
+void gpu_set_hud(ns_bool enabled) { ns_unused(enabled); }
+
 // ---- memory -----------------------------------------------------------------
 
 static ns_bool gpu_vk_mem_create(u32 slot, u64 size, u32 flags, const char *name, u64 *base_va) {

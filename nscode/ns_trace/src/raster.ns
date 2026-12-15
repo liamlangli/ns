@@ -1,0 +1,303 @@
+use std
+use simd
+use trace
+
+lit RASTER_VERTEX_WORDS = 16
+lit RASTER_CYL_SIDES = 16
+lit RASTER_SPHERE_LON = 16
+lit RASTER_SPHERE_LAT = 10
+lit RASTER_CAP_HEMI = 4
+
+struct raster_mesh {
+    vertices: [f32],
+    vertex_count: i32
+}
+
+struct raster_cursor {
+    data: [f32],
+    count: [i32]
+}
+
+fn raster_emit(cur: raster_cursor, pos: float3, n: float3, u: f32, v: f32, col: float3, rough: f32, metal: f32, tile: f32, mask: f32, pid: f32) {
+    let idx = cur.count[0]
+    let base = idx * RASTER_VERTEX_WORDS
+    cur.data[base] = pos.x
+    cur.data[base + 1] = pos.y
+    cur.data[base + 2] = pos.z
+    cur.data[base + 3] = n.x
+    cur.data[base + 4] = n.y
+    cur.data[base + 5] = n.z
+    cur.data[base + 6] = u
+    cur.data[base + 7] = v
+    cur.data[base + 8] = col.x
+    cur.data[base + 9] = col.y
+    cur.data[base + 10] = col.z
+    cur.data[base + 11] = rough
+    cur.data[base + 12] = metal
+    cur.data[base + 13] = tile
+    cur.data[base + 14] = mask
+    cur.data[base + 15] = pid
+    cur.count[0] = idx + 1
+}
+
+fn raster_emit_tri(cur: raster_cursor, a: float3, b: float3, c: float3, na: float3, nb: float3, nc: float3, col: float3, rough: f32, metal: f32, pid: f32) {
+    raster_emit(cur, a, na, 0.0, 0.0, col, rough, metal, 0.0, 0.0, pid)
+    raster_emit(cur, b, nb, 0.0, 0.0, col, rough, metal, 0.0, 0.0, pid)
+    raster_emit(cur, c, nc, 0.0, 0.0, col, rough, metal, 0.0, 0.0, pid)
+}
+
+fn raster_emit_flat_quad(cur: raster_cursor, a: float3, b: float3, c: float3, d: float3, n: float3, col: float3, rough: f32, metal: f32, pid: f32) {
+    raster_emit_tri(cur, a, b, c, n, n, n, col, rough, metal, pid)
+    raster_emit_tri(cur, a, c, d, n, n, n, col, rough, metal, pid)
+}
+
+fn raster_scene_has_fan(scene: trace_scene) bool {
+    return scene.name == "Abandoned factory"
+}
+
+fn raster_primitive_vertices(kind: i32) i32 {
+    if kind == TRACE_TRIANGLE { return 3 }
+    if kind == TRACE_BOX { return 36 }
+    if kind == TRACE_CYLINDER { return RASTER_CYL_SIDES * 12 }
+    if kind == TRACE_ELLIPSOID { return RASTER_SPHERE_LON * RASTER_SPHERE_LAT * 6 }
+    return RASTER_SPHERE_LON * (RASTER_CAP_HEMI * 2 + 1) * 6
+}
+
+fn raster_count_vertices(scene: trace_scene) i32 {
+    let total = 0
+    let count = scene.population[0]
+    for i in 0 to count {
+        total = total + raster_primitive_vertices(scene.primitives[i].kind)
+    }
+    if raster_scene_has_fan(scene) { total = total + FAN_BLADE_COUNT * 72 }
+    return total
+}
+
+fn raster_emit_box(cur: raster_cursor, center: float3, ext: float3, col: float3, rough: f32, metal: f32, pid: f32) {
+    let x0 = center.x - ext.x
+    let x1 = center.x + ext.x
+    let y0 = center.y - ext.y
+    let y1 = center.y + ext.y
+    let z0 = center.z - ext.z
+    let z1 = center.z + ext.z
+    raster_emit_flat_quad(cur, float3 { x1, y0, z0 }, float3 { x1, y1, z0 }, float3 { x1, y1, z1 }, float3 { x1, y0, z1 }, float3 { 1.0, 0.0, 0.0 }, col, rough, metal, pid)
+    raster_emit_flat_quad(cur, float3 { x0, y0, z1 }, float3 { x0, y1, z1 }, float3 { x0, y1, z0 }, float3 { x0, y0, z0 }, float3 { -1.0, 0.0, 0.0 }, col, rough, metal, pid)
+    raster_emit_flat_quad(cur, float3 { x0, y1, z1 }, float3 { x1, y1, z1 }, float3 { x1, y1, z0 }, float3 { x0, y1, z0 }, float3 { 0.0, 1.0, 0.0 }, col, rough, metal, pid)
+    raster_emit_flat_quad(cur, float3 { x0, y0, z0 }, float3 { x1, y0, z0 }, float3 { x1, y0, z1 }, float3 { x0, y0, z1 }, float3 { 0.0, -1.0, 0.0 }, col, rough, metal, pid)
+    raster_emit_flat_quad(cur, float3 { x0, y0, z1 }, float3 { x1, y0, z1 }, float3 { x1, y1, z1 }, float3 { x0, y1, z1 }, float3 { 0.0, 0.0, 1.0 }, col, rough, metal, pid)
+    raster_emit_flat_quad(cur, float3 { x1, y0, z0 }, float3 { x0, y0, z0 }, float3 { x0, y1, z0 }, float3 { x1, y1, z0 }, float3 { 0.0, 0.0, -1.0 }, col, rough, metal, pid)
+}
+
+fn raster_emit_cylinder(cur: raster_cursor, center: float3, ext: float3, col: float3, rough: f32, metal: f32, pid: f32) {
+    let rx = ext.x
+    let rz = ext.z
+    let hy = ext.y
+    let top_c = float3 { center.x, center.y + hy, center.z }
+    let bot_c = float3 { center.x, center.y - hy, center.z }
+    let n_up = float3 { 0.0, 1.0, 0.0 }
+    let n_dn = float3 { 0.0, -1.0, 0.0 }
+    let tau: f64 = 6.283185307179586
+    for s in 0 to RASTER_CYL_SIDES {
+        let a0 = (s as f64) * tau / (RASTER_CYL_SIDES as f64)
+        let a1 = ((s + 1) as f64) * tau / (RASTER_CYL_SIDES as f64)
+        let c0 = cos(a0) as f32
+        let s0 = sin(a0) as f32
+        let c1 = cos(a1) as f32
+        let s1 = sin(a1) as f32
+        let n0 = normalize(float3 { c0, 0.0, s0 })
+        let n1 = normalize(float3 { c1, 0.0, s1 })
+        let b0 = float3 { center.x + rx * c0, center.y - hy, center.z + rz * s0 }
+        let b1 = float3 { center.x + rx * c1, center.y - hy, center.z + rz * s1 }
+        let t0 = float3 { center.x + rx * c0, center.y + hy, center.z + rz * s0 }
+        let t1 = float3 { center.x + rx * c1, center.y + hy, center.z + rz * s1 }
+        raster_emit_tri(cur, b0, b1, t1, n0, n1, n1, col, rough, metal, pid)
+        raster_emit_tri(cur, b0, t1, t0, n0, n1, n0, col, rough, metal, pid)
+        raster_emit_tri(cur, top_c, t0, t1, n_up, n_up, n_up, col, rough, metal, pid)
+        raster_emit_tri(cur, bot_c, b1, b0, n_dn, n_dn, n_dn, col, rough, metal, pid)
+    }
+}
+
+fn raster_emit_ellipsoid(cur: raster_cursor, center: float3, ext: float3, col: float3, rough: f32, metal: f32, pid: f32) {
+    let pi: f64 = 3.141592653589793
+    let tau: f64 = 6.283185307179586
+    for lat in 0 to RASTER_SPHERE_LAT {
+        let th0 = (lat as f64) * pi / (RASTER_SPHERE_LAT as f64)
+        let th1 = ((lat + 1) as f64) * pi / (RASTER_SPHERE_LAT as f64)
+        let y0 = cos(th0) as f32
+        let r0 = sin(th0) as f32
+        let y1 = cos(th1) as f32
+        let r1 = sin(th1) as f32
+        for lon in 0 to RASTER_SPHERE_LON {
+            let ph0 = (lon as f64) * tau / (RASTER_SPHERE_LON as f64)
+            let ph1 = ((lon + 1) as f64) * tau / (RASTER_SPHERE_LON as f64)
+            let cx0 = cos(ph0) as f32
+            let sx0 = sin(ph0) as f32
+            let cx1 = cos(ph1) as f32
+            let sx1 = sin(ph1) as f32
+            let d00 = float3 { r0 * cx0, y0, r0 * sx0 }
+            let d01 = float3 { r0 * cx1, y0, r0 * sx1 }
+            let d10 = float3 { r1 * cx0, y1, r1 * sx0 }
+            let d11 = float3 { r1 * cx1, y1, r1 * sx1 }
+            let p00 = center + float3 { d00.x * ext.x, d00.y * ext.y, d00.z * ext.z }
+            let p01 = center + float3 { d01.x * ext.x, d01.y * ext.y, d01.z * ext.z }
+            let p10 = center + float3 { d10.x * ext.x, d10.y * ext.y, d10.z * ext.z }
+            let p11 = center + float3 { d11.x * ext.x, d11.y * ext.y, d11.z * ext.z }
+            let n00 = normalize(float3 { d00.x / ext.x, d00.y / ext.y, d00.z / ext.z })
+            let n01 = normalize(float3 { d01.x / ext.x, d01.y / ext.y, d01.z / ext.z })
+            let n10 = normalize(float3 { d10.x / ext.x, d10.y / ext.y, d10.z / ext.z })
+            let n11 = normalize(float3 { d11.x / ext.x, d11.y / ext.y, d11.z / ext.z })
+            raster_emit_tri(cur, p00, p10, p11, n00, n10, n11, col, rough, metal, pid)
+            raster_emit_tri(cur, p00, p11, p01, n00, n11, n01, col, rough, metal, pid)
+        }
+    }
+}
+
+fn raster_capsule_ring_y(ring: i32, hemi: i32, radius: f32, shaft: f32) float2 {
+    let half_pi: f64 = 1.5707963267948966
+    if ring <= hemi {
+        let ang = ((ring as f64) * half_pi) / (hemi as f64)
+        let ny = cos(ang) as f32
+        let nr = sin(ang) as f32
+        return float2 { shaft + ny * radius, nr }
+    }
+    let idx = ring - (hemi + 1)
+    let ang = ((idx as f64) * half_pi) / (hemi as f64)
+    let ny = -(sin(ang) as f32)
+    let nr = cos(ang) as f32
+    return float2 { -shaft + ny * radius, nr }
+}
+
+fn raster_capsule_ring_ny(ring: i32, hemi: i32) f32 {
+    let half_pi: f64 = 1.5707963267948966
+    if ring <= hemi {
+        return cos(((ring as f64) * half_pi) / (hemi as f64)) as f32
+    }
+    let idx = ring - (hemi + 1)
+    return -(sin(((idx as f64) * half_pi) / (hemi as f64)) as f32)
+}
+
+fn raster_emit_capsule(cur: raster_cursor, center: float3, ext: float3, col: float3, rough: f32, metal: f32, pid: f32) {
+    let radius = ext.x
+    let shaft = max(0.0, ext.y - radius)
+    let bands = RASTER_CAP_HEMI * 2 + 1
+    let tau: f64 = 6.283185307179586
+    for band in 0 to bands {
+        let yr0 = raster_capsule_ring_y(band, RASTER_CAP_HEMI, radius, shaft)
+        let yr1 = raster_capsule_ring_y(band + 1, RASTER_CAP_HEMI, radius, shaft)
+        let ny0 = raster_capsule_ring_ny(band, RASTER_CAP_HEMI)
+        let ny1 = raster_capsule_ring_ny(band + 1, RASTER_CAP_HEMI)
+        for lon in 0 to RASTER_SPHERE_LON {
+            let ph0 = (lon as f64) * tau / (RASTER_SPHERE_LON as f64)
+            let ph1 = ((lon + 1) as f64) * tau / (RASTER_SPHERE_LON as f64)
+            let cx0 = cos(ph0) as f32
+            let sx0 = sin(ph0) as f32
+            let cx1 = cos(ph1) as f32
+            let sx1 = sin(ph1) as f32
+            let n00 = normalize(float3 { yr0.y * cx0, ny0, yr0.y * sx0 })
+            let n01 = normalize(float3 { yr0.y * cx1, ny0, yr0.y * sx1 })
+            let n10 = normalize(float3 { yr1.y * cx0, ny1, yr1.y * sx0 })
+            let n11 = normalize(float3 { yr1.y * cx1, ny1, yr1.y * sx1 })
+            let p00 = center + float3 { yr0.y * radius * cx0, yr0.x, yr0.y * radius * sx0 }
+            let p01 = center + float3 { yr0.y * radius * cx1, yr0.x, yr0.y * radius * sx1 }
+            let p10 = center + float3 { yr1.y * radius * cx0, yr1.x, yr1.y * radius * sx0 }
+            let p11 = center + float3 { yr1.y * radius * cx1, yr1.x, yr1.y * radius * sx1 }
+            raster_emit_tri(cur, p00, p10, p11, n00, n10, n11, col, rough, metal, pid)
+            raster_emit_tri(cur, p00, p11, p01, n00, n11, n01, col, rough, metal, pid)
+        }
+    }
+}
+
+fn raster_fan_pos(lx: f32, ly: f32, lz: f32, bc: f32, bs: f32) float3 {
+    let yp = ly * FAN_PITCH_COS - lz * FAN_PITCH_SIN
+    let zp = ly * FAN_PITCH_SIN + lz * FAN_PITCH_COS
+    return float3 { FAN_CENTER_X + lx * bc - zp * bs, FAN_CENTER_Y + yp, FAN_CENTER_Z + lx * bs + zp * bc }
+}
+
+fn raster_fan_norm(nx: f32, ny: f32, nz: f32, bc: f32, bs: f32) float3 {
+    let yp = ny * FAN_PITCH_COS - nz * FAN_PITCH_SIN
+    let zp = ny * FAN_PITCH_SIN + nz * FAN_PITCH_COS
+    return normalize(float3 { nx * bc - zp * bs, yp, nx * bs + zp * bc })
+}
+
+fn raster_emit_fan_blade_box(cur: raster_cursor, x0: f32, x1: f32, bc: f32, bs: f32, col: float3, rough: f32, metal: f32) {
+    let y0 = -FAN_HALF_THICK
+    let y1 = FAN_HALF_THICK
+    let z0 = -FAN_HALF_CHORD
+    let z1 = FAN_HALF_CHORD
+    let p000 = raster_fan_pos(x0, y0, z0, bc, bs)
+    let p100 = raster_fan_pos(x1, y0, z0, bc, bs)
+    let p110 = raster_fan_pos(x1, y1, z0, bc, bs)
+    let p010 = raster_fan_pos(x0, y1, z0, bc, bs)
+    let p001 = raster_fan_pos(x0, y0, z1, bc, bs)
+    let p101 = raster_fan_pos(x1, y0, z1, bc, bs)
+    let p111 = raster_fan_pos(x1, y1, z1, bc, bs)
+    let p011 = raster_fan_pos(x0, y1, z1, bc, bs)
+    raster_emit_flat_quad(cur, p100, p110, p111, p101, raster_fan_norm(1.0, 0.0, 0.0, bc, bs), col, rough, metal, -1.0)
+    raster_emit_flat_quad(cur, p001, p011, p010, p000, raster_fan_norm(-1.0, 0.0, 0.0, bc, bs), col, rough, metal, -1.0)
+    raster_emit_flat_quad(cur, p011, p111, p110, p010, raster_fan_norm(0.0, 1.0, 0.0, bc, bs), col, rough, metal, -1.0)
+    raster_emit_flat_quad(cur, p000, p100, p101, p001, raster_fan_norm(0.0, -1.0, 0.0, bc, bs), col, rough, metal, -1.0)
+    raster_emit_flat_quad(cur, p001, p101, p111, p011, raster_fan_norm(0.0, 0.0, 1.0, bc, bs), col, rough, metal, -1.0)
+    raster_emit_flat_quad(cur, p100, p000, p010, p110, raster_fan_norm(0.0, 0.0, -1.0, bc, bs), col, rough, metal, -1.0)
+}
+
+fn raster_emit_fan_blades(cur: raster_cursor) {
+    let steel = float3 { 0.30, 0.32, 0.31 }
+    let tip = float3 { 0.56, 0.42, 0.14 }
+    let tau: f64 = 6.283185307179586
+    for k in 0 to FAN_BLADE_COUNT {
+        let ang = (k as f64) * tau / (FAN_BLADE_COUNT as f64)
+        let bc = cos(ang) as f32
+        let bs = sin(ang) as f32
+        raster_emit_fan_blade_box(cur, FAN_INNER_R, FAN_TIP_SPLIT_R, bc, bs, steel, 0.38, 0.78)
+        raster_emit_fan_blade_box(cur, FAN_TIP_SPLIT_R, FAN_OUTER_R, bc, bs, tip, 0.48, 0.35)
+    }
+}
+
+fn raster_build_mesh(scene: trace_scene) raster_mesh {
+    let vert_count = raster_count_vertices(scene)
+    let cur = raster_cursor { [f32](vert_count * RASTER_VERTEX_WORDS), [i32](1) }
+    let has_surfaces = scene.surfaces.len > 0
+    let count = scene.population[0]
+    for i in 0 to count {
+        let p = scene.primitives[i]
+        let pid = i as f32
+        if p.kind == TRACE_TRIANGLE {
+            let va = p.a
+            let vb = p.a + p.b
+            let vc = p.a + p.c
+            let n = normalize(cross(p.b, p.c))
+            let ua = 0.0
+            let va_t = 0.0
+            let ub = 0.0
+            let vb_t = 0.0
+            let uc = 0.0
+            let vc_t = 0.0
+            let tile = 0.0
+            let mask = 0.0
+            if has_surfaces {
+                let sbase = i * TRACE_SURFACE_WORDS
+                ua = scene.surfaces[sbase]
+                va_t = scene.surfaces[sbase + 1]
+                ub = scene.surfaces[sbase + 2]
+                vb_t = scene.surfaces[sbase + 3]
+                uc = scene.surfaces[sbase + 4]
+                vc_t = scene.surfaces[sbase + 5]
+                tile = scene.surfaces[sbase + 6]
+                mask = scene.surfaces[sbase + 7]
+            }
+            raster_emit(cur, va, n, ua, va_t, p.color, p.roughness, p.metalness, tile, mask, pid)
+            raster_emit(cur, vb, n, ub, vb_t, p.color, p.roughness, p.metalness, tile, mask, pid)
+            raster_emit(cur, vc, n, uc, vc_t, p.color, p.roughness, p.metalness, tile, mask, pid)
+        } else if p.kind == TRACE_BOX {
+            raster_emit_box(cur, p.a, p.b, p.color, p.roughness, p.metalness, pid)
+        } else if p.kind == TRACE_CYLINDER {
+            raster_emit_cylinder(cur, p.a, p.b, p.color, p.roughness, p.metalness, pid)
+        } else if p.kind == TRACE_ELLIPSOID {
+            raster_emit_ellipsoid(cur, p.a, p.b, p.color, p.roughness, p.metalness, pid)
+        } else {
+            raster_emit_capsule(cur, p.a, p.b, p.color, p.roughness, p.metalness, pid)
+        }
+    }
+    if raster_scene_has_fan(scene) { raster_emit_fan_blades(cur) }
+    return raster_mesh { cur.data, cur.count[0] }
+}
