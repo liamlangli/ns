@@ -320,6 +320,8 @@ void gpu_wait_idle(void) {
     if (_state.valid) gpu_dx12_wait_for_gpu();
 }
 
+void gpu_set_hud(ns_bool enabled) { ns_unused(enabled); }
+
 // The host's end of a frame (view.win.c, after on_frame), matching
 // gpu_mtl_end_frame and gpu_vk_end_frame: work the frame encoded without a
 // gpu_commit of its own - ui_flush does not commit - is submitted and

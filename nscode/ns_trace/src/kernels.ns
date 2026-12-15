@@ -7,6 +7,9 @@ use trace
 lit GUIDE_WORDS = 27
 // Sine of the apparent solar half-angle (two degrees).
 lit TRACE_SUN_RADIUS = 0.0348995
+lit TRACE_SUN_R = 1.24
+lit TRACE_SUN_G = 1.09
+lit TRACE_SUN_B = 1.0
 // Two six-word lobes followed by sun irradiance and two luminance variances.
 lit HISTORY_WORDS = 15
 lit TRACE_FOCAL = 1.45
@@ -379,7 +382,15 @@ fn trace_sample_ggx(direction: float3, normal: float3, roughness: f32, u: f32, v
 fn trace_sky(direction: float3) float3 {
     if shader_root_f32(20) == TRACE_DIRECTIONAL {
         let elevation = trace_clamp(direction.y, 0.0, 1.0)
-        return float3 { 0.76, 0.83, 0.92 } - float3 { 0.43, 0.32, 0.14 } * elevation
+        let haze = (1.0 - elevation) * (1.0 - elevation)
+        let zenith = float3 { 0.28, 0.42, 0.62 }
+        let horizon = float3 { 0.85, 0.80, 0.72 }
+        let sun = float3 { shader_root_f32(17), shader_root_f32(18), shader_root_f32(19) }
+        let s = trace_clamp(dot(direction, sun), 0.0, 1.0)
+        let s2 = s * s
+        let s4 = s2 * s2
+        let glow = float3 { 0.46, 0.33, 0.17 } * (s4 * s4)
+        return zenith + (horizon - zenith) * haze + glow
     }
     let amount = trace_clamp(direction.y * 0.5 + 0.5, 0.0, 1.0)
     return float3 { 0.52, 0.59, 0.74 } * (0.24 + 0.60 * amount)
@@ -417,7 +428,7 @@ fn trace_direct_uv(point: float3, normal: float3, uv: float2, prim_base: i32) fl
         direction = trace_sample_lobe(light, radial, uv.y)
     }
     let distance = 500.0
-    let intensity = float3 { 0.88, 0.94, 1.0 }
+    let intensity = float3 { TRACE_SUN_R, TRACE_SUN_G, TRACE_SUN_B }
     if extent != TRACE_DIRECTIONAL {
         let target = light + float3 { (uv.x * 2.0 - 1.0) * extent, 0.0, (uv.y * 2.0 - 1.0) * extent }
         let delta = target - point

@@ -1,0 +1,472 @@
+use std
+use simd
+use shader
+use trace
+
+fn hybrid_test_near(a: f32, b: f32, eps: f32) bool {
+    return trace_max(a - b, b - a) <= eps
+}
+
+fn test_raster_mesh() {
+    let factory = scene_outdoor()
+    let fmesh = raster_build_mesh(factory)
+    assert fmesh.vertex_count > 1000
+    assert fmesh.vertex_count % 3 == 0
+    assert fmesh.vertices.len == fmesh.vertex_count * RASTER_VERTEX_WORDS
+    for i in 0 to 64 {
+        let base = ((i * 19) % fmesh.vertex_count) * RASTER_VERTEX_WORDS
+        let n = float3 { fmesh.vertices[base + 3], fmesh.vertices[base + 4], fmesh.vertices[base + 5] }
+        let l2 = dot(n, n)
+        assert l2 > 0.99 && l2 < 1.01
+    }
+
+    let room = scene_interior()
+    let rmesh = raster_build_mesh(room)
+    assert rmesh.vertex_count > 500 && rmesh.vertices.len == rmesh.vertex_count * RASTER_VERTEX_WORDS
+}
+
+fn test_packing() {
+    let dirs = [
+        float3 { 1.0, 0.0, 0.0 },
+        float3 { -1.0, 0.0, 0.0 },
+        float3 { 0.0, 1.0, 0.0 },
+        float3 { 0.0, -1.0, 0.0 },
+        float3 { 0.0, 0.0, 1.0 },
+        float3 { 0.0, 0.0, -1.0 },
+        normalize(float3 { 0.57, 0.62, -0.53 }),
+        normalize(float3 { -0.4, -0.7, 0.58 }),
+    ]
+    for d in dirs {
+        let enc = hybrid_oct_encode(d)
+        let packed = hybrid_pack_oct(enc)
+        let dec = hybrid_oct_decode(hybrid_unpack_oct(packed))
+        assert dot(d, dec) > 0.999
+    }
+
+    let depths = [0.06, 0.25, 1.37, 14.89, 127.43, 295.12]
+    for z in depths {
+        let hi = hybrid_encode_depth_hi(z)
+        let lo = hybrid_encode_depth_lo(z, hi)
+        assert hybrid_test_near(hi + lo, z, 0.0005)
+    }
+
+    let rough = 0.35
+    let metal = 0.87
+    let rm = hybrid_pack_rm(rough, metal)
+    assert hybrid_test_near(hybrid_unpack_roughness(rm), rough, 0.04)
+    assert hybrid_test_near(hybrid_unpack_metalness(rm), metal, 0.04)
+}
+
+fn test_hybrid_rt_kernels() {
+    let primitives = [trace_primitive](3)
+    let stone = float3 { 0.7, 0.65, 0.6 }
+    // Floor at y = 0, overhead blocker covering x in [-2, 0] at y = 1.5
+    primitives[0] = trace_triangle(float3 { -10.0, 0.0, -10.0 }, float3 { -10.0, 0.0, 10.0 }, float3 { 10.0, 0.0, 10.0 }, stone, 0.8, 0.0)
+    primitives[1] = trace_triangle(float3 { -10.0, 0.0, -10.0 }, float3 { 10.0, 0.0, 10.0 }, float3 { 10.0, 0.0, -10.0 }, stone, 0.8, 0.0)
+    primitives[2] = trace_shape(TRACE_BOX, float3 { -1.2, 1.5, 0.0 }, float3 { 0.8, 0.2, 0.8 }, stone, 0.8, 0.0)
+
+    let tree = trace_build(primitives, 3, 1)
+    let packed = trace_pack_primitives(tree)
+    let binary_words = tree.node_count * TRACE_NODE_WORDS
+    let scene = [f32](binary_words + packed.len)
+    for i in 0 to binary_words { scene[i] = tree.nodes[i] }
+    for i in 0 to packed.len { scene[binary_words + i] = packed[i] }
+
+    let w = 4
+    let h = 4
+    let gbuf = [f32](w * h * 4)
+    let dummy_out = [f32](w * h * 4)
+    let rt_raw = [f32](w * h * RT_WORDS)
+    let rt_hist_a = [f32](w * h * RT_WORDS)
+    let rt_hist_b = [f32](w * h * RT_WORDS)
+    let rt_denoised = [f32](w * h * RT_WORDS)
+    let tile = trace_noise_tile()
+
+    let cam_eye = float3 { 0.0, 2.5, 5.0 }
+    let cam = camera_basis(cam_eye, 0.0, -0.46)
+    let root = [f32](52)
+    root[3] = w as f32
+    root[4] = h as f32
+    root[5] = 0.0
+    root[6] = binary_words as f32
+    root[7] = cam_eye.x
+    root[8] = cam_eye.y
+    root[9] = cam_eye.z
+    root[12] = cam_eye.x
+    root[13] = cam_eye.y
+    root[14] = cam_eye.z
+    root[17] = 0.0
+    root[18] = 1.0
+    root[19] = 0.0
+    root[20] = TRACE_DIRECTIONAL
+    root[21] = 1.0
+    root[22] = 0.0
+    root[23] = -1.0
+    root[26] = (binary_words + 3 * TRACE_PRIMITIVE_WORDS) as f32
+    root[28] = cam.forward.x
+    root[29] = cam.forward.y
+    root[30] = cam.forward.z
+    root[31] = cam.right.x
+    root[32] = cam.right.z
+    root[33] = cam.forward.x
+    root[34] = cam.forward.y
+    root[35] = cam.forward.z
+    root[36] = cam.right.x
+    root[37] = cam.right.z
+    root[38] = w as f32
+    root[39] = h as f32
+    root[40] = w as f32
+    root[41] = h as f32
+    root[42] = 1.0
+
+    // Populate G-buffer matching forward surface pre-pass for sky (y=0), shaded left (x=0..1, y=2), lit right (x=2..3, y=2)
+    let oct_up = hybrid_oct_encode(float3 { 0.0, 1.0, 0.0 })
+    for gy in 0 to h {
+        for gx in 0 to w {
+            let p = (gy * w + gx) * 4
+            if gy == 0 {
+                // Sky pixel: cz == 0
+                gbuf[p + 2] = 0.0
+                gbuf[p + 3] = 0.0
+                continue
+            }
+            let dir = trace_camera_direction(cam, gx, gy, w, h)
+            let hit = trace_binary_cast(trace_ray { cam_eye, dir, 0.001, 500.0 }, binary_words, false)
+            if hit.index >= 0 {
+                let pt = cam_eye + dir * hit.distance
+                let cz = dot(pt - cam_eye, cam.forward)
+                gbuf[p] = oct_up.x
+                gbuf[p + 1] = oct_up.y
+                gbuf[p + 2] = cz
+                gbuf[p + 3] = 0.8
+            }
+        }
+    }
+    // Pin explicit test coordinates for shadowed (x=0, y=3) vs sunlit (x=3, y=3)
+    let cz_shad = 5.0
+    let sh_idx = (3 * w + 0) * 4
+    gbuf[sh_idx] = oct_up.x
+    gbuf[sh_idx + 1] = oct_up.y
+    gbuf[sh_idx + 2] = cz_shad
+    gbuf[sh_idx + 3] = 0.8
+    // Make camera look straight down -Z slightly downward so floor at (-1.2,0,0) and (+2,0,0) can be hit cleanly:
+    // Actually let's set camera above floor and pin exact cz for left vs right!
+    let cam_top = camera_basis(float3 { 0.4, 2.0, 3.0 }, 0.0, -0.55)
+    root[7] = cam_top.eye.x
+    root[8] = cam_top.eye.y
+    root[9] = cam_top.eye.z
+    root[12] = cam_top.eye.x
+    root[13] = cam_top.eye.y
+    root[14] = cam_top.eye.z
+    root[28] = cam_top.forward.x
+    root[29] = cam_top.forward.y
+    root[30] = cam_top.forward.z
+    root[31] = cam_top.right.x
+    root[32] = cam_top.right.z
+    root[33] = cam_top.forward.x
+    root[34] = cam_top.forward.y
+    root[35] = cam_top.forward.z
+    root[36] = cam_top.right.x
+    root[37] = cam_top.right.z
+    for gy in 0 to h {
+        for gx in 0 to w {
+            let p = (gy * w + gx) * 4
+            gbuf[p] = 0.0
+            gbuf[p + 1] = 0.0
+            gbuf[p + 2] = 0.0
+            gbuf[p + 3] = 0.0
+            if gy == 0 { continue }
+            let sx = (2.0 * ((gx as f32) + 0.5) - (w as f32)) / (h as f32)
+            let sy = 1.0 - 2.0 * ((gy as f32) + 0.5) / (h as f32)
+            let dir = normalize(cam_top.forward * TRACE_FOCAL + cam_top.right * sx + cam_top.up * sy)
+            if dir.y < -0.05 {
+                let t_floor = -cam_top.eye.y / dir.y
+                let pt = cam_top.eye + dir * t_floor
+                let cz = dot(pt - cam_top.eye, cam_top.forward)
+                gbuf[p] = oct_up.x
+                gbuf[p + 1] = oct_up.y
+                gbuf[p + 2] = cz
+                gbuf[p + 3] = 0.8
+            }
+        }
+    }
+
+    assert shader_host_bind(gbuf, dummy_out, w, h)
+    assert shader_host_buffer(0, scene)
+    assert shader_host_buffer(1, rt_raw)
+    assert shader_host_buffer_u32(2, tile)
+    assert shader_host_root(root)
+    for y in 0 to h {
+        for x in 0 to w {
+            shader_host_invocation(x, y, 0)
+            cs_hybrid_trace()
+        }
+    }
+    // Sky row keeps cz == 0.0
+    assert rt_raw[5] == 0.0
+    // Floor row (y=2) has finite GI, valid shadow & AO
+    let shadowed_found = false
+    let lit_found = false
+    for x in 0 to w {
+        let base = (2 * w + x) * RT_WORDS
+        if rt_raw[base + 5] > 0.01 {
+            assert rt_raw[base] >= 0.0 && rt_raw[base] < 50.0
+            assert rt_raw[base + 4] > 0.0 && rt_raw[base + 4] <= 1.0
+            if rt_raw[base + 3] == 0.0 { shadowed_found = true }
+            if rt_raw[base + 3] == 1.0 { lit_found = true }
+        }
+    }
+    assert shadowed_found && lit_found
+
+    // Pre-pass + Temporal pass (2 frames -> hist_len == 2.0 on floor)
+    let rt_pre = [f32](w * h * RT_WORDS)
+    assert shader_host_buffer(1, rt_raw)
+    assert shader_host_buffer(2, rt_pre)
+    for y in 0 to h {
+        for x in 0 to w {
+            shader_host_invocation(x, y, 0)
+            cs_hybrid_prepass()
+        }
+    }
+    assert shader_host_buffer(1, rt_pre)
+    assert shader_host_buffer(2, rt_hist_b)
+    assert shader_host_buffer(3, rt_hist_a)
+    for y in 0 to h {
+        for x in 0 to w {
+            shader_host_invocation(x, y, 0)
+            cs_hybrid_temporal()
+        }
+    }
+    root[22] = 1.0
+    assert shader_host_root(root)
+    assert shader_host_buffer(2, rt_hist_a)
+    assert shader_host_buffer(3, rt_hist_b)
+    for y in 0 to h {
+        for x in 0 to w {
+            shader_host_invocation(x, y, 0)
+            cs_hybrid_temporal()
+        }
+    }
+    assert rt_hist_b[(2 * w + 2) * RT_WORDS + 7] > 1.5
+
+    // Bilateral denoise
+    assert shader_host_buffer(1, rt_hist_b)
+    assert shader_host_buffer(2, rt_denoised)
+    for y in 0 to h {
+        for x in 0 to w {
+            shader_host_invocation(x, y, 0)
+            cs_hybrid_denoise()
+        }
+    }
+    assert rt_denoised[(2 * w + 2) * RT_WORDS + 4] > 0.0
+    shader_host_release()
+}
+
+fn test_moving_grazing_reprojection() {
+    let w = 8
+    let h = 8
+    let cam_prev = camera_basis(float3 { 0.0, 1.9, 12.2 }, 0.0, 0.0)
+    let cam_curr = camera_basis(float3 { 0.15, 1.9, 12.0 }, 0.04, 0.0)
+    let oct_up = hybrid_pack_oct(hybrid_oct_encode(float3 { 0.0, 1.0, 0.0 }))
+    let hist_prev = [f32](w * h * RT_WORDS)
+    let rt_curr = [f32](w * h * RT_WORDS)
+    let hist_curr = [f32](w * h * RT_WORDS)
+    let dummy = [f32](w * h * 4)
+
+    for gy in 0 to h {
+        for gx in 0 to w {
+            let b = (gy * w + gx) * RT_WORDS
+            let sx = (2.0 * ((gx as f32) + 0.5) - (w as f32)) / (h as f32)
+            let sy = 1.0 - 2.0 * ((gy as f32) + 0.5) / (h as f32)
+            let pdir = normalize(cam_prev.forward * TRACE_FOCAL + cam_prev.right * sx + cam_prev.up * sy)
+            if pdir.y < -0.04 {
+                let t = -cam_prev.eye.y / pdir.y
+                let pt = cam_prev.eye + pdir * t
+                hist_prev[b + 3] = 0.75
+                hist_prev[b + 4] = 0.9
+                hist_prev[b + 5] = dot(pt - cam_prev.eye, cam_prev.forward)
+                hist_prev[b + 6] = oct_up
+                hist_prev[b + 7] = 6.0
+            }
+            let cdir = normalize(cam_curr.forward * TRACE_FOCAL + cam_curr.right * sx + cam_curr.up * sy)
+            if cdir.y < -0.04 {
+                let t = -cam_curr.eye.y / cdir.y
+                let pt = cam_curr.eye + cdir * t
+                rt_curr[b + 3] = 0.75
+                rt_curr[b + 4] = 0.9
+                rt_curr[b + 5] = dot(pt - cam_curr.eye, cam_curr.forward)
+                rt_curr[b + 6] = oct_up
+                rt_curr[b + 7] = 1.0
+            }
+        }
+    }
+
+    let root = [f32](52)
+    root[2] = 1.0
+    root[3] = w as f32
+    root[4] = h as f32
+    root[7] = cam_curr.eye.x
+    root[8] = cam_curr.eye.y
+    root[9] = cam_curr.eye.z
+    root[12] = cam_prev.eye.x
+    root[13] = cam_prev.eye.y
+    root[14] = cam_prev.eye.z
+    root[22] = 1.0
+    root[28] = cam_curr.forward.x
+    root[29] = cam_curr.forward.y
+    root[30] = cam_curr.forward.z
+    root[31] = cam_curr.right.x
+    root[32] = cam_curr.right.z
+    root[33] = cam_prev.forward.x
+    root[34] = cam_prev.forward.y
+    root[35] = cam_prev.forward.z
+    root[36] = cam_prev.right.x
+    root[37] = cam_prev.right.z
+    root[38] = w as f32
+    root[39] = h as f32
+    root[40] = w as f32
+    root[41] = h as f32
+
+    assert shader_host_bind(dummy, dummy, w, h)
+    assert shader_host_buffer(1, rt_curr)
+    assert shader_host_buffer(2, hist_prev)
+    assert shader_host_buffer(3, hist_curr)
+    assert shader_host_root(root)
+    for y in 0 to h {
+        for x in 0 to w {
+            shader_host_invocation(x, y, 0)
+            cs_hybrid_temporal()
+        }
+    }
+    let test_idx = (5 * w + 4) * RT_WORDS
+    assert hist_curr[test_idx + 5] > 5.0
+    assert hist_curr[test_idx + 7] > 1.5
+    shader_host_release()
+}
+
+fn test_dynamic_fan_and_reflections() {
+    let factory = scene_outdoor()
+    let fmesh = raster_build_mesh(factory)
+    let dynamic_verts = 0
+    for i in 0 to fmesh.vertex_count {
+        if fmesh.vertices[i * RASTER_VERTEX_WORDS + 15] < -0.5 { dynamic_verts = dynamic_verts + 1 }
+    }
+    assert dynamic_verts == FAN_BLADE_COUNT * 72
+
+    // Empty BVH floor at y = 0 + glossy center pixel reflecting straight up into the spinning fan
+    let primitives = [trace_primitive](2)
+    let concrete = float3 { 0.4, 0.4, 0.4 }
+    primitives[0] = trace_triangle(float3 { -20.0, 0.0, -20.0 }, float3 { -20.0, 0.0, 20.0 }, float3 { 20.0, 0.0, 20.0 }, concrete, 0.8, 0.0)
+    primitives[1] = trace_triangle(float3 { -20.0, 0.0, -20.0 }, float3 { 20.0, 0.0, 20.0 }, float3 { 20.0, 0.0, -20.0 }, concrete, 0.8, 0.0)
+    let tree = trace_build(primitives, 2, 1)
+    let packed = trace_pack_primitives(tree)
+    let binary_words = tree.node_count * TRACE_NODE_WORDS
+    let scene = [f32](binary_words + packed.len)
+    for i in 0 to binary_words { scene[i] = tree.nodes[i] }
+    for i in 0 to packed.len { scene[binary_words + i] = packed[i] }
+
+    let cam = camera_basis(float3 { FAN_CENTER_X + 1.1, 2.0, FAN_CENTER_Z }, -1.5707963, -1.56)
+    let w = 3
+    let h = 3
+    let gbuf = [f32](w * h * 4)
+    let dummy_out = [f32](w * h * 4)
+    let rt_raw = [f32](w * h * RT_WORDS)
+    let tile = trace_noise_tile()
+    let oct_up = hybrid_oct_encode(float3 { 0.0, 1.0, 0.0 })
+    for gy in 0 to h {
+        for gx in 0 to w {
+            let sx = (2.0 * ((gx as f32) + 0.5) - (w as f32)) / (h as f32)
+            let sy = 1.0 - 2.0 * ((gy as f32) + 0.5) / (h as f32)
+            let dir = normalize(cam.forward * TRACE_FOCAL + cam.right * sx + cam.up * sy)
+            let t_floor = -cam.eye.y / dir.y
+            let pt = cam.eye + dir * t_floor
+            let p = (gy * w + gx) * 4
+            gbuf[p] = oct_up.x
+            gbuf[p + 1] = oct_up.y
+            gbuf[p + 2] = dot(pt - cam.eye, cam.forward)
+            gbuf[p + 3] = 0.03
+        }
+    }
+
+    let root = [f32](52)
+    root[3] = w as f32
+    root[4] = h as f32
+    root[6] = binary_words as f32
+    root[7] = cam.eye.x
+    root[8] = cam.eye.y
+    root[9] = cam.eye.z
+    root[12] = cam.eye.x
+    root[13] = cam.eye.y
+    root[14] = cam.eye.z
+    root[17] = -0.56
+    root[18] = 0.72
+    root[19] = 0.40
+    root[20] = TRACE_DIRECTIONAL
+    root[21] = 1.15
+    root[23] = -1.0
+    root[26] = (binary_words + 2 * TRACE_PRIMITIVE_WORDS) as f32
+    root[28] = cam.forward.x
+    root[29] = cam.forward.y
+    root[30] = cam.forward.z
+    root[31] = cam.right.x
+    root[32] = cam.right.z
+    root[33] = cam.forward.x
+    root[34] = cam.forward.y
+    root[35] = cam.forward.z
+    root[36] = cam.right.x
+    root[37] = cam.right.z
+    root[38] = w as f32
+    root[39] = h as f32
+    root[40] = w as f32
+    root[41] = h as f32
+    root[44] = 1.0
+    root[45] = 1.0
+    root[46] = 0.0
+    root[47] = 1.0
+    root[48] = 0.0
+    root[49] = FAN_CENTER_X
+    root[50] = FAN_CENTER_Y
+    root[51] = FAN_CENTER_Z
+
+    assert shader_host_bind(gbuf, dummy_out, w, h)
+    assert shader_host_buffer(0, scene)
+    assert shader_host_buffer(1, rt_raw)
+    assert shader_host_buffer_u32(2, tile)
+    assert shader_host_root(root)
+
+    // At fan_angle = 0.0, blade 0 extends along +X so a vertical ray at x = FAN_CENTER_X + 1.1 hits it.
+    let probe = trace_ray { float3 { FAN_CENTER_X + 1.1, 0.05, FAN_CENTER_Z }, float3 { 0.0, 1.0, 0.0 }, 0.002, 50.0 }
+    let hit0 = hybrid_fan_raycast(probe, false)
+    assert hit0.hit
+    assert hybrid_test_near(hit0.distance, FAN_CENTER_Y - 0.05, 0.25)
+
+    shader_host_invocation(1, 1, 0)
+    cs_hybrid_trace()
+    let c = (1 * w + 1) * RT_WORDS
+    let refl0_luma = rt_raw[c + 8] * 0.2126 + rt_raw[c + 9] * 0.7152 + rt_raw[c + 10] * 0.0722
+    assert refl0_luma > 0.0
+    assert rt_raw[c + 11] == 0.03
+
+    // Rotate fan 36 deg (halfway between blades): same ray now misses the blade and reflects open sky.
+    let rot = 0.6283185
+    root[45] = cos(rot as f64) as f32
+    root[46] = sin(rot as f64) as f32
+    assert shader_host_root(root)
+    let hit1 = hybrid_fan_raycast(probe, false)
+    assert !hit1.hit
+
+    shader_host_invocation(1, 1, 0)
+    cs_hybrid_trace()
+    let refl1_luma = rt_raw[c + 8] * 0.2126 + rt_raw[c + 9] * 0.7152 + rt_raw[c + 10] * 0.0722
+    assert trace_max(refl1_luma - refl0_luma, refl0_luma - refl1_luma) > 0.05
+    shader_host_release()
+}
+
+fn main() {
+    test_raster_mesh()
+    test_packing()
+    test_hybrid_rt_kernels()
+    test_moving_grazing_reprojection()
+    test_dynamic_fan_and_reflections()
+    print("PASS: raster mesh tessellation, G-buffer packing, and hybrid RT shadow/AO/GI kernels\n")
+}

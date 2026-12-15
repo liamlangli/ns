@@ -1,0 +1,1182 @@
+use std
+use trace
+
+lit FACTORY_MAX_PRIMITIVES = 4096
+
+lit TILE_CONCRETE_GROUND = 1
+lit TILE_CONCRETE_WALL = 2
+lit TILE_BRICK = 3
+lit TILE_CORRUGATED = 4
+lit TILE_CHAINLINK = 5
+lit TILE_GRATING = 6
+lit TILE_WINDOW = 7
+lit TILE_AC_GRILLE = 8
+lit TILE_HAZARD = 9
+lit FACTORY_TILE_COUNT = 9
+
+lit FAN_CENTER_X = -0.25
+lit FAN_CENTER_Y = 8.30
+lit FAN_CENTER_Z = -0.95
+lit FAN_INNER_R = 0.40
+lit FAN_TIP_SPLIT_R = 1.82
+lit FAN_OUTER_R = 2.08
+lit FAN_HALF_CHORD = 0.27
+lit FAN_HALF_THICK = 0.022
+lit FAN_PITCH_COS = 0.9510565
+lit FAN_PITCH_SIN = 0.3090170
+lit FAN_BLADE_COUNT = 5
+lit FAN_AABB_R = 2.16
+lit FAN_AABB_H = 0.14
+
+fn factory_clamp_u8(v: i32) u32 {
+    if v < 0 { return 0u }
+    if v > 255 { return 255u }
+    return v as u32
+}
+
+fn factory_pack_rgba(r: i32, g: i32, b: i32, a: i32) u32 {
+    return factory_clamp_u8(r) | (factory_clamp_u8(g) << 8u) | (factory_clamp_u8(b) << 16u) | (factory_clamp_u8(a) << 24u)
+}
+
+fn factory_hash(x: i32, y: i32, seed: u32) u32 {
+    let h = ((x as u32) * 374761393u) ^ ((y as u32) * 668265263u) ^ (seed * 1442695041u)
+    h = (h ^ (h >> 13u)) * 1274126177u
+    return h ^ (h >> 16u)
+}
+
+fn factory_noise(x: i32, y: i32, period: i32, seed: u32) i32 {
+    let shift = 128 / period
+    let gx = x / shift
+    let gy = y / shift
+    let gx1 = (gx + 1) % period
+    let gy1 = (gy + 1) % period
+    let fx = x - gx * shift
+    let fy = y - gy * shift
+    let a = (factory_hash(gx % period, gy % period, seed) & 255u) as i32
+    let b = (factory_hash(gx1, gy % period, seed) & 255u) as i32
+    let c = (factory_hash(gx % period, gy1, seed) & 255u) as i32
+    let d = (factory_hash(gx1, gy1, seed) & 255u) as i32
+    let top = a * (shift - fx) + b * fx
+    let bottom = c * (shift - fx) + d * fx
+    return (top * (shift - fy) + bottom * fy) / (shift * shift)
+}
+
+fn factory_fbm(x: i32, y: i32, seed: u32) i32 {
+    let a = factory_noise(x, y, 4, seed)
+    let b = factory_noise(x, y, 8, seed + 17u)
+    let c = factory_noise(x, y, 16, seed + 53u)
+    return (a * 4 + b * 2 + c) / 7
+}
+
+fn factory_build_atlas(atlas: [u32]) {
+    let stride = TRACE_ATLAS_SIZE * TRACE_ATLAS_SIZE
+    for y in 0 to TRACE_ATLAS_SIZE {
+        for x in 0 to TRACE_ATLAS_SIZE {
+            let coarse = factory_fbm(x, y, 11u) - 128
+            let fine = ((factory_hash(x, y, 29u) & 31u) as i32) - 16
+            let streak = factory_noise(x, y / 4, 16, 71u) - 128
+
+            // Tile 1: weathered concrete yard slabs with joints, aggregate, and subtle damp grime
+            let p1 = 0 * stride + y * TRACE_ATLAS_SIZE + x
+            let edge_x = min(x, TRACE_ATLAS_SIZE - 1 - x)
+            let edge_y = min(y, TRACE_ATLAS_SIZE - 1 - y)
+            let edge = min(edge_x, edge_y)
+            let slab = 126 + coarse / 3 + fine / 2
+            let gr = slab + 4
+            let gg = slab + 2
+            let gb = slab - 4
+            if edge < 2 {
+                gr = gr - 38
+                gg = gg - 38
+                gb = gb - 36
+            } else if edge < 6 {
+                let moss = max(0, (factory_noise(x, y, 8, 97u) - 122) / 6)
+                gr = gr - 14 - moss / 2
+                gg = gg - 11 + moss / 4
+                gb = gb - 16 - moss / 2
+            }
+            if x > 62 && x < 65 && y > 22 && y < 110 && (factory_hash(x, y, 5u) & 3u) != 0u {
+                gr = gr - 18
+                gg = gg - 18
+                gb = gb - 16
+            }
+            atlas[p1] = factory_pack_rgba(gr, gg, gb, 255)
+
+            // Tile 2: stained concrete wall with formwork seams and vertical rust drips
+            let p2 = 1 * stride + y * TRACE_ATLAS_SIZE + x
+            let drip = max(0, (factory_noise(x, 4, 16, 131u) - 110) * (TRACE_ATLAS_SIZE - y) / 140)
+            let damp = max(0, (y - 84) * 32 / 44)
+            let wall = 136 + coarse / 3 + fine / 3 - drip - damp
+            let wr = wall + 5 + drip / 4
+            let wg = wall + 3
+            let wb = wall - 3 - drip / 3
+            if y % 42 < 2 {
+                wr = wr - 30
+                wg = wg - 30
+                wb = wb - 28
+            }
+            if (x == 32 || x == 96) && (y % 42 == 21 || y % 42 == 22) {
+                wr = wr - 45
+                wg = wg - 45
+                wb = wb - 45
+            }
+            atlas[p2] = factory_pack_rgba(wr, wg, wb, 255)
+
+            // Tile 3: aged dusty running-bond factory brick with mortar and soot
+            let p3 = 2 * stride + y * TRACE_ATLAS_SIZE + x
+            let row = y / 16
+            let ry = y - row * 16
+            let bx = (x + (row % 2) * 16) % TRACE_ATLAS_SIZE
+            let col = bx / 32
+            let rx = bx - col * 32
+            if ry < 2 || rx < 2 {
+                let mortar = 114 + fine / 2 + coarse / 4
+                atlas[p3] = factory_pack_rgba(mortar + 3, mortar + 1, mortar - 3, 255)
+            } else {
+                let bh = factory_hash(col, row, 211u)
+                let tint = ((bh & 31u) as i32) - 16
+                let grime = max(0, coarse / 2)
+                let br = 110 + tint - grime / 2 + fine / 2
+                let bg = 76 + (tint * 2) / 3 - grime / 2 + fine / 3
+                let bb = 65 + tint / 3 - grime / 2 + fine / 3
+                if (bh & 64u) != 0u {
+                    br = br - 16
+                    bg = bg - 12
+                    bb = bb - 10
+                }
+                atlas[p3] = factory_pack_rgba(br, bg, bb, 255)
+            }
+
+            // Tile 4: corrugated rusted sheet metal (vertical ribs)
+            let p4 = 3 * stride + y * TRACE_ATLAS_SIZE + x
+            let phase = x % 16
+            let wave = phase - 8
+            if wave < 0 { wave = -wave }
+            let shade = (4 - wave) * 7
+            let rust = max(0, (factory_fbm(x, y, 307u) - 124) * 2)
+            let base_r = 76 + shade + coarse / 4 + fine / 3
+            let base_g = 86 + shade + coarse / 4 + fine / 3
+            let base_b = 88 + shade + coarse / 4 + fine / 3
+            let mr = base_r + rust / 2
+            let mg = base_g - rust / 6
+            let mb = base_b - rust / 3
+            if y % 64 < 2 {
+                mr = mr - 22
+                mg = mg - 22
+                mb = mb - 22
+            }
+            atlas[p4] = factory_pack_rgba(mr, mg, mb, 255)
+
+            // Tile 5: alpha-masked diamond chain-link fence wire
+            let p5 = 4 * stride + y * TRACE_ATLAS_SIZE + x
+            let d1 = (x + y) % 16
+            let d2 = (x + 128 - y) % 16
+            let wire = d1 <= 1 || d1 == 15 || d2 <= 1 || d2 == 15
+            if wire {
+                let wr_c = 112 + fine + streak / 6
+                let wg_c = 104 + fine / 2
+                let wb_c = 96 + fine / 2 - max(0, streak / 5)
+                atlas[p5] = factory_pack_rgba(wr_c, wg_c, wb_c, 255)
+            } else {
+                atlas[p5] = factory_pack_rgba(60, 60, 60, 0)
+            }
+
+            // Tile 6: alpha-masked perforated steel bar grating
+            let p6 = 5 * stride + y * TRACE_ATLAS_SIZE + x
+            let gx_bar = x % 16 < 4
+            let gy_bar = y % 32 < 4
+            if gx_bar || gy_bar {
+                let g_val = 96 + fine + coarse / 4
+                let r_off = max(0, streak / 6)
+                atlas[p6] = factory_pack_rgba(g_val + r_off, g_val - r_off / 3, g_val - r_off, 255)
+            } else {
+                atlas[p6] = factory_pack_rgba(40, 40, 40, 0)
+            }
+
+            // Tile 7: 4x4 steel factory window with dusty glass & broken panes
+            let p7 = 6 * stride + y * TRACE_ATLAS_SIZE + x
+            let frame_outer = x < 4 || x >= 124 || y < 4 || y >= 124
+            let mullion = (x % 32) < 3 || (y % 32) < 3
+            if frame_outer || mullion {
+                let fw = 48 + fine / 2
+                atlas[p7] = factory_pack_rgba(fw + 8, fw + 2, fw, 255)
+            } else {
+                let px = x / 32
+                let py = y / 32
+                let pane_id = py * 4 + px
+                let broken = pane_id == 6 || pane_id == 9
+                if broken {
+                    let dark = 18 + fine / 4
+                    atlas[p7] = factory_pack_rgba(dark, dark + 2, dark + 4, 255)
+                } else {
+                    let dust = max(0, (y % 32) - 8) + max(0, coarse / 3)
+                    let gl_r = 52 + dust
+                    let gl_g = 64 + dust
+                    let gl_b = 68 + dust / 2
+                    atlas[p7] = factory_pack_rgba(gl_r, gl_g, gl_b, 255)
+                }
+            }
+
+            // Tile 8: weathered AC outdoor condenser grille
+            let p8 = 7 * stride + y * TRACE_ATLAS_SIZE + x
+            let dx = x - 52
+            let dy = y - 64
+            let r2 = dx * dx + dy * dy
+            let casing = 148 + coarse / 4 + fine / 2
+            let ac_r = casing + 4
+            let ac_g = casing + 2
+            let ac_b = casing - 6
+            if x < 6 || x >= 122 || y < 6 || y >= 122 {
+                ac_r = ac_r - 28
+                ac_g = ac_g - 28
+                ac_b = ac_b - 28
+            } else if x >= 100 && x <= 116 && y >= 20 && y <= 108 {
+                if (y % 6) < 2 {
+                    ac_r = 72
+                    ac_g = 72
+                    ac_b = 70
+                }
+            } else if r2 < 1764 {
+                // Dark fan recess with protective concentric rings and blade silhouette
+                ac_r = 26 + fine / 4
+                ac_g = 28 + fine / 4
+                ac_b = 30 + fine / 4
+                let adx = dx
+                if adx < 0 { adx = -adx }
+                let ady = dy
+                if ady < 0 { ady = -ady }
+                let blade = r2 < 1450 && (adx < 6 && dy != 0 || ady < 6 && dx != 0)
+                if blade {
+                    ac_r = 46
+                    ac_g = 48
+                    ac_b = 50
+                }
+                let ring = (r2 > 160 && r2 < 225) || (r2 > 440 && r2 < 529) || (r2 > 840 && r2 < 961) || (r2 > 1369 && r2 < 1521)
+                let spoke = adx <= 1 || ady <= 1 || (adx - ady <= 1 && adx - ady >= -1)
+                if ring || spoke {
+                    ac_r = 104
+                    ac_g = 104
+                    ac_b = 102
+                }
+            }
+            atlas[p8] = factory_pack_rgba(ac_r, ac_g, ac_b, 255)
+
+            // Tile 9: weathered yellow & black caution hazard stripes
+            let p9 = 8 * stride + y * TRACE_ATLAS_SIZE + x
+            let stripe = ((x + y) / 16) % 2
+            let scuff = max(0, coarse / 2)
+            if stripe == 0 {
+                atlas[p9] = factory_pack_rgba(196 - scuff, 152 - scuff, 32 - scuff / 4, 255)
+            } else {
+                atlas[p9] = factory_pack_rgba(38 + scuff / 3, 38 + scuff / 3, 36 + scuff / 3, 255)
+            }
+        }
+    }
+}
+
+fn factory_store_uv(scene: trace_scene, tile: i32, mask: bool, uva: float2, uvb: float2, uvc: float2) {
+    if tile <= 0 { return }
+    let base = scene.population[0] * TRACE_SURFACE_WORDS
+    scene.surfaces[base] = uva.x
+    scene.surfaces[base + 1] = uva.y
+    scene.surfaces[base + 2] = uvb.x
+    scene.surfaces[base + 3] = uvb.y
+    scene.surfaces[base + 4] = uvc.x
+    scene.surfaces[base + 5] = uvc.y
+    scene.surfaces[base + 6] = tile as f32
+    if mask { scene.surfaces[base + 7] = 1.0 }
+}
+
+fn factory_tri(scene: trace_scene, a: float3, b: float3, c: float3, color: float3, roughness: f32, metalness: f32, tile: i32, mask: bool, uva: float2, uvb: float2, uvc: float2) {
+    if scene.population[0] >= scene.primitives.len { return }
+    factory_store_uv(scene, tile, mask, uva, uvb, uvc)
+    scene_add(scene, trace_triangle(a, b, c, color, roughness, metalness))
+}
+
+fn factory_box(scene: trace_scene, lo: float3, hi: float3, color: float3, roughness: f32, metalness: f32) {
+    if scene.population[0] >= scene.primitives.len { return }
+    let center = (lo + hi) * 0.5
+    let extent = (hi - lo) * 0.5
+    scene_add(scene, trace_shape(TRACE_BOX, center, extent, color, roughness, metalness))
+}
+
+fn factory_cyl(scene: trace_scene, x: f32, y0: f32, y1: f32, z: f32, radius: f32, color: float3, roughness: f32, metalness: f32) {
+    if scene.population[0] >= scene.primitives.len { return }
+    let half_h = (y1 - y0) * 0.5
+    scene_add(scene, trace_shape(TRACE_CYLINDER, float3 { x, (y0 + y1) * 0.5, z }, float3 { radius, half_h, radius }, color, roughness, metalness))
+}
+
+fn factory_quad(scene: trace_scene, a: float3, b: float3, c: float3, d: float3, color: float3, roughness: f32, metalness: f32, tile: i32, mask: bool, u0: f32, v0: f32, u1: f32, v1: f32) {
+    let uva = float2 { u0, v1 }
+    let uvb = float2 { u1, v1 }
+    let uvc = float2 { u1, v0 }
+    let uvd = float2 { u0, v0 }
+    factory_tri(scene, a, b, c, color, roughness, metalness, tile, mask, uva, uvb, uvc)
+    factory_tri(scene, a, c, d, color, roughness, metalness, tile, mask, uva, uvc, uvd)
+}
+
+fn factory_elbow(scene: trace_scene, p: float3, radius: f32, color: float3, roughness: f32, metalness: f32) {
+    if scene.population[0] >= scene.primitives.len { return }
+    let r = radius * 1.08
+    scene_add(scene, trace_shape(TRACE_ELLIPSOID, p, float3 { r, r, r }, color, roughness, metalness))
+}
+
+fn factory_pipe(scene: trace_scene, p0: float3, p1: float3, radius: f32, sides: i32, color: float3, roughness: f32, metalness: f32) {
+    let delta = p1 - p0
+    let dx = trace_max(delta.x, -delta.x)
+    let dz = trace_max(delta.z, -delta.z)
+    if dx < 0.001 && dz < 0.001 {
+        let y0 = trace_min(p0.y, p1.y)
+        let y1 = trace_max(p0.y, p1.y)
+        factory_cyl(scene, p0.x, y0, y1, p0.z, radius, color, roughness, metalness)
+        return
+    }
+    let dir = normalize(delta)
+    let up = float3 { 0.0, 1.0, 0.0 }
+    if trace_max(dir.y, -dir.y) > 0.92 { up = float3 { 1.0, 0.0, 0.0 } }
+    let u_axis = normalize(cross(up, dir))
+    let v_axis = cross(dir, u_axis)
+    let zero = float2 { 0.0, 0.0 }
+    for i in 0 to sides {
+        let a0 = ((i as f64) * 6.2831853) / (sides as f64)
+        let a1 = (((i + 1) as f64) * 6.2831853) / (sides as f64)
+        let r0 = (u_axis * (cos(a0) as f32) + v_axis * (sin(a0) as f32)) * radius
+        let r1 = (u_axis * (cos(a1) as f32) + v_axis * (sin(a1) as f32)) * radius
+        let q0 = p0 + r0
+        let q1 = p0 + r1
+        let q2 = p1 + r1
+        let q3 = p1 + r0
+        factory_tri(scene, q0, q1, q2, color, roughness, metalness, 0, false, zero, zero, zero)
+        factory_tri(scene, q0, q2, q3, color, roughness, metalness, 0, false, zero, zero, zero)
+    }
+}
+
+fn factory_capped_pipe(scene: trace_scene, p0: float3, p1: float3, radius: f32, sides: i32, color: float3, roughness: f32, metalness: f32) {
+    factory_pipe(scene, p0, p1, radius, sides, color, roughness, metalness)
+    let dir = normalize(p1 - p0)
+    let up = float3 { 0.0, 1.0, 0.0 }
+    if trace_max(dir.y, -dir.y) > 0.92 { up = float3 { 1.0, 0.0, 0.0 } }
+    let u_axis = normalize(cross(up, dir))
+    let v_axis = cross(dir, u_axis)
+    let zero = float2 { 0.0, 0.0 }
+    for i in 0 to sides {
+        let a0 = ((i as f64) * 6.2831853) / (sides as f64)
+        let a1 = (((i + 1) as f64) * 6.2831853) / (sides as f64)
+        let r0 = (u_axis * (cos(a0) as f32) + v_axis * (sin(a0) as f32)) * radius
+        let r1 = (u_axis * (cos(a1) as f32) + v_axis * (sin(a1) as f32)) * radius
+        factory_tri(scene, p0, p0 + r1, p0 + r0, color, roughness, metalness, 0, false, zero, zero, zero)
+        factory_tri(scene, p1, p1 + r0, p1 + r1, color, roughness, metalness, 0, false, zero, zero, zero)
+    }
+}
+
+fn factory_bar(scene: trace_scene, p0: float3, p1: float3, half_thick: f32, color: float3, roughness: f32, metalness: f32) {
+    let delta = p1 - p0
+    let dx = trace_max(delta.x, -delta.x)
+    let dy = trace_max(delta.y, -delta.y)
+    let dz = trace_max(delta.z, -delta.z)
+    let aligned = (dx < 0.001 && dy < 0.001) || (dx < 0.001 && dz < 0.001) || (dy < 0.001 && dz < 0.001)
+    if aligned {
+        let pad = float3 { half_thick, half_thick, half_thick }
+        factory_box(scene, trace_min3(p0, p1) - pad, trace_max3(p0, p1) + pad, color, roughness, metalness)
+        return
+    }
+    let dir = normalize(delta)
+    let up = float3 { 0.0, 1.0, 0.0 }
+    if trace_max(dir.y, -dir.y) > 0.92 { up = float3 { 1.0, 0.0, 0.0 } }
+    let side = normalize(cross(up, dir)) * half_thick
+    let thick = normalize(cross(dir, side)) * half_thick
+    factory_quad(scene, p0 - side, p1 - side, p1 + side, p0 + side, color, roughness, metalness, 0, false, 0.0, 0.0, 1.0, 1.0)
+    factory_quad(scene, p0 - thick, p1 - thick, p1 + thick, p0 + thick, color, roughness, metalness, 0, false, 0.0, 0.0, 1.0, 1.0)
+}
+
+fn factory_railing(scene: trace_scene, x0: f32, z0: f32, x1: f32, z1: f32, y: f32, height: f32, posts: i32) {
+    let steel = float3 { 0.24, 0.20, 0.17 }
+    let steps = max(1, posts - 1)
+    for i in 0 to posts {
+        let t = (i as f32) / (steps as f32)
+        let px = x0 + (x1 - x0) * t
+        let pz = z0 + (z1 - z0) * t
+        factory_cyl(scene, px, y, y + height, pz, 0.028, steel, 0.65, 0.72)
+    }
+    factory_bar(scene, float3 { x0, y + height, z0 }, float3 { x1, y + height, z1 }, 0.026, steel, 0.62, 0.74)
+    factory_bar(scene, float3 { x0, y + height * 0.52, z0 }, float3 { x1, y + height * 0.52, z1 }, 0.020, steel, 0.66, 0.70)
+}
+
+fn factory_fence_span(scene: trace_scene, x0: f32, z0: f32, x1: f32, z1: f32, y0: f32, height: f32, bays: i32, barbed: bool) {
+    let post_col = float3 { 0.27, 0.25, 0.22 }
+    let curb_col = float3 { 0.34, 0.33, 0.30 }
+    let dx = x1 - x0
+    let dz = z1 - z0
+    let length = sqrt((dx * dx + dz * dz) as f64) as f32
+    let ux = dx / length
+    let uz = dz / length
+    let nx = -uz
+    let nz = ux
+    // Concrete curb along base
+    let lo_x = trace_min(x0, x1) - 0.07
+    let hi_x = trace_max(x0, x1) + 0.07
+    let lo_z = trace_min(z0, z1) - 0.07
+    let hi_z = trace_max(z0, z1) + 0.07
+    factory_box(scene, float3 { lo_x, y0, lo_z }, float3 { hi_x, y0 + 0.14, hi_z }, curb_col, 0.90, 0.0)
+    // Posts
+    for i in 0 to bays + 1 {
+        let t = (i as f32) / (bays as f32)
+        let px = x0 + dx * t
+        let pz = z0 + dz * t
+        factory_cyl(scene, px, y0 + 0.10, y0 + height + 0.05, pz, 0.042, post_col, 0.68, 0.72)
+        if barbed {
+            let arm_top = float3 { px + nx * 0.24, y0 + height + 0.36, pz + nz * 0.24 }
+            factory_bar(scene, float3 { px, y0 + height + 0.03, pz }, arm_top, 0.022, post_col, 0.72, 0.68)
+        }
+    }
+    // Top and bottom tension rails
+    factory_bar(scene, float3 { x0, y0 + height, z0 }, float3 { x1, y0 + height, z1 }, 0.025, post_col, 0.68, 0.72)
+    factory_bar(scene, float3 { x0, y0 + 0.20, z0 }, float3 { x1, y0 + 0.20, z1 }, 0.021, post_col, 0.72, 0.68)
+    if barbed {
+        for s in 0 to 2 {
+            let f = 0.45 + (s as f32) * 0.52
+            let b0 = float3 { x0 + nx * (0.24 * f), y0 + height + 0.03 + 0.33 * f, z0 + nz * (0.24 * f) }
+            let b1 = float3 { x1 + nx * (0.24 * f), y0 + height + 0.03 + 0.33 * f, z1 + nz * (0.24 * f) }
+            factory_bar(scene, b0, b1, 0.011, post_col, 0.72, 0.75)
+        }
+    }
+    // Alpha-masked chain-link wire mesh
+    let tile_u = length * 1.4
+    let tile_v = (height - 0.20) * 1.4
+    let c0 = float3 { x0, y0 + 0.18, z0 }
+    let c1 = float3 { x1, y0 + 0.18, z1 }
+    let c2 = float3 { x1, y0 + height, z1 }
+    let c3 = float3 { x0, y0 + height, z0 }
+    factory_quad(scene, c0, c1, c2, c3, float3 { 0.48, 0.45, 0.42 }, 0.62, 0.65, TILE_CHAINLINK, true, 0.0, 0.0, tile_u, tile_v)
+}
+
+// Exterior steel staircase flight between two endpoints with treads, stringers, and railings.
+fn factory_stair_flight(scene: trace_scene, x_mid: f32, half_w: f32, y0: f32, y1: f32, z0: f32, z1: f32, steps: i32) {
+    let steel = float3 { 0.23, 0.20, 0.18 }
+    let tread_col = float3 { 0.30, 0.27, 0.24 }
+    let rust = float3 { 0.34, 0.21, 0.14 }
+    let dy = (y1 - y0) / (steps as f32)
+    let dz = (z1 - z0) / (steps as f32)
+    let zero = float2 { 0.0, 0.0 }
+    for i in 0 to steps {
+        let ty = y0 + ((i + 1) as f32) * dy
+        let tz0 = z0 + (i as f32) * dz
+        let tz1 = z0 + ((i + 1) as f32) * dz
+        let lo_z = trace_min(tz0, tz1) - 0.02
+        let hi_z = trace_max(tz0, tz1) + 0.02
+        factory_box(scene, float3 { x_mid - half_w + 0.03, ty - 0.04, lo_z }, float3 { x_mid + half_w - 0.03, ty, hi_z }, tread_col, 0.74, 0.58)
+    }
+    // Side channel stringers & sloped handrails
+    for side in 0 to 2 {
+        let sx = x_mid + ((side as f32) * 2.0 - 1.0) * half_w
+        let sx_in = sx - ((side as f32) * 2.0 - 1.0) * 0.035
+        let p_bot_hi = float3 { sx, y0 + 0.16, z0 }
+        let p_bot_lo = float3 { sx, y0 - 0.08, z0 }
+        let p_top_lo = float3 { sx, y1 - 0.10, z1 }
+        let p_top_hi = float3 { sx, y1 + 0.14, z1 }
+        factory_quad(scene, p_bot_lo, p_top_lo, p_top_hi, p_bot_hi, rust, 0.76, 0.62, 0, false, 0.0, 0.0, 1.0, 1.0)
+        let p_in0 = float3 { sx_in, y0 - 0.08, z0 }
+        let p_in1 = float3 { sx_in, y1 - 0.10, z1 }
+        let p_in2 = float3 { sx_in, y1 + 0.14, z1 }
+        let p_in3 = float3 { sx_in, y0 + 0.16, z0 }
+        factory_quad(scene, p_in0, p_in1, p_in2, p_in3, steel, 0.76, 0.62, 0, false, 0.0, 0.0, 1.0, 1.0)
+        // Posts at base, middle, and top
+        for p in 0 to 4 {
+            let t = (p as f32) / 3.0
+            let py = y0 + (y1 - y0) * t
+            let pz = z0 + (z1 - z0) * t
+            factory_cyl(scene, sx, py, py + 0.96, pz, 0.026, steel, 0.66, 0.72)
+        }
+        let y_mid = (y0 + y1) * 0.5
+        let z_mid = (z0 + z1) * 0.5
+        factory_bar(scene, float3 { sx, y0 + 0.96, z0 }, float3 { sx, y_mid + 0.96, z_mid }, 0.026, steel, 0.62, 0.74)
+        factory_bar(scene, float3 { sx, y_mid + 0.96, z_mid }, float3 { sx, y1 + 0.96, z1 }, 0.026, steel, 0.62, 0.74)
+        factory_bar(scene, float3 { sx, y0 + 0.50, z0 }, float3 { sx, y_mid + 0.50, z_mid }, 0.020, steel, 0.68, 0.68)
+        factory_bar(scene, float3 { sx, y_mid + 0.50, z_mid }, float3 { sx, y1 + 0.50, z1 }, 0.020, steel, 0.68, 0.68)
+        let _z = zero
+    }
+}
+
+// Weathered outdoor AC condenser unit. facing: 0=-X, 1=+X, 2=+Z, 3=-Z
+fn factory_ac_unit(scene: trace_scene, x: f32, y: f32, z: f32, facing: i32, wall_mounted: bool, scale: f32) {
+    let casing = float3 { 0.56, 0.54, 0.49 }
+    let cap = float3 { 0.42, 0.40, 0.37 }
+    let rust = float3 { 0.36, 0.22, 0.14 }
+    let pipe_col = float3 { 0.22, 0.21, 0.20 }
+    let hw = 0.46 * scale
+    let hh = 0.34 * scale
+    let hd = 0.19 * scale
+    if facing == 0 || facing == 1 {
+        let sign = -1.0
+        if facing == 1 { sign = 1.0 }
+        factory_box(scene, float3 { x - hd, y - hh, z - hw }, float3 { x + hd, y + hh, z + hw }, casing, 0.74, 0.28)
+        factory_box(scene, float3 { x - hd - 0.02, y + hh, z - hw - 0.02 }, float3 { x + hd + 0.02, y + hh + 0.04, z + hw + 0.02 }, cap, 0.70, 0.40)
+        let fx = x + sign * (hd + 0.006)
+        let f0 = float3 { fx, y - hh + 0.02, z - hw + 0.02 }
+        let f1 = float3 { fx, y - hh + 0.02, z + hw - 0.02 }
+        let f2 = float3 { fx, y + hh - 0.02, z + hw - 0.02 }
+        let f3 = float3 { fx, y + hh - 0.02, z - hw + 0.02 }
+        factory_quad(scene, f0, f1, f2, f3, casing, 0.68, 0.35, TILE_AC_GRILLE, false, 0.0, 0.0, 1.0, 1.0)
+        if wall_mounted {
+            let wall_x = x - sign * hd
+            for bz in 0 to 2 {
+                let oz = z + ((bz as f32) * 2.0 - 1.0) * (hw * 0.65)
+                let b_lo = float3 { trace_min(x - hd, wall_x - sign * 0.14), y - hh - 0.05, oz - 0.03 }
+                let b_hi = float3 { trace_max(x + hd, wall_x - sign * 0.14), y - hh, oz + 0.03 }
+                factory_box(scene, b_lo, b_hi, rust, 0.78, 0.60)
+                let v_lo = float3 { trace_min(wall_x, wall_x - sign * 0.05), y - hh - 0.32, oz - 0.03 }
+                let v_hi = float3 { trace_max(wall_x, wall_x - sign * 0.05), y - hh, oz + 0.03 }
+                factory_box(scene, v_lo, v_hi, rust, 0.78, 0.60)
+            }
+        } else {
+            for bz in 0 to 2 {
+                let oz = z + ((bz as f32) * 2.0 - 1.0) * (hw * 0.68)
+                factory_box(scene, float3 { x - hd * 0.9, y - hh - 0.08, oz - 0.05 }, float3 { x + hd * 0.9, y - hh, oz + 0.05 }, pipe_col, 0.85, 0.10)
+            }
+        }
+        // Insulated refrigerant line from side into wall
+        let px = x - sign * (hd * 0.4)
+        let pz = z + hw + 0.06
+        factory_bar(scene, float3 { px, y - hh * 0.4, z + hw }, float3 { px, y - hh * 0.4, pz }, 0.026, pipe_col, 0.82, 0.15)
+        factory_bar(scene, float3 { px, y - hh * 0.4, pz }, float3 { px, y + hh * 1.15, pz }, 0.026, pipe_col, 0.82, 0.15)
+        if wall_mounted {
+            let wall_x = x - sign * (hd + 0.16)
+            factory_bar(scene, float3 { px, y + hh * 1.15, pz }, float3 { wall_x, y + hh * 1.15, pz }, 0.026, pipe_col, 0.82, 0.15)
+        }
+    } else {
+        let sign = 1.0
+        if facing == 3 { sign = -1.0 }
+        factory_box(scene, float3 { x - hw, y - hh, z - hd }, float3 { x + hw, y + hh, z + hd }, casing, 0.74, 0.28)
+        factory_box(scene, float3 { x - hw - 0.02, y + hh, z - hd - 0.02 }, float3 { x + hw + 0.02, y + hh + 0.04, z + hd + 0.02 }, cap, 0.70, 0.40)
+        let fz = z + sign * (hd + 0.006)
+        let f0 = float3 { x - hw + 0.02, y - hh + 0.02, fz }
+        let f1 = float3 { x + hw - 0.02, y - hh + 0.02, fz }
+        let f2 = float3 { x + hw - 0.02, y + hh - 0.02, fz }
+        let f3 = float3 { x - hw + 0.02, y + hh - 0.02, fz }
+        factory_quad(scene, f0, f1, f2, f3, casing, 0.68, 0.35, TILE_AC_GRILLE, false, 0.0, 0.0, 1.0, 1.0)
+        for bx in 0 to 2 {
+            let ox = x + ((bx as f32) * 2.0 - 1.0) * (hw * 0.68)
+            factory_box(scene, float3 { ox - 0.05, y - hh - 0.08, z - hd * 0.9 }, float3 { ox + 0.05, y - hh, z + hd * 0.9 }, pipe_col, 0.85, 0.10)
+        }
+    }
+}
+
+fn factory_oil_drum(scene: trace_scene, x: f32, y: f32, z: f32, color: float3, metalness: f32) {
+    let rim = color * 0.75
+    factory_cyl(scene, x, y, y + 0.88, z, 0.285, color, 0.68, metalness)
+    factory_cyl(scene, x, y + 0.27, y + 0.31, z, 0.298, rim, 0.64, metalness)
+    factory_cyl(scene, x, y + 0.57, y + 0.61, z, 0.298, rim, 0.64, metalness)
+    factory_cyl(scene, x, y + 0.85, y + 0.89, z, 0.296, rim, 0.64, metalness)
+}
+
+fn factory_window_x(scene: trace_scene, x: f32, normal_sign: f32, y0: f32, y1: f32, z0: f32, z1: f32, tiles_u: f32, tiles_v: f32) {
+    let sill_col = float3 { 0.38, 0.37, 0.35 }
+    let frame_col = float3 { 0.18, 0.17, 0.16 }
+    let wx = x + normal_sign * 0.03
+    factory_quad(scene, float3 { wx, y0, z0 }, float3 { wx, y0, z1 }, float3 { wx, y1, z1 }, float3 { wx, y1, z0 }, frame_col, 0.35, 0.25, TILE_WINDOW, false, 0.0, 0.0, tiles_u, tiles_v)
+    let lo_x = trace_min(x, x + normal_sign * 0.14)
+    let hi_x = trace_max(x, x + normal_sign * 0.14)
+    factory_box(scene, float3 { lo_x, y0 - 0.10, z0 - 0.08 }, float3 { hi_x, y0, z1 + 0.08 }, sill_col, 0.88, 0.0)
+    factory_box(scene, float3 { lo_x, y1, z0 - 0.08 }, float3 { hi_x, y1 + 0.12, z1 + 0.08 }, sill_col, 0.88, 0.0)
+}
+
+fn factory_window_z(scene: trace_scene, z: f32, normal_sign: f32, y0: f32, y1: f32, x0: f32, x1: f32, tiles_u: f32, tiles_v: f32) {
+    let sill_col = float3 { 0.38, 0.37, 0.35 }
+    let frame_col = float3 { 0.18, 0.17, 0.16 }
+    let wz = z + normal_sign * 0.03
+    factory_quad(scene, float3 { x0, y0, wz }, float3 { x1, y0, wz }, float3 { x1, y1, wz }, float3 { x0, y1, wz }, frame_col, 0.35, 0.25, TILE_WINDOW, false, 0.0, 0.0, tiles_u, tiles_v)
+    let lo_z = trace_min(z, z + normal_sign * 0.14)
+    let hi_z = trace_max(z, z + normal_sign * 0.14)
+    factory_box(scene, float3 { x0 - 0.08, y0 - 0.10, lo_z }, float3 { x1 + 0.08, y0, hi_z }, sill_col, 0.88, 0.0)
+    factory_box(scene, float3 { x0 - 0.08, y1, lo_z }, float3 { x1 + 0.08, y1 + 0.12, hi_z }, sill_col, 0.88, 0.0)
+}
+
+fn factory_puddle(scene: trace_scene, cx: f32, cz: f32, rx: f32, rz: f32, seed: u32) {
+    let puddle = float3 { 0.08, 0.09, 0.10 }
+    let zero = float2 { 0.0, 0.0 }
+    let center = float3 { cx, 0.007, cz }
+    let sides = 10
+    for i in 0 to sides {
+        let j = (i + 1) % sides
+        let a0 = ((i as f64) * 6.2831853) / (sides as f64)
+        let a1 = ((j as f64) * 6.2831853) / (sides as f64)
+        let w0 = 0.72 + ((factory_hash(i, 3, seed) & 255u) as f32) * (0.45 / 255.0)
+        let w1 = 0.72 + ((factory_hash(j, 3, seed) & 255u) as f32) * (0.45 / 255.0)
+        let p0 = float3 { cx + (cos(a0) as f32) * rx * w0, 0.007, cz + (sin(a0) as f32) * rz * w0 }
+        let p1 = float3 { cx + (cos(a1) as f32) * rx * w1, 0.007, cz + (sin(a1) as f32) * rz * w1 }
+        factory_tri(scene, center, p0, p1, puddle, 0.03, 0.16, 0, false, zero, zero, zero)
+    }
+}
+
+fn factory_build_ground(scene: trace_scene) {
+    let ground_tint = float3 { 0.48, 0.46, 0.42 }
+    // Distant industrial apron
+    factory_quad(scene, float3 { -180.0, -0.04, -180.0 }, float3 { -180.0, -0.04, 180.0 }, float3 { 180.0, -0.04, 180.0 }, float3 { 180.0, -0.04, -180.0 }, float3 { 0.26, 0.25, 0.23 }, 0.92, 0.0, 0, false, 0.0, 0.0, 1.0, 1.0)
+    // Textured concrete courtyard floor slabs
+    factory_quad(scene, float3 { -6.5, 0.0, 17.5 }, float3 { 6.5, 0.0, 17.5 }, float3 { 6.5, 0.0, -15.0 }, float3 { -6.5, 0.0, -15.0 }, ground_tint, 0.86, 0.0, TILE_CONCRETE_GROUND, false, 0.0, 0.0, 4.0, 10.0)
+    // Recessed steel grating drainage trench along courtyard left-center
+    factory_quad(scene, float3 { -2.05, 0.005, 13.0 }, float3 { -1.55, 0.005, 13.0 }, float3 { -1.55, 0.005, -10.5 }, float3 { -2.05, 0.005, -10.5 }, float3 { 0.24, 0.22, 0.20 }, 0.65, 0.72, TILE_GRATING, true, 0.0, 0.0, 1.0, 40.0)
+    // Standing rainwater puddles catching sky, factory, and rotating fan reflections
+    factory_puddle(scene, -0.05, 9.35, 1.20, 1.45, 17u)
+    factory_puddle(scene, 0.9, 4.2, 1.35, 2.0, 41u)
+    factory_puddle(scene, -1.0, -1.8, 1.50, 1.4, 73u)
+    factory_puddle(scene, 0.6, -7.8, 1.25, 1.35, 109u)
+}
+
+fn factory_build_east_building(scene: trace_scene) {
+    let brick_tint = float3 { 0.50, 0.34, 0.28 }
+    let conc_tint = float3 { 0.50, 0.49, 0.46 }
+    let pillar_col = float3 { 0.38, 0.37, 0.34 }
+    let dark_metal = float3 { 0.18, 0.17, 0.16 }
+    let rust = float3 { 0.36, 0.22, 0.15 }
+    let duct_col = float3 { 0.46, 0.48, 0.49 }
+
+    // Solid building core and textured west-facing courtyard facade
+    factory_box(scene, float3 { 6.1, 0.0, -11.5 }, float3 { 15.0, 10.2, 12.5 }, pillar_col, 0.88, 0.0)
+    factory_quad(scene, float3 { 6.0, 0.0, -11.5 }, float3 { 6.0, 0.0, 12.5 }, float3 { 6.0, 4.0, 12.5 }, float3 { 6.0, 4.0, -11.5 }, brick_tint, 0.88, 0.0, TILE_BRICK, false, 0.0, 0.0, 8.0, 2.5)
+    factory_quad(scene, float3 { 6.0, 4.0, -11.5 }, float3 { 6.0, 4.0, 12.5 }, float3 { 6.0, 10.2, 12.5 }, float3 { 6.0, 10.2, -11.5 }, conc_tint, 0.90, 0.0, TILE_CONCRETE_WALL, false, 0.0, 0.0, 6.0, 1.8)
+    // South end facade
+    factory_quad(scene, float3 { 6.0, 0.0, 12.55 }, float3 { 15.0, 0.0, 12.55 }, float3 { 15.0, 10.2, 12.55 }, float3 { 6.0, 10.2, 12.55 }, conc_tint, 0.90, 0.0, TILE_CONCRETE_WALL, false, 0.0, 0.0, 3.0, 2.5)
+
+    // Structural pilasters, floor belt ledge, and parapet coping
+    for i in 0 to 6 {
+        let pz = -11.2 + (i as f32) * 4.7
+        factory_box(scene, float3 { 5.78, 0.0, pz - 0.22 }, float3 { 6.05, 10.35, pz + 0.22 }, pillar_col, 0.88, 0.0)
+    }
+    factory_box(scene, float3 { 5.75, 3.85, -11.5 }, float3 { 6.05, 4.10, 12.5 }, pillar_col, 0.88, 0.0)
+    factory_box(scene, float3 { 5.72, 10.10, -11.55 }, float3 { 15.1, 10.45, 12.55 }, pillar_col, 0.88, 0.0)
+
+    // Recessed multi-pane factory windows (2nd floor and 1st floor)
+    factory_window_x(scene, 6.0, -1.0, 4.9, 6.8, -9.8, -7.2, 2.0, 1.0)
+    factory_window_x(scene, 6.0, -1.0, 4.9, 6.8, -5.8, -3.2, 2.0, 1.0)
+    factory_window_x(scene, 6.0, -1.0, 4.9, 6.8, 3.8, 6.6, 2.0, 1.0)
+    factory_window_x(scene, 6.0, -1.0, 4.9, 6.8, 8.2, 10.8, 2.0, 1.0)
+    factory_window_x(scene, 6.0, -1.0, 7.6, 9.4, -9.8, -7.2, 2.0, 1.0)
+    factory_window_x(scene, 6.0, -1.0, 7.6, 9.4, -5.8, -3.2, 2.0, 1.0)
+    factory_window_x(scene, 6.0, -1.0, 7.6, 9.4, 3.8, 6.6, 2.0, 1.0)
+    factory_window_x(scene, 6.0, -1.0, 7.6, 9.4, 8.2, 10.8, 2.0, 1.0)
+    factory_window_x(scene, 6.0, -1.0, 1.4, 3.3, -9.8, -7.2, 2.0, 1.0)
+
+    // 1st-floor service doorway & corrugated canopy
+    factory_box(scene, float3 { 5.95, 0.0, -5.6 }, float3 { 6.05, 2.45, -4.1 }, dark_metal, 0.65, 0.75)
+    factory_quad(scene, float3 { 5.92, 0.0, -5.75 }, float3 { 5.92, 0.0, -5.6 }, float3 { 5.92, 2.55, -5.6 }, float3 { 5.92, 2.55, -5.75 }, float3 { 0.6, 0.5, 0.2 }, 0.72, 0.2, TILE_HAZARD, false, 0.0, 0.0, 0.5, 3.0)
+    factory_quad(scene, float3 { 5.92, 0.0, -4.1 }, float3 { 5.92, 0.0, -3.95 }, float3 { 5.92, 2.55, -3.95 }, float3 { 5.92, 2.55, -4.1 }, float3 { 0.6, 0.5, 0.2 }, 0.72, 0.2, TILE_HAZARD, false, 0.0, 0.0, 0.5, 3.0)
+    factory_quad(scene, float3 { 4.9, 2.65, -5.9 }, float3 { 4.9, 2.65, -3.8 }, float3 { 6.0, 3.05, -3.8 }, float3 { 6.0, 3.05, -5.9 }, rust, 0.68, 0.65, TILE_CORRUGATED, false, 0.0, 0.0, 2.0, 1.0)
+
+    // Switchback exterior metal staircase (2 flights + 2 grated landings)
+    factory_stair_flight(scene, 4.65, 0.52, 0.0, 3.55, 3.6, -1.0, 12)
+    // 2nd-floor grated landing at y = 3.55, z = -3.0..-1.0
+    factory_quad(scene, float3 { 4.10, 3.55, -1.0 }, float3 { 6.0, 3.55, -1.0 }, float3 { 6.0, 3.55, -3.0 }, float3 { 4.10, 3.55, -3.0 }, dark_metal, 0.65, 0.72, TILE_GRATING, true, 0.0, 0.0, 4.0, 4.0)
+    factory_box(scene, float3 { 4.08, 3.43, -3.05 }, float3 { 6.0, 3.55, -2.95 }, rust, 0.72, 0.68)
+    factory_box(scene, float3 { 4.08, 3.43, -1.05 }, float3 { 4.20, 3.55, -0.95 }, rust, 0.72, 0.68)
+    factory_box(scene, float3 { 4.08, 3.43, -3.05 }, float3 { 4.18, 3.55, -0.95 }, rust, 0.72, 0.68)
+    // Support H-columns under landings
+    factory_box(scene, float3 { 4.10, 0.0, -3.02 }, float3 { 4.24, 7.0, -2.88 }, dark_metal, 0.68, 0.72)
+    factory_box(scene, float3 { 4.10, 0.0, -1.08 }, float3 { 4.24, 3.55, -0.94 }, dark_metal, 0.68, 0.72)
+    factory_box(scene, float3 { 5.05, 0.0, 3.55 }, float3 { 5.19, 7.0, 3.69 }, dark_metal, 0.68, 0.72)
+    // Landing railings & 2nd floor steel door
+    factory_railing(scene, 4.12, -3.0, 4.12, -1.0, 3.55, 0.98, 3)
+    factory_railing(scene, 4.12, -3.0, 5.95, -3.0, 3.55, 0.98, 3)
+    factory_box(scene, float3 { 5.95, 3.55, -2.6 }, float3 { 6.05, 5.85, -1.4 }, dark_metal, 0.62, 0.75)
+
+    // Upper flight from y=3.55, z=-1.0 back up to y=6.95, z=3.6
+    factory_stair_flight(scene, 5.45, 0.48, 3.55, 6.95, -1.0, 3.6, 12)
+    // 3rd-floor grated walkway extending north to meet overhead pipe bridge catwalk
+    factory_quad(scene, float3 { 4.55, 6.95, 4.4 }, float3 { 6.0, 6.95, 4.4 }, float3 { 6.0, 6.95, -4.8 }, float3 { 4.55, 6.95, -4.8 }, dark_metal, 0.65, 0.72, TILE_GRATING, true, 0.0, 0.0, 3.0, 14.0)
+    factory_box(scene, float3 { 4.52, 6.84, -4.82 }, float3 { 4.62, 6.95, 4.42 }, rust, 0.72, 0.68)
+    factory_railing(scene, 4.56, -3.6, 4.56, 4.4, 6.95, 0.98, 5)
+    factory_railing(scene, 4.56, 4.4, 5.98, 4.4, 6.95, 0.98, 2)
+    factory_box(scene, float3 { 5.95, 6.95, 1.4 }, float3 { 6.05, 9.15, 2.5 }, dark_metal, 0.62, 0.75)
+    factory_box(scene, float3 { 5.88, 6.95, 1.32 }, float3 { 5.98, 9.22, 1.40 }, rust, 0.70, 0.65)
+    factory_box(scene, float3 { 5.88, 6.95, 2.50 }, float3 { 5.98, 9.22, 2.58 }, rust, 0.70, 0.65)
+    factory_box(scene, float3 { 5.88, 9.15, 1.32 }, float3 { 5.98, 9.25, 2.58 }, rust, 0.70, 0.65)
+    factory_quad(scene, float3 { 5.92, 8.10, 1.65 }, float3 { 5.92, 8.10, 2.25 }, float3 { 5.92, 8.85, 2.25 }, float3 { 5.92, 8.85, 1.65 }, dark_metal, 0.35, 0.25, TILE_WINDOW, false, 0.0, 0.0, 0.5, 0.5)
+
+    // Sunlit East-wall horizontal & vertical pipe runs for rich industrial detail
+    factory_pipe(scene, float3 { 5.78, 3.68, -11.2 }, float3 { 5.78, 3.68, -3.5 }, 0.11, 6, duct_col, 0.45, 0.74)
+    factory_pipe(scene, float3 { 5.80, 4.18, -11.2 }, float3 { 5.80, 4.18, 4.2 }, 0.09, 6, rust, 0.72, 0.45)
+    factory_pipe(scene, float3 { 5.82, 0.4, -7.2 }, float3 { 5.82, 4.18, -7.2 }, 0.09, 6, rust, 0.72, 0.45)
+    factory_elbow(scene, float3 { 5.80, 4.18, -7.2 }, 0.09, rust, 0.72, 0.45)
+    factory_pipe(scene, float3 { 5.76, 0.4, 10.6 }, float3 { 5.76, 9.5, 10.6 }, 0.11, 6, duct_col, 0.48, 0.70)
+
+    // 5 wall-mounted AC outdoor units staggered along East facade
+    factory_ac_unit(scene, 5.64, 2.65, 4.6, 0, true, 1.0)
+    factory_ac_unit(scene, 5.64, 5.25, 1.8, 0, true, 1.05)
+    factory_ac_unit(scene, 5.64, 2.40, -1.8, 0, true, 0.95)
+    factory_ac_unit(scene, 5.64, 5.30, -5.6, 0, true, 1.0)
+    factory_ac_unit(scene, 5.64, 2.85, -8.3, 0, true, 1.05)
+
+    // Foreground-right fenced AC chiller yard (x=3.1..6.0, z=5.6..10.4)
+    factory_box(scene, float3 { 3.1, 0.0, 5.6 }, float3 { 6.0, 0.16, 10.4 }, pillar_col, 0.90, 0.0)
+    factory_ac_unit(scene, 4.55, 0.66, 6.8, 0, false, 1.25)
+    factory_ac_unit(scene, 4.55, 0.66, 8.2, 0, false, 1.25)
+    factory_ac_unit(scene, 4.55, 0.66, 9.6, 0, false, 1.20)
+    // Chiller riser pipes running from pad units up the East wall & header manifold
+    factory_pipe(scene, float3 { 5.65, 0.65, 6.2 }, float3 { 5.65, 0.65, 10.2 }, 0.08, 6, duct_col, 0.45, 0.75)
+    for rz in 0 to 3 {
+        let pz = 6.9 + (rz as f32) * 1.35
+        factory_pipe(scene, float3 { 4.8, 0.65, pz }, float3 { 5.85, 0.65, pz }, 0.055, 6, duct_col, 0.45, 0.75)
+        factory_elbow(scene, float3 { 5.85, 0.65, pz }, 0.055, duct_col, 0.45, 0.75)
+        factory_pipe(scene, float3 { 5.85, 0.65, pz }, float3 { 5.85, 9.6, pz }, 0.055, 6, duct_col, 0.45, 0.75)
+    }
+    // Chain-link fence enclosure around the AC pad (with ajar gate on north end)
+    factory_fence_span(scene, 3.1, 10.4, 6.0, 10.4, 0.0, 2.25, 2, true)
+    factory_fence_span(scene, 3.1, 5.6, 3.1, 10.4, 0.0, 2.25, 3, true)
+    factory_fence_span(scene, 3.1, 5.6, 4.2, 5.6, 0.0, 2.25, 1, true)
+    // Ajar gate leaf swinging slightly outward
+    factory_fence_span(scene, 4.85, 5.6, 5.75, 4.85, 0.0, 2.15, 1, false)
+
+    // Rooftop HVAC air-handler, galvanized ducts, corrugated penthouse & roof railing
+    factory_box(scene, float3 { 7.5, 10.4, 1.0 }, float3 { 12.2, 12.6, 6.2 }, pillar_col, 0.78, 0.35)
+    factory_quad(scene, float3 { 7.48, 10.4, 1.0 }, float3 { 7.48, 10.4, 6.2 }, float3 { 7.48, 12.6, 6.2 }, float3 { 7.48, 12.6, 1.0 }, float3 { 0.44, 0.44, 0.42 }, 0.72, 0.55, TILE_CORRUGATED, false, 0.0, 0.0, 3.0, 1.5)
+    factory_box(scene, float3 { 6.8, 10.4, -7.2 }, float3 { 9.2, 11.7, -3.5 }, duct_col, 0.46, 0.75)
+    factory_box(scene, float3 { 6.5, 10.6, -3.5 }, float3 { 7.3, 11.2, 1.0 }, duct_col, 0.42, 0.80)
+    factory_railing(scene, 5.82, -11.3, 5.82, 12.3, 10.45, 0.95, 8)
+}
+
+fn factory_build_west_building(scene: trace_scene) {
+    let conc_tint = float3 { 0.46, 0.45, 0.42 }
+    let metal_tint = float3 { 0.44, 0.46, 0.45 }
+    let pillar_col = float3 { 0.36, 0.35, 0.33 }
+    let dock_col = float3 { 0.40, 0.39, 0.37 }
+    let rust = float3 { 0.38, 0.21, 0.13 }
+    let teal_pipe = float3 { 0.16, 0.36, 0.35 }
+    let yellow_pipe = float3 { 0.56, 0.42, 0.16 }
+    let silver_pipe = float3 { 0.58, 0.59, 0.58 }
+    let iron_pipe = float3 { 0.26, 0.22, 0.20 }
+
+    // Main annex mass
+    factory_box(scene, float3 { -14.5, 0.0, -12.0 }, float3 { -6.1, 8.8, 9.0 }, pillar_col, 0.88, 0.0)
+    factory_quad(scene, float3 { -6.0, 0.0, 9.0 }, float3 { -6.0, 0.0, -12.0 }, float3 { -6.0, 4.4, -12.0 }, float3 { -6.0, 4.4, 9.0 }, conc_tint, 0.88, 0.0, TILE_CONCRETE_WALL, false, 0.0, 0.0, 6.0, 1.5)
+    factory_quad(scene, float3 { -6.0, 4.4, 9.0 }, float3 { -6.0, 4.4, -12.0 }, float3 { -6.0, 8.8, -12.0 }, float3 { -6.0, 8.8, 9.0 }, metal_tint, 0.72, 0.50, TILE_CORRUGATED, false, 0.0, 0.0, 8.0, 2.0)
+    // South gable wall
+    factory_quad(scene, float3 { -14.5, 0.0, 9.05 }, float3 { -6.0, 0.0, 9.05 }, float3 { -6.0, 8.8, 9.05 }, float3 { -14.5, 8.8, 9.05 }, conc_tint, 0.90, 0.0, TILE_CONCRETE_WALL, false, 0.0, 0.0, 3.0, 2.5)
+
+    // Sawtooth corrugated roof bays
+    for b in 0 to 3 {
+        let z0 = -11.5 + (b as f32) * 6.8
+        let z1 = z0 + 6.4
+        factory_tri(scene, float3 { -6.05, 8.8, z0 }, float3 { -6.05, 8.8, z1 }, float3 { -6.05, 10.6, z1 }, metal_tint, 0.74, 0.50, TILE_CORRUGATED, false, float2 { 0.0, 1.0 }, float2 { 2.0, 1.0 }, float2 { 2.0, 0.0 })
+        factory_quad(scene, float3 { -14.4, 8.8, z0 }, float3 { -6.05, 8.8, z0 }, float3 { -6.05, 10.6, z1 }, float3 { -14.4, 10.6, z1 }, rust, 0.75, 0.55, TILE_CORRUGATED, false, 0.0, 0.0, 3.0, 2.0)
+        factory_quad(scene, float3 { -14.4, 8.8, z1 }, float3 { -6.05, 8.8, z1 }, float3 { -6.05, 10.6, z1 }, float3 { -14.4, 10.6, z1 }, float3 { 0.25, 0.28, 0.28 }, 0.45, 0.20, TILE_WINDOW, false, 0.0, 0.0, 3.0, 1.0)
+    }
+
+    // Pilasters & factory windows
+    for i in 0 to 5 {
+        let pz = -11.2 + (i as f32) * 4.9
+        factory_box(scene, float3 { -6.05, 0.0, pz - 0.22 }, float3 { -5.78, 8.95, pz + 0.22 }, pillar_col, 0.88, 0.0)
+    }
+    factory_window_x(scene, -6.0, 1.0, 5.2, 7.4, -10.2, -7.2, 2.0, 1.0)
+    factory_window_x(scene, -6.0, 1.0, 5.2, 7.4, -5.2, -2.2, 2.0, 1.0)
+    factory_window_x(scene, -6.0, 1.0, 5.2, 7.4, 0.2, 3.2, 2.0, 1.0)
+    factory_window_x(scene, -6.0, 1.0, 5.2, 7.4, 4.8, 7.8, 2.0, 1.0)
+    factory_window_x(scene, -6.0, 1.0, 1.4, 3.2, -10.2, -7.2, 2.0, 1.0)
+
+    // Loading dock platform, hazard bumper, steps, awning, and roll-up shutter
+    factory_box(scene, float3 { -6.0, 0.0, 1.8 }, float3 { -4.3, 0.85, 7.8 }, dock_col, 0.88, 0.0)
+    factory_quad(scene, float3 { -4.28, 0.62, 1.8 }, float3 { -4.28, 0.62, 7.8 }, float3 { -4.28, 0.85, 7.8 }, float3 { -4.28, 0.85, 1.8 }, float3 { 0.6, 0.5, 0.2 }, 0.72, 0.1, TILE_HAZARD, false, 0.0, 0.0, 5.0, 0.4)
+    for s in 0 to 3 {
+        let h = 0.28 + (s as f32) * 0.28
+        let z_hi = 1.8 - (s as f32) * 0.34
+        factory_box(scene, float3 { -5.9, 0.0, z_hi - 0.34 }, float3 { -4.8, h, z_hi }, dock_col, 0.88, 0.0)
+    }
+    factory_railing(scene, -4.35, 1.85, -4.35, 7.75, 0.85, 0.92, 4)
+    factory_box(scene, float3 { -6.02, 0.85, 3.3 }, float3 { -5.92, 3.55, 6.3 }, rust, 0.70, 0.60)
+    factory_quad(scene, float3 { -6.0, 3.9, 2.8 }, float3 { -6.0, 3.9, 6.8 }, float3 { -4.5, 3.5, 6.8 }, float3 { -4.5, 3.5, 2.8 }, rust, 0.68, 0.65, TILE_CORRUGATED, false, 0.0, 0.0, 2.0, 1.0)
+    // Crates & drum on loading dock
+    factory_box(scene, float3 { -5.7, 0.85, 2.1 }, float3 { -4.95, 1.55, 2.85 }, float3 { 0.42, 0.30, 0.18 }, 0.85, 0.0)
+    factory_box(scene, float3 { -5.6, 1.55, 2.2 }, float3 { -5.1, 2.05, 2.7 }, float3 { 0.36, 0.26, 0.15 }, 0.85, 0.0)
+    factory_oil_drum(scene, -5.3, 0.85, 6.9, float3 { 0.15, 0.34, 0.34 }, 0.40)
+
+    // Multi-tier pipe manifold running along the West facade
+    let pipe_xs = [-5.35, -5.50, -5.62, -5.42]
+    let pipe_ys = [3.10, 3.68, 4.28, 5.55]
+    let pipe_radii = [0.14, 0.11, 0.095, 0.13]
+    let pipe_cols = [silver_pipe, rust, teal_pipe, yellow_pipe]
+    let pipe_metals = [0.76, 0.45, 0.35, 0.28]
+    for p in 0 to 4 {
+        let px = pipe_xs[p]
+        let py = pipe_ys[p]
+        let pr = pipe_radii[p]
+        factory_pipe(scene, float3 { px, py, -11.8 }, float3 { px, py, 7.6 }, pr, 6, pipe_cols[p], 0.42, pipe_metals[p])
+        factory_elbow(scene, float3 { px, py, 7.6 }, pr, pipe_cols[p], 0.42, pipe_metals[p])
+        factory_pipe(scene, float3 { px, py, 7.6 }, float3 { -6.0, py, 7.6 }, pr, 6, pipe_cols[p], 0.42, pipe_metals[p])
+    }
+    // Cantilevered steel pipe support brackets along West wall
+    for b in 0 to 7 {
+        let bz = -10.8 + (b as f32) * 3.0
+        factory_box(scene, float3 { -6.0, 2.90, bz - 0.04 }, float3 { -5.15, 3.00, bz + 0.04 }, iron_pipe, 0.72, 0.70)
+        factory_box(scene, float3 { -6.0, 4.08, bz - 0.04 }, float3 { -5.25, 4.18, bz + 0.04 }, iron_pipe, 0.72, 0.70)
+        factory_box(scene, float3 { -6.0, 5.32, bz - 0.04 }, float3 { -5.20, 5.42, bz + 0.04 }, iron_pipe, 0.72, 0.70)
+    }
+    // Vertical pipe risers down to concrete valve pad (z = -6.0..-2.0)
+    factory_box(scene, float3 { -6.0, 0.0, -7.2 }, float3 { -5.05, 0.25, -4.6 }, dock_col, 0.88, 0.0)
+    factory_pipe(scene, float3 { -5.35, 0.25, -5.2 }, float3 { -5.35, 3.10, -5.2 }, 0.13, 8, silver_pipe, 0.42, 0.75)
+    factory_elbow(scene, float3 { -5.35, 3.10, -5.2 }, 0.13, silver_pipe, 0.42, 0.75)
+    factory_pipe(scene, float3 { -5.50, 0.25, -6.2 }, float3 { -5.50, 3.68, -6.2 }, 0.10, 8, rust, 0.72, 0.45)
+    factory_elbow(scene, float3 { -5.50, 3.68, -6.2 }, 0.10, rust, 0.72, 0.45)
+    factory_pipe(scene, float3 { -5.62, 0.25, -6.7 }, float3 { -5.62, 4.28, -6.7 }, 0.09, 8, teal_pipe, 0.56, 0.35)
+    // Valve handwheel & junction electrical cabinets
+    factory_cyl(scene, -5.22, 1.15, 1.21, -5.2, 0.18, float3 { 0.56, 0.14, 0.10 }, 0.55, 0.40)
+    factory_box(scene, float3 { -6.0, 1.1, -1.2 }, float3 { -5.65, 2.1, -0.3 }, float3 { 0.32, 0.34, 0.33 }, 0.72, 0.50)
+    factory_pipe(scene, float3 { -5.82, 2.1, -0.75 }, float3 { -5.82, 5.2, -0.75 }, 0.035, 6, iron_pipe, 0.65, 0.70)
+
+    // 2 wall-mounted AC outdoor units on West facade
+    factory_ac_unit(scene, -5.66, 2.25, -2.5, 1, true, 1.0)
+    factory_ac_unit(scene, -5.66, 2.40, -8.5, 1, true, 0.95)
+}
+
+fn factory_build_pipe_bridges(scene: trace_scene) {
+    let steel = float3 { 0.22, 0.19, 0.17 }
+    let rust = float3 { 0.35, 0.21, 0.14 }
+    let silver = float3 { 0.58, 0.60, 0.60 }
+    let teal = float3 { 0.16, 0.36, 0.35 }
+    let yellow = float3 { 0.56, 0.42, 0.16 }
+    let dark_iron = float3 { 0.24, 0.21, 0.19 }
+
+    // Hero overhead pipe bridge & grated catwalk at z = -4.2, x = -6.0..+6.0
+    let z_front = -3.65
+    let z_back = -4.75
+    let y_bot = 5.55
+    let y_deck = 6.95
+    // Steel truss girders (front & back)
+    for t in 0 to 2 {
+        let tz = z_front
+        if t == 1 { tz = z_back }
+        factory_box(scene, float3 { -6.0, y_bot - 0.06, tz - 0.06 }, float3 { 6.0, y_bot + 0.06, tz + 0.06 }, steel, 0.70, 0.72)
+        factory_box(scene, float3 { -6.0, y_deck - 0.06, tz - 0.06 }, float3 { 6.0, y_deck + 0.06, tz + 0.06 }, steel, 0.70, 0.72)
+        for p in 0 to 7 {
+            let px = -6.0 + (p as f32) * 2.0
+            factory_box(scene, float3 { px - 0.05, y_bot, tz - 0.05 }, float3 { px + 0.05, y_deck, tz + 0.05 }, steel, 0.72, 0.70)
+            if p < 6 {
+                let nx = px + 2.0
+                factory_bar(scene, float3 { px, y_bot, tz }, float3 { nx, y_deck, tz }, 0.030, rust, 0.75, 0.60)
+                factory_bar(scene, float3 { px, y_deck, tz }, float3 { nx, y_bot, tz }, 0.030, rust, 0.75, 0.60)
+            }
+        }
+    }
+    // Cross-beams & grated catwalk deck + guardrails
+    for p in 0 to 7 {
+        let px = -6.0 + (p as f32) * 2.0
+        factory_box(scene, float3 { px - 0.05, y_bot, z_back }, float3 { px + 0.05, y_bot + 0.08, z_front }, steel, 0.72, 0.70)
+        factory_box(scene, float3 { px - 0.05, y_deck - 0.08, z_back }, float3 { px + 0.05, y_deck, z_front }, steel, 0.72, 0.70)
+    }
+    factory_quad(scene, float3 { -6.0, y_deck, z_front }, float3 { 6.0, y_deck, z_front }, float3 { 6.0, y_deck, z_back }, float3 { -6.0, y_deck, z_back }, dark_iron, 0.65, 0.72, TILE_GRATING, true, 0.0, 0.0, 18.0, 2.0)
+    factory_railing(scene, -5.95, z_front, 4.56, z_front, y_deck, 0.98, 6)
+    factory_railing(scene, -5.95, z_back, 4.56, z_back, y_deck, 0.98, 6)
+
+    // 5 overhead industrial pipes crossing the bridge with elbows into both walls
+    let bridge_zs = [-3.82, -4.04, -4.26, -4.46, -4.64]
+    let bridge_ys = [5.85, 6.02, 5.82, 6.18, 5.92]
+    let bridge_r = [0.16, 0.12, 0.10, 0.13, 0.11]
+    let bridge_col = [silver, rust, teal, yellow, dark_iron]
+    let bridge_met = [0.78, 0.48, 0.35, 0.25, 0.68]
+    for i in 0 to 5 {
+        let bz = bridge_zs[i]
+        let by = bridge_ys[i]
+        let br = bridge_r[i]
+        factory_pipe(scene, float3 { -5.75, by, bz }, float3 { 5.85, by, bz }, br, 6, bridge_col[i], 0.44, bridge_met[i])
+        // Drop down on East wall to connect with lower facade
+        factory_elbow(scene, float3 { 5.85, by, bz }, br, bridge_col[i], 0.44, bridge_met[i])
+        factory_pipe(scene, float3 { 5.85, by, bz }, float3 { 5.85, by - 1.8, bz }, br, 6, bridge_col[i], 0.44, bridge_met[i])
+        // Turn on West side into the wall manifold
+        factory_elbow(scene, float3 { -5.75, by, bz }, br, bridge_col[i], 0.44, bridge_met[i])
+        factory_pipe(scene, float3 { -5.75, by, bz }, float3 { -5.75, 4.3, bz }, br, 6, bridge_col[i], 0.44, bridge_met[i])
+    }
+
+    // Secondary rear pipe arch at z = -9.8 for layered courtyard depth
+    let rz = -9.8
+    factory_box(scene, float3 { -6.0, 4.52, rz - 0.22 }, float3 { 6.0, 4.64, rz + 0.22 }, steel, 0.72, 0.70)
+    factory_pipe(scene, float3 { -6.0, 4.82, rz - 0.12 }, float3 { 6.0, 4.82, rz - 0.12 }, 0.15, 6, silver, 0.42, 0.76)
+    factory_pipe(scene, float3 { -6.0, 5.05, rz + 0.14 }, float3 { 6.0, 5.05, rz + 0.14 }, 0.12, 6, rust, 0.72, 0.48)
+    factory_pipe(scene, float3 { -6.0, 4.82, rz + 0.18 }, float3 { 6.0, 4.82, rz + 0.18 }, 0.09, 6, teal, 0.56, 0.35)
+}
+
+fn factory_build_overhead_fan(scene: trace_scene) {
+    let steel = float3 { 0.21, 0.20, 0.19 }
+    let shroud_col = float3 { 0.24, 0.28, 0.28 }
+    let rust = float3 { 0.37, 0.22, 0.14 }
+    let dark_iron = float3 { 0.16, 0.16, 0.16 }
+    let duct_pipe = float3 { 0.38, 0.40, 0.40 }
+
+    let cx = FAN_CENTER_X
+    let cy = FAN_CENTER_Y
+    let cz = FAN_CENTER_Z
+    let girder_z0 = cz - 2.30
+    let girder_z1 = cz + 2.27
+    let girder_x0 = cx - 2.36
+    let girder_x1 = cx + 2.36
+
+    // Twin wall-to-wall steel I-beam cross-girders spanning courtyard (y = 8.10..8.58)
+    for g in 0 to 2 {
+        let gz = girder_z0
+        if g == 1 { gz = girder_z1 }
+        factory_box(scene, float3 { -6.0, 8.20, gz - 0.04 }, float3 { 6.0, 8.48, gz + 0.04 }, steel, 0.68, 0.72)
+        factory_box(scene, float3 { -6.0, 8.10, gz - 0.12 }, float3 { 6.0, 8.20, gz + 0.12 }, steel, 0.65, 0.74)
+        factory_box(scene, float3 { -6.0, 8.48, gz - 0.12 }, float3 { 6.0, 8.58, gz + 0.12 }, steel, 0.65, 0.74)
+        // Web stiffener plates along girder
+        for s in 0 to 5 {
+            let sx = -4.2 + (s as f32) * 2.1
+            factory_box(scene, float3 { sx - 0.025, 8.20, gz - 0.11 }, float3 { sx + 0.025, 8.48, gz + 0.11 }, rust, 0.74, 0.64)
+        }
+        // Wall mounting gusset plates; lower knee-braces on West wall, upper tension ties on East wall above walkway
+        factory_box(scene, float3 { -6.0, 7.35, gz - 0.18 }, float3 { -5.88, 8.70, gz + 0.18 }, rust, 0.72, 0.66)
+        factory_box(scene, float3 { 5.88, 8.02, gz - 0.18 }, float3 { 6.0, 9.65, gz + 0.18 }, rust, 0.72, 0.66)
+        factory_bar(scene, float3 { -5.92, 7.45, gz }, float3 { -4.95, 8.12, gz }, 0.040, steel, 0.70, 0.72)
+        factory_bar(scene, float3 { 5.92, 9.52, gz }, float3 { 4.80, 8.56, gz }, 0.036, steel, 0.70, 0.72)
+    }
+
+    // Twin longitudinal tie-beams framing the exhaust shroud + corner gusset braces
+    for lx_i in 0 to 2 {
+        let tx = girder_x0
+        if lx_i == 1 { tx = girder_x1 }
+        factory_box(scene, float3 { tx - 0.06, 8.16, girder_z0 + 0.08 }, float3 { tx + 0.06, 8.52, girder_z1 - 0.08 }, steel, 0.68, 0.72)
+    }
+    factory_bar(scene, float3 { girder_x0, 8.34, cz - 1.55 }, float3 { cx - 1.55, 8.34, girder_z0 }, 0.032, rust, 0.72, 0.68)
+    factory_bar(scene, float3 { girder_x1, 8.34, cz - 1.55 }, float3 { cx + 1.55, 8.34, girder_z0 }, 0.032, rust, 0.72, 0.68)
+    factory_bar(scene, float3 { girder_x0, 8.34, cz + 1.55 }, float3 { cx - 1.55, 8.34, girder_z1 }, 0.032, rust, 0.72, 0.68)
+    factory_bar(scene, float3 { girder_x1, 8.34, cz + 1.55 }, float3 { cx + 1.55, 8.34, girder_z1 }, 0.032, rust, 0.72, 0.68)
+
+    // 12-sided riveted steel exhaust shroud (inner r = 2.16, outer r = 2.34, y = 7.96..8.68)
+    let r_in: f32 = 2.16
+    let r_out: f32 = 2.34
+    let sy0: f32 = 7.96
+    let sy1: f32 = 8.68
+    let sides = 12
+    let tau: f64 = 6.283185307179586
+    for i in 0 to sides {
+        let a0 = (i as f64) * tau / (sides as f64)
+        let a1 = ((i + 1) as f64) * tau / (sides as f64)
+        let c0 = cos(a0) as f32
+        let s0 = sin(a0) as f32
+        let c1 = cos(a1) as f32
+        let s1 = sin(a1) as f32
+        let i00 = float3 { cx + r_in * c0, sy0, cz + r_in * s0 }
+        let i10 = float3 { cx + r_in * c1, sy0, cz + r_in * s1 }
+        let i11 = float3 { cx + r_in * c1, sy1, cz + r_in * s1 }
+        let i01 = float3 { cx + r_in * c0, sy1, cz + r_in * s0 }
+        let o00 = float3 { cx + r_out * c0, sy0, cz + r_out * s0 }
+        let o10 = float3 { cx + r_out * c1, sy0, cz + r_out * s1 }
+        let o11 = float3 { cx + r_out * c1, sy1, cz + r_out * s1 }
+        let o01 = float3 { cx + r_out * c0, sy1, cz + r_out * s0 }
+        factory_quad(scene, i00, i01, i11, i10, shroud_col, 0.50, 0.68, 0, false, 0.0, 0.0, 1.0, 1.0)
+        factory_quad(scene, o00, o10, o11, o01, shroud_col, 0.54, 0.68, 0, false, 0.0, 0.0, 1.0, 1.0)
+        factory_quad(scene, i00, i10, o10, o00, rust, 0.64, 0.58, 0, false, 0.0, 0.0, 1.0, 1.0)
+        factory_quad(scene, i01, o01, o11, i11, rust, 0.64, 0.58, 0, false, 0.0, 0.0, 1.0, 1.0)
+        // Lower stiffener flange lip ring
+        factory_bar(scene, float3 { cx + (r_out + 0.04) * c0, sy0 + 0.03, cz + (r_out + 0.04) * s0 }, float3 { cx + (r_out + 0.04) * c1, sy0 + 0.03, cz + (r_out + 0.04) * s1 }, 0.024, rust, 0.68, 0.62)
+    }
+
+    // Central industrial motor housing, cooling fins, spinner hub & 4 upper radial mount struts
+    factory_cyl(scene, cx, 8.12, 8.54, cz, 0.42, rust, 0.48, 0.72)
+    factory_cyl(scene, cx, 8.54, 9.06, cz, 0.36, dark_iron, 0.54, 0.78)
+    factory_cyl(scene, cx, 8.66, 8.72, cz, 0.40, steel, 0.56, 0.75)
+    factory_cyl(scene, cx, 8.84, 8.90, cz, 0.40, steel, 0.56, 0.75)
+    for k in 0 to 4 {
+        let ang = ((k as f64) * 0.5 + 0.25) * 3.141592653589793
+        let ac = cos(ang) as f32
+        let as_ = sin(ang) as f32
+        factory_bar(scene, float3 { cx + ac * 0.34, 8.60, cz + as_ * 0.34 }, float3 { cx + ac * 2.22, 8.60, cz + as_ * 2.22 }, 0.038, steel, 0.66, 0.74)
+    }
+
+    // Armored motor power conduit along frame to West wall
+    factory_pipe(scene, float3 { cx, 8.92, cz }, float3 { -5.84, 8.92, cz }, 0.045, 6, duct_pipe, 0.52, 0.72)
+    factory_elbow(scene, float3 { -5.84, 8.92, cz }, 0.045, duct_pipe, 0.52, 0.72)
+    factory_pipe(scene, float3 { -5.84, 8.92, cz }, float3 { -5.84, 5.55, cz }, 0.045, 6, duct_pipe, 0.52, 0.72)
+}
+
+fn factory_build_north_industrial(scene: trace_scene) {
+    let brick_tint = float3 { 0.46, 0.31, 0.26 }
+    let conc_tint = float3 { 0.46, 0.45, 0.42 }
+    let metal_tint = float3 { 0.40, 0.43, 0.42 }
+    let pillar_col = float3 { 0.35, 0.34, 0.32 }
+    let silo_col = float3 { 0.47, 0.48, 0.47 }
+    let silo_band = float3 { 0.26, 0.22, 0.20 }
+    let rust = float3 { 0.38, 0.22, 0.14 }
+    let silver = float3 { 0.56, 0.57, 0.57 }
+    let dark_iron = float3 { 0.20, 0.19, 0.18 }
+
+    // Main North Boiler Hall (x = -12.5..+12.5, z = -14.8..-24.0, y = 0..12.4)
+    factory_box(scene, float3 { -12.5, 0.0, -24.0 }, float3 { 12.5, 12.4, -14.9 }, pillar_col, 0.88, 0.0)
+    factory_quad(scene, float3 { -12.5, 0.0, -14.85 }, float3 { 12.5, 0.0, -14.85 }, float3 { 12.5, 4.6, -14.85 }, float3 { -12.5, 4.6, -14.85 }, brick_tint, 0.88, 0.0, TILE_BRICK, false, 0.0, 0.0, 8.0, 2.5)
+    factory_quad(scene, float3 { -12.5, 4.6, -14.85 }, float3 { 12.5, 4.6, -14.85 }, float3 { 12.5, 12.4, -14.85 }, float3 { -12.5, 12.4, -14.85 }, conc_tint, 0.90, 0.0, TILE_CONCRETE_WALL, false, 0.0, 0.0, 6.0, 2.0)
+
+    // Boiler Hall clerestory monitor roof (y = 12.4..14.8)
+    factory_box(scene, float3 { -8.5, 12.4, -22.2 }, float3 { 8.5, 14.8, -16.8 }, metal_tint, 0.76, 0.52)
+    factory_quad(scene, float3 { -8.5, 12.4, -16.75 }, float3 { 8.5, 12.4, -16.75 }, float3 { 8.5, 14.8, -16.75 }, float3 { -8.5, 14.8, -16.75 }, metal_tint, 0.74, 0.50, TILE_CORRUGATED, false, 0.0, 0.0, 6.0, 1.0)
+    factory_window_z(scene, -16.75, 1.0, 13.0, 14.3, -6.5, 6.5, 5.0, 0.5)
+
+    // Boiler Hall pilasters, tall broken factory windows, and main double bay door
+    for i in 0 to 5 {
+        let px = -10.5 + (i as f32) * 5.25
+        factory_box(scene, float3 { px - 0.25, 0.0, -14.9 }, float3 { px + 0.25, 12.5, -14.58 }, pillar_col, 0.88, 0.0)
+    }
+    factory_window_z(scene, -14.85, 1.0, 6.0, 10.6, -9.5, -5.8, 2.0, 2.0)
+    factory_window_z(scene, -14.85, 1.0, 6.0, 10.6, -4.4, -0.8, 2.0, 2.0)
+    factory_window_z(scene, -14.85, 1.0, 6.0, 10.6, 0.8, 4.4, 2.0, 2.0)
+    factory_window_z(scene, -14.85, 1.0, 6.0, 10.6, 5.8, 9.5, 2.0, 2.0)
+    // Main boiler hall door & hazard lintel
+    factory_box(scene, float3 { -2.2, 0.0, -14.9 }, float3 { 2.2, 4.1, -14.72 }, dark_iron, 0.65, 0.74)
+    factory_quad(scene, float3 { -2.3, 4.1, -14.70 }, float3 { 2.3, 4.1, -14.70 }, float3 { 2.3, 4.45, -14.70 }, float3 { -2.3, 4.45, -14.70 }, float3 { 0.6, 0.5, 0.2 }, 0.72, 0.2, TILE_HAZARD, false, 0.0, 0.0, 4.0, 0.5)
+    factory_quad(scene, float3 { -2.5, 4.5, -14.85 }, float3 { 2.5, 4.5, -14.85 }, float3 { 2.5, 4.2, -13.5 }, float3 { -2.5, 4.2, -13.5 }, rust, 0.70, 0.62, TILE_CORRUGATED, false, 0.0, 0.0, 3.0, 1.0)
+
+    // Twin vertical industrial silos (x = -3.8 and -1.1, z = -12.2)
+    for s in 0 to 2 {
+        let sx = -3.8 + (s as f32) * 2.7
+        let sz = -12.2
+        factory_box(scene, float3 { sx - 1.25, 0.0, sz - 1.25 }, float3 { sx + 1.25, 0.55, sz + 1.25 }, pillar_col, 0.88, 0.0)
+        factory_cyl(scene, sx, 0.55, 7.6, sz, 1.12, silo_col, 0.42, 0.58)
+        scene_add(scene, trace_shape(TRACE_CAPSULE, float3 { sx, 7.85, sz }, float3 { 1.10, 1.35, 1.10 }, silo_col, 0.40, 0.60))
+        for b in 0 to 3 {
+            let by = 2.0 + (b as f32) * 2.3
+            factory_cyl(scene, sx, by, by + 0.12, sz, 1.15, silo_band, 0.70, 0.60)
+        }
+        // Overhead pipe from silo top into Boiler Hall
+        factory_pipe(scene, float3 { sx, 8.65, sz }, float3 { sx, 8.65, -14.9 }, 0.14, 6, silver, 0.44, 0.74)
+        factory_elbow(scene, float3 { sx, 8.65, sz }, 0.14, silver, 0.44, 0.74)
+    }
+    // Connecting top catwalk & vertical ladder between silos
+    factory_quad(scene, float3 { -4.2, 8.7, -11.7 }, float3 { -0.7, 8.7, -11.7 }, float3 { -0.7, 8.7, -12.7 }, float3 { -4.2, 8.7, -12.7 }, dark_iron, 0.65, 0.72, TILE_GRATING, true, 0.0, 0.0, 5.0, 1.5)
+    factory_railing(scene, -4.2, -11.7, -0.7, -11.7, 8.7, 0.92, 4)
+    factory_cyl(scene, -2.55, 0.5, 8.7, -11.0, 0.025, dark_iron, 0.65, 0.75)
+    factory_cyl(scene, -2.15, 0.5, 8.7, -11.0, 0.025, dark_iron, 0.65, 0.75)
+    for r in 0 to 16 {
+        let ry = 0.85 + (r as f32) * 0.50
+        factory_bar(scene, float3 { -2.55, ry, -11.0 }, float3 { -2.15, ry, -11.0 }, 0.018, dark_iron, 0.65, 0.75)
+    }
+
+    // Horizontal boiler / pressure tank on concrete cradles (x = 1.0..4.5, z = -11.6)
+    factory_box(scene, float3 { 1.4, 0.0, -12.35 }, float3 { 1.9, 1.45, -10.85 }, pillar_col, 0.88, 0.0)
+    factory_box(scene, float3 { 3.6, 0.0, -12.35 }, float3 { 4.1, 1.45, -10.85 }, pillar_col, 0.88, 0.0)
+    factory_capped_pipe(scene, float3 { 0.85, 1.95, -11.6 }, float3 { 4.65, 1.95, -11.6 }, 0.88, 12, rust, 0.45, 0.55)
+    scene_add(scene, trace_shape(TRACE_ELLIPSOID, float3 { 0.85, 1.95, -11.6 }, float3 { 0.42, 0.86, 0.86 }, rust, 0.45, 0.55))
+    scene_add(scene, trace_shape(TRACE_ELLIPSOID, float3 { 4.65, 1.95, -11.6 }, float3 { 0.42, 0.86, 0.86 }, rust, 0.45, 0.55))
+    // Steam header pipe rising from tank into Boiler Hall
+    factory_cyl(scene, 2.75, 2.75, 3.30, -11.6, 0.24, silver, 0.46, 0.72)
+    factory_pipe(scene, float3 { 2.75, 3.25, -11.6 }, float3 { 2.75, 5.2, -11.6 }, 0.14, 6, silver, 0.42, 0.75)
+    factory_elbow(scene, float3 { 2.75, 5.2, -11.6 }, 0.14, silver, 0.42, 0.75)
+    factory_pipe(scene, float3 { 2.75, 5.2, -11.6 }, float3 { 2.75, 5.2, -14.9 }, 0.14, 6, silver, 0.42, 0.75)
+
+    // Towering factory smokestack chimney (x = +4.8, z = -17.4, y = 0..21.2)
+    let cx = 4.8
+    let cz = -17.4
+    factory_box(scene, float3 { cx - 1.65, 0.0, cz - 1.65 }, float3 { cx + 1.65, 2.8, cz + 1.65 }, pillar_col, 0.90, 0.0)
+    factory_cyl(scene, cx, 2.8, 10.5, cz, 1.16, float3 { 0.40, 0.26, 0.22 }, 0.86, 0.0)
+    factory_cyl(scene, cx, 10.5, 15.8, cz, 1.00, float3 { 0.43, 0.28, 0.23 }, 0.86, 0.0)
+    factory_cyl(scene, cx, 15.8, 17.8, cz, 0.88, float3 { 0.56, 0.22, 0.18 }, 0.82, 0.0)
+    factory_cyl(scene, cx, 17.8, 19.3, cz, 0.86, float3 { 0.64, 0.62, 0.58 }, 0.82, 0.0)
+    factory_cyl(scene, cx, 19.3, 20.8, cz, 0.84, float3 { 0.56, 0.22, 0.18 }, 0.82, 0.0)
+    factory_cyl(scene, cx, 20.8, 21.3, cz, 0.94, float3 { 0.18, 0.17, 0.16 }, 0.82, 0.2)
+    for b in 0 to 4 {
+        let by = 11.6 + (b as f32) * 2.1
+        factory_cyl(scene, cx, by, by + 0.10, cz, 1.03, dark_iron, 0.70, 0.68)
+    }
+}
+
+fn factory_build_skyline_and_props(scene: trace_scene) {
+    let conc_col = float3 { 0.42, 0.41, 0.38 }
+    let dark_metal = float3 { 0.20, 0.19, 0.18 }
+    let rust = float3 { 0.36, 0.21, 0.14 }
+    let teal = float3 { 0.16, 0.34, 0.33 }
+    let yellow_drum = float3 { 0.54, 0.40, 0.15 }
+    let pole_col = float3 { 0.28, 0.22, 0.17 }
+
+    // Foreground-left industrial clutter: transformer cabinet, utility pole, oil drums, jersey barrier
+    factory_box(scene, float3 { -5.7, 0.0, 8.6 }, float3 { -4.4, 1.65, 9.8 }, float3 { 0.28, 0.33, 0.30 }, 0.66, 0.45)
+    factory_box(scene, float3 { -5.75, 1.65, 8.55 }, float3 { -4.35, 1.75, 9.85 }, dark_metal, 0.68, 0.55)
+    factory_pipe(scene, float3 { -5.0, 1.75, 9.2 }, float3 { -5.0, 5.2, 9.2 }, 0.04, 6, dark_metal, 0.65, 0.70)
+
+    factory_oil_drum(scene, -3.55, 0.0, 8.85, rust, 0.45)
+    factory_oil_drum(scene, -2.90, 0.0, 9.20, teal, 0.35)
+    factory_oil_drum(scene, -3.20, 0.0, 9.95, yellow_drum, 0.30)
+
+    // Concrete jersey barrier, rubble blocks, and foreground-right industrial pipe/spool props
+    factory_box(scene, float3 { -3.8, 0.0, 4.2 }, float3 { -3.3, 0.78, 6.2 }, conc_col, 0.90, 0.0)
+    factory_box(scene, float3 { -3.65, 0.0, 2.2 }, float3 { -3.15, 0.36, 2.75 }, conc_col, 0.92, 0.0)
+    factory_box(scene, float3 { -2.85, 0.0, 1.7 }, float3 { -2.45, 0.24, 2.1 }, conc_col, 0.92, 0.0)
+    // Rusty cable spool + spare rusted pipes near AC fence
+    factory_cyl(scene, 2.05, 0.0, 0.08, 7.6, 0.46, float3 { 0.22, 0.16, 0.11 }, 0.90, 0.0)
+    factory_cyl(scene, 2.05, 0.08, 0.52, 7.6, 0.26, float3 { 0.16, 0.15, 0.14 }, 0.74, 0.3)
+    factory_cyl(scene, 2.05, 0.52, 0.60, 7.6, 0.46, float3 { 0.22, 0.16, 0.11 }, 0.90, 0.0)
+    factory_capped_pipe(scene, float3 { 1.4, 0.11, 5.8 }, float3 { 2.5, 0.11, 7.1 }, 0.11, 6, rust, 0.72, 0.45)
+    factory_capped_pipe(scene, float3 { 1.65, 0.09, 5.55 }, float3 { 2.75, 0.09, 6.85 }, 0.09, 6, teal, 0.58, 0.35)
+
+    // Utility pole on foreground-left with crossarms and segmented overhead power lines
+    let ux = -3.85
+    let uz = 6.8
+    factory_cyl(scene, ux, 0.0, 9.2, uz, 0.12, pole_col, 0.88, 0.0)
+    factory_box(scene, float3 { ux - 0.85, 8.35, uz - 0.07 }, float3 { ux + 0.85, 8.48, uz + 0.07 }, pole_col, 0.88, 0.0)
+    factory_box(scene, float3 { ux - 0.65, 7.65, uz - 0.06 }, float3 { ux + 0.65, 7.77, uz + 0.06 }, pole_col, 0.88, 0.0)
+    // Split each overhead cable into 4 short segments to keep BVH bounds tight
+    for s in 0 to 4 {
+        let t0 = (s as f32) * 0.25
+        let t1 = ((s + 1) as f32) * 0.25
+        let a0 = float3 { ux - 0.75, 8.46, uz }
+        let a1 = float3 { -5.6, 8.8, -11.5 }
+        factory_bar(scene, a0 + (a1 - a0) * t0, a0 + (a1 - a0) * t1, 0.014, dark_metal, 0.60, 0.70)
+        let b0 = float3 { ux + 0.75, 8.46, uz }
+        let b1 = float3 { -4.4, 8.8, -11.5 }
+        factory_bar(scene, b0 + (b1 - b0) * t0, b0 + (b1 - b0) * t1, 0.014, dark_metal, 0.60, 0.70)
+        let c0 = float3 { ux + 0.55, 7.75, uz }
+        let c1 = float3 { 5.8, 9.8, -3.5 }
+        factory_bar(scene, c0 + (c1 - c0) * t0, c0 + (c1 - c0) * t1, 0.013, dark_metal, 0.60, 0.70)
+    }
+
+    // Chain-link fence wings closing the west alley and south perimeter (below sun ray)
+    factory_fence_span(scene, -6.0, 9.0, -3.9, 9.0, 0.0, 2.25, 2, true)
+    factory_fence_span(scene, -6.2, 16.0, -1.8, 16.0, 0.0, 2.35, 2, true)
+    factory_fence_span(scene, 1.8, 16.0, 6.2, 16.0, 0.0, 2.35, 2, true)
+
+    // Elevated steel water tower framing upper-left skyline (x = -13.5, z = -20.5)
+    let wx = -13.5
+    let wz = -20.5
+    for lx in 0 to 2 {
+        for lz in 0 to 2 {
+            let tx = wx + ((lx as f32) * 2.0 - 1.0) * 1.4
+            let tz = wz + ((lz as f32) * 2.0 - 1.0) * 1.4
+            let tx_top = wx + ((lx as f32) * 2.0 - 1.0) * 1.15
+            let tz_top = wz + ((lz as f32) * 2.0 - 1.0) * 1.15
+            factory_pipe(scene, float3 { tx, 0.0, tz }, float3 { tx_top, 13.8, tz_top }, 0.12, 6, rust, 0.74, 0.60)
+        }
+    }
+    factory_cyl(scene, wx, 13.6, 16.8, wz, 1.75, float3 { 0.36, 0.39, 0.38 }, 0.68, 0.52)
+    scene_add(scene, trace_shape(TRACE_CAPSULE, float3 { wx, 16.9, wz }, float3 { 1.78, 1.10, 1.78 }, rust, 0.70, 0.55))
+
+    // Surrounding outer factory warehouses for 360-degree enclosure (kept <= 8.5m on South so sun ray stays unobstructed)
+    factory_box(scene, float3 { -23.0, 0.0, -22.0 }, float3 { -15.5, 7.6, 12.0 }, float3 { 0.36, 0.35, 0.33 }, 0.90, 0.0)
+    factory_cyl(scene, -18.5, 0.0, 18.0, -18.5, 0.75, float3 { 0.40, 0.25, 0.20 }, 0.86, 0.0)
+    factory_box(scene, float3 { 16.2, 0.0, -16.0 }, float3 { 24.5, 8.6, 14.0 }, float3 { 0.38, 0.36, 0.33 }, 0.90, 0.0)
+    factory_box(scene, float3 { -14.0, 0.0, 21.0 }, float3 { 14.0, 8.2, 30.0 }, float3 { 0.37, 0.36, 0.33 }, 0.90, 0.0)
+}
+
+fn scene_factory() trace_scene {
+    let scene = trace_scene {
+        [trace_primitive](FACTORY_MAX_PRIMITIVES),
+        [i32](2),
+        float3 { -0.45, 1.90, 12.2 },
+        0.04,
+        normalize(float3 { -0.56, 0.72, 0.40 }),
+        TRACE_DIRECTIONAL,
+        1.15,
+        "Abandoned factory",
+        [f32](FACTORY_MAX_PRIMITIVES * TRACE_SURFACE_WORDS),
+        [u32](FACTORY_TILE_COUNT * TRACE_ATLAS_SIZE * TRACE_ATLAS_SIZE)
+    }
+    factory_build_atlas(scene.atlas)
+    scene.population[1] = FACTORY_TILE_COUNT
+
+    factory_build_ground(scene)
+    factory_build_east_building(scene)
+    factory_build_west_building(scene)
+    factory_build_pipe_bridges(scene)
+    factory_build_overhead_fan(scene)
+    factory_build_north_industrial(scene)
+    factory_build_skyline_and_props(scene)
+
+    let count = scene.population[0]
+    assert count > 0 && count <= FACTORY_MAX_PRIMITIVES
+    let surfaces = [f32](count * TRACE_SURFACE_WORDS)
+    for i in 0 to surfaces.len { surfaces[i] = scene.surfaces[i] }
+    scene.surfaces = surfaces
+    return scene
+}

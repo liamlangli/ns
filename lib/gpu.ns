@@ -86,6 +86,10 @@ ref fn gpu_set_viewport(x: i32, y: i32, width: i32, height: i32)
 ref fn gpu_set_scissor(x: i32, y: i32, width: i32, height: i32)
 ref fn gpu_commit()
 ref fn gpu_wait_idle()
+// Show or hide the platform GPU performance HUD (Metal Performance HUD on
+// Apple, aligned top-right). Call before view_create/gpu_request_device so
+// the backend can opt in before device creation; no-op on other backends.
+ref fn gpu_set_hud(enabled: bool)
 
 // ---- the GPU as a processor with memory (doc/gpu.md) ----------------------
 //

@@ -35,7 +35,7 @@ fn scene_interior() trace_scene {
 }
 
 fn scene_outdoor() trace_scene {
-    return scene_gallery(true)
+    return scene_factory()
 }
 
 fn scene_gallery(outdoor: bool) trace_scene {
