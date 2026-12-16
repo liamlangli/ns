@@ -45,7 +45,9 @@ else
 	NS_SUFFIX = .exe
 	NS_PLATFORM_DEF = -DNS_WIN
 	NS_OS = $(NS_WIN)
-	NS_HOME = $(USERPROFILE)
+	ifneq ($(USERPROFILE),)
+	NS_HOME := $(shell cygpath -u "$$USERPROFILE" 2>/dev/null || printf '%s' "$$USERPROFILE" | tr '\\' '/')
+	endif
 endif
 NS_INC += $(NS_PLATFORM_DEF)
 NS_HEADERS = $(wildcard include/*.h include/asm/*.h include/os/*.h)
@@ -541,52 +543,55 @@ publish:
 	sh scripts/release.sh $(RELEASE_ARGS)
 
 install: all
-	$(Q)$(NS_MKDIR) $(NS_INSTALL_ROOT)/bin $(NS_INSTALL_ROOT)/lib $(NS_INSTALL_ROOT)/ref \
-		$(NS_INSTALL_ROOT)/share/ns-runtime/src $(NS_INSTALL_ROOT)/share/ns-runtime/include \
-		$(NS_INSTALL_ROOT)/share/ns-runtime/ref $(NS_INSTALL_ROOT)/share/ns-runtime/feature/src \
-		$(NS_INSTALL_ROOT)/share/ns-runtime/feature/include $(NS_INSTALL_ROOT)/share/ns-runtime/feature/assets \
-		$(NS_INSTALL_ROOT)/share/licenses/zlib
-	$(Q)cp $(TARGET)$(NS_SUFFIX) $(NS_INSTALL_ROOT)/bin/ns$(NS_SUFFIX).new
-	$(Q)mv -f $(NS_INSTALL_ROOT)/bin/ns$(NS_SUFFIX).new $(NS_INSTALL_ROOT)/bin/ns$(NS_SUFFIX)
-	$(Q)$(NS_CP) lib/*.ns $(NS_INSTALL_ROOT)/ref
-	$(Q)cp lib/ns-wasm.js $(NS_INSTALL_ROOT)/ref/ns-wasm.js
-	$(Q)cp lib/ns-cook.py $(NS_INSTALL_ROOT)/ref/ns-cook.py
-	$(Q)if [ -f bin/astcenc ]; then cp bin/astcenc $(NS_INSTALL_ROOT)/bin/astcenc; fi
-	$(Q)cp sample/ns.svg $(NS_INSTALL_ROOT)/ref/ns.svg
-	$(Q)$(NS_CP) lib/assets $(NS_INSTALL_ROOT)/ref
-	$(Q)cp $(NS_EMBED_RUNTIME_SRCS) $(NS_INSTALL_ROOT)/share/ns-runtime/src/
-	$(Q)cp $(NS_NATIVE_RT_OBJ) $(NS_INSTALL_ROOT)/lib/ns_native_rt.o
+	$(Q)$(NS_MKDIR) "$(NS_INSTALL_ROOT)"/bin "$(NS_INSTALL_ROOT)"/lib "$(NS_INSTALL_ROOT)"/ref \
+		"$(NS_INSTALL_ROOT)"/share/ns-runtime/src "$(NS_INSTALL_ROOT)"/share/ns-runtime/include \
+		"$(NS_INSTALL_ROOT)"/share/ns-runtime/ref "$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/src \
+		"$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/include "$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/assets \
+		"$(NS_INSTALL_ROOT)"/share/licenses/zlib
+	$(Q)cp $(TARGET)$(NS_SUFFIX) "$(NS_INSTALL_ROOT)"/bin/ns$(NS_SUFFIX).new
+	$(Q)mv -f "$(NS_INSTALL_ROOT)"/bin/ns$(NS_SUFFIX).new "$(NS_INSTALL_ROOT)"/bin/ns$(NS_SUFFIX)
+	$(Q)$(NS_CP) lib/*.ns "$(NS_INSTALL_ROOT)"/ref
+	$(Q)cp lib/ns-wasm.js "$(NS_INSTALL_ROOT)"/ref/ns-wasm.js
+	$(Q)cp lib/ns-cook.py "$(NS_INSTALL_ROOT)"/ref/ns-cook.py
+	$(Q)if [ -f bin/astcenc ]; then cp bin/astcenc "$(NS_INSTALL_ROOT)"/bin/astcenc; fi
+	$(Q)cp sample/ns.svg "$(NS_INSTALL_ROOT)"/ref/ns.svg
+	$(Q)$(NS_CP) lib/assets "$(NS_INSTALL_ROOT)"/ref
+	$(Q)cp $(NS_EMBED_RUNTIME_SRCS) "$(NS_INSTALL_ROOT)"/share/ns-runtime/src/
+	$(Q)cp $(NS_NATIVE_RT_OBJ) "$(NS_INSTALL_ROOT)"/lib/ns_native_rt.o
 	$(Q)if [ -f $(NS_APPIMAGE_RUNTIME) ]; then \
-		cp $(NS_APPIMAGE_RUNTIME) $(NS_INSTALL_ROOT)/lib/ns-appimage-runtime.new; \
-		mv -f $(NS_INSTALL_ROOT)/lib/ns-appimage-runtime.new $(NS_INSTALL_ROOT)/lib/ns-appimage-runtime; \
+		cp $(NS_APPIMAGE_RUNTIME) "$(NS_INSTALL_ROOT)"/lib/ns-appimage-runtime.new; \
+		mv -f "$(NS_INSTALL_ROOT)"/lib/ns-appimage-runtime.new "$(NS_INSTALL_ROOT)"/lib/ns-appimage-runtime; \
 	fi
-	$(Q)$(NS_CP) include/. $(NS_INSTALL_ROOT)/share/ns-runtime/include/
+	$(Q)$(NS_CP) include/. "$(NS_INSTALL_ROOT)"/share/ns-runtime/include/
 	$(Q)cp lib/std.ns lib/nn.ns lib/trace.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns lib/os.ns lib/gpu.ns lib/io.ns \
 		lib/net.ns lib/secure.ns lib/compress.ns lib/storage.ns lib/audio.ns lib/camera.ns lib/sono.ns \
-		$(NS_INSTALL_ROOT)/share/ns-runtime/ref/
+		"$(NS_INSTALL_ROOT)"/share/ns-runtime/ref/
 	$(Q)cp lib/src/io.c lib/src/io.image.apple.c lib/src/secure.c lib/src/net.c lib/src/os.c lib/src/os.git.c lib/src/os.ssh.c lib/src/os.git.build.sh lib/src/os.osx.m lib/src/os.ios.m lib/src/os.haptic.apple.m lib/src/os.motion.apple.m \
 		lib/src/view.c lib/src/view.osx.m lib/src/view.ios.m lib/src/view.gamepad.apple.m \
 		lib/src/gpu.c lib/src/gpu.metal.m lib/src/NSApp.swift lib/src/view.hands.vision.swift \
 		lib/src/ui.c lib/src/storage.db.c lib/src/storage.cache.c lib/src/storage.apple.m lib/src/compress.c \
 		lib/src/audio.apple.m lib/src/camera.apple.m lib/src/sono.c \
-		$(NS_INSTALL_ROOT)/share/ns-runtime/feature/src/
+		"$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/src/
 	$(Q)cp lib/include/io.internal.h lib/include/secure.h lib/include/net.h lib/include/os.h lib/include/view.h lib/include/gpu.h lib/include/gpu_const.h \
 		lib/include/storage.h lib/include/storage.internal.h lib/include/compress.h lib/include/audio.h lib/include/camera.h \
 		lib/include/sono.h \
-		$(NS_INSTALL_ROOT)/share/ns-runtime/feature/include/
+		"$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/include/
 	$(Q)cp lib/assets/latin_mono.json lib/assets/latin_mono.png \
 		lib/assets/bitmap_font.json lib/assets/bitmap_font.png \
 		lib/assets/bitmap_zh_cn.json lib/assets/bitmap_zh_cn.png \
-		$(NS_INSTALL_ROOT)/share/ns-runtime/feature/assets/
-	$(Q)cp third_party/zlib/LICENSE $(NS_INSTALL_ROOT)/share/licenses/zlib/LICENSE
+		"$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/assets/
+	$(Q)cp third_party/zlib/LICENSE "$(NS_INSTALL_ROOT)"/share/licenses/zlib/LICENSE
 	$(Q)find $(NS_BINDIR) -maxdepth 1 -type f \( -name '*.a' -o -name '*.so' -o -name '*.dylib' -o -name '*.dll' \) -exec sh -c '\
 		for ns_lib_file do ns_lib_name=$$(basename "$$ns_lib_file"); \
 			cp "$$ns_lib_file" "$(NS_INSTALL_ROOT)/lib/$$ns_lib_name.new"; \
 			mv -f "$(NS_INSTALL_ROOT)/lib/$$ns_lib_name.new" "$(NS_INSTALL_ROOT)/lib/$$ns_lib_name"; \
 		done' sh {} +
+ifeq ($(NS_OS), $(NS_WIN))
+	$(Q)sh scripts/install_windows_dlls.sh "$(NS_INSTALL_ROOT)"
+endif
 	$(Q)$(MAKE) install-apps
 	$(Q)if [ -d $(NS_BINDIR)/linux-x86_64 ]; then \
-		$(NS_MKDIR) $(NS_INSTALL_ROOT)/lib/linux-x86_64; \
+		$(NS_MKDIR) "$(NS_INSTALL_ROOT)"/lib/linux-x86_64; \
 		find $(NS_BINDIR)/linux-x86_64 -maxdepth 1 -type f \( -name '*.so' -o -name ns-appimage-runtime \) -exec sh -c '\
 			for ns_lib_file do ns_lib_name=$$(basename "$$ns_lib_file"); \
 				cp "$$ns_lib_file" "$(NS_INSTALL_ROOT)/lib/linux-x86_64/$$ns_lib_name.new"; \

@@ -4185,13 +4185,30 @@ static ns_bool ns_build_host_emits_executable(void) {
            target.os == NS_OS_LINUX;
 }
 
-// A target the manifest declares `link = false` runs interpreted, so a build
-// packages a launcher instead of asking for machine code. The launcher enters
-// the project root beside itself and hands the program to `ns run`, which links
-// and evaluates it exactly as `ns run <target>` does. This keeps `ns build`
-// working on a host whose native code generator cannot emit an executable, and
-// it never recurses because the target is interpreted rather than linked.
+#ifdef _WIN32
+static void ns_cmd_quote_path(ns_str *script, ns_str path) {
+    ns_str_append_cstr(script, "\"");
+    for (i32 i = 0; i < path.len; ++i) {
+        if (path.data[i] == '%') ns_str_append_cstr(script, "%");
+        ns_str_append_len(script, path.data + i, 1);
+    }
+    ns_str_append_cstr(script, "\"");
+}
+#endif
+
 static void ns_build_write_launcher(ns_build_input *in, ns_str output) {
+#ifdef _WIN32
+    ns_str script = ns_str_null;
+    ns_str exe = ns_project_current_executable();
+    ns_str_append_cstr(&script, "@echo off\r\nsetlocal DisableDelayedExpansion\r\npushd ");
+    ns_cmd_quote_path(&script, in->scope);
+    ns_str_append_cstr(&script, "\r\nif errorlevel 1 exit /b 1\r\n");
+    ns_cmd_quote_path(&script, exe);
+    ns_str_append_cstr(&script, in->patch_url.len ? " run --patch " : " run ");
+    ns_cmd_quote_path(&script, in->filename);
+    ns_str_append_cstr(&script, " %*\r\nset rc=%errorlevel%\r\npopd\r\nexit /b %rc%\r\n");
+    ns_str_free(exe);
+#else
     ns_str name = in->name.data != ns_null ? in->name : ns_build_default_name(in);
 
     ns_str script = ns_str_null;
@@ -4220,6 +4237,7 @@ static void ns_build_write_launcher(ns_build_input *in, ns_str output) {
     }
     ns_str_append_cstr(&script, "\" \"$@\"\n");
 
+#endif
     ns_str path = ns_str_concat(output, ns_str_cstr(""));
     ns_write_text_file(path, script);
 #if !defined(_WIN32)
@@ -4690,6 +4708,22 @@ void ns_exec_build_target(ns_str path, ns_str output, u8 requested_kind, ns_bool
         (target.os != NS_OS_LINUX || host_target.os != NS_OS_LINUX)) {
         kind = NS_BUILD_EXE;
     }
+    ns_bool launcher = kind == NS_BUILD_EXE && in.has_manifest && !in.link && !ns_build_host_emits_executable();
+#ifdef _WIN32
+    // The PE emitter cannot link the runtime yet. Keep explicit --exe requests
+    // on that backend, and package ordinary eval projects as command scripts.
+    if (target.os == NS_OS_WINDOWS && requested_kind == NS_BUILD_AUTO &&
+        kind == NS_BUILD_EXE && in.has_manifest && in.mode == NS_RUN_EVAL) {
+        launcher = true;
+        if (output.len == 0) {
+            ns_str root = ns_build_output_root(in.scope, in.target_name);
+            ns_str filename = ns_str_concat(in.name, ns_str_cstr(".cmd"));
+            output = ns_path_join(root, filename);
+            ns_str_free(filename);
+            ns_str_free(root);
+        }
+    }
+#endif
     if (output.len == 0) output = ns_build_default_output(&in, kind);
     ns_build_ensure_output_dir(output);
 
@@ -4725,7 +4759,7 @@ void ns_exec_build_target(ns_str path, ns_str output, u8 requested_kind, ns_bool
 
     // A `link = false` target is interpreted, so on a host without a native
     // executable backend its build is a launcher rather than a failed compile.
-    if (kind == NS_BUILD_EXE && in.has_manifest && !in.link && !ns_build_host_emits_executable()) {
+    if (launcher) {
         f64 emit_start = ns_build_profile_begin("emit_artifact");
         ns_build_write_launcher(&in, output);
         ns_build_profile_end("emit_artifact", emit_start);
@@ -5079,6 +5113,11 @@ static void ns_configure_vm_runtime_paths(ns_vm *target) {
     ns_str installed_ref = ns_path_join(root, ns_str_cstr("ref"));
     ns_str installed_std = ns_path_join(installed_ref, ns_str_cstr("std.ns"));
     if (ns_file_exists(installed_std)) {
+#ifdef _WIN32
+        // MinGW dlopen uses LOAD_WITH_ALTERED_SEARCH_PATH, which replaces
+        // the executable directory with the feature DLL's directory.
+        SetDllDirectoryA(bin.data);
+#endif
         ns_vm_set_ref_path(target, installed_ref);
         ns_vm_set_lib_path(target, ns_path_join(root, ns_str_cstr("lib")));
         return;

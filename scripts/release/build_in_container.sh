@@ -19,29 +19,43 @@ linux)
     ;;
 windows)
     make OS=Windows NS_DEBUG=0 install NS_HOME=/work/home
-    # Ship the MSYS2 DLLs ns.exe and the modules load, found by walking the
-    # import tables the way the loader would.
     root=/work/home/.ns
-    pending=$(ls "$root"/bin/ns.exe "$root"/lib/*.dll)
-    copied=""
-    while [ -n "$pending" ]; do
-        next=""
-        for binary in $pending; do
-            for dll in $(llvm-objdump -p "$binary" | sed -n 's/^ *DLL Name: //p'); do
-                [ -f "/ucrt64/bin/$dll" ] || continue
-                case " $copied " in *" $dll "*) continue ;; esac
-                cp "/ucrt64/bin/$dll" "$root/bin/$dll"
-                copied="$copied $dll"
-                next="$next $root/bin/$dll"
-            done
-        done
-        pending=$next
-    done
-    echo "bundled:$copied"
     # Smoke test the result the way a user would start it, without the
     # builder's /ucrt64 on the DLL search path.
-    cd /tmp && rm -rf smoke && WINEPATH= wine "$root/bin/ns.exe" create smoke >/dev/null && cd smoke &&
-        WINEPATH= wine "$root/bin/ns.exe" run
+    export WINEPATH=
+    ns="$root/bin/ns.exe"
+    cd "$(mktemp -d)"
+    # Minimal Wine prefixes can lack the WIC factory registration.
+    wine regsvr32 /s windowscodecs.dll
+    wine "$ns" create smoke >/dev/null
+    cd smoke
+    wine "$ns" run
+    wine "$ns" build
+    wine cmd /c 'bin\smoke.cmd'
+    mkdir -p test
+    cp "$root/ref/assets/latin_mono.png" atlas.png
+    cat >test/modules_test.ns <<'NS'
+use std
+use io
+use secure
+use gpu
+
+fn main() {
+    secure_close(-1)
+    let image = io_load_image("atlas.png")
+    io_image_destroy(image)
+    assert gpu_shader_target() == "hlsl"
+    assert pow(2.0, 3.0) == 8.0
+}
+NS
+    wine "$ns" test
+    echo 'target = "wasm"' >>ns.mod
+    wine "$ns" build
+    wine "$ns" run --port 18765 &
+    server=$!
+    curl -fs --retry 5 --retry-connrefused --max-time 10 http://127.0.0.1:18765/ -o index.html || { echo "Wasm server did not respond" >&2; exit 1; }
+    test -s index.html
+    kill "$server"
     ;;
 *)
     echo "build_in_container: unknown target $target" >&2

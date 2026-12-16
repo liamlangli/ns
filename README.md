@@ -18,6 +18,19 @@ The installers put the SDK in `~/.ns` and add `~/.ns/bin` to `PATH`. Prebuilt
 releases cover macOS arm64, Linux x86_64 and Windows x86_64; other hosts build
 from source.
 
+### Windows source builds
+
+In an MSYS2 UCRT64 shell with Make, Clang, binutils or LLVM tools, libffi,
+readline, dlfcn, OpenSSL and SQLite installed, run
+`make OS=Windows NS_DEBUG=0 install`. The installer copies runtime DLLs to
+`%USERPROFILE%\.ns\bin`. Add that directory to your Windows PATH to run
+`ns` from PowerShell or CMD. Override `NS_HOME` to change the parent directory.
+
+On Windows, `ns build` for an `eval` application produces a `.cmd` launcher
+that uses the installed compiler and project source. Standalone native PE
+linking is incomplete. Use `ns build --cpu` for a portable image or
+`target = "wasm"` for a browser bundle.
+
 ## Releases
 
 `make publish` builds all three releases locally: macOS on the Mac

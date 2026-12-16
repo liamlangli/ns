@@ -17,7 +17,8 @@ RUN mkdir -p /opt/xbin && \
     ln -s /opt/llvm-mingw/bin/llvm-ranlib /opt/xbin/ranlib
 ENV PATH=/opt/xbin:/opt/llvm-mingw/bin:$PATH
 COPY msys2_fetch.py /opt/msys2_fetch.py
-RUN python3 /opt/msys2_fetch.py / libffi readline dlfcn openssl sqlite3
+RUN python3 /opt/msys2_fetch.py / libffi readline dlfcn openssl sqlite3 && \
+    grep -E "OPENSSL_VERSION_MAJOR[[:space:]]+4" /ucrt64/include/openssl/opensslv.h
 # MSYS2 clang searches /ucrt64 by default; llvm-mingw needs to be told.
 ENV CPATH=/ucrt64/include LIBRARY_PATH=/ucrt64/lib
 ENV WINEDEBUG=-all WINEPATH=Z:\\ucrt64\\bin

@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <wincodec.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,7 +39,7 @@ static ns_bool io_win_create_factory(IWICImagingFactory **out_factory) {
 }
 
 ns_bool io_image_info_memory(const u8 *bytes, size_t size, i32 *width, i32 *height) {
-    if (!bytes || size == 0 || size > (size_t)DWORD_MAX) return false;
+    if (!bytes || size == 0 || size > (size_t)UINT32_MAX) return false;
     ns_bool need_uninit = false;
     if (!io_win_com_init(&need_uninit)) return false;
 
@@ -50,7 +51,7 @@ ns_bool io_image_info_memory(const u8 *bytes, size_t size, i32 *width, i32 *heig
 
     if (io_win_create_factory(&factory) &&
         SUCCEEDED(IWICImagingFactory_CreateStream(factory, &stream)) &&
-        SUCCEEDED(IWICStream_InitializeFromMemory(stream, (WICInProcMemoryPointer)(uintptr_t)bytes, (DWORD)size)) &&
+        SUCCEEDED(IWICStream_InitializeFromMemory(stream, (BYTE *)(uintptr_t)bytes, (DWORD)size)) &&
         SUCCEEDED(IWICImagingFactory_CreateDecoderFromStream(factory, (IStream *)stream, NULL,
                                                              WICDecodeMetadataCacheOnDemand, &decoder)) &&
         SUCCEEDED(IWICBitmapDecoder_GetFrame(decoder, 0, &frame))) {
@@ -181,7 +182,7 @@ static u8 *io_win_decode_frame(IWICImagingFactory *factory, IWICBitmapFrameDecod
 
 u8 *io_image_decode_memory(const u8 *bytes, size_t size, i32 *width, i32 *height,
                            i32 *channels, i32 desired_channels) {
-    if (!bytes || size == 0 || size > (size_t)DWORD_MAX) return NULL;
+    if (!bytes || size == 0 || size > (size_t)UINT32_MAX) return NULL;
     ns_bool need_uninit = false;
     if (!io_win_com_init(&need_uninit)) return NULL;
 
@@ -193,7 +194,7 @@ u8 *io_image_decode_memory(const u8 *bytes, size_t size, i32 *width, i32 *height
 
     if (io_win_create_factory(&factory) &&
         SUCCEEDED(IWICImagingFactory_CreateStream(factory, &stream)) &&
-        SUCCEEDED(IWICStream_InitializeFromMemory(stream, (WICInProcMemoryPointer)(uintptr_t)bytes, (DWORD)size)) &&
+        SUCCEEDED(IWICStream_InitializeFromMemory(stream, (BYTE *)(uintptr_t)bytes, (DWORD)size)) &&
         SUCCEEDED(IWICImagingFactory_CreateDecoderFromStream(factory, (IStream *)stream, NULL,
                                                              WICDecodeMetadataCacheOnDemand, &decoder)) &&
         SUCCEEDED(IWICBitmapDecoder_GetFrame(decoder, 0, &frame))) {

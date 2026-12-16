@@ -31,6 +31,7 @@ typedef int secure_socket;
 #include <openssl/rand.h>
 #include <openssl/evp.h>
 #ifndef _WIN32
+#include <arpa/inet.h>
 #include <dlfcn.h>
 #endif
 #endif
@@ -141,7 +142,14 @@ static bool configure_tls(secure_connection *c, secure_connection *listener, con
     if (!c->tls || SSL_set_fd(c->tls, (int)c->fd) != 1) return false;
     if (listener) SSL_set_accept_state(c->tls);
     else {
-        if (SSL_set1_host(c->tls, host) != 1 || SSL_set_tlsext_host_name(c->tls, host) != 1) return false;
+        unsigned char addr[16];
+        bool ip = inet_pton(AF_INET, host, addr) == 1 || inet_pton(AF_INET6, host, addr) == 1;
+#if OPENSSL_VERSION_NUMBER >= 0x40000000L
+        if ((ip ? SSL_set1_ipaddr(c->tls, host) : SSL_set1_dnsname(c->tls, host)) != 1) return false;
+#else
+        if (SSL_set1_host(c->tls, host) != 1) return false;
+#endif
+        if (!ip && SSL_set_tlsext_host_name(c->tls, host) != 1) return false;
         SSL_set_connect_state(c->tls);
     }
     return true;
