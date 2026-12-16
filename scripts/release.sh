@@ -99,7 +99,7 @@ build() {
             exit 1
         }
         export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-14.0}
-        (cd "$work/src" && make NS_DEBUG=0 install NS_HOME="$work/home")
+        (cd "$work/src" && make NS_DEBUG=0 install NS_HOME="$work/home" NS_APP_INSTALL_DIR="$work/home/.ns/bin")
         ;;
     linux-x86_64 | windows-x86_64)
         os=${platform%-*}

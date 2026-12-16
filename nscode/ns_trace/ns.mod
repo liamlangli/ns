@@ -9,7 +9,6 @@ source = "src"
 [[targets]]
 name = "ns_trace"
 entry = "main.ns"
-icon = "icon.icns"
 target = "exec"
 default = true
 
