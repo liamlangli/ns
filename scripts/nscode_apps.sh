@@ -43,6 +43,8 @@ for manifest in "$repo"/nscode/*/ns.mod; do
     [ -f "$manifest" ] || continue
     project=$(dirname "$manifest")
     dir=$(basename "$project")
+    # ns_cap requires the Apple camera and room-tracking runtime.
+    if [ "$dir" = ns_cap ] && [ "$(uname -s)" != Darwin ]; then continue; fi
     name=$(manifest_name "$manifest")
     [ -n "$name" ] || name=$dir
     if [ -f "$project/$name" ] && [ -x "$project/$name" ]; then
