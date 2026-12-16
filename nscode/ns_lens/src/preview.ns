@@ -1,4 +1,4 @@
-// PNG files on the change and full maps show their picture. The pictures live
+// PNG and JPEG files on the change and full maps show their picture. The pictures live
 // in the ui renderer's shared preview texture; this cache maps each file to
 // its preview, loads at most one per frame, and when the cells run out hands
 // the one drawn longest ago to the next file.
@@ -22,16 +22,7 @@ let g_lens_preview_loads = 0
 let g_lens_preview_generation = -1
 
 fn lens_preview_kind(path: str) bool {
-    if path.len < 4 {
-        return false
-    }
-    let ext = ".png"
-    for i in 0 to 4 {
-        if (path[path.len - 4 + i] | 32) != ext[i] {
-            return false
-        }
-    }
-    return true
+    return workspace_has_ext(path, ".png") || workspace_has_ext(path, ".jpg") || workspace_has_ext(path, ".jpeg")
 }
 
 fn lens_preview_drop(r: ref ui_renderer, slot: i32) {

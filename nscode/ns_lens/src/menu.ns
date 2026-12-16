@@ -266,7 +266,7 @@ fn lens_typing() bool {
 // Pointer input the map must not also take this frame. Floating panels block
 // their own rectangles with their hit tests, so only popups belong here.
 fn lens_menu_blocks() bool {
-    return g_lens_edit_menu_open || g_lens_repo_menu_open || g_lens_help_menu_open || g_lens_ignore_open || g_lens_commit_open || g_lens_branch_create_open || g_lens_file_block || g_lens_recent_block || g_lens_view_open || g_lens_view_block || g_lens_search_block || g_lens_branch_block || g_lens_remote_block || g_render_settings_block
+    return g_file_popup_path != "" || g_lens_edit_menu_open || g_lens_repo_menu_open || g_lens_help_menu_open || g_lens_ignore_open || g_lens_commit_open || g_lens_branch_create_open || g_lens_file_block || g_lens_recent_block || g_lens_view_open || g_lens_view_block || g_lens_search_block || g_lens_branch_block || g_lens_remote_block || g_render_settings_block
 }
 
 fn cmd_down(v: ref view) bool {

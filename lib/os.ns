@@ -183,6 +183,13 @@ ref fn os_open_file_dialog(title: str) str
 // Native save-file panel. Returns an empty string when cancelled/unavailable.
 ref fn os_save_file_dialog(title: str, suggested_name: str) str
 
+// Open with the default application (macOS). Returns 1 on success, 0 on failure or unsupported hosts.
+ref fn os_open_path(path: str) i32
+// Copy a file URL to the system clipboard (macOS/iOS). Returns 1 on success, 0 on failure or unsupported hosts.
+ref fn os_copy_file_url(path: str) i32
+// Move a path to the Trash (macOS/iOS). Returns 1 on success, 0 on failure or unsupported hosts.
+ref fn os_trash_path(path: str) i32
+
 // Show the platform share sheet for an existing local file (iOS/macOS).
 // Returns 1 when scheduled, 0 when unsupported/invalid. Completion is user-owned.
 ref fn os_share_file(path: str) i32

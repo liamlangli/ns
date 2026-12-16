@@ -1,0 +1,172 @@
+use os
+use view
+use ui
+
+let g_file_click_path = ""
+let g_file_click_time: f64 = 0.0
+let g_file_click_x: f64 = 0.0
+let g_file_click_y: f64 = 0.0
+
+fn lens_file_double_click(path: str, now: f64, x: f64, y: f64) bool {
+    let elapsed = now - g_file_click_time
+    if path == g_file_click_path && elapsed >= 0.0 && elapsed < 0.45 && abs(x - g_file_click_x) <= 5.0 && abs(y - g_file_click_y) <= 5.0 {
+        g_file_click_path = ""
+        return true
+    }
+    g_file_click_path = path
+    g_file_click_time = now
+    g_file_click_x = x
+    g_file_click_y = y
+    return false
+}
+
+fn lens_external_open(path: str) {
+    if os_open_path(path) == 0 {
+        g_lens_message = "Could not open " + path
+    }
+}
+
+fn lens_file_press(index: i32) {
+    if os_platform() != OS_PLATFORM_MACOS { return }
+    let path = os_entry_path(index)
+    if lens_file_double_click(path, os_time(), g_mouse_x, g_mouse_y) {
+        g_lens_panning = false
+        lens_external_open(path)
+    }
+}
+
+lit FILE_POPUP_W: f64 = 194.0
+let g_file_popup_path = ""
+let g_file_popup_x: f64 = 0.0
+let g_file_popup_y: f64 = 0.0
+let g_file_popup_action = 0
+let g_file_hold = false
+
+// Consume a stationary single-finger press once, including its eventual lift.
+fn file_take_hold(now: f64) bool {
+    if !g_lens_tap_down || g_lens_tap_moved || g_lens_touch_count != 1 || now - g_lens_tap_time < 0.5 {
+        return false
+    }
+    g_lens_tap_moved = true
+    return true
+}
+
+fn file_popup_show(index: i32) {
+    g_file_popup_path = os_entry_path(index)
+    g_file_click_path = ""
+    g_lens_panning = false
+    g_lens_label_press = -1
+    if g_file_hold {
+        g_file_hold = false
+        os_impact()
+    }
+    g_lens_input_dirty = true
+}
+
+fn file_popup_label(action: i32) str {
+    if action == 1 { return "Open" }
+    if action == 2 {
+        if lens_mobile() { return "Share..." }
+        return "Show in Finder"
+    }
+    if action == 3 { return "Rename..." }
+    if action == 4 { return "Copy" }
+    return "Move to Trash"
+}
+
+fn file_popup_row() f64 {
+    if lens_mobile() { return 44.0 }
+    return LENS_MODE_ITEM
+}
+
+fn file_popup_first() i32 {
+    if lens_mobile() { return 2 }
+    return 1
+}
+
+// Use canvas coordinates even when the map is tilted. Consume the opening
+// finger's release and dismiss outside clicks without activating the map.
+fn file_popup_input(v: ref view, w: f64, h: f64) {
+    g_file_hold = false
+    let height = file_popup_row() * ((6 - file_popup_first()) as f64)
+    if g_file_popup_path == "" {
+        g_file_popup_x = clamp(g_mouse_x, 4.0, w - FILE_POPUP_W - 4.0)
+        g_file_popup_y = clamp(g_mouse_y, 4.0, h - height - 4.0)
+        if lens_mobile() { g_file_hold = file_take_hold(os_time()) }
+        return
+    }
+    g_lens_touch_tap = false
+    g_lens_tap_moved = true
+    if key_edge(v, 256) || v.mouse_right_pressed || v.scroll_y != 0.0 {
+        g_file_popup_path = ""
+    } else if v.mouse_pressed {
+        if raw_hit(v, g_file_popup_x, g_file_popup_y, FILE_POPUP_W, height) {
+            g_file_popup_action = file_popup_first() + (((g_mouse_y - g_file_popup_y) / file_popup_row()) as i32)
+        } else {
+            g_file_popup_path = ""
+        }
+    }
+    v.mouse_pressed = false
+    v.mouse_right_pressed = false
+    v.scroll_y = 0.0
+}
+
+fn file_popup_draw(r: ref ui_renderer, v: ref view) {
+    if g_file_popup_path == "" || g_file_popup_action != 0 { return }
+    let x = g_file_popup_x
+    let row = file_popup_row()
+    let y = g_file_popup_y
+    let height = row * ((6 - file_popup_first()) as f64)
+    // Keep file names and bright image pixels from showing through the labels.
+    ui_fill_round_rect(r, x, y, FILE_POPUP_W, height, 3.0, col_editor_bg(), 0.0)
+    lens_draw_menu_popup(r, x, y, FILE_POPUP_W, height)
+    for action in file_popup_first() to 6 {
+        if !lens_mobile() && raw_hit(v, x, y, FILE_POPUP_W, row) {
+            lens_draw_menu_row_hi(r, x, y, FILE_POPUP_W)
+        }
+        let ty = ui_text_v_center_y(r, y, row, small_px(), FONT_MONO())
+        let color = col_text()
+        if action == 5 { color = ui_pack_color("#ff7777") }
+        draw_text_clipped(r, x + 12.0, ty, FILE_POPUP_W - 24.0, row, file_popup_label(action), small_px(), color)
+        y = y + row
+    }
+}
+
+// A rescan can change entry indices while the menu is open.
+fn lens_file_menu_run() {
+    let action = g_file_popup_action
+    if action == 0 { return }
+    let path = g_file_popup_path
+    g_file_popup_path = ""
+    g_file_popup_action = 0
+    g_lens_input_dirty = true
+    let index = workspace_find_path(path)
+    if index < 0 {
+        g_lens_message = "File no longer available"
+        return
+    }
+    if action == 1 {
+        lens_external_open(path)
+    } else if action == 2 {
+        if os_share_file(path) == 0 { g_lens_message = "Could not share or reveal file" }
+    } else if action == 3 {
+        if !outline_open() { outline_show() }
+        outline_select(index)
+        outline_follow_selection()
+        outline_begin_prompt(OUTLINE_PROMPT_RENAME)
+    } else if action == 4 {
+        if os_copy_file_url(path) == 0 { g_lens_message = "Could not copy " + path }
+    } else if action == 5 {
+        if outline_dirty_under(path) {
+            g_lens_message = "Save edited files before moving to Trash"
+            return
+        }
+        if os_trash_path(path) == 0 {
+            g_lens_message = "Could not move to Trash"
+            return
+        }
+        if outline_path_under(g_lens_selected_path, path) { lens_deselect() }
+        workspace_refresh_from_disk()
+        g_lens_message = "Moved to Trash: " + outline_base_name(path)
+    }
+}

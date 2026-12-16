@@ -553,9 +553,11 @@ fn outline_prompt_keys(v: ref view) {
         outline_prompt_close()
         return
     }
-    if key_edge(v, 257) || key_edge(v, 335) {
-        outline_prompt_submit()
-        return
+    let typed = lens_one_line(view_take_text(v))
+    if typed != "" {
+        if g_outline_prompt_fresh { g_outline_prompt_text = "" }
+        g_outline_prompt_fresh = false
+        g_outline_prompt_text = g_outline_prompt_text + typed
     }
     // A prefilled rename starts selected. An arrow or Home/End keeps the text
     // and makes the next character append, which is how a suffix is added.
@@ -591,6 +593,7 @@ fn outline_prompt_keys(v: ref view) {
                     }
                 }
             } else {
+                if typed != "" { continue }
                 let c = key_char(k, key_event_shift())
                 if c != "" {
                     if g_outline_prompt_fresh {
@@ -603,6 +606,7 @@ fn outline_prompt_keys(v: ref view) {
         }
     }
     g_outline_prompt_error = ""
+    if key_edge(v, 257) || key_edge(v, 335) { outline_prompt_submit() }
 }
 
 fn outline_prompt_active() bool {
@@ -776,7 +780,9 @@ fn outline_mouse(v: ref view, w: f64, h: f64) {
                 let button_x = g_outline_x + 6.0 + indent
                 let hit_button = raw_hit(v, button_x, outline_row_y(pos) + 2.0, 16.0, 16.0)
                 outline_select(index)
-                if os_entry_is_dir(index) != 0 && hit_button {
+                if os_entry_is_dir(index) == 0 && !workspace_entry_editable(index) {
+                    lens_file_press(index)
+                } else if os_entry_is_dir(index) != 0 && hit_button {
                     outline_toggle_folder(index)
                 } else if os_entry_is_dir(index) != 0 {
                     if g_lens_scope == index {
@@ -799,11 +805,15 @@ fn outline_mouse(v: ref view, w: f64, h: f64) {
             return
         }
     }
-    if v.mouse_right_pressed && inside {
+    if (v.mouse_right_pressed || g_file_hold) && inside {
         let index = outline_row_index(g_mouse_y)
         if index >= 0 && g_mouse_y >= outline_list_y() {
             outline_select(index)
-            outline_begin_prompt(OUTLINE_PROMPT_RENAME)
+            if g_file_hold || os_platform() == OS_PLATFORM_MACOS {
+                file_popup_show(index)
+            } else {
+                outline_begin_prompt(OUTLINE_PROMPT_RENAME)
+            }
         }
         v.mouse_right_pressed = false
         return

@@ -210,7 +210,10 @@ fn render_frame(r: ref ui_renderer, v: ref view) {
     lens_touch_update(r, v)
     let w = (ui_canvas_width(r) & 1048575) as f64
     let h = (ui_canvas_height(r) & 1048575) as f64
+    file_popup_input(v, w, h)
     render_lens(r, v, w, h)
+    file_popup_draw(r, v)
+    if os_platform() == OS_PLATFORM_MACOS { view_set_text_input(v, outline_prompt_active()) }
 }
 
 lit STATUS_BAR_H = 28.0

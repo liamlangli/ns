@@ -3,6 +3,7 @@
 
 #include "os.h"
 
+i32 os_open_path(const char *path) { ns_unused(path); return 0; }
 // Sandboxed Apple mobile apps have no process launcher or synchronous native
 // file panels. File access itself is provided by os.c inside the app sandbox;
 // these host-oriented services report unavailable without aborting the VM.
@@ -280,6 +281,21 @@ int os_git_trust_host(const char *endpoint, const char *sha256) {
     }
 }
 #endif
+i32 os_copy_file_url(const char *path) {
+    if (!path || !*path) return 0;
+    NSString *name = [NSString stringWithUTF8String:path];
+    if (!name || ![[NSFileManager defaultManager] fileExistsAtPath:name]) return 0;
+    NSURL *url = [NSURL fileURLWithPath:name];
+    dispatch_async(dispatch_get_main_queue(), ^{ UIPasteboard.generalPasteboard.URL = url; });
+    return 1;
+}
+
+i32 os_trash_path(const char *path) {
+    NSString *name = path ? [NSString stringWithUTF8String:path] : nil;
+    return name.length && [[NSFileManager defaultManager] trashItemAtURL:[NSURL fileURLWithPath:name]
+                                                      resultingItemURL:NULL error:NULL];
+}
+
 i32 os_share_file(const char *path) {
     if (!path || !path[0]) return 0;
     NSString *name = [NSString stringWithUTF8String:path];
@@ -324,6 +340,9 @@ void os_keep_awake(ns_bool enabled) {
     });
 }
 #else
+i32 os_copy_file_url(const char *path) { ns_unused(path); return 0; }
+i32 os_trash_path(const char *path) { ns_unused(path); return 0; }
+
 i32 os_share_file(const char *path) { ns_unused(path); return 0; }
 i32 os_save_to_photos(const char *path) { ns_unused(path); return 0; }
 #if TARGET_OS_IOS

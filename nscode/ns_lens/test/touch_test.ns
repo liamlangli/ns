@@ -24,6 +24,17 @@ fn main() {
     assert !lens_touch_apply(VIEW_INPUT_PHASE_ENDED, 7, 0.0, 0.0)
     assert lens_touch_apply(VIEW_INPUT_PHASE_CANCELLED, 9, 215.0, 305.0)
     assert g_lens_touch_count == 0
+    // Long press fires once. Its release cannot select the menu item underneath.
+    lens_touch_event(VIEW_INPUT_PHASE_BEGAN, 9, 50.0, 60.0, 0.0)
+    assert !file_take_hold(0.49)
+    assert file_take_hold(0.5)
+    assert !file_take_hold(0.75)
+    lens_touch_event(VIEW_INPUT_PHASE_ENDED, 9, 50.0, 60.0, 0.8)
+    assert !lens_tap_step(50.0, 60.0, 0.8, false, false)
+    lens_touch_event(VIEW_INPUT_PHASE_BEGAN, 9, 50.0, 60.0, 0.9)
+    assert !lens_tap_step(90.0, 60.0, 1.0, true, false)
+    assert !file_take_hold(1.5)
+    lens_touch_event(VIEW_INPUT_PHASE_CANCELLED, 9, 90.0, 60.0, 1.6)
     // A short, still tap counts; a drag, a slow press or a pinch does not.
     lens_tap_begin(50.0, 60.0, 1.0)
     assert !lens_tap_step(53.0, 62.0, 1.05, true, false)
@@ -47,6 +58,7 @@ fn main() {
     lens_touch_event(VIEW_INPUT_PHASE_ENDED, 2, 104.0, 100.0, 5.0)
     assert g_lens_touch_count == 0
     assert g_lens_touch_multi
+    assert !file_take_hold(5.7)
     assert !lens_tap_step(102.0, 100.0, 5.05, false, g_lens_touch_multi)
     // A finger landing just after the pinch lifted is its straggler; one
     // landing later is a tap again.

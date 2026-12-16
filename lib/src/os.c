@@ -1117,6 +1117,10 @@ i32 os_process_stop(i32 pid) {
 }
 
 #if !defined(__APPLE__)
+i32 os_open_path(const char *path) { ns_unused(path); return 0; }
+i32 os_copy_file_url(const char *path) { ns_unused(path); return 0; }
+i32 os_trash_path(const char *path) { ns_unused(path); return 0; }
+
 i32 os_share_file(const char *path) { ns_unused(path); return 0; }
 i32 os_save_to_photos(const char *path) { ns_unused(path); return 0; }
 #endif

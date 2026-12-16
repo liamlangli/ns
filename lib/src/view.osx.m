@@ -43,6 +43,9 @@ void gpu_mtl_end_frame(MTKView *view);
 @end
 
 typedef void(*view_on_launch)(view*);
+static ns_bool view_osx_collect_text;
+void view_osx_text_input(ns_bool enabled) { view_osx_collect_text = enabled; }
+
 typedef void(*view_on_frame)(view*);
 typedef void(*view_on_terminate)(view*);
 
@@ -610,6 +613,14 @@ static void view_osx_touch_tap(NSView *view, NSEvent *event, NSSet<NSTouch*> *to
 }
 
 - (void)keyDown:(NSEvent*)event {
+    // Preserve order and repeated characters when several presses share a frame.
+    if (view_osx_collect_text && !(event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl))) {
+        NSString *text = event.characters;
+        if (text.length && ![text rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].length &&
+            ([text characterAtIndex:0] < 0xf700 || [text characterAtIndex:0] > 0xf8ff)) {
+            view_on_text_input(&_view, text.UTF8String);
+        }
+    }
     // Capture the modifiers carried by this exact key event. Relying only on a
     // preceding flagsChanged delivery can make a quick Cmd+Z look like plain Z.
     view_osx_sync_modifiers([event modifierFlags]);

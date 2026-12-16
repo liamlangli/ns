@@ -57,7 +57,17 @@ snaps back to orthographic.
   ten degrees, so a pinch does not twist it. A map let go within five degrees
   of upright settles there. A tilt recedes up the screen whatever the spin.
   View > Render Settings also sets the spin with its Rotation slider.
-- Left drag: pan. Right click: select a leaf; right drag selects text in its editor.
+- On macOS, double-click an image or binary file on the map or in Outline to
+  open it with the default application. Right-click a non-code file on the map
+  or any Outline entry for Open, Show in Finder, Rename, Copy, and Move to
+  Trash. Copy puts the file on the clipboard for pasting in Finder. Unsaved
+  edits block moving the file or a containing folder to the Trash.
+- On iOS, hold a file on the map or a row in Outline for half a second.
+  A system haptic signals that the menu is open. Lift and tap Share, Rename,
+  Copy, or Move to Trash. Dragging or adding a second finger cancels the hold.
+- The Full and Change maps preview PNG and JPEG files, including mixed-case
+  `.jpg` and `.jpeg` extensions.
+- Left drag: pan. Right click a code leaf to focus it; right drag selects text in its editor.
   Middle drag, or a three-finger drag on a trackpad or touch screen: tilt the
   map into perspective. Within five degrees of level it settles flat. On a Mac
   the trackpad's three-finger swipes must not be taken by Mission Control or
@@ -145,8 +155,8 @@ snaps back to orthographic.
     again (or **all**) returns to the whole project. The scoped folder is
     marked in the panel and named in its title bar. **+ file** and **+ folder**
     create an entry in the selected folder (or the selected file's folder), and
-    **rename** renames the selected entry. A right click on a row starts a
-    rename. Names cannot contain a path separator, and a rename never replaces
+    **rename** renames the selected entry. On other desktop platforms,
+    right-clicking a row starts a rename. Names cannot contain a path separator, and a rename never replaces
     an existing entry or discards unsaved editor text. A changed file takes
     the commit dialog's color for its Git state and ends its row with the
     state's letter; a folder holding changes does too, with the one kind its
@@ -215,7 +225,7 @@ snaps back to orthographic.
   alongside its glyphs. The path underlines under the pointer, and a left
   click copies it to the clipboard. While a leaf shows minimap bars, its file
   name sits in small bright text at the leaf's top left instead.
-- Right-clicking a leaf focuses it at a readable code size, framing its top. Zoom
+- Right-clicking a code leaf focuses it at a readable code size, framing its top. Zoom
   stops once code reaches 50 times its editor size.
 - The status bar progress bar is the precision still loading: minimap bars across
   the project, or code for the leaves in view once the camera is that close.

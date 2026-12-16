@@ -197,6 +197,29 @@ i32 os_launch_ns_project(const char *folder, const char *entry) {
     return 1;
 }
 
+static NSURL *os_local_url(const char *path) {
+    NSString *name = path ? [NSString stringWithUTF8String:path] : nil;
+    return name.length ? [NSURL fileURLWithPath:name] : nil;
+}
+
+i32 os_open_path(const char *path) {
+    NSURL *url = os_local_url(path);
+    return url && [[NSWorkspace sharedWorkspace] openURL:url];
+}
+
+i32 os_copy_file_url(const char *path) {
+    NSURL *url = os_local_url(path);
+    if (!url || ![url checkResourceIsReachableAndReturnError:NULL]) return 0;
+    NSPasteboard *board = [NSPasteboard generalPasteboard];
+    [board clearContents];
+    return [board writeObjects:@[url]];
+}
+
+i32 os_trash_path(const char *path) {
+    NSURL *url = os_local_url(path);
+    return url && [[NSFileManager defaultManager] trashItemAtURL:url resultingItemURL:NULL error:NULL];
+}
+
 i32 os_share_file(const char *path) {
     if (!path || !path[0]) return 0;
     NSString *name = [NSString stringWithUTF8String:path];

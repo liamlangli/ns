@@ -608,6 +608,10 @@ void view_set_text_input(view *v, ns_bool enabled) {
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     extern void view_ios_text_input(view *, ns_bool);
     view_ios_text_input(v, enabled);
+#elif defined(__APPLE__) && TARGET_OS_OSX
+    extern void view_osx_text_input(ns_bool);
+    (void)v;
+    view_osx_text_input(enabled);
 #else
     (void)v; (void)enabled;
 #endif
