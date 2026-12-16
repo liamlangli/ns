@@ -281,6 +281,9 @@ extern i32 os_watch_poll(void);
 extern void os_watch_stop(void);
 extern const char * os_open_file_dialog(const char *);
 extern const char * os_save_file_dialog(const char *, const char *);
+extern i32 os_open_path(const char *);
+extern i32 os_copy_file_url(const char *);
+extern i32 os_trash_path(const char *);
 extern i32 os_share_file(const char *);
 extern i32 os_save_to_photos(const char *);
 extern const char * os_open_folder_dialog(const char *);
@@ -3211,6 +3214,7 @@ static const ns_embedded_entry ns_embedded_entries[] = {
     { "net_udp_set_broadcast", (void *)net_udp_set_broadcast, ns_embedded_sig81, ns_embedded_cpu81 },
     { "net_udp_socket", (void *)net_udp_socket, ns_embedded_sig14, ns_embedded_cpu14 },
     { "os_app_data_dir", (void *)os_app_data_dir, ns_embedded_sig84, ns_embedded_cpu84 },
+    { "os_copy_file_url", (void *)os_copy_file_url, ns_embedded_sig5, ns_embedded_cpu5 },
     { "os_cpu_count", (void *)os_cpu_count, ns_embedded_sig14, ns_embedded_cpu14 },
     { "os_cwd", (void *)os_cwd, ns_embedded_sig3, ns_embedded_cpu3 },
     { "os_date_now", (void *)os_date_now, ns_embedded_sig85, ns_embedded_cpu85 },
@@ -3267,6 +3271,7 @@ static const ns_embedded_entry ns_embedded_entries[] = {
     { "os_motion_stop", (void *)os_motion_stop, ns_embedded_sig11, ns_embedded_cpu11 },
     { "os_open_file_dialog", (void *)os_open_file_dialog, ns_embedded_sig84, ns_embedded_cpu84 },
     { "os_open_folder_dialog", (void *)os_open_folder_dialog, ns_embedded_sig84, ns_embedded_cpu84 },
+    { "os_open_path", (void *)os_open_path, ns_embedded_sig5, ns_embedded_cpu5 },
     { "os_patch_label", (void *)os_patch_label, ns_embedded_sig3, ns_embedded_cpu3 },
     { "os_patch_version", (void *)os_patch_version, ns_embedded_sig14, ns_embedded_cpu14 },
     { "os_platform", (void *)os_platform, ns_embedded_sig14, ns_embedded_cpu14 },
@@ -3305,6 +3310,7 @@ static const ns_embedded_entry ns_embedded_entries[] = {
     { "os_time_ns", (void *)os_time_ns, ns_embedded_sig95, ns_embedded_cpu95 },
     { "os_time_string", (void *)os_time_string, ns_embedded_sig3, ns_embedded_cpu3 },
     { "os_time_us", (void *)os_time_us, ns_embedded_sig95, ns_embedded_cpu95 },
+    { "os_trash_path", (void *)os_trash_path, ns_embedded_sig5, ns_embedded_cpu5 },
     { "os_vibrate", (void *)os_vibrate, ns_embedded_sig104, ns_embedded_cpu104 },
     { "os_watch_poll", (void *)os_watch_poll, ns_embedded_sig14, ns_embedded_cpu14 },
     { "os_watch_start", (void *)os_watch_start, ns_embedded_sig5, ns_embedded_cpu5 },

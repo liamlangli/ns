@@ -268,6 +268,26 @@ fn check_wheel_scroll(root: str) {
     let top = outline_list_y()
     g_mouse_x = g_outline_x + 40.0
     g_mouse_y = top + 15.0
+    file_popup_input(v, 1280.0, 800.0)
+    g_file_hold = true
+    outline_mouse(v, 1280.0, 800.0)
+    assert g_file_popup_path == os_entry_path(g_workspace_visible[0])
+    assert !g_file_hold
+    v.mouse_released = true
+    file_popup_input(v, 1280.0, 800.0)
+    assert g_file_popup_action == 0 && g_file_popup_path != ""
+    v.mouse_released = false
+    g_mouse_y = g_file_popup_y + file_popup_row() * 2.5
+    v.mouse_pressed = true
+    file_popup_input(v, 1280.0, 800.0)
+    assert !v.mouse_pressed
+    lens_file_menu_run()
+    assert outline_prompt_active()
+    assert view_on_text_input(v, "verified77.png")
+    outline_prompt_keys(v)
+    assert g_outline_prompt_text == "verified77.png"
+    outline_prompt_close()
+    g_mouse_y = top + 15.0
     v.scroll_y = -1.0
     outline_mouse(v, 1280.0, 800.0)
     check("wheel scrolls by pixels", g_outline_scroll == OUTLINE_WHEEL_PX)

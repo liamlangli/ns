@@ -82,6 +82,7 @@ fn lens_frame(r: ref ui_renderer, v: ref view) {
         render_frame(r, v)
         ui_flush(r, ui_color_rgba { r: 0.071, g: 0.071, b: 0.071, a: 1.0 })
         reset_view_input(v)
+        lens_file_menu_run()
     } else if active == false {
         // Release stale input edges; returning to the foreground redraws even
         // without input. Terminal output stays dirty until it is displayed.

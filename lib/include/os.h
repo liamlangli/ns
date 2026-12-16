@@ -132,6 +132,10 @@ i32 os_process_stop(i32 pid);
 // Returns 1 when it was started, 0 when this platform cannot.
 i32 os_launch_self(const char *arg);
 
+i32 os_open_path(const char *path);
+i32 os_copy_file_url(const char *path);
+i32 os_trash_path(const char *path);
+
 i32 os_share_file(const char *path);
 // Schedule a copy of a local image into the iOS photo library. Returns 1 when
 // queued, 0 when the path is invalid or the host has no Photos write API.
