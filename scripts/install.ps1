@@ -94,7 +94,7 @@
     }
 
     $base = if ($env:NS_RELEASE_URL) { $env:NS_RELEASE_URL.TrimEnd('/') } else { 'https://liamlangli.com/ns' }
-    $root = Join-Path $HOME '.ns'
+    $root = if ($env:NS_ROOT) { $env:NS_ROOT } else { Join-Path $HOME '.ns' }
     $platform = 'windows-x86_64'
 
     $onWindows = $env:OS -eq 'Windows_NT'
@@ -128,8 +128,52 @@
         [IO.Compression.ZipFile]::ExtractToDirectory($zip, $stage)
         if (-not (Test-Path (Join-Path $stage 'bin/ns.exe'))) { Fail 'archive has no bin\ns.exe' }
         New-Item -ItemType Directory -Force -Path $root | Out-Null
-        # Copy over the old install; anything else already in .ns is kept.
-        Copy-Item -Path (Join-Path $stage '*') -Destination $root -Recurse -Force
+
+        Get-ChildItem -Path $root -Filter '.upgrade-trash-*' -Force -ErrorAction SilentlyContinue | ForEach-Object {
+            Remove-Item -Recurse -Force $_.FullName -ErrorAction SilentlyContinue
+        }
+
+        foreach ($dir in @('lib', 'ref', 'share')) {
+            $srcDir = Join-Path $stage $dir
+            if (Test-Path $srcDir) {
+                $dstDir = Join-Path $root $dir
+                if (Test-Path $dstDir) { Remove-Item -Recurse -Force $dstDir }
+                Copy-Item -Path $srcDir -Destination $dstDir -Recurse -Force
+            }
+        }
+
+        $srcBin = Join-Path $stage 'bin'
+        $dstBin = Join-Path $root 'bin'
+        New-Item -ItemType Directory -Force -Path $dstBin | Out-Null
+        $trash = Join-Path $root ('.upgrade-trash-' + [Guid]::NewGuid().ToString('N'))
+        $stageNames = @{}
+        Get-ChildItem -Path $srcBin -Force | ForEach-Object { $stageNames[$_.Name] = $true }
+        Get-ChildItem -Path $dstBin -Force | ForEach-Object {
+            if (-not $stageNames.ContainsKey($_.Name)) {
+                try {
+                    Remove-Item -Recurse -Force $_.FullName -ErrorAction Stop
+                } catch {
+                    New-Item -ItemType Directory -Force -Path $trash | Out-Null
+                    Move-Item -Force $_.FullName (Join-Path $trash $_.Name)
+                }
+            }
+        }
+        Get-ChildItem -Path $srcBin -Force | ForEach-Object {
+            $dstItem = Join-Path $dstBin $_.Name
+            if (Test-Path $dstItem) {
+                try {
+                    Remove-Item -Recurse -Force $dstItem -ErrorAction Stop
+                } catch {
+                    New-Item -ItemType Directory -Force -Path $trash | Out-Null
+                    Move-Item -Force $dstItem (Join-Path $trash $_.Name)
+                }
+            }
+            Copy-Item -Path $_.FullName -Destination $dstItem -Recurse -Force
+        }
+        Set-Content -Path (Join-Path $root 'VERSION') -Value $version -Encoding Ascii
+        if (Test-Path $trash) {
+            Remove-Item -Recurse -Force $trash -ErrorAction SilentlyContinue
+        }
     } finally {
         Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
     }

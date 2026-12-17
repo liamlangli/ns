@@ -241,14 +241,14 @@ build() {
         }
         export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-14.0}
         jobs=$(sysctl -n hw.ncpu 2>/dev/null || echo 8)
-        (cd "$work/src" && make -j"$jobs" NS_DEBUG=0 install NS_HOME="$work/home" NS_APP_INSTALL_DIR="$work/home/.ns/bin")
+        (cd "$work/src" && make -j"$jobs" NS_DEBUG=0 NS_VERSION="$version" install NS_HOME="$work/home" NS_APP_INSTALL_DIR="$work/home/.ns/bin")
         ;;
     linux-x86_64 | windows-x86_64)
         os=${platform%-*}
         img=$(builder_image "$os")
         cpus=${NS_CONTAINER_CPUS:-6}
         mem=${NS_CONTAINER_MEMORY:-6g}
-        container run --rm --arch amd64 --cpus "$cpus" --memory "$mem" -v "$work:/work" "$img" \
+        container run --rm --arch amd64 --cpus "$cpus" --memory "$mem" -e "NS_VERSION=$version" -v "$work:/work" "$img" \
             sh /work/src/scripts/release/build_in_container.sh "$os"
         ;;
     esac

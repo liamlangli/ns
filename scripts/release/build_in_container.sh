@@ -16,10 +16,10 @@ linux)
     shaderc='-Wl,--start-group -l:libshaderc_combined.a -l:libglslang.a -l:libMachineIndependent.a'
     shaderc="$shaderc -l:libGenericCodeGen.a -l:libOSDependent.a -l:libOGLCompiler.a -l:libHLSL.a"
     shaderc="$shaderc -l:libSPIRV.a -l:libSPIRV-Tools-opt.a -l:libSPIRV-Tools.a -Wl,--end-group -lstdc++ -lpthread"
-    make -j"$jobs" NS_DEBUG=0 install NS_HOME=/work/home "NS_SHADERC_LIB=$shaderc"
+    make -j"$jobs" NS_DEBUG=0 NS_VERSION="${NS_VERSION:-}" install NS_HOME=/work/home "NS_SHADERC_LIB=$shaderc"
     ;;
 windows)
-    make -j"$jobs" OS=Windows NS_DEBUG=0 install NS_HOME=/work/home
+    make -j"$jobs" OS=Windows NS_DEBUG=0 NS_VERSION="${NS_VERSION:-}" install NS_HOME=/work/home
     root=/work/home/.ns
     # Smoke test the result the way a user would start it, without the
     # builder's /ucrt64 on the DLL search path.
