@@ -21,7 +21,7 @@ set -eu
 NS_RELEASE_URL=${NS_RELEASE_URL:-https://liamlangli.com/ns}
 NS_REPO_URL=${NS_REPO_URL:-https://github.com/liamlangli/ns.git}
 NS_GIT_REF=${NS_GIT_REF:-main}
-NS_ROOT="$HOME/.ns"
+NS_ROOT=${NS_ROOT:-$HOME/.ns}
 
 say() { printf '\033[1;32mns:\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mns:\033[0m %s\n' "$*" >&2; }
@@ -128,16 +128,60 @@ host_platform() {
     printf '%s-%s' "$os" "$arch"
 }
 
-# Copy the staged tree over NS_ROOT. App bundles are replaced whole so no file
-# from an older bundle survives; anything else already in NS_ROOT is kept.
+# Replace the managed SDK directories (bin, lib, ref, share) cleanly inside
+# NS_ROOT so stale files from older versions do not linger; anything else in
+# NS_ROOT is kept.
 install_tree() {
     staged=$1
+    version_tag=${2:-}
     mkdir -p "$NS_ROOT"
-    for app in "$staged"/bin/*.app; do
-        [ -d "$app" ] || continue
-        rm -rf "$NS_ROOT/bin/$(basename "$app")"
+    swap_stage="$NS_ROOT/.install-stage.$$"
+    backup="$NS_ROOT/.install-backup.$$"
+    rm -rf "$swap_stage" "$backup"
+    mkdir -p "$swap_stage" "$backup"
+    cp -R "$staged"/. "$swap_stage"/
+
+    swapped=""
+    failed=0
+    for d in bin lib ref share; do
+        [ -e "$swap_stage/$d" ] || continue
+        if [ -e "$NS_ROOT/$d" ]; then
+            if ! mv "$NS_ROOT/$d" "$backup/$d"; then
+                failed=1
+                break
+            fi
+        fi
+        if ! mv "$swap_stage/$d" "$NS_ROOT/$d"; then
+            failed=1
+            break
+        fi
+        swapped="$d $swapped"
     done
-    cp -R "$staged"/. "$NS_ROOT"/
+
+    if [ "$failed" = 1 ]; then
+        for d in $swapped; do
+            rm -rf "$NS_ROOT/$d"
+            [ -e "$backup/$d" ] && mv "$backup/$d" "$NS_ROOT/$d" || true
+        done
+        rm -rf "$swap_stage" "$backup"
+        die "failed to replace installed SDK in $NS_ROOT"
+    fi
+
+    # Copy any extra top-level metadata files (e.g., VERSION) if present.
+    for entry in "$swap_stage"/*; do
+        [ -e "$entry" ] || continue
+        base=$(basename "$entry")
+        case "$base" in
+        bin | lib | ref | share) continue ;;
+        esac
+        rm -rf "$NS_ROOT/$base"
+        mv "$entry" "$NS_ROOT/$base"
+    done
+    if [ -n "$version_tag" ]; then
+        printf '%s\n' "$version_tag" >"$NS_ROOT/VERSION.tmp"
+        mv -f "$NS_ROOT/VERSION.tmp" "$NS_ROOT/VERSION"
+    fi
+    rm -rf "$swap_stage" "$backup"
 }
 
 install_prebuilt() {
@@ -164,7 +208,7 @@ install_prebuilt() {
     mkdir -p "$work/stage"
     tar -xzf "$work/$archive" -C "$work/stage"
     [ -x "$work/stage/bin/ns" ] || die "archive has no bin/ns"
-    install_tree "$work/stage"
+    install_tree "$work/stage" "$version"
 }
 
 install_from_source() {
@@ -261,7 +305,11 @@ main() {
         check_linux_libraries
     fi
     "$NS_ROOT/bin/ns" --version >/dev/null 2>&1 || die "installed ns does not run"
-    say "installed $("$NS_ROOT/bin/ns" --version 2>&1 | sed 's/^.*: *//') into $NS_ROOT"
+    installed_ver=$("$NS_ROOT/bin/ns" --version 2>&1 | sed 's/^.*: *//')
+    if [ -f "$NS_ROOT/VERSION" ]; then
+        installed_ver=$(tr -d ' \r\n' <"$NS_ROOT/VERSION")
+    fi
+    say "installed $installed_ver into $NS_ROOT"
     add_to_path
     say "get started: ns create hello && cd hello && ns run"
 }

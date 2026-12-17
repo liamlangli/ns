@@ -18,16 +18,22 @@
 #include "ns_native_rt.h"
 #include "ns_appimage.h"
 #include "ns_agents_md.h"
+#include "ns_version.h"
 #include "ns_patch.h"
 
 #if defined(_WIN32)
 #include <windows.h>
 #include <direct.h>
+#include <process.h>
 #include <time.h>
 #else
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <sys/stat.h>
+#if defined(__APPLE__) && defined(__x86_64__)
+#include <sys/sysctl.h>
+#endif
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -88,6 +94,7 @@ typedef struct ns_compile_option_t {
     ns_bool init: 2;    // `ns init [path]` - scaffold an ns project in place
     ns_bool create: 2;  // `ns create <name>` - scaffold an ns project in a new folder
     ns_bool update: 2;  // `ns update [path]` - migrate project metadata to the current format
+    ns_bool upgrade: 2; // `ns upgrade` - install the latest release of ns
     ns_bool lint: 2;    // `ns lint [path]` - report style findings
     ns_bool lint_fix: 2; // `ns lint_fix [path]` - rewrite the fixable findings
     ns_bool shader_only: 2; // `ns --shader <target> <file>` - transpile shader fns
@@ -107,6 +114,7 @@ typedef struct ns_compile_option_t {
     ns_bool embed_main;
     ns_str build_target; // `--target` triple, empty for the host
     ns_str filename;
+    ns_str upgrade_version;
     i32 port;
     ns_bool port_set;
     // Live profiling: `--live-port` streams frames to a listening viewer,
@@ -145,6 +153,12 @@ ns_compile_option_t parse_options(i32 argc, i8** argv) {
             option.create = true;
         } else if (i == 1 && strcmp(argv[i], "update") == 0) {
             option.update = true;
+        } else if (i == 1 && strcmp(argv[i], "upgrade") == 0) {
+            option.upgrade = true;
+        } else if (option.upgrade && strcmp(argv[i], "--version") == 0) {
+            if (i + 1 >= argc) ns_exit(1, "usage", "--version needs a version.\n");
+            i++;
+            option.upgrade_version = ns_str_cstr(argv[i]);
         } else if (i == 1 && strcmp(argv[i], "patch") == 0) {
             option.patch_cmd = true;
         } else if (strcmp(argv[i], "--patch") == 0) {
@@ -328,6 +342,9 @@ void ns_help() {
     printf("                    writes ns.mod, src/main.ns, README.md, AGENTS.md and .gitignore\n");
     printf("  create <name>     scaffold an ns project in a new <name> folder\n");
     printf("  update [path]     migrate ns.mod and refresh project support files\n");
+    printf("  upgrade           upgrade the installed ns SDK to the latest release\n");
+    printf("       --version <v>  install a specific release version\n");
+    printf("       --force        reinstall even when already on that version\n");
     printf("  run  [file|target] [args...] run source directly, or a target's mode\n");
     printf("                    target = \"exec\" builds and launches a native binary;\n");
     printf("                    a .nsc image runs on the ns_cpu interpreter; so does\n");
@@ -378,8 +395,17 @@ void ns_help() {
 
 }
 
+static const char *ns_version_string(void) {
+#ifdef NS_VERSION_STRING
+    if (NS_VERSION_STRING[0] != '\0') return NS_VERSION_STRING;
+#endif
+    static char fallback[32];
+    snprintf(fallback, sizeof(fallback), "v%d.%d", (int)VERSION_MAJOR, (int)VERSION_MINOR);
+    return fallback;
+}
+
 void ns_version() {
-    ns_info("nanoscript", "v%d.%d\n", (int)VERSION_MAJOR, (int)VERSION_MINOR);
+    ns_info("nanoscript", "%s\n", ns_version_string());
 }
 
 static f64 ns_profile_start_ms = 0.0;
@@ -6094,6 +6120,725 @@ void ns_exec_update(ns_str path) {
     ns_str_free(root);
 }
 
+static const char *ns_upgrade_platform(void) {
+#if defined(__APPLE__) && defined(__aarch64__)
+    return "darwin-arm64";
+#elif defined(__APPLE__) && defined(__x86_64__)
+    int translated = 0;
+    size_t size = sizeof(translated);
+    if (sysctlbyname("sysctl.proc_translated", &translated, &size, NULL, 0) == 0 && translated == 1) {
+        return "darwin-arm64";
+    }
+    return ns_null;
+#elif defined(__linux__) && defined(__x86_64__)
+    return "linux-x86_64";
+#elif defined(_WIN32)
+    return "windows-x86_64";
+#else
+    return ns_null;
+#endif
+}
+
+static ns_str ns_upgrade_resolve_root(void) {
+    const char *override = getenv("NS_UPGRADE_ROOT");
+    if (override && override[0]) {
+        return ns_project_absolute_path(ns_str_cstr((char *)override));
+    }
+    ns_str exe = ns_project_current_executable();
+    if (exe.data != ns_null && exe.len > 0) {
+        ns_str bin = ns_path_dirname_safe(exe);
+        ns_str root = ns_path_parent(bin);
+        ns_str std_ref = ns_path_join(root, ns_str_cstr("ref/std.ns"));
+        ns_bool installed = ns_file_exists(std_ref);
+        ns_str_free(std_ref);
+        ns_str_free(bin);
+        ns_str_free(exe);
+        if (installed) return root;
+        ns_str_free(root);
+    }
+    const char *ns_home = getenv("NS_HOME");
+    if (ns_home && ns_home[0]) {
+        ns_str abs_home = ns_project_absolute_path(ns_str_cstr((char *)ns_home));
+        ns_str root = ns_path_join(abs_home, ns_str_cstr(".ns"));
+        ns_str_free(abs_home);
+        return root;
+    }
+#if defined(_WIN32)
+    const char *home = getenv("USERPROFILE");
+    if (!home || !home[0]) home = getenv("HOME");
+    if (home && home[0]) {
+        return ns_path_join(ns_str_cstr((char *)home), ns_str_cstr(".ns"));
+    }
+#else
+    ns_str home = ns_path_home();
+    if (home.data != ns_null && home.len > 0) {
+        return ns_path_join(home, ns_str_cstr(".ns"));
+    }
+#endif
+    ns_exit(1, "upgrade", "cannot determine install directory; set NS_UPGRADE_ROOT or HOME.\n");
+    return ns_str_null;
+}
+
+static ns_bool ns_upgrade_valid_version(const char *v) {
+    if (!v || !v[0] || v[0] == '.') return false;
+    if (strstr(v, "..") != ns_null) return false;
+    size_t len = strlen(v);
+    if (len > 128) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)v[i];
+        ns_bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                     (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '+' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static void ns_upgrade_trim_copy(const char *src, i32 len, char *out, size_t cap) {
+    if (!src || len <= 0 || cap == 0) {
+        if (cap > 0) out[0] = '\0';
+        return;
+    }
+    i32 start = 0;
+    while (start < len && (src[start] == ' ' || src[start] == '\t' || src[start] == '\r' || src[start] == '\n')) start++;
+    i32 end = len;
+    while (end > start && (src[end - 1] == ' ' || src[end - 1] == '\t' || src[end - 1] == '\r' || src[end - 1] == '\n')) end--;
+    size_t n = (size_t)(end - start);
+    if (n >= cap) n = cap - 1;
+    if (n > 0) memcpy(out, src + start, n);
+    out[n] = '\0';
+}
+
+static ns_bool ns_upgrade_read_version_file(ns_str root, char *out, size_t cap) {
+    out[0] = '\0';
+    ns_str path = ns_path_join(root, ns_str_cstr("VERSION"));
+    ns_str text = ns_os_read_file(path);
+    ns_str_free(path);
+    if (text.data == ns_null || text.len <= 0) {
+        ns_str_free(text);
+        return false;
+    }
+    ns_upgrade_trim_copy(text.data, text.len, out, cap);
+    ns_str_free(text);
+    return out[0] != '\0';
+}
+
+static ns_bool ns_upgrade_running_under_root(ns_str root) {
+    ns_str exe = ns_project_current_executable();
+    if (exe.data == ns_null || exe.len == 0) return false;
+    ns_str bin = ns_path_dirname_safe(exe);
+    ns_str exe_root = ns_path_parent(bin);
+    ns_bool same = ns_str_equals(exe_root, root);
+    ns_str_free(exe_root);
+    ns_str_free(bin);
+    ns_str_free(exe);
+    return same;
+}
+
+static ns_bool ns_upgrade_verify_sha256(const char *archive_path, const char *sha_path) {
+    ns_str sha_text = ns_os_read_file(ns_str_cstr((char *)sha_path));
+    if (sha_text.data == ns_null || sha_text.len <= 0) {
+        ns_str_free(sha_text);
+        return false;
+    }
+    char expected[128];
+    size_t ei = 0;
+    for (i32 i = 0; i < sha_text.len; i++) {
+        char c = sha_text.data[i];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            if (ei > 0) break;
+            continue;
+        }
+        if (ei + 1 >= sizeof(expected)) break;
+        expected[ei++] = c;
+    }
+    expected[ei] = '\0';
+    ns_str_free(sha_text);
+    if (ei != NS_PATCH_HASH_SIZE * 2) return false;
+
+    FILE *f = fopen(archive_path, "rb");
+    if (!f) return false;
+    ns_sha256_ctx ctx;
+    ns_sha256_init(&ctx);
+    u8 buf[65536];
+    szt n = 0;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        ns_sha256_update(&ctx, buf, n);
+    }
+    ns_bool io_err = ferror(f) != 0;
+    fclose(f);
+    if (io_err) return false;
+
+    u8 digest[NS_PATCH_HASH_SIZE];
+    char actual[NS_PATCH_HASH_SIZE * 2 + 1];
+    ns_sha256_final(&ctx, digest);
+    ns_sha256_hex(digest, actual);
+
+    for (size_t i = 0; i < NS_PATCH_HASH_SIZE * 2; i++) {
+        char a = expected[i];
+        char b = actual[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+        if (a != b) return false;
+    }
+    return true;
+}
+
+#if defined(_WIN32)
+static ns_bool ns_upgrade_win_append_char(char *out, size_t cap, size_t *len, char c) {
+    if (*len + 1 >= cap) return false;
+    out[(*len)++] = c;
+    out[*len] = '\0';
+    return true;
+}
+
+static ns_bool ns_upgrade_win_append_str(char *out, size_t cap, size_t *len, const char *s) {
+    for (; *s; s++) {
+        if (!ns_upgrade_win_append_char(out, cap, len, *s)) return false;
+    }
+    return true;
+}
+
+static ns_bool ns_upgrade_win_append_arg(char *out, size_t cap, size_t *len, const char *arg) {
+    if (!ns_upgrade_win_append_char(out, cap, len, '"')) return false;
+    size_t bs = 0;
+    for (const char *p = arg; *p; p++) {
+        if (*p == '\\') {
+            bs++;
+        } else if (*p == '"') {
+            for (size_t i = 0; i < bs * 2 + 1; i++) {
+                if (!ns_upgrade_win_append_char(out, cap, len, '\\')) return false;
+            }
+            if (!ns_upgrade_win_append_char(out, cap, len, '"')) return false;
+            bs = 0;
+        } else {
+            for (size_t i = 0; i < bs; i++) {
+                if (!ns_upgrade_win_append_char(out, cap, len, '\\')) return false;
+            }
+            if (!ns_upgrade_win_append_char(out, cap, len, *p)) return false;
+            bs = 0;
+        }
+    }
+    for (size_t i = 0; i < bs * 2; i++) {
+        if (!ns_upgrade_win_append_char(out, cap, len, '\\')) return false;
+    }
+    return ns_upgrade_win_append_char(out, cap, len, '"');
+}
+
+static i32 ns_upgrade_win_run(char *cmdline, ns_bool quiet) {
+    fflush(NULL);
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    ZeroMemory(&pi, sizeof(pi));
+    si.cb = sizeof(si);
+    HANDLE nul = INVALID_HANDLE_VALUE;
+    if (quiet) {
+        SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, TRUE};
+        nul = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (nul != INVALID_HANDLE_VALUE) {
+            si.dwFlags |= STARTF_USESTDHANDLES;
+            si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+            si.hStdOutput = nul;
+            si.hStdError = nul;
+        }
+    }
+    BOOL created = CreateProcessA(NULL, cmdline, NULL, NULL, quiet && nul != INVALID_HANDLE_VALUE, 0, NULL, NULL, &si, &pi);
+    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+    if (!created) return -1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (i32)code;
+}
+
+static ns_bool ns_upgrade_download(const char *url, const char *dest, ns_bool show_progress) {
+    ns_unused(show_progress);
+    char cmd[32768];
+    size_t len = 0;
+    cmd[0] = '\0';
+    if (ns_upgrade_win_append_str(cmd, sizeof(cmd), &len, "curl.exe -fsSL --retry 3 ") &&
+        ns_upgrade_win_append_arg(cmd, sizeof(cmd), &len, url) &&
+        ns_upgrade_win_append_str(cmd, sizeof(cmd), &len, " -o ") &&
+        ns_upgrade_win_append_arg(cmd, sizeof(cmd), &len, dest)) {
+        i32 rc = ns_upgrade_win_run(cmd, false);
+        if (rc == 0) return true;
+        if (rc > 0) return false;
+    }
+    _putenv_s("NS_UPGRADE_URL", url);
+    _putenv_s("NS_UPGRADE_OUT", dest);
+    char ps[4096];
+    snprintf(ps, sizeof(ps),
+             "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "
+             "\"[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; "
+             "Invoke-WebRequest -UseBasicParsing $env:NS_UPGRADE_URL -OutFile $env:NS_UPGRADE_OUT\"");
+    return ns_upgrade_win_run(ps, false) == 0;
+}
+
+static ns_bool ns_upgrade_extract_zip(const char *archive, const char *stage) {
+    _putenv_s("NS_UPGRADE_ZIP", archive);
+    _putenv_s("NS_UPGRADE_STAGE", stage);
+    char ps[4096];
+    snprintf(ps, sizeof(ps),
+             "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "
+             "\"Add-Type -AssemblyName System.IO.Compression.FileSystem; "
+             "[IO.Compression.ZipFile]::ExtractToDirectory($env:NS_UPGRADE_ZIP, $env:NS_UPGRADE_STAGE)\"");
+    return ns_upgrade_win_run(ps, false) == 0;
+}
+
+static void ns_upgrade_win_sweep_trash(ns_str root) {
+    ns_str pattern = ns_path_join(root, ns_str_cstr(".upgrade-trash-*"));
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern.data, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+            ns_str old_dir = ns_path_join(root, ns_str_cstr(fd.cFileName));
+            ns_remove_tree(old_dir);
+            ns_str_free(old_dir);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    ns_str_free(pattern);
+}
+
+static ns_bool ns_upgrade_win_install_dir(ns_str root, ns_str stage, const char *name) {
+    ns_str src = ns_path_join(stage, ns_str_cstr((char *)name));
+    if (!ns_is_dir(src)) {
+        ns_str_free(src);
+        return true;
+    }
+    ns_str dst = ns_path_join(root, ns_str_cstr((char *)name));
+    ns_remove_tree(dst);
+    BOOL ok = MoveFileExA(src.data, dst.data, MOVEFILE_REPLACE_EXISTING);
+    ns_str_free(src);
+    ns_str_free(dst);
+    return ok != 0;
+}
+
+static ns_bool ns_upgrade_win_install_bin(ns_str root, ns_str stage, ns_str trash) {
+    ns_str src_bin = ns_path_join(stage, ns_str_cstr("bin"));
+    ns_str dst_bin = ns_path_join(root, ns_str_cstr("bin"));
+    ns_mkdir_p(dst_bin);
+
+    // Drop any stale entries in dst_bin that are not part of the new release.
+    ns_str dst_pattern = ns_path_join(dst_bin, ns_str_cstr("*"));
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(dst_pattern.data, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+            ns_str candidate = ns_path_join(src_bin, ns_str_cstr(fd.cFileName));
+            ns_bool kept = ns_file_exists(candidate) || ns_is_dir(candidate);
+            ns_str_free(candidate);
+            if (kept) continue;
+            ns_str stale = ns_path_join(dst_bin, ns_str_cstr(fd.cFileName));
+            ns_remove_tree(stale);
+            if (ns_file_exists(stale) || ns_is_dir(stale)) {
+                ns_mkdir_p(trash);
+                ns_str trashed = ns_path_join(trash, ns_str_cstr(fd.cFileName));
+                MoveFileExA(stale.data, trashed.data, MOVEFILE_REPLACE_EXISTING);
+                ns_str_free(trashed);
+            }
+            ns_str_free(stale);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    ns_str_free(dst_pattern);
+
+    ns_str src_pattern = ns_path_join(src_bin, ns_str_cstr("*"));
+    h = FindFirstFileA(src_pattern.data, &fd);
+    ns_bool ok = true;
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+            ns_str src_item = ns_path_join(src_bin, ns_str_cstr(fd.cFileName));
+            ns_str dst_item = ns_path_join(dst_bin, ns_str_cstr(fd.cFileName));
+            if (ns_file_exists(dst_item) || ns_is_dir(dst_item)) {
+                ns_remove_tree(dst_item);
+                if (ns_file_exists(dst_item) || ns_is_dir(dst_item)) {
+                    ns_mkdir_p(trash);
+                    ns_str trashed = ns_path_join(trash, ns_str_cstr(fd.cFileName));
+                    if (!MoveFileExA(dst_item.data, trashed.data, MOVEFILE_REPLACE_EXISTING)) {
+                        ok = false;
+                    }
+                    ns_str_free(trashed);
+                }
+            }
+            if (ok && !MoveFileExA(src_item.data, dst_item.data, MOVEFILE_REPLACE_EXISTING)) {
+                ok = false;
+            }
+            ns_str_free(src_item);
+            ns_str_free(dst_item);
+        } while (ok && FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    ns_str_free(src_pattern);
+    ns_str_free(src_bin);
+    ns_str_free(dst_bin);
+    return ok;
+}
+#else
+static i32 ns_upgrade_exec(const char *const *argv, ns_bool quiet) {
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        if (quiet) {
+            int devnull = open("/dev/null", O_WRONLY);
+            if (devnull >= 0) {
+                dup2(devnull, STDOUT_FILENO);
+                dup2(devnull, STDERR_FILENO);
+                close(devnull);
+            }
+        }
+        execvp(argv[0], (char *const *)argv);
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return 1;
+}
+
+static ns_bool ns_upgrade_download(const char *url, const char *dest, ns_bool show_progress) {
+    const char *curl_prog[] = {"curl", "-fL", "--retry", "3", "--progress-bar", "-o", dest, url, NULL};
+    const char *curl_silent[] = {"curl", "-fsSL", "--retry", "3", "-o", dest, url, NULL};
+    i32 rc = ns_upgrade_exec((show_progress && isatty(STDERR_FILENO)) ? curl_prog : curl_silent, false);
+    if (rc == 0) return true;
+    if (rc != 127) return false;
+    const char *wget_argv[] = {"wget", "-q", url, "-O", dest, NULL};
+    return ns_upgrade_exec(wget_argv, false) == 0;
+}
+
+static ns_bool ns_upgrade_path_exists(const char *path) {
+    struct stat st;
+    return lstat(path, &st) == 0;
+}
+#endif
+
+static void ns_upgrade_write_version_file(ns_str root, const char *version) {
+    ns_str ver_path = ns_path_join(root, ns_str_cstr("VERSION"));
+    ns_str tmp_path = ns_path_join(root, ns_str_cstr("VERSION.tmp"));
+    FILE *f = fopen(tmp_path.data, "wb");
+    if (f) {
+        size_t vlen = strlen(version);
+        ns_bool wrote = fwrite(version, 1, vlen, f) == vlen && fwrite("\n", 1, 1, f) == 1;
+        if (fclose(f) == 0 && wrote) {
+#if defined(_WIN32)
+            MoveFileExA(tmp_path.data, ver_path.data, MOVEFILE_REPLACE_EXISTING);
+#else
+            if (rename(tmp_path.data, ver_path.data) != 0) {
+                remove(tmp_path.data);
+            }
+#endif
+        } else {
+            remove(tmp_path.data);
+        }
+    }
+    ns_str_free(tmp_path);
+    ns_str_free(ver_path);
+}
+
+static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
+    const char *platform = ns_upgrade_platform();
+    if (!platform) {
+        ns_exit(1, "upgrade",
+                "prebuilt releases cover macOS arm64, Linux x86_64 and Windows x86_64; "
+                "build from source with `make NS_DEBUG=0 install`.\n");
+    }
+
+    ns_str root = ns_upgrade_resolve_root();
+    const char *base_env = getenv("NS_RELEASE_URL");
+    char base[1024];
+    snprintf(base, sizeof(base), "%s", (base_env && base_env[0]) ? base_env : "https://liamlangli.com/ns");
+    size_t blen = strlen(base);
+    while (blen > 1 && base[blen - 1] == '/') base[--blen] = '\0';
+
+    char current_version[256];
+    if (!ns_upgrade_read_version_file(root, current_version, sizeof(current_version)) &&
+        ns_upgrade_running_under_root(root)) {
+        snprintf(current_version, sizeof(current_version), "%s", ns_version_string());
+    }
+
+    ns_mkdir_p(root);
+    char work_name[64];
+#if defined(_WIN32)
+    snprintf(work_name, sizeof(work_name), ".upgrade-%lu", (unsigned long)_getpid());
+#else
+    snprintf(work_name, sizeof(work_name), ".upgrade-%ld", (long)getpid());
+#endif
+    ns_str work = ns_path_join(root, ns_str_cstr(work_name));
+    ns_remove_tree(work);
+    ns_mkdir_p(work);
+
+    char target_version[256];
+    target_version[0] = '\0';
+    if (requested_version.data != ns_null && requested_version.len > 0) {
+        ns_upgrade_trim_copy(requested_version.data, requested_version.len, target_version, sizeof(target_version));
+    } else {
+        const char *env_ver = getenv("NS_VERSION");
+        if (env_ver && env_ver[0]) {
+            ns_upgrade_trim_copy(env_ver, (i32)strlen(env_ver), target_version, sizeof(target_version));
+        }
+    }
+
+    if (target_version[0] == '\0') {
+        char latest_url[1280];
+        snprintf(latest_url, sizeof(latest_url), "%s/latest", base);
+        ns_str latest_file = ns_path_join(work, ns_str_cstr("latest"));
+        if (!ns_upgrade_download(latest_url, latest_file.data, false)) {
+            ns_str_free(latest_file);
+            ns_remove_tree(work);
+            ns_str_free(work);
+            ns_str_free(root);
+            ns_exit(1, "upgrade", "cannot reach %s.\n", latest_url);
+        }
+        ns_str latest_text = ns_os_read_file(latest_file);
+        ns_str_free(latest_file);
+        if (latest_text.data != ns_null) {
+            ns_upgrade_trim_copy(latest_text.data, latest_text.len, target_version, sizeof(target_version));
+            ns_str_free(latest_text);
+        }
+        if (target_version[0] == '\0') {
+            ns_remove_tree(work);
+            ns_str_free(work);
+            ns_str_free(root);
+            ns_exit(1, "upgrade", "no release version published at %s.\n", latest_url);
+        }
+    }
+
+    if (!ns_upgrade_valid_version(target_version)) {
+        ns_remove_tree(work);
+        ns_str_free(work);
+        ns_str_free(root);
+        ns_exit(1, "upgrade", "invalid release version `%s`.\n", target_version);
+    }
+
+#if defined(_WIN32)
+    ns_str installed_bin = ns_path_join(root, ns_str_cstr("bin\\ns.exe"));
+#else
+    ns_str installed_bin = ns_path_join(root, ns_str_cstr("bin/ns"));
+#endif
+    if (!force && current_version[0] != '\0' && strcmp(current_version, target_version) == 0 &&
+        ns_file_exists(installed_bin)) {
+        ns_str_free(installed_bin);
+        ns_remove_tree(work);
+        ns_str_free(work);
+        ns_info("upgrade", "already up to date (%s)\n", target_version);
+        ns_str_free(root);
+        return;
+    }
+
+#if defined(_WIN32)
+    const char *ext = "zip";
+#else
+    const char *ext = "tar.gz";
+#endif
+    char archive_name[128];
+    snprintf(archive_name, sizeof(archive_name), "ns-%s.%s", platform, ext);
+    char archive_url[1536];
+    char sha_url[1536];
+    snprintf(archive_url, sizeof(archive_url), "%s/%s/%s", base, target_version, archive_name);
+    snprintf(sha_url, sizeof(sha_url), "%s/%s/%s.sha256", base, target_version, archive_name);
+
+    ns_str archive_path = ns_path_join(work, ns_str_cstr(archive_name));
+    char sha_name[160];
+    snprintf(sha_name, sizeof(sha_name), "%s.sha256", archive_name);
+    ns_str sha_path = ns_path_join(work, ns_str_cstr(sha_name));
+
+    ns_info("upgrade", "downloading %s for %s\n", target_version, platform);
+    if (!ns_upgrade_download(archive_url, archive_path.data, true)) {
+        ns_str_free(installed_bin);
+        ns_str_free(archive_path);
+        ns_str_free(sha_path);
+        ns_remove_tree(work);
+        ns_str_free(work);
+        ns_str_free(root);
+        ns_exit(1, "upgrade", "failed to download %s.\n", archive_url);
+    }
+    if (!ns_upgrade_download(sha_url, sha_path.data, false)) {
+        ns_str_free(installed_bin);
+        ns_str_free(archive_path);
+        ns_str_free(sha_path);
+        ns_remove_tree(work);
+        ns_str_free(work);
+        ns_str_free(root);
+        ns_exit(1, "upgrade", "missing checksum %s.\n", sha_url);
+    }
+
+    ns_info("upgrade", "verifying checksum\n");
+    if (!ns_upgrade_verify_sha256(archive_path.data, sha_path.data)) {
+        ns_str_free(installed_bin);
+        ns_str_free(archive_path);
+        ns_str_free(sha_path);
+        ns_remove_tree(work);
+        ns_str_free(work);
+        ns_str_free(root);
+        ns_exit(1, "upgrade", "checksum mismatch for %s.\n", archive_name);
+    }
+
+    ns_str stage = ns_path_join(work, ns_str_cstr("stage"));
+    ns_mkdir_p(stage);
+    ns_info("upgrade", "unpacking\n");
+#if defined(_WIN32)
+    ns_bool extracted = ns_upgrade_extract_zip(archive_path.data, stage.data);
+    ns_str stage_bin = ns_path_join(stage, ns_str_cstr("bin\\ns.exe"));
+    ns_bool valid_stage = extracted && ns_file_exists(stage_bin);
+#else
+    const char *tar_argv[] = {"tar", "-xzf", archive_path.data, "-C", stage.data, NULL};
+    ns_bool extracted = ns_upgrade_exec(tar_argv, false) == 0;
+    ns_str stage_bin = ns_path_join(stage, ns_str_cstr("bin/ns"));
+    ns_bool valid_stage = extracted && ns_file_exists(stage_bin) && access(stage_bin.data, X_OK) == 0;
+#endif
+    ns_str_free(stage_bin);
+    ns_str_free(archive_path);
+    ns_str_free(sha_path);
+
+    if (!valid_stage) {
+        ns_str_free(installed_bin);
+        ns_str_free(stage);
+        ns_remove_tree(work);
+        ns_str_free(work);
+        ns_str_free(root);
+        ns_exit(1, "upgrade", "archive %s is invalid or missing bin/ns.\n", archive_name);
+    }
+
+#if defined(_WIN32)
+    ns_upgrade_win_sweep_trash(root);
+    char trash_name[64];
+    snprintf(trash_name, sizeof(trash_name), ".upgrade-trash-%lu", (unsigned long)_getpid());
+    ns_str trash = ns_path_join(root, ns_str_cstr(trash_name));
+    ns_bool swapped = ns_upgrade_win_install_dir(root, stage, "lib") &&
+                      ns_upgrade_win_install_dir(root, stage, "ref") &&
+                      ns_upgrade_win_install_dir(root, stage, "share") &&
+                      ns_upgrade_win_install_bin(root, stage, trash);
+    if (!swapped) {
+        ns_str_free(installed_bin);
+        ns_str_free(trash);
+        ns_str_free(stage);
+        ns_remove_tree(work);
+        ns_str_free(work);
+        ns_str_free(root);
+        ns_exit(1, "upgrade", "failed to replace installed SDK under %s.\n", root.data);
+    }
+    ns_upgrade_write_version_file(root, target_version);
+    ns_str_free(stage);
+    ns_remove_tree(work);
+    ns_remove_tree(trash);
+    if (ns_is_dir(trash)) {
+        char cleanup_cmd[4096];
+        size_t clen = 0;
+        cleanup_cmd[0] = '\0';
+        if (ns_upgrade_win_append_str(cleanup_cmd, sizeof(cleanup_cmd), &clen, "cmd.exe /c ping -n 2 127.0.0.1 >nul & rmdir /s /q ") &&
+            ns_upgrade_win_append_arg(cleanup_cmd, sizeof(cleanup_cmd), &clen, trash.data)) {
+            STARTUPINFOA csi;
+            PROCESS_INFORMATION cpi;
+            ZeroMemory(&csi, sizeof(csi));
+            ZeroMemory(&cpi, sizeof(cpi));
+            csi.cb = sizeof(csi);
+            if (CreateProcessA(NULL, cleanup_cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &csi, &cpi)) {
+                CloseHandle(cpi.hThread);
+                CloseHandle(cpi.hProcess);
+            }
+        }
+    }
+    ns_str_free(trash);
+
+    char ver_cmd[4096];
+    size_t vlen = 0;
+    ver_cmd[0] = '\0';
+    ns_bool verified = ns_upgrade_win_append_arg(ver_cmd, sizeof(ver_cmd), &vlen, installed_bin.data) &&
+                       ns_upgrade_win_append_str(ver_cmd, sizeof(ver_cmd), &vlen, " --version") &&
+                       ns_upgrade_win_run(ver_cmd, true) == 0;
+#else
+    const char *dirs[4] = {"bin", "lib", "ref", "share"};
+    ns_bool moved_new[4] = {false, false, false, false};
+    ns_bool had_backup[4] = {false, false, false, false};
+    ns_str backup = ns_path_join(work, ns_str_cstr("backup"));
+    ns_mkdir_p(backup);
+
+    ns_bool swap_ok = true;
+    for (i32 i = 0; i < 4; i++) {
+        ns_str src = ns_path_join(stage, ns_str_cstr((char *)dirs[i]));
+        if (!ns_upgrade_path_exists(src.data)) {
+            ns_str_free(src);
+            continue;
+        }
+        ns_str dst = ns_path_join(root, ns_str_cstr((char *)dirs[i]));
+        ns_str bak = ns_path_join(backup, ns_str_cstr((char *)dirs[i]));
+        if (ns_upgrade_path_exists(dst.data)) {
+            if (rename(dst.data, bak.data) != 0) {
+                ns_str_free(bak);
+                ns_str_free(dst);
+                ns_str_free(src);
+                swap_ok = false;
+                break;
+            }
+            had_backup[i] = true;
+        }
+        if (rename(src.data, dst.data) != 0) {
+            ns_str_free(bak);
+            ns_str_free(dst);
+            ns_str_free(src);
+            swap_ok = false;
+            break;
+        }
+        moved_new[i] = true;
+        ns_str_free(bak);
+        ns_str_free(dst);
+        ns_str_free(src);
+    }
+
+    if (!swap_ok) {
+        for (i32 i = 3; i >= 0; i--) {
+            ns_str dst = ns_path_join(root, ns_str_cstr((char *)dirs[i]));
+            ns_str bak = ns_path_join(backup, ns_str_cstr((char *)dirs[i]));
+            if (moved_new[i] && ns_upgrade_path_exists(dst.data)) {
+                ns_remove_tree(dst);
+            }
+            if (had_backup[i] && ns_upgrade_path_exists(bak.data)) {
+                if (rename(bak.data, dst.data) != 0) {
+                    ns_warn("upgrade", "failed to restore %s during rollback.\n", dst.data);
+                }
+            }
+            ns_str_free(bak);
+            ns_str_free(dst);
+        }
+        ns_str_free(installed_bin);
+        ns_str_free(backup);
+        ns_str_free(stage);
+        ns_remove_tree(work);
+        ns_str_free(work);
+        ns_str_free(root);
+        ns_exit(1, "upgrade", "failed to replace installed SDK.\n");
+    }
+
+    ns_upgrade_write_version_file(root, target_version);
+    ns_str_free(backup);
+    ns_str_free(stage);
+    ns_remove_tree(work);
+
+    const char *ver_argv[] = {installed_bin.data, "--version", NULL};
+    ns_bool verified = ns_upgrade_exec(ver_argv, true) == 0;
+#endif
+    ns_str_free(installed_bin);
+    ns_str_free(work);
+
+    if (!verified) {
+        ns_str_free(root);
+        ns_exit(1, "upgrade", "installed ns failed verification.\n");
+    }
+
+    if (current_version[0] != '\0' && strcmp(current_version, target_version) != 0) {
+        ns_info("upgrade", "upgraded %s -> %s (%s)\n", current_version, target_version, root.data);
+    } else {
+        ns_info("upgrade", "installed %s (%s)\n", target_version, root.data);
+    }
+    ns_str_free(root);
+}
+
 // A bundled nscode tool: its app name (`ns_profiler`), its source project
 // below the repository or install root (`nscode/ns_profiler`), and the entry its
 // ns.mod names there. The compiled app is preferred over the source.
@@ -7329,7 +8074,7 @@ static void ns_publish_program_args(i32 argc, i8 **argv) {
 // names no file is looked up as an installed app before it fails as a script.
 static const char *ns_command_words[] = {
     "run", "test", "check", "build", "clean", "project", "init", "create", "update",
-    "patch", "profile", "profiler", "lint", "lint_fix", "lint-fix", "cook",
+    "upgrade", "patch", "profile", "profiler", "lint", "lint_fix", "lint-fix", "cook",
 };
 
 #if !defined(_WIN32)
@@ -7680,6 +8425,11 @@ i32 main(i32 argc, i8** argv) {
         ns_exec_create(option.filename);
     } else if (option.update) {
         ns_exec_update(option.filename);
+    } else if (option.upgrade) {
+        if (option.positional_count > 0) {
+            ns_exit(1, "usage", "upgrade takes no path; use --version or --force.\n");
+        }
+        ns_exec_upgrade(option.upgrade_version, option.force);
     } else if (option.patch_cmd) {
         ns_exec_patch(option.filename, option.patch_label, option.patch_release, option.cook_platform);
     } else if (option.lint) {

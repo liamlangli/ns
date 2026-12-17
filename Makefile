@@ -141,6 +141,11 @@ NS_CFLAGS += $(NS_GPU_INC)
 
 NS_BINDIR = bin
 NS_AGENTS_HEADER = $(NS_BINDIR)/ns_agents_md.h
+NS_VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null)
+NS_VERSION_HEADER = $(NS_BINDIR)/ns_version.h
+ifeq ($(filter clean,$(MAKECMDGOALS)),)
+_NS_VER_SYNC := $(shell mkdir -p $(NS_BINDIR) && printf '\#define NS_VERSION_STRING "%s"\n' "$(NS_VERSION)" > $(NS_VERSION_HEADER).tmp && if cmp -s $(NS_VERSION_HEADER).tmp $(NS_VERSION_HEADER) 2>/dev/null; then rm -f $(NS_VERSION_HEADER).tmp; else mv -f $(NS_VERSION_HEADER).tmp $(NS_VERSION_HEADER); fi)
+endif
 NS_NATIVE_RT_OBJ = $(NS_BINDIR)/ns_native_rt.o
 NS_INC += -I$(NS_BINDIR)
 
@@ -348,7 +353,7 @@ $(NS_AGENTS_HEADER): AGENTS.md | $(NS_DIRS)
 		printf '%s\n' ';'; \
 	} > $@
 
-$(NS_ENTRY_OBJ): $(NS_ENTRY) $(NS_HEADERS) $(NS_AGENTS_HEADER) | $(NS_DIRS)
+$(NS_ENTRY_OBJ): $(NS_ENTRY) $(NS_HEADERS) $(NS_AGENTS_HEADER) $(NS_VERSION_HEADER) | $(NS_DIRS)
 	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c $< -o $@ $(NS_INC) $(NS_CFLAGS)
 
 $(TARGET)$(NS_SUFFIX): $(NS_LIB_OBJS) $(NS_ENTRY_OBJ) $(NS_NATIVE_RT_OBJ) $(NS_HOST_ZLIB_OBJS) | $(NS_BINDIR)
@@ -453,6 +458,7 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	python3 test/ns_debug_test.py "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_app_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_patch_cli_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	sh test/ns_upgrade_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_build_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_parity_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_fp4_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
@@ -557,6 +563,7 @@ install: all
 		"$(NS_INSTALL_ROOT)"/share/licenses/zlib
 	$(Q)cp $(TARGET)$(NS_SUFFIX) "$(NS_INSTALL_ROOT)"/bin/ns$(NS_SUFFIX).new
 	$(Q)mv -f "$(NS_INSTALL_ROOT)"/bin/ns$(NS_SUFFIX).new "$(NS_INSTALL_ROOT)"/bin/ns$(NS_SUFFIX)
+	$(Q)if [ -n "$(NS_VERSION)" ]; then printf '%s\n' "$(NS_VERSION)" > "$(NS_INSTALL_ROOT)"/VERSION; fi
 	$(Q)$(NS_CP) lib/*.ns "$(NS_INSTALL_ROOT)"/ref
 	$(Q)cp lib/ns-wasm.js "$(NS_INSTALL_ROOT)"/ref/ns-wasm.js
 	$(Q)cp lib/ns-cook.py "$(NS_INSTALL_ROOT)"/ref/ns-cook.py

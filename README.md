@@ -16,7 +16,8 @@ irm https://liamlangli.com/ns/install.ps1 | iex
 
 The installers put the SDK in `~/.ns` and add `~/.ns/bin` to `PATH`. Prebuilt
 releases cover macOS arm64, Linux x86_64 and Windows x86_64; other hosts build
-from source.
+from source. Once installed, run `ns upgrade` to cleanly update the SDK to the
+latest release and print the installed version.
 
 ### Windows source builds
 
