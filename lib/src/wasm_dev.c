@@ -83,6 +83,7 @@ int wasm_dev_listen(int port) {
         close_socket(fd); return -1;
     }
 #ifdef NS_WIN
+    SetHandleInformation((HANDLE)(intptr_t)fd, HANDLE_FLAG_INHERIT, 0);
     u_long nonblocking = 1; ioctlsocket(fd, FIONBIO, &nonblocking);
 #else
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
@@ -100,6 +101,7 @@ int wasm_dev_accept(int server) {
     int fd = (int)accept(server, (struct sockaddr *)&address, &len);
     if (fd < 0) return -1;
 #ifdef NS_WIN
+    SetHandleInformation((HANDLE)(intptr_t)fd, HANDLE_FLAG_INHERIT, 0);
     u_long blocking = 0; ioctlsocket(fd, FIONBIO, &blocking);
     DWORD timeout = 1000; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof(timeout));
 #else
@@ -259,30 +261,123 @@ int wasm_dev_send_text(int fd, const char *text) {
 
 int wasm_dev_close(int fd) { return close_socket(fd); }
 
-typedef struct { char *path; long long size; long long mtime; } fingerprint_file;
+typedef struct { char *path; uint64_t size; uint64_t mtime; } fingerprint_file;
 static int fingerprint_cmp(const void *a,const void *b){return strcmp(((const fingerprint_file*)a)->path,((const fingerprint_file*)b)->path);}
 static int ignored_name(const char *name){return strcmp(name,"bin")==0||strcmp(name,".git")==0||strcmp(name,".hg")==0||strcmp(name,".svn")==0;}
 static void collect_files(const char *root,const char *relative,fingerprint_file **files,int *count,int *cap){
-    char dirpath[PATH_CAP*2];snprintf(dirpath,sizeof(dirpath),"%s%s%s",root,relative[0]?"/":"",relative);
+    size_t root_len=strlen(root);
+    int root_has_sep=root_len>0&&(root[root_len-1]=='/'||root[root_len-1]=='\\');
+    char dirpath[PATH_CAP*2];snprintf(dirpath,sizeof(dirpath),"%s%s%s",root,(relative[0]&&!root_has_sep)?"/":"",relative);
 #ifdef NS_WIN
-    char pattern[PATH_CAP*2];snprintf(pattern,sizeof(pattern),"%s\\*",dirpath);WIN32_FIND_DATAA d;HANDLE h=FindFirstFileA(pattern,&d);if(h==INVALID_HANDLE_VALUE)return;do{const char*n=d.cFileName;if(strcmp(n,".")==0||strcmp(n,"..")==0||ignored_name(n))continue;char rel[PATH_CAP];snprintf(rel,sizeof(rel),"%s%s%s",relative,relative[0]?"/":"",n);if(d.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)collect_files(root,rel,files,count,cap);else{struct stat st;char full[PATH_CAP*2];snprintf(full,sizeof(full),"%s/%s",root,rel);if(stat(full,&st)==0){if(*count==*cap){*cap=*cap?*cap*2:128;*files=realloc(*files,(size_t)*cap*sizeof(**files));}(*files)[*count]=(fingerprint_file){_strdup(rel),st.st_size,st.st_mtime};(*count)++;}}}while(FindNextFileA(h,&d));FindClose(h);
+    size_t dir_len=strlen(dirpath);
+    int dir_has_sep=dir_len>0&&(dirpath[dir_len-1]=='\\'||dirpath[dir_len-1]=='/');
+    char pattern[PATH_CAP*2+4];snprintf(pattern,sizeof(pattern),"%s%s*",dirpath,dir_has_sep?"":"\\");
+    WIN32_FIND_DATAA d;HANDLE h=FindFirstFileA(pattern,&d);if(h==INVALID_HANDLE_VALUE)return;
+    do{
+        const char*n=d.cFileName;if(strcmp(n,".")==0||strcmp(n,"..")==0||ignored_name(n))continue;
+        char rel[PATH_CAP];snprintf(rel,sizeof(rel),"%s%s%s",relative,relative[0]?"/":"",n);
+        if(d.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)collect_files(root,rel,files,count,cap);
+        else{
+            if(*count==*cap){*cap=*cap?*cap*2:128;*files=realloc(*files,(size_t)*cap*sizeof(**files));}
+            uint64_t size=((uint64_t)d.nFileSizeHigh<<32)|(uint64_t)d.nFileSizeLow;
+            uint64_t mtime=((uint64_t)d.ftLastWriteTime.dwHighDateTime<<32)|(uint64_t)d.ftLastWriteTime.dwLowDateTime;
+            (*files)[*count]=(fingerprint_file){_strdup(rel),size,mtime};(*count)++;
+        }
+    }while(FindNextFileA(h,&d));
+    FindClose(h);
 #else
-    DIR *dir=opendir(dirpath);if(!dir)return;struct dirent *d;while((d=readdir(dir))){const char*n=d->d_name;if(strcmp(n,".")==0||strcmp(n,"..")==0||ignored_name(n))continue;char rel[PATH_CAP];snprintf(rel,sizeof(rel),"%s%s%s",relative,relative[0]?"/":"",n);char full[PATH_CAP*2];snprintf(full,sizeof(full),"%s/%s",root,rel);struct stat st;if(stat(full,&st)!=0)continue;if(S_ISDIR(st.st_mode))collect_files(root,rel,files,count,cap);else if(S_ISREG(st.st_mode)){if(*count==*cap){*cap=*cap?*cap*2:128;*files=realloc(*files,(size_t)*cap*sizeof(**files));}long long mt=(long long)st.st_mtime*1000000000ll;
+    DIR *dir=opendir(dirpath);if(!dir)return;struct dirent *d;
+    while((d=readdir(dir))){
+        const char*n=d->d_name;if(strcmp(n,".")==0||strcmp(n,"..")==0||ignored_name(n))continue;
+        char rel[PATH_CAP];snprintf(rel,sizeof(rel),"%s%s%s",relative,relative[0]?"/":"",n);
+        char full[PATH_CAP*2];snprintf(full,sizeof(full),"%s%s%s",root,root_has_sep?"":"/",rel);
+        struct stat st;if(stat(full,&st)!=0)continue;
+        if(S_ISDIR(st.st_mode))collect_files(root,rel,files,count,cap);
+        else if(S_ISREG(st.st_mode)){
+            if(*count==*cap){*cap=*cap?*cap*2:128;*files=realloc(*files,(size_t)*cap*sizeof(**files));}
+            uint64_t mt=(uint64_t)st.st_mtime*1000000000ull;
 #if defined(__APPLE__)
-    mt+=(long long)st.st_mtimespec.tv_nsec;
+            mt+=(uint64_t)st.st_mtimespec.tv_nsec;
 #elif defined(__linux__)
-    mt+=(long long)st.st_mtim.tv_nsec;
+            mt+=(uint64_t)st.st_mtim.tv_nsec;
 #endif
-    (*files)[*count]=(fingerprint_file){strdup(rel),st.st_size,mt};(*count)++;}}closedir(dir);
+            (*files)[*count]=(fingerprint_file){strdup(rel),(uint64_t)st.st_size,mt};(*count)++;
+        }
+    }
+    closedir(dir);
 #endif
 }
 
 uint64_t wasm_dev_fingerprint(const char *root) { fingerprint_file *files=NULL;int count=0,cap=0;collect_files(root,"",&files,&count,&cap);qsort(files,(size_t)count,sizeof(*files),fingerprint_cmp);uint64_t h=1469598103934665603ull;for(int i=0;i<count;++i){for(const unsigned char*p=(unsigned char*)files[i].path;*p;++p){h^=*p;h*=1099511628211ull;}h^=(uint64_t)files[i].size;h*=1099511628211ull;h^=(uint64_t)files[i].mtime;h*=1099511628211ull;free(files[i].path);}free(files);return h; }
 
-int wasm_dev_rebuild(const char *root) {
-    const char *executable = getenv("NS_EXECUTABLE"); if (!executable || !*executable) return 0;
 #ifdef NS_WIN
-    char command[PATH_CAP*3];snprintf(command,sizeof(command),"\"%s\" build \"%s\"",executable,root);return system(command)==0;
+static int win_append_char(char *out, size_t cap, size_t *len, char c) {
+    if (*len + 1 >= cap) return 0;
+    out[(*len)++] = c;
+    out[*len] = '\0';
+    return 1;
+}
+
+static int win_append_str(char *out, size_t cap, size_t *len, const char *s) {
+    for (; *s; ++s) {
+        if (!win_append_char(out, cap, len, *s)) return 0;
+    }
+    return 1;
+}
+
+static int win_append_arg(char *out, size_t cap, size_t *len, const char *arg) {
+    if (!win_append_char(out, cap, len, '"')) return 0;
+    size_t bs = 0;
+    for (const char *p = arg; *p; ++p) {
+        if (*p == '\\') {
+            bs++;
+        } else if (*p == '"') {
+            for (size_t i = 0; i < bs * 2 + 1; ++i) {
+                if (!win_append_char(out, cap, len, '\\')) return 0;
+            }
+            if (!win_append_char(out, cap, len, '"')) return 0;
+            bs = 0;
+        } else {
+            for (size_t i = 0; i < bs; ++i) {
+                if (!win_append_char(out, cap, len, '\\')) return 0;
+            }
+            if (!win_append_char(out, cap, len, *p)) return 0;
+            bs = 0;
+        }
+    }
+    for (size_t i = 0; i < bs * 2; ++i) {
+        if (!win_append_char(out, cap, len, '\\')) return 0;
+    }
+    return win_append_char(out, cap, len, '"');
+}
+#endif
+
+int wasm_dev_rebuild(const char *root) {
+    const char *executable = getenv("NS_EXECUTABLE"); if (!executable || !*executable || !root) return 0;
+#ifdef NS_WIN
+    char command[32768];
+    size_t len = 0;
+    command[0] = '\0';
+    if (!win_append_arg(command, sizeof(command), &len, executable) ||
+        !win_append_str(command, sizeof(command), &len, " build ") ||
+        !win_append_arg(command, sizeof(command), &len, root)) {
+        return 0;
+    }
+    fflush(NULL);
+    STARTUPINFOA startup;
+    PROCESS_INFORMATION process;
+    ZeroMemory(&startup, sizeof(startup));
+    ZeroMemory(&process, sizeof(process));
+    startup.cb = sizeof(startup);
+    if (!CreateProcessA(executable, command, NULL, NULL, TRUE, 0, NULL, NULL, &startup, &process)) {
+        return 0;
+    }
+    DWORD wait_result = WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD exit_code = 1;
+    BOOL ok = (wait_result == WAIT_OBJECT_0) && GetExitCodeProcess(process.hProcess, &exit_code);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return ok && exit_code == 0;
 #else
     pid_t child=fork();if(child<0)return 0;if(child==0){execl(executable,executable,"build",root,(char*)NULL);_exit(127);}int status=0;while(waitpid(child,&status,0)<0&&errno==EINTR){}return WIFEXITED(status)&&WEXITSTATUS(status)==0;
 #endif
