@@ -6358,20 +6358,19 @@ static ns_bool ns_upgrade_download(const char *url, const char *dest, ns_bool sh
     char cmd[32768];
     size_t len = 0;
     cmd[0] = '\0';
-    if (ns_upgrade_win_append_str(cmd, sizeof(cmd), &len, "curl.exe -fsSL --retry 3 ") &&
+    if (ns_upgrade_win_append_str(cmd, sizeof(cmd), &len, "curl.exe -fsSL --ssl-no-revoke --retry 3 ") &&
         ns_upgrade_win_append_arg(cmd, sizeof(cmd), &len, url) &&
         ns_upgrade_win_append_str(cmd, sizeof(cmd), &len, " -o ") &&
         ns_upgrade_win_append_arg(cmd, sizeof(cmd), &len, dest)) {
-        i32 rc = ns_upgrade_win_run(cmd, false);
-        if (rc == 0) return true;
-        if (rc > 0) return false;
+        if (ns_upgrade_win_run(cmd, true) == 0) return true;
     }
     _putenv_s("NS_UPGRADE_URL", url);
     _putenv_s("NS_UPGRADE_OUT", dest);
     char ps[4096];
     snprintf(ps, sizeof(ps),
              "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "
-             "\"[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; "
+             "\"$ProgressPreference = 'SilentlyContinue'; "
+             "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; "
              "Invoke-WebRequest -UseBasicParsing $env:NS_UPGRADE_URL -OutFile $env:NS_UPGRADE_OUT\"");
     return ns_upgrade_win_run(ps, false) == 0;
 }
