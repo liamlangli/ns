@@ -2,6 +2,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,6 +10,7 @@
 #include <strings.h>
 #endif
 #include <sys/stat.h>
+#include <time.h>
 
 #ifdef NS_WIN
 #include <winsock2.h>
@@ -18,12 +20,17 @@ typedef int socklen_t;
 #define close_socket closesocket
 #define strcasecmp _stricmp
 #define strncasecmp _strnicmp
+#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#endif
 #else
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <signal.h>
+#include <sys/ioctl.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/types.h>
@@ -34,11 +41,42 @@ typedef int socklen_t;
 
 #define REQUEST_CAP 16384
 #define PATH_CAP 4096
+#define BUILD_OUTPUT_CAP 16384
+#define FRAME_CAP 32768
 static char request_buf[REQUEST_CAP];
 static char request_path[PATH_CAP];
 static char websocket_key[256];
 static int request_head;
 static int request_reload;
+static char last_build_output[BUILD_OUTPUT_CAP];
+static char last_build_kind[32];
+static char last_updated[16];
+static int last_rendered_status = -1;
+static int last_rendered_build = -1;
+static int non_tty_announced;
+#if !defined(NS_WIN) && defined(SIGWINCH)
+static volatile sig_atomic_t term_resized;
+static int sigwinch_installed;
+static void handle_sigwinch(int sig) {
+    (void)sig;
+    term_resized = 1;
+}
+static void ensure_sigwinch(void) {
+    if (sigwinch_installed) return;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = handle_sigwinch;
+    sa.sa_flags = SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGWINCH, &sa, NULL);
+    sigwinch_installed = 1;
+}
+#endif
+#ifdef NS_WIN
+static int vt_initialized;
+static int last_win_cols = -1;
+static int last_win_rows = -1;
+#endif
 
 static int socket_startup(void) {
 #ifdef NS_WIN
@@ -261,6 +299,34 @@ int wasm_dev_send_text(int fd, const char *text) {
 
 int wasm_dev_close(int fd) { return close_socket(fd); }
 
+int wasm_dev_client_alive(int fd) {
+    if (fd < 0) return 0;
+#ifndef NS_WIN
+    if (fd >= FD_SETSIZE) return 1;
+#endif
+    fd_set rfds;
+    FD_ZERO(&rfds);
+#ifdef NS_WIN
+    FD_SET((SOCKET)fd, &rfds);
+#else
+    FD_SET(fd, &rfds);
+#endif
+    struct timeval tv = {0, 0};
+    int ready = select(fd + 1, &rfds, NULL, NULL, &tv);
+    if (ready == 0) return 1;
+    if (ready < 0) {
+#ifndef NS_WIN
+        if (errno == EINTR) return 1;
+#endif
+        return 0;
+    }
+    unsigned char buf[64];
+    int n = (int)recv(fd, (char *)buf, sizeof(buf), 0);
+    if (n <= 0) return 0;
+    if ((buf[0] & 0x0f) == 0x08) return 0;
+    return 1;
+}
+
 typedef struct { char *path; uint64_t size; uint64_t mtime; } fingerprint_file;
 static int fingerprint_cmp(const void *a,const void *b){return strcmp(((const fingerprint_file*)a)->path,((const fingerprint_file*)b)->path);}
 static int ignored_name(const char *name){return strcmp(name,"bin")==0||strcmp(name,".git")==0||strcmp(name,".hg")==0||strcmp(name,".svn")==0;}
@@ -352,33 +418,345 @@ static int win_append_arg(char *out, size_t cap, size_t *len, const char *arg) {
 }
 #endif
 
+static void classify_build_output(void) {
+    last_build_kind[0] = '\0';
+    if (strstr(last_build_output, "wasm bundle")) {
+        snprintf(last_build_kind, sizeof(last_build_kind), "compiled");
+    } else if (strstr(last_build_output, "packaged")) {
+        snprintf(last_build_kind, sizeof(last_build_kind), "packaged");
+    } else if (strstr(last_build_output, "up to date")) {
+        snprintf(last_build_kind, sizeof(last_build_kind), "up to date");
+    }
+}
+
 int wasm_dev_rebuild(const char *root) {
+    last_build_output[0] = '\0';
+    last_build_kind[0] = '\0';
     const char *executable = getenv("NS_EXECUTABLE"); if (!executable || !*executable || !root) return 0;
+    const char *target = getenv("NS_WASM_TARGET");
+    int has_target = target && target[0] != '\0';
 #ifdef NS_WIN
     char command[32768];
     size_t len = 0;
     command[0] = '\0';
     if (!win_append_arg(command, sizeof(command), &len, executable) ||
         !win_append_str(command, sizeof(command), &len, " build ") ||
-        !win_append_arg(command, sizeof(command), &len, root)) {
+        !win_append_arg(command, sizeof(command), &len, has_target ? target : root)) {
         return 0;
     }
     fflush(NULL);
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = NULL;
+    sa.bInheritHandle = TRUE;
+    HANDLE read_pipe = NULL;
+    HANDLE write_pipe = NULL;
+    if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) {
+        return 0;
+    }
+    SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
     STARTUPINFOA startup;
     PROCESS_INFORMATION process;
     ZeroMemory(&startup, sizeof(startup));
     ZeroMemory(&process, sizeof(process));
     startup.cb = sizeof(startup);
-    if (!CreateProcessA(executable, command, NULL, NULL, TRUE, 0, NULL, NULL, &startup, &process)) {
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = write_pipe;
+    startup.hStdError = write_pipe;
+    if (!CreateProcessA(executable, command, NULL, NULL, TRUE, 0, NULL, has_target ? root : NULL, &startup, &process)) {
+        CloseHandle(read_pipe);
+        CloseHandle(write_pipe);
         return 0;
     }
+    CloseHandle(write_pipe);
+    size_t used = 0;
+    char tmp[2048];
+    DWORD read_n = 0;
+    while (ReadFile(read_pipe, tmp, sizeof(tmp), &read_n, NULL) && read_n > 0) {
+        if (used < BUILD_OUTPUT_CAP - 1) {
+            size_t copy = (size_t)read_n;
+            if (copy > (BUILD_OUTPUT_CAP - 1) - used) copy = (BUILD_OUTPUT_CAP - 1) - used;
+            memcpy(last_build_output + used, tmp, copy);
+            used += copy;
+            last_build_output[used] = '\0';
+        }
+    }
+    CloseHandle(read_pipe);
     DWORD wait_result = WaitForSingleObject(process.hProcess, INFINITE);
     DWORD exit_code = 1;
     BOOL ok = (wait_result == WAIT_OBJECT_0) && GetExitCodeProcess(process.hProcess, &exit_code);
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
+    classify_build_output();
     return ok && exit_code == 0;
 #else
-    pid_t child=fork();if(child<0)return 0;if(child==0){execl(executable,executable,"build",root,(char*)NULL);_exit(127);}int status=0;while(waitpid(child,&status,0)<0&&errno==EINTR){}return WIFEXITED(status)&&WEXITSTATUS(status)==0;
+    int pipefd[2];
+    if (pipe(pipefd) != 0) return 0;
+    fflush(NULL);
+    pid_t child = fork();
+    if (child < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return 0;
+    }
+    if (child == 0) {
+        close(pipefd[0]);
+        int devnull = open("/dev/null", O_RDONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            close(devnull);
+        }
+        dup2(pipefd[1], STDOUT_FILENO);
+        dup2(pipefd[1], STDERR_FILENO);
+        close(pipefd[1]);
+        if (has_target) {
+            if (chdir(root) == 0) {
+                execl(executable, executable, "build", target, (char *)NULL);
+            }
+        } else {
+            execl(executable, executable, "build", root, (char *)NULL);
+        }
+        _exit(127);
+    }
+    close(pipefd[1]);
+    size_t used = 0;
+    char tmp[2048];
+    for (;;) {
+        ssize_t n = read(pipefd[0], tmp, sizeof(tmp));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        if (used < BUILD_OUTPUT_CAP - 1) {
+            size_t copy = (size_t)n;
+            if (copy > (BUILD_OUTPUT_CAP - 1) - used) copy = (BUILD_OUTPUT_CAP - 1) - used;
+            memcpy(last_build_output + used, tmp, copy);
+            used += copy;
+            last_build_output[used] = '\0';
+        }
+    }
+    close(pipefd[0]);
+    int status = 0;
+    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    classify_build_output();
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 #endif
+}
+
+static int wasm_dev_is_tty(void) {
+    const char *forced = getenv("NS_WASM_TTY");
+    if (forced && forced[0] != '\0') {
+        return strcmp(forced, "0") != 0 && strcmp(forced, "false") != 0;
+    }
+#ifdef NS_WIN
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (out == INVALID_HANDLE_VALUE) return 0;
+    DWORD mode = 0;
+    return GetConsoleMode(out, &mode) != 0;
+#else
+    const char *term = getenv("TERM");
+    if (term && strcmp(term, "dumb") == 0) return 0;
+    return isatty(STDOUT_FILENO) != 0;
+#endif
+}
+
+static int wasm_dev_term_height(void) {
+#ifdef NS_WIN
+    CONSOLE_SCREEN_BUFFER_INFO csbi;
+    if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbi)) {
+        int h = csbi.srWindow.Bottom - csbi.srWindow.Top + 1;
+        if (h > 0) return h;
+    }
+    return 24;
+#else
+    struct winsize ws;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0) {
+        return (int)ws.ws_row;
+    }
+    return 24;
+#endif
+}
+
+int wasm_dev_resized(void) {
+#ifdef NS_WIN
+    if (!wasm_dev_is_tty()) return 0;
+    CONSOLE_SCREEN_BUFFER_INFO csbi;
+    if (!GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbi)) return 0;
+    int cols = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+    int rows = csbi.srWindow.Bottom - csbi.srWindow.Top + 1;
+    if (last_win_cols < 0) {
+        last_win_cols = cols;
+        last_win_rows = rows;
+        return 0;
+    }
+    if (cols != last_win_cols || rows != last_win_rows) {
+        last_win_cols = cols;
+        last_win_rows = rows;
+        return 1;
+    }
+    return 0;
+#else
+#ifdef SIGWINCH
+    if (term_resized) {
+        term_resized = 0;
+        return 1;
+    }
+#endif
+    return 0;
+#endif
+}
+
+static void frame_appendf(char *buf, size_t cap, size_t *len, const char *fmt, ...) {
+    if (*len >= cap) return;
+    va_list args;
+    va_start(args, fmt);
+    int n = vsnprintf(buf + *len, cap - *len, fmt, args);
+    va_end(args);
+    if (n <= 0) return;
+    if ((size_t)n >= cap - *len) {
+        *len = cap - 1;
+    } else {
+        *len += (size_t)n;
+    }
+}
+
+static const char *path_basename_fallback(const char *path) {
+    if (!path || !path[0]) return "wasm";
+    size_t n = strlen(path);
+    while (n > 1 && (path[n - 1] == '/' || path[n - 1] == '\\')) n--;
+    for (size_t i = n; i > 0; --i) {
+        if (path[i - 1] == '/' || path[i - 1] == '\\') return path + i;
+    }
+    return path;
+}
+
+static void update_timestamp(void) {
+    time_t now = time(NULL);
+    struct tm tm_now;
+#ifdef NS_WIN
+    if (localtime_s(&tm_now, &now) != 0) {
+        snprintf(last_updated, sizeof(last_updated), "00:00:00");
+        return;
+    }
+#else
+    if (!localtime_r(&now, &tm_now)) {
+        snprintf(last_updated, sizeof(last_updated), "00:00:00");
+        return;
+    }
+#endif
+    strftime(last_updated, sizeof(last_updated), "%H:%M:%S", &tm_now);
+}
+
+void wasm_dev_render(int port, int status, int build_count, int build_ms, int clients) {
+    if (!wasm_dev_is_tty()) {
+        if (!non_tty_announced) {
+            printf("ns wasm server: http://localhost:%d/\n", port);
+            fflush(stdout);
+            non_tty_announced = 1;
+        }
+        return;
+    }
+#ifdef NS_WIN
+    if (!vt_initialized) {
+        HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+        DWORD mode = 0;
+        if (out != INVALID_HANDLE_VALUE && GetConsoleMode(out, &mode)) {
+            SetConsoleMode(out, mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        }
+        vt_initialized = 1;
+    }
+#elif defined(SIGWINCH)
+    ensure_sigwinch();
+#endif
+    if (last_updated[0] == '\0' || status != last_rendered_status || build_count != last_rendered_build) {
+        update_timestamp();
+        last_rendered_status = status;
+        last_rendered_build = build_count;
+    }
+
+    const char *project_root = getenv("NS_WASM_ROOT");
+    const char *bundle_root = getenv("NS_WASM_BIN");
+    const char *name = getenv("NS_WASM_NAME");
+    const char *target_name = getenv("NS_WASM_TARGET");
+    if (!name || !name[0]) name = path_basename_fallback(project_root);
+    if (!project_root) project_root = "";
+    if (!bundle_root) bundle_root = "";
+
+    static char frame[FRAME_CAP];
+    size_t len = 0;
+    frame[0] = '\0';
+
+    frame_appendf(frame, sizeof(frame), &len, "\x1b[2J\x1b[3J\x1b[H");
+    frame_appendf(frame, sizeof(frame), &len, "\x1b[1;36mns wasm server: http://localhost:%d/\x1b[0m\n\n", port);
+    if (target_name && target_name[0] && strcmp(target_name, name) != 0) {
+        frame_appendf(frame, sizeof(frame), &len, "  target   %s (%s)\n", name, target_name);
+    } else {
+        frame_appendf(frame, sizeof(frame), &len, "  target   %s\n", name);
+    }
+
+    if (status == 0) {
+        if (build_count == 0) {
+            frame_appendf(frame, sizeof(frame), &len,
+                          "  status   \x1b[1;32mready\x1b[0m \x1b[0;90m(initial, %d ms, %s)\x1b[0m\n",
+                          build_ms, last_updated);
+        } else if (last_build_kind[0] != '\0') {
+            frame_appendf(frame, sizeof(frame), &len,
+                          "  status   \x1b[1;32mready\x1b[0m \x1b[0;90m(%s in %d ms, #%d, %s)\x1b[0m\n",
+                          last_build_kind, build_ms, build_count, last_updated);
+        } else {
+            frame_appendf(frame, sizeof(frame), &len,
+                          "  status   \x1b[1;32mready\x1b[0m \x1b[0;90m(rebuilt in %d ms, #%d, %s)\x1b[0m\n",
+                          build_ms, build_count, last_updated);
+        }
+    } else if (status == 1) {
+        frame_appendf(frame, sizeof(frame), &len,
+                      "  status   \x1b[1;33mbuilding...\x1b[0m \x1b[0;90m(#%d)\x1b[0m\n",
+                      build_count);
+    } else {
+        frame_appendf(frame, sizeof(frame), &len,
+                      "  status   \x1b[1;31merror\x1b[0m \x1b[0;90m(failed in %d ms, #%d, %s \xe2\x80\x94 serving last good bundle)\x1b[0m\n",
+                      build_ms, build_count, last_updated);
+    }
+
+    frame_appendf(frame, sizeof(frame), &len, "  clients  %d connected\n", clients);
+    frame_appendf(frame, sizeof(frame), &len, "  project  %s\n", project_root);
+    frame_appendf(frame, sizeof(frame), &len, "  bundle   %s\n", bundle_root);
+
+    if (status == 2 && last_build_output[0] != '\0') {
+        const char *end = last_build_output + strlen(last_build_output);
+        while (end > last_build_output &&
+               (end[-1] == '\n' || end[-1] == '\r' || end[-1] == ' ' || end[-1] == '\t')) {
+            end--;
+        }
+        if (end > last_build_output) {
+            int height = wasm_dev_term_height();
+            int max_lines = height > 13 ? height - 11 : 5;
+            int shown = 0;
+            int extra = 0;
+            frame_appendf(frame, sizeof(frame), &len, "\n\x1b[1;31mdiagnostics:\x1b[0m\n");
+            const char *p = last_build_output;
+            while (p < end) {
+                const char *nl = memchr(p, '\n', (size_t)(end - p));
+                const char *line_end = nl ? nl : end;
+                while (line_end > p && line_end[-1] == '\r') line_end--;
+                if (shown < max_lines) {
+                    frame_appendf(frame, sizeof(frame), &len, "  %.*s\n", (int)(line_end - p), p);
+                    shown++;
+                } else {
+                    extra++;
+                }
+                if (!nl) break;
+                p = nl + 1;
+            }
+            if (extra > 0) {
+                frame_appendf(frame, sizeof(frame), &len, "\x1b[0;90m  ... (%d more lines)\x1b[0m\n", extra);
+            }
+        }
+    }
+
+    frame_appendf(frame, sizeof(frame), &len, "\n\x1b[0;90mCtrl+C to stop\x1b[0m\n");
+    fwrite(frame, 1, len, stdout);
+    fflush(stdout);
 }

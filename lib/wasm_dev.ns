@@ -15,6 +15,13 @@ ref fn wasm_dev_send_text(fd: i32, text: str) i32
 ref fn wasm_dev_close(fd: i32) i32
 ref fn wasm_dev_fingerprint(root: str) u64
 ref fn wasm_dev_rebuild(root: str) bool
+ref fn wasm_dev_client_alive(fd: i32) bool
+ref fn wasm_dev_resized() bool
+ref fn wasm_dev_render(port: i32, status: i32, build_count: i32, build_ms: i32, clients: i32)
+
+lit WASM_DEV_READY = 0
+lit WASM_DEV_BUILDING = 1
+lit WASM_DEV_ERROR = 2
 
 fn wasm_dev_broadcast(clients: [i32], count: i32, text: str) i32 {
     let write = 0
@@ -30,23 +37,43 @@ fn wasm_dev_broadcast(clients: [i32], count: i32, text: str) i32 {
     return write
 }
 
+fn wasm_dev_prune_clients(clients: [i32], count: i32) i32 {
+    let write = 0
+    for i in 0 to count {
+        let client = clients[i]
+        if wasm_dev_client_alive(client) {
+            clients[write] = client
+            write = write + 1
+        } else {
+            wasm_dev_close(client)
+        }
+    }
+    return write
+}
+
 fn wasm_dev_serve() {
     let project_root = os_env("NS_WASM_ROOT")
     let output_root = os_env("NS_WASM_BIN")
     let requested_port = stof(os_env("NS_WASM_PORT")) as i32
+    let initial_ms = stof(os_env("NS_WASM_BUILD_MS")) as i32
     let listener = wasm_dev_listen(requested_port)
     if listener < 0 {
         print(`failed to bind localhost:{requested_port}\n`)
         return
     }
     let port = wasm_dev_bound_port(listener)
-    print(`ns wasm server: http://localhost:{port}/\n`)
 
     let clients = [i32](64)
     let client_count = 0
     let fingerprint = wasm_dev_fingerprint(project_root)
     let pending = false
     let changed_at: u64 = 0
+    let status = WASM_DEV_READY
+    let build_count = 0
+    let build_ms = initial_ms
+    let dirty = false
+
+    wasm_dev_render(port, status, build_count, build_ms, client_count)
 
     loop true {
         let client = wasm_dev_accept(listener)
@@ -56,6 +83,7 @@ fn wasm_dev_serve() {
                     if wasm_dev_upgrade(client) == 0 && client_count < 64 {
                         clients[client_count] = client
                         client_count = client_count + 1
+                        dirty = true
                     } else {
                         wasm_dev_close(client)
                     }
@@ -68,6 +96,12 @@ fn wasm_dev_serve() {
             }
         }
 
+        let next_count = wasm_dev_prune_clients(clients, client_count)
+        if next_count != client_count {
+            client_count = next_count
+            dirty = true
+        }
+
         let next_fingerprint = wasm_dev_fingerprint(project_root)
         if next_fingerprint != fingerprint {
             fingerprint = next_fingerprint
@@ -77,7 +111,12 @@ fn wasm_dev_serve() {
         if pending && os_time_ns() - changed_at >= (100000000 as u64) {
             pending = false
             let build_fingerprint = fingerprint
+            status = WASM_DEV_BUILDING
+            wasm_dev_render(port, status, build_count + 1, build_ms, client_count)
+            let build_start = os_time_ns()
             let build_ok = wasm_dev_rebuild(project_root)
+            build_ms = ((os_time_ns() - build_start) / (1000000 as u64)) as i32
+            build_count = build_count + 1
             let after_build = wasm_dev_fingerprint(project_root)
             if after_build != build_fingerprint {
                 // An edit landed while the synchronous compiler was running.
@@ -87,10 +126,21 @@ fn wasm_dev_serve() {
                 pending = true
                 changed_at = os_time_ns()
             } else if build_ok {
+                status = WASM_DEV_READY
                 client_count = wasm_dev_broadcast(clients, client_count, "{\"type\":\"reload\"}")
+                dirty = true
             } else {
+                status = WASM_DEV_ERROR
                 client_count = wasm_dev_broadcast(clients, client_count, "{\"type\":\"build-error\"}")
+                dirty = true
             }
+        }
+        if wasm_dev_resized() {
+            dirty = true
+        }
+        if dirty {
+            wasm_dev_render(port, status, build_count, build_ms, client_count)
+            dirty = false
         }
         sleep(10)
     }

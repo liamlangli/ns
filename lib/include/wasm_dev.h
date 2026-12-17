@@ -14,5 +14,8 @@ int wasm_dev_send_text(int fd, const char *text);
 int wasm_dev_close(int fd);
 uint64_t wasm_dev_fingerprint(const char *root);
 int wasm_dev_rebuild(const char *root);
+int wasm_dev_client_alive(int fd);
+int wasm_dev_resized(void);
+void wasm_dev_render(int port, int status, int build_count, int build_ms, int clients);
 
 #endif
