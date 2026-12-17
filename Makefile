@@ -144,7 +144,7 @@ NS_AGENTS_HEADER = $(NS_BINDIR)/ns_agents_md.h
 NS_VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null)
 NS_VERSION_HEADER = $(NS_BINDIR)/ns_version.h
 ifeq ($(filter clean,$(MAKECMDGOALS)),)
-_NS_VER_SYNC := $(shell mkdir -p $(NS_BINDIR) && printf '\#define NS_VERSION_STRING "%s"\n' "$(NS_VERSION)" > $(NS_VERSION_HEADER).tmp && if cmp -s $(NS_VERSION_HEADER).tmp $(NS_VERSION_HEADER) 2>/dev/null; then rm -f $(NS_VERSION_HEADER).tmp; else mv -f $(NS_VERSION_HEADER).tmp $(NS_VERSION_HEADER); fi)
+_NS_VER_SYNC := $(shell mkdir -p $(NS_BINDIR) && printf '\043define NS_VERSION_STRING "%s"\n' "$(NS_VERSION)" > $(NS_VERSION_HEADER).tmp && if cmp -s $(NS_VERSION_HEADER).tmp $(NS_VERSION_HEADER) 2>/dev/null; then rm -f $(NS_VERSION_HEADER).tmp; else mv -f $(NS_VERSION_HEADER).tmp $(NS_VERSION_HEADER); fi)
 endif
 NS_NATIVE_RT_OBJ = $(NS_BINDIR)/ns_native_rt.o
 NS_INC += -I$(NS_BINDIR)
