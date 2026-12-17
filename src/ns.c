@@ -6608,22 +6608,45 @@ void ns_exec_run(ns_str argument, i32 port, ns_bool port_set, ns_bool honor_link
 #else
         setvbuf(stdout, ns_null, _IOLBF, 0);
 #endif
+        f64 build_start_ms = ns_profile_now_ms();
         ns_exec_build_target(scope, ns_str_null, NS_BUILD_AUTO, false, target_name);
+        i32 initial_ms = (i32)(ns_profile_now_ms() - build_start_ms);
+        if (initial_ms < 0) initial_ms = 0;
         // Serve the bundle of the target that was just built, which is its own
         // directory below bin/ whenever the manifest declares targets.
         ns_str output_root = ns_build_output_root(scope, selection.target_name);
         ns_str executable = ns_project_current_executable();
         char port_text[16];
+        char name_text[256];
+        char target_text[256];
+        char build_ms_text[32];
         snprintf(port_text, sizeof(port_text), "%d", port_set ? port : NS_WASM_DEFAULT_PORT);
+        if (selection.name.data != ns_null && selection.name.len > 0) {
+            snprintf(name_text, sizeof(name_text), "%.*s", selection.name.len, selection.name.data);
+        } else {
+            name_text[0] = '\0';
+        }
+        if (selection.target_name.data != ns_null && selection.target_name.len > 0) {
+            snprintf(target_text, sizeof(target_text), "%.*s", selection.target_name.len, selection.target_name.data);
+        } else {
+            target_text[0] = '\0';
+        }
+        snprintf(build_ms_text, sizeof(build_ms_text), "%d", initial_ms);
 #if defined(_WIN32)
         _putenv_s("NS_WASM_ROOT", scope.data);
         _putenv_s("NS_WASM_BIN", output_root.data);
         _putenv_s("NS_WASM_PORT", port_text);
+        _putenv_s("NS_WASM_NAME", name_text);
+        _putenv_s("NS_WASM_TARGET", target_text);
+        _putenv_s("NS_WASM_BUILD_MS", build_ms_text);
         _putenv_s("NS_EXECUTABLE", executable.data);
 #else
         setenv("NS_WASM_ROOT", scope.data, 1);
         setenv("NS_WASM_BIN", output_root.data, 1);
         setenv("NS_WASM_PORT", port_text, 1);
+        setenv("NS_WASM_NAME", name_text, 1);
+        setenv("NS_WASM_TARGET", target_text, 1);
+        setenv("NS_WASM_BUILD_MS", build_ms_text, 1);
         setenv("NS_EXECUTABLE", executable.data, 1);
 #endif
         ns_return_value served = ns_eval(&vm,

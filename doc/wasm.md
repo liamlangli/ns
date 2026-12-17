@@ -102,10 +102,13 @@ with vertex reflection in the `ns.shaders` custom section.
 
 `ns run [path] --port <n>` builds first, binds only to localhost, and serves the
 bundle without opening a browser. The default port is 9001; port 0 asks the OS
-for a free port and prints the selected URL. Responses use `Cache-Control:
-no-store`; `.wasm` is served as `application/wasm`, `.wasm.map` as
-`application/json`; GET, HEAD, and traversal
-rejection are handled explicitly.
+for a free port and prints the selected URL. On an interactive terminal, the
+server captures rebuild output and clears and refreshes its status view in place
+(showing the URL, target, build status and timing, connected clients, paths, and
+recent diagnostics on build failure) instead of appending continuous build logs.
+Responses use `Cache-Control: no-store`; `.wasm` is served as `application/wasm`,
+`.wasm.map` as `application/json`; GET, HEAD, and traversal rejection are
+handled explicitly.
 
 The installed `wasm_dev.ns` module owns the accept loop, project fingerprint,
 100 ms change debounce, rebuild scheduling, WebSocket client list, and reload

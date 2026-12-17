@@ -242,7 +242,8 @@ const rawRequest = (port, request) => new Promise((resolve, reject) => {
 
 (async () => {
   try {
-    const match = await deadline(() => output.match(/ns wasm server: http:\/\/localhost:(\d+)\//));
+    const match = await deadline(() => output.match(/ns wasm server: http:\/\/localhost:(\d+)\/\n/));
+    const afterAnnounceLen = output.length;
     const port = Number(match[1]), base = `http://localhost:${port}`;
     const wasmPath = path.join(root, 'bin', 'wasm-e2e.wasm');
     const mapPath = `${wasmPath}.map`;
@@ -311,6 +312,78 @@ const rawRequest = (port, request) => new Promise((resolve, reject) => {
     assert.strictEqual(await (await fetch(base + '/assets/fixture.txt')).text(), 'edited payload');
     socket.close();
     socket2.close();
+    assert.strictEqual(output.length, afterAnnounceLen,
+      'non-TTY rebuilds must not append to stdout/stderr');
+
+    // Verify clear-and-refresh status UI in TTY mode.
+    const ttyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-wasm-tty-'));
+    const ttySource = 'fn main() i32 { return 0 }\n';
+    fs.writeFileSync(path.join(ttyRoot, 'ns.mod'),
+      'schema = "ns.mod/v2"\nname = "wasm-tty"\ntype = "app"\ntarget = "wasm"\nsource = "."\nentry = "main.ns"\n');
+    fs.writeFileSync(path.join(ttyRoot, 'main.ns'), ttySource);
+    const ttyChild = spawn(ns, ['run', '--port', '0'], {
+      cwd: ttyRoot,
+      env: { ...process.env, NS_WASM_TTY: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let ttyOut = '';
+    ttyChild.stdout.on('data', d => { ttyOut += d; });
+    ttyChild.stderr.on('data', d => { ttyOut += d; });
+    const CLEAR = '\x1b[2J\x1b[3J\x1b[H';
+    const ttyFrames = () => ttyOut.split(CLEAR).slice(1);
+    const stripAnsi = s => s.replace(/\x1b\[[0-9;]*m/g, '');
+    try {
+      const ttyMatch = await deadline(() => {
+        const frames = ttyFrames();
+        if (frames.length === 0) return null;
+        const plain = stripAnsi(frames[0]);
+        if (!plain.includes('ready') || !plain.includes('0 connected')) return null;
+        return plain.match(/ns wasm server: http:\/\/localhost:(\d+)\//);
+      });
+      const ttyPort = Number(ttyMatch[1]);
+      const ttySocket = new WebSocket(`ws://localhost:${ttyPort}/__ns/reload`);
+      await new Promise((resolve, reject) => { ttySocket.onopen = resolve; ttySocket.onerror = reject; });
+      await deadline(() => {
+        const frames = ttyFrames();
+        return frames.length > 0 && stripAnsi(frames[frames.length - 1]).includes('1 connected');
+      });
+      const ttyMessages = [];
+      ttySocket.onmessage = event => ttyMessages.push(JSON.parse(event.data).type);
+
+      ttySocket.close();
+      await deadline(() => {
+        const frames = ttyFrames();
+        return frames.length > 0 && stripAnsi(frames[frames.length - 1]).includes('0 connected');
+      });
+
+      const ttySocket2 = new WebSocket(`ws://localhost:${ttyPort}/__ns/reload`);
+      await new Promise((resolve, reject) => { ttySocket2.onopen = resolve; ttySocket2.onerror = reject; });
+      ttySocket2.onmessage = event => ttyMessages.push(JSON.parse(event.data).type);
+
+      fs.writeFileSync(path.join(ttyRoot, 'main.ns'), 'fn main() { let broken = }\n');
+      await deadline(() => ttyMessages.includes('build-error'));
+      await deadline(() => {
+        const frames = ttyFrames();
+        if (frames.length === 0) return false;
+        const plain = stripAnsi(frames[frames.length - 1]);
+        return plain.includes('error') && plain.includes('diagnostics:') && plain.includes('syntax error');
+      });
+      ttyMessages.length = 0;
+
+      fs.writeFileSync(path.join(ttyRoot, 'main.ns'), ttySource);
+      await deadline(() => ttyMessages.includes('reload'));
+      await deadline(() => {
+        const frames = ttyFrames();
+        if (frames.length === 0) return false;
+        const plain = stripAnsi(frames[frames.length - 1]);
+        return plain.includes('ready') && !plain.includes('diagnostics:') && !plain.includes('syntax error');
+      });
+      ttySocket2.close();
+    } finally {
+      ttyChild.kill('SIGTERM');
+      fs.rmSync(ttyRoot, { recursive: true, force: true });
+    }
+
     console.log('PASS: relocated/browser bundles, shader metadata, assets, loopback HTTP, RFC WebSocket handshake, multi-client reload, packaged-asset refresh without a recompile, last-good preservation, and recovery.');
   } finally {
     child.kill('SIGTERM');
