@@ -117,8 +117,6 @@ fn file_popup_draw(r: ref ui_renderer, v: ref view) {
     let row = file_popup_row()
     let y = g_file_popup_y
     let height = row * ((6 - file_popup_first()) as f64)
-    // Keep file names and bright image pixels from showing through the labels.
-    ui_fill_round_rect(r, x, y, FILE_POPUP_W, height, 3.0, col_editor_bg(), 0.0)
     lens_draw_menu_popup(r, x, y, FILE_POPUP_W, height)
     for action in file_popup_first() to 6 {
         if !lens_mobile() && raw_hit(v, x, y, FILE_POPUP_W, row) {
