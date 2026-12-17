@@ -6603,7 +6603,11 @@ void ns_exec_run(ns_str argument, i32 port, ns_bool port_set, ns_bool honor_link
                 target.len, target.data);
     }
     if (ns_str_equals(target, ns_str_cstr("wasm"))) {
+#if defined(_WIN32)
+        setvbuf(stdout, ns_null, _IONBF, 0);
+#else
         setvbuf(stdout, ns_null, _IOLBF, 0);
+#endif
         ns_exec_build_target(scope, ns_str_null, NS_BUILD_AUTO, false, target_name);
         // Serve the bundle of the target that was just built, which is its own
         // directory below bin/ whenever the manifest declares targets.
