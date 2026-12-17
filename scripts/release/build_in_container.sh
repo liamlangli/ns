@@ -6,6 +6,7 @@
 set -eu
 target=${1:?target}
 cd /work/src
+jobs=$(nproc 2>/dev/null || echo 4)
 
 case "$target" in
 linux)
@@ -15,16 +16,18 @@ linux)
     shaderc='-Wl,--start-group -l:libshaderc_combined.a -l:libglslang.a -l:libMachineIndependent.a'
     shaderc="$shaderc -l:libGenericCodeGen.a -l:libOSDependent.a -l:libOGLCompiler.a -l:libHLSL.a"
     shaderc="$shaderc -l:libSPIRV.a -l:libSPIRV-Tools-opt.a -l:libSPIRV-Tools.a -Wl,--end-group -lstdc++ -lpthread"
-    make NS_DEBUG=0 install NS_HOME=/work/home "NS_SHADERC_LIB=$shaderc"
+    make -j"$jobs" NS_DEBUG=0 install NS_HOME=/work/home "NS_SHADERC_LIB=$shaderc"
     ;;
 windows)
-    make OS=Windows NS_DEBUG=0 install NS_HOME=/work/home
+    make -j"$jobs" OS=Windows NS_DEBUG=0 install NS_HOME=/work/home
     root=/work/home/.ns
     # Smoke test the result the way a user would start it, without the
     # builder's /ucrt64 on the DLL search path.
     export WINEPATH=
     ns="$root/bin/ns.exe"
-    cd "$(mktemp -d)"
+    smoke_tmp=$(mktemp -d)
+    cd "$smoke_tmp"
+    wineserver -p=30 >/dev/null 2>&1 || true
     # Minimal Wine prefixes can lack the WIC factory registration.
     wine regsvr32 /s windowscodecs.dll
     wine "$ns" create smoke >/dev/null
@@ -53,9 +56,19 @@ NS
     wine "$ns" build
     wine "$ns" run --port 18765 &
     server=$!
-    curl -fs --retry 5 --retry-connrefused --max-time 10 http://127.0.0.1:18765/ -o index.html || { echo "Wasm server did not respond" >&2; exit 1; }
-    test -s index.html
-    kill "$server"
+    i=0
+    while [ "$i" -lt 100 ]; do
+        if curl -fs --max-time 2 http://127.0.0.1:18765/ -o index.html 2>/dev/null; then
+            break
+        fi
+        i=$((i + 1))
+        sleep 0.1
+    done
+    test -s index.html || { echo "Wasm server did not respond" >&2; kill "$server" 2>/dev/null || true; wineserver -k 2>/dev/null || true; exit 1; }
+    kill "$server" 2>/dev/null || true
+    wait "$server" 2>/dev/null || true
+    wineserver -k 2>/dev/null || true
+    rm -rf "$smoke_tmp"
     ;;
 *)
     echo "build_in_container: unknown target $target" >&2

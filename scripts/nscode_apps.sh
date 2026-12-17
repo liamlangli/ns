@@ -25,6 +25,9 @@ install) bindir=$dest/bin ;;
 *) echo "nscode_apps: unknown mode $mode" >&2; exit 2 ;;
 esac
 mkdir -p "$bindir"
+if [ "$mode" = install ] && [ -n "$appdir" ]; then
+    mkdir -p "$appdir"
+fi
 
 manifest_name() {
     sed -n 's/^name[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | head -n 1
@@ -39,55 +42,27 @@ replace() {
     mv "$2.new" "$2"
 }
 
-for manifest in "$repo"/nscode/*/ns.mod; do
-    [ -f "$manifest" ] || continue
-    project=$(dirname "$manifest")
-    dir=$(basename "$project")
-    # ns_cap requires the Apple camera and room-tracking runtime.
-    if [ "$dir" = ns_cap ] && [ "$(uname -s)" != Darwin ]; then continue; fi
-    name=$(manifest_name "$manifest")
-    [ -n "$name" ] || name=$dir
-    if [ -f "$project/$name" ] && [ -x "$project/$name" ]; then
-        replace "$project/$name" "$bindir/$name"
+hash_tool() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$@"
     else
-        printf '  BUILD   nscode/%s\n' "$dir"
-        "$ns" build "$project" >/dev/null
-        found=0
-        # A named manifest target owns bin/<target>/.
-        for artifact in "$project/bin/$name/$name.app" "$project/bin/$name/$name.AppImage" "$project/bin/$name/$name" \
-                        "$project/bin/$name.app" "$project/bin/$name.AppImage" "$project/bin/$name"; do
-            # bin/<name> may instead be a directory the app keeps state in.
-            if [ -d "$artifact" ] && [ "${artifact%.app}" = "$artifact" ]; then
-                continue
-            fi
-            if [ -e "$artifact" ]; then
-                base=$(basename "$artifact")
-                if [ "$mode" = install ]; then
-                    case "$base" in
-                    *.app)
-                        rm -rf "$bindir/$base"
-                        if [ -n "$appdir" ]; then
-                            mkdir -p "$appdir"
-                            replace "$artifact" "$appdir/$base"
-                            printf '  INSTALL %s/%s\n' "$appdir" "$base"
-                        fi
-                        ;;
-                    *)
-                        replace "$artifact" "$bindir/$base"
-                        ;;
-                    esac
-                else
-                    replace "$artifact" "$bindir/$base"
-                fi
-                found=1
-                break
-            fi
-        done
-        if [ "$found" -eq 0 ]; then
-            echo "nscode_apps: nscode/$dir built no bin/$name app" >&2
-            exit 1
-        fi
+        shasum -a 256 "$@"
     fi
+}
+
+ns_bindir=$(dirname "$ns")
+runtime_stamp=$(
+    {
+        for f in "$ns_bindir"/ns_native_rt.o "$ns_bindir"/ns-appimage-runtime \
+                 "$ns_bindir"/*.dylib "$ns_bindir"/*.so "$ns_bindir"/lib*.a; do
+            [ -f "$f" ] && hash_tool "$f"
+        done
+    } | LC_ALL=C sort | hash_tool | awk '{print $1}'
+)
+
+copy_share() {
+    project=$1
+    dir=$2
     if [ "$mode" = install ]; then
         # The source too, for `ns <word>` on a host without the compiled app
         # and for tools that locate their project (ns_tex).
@@ -96,4 +71,105 @@ for manifest in "$repo"/nscode/*/ns.mod; do
         mkdir -p "$share"
         (cd "$project" && tar -cf - --exclude ./bin --exclude ./test .) | (cd "$share" && tar -xf -)
     fi
+}
+
+build_one() {
+    project=$1
+    dir=$2
+    name=$3
+    printf '  BUILD   nscode/%s\n' "$dir"
+    stamp_file=$project/bin/.ns-runtime-stamp
+    old_stamp=
+    if [ -f "$stamp_file" ]; then
+        old_stamp=$(cat "$stamp_file" 2>/dev/null || true)
+    fi
+    if [ "$old_stamp" != "$runtime_stamp" ]; then
+        "$ns" build --force "$project" >/dev/null
+    else
+        "$ns" build "$project" >/dev/null
+    fi
+    mkdir -p "$project/bin"
+    printf '%s\n' "$runtime_stamp" > "$stamp_file"
+    found=0
+    # A named manifest target owns bin/<target>/.
+    for artifact in "$project/bin/$name/$name.app" "$project/bin/$name/$name.AppImage" "$project/bin/$name/$name" \
+                    "$project/bin/$name.app" "$project/bin/$name.AppImage" "$project/bin/$name"; do
+        # bin/<name> may instead be a directory the app keeps state in.
+        if [ -d "$artifact" ] && [ "${artifact%.app}" = "$artifact" ]; then
+            continue
+        fi
+        if [ -e "$artifact" ]; then
+            base=$(basename "$artifact")
+            if [ "$mode" = install ]; then
+                case "$base" in
+                *.app)
+                    rm -rf "$bindir/$base"
+                    if [ -n "$appdir" ]; then
+                        replace "$artifact" "$appdir/$base"
+                        printf '  INSTALL %s/%s\n' "$appdir" "$base"
+                    fi
+                    ;;
+                *)
+                    replace "$artifact" "$bindir/$base"
+                    ;;
+                esac
+            else
+                replace "$artifact" "$bindir/$base"
+            fi
+            found=1
+            break
+        fi
+    done
+    if [ "$found" -eq 0 ]; then
+        echo "nscode_apps: nscode/$dir built no bin/$name app" >&2
+        exit 1
+    fi
+    copy_share "$project" "$dir"
+}
+
+# Pass 1: launcher-only tools (such as ns_tex) must land beside $ns before
+# compiled apps invoke them.
+for manifest in "$repo"/nscode/*/ns.mod; do
+    [ -f "$manifest" ] || continue
+    project=$(dirname "$manifest")
+    dir=$(basename "$project")
+    if [ "$dir" = ns_cap ] && [ "$(uname -s)" != Darwin ]; then continue; fi
+    name=$(manifest_name "$manifest")
+    [ -n "$name" ] || name=$dir
+    if [ -f "$project/$name" ] && [ -x "$project/$name" ]; then
+        replace "$project/$name" "$bindir/$name"
+        copy_share "$project" "$dir"
+    fi
 done
+
+# Pass 2: build all compiled apps concurrently, replaying logs in order.
+logdir=$(mktemp -d "${TMPDIR:-/tmp}/nscode_apps.XXXXXX")
+trap 'rm -rf "$logdir"' EXIT
+pids=
+logs=
+for manifest in "$repo"/nscode/*/ns.mod; do
+    [ -f "$manifest" ] || continue
+    project=$(dirname "$manifest")
+    dir=$(basename "$project")
+    if [ "$dir" = ns_cap ] && [ "$(uname -s)" != Darwin ]; then continue; fi
+    name=$(manifest_name "$manifest")
+    [ -n "$name" ] || name=$dir
+    if [ -f "$project/$name" ] && [ -x "$project/$name" ]; then
+        continue
+    fi
+    logfile="$logdir/$dir.log"
+    build_one "$project" "$dir" "$name" >"$logfile" 2>&1 &
+    pids="$pids $!"
+    logs="$logs $logfile"
+done
+
+failed=0
+for pid in $pids; do
+    if ! wait "$pid"; then
+        failed=1
+    fi
+done
+for logfile in $logs; do
+    [ -f "$logfile" ] && cat "$logfile"
+done
+exit "$failed"

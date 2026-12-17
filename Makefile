@@ -1,5 +1,8 @@
 # FLAGS
-MAKEFLAGS += --no-print-directory -j
+MAKEFLAGS += --no-print-directory
+ifeq ($(findstring -j,$(MAKEFLAGS))$(findstring --jobserver,$(MAKEFLAGS)),)
+MAKEFLAGS += -j
+endif
 .DEFAULT_GOAL := all
 
 # PLATFORNM
@@ -208,13 +211,13 @@ NS_EMBED_RUNTIME_SRCS = src/ns_fmt.c \
 # module and native-source lists live in its main(). It needs the interpreter
 # plus the os/term feature dylibs it reads and writes files through.
 .PHONY: regen-embedded-ffi
-regen-embedded-ffi: $(TARGET) $(NS_BINDIR)/os$(NS_DYLIB_SUFFIX) $(NS_BINDIR)/term$(NS_DYLIB_SUFFIX)
+regen-embedded-ffi: $(TARGET)$(NS_SUFFIX) $(NS_BINDIR)/os$(NS_DYLIB_SUFFIX) $(NS_BINDIR)/term$(NS_DYLIB_SUFFIX)
 	$(TARGET)$(NS_SUFFIX) run tools/gen_embedded_ffi.ns
 
 # Fail when src/ns_embedded_ffi.c is stale against lib/*.ns or the native
 # sources: regenerate it, compare with the checked-in file, then restore it.
 .PHONY: check-embedded-ffi
-check-embedded-ffi: $(TARGET) $(NS_BINDIR)/os$(NS_DYLIB_SUFFIX) $(NS_BINDIR)/term$(NS_DYLIB_SUFFIX)
+check-embedded-ffi: $(TARGET)$(NS_SUFFIX) $(NS_BINDIR)/os$(NS_DYLIB_SUFFIX) $(NS_BINDIR)/term$(NS_DYLIB_SUFFIX)
 	$(Q)cp src/ns_embedded_ffi.c $(NS_BINDIR)/ns_embedded_ffi.c.checked
 	$(Q)$(TARGET)$(NS_SUFFIX) run tools/gen_embedded_ffi.ns > /dev/null
 	$(Q)if cmp -s $(NS_BINDIR)/ns_embedded_ffi.c.checked src/ns_embedded_ffi.c; then \
@@ -296,13 +299,13 @@ NS_ALL_APPS =
 endif
 
 ifeq ($(NS_OS), $(NS_DARWIN))
-all: $(NS_DIRS) $(TARGET) $(NS_LIB) std $(NS_ALL_APPS)
+all: $(NS_DIRS) $(TARGET)$(NS_SUFFIX) $(NS_LIB) std $(NS_ALL_APPS)
 # Only the profiler viewer is needed by the test suite; other apps stay on
 # `make apps` / `make install`.
 test: test-viewer
 
 .PHONY: test-viewer
-test-viewer: $(TARGET) std
+test-viewer: $(TARGET)$(NS_SUFFIX) std
 	$(Q)$(TARGET)$(NS_SUFFIX) build nscode/ns_profiler
 
 # Embedded libgit2/libssh2 checks: builds the pinned dependencies into
@@ -312,10 +315,10 @@ test-viewer: $(TARGET) std
 test-embedded:
 	sh scripts/test_embedded_git.sh
 else ifeq ($(NS_OS), $(NS_LINUX))
-all: $(NS_DIRS) $(TARGET) $(NS_LIB) std $(NS_APPIMAGE_RUNTIME)
+all: $(NS_DIRS) $(TARGET)$(NS_SUFFIX) $(NS_LIB) std $(NS_APPIMAGE_RUNTIME)
 test: $(NS_APPIMAGE_RUNTIME)
 else
-all: $(NS_DIRS) $(TARGET) $(NS_LIB) std
+all: $(NS_DIRS) $(TARGET)$(NS_SUFFIX) $(NS_LIB) std
 endif
 
 all:
@@ -325,12 +328,12 @@ all:
 # Every nscode project with an ns.mod is an app: `make` builds each one beside
 # bin/ns and `make install` installs it, so `ns <word>` (`ns lens`, `ns tex`)
 # finds it as ns_<word> or <word> (scripts/nscode_apps.sh).
-apps: $(TARGET) std
+apps: $(TARGET)$(NS_SUFFIX) std
 	$(Q)sh scripts/nscode_apps.sh build $(CURDIR)/$(TARGET)$(NS_SUFFIX) $(CURDIR)/$(NS_BINDIR)
 
 # `ns build` has no Windows executable output and `ns <word>` no Windows lookup
 # yet, so a Windows install has no app to install.
-install-apps: $(TARGET) std
+install-apps: $(TARGET)$(NS_SUFFIX) std
 ifneq ($(NS_OS), $(NS_WIN))
 	$(Q)sh scripts/nscode_apps.sh install $(CURDIR)/$(TARGET)$(NS_SUFFIX) $(NS_INSTALL_ROOT) "$(NS_APP_INSTALL_DIR)"
 endif
@@ -348,8 +351,12 @@ $(NS_AGENTS_HEADER): AGENTS.md | $(NS_DIRS)
 $(NS_ENTRY_OBJ): $(NS_ENTRY) $(NS_HEADERS) $(NS_AGENTS_HEADER) | $(NS_DIRS)
 	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c $< -o $@ $(NS_INC) $(NS_CFLAGS)
 
-$(TARGET): $(NS_LIB_OBJS) $(NS_ENTRY_OBJ) $(NS_NATIVE_RT_OBJ) $(NS_HOST_ZLIB_OBJS) | $(NS_BINDIR)
-	$(Q)$(call ns_step,LINK,$@,show) $(NS_LD) $(NS_LIB_OBJS) $(NS_ENTRY_OBJ) $(NS_HOST_ZLIB_OBJS) -o $(TARGET)$(NS_SUFFIX) $(NS_LDFLAGS)
+$(TARGET)$(NS_SUFFIX): $(NS_LIB_OBJS) $(NS_ENTRY_OBJ) $(NS_NATIVE_RT_OBJ) $(NS_HOST_ZLIB_OBJS) | $(NS_BINDIR)
+	$(Q)$(call ns_step,LINK,$@,show) $(NS_LD) $(NS_LIB_OBJS) $(NS_ENTRY_OBJ) $(NS_HOST_ZLIB_OBJS) -o $@ $(NS_LDFLAGS)
+ifneq ($(NS_SUFFIX),)
+.PHONY: $(TARGET)
+$(TARGET): $(TARGET)$(NS_SUFFIX)
+endif
 
 $(NS_APPIMAGE_RUNTIME): src/ns_appimage_runtime.c $(NS_HOST_ZLIB_OBJS) | $(NS_BINDIR)
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) -O2 $(NS_WARN_CFLAGS) $(NS_HOST_ZLIB_CFLAGS) $< $(NS_HOST_ZLIB_OBJS) -o $@
@@ -361,7 +368,7 @@ $(NS_LIB_OBJS): $(NS_BINDIR)/%.o : %.c $(NS_HEADERS) | $(NS_DIRS)
 	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c $< -o $@ $(NS_INC) $(NS_CFLAGS)
 
 run: all
-	$(TARGET)
+	$(TARGET)$(NS_SUFFIX)
 
 # Generated output lives in bin/, except bin/ns_lens: a running ns_lens keeps
 # rewriting the state of the project it has open there (panel layout, ignore
@@ -403,7 +410,7 @@ $(NS_TEST_TARGETS): $(NS_BINDIR)/%: test/%.c $(NS_HEADERS) $(NS_LIB)
 .PHONY: test
 # `make test` may run without `make all`. Depend on `std` so every native
 # module the .ns suites load (io, compress, os, gpu, ...) is built first.
-test: $(NS_TEST_TARGETS) $(TARGET) std
+test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	$(NS_BINDIR)/ns_debug_test
 	$(NS_BINDIR)/ns_json_test
 	$(NS_BINDIR)/ns_expr_test
@@ -539,7 +546,7 @@ endif
 .PHONY: publish
 publish:
 	@command -v container >/dev/null 2>&1 || { echo "publish: Apple's container tool is required (github.com/apple/container)" >&2; exit 1; }
-	@container system start >/dev/null
+	@container system status >/dev/null 2>&1 || container system start >/dev/null
 	sh scripts/release.sh $(RELEASE_ARGS)
 
 install: all
