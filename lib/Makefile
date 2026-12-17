@@ -1,4 +1,5 @@
 NS_LIB_INC = $(NS_INC) -Ilib/include
+NS_LIB_HEADERS = $(wildcard lib/include/*.h)
 
 NS_ZLIB_DIR = third_party/zlib
 NS_ZLIB_INC = -I$(NS_ZLIB_DIR)
@@ -63,10 +64,10 @@ NS_AUDIO_DYLIB_DEPS ?= $(NS_DYLIB_DEPS)
 NS_STORAGE_DYLIB_DEPS ?= $(NS_DYLIB_DEPS) -lsqlite3
 
 # Position-independent compile rules for the C and Objective-C feature sources.
-$(NS_BINDIR)/lib/%.o: lib/src/%.c
+$(NS_BINDIR)/lib/%.o: lib/src/%.c $(NS_HEADERS) $(NS_LIB_HEADERS)
 	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -g $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS)
 
-$(NS_BINDIR)/lib/%.o: lib/src/%.m
+$(NS_BINDIR)/lib/%.o: lib/src/%.m $(NS_HEADERS) $(NS_LIB_HEADERS)
 	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -g $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS)
 
 NS_IO_DYLIB = $(NS_BINDIR)/io$(NS_DYLIB_SUFFIX)
@@ -143,7 +144,7 @@ $(NS_IO_OBJS): lib/include/io.internal.h
 
 # The adapter itself sees the zlib headers, and must be built with the same
 # Z_PREFIX renaming as the zlib objects it links against.
-$(NS_BINDIR)/lib/compress.o: lib/src/compress.c lib/include/compress.h $(NS_ZLIB_HEADERS) | $(NS_DIRS)
+$(NS_BINDIR)/lib/compress.o: lib/src/compress.c $(NS_HEADERS) $(NS_LIB_HEADERS) $(NS_ZLIB_HEADERS) | $(NS_DIRS)
 	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -g $< -o $@ $(NS_LIB_INC) $(NS_ZLIB_INC) $(NS_ZLIB_DEF) $(NS_CFLAGS)
 
 NS_STD_SHARED = \
@@ -213,7 +214,7 @@ $(NS_OS_DYLIB): $(NS_OS_OBJS) | $(NS_BINDIR)
 $(NS_NET_DYLIB): $(NS_NET_OBJS) | $(NS_BINDIR)
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $^ -o $@ $(NS_DYLIB_DEPS)
 
-$(NS_BINDIR)/lib/http.apple.o: lib/src/http.apple.m lib/include/http.h | $(NS_DIRS)
+$(NS_BINDIR)/lib/http.apple.o: lib/src/http.apple.m $(NS_HEADERS) $(NS_LIB_HEADERS) | $(NS_DIRS)
 	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -fobjc-arc -g $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS)
 
 $(NS_HTTP_DYLIB): $(NS_HTTP_OBJS) $(NS_NET_DYLIB) | $(NS_BINDIR)
@@ -265,7 +266,7 @@ $(NS_STORAGE_STATIC): $(NS_STORAGE_OBJS) | $(NS_BINDIR)
 
 # The synthesizer is portable C with no platform dependency beyond libm. It
 # renders every sample on the CPU, so it stays optimized in debug builds too.
-$(NS_BINDIR)/lib/sono.o: lib/src/sono.c lib/include/sono.h | $(NS_DIRS)
+$(NS_BINDIR)/lib/sono.o: lib/src/sono.c $(NS_HEADERS) $(NS_LIB_HEADERS) | $(NS_DIRS)
 	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -g $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS) -O2
 
 $(NS_SONO_DYLIB): $(NS_SONO_OBJS) | $(NS_BINDIR)
@@ -299,7 +300,7 @@ NS_STD_STATIC += $(NS_BINDIR)/libcamera.a
 std: $(NS_BINDIR)/camera$(NS_DYLIB_SUFFIX) $(NS_BINDIR)/libcamera.a
 shared: $(NS_BINDIR)/camera$(NS_DYLIB_SUFFIX)
 static: $(NS_BINDIR)/libcamera.a
-$(NS_BINDIR)/lib/camera.apple.o: lib/src/camera.apple.m lib/include/camera.h | $(NS_DIRS)
+$(NS_BINDIR)/lib/camera.apple.o: lib/src/camera.apple.m $(NS_HEADERS) $(NS_LIB_HEADERS) | $(NS_DIRS)
 	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -fobjc-arc -g $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS)
 $(NS_BINDIR)/camera$(NS_DYLIB_SUFFIX): $(NS_BINDIR)/lib/camera.apple.o
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $^ -o $@ -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework Foundation
@@ -335,7 +336,7 @@ NS_STD_STATIC += $(NS_DESKTOP_STATIC)
 ifeq ($(NS_OS), $(NS_DARWIN))
 NS_DESKTOP_OBJ = $(NS_BINDIR)/lib/desktop.osx.o
 NS_DESKTOP_DEPS = $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) -framework Cocoa -framework ScreenCaptureKit -framework ApplicationServices -framework Carbon -framework CoreMedia -framework CoreVideo
-$(NS_DESKTOP_OBJ): lib/src/desktop.osx.m lib/include/desktop.h lib/include/gpu.h | $(NS_DIRS)
+$(NS_DESKTOP_OBJ): lib/src/desktop.osx.m $(NS_HEADERS) $(NS_LIB_HEADERS) | $(NS_DIRS)
 	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -fobjc-arc -g $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS) -Wno-deprecated-declarations
 else ifeq ($(NS_OS), $(NS_WIN))
 NS_DESKTOP_OBJ = $(NS_BINDIR)/lib/desktop.stub.o
