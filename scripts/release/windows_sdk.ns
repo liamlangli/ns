@@ -109,18 +109,43 @@ fn zip_bytes(path: str, name: str) [u8] {
     return data
 }
 
-fn zip_lookup(path: str, want: str) str {
-    let count = zip_count(path)
+fn zip_match(lowered: str, needle: str) bool {
+    if lowered == needle { return true }
+    return lowered.len > needle.len && substr(lowered, lowered.len - needle.len, needle.len) == needle && lowered[lowered.len - needle.len - 1] == 47
+}
+
+fn zip_scan(data: [u8], names: [str], lowered: [str]) i32 {
+    let count = zip_count_bytes(data)
+    let eocd = zip_eocd(data)
+    if eocd < 0 { return 0 }
+    let at = archive_u32(data, eocd + 16) as i32
+    let found = 0
+    for i in 0 to count {
+        if at + 46 > data.len || found >= names.len { return found }
+        let size = archive_u16(data, at + 28)
+        names[found] = archive_bytes_str(data, at + 46, size)
+        lowered[found] = lower(names[found])
+        found += 1
+        at += 46 + size + archive_u16(data, at + 30) + archive_u16(data, at + 32)
+    }
+    return found
+}
+
+fn zip_lookup_names(names: [str], lowered: [str], count: i32, want: str) str {
     let needle = lower(want)
     for i in 0 to count {
-        let name = zip_name(path, i)
-        let lowered = lower(name)
-        if lowered == needle { return name }
-        if lowered.len > needle.len && substr(lowered, lowered.len - needle.len, needle.len) == needle && lowered[lowered.len - needle.len - 1] == 47 {
-            return name
-        }
+        if zip_match(lowered[i], needle) { return names[i] }
     }
     return ""
+}
+
+fn zip_lookup(path: str, want: str) str {
+    let data = archive_read(path)
+    let count = zip_count_bytes(data)
+    let names = [str](count)
+    let lowered = [str](count)
+    let found = zip_scan(data, names, lowered)
+    return zip_lookup_names(names, lowered, found, want)
 }
 
 fn write_bytes(path: str, data: [u8]) {
@@ -145,13 +170,24 @@ fn after_prefix(path: str) str {
 
 fn audit(path: str) {
     print(`sha256 {os_file_hash(path)} zip {os_file_size(path)}\n`)
-    let count = zip_count(path)
+    let data = archive_read(path)
+    let count = zip_count_bytes(data)
     let unpacked = 0
-    for i in 0 to count { unpacked += zip_unpacked_size(path, i) }
+    for i in 0 to count {
+        let at = zip_central(data, i)
+        if at >= 0 { unpacked += archive_u32(data, at + 24) as i32 }
+    }
     print(`unpacked {unpacked}\n`)
     for i in 0 to count {
-        let name = zip_name(path, i)
-        print(`{zip_packed_size(path, i)} {zip_unpacked_size(path, i)} {name}`)
+        let name = zip_name_bytes(data, i)
+        let at = zip_central(data, i)
+        let packed = 0
+        let raw = 0
+        if at >= 0 {
+            packed = archive_u32(data, at + 20) as i32
+            raw = archive_u32(data, at + 24) as i32
+        }
+        print(`{packed} {raw} {name}`)
         let lowered = lower(name)
         if ends_with(lowered, ".exe") || ends_with(lowered, ".dll") {
             let payload = zip_read(path, name)
@@ -239,6 +275,23 @@ fn stage(archive_path: str, dest: str, mode: str) {
         pending[queued] = "bin/mingw32-common.cfg"
         queued += 1
     }
+    if os_run("unzip\n-Z1\n" + archive_path, "", 60000) != 0 { fail(`list {archive_path}`) }
+    let listing = os_run_output()
+    let zip_names = [str](16384)
+    let zip_lowered = [str](16384)
+    let zip_found = 0
+    let at = 0
+    loop at < listing.len {
+        let stop = at
+        loop stop < listing.len && listing[stop] != 10 { stop += 1 }
+        if stop > at {
+            if zip_found >= zip_names.len { fail("too many zip members") }
+            zip_names[zip_found] = substr(listing, at, stop - at)
+            zip_lowered[zip_found] = lower(zip_names[zip_found])
+            zip_found += 1
+        }
+        at = stop + 1
+    }
     let seen = [str](512)
     let seen_count = 0
     loop queued > 0 {
@@ -247,15 +300,28 @@ fn stage(archive_path: str, dest: str, mode: str) {
         if in_list(seen, seen_count, key) { continue }
         seen[seen_count] = key
         seen_count += 1
-        let item = zip_lookup(archive_path, key)
+        let item = zip_lookup_names(zip_names, zip_lowered, zip_found, key)
         if item == "" { fail(`missing {key}`) }
-        let data = zip_read(archive_path, item)
+        let out = dest + "/" + after_prefix(item)
+        if mode == "native" { out = dest + "/" + base_name(item) }
+        let slash = out.len - 1
+        loop slash > 0 && out[slash] != 47 { slash -= 1 }
+        if slash > 0 { os_make_dirs(substr(out, 0, slash)) }
+        if os_run("unzip\n-o\n-j\n" + archive_path + "\n" + item + "\n-d\n" + dest, "", 60000) != 0 {
+            fail(`extract {item}`)
+        }
+        let extracted = dest + "/" + base_name(item)
+        if extracted != out {
+            if os_path_kind(out) != 0 { os_remove_path(out) }
+            if os_rename_path(extracted, out) != 1 { fail(`place {item}`) }
+        }
         if ends_with(key, ".exe") || ends_with(key, ".dll") {
+            let payload = archive_read(out)
             let deps = [str](256)
-            let n = collect_imports(data, deps, 0)
+            let n = collect_imports(payload, deps, 0)
             for d in 0 to n {
                 let dll = deps[d]
-                if zip_lookup(archive_path, "bin/" + dll) != "" {
+                if zip_lookup_names(zip_names, zip_lowered, zip_found, "bin/" + dll) != "" {
                     pending[queued] = "bin/" + dll
                     queued += 1
                 } else if starts_with(dll, "lib") {
@@ -263,9 +329,6 @@ fn stage(archive_path: str, dest: str, mode: str) {
                 }
             }
         }
-        let out = dest + "/" + after_prefix(item)
-        if mode == "native" { out = dest + "/" + base_name(item) }
-        write_bytes(out, data)
     }
 }
 
@@ -290,13 +353,17 @@ fn verify(path: str) {
     loop space < expect.len && expect[space] != 32 && expect[space] != 10 { space += 1 }
     expect = substr(expect, 0, space)
     if os_file_hash(path) != expect { fail("Windows SDK digest mismatch") }
-    let count = zip_count(path)
+    let data = archive_read(path)
+    let count = zip_count_bytes(data)
     let unpacked = 0
-    for i in 0 to count { unpacked += zip_unpacked_size(path, i) }
+    for i in 0 to count {
+        let at = zip_central(data, i)
+        if at >= 0 { unpacked += archive_u32(data, at + 24) as i32 }
+    }
     print(`Windows SDK bytes {os_file_size(path)} unpacked {unpacked}\n`)
     if os_file_size(path) > 20000000 || unpacked > 40000000 { fail("Windows SDK exceeds size budget") }
     let files = [str](count)
-    for i in 0 to count { files[i] = lower(zip_name(path, i)) }
+    for i in 0 to count { files[i] = lower(zip_name_bytes(data, i)) }
     let required = [str](5)
     required[0] = "bin/ns.exe"
     required[1] = "lib/win64/crt2.o"
@@ -314,7 +381,7 @@ fn verify(path: str) {
         }
         if !ends_with(name, ".exe") && !ends_with(name, ".dll") { continue }
         if cook_find(name, "llvm") || cook_find(name, "clang") { fail("compiler library " + name) }
-        let payload = zip_read(path, zip_name(path, i))
+        let payload = zip_read(path, zip_name_bytes(data, i))
         let deps = [str](256)
         let n = collect_imports(payload, deps, 0)
         for d in 0 to n {

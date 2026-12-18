@@ -24,7 +24,7 @@ windows)
     make -j"$jobs" OS=Windows NS_DEBUG=0 NS_VERSION="${NS_VERSION:-}" install NS_HOME=/work/home
     root=/work/home/.ns
     # Only precompiled CRT support and import archives enter the SDK.
-    wine "$root/bin/ns.exe" run scripts/release/windows_sdk.ns --stage /work/llvm-mingw-20241217-ucrt-x86_64.zip "$root/lib/win64"
+    /ns-src/bin/ns run scripts/release/windows_sdk.ns --stage /work/llvm-mingw-20241217-ucrt-x86_64.zip "$root/lib/win64"
     # Smoke test the result the way a user would start it, without the
     # builder's /ucrt64 on the DLL search path.
     export WINEPATH=
