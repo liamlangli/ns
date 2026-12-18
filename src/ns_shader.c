@@ -2375,6 +2375,15 @@ static ns_return_void ns_shader_emit_struct(ns_shader_emit *e, i32 st_index) {
             ns_shader_cstr(&e->out, ": ");
             ns_shader_try(ns_shader_type_name(e, field->t, &e->out, loc));
         } else {
+            if (e->target == NS_SHADER_HLSL && is_io && !is_vs_in && !is_fragment_output &&
+                !ns_shader_is_position_field(e->vm, field)) {
+                ns_type ft = ns_enum_underlying_type(e->vm, field->t);
+                if (ns_type_is(ft, NS_TYPE_I8) || ns_type_is(ft, NS_TYPE_I16) || ns_type_is(ft, NS_TYPE_I32) ||
+                    ns_type_is(ft, NS_TYPE_U8) || ns_type_is(ft, NS_TYPE_U16) || ns_type_is(ft, NS_TYPE_U32) ||
+                    ns_type_is(ft, NS_TYPE_FP4)) {
+                    ns_shader_cstr(&e->out, "nointerpolation ");
+                }
+            }
             ns_shader_try(ns_shader_type_name(e, field->t, &e->out, loc));
             ns_shader_cstr(&e->out, " ");
             ns_shader_str(&e->out, field->name);
@@ -3593,13 +3602,14 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
     if (e.uses_texture_map && target == NS_SHADER_HLSL) {
         ns_shader_cstr(&e.out,
             "Texture2D<float4> ns_texture_map : register(t1);\n"
+            "SamplerState ns_texture_sampler : register(s1);\n"
             "float4 ns_texture_sample(float2 coord) {\n"
+            "    return ns_texture_map.SampleLevel(ns_texture_sampler, coord, 0.0);\n"
+            "}\n"
+            "float4 ns_texture_sample_nearest(float2 coord) {\n"
             "    uint w, h; ns_texture_map.GetDimensions(w, h);\n"
             "    float2 texel = saturate(coord) * float2(w, h);\n"
             "    return ns_texture_map.Load(int3(min(int2(texel), int2(w - 1, h - 1)), 0));\n"
-            "}\n"
-            "float4 ns_texture_sample_nearest(float2 coord) {\n"
-            "    return ns_texture_sample(coord);\n"
             "}\n\n");
     }
     if (e.uses_texture_map && target == NS_SHADER_WGSL) {
@@ -3637,11 +3647,11 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
     if (e.uses_texture_map_array && target == NS_SHADER_HLSL) {
         ns_shader_cstr(&e.out,
             "Texture2DArray<float4> ns_texture_map : register(t1);\n"
+            "SamplerState ns_texture_sampler : register(s1);\n"
             "float4 ns_texture_array_sample(float2 coord, int layer) {\n"
             "    uint w, h, layers; ns_texture_map.GetDimensions(w, h, layers);\n"
             "    int idx = clamp(layer, 0, max((int)layers - 1, 0));\n"
-            "    float2 texel = saturate(coord) * float2(w, h);\n"
-            "    return ns_texture_map.Load(int4(min(int2(texel), int2(w - 1, h - 1)), idx, 0));\n"
+            "    return ns_texture_map.SampleLevel(ns_texture_sampler, float3(coord, (float)idx), 0.0);\n"
             "}\n\n");
     }
     if (e.uses_texture_map_array && target == NS_SHADER_WGSL) {
@@ -3669,9 +3679,9 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
     if (e.uses_mask_map && target == NS_SHADER_HLSL) {
         ns_shader_cstr(&e.out,
             "Texture2D<float4> ns_mask_map : register(t2);\n"
+            "SamplerState ns_mask_sampler : register(s2);\n"
             "float4 ns_mask_sample(float2 coord) {\n"
-            "    uint w, h; ns_mask_map.GetDimensions(w, h);\n"
-            "    return ns_mask_map.Load(int3(int2(saturate(coord) * float2(w - 1, h - 1)), 0));\n"
+            "    return ns_mask_map.SampleLevel(ns_mask_sampler, coord, 0.0);\n"
             "}\n\n");
     }
     if (e.uses_mask_map && target == NS_SHADER_WGSL) {

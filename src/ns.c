@@ -4212,6 +4212,15 @@ static ns_bool ns_build_host_emits_executable(void) {
            target.os == NS_OS_LINUX;
 }
 
+// Darwin and Linux link the full native runtime and FFI feature modules into
+// emitted executables; Windows PE emission currently handles standalone modules
+// only, so `ns run` interprets targets that rely on runtime modules there.
+static ns_bool ns_build_host_links_executable(void) {
+    ns_asm_target target;
+    ns_asm_get_current_target(&target);
+    return target.os == NS_OS_DARWIN || target.os == NS_OS_LINUX;
+}
+
 #ifdef _WIN32
 static void ns_cmd_quote_path(ns_str *script, ns_str path) {
     ns_str_append_cstr(script, "\"");
@@ -7572,15 +7581,14 @@ void ns_exec_run(ns_str argument, i32 port, ns_bool port_set, ns_bool honor_link
                 selection.name.len, selection.name.data);
     }
     if (honor_link && selection.link && !ns_cli_cpu && !foreign) {
-        // A host without a native executable backend cannot build the linked
-        // artifact. Interpret the target instead, the same way `ns build`
-        // packages a launcher for an interpreted one.
-        if (ns_build_host_emits_executable()) {
+        // A host that cannot link the runtime into an executable interprets the
+        // target instead, the same way `ns build` packages a launcher for one.
+        if (ns_build_host_links_executable()) {
             ns_str executable = ns_linked_run_executable(filename, target_name);
             ns_exec_linked(executable);
             return;
         }
-        ns_warn("run", "no native executable backend on this host; running the target interpreted.\n");
+        ns_warn("run", "native executable linking is not yet supported on this host; running the target interpreted.\n");
     }
     if (ns_cli_patch && ns_run_patched(scope, &selection)) return;
     ns_line_loc *map = ns_null;

@@ -151,6 +151,8 @@ static LPCSTR view_win_cursor_id(i32 cursor) {
 
 static LRESULT CALLBACK view_win_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     switch (msg) {
+        case WM_ERASEBKGND:
+            return 1;
         case WM_SETFOCUS:
             view_request_frame(&_view, 1);
             return 0;
