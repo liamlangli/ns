@@ -327,7 +327,8 @@ int main(void) {
     ns_expect(access(ui_asset, R_OK) == 0 && access(bitmap_asset, R_OK) == 0 &&
                   text_has(pbx, "latin_mono.json in Resources") &&
                   text_has(pbx, "bitmap_font.json in Resources") &&
-                  text_has(pbx, "bitmap_zh_cn.png in Resources"),
+                  text_has(pbx, "bitmap_zh_cn.png in Resources") &&
+                  text_has(pbx, "pingfang_sc.png in Resources"),
               "Xcode app targets bundle the UI runtime assets.");
 #if defined(__APPLE__)
     ns_expect(text_has(pbx, "App Icon Assets in Resources") && text_has(pbx, "ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon"),

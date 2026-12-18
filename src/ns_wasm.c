@@ -2657,6 +2657,7 @@ static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
             // font faces
             "ui_load_font|ui_load_chinese_font|ui_load_bitmap_font|"
             "ui_load_bitmap_chinese_font|ui_load_builtin_bitmap_font|"
+            "ui_load_builtin_chinese_font|"
             // canvas, safe area and layout
             "ui_canvas_width|ui_canvas_height|ui_surface_width|ui_surface_height|"
             "ui_safe_rect|ui_surface_rect|ui_safe_area|ui_safe_area_enabled|"

@@ -246,12 +246,17 @@ typedef struct ui_command {
 
 // A retained batch holds either solid rectangles or glyphs of one font
 // texture; `kind` is fixed by the first add after ui_rect_batch_begin.
+// MSDF MAIN and ZH share the font pack, so they may mix in one batch: each
+// glyph stores its face in vertex.meta, and a retained draw keeps that face
+// when it applies batch_meta.
 typedef struct ui_rect_batch {
     ui_vertex *vertices;
     i32 vertex_count;
     i32 vertex_capacity;
     i32 kind;
     i32 texture_id;
+    // True when any MSDF glyph in this batch samples the Chinese face.
+    ns_bool msdf_zh;
     // The batch's own GPU copy, rewritten only when the vertices changed and
     // the batch is drawn, so a large retained batch costs no per-frame upload.
     gpu_addr buffer;
@@ -601,7 +606,7 @@ static const char *ui_shader_src =
 "  uint color = s[base + 4u];\n"
 "  float4 params = float4(ui_word(s, base + 5u), ui_word(s, base + 6u), ui_word(s, base + 7u), ui_word(s, base + 8u));\n"
 "  uint meta = s[base + 9u];\n"
-"  if (ns_root.vertex_scale.z > 0.5) { meta = ns_root.batch_meta; if (params.w <= 0.0) { params.w = -1.0; } }\n"
+"  if (ns_root.vertex_scale.z > 0.5) { uint face = (meta >> 4u) & 15u; meta = (ns_root.batch_meta & ~(15u << 4u)) | (face << 4u); if (params.w <= 0.0) { params.w = -1.0; } }\n"
 "  if ((meta & 15u) == 5u) {\n"
 "    // A rectangle's corners are its quad's vertices 0 and 2. An axis under one\n"
 "    // framebuffer pixel becomes a one-pixel box carrying the lost area as\n"
@@ -761,7 +766,7 @@ static const char *ui_shader_glsl_vs_body =
     "    uint color = ns_storage_buffer_0[base + 4u];\n"
     "    vec4 params = vec4(ui_word(base + 5u), ui_word(base + 6u), ui_word(base + 7u), ui_word(base + 8u));\n"
     "    uint meta = ns_storage_buffer_0[base + 9u];\n"
-    "    if (ns_root.vertex_scale.z > 0.5) { meta = ns_root.batch_meta; if (params.w <= 0.0) { params.w = -1.0; } }\n"
+    "    if (ns_root.vertex_scale.z > 0.5) { uint face = (meta >> 4u) & 15u; meta = (ns_root.batch_meta & ~(15u << 4u)) | (face << 4u); if (params.w <= 0.0) { params.w = -1.0; } }\n"
     "    if ((meta & 15u) == 5u) {\n"
     "        // A coverage rectangle: see the Metal source.\n"
     "        uint q = (ns_root.quad_origin + (uint(gl_VertexIndex) - ns_root.quad_origin) / 6u * 6u) * 10u;\n"
@@ -2121,6 +2126,18 @@ ns_bool ui_load_builtin_bitmap_font(ui_renderer *r) {
     return ui_load_bitmap_chinese_font(r, chinese_json, chinese_image);
 }
 
+// PingFang SC MSDF atlas shipped beside latin_mono. MAIN/MONO draws fall back
+// to it for missing code points once it is loaded.
+ns_bool ui_load_builtin_chinese_font(ui_renderer *r) {
+    char chinese_json[UI_PATH_MAX];
+    char chinese_image[UI_PATH_MAX];
+    if (!ui_resolve_asset("pingfang_sc.json", chinese_json) ||
+        !ui_resolve_asset("pingfang_sc.png", chinese_image)) {
+        return false;
+    }
+    return ui_load_chinese_font(r, chinese_json, chinese_image);
+}
+
 void ui_renderer_destroy(ui_renderer *r) {
     if (!r) return;
     for (i32 i = 0; i < UI_MAX_RECT_BATCHES; i++) {
@@ -2224,7 +2241,15 @@ void ui_rect_batch_begin(ui_renderer *r, i32 batch_id) {
     batch->vertex_count = 0;
     batch->kind = -1;
     batch->texture_id = UI_WHITE_TEXTURE;
+    batch->msdf_zh = false;
     batch->dirty = true;
+}
+
+// MAIN and ZH MSDF faces share one font-pack texture, so a retained glyph
+// batch may hold both. Bitmap faces stay exclusive.
+static ns_bool ui_msdf_textures_compatible(i32 a, i32 b) {
+    return (a == UI_FONT_TEXTURE || a == UI_FONT_ZH_TEXTURE) &&
+           (b == UI_FONT_TEXTURE || b == UI_FONT_ZH_TEXTURE);
 }
 
 static ns_bool ui_rect_batch_reserve(ui_rect_batch *batch, i32 additional) {
@@ -2279,13 +2304,19 @@ ns_bool ui_rect_batch_append(ui_renderer *r, i32 batch_id, i32 source_id) {
     ui_rect_batch *src = ui_rect_batch_get(r, source_id);
     if (!dst || !src || dst == src) return false;
     if (!src->vertex_count) return true;
-    if (dst->kind >= 0 && (dst->kind != src->kind || dst->texture_id != src->texture_id)) return false;
+    if (dst->kind >= 0) {
+        const ns_bool same = dst->kind == src->kind && dst->texture_id == src->texture_id;
+        const ns_bool mixed_msdf = dst->kind == UI_KIND_MSDF && src->kind == UI_KIND_MSDF &&
+                                   ui_msdf_textures_compatible(dst->texture_id, src->texture_id);
+        if (!same && !mixed_msdf) return false;
+    }
     if (src->vertex_count > INT32_MAX - dst->vertex_count) return false;
     if (!ui_rect_batch_reserve(dst, src->vertex_count)) return false;
     memcpy(dst->vertices + dst->vertex_count, src->vertices, (size_t)src->vertex_count * sizeof(ui_vertex));
     dst->vertex_count += src->vertex_count;
     dst->kind = src->kind;
-    dst->texture_id = src->texture_id;
+    if (dst->texture_id == UI_WHITE_TEXTURE || dst->kind < 0) dst->texture_id = src->texture_id;
+    dst->msdf_zh = dst->msdf_zh || src->msdf_zh;
     dst->dirty = true;
     return true;
 }
@@ -3314,6 +3345,10 @@ static ns_bool ui_plan_draws(ui_renderer *r, ns_bool panel, ns_bool hud) {
         if (msdf) {
             r->plan_msdf = true;
             if (cmd->texture_id == UI_FONT_ZH_TEXTURE) r->plan_zh = true;
+            if (cmd->retained) {
+                ui_rect_batch *batch = ui_rect_batch_get(r, cmd->rect_batch_id);
+                if (batch && batch->msdf_zh) r->plan_zh = true;
+            }
         }
         if (cmd->retained) {
             r->draws[r->draw_count++] = (ui_draw){
@@ -4448,8 +4483,9 @@ void ui_draw_text(ui_renderer *r, f64 x, f64 y, const char *text, f64 font_px, u
 
 // Lay a line of text into a retained batch, in the batch's local space. Glyphs
 // keep their unsnapped positions so the batch scales cleanly at draw time.
-// The first glyph fixes the batch's font texture; a glyph that falls back to
-// another atlas (or a batch already holding rectangles) is skipped.
+// The first glyph fixes the batch kind; MSDF MAIN and ZH may mix (they share
+// the font pack). A bitmap fallback or a batch already holding rectangles is
+// skipped. Each MSDF glyph records its face in vertex.meta.
 static void ui_rect_batch_text_range(ui_renderer *r, i32 batch_id, f64 x, f64 y, const char *text, i32 length, f64 font_px, u32 rgba, i32 font_type) {
     ui_rect_batch *batch = ui_rect_batch_get(r, batch_id);
     if (!batch || !text || font_px <= 0.0) return;
@@ -4492,8 +4528,14 @@ static void ui_rect_batch_text_range(ui_renderer *r, i32 batch_id, f64 x, f64 y,
                 batch->kind = kind;
                 batch->texture_id = texture_id;
             }
-            if (batch->kind == kind && batch->texture_id == texture_id && ui_rect_batch_reserve(batch, 6)) {
+            const ns_bool same = batch->kind == kind && batch->texture_id == texture_id;
+            const ns_bool mixed_msdf = batch->kind == UI_KIND_MSDF && kind == UI_KIND_MSDF &&
+                                      ui_msdf_textures_compatible(batch->texture_id, texture_id);
+            if ((same || mixed_msdf) && ui_rect_batch_reserve(batch, 6)) {
                 batch->dirty = true;
+                if (texture_id == UI_FONT_ZH_TEXTURE) batch->msdf_zh = true;
+                const u32 face = texture_id == UI_FONT_ZH_TEXTURE ? UI_FACE_ZH : UI_FACE_MAIN;
+                const u32 glyph_meta = (u32)kind | (face << UI_META_FACE_SHIFT);
                 f32 x0 = (f32)(cx + g->x_offset * scale);
                 f32 y0 = (f32)(cy + g->y_offset * scale + ui_face_align_shift(r, font, font_px));
                 f32 x1 = x0 + (f32)(g->width * scale);
@@ -4503,12 +4545,12 @@ static void ui_rect_batch_text_range(ui_renderer *r, i32 batch_id, f64 x, f64 y,
                 f32 u1 = (f32)((g->atlas_x + g->width) / font->texture_width);
                 f32 v1 = (f32)((g->atlas_y + g->height) / font->texture_height);
                 ui_vertex quad[6] = {
-                    {.x = x0, .y = y0, .u = u0, .v = v0, .color = rgba, .range = 5.0f, .softness = 1.0f},
-                    {.x = x1, .y = y0, .u = u1, .v = v0, .color = rgba, .range = 5.0f, .softness = 1.0f},
-                    {.x = x1, .y = y1, .u = u1, .v = v1, .color = rgba, .range = 5.0f, .softness = 1.0f},
-                    {.x = x0, .y = y0, .u = u0, .v = v0, .color = rgba, .range = 5.0f, .softness = 1.0f},
-                    {.x = x1, .y = y1, .u = u1, .v = v1, .color = rgba, .range = 5.0f, .softness = 1.0f},
-                    {.x = x0, .y = y1, .u = u0, .v = v1, .color = rgba, .range = 5.0f, .softness = 1.0f},
+                    {.x = x0, .y = y0, .u = u0, .v = v0, .color = rgba, .range = 5.0f, .softness = 1.0f, .meta = glyph_meta},
+                    {.x = x1, .y = y0, .u = u1, .v = v0, .color = rgba, .range = 5.0f, .softness = 1.0f, .meta = glyph_meta},
+                    {.x = x1, .y = y1, .u = u1, .v = v1, .color = rgba, .range = 5.0f, .softness = 1.0f, .meta = glyph_meta},
+                    {.x = x0, .y = y0, .u = u0, .v = v0, .color = rgba, .range = 5.0f, .softness = 1.0f, .meta = glyph_meta},
+                    {.x = x1, .y = y1, .u = u1, .v = v1, .color = rgba, .range = 5.0f, .softness = 1.0f, .meta = glyph_meta},
+                    {.x = x0, .y = y1, .u = u0, .v = v1, .color = rgba, .range = 5.0f, .softness = 1.0f, .meta = glyph_meta},
                 };
                 memcpy(batch->vertices + batch->vertex_count, quad, sizeof(quad));
                 batch->vertex_count += 6;
