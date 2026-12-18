@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #import <dispatch/semaphore.h>
 #import <QuartzCore/CoreAnimation.h> // needed for CAMetalDrawable
 
@@ -1041,12 +1042,26 @@ id<MTLLibrary> _mtl_library_from_code(ns_str src) {
 
     NSError *err = nil;
     NSString *source = [[NSString alloc] initWithBytes: src.data length: src.len encoding: NSUTF8StringEncoding];
-    id<MTLLibrary> lib = source
-        ? [_state.device.device newLibraryWithSource: source options: nil error: &err]
-        : nil;
+    id<MTLLibrary> lib = nil;
+    // Parallel processes can knock MTLCompilerService over. A real shader
+    // error stays a failure; a dropped compiler connection is retried.
+    for (i32 attempt = 0; source && attempt < 12; attempt++) {
+        err = nil;
+        lib = [_state.device.device newLibraryWithSource: source options: nil error: &err];
+        if (lib) break;
+        NSString *detail = err.localizedDescription;
+        ns_bool transient = detail &&
+            ([detail containsString: @"MTLCompilerService"] ||
+             [detail containsString: @"compiler is no longer active"] ||
+             [detail containsString: @"Connection init failed"]);
+        if (!transient || attempt == 11) break;
+        i32 wait_ms = 80 * (attempt + 1);
+        if (wait_ms > 400) wait_ms = 400;
+        usleep((useconds_t)(wait_ms * 1000));
+    }
     if (nil == lib) {
         NSLog(@"Error: %@", err);
-        NSLog(@"Source: %s", [err.localizedDescription UTF8String]);
+        NSLog(@"Source: %s", err.localizedDescription ? [err.localizedDescription UTF8String] : "cannot compile Metal library");
     }
 #ifndef ENABLE_ARC
     [source release];

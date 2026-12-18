@@ -392,7 +392,7 @@ void ns_help() {
     printf("                    --target x86_64-linux-gnu cross-compiles a native build\n");
     printf("  cook [path]       cook an app's textures into --output <dir>\n");
     printf("                    --platform <ios|macos|windows|linux|android|visionos>\n");
-    printf("                    uses ns_tex beside ns, else lib/ns-cook.py\n");
+    printf("                    uses ns_tex beside ns on Apple ios/macos, else ns_cook\n");
     printf("  patch [path|target] write the eval/emu target's over-the-air patch to\n");
     printf("                    bin/<name>_patch: <name>.nsapp and its .nsbundle files;\n");
     printf("                    --label <text> publishes free text with the version, else\n");
@@ -2804,9 +2804,13 @@ static void ns_build_cache_collect(ns_build_cache *cache, ns_build_input *in) {
     ns_str_free(manifest);
     ns_build_cache_add_package(cache, in->icon);
     ns_build_cache_add_package(cache, in->shell);
-    ns_str cooker = ns_path_join(vm.ref_path, ns_str_cstr("ns-cook.py"));
-    if (ns_file_exists(cooker)) ns_build_cache_add_package(cache, cooker);
-    ns_str_free(cooker);
+    ns_str self_cook = ns_project_current_executable();
+    ns_str cook_dir = ns_path_dirname_safe(self_cook);
+    ns_str cook_launcher = ns_path_join(cook_dir, ns_str_cstr("ns_cook"));
+    ns_build_cache_add_package(cache, cook_launcher);
+    ns_str_free(cook_launcher);
+    ns_str_free(cook_dir);
+    ns_str_free(self_cook);
 #ifdef NS_DARWIN
     // Apple packaging delegates to ns_tex. A change to its launcher, rules or
     // packer must refresh the bundle even when application sources are intact.
@@ -3908,43 +3912,38 @@ static ns_str ns_build_darwin_current_executable(void) {
 #endif // NS_DARWIN
 
 // The cooker is a build-time tool; image codecs never enter the language VM.
-#ifdef NS_DARWIN
-// Whether `python` can run the cooker: Python 3.11+ for tomllib, and Pillow.
-static ns_bool ns_cook_python_ready(const char *python) {
-    if (strchr(python, '/') && access(python, X_OK) != 0) return false;
-    ns_str quoted = ns_shell_quote(ns_str_cstr((char *)python));
+static i32 ns_cook_launch(const char *tool, const char *root, const char *platform, const char *output) {
+    ns_str self = ns_project_current_executable();
+    ns_str directory = ns_path_dirname_safe(self);
+    ns_str launcher = ns_path_join(directory, ns_str_cstr(tool));
+    if (access(launcher.data, X_OK)) {
+        ns_str_free(launcher);
+        ns_str_free(directory);
+        ns_str_free(self);
+        ns_exit(1, "cook", "missing cooker beside ns; run make or make install.\n");
+    }
     ns_str command = ns_str_null;
-    ns_str_append_len(&command, quoted.data, quoted.len);
+    ns_str_append_cstr(&command, "NS_EXECUTABLE=");
+    ns_str quoted = ns_shell_quote(self);
+    ns_str_append(&command, quoted);
     ns_str_free(quoted);
-    const char *probe = " -c 'import tomllib, PIL' >/dev/null 2>&1";
-    ns_str_append_len(&command, probe, (i32)strlen(probe));
+    const char *arguments[] = {launcher.data, root, platform, output};
+    for (i32 i = 0; i < 4; i++) {
+        quoted = ns_shell_quote(ns_str_cstr((char *)arguments[i]));
+        ns_str_append_cstr(&command, " ");
+        ns_str_append(&command, quoted);
+        ns_str_free(quoted);
+    }
     ns_array_push(command.data, '\0');
-    const i32 result = system(command.data);
+    i32 result = system(command.data);
     ns_str_free(command);
-    return result == 0;
+    ns_str_free(launcher);
+    ns_str_free(directory);
+    ns_str_free(self);
+    return result == 0 ? 0 : 1;
 }
-
-// Xcode strips Homebrew from PATH and exposes Apple's older system Python,
-// and the first Python a machine has need not carry Pillow. Take the first
-// candidate that can run the cooker; with none, the first that exists, so
-// the cooker itself reports what is missing.
-static const char *ns_cook_python(void) {
-    static const char *candidates[] = {
-        "/opt/homebrew/bin/python3", "/usr/local/bin/python3", "python3", "/usr/bin/python3",
-    };
-    const i32 count = (i32)(sizeof(candidates) / sizeof(candidates[0]));
-    for (i32 i = 0; i < count; i++) {
-        if (ns_cook_python_ready(candidates[i])) return candidates[i];
-    }
-    for (i32 i = 0; i < count; i++) {
-        if (strchr(candidates[i], '/') && access(candidates[i], X_OK) == 0) return candidates[i];
-    }
-    return "python3";
-}
-#endif
 
 static i32 ns_cook_command(i32 argc, const char **argv) {
-#ifdef NS_DARWIN
     const char *platform = ns_null, *output = ns_null, *root = ".";
     ns_bool valid = true, has_root = false;
     for (i32 i = 0; i < argc; i++) {
@@ -3953,60 +3952,16 @@ static i32 ns_cook_command(i32 argc, const char **argv) {
         else if (argv[i][0] != '-' && !has_root) { root = argv[i]; has_root = true; }
         else valid = false;
     }
-    if (platform && (!strcmp(platform, "ios") || !strcmp(platform, "macos") ||
-                     !strcmp(platform, "iphoneos") || !strcmp(platform, "iphonesimulator") ||
-                     !strcmp(platform, "macosx") || !strcmp(platform, "darwin"))) {
-        if (!valid || !output) ns_exit(1, "cook", "usage: ns cook [path] --platform <ios|macos> --output <resources>\n");
-        ns_str self = ns_project_current_executable();
-        ns_str directory = ns_path_dirname_safe(self);
-        ns_str launcher = ns_path_join(directory, ns_str_cstr("ns_tex"));
-        if (access(launcher.data, X_OK)) ns_exit(1, "cook", "missing ns_tex beside ns; run make or make install.\n");
-        ns_str command = ns_str_null;
-        ns_str_append_cstr(&command, "NS_EXECUTABLE=");
-        ns_str quoted = ns_shell_quote(self);
-        ns_str_append(&command, quoted);
-        ns_str_free(quoted);
-        const char *arguments[] = {launcher.data, root, !strcmp(platform, "darwin") ? "macos" : platform, output};
-        for (i32 i = 0; i < 4; i++) {
-            quoted = ns_shell_quote(ns_str_cstr((char *)arguments[i]));
-            ns_str_append_cstr(&command, " ");
-            ns_str_append(&command, quoted);
-            ns_str_free(quoted);
-        }
-        ns_array_push(command.data, '\0');
-        i32 result = system(command.data);
-        ns_str_free(command);
-        ns_str_free(launcher);
-        ns_str_free(directory);
-        ns_str_free(self);
-        return result == 0 ? 0 : 1;
-    }
-#endif
-    ns_str script = ns_path_join(vm.ref_path, ns_str_cstr("ns-cook.py"));
-    if (!ns_file_exists(script)) ns_exit(1, "cook", "missing ns-cook.py; reinstall the ns SDK.\n");
-    const char *python = getenv("NS_COOK_PYTHON");
+    if (!valid || !platform || !output)
+        ns_exit(1, "cook", "usage: ns cook [path] --platform <ios|macos|windows|linux|android|visionos> --output <resources>\n");
 #ifdef NS_DARWIN
-    if (!python || !python[0]) python = ns_cook_python();
-#endif
-    ns_str quoted = ns_shell_quote(ns_str_cstr((char *)(python && python[0] ? python : "python3")));
-    ns_str command = ns_str_null;
-    ns_str_append_len(&command, quoted.data, quoted.len);
-    ns_str_free(quoted);
-    quoted = ns_shell_quote(script);
-    ns_str_append_len(&command, " ", 1);
-    ns_str_append_len(&command, quoted.data, quoted.len);
-    ns_str_free(quoted);
-    ns_str_free(script);
-    for (i32 i = 0; i < argc; i++) {
-        quoted = ns_shell_quote(ns_str_cstr((char *)argv[i]));
-        ns_str_append_len(&command, " ", 1);
-        ns_str_append_len(&command, quoted.data, quoted.len);
-        ns_str_free(quoted);
+    if (!strcmp(platform, "ios") || !strcmp(platform, "macos") ||
+        !strcmp(platform, "iphoneos") || !strcmp(platform, "iphonesimulator") ||
+        !strcmp(platform, "macosx") || !strcmp(platform, "darwin")) {
+        return ns_cook_launch("ns_tex", root, !strcmp(platform, "darwin") ? "macos" : platform, output);
     }
-    ns_array_push(command.data, '\0');
-    i32 result = system(command.data);
-    ns_str_free(command);
-    return result == 0 ? 0 : 1;
+#endif
+    return ns_cook_launch("ns_cook", root, platform, output);
 }
 
 static void ns_cook_assets(ns_str root, ns_str destination, const char *platform) {
@@ -8330,10 +8285,29 @@ static void ns_exec_test_dir_parallel(ns_str dir, char **names, i32 count, i32 w
     if (retried != ns_null) {
         for (i32 i = 0; i < count; i++) {
             if (codes[i] == 0) continue;
-            // Only the GPU-service entries are retried: native GPU tests can
-            // lose the first connection when several start at once. A normal
-            // test failure stays a failure instead of being masked by a rerun.
-            if (strstr(names[i], "gpu") == ns_null && strstr(names[i], "shader") == ns_null) continue;
+            // GPU-service entries are retried by name. Any other failure is
+            // retried only when its log shows the Metal compiler dropped the
+            // connection, so a normal assertion failure stays a failure.
+            ns_bool gpu_named = strstr(names[i], "gpu") != ns_null ||
+                                strstr(names[i], "shader") != ns_null;
+            ns_bool compiler_lost = false;
+            if (!gpu_named && captures[i] != ns_null) {
+                rewind(captures[i]);
+                char scan[4096];
+                szt keep = 0;
+                szt n;
+                while ((n = fread(scan + keep, 1, sizeof(scan) - keep - 1, captures[i])) > 0) {
+                    szt total = keep + n;
+                    scan[total] = '\0';
+                    if (strstr(scan, "MTLCompilerService") != ns_null) {
+                        compiler_lost = true;
+                        break;
+                    }
+                    keep = total < 32 ? total : 32;
+                    memmove(scan, scan + total - keep, keep);
+                }
+            }
+            if (!gpu_named && !compiler_lost) continue;
             FILE *retry = tmpfile();
             if (retry == ns_null) continue;
             ns_str file = ns_path_join(dir, ns_str_cstr(names[i]));

@@ -86,7 +86,7 @@ run_one "$root/test/parity_global.ns"
 run_one "$root/test/arg_copy_test.ns"
 "$ns" run "$root/test/compiler_properties_test.ns"
 run_one "$root/test/compiler_properties_test.ns"
-python3 "$root/test/overload_properties.py" "$ns"
+NS_OVERLOAD_NS="$ns" "$ns" run "$root/test/overload_properties_test.ns"
 run_one "$root/test/parity_compound.ns"
 run_one "$root/test/parity_format.ns"
 run_one "$root/test/to_str_test.ns"
@@ -99,30 +99,7 @@ run_one "$root/test/lang_test.ns"
 # UTF-8 and control bytes must round-trip before every ASCII hex digit.
 # Repeating the same values with different spellings exercises reused IDs
 # after the table grows. Suffixes after NUL must still distinguish strings.
-python3 - "$tmp" <<'PYTHON'
-from pathlib import Path
-import sys
-
-out = Path(sys.argv[1])
-literals = [('""', b"")]
-for digit in "0123456789abcdefABCDEF":
-    literals.append((fr'"prefix\0{digit}"', b"prefix\0" + digit.encode()))
-    for value in ("é", "中", "😀", "\n", "\t", "\r"):
-        escaped = "\\u{" + format(ord(value), "x") + "}"
-        source = escaped if ord(value) < 32 else value
-        expected = (value + digit).encode("utf-8")
-        literals.extend([(f'"{source}{digit}"', expected), (f'"{escaped}{digit}"', expected)])
-for suffix in "=/'()!<>-":
-    value = f"??{suffix}n"
-    literals.append((f'"{value}"', value.encode()))
-literals += list(reversed(literals))
-(out / "native_strings.ns").write_text(
-    "use std\nfn show(piece: str) { print(piece) }\nfn main() {\n"
-    + "".join(f"    show({source})\n" for source, _ in literals) + "}\n",
-    encoding="utf-8",
-)
-(out / "native_strings.expected").write_bytes(b"".join(expected for _, expected in literals))
-PYTHON
+"$ns" run "$root/test/native_strings_gen.ns" "$tmp"
 "$ns" build --exe "$tmp/native_strings.ns" -o "$tmp/native_strings.bin" >/dev/null
 "$tmp/native_strings.bin" > "$tmp/native_strings.out"
 if ! cmp -s "$tmp/native_strings.expected" "$tmp/native_strings.out"; then

@@ -50,7 +50,7 @@ fn main() {
 }
 EOF
 cp "$temporary/res/tex/icon's name.png" "$temporary/bin/output/res/tex/icon's name.png"
-NS_COOK_PYTHON=/missing/python NS_ASTCENC=/missing/astcenc \
+NS_ASTCENC=/missing/astcenc \
     "$launcher" "$temporary" iphonesimulator "$temporary/bin/output"
 test -s "$temporary/bin/output/res/tex/icon's name.png.nstex"
 test ! -e "$temporary/bin/output/res/tex/icon's name.png"
@@ -64,16 +64,16 @@ cmp "$temporary/first.nstex" "$temporary/bin/output/res/tex/icon's name.png.nste
 "$launcher" "$temporary" macosx "$temporary/bin/mac-output"
 format=$(od -An -tu4 -j8 -N4 "$temporary/bin/mac-output/res/tex/icon's name.png.nstex" | tr -d ' ')
 test "$format" = 69
-# Public ns cook and native app runs must reach the same tool without Python.
-NS_COOK_PYTHON=/missing/python NS_ASTCENC=/missing/astcenc \
+# Public ns cook and native app runs must reach the same tool.
+NS_ASTCENC=/missing/astcenc \
     "$NS_EXECUTABLE" cook "$temporary" --platform macos --output "$temporary/bin/driver-output"
 cmp "$temporary/bin/mac-output/res/tex/icon's name.png.nstex" "$temporary/bin/driver-output/res/tex/icon's name.png.nstex"
-NS_COOK_PYTHON=/missing/python NS_ASTCENC=/missing/astcenc \
+NS_ASTCENC=/missing/astcenc \
     "$NS_EXECUTABLE" run "$temporary" > "$temporary/run.log" 2>&1
 grep -q 'ns_tex native run passed' "$temporary/run.log"
 sed 's/target = "exec"/target = "eval"/' "$temporary/ns.mod" > "$temporary/patch.mod"
 mv "$temporary/patch.mod" "$temporary/ns.mod"
-NS_COOK_PYTHON=/missing/python NS_ASTCENC=/missing/astcenc \
+NS_ASTCENC=/missing/astcenc \
     "$NS_EXECUTABLE" patch --cook-platform ios "$temporary" > "$temporary/patch.log" 2>&1
 test -s "$temporary/bin/ns-tex-run-test_patch/ns-tex-run-test.nsapp"
 test ! -e "$temporary/bin/ns-tex-run-test_patch/cook-staging"

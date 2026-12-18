@@ -33,7 +33,7 @@ else ifeq ($(NS_OS), $(NS_LINUX))
 	NS_DYLIB_COMMON = -fPIC -g -Wl,-soname,$(@F) -Wl,-rpath,'$$ORIGIN'
 	NS_DYLIB_DEPS = $(NS_LDFLAGS)
 	NS_IO_LINUX_LIBS ?= -lpng -ljpeg
-	NS_IO_DYLIB_DEPS = $(NS_DYLIB_DEPS) $(NS_IO_LINUX_LIBS)
+	NS_IO_DYLIB_DEPS = $(NS_DYLIB_DEPS) $(NS_IO_LINUX_LIBS) -lm
 	# Wayland and Vulkan are the Linux view and GPU backends. shaderc compiles
 	# the GLSL the shader module emits into SPIR-V at runtime, exactly as the
 	# Metal backend compiles MSL.

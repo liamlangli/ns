@@ -1,0 +1,168 @@
+use std
+use os
+
+fn fail(message: str) {
+    print(`sync_source: {message}\n`)
+    assert false
+}
+
+fn join(root: str, rel: str) str {
+    if rel == "" || rel == "." { return root }
+    return root + "/" + rel
+}
+
+fn parent_of(path: str) str {
+    let slash = path.len - 1
+    loop slash > 0 && path[slash] != 47 { slash -= 1 }
+    if slash <= 0 { return "" }
+    return substr(path, 0, slash)
+}
+
+fn preserved_bin(rel: str) bool {
+    if rel == "bin" { return true }
+    // nscode/<project>/bin
+    if rel.len < 12 { return false }
+    if substr(rel, 0, 7) != "nscode/" { return false }
+    let rest = substr(rel, 7, rel.len - 7)
+    let slash = 0
+    loop slash < rest.len && rest[slash] != 47 { slash += 1 }
+    if slash == 0 || slash >= rest.len { return false }
+    return substr(rest, slash + 1, rest.len - slash - 1) == "bin"
+}
+
+fn same_bytes(a: str, b: str) bool {
+    let size_a = os_file_size(a)
+    let size_b = os_file_size(b)
+    if size_a < 0 || size_a != size_b || size_a > 2147483647 { return false }
+    if size_a == 0 { return true }
+    let left = [u8](size_a as i32)
+    let right = [u8](size_b as i32)
+    if os_read_file_bytes(a, left, left.len) != size_a { return false }
+    if os_read_file_bytes(b, right, right.len) != size_b { return false }
+    for i in 0 to left.len { if left[i] != right[i] { return false } }
+    return true
+}
+
+fn executable_bit(path: str) bool {
+    // Best-effort: treat a successful copy of an executable as mode 0755 later.
+    return os_run("/bin/test\n-x\n" + path, "", 5000) == 0
+}
+
+fn copy_file(src: str, dst: str) {
+    let parent = parent_of(dst)
+    if parent != "" { os_make_dirs(parent) }
+    if os_path_kind(dst) != 0 { os_remove_tree(dst) }
+    if os_copy_file(src, dst) != 1 { fail(`copy {src}`) }
+    if executable_bit(src) { os_chmod(dst, 493) }
+    if !executable_bit(src) { os_chmod(dst, 420) }
+}
+
+fn collect_zlib(repo: str, expected: [str: i32]) {
+    let zlib = repo + "/third_party/zlib"
+    if os_file_size(zlib + "/zlib.h") < 0 { return }
+    let count = os_dir_scan(zlib)
+    for i in 0 to count {
+        if os_entry_is_dir(i) == 1 { continue }
+        let path = os_entry_path(i)
+        let rel = "third_party/zlib/" + substr(path, zlib.len + 1, path.len - zlib.len - 1)
+        expected[rel] = 1
+    }
+}
+
+fn read_list(path: str) [u8] {
+    let size = os_file_size(path)
+    if size < 0 { return [u8](0) }
+    if size == 0 { return [u8](0) }
+    let data = [u8](size as i32)
+    if os_read_file_bytes(path, data, data.len) != size { fail("cannot read file list") }
+    return data
+}
+
+fn next_name(data: [u8], at: i32) str {
+    let cursor = at
+    let name = ""
+    loop cursor < data.len && data[cursor] != 0 {
+        name = name + substr(unescape("\\u{" + hex2(data[cursor] as i32) + "}"), 0, 1)
+        cursor += 1
+    }
+    return name
+}
+
+fn hex2(value: i32) str {
+    let digits = "0123456789abcdef"
+    return substr(digits, (value >> 4) & 15, 1) + substr(digits, value & 15, 1)
+}
+
+fn skip_name(data: [u8], at: i32) i32 {
+    let cursor = at
+    loop cursor < data.len && data[cursor] != 0 { cursor += 1 }
+    if cursor < data.len { cursor += 1 }
+    return cursor
+}
+
+fn sync_one(repo: str, dest: str, rel: str, expected: [str: i32]) {
+    let src = join(repo, rel)
+    if os_path_kind(src) == 0 { return }
+    expected[rel] = 1
+    let dst = join(dest, rel)
+    let parent = parent_of(dst)
+    if parent != "" { os_make_dirs(parent) }
+    let kind = os_path_kind(src)
+    if kind == 3 {
+        let target = os_readlink(src)
+        if os_path_kind(dst) == 3 && os_readlink(dst) == target { return }
+        if os_path_kind(dst) != 0 { os_remove_tree(dst) }
+        if os_symlink(target, dst) != 1 { fail(`symlink {rel}`) }
+        return
+    }
+    if kind == 2 { return }
+    if os_path_kind(dst) == 1 && same_bytes(src, dst) && executable_bit(src) == executable_bit(dst) { return }
+    copy_file(src, dst)
+}
+
+fn prune(dest: str, expected: [str: i32]) {
+    let count = os_dir_scan(dest)
+    for i in 0 to count {
+        let path = os_entry_path(i)
+        let rel = substr(path, dest.len + 1, path.len - dest.len - 1)
+        if preserved_bin(rel) { continue }
+        if os_entry_is_dir(i) == 1 { continue }
+        if !has(expected, rel) { os_remove_path(path) }
+    }
+    count = os_dir_scan(dest)
+    for i in 0 to count {
+        let path = os_entry_path(i)
+        if path == dest { continue }
+        let rel = substr(path, dest.len + 1, path.len - dest.len - 1)
+        if preserved_bin(rel) { continue }
+        if os_entry_is_dir(i) == 1 && os_dir_list(path) == "" { os_remove_path(path) }
+    }
+}
+
+fn main() {
+    if os_env("NS_ARGC") != "3" { fail("usage: sync_source REPO DEST LIST") }
+    let repo = os_env("NS_ARG0")
+    let dest = os_env("NS_ARG1")
+    let list = os_env("NS_ARG2")
+    os_make_dirs(dest)
+    let expected = [str: i32](8192)
+    let data = read_list(list)
+    let at = 0
+    loop at < data.len {
+        let rel = next_name(data, at)
+        at = skip_name(data, at)
+        if rel != "" { sync_one(repo, dest, rel, expected) }
+    }
+    collect_zlib(repo, expected)
+    let zlib = repo + "/third_party/zlib"
+    if os_file_size(zlib + "/zlib.h") >= 0 {
+        let count = os_dir_scan(zlib)
+        for i in 0 to count {
+            if os_entry_is_dir(i) == 1 { continue }
+            let path = os_entry_path(i)
+            let rel = "third_party/zlib/" + substr(path, zlib.len + 1, path.len - zlib.len - 1)
+            sync_one(repo, dest, rel, expected)
+        }
+    }
+    prune(dest, expected)
+}

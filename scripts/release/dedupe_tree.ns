@@ -1,0 +1,80 @@
+use std
+use os
+
+fn fail(message: str) {
+    print(`dedupe_tree: {message}\n`)
+    assert false
+}
+
+fn rank(root: str, path: str) i32 {
+    let rel = substr(path, root.len + 1, path.len - root.len - 1)
+    if rel.len >= 13 && substr(rel, 0, 13) == "share/nscode/" { return 0 }
+    if rel.len >= 11 && substr(rel, 0, 11) == "ref/assets/" { return 0 }
+    return 1
+}
+
+fn rel_from(from_dir: str, target: str) str {
+    // Produce a relative path from from_dir to target. Both are absolute.
+    let a = from_dir
+    let b = target
+    loop a.len > 1 && a[a.len - 1] == 47 { a = substr(a, 0, a.len - 1) }
+    let i = 0
+    loop i < a.len && i < b.len && a[i] == b[i] { i += 1 }
+    loop i > 0 && a[i - 1] != 47 { i -= 1 }
+    let up = ""
+    let rest = substr(a, i, a.len - i)
+    if rest != "" {
+        up = ".."
+        for c in 0 to rest.len { if rest[c] == 47 { up = up + "/.." } }
+        up = up + "/"
+    }
+    return up + substr(b, i, b.len - i)
+}
+
+fn parent_of(path: str) str {
+    let slash = path.len - 1
+    loop slash > 0 && path[slash] != 47 { slash -= 1 }
+    if slash <= 0 { return "" }
+    return substr(path, 0, slash)
+}
+
+fn main() {
+    if os_env("NS_ARGC") != "1" { fail("usage: dedupe_tree ROOT") }
+    let root = os_env("NS_ARG0")
+    let count = os_dir_scan(root)
+    let paths = [str](count)
+    let hashes = [str](count)
+    let kept = 0
+    for i in 0 to count {
+        if os_entry_is_dir(i) == 1 { continue }
+        let path = os_entry_path(i)
+        if os_path_kind(path) != 1 { continue }
+        if os_file_size(path) < 1024 * 1024 { continue }
+        paths[kept] = path
+        hashes[kept] = os_file_hash(path)
+        kept += 1
+    }
+    for i in 0 to kept {
+        if hashes[i] == "" { continue }
+        let best = i
+        for j in i + 1 to kept {
+            if hashes[j] != hashes[i] { continue }
+            if rank(root, paths[j]) < rank(root, paths[best]) { best = j }
+            if rank(root, paths[j]) == rank(root, paths[best]) && paths[j] < paths[best] { best = j }
+        }
+        if best != i {
+            // Fall through; the canonical entry handles replacements.
+        }
+        let canon = paths[best]
+        for j in 0 to kept {
+            if hashes[j] != hashes[i] || j == best { continue }
+            let dup = paths[j]
+            if os_path_kind(dup) != 1 { continue }
+            os_remove_path(dup)
+            let rel = rel_from(parent_of(dup), canon)
+            if os_symlink(rel, dup) != 1 { fail(`symlink {dup}`) }
+            hashes[j] = ""
+        }
+        hashes[best] = ""
+    }
+}

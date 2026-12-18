@@ -1,0 +1,34 @@
+use std
+use os
+use json
+use archive
+use compress
+
+fn main() {
+    let doc = json_parse("{\"name\":\"sponza\",\"n\":2,\"ok\":true,\"items\":[1,\"a\"]}")
+    assert doc.ok
+    assert json_len(doc, doc.root) == 4
+    let name = json_get(doc, doc.root, "name")
+    assert doc.text[name] == "sponza"
+    let items = json_get(doc, doc.root, "items")
+    assert json_len(doc, items) == 2
+    json_remove_key(doc, doc.root, "ok")
+    assert json_get(doc, doc.root, "ok") < 0
+    let written = json_stringify(doc)
+    let again = json_parse(written)
+    assert again.ok && again.text[json_get(again, again.root, "name")] == "sponza"
+
+    os_make_dirs("bin/archive_test")
+    assert os_write_file_atomic("bin/archive_test/hello.txt", "hello zip") == 1
+    let names = [str](1)
+    let paths = [str](1)
+    names[0] = "hello.txt"
+    paths[0] = "bin/archive_test/hello.txt"
+    assert zip_write_stored("bin/archive_test/pack.zip", names, 1, paths) == 1
+    assert zip_count("bin/archive_test/pack.zip") == 1
+    assert zip_name("bin/archive_test/pack.zip", 0) == "hello.txt"
+    let payload = zip_read("bin/archive_test/pack.zip", "hello.txt")
+    assert payload.len == 9
+    assert payload[0] == 104
+    os_remove_tree("bin/archive_test")
+}

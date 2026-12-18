@@ -25,7 +25,7 @@ P1、P3 使用实验目录的 zip 压缩，P0、P5 使用发布脚本的核心�
 - PE 链接器处理当前 SDK 使用的 AMD64 COFF 子集。它按需抽取 ar 成员，解析具名短导入（大小写不敏感合并同 DLL 描述符），支持 COMMON 符号、任意节 `IMAGE_REL_AMD64_SECREL` 及 `ABSOLUTE` 忽略重定位，构建 IAT、TLS、异常表、ASLR 重定位和 NX 标志，保留 64 MiB 栈，优先使用 `mainCRTStartup` 并在独立链接时回退 `main`。没有实现任意 MSVC 对象、完整 COMDAT 选择、序号导入或任意第三方 DLL 的自动分发。
 - 构建 SDK 的容器仍使用 LLVM-MinGW。用户包没有 Clang、LLD、LLVM DLL 或 share/llvm。`lib/win64` 保留预编译的 MinGW CRT、系统导入库、compiler-rt builtins、unwind 以及上游 `LICENSE.TXT`、`COPYING.MinGW-w64.txt`、`COPYING.MinGW-w64-runtime.txt`；`share/licenses/` 携带 bundled DLL 对应的 `dlfcn`、`libffi`、`openssl`、`readline`、`termcap`、`zlib` 许可（`sqlite3` 为公共领域且 MSYS2 包未提供独立许可目录）。移除 builtins 的对照测试报缺少 `___chkstk_ms`。
 - P3 测量的是已固定版本的动态 LLD，其导入表直接依赖 libLLVM-19.dll。未另行编译静态 COFF-only LLD。P4 已能独立输出 EXE，因此没有将 LLD 放回默认包。
-- 对照实验可在独立 SDK 副本中运行 `python3 scripts/release/windows_sdk.py --stage <llvm-mingw.zip> <sdk>/share/llvm clang`，然后分别设置 NS_WIN_LEGACY_ASM=1、NS_WIN_CLANG=1 或 NS_WIN_LLD=1 并强制重建。默认路径不会下载工具或回退解释执行。
+- 对照实验可在独立 SDK 副本中运行 `ns run scripts/release/windows_sdk.ns --stage <llvm-mingw.zip> <sdk>/share/llvm clang`，然后分别设置 NS_WIN_LEGACY_ASM=1、NS_WIN_CLANG=1 或 NS_WIN_LLD=1 并强制重建。默认路径不会下载工具或回退解释执行。
 
 ## 复验与发布限制
 
@@ -34,14 +34,14 @@ P1、P3 使用实验目录的 zip 压缩，P0、P5 使用发布脚本的核心�
 ```sh
 sh scripts/release.sh --dry-run windows-x86_64
 zip=bin/release/$(git describe --tags --always --dirty)/ns-core-windows-x86_64.zip
-python3 scripts/release/windows_sdk.py "$zip"
-python3 scripts/release/windows_sdk.py --verify "$zip"
-python3 test/ns_windows_native_test.py /path/to/unpacked/sdk
-python3 test/ns_bundle_safety_test.py bin/ns
+ns run scripts/release/windows_sdk.ns "$zip"
+ns run scripts/release/windows_sdk.ns --verify "$zip"
+sh test/ns_windows_native_test.sh /path/to/unpacked/sdk
+sh test/ns_bundle_safety_test.sh bin/ns
 ```
 
 本次干跑 ZIP（`ns-core-windows-x86_64.zip`）的 SHA-256 为 `7fa1f6985467291e2083eb1eab0419b3aae06ac31dc6392c3365f394b3115d11`。重新打包的时间戳可能不同。
 
-macOS 的 `ns_coff_test`、`ns_pe_link_test`、`ns_compile_test`、`ns_ssa_test`、Wasm 运行时/UI/世界测试及 `ns_bundle_safety_test.py` 通过（注：沙盒内并行执行 `nscode/ns_lens` 套件时 `vcs_test.ns` 因 Git 临时目录权限失败）。Wine 下通过 SDK 版本、帮助、native/wasm 检查、扩展原生探针构建与执行、模块测试、Wasm 构建及本地服务器测试。安装脚本和升级命令已加入旧目录检查，尚未实际覆盖升级 Windows 安装。
+macOS 的 `ns_coff_test`、`ns_pe_link_test`、`ns_compile_test`、`ns_ssa_test`、Wasm 运行时/UI/世界测试及 `ns_bundle_safety_test.sh` 通过（注：沙盒内并行执行 `nscode/ns_lens` 套件时 `vcs_test.ns` 因 Git 临时目录权限失败）。Wine 下通过 SDK 版本、帮助、native/wasm 检查、扩展原生探针构建与执行、模块测试、Wasm 构建及本地服务器测试。安装脚本和升级命令已加入旧目录检查，尚未实际覆盖升级 Windows 安装。
 
 游戏的 native/wasm 检查与原生构建通过。严格运行日志确认启动了 native.exe。Wine 注册 windowscodecs.dll 后，LLD 和内置链接器的产物均报告没有 DX12 窗口并在加载 assets/data/interiors/interiors_std.webp 时中止。尚需无开发环境的 Windows x64 真机验收升级、图像解码、地形、首帧、光影、相机、跨区流送和最低 144 FPS。未达到完整发布条件。

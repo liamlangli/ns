@@ -56,6 +56,19 @@ version=$(git -C "$repo" describe --tags --always --dirty)
 out=$repo/bin/release
 mkdir -p "$out/$version"
 
+release_ns() {
+    if [ -n "${NS_RELEASE_NS:-}" ] && [ -x "$NS_RELEASE_NS" ]; then
+        printf '%s\n' "$NS_RELEASE_NS"
+        return 0
+    fi
+    if [ -x "$repo/bin/ns" ]; then
+        printf '%s\n' "$repo/bin/ns"
+        return 0
+    fi
+    make -C "$repo" bin/ns >/dev/null
+    printf '%s\n' "$repo/bin/ns"
+}
+
 ctl=""
 ssh_opts=""
 logdir=""
@@ -107,96 +120,9 @@ fi
 sync_source() {
     dest=$1
     mkdir -p "$dest"
-    python3 - "$repo" "$dest" <<'PY'
-import os
-import shutil
-import stat
-import subprocess
-import sys
-
-repo, dest = sys.argv[1], sys.argv[2]
-raw = subprocess.check_output(
-    ["git", "-C", repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
-)
-files = [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0") if p]
-
-zlib_dir = os.path.join(repo, "third_party", "zlib")
-if os.path.isfile(os.path.join(zlib_dir, "zlib.h")):
-    for root, _, names in os.walk(zlib_dir):
-        for name in names:
-            full = os.path.join(root, name)
-            files.append(os.path.relpath(full, repo))
-
-expected = set()
-for rel in files:
-    src = os.path.join(repo, rel)
-    if not os.path.lexists(src):
-        continue
-    expected.add(rel)
-    dst = os.path.join(dest, rel)
-    parent = os.path.dirname(dst)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    if os.path.islink(src):
-        target = os.readlink(src)
-        if os.path.islink(dst) and os.readlink(dst) == target:
-            continue
-        if os.path.lexists(dst):
-            if os.path.isdir(dst) and not os.path.islink(dst):
-                shutil.rmtree(dst)
-            else:
-                os.unlink(dst)
-        os.symlink(target, dst)
-        continue
-    if os.path.isdir(src):
-        continue
-    with open(src, "rb") as f:
-        src_data = f.read()
-    src_mode = stat.S_IMODE(os.stat(src).st_mode)
-    if os.path.isfile(dst) and not os.path.islink(dst):
-        dst_mode = stat.S_IMODE(os.stat(dst).st_mode)
-        with open(dst, "rb") as f:
-            dst_data = f.read()
-        if dst_data == src_data and (dst_mode & 0o111) == (src_mode & 0o111):
-            continue
-    elif os.path.lexists(dst):
-        if os.path.isdir(dst):
-            shutil.rmtree(dst)
-        else:
-            os.unlink(dst)
-    with open(dst, "wb") as f:
-        f.write(src_data)
-    os.chmod(dst, 0o755 if (src_mode & 0o100) else 0o644)
-
-def is_preserved_bin(rel_dir):
-    if rel_dir == "bin":
-        return True
-    parts = rel_dir.split(os.sep)
-    return len(parts) == 3 and parts[0] == "nscode" and parts[2] == "bin"
-
-for root, dirs, names in os.walk(dest, topdown=True, followlinks=False):
-    rel_root = os.path.relpath(root, dest)
-    kept_dirs = []
-    for d in dirs:
-        rel_d = d if rel_root == "." else os.path.join(rel_root, d)
-        if is_preserved_bin(rel_d):
-            continue
-        kept_dirs.append(d)
-    dirs[:] = kept_dirs
-    for name in names:
-        rel_f = name if rel_root == "." else os.path.join(rel_root, name)
-        if rel_f not in expected:
-            os.unlink(os.path.join(root, name))
-
-for root, dirs, names in os.walk(dest, topdown=False, followlinks=False):
-    if root == dest:
-        continue
-    rel_root = os.path.relpath(root, dest)
-    if is_preserved_bin(rel_root):
-        continue
-    if not dirs and not names:
-        os.rmdir(root)
-PY
+    git -C "$repo" ls-files -z --cached --others --exclude-standard >"$dest/.ns-file-list"
+    "$(release_ns)" run "$repo/scripts/release/sync_source.ns" "$repo" "$dest" "$dest/.ns-file-list"
+    rm -f "$dest/.ns-file-list"
 }
 
 builder_hash() {
@@ -205,7 +131,7 @@ builder_hash() {
         shasum -a 256 "$repo/scripts/release/linux.Dockerfile" | awk '{print substr($1,1,16)}'
         ;;
     windows)
-        cat "$repo/scripts/release/windows.Dockerfile" "$repo/scripts/release/msys2_fetch.py" | \
+        cat "$repo/scripts/release/windows.Dockerfile" "$repo/scripts/release/msys2_fetch.ns" | \
             shasum -a 256 | awk '{print substr($1,1,16)}'
         ;;
     esac
@@ -220,8 +146,10 @@ builder_image() {
         printf '%s\n' "$img"
         return 0
     fi
+    context=$repo/scripts/release
+    if [ "$os" = windows ]; then context=$repo; fi
     container build --arch amd64 -t "$img" \
-        -f "$repo/scripts/release/$os.Dockerfile" "$repo/scripts/release" >&2
+        -f "$repo/scripts/release/$os.Dockerfile" "$context" >&2
     container image tag "$img" "ns-release-$os:latest" >/dev/null 2>&1 || true
     printf '%s\n' "$img"
 }
@@ -229,43 +157,7 @@ builder_image() {
 # Point later copies of a large file at the first one. share/nscode and
 # ref/assets win over a bundle path, so the project tree keeps the real bytes.
 dedupe_tree() {
-    python3 - "$1" <<'PY'
-import hashlib
-import os
-import sys
-
-root = sys.argv[1]
-groups = {}
-for dirpath, dirnames, filenames in os.walk(root):
-    dirnames.sort()
-    for name in sorted(filenames):
-        path = os.path.join(dirpath, name)
-        if os.path.islink(path) or not os.path.isfile(path):
-            continue
-        if os.path.getsize(path) < 1024 * 1024:
-            continue
-        digest = hashlib.sha256()
-        with open(path, "rb") as handle:
-            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                digest.update(chunk)
-        groups.setdefault(digest.hexdigest(), []).append(path)
-
-def rank(path):
-    rel = os.path.relpath(path, root)
-    if rel.startswith("share/nscode/") or rel.startswith("ref/assets/"):
-        return 0
-    return 1
-
-for paths in groups.values():
-    if len(paths) < 2:
-        continue
-    paths.sort(key=rank)
-    canon = paths[0]
-    for dup in paths[1:]:
-        rel = os.path.relpath(canon, os.path.dirname(dup))
-        os.remove(dup)
-        os.symlink(rel, dup)
-PY
+    "$(release_ns)" run "$repo/scripts/release/dedupe_tree.ns" "$1"
 }
 
 # Pack $1 into $out/$version/$2 and publish the archive with its checksum.
@@ -278,7 +170,7 @@ pack_one() {
         if find "$tree" -type f -print -quit | grep -q .; then
             (cd "$tree" && zip -qr -X "$out/$version/$archive" .)
         else
-            python3 -c 'import zipfile,sys; zipfile.ZipFile(sys.argv[1],"w").close()' "$out/$version/$archive"
+            "$(release_ns)" run "$repo/scripts/release/empty_zip.ns" "$out/$version/$archive"
         fi
         ;;
     *)
@@ -289,7 +181,7 @@ pack_one() {
     esac
     (cd "$out/$version" && shasum -a 256 "$archive" >"$archive.sha256")
     if [ "$archive" = ns-core-windows-x86_64.zip ]; then
-        python3 "$repo/scripts/release/windows_sdk.py" --verify "$out/$version/$archive"
+        "$(release_ns)" run "$repo/scripts/release/windows_sdk.ns" --verify "$out/$version/$archive"
     fi
     echo "release: packaged $out/$version/$archive"
     if [ "$dry_run" = 0 ]; then

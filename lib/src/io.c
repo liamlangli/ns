@@ -1,7 +1,10 @@
 #include "ns_type.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "io.internal.h"
 
@@ -805,4 +808,92 @@ i32 io_save_image(const char *path, const io_image *img) {
         ns_error("io", "Failed to save image to file: %s\n", path);
     }
     return result;
+}
+
+static f64 io_sinc(f64 x) {
+    if (x > -1e-12 && x < 1e-12) return 1.0;
+    f64 pix = 3.14159265358979323846 * x;
+    return sin(pix) / pix;
+}
+
+static f64 io_lanczos(f64 x) {
+    if (x < 0) x = -x;
+    if (x >= 3.0) return 0.0;
+    return io_sinc(x) * io_sinc(x / 3.0);
+}
+
+static u8 io_clamp_u8(f64 value) {
+    if (value <= 0.0) return 0;
+    if (value >= 255.0) return 255;
+    return (u8)(value + 0.5);
+}
+
+// Separable Lanczos-3, one channel at a time, so resizing RGBA does not
+// premultiply and darken the colour stored under transparent texels.
+io_image *io_image_resize(const io_image *img, i32 width, i32 height) {
+    if (!img || !img->data || img->width <= 0 || img->height <= 0 ||
+        img->channels < 1 || img->channels > 4 || width <= 0 || height <= 0 ||
+        width > 16384 || height > 16384) {
+        return NULL;
+    }
+    io_image *out = (io_image *)ns_malloc(sizeof(io_image));
+    if (!out) return NULL;
+    out->width = width;
+    out->height = height;
+    out->channels = img->channels;
+    i64 count = (i64)width * height * img->channels;
+    out->data = (u8 *)malloc((size_t)count);
+    if (!out->data) {
+        ns_free(out);
+        return NULL;
+    }
+    if (width == img->width && height == img->height) {
+        memcpy(out->data, img->data, (size_t)count);
+        return out;
+    }
+    f64 *temp = (f64 *)malloc((size_t)img->height * (size_t)width * sizeof(f64));
+    if (!temp) {
+        free(out->data);
+        ns_free(out);
+        return NULL;
+    }
+    f64 scale_x = (f64)img->width / (f64)width;
+    f64 scale_y = (f64)img->height / (f64)height;
+    f64 filter_x = scale_x > 1.0 ? scale_x : 1.0;
+    f64 filter_y = scale_y > 1.0 ? scale_y : 1.0;
+    for (i32 channel = 0; channel < img->channels; channel++) {
+        for (i32 y = 0; y < img->height; y++) {
+            for (i32 x = 0; x < width; x++) {
+                f64 center = ((f64)x + 0.5) * scale_x - 0.5;
+                i32 first = (i32)floor(center - 3.0 * filter_x);
+                i32 last = (i32)ceil(center + 3.0 * filter_x);
+                f64 sum = 0.0, weight = 0.0;
+                for (i32 sx = first; sx <= last; sx++) {
+                    i32 px = sx < 0 ? 0 : (sx >= img->width ? img->width - 1 : sx);
+                    f64 w = io_lanczos((sx - center) / filter_x);
+                    sum += w * img->data[(y * img->width + px) * img->channels + channel];
+                    weight += w;
+                }
+                temp[y * width + x] = weight != 0.0 ? sum / weight : 0.0;
+            }
+        }
+        for (i32 y = 0; y < height; y++) {
+            f64 center = ((f64)y + 0.5) * scale_y - 0.5;
+            i32 first = (i32)floor(center - 3.0 * filter_y);
+            i32 last = (i32)ceil(center + 3.0 * filter_y);
+            for (i32 x = 0; x < width; x++) {
+                f64 sum = 0.0, weight = 0.0;
+                for (i32 sy = first; sy <= last; sy++) {
+                    i32 py = sy < 0 ? 0 : (sy >= img->height ? img->height - 1 : sy);
+                    f64 w = io_lanczos((sy - center) / filter_y);
+                    sum += w * temp[py * width + x];
+                    weight += w;
+                }
+                out->data[(y * width + x) * img->channels + channel] =
+                    io_clamp_u8(weight != 0.0 ? sum / weight : 0.0);
+            }
+        }
+    }
+    free(temp);
+    return out;
 }

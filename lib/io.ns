@@ -14,6 +14,10 @@ ref fn io_save_image(path: str, img: ref io_image) bool
 // pointer, not an ns array, so this is how a loaded JPEG/PNG reaches GPU
 // upload. Returns the byte count copied, or 0.
 ref fn io_image_copy_data(img: ref io_image, values: [any], capacity: i32) i32
+// Resize one channel at a time with a Lanczos-3 kernel so straight-alpha
+// colour under transparent texels is preserved. Returns a new image, or nil
+// on failure. Free the result with io_image_destroy.
+ref fn io_image_resize(img: ref io_image, width: i32, height: i32) ref io_image
 
 // GLB documents and decoded primitives are opaque handles. The document keeps
 // its original JSON and BIN chunks intact, so read/write preserves fields the

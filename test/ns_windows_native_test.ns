@@ -1,0 +1,137 @@
+use std
+use os
+
+fn fail(message: str) {
+    print(`windows native: {message}\n`)
+    assert false
+}
+
+fn itos(n: i32) str {
+    if n == 0 { return "0" }
+    let value = n
+    let digits = ""
+    loop value > 0 {
+        digits = substr("0123456789", value % 10, 1) + digits
+        value = value / 10
+    }
+    return digits
+}
+
+fn run_ns(ns: str, args: str, code: i32) str {
+    let status = os_run(ns + "\n" + args, "", 120000)
+    if status != code { fail(`{args} exit {status}: {os_run_output()}`) }
+    return os_run_output()
+}
+
+fn read_u16(data: [u8], at: i32) i32 {
+    return (data[at] as i32) | ((data[at + 1] as i32) << 8)
+}
+
+fn read_u32(data: [u8], at: i32) i32 {
+    return (data[at] as i32) | ((data[at + 1] as i32) << 8) | ((data[at + 2] as i32) << 16) | ((data[at + 3] as i32) << 24)
+}
+
+fn read_file(path: str) [u8] {
+    let size = os_file_size(path)
+    if size < 2 { fail(`missing {path}`) }
+    let data = [u8](size as i32)
+    assert os_read_file_bytes(path, data, data.len) == size
+    return data
+}
+
+fn main() {
+    let sdk = os_env("NS_ARG0")
+    if sdk == "" { fail("usage: ns_windows_native_test SDK") }
+    let ns = sdk + "/bin/ns.exe"
+    if os_file_size(ns) < 0 { ns = sdk + "/bin/ns" }
+    let work = os_cwd() + "/ns 测试 probe"
+    os_make_dirs(work)
+    assert os_chdir(work) == 1
+    assert os_write_file_atomic("simple.ns", "fn main() { assert 2 + 2 == 4 }") == 1
+    run_ns(ns, "check\n--target\nwasm\nsimple.ns", 0)
+    os_make_dirs("src")
+    assert os_write_file_atomic("ns.mod", "name = \"probe\"\ntype = \"cli\"\ntarget = \"exec\"\nsource = \"src\"\nentry = \"main.ns\"\n") == 1
+    assert os_write_file_atomic("src/main.ns", "use std\ntype unary = (i32) -> i32\nlet greeting = \"native probe\"\nfn twice(x: i32) i32 {\n    return x * 2\n}\nfn main() i32 {\n    let f: unary = twice\n    let a = [i32](4)\n    a[1] = f(21)\n    assert a[1] == 42\n    assert 1.25 * 2.0 == 2.5\n    print(greeting)\n    return 37\n}\n") == 1
+    run_ns(ns, "--version", 0)
+    run_ns(ns, "--help", 0)
+    run_ns(ns, "check\n--target\nnative", 0)
+    run_ns(ns, "build\n--force\n--profile", 0)
+    let exe = "bin/probe.exe"
+    let data = read_file(exe)
+    print(`exe bytes {data.len}\n`)
+    let pe = read_u32(data, 60)
+    assert data[0] == 77 && data[1] == 90
+    assert data[pe] == 80 && data[pe + 1] == 69 && data[pe + 2] == 0 && data[pe + 3] == 0 && data[pe + 4] == 100 && data[pe + 5] == 134
+    assert data[pe + 24] == 11 && data[pe + 25] == 2
+    let flags = read_u16(data, pe + 24 + 70)
+    assert (flags & 0x140) == 0x140
+    let indexes = [i32](5)
+    indexes[0] = 1
+    indexes[1] = 3
+    indexes[2] = 5
+    indexes[3] = 9
+    indexes[4] = 12
+    for k in 0 to 5 {
+        let index = indexes[k]
+        let rva = read_u32(data, pe + 24 + 112 + index * 8)
+        let length = read_u32(data, pe + 24 + 112 + index * 8 + 4)
+        assert rva != 0 && length != 0
+        if index == 3 {
+            assert length % 12 == 0
+            let count = read_u16(data, pe + 6)
+            let mapped = false
+            for section in 0 to count {
+                let start = pe + 24 + 240 + 40 * section
+                let base = read_u32(data, start + 12)
+                let size = read_u32(data, start + 8)
+                let raw = read_u32(data, start + 20)
+                if base <= rva && rva + length <= base + size {
+                    let pos = raw + rva - base
+                    let prev_a = -1
+                    let prev_b = -1
+                    let prev_c = -1
+                    for r in 0 to length / 12 {
+                        let a = read_u32(data, pos + r * 12)
+                        let b = read_u32(data, pos + r * 12 + 4)
+                        let c = read_u32(data, pos + r * 12 + 8)
+                        assert a < b && c != 0
+                        if prev_a >= 0 {
+                            assert a > prev_a || (a == prev_a && b > prev_b) || (a == prev_a && b == prev_b && c >= prev_c)
+                        }
+                        prev_a = a
+                        prev_b = b
+                        prev_c = c
+                    }
+                    mapped = true
+                }
+            }
+            assert mapped
+        }
+    }
+    let output = ""
+    let status = os_run(exe, "", 120000)
+    output = os_run_output()
+    if status != 37 || !contains(output, "native probe") { fail(output) }
+    status = os_run(ns + "\nrun\n--require-native", "", 120000)
+    output = os_run_output()
+    if status != 37 || !contains(output, "native probe") { fail(output) }
+
+    let chain = ""
+    for i in 0 to 1500 {
+        chain = chain + "    let v" + itos(i + 1) + " = v" + itos(i) + " + 1\n"
+    }
+    let body = "use std\nuse task\nuse os\nuse simd\nuse compress\nuse io\nuse audio\nuse sono\n\nstruct vec2 {\n    x: i32,\n    y: i32\n}\n\nstruct box_item {\n    pos: vec2,\n    weight: i32\n}\n\ntype int_fn = (i32) -> i32\n\nlet base_seed = 10\nlet derived_seed = base_seed * 3 + 7\nlet label_a = \"alpha\"\nlet label_b = label_a + \"-beta\"\n\nfn apply_twice(x: i32, f: int_fn) i32 {\n    return f(f(x))\n}\n\nfn large(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32) i32 {\n    let v0 = a + b + c + d + e + f\n" + chain + "    return v1500\n}\nfn main() i32 {\n    assert derived_seed == 37\n    assert label_b == \"alpha-beta\"\n\n    let items = [box_item](3)\n    items[1] = box_item { vec2 { 3, 4 }, 9 }\n    assert items[1].pos.x + items[1].pos.y + items[1].weight == 16\n\n    let factor = 5\n    let adder: int_fn = { x in\n        return x + factor\n    }\n    assert apply_twice(7, adder) == 17\n\n    let v = float2(2.0, 3.0)\n    assert dot(v, v) == 13.0\n    assert large(1, 2, 3, 4, 5, 6) == 1521\n    let job = dispatch(queue_worker) { in return 42 }\n    assert (await job) == 42\n\n    assert os_write_file_atomic(\"test.txt\", \"hello\") == 1\n    assert os_read_file(\"test.txt\") == \"hello\"\n    assert os_file_size(\"test.txt\") == 5\n\n    let raw = [u8](32)\n    for i in 0 to 32 { raw[i] = ((i * 7 + 3) % 251) as u8 }\n    let bound = compress_zlib_bound(32)\n    let packed = [u8](bound)\n    let plen = compress_zlib_deflate(raw, 32, packed, bound, COMPRESS_LEVEL_DEFAULT)\n    assert plen > 0\n    let unpacked = [u8](32)\n    assert compress_zlib_inflate(packed, plen, unpacked, 32) == 32\n    for i in 0 to 32 { assert unpacked[i] == raw[i] }\n\n    let pixels = [u8](16)\n    for i in 0 to 16 { pixels[i] = (i * 15 + 5) as u8 }\n    let img = io_image { 2, 2, 4, pixels }\n    assert io_save_image(\"probe.png\", ref img)\n    let loaded = io_load_image(\"probe.png\")\n    assert loaded.width == 2 && loaded.height == 2 && loaded.channels == 4\n    let decoded = [u8](16)\n    assert io_image_copy_data(loaded, decoded, 16) == 16\n    for i in 0 to 16 { assert decoded[i] == pixels[i] }\n    io_image_destroy(loaded)\n\n    audio_init()\n    audio_shutdown()\n\n    let song = sono_new(SONO_RATE, 120.0)\n    assert song > 0\n    let lead = sono_track(song, SONO_LEAD)\n    assert lead >= 0\n    assert sono_play(song, lead, 0.0, \"c4:0.25 e4:0.25\") > 0.0\n    let frames = sono_frames(song)\n    assert frames > 0\n    let pcm = [f32](frames * 2)\n    assert sono_render(song, pcm, frames) == frames\n    sono_free(song)\n\n    return 23\n}\n"
+    assert os_write_file_atomic("src/main.ns", body) == 1
+    run_ns(ns, "build\n--force", 0)
+    status = os_run(exe, "", 120000)
+    if status != 23 { fail(os_run_output()) }
+    print("PASS: windows native SDK\n")
+}
+
+fn contains(text: str, needle: str) bool {
+    if text.len < needle.len { return false }
+    for i in 0 to text.len - needle.len + 1 {
+        if substr(text, i, needle.len) == needle { return true }
+    }
+    return false
+}

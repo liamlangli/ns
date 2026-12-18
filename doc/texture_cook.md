@@ -52,19 +52,16 @@ ns_tex /absolute/project ios /absolute/project/bin/resources
 ```
 
 Apple `ns run`, `ns build`, `ns cook --platform ios|macos` and
-`ns patch --cook-platform ios|macos` all use this path. The following
-dependencies apply to the existing cooker for other platforms.
+`ns patch --cook-platform ios|macos` all use this path. Other platforms use
+the Nano Script cooker `ns_cook`, installed beside `ns`.
 
-Cooking requires Python 3.11+ and Pillow 11.2.1+ on the build machine. ASTC
-also requires Arm's [astcenc](https://github.com/ARM-software/astc-encoder).
+ASTC on those platforms requires Arm's [astcenc](https://github.com/ARM-software/astc-encoder).
 Build a pinned copy with `sh scripts/bootstrap_astcenc.sh`; it writes
 `bin/astcenc`, which `make install` also installs. Alternatively put `astcenc`
-on PATH or set `NS_ASTCENC` to its executable. `NS_COOK_PYTHON` selects the
-Python executable. Without it, macOS takes the first of Homebrew's, then
-`/usr/local/bin`'s, then PATH's and the system `python3` that has both tomllib
-and Pillow, so an Xcode build with a different PATH finds the same one.
+on PATH or set `NS_ASTCENC` to its executable. BC1 and BC3 encode in `ns_cook`
+itself.
 
-The app ships neither Python nor the encoder. The language-only `ns`
+The app ships neither the cooker nor the encoder. The language-only `ns`
 executable does not link image or GPU libraries. Encoded results are cached
 under the project's `bin/.ns-cook/`, keyed by source contents, settings,
 cooker and encoder identity. Missing dependencies or failed encoding fail the

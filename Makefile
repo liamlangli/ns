@@ -453,18 +453,18 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) build --exe test/shader_float_buffer_test.ns -o $(NS_BINDIR)/shader_float_buffer_test
 	$(NS_BINDIR)/shader_float_buffer_test
 	sh test/compute_parity/run.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	NS_REQUIRE_COOK_TESTS=$${NS_REQUIRE_COOK_TESTS:-0} python3 test/ns_cook_test.py
+	NS_COOK_TEST_NS="$(CURDIR)/$(TARGET)$(NS_SUFFIX)" NS_COOK_TEST_TOOL="$(CURDIR)/bin/ns_cook" $(CURDIR)/$(TARGET)$(NS_SUFFIX) run test/ns_cook_test.ns
 	sh nscode/ns_lens/test/batch_native_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_project_cli_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_update_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_lint_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_run_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	python3 test/ns_debug_test.py "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	sh test/ns_debug_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_app_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_patch_cli_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_upgrade_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_build_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	python3 test/ns_bundle_safety_test.py "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	sh test/ns_bundle_safety_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_parity_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_fp4_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_scope_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
@@ -571,7 +571,7 @@ install: all
 	$(Q)if [ -n "$(NS_VERSION)" ]; then printf '%s\n' "$(NS_VERSION)" > "$(NS_INSTALL_ROOT)"/VERSION; fi
 	$(Q)$(NS_CP) lib/*.ns "$(NS_INSTALL_ROOT)"/ref
 	$(Q)cp lib/ns-wasm.js "$(NS_INSTALL_ROOT)"/ref/ns-wasm.js
-	$(Q)cp lib/ns-cook.py "$(NS_INSTALL_ROOT)"/ref/ns-cook.py
+	$(Q)if [ -x bin/ns_cook ]; then cp bin/ns_cook "$(NS_INSTALL_ROOT)"/bin/ns_cook; fi
 	$(Q)if [ -f bin/astcenc ]; then cp bin/astcenc "$(NS_INSTALL_ROOT)"/bin/astcenc; fi
 	$(Q)cp sample/ns.svg "$(NS_INSTALL_ROOT)"/ref/ns.svg
 	$(Q)$(NS_CP) lib/assets "$(NS_INSTALL_ROOT)"/ref
@@ -584,6 +584,7 @@ install: all
 	$(Q)$(NS_CP) include/. "$(NS_INSTALL_ROOT)"/share/ns-runtime/include/
 	$(Q)cp lib/std.ns lib/nn.ns lib/trace.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns lib/os.ns lib/gpu.ns lib/io.ns \
 		lib/net.ns lib/secure.ns lib/compress.ns lib/storage.ns lib/audio.ns lib/camera.ns lib/sono.ns \
+		lib/json.ns lib/archive.ns \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/ref/
 	$(Q)cp lib/src/io.c lib/src/io.image.apple.c lib/src/secure.c lib/src/net.c lib/src/os.c lib/src/os.git.c lib/src/os.ssh.c lib/src/os.git.build.sh lib/src/os.osx.m lib/src/os.ios.m lib/src/os.haptic.apple.m lib/src/os.motion.apple.m \
 		lib/src/view.c lib/src/view.osx.m lib/src/view.ios.m lib/src/view.gamepad.apple.m \

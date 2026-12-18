@@ -1,0 +1,13 @@
+use std
+use os
+use archive
+
+fn main() {
+    if os_env("NS_ARGC") != "1" {
+        print("usage: empty_zip PATH\n")
+        assert false
+    }
+    let names = [str](0)
+    let blobs = [str](0)
+    assert zip_write_stored(os_env("NS_ARG0"), names, 0, blobs) == 1
+}

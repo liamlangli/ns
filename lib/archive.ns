@@ -1,0 +1,249 @@
+mod archive
+
+use std
+use os
+use compress
+
+fn archive_u16(data: [u8], at: i32) i32 {
+    return (data[at] as i32) | ((data[at + 1] as i32) << 8)
+}
+
+fn archive_u32(data: [u8], at: i32) u32 {
+    return (data[at] as u32) | ((data[at + 1] as u32) << 8) | ((data[at + 2] as u32) << 16) | ((data[at + 3] as u32) << 24)
+}
+
+fn archive_put_u16(data: [u8], at: i32, value: i32) {
+    data[at] = (value & 255) as u8
+    data[at + 1] = ((value >> 8) & 255) as u8
+}
+
+fn archive_put_u32(data: [u8], at: i32, value: u32) {
+    data[at] = (value & 255u) as u8
+    data[at + 1] = ((value >> 8) & 255u) as u8
+    data[at + 2] = ((value >> 16) & 255u) as u8
+    data[at + 3] = ((value >> 24) & 255u) as u8
+}
+
+fn archive_read(path: str) [u8] {
+    let size = os_file_size(path)
+    if size < 0 || size > 2147483647 { return [u8](0) }
+    let data = [u8](size as i32)
+    if size == 0 { return data }
+    if os_read_file_bytes(path, data, size as i32) != size { return [u8](0) }
+    return data
+}
+
+fn archive_bytes_str(data: [u8], at: i32, size: i32) str {
+    let result = ""
+    for i in 0 to size { result = result + substr(unescape("\\u{" + archive_hex(data[at + i] as i32) + "}"), 0, 1) }
+    return result
+}
+
+fn archive_hex(value: i32) str {
+    let digits = "0123456789abcdef"
+    return substr(digits, (value >> 4) & 15, 1) + substr(digits, value & 15, 1)
+}
+
+fn zip_eocd(data: [u8]) i32 {
+    if data.len < 22 { return -1 }
+    let at = data.len - 22
+    let limit = data.len - 22 - 65535
+    if limit < 0 { limit = 0 }
+    loop at >= limit {
+        if data[at] == 80 && data[at + 1] == 75 && data[at + 2] == 5 && data[at + 3] == 6 { return at }
+        at -= 1
+    }
+    return -1
+}
+
+fn zip_count_bytes(data: [u8]) i32 {
+    let eocd = zip_eocd(data)
+    if eocd < 0 { return -1 }
+    return archive_u16(data, eocd + 10)
+}
+
+fn zip_count(path: str) i32 {
+    return zip_count_bytes(archive_read(path))
+}
+
+fn zip_central(data: [u8], index: i32) i32 {
+    let eocd = zip_eocd(data)
+    if eocd < 0 || index < 0 { return -1 }
+    let at = archive_u32(data, eocd + 16) as i32
+    for i in 0 to index {
+        if at + 46 > data.len { return -1 }
+        at += 46 + archive_u16(data, at + 28) + archive_u16(data, at + 30) + archive_u16(data, at + 32)
+    }
+    if at + 46 > data.len { return -1 }
+    return at
+}
+
+fn zip_name_bytes(data: [u8], index: i32) str {
+    let at = zip_central(data, index)
+    if at < 0 { return "" }
+    let size = archive_u16(data, at + 28)
+    return archive_bytes_str(data, at + 46, size)
+}
+
+fn zip_name(path: str, index: i32) str {
+    return zip_name_bytes(archive_read(path), index)
+}
+
+fn zip_find(data: [u8], name: str) i32 {
+    let count = zip_count_bytes(data)
+    for i in 0 to count {
+        if zip_name_bytes(data, i) == name { return i }
+    }
+    return -1
+}
+
+fn zip_payload(data: [u8], index: i32) [u8] {
+    let at = zip_central(data, index)
+    if at < 0 { return [u8](0) }
+    let method = archive_u16(data, at + 10)
+    let packed = archive_u32(data, at + 20) as i32
+    let raw = archive_u32(data, at + 24) as i32
+    let local = archive_u32(data, at + 42) as i32
+    if local + 30 > data.len { return [u8](0) }
+    let start = local + 30 + archive_u16(data, local + 26) + archive_u16(data, local + 28)
+    if start + packed > data.len { return [u8](0) }
+    if method == 0 {
+        let out = [u8](packed)
+        for i in 0 to packed { out[i] = data[start + i] }
+        return out
+    }
+    if method != 8 { return [u8](0) }
+    let src = [u8](packed)
+    for i in 0 to packed { src[i] = data[start + i] }
+    let out = [u8](raw)
+    if compress_inflate(src, packed, out, raw) != raw { return [u8](0) }
+    return out
+}
+
+fn zip_read(path: str, name: str) [u8] {
+    let data = archive_read(path)
+    let index = zip_find(data, name)
+    if index < 0 {
+        // Some archives prefix a single top-level directory.
+        let count = zip_count_bytes(data)
+        for i in 0 to count {
+            let item = zip_name_bytes(data, i)
+            if item.len > name.len && substr(item, item.len - name.len, name.len) == name && item[item.len - name.len - 1] == 47 {
+                return zip_payload(data, i)
+            }
+        }
+        return [u8](0)
+    }
+    return zip_payload(data, index)
+}
+
+fn zip_extract_file(path: str, name: str, dest: str) i32 {
+    let payload = zip_read(path, name)
+    if payload.len == 0 && os_file_size(path) > 0 {
+        // Empty members are valid; distinguish missing names.
+        let data = archive_read(path)
+        if zip_find(data, name) < 0 { return 0 }
+    }
+    let slash = dest.len - 1
+    loop slash > 0 && dest[slash] != 47 { slash -= 1 }
+    if slash > 0 { os_make_dirs(substr(dest, 0, slash)) }
+    return os_write_file_bytes_atomic(dest, payload, payload.len)
+}
+
+fn zip_write_stored(path: str, names: [str], count: i32, blobs: [str]) i32 {
+    // blobs[i] is a filesystem path whose bytes become names[i].
+    let locals = [i32](count)
+    let crcs = [u32](count)
+    let sizes = [i32](count)
+    let total = 22
+    for i in 0 to count {
+        sizes[i] = os_file_size(blobs[i]) as i32
+        if sizes[i] < 0 { return 0 }
+        total += 30 + names[i].len + sizes[i] + 46 + names[i].len
+    }
+    let out = [u8](total)
+    let at = 0
+    for i in 0 to count {
+        locals[i] = at
+        let payload = [u8](sizes[i])
+        if sizes[i] > 0 && os_read_file_bytes(blobs[i], payload, sizes[i]) != (sizes[i] as i64) { return 0 }
+        crcs[i] = compress_crc32(COMPRESS_CRC32_INIT, payload, sizes[i])
+        archive_put_u32(out, at, 0x04034b50u)
+        archive_put_u16(out, at + 4, 20)
+        archive_put_u16(out, at + 8, 0)
+        archive_put_u32(out, at + 14, crcs[i])
+        archive_put_u32(out, at + 18, sizes[i] as u32)
+        archive_put_u32(out, at + 22, sizes[i] as u32)
+        archive_put_u16(out, at + 26, names[i].len)
+        for c in 0 to names[i].len { out[at + 30 + c] = names[i][c] as u8 }
+        for b in 0 to sizes[i] { out[at + 30 + names[i].len + b] = payload[b] }
+        at += 30 + names[i].len + sizes[i]
+    }
+    let central = at
+    for i in 0 to count {
+        archive_put_u32(out, at, 0x02014b50u)
+        archive_put_u16(out, at + 4, 20)
+        archive_put_u16(out, at + 6, 20)
+        archive_put_u32(out, at + 16, crcs[i])
+        archive_put_u32(out, at + 20, sizes[i] as u32)
+        archive_put_u32(out, at + 24, sizes[i] as u32)
+        archive_put_u16(out, at + 28, names[i].len)
+        archive_put_u32(out, at + 42, locals[i] as u32)
+        for c in 0 to names[i].len { out[at + 46 + c] = names[i][c] as u8 }
+        at += 46 + names[i].len
+    }
+    archive_put_u32(out, at, 0x06054b50u)
+    archive_put_u16(out, at + 8, count)
+    archive_put_u16(out, at + 10, count)
+    archive_put_u32(out, at + 12, (at - central) as u32)
+    archive_put_u32(out, at + 16, central as u32)
+    return os_write_file_bytes_atomic(path, out, total)
+}
+
+fn tar_octal(data: [u8], at: i32, size: i32) i32 {
+    let value = 0
+    for i in 0 to size {
+        let code = data[at + i] as i32
+        if code == 0 || code == 32 { continue }
+        if code < 48 || code > 55 { break }
+        value = value * 8 + code - 48
+    }
+    return value
+}
+
+fn tar_name(data: [u8], at: i32) str {
+    let size = 0
+    loop size < 100 && data[at + size] != 0 { size += 1 }
+    return archive_bytes_str(data, at, size)
+}
+
+fn tar_extract_bytes(data: [u8], dest: str) i32 {
+    let at = 0
+    loop at + 512 <= data.len {
+        let empty = true
+        for i in 0 to 512 { if data[at + i] != 0 { empty = false } }
+        if empty { return 1 }
+        let name = tar_name(data, at)
+        let size = tar_octal(data, at + 124, 12)
+        let kind = data[at + 156] as i32
+        let path = dest + "/" + name
+        if kind == 53 || (name.len > 0 && name[name.len - 1] == 47) { os_make_dirs(path) }
+        if kind != 53 && (name.len == 0 || name[name.len - 1] != 47) {
+            if kind == 0 || kind == 48 {
+                let slash = path.len - 1
+                loop slash > 0 && path[slash] != 47 { slash -= 1 }
+                if slash > 0 { os_make_dirs(substr(path, 0, slash)) }
+                let payload = [u8](size)
+                for i in 0 to size { payload[i] = data[at + 512 + i] }
+                if os_write_file_bytes_atomic(path, payload, size) == 0 { return 0 }
+            }
+        }
+        at += 512 + ((size + 511) / 512) * 512
+    }
+    return 1
+}
+
+fn tar_extract(path: str, dest: str) i32 {
+    os_make_dirs(dest)
+    return tar_extract_bytes(archive_read(path), dest)
+}

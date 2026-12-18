@@ -102,6 +102,16 @@ i32 os_make_dirs(const char *path);
 // Rename or move a file or directory without replacing an existing target.
 // Returns 1 on success, 0 on failure.
 i32 os_rename_path(const char *from_path, const char *to_path);
+i32 os_path_kind(const char *path);
+i32 os_copy_file(const char *from_path, const char *to_path);
+i32 os_remove_path(const char *path);
+i32 os_remove_tree(const char *path);
+i32 os_symlink(const char *target, const char *path);
+const char *os_readlink(const char *path);
+i32 os_chmod(const char *path, i32 mode);
+i32 os_chdir(const char *path);
+i32 os_run(const char *argv, const char *cwd, i32 timeout_ms);
+const char *os_run_output(void);
 i32 os_launch_ns_project(const char *folder, const char *entry);
 
 // Interactive shell over a pseudo-terminal, rooted at `folder`.

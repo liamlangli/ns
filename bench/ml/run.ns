@@ -1,0 +1,220 @@
+use std
+use os
+use json
+
+fn fail(message: str) {
+    print(`ml bench: {message}\n`)
+    assert false
+}
+
+fn itos(n: i32) str {
+    if n == 0 { return "0" }
+    let value = n
+    let digits = ""
+    loop value > 0 {
+        digits = substr("0123456789", value % 10, 1) + digits
+        value = value / 10
+    }
+    return digits
+}
+
+fn encode_fp4(bits: u32) i32 {
+    let magnitude = bits & 0x7fffffffu
+    if magnitude > 0x7f800000u { return 7 }
+    let code = ((bits >> 28u) & 8u) as i32
+    let mid0 = 0x3e800000u
+    let mid1 = 0x3f400000u
+    let mid2 = 0x3fa00000u
+    let mid3 = 0x3fe00000u
+    let mid4 = 0x40200000u
+    let mid5 = 0x40600000u
+    let mid6 = 0x40a00000u
+    if magnitude > mid0 || (magnitude == mid0 && (0 & 1) == 1) { code += 1 }
+    if magnitude > mid1 || (magnitude == mid1 && (1 & 1) == 1) { code += 1 }
+    if magnitude > mid2 || (magnitude == mid2 && (2 & 1) == 1) { code += 1 }
+    if magnitude > mid3 || (magnitude == mid3 && (3 & 1) == 1) { code += 1 }
+    if magnitude > mid4 || (magnitude == mid4 && (4 & 1) == 1) { code += 1 }
+    if magnitude > mid5 || (magnitude == mid5 && (5 & 1) == 1) { code += 1 }
+    if magnitude > mid6 || (magnitude == mid6 && (6 & 1) == 1) { code += 1 }
+    return code
+}
+
+fn put_u16(data: [u8], at: i32, value: u32) {
+    data[at] = (value & 255u) as u8
+    data[at + 1] = ((value >> 8u) & 255u) as u8
+}
+
+fn put_u32(data: [u8], at: i32, value: u32) {
+    data[at] = (value & 255u) as u8
+    data[at + 1] = ((value >> 8u) & 255u) as u8
+    data[at + 2] = ((value >> 16u) & 255u) as u8
+    data[at + 3] = ((value >> 24u) & 255u) as u8
+}
+
+fn write_matrix(out: str, suffix: str, rows: i32, columns: i32, stride: i32, seed: i32) {
+    let count = rows * stride
+    let packed_f32 = [u8](count * 4)
+    let values = [f32](count)
+    for row in 0 to rows {
+        for col in 0 to stride {
+            let value = 8192.0
+            if col < columns { value = (((row * 13 + col * seed) % 29) - 14) as f32 / 19.0 }
+            values[row * stride + col] = value
+            put_u32(packed_f32, (row * stride + col) * 4, f32_bits(value))
+        }
+    }
+    assert os_write_file_bytes_atomic(out + "/f32-" + suffix + ".bin", packed_f32, packed_f32.len) == 1
+    let half = [u8](count * 2)
+    let brain = [u8](count * 2)
+    for i in 0 to count {
+        put_u16(half, i * 2, f32_to_f16_bits(values[i]))
+        put_u16(brain, i * 2, f32_to_bf16_bits(values[i]))
+    }
+    let fp4_words = (count + 7) / 8
+    let packed_fp4 = [u8](fp4_words * 4)
+    for i in 0 to count {
+        let code = encode_fp4(f32_bits(values[i]))
+        let word = i / 8
+        let shift = (i & 7) * 4
+        let at = word * 4
+        let current = (packed_fp4[at] as i32) | ((packed_fp4[at + 1] as i32) << 8) | ((packed_fp4[at + 2] as i32) << 16) | ((packed_fp4[at + 3] as i32) << 24)
+        current = current | (code << shift)
+        put_u32(packed_fp4, at, current as u32)
+    }
+    write_padded(out + "/f16-" + suffix + ".bin", half)
+    write_padded(out + "/bf16-" + suffix + ".bin", brain)
+    write_padded(out + "/fp4-" + suffix + ".bin", packed_fp4)
+}
+
+fn write_padded(path: str, data: [u8]) {
+    let pad = (4 - data.len % 4) % 4
+    let out = [u8](data.len + pad)
+    for i in 0 to data.len { out[i] = data[i] }
+    assert os_write_file_bytes_atomic(path, out, out.len) == 1
+}
+
+fn median_json_array(doc: json_doc, node: i32) f64 {
+    let n = json_len(doc, node)
+    let values = [f64](n)
+    let kept = 0
+    for i in 0 to n {
+        let child = json_at(doc, node, i)
+        if doc.kind[child] == JSON_NULL { continue }
+        values[kept] = doc.number[child]
+        kept += 1
+    }
+    if kept == 0 { return 0.0 }
+    for i in 0 to kept {
+        for j in i + 1 to kept {
+            if values[j] < values[i] {
+                let swap = values[i]
+                values[i] = values[j]
+                values[j] = swap
+            }
+        }
+    }
+    if kept % 2 == 1 { return values[kept / 2] }
+    return (values[kept / 2 - 1] + values[kept / 2]) * 0.5
+}
+
+fn last_line(text: str) str {
+    let last = text.len
+    loop last > 0 && (text[last - 1] == 10 || text[last - 1] == 13) { last -= 1 }
+    let start = last
+    loop start > 0 && text[start - 1] != 10 { start -= 1 }
+    return substr(text, start, last - start)
+}
+
+fn main() {
+    let root = os_cwd()
+    if os_file_size(root + "/Makefile") < 0 { root = root + "/../.." }
+    let ns = root + "/bin/ns"
+    let chrome = ""
+    let rounds = 11
+    let argc = stof(os_env("NS_ARGC")) as i32
+    let i = 0
+    loop i < argc {
+        let arg = os_env("NS_ARG" + itos(i))
+        if arg == "--chrome" && i + 1 < argc {
+            chrome = os_env("NS_ARG" + itos(i + 1))
+            i += 2
+            continue
+        }
+        if arg == "--ns" && i + 1 < argc {
+            ns = os_env("NS_ARG" + itos(i + 1))
+            i += 2
+            continue
+        }
+        if arg == "--rounds" && i + 1 < argc {
+            rounds = stof(os_env("NS_ARG" + itos(i + 1))) as i32
+            i += 2
+            continue
+        }
+        i += 1
+    }
+    if chrome == "" { fail("usage: run --chrome PATH") }
+    if rounds < 3 { fail("--rounds must be at least 3") }
+    let out = root + "/bin/matmul-bench"
+    os_make_dirs(out)
+    let rows = 513
+    let inner = 519
+    let columns = 509
+    let a_stride = 525
+    let b_stride = 515
+    let c_stride = 517
+    let spec = "{\"dims\":[" + itos(rows) + "," + itos(inner) + "," + itos(columns) + "," + itos(a_stride) + "," + itos(b_stride) + "," + itos(c_stride) + "],\"variants\":[{\"format\":\"f32\",\"entry\":\"cs_tiled_matmul\"},{\"format\":\"f16\",\"entry\":\"cs_tiled_matmul_f16\"},{\"format\":\"bf16\",\"entry\":\"cs_tiled_matmul_bf16\"},{\"format\":\"fp4\",\"entry\":\"cs_tiled_matmul_fp4\"}],\"rounds\":" + itos(rounds) + "}"
+    assert os_write_file_atomic(out + "/case.json", spec) == 1
+    write_matrix(out, "a", rows, inner, a_stride, 7)
+    write_matrix(out, "b", inner, columns, b_stride, 11)
+    let fixture = root + "/test/compute_parity"
+    let results = "{"
+    if os_platform() == OS_PLATFORM_MACOS {
+        let combined = os_read_file(fixture + "/src/workgroup_reduce.ns") + "\n" + os_read_file(fixture + "/src/ml_kernels.ns")
+        assert os_write_file_atomic(out + "/matmul.ns", combined) == 1
+        let formats = [str](4)
+        formats[0] = "f32"
+        formats[1] = "f16"
+        formats[2] = "bf16"
+        formats[3] = "fp4"
+        let entries = [str](4)
+        entries[0] = "cs_tiled_matmul"
+        entries[1] = "cs_tiled_matmul_f16"
+        entries[2] = "cs_tiled_matmul_bf16"
+        entries[3] = "cs_tiled_matmul_fp4"
+        for v in 0 to 4 {
+            if os_run(ns + "\n--shader\nmsl\n--entry\n" + entries[v] + "\n" + out + "/matmul.ns\n-o\n" + out + "/" + formats[v] + ".msl", root, 60000) != 0 {
+                fail(os_run_output())
+            }
+        }
+        if os_run("xcrun\nclang\n-O2\n-fobjc-arc\n-framework\nMetal\n-framework\nFoundation\n" + root + "/bench/ml/metal.m\n-o\n" + out + "/matmul-metal", root, 60000) != 0 {
+            fail(os_run_output())
+        }
+        if os_run(out + "/matmul-metal\n" + out, root, 0) != 0 { fail(os_run_output()) }
+        results = results + "\"Metal\":" + last_line(os_run_output())
+    }
+    if os_run(ns + "\nbuild\nvector_web", fixture, 0) != 0 { fail(os_run_output()) }
+    if os_run("node\n" + fixture + "/webgpu.mjs\n" + chrome + "\n" + fixture + "/bin/vector_web\n" + out, root, 0) != 0 { fail(os_run_output()) }
+    if results != "{" { results = results + "," }
+    results = results + "\"WebGPU\":" + last_line(os_run_output()) + "}"
+    let report_doc = json_parse(spec)
+    let result_doc = json_parse(results)
+    assert os_write_file_atomic(out + "/results.json", "{\"dims\":[513,519,509,525,515,517],\"variants\":" + json_write_node(report_doc, json_get(report_doc, report_doc.root, "variants")) + ",\"rounds\":" + itos(rounds) + ",\"results\":" + results + "}\n") == 1
+    print(`{rows}x{inner} · {inner}x{columns}, {rounds} measured rounds per variant\n`)
+    print("backend  input  decode               GPU ms    wall ms\n")
+    let backends = [str](2)
+    backends[0] = "Metal"
+    backends[1] = "WebGPU"
+    for b in 0 to 2 {
+        let backend = json_get(result_doc, result_doc.root, backends[b])
+        if backend < 0 { continue }
+        let jobs = json_get(result_doc, backend, "results")
+        for j in 0 to json_len(result_doc, jobs) {
+            let job = json_at(result_doc, jobs, j)
+            let format = result_doc.text[json_get(result_doc, job, "format")]
+            let decode = result_doc.text[json_get(result_doc, job, "decode")]
+            let gpu = median_json_array(result_doc, json_get(result_doc, job, "gpu_ms"))
+            let wall = median_json_array(result_doc, json_get(result_doc, job, "e2e_ms"))
+            print(`{backends[b]} {format} {decode} {gpu} {wall}\n`)
+        }
+    }
+}

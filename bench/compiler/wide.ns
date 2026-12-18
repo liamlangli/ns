@@ -1,0 +1,67 @@
+use std
+use os
+
+fn fail(message: str) {
+    print(`wide bench: {message}\n`)
+    assert false
+}
+
+fn pad5(n: i32) str {
+    let digits = ""
+    let value = n
+    for i in 0 to 5 {
+        digits = substr("0123456789", value % 10, 1) + digits
+        value = value / 10
+    }
+    return digits
+}
+
+fn median(values: [f64], count: i32) f64 {
+    let copy = [f64](count)
+    for i in 0 to count { copy[i] = values[i] }
+    for i in 0 to count {
+        for j in i + 1 to count {
+            if copy[j] < copy[i] {
+                let swap = copy[i]
+                copy[i] = copy[j]
+                copy[j] = swap
+            }
+        }
+    }
+    return copy[count / 2]
+}
+
+fn main() {
+    if os_env("NS_ARGC") != "2" { fail("usage: wide BEFORE AFTER") }
+    let before = os_env("NS_ARG0")
+    let after = os_env("NS_ARG1")
+    let root = os_cwd()
+    if os_file_size(root + "/Makefile") < 0 { root = root + "/../.." }
+    let out = root + "/bin/bench/compiler"
+    os_make_dirs(out)
+    let source = " "
+    source = ""
+    for i in 0 to 50000 {
+        source = source + "fn work_" + pad5(i) + "(x: i32) i32 { return x }\n"
+    }
+    source = source + "fn main() { assert work_49999(42) == 42 }\n"
+    assert os_write_file_atomic(out + "/wide.ns", source) == 1
+    let samples_a = [f64](3)
+    let samples_b = [f64](3)
+    for trial in 0 to 3 {
+        for pass in 0 to 2 {
+            let which = pass
+            if trial % 2 == 1 { which = 1 - pass }
+            let ns = before
+            if which == 1 { ns = after }
+            let started = os_time()
+            if os_run(ns + "\ncheck\n--target\nnative\n" + out + "/wide.ns", root, 0) != 0 { fail(os_run_output()) }
+            let elapsed = os_time() - started
+            if which == 0 { samples_a[trial] = elapsed }
+            if which == 1 { samples_b[trial] = elapsed }
+        }
+    }
+    let old = median(samples_a, 3)
+    let new = median(samples_b, 3)
+    print(`Median {old}s -> {new}s ({old / new}x)\n`)
+}

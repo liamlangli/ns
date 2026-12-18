@@ -942,8 +942,19 @@ fn check_pull_removes_leaf(base: str) {
     assert lens_file_count() == 1
 }
 
+fn stamp_text(n: u64) str {
+    if n == 0 { return "0" }
+    let digits = ""
+    let value = n
+    loop value > 0 {
+        digits = substr("0123456789", (value % 10) as i32, 1) + digits
+        value = value / 10
+    }
+    return digits
+}
+
 fn main() {
-    let base = "/tmp/ns_lens_vcs_test_" + itos((os_time() * 1000.0) as i32)
+    let base = "/tmp/ns_lens_vcs_test_" + stamp_text(os_time_ms())
     check_text_helpers()
     check_branch_helpers()
     check_search_helpers()
