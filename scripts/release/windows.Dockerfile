@@ -6,7 +6,7 @@
 # and fetch MSYS2 packages with scripts/release/msys2_fetch.ns.
 FROM docker.io/library/debian:bookworm
 RUN dpkg --add-architecture i386 && apt-get update && apt-get install -y --no-install-recommends \
-        make git curl ca-certificates xz-utils zstd wine wine64 \
+        make git curl ca-certificates xz-utils zstd unzip wine wine64 \
         build-essential clang lld pkg-config \
         libreadline-dev libffi-dev libsqlite3-dev libssl-dev \
         libpng-dev libjpeg62-turbo-dev \
@@ -31,7 +31,7 @@ COPY tools /ns-src/tools
 COPY third_party /ns-src/third_party
 COPY test /ns-src/test
 COPY sample /ns-src/sample
-RUN make -C /ns-src -j"$(nproc)" bin/ns bin/os.so
+RUN make -C /ns-src -j"$(nproc)" bin/ns bin/os.so bin/compress.so
 COPY scripts/release/msys2_fetch.ns /opt/msys2_fetch.ns
 RUN /ns-src/bin/ns run /opt/msys2_fetch.ns / libffi readline dlfcn openssl sqlite3 && \
     grep -E "OPENSSL_VERSION_MAJOR[[:space:]]+4" /ucrt64/include/openssl/opensslv.h
