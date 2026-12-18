@@ -81,6 +81,7 @@ typedef struct ns_amd64_ctx {
     i32 indirect_slot;
     /* host ABI */
     ns_bool win_abi;
+    u8 pushed[6], npushed, unwind[20];
     const i32 *int_regs;
     i32 nint_regs;
     /* register cache (see ns_amd64_use) */
@@ -520,7 +521,42 @@ static u32 ns_amd64_emit_lea_rip(ns_amd64_ctx *c, i32 reg) {
     return disp_off;
 }
 
-static void ns_amd64_emit_leave(ns_amd64_ctx *c) { ns_amd64_emit_u8(c, 0xC9); }
+// Save an even number of nonvolatiles above RBP. Treat everything below
+// RBP (including guard probes and varying outgoing argument areas) as
+// dynamic allocation. This keeps even very large frames unwindable.
+static void ns_amd64_frame_start(ns_amd64_ctx *c) {
+    if (c->win_abi) {
+        for (int i = 0; i < NS_AMD64_POOL; ++i)
+            if (c->saved & (1u << i)) c->pushed[c->npushed++] = NS_AMD64_POOL_REGS[i];
+        if (c->npushed & 1) c->pushed[c->npushed++] = 6; // RSI for alignment
+        for (int i = 0; i < c->npushed; ++i) {
+            ns_amd64_emit_push_r(c, c->pushed[i]);
+            int slot = 8 + 2 * (c->npushed - i - 1);
+            c->unwind[slot] = (u8)ns_array_length(c->text);
+            c->unwind[slot+1] = c->pushed[i] << 4; // UWOP_PUSH_NONVOL
+        }
+    }
+    ns_amd64_emit_push_r(c, NS_AMD64_RBP);
+    c->unwind[6] = (u8)ns_array_length(c->text);
+    c->unwind[7] = NS_AMD64_RBP << 4;
+    ns_amd64_emit_mov_rr(c, NS_AMD64_RBP, NS_AMD64_RSP);
+    c->unwind[0] = 1;
+    c->unwind[1] = c->unwind[4] = (u8)ns_array_length(c->text);
+    c->unwind[2] = 2 + c->npushed;
+    c->unwind[3] = NS_AMD64_RBP;
+    c->unwind[5] = 3; // UWOP_SET_FPREG
+}
+
+static void ns_amd64_emit_leave(ns_amd64_ctx *c) {
+    if (!c->win_abi) { ns_amd64_emit_u8(c, 0xC9); return; }
+    // Recognizable Win64 epilogue: lea rsp,[rbp]; pop rbp; pop ...; ret.
+    ns_amd64_emit_rbp_operand(c, 0x8d, NS_AMD64_RSP, 0);
+    ns_amd64_emit_u8(c, 0x5d);
+    for (int i = c->npushed; i-- > 0;) {
+        if (c->pushed[i] >= 8) ns_amd64_emit_u8(c, 0x41);
+        ns_amd64_emit_u8(c, 0x58 + (c->pushed[i] & 7));
+    }
+}
 static void ns_amd64_emit_ret(ns_amd64_ctx *c) { ns_amd64_emit_u8(c, 0xC3); }
 static void ns_amd64_emit_int3(ns_amd64_ctx *c) { ns_amd64_emit_u8(c, 0xCC); }
 
@@ -869,6 +905,7 @@ static ns_bool ns_amd64_fuses_branch(ns_amd64_ctx *c, ns_ssa_inst *inst) {
 
 /* MOV each saved pool register to (to_slots) or from its frame slot. */
 static void ns_amd64_emit_pool_saves(ns_amd64_ctx *c, ns_bool to_slots) {
+    if (c->win_abi) return;
     for (i32 i = 0; i < NS_AMD64_POOL; ++i) {
         if (!(c->saved & (1u << i))) continue;
         i32 disp = ns_amd64_slot_disp(c->save_base + i);
@@ -914,7 +951,7 @@ static void ns_amd64_emit_inst(ns_amd64_ctx *c, ns_ssa_inst *inst) {
         }
         /* Stack arguments start above the saved RBP and the return address,
          * and above the caller's shadow space where the ABI reserves one. */
-        i32 disp = 16 + (c->win_abi ? NS_AMD64_SHADOW : 0) + 8 * (inst->c - c->nint_regs);
+        i32 disp = 16 + 8 * c->npushed + (c->win_abi ? NS_AMD64_SHADOW : 0) + 8 * (inst->c - c->nint_regs);
         ns_amd64_emit_load(c, NS_AMD64_RAX, disp);
         ns_amd64_store_value(c, inst->dst, NS_AMD64_RAX);
     } break;
@@ -1742,15 +1779,14 @@ static ns_amd64_fn_bin ns_amd64_lower_fn(ns_ssa_module *ssa, ns_ssa_fn *fn,
     nslots += ns_amd64_ffi_scratch(fn);
     c.indirect_slot = nslots++;
     c.save_base = nslots;
-    if (saved) nslots += NS_AMD64_POOL;
+    if (saved && !c.win_abi) nslots += NS_AMD64_POOL;
     /* One 8-byte slot per value, plus the Microsoft ABI's shadow space below
      * them, rounded so RSP stays 16-byte aligned at every call site. */
     i32 frame = (nslots * 8) + (c.win_abi ? NS_AMD64_SHADOW : 0);
     frame = (frame + 15) & ~15;
 
     /* prologue: establish a frame pointer and reserve the frame */
-    ns_amd64_emit_push_r(&c, NS_AMD64_RBP);
-    ns_amd64_emit_mov_rr(&c, NS_AMD64_RBP, NS_AMD64_RSP);
+    ns_amd64_frame_start(&c);
     // Touch each intervening Windows guard page before moving RSP past it.
     if (c.win_abi) {
         for (i32 offset = 4096; offset <= frame; offset += 4096)
@@ -1813,11 +1849,13 @@ static ns_amd64_fn_bin ns_amd64_lower_fn(ns_ssa_module *ssa, ns_ssa_fn *fn,
     ns_array_free(c.fixups);
     *used = c.used;
 
-    return (ns_amd64_fn_bin){
+    ns_amd64_fn_bin result = {
         .name = fn->name,
         .text = c.text,
         .call_fixups = c.call_fixups
     };
+    memcpy(result.unwind, c.unwind, sizeof(c.unwind));
+    return result;
 }
 
 /* ── public API ───────────────────────────────────────────────────────────── */
@@ -1869,8 +1907,7 @@ ns_return_ptr ns_amd64_from_ssa(ns_ssa_module *ssa) {
          * is linked as a program. */
         ns_amd64_ctx c = {0};
         ns_amd64_ctx_set_abi(&c);
-        ns_amd64_emit_push_r(&c, NS_AMD64_RBP);
-        ns_amd64_emit_mov_rr(&c, NS_AMD64_RBP, NS_AMD64_RSP);
+        ns_amd64_frame_start(&c);
         ns_amd64_emit_alu_ri32(&c, 5, NS_AMD64_RSP, c.win_abi ? NS_AMD64_SHADOW : 16);
         ns_amd64_emit_rt_call(&c, "ns_rt_init");
         ns_amd64_emit_rt_call(&c, "__module_init");
@@ -1878,6 +1915,7 @@ ns_return_ptr ns_amd64_from_ssa(ns_ssa_module *ssa) {
         ns_amd64_emit_leave(&c);
         ns_amd64_emit_ret(&c);
         ns_amd64_fn_bin main_fn = {.name = ns_str_cstr("main"), .text = c.text, .call_fixups = c.call_fixups};
+        memcpy(main_fn.unwind, c.unwind, sizeof(c.unwind));
         ns_array_push(m->fns, main_fn);
     }
 
