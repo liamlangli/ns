@@ -173,6 +173,29 @@ static ns_bool ui_resolve_asset(const char *name, char out[UI_PATH_MAX]) {
         }
     }
 
+    const char *ns_home = getenv("NS_HOME");
+    if (ns_home && ns_home[0]) {
+        const char *subdirs[] = {".ns/ref/assets", ".ns/lib/assets"};
+        for (u32 i = 0; i < sizeof(subdirs) / sizeof(subdirs[0]); i++) {
+            i32 len = snprintf(out, UI_PATH_MAX, "%s/%s/%s", ns_home, subdirs[i], name);
+            if (len > 0 && len < UI_PATH_MAX && ui_file_readable(out)) return true;
+        }
+    }
+
+#if defined(_WIN32)
+    const char *home = getenv("USERPROFILE");
+    if (!home || !home[0]) home = getenv("HOME");
+#else
+    const char *home = getenv("HOME");
+#endif
+    if (home && home[0]) {
+        const char *subdirs[] = {".ns/ref/assets", ".ns/lib/assets", "ns/ref/assets", "ns/lib/assets"};
+        for (u32 i = 0; i < sizeof(subdirs) / sizeof(subdirs[0]); i++) {
+            i32 len = snprintf(out, UI_PATH_MAX, "%s/%s/%s", home, subdirs[i], name);
+            if (len > 0 && len < UI_PATH_MAX && ui_file_readable(out)) return true;
+        }
+    }
+
     i32 len = snprintf(out, UI_PATH_MAX, "lib/assets/%s", name);
     return len > 0 && len < UI_PATH_MAX && ui_file_readable(out);
 }
