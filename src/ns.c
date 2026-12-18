@@ -4398,17 +4398,29 @@ static void ns_win_link(ns_ssa_module *ssa, ns_str output) {
         lib = bin;
         rt = ns_path_join(lib, ns_str_cstr("ns_native_rt.o"));
     }
-    const char *cc = "x86_64-w64-mingw32-clang.exe";
-    ns_str bundled = ns_path_join(ns_path_parent(bin), ns_str_cstr("share\\llvm\\bin\\x86_64-w64-mingw32-clang.exe"));
-    if (ns_file_exists(bundled)) cc = bundled.data;
-    const char *base[] = {cc, legacy ? assembly.data : obj.data, rt.data};
+    ns_str tools = ns_path_join(ns_path_parent(bin), ns_str_cstr("share\\llvm"));
+    ns_str ld = ns_path_join(tools, ns_str_cstr("bin\\ld.lld.exe"));
+    ns_bool direct = !legacy && ns_file_exists(ld) && !getenv("NS_WIN_CLANG");
+    ns_str driver = ns_path_join(tools, ns_str_cstr("bin\\x86_64-w64-mingw32-clang.exe"));
+    const char *cc = direct ? ld.data : ns_file_exists(driver) ? driver.data : "x86_64-w64-mingw32-clang.exe";
+    ns_str crt = ns_path_join(tools, ns_str_cstr("x86_64-w64-mingw32\\lib"));
+    const char **args = ns_null;
+    ns_array_push(args, cc);
+    if (direct) {
+        ns_array_push(args, "-m");
+        ns_array_push(args, "i386pep");
+        ns_array_push(args, "-L");
+        ns_array_push(args, crt.data);
+        ns_array_push(args, ns_path_join(crt, ns_str_cstr("crt2.o")).data);
+        ns_array_push(args, ns_path_join(crt, ns_str_cstr("crtbegin.o")).data);
+    }
+    ns_array_push(args, legacy ? assembly.data : obj.data);
+    if (legacy) ns_array_push(args, strings.data);
+    ns_array_push(args, rt.data);
     const char *system_libs[] = {
         "-ld3d12", "-ldxgi", "-ldxguid", "-ld3dcompiler", "-lxinput1_4", "-lgdi32",
         "-lwindowscodecs", "-lole32", "-luuid", "-lcomdlg32", "-lshell32", "-lws2_32",
-        "-Wl,--stack,67108864", "-o", output.data, NULL};
-    const char **args = ns_null;
-    for (size_t i = 0; i < sizeof(base) / sizeof(*base); ++i) ns_array_push(args, base[i]);
-    if (legacy) ns_array_push(args, strings.data);
+    };
     // Only supply SDK archives imported by this module. LLD extracts members
     // on demand and diagnoses remaining external references by symbol name.
     for (i32 i = 0; i < (i32)ns_array_length(ssa->imports); ++i) {
@@ -4428,6 +4440,19 @@ static void ns_win_link(ns_ssa_module *ssa, ns_str output) {
     }
     for (size_t i = 0; i < sizeof(system_libs) / sizeof(*system_libs); ++i)
         ns_array_push(args, system_libs[i]);
+    if (direct) {
+        const char *defaults[] = {
+            "-lmingw32", ns_path_join(tools, ns_str_cstr("lib\\clang\\19\\lib\\windows\\libclang_rt.builtins-x86_64.a")).data,
+            "-lunwind", "-lmoldname", "-lmingwex", "-lmsvcrt", "-ladvapi32", "-lshell32",
+            "-luser32", "-lkernel32", ns_path_join(crt, ns_str_cstr("crtend.o")).data,
+            "--stack", "67108864"};
+        for (size_t i = 0; i < sizeof(defaults) / sizeof(*defaults); ++i) ns_array_push(args, defaults[i]);
+    } else {
+        ns_array_push(args, "-Wl,--stack,67108864");
+    }
+    ns_array_push(args, "-o");
+    ns_array_push(args, output.data);
+    ns_array_push(args, NULL);
     // _spawnvp joins arguments with spaces without adding quotes.
     for (i32 i = 0; args[i]; ++i) {
         if (!strchr(args[i], ' ') && !strchr(args[i], '\t')) continue;

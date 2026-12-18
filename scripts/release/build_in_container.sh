@@ -26,7 +26,7 @@ windows)
     # Keep the Windows driver, assembler, linker and x64 libraries in a
     # directory managed by both the PowerShell installer and ns upgrade.
     python3 -c 'from scripts.release.windows_sdk import stage, Path
-stage(Path("/work/llvm-mingw-20241217-ucrt-x86_64.zip"), Path("/work/home/.ns/share/llvm"))'
+stage(Path("/work/llvm-mingw-20241217-ucrt-x86_64.zip"), Path("/work/home/.ns/share/llvm"), driver=False)'
     # Smoke test the result the way a user would start it, without the
     # builder's /ucrt64 on the DLL search path.
     export WINEPATH=
