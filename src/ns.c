@@ -35,6 +35,7 @@
 #if defined(__APPLE__) && defined(__x86_64__)
 #include <sys/sysctl.h>
 #endif
+#include <signal.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -6616,6 +6617,68 @@ static ns_bool ns_upgrade_win_install_bin(ns_str root, ns_str stage, ns_str tras
     return ok;
 }
 #else
+static i32 ns_upgrade_exec(const char *const *argv, ns_bool quiet, ns_upgrade_meter *meter);
+
+// `tar --zstd` covers current macOS and GNU tar. A tar that only auto-detects,
+// then `zstd -dc | tar`, covers the rest. A failed attempt is wiped so the
+// next one starts from an empty stage.
+static ns_bool ns_upgrade_reset_dir(const char *path) {
+    ns_str dir = ns_str_cstr((char *)path);
+    ns_remove_tree(dir);
+    ns_mkdir_p(dir);
+    return ns_is_dir(dir);
+}
+
+static ns_bool ns_upgrade_extract_zstd_pipe(const char *archive, const char *stage) {
+    int fds[2];
+    if (pipe(fds) != 0) return false;
+    pid_t zpid = fork();
+    if (zpid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return false;
+    }
+    if (zpid == 0) {
+        if (dup2(fds[1], STDOUT_FILENO) < 0) _exit(127);
+        close(fds[0]);
+        close(fds[1]);
+        execlp("zstd", "zstd", "-dc", archive, (char *)0);
+        _exit(127);
+    }
+    pid_t tpid = fork();
+    if (tpid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        kill(zpid, SIGTERM);
+        waitpid(zpid, NULL, 0);
+        return false;
+    }
+    if (tpid == 0) {
+        if (dup2(fds[0], STDIN_FILENO) < 0) _exit(127);
+        close(fds[0]);
+        close(fds[1]);
+        execlp("tar", "tar", "-xf", "-", "-C", stage, (char *)0);
+        _exit(127);
+    }
+    close(fds[0]);
+    close(fds[1]);
+    int zstatus = 1, tstatus = 1;
+    if (waitpid(zpid, &zstatus, 0) < 0) zstatus = 1;
+    if (waitpid(tpid, &tstatus, 0) < 0) tstatus = 1;
+    return WIFEXITED(zstatus) && WEXITSTATUS(zstatus) == 0 &&
+           WIFEXITED(tstatus) && WEXITSTATUS(tstatus) == 0;
+}
+
+static ns_bool ns_upgrade_extract_tar_zst(const char *archive, const char *stage) {
+    const char *flagged[] = {"tar", "--zstd", "-xf", archive, "-C", stage, NULL};
+    if (ns_upgrade_exec(flagged, true, NULL) == 0) return true;
+    if (!ns_upgrade_reset_dir(stage)) return false;
+    const char *plain[] = {"tar", "-xf", archive, "-C", stage, NULL};
+    if (ns_upgrade_exec(plain, true, NULL) == 0) return true;
+    if (!ns_upgrade_reset_dir(stage)) return false;
+    return ns_upgrade_extract_zstd_pipe(archive, stage);
+}
+
 static i32 ns_upgrade_exec(const char *const *argv, ns_bool quiet, ns_upgrade_meter *meter) {
     fflush(NULL);
     pid_t pid = fork();
@@ -6790,7 +6853,7 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
 #if defined(_WIN32)
     const char *ext = "zip";
 #else
-    const char *ext = "tar.gz";
+    const char *ext = "tar.zst";
 #endif
     char archive_name[128];
     snprintf(archive_name, sizeof(archive_name), "ns-%s.%s", platform, ext);
@@ -6845,8 +6908,7 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
     ns_str stage_bin = ns_path_join(stage, ns_str_cstr("bin\\ns.exe"));
     ns_bool valid_stage = extracted && ns_file_exists(stage_bin);
 #else
-    const char *tar_argv[] = {"tar", "-xzf", archive_path.data, "-C", stage.data, NULL};
-    ns_bool extracted = ns_upgrade_exec(tar_argv, false, NULL) == 0;
+    ns_bool extracted = ns_upgrade_extract_tar_zst(archive_path.data, stage.data);
     ns_str stage_bin = ns_path_join(stage, ns_str_cstr("bin/ns"));
     ns_bool valid_stage = extracted && ns_file_exists(stage_bin) && access(stage_bin.data, X_OK) == 0;
 #endif

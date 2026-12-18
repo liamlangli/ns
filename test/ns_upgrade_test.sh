@@ -55,9 +55,12 @@ fs.writeFileSync(path.join(stage, 'ref', 'std.ns'), 'mod std\n// new\n');
 fs.writeFileSync(path.join(stage, 'ref', 'new_mod.ns'), 'mod new_mod\n');
 fs.writeFileSync(path.join(stage, 'share', 'nscode', 'ns_lens', 'ns.mod'), 'schema = "ns.mod/v2"\nname = "ns_lens"\n');
 
-const archiveName = `ns-${platform}.tar.gz`;
+const archiveName = `ns-${platform}.tar.zst`;
 const archivePath = path.join(work, archiveName);
-const tarResult = spawnSync('tar', ['-czf', archivePath, '-C', stage, '.'], { encoding: 'utf8' });
+const tarResult = spawnSync('tar', [
+  '--zstd', '--options', 'zstd:compression-level=19',
+  '-cf', archivePath, '-C', stage, '.',
+], { encoding: 'utf8', env: { ...process.env, COPYFILE_DISABLE: '1' } });
 assert.strictEqual(tarResult.status, 0, tarResult.stderr);
 const archiveBytes = fs.readFileSync(archivePath);
 const archiveSha = crypto.createHash('sha256').update(archiveBytes).digest('hex');
@@ -82,7 +85,7 @@ const server = http.createServer((req, res) => {
       setTimeout(() => res.end(archiveBytes.subarray(half)), 800);
       return;
     }
-    res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Length': archiveBytes.length });
+    res.writeHead(200, { 'Content-Type': 'application/zstd', 'Content-Length': archiveBytes.length });
     res.end(archiveBytes);
     return;
   }
@@ -93,7 +96,7 @@ const server = http.createServer((req, res) => {
   }
   if (req.url === `/${badVersion}/${archiveName}`) {
     archiveHits.bad += 1;
-    res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Length': archiveBytes.length });
+    res.writeHead(200, { 'Content-Type': 'application/zstd', 'Content-Length': archiveBytes.length });
     res.end(archiveBytes);
     return;
   }

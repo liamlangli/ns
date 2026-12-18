@@ -184,6 +184,23 @@ install_tree() {
     rm -rf "$swap_stage" "$backup"
 }
 
+# macOS tar reads a zstd frame on its own. GNU tar needs --zstd. An older tar
+# falls through to the zstd tool. A failed attempt is wiped first.
+unpack_tar_zst() {
+    archive=$1
+    dest=$2
+    if tar --zstd -xf "$archive" -C "$dest" 2>/dev/null; then
+        return 0
+    fi
+    find "$dest" -mindepth 1 -delete 2>/dev/null || true
+    if tar -xf "$archive" -C "$dest" 2>/dev/null; then
+        return 0
+    fi
+    find "$dest" -mindepth 1 -delete 2>/dev/null || true
+    command -v zstd >/dev/null 2>&1 || die "unpacking $archive needs tar with zstd support, or the zstd command"
+    zstd -dc "$archive" | tar -xf - -C "$dest"
+}
+
 install_prebuilt() {
     platform=$1
     work=$2
@@ -193,7 +210,7 @@ install_prebuilt() {
         version=$(tr -d ' \r\n' <"$work/latest")
     fi
     [ -n "$version" ] || die "no release version published"
-    archive="ns-$platform.tar.gz"
+    archive="ns-$platform.tar.zst"
     base="$NS_RELEASE_URL/$version"
 
     say "downloading $version for $platform"
@@ -206,7 +223,7 @@ install_prebuilt() {
 
     say "unpacking"
     mkdir -p "$work/stage"
-    tar -xzf "$work/$archive" -C "$work/stage"
+    unpack_tar_zst "$work/$archive" "$work/stage" || die "archive $archive is invalid"
     [ -x "$work/stage/bin/ns" ] || die "archive has no bin/ns"
     install_tree "$work/stage" "$version"
 }

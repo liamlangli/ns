@@ -13,8 +13,9 @@
 #
 # Each build compiles an incremental source-synced copy of the working tree
 # (tracked and untracked, non-ignored files) with NS_DEBUG=0, installs it into a
-# clean staging root and packs that root: ns-<platform>.tar.gz, or .zip for
-# Windows, plus a .sha256. Uploading puts the archives under <dir>/<version>/,
+# clean staging root and packs that root: ns-<platform>.tar.zst (tar, zstd
+# level 19) for macOS and Linux, or .zip for Windows, plus a .sha256. Uploading
+# puts the archives under <dir>/<version>/,
 # then the installers, the install page (scripts/release/index.html) and the
 # latest marker under <dir>/, so an installer only ever sees a complete
 # release. <version> is `git describe --dirty` of HEAD.
@@ -261,9 +262,12 @@ build() {
         (cd "$stage" && zip -qr -X "$out/$version/$archive" .)
         ;;
     *)
-        archive=ns-$platform.tar.gz
+        archive=ns-$platform.tar.zst
+        rm -f "$out/$version/$archive"
         # Darwin tar would otherwise add AppleDouble files and xattrs.
-        COPYFILE_DISABLE=1 tar -czf "$out/$version/$archive" -C "$stage" .
+        # zstd:threads=0 uses every core; the frame is still level 19.
+        COPYFILE_DISABLE=1 tar --zstd --options 'zstd:compression-level=19,zstd:threads=0' \
+            -cf "$out/$version/$archive" -C "$stage" .
         ;;
     esac
     (cd "$out/$version" && shasum -a 256 "$archive" >"$archive.sha256")
@@ -305,7 +309,7 @@ printf '%s\n' "$version" >"$out/latest"
 
 # A release must carry every platform the installers point at.
 for platform in darwin-arm64 linux-x86_64 windows-x86_64; do
-    case "$platform" in windows-*) archive=ns-$platform.zip ;; *) archive=ns-$platform.tar.gz ;; esac
+    case "$platform" in windows-*) archive=ns-$platform.zip ;; *) archive=ns-$platform.tar.zst ;; esac
     [ -f "$out/$version/$archive" ] || {
         echo "release: $version has no $archive; build it before publishing" >&2
         exit 1
