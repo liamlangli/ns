@@ -6,6 +6,9 @@
 #include <Cocoa/Cocoa.h>
 #include <CoreServices/CoreServices.h>
 #include <stdio.h>
+#include <fts.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <stdatomic.h>
 #include <string.h>
 
@@ -13,6 +16,46 @@ static FSEventStreamRef os_watch_stream = NULL;
 static dispatch_queue_t os_watch_queue = NULL;
 static _Atomic i32 os_watch_changed = 0;
 static char os_watch_path[4096] = {0};
+
+static uint64_t os_watch_snapshot;
+static uint64_t os_watch_next_scan;
+
+static bool os_watch_ignored(const char *path) {
+    return strstr(path, "/.git/") || strstr(path, "/.ns/chat/") || strstr(path, "/bin/ns_lens");
+}
+
+// FSEvents can be unavailable in sandboxed processes. Combine per-entry
+// hashes without depending on directory enumeration order.
+static bool os_watch_scan(uint64_t *snapshot) {
+    char *roots[] = {os_watch_path, NULL};
+    FTS *tree = fts_open(roots, FTS_PHYSICAL | FTS_COMFOLLOW | FTS_NOCHDIR, NULL);
+    if (!tree) return false;
+    uint64_t result = 0;
+    bool valid = false;
+    FTSENT *entry;
+    while ((entry = fts_read(tree))) {
+        if (entry->fts_level == 0 && entry->fts_info == FTS_D) valid = true;
+        if (entry->fts_info != FTS_D && entry->fts_info != FTS_F && entry->fts_info != FTS_SL) continue;
+        if (os_watch_ignored(entry->fts_path) || !strcmp(entry->fts_name, ".git")) {
+            if (entry->fts_info == FTS_D) fts_set(tree, entry, FTS_SKIP);
+            continue;
+        }
+        const struct stat *st = entry->fts_statp;
+        uint64_t hash = st->st_ino;
+        for (const unsigned char *p = (const unsigned char *)entry->fts_path; *p; p++) {
+            hash = (hash ^ *p) * 1099511628211ULL;
+        }
+        if (entry->fts_info != FTS_D) {
+            hash = (hash ^ st->st_size) * 1099511628211ULL;
+            hash = (hash ^ st->st_mtimespec.tv_sec) * 1099511628211ULL;
+            hash ^= st->st_mtimespec.tv_nsec;
+        }
+        result += hash;
+    }
+    fts_close(tree);
+    *snapshot = result;
+    return valid;
+}
 
 static void os_watch_callback(ConstFSEventStreamRef stream, void *info, size_t count,
                               void *event_paths, const FSEventStreamEventFlags flags[],
@@ -25,7 +68,7 @@ static void os_watch_callback(ConstFSEventStreamRef stream, void *info, size_t c
     for (size_t i = 0; i < count; i++) {
         const char *path = paths[i];
         if (!path) continue;
-        if (strstr(path, "/.git/") || strstr(path, "/.ns/chat/") || strstr(path, "/bin/ns_lens")) continue;
+        if (os_watch_ignored(path)) continue;
         atomic_store(&os_watch_changed, 1);
         break;
     }
@@ -47,10 +90,11 @@ i32 os_watch_start(const char *path) {
         os_watch_stop();
         return 0;
     }
-    if (os_watch_stream && strcmp(os_watch_path, path) == 0) {
+    if (strcmp(os_watch_path, path) == 0) {
         return 1;
     }
     os_watch_stop();
+    if (strlen(path) >= sizeof(os_watch_path)) return 0;
     CFStringRef root = CFStringCreateWithCString(kCFAllocatorDefault, path, kCFStringEncodingUTF8);
     if (!root) return 0;
     const void *values[] = {root};
@@ -61,18 +105,35 @@ i32 os_watch_start(const char *path) {
         kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagWatchRoot);
     CFRelease(paths);
     CFRelease(root);
-    if (!os_watch_stream) return 0;
-    if (!os_watch_queue) os_watch_queue = dispatch_queue_create("ns.workspace.watch", DISPATCH_QUEUE_SERIAL);
-    FSEventStreamSetDispatchQueue(os_watch_stream, os_watch_queue);
-    if (!FSEventStreamStart(os_watch_stream)) {
+    if (os_watch_stream) {
+        if (!os_watch_queue) os_watch_queue = dispatch_queue_create("ns.workspace.watch", DISPATCH_QUEUE_SERIAL);
+        FSEventStreamSetDispatchQueue(os_watch_stream, os_watch_queue);
+        if (!FSEventStreamStart(os_watch_stream)) {
+            FSEventStreamInvalidate(os_watch_stream);
+            FSEventStreamRelease(os_watch_stream);
+            os_watch_stream = NULL;
+        }
+    }
+    snprintf(os_watch_path, sizeof(os_watch_path), "%s", path);
+    os_watch_next_scan = 0;
+    if (!os_watch_stream && !os_watch_scan(&os_watch_snapshot)) {
         os_watch_stop();
         return 0;
     }
-    snprintf(os_watch_path, sizeof(os_watch_path), "%s", path);
     return 1;
 }
 
 i32 os_watch_poll(void) {
+    if (!os_watch_stream && os_watch_path[0]) {
+        uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+        if (now < os_watch_next_scan) return 0;
+        os_watch_next_scan = now + 250000000ULL;
+        uint64_t snapshot;
+        os_watch_scan(&snapshot);
+        bool changed = snapshot != os_watch_snapshot;
+        os_watch_snapshot = snapshot;
+        return changed;
+    }
     return atomic_exchange(&os_watch_changed, 0);
 }
 

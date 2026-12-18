@@ -67,7 +67,11 @@ fn main() i32 {
     check("closed tab leaves one tab", g_workspace_tab_count == 1)
 
     let watch_root = "/tmp/ns_workspace_watch_test"
-    os_make_dirs(watch_root)
+    os_make_dirs(watch_root + "/nested")
+    let nested_path = watch_root + "/nested/edit.ns"
+    let original_file = open(nested_path, "wb")
+    write(original_file, "before")
+    close(original_file)
     check("workspace watcher starts", os_watch_start(watch_root) != 0)
     check("workspace watcher is idle without changes", os_watch_poll() == 0)
     let watch_file = open(watch_root + "/change.ns", "wb")
@@ -81,6 +85,16 @@ fn main() i32 {
     check("workspace watcher reports file changes", changed)
     sleep(100)
     os_watch_poll()
+    let edited_file = open(nested_path, "wb")
+    write(edited_file, "after!")
+    close(edited_file)
+    let edited = false
+    let edit_deadline = os_time() + 1.0
+    loop edited == false && os_time() < edit_deadline {
+        sleep(10)
+        edited = os_watch_poll() != 0
+    }
+    check("workspace watcher detects same-size edits in nested files", edited)
     let watch_moved = "/tmp/ns_workspace_watch_moved_" + itos((os_time() * 1000.0) as i32)
     check("removed file moves out of watch root", os_rename_path(watch_root + "/change.ns", watch_moved) != 0)
     check("re-starting watcher on same root succeeds", os_watch_start(watch_root) != 0)
@@ -112,6 +126,8 @@ fn main() i32 {
     check("build files count as code", workspace_name_is_code("Makefile") && workspace_name_is_code("CMakeLists.txt"))
     check("docs and images are not code", workspace_name_is_code("README.md") == false && workspace_name_is_code("pic.png") == false && workspace_name_is_code("ns.mod") == false)
     check("docs stay editable", workspace_name_is_editable("README.md") && workspace_name_is_editable("ns.mod") && workspace_name_is_editable("a.ns"))
+    check("extensionless licence is editable text", workspace_name_is_editable("LICENSE") && workspace_name_is_code("LICENSE") == false)
+    check("licence matches the full name ignoring case", workspace_name_is_editable("License") && workspace_name_is_editable("unlicense") == false)
     check("images are not editable", workspace_name_is_editable("pic.png") == false)
     os_watch_stop()
     return g_fail

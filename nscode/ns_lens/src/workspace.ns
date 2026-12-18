@@ -119,7 +119,8 @@ fn workspace_name_is_editable(name: str) bool {
     if workspace_name_is_code(name) {
         return true
     }
-    if name == "ns.mod" {
+    lit license_name = "LICENSE"
+    if name == "ns.mod" || (name.len == license_name.len && workspace_has_ext(name, license_name)) {
         return true
     }
     return workspace_has_listed_ext(name, WORKSPACE_TEXT_EXT)
