@@ -49,3 +49,38 @@ def audit(path):
 
 if __name__ == '__main__':
     audit(Path(sys.argv[1]))
+
+
+def stage(archive, dest, driver=True):
+    """Select the pinned x64 driver defaults plus ns_win_link's explicit inputs."""
+    libraries = """mingw32 unwind moldname mingwex msvcrt advapi32 shell32 user32 kernel32
+        d3d12 dxgi dxguid d3dcompiler xinput1_4 gdi32 windowscodecs ole32 uuid comdlg32 ws2_32"""
+    lib = 'x86_64-w64-mingw32/lib/'
+    pending = [lib + 'lib' + name + '.a' for name in libraries.split()]
+    pending += [lib + name for name in ('crt2.o', 'crtbegin.o', 'crtend.o')]
+    pending += ['LICENSE.TXT', 'bin/ld.lld.exe',
+                'lib/clang/19/lib/windows/libclang_rt.builtins-x86_64.a']
+    if driver:
+        # The wrapper starts clang-19 as a child, outside the PE import graph.
+        pending += ['bin/clang.exe', 'bin/clang-19.exe', 'bin/x86_64-w64-mingw32-clang.exe',
+                    'bin/x86_64-w64-windows-gnu.cfg', 'bin/mingw32-common.cfg']
+    dest.mkdir(parents=True, exist_ok=False)
+    with ZipFile(archive) as sdk:
+        paths = {p.split('/', 1)[1].lower(): p for p in sdk.namelist() if '/' in p}
+        seen = set()
+        while pending:
+            key = pending.pop().lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            item = paths[key]
+            data = sdk.read(item)
+            if key.endswith(('.exe', '.dll')):
+                for dll in imports(data):
+                    if 'bin/' + dll in paths:
+                        pending.append('bin/' + dll)
+                    elif dll.startswith('lib'):
+                        raise ValueError(f'missing dependency of {key}: {dll}')
+            out = dest / item.split('/', 1)[1]
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(data)

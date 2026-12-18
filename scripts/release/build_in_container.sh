@@ -25,27 +25,8 @@ windows)
     root=/work/home/.ns
     # Keep the Windows driver, assembler, linker and x64 libraries in a
     # directory managed by both the PowerShell installer and ns upgrade.
-    python3 - "$root/share/llvm" <<'PYTHON'
-from pathlib import Path
-from zipfile import ZipFile
-import sys
-
-dest = Path(sys.argv[1])
-with ZipFile('/work/llvm-mingw-20241217-ucrt-x86_64.zip') as sdk:
-    for item in sdk.namelist():
-        name = item.split('/', 1)[1]
-        if name.endswith('/'):
-            continue
-        if (name in ('LICENSE.TXT', 'bin/clang.exe', 'bin/clang-19.exe',
-                     'bin/x86_64-w64-mingw32-clang.exe', 'bin/ld.lld.exe',
-                     'bin/x86_64-w64-windows-gnu.cfg', 'bin/mingw32-common.cfg',
-                     'lib/clang/19/lib/windows/libclang_rt.builtins-x86_64.a')
-                or name.startswith('x86_64-w64-mingw32/lib/')
-                or (name.startswith('bin/') and name.endswith('.dll'))):
-            path = dest / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(sdk.read(item))
-PYTHON
+    python3 -c 'from scripts.release.windows_sdk import stage, Path
+stage(Path("/work/llvm-mingw-20241217-ucrt-x86_64.zip"), Path("/work/home/.ns/share/llvm"))'
     # Smoke test the result the way a user would start it, without the
     # builder's /ucrt64 on the DLL search path.
     export WINEPATH=
