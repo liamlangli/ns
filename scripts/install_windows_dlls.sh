@@ -22,4 +22,10 @@ while [ "$#" -gt 0 ]; do
         set -- "$@" "$root/bin/$dll"
     done
 done
+for pkg in openssl libffi readline dlfcn sqlite3 termcap; do
+    if [ -d "/ucrt64/share/licenses/$pkg" ]; then
+        mkdir -p "$root/share/licenses/$pkg"
+        cp -R "/ucrt64/share/licenses/$pkg/." "$root/share/licenses/$pkg/"
+    fi
+done
 echo "bundled:$seen"

@@ -55,6 +55,8 @@ def stage(archive, dest, mode="native"):
     pending = [lib + 'lib' + name + '.a' for name in libraries.split()]
     pending.append(lib + 'crt2.o')
     pending += ['LICENSE.TXT',
+                'x86_64-w64-mingw32/share/mingw32/COPYING.MinGW-w64.txt',
+                'x86_64-w64-mingw32/share/mingw32/COPYING.MinGW-w64-runtime.txt',
                 'lib/clang/19/lib/windows/libclang_rt.builtins-x86_64.a']
     if mode in ('lld', 'clang'):
         pending += ['bin/ld.lld.exe', lib + 'crtbegin.o', lib + 'crtend.o']
@@ -96,7 +98,9 @@ def verify(path):
         if path.stat().st_size > 20_000_000 or size > 40_000_000:
             raise ValueError('Windows SDK exceeds size budget')
         files = {p.lower(): p for p in sdk.namelist()}
-        for name in ('bin/ns.exe', 'lib/win64/crt2.o', 'lib/win64/license.txt', 'lib/ns_native_rt.o'):
+        for name in ('bin/ns.exe', 'lib/win64/crt2.o', 'lib/win64/license.txt',
+                     'lib/win64/copying.mingw-w64.txt', 'lib/win64/copying.mingw-w64-runtime.txt',
+                     'lib/ns_native_rt.o'):
             if name not in files:
                 raise ValueError('missing ' + name)
         for name, item in files.items():

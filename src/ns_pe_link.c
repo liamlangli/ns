@@ -41,6 +41,7 @@ struct sym {
     sym *next, *alias;
     span member;
     reference def;
+    u32 common;
     int needed, defined;
 };
 typedef struct {
@@ -147,11 +148,14 @@ static void load_obj(link_state *l, span b) {
     }
     check(rd16(h) == 0x8664 && !rd16(h + 16));
     u32 count = rd16(h + 2), n = rd(h + 12);
-    const u8 *table = at(b, rd(h + 8), 18ULL * n);
-    size_t start = rd(h + 8) + 18ULL * n;
-    const u8 *pool = at(b, start, 4);
-    span strings = {pool, rd(pool)};
-    at(b, start, strings.n);
+    const u8 *table = n ? at(b, rd(h + 8), 18ULL * n) : NULL;
+    span strings = {NULL, 0};
+    if (n) {
+        size_t start = rd(h + 8) + 18ULL * n;
+        const u8 *pool = at(b, start, 4);
+        strings = (span){pool, rd(pool)};
+        at(b, start, strings.n);
+    }
     reference *refs = alloc_mem(l, sizeof(*refs) * n);
     piece **parts = alloc_mem(l, sizeof(*parts) * (count + 1));
     for (u32 i = 1; i <= count; i++) {
@@ -194,6 +198,8 @@ static void load_obj(link_state *l, span b) {
             sym *s = lookup(l, name);
             if (!sec) {
                 refs[i].external = s;
+                if (cls == 2 && val > s->common)
+                    s->common = val;
                 if (cls == 105) {
                     check(a[17] && rd(a + 18) < n);
                     const u8 *fallback = table + 18 * rd(a + 18);
@@ -234,6 +240,9 @@ static void input(link_state *l, const char *path) {
         load_obj(l, b);
         return;
     }
+    check(b.n >= 68);
+    if (memcmp(at(b, 8, 2), "/ ", 2))
+        return;
     u32 n = __builtin_bswap32(rd(at(b, 68, 4)));
     size_t pos = 72 + 4ULL * n;
     at(b, pos, 0);
@@ -251,7 +260,7 @@ static void input(link_state *l, const char *path) {
         s->member = (span){at(b, off + 60, bytes), bytes};
     }
 }
-static u32 address(reference r) {
+static reference resolve_ref(reference r) {
     sym *s = r.external;
     if (s) {
         for (int i = 0; i < 16 && !s->defined && s->alias; i++)
@@ -261,9 +270,26 @@ static u32 address(reference r) {
         r = s->def;
     } else
         check(r.part);
+    return r;
+}
+static u32 address(reference r) {
+    r = resolve_ref(r);
     return (r.part ? r.part->rva : 0) + r.value;
 }
 static u32 resolved(link_state *l, const char *name) { return address((reference){.external = lookup(l, name)}); }
+static int ascii_casecmp(const char *a, const char *b) {
+    for (;;) {
+        unsigned char ca = (unsigned char)*a++, cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z')
+            ca += 'a' - 'A';
+        if (cb >= 'A' && cb <= 'Z')
+            cb += 'a' - 'A';
+        if (ca != cb)
+            return (int)ca - (int)cb;
+        if (!ca)
+            return 0;
+    }
+}
 static int compare_part(const void *a, const void *b) {
     piece *p = *(piece **)a, *q = *(piece **)b;
     int d = p->group - q->group;
@@ -272,15 +298,23 @@ static int compare_part(const void *a, const void *b) {
     d = strcmp(p->name, q->name);
     return d ? d : (int)p->order - (int)q->order;
 }
-static int compare_import(const void *a, const void *b) { return strcmp(((import *)a)->dll, ((import *)b)->dll); }
+static int compare_import(const void *a, const void *b) {
+    int d = ascii_casecmp(((const import *)a)->dll, ((const import *)b)->dll);
+    return d ? d : strcmp(((const import *)a)->name, ((const import *)b)->name);
+}
 static int compare_rva(const void *a, const void *b) { return (rd(a) > rd(b)) - (rd(a) < rd(b)); }
 static u32 align_to(u32 n, u32 a) { return (n + a - 1) & ~(a - 1); }
 // Two passes over sorted imports. Each DLL gets two terminated arrays,
 // the immutable lookup table and the loader's writable address table.
 static u32 import_table(link_state *l, u32 base) {
     u32 n = ns_array_length(l->imports), groups = 0;
+    if (!n) {
+        l->opt.data_dir[1] = (ns_pe_data_directory){0, 0};
+        l->opt.data_dir[12] = (ns_pe_data_directory){0, 0};
+        return 0;
+    }
     for (u32 i = 0; i < n; i++)
-        if (!i || strcmp(l->imports[i - 1].dll, l->imports[i].dll))
+        if (!i || ascii_casecmp(l->imports[i - 1].dll, l->imports[i].dll))
             groups++;
     u32 desc = base, ilt = align_to(base + 20 * (groups + 1), 8), iat = ilt + 8 * (n + groups), pos = iat + 8 * (n + groups);
     u8 *m = l->image;
@@ -288,7 +322,7 @@ static u32 import_table(link_state *l, u32 base) {
     l->opt.data_dir[12] = (ns_pe_data_directory){iat, 8 * (n + groups)};
     for (u32 i = 0; i < n; i++) {
         import imp = l->imports[i];
-        if (!i || strcmp(imp.dll, l->imports[i - 1].dll)) {
+        if (!i || ascii_casecmp(imp.dll, l->imports[i - 1].dll)) {
             if (i) {
                 ilt += 8;
                 iat += 8;
@@ -323,8 +357,11 @@ static void apply(link_state *l, piece *p) {
     for (u32 i = 0; i < p->nrel; i++) {
         const u8 *r = p->rel + i * 10;
         u32 off = rd(r), type = rd16(r + 8);
+        if (type == 0)
+            continue;
         check(off <= p->size && p->size - off >= (type == 1 ? 8 : 4));
-        u32 site = p->rva + off, target = address(p->refs[rd(r + 4)]);
+        reference resolved_target = resolve_ref(p->refs[rd(r + 4)]);
+        u32 site = p->rva + off, target = (resolved_target.part ? resolved_target.part->rva : 0) + resolved_target.value;
         u8 *dst = l->image + site;
         if (type == 1) {
             u64 addend;
@@ -335,15 +372,17 @@ static void apply(link_state *l, piece *p) {
             wr(dst, rd(dst) + target);
         else if (type >= 4 && type <= 9)
             wr(dst, rd(dst) + target - site - type);
-        else if (type == 11)
-            wr(dst, rd(dst) + target - l->sh[TLS].virtual_address);
-        else
+        else if (type == 11) {
+            u32 sec_base = resolved_target.part ? l->sh[resolved_target.part->group].virtual_address : 0;
+            wr(dst, rd(dst) + target - sec_base);
+        } else
             fail("unsupported AMD64 relocation %u in %s\n", type, p->name);
     }
 }
 static void base_relocs(link_state *l) {
     u32 n = ns_array_length(l->bases), pos = l->sh[RELOC].virtual_address;
-    qsort(l->bases, n, 4, compare_rva);
+    if (n > 1)
+        qsort(l->bases, n, 4, compare_rva);
     for (u32 i = 0; i < n;) {
         u32 page = l->bases[i] & ~4095u, start = pos;
         wr(l->image + pos, page);
@@ -358,14 +397,16 @@ static void base_relocs(link_state *l) {
     }
     ns_pe_section_header *s = &l->sh[RELOC];
     s->virtual_size = pos - s->virtual_address;
-    l->opt.data_dir[5] = (ns_pe_data_directory){s->virtual_address, s->virtual_size};
+    l->opt.data_dir[5] = (ns_pe_data_directory){s->virtual_size ? s->virtual_address : 0, s->virtual_size};
     l->opt.size_of_image = align_to(pos, 4096);
 }
 static void layout(link_state *l) {
     static const char *names[] = {".text", ".rdata", ".data", ".bss", ".pdata", ".xdata", ".tls", ".CRT", ".idata", ".reloc"};
     u32 n = ns_array_length(l->parts), pos = 4096, index = 0;
-    qsort(l->parts, n, sizeof(piece *), compare_part);
-    qsort(l->imports, ns_array_length(l->imports), sizeof(import), compare_import);
+    if (n > 1)
+        qsort(l->parts, n, sizeof(piece *), compare_part);
+    if (ns_array_length(l->imports) > 1)
+        qsort(l->imports, ns_array_length(l->imports), sizeof(import), compare_import);
     size_t capacity = 0;
     for (int g = 0; g < COUNT; g++) {
         ns_pe_section_header *s = &l->sh[g];
@@ -399,9 +440,10 @@ static void layout(link_state *l) {
         apply(l, l->parts[i]);
     ns_pe_section_header pd = l->sh[PD];
     check(!(pd.virtual_size % 12));
-    qsort(l->image + pd.virtual_address, pd.virtual_size / 12, 12, compare_rva);
-    l->opt.data_dir[3] = (ns_pe_data_directory){pd.virtual_address, pd.virtual_size};
-    l->opt.data_dir[9] = (ns_pe_data_directory){resolved(l, "_tls_used"), 40};
+    if (pd.virtual_size > 12)
+        qsort(l->image + pd.virtual_address, pd.virtual_size / 12, 12, compare_rva);
+    l->opt.data_dir[3] = (ns_pe_data_directory){pd.virtual_size ? pd.virtual_address : 0, pd.virtual_size};
+    l->opt.data_dir[9] = lookup(l, "_tls_used")->defined ? (ns_pe_data_directory){resolved(l, "_tls_used"), 40} : (ns_pe_data_directory){0, 0};
     base_relocs(l);
 }
 static void emit_image(link_state *l, const char *path) {
@@ -424,7 +466,7 @@ static void emit_image(link_state *l, const char *path) {
     o->size_of_heap_reserve = 1048576;
     o->number_of_rva_and_sizes = 16;
     o->base_of_code = 4096;
-    o->address_of_entry_point = resolved(l, "mainCRTStartup");
+    o->address_of_entry_point = lookup(l, "mainCRTStartup")->defined ? resolved(l, "mainCRTStartup") : resolved(l, "main");
     u32 raw = o->size_of_headers;
     for (int i = 0; i < COUNT; i++) {
         ns_pe_section_header *s = &l->sh[i];
@@ -452,7 +494,8 @@ static void emit_image(link_state *l, const char *path) {
     check(fwrite(m, 1, 1024, f) == 1024);
     for (int i = 0; i < COUNT; i++) {
         ns_pe_section_header s = l->sh[i];
-        check(fwrite(m + s.virtual_address, 1, s.size_of_raw_data, f) == s.size_of_raw_data);
+        if (s.size_of_raw_data)
+            check(fwrite(m + s.virtual_address, 1, s.size_of_raw_data, f) == s.size_of_raw_data);
     }
     check(!fclose(f));
 }
@@ -474,7 +517,13 @@ void ns_pe_link(const char **inputs, const char *path) {
         if (!duplicate)
             input(l, inputs[i]);
     }
-    require_symbol(l, lookup(l, "_tls_used"));
+    sym *entry = lookup(l, "mainCRTStartup");
+    if (!entry->member.p && !entry->defined)
+        entry = lookup(l, "main");
+    require_symbol(l, entry);
+    sym *tls = lookup(l, "_tls_used");
+    if (tls->member.p || tls->defined)
+        require_symbol(l, tls);
     for (size_t i = 0; i < ns_array_length(l->queue); i++) {
         sym *s = l->queue[i];
         if (s->defined)
@@ -483,7 +532,10 @@ void ns_pe_link(const char **inputs, const char *path) {
             load_obj(l, s->member);
         if (!s->defined && s->alias)
             require_symbol(l, s->alias);
-        else if (!s->defined)
+        else if (!s->defined && s->common) {
+            u32 align = s->common >= 16 ? 16 : s->common >= 8 ? 8 : s->common >= 4 ? 4 : 1;
+            define(s, add(l, ".bss", ZERO, align, s->common, NULL), 0);
+        } else if (!s->defined)
             fail("unresolved symbol %s\n", s->name);
     }
     layout(l);
