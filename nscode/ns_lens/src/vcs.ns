@@ -572,14 +572,13 @@ fn lens_draw_sync_count(r: ref ui_renderer, x: f64, y: f64, count: i32, down: bo
     }
     let ax = x + 4.0
     let cy = y + 14.0
+    let direction = -1.0
     if down {
-        ui_stroke_line(r, ax, cy - 6.0, ax, cy + 1.0, 1.5, color, 0.5)
-        ui_fill_triangle(r, ax - 4.0, cy, ax + 4.0, cy, ax, cy + 5.0, color, 0.5)
-    } else {
-        ui_stroke_line(r, ax, cy - 1.0, ax, cy + 6.0, 1.5, color, 0.5)
-        ui_fill_triangle(r, ax - 4.0, cy, ax + 4.0, cy, ax, cy - 5.0, color, 0.5)
+        direction = 1.0
     }
-    draw_text_clipped(r, x + 11.0, y + 5.0, label_w, 20.0, label, small_px(), color)
+    ui_stroke_line(r, ax, cy - direction * 5.0, ax, cy + direction, 1.5, color, 0.5)
+    ui_fill_triangle(r, ax - 4.0, cy, ax + 4.0, cy, ax, cy + direction * 5.0, color, 0.5)
+    draw_centered_text(r, x + 11.0, cy - 10.0, label_w, 20.0, label, small_px(), color)
     return w
 }
 

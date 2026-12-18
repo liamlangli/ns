@@ -16,7 +16,7 @@ fn finish_read() {
 
 // Caret and pointer on wrapped rows use the same byte-to-row arithmetic as
 // the glyph batch: byte c of a line sits on its row c / wrap.
-fn check_wrapped_caret(v: ref view) {
+fn check_wrapped_caret(r: ref ui_renderer) {
     load_str("abcdefghij\nabcdefgh\nxy")
     lens_diff_parse("")
     g_code_wrap = 4
@@ -35,13 +35,32 @@ fn check_wrapped_caret(v: ref view) {
     let line_h = 20.0
     g_mouse_x = 10.0 + 2.0 * 8.0
     g_mouse_y = 100.0 + code_top_pad() + 1.5 * line_h
-    let second = mouse_point(v, 100.0, line_h, 0, 100, 10.0, 8.0)
+    let second = mouse_point(r, 100.0, line_h, 0, 100, 10.0, 8.0)
     assert second.line == 0 && second.col == 6
     // Past the end of a wrapped row the column stays on that row.
     g_mouse_x = 10.0 + 100.0 * 8.0
     g_mouse_y = 100.0 + code_top_pad() + 3.5 * line_h
-    let wrapped = mouse_point(v, 100.0, line_h, 0, 100, 10.0, 8.0)
+    let wrapped = mouse_point(r, 100.0, line_h, 0, 100, 10.0, 8.0)
     assert wrapped.line == 1 && wrapped.col == 3
+    load_str("ab中文z")
+    lens_diff_parse("")
+    lens_wrap_sync(4)
+    let cw = ui_mono_char_width(r, code_font_px(), CODE_FONT())
+    let han = ui_text_width(r, "文", code_font_px(), CODE_FONT())
+    assert han > 0.0
+    assert code_offset_x(r, 0, 4, 5, cw) == 0.0
+    assert code_offset_x(r, 0, 4, 8, cw) == han
+    assert code_offset_x(r, 0, 0, 5, cw) == ui_text_width(r, "ab中", code_font_px(), CODE_FONT())
+    g_mouse_y = 100.0 + code_top_pad() + 1.5 * line_h
+    g_mouse_x = 10.0 + han * 0.25
+    let before = mouse_point(r, 100.0, line_h, 0, 100, 10.0, cw)
+    assert before.col == 5
+    g_code_wrap = 20
+    lens_wrap_sync(20)
+    g_mouse_y = 100.0 + code_top_pad() + 0.5 * line_h
+    g_mouse_x = 10.0 + code_offset_x(r, 0, 0, 5, cw) + han * 0.75
+    let after = mouse_point(r, 100.0, line_h, 0, 100, 10.0, cw)
+    assert after.col == 8
     g_code_wrap = 0
 }
 
@@ -144,7 +163,7 @@ fn main() {
     assert g_lens_target_distance > before
     reset_view_input(v)
     assert view_gesture(v).zoom_factor == 1.0
-    check_wrapped_caret(v)
+    check_wrapped_caret(r)
     ui_renderer_destroy(r)
     view_close(v)
     os_watch_stop()

@@ -1578,15 +1578,7 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
                     g_lens_selected = i
                     g_lens_selected_path = os_entry_path(i)
                     if lod != 0 {
-                        // Focus at a readable code size, framing the top of the file.
-                        let lines = g_lens_source_rows[i]
-                        if lens_mini_ready(i) { lines = g_lens_mini_lines[i] }
-                        lens_code_flow(i, lines)
-                        let distance = clamp(800.0 * g_lens_code_world * g_lens_flow_fit, LENS_DISTANCE_MIN, 6000.0)
-                        let view = distance / 800.0
-                        g_lens_target_x = g_lens_x[i] + clamp(g_lens_w[i] * 0.5, 0.0, (w * 0.5 - 24.0) * view)
-                        g_lens_target_y = g_lens_y[i] + clamp(g_lens_h[i] * 0.5, 0.0, (body_h * 0.5 - LENS_TOP_BAR_H - 24.0) * view)
-                        g_lens_target_distance = distance
+                        lens_focus_file(i, w, body_h)
                     }
                     v.mouse_right_pressed = false
                 }
@@ -1964,6 +1956,27 @@ fn lens_draw_search_mark(r: ref ui_renderer, i: i32, leaf: lens_leaf_rect, x0: f
     if near && size >= LENS_FRAME_MIN {
         lens_leaf_ring(r, leaf, x0, y0, x1, y1, 2.0, col_accent(), size, false)
     }
+}
+
+fn lens_focus_file(i: i32, w: f64, body_h: f64) {
+    if g_lens_files[i] == 2 {
+        g_lens_target_x = g_lens_x[i] + g_lens_w[i] * 0.5
+        g_lens_target_y = g_lens_y[i] + g_lens_h[i] * 0.5
+        let dx = g_lens_w[i] / w
+        let dy = g_lens_h[i] / body_h
+        if dy > dx { dx = dy }
+        g_lens_target_distance = clamp(1000.0 * dx, LENS_DISTANCE_MIN, 6000.0)
+        return
+    }
+    // Focus at a readable code size, framing the top of the file.
+    let lines = g_lens_source_rows[i]
+    if lens_mini_ready(i) { lines = g_lens_mini_lines[i] }
+    lens_code_flow(i, lines)
+    let distance = clamp(800.0 * g_lens_code_world * g_lens_flow_fit, LENS_DISTANCE_MIN, 6000.0)
+    let view = distance / 800.0
+    g_lens_target_x = g_lens_x[i] + clamp(g_lens_w[i] * 0.5, 0.0, (w * 0.5 - 24.0) * view)
+    g_lens_target_y = g_lens_y[i] + clamp(g_lens_h[i] * 0.5, 0.0, (body_h * 0.5 - LENS_TOP_BAR_H - 24.0) * view)
+    g_lens_target_distance = distance
 }
 
 // Fly the camera to display row `row` of leaf `i` at readable code size: the

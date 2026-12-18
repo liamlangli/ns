@@ -350,6 +350,8 @@ fn lens_batch_range(r: ref ui_renderer, batch: i32, input: ref lens_batch_input,
         let source = input.source[i]
         let offset = input.offset[i]
         let m = input.length[i]
+        let correction: f64 = 0.0
+        let previous_segment = base
         let p: i32 = 0
         loop p < m {
             if lens_is_blank(lens_byte(source, offset + p)) {
@@ -392,7 +394,22 @@ fn lens_batch_range(r: ref ui_renderer, batch: i32, input: ref lens_batch_input,
                     if input.mini {
                         ui_rect_batch_add_smooth(r, batch, x, row_top + (input.line_pitch - bar_h) * 0.5 + bar_h * 0.25, ((e - a) as f64) * input.char_w, bar_h * 0.5, color)
                     } else {
-                        ui_rect_batch_add_text_range(r, batch, x, row_top + input.text_y, source, offset + a, e - a, font_px, color, CODE_FONT())
+                        // Keep the ASCII grid fast. A multibyte run changes
+                        // the origin of every later token on this visual row.
+                        if segment != previous_segment {
+                            let boundary = segment * wrap - lead
+                            let first = lens_char_start(source, offset, m, boundary)
+                            correction = ((boundary - first) as f64) * input.char_w
+                            previous_segment = segment
+                        }
+                        ui_rect_batch_add_text_range(r, batch, x + correction, row_top + input.text_y, source, offset + a, e - a, font_px, color, CODE_FONT())
+                        for j in a to e {
+                            if lens_byte(source, offset + j) >= 128 {
+                                let piece = substr(source, offset + a, e - a)
+                                correction = correction + ui_text_width(r, piece, font_px, CODE_FONT()) - ((e - a) as f64) * input.char_w
+                                break
+                            }
+                        }
                     }
                     a = e
                 }
