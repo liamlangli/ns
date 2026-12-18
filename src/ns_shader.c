@@ -274,6 +274,127 @@ static ns_str ns_shader_escape_glsl_identifiers(ns_str source) {
     return ns_shader_escape_identifiers(source, ns_shader_glsl_reserved);
 }
 
+#define NS_SHADER_HLSL_ESCAPE_PREFIX "ns_hlsl_"
+
+static ns_bool ns_shader_str_iequals(ns_str a, const char *b) {
+    i32 len = (i32)strlen(b);
+    if (a.len != len) return false;
+    for (i32 i = 0; i < len; ++i) {
+        char ca = a.data[i];
+        char cb = b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb + ('a' - 'A'));
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
+static ns_bool ns_shader_hlsl_is_vec_or_mat(ns_str token) {
+    static const struct {
+        const char *name;
+        ns_bool case_insensitive;
+    } bases[] = {
+        {"bool", true},
+        {"int", true},
+        {"half", true},
+        {"float", true},
+        {"double", true},
+        {"dword", true},
+        {"uint", false},
+        {"min16float", false},
+        {"min10float", false},
+        {"min16int", false},
+        {"min12int", false},
+        {"min16uint", false},
+    };
+    for (szt i = 0; i < sizeof(bases) / sizeof(bases[0]); ++i) {
+        i32 blen = (i32)strlen(bases[i].name);
+        if (token.len != blen + 1 && token.len != blen + 3) continue;
+        ns_str prefix = ns_str_range(token.data, blen);
+        ns_bool match = bases[i].case_insensitive
+            ? ns_shader_str_iequals(prefix, bases[i].name)
+            : ns_str_equals(prefix, ns_str_cstr(bases[i].name));
+        if (!match) continue;
+        i8 d0 = token.data[blen];
+        if (d0 < '1' || d0 > '4') continue;
+        if (token.len == blen + 1) return true;
+        i8 x = token.data[blen + 1];
+        i8 d1 = token.data[blen + 2];
+        if ((x == 'x' || (bases[i].case_insensitive && x == 'X')) && d1 >= '1' && d1 > '0' && d1 <= '4') {
+            return true;
+        }
+    }
+    return false;
+}
+
+static ns_bool ns_shader_hlsl_reserved(ns_str token) {
+    if (ns_shader_hlsl_is_vec_or_mat(token)) return true;
+
+    // Legacy FXC treats a subset of HLSL keywords case-insensitively.
+    static const char *ci_words[] = {
+        "asm", "asm_fragment", "bool", "compile", "compile_fragment", "const", "decl", "do", "double",
+        "dword", "else", "extern", "false", "float", "for", "half", "if", "in", "inline", "inout",
+        "int", "matrix", "out", "pass", "pixelfragment", "pixelshader", "return", "sampler",
+        "sampler1d", "sampler2d", "sampler3d", "samplercube", "sampler_state", "shared",
+        "stateblock", "stateblock_state", "static", "string", "struct", "technique", "texture",
+        "texture1d", "texture2d", "texture3d", "texturecube", "true", "typedef", "uniform",
+        "vector", "vertexfragment", "vertexshader", "void", "volatile", "while",
+    };
+    for (szt i = 0; i < sizeof(ci_words) / sizeof(ci_words[0]); ++i) {
+        if (ns_shader_str_iequals(token, ci_words[i])) return true;
+    }
+
+    // Case-sensitive HLSL keywords, primitive/patch/stream types, object types,
+    // C/C++ reserved keywords, and intrinsics emitted by ns_shader.c.
+    static const char *words[] = {
+        "AppendStructuredBuffer", "BlendState", "Buffer", "ByteAddressBuffer", "CompileShader",
+        "ComputeShader", "ConsumeStructuredBuffer", "DepthStencilState", "DepthStencilView",
+        "DomainShader", "GeometryShader", "GroupMemoryBarrierWithGroupSync", "HullShader",
+        "InputPatch", "LineStream", "NULL", "OutputPatch", "PixelShader", "PointStream",
+        "RWBuffer", "RWByteAddressBuffer", "RWStructuredBuffer", "RWTexture1D", "RWTexture1DArray",
+        "RWTexture2D", "RWTexture2DArray", "RWTexture3D", "RasterizerOrderedBuffer",
+        "RasterizerOrderedByteAddressBuffer", "RasterizerOrderedStructuredBuffer",
+        "RasterizerOrderedTexture1D", "RasterizerOrderedTexture1DArray",
+        "RasterizerOrderedTexture2D", "RasterizerOrderedTexture2DArray",
+        "RasterizerOrderedTexture3D", "RasterizerState", "RenderTargetView",
+        "SamplerComparisonState", "SamplerState", "StructuredBuffer", "Texture1D",
+        "Texture1DArray", "Texture2D", "Texture2DArray", "Texture2DMS", "Texture2DMSArray",
+        "Texture3D", "TextureCube", "TextureCubeArray", "TriangleStream", "VertexShader",
+        "abs", "alignas", "alignof", "asfloat", "asint", "asuint", "atan2", "auto", "break",
+        "case", "cast", "catch", "cbuffer", "ceil", "centroid", "char", "clamp", "class", "clip",
+        "column_major", "const_cast", "constexpr", "continue", "cos", "cross", "ddx", "ddy",
+        "decltype", "default", "delete", "discard", "distance", "dot", "dst", "dynamic_cast",
+        "enum", "exp", "exp2", "explicit", "export", "f16tof32", "final", "floor", "frac",
+        "friend", "fxgroup", "globallycoherent", "goto", "groupshared", "interface", "length",
+        "lerp", "line", "lineadj", "linear", "lit", "log", "log2", "long", "mad", "max", "min",
+        "min10float", "min12int", "min16float", "min16int", "min16uint", "mul", "mutable",
+        "namespace", "new", "noexcept", "noinline", "nointerpolation", "noperspective",
+        "normalize", "nullptr", "operator", "packoffset", "patch", "point", "pow", "precise",
+        "private", "protected", "public", "rcp", "register", "reinterpret_cast", "restrict",
+        "row_major", "rsqrt", "sample", "sampler1D", "sampler2D", "sampler3D", "samplerCUBE",
+        "saturate", "short", "signed", "sin", "sizeof", "snorm", "sqrt", "static_assert",
+        "static_cast", "switch", "tan", "tbuffer", "technique10", "technique11", "template",
+        "texture1D", "texture2D", "texture3D", "textureCUBE", "this", "thread_local", "throw",
+        "triangle", "triangleadj", "try", "typeid", "typename", "uint", "union", "unorm",
+        "unsigned", "using", "virtual",
+    };
+    for (szt i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+        if (ns_str_equals(token, ns_str_cstr(words[i]))) return true;
+    }
+    return false;
+}
+
+// Emit a user-defined identifier, escaping HLSL reserved words and colliding
+// `ns_hlsl_*` names injectively at emission time so target HLSL syntax emitted
+// by ns_shader.c is never rewritten.
+static void ns_shader_emit_ident(ns_shader_emit *e, ns_str *dst, ns_str name) {
+    if (e->target == NS_SHADER_HLSL &&
+        (ns_shader_hlsl_reserved(name) || ns_str_starts_with(name, ns_str_cstr(NS_SHADER_HLSL_ESCAPE_PREFIX)))) {
+        ns_shader_cstr(dst, NS_SHADER_HLSL_ESCAPE_PREFIX);
+    }
+    ns_shader_str(dst, name);
+}
+
 static ns_str ns_shader_literal_body(ns_token_t t) {
     i32 suffix_len = 0;
     switch (t.suffix) {
@@ -462,7 +583,7 @@ static ns_return_void ns_shader_type_name(ns_shader_emit *e, ns_type t, ns_str *
         if (ns_shader_is_simd(s)) {
             ns_shader_cstr(dst, ns_shader_simd_name(e->target, ns_shader_simd_dim(s->name)));
         } else {
-            ns_shader_str(dst, s->name);
+            ns_shader_emit_ident(e, dst, s->name);
         }
     } break;
     default:
@@ -1332,12 +1453,12 @@ static ns_return_void ns_shader_emit_desig(ns_shader_emit *e, ns_ast_t *n, ns_st
     ns_str decl = {.data = ns_null, .len = 0, .dynamic = true};
     ns_shader_pad(&decl, e->indent);
     if (e->target == NS_SHADER_WGSL) ns_shader_cstr(&decl, "var ns_t");
-    else ns_shader_str(&decl, s->name);
+    else ns_shader_emit_ident(e, &decl, s->name);
     if (e->target != NS_SHADER_WGSL) ns_shader_cstr(&decl, " ns_t");
     ns_shader_i32(&decl, tmp);
     if (e->target == NS_SHADER_WGSL) {
         ns_shader_cstr(&decl, ": ");
-        ns_shader_str(&decl, s->name);
+        ns_shader_emit_ident(e, &decl, s->name);
     }
     ns_shader_cstr(&decl, ";\n");
     for (i32 f = 0; f < field_count; ++f) {
@@ -1345,7 +1466,7 @@ static ns_return_void ns_shader_emit_desig(ns_shader_emit *e, ns_ast_t *n, ns_st
         ns_shader_cstr(&decl, "ns_t");
         ns_shader_i32(&decl, tmp);
         ns_shader_cstr(&decl, ".");
-        ns_shader_str(&decl, s->st.fields[f].name);
+        ns_shader_emit_ident(e, &decl, s->st.fields[f].name);
         ns_shader_cstr(&decl, " = ");
         if (provided[f]) {
             ns_return_void r = ns_shader_emit_expr(e, provided[f], &decl);
@@ -1443,7 +1564,7 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
         case NS_TOKEN_IDENTIFIER: {
             ns_symbol *lit = ns_shader_lit_symbol(e, n->primary_expr.token.val);
             if (lit) return ns_shader_emit_lit(e, lit, loc, dst);
-            ns_shader_str(dst, n->primary_expr.token.val);
+            ns_shader_emit_ident(e, dst, n->primary_expr.token.val);
             return ns_return_ok_void;
         }
         case NS_TOKEN_TRUE:
@@ -1553,7 +1674,11 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
         }
         ns_shader_try(ns_shader_emit_expr(e, n->member_expr.left, dst));
         ns_shader_cstr(dst, ".");
-        ns_shader_str(dst, field);
+        if (ns_type_is(lt, NS_TYPE_STRUCT) && !ns_shader_is_simd(&e->vm->symbols[ns_type_index(lt)])) {
+            ns_shader_emit_ident(e, dst, field);
+        } else {
+            ns_shader_str(dst, field);
+        }
         return ns_return_ok_void;
     }
     case NS_AST_CALL_EXPR: {
@@ -1897,7 +2022,7 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
                 snprintf(ns_shader_err, sizeof(ns_shader_err), "shader: cannot call `%.*s` from a shader fn (not a transpilable ns fn).", name.len, name.data);
                 return ns_return_error(void, loc, NS_ERR_EVAL, ns_shader_err);
             }
-            ns_shader_str(dst, s->name);
+            ns_shader_emit_ident(e, dst, s->name);
             callee_mask = ns_shader_fn_mask(e, (i32)(s - e->vm->symbols));
             callee_storage_buffers = ns_shader_fn_storage_buffers(e, (i32)(s - e->vm->symbols));
         }
@@ -2075,7 +2200,7 @@ static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
             ns_return_void r = ns_return_ok_void;
             if (e->target == NS_SHADER_WGSL) {
                 ns_shader_cstr(&line, "var ");
-                ns_shader_str(&line, n->var_def.name.val);
+                ns_shader_emit_ident(e, &line, n->var_def.name.val);
                 ns_shader_cstr(&line, ": array<");
                 r = ns_shader_type_name(e, element, &line, loc);
                 ns_shader_cstr(&line, ", ");
@@ -2084,7 +2209,7 @@ static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
             } else {
                 r = ns_shader_type_name(e, element, &line, loc);
                 ns_shader_cstr(&line, " ");
-                ns_shader_str(&line, n->var_def.name.val);
+                ns_shader_emit_ident(e, &line, n->var_def.name.val);
                 ns_shader_cstr(&line, "[");
                 ns_shader_i32(&line, length);
                 ns_shader_cstr(&line, "]");
@@ -2119,7 +2244,7 @@ static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
         ns_return_void r = ns_return_ok_void;
         if (e->target == NS_SHADER_WGSL) {
             ns_shader_cstr(&line, "var ");
-            ns_shader_str(&line, n->var_def.name.val);
+            ns_shader_emit_ident(e, &line, n->var_def.name.val);
             ns_shader_cstr(&line, ": ");
             r = ns_shader_type_name(e, t, &line, loc);
         } else {
@@ -2128,7 +2253,7 @@ static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
         if (!ns_return_is_error(r)) {
             if (e->target != NS_SHADER_WGSL) {
                 ns_shader_cstr(&line, " ");
-                ns_shader_str(&line, n->var_def.name.val);
+                ns_shader_emit_ident(e, &line, n->var_def.name.val);
             }
             if (n->var_def.expr != 0) {
                 ns_shader_cstr(&line, " = ");
@@ -2205,21 +2330,21 @@ static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
         ns_shader_flush_pre(e);
         ns_shader_pad(&e->out, e->indent);
         ns_shader_cstr(&e->out, e->target == NS_SHADER_WGSL ? "for (var " : "for (int ");
-        ns_shader_str(&e->out, name);
+        ns_shader_emit_ident(e, &e->out, name);
         if (e->target == NS_SHADER_WGSL) ns_shader_cstr(&e->out, ": i32");
         ns_shader_cstr(&e->out, " = ");
         ns_shader_str(&e->out, from);
         ns_shader_cstr(&e->out, "; ");
-        ns_shader_str(&e->out, name);
+        ns_shader_emit_ident(e, &e->out, name);
         ns_shader_cstr(&e->out, " < ");
         ns_shader_str(&e->out, to);
         ns_shader_cstr(&e->out, "; ");
         if (e->target == NS_SHADER_WGSL) {
-            ns_shader_str(&e->out, name);
+            ns_shader_emit_ident(e, &e->out, name);
             ns_shader_cstr(&e->out, "++");
         } else {
             ns_shader_cstr(&e->out, "++");
-            ns_shader_str(&e->out, name);
+            ns_shader_emit_ident(e, &e->out, name);
         }
         ns_shader_cstr(&e->out, ") ");
         ns_array_free(from.data);
@@ -2345,7 +2470,7 @@ static ns_return_void ns_shader_emit_struct(ns_shader_emit *e, i32 st_index) {
     ns_bool is_fragment_output = ns_shader_is_fragment_output(e->vm, st_index);
 
     ns_shader_cstr(&e->out, "struct ");
-    ns_shader_str(&e->out, s->name);
+    ns_shader_emit_ident(e, &e->out, s->name);
     ns_shader_cstr(&e->out, " {\n");
     i32 texcoord = 0;
     for (i32 f = 0, l = (i32)ns_array_length(s->st.fields); f < l; ++f) {
@@ -2371,7 +2496,7 @@ static ns_return_void ns_shader_emit_struct(ns_shader_emit *e, i32 st_index) {
                     ns_shader_cstr(&e->out, "@interpolate(flat) ");
                 }
             }
-            ns_shader_str(&e->out, field->name);
+            ns_shader_emit_ident(e, &e->out, field->name);
             ns_shader_cstr(&e->out, ": ");
             ns_shader_try(ns_shader_type_name(e, field->t, &e->out, loc));
         } else {
@@ -2386,7 +2511,7 @@ static ns_return_void ns_shader_emit_struct(ns_shader_emit *e, i32 st_index) {
             }
             ns_shader_try(ns_shader_type_name(e, field->t, &e->out, loc));
             ns_shader_cstr(&e->out, " ");
-            ns_shader_str(&e->out, field->name);
+            ns_shader_emit_ident(e, &e->out, field->name);
         }
         if (e->target == NS_SHADER_MSL) {
             if (fragment_target >= 0) {
@@ -2552,13 +2677,14 @@ static ns_return_void ns_shader_emit_fn_body(ns_shader_emit *e, i32 fn_index, ns
     }
     ns_shader_try(ns_shader_type_name(e, s->fn.ret, &e->out, loc));
     ns_shader_cstr(&e->out, " ");
-    ns_shader_str(&e->out, s->name);
+    if (stage == NS_SHADER_STAGE_AUTO) ns_shader_emit_ident(e, &e->out, s->name);
+    else ns_shader_str(&e->out, s->name);
     ns_shader_cstr(&e->out, "(");
     for (i32 a = 0, l = (i32)ns_array_length(s->fn.args); a < l; ++a) {
         if (a > 0) ns_shader_cstr(&e->out, ", ");
         ns_shader_try(ns_shader_type_name(e, s->fn.args[a].val.t, &e->out, loc));
         ns_shader_cstr(&e->out, " ");
-        ns_shader_str(&e->out, s->fn.args[a].name);
+        ns_shader_emit_ident(e, &e->out, s->fn.args[a].name);
         if (e->target == NS_SHADER_MSL && stage != NS_SHADER_STAGE_AUTO) ns_shader_cstr(&e->out, " [[stage_in]]");
     }
     ns_bool has_hidden_arg = false;

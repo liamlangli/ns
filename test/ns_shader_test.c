@@ -1109,5 +1109,105 @@ int main() {
             "mixing shader_sample_shadow and shader_sample_shadow_array in one stage is rejected.");
     }
 
+    // --- HLSL reserved-word escaping across locals, params, structs, loops, and helpers ---
+    {
+        const char *hlsl_kw_src =
+            "use std\n"
+            "use simd\n"
+            "use shader\n"
+            "struct probe_in { position: float4, uv: float2 }\n"
+            "struct point { line: f32, sample: f32 }\n"
+            "struct stage_out { position: float4, patch: i32, uv: float2 }\n"
+            "fn pass(Matrix: f32, half2: f32, out: f32, inout: f32) f32 {\n"
+            "    return Matrix + half2 + out + inout\n"
+            "}\n"
+            "fn vs_kw(inp: probe_in) stage_out {\n"
+            "    return stage_out {\n"
+            "        position: inp.position,\n"
+            "        patch: 1,\n"
+            "        uv: inp.uv,\n"
+            "    }\n"
+            "}\n"
+            "fn fs_probe(inp: probe_in) float4 {\n"
+            "    let line = inp.uv.x\n"
+            "    return float4 { line, line, line, 1.0 }\n"
+            "}\n"
+            "fn fs_collision(inp: probe_in) float4 {\n"
+            "    let line = inp.uv.x\n"
+            "    let ns_hlsl_line = inp.uv.y\n"
+            "    return float4 { line, ns_hlsl_line, 0.0, 1.0 }\n"
+            "}\n"
+            "fn fs_hlsl_keywords(inp: stage_out) float4 {\n"
+            "    let linear = [f32](2)\n"
+            "    linear[0] = inp.uv.x\n"
+            "    linear[1] = inp.uv.y\n"
+            "    let frac = pass(linear[0], linear[1], 1.0, 2.0)\n"
+            "    let pt = point { line: frac, sample: inp.uv.x }\n"
+            "    let acc = pt.line + pt.sample\n"
+            "    for pass_idx in 0 to 2 {\n"
+            "        acc += linear[pass_idx]\n"
+            "    }\n"
+            "    for line in 0 to 2 {\n"
+            "        acc += (line as f32)\n"
+            "    }\n"
+            "    let d = ddx(inp.uv.x)\n"
+            "    let b = mix(float3 { acc, 0.0, 0.0 }, float3 { d, 1.0, 1.0 }, 0.5)\n"
+            "    if inp.patch == 0 { shader_discard() }\n"
+            "    return float4 { b.x, b.y, b.z, 1.0 }\n"
+            "}\n";
+        ns_ast_ctx kw_ctx = {0};
+        ns_return_bool kw_parsed = ns_ast_parse(&kw_ctx, ns_str_cstr((i8 *)hlsl_kw_src), ns_str_cstr("<hlsl_kw_test>"));
+        ns_expect(!ns_return_is_error(kw_parsed) && kw_parsed.r, "hlsl keyword test source parses.");
+        ns_vm kw_vm = {0};
+        ns_return_bool kw_sem = ns_vm_parse(&kw_vm, &kw_ctx);
+        ns_expect(!ns_return_is_error(kw_sem) && kw_sem.r, "hlsl keyword test source type-checks.");
+
+        i32 fs_probe = ns_shader_test_fn(&kw_vm, "fs_probe");
+        i32 fs_collision = ns_shader_test_fn(&kw_vm, "fs_collision");
+        i32 vs_kw = ns_shader_test_fn(&kw_vm, "vs_kw");
+        i32 fs_kw = ns_shader_test_fn(&kw_vm, "fs_hlsl_keywords");
+        ns_expect(fs_probe >= 0 && fs_collision >= 0 && vs_kw >= 0 && fs_kw >= 0, "hlsl keyword test fns exist.");
+
+        ns_return_str r = ns_shader_transpile(&kw_vm, &kw_ctx, fs_probe, NS_SHADER_HLSL, NS_SHADER_STAGE_FRAGMENT);
+        ns_expect(!ns_return_is_error(r) &&
+                      ns_shader_test_has(r.r, "float ns_hlsl_line = inp.uv.x;") &&
+                      ns_shader_test_has(r.r, "return float4(ns_hlsl_line, ns_hlsl_line, ns_hlsl_line, 1.0);") &&
+                      !ns_shader_test_has(r.r, "float line ="),
+                  "hlsl escapes `line` local declaration and references consistently.");
+        if (!ns_return_is_error(r)) ns_array_free(r.r.data);
+
+        r = ns_shader_transpile(&kw_vm, &kw_ctx, fs_collision, NS_SHADER_HLSL, NS_SHADER_STAGE_FRAGMENT);
+        ns_expect(!ns_return_is_error(r) &&
+                      ns_shader_test_has(r.r, "float ns_hlsl_line = inp.uv.x;") &&
+                      ns_shader_test_has(r.r, "float ns_hlsl_ns_hlsl_line = inp.uv.y;") &&
+                      ns_shader_test_has(r.r, "return float4(ns_hlsl_line, ns_hlsl_ns_hlsl_line, 0.0, 1.0);"),
+                  "hlsl escaping is injective and avoids collision with ns_hlsl_* user names.");
+        if (!ns_return_is_error(r)) ns_array_free(r.r.data);
+
+        ns_shader_entry_desc prog[2] = {{.fn_index = vs_kw, .stage = NS_SHADER_STAGE_VERTEX},
+                                        {.fn_index = fs_kw, .stage = NS_SHADER_STAGE_FRAGMENT}};
+        r = ns_shader_transpile_program(&kw_vm, &kw_ctx, prog, 2, NS_SHADER_HLSL);
+        ns_expect(!ns_return_is_error(r) &&
+                      ns_shader_test_has(r.r, "struct ns_hlsl_point {") &&
+                      ns_shader_test_has(r.r, "float ns_hlsl_line;") &&
+                      ns_shader_test_has(r.r, "float ns_hlsl_sample;") &&
+                      ns_shader_test_has(r.r, "nointerpolation int ns_hlsl_patch : TEXCOORD0;") &&
+                      ns_shader_test_has(r.r, "float4 position : SV_Position;") &&
+                      ns_shader_test_has(r.r, "float ns_hlsl_pass(float ns_hlsl_Matrix, float ns_hlsl_half2, float ns_hlsl_out, float ns_hlsl_inout)") &&
+                      ns_shader_test_has(r.r, "float ns_hlsl_linear[2];") &&
+                      ns_shader_test_has(r.r, "float ns_hlsl_frac = ns_hlsl_pass(ns_hlsl_linear[0], ns_hlsl_linear[1], 1.0, 2.0);") &&
+                      ns_shader_test_has(r.r, "ns_hlsl_point ns_t") &&
+                      ns_shader_test_has(r.r, ".ns_hlsl_line = ns_hlsl_frac;") &&
+                      ns_shader_test_has(r.r, ".ns_hlsl_sample = inp.uv.x;") &&
+                      ns_shader_test_has(r.r, "pt.ns_hlsl_line + pt.ns_hlsl_sample") &&
+                      ns_shader_test_has(r.r, "for (int ns_hlsl_line = 0; ns_hlsl_line < 2; ++ns_hlsl_line)") &&
+                      ns_shader_test_has(r.r, "float d = ddx(inp.uv.x);") &&
+                      ns_shader_test_has(r.r, "lerp(float3(acc, 0.0, 0.0), float3(d, 1.0, 1.0), 0.5)") &&
+                      ns_shader_test_has(r.r, "discard;") &&
+                      ns_shader_test_has(r.r, "float4 fs_hlsl_keywords(stage_out inp) : SV_Target"),
+                  "hlsl escapes reserved structs, fields, params, loops, arrays, and helpers while keeping HLSL syntax intact.");
+        if (!ns_return_is_error(r)) ns_array_free(r.r.data);
+    }
+
     return 0;
 }

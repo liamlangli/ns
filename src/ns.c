@@ -4533,22 +4533,38 @@ static void ns_build_write_launcher(ns_build_input *in, ns_str output) {
 
 // Compile `in` and write its artifact. Every branch either emits the artifact
 // or exits, so the caller records the build inputs only after a real build.
-#if !defined(_WIN32)
 // UI fonts travel with the feature module. A Darwin bundle copies them into
-// Contents/Resources; a cross-built app copies them beside ui.so, which is
-// where ui_resolve_asset looks (`<module>/assets/<file>`).
-static void ns_build_linux_copy_ui_assets(ns_str package_dir) {
+// Contents/Resources; a Linux or Windows build copies them beside the module
+// or executable (`<dir>/assets/<file>`), where ui_resolve_asset looks.
+static void ns_build_copy_ui_assets(ns_str package_dir) {
     ns_str exe = ns_project_current_executable();
     ns_str bin = ns_path_dirname_safe(exe);
     ns_str root = ns_path_parent(bin);
     ns_str home = ns_path_home();
-    ns_str candidates[4];
-    candidates[0] = ns_path_join(root, ns_str_cstr("lib/assets"));
-    candidates[1] = ns_path_join(root, ns_str_cstr("ref/assets"));
-    candidates[2] = ns_path_join(home, ns_str_cstr("ns/ref/assets"));
-    candidates[3] = ns_path_join(home, ns_str_cstr("ns/lib/assets"));
+#if defined(_WIN32)
+    if (home.data == ns_null || home.len == 0) {
+        const char *up = getenv("USERPROFILE");
+        if (up && up[0]) home = ns_str_cstr((char *)up);
+    }
+#endif
+    const char *ns_home_env = getenv("NS_HOME");
+    ns_str candidates[8];
+    i32 count = 0;
+    candidates[count++] = ns_path_join(root, ns_str_cstr("lib/assets"));
+    candidates[count++] = ns_path_join(root, ns_str_cstr("ref/assets"));
+    if (ns_home_env && ns_home_env[0]) {
+        ns_str ns_home = ns_str_cstr((char *)ns_home_env);
+        candidates[count++] = ns_path_join(ns_home, ns_str_cstr(".ns/ref/assets"));
+        candidates[count++] = ns_path_join(ns_home, ns_str_cstr(".ns/lib/assets"));
+    }
+    if (home.data != ns_null && home.len > 0) {
+        candidates[count++] = ns_path_join(home, ns_str_cstr(".ns/ref/assets"));
+        candidates[count++] = ns_path_join(home, ns_str_cstr(".ns/lib/assets"));
+        candidates[count++] = ns_path_join(home, ns_str_cstr("ns/ref/assets"));
+        candidates[count++] = ns_path_join(home, ns_str_cstr("ns/lib/assets"));
+    }
     ns_str source = ns_str_null;
-    for (i32 i = 0; i < 4; ++i) {
+    for (i32 i = 0; i < count; ++i) {
         if (source.data == ns_null && ns_is_dir(candidates[i])) source = ns_str_concat(candidates[i], ns_str_cstr(""));
         ns_str_free(candidates[i]);
     }
@@ -4565,6 +4581,7 @@ static void ns_build_linux_copy_ui_assets(ns_str package_dir) {
     ns_str_free(destination);
 }
 
+#if !defined(_WIN32)
 // An app packaged for another machine keeps its assets beside the executable
 // and a marker the runtime uses to enter that directory, the way a Darwin
 // bundle enters Contents/Resources. A command-line program has no marker, so
@@ -4574,7 +4591,7 @@ static void ns_build_linux_package_app(ns_build_input *in, ns_str executable_pat
     ns_str dir = ns_path_dirname_safe(executable_path);
     ns_str *assets = ns_project_asset_paths(in->scope);
     ns_bundle_guard(in->scope, dir, assets);
-    if (appimage) ns_build_linux_copy_ui_assets(dir);
+    if (appimage) ns_build_copy_ui_assets(dir);
     for (i32 i = 0, count = ns_array_length(assets); i < count; i++) {
         ns_str source = ns_path_join(in->scope, assets[i]);
         ns_str destination = ns_path_join(dir, assets[i]);
@@ -4594,7 +4611,7 @@ static void ns_build_linux_package_app(ns_build_input *in, ns_str executable_pat
     }
     ns_project_asset_paths_free(assets);
     ns_cook_assets(in->scope, dir, "linux");
-    if (!appimage) ns_build_linux_copy_ui_assets(dir);
+    if (!appimage) ns_build_copy_ui_assets(dir);
     ns_str marker = ns_path_join(dir, ns_str_cstr(".ns-resources"));
     ns_write_text_file(marker, ns_str_cstr(""));
     ns_str_free(marker);
@@ -4815,6 +4832,20 @@ static void ns_build_emit(ns_build_input *in, ns_build_kind kind, ns_str output,
 #ifdef _WIN32
         if (target.arch != NS_ARCH_X64) ns_exit(1, "build", "Windows native linking requires x64.\n");
         ns_win_link(ssa, output);
+        ns_bool uses_ui = false;
+        for (i32 i = 0; i < (i32)ns_array_length(ssa->imports); ++i) {
+            if (ns_str_equals_STR(ssa->imports[i].module, "ui")) {
+                uses_ui = true;
+                break;
+            }
+        }
+        if (uses_ui) {
+            ns_str dir = ns_path_dirname_safe(output);
+            if (!in->has_manifest || !ns_str_equals(dir, in->scope)) {
+                ns_build_copy_ui_assets(dir);
+            }
+            ns_str_free(dir);
+        }
         emit_ret = ns_return_ok(bool, true);
 #else
         emit_ret = ns_pe_emit(ssa, output);

@@ -42,7 +42,7 @@ extern void view_win_set_frame_end(void (*end)(void));
 #define GPU_DX12_MAX_TEXTURES 512
 #define GPU_DX12_MAX_SHADERS 256
 #define GPU_DX12_SHADER_HEAP_PER_FRAME 40960
-#define GPU_DX12_CBV_SCRATCH_PER_FRAME (256 * 1024)
+#define GPU_DX12_CBV_SCRATCH_PER_FRAME (1024 * 1024)
 #define GPU_DX12_RTV_HEAP_SIZE 2048
 #define GPU_DX12_DSV_HEAP_SIZE 1024
 #define GPU_DX12_CPU_SRV_HEAP_SIZE (GPU_DX12_MAX_TEXTURES * 3 + 16)
@@ -1071,7 +1071,7 @@ static ns_bool dx12_mem_ensure_gpu_resource(gpu_dx12_memory *m) {
         return false;
     }
     m->gpu_state = D3D12_RESOURCE_STATE_COMMON;
-    if (m->upload_resource && m->dirty_hi == 0) {
+    if (m->upload_resource) {
         m->dirty_lo = 0;
         m->dirty_hi = m->logical;
     }
@@ -1571,6 +1571,36 @@ static u32 dx12_source_storage_slots(const char *src) {
         u32 req = index >= 0xffffffffu ? 0xffffffffu : (u32)index + 1;
         if (req > count) count = req;
     }
+    ns_bool has_secondary_tex = dx12_source_uses(src, "ns_secondary_write_texture");
+    at = src;
+    while ((at = strstr(at, "register")) != NULL) {
+        at += 8;
+        if (*at && (((unsigned char)*at >= 'a' && (unsigned char)*at <= 'z') ||
+                    ((unsigned char)*at >= 'A' && (unsigned char)*at <= 'Z') ||
+                    ((unsigned char)*at >= '0' && (unsigned char)*at <= '9') || *at == '_')) {
+            continue;
+        }
+        while (*at == ' ' || *at == '\t' || *at == '\r' || *at == '\n') at++;
+        if (*at != '(') continue;
+        at++;
+        while (*at == ' ' || *at == '\t' || *at == '\r' || *at == '\n') at++;
+        if (*at != 'u' && *at != 'U') continue;
+        at++;
+        if (*at < '0' || *at > '9') continue;
+        u64 reg = 0;
+        while (*at >= '0' && *at <= '9') {
+            reg = reg * 10u + (u64)(*at - '0');
+            at++;
+        }
+        while (*at == ' ' || *at == '\t' || *at == '\r' || *at == '\n') at++;
+        if (*at != ')') continue;
+        if (reg >= GPU_DX12_CORE_STORAGE_BINDING_BASE &&
+            reg < GPU_DX12_CORE_STORAGE_BINDING_BASE + GPU_DX12_STORAGE_SLOT_COUNT) {
+            if (reg == 15u && has_secondary_tex) continue;
+            u32 req = (u32)(reg - GPU_DX12_CORE_STORAGE_BINDING_BASE) + 1u;
+            if (req > count) count = req;
+        }
+    }
     return count;
 }
 
@@ -1593,14 +1623,37 @@ static u32 dx12_source_usage(const char *src) {
 static void dx12_parse_numthreads(const char *src, u32 *tx, u32 *ty, u32 *tz) {
     *tx = 8; *ty = 8; *tz = 1;
     if (!src) return;
-    const char *p = strstr(src, "[numthreads");
-    if (!p) return;
-    p = strchr(p, '(');
-    if (!p) return;
-    unsigned a = 0, b = 0, c = 0;
-    if (sscanf(p + 1, " %u , %u , %u", &a, &b, &c) == 3 && a > 0 && b > 0 && c > 0) {
-        *tx = a; *ty = b; *tz = c;
+    const char *at = src;
+    while ((at = strchr(at, '[')) != NULL) {
+        at++;
+        while (*at == ' ' || *at == '\t' || *at == '\r' || *at == '\n') at++;
+        if (strncmp(at, "numthreads", 10) != 0) continue;
+        at += 10;
+        while (*at == ' ' || *at == '\t' || *at == '\r' || *at == '\n') at++;
+        if (*at != '(') continue;
+        unsigned a = 0, b = 0, c = 0;
+        if (sscanf(at + 1, " %u , %u , %u", &a, &b, &c) == 3 && a > 0 && b > 0 && c > 0) {
+            *tx = a; *ty = b; *tz = c;
+            return;
+        }
     }
+}
+
+static const char *dx12_detect_foreign_shader_lang(const char *src) {
+    if (!src) return NULL;
+    if (strstr(src, "@compute") || strstr(src, "@vertex") || strstr(src, "@fragment") ||
+        strstr(src, "@group(") || strstr(src, "@binding(") || strstr(src, "@workgroup_size") ||
+        strstr(src, "var<storage") || strstr(src, "var<uniform")) {
+        return "WGSL";
+    }
+    if (strstr(src, "#include <metal_stdlib>") || strstr(src, "using namespace metal") ||
+        strstr(src, "[[buffer(") || strstr(src, "[[thread_position_in_grid]]")) {
+        return "MSL";
+    }
+    if (strstr(src, "#version ") || strstr(src, "layout(") || strstr(src, "gl_GlobalInvocationID")) {
+        return "GLSL";
+    }
+    return NULL;
 }
 
 static ID3DBlob *dx12_compile_hlsl(const char *src, const char *entry, const char *profile, const char *name) {
@@ -1611,6 +1664,11 @@ static ID3DBlob *dx12_compile_hlsl(const char *src, const char *entry, const cha
                             entry, profile, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err);
     if (FAILED(hr)) {
         const char *msg = err ? (const char *)ID3D10Blob_GetBufferPointer(err) : "(no error message)";
+        const char *foreign = dx12_detect_foreign_shader_lang(src);
+        if (foreign) {
+            ns_warn("gpu", "DX12 requires HLSL source (gpu_shader_target() == \"hlsl\") for %s, but %s appears to be %s\n",
+                    profile, name ? name : entry, foreign);
+        }
         ns_warn("gpu", "DX12 HLSL compile failed (%s %s): %s\n", name ? name : entry, profile, msg);
         if (code) ID3D10Blob_Release(code);
         if (err) ID3D10Blob_Release(err);
@@ -2122,6 +2180,7 @@ static D3D12_GPU_VIRTUAL_ADDRESS dx12_root_cbv_address(void) {
     }
     if (copy_bytes == 0 || !m->mapped) return ID3D12Resource_GetGPUVirtualAddress(_state.dummy_cbv);
     if (_state.cbv_scratch_cursor + GPU_DX12_ROOT_BLOCK_SIZE > GPU_DX12_CBV_SCRATCH_PER_FRAME) {
+        if (_state.pass_open) return ID3D12Resource_GetGPUVirtualAddress(_state.dummy_cbv);
         dx12_flush_and_wait();
         dx12_ensure_frame();
     }

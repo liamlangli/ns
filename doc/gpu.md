@@ -574,11 +574,58 @@ vertex output), so one draw covers them all:
   ns_texture_table[16]` with the linear sampler. GLSL needs a constant index
   without descriptor indexing, so switch over the slot and index each case
   with its literal.
-- **WebGPU / DX12:** not yet; the call is accepted and ignored.
+- **DX12:** `Texture2D<float4> ns_texture_table[16] : register(t3)` with
+  `s1` (static linear clamp).
+- **WebGPU:** not yet; the call is accepted and ignored.
 
 The ui renderer is the reference user. Take fragment derivatives before
 branching on a per-primitive value: the four fragments of a 2x2 quad can
 belong to primitives that take different branches.
+
+**Hand-written compute shaders on DX12.** `gpu_shader_compute_create` compiles
+source in the active `gpu_shader_target()` language (`"msl"` on Apple, `"glsl"`
+on Vulkan, `"wgsl"` in WebGPU, and `"hlsl"` on DX12 via `D3DCompile` with
+profile `cs_5_1`). Passing WGSL or MSL source on Windows fails compilation.
+Hand-written HLSL compute shaders share the DX12 root signature:
+
+- **Root constants (`b0`, `b2`):** root CBVs bound to the active `gpu_set_root`
+  / `gpu_set_root_data` block (declare `cbuffer ns_root : register(b2) { ... }`
+  or `b0`). Root words 0, 1, and 2 also select `ns_read_texture`,
+  `ns_write_texture`, and `ns_secondary_write_texture` respectively.
+- **Textures (`t0..t18`, `u1`, `u15`):** `t0` (`ns_read_texture` /
+  `ns_shadow_map`), `t1` (`ns_texture_map`), `t2` (`ns_mask_map`), `t3..t18`
+  (`ns_texture_table[16]`), `u1` (`RWTexture2D` `ns_write_texture`), and `u15`
+  (`RWTexture2D` `ns_secondary_write_texture`).
+- **Storage buffers (`u3..u18`):** `gpu_set_storage(slot, ...)` for `slot`
+  0..15 binds as a raw byte-addressed UAV (`RWByteAddressBuffer`) at
+  `register(u3)`..`register(u18)`. Read/write 32-bit words at byte offsets
+  (`index * 4u`) via `.Load(byte_offset)`, `.Store(byte_offset, bits)`, and
+  `.InterlockedAdd(...)`. Name buffers `ns_storage_buffer_<slot>` or declare
+  `: register(u<3 + slot>)` so the backend binds every referenced slot.
+- **Static samplers (`s0..s2`):** `s0` comparison linear clamp, `s1` linear
+  clamp, `s2` nearest clamp.
+- **Threadgroups:** declare `[numthreads(x, y, z)]` on the entry point; the
+  DX12 backend parses it to dispatch `ceil(grid / tg)` groups for
+  `gpu_dispatch`.
+
+Minimal DX12 SM 5.1 compute shader example:
+
+```hlsl
+cbuffer ns_root : register(b2) {
+    float4 params; // params.x = count, params.y = scale
+};
+RWByteAddressBuffer ns_storage_buffer_0 : register(u3);
+RWByteAddressBuffer ns_storage_buffer_1 : register(u4);
+RWTexture2D<float4> ns_write_texture : register(u1);
+
+[numthreads(64, 1, 1)]
+void cs_scale(uint3 tid : SV_DispatchThreadID) {
+    uint count = (uint)params.x;
+    if (tid.x >= count) return;
+    float v = asfloat(ns_storage_buffer_0.Load(tid.x * 4u)) * params.y;
+    ns_storage_buffer_1.Store(tid.x * 4u, asuint(v));
+}
+```
 
 **Depth state and Metal PSOs.** Metal keeps depth compare and depth write in
 the depth-stencil state, so render states that differ only there share one
