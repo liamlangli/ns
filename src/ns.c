@@ -1,3 +1,4 @@
+#include <ctype.h>
 #include "ns.h"
 #include "ns_ast.h"
 #include "ns_token.h"
@@ -6294,25 +6295,116 @@ static ns_bool ns_upgrade_interactive(void) {
 #endif
 }
 
-// Count stages separately from the downloader's byte progress.
+static void ns_upgrade_bar(i32 filled) {
+    ns_bool color = getenv("NO_COLOR") == NULL;
+#if defined(_WIN32)
+    DWORD mode;
+    color = color && GetConsoleMode(GetStdHandle(STD_ERROR_HANDLE), &mode) && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+#endif
+    fputs(color ? "  \033[1;36m" : "  [", stderr);
+    for (i32 i = 0; i < 12; i++) {
+        if (color && i == filled) fputs("\033[0;2;37m", stderr);
+        fputs(color ? (i < filled ? "━" : "─") : (i < filled ? "=" : "-"), stderr);
+    }
+    fputs(color ? "\033[0m" : "]", stderr);
+}
+
 static void ns_upgrade_step(i32 step, const char *label) {
     if (!ns_upgrade_interactive()) {
         ns_info("upgrade", "%s\n", label);
         return;
     }
     fflush(stdout);
-    ns_bool color = getenv("NO_COLOR") == NULL;
+    ns_upgrade_bar(step * 2);
+    fprintf(stderr, "  %d/6  %s\n", step, label);
+    fflush(stderr);
+}
+
+typedef struct {
+    const char *dest;
+    const char *headers;
+    i64 bytes;
+    double last, speed;
+} ns_upgrade_meter;
+
+static double ns_upgrade_seconds(void) {
 #if defined(_WIN32)
-    DWORD mode;
-    color = color && GetConsoleMode(GetStdHandle(STD_ERROR_HANDLE), &mode) && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    return GetTickCount64() / 1000.0;
+#else
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec + now.tv_nsec * 1e-9;
 #endif
-    fprintf(stderr, "  %s", color ? "\033[1;36m" : "[");
-    const i32 stages = 6;
-    for (i32 i = 1; i <= stages; i++) {
-        if (color && i == step + 1) fputs("\033[2;37m", stderr);
-        fputs(color ? (i <= step ? "━━" : "──") : (i <= step ? "==" : "--"), stderr);
+}
+
+// curl appends a response for each redirect and retry. Only use the last
+// successful response's length, never the size of a redirect or error page.
+static i64 ns_upgrade_length(const char *headers) {
+    FILE *file = headers ? fopen(headers, "rb") : NULL;
+    if (!file) return 0;
+    char line[1024];
+    i64 length = 0;
+    ns_bool ok = false;
+    while (fgets(line, sizeof(line), file)) {
+        if (strncmp(line, "HTTP/", 5) == 0) {
+            char *status = strchr(line, ' ');
+            ok = status && atoi(status) == 200;
+            length = 0;
+        } else if (ok) {
+            if (line[0] == '\r' || line[0] == '\n') ok = false;
+            const char *key = "content-length:";
+            size_t i = 0;
+            while (key[i] && tolower((unsigned char)line[i]) == key[i]) i++;
+            if (!key[i]) length = strtoll(line + i, NULL, 10);
+        }
     }
-    fprintf(stderr, "%s  %d/%d  %s\n", color ? "\033[0m" : "]", step, stages, label);
+    fclose(file);
+    return length;
+}
+
+static void ns_upgrade_size(char *buf, size_t cap, double bytes) {
+    const char *units[] = {"B", "KiB", "MiB", "GiB"};
+    i32 unit = 0;
+    while (bytes >= 1024 && unit < 3) {
+        bytes /= 1024;
+        unit++;
+    }
+    snprintf(buf, cap, "%.1f %s", bytes, units[unit]);
+}
+
+// Sample the archive while the existing downloader handles TLS and retries.
+static void ns_upgrade_refresh(ns_upgrade_meter *m, ns_bool complete) {
+    double now = ns_upgrade_seconds();
+    i64 bytes = ns_os_file_size(ns_str_cstr(m->dest));
+    if (bytes < 0) bytes = 0;
+    double dt = now - m->last;
+    if (bytes < m->bytes) m->speed = 0;
+    else if (m->last && dt > 0) {
+        double rate = (bytes - m->bytes) / dt;
+        double weight = m->speed > 0 ? dt / (1.5 + dt) : 1;
+        m->speed += weight * (rate - m->speed);
+    }
+    m->last = now;
+    m->bytes = bytes;
+    i64 total = ns_upgrade_length(m->headers);
+    double fraction = complete ? 1 : total > 0 ? (double)bytes / total : 0;
+    if (!complete && fraction > 0.999) fraction = 0.999;
+    char progress[32], speed[32], eta[32] = "--:--";
+    if (complete || total > 0) snprintf(progress, sizeof(progress), "%5.1f%%", fraction * 100);
+    else ns_upgrade_size(progress, sizeof(progress), bytes);
+    ns_upgrade_size(speed, sizeof(speed), m->speed);
+    if (complete) strcpy(eta, "00:00");
+    else if (total > bytes && m->speed >= 1) {
+        double remaining = (total - bytes) / m->speed;
+        if (remaining < 360000) {
+            i32 seconds = (i32)remaining + 1;
+            if (seconds >= 3600) snprintf(eta, sizeof(eta), "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60);
+            else snprintf(eta, sizeof(eta), "%02d:%02d", seconds / 60, seconds % 60);
+        }
+    }
+    fputc('\r', stderr);
+    ns_upgrade_bar((i32)(fraction * 12));
+    fprintf(stderr, "  %10s  %10s/s  ETA %-8s", progress, speed, eta);
     fflush(stderr);
 }
 
@@ -6357,7 +6449,7 @@ static ns_bool ns_upgrade_win_append_arg(char *out, size_t cap, size_t *len, con
     return ns_upgrade_win_append_char(out, cap, len, '"');
 }
 
-static i32 ns_upgrade_win_run(char *cmdline, ns_bool quiet) {
+static i32 ns_upgrade_win_run(char *cmdline, ns_bool quiet, ns_upgrade_meter *meter) {
     fflush(NULL);
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;
@@ -6378,7 +6470,8 @@ static i32 ns_upgrade_win_run(char *cmdline, ns_bool quiet) {
     BOOL created = CreateProcessA(NULL, cmdline, NULL, NULL, quiet && nul != INVALID_HANDLE_VALUE, 0, NULL, NULL, &si, &pi);
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
     if (!created) return -1;
-    WaitForSingleObject(pi.hProcess, INFINITE);
+    while (WaitForSingleObject(pi.hProcess, meter ? 200 : INFINITE) == WAIT_TIMEOUT)
+        ns_upgrade_refresh(meter, false);
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hThread);
@@ -6386,29 +6479,28 @@ static i32 ns_upgrade_win_run(char *cmdline, ns_bool quiet) {
     return (i32)code;
 }
 
-static ns_bool ns_upgrade_download(const char *url, const char *dest, ns_bool show_progress) {
-    show_progress = show_progress && ns_upgrade_interactive();
-    char cmd[32768];
+static ns_bool ns_upgrade_fetch(const char *url, const char *dest, ns_upgrade_meter *meter) {
+    char cmd[32768] = {0};
     size_t len = 0;
-    cmd[0] = '\0';
-    if (ns_upgrade_win_append_str(cmd, sizeof(cmd), &len, show_progress ?
-            "curl.exe -fL --progress-bar --ssl-no-revoke --retry 3 " :
-            "curl.exe -fsSL --ssl-no-revoke --retry 3 ") &&
+    if (ns_upgrade_win_append_str(cmd, sizeof(cmd), &len, "curl.exe -fsSL --ssl-no-revoke --retry 3 ") &&
+        (!meter || (ns_upgrade_win_append_str(cmd, sizeof(cmd), &len, "-D ") &&
+                    ns_upgrade_win_append_arg(cmd, sizeof(cmd), &len, meter->headers) &&
+                    ns_upgrade_win_append_str(cmd, sizeof(cmd), &len, " "))) &&
         ns_upgrade_win_append_arg(cmd, sizeof(cmd), &len, url) &&
         ns_upgrade_win_append_str(cmd, sizeof(cmd), &len, " -o ") &&
         ns_upgrade_win_append_arg(cmd, sizeof(cmd), &len, dest)) {
-        if (ns_upgrade_win_run(cmd, !show_progress) == 0) return true;
+        if (ns_upgrade_win_run(cmd, true, meter) == 0) return true;
     }
+    if (meter) meter->headers = NULL;
     _putenv_s("NS_UPGRADE_URL", url);
     _putenv_s("NS_UPGRADE_OUT", dest);
     char ps[4096];
     snprintf(ps, sizeof(ps),
              "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "
-             "\"$ProgressPreference = '%s'; "
+             "\"$ProgressPreference = 'SilentlyContinue'; "
              "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; "
-             "Invoke-WebRequest -UseBasicParsing $env:NS_UPGRADE_URL -OutFile $env:NS_UPGRADE_OUT\"",
-             show_progress ? "Continue" : "SilentlyContinue");
-    return ns_upgrade_win_run(ps, false) == 0;
+             "Invoke-WebRequest -UseBasicParsing $env:NS_UPGRADE_URL -OutFile $env:NS_UPGRADE_OUT\"");
+    return ns_upgrade_win_run(ps, false, meter) == 0;
 }
 
 static ns_bool ns_upgrade_extract_zip(const char *archive, const char *stage) {
@@ -6419,7 +6511,7 @@ static ns_bool ns_upgrade_extract_zip(const char *archive, const char *stage) {
              "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "
              "\"Add-Type -AssemblyName System.IO.Compression.FileSystem; "
              "[IO.Compression.ZipFile]::ExtractToDirectory($env:NS_UPGRADE_ZIP, $env:NS_UPGRADE_STAGE)\"");
-    return ns_upgrade_win_run(ps, false) == 0;
+    return ns_upgrade_win_run(ps, false, NULL) == 0;
 }
 
 static void ns_upgrade_win_sweep_trash(ns_str root) {
@@ -6515,7 +6607,7 @@ static ns_bool ns_upgrade_win_install_bin(ns_str root, ns_str stage, ns_str tras
     return ok;
 }
 #else
-static i32 ns_upgrade_exec(const char *const *argv, ns_bool quiet) {
+static i32 ns_upgrade_exec(const char *const *argv, ns_bool quiet, ns_upgrade_meter *meter) {
     fflush(NULL);
     pid_t pid = fork();
     if (pid < 0) return -1;
@@ -6532,21 +6624,26 @@ static i32 ns_upgrade_exec(const char *const *argv, ns_bool quiet) {
         _exit(127);
     }
     int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    return 1;
+    for (;;) {
+        pid_t result = waitpid(pid, &status, meter ? WNOHANG : 0);
+        if (result == pid) break;
+        if (result < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        ns_upgrade_refresh(meter, false);
+        nanosleep(&(struct timespec){0, 200000000}, NULL);
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
 }
 
-static ns_bool ns_upgrade_download(const char *url, const char *dest, ns_bool show_progress) {
-    const char *curl_prog[] = {"curl", "-fL", "--retry", "3", "--progress-bar", "-o", dest, url, NULL};
-    const char *curl_silent[] = {"curl", "-fsSL", "--retry", "3", "-o", dest, url, NULL};
-    show_progress = show_progress && ns_upgrade_interactive();
-    i32 rc = ns_upgrade_exec(show_progress ? curl_prog : curl_silent, false);
-    if (rc == 0) return true;
-    if (rc != 127) return false;
-    const char *wget_prog[] = {"wget", "-O", dest, url, NULL};
-    const char *wget_silent[] = {"wget", "-q", "-O", dest, url, NULL};
-    return ns_upgrade_exec(show_progress ? wget_prog : wget_silent, false) == 0;
+static ns_bool ns_upgrade_fetch(const char *url, const char *dest, ns_upgrade_meter *meter) {
+    const char *curl[] = {"curl", "-fsSL", "--retry", "3", "-o", dest, url,
+                          meter ? "-D" : NULL, meter ? meter->headers : NULL, NULL};
+    i32 rc = ns_upgrade_exec(curl, false, meter);
+    if (rc != 127) return rc == 0;
+    const char *wget[] = {"wget", "-q", "-O", dest, url, NULL};
+    return ns_upgrade_exec(wget, false, meter) == 0;
 }
 
 static ns_bool ns_upgrade_path_exists(const char *path) {
@@ -6576,6 +6673,18 @@ static void ns_upgrade_write_version_file(ns_str root, const char *version) {
     }
     ns_str_free(tmp_path);
     ns_str_free(ver_path);
+}
+
+static ns_bool ns_upgrade_download(const char *url, const char *dest, ns_bool show_progress) {
+    if (!show_progress || !ns_upgrade_interactive()) return ns_upgrade_fetch(url, dest, NULL);
+    ns_str headers = ns_str_concat(ns_str_cstr(dest), ns_str_cstr(".headers"));
+    ns_upgrade_meter meter = {.dest = dest, .headers = headers.data};
+    ns_upgrade_refresh(&meter, false);
+    ns_bool ok = ns_upgrade_fetch(url, dest, &meter);
+    if (ok) ns_upgrade_refresh(&meter, true);
+    fputc('\n', stderr);
+    ns_str_free(headers);
+    return ok;
 }
 
 static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
@@ -6728,7 +6837,7 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
     ns_bool valid_stage = extracted && ns_file_exists(stage_bin);
 #else
     const char *tar_argv[] = {"tar", "-xzf", archive_path.data, "-C", stage.data, NULL};
-    ns_bool extracted = ns_upgrade_exec(tar_argv, false) == 0;
+    ns_bool extracted = ns_upgrade_exec(tar_argv, false, NULL) == 0;
     ns_str stage_bin = ns_path_join(stage, ns_str_cstr("bin/ns"));
     ns_bool valid_stage = extracted && ns_file_exists(stage_bin) && access(stage_bin.data, X_OK) == 0;
 #endif
@@ -6793,7 +6902,7 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
     ver_cmd[0] = '\0';
     ns_bool verified = ns_upgrade_win_append_arg(ver_cmd, sizeof(ver_cmd), &vlen, installed_bin.data) &&
                        ns_upgrade_win_append_str(ver_cmd, sizeof(ver_cmd), &vlen, " --version") &&
-                       ns_upgrade_win_run(ver_cmd, true) == 0;
+                       ns_upgrade_win_run(ver_cmd, true, NULL) == 0;
 #else
     const char *dirs[4] = {"bin", "lib", "ref", "share"};
     ns_bool moved_new[4] = {false, false, false, false};
@@ -6864,7 +6973,7 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
 
     ns_upgrade_step(6, "Checking installation");
     const char *ver_argv[] = {installed_bin.data, "--version", NULL};
-    ns_bool verified = ns_upgrade_exec(ver_argv, true) == 0;
+    ns_bool verified = ns_upgrade_exec(ver_argv, true, NULL) == 0;
 #endif
     ns_str_free(installed_bin);
     ns_str_free(work);
