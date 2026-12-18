@@ -357,7 +357,8 @@ fn check_change_list(base: str) {
     workspace_init()
     g_lens_view_mode = LENS_MODE_CODE
     lens_rebuild()
-    assert lens_file_count() == 2
+    assert lens_file_count() == 3
+    assert g_lens_files[workspace_find(".gitignore")] == 1
     lens_set_mode(LENS_MODE_CHANGE)
     // Until this folder's listing arrives, no other folder's list picks leaves.
     assert g_lens_change_running
@@ -893,7 +894,7 @@ fn check_pull_removes_leaf(base: str) {
     g_lens_view_mode = LENS_MODE_CODE
     lens_rebuild()
     let gone_idx = workspace_find("gone.ns")
-    assert gone_idx >= 0 && g_lens_files[gone_idx] == 1 && lens_file_count() == 2
+    assert gone_idx >= 0 && g_lens_files[gone_idx] == 1 && lens_file_count() == 3
     g_lens_selected = gone_idx
     g_lens_selected_path = os_entry_path(gone_idx)
     lens_job_start(LENS_JOB_STATUS, [str](0))
@@ -911,7 +912,7 @@ fn check_pull_removes_leaf(base: str) {
     assert workspace_find("gone.ns") < 0
     assert g_lens_generation != g_workspace_generation
     assert lens_sync_generation()
-    assert lens_file_count() == 1
+    assert lens_file_count() == 2
     assert g_lens_selected == -1 && g_lens_selected_path == ""
     for i in 0 to g_workspace_count {
         assert os_entry_name(i) != "gone.ns"
@@ -927,7 +928,7 @@ fn check_pull_removes_leaf(base: str) {
     lens_pull()
     finish_job()
     assert lens_sync_generation()
-    assert workspace_find("gone2.ns") >= 0 && lens_file_count() == 2
+    assert workspace_find("gone2.ns") >= 0 && lens_file_count() == 3
 
     git(other, "rm\n-q\ngone2.ns")
     for step in lens_commit_steps("remove gone2") {
@@ -939,7 +940,7 @@ fn check_pull_removes_leaf(base: str) {
     finish_job()
     assert workspace_find("gone2.ns") < 0
     assert lens_sync_generation()
-    assert lens_file_count() == 1
+    assert lens_file_count() == 2
 }
 
 fn stamp_text(n: u64) str {

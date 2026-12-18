@@ -448,6 +448,11 @@ fn main() {
     os_make_dirs(mode_root)
     assert os_write_file_atomic(mode_root + "/a.ns", "fn main() {}\n") != 0
     assert os_write_file_atomic(mode_root + "/readme.md", "hi\n") != 0
+    assert os_write_file_atomic(mode_root + "/.gitignore", "ignored/\n") != 0
+    assert os_write_file_atomic(mode_root + "/notes.custom", "中文\ntext") != 0
+    let raw = [u8](4)
+    raw[0] = 65 as u8
+    assert os_write_file_bytes_atomic(mode_root + "/data.bin", raw, 4) != 0
     assert os_write_file_atomic(mode_root + "/pic.png", "not a png") != 0
     g_workspace_streaming = true
     g_lens_editing = false
@@ -455,9 +460,13 @@ fn main() {
     assert workspace_open_root(mode_root)
     g_lens_view_mode = LENS_MODE_CODE
     lens_rebuild()
-    assert lens_file_count() == 1
+    assert lens_file_count() == 4
+    assert g_lens_files[workspace_find(".gitignore")] == 1
+    assert g_lens_files[workspace_find("notes.custom")] == 1
+    assert g_lens_source_rows[workspace_find("notes.custom")] == 2
+    assert g_lens_files[workspace_find("data.bin")] == 0
     assert g_lens_files[workspace_find("a.ns")] == 1
-    assert g_lens_files[workspace_find("readme.md")] == 0
+    assert g_lens_files[workspace_find("readme.md")] == 1
     assert g_lens_files[workspace_find("pic.png")] == 0
     g_lens_view_w = 1280.0
     g_lens_body_h = 800.0
@@ -472,7 +481,8 @@ fn main() {
     assert g_lens_target_x == g_lens_x[picture] + g_lens_w[picture] * 0.5
     assert g_lens_target_y == g_lens_y[picture] + g_lens_h[picture] * 0.5
     assert g_lens_view_mode == LENS_MODE_FULL
-    assert lens_file_count() == 3
+    assert lens_file_count() == 6
+    assert g_lens_files[workspace_find("data.bin")] == 2
     assert g_lens_files[workspace_find("readme.md")] == 1
     assert g_lens_files[workspace_find("pic.png")] == 2
     assert g_lens_weight[workspace_find("pic.png")] > 0.0

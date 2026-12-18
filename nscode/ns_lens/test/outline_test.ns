@@ -157,7 +157,10 @@ fn main() {
 
     // Scoping the map to a folder keeps that folder's descendants only.
     let src_now = workspace_find_path(root + "/src")
+    g_lens_view_w = 1280.0
+    g_lens_body_h = 800.0
     lens_scope_set(src_now)
+    check("wide window fits the map height", abs(900.0 * 800.0 / g_lens_target_distance - 704.0) < 0.001)
     check("scope records the folder path", g_lens_scope_path == root + "/src")
     let deep = workspace_find_path(root + "/src/nested/deep.ns")
     let top = workspace_find_path(root + "/top.ns")
@@ -165,7 +168,19 @@ fn main() {
     check("scope includes descendants", lens_scope_contains(deep))
     check("scope excludes siblings", lens_scope_contains(top) == false)
     check("scoped map only counts scoped files", lens_file_count() == 3)
+    g_lens_view_w = 390.0
     lens_scope_clear()
+    check("portrait window fits the map width", abs(1200.0 * 800.0 / g_lens_target_distance - 358.0) < 0.001)
+    g_lens_spin = LENS_PI * 0.5
+    lens_map_home()
+    check("rotated map fits its new width", abs(900.0 * 800.0 / g_lens_target_distance - 358.0) < 0.001)
+    g_lens_spin = 0.0
+    g_lens_view_w = 1280.0
+    g_lens_tilt = 30.0
+    lens_map_home()
+    let near_y = 450.0 * 800.0 / g_lens_target_distance
+    check("tilted near edge clears the status bar", abs(lens_project_y(near_y) - 356.0) < 0.001)
+    g_lens_tilt = 0.0
     check("scope clears", g_lens_scope_path == "" && g_lens_scope < 0)
     check("cleared scope includes the whole project", lens_scope_contains(top))
 

@@ -124,10 +124,11 @@ snaps back to orthographic.
   and the latest message.
 - The menu bar contains dropdown menus only; other controls belong in floating
   panels, dialogs, the canvas or the status area.
-- The menu right of **View** switches the map. **code** shows recognized
-  source files (`.c`, `.h`, `.ns`, `.ts`, `.js`, and the other languages Lens
-  already knows). **change** shows files Git reports as staged, unstaged, or
-  untracked in the opened folder. **full** shows every scanned file. A file
+- The menu right of **View** switches the map. **code** shows source files
+  and plain text, including `.gitignore` and files without extensions. Lens
+  checks the first 4 KiB of unfamiliar files for text on each scan.
+  **change** shows staged, unstaged and untracked files in the opened folder.
+  **full** shows every scanned file. A file
   that is not text is a name tile; a deleted file has no leaf. **history**
   shows the folder's commits (below). Cmd+1, Cmd+2, Cmd+3, Cmd+4 and Cmd+5
   select **code**, **change**, **full**, **history** and **debug** directly;
@@ -143,9 +144,10 @@ snaps back to orthographic.
 - The same file keeps the map's view: the camera's offset, zoom and tilt, the
   map mode, the scoped folder, the selected file and the outline's scroll and
   selection. It is written a second after the camera comes to rest, when another
-  project is opened and on quit, so launching or reopening a project starts
-  where it was left. A saved folder or file the project no longer has is
-  dropped.
+  project is opened and on quit, so launching Lens restores the last view.
+  Switching projects or folders fits the map to the window with 16 points
+  of padding inside the visible bars, preserving rotation and tilt. Lens
+  drops saved folders and files that no longer exist.
   - **Outline** is a tree of every scanned folder and file. Every folder starts
     folded; the button left of a folder unfolds and folds it. The open folders
     are remembered in the project's `bin/ns_lens/outline` (one
