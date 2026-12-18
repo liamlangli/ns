@@ -55,6 +55,26 @@ fn main() i32 {
     offset, = struct.unpack_from('<I', data, 60)
     assert data[:2] == b'MZ' and data[offset:offset+6] == b'PE\0\0\x64\x86'
     assert data[offset+24:offset+26] == b'\x0b\x02'
+    # ASLR, NX, imports, sorted unwind ranges, base relocations, TLS and IAT.
+    flags, = struct.unpack_from('<H', data, offset + 24 + 70)
+    assert flags & 0x140 == 0x140
+    for index in (1, 3, 5, 9, 12):
+        rva, length = struct.unpack_from('<II', data, offset + 24 + 112 + index * 8)
+        assert rva and length, index
+        if index == 3:
+            assert length % 12 == 0
+            count, = struct.unpack_from('<H', data, offset + 6)
+            for section in range(count):
+                start = offset + 24 + 240 + 40 * section
+                base, size, raw = struct.unpack_from('<III', data, start + 12)
+                if base <= rva and rva + length <= base + size:
+                    pos = raw + rva - base
+                    ranges = list(struct.iter_unpack('<III', data[pos:pos + length]))
+                    assert ranges == sorted(ranges)
+                    assert all(a < b and c for a, b, c in ranges)
+                    break
+            else:
+                raise ValueError('unmapped exception directory')
     for command in ((exe,), (ns, 'run', '--require-native')):
         assert b'native probe' in run(*command, code=37)
     # Force a frame spanning several guard pages and exercise stack arguments.
