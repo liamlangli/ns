@@ -15,18 +15,6 @@
         }
     }
 
-    // Try IsWow64Process2 for accurate native arch
-    static bool get_native_arch_word(WORD* native) {
-        HMODULE h = GetModuleHandleA("kernel32.dll");
-        if (!h) return false;
-        typedef BOOL (WINAPI *IsWow64Process2_t)(HANDLE, USHORT*, USHORT*);
-        IsWow64Process2_t fn = (IsWow64Process2_t)(void (*)(void))GetProcAddress(h, "IsWow64Process2");
-        if (!fn) return false;
-        USHORT proc = 0, nat = 0;
-        if (!fn(GetCurrentProcess(), &proc, &nat)) return false;
-        if (native) *native = (WORD)nat;
-        return true;
-    }
 #else
     #include <sys/utsname.h>
     #ifdef __APPLE__
@@ -56,15 +44,10 @@ void ns_asm_get_host_target(ns_asm_target *target) {
 #ifdef _WIN32
     target->os = NS_OS_WINDOWS;
 
-    WORD nativeArch = 0;
-    if (get_native_arch_word(&nativeArch)) {
-        target->arch = arch_from_win_word(nativeArch);
-    } else {
-        SYSTEM_INFO si;
-        GetNativeSystemInfo(&si);
-        target->arch = arch_from_win_word(si.wProcessorArchitecture);
-    }
-
+    // IsWow64Process2 returns IMAGE_FILE_MACHINE_*, not PROCESSOR_ARCHITECTURE_*.
+    SYSTEM_INFO si;
+    GetNativeSystemInfo(&si);
+    target->arch = arch_from_win_word(si.wProcessorArchitecture);
 #else
     struct utsname u;
     if (uname(&u) == 0) {
