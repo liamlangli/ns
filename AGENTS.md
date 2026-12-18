@@ -35,9 +35,11 @@ The common commands are:
 - `ns create <name>`: create a new directory and scaffold a project in it.
 - `ns update [path]`: find the nearest project and migrate its manifest and
   support files to the format bundled with the current `ns` executable.
-- `ns upgrade [--version <v>] [--force]`: download, SHA-256 verify, and
+- `ns upgrade [--version <v>] [--force] [--full]`: download, SHA-256 verify, and
   cleanly replace the installed `ns` SDK (`bin`, `lib`, `ref`, `share`) with the
-  latest published release, then print the installed version.
+  latest published ns-core release, then print the installed version. `--full`
+  also installs the ns-tool apps (lens, profiler, trace, vision, tex). A core
+  upgrade does not keep those apps.
 - `ns run [file.ns | target] [args...]`: interpret an explicit native file;
   without an argument, use the current project's manifest entry and otherwise
   fall back to `main.ns`. A bare word naming a `[[targets]]` table of the

@@ -97,6 +97,7 @@ typedef struct ns_compile_option_t {
     ns_bool create: 2;  // `ns create <name>` - scaffold an ns project in a new folder
     ns_bool update: 2;  // `ns update [path]` - migrate project metadata to the current format
     ns_bool upgrade: 2; // `ns upgrade` - install the latest release of ns
+    ns_bool upgrade_full: 2; // `ns upgrade --full` - also install the ns-tool apps
     ns_bool lint: 2;    // `ns lint [path]` - report style findings
     ns_bool lint_fix: 2; // `ns lint_fix [path]` - rewrite the fixable findings
     ns_bool shader_only: 2; // `ns --shader <target> <file>` - transpile shader fns
@@ -161,6 +162,8 @@ ns_compile_option_t parse_options(i32 argc, i8** argv) {
             if (i + 1 >= argc) ns_exit(1, "usage", "--version needs a version.\n");
             i++;
             option.upgrade_version = ns_str_cstr(argv[i]);
+        } else if (option.upgrade && strcmp(argv[i], "--full") == 0) {
+            option.upgrade_full = true;
         } else if (i == 1 && strcmp(argv[i], "patch") == 0) {
             option.patch_cmd = true;
         } else if (strcmp(argv[i], "--patch") == 0) {
@@ -347,6 +350,7 @@ void ns_help() {
     printf("  upgrade           upgrade the installed ns SDK to the latest release\n");
     printf("       --version <v>  install a specific release version\n");
     printf("       --force        reinstall even when already on that version\n");
+    printf("       --full         also install the ns-tool apps (lens, profiler, trace, vision, tex)\n");
     printf("  run  [file|target] [args...] run source directly, or a target's mode\n");
     printf("                    target = \"exec\" builds and launches a native binary;\n");
     printf("                    a .nsc image runs on the ns_cpu interpreter; so does\n");
@@ -2205,6 +2209,14 @@ static ns_str ns_build_target_dir_name(ns_str target_name) {
     return dir;
 }
 
+// The Linux release sets this so an SDK app is one ELF that uses lib/,
+// instead of an AppImage that carries its own gpu.so and UI atlases.
+// A user's `ns build` leaves it unset and still writes an AppImage.
+static ns_bool ns_linux_shared_sdk_app(void) {
+    const char *value = getenv("NS_LINUX_SHARED_APP");
+    return value != ns_null && value[0] == '1' && value[1] == '\0';
+}
+
 // The directory a build writes into. Every `[[targets]]` table owns
 // `bin/<target>`, so an app bundle, a cli executable, a browser page, and the
 // build caches of each stay apart even when sibling targets package files under
@@ -2237,7 +2249,7 @@ static ns_str ns_build_default_output(ns_build_input *in, ns_build_kind kind) {
         ns_asm_get_current_target(&app_target);
         if (app_target.os == NS_OS_DARWIN) {
             artifact = ns_str_concat(name, ns_str_cstr(".app"));
-        } else if (app_target.os == NS_OS_LINUX) {
+        } else if (app_target.os == NS_OS_LINUX && !ns_linux_shared_sdk_app()) {
             artifact = ns_str_concat(name, ns_str_cstr(".AppImage"));
         } else {
             artifact = ns_str_concat(name, ns_str_cstr(""));
@@ -2661,8 +2673,10 @@ static ns_str ns_build_artifact_path(ns_build_kind kind, ns_str output) {
     if (kind == NS_BUILD_APP) {
         ns_asm_target target;
         ns_asm_get_current_target(&target);
-        const char *suffix = target.os == NS_OS_LINUX ? ".AppImage" : ".app";
-        if (!ns_str_has_suffix(output, suffix)) return ns_str_concat(output, ns_str_cstr(suffix));
+        if (!(target.os == NS_OS_LINUX && ns_linux_shared_sdk_app())) {
+            const char *suffix = target.os == NS_OS_LINUX ? ".AppImage" : ".app";
+            if (!ns_str_has_suffix(output, suffix)) return ns_str_concat(output, ns_str_cstr(suffix));
+        }
     }
     return ns_str_concat(output, ns_str_cstr(""));
 }
@@ -2691,6 +2705,7 @@ static ns_str ns_build_config(ns_build_input *in, ns_build_kind kind, ns_str out
     ns_str_append(&config, in->target.len > 0 ? in->target : ns_str_cstr("native"));
     ns_str_append_cstr(&config, " output ");
     ns_str_append(&config, output);
+    if (ns_linux_shared_sdk_app()) ns_str_append_cstr(&config, " shared-app");
     ns_array_push(config.data, '\0');
     return config;
 }
@@ -3353,8 +3368,10 @@ static ns_str ns_linux_cross_cc(void) {
 // and the modules from `make cross-linux`, then copies those modules beside
 // the executable so `$ORIGIN` finds them on the target machine.
 // `cross` is true when the build triple is not the host triple.
+// `sdk_lib` is the release layout: the executable is installed in bin/ and
+// loads the one copy of each feature module from ../lib.
 static void ns_build_linux_link_executable(ns_ssa_module *ssa, ns_str executable_path,
-                                           ns_bool cross, ns_bool package) {
+                                           ns_bool cross, ns_bool package, ns_bool sdk_lib) {
     ns_str object_path = ns_str_concat(executable_path, ns_str_cstr(".o"));
     ns_str strtab_path = ns_str_concat(executable_path, ns_str_cstr(".strtab.c"));
     f64 object_start = ns_build_profile_begin("emit_object");
@@ -3482,7 +3499,9 @@ static void ns_build_linux_link_executable(ns_ssa_module *ssa, ns_str executable
         ns_array_push(shipped, shared);
         ns_array_push(linked, module);
     }
-    if (!package && !cross && rpath_dir.data) {
+    if (sdk_lib) {
+        ns_str_append_cstr(&cmd, " -Wl,-rpath,'$ORIGIN/../lib'");
+    } else if (!package && !cross && rpath_dir.data) {
         ns_str_append_cstr(&cmd, " -Wl,-rpath,");
         ns_str_append(&cmd, rpath_dir);
     }
@@ -4389,6 +4408,28 @@ static ns_str ns_build_appimage_runtime_source(ns_bool cross) {
 }
 
 #if !defined(_WIN32)
+// Release SDK app: a plain ELF. nscode_apps.sh hides it as bin/.<name> and
+// execs it from share/nscode/<project>, so project assets stay in that tree
+// and UI atlases resolve from lib/../ref/assets. No .ns-resources beside the
+// ELF, or the runtime would chdir away from the project.
+static void ns_build_linux_shared_app(ns_str output, ns_ssa_module *ssa) {
+    ns_asm_target host;
+    ns_asm_get_host_target(&host);
+    ns_asm_target target;
+    ns_asm_get_current_target(&target);
+    ns_bool cross = host.os != target.os || host.arch != target.arch;
+    ns_str artifact = ns_build_artifact_path(NS_BUILD_APP, output);
+    ns_build_linux_link_executable(ssa, artifact, cross, false, true);
+    ns_str stale = ns_str_concat(artifact, ns_str_cstr(".AppImage"));
+    remove(stale.data);
+    ns_str_free(stale);
+    if (chmod(artifact.data, 0755) != 0) {
+        ns_exit(1, "build", "failed to make %.*s executable.\n", artifact.len, artifact.data);
+    }
+    ns_info("build", "app %.*s\n", artifact.len, artifact.data);
+    ns_str_free(artifact);
+}
+
 static void ns_build_linux_appimage(ns_build_input *in, ns_str output, ns_ssa_module *ssa) {
     ns_asm_target host;
     ns_asm_get_host_target(&host);
@@ -4403,7 +4444,7 @@ static void ns_build_linux_appimage(ns_build_input *in, ns_str output, ns_ssa_mo
     ns_str bin_dir = ns_path_join(app_dir, ns_str_cstr("usr/bin"));
     ns_mkdir_p(bin_dir);
     ns_str executable = ns_path_join(bin_dir, ns_str_cstr("app"));
-    ns_build_linux_link_executable(ssa, executable, cross, true);
+    ns_build_linux_link_executable(ssa, executable, cross, true, false);
     ns_build_linux_package_app(in, executable, true);
 
     ns_str icon = in->icon;
@@ -4511,7 +4552,8 @@ static void ns_build_emit(ns_build_input *in, ns_build_kind kind, ns_str output,
         ns_asm_get_current_target(&target);
         if (target.os == NS_OS_LINUX) {
 #if !defined(_WIN32)
-            ns_build_linux_appimage(in, output, ssa);
+            if (ns_linux_shared_sdk_app()) ns_build_linux_shared_app(output, ssa);
+            else ns_build_linux_appimage(in, output, ssa);
             ns_ssa_module_free(ssa);
             return;
 #endif
@@ -4549,7 +4591,7 @@ static void ns_build_emit(ns_build_input *in, ns_build_kind kind, ns_str output,
         ns_asm_target host_target;
         ns_asm_get_host_target(&host_target);
         ns_bool cross = host_target.os != target.os || host_target.arch != target.arch;
-        ns_build_linux_link_executable(ssa, output, cross, cross);
+        ns_build_linux_link_executable(ssa, output, cross, cross, false);
         ns_ssa_module_free(ssa);
         if (cross && ns_build_type_is_app(in->module_type)) ns_build_linux_package_app(in, output, false);
         ns_info("build", "executable %.*s\n", output.len, output.data);
@@ -4771,7 +4813,7 @@ void ns_exec_build_target(ns_str path, ns_str output, u8 requested_kind, ns_bool
     ns_build_cache_open(&cache, artifact, config);
     ns_array_free(config.data);
     ns_build_cache_collect(&cache, &in);
-    if (kind == NS_BUILD_APP && target.os == NS_OS_LINUX) {
+    if (kind == NS_BUILD_APP && target.os == NS_OS_LINUX && !ns_linux_shared_sdk_app()) {
         if (in.icon.data == ns_null || in.icon.len == 0) {
             ns_str icon = ns_build_default_icon_source();
             ns_build_cache_add_package(&cache, icon);
@@ -6770,6 +6812,67 @@ static void ns_upgrade_write_version_file(ns_str root, const char *version) {
     ns_str_free(ver_path);
 }
 
+// Copy a tool archive onto a core stage. Modes come from the archive, so an
+// AppImage or .app binary stays executable. A symlink stays a symlink: the
+// Darwin tool archive points bundle assets at the one copy in share/nscode.
+static void ns_upgrade_overlay(ns_str src, ns_str dst) {
+#if defined(_WIN32)
+    ns_copy_tree(src, dst);
+#else
+    if (!ns_is_dir(src)) return;
+    ns_mkdir_p(dst);
+    DIR *dir = opendir(src.data);
+    if (!dir) return;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != ns_null) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+        ns_str from = ns_path_join(src, ns_str_cstr(entry->d_name));
+        ns_str to = ns_path_join(dst, ns_str_cstr(entry->d_name));
+        struct stat from_st;
+        if (lstat(from.data, &from_st) != 0) {
+            ns_str_free(from);
+            ns_str_free(to);
+            continue;
+        }
+        if (S_ISLNK(from_st.st_mode)) {
+            char target[4096];
+            ssize_t n = readlink(from.data, target, sizeof(target) - 1);
+            struct stat to_st;
+            if (n > 0 && n < (ssize_t)sizeof(target) - 1) {
+                target[n] = '\0';
+                if (lstat(to.data, &to_st) == 0) {
+                    if (S_ISDIR(to_st.st_mode) && !S_ISLNK(to_st.st_mode)) ns_remove_tree(to);
+                    else unlink(to.data);
+                }
+                if (symlink(target, to.data) != 0) ns_copy_file_contents(from, to);
+            }
+        } else if (S_ISDIR(from_st.st_mode)) {
+            ns_upgrade_overlay(from, to);
+        } else {
+            ns_copy_file_contents(from, to);
+            chmod(to.data, from_st.st_mode & 0777);
+        }
+        ns_str_free(from);
+        ns_str_free(to);
+    }
+    closedir(dir);
+#endif
+}
+
+static void ns_upgrade_give_up(ns_str installed_bin, ns_str core_archive, ns_str core_sha,
+                               ns_str tool_archive, ns_str tool_sha, ns_str work, ns_str root,
+                               const char *message) {
+    ns_str_free(installed_bin);
+    ns_str_free(core_archive);
+    ns_str_free(core_sha);
+    ns_str_free(tool_archive);
+    ns_str_free(tool_sha);
+    ns_remove_tree(work);
+    ns_str_free(work);
+    ns_str_free(root);
+    ns_exit(1, "upgrade", "%s", message);
+}
+
 static ns_bool ns_upgrade_download(const char *url, const char *dest, ns_bool show_progress) {
     if (!show_progress || !ns_upgrade_interactive()) return ns_upgrade_fetch(url, dest, NULL);
     ns_str headers = ns_str_concat(ns_str_cstr(dest), ns_str_cstr(".headers"));
@@ -6782,7 +6885,7 @@ static ns_bool ns_upgrade_download(const char *url, const char *dest, ns_bool sh
     return ok;
 }
 
-static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
+static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool full) {
     const char *platform = ns_upgrade_platform();
     if (!platform) {
         ns_exit(1, "upgrade",
@@ -6863,8 +6966,12 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
 #else
     ns_str installed_bin = ns_path_join(root, ns_str_cstr("bin/ns"));
 #endif
+    ns_str nscode = ns_path_join(root, ns_str_cstr("share/nscode"));
+    ns_bool have_tools = ns_is_dir(nscode);
+    ns_str_free(nscode);
+    // `--full` on a core-only install of this version still has to fetch ns-tool.
     if (!force && current_version[0] != '\0' && strcmp(current_version, target_version) == 0 &&
-        ns_file_exists(installed_bin)) {
+        ns_file_exists(installed_bin) && (!full || have_tools)) {
         ns_str_free(installed_bin);
         ns_remove_tree(work);
         ns_str_free(work);
@@ -6879,7 +6986,9 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
     const char *ext = "tar.zst";
 #endif
     char archive_name[128];
-    snprintf(archive_name, sizeof(archive_name), "ns-%s.%s", platform, ext);
+    char tool_name[128];
+    snprintf(archive_name, sizeof(archive_name), "ns-core-%s.%s", platform, ext);
+    snprintf(tool_name, sizeof(tool_name), "ns-tool-%s.%s", platform, ext);
     char archive_url[1536];
     char sha_url[1536];
     snprintf(archive_url, sizeof(archive_url), "%s/%s/%s", base, target_version, archive_name);
@@ -6889,38 +6998,56 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
     char sha_name[160];
     snprintf(sha_name, sizeof(sha_name), "%s.sha256", archive_name);
     ns_str sha_path = ns_path_join(work, ns_str_cstr(sha_name));
+    ns_str tool_archive_path = ns_str_null;
+    ns_str tool_sha_path = ns_str_null;
 
     char download_label[384];
     snprintf(download_label, sizeof(download_label), "Downloading %s for %s", target_version, platform);
     ns_upgrade_step(2, download_label);
     if (!ns_upgrade_download(archive_url, archive_path.data, true)) {
-        ns_str_free(installed_bin);
-        ns_str_free(archive_path);
-        ns_str_free(sha_path);
-        ns_remove_tree(work);
-        ns_str_free(work);
-        ns_str_free(root);
-        ns_exit(1, "upgrade", "failed to download %s.\n", archive_url);
+        char err[1600];
+        snprintf(err, sizeof(err), "failed to download %s.\n", archive_url);
+        ns_upgrade_give_up(installed_bin, archive_path, sha_path, tool_archive_path, tool_sha_path, work, root, err);
+    }
+    if (full) {
+        char tool_url[1536];
+        snprintf(tool_url, sizeof(tool_url), "%s/%s/%s", base, target_version, tool_name);
+        char tool_sha_name[160];
+        snprintf(tool_sha_name, sizeof(tool_sha_name), "%s.sha256", tool_name);
+        tool_archive_path = ns_path_join(work, ns_str_cstr(tool_name));
+        tool_sha_path = ns_path_join(work, ns_str_cstr(tool_sha_name));
+        snprintf(download_label, sizeof(download_label), "Downloading tools %s for %s", target_version, platform);
+        ns_upgrade_step(2, download_label);
+        if (!ns_upgrade_download(tool_url, tool_archive_path.data, true)) {
+            char err[1600];
+            snprintf(err, sizeof(err), "failed to download %s.\n", tool_url);
+            ns_upgrade_give_up(installed_bin, archive_path, sha_path, tool_archive_path, tool_sha_path, work, root, err);
+        }
     }
     ns_upgrade_step(3, "Verifying SHA-256");
     if (!ns_upgrade_download(sha_url, sha_path.data, false)) {
-        ns_str_free(installed_bin);
-        ns_str_free(archive_path);
-        ns_str_free(sha_path);
-        ns_remove_tree(work);
-        ns_str_free(work);
-        ns_str_free(root);
-        ns_exit(1, "upgrade", "missing checksum %s.\n", sha_url);
+        char err[1600];
+        snprintf(err, sizeof(err), "missing checksum %s.\n", sha_url);
+        ns_upgrade_give_up(installed_bin, archive_path, sha_path, tool_archive_path, tool_sha_path, work, root, err);
     }
-
     if (!ns_upgrade_verify_sha256(archive_path.data, sha_path.data)) {
-        ns_str_free(installed_bin);
-        ns_str_free(archive_path);
-        ns_str_free(sha_path);
-        ns_remove_tree(work);
-        ns_str_free(work);
-        ns_str_free(root);
-        ns_exit(1, "upgrade", "checksum mismatch for %s.\n", archive_name);
+        char err[256];
+        snprintf(err, sizeof(err), "checksum mismatch for %s.\n", archive_name);
+        ns_upgrade_give_up(installed_bin, archive_path, sha_path, tool_archive_path, tool_sha_path, work, root, err);
+    }
+    if (full) {
+        char tool_sha_url[1536];
+        snprintf(tool_sha_url, sizeof(tool_sha_url), "%s/%s/%s.sha256", base, target_version, tool_name);
+        if (!ns_upgrade_download(tool_sha_url, tool_sha_path.data, false)) {
+            char err[1600];
+            snprintf(err, sizeof(err), "missing checksum %s.\n", tool_sha_url);
+            ns_upgrade_give_up(installed_bin, archive_path, sha_path, tool_archive_path, tool_sha_path, work, root, err);
+        }
+        if (!ns_upgrade_verify_sha256(tool_archive_path.data, tool_sha_path.data)) {
+            char err[256];
+            snprintf(err, sizeof(err), "checksum mismatch for %s.\n", tool_name);
+            ns_upgrade_give_up(installed_bin, archive_path, sha_path, tool_archive_path, tool_sha_path, work, root, err);
+        }
     }
 
     ns_str stage = ns_path_join(work, ns_str_cstr("stage"));
@@ -6929,23 +7056,37 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
 #if defined(_WIN32)
     ns_bool extracted = ns_upgrade_extract_zip(archive_path.data, stage.data);
     ns_str stage_bin = ns_path_join(stage, ns_str_cstr("bin\\ns.exe"));
-    ns_bool valid_stage = extracted && ns_file_exists(stage_bin);
+    ns_bool core_ok = extracted && ns_file_exists(stage_bin);
 #else
     ns_bool extracted = ns_upgrade_extract_tar_zst(archive_path.data, stage.data);
     ns_str stage_bin = ns_path_join(stage, ns_str_cstr("bin/ns"));
-    ns_bool valid_stage = extracted && ns_file_exists(stage_bin) && access(stage_bin.data, X_OK) == 0;
+    ns_bool core_ok = extracted && ns_file_exists(stage_bin) && access(stage_bin.data, X_OK) == 0;
 #endif
     ns_str_free(stage_bin);
+    ns_bool tool_ok = true;
+    if (core_ok && full) {
+        ns_str tool_stage = ns_path_join(work, ns_str_cstr("tool"));
+        ns_mkdir_p(tool_stage);
+#if defined(_WIN32)
+        tool_ok = ns_upgrade_extract_zip(tool_archive_path.data, tool_stage.data);
+#else
+        tool_ok = ns_upgrade_extract_tar_zst(tool_archive_path.data, tool_stage.data);
+#endif
+        if (tool_ok) ns_upgrade_overlay(tool_stage, stage);
+        ns_remove_tree(tool_stage);
+        ns_str_free(tool_stage);
+    }
     ns_str_free(archive_path);
     ns_str_free(sha_path);
+    ns_str_free(tool_archive_path);
+    ns_str_free(tool_sha_path);
 
-    if (!valid_stage) {
-        ns_str_free(installed_bin);
+    if (!core_ok || !tool_ok) {
         ns_str_free(stage);
-        ns_remove_tree(work);
-        ns_str_free(work);
-        ns_str_free(root);
-        ns_exit(1, "upgrade", "archive %s is invalid or missing bin/ns.\n", archive_name);
+        char err[256];
+        snprintf(err, sizeof(err), core_ok ? "archive %s is invalid.\n" : "archive %s is invalid or missing bin/ns.\n",
+                 core_ok ? tool_name : archive_name);
+        ns_upgrade_give_up(installed_bin, ns_str_null, ns_str_null, ns_str_null, ns_str_null, work, root, err);
     }
 
     ns_upgrade_step(5, "Installing SDK");
@@ -8674,7 +8815,7 @@ i32 main(i32 argc, i8** argv) {
         if (option.positional_count > 0) {
             ns_exit(1, "usage", "upgrade takes no path; use --version or --force.\n");
         }
-        ns_exec_upgrade(option.upgrade_version, option.force);
+        ns_exec_upgrade(option.upgrade_version, option.force, option.upgrade_full);
     } else if (option.patch_cmd) {
         ns_exec_patch(option.filename, option.patch_label, option.patch_release, option.cook_platform);
     } else if (option.lint) {
