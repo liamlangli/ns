@@ -1038,7 +1038,16 @@ static ns_str ns_project_link(ns_str scope, ns_str entry_src, ns_str entry_file,
 static ns_str ns_getcwd(void) {
     char buf[4096];
 #if defined(_WIN32)
-    if (_getcwd(buf, sizeof(buf)) == ns_null) return ns_str_cstr(".");
+    if (!_getcwd(buf, sizeof(buf)) || strchr(buf, '?')) {
+        // Narrow CRT paths lose non-ACP characters. Prefer a representable
+        // short path when the volume supplies one, otherwise stay relative.
+        wchar_t wide[4096], short_path[4096];
+        DWORD n = GetCurrentDirectoryW(4096, wide);
+        if (!n || n >= 4096) return ns_str_cstr(".");
+        n = GetShortPathNameW(wide, short_path, 4096);
+        if (!n || n >= 4096 || !WideCharToMultiByte(CP_ACP, 0, short_path, -1, buf,
+                sizeof(buf), NULL, NULL) || strchr(buf, '?')) return ns_str_cstr(".");
+    }
 #else
     if (getcwd(buf, sizeof(buf)) == ns_null) return ns_str_cstr(".");
 #endif
@@ -4336,8 +4345,7 @@ static ns_bool ns_build_host_emits_executable(void) {
 }
 
 #ifdef _WIN32
-// Let LLVM-MinGW assemble the already lowered instructions into COFF. Both
-// calls and function addresses use REL32, measured from the end of the field.
+// Comparison path for developers with an LLVM-MinGW installation.
 static void ns_win_symbol(FILE *f, ns_str name) {
     for (i32 i = 0; i < name.len; ++i)
         if (name.data[i] == '"' || name.data[i] == '\\' || (unsigned char)name.data[i] < 32)
@@ -4405,8 +4413,9 @@ static void ns_win_link(ns_ssa_module *ssa, ns_str output) {
     const char *cc = direct ? ld.data : ns_file_exists(driver) ? driver.data : "x86_64-w64-mingw32-clang.exe";
     ns_str crt = ns_path_join(tools, ns_str_cstr("x86_64-w64-mingw32\\lib"));
     const char **args = ns_null;
-    ns_array_push(args, cc);
-    if (direct) {
+    ns_bool internal = !legacy && !getenv("NS_WIN_CLANG") && !getenv("NS_WIN_LLD");
+    if (!internal) ns_array_push(args, cc);
+    if (!internal && direct) {
         ns_array_push(args, "-m");
         ns_array_push(args, "i386pep");
         ns_array_push(args, "-L");
@@ -4437,6 +4446,31 @@ static void ns_win_link(ns_ssa_module *ssa, ns_str output) {
         ns_str_free(file);
         if (ns_file_exists(archive)) ns_array_push(args, archive.data);
         else ns_str_free(archive);
+    }
+    if (internal) {
+        // Index transitive providers too. The linker only extracts demanded members.
+        const char *providers[] = {"libgpu.a", "libview.a", "libio.a", "libos.a", "libnet.a", "libcompress.a"};
+        for (size_t i = 0; i < sizeof(providers)/sizeof(*providers); ++i) {
+            ns_str provider = ns_path_join(lib, ns_str_cstr(providers[i]));
+            if (ns_file_exists(provider)) ns_array_push(args, provider.data);
+        }
+        ns_str sdk = ns_path_join(lib, ns_str_cstr("win64"));
+        const char *support[] = {"crt2.o", "libmingw32.a", "libclang_rt.builtins-x86_64.a",
+            "libunwind.a", "libmoldname.a", "libmingwex.a", "libmsvcrt.a", "libadvapi32.a",
+            "libuser32.a", "libkernel32.a"};
+        for (size_t i = 0; i < sizeof(support)/sizeof(*support); ++i)
+            ns_array_push(args, ns_path_join(sdk, ns_str_cstr(support[i])).data);
+        for (size_t i = 0; i < sizeof(system_libs)/sizeof(*system_libs); ++i) {
+            char file[64];
+            snprintf(file, sizeof(file), "lib%s.a", system_libs[i]+2);
+            ns_array_push(args, ns_path_join(sdk, ns_str_cstr(file)).data);
+        }
+        ns_array_push(args, NULL);
+        ns_pe_link(args, output.data);
+        ns_array_free(args);
+        remove(obj.data);
+        RemoveDirectoryA(stage);
+        return;
     }
     for (size_t i = 0; i < sizeof(system_libs) / sizeof(*system_libs); ++i)
         ns_array_push(args, system_libs[i]);

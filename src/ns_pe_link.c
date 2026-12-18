@@ -1,0 +1,499 @@
+// AMD64 COFF linker for NS SDK inputs. Archive lookup uses the first
+// (big endian) ar linker member. Only referenced members enter the image.
+#include "asm/ns_pe.h"
+#include "ns_pe.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define fail(...)                                                                                                              \
+    do {                                                                                                                       \
+        ns_exit(1, "PE link", __VA_ARGS__);                                                                                    \
+    } while (0)
+#define check(x)                                                                                                               \
+    do {                                                                                                                       \
+        if (!(x))                                                                                                              \
+            fail("invalid COFF input (%s)\n", #x);                                                                             \
+    } while (0)
+#define BASE 0x140000000ULL
+enum { CODE, RO, RW, ZERO, PD, XD, TLS, CRT, ID, RELOC, COUNT };
+typedef struct piece piece;
+typedef struct sym sym;
+typedef struct {
+    const u8 *p;
+    size_t n;
+} span;
+typedef struct {
+    piece *part;
+    u32 value;
+    sym *external;
+} reference;
+struct piece {
+    const char *name;
+    int group;
+    u32 align, size, rva, order;
+    const u8 *data, *rel;
+    u32 nrel, nrefs;
+    reference *refs;
+};
+struct sym {
+    const char *name;
+    sym *next, *alias;
+    span member;
+    reference def;
+    int needed, defined;
+};
+typedef struct {
+    const char *dll, *name;
+    sym *slot, *stub;
+} import;
+typedef struct {
+    void **owned;
+    sym *hash[16384], **queue;
+    piece **parts;
+    import *imports;
+    u32 *bases;
+    ns_pe_section_header sh[COUNT];
+    ns_pe_optional_header opt;
+    u8 *image;
+} link_state;
+
+static void *alloc_mem(link_state *l, size_t n) {
+    void *p = calloc(1, n ? n : 1);
+    check(p);
+    ns_array_push(l->owned, p);
+    return p;
+}
+static u16 rd16(const u8 *p) {
+    u16 v;
+    memcpy(&v, p, 2);
+    return v;
+}
+static u32 rd(const u8 *p) {
+    u32 v;
+    memcpy(&v, p, 4);
+    return v;
+}
+static void wr(u8 *p, u32 v) { memcpy(p, &v, 4); }
+static void wr64(u8 *p, u64 v) { memcpy(p, &v, 8); }
+static const u8 *at(span b, size_t off, size_t n) {
+    check(off <= b.n && n <= b.n - off);
+    return b.p + off;
+}
+static const char *str_at(span b, size_t off) {
+    const u8 *p = at(b, off, 1);
+    check(memchr(p, 0, b.n - off));
+    return (const char *)p;
+}
+static const char *short_name(link_state *l, const u8 *p) {
+    char *s = alloc_mem(l, 9);
+    memcpy(s, p, 8);
+    return s;
+}
+static sym *lookup(link_state *l, const char *name) {
+    unsigned h = 0;
+    for (const char *p = name; *p; p++)
+        h = h * 31 + (u8)*p;
+    sym **head = &l->hash[h % 16384];
+    for (sym *s = *head; s; s = s->next)
+        if (!strcmp(name, s->name))
+            return s;
+    sym *s = alloc_mem(l, sizeof(*s));
+    s->name = name;
+    s->next = *head;
+    *head = s;
+    return s;
+}
+static void require_symbol(link_state *l, sym *s) {
+    if (!s->needed) {
+        s->needed = 1;
+        ns_array_push(l->queue, s);
+    }
+}
+static void define(sym *s, piece *p, u32 value) {
+    if (s->defined)
+        fail("duplicate symbol %s\n", s->name);
+    s->defined = 1;
+    s->def = (reference){p, value, NULL};
+}
+static piece *add(link_state *l, const char *name, int group, u32 align, u32 size, const u8 *data) {
+    piece *p = alloc_mem(l, sizeof(*p));
+    *p = (piece){.name = name, .group = group, .align = align, .size = size, .data = data, .order = ns_array_length(l->parts)};
+    ns_array_push(l->parts, p);
+    return p;
+}
+static void load_import(link_state *l, span b) {
+    const char *name = str_at(b, 20), *dll = str_at(b, 21 + strlen(name));
+    char *ptr = alloc_mem(l, strlen(name) + 7);
+    sprintf(ptr, "__imp_%s", name);
+    sym *slot = lookup(l, ptr), *stub = lookup(l, name);
+    unsigned kind = rd16(b.p + 18);
+    if ((kind >> 2) != 1)
+        fail("unsupported import type %u for %s\n", kind, name);
+    import imp = {dll, name, slot, NULL };
+    define(slot, NULL, 0);
+    if (!(kind & 3)) {
+        piece *p = add(l, ".text", CODE, 2, 6, (const u8 *)"\xff\x25\0\0\0\0");
+        define(stub, p, 0);
+        imp.stub = stub;
+    }
+    ns_array_push(l->imports, imp);
+}
+static void load_obj(link_state *l, span b) {
+    const u8 *h = at(b, 0, 20);
+    if (rd(h) == 0xffff0000) {
+        load_import(l, b);
+        return;
+    }
+    check(rd16(h) == 0x8664 && !rd16(h + 16));
+    u32 count = rd16(h + 2), n = rd(h + 12);
+    const u8 *table = at(b, rd(h + 8), 18ULL * n);
+    size_t start = rd(h + 8) + 18ULL * n;
+    const u8 *pool = at(b, start, 4);
+    span strings = {pool, rd(pool)};
+    at(b, start, strings.n);
+    reference *refs = alloc_mem(l, sizeof(*refs) * n);
+    piece **parts = alloc_mem(l, sizeof(*parts) * (count + 1));
+    for (u32 i = 1; i <= count; i++) {
+        const u8 *a = at(b, 20 + 40 * (i - 1), 40);
+        u32 flags = rd(a + 36), size = rd(a + 16);
+        if ((flags & 0x02000800) || !(flags & 0xe0000000))
+            continue;
+        const char *name = short_name(l, a);
+        if (*name == '/')
+            name = str_at(strings, strtoul(name + 1, NULL, 10));
+        int g = flags & 0x20 ? CODE : flags & 0x80 ? ZERO : flags & 0x80000000 ? RW : RO;
+        if (!strncmp(name, ".pdata", 6))
+            g = PD;
+        if (!strncmp(name, ".xdata", 6))
+            g = XD;
+        if (!strncmp(name, ".tls", 4))
+            g = TLS;
+        if (!strncmp(name, ".CRT", 4))
+            g = CRT;
+        u32 al = (flags >> 20) & 15;
+        piece *p = parts[i] = add(l, name, g, al ? 1u << (al - 1) : 1, size, rd(a + 20) ? at(b, rd(a + 20), size) : NULL);
+        p->refs = refs;
+        p->nrefs = n;
+        u32 off = rd(a + 24);
+        p->nrel = rd16(a + 32);
+        if (flags & 0x01000000) {
+            p->nrel = rd(at(b, off, 10)) - 1;
+            off += 10;
+        }
+        p->rel = at(b, off, 10ULL * p->nrel);
+    }
+    for (u32 i = 0; i < n;) {
+        const u8 *a = table + 18 * i;
+        u32 sec = rd16(a + 12), val = rd(a + 8), cls = a[16];
+        check(i + a[17] < n);
+        if (sec && sec <= count && parts[sec])
+            refs[i] = (reference){parts[sec], val, NULL};
+        if (cls == 2 || cls == 105) {
+            const char *name = rd(a) ? short_name(l, a) : str_at(strings, rd(a + 4));
+            sym *s = lookup(l, name);
+            if (!sec) {
+                refs[i].external = s;
+                if (cls == 105) {
+                    check(a[17] && rd(a + 18) < n);
+                    const u8 *fallback = table + 18 * rd(a + 18);
+                    s->alias = lookup(l, rd(fallback) ? short_name(l, fallback) : str_at(strings, rd(fallback + 4)));
+                }
+            } else if (sec <= count && parts[sec]) {
+                if (!s->defined || !(rd(h + 20 + 40 * (sec - 1) + 36) & 0x1000))
+                    define(s, parts[sec], val);
+            }
+        }
+        i += 1 + a[17];
+    }
+    for (u32 i = 1; i <= count; i++) {
+        piece *p = parts[i];
+        if (!p)
+            continue;
+        for (u32 j = 0; j < p->nrel; j++) {
+            u32 k = rd(p->rel + j * 10 + 4);
+            check(k < n);
+            if (refs[k].external)
+                require_symbol(l, refs[k].external);
+        }
+    }
+}
+static void input(link_state *l, const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        fail("cannot read %s\n", path);
+    check(!fseek(f, 0, SEEK_END));
+    long len = ftell(f);
+    check(len > 0 && len < 0x40000000);
+    rewind(f);
+    u8 *buf = alloc_mem(l, len);
+    check(fread(buf, 1, len, f) == (size_t)len);
+    fclose(f);
+    span b = {buf, len};
+    if (memcmp(at(b, 0, 8), "!<arch>\n", 8)) {
+        load_obj(l, b);
+        return;
+    }
+    u32 n = __builtin_bswap32(rd(at(b, 68, 4)));
+    size_t pos = 72 + 4ULL * n;
+    at(b, pos, 0);
+    for (u32 i = 0; i < n; i++) {
+        const char *name = str_at(b, pos);
+        pos += strlen(name) + 1;
+        sym *s = lookup(l, name);
+        if (s->member.p)
+            continue;
+        size_t off = __builtin_bswap32(rd(buf + 72 + i * 4));
+        const u8 *a = at(b, off, 60);
+        char size[11] = {0};
+        memcpy(size, a + 48, 10);
+        size_t bytes = strtoul(size, NULL, 10);
+        s->member = (span){at(b, off + 60, bytes), bytes};
+    }
+}
+static u32 address(reference r) {
+    sym *s = r.external;
+    if (s) {
+        for (int i = 0; i < 16 && !s->defined && s->alias; i++)
+            s = s->alias;
+        if (!s->defined)
+            fail("unresolved symbol %s\n", s->name);
+        r = s->def;
+    } else
+        check(r.part);
+    return (r.part ? r.part->rva : 0) + r.value;
+}
+static u32 resolved(link_state *l, const char *name) { return address((reference){.external = lookup(l, name)}); }
+static int compare_part(const void *a, const void *b) {
+    piece *p = *(piece **)a, *q = *(piece **)b;
+    int d = p->group - q->group;
+    if (d)
+        return d;
+    d = strcmp(p->name, q->name);
+    return d ? d : (int)p->order - (int)q->order;
+}
+static int compare_import(const void *a, const void *b) { return strcmp(((import *)a)->dll, ((import *)b)->dll); }
+static int compare_rva(const void *a, const void *b) { return (rd(a) > rd(b)) - (rd(a) < rd(b)); }
+static u32 align_to(u32 n, u32 a) { return (n + a - 1) & ~(a - 1); }
+// Two passes over sorted imports. Each DLL gets two terminated arrays,
+// the immutable lookup table and the loader's writable address table.
+static u32 import_table(link_state *l, u32 base) {
+    u32 n = ns_array_length(l->imports), groups = 0;
+    for (u32 i = 0; i < n; i++)
+        if (!i || strcmp(l->imports[i - 1].dll, l->imports[i].dll))
+            groups++;
+    u32 desc = base, ilt = align_to(base + 20 * (groups + 1), 8), iat = ilt + 8 * (n + groups), pos = iat + 8 * (n + groups);
+    u8 *m = l->image;
+    l->opt.data_dir[1] = (ns_pe_data_directory){base, 20 * (groups + 1)};
+    l->opt.data_dir[12] = (ns_pe_data_directory){iat, 8 * (n + groups)};
+    for (u32 i = 0; i < n; i++) {
+        import imp = l->imports[i];
+        if (!i || strcmp(imp.dll, l->imports[i - 1].dll)) {
+            if (i) {
+                ilt += 8;
+                iat += 8;
+            }
+            if (m) {
+                wr(m + desc, ilt);
+                wr(m + desc + 12, pos);
+                wr(m + desc + 16, iat);
+                strcpy((char *)m + pos, imp.dll);
+            }
+            desc += 20;
+            pos += strlen(imp.dll) + 1;
+        }
+        pos = align_to(pos, 2);
+        if (m) {
+            strcpy((char *)m + pos + 2, imp.name);
+            wr(m + ilt, pos);
+            wr(m + iat, pos);
+            imp.slot->def.value = iat;
+            if (imp.stub) {
+                u32 r = imp.stub->def.part->rva;
+                wr(m + r + 2, iat - r - 6);
+            }
+        }
+        pos += strlen(imp.name) + 3;
+        ilt += 8;
+        iat += 8;
+    }
+    return pos - base;
+}
+static void apply(link_state *l, piece *p) {
+    for (u32 i = 0; i < p->nrel; i++) {
+        const u8 *r = p->rel + i * 10;
+        u32 off = rd(r), type = rd16(r + 8);
+        check(off <= p->size && p->size - off >= (type == 1 ? 8 : 4));
+        u32 site = p->rva + off, target = address(p->refs[rd(r + 4)]);
+        u8 *dst = l->image + site;
+        if (type == 1) {
+            u64 addend;
+            memcpy(&addend, dst, 8);
+            wr64(dst, BASE + target + addend);
+            ns_array_push(l->bases, site);
+        } else if (type == 3)
+            wr(dst, rd(dst) + target);
+        else if (type >= 4 && type <= 9)
+            wr(dst, rd(dst) + target - site - type);
+        else if (type == 11)
+            wr(dst, rd(dst) + target - l->sh[TLS].virtual_address);
+        else
+            fail("unsupported AMD64 relocation %u in %s\n", type, p->name);
+    }
+}
+static void base_relocs(link_state *l) {
+    u32 n = ns_array_length(l->bases), pos = l->sh[RELOC].virtual_address;
+    qsort(l->bases, n, 4, compare_rva);
+    for (u32 i = 0; i < n;) {
+        u32 page = l->bases[i] & ~4095u, start = pos;
+        wr(l->image + pos, page);
+        pos += 8;
+        while (i < n && l->bases[i] - page < 4096) {
+            u16 item = 0xa000 | (l->bases[i++] - page);
+            memcpy(l->image + pos, &item, 2);
+            pos += 2;
+        }
+        pos = align_to(pos, 4);
+        wr(l->image + start + 4, pos - start);
+    }
+    ns_pe_section_header *s = &l->sh[RELOC];
+    s->virtual_size = pos - s->virtual_address;
+    l->opt.data_dir[5] = (ns_pe_data_directory){s->virtual_address, s->virtual_size};
+    l->opt.size_of_image = align_to(pos, 4096);
+}
+static void layout(link_state *l) {
+    static const char *names[] = {".text", ".rdata", ".data", ".bss", ".pdata", ".xdata", ".tls", ".CRT", ".idata", ".reloc"};
+    u32 n = ns_array_length(l->parts), pos = 4096, index = 0;
+    qsort(l->parts, n, sizeof(piece *), compare_part);
+    qsort(l->imports, ns_array_length(l->imports), sizeof(import), compare_import);
+    size_t capacity = 0;
+    for (int g = 0; g < COUNT; g++) {
+        ns_pe_section_header *s = &l->sh[g];
+        strcpy(s->name, names[g]);
+        s->virtual_address = pos;
+        s->characteristics = g == CODE                                    ? 0x60000020
+                             : g == ZERO                                  ? 0xc0000080
+                             : g == RW || g == TLS || g == CRT || g == ID ? 0xc0000040
+                                                                          : 0x40000040;
+        while (index < n && l->parts[index]->group == g) {
+            piece *p = l->parts[index++];
+            pos = align_to(pos, p->align);
+            p->rva = pos;
+            check(pos < 0x40000000 && p->size < 0x40000000 - pos);
+            pos += p->size;
+            capacity += 12ULL * p->nrel;
+        }
+        if (g == ID)
+            pos += import_table(l, pos);
+        s->virtual_size = pos - s->virtual_address;
+        pos = align_to(pos + (!s->virtual_size), 4096);
+    }
+    l->image = alloc_mem(l, pos + capacity);
+    for (u32 i = 0; i < n; i++) {
+        piece *p = l->parts[i];
+        if (p->data)
+            memcpy(l->image + p->rva, p->data, p->size);
+    }
+    import_table(l, l->sh[ID].virtual_address);
+    for (u32 i = 0; i < n; i++)
+        apply(l, l->parts[i]);
+    ns_pe_section_header pd = l->sh[PD];
+    check(!(pd.virtual_size % 12));
+    qsort(l->image + pd.virtual_address, pd.virtual_size / 12, 12, compare_rva);
+    l->opt.data_dir[3] = (ns_pe_data_directory){pd.virtual_address, pd.virtual_size};
+    l->opt.data_dir[9] = (ns_pe_data_directory){resolved(l, "_tls_used"), 40};
+    base_relocs(l);
+}
+static void emit_image(link_state *l, const char *path) {
+    ns_pe_dos_header dos = {.e_magic = 0x5a4d, .e_lfanew = 64};
+    ns_pe_file_header file = {.machine = NS_PE_MACHINE_AMD64,
+                              .number_of_sections = COUNT,
+                              .size_of_optional_header = sizeof(l->opt),
+                              .characteristics = 0x22};
+    ns_pe_optional_header *o = &l->opt;
+    o->magic = NS_PE_OPT_MAGIC_PE32PLUS;
+    o->image_base = BASE;
+    o->file_alignment = 512;
+    o->section_alignment = 4096;
+    o->major_os_version = o->major_subsystem_version = 6;
+    o->size_of_headers = 1024;
+    o->subsystem = NS_PE_SUBSYSTEM_CUI;
+    o->dll_characteristics = 0x8160;
+    o->size_of_stack_reserve = 67108864;
+    o->size_of_stack_commit = o->size_of_heap_commit = 4096;
+    o->size_of_heap_reserve = 1048576;
+    o->number_of_rva_and_sizes = 16;
+    o->base_of_code = 4096;
+    o->address_of_entry_point = resolved(l, "mainCRTStartup");
+    u32 raw = o->size_of_headers;
+    for (int i = 0; i < COUNT; i++) {
+        ns_pe_section_header *s = &l->sh[i];
+        if (i == ZERO) {
+            o->size_of_uninitialized_data = s->virtual_size;
+            continue;
+        }
+        s->pointer_to_raw_data = raw;
+        s->size_of_raw_data = align_to(s->virtual_size, 512);
+        raw += s->size_of_raw_data;
+        if (i == CODE)
+            o->size_of_code = s->size_of_raw_data;
+        else
+            o->size_of_initialized_data += s->size_of_raw_data;
+    }
+    u8 *m = l->image;
+    memcpy(m, &dos, sizeof(dos));
+    wr(m + 64, NS_PE_SIGNATURE);
+    memcpy(m + 68, &file, sizeof(file));
+    memcpy(m + 88, o, sizeof(*o));
+    memcpy(m + 328, l->sh, sizeof(l->sh));
+    FILE *f = fopen(path, "wb");
+    if (!f)
+        fail("cannot create %s\n", path);
+    check(fwrite(m, 1, 1024, f) == 1024);
+    for (int i = 0; i < COUNT; i++) {
+        ns_pe_section_header s = l->sh[i];
+        check(fwrite(m + s.virtual_address, 1, s.size_of_raw_data, f) == s.size_of_raw_data);
+    }
+    check(!fclose(f));
+}
+void ns_pe_link(const char **inputs, const char *path) {
+    link_state *l = calloc(1, sizeof(*l));
+    check(l);
+    define(lookup(l, "__ImageBase"), NULL, 0);
+    static const u64 empty[] = {~0ULL, 0};
+    piece *list = add(l, ".rdata", RO, 8, 16, (const u8 *)empty);
+    define(lookup(l, "__CTOR_LIST__"), list, 0);
+    define(lookup(l, "__DTOR_LIST__"), list, 0);
+    define(lookup(l, "__RUNTIME_PSEUDO_RELOC_LIST__"), list, 8);
+    define(lookup(l, "__RUNTIME_PSEUDO_RELOC_LIST_END__"), list, 8);
+    for (int i = 0; inputs[i]; i++) {
+        int duplicate = 0;
+        for (int j = 0; j < i; j++)
+            if (!strcmp(inputs[i], inputs[j]))
+                duplicate = 1;
+        if (!duplicate)
+            input(l, inputs[i]);
+    }
+    require_symbol(l, lookup(l, "_tls_used"));
+    for (size_t i = 0; i < ns_array_length(l->queue); i++) {
+        sym *s = l->queue[i];
+        if (s->defined)
+            continue;
+        if (s->member.p)
+            load_obj(l, s->member);
+        if (!s->defined && s->alias)
+            require_symbol(l, s->alias);
+        else if (!s->defined)
+            fail("unresolved symbol %s\n", s->name);
+    }
+    layout(l);
+    emit_image(l, path);
+    for (size_t i = 0; i < ns_array_length(l->owned); i++)
+        free(l->owned[i]);
+    ns_array_free(l->owned);
+    ns_array_free(l->queue);
+    ns_array_free(l->parts);
+    ns_array_free(l->imports);
+    ns_array_free(l->bases);
+    free(l);
+}
