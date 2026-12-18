@@ -13,7 +13,7 @@ NS_DYLIB_SUFFIX =
 NS_LIB_SUFFIX = 
 NS_OS = 
 NS_LIB = bin/libns.a
-NS_INC = -I/usr/include -Iinclude -Iinclude/asm -Iinclude/os
+NS_INC = -Iinclude -Iinclude/asm -Iinclude/os
 
 NS_DARWIN = darwin
 NS_LINUX = linux
@@ -51,6 +51,11 @@ else
 	ifneq ($(USERPROFILE),)
 	NS_HOME := $(shell cygpath -u "$$USERPROFILE" 2>/dev/null || printf '%s' "$$USERPROFILE" | tr '\\' '/')
 	endif
+endif
+# Windows compiles against the MSYS2/llvm-mingw headers. A Linux cross
+# builder that also has glibc headers would otherwise pick those up first.
+ifneq ($(NS_OS), $(NS_WIN))
+NS_INC := -I/usr/include $(NS_INC)
 endif
 NS_INC += $(NS_PLATFORM_DEF)
 NS_HEADERS = $(wildcard include/*.h include/asm/*.h include/os/*.h)
