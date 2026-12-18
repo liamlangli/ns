@@ -155,6 +155,8 @@ const assertCleanUpgradedRoot = rootDir => {
 
     const up = await runAsync(installedNs, ['upgrade'], { env });
     assert.strictEqual(up.status, 0, up.stdout + up.stderr);
+    assert.match(up.stdout, /Checking version[\s\S]*Downloading[\s\S]*Verifying SHA-256[\s\S]*Unpacking SDK[\s\S]*Installing SDK[\s\S]*Checking installation/);
+    assert.doesNotMatch(up.stderr, /\r|\x1b\[|100\.0%/);
     assert(up.stdout.includes(newVersion), `upgrade output must print ${newVersion}:\n${up.stdout}`);
     assert.strictEqual(archiveHits.good, 1);
     assertCleanUpgradedRoot(sdkRoot);
@@ -175,6 +177,7 @@ const assertCleanUpgradedRoot = rootDir => {
     // 4. Bad checksum fails cleanly and keeps existing install + leaves no temp dirs.
     const upBad = await runAsync(installedNs, ['upgrade', '--version', badVersion], { env });
     assert.notStrictEqual(upBad.status, 0);
+    assert.doesNotMatch(upBad.stdout, /Unpacking SDK|Installing SDK|Checking installation/);
     assert.match(upBad.stdout + upBad.stderr, /checksum mismatch/);
     assert.strictEqual(archiveHits.bad, 1);
     assertCleanUpgradedRoot(sdkRoot);
