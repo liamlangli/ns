@@ -38,6 +38,7 @@ with ZipFile('/work/llvm-mingw-20241217-ucrt-x86_64.zip') as sdk:
             continue
         if (name in ('LICENSE.TXT', 'bin/clang.exe', 'bin/clang-19.exe',
                      'bin/x86_64-w64-mingw32-clang.exe', 'bin/ld.lld.exe',
+                     'bin/x86_64-w64-windows-gnu.cfg', 'bin/mingw32-common.cfg',
                      'lib/clang/19/lib/windows/libclang_rt.builtins-x86_64.a')
                 or name.startswith('x86_64-w64-mingw32/lib/')
                 or (name.startswith('bin/') and name.endswith('.dll'))):
