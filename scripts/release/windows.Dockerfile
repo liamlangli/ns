@@ -22,6 +22,7 @@ RUN mkdir -p /opt/xbin && \
     ln -s /opt/llvm-mingw/bin/llvm-ranlib /opt/xbin/ranlib
 ENV PATH=/opt/xbin:/opt/llvm-mingw/bin:$PATH
 COPY Makefile /ns-src/Makefile
+COPY AGENTS.md /ns-src/AGENTS.md
 COPY src /ns-src/src
 COPY include /ns-src/include
 COPY lib /ns-src/lib
