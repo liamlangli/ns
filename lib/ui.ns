@@ -30,8 +30,10 @@ use gpu
 // The English (Latin) font ships in the standard library:
 //   lib/assets/latin_mono.json - glyph atlas metrics (FONT_MAIN + FONT_MONO)
 //   lib/assets/latin_mono.png - the signed-distance-field atlas image
-// FONT_ZH (PingFang SC, Chinese) is NOT bundled here; load it at runtime if
-// CJK glyphs are required.
+// FONT_ZH (PingFang SC, Chinese MSDF) ships as:
+//   lib/assets/pingfang_sc.json / pingfang_sc.png
+// Load it with ui_load_builtin_chinese_font (or ui_load_chinese_font). MAIN and
+// MONO draws fall back to ZH for missing code points once it is loaded.
 lit UI_FONT_MAIN = 0
 lit UI_FONT_MONO = 1
 lit UI_FONT_ZH = 2
@@ -177,7 +179,7 @@ struct ui_widgets {
 ref fn ui_renderer_create(v: ref view) ref ui_renderer
 ref fn ui_renderer_destroy(r: ref ui_renderer)
 
-// Load the optional Chinese (FONT_ZH) atlas at runtime. Returns true on success.
+// Load a Chinese (FONT_ZH) MSDF atlas at runtime. Returns true on success.
 ref fn ui_load_chinese_font(r: ref ui_renderer, json_path: str, image_path: str) bool
 // Replace the main and mono SDF font faces from a standard ui atlas JSON. An
 // atlas of one face (its chars at the top level) becomes both faces. The
@@ -193,6 +195,9 @@ ref fn ui_load_bitmap_font(r: ref ui_renderer, json_path: str, image_path: str) 
 ref fn ui_load_bitmap_chinese_font(r: ref ui_renderer, json_path: str, image_path: str) bool
 // Lazily load the Latin + Chinese bitmap atlases shipped with the ui module.
 ref fn ui_load_builtin_bitmap_font(r: ref ui_renderer) bool
+// Load the bundled PingFang SC MSDF atlas (FONT_ZH). MAIN/MONO text then
+// falls back to it for CJK and other missing glyphs.
+ref fn ui_load_builtin_chinese_font(r: ref ui_renderer) bool
 
 // Match the renderer's drawable size to the bound view, or set it explicitly.
 ref fn ui_resize(r: ref ui_renderer)

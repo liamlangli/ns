@@ -179,6 +179,37 @@ static void test_batch_text_range(const char *source, i32 offset, i32 length, co
     free(r);
 }
 
+// A retained glyph batch may hold Latin and Chinese MSDF faces together: the
+// Chinese fallback is tessellated, not skipped, and each glyph records its face.
+static void test_batch_mixed_msdf_faces(void) {
+    ui_renderer *r = calloc(1, sizeof(*r));
+    assert(r);
+    ui_glyph latin[] = {
+        {.code = 65, .width = 5, .height = 8, .x_offset = 1, .x_advance = 6},
+        {.code = 66, .width = 5, .height = 8, .x_advance = 6, .atlas_x = 8},
+    };
+    ui_glyph chinese[] = {{.code = 19968, .width = 10, .height = 10, .x_advance = 10}};
+    r->fonts[UI_FONT_MONO] = (ui_font){.glyphs = latin, .glyph_count = 2,
+        .texture_width = 128, .texture_height = 128, .font_size = 10, .line_height = 12};
+    r->fonts[UI_FONT_ZH] = (ui_font){.glyphs = chinese, .glyph_count = 1,
+        .texture_width = 128, .texture_height = 128, .font_size = 10, .line_height = 12};
+    i32 batch = ui_rect_batch_create(r);
+    ui_rect_batch_begin(r, batch);
+    ui_rect_batch_add_text(r, batch, 0, 0, "A\xe4\xb8\x80""B", 10, 0xffffffffu, UI_FONT_MONO);
+    ui_rect_batch *b = ui_rect_batch_get(r, batch);
+    assert(b->vertex_count == 18);
+    assert(b->kind == UI_KIND_MSDF);
+    assert(b->msdf_zh);
+    assert(b->texture_id == UI_FONT_TEXTURE);
+    const u32 main_meta = (u32)UI_KIND_MSDF | (UI_FACE_MAIN << UI_META_FACE_SHIFT);
+    const u32 zh_meta = (u32)UI_KIND_MSDF | (UI_FACE_ZH << UI_META_FACE_SHIFT);
+    assert(b->vertices[0].meta == main_meta);
+    assert(b->vertices[6].meta == zh_meta);
+    assert(b->vertices[12].meta == main_meta);
+    ui_rect_batch_destroy(r, batch);
+    free(r);
+}
+
 static void test_batch_append(void) {
     ui_renderer *r = calloc(1, sizeof(*r));
     assert(r);
@@ -618,6 +649,7 @@ int main(void) {
     test_batch_text_range("@@A\xe4\xb8!!", 2, 3, "A\xe4\xb8");
     test_batch_text_range("@@A", 2, 99, "A");
     test_batch_text_range("@@A", 99, 3, "");
+    test_batch_mixed_msdf_faces();
     test_batch_append();
     test_panel();
     test_joined_triangles(0.0);

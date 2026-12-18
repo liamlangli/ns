@@ -26,6 +26,9 @@ fn main() {
     let v = view_create(lens_window_title_text(), g_window_size_w, g_window_size_h)
     if gpu_request_device(v) {
         let r = ui_renderer_create(v)
+        // PingFang SC MSDF so filenames and document text can show CJK.
+        // MAIN/MONO draws fall back to FONT_ZH for missing glyphs.
+        ui_load_builtin_chinese_font(r)
         lens_dock_menu(v)
         v.on_frame({ frame in
             lens_frame(r, frame)

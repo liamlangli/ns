@@ -88,6 +88,7 @@ extern ns_bool ui_load_font(void *, const char *, const char *);
 extern ns_bool ui_load_bitmap_font(void *, const char *, const char *);
 extern ns_bool ui_load_bitmap_chinese_font(void *, const char *, const char *);
 extern ns_bool ui_load_builtin_bitmap_font(void *);
+extern ns_bool ui_load_builtin_chinese_font(void *);
 extern void ui_resize(void *);
 extern void ui_resize_to(void *, i32, i32);
 extern void ui_request_render(void *, i32);
@@ -3479,6 +3480,7 @@ static const ns_embedded_entry ns_embedded_entries[] = {
     { "ui_load_bitmap_chinese_font", (void *)ui_load_bitmap_chinese_font, ns_embedded_sig174, ns_embedded_cpu174 },
     { "ui_load_bitmap_font", (void *)ui_load_bitmap_font, ns_embedded_sig174, ns_embedded_cpu174 },
     { "ui_load_builtin_bitmap_font", (void *)ui_load_builtin_bitmap_font, ns_embedded_sig45, ns_embedded_cpu45 },
+    { "ui_load_builtin_chinese_font", (void *)ui_load_builtin_chinese_font, ns_embedded_sig45, ns_embedded_cpu45 },
     { "ui_load_chinese_font", (void *)ui_load_chinese_font, ns_embedded_sig174, ns_embedded_cpu174 },
     { "ui_load_font", (void *)ui_load_font, ns_embedded_sig174, ns_embedded_cpu174 },
     { "ui_measure_text", (void *)ui_measure_text, ns_embedded_sig175, ns_embedded_cpu175 },
