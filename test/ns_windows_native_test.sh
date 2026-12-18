@@ -14,5 +14,5 @@ cd "$tmp"
 if [ -n "${WINDIR:-}" ] || [ "$(uname -s)" = "Windows_NT" ]; then
     "$ns" run "$root/test/ns_windows_native_test.ns" "$sdk"
 else
-    wine "$ns" run "$root/test/ns_windows_native_test.ns" "$sdk"
+    LANG=C.UTF-8 LC_ALL=C.UTF-8 wine "$ns" run "$root/test/ns_windows_native_test.ns" "$sdk"
 fi

@@ -28,6 +28,8 @@ windows)
     # Smoke test the result the way a user would start it, without the
     # builder's /ucrt64 on the DLL search path.
     export WINEPATH=
+    # Wine maps wide paths through the Unix locale. POSIX hides non-ASCII names.
+    export LANG=C.UTF-8 LC_ALL=C.UTF-8
     ns="$root/bin/ns.exe"
     smoke_tmp=$(mktemp -d)
     cd "$smoke_tmp"
