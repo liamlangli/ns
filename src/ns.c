@@ -6305,18 +6305,41 @@ static ns_bool ns_upgrade_interactive(void) {
 #endif
 }
 
+// fputs leaves UTF-8 for the console code page to decode, and a Chinese
+// Windows console is GBK, so ━ and ─ split into the wrong characters.
+// WriteConsoleW sends UTF-16. ASCII color sequences still work with VT on.
+static void ns_upgrade_write(const char *text) {
+#if defined(_WIN32)
+    HANDLE handle = GetStdHandle(STD_ERROR_HANDLE);
+    DWORD mode = 0;
+    if (GetConsoleMode(handle, &mode)) {
+        (void)mode;
+        fflush(stderr);
+        wchar_t wide[48];
+        int count = MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, (int)(sizeof(wide) / sizeof(wide[0])));
+        DWORD written = 0;
+        if (count > 1 &&
+            WriteConsoleW(handle, wide, (DWORD)(count - 1), &written, NULL) &&
+            written == (DWORD)(count - 1)) {
+            return;
+        }
+    }
+#endif
+    fputs(text, stderr);
+}
+
 static void ns_upgrade_bar(i32 filled) {
     ns_bool color = getenv("NO_COLOR") == NULL;
 #if defined(_WIN32)
     DWORD mode;
     color = color && GetConsoleMode(GetStdHandle(STD_ERROR_HANDLE), &mode) && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING);
 #endif
-    fputs(color ? "  \033[1;36m" : "  [", stderr);
+    ns_upgrade_write(color ? "  \033[1;36m" : "  [");
     for (i32 i = 0; i < 12; i++) {
-        if (color && i == filled) fputs("\033[0;2;37m", stderr);
-        fputs(color ? (i < filled ? "━" : "─") : (i < filled ? "=" : "-"), stderr);
+        if (color && i == filled) ns_upgrade_write("\033[0;2;37m");
+        ns_upgrade_write(color ? (i < filled ? "━" : "─") : (i < filled ? "=" : "-"));
     }
-    fputs(color ? "\033[0m" : "]", stderr);
+    ns_upgrade_write(color ? "\033[0m" : "]");
 }
 
 static void ns_upgrade_step(i32 step, const char *label) {
