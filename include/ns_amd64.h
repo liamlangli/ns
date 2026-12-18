@@ -12,6 +12,8 @@ typedef struct ns_amd64_call_fixup {
 typedef struct ns_amd64_fn_bin {
     ns_str name;
     u8 *text;
+    // Win64 UNWIND_INFO, including alignment padding.
+    u8 unwind[20];
     ns_amd64_call_fixup *call_fixups;
 } ns_amd64_fn_bin;
 

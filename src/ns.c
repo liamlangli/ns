@@ -8,6 +8,7 @@
 #include "ns_os.h"
 #include "ns_asm.h"
 #include "ns_pe.h"
+#include "ns_coff.h"
 #include "ns_elf.h"
 #include "ns_shader.h"
 #include "ns_profile.h"
@@ -4355,34 +4356,40 @@ static void ns_win_link(ns_ssa_module *ssa, ns_str output) {
         ns_exit(1, "build", "cannot create native link directory.\n");
     ns_str assembly = ns_path_join(ns_str_cstr(stage), ns_str_cstr("program.s"));
     ns_str strings = ns_path_join(ns_str_cstr(stage), ns_str_cstr("strings.c"));
-    ns_return_bool table = ns_ssa_write_native_strtab(strings, m->strtab, m->strlens, m->nstr);
-    if (ns_return_is_error(table)) ns_return_assert(table);
-    FILE *f = fopen(assembly.data, "w");
-    if (!f) ns_exit(1, "build", "cannot write COFF assembly.\n");
-    fputs(".text\n.globl main\n", f);
-    for (i32 i = 0; i < (i32)ns_array_length(m->fns); ++i) {
-        ns_amd64_fn_bin *fn = &m->fns[i];
-        ns_win_symbol(f, fn->name);
-        fputs(":\n", f);
-        u32 pos = 0, size = (u32)ns_array_length(fn->text);
-        for (i32 j = 0, count = (i32)ns_array_length(fn->call_fixups); j <= count; ++j) {
-            u32 end = j == count ? size : fn->call_fixups[j].off;
-            if (end < pos || end > size || (j < count && size - end < 4))
-                ns_exit(1, "build", "invalid COFF relocation.\n");
-            while (pos < end) {
-                fprintf(f, ".byte %u", fn->text[pos++]);
-                while (pos < end && pos % 32) fprintf(f, ",%u", fn->text[pos++]);
-                fputc('\n', f);
-            }
-            if (j < count) {
-                fputs(".long ", f);
-                ns_win_symbol(f, fn->call_fixups[j].callee);
-                fputs(" - . - 4\n", f);
-                pos += 4;
+    ns_str obj = ns_path_join(ns_str_cstr(stage), ns_str_cstr("program.obj"));
+    ns_bool legacy = getenv("NS_WIN_LEGACY_ASM") != NULL;
+    if (!legacy) {
+        if (!ns_coff_write(m, obj)) ns_exit(1, "build", "cannot emit AMD64 COFF object.\n");
+    } else {
+        ns_return_bool table = ns_ssa_write_native_strtab(strings, m->strtab, m->strlens, m->nstr);
+        if (ns_return_is_error(table)) ns_return_assert(table);
+        FILE *f = fopen(assembly.data, "w");
+        if (!f) ns_exit(1, "build", "cannot write COFF assembly.\n");
+        fputs(".text\n.globl main\n", f);
+        for (i32 i = 0; i < (i32)ns_array_length(m->fns); ++i) {
+            ns_amd64_fn_bin *fn = &m->fns[i];
+            ns_win_symbol(f, fn->name);
+            fputs(":\n", f);
+            u32 pos = 0, size = (u32)ns_array_length(fn->text);
+            for (i32 j = 0, count = (i32)ns_array_length(fn->call_fixups); j <= count; ++j) {
+                u32 end = j == count ? size : fn->call_fixups[j].off;
+                if (end < pos || end > size || (j < count && size - end < 4))
+                    ns_exit(1, "build", "invalid COFF relocation.\n");
+                while (pos < end) {
+                    fprintf(f, ".byte %u", fn->text[pos++]);
+                    while (pos < end && pos % 32) fprintf(f, ",%u", fn->text[pos++]);
+                    fputc('\n', f);
+                }
+                if (j < count) {
+                    fputs(".long ", f);
+                    ns_win_symbol(f, fn->call_fixups[j].callee);
+                    fputs(" - . - 4\n", f);
+                    pos += 4;
+                }
             }
         }
+        if (ferror(f) || fclose(f)) ns_exit(1, "build", "failed to write COFF assembly.\n");
     }
-    if (ferror(f) || fclose(f)) ns_exit(1, "build", "failed to write COFF assembly.\n");
     ns_amd64_free(m);
     ns_str bin = ns_path_dirname_safe(ns_project_current_executable());
     ns_str lib = ns_path_join(ns_path_parent(bin), ns_str_cstr("lib"));
@@ -4394,13 +4401,14 @@ static void ns_win_link(ns_ssa_module *ssa, ns_str output) {
     const char *cc = "x86_64-w64-mingw32-clang.exe";
     ns_str bundled = ns_path_join(ns_path_parent(bin), ns_str_cstr("share\\llvm\\bin\\x86_64-w64-mingw32-clang.exe"));
     if (ns_file_exists(bundled)) cc = bundled.data;
-    const char *base[] = {cc, assembly.data, strings.data, rt.data};
+    const char *base[] = {cc, legacy ? assembly.data : obj.data, rt.data};
     const char *system_libs[] = {
         "-ld3d12", "-ldxgi", "-ldxguid", "-ld3dcompiler", "-lxinput1_4", "-lgdi32",
         "-lwindowscodecs", "-lole32", "-luuid", "-lcomdlg32", "-lshell32", "-lws2_32",
         "-Wl,--stack,67108864", "-o", output.data, NULL};
     const char **args = ns_null;
     for (size_t i = 0; i < sizeof(base) / sizeof(*base); ++i) ns_array_push(args, base[i]);
+    if (legacy) ns_array_push(args, strings.data);
     // Only supply SDK archives imported by this module. LLD extracts members
     // on demand and diagnoses remaining external references by symbol name.
     for (i32 i = 0; i < (i32)ns_array_length(ssa->imports); ++i) {
@@ -4430,6 +4438,7 @@ static void ns_win_link(ns_ssa_module *ssa, ns_str output) {
     }
     intptr_t result = _spawnvp(_P_WAIT, cc, args);
     ns_array_free(args);
+    remove(obj.data);
     remove(assembly.data);
     remove(strings.data);
     RemoveDirectoryA(stage);
