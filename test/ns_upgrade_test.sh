@@ -66,6 +66,7 @@ const newVersion = 'v0.1-test-999';
 const badVersion = 'v0.1-bad-sha';
 const archiveHits = { good: 0, bad: 0 };
 
+let meterTest = null;
 const server = http.createServer((req, res) => {
   if (req.url === '/latest') {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
@@ -74,6 +75,13 @@ const server = http.createServer((req, res) => {
   }
   if (req.url === `/${newVersion}/${archiveName}`) {
     archiveHits.good += 1;
+    if (meterTest) {
+      const half = Math.floor(archiveBytes.length / 2);
+      if (meterTest === 'known') res.setHeader('content-length', archiveBytes.length);
+      res.write(archiveBytes.subarray(0, half));
+      setTimeout(() => res.end(archiveBytes.subarray(half)), 800);
+      return;
+    }
     res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Length': archiveBytes.length });
     res.end(archiveBytes);
     return;
@@ -191,6 +199,28 @@ const assertCleanUpgradedRoot = rootDir => {
     assert.strictEqual(shRun.status, 0, shRun.stdout + shRun.stderr);
     assert(shRun.stdout.includes(newVersion), `install.sh output must print ${newVersion}:\n${shRun.stdout}`);
     assertCleanUpgradedRoot(shRoot);
+
+    // Give the CLI a real terminal and hold the transfer halfway for several samples.
+    if (spawnSync('script', ['--version']).error?.code !== 'ENOENT' &&
+        spawnSync('curl', ['--version']).status === 0) {
+      const ttyEnv = { ...env, TERM: 'xterm-256color', TEST_NS: installedNs };
+      delete ttyEnv.NO_COLOR;
+      const args = process.platform === 'darwin'
+        ? ['-q', '/dev/null', installedNs, 'upgrade', '--force']
+        : ['-qec', '"$TEST_NS" upgrade --force', '/dev/null'];
+      for (meterTest of ['known', 'chunked']) {
+        const tty = await runAsync('script', args, { env: ttyEnv });
+        assert.strictEqual(tty.status, 0, tty.stdout + tty.stderr);
+        const output = tty.stdout.replace(/\x1b\[[0-9;]*m/g, '');
+        if (meterTest === 'known') {
+          assert.match(output, /━+─+ +\d+\.\d% +[1-9][\d.]* [KMG]?i?B\/s +ETA \d\d:\d\d/);
+        } else {
+          assert.match(output, /─+ +[1-9][\d.]* [KMG]?i?B +[\d.]+ [KMG]?i?B\/s +ETA --:--/);
+        }
+        assert.match(output, /━{12} +100\.0% +[\d.]+ [KMG]?i?B\/s +ETA 00:00/);
+        assertCleanUpgradedRoot(sdkRoot);
+      }
+    }
 
     console.log('PASS: ns upgrade and install.sh cleanly replace old SDKs, verify SHA-256, handle up-to-date/--force, and print the latest version.');
   } finally {
