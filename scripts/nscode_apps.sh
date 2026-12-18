@@ -8,7 +8,10 @@
 #                                             source under ROOT/share/nscode/<project>
 #
 # An app is what `ns build` writes for its manifest: bin/<name>.app on Darwin,
-# bin/<name>.AppImage or bin/<name> elsewhere. A project that keeps an
+# bin/<name>.AppImage or bin/<name> elsewhere. NS_LINUX_SHARED_APP=1 (the Linux
+# release) writes a plain ELF; install then hides it as bin/.<name> and puts a
+# wrapper at bin/<name> that runs it from share/nscode/<project>, so the app
+# uses the SDK's lib/ and the project's own assets. A project that keeps an
 # executable launcher named after its manifest at its root (ns_tex) installs
 # that launcher instead of building. `ns <word>` finds either one by the name
 # ns_<word> or <word> beside ns or in APPDIR (/Applications on Darwin).
@@ -111,6 +114,21 @@ build_one() {
                     ;;
                 *)
                     replace "$artifact" "$bindir/$base"
+                    if [ "$mode" = install ] && [ "${NS_LINUX_SHARED_APP:-}" = 1 ]; then
+                        case "$base" in
+                        *.AppImage) ;;
+                        *)
+                            mv "$bindir/$base" "$bindir/.$base"
+                            printf '%s\n' \
+                                '#!/bin/sh' \
+                                'here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)' \
+                                "cd \"\$here/../share/nscode/$dir\" || exit 1" \
+                                "exec \"\$here/.$base\" \"\$@\"" \
+                                >"$bindir/$base"
+                            chmod 0755 "$bindir/$base"
+                            ;;
+                        esac
+                    fi
                     ;;
                 esac
             else
@@ -125,6 +143,11 @@ build_one() {
         exit 1
     fi
     copy_share "$project" "$dir"
+    # Lens treats a directory containing this marker as the app's own folder
+    # and opens the last project instead of the tool source.
+    if [ "$mode" = install ] && [ "${NS_LINUX_SHARED_APP:-}" = 1 ]; then
+        : >"$dest/share/nscode/$dir/.ns-resources"
+    fi
 }
 
 # Pass 1: launcher-only tools (such as ns_tex) must land beside $ns before

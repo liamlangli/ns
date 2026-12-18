@@ -12,7 +12,9 @@ case "$target" in
 linux)
     # Debian's libshaderc.so is missing its glslang and SPIRV-Tools
     # dependencies; link the static libraries into gpu.so instead, which also
-    # spares users a libshaderc install.
+    # spares users a libshaderc install. SDK apps are plain ELFs that load
+    # that one gpu.so from lib/, rather than an AppImage each.
+    export NS_LINUX_SHARED_APP=1
     shaderc='-Wl,--start-group -l:libshaderc_combined.a -l:libglslang.a -l:libMachineIndependent.a'
     shaderc="$shaderc -l:libGenericCodeGen.a -l:libOSDependent.a -l:libOGLCompiler.a -l:libHLSL.a"
     shaderc="$shaderc -l:libSPIRV.a -l:libSPIRV-Tools-opt.a -l:libSPIRV-Tools.a -Wl,--end-group -lstdc++ -lpthread"

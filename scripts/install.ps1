@@ -8,6 +8,7 @@
 # Environment:
 #   NS_VERSION         release to install (default: the one named by latest)
 #   NS_RELEASE_URL     where releases live (default: https://liamlangli.com/ns)
+#   NS_FULL            set to 1 to also install the ns-tool apps
 #   NS_NO_MODIFY_PATH  set to 1 to leave the user PATH alone
 
 # Everything runs inside one script block, so a truncated download never runs
@@ -109,7 +110,7 @@
     if (-not $version) { $version = Fetch-Text "$base/latest" }
     if (-not $version) { Fail 'no release version published' }
 
-    $archive = "ns-$platform.zip"
+    $archive = "ns-core-$platform.zip"
     $work = Join-Path ([IO.Path]::GetTempPath()) ("ns-install-" + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $work | Out-Null
     try {
@@ -127,6 +128,27 @@
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [IO.Compression.ZipFile]::ExtractToDirectory($zip, $stage)
         if (-not (Test-Path (Join-Path $stage 'bin/ns.exe'))) { Fail 'archive has no bin\ns.exe' }
+        if ($env:NS_FULL -eq '1') {
+            $toolName = "ns-tool-$platform.zip"
+            Say 'downloading tools'
+            $toolZip = Join-Path $work $toolName
+            Download "$base/$version/$toolName" $toolZip
+            $toolExpected = ((Fetch-Text "$base/$version/$toolName.sha256") -split '\s+')[0]
+            $toolActual = (Get-FileHash -Algorithm SHA256 $toolZip).Hash
+            if ($toolExpected.ToLower() -ne $toolActual.ToLower()) { Fail "checksum mismatch for $toolName" }
+            $toolStage = Join-Path $work 'tool'
+            New-Item -ItemType Directory -Path $toolStage | Out-Null
+            [IO.Compression.ZipFile]::ExtractToDirectory($toolZip, $toolStage)
+            foreach ($dirName in @('bin', 'lib', 'ref', 'share')) {
+                $fromDir = Join-Path $toolStage $dirName
+                if (-not (Test-Path $fromDir)) { continue }
+                $toDir = Join-Path $stage $dirName
+                New-Item -ItemType Directory -Force -Path $toDir | Out-Null
+                Get-ChildItem -Path $fromDir -Force | ForEach-Object {
+                    Copy-Item -Path $_.FullName -Destination (Join-Path $toDir $_.Name) -Recurse -Force
+                }
+            }
+        }
         New-Item -ItemType Directory -Force -Path $root | Out-Null
 
         Get-ChildItem -Path $root -Filter '.upgrade-trash-*' -Force -ErrorAction SilentlyContinue | ForEach-Object {

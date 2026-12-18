@@ -10,6 +10,7 @@
 # Environment:
 #   NS_VERSION         release to install (default: the one named by latest)
 #   NS_RELEASE_URL     where releases live (default: https://liamlangli.com/ns)
+#   NS_FULL=1          also install the ns-tool apps (lens, profiler, trace, vision, tex)
 #   NS_FROM_SOURCE=1   build from source even where a prebuilt release exists
 #   NS_GIT_REF         branch or tag a source build checks out (default: main)
 #   NS_NO_MODIFY_PATH=1  leave the shell rc file alone
@@ -201,6 +202,17 @@ unpack_tar_zst() {
     zstd -dc "$archive" | tar -xf - -C "$dest"
 }
 
+verify_archive() {
+    archive=$1
+    base=$2
+    download "$base/$archive" "$work/$archive" || die "no prebuilt release at $base/$archive"
+    fetch "$base/$archive.sha256" "$work/$archive.sha256" || die "missing checksum $base/$archive.sha256"
+    say "verifying checksum"
+    expected=$(cut -d' ' -f1 <"$work/$archive.sha256")
+    actual=$(sha256_of "$work/$archive")
+    [ "$expected" = "$actual" ] || die "checksum mismatch for $archive"
+}
+
 install_prebuilt() {
     platform=$1
     work=$2
@@ -210,21 +222,35 @@ install_prebuilt() {
         version=$(tr -d ' \r\n' <"$work/latest")
     fi
     [ -n "$version" ] || die "no release version published"
-    archive="ns-$platform.tar.zst"
+    archive="ns-core-$platform.tar.zst"
     base="$NS_RELEASE_URL/$version"
 
     say "downloading $version for $platform"
-    download "$base/$archive" "$work/$archive" || die "no prebuilt release at $base/$archive"
-    fetch "$base/$archive.sha256" "$work/$archive.sha256" || die "missing checksum $base/$archive.sha256"
-    say "verifying checksum"
-    expected=$(cut -d' ' -f1 <"$work/$archive.sha256")
-    actual=$(sha256_of "$work/$archive")
-    [ "$expected" = "$actual" ] || die "checksum mismatch for $archive"
+    verify_archive "$archive" "$base"
 
     say "unpacking"
     mkdir -p "$work/stage"
     unpack_tar_zst "$work/$archive" "$work/stage" || die "archive $archive is invalid"
     [ -x "$work/stage/bin/ns" ] || die "archive has no bin/ns"
+    if [ "${NS_FULL:-0}" = 1 ]; then
+        tool="ns-tool-$platform.tar.zst"
+        say "downloading tools"
+        verify_archive "$tool" "$base"
+        tool_stage=$work/tool
+        mkdir -p "$tool_stage"
+        unpack_tar_zst "$work/$tool" "$tool_stage" || die "archive $tool is invalid"
+        for entry in "$tool_stage"/*; do
+            [ -e "$entry" ] || continue
+            name=$(basename "$entry")
+            dest="$work/stage/$name"
+            if [ -d "$entry" ]; then
+                mkdir -p "$dest"
+                cp -a "$entry"/. "$dest"/
+            else
+                cp -a "$entry" "$dest"
+            fi
+        done
+    fi
     install_tree "$work/stage" "$version"
 }
 

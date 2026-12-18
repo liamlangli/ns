@@ -42,32 +42,47 @@ const runAsync = (cmd, args, opts = {}) => new Promise((resolve, reject) => {
   child.on('close', status => resolve({ status, stdout, stderr }));
 });
 
-const stage = path.join(work, 'release-stage');
-for (const dir of ['bin', 'lib', 'ref', 'share/nscode/ns_lens']) {
-  fs.mkdirSync(path.join(stage, dir), { recursive: true });
+const coreStage = path.join(work, 'core-stage');
+const toolStage = path.join(work, 'tool-stage');
+for (const dir of ['bin', 'lib', 'ref', 'share']) {
+  fs.mkdirSync(path.join(coreStage, dir), { recursive: true });
 }
-fs.copyFileSync(ns, path.join(stage, 'bin', 'ns'));
-fs.chmodSync(path.join(stage, 'bin', 'ns'), 0o755);
-fs.mkdirSync(path.join(stage, 'bin', 'ns_lens.app', 'Contents', 'MacOS'), { recursive: true });
-fs.writeFileSync(path.join(stage, 'bin', 'ns_lens.app', 'Contents', 'MacOS', 'ns_lens'), 'new-app');
-fs.writeFileSync(path.join(stage, 'lib', 'new_mod.dylib'), 'new-dylib');
-fs.writeFileSync(path.join(stage, 'ref', 'std.ns'), 'mod std\n// new\n');
-fs.writeFileSync(path.join(stage, 'ref', 'new_mod.ns'), 'mod new_mod\n');
-fs.writeFileSync(path.join(stage, 'share', 'nscode', 'ns_lens', 'ns.mod'), 'schema = "ns.mod/v2"\nname = "ns_lens"\n');
+fs.copyFileSync(ns, path.join(coreStage, 'bin', 'ns'));
+fs.chmodSync(path.join(coreStage, 'bin', 'ns'), 0o755);
+fs.writeFileSync(path.join(coreStage, 'lib', 'new_mod.dylib'), 'new-dylib');
+fs.writeFileSync(path.join(coreStage, 'ref', 'std.ns'), 'mod std\n// new\n');
+fs.writeFileSync(path.join(coreStage, 'ref', 'new_mod.ns'), 'mod new_mod\n');
+fs.writeFileSync(path.join(coreStage, 'share', 'runtime.txt'), 'core');
+fs.mkdirSync(path.join(toolStage, 'bin', 'ns_lens.app', 'Contents', 'MacOS'), { recursive: true });
+fs.writeFileSync(path.join(toolStage, 'bin', 'ns_lens.app', 'Contents', 'MacOS', 'ns_lens'), 'new-app');
+fs.mkdirSync(path.join(toolStage, 'share', 'nscode', 'ns_lens'), { recursive: true });
+fs.writeFileSync(path.join(toolStage, 'share', 'nscode', 'ns_lens', 'ns.mod'), 'schema = "ns.mod/v2"\nname = "ns_lens"\n');
+fs.writeFileSync(path.join(toolStage, 'share', 'nscode', 'ns_lens', 'atlas.bin'), 'atlas-bytes');
+fs.mkdirSync(path.join(toolStage, 'bin', 'ns_lens.app', 'Contents', 'Resources'), { recursive: true });
+fs.symlinkSync('../../../../share/nscode/ns_lens/atlas.bin', path.join(toolStage, 'bin', 'ns_lens.app', 'Contents', 'Resources', 'atlas.bin'));
 
-const archiveName = `ns-${platform}.tar.zst`;
-const archivePath = path.join(work, archiveName);
-const tarResult = spawnSync('tar', [
-  '--zstd', '--options', 'zstd:compression-level=19',
-  '-cf', archivePath, '-C', stage, '.',
-], { encoding: 'utf8', env: { ...process.env, COPYFILE_DISABLE: '1' } });
-assert.strictEqual(tarResult.status, 0, tarResult.stderr);
-const archiveBytes = fs.readFileSync(archivePath);
-const archiveSha = crypto.createHash('sha256').update(archiveBytes).digest('hex');
+const pack = (stageDir, fileName) => {
+  const archivePath = path.join(work, fileName);
+  const tarResult = spawnSync('tar', [
+    '--zstd', '--options', 'zstd:compression-level=19',
+    '-cf', archivePath, '-C', stageDir, '.',
+  ], { encoding: 'utf8', env: { ...process.env, COPYFILE_DISABLE: '1' } });
+  assert.strictEqual(tarResult.status, 0, tarResult.stderr);
+  const bytes = fs.readFileSync(archivePath);
+  const sha = crypto.createHash('sha256').update(bytes).digest('hex');
+  return { bytes, sha };
+};
+
+const archiveName = `ns-core-${platform}.tar.zst`;
+const toolName = `ns-tool-${platform}.tar.zst`;
+const corePack = pack(coreStage, 'core.tar.zst');
+const toolPack = pack(toolStage, 'tool.tar.zst');
+const archiveBytes = corePack.bytes;
+const archiveSha = corePack.sha;
 
 const newVersion = 'v0.1-test-999';
 const badVersion = 'v0.1-bad-sha';
-const archiveHits = { good: 0, bad: 0 };
+const archiveHits = { good: 0, tool: 0, bad: 0 };
 
 let meterTest = null;
 const server = http.createServer((req, res) => {
@@ -92,6 +107,17 @@ const server = http.createServer((req, res) => {
   if (req.url === `/${newVersion}/${archiveName}.sha256`) {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     res.end(`${archiveSha}  ${archiveName}\n`);
+    return;
+  }
+  if (req.url === `/${newVersion}/${toolName}`) {
+    archiveHits.tool += 1;
+    res.writeHead(200, { 'Content-Type': 'application/zstd', 'Content-Length': toolPack.bytes.length });
+    res.end(toolPack.bytes);
+    return;
+  }
+  if (req.url === `/${newVersion}/${toolName}.sha256`) {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end(`${toolPack.sha}  ${toolName}\n`);
     return;
   }
   if (req.url === `/${badVersion}/${archiveName}`) {
@@ -122,18 +148,32 @@ const seedOldRoot = rootDir => {
   fs.writeFileSync(path.join(rootDir, 'ref', 'std.ns'), 'mod std\n// old\n');
   fs.writeFileSync(path.join(rootDir, 'ref', 'stale_old.ns'), 'mod stale\n');
   fs.writeFileSync(path.join(rootDir, 'share', 'stale_old.txt'), 'stale');
+  fs.mkdirSync(path.join(rootDir, 'share', 'nscode', 'ns_lens'), { recursive: true });
+  fs.writeFileSync(path.join(rootDir, 'share', 'nscode', 'ns_lens', 'ns.mod'), 'old');
+  fs.writeFileSync(path.join(rootDir, 'bin', 'ns_lens.AppImage'), 'old-app');
   fs.writeFileSync(path.join(rootDir, 'user_note.txt'), 'keep me');
   fs.writeFileSync(path.join(rootDir, 'VERSION'), 'v0.1-old-100\n');
 };
 
-const assertCleanUpgradedRoot = rootDir => {
+const assertCleanUpgradedRoot = (rootDir, full) => {
   assert.strictEqual(fs.readFileSync(path.join(rootDir, 'VERSION'), 'utf8').trim(), newVersion);
   assert.strictEqual(fs.readFileSync(path.join(rootDir, 'user_note.txt'), 'utf8'), 'keep me');
   assert.strictEqual(fs.readFileSync(path.join(rootDir, 'ref', 'std.ns'), 'utf8'), 'mod std\n// new\n');
   assert(fs.existsSync(path.join(rootDir, 'ref', 'new_mod.ns')));
   assert(fs.existsSync(path.join(rootDir, 'lib', 'new_mod.dylib')));
-  assert(fs.existsSync(path.join(rootDir, 'bin', 'ns_lens.app', 'Contents', 'MacOS', 'ns_lens')));
-  assert(fs.existsSync(path.join(rootDir, 'share', 'nscode', 'ns_lens', 'ns.mod')));
+  const lens = path.join(rootDir, 'bin', 'ns_lens.app', 'Contents', 'MacOS', 'ns_lens');
+  const lensMod = path.join(rootDir, 'share', 'nscode', 'ns_lens', 'ns.mod');
+  if (full) {
+    assert.strictEqual(fs.readFileSync(lens, 'utf8'), 'new-app');
+    assert(fs.existsSync(lensMod));
+    const atlas = path.join(rootDir, 'bin', 'ns_lens.app', 'Contents', 'Resources', 'atlas.bin');
+    assert.strictEqual(fs.readlinkSync(atlas), '../../../../share/nscode/ns_lens/atlas.bin');
+    assert.strictEqual(fs.readFileSync(atlas, 'utf8'), 'atlas-bytes');
+  } else {
+    assert.strictEqual(fs.existsSync(path.join(rootDir, 'bin', 'ns_lens.app')), false);
+    assert.strictEqual(fs.existsSync(path.join(rootDir, 'bin', 'ns_lens.AppImage')), false);
+    assert.strictEqual(fs.existsSync(path.join(rootDir, 'share', 'nscode')), false);
+  }
 
   for (const stale of [
     'bin/stale_old.app',
@@ -170,7 +210,8 @@ const assertCleanUpgradedRoot = rootDir => {
     assert.doesNotMatch(up.stderr, /\r|\x1b\[|100\.0%/);
     assert(up.stdout.includes(newVersion), `upgrade output must print ${newVersion}:\n${up.stdout}`);
     assert.strictEqual(archiveHits.good, 1);
-    assertCleanUpgradedRoot(sdkRoot);
+    assert.strictEqual(archiveHits.tool, 0);
+    assertCleanUpgradedRoot(sdkRoot, false);
 
     // 2. Running again reports already up to date without re-downloading.
     const upAgain = await runAsync(installedNs, ['upgrade'], { env });
@@ -183,7 +224,8 @@ const assertCleanUpgradedRoot = rootDir => {
     assert.strictEqual(upForce.status, 0, upForce.stdout + upForce.stderr);
     assert(upForce.stdout.includes(newVersion), upForce.stdout);
     assert.strictEqual(archiveHits.good, 2);
-    assertCleanUpgradedRoot(sdkRoot);
+    assert.strictEqual(archiveHits.tool, 0);
+    assertCleanUpgradedRoot(sdkRoot, false);
 
     // 4. Bad checksum fails cleanly and keeps existing install + leaves no temp dirs.
     const upBad = await runAsync(installedNs, ['upgrade', '--version', badVersion], { env });
@@ -191,7 +233,7 @@ const assertCleanUpgradedRoot = rootDir => {
     assert.doesNotMatch(upBad.stdout, /Unpacking SDK|Installing SDK|Checking installation/);
     assert.match(upBad.stdout + upBad.stderr, /checksum mismatch/);
     assert.strictEqual(archiveHits.bad, 1);
-    assertCleanUpgradedRoot(sdkRoot);
+    assertCleanUpgradedRoot(sdkRoot, false);
 
     // 5. Re-running scripts/install.sh over an existing install also removes stale files.
     const shRoot = path.join(work, 'sh-sdk');
@@ -201,7 +243,24 @@ const assertCleanUpgradedRoot = rootDir => {
     });
     assert.strictEqual(shRun.status, 0, shRun.stdout + shRun.stderr);
     assert(shRun.stdout.includes(newVersion), `install.sh output must print ${newVersion}:\n${shRun.stdout}`);
-    assertCleanUpgradedRoot(shRoot);
+    assert.strictEqual(archiveHits.tool, 0);
+    assertCleanUpgradedRoot(shRoot, false);
+
+    // 6. NS_FULL=1 and `ns upgrade --full` install ns-tool on top of ns-core.
+    const shFull = await runAsync('sh', [installScript], {
+      env: { ...process.env, NS_ROOT: shRoot, NS_RELEASE_URL: baseUrl, NS_NO_MODIFY_PATH: '1', NS_FULL: '1' },
+    });
+    assert.strictEqual(shFull.status, 0, shFull.stdout + shFull.stderr);
+    assertCleanUpgradedRoot(shRoot, true);
+    const upFull = await runAsync(installedNs, ['upgrade', '--full'], { env });
+    assert.strictEqual(upFull.status, 0, upFull.stdout + upFull.stderr);
+    assert(upFull.stdout.includes(newVersion), upFull.stdout);
+    assertCleanUpgradedRoot(sdkRoot, true);
+    assert.strictEqual(archiveHits.tool, 2);
+    const upFullAgain = await runAsync(installedNs, ['upgrade', '--full'], { env });
+    assert.strictEqual(upFullAgain.status, 0, upFullAgain.stdout + upFullAgain.stderr);
+    assert(upFullAgain.stdout.includes('already up to date'), upFullAgain.stdout);
+    assert.strictEqual(archiveHits.tool, 2);
 
     // Give the CLI a real terminal and hold the transfer halfway for several samples.
     if (spawnSync('script', ['--version']).error?.code !== 'ENOENT' &&
@@ -221,11 +280,11 @@ const assertCleanUpgradedRoot = rootDir => {
           assert.match(output, /─+ +[1-9][\d.]* [KMG]?i?B +[\d.]+ [KMG]?i?B\/s +ETA --:--/);
         }
         assert.match(output, /━{12} +100\.0% +[\d.]+ [KMG]?i?B\/s +ETA 00:00/);
-        assertCleanUpgradedRoot(sdkRoot);
+        assertCleanUpgradedRoot(sdkRoot, false);
       }
     }
 
-    console.log('PASS: ns upgrade and install.sh cleanly replace old SDKs, verify SHA-256, handle up-to-date/--force, and print the latest version.');
+    console.log('PASS: ns upgrade and install.sh install ns-core, --full/NS_FULL add ns-tool, and both verify SHA-256.');
   } finally {
     server.close();
     fs.rmSync(work, { recursive: true, force: true });

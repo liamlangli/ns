@@ -13,9 +13,15 @@
 #
 # Each build compiles an incremental source-synced copy of the working tree
 # (tracked and untracked, non-ignored files) with NS_DEBUG=0, installs it into a
-# clean staging root and packs that root: ns-<platform>.tar.zst (tar, zstd
-# level 19) for macOS and Linux, or .zip for Windows, plus a .sha256. Uploading
-# puts the archives under <dir>/<version>/,
+# clean staging root and splits that root into two archives. ns-core is the
+# compiler and runtime. ns-tool is the optional apps (lens, profiler, trace,
+# vision, tex) and their share/nscode sources. Linux apps in that archive are
+# thin ELFs plus a wrapper; identical files of at least 1 MiB (a Darwin app
+# bundle and share/nscode carrying the same texture) become a symlink so the
+# tar stores one copy. macOS and Linux use tar zstd
+# level 19; Windows uses zip. Each archive gets a .sha256. The legacy name
+# ns-<platform>.<ext> is a copy of ns-core so an older `ns upgrade` can still
+# fetch this release. Uploading puts the archives under <dir>/<version>/,
 # then the installers, the install page (scripts/release/index.html) and the
 # latest marker under <dir>/, so an installer only ever sees a complete
 # release. <version> is `git describe --dirty` of HEAD.
@@ -220,6 +226,74 @@ builder_image() {
     printf '%s\n' "$img"
 }
 
+# Point later copies of a large file at the first one. share/nscode and
+# ref/assets win over a bundle path, so the project tree keeps the real bytes.
+dedupe_tree() {
+    python3 - "$1" <<'PY'
+import hashlib
+import os
+import sys
+
+root = sys.argv[1]
+groups = {}
+for dirpath, dirnames, filenames in os.walk(root):
+    dirnames.sort()
+    for name in sorted(filenames):
+        path = os.path.join(dirpath, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            continue
+        if os.path.getsize(path) < 1024 * 1024:
+            continue
+        digest = hashlib.sha256()
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        groups.setdefault(digest.hexdigest(), []).append(path)
+
+def rank(path):
+    rel = os.path.relpath(path, root)
+    if rel.startswith("share/nscode/") or rel.startswith("ref/assets/"):
+        return 0
+    return 1
+
+for paths in groups.values():
+    if len(paths) < 2:
+        continue
+    paths.sort(key=rank)
+    canon = paths[0]
+    for dup in paths[1:]:
+        rel = os.path.relpath(canon, os.path.dirname(dup))
+        os.remove(dup)
+        os.symlink(rel, dup)
+PY
+}
+
+# Pack $1 into $out/$version/$2 and publish the archive with its checksum.
+pack_one() {
+    tree=$1
+    archive=$2
+    rm -f "$out/$version/$archive" "$out/$version/$archive.sha256"
+    case "$archive" in
+    *.zip)
+        if find "$tree" -type f -print -quit | grep -q .; then
+            (cd "$tree" && zip -qr -X "$out/$version/$archive" .)
+        else
+            python3 -c 'import zipfile,sys; zipfile.ZipFile(sys.argv[1],"w").close()' "$out/$version/$archive"
+        fi
+        ;;
+    *)
+        # zstd:threads=0 uses every core; the frame is still level 19.
+        COPYFILE_DISABLE=1 tar --zstd --options 'zstd:compression-level=19,zstd:threads=0' \
+            -cf "$out/$version/$archive" -C "$tree" .
+        ;;
+    esac
+    (cd "$out/$version" && shasum -a 256 "$archive" >"$archive.sha256")
+    echo "release: packaged $out/$version/$archive"
+    if [ "$dry_run" = 0 ]; then
+        scp -q $ssh_opts "$out/$version/$archive" "$out/$version/$archive.sha256" "$host:$dir/$version/"
+    fi
+}
+
 build() {
     platform=$1
     work=$out/.cache/$platform
@@ -256,24 +330,43 @@ build() {
 
     stage=$work/home/.ns
     case "$platform" in
-    windows-*)
-        archive=ns-$platform.zip
-        rm -f "$out/$version/$archive"
-        (cd "$stage" && zip -qr -X "$out/$version/$archive" .)
-        ;;
-    *)
-        archive=ns-$platform.tar.zst
-        rm -f "$out/$version/$archive"
-        # Darwin tar would otherwise add AppleDouble files and xattrs.
-        # zstd:threads=0 uses every core; the frame is still level 19.
-        COPYFILE_DISABLE=1 tar --zstd --options 'zstd:compression-level=19,zstd:threads=0' \
-            -cf "$out/$version/$archive" -C "$stage" .
-        ;;
+    windows-*) ext=zip ;;
+    *) ext=tar.zst ;;
     esac
-    (cd "$out/$version" && shasum -a 256 "$archive" >"$archive.sha256")
-    echo "release: packaged $out/$version/$archive"
+    core=$work/pkg-core
+    tool=$work/pkg-tool
+    rm -rf "$core" "$tool"
+    mkdir -p "$core" "$tool"
+    # Darwin tar would otherwise add AppleDouble files and xattrs.
+    COPYFILE_DISABLE=1 tar -cf - -C "$stage" . | tar -xf - -C "$core"
+    if [ -d "$core/share/nscode" ]; then
+        mkdir -p "$tool/share"
+        mv "$core/share/nscode" "$tool/share/nscode"
+    fi
+    if [ -d "$core/bin" ]; then
+        mkdir -p "$tool/bin"
+        for entry in "$core/bin"/ns_* "$core/bin"/.ns_*; do
+            [ -e "$entry" ] || continue
+            base=$(basename "$entry")
+            case "$base" in
+            ns_compile_gpu.dylib | ns_compile_gpu.so | ns_compile_gpu.dll) continue ;;
+            esac
+            mv "$entry" "$tool/bin/$base"
+        done
+        find "$tool/bin" -mindepth 1 -print -quit | grep -q . || rmdir "$tool/bin"
+    fi
+    dedupe_tree "$core"
+    dedupe_tree "$tool"
+    pack_one "$core" "ns-core-$platform.$ext"
+    pack_one "$tool" "ns-tool-$platform.$ext"
+    # An ns that predates the split still requests ns-<platform>.<ext>.
+    legacy="ns-$platform.$ext"
+    cp -f "$out/$version/ns-core-$platform.$ext" "$out/$version/$legacy"
+    hash=$(awk '{print $1; exit}' "$out/$version/ns-core-$platform.$ext.sha256")
+    printf '%s  %s\n' "$hash" "$legacy" >"$out/$version/$legacy.sha256"
+    echo "release: packaged $out/$version/$legacy"
     if [ "$dry_run" = 0 ]; then
-        scp -q $ssh_opts "$out/$version/$archive" "$out/$version/$archive.sha256" "$host:$dir/$version/"
+        scp -q $ssh_opts "$out/$version/$legacy" "$out/$version/$legacy.sha256" "$host:$dir/$version/"
     fi
 }
 
@@ -309,11 +402,13 @@ printf '%s\n' "$version" >"$out/latest"
 
 # A release must carry every platform the installers point at.
 for platform in darwin-arm64 linux-x86_64 windows-x86_64; do
-    case "$platform" in windows-*) archive=ns-$platform.zip ;; *) archive=ns-$platform.tar.zst ;; esac
-    [ -f "$out/$version/$archive" ] || {
-        echo "release: $version has no $archive; build it before publishing" >&2
-        exit 1
-    }
+    case "$platform" in windows-*) ext=zip ;; *) ext=tar.zst ;; esac
+    for archive in "ns-core-$platform.$ext" "ns-tool-$platform.$ext" "ns-$platform.$ext"; do
+        [ -f "$out/$version/$archive" ] || {
+            echo "release: $version has no $archive; build it before publishing" >&2
+            exit 1
+        }
+    done
 done
 
 upload_installers "$out/latest"
