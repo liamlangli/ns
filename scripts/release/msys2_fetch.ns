@@ -26,7 +26,7 @@ fn itos(n: i32) str {
 }
 
 fn unzstd(src: str, dest: str) {
-    if os_run("zstd\n-dc\n-o\n" + dest + "\n" + src, "", 120000) != 0 {
+    if os_run("zstd\n-dc\n-f\n-o\n" + dest + "\n" + src, "", 120000) != 0 {
         // Some zstd builds write stdout only.
         if os_run("zstd\n-dc\n" + src, "", 120000) != 0 { fail(`zstd {src}`) }
         // os_run_output is text; packages are binary. Require -o support.
@@ -82,6 +82,7 @@ fn field_lines(text: str, key: str, values: [str], count: i32) i32 {
                 loop stop < text.len && text[stop] != 10 { stop += 1 }
                 if stop == cursor { break }
                 if text[cursor] == 37 { break }
+                if found >= values.len { fail(`too many %{key}% lines`) }
                 values[found] = substr(text, cursor, stop - cursor)
                 found += 1
                 cursor = stop + 1
@@ -104,38 +105,48 @@ fn main() {
     unzstd(work + "/ucrt64.db.zst", work + "/ucrt64.db")
     os_make_dirs(work + "/db")
     if os_run("tar\n-xf\n" + work + "/ucrt64.db\n-C\n" + work + "/db", "", 60000) != 0 { fail("extract db") }
-    let scan = os_dir_scan(work + "/db")
-    let names = [str](scan)
-    let files = [str](scan)
-    let provides_from = [str](scan * 4)
-    let provides_to = [str](scan * 4)
-    let depends = [str](scan * 8)
-    let depend_owner = [i32](scan * 8)
+    // os_dir_scan stops at 4096 entries, and the unpacked db is larger than that.
+    let listing = os_dir_list(work + "/db")
+    let names = [str](8192)
+    let files = [str](8192)
+    let provides_from = [str](8192)
+    let provides_to = [str](8192)
+    let depends = [str](32768)
+    let depend_owner = [i32](32768)
     let package_count = 0
     let provide_count = 0
     let depend_count = 0
-    for i in 0 to scan {
-        if os_entry_is_dir(i) == 1 { continue }
-        let path = os_entry_path(i)
-        if path.len < 5 || substr(path, path.len - 5, 5) != "/desc" { continue }
-        let text = os_read_file(path)
-        names[package_count] = field_value(text, "NAME")
-        files[package_count] = field_value(text, "FILENAME")
-        let provided = [str](32)
-        let n = field_lines(text, "PROVIDES", provided, 0)
-        for p in 0 to n {
-            provides_from[provide_count] = bare(provided[p])
-            provides_to[provide_count] = names[package_count]
-            provide_count += 1
+    let at = 0
+    loop at < listing.len {
+        let stop = at
+        loop stop < listing.len && listing[stop] != 10 { stop += 1 }
+        if stop > at {
+            let path = work + "/db/" + substr(listing, at, stop - at) + "/desc"
+            if os_file_size(path) > 0 {
+                if package_count >= names.len { fail("too many packages") }
+                let text = os_read_file(path)
+                names[package_count] = field_value(text, "NAME")
+                files[package_count] = field_value(text, "FILENAME")
+                let provided = [str](1024)
+                let n = field_lines(text, "PROVIDES", provided, 0)
+                for p in 0 to n {
+                    if provide_count >= provides_from.len { fail("too many provides") }
+                    provides_from[provide_count] = bare(provided[p])
+                    provides_to[provide_count] = names[package_count]
+                    provide_count += 1
+                }
+                let needed = [str](128)
+                let dcount = field_lines(text, "DEPENDS", needed, 0)
+                for d in 0 to dcount {
+                    if depend_count >= depends.len { fail("too many depends") }
+                    depends[depend_count] = bare(needed[d])
+                    depend_owner[depend_count] = package_count
+                    depend_count += 1
+                }
+                package_count += 1
+            }
         }
-        let needed = [str](64)
-        let dcount = field_lines(text, "DEPENDS", needed, 0)
-        for d in 0 to dcount {
-            depends[depend_count] = bare(needed[d])
-            depend_owner[depend_count] = package_count
-            depend_count += 1
-        }
-        package_count += 1
+        at = stop + 1
     }
     let prefix = "mingw-w64-ucrt-x86_64-"
     let queue = [str](1024)
@@ -175,7 +186,8 @@ fn main() {
         fetch(repo + "/" + filename, work + "/" + filename)
         let tar_path = work + "/pkg.tar"
         unzstd(work + "/" + filename, tar_path)
-        if os_run("tar\n-xf\n" + tar_path + "\n-C\n" + root + "\nucrt64", "", 120000) != 0 { fail(`extract {filename}`) }
+        // Some dependency packages are metadata only and have no ucrt64 tree.
+        if os_run("tar\n-xf\n" + tar_path + "\n-C\n" + root, "", 120000) != 0 { fail(`extract {filename}`) }
     }
     os_remove_tree(work)
 }
