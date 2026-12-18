@@ -24,7 +24,9 @@
 #ifdef NS_WIN
 #include <windows.h>
 #include <direct.h>
+#include <io.h>
 #include <psapi.h>
+#include <wchar.h>
 #else
 #include <dirent.h>
 #include <regex.h>
@@ -57,6 +59,44 @@ typedef struct os_scan_child {
 
 static os_file_entry os_entries[OS_MAX_ENTRIES];
 static i32 os_entry_count = 0;
+
+#ifdef NS_WIN
+// Nano Script paths are UTF-8. Wide Win32 APIs keep names the process ACP
+// cannot represent, such as the Chinese smoke-test directory.
+static ns_bool os_win_utf8_to_wide(const char *text, wchar_t *wide, i32 cap) {
+    if (!text || !wide || cap <= 0) return false;
+    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, wide, cap) > 0;
+}
+
+static ns_bool os_win_wide_to_utf8(const wchar_t *wide, char *text, i32 cap) {
+    if (!wide || !text || cap <= 0) return false;
+    return WideCharToMultiByte(CP_UTF8, 0, wide, -1, text, cap, NULL, NULL) > 0;
+}
+
+static FILE *os_fopen(const char *path, const char *mode) {
+    wchar_t wide_path[OS_MAX_PATH];
+    wchar_t wide_mode[8];
+    if (path && mode && os_win_utf8_to_wide(path, wide_path, OS_MAX_PATH) &&
+        MultiByteToWideChar(CP_UTF8, 0, mode, -1, wide_mode, 8) > 0) {
+        return _wfopen(wide_path, wide_mode);
+    }
+    return fopen(path, mode);
+}
+
+static i32 os_win_mkdir(const char *path) {
+    wchar_t wide[OS_MAX_PATH];
+    if (os_win_utf8_to_wide(path, wide, OS_MAX_PATH)) return _wmkdir(wide);
+    return _mkdir(path);
+}
+
+static DWORD os_win_attr(const char *path) {
+    wchar_t wide[OS_MAX_PATH];
+    if (os_win_utf8_to_wide(path, wide, OS_MAX_PATH)) return GetFileAttributesW(wide);
+    return GetFileAttributesA(path);
+}
+#else
+#define os_fopen fopen
+#endif
 
 i32 os_platform(void) {
 #if defined(__APPLE__) && defined(TARGET_OS_VISION) && TARGET_OS_VISION
@@ -493,7 +533,7 @@ i32 os_write_file_atomic(const char *path, const char *text) {
 
 i64 os_read_file_bytes(const char *path, u8 *data, i32 capacity) {
     if (!path || !path[0] || !data || capacity < 0) return -1;
-    FILE *file = fopen(path, "rb");
+    FILE *file = os_fopen(path, "rb");
     if (!file) return -1;
     size_t read_size = fread(data, 1, (size_t)capacity, file);
     if (read_size < (size_t)capacity && ferror(file)) {
@@ -508,7 +548,7 @@ i32 os_write_file_bytes_atomic(const char *path, const u8 *data, i32 size) {
     if (!path || !path[0] || (!data && size > 0) || size < 0) return 0;
     char temporary[OS_MAX_PATH];
     if (snprintf(temporary, sizeof(temporary), "%s.tmp", path) >= (int)sizeof(temporary)) return 0;
-    FILE *file = fopen(temporary, "wb");
+    FILE *file = os_fopen(temporary, "wb");
     if (!file) return 0;
     size_t len = (size_t)size;
     ns_bool ok = fwrite(data, 1, len, file) == len;
@@ -518,10 +558,28 @@ i32 os_write_file_bytes_atomic(const char *path, const u8 *data, i32 size) {
 #endif
     if (fclose(file) != 0) ok = false;
     if (!ok) {
+#ifdef NS_WIN
+        wchar_t wide_tmp[OS_MAX_PATH];
+        if (os_win_utf8_to_wide(temporary, wide_tmp, OS_MAX_PATH)) _wremove(wide_tmp);
+        else remove(temporary);
+#else
         remove(temporary);
+#endif
         return 0;
     }
 #ifdef NS_WIN
+    {
+        wchar_t wide_path[OS_MAX_PATH], wide_tmp[OS_MAX_PATH];
+        if (os_win_utf8_to_wide(path, wide_path, OS_MAX_PATH) &&
+            os_win_utf8_to_wide(temporary, wide_tmp, OS_MAX_PATH)) {
+            _wremove(wide_path);
+            if (_wrename(wide_tmp, wide_path) != 0) {
+                _wremove(wide_tmp);
+                return 0;
+            }
+            return 1;
+        }
+    }
     remove(path);
 #endif
     if (rename(temporary, path) != 0) {
@@ -573,7 +631,11 @@ const char *os_documents_dir(const char *app_name) {
 const char *os_cwd(void) {
     static char path[OS_MAX_PATH];
 #ifdef NS_WIN
-    if (!_getcwd(path, sizeof(path))) path[0] = '\0';
+    wchar_t wide[OS_MAX_PATH];
+    DWORD n = GetCurrentDirectoryW(OS_MAX_PATH, wide);
+    if (!n || n >= OS_MAX_PATH || !os_win_wide_to_utf8(wide, path, (i32)sizeof(path))) {
+        if (!_getcwd(path, sizeof(path))) path[0] = '\0';
+    }
 #else
     if (!getcwd(path, sizeof(path))) path[0] = '\0';
 #endif
@@ -612,14 +674,14 @@ i32 os_make_dirs(const char *path) {
         char saved = *p;
         *p = '\0';
 #ifdef NS_WIN
-        if (!(strlen(buf) == 2 && buf[1] == ':')) _mkdir(buf);
+        if (!(strlen(buf) == 2 && buf[1] == ':')) os_win_mkdir(buf);
 #else
         mkdir(buf, 0755);
 #endif
         *p = saved;
     }
 #ifdef NS_WIN
-    if (_mkdir(buf) == 0 || errno == EEXIST) return 1;
+    if (os_win_mkdir(buf) == 0 || errno == EEXIST) return 1;
 #else
     if (mkdir(buf, 0755) == 0 || errno == EEXIST) return 1;
 #endif
@@ -630,7 +692,14 @@ i32 os_make_dirs(const char *path) {
 i32 os_rename_path(const char *from_path, const char *to_path) {
     if (!from_path || !from_path[0] || !to_path || !to_path[0]) return 0;
 #ifdef NS_WIN
-    return MoveFileExA(from_path, to_path, MOVEFILE_WRITE_THROUGH) ? 1 : 0;
+    {
+        wchar_t from_wide[OS_MAX_PATH], to_wide[OS_MAX_PATH];
+        if (os_win_utf8_to_wide(from_path, from_wide, OS_MAX_PATH) &&
+            os_win_utf8_to_wide(to_path, to_wide, OS_MAX_PATH)) {
+            return MoveFileExW(from_wide, to_wide, MOVEFILE_WRITE_THROUGH) ? 1 : 0;
+        }
+        return MoveFileExA(from_path, to_path, MOVEFILE_WRITE_THROUGH) ? 1 : 0;
+    }
 #else
     return rename(from_path, to_path) == 0 ? 1 : 0;
 #endif
@@ -639,7 +708,7 @@ i32 os_rename_path(const char *from_path, const char *to_path) {
 i32 os_path_kind(const char *path) {
     if (!path || !path[0]) return 0;
 #ifdef NS_WIN
-    DWORD attr = GetFileAttributesA(path);
+    DWORD attr = os_win_attr(path);
     if (attr == INVALID_FILE_ATTRIBUTES) return 0;
     if (attr & FILE_ATTRIBUTE_REPARSE_POINT) return 3;
     if (attr & FILE_ATTRIBUTE_DIRECTORY) return 2;
@@ -657,7 +726,14 @@ i32 os_path_kind(const char *path) {
 i32 os_copy_file(const char *from_path, const char *to_path) {
     if (!from_path || !from_path[0] || !to_path || !to_path[0]) return 0;
 #ifdef NS_WIN
-    return CopyFileA(from_path, to_path, FALSE) ? 1 : 0;
+    {
+        wchar_t from_wide[OS_MAX_PATH], to_wide[OS_MAX_PATH];
+        if (os_win_utf8_to_wide(from_path, from_wide, OS_MAX_PATH) &&
+            os_win_utf8_to_wide(to_path, to_wide, OS_MAX_PATH)) {
+            return CopyFileW(from_wide, to_wide, FALSE) ? 1 : 0;
+        }
+        return CopyFileA(from_path, to_path, FALSE) ? 1 : 0;
+    }
 #else
     FILE *in = fopen(from_path, "rb");
     if (!in) return 0;
@@ -689,10 +765,17 @@ i32 os_copy_file(const char *from_path, const char *to_path) {
 i32 os_remove_path(const char *path) {
     if (!path || !path[0]) return 0;
 #ifdef NS_WIN
-    DWORD attr = GetFileAttributesA(path);
-    if (attr == INVALID_FILE_ATTRIBUTES) return 0;
-    if (attr & FILE_ATTRIBUTE_DIRECTORY) return RemoveDirectoryA(path) ? 1 : 0;
-    return DeleteFileA(path) ? 1 : 0;
+    {
+        wchar_t wide[OS_MAX_PATH];
+        DWORD attr = os_win_attr(path);
+        if (attr == INVALID_FILE_ATTRIBUTES) return 0;
+        if (os_win_utf8_to_wide(path, wide, OS_MAX_PATH)) {
+            if (attr & FILE_ATTRIBUTE_DIRECTORY) return RemoveDirectoryW(wide) ? 1 : 0;
+            return DeleteFileW(wide) ? 1 : 0;
+        }
+        if (attr & FILE_ATTRIBUTE_DIRECTORY) return RemoveDirectoryA(path) ? 1 : 0;
+        return DeleteFileA(path) ? 1 : 0;
+    }
 #else
     struct stat info;
     if (lstat(path, &info) != 0) return 0;
@@ -708,25 +791,54 @@ i32 os_remove_tree(const char *path) {
     if (kind != 2) return os_remove_path(path);
 #ifdef NS_WIN
     char pattern[OS_MAX_PATH];
+    wchar_t wide_pattern[OS_MAX_PATH], wide_path[OS_MAX_PATH];
     if (snprintf(pattern, sizeof(pattern), "%s\\*", path) >= (int)sizeof(pattern)) return 0;
-    WIN32_FIND_DATAA found;
-    HANDLE search = FindFirstFileA(pattern, &found);
-    if (search != INVALID_HANDLE_VALUE) {
-        do {
-            if (strcmp(found.cFileName, ".") == 0 || strcmp(found.cFileName, "..") == 0) continue;
-            char child[OS_MAX_PATH];
-            if (snprintf(child, sizeof(child), "%s\\%s", path, found.cFileName) >= (int)sizeof(child)) {
-                FindClose(search);
-                return 0;
-            }
-            if (!os_remove_tree(child)) {
-                FindClose(search);
-                return 0;
-            }
-        } while (FindNextFileA(search, &found));
-        FindClose(search);
+    if (os_win_utf8_to_wide(pattern, wide_pattern, OS_MAX_PATH) &&
+        os_win_utf8_to_wide(path, wide_path, OS_MAX_PATH)) {
+        WIN32_FIND_DATAW found;
+        HANDLE search = FindFirstFileW(wide_pattern, &found);
+        if (search != INVALID_HANDLE_VALUE) {
+            do {
+                char name[OS_MAX_PATH];
+                char child[OS_MAX_PATH];
+                if (wcscmp(found.cFileName, L".") == 0 || wcscmp(found.cFileName, L"..") == 0) continue;
+                if (!os_win_wide_to_utf8(found.cFileName, name, (i32)sizeof(name))) {
+                    FindClose(search);
+                    return 0;
+                }
+                if (snprintf(child, sizeof(child), "%s\\%s", path, name) >= (int)sizeof(child)) {
+                    FindClose(search);
+                    return 0;
+                }
+                if (!os_remove_tree(child)) {
+                    FindClose(search);
+                    return 0;
+                }
+            } while (FindNextFileW(search, &found));
+            FindClose(search);
+        }
+        return RemoveDirectoryW(wide_path) ? 1 : 0;
     }
-    return RemoveDirectoryA(path) ? 1 : 0;
+    {
+        WIN32_FIND_DATAA found;
+        HANDLE search = FindFirstFileA(pattern, &found);
+        if (search != INVALID_HANDLE_VALUE) {
+            do {
+                if (strcmp(found.cFileName, ".") == 0 || strcmp(found.cFileName, "..") == 0) continue;
+                char child[OS_MAX_PATH];
+                if (snprintf(child, sizeof(child), "%s\\%s", path, found.cFileName) >= (int)sizeof(child)) {
+                    FindClose(search);
+                    return 0;
+                }
+                if (!os_remove_tree(child)) {
+                    FindClose(search);
+                    return 0;
+                }
+            } while (FindNextFileA(search, &found));
+            FindClose(search);
+        }
+        return RemoveDirectoryA(path) ? 1 : 0;
+    }
 #else
     DIR *dir = opendir(path);
     if (!dir) return 0;
@@ -751,11 +863,18 @@ i32 os_remove_tree(const char *path) {
 i32 os_symlink(const char *target, const char *path) {
     if (!target || !target[0] || !path || !path[0]) return 0;
 #ifdef NS_WIN
-    DWORD flags = 0;
-    DWORD attr = GetFileAttributesA(target);
-    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY))
-        flags = SYMBOLIC_LINK_FLAG_DIRECTORY;
-    return CreateSymbolicLinkA(path, target, flags) ? 1 : 0;
+    {
+        DWORD flags = 0;
+        DWORD attr = os_win_attr(target);
+        wchar_t wide_path[OS_MAX_PATH], wide_target[OS_MAX_PATH];
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY))
+            flags = SYMBOLIC_LINK_FLAG_DIRECTORY;
+        if (os_win_utf8_to_wide(path, wide_path, OS_MAX_PATH) &&
+            os_win_utf8_to_wide(target, wide_target, OS_MAX_PATH)) {
+            return CreateSymbolicLinkW(wide_path, wide_target, flags) ? 1 : 0;
+        }
+        return CreateSymbolicLinkA(path, target, flags) ? 1 : 0;
+    }
 #else
     return symlink(target, path) == 0 ? 1 : 0;
 #endif
@@ -782,7 +901,12 @@ const char *os_readlink(const char *path) {
 i32 os_chmod(const char *path, i32 mode) {
     if (!path || !path[0] || mode < 0) return 0;
 #ifdef NS_WIN
-    return _chmod(path, (mode & 0200) ? _S_IREAD | _S_IWRITE : _S_IREAD) == 0 ? 1 : 0;
+    {
+        wchar_t wide[OS_MAX_PATH];
+        int flags = (mode & 0200) ? _S_IREAD | _S_IWRITE : _S_IREAD;
+        if (os_win_utf8_to_wide(path, wide, OS_MAX_PATH)) return _wchmod(wide, flags) == 0 ? 1 : 0;
+        return _chmod(path, flags) == 0 ? 1 : 0;
+    }
 #else
     return chmod(path, (mode_t)mode) == 0 ? 1 : 0;
 #endif
@@ -791,7 +915,11 @@ i32 os_chmod(const char *path, i32 mode) {
 i32 os_chdir(const char *path) {
     if (!path || !path[0]) return 0;
 #ifdef NS_WIN
-    return _chdir(path) == 0 ? 1 : 0;
+    {
+        wchar_t wide[OS_MAX_PATH];
+        if (os_win_utf8_to_wide(path, wide, OS_MAX_PATH)) return _wchdir(wide) == 0 ? 1 : 0;
+        return _chdir(path) == 0 ? 1 : 0;
+    }
 #else
     return chdir(path) == 0 ? 1 : 0;
 #endif
@@ -1041,7 +1169,7 @@ static void os_load_gitignore(const char *root) {
 #else
     snprintf(path, sizeof(path), "%s/.gitignore", root);
 #endif
-    FILE *file = fopen(path, "rb");
+    FILE *file = os_fopen(path, "rb");
     if (!file) return;
     char line[OS_MAX_PATH];
     while (os_ignore_rule_count < OS_MAX_IGNORE_RULES && fgets(line, sizeof(line), file)) {
@@ -1164,24 +1292,44 @@ static i32 os_entry_push(const char *name, const char *path, i32 depth, i32 pare
 #ifdef NS_WIN
 static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent) {
     char pattern[OS_MAX_PATH];
+    wchar_t wide_pattern[OS_MAX_PATH];
     snprintf(pattern, sizeof(pattern), "%s\\*", root);
-    WIN32_FIND_DATAA found;
-    HANDLE handle = FindFirstFileA(pattern, &found);
-    if (handle == INVALID_HANDLE_VALUE) return;
-
     os_scan_child *children = NULL;
     i32 count = 0;
-    do {
-        if (strcmp(found.cFileName, ".") == 0 || strcmp(found.cFileName, "..") == 0 || strcmp(found.cFileName, ".DS_Store") == 0) continue;
-        os_scan_child *grown = realloc(children, sizeof(os_scan_child) * (size_t)(count + 1));
-        if (!grown) break;
-        children = grown;
-        snprintf(children[count].name, sizeof(children[count].name), "%s", found.cFileName);
-        children[count].is_dir = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
-                                 (found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
-        count++;
-    } while (FindNextFileA(handle, &found));
-    FindClose(handle);
+    if (os_win_utf8_to_wide(pattern, wide_pattern, OS_MAX_PATH)) {
+        WIN32_FIND_DATAW found;
+        HANDLE handle = FindFirstFileW(wide_pattern, &found);
+        if (handle == INVALID_HANDLE_VALUE) return;
+        do {
+            char name[OS_MAX_NAME];
+            if (wcscmp(found.cFileName, L".") == 0 || wcscmp(found.cFileName, L"..") == 0 ||
+                wcscmp(found.cFileName, L".DS_Store") == 0) continue;
+            if (!os_win_wide_to_utf8(found.cFileName, name, (i32)sizeof(name))) continue;
+            os_scan_child *grown = realloc(children, sizeof(os_scan_child) * (size_t)(count + 1));
+            if (!grown) break;
+            children = grown;
+            snprintf(children[count].name, sizeof(children[count].name), "%s", name);
+            children[count].is_dir = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+                                     (found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+            count++;
+        } while (FindNextFileW(handle, &found));
+        FindClose(handle);
+    } else {
+        WIN32_FIND_DATAA found;
+        HANDLE handle = FindFirstFileA(pattern, &found);
+        if (handle == INVALID_HANDLE_VALUE) return;
+        do {
+            if (strcmp(found.cFileName, ".") == 0 || strcmp(found.cFileName, "..") == 0 || strcmp(found.cFileName, ".DS_Store") == 0) continue;
+            os_scan_child *grown = realloc(children, sizeof(os_scan_child) * (size_t)(count + 1));
+            if (!grown) break;
+            children = grown;
+            snprintf(children[count].name, sizeof(children[count].name), "%s", found.cFileName);
+            children[count].is_dir = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+                                     (found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+            count++;
+        } while (FindNextFileA(handle, &found));
+        FindClose(handle);
+    }
     qsort(children, (size_t)count, sizeof(os_scan_child), os_scan_child_compare);
 
     for (i32 i = 0; i < count && os_entry_count < OS_MAX_ENTRIES; i++) {
@@ -1238,7 +1386,7 @@ i32 os_dir_scan(const char *path) {
     os_entry_count = 0;
     if (!path || !path[0]) return -1;
 #ifdef NS_WIN
-    DWORD attrs = GetFileAttributesA(path);
+    DWORD attrs = os_win_attr(path);
     if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) return -1;
 #else
     struct stat info;
@@ -1262,12 +1410,24 @@ const char *os_dir_list(const char *path) {
     if (!path || !path[0]) return "";
 #ifdef NS_WIN
     char pattern[OS_MAX_PATH];
+    char utf8_name[OS_MAX_PATH];
+    wchar_t wide_pattern[OS_MAX_PATH];
     snprintf(pattern, sizeof(pattern), "%s\\*", path);
-    WIN32_FIND_DATAA found;
-    HANDLE handle = FindFirstFileA(pattern, &found);
+    WIN32_FIND_DATAW found_w;
+    WIN32_FIND_DATAA found_a;
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    ns_bool wide_list = os_win_utf8_to_wide(pattern, wide_pattern, OS_MAX_PATH);
+    if (wide_list) handle = FindFirstFileW(wide_pattern, &found_w);
+    else handle = FindFirstFileA(pattern, &found_a);
     if (handle == INVALID_HANDLE_VALUE) return "";
     do {
-        const char *name = found.cFileName;
+        const char *name;
+        if (wide_list) {
+            if (!os_win_wide_to_utf8(found_w.cFileName, utf8_name, (i32)sizeof(utf8_name))) continue;
+            name = utf8_name;
+        } else {
+            name = found_a.cFileName;
+        }
 #else
     DIR *dir = opendir(path);
     if (!dir) return "";
@@ -1290,7 +1450,7 @@ const char *os_dir_list(const char *path) {
         text[used++] = '\n';
         text[used] = 0;
 #ifdef NS_WIN
-    } while (FindNextFileA(handle, &found));
+    } while (wide_list ? FindNextFileW(handle, &found_w) : FindNextFileA(handle, &found_a));
     FindClose(handle);
 #else
     }
@@ -1917,7 +2077,7 @@ ns_bool os_file_text_metrics(const char *path, i64 *values) {
     values[1] = 0;
     values[2] = 0;
     values[3] = 0;
-    FILE *file = path ? fopen(path, "rb") : NULL;
+    FILE *file = path ? os_fopen(path, "rb") : NULL;
     if (!file) return 0;
     i64 lines = 1, columns = 0, longest = 0, filled = 0;
     u32 widths[OS_TEXT_WIDTH_BUCKETS + 1] = {0};
@@ -1963,7 +2123,7 @@ ns_bool os_file_text_metrics(const char *path, i64 *values) {
 
 const char *os_file_hash(const char *path) {
     if (!path) return "";
-    FILE *file = fopen(path, "rb");
+    FILE *file = os_fopen(path, "rb");
     if (!file) return "";
     struct stat before = {0}, after = {0};
     if (fstat(fileno(file), &before) != 0) { fclose(file); return ""; }
