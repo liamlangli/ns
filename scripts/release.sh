@@ -320,6 +320,15 @@ build() {
         ;;
     linux-x86_64 | windows-x86_64)
         os=${platform%-*}
+        if [ "$os" = windows ]; then
+            # Cache the pinned Windows-host compiler outside the source export.
+            archive=llvm-mingw-20241217-ucrt-x86_64.zip
+            if [ ! -f "$work/$archive" ]; then
+                curl -fLsS --retry 3 "https://github.com/mstorsjo/llvm-mingw/releases/download/20241217/$archive" -o "$work/$archive.tmp"
+                mv "$work/$archive.tmp" "$work/$archive"
+            fi
+            (cd "$work" && echo "f4f3ad8616c4183ce7b0d72df634400945b41ea9816145fc2430df6003455db7  $archive" | shasum -a 256 -c -)
+        fi
         img=$(builder_image "$os")
         cpus=${NS_CONTAINER_CPUS:-6}
         mem=${NS_CONTAINER_MEMORY:-6g}

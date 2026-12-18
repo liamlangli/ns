@@ -23,6 +23,28 @@ linux)
 windows)
     make -j"$jobs" OS=Windows NS_DEBUG=0 NS_VERSION="${NS_VERSION:-}" install NS_HOME=/work/home
     root=/work/home/.ns
+    # Keep the Windows driver, assembler, linker and x64 libraries in a
+    # directory managed by both the PowerShell installer and ns upgrade.
+    python3 - "$root/share/llvm" <<'PYTHON'
+from pathlib import Path
+from zipfile import ZipFile
+import sys
+
+dest = Path(sys.argv[1])
+with ZipFile('/work/llvm-mingw-20241217-ucrt-x86_64.zip') as sdk:
+    for item in sdk.namelist():
+        name = item.split('/', 1)[1]
+        if name.endswith('/'):
+            continue
+        if (name in ('LICENSE.TXT', 'bin/clang.exe', 'bin/clang-19.exe',
+                     'bin/x86_64-w64-mingw32-clang.exe', 'bin/ld.lld.exe',
+                     'lib/clang/19/lib/windows/libclang_rt.builtins-x86_64.a')
+                or name.startswith('x86_64-w64-mingw32/lib/')
+                or (name.startswith('bin/') and name.endswith('.dll'))):
+            path = dest / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(sdk.read(item))
+PYTHON
     # Smoke test the result the way a user would start it, without the
     # builder's /ucrt64 on the DLL search path.
     export WINEPATH=
@@ -32,6 +54,15 @@ windows)
     wineserver -p=30 >/dev/null 2>&1 || true
     # Minimal Wine prefixes can lack the WIC factory registration.
     wine regsvr32 /s windowscodecs.dll
+    mkdir -p native/src
+    printf '%s\n' 'name = "probe"' 'type = "cli"' 'source = "src"' 'entry = "main.ns"' 'target = "exec"' >native/ns.mod
+    printf '%s\n' 'use std' 'fn main() i32 {' '    print("native probe")' '    return 37' '}' >native/src/main.ns
+    (cd native && {
+        code=0
+        wine "$ns" run --require-native >probe.log || code=$?
+        cat probe.log
+        test "$code" = 37 && test -s bin/probe.exe && grep -q 'native probe' probe.log
+    })
     wine "$ns" create smoke >/dev/null
     cd smoke
     wine "$ns" run

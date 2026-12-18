@@ -564,6 +564,12 @@ static inline ns_value ns_eval_symbol_value(ns_symbol *s) {
 static inline ns_value ns_eval_find_value_cached(ns_vm *vm, ns_str name, ns_sym_cache *c) {
     ns_symbol *s = ns_vm_symbol_cache_hit(vm, c);
     if (!s) s = ns_vm_find_symbol_cached(vm, name, c);
+    // A forward global has no stack slot until its initializer runs. Reading
+    // offset zero here would borrow the first unrelated global's handle.
+    if (c && c->kind == NS_SYM_CACHE_GLOBAL && s && s->type == NS_SYMBOL_VALUE &&
+        !s->inited && ns_type_is_array(s->val.t)) {
+        return (ns_value){.t = ns_type_set_stack(s->val.t, false), .o = 0};
+    }
     return ns_eval_symbol_value(s);
 }
 
@@ -2639,7 +2645,15 @@ ns_return_value ns_eval_index_expr_with_create(ns_vm *vm, ns_ast_ctx *ctx, i32 i
     void *base = ns_eval_array_data(vm, table);
     i32 len = (i32)ns_buffer_len(base);
     if (idx < 0 || idx >= len) {
-        return ns_return_error(value, ns_ast_state_loc(ctx, n->state), NS_ERR_EVAL, "array index out of bounds.");
+        char *message = ns_malloc(4096);
+        int used = snprintf(message, 4096, "array index out of bounds. index=%d length=%d", idx, len);
+        for (i32 j = (i32)ns_array_length(vm->call_stack) - 1; j >= 0 && used >= 0 && used < 4095; --j) {
+            ns_call *frame = &vm->call_stack[j];
+            if (!frame->callee) continue;
+            ns_str name = frame->callee->name;
+            used += snprintf(message + used, 4096 - used, "\n  at %.*s", name.len, name.data);
+        }
+        return ns_return_error(value, ns_ast_state_loc(ctx, n->state), NS_ERR_EVAL, message);
     }
     u64 offset = (u64)ns_type_size(vm, element_type) * (u64)idx;
     u8* data = (u8*)base + offset;

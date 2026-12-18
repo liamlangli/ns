@@ -30,9 +30,12 @@ readline, dlfcn, OpenSSL and SQLite installed, run
 `ns` from PowerShell or CMD. Override `NS_HOME` to change the parent directory.
 
 On Windows, `ns build` for an `eval` application produces a `.cmd` launcher
-that uses the installed compiler and project source. Standalone native PE
-linking is incomplete. Use `ns build --cpu` for a portable image or
-`target = "wasm"` for a browser bundle.
+that uses the installed compiler and project source. Windows x64 `exec` targets
+link the native runtime and imported SDK archives with LLVM-MinGW. Releases
+include the linker in `share/llvm`. For source builds put LLVM-MinGW's
+`x86_64-w64-mingw32-clang.exe` on PATH. Run `ns run --require-native [target]`
+to reject interpreter fallback. Raw `--pe` supports standalone code only.
+For a wasm target use a separate output directory and a .wasm filename.
 
 ## Releases
 

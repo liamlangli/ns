@@ -1751,6 +1751,11 @@ static ns_amd64_fn_bin ns_amd64_lower_fn(ns_ssa_module *ssa, ns_ssa_fn *fn,
     /* prologue: establish a frame pointer and reserve the frame */
     ns_amd64_emit_push_r(&c, NS_AMD64_RBP);
     ns_amd64_emit_mov_rr(&c, NS_AMD64_RBP, NS_AMD64_RSP);
+    // Touch each intervening Windows guard page before moving RSP past it.
+    if (c.win_abi) {
+        for (i32 offset = 4096; offset <= frame; offset += 4096)
+            ns_amd64_emit_load(&c, NS_AMD64_RAX, -offset);
+    }
     ns_amd64_emit_alu_ri32(&c, 5, NS_AMD64_RSP, frame); /* SUB RSP, frame */
     ns_amd64_emit_pool_saves(&c, true);
     if (call_rt_init) ns_amd64_emit_rt_call(&c, "ns_rt_init");

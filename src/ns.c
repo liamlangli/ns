@@ -1,3 +1,4 @@
+#include <limits.h>
 #include <ctype.h>
 #include "ns.h"
 #include "ns_ast.h"
@@ -56,6 +57,7 @@ static ns_ast_ctx ctx = {0};
 // `--target` for this process. A named [[targets]] platform wins over it;
 // `ns build` with no name skips a foreign platform unless this is set.
 static ns_str ns_cli_build_target = {0};
+static ns_bool ns_require_native;
 static ns_bool ns_cli_build_target_set = false;
 
 static ns_return_ptr ns_ssa_build_for_cli(ns_ast_ctx *ast) {
@@ -211,6 +213,8 @@ ns_compile_option_t parse_options(i32 argc, i8** argv) {
         } else if (strcmp(argv[i], "--debug-session") == 0) {
             if (++i >= argc) ns_exit(1, "usage", "--debug-session needs a directory.\n");
             option.debug_session = ns_str_cstr(argv[i]);
+        } else if (strcmp(argv[i], "--require-native") == 0) {
+            ns_require_native = true;
         } else if (strcmp(argv[i], "--cpu") == 0) {
             option.cpu = true;
         } else if (strcmp(argv[i], "--cpu-dis") == 0) {
@@ -358,6 +362,7 @@ void ns_help() {
     printf("                    wasm projects build and serve bin/\n");
     printf("                    a bare name selects a [[targets]] entry of ns.mod\n");
     printf("                    arguments after the file or target become NS_ARG0...\n");
+    printf("       --require-native  require a host exec target and launch its binary (before target)\n");
     printf("       --port <n>    wasm server port (default 9001; 0 chooses an available port)\n");
     printf("       --patch       eval/emu: install the patch ns.mod `patch` publishes, run it\n");
     printf("  profile [path]    run like `ns run` with profiling; print a CLI hot-path summary\n");
@@ -877,7 +882,7 @@ static ns_bool ns_is_dir(ns_str path);
 
 static ns_str ns_path_dirname_safe(ns_str path) {
     for (i32 i = path.len - 1; i >= 0; i--) {
-        if (path.data[i] == NS_PATH_SEPARATOR) {
+        if (path.data[i] == NS_PATH_SEPARATOR || path.data[i] == '/') {
             if (i == 0) return ns_str_cstr("/");
             return ns_str_slice(path, 0, i);
         }
@@ -2931,13 +2936,109 @@ static void ns_wasm_validate_browser_entry(ns_ssa_module *ssa) {
     }
 }
 
+// Resolve existing directories through symlinks and Windows junctions.
+// Call only after creating the output directory, before writing any files.
+static ns_str ns_bundle_real(ns_str path) {
+    ns_str z = ns_str_dup(path);
+#ifdef _WIN32
+    char buf[32768];
+    HANDLE h = CreateFileA(z.data, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    DWORD n = h == INVALID_HANDLE_VALUE ? 0 : GetFinalPathNameByHandleA(h, buf, sizeof(buf), 0);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    if (!n || n >= sizeof(buf))
+#else
+    char buf[PATH_MAX];
+    if (!realpath(z.data, buf))
+#endif
+        ns_exit(1, "build", "cannot resolve bundle path %s.\n", z.data);
+    ns_str_free(z);
+    return ns_str_dup(ns_str_cstr(buf));
+}
+
+static ns_bool ns_bundle_contains(ns_str parent, ns_str child) {
+    if (child.len < parent.len) return false;
+    for (i32 i = 0; i < parent.len; ++i) {
+        if (tolower((unsigned char)parent.data[i]) != tolower((unsigned char)child.data[i])) return false;
+    }
+    return child.len == parent.len || child.data[parent.len] == NS_PATH_SEPARATOR ||
+           parent.data[parent.len - 1] == NS_PATH_SEPARATOR;
+}
+
+static void ns_bundle_guard(ns_str root, ns_str dir, ns_str *paths) {
+    ns_str out = ns_bundle_real(dir);
+    ns_str project = ns_bundle_real(root);
+    ns_str src = ns_project_source_dir(root);
+    ns_str source = ns_bundle_real(src);
+    if (ns_bundle_contains(out, project) || ns_bundle_contains(out, source) ||
+        (!ns_str_equals(project, source) && ns_bundle_contains(source, out)))
+        ns_exit(1, "build", "bundle output overlaps project or source directory: %s.\n", out.data);
+
+    ns_str *inputs = ns_null;
+    ns_array_push(inputs, ns_path_join(root, ns_str_cstr("assets")));
+    ns_array_push(inputs, ns_path_join(src, ns_str_cstr("assets")));
+    for (i32 i = 0; i < (i32)ns_array_length(paths); ++i)
+        ns_array_push(inputs, ns_path_join(root, paths[i]));
+    for (i32 i = 0; i < (i32)ns_array_length(inputs); ++i) {
+        if (!ns_is_dir(inputs[i]) && !ns_file_exists(inputs[i])) continue;
+        ns_str input = ns_bundle_real(inputs[i]);
+        if (ns_bundle_contains(input, out) || ns_bundle_contains(out, input))
+            ns_exit(1, "build", "bundle output overlaps source asset %s.\n", input.data);
+        ns_str_free(input);
+    }
+    // No existing destination component may redirect cleanup outside the bundle.
+    for (i32 i = -1; i < (i32)ns_array_length(paths); ++i) {
+        ns_str rel = i < 0 ? ns_str_cstr("assets") : paths[i];
+        if (!rel.len || ns_path_is_absolute(rel)) ns_exit(1, "build", "invalid bundle asset path.\n");
+        for (i32 a = 0, b = 0; b <= rel.len; ++b) {
+            if (b < rel.len && rel.data[b] != '/' && rel.data[b] != '\\') continue;
+            ns_str part = ns_str_range(rel.data + a, b - a);
+#ifdef _WIN32
+            if (b > a && (rel.data[b - 1] == '.' || rel.data[b - 1] == ' ' || memchr(part.data, ':', part.len)))
+                ns_exit(1, "build", "invalid Windows asset path.\n");
+#endif
+            if (ns_str_equals_STR(part, "..") || ns_str_equals_STR(part, ".") || a == b)
+                ns_exit(1, "build", "unsafe bundle asset path %.*s.\n", rel.len, rel.data);
+            ns_str dst = ns_path_join(dir, ns_str_range(rel.data, b));
+#ifdef _WIN32
+            DWORD attr = GetFileAttributesA(dst.data);
+            if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT))
+#else
+            struct stat st;
+            if (!lstat(dst.data, &st) && S_ISLNK(st.st_mode))
+#endif
+                ns_exit(1, "build", "refusing linked bundle destination %s.\n", dst.data);
+            ns_str_free(dst);
+            a = b + 1;
+        }
+    }
+    ns_project_asset_paths_free(inputs);
+    ns_str_free(source);
+    ns_str_free(src);
+    ns_str_free(project);
+    ns_str_free(out);
+}
+
 static void ns_exec_build_wasm(ns_build_input *in, ns_str output, u8 requested_kind, ns_bool force) {
     if (!in->has_manifest) ns_exit(1, "build", "target = \"wasm\" requires ns.mod.\n");
     if (!ns_build_type_is_app(in->module_type) || requested_kind == NS_BUILD_LIB) {
         ns_exit(1, "build", "wasm v1 supports type = \"app\" only.\n");
     }
+    if (requested_kind == NS_BUILD_EXE || ns_cli_build_target_set ||
+        (output.len && !ns_str_has_suffix(output, ".wasm")))
+        ns_exit(1, "build", "wasm target requires a .wasm output and no native flags. Select an exec target for .exe.\n");
     if (output.len == 0) output = ns_build_default_output(in, NS_BUILD_APP);
+#ifdef _WIN32
+    output = ns_str_dup(output);
+    for (i32 i = 0; i < output.len; i++) if (output.data[i] == '/') output.data[i] = NS_PATH_SEPARATOR;
+#endif
     ns_build_ensure_output_dir(output);
+
+    ns_str *bundle_paths = ns_project_asset_declared(in->scope);
+    ns_str bundle_dir = ns_path_dirname_safe(output);
+    ns_bundle_guard(in->scope, bundle_dir, bundle_paths);
+    ns_str_free(bundle_dir);
+    ns_project_asset_paths_free(bundle_paths);
 
     // The module guards the whole bundle: everything else in bin/ is copied or
     // generated from the same inputs. A packaged file is not one of them, so
@@ -3918,6 +4019,7 @@ static void ns_cook_assets(ns_str root, ns_str destination, const char *platform
 static void ns_build_darwin_copy_assets(ns_build_input *in, ns_str resources_dir) {
     if (!in->has_manifest) return;
     ns_str *assets = ns_project_asset_paths(in->scope);
+    ns_bundle_guard(in->scope, resources_dir, assets);
     for (i32 i = 0, count = ns_array_length(assets); i < count; i++) {
         ns_str source = ns_path_join(in->scope, assets[i]);
         ns_str destination = ns_path_join(resources_dir, assets[i]);
@@ -4232,13 +4334,115 @@ static ns_bool ns_build_host_emits_executable(void) {
            target.os == NS_OS_LINUX;
 }
 
-// Darwin and Linux link the full native runtime and FFI feature modules into
-// emitted executables; Windows PE emission currently handles standalone modules
-// only, so `ns run` interprets targets that rely on runtime modules there.
+#ifdef _WIN32
+// Let LLVM-MinGW assemble the already lowered instructions into COFF. Both
+// calls and function addresses use REL32, measured from the end of the field.
+static void ns_win_symbol(FILE *f, ns_str name) {
+    for (i32 i = 0; i < name.len; ++i)
+        if (name.data[i] == '"' || name.data[i] == '\\' || (unsigned char)name.data[i] < 32)
+            ns_exit(1, "build", "invalid COFF symbol.\n");
+    fprintf(f, "\"%.*s\"", name.len, name.data);
+}
+
+static void ns_win_link(ns_ssa_module *ssa, ns_str output) {
+    ns_return_ptr lowered = ns_amd64_from_ssa(ssa);
+    if (ns_return_is_error(lowered)) ns_return_assert(lowered);
+    ns_amd64_module_bin *m = lowered.r;
+    char temp[MAX_PATH], stage[MAX_PATH];
+    DWORD n = GetTempPathA(MAX_PATH, temp);
+    if (!n || n >= MAX_PATH || !GetTempFileNameA(temp, "nsc", 0, stage) ||
+        !DeleteFileA(stage) || !CreateDirectoryA(stage, NULL))
+        ns_exit(1, "build", "cannot create native link directory.\n");
+    ns_str assembly = ns_path_join(ns_str_cstr(stage), ns_str_cstr("program.s"));
+    ns_str strings = ns_path_join(ns_str_cstr(stage), ns_str_cstr("strings.c"));
+    ns_return_bool table = ns_ssa_write_native_strtab(strings, m->strtab, m->strlens, m->nstr);
+    if (ns_return_is_error(table)) ns_return_assert(table);
+    FILE *f = fopen(assembly.data, "w");
+    if (!f) ns_exit(1, "build", "cannot write COFF assembly.\n");
+    fputs(".text\n.globl main\n", f);
+    for (i32 i = 0; i < (i32)ns_array_length(m->fns); ++i) {
+        ns_amd64_fn_bin *fn = &m->fns[i];
+        ns_win_symbol(f, fn->name);
+        fputs(":\n", f);
+        u32 pos = 0, size = (u32)ns_array_length(fn->text);
+        for (i32 j = 0, count = (i32)ns_array_length(fn->call_fixups); j <= count; ++j) {
+            u32 end = j == count ? size : fn->call_fixups[j].off;
+            if (end < pos || end > size || (j < count && size - end < 4))
+                ns_exit(1, "build", "invalid COFF relocation.\n");
+            while (pos < end) {
+                fprintf(f, ".byte %u", fn->text[pos++]);
+                while (pos < end && pos % 32) fprintf(f, ",%u", fn->text[pos++]);
+                fputc('\n', f);
+            }
+            if (j < count) {
+                fputs(".long ", f);
+                ns_win_symbol(f, fn->call_fixups[j].callee);
+                fputs(" - . - 4\n", f);
+                pos += 4;
+            }
+        }
+    }
+    if (ferror(f) || fclose(f)) ns_exit(1, "build", "failed to write COFF assembly.\n");
+    ns_amd64_free(m);
+    ns_str bin = ns_path_dirname_safe(ns_project_current_executable());
+    ns_str lib = ns_path_join(ns_path_parent(bin), ns_str_cstr("lib"));
+    ns_str rt = ns_path_join(lib, ns_str_cstr("ns_native_rt.o"));
+    if (!ns_file_exists(rt)) {
+        lib = bin;
+        rt = ns_path_join(lib, ns_str_cstr("ns_native_rt.o"));
+    }
+    const char *cc = "x86_64-w64-mingw32-clang.exe";
+    ns_str bundled = ns_path_join(ns_path_parent(bin), ns_str_cstr("share\\llvm\\bin\\x86_64-w64-mingw32-clang.exe"));
+    if (ns_file_exists(bundled)) cc = bundled.data;
+    const char *base[] = {cc, assembly.data, strings.data, rt.data};
+    const char *system_libs[] = {
+        "-ld3d12", "-ldxgi", "-ldxguid", "-ld3dcompiler", "-lxinput1_4", "-lgdi32",
+        "-lwindowscodecs", "-lole32", "-luuid", "-lcomdlg32", "-lshell32", "-lws2_32",
+        "-Wl,--stack,67108864", "-o", output.data, NULL};
+    const char **args = ns_null;
+    for (size_t i = 0; i < sizeof(base) / sizeof(*base); ++i) ns_array_push(args, base[i]);
+    // Only supply SDK archives imported by this module. LLD extracts members
+    // on demand and diagnoses remaining external references by symbol name.
+    for (i32 i = 0; i < (i32)ns_array_length(ssa->imports); ++i) {
+        ns_str name = ssa->imports[i].module;
+        if (!name.len) continue;
+        ns_bool duplicate = false;
+        for (i32 j = 0; j < i; ++j)
+            if (ns_str_equals(ssa->imports[j].module, name)) { duplicate = true; break; }
+        if (duplicate) continue;
+        ns_str prefix = ns_str_concat(ns_str_cstr("lib"), name);
+        ns_str file = ns_str_concat(prefix, ns_str_cstr(".a"));
+        ns_str archive = ns_path_join(lib, file);
+        ns_str_free(prefix);
+        ns_str_free(file);
+        if (ns_file_exists(archive)) ns_array_push(args, archive.data);
+        else ns_str_free(archive);
+    }
+    for (size_t i = 0; i < sizeof(system_libs) / sizeof(*system_libs); ++i)
+        ns_array_push(args, system_libs[i]);
+    // _spawnvp joins arguments with spaces without adding quotes.
+    for (i32 i = 0; args[i]; ++i) {
+        if (!strchr(args[i], ' ') && !strchr(args[i], '\t')) continue;
+        size_t len = strlen(args[i]);
+        char *quoted = ns_malloc(len + 3);
+        snprintf(quoted, len + 3, "\"%s\"", args[i]);
+        args[i] = quoted;
+    }
+    intptr_t result = _spawnvp(_P_WAIT, cc, args);
+    ns_array_free(args);
+    remove(assembly.data);
+    remove(strings.data);
+    RemoveDirectoryA(stage);
+    if (result == -1) ns_exit(1, "build", "Windows x64 linking requires LLVM-MinGW (x86_64-w64-mingw32-clang.exe on PATH).\n");
+    if (result) ns_exit(1, "build", "Windows x64 native link failed (exit %lld).\n", (long long)result);
+}
+#endif
+
 static ns_bool ns_build_host_links_executable(void) {
     ns_asm_target target;
     ns_asm_get_current_target(&target);
-    return target.os == NS_OS_DARWIN || target.os == NS_OS_LINUX;
+    return target.os == NS_OS_DARWIN || target.os == NS_OS_LINUX ||
+           (target.os == NS_OS_WINDOWS && target.arch == NS_ARCH_X64);
 }
 
 #ifdef _WIN32
@@ -4345,8 +4549,9 @@ static void ns_build_linux_copy_ui_assets(ns_str package_dir) {
 static void ns_build_linux_package_app(ns_build_input *in, ns_str executable_path, ns_bool appimage) {
     if (!in->has_manifest) return;
     ns_str dir = ns_path_dirname_safe(executable_path);
-    if (appimage) ns_build_linux_copy_ui_assets(dir);
     ns_str *assets = ns_project_asset_paths(in->scope);
+    ns_bundle_guard(in->scope, dir, assets);
+    if (appimage) ns_build_linux_copy_ui_assets(dir);
     for (i32 i = 0, count = ns_array_length(assets); i < count; i++) {
         ns_str source = ns_path_join(in->scope, assets[i]);
         ns_str destination = ns_path_join(dir, assets[i]);
@@ -4584,7 +4789,13 @@ static void ns_build_emit(ns_build_input *in, ns_build_kind kind, ns_str output,
 #endif
     } else if (target.os == NS_OS_WINDOWS) {
         f64 executable_start = ns_build_profile_begin("emit_executable");
+#ifdef _WIN32
+        if (target.arch != NS_ARCH_X64) ns_exit(1, "build", "Windows native linking requires x64.\n");
+        ns_win_link(ssa, output);
+        emit_ret = ns_return_ok(bool, true);
+#else
         emit_ret = ns_pe_emit(ssa, output);
+#endif
         ns_build_profile_end("emit_executable", executable_start);
     } else if (target.os == NS_OS_LINUX) {
 #if !defined(_WIN32)
@@ -4789,10 +5000,11 @@ void ns_exec_build_target(ns_str path, ns_str output, u8 requested_kind, ns_bool
     }
     ns_bool launcher = kind == NS_BUILD_EXE && in.has_manifest && !in.link && !ns_build_host_emits_executable();
 #ifdef _WIN32
-    // The PE emitter cannot link the runtime yet. Keep explicit --exe requests
-    // on that backend, and package ordinary eval projects as command scripts.
+    // Keep ordinary eval projects as command scripts.
     if (target.os == NS_OS_WINDOWS && requested_kind == NS_BUILD_AUTO &&
         kind == NS_BUILD_EXE && in.has_manifest && in.mode == NS_RUN_EVAL) {
+        if (output.len && !ns_str_has_suffix(output, ".cmd"))
+            ns_exit(1, "build", "Windows eval targets produce .cmd launchers. Select an exec target for .exe.\n");
         launcher = true;
         if (output.len == 0) {
             ns_str root = ns_build_output_root(in.scope, in.target_name);
@@ -7689,6 +7901,8 @@ void ns_exec_run(ns_str argument, i32 port, ns_bool port_set, ns_bool honor_link
     if (source.data == ns_null || source.len == 0)
         ns_exit(1, "ns", "empty file or folder %.*s.\n", filename.len, filename.data);
 
+    if (ns_require_native && (ns_cli_cpu || !honor_link || ns_cpu_image_is((const u8 *)source.data, (szt)source.len)))
+        ns_exit(1, "run", "--require-native requires a project exec target.\n");
     // A compiled ns_cpu image runs on its interpreter as it is.
     if (ns_cpu_image_is((const u8 *)source.data, (szt)source.len)) {
         ns_cpu_run_image((const u8 *)source.data, (szt)source.len);
@@ -7713,6 +7927,7 @@ void ns_exec_run(ns_str argument, i32 port, ns_bool port_set, ns_bool honor_link
     if (project) ns_profile_set_output_scope(scope);
 
     if (!project) {
+        if (ns_require_native) ns_exit(1, "run", "--require-native needs a project exec target.\n");
         if (ns_cli_cpu) {
             ns_exec_cpu_source(source, filename, ns_null);
             return;
@@ -7725,6 +7940,9 @@ void ns_exec_run(ns_str argument, i32 port, ns_bool port_set, ns_bool honor_link
     // An explicit path to a declared entry runs under that target's settings.
     if (target_name.len == 0) target_name = ns_manifest_target_for_entry(scope, filename);
     ns_manifest_selection selection = ns_manifest_select(scope, target_name);
+    if (ns_require_native && (selection.mode != NS_RUN_EXEC || !selection.link ||
+        ns_build_platform_is_foreign(selection.platform) || !ns_build_host_links_executable()))
+        ns_exit(1, "run", "--require-native needs a linkable host exec target.\n");
     if (getenv("NS_DEBUG_SESSION") && selection.mode == NS_RUN_WASM)
         ns_exit(1, "debug", "browser targets do not yet support Lens breakpoints.\n");
     ns_str target = selection.platform;
@@ -7811,6 +8029,7 @@ void ns_exec_run(ns_str argument, i32 port, ns_bool port_set, ns_bool honor_link
         // target instead, the same way `ns build` packages a launcher for one.
         if (ns_build_host_links_executable()) {
             ns_str executable = ns_linked_run_executable(filename, target_name);
+            if (ns_require_native) ns_info("run", "native executable %.*s\n", executable.len, executable.data);
             ns_exec_linked(executable);
             return;
         }
@@ -8724,6 +8943,7 @@ i32 main(i32 argc, i8** argv) {
     }
     ns_compile_option_t option = parse_options(argc, argv);
 
+    if (ns_require_native && !option.run) ns_exit(1, "usage", "--require-native is for ns run only.\n");
     if (option.show_help) {
         ns_help(); return 0;
     }
