@@ -1746,9 +1746,16 @@ static void mtl_v2_label_encoder(id<MTLCommandEncoder> encoder, const char *labe
     if (encoder && label && label[0]) encoder.label = [NSString stringWithUTF8String:label];
 }
 
+static NSUInteger mtl_v2_attachment_slice(gpu_texture_mtl *texture, i32 layer) {
+    if (!texture || texture->type != TEXTURE_ARRAY || texture->depth == 0) return 0;
+    if (layer <= 0) return 0;
+    NSUInteger idx = (NSUInteger)layer;
+    return idx < texture->depth ? idx : texture->depth - 1;
+}
+
 static void mtl_v2_pass_begin(const char *label,
                               u32 color0, u32 color1, u32 color2, u32 color3,
-                              u32 depth, u32 load_flags, gpu_color clear, f32 depth_clear) {
+                              u32 depth, i32 layer, u32 load_flags, gpu_color clear, f32 depth_clear) {
     mtl_v2_ensure_frame();
     if (_state.blit_encoder) mtl_v2_mem_copy_end();
     if (_state.cmd_buffer == nil || _state.cmd_encoder != nil) return;
@@ -1763,6 +1770,7 @@ static void mtl_v2_pass_begin(const char *label,
         if (!colors[i] || colors[i] >= _state.texture_count) continue;
         gpu_texture_mtl *texture = &_state.textures[colors[i]];
         desc.colorAttachments[i].texture = texture->texture;
+        desc.colorAttachments[i].slice = mtl_v2_attachment_slice(texture, layer);
         desc.colorAttachments[i].storeAction = texture->transient_render_target
                                                    ? MTLStoreActionDontCare
                                                    : MTLStoreActionStore;
@@ -1773,6 +1781,7 @@ static void mtl_v2_pass_begin(const char *label,
     if (depth && depth < _state.texture_count) {
         gpu_texture_mtl *texture = &_state.textures[depth];
         desc.depthAttachment.texture = texture->texture;
+        desc.depthAttachment.slice = mtl_v2_attachment_slice(texture, layer);
         desc.depthAttachment.storeAction = texture->transient_render_target
                                                ? MTLStoreActionDontCare
                                                : MTLStoreActionStore;

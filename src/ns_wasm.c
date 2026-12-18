@@ -2643,7 +2643,7 @@ static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
             "gpu_fx_supported|gpu_fx_create|gpu_fx_encode|gpu_fx_destroy|gpu_caps|gpu_storage_slot_count|gpu_malloc|gpu_free|gpu_write|gpu_read|gpu_frame_alloc|gpu_texture_create|gpu_texture_create_msaa|"
             "gpu_texture_upload|gpu_texture_destroy|gpu_sampler_create|gpu_sampler_destroy|"
             "gpu_shader_graphics_create|gpu_shader_compute_create|gpu_shader_destroy|gpu_state_create|gpu_state_stencil|"
-            "gpu_pass_begin|gpu_pass_begin_msaa|gpu_screen_pass_begin|gpu_screen_pass_begin_depth|gpu_pass_end|gpu_set_shader|gpu_set_state|gpu_set_stencil_ref|gpu_set_root|"
+            "gpu_pass_begin|gpu_pass_begin_layer|gpu_pass_begin_msaa|gpu_screen_pass_begin|gpu_screen_pass_begin_depth|gpu_pass_end|gpu_set_shader|gpu_set_state|gpu_set_stencil_ref|gpu_set_root|"
             "gpu_set_root_data|gpu_set_storage|gpu_set_storage_at|gpu_set_texture_table|gpu_draw_vertices|gpu_draw_indexed|gpu_draw_indirect|gpu_dispatch|"
             "gpu_dispatch_indirect|gpu_signal_after|gpu_wait_before|gpu_pixel_format_size|"
             "gpu_pixel_format_row_pitch|gpu_pixel_format_surface_pitch");

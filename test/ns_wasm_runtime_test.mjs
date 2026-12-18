@@ -41,7 +41,7 @@ const device = {
   limits: { maxStorageBuffersPerShaderStage: 8, maxBindingsPerBindGroup: 1000 },
   queue: { writeBuffer(...args) { writes.push(args); }, submit() {} },
   createBuffer(desc) { return { desc, size: desc.size, destroy() {} }; },
-  createTexture(desc) { return { desc, createView() { return { textureDesc: desc }; }, destroy() {} }; },
+  createTexture(desc) { return { desc, createView(viewDesc) { return { textureDesc: desc, viewDesc }; }, destroy() {} }; },
   createSampler(desc) { return { desc }; },
   createShaderModule(desc) { return { desc }; },
   createRenderPipeline(desc) { return { desc }; },
@@ -377,6 +377,36 @@ assert.equal(msaaPipeline.desc.multisample.count, 4);
 assert.equal(singlePipeline.desc.multisample, undefined);
 assert.notEqual(msaaPipeline, singlePipeline);
 runtime.gpu('gpu_pass_end', []);
+
+// GPU_TEXTURE_ARRAY depth/color attachments expose 2d-array default views for sampling
+// and 2d slice views for gpu_pass_begin_layer.
+const arrayDepth = runtime.gpu('gpu_texture_create', [32, 32, 3, 43, 5, 1, 3, runtime.writeString('csm array')]);
+const arrayDepthRec = runtime.texture(arrayDepth);
+assert.equal(arrayDepthRec.kind, 3);
+assert.deepEqual(runtime.textureDefaultView(arrayDepthRec).viewDesc, { dimension: '2d-array', baseArrayLayer: 0, arrayLayerCount: 3 });
+runtime.gpu('gpu_pass_begin_layer', [runtime.writeString('csm slice 2'), 0, 0, 0, 0, arrayDepth, 2, 0, 0, 0, 0, 0, 0]);
+const arrayPassDesc = renderPasses[renderPasses.length - 1];
+assert.deepEqual(arrayPassDesc.depthStencilAttachment.view.viewDesc, { dimension: '2d', baseArrayLayer: 2, arrayLayerCount: 1, baseMipLevel: 0, mipLevelCount: 1 });
+runtime.gpu('gpu_pass_end', []);
+
+const arraySampleFrag = runtime.writeString(`
+  @group(0) @binding(0) var ns_shadow_map: texture_depth_2d_array;
+  @group(0) @binding(1) var ns_shadow_sampler: sampler_comparison;
+  @group(0) @binding(3) var ns_texture_map: texture_2d_array<f32>;
+  @group(0) @binding(4) var ns_texture_sampler: sampler;
+  fn ns_texture_array_sample(coord: vec2<f32>, layer: i32) -> vec4<f32> {
+    return textureSampleLevel(ns_texture_map, ns_texture_sampler, coord, layer, 0.0);
+  }
+  @fragment fn fs() -> @location(0) vec4<f32> {
+    let s = textureSampleCompareLevel(ns_shadow_map, ns_shadow_sampler, vec2<f32>(0.5), 1, 0.5);
+    let c = ns_texture_array_sample(vec2<f32>(0.5), 0);
+    return vec4<f32>(c.rgb * s, 1.0);
+  }
+`);
+const arraySampleShader = runtime.gpu('gpu_shader_graphics_create', [vertexSource, arraySampleFrag, runtime.writeString('vs'), runtime.writeString('fs')]);
+assert.equal(runtime.get(arraySampleShader, 'shader').usesShadowMap, true);
+assert.equal(runtime.get(arraySampleShader, 'shader').usesTextureSampler, true);
+
 runtime.gpu('gpu_commit', []);
 const computeSource = runtime.writeString(`
   @compute @workgroup_size(1) fn other() {}

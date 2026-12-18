@@ -192,6 +192,9 @@ ref fn gpu_state_stencil(state: u32, compare: i32, pass_op: i32) u32
 // names the command encoder, so a Metal or RenderDoc frame capture reads as
 // the render graph. Required and non-empty, like the gpu_malloc name.
 ref fn gpu_pass_begin(label: str, color0: u32, color1: u32, color2: u32, color3: u32, depth: u32, load_flags: u32, r: f64, g: f64, b: f64, a: f64, depth_clear: f64)
+// Render pass targeting a specific array slice (`layer`) of any
+// GPU_TEXTURE_ARRAY color/depth attachment (2D attachments use slice 0).
+ref fn gpu_pass_begin_layer(label: str, color0: u32, color1: u32, color2: u32, color3: u32, depth: u32, layer: i32, load_flags: u32, r: f64, g: f64, b: f64, a: f64, depth_clear: f64)
 // Multisampled render pass: draws into transient `color_msaa` (and optional
 // transient `depth_msaa`, 0u = none) and hardware-resolves in-tile into
 // single-sample `color_resolve`. Multisampled attachments are discarded at

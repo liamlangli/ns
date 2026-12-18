@@ -147,6 +147,10 @@ void gpu_pass_begin(const char *label,
                     u32 color0, u32 color1, u32 color2, u32 color3,
                     u32 depth, u32 load_flags,
                     f64 r, f64 g, f64 b, f64 a, f64 depth_clear);
+void gpu_pass_begin_layer(const char *label,
+                          u32 color0, u32 color1, u32 color2, u32 color3,
+                          u32 depth, i32 layer, u32 load_flags,
+                          f64 r, f64 g, f64 b, f64 a, f64 depth_clear);
 // Multisampled pass that hardware-resolves in-tile into single-sample
 // `color_resolve` and discards multisampled attachments at pass end.
 void gpu_pass_begin_msaa(const char *label,
@@ -261,7 +265,7 @@ typedef struct gpu_v2_ops {
     // label is never NULL and never empty; the core substitutes a placeholder.
     void (*pass_begin)(const char *label,
                        u32 color0, u32 color1, u32 color2, u32 color3,
-                       u32 depth, u32 load_flags, gpu_color clear, f32 depth_clear);
+                       u32 depth, i32 layer, u32 load_flags, gpu_color clear, f32 depth_clear);
     void (*pass_begin_msaa)(const char *label,
                             u32 color_msaa, u32 color_resolve, u32 depth_msaa,
                             u32 load_flags, gpu_color clear, f32 depth_clear);

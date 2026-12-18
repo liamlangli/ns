@@ -74,6 +74,20 @@ static const char *ns_shader_test_src =
     "    let visibility = shader_sample_shadow(float3 { uv.x, uv.y, position.z })\n"
     "    return brighten(data.color, visibility)\n"
     "}\n"
+    "fn fs_shadow_array(data: FragmentInput) float4 {\n"
+    "    let uv = data.uv\n"
+    "    let position = data.position\n"
+    "    let visibility = shader_sample_shadow_array(float3 { uv.x, uv.y, position.z }, 1)\n"
+    "    return brighten(data.color, visibility)\n"
+    "}\n"
+    "fn fs_texture_array(data: FragmentInput) float4 {\n"
+    "    return shader_sample_texture_array(data.uv, 2)\n"
+    "}\n"
+    "fn fs_shadow_mixed(data: FragmentInput) float4 {\n"
+    "    let a = shader_sample_shadow(float3 { data.uv.x, data.uv.y, data.position.z })\n"
+    "    let b = shader_sample_shadow_array(float3 { data.uv.x, data.uv.y, data.position.z }, 0)\n"
+    "    return float4 { a, b, 0.0, 1.0 }\n"
+    "}\n"
     "fn vs_scene(data: VertexData) FragmentInput {\n"
     "    let normal = shader_transform_normal(data.position)\n"
     "    let shadow_position = shader_shadow_clip_position(data.position)\n"
@@ -1047,6 +1061,52 @@ int main() {
             "}\n";
         ns_expect(ns_shader_eval_bool(src),
                   "shader_group_binding_value_type accepts fp4 and CPU host executes shader_buffer_fp4 + fp4 casts.");
+    }
+
+    // --- Texture2DArray shadow and regular array sampling across all 4 targets ---
+    {
+        i32 fs_shadow_arr = ns_shader_test_fn(&vm, "fs_shadow_array");
+        i32 fs_tex_arr = ns_shader_test_fn(&vm, "fs_texture_array");
+        i32 fs_shadow_mix = ns_shader_test_fn(&vm, "fs_shadow_mixed");
+        ns_expect(fs_shadow_arr >= 0 && fs_tex_arr >= 0 && fs_shadow_mix >= 0, "texture2d_array test fns exist.");
+
+        ns_shader_target targets[4] = {NS_SHADER_MSL, NS_SHADER_GLSL_VULKAN, NS_SHADER_HLSL, NS_SHADER_WGSL};
+        const char *shadow_decls[4] = {
+            "depth2d_array<float> ns_shadow_map",
+            "sampler2DArrayShadow ns_shadow_map",
+            "Texture2DArray<float> ns_shadow_map",
+            "texture_depth_2d_array",
+        };
+        const char *tex_decls[4] = {
+            "texture2d_array<float> ns_texture_map",
+            "sampler2DArray ns_texture_map",
+            "Texture2DArray<float4> ns_texture_map",
+            "texture_2d_array<f32>",
+        };
+        for (i32 t = 0; t < 4; ++t) {
+            ns_return_str sr = ns_shader_transpile(&vm, &ctx, fs_shadow_arr, targets[t], NS_SHADER_STAGE_FRAGMENT);
+            ns_expect(!ns_return_is_error(sr) && ns_shader_test_has(sr.r, shadow_decls[t]) &&
+                          ns_shader_test_has(sr.r, "ns_shadow_array_compare"),
+                      "shader_sample_shadow_array transpiles across all 4 targets.");
+            if (targets[t] == NS_SHADER_WGSL && !ns_return_is_error(sr)) {
+                ns_expect(ns_shader_test_has(sr.r, "textureSampleCompareLevel"),
+                          "wgsl shadow array uses textureSampleCompareLevel.");
+            }
+            if (!ns_return_is_error(sr)) ns_array_free(sr.r.data);
+
+            ns_return_str tr = ns_shader_transpile(&vm, &ctx, fs_tex_arr, targets[t], NS_SHADER_STAGE_FRAGMENT);
+            ns_expect(!ns_return_is_error(tr) && ns_shader_test_has(tr.r, tex_decls[t]) &&
+                          ns_shader_test_has(tr.r, "ns_texture_array_sample"),
+                      "shader_sample_texture_array transpiles across all 4 targets.");
+            if (targets[t] == NS_SHADER_WGSL && !ns_return_is_error(tr)) {
+                ns_expect(ns_shader_test_has(tr.r, "textureSampleLevel"),
+                          "wgsl texture array uses textureSampleLevel.");
+            }
+            if (!ns_return_is_error(tr)) ns_array_free(tr.r.data);
+        }
+        ns_shader_expect_transpile_error(
+            ns_shader_transpile(&vm, &ctx, fs_shadow_mix, NS_SHADER_WGSL, NS_SHADER_STAGE_FRAGMENT),
+            "mixing shader_sample_shadow and shader_sample_shadow_array in one stage is rejected.");
     }
 
     return 0;

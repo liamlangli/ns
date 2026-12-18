@@ -66,6 +66,7 @@ typedef struct gpu_vk_buffer {
 typedef struct gpu_vk_texture {
     VkImage image;
     VkImageView view;
+    VkImageView *layer_views;
     VkDeviceMemory memory;
     VkImageLayout layout;
     VkFormat vk_format;
@@ -2048,6 +2049,12 @@ static void gpu_vk_texture_destroy(u32 tex) {
     gpu_vk_texture *texture = &_vk.textures[tex];
     if (!texture->image) return;
     vkDeviceWaitIdle(_vk.device);
+    if (texture->layer_views) {
+        for (i32 i = 0; i < texture->layers; i++) {
+            if (texture->layer_views[i]) vkDestroyImageView(_vk.device, texture->layer_views[i], NULL);
+        }
+        free(texture->layer_views);
+    }
     if (texture->view) vkDestroyImageView(_vk.device, texture->view, NULL);
     vkDestroyImage(_vk.device, texture->image, NULL);
     vkFreeMemory(_vk.device, texture->memory, NULL);
@@ -2220,11 +2227,39 @@ static VkAttachmentLoadOp gpu_vk_load_op(u32 load_flags, u32 shift) {
     }
 }
 
+static VkImageView gpu_vk_texture_layer_view(gpu_vk_texture *texture, i32 layer) {
+    if (!texture) return VK_NULL_HANDLE;
+    if (texture->kind != TEXTURE_ARRAY || texture->layers <= 1) return texture->view;
+    i32 idx = layer < 0 ? 0 : (layer >= texture->layers ? texture->layers - 1 : layer);
+    if (!texture->layer_views) {
+        texture->layer_views = (VkImageView *)calloc((size_t)texture->layers, sizeof(VkImageView));
+        if (!texture->layer_views) return texture->view;
+    }
+    if (texture->layer_views[idx]) return texture->layer_views[idx];
+    VkImageViewCreateInfo view = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = texture->image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = texture->vk_format,
+        .subresourceRange = {
+            .aspectMask = texture->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
+            .baseMipLevel = 0,
+            .levelCount = 1,
+            .baseArrayLayer = (u32)idx,
+            .layerCount = 1,
+        },
+    };
+    if (vkCreateImageView(_vk.device, &view, NULL, &texture->layer_views[idx]) != VK_SUCCESS) {
+        return texture->view;
+    }
+    return texture->layer_views[idx];
+}
+
 static void gpu_vk_pass_begin(const char *label,
                               u32 color0, u32 color1, u32 color2, u32 color3,
-                              u32 depth, u32 load_flags, gpu_color clear, f32 depth_clear) {
+                              u32 depth, i32 layer, u32 load_flags, gpu_color clear, f32 depth_clear) {
     if (!_vk.valid || !_vk.frame_active || !_vk.commands_active || _vk.pass_open) return;
-    if (gpu_vk_trace()) gpu_vk_trace_line("nsvk pass %s colors %u %u %u %u depth %u\n", label, color0, color1, color2, color3, depth);
+    if (gpu_vk_trace()) gpu_vk_trace_line("nsvk pass %s colors %u %u %u %u depth %u layer %d\n", label, color0, color1, color2, color3, depth, layer);
     u32 colors[4] = {color0, color1, color2, color3};
     VkRenderingAttachmentInfo attachments[4];
     memset(attachments, 0, sizeof(attachments));
@@ -2235,7 +2270,7 @@ static void gpu_vk_pass_begin(const char *label,
         if (!gpu_vk_texture_valid(colors[i])) continue;
         gpu_vk_texture *texture = &_vk.textures[colors[i]];
         gpu_vk_texture_transition(_vk.commands, texture, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        attachments[i].imageView = texture->view;
+        attachments[i].imageView = gpu_vk_texture_layer_view(texture, layer);
         attachments[i].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         attachments[i].loadOp = gpu_vk_load_op(load_flags, i * 2);
         attachments[i].storeOp = texture->transient ? VK_ATTACHMENT_STORE_OP_DONT_CARE
@@ -2258,7 +2293,7 @@ static void gpu_vk_pass_begin(const char *label,
         gpu_vk_texture *texture = &_vk.textures[depth];
         gpu_vk_texture_transition(_vk.commands, texture, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
         depth_attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        depth_attachment.imageView = texture->view;
+        depth_attachment.imageView = gpu_vk_texture_layer_view(texture, layer);
         depth_attachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
         depth_attachment.loadOp = gpu_vk_load_op(load_flags, GPU_PASS_DEPTH_SHIFT);
         depth_attachment.storeOp = texture->transient ? VK_ATTACHMENT_STORE_OP_DONT_CARE

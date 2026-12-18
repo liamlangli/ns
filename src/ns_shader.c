@@ -82,6 +82,8 @@ enum ns_shader_use {
     NS_SHADER_USE_FP4 = 1 << 18,
     NS_SHADER_USE_FP4_ENCODE = 1 << 19,
     NS_SHADER_USE_FP4_DECODE = 1 << 20,
+    NS_SHADER_USE_SHADOW_MAP_ARRAY = 1 << 21,
+    NS_SHADER_USE_TEXTURE_MAP_ARRAY = 1 << 22,
     NS_SHADER_USE_WORKGROUP = NS_SHADER_USE_LOCAL_ID | NS_SHADER_USE_WORKGROUP_ID |
                              NS_SHADER_USE_SHARED | NS_SHADER_USE_BARRIER,
 };
@@ -106,7 +108,9 @@ static const ns_shader_resource_binding ns_shader_resources[] = {
     {NS_SHADER_USE_READ_TEXTURE, "texture2d<float, access::read> ns_read_texture", ns_null, "ns_read_texture"},
     {NS_SHADER_USE_ROOT, "constant float4* ns_root", ns_null, "ns_root"},
     {NS_SHADER_USE_SHADOW_MAP, "depth2d<float> ns_shadow_map", ns_null, "ns_shadow_map"},
+    {NS_SHADER_USE_SHADOW_MAP_ARRAY, "depth2d_array<float> ns_shadow_map", ns_null, "ns_shadow_map"},
     {NS_SHADER_USE_TEXTURE_MAP, "texture2d<float> ns_texture_map", ns_null, "ns_texture_map"},
+    {NS_SHADER_USE_TEXTURE_MAP_ARRAY, "texture2d_array<float> ns_texture_map", ns_null, "ns_texture_map"},
     {NS_SHADER_USE_MASK_MAP, "texture2d<float> ns_mask_map", ns_null, "ns_mask_map"},
     {NS_SHADER_USE_SCENE_UNIFORMS, "constant ns_scene_uniforms& ns_uniforms", ns_null, "ns_uniforms"},
 };
@@ -143,7 +147,9 @@ typedef struct ns_shader_emit {
     ns_str *assigned_names;
     ns_bool collecting_assignments;
     ns_bool uses_shadow_map;
+    ns_bool uses_shadow_map_array;
     ns_bool uses_texture_map;
+    ns_bool uses_texture_map_array;
     ns_bool uses_mask_map;
     ns_bool uses_scene_uniforms;
     u32 compute_use;
@@ -520,8 +526,10 @@ static const ns_shader_builtin ns_shader_builtins[] = {
     {"ddx", "dfdx", "dFdx", "ddx", false},         {"ddy", "dfdy", "dFdy", "ddy", false},
     {"shader_discard", "discard_fragment", "discard", "discard", false},
     {"shader_sample_shadow", "ns_shadow_compare", "ns_shadow_compare", "ns_shadow_compare", true},
+    {"shader_sample_shadow_array", "ns_shadow_array_compare", "ns_shadow_array_compare", "ns_shadow_array_compare", true},
     {"shader_sample_texture", "ns_texture_sample", "ns_texture_sample", "ns_texture_sample", false},
     {"shader_sample_texture_nearest", "ns_texture_sample_nearest", "ns_texture_sample_nearest", "ns_texture_sample_nearest", false},
+    {"shader_sample_texture_array", "ns_texture_array_sample", "ns_texture_array_sample", "ns_texture_array_sample", false},
     {"shader_sample_mask", "ns_mask_sample", "ns_mask_sample", "ns_mask_sample", false},
     {"shader_transform_position", "ns_transform_position", "ns_transform_position", "ns_transform_position", false},
     {"shader_transform_normal", "ns_transform_normal", "ns_transform_normal", "ns_transform_normal", false},
@@ -888,7 +896,9 @@ static u32 ns_shader_use_mask(ns_shader_emit *e) {
     if (e->uses_read_texture) mask |= NS_SHADER_USE_READ_TEXTURE;
     if (e->uses_root) mask |= NS_SHADER_USE_ROOT;
     if (e->uses_shadow_map) mask |= NS_SHADER_USE_SHADOW_MAP;
+    if (e->uses_shadow_map_array) mask |= NS_SHADER_USE_SHADOW_MAP_ARRAY;
     if (e->uses_texture_map) mask |= NS_SHADER_USE_TEXTURE_MAP;
+    if (e->uses_texture_map_array) mask |= NS_SHADER_USE_TEXTURE_MAP_ARRAY;
     if (e->uses_mask_map) mask |= NS_SHADER_USE_MASK_MAP;
     if (e->uses_scene_uniforms) mask |= NS_SHADER_USE_SCENE_UNIFORMS;
     if (ns_array_length(e->storage_buffers) != 0) mask |= NS_SHADER_USE_STORAGE_BUFFER;
@@ -906,7 +916,9 @@ static void ns_shader_set_use_mask(ns_shader_emit *e, u32 mask) {
     e->uses_read_texture = (mask & NS_SHADER_USE_READ_TEXTURE) != 0;
     e->uses_root = (mask & NS_SHADER_USE_ROOT) != 0;
     e->uses_shadow_map = (mask & NS_SHADER_USE_SHADOW_MAP) != 0;
+    e->uses_shadow_map_array = (mask & NS_SHADER_USE_SHADOW_MAP_ARRAY) != 0;
     e->uses_texture_map = (mask & NS_SHADER_USE_TEXTURE_MAP) != 0;
+    e->uses_texture_map_array = (mask & NS_SHADER_USE_TEXTURE_MAP_ARRAY) != 0;
     e->uses_mask_map = (mask & NS_SHADER_USE_MASK_MAP) != 0;
     e->uses_scene_uniforms = (mask & NS_SHADER_USE_SCENE_UNIFORMS) != 0;
 }
@@ -1042,9 +1054,17 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
                 e->uses_shadow_map = true;
             }
             if (callee->type == NS_AST_PRIMARY_EXPR &&
+                ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_shadow_array"))) {
+                e->uses_shadow_map_array = true;
+            }
+            if (callee->type == NS_AST_PRIMARY_EXPR &&
                 (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_texture")) ||
                  ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_texture_nearest")))) {
                 e->uses_texture_map = true;
+            }
+            if (callee->type == NS_AST_PRIMARY_EXPR &&
+                ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_texture_array"))) {
+                e->uses_texture_map_array = true;
             }
             if (callee->type == NS_AST_PRIMARY_EXPR &&
                 ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_mask"))) {
@@ -1582,6 +1602,8 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
             ns_bool receives_shadow = ns_str_equals(name, ns_str_cstr("shader_scene_receives_shadow"));
             ns_bool sample_texture = ns_str_equals(name, ns_str_cstr("shader_sample_texture"));
             ns_bool sample_texture_nearest = ns_str_equals(name, ns_str_cstr("shader_sample_texture_nearest"));
+            ns_bool sample_texture_array = ns_str_equals(name, ns_str_cstr("shader_sample_texture_array"));
+            ns_bool sample_shadow_array = ns_str_equals(name, ns_str_cstr("shader_sample_shadow_array"));
             ns_bool sample_mask = ns_str_equals(name, ns_str_cstr("shader_sample_mask"));
             ns_bool discard = ns_str_equals(name, ns_str_cstr("shader_discard"));
             ns_bool global_x = ns_str_equals(name, ns_str_cstr("shader_global_id_x"));
@@ -1823,6 +1845,28 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
                 if (n->call_expr.arg_count != 1) return ns_return_error(void, loc, NS_ERR_EVAL, "shader: shader_sample_texture_nearest expects one float2 argument.");
                 ns_shader_cstr(dst, e->target == NS_SHADER_MSL ? "ns_texture_sample_nearest(ns_texture_map, " : "ns_texture_sample_nearest(");
                 ns_shader_try(ns_shader_emit_expr(e, n->next, dst));
+                ns_shader_cstr(dst, ")");
+                return ns_return_ok_void;
+            }
+            if (sample_texture_array) {
+                if (n->call_expr.arg_count != 2) return ns_return_error(void, loc, NS_ERR_EVAL, "shader: shader_sample_texture_array expects (float2, i32).");
+                i32 arg0 = n->next;
+                i32 arg1 = e->ctx->nodes[arg0].next;
+                ns_shader_cstr(dst, e->target == NS_SHADER_MSL ? "ns_texture_array_sample(ns_texture_map, " : "ns_texture_array_sample(");
+                ns_shader_try(ns_shader_emit_delimited_expr(e, arg0, dst));
+                ns_shader_cstr(dst, ", ");
+                ns_shader_try(ns_shader_emit_delimited_expr(e, arg1, dst));
+                ns_shader_cstr(dst, ")");
+                return ns_return_ok_void;
+            }
+            if (sample_shadow_array) {
+                if (n->call_expr.arg_count != 2) return ns_return_error(void, loc, NS_ERR_EVAL, "shader: shader_sample_shadow_array expects (float3, i32).");
+                i32 arg0 = n->next;
+                i32 arg1 = e->ctx->nodes[arg0].next;
+                ns_shader_cstr(dst, e->target == NS_SHADER_MSL ? "ns_shadow_array_compare(ns_shadow_map, " : "ns_shadow_array_compare(");
+                ns_shader_try(ns_shader_emit_delimited_expr(e, arg0, dst));
+                ns_shader_cstr(dst, ", ");
+                ns_shader_try(ns_shader_emit_delimited_expr(e, arg1, dst));
                 ns_shader_cstr(dst, ")");
                 return ns_return_ok_void;
             }
@@ -2555,8 +2599,14 @@ static ns_return_void ns_shader_emit_fn_body(ns_shader_emit *e, i32 fn_index, ns
     if (e->target == NS_SHADER_MSL && stage == NS_SHADER_STAGE_FRAGMENT && e->uses_shadow_map) {
         ns_shader_cstr(&e->out, ", depth2d<float> ns_shadow_map [[texture(0)]]");
     }
+    if (e->target == NS_SHADER_MSL && stage == NS_SHADER_STAGE_FRAGMENT && e->uses_shadow_map_array) {
+        ns_shader_cstr(&e->out, ", depth2d_array<float> ns_shadow_map [[texture(0)]]");
+    }
     if (e->target == NS_SHADER_MSL && stage == NS_SHADER_STAGE_FRAGMENT && e->uses_texture_map) {
         ns_shader_cstr(&e->out, ", texture2d<float> ns_texture_map [[texture(1)]]");
+    }
+    if (e->target == NS_SHADER_MSL && stage == NS_SHADER_STAGE_FRAGMENT && e->uses_texture_map_array) {
+        ns_shader_cstr(&e->out, ", texture2d_array<float> ns_texture_map [[texture(1)]]");
     }
     if (e->target == NS_SHADER_MSL && stage == NS_SHADER_STAGE_FRAGMENT && e->uses_mask_map) {
         ns_shader_cstr(&e->out, ", texture2d<float> ns_mask_map [[texture(2)]]");
@@ -3263,6 +3313,16 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
     }
     ns_return_void checked = ns_shader_check_barriers(&e);
     if (ns_return_is_error(checked)) ns_shader_fail(checked);
+    if (e.uses_shadow_map && e.uses_shadow_map_array) {
+        ns_return_void r = ns_return_error(void, ns_code_loc_nil, NS_ERR_EVAL,
+                                           "shader: cannot mix shader_sample_shadow and shader_sample_shadow_array in one stage.");
+        ns_shader_fail(r);
+    }
+    if (e.uses_texture_map && e.uses_texture_map_array) {
+        ns_return_void r = ns_return_error(void, ns_code_loc_nil, NS_ERR_EVAL,
+                                           "shader: cannot mix shader_sample_texture and shader_sample_texture_array in one stage.");
+        ns_shader_fail(r);
+    }
 
     // header
     ns_shader_cstr(&e.out, "// generated by ns_shader (");
@@ -3454,6 +3514,50 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
             "    return select(1.0, vis, in_bounds);\n"
             "}\n\n");
     }
+    if (e.uses_shadow_map_array && target == NS_SHADER_MSL) {
+        ns_shader_cstr(&e.out,
+            "inline float ns_shadow_array_compare(depth2d_array<float> map, float3 coord, int layer) {\n"
+            "    if (coord.x <= 0.0 || coord.x >= 1.0 || coord.y <= 0.0 || coord.y >= 1.0 || coord.z <= 0.0 || coord.z >= 1.0) return 1.0;\n"
+            "    int max_layer = max(int(map.get_array_size()) - 1, 0);\n"
+            "    int idx = clamp(layer, 0, max_layer);\n"
+            "    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, compare_func::greater_equal);\n"
+            "    return map.sample_compare(s, coord.xy, uint(idx), coord.z);\n"
+            "}\n\n");
+    }
+    if (e.uses_shadow_map_array && target == NS_SHADER_GLSL_VULKAN) {
+        ns_shader_cstr(&e.out,
+            "layout(set = 0, binding = 0) uniform sampler2DArrayShadow ns_shadow_map;\n"
+            "float ns_shadow_array_compare(vec3 coord, int layer) {\n"
+            "    if (coord.x <= 0.0 || coord.x >= 1.0 || coord.y <= 0.0 || coord.y >= 1.0 || coord.z <= 0.0 || coord.z >= 1.0) return 1.0;\n"
+            "    int max_layer = max(textureSize(ns_shadow_map, 0).z - 1, 0);\n"
+            "    int idx = clamp(layer, 0, max_layer);\n"
+            "    return texture(ns_shadow_map, vec4(coord.xy, float(idx), coord.z));\n"
+            "}\n\n");
+    }
+    if (e.uses_shadow_map_array && target == NS_SHADER_HLSL) {
+        ns_shader_cstr(&e.out,
+            "Texture2DArray<float> ns_shadow_map : register(t0);\n"
+            "SamplerComparisonState ns_shadow_sampler : register(s0);\n"
+            "float ns_shadow_array_compare(float3 coord, int layer) {\n"
+            "    if (coord.x <= 0.0 || coord.x >= 1.0 || coord.y <= 0.0 || coord.y >= 1.0 || coord.z <= 0.0 || coord.z >= 1.0) return 1.0;\n"
+            "    uint w, h, layers; ns_shadow_map.GetDimensions(w, h, layers);\n"
+            "    int idx = clamp(layer, 0, max((int)layers - 1, 0));\n"
+            "    return ns_shadow_map.SampleCmpLevelZero(ns_shadow_sampler, float3(coord.xy, (float)idx), coord.z);\n"
+            "}\n\n");
+    }
+    if (e.uses_shadow_map_array && target == NS_SHADER_WGSL) {
+        ns_shader_cstr(&e.out,
+            "@group(0) @binding(0) var ns_shadow_map: texture_depth_2d_array;\n"
+            "@group(0) @binding(1) var ns_shadow_sampler: sampler_comparison;\n"
+            "fn ns_shadow_array_compare(coord: vec3<f32>, layer: i32) -> f32 {\n"
+            "    let in_bounds = coord.x > 0.0 && coord.x < 1.0 && coord.y > 0.0 && coord.y < 1.0 && coord.z > 0.0 && coord.z < 1.0;\n"
+            "    let clamped = clamp(coord, vec3<f32>(0.0), vec3<f32>(1.0));\n"
+            "    let max_layer = max(i32(textureNumLayers(ns_shadow_map)) - 1, 0);\n"
+            "    let idx = clamp(layer, 0, max_layer);\n"
+            "    let vis = textureSampleCompareLevel(ns_shadow_map, ns_shadow_sampler, clamped.xy, idx, clamped.z);\n"
+            "    return select(1.0, vis, in_bounds);\n"
+            "}\n\n");
+    }
     if (e.uses_texture_map && target == NS_SHADER_MSL) {
         ns_shader_cstr(&e.out,
             "inline float4 ns_texture_sample(texture2d<float> map, float2 coord) {\n"
@@ -3510,6 +3614,44 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
             "    let bounded = clamp(coord, vec2<f32>(0.0), vec2<f32>(1.0));\n"
             "    let pixel = min(vec2<i32>(bounded * vec2<f32>(size)), size - vec2<i32>(1));\n"
             "    return textureLoad(ns_texture_map, pixel, 0);\n"
+            "}\n\n");
+    }
+    if (e.uses_texture_map_array && target == NS_SHADER_MSL) {
+        ns_shader_cstr(&e.out,
+            "inline float4 ns_texture_array_sample(texture2d_array<float> map, float2 coord, int layer) {\n"
+            "    int max_layer = max(int(map.get_array_size()) - 1, 0);\n"
+            "    int idx = clamp(layer, 0, max_layer);\n"
+            "    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+            "    return map.sample(s, coord, uint(idx));\n"
+            "}\n\n");
+    }
+    if (e.uses_texture_map_array && target == NS_SHADER_GLSL_VULKAN) {
+        ns_shader_cstr(&e.out,
+            "layout(set = 0, binding = 1) uniform sampler2DArray ns_texture_map;\n"
+            "vec4 ns_texture_array_sample(vec2 coord, int layer) {\n"
+            "    int max_layer = max(textureSize(ns_texture_map, 0).z - 1, 0);\n"
+            "    int idx = clamp(layer, 0, max_layer);\n"
+            "    return texture(ns_texture_map, vec3(coord, float(idx)));\n"
+            "}\n\n");
+    }
+    if (e.uses_texture_map_array && target == NS_SHADER_HLSL) {
+        ns_shader_cstr(&e.out,
+            "Texture2DArray<float4> ns_texture_map : register(t1);\n"
+            "float4 ns_texture_array_sample(float2 coord, int layer) {\n"
+            "    uint w, h, layers; ns_texture_map.GetDimensions(w, h, layers);\n"
+            "    int idx = clamp(layer, 0, max((int)layers - 1, 0));\n"
+            "    float2 texel = saturate(coord) * float2(w, h);\n"
+            "    return ns_texture_map.Load(int4(min(int2(texel), int2(w - 1, h - 1)), idx, 0));\n"
+            "}\n\n");
+    }
+    if (e.uses_texture_map_array && target == NS_SHADER_WGSL) {
+        ns_shader_cstr(&e.out,
+            "@group(0) @binding(3) var ns_texture_map: texture_2d_array<f32>;\n"
+            "@group(0) @binding(4) var ns_texture_sampler: sampler;\n"
+            "fn ns_texture_array_sample(coord: vec2<f32>, layer: i32) -> vec4<f32> {\n"
+            "    let max_layer = max(i32(textureNumLayers(ns_texture_map)) - 1, 0);\n"
+            "    let idx = clamp(layer, 0, max_layer);\n"
+            "    return textureSampleLevel(ns_texture_map, ns_texture_sampler, coord, idx, 0.0);\n"
             "}\n\n");
     }
     if (e.uses_mask_map && target == NS_SHADER_MSL) {
