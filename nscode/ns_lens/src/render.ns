@@ -422,7 +422,7 @@ fn draw_leaf_code(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, h: f6
     let max_scroll = scroll_max((clamp_i(total, 0, rows) as f64) * line_h + 40.0 * g_code_zoom_y, clip_bottom - clip_top)
     if editable {
         if hit(v, x, clip_top, w, clip_bottom - clip_top) || g_code_drag {
-            process_code_mouse(v, x, body_y, w, body_h, line_h, char_w, rows, col_w)
+            process_code_mouse(r, v, x, body_y, w, body_h, line_h, char_w, rows, col_w)
         }
         process_code_keys(v)
         lens_git_tick(lens_camera_moving(v))
@@ -465,16 +465,30 @@ fn draw_leaf_code(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, h: f6
     ui_pop_clip(r)
 }
 
+// Document columns are UTF-8 byte offsets. Measure only the visible
+// segment, using the same fallback glyph advances as the retained batch.
+fn code_offset_x(r: ref ui_renderer, li: i32, first: i32, col: i32, char_w: f64) f64 {
+    let start = line_start(li)
+    let m = line_len(start)
+    let a = lens_char_start(g_doc, start, m, first)
+    if col <= a { return 0.0 }
+    let end = clamp_i(col, a, m)
+    let width = ui_text_width(r, substr(g_doc, start + a, end - a), code_font_px(), CODE_FONT())
+    // A selected newline occupies one extra cell.
+    return width + ((col - end) as f64) * char_w
+}
+
 fn draw_code_caret(r: ref ui_renderer, x: f64, body_y: f64, line_h: f64, char_w: f64, rows: i32) {
     let col_w = code_column_w(1.0)
     let gutter_w = code_gutter_w()
     let cursor_visual = code_caret_row()
     let segment = cursor_visual - g_lens_wrap_first[g_lens_diff_source[cur_line()]]
     let cursor_col_x = x + ((cursor_visual / rows) as f64) * col_w
-    let cursor_x = cursor_col_x + gutter_w + code_text_inset() + ((cur_col() - segment * code_wrap()) as f64) * char_w
+    let cursor_x = cursor_col_x + gutter_w + code_text_inset() + code_offset_x(r, cur_line(), segment * code_wrap(), cur_col(), char_w)
     let cursor_top = body_y + code_top_pad() + ((cursor_visual % rows) as f64) * line_h - g_code_scroll
     let inset = 2.0 * g_code_zoom_y
-    ui_fill_rect(r, cursor_x, cursor_top + inset, clamp(2.0 * g_code_zoom, 1.0, 4.0), line_h - inset * 2.0, col_editor_cursor(), 0.0)
+    let stroke = clamp(g_code_zoom, 1.0, 2.0)
+    ui_fill_rect(r, cursor_x - stroke * 0.5, cursor_top + inset, stroke, line_h - inset * 2.0, col_editor_cursor(), 0.0)
 }
 
 // One display row: a whole line, or one wrapped part of it. Byte c of a line
@@ -493,6 +507,13 @@ fn draw_code_row(r: ref ui_renderer, visual: i32, col_x: f64, col_w: f64, text_x
         limit = first + wrap
     }
     let i = g_lens_diff_rows[row]
+    if first > 0 || limit < 2000000000 {
+        let source = lens_diff_visual_text(row)
+        first = lens_char_start(source, 0, source.len, first)
+        if limit < 2000000000 {
+            limit = lens_char_start(source, 0, source.len, limit)
+        }
+    }
     if i < 0 {
         let deleted = -1 - i
         ui_fill_rect(r, col_x, row_top, col_w, line_h, ui_pack_color("#4b1e1e"), 0.0)
@@ -527,7 +548,9 @@ fn draw_code_row(r: ref ui_renderer, visual: i32, col_x: f64, col_w: f64, text_x
                 ee = limit
             }
             if ee > ss {
-                ui_fill_rect(r, text_x + ((ss - first) as f64) * char_w, row_top, ((ee - ss) as f64) * char_w, line_h, col_editor_sel(), 0.0)
+                let left = code_offset_x(r, i, first, ss, char_w)
+                let right = code_offset_x(r, i, first, ee, char_w)
+                ui_fill_rect(r, text_x + left, row_top, right - left, line_h, col_editor_sel(), 0.0)
             }
         }
     }
@@ -609,7 +632,7 @@ fn draw_code_line(r: ref ui_renderer, li: i32, text_x: f64, row_y: f64, char_w: 
                 if de > view_end {
                     de = view_end
                 }
-                let tx = text_x + ((ds - first_col) as f64) * char_w
+                let tx = text_x + code_offset_x(r, li, first_col, ds, char_w)
                 draw_code_text(r, tx, row_y, token_text_part(t, ds - ts, de - ds), code_font_px(), token_color(token_kind(t)), CODE_FONT())
             }
         }
@@ -879,13 +902,13 @@ fn key_edge(v: ref view, k: i32) bool {
     return false
 }
 
-fn process_code_mouse(v: ref view, x: f64, body_y: f64, w: f64, body_h: f64, line_h: f64, char_w: f64, rows: i32, col_w: f64) {
+fn process_code_mouse(r: ref ui_renderer, v: ref view, x: f64, body_y: f64, w: f64, body_h: f64, line_h: f64, char_w: f64, rows: i32, col_w: f64) {
     let column = mouse_column(x, col_w)
     let text_x = x + (column as f64) * col_w + code_gutter_w() + code_text_inset()
     if v.mouse_right_pressed {
         if hit(v, x, body_y, w, body_h) {
             lens_touch_tap_code()
-            let point = mouse_point(v, body_y, line_h, column, rows, text_x, char_w)
+            let point = mouse_point(r, body_y, line_h, column, rows, text_x, char_w)
             let li = point.line
             let col = point.col
             let now = os_time()
@@ -912,7 +935,7 @@ fn process_code_mouse(v: ref view, x: f64, body_y: f64, w: f64, body_h: f64, lin
     }
     if g_code_drag {
         if v.mouse_right_down {
-            let point = mouse_point(v, body_y, line_h, column, rows, text_x, char_w)
+            let point = mouse_point(r, body_y, line_h, column, rows, text_x, char_w)
             place_cursor(point.line, point.col, true)
         }
     }
@@ -921,7 +944,7 @@ fn process_code_mouse(v: ref view, x: f64, body_y: f64, w: f64, body_h: f64, lin
     }
 }
 
-fn mouse_col(v: ref view, text_x: f64, char_w: f64) i32 {
+fn mouse_col(text_x: f64, char_w: f64) i32 {
     let fx = (g_mouse_x - text_x) / char_w + 0.5
     if fx < 0.0 {
         return 0
@@ -944,7 +967,7 @@ struct code_point {
 
 // Source line and byte column under the pointer. Past the end of a wrapped
 // row the column stays on that row instead of running into the next one.
-fn mouse_point(v: ref view, body_y: f64, line_h: f64, column: i32, rows: i32, text_x: f64, char_w: f64) code_point {
+fn mouse_point(r: ref ui_renderer, body_y: f64, line_h: f64, column: i32, rows: i32, text_x: f64, char_w: f64) code_point {
     let fy = (g_mouse_y - body_y - code_top_pad() + g_code_scroll) / line_h
     let row: i32 = 0
     if fy > 0.0 {
@@ -953,11 +976,24 @@ fn mouse_point(v: ref view, body_y: f64, line_h: f64, column: i32, rows: i32, te
     let visual = clamp_i(column * rows + row, 0, clamp_i(g_lens_wrap_total - 1, 0, 2000000000))
     let diff = lens_wrap_find(visual)
     let wrap = code_wrap()
-    let x = mouse_col(v, text_x, char_w)
-    if visual + 1 < g_lens_wrap_first[diff + 1] {
-        x = clamp_i(x, 0, wrap - 1)
+    let li = lens_diff_source_row(diff)
+    let start = line_start(li)
+    let m = line_len(start)
+    let base = (visual - g_lens_wrap_first[diff]) * wrap
+    let first = lens_char_start(g_doc, start, m, base)
+    let end = lens_char_start(g_doc, start, m, base + wrap)
+    let x = mouse_col(text_x, char_w)
+    for j in first to end {
+        if lens_byte(g_doc, start + j) >= 128 {
+            let text = substr(g_doc, start + first, end - first)
+            x = ui_text_index_at_x(r, text, code_font_px(), CODE_FONT(), g_mouse_x - text_x)
+            break
+        }
     }
-    return code_point(lens_diff_source_row(diff), (visual - g_lens_wrap_first[diff]) * wrap + x)
+    if visual + 1 < g_lens_wrap_first[diff + 1] {
+        x = clamp_i(x, 0, clamp_i(editor_utf8_prev(start + end) - start - first, 0, wrap))
+    }
+    return code_point(li, first + x)
 }
 
 fn scroll_max(content_h: f64, body_h: f64) f64 {

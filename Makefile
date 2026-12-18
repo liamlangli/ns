@@ -601,8 +601,6 @@ install: all
 		lib/include/storage.h lib/include/storage.internal.h lib/include/compress.h lib/include/audio.h lib/include/camera.h \
 		lib/include/sono.h \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/include/
-	# UI atlases are installed once, under ref/assets. Xcode generation falls
-	# back to that directory; a second copy here was the 8 MiB PingFang atlas.
 	$(Q)cp third_party/zlib/LICENSE "$(NS_INSTALL_ROOT)"/share/licenses/zlib/LICENSE
 	$(Q)find $(NS_BINDIR) -maxdepth 1 -type f \( -name '*.a' -o -name '*.so' -o -name '*.dylib' -o -name '*.dll' \) -exec sh -c '\
 		for ns_lib_file do ns_lib_name=$$(basename "$$ns_lib_file"); \

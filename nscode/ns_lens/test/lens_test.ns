@@ -217,19 +217,22 @@ fn main() {
     g_lens_target_x = 0.0
     // Code selection uses the right button, leaving left drags for the camera.
     load_str("hello world")
+    gpu_request_device(pointer)
+    let pointer_renderer = ui_renderer_create(pointer)
     g_mouse_x = 72.0
     g_mouse_y = 5.0
-    process_code_mouse(pointer, 0.0, 0.0, 200.0, 100.0, 20.0, 8.0, 10, 200.0)
+    process_code_mouse(pointer_renderer, pointer, 0.0, 0.0, 200.0, 100.0, 20.0, 8.0, 10, 200.0)
     assert !g_code_drag
     pointer.mouse_pressed = false
     pointer.mouse_right_pressed = true
-    process_code_mouse(pointer, 0.0, 0.0, 200.0, 100.0, 20.0, 8.0, 10, 200.0)
+    process_code_mouse(pointer_renderer, pointer, 0.0, 0.0, 200.0, 100.0, 20.0, 8.0, 10, 200.0)
     assert g_code_drag
     pointer.mouse_right_pressed = false
     pointer.mouse_right_down = false
     pointer.mouse_right_released = true
-    process_code_mouse(pointer, 0.0, 0.0, 200.0, 100.0, 20.0, 8.0, 10, 200.0)
+    process_code_mouse(pointer_renderer, pointer, 0.0, 0.0, 200.0, 100.0, 20.0, 8.0, 10, 200.0)
     assert !g_code_drag
+    ui_renderer_destroy(pointer_renderer)
     // Code size follows the camera: halving the distance doubles the zoom.
     let far_leaf = lens_project_leaf(workspace_find("lens.ns"), 1280.0, 42.0, 680.0)
     g_lens_distance = g_lens_distance * 0.5
@@ -456,8 +459,19 @@ fn main() {
     assert g_lens_files[workspace_find("a.ns")] == 1
     assert g_lens_files[workspace_find("readme.md")] == 0
     assert g_lens_files[workspace_find("pic.png")] == 0
-    g_lens_view_mode = LENS_MODE_FULL
-    lens_rebuild()
+    g_lens_view_w = 1280.0
+    g_lens_body_h = 800.0
+    g_lens_target_distance = -1.0
+    outline_focus_file(workspace_find("a.ns"))
+    assert g_lens_selected_path == mode_root + "/a.ns"
+    assert g_lens_target_distance > 0.0
+    assert g_lens_view_mode == LENS_MODE_CODE
+    let picture = workspace_find("pic.png")
+    outline_focus_file(picture)
+    assert g_lens_selected == picture
+    assert g_lens_target_x == g_lens_x[picture] + g_lens_w[picture] * 0.5
+    assert g_lens_target_y == g_lens_y[picture] + g_lens_h[picture] * 0.5
+    assert g_lens_view_mode == LENS_MODE_FULL
     assert lens_file_count() == 3
     assert g_lens_files[workspace_find("readme.md")] == 1
     assert g_lens_files[workspace_find("pic.png")] == 2

@@ -348,6 +348,24 @@ fn outline_row_y(pos: i32) f64 {
     return outline_list_y() + (pos as f64) * OUTLINE_ROW_H - g_outline_scroll
 }
 
+fn outline_focus_file(index: i32) {
+    if g_lens_view_mode == LENS_MODE_HISTORY {
+        lens_set_mode(g_lens_history_return_mode)
+    }
+    if !lens_scope_contains(index) { lens_scope_clear() }
+    if !lens_entry_shown(index) { lens_set_mode(LENS_MODE_FULL) }
+    if g_lens_files[index] == 0 { return }
+    if g_lens_selected != index {
+        lens_leave_editing()
+        g_lens_reading = false
+    }
+    g_lens_selected = index
+    g_lens_selected_path = os_entry_path(index)
+    if g_lens_view_w > 0.0 && g_lens_body_h > 0.0 {
+        lens_focus_file(index, g_lens_view_w, g_lens_body_h)
+    }
+}
+
 fn outline_select(index: i32) {
     g_outline_selected = index
     if index >= 0 {
@@ -780,8 +798,9 @@ fn outline_mouse(v: ref view, w: f64, h: f64) {
                 let button_x = g_outline_x + 6.0 + indent
                 let hit_button = raw_hit(v, button_x, outline_row_y(pos) + 2.0, 16.0, 16.0)
                 outline_select(index)
-                if os_entry_is_dir(index) == 0 && !workspace_entry_editable(index) {
-                    lens_file_press(index)
+                if os_entry_is_dir(index) == 0 {
+                    if !workspace_entry_editable(index) { lens_file_press(index) }
+                    outline_focus_file(index)
                 } else if os_entry_is_dir(index) != 0 && hit_button {
                     outline_toggle_folder(index)
                 } else if os_entry_is_dir(index) != 0 {
