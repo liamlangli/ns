@@ -6283,6 +6283,39 @@ static ns_bool ns_upgrade_verify_sha256(const char *archive_path, const char *sh
     return true;
 }
 
+static ns_bool ns_upgrade_interactive(void) {
+    const char *term = getenv("TERM");
+    if (term && strcmp(term, "dumb") == 0) return false;
+#if defined(_WIN32)
+    DWORD mode;
+    return GetConsoleMode(GetStdHandle(STD_ERROR_HANDLE), &mode) != 0;
+#else
+    return isatty(STDERR_FILENO);
+#endif
+}
+
+// Count stages separately from the downloader's byte progress.
+static void ns_upgrade_step(i32 step, const char *label) {
+    if (!ns_upgrade_interactive()) {
+        ns_info("upgrade", "%s\n", label);
+        return;
+    }
+    fflush(stdout);
+    ns_bool color = getenv("NO_COLOR") == NULL;
+#if defined(_WIN32)
+    DWORD mode;
+    color = color && GetConsoleMode(GetStdHandle(STD_ERROR_HANDLE), &mode) && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+#endif
+    fprintf(stderr, "  %s", color ? "\033[1;36m" : "[");
+    const i32 stages = 6;
+    for (i32 i = 1; i <= stages; i++) {
+        if (color && i == step + 1) fputs("\033[2;37m", stderr);
+        fputs(color ? (i <= step ? "━━" : "──") : (i <= step ? "==" : "--"), stderr);
+    }
+    fprintf(stderr, "%s  %d/%d  %s\n", color ? "\033[0m" : "]", step, stages, label);
+    fflush(stderr);
+}
+
 #if defined(_WIN32)
 static ns_bool ns_upgrade_win_append_char(char *out, size_t cap, size_t *len, char c) {
     if (*len + 1 >= cap) return false;
@@ -6354,24 +6387,27 @@ static i32 ns_upgrade_win_run(char *cmdline, ns_bool quiet) {
 }
 
 static ns_bool ns_upgrade_download(const char *url, const char *dest, ns_bool show_progress) {
-    ns_unused(show_progress);
+    show_progress = show_progress && ns_upgrade_interactive();
     char cmd[32768];
     size_t len = 0;
     cmd[0] = '\0';
-    if (ns_upgrade_win_append_str(cmd, sizeof(cmd), &len, "curl.exe -fsSL --ssl-no-revoke --retry 3 ") &&
+    if (ns_upgrade_win_append_str(cmd, sizeof(cmd), &len, show_progress ?
+            "curl.exe -fL --progress-bar --ssl-no-revoke --retry 3 " :
+            "curl.exe -fsSL --ssl-no-revoke --retry 3 ") &&
         ns_upgrade_win_append_arg(cmd, sizeof(cmd), &len, url) &&
         ns_upgrade_win_append_str(cmd, sizeof(cmd), &len, " -o ") &&
         ns_upgrade_win_append_arg(cmd, sizeof(cmd), &len, dest)) {
-        if (ns_upgrade_win_run(cmd, true) == 0) return true;
+        if (ns_upgrade_win_run(cmd, !show_progress) == 0) return true;
     }
     _putenv_s("NS_UPGRADE_URL", url);
     _putenv_s("NS_UPGRADE_OUT", dest);
     char ps[4096];
     snprintf(ps, sizeof(ps),
              "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "
-             "\"$ProgressPreference = 'SilentlyContinue'; "
+             "\"$ProgressPreference = '%s'; "
              "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; "
-             "Invoke-WebRequest -UseBasicParsing $env:NS_UPGRADE_URL -OutFile $env:NS_UPGRADE_OUT\"");
+             "Invoke-WebRequest -UseBasicParsing $env:NS_UPGRADE_URL -OutFile $env:NS_UPGRADE_OUT\"",
+             show_progress ? "Continue" : "SilentlyContinue");
     return ns_upgrade_win_run(ps, false) == 0;
 }
 
@@ -6504,11 +6540,13 @@ static i32 ns_upgrade_exec(const char *const *argv, ns_bool quiet) {
 static ns_bool ns_upgrade_download(const char *url, const char *dest, ns_bool show_progress) {
     const char *curl_prog[] = {"curl", "-fL", "--retry", "3", "--progress-bar", "-o", dest, url, NULL};
     const char *curl_silent[] = {"curl", "-fsSL", "--retry", "3", "-o", dest, url, NULL};
-    i32 rc = ns_upgrade_exec((show_progress && isatty(STDERR_FILENO)) ? curl_prog : curl_silent, false);
+    show_progress = show_progress && ns_upgrade_interactive();
+    i32 rc = ns_upgrade_exec(show_progress ? curl_prog : curl_silent, false);
     if (rc == 0) return true;
     if (rc != 127) return false;
-    const char *wget_argv[] = {"wget", "-q", url, "-O", dest, NULL};
-    return ns_upgrade_exec(wget_argv, false) == 0;
+    const char *wget_prog[] = {"wget", "-O", dest, url, NULL};
+    const char *wget_silent[] = {"wget", "-q", "-O", dest, url, NULL};
+    return ns_upgrade_exec(show_progress ? wget_prog : wget_silent, false) == 0;
 }
 
 static ns_bool ns_upgrade_path_exists(const char *path) {
@@ -6572,6 +6610,7 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
     ns_remove_tree(work);
     ns_mkdir_p(work);
 
+    ns_upgrade_step(1, "Checking version");
     char target_version[256];
     target_version[0] = '\0';
     if (requested_version.data != ns_null && requested_version.len > 0) {
@@ -6647,7 +6686,9 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
     snprintf(sha_name, sizeof(sha_name), "%s.sha256", archive_name);
     ns_str sha_path = ns_path_join(work, ns_str_cstr(sha_name));
 
-    ns_info("upgrade", "downloading %s for %s\n", target_version, platform);
+    char download_label[384];
+    snprintf(download_label, sizeof(download_label), "Downloading %s for %s", target_version, platform);
+    ns_upgrade_step(2, download_label);
     if (!ns_upgrade_download(archive_url, archive_path.data, true)) {
         ns_str_free(installed_bin);
         ns_str_free(archive_path);
@@ -6657,6 +6698,7 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
         ns_str_free(root);
         ns_exit(1, "upgrade", "failed to download %s.\n", archive_url);
     }
+    ns_upgrade_step(3, "Verifying SHA-256");
     if (!ns_upgrade_download(sha_url, sha_path.data, false)) {
         ns_str_free(installed_bin);
         ns_str_free(archive_path);
@@ -6667,7 +6709,6 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
         ns_exit(1, "upgrade", "missing checksum %s.\n", sha_url);
     }
 
-    ns_info("upgrade", "verifying checksum\n");
     if (!ns_upgrade_verify_sha256(archive_path.data, sha_path.data)) {
         ns_str_free(installed_bin);
         ns_str_free(archive_path);
@@ -6680,7 +6721,7 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
 
     ns_str stage = ns_path_join(work, ns_str_cstr("stage"));
     ns_mkdir_p(stage);
-    ns_info("upgrade", "unpacking\n");
+    ns_upgrade_step(4, "Unpacking SDK");
 #if defined(_WIN32)
     ns_bool extracted = ns_upgrade_extract_zip(archive_path.data, stage.data);
     ns_str stage_bin = ns_path_join(stage, ns_str_cstr("bin\\ns.exe"));
@@ -6704,6 +6745,7 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
         ns_exit(1, "upgrade", "archive %s is invalid or missing bin/ns.\n", archive_name);
     }
 
+    ns_upgrade_step(5, "Installing SDK");
 #if defined(_WIN32)
     ns_upgrade_win_sweep_trash(root);
     char trash_name[64];
@@ -6745,6 +6787,7 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
     }
     ns_str_free(trash);
 
+    ns_upgrade_step(6, "Checking installation");
     char ver_cmd[4096];
     size_t vlen = 0;
     ver_cmd[0] = '\0';
@@ -6819,6 +6862,7 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force) {
     ns_str_free(stage);
     ns_remove_tree(work);
 
+    ns_upgrade_step(6, "Checking installation");
     const char *ver_argv[] = {installed_bin.data, "--version", NULL};
     ns_bool verified = ns_upgrade_exec(ver_argv, true) == 0;
 #endif
