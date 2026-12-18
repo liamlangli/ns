@@ -288,6 +288,9 @@ pack_one() {
         ;;
     esac
     (cd "$out/$version" && shasum -a 256 "$archive" >"$archive.sha256")
+    if [ "$archive" = ns-core-windows-x86_64.zip ]; then
+        python3 "$repo/scripts/release/windows_sdk.py" --verify "$out/$version/$archive"
+    fi
     echo "release: packaged $out/$version/$archive"
     if [ "$dry_run" = 0 ]; then
         scp -q $ssh_opts "$out/$version/$archive" "$out/$version/$archive.sha256" "$host:$dir/$version/"

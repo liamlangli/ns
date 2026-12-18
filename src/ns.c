@@ -7412,6 +7412,12 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
     ns_str_free(trash);
 
     ns_upgrade_step(6, "Checking installation");
+    ns_str win_crt = ns_path_join(root, ns_str_cstr("lib\\win64\\crt2.o"));
+    ns_str old_tools = ns_path_join(root, ns_str_cstr("share\\llvm"));
+    if (ns_file_exists(win_crt) && GetFileAttributesA(old_tools.data) != INVALID_FILE_ATTRIBUTES)
+        ns_exit(1, "upgrade", "obsolete share/llvm remains after SDK replacement.\n");
+    ns_str_free(win_crt);
+    ns_str_free(old_tools);
     char ver_cmd[4096];
     size_t vlen = 0;
     ver_cmd[0] = '\0';

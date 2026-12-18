@@ -23,10 +23,8 @@ linux)
 windows)
     make -j"$jobs" OS=Windows NS_DEBUG=0 NS_VERSION="${NS_VERSION:-}" install NS_HOME=/work/home
     root=/work/home/.ns
-    # Keep the Windows driver, assembler, linker and x64 libraries in a
-    # directory managed by both the PowerShell installer and ns upgrade.
-    python3 -c 'from scripts.release.windows_sdk import stage, Path
-stage(Path("/work/llvm-mingw-20241217-ucrt-x86_64.zip"), Path("/work/home/.ns/share/llvm"), driver=False)'
+    # Only precompiled CRT support and import archives enter the SDK.
+    python3 scripts/release/windows_sdk.py --stage /work/llvm-mingw-20241217-ucrt-x86_64.zip "$root/lib/win64"
     # Smoke test the result the way a user would start it, without the
     # builder's /ucrt64 on the DLL search path.
     export WINEPATH=
@@ -36,6 +34,7 @@ stage(Path("/work/llvm-mingw-20241217-ucrt-x86_64.zip"), Path("/work/home/.ns/sh
     wineserver -p=30 >/dev/null 2>&1 || true
     # Minimal Wine prefixes can lack the WIC factory registration.
     wine regsvr32 /s windowscodecs.dll
+    python3 /work/src/test/ns_windows_native_test.py "$root"
     mkdir -p native/src
     printf '%s\n' 'name = "probe"' 'type = "cli"' 'source = "src"' 'entry = "main.ns"' 'target = "exec"' >native/ns.mod
     printf '%s\n' 'use std' 'fn main() i32 {' '    print("native probe")' '    return 37' '}' >native/src/main.ns

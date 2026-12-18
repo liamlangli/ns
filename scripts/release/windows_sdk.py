@@ -47,20 +47,18 @@ def audit(path):
             print(item.compress_size, item.file_size, name, *deps)
 
 
-if __name__ == '__main__':
-    audit(Path(sys.argv[1]))
-
-
-def stage(archive, dest, driver=True):
+def stage(archive, dest, mode="native"):
     """Select the pinned x64 driver defaults plus ns_win_link's explicit inputs."""
     libraries = """mingw32 unwind moldname mingwex msvcrt advapi32 shell32 user32 kernel32
         d3d12 dxgi dxguid d3dcompiler xinput1_4 gdi32 windowscodecs ole32 uuid comdlg32 ws2_32"""
     lib = 'x86_64-w64-mingw32/lib/'
     pending = [lib + 'lib' + name + '.a' for name in libraries.split()]
-    pending += [lib + name for name in ('crt2.o', 'crtbegin.o', 'crtend.o')]
-    pending += ['LICENSE.TXT', 'bin/ld.lld.exe',
+    pending.append(lib + 'crt2.o')
+    pending += ['LICENSE.TXT',
                 'lib/clang/19/lib/windows/libclang_rt.builtins-x86_64.a']
-    if driver:
+    if mode in ('lld', 'clang'):
+        pending += ['bin/ld.lld.exe', lib + 'crtbegin.o', lib + 'crtend.o']
+    if mode == 'clang':
         # The wrapper starts clang-19 as a child, outside the PE import graph.
         pending += ['bin/clang.exe', 'bin/clang-19.exe', 'bin/x86_64-w64-mingw32-clang.exe',
                     'bin/x86_64-w64-windows-gnu.cfg', 'bin/mingw32-common.cfg']
@@ -81,6 +79,45 @@ def stage(archive, dest, driver=True):
                         pending.append('bin/' + dll)
                     elif dll.startswith('lib'):
                         raise ValueError(f'missing dependency of {key}: {dll}')
-            out = dest / item.split('/', 1)[1]
+            out = dest / (Path(item).name if mode == 'native' else item.split('/', 1)[1])
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(data)
+
+
+def verify(path):
+    digest = Path(str(path) + '.sha256').read_text().split()[0]
+    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        raise ValueError('Windows SDK digest mismatch')
+    system = set('''advapi32 bcrypt comdlg32 crypt32 d3d12 d3dcompiler_47 dxgi gdi32
+        kernel32 ntdll ole32 shell32 user32 ws2_32 xinput1_4'''.split())
+    with ZipFile(path) as sdk:
+        size = sum(i.file_size for i in sdk.infolist())
+        print('Windows SDK bytes', path.stat().st_size, 'unpacked', size)
+        if path.stat().st_size > 20_000_000 or size > 40_000_000:
+            raise ValueError('Windows SDK exceeds size budget')
+        files = {p.lower(): p for p in sdk.namelist()}
+        for name in ('bin/ns.exe', 'lib/win64/crt2.o', 'lib/win64/license.txt', 'lib/ns_native_rt.o'):
+            if name not in files:
+                raise ValueError('missing ' + name)
+        for name, item in files.items():
+            if name.startswith('share/llvm/') or (name.endswith('.exe') and name != 'bin/ns.exe'):
+                raise ValueError('unexpected toolchain or executable ' + name)
+            if not name.endswith(('.exe', '.dll')):
+                continue
+            if 'llvm' in name or 'clang' in name:
+                raise ValueError('compiler library ' + name)
+            for dep in imports(sdk.read(item)):
+                if dep.startswith('api-ms-win-') or dep.removesuffix('.dll') in system:
+                    continue
+                if 'bin/' + dep in files or (name.startswith('lib/') and 'lib/' + dep in files):
+                    continue
+                raise ValueError(f'{name}: missing {dep}')
+
+
+if __name__ == '__main__':
+    if sys.argv[1] == '--verify':
+        verify(Path(sys.argv[2]))
+    elif sys.argv[1] == '--stage':
+        stage(Path(sys.argv[2]), Path(sys.argv[3]), *sys.argv[4:])
+    else:
+        audit(Path(sys.argv[1]))

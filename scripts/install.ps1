@@ -202,6 +202,9 @@
 
     $bin = Join-Path $root 'bin'
     if ($onWindows) {
+        if ((Test-Path (Join-Path $root 'lib/win64/crt2.o')) -and (Test-Path (Join-Path $root 'share/llvm'))) {
+            Fail 'obsolete share/llvm remains after SDK replacement'
+        }
         & (Join-Path $bin 'ns.exe') --version | Out-Null
         if ($LASTEXITCODE -ne 0) { Fail 'installed ns.exe does not run' }
     }
