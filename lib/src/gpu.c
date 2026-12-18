@@ -792,7 +792,18 @@ void gpu_pass_begin(const char *label,
     if (!_v2.ops || !_v2.ops->pass_begin) return;
     gpu_color clear = {(f32)r, (f32)g, (f32)b, (f32)a};
     _v2.ops->pass_begin(gpu_v2_label(label, "unnamed pass"),
-                        color0, color1, color2, color3, depth, load_flags, clear, (f32)depth_clear);
+                        color0, color1, color2, color3, depth, 0, load_flags, clear, (f32)depth_clear);
+}
+
+void gpu_pass_begin_layer(const char *label,
+                          u32 color0, u32 color1, u32 color2, u32 color3,
+                          u32 depth, i32 layer, u32 load_flags,
+                          f64 r, f64 g, f64 b, f64 a, f64 depth_clear) {
+    gpu_v2_flush_uploads();
+    if (!_v2.ops || !_v2.ops->pass_begin) return;
+    gpu_color clear = {(f32)r, (f32)g, (f32)b, (f32)a};
+    _v2.ops->pass_begin(gpu_v2_label(label, "unnamed pass"),
+                        color0, color1, color2, color3, depth, layer < 0 ? 0 : layer, load_flags, clear, (f32)depth_clear);
 }
 
 void gpu_pass_begin_msaa(const char *label,

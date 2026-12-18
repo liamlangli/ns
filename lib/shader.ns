@@ -87,6 +87,11 @@ ref fn shader_vertex_attr_size(f: any, index: i32) i32
 // greater-equal comparison). It is not evaluated by the Nano
 // Script VM.
 ref fn shader_sample_shadow(coord: float3) f32
+// Fragment-only shadow-map array lookup. `coord.xy` is normalized texture
+// space, `coord.z` is the already-biased receiver depth in the light
+// projection, and `layer` selects the zero-based slice of the
+// `GPU_TEXTURE_ARRAY` reverse-Z depth texture bound as `ns_shadow_map`.
+ref fn shader_sample_shadow_array(coord: float3, layer: i32) f32
 
 // Scene transform intrinsics backed by the `ns_uniforms` buffer supplied by a
 // generic gpu binding. They keep application-owned vertex shaders in ns while
@@ -103,6 +108,9 @@ ref fn shader_sample_texture(coord: float2) float4
 // Read the nearest texel from `ns_texture_map`. Use this when a one-to-one
 // fullscreen pass must preserve high-frequency source pixels.
 ref fn shader_sample_texture_nearest(coord: float2) float4
+// Regular RGBA 2D texture-array sampling intrinsic (`GPU_TEXTURE_ARRAY`
+// bound as `ns_texture_map`, zero-based slice `layer`).
+ref fn shader_sample_texture_array(coord: float2, layer: i32) float4
 // Legacy single-channel mask sampling intrinsic. The value is returned in `.x`
 // on every backend.
 ref fn shader_sample_mask(coord: float2) float4

@@ -1494,7 +1494,9 @@ static ns_bool ns_ssa_shader_stage_intrinsic(ns_str name) {
            ns_str_equals_STR(name, "shader_sample_mask") ||
            ns_str_equals_STR(name, "shader_sample_texture") ||
            ns_str_equals_STR(name, "shader_sample_texture_nearest") ||
+           ns_str_equals_STR(name, "shader_sample_texture_array") ||
            ns_str_equals_STR(name, "shader_sample_shadow") ||
+           ns_str_equals_STR(name, "shader_sample_shadow_array") ||
            ns_str_equals_STR(name, "shader_global_id_x") ||
            ns_str_equals_STR(name, "shader_global_id_y") ||
            ns_str_equals_STR(name, "shader_global_id_z") ||
