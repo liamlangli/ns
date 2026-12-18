@@ -127,7 +127,7 @@ let g_lens_document_index: i32 = -1
 let g_lens_document_wrap: i32 = -1
 
 let g_lens_file_count: i32 = 0
-// 0 code: recognized source. 1 change: git staged, unstaged, untracked.
+// 0 code: source and plain text. 1 change: git staged, unstaged, untracked.
 // 2 full: every scanned file. Name-only leaves (g_lens_files == 2) are files
 // the editor does not treat as text.
 lit LENS_MODE_CODE = 0
@@ -404,6 +404,7 @@ fn lens_entry_shown(index: i32) bool {
     if g_lens_view_mode == LENS_MODE_CHANGE {
         return lens_change_has(lens_relative_path(os_entry_path(index)))
     }
+    if g_lens_view_mode == LENS_MODE_CODE { return workspace_entry_editable(index) }
     return workspace_entry_code(index)
 }
 
@@ -458,15 +459,47 @@ fn lens_scope_set(index: i32) {
 // Frame the whole map. History mode keeps its commit in view and frames the
 // map it returns to instead.
 fn lens_map_home() {
+    let w = g_lens_view_w
+    let h = g_lens_body_h
+    if w <= 0.0 || h <= 0.0 { return }
+    lens_plane_setup(w, main_menu_h(), h)
+    lit padding = 16.0
+    let half_w = clamp(w * 0.5 - padding, 1.0, w)
+    let above = h * 0.5 - padding
+    let below = above
+    if lens_ui_shown() {
+        above = above - LENS_TOP_BAR_H
+        below = below - STATUS_BAR_H
+    }
+    // Each corner projects with scale 800 / (distance - depth offset).
+    // Use the tightest constraint across both axes, keeping spin and tilt.
+    let distance = LENS_DISTANCE_MIN
+    for corner in 0 to 4 {
+        let x = 600.0
+        let y = 450.0
+        if corner < 2 { x = -x }
+        if corner % 2 == 0 { y = -y }
+        let across = lens_spin_x(x, y)
+        let down = lens_spin_y(x, y)
+        let offset = down * sin(g_lens_plane_tilt) / g_lens_plane_focal
+        let room = above
+        if down > 0.0 { room = below }
+        let ratio = abs(across) / half_w
+        let vertical = abs(down) * cos(g_lens_plane_tilt) / clamp(room, 1.0, h)
+        if vertical > ratio { ratio = vertical }
+        let required = 800.0 * (ratio + offset)
+        if required > distance { distance = required }
+    }
+    distance = clamp(distance, LENS_DISTANCE_MIN, lens_zoom_farthest())
     if g_lens_view_mode == LENS_MODE_HISTORY {
         g_lens_history_return_x = 0.0
         g_lens_history_return_y = 0.0
-        g_lens_history_return_distance = 1600.0
+        g_lens_history_return_distance = distance
         return
     }
     g_lens_target_x = 0.0
     g_lens_target_y = 0.0
-    g_lens_target_distance = 1600.0
+    g_lens_target_distance = distance
 }
 
 fn lens_scope_clear() {
@@ -904,11 +937,8 @@ fn lens_open_root(root: str) bool {
         return false
     }
     recent_add(root)
-    // A project without a saved view opens on its whole map, in the current mode.
-    g_lens_target_x = 0.0
-    g_lens_target_y = 0.0
-    g_lens_target_distance = 1600.0
     panel_state_load()
+    lens_map_home()
     lens_apply_panel_state()
     lens_rebuild()
     return true
@@ -1287,6 +1317,10 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     let map_w = w
     g_lens_view_w = w
     g_lens_body_h = body_h
+    if g_lens_render_serial == 1 && !g_panel_view_loaded {
+        lens_map_home()
+        g_lens_distance = g_lens_target_distance
+    }
     // The surface, not the safe rect: the notch, home indicator and rounded
     // corners show the map's background rather than the clear colour.
     ui_fill_surface(r, col_editor_bg())
