@@ -81,7 +81,10 @@ static void strings(object *o, ns_amd64_module_bin *m) {
     ns_str_append_len(&s[TEXT].bytes, "\x41\xb8", 2);
     put(&s[TEXT].bytes, m->nstr, 4);
     put(&s[TEXT].bytes, 0xe9, 1);
-    field(&s[TEXT], symbol(o, ns_str_cstr("ns_rt_set_strtab"), -1, 0, 2), REL32, 0);
+    int rt_sym = find_symbol(o, ns_str_cstr("ns_rt_set_strtab"));
+    if (rt_sym < 0)
+        rt_sym = symbol(o, ns_str_cstr("ns_rt_set_strtab"), -1, 0, 2);
+    field(&s[TEXT], rt_sym, REL32, 0);
 }
 
 static ns_bool build(object *o, ns_amd64_module_bin *m) {

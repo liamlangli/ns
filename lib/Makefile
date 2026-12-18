@@ -323,7 +323,7 @@ endif
 $(NS_SECURE_DYLIB): $(NS_BINDIR)/lib/secure.o | $(NS_BINDIR)
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $^ -o $@ $(NS_SECURE_DEPS)
 $(NS_SECURE_STATIC): $(NS_BINDIR)/lib/secure.o | $(NS_BINDIR)
-	$(Q)$(call ns_step,AR,$@,hide) ar rcs $@ $^
+	$(Q)$(call ns_step,AR,$@,hide) $(NS_AR) rcs $@ $^
 
 std: $(NS_SECURE_DYLIB) $(NS_SECURE_STATIC)
 shared: $(NS_SECURE_DYLIB)
