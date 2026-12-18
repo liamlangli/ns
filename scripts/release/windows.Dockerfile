@@ -29,6 +29,7 @@ COPY scripts /ns-src/scripts
 COPY tools /ns-src/tools
 COPY third_party /ns-src/third_party
 COPY test /ns-src/test
+COPY sample /ns-src/sample
 RUN make -C /ns-src -j"$(nproc)" bin/ns
 COPY scripts/release/msys2_fetch.ns /opt/msys2_fetch.ns
 RUN /ns-src/bin/ns run /opt/msys2_fetch.ns / libffi readline dlfcn openssl sqlite3 && \
