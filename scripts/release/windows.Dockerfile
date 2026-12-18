@@ -31,7 +31,7 @@ COPY tools /ns-src/tools
 COPY third_party /ns-src/third_party
 COPY test /ns-src/test
 COPY sample /ns-src/sample
-RUN make -C /ns-src -j"$(nproc)" bin/ns
+RUN make -C /ns-src -j"$(nproc)" bin/ns bin/os.so
 COPY scripts/release/msys2_fetch.ns /opt/msys2_fetch.ns
 RUN /ns-src/bin/ns run /opt/msys2_fetch.ns / libffi readline dlfcn openssl sqlite3 && \
     grep -E "OPENSSL_VERSION_MAJOR[[:space:]]+4" /ucrt64/include/openssl/opensslv.h
