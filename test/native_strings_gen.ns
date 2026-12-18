@@ -1,0 +1,72 @@
+use std
+use os
+
+fn append_bytes(data: [u8], at: i32, text: str) i32 {
+    let cursor = at
+    for i in 0 to text.len {
+        data[cursor] = text[i] as u8
+        cursor += 1
+    }
+    return cursor
+}
+
+fn add_literal(sources: [str], expected: [str], count: i32, source: str, bytes: str) i32 {
+    sources[count] = source
+    expected[count] = bytes
+    return count + 1
+}
+
+fn main() {
+    let out = os_env("NS_ARG0")
+    if out == "" { out = os_cwd() }
+    let sources = [str](1024)
+    let expected = [str](1024)
+    let count = 0
+    count = add_literal(sources, expected, count, "\"\"", "")
+    let digits = "0123456789abcdefABCDEF"
+    for d in 0 to digits.len {
+        let digit = substr(digits, d, 1)
+        count = add_literal(sources, expected, count, "\"prefix\\0" + digit + "\"", "prefix" + unescape("\\0") + digit)
+        let values = [str](6)
+        values[0] = "é"
+        values[1] = "中"
+        values[2] = "😀"
+        values[3] = "\n"
+        values[4] = "\t"
+        values[5] = "\r"
+        let escaped = [str](6)
+        escaped[0] = "\\u{e9}"
+        escaped[1] = "\\u{4e2d}"
+        escaped[2] = "\\u{1f600}"
+        escaped[3] = "\\u{a}"
+        escaped[4] = "\\u{9}"
+        escaped[5] = "\\u{d}"
+        for v in 0 to 6 {
+            let raw = values[v]
+            let spell = raw
+            if raw[0] < 32 { spell = escaped[v] }
+            let bytes = raw + digit
+            count = add_literal(sources, expected, count, "\"" + spell + digit + "\"", bytes)
+            count = add_literal(sources, expected, count, "\"" + escaped[v] + digit + "\"", bytes)
+        }
+    }
+    let suffixes = "=/'()!<>-"
+    for s in 0 to suffixes.len {
+        let value = "??" + substr(suffixes, s, 1) + "n"
+        count = add_literal(sources, expected, count, "\"" + value + "\"", value)
+    }
+    let source = "use std\nfn show(piece: str) { print(piece) }\nfn main() {\n"
+    let blob = [u8](16384)
+    let used = 0
+    for pass in 0 to 2 {
+        for i in 0 to count {
+            let index = i
+            if pass == 1 { index = count - 1 - i }
+            source = source + "    show(" + sources[index] + ")\n"
+            used = append_bytes(blob, used, expected[index])
+        }
+    }
+    source = source + "}\n"
+    assert os_write_file_atomic(out + "/native_strings.ns", source) == 1
+    assert os_write_file_bytes_atomic(out + "/native_strings.expected", blob, used) == 1
+}

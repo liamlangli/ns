@@ -1,0 +1,389 @@
+mod json
+
+use std
+
+// Minimal JSON document. Nodes live in parallel arrays; objects and arrays
+// keep children as a linked list so a parsed glTF file can be edited in place.
+
+lit JSON_NULL = 0
+lit JSON_BOOL = 1
+lit JSON_NUMBER = 2
+lit JSON_STRING = 3
+lit JSON_ARRAY = 4
+lit JSON_OBJECT = 5
+
+struct json_doc {
+    kind: [i32],
+    number: [f64],
+    text: [str],
+    child: [i32],
+    next: [i32],
+    key: [str],
+    count: i32,
+    root: i32,
+    ok: bool
+}
+
+fn json_skip(text: str, at: i32) i32 {
+    let cursor = at
+    loop cursor < text.len && (text[cursor] == 32 || text[cursor] == 9 || text[cursor] == 10 || text[cursor] == 13) { cursor += 1 }
+    return cursor
+}
+
+fn json_new(capacity: i32) json_doc {
+    let size = capacity
+    if size < 8 { size = 8 }
+    return json_doc {
+        [i32](size), [f64](size), [str](size), [i32](size),
+        [i32](size), [str](size), 0, -1, false
+    }
+}
+
+fn json_add(doc: json_doc, kind: i32) i32 {
+    if doc.count >= doc.kind.len { return -1 }
+    let id = doc.count
+    doc.count += 1
+    doc.kind[id] = kind
+    doc.number[id] = 0.0
+    doc.text[id] = ""
+    doc.child[id] = -1
+    doc.next[id] = -1
+    doc.key[id] = ""
+    return id
+}
+
+fn json_hex(code: i32) i32 {
+    if code >= 48 && code <= 57 { return code - 48 }
+    if code >= 97 && code <= 102 { return code - 87 }
+    if code >= 65 && code <= 70 { return code - 55 }
+    return -1
+}
+
+fn json_parse_string_end(text: str, at: i32) i32 {
+    if at >= text.len || text[at] != 34 { return -1 }
+    let cursor = at + 1
+    loop cursor < text.len {
+        if text[cursor] == 34 { return cursor + 1 }
+        if text[cursor] == 92 { cursor += 1 }
+        cursor += 1
+    }
+    return -1
+}
+
+fn json_parse_string(text: str, at: i32) str {
+    if at >= text.len || text[at] != 34 { return "" }
+    let cursor = at + 1
+    let result = ""
+    loop cursor < text.len {
+        let code = text[cursor]
+        if code == 34 { return result }
+        if code != 92 {
+            result = result + substr(text, cursor, 1)
+            cursor += 1
+            continue
+        }
+        cursor += 1
+        if cursor >= text.len { return "" }
+        let escaped = text[cursor]
+        if escaped == 34 || escaped == 92 || escaped == 47 { result = result + substr(text, cursor, 1) }
+        if escaped == 98 { result = result + unescape("\\b") }
+        if escaped == 102 { result = result + unescape("\\f") }
+        if escaped == 110 { result = result + "\n" }
+        if escaped == 114 { result = result + "\r" }
+        if escaped == 116 { result = result + "\t" }
+        if escaped == 117 {
+            if cursor + 4 >= text.len { return "" }
+            result = result + unescape("\\u{" + substr(text, cursor + 1, 4) + "}")
+            cursor += 4
+        }
+        cursor += 1
+    }
+    return ""
+}
+
+fn json_value_end(text: str, at: i32) i32 {
+    let cursor = json_skip(text, at)
+    if cursor >= text.len { return cursor }
+    let code = text[cursor]
+    if code == 34 {
+        let end = json_parse_string_end(text, cursor)
+        if end < 0 { return text.len }
+        return end
+    }
+    if code == 110 || code == 116 { return cursor + 4 }
+    if code == 102 { return cursor + 5 }
+    if code == 45 || (code >= 48 && code <= 57) {
+        if text[cursor] == 45 { cursor += 1 }
+        loop cursor < text.len && ((text[cursor] >= 48 && text[cursor] <= 57) || text[cursor] == 46 || text[cursor] == 101 || text[cursor] == 69 || text[cursor] == 43 || text[cursor] == 45) { cursor += 1 }
+        return cursor
+    }
+    if code == 91 || code == 123 {
+        let close = 93
+        if code == 123 { close = 125 }
+        let depth = 0
+        loop cursor < text.len {
+            if text[cursor] == 34 {
+                cursor = json_parse_string_end(text, cursor)
+                if cursor < 0 { return text.len }
+                continue
+            }
+            if text[cursor] == code { depth += 1 }
+            if text[cursor] == close {
+                depth -= 1
+                if depth == 0 { return cursor + 1 }
+            }
+            cursor += 1
+        }
+    }
+    return cursor
+}
+
+fn json_parse_value(doc: json_doc, text: str, at: i32) i32 {
+    let cursor = json_skip(text, at)
+    if cursor >= text.len { return -1 }
+    let code = text[cursor]
+    if code == 110 {
+        if cursor + 4 <= text.len && substr(text, cursor, 4) == "null" { return json_add(doc, JSON_NULL) }
+        return -1
+    }
+    if code == 116 {
+        if cursor + 4 <= text.len && substr(text, cursor, 4) == "true" {
+            let id = json_add(doc, JSON_BOOL)
+            if id >= 0 { doc.number[id] = 1.0 }
+            return id
+        }
+        return -1
+    }
+    if code == 102 {
+        if cursor + 5 <= text.len && substr(text, cursor, 5) == "false" { return json_add(doc, JSON_BOOL) }
+        return -1
+    }
+    if code == 34 {
+        let end = json_parse_string_end(text, cursor)
+        if end < 0 { return -1 }
+        let id = json_add(doc, JSON_STRING)
+        if id < 0 { return -1 }
+        doc.text[id] = json_parse_string(text, cursor)
+        return id
+    }
+    if code == 45 || (code >= 48 && code <= 57) {
+        let start = cursor
+        let end = json_value_end(text, cursor)
+        let id = json_add(doc, JSON_NUMBER)
+        if id < 0 { return -1 }
+        doc.number[id] = stof(substr(text, start, end - start))
+        doc.text[id] = substr(text, start, end - start)
+        return id
+    }
+    if code == 91 {
+        let id = json_add(doc, JSON_ARRAY)
+        if id < 0 { return -1 }
+        cursor = json_skip(text, cursor + 1)
+        if cursor < text.len && text[cursor] == 93 { return id }
+        let last = -1
+        loop cursor < text.len {
+            let child = json_parse_value(doc, text, cursor)
+            if child < 0 { return -1 }
+            if last < 0 { doc.child[id] = child }
+            if last >= 0 { doc.next[last] = child }
+            last = child
+            cursor = json_skip(text, json_value_end(text, cursor))
+            if cursor < text.len && text[cursor] == 44 {
+                cursor = json_skip(text, cursor + 1)
+                continue
+            }
+            if cursor < text.len && text[cursor] == 93 { return id }
+            return -1
+        }
+        return -1
+    }
+    if code == 123 {
+        let id = json_add(doc, JSON_OBJECT)
+        if id < 0 { return -1 }
+        cursor = json_skip(text, cursor + 1)
+        if cursor < text.len && text[cursor] == 125 { return id }
+        let last = -1
+        loop cursor < text.len {
+            cursor = json_skip(text, cursor)
+            if cursor >= text.len || text[cursor] != 34 { return -1 }
+            let key = json_parse_string(text, cursor)
+            cursor = json_parse_string_end(text, cursor)
+            if cursor < 0 { return -1 }
+            cursor = json_skip(text, cursor)
+            if cursor >= text.len || text[cursor] != 58 { return -1 }
+            let child = json_parse_value(doc, text, cursor + 1)
+            if child < 0 { return -1 }
+            doc.key[child] = key
+            if last < 0 { doc.child[id] = child }
+            if last >= 0 { doc.next[last] = child }
+            last = child
+            cursor = json_skip(text, json_value_end(text, cursor + 1))
+            if cursor < text.len && text[cursor] == 44 {
+                cursor += 1
+                continue
+            }
+            if cursor < text.len && text[cursor] == 125 { return id }
+            return -1
+        }
+        return -1
+    }
+    return -1
+}
+
+fn json_parse(text: str) json_doc {
+    let capacity = text.len / 2 + 16
+    if capacity < 64 { capacity = 64 }
+    let doc = json_new(capacity)
+    loop capacity <= 1048576 {
+        doc = json_new(capacity)
+        doc.root = json_parse_value(doc, text, 0)
+        if doc.root >= 0 && json_skip(text, json_value_end(text, 0)) >= text.len {
+            doc.ok = true
+            return doc
+        }
+        capacity = capacity * 2
+    }
+    doc.ok = false
+    return doc
+}
+
+fn json_get(doc: json_doc, node: i32, key: str) i32 {
+    if node < 0 || node >= doc.count || doc.kind[node] != JSON_OBJECT { return -1 }
+    let child = doc.child[node]
+    loop child >= 0 {
+        if doc.key[child] == key { return child }
+        child = doc.next[child]
+    }
+    return -1
+}
+
+fn json_at(doc: json_doc, node: i32, index: i32) i32 {
+    if node < 0 || node >= doc.count || index < 0 { return -1 }
+    let child = doc.child[node]
+    let at = 0
+    loop child >= 0 {
+        if at == index { return child }
+        at += 1
+        child = doc.next[child]
+    }
+    return -1
+}
+
+fn json_len(doc: json_doc, node: i32) i32 {
+    if node < 0 || node >= doc.count { return 0 }
+    let child = doc.child[node]
+    let count = 0
+    loop child >= 0 {
+        count += 1
+        child = doc.next[child]
+    }
+    return count
+}
+
+fn json_remove_key(doc: json_doc, node: i32, key: str) {
+    if node < 0 || doc.kind[node] != JSON_OBJECT { return }
+    let child = doc.child[node]
+    let prev = -1
+    loop child >= 0 {
+        if doc.key[child] == key {
+            if prev < 0 { doc.child[node] = doc.next[child] }
+            if prev >= 0 { doc.next[prev] = doc.next[child] }
+            return
+        }
+        prev = child
+        child = doc.next[child]
+    }
+}
+
+fn json_append(doc: json_doc, node: i32, child: i32) {
+    if node < 0 || child < 0 { return }
+    if doc.child[node] < 0 {
+        doc.child[node] = child
+        return
+    }
+    let last = doc.child[node]
+    loop doc.next[last] >= 0 { last = doc.next[last] }
+    doc.next[last] = child
+}
+
+fn json_escape(text: str) str {
+    let result = "\""
+    for i in 0 to text.len {
+        let code = text[i]
+        if code == 34 { result = result + "\\\"" }
+        if code == 92 { result = result + "\\\\" }
+        if code == 10 { result = result + "\\n" }
+        if code == 13 { result = result + "\\r" }
+        if code == 9 { result = result + "\\t" }
+        if code != 34 && code != 92 && code != 10 && code != 13 && code != 9 { result = result + substr(text, i, 1) }
+    }
+    return result + "\""
+}
+
+fn json_write_node(doc: json_doc, node: i32) str {
+    if node < 0 || node >= doc.count { return "null" }
+    let kind = doc.kind[node]
+    if kind == JSON_NULL { return "null" }
+    if kind == JSON_BOOL {
+        if doc.number[node] != 0.0 { return "true" }
+        return "false"
+    }
+    if kind == JSON_NUMBER {
+        if doc.text[node] != "" { return doc.text[node] }
+        return ftos(doc.number[node])
+    }
+    if kind == JSON_STRING { return json_escape(doc.text[node]) }
+    if kind == JSON_ARRAY {
+        let result = "["
+        let child = doc.child[node]
+        let first = true
+        loop child >= 0 {
+            if !first { result = result + "," }
+            first = false
+            result = result + json_write_node(doc, child)
+            child = doc.next[child]
+        }
+        return result + "]"
+    }
+    let result = "{"
+    let child = doc.child[node]
+    let first = true
+    loop child >= 0 {
+        if !first { result = result + "," }
+        first = false
+        result = result + json_escape(doc.key[child]) + ":" + json_write_node(doc, child)
+        child = doc.next[child]
+    }
+    return result + "}"
+}
+
+fn json_stringify(doc: json_doc) str {
+    if !doc.ok { return "" }
+    return json_write_node(doc, doc.root)
+}
+
+fn json_new_string(doc: json_doc, text: str) i32 {
+    let id = json_add(doc, JSON_STRING)
+    if id >= 0 { doc.text[id] = text }
+    return id
+}
+
+fn json_new_number(doc: json_doc, value: f64) i32 {
+    let id = json_add(doc, JSON_NUMBER)
+    if id >= 0 {
+        doc.number[id] = value
+        doc.text[id] = ""
+    }
+    return id
+}
+
+fn json_new_object(doc: json_doc) i32 {
+    return json_add(doc, JSON_OBJECT)
+}
+
+fn json_set(doc: json_doc, node: i32, key: str, child: i32) {
+    if node < 0 || child < 0 { return }
+    doc.key[child] = key
+    if json_get(doc, node, key) >= 0 { json_remove_key(doc, node, key) }
+    json_append(doc, node, child)
+}

@@ -186,7 +186,7 @@ The common commands are:
   label with `os_patch_label()`. See `doc/patch.md`.
 - `ns cook [path]`: cook an app's textures for one platform into
   `--output <dir>` (`--platform ios|macos|windows|linux|android|visionos`),
-  with the installed `ns_tex` beside `ns`, else `lib/ns-cook.py`.
+  with the installed `ns_tex` beside `ns` on Apple ios/macos, else `ns_cook`.
 - `ns clean [path]`: remove what `ns` generates for the nearest project: the
   `bin/` output directory, which also holds generated IDE projects and the
   build cache and build profile, plus legacy `ns.profile` beside the manifest.

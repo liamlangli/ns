@@ -553,7 +553,7 @@ the caller's input format intact. The tiled matmul uses `f32` shared tiles,
 multiplication, accumulation, and output across the variants.
 
 Run the measured comparison with
-`python3 bench/ml/run.py --chrome <Chrome-executable>`. It collects medians
+`ns run bench/ml/run.ns --chrome <Chrome-executable>`. It collects medians
 after three warmup rounds, rotates variant order, and records raw samples
 under `bin/matmul-bench/results.json`. Metal uses GPU command-buffer timestamps
 for a compute-only submission. WebGPU uses compute-pass timestamp queries

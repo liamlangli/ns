@@ -1,0 +1,198 @@
+use std
+use os
+
+fn fail(message: str) {
+    print(`msys2_fetch: {message}\n`)
+    assert false
+}
+
+fn fetch(url: str, dest: str) {
+    for attempt in 0 to 5 {
+        if os_run("curl\n-fsSL\n--retry\n3\n--max-time\n60\n-o\n" + dest + "\n" + url, "", 90000) == 0 && os_file_size(dest) > 0 { return }
+        os_run("/bin/sleep\n" + itos(2 * (attempt + 1)), "", 20000)
+    }
+    fail(`download {url}`)
+}
+
+fn itos(n: i32) str {
+    if n == 0 { return "0" }
+    let value = n
+    let digits = ""
+    loop value > 0 {
+        digits = substr("0123456789", value % 10, 1) + digits
+        value = value / 10
+    }
+    return digits
+}
+
+fn unzstd(src: str, dest: str) {
+    if os_run("zstd\n-dc\n-o\n" + dest + "\n" + src, "", 120000) != 0 {
+        // Some zstd builds write stdout only.
+        if os_run("zstd\n-dc\n" + src, "", 120000) != 0 { fail(`zstd {src}`) }
+        // os_run_output is text; packages are binary. Require -o support.
+        fail(`zstd {src}`)
+    }
+}
+
+fn bare(dependency: str) str {
+    let value = dependency
+    for op in 0 to 3 {
+        let mark = 60
+        if op == 1 { mark = 62 }
+        if op == 2 { mark = 61 }
+        let at = 0
+        loop at < value.len && value[at] != mark { at += 1 }
+        if at < value.len { value = substr(value, 0, at) }
+    }
+    let first = 0
+    let last = value.len
+    loop first < last && value[first] <= 32 { first += 1 }
+    loop last > first && value[last - 1] <= 32 { last -= 1 }
+    return substr(value, first, last - first)
+}
+
+fn field_value(text: str, key: str) str {
+    let marker = "%" + key + "%"
+    let at = 0
+    loop at < text.len {
+        let line_end = at
+        loop line_end < text.len && text[line_end] != 10 { line_end += 1 }
+        if substr(text, at, line_end - at) == marker {
+            let start = line_end + 1
+            let stop = start
+            loop stop < text.len && text[stop] != 10 { stop += 1 }
+            return substr(text, start, stop - start)
+        }
+        at = line_end + 1
+    }
+    return ""
+}
+
+fn field_lines(text: str, key: str, values: [str], count: i32) i32 {
+    let marker = "%" + key + "%"
+    let at = 0
+    let found = count
+    loop at < text.len {
+        let line_end = at
+        loop line_end < text.len && text[line_end] != 10 { line_end += 1 }
+        if substr(text, at, line_end - at) == marker {
+            let cursor = line_end + 1
+            loop cursor < text.len {
+                let stop = cursor
+                loop stop < text.len && text[stop] != 10 { stop += 1 }
+                if stop == cursor { break }
+                if text[cursor] == 37 { break }
+                values[found] = substr(text, cursor, stop - cursor)
+                found += 1
+                cursor = stop + 1
+            }
+            return found
+        }
+        at = line_end + 1
+    }
+    return found
+}
+
+fn main() {
+    let argc = stof(os_env("NS_ARGC")) as i32
+    if argc < 2 { fail("usage: msys2_fetch ROOT PACKAGE...") }
+    let root = os_env("NS_ARG0")
+    let work = root + "/.msys2-fetch"
+    os_make_dirs(work)
+    let repo = "https://repo.msys2.org/mingw/ucrt64"
+    fetch(repo + "/ucrt64.db", work + "/ucrt64.db.zst")
+    unzstd(work + "/ucrt64.db.zst", work + "/ucrt64.db")
+    os_make_dirs(work + "/db")
+    if os_run("tar\n-xf\n" + work + "/ucrt64.db\n-C\n" + work + "/db", "", 60000) != 0 { fail("extract db") }
+    let scan = os_dir_scan(work + "/db")
+    let names = [str](scan)
+    let files = [str](scan)
+    let provides_from = [str](scan * 4)
+    let provides_to = [str](scan * 4)
+    let depends = [str](scan * 8)
+    let depend_owner = [i32](scan * 8)
+    let package_count = 0
+    let provide_count = 0
+    let depend_count = 0
+    for i in 0 to scan {
+        if os_entry_is_dir(i) == 1 { continue }
+        let path = os_entry_path(i)
+        if path.len < 5 || substr(path, path.len - 5, 5) != "/desc" { continue }
+        let text = os_read_file(path)
+        names[package_count] = field_value(text, "NAME")
+        files[package_count] = field_value(text, "FILENAME")
+        let provided = [str](32)
+        let n = field_lines(text, "PROVIDES", provided, 0)
+        for p in 0 to n {
+            provides_from[provide_count] = bare(provided[p])
+            provides_to[provide_count] = names[package_count]
+            provide_count += 1
+        }
+        let needed = [str](64)
+        let dcount = field_lines(text, "DEPENDS", needed, 0)
+        for d in 0 to dcount {
+            depends[depend_count] = bare(needed[d])
+            depend_owner[depend_count] = package_count
+            depend_count += 1
+        }
+        package_count += 1
+    }
+    let prefix = "mingw-w64-ucrt-x86_64-"
+    let queue = [str](1024)
+    let queued = 0
+    for i in 1 to argc {
+        queue[queued] = prefix + os_env("NS_ARG" + itos(i))
+        queued += 1
+    }
+    let seen = [str](1024)
+    let seen_count = 0
+    loop queued > 0 {
+        queued -= 1
+        let name = queue[queued]
+        let index = find_name(names, package_count, name)
+        if index < 0 {
+            for p in 0 to provide_count {
+                if provides_from[p] == name { name = provides_to[p] }
+            }
+            index = find_name(names, package_count, name)
+        }
+        if index < 0 { fail(`unknown package {name}`) }
+        if find_name(seen, seen_count, names[index]) >= 0 { continue }
+        seen[seen_count] = names[index]
+        seen_count += 1
+        for d in 0 to depend_count {
+            if depend_owner[d] == index {
+                queue[queued] = depends[d]
+                queued += 1
+            }
+        }
+    }
+    sort_names(seen, seen_count)
+    for i in 0 to seen_count {
+        let index = find_name(names, package_count, seen[i])
+        let filename = files[index]
+        print(`msys2_fetch: {filename}\n`)
+        fetch(repo + "/" + filename, work + "/" + filename)
+        let tar_path = work + "/pkg.tar"
+        unzstd(work + "/" + filename, tar_path)
+        if os_run("tar\n-xf\n" + tar_path + "\n-C\n" + root + "\nucrt64", "", 120000) != 0 { fail(`extract {filename}`) }
+    }
+    os_remove_tree(work)
+}
+
+fn find_name(names: [str], count: i32, name: str) i32 {
+    for i in 0 to count { if names[i] == name { return i } }
+    return -1
+}
+
+fn sort_names(names: [str], count: i32) {
+    for i in 0 to count {
+        for j in i + 1 to count {
+            if names[j] < names[i] {
+                let swap = names[i]
+                names[i] = names[j]
+                names[j] = swap
+            }
+        }
+    }
+}

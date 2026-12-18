@@ -6,6 +6,9 @@
 #include <time.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 
 #if defined(__APPLE__)
@@ -630,6 +633,358 @@ i32 os_rename_path(const char *from_path, const char *to_path) {
     return MoveFileExA(from_path, to_path, MOVEFILE_WRITE_THROUGH) ? 1 : 0;
 #else
     return rename(from_path, to_path) == 0 ? 1 : 0;
+#endif
+}
+
+i32 os_path_kind(const char *path) {
+    if (!path || !path[0]) return 0;
+#ifdef NS_WIN
+    DWORD attr = GetFileAttributesA(path);
+    if (attr == INVALID_FILE_ATTRIBUTES) return 0;
+    if (attr & FILE_ATTRIBUTE_REPARSE_POINT) return 3;
+    if (attr & FILE_ATTRIBUTE_DIRECTORY) return 2;
+    return 1;
+#else
+    struct stat info;
+    if (lstat(path, &info) != 0) return 0;
+    if (S_ISLNK(info.st_mode)) return 3;
+    if (S_ISDIR(info.st_mode)) return 2;
+    if (S_ISREG(info.st_mode)) return 1;
+    return 4;
+#endif
+}
+
+i32 os_copy_file(const char *from_path, const char *to_path) {
+    if (!from_path || !from_path[0] || !to_path || !to_path[0]) return 0;
+#ifdef NS_WIN
+    return CopyFileA(from_path, to_path, FALSE) ? 1 : 0;
+#else
+    FILE *in = fopen(from_path, "rb");
+    if (!in) return 0;
+    FILE *out = fopen(to_path, "wb");
+    if (!out) {
+        fclose(in);
+        return 0;
+    }
+    char buffer[65536];
+    ns_bool ok = true;
+    for (;;) {
+        size_t n = fread(buffer, 1, sizeof(buffer), in);
+        if (n && fwrite(buffer, 1, n, out) != n) {
+            ok = false;
+            break;
+        }
+        if (n < sizeof(buffer)) {
+            if (ferror(in)) ok = false;
+            break;
+        }
+    }
+    if (fclose(in) != 0) ok = false;
+    if (fclose(out) != 0) ok = false;
+    if (!ok) remove(to_path);
+    return ok ? 1 : 0;
+#endif
+}
+
+i32 os_remove_path(const char *path) {
+    if (!path || !path[0]) return 0;
+#ifdef NS_WIN
+    DWORD attr = GetFileAttributesA(path);
+    if (attr == INVALID_FILE_ATTRIBUTES) return 0;
+    if (attr & FILE_ATTRIBUTE_DIRECTORY) return RemoveDirectoryA(path) ? 1 : 0;
+    return DeleteFileA(path) ? 1 : 0;
+#else
+    struct stat info;
+    if (lstat(path, &info) != 0) return 0;
+    if (S_ISDIR(info.st_mode)) return rmdir(path) == 0 ? 1 : 0;
+    return unlink(path) == 0 ? 1 : 0;
+#endif
+}
+
+i32 os_remove_tree(const char *path) {
+    if (!path || !path[0]) return 0;
+    i32 kind = os_path_kind(path);
+    if (kind == 0) return 1;
+    if (kind != 2) return os_remove_path(path);
+#ifdef NS_WIN
+    char pattern[OS_MAX_PATH];
+    if (snprintf(pattern, sizeof(pattern), "%s\\*", path) >= (int)sizeof(pattern)) return 0;
+    WIN32_FIND_DATAA found;
+    HANDLE search = FindFirstFileA(pattern, &found);
+    if (search != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(found.cFileName, ".") == 0 || strcmp(found.cFileName, "..") == 0) continue;
+            char child[OS_MAX_PATH];
+            if (snprintf(child, sizeof(child), "%s\\%s", path, found.cFileName) >= (int)sizeof(child)) {
+                FindClose(search);
+                return 0;
+            }
+            if (!os_remove_tree(child)) {
+                FindClose(search);
+                return 0;
+            }
+        } while (FindNextFileA(search, &found));
+        FindClose(search);
+    }
+    return RemoveDirectoryA(path) ? 1 : 0;
+#else
+    DIR *dir = opendir(path);
+    if (!dir) return 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+        char child[OS_MAX_PATH];
+        if (snprintf(child, sizeof(child), "%s/%s", path, entry->d_name) >= (int)sizeof(child)) {
+            closedir(dir);
+            return 0;
+        }
+        if (!os_remove_tree(child)) {
+            closedir(dir);
+            return 0;
+        }
+    }
+    closedir(dir);
+    return rmdir(path) == 0 ? 1 : 0;
+#endif
+}
+
+i32 os_symlink(const char *target, const char *path) {
+    if (!target || !target[0] || !path || !path[0]) return 0;
+#ifdef NS_WIN
+    DWORD flags = 0;
+    DWORD attr = GetFileAttributesA(target);
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY))
+        flags = SYMBOLIC_LINK_FLAG_DIRECTORY;
+    return CreateSymbolicLinkA(path, target, flags) ? 1 : 0;
+#else
+    return symlink(target, path) == 0 ? 1 : 0;
+#endif
+}
+
+const char *os_readlink(const char *path) {
+    static _Thread_local char target[OS_MAX_PATH];
+    target[0] = '\0';
+    if (!path || !path[0]) return target;
+#ifdef NS_WIN
+    ns_unused(path);
+    return target;
+#else
+    ssize_t n = readlink(path, target, sizeof(target) - 1);
+    if (n < 0) {
+        target[0] = '\0';
+        return target;
+    }
+    target[n] = '\0';
+    return target;
+#endif
+}
+
+i32 os_chmod(const char *path, i32 mode) {
+    if (!path || !path[0] || mode < 0) return 0;
+#ifdef NS_WIN
+    return _chmod(path, (mode & 0200) ? _S_IREAD | _S_IWRITE : _S_IREAD) == 0 ? 1 : 0;
+#else
+    return chmod(path, (mode_t)mode) == 0 ? 1 : 0;
+#endif
+}
+
+i32 os_chdir(const char *path) {
+    if (!path || !path[0]) return 0;
+#ifdef NS_WIN
+    return _chdir(path) == 0 ? 1 : 0;
+#else
+    return chdir(path) == 0 ? 1 : 0;
+#endif
+}
+
+#define OS_RUN_OUTPUT_CAP (1024 * 1024)
+static _Thread_local char os_run_buffer[OS_RUN_OUTPUT_CAP];
+static _Thread_local i32 os_run_length = 0;
+
+static void os_run_reset(void) {
+    os_run_length = 0;
+    os_run_buffer[0] = '\0';
+}
+
+static void os_run_append(const char *data, i32 size) {
+    if (!data || size <= 0) return;
+    if (size >= OS_RUN_OUTPUT_CAP) {
+        data += size - (OS_RUN_OUTPUT_CAP - 1);
+        size = OS_RUN_OUTPUT_CAP - 1;
+        os_run_length = 0;
+    } else if (os_run_length + size >= OS_RUN_OUTPUT_CAP) {
+        i32 drop = os_run_length + size - (OS_RUN_OUTPUT_CAP - 1);
+        memmove(os_run_buffer, os_run_buffer + drop, (size_t)(os_run_length - drop));
+        os_run_length -= drop;
+    }
+    memcpy(os_run_buffer + os_run_length, data, (size_t)size);
+    os_run_length += size;
+    os_run_buffer[os_run_length] = '\0';
+}
+
+const char *os_run_output(void) {
+    return os_run_buffer;
+}
+
+static i32 os_run_split(const char *argv, char *storage, i32 storage_cap, char **args, i32 arg_cap) {
+    if (!argv || !argv[0] || !storage || !args || arg_cap < 2) return 0;
+    i32 count = 0;
+    i32 used = 0;
+    const char *cursor = argv;
+    while (*cursor) {
+        const char *end = strchr(cursor, '\n');
+        i32 len = end ? (i32)(end - cursor) : (i32)strlen(cursor);
+        if (len > 0) {
+            if (count >= arg_cap - 1 || used + len + 1 > storage_cap) return 0;
+            memcpy(storage + used, cursor, (size_t)len);
+            storage[used + len] = '\0';
+            args[count++] = storage + used;
+            used += len + 1;
+        }
+        if (!end) break;
+        cursor = end + 1;
+    }
+    args[count] = NULL;
+    return count;
+}
+
+#ifdef NS_WIN
+static i32 os_run_quote(char *out, i32 cap, const char *arg) {
+    i32 used = 0;
+    if (used + 1 >= cap) return 0;
+    out[used++] = '"';
+    for (const char *p = arg; *p; p++) {
+        if (*p == '"') {
+            if (used + 2 >= cap) return 0;
+            out[used++] = '\\';
+        }
+        if (used + 1 >= cap) return 0;
+        out[used++] = *p;
+    }
+    if (used + 2 >= cap) return 0;
+    out[used++] = '"';
+    out[used] = '\0';
+    return used;
+}
+#endif
+
+i32 os_run(const char *argv, const char *cwd, i32 timeout_ms) {
+    os_run_reset();
+    char storage[32768];
+    char *args[257];
+    i32 count = os_run_split(argv, storage, (i32)sizeof(storage), args, 257);
+    if (count < 1) return -1;
+    const char *dir = (cwd && cwd[0]) ? cwd : NULL;
+#ifdef NS_WIN
+    char command[32768];
+    i32 used = 0;
+    for (i32 i = 0; i < count; i++) {
+        if (i && used + 1 < (i32)sizeof(command)) command[used++] = ' ';
+        i32 wrote = os_run_quote(command + used, (i32)sizeof(command) - used, args[i]);
+        if (!wrote) return -1;
+        used += wrote;
+    }
+    SECURITY_ATTRIBUTES inherit;
+    ZeroMemory(&inherit, sizeof(inherit));
+    inherit.nLength = sizeof(inherit);
+    inherit.bInheritHandle = TRUE;
+    HANDLE read_pipe = NULL, write_pipe = NULL;
+    if (!CreatePipe(&read_pipe, &write_pipe, &inherit, 0)) return -1;
+    SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOA startup;
+    PROCESS_INFORMATION process;
+    ZeroMemory(&startup, sizeof(startup));
+    ZeroMemory(&process, sizeof(process));
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = write_pipe;
+    startup.hStdError = write_pipe;
+    if (!CreateProcessA(args[0], command, NULL, NULL, TRUE, 0, NULL, dir, &startup, &process)) {
+        CloseHandle(read_pipe);
+        CloseHandle(write_pipe);
+        return -1;
+    }
+    CloseHandle(write_pipe);
+    DWORD wait_ms = timeout_ms > 0 ? (DWORD)timeout_ms : INFINITE;
+    DWORD started = GetTickCount();
+    for (;;) {
+        char chunk[4096];
+        DWORD got = 0;
+        DWORD avail = 0;
+        if (PeekNamedPipe(read_pipe, NULL, 0, NULL, &avail, NULL) && avail) {
+            if (ReadFile(read_pipe, chunk, sizeof(chunk), &got, NULL) && got)
+                os_run_append(chunk, (i32)got);
+        }
+        DWORD slice = 20;
+        if (timeout_ms > 0) {
+            DWORD elapsed = GetTickCount() - started;
+            if (elapsed >= wait_ms) {
+                TerminateProcess(process.hProcess, 1);
+                break;
+            }
+            if (wait_ms - elapsed < slice) slice = wait_ms - elapsed;
+        }
+        if (WaitForSingleObject(process.hProcess, slice) == WAIT_OBJECT_0) {
+            while (ReadFile(read_pipe, chunk, sizeof(chunk), &got, NULL) && got)
+                os_run_append(chunk, (i32)got);
+            break;
+        }
+    }
+    DWORD code = 1;
+    GetExitCodeProcess(process.hProcess, &code);
+    if (timeout_ms > 0 && GetTickCount() - started >= (DWORD)timeout_ms && code == STILL_ACTIVE)
+        code = (DWORD)-1;
+    CloseHandle(read_pipe);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return code == STILL_ACTIVE ? -1 : (i32)code;
+#else
+    int pipes[2];
+    if (pipe(pipes) != 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipes[0]);
+        close(pipes[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        close(pipes[0]);
+        dup2(pipes[1], STDOUT_FILENO);
+        dup2(pipes[1], STDERR_FILENO);
+        if (pipes[1] != STDOUT_FILENO && pipes[1] != STDERR_FILENO) close(pipes[1]);
+        if (dir && chdir(dir) != 0) _exit(127);
+        execvp(args[0], args);
+        _exit(127);
+    }
+    close(pipes[1]);
+    fcntl(pipes[0], F_SETFL, O_NONBLOCK);
+    i32 elapsed = 0;
+    int status = 0;
+    for (;;) {
+        char chunk[4096];
+        ssize_t got = read(pipes[0], chunk, sizeof(chunk));
+        if (got > 0) os_run_append(chunk, (i32)got);
+        pid_t done = waitpid(pid, &status, WNOHANG);
+        if (done == pid) {
+            while ((got = read(pipes[0], chunk, sizeof(chunk))) > 0)
+                os_run_append(chunk, (i32)got);
+            break;
+        }
+        if (timeout_ms > 0 && elapsed >= timeout_ms) {
+            kill(pid, SIGKILL);
+            waitpid(pid, &status, 0);
+            close(pipes[0]);
+            return -1;
+        }
+        struct timespec pause = {0, 10 * 1000 * 1000};
+        nanosleep(&pause, NULL);
+        elapsed += 10;
+    }
+    close(pipes[0]);
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return -1;
 #endif
 }
 

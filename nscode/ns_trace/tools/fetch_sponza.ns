@@ -1,0 +1,187 @@
+use std
+use os
+use json
+
+fn fail(message: str) {
+    print(`fetch_sponza: {message}\n`)
+    assert false
+}
+
+fn quote(path: str) str {
+    let result = ""
+    for i in 0 to path.len {
+        let code = path[i]
+        let plain = (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 45 || code == 46 || code == 95 || code == 47
+        if plain { result = result + substr(path, i, 1) }
+        if !plain {
+            result = result + "%" + hex2(code)
+        }
+    }
+    return result
+}
+
+fn hex2(value: i32) str {
+    let digits = "0123456789ABCDEF"
+    return substr(digits, (value >> 4) & 15, 1) + substr(digits, value & 15, 1)
+}
+
+fn fetch(url: str, dest: str) {
+    if os_run("curl\n-fsSL\n--max-time\n45\n-o\n" + dest + "\n" + url, "", 60000) != 0 { fail(`download {url}`) }
+}
+
+fn mime_of(uri: str) str {
+    if uri.len >= 4 && substr(uri, uri.len - 4, 4) == ".png" { return "image/png" }
+    if uri.len >= 4 && substr(uri, uri.len - 4, 4) == ".jpg" { return "image/jpeg" }
+    if uri.len >= 5 && substr(uri, uri.len - 5, 5) == ".jpeg" { return "image/jpeg" }
+    return "application/octet-stream"
+}
+
+fn pad_len(size: i32) i32 {
+    return (4 - size % 4) % 4
+}
+
+fn append_bytes(dst: [u8], at: i32, src: [u8], count: i32) i32 {
+    for i in 0 to count { dst[at + i] = src[i] }
+    return at + count
+}
+
+fn read_all(path: str) [u8] {
+    let size = os_file_size(path)
+    if size < 0 { fail(`missing {path}`) }
+    let data = [u8](size as i32)
+    if size > 0 && os_read_file_bytes(path, data, data.len) != size { fail(`read {path}`) }
+    return data
+}
+
+fn main() {
+    let geometry_only = false
+    if os_env("NS_ARGC") != "" && os_env("NS_ARG0") == "--geometry-only" { geometry_only = true }
+    let revision = "e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea"
+    let base = "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/" + revision + "/Models/Sponza"
+    let root = os_cwd()
+    if os_file_size(root + "/ns.mod") < 0 { root = root + "/nscode/ns_trace" }
+    let assets = root + "/bin/optional-scene"
+    os_make_dirs(assets)
+    let work = assets + "/fetch"
+    os_make_dirs(work)
+    fetch(base + "/glTF/Sponza.gltf", work + "/Sponza.gltf")
+    fetch(base + "/LICENSE.md", assets + "/Sponza-LICENSE.md")
+    let scene = json_parse(os_read_file(work + "/Sponza.gltf"))
+    if !scene.ok { fail("parse Sponza.gltf") }
+    let buffers = json_get(scene, scene.root, "buffers")
+    let buffer0 = json_at(scene, buffers, 0)
+    let uri = scene.text[json_get(scene, buffer0, "uri")]
+    json_remove_key(scene, buffer0, "uri")
+    fetch(base + "/glTF/" + quote(uri), work + "/buffer.bin")
+    let binary = read_all(work + "/buffer.bin")
+    if geometry_only {
+        json_remove_key(scene, scene.root, "materials")
+        json_remove_key(scene, scene.root, "textures")
+        json_remove_key(scene, scene.root, "images")
+        json_remove_key(scene, scene.root, "samplers")
+        let meshes = json_get(scene, scene.root, "meshes")
+        for m in 0 to json_len(scene, meshes) {
+            let mesh = json_at(scene, meshes, m)
+            let primitives = json_get(scene, mesh, "primitives")
+            for p in 0 to json_len(scene, primitives) {
+                json_remove_key(scene, json_at(scene, primitives, p), "material")
+            }
+        }
+    } else {
+        let images = json_get(scene, scene.root, "images")
+        let views = json_get(scene, scene.root, "bufferViews")
+        // Download first so sizes are known.
+        for i in 0 to json_len(scene, images) {
+            let image = json_at(scene, images, i)
+            let image_uri = scene.text[json_get(scene, image, "uri")]
+            fetch(base + "/glTF/" + quote(image_uri), work + "/img" + itos(i))
+        }
+        let total = binary.len
+        for i in 0 to json_len(scene, images) {
+            total += pad_len(total)
+            total += os_file_size(work + "/img" + itos(i)) as i32
+        }
+        let packed = [u8](total)
+        let used = append_bytes(packed, 0, binary, binary.len)
+        for i in 0 to json_len(scene, images) {
+            let image = json_at(scene, images, i)
+            let image_uri = scene.text[json_get(scene, image, "uri")]
+            loop used % 4 != 0 {
+                packed[used] = 0
+                used += 1
+            }
+            json_remove_key(scene, image, "uri")
+            json_set(scene, image, "mimeType", json_new_string(scene, mime_of(image_uri)))
+            json_set(scene, image, "bufferView", json_int(scene, json_len(scene, views)))
+            let view = json_new_object(scene)
+            json_set(scene, view, "buffer", json_int(scene, 0))
+            json_set(scene, view, "byteOffset", json_int(scene, used))
+            let blob = read_all(work + "/img" + itos(i))
+            json_set(scene, view, "byteLength", json_int(scene, blob.len))
+            json_append(scene, views, view)
+            used = append_bytes(packed, used, blob, blob.len)
+        }
+        binary = packed
+        // trim
+        if used < binary.len {
+            let trimmed = [u8](used)
+            for i in 0 to used { trimmed[i] = binary[i] }
+            binary = trimmed
+        }
+    }
+    json_set(scene, buffer0, "byteLength", json_int(scene, binary.len))
+    let encoded_text = json_stringify(scene)
+    let encoded = [u8](encoded_text.len + pad_len(encoded_text.len))
+    for i in 0 to encoded_text.len { encoded[i] = encoded_text[i] as u8 }
+    for i in encoded_text.len to encoded.len { encoded[i] = 32 }
+    let bin_pad = pad_len(binary.len)
+    let bin = [u8](binary.len + bin_pad)
+    for i in 0 to binary.len { bin[i] = binary[i] }
+    let size = 12 + 8 + encoded.len + 8 + bin.len
+    let glb = [u8](size)
+    glb[0] = 103
+    glb[1] = 108
+    glb[2] = 84
+    glb[3] = 70
+    put_u32(glb, 4, 2)
+    put_u32(glb, 8, size)
+    put_u32(glb, 12, encoded.len)
+    glb[16] = 74
+    glb[17] = 83
+    glb[18] = 79
+    glb[19] = 78
+    for i in 0 to encoded.len { glb[20 + i] = encoded[i] }
+    let bin_at = 20 + encoded.len
+    put_u32(glb, bin_at, bin.len)
+    glb[bin_at + 4] = 66
+    glb[bin_at + 5] = 73
+    glb[bin_at + 6] = 78
+    glb[bin_at + 7] = 0
+    for i in 0 to bin.len { glb[bin_at + 8 + i] = bin[i] }
+    assert os_write_file_bytes_atomic(assets + "/sponza.glb", glb, glb.len) == 1
+    print(`{assets}/sponza.glb ({size} bytes, Khronos {revision})\n`)
+}
+
+fn itos(n: i32) str {
+    if n == 0 { return "0" }
+    let value = n
+    let digits = ""
+    loop value > 0 {
+        digits = substr("0123456789", value % 10, 1) + digits
+        value = value / 10
+    }
+    return digits
+}
+
+fn json_int(doc: json_doc, value: i32) i32 {
+    let id = json_new_number(doc, value as f64)
+    if id >= 0 { doc.text[id] = itos(value) }
+    return id
+}
+
+fn put_u32(data: [u8], at: i32, value: i32) {
+    data[at] = (value & 255) as u8
+    data[at + 1] = ((value >> 8) & 255) as u8
+    data[at + 2] = ((value >> 16) & 255) as u8
+    data[at + 3] = ((value >> 24) & 255) as u8
+}

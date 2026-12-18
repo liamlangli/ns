@@ -1,0 +1,7 @@
+schema = "ns.mod/v2"
+name = "ns_cook"
+version = "0.1.0"
+type = "cli"
+description = "Cross-platform texture cooking in Nano Script."
+source = "src"
+entry = "main.ns"

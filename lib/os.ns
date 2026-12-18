@@ -219,6 +219,27 @@ ref fn os_make_dirs(path: str) i32
 // Rename or move a file or directory. Returns 1 on success and 0 on failure;
 // an existing target is never replaced.
 ref fn os_rename_path(from_path: str, to_path: str) i32
+// 0 missing, 1 file, 2 directory, 3 symlink, 4 other.
+ref fn os_path_kind(path: str) i32
+ref fn os_copy_file(from_path: str, to_path: str) i32
+// Remove a file, symlink, or empty directory. Returns 1 on success.
+ref fn os_remove_path(path: str) i32
+// Recursively remove a file or directory tree. Does not follow directory
+// symlinks. Missing paths succeed. Returns 1 on success.
+ref fn os_remove_tree(path: str) i32
+ref fn os_symlink(target: str, path: str) i32
+ref fn os_readlink(path: str) str
+// POSIX permission bits. Windows maps the owner-write bit onto the read-only
+// attribute. Returns 1 on success.
+ref fn os_chmod(path: str, mode: i32) i32
+ref fn os_chdir(path: str) i32
+// Run one executable with newline-separated arguments (the first line is the
+// program). Empty `cwd` keeps the current directory. `timeout_ms` of 0 waits
+// without a limit. Never uses a shell. Returns the exit code, or -1 when the
+// process could not start or timed out. Combined stdout and stderr of the
+// last call are available from os_run_output, keeping the last 1 MiB.
+ref fn os_run(argv: str, cwd: str, timeout_ms: i32) i32
+ref fn os_run_output() str
 ref fn os_launch_ns_project(folder: str, entry: str) i32
 
 // Interactive shell over a pseudo-terminal, rooted at `folder`. os_pty_open

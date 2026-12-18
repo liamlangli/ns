@@ -1,0 +1,355 @@
+use std
+use os
+use archive
+
+fn fail(message: str) {
+    print(`windows_sdk: {message}\n`)
+    assert false
+}
+
+fn read_u16(data: [u8], at: i32) i32 {
+    return (data[at] as i32) | ((data[at + 1] as i32) << 8)
+}
+
+fn read_u32(data: [u8], at: i32) u32 {
+    return (data[at] as u32) | ((data[at + 1] as u32) << 8) | ((data[at + 2] as u32) << 16) | ((data[at + 3] as u32) << 24)
+}
+
+fn lower(text: str) str {
+    let result = ""
+    for i in 0 to text.len {
+        let code = text[i]
+        if code >= 65 && code <= 90 { code += 32 }
+        result = result + substr(unescape("\\u{" + hex2(code) + "}"), 0, 1)
+    }
+    return result
+}
+
+fn hex2(value: i32) str {
+    let digits = "0123456789abcdef"
+    return substr(digits, (value >> 4) & 15, 1) + substr(digits, value & 15, 1)
+}
+
+fn ends_with(text: str, suffix: str) bool {
+    if text.len < suffix.len { return false }
+    return substr(text, text.len - suffix.len, suffix.len) == suffix
+}
+
+fn starts_with(text: str, prefix: str) bool {
+    if text.len < prefix.len { return false }
+    return substr(text, 0, prefix.len) == prefix
+}
+
+fn cstring(data: [u8], at: i32) str {
+    let result = ""
+    let cursor = at
+    loop cursor < data.len && data[cursor] != 0 {
+        result = result + substr(unescape("\\u{" + hex2(data[cursor] as i32) + "}"), 0, 1)
+        cursor += 1
+    }
+    return result
+}
+
+fn rva_offset(data: [u8], pe: i32, count: i32, size: i32, rva: u32) i32 {
+    for i in 0 to count {
+        let start = pe + 24 + size + i * 40
+        let base = read_u32(data, start + 12)
+        let length = read_u32(data, start + 8)
+        let raw = read_u32(data, start + 20)
+        if rva >= base && rva < base + length { return (raw + rva - base) as i32 }
+    }
+    fail(`unmapped RVA {rva}`)
+    return -1
+}
+
+fn collect_imports(data: [u8], names: [str], count: i32) i32 {
+    if data.len < 64 { fail("truncated PE") }
+    let pe = read_u32(data, 60) as i32
+    if pe + 26 > data.len { fail("truncated PE") }
+    if !(data[pe] == 80 && data[pe + 1] == 69 && data[pe + 2] == 0 && data[pe + 3] == 0 && data[pe + 4] == 100 && data[pe + 5] == 134) {
+        fail("expected AMD64 PE32+")
+    }
+    if !(data[pe + 24] == 11 && data[pe + 25] == 2) { fail("expected AMD64 PE32+") }
+    let sections = read_u16(data, pe + 6)
+    let opt = read_u16(data, pe + 20)
+    let directories = read_u32(data, pe + 132) as i32
+    let found = count
+    for pair in 0 to 2 {
+        let index = 1
+        let stride = 20
+        let field = 12
+        if pair == 1 {
+            index = 13
+            stride = 32
+            field = 4
+        }
+        if index >= directories { continue }
+        let table = read_u32(data, pe + 136 + 8 * index)
+        if table == 0 { continue }
+        let pos = rva_offset(data, pe, sections, opt, table)
+        loop pos + field + 4 <= data.len && read_u32(data, pos + field) != 0 {
+            if index == 13 && (read_u32(data, pos) & 1) == 0 { fail("unsupported VA delay import") }
+            let start = rva_offset(data, pe, sections, opt, read_u32(data, pos + field))
+            names[found] = lower(cstring(data, start))
+            found += 1
+            pos += stride
+        }
+    }
+    return found
+}
+
+fn zip_bytes(path: str, name: str) [u8] {
+    let data = zip_read(path, name)
+    if data.len == 0 {
+        let all = archive_read(path)
+        if zip_find(all, name) < 0 {
+            // suffix match already handled by zip_read; empty member is possible
+        }
+    }
+    return data
+}
+
+fn zip_lookup(path: str, want: str) str {
+    let count = zip_count(path)
+    let needle = lower(want)
+    for i in 0 to count {
+        let name = zip_name(path, i)
+        let lowered = lower(name)
+        if lowered == needle { return name }
+        if lowered.len > needle.len && substr(lowered, lowered.len - needle.len, needle.len) == needle && lowered[lowered.len - needle.len - 1] == 47 {
+            return name
+        }
+    }
+    return ""
+}
+
+fn write_bytes(path: str, data: [u8]) {
+    let slash = path.len - 1
+    loop slash > 0 && path[slash] != 47 { slash -= 1 }
+    if slash > 0 { os_make_dirs(substr(path, 0, slash)) }
+    assert os_write_file_bytes_atomic(path, data, data.len) == 1
+}
+
+fn base_name(path: str) str {
+    let slash = path.len - 1
+    loop slash >= 0 && path[slash] != 47 { slash -= 1 }
+    return substr(path, slash + 1, path.len - slash - 1)
+}
+
+fn after_prefix(path: str) str {
+    let slash = 0
+    loop slash < path.len && path[slash] != 47 { slash += 1 }
+    if slash >= path.len { return path }
+    return substr(path, slash + 1, path.len - slash - 1)
+}
+
+fn audit(path: str) {
+    print(`sha256 {os_file_hash(path)} zip {os_file_size(path)}\n`)
+    let count = zip_count(path)
+    let unpacked = 0
+    for i in 0 to count { unpacked += zip_unpacked_size(path, i) }
+    print(`unpacked {unpacked}\n`)
+    for i in 0 to count {
+        let name = zip_name(path, i)
+        print(`{zip_packed_size(path, i)} {zip_unpacked_size(path, i)} {name}`)
+        let lowered = lower(name)
+        if ends_with(lowered, ".exe") || ends_with(lowered, ".dll") {
+            let payload = zip_read(path, name)
+            let deps = [str](256)
+            let n = collect_imports(payload, deps, 0)
+            sort_names(deps, n)
+            for d in 0 to n { print(` {deps[d]}`) }
+        }
+        print("\n")
+    }
+}
+
+fn zip_unpacked_size(path: str, index: i32) i32 {
+    let data = archive_read(path)
+    let at = zip_central(data, index)
+    if at < 0 { return 0 }
+    return archive_u32(data, at + 24) as i32
+}
+
+fn zip_packed_size(path: str, index: i32) i32 {
+    let data = archive_read(path)
+    let at = zip_central(data, index)
+    if at < 0 { return 0 }
+    return archive_u32(data, at + 20) as i32
+}
+
+fn sort_names(names: [str], count: i32) {
+    for i in 0 to count {
+        for j in i + 1 to count {
+            if names[j] < names[i] {
+                let swap = names[i]
+                names[i] = names[j]
+                names[j] = swap
+            }
+        }
+    }
+}
+
+fn in_list(list: [str], count: i32, value: str) bool {
+    for i in 0 to count { if list[i] == value { return true } }
+    return false
+}
+
+fn stage(archive_path: str, dest: str, mode: str) {
+    if os_path_kind(dest) != 0 { fail(`destination exists: {dest}`) }
+    os_make_dirs(dest)
+    let pending = [str](512)
+    let queued = 0
+    let libraries = "mingw32 unwind moldname mingwex msvcrt advapi32 shell32 user32 kernel32 d3d12 dxgi dxguid d3dcompiler xinput1_4 gdi32 windowscodecs ole32 uuid comdlg32 ws2_32"
+    let start = 0
+    loop start < libraries.len {
+        let end = start
+        loop end < libraries.len && libraries[end] != 32 { end += 1 }
+        pending[queued] = "x86_64-w64-mingw32/lib/lib" + substr(libraries, start, end - start) + ".a"
+        queued += 1
+        start = end + 1
+    }
+    pending[queued] = "x86_64-w64-mingw32/lib/crt2.o"
+    queued += 1
+    pending[queued] = "LICENSE.TXT"
+    queued += 1
+    pending[queued] = "x86_64-w64-mingw32/share/mingw32/COPYING.MinGW-w64.txt"
+    queued += 1
+    pending[queued] = "x86_64-w64-mingw32/share/mingw32/COPYING.MinGW-w64-runtime.txt"
+    queued += 1
+    pending[queued] = "lib/clang/19/lib/windows/libclang_rt.builtins-x86_64.a"
+    queued += 1
+    if mode == "lld" || mode == "clang" {
+        pending[queued] = "bin/ld.lld.exe"
+        queued += 1
+        pending[queued] = "x86_64-w64-mingw32/lib/crtbegin.o"
+        queued += 1
+        pending[queued] = "x86_64-w64-mingw32/lib/crtend.o"
+        queued += 1
+    }
+    if mode == "clang" {
+        pending[queued] = "bin/clang.exe"
+        queued += 1
+        pending[queued] = "bin/clang-19.exe"
+        queued += 1
+        pending[queued] = "bin/x86_64-w64-mingw32-clang.exe"
+        queued += 1
+        pending[queued] = "bin/x86_64-w64-windows-gnu.cfg"
+        queued += 1
+        pending[queued] = "bin/mingw32-common.cfg"
+        queued += 1
+    }
+    let seen = [str](512)
+    let seen_count = 0
+    loop queued > 0 {
+        queued -= 1
+        let key = lower(pending[queued])
+        if in_list(seen, seen_count, key) { continue }
+        seen[seen_count] = key
+        seen_count += 1
+        let item = zip_lookup(archive_path, key)
+        if item == "" { fail(`missing {key}`) }
+        let data = zip_read(archive_path, item)
+        if ends_with(key, ".exe") || ends_with(key, ".dll") {
+            let deps = [str](256)
+            let n = collect_imports(data, deps, 0)
+            for d in 0 to n {
+                let dll = deps[d]
+                if zip_lookup(archive_path, "bin/" + dll) != "" {
+                    pending[queued] = "bin/" + dll
+                    queued += 1
+                } else if starts_with(dll, "lib") {
+                    fail(`missing dependency of {key}: {dll}`)
+                }
+            }
+        }
+        let out = dest + "/" + after_prefix(item)
+        if mode == "native" { out = dest + "/" + base_name(item) }
+        write_bytes(out, data)
+    }
+}
+
+fn system_dll(name: str) bool {
+    let stem = name
+    if ends_with(stem, ".dll") { stem = substr(stem, 0, stem.len - 4) }
+    let list = "advapi32 bcrypt comdlg32 crypt32 d3d12 d3dcompiler_47 dxgi gdi32 kernel32 ntdll ole32 shell32 user32 ws2_32 xinput1_4"
+    let start = 0
+    loop start < list.len {
+        let end = start
+        loop end < list.len && list[end] != 32 { end += 1 }
+        if substr(list, start, end - start) == stem { return true }
+        start = end + 1
+    }
+    return starts_with(name, "api-ms-win-")
+}
+
+fn verify(path: str) {
+    let digest = os_read_file(path + ".sha256")
+    let expect = digest
+    let space = 0
+    loop space < expect.len && expect[space] != 32 && expect[space] != 10 { space += 1 }
+    expect = substr(expect, 0, space)
+    if os_file_hash(path) != expect { fail("Windows SDK digest mismatch") }
+    let count = zip_count(path)
+    let unpacked = 0
+    for i in 0 to count { unpacked += zip_unpacked_size(path, i) }
+    print(`Windows SDK bytes {os_file_size(path)} unpacked {unpacked}\n`)
+    if os_file_size(path) > 20000000 || unpacked > 40000000 { fail("Windows SDK exceeds size budget") }
+    let files = [str](count)
+    for i in 0 to count { files[i] = lower(zip_name(path, i)) }
+    let required = [str](5)
+    required[0] = "bin/ns.exe"
+    required[1] = "lib/win64/crt2.o"
+    required[2] = "lib/win64/license.txt"
+    required[3] = "lib/win64/copying.mingw-w64.txt"
+    required[4] = "lib/win64/copying.mingw-w64-runtime.txt"
+    for r in 0 to 5 {
+        if !in_list(files, count, required[r]) { fail("missing " + required[r]) }
+    }
+    if !in_list(files, count, "lib/ns_native_rt.o") { fail("missing lib/ns_native_rt.o") }
+    for i in 0 to count {
+        let name = files[i]
+        if starts_with(name, "share/llvm/") || (ends_with(name, ".exe") && name != "bin/ns.exe") {
+            fail("unexpected toolchain or executable " + name)
+        }
+        if !ends_with(name, ".exe") && !ends_with(name, ".dll") { continue }
+        if cook_find(name, "llvm") || cook_find(name, "clang") { fail("compiler library " + name) }
+        let payload = zip_read(path, zip_name(path, i))
+        let deps = [str](256)
+        let n = collect_imports(payload, deps, 0)
+        for d in 0 to n {
+            let dep = deps[d]
+            if system_dll(dep) { continue }
+            if in_list(files, count, "bin/" + dep) { continue }
+            if starts_with(name, "lib/") && in_list(files, count, "lib/" + dep) { continue }
+            fail(`{name}: missing {dep}`)
+        }
+    }
+}
+
+fn cook_find(text: str, needle: str) bool {
+    if needle.len == 0 || text.len < needle.len { return false }
+    for i in 0 to text.len - needle.len + 1 {
+        if substr(text, i, needle.len) == needle { return true }
+    }
+    return false
+}
+
+fn main() {
+    let argc = os_env("NS_ARGC")
+    if argc == "2" && os_env("NS_ARG0") == "--verify" {
+        verify(os_env("NS_ARG1"))
+        return
+    }
+    if (argc == "3" || argc == "4") && os_env("NS_ARG0") == "--stage" {
+        let mode = "native"
+        if argc == "4" { mode = os_env("NS_ARG3") }
+        stage(os_env("NS_ARG1"), os_env("NS_ARG2"), mode)
+        return
+    }
+    if argc == "1" {
+        audit(os_env("NS_ARG0"))
+        return
+    }
+    fail("usage: windows_sdk [--verify ZIP | --stage ZIP DEST [MODE] | ZIP]")
+}

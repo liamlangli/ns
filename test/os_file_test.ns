@@ -1,11 +1,11 @@
 use std
 use os
 
-assert(OS_PLATFORM_UNKNOWN==0)
-assert(OS_PLATFORM_MACOS!=OS_PLATFORM_IOS)
-assert(OS_PLATFORM_IOS!=OS_PLATFORM_VISIONOS)
-assert(OS_PLATFORM_WINDOWS!=OS_PLATFORM_LINUX)
-assert(os_platform()>=OS_PLATFORM_MACOS&&os_platform()<=OS_PLATFORM_LINUX)
+assert(OS_PLATFORM_UNKNOWN == 0)
+assert(OS_PLATFORM_MACOS != OS_PLATFORM_IOS)
+assert(OS_PLATFORM_IOS != OS_PLATFORM_VISIONOS)
+assert(OS_PLATFORM_WINDOWS != OS_PLATFORM_LINUX)
+assert(os_platform() >= OS_PLATFORM_MACOS && os_platform() <= OS_PLATFORM_LINUX)
 
 assert(os_file_size("test/os_file_test.ns") > 8)
 assert(os_read_file_part("test/os_file_test.ns", 0, 3) == "use")
@@ -13,17 +13,17 @@ assert(os_read_file_part("test/os_file_test.ns", 4, 3) == "std")
 assert(os_read_file("test/does-not-exist") == "")
 
 os_make_dirs("bin")
-let binary=[u8](5)
-binary[0]=0
-binary[1]=1
-binary[2]=127
-binary[3]=128
-binary[4]=255
-assert(os_write_file_bytes_atomic("bin/os_file_test.bin",binary,binary.len)==1)
-let binary_read=[u8](5)
-assert(os_read_file_bytes("bin/os_file_test.bin",binary_read,binary_read.len)==5)
+let binary = [u8](5)
+binary[0] = 0
+binary[1] = 1
+binary[2] = 127
+binary[3] = 128
+binary[4] = 255
+assert(os_write_file_bytes_atomic("bin/os_file_test.bin", binary, binary.len) == 1)
+let binary_read = [u8](5)
+assert(os_read_file_bytes("bin/os_file_test.bin", binary_read, binary_read.len) == 5)
 for byte in 0 to binary.len {
-    assert(binary_read[byte]==binary[byte])
+    assert(binary_read[byte] == binary[byte])
 }
 
 // One level of names, each ending in a newline; missing directories are empty.
@@ -49,3 +49,23 @@ if !os_motion_start(60.0) {
     assert(!os_motion_attitude(attitude))
 }
 os_motion_stop()
+
+os_make_dirs("bin/os_host_test")
+assert(os_write_file_atomic("bin/os_host_test/a.txt", "hello") == 1)
+assert(os_path_kind("bin/os_host_test/a.txt") == 1)
+assert(os_path_kind("bin/os_host_test") == 2)
+assert(os_path_kind("bin/os_host_test/missing") == 0)
+assert(os_copy_file("bin/os_host_test/a.txt", "bin/os_host_test/b.txt") == 1)
+assert(os_read_file("bin/os_host_test/b.txt") == "hello")
+assert(os_chmod("bin/os_host_test/b.txt", 420) == 1)
+if os_platform() != OS_PLATFORM_WINDOWS {
+    assert(os_symlink("a.txt", "bin/os_host_test/link.txt") == 1)
+    assert(os_path_kind("bin/os_host_test/link.txt") == 3)
+    assert(os_readlink("bin/os_host_test/link.txt") == "a.txt")
+}
+if os_platform() != OS_PLATFORM_WINDOWS {
+    assert(os_run("/bin/echo\nok", "", 5000) == 0)
+    assert(os_run_output() == "ok\n")
+}
+assert(os_remove_tree("bin/os_host_test") == 1)
+assert(os_path_kind("bin/os_host_test") == 0)

@@ -115,6 +115,7 @@ printf '%s\n' 'PASS: missing arguments, runtime braces and --token behave.'
 "$ns" run test/fn_ret_test.ns
 "$ns" run test/fn_overload_test.ns
 "$ns" run test/os_file_test.ns
+"$ns" run test/json_archive_test.ns
 "$ns" run test/io_glb_test.ns
 "$ns" run test/io_image_test.ns
 "$ns" run test/gpu_pipeline_test.ns

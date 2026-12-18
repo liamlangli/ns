@@ -24,7 +24,7 @@ windows)
     make -j"$jobs" OS=Windows NS_DEBUG=0 NS_VERSION="${NS_VERSION:-}" install NS_HOME=/work/home
     root=/work/home/.ns
     # Only precompiled CRT support and import archives enter the SDK.
-    python3 scripts/release/windows_sdk.py --stage /work/llvm-mingw-20241217-ucrt-x86_64.zip "$root/lib/win64"
+    wine "$root/bin/ns.exe" run scripts/release/windows_sdk.ns --stage /work/llvm-mingw-20241217-ucrt-x86_64.zip "$root/lib/win64"
     # Smoke test the result the way a user would start it, without the
     # builder's /ucrt64 on the DLL search path.
     export WINEPATH=
@@ -34,7 +34,7 @@ windows)
     wineserver -p=30 >/dev/null 2>&1 || true
     # Minimal Wine prefixes can lack the WIC factory registration.
     wine regsvr32 /s windowscodecs.dll
-    python3 /work/src/test/ns_windows_native_test.py "$root"
+    wine "$root/bin/ns.exe" run /work/src/test/ns_windows_native_test.ns "$root"
     mkdir -p native/src
     printf '%s\n' 'name = "probe"' 'type = "cli"' 'source = "src"' 'entry = "main.ns"' 'target = "exec"' >native/ns.mod
     printf '%s\n' 'use std' 'fn main() i32 {' '    print("native probe")' '    return 37' '}' >native/src/main.ns

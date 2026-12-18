@@ -1,0 +1,4 @@
+fn main() {
+    if os_env("NS_ARGC") != "3" { cook_fail("usage: ns_cook PROJECT_ROOT PLATFORM OUTPUT") }
+    cook_run(os_env("NS_ARG0"), os_env("NS_ARG1"), os_env("NS_ARG2"))
+}

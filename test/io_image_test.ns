@@ -58,6 +58,12 @@ fn main() i32 {
     }
     check_roundtrip("bin/io-test-rgba.png", 3, 2, 4, rgba)
 
+    let source = io_load_image("bin/io-test-rgba.png")
+    let resized = io_image_resize(source, 2, 2)
+    assert resized.width == 2 && resized.height == 2 && resized.channels == 4
+    io_image_destroy(resized)
+    io_image_destroy(source)
+
     // GLB embedded PNG image decode via io_image_info_memory / io_image_decode_memory
     let png_size = os_file_size("bin/io-test-rgba.png") as i32
     assert png_size > 0

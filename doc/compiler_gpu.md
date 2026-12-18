@@ -100,7 +100,7 @@ make -j8 NS_DEBUG=0 NS_BINDIR=bin/compiler-release \
   NS_LIB=bin/compiler-release/libns.a \
   bin/compiler-release/ns bin/compiler-release/ns_compile_gpu.dylib \
   bin/compiler-release/ns_compiler_bench
-python3 bench/compiler/run.py --repeats 9
+ns run bench/compiler/run.ns --repeats 9
 ```
 
 The generated small/medium/large sources have 16/128/512 helpers with
