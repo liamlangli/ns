@@ -27,10 +27,11 @@ label and does not replace the page title. If `<source>/assets` exists, its tree
 browser artifacts and the selected favicon beside that path. Wasm replacement is atomic: a failed
 compile leaves the previous runnable artifact intact. The bundle is also
 incremental: `ns build` keeps it when the module is in place and every recorded
-input — sources, manifest, assets, shell, icon, the installed `ns-wasm.js`, and
+input — sources, manifest, assets, shell, icon, the installed `lib/wasm/`
+middleware modules assembled into `<bundle>/ns-wasm.js`, and
 the `ns` executable — is unchanged since the recorded build. A change confined
 to the files the bundle copies rather than compiles — an asset, the page shell,
-the icon, or the installed `ns-wasm.js` — re-packages the bundle and leaves the
+the icon, or an included `lib/wasm/` module — re-packages the bundle and leaves the
 module in place, so editing a browser script or a model does not recompile the
 program. `--force` rebuilds it anyway, and `ns clean` removes the build output
 under `bin/` (keeping the `bin/ns_lens` state directory `ns` never builds).
@@ -156,7 +157,7 @@ This backend supports flat rectangles, shapes, gradients, text, clipping and
 image atlases. Use the default backend for 3D panels and text arcs.
 
 Every `ui` entry point `lib/src/ui.c` implements is available on the Wasm
-target's default Canvas 2D backend in `ns-wasm.js`: the batched renderer
+target's default Canvas 2D backend in `lib/wasm/` (assembled into `ns-wasm.js`): the batched renderer
 (shapes, arcs, triangles, polylines, textured atlases, clipping, retained
 rectangle batches), text (single line, wrapped, arced, vertical, measurement,
 caret hit-testing), the safe-area and layout helpers, the immediate-mode widget

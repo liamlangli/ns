@@ -584,7 +584,8 @@ install: all
 	$(Q)mv -f "$(NS_INSTALL_ROOT)"/bin/ns$(NS_SUFFIX).new "$(NS_INSTALL_ROOT)"/bin/ns$(NS_SUFFIX)
 	$(Q)if [ -n "$(NS_VERSION)" ]; then printf '%s\n' "$(NS_VERSION)" > "$(NS_INSTALL_ROOT)"/VERSION; fi
 	$(Q)$(NS_CP) lib/*.ns "$(NS_INSTALL_ROOT)"/ref
-	$(Q)cp lib/ns-wasm.js "$(NS_INSTALL_ROOT)"/ref/ns-wasm.js
+	$(Q)$(NS_RMDIR) "$(NS_INSTALL_ROOT)"/ref/wasm "$(NS_INSTALL_ROOT)"/ref/ns-wasm.js
+	$(Q)$(NS_CP) lib/wasm "$(NS_INSTALL_ROOT)"/ref
 	$(Q)if [ -x bin/ns_cook ]; then cp bin/ns_cook "$(NS_INSTALL_ROOT)"/bin/ns_cook; fi
 	$(Q)if [ -f bin/astcenc ]; then cp bin/astcenc "$(NS_INSTALL_ROOT)"/bin/astcenc; fi
 	$(Q)cp sample/ns.svg "$(NS_INSTALL_ROOT)"/ref/ns.svg

@@ -100,6 +100,10 @@ assert.strictEqual(relocatedBuild.status, 0, relocatedBuild.stdout + relocatedBu
 for (const file of ['custom.wasm', 'custom.wasm.map', 'ns-wasm.js', 'ns.svg', 'index.html', 'assets/fixture.txt']) {
   assert(fs.existsSync(path.join(root, 'dist', file)), `missing relocated bundle file ${file}`);
 }
+const bundledRuntime = fs.readFileSync(path.join(root, 'dist', 'ns-wasm.js'), 'utf8');
+assert(!bundledRuntime.includes('NSWebGPUUI'), 'non-UI bundle should omit NSWebGPUUI');
+assert(!bundledRuntime.includes('paintUICommand'), 'non-UI bundle should omit Canvas 2D UI code');
+assert(Buffer.byteLength(bundledRuntime) < 160 * 1024, `expected tree-shaken ns-wasm.js < 160 KB, got ${Buffer.byteLength(bundledRuntime)}`);
 const defaultHtml = fs.readFileSync(path.join(root, 'dist', 'index.html'), 'utf8');
 assert.match(defaultHtml, /custom\.wasm/);
 assert.match(defaultHtml, /<title>wasm-e2e<\/title>/);

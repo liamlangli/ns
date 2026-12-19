@@ -2852,17 +2852,235 @@ static void ns_build_cache_collect(ns_build_cache *cache, ns_build_input *in) {
     ns_project_asset_paths_free(assets);
 }
 
-static ns_str ns_wasm_runtime_source(void) {
+enum {
+    NS_WASM_MOD_STD      = 1u << 0,
+    NS_WASM_MOD_WASM     = 1u << 1,
+    NS_WASM_MOD_VIEW     = 1u << 2,
+    NS_WASM_MOD_GPU      = 1u << 3,
+    NS_WASM_MOD_SHADER   = 1u << 4,
+    NS_WASM_MOD_UI       = 1u << 5,
+    NS_WASM_MOD_OS       = 1u << 6,
+    NS_WASM_MOD_IO       = 1u << 7,
+    NS_WASM_MOD_NET      = 1u << 8,
+    NS_WASM_MOD_STORAGE  = 1u << 9,
+    NS_WASM_MOD_COMPRESS = 1u << 10,
+    NS_WASM_MOD_AUDIO    = 1u << 11,
+    NS_WASM_MOD_ALL      = 0xFFFu,
+};
+
+static ns_bool ns_wasm_has_runtime_dir(ns_str dir) {
+    if (!ns_is_dir(dir)) return false;
+    ns_str marker = ns_path_join(dir, ns_str_cstr("core.js"));
+    ns_bool ok = ns_file_exists(marker);
+    ns_str_free(marker);
+    return ok;
+}
+
+static ns_str ns_wasm_runtime_dir(void) {
     ns_str executable = ns_project_current_executable();
     ns_str bin = ns_path_dirname_safe(executable);
     ns_str root = ns_path_parent(bin);
-    ns_str source = ns_path_join(root, ns_str_cstr("lib/ns-wasm.js"));
-    if (ns_file_exists(source)) return source;
-    ns_str_free(source);
-    source = ns_path_join(root, ns_str_cstr("ref/ns-wasm.js"));
-    if (ns_file_exists(source)) return source;
-    ns_exit(1, "build", "installed wasm middleware ns-wasm.js was not found.\n");
+    ns_str_free(executable);
+    ns_str_free(bin);
+    ns_str dir = ns_path_join(root, ns_str_cstr("lib/wasm"));
+    if (ns_wasm_has_runtime_dir(dir)) {
+        ns_str_free(root);
+        return dir;
+    }
+    ns_str_free(dir);
+    dir = ns_path_join(root, ns_str_cstr("ref/wasm"));
+    ns_str_free(root);
+    if (ns_wasm_has_runtime_dir(dir)) return dir;
+    ns_str_free(dir);
+    ns_exit(1, "build", "installed wasm middleware directory lib/wasm was not found.\n");
     return ns_str_null;
+}
+
+static ns_bool ns_wasm_read_u32(const u8 *data, i32 end, i32 *pos, u32 *out) {
+    u32 value = 0;
+    i32 shift = 0;
+    for (;;) {
+        if (*pos >= end || shift > 28) return false;
+        u8 byte = data[(*pos)++];
+        if (shift == 28 && (byte & 0xF0u) != 0) return false;
+        value |= (u32)(byte & 0x7Fu) << shift;
+        if ((byte & 0x80u) == 0) {
+            *out = value;
+            return true;
+        }
+        shift += 7;
+    }
+}
+
+static ns_bool ns_wasm_skip_limits(const u8 *data, i32 end, i32 *pos) {
+    if (*pos >= end) return false;
+    u8 flags = data[(*pos)++];
+    u32 ignored = 0;
+    if (!ns_wasm_read_u32(data, end, pos, &ignored)) return false;
+    if ((flags & 0x01u) != 0 && !ns_wasm_read_u32(data, end, pos, &ignored)) return false;
+    return true;
+}
+
+static u32 ns_wasm_module_bit(ns_str module) {
+    if (ns_str_equals_STR(module, "std")) return NS_WASM_MOD_STD;
+    if (ns_str_equals_STR(module, "wasm")) return NS_WASM_MOD_WASM;
+    if (ns_str_equals_STR(module, "view")) return NS_WASM_MOD_VIEW;
+    if (ns_str_equals_STR(module, "gpu")) return NS_WASM_MOD_GPU;
+    if (ns_str_equals_STR(module, "shader")) return NS_WASM_MOD_SHADER;
+    if (ns_str_equals_STR(module, "ui")) return NS_WASM_MOD_UI;
+    if (ns_str_equals_STR(module, "os")) return NS_WASM_MOD_OS;
+    if (ns_str_equals_STR(module, "io")) return NS_WASM_MOD_IO;
+    if (ns_str_equals_STR(module, "net")) return NS_WASM_MOD_NET;
+    if (ns_str_equals_STR(module, "storage")) return NS_WASM_MOD_STORAGE;
+    if (ns_str_equals_STR(module, "compress")) return NS_WASM_MOD_COMPRESS;
+    if (ns_str_equals_STR(module, "audio")) return NS_WASM_MOD_AUDIO;
+    return NS_WASM_MOD_ALL;
+}
+
+static u32 ns_wasm_scan_imports(ns_str wasm_path) {
+    ns_str bytes = ns_os_read_file(wasm_path);
+    if (bytes.data == ns_null || bytes.len < 8) {
+        ns_str_free(bytes);
+        return NS_WASM_MOD_ALL;
+    }
+    const u8 *data = (const u8 *)bytes.data;
+    if (data[0] != 0x00 || data[1] != 'a' || data[2] != 's' || data[3] != 'm' ||
+        data[4] != 0x01 || data[5] != 0x00 || data[6] != 0x00 || data[7] != 0x00) {
+        ns_str_free(bytes);
+        return NS_WASM_MOD_ALL;
+    }
+    i32 pos = 8;
+    u32 mask = 0;
+    while (pos < bytes.len) {
+        u8 section_id = data[pos++];
+        u32 section_size = 0;
+        if (!ns_wasm_read_u32(data, bytes.len, &pos, &section_size) ||
+            section_size > (u32)(bytes.len - pos)) {
+            mask = NS_WASM_MOD_ALL;
+            break;
+        }
+        i32 section_end = pos + (i32)section_size;
+        if (section_id == 2) {
+            u32 count = 0;
+            if (!ns_wasm_read_u32(data, section_end, &pos, &count)) {
+                mask = NS_WASM_MOD_ALL;
+                break;
+            }
+            for (u32 i = 0; i < count; ++i) {
+                u32 mod_len = 0, name_len = 0;
+                if (!ns_wasm_read_u32(data, section_end, &pos, &mod_len) ||
+                    mod_len > (u32)(section_end - pos)) {
+                    mask = NS_WASM_MOD_ALL;
+                    goto done;
+                }
+                ns_str mod_name = ns_str_range((i8 *)bytes.data + pos, (i32)mod_len);
+                pos += (i32)mod_len;
+                mask |= ns_wasm_module_bit(mod_name);
+                if (!ns_wasm_read_u32(data, section_end, &pos, &name_len) ||
+                    name_len > (u32)(section_end - pos)) {
+                    mask = NS_WASM_MOD_ALL;
+                    goto done;
+                }
+                pos += (i32)name_len;
+                if (pos >= section_end) {
+                    mask = NS_WASM_MOD_ALL;
+                    goto done;
+                }
+                u8 kind = data[pos++];
+                u32 ignored = 0;
+                if (kind == 0x00) {
+                    if (!ns_wasm_read_u32(data, section_end, &pos, &ignored)) {
+                        mask = NS_WASM_MOD_ALL;
+                        goto done;
+                    }
+                } else if (kind == 0x01) {
+                    if (pos >= section_end) {
+                        mask = NS_WASM_MOD_ALL;
+                        goto done;
+                    }
+                    pos++;
+                    if (!ns_wasm_skip_limits(data, section_end, &pos)) {
+                        mask = NS_WASM_MOD_ALL;
+                        goto done;
+                    }
+                } else if (kind == 0x02) {
+                    if (!ns_wasm_skip_limits(data, section_end, &pos)) {
+                        mask = NS_WASM_MOD_ALL;
+                        goto done;
+                    }
+                } else if (kind == 0x03) {
+                    if (section_end - pos < 2) {
+                        mask = NS_WASM_MOD_ALL;
+                        goto done;
+                    }
+                    pos += 2;
+                } else if (kind == 0x04) {
+                    if (pos >= section_end) {
+                        mask = NS_WASM_MOD_ALL;
+                        goto done;
+                    }
+                    pos++;
+                    if (!ns_wasm_read_u32(data, section_end, &pos, &ignored)) {
+                        mask = NS_WASM_MOD_ALL;
+                        goto done;
+                    }
+                } else {
+                    mask = NS_WASM_MOD_ALL;
+                    goto done;
+                }
+            }
+            break;
+        }
+        pos = section_end;
+    }
+done:
+    ns_str_free(bytes);
+    return mask;
+}
+
+static void ns_wasm_assemble_runtime(ns_str runtime_dir, u32 imports, ns_str dst, ns_build_cache *cache) {
+    static const struct {
+        const char *file;
+        u32 mask;
+    } parts[] = {
+        {"abi.js", 0},
+        {"view.js", NS_WASM_MOD_VIEW | NS_WASM_MOD_GPU | NS_WASM_MOD_UI},
+        {"assets.js", NS_WASM_MOD_OS | NS_WASM_MOD_IO | NS_WASM_MOD_UI | NS_WASM_MOD_AUDIO | NS_WASM_MOD_COMPRESS},
+        {"host.js", NS_WASM_MOD_STD | NS_WASM_MOD_WASM | NS_WASM_MOD_OS | NS_WASM_MOD_IO | NS_WASM_MOD_NET | NS_WASM_MOD_STORAGE | NS_WASM_MOD_COMPRESS},
+        {"audio.js", NS_WASM_MOD_AUDIO},
+        {"gpu_wgsl.js", NS_WASM_MOD_GPU | NS_WASM_MOD_SHADER},
+        {"gpu_pipeline.js", NS_WASM_MOD_GPU | NS_WASM_MOD_SHADER},
+        {"gpu.js", NS_WASM_MOD_GPU | NS_WASM_MOD_SHADER},
+        {"ui_canvas.js", NS_WASM_MOD_UI},
+        {"ui_webgpu.js", NS_WASM_MOD_UI},
+        {"ui_commands.js", NS_WASM_MOD_UI},
+        {"ui_widgets.js", NS_WASM_MOD_UI},
+        {"core.js", 0},
+    };
+    ns_str assembled = ns_str_null;
+    for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); ++i) {
+        if (parts[i].mask != 0 && (imports & parts[i].mask) == 0) continue;
+        ns_str part_path = ns_path_join(runtime_dir, ns_str_cstr(parts[i].file));
+        ns_str chunk = ns_os_read_file(part_path);
+        if (chunk.data == ns_null) {
+            ns_exit(1, "build", "failed to read wasm middleware %.*s.\n", part_path.len, part_path.data);
+        }
+        // Each included fragment is a packaged input: editing one refreshes
+        // the bundle without recompiling the module.
+        ns_build_cache_add_package(cache, part_path);
+        ns_str_append_cstr(&assembled, "// --- wasm/");
+        ns_str_append_cstr(&assembled, parts[i].file);
+        ns_str_append_cstr(&assembled, " ---\n");
+        if (chunk.len > 0) {
+            ns_str_append_len(&assembled, chunk.data, chunk.len);
+            if (chunk.data[chunk.len - 1] != '\n') ns_str_append_len(&assembled, "\n", 1);
+        }
+        ns_str_free(chunk);
+        ns_str_free(part_path);
+    }
+    ns_build_ensure_output_dir(dst);
+    ns_write_text_file(dst, assembled);
+    ns_str_free(assembled);
 }
 
 static ns_str ns_build_default_icon_source(void) {
@@ -3115,12 +3333,10 @@ static void ns_exec_build_wasm(ns_build_input *in, ns_str output, u8 requested_k
     f64 package_start = ns_build_profile_begin("package_wasm");
     ns_str out_dir = ns_path_dirname_safe(output);
     ns_str runtime_dst = ns_path_join(out_dir, ns_str_cstr("ns-wasm.js"));
-    ns_str runtime_src = ns_wasm_runtime_source();
-    ns_copy_file_contents(runtime_src, runtime_dst);
-    // The installed middleware, the icon, the page and the assets travel
-    // beside the module, so they are packaged inputs: editing one of them
-    // refreshes the bundle without recompiling it.
-    ns_build_cache_add_package(&cache, runtime_src);
+    ns_str runtime_dir = ns_wasm_runtime_dir();
+    u32 runtime_imports = ns_wasm_scan_imports(output);
+    ns_wasm_assemble_runtime(runtime_dir, runtime_imports, runtime_dst, &cache);
+    ns_str_free(runtime_dir);
 
     ns_bool uses_default_icon = in->icon.data == ns_null || in->icon.len == 0;
     ns_str icon_src = uses_default_icon ? ns_build_default_icon_source() : in->icon;

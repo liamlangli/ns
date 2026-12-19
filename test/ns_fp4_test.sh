@@ -162,7 +162,7 @@ fn main() {
 }
 NS
 "$ns" build "$tmp/wasm_fmt" >/dev/null
-node - "$root/lib/ns-wasm.js" "$tmp/wasm_fmt/bin/fp4_fmt.wasm" <<'NODE' > "$tmp/ext.wasm.out"
+node - "$tmp/wasm_fmt/bin/ns-wasm.js" "$tmp/wasm_fmt/bin/fp4_fmt.wasm" <<'NODE' > "$tmp/ext.wasm.out"
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 (async () => {

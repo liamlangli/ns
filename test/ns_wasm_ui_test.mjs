@@ -220,7 +220,8 @@ const module = new WebAssembly.Module(wasm);
 const uiImports = WebAssembly.Module.imports(module).filter(item => item.module === 'ui').map(item => item.name);
 assert(uiImports.length > 30, `expected the ui surface to be imported, got ${uiImports.length}`);
 
-const source = fs.readFileSync(new URL('../lib/ns-wasm.js', import.meta.url), 'utf8');
+const source = fs.readFileSync(path.join(root, 'bin', 'ns-wasm.js'), 'utf8');
+assert(!source.includes('graphicsPipeline'), 'UI-only bundle should not include GPU pipeline code');
 const { NSBrowserRuntime } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
 const painted = [];
