@@ -650,6 +650,7 @@ static const char *const ns_xcode_runtime_sources[] = {
     "ns_embedded_ffi.c",
     "ns_vm_print.c",
     "ns_shader.c",
+    "ns_wgsl.c",
     "ns_native_rt.c",
     "ns_cpu.c",
     "ns_patch.c",

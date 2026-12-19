@@ -1491,6 +1491,7 @@ static ns_bool ns_ssa_shader_stage_intrinsic(ns_str name) {
            ns_str_equals_STR(name, "shader_buffer_fp4") ||
            ns_str_equals_STR(name, "shader_buffer_store_f32") ||
            ns_str_equals_STR(name, "shader_buffer_store_i32") ||
+           ns_str_equals_STR(name, "shader_buffer_atomic_add_i32") ||
            ns_str_equals_STR(name, "shader_sample_mask") ||
            ns_str_equals_STR(name, "shader_sample_texture") ||
            ns_str_equals_STR(name, "shader_sample_texture_nearest") ||
@@ -1504,6 +1505,8 @@ static ns_bool ns_ssa_shader_stage_intrinsic(ns_str name) {
            ns_str_equals_STR(name, "shader_instance_id") ||
            ns_str_equals_STR(name, "shader_root_f32") ||
            ns_str_equals_STR(name, "shader_read_texture") ||
+           ns_str_equals_STR(name, "shader_read_texture_width") ||
+           ns_str_equals_STR(name, "shader_read_texture_height") ||
            ns_str_equals_STR(name, "shader_write_texture") ||
            ns_str_equals_STR(name, "shader_write_texture_secondary") ||
            ns_str_equals_STR(name, "shader_transform_position") ||
@@ -2028,6 +2031,7 @@ static i32 ns_ssa_lower_shader_intrinsic(ns_ssa_builder *b, ns_str name, i32 *ar
         {"shader_buffer_fp4", "ns_rt_shader_buffer_fp4"},
         {"shader_buffer_f32", "ns_rt_shader_buffer_f32"},
         {"shader_buffer_store_f32", "ns_rt_shader_buffer_store_f32"},
+        {"shader_buffer_atomic_add_i32", "ns_rt_shader_buffer_atomic_add_i32"},
         {"shader_host_bind_secondary", "ns_rt_shader_host_bind_secondary"},
         {"shader_host_root", "ns_rt_shader_host_root"},
         {"shader_host_invocation", "ns_rt_shader_host_invocation"},
@@ -2035,6 +2039,8 @@ static i32 ns_ssa_lower_shader_intrinsic(ns_ssa_builder *b, ns_str name, i32 *ar
         {"shader_host_release", "ns_rt_shader_host_release"},
         {"shader_root_f32", "ns_rt_shader_root_f32"},
         {"shader_read_texture", "ns_rt_shader_read_texture"},
+        {"shader_read_texture_width", "ns_rt_shader_read_texture_width"},
+        {"shader_read_texture_height", "ns_rt_shader_read_texture_height"},
         {"shader_source_hash", "ns_rt_shader_source_hash"},
     };
     for (szt h = 0; h < sizeof(host) / sizeof(host[0]); ++h) {

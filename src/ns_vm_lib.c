@@ -148,6 +148,10 @@ ns_return_bool ns_vm_call_std(ns_vm *vm) {
         call->ret = (ns_value){.t = ns_type_f32, .f32 = value};
     } else if (ns_str_equals_STR(call->callee->name, "exp")) {
         call->ret = (ns_value){.t = ns_type_f64, .f64 = exp(ns_eval_number_f64(vm, vm->symbol_stack[call->arg_offset].val))};
+    } else if (ns_str_equals_STR(call->callee->name, "exp2")) {
+        call->ret = (ns_value){.t = ns_type_f64, .f64 = exp2(ns_eval_number_f64(vm, vm->symbol_stack[call->arg_offset].val))};
+    } else if (ns_str_equals_STR(call->callee->name, "log2")) {
+        call->ret = (ns_value){.t = ns_type_f64, .f64 = log2(ns_eval_number_f64(vm, vm->symbol_stack[call->arg_offset].val))};
     } else if (ns_str_equals_STR(call->callee->name, "pow")) {
         f64 x = ns_eval_number_f64(vm, vm->symbol_stack[call->arg_offset].val);
         f64 y = ns_eval_number_f64(vm, vm->symbol_stack[call->arg_offset + 1].val);

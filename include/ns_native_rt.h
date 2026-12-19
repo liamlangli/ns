@@ -97,6 +97,8 @@ int64_t ns_rt_fp4_bits(int64_t word);
 int64_t ns_rt_f32_bits(int64_t word);
 int64_t ns_rt_f32_from_bits(int64_t word);
 int64_t ns_rt_exp(int64_t bits);
+int64_t ns_rt_exp2(int64_t bits);
+int64_t ns_rt_log2(int64_t bits);
 int64_t ns_rt_pow(int64_t x_bits, int64_t y_bits);
 
 int64_t ns_rt_map_new(int64_t cap, int64_t flags);
@@ -141,6 +143,9 @@ void ns_rt_shader_host_release(void);
 int64_t ns_rt_shader_global_id(int64_t axis);
 int64_t ns_rt_shader_root_f32(int64_t index);
 int64_t ns_rt_shader_read_texture(int64_t x, int64_t y);
+int64_t ns_rt_shader_read_texture_width(void);
+int64_t ns_rt_shader_read_texture_height(void);
+int64_t ns_rt_shader_buffer_atomic_add_i32(int64_t slot, int64_t index, int64_t value);
 void ns_rt_shader_write_texture(int64_t x, int64_t y, int64_t color, int64_t secondary);
 int64_t ns_rt_shader_source_hash(int64_t str);
 void ns_rt_shader_unsupported(int64_t name);

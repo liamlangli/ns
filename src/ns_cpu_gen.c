@@ -409,6 +409,7 @@ static const char *ns_cpu_map_std(ns_str module, ns_str name) {
         {"sin", "ns_rt_sin"}, {"cos", "ns_rt_cos"}, {"tan", "ns_rt_tan"},
         {"asin", "ns_rt_asin"}, {"acos", "ns_rt_acos"}, {"atan2", "ns_rt_atan2"},
         {"floor", "ns_rt_math_floor"}, {"ceil", "ns_rt_ceil"}, {"exp", "ns_rt_exp"},
+        {"exp2", "ns_rt_exp2"}, {"log2", "ns_rt_log2"},
         {"fp4_bits", "ns_rt_fp4_bits"}, {"fp4_from_bits", "ns_rt_fp4_bits"},
         {"f32_bits", "ns_rt_f32_bits"}, {"f32_from_bits", "ns_rt_f32_from_bits"},
         {"pow", "ns_rt_pow"}, {"ftos", "ns_rt_ftos"}, {"stof", "ns_rt_stof"},

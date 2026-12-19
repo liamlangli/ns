@@ -18,6 +18,8 @@ ref fn atan2(y: f64, x: f64) f64
 ref fn floor(x: f64) f64
 ref fn ceil(x: f64) f64
 ref fn exp(x: f64) f64
+ref fn exp2(x: f64) f64
+ref fn log2(x: f64) f64
 ref fn pow(x: f64, y: f64) f64
 ref fn ftos(x: f64) str
 ref fn stof(x: str) f64

@@ -11,6 +11,7 @@
 #include "ns_coff.h"
 #include "ns_elf.h"
 #include "ns_shader.h"
+#include "ns_wgsl.h"
 #include "ns_profile.h"
 #include "ns_profile_live.h"
 #include "ns_project.h"
@@ -8664,6 +8665,16 @@ void ns_exec_shader(ns_str filename, ns_str target_s, ns_str entry, ns_str outpu
 
     ns_str source = ns_os_read_file(filename);
     if (source.len == 0) ns_exit(1, "shader", "empty file or folder %.*s.\n", filename.len, filename.data);
+    if (ns_str_ends_with(filename, ns_str_cstr(".wgsl"))) {
+        ns_wgsl_options opts = {.entry_point = entry, .ns_abi = true};
+        ns_return_str src = ns_wgsl_transpile(source, target, opts);
+        if (ns_return_is_error(src)) ns_return_assert(src);
+        ns_shader_stage stage = NS_SHADER_STAGE_COMPUTE;
+        ns_str entry_name = target == NS_SHADER_GLSL_VULKAN ? ns_str_cstr("main") : entry;
+        ns_shader_emit_output(output, ns_str_null, src.r, bin, target, entry_name, stage);
+        ns_array_free(src.r.data);
+        return;
+    }
     ns_return_bool ret = ns_ast_parse(&ctx, source, filename);
     if (ns_return_is_error(ret)) ns_return_assert(ret);
     ret = ns_vm_parse(&vm, &ctx); // runs `use` imports so simd structs resolve

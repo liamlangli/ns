@@ -1,4 +1,5 @@
 #include "ns_shader.h"
+#include "ns_wgsl.h"
 #include "ns_workgroup.h"
 #include "ns_native_rt.h"
 #include "ns_fp4.h"
@@ -158,6 +159,7 @@ typedef struct ns_shader_emit {
     ns_bool uses_instance_id;
     ns_bool uses_root;
     ns_bool uses_read_texture;
+    ns_bool uses_read_texture_dims;
     ns_bool uses_write_texture;
     ns_bool uses_write_texture_secondary;
     i32 *storage_buffers;
@@ -168,6 +170,7 @@ typedef struct ns_shader_emit {
     // program-wide, not per fn, so the type of `ns_storage_buffer_<n>` stays the
     // same in an entry, in a helper's parameter list and at its call sites.
     i32 *storage_writes;
+    i32 *storage_atomics;
 } ns_shader_emit;
 
 #define ns_shader_try(x)                                                                                                                             \
@@ -637,6 +640,8 @@ static const ns_shader_builtin ns_shader_builtins[] = {
     {"abs", "abs", "abs", "abs", false},           {"floor", "floor", "floor", "floor", false},
     {"ceil", "ceil", "ceil", "ceil", false},       {"pow", "pow", "pow", "pow", false},
     {"exp", "exp", "exp", "exp", false},
+    {"exp2", "exp2", "exp2", "exp2", false},
+    {"log2", "log2", "log2", "log2", false},
     {"min", "min", "min", "min", false},           {"max", "max", "max", "max", false},
     {"clamp", "clamp", "clamp", "clamp", false},   {"normalize", "normalize", "normalize", "normalize", false},
     {"cross", "cross", "cross", "cross", false},   {"dot", "dot", "dot", "dot", true},
@@ -675,6 +680,7 @@ static const ns_shader_builtin ns_shader_builtins[] = {
     {"shader_root_f32", "ns_root_f32", "ns_root_f32", "ns_root_f32", true},
     {"shader_buffer_i32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
     {"shader_buffer_store_i32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
+    {"shader_buffer_atomic_add_i32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
     {"shader_buffer_f16", "ns_read_f16", "ns_read_f16", "ns_read_f16", true},
     {"shader_buffer_bf16", "ns_read_bf16", "ns_read_bf16", "ns_read_bf16", true},
     {"shader_buffer_fp4", "ns_read_fp4", "ns_read_fp4", "ns_read_fp4", true},
@@ -685,6 +691,8 @@ static const ns_shader_builtin ns_shader_builtins[] = {
     {"shader_buffer_f32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
     {"shader_buffer_store_f32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
     {"shader_read_texture", "ns_read_texture", "ns_read_texture", "ns_read_texture", false},
+    {"shader_read_texture_width", "ns_read_texture", "ns_read_texture", "ns_read_texture", true},
+    {"shader_read_texture_height", "ns_read_texture", "ns_read_texture", "ns_read_texture", true},
     {"shader_write_texture", "ns_write_texture", "ns_write_texture", "ns_write_texture", false},
     {"shader_write_texture_secondary", "ns_secondary_write_texture", "ns_secondary_write_texture", "ns_secondary_write_texture", false},
 };
@@ -884,6 +892,10 @@ static void ns_shader_merge_storage_buffers(i32 **dst, i32 *src) {
 // A buffer nothing in the program stores to is declared read-only.
 static ns_bool ns_shader_storage_is_const(ns_shader_emit *e, i32 index) {
     return !ns_shader_index_in(e->storage_writes, index);
+}
+
+static ns_bool ns_shader_storage_is_atomic(ns_shader_emit *e, i32 index) {
+    return ns_shader_index_in(e->storage_atomics, index);
 }
 
 static ns_type ns_shader_infer(ns_shader_emit *e, i32 i) {
@@ -1094,7 +1106,10 @@ static void ns_shader_emit_storage_buffer_list(ns_shader_emit *e, ns_str *dst, i
     for (i32 i = 0, l = (i32)ns_array_length(storage_buffers); i < l; ++i) {
         i32 index = storage_buffers[i];
         if (!*first) ns_shader_cstr(dst, ", ");
-        if (declare) ns_shader_cstr(dst, ns_shader_storage_is_const(e, index) ? "device const int* " : "device int* ");
+        if (declare) {
+            ns_shader_cstr(dst, ns_shader_storage_is_atomic(e, index) ? "device atomic_int* " :
+                                ns_shader_storage_is_const(e, index) ? "device const int* " : "device int* ");
+        }
         ns_shader_cstr(dst, "ns_storage_buffer_");
         ns_shader_i32(dst, index);
         *first = false;
@@ -1208,8 +1223,13 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
                 e->uses_root = true;
             }
             if (callee->type == NS_AST_PRIMARY_EXPR &&
-                ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_read_texture"))) {
+                (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_read_texture")) ||
+                 ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_read_texture_width")) ||
+                 ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_read_texture_height")))) {
                 e->uses_read_texture = true;
+                if (!ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_read_texture"))) {
+                    e->uses_read_texture_dims = true;
+                }
             }
             if (callee->type == NS_AST_PRIMARY_EXPR &&
                 ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_write_texture"))) {
@@ -1222,6 +1242,7 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
             if (callee->type == NS_AST_PRIMARY_EXPR &&
                 (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_i32")) ||
                  ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_store_i32")) ||
+                 ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_atomic_add_i32")) ||
                  ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_f32")) ||
                  ns_shader_packed_use(callee->primary_expr.token.val) ||
                  ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_store_f32")))) {
@@ -1231,8 +1252,12 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
                 // Writability is a property of the buffer across the whole program,
                 // so it is recorded outside the per-fn set the caller inherits.
                 if (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_store_i32")) ||
+                    ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_atomic_add_i32")) ||
                     ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_store_f32"))) {
                     ns_shader_add_storage_buffer(&e->storage_writes, buffer_index);
+                }
+                if (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_atomic_add_i32"))) {
+                    ns_shader_add_storage_buffer(&e->storage_atomics, buffer_index);
                 }
             }
             if (callee->type == NS_AST_PRIMARY_EXPR &&
@@ -1703,6 +1728,7 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
             if (group_use == NS_SHADER_USE_BARRIER) {
                 if (e->target == NS_SHADER_WGSL) ns_shader_cstr(dst, "workgroupBarrier()");
                 else if (e->target == NS_SHADER_MSL) ns_shader_cstr(dst, "threadgroup_barrier(mem_flags::mem_threadgroup)");
+                else if (e->target == NS_SHADER_GLSL_VULKAN) ns_shader_cstr(dst, "memoryBarrierShared(); barrier()");
                 else {
                     ns_shader_cstr(dst, ns_shader_builtin_name(b, e->target));
                     ns_shader_cstr(dst, "()");
@@ -1741,7 +1767,10 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
             ns_bool buffer_store_f32 = ns_str_equals(name, ns_str_cstr("shader_buffer_store_f32"));
             ns_bool buffer_i32 = ns_str_equals(name, ns_str_cstr("shader_buffer_i32"));
             ns_bool buffer_store_i32 = ns_str_equals(name, ns_str_cstr("shader_buffer_store_i32"));
+            ns_bool buffer_atomic_add_i32 = ns_str_equals(name, ns_str_cstr("shader_buffer_atomic_add_i32"));
             ns_bool read_texture = ns_str_equals(name, ns_str_cstr("shader_read_texture"));
+            ns_bool read_texture_width = ns_str_equals(name, ns_str_cstr("shader_read_texture_width"));
+            ns_bool read_texture_height = ns_str_equals(name, ns_str_cstr("shader_read_texture_height"));
             ns_bool write_texture = ns_str_equals(name, ns_str_cstr("shader_write_texture"));
             ns_bool write_texture_secondary = ns_str_equals(name, ns_str_cstr("shader_write_texture_secondary"));
             if (discard) {
@@ -1806,30 +1835,108 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
                 ns_shader_cstr(dst, ")");
                 return ns_return_ok_void;
             }
-            if (buffer_i32 || buffer_f32) {
-                if (buffer_f32 && e->target != NS_SHADER_HLSL) {
-                    ns_shader_cstr(dst, e->target == NS_SHADER_MSL ? "as_type<float>(" :
-                                       e->target == NS_SHADER_WGSL ? "bitcast<f32>(" : "intBitsToFloat(");
+            if (buffer_atomic_add_i32) {
+                if (n->call_expr.arg_count != 3) return ns_return_error(void, loc, NS_ERR_EVAL, "shader: shader_buffer_atomic_add_i32 expects a buffer index, element index and value.");
+                i32 buffer_arg = n->next;
+                i32 index = e->ctx->nodes[buffer_arg].next;
+                i32 value = e->ctx->nodes[index].next;
+                i32 buffer_index = 0;
+                ns_shader_try(ns_shader_storage_buffer_index(e, buffer_arg, &buffer_index, loc));
+                if (e->target == NS_SHADER_HLSL) {
+                    i32 tmp = e->tmp_id++;
+                    ns_shader_pad(&e->pre, e->indent);
+                    ns_shader_cstr(&e->pre, "int ns_atomic_");
+                    ns_shader_i32(&e->pre, tmp);
+                    ns_shader_cstr(&e->pre, ";\n");
+                    ns_shader_pad(&e->pre, e->indent);
+                    ns_shader_cstr(&e->pre, "ns_storage_buffer_");
+                    ns_shader_i32(&e->pre, buffer_index);
+                    ns_shader_cstr(&e->pre, ".InterlockedAdd((");
+                    ns_shader_try(ns_shader_emit_expr(e, index, &e->pre));
+                    ns_shader_cstr(&e->pre, ") * 4, (");
+                    ns_shader_try(ns_shader_emit_expr(e, value, &e->pre));
+                    ns_shader_cstr(&e->pre, "), ns_atomic_");
+                    ns_shader_i32(&e->pre, tmp);
+                    ns_shader_cstr(&e->pre, ");\n");
+                    ns_shader_cstr(dst, "ns_atomic_");
+                    ns_shader_i32(dst, tmp);
+                } else if (e->target == NS_SHADER_MSL) {
+                    ns_shader_cstr(dst, "atomic_fetch_add_explicit(&ns_storage_buffer_");
+                    ns_shader_i32(dst, buffer_index);
+                    ns_shader_cstr(dst, "[");
+                    ns_shader_try(ns_shader_emit_expr(e, index, dst));
+                    ns_shader_cstr(dst, "], ");
+                    ns_shader_try(ns_shader_emit_expr(e, value, dst));
+                    ns_shader_cstr(dst, ", memory_order_relaxed)");
+                } else if (e->target == NS_SHADER_WGSL) {
+                    ns_shader_cstr(dst, "atomicAdd(&ns_storage_buffer_");
+                    ns_shader_i32(dst, buffer_index);
+                    ns_shader_cstr(dst, "[");
+                    ns_shader_try(ns_shader_emit_expr(e, index, dst));
+                    ns_shader_cstr(dst, "], ");
+                    ns_shader_try(ns_shader_emit_expr(e, value, dst));
+                    ns_shader_cstr(dst, ")");
+                } else {
+                    ns_shader_cstr(dst, "atomicAdd(ns_storage_buffer_");
+                    ns_shader_i32(dst, buffer_index);
+                    ns_shader_cstr(dst, "[");
+                    ns_shader_try(ns_shader_emit_expr(e, index, dst));
+                    ns_shader_cstr(dst, "], ");
+                    ns_shader_try(ns_shader_emit_expr(e, value, dst));
+                    ns_shader_cstr(dst, ")");
                 }
+                return ns_return_ok_void;
+            }
+            if (read_texture_width || read_texture_height) {
+                if (n->call_expr.arg_count != 0) return ns_return_error(void, loc, NS_ERR_EVAL, "shader: read texture dimension intrinsic takes no arguments.");
+                if (e->target == NS_SHADER_MSL) {
+                    ns_shader_cstr(dst, read_texture_width ? "int(ns_read_texture.get_width())" : "int(ns_read_texture.get_height())");
+                } else if (e->target == NS_SHADER_GLSL_VULKAN) {
+                    ns_shader_cstr(dst, read_texture_width ? "imageSize(ns_read_texture).x" : "imageSize(ns_read_texture).y");
+                } else if (e->target == NS_SHADER_WGSL) {
+                    ns_shader_cstr(dst, read_texture_width ? "i32(textureDimensions(ns_read_texture).x)" : "i32(textureDimensions(ns_read_texture).y)");
+                } else {
+                    ns_shader_cstr(dst, read_texture_width ? "ns_read_texture_width()" : "ns_read_texture_height()");
+                }
+                return ns_return_ok_void;
+            }
+            if (buffer_i32 || buffer_f32) {
                 if (n->call_expr.arg_count != 2) return ns_return_error(void, loc, NS_ERR_EVAL, "shader: shader_buffer_i32 expects a buffer index and element index.");
                 i32 buffer_index = 0;
                 i32 buffer_arg = n->next;
                 i32 element_index = e->ctx->nodes[buffer_arg].next;
                 ns_shader_try(ns_shader_storage_buffer_index(e, buffer_arg, &buffer_index, loc));
+                ns_bool is_atomic = ns_shader_storage_is_atomic(e, buffer_index);
+                if (buffer_f32 && e->target != NS_SHADER_HLSL) {
+                    ns_shader_cstr(dst, e->target == NS_SHADER_MSL ? "as_type<float>(" :
+                                       e->target == NS_SHADER_WGSL ? "bitcast<f32>(" : "intBitsToFloat(");
+                }
                 if (e->target == NS_SHADER_HLSL) {
                     ns_shader_cstr(dst, buffer_f32 ? "asfloat(" : "asint(");
                     ns_shader_cstr(dst, "ns_storage_buffer_");
                     ns_shader_i32(dst, buffer_index);
                     ns_shader_cstr(dst, ".Load((");
+                    ns_shader_try(ns_shader_emit_expr(e, element_index, dst));
+                    ns_shader_cstr(dst, ") * 4))");
+                } else if (is_atomic && e->target == NS_SHADER_MSL) {
+                    ns_shader_cstr(dst, "atomic_load_explicit(&ns_storage_buffer_");
+                    ns_shader_i32(dst, buffer_index);
+                    ns_shader_cstr(dst, "[");
+                    ns_shader_try(ns_shader_emit_expr(e, element_index, dst));
+                    ns_shader_cstr(dst, "], memory_order_relaxed)");
+                } else if (is_atomic && e->target == NS_SHADER_WGSL) {
+                    ns_shader_cstr(dst, "atomicLoad(&ns_storage_buffer_");
+                    ns_shader_i32(dst, buffer_index);
+                    ns_shader_cstr(dst, "[");
+                    ns_shader_try(ns_shader_emit_expr(e, element_index, dst));
+                    ns_shader_cstr(dst, "])");
                 } else {
                     ns_shader_cstr(dst, "ns_storage_buffer_");
                     ns_shader_i32(dst, buffer_index);
                     ns_shader_cstr(dst, "[");
+                    ns_shader_try(ns_shader_emit_expr(e, element_index, dst));
+                    ns_shader_cstr(dst, "]");
                 }
-                ns_shader_try(ns_shader_emit_expr(e, element_index, dst));
-                if (e->target == NS_SHADER_HLSL) ns_shader_cstr(dst, ") * 4))");
-                else if (e->target == NS_SHADER_WGSL) ns_shader_cstr(dst, "]");
-                else ns_shader_cstr(dst, "]");
                 if (buffer_f32 && e->target != NS_SHADER_HLSL) ns_shader_cstr(dst, ")");
                 return ns_return_ok_void;
             }
@@ -1840,6 +1947,7 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
                 i32 value = e->ctx->nodes[index].next;
                 i32 buffer_index = 0;
                 ns_shader_try(ns_shader_storage_buffer_index(e, buffer_arg, &buffer_index, loc));
+                ns_bool is_atomic = ns_shader_storage_is_atomic(e, buffer_index);
                 if (e->target == NS_SHADER_HLSL) {
                     ns_shader_cstr(dst, "ns_storage_buffer_");
                     ns_shader_i32(dst, buffer_index);
@@ -1848,6 +1956,26 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
                     ns_shader_cstr(dst, ") * 4, asuint(");
                     ns_shader_try(ns_shader_emit_expr(e, value, dst));
                     ns_shader_cstr(dst, "))");
+                } else if (is_atomic && e->target == NS_SHADER_MSL) {
+                    ns_shader_cstr(dst, "atomic_store_explicit(&ns_storage_buffer_");
+                    ns_shader_i32(dst, buffer_index);
+                    ns_shader_cstr(dst, "[");
+                    ns_shader_try(ns_shader_emit_expr(e, index, dst));
+                    ns_shader_cstr(dst, "], ");
+                    if (buffer_store_f32) ns_shader_cstr(dst, "as_type<int>(");
+                    ns_shader_try(ns_shader_emit_expr(e, value, dst));
+                    if (buffer_store_f32) ns_shader_cstr(dst, ")");
+                    ns_shader_cstr(dst, ", memory_order_relaxed)");
+                } else if (is_atomic && e->target == NS_SHADER_WGSL) {
+                    ns_shader_cstr(dst, "atomicStore(&ns_storage_buffer_");
+                    ns_shader_i32(dst, buffer_index);
+                    ns_shader_cstr(dst, "[");
+                    ns_shader_try(ns_shader_emit_expr(e, index, dst));
+                    ns_shader_cstr(dst, "], ");
+                    if (buffer_store_f32) ns_shader_cstr(dst, "bitcast<i32>(");
+                    ns_shader_try(ns_shader_emit_expr(e, value, dst));
+                    if (buffer_store_f32) ns_shader_cstr(dst, ")");
+                    ns_shader_cstr(dst, ")");
                 } else {
                     ns_shader_cstr(dst, "ns_storage_buffer_");
                     ns_shader_i32(dst, buffer_index);
@@ -2723,7 +2851,8 @@ static ns_return_void ns_shader_emit_fn_body(ns_shader_emit *e, i32 fn_index, ns
         for (i32 i = 0, l = (i32)ns_array_length(e->storage_buffers); i < l; ++i) {
             i32 index = e->storage_buffers[i];
             if (ns_array_length(s->fn.args) > 0 || has_hidden_arg) ns_shader_cstr(&e->out, ", ");
-            ns_shader_cstr(&e->out, ns_shader_storage_is_const(e, index) ? "device const int* ns_storage_buffer_" : "device int* ns_storage_buffer_");
+            ns_shader_cstr(&e->out, ns_shader_storage_is_atomic(e, index) ? "device atomic_int* ns_storage_buffer_" :
+                                    ns_shader_storage_is_const(e, index) ? "device const int* ns_storage_buffer_" : "device int* ns_storage_buffer_");
             ns_shader_i32(&e->out, index);
             ns_shader_cstr(&e->out, " [[buffer(");
             ns_shader_i32(&e->out, NS_SHADER_STORAGE_BINDING_BASE + index);
@@ -3392,6 +3521,7 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
         ns_array_free(e.locals);                                                                                                                     \
         ns_array_free(e.storage_buffers);                                                                                                            \
         ns_array_free(e.storage_writes);                                                                                                             \
+        ns_array_free(e.storage_atomics);                                                                                                            \
         return ns_return_change_type(str, r);                                                                                                        \
     } while (0)
 
@@ -3493,10 +3623,15 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
         if (e.uses_write_texture) ns_shader_cstr(&e.out, "requires texture_formats_tier1;\n\n");
     }
     if (e.uses_read_texture && target == NS_SHADER_GLSL_VULKAN) {
-        ns_shader_cstr(&e.out, "layout(set = 0, binding = 0, r11f_g11f_b10f) uniform readonly image2D ns_read_texture;\n\n");
+        ns_shader_cstr(&e.out, "layout(set = 0, binding = 0, rgba16f) uniform readonly image2D ns_read_texture;\n\n");
     }
     if (e.uses_read_texture && target == NS_SHADER_HLSL) {
         ns_shader_cstr(&e.out, "Texture2D<float4> ns_read_texture : register(t0);\n\n");
+        if (e.uses_read_texture_dims) {
+            ns_shader_cstr(&e.out,
+                "int ns_read_texture_width() { uint w = 0u, h = 0u, lv = 0u; ns_read_texture.GetDimensions(0u, w, h, lv); return int(w); }\n"
+                "int ns_read_texture_height() { uint w = 0u, h = 0u, lv = 0u; ns_read_texture.GetDimensions(0u, w, h, lv); return int(h); }\n\n");
+        }
     }
     if (e.uses_read_texture && target == NS_SHADER_WGSL) {
         ns_shader_cstr(&e.out, "@group(0) @binding(0) var ns_read_texture: texture_2d<f32>;\n\n");
@@ -3547,11 +3682,12 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
             ns_shader_cstr(&e.out, ");\n\n");
         }
         if (target == NS_SHADER_WGSL) {
+            ns_bool is_atomic = ns_shader_storage_is_atomic(&e, index);
             ns_shader_cstr(&e.out, "@group(0) @binding(");
             ns_shader_i32(&e.out, NS_SHADER_WGSL_STORAGE_BINDING_BASE + index);
             ns_shader_cstr(&e.out, read_only ? ") var<storage, read> ns_storage_buffer_" : ") var<storage, read_write> ns_storage_buffer_");
             ns_shader_i32(&e.out, index);
-            ns_shader_cstr(&e.out, ": array<i32>;\n\n");
+            ns_shader_cstr(&e.out, is_atomic ? ": array<atomic<i32>>;\n\n" : ": array<i32>;\n\n");
         }
     }
     if (e.uses_root && target == NS_SHADER_MSL) {
@@ -3927,6 +4063,7 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
     ns_array_free(e.locals);
     ns_array_free(e.storage_buffers);
     ns_array_free(e.storage_writes);
+    ns_array_free(e.storage_atomics);
     return ns_return_ok(str, out);
 }
 
@@ -4275,6 +4412,27 @@ static ns_return_bool ns_shader_host_vm_call(ns_vm *vm, ns_str name, ns_call *ca
         call->ret = ns_nil;
         return ns_return_ok(bool, true);
     }
+    if (ns_str_equals(name, ns_str_cstr("shader_buffer_atomic_add_i32"))) {
+        i32 slot = ns_eval_number_i32(vm, vm->symbol_stack[call->arg_offset].val);
+        i32 index = ns_eval_number_i32(vm, vm->symbol_stack[call->arg_offset + 1].val);
+        i32 delta = ns_eval_number_i32(vm, vm->symbol_stack[call->arg_offset + 2].val);
+        i32 old = 0;
+        if (slot >= 0 && slot < 32 && _host.packed[slot] && index >= 0 && (szt)index < _host.buffer_lengths[slot]) {
+            i32 *cell = (i32 *)(void *)&_host.packed[slot][index];
+            old = *cell;
+            *cell = old + delta;
+        }
+        call->ret = (ns_value){.t = ns_type_i32, .i32 = old};
+        return ns_return_ok(bool, true);
+    }
+    if (ns_str_equals(name, ns_str_cstr("shader_read_texture_width"))) {
+        call->ret = (ns_value){.t = ns_type_i32, .i32 = _host.bound ? _host.width : 0};
+        return ns_return_ok(bool, true);
+    }
+    if (ns_str_equals(name, ns_str_cstr("shader_read_texture_height"))) {
+        call->ret = (ns_value){.t = ns_type_i32, .i32 = _host.bound ? _host.height : 0};
+        return ns_return_ok(bool, true);
+    }
     if (ns_str_equals(name, ns_str_cstr("shader_read_texture")) || ns_str_equals(name, ns_str_cstr("shader_write_texture")) ||
         ns_str_equals(name, ns_str_cstr("shader_write_texture_secondary"))) {
         if (!_host.bound) {
@@ -4369,8 +4527,9 @@ ns_return_bool ns_shader_vm_call(ns_vm *vm, ns_ast_ctx *ctx) {
 
     if (ns_shader_workgroup_use(name) || ns_shader_packed_use(name) || ns_str_starts_with(name, ns_str_cstr("shader_host_")) || ns_str_starts_with(name, ns_str_cstr("shader_global_id_")) ||
         ns_str_equals(name, ns_str_cstr("shader_root_f32")) || ns_str_equals(name, ns_str_cstr("shader_read_texture")) ||
+        ns_str_equals(name, ns_str_cstr("shader_read_texture_width")) || ns_str_equals(name, ns_str_cstr("shader_read_texture_height")) ||
         ns_str_equals(name, ns_str_cstr("shader_write_texture")) || ns_str_equals(name, ns_str_cstr("shader_write_texture_secondary")) || ns_str_equals(name, ns_str_cstr("shader_buffer_i32")) ||
-        ns_str_equals(name, ns_str_cstr("shader_buffer_store_i32")) ||
+        ns_str_equals(name, ns_str_cstr("shader_buffer_store_i32")) || ns_str_equals(name, ns_str_cstr("shader_buffer_atomic_add_i32")) ||
         ns_str_equals(name, ns_str_cstr("shader_buffer_f32")) || ns_str_equals(name, ns_str_cstr("shader_buffer_store_f32"))) {
         return ns_shader_host_vm_call(vm, name, call);
     }
@@ -4388,6 +4547,21 @@ ns_return_bool ns_shader_vm_call(ns_vm *vm, ns_ast_ctx *ctx) {
     if (ns_str_equals(name, ns_str_cstr("shader_source_hash"))) {
         ns_str source = ns_eval_str(vm, vm->symbol_stack[call->arg_offset].val);
         call->ret = (ns_value){.t = ns_type_u64, .u64 = ns_shader_source_hash(source)};
+        return ns_return_ok(bool, true);
+    }
+
+    if (ns_str_equals(name, ns_str_cstr("shader_transpile_wgsl"))) {
+        ns_str wgsl_src = ns_eval_str(vm, vm->symbol_stack[call->arg_offset].val);
+        ns_str target_s = ns_eval_str(vm, vm->symbol_stack[call->arg_offset + 1].val);
+        ns_shader_target target = ns_shader_target_from_str(target_s);
+        if (target == NS_SHADER_TARGET_UNKNOWN) {
+            return ns_return_error(bool, vm->loc, NS_ERR_EVAL,
+                                   "shader: unknown target, expected msl | glsl | hlsl | wgsl.");
+        }
+        ns_return_str src = ns_wgsl_transpile(wgsl_src, target, (ns_wgsl_options){.ns_abi = true});
+        if (ns_return_is_error(src)) return ns_return_change_type(bool, src);
+        ns_array_last(vm->call_stack)->ret = (ns_value){.t = ns_type_str, .o = ns_vm_push_string(vm, src.r)};
+        ns_array_free(src.r.data);
         return ns_return_ok(bool, true);
     }
 
