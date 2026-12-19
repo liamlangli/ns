@@ -3,6 +3,7 @@ import fs from 'node:fs';
 export const ALL_WASM_PARTS = [
   'abi.js',
   'view.js',
+  'xr.js',
   'assets.js',
   'host.js',
   'audio.js',

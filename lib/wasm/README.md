@@ -7,6 +7,7 @@ needed files below (in this exact order) into `<bundle>/ns-wasm.js`.
 |---|---:|---|---|
 | `abi.js` | ~251 | always | `NSBrowserRuntime` constructor, linear memory/string/array/struct ABI, `VIEW` offsets, handle table, `hasDevice()` |
 | `view.js` | ~567 | `view`, `gpu`, `ui` | Canvas sizing/DPR, safe-area insets, pointer/key/wheel/pinch/gamepad events, clipboard, `viewImport()` |
+| `xr.js` | ~370 | `view_immersive_*`, `view_hand*` | WebXR `immersive-vr` session (`XRGPUBinding` + `XRWebGLLayer` fallback), stereo eye loop, spatial ray pointer, `XRHand` tracking |
 | `assets.js` | ~226 | `os`, `io`, `ui`, `audio`, `compress` | Virtual FS, `preloadFiles()`, gzip inflate, GLB parsing, image predecode |
 | `host.js` | ~328 | `std`, `wasm`, `os`, `io`, `net`, `storage`, `compress` | `wasm`, `net`, `storage`, `compress`, `io`, `std`, `os` imports |
 | `audio.js` | ~104 | `audio` | Web Audio unlock, decode, playback (`audio()`) |

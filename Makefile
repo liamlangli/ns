@@ -492,6 +492,7 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	sh test/camera_apple_compile.sh
 	sh test/view_hands_apple_compile.sh
 	node test/ns_wasm_runtime_test.mjs
+	node test/ns_wasm_xr_test.mjs
 	node test/ns_wasm_ui_test.mjs "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	node test/ns_wasm_world_test.mjs "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 

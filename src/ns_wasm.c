@@ -2629,7 +2629,9 @@ static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
             "view_on_gesture|view_input_count|view_input_at|view_gesture|view_is_active|view_input_pending|"
             "view_input_reset|view_get_clipboard|view_set_clipboard|view_request_frame|"
             "view_request_frame_after|view_set_frame_per_second|view_set_safe_area|"
-            "view_set_title|view_set_app_name|view_set_cursor|view_set_fullscreen");
+            "view_set_title|view_set_app_name|view_set_cursor|view_set_fullscreen|"
+            "view_immersive_supported|view_immersive_request|view_immersive_status|view_immersive_eye|view_immersive_value|"
+            "view_hands_start|view_hands_stop|view_hands_snapshot|view_hand_tracked|view_hand_joint_tracked|view_hand_joint_position");
     }
     if (ns_str_equals(module, ns_str_cstr("gpu"))) {
         return ns_wasm_name_in(name,
