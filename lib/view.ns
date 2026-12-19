@@ -10,12 +10,13 @@ struct view {
     framebuffer_height: i32,
     mouse_x: f64,
     mouse_y: f64,
-    // Wheel travel accumulated since the last view_input_reset. Positive y is
-    // the wheel turning away from the hand and positive x is it turning right,
-    // on every backend; the browser's opposite convention is normalized in the
-    // shell. The unit is the platform's own - notches on Windows, points on
-    // macOS, pixels in a browser - so read the direction and treat the size as
-    // a share of a turn rather than as a count.
+    // Wheel travel accumulated since the last view_input_reset, in logical
+    // points / CSS pixels on every backend. Positive y is the wheel turning
+    // away from the hand and positive x is it turning right; the browser's
+    // opposite convention is normalized in the shell. Trackpads and smooth
+    // devices report points/pixels directly, while notched mouse wheels are
+    // scaled to match desktop browser conventions (40 pt/line on macOS,
+    // 100 pt/notch on Windows and Linux).
     scroll_x: f64,
     scroll_y: f64,
     mouse_down: bool,

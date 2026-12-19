@@ -22,6 +22,9 @@ static HWND _hwnd;
 static HINSTANCE _hinstance;
 static ns_bool _quit;
 #define VIEW_FRAME_TIMER_ID 1
+// Desktop browsers on Windows map one WHEEL_DELTA notch to 100 CSS pixels.
+// Scale notches to logical points so native matches web.
+#define VIEW_WIN_WHEEL_NOTCH_POINTS 100.0
 // The GPU backend's end of frame, registered by gpu.dx12.c: gpu links against
 // view on Windows, so view cannot call into gpu directly.
 static void (*_view_win_frame_end)(void);
@@ -188,10 +191,10 @@ static LRESULT CALLBACK view_win_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
             view_on_mouse_btn(&_view, VIEW_MOUSE_BUTTON_MIDDLE, VIEW_BUTTON_ACTION_RELEASE);
             return 0;
         case WM_MOUSEWHEEL:
-            view_on_scroll(&_view, 0.0, (f64)(i32)(i16)HIWORD(wparam) / (f64)WHEEL_DELTA);
+            view_on_scroll(&_view, 0.0, ((f64)(i32)(i16)HIWORD(wparam) / (f64)WHEEL_DELTA) * VIEW_WIN_WHEEL_NOTCH_POINTS);
             return 0;
         case WM_MOUSEHWHEEL:
-            view_on_scroll(&_view, (f64)(i32)(i16)HIWORD(wparam) / (f64)WHEEL_DELTA, 0.0);
+            view_on_scroll(&_view, ((f64)(i32)(i16)HIWORD(wparam) / (f64)WHEEL_DELTA) * VIEW_WIN_WHEEL_NOTCH_POINTS, 0.0);
             return 0;
         case WM_KEYDOWN: {
             i32 key = view_win_key_map((i32)wparam);
