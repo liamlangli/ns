@@ -455,6 +455,7 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	$(NS_METAL_PSO_TEST)
 	$(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_BINDIR)/desktop_metal_test,)
 	$(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_BINDIR)/view_osx_terminate_test,)
+	$(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_BINDIR)/view_osx_scroll_test,)
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) run test/gpu_fx_test.ns
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) run test/shader_float_buffer_test.ns
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) run test/shader_instance_id_test.ns
@@ -533,6 +534,10 @@ $(NS_BINDIR)/desktop_metal_test: test/desktop_metal_test.m lib/src/gpu.metal.m l
 NS_VIEW_TEST_OBJS = $(filter-out $(NS_BINDIR)/lib/view.osx.o,$(NS_VIEW_OBJS))
 test: $(NS_BINDIR)/view_osx_terminate_test
 $(NS_BINDIR)/view_osx_terminate_test: test/view_osx_terminate_test.m lib/src/view.osx.m lib/include/view.h $(NS_HEADERS) $(NS_VIEW_TEST_OBJS) $(NS_GPU_DYLIB) $(NS_LIB)
+	$(Q)$(call ns_step,LINK,$@,quiet) $(NS_CC) -o $@ $< $(NS_VIEW_TEST_OBJS) $(NS_LIB_INC) $(NS_CFLAGS) $(NS_GPU_DYLIB) -L$(NS_BINDIR) -lns $(NS_VIEW_DYLIB_DEPS) $(NS_UI_TEST_LDFLAGS)
+
+test: $(NS_BINDIR)/view_osx_scroll_test
+$(NS_BINDIR)/view_osx_scroll_test: test/view_osx_scroll_test.m lib/src/view.osx.m lib/include/view.h $(NS_HEADERS) $(NS_VIEW_TEST_OBJS) $(NS_GPU_DYLIB) $(NS_LIB)
 	$(Q)$(call ns_step,LINK,$@,quiet) $(NS_CC) -o $@ $< $(NS_VIEW_TEST_OBJS) $(NS_LIB_INC) $(NS_CFLAGS) $(NS_GPU_DYLIB) -L$(NS_BINDIR) -lns $(NS_VIEW_DYLIB_DEPS) $(NS_UI_TEST_LDFLAGS)
 endif
 

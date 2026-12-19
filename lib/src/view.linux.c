@@ -43,6 +43,10 @@ typedef void (*view_on_terminate)(view*);
 
 #define VIEW_LINUX_TOUCH_CAPACITY 16
 
+// Continuous Wayland axis deltas are in logical pixels; scale discrete
+// wheel notches to the same 100 pt/notch convention desktop browsers use.
+#define VIEW_LINUX_WHEEL_NOTCH_POINTS 100.0
+
 typedef struct view_linux_touch {
     i32 id;
     f64 x, y;
@@ -592,8 +596,8 @@ static void view_linux_pointer_frame(void *data, struct wl_pointer *pointer) {
     ns_unused(pointer);
     // A discrete notch names the same travel the continuous axis value does;
     // when the compositor sends both, the notch is the exact answer.
-    f64 x = _state.axis_discrete_x ? _state.discrete_x : _state.axis_x;
-    f64 y = _state.axis_discrete_y ? _state.discrete_y : _state.axis_y;
+    f64 x = _state.axis_discrete_x ? _state.discrete_x * VIEW_LINUX_WHEEL_NOTCH_POINTS : _state.axis_x;
+    f64 y = _state.axis_discrete_y ? _state.discrete_y * VIEW_LINUX_WHEEL_NOTCH_POINTS : _state.axis_y;
     if (x != 0.0 || y != 0.0) view_on_scroll(&_view, x, y);
     _state.axis_x = 0.0;
     _state.axis_y = 0.0;

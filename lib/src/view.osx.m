@@ -430,6 +430,12 @@ static void view_osx_update_mouse(NSEvent *event) {
 // other size ends the tracking instead of publishing an orbit.
 #define VIEW_OSX_ORBIT_TOUCHES 3
 
+// AppKit delivers scrollingDeltaX/Y in points for trackpads and smooth mice
+// (hasPreciseScrollingDeltas == YES), and in coarse lines for notched wheels.
+// Scale coarse lines to logical points with the 40 pt/tick browser convention
+// (Chromium kScrollbarPixelsPerCocoaTick / WebKit) so native matches web.
+#define VIEW_OSX_WHEEL_LINE_POINTS 40.0
+
 // A tap is every finger lifted within VIEW_OSX_TAP_TIME of the first landing,
 // none of them farther than VIEW_OSX_TAP_SLOP of the trackpad from where it
 // landed. A cancelled touch means the system took the gesture: no tap.
@@ -645,8 +651,9 @@ static void view_osx_touch_tap(NSView *view, NSEvent *event, NSSet<NSTouch*> *to
     // Three or more resting fingers drive the orbit (and the system's own
     // swipes); the scroll their first two fingers began is not theirs.
     if (view_gesture(&_view)->fingers >= VIEW_OSX_ORBIT_TOUCHES) return;
-    const f64 dx = [event scrollingDeltaX];
-    const f64 dy = [event scrollingDeltaY];
+    const f64 scale = [event hasPreciseScrollingDeltas] ? 1.0 : VIEW_OSX_WHEEL_LINE_POINTS;
+    const f64 dx = [event scrollingDeltaX] * scale;
+    const f64 dy = [event scrollingDeltaY] * scale;
     view_osx_update_mouse(event);
     view_on_scroll(&_view, dx, dy);
 }
