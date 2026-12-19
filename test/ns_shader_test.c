@@ -1209,5 +1209,91 @@ int main() {
         if (!ns_return_is_error(r)) ns_array_free(r.r.data);
     }
 
+    // Native compute atomic add, read-texture dims, log2, and exp2 across all 4 targets + host.
+    {
+        const char *ext_src =
+            "use std\n"
+            "use simd\n"
+            "use shader\n"
+            "fn cs_ext_test() void {\n"
+            "    let w = shader_read_texture_width()\n"
+            "    let h = shader_read_texture_height()\n"
+            "    let old = shader_buffer_atomic_add_i32(0, 0, 1)\n"
+            "    let v = exp2(log2((w + h + old) as f64)) as f32\n"
+            "    shader_buffer_store_f32(1, 0, v)\n"
+            "}\n";
+        ns_ast_ctx ectx = {0};
+        ns_vm evm = {0};
+        ns_return_bool pr = ns_ast_parse(&ectx, ns_str_cstr(ext_src), ns_str_cstr("<ext_shader_test>"));
+        ns_expect(!ns_return_is_error(pr), "ext compute shader parses.");
+        ns_return_bool tr = ns_vm_parse(&evm, &ectx);
+        ns_expect(!ns_return_is_error(tr), "ext compute shader type-checks.");
+        i32 fn_idx = -1;
+        for (i32 i = 0; i < (i32)ns_array_length(evm.symbols); ++i) {
+            if (evm.symbols[i].type == NS_SYMBOL_FN && ns_str_equals_STR(evm.symbols[i].name, "cs_ext_test")) {
+                fn_idx = i;
+                break;
+            }
+        }
+        ns_expect(fn_idx >= 0, "cs_ext_test symbol exists.");
+        ns_return_str wg = ns_shader_transpile(&evm, &ectx, fn_idx, NS_SHADER_WGSL, NS_SHADER_STAGE_COMPUTE);
+        ns_expect(!ns_return_is_error(wg) &&
+                      ns_shader_test_has(wg.r, "array<atomic<i32>>") &&
+                      ns_shader_test_has(wg.r, "atomicAdd(&ns_storage_buffer_0[0], 1)") &&
+                      ns_shader_test_has(wg.r, "textureDimensions(ns_read_texture).x") &&
+                      ns_shader_test_has(wg.r, "textureDimensions(ns_read_texture).y") &&
+                      ns_shader_test_has(wg.r, "exp2(log2("),
+                  "wgsl emits atomicAdd, textureDimensions, log2, exp2.");
+        if (!ns_return_is_error(wg)) ns_array_free(wg.r.data);
+
+        ns_return_str ms = ns_shader_transpile(&evm, &ectx, fn_idx, NS_SHADER_MSL, NS_SHADER_STAGE_COMPUTE);
+        ns_expect(!ns_return_is_error(ms) &&
+                      ns_shader_test_has(ms.r, "device atomic_int* ns_storage_buffer_0 [[buffer(3)]]") &&
+                      ns_shader_test_has(ms.r, "atomic_fetch_add_explicit(&ns_storage_buffer_0[0], 1, memory_order_relaxed)") &&
+                      ns_shader_test_has(ms.r, "ns_read_texture.get_width()") &&
+                      ns_shader_test_has(ms.r, "ns_read_texture.get_height()") &&
+                      ns_shader_test_has(ms.r, "exp2(log2("),
+                  "msl emits atomic_int, atomic_fetch_add_explicit, get_width/height, log2, exp2.");
+        if (!ns_return_is_error(ms)) ns_array_free(ms.r.data);
+
+        ns_return_str gl = ns_shader_transpile(&evm, &ectx, fn_idx, NS_SHADER_GLSL_VULKAN, NS_SHADER_STAGE_COMPUTE);
+        ns_expect(!ns_return_is_error(gl) &&
+                      ns_shader_test_has(gl.r, "rgba16f") &&
+                      ns_shader_test_has(gl.r, "atomicAdd(ns_storage_buffer_0[0], 1)") &&
+                      ns_shader_test_has(gl.r, "imageSize(ns_read_texture).x") &&
+                      ns_shader_test_has(gl.r, "imageSize(ns_read_texture).y") &&
+                      ns_shader_test_has(gl.r, "exp2(log2("),
+                  "glsl emits rgba16f, atomicAdd, imageSize, log2, exp2.");
+        if (!ns_return_is_error(gl)) ns_array_free(gl.r.data);
+
+        ns_return_str hl = ns_shader_transpile(&evm, &ectx, fn_idx, NS_SHADER_HLSL, NS_SHADER_STAGE_COMPUTE);
+        ns_expect(!ns_return_is_error(hl) &&
+                      ns_shader_test_has(hl.r, ".InterlockedAdd((0) * 4, (1), ns_atomic_") &&
+                      ns_shader_test_has(hl.r, "ns_read_texture_width()") &&
+                      ns_shader_test_has(hl.r, "ns_read_texture_height()") &&
+                      ns_shader_test_has(hl.r, "exp2(log2("),
+                  "hlsl emits InterlockedAdd, tex dim helpers, log2, exp2.");
+        if (!ns_return_is_error(hl)) ns_array_free(hl.r.data);
+    }
+
+    ns_expect(ns_shader_eval_bool(
+                  "use std\n"
+                  "use shader\n"
+                  "fn main() bool {\n"
+                  "    let img = [f32](6 * 4 * 4)\n"
+                  "    let dst = [f32](6 * 4 * 4)\n"
+                  "    let cnt = [u32](2)\n"
+                  "    assert shader_host_bind(img, dst, 6, 4)\n"
+                  "    assert shader_host_buffer_u32(0, cnt)\n"
+                  "    let w = shader_read_texture_width()\n"
+                  "    let h = shader_read_texture_height()\n"
+                  "    let a = shader_buffer_atomic_add_i32(0, 0, 3)\n"
+                  "    let b = shader_buffer_atomic_add_i32(0, 0, 2)\n"
+                  "    let e = exp2(log2(8.0d))\n"
+                  "    shader_host_release()\n"
+                  "    return w == 6 && h == 4 && a == 0 && b == 3 && cnt[0] == 5u && e > 7.99d && e < 8.01d\n"
+                  "}\n"),
+              "host executes shader_read_texture_width/height, shader_buffer_atomic_add_i32, log2, exp2.");
+
     return 0;
 }

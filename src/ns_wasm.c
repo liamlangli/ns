@@ -2558,7 +2558,7 @@ static ns_bool ns_wasm_name_in(ns_str name, const char *names) {
 static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
     if (ns_str_equals(module, ns_str_cstr("std"))) {
         return ns_wasm_name_in(name,
-            "print|sqrt|sin|cos|tan|asin|acos|atan2|floor|ceil|exp|pow|f32_bits|f32_from_bits|fp4_bits|fp4_from_bits|ftos|stof|itos|stoi|substr|unescape|utf8_len|"
+            "print|sqrt|sin|cos|tan|asin|acos|atan2|floor|ceil|exp|exp2|log2|pow|f32_bits|f32_from_bits|fp4_bits|fp4_from_bits|ftos|stof|itos|stoi|substr|unescape|utf8_len|"
             "open|close|read|write");
     }
     if (ns_str_equals(module, ns_str_cstr("audio"))) {

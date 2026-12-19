@@ -1210,6 +1210,8 @@ int64_t ns_rt_fp4_bits(int64_t word) { return word & 15; }
 int64_t ns_rt_f32_bits(int64_t word) { return (uint32_t)word; }
 int64_t ns_rt_f32_from_bits(int64_t word) { return (uint32_t)word; }
 int64_t ns_rt_exp(int64_t bits) { return ns_rt_f64_unop(bits, exp); }
+int64_t ns_rt_exp2(int64_t bits) { return ns_rt_f64_unop(bits, exp2); }
+int64_t ns_rt_log2(int64_t bits) { return ns_rt_f64_unop(bits, log2); }
 
 int64_t ns_rt_atan2(int64_t y_bits, int64_t x_bits) {
     double y, x;
@@ -1708,6 +1710,23 @@ int64_t ns_rt_shader_read_texture(int64_t x, int64_t y) {
     float *dst = (float *)(void *)ns_rt_ptr(out);
     for (int i = 0; i < 4; ++i) dst[i] = texel >= 0 ? ns_rt_shader.read[texel + i] : 0.0f;
     return out;
+}
+
+int64_t ns_rt_shader_read_texture_width(void) {
+    return ns_rt_shader.bound ? ns_rt_shader.width : 0;
+}
+
+int64_t ns_rt_shader_read_texture_height(void) {
+    return ns_rt_shader.bound ? ns_rt_shader.height : 0;
+}
+
+int64_t ns_rt_shader_buffer_atomic_add_i32(int64_t slot, int64_t index, int64_t value) {
+    if (slot < 0 || slot >= 32 || index < 0) return 0;
+    if (!ns_rt_shader.packed[slot] || index >= ns_rt_shader.buffer_lengths[slot]) return 0;
+    int32_t *cell = (int32_t *)(void *)&ns_rt_shader.packed[slot][index];
+    int32_t old = *cell;
+    *cell = old + (int32_t)value;
+    return old;
 }
 
 void ns_rt_shader_write_texture(int64_t x, int64_t y, int64_t color, int64_t secondary) {

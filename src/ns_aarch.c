@@ -280,6 +280,8 @@ static const char *ns_aarch_map_std(ns_str module, ns_str name) {
     if (ns_str_equals_STR(name, "f32_bits")) return "ns_rt_f32_bits";
     if (ns_str_equals_STR(name, "f32_from_bits")) return "ns_rt_f32_from_bits";
     if (ns_str_equals(name, ns_str_cstr("exp"))) return "ns_rt_exp";
+    if (ns_str_equals(name, ns_str_cstr("exp2"))) return "ns_rt_exp2";
+    if (ns_str_equals(name, ns_str_cstr("log2"))) return "ns_rt_log2";
     if (ns_str_equals(name, ns_str_cstr("pow"))) return "ns_rt_pow";
     if (ns_str_equals(name, ns_str_cstr("ftos"))) return "ns_rt_ftos";
     if (ns_str_equals(name, ns_str_cstr("stof"))) return "ns_rt_stof";
