@@ -13,7 +13,9 @@ struct cook_rule {
     include_count: i32,
     exclude_count: i32,
     asset_count: i32,
-    enabled: bool
+    enabled: bool,
+    // WebGPU accepts only whole compressed blocks at mip 0.
+    whole_blocks: bool
 }
 
 fn cook_fail(message: str) {
@@ -108,12 +110,12 @@ fn cook_platform_name(platform: str) str {
 }
 
 fn cook_parse(text: str, platform: str) cook_rule {
-    let rule = cook_rule { "bc3", 0, false, "medium", [str](64), [str](64), [str](64), 1, 0, 2, false }
+    let rule = cook_rule { "bc3", 0, false, "medium", [str](64), [str](64), [str](64), 1, 0, 2, false, platform == "wasm" || platform == "wasm_mobile" }
     rule.include[0] = "*"
     rule.assets[0] = "assets"
     rule.assets[1] = "src/assets"
     let explicit_assets = false
-    if platform == "ios" || platform == "android" || platform == "visionos" { rule.max_size = 512 }
+    if platform == "ios" || platform == "android" || platform == "visionos" || platform == "wasm_mobile" { rule.max_size = 512 }
     let section = ""
     let start = 0
     for at in 0 to text.len + 1 {
@@ -173,8 +175,11 @@ fn cook_parse(text: str, platform: str) cook_rule {
     if rule.format != "astc_4x4" && rule.format != "astc_6x6" && rule.format != "bc1" && rule.format != "bc3" {
         cook_fail(`unsupported format: {rule.format}`)
     }
-    if (rule.format == "astc_4x4" || rule.format == "astc_6x6") && platform != "ios" && platform != "macos" && platform != "visionos" && platform != "android" {
+    if (rule.format == "astc_4x4" || rule.format == "astc_6x6") && platform != "ios" && platform != "macos" && platform != "visionos" && platform != "android" && platform != "wasm_mobile" {
         cook_fail(`ASTC is not supported for cook.{platform}; use bc1 or bc3`)
+    }
+    if (rule.format == "bc1" || rule.format == "bc3") && platform == "wasm_mobile" {
+        cook_fail("cook.wasm_mobile needs astc_4x4 or astc_6x6; use cook.wasm for BC")
     }
     if rule.format == "bc1" && rule.srgb { cook_fail("bc1 srgb is not supported; use bc3") }
     if rule.quality != "fastest" && rule.quality != "fast" && rule.quality != "medium" && rule.quality != "thorough" && rule.quality != "exhaustive" {
@@ -449,6 +454,19 @@ fn cook_fit_h(width: i32, height: i32, limit: i32) i32 {
     return fitted
 }
 
+fn cook_block(rule: cook_rule) i32 {
+    if rule.format == "astc_6x6" { return 6 }
+    return 4
+}
+
+// Round a cooked edge down to whole blocks, never below one block.
+fn cook_whole_blocks(value: i32, rule: cook_rule) i32 {
+    let block = cook_block(rule)
+    if !rule.whole_blocks { return value }
+    if value < block { return block }
+    return value - value % block
+}
+
 fn cook_astc(source_png: str, rule: cook_rule, encoder: str, dest: str) [u8] {
     let block = 4
     if rule.format == "astc_6x6" { block = 6 }
@@ -493,8 +511,8 @@ fn cook_one(root: str, output: str, relative: str, rule: cook_rule, cache_root: 
         if loaded.width <= 0 || loaded.height <= 0 || loaded.width > 16384 || loaded.height > 16384 { cook_fail(`invalid image: {source}`) }
         let original_width = loaded.width
         let original_height = loaded.height
-        let width = cook_fit(original_width, original_height, rule.max_size)
-        let height = cook_fit_h(original_width, original_height, rule.max_size)
+        let width = cook_whole_blocks(cook_fit(original_width, original_height, rule.max_size), rule)
+        let height = cook_whole_blocks(cook_fit_h(original_width, original_height, rule.max_size), rule)
         let image = loaded
         if width != original_width || height != original_height {
             image = io_image_resize(loaded, width, height)
@@ -534,7 +552,7 @@ fn cook_one(root: str, output: str, relative: str, rule: cook_rule, cache_root: 
 
 fn cook_run(root: str, platform_name: str, output: str) {
     let platform = cook_platform_name(platform_name)
-    if platform != "ios" && platform != "macos" && platform != "windows" && platform != "linux" && platform != "android" && platform != "visionos" {
+    if platform != "ios" && platform != "macos" && platform != "windows" && platform != "linux" && platform != "android" && platform != "visionos" && platform != "wasm" && platform != "wasm_mobile" {
         cook_fail(`unknown cook platform: {platform_name}`)
     }
     if root.len == 0 || root[0] != 47 || output.len == 0 || output[0] != 47 || !cook_relative(substr(root, 1, root.len - 1)) || !cook_relative(substr(output, 1, output.len - 1)) {
