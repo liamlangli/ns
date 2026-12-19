@@ -1,0 +1,24 @@
+# `lib/wasm/` — Modular Browser Middleware
+
+`ns build` scans the compiled `.wasm` Import Section and concatenates only the
+needed files below (in this exact order) into `<bundle>/ns-wasm.js`.
+
+| File | Lines | Included when `.wasm` imports | Responsibility |
+|---|---:|---|---|
+| `abi.js` | ~251 | always | `NSBrowserRuntime` constructor, linear memory/string/array/struct ABI, `VIEW` offsets, handle table, `hasDevice()` |
+| `view.js` | ~567 | `view`, `gpu`, `ui` | Canvas sizing/DPR, safe-area insets, pointer/key/wheel/pinch/gamepad events, clipboard, `viewImport()` |
+| `assets.js` | ~226 | `os`, `io`, `ui`, `audio`, `compress` | Virtual FS, `preloadFiles()`, gzip inflate, GLB parsing, image predecode |
+| `host.js` | ~328 | `std`, `wasm`, `os`, `io`, `net`, `storage`, `compress` | `wasm`, `net`, `storage`, `compress`, `io`, `std`, `os` imports |
+| `audio.js` | ~104 | `audio` | Web Audio unlock, decode, playback (`audio()`) |
+| `gpu_wgsl.js` | ~98 | `gpu`, `shader` | `specializeComputeSource()`, pixel-format math, GPU constants, WGSL workgroup parser |
+| `gpu_pipeline.js` | ~398 | `gpu`, `shader` | `shader()`, buffers, textures, frame ring, pipelines, bind-group caches, `bindShaderResources()` |
+| `gpu.js` | ~535 | `gpu`, `shader` | `gpu()` import dispatch |
+| `ui_canvas.js` | ~709 | `ui` | UI struct constants, overlay canvas, Canvas 2D renderer, fonts/atlas metrics, panel/world transforms, `uiWrapText()` |
+| `ui_webgpu.js` | ~337 | `ui` | `GPU_UI_SOURCE` WGSL shader, `NSWebGPUUI` MSDF renderer, `initializeWebGPUUI()` |
+| `ui_commands.js` | ~577 | `ui` | `ui()` dispatch for lifecycle, fonts, layout, panels, atlases, shapes, clipping, batches, text, colors |
+| `ui_widgets.js` | ~290 | `ui` | Immediate-mode widgets (`ui_button`, `ui_slider`, `ui_color_picker`, `ui_hit_region`) and `ui_text_sel_*` |
+| `core.js` | ~243 | always | `initializeGPU()`, `importsFor()`, `loadShaders()`, `invoke()`, reload socket, `boot()`, exports |
+
+Rules:
+- Keep the assembly order in `src/ns.c` (`ns_wasm_assemble_runtime`) and `test/ns_wasm_loader.mjs` (`ALL_WASM_PARTS`) in sync with this table.
+- Optional cross-module calls from always-included or lower-layer files must use optional chaining or presence checks (`this.unlockAudio?.()`, `this.syncUIOverlay?.()`, `this.clearBindGroupCaches?.()`, `this.resizeCanvas?.()`, `runtime.preloadFiles`, `runtime.gpu`).

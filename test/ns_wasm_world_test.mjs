@@ -33,7 +33,7 @@ fn main() {
 `);
  const result=spawnSync(ns,['build',root],{encoding:'utf8'});
  assert.equal(result.status,0,result.stdout+result.stderr);
- const source=fs.readFileSync(new URL('../lib/ns-wasm.js',import.meta.url),'utf8');
+ const source=fs.readFileSync(path.join(root,'bin','ns-wasm.js'),'utf8');
  const {NSBrowserRuntime}=await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
  globalThis.window={devicePixelRatio:1,addEventListener(){}};
  const canvas={width:400,height:300,clientWidth:400,clientHeight:300,style:{},addEventListener(){},setAttribute(){},getBoundingClientRect(){return{left:0,top:0,width:400,height:300};}};

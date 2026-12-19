@@ -2649,7 +2649,7 @@ static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
             "gpu_pixel_format_row_pitch|gpu_pixel_format_surface_pitch");
     }
     if (ns_str_equals(module, ns_str_cstr("ui"))) {
-        // Every ui entry point lib/src/ui.c and lib/ns-wasm.js implement.
+        // Every ui entry point lib/src/ui.c and lib/wasm/ implement.
         return ns_wasm_name_in(name,
             // renderer lifecycle and frames
             "ui_renderer_create|ui_renderer_destroy|ui_resize|ui_resize_to|"
