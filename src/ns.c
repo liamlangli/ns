@@ -2865,7 +2865,8 @@ enum {
     NS_WASM_MOD_STORAGE  = 1u << 9,
     NS_WASM_MOD_COMPRESS = 1u << 10,
     NS_WASM_MOD_AUDIO    = 1u << 11,
-    NS_WASM_MOD_ALL      = 0xFFFu,
+    NS_WASM_MOD_XR       = 1u << 12,
+    NS_WASM_MOD_ALL      = 0x1FFFu,
 };
 
 static ns_bool ns_wasm_has_runtime_dir(ns_str dir) {
@@ -2981,7 +2982,13 @@ static u32 ns_wasm_scan_imports(ns_str wasm_path) {
                     mask = NS_WASM_MOD_ALL;
                     goto done;
                 }
+                ns_str imp_name = ns_str_range((i8 *)bytes.data + pos, (i32)name_len);
                 pos += (i32)name_len;
+                if (ns_str_equals_STR(mod_name, "view") &&
+                    ((imp_name.len >= 15 && memcmp(imp_name.data, "view_immersive_", 15) == 0) ||
+                     (imp_name.len >= 9 && memcmp(imp_name.data, "view_hand", 9) == 0))) {
+                    mask |= NS_WASM_MOD_XR;
+                }
                 if (pos >= section_end) {
                     mask = NS_WASM_MOD_ALL;
                     goto done;
@@ -3045,6 +3052,7 @@ static void ns_wasm_assemble_runtime(ns_str runtime_dir, u32 imports, ns_str dst
     } parts[] = {
         {"abi.js", 0},
         {"view.js", NS_WASM_MOD_VIEW | NS_WASM_MOD_GPU | NS_WASM_MOD_UI},
+        {"xr.js", NS_WASM_MOD_XR},
         {"assets.js", NS_WASM_MOD_OS | NS_WASM_MOD_IO | NS_WASM_MOD_UI | NS_WASM_MOD_AUDIO | NS_WASM_MOD_COMPRESS},
         {"host.js", NS_WASM_MOD_STD | NS_WASM_MOD_WASM | NS_WASM_MOD_OS | NS_WASM_MOD_IO | NS_WASM_MOD_NET | NS_WASM_MOD_STORAGE | NS_WASM_MOD_COMPRESS},
         {"audio.js", NS_WASM_MOD_AUDIO},

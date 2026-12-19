@@ -2,8 +2,12 @@
 
 `use view` exposes application-independent hand tracking. Generated visionOS
 apps include the ARKit backend and a generic hand-tracking permission purpose.
-Desktop native modules and the browser runtime expose the same ABI and return
-`VIEW_HANDS_UNSUPPORTED`; they never synthesize real hand input.
+The browser WASM runtime backs the same API with the WebXR Hand Input Module
+(`hand-tracking` requested in `optionalFeatures`) during an active WebXR
+session; it maps all 25 standard `XRHandJoint` joints (indices 0–24) and leaves
+the two visionOS forearm joints (25–26) untracked. Desktop native modules, and
+browsers or WebXR sessions without hand tracking granted, expose the same ABI
+and return `VIEW_HANDS_UNSUPPORTED`; no backend synthesizes real hand input.
 
 Call `view_hands_start()` after entering an immersive space. It schedules
 permission and provider startup on the main thread and returns a status:
@@ -27,7 +31,8 @@ or replaced session. All samples remain in memory.
 per other finger, and two forearm joints; `VIEW_HAND_JOINT_COUNT` is 27.
 Read scalar positions with
 `view_hand_joint_position(hand, joint, VIEW_HAND_AXIS_X/Y/Z)`. Positions use
-metres in the immersive world's right-handed origin: +X right, +Y up, +Z back.
+metres in the immersive world's right-handed origin (the WebXR immersive
+reference space in browsers): +X right, +Y up, +Z back.
 Invalid indices and untracked joints return zero; always check validity rather
 than interpreting zero as a measured position.
 
@@ -44,7 +49,7 @@ fn read_index_tip() {
 }
 ```
 
-The native backend publishes measurements only. Gesture names, finger openness
+The backend publishes measurements only. Gesture names, finger openness
 thresholds, palm direction conventions, debounce, simulation and game actions
 belong in the application's Nano Script code. `ns project` and `make install`
 package the backend automatically; no application-local native adapter is needed.

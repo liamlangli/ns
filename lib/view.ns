@@ -247,7 +247,8 @@ ref fn view_input_reset(v: ref view)
 ref fn view_get_clipboard(v: ref view) str
 ref fn view_set_clipboard(v: ref view, text: str)
 
-// Native immersive host availability; false on window-only and web hosts.
+// Immersive host availability: visionOS Compositor Services and WebXR browsers
+// (`immersive-vr` via XRGPUBinding or XRWebGLLayer); false on window-only hosts.
 ref fn view_immersive_supported() bool
 ref fn view_immersive_request(enabled: bool) bool
 // 0 closed, 1 opening, 2 active, 3 closing, -1 failed/cancelled.
@@ -258,8 +259,11 @@ ref fn view_immersive_eye() i32
 // Matrices are column-major; tracking positions are in metres.
 ref fn view_immersive_value(index: i32) f64
 
-// Hand skeleton snapshots. Supported by generated visionOS apps; other native
-// hosts and browsers report VIEW_HANDS_UNSUPPORTED, with no tracked joints.
+// Hand skeleton snapshots. Supported by generated visionOS apps and WebXR
+// browser sessions with `hand-tracking` (standard joints 0..24; visionOS
+// forearm joints 25..26 remain untracked). Other native hosts and browsers
+// without WebXR hand tracking report VIEW_HANDS_UNSUPPORTED, with no tracked
+// joints.
 // Start schedules authorization on the main thread; snapshot reports progress.
 // Call snapshot once before reading either hand. Readings stay fixed until the
 // next snapshot. Stop invalidates live data immediately. No data is persisted.
