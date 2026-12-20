@@ -1,0 +1,2015 @@
+// ns/interp.ns
+// ---------------------------------------------------------------------------
+// Stage 4 of the self-hosted "ns in ns" implementation: a tree-walking
+// interpreter that executes the typed AST produced by lexer.ns, parser.ns,
+// and checker.ns.
+//
+// Runtime values live in flat caller-free module pools:
+//   * Scalars (bool, int, float, str, enum) have value semantics.
+//   * Structs are deep-copied on variable copy, arg pass, and return, while
+//     in-place field/element chains (o.mid.a = x, pts[i].x = y) mutate the
+//     underlying struct instance slot.
+//   * Containers ([T], [K: V], set[T]) and refs share storage by handle.
+//   * Runtime errors (division by zero, bounds, failed assert, missing dict
+//     key) set FLOW_ERROR instead of aborting the host process.
+
+use std
+use lexer
+use parser
+use checker
+
+// ---- runtime value kinds --------------------------------------------------
+lit VK_VOID = 0
+lit VK_NIL = 1
+lit VK_BOOL = 2
+lit VK_INT = 3
+lit VK_FLOAT = 4
+lit VK_STR = 5
+lit VK_ENUM = 6
+lit VK_STRUCT = 7
+lit VK_ARRAY = 8
+lit VK_DICT = 9
+lit VK_SET = 10
+lit VK_REF = 11
+lit VK_FN = 12
+lit VK_BLOCK = 13
+
+// ---- control flow states --------------------------------------------------
+lit FLOW_NONE = 0
+lit FLOW_RETURN = 1
+lit FLOW_BREAK = 2
+lit FLOW_CONTINUE = 3
+lit FLOW_ERROR = 4
+
+// ---- lvalue location kinds ------------------------------------------------
+lit LOC_NONE = 0
+lit LOC_CELL = 1
+lit LOC_FIELD = 2
+lit LOC_ARR = 3
+lit LOC_DICT = 4
+
+lit EV_MAX_CALL_DEPTH = 48
+
+// ---- runtime records ------------------------------------------------------
+struct rt_val {
+    kind: i32,
+    ty: i32,
+    iv: i64,
+    fv: f64,
+    sv: str
+}
+
+struct ev_binding {
+    name: str,
+    cell: i32,
+    depth: i32,
+    is_ref: i32,
+    is_lit: i32
+}
+
+struct ev_struct_inst {
+    struct_id: i32,
+    offset: i32,
+    count: i32
+}
+
+struct ev_arr_hdr {
+    elem_ty: i32,
+    offset: i32,
+    len: i32
+}
+
+struct ev_dict_hdr {
+    key_ty: i32,
+    val_ty: i32,
+    offset: i32,
+    cap: i32,
+    len: i32
+}
+
+struct ev_set_hdr {
+    elem_ty: i32,
+    offset: i32,
+    cap: i32,
+    len: i32
+}
+
+struct ev_closure {
+    node: i32,
+    cap_start: i32,
+    cap_count: i32
+}
+
+struct ev_cap {
+    name: str,
+    cell: i32
+}
+
+struct ev_loc {
+    ok: bool,
+    kind: i32,
+    container: i32,
+    index: i32,
+    key: rt_val,
+    ty: i32
+}
+
+// ---- runtime pools (module globals) ---------------------------------------
+let ev_cells = [rt_val](8192)
+let ev_cell_count = 0
+let ev_env = [ev_binding](2048)
+let ev_env_count = 0
+let ev_scope_depth = 0
+
+let ev_struct_insts = [ev_struct_inst](4096)
+let ev_struct_inst_count = 0
+let ev_struct_fields = [rt_val](16384)
+let ev_struct_field_count = 0
+
+let ev_arrays = [ev_arr_hdr](1024)
+let ev_arr_count = 0
+let ev_arr_elems = [rt_val](16384)
+let ev_arr_elem_count = 0
+
+let ev_dicts = [ev_dict_hdr](256)
+let ev_dict_count = 0
+let ev_dict_keys = [rt_val](4096)
+let ev_dict_vals = [rt_val](4096)
+let ev_dict_live = [i32](4096)
+let ev_dict_slot_count = 0
+
+let ev_sets = [ev_set_hdr](256)
+let ev_set_count = 0
+let ev_set_elems = [rt_val](4096)
+let ev_set_live = [i32](4096)
+let ev_set_slot_count = 0
+
+let ev_closures = [ev_closure](512)
+let ev_closure_count = 0
+let ev_closure_caps = [ev_cap](2048)
+let ev_closure_cap_count = 0
+
+let ev_flow = FLOW_NONE
+let ev_ret_val = rt_val { VK_VOID, TY_VOID, 0l, 0.0d, "" }
+let ev_err_msg = ""
+let ev_err_line = 0
+let ev_call_depth = 0
+let ev_output = ""
+let ev_echo = false
+
+// ---- value constructors ---------------------------------------------------
+fn ev_void() rt_val { return rt_val { VK_VOID, TY_VOID, 0l, 0.0d, "" } }
+fn ev_nil() rt_val { return rt_val { VK_NIL, TY_NIL, 0l, 0.0d, "" } }
+
+fn ev_bool(b: bool) rt_val {
+    let iv = 0l
+    if b { iv = 1l }
+    return rt_val { VK_BOOL, TY_BOOL, iv, 0.0d, "" }
+}
+
+fn ev_int(v: i64, ty: i32) rt_val {
+    return rt_val { VK_INT, ty, ev_mask_int(v, ty), 0.0d, "" }
+}
+
+fn ev_float(v: f64, ty: i32) rt_val {
+    return rt_val { VK_FLOAT, ty, 0l, v, "" }
+}
+
+fn ev_str(s: str) rt_val {
+    return rt_val { VK_STR, TY_STR, 0l, 0.0d, s }
+}
+
+fn ev_enum(v: i64, ty: i32) rt_val {
+    let under = tc_enum_under_ty(ty)
+    return rt_val { VK_ENUM, ty, ev_mask_int(v, under), 0.0d, "" }
+}
+
+fn ev_mask_int(v: i64, ty: i32) i64 {
+    if ty == TY_U8 { return v & 255l }
+    if ty == TY_I8 {
+        let m = v & 255l
+        if m >= 128l { return m - 256l }
+        return m
+    }
+    if ty == TY_U16 { return v & 65535l }
+    if ty == TY_I16 {
+        let m = v & 65535l
+        if m >= 32768l { return m - 65536l }
+        return m
+    }
+    if ty == TY_U32 { return v & 4294967295l }
+    if ty == TY_I32 {
+        let m = v & 4294967295l
+        if m >= 2147483648l { return m - 4294967296l }
+        return m
+    }
+    return v
+}
+
+// ---- public inspection helpers --------------------------------------------
+fn eval_ok() bool { return ev_flow != FLOW_ERROR }
+fn eval_error() str { return ev_err_msg }
+fn eval_error_line() i32 { return ev_err_line }
+fn eval_output() str { return ev_output }
+
+fn val_as_i64(v: rt_val) i64 {
+    let dv = ev_deref(v)
+    if dv.kind == VK_FLOAT { return dv.fv as i64 }
+    return dv.iv
+}
+
+fn val_as_f64(v: rt_val) f64 {
+    let dv = ev_deref(v)
+    if dv.kind == VK_FLOAT { return dv.fv }
+    return dv.iv as f64
+}
+
+fn val_as_bool(v: rt_val) bool {
+    let dv = ev_deref(v)
+    return dv.iv != 0l
+}
+
+fn val_as_str(v: rt_val) str {
+    let dv = ev_deref(v)
+    return dv.sv
+}
+
+// ---- reset & error helpers ------------------------------------------------
+fn ev_reset() void {
+    ev_cell_count = 0
+    ev_env_count = 0
+    ev_scope_depth = 0
+    ev_struct_inst_count = 0
+    ev_struct_field_count = 0
+    ev_arr_count = 0
+    ev_arr_elem_count = 0
+    ev_dict_count = 0
+    ev_dict_slot_count = 0
+    ev_set_count = 0
+    ev_set_slot_count = 0
+    ev_closure_count = 0
+    ev_closure_cap_count = 0
+    ev_flow = FLOW_NONE
+    ev_ret_val = ev_void()
+    ev_err_msg = ""
+    ev_err_line = 0
+    ev_call_depth = 0
+    ev_output = ""
+}
+
+fn ev_fail(line: i32, msg: str) rt_val {
+    if ev_flow != FLOW_ERROR {
+        ev_flow = FLOW_ERROR
+        ev_err_msg = msg
+        ev_err_line = line
+    }
+    return ev_void()
+}
+
+fn ev_fail_node(toks: [tok], nodes: [node], idx: i32, msg: str) rt_val {
+    return ev_fail(tc_node_line(toks, nodes, idx), msg)
+}
+
+// ---- memory & value semantics ---------------------------------------------
+fn ev_alloc_cell(v: rt_val) i32 {
+    if ev_cell_count >= ev_cells.len {
+        ev_fail(0, "out of variable cells")
+        return 0
+    }
+    let id = ev_cell_count
+    ev_cells[id] = v
+    ev_cell_count = id + 1
+    return id
+}
+
+fn ev_alloc_struct(sid: i32) i32 {
+    if sid < 0 || sid >= tc_struct_count {
+        ev_fail(0, "invalid struct id")
+        return 0
+    }
+    let st = tc_structs[sid]
+    if ev_struct_inst_count >= ev_struct_insts.len ||
+        ev_struct_field_count + st.field_count > ev_struct_fields.len {
+        ev_fail(0, "out of struct storage")
+        return 0
+    }
+    let id = ev_struct_inst_count
+    let off = ev_struct_field_count
+    ev_struct_insts[id] = ev_struct_inst { sid, off, st.field_count }
+    ev_struct_inst_count = id + 1
+    ev_struct_field_count = off + st.field_count
+    let i = 0
+    loop i < st.field_count {
+        ev_struct_fields[off + i] = ev_default_val(tc_fields[st.field_start + i].ty)
+        i = i + 1
+    }
+    return id
+}
+
+fn ev_alloc_array(elem_ty: i32, count: i32) i32 {
+    if count < 0 {
+        ev_fail(0, "negative array size")
+        return 0
+    }
+    if ev_arr_count >= ev_arrays.len || ev_arr_elem_count + count > ev_arr_elems.len {
+        ev_fail(0, "out of array storage")
+        return 0
+    }
+    let id = ev_arr_count
+    let off = ev_arr_elem_count
+    ev_arrays[id] = ev_arr_hdr { elem_ty, off, count }
+    ev_arr_count = id + 1
+    ev_arr_elem_count = off + count
+    let i = 0
+    loop i < count {
+        ev_arr_elems[off + i] = ev_default_val(elem_ty)
+        i = i + 1
+    }
+    return id
+}
+
+fn ev_alloc_dict(key_ty: i32, val_ty: i32, cap: i32) i32 {
+    let c = cap
+    if c < 1 { c = 1 }
+    if ev_dict_count >= ev_dicts.len || ev_dict_slot_count + c > ev_dict_live.len {
+        ev_fail(0, "out of dict storage")
+        return 0
+    }
+    let id = ev_dict_count
+    let off = ev_dict_slot_count
+    ev_dicts[id] = ev_dict_hdr { key_ty, val_ty, off, c, 0 }
+    ev_dict_count = id + 1
+    ev_dict_slot_count = off + c
+    let i = 0
+    loop i < c {
+        ev_dict_live[off + i] = 0
+        ev_dict_keys[off + i] = ev_nil()
+        ev_dict_vals[off + i] = ev_nil()
+        i = i + 1
+    }
+    return id
+}
+
+fn ev_alloc_set(elem_ty: i32, cap: i32) i32 {
+    let c = cap
+    if c < 1 { c = 1 }
+    if ev_set_count >= ev_sets.len || ev_set_slot_count + c > ev_set_live.len {
+        ev_fail(0, "out of set storage")
+        return 0
+    }
+    let id = ev_set_count
+    let off = ev_set_slot_count
+    ev_sets[id] = ev_set_hdr { elem_ty, off, c, 0 }
+    ev_set_count = id + 1
+    ev_set_slot_count = off + c
+    let i = 0
+    loop i < c {
+        ev_set_live[off + i] = 0
+        ev_set_elems[off + i] = ev_nil()
+        i = i + 1
+    }
+    return id
+}
+
+fn ev_default_val(ty: i32) rt_val {
+    if ty == TY_BOOL { return ev_bool(false) }
+    if tc_is_int(ty) { return ev_int(0l, ty) }
+    if tc_is_float(ty) { return ev_float(0.0d, ty) }
+    if ty == TY_STR { return ev_str("") }
+    if tc_is_enum(ty) { return ev_enum(0l, ty) }
+    if tc_is_struct(ty) {
+        let inst = ev_alloc_struct(tc_struct_id(ty))
+        return rt_val { VK_STRUCT, ty, inst as i64, 0.0d, "" }
+    }
+    return ev_nil()
+}
+
+fn ev_deref(v: rt_val) rt_val {
+    let cur = v
+    let hops = 0
+    loop cur.kind == VK_REF && hops < 16 {
+        let cid = cur.iv as i32
+        if cid < 0 || cid >= ev_cells.len {
+            return ev_nil()
+        }
+        cur = ev_cells[cid]
+        hops = hops + 1
+    }
+    return cur
+}
+
+// Deep-copy structs; keep scalars, strs, refs, and containers intact.
+fn ev_clone_val(v: rt_val) rt_val {
+    if v.kind == VK_STRUCT {
+        let src_id = v.iv as i32
+        let inst = ev_struct_insts[src_id]
+        let dst_id = ev_alloc_struct(inst.struct_id)
+        let dst_off = ev_struct_insts[dst_id].offset
+        let i = 0
+        loop i < inst.count {
+            ev_struct_fields[dst_off + i] = ev_clone_val(ev_struct_fields[inst.offset + i])
+            i = i + 1
+        }
+        return rt_val { VK_STRUCT, v.ty, dst_id as i64, 0.0d, "" }
+    }
+    return v
+}
+
+// ---- environment helpers --------------------------------------------------
+fn ev_find_binding(name: str) i32 {
+    let i = ev_env_count - 1
+    loop i >= 0 {
+        if ev_env[i].name == name {
+            return i
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+fn ev_bind(name: str, v: rt_val, is_ref: i32, is_lit: i32) i32 {
+    let cell = ev_alloc_cell(v)
+    if ev_env_count >= ev_env.len {
+        ev_fail(0, "environment overflow")
+        return cell
+    }
+    ev_env[ev_env_count] = ev_binding { name, cell, ev_scope_depth, is_ref, is_lit }
+    ev_env_count = ev_env_count + 1
+    return cell
+}
+
+fn ev_bind_cell(name: str, cell: i32, is_ref: i32, is_lit: i32) void {
+    if ev_env_count >= ev_env.len {
+        ev_fail(0, "environment overflow")
+        return
+    }
+    ev_env[ev_env_count] = ev_binding { name, cell, ev_scope_depth, is_ref, is_lit }
+    ev_env_count = ev_env_count + 1
+}
+
+// ---- hash table helpers (dict & set) --------------------------------------
+fn ev_val_hash(v: rt_val) i32 {
+    let dv = ev_deref(v)
+    let h = 216613626
+    if dv.kind == VK_STR {
+        let i = 0
+        loop i < dv.sv.len {
+            h = (h ^ lx_at(dv.sv, i)) * 16777619
+            i = i + 1
+        }
+    } else if dv.kind == VK_FLOAT {
+        h = (dv.fv as i64) as i32
+    } else {
+        h = dv.iv as i32
+    }
+    if h < 0 { h = -h }
+    if h < 0 { h = 0 }
+    return h
+}
+
+fn ev_vals_equal(a: rt_val, b: rt_val) bool {
+    let da = ev_deref(a)
+    let db = ev_deref(b)
+    if da.kind == VK_NIL || db.kind == VK_NIL {
+        return da.kind == db.kind
+    }
+    if da.kind == VK_STR && db.kind == VK_STR {
+        return da.sv == db.sv
+    }
+    if da.kind == VK_BOOL && db.kind == VK_BOOL {
+        return da.iv == db.iv
+    }
+    if (da.kind == VK_INT || da.kind == VK_ENUM) && (db.kind == VK_INT || db.kind == VK_ENUM) {
+        return da.iv == db.iv
+    }
+    if (da.kind == VK_FLOAT || da.kind == VK_INT) && (db.kind == VK_FLOAT || db.kind == VK_INT) {
+        return val_as_f64(da) == val_as_f64(db)
+    }
+    return da.kind == db.kind && da.iv == db.iv
+}
+
+fn ev_dict_find_slot(did: i32, key: rt_val) i32 {
+    let d = ev_dicts[did]
+    let start = ev_val_hash(key) % d.cap
+    let i = 0
+    loop i < d.cap {
+        let slot = (start + i) % d.cap
+        let st = ev_dict_live[d.offset + slot]
+        if st == 0 {
+            return -1
+        }
+        if st == 1 && ev_vals_equal(ev_dict_keys[d.offset + slot], key) {
+            return slot
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn ev_dict_set(did: i32, key: rt_val, val: rt_val) bool {
+    let d = ev_dicts[did]
+    let existing = ev_dict_find_slot(did, key)
+    if existing >= 0 {
+        ev_dict_vals[d.offset + existing] = ev_clone_val(val)
+        return true
+    }
+    let start = ev_val_hash(key) % d.cap
+    let i = 0
+    loop i < d.cap {
+        let slot = (start + i) % d.cap
+        if ev_dict_live[d.offset + slot] != 1 {
+            ev_dict_live[d.offset + slot] = 1
+            ev_dict_keys[d.offset + slot] = ev_clone_val(key)
+            ev_dict_vals[d.offset + slot] = ev_clone_val(val)
+            ev_dicts[did].len = d.len + 1
+            return true
+        }
+        i = i + 1
+    }
+    ev_fail(0, "dict capacity exceeded")
+    return false
+}
+
+fn ev_dict_remove(did: i32, key: rt_val) bool {
+    let slot = ev_dict_find_slot(did, key)
+    if slot < 0 {
+        return false
+    }
+    let d = ev_dicts[did]
+    ev_dict_live[d.offset + slot] = 2
+    ev_dicts[did].len = d.len - 1
+    return true
+}
+
+fn ev_set_find_slot(sid: i32, elem: rt_val) i32 {
+    let s = ev_sets[sid]
+    let start = ev_val_hash(elem) % s.cap
+    let i = 0
+    loop i < s.cap {
+        let slot = (start + i) % s.cap
+        let st = ev_set_live[s.offset + slot]
+        if st == 0 {
+            return -1
+        }
+        if st == 1 && ev_vals_equal(ev_set_elems[s.offset + slot], elem) {
+            return slot
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn ev_set_insert(sid: i32, elem: rt_val) bool {
+    if ev_set_find_slot(sid, elem) >= 0 {
+        return false
+    }
+    let s = ev_sets[sid]
+    let start = ev_val_hash(elem) % s.cap
+    let i = 0
+    loop i < s.cap {
+        let slot = (start + i) % s.cap
+        if ev_set_live[s.offset + slot] != 1 {
+            ev_set_live[s.offset + slot] = 1
+            ev_set_elems[s.offset + slot] = ev_clone_val(elem)
+            ev_sets[sid].len = s.len + 1
+            return true
+        }
+        i = i + 1
+    }
+    ev_fail(0, "set capacity exceeded")
+    return false
+}
+
+fn ev_set_remove(sid: i32, elem: rt_val) bool {
+    let slot = ev_set_find_slot(sid, elem)
+    if slot < 0 {
+        return false
+    }
+    let s = ev_sets[sid]
+    ev_set_live[s.offset + slot] = 2
+    ev_sets[sid].len = s.len - 1
+    return true
+}
+
+// ---- casting & formatting -------------------------------------------------
+fn ev_cast(v: rt_val, dst_ty: i32) rt_val {
+    let dv = ev_deref(v)
+    if dst_ty == TY_ANY { return dv }
+    if dv.ty == dst_ty { return dv }
+    if tc_is_enum(dst_ty) {
+        return ev_enum(val_as_i64(dv), dst_ty)
+    }
+    if tc_is_int(dst_ty) {
+        return ev_int(val_as_i64(dv), dst_ty)
+    }
+    if tc_is_float(dst_ty) {
+        return ev_float(val_as_f64(dv), dst_ty)
+    }
+    return dv
+}
+
+fn ev_unescape_fmt_seg(seg: str) str {
+    // Replace `\{` with `{`, then run unescape on ordinary escapes.
+    let out = ""
+    let i = 0
+    loop i < seg.len {
+        let c = lx_at(seg, i)
+        if c == c_backslash() && i + 1 < seg.len && lx_at(seg, i + 1) == c_lbrace() {
+            out = out + substr(seg, i + 1, 1)
+            i = i + 2
+            continue
+        }
+        if c == c_backslash() && i + 1 < seg.len {
+            let chunk = unescape(substr(seg, i, 2))
+            out = out + chunk
+            i = i + 2
+            continue
+        }
+        out = out + substr(seg, i, 1)
+        i = i + 1
+    }
+    return out
+}
+
+fn ev_format_val(src: str, toks: [tok], nodes: [node], v: rt_val) str {
+    let dv = ev_deref(v)
+    if dv.kind == VK_STR { return dv.sv }
+    if dv.kind == VK_BOOL {
+        if dv.iv != 0l { return "true" }
+        return "false"
+    }
+    if dv.kind == VK_NIL { return "nil" }
+    if dv.kind == VK_VOID { return "void" }
+    if dv.kind == VK_INT {
+        return `{dv.iv}`
+    }
+    if dv.kind == VK_FLOAT {
+        return ftos(dv.fv)
+    }
+    if dv.kind == VK_ENUM {
+        let eid = tc_enum_id(dv.ty)
+        if eid >= 0 {
+            let e = tc_enums[eid]
+            let i = 0
+            loop i < e.mem_count {
+                let m = tc_enum_mems[e.mem_start + i]
+                if m.val == dv.iv {
+                    return e.name + "." + m.name
+                }
+                i = i + 1
+            }
+            return e.name + `({dv.iv})`
+        }
+        return `{dv.iv}`
+    }
+    if dv.kind == VK_STRUCT {
+        let fid = tc_find_fn_overload("to_str", 1, dv.ty, true)
+        if fid >= 0 && tc_fns[fid].is_builtin == 0 && tc_fns[fid].body_node >= 0 {
+            let args = [rt_val](1)
+            args[0] = ev_clone_val(dv)
+            let res = ev_invoke_fn(src, toks, nodes, fid, args, 1, false)
+            if ev_flow == FLOW_ERROR { return "" }
+            return val_as_str(res)
+        }
+        return "nil"
+    }
+    return "nil"
+}
+
+// ---- binary & unary evaluation --------------------------------------------
+fn ev_apply_binary_vals(src: str, toks: [tok], nodes: [node], op: str, lv: rt_val, rv: rt_val, idx: i32) rt_val {
+    let dl = ev_deref(lv)
+    let dr = ev_deref(rv)
+
+    // Operator overload dispatch for user/struct operands.
+    let op_fid = tc_find_op_fn(op, dl.ty, dr.ty)
+    if op_fid >= 0 && tc_fns[op_fid].body_node >= 0 {
+        let args = [rt_val](2)
+        args[0] = ev_clone_val(dl)
+        args[1] = ev_clone_val(dr)
+        return ev_invoke_fn(src, toks, nodes, op_fid, args, 2, false)
+    }
+
+    if op == "==" || op == "===" { return ev_bool(ev_vals_equal(dl, dr)) }
+    if op == "!=" || op == "!==" { return ev_bool(!ev_vals_equal(dl, dr)) }
+
+    if dl.kind == VK_STR && dr.kind == VK_STR {
+        if op == "+" { return ev_str(dl.sv + dr.sv) }
+        if op == "<" { return ev_bool(dl.sv < dr.sv) }
+        if op == "<=" { return ev_bool(dl.sv <= dr.sv) }
+        if op == ">" { return ev_bool(dl.sv > dr.sv) }
+        if op == ">=" { return ev_bool(dl.sv >= dr.sv) }
+        return ev_fail_node(toks, nodes, idx, "invalid string operator: " + op)
+    }
+
+    if dl.kind == VK_FLOAT || dr.kind == VK_FLOAT {
+        let res_ty = tc_num_upgrade(dl.ty, dr.ty)
+        let lf = val_as_f64(dl)
+        let rf = val_as_f64(dr)
+        if op == "+" { return ev_float(lf + rf, res_ty) }
+        if op == "-" { return ev_float(lf - rf, res_ty) }
+        if op == "*" { return ev_float(lf * rf, res_ty) }
+        if op == "/" { return ev_float(lf / rf, res_ty) }
+        if op == "%" { return ev_float(lf % rf, res_ty) }
+        if op == "<" { return ev_bool(lf < rf) }
+        if op == "<=" { return ev_bool(lf <= rf) }
+        if op == ">" { return ev_bool(lf > rf) }
+        if op == ">=" { return ev_bool(lf >= rf) }
+        return ev_fail_node(toks, nodes, idx, "invalid float operator: " + op)
+    }
+
+    let lt = tc_lower_enum(dl.ty)
+    let rt = tc_lower_enum(dr.ty)
+    let res_ty = tc_num_upgrade(lt, rt)
+    let li = dl.iv
+    let ri = dr.iv
+    if op == "+" { return ev_int(li + ri, res_ty) }
+    if op == "-" { return ev_int(li - ri, res_ty) }
+    if op == "*" { return ev_int(li * ri, res_ty) }
+    if op == "/" {
+        if ri == 0l { return ev_fail_node(toks, nodes, idx, "division by zero") }
+        return ev_int(li / ri, res_ty)
+    }
+    if op == "%" {
+        if ri == 0l { return ev_fail_node(toks, nodes, idx, "modulo by zero") }
+        return ev_int(li % ri, res_ty)
+    }
+    if op == "<<" { return ev_int(li << ri, lt) }
+    if op == ">>" { return ev_int(li >> ri, lt) }
+    if op == "&" { return ev_int(li & ri, res_ty) }
+    if op == "|" { return ev_int(li | ri, res_ty) }
+    if op == "^" { return ev_int(li ^ ri, res_ty) }
+    if op == "<" { return ev_bool(li < ri) }
+    if op == "<=" { return ev_bool(li <= ri) }
+    if op == ">" { return ev_bool(li > ri) }
+    if op == ">=" { return ev_bool(li >= ri) }
+    return ev_fail_node(toks, nodes, idx, "unsupported binary operator: " + op)
+}
+
+// ---- lvalue resolution & assignment ---------------------------------------
+fn ev_compound_base_op(op: str) str {
+    if op == "+=" { return "+" }
+    if op == "-=" { return "-" }
+    if op == "*=" { return "*" }
+    if op == "/=" { return "/" }
+    if op == "%=" { return "%" }
+    if op == "&=" { return "&" }
+    if op == "|=" { return "|" }
+    if op == "^=" { return "^" }
+    if op == "<<=" { return "<<" }
+    if op == ">>=" { return ">>" }
+    return "="
+}
+
+fn ev_resolve_loc(src: str, toks: [tok], nodes: [node], idx: i32, is_plain_assign: bool) ev_loc {
+    let bad = ev_loc { false, LOC_NONE, -1, -1, ev_nil(), TY_ERR }
+    let nd = nodes[idx]
+
+    if nd.kind == NK_IDENT() {
+        let name = node_token_text(src, toks, nodes, idx)
+        let bi = ev_find_binding(name)
+        if bi < 0 {
+            ev_fail_node(toks, nodes, idx, "undefined variable: " + name)
+            return bad
+        }
+        let b = ev_env[bi]
+        if b.is_lit != 0 {
+            ev_fail_node(toks, nodes, idx, "cannot assign to lit constant: " + name)
+            return bad
+        }
+        return ev_loc { true, LOC_CELL, b.cell, bi, ev_nil(), ev_cells[b.cell].ty }
+    }
+
+    if nd.kind == NK_MEMBER() {
+        let obj = ev_eval_expr(src, toks, nodes, nd.a)
+        if ev_flow == FLOW_ERROR { return bad }
+        let dobj = ev_deref(obj)
+        if dobj.kind != VK_STRUCT {
+            ev_fail_node(toks, nodes, idx, "cannot assign member on non-struct")
+            return bad
+        }
+        let fname = tok_text(src, toks[nd.b])
+        let inst_id = dobj.iv as i32
+        let inst = ev_struct_insts[inst_id]
+        let fi = tc_find_field(inst.struct_id, fname)
+        if fi < 0 {
+            ev_fail_node(toks, nodes, idx, "unknown field: " + fname)
+            return bad
+        }
+        let fty = tc_fields[tc_structs[inst.struct_id].field_start + fi].ty
+        return ev_loc { true, LOC_FIELD, inst_id, fi, ev_nil(), fty }
+    }
+
+    if nd.kind == NK_INDEX() {
+        let tbl = ev_deref(ev_eval_expr(src, toks, nodes, nd.a))
+        if ev_flow == FLOW_ERROR { return bad }
+        let key = ev_deref(ev_eval_expr(src, toks, nodes, nd.b))
+        if ev_flow == FLOW_ERROR { return bad }
+        if tbl.kind == VK_ARRAY {
+            let aid = tbl.iv as i32
+            let arr = ev_arrays[aid]
+            let elem_i = val_as_i64(key) as i32
+            if elem_i < 0 || elem_i >= arr.len {
+                ev_fail_node(toks, nodes, idx, "array index out of bounds")
+                return bad
+            }
+            return ev_loc { true, LOC_ARR, aid, elem_i, key, arr.elem_ty }
+        }
+        if tbl.kind == VK_DICT {
+            let did = tbl.iv as i32
+            let d = ev_dicts[did]
+            return ev_loc { true, LOC_DICT, did, -1, key, d.val_ty }
+        }
+        ev_fail_node(toks, nodes, idx, "target is not index-assignable")
+        return bad
+    }
+
+    ev_fail_node(toks, nodes, idx, "invalid assignment target")
+    return bad
+}
+
+fn ev_read_loc(loc: ev_loc) rt_val {
+    if loc.kind == LOC_CELL {
+        return ev_deref(ev_cells[loc.container])
+    }
+    if loc.kind == LOC_FIELD {
+        let inst = ev_struct_insts[loc.container]
+        return ev_struct_fields[inst.offset + loc.index]
+    }
+    if loc.kind == LOC_ARR {
+        let arr = ev_arrays[loc.container]
+        return ev_arr_elems[arr.offset + loc.index]
+    }
+    if loc.kind == LOC_DICT {
+        let d = ev_dicts[loc.container]
+        let slot = ev_dict_find_slot(loc.container, loc.key)
+        if slot < 0 {
+            ev_fail(0, "dict key not found")
+            return ev_nil()
+        }
+        return ev_dict_vals[d.offset + slot]
+    }
+    return ev_nil()
+}
+
+fn ev_write_loc(loc: ev_loc, val: rt_val, is_plain_assign: bool) void {
+    if loc.kind == LOC_CELL {
+        let b = ev_env[loc.index]
+        let cur = ev_cells[loc.container]
+        if b.is_ref != 0 {
+            // Assigning a ref or nil rebinds; assigning a plain value writes through.
+            if is_plain_assign && (val.kind == VK_REF || val.kind == VK_NIL) {
+                ev_cells[loc.container] = val
+                return
+            }
+            if cur.kind == VK_REF {
+                let target_cell = cur.iv as i32
+                let hops = 0
+                loop ev_cells[target_cell].kind == VK_REF && hops < 16 {
+                    target_cell = ev_cells[target_cell].iv as i32
+                    hops = hops + 1
+                }
+                ev_cells[target_cell] = ev_clone_val(val)
+                return
+            }
+        }
+        ev_cells[loc.container] = ev_clone_val(val)
+        return
+    }
+    if loc.kind == LOC_FIELD {
+        let inst = ev_struct_insts[loc.container]
+        ev_struct_fields[inst.offset + loc.index] = ev_clone_val(val)
+        return
+    }
+    if loc.kind == LOC_ARR {
+        let arr = ev_arrays[loc.container]
+        ev_arr_elems[arr.offset + loc.index] = ev_clone_val(val)
+        return
+    }
+    if loc.kind == LOC_DICT {
+        ev_dict_set(loc.container, loc.key, val)
+        return
+    }
+}
+
+// ---- function / closure invocation ----------------------------------------
+fn ev_invoke_fn(src: str, toks: [tok], nodes: [node], fid: i32, args: [rt_val], argc: i32, inplace_first: bool) rt_val {
+    let f = tc_fns[fid]
+    if f.is_builtin != 0 {
+        return ev_call_builtin(src, toks, nodes, f.name, args, argc, -1)
+    }
+    if ev_call_depth >= EV_MAX_CALL_DEPTH {
+        return ev_fail(0, "call stack overflow")
+    }
+    let saved_env = ev_env_count
+    let saved_cells = ev_cell_count
+    let saved_closures = ev_closure_count
+    let saved_flow = ev_flow
+    let saved_ret = ev_ret_val
+    ev_call_depth = ev_call_depth + 1
+    ev_scope_depth = ev_scope_depth + 1
+    ev_flow = FLOW_NONE
+    ev_ret_val = ev_void()
+
+    let i = 0
+    loop i < f.param_count {
+        let p = tc_fn_params[f.param_start + i]
+        let v = ev_void()
+        if i < argc {
+            if i == 0 && inplace_first {
+                v = args[i]
+            } else if tc_is_ref(p.ty) && args[i].kind == VK_REF {
+                v = args[i]
+            } else {
+                v = ev_clone_val(args[i])
+            }
+        }
+        ev_bind(p.name, v, tc_is_ref(p.ty) as i32, 0)
+        i = i + 1
+    }
+
+    ev_exec_block_body(src, toks, nodes, f.body_node)
+    let out = ev_void()
+    if ev_flow == FLOW_ERROR {
+        // propagate error
+        out = ev_void()
+    } else if ev_flow == FLOW_RETURN {
+        out = ev_clone_val(ev_ret_val)
+        ev_flow = saved_flow
+        ev_ret_val = saved_ret
+    } else {
+        ev_flow = saved_flow
+        ev_ret_val = saved_ret
+    }
+
+    ev_env_count = saved_env
+    ev_scope_depth = ev_scope_depth - 1
+    ev_call_depth = ev_call_depth - 1
+    if ev_closure_count == saved_closures {
+        ev_cell_count = saved_cells
+    }
+    return out
+}
+
+fn ev_invoke_closure(src: str, toks: [tok], nodes: [node], cid: i32, args: [rt_val], argc: i32) rt_val {
+    if ev_call_depth >= EV_MAX_CALL_DEPTH {
+        return ev_fail(0, "call stack overflow")
+    }
+    let cl = ev_closures[cid]
+    let nd = nodes[cl.node]
+    let saved_env = ev_env_count
+    let saved_cells = ev_cell_count
+    let saved_closures = ev_closure_count
+    let saved_flow = ev_flow
+    let saved_ret = ev_ret_val
+    ev_call_depth = ev_call_depth + 1
+    ev_scope_depth = ev_scope_depth + 1
+    ev_flow = FLOW_NONE
+    ev_ret_val = ev_void()
+
+    // Re-bind captured outer variables directly to their live cells.
+    let ci = 0
+    loop ci < cl.cap_count {
+        let cap = ev_closure_caps[cl.cap_start + ci]
+        ev_bind_cell(cap.name, cap.cell, 0, 0)
+        ci = ci + 1
+    }
+
+    // Bind closure parameters.
+    let cur_p = nd.a
+    let pi = 0
+    loop cur_p >= 0 {
+        let pname = tok_text(src, toks[nodes[cur_p].a])
+        let v = ev_nil()
+        if pi < argc {
+            v = ev_clone_val(args[pi])
+        }
+        ev_bind(pname, v, 0, 0)
+        cur_p = nodes[cur_p].next
+        pi = pi + 1
+    }
+
+    ev_exec_block_body(src, toks, nodes, nd.d)
+    let out = ev_void()
+    if ev_flow == FLOW_ERROR {
+        out = ev_void()
+    } else if ev_flow == FLOW_RETURN {
+        out = ev_clone_val(ev_ret_val)
+        ev_flow = saved_flow
+        ev_ret_val = saved_ret
+    } else {
+        ev_flow = saved_flow
+        ev_ret_val = saved_ret
+    }
+
+    ev_env_count = saved_env
+    ev_scope_depth = ev_scope_depth - 1
+    ev_call_depth = ev_call_depth - 1
+    if ev_closure_count == saved_closures {
+        ev_cell_count = saved_cells
+    }
+    return out
+}
+
+// ---- builtins -------------------------------------------------------------
+fn ev_call_builtin(src: str, toks: [tok], nodes: [node], name: str, args: [rt_val], argc: i32, idx: i32) rt_val {
+    if name == "print" && argc >= 1 {
+        let text = ev_format_val(src, toks, nodes, args[0])
+        ev_output = ev_output + text
+        if ev_echo {
+            print(text)
+        }
+        return ev_void()
+    }
+    if name == "substr" && argc == 3 {
+        return ev_str(substr(val_as_str(args[0]), val_as_i64(args[1]) as i32, val_as_i64(args[2]) as i32))
+    }
+    if name == "unescape" && argc == 1 {
+        return ev_str(unescape(val_as_str(args[0])))
+    }
+    if name == "utf8_len" && argc == 1 {
+        return ev_int(utf8_len(val_as_str(args[0])) as i64, TY_I32)
+    }
+    if name == "ftos" && argc == 1 {
+        return ev_str(ftos(val_as_f64(args[0])))
+    }
+    if name == "stof" && argc == 1 {
+        return ev_float(stof(val_as_str(args[0])), TY_F64)
+    }
+    if name == "sqrt" && argc == 1 { return ev_float(sqrt(val_as_f64(args[0])), TY_F64) }
+    if name == "sin" && argc == 1 { return ev_float(sin(val_as_f64(args[0])), TY_F64) }
+    if name == "cos" && argc == 1 { return ev_float(cos(val_as_f64(args[0])), TY_F64) }
+    if name == "tan" && argc == 1 { return ev_float(tan(val_as_f64(args[0])), TY_F64) }
+    if name == "asin" && argc == 1 { return ev_float(asin(val_as_f64(args[0])), TY_F64) }
+    if name == "acos" && argc == 1 { return ev_float(acos(val_as_f64(args[0])), TY_F64) }
+    if name == "atan2" && argc == 2 { return ev_float(atan2(val_as_f64(args[0]), val_as_f64(args[1])), TY_F64) }
+    if name == "floor" && argc == 1 { return ev_float(floor(val_as_f64(args[0])), TY_F64) }
+    if name == "ceil" && argc == 1 { return ev_float(ceil(val_as_f64(args[0])), TY_F64) }
+    if name == "exp" && argc == 1 { return ev_float(exp(val_as_f64(args[0])), TY_F64) }
+    if name == "exp2" && argc == 1 { return ev_float(exp2(val_as_f64(args[0])), TY_F64) }
+    if name == "log2" && argc == 1 { return ev_float(log2(val_as_f64(args[0])), TY_F64) }
+    if name == "pow" && argc == 2 { return ev_float(pow(val_as_f64(args[0]), val_as_f64(args[1])), TY_F64) }
+    if name == "f32_bits" && argc == 1 { return ev_int(f32_bits(val_as_f64(args[0]) as f32) as i64, TY_U32) }
+    if name == "f32_from_bits" && argc == 1 { return ev_float(f32_from_bits(val_as_i64(args[0]) as u32) as f64, TY_F32) }
+    if name == "has" && argc == 2 {
+        let ct = ev_deref(args[0])
+        if ct.kind == VK_DICT {
+            return ev_bool(ev_dict_find_slot(ct.iv as i32, args[1]) >= 0)
+        }
+        if ct.kind == VK_SET {
+            return ev_bool(ev_set_find_slot(ct.iv as i32, args[1]) >= 0)
+        }
+        return ev_fail_node(toks, nodes, idx, "has expects dict or set")
+    }
+    if name == "insert" && argc == 2 {
+        let ct = ev_deref(args[0])
+        if ct.kind == VK_SET {
+            return ev_bool(ev_set_insert(ct.iv as i32, args[1]))
+        }
+        return ev_fail_node(toks, nodes, idx, "insert expects set")
+    }
+    if name == "remove" && argc == 2 {
+        let ct = ev_deref(args[0])
+        if ct.kind == VK_DICT {
+            return ev_bool(ev_dict_remove(ct.iv as i32, args[1]))
+        }
+        if ct.kind == VK_SET {
+            return ev_bool(ev_set_remove(ct.iv as i32, args[1]))
+        }
+        return ev_fail_node(toks, nodes, idx, "remove expects dict or set")
+    }
+    if name == "abs" && argc == 1 {
+        let v = ev_deref(args[0])
+        if v.kind == VK_FLOAT {
+            let f = v.fv
+            if f < 0.0d { f = -f }
+            return ev_float(f, v.ty)
+        }
+        let n = v.iv
+        if n < 0l { n = -n }
+        return ev_int(n, v.ty)
+    }
+    if name == "min" && argc == 2 {
+        let a = ev_deref(args[0])
+        let b = ev_deref(args[1])
+        if a.kind == VK_FLOAT || b.kind == VK_FLOAT {
+            let af = val_as_f64(a)
+            let bf = val_as_f64(b)
+            if af < bf { return ev_float(af, tc_num_upgrade(a.ty, b.ty)) }
+            return ev_float(bf, tc_num_upgrade(a.ty, b.ty))
+        }
+        if a.iv < b.iv { return ev_int(a.iv, tc_num_upgrade(a.ty, b.ty)) }
+        return ev_int(b.iv, tc_num_upgrade(a.ty, b.ty))
+    }
+    if name == "max" && argc == 2 {
+        let a = ev_deref(args[0])
+        let b = ev_deref(args[1])
+        if a.kind == VK_FLOAT || b.kind == VK_FLOAT {
+            let af = val_as_f64(a)
+            let bf = val_as_f64(b)
+            if af > bf { return ev_float(af, tc_num_upgrade(a.ty, b.ty)) }
+            return ev_float(bf, tc_num_upgrade(a.ty, b.ty))
+        }
+        if a.iv > b.iv { return ev_int(a.iv, tc_num_upgrade(a.ty, b.ty)) }
+        return ev_int(b.iv, tc_num_upgrade(a.ty, b.ty))
+    }
+    if name == "clamp" && argc == 3 {
+        let x = ev_deref(args[0])
+        let lo = ev_deref(args[1])
+        let hi = ev_deref(args[2])
+        if x.kind == VK_FLOAT || lo.kind == VK_FLOAT || hi.kind == VK_FLOAT {
+            let xf = val_as_f64(x)
+            let lof = val_as_f64(lo)
+            let hif = val_as_f64(hi)
+            if xf < lof { xf = lof }
+            if xf > hif { xf = hif }
+            return ev_float(xf, tc_num_upgrade(x.ty, tc_num_upgrade(lo.ty, hi.ty)))
+        }
+        let xi = x.iv
+        if xi < lo.iv { xi = lo.iv }
+        if xi > hi.iv { xi = hi.iv }
+        return ev_int(xi, tc_num_upgrade(x.ty, tc_num_upgrade(lo.ty, hi.ty)))
+    }
+    return ev_fail_node(toks, nodes, idx, "unknown builtin: " + name)
+}
+
+// ---- expression evaluation ------------------------------------------------
+fn ev_eval_str_fmt(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
+    let nd = nodes[idx]
+    let t = toks[nd.tok]
+    let start = t.start + 1
+    let end = t.start + t.len - 1
+    let out = ""
+    let seg_start = start
+    let cur_expr = nd.a
+    let i = start
+
+    loop i < end {
+        if lx_at(src, i) == c_lbrace() && !p_is_escaped(src, start, i) {
+            if i > seg_start {
+                out = out + ev_unescape_fmt_seg(substr(src, seg_start, i - seg_start))
+            }
+            let j = i + 1
+            let depth = 1
+            loop j < end && depth > 0 {
+                let c = lx_at(src, j)
+                if c == c_dquote() || c == c_squote() || c == c_backtick() {
+                    let q = c
+                    j = j + 1
+                    loop j < end && lx_at(src, j) != q {
+                        if lx_at(src, j) == c_backslash() && j + 1 < end {
+                            j = j + 1
+                        }
+                        j = j + 1
+                    }
+                    if j < end { j = j + 1 }
+                    continue
+                }
+                if c == c_lbrace() {
+                    depth = depth + 1
+                } else if c == c_rbrace() {
+                    depth = depth - 1
+                    if depth == 0 { break }
+                }
+                j = j + 1
+            }
+            if cur_expr >= 0 {
+                let ev = ev_eval_expr(src, toks, nodes, cur_expr)
+                if ev_flow == FLOW_ERROR { return ev_void() }
+                out = out + ev_format_val(src, toks, nodes, ev)
+                if ev_flow == FLOW_ERROR { return ev_void() }
+                cur_expr = nodes[cur_expr].next
+            }
+            i = j + 1
+            seg_start = i
+            continue
+        }
+        i = i + 1
+    }
+    if end > seg_start {
+        out = out + ev_unescape_fmt_seg(substr(src, seg_start, end - seg_start))
+    }
+    return ev_str(out)
+}
+
+fn ev_eval_call(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
+    let nd = nodes[idx]
+    let callee_nd = nd.a
+    let first_arg = nd.b
+    let argc = nd.c
+
+    // Evaluate all arguments into a local slice.
+    let args = [rt_val](argc + 1)
+    let cur = first_arg
+    let ai = 0
+    loop cur >= 0 {
+        let av = ev_eval_expr(src, toks, nodes, cur)
+        if ev_flow == FLOW_ERROR { return ev_void() }
+        args[ai] = av
+        cur = nodes[cur].next
+        ai = ai + 1
+    }
+
+    if nodes[callee_nd].kind == NK_IDENT() {
+        let name = node_token_text(src, toks, nodes, callee_nd)
+
+        // Variable holding a fn/closure value takes precedence.
+        let bi = ev_find_binding(name)
+        if bi >= 0 {
+            let bv = ev_deref(ev_cells[ev_env[bi].cell])
+            if bv.kind == VK_BLOCK {
+                return ev_invoke_closure(src, toks, nodes, bv.iv as i32, args, argc)
+            }
+            if bv.kind == VK_FN {
+                return ev_invoke_fn(src, toks, nodes, bv.iv as i32, args, argc, false)
+            }
+        }
+
+        // Polymorphic container/math builtins unless shadowed by a user fn.
+        if !tc_has_user_fn(name) && (name == "has" || name == "insert" || name == "remove" ||
+            name == "abs" || name == "min" || name == "max" || name == "clamp") {
+            return ev_call_builtin(src, toks, nodes, name, args, argc, idx)
+        }
+
+        let first_ty = -1
+        let have_first = argc > 0
+        if have_first {
+            first_ty = ev_deref(args[0]).ty
+        }
+        let fid = tc_find_fn_overload(name, argc, first_ty, have_first)
+        if fid >= 0 && tc_fns[fid].param_count == argc {
+            return ev_invoke_fn(src, toks, nodes, fid, args, argc, false)
+        }
+
+        // Struct positional constructor: point(x, y)
+        let sid = tc_find_struct(name)
+        if sid >= 0 {
+            let st = tc_structs[sid]
+            let inst = ev_alloc_struct(sid)
+            let off = ev_struct_insts[inst].offset
+            let fi = 0
+            loop fi < argc && fi < st.field_count {
+                let fty = tc_fields[st.field_start + fi].ty
+                ev_struct_fields[off + fi] = ev_cast(ev_clone_val(args[fi]), fty)
+                fi = fi + 1
+            }
+            return rt_val { VK_STRUCT, st.ty, inst as i64, 0.0d, "" }
+        }
+
+        if fid >= 0 {
+            return ev_invoke_fn(src, toks, nodes, fid, args, argc, false)
+        }
+        return ev_fail_node(toks, nodes, idx, "undefined function: " + name)
+    }
+
+    let cv = ev_deref(ev_eval_expr(src, toks, nodes, callee_nd))
+    if ev_flow == FLOW_ERROR { return ev_void() }
+    if cv.kind == VK_BLOCK {
+        return ev_invoke_closure(src, toks, nodes, cv.iv as i32, args, argc)
+    }
+    if cv.kind == VK_FN {
+        return ev_invoke_fn(src, toks, nodes, cv.iv as i32, args, argc, false)
+    }
+    return ev_fail_node(toks, nodes, callee_nd, "value is not callable")
+}
+
+fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
+    if ev_flow == FLOW_ERROR || idx < 0 { return ev_void() }
+    let nd = nodes[idx]
+    let k = nd.kind
+
+    if k == NK_INT() {
+        let ty = tc_node_type(idx)
+        if !tc_is_int(ty) && !tc_is_float(ty) { ty = TY_I32 }
+        let iv = tc_parse_int(node_token_text(src, toks, nodes, idx))
+        if tc_is_float(ty) {
+            return ev_float(iv as f64, ty)
+        }
+        return ev_int(iv, ty)
+    }
+
+    if k == NK_FLOAT() {
+        let ty = tc_node_type(idx)
+        if !tc_is_float(ty) { ty = TY_F32 }
+        return ev_float(tc_parse_float(node_token_text(src, toks, nodes, idx)), ty)
+    }
+
+    if k == NK_STR() {
+        let raw = node_token_text(src, toks, nodes, idx)
+        if raw.len >= 2 {
+            return ev_str(unescape(substr(raw, 1, raw.len - 2)))
+        }
+        return ev_str(raw)
+    }
+
+    if k == NK_STR_FMT() {
+        return ev_eval_str_fmt(src, toks, nodes, idx)
+    }
+
+    if k == NK_BOOL() {
+        return ev_bool(nd.a != 0)
+    }
+
+    if k == NK_NIL() {
+        return ev_nil()
+    }
+
+    if k == NK_IDENT() {
+        let name = node_token_text(src, toks, nodes, idx)
+        let bi = ev_find_binding(name)
+        if bi >= 0 {
+            return ev_cells[ev_env[bi].cell]
+        }
+        let fid = tc_find_fn_overload(name, -1, -1, false)
+        if fid >= 0 {
+            return rt_val { VK_FN, tc_fn_type_from_info(fid), fid as i64, 0.0d, "" }
+        }
+        let eid = tc_find_enum(name)
+        if eid >= 0 {
+            return rt_val { VK_ENUM, tc_enums[eid].ty, 0l, 0.0d, "" }
+        }
+        return ev_fail_node(toks, nodes, idx, "undefined identifier: " + name)
+    }
+
+    if k == NK_UNARY() {
+        let op = node_token_text(src, toks, nodes, idx)
+        if op == "ref" {
+            let loc = ev_resolve_loc(src, toks, nodes, nd.a, true)
+            if ev_flow == FLOW_ERROR || !loc.ok { return ev_void() }
+            if loc.kind == LOC_CELL {
+                let existing = ev_cells[loc.container]
+                if existing.kind == VK_REF {
+                    return existing
+                }
+                return rt_val { VK_REF, tc_intern_ref(existing.ty), loc.container as i64, 0.0d, "" }
+            }
+            return ev_read_loc(loc)
+        }
+        let ov = ev_deref(ev_eval_expr(src, toks, nodes, nd.a))
+        if ev_flow == FLOW_ERROR { return ev_void() }
+        if op == "!" { return ev_bool(ov.iv == 0l) }
+        if op == "~" { return ev_int(~ov.iv, ov.ty) }
+        if op == "-" {
+            if ov.kind == VK_FLOAT { return ev_float(-ov.fv, ov.ty) }
+            return ev_int(-ov.iv, ov.ty)
+        }
+        if op == "await" { return ov }
+        return ev_fail_node(toks, nodes, idx, "unknown unary operator: " + op)
+    }
+
+    if k == NK_BINARY() {
+        let op = node_token_text(src, toks, nodes, idx)
+        // Short-circuit && and ||
+        if op == "&&" {
+            let lv = ev_deref(ev_eval_expr(src, toks, nodes, nd.a))
+            if ev_flow == FLOW_ERROR { return ev_void() }
+            if lv.iv == 0l { return ev_bool(false) }
+            let rv = ev_deref(ev_eval_expr(src, toks, nodes, nd.b))
+            if ev_flow == FLOW_ERROR { return ev_void() }
+            return ev_bool(rv.iv != 0l)
+        }
+        if op == "||" {
+            let lv = ev_deref(ev_eval_expr(src, toks, nodes, nd.a))
+            if ev_flow == FLOW_ERROR { return ev_void() }
+            if lv.iv != 0l { return ev_bool(true) }
+            let rv = ev_deref(ev_eval_expr(src, toks, nodes, nd.b))
+            if ev_flow == FLOW_ERROR { return ev_void() }
+            return ev_bool(rv.iv != 0l)
+        }
+        let lv = ev_eval_expr(src, toks, nodes, nd.a)
+        if ev_flow == FLOW_ERROR { return ev_void() }
+        let rv = ev_eval_expr(src, toks, nodes, nd.b)
+        if ev_flow == FLOW_ERROR { return ev_void() }
+        return ev_apply_binary_vals(src, toks, nodes, op, lv, rv, idx)
+    }
+
+    if k == NK_ASSIGN() {
+        let op = node_token_text(src, toks, nodes, idx)
+        let is_plain = op == "="
+        let loc = ev_resolve_loc(src, toks, nodes, nd.a, is_plain)
+        if ev_flow == FLOW_ERROR || !loc.ok { return ev_void() }
+        let rhs = ev_eval_expr(src, toks, nodes, nd.b)
+        if ev_flow == FLOW_ERROR { return ev_void() }
+        if is_plain {
+            ev_write_loc(loc, rhs, true)
+            return rhs
+        }
+        let cur = ev_read_loc(loc)
+        if ev_flow == FLOW_ERROR { return ev_void() }
+        let base_op = ev_compound_base_op(op)
+        let res = ev_apply_binary_vals(src, toks, nodes, base_op, cur, rhs, idx)
+        if ev_flow == FLOW_ERROR { return ev_void() }
+        ev_write_loc(loc, res, false)
+        return res
+    }
+
+    if k == NK_CAST() {
+        let v = ev_eval_expr(src, toks, nodes, nd.a)
+        if ev_flow == FLOW_ERROR { return ev_void() }
+        let dst = tc_node_type(idx)
+        return ev_cast(v, dst)
+    }
+
+    if k == NK_MEMBER() {
+        let fname = tok_text(src, toks[nd.b])
+        if nodes[nd.a].kind == NK_IDENT() {
+            let obj_name = node_token_text(src, toks, nodes, nd.a)
+            let eid = tc_find_enum(obj_name)
+            if eid >= 0 && ev_find_binding(obj_name) < 0 {
+                let mid = tc_find_enum_mem(eid, fname)
+                if mid < 0 {
+                    return ev_fail_node(toks, nodes, idx, "unknown enum member: " + obj_name + "." + fname)
+                }
+                let e = tc_enums[eid]
+                return ev_enum(tc_enum_mems[e.mem_start + mid].val, e.ty)
+            }
+        }
+        let obj = ev_deref(ev_eval_expr(src, toks, nodes, nd.a))
+        if ev_flow == FLOW_ERROR { return ev_void() }
+        if fname == "len" {
+            if obj.kind == VK_STR { return ev_int(obj.sv.len as i64, TY_I32) }
+            if obj.kind == VK_ARRAY { return ev_int(ev_arrays[obj.iv as i32].len as i64, TY_I32) }
+            if obj.kind == VK_DICT { return ev_int(ev_dicts[obj.iv as i32].len as i64, TY_I32) }
+            if obj.kind == VK_SET { return ev_int(ev_sets[obj.iv as i32].len as i64, TY_I32) }
+        }
+        if fname == "cap" {
+            if obj.kind == VK_ARRAY { return ev_int(ev_arrays[obj.iv as i32].len as i64, TY_I32) }
+            if obj.kind == VK_DICT { return ev_int(ev_dicts[obj.iv as i32].cap as i64, TY_I32) }
+            if obj.kind == VK_SET { return ev_int(ev_sets[obj.iv as i32].cap as i64, TY_I32) }
+        }
+        if obj.kind == VK_STRUCT {
+            let inst = ev_struct_insts[obj.iv as i32]
+            let fi = tc_find_field(inst.struct_id, fname)
+            if fi < 0 {
+                return ev_fail_node(toks, nodes, idx, "unknown field: " + fname)
+            }
+            // Return field slot directly so chained `o.mid.a = x` mutates in place.
+            return ev_struct_fields[inst.offset + fi]
+        }
+        return ev_fail_node(toks, nodes, idx, "cannot read member: " + fname)
+    }
+
+    if k == NK_INDEX() {
+        let tbl = ev_deref(ev_eval_expr(src, toks, nodes, nd.a))
+        if ev_flow == FLOW_ERROR { return ev_void() }
+        let key = ev_deref(ev_eval_expr(src, toks, nodes, nd.b))
+        if ev_flow == FLOW_ERROR { return ev_void() }
+        if tbl.kind == VK_ARRAY {
+            let arr = ev_arrays[tbl.iv as i32]
+            let i = val_as_i64(key) as i32
+            if i < 0 || i >= arr.len {
+                return ev_fail_node(toks, nodes, idx, "array index out of bounds")
+            }
+            return ev_arr_elems[arr.offset + i]
+        }
+        if tbl.kind == VK_STR {
+            let i = val_as_i64(key) as i32
+            if i < 0 || i >= tbl.sv.len {
+                return ev_fail_node(toks, nodes, idx, "string index out of bounds")
+            }
+            return ev_int(lx_at(tbl.sv, i) as i64, TY_I32)
+        }
+        if tbl.kind == VK_DICT {
+            let d = ev_dicts[tbl.iv as i32]
+            let slot = ev_dict_find_slot(tbl.iv as i32, key)
+            if slot < 0 {
+                return ev_fail_node(toks, nodes, idx, "dict key not found")
+            }
+            return ev_dict_vals[d.offset + slot]
+        }
+        return ev_fail_node(toks, nodes, idx, "value is not indexable")
+    }
+
+    if k == NK_CALL() {
+        return ev_eval_call(src, toks, nodes, idx)
+    }
+
+    if k == NK_DESIG() {
+        let sname = tok_text(src, toks[nd.a])
+        let sid = tc_find_struct(sname)
+        if sid < 0 {
+            return ev_fail_node(toks, nodes, idx, "unknown struct: " + sname)
+        }
+        let st = tc_structs[sid]
+        let inst = ev_alloc_struct(sid)
+        let off = ev_struct_insts[inst].offset
+        let cur = nd.b
+        let fi = 0
+        loop cur >= 0 {
+            let fn_nd = nodes[cur]
+            let fv = ev_eval_expr(src, toks, nodes, fn_nd.b)
+            if ev_flow == FLOW_ERROR { return ev_void() }
+            if nd.d == 1 {
+                if fi < st.field_count {
+                    let fty = tc_fields[st.field_start + fi].ty
+                    ev_struct_fields[off + fi] = ev_cast(ev_clone_val(fv), fty)
+                }
+            } else {
+                let fname = tok_text(src, toks[fn_nd.a])
+                let fidx = tc_find_field(sid, fname)
+                if fidx >= 0 {
+                    let fty = tc_fields[st.field_start + fidx].ty
+                    ev_struct_fields[off + fidx] = ev_cast(ev_clone_val(fv), fty)
+                }
+            }
+            cur = fn_nd.next
+            fi = fi + 1
+        }
+        return rt_val { VK_STRUCT, st.ty, inst as i64, 0.0d, "" }
+    }
+
+    if k == NK_ARRAY_LIT() {
+        let arr_ty = tc_node_type(idx)
+        let elem_ty = TY_I32
+        if tc_is_array(arr_ty) { elem_ty = tc_types[tc_strip_ref(arr_ty)].a }
+        let aid = ev_alloc_array(elem_ty, nd.b)
+        let off = ev_arrays[aid].offset
+        let cur = nd.a
+        let i = 0
+        loop cur >= 0 {
+            let v = ev_eval_expr(src, toks, nodes, cur)
+            if ev_flow == FLOW_ERROR { return ev_void() }
+            ev_arr_elems[off + i] = ev_clone_val(v)
+            cur = nodes[cur].next
+            i = i + 1
+        }
+        return rt_val { VK_ARRAY, arr_ty, aid as i64, 0.0d, "" }
+    }
+
+    if k == NK_CONTAINER_CTOR() {
+        let cty = tc_node_type(idx)
+        let count_v = ev_deref(ev_eval_expr(src, toks, nodes, nd.b))
+        if ev_flow == FLOW_ERROR { return ev_void() }
+        let cap = val_as_i64(count_v) as i32
+        if tc_is_array(cty) {
+            let elem_ty = tc_types[tc_strip_ref(cty)].a
+            let aid = ev_alloc_array(elem_ty, cap)
+            return rt_val { VK_ARRAY, cty, aid as i64, 0.0d, "" }
+        }
+        if tc_is_dict(cty) {
+            let dt = tc_types[tc_strip_ref(cty)]
+            let did = ev_alloc_dict(dt.a, dt.b, cap)
+            return rt_val { VK_DICT, cty, did as i64, 0.0d, "" }
+        }
+        if tc_is_set(cty) {
+            let et = tc_types[tc_strip_ref(cty)].a
+            let sid = ev_alloc_set(et, cap)
+            return rt_val { VK_SET, cty, sid as i64, 0.0d, "" }
+        }
+        return ev_fail_node(toks, nodes, idx, "invalid container constructor")
+    }
+
+    if k == NK_BLOCK_EXPR() {
+        if ev_closure_count >= ev_closures.len {
+            return ev_fail_node(toks, nodes, idx, "out of closure slots")
+        }
+        let cap_start = ev_closure_cap_count
+        let cap_count = 0
+        // Capture all visible non-global bindings by cell reference.
+        let bi = 0
+        loop bi < ev_env_count {
+            let b = ev_env[bi]
+            if b.depth > 0 && ev_closure_cap_count < ev_closure_caps.len {
+                ev_closure_caps[ev_closure_cap_count] = ev_cap { b.name, b.cell }
+                ev_closure_cap_count = ev_closure_cap_count + 1
+                cap_count = cap_count + 1
+            }
+            bi = bi + 1
+        }
+        let cid = ev_closure_count
+        ev_closures[cid] = ev_closure { idx, cap_start, cap_count }
+        ev_closure_count = cid + 1
+        return rt_val { VK_BLOCK, tc_node_type(idx), cid as i64, 0.0d, "" }
+    }
+
+    return ev_void()
+}
+
+// ---- statement execution --------------------------------------------------
+fn ev_exec_block_body(src: str, toks: [tok], nodes: [node], blk_idx: i32) void {
+    if blk_idx < 0 || nodes[blk_idx].kind != NK_BLOCK() { return }
+    let cur = nodes[blk_idx].a
+    loop cur >= 0 && ev_flow == FLOW_NONE {
+        ev_exec_stmt(src, toks, nodes, cur)
+        cur = nodes[cur].next
+    }
+}
+
+fn ev_exec_block(src: str, toks: [tok], nodes: [node], blk_idx: i32) void {
+    let saved_env = ev_env_count
+    let saved_cells = ev_cell_count
+    let saved_closures = ev_closure_count
+    ev_scope_depth = ev_scope_depth + 1
+    ev_exec_block_body(src, toks, nodes, blk_idx)
+    ev_env_count = saved_env
+    ev_scope_depth = ev_scope_depth - 1
+    if ev_closure_count == saved_closures {
+        ev_cell_count = saved_cells
+    }
+}
+
+fn ev_exec_stmt(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
+    if ev_flow != FLOW_NONE || idx < 0 { return ev_void() }
+    let nd = nodes[idx]
+    let k = nd.kind
+
+    if k == NK_BLOCK() {
+        ev_exec_block(src, toks, nodes, idx)
+        return ev_void()
+    }
+
+    if k == NK_LET() || k == NK_LIT() {
+        let name = tok_text(src, toks[nd.a])
+        let is_lit = 0
+        if k == NK_LIT() { is_lit = 1 }
+        let is_ref = nd.d
+        let ty = tc_node_type(idx)
+        if tc_is_ref(ty) { is_ref = 1 }
+        let val = ev_void()
+        if nd.b < 0 {
+            val = ev_default_val(ty)
+        } else {
+            val = ev_eval_expr(src, toks, nodes, nd.b)
+            if ev_flow == FLOW_ERROR { return ev_void() }
+            if is_ref == 0 && val.kind != VK_REF {
+                val = ev_clone_val(val)
+            }
+            if is_ref == 0 && tc_is_int(ty) && val.kind == VK_INT {
+                val = ev_int(val.iv, ty)
+            } else if is_ref == 0 && tc_is_float(ty) && val.kind == VK_FLOAT {
+                val = ev_float(val.fv, ty)
+            } else if is_ref == 0 && tc_is_float(ty) && val.kind == VK_INT {
+                val = ev_float(val.iv as f64, ty)
+            }
+            if is_ref == 0 && val.kind == VK_REF {
+                val = ev_clone_val(ev_deref(val))
+            }
+        }
+        ev_bind(name, val, is_ref, is_lit)
+        return ev_void()
+    }
+
+    if k == NK_EXPR() {
+        return ev_eval_expr(src, toks, nodes, nd.a)
+    }
+
+    if k == NK_RETURN() {
+        if nd.a >= 0 {
+            let rv = ev_eval_expr(src, toks, nodes, nd.a)
+            if ev_flow == FLOW_ERROR { return ev_void() }
+            ev_ret_val = ev_clone_val(rv)
+        } else {
+            ev_ret_val = ev_void()
+        }
+        ev_flow = FLOW_RETURN
+        return ev_void()
+    }
+
+    if k == NK_BREAK() {
+        ev_flow = FLOW_BREAK
+        return ev_void()
+    }
+
+    if k == NK_CONTINUE() {
+        ev_flow = FLOW_CONTINUE
+        return ev_void()
+    }
+
+    if k == NK_ASSERT() {
+        let cv = ev_deref(ev_eval_expr(src, toks, nodes, nd.a))
+        if ev_flow == FLOW_ERROR { return ev_void() }
+        if cv.iv == 0l {
+            return ev_fail_node(toks, nodes, idx, "assertion failed")
+        }
+        return ev_void()
+    }
+
+    if k == NK_IF() {
+        // Walk `else if` chains iteratively.
+        let cur = idx
+        loop cur >= 0 {
+            let inf = nodes[cur]
+            if inf.kind == NK_IF() {
+                let cv = ev_deref(ev_eval_expr(src, toks, nodes, inf.a))
+                if ev_flow == FLOW_ERROR { return ev_void() }
+                if cv.iv != 0l {
+                    ev_exec_block(src, toks, nodes, inf.b)
+                    return ev_void()
+                }
+                cur = inf.c
+            } else {
+                ev_exec_block(src, toks, nodes, cur)
+                return ev_void()
+            }
+        }
+        return ev_void()
+    }
+
+    if k == NK_LOOP() {
+        if nd.c == 0 {
+            loop ev_flow == FLOW_NONE {
+                let cv = ev_deref(ev_eval_expr(src, toks, nodes, nd.a))
+                if ev_flow == FLOW_ERROR || cv.iv == 0l { break }
+                ev_exec_block(src, toks, nodes, nd.b)
+                if ev_flow == FLOW_CONTINUE {
+                    ev_flow = FLOW_NONE
+                    continue
+                }
+                if ev_flow == FLOW_BREAK {
+                    ev_flow = FLOW_NONE
+                    break
+                }
+            }
+        } else {
+            loop ev_flow == FLOW_NONE {
+                ev_exec_block(src, toks, nodes, nd.b)
+                if ev_flow == FLOW_CONTINUE {
+                    ev_flow = FLOW_NONE
+                } else if ev_flow == FLOW_BREAK {
+                    ev_flow = FLOW_NONE
+                    break
+                } else if ev_flow != FLOW_NONE {
+                    break
+                }
+                let cv = ev_deref(ev_eval_expr(src, toks, nodes, nd.a))
+                if ev_flow == FLOW_ERROR || cv.iv == 0l { break }
+            }
+        }
+        return ev_void()
+    }
+
+    if k == NK_FOR() {
+        let vname = tok_text(src, toks[nd.a])
+        let from_v = ev_deref(ev_eval_expr(src, toks, nodes, nd.b))
+        if ev_flow == FLOW_ERROR { return ev_void() }
+
+        if nd.c >= 0 {
+            // Range loop: for i in from to to_expr (half-open [from, to))
+            let to_v = ev_deref(ev_eval_expr(src, toks, nodes, nd.c))
+            if ev_flow == FLOW_ERROR { return ev_void() }
+            let iter_ty = tc_num_upgrade(from_v.ty, to_v.ty)
+            let cur_i = from_v.iv
+            let end_i = to_v.iv
+            let saved_env = ev_env_count
+            let saved_cells = ev_cell_count
+            ev_scope_depth = ev_scope_depth + 1
+            let cell = ev_bind(vname, ev_int(cur_i, iter_ty), 0, 0)
+            loop cur_i < end_i && ev_flow == FLOW_NONE {
+                ev_cells[cell] = ev_int(cur_i, iter_ty)
+                ev_exec_block(src, toks, nodes, nd.d)
+                if ev_flow == FLOW_CONTINUE {
+                    ev_flow = FLOW_NONE
+                } else if ev_flow == FLOW_BREAK {
+                    ev_flow = FLOW_NONE
+                    break
+                } else if ev_flow != FLOW_NONE {
+                    break
+                }
+                cur_i = cur_i + 1l
+            }
+            ev_env_count = saved_env
+            ev_scope_depth = ev_scope_depth - 1
+            ev_cell_count = saved_cells
+            return ev_void()
+        }
+
+        // Array iteration (writes back modifications to the array slot).
+        if from_v.kind == VK_ARRAY {
+            let aid = from_v.iv as i32
+            let arr = ev_arrays[aid]
+            let i = 0
+            loop i < arr.len && ev_flow == FLOW_NONE {
+                let saved_env = ev_env_count
+                let saved_cells = ev_cell_count
+                let saved_closures = ev_closure_count
+                ev_scope_depth = ev_scope_depth + 1
+                let cell = ev_bind(vname, ev_clone_val(ev_arr_elems[arr.offset + i]), 0, 0)
+                ev_exec_block_body(src, toks, nodes, nd.d)
+                let stopped = ev_flow == FLOW_BREAK || ev_flow == FLOW_RETURN || ev_flow == FLOW_ERROR
+                if ev_flow != FLOW_ERROR {
+                    ev_arr_elems[arr.offset + i] = ev_clone_val(ev_cells[cell])
+                }
+                ev_env_count = saved_env
+                ev_scope_depth = ev_scope_depth - 1
+                if ev_closure_count == saved_closures { ev_cell_count = saved_cells }
+                if ev_flow == FLOW_CONTINUE {
+                    ev_flow = FLOW_NONE
+                } else if ev_flow == FLOW_BREAK {
+                    ev_flow = FLOW_NONE
+                    break
+                } else if stopped {
+                    break
+                }
+                i = i + 1
+            }
+            return ev_void()
+        }
+
+        // String iteration (bytes as i32).
+        if from_v.kind == VK_STR {
+            let i = 0
+            loop i < from_v.sv.len && ev_flow == FLOW_NONE {
+                let saved_env = ev_env_count
+                let saved_cells = ev_cell_count
+                ev_scope_depth = ev_scope_depth + 1
+                ev_bind(vname, ev_int(lx_at(from_v.sv, i) as i64, TY_I32), 0, 0)
+                ev_exec_block_body(src, toks, nodes, nd.d)
+                ev_env_count = saved_env
+                ev_scope_depth = ev_scope_depth - 1
+                ev_cell_count = saved_cells
+                if ev_flow == FLOW_CONTINUE {
+                    ev_flow = FLOW_NONE
+                } else if ev_flow == FLOW_BREAK {
+                    ev_flow = FLOW_NONE
+                    break
+                } else if ev_flow != FLOW_NONE {
+                    break
+                }
+                i = i + 1
+            }
+            return ev_void()
+        }
+
+        // Dict iteration (keys).
+        if from_v.kind == VK_DICT {
+            let d = ev_dicts[from_v.iv as i32]
+            let i = 0
+            loop i < d.cap && ev_flow == FLOW_NONE {
+                if ev_dict_live[d.offset + i] == 1 {
+                    let saved_env = ev_env_count
+                    let saved_cells = ev_cell_count
+                    ev_scope_depth = ev_scope_depth + 1
+                    ev_bind(vname, ev_clone_val(ev_dict_keys[d.offset + i]), 0, 0)
+                    ev_exec_block_body(src, toks, nodes, nd.d)
+                    ev_env_count = saved_env
+                    ev_scope_depth = ev_scope_depth - 1
+                    ev_cell_count = saved_cells
+                    if ev_flow == FLOW_CONTINUE {
+                        ev_flow = FLOW_NONE
+                    } else if ev_flow == FLOW_BREAK {
+                        ev_flow = FLOW_NONE
+                        break
+                    } else if ev_flow != FLOW_NONE {
+                        break
+                    }
+                }
+                i = i + 1
+            }
+            return ev_void()
+        }
+
+        // Set iteration (elements).
+        if from_v.kind == VK_SET {
+            let s = ev_sets[from_v.iv as i32]
+            let i = 0
+            loop i < s.cap && ev_flow == FLOW_NONE {
+                if ev_set_live[s.offset + i] == 1 {
+                    let saved_env = ev_env_count
+                    let saved_cells = ev_cell_count
+                    ev_scope_depth = ev_scope_depth + 1
+                    ev_bind(vname, ev_clone_val(ev_set_elems[s.offset + i]), 0, 0)
+                    ev_exec_block_body(src, toks, nodes, nd.d)
+                    ev_env_count = saved_env
+                    ev_scope_depth = ev_scope_depth - 1
+                    ev_cell_count = saved_cells
+                    if ev_flow == FLOW_CONTINUE {
+                        ev_flow = FLOW_NONE
+                    } else if ev_flow == FLOW_BREAK {
+                        ev_flow = FLOW_NONE
+                        break
+                    } else if ev_flow != FLOW_NONE {
+                        break
+                    }
+                }
+                i = i + 1
+            }
+            return ev_void()
+        }
+
+        // Struct iterator protocol: call `next(it) bool` in-place, read `it.value`.
+        if from_v.kind == VK_STRUCT {
+            let inst_id = from_v.iv as i32
+            let inst = ev_struct_insts[inst_id]
+            let nf = tc_find_fn_overload("next", 1, from_v.ty, true)
+            let vf = tc_find_field(inst.struct_id, "value")
+            if nf < 0 || vf < 0 {
+                return ev_fail_node(toks, nodes, idx, "struct iterator requires next(it) and value field")
+            }
+            let args = [rt_val](1)
+            args[0] = from_v
+            loop ev_flow == FLOW_NONE {
+                let has_next = ev_invoke_fn(src, toks, nodes, nf, args, 1, true)
+                if ev_flow == FLOW_ERROR || has_next.iv == 0l { break }
+                let cur_val = ev_clone_val(ev_struct_fields[inst.offset + vf])
+                let saved_env = ev_env_count
+                let saved_cells = ev_cell_count
+                ev_scope_depth = ev_scope_depth + 1
+                ev_bind(vname, cur_val, 0, 0)
+                ev_exec_block_body(src, toks, nodes, nd.d)
+                ev_env_count = saved_env
+                ev_scope_depth = ev_scope_depth - 1
+                ev_cell_count = saved_cells
+                if ev_flow == FLOW_CONTINUE {
+                    ev_flow = FLOW_NONE
+                } else if ev_flow == FLOW_BREAK {
+                    ev_flow = FLOW_NONE
+                    break
+                } else if ev_flow != FLOW_NONE {
+                    break
+                }
+            }
+            return ev_void()
+        }
+
+        return ev_fail_node(toks, nodes, idx, "value is not iterable")
+    }
+
+    return ev_void()
+}
+
+// ---- program entry points -------------------------------------------------
+fn eval_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) rt_val {
+    ev_reset()
+
+    // 1. Evaluate top-level `lit` declarations in dependency order.
+    let lit_names = [str](rc + 1)
+    let lit_pending = [i32](rc + 1)
+    let i = 0
+    loop i < rc {
+        let nd = nodes[roots[i]]
+        if nd.kind == NK_LIT() {
+            lit_names[i] = tok_text(src, toks[nd.a])
+            lit_pending[i] = 1
+        } else {
+            lit_names[i] = ""
+            lit_pending[i] = 0
+        }
+        i = i + 1
+    }
+    let progress = true
+    loop progress && ev_flow == FLOW_NONE {
+        progress = false
+        i = 0
+        loop i < rc && ev_flow == FLOW_NONE {
+            if lit_pending[i] == 1 {
+                let r = roots[i]
+                if !tc_expr_uses_pending_lit(src, toks, nodes, nodes[r].b, lit_names, lit_pending, rc) {
+                    ev_exec_stmt(src, toks, nodes, r)
+                    lit_pending[i] = 0
+                    progress = true
+                }
+            }
+            i = i + 1
+        }
+    }
+    if ev_flow == FLOW_ERROR { return ev_void() }
+
+    // 2. Evaluate global `let`/`ref` declarations and top-level statements.
+    let last_val = ev_void()
+    i = 0
+    loop i < rc && ev_flow == FLOW_NONE {
+        let r = roots[i]
+        let k = nodes[r].kind
+        if k != NK_USE() && k != NK_MOD() && k != NK_STRUCT() && k != NK_ENUM() &&
+            k != NK_TYPE_DEF() && k != NK_FN() && k != NK_OP_FN() && k != NK_LIT() {
+            last_val = ev_exec_stmt(src, toks, nodes, r)
+        }
+        i = i + 1
+    }
+    if ev_flow == FLOW_ERROR { return ev_void() }
+
+    // 3. Auto-invoke `main()` when defined.
+    let main_fid = tc_find_fn_overload("main", 0, -1, false)
+    if main_fid >= 0 && tc_fns[main_fid].is_builtin == 0 && tc_fns[main_fid].param_count == 0 {
+        let no_args = [rt_val](1)
+        return ev_invoke_fn(src, toks, nodes, main_fid, no_args, 0, false)
+    }
+    return last_val
+}
+
+fn run_source_echo(src: str, echo: bool) rt_val {
+    let tcap = src.len * 2 + 64
+    let ncap = src.len * 2 + 128
+    let rcap = src.len + 32
+    let toks = [tok](tcap)
+    let nodes = [node](ncap)
+    let roots = [i32](rcap)
+    let rc = parse_source(src, toks, nodes, roots)
+    if parse_error_count() > 0 {
+        ev_reset()
+        return ev_fail(parse_error_line(), "parse error: " + parse_error_msg())
+    }
+    let errs = check_program(src, toks, nodes, roots, rc)
+    if errs > 0 {
+        ev_reset()
+        return ev_fail(tc_error_line(0), "type error: " + tc_error_msg(0))
+    }
+    ev_echo = echo
+    let res = eval_program(src, toks, nodes, roots, rc)
+    ev_echo = false
+    return res
+}
+
+fn run_source(src: str) rt_val {
+    return run_source_echo(src, false)
+}

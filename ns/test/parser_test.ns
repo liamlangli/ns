@@ -1,30 +1,23 @@
 // ns/test/parser_test.ns
 // Unit tests for the self-hosted parser (ns/parser.ns).
-//
-// A self-contained test entry: `ns test ns/` (or `ns test ns/test/parser_test.ns`)
-// compiles the recursive project source set plus this entry and runs `main`,
-// whose return value is the exit status. Local uses remain valid but optional.
-//
-// Each test parses a small source string and asserts on the shape of the
-// resulting AST (node kinds, operator text, child links).
 use std
 use lexer
 use parser
 use harness
 
-// Parse `src`, leaving tokens/nodes/roots in caller arrays; return stmt count.
-fn parse1(src: str, toks: [Tok], nodes: [Node], roots: [i32]) i32 {
+fn parse1(src: str, toks: [tok], nodes: [node], roots: [i32]) i32 {
     return parse_source(src, toks, nodes, roots)
 }
 
 fn test_primary() void {
     print("test_primary\n")
     let src = "42"
-    let toks = [Tok](src.len + 4)
-    let nodes = [Node](src.len + 4)
-    let roots = [i32](src.len + 4)
+    let toks = [tok](src.len + 16)
+    let nodes = [node](src.len + 32)
+    let roots = [i32](src.len + 8)
     let rc = parse1(src, toks, nodes, roots)
     expect_eq(rc, 1, "one statement")
+    expect_eq(parse_error_count(), 0, "no parse errors")
     let stmt = roots[0]
     expect_eq(nodes[stmt].kind, NK_EXPR(), "expr statement")
     let e = nodes[stmt].a
@@ -35,9 +28,9 @@ fn test_primary() void {
 fn test_identifier() void {
     print("test_identifier\n")
     let src = "foo"
-    let toks = [Tok](src.len + 4)
-    let nodes = [Node](src.len + 4)
-    let roots = [i32](src.len + 4)
+    let toks = [tok](src.len + 16)
+    let nodes = [node](src.len + 32)
+    let roots = [i32](src.len + 8)
     let rc = parse1(src, toks, nodes, roots)
     let e = nodes[roots[0]].a
     expect_eq(nodes[e].kind, NK_IDENT(), "ident node")
@@ -46,11 +39,10 @@ fn test_identifier() void {
 
 fn test_precedence() void {
     print("test_precedence\n")
-    // 1 + 2 * 3  parses as  1 + (2 * 3)
     let src = "1 + 2 * 3"
-    let toks = [Tok](src.len + 4)
-    let nodes = [Node](src.len + 4)
-    let roots = [i32](src.len + 4)
+    let toks = [tok](src.len + 16)
+    let nodes = [node](src.len + 32)
+    let roots = [i32](src.len + 8)
     let rc = parse1(src, toks, nodes, roots)
     let e = nodes[roots[0]].a
     expect_eq(nodes[e].kind, NK_BINARY(), "root is binary")
@@ -65,11 +57,10 @@ fn test_precedence() void {
 
 fn test_left_assoc() void {
     print("test_left_assoc\n")
-    // 1 - 2 - 3  parses as  (1 - 2) - 3
     let src = "1 - 2 - 3"
-    let toks = [Tok](src.len + 4)
-    let nodes = [Node](src.len + 4)
-    let roots = [i32](src.len + 4)
+    let toks = [tok](src.len + 16)
+    let nodes = [node](src.len + 32)
+    let roots = [i32](src.len + 8)
     let rc = parse1(src, toks, nodes, roots)
     let e = nodes[roots[0]].a
     expect_eq(nodes[e].kind, NK_BINARY(), "root binary")
@@ -83,11 +74,10 @@ fn test_left_assoc() void {
 
 fn test_parentheses() void {
     print("test_parentheses\n")
-    // (1 + 2) * 3  parses as  (1 + 2) * 3
     let src = "(1 + 2) * 3"
-    let toks = [Tok](src.len + 4)
-    let nodes = [Node](src.len + 4)
-    let roots = [i32](src.len + 4)
+    let toks = [tok](src.len + 16)
+    let nodes = [node](src.len + 32)
+    let roots = [i32](src.len + 8)
     let rc = parse1(src, toks, nodes, roots)
     let e = nodes[roots[0]].a
     expect_eq(nodes[e].kind, NK_BINARY(), "root binary")
@@ -100,9 +90,9 @@ fn test_parentheses() void {
 fn test_unary() void {
     print("test_unary\n")
     let s1 = "-5"
-    let t1 = [Tok](s1.len + 4)
-    let d1 = [Node](s1.len + 4)
-    let r1 = [i32](s1.len + 4)
+    let t1 = [tok](s1.len + 16)
+    let d1 = [node](s1.len + 32)
+    let r1 = [i32](s1.len + 8)
     let rc1 = parse1(s1, t1, d1, r1)
     let e1 = d1[r1[0]].a
     expect_eq(d1[e1].kind, NK_UNARY(), "unary minus")
@@ -111,9 +101,9 @@ fn test_unary() void {
     expect_eq(d1[op1].kind, NK_INT(), "operand int 5")
 
     let s2 = "!x"
-    let t2 = [Tok](s2.len + 4)
-    let d2 = [Node](s2.len + 4)
-    let r2 = [i32](s2.len + 4)
+    let t2 = [tok](s2.len + 16)
+    let d2 = [node](s2.len + 32)
+    let r2 = [i32](s2.len + 8)
     let rc2 = parse1(s2, t2, d2, r2)
     let e2 = d2[r2[0]].a
     expect_eq(d2[e2].kind, NK_UNARY(), "logical not")
@@ -125,9 +115,9 @@ fn test_unary() void {
 fn test_let_stmt() void {
     print("test_let_stmt\n")
     let src = "let x = 1 + 2"
-    let toks = [Tok](src.len + 4)
-    let nodes = [Node](src.len + 4)
-    let roots = [i32](src.len + 4)
+    let toks = [tok](src.len + 16)
+    let nodes = [node](src.len + 32)
+    let roots = [i32](src.len + 8)
     let rc = parse1(src, toks, nodes, roots)
     let stmt = roots[0]
     expect_eq(nodes[stmt].kind, NK_LET(), "let statement")
@@ -139,15 +129,15 @@ fn test_let_stmt() void {
 
 fn test_let_typed() void {
     print("test_let_typed\n")
-    // the optional `: type` annotation is skipped up to '='
     let src = "let n: i32 = 7"
-    let toks = [Tok](src.len + 4)
-    let nodes = [Node](src.len + 4)
-    let roots = [i32](src.len + 4)
+    let toks = [tok](src.len + 16)
+    let nodes = [node](src.len + 32)
+    let roots = [i32](src.len + 8)
     let rc = parse1(src, toks, nodes, roots)
     let stmt = roots[0]
     expect_eq(nodes[stmt].kind, NK_LET(), "typed let statement")
     expect_str(node_token_text(src, toks, nodes, stmt), "n", "let name n")
+    expect_eq(nodes[nodes[stmt].c].kind, NK_TYPE_LABEL(), "let has type label")
     let val = nodes[stmt].b
     expect_eq(nodes[val].kind, NK_INT(), "value int 7")
     expect_str(node_token_text(src, toks, nodes, val), "7", "value text 7")
@@ -156,9 +146,9 @@ fn test_let_typed() void {
 fn test_lit_stmt() void {
     print("test_lit_stmt\n")
     let src = "lit answer = 6 * 7"
-    let toks = [Tok](src.len + 4)
-    let nodes = [Node](src.len + 4)
-    let roots = [i32](src.len + 4)
+    let toks = [tok](src.len + 16)
+    let nodes = [node](src.len + 32)
+    let roots = [i32](src.len + 8)
     let rc = parse1(src, toks, nodes, roots)
     let stmt = roots[0]
     expect_eq(nodes[stmt].kind, NK_LIT(), "lit statement")
@@ -169,9 +159,9 @@ fn test_lit_stmt() void {
 fn test_return_stmt() void {
     print("test_return_stmt\n")
     let src = "return a + b"
-    let toks = [Tok](src.len + 4)
-    let nodes = [Node](src.len + 4)
-    let roots = [i32](src.len + 4)
+    let toks = [tok](src.len + 16)
+    let nodes = [node](src.len + 32)
+    let roots = [i32](src.len + 8)
     let rc = parse1(src, toks, nodes, roots)
     let stmt = roots[0]
     expect_eq(nodes[stmt].kind, NK_RETURN(), "return statement")
@@ -186,9 +176,9 @@ fn test_return_stmt() void {
 fn test_call() void {
     print("test_call\n")
     let src = "f(1, 2)"
-    let toks = [Tok](src.len + 4)
-    let nodes = [Node](src.len + 4)
-    let roots = [i32](src.len + 4)
+    let toks = [tok](src.len + 16)
+    let nodes = [node](src.len + 32)
+    let roots = [i32](src.len + 8)
     let rc = parse1(src, toks, nodes, roots)
     let call = nodes[roots[0]].a
     expect_eq(nodes[call].kind, NK_CALL(), "call node")
@@ -203,11 +193,10 @@ fn test_call() void {
 
 fn test_call_nested_args() void {
     print("test_call_nested_args\n")
-    // arguments are full expressions: g(1 + 2, x)
     let src = "g(1 + 2, x)"
-    let toks = [Tok](src.len + 4)
-    let nodes = [Node](src.len + 4)
-    let roots = [i32](src.len + 4)
+    let toks = [tok](src.len + 16)
+    let nodes = [node](src.len + 32)
+    let roots = [i32](src.len + 8)
     let rc = parse1(src, toks, nodes, roots)
     let call = nodes[roots[0]].a
     expect_eq(nodes[call].kind, NK_CALL(), "nested-arg call")
@@ -222,10 +211,10 @@ fn test_call_nested_args() void {
 
 fn test_multi_statements() void {
     print("test_multi_statements\n")
-    let src = unescape("let x = 1\nreturn x\n")
-    let toks = [Tok](src.len + 4)
-    let nodes = [Node](src.len + 4)
-    let roots = [i32](src.len + 4)
+    let src = "let x = 1\nreturn x\n"
+    let toks = [tok](src.len + 16)
+    let nodes = [node](src.len + 32)
+    let roots = [i32](src.len + 8)
     let rc = parse1(src, toks, nodes, roots)
     expect_eq(rc, 2, "two statements")
     expect_eq(nodes[roots[0]].kind, NK_LET(), "first is let")
@@ -234,11 +223,10 @@ fn test_multi_statements() void {
 
 fn test_comparison_precedence() void {
     print("test_comparison_precedence\n")
-    // a + b == c  parses as  (a + b) == c
     let src = "a + b == c"
-    let toks = [Tok](src.len + 4)
-    let nodes = [Node](src.len + 4)
-    let roots = [i32](src.len + 4)
+    let toks = [tok](src.len + 16)
+    let nodes = [node](src.len + 32)
+    let roots = [i32](src.len + 8)
     let rc = parse1(src, toks, nodes, roots)
     let e = nodes[roots[0]].a
     expect_eq(nodes[e].kind, NK_BINARY(), "root binary")
@@ -246,6 +234,120 @@ fn test_comparison_precedence() void {
     let l = nodes[e].a
     expect_eq(nodes[l].kind, NK_BINARY(), "left is +")
     expect_str(node_token_text(src, toks, nodes, l), "+", "left op +")
+}
+
+fn test_decls() void {
+    print("test_decls\n")
+    let src = "use std\nmod demo\nstruct pt { x: i32, y: i32 }\nenum kind: u8 { a = 0, b, }\ntype num = i32 | f32\nref fn ext(n: i32) void\nfn add(a: i32, b: i32): i32 { return a + b }\nfn ops(+)(l: pt, r: pt) pt { return l }\n"
+    let toks = [tok](src.len * 2 + 32)
+    let nodes = [node](src.len * 2 + 64)
+    let roots = [i32](32)
+    let rc = parse1(src, toks, nodes, roots)
+    expect_eq(parse_error_count(), 0, "decls no errors")
+    expect_eq(rc, 8, "8 top-level decls")
+    expect_eq(nodes[roots[0]].kind, NK_USE(), "use decl")
+    expect_eq(nodes[roots[1]].kind, NK_MOD(), "mod decl")
+    expect_eq(nodes[roots[2]].kind, NK_STRUCT(), "struct decl")
+    expect_eq(nodes[roots[2]].c, 2, "struct has 2 fields")
+    expect_eq(nodes[roots[3]].kind, NK_ENUM(), "enum decl")
+    expect_eq(nodes[roots[3]].d, 2, "enum has 2 members")
+    expect_eq(nodes[roots[4]].kind, NK_TYPE_DEF(), "type def")
+    expect_eq(nodes[roots[4]].c, 2, "union has 2 members")
+    expect_eq(nodes[roots[5]].kind, NK_FN(), "ref fn decl")
+    expect_eq(nodes[roots[5]].d, -1, "ref fn has no body")
+    expect_eq(nodes[roots[6]].kind, NK_FN(), "fn decl")
+    expect_eq(nodes[roots[7]].kind, NK_OP_FN(), "op fn decl")
+    expect_str(node_token_text(src, toks, nodes, roots[7]), "+", "op fn operator")
+}
+
+fn test_type_labels_and_uninit_let() void {
+    print("test_type_labels_and_uninit_let\n")
+    let src = "let a: [i32]\nlet b: [str: i32]\nlet c: set[str]\nlet d: ref pt\nlet f: (i32, i32) -> i32\n"
+    let toks = [tok](src.len * 2 + 32)
+    let nodes = [node](src.len * 2 + 64)
+    let roots = [i32](16)
+    let rc = parse1(src, toks, nodes, roots)
+    expect_eq(parse_error_count(), 0, "type labels no errors")
+    expect_eq(rc, 5, "5 lets")
+    expect_eq(nodes[nodes[roots[0]].c].a, TL_ARRAY(), "array type label")
+    expect_eq(nodes[nodes[roots[1]].c].a, TL_DICT(), "dict type label")
+    expect_eq(nodes[nodes[roots[2]].c].a, TL_SET(), "set type label")
+    expect_eq(nodes[nodes[roots[3]].c].d, 1, "ref type label")
+    expect_eq(nodes[nodes[roots[4]].c].a, TL_FN(), "fn type label")
+    expect_eq(nodes[roots[0]].b, -1, "uninitialized let has -1 value")
+}
+
+fn test_control_flow() void {
+    print("test_control_flow\n")
+    let src = "fn f() void {\n if flag { return }\n else if other { break }\n else { continue }\n loop ok { assert ok }\n do { x += 1 } loop x < 3\n for i in 0 to 4 { x <<= 1 }\n for v in arr { x = v }\n}\n"
+    let toks = [tok](src.len * 2 + 32)
+    let nodes = [node](src.len * 2 + 64)
+    let roots = [i32](16)
+    let rc = parse1(src, toks, nodes, roots)
+    expect_eq(parse_error_count(), 0, "control flow no errors")
+    expect_eq(rc, 1, "one fn")
+    let body = nodes[roots[0]].d
+    expect_eq(nodes[body].kind, NK_BLOCK(), "fn body block")
+    expect_eq(nodes[body].b, 5, "5 statements in body")
+    let s0 = nodes[body].a
+    expect_eq(nodes[s0].kind, NK_IF(), "if stmt")
+    expect_eq(nodes[nodes[s0].a].kind, NK_IDENT(), "if flag not parsed as struct lit")
+    expect_eq(nodes[nodes[s0].c].kind, NK_IF(), "else if node")
+    let s1 = nodes[s0].next
+    expect_eq(nodes[s1].kind, NK_LOOP(), "loop stmt")
+    expect_eq(nodes[s1].c, 0, "pre-test loop")
+    let s2 = nodes[s1].next
+    expect_eq(nodes[s2].kind, NK_LOOP(), "do..loop stmt")
+    expect_eq(nodes[s2].c, 1, "post-test loop")
+    let s3 = nodes[s2].next
+    expect_eq(nodes[s3].kind, NK_FOR(), "for range stmt")
+    expect(nodes[s3].c >= 0, "for range has to expr")
+    let s4 = nodes[s3].next
+    expect_eq(nodes[s4].kind, NK_FOR(), "for iterable stmt")
+    expect_eq(nodes[s4].c, -1, "for iterable has no to expr")
+}
+
+fn test_postfix_containers_and_fmt() void {
+    print("test_postfix_containers_and_fmt\n")
+    let src = "let x = a[i].b(1).c as f64\nlet p = pt { x: 1, y: 2 }\nlet q = pt { 3, 4 }\nlet arr = [i32](4)\nlet lit_a = [1, 2, 3,]\nlet m = [str: i32](8)\nlet s = set[str](4)\nlet f = `v={x + 1}`\nlet cb = { a, b in return a + b }\nlet cont = 1 == 1 ||\n    2 == 3\n"
+    let toks = [tok](src.len * 2 + 64)
+    let nodes = [node](src.len * 2 + 128)
+    let roots = [i32](32)
+    let rc = parse1(src, toks, nodes, roots)
+    expect_eq(parse_error_count(), 0, "postfix/containers/fmt no errors")
+    expect_eq(rc, 10, "10 lets")
+    expect_eq(nodes[nodes[roots[0]].b].kind, NK_CAST(), "postfix cast")
+    expect_eq(nodes[nodes[roots[1]].b].kind, NK_DESIG(), "named struct lit")
+    expect_eq(nodes[nodes[roots[1]].b].d, 0, "named flag 0")
+    expect_eq(nodes[nodes[roots[2]].b].kind, NK_DESIG(), "positional struct lit")
+    expect_eq(nodes[nodes[roots[2]].b].d, 1, "positional flag 1")
+    expect_eq(nodes[nodes[roots[3]].b].kind, NK_CONTAINER_CTOR(), "array ctor")
+    expect_eq(nodes[nodes[roots[4]].b].kind, NK_ARRAY_LIT(), "array lit")
+    expect_eq(nodes[nodes[roots[4]].b].b, 3, "array lit count 3")
+    expect_eq(nodes[nodes[roots[5]].b].kind, NK_CONTAINER_CTOR(), "dict ctor")
+    expect_eq(nodes[nodes[roots[6]].b].kind, NK_CONTAINER_CTOR(), "set ctor")
+    expect_eq(nodes[nodes[roots[7]].b].kind, NK_STR_FMT(), "str fmt node")
+    expect_eq(nodes[nodes[roots[7]].b].b, 1, "str fmt 1 hole")
+    expect_eq(nodes[nodes[roots[8]].b].kind, NK_BLOCK_EXPR(), "block expr node")
+    expect_eq(nodes[nodes[roots[8]].b].b, 2, "block expr 2 params")
+    expect_eq(nodes[nodes[roots[9]].b].kind, NK_BINARY(), "line continuation binary")
+}
+
+fn test_assign_and_logic_prec() void {
+    print("test_assign_and_logic_prec\n")
+    let src = "x += 2 + 3\na || b && c\n"
+    let toks = [tok](src.len + 16)
+    let nodes = [node](src.len + 32)
+    let roots = [i32](8)
+    let rc = parse1(src, toks, nodes, roots)
+    expect_eq(parse_error_count(), 0, "assign/logic no errors")
+    let asg = nodes[roots[0]].a
+    expect_eq(nodes[asg].kind, NK_ASSIGN(), "compound assign node")
+    expect_str(node_token_text(src, toks, nodes, asg), "+=", "op +=")
+    expect_eq(nodes[nodes[asg].b].kind, NK_BINARY(), "rhs is full binary expr")
+    let log = nodes[roots[1]].a
+    expect_str(node_token_text(src, toks, nodes, log), "||", "|| looser than &&")
+    expect_str(node_token_text(src, toks, nodes, nodes[log].b), "&&", "rhs is &&")
 }
 
 fn main() i32 {
@@ -264,5 +366,10 @@ fn main() i32 {
     test_call_nested_args()
     test_multi_statements()
     test_comparison_precedence()
+    test_decls()
+    test_type_labels_and_uninit_let()
+    test_control_flow()
+    test_postfix_containers_and_fmt()
+    test_assign_and_logic_prec()
     return test_summary()
 }

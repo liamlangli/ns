@@ -33,6 +33,43 @@ fn expect_eq(got: i32, want: i32, name: str) void {
     }
 }
 
+// Record a 64-bit integer-equality expectation.
+fn expect_i64(got: i64, want: i64, name: str) void {
+    if got == want {
+        g_pass = g_pass + 1
+        print(`  ok   {name}\n`)
+    } else {
+        g_fail = g_fail + 1
+        print(`  FAIL {name}: got {got} want {want}\n`)
+    }
+}
+
+// Record a boolean-equality expectation.
+fn expect_bool(got: bool, want: bool, name: str) void {
+    if got == want {
+        g_pass = g_pass + 1
+        print(`  ok   {name}\n`)
+    } else {
+        g_fail = g_fail + 1
+        print(`  FAIL {name}: got {got} want {want}\n`)
+    }
+}
+
+// Record a floating-point approximate-equality expectation.
+fn expect_f64_near(got: f64, want: f64, eps: f64, name: str) void {
+    let diff = got - want
+    if diff < 0.0d {
+        diff = -diff
+    }
+    if diff <= eps {
+        g_pass = g_pass + 1
+        print(`  ok   {name}\n`)
+    } else {
+        g_fail = g_fail + 1
+        print(`  FAIL {name}: got {got} want {want} (eps {eps})\n`)
+    }
+}
+
 // Record a string-equality expectation.
 fn expect_str(got: str, want: str, name: str) void {
     if got == want {

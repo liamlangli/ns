@@ -1,26 +1,19 @@
 // ns/test/lexer_test.ns
 // Unit tests for the self-hosted tokenizer (ns/lexer.ns).
-//
-// This is a self-contained test entry: it imports the standard library.
-// `ns test ns/` (or `ns test ns/test/lexer_test.ns`) compiles the recursive
-// project source set plus this entry and runs `main`, whose return value is the
-// process exit status. The older local uses below are accepted but unnecessary.
 use std
 use lexer
 use harness
 
-// Tokenize `src` into a fresh array and return the count, leaving the tokens in
-// the caller-provided array.
-fn lex_into(src: str, toks: [Tok]) i32 {
-    return tokenize(src, toks, src.len + 4)
+fn lex_into(src: str, toks: [tok]) i32 {
+    return tokenize(src, toks, toks.len)
 }
 
 fn test_keywords() void {
     print("test_keywords\n")
-    let src = "let lit fn struct enum return if else for in to loop"
-    let toks = [Tok](src.len + 4)
+    let src = "let lit fn struct enum return if else for in to loop ref mod match fp4"
+    let toks = [tok](src.len + 4)
     let n = lex_into(src, toks)
-    expect_eq(n, 12, "keyword token count")
+    expect_eq(n, 16, "keyword token count")
     expect_eq(toks[0].kind, TK_LET(), "let")
     expect_eq(toks[1].kind, TK_LIT(), "lit")
     expect_eq(toks[2].kind, TK_FN(), "fn")
@@ -33,73 +26,100 @@ fn test_keywords() void {
     expect_eq(toks[9].kind, TK_IN(), "in")
     expect_eq(toks[10].kind, TK_TO(), "to")
     expect_eq(toks[11].kind, TK_LOOP(), "loop")
+    expect_eq(toks[12].kind, TK_REF(), "ref")
+    expect_eq(toks[13].kind, TK_MOD(), "mod")
+    expect_eq(toks[14].kind, TK_MATCH(), "match")
+    expect_eq(toks[15].kind, TK_TYPE(), "fp4")
+    expect_str(kind_name(TK_ENUM()), "enum", "enum kind_name")
+    expect_str(kind_name(TK_REF()), "ref", "ref kind_name")
+    expect_str(kind_name(TK_MOD()), "mod", "mod kind_name")
+    expect_str(kind_name(TK_MATCH()), "match", "match kind_name")
+    expect_str(kind_name(TK_QUESTION()), "?", "question kind_name")
 }
 
 fn test_ident_not_keyword() void {
     print("test_ident_not_keyword\n")
-    // identifiers that merely contain keywords stay identifiers
-    let src = "let1 literal fn2 atofnawaitasync i9"
-    let toks = [Tok](src.len + 4)
+    let src = "let1 literal fn2 atofnawaitasync i9 ref1 mod2 match3"
+    let toks = [tok](src.len + 4)
     let n = lex_into(src, toks)
-    expect_eq(n, 5, "ident count")
+    expect_eq(n, 8, "ident count")
     expect_eq(toks[0].kind, TK_IDENT(), "let1 is ident")
-    expect_str(substr(src, toks[0].start, toks[0].len), "let1", "let1 text")
+    expect_str(tok_text(src, toks[0]), "let1", "let1 text")
     expect_eq(toks[1].kind, TK_IDENT(), "literal is ident")
     expect_eq(toks[2].kind, TK_IDENT(), "fn2 is ident")
     expect_eq(toks[3].kind, TK_IDENT(), "atofnawaitasync is ident")
     expect_eq(toks[4].kind, TK_IDENT(), "i9 is ident")
+    expect_eq(toks[5].kind, TK_IDENT(), "ref1 is ident")
+    expect_eq(toks[6].kind, TK_IDENT(), "mod2 is ident")
+    expect_eq(toks[7].kind, TK_IDENT(), "match3 is ident")
 }
 
 fn test_numbers() void {
     print("test_numbers\n")
     let src = "0 123 0xff 3.14 2.0 1e3 1s 1us 1b 1ub 1l 1ul 1u 1d 1.0d 1h 1.0h 1hb 1.0hb 32bit"
-    let toks = [Tok](src.len + 4)
+    let toks = [tok](src.len + 4)
     let n = lex_into(src, toks)
     expect_eq(n, 21, "number count")
     expect_eq(toks[0].kind, TK_INT(), "0 int")
     expect_eq(toks[1].kind, TK_INT(), "123 int")
-    expect_str(substr(src, toks[1].start, toks[1].len), "123", "123 text")
+    expect_str(tok_text(src, toks[1]), "123", "123 text")
     expect_eq(toks[2].kind, TK_INT(), "0xff hex int")
-    expect_str(substr(src, toks[2].start, toks[2].len), "0xff", "0xff text")
+    expect_str(tok_text(src, toks[2]), "0xff", "0xff text")
     expect_eq(toks[3].kind, TK_FLOAT(), "3.14 float")
     expect_eq(toks[4].kind, TK_FLOAT(), "2.0 float")
     expect_eq(toks[5].kind, TK_FLOAT(), "1e3 float")
-    expect_str(substr(src, toks[6].start, toks[6].len), "1s", "i16 suffix text")
-    expect_str(substr(src, toks[7].start, toks[7].len), "1us", "u16 suffix text")
-    expect_str(substr(src, toks[8].start, toks[8].len), "1b", "i8 suffix text")
-    expect_str(substr(src, toks[9].start, toks[9].len), "1ub", "u8 suffix text")
-    expect_str(substr(src, toks[10].start, toks[10].len), "1l", "i64 suffix text")
-    expect_str(substr(src, toks[11].start, toks[11].len), "1ul", "u64 suffix text")
-    expect_str(substr(src, toks[12].start, toks[12].len), "1u", "u32 suffix text")
+    expect_str(tok_text(src, toks[6]), "1s", "i16 suffix text")
+    expect_str(tok_text(src, toks[7]), "1us", "u16 suffix text")
+    expect_str(tok_text(src, toks[8]), "1b", "i8 suffix text")
+    expect_str(tok_text(src, toks[9]), "1ub", "u8 suffix text")
+    expect_str(tok_text(src, toks[10]), "1l", "i64 suffix text")
+    expect_str(tok_text(src, toks[11]), "1ul", "u64 suffix text")
+    expect_str(tok_text(src, toks[12]), "1u", "u32 suffix text")
     expect_eq(toks[13].kind, TK_FLOAT(), "1d float")
     expect_eq(toks[14].kind, TK_FLOAT(), "1.0d float")
-    expect_str(substr(src, toks[15].start, toks[15].len), "1h", "half suffix text")
-    expect_str(substr(src, toks[16].start, toks[16].len), "1.0h", "half float suffix text")
-    expect_str(substr(src, toks[17].start, toks[17].len), "1hb", "brain float suffix text")
-    expect_str(substr(src, toks[18].start, toks[18].len), "1.0hb", "brain float literal suffix text")
-    expect_str(substr(src, toks[19].start, toks[19].len), "32", "suffix stops before identifier")
-    expect_str(substr(src, toks[20].start, toks[20].len), "bit", "identifier after number")
+    expect_str(tok_text(src, toks[15]), "1h", "half suffix text")
+    expect_str(tok_text(src, toks[16]), "1.0h", "half float suffix text")
+    expect_str(tok_text(src, toks[17]), "1hb", "brain float suffix text")
+    expect_str(tok_text(src, toks[18]), "1.0hb", "brain float literal suffix text")
+    expect_str(tok_text(src, toks[19]), "32", "suffix stops before identifier")
+    expect_str(tok_text(src, toks[20]), "bit", "identifier after number")
+}
+
+fn test_base_and_dot_numbers() void {
+    print("test_base_and_dot_numbers\n")
+    let src = "0b1010 0b 0o755 .5 .25d"
+    let toks = [tok](src.len + 4)
+    let n = lex_into(src, toks)
+    expect_eq(n, 5, "base/dot number count")
+    expect_eq(toks[0].kind, TK_INT(), "0b1010 int")
+    expect_str(tok_text(src, toks[0]), "0b1010", "0b1010 text")
+    expect_eq(toks[1].kind, TK_INT(), "0b bare i8 int")
+    expect_str(tok_text(src, toks[1]), "0b", "0b text")
+    expect_eq(toks[2].kind, TK_INT(), "0o755 oct int")
+    expect_str(tok_text(src, toks[2]), "0o755", "0o755 text")
+    expect_eq(toks[3].kind, TK_FLOAT(), ".5 float")
+    expect_str(tok_text(src, toks[3]), ".5", ".5 text")
+    expect_eq(toks[4].kind, TK_FLOAT(), ".25d float")
+    expect_str(tok_text(src, toks[4]), ".25d", ".25d text")
 }
 
 fn test_strings() void {
     print("test_strings\n")
-    // each quote style is checked from its own source so the host's lexer does
-    // not have to parse all three quote characters inside one literal.
     let s1 = "'hi there'"
-    let t1 = [Tok](s1.len + 4)
+    let t1 = [tok](s1.len + 4)
     let n1 = lex_into(s1, t1)
     expect_eq(n1, 1, "single quote count")
     expect_eq(t1[0].kind, TK_STR(), "single quote str")
     expect_eq(t1[0].len, 10, "single quote span")
 
     let s2 = '"double"'
-    let t2 = [Tok](s2.len + 4)
+    let t2 = [tok](s2.len + 4)
     let n2 = lex_into(s2, t2)
     expect_eq(n2, 1, "double quote count")
     expect_eq(t2[0].kind, TK_STR(), "double quote str")
 
     let s3 = "`fmt {x}`"
-    let t3 = [Tok](s3.len + 4)
+    let t3 = [tok](s3.len + 4)
     let n3 = lex_into(s3, t3)
     expect_eq(n3, 1, "backtick count")
     expect_eq(t3[0].kind, TK_STR_FMT(), "backtick str_fmt")
@@ -107,9 +127,10 @@ fn test_strings() void {
 
 fn test_operators() void {
     print("test_operators\n")
-    let src = "+ * << <= == != && | ! ~ = += ->"
-    let toks = [Tok](src.len + 4)
+    let src = "+ * << <= == != && | ! ~ = += -> <<= >>= ?"
+    let toks = [tok](src.len + 4)
     let n = lex_into(src, toks)
+    expect_eq(n, 16, "operator count")
     expect_eq(toks[0].kind, TK_ADD(), "+")
     expect_eq(toks[1].kind, TK_MUL(), "*")
     expect_eq(toks[2].kind, TK_SHIFT(), "<<")
@@ -123,12 +144,17 @@ fn test_operators() void {
     expect_eq(toks[10].kind, TK_ASSIGN(), "=")
     expect_eq(toks[11].kind, TK_ASSIGN_OP(), "+=")
     expect_eq(toks[12].kind, TK_ARROW(), "->")
+    expect_eq(toks[13].kind, TK_ASSIGN_OP(), "<<=")
+    expect_eq(toks[13].len, 3, "<<= len")
+    expect_eq(toks[14].kind, TK_ASSIGN_OP(), ">>=")
+    expect_eq(toks[14].len, 3, ">>= len")
+    expect_eq(toks[15].kind, TK_QUESTION(), "?")
 }
 
 fn test_punctuation() void {
     print("test_punctuation\n")
     let src = ", . : ( ) { } [ ]"
-    let toks = [Tok](src.len + 4)
+    let toks = [tok](src.len + 4)
     let n = lex_into(src, toks)
     expect_eq(toks[0].kind, TK_COMMA(), ",")
     expect_eq(toks[1].kind, TK_DOT(), ".")
@@ -144,39 +170,70 @@ fn test_punctuation() void {
 fn test_spans() void {
     print("test_spans\n")
     let src = "fn add(x: i32)"
-    let toks = [Tok](src.len + 4)
+    let toks = [tok](src.len + 4)
     let n = lex_into(src, toks)
     expect_eq(toks[0].start, 0, "fn start")
     expect_eq(toks[0].len, 2, "fn len")
-    expect_str(substr(src, toks[0].start, toks[0].len), "fn", "fn text")
+    expect_str(tok_text(src, toks[0]), "fn", "fn text")
     expect_eq(toks[1].start, 3, "add start")
-    expect_str(substr(src, toks[1].start, toks[1].len), "add", "add text")
+    expect_str(tok_text(src, toks[1]), "add", "add text")
     expect_eq(toks[5].kind, TK_TYPE(), "i32 type kw")
-    expect_str(substr(src, toks[5].start, toks[5].len), "i32", "i32 text")
+    expect_str(tok_text(src, toks[5]), "i32", "i32 text")
 }
 
 fn test_lines_and_comments() void {
     print("test_lines_and_comments\n")
-    // real newlines via unescape; // and /* */ comments are skipped
-    let src = unescape("a // c1\nb /* blk */ c\n")
-    let toks = [Tok](src.len + 4)
+    let src = unescape("a // c1\nb /* blk */ c; d\n")
+    let toks = [tok](src.len + 4)
     let n = lex_into(src, toks)
-    // expected: a EOL b c EOL  -> 5 tokens
-    expect_eq(n, 5, "comment/eol token count")
+    expect_eq(n, 7, "comment/eol/semi token count")
     expect_eq(toks[0].kind, TK_IDENT(), "a ident")
     expect_eq(toks[0].line, 1, "a on line 1")
     expect_eq(toks[1].kind, TK_EOL(), "first EOL")
     expect_eq(toks[2].kind, TK_IDENT(), "b ident")
     expect_eq(toks[2].line, 2, "b on line 2")
     expect_eq(toks[3].kind, TK_IDENT(), "c ident")
-    expect_str(substr(src, toks[3].start, toks[3].len), "c", "c text")
-    expect_eq(toks[4].kind, TK_EOL(), "trailing EOL")
+    expect_str(tok_text(src, toks[3]), "c", "c text")
+    expect_eq(toks[4].kind, TK_EOL(), "semi EOL")
+    expect_eq(toks[4].line, 2, "semi stays on line 2")
+    expect_eq(toks[5].kind, TK_IDENT(), "d ident")
+    expect_eq(toks[5].line, 2, "d stays on line 2")
+    expect_eq(toks[6].kind, TK_EOL(), "trailing EOL")
+}
+
+fn test_utf8_and_bounds() void {
+    print("test_utf8_and_bounds\n")
+    let bom_src = unescape("\u{FEFF}let 名字 = 1")
+    let toks = [tok](bom_src.len + 4)
+    let n = lex_into(bom_src, toks)
+    expect_eq(n, 4, "bom + utf8 ident token count")
+    expect_eq(toks[0].kind, TK_LET(), "let after bom")
+    expect_eq(toks[1].kind, TK_IDENT(), "utf8 ident")
+    expect_str(tok_text(bom_src, toks[1]), "名字", "utf8 ident text")
+
+    let unterm_str = '"abc'
+    let t_str = [tok](unterm_str.len + 4)
+    let n_str = lex_into(unterm_str, t_str)
+    expect_eq(n_str, 1, "unterminated string count")
+    expect_eq(t_str[0].kind, TK_STR(), "unterminated string kind")
+    expect_eq(t_str[0].len, 4, "unterminated string clamped len")
+
+    let unterm_cmt = "x /* open"
+    let t_cmt = [tok](unterm_cmt.len + 4)
+    let n_cmt = lex_into(unterm_cmt, t_cmt)
+    expect_eq(n_cmt, 1, "unterminated comment count")
+    expect_str(tok_text(unterm_cmt, t_cmt[0]), "x", "token before unterminated comment")
+
+    let tiny = [tok](3)
+    let n_tiny = tokenize("a b c d", tiny, 3)
+    expect_eq(n_tiny, 2, "cap truncates leaving EOF slot")
+    expect_eq(tiny[2].kind, TK_EOF(), "EOF written in last slot")
 }
 
 fn test_full_function() void {
     print("test_full_function\n")
     let src = unescape("fn add(a: i32, b: i32) i32 {\n    return a + b\n}\n")
-    let toks = [Tok](src.len + 4)
+    let toks = [tok](src.len + 4)
     let n = lex_into(src, toks)
     expect_eq(toks[0].kind, TK_FN(), "fn")
     expect_eq(toks[1].kind, TK_IDENT(), "add")
@@ -192,11 +249,13 @@ fn main() i32 {
     test_keywords()
     test_ident_not_keyword()
     test_numbers()
+    test_base_and_dot_numbers()
     test_strings()
     test_operators()
     test_punctuation()
     test_spans()
     test_lines_and_comments()
+    test_utf8_and_bounds()
     test_full_function()
     return test_summary()
 }

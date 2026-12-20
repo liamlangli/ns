@@ -1,31 +1,30 @@
 // ns/parser.ns
 // ---------------------------------------------------------------------------
-// Stage 2 of the self-hosted "ns in ns" front-end: a recursive-descent parser
-// that turns the token stream produced by lexer.ns into an abstract syntax
-// tree. Like the lexer, it is written in Nano Script and runs on the C `ns`
-// interpreter; it depends on the lexer module for the `Tok` record, the token
-// kind constants (`TK_*`) and the ASCII helpers (`c_*`).
+// Stage 2 of the self-hosted "ns in ns" front-end: a Pratt + recursive-descent
+// parser that turns the token stream produced by lexer.ns into a flat AST.
 //
-// The AST is stored, like the token list, as a flat array of fixed-shape
-// records (`struct Node`). A node refers to its children by their index in that
-// array, which keeps the tree allocation-free and easy to walk:
+// Every AST node is stored in a caller-allocated `[node]` array and refers to
+// children by index (`-1` = absent). Lists (arguments, statements, parameters,
+// struct fields, enum members, array elements, format expressions, union types)
+// are linked through each node's `next` field.
 //
-//   * literals / identifiers     -> tok  = the source token index
-//   * binary  (a OP b)           -> a=left node, b=right node, tok=op token
-//   * unary   (OP a)             -> a=operand node, tok=op token
-//   * call    (callee(args...))  -> a=callee node, b=first arg node, c=arg count
-//                                   arguments are chained via each node's `next`
-//   * let/lit (name = value)     -> a=name token, b=value node
-//   * return (return value)      -> a=value node
-//   * expr-statement             -> a=expr node
+// Expression precedence uses iterative precedence climbing (Pratt parsing) to
+// keep host recursion depth shallow.
 //
-// Operator precedence (low -> high) mirrors the C front-end:
-//   ||/&&  <  ==/!=/===  <  </>/<=/>=  <  &/|/^  <  <</>>  <  +/-  <  */ /%
-//   < unary  < call  < primary
-//
-// The parser keeps its cursor (`p_pos`, the current token index) and node
-// allocator (`p_nc`, the next free node slot) in module globals, reset by
-// `parse_reset()` at the start of every `parse_program`.
+//   prec 1 (right): = += -= *= /= %= &= |= ^= <<= >>=
+//   prec 2 (left):  ||
+//   prec 3 (left):  &&
+//   prec 4 (left):  == != === !==
+//   prec 5 (left):  < <= > >=
+//   prec 6 (left):  & | ^
+//   prec 7 (left):  << >>
+//   prec 8 (left):  + -
+//   prec 9 (left):  * / %
+//   cast:           as <type>
+//   unary:          ! ~ - ref await
+//   postfix:        (...) [...] .ident { ... }
+//   primary:        literals, ident, `fmt {expr}`, (expr), [...], [T](n),
+//                   set[T](n), { args -> ret in body }
 
 use lexer
 
@@ -37,55 +36,141 @@ fn NK_IDENT() i32 { return 3 }
 fn NK_STR() i32 { return 4 }
 fn NK_BOOL() i32 { return 5 }
 fn NK_NIL() i32 { return 6 }
+fn NK_STR_FMT() i32 { return 7 }
+
 fn NK_BINARY() i32 { return 10 }
 fn NK_UNARY() i32 { return 11 }
 fn NK_CALL() i32 { return 12 }
+fn NK_INDEX() i32 { return 13 }
+fn NK_MEMBER() i32 { return 14 }
+fn NK_CAST() i32 { return 15 }
+fn NK_DESIG() i32 { return 16 }
+fn NK_FIELD_INIT() i32 { return 17 }
+fn NK_ARRAY_LIT() i32 { return 18 }
+fn NK_CONTAINER_CTOR() i32 { return 19 }
+
 fn NK_LET() i32 { return 20 }
 fn NK_RETURN() i32 { return 21 }
 fn NK_EXPR() i32 { return 22 }
 fn NK_LIT() i32 { return 23 }
+fn NK_BLOCK() i32 { return 24 }
+fn NK_IF() i32 { return 25 }
+fn NK_LOOP() i32 { return 26 }
+fn NK_FOR() i32 { return 27 }
+fn NK_BREAK() i32 { return 28 }
+fn NK_ASSIGN() i32 { return 29 }
+fn NK_BLOCK_EXPR() i32 { return 30 }
+fn NK_CONTINUE() i32 { return 31 }
+fn NK_ASSERT() i32 { return 32 }
+
+fn NK_USE() i32 { return 40 }
+fn NK_MOD() i32 { return 41 }
+fn NK_FN() i32 { return 42 }
+fn NK_OP_FN() i32 { return 43 }
+fn NK_PARAM() i32 { return 44 }
+fn NK_STRUCT() i32 { return 45 }
+fn NK_ENUM() i32 { return 46 }
+fn NK_ENUM_MEMBER() i32 { return 47 }
+fn NK_TYPE_DEF() i32 { return 48 }
+fn NK_TYPE_LABEL() i32 { return 50 }
+
+// ---- type label subkinds (stored in NK_TYPE_LABEL.a) ----------------------
+fn TL_NAME() i32 { return 0 }
+fn TL_ARRAY() i32 { return 1 }
+fn TL_DICT() i32 { return 2 }
+fn TL_SET() i32 { return 3 }
+fn TL_FN() i32 { return 4 }
 
 // ---- AST node record ------------------------------------------------------
-// `next` links sibling call arguments (-1 = none).
-struct Node {
+struct node {
     kind: i32,
     a: i32,
     b: i32,
     c: i32,
+    d: i32,
     tok: i32,
     next: i32
 }
 
 // ---- parser state (module globals) ----------------------------------------
-let p_pos = 0   // index of the current token
-let p_nc = 0    // next free node slot / total node count
+let p_pos = 0
+let p_nc = 0
+let p_tok_count = 0
+let p_tok_end = 0
+let p_tok_cap = 0
+let p_node_cap = 0
+let p_err_count = 0
+let p_err_msg = ""
+let p_err_line = 0
 
 fn parse_reset() void {
     p_pos = 0
     p_nc = 0
+    p_tok_count = 0
+    p_tok_end = 0
+    p_tok_cap = 0
+    p_node_cap = 0
+    p_err_count = 0
+    p_err_msg = ""
+    p_err_line = 0
 }
 
-// Number of nodes allocated by the last parse.
-fn node_count() i32 {
-    return p_nc
+fn node_count() i32 { return p_nc }
+fn parse_error_count() i32 { return p_err_count }
+fn parse_error_msg() str { return p_err_msg }
+fn parse_error_line() i32 { return p_err_line }
+fn parse_tok_count() i32 { return p_tok_end }
+
+fn p_error(toks: [tok], msg: str) void {
+    if p_err_count == 0 {
+        p_err_msg = msg
+        if p_pos >= 0 && p_pos < p_tok_count {
+            p_err_line = toks[p_pos].line
+        } else if p_tok_count > 0 {
+            p_err_line = toks[p_tok_count - 1].line
+        } else {
+            p_err_line = 1
+        }
+    }
+    p_err_count = p_err_count + 1
 }
 
-fn mk_node(kind: i32, a: i32, b: i32, c: i32, tok: i32, next: i32) Node {
-    return Node { kind: kind, a: a, b: b, c: c, tok: tok, next: next }
+fn mk_node(kind: i32, a: i32, b: i32, c: i32, d: i32, tok: i32, next: i32) node {
+    return node { kind, a, b, c, d, tok, next }
 }
 
-// Allocate a node, returning its index.
-fn nd(nodes: [Node], kind: i32, a: i32, b: i32, c: i32, tok: i32) i32 {
+fn nd4(nodes: [node], kind: i32, a: i32, b: i32, c: i32, d: i32, tok: i32) i32 {
+    if p_node_cap > 0 && p_nc >= p_node_cap {
+        p_err_count = p_err_count + 1
+        if p_err_msg == "" {
+            p_err_msg = "node buffer full"
+        }
+        return p_node_cap - 1
+    }
     let idx = p_nc
-    nodes[idx] = mk_node(kind, a, b, c, tok, -1)
+    nodes[idx] = mk_node(kind, a, b, c, d, tok, -1)
     p_nc = p_nc + 1
     return idx
 }
 
+fn nd(nodes: [node], kind: i32, a: i32, b: i32, c: i32, tok: i32) i32 {
+    return nd4(nodes, kind, a, b, c, 0, tok)
+}
+
 // ---- token cursor helpers -------------------------------------------------
-// Kind of the current token, or TK_EOF past the end.
-fn p_kind(toks: [Tok], n: i32) i32 {
-    if p_pos < n {
+fn p_kind_at(toks: [tok], pos: i32) i32 {
+    if pos >= 0 && pos < p_tok_count {
+        return toks[pos].kind
+    }
+    return TK_EOF()
+}
+
+fn p_kind(toks: [tok], n: i32) i32 {
+    let limit = p_tok_count
+    if n < limit {
+        limit = n
+    }
+    if p_pos >= 0 && p_pos < limit {
         return toks[p_pos].kind
     }
     return TK_EOF()
@@ -95,23 +180,504 @@ fn p_advance() void {
     p_pos = p_pos + 1
 }
 
-// Skip end-of-line tokens (they separate statements, never appear mid-expr).
-fn p_skip_eol(toks: [Tok], n: i32) void {
-    loop p_pos < n && toks[p_pos].kind == TK_EOL() {
+fn p_skip_eol(toks: [tok], n: i32) void {
+    let limit = p_tok_count
+    if n < limit {
+        limit = n
+    }
+    loop p_pos < limit && toks[p_pos].kind == TK_EOL() {
         p_pos = p_pos + 1
     }
 }
 
-// ---- expression grammar ---------------------------------------------------
-// Parenthesised argument list for a call whose callee node is already parsed.
-fn p_call(src: str, toks: [Tok], n: i32, nodes: [Node], callee: i32) i32 {
-    p_advance() // consume '('
+fn p_skip_eol_from(toks: [tok], pos: i32) i32 {
+    let i = pos
+    loop i < p_tok_count && toks[i].kind == TK_EOL() {
+        i = i + 1
+    }
+    return i
+}
+
+fn p_expect(toks: [tok], kind: i32, msg: str) bool {
+    if p_kind(toks, p_tok_count) == kind {
+        p_advance()
+        return true
+    }
+    p_error(toks, msg)
+    return false
+}
+
+fn p_tok_eq(src: str, toks: [tok], pos: i32, text: str) bool {
+    if pos < 0 || pos >= p_tok_count {
+        return false
+    }
+    return tok_text(src, toks[pos]) == text
+}
+
+// ---- format string helpers ------------------------------------------------
+// Returns true if the byte at `idx` inside `src` is preceded by an odd number
+// of backslashes (i.e. escaped).
+fn p_is_escaped(src: str, start: i32, idx: i32) bool {
+    let count = 0
+    let j = idx - 1
+    loop j >= start && lx_at(src, j) == c_backslash() {
+        count = count + 1
+        j = j - 1
+    }
+    return (count & 1) == 1
+}
+
+// Check if a literal string payload (without quotes) contains an unescaped
+// non-empty single-line `{expr}` placeholder (for `print("...{expr}...")`).
+fn p_str_has_interp(src: str, t: tok) bool {
+    let start = t.start + 1
+    let end = t.start + t.len - 1
+    if end <= start {
+        return false
+    }
+    let i = start
+    loop i < end {
+        if lx_at(src, i) == c_lbrace() && !p_is_escaped(src, start, i) {
+            let j = i + 1
+            loop j < end && lx_at(src, j) != c_rbrace() && lx_at(src, j) != c_nl() &&
+                !(lx_at(src, j) == c_backslash() && j + 1 < end && lx_at(src, j + 1) == 110) {
+                j = j + 1
+            }
+            if j < end && lx_at(src, j) == c_rbrace() && j > i + 1 {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Parse a format string token (`` `...` `` or interpolating `"..."`).
+// Sub-expression tokens are appended past `p_tok_end` so their token indices
+// stay valid for the checker and interpreter.
+fn p_parse_str_fmt(src: str, toks: [tok], nodes: [node], fmt_tok_idx: i32) i32 {
+    let t = toks[fmt_tok_idx]
+    let start = t.start + 1
+    let end = t.start + t.len - 1
+    if t.len < 2 || end <= start {
+        return nd(nodes, NK_STR(), 0, 0, 0, fmt_tok_idx)
+    }
+
     let first = -1
     let prev = -1
     let count = 0
-    p_skip_eol(toks, n)
-    loop p_kind(toks, n) != TK_RPAREN() && p_kind(toks, n) != TK_EOF() {
-        let arg = p_expr(src, toks, n, nodes)
+    let i = start
+
+    loop i < end {
+        if lx_at(src, i) == c_lbrace() && !p_is_escaped(src, start, i) {
+            let expr_start = i + 1
+            let j = expr_start
+            let depth = 1
+            loop j < end && depth > 0 {
+                let c = lx_at(src, j)
+                if c == c_dquote() || c == c_squote() || c == c_backtick() {
+                    let q = c
+                    j = j + 1
+                    loop j < end && lx_at(src, j) != q {
+                        if lx_at(src, j) == c_backslash() && j + 1 < end {
+                            j = j + 1
+                        }
+                        j = j + 1
+                    }
+                    if j < end {
+                        j = j + 1
+                    }
+                    continue
+                }
+                if c == c_lbrace() {
+                    depth = depth + 1
+                } else if c == c_rbrace() {
+                    depth = depth - 1
+                    if depth == 0 {
+                        break
+                    }
+                }
+                j = j + 1
+            }
+            if depth != 0 {
+                p_error(toks, "unterminated '{' in format string")
+                break
+            }
+            let expr_len = j - expr_start
+            if expr_len <= 0 {
+                p_error(toks, "empty interpolation expression")
+                i = j + 1
+                continue
+            }
+            let sub = substr(src, expr_start, expr_len)
+            let sub_cap = expr_len + 4
+            let sub_toks = [tok](sub_cap)
+            let sub_n = tokenize(sub, sub_toks, sub_cap)
+
+            if p_tok_cap > 0 && p_tok_end + sub_n + 1 > p_tok_cap {
+                p_error(toks, "token buffer full for format string")
+                break
+            }
+            let hole_start = p_tok_end
+            let k = 0
+            loop k < sub_n {
+                let st = sub_toks[k]
+                toks[hole_start + k] = mk_tok(st.kind, st.start + expr_start, st.len, t.line + st.line - 1)
+                k = k + 1
+            }
+            let hole_end = hole_start + sub_n
+            toks[hole_end] = mk_tok(TK_EOF(), expr_start + expr_len, 0, t.line)
+            p_tok_end = hole_end + 1
+
+            let saved_pos = p_pos
+            let saved_tc = p_tok_count
+            p_pos = hole_start
+            p_tok_count = hole_end
+            let expr_nd = p_expr_prec(src, toks, nodes, 1, true)
+            p_pos = saved_pos
+            p_tok_count = saved_tc
+
+            if first < 0 {
+                first = expr_nd
+            } else {
+                nodes[prev].next = expr_nd
+            }
+            prev = expr_nd
+            count = count + 1
+            i = j + 1
+            continue
+        }
+        i = i + 1
+    }
+
+    if count == 0 {
+        return nd(nodes, NK_STR(), 0, 0, 0, fmt_tok_idx)
+    }
+    return nd(nodes, NK_STR_FMT(), first, count, 0, fmt_tok_idx)
+}
+
+// ---- lookaheads -----------------------------------------------------------
+// True if cursor is at `[` ... matching `]` immediately followed by `(`.
+fn p_bracket_ctor_ahead(toks: [tok]) bool {
+    if p_kind(toks, p_tok_count) != TK_LBRACKET() {
+        return false
+    }
+    let i = p_pos + 1
+    let depth = 1
+    loop i < p_tok_count && depth > 0 {
+        let k = toks[i].kind
+        if k == TK_LBRACKET() {
+            depth = depth + 1
+        } else if k == TK_RBRACKET() {
+            depth = depth - 1
+        } else if k == TK_EOF() {
+            break
+        }
+        i = i + 1
+    }
+    if depth != 0 {
+        return false
+    }
+    return p_kind_at(toks, i) == TK_LPAREN()
+}
+
+// True if cursor is at `{ [EOL*] ident :`.
+fn p_named_desig_ahead(toks: [tok]) bool {
+    let i = p_skip_eol_from(toks, p_pos)
+    if p_kind_at(toks, i) != TK_LBRACE() {
+        return false
+    }
+    i = p_skip_eol_from(toks, i + 1)
+    if p_kind_at(toks, i) != TK_IDENT() {
+        return false
+    }
+    return p_kind_at(toks, i + 1) == TK_COLON()
+}
+
+// True if cursor is at `{ [EOL*] [ident [, ident]*] in`.
+fn p_trailing_block_ahead(toks: [tok]) bool {
+    if p_kind(toks, p_tok_count) != TK_LBRACE() {
+        return false
+    }
+    let i = p_skip_eol_from(toks, p_pos + 1)
+    if p_kind_at(toks, i) == TK_IN() {
+        return true
+    }
+    loop p_kind_at(toks, i) == TK_IDENT() {
+        i = i + 1
+        let k = p_kind_at(toks, i)
+        if k == TK_IN() {
+            return true
+        }
+        if k != TK_COMMA() && k != TK_EOL() {
+            return false
+        }
+        if k == TK_COMMA() {
+            i = i + 1
+        }
+        i = p_skip_eol_from(toks, i)
+    }
+    return false
+}
+
+// True if a token can begin a type label (used for optional fn return type).
+fn p_starts_type_label(src: str, toks: [tok], pos: i32) bool {
+    let k = p_kind_at(toks, pos)
+    if k == TK_TYPE() || k == TK_IDENT() || k == TK_REF() || k == TK_LBRACKET() || k == TK_LPAREN() {
+        return true
+    }
+    return false
+}
+
+// True if cursor is at `ref ident (:` or `=)`.
+fn p_ref_var_ahead(toks: [tok]) bool {
+    if p_kind_at(toks, p_pos) != TK_REF() {
+        return false
+    }
+    if p_kind_at(toks, p_pos + 1) != TK_IDENT() {
+        return false
+    }
+    let k2 = p_kind_at(toks, p_pos + 2)
+    return k2 == TK_COLON() || k2 == TK_ASSIGN()
+}
+
+// ---- type label grammar ---------------------------------------------------
+// [ref] (set[T] | [T] | [K: V] | (T1, T2) [->|to R] | name)
+fn p_type_label(src: str, toks: [tok], nodes: [node]) i32 {
+    let start = p_pos
+    let is_ref = 0
+    if p_kind(toks, p_tok_count) == TK_REF() {
+        is_ref = 1
+        p_advance()
+    }
+
+    let k = p_kind(toks, p_tok_count)
+
+    // set[T]
+    if k == TK_IDENT() && p_tok_eq(src, toks, p_pos, "set") && p_kind_at(toks, p_pos + 1) == TK_LBRACKET() {
+        let tok_i = p_pos
+        p_advance()
+        p_advance() // '['
+        let elem = p_type_label(src, toks, nodes)
+        p_expect(toks, TK_RBRACKET(), "expected ']' after set element type")
+        return nd4(nodes, NK_TYPE_LABEL(), TL_SET(), elem, -1, is_ref, tok_i)
+    }
+
+    // [T] or [K: V]
+    if k == TK_LBRACKET() {
+        let tok_i = p_pos
+        p_advance()
+        let first = p_type_label(src, toks, nodes)
+        if p_kind(toks, p_tok_count) == TK_COLON() {
+            p_advance()
+            let val_ty = p_type_label(src, toks, nodes)
+            p_expect(toks, TK_RBRACKET(), "expected ']' after dict type")
+            return nd4(nodes, NK_TYPE_LABEL(), TL_DICT(), first, val_ty, is_ref, tok_i)
+        }
+        p_expect(toks, TK_RBRACKET(), "expected ']' after array element type")
+        return nd4(nodes, NK_TYPE_LABEL(), TL_ARRAY(), first, -1, is_ref, tok_i)
+    }
+
+    // (T1, T2) -> R  or  (T1, T2) to R
+    if k == TK_LPAREN() {
+        let tok_i = p_pos
+        p_advance()
+        p_skip_eol(toks, p_tok_count)
+        let first = -1
+        let prev = -1
+        loop p_kind(toks, p_tok_count) != TK_RPAREN() && p_kind(toks, p_tok_count) != TK_EOF() {
+            let before = p_pos
+            let pt = p_type_label(src, toks, nodes)
+            if first < 0 {
+                first = pt
+            } else {
+                nodes[prev].next = pt
+            }
+            prev = pt
+            p_skip_eol(toks, p_tok_count)
+            if p_kind(toks, p_tok_count) == TK_COMMA() {
+                p_advance()
+                p_skip_eol(toks, p_tok_count)
+            } else if p_pos == before {
+                p_advance()
+                break
+            } else {
+                break
+            }
+        }
+        p_expect(toks, TK_RPAREN(), "expected ')' in function type")
+        let ret = -1
+        let rk = p_kind(toks, p_tok_count)
+        if rk == TK_ARROW() || rk == TK_TO() {
+            p_advance()
+            ret = p_type_label(src, toks, nodes)
+        }
+        return nd4(nodes, NK_TYPE_LABEL(), TL_FN(), first, ret, is_ref, tok_i)
+    }
+
+    // primitive type or user type identifier
+    if k == TK_TYPE() || k == TK_IDENT() {
+        let tok_i = p_pos
+        p_advance()
+        return nd4(nodes, NK_TYPE_LABEL(), TL_NAME(), -1, -1, is_ref, tok_i)
+    }
+
+    p_error(toks, "expected type label")
+    return nd4(nodes, NK_TYPE_LABEL(), TL_NAME(), -1, -1, is_ref, start)
+}
+
+// ---- block expression / closure -------------------------------------------
+// { [p1 [: T1], ...] [-> ret] in stmts }
+fn p_parse_block_expr(src: str, toks: [tok], nodes: [node]) i32 {
+    let tok_i = p_pos
+    p_expect(toks, TK_LBRACE(), "expected '{'")
+    p_skip_eol(toks, p_tok_count)
+
+    let first_p = -1
+    let prev_p = -1
+    let pcount = 0
+    loop p_kind(toks, p_tok_count) == TK_IDENT() {
+        let name_tok = p_pos
+        p_advance()
+        let ty = -1
+        if p_kind(toks, p_tok_count) == TK_COLON() {
+            p_advance()
+            ty = p_type_label(src, toks, nodes)
+        }
+        let pn = nd(nodes, NK_PARAM(), name_tok, ty, -1, name_tok)
+        if first_p < 0 {
+            first_p = pn
+        } else {
+            nodes[prev_p].next = pn
+        }
+        prev_p = pn
+        pcount = pcount + 1
+        p_skip_eol(toks, p_tok_count)
+        if p_kind(toks, p_tok_count) == TK_COMMA() {
+            p_advance()
+            p_skip_eol(toks, p_tok_count)
+        } else {
+            break
+        }
+    }
+
+    let ret = -1
+    if p_kind(toks, p_tok_count) == TK_ARROW() {
+        p_advance()
+        ret = p_type_label(src, toks, nodes)
+        p_skip_eol(toks, p_tok_count)
+    }
+
+    p_expect(toks, TK_IN(), "expected 'in' in block expression")
+    p_skip_eol(toks, p_tok_count)
+
+    let first_s = -1
+    let prev_s = -1
+    let scount = 0
+    loop p_kind(toks, p_tok_count) != TK_RBRACE() && p_kind(toks, p_tok_count) != TK_EOF() {
+        let before = p_pos
+        let s = p_stmt(src, toks, p_tok_count, nodes)
+        if first_s < 0 {
+            first_s = s
+        } else {
+            nodes[prev_s].next = s
+        }
+        prev_s = s
+        scount = scount + 1
+        p_skip_eol(toks, p_tok_count)
+        if p_pos == before {
+            p_advance()
+        }
+    }
+    p_expect(toks, TK_RBRACE(), "expected '}' closing block expression")
+    let body = nd(nodes, NK_BLOCK(), first_s, scount, 0, tok_i)
+    return nd4(nodes, NK_BLOCK_EXPR(), first_p, pcount, ret, body, tok_i)
+}
+
+// ---- designated struct literal --------------------------------------------
+fn p_desig(src: str, toks: [tok], nodes: [node], name_nd: i32) i32 {
+    let name_tok = nodes[name_nd].tok
+    p_advance() // consume '{'
+    p_skip_eol(toks, p_tok_count)
+
+    let first = -1
+    let prev = -1
+    let count = 0
+    let mode = 0 // 1 = named, 2 = positional
+
+    loop p_kind(toks, p_tok_count) != TK_RBRACE() && p_kind(toks, p_tok_count) != TK_EOF() {
+        let before = p_pos
+        let fi = -1
+        if p_kind(toks, p_tok_count) == TK_IDENT() && p_kind_at(toks, p_pos + 1) == TK_COLON() {
+            if mode == 2 {
+                p_error(toks, "cannot mix positional and named fields")
+            }
+            mode = 1
+            let fname = p_pos
+            p_advance() // ident
+            p_advance() // ':'
+            let fval = p_expr_prec(src, toks, nodes, 1, true)
+            fi = nd(nodes, NK_FIELD_INIT(), fname, fval, 0, fname)
+        } else {
+            if mode == 1 {
+                p_error(toks, "cannot mix named and positional fields")
+            }
+            mode = 2
+            let ftok = p_pos
+            let fval = p_expr_prec(src, toks, nodes, 1, true)
+            fi = nd(nodes, NK_FIELD_INIT(), -1, fval, 0, ftok)
+        }
+        if first < 0 {
+            first = fi
+        } else {
+            nodes[prev].next = fi
+        }
+        prev = fi
+        count = count + 1
+        p_skip_eol(toks, p_tok_count)
+        if p_kind(toks, p_tok_count) == TK_COMMA() {
+            p_advance()
+            p_skip_eol(toks, p_tok_count)
+        } else if p_pos == before {
+            p_advance()
+            break
+        } else {
+            break
+        }
+    }
+    p_expect(toks, TK_RBRACE(), "expected '}' closing struct literal")
+    let is_pos = 0
+    if mode == 2 {
+        is_pos = 1
+    }
+    return nd4(nodes, NK_DESIG(), name_tok, first, count, is_pos, name_tok)
+}
+
+// ---- call expression ------------------------------------------------------
+fn p_call(src: str, toks: [tok], n: i32, nodes: [node], callee: i32) i32 {
+    let lparen_tok = p_pos
+    p_advance() // consume '('
+    let is_print = nodes[callee].kind == NK_IDENT() && p_tok_eq(src, toks, nodes[callee].tok, "print")
+
+    let first = -1
+    let prev = -1
+    let count = 0
+    p_skip_eol(toks, p_tok_count)
+    loop p_kind(toks, p_tok_count) != TK_RPAREN() && p_kind(toks, p_tok_count) != TK_EOF() {
+        let before = p_pos
+        let arg = -1
+        if is_print && p_kind(toks, p_tok_count) == TK_STR() {
+            let next_k = p_kind_at(toks, p_pos + 1)
+            if (next_k == TK_RPAREN() || next_k == TK_COMMA()) && p_str_has_interp(src, toks[p_pos]) {
+                let st_idx = p_pos
+                p_advance()
+                arg = p_parse_str_fmt(src, toks, nodes, st_idx)
+            } else {
+                arg = p_expr_prec(src, toks, nodes, 1, true)
+            }
+        } else {
+            arg = p_expr_prec(src, toks, nodes, 1, true)
+        }
         if first < 0 {
             first = arg
         } else {
@@ -119,216 +685,744 @@ fn p_call(src: str, toks: [Tok], n: i32, nodes: [Node], callee: i32) i32 {
         }
         prev = arg
         count = count + 1
-        p_skip_eol(toks, n)
-        if p_kind(toks, n) == TK_COMMA() {
+        p_skip_eol(toks, p_tok_count)
+        if p_kind(toks, p_tok_count) == TK_COMMA() {
             p_advance()
-            p_skip_eol(toks, n)
+            p_skip_eol(toks, p_tok_count)
+        } else if p_pos == before {
+            p_advance()
+            break
+        } else {
+            break
         }
     }
-    if p_kind(toks, n) == TK_RPAREN() {
-        p_advance()
+    p_expect(toks, TK_RPAREN(), "expected ')' after arguments")
+
+    // Optional trailing block: f(args) { x in ... }
+    if p_trailing_block_ahead(toks) {
+        let blk = p_parse_block_expr(src, toks, nodes)
+        if first < 0 {
+            first = blk
+        } else {
+            nodes[prev].next = blk
+        }
+        count = count + 1
     }
-    return nd(nodes, NK_CALL(), callee, first, count, 0)
+
+    return nd(nodes, NK_CALL(), callee, first, count, lparen_tok)
 }
 
-fn p_primary(src: str, toks: [Tok], n: i32, nodes: [Node]) i32 {
-    p_skip_eol(toks, n)
-    let k = p_kind(toks, n)
+// ---- expression grammar (Pratt precedence climbing) -----------------------
+fn p_primary(src: str, toks: [tok], n: i32, nodes: [node]) i32 {
+    p_skip_eol(toks, p_tok_count)
+    let k = p_kind(toks, p_tok_count)
     let pos = p_pos
 
     if k == TK_INT() { p_advance(); return nd(nodes, NK_INT(), 0, 0, 0, pos) }
     if k == TK_FLOAT() { p_advance(); return nd(nodes, NK_FLOAT(), 0, 0, 0, pos) }
     if k == TK_STR() { p_advance(); return nd(nodes, NK_STR(), 0, 0, 0, pos) }
-    if k == TK_STR_FMT() { p_advance(); return nd(nodes, NK_STR(), 0, 0, 0, pos) }
+    if k == TK_STR_FMT() { p_advance(); return p_parse_str_fmt(src, toks, nodes, pos) }
     if k == TK_TRUE() { p_advance(); return nd(nodes, NK_BOOL(), 1, 0, 0, pos) }
     if k == TK_FALSE() { p_advance(); return nd(nodes, NK_BOOL(), 0, 0, 0, pos) }
     if k == TK_NIL() { p_advance(); return nd(nodes, NK_NIL(), 0, 0, 0, pos) }
 
     if k == TK_LPAREN() {
         p_advance()
-        let inner = p_expr(src, toks, n, nodes)
-        if p_kind(toks, n) == TK_RPAREN() {
-            p_advance()
-        }
+        p_skip_eol(toks, p_tok_count)
+        let inner = p_expr_prec(src, toks, nodes, 1, true)
+        p_skip_eol(toks, p_tok_count)
+        p_expect(toks, TK_RPAREN(), "expected ')'")
         return inner
     }
 
-    if k == TK_IDENT() {
-        p_advance()
-        let id = nd(nodes, NK_IDENT(), 0, 0, 0, pos)
-        if p_kind(toks, n) == TK_LPAREN() {
-            return p_call(src, toks, n, nodes, id)
+    if k == TK_LBRACKET() {
+        if p_bracket_ctor_ahead(toks) {
+            let ty = p_type_label(src, toks, nodes)
+            p_expect(toks, TK_LPAREN(), "expected '(' after container type")
+            let count_expr = p_expr_prec(src, toks, nodes, 1, true)
+            p_expect(toks, TK_RPAREN(), "expected ')' after container size")
+            return nd(nodes, NK_CONTAINER_CTOR(), ty, count_expr, 0, pos)
         }
-        return id
+        p_advance() // '['
+        p_skip_eol(toks, p_tok_count)
+        let first = -1
+        let prev = -1
+        let count = 0
+        loop p_kind(toks, p_tok_count) != TK_RBRACKET() && p_kind(toks, p_tok_count) != TK_EOF() {
+            let before = p_pos
+            let elem = p_expr_prec(src, toks, nodes, 1, true)
+            if first < 0 {
+                first = elem
+            } else {
+                nodes[prev].next = elem
+            }
+            prev = elem
+            count = count + 1
+            p_skip_eol(toks, p_tok_count)
+            if p_kind(toks, p_tok_count) == TK_COMMA() {
+                p_advance()
+                p_skip_eol(toks, p_tok_count)
+            } else if p_pos == before {
+                p_advance()
+                break
+            } else {
+                break
+            }
+        }
+        p_expect(toks, TK_RBRACKET(), "expected ']' closing array literal")
+        return nd(nodes, NK_ARRAY_LIT(), first, count, 0, pos)
     }
 
-    // unrecognised token -> error placeholder (kept so callers stay in sync)
-    p_advance()
+    if k == TK_IDENT() {
+        if p_tok_eq(src, toks, pos, "set") && p_kind_at(toks, pos + 1) == TK_LBRACKET() {
+            let ty = p_type_label(src, toks, nodes)
+            p_expect(toks, TK_LPAREN(), "expected '(' after set type")
+            let count_expr = p_expr_prec(src, toks, nodes, 1, true)
+            p_expect(toks, TK_RPAREN(), "expected ')' after set size")
+            return nd(nodes, NK_CONTAINER_CTOR(), ty, count_expr, 0, pos)
+        }
+        p_advance()
+        return nd(nodes, NK_IDENT(), 0, 0, 0, pos)
+    }
+
+    if k == TK_LBRACE() {
+        return p_parse_block_expr(src, toks, nodes)
+    }
+
+    // Primitive type keyword as value token (rare; kept for completeness).
+    if k == TK_TYPE() {
+        p_advance()
+        return nd(nodes, NK_IDENT(), 0, 0, 0, pos)
+    }
+
+    p_error(toks, "expected expression")
+    if p_pos < p_tok_count {
+        p_advance()
+    }
     return nd(nodes, NK_NONE(), 0, 0, 0, pos)
 }
 
-fn p_unary(src: str, toks: [Tok], n: i32, nodes: [Node]) i32 {
-    p_skip_eol(toks, n)
-    let k = p_kind(toks, n)
+fn p_postfix(src: str, toks: [tok], nodes: [node], allow_struct_lit: bool) i32 {
+    let left = p_primary(src, toks, p_tok_count, nodes)
+    loop p_pos < p_tok_count {
+        let k = p_kind(toks, p_tok_count)
+        if k == TK_LPAREN() {
+            left = p_call(src, toks, p_tok_count, nodes, left)
+            continue
+        }
+        if k == TK_LBRACKET() {
+            let lbr = p_pos
+            p_advance()
+            let idx = p_expr_prec(src, toks, nodes, 1, true)
+            p_expect(toks, TK_RBRACKET(), "expected ']' after index")
+            left = nd(nodes, NK_INDEX(), left, idx, 0, lbr)
+            continue
+        }
+        if k == TK_DOT() {
+            p_advance()
+            let field_tok = p_pos
+            if p_kind(toks, p_tok_count) == TK_IDENT() {
+                p_advance()
+            } else {
+                p_error(toks, "expected field name after '.'")
+            }
+            left = nd(nodes, NK_MEMBER(), left, field_tok, 0, field_tok)
+            continue
+        }
+        if k == TK_LBRACE() && nodes[left].kind == NK_IDENT() {
+            if allow_struct_lit || p_named_desig_ahead(toks) {
+                left = p_desig(src, toks, nodes, left)
+                continue
+            }
+        }
+        break
+    }
+    return left
+}
+
+fn p_unary(src: str, toks: [tok], n: i32, nodes: [node]) i32 {
+    return p_unary_mode(src, toks, nodes, true)
+}
+
+fn p_unary_mode(src: str, toks: [tok], nodes: [node], allow_struct_lit: bool) i32 {
+    p_skip_eol(toks, p_tok_count)
+    let k = p_kind(toks, p_tok_count)
     let pos = p_pos
 
-    if k == TK_NOT() || k == TK_BIT_NOT() {
+    if k == TK_NOT() || k == TK_BIT_NOT() || k == TK_REF() || k == TK_AWAIT() {
         p_advance()
-        let operand = p_unary(src, toks, n, nodes)
+        let operand = p_unary_mode(src, toks, nodes, allow_struct_lit)
         return nd(nodes, NK_UNARY(), operand, 0, 0, pos)
     }
 
-    // unary minus: an additive-op token whose text is '-'
-    if k == TK_ADD() {
-        let t = toks[p_pos]
-        if (src[t.start] as i32) == c_minus() {
-            p_advance()
-            let operand = p_unary(src, toks, n, nodes)
-            return nd(nodes, NK_UNARY(), operand, 0, 0, pos)
+    if k == TK_ADD() && p_tok_eq(src, toks, pos, "-") {
+        p_advance()
+        let operand = p_unary_mode(src, toks, nodes, allow_struct_lit)
+        return nd(nodes, NK_UNARY(), operand, 0, 0, pos)
+    }
+
+    return p_postfix(src, toks, nodes, allow_struct_lit)
+}
+
+fn p_cast(src: str, toks: [tok], nodes: [node], allow_struct_lit: bool) i32 {
+    let left = p_unary_mode(src, toks, nodes, allow_struct_lit)
+    loop p_kind(toks, p_tok_count) == TK_AS() {
+        let as_tok = p_pos
+        p_advance()
+        let ty = p_type_label(src, toks, nodes)
+        left = nd(nodes, NK_CAST(), left, ty, 0, as_tok)
+    }
+    return left
+}
+
+fn p_bin_prec(src: str, toks: [tok], pos: i32) i32 {
+    let k = p_kind_at(toks, pos)
+    if k == TK_ASSIGN() || k == TK_ASSIGN_OP() { return 1 }
+    if k == TK_LOGIC() {
+        if p_tok_eq(src, toks, pos, "||") { return 2 }
+        return 3
+    }
+    if k == TK_EQ() { return 4 }
+    if k == TK_REL() { return 5 }
+    if k == TK_BITWISE() { return 6 }
+    if k == TK_SHIFT() { return 7 }
+    if k == TK_ADD() { return 8 }
+    if k == TK_MUL() { return 9 }
+    return 0
+}
+
+fn p_expr_prec(src: str, toks: [tok], nodes: [node], min_prec: i32, allow_struct_lit: bool) i32 {
+    let left = p_cast(src, toks, nodes, allow_struct_lit)
+    loop p_pos < p_tok_count {
+        let prec = p_bin_prec(src, toks, p_pos)
+        if prec == 0 || prec < min_prec {
+            break
+        }
+        let op = p_pos
+        p_advance()
+        // Allow trailing binary operator line continuation.
+        p_skip_eol(toks, p_tok_count)
+        let next_min = prec + 1
+        if prec == 1 {
+            next_min = prec
+        }
+        let right = p_expr_prec(src, toks, nodes, next_min, allow_struct_lit)
+        if prec == 1 {
+            left = nd(nodes, NK_ASSIGN(), left, right, 0, op)
+        } else {
+            left = nd(nodes, NK_BINARY(), left, right, 0, op)
         }
     }
-
-    return p_primary(src, toks, n, nodes)
-}
-
-fn p_mul(src: str, toks: [Tok], n: i32, nodes: [Node]) i32 {
-    let left = p_unary(src, toks, n, nodes)
-    loop p_kind(toks, n) == TK_MUL() {
-        let op = p_pos
-        p_advance()
-        let right = p_unary(src, toks, n, nodes)
-        left = nd(nodes, NK_BINARY(), left, right, 0, op)
-    }
     return left
 }
 
-fn p_add(src: str, toks: [Tok], n: i32, nodes: [Node]) i32 {
-    let left = p_mul(src, toks, n, nodes)
-    loop p_kind(toks, n) == TK_ADD() {
-        let op = p_pos
-        p_advance()
-        let right = p_mul(src, toks, n, nodes)
-        left = nd(nodes, NK_BINARY(), left, right, 0, op)
-    }
-    return left
-}
-
-fn p_shift(src: str, toks: [Tok], n: i32, nodes: [Node]) i32 {
-    let left = p_add(src, toks, n, nodes)
-    loop p_kind(toks, n) == TK_SHIFT() {
-        let op = p_pos
-        p_advance()
-        let right = p_add(src, toks, n, nodes)
-        left = nd(nodes, NK_BINARY(), left, right, 0, op)
-    }
-    return left
-}
-
-fn p_bitwise(src: str, toks: [Tok], n: i32, nodes: [Node]) i32 {
-    let left = p_shift(src, toks, n, nodes)
-    loop p_kind(toks, n) == TK_BITWISE() {
-        let op = p_pos
-        p_advance()
-        let right = p_shift(src, toks, n, nodes)
-        left = nd(nodes, NK_BINARY(), left, right, 0, op)
-    }
-    return left
-}
-
-fn p_rel(src: str, toks: [Tok], n: i32, nodes: [Node]) i32 {
-    let left = p_bitwise(src, toks, n, nodes)
-    loop p_kind(toks, n) == TK_REL() {
-        let op = p_pos
-        p_advance()
-        let right = p_bitwise(src, toks, n, nodes)
-        left = nd(nodes, NK_BINARY(), left, right, 0, op)
-    }
-    return left
-}
-
-fn p_eq(src: str, toks: [Tok], n: i32, nodes: [Node]) i32 {
-    let left = p_rel(src, toks, n, nodes)
-    loop p_kind(toks, n) == TK_EQ() {
-        let op = p_pos
-        p_advance()
-        let right = p_rel(src, toks, n, nodes)
-        left = nd(nodes, NK_BINARY(), left, right, 0, op)
-    }
-    return left
-}
-
-fn p_logic(src: str, toks: [Tok], n: i32, nodes: [Node]) i32 {
-    let left = p_eq(src, toks, n, nodes)
-    loop p_kind(toks, n) == TK_LOGIC() {
-        let op = p_pos
-        p_advance()
-        let right = p_eq(src, toks, n, nodes)
-        left = nd(nodes, NK_BINARY(), left, right, 0, op)
-    }
-    return left
-}
-
-// Parse a full expression (lowest precedence entry point).
-fn p_expr(src: str, toks: [Tok], n: i32, nodes: [Node]) i32 {
-    return p_logic(src, toks, n, nodes)
+fn p_expr(src: str, toks: [tok], n: i32, nodes: [node]) i32 {
+    return p_expr_prec(src, toks, nodes, 1, true)
 }
 
 // ---- statement grammar ----------------------------------------------------
-fn p_stmt(src: str, toks: [Tok], n: i32, nodes: [Node]) i32 {
-    p_skip_eol(toks, n)
-    let k = p_kind(toks, n)
+fn p_block(src: str, toks: [tok], nodes: [node]) i32 {
+    p_skip_eol(toks, p_tok_count)
+    let lbr = p_pos
+    p_expect(toks, TK_LBRACE(), "expected '{'")
+    p_skip_eol(toks, p_tok_count)
 
-    if k == TK_LET() || k == TK_LIT() {
-        p_advance()
-        let name = p_pos   // identifier token index
-        p_advance()
-        // skip an optional `: type` annotation up to the '='
-        loop p_kind(toks, n) != TK_ASSIGN() && p_kind(toks, n) != TK_EOL() && p_kind(toks, n) != TK_EOF() {
+    let first = -1
+    let prev = -1
+    let count = 0
+    loop p_kind(toks, p_tok_count) != TK_RBRACE() && p_kind(toks, p_tok_count) != TK_EOF() {
+        let before = p_pos
+        let s = p_stmt(src, toks, p_tok_count, nodes)
+        if first < 0 {
+            first = s
+        } else {
+            nodes[prev].next = s
+        }
+        prev = s
+        count = count + 1
+        p_skip_eol(toks, p_tok_count)
+        if p_pos == before {
             p_advance()
         }
-        if p_kind(toks, n) == TK_ASSIGN() {
-            p_advance()
+    }
+    p_expect(toks, TK_RBRACE(), "expected '}'")
+    return nd(nodes, NK_BLOCK(), first, count, 0, lbr)
+}
+
+fn p_if_stmt(src: str, toks: [tok], nodes: [node]) i32 {
+    let if_tok = p_pos
+    p_advance() // 'if'
+    let cond = p_expr_prec(src, toks, nodes, 1, false)
+    let then_blk = p_block(src, toks, nodes)
+    let else_nd = -1
+    let peek_else = p_skip_eol_from(toks, p_pos)
+    if p_kind_at(toks, peek_else) == TK_ELSE() {
+        p_pos = peek_else + 1
+        p_skip_eol(toks, p_tok_count)
+        if p_kind(toks, p_tok_count) == TK_IF() {
+            else_nd = p_if_stmt(src, toks, nodes)
+        } else {
+            else_nd = p_block(src, toks, nodes)
         }
-        let val = p_expr(src, toks, n, nodes)
-        let kind = NK_LET()
-        if k == TK_LIT() { kind = NK_LIT() }
-        return nd(nodes, kind, name, val, 0, name)
+    }
+    return nd(nodes, NK_IF(), cond, then_blk, else_nd, if_tok)
+}
+
+fn p_var_stmt(src: str, toks: [tok], nodes: [node]) i32 {
+    let kw = p_kind(toks, p_tok_count)
+    let is_ref = 0
+    if kw == TK_REF() {
+        is_ref = 1
+    }
+    p_advance() // let / lit / ref
+    let name = p_pos
+    if p_kind(toks, p_tok_count) == TK_IDENT() {
+        p_advance()
+    } else {
+        p_error(toks, "expected variable name")
+    }
+    let ty = -1
+    if p_kind(toks, p_tok_count) == TK_COLON() {
+        p_advance()
+        ty = p_type_label(src, toks, nodes)
+    }
+    let val = -1
+    if p_kind(toks, p_tok_count) == TK_ASSIGN() {
+        p_advance()
+        val = p_expr_prec(src, toks, nodes, 1, true)
+    } else if kw == TK_LIT() {
+        p_error(toks, "lit definition requires an initializer")
+    } else if ty < 0 {
+        p_error(toks, "variable requires a type or initializer")
+    }
+    let kind = NK_LET()
+    if kw == TK_LIT() {
+        kind = NK_LIT()
+    }
+    return nd4(nodes, kind, name, val, ty, is_ref, name)
+}
+
+fn p_stmt(src: str, toks: [tok], n: i32, nodes: [node]) i32 {
+    p_skip_eol(toks, p_tok_count)
+    let k = p_kind(toks, p_tok_count)
+
+    if k == TK_LBRACE() {
+        return p_block(src, toks, nodes)
+    }
+
+    if k == TK_LET() || k == TK_LIT() || p_ref_var_ahead(toks) {
+        return p_var_stmt(src, toks, nodes)
+    }
+
+    if k == TK_IF() {
+        return p_if_stmt(src, toks, nodes)
+    }
+
+    if k == TK_LOOP() {
+        let lp_tok = p_pos
+        p_advance()
+        let cond = p_expr_prec(src, toks, nodes, 1, false)
+        let body = p_block(src, toks, nodes)
+        return nd(nodes, NK_LOOP(), cond, body, 0, lp_tok)
+    }
+
+    if k == TK_DO() {
+        let do_tok = p_pos
+        p_advance()
+        let body = p_block(src, toks, nodes)
+        p_expect(toks, TK_LOOP(), "expected 'loop' after 'do' block")
+        let cond = p_expr_prec(src, toks, nodes, 1, true)
+        return nd(nodes, NK_LOOP(), cond, body, 1, do_tok)
+    }
+
+    if k == TK_FOR() {
+        let for_tok = p_pos
+        p_advance()
+        let var_tok = p_pos
+        if p_kind(toks, p_tok_count) == TK_IDENT() {
+            p_advance()
+        } else {
+            p_error(toks, "expected loop variable name")
+        }
+        p_expect(toks, TK_IN(), "expected 'in' in for statement")
+        let from_e = p_expr_prec(src, toks, nodes, 1, false)
+        let to_e = -1
+        if p_kind(toks, p_tok_count) == TK_TO() {
+            p_advance()
+            to_e = p_expr_prec(src, toks, nodes, 1, false)
+        }
+        let body = p_block(src, toks, nodes)
+        return nd4(nodes, NK_FOR(), var_tok, from_e, to_e, body, for_tok)
     }
 
     if k == TK_RETURN() {
+        let ret_tok = p_pos
         p_advance()
-        let val = p_expr(src, toks, n, nodes)
-        return nd(nodes, NK_RETURN(), val, 0, 0, 0)
+        let nk = p_kind(toks, p_tok_count)
+        if nk == TK_EOL() || nk == TK_RBRACE() || nk == TK_EOF() {
+            return nd(nodes, NK_RETURN(), -1, 0, 0, ret_tok)
+        }
+        let val = p_expr_prec(src, toks, nodes, 1, true)
+        return nd(nodes, NK_RETURN(), val, 0, 0, ret_tok)
     }
 
-    let e = p_expr(src, toks, n, nodes)
-    return nd(nodes, NK_EXPR(), e, 0, 0, 0)
+    if k == TK_BREAK() {
+        let bt = p_pos
+        p_advance()
+        return nd(nodes, NK_BREAK(), 0, 0, 0, bt)
+    }
+
+    if k == TK_CONTINUE() {
+        let ct = p_pos
+        p_advance()
+        return nd(nodes, NK_CONTINUE(), 0, 0, 0, ct)
+    }
+
+    if k == TK_ASSERT() {
+        let at = p_pos
+        p_advance()
+        let cond = p_expr_prec(src, toks, nodes, 1, true)
+        return nd(nodes, NK_ASSERT(), cond, 0, 0, at)
+    }
+
+    let e = p_expr_prec(src, toks, nodes, 1, true)
+    return nd(nodes, NK_EXPR(), e, 0, 0, nodes[e].tok)
 }
 
-// Parse a whole token stream into a sequence of top-level statements. The node
-// index of each statement is written to `roots`; the count is returned.
-fn parse_program(src: str, toks: [Tok], n: i32, nodes: [Node], roots: [i32]) i32 {
+// ---- top-level declaration grammar ----------------------------------------
+fn p_param(src: str, toks: [tok], nodes: [node]) i32 {
+    let name_tok = p_pos
+    if p_kind(toks, p_tok_count) == TK_IDENT() {
+        p_advance()
+    } else {
+        p_error(toks, "expected parameter or field name")
+    }
+    let ty = -1
+    if p_kind(toks, p_tok_count) == TK_COLON() {
+        p_advance()
+        ty = p_type_label(src, toks, nodes)
+    } else {
+        p_error(toks, "expected ':' after parameter or field name")
+    }
+    let def_val = -1
+    if p_kind(toks, p_tok_count) == TK_ASSIGN() {
+        p_advance()
+        def_val = p_expr_prec(src, toks, nodes, 1, true)
+    }
+    return nd(nodes, NK_PARAM(), name_tok, ty, def_val, name_tok)
+}
+
+fn p_opt_ret_type(src: str, toks: [tok], nodes: [node]) i32 {
+    if p_kind(toks, p_tok_count) == TK_COLON() {
+        p_advance()
+        return p_type_label(src, toks, nodes)
+    }
+    if p_starts_type_label(src, toks, p_pos) {
+        return p_type_label(src, toks, nodes)
+    }
+    return -1
+}
+
+fn p_fn_decl(src: str, toks: [tok], nodes: [node], is_ref: bool) i32 {
+    p_advance() // 'fn'
+    if p_kind(toks, p_tok_count) == TK_OPS() {
+        p_advance() // 'ops'
+        p_expect(toks, TK_LPAREN(), "expected '(' after 'ops'")
+        let op_tok = p_pos
+        if p_pos < p_tok_count {
+            p_advance()
+        } else {
+            p_error(toks, "expected operator symbol")
+        }
+        p_expect(toks, TK_RPAREN(), "expected ')' after operator symbol")
+        p_expect(toks, TK_LPAREN(), "expected '(' for operator parameters")
+        p_skip_eol(toks, p_tok_count)
+        let lhs = p_param(src, toks, nodes)
+        p_expect(toks, TK_COMMA(), "expected ',' between operator parameters")
+        p_skip_eol(toks, p_tok_count)
+        let rhs = p_param(src, toks, nodes)
+        nodes[lhs].next = rhs
+        p_skip_eol(toks, p_tok_count)
+        p_expect(toks, TK_RPAREN(), "expected ')' after operator parameters")
+        let ret = p_opt_ret_type(src, toks, nodes)
+        let body = -1
+        if !is_ref {
+            body = p_block(src, toks, nodes)
+        }
+        return nd4(nodes, NK_OP_FN(), op_tok, lhs, ret, body, op_tok)
+    }
+
+    let name_tok = p_pos
+    if p_kind(toks, p_tok_count) == TK_IDENT() {
+        p_advance()
+    } else {
+        p_error(toks, "expected function name")
+    }
+    p_expect(toks, TK_LPAREN(), "expected '(' after function name")
+    p_skip_eol(toks, p_tok_count)
+
+    let first_p = -1
+    let prev_p = -1
+    loop p_kind(toks, p_tok_count) != TK_RPAREN() && p_kind(toks, p_tok_count) != TK_EOF() {
+        let before = p_pos
+        let pn = p_param(src, toks, nodes)
+        if first_p < 0 {
+            first_p = pn
+        } else {
+            nodes[prev_p].next = pn
+        }
+        prev_p = pn
+        p_skip_eol(toks, p_tok_count)
+        if p_kind(toks, p_tok_count) == TK_COMMA() {
+            p_advance()
+            p_skip_eol(toks, p_tok_count)
+        } else if p_pos == before {
+            p_advance()
+            break
+        } else {
+            break
+        }
+    }
+    p_expect(toks, TK_RPAREN(), "expected ')' after parameters")
+    let ret = p_opt_ret_type(src, toks, nodes)
+    let body = -1
+    if !is_ref {
+        body = p_block(src, toks, nodes)
+    }
+    return nd4(nodes, NK_FN(), name_tok, first_p, ret, body, name_tok)
+}
+
+fn p_struct_decl(src: str, toks: [tok], nodes: [node]) i32 {
+    p_advance() // 'struct'
+    let name_tok = p_pos
+    if p_kind(toks, p_tok_count) == TK_IDENT() {
+        p_advance()
+    } else {
+        p_error(toks, "expected struct name")
+    }
+    p_expect(toks, TK_LBRACE(), "expected '{' after struct name")
+    p_skip_eol(toks, p_tok_count)
+
+    let first = -1
+    let prev = -1
+    let count = 0
+    loop p_kind(toks, p_tok_count) != TK_RBRACE() && p_kind(toks, p_tok_count) != TK_EOF() {
+        let before = p_pos
+        let fld = p_param(src, toks, nodes)
+        if first < 0 {
+            first = fld
+        } else {
+            nodes[prev].next = fld
+        }
+        prev = fld
+        count = count + 1
+        p_skip_eol(toks, p_tok_count)
+        if p_kind(toks, p_tok_count) == TK_COMMA() {
+            p_advance()
+            p_skip_eol(toks, p_tok_count)
+        } else if p_pos == before {
+            p_advance()
+            break
+        } else {
+            break
+        }
+    }
+    p_expect(toks, TK_RBRACE(), "expected '}' closing struct")
+    return nd(nodes, NK_STRUCT(), name_tok, first, count, name_tok)
+}
+
+fn p_enum_decl(src: str, toks: [tok], nodes: [node]) i32 {
+    p_advance() // 'enum'
+    let name_tok = p_pos
+    if p_kind(toks, p_tok_count) == TK_IDENT() {
+        p_advance()
+    } else {
+        p_error(toks, "expected enum name")
+    }
+    let under_tok = -1
+    if p_kind(toks, p_tok_count) == TK_COLON() {
+        p_advance()
+        under_tok = p_pos
+        if p_kind(toks, p_tok_count) == TK_TYPE() || p_kind(toks, p_tok_count) == TK_IDENT() {
+            p_advance()
+        } else {
+            p_error(toks, "expected underlying integer type for enum")
+        }
+    }
+    p_expect(toks, TK_LBRACE(), "expected '{' after enum name")
+    p_skip_eol(toks, p_tok_count)
+
+    let first = -1
+    let prev = -1
+    let count = 0
+    loop p_kind(toks, p_tok_count) != TK_RBRACE() && p_kind(toks, p_tok_count) != TK_EOF() {
+        let before = p_pos
+        let mname = p_pos
+        if p_kind(toks, p_tok_count) == TK_IDENT() {
+            p_advance()
+        } else {
+            p_error(toks, "expected enum member name")
+        }
+        let mval = -1
+        if p_kind(toks, p_tok_count) == TK_ASSIGN() {
+            p_advance()
+            mval = p_expr_prec(src, toks, nodes, 1, true)
+        }
+        let mn = nd(nodes, NK_ENUM_MEMBER(), mname, mval, 0, mname)
+        if first < 0 {
+            first = mn
+        } else {
+            nodes[prev].next = mn
+        }
+        prev = mn
+        count = count + 1
+        p_skip_eol(toks, p_tok_count)
+        if p_kind(toks, p_tok_count) == TK_COMMA() {
+            p_advance()
+            p_skip_eol(toks, p_tok_count)
+        } else if p_pos == before {
+            p_advance()
+            break
+        } else {
+            break
+        }
+    }
+    p_expect(toks, TK_RBRACE(), "expected '}' closing enum")
+    return nd4(nodes, NK_ENUM(), name_tok, under_tok, first, count, name_tok)
+}
+
+fn p_type_def(src: str, toks: [tok], nodes: [node]) i32 {
+    p_advance() // 'type'
+    let name_tok = p_pos
+    if p_kind(toks, p_tok_count) == TK_IDENT() {
+        p_advance()
+    } else {
+        p_error(toks, "expected type alias name")
+    }
+    p_expect(toks, TK_ASSIGN(), "expected '=' in type definition")
+    let first = p_type_label(src, toks, nodes)
+    let prev = first
+    let count = 1
+    loop p_kind(toks, p_tok_count) == TK_BITWISE() && p_tok_eq(src, toks, p_pos, "|") {
+        p_advance()
+        let next_ty = p_type_label(src, toks, nodes)
+        nodes[prev].next = next_ty
+        prev = next_ty
+        count = count + 1
+    }
+    return nd(nodes, NK_TYPE_DEF(), name_tok, first, count, name_tok)
+}
+
+fn p_fn_prefix_ahead(toks: [tok]) bool {
+    let i = p_pos
+    let saw_mod = false
+    if p_kind_at(toks, i) == TK_REF() {
+        i = i + 1
+        saw_mod = true
+    }
+    if p_kind_at(toks, i) == TK_ASYNC() {
+        i = i + 1
+        saw_mod = true
+    }
+    return saw_mod && p_kind_at(toks, i) == TK_FN()
+}
+
+fn p_top_stmt(src: str, toks: [tok], nodes: [node]) i32 {
+    p_skip_eol(toks, p_tok_count)
+    let k = p_kind(toks, p_tok_count)
+
+    if k == TK_USE() {
+        p_advance()
+        let name_tok = p_pos
+        if p_kind(toks, p_tok_count) == TK_IDENT() {
+            p_advance()
+        } else {
+            p_error(toks, "expected module name after 'use'")
+        }
+        return nd(nodes, NK_USE(), name_tok, 0, 0, name_tok)
+    }
+
+    if k == TK_MOD() {
+        p_advance()
+        let name_tok = p_pos
+        if p_kind(toks, p_tok_count) == TK_IDENT() {
+            p_advance()
+        } else {
+            p_error(toks, "expected module name after 'mod'")
+        }
+        return nd(nodes, NK_MOD(), name_tok, 0, 0, name_tok)
+    }
+
+    if k == TK_STRUCT() {
+        return p_struct_decl(src, toks, nodes)
+    }
+
+    if k == TK_ENUM() {
+        return p_enum_decl(src, toks, nodes)
+    }
+
+    if k == TK_TYPE_KW() {
+        return p_type_def(src, toks, nodes)
+    }
+
+    if k == TK_FN() {
+        return p_fn_decl(src, toks, nodes, false)
+    }
+
+    if p_fn_prefix_ahead(toks) {
+        let is_ref = false
+        if p_kind(toks, p_tok_count) == TK_REF() {
+            is_ref = true
+            p_advance()
+        }
+        if p_kind(toks, p_tok_count) == TK_ASYNC() {
+            p_advance()
+        }
+        return p_fn_decl(src, toks, nodes, is_ref)
+    }
+
+    return p_stmt(src, toks, p_tok_count, nodes)
+}
+
+// Parse a token stream into top-level AST node indices written to `roots`.
+// Returns the number of top-level nodes.
+fn parse_program(src: str, toks: [tok], n: i32, nodes: [node], roots: [i32]) i32 {
     parse_reset()
+    p_tok_count = n
+    p_tok_end = n + 1
+    p_tok_cap = toks.len
+    p_node_cap = nodes.len
+    if p_tok_end > p_tok_cap {
+        p_tok_end = p_tok_cap
+    }
     let rc = 0
-    p_skip_eol(toks, n)
-    loop p_kind(toks, n) != TK_EOF() {
-        let s = p_stmt(src, toks, n, nodes)
+    let rcap = roots.len
+    p_skip_eol(toks, p_tok_count)
+    loop p_kind(toks, p_tok_count) != TK_EOF() && rc < rcap {
+        let before = p_pos
+        let s = p_top_stmt(src, toks, nodes)
         roots[rc] = s
         rc = rc + 1
-        p_skip_eol(toks, n)
+        p_skip_eol(toks, p_tok_count)
+        if p_pos == before {
+            p_advance()
+        }
     }
     return rc
 }
 
-// Convenience: tokenize `src`, then parse, filling `toks`/`nodes`/`roots` (all
-// caller-allocated with capacity >= src.len + 4). Returns the statement count.
-fn parse_source(src: str, toks: [Tok], nodes: [Node], roots: [i32]) i32 {
-    let n = tokenize(src, toks, src.len + 4)
+// Convenience: tokenize `src`, then parse, filling `toks`/`nodes`/`roots`.
+fn parse_source(src: str, toks: [tok], nodes: [node], roots: [i32]) i32 {
+    let n = tokenize(src, toks, toks.len)
     return parse_program(src, toks, n, nodes, roots)
 }
 
-// The source text of a node's principal token (operator, identifier, literal).
-fn node_token_text(src: str, toks: [Tok], nodes: [Node], i: i32) str {
-    let t = toks[nodes[i].tok]
+// The source text of a node's principal token.
+fn node_token_text(src: str, toks: [tok], nodes: [node], i: i32) str {
+    let ti = nodes[i].tok
+    if ti < 0 || ti >= toks.len {
+        return ""
+    }
+    let t = toks[ti]
     return substr(src, t.start, t.len)
 }

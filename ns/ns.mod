@@ -1,9 +1,9 @@
-schema = "ns.mod/v1"
+schema = "ns.mod/v2"
 name = "ns-in-ns"
 version = "0.1.0"
 author = "lang <lilang8936@gmail.com>"
-type = "library"
-description = "Self-hosted Nano Script front-end and test harness."
+type = "cli"
+description = "Self-hosted Nano Script implementation (lexer, parser, type checker, interpreter)."
 source = "."
-entries = ["demo_main.ns"]
+entry = "demo_main.ns"
 exclude = ["README.md", ".gitignore"]

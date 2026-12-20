@@ -8,14 +8,10 @@
 // spans (rather than copied text) mirrors the C implementation and keeps the
 // tokenizer free of string allocation.
 //
-// This file defines only functions/structs (no `main`), so it can be linked
-// (by concatenation - see ns/Makefile) with either a demo driver or the unit
-// test harness.
-//
 // Notes on the language as currently implemented:
-//   * `&&` / `||` are NOT short-circuit, so every source read goes through
-//     `lx_at`, which returns 0 (a safe EOF sentinel) past the end of input.
-//   * characters are read as their numeric byte value; ASCII code constants
+//   * Every source read goes through `lx_at`, which returns an unsigned byte
+//     (0..255), or 0 (a safe EOF sentinel) past the end of input.
+//   * Characters are read as their numeric byte value; ASCII code constants
 //     are spelled out via the `c_*` helpers for readability.
 
 // ---- token kinds ----------------------------------------------------------
@@ -28,7 +24,7 @@ fn TK_FLOAT() i32 { return 3 }
 fn TK_STR() i32 { return 4 }
 fn TK_STR_FMT() i32 { return 5 }
 fn TK_IDENT() i32 { return 6 }
-fn TK_TYPE() i32 { return 7 }   // primitive type keyword (i8..f64, bool, str, ...)
+fn TK_TYPE() i32 { return 7 }   // primitive type keyword (i8..f64, fp4, bool, str, ...)
 
 fn TK_USE() i32 { return 10 }
 fn TK_LET() i32 { return 11 }
@@ -55,6 +51,9 @@ fn TK_FALSE() i32 { return 31 }
 fn TK_NIL() i32 { return 32 }
 fn TK_ENUM() i32 { return 33 }
 fn TK_LIT() i32 { return 34 }
+fn TK_REF() i32 { return 35 }
+fn TK_MOD() i32 { return 36 }
+fn TK_MATCH() i32 { return 37 }
 
 fn TK_COMMA() i32 { return 50 }
 fn TK_DOT() i32 { return 51 }
@@ -67,6 +66,7 @@ fn TK_LBRACE() i32 { return 57 }
 fn TK_RBRACE() i32 { return 58 }
 fn TK_LBRACKET() i32 { return 59 }
 fn TK_RBRACKET() i32 { return 60 }
+fn TK_QUESTION() i32 { return 61 }
 
 fn TK_ADD() i32 { return 70 }
 fn TK_MUL() i32 { return 71 }
@@ -87,9 +87,10 @@ fn c_cr() i32 { return 13 }
 fn c_space() i32 { return 32 }
 fn c_bang() i32 { return 33 }
 fn c_dquote() i32 { return 34 }
-fn c_squote() i32 { return 39 }
+fn c_dollar() i32 { return 36 }
 fn c_percent() i32 { return 37 }
 fn c_amp() i32 { return 38 }
+fn c_squote() i32 { return 39 }
 fn c_lparen() i32 { return 40 }
 fn c_rparen() i32 { return 41 }
 fn c_star() i32 { return 42 }
@@ -101,11 +102,13 @@ fn c_slash() i32 { return 47 }
 fn c_0() i32 { return 48 }
 fn c_9() i32 { return 57 }
 fn c_colon() i32 { return 58 }
+fn c_semi() i32 { return 59 }
 fn c_lt() i32 { return 60 }
 fn c_eq() i32 { return 61 }
 fn c_gt() i32 { return 62 }
-fn c_A() i32 { return 65 }
-fn c_Z() i32 { return 90 }
+fn c_question() i32 { return 63 }
+fn c_upper_a() i32 { return 65 }
+fn c_upper_z() i32 { return 90 }
 fn c_lbracket() i32 { return 91 }
 fn c_backslash() i32 { return 92 }
 fn c_rbracket() i32 { return 93 }
@@ -120,7 +123,7 @@ fn c_rbrace() i32 { return 125 }
 fn c_tilde() i32 { return 126 }
 
 // ---- token record ---------------------------------------------------------
-struct Tok {
+struct tok {
     kind: i32,
     start: i32,
     len: i32,
@@ -128,11 +131,10 @@ struct Tok {
 }
 
 // ---- safe source access ---------------------------------------------------
-// Returns the byte at index i, or 0 if i is out of range. Used everywhere so
-// the (non-short-circuiting) loop conditions never read past the buffer.
+// Returns the unsigned byte at index i (0..255), or 0 if i is out of range.
 fn lx_at(s: str, i: i32) i32 {
-    if i < s.len {
-        return s[i] as i32
+    if i >= 0 && i < s.len {
+        return (s[i] as i32) & 255
     }
     return 0
 }
@@ -142,15 +144,35 @@ fn is_digit(c: i32) bool {
 }
 
 fn is_alpha(c: i32) bool {
-    return (c >= c_a() && c <= c_z()) || (c >= c_A() && c <= c_Z()) || c == c_underscore()
+    return (c >= c_a() && c <= c_z()) || (c >= c_upper_a() && c <= c_upper_z()) || c == c_underscore()
 }
 
 fn is_alnum(c: i32) bool {
     return is_alpha(c) || is_digit(c)
 }
 
+fn is_ident_start(c: i32) bool {
+    return is_alpha(c) || c >= 128
+}
+
+fn is_ident_follow(c: i32) bool {
+    return is_ident_start(c) || is_digit(c) || c == c_dollar()
+}
+
 fn is_space(c: i32) bool {
     return c == c_space() || c == c_tab() || c == c_cr()
+}
+
+fn is_hex(c: i32) bool {
+    return is_digit(c) || (c >= c_a() && c <= 102) || (c >= c_upper_a() && c <= 70)
+}
+
+fn is_oct(c: i32) bool {
+    return c >= c_0() && c <= 55
+}
+
+fn is_bin(c: i32) bool {
+    return c == c_0() || c == 49
 }
 
 // ---- keyword classification ----------------------------------------------
@@ -182,6 +204,9 @@ fn keyword_kind(src: str, start: i32, len: i32) i32 {
     if w == "true" { return TK_TRUE() }
     if w == "false" { return TK_FALSE() }
     if w == "nil" { return TK_NIL() }
+    if w == "ref" { return TK_REF() }
+    if w == "mod" { return TK_MOD() }
+    if w == "match" { return TK_MATCH() }
     if w == "i8" { return TK_TYPE() }
     if w == "i16" { return TK_TYPE() }
     if w == "i32" { return TK_TYPE() }
@@ -192,6 +217,7 @@ fn keyword_kind(src: str, start: i32, len: i32) i32 {
     if w == "u64" { return TK_TYPE() }
     if w == "f32" { return TK_TYPE() }
     if w == "f64" { return TK_TYPE() }
+    if w == "fp4" { return TK_TYPE() }
     if w == "bool" { return TK_TYPE() }
     if w == "str" { return TK_TYPE() }
     if w == "void" { return TK_TYPE() }
@@ -214,6 +240,7 @@ fn kind_name(k: i32) str {
     if k == TK_LIT() { return "lit" }
     if k == TK_FN() { return "fn" }
     if k == TK_STRUCT() { return "struct" }
+    if k == TK_ENUM() { return "enum" }
     if k == TK_TYPE_KW() { return "type" }
     if k == TK_RETURN() { return "return" }
     if k == TK_IF() { return "if" }
@@ -233,6 +260,9 @@ fn kind_name(k: i32) str {
     if k == TK_TRUE() { return "true" }
     if k == TK_FALSE() { return "false" }
     if k == TK_NIL() { return "nil" }
+    if k == TK_REF() { return "ref" }
+    if k == TK_MOD() { return "mod" }
+    if k == TK_MATCH() { return "match" }
     if k == TK_COMMA() { return "," }
     if k == TK_DOT() { return "." }
     if k == TK_COLON() { return ":" }
@@ -244,6 +274,7 @@ fn kind_name(k: i32) str {
     if k == TK_RBRACE() { return "}" }
     if k == TK_LBRACKET() { return "[" }
     if k == TK_RBRACKET() { return "]" }
+    if k == TK_QUESTION() { return "?" }
     if k == TK_ADD() { return "add_op" }
     if k == TK_MUL() { return "mul_op" }
     if k == TK_SHIFT() { return "shift_op" }
@@ -259,21 +290,72 @@ fn kind_name(k: i32) str {
 }
 
 // ---- the tokenizer --------------------------------------------------------
-// Build a token at (kind, start, len, line).
-fn mk_tok(kind: i32, start: i32, len: i32, line: i32) Tok {
-    return Tok { kind: kind, start: start, len: len, line: line }
+fn mk_tok(kind: i32, start: i32, len: i32, line: i32) tok {
+    return tok { kind, start, len, line }
+}
+
+fn tok_text(src: str, t: tok) str {
+    return substr(src, t.start, t.len)
+}
+
+// Scan an optional numeric literal suffix using identifier-follow boundaries.
+fn lx_scan_num_suffix(src: str, i: i32, is_float: bool) i32 {
+    let tail = lx_at(src, i)
+    if is_float {
+        if tail == 104 && lx_at(src, i + 1) == 98 && !is_ident_follow(lx_at(src, i + 2)) {
+            return i + 2
+        }
+        if (tail == 100 || tail == 104) && !is_ident_follow(lx_at(src, i + 1)) {
+            return i + 1
+        }
+        return i
+    }
+    if (tail == 115 || tail == 98 || tail == 108) && !is_ident_follow(lx_at(src, i + 1)) {
+        return i + 1
+    }
+    if tail == 100 && !is_ident_follow(lx_at(src, i + 1)) {
+        return i + 1
+    }
+    if tail == 104 && lx_at(src, i + 1) == 98 && !is_ident_follow(lx_at(src, i + 2)) {
+        return i + 2
+    }
+    if tail == 104 && !is_ident_follow(lx_at(src, i + 1)) {
+        return i + 1
+    }
+    if tail == 117 {
+        let next = lx_at(src, i + 1)
+        if (next == 115 || next == 98 || next == 108) && !is_ident_follow(lx_at(src, i + 2)) {
+            return i + 2
+        }
+        if !is_ident_follow(next) {
+            return i + 1
+        }
+    }
+    return i
+}
+
+fn lx_suffix_is_float(src: str, i: i32) bool {
+    let tail = lx_at(src, i)
+    if tail == 100 && !is_ident_follow(lx_at(src, i + 1)) { return true }
+    if tail == 104 && lx_at(src, i + 1) == 98 && !is_ident_follow(lx_at(src, i + 2)) { return true }
+    if tail == 104 && !is_ident_follow(lx_at(src, i + 1)) { return true }
+    return false
 }
 
 // Scan `src` into `toks` (capacity `cap`); returns the number of tokens.
-// Newlines are emitted as EOL tokens; spaces/tabs and // ... and /* ... */
-// comments are skipped.
-fn tokenize(src: str, toks: [Tok], cap: i32) i32 {
+// Reserves one trailing slot for TK_EOF. Newlines and `;` emit EOL tokens;
+// spaces/tabs/CR, UTF-8 BOM, and // ... and /* ... */ comments are skipped.
+fn tokenize(src: str, toks: [tok], cap: i32) i32 {
+    if cap <= 0 {
+        return 0
+    }
     let n = 0
     let i = 0
     let line = 1
     let len = src.len
+    let limit = cap - 1
 
-    loop i < len {
+    loop i < len && n < limit {
         let c = lx_at(src, i)
 
         // whitespace (not newline)
@@ -282,11 +364,25 @@ fn tokenize(src: str, toks: [Tok], cap: i32) i32 {
             continue
         }
 
-        // newline -> EOL
+        // UTF-8 BOM (EF BB BF) treated as whitespace
+        if c == 239 && lx_at(src, i + 1) == 187 && lx_at(src, i + 2) == 191 {
+            i = i + 3
+            continue
+        }
+
+        // newline -> EOL (advances line)
         if c == c_nl() {
             toks[n] = mk_tok(TK_EOL(), i, 1, line)
             n = n + 1
             line = line + 1
+            i = i + 1
+            continue
+        }
+
+        // semicolon -> EOL (stays on current line)
+        if c == c_semi() {
+            toks[n] = mk_tok(TK_EOL(), i, 1, line)
+            n = n + 1
             i = i + 1
             continue
         }
@@ -308,14 +404,19 @@ fn tokenize(src: str, toks: [Tok], cap: i32) i32 {
                 }
                 i = i + 1
             }
-            i = i + 2
+            if i + 1 < len {
+                i = i + 2
+            } else {
+                i = len
+            }
             continue
         }
 
-        // identifier / keyword
-        if is_alpha(c) {
+        // identifier / keyword (ASCII or UTF-8 non-ASCII bytes)
+        if is_ident_start(c) {
             let start = i
-            loop i < len && is_alnum(lx_at(src, i)) {
+            i = i + 1
+            loop i < len && is_ident_follow(lx_at(src, i)) {
                 i = i + 1
             }
             let k = keyword_kind(src, start, i - start)
@@ -324,14 +425,49 @@ fn tokenize(src: str, toks: [Tok], cap: i32) i32 {
             continue
         }
 
-        // number (int / hex / float)
+        // leading-dot float literal: .5, .25d
+        if c == c_dot() && is_digit(lx_at(src, i + 1)) {
+            let start = i
+            i = i + 1
+            loop i < len && is_digit(lx_at(src, i)) {
+                i = i + 1
+            }
+            if lx_at(src, i) == 101 || lx_at(src, i) == 69 {
+                i = i + 1
+                if lx_at(src, i) == c_plus() || lx_at(src, i) == c_minus() {
+                    i = i + 1
+                }
+                loop i < len && is_digit(lx_at(src, i)) {
+                    i = i + 1
+                }
+            }
+            i = lx_scan_num_suffix(src, i, true)
+            toks[n] = mk_tok(TK_FLOAT(), start, i - start, line)
+            n = n + 1
+            continue
+        }
+
+        // number (int / hex / bin / oct / float)
         if is_digit(c) {
             let start = i
             let is_float = false
-            if c == c_0() && (lx_at(src, i + 1) == 120 || lx_at(src, i + 1) == 88) {
+            let next_c = lx_at(src, i + 1)
+            if c == c_0() && (next_c == 120 || next_c == 88) {
                 // hex literal 0x...
                 i = i + 2
                 loop i < len && is_hex(lx_at(src, i)) {
+                    i = i + 1
+                }
+            } else if c == c_0() && (next_c == 98 || next_c == 66) && is_bin(lx_at(src, i + 2)) {
+                // binary literal 0b0.../0b1... (bare `0b` stays i8 suffix)
+                i = i + 2
+                loop i < len && is_bin(lx_at(src, i)) {
+                    i = i + 1
+                }
+            } else if c == c_0() && (next_c == 111 || next_c == 79) {
+                // octal literal 0o...
+                i = i + 2
+                loop i < len && is_oct(lx_at(src, i)) {
                     i = i + 1
                 }
             } else {
@@ -357,34 +493,10 @@ fn tokenize(src: str, toks: [Tok], cap: i32) i32 {
                     }
                 }
             }
-            if is_float {
-                if lx_at(src, i) == 104 && lx_at(src, i + 1) == 98 && !is_alnum(lx_at(src, i + 2)) {
-                    i = i + 2
-                } else if (lx_at(src, i) == 100 || lx_at(src, i) == 104) && !is_alnum(lx_at(src, i + 1)) {
-                    i = i + 1
-                }
-            } else {
-                let tail = lx_at(src, i)
-                if (tail == 115 || tail == 98 || tail == 108) && !is_alnum(lx_at(src, i + 1)) {
-                    i = i + 1
-                } else if tail == 100 && !is_alnum(lx_at(src, i + 1)) {
-                    is_float = true
-                    i = i + 1
-                } else if tail == 104 && lx_at(src, i + 1) == 98 && !is_alnum(lx_at(src, i + 2)) {
-                    is_float = true
-                    i = i + 2
-                } else if tail == 104 && !is_alnum(lx_at(src, i + 1)) {
-                    is_float = true
-                    i = i + 1
-                } else if tail == 117 {
-                    let next = lx_at(src, i + 1)
-                    if (next == 115 || next == 98 || next == 108) && !is_alnum(lx_at(src, i + 2)) {
-                        i = i + 2
-                    } else if !is_alnum(next) {
-                        i = i + 1
-                    }
-                }
+            if !is_float && lx_suffix_is_float(src, i) {
+                is_float = true
             }
+            i = lx_scan_num_suffix(src, i, is_float)
             let nk = TK_INT()
             if is_float {
                 nk = TK_FLOAT()
@@ -398,19 +510,28 @@ fn tokenize(src: str, toks: [Tok], cap: i32) i32 {
         if c == c_squote() || c == c_dquote() || c == c_backtick() {
             let q = c
             let start = i
+            let start_line = line
             i = i + 1
             loop i < len && lx_at(src, i) != q {
-                if lx_at(src, i) == c_backslash() {
+                let sc = lx_at(src, i)
+                if sc == c_backslash() && i + 1 < len {
                     i = i + 1
+                    if lx_at(src, i) == c_nl() {
+                        line = line + 1
+                    }
+                } else if sc == c_nl() {
+                    line = line + 1
                 }
                 i = i + 1
             }
-            i = i + 1
+            if i < len {
+                i = i + 1
+            }
             let sk = TK_STR()
             if q == c_backtick() {
                 sk = TK_STR_FMT()
             }
-            toks[n] = mk_tok(sk, start, i - start, line)
+            toks[n] = mk_tok(sk, start, i - start, start_line)
             n = n + 1
             continue
         }
@@ -427,17 +548,16 @@ fn tokenize(src: str, toks: [Tok], cap: i32) i32 {
     return n
 }
 
-fn is_hex(c: i32) bool {
-    return is_digit(c) || (c >= c_a() && c <= 102) || (c >= c_A() && c <= 70)
-}
-
 // Length in bytes of the punctuation/operator token starting at i.
 fn punct_len(src: str, i: i32, len: i32) i32 {
     let c = lx_at(src, i)
     let d = lx_at(src, i + 1)
     let e = lx_at(src, i + 2)
-    // three char: === !==
-    if (c == c_eq() && d == c_eq() && e == c_eq()) || (c == c_bang() && d == c_eq() && e == c_eq()) {
+    // three char: === !== <<= >>=
+    if (c == c_eq() && d == c_eq() && e == c_eq()) ||
+        (c == c_bang() && d == c_eq() && e == c_eq()) ||
+        (c == c_lt() && d == c_lt() && e == c_eq()) ||
+        (c == c_gt() && d == c_gt() && e == c_eq()) {
         return 3
     }
     // two char ops
@@ -474,8 +594,13 @@ fn scan_punct(src: str, i: i32, len: i32) i32 {
     if c == c_lbracket() { return TK_LBRACKET() }
     if c == c_rbracket() { return TK_RBRACKET() }
     if c == c_tilde() { return TK_BIT_NOT() }
+    if c == c_question() { return TK_QUESTION() }
 
     if c == c_minus() && d == c_gt() { return TK_ARROW() }
+    if (c == c_lt() && d == c_lt() && e == c_eq()) ||
+        (c == c_gt() && d == c_gt() && e == c_eq()) {
+        return TK_ASSIGN_OP()
+    }
     if (c == c_plus() || c == c_minus()) && d == c_eq() { return TK_ASSIGN_OP() }
     if (c == c_star() || c == c_slash() || c == c_percent()) && d == c_eq() { return TK_ASSIGN_OP() }
     if c == c_amp() && d == c_eq() { return TK_ASSIGN_OP() }

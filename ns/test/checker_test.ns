@@ -1,0 +1,127 @@
+// ns/test/checker_test.ns
+// Unit tests for the self-hosted type checker (ns/checker.ns).
+use std
+use lexer
+use parser
+use checker
+use harness
+
+fn expect_ok(src: str, name: str) void {
+    let errs = check_source(src)
+    if errs != 0 {
+        let msg = tc_error_msg(0)
+        let ln = tc_error_line(0)
+        print(`    first error at line {ln}: `)
+        print(msg)
+        print("\n")
+    }
+    expect_eq(errs, 0, name)
+}
+
+fn expect_err(src: str, name: str) void {
+    let errs = check_source(src)
+    expect(errs > 0, name)
+}
+
+fn test_primitives_and_literals() void {
+    print("test_primitives_and_literals\n")
+    expect_ok("let a = 1\nlet b: i64 = 42\nlet c: f64 = 3.5\nlet d: f32 = -800.0\nlet u = 7u\nlet s = \"hi\"\nlet ok = true\n", "primitive literal adoption")
+    expect_ok("let x = 1 + 2 * 3\nlet y = (x as f64) + 1.5\nlet z = 1u << 3u\nlet m = 10 % 3\nlet b = ~1 & 3\n", "arithmetic/cast/bitwise")
+    expect_ok("let a = \"hi\" + \"!\"\nlet c = \"a\" < \"b\"\nlet e = a == \"hi!\"\n", "string ops")
+}
+
+fn test_structs_enums_unions() void {
+    print("test_structs_enums_unions\n")
+    expect_ok("struct pt { x: f32, y: f32 }\nstruct box { a: pt, b: pt }\nlet p = pt { x: 1.0, y: 2.0 }\nlet q = pt(3, 4.5)\nlet bx = box(p, pt { 0.0, 1.0 })\nlet v: f32 = bx.a.x + bx.b.y\n", "structs nested and constructors")
+    expect_ok("enum os_kind: u8 { unknown = 0, macos, linux = macos + 4, other }\nlet k = os_kind.macos\nlet raw: u8 = k\nlet back = raw as os_kind\n", "enum nominal and lowering")
+    expect_ok("type num = i32 | f32\ntype count = i32\nlet a: num = 1\nlet b: num = 2.5\nlet c: count = 7\n", "type alias and union")
+}
+
+fn test_lits_out_of_order() void {
+    print("test_lits_out_of_order\n")
+    expect_ok("lit c = a + b\nlit a = 40\nlit b: i32 = 2\nlet r: i32 = c\n", "out-of-order lit constants")
+    expect_ok("enum mode: u8 { off = 0, on = 1 }\nlit m = mode.on\nlit n: i64 = (40 + 2) as i64\nlit s = \"a\" + \"b\"\n", "enum/cast/str lits")
+}
+
+fn test_containers_and_refs() void {
+    print("test_containers_and_refs\n")
+    expect_ok("let a = [i32](8)\na[0] = 1\nlet n = a.len\nlet d = [str: i32](8)\nd[\"k\"] = 5\nlet ok = has(d, \"k\")\nlet rm = remove(d, \"k\")\nlet s = set[str](4)\nlet ins = insert(s, \"x\")\nlet hs = has(s, \"x\")\nlet rs = remove(s, \"x\")\n", "array dict set builtins")
+    expect_ok("let empty: [i32] = []\nlet xs = [1, 2, 3]\nlet ch: i32 = \"abc\"[0]\n", "empty array lit and str index")
+    expect_ok("let a = 1\nlet b = ref a\nb = 2\nlet h: ref i32 = nil\n", "ref bindings and nil")
+}
+
+fn test_fns_overloads_ops_blocks() void {
+    print("test_fns_overloads_ops_blocks\n")
+    expect_ok("fn tag(n: i32) i32 { return n + 1 }\nfn tag(n: f32) f32 { return n + 2.0 }\nfn pair(a: i32) i32 { return a }\nfn pair(a: i32, b: i32) i32 { return a + b }\nlet r1: i32 = tag(1)\nlet r2: f32 = tag(1.5)\nlet r3 = pair(1) + pair(2, 3)\n", "fn overloading")
+    expect_ok("struct vec { x: f32, y: f32 }\nfn ops(+)(l: vec, r: vec): vec { return vec(l.x + r.x, l.y + r.y) }\nlet s = vec(1.0, 2.0) + vec(3.0, 4.0)\nlet z: f32 = s.x\n", "operator overloading")
+    expect_ok("type op_fn = (i32, i32) -> i32\nlet add: op_fn = { a, b in return a + b }\nfn apply(a: i32, b: i32, f: op_fn) i32 { return f(a, b) }\nlet r = apply(1, 2, add)\nlet r2 = apply(3, 4) { x, y in return x * y }\n", "block expr and trailing block")
+}
+
+fn test_control_flow_and_iterators() void {
+    print("test_control_flow_and_iterators\n")
+    expect_ok("fn f(n: i32) i32 {\n let s = 0\n for i in 0 to n {\n  if i == 2 { continue }\n  if i == 5 { break }\n  s += i\n }\n loop s < 10 { s += 1 }\n do { s -= 1 } loop s > 0\n assert s == 0\n return s\n}\n", "for loop do..loop assert")
+    expect_ok("struct counter { i: i32, end: i32, value: i32 }\nfn next(it: counter) bool { if it.i >= it.end { return false } it.value = it.i; it.i += 1; return true }\nlet c = counter(0, 3, 0)\nlet sum = 0\nfor v in c { sum += v }\nfor ch in \"abc\" { sum += ch }\n", "iterator struct and string for")
+    expect_ok("let n = 7\nlet msg = `val={n + 1}`\nprint(\"hi {n}\\n\")\n", "format strings")
+}
+
+fn test_node_type_resolution() void {
+    print("test_node_type_resolution\n")
+    let src = "let x: i64 = 42\nlet y = x + 1\n"
+    let toks = [tok](src.len + 16)
+    let nodes = [node](src.len + 32)
+    let roots = [i32](8)
+    let rc = parse_source(src, toks, nodes, roots)
+    let errs = check_program(src, toks, nodes, roots, rc)
+    expect_eq(errs, 0, "node type check ok")
+    expect_eq(tc_node_type(nodes[roots[0]].b), TY_I64, "unsuffixed 42 adopts i64")
+    expect_eq(tc_node_type(nodes[roots[1]].b), TY_I64, "x + 1 is i64")
+}
+
+fn test_negative_errors() void {
+    print("test_negative_errors\n")
+    expect_err("let x = unknown_var\n", "undefined var")
+    expect_err("let x = unknown_fn(1)\n", "undefined fn")
+    expect_err("let x: no_such_type = 1\n", "undefined type")
+    expect_err("struct p { x: i32 }\nlet a = p(1)\nlet b = a.z\n", "unknown field")
+    expect_err("enum e { a = 0 }\nlet x = e.missing\n", "unknown enum member")
+    expect_err("let x: i32 = \"hi\"\n", "let type mismatch")
+    expect_err("let x = 1\nx = \"hi\"\n", "assign type mismatch")
+    expect_err("fn f(a: i32) i32 { return a }\nlet r = f(\"no\")\n", "call arg type mismatch")
+    expect_err("fn f(a: i32) i32 { return a }\nlet r = f(1, 2)\n", "call arg count mismatch")
+    expect_err("fn f() i32 { return \"no\" }\n", "return type mismatch")
+    expect_err("fn f() i32 { return }\n", "bare return in non-void fn")
+    expect_err("fn f() void { return 1 }\n", "value return in void fn")
+    expect_err("struct p { x: i32 }\nlet a = p { x: \"bad\" }\n", "struct field mismatch")
+    expect_err("let a = [1, \"two\"]\n", "array elem mismatch")
+    expect_err("let d = [str: i32](4)\nlet v = d[42]\n", "dict key mismatch")
+    expect_err("if 1 { let x = 0 }\n", "non-bool if condition")
+    expect_err("loop \"no\" { break }\n", "non-bool loop condition")
+    expect_err("assert 42\n", "non-bool assert condition")
+    expect_err("let r = 1\nlit c = r + 1\n", "lit runtime init rejected")
+    expect_err("lit c = 1\nc = 2\n", "lit reassignment rejected")
+    expect_err("enum a { x = 0 }\nenum b { y = 0 }\nlet v: a = b.y\n", "cross-enum rejected")
+    expect_err("enum a { x = 0 }\nlet v: a = 0\n", "int to enum rejected")
+    expect_err("enum a { x = 0, x = 1 }\n", "duplicate enum member name")
+    expect_err("enum a { x = 0, y = 0 }\n", "duplicate enum member value")
+    expect_err("enum a: u8 { x = 300 }\n", "enum value out of u8 range")
+    expect_err("let x = !42\n", "! on int rejected")
+    expect_err("let x = ~1.5\n", "~ on float rejected")
+    expect_err("let x = true & false\n", "& on bool rejected")
+    expect_err("let x = \"a\" - \"b\"\n", "- on str rejected")
+    expect_err("let x = 1.5 << 1\n", "<< on float rejected")
+    expect_err("break\n", "break outside loop")
+    expect_err("continue\n", "continue outside loop")
+}
+
+fn main() i32 {
+    print("== self-hosted checker tests ==\n")
+    test_primitives_and_literals()
+    test_structs_enums_unions()
+    test_lits_out_of_order()
+    test_containers_and_refs()
+    test_fns_overloads_ops_blocks()
+    test_control_flow_and_iterators()
+    test_node_type_resolution()
+    test_negative_errors()
+    return test_summary()
+}

@@ -1,0 +1,133 @@
+// ns/test/interp_test.ns
+// Unit, integration, and metacircular self-hosting tests for Stage 4 (interp.ns).
+use std
+use lexer
+use parser
+use checker
+use interp
+use harness
+
+fn run_ok(src: str, name: str) rt_val {
+    let v = run_source(src)
+    if !eval_ok() {
+        let ln = eval_error_line()
+        let msg = eval_error()
+        print(`    runtime/compile error at line {ln}: `)
+        print(msg)
+        print("\n")
+    }
+    expect(eval_ok(), name)
+    return v
+}
+
+fn test_arithmetic_and_casts() void {
+    print("test_arithmetic_and_casts\n")
+    let v = run_ok("fn main() i64 {\n let a = 1 + 2 * 3\n let b = (20 - 4) / 2 % 5\n let c = (1 << 4) | 3\n let d = c & ~2\n let e = (d ^ 1) >> 1\n return (a * 10 + b + e) as i64\n}\n", "arith/bitwise/shift/cast")
+    expect_i64(val_as_i64(v), 81l, "arith result == 81")
+
+    let v2 = run_ok("fn main() i32 {\n let b: u8 = 250ub\n let s: i8 = 200 as i8\n return (b as i32) + (s as i32)\n}\n", "u8/i8 wrapping cast")
+    expect_eq(val_as_i64(v2) as i32, 194, "250 + (-56) == 194")
+
+    let v3 = run_ok("fn main() f64 { return (3 as f64) / 2.0d + 0.25d }\n", "float arithmetic")
+    expect_f64_near(val_as_f64(v3), 1.75d, 0.0001d, "3/2 + 0.25 == 1.75")
+}
+
+fn test_short_circuit_and_lits() void {
+    print("test_short_circuit_and_lits\n")
+    let src = "let hits = 0\nfn bump() bool { hits += 1; return true }\nfn main() i32 {\n let arr = [10, 20, 30]\n let i = 5\n assert !(i < 3 && arr[i] == 10)\n assert i > 3 || arr[i] == 10\n let a = false && bump()\n let b = true || bump()\n assert !a && b && hits == 0\n let c = true && bump()\n let d = false || bump()\n assert c && d && hits == 2\n return hits\n}\n"
+    let v = run_ok(src, "short-circuit && and ||")
+    expect_eq(val_as_i64(v) as i32, 2, "bump called exactly twice")
+
+    let lit_src = "lit total = base + extra\nlit base = 40\nlit extra: i32 = 2\nfn main() i32 { return total }\n"
+    let lv = run_ok(lit_src, "out-of-order lit constants")
+    expect_eq(val_as_i64(lv) as i32, 42, "lit total == 42")
+}
+
+fn test_compound_assign_and_control_flow() void {
+    print("test_compound_assign_and_control_flow\n")
+    let src = "fn main() i32 {\n let x = 3\n x += 4\n x *= 2\n x -= 4\n x /= 2\n x %= 3\n let bits = 1\n bits <<= 4\n bits |= 3\n bits &= 17\n bits >>= 4\n bits ^= 5\n let sum = 0\n for i in 0 to 10 {\n  if i == 2 { continue }\n  if i == 6 { break }\n  sum += i\n }\n let n = 0\n loop n < 3 { n += 1 }\n do { n += 1 } loop n < 5\n let tag = 0\n if x == 9 { tag = 1 } else if x == 2 { tag = 2 } else { tag = 3 }\n return sum * 100 + bits * 10 + n + tag\n}\n"
+    let v = run_ok(src, "compound ops and control flow")
+    // x: 3+4=7, *2=14, -4=10, /2=5, %3=2 => tag=2
+    // bits: 1<<4=16, |3=19, &17=17, >>4=1, ^5=4
+    // sum: 0+1+3+4+5 = 13
+    // n: 5
+    expect_eq(val_as_i64(v) as i32, 1347, "13*100 + 4*10 + 5 + 2 == 1347")
+}
+
+fn test_recursion_overload_ops() void {
+    print("test_recursion_overload_ops\n")
+    let src = "fn fib(n: i32) i32 { if n <= 1 { return n } return fib(n - 1) + fib(n - 2) }\nfn fact(n: i32) i32 { if n <= 1 { return 1 } return n * fact(n - 1) }\nfn tag(n: i32) i32 { return n + 1 }\nfn tag(n: f32) f32 { return n + 2.0 }\nstruct pt { x: i32, y: i32 }\nfn ops(+)(a: pt, b: pt): pt { return pt(a.x + b.x, a.y + b.y) }\nfn main() i32 {\n let s = pt(1, 2) + pt(3, 4)\n assert tag(10) == 11\n assert tag(1.5) == 3.5\n return fib(10) + fact(6) + s.x + s.y\n}\n"
+    let v = run_ok(src, "recursion, overloading, ops(+)")
+    // 55 + 720 + 4 + 6 = 785
+    expect_eq(val_as_i64(v) as i32, 785, "fib(10)+fact(6)+s.x+s.y == 785")
+}
+
+fn test_structs_value_semantics_and_mutation() void {
+    print("test_structs_value_semantics_and_mutation\n")
+    let src = "struct inner { a: f32, b: f32 }\nstruct outer { pre: i32, mid: inner, post: i32 }\nfn tweak(o: outer) void { o.pre = 99; o.mid.a = 99.0 }\nfn main() i32 {\n let o = outer(1, inner(2.0, 3.0), 4)\n let c = o\n c.pre = 50\n c.mid.a = 50.0\n tweak(o)\n assert o.pre == 1 && o.mid.a == 2.0\n o.mid.a = 9.5\n o.post += 6\n assert o.mid.a == 9.5 && o.post == 10\n let pts = [inner](2)\n pts[0] = inner(1.0, 2.0)\n pts[1].a = 5.0\n assert pts[0].a == 1.0 && pts[1].a == 5.0\n return o.post + (pts[1].a as i32)\n}\n"
+    let v = run_ok(src, "struct value copy and nested mutation")
+    expect_eq(val_as_i64(v) as i32, 15, "o.post + pts[1].a == 15")
+}
+
+fn test_enums_strings_and_fmt() void {
+    print("test_enums_strings_and_fmt\n")
+    let src = "enum os_platform: u8 { unknown = 0, macos, linux = 5 }\nstruct pt { x: i32, y: i32 }\nfn to_str(p: pt) str { return `({p.x},{p.y})` }\nfn main() void {\n let k = os_platform.macos\n let u = 9ub as os_platform\n let p = pt(3, 4)\n print(`{k}|{u}|{p}|{substr(\"hello\", 1, 3)}|\\{raw}\\n`)\n print(\"n={1 + 2}\\n\")\n}\n"
+    run_ok(src, "enums, to_str, format strings, print")
+    expect_str(eval_output(), "os_platform.macos|os_platform(9)|(3,4)|ell|{raw}\nn=3\n", "captured print output")
+}
+
+fn test_containers_and_iterators() void {
+    print("test_containers_and_iterators\n")
+    let src = "struct counter { i: i32, end: i32, value: i32 }\nfn next(it: counter) bool { if it.i >= it.end { return false } it.value = it.i; it.i += 1; return true }\nfn fill(a: [i32]) void { a[0] = 7 }\nfn main() i32 {\n let a = [i32](3)\n fill(a)\n assert a[0] == 7\n let m = [1, 2, 3]\n for v in m { v = v * 2 }\n assert m[0] == 2 && m[1] == 4 && m[2] == 6\n let d = [str: i32](8)\n d[\"amy\"] = 32\n d[\"bob\"] = 41\n assert has(d, \"amy\") && d.len == 2\n assert remove(d, \"amy\") && !has(d, \"amy\") && d.len == 1\n d[\"amy\"] = 33\n let dsum = 0\n for k in d { dsum += d[k] }\n let s = set[i32](4)\n assert insert(s, 10) && !insert(s, 10) && insert(s, 20)\n assert remove(s, 10) && s.len == 1 && has(s, 20)\n let ssum = 0\n for x in s { ssum += x }\n let bsum = 0\n for ch in \"ab\" { bsum += ch }\n let c = counter(1, 4, 0)\n let csum = 0\n for v in c { csum += v }\n return a[0] + m[2] + dsum + ssum + bsum + csum\n}\n"
+    let v = run_ok(src, "array/dict/set/str/iterator loops")
+    // 7 + 6 + (33+41=74) + 20 + (97+98=195) + (1+2+3=6) = 308
+    expect_eq(val_as_i64(v) as i32, 308, "combined container/iter sum == 308")
+}
+
+fn test_refs_and_closures() void {
+    print("test_refs_and_closures\n")
+    let src = "type op_fn = (i32, i32) -> i32\nfn apply(a: i32, b: i32, f: op_fn) i32 { return f(a, b) }\nfn inc_ref(x: ref i32) void { x += 5 }\nfn make_adder(k: i32) (i32) -> i32 {\n return { x in return x + k }\n}\nfn main() i32 {\n let a = 1\n let b = ref a\n b = 10\n assert a == 10\n inc_ref(ref a)\n assert a == 15\n let c = 20\n b = ref c\n b = 25\n assert a == 15 && c == 25\n let add: op_fn = { x, y in return x + y }\n let r1 = apply(3, 4, add)\n let r2 = apply(3, 4) { x, y in return x * y }\n let plus7 = make_adder(7)\n let r3 = plus7(5)\n return a + c + r1 + r2 + r3\n}\n"
+    let v = run_ok(src, "refs, rebinding, closures, trailing block")
+    // 15 + 25 + 7 + 12 + 12 = 71
+    expect_eq(val_as_i64(v) as i32, 71, "refs and closures sum == 71")
+}
+
+fn test_runtime_and_compile_errors() void {
+    print("test_runtime_and_compile_errors\n")
+    run_source("fn main() i32 { return 10 / 0 }\n")
+    expect(!eval_ok(), "division by zero fails cleanly")
+    run_source("fn main() i32 { let a = [1, 2]; return a[5] }\n")
+    expect(!eval_ok(), "array oob fails cleanly")
+    run_source("fn main() void { assert 1 == 2 }\n")
+    expect(!eval_ok(), "failed assert fails cleanly")
+    run_source("fn main() i32 { let d = [str: i32](4); return d[\"nope\"] }\n")
+    expect(!eval_ok(), "missing dict key fails cleanly")
+    run_source("let x: i32 = \"bad\"\n")
+    expect(!eval_ok(), "type error stops execution")
+}
+
+fn test_self_hosting_metacircular() void {
+    print("test_self_hosting_metacircular\n")
+    // Run a mini lexer + arithmetic expression evaluator written in Nano Script
+    // INSIDE our Stage 4 tree-walking interpreter!
+    let inner = "struct mtok { kind: i32, val: i32 }\nfn lex_expr(s: str, out: [mtok]) i32 {\n let n = 0\n let i = 0\n loop i < s.len {\n  let c = s[i]\n  if c == 32 { i += 1; continue }\n  if c >= 48 && c <= 57 {\n   let acc = 0\n   loop i < s.len && s[i] >= 48 && s[i] <= 57 {\n    acc = acc * 10 + (s[i] - 48)\n    i += 1\n   }\n   out[n] = mtok(1, acc)\n   n += 1\n   continue\n  }\n  out[n] = mtok(2, c)\n  n += 1\n  i += 1\n }\n return n\n}\nfn eval_expr(toks: [mtok], n: i32) i32 {\n let acc = toks[0].val\n let i = 1\n loop i < n {\n  let op = toks[i].val\n  let rhs = toks[i + 1].val\n  if op == 43 { acc += rhs } else if op == 45 { acc -= rhs } else if op == 42 { acc *= rhs }\n  i += 2\n }\n return acc\n}\nfn main() i32 {\n let src = \"12 + 30 * 2 - 4\"\n let toks = [mtok](16)\n let n = lex_expr(src, toks)\n let res = eval_expr(toks, n)\n print(`toks={n},res={res}`)\n return res\n}\n"
+    let v = run_ok(inner, "metacircular mini lexer+evaluator")
+    // (((12 + 30) * 2) - 4) = 80, 7 tokens
+    expect_eq(val_as_i64(v) as i32, 80, "metacircular result == 80")
+    expect_str(eval_output(), "toks=7,res=80", "metacircular output")
+}
+
+fn main() i32 {
+    print("== self-hosted interpreter tests ==\n")
+    test_arithmetic_and_casts()
+    test_short_circuit_and_lits()
+    test_compound_assign_and_control_flow()
+    test_recursion_overload_ops()
+    test_structs_value_semantics_and_mutation()
+    test_enums_strings_and_fmt()
+    test_containers_and_iterators()
+    test_refs_and_closures()
+    test_runtime_and_compile_errors()
+    test_self_hosting_metacircular()
+    return test_summary()
+}
