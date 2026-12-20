@@ -1,0 +1,77 @@
+// Physical 4 KiB page frame allocator backed by a u64 bitmap.
+
+lit PMM_MAX_PAGES: i32 = 16384 // up to 64 MiB
+
+let g_pmm_base: u64 = 0ul
+let g_pmm_total: i32 = 0
+let g_pmm_used: i32 = 0
+let g_pmm_bitmap = [u64](256) // 256 * 64 = 16384 pages
+
+fn mm_init() {
+    let ram_size = hal_ram_size()
+    let ram_end = RAM_BASE + ram_size
+    g_pmm_base = PMM_BASE
+    if ram_end <= g_pmm_base {
+        g_pmm_total = 0
+        g_pmm_used = 0
+        return
+    }
+    let pages = ((ram_end - g_pmm_base) / PAGE_SIZE) as i32
+    if pages > PMM_MAX_PAGES { pages = PMM_MAX_PAGES }
+    g_pmm_total = pages
+    g_pmm_used = 0
+    for i in 0 to 256 {
+        g_pmm_bitmap[i] = 0ul
+    }
+}
+
+fn mm_alloc_page() u64 {
+    let daif = hal_irq_save()
+    for i in 0 to g_pmm_total {
+        let word = i / 64
+        let bit = (i % 64) as u64
+        let mask = 1ul << bit
+        if (g_pmm_bitmap[word] & mask) == 0ul {
+            g_pmm_bitmap[word] = g_pmm_bitmap[word] | mask
+            g_pmm_used = g_pmm_used + 1
+            hal_irq_restore(daif)
+            return g_pmm_base + (i as u64) * PAGE_SIZE
+        }
+    }
+    hal_irq_restore(daif)
+    return 0ul
+}
+
+fn mm_zero_page(pa: u64) {
+    if pa == 0ul { return }
+    let off = 0ul
+    loop off < PAGE_SIZE {
+        hal_mem_write64(pa + off, 0ul)
+        off = off + 8ul
+    }
+}
+
+fn mm_alloc_zero_page() u64 {
+    let pa = mm_alloc_page()
+    if pa != 0ul { mm_zero_page(pa) }
+    return pa
+}
+
+fn mm_free_page(pa: u64) {
+    if pa < g_pmm_base { return }
+    let idx = ((pa - g_pmm_base) / PAGE_SIZE) as i32
+    if idx < 0 || idx >= g_pmm_total { return }
+    let daif = hal_irq_save()
+    let word = idx / 64
+    let bit = (idx % 64) as u64
+    let mask = 1ul << bit
+    if (g_pmm_bitmap[word] & mask) != 0ul {
+        g_pmm_bitmap[word] = g_pmm_bitmap[word] & ~mask
+        g_pmm_used = g_pmm_used - 1
+    }
+    hal_irq_restore(daif)
+}
+
+fn mm_total_pages() i32 { return g_pmm_total }
+fn mm_used_pages() i32 { return g_pmm_used }
+fn mm_free_pages() i32 { return g_pmm_total - g_pmm_used }

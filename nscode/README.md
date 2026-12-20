@@ -6,6 +6,8 @@ tools:
 - **`ns_cap/`** — capture calibrated iPhone frames, train a Gaussian scene on the Mac, and open the result on the phone. See [ns_cap/README.md](ns_cap/README.md).
 - **`ns_lens/`** — a perspective treemap code atlas with distance LOD, bounded
   source streaming and a focused editor. See `ns_lens/README.md`.
+- **`ns_os/`** — a bare-metal AArch64 operating system written in Nano Script
+  with a macOS Hypervisor.framework VMM. See [ns_os/README.md](ns_os/README.md).
 - **`ns_profiler/`** — the native timeline viewer for `bin/ns.profile` reports
   and live profile streams (`ns profiler`, `ns profiler --live`).
 - **`ns_tex/`** — the texture cooker used by `ns cook` and `ns patch`; it reads

@@ -1,0 +1,75 @@
+use std
+use os
+
+fn os_parse_i32(s: str, fallback: i32) i32 {
+    if s.len == 0 { return fallback }
+    let acc = 0
+    for i in 0 to s.len {
+        let ch = s[i]
+        if ch < 48 || ch > 57 { return fallback }
+        acc = acc * 10 + (ch - 48)
+    }
+    return acc
+}
+
+fn os_print_usage() {
+    print("ns_os - bare-metal AArch64 OS in Nano Script (macOS HVF)\n")
+    print("usage:\n")
+    print("  ns run nscode/ns_os -- --build\n")
+    print("  ns run nscode/ns_os -- --demo\n")
+    print("  ns run nscode/ns_os -- --cmd \"uname\\nhalt\\n\" [--timeout <ms>]\n")
+    print("  ./nscode/ns_os/ns_os   (interactive serial console; Ctrl-A x to quit)\n")
+}
+
+fn main() {
+    let root = os_find_root()
+    let argc = os_parse_i32(os_env("NS_ARGC"), 0)
+    let build_only = false
+    let cmd_script = ""
+    let has_cmd = false
+    let timeout_ms = 10000
+
+    let i = 0
+    loop i < argc {
+        let arg = os_env(`NS_ARG{i}`)
+        if arg == "--help" || arg == "-h" {
+            os_print_usage()
+            return
+        } else if arg == "--build" {
+            build_only = true
+        } else if arg == "--demo" {
+            has_cmd = false
+        } else if arg == "--cmd" && i + 1 < argc {
+            i = i + 1
+            cmd_script = os_env(`NS_ARG{i}`)
+            has_cmd = true
+        } else if arg == "--timeout" && i + 1 < argc {
+            i = i + 1
+            timeout_ms = os_parse_i32(os_env(`NS_ARG{i}`), 10000)
+        }
+        i = i + 1
+    }
+
+    if !os_build(root) {
+        assert false
+        return
+    }
+    if build_only {
+        print(`[ns_os] built {root}/bin/kernel.bin and {root}/bin/ns_hvf\n`)
+        return
+    }
+
+    if !has_cmd {
+        cmd_script = "uname\narch\nmem\nmmu\nblk\nls\nrun hello\nrun fib\nsched\nps\nrun fault\necho kernel_survived\nhalt\n"
+    }
+
+    let rc = os_exec_vm(root, cmd_script, timeout_ms)
+    print(os_run_output())
+    if rc != 0 {
+        print(`[ns_os] VM exited with code {rc}\n`)
+        assert false
+    }
+    if !has_cmd {
+        print("\n[ns_os] for interactive serial console run: ./nscode/ns_os/ns_os\n")
+    }
+}

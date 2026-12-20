@@ -1,0 +1,74 @@
+// NSBLK MMIO block device driver (256 x 512-byte sectors).
+
+lit NSBLK_MAGIC_VAL: u64 = 0x4e53424bul // "NSBK"
+lit NSBLK_REG_MAGIC: u64 = 0x00ul
+lit NSBLK_REG_COUNT: u64 = 0x04ul
+lit NSBLK_REG_SECTOR: u64 = 0x08ul
+lit NSBLK_REG_STATUS: u64 = 0x0cul
+lit NSBLK_REG_CMD: u64 = 0x10ul
+lit NSBLK_DATA_OFF: u64 = 0x100ul
+lit NSBLK_SECTOR_SIZE: i32 = 512
+
+lit NSBLK_CMD_READ: u64 = 1ul
+lit NSBLK_CMD_WRITE: u64 = 2ul
+
+let g_blk_present = false
+let g_blk_sectors: u64 = 0ul
+
+fn blk_init() {
+    let magic = hal_mmio_read32(NSBLK_BASE + NSBLK_REG_MAGIC)
+    if magic == NSBLK_MAGIC_VAL {
+        g_blk_present = true
+        g_blk_sectors = hal_mmio_read32(NSBLK_BASE + NSBLK_REG_COUNT)
+    } else {
+        g_blk_present = false
+        g_blk_sectors = 0ul
+    }
+}
+
+fn blk_present() bool { return g_blk_present }
+fn blk_sector_count() u64 { return g_blk_sectors }
+
+fn blk_write_sector(sector: u64, data: [u8]) bool {
+    if !g_blk_present || sector >= g_blk_sectors { return false }
+    hal_mmio_write32(NSBLK_BASE + NSBLK_REG_SECTOR, sector)
+    let limit = data.len
+    if limit > NSBLK_SECTOR_SIZE { limit = NSBLK_SECTOR_SIZE }
+    for i in 0 to limit {
+        hal_mmio_write8(NSBLK_BASE + NSBLK_DATA_OFF + (i as u64), data[i] as u64)
+    }
+    for i in limit to NSBLK_SECTOR_SIZE {
+        hal_mmio_write8(NSBLK_BASE + NSBLK_DATA_OFF + (i as u64), 0ul)
+    }
+    hal_mmio_write32(NSBLK_BASE + NSBLK_REG_CMD, NSBLK_CMD_WRITE)
+    return hal_mmio_read32(NSBLK_BASE + NSBLK_REG_STATUS) == 0ul
+}
+
+fn blk_read_sector(sector: u64, data: [u8]) bool {
+    if !g_blk_present || sector >= g_blk_sectors { return false }
+    hal_mmio_write32(NSBLK_BASE + NSBLK_REG_SECTOR, sector)
+    hal_mmio_write32(NSBLK_BASE + NSBLK_REG_CMD, NSBLK_CMD_READ)
+    if hal_mmio_read32(NSBLK_BASE + NSBLK_REG_STATUS) != 0ul { return false }
+    let limit = data.len
+    if limit > NSBLK_SECTOR_SIZE { limit = NSBLK_SECTOR_SIZE }
+    for i in 0 to limit {
+        data[i] = (hal_mmio_read8(NSBLK_BASE + NSBLK_DATA_OFF + (i as u64)) & 0xfful) as u8
+    }
+    return true
+}
+
+fn blk_self_test() bool {
+    if !g_blk_present { return false }
+    let tx = [u8](512)
+    let rx = [u8](512)
+    for i in 0 to 512 {
+        tx[i] = ((i * 37 + 0x5a) & 255) as u8
+        rx[i] = 0 as u8
+    }
+    if !blk_write_sector(1ul, tx) { return false }
+    if !blk_read_sector(1ul, rx) { return false }
+    for i in 0 to 512 {
+        if rx[i] != tx[i] { return false }
+    }
+    return true
+}

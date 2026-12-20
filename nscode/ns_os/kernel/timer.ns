@@ -1,0 +1,42 @@
+// ARM Generic Virtual Timer driver (100 Hz tick).
+
+lit TIMER_HZ: u64 = 100ul
+
+let g_timer_freq: u64 = 0ul
+let g_timer_interval: u64 = 0ul
+let g_timer_ticks: u64 = 0ul
+let g_timer_boot_cnt: u64 = 0ul
+
+fn timer_init() {
+    g_timer_freq = hal_read_cntfrq()
+    if g_timer_freq == 0ul { g_timer_freq = 24000000ul }
+    g_timer_interval = g_timer_freq / TIMER_HZ
+    if g_timer_interval == 0ul { g_timer_interval = 240000ul }
+    g_timer_ticks = 0ul
+    g_timer_boot_cnt = hal_read_cntvct()
+    gic_enable_irq(IRQ_VTIMER)
+    hal_write_cntv_tval(g_timer_interval)
+    hal_write_cntv_ctl(1ul)
+}
+
+fn timer_on_irq() {
+    g_timer_ticks = g_timer_ticks + 1ul
+    hal_write_cntv_tval(g_timer_interval)
+}
+
+fn timer_ticks() u64 {
+    return g_timer_ticks
+}
+
+fn timer_freq() u64 {
+    return g_timer_freq
+}
+
+fn timer_uptime_ms() u64 {
+    let freq = g_timer_freq
+    if freq == 0ul { return 0ul }
+    let now = hal_read_cntvct()
+    if now <= g_timer_boot_cnt { return 0ul }
+    let delta = now - g_timer_boot_cnt
+    return (delta * 1000ul) / freq
+}

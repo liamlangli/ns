@@ -1,0 +1,198 @@
+// Interactive serial shell for ns_os.
+
+fn shell_help() {
+    print("Commands:\n")
+    print("  help               show this help\n")
+    print("  uname              kernel identity and hardware status\n")
+    print("  arch               AArch64 CPU / system register info\n")
+    print("  uptime             timer ticks and uptime in ms\n")
+    print("  mem                physical page allocator and kernel heap stats\n")
+    print("  mmu [va_hex]       test hardware AT S1E1R translation\n")
+    print("  ps                 list EL0 tasks\n")
+    print("  ls                 list files in ramfs\n")
+    print("  cat <path>         print file contents\n")
+    print("  write <path> <txt> create/overwrite a file\n")
+    print("  rm <path>          remove a file\n")
+    print("  blk                run NSBLK MMIO block device round-trip test\n")
+    print("  run <name>         spawn and execute EL0 program (hello|fib|fault)\n")
+    print("  sched              run two concurrent EL0 workers\n")
+    print("  echo <text>        echo text back to UART\n")
+    print("  reboot             PSCI_SYSTEM_RESET\n")
+    print("  halt               PSCI_SYSTEM_OFF\n")
+}
+
+fn shell_cmd_uname() {
+    let mmu_str = "OFF"
+    if mmu_is_enabled() { mmu_str = "ON" }
+    let psci = hal_psci_version()
+    let psci_maj = (psci >> 16ul) & 0xfffful
+    let psci_min = psci & 0xfffful
+    print(`ns_os 0.1.0 aarch64 EL={hal_current_el()} MMU={mmu_str} PSCI={psci_maj}.{psci_min} ticks={timer_ticks()}\n`)
+}
+
+fn shell_cmd_arch() {
+    print(`arch=aarch64 EL={hal_current_el()} MIDR={fmt_hex64(hal_read_midr())} MPIDR={fmt_hex64(hal_read_mpidr())}\n`)
+    print(`SCTLR={fmt_hex64(hal_read_sctlr())} TCR={fmt_hex64(hal_read_tcr())} TTBR0={fmt_hex64(hal_read_ttbr0())}\n`)
+    print(`VBAR={fmt_hex64(hal_read_vbar())} CNTFRQ={timer_freq()} Hz RAM={hal_ram_size() / 1048576ul} MiB\n`)
+}
+
+fn shell_cmd_mem() {
+    print(`pmm: total={mm_total_pages()} used={mm_used_pages()} free={mm_free_pages()} pages (4 KiB)\n`)
+    print(`kheap: used={hal_kheap_used()} floor={hal_kheap_floor()} cap={hal_kheap_cap()} bytes\n`)
+}
+
+fn shell_cmd_mmu(arg: str) {
+    let state = "OFF"
+    if mmu_is_enabled() { state = "ON" }
+    print(`mmu={state} TTBR0={fmt_hex64(hal_read_ttbr0())}\n`)
+    if arg.len > 0 {
+        mmu_report_va(str_parse_u64(arg))
+        return
+    }
+    mmu_report_va(RAM_BASE)
+    mmu_report_va(UART0_BASE)
+    mmu_report_va(GUARD_VA)
+}
+
+fn shell_cmd_run(arg: str) {
+    if arg == "hello" {
+        task_spawn("hello", PROG_HELLO)
+        task_run_all()
+        return
+    }
+    if arg == "fib" {
+        task_spawn("fib", PROG_FIB)
+        task_run_all()
+        return
+    }
+    if arg == "fault" {
+        task_spawn("fault", PROG_FAULT)
+        task_run_all()
+        return
+    }
+    print(`unknown program: {arg} (try hello, fib, fault)\n`)
+}
+
+fn shell_cmd_sched() {
+    task_spawn("worker_a", PROG_WORKER_A)
+    task_spawn("worker_b", PROG_WORKER_B)
+    task_run_all()
+    print("[sched] all workers finished\n")
+}
+
+fn shell_dispatch(line: str) {
+    let trimmed = str_trim(line)
+    if trimmed.len == 0 { return }
+    let cmd = str_first_word(trimmed)
+    let rest = str_rest_words(trimmed)
+
+    if cmd == "help" {
+        shell_help()
+        return
+    }
+    if cmd == "uname" {
+        shell_cmd_uname()
+        return
+    }
+    if cmd == "arch" {
+        shell_cmd_arch()
+        return
+    }
+    if cmd == "uptime" {
+        print(`uptime={timer_uptime_ms()} ms ticks={timer_ticks()} freq={timer_freq()} Hz\n`)
+        return
+    }
+    if cmd == "mem" {
+        shell_cmd_mem()
+        return
+    }
+    if cmd == "mmu" {
+        shell_cmd_mmu(rest)
+        return
+    }
+    if cmd == "ps" {
+        task_print_ps()
+        return
+    }
+    if cmd == "ls" {
+        fs_list()
+        return
+    }
+    if cmd == "cat" {
+        if !fs_exists(rest) {
+            print(`cat: not found: {rest}\n`)
+            return
+        }
+        let body = fs_read(rest)
+        print(body)
+        if body.len == 0 || body[body.len - 1] != 10 {
+            print("\n")
+        }
+        return
+    }
+    if cmd == "write" {
+        let path = str_first_word(rest)
+        let body = str_rest_words(rest)
+        if path.len == 0 {
+            print("usage: write <path> <text>\n")
+            return
+        }
+        if fs_write(path, body) {
+            print(`wrote {body.len} bytes to {path}\n`)
+        } else {
+            print("write failed: ramfs full\n")
+        }
+        return
+    }
+    if cmd == "rm" {
+        if fs_remove(rest) {
+            print(`removed {rest}\n`)
+        } else {
+            print(`rm: not found: {rest}\n`)
+        }
+        return
+    }
+    if cmd == "blk" {
+        if !blk_present() {
+            print("blk: NSBLK device not present\n")
+            return
+        }
+        if blk_self_test() {
+            print(`blk: PASS ({blk_sector_count()} sectors x 512B)\n`)
+        } else {
+            print("blk: FAIL\n")
+        }
+        return
+    }
+    if cmd == "run" {
+        shell_cmd_run(rest)
+        return
+    }
+    if cmd == "sched" {
+        shell_cmd_sched()
+        return
+    }
+    if cmd == "echo" {
+        print(`{rest}\n`)
+        return
+    }
+    if cmd == "reboot" {
+        print("[ns_os] rebooting...\n")
+        hal_reboot()
+        return
+    }
+    if cmd == "halt" || cmd == "poweroff" || cmd == "exit" {
+        print("[ns_os] powering off...\n")
+        hal_poweroff()
+        return
+    }
+    print(`unknown command: {cmd} (type 'help')\n`)
+}
+
+fn shell_run() {
+    loop true {
+        print("ns_os> ")
+        let line = uart_readline()
+        shell_dispatch(line)
+    }
+}

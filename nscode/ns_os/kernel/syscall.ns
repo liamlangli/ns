@@ -1,0 +1,104 @@
+// Exception handlers (EL0 SVC syscalls, EL0 fault isolation, GIC IRQs).
+
+lit EC_SVC64: u64 = 0x15ul
+lit EC_IABT_LOW: u64 = 0x20ul
+lit EC_IABT_CUR: u64 = 0x21ul
+lit EC_DABT_LOW: u64 = 0x24ul
+lit EC_DABT_CUR: u64 = 0x25ul
+
+fn syscall_write(buf_va: u64, length: u64) u64 {
+    let n = length
+    if n > 256ul { n = 256ul }
+    let written = 0ul
+    loop written < n {
+        let pa = mmu_user_va_to_pa(buf_va + written)
+        if pa == 0ul { break }
+        let ch = hal_mem_read8(pa) & 0xfful
+        uart_putc(ch as u8)
+        written = written + 1ul
+    }
+    return written
+}
+
+fn kernel_sync_handler(esr: u64, far: u64, elr: u64, spsr: u64, frame_ptr: u64) u64 {
+    let ec = (esr >> 26ul) & 0x3ful
+    let from_el0 = (spsr & 0xful) == 0ul
+
+    if from_el0 && ec == EC_SVC64 {
+        let num = hal_mem_read64(frame_ptr + TF_X8)
+        let a0 = hal_mem_read64(frame_ptr + TF_X0)
+        let a1 = hal_mem_read64(frame_ptr + TF_X1)
+        if num == (SYS_WRITE as u64) {
+            let n = syscall_write(a0, a1)
+            hal_mem_write64(frame_ptr + TF_X0, n)
+            return 0ul
+        }
+        if num == (SYS_EXIT as u64) {
+            task_finish_and_switch(frame_ptr, TASK_EXITED, a0)
+            return 0ul
+        }
+        if num == (SYS_YIELD as u64) {
+            task_yield_switch(frame_ptr)
+            return 0ul
+        }
+        if num == (SYS_GETPID as u64) {
+            hal_mem_write64(frame_ptr + TF_X0, task_current_pid())
+            return 0ul
+        }
+        if num == (SYS_UPTIME_MS as u64) {
+            hal_mem_write64(frame_ptr + TF_X0, timer_uptime_ms())
+            return 0ul
+        }
+        if num == (SYS_PUT_U64 as u64) {
+            print(`{a0}`)
+            hal_mem_write64(frame_ptr + TF_X0, 0ul)
+            return 0ul
+        }
+        hal_mem_write64(frame_ptr + TF_X0, 0xfffffffffffffffful)
+        return 0ul
+    }
+
+    if from_el0 && (ec == EC_DABT_LOW || ec == EC_IABT_LOW || ec == EC_DABT_CUR || ec == EC_IABT_CUR) {
+        print(`[fault] pid={task_current_pid()} name={task_current_name()} ec={fmt_hex64(ec)} far={fmt_hex64(far)} elr={fmt_hex64(elr)}\n`)
+        task_finish_and_switch(frame_ptr, TASK_FAULTED, ec)
+        return 0ul
+    }
+
+    print(`\n[panic] sync exception ec={fmt_hex64(ec)} esr={fmt_hex64(esr)} far={fmt_hex64(far)} elr={fmt_hex64(elr)} spsr={fmt_hex64(spsr)}\n`)
+    hal_exit_status(2ul)
+    return 0ul
+}
+
+fn kernel_irq_handler(frame_ptr: u64) u64 {
+    let irq = gic_ack()
+    if irq >= 1020u { return 0ul }
+    let spsr = hal_mem_read64(frame_ptr + TF_SPSR)
+    let from_el0 = (spsr & 0xful) == 0ul
+
+    if irq == IRQ_VTIMER {
+        timer_on_irq()
+        if from_el0 {
+            task_tick_current()
+        }
+        // Always EOI before switching so HVF unmasks the virtual timer.
+        gic_eoi(irq)
+        if from_el0 && g_cur_task >= 0 && task_has_other_ready(g_cur_task) {
+            task_yield_switch(frame_ptr)
+        }
+        return 0ul
+    }
+
+    if irq == IRQ_UART0 {
+        uart_on_irq()
+        gic_eoi(irq)
+        return 0ul
+    }
+
+    gic_eoi(irq)
+    return 0ul
+}
+
+fn kernel_unhandled_exception(kind: u64, esr: u64, far: u64, elr: u64) {
+    print(`\n[panic] unhandled vector={kind} esr={fmt_hex64(esr)} far={fmt_hex64(far)} elr={fmt_hex64(elr)}\n`)
+    hal_exit_status(3ul)
+}

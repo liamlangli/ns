@@ -1,0 +1,41 @@
+// GICv2 Distributor and CPU Interface driver.
+
+lit GICD_CTLR: u64 = 0x000ul
+lit GICD_ISENABLER0: u64 = 0x100ul
+lit GICD_ISENABLER1: u64 = 0x104ul
+lit GICD_IPRIORITYR: u64 = 0x400ul
+lit GICD_ITARGETSR: u64 = 0x800ul
+
+lit GICC_CTLR: u64 = 0x000ul
+lit GICC_PMR: u64 = 0x004ul
+lit GICC_IAR: u64 = 0x00cul
+lit GICC_EOIR: u64 = 0x010ul
+
+fn gic_init() {
+    hal_mmio_write32(GICD_BASE + GICD_CTLR, 0ul)
+    hal_mmio_write32(GICC_BASE + GICC_CTLR, 0ul)
+    hal_mmio_write32(GICC_BASE + GICC_PMR, 0xfful)
+    hal_mmio_write32(GICD_BASE + GICD_CTLR, 1ul)
+    hal_mmio_write32(GICC_BASE + GICC_CTLR, 1ul)
+}
+
+fn gic_enable_irq(irq: u32) {
+    let idx = irq as u64
+    if irq < 32u {
+        hal_mmio_write32(GICD_BASE + GICD_ISENABLER0, 1ul << idx)
+    } else if irq < 64u {
+        hal_mmio_write32(GICD_BASE + GICD_ISENABLER1, 1ul << (idx - 32ul))
+    }
+    hal_mmio_write8(GICD_BASE + GICD_IPRIORITYR + idx, 0x80ul)
+    if irq >= 32u {
+        hal_mmio_write8(GICD_BASE + GICD_ITARGETSR + idx, 1ul)
+    }
+}
+
+fn gic_ack() u32 {
+    return (hal_mmio_read32(GICC_BASE + GICC_IAR) & 0x3fful) as u32
+}
+
+fn gic_eoi(irq: u32) {
+    hal_mmio_write32(GICC_BASE + GICC_EOIR, irq as u64)
+}

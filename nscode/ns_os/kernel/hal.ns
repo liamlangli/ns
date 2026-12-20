@@ -1,0 +1,85 @@
+use std
+
+// Board memory map (QEMU virt compatible).
+lit BOOT_MAGIC_NSOS: u64 = 0x4e534f53ul
+lit RAM_BASE: u64 = 0x40000000ul
+lit KHEAP_BASE: u64 = 0x40200000ul
+lit PT_POOL_BASE: u64 = 0x40a00000ul
+lit PT_POOL_END: u64 = 0x40c00000ul
+lit PMM_BASE: u64 = 0x40c00000ul
+
+lit GICD_BASE: u64 = 0x08000000ul
+lit GICC_BASE: u64 = 0x08010000ul
+lit UART0_BASE: u64 = 0x09000000ul
+lit NSBLK_BASE: u64 = 0x0a000000ul
+
+lit GUARD_VA: u64 = 0x44000000ul
+lit USER_CODE_VA: u64 = 0x00400000ul
+lit USER_STACK_VA: u64 = 0x00402000ul
+lit USER_STACK_TOP_VA: u64 = 0x00403000ul
+lit PAGE_SIZE: u64 = 4096ul
+
+lit IRQ_VTIMER: u32 = 27u
+lit IRQ_UART0: u32 = 33u
+
+// Trap frame layout (matches boot.S, 272 bytes).
+lit TF_X0: u64 = 0ul
+lit TF_X1: u64 = 8ul
+lit TF_X8: u64 = 64ul
+lit TF_SP_EL0: u64 = 248ul
+lit TF_ELR: u64 = 256ul
+lit TF_SPSR: u64 = 264ul
+lit TF_SIZE: u64 = 272ul
+
+// Assembly HAL declarations (kernel/arch/hal.S + kernel/rt/ns_krt.c).
+ref fn hal_mmio_read32(addr: u64) u64
+ref fn hal_mmio_write32(addr: u64, val: u64)
+ref fn hal_mmio_read8(addr: u64) u64
+ref fn hal_mmio_write8(addr: u64, val: u64)
+
+ref fn hal_mem_read64(addr: u64) u64
+ref fn hal_mem_write64(addr: u64, val: u64)
+ref fn hal_mem_read32(addr: u64) u64
+ref fn hal_mem_write32(addr: u64, val: u64)
+ref fn hal_mem_read8(addr: u64) u64
+ref fn hal_mem_write8(addr: u64, val: u64)
+
+ref fn hal_current_el() u64
+ref fn hal_read_midr() u64
+ref fn hal_read_mpidr() u64
+ref fn hal_read_mmfr0() u64
+ref fn hal_read_sctlr() u64
+ref fn hal_read_tcr() u64
+ref fn hal_read_ttbr0() u64
+ref fn hal_read_vbar() u64
+ref fn hal_read_daif() u64
+ref fn hal_read_cntfrq() u64
+ref fn hal_read_cntvct() u64
+ref fn hal_write_cntv_tval(val: u64)
+ref fn hal_write_cntv_ctl(val: u64)
+ref fn hal_read_cntv_ctl() u64
+
+ref fn hal_irq_enable()
+ref fn hal_irq_disable()
+ref fn hal_irq_save() u64
+ref fn hal_irq_restore(daif: u64)
+ref fn hal_wfi()
+
+ref fn hal_psci_version() u64
+ref fn hal_poweroff()
+ref fn hal_reboot()
+ref fn hal_exit_status(code: u64)
+
+ref fn hal_mmu_enable(ttbr0: u64, tcr: u64, mair: u64)
+ref fn hal_tlbi_all()
+ref fn hal_flush_icache_range(addr: u64, size: u64)
+ref fn hal_at_s1e1r(va: u64) u64
+
+ref fn hal_enter_user(ctx_buf: u64, frame_ptr: u64) u64
+ref fn hal_return_to_kernel()
+
+ref fn hal_boot_magic() u64
+ref fn hal_ram_size() u64
+ref fn hal_kheap_used() u64
+ref fn hal_kheap_floor() u64
+ref fn hal_kheap_cap() u64

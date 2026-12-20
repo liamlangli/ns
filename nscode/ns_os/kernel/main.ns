@@ -1,0 +1,40 @@
+// Bare-metal AArch64 Nano Script kernel entry point.
+
+fn main() {
+    uart_init()
+    print("\n")
+    print("========================================\n")
+    print("  ns_os 0.1.0 - AArch64 Bare-Metal OS\n")
+    print("  written in Nano Script (EL1 + EL0)\n")
+    print("========================================\n")
+    let magic = hal_boot_magic()
+    let ram_mb = hal_ram_size() / 1048576ul
+    print(`[boot] magic={fmt_hex64(magic)} ram={ram_mb} MiB EL={hal_current_el()}\n`)
+
+    gic_init()
+    gic_enable_irq(IRQ_UART0)
+    print("[init] GICv2 + PL011 UART0 IRQ ready\n")
+
+    mm_init()
+    print(`[init] PMM ready ({mm_total_pages()} pages)\n`)
+
+    mmu_init()
+    print(`[init] MMU enabled (4 KiB Stage-1, TTBR0={fmt_hex64(hal_read_ttbr0())})\n`)
+
+    timer_init()
+    hal_irq_enable()
+    print(`[init] VTimer 100 Hz enabled (freq={timer_freq()} Hz)\n`)
+
+    blk_init()
+    if blk_present() {
+        print(`[init] NSBLK ready ({blk_sector_count()} sectors)\n`)
+    }
+
+    fs_init()
+    print(`[init] RamFS ready ({fs_count()} files)\n`)
+
+    task_init()
+    print("[init] EL0 task scheduler ready\n")
+
+    shell_run()
+}

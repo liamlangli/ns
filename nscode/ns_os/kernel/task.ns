@@ -1,0 +1,221 @@
+// EL0 task table, trap-frame switching, and round-robin scheduler.
+
+lit TASK_MAX: i32 = 8
+
+lit TASK_FREE: i32 = 0
+lit TASK_READY: i32 = 1
+lit TASK_RUNNING: i32 = 2
+lit TASK_EXITED: i32 = 3
+lit TASK_FAULTED: i32 = 4
+
+let g_task_state = [i32](8)
+let g_task_pid = [u64](8)
+let g_task_name = [str](8)
+let g_task_code_pa = [u64](8)
+let g_task_stack_pa = [u64](8)
+let g_task_ticks = [u64](8)
+let g_task_exit = [u64](8)
+
+let g_next_pid: u64 = 1ul
+let g_cur_task = -1
+let g_task_frames_pa: u64 = 0ul
+let g_kctx_pa: u64 = 0ul
+
+fn task_init() {
+    g_task_frames_pa = mm_alloc_zero_page()
+    g_kctx_pa = mm_alloc_zero_page()
+    g_cur_task = -1
+    g_next_pid = 1ul
+    for i in 0 to TASK_MAX {
+        g_task_state[i] = TASK_FREE
+        g_task_pid[i] = 0ul
+        g_task_name[i] = ""
+        g_task_code_pa[i] = 0ul
+        g_task_stack_pa[i] = 0ul
+        g_task_ticks[i] = 0ul
+        g_task_exit[i] = 0ul
+    }
+}
+
+fn task_frame_addr(idx: i32) u64 {
+    return g_task_frames_pa + (idx as u64) * TF_SIZE
+}
+
+fn task_copy_frame(dst: u64, src: u64) {
+    let off = 0ul
+    loop off < TF_SIZE {
+        hal_mem_write64(dst + off, hal_mem_read64(src + off))
+        off = off + 8ul
+    }
+}
+
+fn task_zero_frame(dst: u64) {
+    let off = 0ul
+    loop off < TF_SIZE {
+        hal_mem_write64(dst + off, 0ul)
+        off = off + 8ul
+    }
+}
+
+fn task_state_str(st: i32) str {
+    if st == TASK_READY { return "READY" }
+    if st == TASK_RUNNING { return "RUNNING" }
+    if st == TASK_EXITED { return "EXITED" }
+    if st == TASK_FAULTED { return "FAULTED" }
+    return "FREE"
+}
+
+fn task_alloc_slot() i32 {
+    for i in 0 to TASK_MAX {
+        if g_task_state[i] == TASK_FREE { return i }
+    }
+    // Reclaim oldest exited/faulted slot when table is full.
+    for i in 0 to TASK_MAX {
+        if g_task_state[i] == TASK_EXITED || g_task_state[i] == TASK_FAULTED {
+            if g_task_code_pa[i] != 0ul { mm_free_page(g_task_code_pa[i]) }
+            if g_task_stack_pa[i] != 0ul { mm_free_page(g_task_stack_pa[i]) }
+            g_task_code_pa[i] = 0ul
+            g_task_stack_pa[i] = 0ul
+            return i
+        }
+    }
+    return -1
+}
+
+fn task_spawn(name: str, prog_kind: i32) i32 {
+    let slot = task_alloc_slot()
+    if slot < 0 {
+        print("[task] table full\n")
+        return -1
+    }
+    let code_pa = mm_alloc_zero_page()
+    let stack_pa = mm_alloc_zero_page()
+    if code_pa == 0ul || stack_pa == 0ul {
+        if code_pa != 0ul { mm_free_page(code_pa) }
+        if stack_pa != 0ul { mm_free_page(stack_pa) }
+        print("[task] out of physical memory\n")
+        return -1
+    }
+    if !prog_build(prog_kind, code_pa) {
+        mm_free_page(code_pa)
+        mm_free_page(stack_pa)
+        return -1
+    }
+    let frame = task_frame_addr(slot)
+    task_zero_frame(frame)
+    hal_mem_write64(frame + TF_ELR, USER_CODE_VA)
+    hal_mem_write64(frame + TF_SP_EL0, USER_STACK_TOP_VA)
+    // SPSR = 0 => EL0t, DAIF unmasked so timer/UART IRQs fire in user mode.
+    hal_mem_write64(frame + TF_SPSR, 0ul)
+
+    g_task_state[slot] = TASK_READY
+    g_task_pid[slot] = g_next_pid
+    g_next_pid = g_next_pid + 1ul
+    g_task_name[slot] = name
+    g_task_code_pa[slot] = code_pa
+    g_task_stack_pa[slot] = stack_pa
+    g_task_ticks[slot] = 0ul
+    g_task_exit[slot] = 0ul
+    return slot
+}
+
+fn task_map_user(idx: i32) {
+    mmu_map_user_page(USER_CODE_VA, g_task_code_pa[idx], false, true)
+    mmu_map_user_page(USER_STACK_VA, g_task_stack_pa[idx], true, false)
+}
+
+fn task_unmap_user() {
+    mmu_unmap_user_page(USER_CODE_VA)
+    mmu_unmap_user_page(USER_STACK_VA)
+}
+
+fn task_find_next_ready(from: i32) i32 {
+    for off in 1 to (TASK_MAX + 1) {
+        let idx = (from + off) % TASK_MAX
+        if g_task_state[idx] == TASK_READY { return idx }
+    }
+    return -1
+}
+
+fn task_has_other_ready(cur: i32) bool {
+    for off in 1 to TASK_MAX {
+        let idx = (cur + off) % TASK_MAX
+        if g_task_state[idx] == TASK_READY { return true }
+    }
+    return false
+}
+
+fn task_run_all() {
+    let first = task_find_next_ready(-1)
+    if first < 0 { return }
+    let daif = hal_irq_save()
+    g_cur_task = first
+    g_task_state[first] = TASK_RUNNING
+    task_map_user(first)
+    hal_enter_user(g_kctx_pa, task_frame_addr(first))
+    // Control returns here via hal_return_to_kernel() once all tasks finish.
+    hal_irq_restore(daif)
+    hal_irq_enable()
+}
+
+fn task_finish_and_switch(frame_ptr: u64, new_state: i32, exit_code: u64) {
+    let cur = g_cur_task
+    if cur >= 0 {
+        g_task_state[cur] = new_state
+        g_task_exit[cur] = exit_code
+    }
+    let next = task_find_next_ready(cur)
+    if next < 0 {
+        task_unmap_user()
+        g_cur_task = -1
+        hal_return_to_kernel()
+        return
+    }
+    g_cur_task = next
+    g_task_state[next] = TASK_RUNNING
+    task_map_user(next)
+    task_copy_frame(frame_ptr, task_frame_addr(next))
+}
+
+fn task_yield_switch(frame_ptr: u64) {
+    let cur = g_cur_task
+    if cur < 0 { return }
+    let next = task_find_next_ready(cur)
+    if next < 0 { return }
+    task_copy_frame(task_frame_addr(cur), frame_ptr)
+    g_task_state[cur] = TASK_READY
+    g_cur_task = next
+    g_task_state[next] = TASK_RUNNING
+    task_map_user(next)
+    task_copy_frame(frame_ptr, task_frame_addr(next))
+}
+
+fn task_current_pid() u64 {
+    if g_cur_task < 0 { return 0ul }
+    return g_task_pid[g_cur_task]
+}
+
+fn task_current_name() str {
+    if g_cur_task < 0 { return "" }
+    return g_task_name[g_cur_task]
+}
+
+fn task_tick_current() {
+    if g_cur_task >= 0 {
+        g_task_ticks[g_cur_task] = g_task_ticks[g_cur_task] + 1ul
+    }
+}
+
+fn task_print_ps() {
+    print("  PID  STATE    TICKS  EXIT  NAME\n")
+    let any_found = false
+    for i in 0 to TASK_MAX {
+        if g_task_state[i] != TASK_FREE {
+            any_found = true
+            print(`  {g_task_pid[i]}    {task_state_str(g_task_state[i])}  {g_task_ticks[i]}      {g_task_exit[i]}     {g_task_name[i]}\n`)
+        }
+    }
+    if !any_found {
+        print("  (no tasks)\n")
+    }
+}

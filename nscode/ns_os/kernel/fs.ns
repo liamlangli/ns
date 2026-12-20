@@ -1,0 +1,79 @@
+// In-memory RamFS seeded with basic system files.
+
+lit FS_MAX_FILES: i32 = 32
+
+let g_fs_used = [i32](32)
+let g_fs_path = [str](32)
+let g_fs_data = [str](32)
+
+fn fs_init() {
+    for i in 0 to FS_MAX_FILES {
+        g_fs_used[i] = 0
+        g_fs_path[i] = ""
+        g_fs_data[i] = ""
+    }
+    fs_write("/etc/motd", "Welcome to ns_os (bare-metal AArch64 in Nano Script)\n")
+    fs_write("/etc/version", "ns_os 0.1.0 (aarch64, EL1+EL0, HVF/virt)\n")
+    fs_write("/etc/arch", "arm64 / ARMv8-A / 4KiB Stage-1 MMU / GICv2 / PL011\n")
+    fs_write("/README.txt", "Type 'help' for shell commands.\n")
+}
+
+fn fs_find(path: str) i32 {
+    for i in 0 to FS_MAX_FILES {
+        if g_fs_used[i] != 0 && g_fs_path[i] == path { return i }
+    }
+    return -1
+}
+
+fn fs_write(path: str, content: str) bool {
+    if path.len == 0 { return false }
+    let idx = fs_find(path)
+    if idx >= 0 {
+        g_fs_data[idx] = content
+        return true
+    }
+    for i in 0 to FS_MAX_FILES {
+        if g_fs_used[i] == 0 {
+            g_fs_used[i] = 1
+            g_fs_path[i] = path
+            g_fs_data[i] = content
+            return true
+        }
+    }
+    return false
+}
+
+fn fs_read(path: str) str {
+    let idx = fs_find(path)
+    if idx < 0 { return "" }
+    return g_fs_data[idx]
+}
+
+fn fs_exists(path: str) bool {
+    return fs_find(path) >= 0
+}
+
+fn fs_remove(path: str) bool {
+    let idx = fs_find(path)
+    if idx < 0 { return false }
+    g_fs_used[idx] = 0
+    g_fs_path[idx] = ""
+    g_fs_data[idx] = ""
+    return true
+}
+
+fn fs_count() i32 {
+    let n = 0
+    for i in 0 to FS_MAX_FILES {
+        if g_fs_used[i] != 0 { n = n + 1 }
+    }
+    return n
+}
+
+fn fs_list() {
+    for i in 0 to FS_MAX_FILES {
+        if g_fs_used[i] != 0 {
+            print(`  {g_fs_path[i]} ({g_fs_data[i].len} bytes)\n`)
+        }
+    }
+}

@@ -1,0 +1,40 @@
+#!/bin/sh
+# Launcher for ns_os: builds the bare-metal AArch64 kernel and runs it on HVF.
+set -eu
+
+launcher_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+if [ -f "$launcher_dir/ns.mod" ]; then
+    NS_OS_ROOT=$launcher_dir
+elif [ -f "$launcher_dir/../nscode/ns_os/ns.mod" ]; then
+    NS_OS_ROOT=$(CDPATH= cd -- "$launcher_dir/../nscode/ns_os" && pwd -P)
+else
+    NS_OS_ROOT=$(CDPATH= cd -- "$launcher_dir/../share/nscode/ns_os" && pwd -P)
+fi
+
+if [ -n "${NS_EXECUTABLE:-}" ]; then
+    NS_BIN=$NS_EXECUTABLE
+elif [ -x "$NS_OS_ROOT/../../bin/ns" ]; then
+    NS_BIN="$NS_OS_ROOT/../../bin/ns"
+elif [ -x "$launcher_dir/ns" ]; then
+    NS_BIN="$launcher_dir/ns"
+else
+    NS_BIN=$(command -v ns)
+fi
+
+case "${1:-}" in
+    --help|-h)
+        echo 'Usage: ns_os [--build | --test | --cmd <script> | --timeout <ms> | --mem <mb>]'
+        echo 'Build the bare-metal AArch64 Nano Script kernel and run it under macOS HVF.'
+        echo 'With no --cmd, attaches directly to the interactive serial console (Ctrl-A x to quit).'
+        exit 0
+        ;;
+    --build)
+        exec "$NS_BIN" run "$NS_OS_ROOT" --build
+        ;;
+    --test)
+        exec "$NS_BIN" test "$NS_OS_ROOT"
+        ;;
+esac
+
+"$NS_BIN" run "$NS_OS_ROOT" --build
+exec "$NS_OS_ROOT/bin/ns_hvf" "$NS_OS_ROOT/bin/kernel.bin" "$@"

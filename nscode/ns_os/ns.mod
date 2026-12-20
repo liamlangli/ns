@@ -1,0 +1,7 @@
+schema = "ns.mod/v2"
+name = "ns_os"
+version = "0.1.0"
+type = "cli"
+description = "Bare-metal AArch64 operating system written in Nano Script with a macOS Hypervisor.framework VMM."
+source = "src"
+entry = "main.ns"

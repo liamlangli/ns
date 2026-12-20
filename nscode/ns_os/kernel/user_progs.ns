@@ -1,0 +1,226 @@
+// In-kernel AArch64 machine code emitter producing real EL0 user programs.
+
+lit PROG_HELLO: i32 = 1
+lit PROG_FIB: i32 = 2
+lit PROG_FAULT: i32 = 3
+lit PROG_WORKER_A: i32 = 4
+lit PROG_WORKER_B: i32 = 5
+
+lit SYS_WRITE: u32 = 1u
+lit SYS_EXIT: u32 = 2u
+lit SYS_YIELD: u32 = 3u
+lit SYS_GETPID: u32 = 4u
+lit SYS_UPTIME_MS: u32 = 5u
+lit SYS_PUT_U64: u32 = 6u
+
+lit COND_EQ: u32 = 0u
+lit COND_NE: u32 = 1u
+lit COND_GE: u32 = 10u
+lit COND_LT: u32 = 11u
+
+let g_asm_base: u64 = 0ul
+let g_asm_len: i32 = 0
+let g_data_off: u64 = 0x200ul
+
+fn asm_begin(code_pa: u64) {
+    mm_zero_page(code_pa)
+    g_asm_base = code_pa
+    g_asm_len = 0
+    g_data_off = 0x200ul
+}
+
+fn asm_emit(inst: u32) {
+    hal_mem_write32(g_asm_base + (g_asm_len as u64) * 4ul, inst as u64)
+    g_asm_len = g_asm_len + 1
+}
+
+fn asm_patch(idx: i32, inst: u32) {
+    hal_mem_write32(g_asm_base + (idx as u64) * 4ul, inst as u64)
+}
+
+fn asm_data_str(s: str) u64 {
+    let start = g_data_off
+    for i in 0 to s.len {
+        hal_mem_write8(g_asm_base + g_data_off, s[i] as u64)
+        g_data_off = g_data_off + 1ul
+    }
+    return start
+}
+
+fn asm_movz(rd: u32, imm16: u32, hw: u32) {
+    asm_emit(0xd2800000u | (hw << 21u) | ((imm16 & 0xffffu) << 5u) | (rd & 31u))
+}
+
+fn asm_movk(rd: u32, imm16: u32, hw: u32) {
+    asm_emit(0xf2800000u | (hw << 21u) | ((imm16 & 0xffffu) << 5u) | (rd & 31u))
+}
+
+fn asm_mov_reg(rd: u32, rm: u32) {
+    asm_emit(0xaa0003e0u | ((rm & 31u) << 16u) | (rd & 31u))
+}
+
+fn asm_add_imm(rd: u32, rn: u32, imm12: u32) {
+    asm_emit(0x91000000u | ((imm12 & 0xfffu) << 10u) | ((rn & 31u) << 5u) | (rd & 31u))
+}
+
+fn asm_sub_imm(rd: u32, rn: u32, imm12: u32) {
+    asm_emit(0xd1000000u | ((imm12 & 0xfffu) << 10u) | ((rn & 31u) << 5u) | (rd & 31u))
+}
+
+fn asm_add_reg(rd: u32, rn: u32, rm: u32) {
+    asm_emit(0x8b000000u | ((rm & 31u) << 16u) | ((rn & 31u) << 5u) | (rd & 31u))
+}
+
+fn asm_cmp_imm(rn: u32, imm12: u32) {
+    asm_emit(0xf100001fu | ((imm12 & 0xfffu) << 10u) | ((rn & 31u) << 5u))
+}
+
+fn asm_cmp_reg(rn: u32, rm: u32) {
+    asm_emit(0xeb00001fu | ((rm & 31u) << 16u) | ((rn & 31u) << 5u))
+}
+
+fn asm_ldr_x(rt: u32, rn: u32) {
+    asm_emit(0xf9400000u | ((rn & 31u) << 5u) | (rt & 31u))
+}
+
+fn asm_svc() {
+    asm_emit(0xd4000001u)
+}
+
+fn asm_adr(rd: u32, target_off: u64) {
+    let pc_off = (g_asm_len as i64) * 4l
+    let delta = (target_off as i64) - pc_off
+    let d32 = delta as u32
+    let immlo = d32 & 3u
+    let immhi = (d32 >> 2u) & 0x7ffffu
+    asm_emit(0x10000000u | (immlo << 29u) | (immhi << 5u) | (rd & 31u))
+}
+
+fn asm_b_rel(delta_words: i32) {
+    let imm26 = (delta_words as u32) & 0x3ffffffu
+    asm_emit(0x14000000u | imm26)
+}
+
+fn asm_b_cond_enc(cond: u32, delta_words: i32) u32 {
+    let imm19 = (delta_words as u32) & 0x7ffffu
+    return 0x54000000u | (imm19 << 5u) | (cond & 15u)
+}
+
+fn asm_sys_write(msg: str) {
+    let off = asm_data_str(msg)
+    asm_adr(0u, off)
+    asm_movz(1u, msg.len as u32, 0u)
+    asm_movz(8u, SYS_WRITE, 0u)
+    asm_svc()
+}
+
+fn asm_sys_put_u64(src_reg: u32) {
+    asm_mov_reg(0u, src_reg)
+    asm_movz(8u, SYS_PUT_U64, 0u)
+    asm_svc()
+}
+
+fn asm_sys_exit(code: u32) {
+    asm_movz(0u, code, 0u)
+    asm_movz(8u, SYS_EXIT, 0u)
+    asm_svc()
+}
+
+fn build_prog_hello(code_pa: u64) {
+    asm_begin(code_pa)
+    asm_movz(8u, SYS_GETPID, 0u)
+    asm_svc()
+    asm_mov_reg(19u, 0u)
+    asm_sys_write("hello from EL0 AArch64! pid=")
+    asm_sys_put_u64(19u)
+    asm_sys_write("\n")
+    asm_sys_exit(0u)
+    hal_flush_icache_range(code_pa, PAGE_SIZE)
+}
+
+fn build_prog_fib(code_pa: u64) {
+    asm_begin(code_pa)
+    // x19 = a (0), x20 = b (1), x21 = n (20), x22 = i (0)
+    asm_movz(19u, 0u, 0u)
+    asm_movz(20u, 1u, 0u)
+    asm_movz(21u, 20u, 0u)
+    asm_movz(22u, 0u, 0u)
+    let loop_top = g_asm_len
+    asm_cmp_reg(22u, 21u)
+    let br_done = g_asm_len
+    asm_emit(0xd503201fu) // placeholder nop
+    asm_add_reg(23u, 19u, 20u)
+    asm_mov_reg(19u, 20u)
+    asm_mov_reg(20u, 23u)
+    asm_add_imm(22u, 22u, 1u)
+    asm_b_rel(loop_top - g_asm_len)
+    let done = g_asm_len
+    asm_patch(br_done, asm_b_cond_enc(COND_GE, done - br_done))
+    asm_sys_write("el0 fib(20) = ")
+    asm_sys_put_u64(19u)
+    asm_sys_write("\n")
+    asm_sys_exit(0u)
+    hal_flush_icache_range(code_pa, PAGE_SIZE)
+}
+
+fn build_prog_fault(code_pa: u64) {
+    asm_begin(code_pa)
+    // Deliberately dereference unmapped EL0 address 0x1000.
+    asm_movz(0u, 0x1000u, 0u)
+    asm_ldr_x(1u, 0u)
+    asm_sys_exit(99u)
+    hal_flush_icache_range(code_pa, PAGE_SIZE)
+}
+
+fn build_prog_worker(code_pa: u64, label: str) {
+    asm_begin(code_pa)
+    asm_movz(8u, SYS_GETPID, 0u)
+    asm_svc()
+    asm_mov_reg(21u, 0u)
+    asm_movz(19u, 0u, 0u) // step
+    asm_movz(20u, 3u, 0u) // limit
+    let loop_top = g_asm_len
+    asm_sys_write(label)
+    asm_sys_put_u64(21u)
+    asm_sys_write(" step=")
+    asm_sys_put_u64(19u)
+    asm_sys_write("\n")
+    asm_movz(8u, SYS_YIELD, 0u)
+    asm_svc()
+    // Short busy loop (2,000,000 iterations) to allow timer IRQ preemption.
+    asm_movz(22u, 0x8480u, 0u)
+    asm_movk(22u, 0x001eu, 1u)
+    let spin_top = g_asm_len
+    asm_sub_imm(22u, 22u, 1u)
+    asm_cmp_imm(22u, 0u)
+    asm_emit(asm_b_cond_enc(COND_NE, spin_top - g_asm_len))
+    asm_add_imm(19u, 19u, 1u)
+    asm_cmp_reg(19u, 20u)
+    asm_emit(asm_b_cond_enc(COND_LT, loop_top - g_asm_len))
+    asm_sys_exit(0u)
+    hal_flush_icache_range(code_pa, PAGE_SIZE)
+}
+
+fn prog_build(kind: i32, code_pa: u64) bool {
+    if kind == PROG_HELLO {
+        build_prog_hello(code_pa)
+        return true
+    }
+    if kind == PROG_FIB {
+        build_prog_fib(code_pa)
+        return true
+    }
+    if kind == PROG_FAULT {
+        build_prog_fault(code_pa)
+        return true
+    }
+    if kind == PROG_WORKER_A {
+        build_prog_worker(code_pa, "[worker A] pid=")
+        return true
+    }
+    if kind == PROG_WORKER_B {
+        build_prog_worker(code_pa, "[worker B] pid=")
+        return true
+    }
+    return false
+}

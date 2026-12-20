@@ -1,0 +1,108 @@
+use std
+use os
+
+fn os_count_occurrences(hay: str, needle: str) i32 {
+    if needle.len == 0 || hay.len < needle.len { return 0 }
+    let count = 0
+    let i = 0
+    let limit = hay.len - needle.len + 1
+    loop i < limit {
+        let ok = true
+        for j in 0 to needle.len {
+            if hay[i + j] != needle[j] {
+                ok = false
+                break
+            }
+        }
+        if ok {
+            count = count + 1
+            i = i + needle.len
+        } else {
+            i = i + 1
+        }
+    }
+    return count
+}
+
+fn test_boot_and_timer(root: str) {
+    let rc = os_exec_vm(root, "uname\narch\nuptime\nhalt\n", 8000)
+    let out = os_run_output()
+    assert rc == 0
+    assert os_str_contains(out, "ns_os 0.1.0 - AArch64 Bare-Metal OS")
+    assert os_str_contains(out, "aarch64 EL=1 MMU=ON PSCI=1.0")
+    assert os_str_contains(out, "arch=aarch64 EL=1")
+    assert os_str_contains(out, "ticks=")
+    assert os_str_contains(out, "powering off")
+    print("  ok   boot, arch, MMU=ON, PSCI=1.0, timer IRQ\n")
+}
+
+fn test_pmm_and_mmu(root: str) {
+    let rc = os_exec_vm(root, "mem\nmmu\nhalt\n", 8000)
+    let out = os_run_output()
+    assert rc == 0
+    assert os_str_contains(out, "pmm: total=")
+    assert os_str_contains(out, "kheap: used=")
+    assert os_str_contains(out, "0x0000000040000000 -> 0x0000000040000000 (valid)")
+    assert os_str_contains(out, "0x0000000009000000 -> 0x0000000009000000 (valid)")
+    assert os_str_contains(out, "0x0000000044000000 -> FAULT")
+    print("  ok   PMM stats and hardware AT S1E1R MMU translation\n")
+}
+
+fn test_vfs_and_blk(root: str) {
+    let script = "ls\ncat /etc/version\nwrite /tmp/note hello_ns_os\ncat /tmp/note\nrm /tmp/note\nblk\nhalt\n"
+    let rc = os_exec_vm(root, script, 8000)
+    let out = os_run_output()
+    assert rc == 0
+    assert os_str_contains(out, "/etc/motd")
+    assert os_str_contains(out, "ns_os 0.1.0 (aarch64, EL1+EL0, HVF/virt)")
+    assert os_str_contains(out, "wrote 11 bytes to /tmp/note")
+    assert os_str_contains(out, "hello_ns_os")
+    assert os_str_contains(out, "removed /tmp/note")
+    assert os_str_contains(out, "blk: PASS (256 sectors x 512B)")
+    print("  ok   RamFS CRUD and NSBLK MMIO sector round-trip\n")
+}
+
+fn test_el0_and_sched(root: str) {
+    let rc = os_exec_vm(root, "run hello\nrun fib\nsched\nps\nhalt\n", 10000)
+    let out = os_run_output()
+    assert rc == 0
+    assert os_str_contains(out, "hello from EL0 AArch64! pid=1")
+    assert os_str_contains(out, "el0 fib(20) = 6765")
+    assert os_str_contains(out, "[worker A]")
+    assert os_str_contains(out, "[worker B]")
+    assert os_str_contains(out, "[sched] all workers finished")
+    assert os_str_contains(out, "EXITED")
+    print("  ok   EL0 user mode, SVC #0 syscalls, fib(20)=6765, scheduler\n")
+}
+
+fn test_el0_fault_isolation(root: str) {
+    let rc = os_exec_vm(root, "run fault\necho still_alive\nps\nhalt\n", 8000)
+    let out = os_run_output()
+    assert rc == 0
+    assert os_str_contains(out, "[fault]")
+    assert os_str_contains(out, "far=0x0000000000001000")
+    assert os_str_contains(out, "FAULTED")
+    assert os_str_contains(out, "still_alive")
+    print("  ok   EL0 hardware Data Abort isolated and kernel survived\n")
+}
+
+fn test_psci_reboot(root: str) {
+    let rc = os_exec_vm(root, "reboot\nuname\nhalt\n", 10000)
+    let out = os_run_output()
+    assert rc == 0
+    assert os_count_occurrences(out, "ns_os 0.1.0 - AArch64 Bare-Metal OS") == 2
+    print("  ok   PSCI_SYSTEM_RESET cold reboot preserves RX stream\n")
+}
+
+fn main() {
+    let root = os_find_root()
+    print("== ns_os bare-metal AArch64 HVF tests ==\n")
+    assert os_build(root)
+    test_boot_and_timer(root)
+    test_pmm_and_mmu(root)
+    test_vfs_and_blk(root)
+    test_el0_and_sched(root)
+    test_el0_fault_isolation(root)
+    test_psci_reboot(root)
+    print("ALL 6 TESTS PASSED\n")
+}

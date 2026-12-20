@@ -1,0 +1,121 @@
+// String and hex formatting utilities for bare-metal kernel.
+
+lit HEX_DIGITS = "0123456789abcdef"
+
+fn fmt_hex_nibble(n: u64) str {
+    let idx = (n & 15ul) as i32
+    return substr(HEX_DIGITS, idx, 1)
+}
+
+fn fmt_hex32(v: u32) str {
+    let out = "0x"
+    let val = v as u64
+    let shift = 28ul
+    loop true {
+        out = out + fmt_hex_nibble(val >> shift)
+        if shift == 0ul { break }
+        shift = shift - 4ul
+    }
+    return out
+}
+
+fn fmt_hex64(v: u64) str {
+    let out = "0x"
+    let shift = 60ul
+    loop true {
+        out = out + fmt_hex_nibble(v >> shift)
+        if shift == 0ul { break }
+        shift = shift - 4ul
+    }
+    return out
+}
+
+fn byte_is_space(b: i32) bool {
+    return b == 32 || b == 9 || b == 13 || b == 10
+}
+
+fn str_trim(s: str) str {
+    let n = s.len
+    let start = 0
+    loop start < n && byte_is_space(s[start]) {
+        start = start + 1
+    }
+    let end = n
+    loop end > start && byte_is_space(s[end - 1]) {
+        end = end - 1
+    }
+    return substr(s, start, end - start)
+}
+
+fn str_starts_with(s: str, prefix: str) bool {
+    if s.len < prefix.len { return false }
+    for i in 0 to prefix.len {
+        if s[i] != prefix[i] { return false }
+    }
+    return true
+}
+
+fn str_first_word(s: str) str {
+    let t = str_trim(s)
+    let i = 0
+    loop i < t.len && !byte_is_space(t[i]) {
+        i = i + 1
+    }
+    return substr(t, 0, i)
+}
+
+fn str_rest_words(s: str) str {
+    let t = str_trim(s)
+    let i = 0
+    loop i < t.len && !byte_is_space(t[i]) {
+        i = i + 1
+    }
+    loop i < t.len && byte_is_space(t[i]) {
+        i = i + 1
+    }
+    if i >= t.len { return "" }
+    return substr(t, i, t.len - i)
+}
+
+fn str_parse_u64(s: str) u64 {
+    let t = str_trim(s)
+    if t.len == 0 { return 0ul }
+    let hex = false
+    let i = 0
+    if t.len >= 2 && t[0] == 48 && (t[1] == 120 || t[1] == 88) {
+        hex = true
+        i = 2
+    }
+    let acc = 0ul
+    loop i < t.len {
+        let ch = t[i]
+        let d = -1
+        if ch >= 48 && ch <= 57 {
+            d = ch - 48
+        } else if hex && ch >= 97 && ch <= 102 {
+            d = 10 + (ch - 97)
+        } else if hex && ch >= 65 && ch <= 70 {
+            d = 10 + (ch - 65)
+        } else {
+            break
+        }
+        if hex {
+            acc = (acc << 4ul) | (d as u64)
+        } else {
+            acc = acc * 10ul + (d as u64)
+        }
+        i = i + 1
+    }
+    return acc
+}
+
+fn byte_to_str(b: u8) str {
+    let c = b as i32
+    if c >= 32 && c <= 126 {
+        let ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+        return substr(ascii, c - 32, 1)
+    }
+    if c == 10 { return "\n" }
+    if c == 9 { return "\t" }
+    return " "
+}

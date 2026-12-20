@@ -1,0 +1,118 @@
+// PL011 UART0 driver with IRQ-driven RX ring buffer.
+
+lit UART_DR: u64 = 0x00ul
+lit UART_FR: u64 = 0x18ul
+lit UART_CR: u64 = 0x30ul
+lit UART_IMSC: u64 = 0x38ul
+lit UART_ICR: u64 = 0x44ul
+
+lit UART_FR_RXFE: u64 = 16ul
+lit UART_RX_CAP: i32 = 512
+
+let g_uart_rx = [u8](512)
+let g_uart_head = 0
+let g_uart_tail = 0
+let g_uart_count = 0
+let g_uart_last_cr = false
+
+fn uart_init() {
+    g_uart_head = 0
+    g_uart_tail = 0
+    g_uart_count = 0
+    g_uart_last_cr = false
+    // Disable, clear interrupts, enable RXIM (bit 4), enable UARTEN|TXE|RXE.
+    hal_mmio_write32(UART0_BASE + UART_CR, 0ul)
+    hal_mmio_write32(UART0_BASE + UART_ICR, 0x7fful)
+    hal_mmio_write32(UART0_BASE + UART_IMSC, 16ul)
+    hal_mmio_write32(UART0_BASE + UART_CR, 0x301ul)
+}
+
+fn uart_putc(ch: u8) {
+    hal_mmio_write8(UART0_BASE + UART_DR, ch as u64)
+}
+
+fn uart_puts(s: str) {
+    print(s)
+}
+
+fn uart_rx_push(ch: u8) {
+    if g_uart_count >= UART_RX_CAP { return }
+    g_uart_rx[g_uart_tail] = ch
+    g_uart_tail = (g_uart_tail + 1) % UART_RX_CAP
+    g_uart_count = g_uart_count + 1
+}
+
+fn uart_on_irq() {
+    loop (hal_mmio_read32(UART0_BASE + UART_FR) & UART_FR_RXFE) == 0ul {
+        let ch = (hal_mmio_read32(UART0_BASE + UART_DR) & 0xfful) as u8
+        uart_rx_push(ch)
+    }
+    hal_mmio_write32(UART0_BASE + UART_ICR, 16ul)
+}
+
+fn uart_drain_hw() {
+    loop (hal_mmio_read32(UART0_BASE + UART_FR) & UART_FR_RXFE) == 0ul {
+        let ch = (hal_mmio_read32(UART0_BASE + UART_DR) & 0xfful) as u8
+        uart_rx_push(ch)
+    }
+}
+
+fn uart_try_getc() i32 {
+    let daif = hal_irq_save()
+    if g_uart_count == 0 {
+        uart_drain_hw()
+    }
+    let res = -1
+    if g_uart_count > 0 {
+        res = g_uart_rx[g_uart_head] as i32
+        g_uart_head = (g_uart_head + 1) % UART_RX_CAP
+        g_uart_count = g_uart_count - 1
+    }
+    hal_irq_restore(daif)
+    return res
+}
+
+fn uart_getc() i32 {
+    loop true {
+        let c = uart_try_getc()
+        if c >= 0 { return c }
+        hal_wfi()
+    }
+    return 0
+}
+
+fn uart_readline() str {
+    let line = ""
+    loop true {
+        let c = uart_getc()
+        if c == 13 {
+            g_uart_last_cr = true
+            uart_putc(10 as u8)
+            return line
+        }
+        if c == 10 {
+            if g_uart_last_cr {
+                g_uart_last_cr = false
+                continue
+            }
+            uart_putc(10 as u8)
+            return line
+        }
+        g_uart_last_cr = false
+        if c == 8 || c == 127 {
+            if line.len > 0 {
+                line = substr(line, 0, line.len - 1)
+                uart_putc(8 as u8)
+                uart_putc(32 as u8)
+                uart_putc(8 as u8)
+            }
+            continue
+        }
+        if c >= 32 && c <= 126 {
+            let b = c as u8
+            line = line + byte_to_str(b)
+            uart_putc(b)
+        }
+    }
+    return line
+}

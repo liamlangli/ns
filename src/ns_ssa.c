@@ -4504,6 +4504,7 @@ ns_return_ptr ns_ssa_build_with_runtime_paths_options(ns_ast_ctx *ctx, ns_str re
         ns_ast_t *n = &ctx->nodes[s];
         switch (n->type) {
         case NS_AST_FN_DEF: {
+            if (n->fn_def.is_ref) break;
             if (ns_ssa_name_listed(b.shader_only, n->fn_def.name.val)) break;
             ns_symbol *sym = by_ast[s] ? &b.vm->symbols[by_ast[s] - 1] : NULL;
             ns_ssa_lower_fn(&b, sym, s, sym ? sym->name : n->fn_def.name.val,

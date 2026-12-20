@@ -1,0 +1,121 @@
+// AArch64 4 KiB Stage-1 MMU (T0SZ = 25, 39-bit VA: L1 -> L2 -> L3).
+
+lit PTE_VALID: u64 = 1ul
+lit PTE_TABLE: u64 = 2ul
+lit PTE_AF: u64 = 1ul << 10ul
+lit PTE_SH_IS: u64 = 3ul << 8ul
+lit PTE_AP_USER: u64 = 1ul << 6ul
+lit PTE_AP_RO: u64 = 1ul << 7ul
+lit PTE_ATTR_NORMAL: u64 = 1ul << 2ul
+lit PTE_PXN: u64 = 1ul << 53ul
+lit PTE_UXN: u64 = 1ul << 54ul
+lit PTE_ADDR_MASK: u64 = 0x0000fffffffff000ul
+
+let g_pt_cursor: u64 = 0ul
+let g_l1_pa: u64 = 0ul
+let g_l3_user_pa: u64 = 0ul
+let g_mmu_enabled = false
+
+fn pt_alloc() u64 {
+    let pa = g_pt_cursor
+    if pa + PAGE_SIZE > PT_POOL_END {
+        print("[mmu] page table pool exhausted\n")
+        hal_exit_status(2ul)
+    }
+    g_pt_cursor = g_pt_cursor + PAGE_SIZE
+    mm_zero_page(pa)
+    return pa
+}
+
+fn mmu_init() {
+    let mmfr0 = hal_read_mmfr0()
+    let tgran4 = (mmfr0 >> 28ul) & 0xful
+    if tgran4 != 0ul {
+        print(`[mmu] warning: TGran4={fmt_hex64(tgran4)} reports non-standard 4 KiB support\n`)
+    }
+    let ips = mmfr0 & 0x7ul
+    if ips > 5ul { ips = 5ul }
+
+    g_pt_cursor = PT_POOL_BASE
+    g_l1_pa = pt_alloc()
+    let l2_low = pt_alloc()
+    let l2_ram = pt_alloc()
+    g_l3_user_pa = pt_alloc()
+
+    // L1[0] -> 0x0000_0000 .. 0x3FFF_FFFF (MMIO + user VA window)
+    hal_mem_write64(g_l1_pa + 0ul, l2_low | PTE_TABLE | PTE_VALID)
+    // L1[1] -> 0x4000_0000 .. 0x7FFF_FFFF (RAM)
+    hal_mem_write64(g_l1_pa + 8ul, l2_ram | PTE_TABLE | PTE_VALID)
+
+    // Leave 0x0000_0000..0x001F_FFFF unmapped so EL0 deref of 0x1000 faults.
+    // Map MMIO range 0x0020_0000..0x3FFF_FFFF as 2 MiB Device-nGnRnE EL1-RW.
+    let dev_flags = PTE_AF | PTE_PXN | PTE_UXN | PTE_VALID
+    for i in 1 to 512 {
+        let pa = (i as u64) * 0x200000ul
+        hal_mem_write64(l2_low + (i as u64) * 8ul, pa | dev_flags)
+    }
+
+    // Override L2_low[2] (0x0040_0000..0x005F_FFFF) with L3 user table.
+    hal_mem_write64(l2_low + 16ul, g_l3_user_pa | PTE_TABLE | PTE_VALID)
+
+    // Map guest RAM (0x4000_0000 .. +ram_size) as 2 MiB Normal WB-WA EL1-RW.
+    // Regions past ram_end (e.g. GUARD_VA = 0x4400_0000) stay unmapped.
+    let ram_blocks = (hal_ram_size() / 0x200000ul) as i32
+    if ram_blocks > 512 { ram_blocks = 512 }
+    let ram_flags = PTE_ATTR_NORMAL | PTE_SH_IS | PTE_AF | PTE_UXN | PTE_VALID
+    for i in 0 to ram_blocks {
+        let pa = RAM_BASE + (i as u64) * 0x200000ul
+        hal_mem_write64(l2_ram + (i as u64) * 8ul, pa | ram_flags)
+    }
+
+    // MAIR: Attr0 = 0x00 (Device-nGnRnE), Attr1 = 0xFF (Normal WB-WA).
+    let mair = 0xff00ul
+    // TCR: T0SZ=25 (39-bit), IRGN0=WB, ORGN0=WB, SH0=IS, TG0=4K, EPD1=1.
+    let tcr = 25ul | (1ul << 8ul) | (1ul << 10ul) | (3ul << 12ul) | (1ul << 23ul) | (ips << 32ul)
+    hal_mmu_enable(g_l1_pa, tcr, mair)
+    g_mmu_enabled = true
+}
+
+fn mmu_map_user_page(va: u64, pa: u64, writable: bool, executable: bool) {
+    if va < USER_CODE_VA || va >= USER_CODE_VA + 0x200000ul { return }
+    let idx = (va - USER_CODE_VA) / PAGE_SIZE
+    let flags = PTE_ATTR_NORMAL | PTE_SH_IS | PTE_AF | PTE_AP_USER | PTE_PXN | PTE_TABLE | PTE_VALID
+    if !writable { flags = flags | PTE_AP_RO }
+    if !executable { flags = flags | PTE_UXN }
+    hal_mem_write64(g_l3_user_pa + idx * 8ul, (pa & PTE_ADDR_MASK) | flags)
+    hal_tlbi_all()
+}
+
+fn mmu_unmap_user_page(va: u64) {
+    if va < USER_CODE_VA || va >= USER_CODE_VA + 0x200000ul { return }
+    let idx = (va - USER_CODE_VA) / PAGE_SIZE
+    hal_mem_write64(g_l3_user_pa + idx * 8ul, 0ul)
+    hal_tlbi_all()
+}
+
+fn mmu_user_va_to_pa(va: u64) u64 {
+    if va < USER_CODE_VA || va >= USER_CODE_VA + 0x200000ul { return 0ul }
+    let idx = (va - USER_CODE_VA) / PAGE_SIZE
+    let pte = hal_mem_read64(g_l3_user_pa + idx * 8ul)
+    if (pte & PTE_VALID) == 0ul { return 0ul }
+    return (pte & PTE_ADDR_MASK) | (va & 0xffful)
+}
+
+fn mmu_is_enabled() bool {
+    return g_mmu_enabled && ((hal_read_sctlr() & 1ul) != 0ul)
+}
+
+fn mmu_translate(va: u64) u64 {
+    return hal_at_s1e1r(va)
+}
+
+fn mmu_report_va(va: u64) {
+    let par = mmu_translate(va)
+    if (par & 1ul) != 0ul {
+        let fst = (par >> 1ul) & 0x3ful
+        print(`  {fmt_hex64(va)} -> FAULT (par={fmt_hex64(par)} fst={fmt_hex64(fst)})\n`)
+    } else {
+        let pa = (par & 0x0000fffffffff000ul) | (va & 0xffful)
+        print(`  {fmt_hex64(va)} -> {fmt_hex64(pa)} (valid)\n`)
+    }
+}

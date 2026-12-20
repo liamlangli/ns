@@ -1,0 +1,188 @@
+use std
+use os
+
+fn os_str_contains(hay: str, needle: str) bool {
+    if needle.len == 0 { return true }
+    if hay.len < needle.len { return false }
+    let limit = hay.len - needle.len + 1
+    for i in 0 to limit {
+        let ok = true
+        for j in 0 to needle.len {
+            if hay[i + j] != needle[j] {
+                ok = false
+                break
+            }
+        }
+        if ok { return true }
+    }
+    return false
+}
+
+fn os_str_replace_all(src: str, old_s: str, new_s: str) str {
+    if old_s.len == 0 || src.len < old_s.len { return src }
+    let out = ""
+    let i = 0
+    loop i < src.len {
+        let matched = false
+        if i + old_s.len <= src.len {
+            matched = true
+            for j in 0 to old_s.len {
+                if src[i + j] != old_s[j] {
+                    matched = false
+                    break
+                }
+            }
+        }
+        if matched {
+            out = out + new_s
+            i = i + old_s.len
+        } else {
+            out = out + substr(src, i, 1)
+            i = i + 1
+        }
+    }
+    return out
+}
+
+fn os_escape_newlines(s: str) str {
+    let out = ""
+    for i in 0 to s.len {
+        let c = s[i]
+        if c == 10 {
+            out = out + "\\n"
+        } else if c == 13 {
+            out = out + "\\r"
+        } else {
+            out = out + substr(s, i, 1)
+        }
+    }
+    return out
+}
+
+fn os_find_root() str {
+    let cwd = os_cwd()
+    if os_path_kind(`{cwd}/kernel/main.ns`) == 1 { return cwd }
+    if os_path_kind(`{cwd}/nscode/ns_os/kernel/main.ns`) == 1 { return `{cwd}/nscode/ns_os` }
+    return cwd
+}
+
+fn os_find_ns_bin(root: str) str {
+    let env_ns = os_env("NS_EXECUTABLE")
+    if env_ns.len > 0 && os_path_kind(env_ns) == 1 { return env_ns }
+    let repo_ns = `{root}/../../bin/ns`
+    if os_path_kind(repo_ns) == 1 { return repo_ns }
+    return "ns"
+}
+
+fn os_run_step(label: str, argv: str, cwd: str, timeout_ms: i32) bool {
+    let rc = os_run(argv, cwd, timeout_ms)
+    if rc != 0 {
+        print(`[ns_os build] FAILED ({label}, exit {rc}):\n{os_run_output()}\n`)
+        return false
+    }
+    return true
+}
+
+fn os_merge_kernel(root: str, out_path: str) bool {
+    let files = [
+        "hal.ns",
+        "fmt.ns",
+        "uart.ns",
+        "gic.ns",
+        "timer.ns",
+        "mm.ns",
+        "mmu.ns",
+        "blk.ns",
+        "fs.ns",
+        "user_progs.ns",
+        "task.ns",
+        "syscall.ns",
+        "shell.ns",
+        "main.ns"
+    ]
+    let merged = ""
+    for i in 0 to files.len {
+        let p = `{root}/kernel/{files[i]}`
+        let src = os_read_file(p)
+        if src.len == 0 {
+            print(`[ns_os build] missing or empty kernel source: {p}\n`)
+            return false
+        }
+        merged = merged + `// === {files[i]} ===\n` + src + "\n"
+    }
+    return os_write_file_atomic(out_path, merged) == 1
+}
+
+fn os_patch_strtab(path: str) bool {
+    let src = os_read_file(path)
+    if src.len == 0 {
+        print(`[ns_os build] missing generated strtab: {path}\n`)
+        return false
+    }
+    let old_decl = "static void ns_rt_strtab_ctor(void) __attribute__((constructor));\nstatic void ns_rt_strtab_ctor(void)"
+    let patched = os_str_replace_all(src, old_decl, "void ns_krt_init_strtab(void)")
+    if !os_str_contains(patched, "void ns_krt_init_strtab(void)") {
+        print("[ns_os build] failed to rewrite ns_rt_strtab_ctor in generated strtab\n")
+        return false
+    }
+    return os_write_file_atomic(path, patched) == 1
+}
+
+fn os_build(root: str) bool {
+    let bin_dir = `{root}/bin`
+    if os_make_dirs(bin_dir) == 0 && os_path_kind(bin_dir) != 2 {
+        print(`[ns_os build] cannot create {bin_dir}\n`)
+        return false
+    }
+    let ns_bin = os_find_ns_bin(root)
+    let merged = `{bin_dir}/kernel_merged.ns`
+    let strtab_c = `{bin_dir}/kernel_strtab.c`
+    let kernel_ns_o = `{bin_dir}/kernel_ns.o`
+    let boot_o = `{bin_dir}/boot.o`
+    let hal_o = `{bin_dir}/hal.o`
+    let krt_o = `{bin_dir}/ns_krt.o`
+    let strtab_o = `{bin_dir}/kernel_strtab.o`
+    let kernel_macho = `{bin_dir}/kernel.macho`
+    let kernel_bin = `{bin_dir}/kernel.bin`
+    let macho_tool = `{bin_dir}/macho_to_bin`
+    let vmm_bin = `{bin_dir}/ns_hvf`
+
+    if !os_merge_kernel(root, merged) { return false }
+
+    // 1. Compile Nano Script kernel -> arm64 Mach-O object + string table C source.
+    let ns_argv = `{ns_bin}\n--macho-o\n--strtab\n{strtab_c}\n-o\n{kernel_ns_o}\n{merged}`
+    if !os_run_step("ns --macho-o", ns_argv, root, 60000) { return false }
+
+    // 2. Rewrite constructor into explicit ns_krt_init_strtab() called by boot.S.
+    if !os_patch_strtab(strtab_c) { return false }
+
+    // 3. Compile freestanding assembly and C runtime objects.
+    let cc_flags = "clang\n-target\narm64-apple-macos14\n-ffreestanding\n-fno-builtin\n-fno-stack-protector\n-mno-outline-atomics\n-mstrict-align\n-mgeneral-regs-only\n-O2\n-Wall\n-c"
+    if !os_run_step("clang boot.S", `{cc_flags}\n-o\n{boot_o}\n{root}/kernel/arch/boot.S`, root, 30000) { return false }
+    if !os_run_step("clang hal.S", `{cc_flags}\n-o\n{hal_o}\n{root}/kernel/arch/hal.S`, root, 30000) { return false }
+    if !os_run_step("clang ns_krt.c", `{cc_flags}\n-o\n{krt_o}\n{root}/kernel/rt/ns_krt.c`, root, 30000) { return false }
+    if !os_run_step("clang kernel_strtab.c", `{cc_flags}\n-o\n{strtab_o}\n{strtab_c}`, root, 30000) { return false }
+
+    // 4. Link flat preload Mach-O with _start pinned at 0x40000000.
+    let ld_argv = `ld\n-arch\narm64\n-preload\n-e\n_start\n-segaddr\n__TEXT\n0x40000000\n-segalign\n0x4000\n-order_file\n{root}/kernel/arch/kernel.order\n-no_uuid\n-o\n{kernel_macho}\n{boot_o}\n{hal_o}\n{krt_o}\n{strtab_o}\n{kernel_ns_o}`
+    if !os_run_step("ld -preload", ld_argv, root, 30000) { return false }
+
+    // 5. Build and run macho_to_bin to emit flat kernel.bin.
+    let tool_argv = `clang\n-O2\n-Wall\n-o\n{macho_tool}\n{root}/kernel/rt/macho_to_bin.c`
+    if !os_run_step("clang macho_to_bin", tool_argv, root, 30000) { return false }
+    if !os_run_step("macho_to_bin", `{macho_tool}\n{kernel_macho}\n{kernel_bin}`, root, 30000) { return false }
+
+    // 6. Build and entitlements-sign macOS Hypervisor.framework VMM.
+    let vmm_argv = `clang\n-O2\n-Wall\n-Wextra\n-framework\nHypervisor\n-o\n{vmm_bin}\n{root}/vmm/ns_hvf.c`
+    if !os_run_step("clang ns_hvf", vmm_argv, root, 30000) { return false }
+    let sign_argv = `codesign\n--force\n--sign\n-\n--entitlements\n{root}/vmm/hvf.entitlements\n{vmm_bin}`
+    if !os_run_step("codesign ns_hvf", sign_argv, root, 30000) { return false }
+
+    return true
+}
+
+fn os_exec_vm(root: str, cmd: str, timeout_ms: i32) i32 {
+    let escaped = os_escape_newlines(cmd)
+    let argv = `{root}/bin/ns_hvf\n{root}/bin/kernel.bin\n--cmd\n{escaped}\n--timeout\n{timeout_ms}`
+    return os_run(argv, root, timeout_ms + 5000)
+}
