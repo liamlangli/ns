@@ -1,0 +1,1724 @@
+// nsc/block_kernel.ns
+// GPU compute shader compiler for Nano Script function blocks.
+// One GPU lane compiles and optimizes one top-level function block directly
+// from packed UTF-8 source bytes into flat 4-word register bytecode.
+//
+// Shader-subset rules: scalars (i32/bool), lit constants, fixed local arrays
+// (<= 129), no strings, no recursion, no ref types. Every local array element
+// is explicitly initialized before reading.
+
+use shader
+use block_ir
+
+// ---- scalar lexer helpers over packed source buffer (Slot 0) --------------
+fn bk_byte(pos: i32, total_bytes: i32) i32 {
+    if pos < 0 || pos >= total_bytes { return 0 }
+    let w = shader_buffer_i32(BIR_BUF_SRC, pos >> 2)
+    return (w >> ((pos & 3) * 8)) & 255
+}
+
+fn bk_is_space(c: i32) bool {
+    return c == 32 || c == 9 || c == 10 || c == 13
+}
+
+fn bk_is_digit(c: i32) bool {
+    return c >= 48 && c <= 57
+}
+
+fn bk_is_hex(c: i32) bool {
+    return bk_is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+fn bk_hex_val(c: i32) i32 {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    return 0
+}
+
+fn bk_is_alpha(c: i32) bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn bk_is_alnum(c: i32) bool {
+    return bk_is_alpha(c) || bk_is_digit(c)
+}
+
+fn bk_skip_ws(pos: i32, end: i32) i32 {
+    let p = pos
+    loop p < end {
+        let c = bk_byte(p, end)
+        if bk_is_space(c) {
+            p = p + 1
+            continue
+        }
+        if c == 47 && p + 1 < end {
+            let nx = bk_byte(p + 1, end)
+            if nx == 47 {
+                p = p + 2
+                loop p < end && bk_byte(p, end) != 10 { p = p + 1 }
+                continue
+            }
+            if nx == 42 {
+                p = p + 2
+                loop p + 1 < end {
+                    if bk_byte(p, end) == 42 && bk_byte(p + 1, end) == 47 {
+                        p = p + 2
+                        break
+                    }
+                    p = p + 1
+                }
+                continue
+            }
+        }
+        break
+    }
+    return p
+}
+
+fn bk_skip_ws_no_nl(pos: i32, end: i32) i32 {
+    let p = pos
+    loop p < end {
+        let c = bk_byte(p, end)
+        if c == 32 || c == 9 || c == 13 {
+            p = p + 1
+            continue
+        }
+        break
+    }
+    return p
+}
+
+fn bk_key_span(start: i32, len: i32, end: i32) i32 {
+    let h = 17
+    for i in 0 to len {
+        h = ((h & 16777215) * 31 + bk_byte(start + i, end)) & 1073741823
+    }
+    return (h & 16777215) | ((len & 127) << 24)
+}
+
+fn bk_span_is_int_type(start: i32, len: i32, end: i32) bool {
+    let c0 = bk_byte(start, end)
+    let c1 = bk_byte(start + 1, end)
+    if len == 2 {
+        return (c0 == 105 || c0 == 117) && c1 == 56
+    }
+    if len == 3 {
+        let c2 = bk_byte(start + 2, end)
+        if c0 == 105 || c0 == 117 {
+            if c1 == 49 && c2 == 54 { return true }
+            if c1 == 51 && c2 == 50 { return true }
+            if c1 == 54 && c2 == 52 { return true }
+        }
+    }
+    if len == 4 {
+        return c0 == 98 && c1 == 111 && bk_byte(start + 2, end) == 111 && bk_byte(start + 3, end) == 108
+    }
+    return false
+}
+
+fn bk_span_is_void(start: i32, len: i32, end: i32) bool {
+    if len != 4 { return false }
+    return bk_byte(start, end) == 118 && bk_byte(start + 1, end) == 111 && bk_byte(start + 2, end) == 105 && bk_byte(start + 3, end) == 100
+}
+
+fn bk_span_is_kw2(start: i32, len: i32, end: i32, a: i32, b: i32) bool {
+    return len == 2 && bk_byte(start, end) == a && bk_byte(start + 1, end) == b
+}
+
+fn bk_span_is_kw3(start: i32, len: i32, end: i32, a: i32, b: i32, c: i32) bool {
+    return len == 3 && bk_byte(start, end) == a && bk_byte(start + 1, end) == b && bk_byte(start + 2, end) == c
+}
+
+fn bk_span_is_kw4(start: i32, len: i32, end: i32, a: i32, b: i32, c: i32, d: i32) bool {
+    return len == 4 && bk_byte(start, end) == a && bk_byte(start + 1, end) == b && bk_byte(start + 2, end) == c && bk_byte(start + 3, end) == d
+}
+
+fn bk_span_is_kw5(start: i32, len: i32, end: i32, a: i32, b: i32, c: i32, d: i32, e: i32) bool {
+    return len == 5 && bk_byte(start, end) == a && bk_byte(start + 1, end) == b && bk_byte(start + 2, end) == c && bk_byte(start + 3, end) == d && bk_byte(start + 4, end) == e
+}
+
+fn bk_span_is_kw6(start: i32, len: i32, end: i32, a: i32, b: i32, c: i32, d: i32, e: i32, f: i32) bool {
+    return len == 6 && bk_byte(start, end) == a && bk_byte(start + 1, end) == b && bk_byte(start + 2, end) == c && bk_byte(start + 3, end) == d && bk_byte(start + 4, end) == e && bk_byte(start + 5, end) == f
+}
+
+// ---- operator precedence and folding helpers ------------------------------
+fn bk_op_prec(op: i32) i32 {
+    if op == BOP_LOR { return 1 }
+    if op == BOP_LAND { return 2 }
+    if op == BOP_EQ || op == BOP_NE { return 3 }
+    if op == BOP_LT || op == BOP_LE || op == BOP_GT || op == BOP_GE { return 4 }
+    if op == BOP_AND || op == BOP_OR || op == BOP_XOR { return 5 }
+    if op == BOP_SHL || op == BOP_SHR { return 6 }
+    if op == BOP_ADD || op == BOP_SUB { return 7 }
+    if op == BOP_MUL || op == BOP_DIV || op == BOP_MOD { return 8 }
+    return 0
+}
+
+fn bk_is_bin_op(op: i32) bool {
+    return op >= BOP_ADD && op <= BOP_GE || op == BOP_LAND || op == BOP_LOR
+}
+
+fn bk_eval_bin(op: i32, a: i32, b: i32) i32 {
+    if op == BOP_ADD { return a + b }
+    if op == BOP_SUB { return a - b }
+    if op == BOP_MUL { return a * b }
+    if op == BOP_DIV {
+        if b == 0 { return 0 }
+        return a / b
+    }
+    if op == BOP_MOD {
+        if b == 0 { return 0 }
+        return a % b
+    }
+    if op == BOP_AND { return a & b }
+    if op == BOP_OR { return a | b }
+    if op == BOP_XOR { return a ^ b }
+    if op == BOP_SHL { return a << (b & 31) }
+    if op == BOP_SHR { return a >> (b & 31) }
+    if op == BOP_EQ {
+        if a == b { return 1 }
+        return 0
+    }
+    if op == BOP_NE {
+        if a != b { return 1 }
+        return 0
+    }
+    if op == BOP_LT {
+        if a < b { return 1 }
+        return 0
+    }
+    if op == BOP_LE {
+        if a <= b { return 1 }
+        return 0
+    }
+    if op == BOP_GT {
+        if a > b { return 1 }
+        return 0
+    }
+    if op == BOP_GE {
+        if a >= b { return 1 }
+        return 0
+    }
+    if op == BOP_LAND {
+        if a != 0 && b != 0 { return 1 }
+        return 0
+    }
+    if op == BOP_LOR {
+        if a != 0 || b != 0 { return 1 }
+        return 0
+    }
+    return 0
+}
+
+fn bk_eval_un(op: i32, a: i32) i32 {
+    if op == BOP_NEG { return 0 - a }
+    if op == BOP_NOT {
+        if a == 0 { return 1 }
+        return 0
+    }
+    if op == BOP_BNOT { return ~a }
+    return a
+}
+
+// ---- storage buffer emit helpers ------------------------------------------
+fn bk_emit(out_base: i32, pc: i32, op: i32, dst: i32, a: i32, b: i32) void {
+    let ip = (out_base + pc) * BIR_INST_STRIDE
+    shader_buffer_store_i32(BIR_BUF_INSTS, ip, op)
+    shader_buffer_store_i32(BIR_BUF_INSTS, ip + 1, dst)
+    shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, a)
+    shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, b)
+}
+
+fn bk_write_hdr(bid: i32, st: i32, err: i32, off: i32, ic: i32, rc: i32, pc: i32, fc: i32, dc: i32) void {
+    let hb = bid * BIR_HDR_STRIDE
+    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_STATUS, st)
+    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_ERR_CODE, err)
+    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_ERR_OFF, off)
+    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_INST_COUNT, ic)
+    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_REG_COUNT, rc)
+    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_PARAM_COUNT, pc)
+    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_FOLDED, fc)
+    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_DCE, dc)
+}
+
+fn bk_find_fn(key: i32, fn_count: i32) i32 {
+    for i in 0 to fn_count {
+        let fb = i * BIR_FN_STRIDE
+        if shader_buffer_i32(BIR_BUF_FNS, fb) == key {
+            return shader_buffer_i32(BIR_BUF_FNS, fb + 1)
+        }
+    }
+    return -1
+}
+
+fn bk_parse_compound_op(p: i32, end: i32) i32 {
+    let c0 = bk_byte(p, end)
+    let c1 = bk_byte(p + 1, end)
+    if c0 == 61 && c1 != 61 { return -1 } // plain =
+    if c0 == 43 && c1 == 61 { return BOP_ADD }
+    if c0 == 45 && c1 == 61 { return BOP_SUB }
+    if c0 == 42 && c1 == 61 { return BOP_MUL }
+    if c0 == 47 && c1 == 61 { return BOP_DIV }
+    if c0 == 37 && c1 == 61 { return BOP_MOD }
+    if c0 == 38 && c1 == 61 { return BOP_AND }
+    if c0 == 124 && c1 == 61 { return BOP_OR }
+    if c0 == 94 && c1 == 61 { return BOP_XOR }
+    if c0 == 60 && c1 == 60 && bk_byte(p + 2, end) == 61 { return BOP_SHL }
+    if c0 == 62 && c1 == 62 && bk_byte(p + 2, end) == 61 { return BOP_SHR }
+    return 0
+}
+
+fn bk_parse_bin_op(p: i32, end: i32) i32 {
+    let c0 = bk_byte(p, end)
+    let c1 = bk_byte(p + 1, end)
+    if c0 == 124 && c1 == 124 { return BOP_LOR }
+    if c0 == 38 && c1 == 38 { return BOP_LAND }
+    if c0 == 61 && c1 == 61 { return BOP_EQ }
+    if c0 == 33 && c1 == 61 { return BOP_NE }
+    if c0 == 60 && c1 == 60 { return BOP_SHL }
+    if c0 == 62 && c1 == 62 { return BOP_SHR }
+    if c0 == 60 && c1 == 61 { return BOP_LE }
+    if c0 == 62 && c1 == 61 { return BOP_GE }
+    if c0 == 60 { return BOP_LT }
+    if c0 == 62 { return BOP_GT }
+    if c0 == 43 { return BOP_ADD }
+    if c0 == 45 { return BOP_SUB }
+    if c0 == 42 { return BOP_MUL }
+    if c0 == 47 { return BOP_DIV }
+    if c0 == 37 { return BOP_MOD }
+    if c0 == 38 { return BOP_AND }
+    if c0 == 124 { return BOP_OR }
+    if c0 == 94 { return BOP_XOR }
+    return 0
+}
+
+fn bk_bin_op_len(op: i32) i32 {
+    if op == BOP_LOR || op == BOP_LAND || op == BOP_EQ || op == BOP_NE { return 2 }
+    if op == BOP_SHL || op == BOP_SHR || op == BOP_LE || op == BOP_GE { return 2 }
+    return 1
+}
+
+// ---- Pass 1: compile one function block directly from source bytes --------
+fn cs_compile_block() void {
+    let bid = shader_global_id_x()
+    let block_count = shader_buffer_i32(BIR_BUF_META, 0)
+    if bid >= block_count { return }
+    let fn_count = shader_buffer_i32(BIR_BUF_META, 1)
+    let mb = BIR_META_HDR + bid * BIR_META_STRIDE
+    let bstart = shader_buffer_i32(BIR_BUF_META, mb)
+    let blen = shader_buffer_i32(BIR_BUF_META, mb + 1)
+    let out_base = shader_buffer_i32(BIR_BUF_META, mb + 2)
+    let out_cap = shader_buffer_i32(BIR_BUF_META, mb + 3)
+    let end = bstart + blen
+
+    let loc_key = [i32](32)
+    let loc_reg = [i32](32)
+    let loc_is_lit = [i32](32)
+    let loc_lit_val = [i32](32)
+    for i in 0 to 32 {
+        loc_key[i] = 0
+        loc_reg[i] = 0
+        loc_is_lit[i] = 0
+        loc_lit_val[i] = 0
+    }
+    let loc_n = 0
+
+    // Parse header: `fn <name>(<params>) [<ret>] {`
+    let p = bk_skip_ws(bstart, end)
+    if !bk_span_is_kw2(p, 2, end, 102, 110) {
+        bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, 0, 0, 0)
+        return
+    }
+    p = bk_skip_ws(p + 2, end)
+    loop p < end && bk_is_alnum(bk_byte(p, end)) { p = p + 1 }
+    p = bk_skip_ws(p, end)
+    if bk_byte(p, end) != 40 {
+        bk_write_hdr(bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, 0, 0, 0)
+        return
+    }
+    p = bk_skip_ws(p + 1, end)
+    let param_count = 0
+    loop p < end && bk_byte(p, end) != 41 {
+        let pn_start = p
+        loop p < end && bk_is_alnum(bk_byte(p, end)) { p = p + 1 }
+        let pn_len = p - pn_start
+        p = bk_skip_ws(p, end)
+        if pn_len == 0 || bk_byte(p, end) != 58 {
+            bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, 0, 0, 0)
+            return
+        }
+        p = bk_skip_ws(p + 1, end)
+        let pt_start = p
+        loop p < end && bk_is_alnum(bk_byte(p, end)) { p = p + 1 }
+        let pt_len = p - pt_start
+        if !bk_span_is_int_type(pt_start, pt_len, end) {
+            bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, pt_start, 0, 0, 0, 0, 0)
+            return
+        }
+        if loc_n >= BIR_MAX_LOCALS {
+            bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, pn_start, 0, 0, 0, 0, 0)
+            return
+        }
+        loc_key[loc_n] = bk_key_span(pn_start, pn_len, end)
+        loc_reg[loc_n] = param_count
+        loc_is_lit[loc_n] = 0
+        loc_lit_val[loc_n] = 0
+        loc_n = loc_n + 1
+        param_count = param_count + 1
+        p = bk_skip_ws(p, end)
+        if bk_byte(p, end) == 44 {
+            p = bk_skip_ws(p + 1, end)
+        } else if bk_byte(p, end) != 41 {
+            bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, 0, 0, 0)
+            return
+        }
+    }
+    if bk_byte(p, end) != 41 {
+        bk_write_hdr(bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, 0, 0, 0)
+        return
+    }
+    p = bk_skip_ws(p + 1, end)
+    // Optional return type (skip `:` if present)
+    if bk_byte(p, end) == 58 { p = bk_skip_ws(p + 1, end) }
+    if bk_byte(p, end) != 123 {
+        let rt_start = p
+        loop p < end && bk_is_alnum(bk_byte(p, end)) { p = p + 1 }
+        let rt_len = p - rt_start
+        if !bk_span_is_int_type(rt_start, rt_len, end) && !bk_span_is_void(rt_start, rt_len, end) {
+            bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, rt_start, 0, 0, 0, 0, 0)
+            return
+        }
+        p = bk_skip_ws(p, end)
+    }
+    if bk_byte(p, end) != 123 {
+        bk_write_hdr(bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, 0, 0, 0)
+        return
+    }
+    p = p + 1
+
+    // Compiler state
+    let ic = 0
+    let local_top = param_count
+    let temp_top = BIR_MAX_LOCALS
+    let max_reg = local_top
+    let folded = 0
+    let last_op = BOP_NOP
+
+    // Expression shunting-yard stacks
+    let vreg = [i32](32)
+    let vis_c = [i32](32)
+    let vcval = [i32](32)
+    let op_stk = [i32](32)
+    let call_fn = [i32](16)
+    let call_base = [i32](16)
+    let call_argc = [i32](16)
+    let arg_regs = [i32](32)
+    for i in 0 to 32 {
+        vreg[i] = -1
+        vis_c[i] = 0
+        vcval[i] = 0
+        op_stk[i] = 0
+        arg_regs[i] = 0
+    }
+    for i in 0 to 16 {
+        call_fn[i] = -1
+        call_base[i] = 0
+        call_argc[i] = 0
+    }
+
+    // Control-flow stack
+    // kind: 1=IF, 2=ELSE, 3=LOOP, 4=FOR
+    let cf_kind = [i32](16)
+    let cf_pc0 = [i32](16)
+    let cf_pc1 = [i32](16)
+    let cf_reg0 = [i32](16)
+    let cf_reg1 = [i32](16)
+    let cf_chain = [i32](16)
+    let ej_pc = [i32](32)
+    let ej_next = [i32](32)
+    for i in 0 to 16 {
+        cf_kind[i] = 0
+        cf_pc0[i] = 0
+        cf_pc1[i] = 0
+        cf_reg0[i] = 0
+        cf_reg1[i] = 0
+        cf_chain[i] = -1
+    }
+    for i in 0 to 32 {
+        ej_pc[i] = 0
+        ej_next[i] = -1
+    }
+    let cf_sp = 0
+    let ej_sp = 0
+    let pending_chain = -1
+    let done = false
+
+    loop !done {
+        p = bk_skip_ws(p, end)
+        if p >= end {
+            bk_write_hdr(bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
+            return
+        }
+        let ch = bk_byte(p, end)
+        if ch == 59 {
+            p = p + 1
+            continue
+        }
+        if ch == 125 {
+            // Closing brace '}'
+            p = p + 1
+            if cf_sp == 0 {
+                done = true
+                break
+            }
+            cf_sp = cf_sp - 1
+            let k = cf_kind[cf_sp]
+            let pc0 = cf_pc0[cf_sp]
+            let pc1 = cf_pc1[cf_sp]
+            let ch_head = cf_chain[cf_sp]
+            if k == 1 {
+                // CF_IF: check for `else`
+                let np = bk_skip_ws(p, end)
+                if np + 4 <= end && bk_span_is_kw4(np, 4, end, 101, 108, 115, 101) && !bk_is_alnum(bk_byte(np + 4, end)) {
+                    if ic >= out_cap || ej_sp >= 32 {
+                        bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, np, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                    let jmp_end = ic
+                    bk_emit(out_base, ic, BOP_JMP, -1, 0, 0)
+                    ic = ic + 1
+                    last_op = BOP_JMP
+                    ej_pc[ej_sp] = jmp_end
+                    ej_next[ej_sp] = ch_head
+                    ch_head = ej_sp
+                    ej_sp = ej_sp + 1
+                    // Patch JZ target to current ic
+                    let jz_ip = (out_base + pc0) * BIR_INST_STRIDE
+                    shader_buffer_store_i32(BIR_BUF_INSTS, jz_ip + 3, ic)
+                    p = bk_skip_ws(np + 4, end)
+                    if bk_byte(p, end) == 123 {
+                        p = p + 1
+                        cf_kind[cf_sp] = 2
+                        cf_chain[cf_sp] = ch_head
+                        cf_sp = cf_sp + 1
+                        continue
+                    }
+                    pending_chain = ch_head
+                    continue
+                }
+                let jz_ip = (out_base + pc0) * BIR_INST_STRIDE
+                shader_buffer_store_i32(BIR_BUF_INSTS, jz_ip + 3, ic)
+                let cur_ej = ch_head
+                loop cur_ej >= 0 {
+                    let eip = (out_base + ej_pc[cur_ej]) * BIR_INST_STRIDE
+                    shader_buffer_store_i32(BIR_BUF_INSTS, eip + 2, ic)
+                    cur_ej = ej_next[cur_ej]
+                }
+                continue
+            }
+            if k == 2 {
+                // CF_ELSE
+                let cur_ej = ch_head
+                loop cur_ej >= 0 {
+                    let eip = (out_base + ej_pc[cur_ej]) * BIR_INST_STRIDE
+                    shader_buffer_store_i32(BIR_BUF_INSTS, eip + 2, ic)
+                    cur_ej = ej_next[cur_ej]
+                }
+                continue
+            }
+            if k == 3 {
+                // CF_LOOP
+                if ic >= out_cap {
+                    bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                bk_emit(out_base, ic, BOP_JMP, -1, pc0, 0)
+                ic = ic + 1
+                last_op = BOP_JMP
+                let jz_ip = (out_base + pc1) * BIR_INST_STRIDE
+                shader_buffer_store_i32(BIR_BUF_INSTS, jz_ip + 3, ic)
+                continue
+            }
+            if k == 4 {
+                // CF_FOR: increment iter reg, jump back to cond, patch jz
+                let ir = cf_reg0[cf_sp]
+                if ic + 2 >= out_cap || temp_top >= BIR_MAX_REGS {
+                    bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                let one_r = temp_top
+                if one_r + 1 > max_reg { max_reg = one_r + 1 }
+                bk_emit(out_base, ic, BOP_CONST, one_r, 1, 0)
+                ic = ic + 1
+                bk_emit(out_base, ic, BOP_ADD, ir, ir, one_r)
+                ic = ic + 1
+                bk_emit(out_base, ic, BOP_JMP, -1, pc0, 0)
+                ic = ic + 1
+                last_op = BOP_JMP
+                let jz_ip = (out_base + pc1) * BIR_INST_STRIDE
+                shader_buffer_store_i32(BIR_BUF_INSTS, jz_ip + 3, ic)
+                continue
+            }
+            continue
+        }
+
+        // Reset temp watermark at start of every statement
+        temp_top = BIR_MAX_LOCALS
+
+        // Identify statement kind
+        let s_kind = 0 // 0=expr, 1=let, 2=lit, 3=return, 4=if, 5=loop, 6=for, 7=assign
+        let target_loc = -1
+        let target_is_lit = 0
+        let assign_op = -1
+        let for_end_pos = -1
+
+        if bk_is_alpha(ch) {
+            let ws = p
+            let q = p
+            loop q < end && bk_is_alnum(bk_byte(q, end)) { q = q + 1 }
+            let wl = q - ws
+            if bk_span_is_kw3(ws, wl, end, 108, 101, 116) {
+                s_kind = 1
+                p = bk_skip_ws(q, end)
+            } else if bk_span_is_kw3(ws, wl, end, 108, 105, 116) {
+                s_kind = 2
+                p = bk_skip_ws(q, end)
+            } else if bk_span_is_kw6(ws, wl, end, 114, 101, 116, 117, 114, 110) {
+                s_kind = 3
+                p = bk_skip_ws_no_nl(q, end)
+            } else if bk_span_is_kw2(ws, wl, end, 105, 102) {
+                s_kind = 4
+                p = bk_skip_ws(q, end)
+            } else if bk_span_is_kw4(ws, wl, end, 108, 111, 111, 112) {
+                s_kind = 5
+                p = bk_skip_ws(q, end)
+            } else if bk_span_is_kw3(ws, wl, end, 102, 111, 114) {
+                s_kind = 6
+                p = bk_skip_ws(q, end)
+            } else {
+                // Check for assignment: `<ident> = / += / ...`
+                let aq = bk_skip_ws_no_nl(q, end)
+                let aop = bk_parse_compound_op(aq, end)
+                if aop != 0 {
+                    let key = bk_key_span(ws, wl, end)
+                    let found = -1
+                    for li in 0 to loc_n {
+                        if loc_key[li] == key { found = li }
+                    }
+                    if found < 0 {
+                        bk_write_hdr(bid, BST_ERROR, BERR_UNKNOWN_IDENT, ws, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                    s_kind = 7
+                    target_loc = found
+                    assign_op = aop
+                    let op_len = 1
+                    if aop == BOP_SHL || aop == BOP_SHR {
+                        op_len = 3
+                    } else if aop > 0 {
+                        op_len = 2
+                    }
+                    p = bk_skip_ws(aq + op_len, end)
+                }
+            }
+        }
+
+        // Parse header of let/lit/for/return(void)
+        let for_iter_reg = -1
+        let for_cond_pc = 0
+        if s_kind == 1 || s_kind == 2 {
+            let ns = p
+            loop p < end && bk_is_alnum(bk_byte(p, end)) { p = p + 1 }
+            let nl = p - ns
+            if nl == 0 {
+                bk_write_hdr(bid, BST_ERROR, BERR_SYNTAX, ns, 0, 0, param_count, 0, 0)
+                return
+            }
+            let key = bk_key_span(ns, nl, end)
+            p = bk_skip_ws(p, end)
+            if bk_byte(p, end) == 58 {
+                p = bk_skip_ws(p + 1, end)
+                let ts = p
+                loop p < end && bk_is_alnum(bk_byte(p, end)) { p = p + 1 }
+                let tl = p - ts
+                if !bk_span_is_int_type(ts, tl, end) {
+                    bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, ts, 0, 0, param_count, 0, 0)
+                    return
+                }
+                p = bk_skip_ws(p, end)
+            }
+            if bk_byte(p, end) != 61 {
+                bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                return
+            }
+            p = bk_skip_ws(p + 1, end)
+            if loc_n >= BIR_MAX_LOCALS || local_top >= BIR_MAX_LOCALS {
+                bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, ns, 0, 0, param_count, 0, 0)
+                return
+            }
+            target_loc = loc_n
+            loc_key[loc_n] = key
+            loc_reg[loc_n] = local_top
+            loc_is_lit[loc_n] = 0
+            loc_lit_val[loc_n] = 0
+            if s_kind == 2 {
+                target_is_lit = 1
+            } else {
+                local_top = local_top + 1
+                if local_top > max_reg { max_reg = local_top }
+            }
+            loc_n = loc_n + 1
+            temp_top = BIR_MAX_LOCALS
+        } else if s_kind == 3 {
+            let next_c = bk_byte(p, end)
+            if next_c == 10 || next_c == 59 || next_c == 125 {
+                if ic >= out_cap {
+                    bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                bk_emit(out_base, ic, BOP_RET, -1, -1, 0)
+                ic = ic + 1
+                last_op = BOP_RET
+                continue
+            }
+        } else if s_kind == 6 {
+            // `for <var> in <start> to <end> {`
+            let vs = p
+            loop p < end && bk_is_alnum(bk_byte(p, end)) { p = p + 1 }
+            let vl = p - vs
+            p = bk_skip_ws(p, end)
+            let is_start = p
+            loop p < end && bk_is_alnum(bk_byte(p, end)) { p = p + 1 }
+            if vl == 0 || !bk_span_is_kw2(is_start, p - is_start, end, 105, 110) {
+                bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, vs, 0, 0, param_count, 0, 0)
+                return
+            }
+            if loc_n >= BIR_MAX_LOCALS || local_top + 2 > BIR_MAX_LOCALS {
+                bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, vs, 0, 0, param_count, 0, 0)
+                return
+            }
+            let key = bk_key_span(vs, vl, end)
+            target_loc = loc_n
+            loc_key[loc_n] = key
+            loc_reg[loc_n] = local_top
+            loc_is_lit[loc_n] = 0
+            loc_lit_val[loc_n] = 0
+            for_iter_reg = local_top
+            loc_n = loc_n + 1
+            local_top = local_top + 1
+            temp_top = BIR_MAX_LOCALS
+            if local_top > max_reg { max_reg = local_top }
+            p = bk_skip_ws(p, end)
+            for_end_pos = 1
+        }
+
+        // Loop condition start (for CF_LOOP)
+        let loop_cond_pc = ic
+
+        // Compile one expression (or two for `for start to end`)
+        let expr_passes = 1
+        if for_end_pos == 1 { expr_passes = 2 }
+        let res_reg = -1
+        let res_is_c = 0
+        let res_cval = 0
+        let for_end_reg = -1
+
+        for pass in 0 to expr_passes {
+            let vsp = 0
+            let osp = 0
+            let csp = 0
+            let arg_sp = 0
+            let expect_val = true
+            let expr_done = false
+
+            loop !expr_done {
+                p = bk_skip_ws_no_nl(p, end)
+                if p >= end {
+                    expr_done = true
+                    break
+                }
+                let ec = bk_byte(p, end)
+                if ec == 10 || ec == 59 || ec == 125 || ec == 123 {
+                    expr_done = true
+                    break
+                }
+                // Check `to` terminator in `for start to end`
+                if for_end_pos == 1 && pass == 0 && ec == 116 && bk_byte(p + 1, end) == 111 && !bk_is_alnum(bk_byte(p + 2, end)) && osp == 0 {
+                    p = bk_skip_ws(p + 2, end)
+                    expr_done = true
+                    break
+                }
+
+                if expect_val {
+                    if ec == 40 {
+                        if osp >= 32 {
+                            bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        op_stk[osp] = 200
+                        osp = osp + 1
+                        p = p + 1
+                        continue
+                    }
+                    if ec == 45 || ec == 33 || ec == 126 {
+                        let uop = BOP_NEG
+                        if ec == 33 { uop = BOP_NOT }
+                        if ec == 126 { uop = BOP_BNOT }
+                        if osp >= 32 {
+                            bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        op_stk[osp] = 100 + uop
+                        osp = osp + 1
+                        p = p + 1
+                        continue
+                    }
+                    if ec == 41 {
+                        // Empty arg list `f()`
+                        if osp > 0 && op_stk[osp - 1] == 201 && csp > 0 {
+                            osp = osp - 1
+                            csp = csp - 1
+                            let fid = call_fn[csp]
+                            let base_a = call_base[csp]
+                            let argc = call_argc[csp]
+                            if ic + argc + 1 >= out_cap || temp_top >= BIR_MAX_REGS {
+                                bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            let dst = temp_top
+                            temp_top = temp_top + 1
+                            if temp_top > max_reg { max_reg = temp_top }
+                            bk_emit(out_base, ic, BOP_CALL, dst, fid, argc)
+                            ic = ic + 1
+                            last_op = BOP_CALL
+                            arg_sp = base_a
+                            vreg[vsp] = dst
+                            vis_c[vsp] = 0
+                            vcval[vsp] = 0
+                            vsp = vsp + 1
+                            expect_val = false
+                            p = p + 1
+                            continue
+                        }
+                        bk_write_hdr(bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                    if bk_is_digit(ec) {
+                        let val = 0
+                        if ec == 48 && p + 1 < end && (bk_byte(p + 1, end) == 120 || bk_byte(p + 1, end) == 88) {
+                            p = p + 2
+                            loop p < end && bk_is_hex(bk_byte(p, end)) {
+                                val = val * 16 + bk_hex_val(bk_byte(p, end))
+                                p = p + 1
+                            }
+                        } else {
+                            loop p < end && bk_is_digit(bk_byte(p, end)) {
+                                val = val * 10 + (bk_byte(p, end) - 48)
+                                p = p + 1
+                            }
+                            // Float literal -> fallback
+                            if p < end && bk_byte(p, end) == 46 {
+                                bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                        }
+                        // Skip optional int suffix (i8/i16/i32/i64/u8/u16/u32/u64)
+                        if p < end && (bk_byte(p, end) == 105 || bk_byte(p, end) == 117) {
+                            loop p < end && bk_is_alnum(bk_byte(p, end)) { p = p + 1 }
+                        }
+                        if vsp >= 32 {
+                            bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        vreg[vsp] = -1
+                        vis_c[vsp] = 1
+                        vcval[vsp] = val
+                        vsp = vsp + 1
+                        expect_val = false
+                        continue
+                    }
+                    if bk_is_alpha(ec) {
+                        let is_s = p
+                        loop p < end && bk_is_alnum(bk_byte(p, end)) { p = p + 1 }
+                        let il = p - is_s
+                        if bk_span_is_kw4(is_s, il, end, 116, 114, 117, 101) {
+                            vreg[vsp] = -1
+                            vis_c[vsp] = 1
+                            vcval[vsp] = 1
+                            vsp = vsp + 1
+                            expect_val = false
+                            continue
+                        }
+                        if bk_span_is_kw5(is_s, il, end, 102, 97, 108, 115, 101) {
+                            vreg[vsp] = -1
+                            vis_c[vsp] = 1
+                            vcval[vsp] = 0
+                            vsp = vsp + 1
+                            expect_val = false
+                            continue
+                        }
+                        let key = bk_key_span(is_s, il, end)
+                        let peek = bk_skip_ws_no_nl(p, end)
+                        if bk_byte(peek, end) == 40 {
+                            // Direct call
+                            let fid = bk_find_fn(key, fn_count)
+                            if fid < 0 {
+                                bk_write_hdr(bid, BST_FALLBACK, BERR_UNKNOWN_FN, is_s, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            if osp >= 32 || csp >= 16 {
+                                bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, is_s, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            op_stk[osp] = 201
+                            osp = osp + 1
+                            call_fn[csp] = fid
+                            call_base[csp] = arg_sp
+                            call_argc[csp] = 0
+                            csp = csp + 1
+                            p = peek + 1
+                            expect_val = true
+                            continue
+                        }
+                        if bk_byte(peek, end) == 46 || bk_byte(peek, end) == 91 {
+                            bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, peek, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        let found = -1
+                        for li in 0 to loc_n {
+                            if loc_key[li] == key { found = li }
+                        }
+                        if found < 0 {
+                            bk_write_hdr(bid, BST_FALLBACK, BERR_UNKNOWN_IDENT, is_s, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        if vsp >= 32 {
+                            bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, is_s, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        if loc_is_lit[found] != 0 {
+                            vreg[vsp] = -1
+                            vis_c[vsp] = 1
+                            vcval[vsp] = loc_lit_val[found]
+                        } else {
+                            vreg[vsp] = loc_reg[found]
+                            vis_c[vsp] = 0
+                            vcval[vsp] = 0
+                        }
+                        vsp = vsp + 1
+                        expect_val = false
+                        continue
+                    }
+                    // Strings, closures, arrays -> clean fallback
+                    bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                    return
+                } else {
+                    // After a value: handle `,`, `)`, `as`, or binary operator
+                    if ec == 44 || ec == 41 {
+                        // Reduce pending ops down to 200 or 201
+                        loop osp > 0 && op_stk[osp - 1] < 200 {
+                            osp = osp - 1
+                            let top = op_stk[osp]
+                            if top >= 100 {
+                                let uop = top - 100
+                                vsp = vsp - 1
+                                let ra = vreg[vsp]
+                                let ca = vis_c[vsp]
+                                let va = vcval[vsp]
+                                if ca != 0 {
+                                    vreg[vsp] = -1
+                                    vis_c[vsp] = 1
+                                    vcval[vsp] = bk_eval_un(uop, va)
+                                    folded = folded + 1
+                                } else {
+                                    if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                        bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                        return
+                                    }
+                                    let dst = temp_top
+                                    temp_top = temp_top + 1
+                                    if temp_top > max_reg { max_reg = temp_top }
+                                    bk_emit(out_base, ic, uop, dst, ra, 0)
+                                    ic = ic + 1
+                                    last_op = uop
+                                    vreg[vsp] = dst
+                                    vis_c[vsp] = 0
+                                    vcval[vsp] = 0
+                                }
+                                vsp = vsp + 1
+                            } else {
+                                let rb = vreg[vsp - 1]
+                                let cb = vis_c[vsp - 1]
+                                let vb = vcval[vsp - 1]
+                                let ra = vreg[vsp - 2]
+                                let ca = vis_c[vsp - 2]
+                                let va = vcval[vsp - 2]
+                                vsp = vsp - 2
+                                let can_fold = ca != 0 && cb != 0 && !((top == BOP_DIV || top == BOP_MOD) && vb == 0)
+                                if can_fold {
+                                    vreg[vsp] = -1
+                                    vis_c[vsp] = 1
+                                    vcval[vsp] = bk_eval_bin(top, va, vb)
+                                    folded = folded + 1
+                                } else {
+                                    if ca != 0 {
+                                        if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                            bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                            return
+                                        }
+                                        ra = temp_top
+                                        temp_top = temp_top + 1
+                                        if temp_top > max_reg { max_reg = temp_top }
+                                        bk_emit(out_base, ic, BOP_CONST, ra, va, 0)
+                                        ic = ic + 1
+                                    }
+                                    if cb != 0 {
+                                        if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                            bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                            return
+                                        }
+                                        rb = temp_top
+                                        temp_top = temp_top + 1
+                                        if temp_top > max_reg { max_reg = temp_top }
+                                        bk_emit(out_base, ic, BOP_CONST, rb, vb, 0)
+                                        ic = ic + 1
+                                    }
+                                    if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                        bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                        return
+                                    }
+                                    let dst = temp_top
+                                    temp_top = temp_top + 1
+                                    if temp_top > max_reg { max_reg = temp_top }
+                                    bk_emit(out_base, ic, top, dst, ra, rb)
+                                    ic = ic + 1
+                                    last_op = top
+                                    vreg[vsp] = dst
+                                    vis_c[vsp] = 0
+                                    vcval[vsp] = 0
+                                }
+                                vsp = vsp + 1
+                            }
+                        }
+                        if ec == 44 {
+                            if osp == 0 || op_stk[osp - 1] != 201 || csp == 0 || arg_sp >= 32 {
+                                bk_write_hdr(bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            vsp = vsp - 1
+                            let ar = vreg[vsp]
+                            if vis_c[vsp] != 0 {
+                                if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                    bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                    return
+                                }
+                                ar = temp_top
+                                temp_top = temp_top + 1
+                                if temp_top > max_reg { max_reg = temp_top }
+                                bk_emit(out_base, ic, BOP_CONST, ar, vcval[vsp], 0)
+                                ic = ic + 1
+                            }
+                            arg_regs[arg_sp] = ar
+                            arg_sp = arg_sp + 1
+                            call_argc[csp - 1] = call_argc[csp - 1] + 1
+                            expect_val = true
+                            p = p + 1
+                            continue
+                        }
+                        // ec == 41 ')'
+                        if osp == 0 {
+                            expr_done = true
+                            break
+                        }
+                        osp = osp - 1
+                        let marker = op_stk[osp]
+                        if marker == 201 {
+                            csp = csp - 1
+                            vsp = vsp - 1
+                            let ar = vreg[vsp]
+                            if vis_c[vsp] != 0 {
+                                if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                    bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                    return
+                                }
+                                ar = temp_top
+                                temp_top = temp_top + 1
+                                if temp_top > max_reg { max_reg = temp_top }
+                                bk_emit(out_base, ic, BOP_CONST, ar, vcval[vsp], 0)
+                                ic = ic + 1
+                            }
+                            if arg_sp >= 32 {
+                                bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            arg_regs[arg_sp] = ar
+                            arg_sp = arg_sp + 1
+                            let argc = call_argc[csp] + 1
+                            let fid = call_fn[csp]
+                            let base_a = call_base[csp]
+                            if ic + argc + 1 >= out_cap || temp_top >= BIR_MAX_REGS {
+                                bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            for ai in 0 to argc {
+                                bk_emit(out_base, ic, BOP_ARG, -1, arg_regs[base_a + ai], 0)
+                                ic = ic + 1
+                            }
+                            let dst = temp_top
+                            temp_top = temp_top + 1
+                            if temp_top > max_reg { max_reg = temp_top }
+                            bk_emit(out_base, ic, BOP_CALL, dst, fid, argc)
+                            ic = ic + 1
+                            last_op = BOP_CALL
+                            arg_sp = base_a
+                            vreg[vsp] = dst
+                            vis_c[vsp] = 0
+                            vcval[vsp] = 0
+                            vsp = vsp + 1
+                        }
+                        p = p + 1
+                        expect_val = false
+                        continue
+                    }
+
+                    // Binary operator
+                    let bop = bk_parse_bin_op(p, end)
+                    if bop == 0 {
+                        expr_done = true
+                        break
+                    }
+                    let bp = bk_op_prec(bop)
+                    loop osp > 0 && op_stk[osp - 1] < 200 {
+                        let top = op_stk[osp - 1]
+                        if top < 100 && bk_op_prec(top) < bp { break }
+                        osp = osp - 1
+                        if top >= 100 {
+                            let uop = top - 100
+                            vsp = vsp - 1
+                            let ra = vreg[vsp]
+                            let ca = vis_c[vsp]
+                            let va = vcval[vsp]
+                            if ca != 0 {
+                                vreg[vsp] = -1
+                                vis_c[vsp] = 1
+                                vcval[vsp] = bk_eval_un(uop, va)
+                                folded = folded + 1
+                            } else {
+                                if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                    bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                    return
+                                }
+                                let dst = temp_top
+                                temp_top = temp_top + 1
+                                if temp_top > max_reg { max_reg = temp_top }
+                                bk_emit(out_base, ic, uop, dst, ra, 0)
+                                ic = ic + 1
+                                last_op = uop
+                                vreg[vsp] = dst
+                                vis_c[vsp] = 0
+                                vcval[vsp] = 0
+                            }
+                            vsp = vsp + 1
+                        } else {
+                            let rb = vreg[vsp - 1]
+                            let cb = vis_c[vsp - 1]
+                            let vb = vcval[vsp - 1]
+                            let ra = vreg[vsp - 2]
+                            let ca = vis_c[vsp - 2]
+                            let va = vcval[vsp - 2]
+                            vsp = vsp - 2
+                            let can_fold = ca != 0 && cb != 0 && !((top == BOP_DIV || top == BOP_MOD) && vb == 0)
+                            if can_fold {
+                                vreg[vsp] = -1
+                                vis_c[vsp] = 1
+                                vcval[vsp] = bk_eval_bin(top, va, vb)
+                                folded = folded + 1
+                            } else {
+                                if ca != 0 {
+                                    if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                        bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                        return
+                                    }
+                                    ra = temp_top
+                                    temp_top = temp_top + 1
+                                    if temp_top > max_reg { max_reg = temp_top }
+                                    bk_emit(out_base, ic, BOP_CONST, ra, va, 0)
+                                    ic = ic + 1
+                                }
+                                if cb != 0 {
+                                    if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                        bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                        return
+                                    }
+                                    rb = temp_top
+                                    temp_top = temp_top + 1
+                                    if temp_top > max_reg { max_reg = temp_top }
+                                    bk_emit(out_base, ic, BOP_CONST, rb, vb, 0)
+                                    ic = ic + 1
+                                }
+                                if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                    bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                    return
+                                }
+                                let dst = temp_top
+                                temp_top = temp_top + 1
+                                if temp_top > max_reg { max_reg = temp_top }
+                                bk_emit(out_base, ic, top, dst, ra, rb)
+                                ic = ic + 1
+                                last_op = top
+                                vreg[vsp] = dst
+                                vis_c[vsp] = 0
+                                vcval[vsp] = 0
+                            }
+                            vsp = vsp + 1
+                        }
+                    }
+                    if osp >= 32 {
+                        bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                    op_stk[osp] = bop
+                    osp = osp + 1
+                    p = p + bk_bin_op_len(bop)
+                    expect_val = true
+                }
+            }
+
+            // Drain remaining operators on stack
+            loop osp > 0 {
+                osp = osp - 1
+                let top = op_stk[osp]
+                if top >= 200 {
+                    bk_write_hdr(bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                if top >= 100 {
+                    let uop = top - 100
+                    vsp = vsp - 1
+                    let ra = vreg[vsp]
+                    let ca = vis_c[vsp]
+                    let va = vcval[vsp]
+                    if ca != 0 {
+                        vreg[vsp] = -1
+                        vis_c[vsp] = 1
+                        vcval[vsp] = bk_eval_un(uop, va)
+                        folded = folded + 1
+                    } else {
+                        if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                            bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        let dst = temp_top
+                        temp_top = temp_top + 1
+                        if temp_top > max_reg { max_reg = temp_top }
+                        bk_emit(out_base, ic, uop, dst, ra, 0)
+                        ic = ic + 1
+                        last_op = uop
+                        vreg[vsp] = dst
+                        vis_c[vsp] = 0
+                        vcval[vsp] = 0
+                    }
+                    vsp = vsp + 1
+                } else {
+                    let rb = vreg[vsp - 1]
+                    let cb = vis_c[vsp - 1]
+                    let vb = vcval[vsp - 1]
+                    let ra = vreg[vsp - 2]
+                    let ca = vis_c[vsp - 2]
+                    let va = vcval[vsp - 2]
+                    vsp = vsp - 2
+                    let can_fold = ca != 0 && cb != 0 && !((top == BOP_DIV || top == BOP_MOD) && vb == 0)
+                    if can_fold {
+                        vreg[vsp] = -1
+                        vis_c[vsp] = 1
+                        vcval[vsp] = bk_eval_bin(top, va, vb)
+                        folded = folded + 1
+                    } else {
+                        if ca != 0 {
+                            if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            ra = temp_top
+                            temp_top = temp_top + 1
+                            if temp_top > max_reg { max_reg = temp_top }
+                            bk_emit(out_base, ic, BOP_CONST, ra, va, 0)
+                            ic = ic + 1
+                        }
+                        if cb != 0 {
+                            if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            rb = temp_top
+                            temp_top = temp_top + 1
+                            if temp_top > max_reg { max_reg = temp_top }
+                            bk_emit(out_base, ic, BOP_CONST, rb, vb, 0)
+                            ic = ic + 1
+                        }
+                        if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                            bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        let dst = temp_top
+                        temp_top = temp_top + 1
+                        if temp_top > max_reg { max_reg = temp_top }
+                        bk_emit(out_base, ic, top, dst, ra, rb)
+                        ic = ic + 1
+                        last_op = top
+                        vreg[vsp] = dst
+                        vis_c[vsp] = 0
+                        vcval[vsp] = 0
+                    }
+                    vsp = vsp + 1
+                }
+            }
+
+            if vsp != 1 {
+                bk_write_hdr(bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
+                return
+            }
+            if for_end_pos == 1 && pass == 0 {
+                // Initialize for loop variable
+                if ic >= out_cap {
+                    bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                if vis_c[0] != 0 {
+                    bk_emit(out_base, ic, BOP_CONST, for_iter_reg, vcval[0], 0)
+                } else {
+                    bk_emit(out_base, ic, BOP_MOV, for_iter_reg, vreg[0], 0)
+                }
+                ic = ic + 1
+            } else {
+                res_reg = vreg[0]
+                res_is_c = vis_c[0]
+                res_cval = vcval[0]
+                if for_end_pos == 1 && pass == 1 {
+                    for_end_reg = local_top
+                    local_top = local_top + 1
+                    temp_top = BIR_MAX_LOCALS
+                    if local_top > max_reg { max_reg = local_top }
+                    if ic >= out_cap {
+                        bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                    if res_is_c != 0 {
+                        bk_emit(out_base, ic, BOP_CONST, for_end_reg, res_cval, 0)
+                    } else {
+                        bk_emit(out_base, ic, BOP_MOV, for_end_reg, res_reg, 0)
+                    }
+                    ic = ic + 1
+                    for_cond_pc = ic
+                }
+            }
+        }
+
+        // Finish statement emission
+        if s_kind == 1 || s_kind == 2 {
+            if target_is_lit != 0 && res_is_c == 0 {
+                bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                return
+            }
+            if target_is_lit != 0 {
+                loc_is_lit[target_loc] = 1
+                loc_lit_val[target_loc] = res_cval
+            } else {
+                let dst = loc_reg[target_loc]
+                if ic >= out_cap {
+                    bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                if res_is_c != 0 {
+                    bk_emit(out_base, ic, BOP_CONST, dst, res_cval, 0)
+                } else {
+                    bk_emit(out_base, ic, BOP_MOV, dst, res_reg, 0)
+                }
+                ic = ic + 1
+                last_op = BOP_MOV
+            }
+        } else if s_kind == 7 {
+            let dst = loc_reg[target_loc]
+            if ic >= out_cap {
+                bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                return
+            }
+            if assign_op < 0 {
+                if res_is_c != 0 {
+                    bk_emit(out_base, ic, BOP_CONST, dst, res_cval, 0)
+                } else {
+                    bk_emit(out_base, ic, BOP_MOV, dst, res_reg, 0)
+                }
+            } else {
+                let rhs = res_reg
+                if res_is_c != 0 {
+                    if ic + 1 >= out_cap || temp_top >= BIR_MAX_REGS {
+                        bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                    rhs = temp_top
+                    temp_top = temp_top + 1
+                    if temp_top > max_reg { max_reg = temp_top }
+                    bk_emit(out_base, ic, BOP_CONST, rhs, res_cval, 0)
+                    ic = ic + 1
+                }
+                bk_emit(out_base, ic, assign_op, dst, dst, rhs)
+            }
+            ic = ic + 1
+            last_op = BOP_MOV
+        } else if s_kind == 3 {
+            let ret_r = res_reg
+            if res_is_c != 0 {
+                if ic + 1 >= out_cap || temp_top >= BIR_MAX_REGS {
+                    bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                ret_r = temp_top
+                temp_top = temp_top + 1
+                if temp_top > max_reg { max_reg = temp_top }
+                bk_emit(out_base, ic, BOP_CONST, ret_r, res_cval, 0)
+                ic = ic + 1
+            }
+            if ic >= out_cap {
+                bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                return
+            }
+            bk_emit(out_base, ic, BOP_RET, -1, ret_r, 0)
+            ic = ic + 1
+            last_op = BOP_RET
+        } else if s_kind == 4 || s_kind == 5 {
+            p = bk_skip_ws(p, end)
+            if bk_byte(p, end) != 123 || cf_sp >= 16 {
+                bk_write_hdr(bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
+                return
+            }
+            p = p + 1
+            let cond_r = res_reg
+            if res_is_c != 0 {
+                if ic + 1 >= out_cap || temp_top >= BIR_MAX_REGS {
+                    bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                cond_r = temp_top
+                temp_top = temp_top + 1
+                if temp_top > max_reg { max_reg = temp_top }
+                bk_emit(out_base, ic, BOP_CONST, cond_r, res_cval, 0)
+                ic = ic + 1
+            }
+            if ic >= out_cap {
+                bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                return
+            }
+            let jz_pc = ic
+            bk_emit(out_base, ic, BOP_JZ, -1, cond_r, 0)
+            ic = ic + 1
+            last_op = BOP_JZ
+            if s_kind == 4 {
+                cf_kind[cf_sp] = 1
+                cf_pc0[cf_sp] = jz_pc
+                cf_pc1[cf_sp] = 0
+                cf_chain[cf_sp] = pending_chain
+                pending_chain = -1
+            } else {
+                cf_kind[cf_sp] = 3
+                cf_pc0[cf_sp] = loop_cond_pc
+                cf_pc1[cf_sp] = jz_pc
+                cf_chain[cf_sp] = -1
+            }
+            cf_sp = cf_sp + 1
+        } else if s_kind == 6 {
+            p = bk_skip_ws(p, end)
+            if bk_byte(p, end) != 123 || cf_sp >= 16 || ic + 2 >= out_cap || temp_top >= BIR_MAX_REGS {
+                bk_write_hdr(bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
+                return
+            }
+            p = p + 1
+            let cmp_r = temp_top
+            if cmp_r + 1 > max_reg { max_reg = cmp_r + 1 }
+            bk_emit(out_base, ic, BOP_LT, cmp_r, for_iter_reg, for_end_reg)
+            ic = ic + 1
+            let jz_pc = ic
+            bk_emit(out_base, ic, BOP_JZ, -1, cmp_r, 0)
+            ic = ic + 1
+            last_op = BOP_JZ
+            cf_kind[cf_sp] = 4
+            cf_pc0[cf_sp] = for_cond_pc
+            cf_pc1[cf_sp] = jz_pc
+            cf_reg0[cf_sp] = for_iter_reg
+            cf_reg1[cf_sp] = for_end_reg
+            cf_chain[cf_sp] = -1
+            cf_sp = cf_sp + 1
+        }
+    }
+
+    if last_op != BOP_RET {
+        if ic >= out_cap {
+            bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, end, 0, 0, param_count, 0, 0)
+            return
+        }
+        bk_emit(out_base, ic, BOP_RET, -1, -1, 0)
+        ic = ic + 1
+    }
+    bk_write_hdr(bid, BST_OK, BERR_NONE, 0, ic, max_reg, param_count, folded, 0)
+}
+
+// ---- Pass 2: optimize one compiled function block in place ----------------
+// Performs algebraic simplification, conservative liveness DCE, and NOP
+// compaction with jump target remapping.
+fn cs_optimize_block() void {
+    let bid = shader_global_id_x()
+    let block_count = shader_buffer_i32(BIR_BUF_META, 0)
+    if bid >= block_count { return }
+    let hb = bid * BIR_HDR_STRIDE
+    let st = shader_buffer_i32(BIR_BUF_HDRS, hb + BH_STATUS)
+    if st != BST_OK { return }
+    let ic = shader_buffer_i32(BIR_BUF_HDRS, hb + BH_INST_COUNT)
+    let folded = shader_buffer_i32(BIR_BUF_HDRS, hb + BH_FOLDED)
+    let dce = shader_buffer_i32(BIR_BUF_HDRS, hb + BH_DCE)
+    let mb = BIR_META_HDR + bid * BIR_META_STRIDE
+    let out_base = shader_buffer_i32(BIR_BUF_META, mb + 2)
+    if ic <= 0 || ic > BIR_MAX_INSTS { return }
+
+    // Explicitly zero-initialize all scratch arrays for cross-backend parity.
+    let is_target = [i32](129)
+    let pc_remap = [i32](129)
+    for i in 0 to 129 {
+        is_target[i] = 0
+        pc_remap[i] = 0
+    }
+    let reg_is_c = [i32](128)
+    let reg_cval = [i32](128)
+    let live_reg = [i32](128)
+    for i in 0 to 128 {
+        reg_is_c[i] = 0
+        reg_cval[i] = 0
+        live_reg[i] = 0
+    }
+
+    // Mark jump targets so constant propagation resets at basic-block merges.
+    for pc in 0 to ic {
+        let ip = (out_base + pc) * BIR_INST_STRIDE
+        let op = shader_buffer_i32(BIR_BUF_INSTS, ip)
+        if op == BOP_JMP {
+            let tgt = shader_buffer_i32(BIR_BUF_INSTS, ip + 2)
+            if tgt >= 0 && tgt <= ic { is_target[tgt] = 1 }
+        } else if op == BOP_JZ || op == BOP_JNZ {
+            let tgt = shader_buffer_i32(BIR_BUF_INSTS, ip + 3)
+            if tgt >= 0 && tgt <= ic { is_target[tgt] = 1 }
+        }
+    }
+
+    // Pass 2a: algebraic simplification & identity folding.
+    for pc in 0 to ic {
+        if is_target[pc] != 0 {
+            for r in 0 to 128 { reg_is_c[r] = 0 }
+        }
+        let ip = (out_base + pc) * BIR_INST_STRIDE
+        let op = shader_buffer_i32(BIR_BUF_INSTS, ip)
+        let dst = shader_buffer_i32(BIR_BUF_INSTS, ip + 1)
+        let a = shader_buffer_i32(BIR_BUF_INSTS, ip + 2)
+        let b = shader_buffer_i32(BIR_BUF_INSTS, ip + 3)
+
+        if op == BOP_CONST {
+            if dst >= 0 && dst < 128 {
+                reg_is_c[dst] = 1
+                reg_cval[dst] = a
+            }
+            continue
+        }
+        if op == BOP_MOV {
+            if dst == a {
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_NOP)
+                dce = dce + 1
+            } else if a >= 0 && a < 128 && reg_is_c[a] != 0 && dst >= 0 && dst < 128 {
+                let cv = reg_cval[a]
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                reg_is_c[dst] = 1
+                reg_cval[dst] = cv
+                folded = folded + 1
+            } else if dst >= 0 && dst < 128 {
+                reg_is_c[dst] = 0
+            }
+            continue
+        }
+        if op == BOP_CALL {
+            if dst >= 0 && dst < 128 { reg_is_c[dst] = 0 }
+            continue
+        }
+        if op == BOP_NEG || op == BOP_NOT || op == BOP_BNOT {
+            if a >= 0 && a < 128 && reg_is_c[a] != 0 && dst >= 0 && dst < 128 {
+                let cv = bk_eval_un(op, reg_cval[a])
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                reg_is_c[dst] = 1
+                reg_cval[dst] = cv
+                folded = folded + 1
+            } else if dst >= 0 && dst < 128 {
+                reg_is_c[dst] = 0
+            }
+            continue
+        }
+        if bk_is_bin_op(op) && dst >= 0 && dst < 128 {
+            let ca = 0
+            let va = 0
+            let cb = 0
+            let vb = 0
+            if a >= 0 && a < 128 {
+                ca = reg_is_c[a]
+                va = reg_cval[a]
+            }
+            if b >= 0 && b < 128 {
+                cb = reg_is_c[b]
+                vb = reg_cval[b]
+            }
+            if ca != 0 && cb != 0 && !((op == BOP_DIV || op == BOP_MOD) && vb == 0) {
+                let cv = bk_eval_bin(op, va, vb)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                reg_is_c[dst] = 1
+                reg_cval[dst] = cv
+                folded = folded + 1
+                continue
+            }
+            if (cb != 0 && vb == 0) && (op == BOP_ADD || op == BOP_SUB || op == BOP_OR || op == BOP_XOR || op == BOP_SHL || op == BOP_SHR) {
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_MOV)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                reg_is_c[dst] = 0
+                folded = folded + 1
+                continue
+            }
+            if (cb != 0 && vb == 1) && (op == BOP_MUL || op == BOP_DIV) {
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_MOV)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                reg_is_c[dst] = 0
+                folded = folded + 1
+                continue
+            }
+            if (cb != 0 && vb == 0) && (op == BOP_MUL || op == BOP_AND) {
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, 0)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                reg_is_c[dst] = 1
+                reg_cval[dst] = 0
+                folded = folded + 1
+                continue
+            }
+            if (ca != 0 && va == 0) && (op == BOP_ADD || op == BOP_OR || op == BOP_XOR) {
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_MOV)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, b)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                reg_is_c[dst] = 0
+                folded = folded + 1
+                continue
+            }
+            if (ca != 0 && va == 1) && op == BOP_MUL {
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_MOV)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, b)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                reg_is_c[dst] = 0
+                folded = folded + 1
+                continue
+            }
+            if (ca != 0 && va == 0) && (op == BOP_MUL || op == BOP_AND) {
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, 0)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                reg_is_c[dst] = 1
+                reg_cval[dst] = 0
+                folded = folded + 1
+                continue
+            }
+            if a == b && (op == BOP_SUB || op == BOP_XOR) {
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, 0)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                reg_is_c[dst] = 1
+                reg_cval[dst] = 0
+                folded = folded + 1
+                continue
+            }
+            reg_is_c[dst] = 0
+        }
+    }
+
+    // Pass 2b: conservative global backward liveness (4 fixed-point sweeps).
+    for sweep in 0 to 4 {
+        let idx = ic - 1
+        loop idx >= 0 {
+            let ip = (out_base + idx) * BIR_INST_STRIDE
+            let op = shader_buffer_i32(BIR_BUF_INSTS, ip)
+            let dst = shader_buffer_i32(BIR_BUF_INSTS, ip + 1)
+            let a = shader_buffer_i32(BIR_BUF_INSTS, ip + 2)
+            let b = shader_buffer_i32(BIR_BUF_INSTS, ip + 3)
+            if op == BOP_RET || op == BOP_ARG || op == BOP_JZ || op == BOP_JNZ {
+                if a >= 0 && a < 128 { live_reg[a] = 1 }
+            } else if op == BOP_DIV || op == BOP_MOD {
+                if a >= 0 && a < 128 { live_reg[a] = 1 }
+                if b >= 0 && b < 128 { live_reg[b] = 1 }
+            } else if op != BOP_NOP && op != BOP_JMP && op != BOP_CALL && dst >= 0 && dst < 128 {
+                if live_reg[dst] != 0 {
+                    if op != BOP_CONST {
+                        if a >= 0 && a < 128 { live_reg[a] = 1 }
+                        if bk_is_bin_op(op) && b >= 0 && b < 128 { live_reg[b] = 1 }
+                    }
+                }
+            }
+            idx = idx - 1
+        }
+    }
+
+    // Kill dead pure definitions.
+    for pc in 0 to ic {
+        let ip = (out_base + pc) * BIR_INST_STRIDE
+        let op = shader_buffer_i32(BIR_BUF_INSTS, ip)
+        let dst = shader_buffer_i32(BIR_BUF_INSTS, ip + 1)
+        if op == BOP_NOP || op == BOP_JMP || op == BOP_JZ || op == BOP_JNZ || op == BOP_ARG || op == BOP_CALL || op == BOP_RET || op == BOP_DIV || op == BOP_MOD {
+            continue
+        }
+        if dst >= 0 && dst < 128 && live_reg[dst] == 0 {
+            shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_NOP)
+            dce = dce + 1
+        }
+    }
+
+    // Pass 2c: NOP compaction and jump target remapping.
+    let new_ic = 0
+    for pc in 0 to ic {
+        pc_remap[pc] = new_ic
+        let ip = (out_base + pc) * BIR_INST_STRIDE
+        if shader_buffer_i32(BIR_BUF_INSTS, ip) != BOP_NOP {
+            new_ic = new_ic + 1
+        }
+    }
+    pc_remap[ic] = new_ic
+
+    let write_pc = 0
+    for pc in 0 to ic {
+        let ip = (out_base + pc) * BIR_INST_STRIDE
+        let op = shader_buffer_i32(BIR_BUF_INSTS, ip)
+        if op == BOP_NOP { continue }
+        let dst = shader_buffer_i32(BIR_BUF_INSTS, ip + 1)
+        let a = shader_buffer_i32(BIR_BUF_INSTS, ip + 2)
+        let b = shader_buffer_i32(BIR_BUF_INSTS, ip + 3)
+        if op == BOP_JMP {
+            if a >= 0 && a <= ic { a = pc_remap[a] }
+        } else if op == BOP_JZ || op == BOP_JNZ {
+            if b >= 0 && b <= ic { b = pc_remap[b] }
+        }
+        if write_pc != pc {
+            bk_emit(out_base, write_pc, op, dst, a, b)
+        } else if op == BOP_JMP || op == BOP_JZ || op == BOP_JNZ {
+            bk_emit(out_base, write_pc, op, dst, a, b)
+        }
+        write_pc = write_pc + 1
+    }
+
+    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_INST_COUNT, new_ic)
+    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_FOLDED, folded)
+    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_DCE, dce)
+}

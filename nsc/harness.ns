@@ -1,4 +1,4 @@
-// ns/harness.ns
+// nsc/harness.ns
 // A minimal self-contained unit-test harness written in Nano Script.
 //
 // The host interpreter's built-in `assert` aborts the whole program on the

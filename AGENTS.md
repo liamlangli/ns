@@ -22,5 +22,10 @@
   also valid for `lit` constants. Preserve external FFI symbol names and
   respect project-specific `[lint]` settings.
 - Use `lit` for compile-time constants and `let` for runtime or mutable values.
+- Keep function blocks short, focused, and cohesive. `nsc` compiles small
+  function blocks in parallel on the GPU (one GPU lane per function block);
+  short, self-contained functions minimize warp divergence, keep per-block
+  scratch within GPU limits, and maximize GPU compilation throughput. Split
+  long or multi-responsibility functions into smaller cohesive helpers.
 - Run `ns lint` on changed Nano Script sources. Use `ns lint_fix` for
   mechanical fixes.

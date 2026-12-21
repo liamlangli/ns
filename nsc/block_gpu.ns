@@ -1,0 +1,195 @@
+// nsc/block_gpu.ns
+// GPU compute runtime for nsc's function-block compiler.
+// Calls shader_transpile_stage directly so native AOT builds fold both compute
+// kernels into embedded shader source constants.
+
+use std
+use gpu
+use shader
+use os
+use block_ir
+use block_index
+use block_kernel
+
+let bgpu_ready = false
+let bgpu_cs_compile = 0u
+let bgpu_cs_optimize = 0u
+
+let bgpu_buf_src = 0ul
+let bgpu_buf_meta = 0ul
+let bgpu_buf_fns = 0ul
+let bgpu_buf_insts = 0ul
+let bgpu_buf_hdrs = 0ul
+
+let bgpu_cap_src = 0ul
+let bgpu_cap_meta = 0ul
+let bgpu_cap_fns = 0ul
+let bgpu_cap_insts = 0ul
+let bgpu_cap_hdrs = 0ul
+
+let bgpu_last_upload_ms = 0.0d
+let bgpu_last_kernel_ms = 0.0d
+let bgpu_last_readback_ms = 0.0d
+let bgpu_last_total_ms = 0.0d
+
+fn bgpu_free_bufs() void {
+    if bgpu_buf_src != 0ul {
+        gpu_free(bgpu_buf_src)
+        bgpu_buf_src = 0ul
+        bgpu_cap_src = 0ul
+    }
+    if bgpu_buf_meta != 0ul {
+        gpu_free(bgpu_buf_meta)
+        bgpu_buf_meta = 0ul
+        bgpu_cap_meta = 0ul
+    }
+    if bgpu_buf_fns != 0ul {
+        gpu_free(bgpu_buf_fns)
+        bgpu_buf_fns = 0ul
+        bgpu_cap_fns = 0ul
+    }
+    if bgpu_buf_insts != 0ul {
+        gpu_free(bgpu_buf_insts)
+        bgpu_buf_insts = 0ul
+        bgpu_cap_insts = 0ul
+    }
+    if bgpu_buf_hdrs != 0ul {
+        gpu_free(bgpu_buf_hdrs)
+        bgpu_buf_hdrs = 0ul
+        bgpu_cap_hdrs = 0ul
+    }
+}
+
+fn bgpu_init() bool {
+    if bgpu_ready { return true }
+    if !gpu_request_default_device() { return false }
+    if gpu_caps() == 0u {
+        gpu_destroy_device()
+        return false
+    }
+    let target = gpu_shader_target()
+    let c_src = shader_transpile_stage(cs_compile_block, target, "compute")
+    let c_ent = shader_entry(cs_compile_block, target)
+    let o_src = shader_transpile_stage(cs_optimize_block, target, "compute")
+    let o_ent = shader_entry(cs_optimize_block, target)
+    bgpu_cs_compile = gpu_shader_compute_create(c_src, c_ent)
+    bgpu_cs_optimize = gpu_shader_compute_create(o_src, o_ent)
+    if bgpu_cs_compile == 0u || bgpu_cs_optimize == 0u {
+        if bgpu_cs_compile != 0u { gpu_shader_destroy(bgpu_cs_compile) }
+        if bgpu_cs_optimize != 0u { gpu_shader_destroy(bgpu_cs_optimize) }
+        bgpu_cs_compile = 0u
+        bgpu_cs_optimize = 0u
+        gpu_destroy_device()
+        return false
+    }
+    bgpu_ready = true
+    return true
+}
+
+fn bgpu_ensure_bufs(src_bytes: u64, meta_bytes: u64, fn_bytes: u64, inst_bytes: u64, hdr_bytes: u64) bool {
+    if src_bytes > bgpu_cap_src {
+        if bgpu_buf_src != 0ul { gpu_free(bgpu_buf_src) }
+        bgpu_buf_src = gpu_malloc(src_bytes, GPU_MEM_SHARED, "nsc block src")
+        bgpu_cap_src = src_bytes
+    }
+    if meta_bytes > bgpu_cap_meta {
+        if bgpu_buf_meta != 0ul { gpu_free(bgpu_buf_meta) }
+        bgpu_buf_meta = gpu_malloc(meta_bytes, GPU_MEM_SHARED, "nsc block meta")
+        bgpu_cap_meta = meta_bytes
+    }
+    if fn_bytes > bgpu_cap_fns {
+        if bgpu_buf_fns != 0ul { gpu_free(bgpu_buf_fns) }
+        bgpu_buf_fns = gpu_malloc(fn_bytes, GPU_MEM_SHARED, "nsc block fns")
+        bgpu_cap_fns = fn_bytes
+    }
+    if inst_bytes > bgpu_cap_insts {
+        if bgpu_buf_insts != 0ul { gpu_free(bgpu_buf_insts) }
+        bgpu_buf_insts = gpu_malloc(inst_bytes, GPU_MEM_SHARED, "nsc block insts")
+        bgpu_cap_insts = inst_bytes
+    }
+    if hdr_bytes > bgpu_cap_hdrs {
+        if bgpu_buf_hdrs != 0ul { gpu_free(bgpu_buf_hdrs) }
+        bgpu_buf_hdrs = gpu_malloc(hdr_bytes, GPU_MEM_SHARED, "nsc block hdrs")
+        bgpu_cap_hdrs = hdr_bytes
+    }
+    return bgpu_buf_src != 0ul && bgpu_buf_meta != 0ul && bgpu_buf_fns != 0ul && bgpu_buf_insts != 0ul && bgpu_buf_hdrs != 0ul
+}
+
+fn bgpu_dispatch_both(block_count: i32) void {
+    // Pad 1D dispatch extent to a multiple of 64 so Metal chooses full 64-lane
+    // threadgroups instead of tiny divisors of block_count.
+    let gx = ((block_count + 63) / 64) * 64
+    gpu_set_storage_at(BIR_BUF_SRC, bgpu_buf_src)
+    gpu_set_storage_at(BIR_BUF_META, bgpu_buf_meta)
+    gpu_set_storage_at(BIR_BUF_FNS, bgpu_buf_fns)
+    gpu_set_storage_at(BIR_BUF_INSTS, bgpu_buf_insts)
+    gpu_set_storage_at(BIR_BUF_HDRS, bgpu_buf_hdrs)
+    gpu_set_shader(bgpu_cs_compile)
+    gpu_dispatch("nsc compile blocks", gx, 1, 1)
+    gpu_set_shader(bgpu_cs_optimize)
+    gpu_dispatch("nsc optimize blocks", gx, 1, 1)
+    gpu_wait_idle()
+}
+
+fn bgpu_compile(bm: block_module, out_insts: [i32], out_hdrs: [i32]) bool {
+    if !bgpu_ready {
+        if !bgpu_init() { return false }
+    }
+    if bm.block_count <= 0 {
+        bgpu_last_upload_ms = 0.0d
+        bgpu_last_kernel_ms = 0.0d
+        bgpu_last_readback_ms = 0.0d
+        bgpu_last_total_ms = 0.0d
+        return true
+    }
+    let src_bytes = (bm.src_words.len * 4) as u64
+    let meta_bytes = (bm.block_meta.len * 4) as u64
+    let fn_bytes = (bm.fn_table.len * 4) as u64
+    let inst_bytes = (out_insts.len * 4) as u64
+    let hdr_bytes = (out_hdrs.len * 4) as u64
+    if !bgpu_ensure_bufs(src_bytes, meta_bytes, fn_bytes, inst_bytes, hdr_bytes) {
+        return false
+    }
+
+    let t0 = os_time_us()
+    gpu_write(bgpu_buf_src, bm.src_words, src_bytes)
+    gpu_write(bgpu_buf_meta, bm.block_meta, meta_bytes)
+    gpu_write(bgpu_buf_fns, bm.fn_table, fn_bytes)
+    let t1 = os_time_us()
+
+    bgpu_dispatch_both(bm.block_count)
+    let t2 = os_time_us()
+
+    let ok_i = gpu_read(bgpu_buf_insts, out_insts, inst_bytes)
+    let ok_h = gpu_read(bgpu_buf_hdrs, out_hdrs, hdr_bytes)
+    let t3 = os_time_us()
+
+    bgpu_last_upload_ms = ((t1 - t0) as f64) / 1000.0d
+    bgpu_last_kernel_ms = ((t2 - t1) as f64) / 1000.0d
+    bgpu_last_readback_ms = ((t3 - t2) as f64) / 1000.0d
+    bgpu_last_total_ms = ((t3 - t0) as f64) / 1000.0d
+    return ok_i && ok_h
+}
+
+fn bgpu_compile_warm_kernel_only(block_count: i32) f64 {
+    if !bgpu_ready || block_count <= 0 { return 0.0d }
+    let t0 = os_time_us()
+    bgpu_dispatch_both(block_count)
+    let t1 = os_time_us()
+    return ((t1 - t0) as f64) / 1000.0d
+}
+
+fn bgpu_shutdown() void {
+    if !bgpu_ready { return }
+    bgpu_free_bufs()
+    if bgpu_cs_compile != 0u {
+        gpu_shader_destroy(bgpu_cs_compile)
+        bgpu_cs_compile = 0u
+    }
+    if bgpu_cs_optimize != 0u {
+        gpu_shader_destroy(bgpu_cs_optimize)
+        bgpu_cs_optimize = 0u
+    }
+    gpu_destroy_device()
+    bgpu_ready = false
+}

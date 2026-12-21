@@ -1,9 +1,9 @@
 schema = "ns.mod/v2"
-name = "ns-in-ns"
+name = "nsc"
 version = "0.1.0"
 author = "lang <lilang8936@gmail.com>"
 type = "cli"
-description = "Self-hosted Nano Script implementation (lexer, parser, type checker, interpreter)."
+description = "Ultra-fast GPU-accelerated Nano Script compiler written in Nano Script."
 source = "."
-entry = "demo_main.ns"
+entry = "main.ns"
 exclude = ["README.md", ".gitignore"]

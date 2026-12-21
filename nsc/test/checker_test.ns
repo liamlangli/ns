@@ -1,5 +1,5 @@
-// ns/test/checker_test.ns
-// Unit tests for the self-hosted type checker (ns/checker.ns).
+// nsc/test/checker_test.ns
+// Unit tests for the self-hosted type checker (nsc/checker.ns).
 use std
 use lexer
 use parser

@@ -1,5 +1,5 @@
-// ns/test/lexer_test.ns
-// Unit tests for the self-hosted tokenizer (ns/lexer.ns).
+// nsc/test/lexer_test.ns
+// Unit tests for the self-hosted tokenizer (nsc/lexer.ns).
 use std
 use lexer
 use harness

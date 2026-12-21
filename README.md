@@ -16,8 +16,9 @@ irm https://liamlangli.com/ns/install.ps1 | iex
 
 The installers put the SDK in `~/.ns` and add `~/.ns/bin` to `PATH`. Prebuilt
 releases cover macOS arm64, Linux x86_64 and Windows x86_64; other hosts [build
-from source](doc/build.md). A release is two archives: `ns-core` (the compiler
-and runtime) and `ns-tool` (lens, profiler, trace, vision, tex). The installers
+from source](doc/build.md). A release is two archives: `ns-core` (the `ns`
+compiler, runtime, and `nsc` GPU compiler) and `ns-tool` (lens, profiler, trace,
+vision, tex). The installers
 fetch ns-core. Set `NS_FULL=1` to install the apps as well. Once installed, `ns
 upgrade` updates ns-core, and `ns upgrade --full` updates the apps too.
 

@@ -188,11 +188,14 @@ $PYTHON scripts/win_coff_tools.py gen-imports bin/win64/imports.txt $sdk_lib_dir
 echo "[MSVC] installing SDK into $install_root"
 rm -rf "$install_root"
 mkdir -p "$install_root/bin" "$install_root/lib/win64" "$install_root/ref" \
+    "$install_root/share/nsc" \
     "$install_root/share/ns-runtime/src" "$install_root/share/ns-runtime/include" \
     "$install_root/share/ns-runtime/ref" "$install_root/share/ns-runtime/feature/src" \
     "$install_root/share/ns-runtime/feature/include" "$install_root/share/licenses/zlib"
 
 cp bin/ns.exe "$install_root/bin/ns.exe"
+cp nsc/ns.mod nsc/*.ns "$install_root/share/nsc/"
+sed 's/\r*$/\r/' scripts/nsc_launcher.cmd > "$install_root/bin/nsc.cmd"
 printf '%s\n' "$version" > "$install_root/VERSION"
 cp -r lib/*.ns "$install_root/ref/"
 cp -r lib/wasm "$install_root/ref/"

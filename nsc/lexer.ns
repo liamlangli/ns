@@ -1,4 +1,4 @@
-// ns/lexer.ns
+// nsc/lexer.ns
 // ---------------------------------------------------------------------------
 // A self-hosted tokenizer for Nano Script, written in Nano Script itself.
 //

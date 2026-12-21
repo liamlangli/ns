@@ -1,4 +1,4 @@
-// ns/interp.ns
+// nsc/interp.ns
 // ---------------------------------------------------------------------------
 // Stage 4 of the self-hosted "ns in ns" implementation: a tree-walking
 // interpreter that executes the typed AST produced by lexer.ns, parser.ns,

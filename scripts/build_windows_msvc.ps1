@@ -141,8 +141,11 @@ $impArgs += (Get-ChildItem 'bin\lib*.a' | ForEach-Object { $_.FullName })
 Invoke-Checked $python $impArgs
 
 if (Test-Path $installRoot) { Remove-Item -Recurse -Force $installRoot }
-New-Item -ItemType Directory -Force -Path "$installRoot\bin", "$installRoot\lib\win64", "$installRoot\ref", "$installRoot\share\licenses\zlib" | Out-Null
+New-Item -ItemType Directory -Force -Path "$installRoot\bin", "$installRoot\lib\win64", "$installRoot\ref", "$installRoot\share\nsc", "$installRoot\share\licenses\zlib" | Out-Null
 Copy-Item 'bin\ns.exe' "$installRoot\bin\ns.exe"
+Copy-Item 'nsc\ns.mod', 'nsc\*.ns' "$installRoot\share\nsc\"
+$nscCmd = (Get-Content -Raw 'scripts\nsc_launcher.cmd') -replace "`r?`n", "`r`n"
+[System.IO.File]::WriteAllText("$installRoot\bin\nsc.cmd", $nscCmd, [System.Text.Encoding]::ASCII)
 Set-Content -Path "$installRoot\VERSION" -Value $version -Encoding Ascii
 Copy-Item 'lib\*.ns' "$installRoot\ref\"
 Copy-Item -Recurse 'lib\wasm' "$installRoot\ref\"

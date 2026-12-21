@@ -1,0 +1,202 @@
+// nsc/block_ir.ns
+// Shared bytecode ISA, buffer layouts, status/error codes, and overflow-free
+// identifier hashing for nsc's GPU function-block compiler.
+
+// ---- register bytecode opcodes ([op, dst, a, b]) --------------------------
+lit BOP_NOP = 0
+lit BOP_CONST = 1
+lit BOP_MOV = 2
+lit BOP_ADD = 3
+lit BOP_SUB = 4
+lit BOP_MUL = 5
+lit BOP_DIV = 6
+lit BOP_MOD = 7
+lit BOP_AND = 8
+lit BOP_OR = 9
+lit BOP_XOR = 10
+lit BOP_SHL = 11
+lit BOP_SHR = 12
+lit BOP_EQ = 13
+lit BOP_NE = 14
+lit BOP_LT = 15
+lit BOP_LE = 16
+lit BOP_GT = 17
+lit BOP_GE = 18
+lit BOP_NEG = 19
+lit BOP_NOT = 20
+lit BOP_BNOT = 21
+lit BOP_JMP = 22
+lit BOP_JZ = 23
+lit BOP_JNZ = 24
+lit BOP_ARG = 25
+lit BOP_CALL = 26
+lit BOP_RET = 27
+lit BOP_LAND = 28
+lit BOP_LOR = 29
+
+// ---- block compilation status codes ---------------------------------------
+lit BST_NONE = 0
+lit BST_OK = 1
+lit BST_FALLBACK = 2
+lit BST_ERROR = 3
+
+// ---- block compiler error codes -------------------------------------------
+lit BERR_NONE = 0
+lit BERR_SYNTAX = 1
+lit BERR_UNKNOWN_IDENT = 2
+lit BERR_UNKNOWN_FN = 3
+lit BERR_OVERFLOW = 4
+lit BERR_UNSUPPORTED = 5
+
+// ---- flat buffer layout strides (in i32 words) ----------------------------
+lit BIR_META_HDR = 4
+lit BIR_META_STRIDE = 4
+lit BIR_FN_STRIDE = 4
+lit BIR_INST_STRIDE = 4
+lit BIR_HDR_STRIDE = 8
+
+// ---- per-block compiler scratch limits ------------------------------------
+lit BIR_MAX_INSTS = 128
+lit BIR_MAX_LOCALS = 32
+lit BIR_MAX_REGS = 128
+
+// ---- fixed shader storage buffer slots ------------------------------------
+lit BIR_BUF_SRC = 0
+lit BIR_BUF_META = 1
+lit BIR_BUF_FNS = 2
+lit BIR_BUF_INSTS = 3
+lit BIR_BUF_HDRS = 4
+
+// ---- block header word offsets --------------------------------------------
+lit BH_STATUS = 0
+lit BH_ERR_CODE = 1
+lit BH_ERR_OFF = 2
+lit BH_INST_COUNT = 3
+lit BH_REG_COUNT = 4
+lit BH_PARAM_COUNT = 5
+lit BH_FOLDED = 6
+lit BH_DCE = 7
+
+// ---- overflow-free 31-bit identifier key ----------------------------------
+fn bir_hash_init() i32 {
+    return 17
+}
+
+fn bir_hash_step(h: i32, b: i32) i32 {
+    return ((h & 16777215) * 31 + b) & 1073741823
+}
+
+fn bir_make_key(h: i32, len: i32) i32 {
+    return (h & 16777215) | ((len & 127) << 24)
+}
+
+fn bir_key_str(s: str) i32 {
+    let h = bir_hash_init()
+    for i in 0 to s.len {
+        h = bir_hash_step(h, s[i] as i32)
+    }
+    return bir_make_key(h, s.len)
+}
+
+fn bir_op_name(op: i32) str {
+    if op == BOP_NOP { return "nop" }
+    if op == BOP_CONST { return "const" }
+    if op == BOP_MOV { return "mov" }
+    if op == BOP_ADD { return "add" }
+    if op == BOP_SUB { return "sub" }
+    if op == BOP_MUL { return "mul" }
+    if op == BOP_DIV { return "div" }
+    if op == BOP_MOD { return "mod" }
+    if op == BOP_AND { return "and" }
+    if op == BOP_OR { return "or" }
+    if op == BOP_XOR { return "xor" }
+    if op == BOP_SHL { return "shl" }
+    if op == BOP_SHR { return "shr" }
+    if op == BOP_EQ { return "eq" }
+    if op == BOP_NE { return "ne" }
+    if op == BOP_LT { return "lt" }
+    if op == BOP_LE { return "le" }
+    if op == BOP_GT { return "gt" }
+    if op == BOP_GE { return "ge" }
+    if op == BOP_NEG { return "neg" }
+    if op == BOP_NOT { return "not" }
+    if op == BOP_BNOT { return "bnot" }
+    if op == BOP_JMP { return "jmp" }
+    if op == BOP_JZ { return "jz" }
+    if op == BOP_JNZ { return "jnz" }
+    if op == BOP_ARG { return "arg" }
+    if op == BOP_CALL { return "call" }
+    if op == BOP_RET { return "ret" }
+    if op == BOP_LAND { return "land" }
+    if op == BOP_LOR { return "lor" }
+    return "?"
+}
+
+fn bir_status_name(st: i32) str {
+    if st == BST_OK { return "ok" }
+    if st == BST_FALLBACK { return "fallback" }
+    if st == BST_ERROR { return "error" }
+    return "none"
+}
+
+fn bir_eval_bin(op: i32, a: i32, b: i32) i32 {
+    if op == BOP_ADD { return a + b }
+    if op == BOP_SUB { return a - b }
+    if op == BOP_MUL { return a * b }
+    if op == BOP_DIV {
+        if b == 0 { return 0 }
+        return a / b
+    }
+    if op == BOP_MOD {
+        if b == 0 { return 0 }
+        return a % b
+    }
+    if op == BOP_AND { return a & b }
+    if op == BOP_OR { return a | b }
+    if op == BOP_XOR { return a ^ b }
+    if op == BOP_SHL { return a << (b & 31) }
+    if op == BOP_SHR { return a >> (b & 31) }
+    if op == BOP_EQ {
+        if a == b { return 1 }
+        return 0
+    }
+    if op == BOP_NE {
+        if a != b { return 1 }
+        return 0
+    }
+    if op == BOP_LT {
+        if a < b { return 1 }
+        return 0
+    }
+    if op == BOP_LE {
+        if a <= b { return 1 }
+        return 0
+    }
+    if op == BOP_GT {
+        if a > b { return 1 }
+        return 0
+    }
+    if op == BOP_GE {
+        if a >= b { return 1 }
+        return 0
+    }
+    if op == BOP_LAND {
+        if a != 0 && b != 0 { return 1 }
+        return 0
+    }
+    if op == BOP_LOR {
+        if a != 0 || b != 0 { return 1 }
+        return 0
+    }
+    return 0
+}
+
+fn bir_eval_un(op: i32, a: i32) i32 {
+    if op == BOP_NEG { return 0 - a }
+    if op == BOP_NOT {
+        if a == 0 { return 1 }
+        return 0
+    }
+    if op == BOP_BNOT { return ~a }
+    return a
+}

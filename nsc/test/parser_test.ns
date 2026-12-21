@@ -1,5 +1,5 @@
-// ns/test/parser_test.ns
-// Unit tests for the self-hosted parser (ns/parser.ns).
+// nsc/test/parser_test.ns
+// Unit tests for the self-hosted parser (nsc/parser.ns).
 use std
 use lexer
 use parser

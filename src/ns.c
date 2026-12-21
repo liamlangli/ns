@@ -4994,7 +4994,7 @@ static void ns_build_emit(ns_build_input *in, ns_build_kind kind, ns_str output,
         ns_asm_target host_target;
         ns_asm_get_host_target(&host_target);
         ns_bool cross = host_target.os != target.os || host_target.arch != target.arch;
-        ns_build_linux_link_executable(ssa, output, cross, cross, false);
+        ns_build_linux_link_executable(ssa, output, cross, cross, !cross && ns_linux_shared_sdk_app());
         ns_ssa_module_free(ssa);
         if (cross && ns_build_type_is_app(in->module_type)) ns_build_linux_package_app(in, output, false);
         ns_info("build", "executable %.*s\n", output.len, output.data);

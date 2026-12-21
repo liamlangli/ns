@@ -68,7 +68,7 @@ directory and a `.wasm` filename.
 `make publish` builds all three releases locally on an arm64 Mac using Apple's
 `container` tool (`scripts/release/`): macOS on the Mac itself, Linux and
 Windows (MSVC via `msvc-wine` in `scripts/release/windows.Dockerfile`) in amd64
-containers. It uploads the `ns-core` and `ns-tool` archives, their `.sha256`
+containers. It uploads the `ns-core` (including `ns` and `nsc`) and `ns-tool` archives, their `.sha256`
 checksums, the installers, and the install page to `liamlangli.com/ns`.
 
 ```sh

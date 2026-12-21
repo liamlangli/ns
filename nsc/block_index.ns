@@ -1,0 +1,314 @@
+// nsc/block_index.ns
+// Source packer and single-pass top-level function-block indexer for nsc.
+// Produces flat i32 tables ready for direct GPU upload or CPU compilation.
+
+use block_ir
+
+struct block_module {
+    block_count: i32,
+    fn_count: i32,
+    max_insts: i32,
+    src_words: [i32],
+    block_meta: [i32],
+    fn_table: [i32],
+    fn_names: [str]
+}
+
+fn bidx_byte(src: str, pos: i32) i32 {
+    if pos < 0 || pos >= src.len { return 0 }
+    return src[pos] as i32
+}
+
+fn bidx_is_space(c: i32) bool {
+    return c == 32 || c == 9 || c == 10 || c == 13
+}
+
+fn bidx_is_alpha(c: i32) bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn bidx_is_alnum(c: i32) bool {
+    return bidx_is_alpha(c) || (c >= 48 && c <= 57)
+}
+
+// Pack UTF-8 source bytes 4 per i32 little-endian without signed shift UB.
+fn bidx_pack_source(src: str) [i32] {
+    let words_n = (src.len + 3) / 4
+    if words_n < 1 { words_n = 1 }
+    let out = [i32](words_n)
+    for w in 0 to words_n {
+        let base = w * 4
+        let b0 = bidx_byte(src, base)
+        let b1 = bidx_byte(src, base + 1)
+        let b2 = bidx_byte(src, base + 2)
+        let b3 = bidx_byte(src, base + 3)
+        let hi = b3
+        if hi >= 128 { hi = hi - 256 }
+        out[w] = b0 + b1 * 256 + b2 * 65536 + hi * 16777216
+    }
+    return out
+}
+
+fn bidx_skip_comment_or_str(src: str, pos: i32) i32 {
+    let n = src.len
+    let c = bidx_byte(src, pos)
+    if c == 47 && pos + 1 < n {
+        let next = bidx_byte(src, pos + 1)
+        if next == 47 {
+            let p = pos + 2
+            loop p < n && bidx_byte(src, p) != 10 {
+                p = p + 1
+            }
+            return p
+        }
+        if next == 42 {
+            let p = pos + 2
+            loop p + 1 < n {
+                if bidx_byte(src, p) == 42 && bidx_byte(src, p + 1) == 47 {
+                    return p + 2
+                }
+                p = p + 1
+            }
+            return n
+        }
+    }
+    if c == 34 || c == 39 || c == 96 {
+        let q = c
+        let p = pos + 1
+        loop p < n {
+            let ch = bidx_byte(src, p)
+            if ch == 92 {
+                p = p + 2
+                continue
+            }
+            if ch == q { return p + 1 }
+            p = p + 1
+        }
+        return n
+    }
+    return pos
+}
+
+fn bidx_skip_ws_comments(src: str, pos: i32) i32 {
+    let n = src.len
+    let p = pos
+    loop p < n {
+        let c = bidx_byte(src, p)
+        if bidx_is_space(c) {
+            p = p + 1
+            continue
+        }
+        let next = bidx_skip_comment_or_str(src, p)
+        if next > p && c == 47 {
+            p = next
+            continue
+        }
+        break
+    }
+    return p
+}
+
+fn bidx_match_fn_kw(src: str, pos: i32) bool {
+    if pos + 2 > src.len { return false }
+    if bidx_byte(src, pos) != 102 || bidx_byte(src, pos + 1) != 110 { return false }
+    if pos > 0 && bidx_is_alnum(bidx_byte(src, pos - 1)) { return false }
+    if pos + 2 < src.len && bidx_is_alnum(bidx_byte(src, pos + 2)) { return false }
+    return true
+}
+
+fn bidx_count_params(src: str, open_pos: i32, close_pos: i32) i32 {
+    let p = bidx_skip_ws_comments(src, open_pos + 1)
+    if p >= close_pos { return 0 }
+    let count = 1
+    let depth = 0
+    loop p < close_pos {
+        let c = bidx_byte(src, p)
+        let skipped = bidx_skip_comment_or_str(src, p)
+        if skipped > p {
+            p = skipped
+            continue
+        }
+        if c == 40 || c == 91 || c == 123 { depth = depth + 1 }
+        if c == 41 || c == 93 || c == 125 {
+            if depth > 0 { depth = depth - 1 }
+        }
+        if c == 44 && depth == 0 { count = count + 1 }
+        p = p + 1
+    }
+    return count
+}
+
+fn bidx_find_matching_brace(src: str, open_pos: i32) i32 {
+    let n = src.len
+    let p = open_pos + 1
+    let depth = 1
+    loop p < n {
+        let skipped = bidx_skip_comment_or_str(src, p)
+        if skipped > p {
+            p = skipped
+            continue
+        }
+        let c = bidx_byte(src, p)
+        if c == 123 {
+            depth = depth + 1
+        } else if c == 125 {
+            depth = depth - 1
+            if depth == 0 { return p }
+        }
+        p = p + 1
+    }
+    return -1
+}
+
+fn bidx_find_matching_paren(src: str, open_pos: i32) i32 {
+    let n = src.len
+    let p = open_pos + 1
+    let depth = 1
+    loop p < n {
+        let skipped = bidx_skip_comment_or_str(src, p)
+        if skipped > p {
+            p = skipped
+            continue
+        }
+        let c = bidx_byte(src, p)
+        if c == 40 {
+            depth = depth + 1
+        } else if c == 41 {
+            depth = depth - 1
+            if depth == 0 { return p }
+        }
+        p = p + 1
+    }
+    return -1
+}
+
+fn bidx_estimate_fn_cap(src: str) i32 {
+    let n = src.len
+    let rough = 0
+    let p = 0
+    loop p + 2 <= n {
+        if bidx_byte(src, p) == 102 && bidx_byte(src, p + 1) == 110 {
+            rough = rough + 1
+            p = p + 2
+        } else {
+            p = p + 1
+        }
+    }
+    if rough < 4 { return 4 }
+    return rough
+}
+
+fn bidx_index_source(src: str, max_insts: i32) block_module {
+    let cap = bidx_estimate_fn_cap(src)
+    let raw_meta = [i32](cap * BIR_META_STRIDE)
+    let raw_fns = [i32](cap * BIR_FN_STRIDE)
+    let raw_names = [str](cap)
+    let count = 0
+    let n = src.len
+    let p = 0
+    let depth = 0
+    loop p < n {
+        let skipped = bidx_skip_comment_or_str(src, p)
+        if skipped > p {
+            p = skipped
+            continue
+        }
+        let c = bidx_byte(src, p)
+        if c == 123 {
+            depth = depth + 1
+            p = p + 1
+            continue
+        }
+        if c == 125 {
+            if depth > 0 { depth = depth - 1 }
+            p = p + 1
+            continue
+        }
+        if depth == 0 && bidx_match_fn_kw(src, p) {
+            let fn_start = p
+            let q = bidx_skip_ws_comments(src, p + 2)
+            let name_start = q
+            loop q < n && bidx_is_alnum(bidx_byte(src, q)) {
+                q = q + 1
+            }
+            let name_len = q - name_start
+            let lparen = bidx_skip_ws_comments(src, q)
+            if name_len > 0 && lparen < n && bidx_byte(src, lparen) == 40 {
+                let rparen = bidx_find_matching_paren(src, lparen)
+                if rparen > lparen {
+                    let body = bidx_skip_ws_comments(src, rparen + 1)
+                    loop body < n && bidx_byte(src, body) != 123 && bidx_byte(src, body) != 10 && bidx_byte(src, body) != 59 {
+                        let sk = bidx_skip_comment_or_str(src, body)
+                        if sk > body {
+                            body = sk
+                        } else {
+                            body = body + 1
+                        }
+                    }
+                    let body_open = bidx_skip_ws_comments(src, body)
+                    if body_open < n && bidx_byte(src, body_open) == 123 {
+                        let body_close = bidx_find_matching_brace(src, body_open)
+                        if body_close > body_open {
+                            let h = bir_hash_init()
+                            for i in 0 to name_len {
+                                h = bir_hash_step(h, bidx_byte(src, name_start + i))
+                            }
+                            let key = bir_make_key(h, name_len)
+                            let pcount = bidx_count_params(src, lparen, rparen)
+                            let mb = count * BIR_META_STRIDE
+                            raw_meta[mb] = fn_start
+                            raw_meta[mb + 1] = body_close + 1 - fn_start
+                            raw_meta[mb + 2] = count * max_insts
+                            raw_meta[mb + 3] = max_insts
+                            let fb = count * BIR_FN_STRIDE
+                            raw_fns[fb] = key
+                            raw_fns[fb + 1] = count
+                            raw_fns[fb + 2] = pcount
+                            raw_fns[fb + 3] = 0
+                            raw_names[count] = substr(src, name_start, name_len)
+                            count = count + 1
+                            p = body_close + 1
+                            continue
+                        }
+                    }
+                }
+            }
+        }
+        p = p + 1
+    }
+    let meta_n = BIR_META_HDR + count * BIR_META_STRIDE
+    let meta = [i32](meta_n)
+    meta[0] = count
+    meta[1] = count
+    meta[2] = max_insts
+    meta[3] = 0
+    for i in 0 to count * BIR_META_STRIDE {
+        meta[BIR_META_HDR + i] = raw_meta[i]
+    }
+    let fn_n = count * BIR_FN_STRIDE
+    if fn_n < 4 { fn_n = 4 }
+    let fns = [i32](fn_n)
+    for i in 0 to count * BIR_FN_STRIDE {
+        fns[i] = raw_fns[i]
+    }
+    let name_n = count
+    if name_n < 1 { name_n = 1 }
+    let names = [str](name_n)
+    for i in 0 to count {
+        names[i] = raw_names[i]
+    }
+    let words = bidx_pack_source(src)
+    return block_module { count, count, max_insts, words, meta, fns, names }
+}
+
+fn bidx_alloc_insts(bm: block_module) [i32] {
+    let n = bm.block_count * bm.max_insts * BIR_INST_STRIDE
+    if n < 4 { return [i32](4) }
+    return [i32](n)
+}
+
+fn bidx_alloc_headers(bm: block_module) [i32] {
+    let n = bm.block_count * BIR_HDR_STRIDE
+    if n < BIR_HDR_STRIDE { return [i32](BIR_HDR_STRIDE) }
+    return [i32](n)
+}

@@ -39,6 +39,7 @@
 - [wasm.md](wasm.md) — WebAssembly browser target and `ns-wasm.js` runtime
 - [native_string_table.md](native_string_table.md) — Native object string table invariants
 - [compiler_gpu.md](compiler_gpu.md) — Optional Metal GPU-assisted SSA last-use analysis
+- [nsc](../nsc/README.md) — Self-hosted GPU-accelerated function-block compiler (`nsc`)
 
 ### Standard Modules
 

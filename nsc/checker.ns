@@ -1,4 +1,4 @@
-// ns/checker.ns
+// nsc/checker.ns
 // ---------------------------------------------------------------------------
 // Stage 3 of the self-hosted "ns in ns" front-end: multi-pass semantic
 // analyzer and type checker.
@@ -8,7 +8,7 @@
 // types, function & operator overloads, compile-time `lit` constants, and
 // bidirectional numeric literal typing. Errors are collected in `tc_errors`
 // without aborting, and the resolved type ID of every AST node is recorded in
-// `tc_node_types` for use by the Stage 4 interpreter (ns/interp.ns).
+// `tc_node_types` for use by the Stage 4 interpreter (nsc/interp.ns).
 
 use std
 use lexer

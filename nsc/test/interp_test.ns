@@ -1,4 +1,4 @@
-// ns/test/interp_test.ns
+// nsc/test/interp_test.ns
 // Unit, integration, and metacircular self-hosting tests for Stage 4 (interp.ns).
 use std
 use lexer

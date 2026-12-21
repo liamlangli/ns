@@ -1,0 +1,274 @@
+// nsc/main.ns
+// CLI entry point for nsc: the self-hosted, GPU-accelerated Nano Script compiler.
+
+use std
+use os
+use lexer
+use parser
+use checker
+use interp
+use block_ir
+use block_index
+use block_cpu
+use block_gpu
+use block_vm
+use bench
+
+fn demo_sample() str {
+    let s = "enum mode: u8 { fast = 1, safe = 2 }\n"
+    s = s + "struct vec2 { x: i32, y: i32 }\n"
+    s = s + "fn to_str(v: vec2) str { return `({v.x}, {v.y})` }\n"
+    s = s + "fn fib(n: i32) i32 {\n"
+    s = s + "    if n <= 1 { return n }\n"
+    s = s + "    return fib(n - 1) + fib(n - 2)\n"
+    s = s + "}\n"
+    s = s + "fn main() i32 {\n"
+    s = s + "    let v = vec2(3, 4)\n"
+    s = s + "    let m = mode.fast\n"
+    s = s + "    let f = fib(10)\n"
+    s = s + "    print(`mode={m}, v={v}, fib(10)={f}\\n`)\n"
+    s = s + "    return f\n"
+    s = s + "}\n"
+    return s
+}
+
+fn block_demo_sample() str {
+    let s = "fn fib(n: i32) i32 {\n"
+    s = s + "    if n <= 1 { return n }\n"
+    s = s + "    return fib(n - 1) + fib(n - 2)\n"
+    s = s + "}\n"
+    s = s + "fn mix(a: i32, b: i32) i32 {\n"
+    s = s + "    lit c = 3 + 4 * 2\n"
+    s = s + "    let dead = b * 9\n"
+    s = s + "    let r = (a + c) ^ (b << 1)\n"
+    s = s + "    return r + 0\n"
+    s = s + "}\n"
+    return s
+}
+
+fn run_demo() i32 {
+    let src = demo_sample()
+    let tcap = src.len * 2 + 64
+    let ncap = src.len * 2 + 128
+    let rcap = src.len + 32
+    let toks = [tok](tcap)
+    let nodes = [node](ncap)
+    let roots = [i32](rcap)
+
+    let tok_n = tokenize(src, toks, tcap)
+    print(`== stage 1: lexer ({tok_n} tokens) ==\n`)
+    let rc = parse_program(src, toks, tok_n, nodes, roots)
+    print(`== stage 2: parser ({rc} decls, {node_count()} nodes, {parse_error_count()} errors) ==\n`)
+    if parse_error_count() > 0 {
+        print(`parse error: {parse_error_msg()}\n`)
+        return 1
+    }
+    let errs = check_program(src, toks, nodes, roots, rc)
+    print(`== stage 3: checker ({errs} errors) ==\n`)
+    if errs > 0 {
+        print(`type error: {tc_error_msg(0)}\n`)
+        return 1
+    }
+    print("== stage 4: interp ==\n")
+    ev_echo = true
+    let res = eval_program(src, toks, nodes, roots, rc)
+    ev_echo = false
+    if !eval_ok() {
+        print(`runtime error: {eval_error()}\n`)
+        return 1
+    }
+    print(`interp return value: {val_as_i64(res)}\n`)
+
+    // GPU/CPU function-block compiler showcase
+    print("== stage 5: nsc GPU/CPU function-block compiler ==\n")
+    let bsrc = block_demo_sample()
+    let bm = bidx_index_source(bsrc, BIR_MAX_INSTS)
+    let cpu_i = bidx_alloc_insts(bm)
+    let cpu_h = bidx_alloc_headers(bm)
+    bcpu_compile_all(bm, cpu_i, cpu_h)
+    let args = [i32](2)
+    args[0] = 10
+    let fib10 = bvm_call(bvm_find_fn(bm, "fib"), args, 1, bm, cpu_i, cpu_h)
+    args[0] = 7
+    args[1] = 3
+    let mix_r = bvm_call(bvm_find_fn(bm, "mix"), args, 2, bm, cpu_i, cpu_h)
+    let has_gpu = bgpu_init()
+    let parity = true
+    if has_gpu {
+        let gpu_i = bidx_alloc_insts(bm)
+        let gpu_h = bidx_alloc_headers(bm)
+        if bgpu_compile(bm, gpu_i, gpu_h) {
+            parity = bbench_verify_parity(bm, cpu_i, cpu_h, gpu_i, gpu_h)
+        } else {
+            parity = false
+        }
+        bgpu_shutdown()
+    }
+    print(`blocks={bm.block_count}, gpu={has_gpu}, parity={parity}, vm fib(10)={fib10}, mix(7,3)={mix_r}\n`)
+    if !parity { return 1 }
+    return 0
+}
+
+fn cmd_compile(path: str, mode: str) i32 {
+    let src = os_read_file(path)
+    if src.len == 0 {
+        print(`nsc: could not read {path}\n`)
+        return 1
+    }
+    let bm = bidx_index_source(src, BIR_MAX_INSTS)
+    let cpu_i = bidx_alloc_insts(bm)
+    let cpu_h = bidx_alloc_headers(bm)
+    let gpu_i = bidx_alloc_insts(bm)
+    let gpu_h = bidx_alloc_headers(bm)
+    let ok = true
+    let use_cpu = mode == "cpu" || mode == "verify"
+    let use_gpu = mode == "gpu" || mode == "verify"
+    if use_cpu { bcpu_compile_all(bm, cpu_i, cpu_h) }
+    if use_gpu {
+        if bgpu_init() {
+            if !bgpu_compile(bm, gpu_i, gpu_h) {
+                print("nsc: GPU compile failed\n")
+                ok = false
+            }
+            bgpu_shutdown()
+        } else {
+            print("nsc: GPU unavailable, falling back to CPU\n")
+            if !use_cpu { bcpu_compile_all(bm, cpu_i, cpu_h) }
+            use_gpu = false
+            use_cpu = true
+        }
+    }
+    let hdrs = cpu_h
+    if mode == "gpu" && use_gpu { hdrs = gpu_h }
+    if mode == "verify" && use_gpu && use_cpu {
+        ok = bbench_verify_parity(bm, cpu_i, cpu_h, gpu_i, gpu_h)
+    }
+    let n_ok = 0
+    let n_fb = 0
+    let n_err = 0
+    let folded = 0
+    let dce = 0
+    for bid in 0 to bm.block_count {
+        let hb = bid * BIR_HDR_STRIDE
+        let st = hdrs[hb + BH_STATUS]
+        if st == BST_OK { n_ok = n_ok + 1 }
+        if st == BST_FALLBACK { n_fb = n_fb + 1 }
+        if st == BST_ERROR { n_err = n_err + 1 }
+        folded = folded + hdrs[hb + BH_FOLDED]
+        dce = dce + hdrs[hb + BH_DCE]
+    }
+    print(`nsc compile {path}: blocks={bm.block_count} ok={n_ok} fallback={n_fb} error={n_err} folded={folded} dce={dce}\n`)
+    if ok && n_err == 0 { return 0 }
+    return 1
+}
+
+fn cmd_check_or_run(path: str, do_run: bool) i32 {
+    let src = os_read_file(path)
+    if src.len == 0 {
+        print(`nsc: could not read {path}\n`)
+        return 1
+    }
+    let tcap = src.len * 2 + 64
+    let ncap = src.len * 2 + 128
+    let rcap = src.len + 32
+    let toks = [tok](tcap)
+    let nodes = [node](ncap)
+    let roots = [i32](rcap)
+    let tok_n = tokenize(src, toks, tcap)
+    let rc = parse_program(src, toks, tok_n, nodes, roots)
+    if parse_error_count() > 0 {
+        print(`nsc parse error: {parse_error_msg()}\n`)
+        return 1
+    }
+    let errs = check_program(src, toks, nodes, roots, rc)
+    if errs > 0 {
+        print(`nsc type error: {tc_error_msg(0)}\n`)
+        return 1
+    }
+    if !do_run {
+        print(`nsc check {path}: ok ({rc} decls)\n`)
+        return 0
+    }
+    ev_echo = true
+    let _res = eval_program(src, toks, nodes, roots, rc)
+    ev_echo = false
+    if !eval_ok() {
+        print(`nsc runtime error: {eval_error()}\n`)
+        return 1
+    }
+    return 0
+}
+
+fn print_usage() void {
+    print("nsc — GPU-accelerated Nano Script compiler (written in Nano Script)\n")
+    print("usage:\n")
+    print("  nsc demo                           run 4-stage + GPU block compiler demo\n")
+    print("  nsc bench [--quick] [--repeats N]  benchmark GPU vs CPU block compilation\n")
+    print("  nsc compile <file> [--cpu|--gpu|--verify]\n")
+    print("  nsc check <file>                   run front-end check (lex/parse/check)\n")
+    print("  nsc run <file>                     run via self-hosted interpreter\n")
+    print("  nsc --help                         show this help\n")
+}
+
+fn arg_at(idx: i32) str {
+    return os_env(`NS_ARG{idx}`)
+}
+
+fn parse_int_arg(s: str, fallback: i32) i32 {
+    if s.len == 0 { return fallback }
+    let val = 0
+    for i in 0 to s.len {
+        let c = s[i] as i32
+        if c < 48 || c > 57 { return fallback }
+        val = val * 10 + (c - 48)
+    }
+    if val <= 0 { return fallback }
+    return val
+}
+
+fn main() i32 {
+    let argc = parse_int_arg(os_env("NS_ARGC"), 0)
+    if argc == 0 { return run_demo() }
+    let cmd = arg_at(0)
+    if cmd == "--help" || cmd == "-h" || cmd == "help" {
+        print_usage()
+        return 0
+    }
+    if cmd == "demo" { return run_demo() }
+    if cmd == "bench" {
+        let quick = false
+        let repeats = 5
+        let i = 1
+        loop i < argc {
+            let a = arg_at(i)
+            if a == "--quick" {
+                quick = true
+                i = i + 1
+            } else if a == "--repeats" && i + 1 < argc {
+                repeats = parse_int_arg(arg_at(i + 1), 5)
+                i = i + 2
+            } else {
+                i = i + 1
+            }
+        }
+        return bbench_run(quick, repeats)
+    }
+    if cmd == "compile" && argc >= 2 {
+        let mode = "verify"
+        if argc >= 3 {
+            let flag = arg_at(2)
+            if flag == "--cpu" { mode = "cpu" }
+            if flag == "--gpu" { mode = "gpu" }
+            if flag == "--verify" { mode = "verify" }
+        }
+        return cmd_compile(arg_at(1), mode)
+    }
+    if cmd == "check" && argc >= 2 {
+        return cmd_check_or_run(arg_at(1), false)
+    }
+    if cmd == "run" && argc >= 2 {
+        return cmd_check_or_run(arg_at(1), true)
+    }
+    print_usage()
+    return 1
+}

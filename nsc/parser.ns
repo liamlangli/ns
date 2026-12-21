@@ -1,4 +1,4 @@
-// ns/parser.ns
+// nsc/parser.ns
 // ---------------------------------------------------------------------------
 // Stage 2 of the self-hosted "ns in ns" front-end: a Pratt + recursive-descent
 // parser that turns the token stream produced by lexer.ns into a flat AST.

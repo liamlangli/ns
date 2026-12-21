@@ -1,0 +1,230 @@
+// nsc/bench.ns
+// CPU vs GPU benchmark suite for nsc's function-block compiler.
+// Verifies bit-for-bit CPU == GPU parity and VM execution correctness on every
+// workload, and compares cohesive short blocks vs long/divergent blocks.
+
+use std
+use os
+use block_ir
+use block_index
+use block_cpu
+use block_gpu
+use block_vm
+
+fn bbench_itos(n: i32) str {
+    if n == 0 { return "0" }
+    let neg = n < 0
+    let v = n
+    if neg { v = 0 - n }
+    let out = ""
+    loop v > 0 {
+        out = substr("0123456789", v % 10, 1) + out
+        v = v / 10
+    }
+    if neg { return "-" + out }
+    return out
+}
+
+fn bbench_median(vals: [f64], count: i32) f64 {
+    let copy = [f64](count)
+    for i in 0 to count { copy[i] = vals[i] }
+    for i in 0 to count {
+        for j in i + 1 to count {
+            if copy[j] < copy[i] {
+                let tmp = copy[i]
+                copy[i] = copy[j]
+                copy[j] = tmp
+            }
+        }
+    }
+    if count % 2 == 1 { return copy[count / 2] }
+    return (copy[count / 2 - 1] + copy[count / 2]) * 0.5d
+}
+
+fn bbench_gen_block(id: i32, stmts: i32) str {
+    let s = `fn b_{id}(x: i32, y: i32) i32 \{\n`
+    s = s + `    lit k = 3 + 4 * 2\n`
+    s = s + `    let acc = x + k\n`
+    s = s + `    let dead = y * 7 + 1\n`
+    let extra = stmts - 4
+    if extra < 0 { extra = 0 }
+    for i in 0 to extra {
+        let m = i % 4
+        if m == 0 {
+            s = s + `    acc = (acc * 3 + y) ^ (acc >> 1)\n`
+        } else if m == 1 {
+            s = s + `    acc = acc + 0\n`
+        } else if m == 2 {
+            s = s + `    if acc > 100 \{ acc = acc - 7 \}\n`
+        } else {
+            s = s + `    acc = (acc + {i + 1}) & 65535\n`
+        }
+    }
+    s = s + `    return acc\n\}\n`
+    return s
+}
+
+fn bbench_gen_workload(blocks: i32, stmts: i32, mixed: bool) str {
+    let out = ""
+    let chunk = ""
+    let chunk_n = 0
+    for i in 0 to blocks {
+        let n_stmts = stmts
+        if mixed && (i % 32 == 0) {
+            n_stmts = stmts * 4
+        }
+        chunk = chunk + bbench_gen_block(i, n_stmts)
+        chunk_n = chunk_n + 1
+        if chunk_n >= 64 {
+            out = out + chunk
+            chunk = ""
+            chunk_n = 0
+        }
+    }
+    if chunk_n > 0 { out = out + chunk }
+    return out
+}
+
+fn bbench_verify_parity(bm: block_module, cpu_i: [i32], cpu_h: [i32], gpu_i: [i32], gpu_h: [i32]) bool {
+    for bid in 0 to bm.block_count {
+        let hb = bid * BIR_HDR_STRIDE
+        for w in 0 to BIR_HDR_STRIDE {
+            if cpu_h[hb + w] != gpu_h[hb + w] {
+                print(`PARITY MISMATCH block {bid} header[{w}]: cpu={cpu_h[hb + w]} gpu={gpu_h[hb + w]}\n`)
+                return false
+            }
+        }
+        let ic = cpu_h[hb + BH_INST_COUNT]
+        let base_inst = bm.block_meta[BIR_META_HDR + bid * BIR_META_STRIDE + 2]
+        for pc in 0 to ic {
+            let ip = (base_inst + pc) * BIR_INST_STRIDE
+            for w in 0 to BIR_INST_STRIDE {
+                if cpu_i[ip + w] != gpu_i[ip + w] {
+                    print(`PARITY MISMATCH block {bid} pc={pc} word[{w}]: cpu={cpu_i[ip + w]} gpu={gpu_i[ip + w]}\n`)
+                    return false
+                }
+            }
+        }
+    }
+    return true
+}
+
+fn bbench_fmt2(v: f64) str {
+    let scaled = (v * 100.0d + 0.5d) as i64
+    let whole = scaled / 100l
+    let frac = scaled % 100l
+    if frac < 10l { return `{whole}.0{frac}` }
+    return `{whole}.{frac}`
+}
+
+fn bbench_run_case(label: str, blocks: i32, stmts: i32, mixed: bool, repeats: i32, has_gpu: bool) bool {
+    let src = bbench_gen_workload(blocks, stmts, mixed)
+    let max_i = BIR_MAX_INSTS
+    if stmts > 20 || mixed { max_i = 128 }
+    let bm = bidx_index_source(src, max_i)
+    let cpu_i = bidx_alloc_insts(bm)
+    let cpu_h = bidx_alloc_headers(bm)
+    let gpu_i = bidx_alloc_insts(bm)
+    let gpu_h = bidx_alloc_headers(bm)
+
+    // Warmup both paths
+    bcpu_compile_all(bm, cpu_i, cpu_h)
+    let ok_parity = true
+    if has_gpu {
+        if !bgpu_compile(bm, gpu_i, gpu_h) {
+            print(`{label}: GPU compile failed\n`)
+            return false
+        }
+        ok_parity = bbench_verify_parity(bm, cpu_i, cpu_h, gpu_i, gpu_h)
+    }
+
+    let cpu_times = [f64](repeats)
+    let gpu_k_times = [f64](repeats)
+    let gpu_e_times = [f64](repeats)
+    for r in 0 to repeats {
+        let t0 = os_time_us()
+        bcpu_compile_all(bm, cpu_i, cpu_h)
+        let t1 = os_time_us()
+        cpu_times[r] = ((t1 - t0) as f64) / 1000.0d
+        if has_gpu {
+            let _ok = bgpu_compile(bm, gpu_i, gpu_h)
+            gpu_e_times[r] = bgpu_last_total_ms
+            gpu_k_times[r] = bgpu_compile_warm_kernel_only(bm.block_count)
+        }
+    }
+
+    let folded = 0
+    let dce = 0
+    let fb = 0
+    let ok_n = 0
+    for bid in 0 to bm.block_count {
+        let hb = bid * BIR_HDR_STRIDE
+        if cpu_h[hb + BH_STATUS] == BST_OK { ok_n = ok_n + 1 }
+        if cpu_h[hb + BH_STATUS] == BST_FALLBACK { fb = fb + 1 }
+        folded = folded + cpu_h[hb + BH_FOLDED]
+        dce = dce + cpu_h[hb + BH_DCE]
+    }
+
+    // Spot-check VM execution on block 0
+    let args = [i32](2)
+    args[0] = 17
+    args[1] = 5
+    let cpu_val = bvm_call(0, args, 2, bm, cpu_i, cpu_h)
+    if has_gpu {
+        let gpu_val = bvm_call(0, args, 2, bm, gpu_i, gpu_h)
+        if cpu_val != gpu_val {
+            print(`VM MISMATCH {label}: cpu={cpu_val} gpu={gpu_val}\n`)
+            ok_parity = false
+        }
+    }
+
+    let cpu_ms = bbench_median(cpu_times, repeats)
+    let gk_ms = 0.0d
+    let ge_ms = 0.0d
+    let k_spd = 0.0d
+    let e_spd = 0.0d
+    let k_tput = 0.0d
+    if has_gpu {
+        gk_ms = bbench_median(gpu_k_times, repeats)
+        ge_ms = bbench_median(gpu_e_times, repeats)
+        if gk_ms > 0.0001d {
+            k_spd = cpu_ms / gk_ms
+            k_tput = (bm.block_count as f64) / gk_ms
+        }
+        if ge_ms > 0.0001d { e_spd = cpu_ms / ge_ms }
+    }
+    let p_str = "SKIP"
+    if has_gpu {
+        if ok_parity { p_str = "PASS" } else { p_str = "FAIL" }
+    }
+    print(`| {label} | {bm.block_count} | {stmts} | {bbench_fmt2(cpu_ms)} | {bbench_fmt2(gk_ms)} | {bbench_fmt2(ge_ms)} | {bbench_fmt2(k_spd)}x | {bbench_fmt2(e_spd)}x | {bbench_fmt2(k_tput)} | {folded} | {dce} | {fb} | {p_str} |\n`)
+    return ok_parity
+}
+
+fn bbench_run(quick: bool, repeats: i32) i32 {
+    let has_gpu = bgpu_init()
+    print(`== nsc GPU vs CPU function-block compiler benchmark ==\n`)
+    print(`repeats: {repeats}, gpu: {has_gpu}\n\n`)
+    print("| workload | blocks | stmts | cpu ms | gpu kernel ms | gpu e2e ms | kernel speedup | e2e speedup | gpu K blocks/s | folded | dce | fb | parity |\n")
+    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |\n")
+
+    let all_ok = true
+    if quick {
+        if !bbench_run_case("short-64", 64, 8, false, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_case("short-512", 512, 8, false, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_case("short-2048", 2048, 8, false, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_case("long-256x64", 256, 64, false, repeats, has_gpu) { all_ok = false }
+    } else {
+        if !bbench_run_case("short-64", 64, 8, false, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_case("short-512", 512, 8, false, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_case("short-4096", 4096, 8, false, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_case("short-16384", 16384, 8, false, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_case("shape-4096x8", 4096, 8, false, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_case("shape-512x64", 512, 64, false, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_case("mixed-2048", 2048, 8, true, repeats, has_gpu) { all_ok = false }
+    }
+
+    if has_gpu { bgpu_shutdown() }
+    if all_ok { return 0 }
+    return 1
+}

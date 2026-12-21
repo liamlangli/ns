@@ -1,0 +1,239 @@
+// nsc/test/block_compiler_test.ns
+// Unit, parity, cross-target shader, and live GPU tests for nsc's
+// function-block compiler.
+
+use std
+use shader
+use lexer
+use parser
+use checker
+use interp
+use block_ir
+use block_index
+use block_kernel
+use block_cpu
+use block_gpu
+use block_vm
+use harness
+
+fn test_indexer() void {
+    print("test_indexer\n")
+    let src = "// fn ignored_in_comment() { return 0 }\n"
+    src = src + "fn first(a: i32, b: i32) i32 {\n"
+    src = src + "    let s = \"fn ignored_in_str() { }\"\n"
+    src = src + "    return a + b\n"
+    src = src + "}\n"
+    src = src + "/* fn ignored_block() {} */\n"
+    src = src + "fn second() i32 { return 42 }\n"
+    let bm = bidx_index_source(src, BIR_MAX_INSTS)
+    expect_eq(bm.block_count, 2, "indexed two top-level functions")
+    expect_str(bm.fn_names[0], "first", "first function name")
+    expect_str(bm.fn_names[1], "second", "second function name")
+    expect_eq(bm.fn_table[0], bir_key_str("first"), "first fn key matches")
+    expect_eq(bm.fn_table[2], 2, "first param count")
+    expect_eq(bm.fn_table[BIR_FN_STRIDE + 2], 0, "second param count")
+}
+
+fn test_cpu_compile_and_vm() void {
+    print("test_cpu_compile_and_vm\n")
+    let src = "fn arith(a: i32, b: i32) i32 {\n"
+    src = src + "    lit c = 3 + 4 * 2\n"
+    src = src + "    let x = (a + c) * 2 - (b << 1)\n"
+    src = src + "    x += 5\n"
+    src = src + "    return x\n"
+    src = src + "}\n"
+    src = src + "fn branch(n: i32) i32 {\n"
+    src = src + "    if n < 0 { return -n }\n"
+    src = src + "    else if n == 0 { return 10 }\n"
+    src = src + "    else { return n * 3 }\n"
+    src = src + "}\n"
+    src = src + "fn sum_to(n: i32) i32 {\n"
+    src = src + "    let acc = 0\n"
+    src = src + "    for i in 1 to n + 1 { acc += i }\n"
+    src = src + "    return acc\n"
+    src = src + "}\n"
+    src = src + "fn loop_mul(n: i32) i32 {\n"
+    src = src + "    let i = 0\n"
+    src = src + "    let acc = 1\n"
+    src = src + "    loop i < n {\n"
+    src = src + "        acc *= 2\n"
+    src = src + "        i += 1\n"
+    src = src + "    }\n"
+    src = src + "    return acc\n"
+    src = src + "}\n"
+    src = src + "fn fib(n: i32) i32 {\n"
+    src = src + "    if n <= 1 { return n }\n"
+    src = src + "    return fib(n - 1) + fib(n - 2)\n"
+    src = src + "}\n"
+    src = src + "fn call_pair(a: i32) i32 {\n"
+    src = src + "    return branch(a) + sum_to(5)\n"
+    src = src + "}\n"
+
+    let bm = bidx_index_source(src, BIR_MAX_INSTS)
+    let insts = bidx_alloc_insts(bm)
+    let hdrs = bidx_alloc_headers(bm)
+    bcpu_compile_all(bm, insts, hdrs)
+
+    for bid in 0 to bm.block_count {
+        expect_eq(hdrs[bid * BIR_HDR_STRIDE + BH_STATUS], BST_OK, `block {bid} ok`)
+    }
+
+    let args = [i32](2)
+    args[0] = 7
+    args[1] = 3
+    expect_eq(bvm_call(bvm_find_fn(bm, "arith"), args, 2, bm, insts, hdrs), 35, "arith(7, 3) == 35")
+
+    args[0] = -4
+    expect_eq(bvm_call(bvm_find_fn(bm, "branch"), args, 1, bm, insts, hdrs), 4, "branch(-4) == 4")
+    args[0] = 0
+    expect_eq(bvm_call(bvm_find_fn(bm, "branch"), args, 1, bm, insts, hdrs), 10, "branch(0) == 10")
+    args[0] = 6
+    expect_eq(bvm_call(bvm_find_fn(bm, "branch"), args, 1, bm, insts, hdrs), 18, "branch(6) == 18")
+
+    args[0] = 10
+    expect_eq(bvm_call(bvm_find_fn(bm, "sum_to"), args, 1, bm, insts, hdrs), 55, "sum_to(10) == 55")
+    args[0] = 5
+    expect_eq(bvm_call(bvm_find_fn(bm, "loop_mul"), args, 1, bm, insts, hdrs), 32, "loop_mul(5) == 32")
+    args[0] = 10
+    expect_eq(bvm_call(bvm_find_fn(bm, "fib"), args, 1, bm, insts, hdrs), 55, "fib(10) == 55")
+    args[0] = -3
+    expect_eq(bvm_call(bvm_find_fn(bm, "call_pair"), args, 1, bm, insts, hdrs), 18, "call_pair(-3) == 18")
+}
+
+fn test_optimization_and_fallback() void {
+    print("test_optimization_and_fallback\n")
+    let src = "fn opt_me(x: i32) i32 {\n"
+    src = src + "    let dead = x * 7 + 9\n"
+    src = src + "    let k = 2 + 3 * 4\n"
+    src = src + "    let y = x + 0\n"
+    src = src + "    if y > 0 { return y + k }\n"
+    src = src + "    return k\n"
+    src = src + "}\n"
+    src = src + "fn str_fb(s: str) i32 { return 1 }\n"
+    src = src + "fn struct_fb() i32 {\n"
+    src = src + "    let m = \"hi\"\n"
+    src = src + "    return 2\n"
+    src = src + "}\n"
+
+    let bm = bidx_index_source(src, BIR_MAX_INSTS)
+    let insts = bidx_alloc_insts(bm)
+    let hdrs = bidx_alloc_headers(bm)
+    bcpu_compile_all(bm, insts, hdrs)
+
+    expect_eq(hdrs[BH_STATUS], BST_OK, "opt_me compiled")
+    expect(hdrs[BH_FOLDED] > 0, "constant/identity folding occurred")
+    expect(hdrs[BH_DCE] > 0, "dead store elimination occurred")
+    expect_eq(hdrs[BIR_HDR_STRIDE + BH_STATUS], BST_FALLBACK, "str param falls back")
+    expect_eq(hdrs[2 * BIR_HDR_STRIDE + BH_STATUS], BST_FALLBACK, "string literal falls back")
+
+    let args = [i32](1)
+    args[0] = 5
+    expect_eq(bvm_call(0, args, 1, bm, insts, hdrs), 19, "opt_me(5) == 19 after DCE+remap")
+    args[0] = -2
+    expect_eq(bvm_call(0, args, 1, bm, insts, hdrs), 14, "opt_me(-2) == 14 after DCE+remap")
+}
+
+fn test_interp_parity() void {
+    print("test_interp_parity\n")
+    let src = "fn calc(a: i32, b: i32) i32 {\n"
+    src = src + "    let r = (a * 3 + b) ^ (a >> 1)\n"
+    src = src + "    if r > 20 { r = r - 5 }\n"
+    src = src + "    return r\n"
+    src = src + "}\n"
+    src = src + "fn main() i32 { return calc(11, 4) }\n"
+
+    let bm = bidx_index_source(src, BIR_MAX_INSTS)
+    let insts = bidx_alloc_insts(bm)
+    let hdrs = bidx_alloc_headers(bm)
+    bcpu_compile_all(bm, insts, hdrs)
+    let args = [i32](2)
+    args[0] = 11
+    args[1] = 4
+    let bval = bvm_call(bvm_find_fn(bm, "calc"), args, 2, bm, insts, hdrs)
+
+    let toks = [tok](src.len * 2 + 64)
+    let nodes = [node](src.len * 2 + 128)
+    let roots = [i32](src.len + 32)
+    let tok_n = tokenize(src, toks, toks.len)
+    let rc = parse_program(src, toks, tok_n, nodes, roots)
+    let errs = check_program(src, toks, nodes, roots, rc)
+    expect_eq(errs, 0, "interp parity checker ok")
+    let ival = val_as_i64(eval_program(src, toks, nodes, roots, rc)) as i32
+    expect_eq(bval, ival, "block_vm matches self-hosted interp")
+}
+
+fn test_shader_targets() void {
+    print("test_shader_targets\n")
+    let targets = ["msl", "glsl", "hlsl", "wgsl"]
+    for t in targets {
+        let c_src = shader_transpile_stage(cs_compile_block, t, "compute")
+        let o_src = shader_transpile_stage(cs_optimize_block, t, "compute")
+        expect(c_src.len > 0, `cs_compile_block transpiles to {t}`)
+        expect(o_src.len > 0, `cs_optimize_block transpiles to {t}`)
+    }
+}
+
+fn test_gpu_parity() void {
+    print("test_gpu_parity\n")
+    if !bgpu_init() {
+        print("  skip live GPU parity (no device)\n")
+        return
+    }
+    let src = "fn add_mul(a: i32, b: i32) i32 {\n"
+    src = src + "    lit k = 2 + 3 * 5\n"
+    src = src + "    let dead = a * 11\n"
+    src = src + "    return (a + b + k) + 0\n"
+    src = src + "}\n"
+    src = src + "fn branch(n: i32) i32 {\n"
+    src = src + "    if n <= 0 { return 0 }\n"
+    src = src + "    else if n < 5 { return n * 2 }\n"
+    src = src + "    else { return n + 10 }\n"
+    src = src + "}\n"
+    src = src + "fn loop_fn(n: i32) i32 {\n"
+    src = src + "    let s = 0\n"
+    src = src + "    for i in 0 to n { s += i }\n"
+    src = src + "    return s\n"
+    src = src + "}\n"
+    src = src + "fn caller(x: i32) i32 { return add_mul(branch(x), loop_fn(x)) }\n"
+    src = src + "fn fb(s: str) i32 { return 1 }\n"
+
+    let bm = bidx_index_source(src, BIR_MAX_INSTS)
+    let cpu_i = bidx_alloc_insts(bm)
+    let cpu_h = bidx_alloc_headers(bm)
+    let gpu_i = bidx_alloc_insts(bm)
+    let gpu_h = bidx_alloc_headers(bm)
+    bcpu_compile_all(bm, cpu_i, cpu_h)
+    let ok = bgpu_compile(bm, gpu_i, gpu_h)
+    expect(ok, "GPU compile+optimize succeeded")
+    let match_all = true
+    for bid in 0 to bm.block_count {
+        let hb = bid * BIR_HDR_STRIDE
+        for w in 0 to BIR_HDR_STRIDE {
+            if cpu_h[hb + w] != gpu_h[hb + w] { match_all = false }
+        }
+        let ic = cpu_h[hb + BH_INST_COUNT]
+        let base_inst = bm.block_meta[BIR_META_HDR + bid * BIR_META_STRIDE + 2]
+        for pc in 0 to ic {
+            let ip = (base_inst + pc) * BIR_INST_STRIDE
+            for w in 0 to BIR_INST_STRIDE {
+                if cpu_i[ip + w] != gpu_i[ip + w] { match_all = false }
+            }
+        }
+    }
+    expect(match_all, "GPU output matches CPU bit-for-bit")
+    let args = [i32](1)
+    args[0] = 4
+    expect_eq(bvm_call(bvm_find_fn(bm, "caller"), args, 1, bm, gpu_i, gpu_h), 31, "GPU-compiled caller(4) == 31")
+    bgpu_shutdown()
+}
+
+fn main() i32 {
+    print("== nsc block compiler tests ==\n")
+    test_indexer()
+    test_cpu_compile_and_vm()
+    test_optimization_and_fallback()
+    test_interp_parity()
+    test_shader_targets()
+    test_gpu_parity()
+    return test_summary()
+}

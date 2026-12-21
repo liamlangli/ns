@@ -1,0 +1,1565 @@
+// nsc/block_cpu.ns
+// Exact CPU reference implementation of nsc/block_kernel.ns.
+// Mirrors Pass 1 (compile) and Pass 2 (optimize) instruction-for-instruction so
+// CPU vs GPU parity checks verify bit-for-bit equality on every header and word.
+
+use block_ir
+use block_index
+
+fn bcpu_byte(src_words: [i32], pos: i32, total_bytes: i32) i32 {
+    if pos < 0 || pos >= total_bytes { return 0 }
+    let w = src_words[pos >> 2]
+    return (w >> ((pos & 3) * 8)) & 255
+}
+
+fn bcpu_is_space(c: i32) bool {
+    return c == 32 || c == 9 || c == 10 || c == 13
+}
+
+fn bcpu_is_digit(c: i32) bool {
+    return c >= 48 && c <= 57
+}
+
+fn bcpu_is_hex(c: i32) bool {
+    return bcpu_is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+fn bcpu_hex_val(c: i32) i32 {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    return 0
+}
+
+fn bcpu_is_alpha(c: i32) bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn bcpu_is_alnum(c: i32) bool {
+    return bcpu_is_alpha(c) || bcpu_is_digit(c)
+}
+
+fn bcpu_skip_ws(src_words: [i32], pos: i32, end: i32) i32 {
+    let p = pos
+    loop p < end {
+        let c = bcpu_byte(src_words, p, end)
+        if bcpu_is_space(c) {
+            p = p + 1
+            continue
+        }
+        if c == 47 && p + 1 < end {
+            let nx = bcpu_byte(src_words, p + 1, end)
+            if nx == 47 {
+                p = p + 2
+                loop p < end && bcpu_byte(src_words, p, end) != 10 { p = p + 1 }
+                continue
+            }
+            if nx == 42 {
+                p = p + 2
+                loop p + 1 < end {
+                    if bcpu_byte(src_words, p, end) == 42 && bcpu_byte(src_words, p + 1, end) == 47 {
+                        p = p + 2
+                        break
+                    }
+                    p = p + 1
+                }
+                continue
+            }
+        }
+        break
+    }
+    return p
+}
+
+fn bcpu_skip_ws_no_nl(src_words: [i32], pos: i32, end: i32) i32 {
+    let p = pos
+    loop p < end {
+        let c = bcpu_byte(src_words, p, end)
+        if c == 32 || c == 9 || c == 13 {
+            p = p + 1
+            continue
+        }
+        break
+    }
+    return p
+}
+
+fn bcpu_key_span(src_words: [i32], start: i32, len: i32, end: i32) i32 {
+    let h = 17
+    for i in 0 to len {
+        h = ((h & 16777215) * 31 + bcpu_byte(src_words, start + i, end)) & 1073741823
+    }
+    return (h & 16777215) | ((len & 127) << 24)
+}
+
+fn bcpu_span_is_int_type(src_words: [i32], start: i32, len: i32, end: i32) bool {
+    let c0 = bcpu_byte(src_words, start, end)
+    let c1 = bcpu_byte(src_words, start + 1, end)
+    if len == 2 {
+        return (c0 == 105 || c0 == 117) && c1 == 56
+    }
+    if len == 3 {
+        let c2 = bcpu_byte(src_words, start + 2, end)
+        if c0 == 105 || c0 == 117 {
+            if c1 == 49 && c2 == 54 { return true }
+            if c1 == 51 && c2 == 50 { return true }
+            if c1 == 54 && c2 == 52 { return true }
+        }
+    }
+    if len == 4 {
+        return c0 == 98 && c1 == 111 && bcpu_byte(src_words, start + 2, end) == 111 && bcpu_byte(src_words, start + 3, end) == 108
+    }
+    return false
+}
+
+fn bcpu_span_is_void(src_words: [i32], start: i32, len: i32, end: i32) bool {
+    if len != 4 { return false }
+    return bcpu_byte(src_words, start, end) == 118 && bcpu_byte(src_words, start + 1, end) == 111 && bcpu_byte(src_words, start + 2, end) == 105 && bcpu_byte(src_words, start + 3, end) == 100
+}
+
+fn bcpu_kw2(w: [i32], s: i32, l: i32, e: i32, a: i32, b: i32) bool {
+    return l == 2 && bcpu_byte(w, s, e) == a && bcpu_byte(w, s + 1, e) == b
+}
+
+fn bcpu_kw3(w: [i32], s: i32, l: i32, e: i32, a: i32, b: i32, c: i32) bool {
+    return l == 3 && bcpu_byte(w, s, e) == a && bcpu_byte(w, s + 1, e) == b && bcpu_byte(w, s + 2, e) == c
+}
+
+fn bcpu_kw4(w: [i32], s: i32, l: i32, e: i32, a: i32, b: i32, c: i32, d: i32) bool {
+    return l == 4 && bcpu_byte(w, s, e) == a && bcpu_byte(w, s + 1, e) == b && bcpu_byte(w, s + 2, e) == c && bcpu_byte(w, s + 3, e) == d
+}
+
+fn bcpu_kw5(w: [i32], s: i32, l: i32, e: i32, a: i32, b: i32, c: i32, d: i32, f: i32) bool {
+    return l == 5 && bcpu_byte(w, s, e) == a && bcpu_byte(w, s + 1, e) == b && bcpu_byte(w, s + 2, e) == c && bcpu_byte(w, s + 3, e) == d && bcpu_byte(w, s + 4, e) == f
+}
+
+fn bcpu_kw6(w: [i32], s: i32, l: i32, e: i32, a: i32, b: i32, c: i32, d: i32, f: i32, g: i32) bool {
+    return l == 6 && bcpu_byte(w, s, e) == a && bcpu_byte(w, s + 1, e) == b && bcpu_byte(w, s + 2, e) == c && bcpu_byte(w, s + 3, e) == d && bcpu_byte(w, s + 4, e) == f && bcpu_byte(w, s + 5, e) == g
+}
+
+fn bcpu_op_prec(op: i32) i32 {
+    if op == BOP_LOR { return 1 }
+    if op == BOP_LAND { return 2 }
+    if op == BOP_EQ || op == BOP_NE { return 3 }
+    if op == BOP_LT || op == BOP_LE || op == BOP_GT || op == BOP_GE { return 4 }
+    if op == BOP_AND || op == BOP_OR || op == BOP_XOR { return 5 }
+    if op == BOP_SHL || op == BOP_SHR { return 6 }
+    if op == BOP_ADD || op == BOP_SUB { return 7 }
+    if op == BOP_MUL || op == BOP_DIV || op == BOP_MOD { return 8 }
+    return 0
+}
+
+fn bcpu_is_bin_op(op: i32) bool {
+    return (op >= BOP_ADD && op <= BOP_GE) || op == BOP_LAND || op == BOP_LOR
+}
+
+fn bcpu_emit(out_insts: [i32], out_base: i32, pc: i32, op: i32, dst: i32, a: i32, b: i32) void {
+    let ip = (out_base + pc) * BIR_INST_STRIDE
+    out_insts[ip] = op
+    out_insts[ip + 1] = dst
+    out_insts[ip + 2] = a
+    out_insts[ip + 3] = b
+}
+
+fn bcpu_write_hdr(out_hdrs: [i32], bid: i32, st: i32, err: i32, off: i32, ic: i32, rc: i32, pc: i32, fc: i32, dc: i32) void {
+    let hb = bid * BIR_HDR_STRIDE
+    out_hdrs[hb + BH_STATUS] = st
+    out_hdrs[hb + BH_ERR_CODE] = err
+    out_hdrs[hb + BH_ERR_OFF] = off
+    out_hdrs[hb + BH_INST_COUNT] = ic
+    out_hdrs[hb + BH_REG_COUNT] = rc
+    out_hdrs[hb + BH_PARAM_COUNT] = pc
+    out_hdrs[hb + BH_FOLDED] = fc
+    out_hdrs[hb + BH_DCE] = dc
+}
+
+fn bcpu_find_fn(fn_table: [i32], key: i32, fn_count: i32) i32 {
+    for i in 0 to fn_count {
+        let fb = i * BIR_FN_STRIDE
+        if fn_table[fb] == key { return fn_table[fb + 1] }
+    }
+    return -1
+}
+
+fn bcpu_parse_compound_op(src_words: [i32], p: i32, end: i32) i32 {
+    let c0 = bcpu_byte(src_words, p, end)
+    let c1 = bcpu_byte(src_words, p + 1, end)
+    if c0 == 61 && c1 != 61 { return -1 }
+    if c0 == 43 && c1 == 61 { return BOP_ADD }
+    if c0 == 45 && c1 == 61 { return BOP_SUB }
+    if c0 == 42 && c1 == 61 { return BOP_MUL }
+    if c0 == 47 && c1 == 61 { return BOP_DIV }
+    if c0 == 37 && c1 == 61 { return BOP_MOD }
+    if c0 == 38 && c1 == 61 { return BOP_AND }
+    if c0 == 124 && c1 == 61 { return BOP_OR }
+    if c0 == 94 && c1 == 61 { return BOP_XOR }
+    if c0 == 60 && c1 == 60 && bcpu_byte(src_words, p + 2, end) == 61 { return BOP_SHL }
+    if c0 == 62 && c1 == 62 && bcpu_byte(src_words, p + 2, end) == 61 { return BOP_SHR }
+    return 0
+}
+
+fn bcpu_parse_bin_op(src_words: [i32], p: i32, end: i32) i32 {
+    let c0 = bcpu_byte(src_words, p, end)
+    let c1 = bcpu_byte(src_words, p + 1, end)
+    if c0 == 124 && c1 == 124 { return BOP_LOR }
+    if c0 == 38 && c1 == 38 { return BOP_LAND }
+    if c0 == 61 && c1 == 61 { return BOP_EQ }
+    if c0 == 33 && c1 == 61 { return BOP_NE }
+    if c0 == 60 && c1 == 60 { return BOP_SHL }
+    if c0 == 62 && c1 == 62 { return BOP_SHR }
+    if c0 == 60 && c1 == 61 { return BOP_LE }
+    if c0 == 62 && c1 == 61 { return BOP_GE }
+    if c0 == 60 { return BOP_LT }
+    if c0 == 62 { return BOP_GT }
+    if c0 == 43 { return BOP_ADD }
+    if c0 == 45 { return BOP_SUB }
+    if c0 == 42 { return BOP_MUL }
+    if c0 == 47 { return BOP_DIV }
+    if c0 == 37 { return BOP_MOD }
+    if c0 == 38 { return BOP_AND }
+    if c0 == 124 { return BOP_OR }
+    if c0 == 94 { return BOP_XOR }
+    return 0
+}
+
+fn bcpu_bin_op_len(op: i32) i32 {
+    if op == BOP_LOR || op == BOP_LAND || op == BOP_EQ || op == BOP_NE { return 2 }
+    if op == BOP_SHL || op == BOP_SHR || op == BOP_LE || op == BOP_GE { return 2 }
+    return 1
+}
+
+fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i32], out_insts: [i32], out_hdrs: [i32]) void {
+    let fn_count = block_meta[1]
+    let mb = BIR_META_HDR + bid * BIR_META_STRIDE
+    let bstart = block_meta[mb]
+    let blen = block_meta[mb + 1]
+    let out_base = block_meta[mb + 2]
+    let out_cap = block_meta[mb + 3]
+    let end = bstart + blen
+
+    let loc_key = [i32](32)
+    let loc_reg = [i32](32)
+    let loc_is_lit = [i32](32)
+    let loc_lit_val = [i32](32)
+    let loc_n = 0
+
+    let p = bcpu_skip_ws(src_words, bstart, end)
+    if !bcpu_kw2(src_words, p, 2, end, 102, 110) {
+        bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, 0, 0, 0)
+        return
+    }
+    p = bcpu_skip_ws(src_words, p + 2, end)
+    loop p < end && bcpu_is_alnum(bcpu_byte(src_words, p, end)) { p = p + 1 }
+    p = bcpu_skip_ws(src_words, p, end)
+    if bcpu_byte(src_words, p, end) != 40 {
+        bcpu_write_hdr(out_hdrs, bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, 0, 0, 0)
+        return
+    }
+    p = bcpu_skip_ws(src_words, p + 1, end)
+    let param_count = 0
+    loop p < end && bcpu_byte(src_words, p, end) != 41 {
+        let pn_start = p
+        loop p < end && bcpu_is_alnum(bcpu_byte(src_words, p, end)) { p = p + 1 }
+        let pn_len = p - pn_start
+        p = bcpu_skip_ws(src_words, p, end)
+        if pn_len == 0 || bcpu_byte(src_words, p, end) != 58 {
+            bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, 0, 0, 0)
+            return
+        }
+        p = bcpu_skip_ws(src_words, p + 1, end)
+        let pt_start = p
+        loop p < end && bcpu_is_alnum(bcpu_byte(src_words, p, end)) { p = p + 1 }
+        let pt_len = p - pt_start
+        if !bcpu_span_is_int_type(src_words, pt_start, pt_len, end) {
+            bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_UNSUPPORTED, pt_start, 0, 0, 0, 0, 0)
+            return
+        }
+        if loc_n >= BIR_MAX_LOCALS {
+            bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, pn_start, 0, 0, 0, 0, 0)
+            return
+        }
+        loc_key[loc_n] = bcpu_key_span(src_words, pn_start, pn_len, end)
+        loc_reg[loc_n] = param_count
+        loc_is_lit[loc_n] = 0
+        loc_lit_val[loc_n] = 0
+        loc_n = loc_n + 1
+        param_count = param_count + 1
+        p = bcpu_skip_ws(src_words, p, end)
+        if bcpu_byte(src_words, p, end) == 44 {
+            p = bcpu_skip_ws(src_words, p + 1, end)
+        } else if bcpu_byte(src_words, p, end) != 41 {
+            bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, 0, 0, 0)
+            return
+        }
+    }
+    if bcpu_byte(src_words, p, end) != 41 {
+        bcpu_write_hdr(out_hdrs, bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, 0, 0, 0)
+        return
+    }
+    p = bcpu_skip_ws(src_words, p + 1, end)
+    if bcpu_byte(src_words, p, end) == 58 { p = bcpu_skip_ws(src_words, p + 1, end) }
+    if bcpu_byte(src_words, p, end) != 123 {
+        let rt_start = p
+        loop p < end && bcpu_is_alnum(bcpu_byte(src_words, p, end)) { p = p + 1 }
+        let rt_len = p - rt_start
+        if !bcpu_span_is_int_type(src_words, rt_start, rt_len, end) && !bcpu_span_is_void(src_words, rt_start, rt_len, end) {
+            bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_UNSUPPORTED, rt_start, 0, 0, 0, 0, 0)
+            return
+        }
+        p = bcpu_skip_ws(src_words, p, end)
+    }
+    if bcpu_byte(src_words, p, end) != 123 {
+        bcpu_write_hdr(out_hdrs, bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, 0, 0, 0)
+        return
+    }
+    p = p + 1
+
+    let ic = 0
+    let local_top = param_count
+    let temp_top = BIR_MAX_LOCALS
+    let max_reg = local_top
+    let folded = 0
+    let last_op = BOP_NOP
+
+    let vreg = [i32](32)
+    let vis_c = [i32](32)
+    let vcval = [i32](32)
+    let op_stk = [i32](32)
+    let call_fn = [i32](16)
+    let call_base = [i32](16)
+    let call_argc = [i32](16)
+    let arg_regs = [i32](32)
+
+    let cf_kind = [i32](16)
+    let cf_pc0 = [i32](16)
+    let cf_pc1 = [i32](16)
+    let cf_reg0 = [i32](16)
+    let cf_reg1 = [i32](16)
+    let cf_chain = [i32](16)
+    let ej_pc = [i32](32)
+    let ej_next = [i32](32)
+    for i in 0 to 16 { cf_chain[i] = -1 }
+    for i in 0 to 32 { ej_next[i] = -1 }
+    let cf_sp = 0
+    let ej_sp = 0
+    let pending_chain = -1
+    let done = false
+
+    loop !done {
+        p = bcpu_skip_ws(src_words, p, end)
+        if p >= end {
+            bcpu_write_hdr(out_hdrs, bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
+            return
+        }
+        let ch = bcpu_byte(src_words, p, end)
+        if ch == 59 {
+            p = p + 1
+            continue
+        }
+        if ch == 125 {
+            p = p + 1
+            if cf_sp == 0 {
+                done = true
+                break
+            }
+            cf_sp = cf_sp - 1
+            let k = cf_kind[cf_sp]
+            let pc0 = cf_pc0[cf_sp]
+            let pc1 = cf_pc1[cf_sp]
+            let ch_head = cf_chain[cf_sp]
+            if k == 1 {
+                let np = bcpu_skip_ws(src_words, p, end)
+                if np + 4 <= end && bcpu_kw4(src_words, np, 4, end, 101, 108, 115, 101) && !bcpu_is_alnum(bcpu_byte(src_words, np + 4, end)) {
+                    if ic >= out_cap || ej_sp >= 32 {
+                        bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, np, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                    let jmp_end = ic
+                    bcpu_emit(out_insts, out_base, ic, BOP_JMP, -1, 0, 0)
+                    ic = ic + 1
+                    last_op = BOP_JMP
+                    ej_pc[ej_sp] = jmp_end
+                    ej_next[ej_sp] = ch_head
+                    ch_head = ej_sp
+                    ej_sp = ej_sp + 1
+                    out_insts[(out_base + pc0) * BIR_INST_STRIDE + 3] = ic
+                    p = bcpu_skip_ws(src_words, np + 4, end)
+                    if bcpu_byte(src_words, p, end) == 123 {
+                        p = p + 1
+                        cf_kind[cf_sp] = 2
+                        cf_chain[cf_sp] = ch_head
+                        cf_sp = cf_sp + 1
+                        continue
+                    }
+                    pending_chain = ch_head
+                    continue
+                }
+                out_insts[(out_base + pc0) * BIR_INST_STRIDE + 3] = ic
+                let cur_ej = ch_head
+                loop cur_ej >= 0 {
+                    out_insts[(out_base + ej_pc[cur_ej]) * BIR_INST_STRIDE + 2] = ic
+                    cur_ej = ej_next[cur_ej]
+                }
+                continue
+            }
+            if k == 2 {
+                let cur_ej = ch_head
+                loop cur_ej >= 0 {
+                    out_insts[(out_base + ej_pc[cur_ej]) * BIR_INST_STRIDE + 2] = ic
+                    cur_ej = ej_next[cur_ej]
+                }
+                continue
+            }
+            if k == 3 {
+                if ic >= out_cap {
+                    bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                bcpu_emit(out_insts, out_base, ic, BOP_JMP, -1, pc0, 0)
+                ic = ic + 1
+                last_op = BOP_JMP
+                out_insts[(out_base + pc1) * BIR_INST_STRIDE + 3] = ic
+                continue
+            }
+            if k == 4 {
+                let ir = cf_reg0[cf_sp]
+                if ic + 2 >= out_cap || temp_top >= BIR_MAX_REGS {
+                    bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                let one_r = temp_top
+                if one_r + 1 > max_reg { max_reg = one_r + 1 }
+                bcpu_emit(out_insts, out_base, ic, BOP_CONST, one_r, 1, 0)
+                ic = ic + 1
+                bcpu_emit(out_insts, out_base, ic, BOP_ADD, ir, ir, one_r)
+                ic = ic + 1
+                bcpu_emit(out_insts, out_base, ic, BOP_JMP, -1, pc0, 0)
+                ic = ic + 1
+                last_op = BOP_JMP
+                out_insts[(out_base + pc1) * BIR_INST_STRIDE + 3] = ic
+                continue
+            }
+            continue
+        }
+
+        temp_top = BIR_MAX_LOCALS
+        let s_kind = 0
+        let target_loc = -1
+        let target_is_lit = 0
+        let assign_op = -1
+        let for_end_pos = -1
+
+        if bcpu_is_alpha(ch) {
+            let ws = p
+            let q = p
+            loop q < end && bcpu_is_alnum(bcpu_byte(src_words, q, end)) { q = q + 1 }
+            let wl = q - ws
+            if bcpu_kw3(src_words, ws, wl, end, 108, 101, 116) {
+                s_kind = 1
+                p = bcpu_skip_ws(src_words, q, end)
+            } else if bcpu_kw3(src_words, ws, wl, end, 108, 105, 116) {
+                s_kind = 2
+                p = bcpu_skip_ws(src_words, q, end)
+            } else if bcpu_kw6(src_words, ws, wl, end, 114, 101, 116, 117, 114, 110) {
+                s_kind = 3
+                p = bcpu_skip_ws_no_nl(src_words, q, end)
+            } else if bcpu_kw2(src_words, ws, wl, end, 105, 102) {
+                s_kind = 4
+                p = bcpu_skip_ws(src_words, q, end)
+            } else if bcpu_kw4(src_words, ws, wl, end, 108, 111, 111, 112) {
+                s_kind = 5
+                p = bcpu_skip_ws(src_words, q, end)
+            } else if bcpu_kw3(src_words, ws, wl, end, 102, 111, 114) {
+                s_kind = 6
+                p = bcpu_skip_ws(src_words, q, end)
+            } else {
+                let aq = bcpu_skip_ws_no_nl(src_words, q, end)
+                let aop = bcpu_parse_compound_op(src_words, aq, end)
+                if aop != 0 {
+                    let key = bcpu_key_span(src_words, ws, wl, end)
+                    let found = -1
+                    for li in 0 to loc_n {
+                        if loc_key[li] == key { found = li }
+                    }
+                    if found < 0 {
+                        bcpu_write_hdr(out_hdrs, bid, BST_ERROR, BERR_UNKNOWN_IDENT, ws, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                    s_kind = 7
+                    target_loc = found
+                    assign_op = aop
+                    let op_len = 1
+                    if aop == BOP_SHL || aop == BOP_SHR {
+                        op_len = 3
+                    } else if aop > 0 {
+                        op_len = 2
+                    }
+                    p = bcpu_skip_ws(src_words, aq + op_len, end)
+                }
+            }
+        }
+
+        let for_iter_reg = -1
+        let for_cond_pc = 0
+        if s_kind == 1 || s_kind == 2 {
+            let ns = p
+            loop p < end && bcpu_is_alnum(bcpu_byte(src_words, p, end)) { p = p + 1 }
+            let nl = p - ns
+            if nl == 0 {
+                bcpu_write_hdr(out_hdrs, bid, BST_ERROR, BERR_SYNTAX, ns, 0, 0, param_count, 0, 0)
+                return
+            }
+            let key = bcpu_key_span(src_words, ns, nl, end)
+            p = bcpu_skip_ws(src_words, p, end)
+            if bcpu_byte(src_words, p, end) == 58 {
+                p = bcpu_skip_ws(src_words, p + 1, end)
+                let ts = p
+                loop p < end && bcpu_is_alnum(bcpu_byte(src_words, p, end)) { p = p + 1 }
+                let tl = p - ts
+                if !bcpu_span_is_int_type(src_words, ts, tl, end) {
+                    bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_UNSUPPORTED, ts, 0, 0, param_count, 0, 0)
+                    return
+                }
+                p = bcpu_skip_ws(src_words, p, end)
+            }
+            if bcpu_byte(src_words, p, end) != 61 {
+                bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                return
+            }
+            p = bcpu_skip_ws(src_words, p + 1, end)
+            if loc_n >= BIR_MAX_LOCALS || local_top >= BIR_MAX_LOCALS {
+                bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, ns, 0, 0, param_count, 0, 0)
+                return
+            }
+            target_loc = loc_n
+            loc_key[loc_n] = key
+            loc_reg[loc_n] = local_top
+            loc_is_lit[loc_n] = 0
+            loc_lit_val[loc_n] = 0
+            if s_kind == 2 {
+                target_is_lit = 1
+            } else {
+                local_top = local_top + 1
+                if local_top > max_reg { max_reg = local_top }
+            }
+            loc_n = loc_n + 1
+            temp_top = BIR_MAX_LOCALS
+        } else if s_kind == 3 {
+            let next_c = bcpu_byte(src_words, p, end)
+            if next_c == 10 || next_c == 59 || next_c == 125 {
+                if ic >= out_cap {
+                    bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                bcpu_emit(out_insts, out_base, ic, BOP_RET, -1, -1, 0)
+                ic = ic + 1
+                last_op = BOP_RET
+                continue
+            }
+        } else if s_kind == 6 {
+            let vs = p
+            loop p < end && bcpu_is_alnum(bcpu_byte(src_words, p, end)) { p = p + 1 }
+            let vl = p - vs
+            p = bcpu_skip_ws(src_words, p, end)
+            let is_start = p
+            loop p < end && bcpu_is_alnum(bcpu_byte(src_words, p, end)) { p = p + 1 }
+            if vl == 0 || !bcpu_kw2(src_words, is_start, p - is_start, end, 105, 110) {
+                bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_UNSUPPORTED, vs, 0, 0, param_count, 0, 0)
+                return
+            }
+            if loc_n >= BIR_MAX_LOCALS || local_top + 2 > BIR_MAX_LOCALS {
+                bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, vs, 0, 0, param_count, 0, 0)
+                return
+            }
+            let key = bcpu_key_span(src_words, vs, vl, end)
+            target_loc = loc_n
+            loc_key[loc_n] = key
+            loc_reg[loc_n] = local_top
+            loc_is_lit[loc_n] = 0
+            loc_lit_val[loc_n] = 0
+            for_iter_reg = local_top
+            loc_n = loc_n + 1
+            local_top = local_top + 1
+            temp_top = BIR_MAX_LOCALS
+            if local_top > max_reg { max_reg = local_top }
+            p = bcpu_skip_ws(src_words, p, end)
+            for_end_pos = 1
+        }
+
+        let loop_cond_pc = ic
+        let expr_passes = 1
+        if for_end_pos == 1 { expr_passes = 2 }
+        let res_reg = -1
+        let res_is_c = 0
+        let res_cval = 0
+        let for_end_reg = -1
+
+        for pass in 0 to expr_passes {
+            let vsp = 0
+            let osp = 0
+            let csp = 0
+            let arg_sp = 0
+            let expect_val = true
+            let expr_done = false
+
+            loop !expr_done {
+                p = bcpu_skip_ws_no_nl(src_words, p, end)
+                if p >= end {
+                    expr_done = true
+                    break
+                }
+                let ec = bcpu_byte(src_words, p, end)
+                if ec == 10 || ec == 59 || ec == 125 || ec == 123 {
+                    expr_done = true
+                    break
+                }
+                if for_end_pos == 1 && pass == 0 && ec == 116 && bcpu_byte(src_words, p + 1, end) == 111 && !bcpu_is_alnum(bcpu_byte(src_words, p + 2, end)) && osp == 0 {
+                    p = bcpu_skip_ws(src_words, p + 2, end)
+                    expr_done = true
+                    break
+                }
+
+                if expect_val {
+                    if ec == 40 {
+                        if osp >= 32 {
+                            bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        op_stk[osp] = 200
+                        osp = osp + 1
+                        p = p + 1
+                        continue
+                    }
+                    if ec == 45 || ec == 33 || ec == 126 {
+                        let uop = BOP_NEG
+                        if ec == 33 { uop = BOP_NOT }
+                        if ec == 126 { uop = BOP_BNOT }
+                        if osp >= 32 {
+                            bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        op_stk[osp] = 100 + uop
+                        osp = osp + 1
+                        p = p + 1
+                        continue
+                    }
+                    if ec == 41 {
+                        if osp > 0 && op_stk[osp - 1] == 201 && csp > 0 {
+                            osp = osp - 1
+                            csp = csp - 1
+                            let fid = call_fn[csp]
+                            let base_a = call_base[csp]
+                            let argc = call_argc[csp]
+                            if ic + argc + 1 >= out_cap || temp_top >= BIR_MAX_REGS {
+                                bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            let dst = temp_top
+                            temp_top = temp_top + 1
+                            if temp_top > max_reg { max_reg = temp_top }
+                            bcpu_emit(out_insts, out_base, ic, BOP_CALL, dst, fid, argc)
+                            ic = ic + 1
+                            last_op = BOP_CALL
+                            arg_sp = base_a
+                            vreg[vsp] = dst
+                            vis_c[vsp] = 0
+                            vcval[vsp] = 0
+                            vsp = vsp + 1
+                            expect_val = false
+                            p = p + 1
+                            continue
+                        }
+                        bcpu_write_hdr(out_hdrs, bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                    if bcpu_is_digit(ec) {
+                        let val = 0
+                        if ec == 48 && p + 1 < end && (bcpu_byte(src_words, p + 1, end) == 120 || bcpu_byte(src_words, p + 1, end) == 88) {
+                            p = p + 2
+                            loop p < end && bcpu_is_hex(bcpu_byte(src_words, p, end)) {
+                                val = val * 16 + bcpu_hex_val(bcpu_byte(src_words, p, end))
+                                p = p + 1
+                            }
+                        } else {
+                            loop p < end && bcpu_is_digit(bcpu_byte(src_words, p, end)) {
+                                val = val * 10 + (bcpu_byte(src_words, p, end) - 48)
+                                p = p + 1
+                            }
+                            if p < end && bcpu_byte(src_words, p, end) == 46 {
+                                bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                        }
+                        if p < end && (bcpu_byte(src_words, p, end) == 105 || bcpu_byte(src_words, p, end) == 117) {
+                            loop p < end && bcpu_is_alnum(bcpu_byte(src_words, p, end)) { p = p + 1 }
+                        }
+                        if vsp >= 32 {
+                            bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        vreg[vsp] = -1
+                        vis_c[vsp] = 1
+                        vcval[vsp] = val
+                        vsp = vsp + 1
+                        expect_val = false
+                        continue
+                    }
+                    if bcpu_is_alpha(ec) {
+                        let is_s = p
+                        loop p < end && bcpu_is_alnum(bcpu_byte(src_words, p, end)) { p = p + 1 }
+                        let il = p - is_s
+                        if bcpu_kw4(src_words, is_s, il, end, 116, 114, 117, 101) {
+                            vreg[vsp] = -1
+                            vis_c[vsp] = 1
+                            vcval[vsp] = 1
+                            vsp = vsp + 1
+                            expect_val = false
+                            continue
+                        }
+                        if bcpu_kw5(src_words, is_s, il, end, 102, 97, 108, 115, 101) {
+                            vreg[vsp] = -1
+                            vis_c[vsp] = 1
+                            vcval[vsp] = 0
+                            vsp = vsp + 1
+                            expect_val = false
+                            continue
+                        }
+                        let key = bcpu_key_span(src_words, is_s, il, end)
+                        let peek = bcpu_skip_ws_no_nl(src_words, p, end)
+                        if bcpu_byte(src_words, peek, end) == 40 {
+                            let fid = bcpu_find_fn(fn_table, key, fn_count)
+                            if fid < 0 {
+                                bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_UNKNOWN_FN, is_s, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            if osp >= 32 || csp >= 16 {
+                                bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, is_s, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            op_stk[osp] = 201
+                            osp = osp + 1
+                            call_fn[csp] = fid
+                            call_base[csp] = arg_sp
+                            call_argc[csp] = 0
+                            csp = csp + 1
+                            p = peek + 1
+                            expect_val = true
+                            continue
+                        }
+                        if bcpu_byte(src_words, peek, end) == 46 || bcpu_byte(src_words, peek, end) == 91 {
+                            bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_UNSUPPORTED, peek, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        let found = -1
+                        for li in 0 to loc_n {
+                            if loc_key[li] == key { found = li }
+                        }
+                        if found < 0 {
+                            bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_UNKNOWN_IDENT, is_s, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        if vsp >= 32 {
+                            bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, is_s, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        if loc_is_lit[found] != 0 {
+                            vreg[vsp] = -1
+                            vis_c[vsp] = 1
+                            vcval[vsp] = loc_lit_val[found]
+                        } else {
+                            vreg[vsp] = loc_reg[found]
+                            vis_c[vsp] = 0
+                            vcval[vsp] = 0
+                        }
+                        vsp = vsp + 1
+                        expect_val = false
+                        continue
+                    }
+                    bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                    return
+                } else {
+                    if ec == 44 || ec == 41 {
+                        loop osp > 0 && op_stk[osp - 1] < 200 {
+                            osp = osp - 1
+                            let top = op_stk[osp]
+                            if top >= 100 {
+                                let uop = top - 100
+                                vsp = vsp - 1
+                                let ra = vreg[vsp]
+                                let ca = vis_c[vsp]
+                                let va = vcval[vsp]
+                                if ca != 0 {
+                                    vreg[vsp] = -1
+                                    vis_c[vsp] = 1
+                                    vcval[vsp] = bir_eval_un(uop, va)
+                                    folded = folded + 1
+                                } else {
+                                    if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                        bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                        return
+                                    }
+                                    let dst = temp_top
+                                    temp_top = temp_top + 1
+                                    if temp_top > max_reg { max_reg = temp_top }
+                                    bcpu_emit(out_insts, out_base, ic, uop, dst, ra, 0)
+                                    ic = ic + 1
+                                    last_op = uop
+                                    vreg[vsp] = dst
+                                    vis_c[vsp] = 0
+                                    vcval[vsp] = 0
+                                }
+                                vsp = vsp + 1
+                            } else {
+                                let rb = vreg[vsp - 1]
+                                let cb = vis_c[vsp - 1]
+                                let vb = vcval[vsp - 1]
+                                let ra = vreg[vsp - 2]
+                                let ca = vis_c[vsp - 2]
+                                let va = vcval[vsp - 2]
+                                vsp = vsp - 2
+                                let can_fold = ca != 0 && cb != 0 && !((top == BOP_DIV || top == BOP_MOD) && vb == 0)
+                                if can_fold {
+                                    vreg[vsp] = -1
+                                    vis_c[vsp] = 1
+                                    vcval[vsp] = bir_eval_bin(top, va, vb)
+                                    folded = folded + 1
+                                } else {
+                                    if ca != 0 {
+                                        if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                            bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                            return
+                                        }
+                                        ra = temp_top
+                                        temp_top = temp_top + 1
+                                        if temp_top > max_reg { max_reg = temp_top }
+                                        bcpu_emit(out_insts, out_base, ic, BOP_CONST, ra, va, 0)
+                                        ic = ic + 1
+                                    }
+                                    if cb != 0 {
+                                        if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                            bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                            return
+                                        }
+                                        rb = temp_top
+                                        temp_top = temp_top + 1
+                                        if temp_top > max_reg { max_reg = temp_top }
+                                        bcpu_emit(out_insts, out_base, ic, BOP_CONST, rb, vb, 0)
+                                        ic = ic + 1
+                                    }
+                                    if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                        bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                        return
+                                    }
+                                    let dst = temp_top
+                                    temp_top = temp_top + 1
+                                    if temp_top > max_reg { max_reg = temp_top }
+                                    bcpu_emit(out_insts, out_base, ic, top, dst, ra, rb)
+                                    ic = ic + 1
+                                    last_op = top
+                                    vreg[vsp] = dst
+                                    vis_c[vsp] = 0
+                                    vcval[vsp] = 0
+                                }
+                                vsp = vsp + 1
+                            }
+                        }
+                        if ec == 44 {
+                            if osp == 0 || op_stk[osp - 1] != 201 || csp == 0 || arg_sp >= 32 {
+                                bcpu_write_hdr(out_hdrs, bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            vsp = vsp - 1
+                            let ar = vreg[vsp]
+                            if vis_c[vsp] != 0 {
+                                if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                    bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                    return
+                                }
+                                ar = temp_top
+                                temp_top = temp_top + 1
+                                if temp_top > max_reg { max_reg = temp_top }
+                                bcpu_emit(out_insts, out_base, ic, BOP_CONST, ar, vcval[vsp], 0)
+                                ic = ic + 1
+                            }
+                            arg_regs[arg_sp] = ar
+                            arg_sp = arg_sp + 1
+                            call_argc[csp - 1] = call_argc[csp - 1] + 1
+                            expect_val = true
+                            p = p + 1
+                            continue
+                        }
+                        if osp == 0 {
+                            expr_done = true
+                            break
+                        }
+                        osp = osp - 1
+                        let marker = op_stk[osp]
+                        if marker == 201 {
+                            csp = csp - 1
+                            vsp = vsp - 1
+                            let ar = vreg[vsp]
+                            if vis_c[vsp] != 0 {
+                                if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                    bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                    return
+                                }
+                                ar = temp_top
+                                temp_top = temp_top + 1
+                                if temp_top > max_reg { max_reg = temp_top }
+                                bcpu_emit(out_insts, out_base, ic, BOP_CONST, ar, vcval[vsp], 0)
+                                ic = ic + 1
+                            }
+                            if arg_sp >= 32 {
+                                bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            arg_regs[arg_sp] = ar
+                            arg_sp = arg_sp + 1
+                            let argc = call_argc[csp] + 1
+                            let fid = call_fn[csp]
+                            let base_a = call_base[csp]
+                            if ic + argc + 1 >= out_cap || temp_top >= BIR_MAX_REGS {
+                                bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            for ai in 0 to argc {
+                                bcpu_emit(out_insts, out_base, ic, BOP_ARG, -1, arg_regs[base_a + ai], 0)
+                                ic = ic + 1
+                            }
+                            let dst = temp_top
+                            temp_top = temp_top + 1
+                            if temp_top > max_reg { max_reg = temp_top }
+                            bcpu_emit(out_insts, out_base, ic, BOP_CALL, dst, fid, argc)
+                            ic = ic + 1
+                            last_op = BOP_CALL
+                            arg_sp = base_a
+                            vreg[vsp] = dst
+                            vis_c[vsp] = 0
+                            vcval[vsp] = 0
+                            vsp = vsp + 1
+                        }
+                        p = p + 1
+                        expect_val = false
+                        continue
+                    }
+
+                    let bop = bcpu_parse_bin_op(src_words, p, end)
+                    if bop == 0 {
+                        expr_done = true
+                        break
+                    }
+                    let bp = bcpu_op_prec(bop)
+                    loop osp > 0 && op_stk[osp - 1] < 200 {
+                        let top = op_stk[osp - 1]
+                        if top < 100 && bcpu_op_prec(top) < bp { break }
+                        osp = osp - 1
+                        if top >= 100 {
+                            let uop = top - 100
+                            vsp = vsp - 1
+                            let ra = vreg[vsp]
+                            let ca = vis_c[vsp]
+                            let va = vcval[vsp]
+                            if ca != 0 {
+                                vreg[vsp] = -1
+                                vis_c[vsp] = 1
+                                vcval[vsp] = bir_eval_un(uop, va)
+                                folded = folded + 1
+                            } else {
+                                if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                    bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                    return
+                                }
+                                let dst = temp_top
+                                temp_top = temp_top + 1
+                                if temp_top > max_reg { max_reg = temp_top }
+                                bcpu_emit(out_insts, out_base, ic, uop, dst, ra, 0)
+                                ic = ic + 1
+                                last_op = uop
+                                vreg[vsp] = dst
+                                vis_c[vsp] = 0
+                                vcval[vsp] = 0
+                            }
+                            vsp = vsp + 1
+                        } else {
+                            let rb = vreg[vsp - 1]
+                            let cb = vis_c[vsp - 1]
+                            let vb = vcval[vsp - 1]
+                            let ra = vreg[vsp - 2]
+                            let ca = vis_c[vsp - 2]
+                            let va = vcval[vsp - 2]
+                            vsp = vsp - 2
+                            let can_fold = ca != 0 && cb != 0 && !((top == BOP_DIV || top == BOP_MOD) && vb == 0)
+                            if can_fold {
+                                vreg[vsp] = -1
+                                vis_c[vsp] = 1
+                                vcval[vsp] = bir_eval_bin(top, va, vb)
+                                folded = folded + 1
+                            } else {
+                                if ca != 0 {
+                                    if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                        bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                        return
+                                    }
+                                    ra = temp_top
+                                    temp_top = temp_top + 1
+                                    if temp_top > max_reg { max_reg = temp_top }
+                                    bcpu_emit(out_insts, out_base, ic, BOP_CONST, ra, va, 0)
+                                    ic = ic + 1
+                                }
+                                if cb != 0 {
+                                    if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                        bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                        return
+                                    }
+                                    rb = temp_top
+                                    temp_top = temp_top + 1
+                                    if temp_top > max_reg { max_reg = temp_top }
+                                    bcpu_emit(out_insts, out_base, ic, BOP_CONST, rb, vb, 0)
+                                    ic = ic + 1
+                                }
+                                if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                    bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                    return
+                                }
+                                let dst = temp_top
+                                temp_top = temp_top + 1
+                                if temp_top > max_reg { max_reg = temp_top }
+                                bcpu_emit(out_insts, out_base, ic, top, dst, ra, rb)
+                                ic = ic + 1
+                                last_op = top
+                                vreg[vsp] = dst
+                                vis_c[vsp] = 0
+                                vcval[vsp] = 0
+                            }
+                            vsp = vsp + 1
+                        }
+                    }
+                    if osp >= 32 {
+                        bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                    op_stk[osp] = bop
+                    osp = osp + 1
+                    p = p + bcpu_bin_op_len(bop)
+                    expect_val = true
+                }
+            }
+
+            loop osp > 0 {
+                osp = osp - 1
+                let top = op_stk[osp]
+                if top >= 200 {
+                    bcpu_write_hdr(out_hdrs, bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                if top >= 100 {
+                    let uop = top - 100
+                    vsp = vsp - 1
+                    let ra = vreg[vsp]
+                    let ca = vis_c[vsp]
+                    let va = vcval[vsp]
+                    if ca != 0 {
+                        vreg[vsp] = -1
+                        vis_c[vsp] = 1
+                        vcval[vsp] = bir_eval_un(uop, va)
+                        folded = folded + 1
+                    } else {
+                        if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                            bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        let dst = temp_top
+                        temp_top = temp_top + 1
+                        if temp_top > max_reg { max_reg = temp_top }
+                        bcpu_emit(out_insts, out_base, ic, uop, dst, ra, 0)
+                        ic = ic + 1
+                        last_op = uop
+                        vreg[vsp] = dst
+                        vis_c[vsp] = 0
+                        vcval[vsp] = 0
+                    }
+                    vsp = vsp + 1
+                } else {
+                    let rb = vreg[vsp - 1]
+                    let cb = vis_c[vsp - 1]
+                    let vb = vcval[vsp - 1]
+                    let ra = vreg[vsp - 2]
+                    let ca = vis_c[vsp - 2]
+                    let va = vcval[vsp - 2]
+                    vsp = vsp - 2
+                    let can_fold = ca != 0 && cb != 0 && !((top == BOP_DIV || top == BOP_MOD) && vb == 0)
+                    if can_fold {
+                        vreg[vsp] = -1
+                        vis_c[vsp] = 1
+                        vcval[vsp] = bir_eval_bin(top, va, vb)
+                        folded = folded + 1
+                    } else {
+                        if ca != 0 {
+                            if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            ra = temp_top
+                            temp_top = temp_top + 1
+                            if temp_top > max_reg { max_reg = temp_top }
+                            bcpu_emit(out_insts, out_base, ic, BOP_CONST, ra, va, 0)
+                            ic = ic + 1
+                        }
+                        if cb != 0 {
+                            if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            rb = temp_top
+                            temp_top = temp_top + 1
+                            if temp_top > max_reg { max_reg = temp_top }
+                            bcpu_emit(out_insts, out_base, ic, BOP_CONST, rb, vb, 0)
+                            ic = ic + 1
+                        }
+                        if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                            bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        let dst = temp_top
+                        temp_top = temp_top + 1
+                        if temp_top > max_reg { max_reg = temp_top }
+                        bcpu_emit(out_insts, out_base, ic, top, dst, ra, rb)
+                        ic = ic + 1
+                        last_op = top
+                        vreg[vsp] = dst
+                        vis_c[vsp] = 0
+                        vcval[vsp] = 0
+                    }
+                    vsp = vsp + 1
+                }
+            }
+
+            if vsp != 1 {
+                bcpu_write_hdr(out_hdrs, bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
+                return
+            }
+            if for_end_pos == 1 && pass == 0 {
+                if ic >= out_cap {
+                    bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                if vis_c[0] != 0 {
+                    bcpu_emit(out_insts, out_base, ic, BOP_CONST, for_iter_reg, vcval[0], 0)
+                } else {
+                    bcpu_emit(out_insts, out_base, ic, BOP_MOV, for_iter_reg, vreg[0], 0)
+                }
+                ic = ic + 1
+            } else {
+                res_reg = vreg[0]
+                res_is_c = vis_c[0]
+                res_cval = vcval[0]
+                if for_end_pos == 1 && pass == 1 {
+                    for_end_reg = local_top
+                    local_top = local_top + 1
+                    temp_top = BIR_MAX_LOCALS
+                    if local_top > max_reg { max_reg = local_top }
+                    if ic >= out_cap {
+                        bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                    if res_is_c != 0 {
+                        bcpu_emit(out_insts, out_base, ic, BOP_CONST, for_end_reg, res_cval, 0)
+                    } else {
+                        bcpu_emit(out_insts, out_base, ic, BOP_MOV, for_end_reg, res_reg, 0)
+                    }
+                    ic = ic + 1
+                    for_cond_pc = ic
+                }
+            }
+        }
+
+        if s_kind == 1 || s_kind == 2 {
+            if target_is_lit != 0 && res_is_c == 0 {
+                bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                return
+            }
+            if target_is_lit != 0 {
+                loc_is_lit[target_loc] = 1
+                loc_lit_val[target_loc] = res_cval
+            } else {
+                let dst = loc_reg[target_loc]
+                if ic >= out_cap {
+                    bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                if res_is_c != 0 {
+                    bcpu_emit(out_insts, out_base, ic, BOP_CONST, dst, res_cval, 0)
+                } else {
+                    bcpu_emit(out_insts, out_base, ic, BOP_MOV, dst, res_reg, 0)
+                }
+                ic = ic + 1
+                last_op = BOP_MOV
+            }
+        } else if s_kind == 7 {
+            let dst = loc_reg[target_loc]
+            if ic >= out_cap {
+                bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                return
+            }
+            if assign_op < 0 {
+                if res_is_c != 0 {
+                    bcpu_emit(out_insts, out_base, ic, BOP_CONST, dst, res_cval, 0)
+                } else {
+                    bcpu_emit(out_insts, out_base, ic, BOP_MOV, dst, res_reg, 0)
+                }
+            } else {
+                let rhs = res_reg
+                if res_is_c != 0 {
+                    if ic + 1 >= out_cap || temp_top >= BIR_MAX_REGS {
+                        bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                    rhs = temp_top
+                    temp_top = temp_top + 1
+                    if temp_top > max_reg { max_reg = temp_top }
+                    bcpu_emit(out_insts, out_base, ic, BOP_CONST, rhs, res_cval, 0)
+                    ic = ic + 1
+                }
+                bcpu_emit(out_insts, out_base, ic, assign_op, dst, dst, rhs)
+            }
+            ic = ic + 1
+            last_op = BOP_MOV
+        } else if s_kind == 3 {
+            let ret_r = res_reg
+            if res_is_c != 0 {
+                if ic + 1 >= out_cap || temp_top >= BIR_MAX_REGS {
+                    bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                ret_r = temp_top
+                temp_top = temp_top + 1
+                if temp_top > max_reg { max_reg = temp_top }
+                bcpu_emit(out_insts, out_base, ic, BOP_CONST, ret_r, res_cval, 0)
+                ic = ic + 1
+            }
+            if ic >= out_cap {
+                bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                return
+            }
+            bcpu_emit(out_insts, out_base, ic, BOP_RET, -1, ret_r, 0)
+            ic = ic + 1
+            last_op = BOP_RET
+        } else if s_kind == 4 || s_kind == 5 {
+            p = bcpu_skip_ws(src_words, p, end)
+            if bcpu_byte(src_words, p, end) != 123 || cf_sp >= 16 {
+                bcpu_write_hdr(out_hdrs, bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
+                return
+            }
+            p = p + 1
+            let cond_r = res_reg
+            if res_is_c != 0 {
+                if ic + 1 >= out_cap || temp_top >= BIR_MAX_REGS {
+                    bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                cond_r = temp_top
+                temp_top = temp_top + 1
+                if temp_top > max_reg { max_reg = temp_top }
+                bcpu_emit(out_insts, out_base, ic, BOP_CONST, cond_r, res_cval, 0)
+                ic = ic + 1
+            }
+            if ic >= out_cap {
+                bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                return
+            }
+            let jz_pc = ic
+            bcpu_emit(out_insts, out_base, ic, BOP_JZ, -1, cond_r, 0)
+            ic = ic + 1
+            last_op = BOP_JZ
+            if s_kind == 4 {
+                cf_kind[cf_sp] = 1
+                cf_pc0[cf_sp] = jz_pc
+                cf_pc1[cf_sp] = 0
+                cf_chain[cf_sp] = pending_chain
+                pending_chain = -1
+            } else {
+                cf_kind[cf_sp] = 3
+                cf_pc0[cf_sp] = loop_cond_pc
+                cf_pc1[cf_sp] = jz_pc
+                cf_chain[cf_sp] = -1
+            }
+            cf_sp = cf_sp + 1
+        } else if s_kind == 6 {
+            p = bcpu_skip_ws(src_words, p, end)
+            if bcpu_byte(src_words, p, end) != 123 || cf_sp >= 16 || ic + 2 >= out_cap || temp_top >= BIR_MAX_REGS {
+                bcpu_write_hdr(out_hdrs, bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
+                return
+            }
+            p = p + 1
+            let cmp_r = temp_top
+            if cmp_r + 1 > max_reg { max_reg = cmp_r + 1 }
+            bcpu_emit(out_insts, out_base, ic, BOP_LT, cmp_r, for_iter_reg, for_end_reg)
+            ic = ic + 1
+            let jz_pc = ic
+            bcpu_emit(out_insts, out_base, ic, BOP_JZ, -1, cmp_r, 0)
+            ic = ic + 1
+            last_op = BOP_JZ
+            cf_kind[cf_sp] = 4
+            cf_pc0[cf_sp] = for_cond_pc
+            cf_pc1[cf_sp] = jz_pc
+            cf_reg0[cf_sp] = for_iter_reg
+            cf_reg1[cf_sp] = for_end_reg
+            cf_chain[cf_sp] = -1
+            cf_sp = cf_sp + 1
+        }
+    }
+
+    if last_op != BOP_RET {
+        if ic >= out_cap {
+            bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, end, 0, 0, param_count, 0, 0)
+            return
+        }
+        bcpu_emit(out_insts, out_base, ic, BOP_RET, -1, -1, 0)
+        ic = ic + 1
+    }
+    bcpu_write_hdr(out_hdrs, bid, BST_OK, BERR_NONE, 0, ic, max_reg, param_count, folded, 0)
+}
+
+fn bcpu_optimize_one(bid: i32, block_meta: [i32], out_insts: [i32], out_hdrs: [i32]) void {
+    let hb = bid * BIR_HDR_STRIDE
+    if out_hdrs[hb + BH_STATUS] != BST_OK { return }
+    let ic = out_hdrs[hb + BH_INST_COUNT]
+    let folded = out_hdrs[hb + BH_FOLDED]
+    let dce = out_hdrs[hb + BH_DCE]
+    let mb = BIR_META_HDR + bid * BIR_META_STRIDE
+    let out_base = block_meta[mb + 2]
+    if ic <= 0 || ic > BIR_MAX_INSTS { return }
+
+    let is_target = [i32](129)
+    let pc_remap = [i32](129)
+    let reg_is_c = [i32](128)
+    let reg_cval = [i32](128)
+    let live_reg = [i32](128)
+
+    for pc in 0 to ic {
+        let ip = (out_base + pc) * BIR_INST_STRIDE
+        let op = out_insts[ip]
+        if op == BOP_JMP {
+            let tgt = out_insts[ip + 2]
+            if tgt >= 0 && tgt <= ic { is_target[tgt] = 1 }
+        } else if op == BOP_JZ || op == BOP_JNZ {
+            let tgt = out_insts[ip + 3]
+            if tgt >= 0 && tgt <= ic { is_target[tgt] = 1 }
+        }
+    }
+
+    for pc in 0 to ic {
+        if is_target[pc] != 0 {
+            for r in 0 to 128 { reg_is_c[r] = 0 }
+        }
+        let ip = (out_base + pc) * BIR_INST_STRIDE
+        let op = out_insts[ip]
+        let dst = out_insts[ip + 1]
+        let a = out_insts[ip + 2]
+        let b = out_insts[ip + 3]
+
+        if op == BOP_CONST {
+            if dst >= 0 && dst < 128 {
+                reg_is_c[dst] = 1
+                reg_cval[dst] = a
+            }
+            continue
+        }
+        if op == BOP_MOV {
+            if dst == a {
+                out_insts[ip] = BOP_NOP
+                dce = dce + 1
+            } else if a >= 0 && a < 128 && reg_is_c[a] != 0 && dst >= 0 && dst < 128 {
+                let cv = reg_cval[a]
+                out_insts[ip] = BOP_CONST
+                out_insts[ip + 2] = cv
+                out_insts[ip + 3] = 0
+                reg_is_c[dst] = 1
+                reg_cval[dst] = cv
+                folded = folded + 1
+            } else if dst >= 0 && dst < 128 {
+                reg_is_c[dst] = 0
+            }
+            continue
+        }
+        if op == BOP_CALL {
+            if dst >= 0 && dst < 128 { reg_is_c[dst] = 0 }
+            continue
+        }
+        if op == BOP_NEG || op == BOP_NOT || op == BOP_BNOT {
+            if a >= 0 && a < 128 && reg_is_c[a] != 0 && dst >= 0 && dst < 128 {
+                let cv = bir_eval_un(op, reg_cval[a])
+                out_insts[ip] = BOP_CONST
+                out_insts[ip + 2] = cv
+                out_insts[ip + 3] = 0
+                reg_is_c[dst] = 1
+                reg_cval[dst] = cv
+                folded = folded + 1
+            } else if dst >= 0 && dst < 128 {
+                reg_is_c[dst] = 0
+            }
+            continue
+        }
+        if bcpu_is_bin_op(op) && dst >= 0 && dst < 128 {
+            let ca = 0
+            let va = 0
+            let cb = 0
+            let vb = 0
+            if a >= 0 && a < 128 {
+                ca = reg_is_c[a]
+                va = reg_cval[a]
+            }
+            if b >= 0 && b < 128 {
+                cb = reg_is_c[b]
+                vb = reg_cval[b]
+            }
+            if ca != 0 && cb != 0 && !((op == BOP_DIV || op == BOP_MOD) && vb == 0) {
+                let cv = bir_eval_bin(op, va, vb)
+                out_insts[ip] = BOP_CONST
+                out_insts[ip + 2] = cv
+                out_insts[ip + 3] = 0
+                reg_is_c[dst] = 1
+                reg_cval[dst] = cv
+                folded = folded + 1
+                continue
+            }
+            if (cb != 0 && vb == 0) && (op == BOP_ADD || op == BOP_SUB || op == BOP_OR || op == BOP_XOR || op == BOP_SHL || op == BOP_SHR) {
+                out_insts[ip] = BOP_MOV
+                out_insts[ip + 3] = 0
+                reg_is_c[dst] = 0
+                folded = folded + 1
+                continue
+            }
+            if (cb != 0 && vb == 1) && (op == BOP_MUL || op == BOP_DIV) {
+                out_insts[ip] = BOP_MOV
+                out_insts[ip + 3] = 0
+                reg_is_c[dst] = 0
+                folded = folded + 1
+                continue
+            }
+            if (cb != 0 && vb == 0) && (op == BOP_MUL || op == BOP_AND) {
+                out_insts[ip] = BOP_CONST
+                out_insts[ip + 2] = 0
+                out_insts[ip + 3] = 0
+                reg_is_c[dst] = 1
+                reg_cval[dst] = 0
+                folded = folded + 1
+                continue
+            }
+            if (ca != 0 && va == 0) && (op == BOP_ADD || op == BOP_OR || op == BOP_XOR) {
+                out_insts[ip] = BOP_MOV
+                out_insts[ip + 2] = b
+                out_insts[ip + 3] = 0
+                reg_is_c[dst] = 0
+                folded = folded + 1
+                continue
+            }
+            if (ca != 0 && va == 1) && op == BOP_MUL {
+                out_insts[ip] = BOP_MOV
+                out_insts[ip + 2] = b
+                out_insts[ip + 3] = 0
+                reg_is_c[dst] = 0
+                folded = folded + 1
+                continue
+            }
+            if (ca != 0 && va == 0) && (op == BOP_MUL || op == BOP_AND) {
+                out_insts[ip] = BOP_CONST
+                out_insts[ip + 2] = 0
+                out_insts[ip + 3] = 0
+                reg_is_c[dst] = 1
+                reg_cval[dst] = 0
+                folded = folded + 1
+                continue
+            }
+            if a == b && (op == BOP_SUB || op == BOP_XOR) {
+                out_insts[ip] = BOP_CONST
+                out_insts[ip + 2] = 0
+                out_insts[ip + 3] = 0
+                reg_is_c[dst] = 1
+                reg_cval[dst] = 0
+                folded = folded + 1
+                continue
+            }
+            reg_is_c[dst] = 0
+        }
+    }
+
+    for sweep in 0 to 4 {
+        let idx = ic - 1
+        loop idx >= 0 {
+            let ip = (out_base + idx) * BIR_INST_STRIDE
+            let op = out_insts[ip]
+            let dst = out_insts[ip + 1]
+            let a = out_insts[ip + 2]
+            let b = out_insts[ip + 3]
+            if op == BOP_RET || op == BOP_ARG || op == BOP_JZ || op == BOP_JNZ {
+                if a >= 0 && a < 128 { live_reg[a] = 1 }
+            } else if op == BOP_DIV || op == BOP_MOD {
+                if a >= 0 && a < 128 { live_reg[a] = 1 }
+                if b >= 0 && b < 128 { live_reg[b] = 1 }
+            } else if op != BOP_NOP && op != BOP_JMP && op != BOP_CALL && dst >= 0 && dst < 128 {
+                if live_reg[dst] != 0 {
+                    if op != BOP_CONST {
+                        if a >= 0 && a < 128 { live_reg[a] = 1 }
+                        if bcpu_is_bin_op(op) && b >= 0 && b < 128 { live_reg[b] = 1 }
+                    }
+                }
+            }
+            idx = idx - 1
+        }
+    }
+
+    for pc in 0 to ic {
+        let ip = (out_base + pc) * BIR_INST_STRIDE
+        let op = out_insts[ip]
+        let dst = out_insts[ip + 1]
+        if op == BOP_NOP || op == BOP_JMP || op == BOP_JZ || op == BOP_JNZ || op == BOP_ARG || op == BOP_CALL || op == BOP_RET || op == BOP_DIV || op == BOP_MOD {
+            continue
+        }
+        if dst >= 0 && dst < 128 && live_reg[dst] == 0 {
+            out_insts[ip] = BOP_NOP
+            dce = dce + 1
+        }
+    }
+
+    let new_ic = 0
+    for pc in 0 to ic {
+        pc_remap[pc] = new_ic
+        if out_insts[(out_base + pc) * BIR_INST_STRIDE] != BOP_NOP {
+            new_ic = new_ic + 1
+        }
+    }
+    pc_remap[ic] = new_ic
+
+    let write_pc = 0
+    for pc in 0 to ic {
+        let ip = (out_base + pc) * BIR_INST_STRIDE
+        let op = out_insts[ip]
+        if op == BOP_NOP { continue }
+        let dst = out_insts[ip + 1]
+        let a = out_insts[ip + 2]
+        let b = out_insts[ip + 3]
+        if op == BOP_JMP {
+            if a >= 0 && a <= ic { a = pc_remap[a] }
+        } else if op == BOP_JZ || op == BOP_JNZ {
+            if b >= 0 && b <= ic { b = pc_remap[b] }
+        }
+        if write_pc != pc || op == BOP_JMP || op == BOP_JZ || op == BOP_JNZ {
+            bcpu_emit(out_insts, out_base, write_pc, op, dst, a, b)
+        }
+        write_pc = write_pc + 1
+    }
+
+    out_hdrs[hb + BH_INST_COUNT] = new_ic
+    out_hdrs[hb + BH_FOLDED] = folded
+    out_hdrs[hb + BH_DCE] = dce
+}
+
+fn bcpu_compile_all(bm: block_module, out_insts: [i32], out_hdrs: [i32]) void {
+    for bid in 0 to bm.block_count {
+        bcpu_compile_one(bid, bm.src_words, bm.block_meta, bm.fn_table, out_insts, out_hdrs)
+    }
+    for bid in 0 to bm.block_count {
+        bcpu_optimize_one(bid, bm.block_meta, out_insts, out_hdrs)
+    }
+}

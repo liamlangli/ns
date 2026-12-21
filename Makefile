@@ -315,7 +315,7 @@ NS_ALL_APPS =
 endif
 
 ifeq ($(NS_OS), $(NS_DARWIN))
-all: $(NS_DIRS) $(TARGET)$(NS_SUFFIX) $(NS_LIB) std $(NS_ALL_APPS)
+all: $(NS_DIRS) $(TARGET)$(NS_SUFFIX) $(NS_LIB) std nsc $(NS_ALL_APPS)
 # Only the profiler viewer is needed by the test suite; other apps stay on
 # `make apps` / `make install`.
 test: test-viewer
@@ -331,7 +331,7 @@ test-viewer: $(TARGET)$(NS_SUFFIX) std
 test-embedded:
 	sh scripts/test_embedded_git.sh
 else ifeq ($(NS_OS), $(NS_LINUX))
-all: $(NS_DIRS) $(TARGET)$(NS_SUFFIX) $(NS_LIB) std $(NS_APPIMAGE_RUNTIME)
+all: $(NS_DIRS) $(TARGET)$(NS_SUFFIX) $(NS_LIB) std nsc $(NS_APPIMAGE_RUNTIME)
 test: $(NS_APPIMAGE_RUNTIME)
 else
 all: $(NS_DIRS) $(TARGET)$(NS_SUFFIX) $(NS_LIB) std
@@ -339,6 +339,25 @@ endif
 
 all:
 	$(call ns_say,DONE,$(TARGET)$(NS_SUFFIX) and feature modules ready)
+
+.PHONY: nsc install-nsc
+# Self-hosted GPU-accelerated Nano Script compiler (shipped in ns-core).
+nsc: $(TARGET)$(NS_SUFFIX) std
+	$(Q)$(CURDIR)/$(TARGET)$(NS_SUFFIX) build nsc
+	$(Q)cp nsc/bin/nsc $(NS_BINDIR)/.nsc.new
+	$(Q)mv -f $(NS_BINDIR)/.nsc.new $(NS_BINDIR)/.nsc
+	$(Q)cp scripts/nsc_launcher.sh $(NS_BINDIR)/nsc.new
+	$(Q)chmod 0755 $(NS_BINDIR)/nsc.new
+	$(Q)mv -f $(NS_BINDIR)/nsc.new $(NS_BINDIR)/nsc
+
+install-nsc: nsc
+	$(Q)$(NS_MKDIR) "$(NS_INSTALL_ROOT)"/bin "$(NS_INSTALL_ROOT)"/share/nsc
+	$(Q)cp $(NS_BINDIR)/.nsc "$(NS_INSTALL_ROOT)"/bin/.nsc.new
+	$(Q)mv -f "$(NS_INSTALL_ROOT)"/bin/.nsc.new "$(NS_INSTALL_ROOT)"/bin/.nsc
+	$(Q)cp scripts/nsc_launcher.sh "$(NS_INSTALL_ROOT)"/bin/nsc.new
+	$(Q)chmod 0755 "$(NS_INSTALL_ROOT)"/bin/nsc.new
+	$(Q)mv -f "$(NS_INSTALL_ROOT)"/bin/nsc.new "$(NS_INSTALL_ROOT)"/bin/nsc
+	$(Q)cp nsc/ns.mod nsc/*.ns "$(NS_INSTALL_ROOT)"/share/nsc/
 
 .PHONY: apps install-apps
 # Every nscode project with an ns.mod is an app: `make` builds each one beside
@@ -484,6 +503,8 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_lens
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_tex
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_vision
+	$(CURDIR)/$(TARGET)$(NS_SUFFIX) lint nsc
+	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nsc
 	sh nscode/ns_tex/test/integration.sh
 	sh test/ns_check_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_wasm_project_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
@@ -621,6 +642,8 @@ install: all
 		done' sh {} +
 ifeq ($(NS_OS), $(NS_WIN))
 	$(Q)sh scripts/install_windows_dlls.sh "$(NS_INSTALL_ROOT)"
+else
+	$(Q)$(MAKE) install-nsc
 endif
 	$(Q)$(MAKE) install-apps
 	$(Q)if [ -d $(NS_BINDIR)/linux-x86_64 ]; then \
