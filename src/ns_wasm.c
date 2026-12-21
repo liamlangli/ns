@@ -363,6 +363,7 @@ static ns_bool ns_wasm_is_float_lit(ns_str s) {
 // Build vtypes array: one WASM type per SSA value index.
 // Returns n_values (= max value index + 1).
 static ns_bool ns_wasm_type_unsigned(ns_type t) {
+    if (ns_type_is_array(t) || ns_type_is_ref(t)) return false;
     return ns_type_is(t, NS_TYPE_U8) || ns_type_is(t, NS_TYPE_U16) ||
            ns_type_is(t, NS_TYPE_U32) || ns_type_is(t, NS_TYPE_U64) ||
            ns_type_is_fp4(t);
@@ -643,6 +644,7 @@ static void ns_wasm_memarg(ns_wasm_fn_ctx *ctx, u32 offset) {
 }
 
 static u8 ns_wasm_load_op(ns_type type) {
+    if (ns_type_is_array(type) || ns_type_is_ref(type)) return NS_WASM_I32_LOAD;
     if (ns_type_is(type, NS_TYPE_I8)) return NS_WASM_I32_LOAD8_S;
     if (ns_type_is(type, NS_TYPE_U8) || ns_type_is_fp4(type)) return NS_WASM_I32_LOAD8_U;
     if (ns_type_is(type, NS_TYPE_I16)) return NS_WASM_I32_LOAD16_S;
@@ -654,6 +656,7 @@ static u8 ns_wasm_load_op(ns_type type) {
 }
 
 static u8 ns_wasm_store_op(ns_type type) {
+    if (ns_type_is_array(type) || ns_type_is_ref(type)) return NS_WASM_I32_STORE;
     if (ns_type_is(type, NS_TYPE_I8) || ns_type_is(type, NS_TYPE_U8) ||
         ns_type_is_fp4(type)) return NS_WASM_I32_STORE8;
     if (ns_type_is(type, NS_TYPE_I16) || ns_type_is(type, NS_TYPE_U16)) return NS_WASM_I32_STORE16;
@@ -1065,7 +1068,8 @@ static void ns_wasm_emit_inst(ns_wasm_fn_ctx *ctx, ns_ssa_inst *inst) {
             ns_wasm_u8(&ctx->code, NS_WASM_I32_MUL);
             ns_wasm_u8(&ctx->code, NS_WASM_I32_ADD);
             ns_wasm_local_get(ctx, inst->b);
-            if (ns_type_is(inst->type, NS_TYPE_STRUCT)) {
+            if (ns_type_is(inst->type, NS_TYPE_STRUCT) &&
+                !ns_type_is_ref(inst->type) && !ns_type_is_array(inst->type)) {
                 ns_wasm_u8(&ctx->code, NS_WASM_I32_CONST); ns_wasm_i64leb(&ctx->code, inst->c);
                 ns_wasm_u8(&ctx->code, NS_WASM_MISC_PREFIX); ns_wasm_u32leb(&ctx->code, NS_WASM_MEMORY_COPY);
                 ns_wasm_u32leb(&ctx->code, 0); ns_wasm_u32leb(&ctx->code, 0);
@@ -1132,7 +1136,8 @@ static void ns_wasm_emit_inst(ns_wasm_fn_ctx *ctx, ns_ssa_inst *inst) {
             ns_wasm_u8(&ctx->code, NS_WASM_I32_CONST); ns_wasm_i64leb(&ctx->code, inst->c);
             ns_wasm_u8(&ctx->code, NS_WASM_I32_MUL);
             ns_wasm_u8(&ctx->code, NS_WASM_I32_ADD);
-            if (!ns_type_is(inst->type, NS_TYPE_STRUCT)) {
+            if (!(ns_type_is(inst->type, NS_TYPE_STRUCT) &&
+                  !ns_type_is_ref(inst->type) && !ns_type_is_array(inst->type))) {
                 ns_type load_type = inst->type;
                 if (inst->c == 1 && ns_type_is(inst->type, NS_TYPE_I32)) load_type = ns_type_u8;
                 ns_wasm_u8(&ctx->code, ns_wasm_load_op(load_type)); ns_wasm_memarg(ctx, 0);
