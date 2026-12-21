@@ -21,12 +21,9 @@ linux)
     make -j"$jobs" NS_DEBUG=0 NS_VERSION="${NS_VERSION:-}" install NS_HOME=/work/home "NS_SHADERC_LIB=$shaderc"
     ;;
 windows)
-    make -j"$jobs" OS=Windows NS_DEBUG=0 NS_VERSION="${NS_VERSION:-}" install NS_HOME=/work/home
+    NS_HOME=/work/home NS_VERSION="${NS_VERSION:-}" sh /work/src/scripts/build_windows_msvc.sh
     root=/work/home/.ns
-    # Only precompiled CRT support and import archives enter the SDK.
-    /ns-src/bin/ns run scripts/release/windows_sdk.ns --stage /work/llvm-mingw-20241217-ucrt-x86_64.zip "$root/lib/win64"
-    # Smoke test the result the way a user would start it, without the
-    # builder's /ucrt64 on the DLL search path.
+    # Smoke test the result the way a user would start it, with zero MSYS2/LLVM/MinGW DLLs.
     export WINEPATH=
     # Wine maps wide paths through the Unix locale. POSIX hides non-ASCII names.
     export LANG=C.UTF-8 LC_ALL=C.UTF-8
@@ -45,6 +42,10 @@ windows)
         wine "$ns" run --require-native >probe.log || code=$?
         cat probe.log
         test "$code" = 37 && test -s bin/probe.exe && grep -q 'native probe' probe.log
+        cpu_code=0
+        wine "$ns" run --cpu >cpu.log || cpu_code=$?
+        cat cpu.log
+        test "$cpu_code" = 0 && grep -q 'native probe' cpu.log
     })
     wine "$ns" create smoke >/dev/null
     cd smoke
@@ -57,10 +58,24 @@ windows)
 use std
 use io
 use secure
+use storage
 use gpu
 
 fn main() {
     secure_close(-1)
+    let rnd = secure_random_hex(16)
+    assert rnd.len == 32
+    let h = secure_password_hash("correct-horse-battery")
+    assert h.len == 100
+    assert secure_password_verify("correct-horse-battery", h)
+    assert !secure_password_verify("wrong-password-123", h)
+    let db = storage_db_open(":memory:")
+    assert storage_db_exec(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO t (name) VALUES ('ns');")
+    let st = storage_db_prepare(db, "SELECT name FROM t;")
+    assert storage_stmt_step(st) == STORAGE_STEP_ROW
+    assert storage_stmt_column_str(st, 0) == "ns"
+    storage_stmt_finalize(st)
+    storage_db_close(db)
     let image = io_load_image("atlas.png")
     io_image_destroy(image)
     assert gpu_shader_target() == "hlsl"

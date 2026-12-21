@@ -5,8 +5,10 @@
 #include "ns_os.h"
 
 #include <stdlib.h>
+#ifndef _WIN32
 #include <readline/readline.h>
 #include <readline/history.h>
+#endif
 
 typedef void(*ns_repl_cmd_fn)(ns_vm *vm, ns_str arg);
 typedef struct ns_repl_cmd {
@@ -24,15 +26,54 @@ static ns_repl_ctx _ctx = {0};
 static ns_ast_ctx _ast = {0};
 
 ns_str ns_repl_read_line(i8 *prompt) {
+#ifdef _WIN32
+    if (prompt) {
+        fputs(prompt, stdout);
+        fflush(stdout);
+    }
+    size_t cap = 256, len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) return ns_str_null;
+    for (;;) {
+        if (len + 1 >= cap) {
+            size_t next = cap * 2;
+            char *grown = (char *)realloc(buf, next);
+            if (!grown) {
+                free(buf);
+                return ns_str_null;
+            }
+            buf = grown;
+            cap = next;
+        }
+        if (!fgets(buf + len, (int)(cap - len), stdin)) {
+            if (len == 0) {
+                free(buf);
+                return ns_str_null;
+            }
+            break;
+        }
+        len += strlen(buf + len);
+        if (len > 0 && buf[len - 1] == '\n') break;
+    }
+    while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) {
+        buf[--len] = '\0';
+    }
+    return (ns_str){.data = buf, .len = (i32)len, .dynamic = true};
+#else
     i8 *line = readline(prompt);
     if (!line) return ns_str_null;
     add_history(line);
     ns_str s = ns_str_cstr(line);
     return s;
+#endif
 }
 
 void ns_repl_free_line(ns_str s) {
+#ifdef _WIN32
+    if (s.dynamic && s.data) free(s.data);
+#else
     ns_str_free(s);
+#endif
 }
 
 void ns_repl_mem(ns_vm *vm, ns_str arg) {

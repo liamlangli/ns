@@ -33,19 +33,27 @@
     #define ns_close_sock(fd) close(fd)
 #endif
 
+#ifndef ns_thread_local
+#if defined(_MSC_VER)
+    #define ns_thread_local __declspec(thread)
+#else
+    #define ns_thread_local _Thread_local
+#endif
+#endif
+
 // Per-thread staging keeps net_recv()/net_buf_byte() pairs independent when
 // Nano Script dispatches blocking socket work to multiple worker tasks.
 #define NS_NET_BUF_CAP 65536
-static _Thread_local char g_buf[NS_NET_BUF_CAP];
-static _Thread_local int g_buf_len = 0;
+static ns_thread_local char g_buf[NS_NET_BUF_CAP];
+static ns_thread_local int g_buf_len = 0;
 
 // Sender of the most recent net_udp_recv(), so net_udp_reply() can answer it.
 #ifndef NS_WIN
-static _Thread_local struct sockaddr_in g_udp_from;
-static _Thread_local socklen_t g_udp_from_len = 0;
+static ns_thread_local struct sockaddr_in g_udp_from;
+static ns_thread_local socklen_t g_udp_from_len = 0;
 #else
-static _Thread_local struct sockaddr_in g_udp_from;
-static _Thread_local int g_udp_from_len = 0;
+static ns_thread_local struct sockaddr_in g_udp_from;
+static ns_thread_local int g_udp_from_len = 0;
 #endif
 
 // One-time Winsock initialisation (no-op elsewhere).

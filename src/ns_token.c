@@ -241,7 +241,8 @@ i32 ns_next_token(ns_token_t *t, ns_str src, ns_str filename, i32 f) {
     t->suffix = NS_NUM_SUFFIX_NONE;
     switch (lead) {
 
-    case '0' ... '9': {
+    case '0': case '1': case '2': case '3': case '4':
+    case '5': case '6': case '7': case '8': case '9': {
         if (s[i + 1] == 'x') {
             // parse hex literal
             i += 2;

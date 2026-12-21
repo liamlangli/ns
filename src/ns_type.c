@@ -213,6 +213,30 @@ void *_ns_array_grow(void *a, szt elem_size, szt add_count, szt min_cap)
     return b;
 }
 
+// Only ensure capacity when growing past current capacity. When shrinking,
+// `new_len - old_len` would underflow (szt is unsigned) and request a bogus huge
+// allocation; when `new_len <= cap`, avoid calling `_ns_array_grow` so pointers
+// into existing storage stay valid (matching `ns_array_ensure`).
+#ifdef NS_DEBUG
+void *_ns_array_set_length(void *a, szt elem_size, szt new_len, const_str file, i32 line) {
+    szt old_len = ns_array_length(a);
+    if (new_len > old_len && (!a || new_len > ns_array_capacity(a))) {
+        a = _ns_array_grow(a, elem_size, new_len - old_len, 0, file, line);
+    }
+    if (a) ns_array_header(a)->len = new_len;
+    return a;
+}
+#else
+void *_ns_array_set_length(void *a, szt elem_size, szt new_len) {
+    szt old_len = ns_array_length(a);
+    if (new_len > old_len && (!a || new_len > ns_array_capacity(a))) {
+        a = _ns_array_grow(a, elem_size, new_len - old_len, 0);
+    }
+    if (a) ns_array_header(a)->len = new_len;
+    return a;
+}
+#endif
+
 void *ns_buffer_alloc(szt elem_size, szt len, ns_type elem_type) {
     if (elem_size == 0) elem_size = 1;
     szt payload_size = elem_size * len;

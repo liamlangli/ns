@@ -19,6 +19,7 @@
 enum { CODE, RO, RW, ZERO, PD, XD, TLS, CRT, ID, RELOC, COUNT };
 typedef struct piece piece;
 typedef struct sym sym;
+typedef struct import_spec import_spec;
 typedef struct {
     const u8 *p;
     size_t n;
@@ -36,10 +37,16 @@ struct piece {
     u32 nrel, nrefs;
     reference *refs;
 };
+struct import_spec {
+    const char *dll, *name;
+    sym *slot, *code;
+    int is_data, added;
+};
 struct sym {
     const char *name;
     sym *next, *alias;
     span member;
+    import_spec *imp;
     reference def;
     u32 common;
     int needed, defined;
@@ -51,6 +58,7 @@ typedef struct {
 typedef struct {
     void **owned;
     sym *hash[16384], **queue;
+    const u8 **loaded_members;
     piece **parts;
     import *imports;
     u32 *bases;
@@ -65,6 +73,12 @@ static void *alloc_mem(link_state *l, size_t n) {
     ns_array_push(l->owned, p);
     return p;
 }
+static char *dup_str(link_state *l, const char *s, size_t len) {
+    char *copy = alloc_mem(l, len + 1);
+    if (len) memcpy(copy, s, len);
+    copy[len] = '\0';
+    return copy;
+}
 static u16 rd16(const u8 *p) {
     u16 v;
     memcpy(&v, p, 2);
@@ -75,6 +89,10 @@ static u32 rd(const u8 *p) {
     memcpy(&v, p, 4);
     return v;
 }
+static u32 rd_be32(const u8 *p) {
+    return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | (u32)p[3];
+}
+static void wr16(u8 *p, u16 v) { memcpy(p, &v, 2); }
 static void wr(u8 *p, u32 v) { memcpy(p, &v, 4); }
 static void wr64(u8 *p, u64 v) { memcpy(p, &v, 8); }
 static const u8 *at(span b, size_t off, size_t n) {
@@ -123,22 +141,87 @@ static piece *add(link_state *l, const char *name, int group, u32 align, u32 siz
     ns_array_push(l->parts, p);
     return p;
 }
-static void load_import(link_state *l, span b) {
-    const char *name = str_at(b, 20), *dll = str_at(b, 21 + strlen(name));
+static void materialize_import(link_state *l, import_spec *spec) {
+    if (!spec || spec->added) return;
+    spec->added = 1;
+    import imp = {spec->dll, spec->name, spec->slot, NULL};
+    if (!spec->slot->defined) define(spec->slot, NULL, 0);
+    if (!spec->is_data && spec->code) {
+        if (!spec->code->defined) {
+            piece *p = add(l, ".text", CODE, 2, 6, (const u8 *)"\xff\x25\0\0\0\0");
+            define(spec->code, p, 0);
+        }
+        imp.stub = spec->code;
+    }
+    ns_array_push(l->imports, imp);
+}
+static void register_import(link_state *l, const char *dll, const char *name, int is_data) {
     char *ptr = alloc_mem(l, strlen(name) + 7);
     sprintf(ptr, "__imp_%s", name);
-    sym *slot = lookup(l, ptr), *stub = lookup(l, name);
+    sym *slot = lookup(l, ptr);
+    sym *code = is_data ? NULL : lookup(l, name);
+    if (slot->imp) return;
+    import_spec *spec = alloc_mem(l, sizeof(*spec));
+    *spec = (import_spec){.dll = dll, .name = name, .slot = slot, .code = code, .is_data = is_data, .added = 0};
+    slot->imp = spec;
+    if (code && !code->imp) code->imp = spec;
+}
+static void load_import(link_state *l, span b) {
+    const char *name = str_at(b, 20), *dll = str_at(b, 21 + strlen(name));
     unsigned kind = rd16(b.p + 18);
     if ((kind >> 2) != 1)
         fail("unsupported import type %u for %s\n", kind, name);
-    import imp = {dll, name, slot, NULL };
-    define(slot, NULL, 0);
-    if (!(kind & 3)) {
-        piece *p = add(l, ".text", CODE, 2, 6, (const u8 *)"\xff\x25\0\0\0\0");
-        define(stub, p, 0);
-        imp.stub = stub;
+    int is_data = (kind & 3) != 0;
+    char *ptr = alloc_mem(l, strlen(name) + 7);
+    sprintf(ptr, "__imp_%s", name);
+    import_spec *spec = alloc_mem(l, sizeof(*spec));
+    *spec = (import_spec){
+        .dll = dll,
+        .name = name,
+        .slot = lookup(l, ptr),
+        .code = is_data ? NULL : lookup(l, name),
+        .is_data = is_data,
+        .added = 0,
+    };
+    materialize_import(l, spec);
+}
+static void load_manifest(link_state *l, span b) {
+    const char *p = (const char *)b.p;
+    const char *end = p + b.n;
+    const char *dll = NULL;
+    while (p < end) {
+        const char *nl = memchr(p, '\n', (size_t)(end - p));
+        const char *line_end = nl ? nl : end;
+        while (p < line_end && (*p == ' ' || *p == '\t' || *p == '\r')) p++;
+        const char *trim_end = line_end;
+        while (trim_end > p && (trim_end[-1] == ' ' || trim_end[-1] == '\t' || trim_end[-1] == '\r')) trim_end--;
+        if (p < trim_end && *p != '#') {
+            if ((size_t)(trim_end - p) > 4 && !memcmp(p, "dll ", 4)) {
+                const char *val = p + 4;
+                while (val < trim_end && (*val == ' ' || *val == '\t')) val++;
+                dll = dup_str(l, val, (size_t)(trim_end - val));
+            } else if ((size_t)(trim_end - p) > 5 && !memcmp(p, "code ", 5)) {
+                check(dll != NULL);
+                const char *val = p + 5;
+                while (val < trim_end && (*val == ' ' || *val == '\t')) val++;
+                register_import(l, dll, dup_str(l, val, (size_t)(trim_end - val)), 0);
+            } else if ((size_t)(trim_end - p) > 5 && !memcmp(p, "data ", 5)) {
+                check(dll != NULL);
+                const char *val = p + 5;
+                while (val < trim_end && (*val == ' ' || *val == '\t')) val++;
+                register_import(l, dll, dup_str(l, val, (size_t)(trim_end - val)), 1);
+            } else {
+                fail("invalid import manifest line\n");
+            }
+        }
+        p = nl ? nl + 1 : end;
     }
-    ns_array_push(l->imports, imp);
+}
+static int member_already_loaded(link_state *l, const u8 *p) {
+    for (size_t i = 0; i < ns_array_length(l->loaded_members); i++)
+        if (l->loaded_members[i] == p)
+            return 1;
+    return 0;
 }
 static void load_obj(link_state *l, span b) {
     const u8 *h = at(b, 0, 20);
@@ -156,13 +239,78 @@ static void load_obj(link_state *l, span b) {
         strings = (span){pool, rd(pool)};
         at(b, start, strings.n);
     }
-    reference *refs = alloc_mem(l, sizeof(*refs) * n);
-    piece **parts = alloc_mem(l, sizeof(*parts) * (count + 1));
+    u8 *skipped = alloc_mem(l, count + 1);
+    u8 *discarded = alloc_mem(l, count + 1);
+    u8 *comdat_sel = alloc_mem(l, count + 1);
+    u32 *comdat_assoc = alloc_mem(l, sizeof(u32) * (count + 1));
+    const char **comdat_leader = alloc_mem(l, sizeof(const char *) * (count + 1));
+
     for (u32 i = 1; i <= count; i++) {
         const u8 *a = at(b, 20 + 40 * (i - 1), 40);
-        u32 flags = rd(a + 36), size = rd(a + 16);
-        if ((flags & 0x02000800) || !(flags & 0xe0000000))
+        u32 flags = rd(a + 36);
+        // Skip IMAGE_SCN_LNK_INFO (0x200, .drectve), IMAGE_SCN_LNK_REMOVE (0x800),
+        // IMAGE_SCN_MEM_DISCARDABLE (0x02000000), and non-allocatable sections.
+        if ((flags & 0x02000a00) || !(flags & 0xe0000000))
+            skipped[i] = 1;
+    }
+    // Pass 1: inspect COMDAT auxiliary records and leader symbols.
+    for (u32 i = 0; i < n;) {
+        const u8 *a = table + 18 * i;
+        u32 sec = rd16(a + 12), cls = a[16];
+        u8 naux = a[17];
+        check(i + naux < n);
+        if (sec >= 1 && sec <= count && !skipped[sec]) {
+            u32 flags = rd(h + 20 + 40 * (sec - 1) + 36);
+            if (flags & 0x1000) {
+                if (cls == 3 && naux >= 1 && !comdat_sel[sec]) {
+                    const u8 *aux = a + 18;
+                    comdat_sel[sec] = aux[14];
+                    comdat_assoc[sec] = (u32)rd16(aux + 12) | ((u32)rd16(aux + 16) << 16);
+                } else if (cls == 2 && !comdat_leader[sec]) {
+                    comdat_leader[sec] = rd(a) ? short_name(l, a) : str_at(strings, rd(a + 4));
+                }
+            }
+        }
+        i += 1 + naux;
+    }
+    // Discard duplicate non-associative COMDAT sections.
+    for (u32 i = 1; i <= count; i++) {
+        if (skipped[i]) continue;
+        u32 flags = rd(h + 20 + 40 * (i - 1) + 36);
+        if (!(flags & 0x1000) || comdat_sel[i] == 5) continue;
+        if (comdat_leader[i]) {
+            sym *s = lookup(l, comdat_leader[i]);
+            if (s->defined) {
+                if (comdat_sel[i] == 1)
+                    fail("duplicate symbol %s\n", s->name);
+                discarded[i] = 1;
+            }
+        }
+    }
+    // Pass 2: discard associative COMDAT sections whose target section was discarded or skipped.
+    int changed = 1;
+    while (changed) {
+        changed = 0;
+        for (u32 i = 1; i <= count; i++) {
+            if (skipped[i] || discarded[i]) continue;
+            if (comdat_sel[i] == 5) {
+                u32 target = comdat_assoc[i];
+                if (!target || target > count || skipped[target] || discarded[target]) {
+                    discarded[i] = 1;
+                    changed = 1;
+                }
+            }
+        }
+    }
+
+    reference *refs = alloc_mem(l, sizeof(*refs) * n);
+    piece **parts = alloc_mem(l, sizeof(*parts) * (count + 1));
+    // Pass 3: add surviving sections as pieces.
+    for (u32 i = 1; i <= count; i++) {
+        if (skipped[i] || discarded[i])
             continue;
+        const u8 *a = at(b, 20 + 40 * (i - 1), 40);
+        u32 flags = rd(a + 36), size = rd(a + 16);
         const char *name = short_name(l, a);
         if (*name == '/')
             name = str_at(strings, strtoul(name + 1, NULL, 10));
@@ -187,11 +335,13 @@ static void load_obj(link_state *l, span b) {
         }
         p->rel = at(b, off, 10ULL * p->nrel);
     }
+    // Pass 4: register symbol references and definitions.
     for (u32 i = 0; i < n;) {
         const u8 *a = table + 18 * i;
         u32 sec = rd16(a + 12), val = rd(a + 8), cls = a[16];
         check(i + a[17] < n);
-        if (sec && sec <= count && parts[sec])
+        int is_special = (sec == 0xFFFF || sec == 0xFFFE);
+        if (!is_special && sec >= 1 && sec <= count && parts[sec])
             refs[i] = (reference){parts[sec], val, NULL};
         if (cls == 2 || cls == 105) {
             const char *name = rd(a) ? short_name(l, a) : str_at(strings, rd(a + 4));
@@ -205,7 +355,10 @@ static void load_obj(link_state *l, span b) {
                     const u8 *fallback = table + 18 * rd(a + 18);
                     s->alias = lookup(l, rd(fallback) ? short_name(l, fallback) : str_at(strings, rd(fallback + 4)));
                 }
-            } else if (sec <= count && parts[sec]) {
+            } else if (!is_special && sec <= count && discarded[sec]) {
+                // Redirect references to discarded COMDAT definitions to the winning symbol.
+                refs[i].external = s;
+            } else if (!is_special && sec <= count && parts[sec]) {
                 if (!s->defined || !(rd(h + 20 + 40 * (sec - 1) + 36) & 0x1000))
                     define(s, parts[sec], val);
             }
@@ -235,15 +388,23 @@ static void input(link_state *l, const char *path) {
     u8 *buf = alloc_mem(l, len);
     check(fread(buf, 1, len, f) == (size_t)len);
     fclose(f);
-    span b = {buf, len};
-    if (memcmp(at(b, 0, 8), "!<arch>\n", 8)) {
+    span b = {buf, (size_t)len};
+    if (b.n >= 19 && !memcmp(b.p, "#ns-win-imports-v1\n", 19)) {
+        load_manifest(l, (span){b.p + 19, b.n - 19});
+        return;
+    }
+    if (b.n >= 20 && !memcmp(b.p, "#ns-win-imports-v1\r\n", 20)) {
+        load_manifest(l, (span){b.p + 20, b.n - 20});
+        return;
+    }
+    if (b.n < 8 || memcmp(b.p, "!<arch>\n", 8)) {
         load_obj(l, b);
         return;
     }
     check(b.n >= 68);
     if (memcmp(at(b, 8, 2), "/ ", 2))
         return;
-    u32 n = __builtin_bswap32(rd(at(b, 68, 4)));
+    u32 n = rd_be32(at(b, 68, 4));
     size_t pos = 72 + 4ULL * n;
     at(b, pos, 0);
     for (u32 i = 0; i < n; i++) {
@@ -252,7 +413,7 @@ static void input(link_state *l, const char *path) {
         sym *s = lookup(l, name);
         if (s->member.p)
             continue;
-        size_t off = __builtin_bswap32(rd(buf + 72 + i * 4));
+        size_t off = rd_be32(buf + 72 + i * 4);
         const u8 *a = at(b, off, 60);
         char size[11] = {0};
         memcpy(size, a + 48, 10);
@@ -359,7 +520,8 @@ static void apply(link_state *l, piece *p) {
         u32 off = rd(r), type = rd16(r + 8);
         if (type == 0)
             continue;
-        check(off <= p->size && p->size - off >= (type == 1 ? 8 : 4));
+        size_t need = type == 1 ? 8 : type == 10 ? 2 : 4;
+        check(off <= p->size && p->size - off >= need);
         reference resolved_target = resolve_ref(p->refs[rd(r + 4)]);
         u32 site = p->rva + off, target = (resolved_target.part ? resolved_target.part->rva : 0) + resolved_target.value;
         u8 *dst = l->image + site;
@@ -372,7 +534,10 @@ static void apply(link_state *l, piece *p) {
             wr(dst, rd(dst) + target);
         else if (type >= 4 && type <= 9)
             wr(dst, rd(dst) + target - site - type);
-        else if (type == 11) {
+        else if (type == 10) {
+            u16 sec_index = resolved_target.part ? (u16)(resolved_target.part->group + 1) : 0;
+            wr16(dst, (u16)(rd16(dst) + sec_index));
+        } else if (type == 11) {
             u32 sec_base = resolved_target.part ? l->sh[resolved_target.part->group].virtual_address : 0;
             wr(dst, rd(dst) + target - sec_base);
         } else
@@ -528,8 +693,12 @@ void ns_pe_link(const char **inputs, const char *path) {
         sym *s = l->queue[i];
         if (s->defined)
             continue;
-        if (s->member.p)
+        if (s->member.p && !member_already_loaded(l, s->member.p)) {
+            ns_array_push(l->loaded_members, s->member.p);
             load_obj(l, s->member);
+        }
+        if (!s->defined && s->imp)
+            materialize_import(l, s->imp);
         if (!s->defined && s->alias)
             require_symbol(l, s->alias);
         else if (!s->defined && s->common) {
@@ -544,6 +713,7 @@ void ns_pe_link(const char **inputs, const char *path) {
         free(l->owned[i]);
     ns_array_free(l->owned);
     ns_array_free(l->queue);
+    ns_array_free(l->loaded_members);
     ns_array_free(l->parts);
     ns_array_free(l->imports);
     ns_array_free(l->bases);

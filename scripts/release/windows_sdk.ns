@@ -335,7 +335,7 @@ fn stage(archive_path: str, dest: str, mode: str) {
 fn system_dll(name: str) bool {
     let stem = name
     if ends_with(stem, ".dll") { stem = substr(stem, 0, stem.len - 4) }
-    let list = "advapi32 bcrypt comdlg32 crypt32 d3d12 d3dcompiler_47 dxgi gdi32 kernel32 ntdll ole32 shell32 user32 ws2_32 xinput1_4"
+    let list = "advapi32 bcrypt comdlg32 crypt32 d3d12 d3dcompiler_47 dxgi gdi32 kernel32 ntdll ole32 psapi secur32 shell32 ucrtbase user32 ws2_32 xinput1_4"
     let start = 0
     loop start < list.len {
         let end = start
@@ -364,23 +364,26 @@ fn verify(path: str) {
     if os_file_size(path) > 20000000 || unpacked > 40000000 { fail("Windows SDK exceeds size budget") }
     let files = [str](count)
     for i in 0 to count { files[i] = lower(zip_name_bytes(data, i)) }
-    let required = [str](5)
+    let required = [str](4)
     required[0] = "bin/ns.exe"
-    required[1] = "lib/win64/crt2.o"
-    required[2] = "lib/win64/license.txt"
-    required[3] = "lib/win64/copying.mingw-w64.txt"
-    required[4] = "lib/win64/copying.mingw-w64-runtime.txt"
-    for r in 0 to 5 {
+    required[1] = "lib/ns_native_rt.o"
+    required[2] = "lib/win64/ns_win_crt.lib"
+    required[3] = "lib/win64/imports.txt"
+    for r in 0 to 4 {
         if !in_list(files, count, required[r]) { fail("missing " + required[r]) }
     }
-    if !in_list(files, count, "lib/ns_native_rt.o") { fail("missing lib/ns_native_rt.o") }
     for i in 0 to count {
         let name = files[i]
         if starts_with(name, "share/llvm/") || (ends_with(name, ".exe") && name != "bin/ns.exe") {
             fail("unexpected toolchain or executable " + name)
         }
+        if cook_find(name, "mingw") || cook_find(name, "llvm") || cook_find(name, "clang") ||
+            cook_find(name, "vcruntime") || cook_find(name, "msvcp") || cook_find(name, "libffi") ||
+            cook_find(name, "readline") || cook_find(name, "dlfcn") || cook_find(name, "libssl") ||
+            cook_find(name, "libcrypto") || (ends_with(name, ".dll") && cook_find(name, "sqlite")) {
+            fail("forbidden third-party or toolchain artifact " + name)
+        }
         if !ends_with(name, ".exe") && !ends_with(name, ".dll") { continue }
-        if cook_find(name, "llvm") || cook_find(name, "clang") { fail("compiler library " + name) }
         let payload = zip_read(path, zip_name_bytes(data, i))
         let deps = [str](256)
         let n = collect_imports(payload, deps, 0)

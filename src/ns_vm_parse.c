@@ -710,7 +710,146 @@ static i32 ns_enum_type_bits(ns_type t) {
     return 0;
 }
 
-static unsigned __int128 ns_enum_literal(ns_str s) {
+typedef struct ns_i128 {
+    u64 lo;
+    u64 hi;
+} ns_i128;
+
+static ns_i128 ns_i128_from_u64(u64 v) { return (ns_i128){v, 0}; }
+static ns_i128 ns_i128_from_i64(i64 v) { return (ns_i128){(u64)v, v < 0 ? UINT64_MAX : 0}; }
+static ns_bool ns_i128_is_zero(ns_i128 a) { return a.lo == 0 && a.hi == 0; }
+static ns_bool ns_i128_is_neg(ns_i128 a) { return (a.hi >> 63) != 0; }
+
+static ns_i128 ns_i128_not(ns_i128 a) { return (ns_i128){~a.lo, ~a.hi}; }
+static ns_i128 ns_i128_and(ns_i128 a, ns_i128 b) { return (ns_i128){a.lo & b.lo, a.hi & b.hi}; }
+static ns_i128 ns_i128_or(ns_i128 a, ns_i128 b) { return (ns_i128){a.lo | b.lo, a.hi | b.hi}; }
+static ns_i128 ns_i128_xor(ns_i128 a, ns_i128 b) { return (ns_i128){a.lo ^ b.lo, a.hi ^ b.hi}; }
+
+static ns_i128 ns_i128_add_raw(ns_i128 a, ns_i128 b) {
+    u64 lo = a.lo + b.lo;
+    u64 c = lo < a.lo ? 1 : 0;
+    return (ns_i128){lo, a.hi + b.hi + c};
+}
+
+static ns_i128 ns_i128_neg(ns_i128 a) {
+    return ns_i128_add_raw(ns_i128_not(a), ns_i128_from_u64(1));
+}
+
+static ns_i128 ns_i128_sub_raw(ns_i128 a, ns_i128 b) {
+    return ns_i128_add_raw(a, ns_i128_neg(b));
+}
+
+static ns_bool ns_i128_add_ovf(ns_i128 a, ns_i128 b, ns_i128 *out) {
+    ns_i128 r = ns_i128_add_raw(a, b);
+    ns_bool sa = ns_i128_is_neg(a), sb = ns_i128_is_neg(b), sr = ns_i128_is_neg(r);
+    *out = r;
+    return sa == sb && sr != sa;
+}
+
+static ns_bool ns_i128_sub_ovf(ns_i128 a, ns_i128 b, ns_i128 *out) {
+    ns_i128 r = ns_i128_sub_raw(a, b);
+    ns_bool sa = ns_i128_is_neg(a), sb = ns_i128_is_neg(b), sr = ns_i128_is_neg(r);
+    *out = r;
+    return sa != sb && sr != sa;
+}
+
+static i32 ns_u128_cmp(ns_i128 a, ns_i128 b) {
+    if (a.hi != b.hi) return a.hi < b.hi ? -1 : 1;
+    if (a.lo != b.lo) return a.lo < b.lo ? -1 : 1;
+    return 0;
+}
+
+static i32 ns_i128_cmp(ns_i128 a, ns_i128 b) {
+    ns_bool na = ns_i128_is_neg(a), nb = ns_i128_is_neg(b);
+    if (na != nb) return na ? -1 : 1;
+    return ns_u128_cmp(a, b);
+}
+
+static ns_i128 ns_i128_shl(ns_i128 a, i32 shift) {
+    if (shift <= 0) return a;
+    if (shift >= 128) return (ns_i128){0, 0};
+    if (shift >= 64) return (ns_i128){0, a.lo << (shift - 64)};
+    return (ns_i128){a.lo << shift, (a.hi << shift) | (a.lo >> (64 - shift))};
+}
+
+static ns_i128 ns_i128_shr_arith(ns_i128 a, i32 shift) {
+    if (shift <= 0) return a;
+    u64 sign = ns_i128_is_neg(a) ? UINT64_MAX : 0;
+    if (shift >= 128) return (ns_i128){sign, sign};
+    if (shift >= 64) return (ns_i128){(u64)((i64)a.hi >> (shift - 64)), sign};
+    return (ns_i128){(a.lo >> shift) | (a.hi << (64 - shift)), (u64)((i64)a.hi >> shift)};
+}
+
+static ns_bool ns_u128_mul_64(u64 a, u64 b, u64 *lo_out, u64 *hi_out) {
+    u64 a0 = a & 0xffffffffULL, a1 = a >> 32;
+    u64 b0 = b & 0xffffffffULL, b1 = b >> 32;
+    u64 p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+    u64 mid = (p00 >> 32) + (p01 & 0xffffffffULL) + (p10 & 0xffffffffULL);
+    *lo_out = (p00 & 0xffffffffULL) | (mid << 32);
+    *hi_out = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+    return true;
+}
+
+static ns_bool ns_u128_mul_ovf(ns_i128 a, ns_i128 b, ns_i128 *out) {
+    u64 p00_lo = 0, p00_hi = 0, p01_lo = 0, p01_hi = 0, p10_lo = 0, p10_hi = 0;
+    ns_u128_mul_64(a.lo, b.lo, &p00_lo, &p00_hi);
+    ns_u128_mul_64(a.lo, b.hi, &p01_lo, &p01_hi);
+    ns_u128_mul_64(a.hi, b.lo, &p10_lo, &p10_hi);
+    ns_bool ovf = (a.hi != 0 && b.hi != 0) || p01_hi != 0 || p10_hi != 0;
+    u64 hi = p00_hi + p01_lo;
+    if (hi < p00_hi) ovf = true;
+    u64 hi2 = hi + p10_lo;
+    if (hi2 < hi) ovf = true;
+    *out = (ns_i128){p00_lo, hi2};
+    return ovf;
+}
+
+static ns_bool ns_i128_mul_ovf(ns_i128 a, ns_i128 b, ns_i128 *out) {
+    ns_bool na = ns_i128_is_neg(a), nb = ns_i128_is_neg(b);
+    ns_i128 ua = na ? ns_i128_neg(a) : a;
+    ns_i128 ub = nb ? ns_i128_neg(b) : b;
+    ns_i128 prod = {0, 0};
+    ns_bool ovf = ns_u128_mul_ovf(ua, ub, &prod);
+    if (na != nb) {
+        ns_i128 min_mag = {0, 1ULL << 63};
+        if (ns_u128_cmp(prod, min_mag) > 0) ovf = true;
+        *out = ns_i128_neg(prod);
+    } else {
+        if (prod.hi >> 63) ovf = true;
+        *out = prod;
+    }
+    return ovf;
+}
+
+static void ns_u128_divmod(ns_i128 num, ns_i128 den, ns_i128 *q_out, ns_i128 *r_out) {
+    ns_i128 q = {0, 0}, r = {0, 0};
+    for (i32 i = 127; i >= 0; --i) {
+        r = ns_i128_shl(r, 1);
+        u64 bit = i >= 64 ? ((num.hi >> (i - 64)) & 1ULL) : ((num.lo >> i) & 1ULL);
+        r.lo |= bit;
+        if (ns_u128_cmp(r, den) >= 0) {
+            r = ns_i128_sub_raw(r, den);
+            if (i >= 64) q.hi |= 1ULL << (i - 64);
+            else q.lo |= 1ULL << i;
+        }
+    }
+    if (q_out) *q_out = q;
+    if (r_out) *r_out = r;
+}
+
+static void ns_i128_divmod(ns_i128 a, ns_i128 b, ns_i128 *q_out, ns_i128 *r_out) {
+    ns_bool na = ns_i128_is_neg(a), nb = ns_i128_is_neg(b);
+    ns_i128 ua = na ? ns_i128_neg(a) : a;
+    ns_i128 ub = nb ? ns_i128_neg(b) : b;
+    ns_i128 q = {0, 0}, r = {0, 0};
+    ns_u128_divmod(ua, ub, &q, &r);
+    if (na != nb) q = ns_i128_neg(q);
+    if (na) r = ns_i128_neg(r);
+    if (q_out) *q_out = q;
+    if (r_out) *r_out = r;
+}
+
+static ns_i128 ns_enum_literal(ns_str s) {
     i32 i = 0;
     i32 base = 10;
     if (s.len >= 2 && s.data[0] == '0') {
@@ -718,7 +857,8 @@ static unsigned __int128 ns_enum_literal(ns_str s) {
         else if (s.data[1] == 'b' || s.data[1] == 'B') { base = 2; i = 2; }
         else if (s.data[1] == 'o' || s.data[1] == 'O') { base = 8; i = 2; }
     }
-    unsigned __int128 out = 0;
+    ns_i128 out = {0, 0};
+    ns_i128 b = ns_i128_from_u64((u64)base);
     for (; i < s.len; ++i) {
         i32 d = -1;
         i8 c = s.data[i];
@@ -726,28 +866,30 @@ static unsigned __int128 ns_enum_literal(ns_str s) {
         else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
         else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
         if (d < 0 || d >= base) break; // numeric suffix begins here
-        out = out * (unsigned)base + (unsigned)d;
+        ns_i128 next = {0, 0};
+        ns_u128_mul_ovf(out, b, &next);
+        out = ns_i128_add_raw(next, ns_i128_from_u64((u64)d));
     }
     return out;
 }
 
-static __int128 ns_enum_member_signed_value(ns_enum_symbol *en, u64 bits) {
+static ns_i128 ns_enum_member_signed_value(ns_enum_symbol *en, u64 bits) {
     i32 width = ns_enum_type_bits(en->underlying);
-    if (!ns_enum_type_signed(en->underlying) || width == 64) return (__int128)(i64)bits;
+    if (!ns_enum_type_signed(en->underlying) || width == 64) return ns_i128_from_i64((i64)bits);
     u64 sign = 1ULL << (width - 1);
     u64 mask = (1ULL << width) - 1;
     bits &= mask;
-    return (bits & sign) ? (__int128)(i64)(bits | ~mask) : (__int128)bits;
+    return (bits & sign) ? ns_i128_from_i64((i64)(bits | ~mask)) : ns_i128_from_u64(bits);
 }
 
 static ns_bool ns_enum_const_expr(ns_ast_ctx *ctx, ns_enum_symbol *en, i32 ast,
-                                  __int128 *out, ns_code_loc *err_loc, const_str *err_msg) {
+                                  ns_i128 *out, ns_code_loc *err_loc, const_str *err_msg) {
     ns_ast_t *n = &ctx->nodes[ast];
     if (n->type == NS_AST_EXPR) return ns_enum_const_expr(ctx, en, n->expr.body, out, err_loc, err_msg);
     if (n->type == NS_AST_PRIMARY_EXPR) {
         ns_token_t token = n->primary_expr.token;
         if (token.type == NS_TOKEN_INT_LITERAL) {
-            *out = (__int128)ns_enum_literal(token.val);
+            *out = ns_enum_literal(token.val);
             return true;
         }
         if (token.type == NS_TOKEN_IDENTIFIER) {
@@ -756,8 +898,9 @@ static ns_bool ns_enum_const_expr(ns_ast_ctx *ctx, ns_enum_symbol *en, i32 ast,
                 if (ns_str_equals(en->members[i].name, token.val)) { member = i; break; }
             }
             if (member >= 0) {
-                *out = ns_enum_member_signed_value(en, en->members[member].value);
-                if (!ns_enum_type_signed(en->underlying)) *out = (__int128)en->members[member].value;
+                *out = ns_enum_type_signed(en->underlying)
+                    ? ns_enum_member_signed_value(en, en->members[member].value)
+                    : ns_i128_from_u64(en->members[member].value);
                 return true;
             }
             *err_loc = ns_ast_state_loc(ctx, n->state);
@@ -766,40 +909,42 @@ static ns_bool ns_enum_const_expr(ns_ast_ctx *ctx, ns_enum_symbol *en, i32 ast,
         }
     }
     if (n->type == NS_AST_UNARY_EXPR) {
-        __int128 v;
+        ns_i128 v;
         if (!ns_enum_const_expr(ctx, en, n->unary_expr.expr, &v, err_loc, err_msg)) return false;
-        if (ns_str_equals_STR(n->unary_expr.op.val, "-")) { *out = -v; return true; }
-        if (ns_str_equals_STR(n->unary_expr.op.val, "~")) { *out = ~v; return true; }
+        if (ns_str_equals_STR(n->unary_expr.op.val, "-")) { *out = ns_i128_neg(v); return true; }
+        if (ns_str_equals_STR(n->unary_expr.op.val, "~")) { *out = ns_i128_not(v); return true; }
     }
     if (n->type == NS_AST_BINARY_EXPR) {
-        __int128 l, r;
+        ns_i128 l, r;
         if (!ns_enum_const_expr(ctx, en, n->binary_expr.left, &l, err_loc, err_msg) ||
             !ns_enum_const_expr(ctx, en, n->binary_expr.right, &r, err_loc, err_msg)) return false;
         ns_str op = n->binary_expr.op.val;
-        if (ns_str_equals_STR(op, "+")) { if (__builtin_add_overflow(l, r, out)) goto overflow; return true; }
-        if (ns_str_equals_STR(op, "-")) { if (__builtin_sub_overflow(l, r, out)) goto overflow; return true; }
-        if (ns_str_equals_STR(op, "*")) { if (__builtin_mul_overflow(l, r, out)) goto overflow; return true; }
+        if (ns_str_equals_STR(op, "+")) { if (ns_i128_add_ovf(l, r, out)) goto overflow; return true; }
+        if (ns_str_equals_STR(op, "-")) { if (ns_i128_sub_ovf(l, r, out)) goto overflow; return true; }
+        if (ns_str_equals_STR(op, "*")) { if (ns_i128_mul_ovf(l, r, out)) goto overflow; return true; }
         if (ns_str_equals_STR(op, "/") || ns_str_equals_STR(op, "%")) {
-            if (r == 0) {
+            if (ns_i128_is_zero(r)) {
                 *err_loc = ns_ast_state_loc(ctx, n->state);
                 *err_msg = "division by zero in enum constant expression.";
                 return false;
             }
-            *out = ns_str_equals_STR(op, "/") ? l / r : l % r;
+            ns_i128 q = {0, 0}, rem = {0, 0};
+            ns_i128_divmod(l, r, &q, &rem);
+            *out = ns_str_equals_STR(op, "/") ? q : rem;
             return true;
         }
         if (ns_str_equals_STR(op, "<<") || ns_str_equals_STR(op, ">>")) {
-            if (r < 0 || r >= 128) {
+            if (ns_i128_is_neg(r) || r.hi != 0 || r.lo >= 128) {
                 *err_loc = ns_ast_state_loc(ctx, n->state);
                 *err_msg = "invalid shift in enum constant expression.";
                 return false;
             }
-            *out = ns_str_equals_STR(op, "<<") ? l << (i32)r : l >> (i32)r;
+            *out = ns_str_equals_STR(op, "<<") ? ns_i128_shl(l, (i32)r.lo) : ns_i128_shr_arith(l, (i32)r.lo);
             return true;
         }
-        if (ns_str_equals_STR(op, "&")) { *out = l & r; return true; }
-        if (ns_str_equals_STR(op, "|")) { *out = l | r; return true; }
-        if (ns_str_equals_STR(op, "^")) { *out = l ^ r; return true; }
+        if (ns_str_equals_STR(op, "&")) { *out = ns_i128_and(l, r); return true; }
+        if (ns_str_equals_STR(op, "|")) { *out = ns_i128_or(l, r); return true; }
+        if (ns_str_equals_STR(op, "^")) { *out = ns_i128_xor(l, r); return true; }
     }
 
     *err_loc = ns_ast_state_loc(ctx, n->state);
@@ -812,17 +957,17 @@ overflow:
     return false;
 }
 
-static ns_bool ns_enum_value_fits(ns_type t, __int128 value) {
+static ns_bool ns_enum_value_fits(ns_type t, ns_i128 value) {
     i32 bits = ns_enum_type_bits(t);
     if (bits == 0) return false;
     if (ns_enum_type_signed(t)) {
-        __int128 min = -((__int128)1 << (bits - 1));
-        __int128 max = ((__int128)1 << (bits - 1)) - 1;
-        return value >= min && value <= max;
+        ns_i128 min = ns_i128_neg(ns_i128_shl(ns_i128_from_u64(1), bits - 1));
+        ns_i128 max = ns_i128_sub_raw(ns_i128_shl(ns_i128_from_u64(1), bits - 1), ns_i128_from_u64(1));
+        return ns_i128_cmp(value, min) >= 0 && ns_i128_cmp(value, max) <= 0;
     }
-    unsigned __int128 max = bits == 64 ? (unsigned __int128)UINT64_MAX
-                                        : ((unsigned __int128)1 << bits) - 1;
-    return value >= 0 && (unsigned __int128)value <= max;
+    ns_i128 max = bits == 64 ? ns_i128_from_u64(UINT64_MAX)
+                             : ns_i128_sub_raw(ns_i128_shl(ns_i128_from_u64(1), bits), ns_i128_from_u64(1));
+    return !ns_i128_is_neg(value) && ns_u128_cmp(value, max) <= 0;
 }
 
 ns_return_void ns_vm_parse_enum_def(ns_vm *vm, ns_ast_ctx *ctx) {
@@ -838,7 +983,7 @@ ns_return_void ns_vm_parse_enum_def(ns_vm *vm, ns_ast_ctx *ctx) {
         sym->en.underlying = underlying;
 
         i32 member_ast = def->next;
-        __int128 previous = -1;
+        ns_i128 previous = ns_i128_from_i64(-1);
         for (i32 mi = 0; mi < def->enum_def.count; ++mi) {
             ns_ast_t *member = &ctx->nodes[member_ast];
             if (ns_enum_member_index(sym, member->enum_member.name.val) >= 0) {
@@ -846,7 +991,7 @@ ns_return_void ns_vm_parse_enum_def(ns_vm *vm, ns_ast_ctx *ctx) {
                                        "duplicate enum member name.");
             }
 
-            __int128 value = previous + 1;
+            ns_i128 value = ns_i128_add_raw(previous, ns_i128_from_u64(1));
             if (member->enum_member.expr) {
                 ns_code_loc error_loc = ns_ast_state_loc(ctx, member->state);
                 const_str error_msg = "invalid enum constant expression.";
@@ -859,7 +1004,7 @@ ns_return_void ns_vm_parse_enum_def(ns_vm *vm, ns_ast_ctx *ctx) {
                 return ns_return_error(void, ns_ast_state_loc(ctx, member->state), NS_ERR_SYNTAX,
                                        "enum member value is outside its underlying type range.");
             }
-            u64 bits = (u64)value;
+            u64 bits = value.lo;
             for (i32 i = 0, l = (i32)ns_array_length(sym->en.members); i < l; ++i) {
                 if (sym->en.members[i].value == bits) {
                     return ns_return_error(void, ns_ast_state_loc(ctx, member->state), NS_ERR_SYNTAX,

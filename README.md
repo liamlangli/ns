@@ -23,19 +23,23 @@ upgrade` updates ns-core, and `ns upgrade --full` updates the apps too.
 
 ### Windows source builds
 
-In an MSYS2 UCRT64 shell with Make, Clang, binutils or LLVM tools, libffi,
-readline, dlfcn, OpenSSL and SQLite installed, run
-`make OS=Windows NS_DEBUG=0 install`. The installer copies runtime DLLs to
-`%USERPROFILE%\.ns\bin`. Add that directory to your Windows PATH to run
-`ns` from PowerShell or CMD. Override `NS_HOME` to change the parent directory.
+From a Visual Studio x64 Native Tools / Developer PowerShell (with Python 3
+available and `third_party/zlib` and `third_party/sqlite` downloaded via
+`scripts/download_zlib.sh` and `scripts/download_sqlite.sh`), run:
+`powershell -ExecutionPolicy Bypass -File scripts\build_windows_msvc.ps1`.
+No MinGW, LLVM, or MSYS2 toolchain or runtime DLL is required. The installer
+writes the SDK to `%USERPROFILE%\.ns`. Add `%USERPROFILE%\.ns\bin` to your
+Windows PATH to run `ns` from PowerShell or CMD. Override `NS_HOME` to change
+the parent directory.
 
 On Windows, `ns build` for an `eval` application produces a `.cmd` launcher
 that uses the installed compiler and project source. Windows x64 `exec` targets
-link the native runtime and imported SDK archives with LLVM-MinGW. Releases
-include the linker in `share/llvm`. For source builds put LLVM-MinGW's
-`x86_64-w64-mingw32-clang.exe` on PATH. Run `ns run --require-native [target]`
-to reject interpreter fallback. Raw `--pe` supports standalone code only.
-For a wasm target use a separate output directory and a .wasm filename.
+emit AMD64 COFF objects and link them in-process against the native runtime,
+`lib/win64/ns_win_crt.lib`, and the inbox Windows import manifest
+`lib/win64/imports.txt` — with no external compiler or linker required. Run
+`ns run --require-native [target]` to reject interpreter fallback. Raw `--pe`
+supports standalone code only. For a wasm target use a separate output
+directory and a .wasm filename.
 
 ## Releases
 

@@ -28,8 +28,15 @@
 #if defined(_WIN32)
 #include <windows.h>
 #include <direct.h>
+#include <io.h>
 #include <process.h>
 #include <time.h>
+#ifndef X_OK
+#define X_OK 0
+#endif
+#ifndef access
+#define access _access
+#endif
 #else
 #include <dirent.h>
 #include <errno.h>
@@ -2479,11 +2486,11 @@ static ns_str ns_html_escape(ns_str s) {
     return out;
 }
 
-#if defined(NS_DARWIN)
 static ns_bool ns_str_ends_with(ns_str s, ns_str suffix) {
     return s.len >= suffix.len && strncmp(s.data + s.len - suffix.len, suffix.data, suffix.len) == 0;
 }
 
+#if defined(NS_DARWIN)
 static ns_str ns_build_app_output(ns_str output) {
     if (ns_str_ends_with(output, ns_str_cstr(".app"))) return output;
     return ns_str_concat(output, ns_str_cstr(".app"));
@@ -4525,14 +4532,6 @@ static ns_bool ns_build_host_emits_executable(void) {
 }
 
 #ifdef _WIN32
-// Comparison path for developers with an LLVM-MinGW installation.
-static void ns_win_symbol(FILE *f, ns_str name) {
-    for (i32 i = 0; i < name.len; ++i)
-        if (name.data[i] == '"' || name.data[i] == '\\' || (unsigned char)name.data[i] < 32)
-            ns_exit(1, "build", "invalid COFF symbol.\n");
-    fprintf(f, "\"%.*s\"", name.len, name.data);
-}
-
 static void ns_win_link(ns_ssa_module *ssa, ns_str output) {
     ns_return_ptr lowered = ns_amd64_from_ssa(ssa);
     if (ns_return_is_error(lowered)) ns_return_assert(lowered);
@@ -4542,42 +4541,8 @@ static void ns_win_link(ns_ssa_module *ssa, ns_str output) {
     if (!n || n >= MAX_PATH || !GetTempFileNameA(temp, "nsc", 0, stage) ||
         !DeleteFileA(stage) || !CreateDirectoryA(stage, NULL))
         ns_exit(1, "build", "cannot create native link directory.\n");
-    ns_str assembly = ns_path_join(ns_str_cstr(stage), ns_str_cstr("program.s"));
-    ns_str strings = ns_path_join(ns_str_cstr(stage), ns_str_cstr("strings.c"));
     ns_str obj = ns_path_join(ns_str_cstr(stage), ns_str_cstr("program.obj"));
-    ns_bool legacy = getenv("NS_WIN_LEGACY_ASM") != NULL;
-    if (!legacy) {
-        if (!ns_coff_write(m, obj)) ns_exit(1, "build", "cannot emit AMD64 COFF object.\n");
-    } else {
-        ns_return_bool table = ns_ssa_write_native_strtab(strings, m->strtab, m->strlens, m->nstr);
-        if (ns_return_is_error(table)) ns_return_assert(table);
-        FILE *f = fopen(assembly.data, "w");
-        if (!f) ns_exit(1, "build", "cannot write COFF assembly.\n");
-        fputs(".text\n.globl main\n", f);
-        for (i32 i = 0; i < (i32)ns_array_length(m->fns); ++i) {
-            ns_amd64_fn_bin *fn = &m->fns[i];
-            ns_win_symbol(f, fn->name);
-            fputs(":\n", f);
-            u32 pos = 0, size = (u32)ns_array_length(fn->text);
-            for (i32 j = 0, count = (i32)ns_array_length(fn->call_fixups); j <= count; ++j) {
-                u32 end = j == count ? size : fn->call_fixups[j].off;
-                if (end < pos || end > size || (j < count && size - end < 4))
-                    ns_exit(1, "build", "invalid COFF relocation.\n");
-                while (pos < end) {
-                    fprintf(f, ".byte %u", fn->text[pos++]);
-                    while (pos < end && pos % 32) fprintf(f, ",%u", fn->text[pos++]);
-                    fputc('\n', f);
-                }
-                if (j < count) {
-                    fputs(".long ", f);
-                    ns_win_symbol(f, fn->call_fixups[j].callee);
-                    fputs(" - . - 4\n", f);
-                    pos += 4;
-                }
-            }
-        }
-        if (ferror(f) || fclose(f)) ns_exit(1, "build", "failed to write COFF assembly.\n");
-    }
+    if (!ns_coff_write(m, obj)) ns_exit(1, "build", "cannot emit AMD64 COFF object.\n");
     ns_amd64_free(m);
     ns_str bin = ns_path_dirname_safe(ns_project_current_executable());
     ns_str lib = ns_path_join(ns_path_parent(bin), ns_str_cstr("lib"));
@@ -4586,32 +4551,11 @@ static void ns_win_link(ns_ssa_module *ssa, ns_str output) {
         lib = bin;
         rt = ns_path_join(lib, ns_str_cstr("ns_native_rt.o"));
     }
-    ns_str tools = ns_path_join(ns_path_parent(bin), ns_str_cstr("share\\llvm"));
-    ns_str ld = ns_path_join(tools, ns_str_cstr("bin\\ld.lld.exe"));
-    ns_bool direct = !legacy && ns_file_exists(ld) && !getenv("NS_WIN_CLANG");
-    ns_str driver = ns_path_join(tools, ns_str_cstr("bin\\x86_64-w64-mingw32-clang.exe"));
-    const char *cc = direct ? ld.data : ns_file_exists(driver) ? driver.data : "x86_64-w64-mingw32-clang.exe";
-    ns_str crt = ns_path_join(tools, ns_str_cstr("x86_64-w64-mingw32\\lib"));
     const char **args = ns_null;
-    ns_bool internal = !legacy && !getenv("NS_WIN_CLANG") && !getenv("NS_WIN_LLD");
-    if (!internal) ns_array_push(args, cc);
-    if (!internal && direct) {
-        ns_array_push(args, "-m");
-        ns_array_push(args, "i386pep");
-        ns_array_push(args, "-L");
-        ns_array_push(args, crt.data);
-        ns_array_push(args, ns_path_join(crt, ns_str_cstr("crt2.o")).data);
-        ns_array_push(args, ns_path_join(crt, ns_str_cstr("crtbegin.o")).data);
-    }
-    ns_array_push(args, legacy ? assembly.data : obj.data);
-    if (legacy) ns_array_push(args, strings.data);
+    ns_array_push(args, obj.data);
     ns_array_push(args, rt.data);
-    const char *system_libs[] = {
-        "-ld3d12", "-ldxgi", "-ldxguid", "-ld3dcompiler", "-lxinput1_4", "-lgdi32",
-        "-lwindowscodecs", "-lole32", "-luuid", "-lcomdlg32", "-lshell32", "-lws2_32",
-    };
-    // Only supply SDK archives imported by this module. LLD extracts members
-    // on demand and diagnoses remaining external references by symbol name.
+    // Supply SDK archives imported by this module first, then transitive providers.
+    // The linker only extracts demanded archive members.
     for (i32 i = 0; i < (i32)ns_array_length(ssa->imports); ++i) {
         ns_str name = ssa->imports[i].module;
         if (!name.len) continue;
@@ -4627,62 +4571,31 @@ static void ns_win_link(ns_ssa_module *ssa, ns_str output) {
         if (ns_file_exists(archive)) ns_array_push(args, archive.data);
         else ns_str_free(archive);
     }
-    if (internal) {
-        // Index transitive providers too. The linker only extracts demanded members.
-        const char *providers[] = {"libgpu.a", "libview.a", "libio.a", "libos.a", "libnet.a", "libcompress.a"};
-        for (size_t i = 0; i < sizeof(providers)/sizeof(*providers); ++i) {
-            ns_str provider = ns_path_join(lib, ns_str_cstr(providers[i]));
-            if (ns_file_exists(provider)) ns_array_push(args, provider.data);
-        }
-        ns_str sdk = ns_path_join(lib, ns_str_cstr("win64"));
-        const char *support[] = {"crt2.o", "libmingw32.a", "libclang_rt.builtins-x86_64.a",
-            "libunwind.a", "libmoldname.a", "libmingwex.a", "libmsvcrt.a", "libadvapi32.a",
-            "libuser32.a", "libkernel32.a"};
-        for (size_t i = 0; i < sizeof(support)/sizeof(*support); ++i)
-            ns_array_push(args, ns_path_join(sdk, ns_str_cstr(support[i])).data);
-        for (size_t i = 0; i < sizeof(system_libs)/sizeof(*system_libs); ++i) {
-            char file[64];
-            snprintf(file, sizeof(file), "lib%s.a", system_libs[i]+2);
-            ns_array_push(args, ns_path_join(sdk, ns_str_cstr(file)).data);
-        }
-        ns_array_push(args, NULL);
-        ns_pe_link(args, output.data);
-        ns_array_free(args);
-        remove(obj.data);
-        RemoveDirectoryA(stage);
-        return;
+    const char *providers[] = {
+        "libgpu.a", "libview.a", "libio.a", "libos.a", "libnet.a",
+        "libcompress.a", "libstorage.a", "libsecure.a", "libsono.a",
+        "libaudio.a", "libhttp.a", "libui.a", "libterm.a", "libdesktop.a",
+        "libwasm_dev.a",
+    };
+    for (size_t i = 0; i < sizeof(providers) / sizeof(*providers); ++i) {
+        ns_str provider = ns_path_join(lib, ns_str_cstr(providers[i]));
+        if (ns_file_exists(provider)) ns_array_push(args, provider.data);
+        else ns_str_free(provider);
     }
-    for (size_t i = 0; i < sizeof(system_libs) / sizeof(*system_libs); ++i)
-        ns_array_push(args, system_libs[i]);
-    if (direct) {
-        const char *defaults[] = {
-            "-lmingw32", ns_path_join(tools, ns_str_cstr("lib\\clang\\19\\lib\\windows\\libclang_rt.builtins-x86_64.a")).data,
-            "-lunwind", "-lmoldname", "-lmingwex", "-lmsvcrt", "-ladvapi32", "-lshell32",
-            "-luser32", "-lkernel32", ns_path_join(crt, ns_str_cstr("crtend.o")).data,
-            "--stack", "67108864"};
-        for (size_t i = 0; i < sizeof(defaults) / sizeof(*defaults); ++i) ns_array_push(args, defaults[i]);
-    } else {
-        ns_array_push(args, "-Wl,--stack,67108864");
-    }
-    ns_array_push(args, "-o");
-    ns_array_push(args, output.data);
+    ns_str sdk = ns_path_join(lib, ns_str_cstr("win64"));
+    ns_str crt_lib = ns_path_join(sdk, ns_str_cstr("ns_win_crt.lib"));
+    ns_str imports_txt = ns_path_join(sdk, ns_str_cstr("imports.txt"));
+    if (!ns_file_exists(crt_lib))
+        ns_exit(1, "build", "missing Windows runtime support library %s.\n", crt_lib.data);
+    if (!ns_file_exists(imports_txt))
+        ns_exit(1, "build", "missing Windows import manifest %s.\n", imports_txt.data);
+    ns_array_push(args, crt_lib.data);
+    ns_array_push(args, imports_txt.data);
     ns_array_push(args, NULL);
-    // _spawnvp joins arguments with spaces without adding quotes.
-    for (i32 i = 0; args[i]; ++i) {
-        if (!strchr(args[i], ' ') && !strchr(args[i], '\t')) continue;
-        size_t len = strlen(args[i]);
-        char *quoted = ns_malloc(len + 3);
-        snprintf(quoted, len + 3, "\"%s\"", args[i]);
-        args[i] = quoted;
-    }
-    intptr_t result = _spawnvp(_P_WAIT, cc, args);
+    ns_pe_link(args, output.data);
     ns_array_free(args);
     remove(obj.data);
-    remove(assembly.data);
-    remove(strings.data);
     RemoveDirectoryA(stage);
-    if (result == -1) ns_exit(1, "build", "Windows x64 linking requires LLVM-MinGW (x86_64-w64-mingw32-clang.exe on PATH).\n");
-    if (result) ns_exit(1, "build", "Windows x64 native link failed (exit %lld).\n", (long long)result);
 }
 #endif
 
@@ -5684,9 +5597,12 @@ static void ns_configure_vm_runtime_paths(ns_vm *target) {
     ns_str installed_std = ns_path_join(installed_ref, ns_str_cstr("std.ns"));
     if (ns_file_exists(installed_std)) {
 #ifdef _WIN32
-        // MinGW dlopen uses LOAD_WITH_ALTERED_SEARCH_PATH, which replaces
-        // the executable directory with the feature DLL's directory.
-        SetDllDirectoryA(bin.data);
+        // LOAD_WITH_ALTERED_SEARCH_PATH replaces the executable directory with
+        // the feature DLL's directory, so add bin/ explicitly for sibling DLLs.
+        wchar_t wide_bin[MAX_PATH];
+        if (MultiByteToWideChar(CP_UTF8, 0, bin.data, -1, wide_bin, MAX_PATH) > 0) {
+            SetDllDirectoryW(wide_bin);
+        }
 #endif
         ns_vm_set_ref_path(target, installed_ref);
         ns_vm_set_lib_path(target, ns_path_join(root, ns_str_cstr("lib")));
@@ -7623,7 +7539,7 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
     ns_str_free(trash);
 
     ns_upgrade_step(6, "Checking installation");
-    ns_str win_crt = ns_path_join(root, ns_str_cstr("lib\\win64\\crt2.o"));
+    ns_str win_crt = ns_path_join(root, ns_str_cstr("lib\\win64\\ns_win_crt.lib"));
     ns_str old_tools = ns_path_join(root, ns_str_cstr("share\\llvm"));
     if (ns_file_exists(win_crt) && GetFileAttributesA(old_tools.data) != INVALID_FILE_ATTRIBUTES)
         ns_exit(1, "upgrade", "obsolete share/llvm remains after SDK replacement.\n");

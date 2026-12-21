@@ -11,6 +11,15 @@
 #if defined(_WIN32)
 #include <direct.h>
 #define ns_xcode_mkdir(path) _mkdir(path)
+#ifndef S_ISREG
+#define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
+#endif
+#ifndef S_ISDIR
+#define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+#endif
+#ifndef strtok_r
+#define strtok_r strtok_s
+#endif
 #else
 #include <unistd.h>
 #define ns_xcode_mkdir(path) mkdir(path, 0755)

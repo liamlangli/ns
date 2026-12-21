@@ -1,5 +1,9 @@
 #pragma once
 
+#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
+    #define _CRT_SECURE_NO_WARNINGS
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +21,23 @@
 #else
     #define ns_lib_ext ns_str_cstr(".so")
     #define ns_export __attribute__((visibility("default")))
+#endif
+
+#if defined(_MSC_VER)
+    #define ns_thread_local __declspec(thread)
+    #define ns_noinline __declspec(noinline)
+    #define ns_noreturn __declspec(noreturn)
+    #define ns_unlikely(x) (x)
+#elif defined(__GNUC__) || defined(__clang__)
+    #define ns_thread_local _Thread_local
+    #define ns_noinline __attribute__((noinline))
+    #define ns_noreturn __attribute__((noreturn))
+    #define ns_unlikely(x) __builtin_expect(!!(x), 0)
+#else
+    #define ns_thread_local _Thread_local
+    #define ns_noinline
+    #define ns_noreturn
+    #define ns_unlikely(x) (x)
 #endif
 
 // ns_def
@@ -424,10 +445,14 @@ typedef struct ns_array_header_t {
 
 #ifdef NS_DEBUG
 void *_ns_array_grow(void *a, szt elem_size, szt add_count, szt min_cap, const_str file, i32 line);
+void *_ns_array_set_length(void *a, szt elem_size, szt new_len, const_str file, i32 line);
 #define ns_array_grow(a, n, m) ((a) = _ns_array_grow((a), sizeof *(a), (n), (m), __FILE__, __LINE__))
+#define ns_array_set_length(a, n) ((void)((a) = _ns_array_set_length((a), sizeof *(a), (szt)(n), __FILE__, __LINE__)))
 #else
 void *_ns_array_grow(void *a, szt elem_size, szt add_count, szt min_cap);
+void *_ns_array_set_length(void *a, szt elem_size, szt new_len);
 #define ns_array_grow(a, n, m) ((a) = _ns_array_grow((a), sizeof *(a), (n), (m)))
+#define ns_array_set_length(a, n) ((void)((a) = _ns_array_set_length((a), sizeof *(a), (szt)(n))))
 #endif
 
 void *ns_buffer_alloc(szt elem_size, szt len, ns_type elem_type);
@@ -448,15 +473,6 @@ void *ns_buffer_alloc(szt elem_size, szt len, ns_type elem_type);
 #define ns_buffer_type(a) ns_array_type(a)
 
 #define ns_array_set_capacity(a, n) (ns_array_grow(a, 0, n))
-// Only ensure capacity when growing. When shrinking, `(n) - ns_array_length(a)`
-// would underflow (szt is unsigned) and request a bogus huge allocation.
-#define ns_array_set_length(a, n) __extension__ ({ \
-    size_t _ns_array_new_len = (size_t)(n); \
-    size_t _ns_array_old_len = ns_array_length(a); \
-    if (_ns_array_new_len > _ns_array_old_len) ns_array_ensure(a, _ns_array_new_len - _ns_array_old_len); \
-    if (a) ns_array_header(a)->len = _ns_array_new_len; \
-    0; \
-})
 #define ns_array_set_type(a, t) ((a) ? ns_array_header(a)->type = (t) : 0)
 
 #define ns_array_push(a, v) (ns_array_ensure(a, 1), (a)[ns_array_header(a)->len++] = (v))

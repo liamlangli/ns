@@ -17,15 +17,20 @@
 // NS_CPU_NO_FFI builds the call path NS_XCLIB hosts use without libffi, so
 // it can be tested on a host that has libffi.
 #if !defined(NS_XCLIB) && !defined(NS_CPU_NO_FFI)
-#include <dlfcn.h>
+#include "ns_dl.h"
+#ifdef _WIN32
+#include "ns_win_ffi.h"
+#define NS_CPU_HAS_WIN_FFI 1
+#else
 #ifndef NS_DARWIN
 #include <ffi.h>
 #else
 #include <ffi/ffi.h>
 #endif
 #define NS_CPU_HAS_FFI 1
+#endif
 #elif !defined(_WIN32)
-#include <dlfcn.h>
+#include "ns_dl.h"
 #endif
 
 /*
@@ -332,13 +337,8 @@ static void ns_cpu_thread_free(ns_cpu_thread *t) {
     free(t);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-#define NS_CPU_NORETURN __attribute__((noreturn))
-#define NS_CPU_UNLIKELY(x) __builtin_expect(!!(x), 0)
-#else
-#define NS_CPU_NORETURN
-#define NS_CPU_UNLIKELY(x) (x)
-#endif
+#define NS_CPU_NORETURN ns_noreturn
+#define NS_CPU_UNLIKELY(x) ns_unlikely(x)
 
 NS_CPU_NORETURN static void ns_cpu_fault(ns_cpu_fn *fn, const char *fmt, ...) {
     ns_cpu_thread *t = ns_cpu_tls;
@@ -588,6 +588,13 @@ static u64 ns_cpu_ffi_invoke(ns_cpu_fn *fn, ns_cpu_ffi_site *site, const u64 *r,
         void *values[NS_CPU_FFI_MAX_ARGS];
         for (i32 i = 0; i < nargs; ++i) values[i] = &slots[i];
         ffi_call(&site->cif, FFI_FN(site->fn), ret, values);
+#elif defined(NS_CPU_HAS_WIN_FFI)
+        u64 rax = 0, xmm0 = 0;
+        if (!ns_win_ffi_call(site->fn, slots, nargs, &rax, &xmm0)) {
+            ns_cpu_fault(fn, "failed to invoke Win64 native call %.*s.%.*s",
+                         site->module.len, site->module.data, site->name.len, site->name.data);
+        }
+        ret[0] = (site->ret == NS_CPU_FFI_F32 || site->ret == NS_CPU_FFI_F64) ? xmm0 : rax;
 #else
         // Without libffi the call goes through a fixed signature of eight integer
         // and eight float arguments. On AArch64 and the x86-64 System V ABI the two
@@ -1193,7 +1200,7 @@ out:
 static void *ns_cpu_default_resolve(ns_cpu_module *m, ns_str module, ns_str name) {
     char sym[256];
     snprintf(sym, sizeof(sym), "%.*s", name.len, name.data);
-#if defined(NS_CPU_HAS_FFI) || !defined(_WIN32)
+#if defined(NS_CPU_HAS_FFI) || defined(NS_CPU_HAS_WIN_FFI) || !defined(_WIN32)
     void *handle = ns_null;
     ns_bool found = false;
     for (i32 i = 0, l = (i32)ns_array_length(m->libs); i < l; ++i) {
@@ -1211,7 +1218,7 @@ static void *ns_cpu_default_resolve(ns_cpu_module *m, ns_str module, ns_str name
             char path[1024];
             snprintf(path, sizeof(path), "%.*s/%.*s%.*s", dirs[d].len, dirs[d].data, module.len, module.data,
                      ns_lib_ext.len, ns_lib_ext.data);
-            handle = dlopen(path, RTLD_LAZY | RTLD_GLOBAL);
+            handle = ns_dl_open(path);
         }
         ns_cpu_lib lib = {.module = module, .handle = handle};
         ns_array_push(m->libs, lib);
@@ -1219,8 +1226,8 @@ static void *ns_cpu_default_resolve(ns_cpu_module *m, ns_str module, ns_str name
 #else
     ns_unused(found);
 #endif
-    void *fn = handle ? dlsym(handle, sym) : ns_null;
-    if (!fn) fn = dlsym(RTLD_DEFAULT, sym);
+    void *fn = handle ? ns_dl_sym(handle, sym) : ns_null;
+    if (!fn) fn = ns_dl_sym(NS_DL_DEFAULT, sym);
     return fn;
 #else
     ns_unused(m);
@@ -1282,6 +1289,10 @@ static ns_bool ns_cpu_link_ffi(ns_cpu_module *m, ns_cpu_ffi_site *site, char *er
         snprintf(err, errlen, "cannot prepare the native call %.100s.%.100s", mod, sym);
         return false;
     }
+#elif defined(NS_CPU_HAS_WIN_FFI)
+    site->direct_unsupported = site->nparams > NS_WIN_FFI_MAX_ARGS;
+    ns_unused(err);
+    ns_unused(errlen);
 #else
     i32 ints = 0, floats = 0;
     for (i32 i = 0; i < site->nparams; ++i) {

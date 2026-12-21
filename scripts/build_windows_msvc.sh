@@ -1,0 +1,231 @@
+#!/bin/sh
+# Build and install Windows x86_64 Nano Script using MSVC (via msvc-wine on
+# Linux/macOS container). Zero MinGW, zero LLVM, zero MSYS2 runtime DLLs.
+#
+# Usage (inside msvc-wine container):
+#   sh scripts/build_windows_msvc.sh
+set -eu
+
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+cd "$repo"
+
+ns_home=${NS_HOME:-/work/home}
+install_root="$ns_home/.ns"
+version=${NS_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}
+obj_dir="$repo/bin/msvc-obj"
+
+# Keep wineserver alive across cl/lib/link/ml64 calls for speed, and guarantee
+# a writable Windows temp directory so cl.exe does not fail with D8037.
+mkdir -p /tmp/msvc-tmp
+chmod 1777 /tmp/msvc-tmp || true
+export TMP='Z:\tmp\msvc-tmp'
+export TEMP='Z:\tmp\msvc-tmp'
+if command -v wineserver >/dev/null 2>&1; then
+    wineserver -p=120 >/dev/null 2>&1 || true
+fi
+
+CL=${CL:-cl}
+LIBTOOL=${LIBTOOL:-lib}
+LINK=${LINK:-link}
+ML64=${ML64:-ml64}
+PYTHON=${PYTHON:-python3}
+
+# Locate Windows SDK / UCRT library directories (msvc-wine layout uses lowercase).
+msvc_root=${MSVC_ROOT:-/opt/msvc}
+sdk_lib_dirs=""
+for d in "$msvc_root"/kits/10/lib/*/um/x64 "$msvc_root"/kits/10/lib/*/ucrt/x64; do
+    if [ -d "$d" ]; then
+        sdk_lib_dirs="$sdk_lib_dirs --sdk-lib-dir $d"
+    fi
+done
+if [ -z "$sdk_lib_dirs" ]; then
+    echo "build_windows_msvc: no Windows SDK x64 lib directories found under $msvc_root" >&2
+    exit 1
+fi
+
+# Fetch pinned third-party pure-C dependencies if absent.
+if [ ! -f third_party/zlib/zlib.h ]; then
+    sh scripts/download_zlib.sh
+fi
+if [ ! -f third_party/sqlite/sqlite3.c ]; then
+    sh scripts/download_sqlite.sh
+fi
+
+rm -rf "$obj_dir"
+mkdir -p bin/win64 "$obj_dir/core" "$obj_dir/lib" "$obj_dir/zlib" "$obj_dir/sqlite" "$obj_dir/crt" "$obj_dir/rt"
+
+# Generate bin/ns_version.h and bin/ns_agents_md.h
+printf '#define NS_VERSION_STRING "%s"\n' "$version" > bin/ns_version.h
+{
+    printf '%s\n' 'static const char ns_scaffold_agents_markdown[] ='
+    sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$/\\n"/' AGENTS.md
+    printf '%s\n' ';'
+} > bin/ns_agents_md.h
+
+COMMON_CFLAGS="/nologo /TC /std:c11 /experimental:c11atomics /O2 /MD /GS- /GL- /EHs-c- /DNS_WIN /D_CRT_SECURE_NO_WARNINGS /W2"
+CORE_INC="/Iinclude /Iinclude/asm /Iinclude/os /Ibin"
+LIB_INC="$CORE_INC /Ilib/include"
+ZLIB_DEFS="/DZ_PREFIX=1 /Ithird_party/zlib"
+SQLITE_DEFS="/DSQLITE_THREADSAFE=1 /DSQLITE_OMIT_LOAD_EXTENSION=1 /Ithird_party/sqlite"
+
+# Optional zlib support in src/ns_appimage.c
+ZLIB_OBJS=""
+APPIMAGE_CFLAGS=""
+if [ -f third_party/zlib/zlib.h ]; then
+    echo "[MSVC] compiling zlib"
+    ZLIB_SRCS=""
+    for zc in third_party/zlib/*.c; do
+        case "$(basename "$zc")" in
+        gz*.c) continue ;;
+        esac
+        ZLIB_SRCS="$ZLIB_SRCS $zc"
+    done
+    $CL /c $COMMON_CFLAGS $ZLIB_DEFS /Fo"$obj_dir/zlib/" $ZLIB_SRCS
+    ZLIB_OBJS=$(echo "$obj_dir/zlib/"*.obj)
+    APPIMAGE_CFLAGS="$ZLIB_DEFS /DNS_ZLIB"
+fi
+
+echo "[MSVC] compiling core runtime"
+CORE_SRCS="src/ns_fmt.c src/ns_type.c src/ns_profile.c src/ns_profile_live.c src/ns_profile_device.c \
+src/ns_os.c src/ns_token.c src/ns_ast.c src/ns_ast_stmt.c src/ns_ast_expr.c src/ns_ast_print.c \
+src/ns_ssa.c src/ns_cpu.c src/ns_cpu_gen.c src/ns_compile_gpu.c src/ns_aarch.c src/ns_macho.c \
+src/ns_wasm.c src/ns_amd64.c src/ns_elf.c src/ns_pe.c src/ns_pe_link.c src/ns_coff.c \
+src/ns_win_ffi.c src/ns_vm_parse.c src/ns_vm_eval.c src/ns_task.c src/ns_vm_lib.c \
+src/ns_vm_print.c src/ns_shader.c src/ns_wgsl.c src/ns_lint.c src/ns_project.c \
+src/ns_build_cache.c src/ns_project_xcode.c src/ns_project_vs.c src/ns_repl.c \
+src/ns_def.c src/ns_asm.c src/ns_patch.c src/ns.c"
+
+$CL /c $COMMON_CFLAGS $CORE_INC /Fo"$obj_dir/core/" $CORE_SRCS
+$CL /c $COMMON_CFLAGS $CORE_INC /DNS_HOST_TOOL /Fo"$obj_dir/core/ns_native_rt.obj" src/ns_native_rt.c
+$CL /c $COMMON_CFLAGS $CORE_INC $APPIMAGE_CFLAGS /Fo"$obj_dir/core/ns_appimage.obj" src/ns_appimage.c
+
+# Standalone runtime shipped for `ns build` output executables.
+echo "[MSVC] compiling ns_native_rt.o and ns_win_crt.lib"
+$CL /c $COMMON_CFLAGS $CORE_INC /Fo"bin/ns_native_rt.o" src/ns_native_rt.c
+$CL /c /nologo /TC /std:c11 /O2 /MD /GS- /GL- /Oi- /EHs-c- /DNS_WIN /D_CRT_SECURE_NO_WARNINGS /Fo"$obj_dir/crt/ns_win_crt.obj" src/ns_win_crt.c
+$ML64 /nologo /c /Fo"$obj_dir/crt/ns_win_chkstk.obj" src/ns_win_chkstk.asm
+$LIBTOOL /nologo /OUT:bin/win64/ns_win_crt.lib "$obj_dir/crt/ns_win_crt.obj" "$obj_dir/crt/ns_win_chkstk.obj"
+
+# Link bin/ns.exe using static libvcruntime.lib + inbox UCRT so zero vcruntime140.dll is imported.
+echo "[MSVC] linking bin/ns.exe"
+$LINK /nologo /OUT:bin/ns.exe /SUBSYSTEM:CONSOLE /STACK:67108864 \
+    /NODEFAULTLIB:vcruntime.lib /NODEFAULTLIB:vcruntime_1.lib \
+    "$obj_dir/core/"*.obj $ZLIB_OBJS \
+    msvcrt.lib libvcruntime.lib ucrt.lib ws2_32.lib advapi32.lib kernel32.lib user32.lib shell32.lib
+
+# Compile feature module sources.
+echo "[MSVC] compiling feature modules"
+$CL /c $COMMON_CFLAGS $LIB_INC /Fo"$obj_dir/lib/" \
+    lib/src/io.c lib/src/io.image.win.c \
+    lib/src/os.c lib/src/os.win.c \
+    lib/src/net.c lib/src/http.c lib/src/wasm_dev.c \
+    lib/src/term.win.c lib/src/view.c lib/src/view.win.c \
+    lib/src/gpu.c lib/src/gpu.dx12.c lib/src/ui.c \
+    lib/src/audio.stub.c lib/src/desktop.stub.c \
+    lib/src/storage.cache.c lib/src/storage.json.c \
+    lib/src/sono.c lib/src/secure.c
+
+$CL /c $COMMON_CFLAGS $LIB_INC $ZLIB_DEFS /Fo"$obj_dir/lib/compress.obj" lib/src/compress.c
+$CL /c $COMMON_CFLAGS $LIB_INC $SQLITE_DEFS /Fo"$obj_dir/lib/storage.db.obj" lib/src/storage.db.c
+echo "[MSVC] compiling sqlite3 amalgamation"
+$CL /c /nologo /TC /O2 /MD /GS- /GL- /EHs-c- /DNS_WIN /D_CRT_SECURE_NO_WARNINGS /w $SQLITE_DEFS \
+    /Fo"$obj_dir/sqlite/sqlite3.obj" third_party/sqlite/sqlite3.c
+
+# Helper: build both bin/<name>.dll (with generated .def) and bin/lib<name>.a (static archive).
+# Usage: build_mod <name> "<export_objs>" "<extra_static_objs>" "<link_libs>" "<exclude_prefixes...>"
+build_mod() {
+    name=$1
+    exp_objs=$2
+    extra_objs=$3
+    libs=$4
+    shift 4
+    def_file="$obj_dir/$name.def"
+    excludes=""
+    for p in "$@"; do
+        excludes="$excludes --exclude-prefix $p"
+    done
+    $PYTHON scripts/win_coff_tools.py gen-def "$def_file" $excludes $exp_objs
+    echo "[MSVC] linking bin/$name.dll and bin/lib$name.a"
+    $LINK /nologo /DLL /OUT:"bin/$name.dll" /IMPLIB:"$obj_dir/$name.imp.lib" /DEF:"$def_file" \
+        /NODEFAULTLIB:vcruntime.lib /NODEFAULTLIB:vcruntime_1.lib \
+        $exp_objs $extra_objs \
+        msvcrt.lib libvcruntime.lib ucrt.lib $libs
+    static_objs=""
+    for o in $exp_objs $extra_objs; do
+        case "$o" in
+        *.imp.lib) ;;
+        *) static_objs="$static_objs $o" ;;
+        esac
+    done
+    $LIBTOOL /nologo /OUT:"bin/lib$name.a" $static_objs
+}
+
+build_mod io "$obj_dir/lib/io.obj $obj_dir/lib/io.image.win.obj" "" \
+    "windowscodecs.lib ole32.lib"
+build_mod os "$obj_dir/lib/os.obj $obj_dir/lib/os.win.obj" "$obj_dir/core/ns_os.obj $obj_dir/core/ns_type.obj" \
+    "comdlg32.lib shell32.lib ole32.lib user32.lib advapi32.lib ws2_32.lib"
+build_mod net "$obj_dir/lib/net.obj" "" "ws2_32.lib"
+build_mod http "$obj_dir/lib/http.obj" "$obj_dir/net.imp.lib" "ws2_32.lib"
+build_mod wasm_dev "$obj_dir/lib/wasm_dev.obj" "" "ws2_32.lib"
+build_mod term "$obj_dir/lib/term.win.obj" "" "kernel32.lib"
+build_mod view "$obj_dir/lib/view.obj $obj_dir/lib/view.win.obj" "" "user32.lib gdi32.lib xinput.lib"
+build_mod gpu "$obj_dir/lib/gpu.obj $obj_dir/lib/gpu.dx12.obj" "$obj_dir/view.imp.lib" "d3d12.lib dxgi.lib d3dcompiler.lib gdi32.lib user32.lib"
+build_mod ui "$obj_dir/lib/ui.obj" "$obj_dir/io.imp.lib $obj_dir/gpu.imp.lib $obj_dir/view.imp.lib" "user32.lib gdi32.lib"
+build_mod audio "$obj_dir/lib/audio.stub.obj" "" ""
+build_mod desktop "$obj_dir/lib/desktop.stub.obj" "$obj_dir/view.imp.lib" ""
+build_mod compress "$obj_dir/lib/compress.obj" "$ZLIB_OBJS" "" "z_"
+build_mod storage "$obj_dir/lib/storage.db.obj $obj_dir/lib/storage.cache.obj $obj_dir/lib/storage.json.obj" \
+    "$obj_dir/sqlite/sqlite3.obj" "shell32.lib ole32.lib advapi32.lib" "sqlite3_"
+build_mod sono "$obj_dir/lib/sono.obj" "" ""
+build_mod secure "$obj_dir/lib/secure.obj" "" "secur32.lib crypt32.lib bcrypt.lib advapi32.lib ws2_32.lib"
+
+# Generate plain-text Windows import manifest (zero Microsoft binary redistribution).
+echo "[MSVC] generating bin/win64/imports.txt"
+$PYTHON scripts/win_coff_tools.py gen-imports bin/win64/imports.txt $sdk_lib_dirs -- \
+    bin/ns_native_rt.o bin/win64/ns_win_crt.lib bin/lib*.a
+
+# Install SDK tree into $install_root.
+echo "[MSVC] installing SDK into $install_root"
+rm -rf "$install_root"
+mkdir -p "$install_root/bin" "$install_root/lib/win64" "$install_root/ref" \
+    "$install_root/share/ns-runtime/src" "$install_root/share/ns-runtime/include" \
+    "$install_root/share/ns-runtime/ref" "$install_root/share/ns-runtime/feature/src" \
+    "$install_root/share/ns-runtime/feature/include" "$install_root/share/licenses/zlib"
+
+cp bin/ns.exe "$install_root/bin/ns.exe"
+printf '%s\n' "$version" > "$install_root/VERSION"
+cp -r lib/*.ns "$install_root/ref/"
+cp -r lib/wasm "$install_root/ref/"
+cp -r lib/assets "$install_root/ref/"
+cp sample/ns.svg "$install_root/ref/ns.svg"
+cp bin/ns_native_rt.o "$install_root/lib/ns_native_rt.o"
+cp bin/win64/ns_win_crt.lib "$install_root/lib/win64/ns_win_crt.lib"
+cp bin/win64/imports.txt "$install_root/lib/win64/imports.txt"
+cp bin/*.dll bin/lib*.a "$install_root/lib/"
+cp -r include/. "$install_root/share/ns-runtime/include/"
+cp third_party/zlib/LICENSE "$install_root/share/licenses/zlib/LICENSE"
+
+cp src/ns_fmt.c src/ns_type.c src/ns_profile.c src/ns_profile_live.c src/ns_os.c \
+   src/ns_token.c src/ns_ast.c src/ns_ast_stmt.c src/ns_ast_expr.c src/ns_ast_print.c \
+   src/ns_vm_parse.c src/ns_vm_eval.c src/ns_task.c src/ns_vm_lib.c src/ns_embedded_ffi.c \
+   src/ns_vm_print.c src/ns_shader.c src/ns_wgsl.c src/ns_native_rt.c src/ns_cpu.c src/ns_patch.c \
+   "$install_root/share/ns-runtime/src/"
+
+cp lib/std.ns lib/nn.ns lib/trace.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns \
+   lib/os.ns lib/gpu.ns lib/io.ns lib/net.ns lib/secure.ns lib/compress.ns lib/storage.ns \
+   lib/audio.ns lib/camera.ns lib/sono.ns lib/json.ns lib/archive.ns \
+   "$install_root/share/ns-runtime/ref/"
+
+cp lib/src/io.c lib/src/io.image.win.c lib/src/secure.c lib/src/net.c lib/src/os.c lib/src/os.win.c \
+   lib/src/view.c lib/src/view.win.c lib/src/gpu.c lib/src/gpu.dx12.c lib/src/ui.c \
+   lib/src/storage.db.c lib/src/storage.cache.c lib/src/storage.json.c lib/src/compress.c \
+   lib/src/audio.stub.c lib/src/desktop.stub.c lib/src/sono.c lib/src/term.win.c \
+   "$install_root/share/ns-runtime/feature/src/"
+
+cp lib/include/io.internal.h lib/include/secure.h lib/include/net.h lib/include/os.h \
+   lib/include/view.h lib/include/gpu.h lib/include/gpu_const.h lib/include/storage.h \
+   lib/include/storage.internal.h lib/include/compress.h lib/include/audio.h \
+   lib/include/camera.h lib/include/sono.h \
+   "$install_root/share/ns-runtime/feature/include/"
+
+echo "[MSVC] done -> $install_root"

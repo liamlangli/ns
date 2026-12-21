@@ -19,6 +19,7 @@ build
 
 # downloaded third-party sources
 third_party/zlib/
+third_party/sqlite/
 
 # Claude Code session data
 .claude/

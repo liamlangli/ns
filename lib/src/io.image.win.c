@@ -2,8 +2,17 @@
 #define WIN32_LEAN_AND_MEAN
 #include "io.internal.h"
 
+#include <initguid.h>
 #include <windows.h>
 #include <wincodec.h>
+
+#ifdef _MSC_VER
+// Windows SDK wincodec.h declares IID_IWICImagingFactory extern; define it locally
+// so static linking does not require redistributing uuid.lib.
+const GUID IID_IWICImagingFactory = {
+    0xec5ec8a9, 0xc395, 0x4314, {0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70}
+};
+#endif
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>

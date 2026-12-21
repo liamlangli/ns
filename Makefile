@@ -178,6 +178,7 @@ NS_LIB_SRCS = src/ns_fmt.c \
 	src/ns_pe.c \
 	src/ns_pe_link.c \
 	src/ns_coff.c \
+	src/ns_win_ffi.c \
 	src/ns_vm_parse.c \
 	src/ns_vm_eval.c \
 	src/ns_task.c \

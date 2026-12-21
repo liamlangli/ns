@@ -4,8 +4,10 @@
 #include "ns_profile.h"
 
 #ifndef NS_XCLIB
-#include <dlfcn.h>
-#ifndef NS_DARWIN
+#include "ns_dl.h"
+#ifdef _WIN32
+    #include "ns_win_ffi.h"
+#elif !defined(NS_DARWIN)
     #include <ffi.h>
 #else
     #include <ffi/ffi.h>
@@ -24,6 +26,7 @@
 #define NS_MAX_FFI_ARGS 32
 #define NS_MAX_FFI_STACK 256
 
+#ifndef _WIN32
 typedef struct ffi_ctx {
     ffi_type type_refs[NS_MAX_FFI_ARGS];
     ffi_type *types[NS_MAX_FFI_ARGS];
@@ -46,7 +49,8 @@ typedef struct ns_ffi_signature {
 
 // A blocking FFI call may hand the VM lock to another task, which can enter
 // FFI on a different worker thread. Keep argument staging private per thread.
-static _Thread_local ffi_ctx _ffi_ctx = {0};
+static ns_thread_local ffi_ctx _ffi_ctx = {0};
+#endif // !_WIN32
 #endif // NS_XCLIB
 
 ns_return_bool ns_vm_call_std(ns_vm *vm) {
@@ -278,13 +282,13 @@ ns_lib* ns_lib_import(ns_vm *vm, ns_str lib_name) {
             : ns_path_join(home, ns_str_cstr(NS_LIB_PATH));
 #endif // NS_DEBUG
         ns_str lib_link_path = ns_path_join(lib_path, ns_str_concat(lib_name, ns_lib_ext));
-        dlerror();
-        void* lib_ptr = dlopen(lib_link_path.data, RTLD_LAZY | RTLD_GLOBAL);
+        ns_dl_clear_error();
+        void* lib_ptr = ns_dl_open(lib_link_path.data);
         if (lib_ptr == ns_null && vm->lib_fallback_path.data) {
             lib_link_path = ns_path_join(vm->lib_fallback_path,
                                          ns_str_concat(lib_name, ns_lib_ext));
-            dlerror();
-            lib_ptr = dlopen(lib_link_path.data, RTLD_LAZY | RTLD_GLOBAL);
+            ns_dl_clear_error();
+            lib_ptr = ns_dl_open(lib_link_path.data);
         }
         vm->libs[lib_index].path = lib_link_path;
         vm->libs[lib_index].lib = lib_ptr;
@@ -299,6 +303,148 @@ ns_lib* ns_lib_import(ns_vm *vm, ns_str lib_name) {
 }
 
 #ifndef NS_XCLIB
+#ifdef _WIN32
+ns_return_bool ns_vm_call_ffi(ns_vm *vm) {
+    ns_call *call = ns_array_last(vm->call_stack);
+    ns_symbol *fn = call->callee;
+    if (call->arg_count > NS_MAX_FFI_ARGS) {
+        return ns_return_error(bool, ns_code_loc_nil, NS_ERR_EVAL, "too many args.");
+    }
+
+    u64 arg_slots[NS_MAX_FFI_ARGS];
+    memset(arg_slots, 0, sizeof(arg_slots));
+    i8 struct_stack[NS_MAX_FFI_STACK];
+    u64 stack_offset = 0;
+
+    ns_scope_enter(vm);
+    for (i32 i = 0; i < call->arg_count; i++) {
+        ns_value v = vm->symbol_stack[call->arg_offset + i].val;
+        if (ns_type_is_ref(v.t)) {
+            void *p = ns_type_in_stack(v.t) ? (void *)((i8 *)vm->stack + v.o) : (void *)v.o;
+            arg_slots[i] = (u64)(uintptr_t)p;
+            continue;
+        }
+        if (ns_type_is_const(v.t)) {
+            i32 size = ns_type_size(vm, v.t);
+            u64 offset = ns_eval_alloc(vm, size);
+            ns_value dst = (ns_value){.t = ns_type_set_stack(v.t, true), .o = offset};
+            ns_return_value ret_v = ns_eval_copy(vm, dst, v, size);
+            if (ns_return_is_error(ret_v)) return ns_return_error(bool, ns_code_loc_nil, NS_ERR_EVAL, "failed to copy arg.");
+            v = ret_v.r;
+        }
+        if (ns_type_is_array(v.t) || v.t.type == NS_TYPE_ARRAY) {
+            arg_slots[i] = (u64)(uintptr_t)ns_eval_array_raw(vm, v);
+            continue;
+        }
+        if (v.t.type == NS_TYPE_STRING) {
+            ns_str s = ns_eval_str(vm, v);
+            arg_slots[i] = (u64)(uintptr_t)s.data;
+            continue;
+        }
+        if (v.t.type == NS_TYPE_STRUCT) {
+            u64 size = (u64)ns_type_size(vm, v.t);
+            u64 start = (stack_offset + 7) & ~7;
+            u64 end = start + size;
+            if (end > NS_MAX_FFI_STACK) {
+                return ns_return_error(bool, ns_code_loc_nil, NS_ERR_EVAL, "ffi stack overflow.");
+            }
+            i8 *dst = struct_stack + start;
+            const void *src = ns_type_in_stack(v.t) ? (const void *)((i8 *)vm->stack + v.o) : (const void *)v.o;
+            memcpy(dst, src, size);
+            stack_offset = end;
+            arg_slots[i] = (u64)(uintptr_t)dst;
+            continue;
+        }
+        u64 size = (u64)ns_type_size(vm, v.t);
+        if (size > 8) size = 8;
+        const void *src = ns_type_in_stack(v.t) ? (const void *)((i8 *)vm->stack + v.o) : (const void *)v.o;
+        memcpy(&arg_slots[i], src, size);
+    }
+    ns_scope_exit(vm);
+
+    ns_type t = fn->fn.ret;
+    i32 size = ns_type_size(vm, t);
+    i32 alloc_size = size < (i32)sizeof(u64) ? (i32)sizeof(u64) : size;
+    ns_value v = {.t = ns_type_set_stack(t, true), .o = ns_eval_alloc(vm, alloc_size)};
+    f64 ffi_start_ms = ns_profile.enabled ? ns_profile_now_ms() : 0.0;
+    void *fn_ptr = fn->fn.fn_ptr;
+    ns_str fn_name = fn->name;
+    ns_str fn_lib = fn->lib;
+    ns_bool blocking_os_sync = ns_str_equals_STR(fn->lib, "os") &&
+        (ns_str_equals_STR(fn->name, "os_lock_acquire") ||
+         ns_str_equals_STR(fn->name, "os_semaphore_wait"));
+    ns_bool blocking_net = ns_str_equals_STR(fn->lib, "net") &&
+        (ns_str_equals_STR(fn->name, "net_tcp_accept") ||
+         ns_str_equals_STR(fn->name, "net_tcp_connect") ||
+         ns_str_equals_STR(fn->name, "net_recv") ||
+         ns_str_equals_STR(fn->name, "net_udp_recv") ||
+         ns_str_equals_STR(fn->name, "net_send") ||
+         ns_str_equals_STR(fn->name, "net_send_str") ||
+         ns_str_equals_STR(fn->name, "net_send_buf") ||
+         ns_str_equals_STR(fn->name, "net_udp_reply") ||
+         ns_str_equals_STR(fn->name, "net_udp_reply_bytes") ||
+         ns_str_equals_STR(fn->name, "net_udp_send") ||
+         ns_str_equals_STR(fn->name, "net_udp_send_bytes") ||
+         ns_str_equals_STR(fn->name, "net_send_file"));
+    void *ffi_owner = (blocking_os_sync || blocking_net) ? ns_task_ffi_leave(vm) : ns_null;
+    u64 rax = 0, xmm0 = 0;
+    ns_bool ok = ns_win_ffi_call(fn_ptr, arg_slots, call->arg_count, &rax, &xmm0);
+    ns_task_ffi_reenter(vm, ffi_owner);
+    if (!ok) return ns_return_error(bool, ns_code_loc_nil, NS_ERR_EVAL, "failed to invoke Win64 ffi call.");
+    call = ns_array_last(vm->call_stack);
+    if (ns_profile.enabled) ns_profile_record_ffi(fn_name, fn_lib, ffi_start_ms, ns_profile_now_ms() - ffi_start_ms);
+
+    ns_type ret_u = ns_enum_underlying_type(vm, t);
+    u64 ret_bits = (ret_u.type == NS_TYPE_F32 || ret_u.type == NS_TYPE_F64) && !ns_type_is_ref(t) && !ns_type_is_array(t)
+        ? xmm0 : rax;
+    memcpy(&vm->stack[v.o], &ret_bits, sizeof(u64));
+
+    if (ns_type_is_ref(t)) {
+        call->ret.t = ns_type_set_stack(t, false);
+        call->ret.o = ret_bits;
+    } else if (ns_type_is(t, NS_TYPE_STRING)) {
+        const char *s = (const char *)(uintptr_t)ret_bits;
+        call->ret.t = ns_type_str;
+        call->ret.o = ns_vm_push_string(vm, s ? ns_str_cstr((char *)s) : ns_str_null);
+    } else if (ns_type_is(t, NS_TYPE_STRUCT) && !ns_type_is_array(t)) {
+        const void *src = (const void *)(uintptr_t)ret_bits;
+        if (src && size > 0) memcpy(&vm->stack[v.o], src, (szt)size);
+        if (size > 0) ns_eval_copy(vm, call->ret, v, size);
+    } else {
+        if (size > 0) ns_eval_copy(vm, call->ret, v, size);
+    }
+    return ns_return_ok(bool, true);
+}
+
+typedef struct ns_callback_bridge {
+    ns_vm *vm;
+    ns_ast_ctx *ctx;
+    ns_value closure;
+    void *cap_base;
+} ns_callback_bridge;
+
+static void ns_callback_bridge_win_handler(void *user, void *arg) {
+    ns_callback_bridge *b = (ns_callback_bridge *)user;
+    ns_eval_invoke_callback(b->vm, b->ctx, b->closure, b->cap_base, arg);
+}
+
+void *ns_callback_bridge_create(ns_vm *vm, ns_ast_ctx *ctx, ns_value closure) {
+    ns_callback_bridge *b = (ns_callback_bridge *)ns_malloc(sizeof(ns_callback_bridge));
+    b->vm = vm;
+    b->ctx = ctx;
+    b->closure = closure;
+    b->cap_base = ns_null;
+    ns_symbol *sym = &vm->symbols[ns_type_index(closure.t)];
+    if (sym->type == NS_SYMBOL_BLOCK) {
+        u64 stride = sym->bc.st.stride;
+        if (stride > 0) {
+            b->cap_base = ns_malloc(stride);
+            memcpy(b->cap_base, &vm->stack[closure.o], stride);
+        }
+    }
+    return ns_win_ffi_callback_alloc(ns_callback_bridge_win_handler, b);
+}
+#else
 ffi_type ns_ffi_map_type(ns_vm *vm, ns_type t) {
     t = ns_enum_underlying_type(vm, t);
     if (ns_type_is_array(t)) return ffi_type_pointer;
@@ -598,6 +744,7 @@ void *ns_callback_bridge_create(ns_vm *vm, ns_ast_ctx *ctx, ns_value closure) {
     if (ffi_prep_closure_loc(b->closure_obj, &b->cif, ns_callback_bridge_handler, b, code) != FFI_OK) return ns_null;
     return code;
 }
+#endif // _WIN32
 #else
 // Embedded Apple apps cannot use libffi closures or load dylibs at runtime.
 // Native modules are linked into the app and called by a generated typed
@@ -690,12 +837,12 @@ ns_return_bool ns_vm_call_ref(ns_vm *vm) {
     }
 
     ns_str fn_name = ns_str_slice(fn->name, 0, fn->name.len);
-    const char *load_err = lib->lib ? ns_null : dlerror();
-    dlerror();
-    void *fn_ptr = dlsym(lib->lib, fn_name.data);
+    const char *load_err = lib->lib ? ns_null : ns_dl_error();
+    ns_dl_clear_error();
+    void *fn_ptr = lib->lib ? ns_dl_sym(lib->lib, fn_name.data) : ns_null;
     if (!fn_ptr) {
         static char msg[1024];
-        const char *err = dlerror();
+        const char *err = ns_dl_error();
         if (lib->lib) {
             snprintf(msg, sizeof(msg), "ref fn not found: %.*s.%.*s%s%s",
                      fn->lib.len, fn->lib.data,

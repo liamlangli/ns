@@ -1,6 +1,9 @@
 #if !defined(_WIN32) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
+#ifndef _USE_MATH_DEFINES
+#define _USE_MATH_DEFINES
+#endif
 
 #include "gpu.h"
 #include "ns_type.h"
@@ -3921,8 +3924,8 @@ i32 ui_surface_height(ui_renderer *r) {
 // stays valid for the next UI_RESULT_RING - 1 calls on the same thread.
 #define UI_RESULT_RING 16
 static ui_rect *ui_result_rect(void) {
-    static _Thread_local ui_rect ring[UI_RESULT_RING];
-    static _Thread_local u32 next;
+    static ns_thread_local ui_rect ring[UI_RESULT_RING];
+    static ns_thread_local u32 next;
     return &ring[next++ % UI_RESULT_RING];
 }
 
@@ -3947,8 +3950,8 @@ ui_rect *ui_surface_rect(ui_renderer *r) {
 // Insets currently applied: the device values, an application override, or
 // zeroes while the safe area is switched off.
 ui_insets *ui_safe_area(ui_renderer *r) {
-    static _Thread_local ui_insets ring[UI_RESULT_RING];
-    static _Thread_local u32 next;
+    static ns_thread_local ui_insets ring[UI_RESULT_RING];
+    static ns_thread_local u32 next;
     ui_insets *out = &ring[next++ % UI_RESULT_RING];
     if (!r) {
         *out = (ui_insets){0.0, 0.0, 0.0, 0.0};

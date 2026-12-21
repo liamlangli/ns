@@ -267,7 +267,8 @@ i32 ns_json_parse_value(ns_json_ctx *ctx) {
         return ns_json_make_null();
     case '-':
     case '.':
-    case '0' ... '9':
+    case '0': case '1': case '2': case '3': case '4':
+    case '5': case '6': case '7': case '8': case '9':
         return ns_json_parse_number(ctx);
     default:
         ns_error("ns_json", "invalid json value\n");

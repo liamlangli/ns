@@ -434,8 +434,8 @@ os_date *os_date_now(void) {
     os_localtime(seconds, &local);
 
     // Per-thread ring, not an allocation nobody frees; see ui_result_rect.
-    static _Thread_local os_date ring[16];
-    static _Thread_local u32 next;
+    static ns_thread_local os_date ring[16];
+    static ns_thread_local u32 next;
     os_date *date = &ring[next++ % 16];
     date->year = local.tm_year + 1900;
     date->month = local.tm_mon + 1;
@@ -488,7 +488,7 @@ ns_bool os_motion_attitude(f64 *values) {
 }
 #endif
 
-static _Thread_local char *os_read_buffer = NULL;
+static ns_thread_local char *os_read_buffer = NULL;
 #ifndef NS_WIN
 static pthread_key_t os_read_buffer_key;
 static pthread_once_t os_read_buffer_once = PTHREAD_ONCE_INIT;
@@ -881,7 +881,7 @@ i32 os_symlink(const char *target, const char *path) {
 }
 
 const char *os_readlink(const char *path) {
-    static _Thread_local char target[OS_MAX_PATH];
+    static ns_thread_local char target[OS_MAX_PATH];
     target[0] = '\0';
     if (!path || !path[0]) return target;
 #ifdef NS_WIN
@@ -926,8 +926,8 @@ i32 os_chdir(const char *path) {
 }
 
 #define OS_RUN_OUTPUT_CAP (1024 * 1024)
-static _Thread_local char os_run_buffer[OS_RUN_OUTPUT_CAP];
-static _Thread_local i32 os_run_length = 0;
+static ns_thread_local char os_run_buffer[OS_RUN_OUTPUT_CAP];
+static ns_thread_local i32 os_run_length = 0;
 
 static void os_run_reset(void) {
     os_run_length = 0;
@@ -1824,7 +1824,7 @@ typedef struct os_pty_slot {
 static os_pty_slot os_ptys[OS_PTY_SLOTS] = {
     { -1, 0, 0 }, { -1, 0, 0 }, { -1, 0, 0 }, { -1, 0, 0 }
 };
-static _Thread_local char os_pty_text[OS_PTY_READ_MAX + 1];
+static ns_thread_local char os_pty_text[OS_PTY_READ_MAX + 1];
 
 static os_pty_slot *os_pty_at(i32 handle) {
     if (handle <= 0 || handle > OS_PTY_SLOTS) return NULL;
@@ -2033,7 +2033,7 @@ void os_pty_close(i32 handle) {
 #endif
 
 // Bounded native services used by code atlases and other local tools.
-static _Thread_local char os_hash_hex[65];
+static ns_thread_local char os_hash_hex[65];
 const char *os_text_hash(const char *text) {
     if (!text) return "";
     u8 digest[32];
@@ -2126,7 +2126,11 @@ const char *os_file_hash(const char *path) {
     FILE *file = os_fopen(path, "rb");
     if (!file) return "";
     struct stat before = {0}, after = {0};
+#ifdef NS_WIN
+    if (fstat(_fileno(file), &before) != 0) { fclose(file); return ""; }
+#else
     if (fstat(fileno(file), &before) != 0) { fclose(file); return ""; }
+#endif
     ns_sha256_core_ctx ctx;
     ns_sha256_core_init(&ctx);
     u8 data[65536], digest[32];
@@ -2153,9 +2157,9 @@ const char *os_file_hash(const char *path) {
 #include <signal.h>
 #include <sys/wait.h>
 extern char **environ;
-static _Thread_local char *os_git_output;
-static _Thread_local size_t os_git_output_len;
-static _Thread_local i32 os_git_last_status = -1;
+static ns_thread_local char *os_git_output;
+static ns_thread_local size_t os_git_output_len;
+static ns_thread_local i32 os_git_last_status = -1;
 i32 os_git_status(void) { return os_git_last_status; }
 // A thread's last Git result lives until its next call. Lens calls Git from
 // worker tasks, each on a thread of its own, so a result left in thread-local
@@ -2223,7 +2227,7 @@ static const char *os_git_capture(char *const argv[], i32 limit, int *exit_statu
 // path per line, relative to `path`. A rename or copy contributes its new path;
 // with `kinds`, each line starts with "M ", "A " or "D ", and a rename also
 // lists its old path as deleted.
-static _Thread_local char *os_git_changes_text;
+static ns_thread_local char *os_git_changes_text;
 
 // Append raw[start, end) minus the workspace prefix as one line, preceded by
 // "K " when `kind` is set. Paths outside the prefix or holding a line break
@@ -2398,7 +2402,7 @@ i32 os_git_progress(void) { return __atomic_load_n(&os_git_progress_value, __ATO
 #define OS_GIT_RUN_KEEP 65536
 // Enough for a commit that names each of its paths.
 #define OS_GIT_RUN_ARGS 8192
-static _Thread_local char *os_git_run_text;
+static ns_thread_local char *os_git_run_text;
 
 // The environment plus GIT_TERMINAL_PROMPT=0, so a missing credential fails
 // instead of waiting on a prompt nobody can see.

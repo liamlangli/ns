@@ -266,6 +266,208 @@ static u32 find_sec_raw(const u8 *pe, u32 opt_off, u16 nsec, u32 rva, u32 *out_r
     return 0;
 }
 
+static void add_coff_sym_aux_sec(buf *b, buf *strtab, const char *name, u32 val, u16 sec,
+                                 u32 len, u16 nrel, u16 assoc_sec, u8 selection) {
+    size_t n = strlen(name);
+    if (n <= 8) {
+        b_bytes(b, name, n);
+        b_zero(b, 8 - n);
+    } else {
+        if (!strtab->len) b_u32(strtab, 4);
+        b_u32(b, 0);
+        b_u32(b, (u32)strtab->len);
+        b_bytes(strtab, name, n + 1);
+    }
+    b_u32(b, val);
+    b_u16(b, sec);
+    b_u16(b, 0);
+    b_u8(b, 3); // IMAGE_SYM_CLASS_STATIC
+    b_u8(b, 1); // 1 aux record
+    // Section aux record (18 bytes)
+    b_u32(b, len);
+    b_u16(b, nrel);
+    b_u16(b, 0); // NumberOfLinenumbers
+    b_u32(b, 0); // CheckSum
+    b_u16(b, assoc_sec);
+    b_u8(b, selection);
+    b_u8(b, 0);
+    b_u16(b, 0); // HighNumber
+}
+
+static buf build_msvc_comdat_obj(u8 marker_byte) {
+    buf b = {0}, str = {0};
+    b_u32(&str, 4);
+    // Sections: 1=.drectve (LNK_INFO), 2=.text (COMDAT ANY), 3=.pdata (COMDAT ASSOC->2), 4=.text (main/caller)
+    b_u16(&b, 0x8664);
+    b_u16(&b, 4);
+    b_u32(&b, 0);
+    u32 raw_drectve = 20 + 4 * 40;
+    u32 raw_comdat = raw_drectve + 8;
+    u32 raw_pdata = raw_comdat + 4;
+    u32 rel_pdata = raw_pdata + 12;
+    u32 raw_caller = rel_pdata + 20;
+    u32 rel_caller = raw_caller + 12;
+    u32 sym_off = rel_caller + 40;
+    b_u32(&b, sym_off);
+    // Symbols: 0=.text(comdat)+aux(1), 2=.pdata+aux(3), 4=comdat_fn, 5=main_fn, 6=WinCodeFn, 7=__imp_WinCodeFn, 8=WinDataSym
+    b_u32(&b, 9);
+    b_u16(&b, 0);
+    b_u16(&b, 0);
+
+    add_coff_sec(&b, ".drectve", 8, raw_drectve, 0, 0, 0x00100200); // IMAGE_SCN_LNK_INFO
+    add_coff_sec(&b, ".text", 4, raw_comdat, 0, 0, 0x60501020);     // COMDAT code
+    add_coff_sec(&b, ".pdata", 12, raw_pdata, rel_pdata, 2, 0x40301040); // COMDAT assoc
+    add_coff_sec(&b, ".text", 12, raw_caller, rel_caller, 4, 0x60500020);
+
+    b_bytes(&b, "/DEFAULT", 8);
+    u8 ccode[4] = {marker_byte, 0x90, 0x90, 0xc3};
+    b_bytes(&b, ccode, 4);
+    // .pdata entry (12 bytes)
+    b_u32(&b, 0);
+    b_u32(&b, 4);
+    b_u32(&b, 0);
+    add_reloc(&b, 0, 4, 3); // ADDR32NB -> comdat_fn
+    add_reloc(&b, 4, 4, 3); // ADDR32NB -> comdat_fn
+    // caller: [0..3]=call comdat_fn (4), [4..5]=SECTION(comdat_fn) (10), [6..9]=REL32 WinCodeFn (4), [10..11]=call __imp_WinCodeFn
+    // Actually keep simple: [0..3]=REL32(comdat_fn), [4..5]=SECTION(comdat_fn), [6..9]=REL32(WinCodeFn), [10..11] dummy + change to 14 bytes? Just overwrite 4..7 with REL32(__imp_WinCodeFn)!
+    // Better: 12 bytes: [0..3]=REL32(comdat_fn), [4..5]=SECTION(comdat_fn), [6..9]=REL32(WinCodeFn) -> 10 bytes, [10..11] pad
+    // Wait: let's put 4 relocs on 12 bytes: [0..3]=REL32(comdat_fn), [4..7]=REL32(WinCodeFn), [8..11]=REL32(__imp_WinCodeFn)? Need room for SECTION too -> check 4th reloc!
+    // Use 4 bytes at 0..3=REL32(comdat_fn), 4..7=REL32(WinCodeFn), 8..11=REL32(__imp_WinCodeFn); wait where to test SECTION? Put it at offset 10 of a 12-byte section? Or reuse pdata offset 8!
+    // Put SECTION at pdata? No, caller is 12 bytes: offset 0..3=REL32(comdat_fn), 4..7=REL32(WinCodeFn), 8..9=SECTION(comdat_fn), 10..11=pad; wait we want __imp_WinCodeFn too.
+    // Just test __imp_WinCodeFn in second object below!
+    u8 caller_code[12] = {0};
+    b_bytes(&b, caller_code, 12);
+    add_reloc(&b, 0, 4, 4);  // REL32 -> comdat_fn
+    add_reloc(&b, 4, 6, 4);  // REL32 -> WinCodeFn
+    add_reloc(&b, 8, 4, 10); // IMAGE_REL_AMD64_SECTION -> comdat_fn
+    add_reloc(&b, 10, 0, 0); // ABSOLUTE (ignored)
+
+    assert(b.len == sym_off);
+    add_coff_sym_aux_sec(&b, &str, ".text", 0, 2, 4, 0, 0, 2);    // selection = ANY (2)
+    add_coff_sym_aux_sec(&b, &str, ".pdata", 0, 3, 12, 2, 2, 5);  // selection = ASSOCIATIVE (5) -> sec 2
+    add_coff_sym(&b, &str, "comdat_fn", 0, 2, 32, 2);
+    add_coff_sym(&b, &str, "main", 0, 4, 32, 2);
+    add_coff_sym(&b, &str, "WinCodeFn", 0, 0, 0, 2);
+    add_coff_sym(&b, &str, "__imp_WinCodeFn", 0, 0, 0, 2);
+    add_coff_sym(&b, &str, "WinDataSym", 0, 0, 0, 2);
+    b_patch32(&str, 0, (u32)str.len);
+    b_bytes(&b, str.data, str.len);
+    free(str.data);
+    return b;
+}
+
+static buf build_msvc_dup_comdat_obj(void) {
+    buf b = {0}, str = {0};
+    b_u32(&str, 4);
+    // Duplicate COMDAT ANY section + associative .pdata + a normal caller referencing discarded comdat_fn and __imp_WinCodeFn
+    b_u16(&b, 0x8664);
+    b_u16(&b, 3);
+    b_u32(&b, 0);
+    u32 raw_comdat = 20 + 3 * 40;
+    u32 raw_pdata = raw_comdat + 4;
+    u32 rel_pdata = raw_pdata + 12;
+    u32 raw_caller = rel_pdata + 10;
+    u32 rel_caller = raw_caller + 8;
+    u32 sym_off = rel_caller + 20;
+    b_u32(&b, sym_off);
+    b_u32(&b, 8);
+    b_u16(&b, 0);
+    b_u16(&b, 0);
+
+    add_coff_sec(&b, ".text", 4, raw_comdat, 0, 0, 0x60501020);          // duplicate COMDAT
+    add_coff_sec(&b, ".pdata", 12, raw_pdata, rel_pdata, 1, 0x40301040); // assoc -> 1 (must be discarded!)
+    add_coff_sec(&b, ".text", 8, raw_caller, rel_caller, 2, 0x60500020);
+
+    u8 dup_code[4] = {0xcc, 0xcc, 0xcc, 0xc3};
+    b_bytes(&b, dup_code, 4);
+    b_zero(&b, 12);
+    add_reloc(&b, 0, 4, 3);
+    b_zero(&b, 8);
+    add_reloc(&b, 0, 4, 4); // REL32 -> discarded comdat_fn (must redirect to winner!)
+    add_reloc(&b, 4, 6, 4); // REL32 -> __imp_WinCodeFn (must share IAT slot with WinCodeFn!)
+
+    assert(b.len == sym_off);
+    add_coff_sym_aux_sec(&b, &str, ".text", 0, 1, 4, 0, 0, 2);   // ANY
+    add_coff_sym_aux_sec(&b, &str, ".pdata", 0, 2, 12, 1, 1, 5); // ASSOCIATIVE -> 1
+    add_coff_sym(&b, &str, "comdat_fn", 0, 1, 32, 2);
+    add_coff_sym(&b, &str, "dup_caller", 0, 3, 32, 2);
+    add_coff_sym(&b, &str, "__imp_WinCodeFn", 0, 0, 0, 2);
+    add_coff_sym(&b, &str, "abs_sym", 7, 0xFFFF, 0, 2); // IMAGE_SYM_ABSOLUTE
+    b_patch32(&str, 0, (u32)str.len);
+    b_bytes(&b, str.data, str.len);
+    free(str.data);
+    return b;
+}
+
+static void test_msvc_comdat_and_manifest(void) {
+    buf o1 = build_msvc_comdat_obj(0x42);
+    buf o2 = build_msvc_dup_comdat_obj();
+    write_file_bytes("bin/ns_pe_link_comdat1.obj", &o1);
+    write_file_bytes("bin/ns_pe_link_comdat2.obj", &o2);
+    free(o1.data);
+    free(o2.data);
+
+    const char *manifest =
+        "#ns-win-imports-v1\n"
+        "# comment line\n"
+        "dll KERNEL32.dll\n"
+        "code WinCodeFn\n"
+        "code UnusedWinFn\n"
+        "data WinDataSym\n";
+    FILE *mf = fopen("bin/ns_pe_link_imports.txt", "wb");
+    assert(mf && fwrite(manifest, 1, strlen(manifest), mf) == strlen(manifest) && fclose(mf) == 0);
+
+    const char *inputs[] = {"bin/ns_pe_link_comdat1.obj", "bin/ns_pe_link_comdat2.obj",
+                            "bin/ns_pe_link_imports.txt", NULL};
+    ns_pe_link(inputs, "bin/ns_pe_link_comdat.exe");
+
+    FILE *f = fopen("bin/ns_pe_link_comdat.exe", "rb");
+    assert(f && fseek(f, 0, SEEK_END) == 0);
+    long sz = ftell(f);
+    assert(sz > 1024);
+    rewind(f);
+    u8 *pe = malloc((size_t)sz);
+    assert(pe && fread(pe, 1, (size_t)sz, f) == (size_t)sz);
+    fclose(f);
+
+    u32 pe_off = r32(pe + 60);
+    u16 nsec = r16(pe + pe_off + 6);
+    u32 opt_off = pe_off + 24;
+
+    // Associative .pdata for discarded duplicate COMDAT must NOT be emitted: exactly 1 entry (12 bytes).
+    u32 pd_sz = r32(pe + opt_off + 112 + 3 * 8 + 4);
+    assert(pd_sz == 12);
+
+    // Import table: exactly 1 DLL descriptor + 1 null terminator = 40 bytes,
+    // and IAT has exactly 1 entry (WinCodeFn shared with __imp_WinCodeFn) + 1 null = 16 bytes.
+    // UnusedWinFn and WinDataSym must NOT appear.
+    u32 imp_rva = r32(pe + opt_off + 112 + 1 * 8);
+    u32 imp_sz = r32(pe + opt_off + 112 + 1 * 8 + 4);
+    u32 iat_sz = r32(pe + opt_off + 112 + 12 * 8 + 4);
+    assert(imp_rva && imp_sz == 40);
+    assert(iat_sz == 16);
+
+    // Verify IMAGE_REL_AMD64_SECTION resolved to section 1 (.text), and comdat_fn winner (0x42) survived.
+    const u8 *sh = pe + opt_off + 240;
+    u32 text_raw = r32(sh + 0 * 40 + 20);
+    // Piece order in .text (alphabetical, then input order; flags 0x60500020 = 16-byte align):
+    // comdat1 sec2 (.text, 4 bytes: 0x42 90 90 c3) -> offset 0
+    // comdat1 sec4 (.text, 12 bytes) -> offset 16 (reloc at +8 is SECTION)
+    // comdat2 sec3 (.text, 8 bytes) -> offset 32 (reloc at +0 is REL32 -> winner comdat_fn at 0)
+    assert(pe[text_raw] == 0x42);
+    assert(r16(pe + text_raw + 16 + 8) == 1);
+    assert(r32(pe + text_raw + 32 + 0) == (u32)(-(i32)(32 + 4)));
+
+    // Ensure duplicate COMDAT byte 0xcc was discarded (check entire .text isn't containing 4-byte 0xcccccccc).
+    assert(nsec == 10);
+    u32 text_vsz = r32(sh + 0 * 40 + 8);
+    for (u32 i = 0; i + 3 < text_vsz; ++i) {
+        assert(!(pe[text_raw + i] == 0xcc && pe[text_raw + i + 1] == 0xcc && pe[text_raw + i + 2] == 0xcc));
+    }
+
+    free(pe);
+}
+
 int main(void) {
     // 1. Program object via ns_coff_write().
     ns_amd64_module_bin m = {0};
@@ -431,6 +633,7 @@ int main(void) {
     assert(waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) != 0);
 #endif
 
+    test_msvc_comdat_and_manifest();
     printf("PASS: ns_pe_link_test\n");
     return 0;
 }

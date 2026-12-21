@@ -18,7 +18,10 @@
 #ifdef NS_GPU_DX12
 
 #define COBJMACROS
+#ifndef _MSC_VER
 #define WIDL_C_INLINE_WRAPPERS
+#endif
+#include <initguid.h>
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -276,13 +279,23 @@ static void dx12_resource_set_name(ID3D12Resource *resource, const char *name) {
 }
 
 static D3D12_CPU_DESCRIPTOR_HANDLE dx12_cpu_handle(ID3D12DescriptorHeap *heap, UINT inc, u32 index) {
+#ifdef _MSC_VER
+    D3D12_CPU_DESCRIPTOR_HANDLE h;
+    ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(heap, &h);
+#else
     D3D12_CPU_DESCRIPTOR_HANDLE h = ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(heap);
+#endif
     h.ptr += (SIZE_T)index * (SIZE_T)inc;
     return h;
 }
 
 static D3D12_GPU_DESCRIPTOR_HANDLE dx12_gpu_handle(ID3D12DescriptorHeap *heap, UINT inc, u32 index) {
+#ifdef _MSC_VER
+    D3D12_GPU_DESCRIPTOR_HANDLE h;
+    ID3D12DescriptorHeap_GetGPUDescriptorHandleForHeapStart(heap, &h);
+#else
     D3D12_GPU_DESCRIPTOR_HANDLE h = ID3D12DescriptorHeap_GetGPUDescriptorHandleForHeapStart(heap);
+#endif
     h.ptr += (UINT64)index * (UINT64)inc;
     return h;
 }

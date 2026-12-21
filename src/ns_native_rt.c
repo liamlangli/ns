@@ -13,7 +13,14 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#ifdef _MSC_VER
+#include <intrin.h>
+#define ns_rt_tls __declspec(thread)
 #else
+#define ns_rt_tls __thread
+#endif
+#else
+#define ns_rt_tls __thread
 #include <pthread.h>
 #include <sys/mman.h>
 #include <time.h>
@@ -240,17 +247,17 @@ static void ns_rt_owned_trim(uint32_t top) {
 // A leave that does not match the innermost mark poisons the stack, and a
 // poisoned thread pins everything as it did before.
 #define NS_RT_SCOPE_DEPTH_MAX 4096
-static __thread uint32_t ns_rt_scope_marks[NS_RT_SCOPE_DEPTH_MAX];
-static __thread int32_t ns_rt_scope_depth = 0;
-static __thread int ns_rt_scope_poisoned = 0;
+static ns_rt_tls uint32_t ns_rt_scope_marks[NS_RT_SCOPE_DEPTH_MAX];
+static ns_rt_tls int32_t ns_rt_scope_depth = 0;
+static ns_rt_tls int ns_rt_scope_poisoned = 0;
 
 // A release another thread's live run blocked. The scope at that depth has
 // ended and returned nothing in its region, so once that thread is done the
 // region is garbage; the next scope at the same depth that releases retries
 // it. Any allocation by the code around those scopes - which may be holding
 // on to it - drops the retry instead.
-static __thread uint32_t ns_rt_deferred_mark = 0;
-static __thread int32_t ns_rt_deferred_depth = 0;
+static ns_rt_tls uint32_t ns_rt_deferred_mark = 0;
+static ns_rt_tls int32_t ns_rt_deferred_depth = 0;
 
 // How far the heap has ever been used. Committing a page zeroes it, so an
 // allocation that has never been handed out is already blank; one that comes
@@ -1868,7 +1875,7 @@ typedef struct ns_rt_task {
 #define ns_rt_task_signal(t) pthread_cond_broadcast(&(t)->cv)
 #endif
 
-static __thread ns_rt_task *ns_rt_task_self = NULL;
+static ns_rt_tls ns_rt_task *ns_rt_task_self = NULL;
 static void ns_rt_task_put(ns_rt_task *t);
 
 static int64_t ns_rt_task_invoke(ns_rt_task *t) {
@@ -2589,7 +2596,9 @@ static void ns_debug_native_write(FILE *out, void *context) {
 #endif
 }
 
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
 void ns_rt_debug_location(int64_t location, const uint64_t *registers, const uint64_t *stack, int64_t stack_bytes) {
@@ -2600,8 +2609,12 @@ void ns_rt_debug_location(int64_t location, const uint64_t *registers, const uin
     if (!colon) return;
     char listing[2048] = "";
     ns_debug_native_snapshot snapshot = {registers, stack, stack_bytes, NULL};
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)
+#if defined(_MSC_VER)
+    const unsigned char *pc = (const unsigned char *)_ReturnAddress();
+#else
     const unsigned char *pc = __builtin_extract_return_addr(__builtin_return_address(0));
+#endif
     // Skip the register-restore sequence, so PC denotes the program operation
     // following the safepoint, not the debugger instrumentation itself.
 #if defined(__aarch64__)
