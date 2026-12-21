@@ -384,19 +384,62 @@ fn mcpu_has_clash(a: f64, b: f64, thresh: f64) bool {
     return ((a > 0.5d) != (b > 0.5d)) && u_abs_f64(a - b) >= thresh
 }
 
-fn mcpu_pair_artifact(raw: [f32], p0: i32, p1: i32, thresh: f64) bool {
+fn mcpu_same_sign_false_cross(r: f64, g: f64, b: f64, nr: f64, ng: f64, nb: f64, inside: bool) bool {
+    let t0 = 2.0d
+    let t1 = 2.0d
+    let cnt = 0
+    if (r - 0.5d) * (nr - 0.5d) < 0.0d && u_abs_f64(nr - r) > 0.0001d {
+        t0 = (0.5d - r) / (nr - r)
+        cnt += 1
+    }
+    if (g - 0.5d) * (ng - 0.5d) < 0.0d && u_abs_f64(ng - g) > 0.0001d {
+        let t = (0.5d - g) / (ng - g)
+        if t < t0 {
+            t1 = t0
+            t0 = t
+        } else if t < t1 {
+            t1 = t
+        }
+        cnt += 1
+    }
+    if (b - 0.5d) * (nb - 0.5d) < 0.0d && u_abs_f64(nb - b) > 0.0001d {
+        let t = (0.5d - b) / (nb - b)
+        if t < t0 {
+            t1 = t0
+            t0 = t
+        } else if t < t1 {
+            t1 = t
+        }
+        cnt += 1
+    }
+    if cnt < 2 { return false }
+    let tm = 0.5d * (t0 + t1)
+    let mr = r + tm * (nr - r)
+    let mg = g + tm * (ng - g)
+    let mb = b + tm * (nb - b)
+    return (mcpu_median3(mr, mg, mb) > 0.5d) != inside
+}
+
+fn mcpu_pair_artifact(raw: [f32], p0: i32, p1: i32, thresh: f64, is_diag: bool) bool {
     let r = raw[p0] as f64
     let g = raw[p0 + 1] as f64
     let b = raw[p0 + 2] as f64
     let nr = raw[p1] as f64
     let ng = raw[p1 + 1] as f64
     let nb = raw[p1 + 2] as f64
-    if (mcpu_median3(r, g, b) > 0.5d) == (mcpu_median3(nr, ng, nb) > 0.5d) { return false }
     let cnt = 0
     if mcpu_has_clash(r, nr, thresh) { cnt += 1 }
     if mcpu_has_clash(g, ng, thresh) { cnt += 1 }
     if mcpu_has_clash(b, nb, thresh) { cnt += 1 }
-    return cnt >= 2
+    if cnt >= 2 { return true }
+    if !is_diag {
+        let in_a = mcpu_median3(r, g, b) > 0.5d
+        let in_b = mcpu_median3(nr, ng, nb) > 0.5d
+        if in_a == in_b && mcpu_same_sign_false_cross(r, g, b, nr, ng, nb, in_a) {
+            return true
+        }
+    }
+    return false
 }
 
 fn mcpu_to_byte(v: f64) u8 {
@@ -514,7 +557,9 @@ fn mcpu_eval_glyph(edges: [f32], edge_start: i32, edge_count: i32, w: i32, h: i3
             }
         }
     }
-    let thresh = 1.1111111d / u_max_f64(px_range, 0.0001d)
+    let inv_r = 1.0d / u_max_f64(px_range, 0.0001d)
+    let thresh = 1.1111111d * inv_r
+    let thresh_d = 1.5713484d * inv_r
     for ly in 0 to h {
         for lx in 0 to w {
             let pid = ly * w + lx
@@ -525,10 +570,14 @@ fn mcpu_eval_glyph(edges: [f32], edge_start: i32, edge_count: i32, w: i32, h: i3
             let av = raw[ob + 3] as f64
             if (field_mode == FIELD_MSDF || field_mode == FIELD_MTSDF) && err_corr {
                 let clash = false
-                if lx > 0 && mcpu_pair_artifact(raw, ob, ob - 4, thresh) { clash = true }
-                if !clash && lx + 1 < w && mcpu_pair_artifact(raw, ob, ob + 4, thresh) { clash = true }
-                if !clash && ly > 0 && mcpu_pair_artifact(raw, ob, ob - w * 4, thresh) { clash = true }
-                if !clash && ly + 1 < h && mcpu_pair_artifact(raw, ob, ob + w * 4, thresh) { clash = true }
+                if lx > 0 && mcpu_pair_artifact(raw, ob, ob - 4, thresh, false) { clash = true }
+                if !clash && lx + 1 < w && mcpu_pair_artifact(raw, ob, ob + 4, thresh, false) { clash = true }
+                if !clash && ly > 0 && mcpu_pair_artifact(raw, ob, ob - w * 4, thresh, false) { clash = true }
+                if !clash && ly + 1 < h && mcpu_pair_artifact(raw, ob, ob + w * 4, thresh, false) { clash = true }
+                if !clash && lx > 0 && ly > 0 && mcpu_pair_artifact(raw, ob, ob - w * 4 - 4, thresh_d, true) { clash = true }
+                if !clash && lx + 1 < w && ly > 0 && mcpu_pair_artifact(raw, ob, ob - w * 4 + 4, thresh_d, true) { clash = true }
+                if !clash && lx > 0 && ly + 1 < h && mcpu_pair_artifact(raw, ob, ob + w * 4 - 4, thresh_d, true) { clash = true }
+                if !clash && lx + 1 < w && ly + 1 < h && mcpu_pair_artifact(raw, ob, ob + w * 4 + 4, thresh_d, true) { clash = true }
                 if clash {
                     let med = mcpu_median3(rv, gv, bv)
                     rv = med

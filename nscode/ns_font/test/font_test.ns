@@ -226,6 +226,36 @@ fn test_packer_and_outputs() {
     assert s.len > 80
 }
 
+fn ft_ortho_false_cross_count(rgba: [u8], w: i32, h: i32) i32 {
+    let bad = 0
+    for y in 0 to h {
+        for x in 0 to w {
+            let p0 = (y * w + x) * 4
+            let r0 = (rgba[p0] as f64) / 255.0d
+            let g0 = (rgba[p0 + 1] as f64) / 255.0d
+            let b0 = (rgba[p0 + 2] as f64) / 255.0d
+            let in0 = mcpu_median3(r0, g0, b0) > 0.5d
+            if x + 1 < w {
+                let p1 = p0 + 4
+                let r1 = (rgba[p1] as f64) / 255.0d
+                let g1 = (rgba[p1 + 1] as f64) / 255.0d
+                let b1 = (rgba[p1 + 2] as f64) / 255.0d
+                let in1 = mcpu_median3(r1, g1, b1) > 0.5d
+                if in0 == in1 && mcpu_same_sign_false_cross(r0, g0, b0, r1, g1, b1, in0) { bad += 1 }
+            }
+            if y + 1 < h {
+                let p1 = p0 + w * 4
+                let r1 = (rgba[p1] as f64) / 255.0d
+                let g1 = (rgba[p1 + 1] as f64) / 255.0d
+                let b1 = (rgba[p1 + 2] as f64) / 255.0d
+                let in1 = mcpu_median3(r1, g1, b1) > 0.5d
+                if in0 == in1 && mcpu_same_sign_false_cross(r0, g0, b0, r1, g1, b1, in0) { bad += 1 }
+            }
+        }
+    }
+    return bad
+}
+
 fn test_cff_otf_google_sans_code() {
     let font = sfnt_load_file(ft_find_fixture("test/fixtures/GoogleSansCode-Regular.otf"))
     assert font.ok
@@ -241,17 +271,29 @@ fn test_cff_otf_google_sans_code() {
         assert gid > 0
         assert sfnt_advance_width(font, gid) == 1200
     }
-    let gid_q = sfnt_char_to_glyph(font, 81)
-    let p_q = cff_get_path(font, cff, gid_q, 42.0d)
-    let bb = path_get_bbox(p_q)
-    let w = (u_js_round(bb.x2 - bb.x1) as i32) + 4
-    let h = (u_js_round(bb.y2 - bb.y1) as i32) + 4
-    let x_tr = u_js_round(-bb.x1) + 2.0d
-    let y_tr = u_js_round(-bb.y1) + 2.0d
-    let gpu = ft_eval_single(path_round3(path_filter_contours(p_q, 0.0d)), w, h, x_tr, y_tr, 4.0d, FIELD_MSDF, true)
-    let cpu = ft_eval_single(path_round3(path_filter_contours(p_q, 0.0d)), w, h, x_tr, y_tr, 4.0d, FIELD_MSDF, false)
-    for i in 0 to (w * h * 4) {
-        assert ft_abs_i32((gpu[i] as i32) - (cpu[i] as i32)) <= 1
+    let test_cps = [i32](5)
+    test_cps[0] = 81
+    test_cps[1] = 116
+    test_cps[2] = 121
+    test_cps[3] = 101
+    test_cps[4] = 48
+    for ti in 0 to 5 {
+        let gid = sfnt_char_to_glyph(font, test_cps[ti])
+        let p = cff_get_path(font, cff, gid, 42.0d)
+        let bb = path_get_bbox(p)
+        let w = (u_js_round(bb.x2 - bb.x1) as i32) + 4
+        let h = (u_js_round(bb.y2 - bb.y1) as i32) + 4
+        let x_tr = u_js_round(-bb.x1) + 2.0d
+        let y_tr = u_js_round(-bb.y1) + 2.0d
+        let clean = path_round3(path_filter_contours(p, 0.0d))
+        let gpu = ft_eval_single(clean, w, h, x_tr, y_tr, 4.0d, FIELD_MSDF, true)
+        let cpu = ft_eval_single(clean, w, h, x_tr, y_tr, 4.0d, FIELD_MSDF, false)
+        for i in 0 to (w * h * 4) {
+            assert ft_abs_i32((gpu[i] as i32) - (cpu[i] as i32)) <= 1
+        }
+        if test_cps[ti] != 81 {
+            assert ft_ortho_false_cross_count(gpu, w, h) == 0
+        }
     }
     mgpu_shutdown()
 }

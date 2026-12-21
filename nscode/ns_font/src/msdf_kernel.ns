@@ -777,11 +777,43 @@ fn mk_has_clash(a: f32, b: f32, thresh: f32) bool {
     return sa && abs(a - b) >= thresh
 }
 
-fn mk_pair_artifact(r: f32, g: f32, b: f32, nr: f32, ng: f32, nb: f32, thresh: f32) bool {
-    let med = mk_median3(r, g, b)
-    let nmed = mk_median3(nr, ng, nb)
-    let med_flip = (med > 0.5) != (nmed > 0.5)
-    if !med_flip { return false }
+fn mk_same_sign_false_cross(r: f32, g: f32, b: f32, nr: f32, ng: f32, nb: f32, inside: bool) bool {
+    let t0 = 2.0
+    let t1 = 2.0
+    let cnt = 0
+    if (r - 0.5) * (nr - 0.5) < 0.0 && abs(nr - r) > 0.0001 {
+        t0 = (0.5 - r) / (nr - r)
+        cnt = cnt + 1
+    }
+    if (g - 0.5) * (ng - 0.5) < 0.0 && abs(ng - g) > 0.0001 {
+        let t = (0.5 - g) / (ng - g)
+        if t < t0 {
+            t1 = t0
+            t0 = t
+        } else if t < t1 {
+            t1 = t
+        }
+        cnt = cnt + 1
+    }
+    if (b - 0.5) * (nb - 0.5) < 0.0 && abs(nb - b) > 0.0001 {
+        let t = (0.5 - b) / (nb - b)
+        if t < t0 {
+            t1 = t0
+            t0 = t
+        } else if t < t1 {
+            t1 = t
+        }
+        cnt = cnt + 1
+    }
+    if cnt < 2 { return false }
+    let tm = 0.5 * (t0 + t1)
+    let mr = r + tm * (nr - r)
+    let mg = g + tm * (ng - g)
+    let mb = b + tm * (nb - b)
+    return (mk_median3(mr, mg, mb) > 0.5) != inside
+}
+
+fn mk_pair_artifact(r: f32, g: f32, b: f32, nr: f32, ng: f32, nb: f32, thresh: f32, is_diag: bool) bool {
     let r_clash = mk_has_clash(r, nr, thresh)
     let g_clash = mk_has_clash(g, ng, thresh)
     let b_clash = mk_has_clash(b, nb, thresh)
@@ -789,7 +821,20 @@ fn mk_pair_artifact(r: f32, g: f32, b: f32, nr: f32, ng: f32, nb: f32, thresh: f
     if r_clash { cnt = cnt + 1 }
     if g_clash { cnt = cnt + 1 }
     if b_clash { cnt = cnt + 1 }
-    return cnt >= 2
+    if cnt >= 2 { return true }
+    if !is_diag {
+        let in_a = mk_median3(r, g, b) > 0.5
+        let in_b = mk_median3(nr, ng, nb) > 0.5
+        if in_a == in_b && mk_same_sign_false_cross(r, g, b, nr, ng, nb, in_a) {
+            return true
+        }
+    }
+    return false
+}
+
+fn mk_check_neighbor(r: f32, g: f32, b: f32, npid: i32, thresh: f32, is_diag: bool) bool {
+    let nb = npid * 4
+    return mk_pair_artifact(r, g, b, shader_buffer_f32(1, nb), shader_buffer_f32(1, nb + 1), shader_buffer_f32(1, nb + 2), thresh, is_diag)
 }
 
 fn mk_to_byte(v: f32) i32 {
@@ -824,24 +869,18 @@ fn cs_msdf_correct() void {
             let local = pid - pbase
             let lx = local % gw
             let ly = local / gw
-            let thresh = 1.1111111 / max(px_range, 0.0001)
+            let inv_r = 1.0 / max(px_range, 0.0001)
+            let thresh = 1.1111111 * inv_r
+            let thresh_d = 1.5713484 * inv_r
             let clash = false
-            if lx > 0 {
-                let nb = (pid - 1) * 4
-                if mk_pair_artifact(r, g, b, shader_buffer_f32(1, nb), shader_buffer_f32(1, nb + 1), shader_buffer_f32(1, nb + 2), thresh) { clash = true }
-            }
-            if !clash && lx + 1 < gw {
-                let nb = (pid + 1) * 4
-                if mk_pair_artifact(r, g, b, shader_buffer_f32(1, nb), shader_buffer_f32(1, nb + 1), shader_buffer_f32(1, nb + 2), thresh) { clash = true }
-            }
-            if !clash && ly > 0 {
-                let nb = (pid - gw) * 4
-                if mk_pair_artifact(r, g, b, shader_buffer_f32(1, nb), shader_buffer_f32(1, nb + 1), shader_buffer_f32(1, nb + 2), thresh) { clash = true }
-            }
-            if !clash && ly + 1 < gh {
-                let nb = (pid + gw) * 4
-                if mk_pair_artifact(r, g, b, shader_buffer_f32(1, nb), shader_buffer_f32(1, nb + 1), shader_buffer_f32(1, nb + 2), thresh) { clash = true }
-            }
+            if lx > 0 && mk_check_neighbor(r, g, b, pid - 1, thresh, false) { clash = true }
+            if !clash && lx + 1 < gw && mk_check_neighbor(r, g, b, pid + 1, thresh, false) { clash = true }
+            if !clash && ly > 0 && mk_check_neighbor(r, g, b, pid - gw, thresh, false) { clash = true }
+            if !clash && ly + 1 < gh && mk_check_neighbor(r, g, b, pid + gw, thresh, false) { clash = true }
+            if !clash && lx > 0 && ly > 0 && mk_check_neighbor(r, g, b, pid - gw - 1, thresh_d, true) { clash = true }
+            if !clash && lx + 1 < gw && ly > 0 && mk_check_neighbor(r, g, b, pid - gw + 1, thresh_d, true) { clash = true }
+            if !clash && lx > 0 && ly + 1 < gh && mk_check_neighbor(r, g, b, pid + gw - 1, thresh_d, true) { clash = true }
+            if !clash && lx + 1 < gw && ly + 1 < gh && mk_check_neighbor(r, g, b, pid + gw + 1, thresh_d, true) { clash = true }
             if clash {
                 let med = mk_median3(r, g, b)
                 r = med

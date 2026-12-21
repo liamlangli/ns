@@ -266,20 +266,30 @@ fn mp_switch_color(st: ref mp_color_state, banned: i32) {
     st.seed = st.seed >> 1ul
 }
 
+fn mp_cross2(ax: f64, ay: f64, bx: f64, by: f64) f64 {
+    return ax * by - ay * bx
+}
+
 fn mp_contour_winding(ct: msdf_contour) i32 {
     let total = 0.0d
     for i in 0 to ct.len {
         let e = ct.edges[i]
-        let ex = e.p1x
-        let ey = e.p1y
-        if e.kind == EDGE_QUAD {
-            ex = e.p2x
-            ey = e.p2y
-        } else if e.kind == EDGE_CUBIC {
-            ex = e.p3x
-            ey = e.p3y
+        if e.kind == EDGE_LINEAR {
+            total += mp_cross2(e.p0x, e.p0y, e.p1x, e.p1y)
+        } else if e.kind == EDGE_QUAD {
+            let c01 = mp_cross2(e.p0x, e.p0y, e.p1x, e.p1y)
+            let c12 = mp_cross2(e.p1x, e.p1y, e.p2x, e.p2y)
+            let c02 = mp_cross2(e.p0x, e.p0y, e.p2x, e.p2y)
+            total += (2.0d * (c01 + c12) + c02) / 3.0d
+        } else {
+            let c01 = mp_cross2(e.p0x, e.p0y, e.p1x, e.p1y)
+            let c02 = mp_cross2(e.p0x, e.p0y, e.p2x, e.p2y)
+            let c03 = mp_cross2(e.p0x, e.p0y, e.p3x, e.p3y)
+            let c12 = mp_cross2(e.p1x, e.p1y, e.p2x, e.p2y)
+            let c13 = mp_cross2(e.p1x, e.p1y, e.p3x, e.p3y)
+            let c23 = mp_cross2(e.p2x, e.p2y, e.p3x, e.p3y)
+            total += (6.0d * c01 + 3.0d * c02 + c03 + 3.0d * c12 + 3.0d * c13 + 6.0d * c23) / 10.0d
         }
-        total += (ex - e.p0x) * (ey + e.p0y)
     }
     if total >= 0.0d { return 1 }
     return -1
