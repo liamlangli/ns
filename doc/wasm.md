@@ -196,7 +196,7 @@ designing around. Glyphs come from the page's font stack rather than the
 signed-distance-field atlas, so `ui_text_width` measures with that stack while
 the line box and cap-band metrics follow the shipped atlas ratios, keeping
 vertical placement in step; and a face load (`ui_load_font`,
-`ui_load_bitmap_font`, and the rest) reports the same failure a native renderer
+`ui_load_chinese_font`, and the rest) reports the same failure a native renderer
 reports for a missing atlas file, leaving text on the fallback face
 `ui_primary_font` selects. The declarations `lib/ui.ns` carries that no native
 library implements — themes, text views, dropdowns, toggles, lists, managed

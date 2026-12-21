@@ -787,7 +787,6 @@ static const char *const ns_xcode_resource_modules[] = {
 
 static const char *const ns_xcode_ui_assets[] = {
     "latin_mono.json", "latin_mono.png",
-    "bitmap_font.json", "bitmap_font.png", "bitmap_zh_cn.json", "bitmap_zh_cn.png",
     "pingfang_sc.json", "pingfang_sc.png",
 };
 

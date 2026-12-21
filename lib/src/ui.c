@@ -32,21 +32,17 @@
 #define UI_FONT_MAIN 0
 #define UI_FONT_MONO 1
 #define UI_FONT_ZH 2
-#define UI_FONT_BITMAP 3
-#define UI_FONT_BITMAP_ZH 4
-#define UI_FONT_COUNT 5
-// Canonical visual midline ratio relative to font_px for non-bitmap faces.
+#define UI_FONT_COUNT 3
+// Canonical visual midline ratio relative to font_px for MSDF faces.
 // Keeps UI_FONT_MAIN, UI_FONT_MONO and UI_FONT_ZH aligned on the same midline
 // even when each atlas has its own line box and cap offset.
 #define UI_CANONICAL_MIDDLE 0.56
 // A command's texture_id: a solid shape samples nothing, the main/mono and
-// Chinese faces live in the MSDF font pack, the bitmap faces and atlases are
-// RGBA textures of their own.
+// Chinese faces live in the MSDF font pack, and atlases are RGBA textures of
+// their own.
 #define UI_WHITE_TEXTURE 1
 #define UI_FONT_TEXTURE 2
 #define UI_FONT_ZH_TEXTURE (UI_MAX_TEXTURES + 3)
-#define UI_FONT_BITMAP_TEXTURE (UI_MAX_TEXTURES + 4)
-#define UI_FONT_BITMAP_ZH_TEXTURE (UI_MAX_TEXTURES + 5)
 // The shared preview texture (ui_preview_load): every preview lives in one
 // cell of it, so any number of previews draw in one ubershader run.
 #define UI_PREVIEW_TEXTURE (UI_MAX_TEXTURES + 6)
@@ -58,7 +54,6 @@
 #define UI_KIND_IMAGE 0
 #define UI_KIND_MSDF 1
 #define UI_KIND_ARC_SDF 2
-#define UI_KIND_BITMAP 3
 // Only in ui_vertex.meta: an image command with no texture of its own, drawn
 // in its vertex colour.
 #define UI_KIND_SOLID 4
@@ -93,7 +88,6 @@
 // framebuffer-pixel rectangle (x0, y0, x1, y1) that bounds a plane.
 #define UI_PROJECTION_WORDS 20
 #define UI_DEFAULT_FEATHER 0.5
-#define UI_BITMAP_FONT_SIZE 10.0
 // Head-locked HUD distance in tracking metres. Same NDC overlay at z=0 is
 // optical infinity and ghosts against the stereo world; this plane sits in
 // front of the 3D camera so each eye gets matching disparity and depth.
@@ -368,7 +362,7 @@ typedef struct ui_draw {
     i32 vertex_offset;
     i32 vertex_count;
     u32 batch_meta;       // a retained command's meta; its vertices carry none
-    u32 rgba;             // the RGBA texture its images and bitmap glyphs sample, 0 for none
+    u32 rgba;             // the RGBA texture its images sample, 0 for none
     ns_bool msdf;         // it draws MSDF text from the font pack
     ns_bool focus;        // it draws on a plane with depth of field
     u32 planes;           // those planes, one bit per plane index
@@ -415,8 +409,7 @@ typedef struct ui_renderer {
     // main/mono atlas on top and the Chinese one under it. Glyph vertices keep
     // face-local UVs and the shader moves them into the pack through
     // font_faces, each face's (u, v) origin and extent, so a repack leaves
-    // retained text valid. The pack goes up the first time a draw samples
-    // it, so a program that only draws bitmap text never holds it.
+    // retained text valid. The pack goes up the first time a draw samples it.
     u32 font_pack;
     ns_bool font_pack_zh;
     f32 font_faces[UI_FACES][4];
@@ -438,8 +431,6 @@ typedef struct ui_renderer {
     // What the planned frame samples from the pack (ui_plan_draws).
     ns_bool plan_msdf;
     ns_bool plan_zh;
-    u32 font_bitmap_texture;
-    u32 font_bitmap_zh_texture;
     // The one shader and state every ui draw uses. The state tests the screen
     // depth (GREATER_EQUAL, no write): the 3D panel hides behind scene geometry
     // in front of it, while flat ui sits at the near plane and always passes.
@@ -617,7 +608,7 @@ static void ui_draw_round_ring(ui_renderer *r, const f64 *outer, const f64 *inne
 // rectangles, text, arcs, planes and panel it holds; a retained batch, which
 // keeps its own vertex buffer, and a change of RGBA texture start another.
 // It samples two textures at fixed bindings: the MSDF font pack and the
-// draw's RGBA texture (an atlas, an image or a bitmap face).
+// draw's RGBA texture (an atlas or an image).
 static const char *ui_shader_src =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
@@ -739,11 +730,6 @@ static const char *ui_shader_src =
 "    float px_range = max(0.5 * dot(unit_range, 1.0 / screen_texel), 1.0);\n"
 "    float opacity = clamp(((float(sd) - 0.5) * px_range + in.params.y) / max(in.params.z, 1.0) + 0.5, 0.0, 1.0);\n"
 "    return ui_world_color(float4(in.col.rgb, in.col.a * opacity), in.meta);\n"
-"  }\n"
-"  if (kind == 3u) {\n"
-"    constexpr sampler point_samp(mag_filter::nearest, min_filter::nearest, mip_filter::none, address::clamp_to_edge);\n"
-"    float4 texel = ns_texture_table_rgba.sample(point_samp, in.uv, level(0.0)); float coverage = min(texel.r, texel.a);\n"
-"    return ui_world_color(float4(in.col.rgb, in.col.a * coverage), in.meta);\n"
 "  }\n"
 "  return ui_world_color(ns_texture_table_rgba.sample(samp, in.uv, gradient2d(uv_dx, uv_dy)) * in.col, in.meta);\n"
 "}\n";
@@ -915,13 +901,6 @@ static const char *ui_shader_glsl_fs_body =
     "        float px_range = max(0.5 * dot(unit_range, 1.0 / screen_texel), 1.0);\n"
     "        float opacity = clamp(((sd - 0.5) * px_range + ns_params.y) / max(ns_params.z, 1.0) + 0.5, 0.0, 1.0);\n"
     "        ns_frag_color = ui_world_color(vec4(ns_col.rgb, ns_col.a * opacity));\n"
-    "        return;\n"
-    "    }\n"
-    "    if (kind == 3u) {\n"
-    "        ivec2 size = textureSize(ns_texture_table[1], 0);\n"
-    "        ivec2 pixel = clamp(ivec2(ns_uv * vec2(size)), ivec2(0), size - ivec2(1));\n"
-    "        vec4 texel = texelFetch(ns_texture_table[1], pixel, 0);\n"
-    "        ns_frag_color = ui_world_color(vec4(ns_col.rgb, ns_col.a * min(texel.r, texel.a)));\n"
     "        return;\n"
     "    }\n"
     "    ns_frag_color = ui_world_color(textureGrad(ns_texture_table[1], ns_uv, uv_dx, uv_dy) * ns_col);\n"
@@ -1097,13 +1076,6 @@ static const char *ui_shader_hlsl_src =
     "        float opacity = clamp(((sd - 0.5) * px_range + inp.params.y) / max(inp.params.z, 1.0) + 0.5, 0.0, 1.0);\n"
     "        return ui_world_color(float4(inp.col.rgb, inp.col.a * opacity), inp.meta);\n"
     "    }\n"
-    "    if (kind == 3u) {\n"
-    "        uint tw, th; ns_texture_table[1].GetDimensions(tw, th);\n"
-    "        int2 sz = int2(int(tw), int(th));\n"
-    "        int2 px = clamp(int2(inp.uv * float2(sz)), int2(0, 0), sz - int2(1, 1));\n"
-    "        float4 texel = ns_texture_table[1].Load(int3(px, 0));\n"
-    "        return ui_world_color(float4(inp.col.rgb, inp.col.a * min(texel.r, texel.a)), inp.meta);\n"
-    "    }\n"
     "    return ui_world_color(ns_texture_table[1].SampleGrad(ns_ui_samp, inp.uv, uv_dx, uv_dy) * inp.col, inp.meta);\n"
     "}\n";
 
@@ -1269,100 +1241,6 @@ static ns_bool ui_load_font_face(char *json, const char *face_name, i32 tex_w, i
     return true;
 }
 
-static ns_bool ui_font_append_glyph(ui_font *font, i32 *capacity, ui_glyph glyph) {
-    if (font->glyph_count >= *capacity) {
-        *capacity *= 2;
-        ui_glyph *next = (ui_glyph*)realloc(font->glyphs, (size_t)*capacity * sizeof(ui_glyph));
-        if (!next) return false;
-        font->glyphs = next;
-    }
-    font->glyphs[font->glyph_count++] = glyph;
-    return true;
-}
-
-// Construct bitmap Latin format:
-// [{"c":65,"xo":0,"yo":2,"xa":6,"uv":[62,18,6,7]}, ...]
-static ns_bool ui_load_bitmap_latin_face(char *json, i32 tex_w, i32 tex_h, ui_font *font) {
-    i32 capacity = 128;
-    font->glyphs = (ui_glyph*)calloc((size_t)capacity, sizeof(ui_glyph));
-    if (!font->glyphs) return false;
-    font->texture_width = tex_w;
-    font->texture_height = tex_h;
-    font->font_size = UI_BITMAP_FONT_SIZE;
-    font->line_height = UI_BITMAP_FONT_SIZE;
-
-    char *cursor = json;
-    while ((cursor = strchr(cursor, '{')) != NULL) {
-        char *end = strchr(cursor, '}');
-        if (!end) break;
-        char *uv = ui_find_key(cursor, "uv");
-        if (!uv || uv > end) {
-            cursor = end + 1;
-            continue;
-        }
-        uv = strchr(uv, '[');
-        if (!uv || uv > end) return false;
-        uv++;
-        ui_glyph glyph = {0};
-        glyph.code = (i32)ui_json_key_number(cursor, "c", -1);
-        glyph.x_offset = ui_json_key_number(cursor, "xo", 0);
-        glyph.y_offset = ui_json_key_number(cursor, "yo", 0);
-        glyph.x_advance = ui_json_key_number(cursor, "xa", 6);
-        glyph.atlas_x = ui_parse_number(&uv);
-        glyph.atlas_y = ui_parse_number(&uv);
-        glyph.width = ui_parse_number(&uv);
-        glyph.height = ui_parse_number(&uv);
-        if (glyph.code >= 0 && !ui_font_append_glyph(font, &capacity, glyph)) return false;
-        cursor = end + 1;
-    }
-    if (font->glyph_count <= 0) return false;
-    qsort(font->glyphs, (size_t)font->glyph_count, sizeof(ui_glyph), ui_glyph_cmp);
-    ui_detect_cap_metrics(font);
-    return true;
-}
-
-// Construct bitmap CJK format:
-// {"19968":[0,0,10,10], ...}
-static ns_bool ui_load_bitmap_chinese_face(char *json, i32 tex_w, i32 tex_h, ui_font *font) {
-    i32 capacity = 8192;
-    font->glyphs = (ui_glyph*)calloc((size_t)capacity, sizeof(ui_glyph));
-    if (!font->glyphs) return false;
-    font->texture_width = tex_w;
-    font->texture_height = tex_h;
-    font->font_size = UI_BITMAP_FONT_SIZE;
-    font->line_height = UI_BITMAP_FONT_SIZE;
-    font->cap_top = 0.0;
-    font->baseline = UI_BITMAP_FONT_SIZE;
-    font->middle = (font->cap_top + font->baseline) * 0.5;
-
-    char *cursor = json;
-    while ((cursor = strchr(cursor, '"')) != NULL) {
-        char *key_end = strchr(cursor + 1, '"');
-        if (!key_end) break;
-        char *number_end = NULL;
-        long code = strtol(cursor + 1, &number_end, 10);
-        if (number_end != key_end) {
-            cursor = key_end + 1;
-            continue;
-        }
-        char *values = strchr(key_end, '[');
-        if (!values) break;
-        values++;
-        ui_glyph glyph = {0};
-        glyph.code = (i32)code;
-        glyph.atlas_x = ui_parse_number(&values);
-        glyph.atlas_y = ui_parse_number(&values);
-        glyph.width = ui_parse_number(&values);
-        glyph.height = ui_parse_number(&values);
-        glyph.x_advance = glyph.width;
-        if (!ui_font_append_glyph(font, &capacity, glyph)) return false;
-        cursor = values;
-    }
-    if (font->glyph_count <= 0) return false;
-    qsort(font->glyphs, (size_t)font->glyph_count, sizeof(ui_glyph), ui_glyph_cmp);
-    return true;
-}
-
 static u32 ui_create_rgba_texture(const void *data, i32 width, i32 height, const char *name) {
     if (!data || width <= 0 || height <= 0) return 0;
     u32 texture = gpu_texture_create(width, height, 1, PIXELFORMAT_RGBA8,
@@ -1383,28 +1261,6 @@ static void ui_font_pack_retire(ui_renderer *r) {
     r->font_pack_retired_frames = 4;
     r->font_pack = 0;
     r->font_pack_zh = false;
-}
-
-static u32 ui_create_font_texture(io_image *image, const char *name) {
-    if (!image || !image->data || image->width <= 0 || image->height <= 0 || image->channels <= 0) {
-        return 0;
-    }
-    const size_t pixel_count = (size_t)image->width * (size_t)image->height;
-    u8 *rgba = image->data;
-    if (image->channels != 4) {
-        rgba = (u8*)malloc(pixel_count * 4);
-        if (!rgba) return 0;
-        for (size_t i = 0; i < pixel_count; i++) {
-            const u8 value = image->data[i * (size_t)image->channels];
-            rgba[i * 4 + 0] = value;
-            rgba[i * 4 + 1] = value;
-            rgba[i * 4 + 2] = value;
-            rgba[i * 4 + 3] = 255;
-        }
-    }
-    u32 texture = ui_create_rgba_texture(rgba, image->width, image->height, name);
-    if (rgba != image->data) free(rgba);
-    return texture;
 }
 
 static ns_bool ui_load_fonts(ui_renderer *r) {
@@ -2087,71 +1943,6 @@ ns_bool ui_load_chinese_font(ui_renderer *r, const char *json_path, const char *
     return true;
 }
 
-typedef ns_bool (*ui_bitmap_face_loader)(char*, i32, i32, ui_font*);
-
-static ns_bool ui_load_bitmap_face(ui_renderer *r, const char *json_path, const char *image_path,
-                                   i32 font_index, ui_bitmap_face_loader load_face) {
-    if (!r || !json_path || !image_path || !load_face || !r->shader) return false;
-    size_t json_len = 0;
-    char *json = ui_read_file(json_path, &json_len);
-    ns_unused(json_len);
-    io_image *image = io_load_image(image_path);
-    if (!json || !image || !image->data) {
-        free(json);
-        if (image) { free(image->data); free(image); }
-        return false;
-    }
-
-    ui_font font = {0};
-    const ns_bool loaded = load_face(json, image->width, image->height, &font);
-    free(json);
-    if (!loaded) {
-        free(font.glyphs);
-        free(image->data);
-        free(image);
-        return false;
-    }
-
-    u32 texture = ui_create_font_texture(image, gpu_texture_file_name(image_path));
-    free(image->data);
-    free(image);
-    if (!texture) {
-        free(font.glyphs);
-        return false;
-    }
-    u32 *target_texture = font_index == UI_FONT_BITMAP_ZH
-                              ? &r->font_bitmap_zh_texture
-                              : &r->font_bitmap_texture;
-    free(r->fonts[font_index].glyphs);
-    if (*target_texture) gpu_texture_destroy(*target_texture);
-    r->fonts[font_index] = font;
-    *target_texture = texture;
-    return true;
-}
-
-ns_bool ui_load_bitmap_font(ui_renderer *r, const char *json_path, const char *image_path) {
-    return ui_load_bitmap_face(r, json_path, image_path, UI_FONT_BITMAP, ui_load_bitmap_latin_face);
-}
-
-ns_bool ui_load_bitmap_chinese_font(ui_renderer *r, const char *json_path, const char *image_path) {
-    return ui_load_bitmap_face(r, json_path, image_path, UI_FONT_BITMAP_ZH, ui_load_bitmap_chinese_face);
-}
-
-ns_bool ui_load_builtin_bitmap_font(ui_renderer *r) {
-    char latin_json[UI_PATH_MAX];
-    char latin_image[UI_PATH_MAX];
-    char chinese_json[UI_PATH_MAX];
-    char chinese_image[UI_PATH_MAX];
-    if (!ui_resolve_asset("bitmap_font.json", latin_json) ||
-        !ui_resolve_asset("bitmap_font.png", latin_image) ||
-        !ui_resolve_asset("bitmap_zh_cn.json", chinese_json) ||
-        !ui_resolve_asset("bitmap_zh_cn.png", chinese_image)) {
-        return false;
-    }
-    if (!ui_load_bitmap_font(r, latin_json, latin_image)) return false;
-    return ui_load_bitmap_chinese_font(r, chinese_json, chinese_image);
-}
-
 // PingFang SC MSDF atlas shipped beside latin_mono. MAIN/MONO draws fall back
 // to it for missing code points once it is loaded.
 ns_bool ui_load_builtin_chinese_font(ui_renderer *r) {
@@ -2184,8 +1975,6 @@ void ui_renderer_destroy(ui_renderer *r) {
         if (r->preview_retired[i]) gpu_texture_destroy(r->preview_retired[i]);
     }
     free(r->preview_pixels);
-    if (r->font_bitmap_texture) gpu_texture_destroy(r->font_bitmap_texture);
-    if (r->font_bitmap_zh_texture) gpu_texture_destroy(r->font_bitmap_zh_texture);
     if (r->shader) gpu_shader_destroy(r->shader);
     if (r->dof_shader) gpu_shader_destroy(r->dof_shader);
     if (r->dof_scene) gpu_texture_destroy(r->dof_scene);
@@ -2858,14 +2647,9 @@ static u32 ui_placeholder_texture(ui_renderer *r) {
     return r->placeholder_texture;
 }
 
-// The RGBA texture a command samples: its atlas or image, or its bitmap face.
+// The RGBA texture a command samples: its atlas or image.
 // 0 for a solid shape, an arc or MSDF text, which sample none of their own.
 static u32 ui_command_rgba(const ui_renderer *r, const ui_command *cmd) {
-    if (cmd->kind == UI_KIND_BITMAP) {
-        return cmd->texture_id == UI_FONT_BITMAP_ZH_TEXTURE
-                   ? r->font_bitmap_zh_texture
-                   : r->font_bitmap_texture;
-    }
     if (cmd->kind != UI_KIND_IMAGE || cmd->retained) return 0;
     if (cmd->texture_id == UI_PREVIEW_TEXTURE) return r->preview_texture;
     if (cmd->texture_id >= 3 && cmd->texture_id < UI_MAX_TEXTURES + 3) return r->textures[cmd->texture_id - 3];
@@ -2873,14 +2657,14 @@ static u32 ui_command_rgba(const ui_renderer *r, const ui_command *cmd) {
 }
 
 // The kind and MSDF face a command's vertices carry in their meta. An image
-// or bitmap glyph with no texture to sample is drawn solid.
+// with no texture to sample is drawn solid.
 static u32 ui_command_meta(const ui_command *cmd, u32 rgba) {
     if (cmd->kind == UI_KIND_MSDF) {
         const u32 face = cmd->texture_id == UI_FONT_ZH_TEXTURE ? UI_FACE_ZH : UI_FACE_MAIN;
         return (u32)UI_KIND_MSDF | (face << UI_META_FACE_SHIFT);
     }
     if (cmd->retained && cmd->kind == UI_KIND_IMAGE && cmd->texture_id == UI_WHITE_TEXTURE && !rgba) return UI_KIND_COVERAGE;
-    if ((cmd->kind == UI_KIND_IMAGE || cmd->kind == UI_KIND_BITMAP) && !rgba) return UI_KIND_SOLID;
+    if (cmd->kind == UI_KIND_IMAGE && !rgba) return UI_KIND_SOLID;
     return (u32)cmd->kind;
 }
 
@@ -4399,20 +4183,12 @@ static i32 ui_utf8_next(const unsigned char **cursor) {
 static ui_font *ui_primary_font(ui_renderer *r, i32 font_type) {
     if (font_type == UI_FONT_MONO) return &r->fonts[UI_FONT_MONO];
     if (font_type == UI_FONT_ZH && r->fonts[UI_FONT_ZH].glyph_count > 0) return &r->fonts[UI_FONT_ZH];
-    if (font_type == UI_FONT_BITMAP && r->fonts[UI_FONT_BITMAP].glyph_count > 0) return &r->fonts[UI_FONT_BITMAP];
     return &r->fonts[UI_FONT_MAIN];
 }
 
 static ui_font *ui_font_for_code(ui_renderer *r, i32 font_type, i32 code, ui_glyph **glyph) {
     ui_font *font = ui_primary_font(r, font_type);
     *glyph = ui_font_glyph(font, code);
-    if (font_type == UI_FONT_BITMAP && font == &r->fonts[UI_FONT_BITMAP]) {
-        if (!*glyph && r->fonts[UI_FONT_BITMAP_ZH].glyph_count > 0) {
-            ui_glyph *chinese = ui_font_glyph(&r->fonts[UI_FONT_BITMAP_ZH], code);
-            if (chinese) { font = &r->fonts[UI_FONT_BITMAP_ZH]; *glyph = chinese; }
-        }
-        return font;
-    }
     if (!*glyph && font != &r->fonts[UI_FONT_ZH] && r->fonts[UI_FONT_ZH].glyph_count > 0) {
         ui_glyph *zh_glyph = ui_font_glyph(&r->fonts[UI_FONT_ZH], code);
         if (zh_glyph) { font = &r->fonts[UI_FONT_ZH]; *glyph = zh_glyph; }
@@ -4425,33 +4201,28 @@ static ui_font *ui_font_for_code(ui_renderer *r, i32 font_type, i32 code, ui_gly
     return font;
 }
 
-static ns_bool ui_font_is_bitmap(ui_renderer *r, ui_font *font) {
-    return font == &r->fonts[UI_FONT_BITMAP] || font == &r->fonts[UI_FONT_BITMAP_ZH];
-}
-
 static f64 ui_font_middle(const ui_font *font) {
     return font->middle > 0.0 ? font->middle : (font->cap_top + font->baseline) * 0.5;
 }
 
-// How far down, at font_px, a non-bitmap glyph moves so its visual middle
+// How far down, at font_px, an MSDF glyph moves so its visual middle
 // meets UI_CANONICAL_MIDDLE * font_px. Each atlas lays its glyphs out from its
 // own line top (e.g. FONT_MONO vs FONT_MAIN vs CJK), so normalizing every face
 // to a shared midline aligns both fallback runs and side-by-side draw calls.
-// Bitmap faces share one pixel grid and stay put.
 static f64 ui_face_align_shift(ui_renderer *r, ui_font *font, f64 font_px) {
-    if (ui_font_is_bitmap(r, font) || font->font_size <= 0.0) return 0.0;
+    ns_unused(r);
+    if (font->font_size <= 0.0) return 0.0;
     return UI_CANONICAL_MIDDLE * font_px - ui_font_middle(font) * (font_px / font->font_size);
 }
 
 static i32 ui_font_texture_id(ui_renderer *r, ui_font *font) {
-    if (font == &r->fonts[UI_FONT_BITMAP]) return UI_FONT_BITMAP_TEXTURE;
-    if (font == &r->fonts[UI_FONT_BITMAP_ZH]) return UI_FONT_BITMAP_ZH_TEXTURE;
     if (font == &r->fonts[UI_FONT_ZH]) return UI_FONT_ZH_TEXTURE;
     return UI_FONT_TEXTURE;
 }
 
 static f64 ui_missing_glyph_advance(i32 font_type, f64 font_px) {
-    return font_type == UI_FONT_BITMAP ? font_px * 0.6 : font_px * 0.55;
+    ns_unused(font_type);
+    return font_px * 0.55;
 }
 
 static void ui_draw_text_scaled_n(ui_renderer *r, f64 x, f64 y, const char *text, i32 len,
@@ -4479,11 +4250,6 @@ static void ui_draw_text_scaled_n(ui_renderer *r, f64 x, f64 y, const char *text
         if (g->width > 0 && g->height > 0) {
             f64 x0 = cx + g->x_offset * scale * scale_x;
             f64 y0 = cy + (g->y_offset * scale + ui_face_align_shift(r, font, font_px)) * scale_y;
-            const ns_bool bitmap = ui_font_is_bitmap(r, font);
-            if (bitmap && scale_x == 1.0 && scale_y == 1.0) {
-                x0 = floor(x0);
-                y0 = floor(y0);
-            }
             f64 x1 = x0 + g->width * scale * scale_x;
             f64 y1 = y0 + g->height * scale * scale_y;
             r->current_texture_id = ui_font_texture_id(r, font);
@@ -4492,7 +4258,7 @@ static void ui_draw_text_scaled_n(ui_renderer *r, f64 x, f64 y, const char *text
                             g->atlas_y / font->texture_height,
                             (g->atlas_x + g->width) / font->texture_width,
                             (g->atlas_y + g->height) / font->texture_height,
-                            rgba, bitmap ? UI_KIND_BITMAP : UI_KIND_MSDF, 5.0, 0.0, 1.0);
+                            rgba, UI_KIND_MSDF, 5.0, 0.0, 1.0);
         }
         cx += g->x_advance * scale * scale_x;
     }
@@ -4510,8 +4276,8 @@ void ui_draw_text(ui_renderer *r, f64 x, f64 y, const char *text, f64 font_px, u
 // Lay a line of text into a retained batch, in the batch's local space. Glyphs
 // keep their unsnapped positions so the batch scales cleanly at draw time.
 // The first glyph fixes the batch kind; MSDF MAIN and ZH may mix (they share
-// the font pack). A bitmap fallback or a batch already holding rectangles is
-// skipped. Each MSDF glyph records its face in vertex.meta.
+// the font pack). A batch already holding rectangles is skipped. Each MSDF
+// glyph records its face in vertex.meta.
 static void ui_rect_batch_text_range(ui_renderer *r, i32 batch_id, f64 x, f64 y, const char *text, i32 length, f64 font_px, u32 rgba, i32 font_type) {
     ui_rect_batch *batch = ui_rect_batch_get(r, batch_id);
     if (!batch || !text || font_px <= 0.0) return;
@@ -4548,7 +4314,7 @@ static void ui_rect_batch_text_range(ui_renderer *r, i32 batch_id, f64 x, f64 y,
         }
         f64 scale = font_px / font->font_size;
         if (g->width > 0 && g->height > 0) {
-            const i32 kind = ui_font_is_bitmap(r, font) ? UI_KIND_BITMAP : UI_KIND_MSDF;
+            const i32 kind = UI_KIND_MSDF;
             const i32 texture_id = ui_font_texture_id(r, font);
             if (batch->kind < 0) {
                 batch->kind = kind;
@@ -4641,7 +4407,6 @@ void ui_draw_text_arc(ui_renderer *r, f64 cx, f64 cy, f64 radius, f64 center_ang
             const f64 y0 = line_top + g->y_offset * scale;
             const f64 x1 = x0 + g->width * scale;
             const f64 y1 = y0 + g->height * scale;
-            const ns_bool bitmap = ui_font_is_bitmap(r, font);
             r->current_texture_id = ui_font_texture_id(r, font);
             ui_push_quad_rotated(r, origin_x, origin_y, cos(rotation), sin(rotation),
                                  x0, y0, x1, y1,
@@ -4649,7 +4414,7 @@ void ui_draw_text_arc(ui_renderer *r, f64 cx, f64 cy, f64 radius, f64 center_ang
                                  g->atlas_y / font->texture_height,
                                  (g->atlas_x + g->width) / font->texture_width,
                                  (g->atlas_y + g->height) / font->texture_height,
-                                 rgba, bitmap ? UI_KIND_BITMAP : UI_KIND_MSDF, 5.0, 0.0, 1.0);
+                                 rgba, UI_KIND_MSDF, 5.0, 0.0, 1.0);
         }
         cursor += advance;
     }
@@ -4719,13 +4484,9 @@ f64 ui_text_line_height(ui_renderer *r, f64 font_px, i32 font_type) {
 }
 
 f64 ui_text_v_center_y(ui_renderer *r, f64 y, f64 h, f64 font_px, i32 font_type) {
-    if (!r) return y + h * 0.5 - UI_CANONICAL_MIDDLE * font_px;
-    ui_font *font = ui_primary_font(r, font_type);
-    if (ui_font_is_bitmap(r, font)) {
-        if (font->font_size <= 0.0) return y + (h - font_px) * 0.5;
-        return y + h * 0.5 - ui_font_middle(font) * (font_px / font->font_size);
-    }
-    // Non-bitmap faces align their visible midline to UI_CANONICAL_MIDDLE * font_px
+    ns_unused(r);
+    ns_unused(font_type);
+    // MSDF faces align their visible midline to UI_CANONICAL_MIDDLE * font_px
     // via ui_face_align_shift, so returning y + h*0.5 - UI_CANONICAL_MIDDLE*font_px
     // centers any face's visible ink identically inside [y, y + h].
     return y + h * 0.5 - UI_CANONICAL_MIDDLE * font_px;

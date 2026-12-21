@@ -318,18 +318,6 @@ assert.deepEqual(roundRects, [
   { path: [10, 62, 48, 20, 4], blur: 0, offsetX: 0, translationX: 0 },
 ]);
 
-const glyphAtlas = { width: 1024, height: 1024 };
-runtime.bitmapFont.atlases[0] = glyphAtlas;
-runtime.bitmapFont.glyphs.set(65, { atlas: 0, uv: [40, 50, 5, 7], advance: 6, x: 0, y: 0 });
-runtime.bitmapFont.loaded = true;
-runtime.paintUICommand(context, { kind: 'text', fontType: 3, text: 'AA',
-  x: 0.25, y: 0.5, px: 13, color: 0xffffffff });
-assert.deepEqual(images[0].args, [glyphAtlas, 40, 50, 5, 7, 0, 0, 5, 7], 'crop the glyph at 1:1');
-assert.equal(images.length, 3, 'reuse the isolated sprite for the second glyph');
-assert(images.slice(1).every(({ args, smoothing }) => args.length === 5 &&
-  args[0].width === 5 && args[0].height === 7 && smoothing === false));
-runtime.bitmapFont.loaded = false;
-
 // UI_FONT_MAIN (0), UI_FONT_MONO (1), and UI_FONT_ZH (2) return identical
 // ui_text_v_center_y values and shift Canvas 2D fillText from each face's
 // measured ink center so side-by-side labels share the same visual midline.
@@ -337,7 +325,7 @@ const tyMain = instance.exports.v_center_y(10, 30, 16, 0);
 const tyMono = instance.exports.v_center_y(10, 30, 16, 1);
 const tyZh = instance.exports.v_center_y(10, 30, 16, 2);
 assert(Math.abs(tyMain - tyMono) < 1e-6 && Math.abs(tyMono - tyZh) < 1e-6,
-  'non-bitmap faces must share ui_text_v_center_y');
+  'MSDF faces must share ui_text_v_center_y');
 const alignCalls = [];
 const alignCtx = {
   font: '',

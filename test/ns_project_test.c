@@ -167,7 +167,7 @@ int main(void) {
     char storage_db[PATH_MAX], storage_apple[PATH_MAX], storage_module[PATH_MAX];
     char compress_native[PATH_MAX], compress_header[PATH_MAX], compress_module[PATH_MAX];
     char audio_native[PATH_MAX], audio_header[PATH_MAX], audio_module[PATH_MAX];
-    char task_module[PATH_MAX], net_module[PATH_MAX], ui_asset[PATH_MAX], bitmap_asset[PATH_MAX], ios_plist[PATH_MAX];
+    char task_module[PATH_MAX], net_module[PATH_MAX], ui_asset[PATH_MAX], ios_plist[PATH_MAX];
     char vision_plist[PATH_MAX], swift_app[PATH_MAX], hands_swift[PATH_MAX];
     char app_icon_json[PATH_MAX], app_icon_png[PATH_MAX], vision_icon_json[PATH_MAX];
     char vision_middle_image[PATH_MAX], vision_back_image[PATH_MAX];
@@ -198,7 +198,6 @@ int main(void) {
     path(task_module, app_root, "bin/demo-app.nsproject/Resources/task.ns");
     path(net_module, app_root, "bin/demo-app.nsproject/Resources/net.ns");
     path(ui_asset, app_root, "bin/demo-app.nsproject/Resources/latin_mono.json");
-    path(bitmap_asset, app_root, "bin/demo-app.nsproject/Resources/bitmap_zh_cn.png");
     path(ios_plist, app_root, "bin/demo-app.nsproject/Info/iOS-Info.plist");
     path(vision_plist, app_root, "bin/demo-app.nsproject/Info/visionOS-Info.plist");
     path(swift_app, app_root, "bin/demo-app.nsproject/Sources/NSApp.swift");
@@ -313,8 +312,8 @@ int main(void) {
     char embedded_ffi[PATH_MAX];
     path(embedded_ffi, app_root, "bin/demo-app.nsproject/Runtime/src/ns_embedded_ffi.c");
     ns_expect(text_has(embedded_ffi, "extern void ui_flush(void *, ui_color_rgba *);") &&
-                  text_has(embedded_ffi, "extern ns_bool ui_load_builtin_bitmap_font(void *);") &&
-                  text_has(embedded_ffi, "{ \"ui_load_bitmap_font\", (void *)ui_load_bitmap_font,") &&
+                  text_has(embedded_ffi, "extern ns_bool ui_load_builtin_chinese_font(void *);") &&
+                  text_has(embedded_ffi, "{ \"ui_load_font\", (void *)ui_load_font,") &&
                   text_has(embedded_ffi, "extern u32 gpu_shader_compute_create") &&
                   text_has(embedded_ffi, "extern void gpu_draw_vertices") &&
                   text_has(embedded_ffi, "extern i32 os_platform(void);") &&
@@ -324,10 +323,8 @@ int main(void) {
                   text_has(embedded_ffi, "embedded native function is not forwarded: %.*s.%.*s") &&
                   !text_has(embedded_ffi, "ui_scene_"),
               "embedded forwarding preserves native ABIs and names missing functions precisely.");
-    ns_expect(access(ui_asset, R_OK) == 0 && access(bitmap_asset, R_OK) == 0 &&
+    ns_expect(access(ui_asset, R_OK) == 0 &&
                   text_has(pbx, "latin_mono.json in Resources") &&
-                  text_has(pbx, "bitmap_font.json in Resources") &&
-                  text_has(pbx, "bitmap_zh_cn.png in Resources") &&
                   text_has(pbx, "pingfang_sc.png in Resources"),
               "Xcode app targets bundle the UI runtime assets.");
 #if defined(__APPLE__)
