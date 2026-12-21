@@ -2573,7 +2573,7 @@ static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
     }
     if (ns_str_equals(module, ns_str_cstr("os"))) {
         return ns_wasm_name_in(name,
-            "os_platform|os_time|os_time_ms|os_date_now|os_file_size|os_read_file|os_read_file_bytes|"
+            "os_platform|os_time|os_time_ms|os_date_now|os_path_kind|os_file_size|os_read_file|os_read_file_bytes|"
             "os_write_file_atomic|os_write_file_bytes_atomic|os_dir_scan|"
             "os_entry_name|os_entry_path|os_entry_depth|os_entry_parent|os_entry_is_dir|"
             "os_watch_start|os_watch_poll|os_watch_stop|os_open_folder_dialog|os_cwd|"
@@ -2601,11 +2601,12 @@ static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
     if (ns_str_equals(module, ns_str_cstr("compress"))) {
         return ns_wasm_name_in(name,
             "compress_gzip_bound|compress_gzip_decoded_size|compress_gzip_deflate|compress_gzip_inflate|"
-            "compress_zlib_bound|compress_zlib_deflate|compress_zlib_inflate");
+            "compress_zlib_bound|compress_zlib_deflate|compress_zlib_inflate|"
+            "compress_msdf_bound|compress_msdf_encode|compress_msdf_decode");
     }
     if (ns_str_equals(module, ns_str_cstr("io"))) {
         return ns_wasm_name_in(name,
-            "io_load_image|io_image_destroy|io_image_copy_data|io_save_image|io_glb_read|io_glb_valid|io_glb_json_size|io_glb_data_size|"
+            "io_load_image|io_load_image_bytes|io_image_destroy|io_image_copy_data|io_save_image|io_glb_read|io_glb_valid|io_glb_json_size|io_glb_data_size|"
             "io_glb_copy_json|io_glb_copy_data|io_glb_image_count|io_glb_image_width|io_glb_image_height|io_glb_copy_image|"
             "io_glb_destroy|io_glb_mesh_read|io_glb_mesh_valid|"
             "io_glb_mesh_vertex_count|io_glb_mesh_index_count|io_glb_mesh_image_width|"
@@ -2713,7 +2714,8 @@ static ns_bool ns_wasm_portable_use(ns_str module) {
     // middleware.
     return ns_wasm_supported_module(module) || ns_str_equals(module, ns_str_cstr("simd")) ||
            ns_str_equals(module, ns_str_cstr("nn")) ||
-           ns_str_equals(module, ns_str_cstr("trace"));
+           ns_str_equals(module, ns_str_cstr("trace")) ||
+           ns_str_equals(module, ns_str_cstr("nsfont"));
 }
 
 static ns_bool ns_wasm_unsupported_type(ns_type type) {
