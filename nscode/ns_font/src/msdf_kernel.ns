@@ -1,0 +1,867 @@
+use shader
+use std
+
+// GPU compute shaders for parallel MSDF / SDF / PSDF / MTSDF generation.
+// One GPU invocation computes one glyph pixel across an entire font atlas batch.
+//
+// Pass 1 (cs_msdf_eval):
+//   Slot 0 (read i32):  glyph_meta (10 words per glyph)
+//   Slot 1 (read f32):  edge_data  (12 floats per edge)
+//   Slot 2 (write f32): raw_rgba   (4 floats per pixel)
+//   Root: [total_pixels, glyph_count, grid_w, field_mode, px_range, 0.0]
+//
+// Pass 2 (cs_msdf_correct):
+//   Slot 0 (read i32):  glyph_meta (10 words per glyph)
+//   Slot 1 (read f32):  raw_rgba   (4 floats per pixel)
+//   Slot 2 (write i32): out_rgba8  (1 packed RGBA8 word per pixel)
+//   Root: [total_pixels, glyph_count, grid_w, field_mode, px_range, err_corr]
+
+lit MK_META_STRIDE = 10
+lit MK_EDGE_STRIDE = 12
+lit MK_BIG_DIST = 1000000000000000.0
+
+fn mk_nonzero_sign(x: f32) f32 {
+    if x < 0.0 { return -1.0 }
+    return 1.0
+}
+
+fn mk_cross(ax: f32, ay: f32, bx: f32, by: f32) f32 {
+    return ax * by - ay * bx
+}
+
+fn mk_dot(ax: f32, ay: f32, bx: f32, by: f32) f32 {
+    return ax * bx + ay * by
+}
+
+fn mk_median3(a: f32, b: f32, c: f32) f32 {
+    return max(min(a, b), min(max(a, b), c))
+}
+
+fn mk_cbrt(x: f32) f32 {
+    if x == 0.0 { return 0.0 }
+    let mag = pow(abs(x), 0.33333334)
+    if x < 0.0 { return -mag }
+    return mag
+}
+
+fn mk_acos_approx(x: f32) f32 {
+    let cx = clamp(x, -1.0, 1.0)
+    return atan2(sqrt(max(0.0, 1.0 - cx * cx)), cx)
+}
+
+fn mk_better(d1: f32, dot1: f32, d2: f32, dot2: f32) bool {
+    let a1 = abs(d1)
+    let a2 = abs(d2)
+    if a1 < a2 { return true }
+    if a1 == a2 { return dot1 < dot2 }
+    return false
+}
+
+fn mk_ortho(dx: f32, dy: f32, ex: f32, ey: f32) f32 {
+    let dl = sqrt(dx * dx + dy * dy)
+    let el = sqrt(ex * ex + ey * ey)
+    if dl < 0.00000001 || el < 0.00000001 { return 0.0 }
+    return abs(mk_dot(dx / dl, dy / dl, ex / el, ey / el))
+}
+
+// Compute signed distance to linear segment, writing result to out_buf[base]
+// via return value; param/ortho queried via dedicated small helpers.
+fn mk_lin_eval_d(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) f32 {
+    let aqx = px - x0
+    let aqy = py - y0
+    let abx = x1 - x0
+    let aby = y1 - y0
+    let ab2 = abx * abx + aby * aby
+    if ab2 < 0.000000000001 { return MK_BIG_DIST }
+    let param = (aqx * abx + aqy * aby) / ab2
+    let eqx = x0 - px
+    let eqy = y0 - py
+    if param > 0.5 {
+        eqx = x1 - px
+        eqy = y1 - py
+    }
+    let ep_d = sqrt(eqx * eqx + eqy * eqy)
+    let mag = ep_d
+    if param > 0.0 && param < 1.0 {
+        let ortho_d = abs(mk_cross(abx, aby, aqx, aqy)) / sqrt(ab2)
+        if ortho_d < mag { mag = ortho_d }
+    }
+    return mk_nonzero_sign(mk_cross(abx, aby, aqx, aqy)) * mag
+}
+
+fn mk_lin_eval_o(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) f32 {
+    let aqx = px - x0
+    let aqy = py - y0
+    let abx = x1 - x0
+    let aby = y1 - y0
+    let ab2 = abx * abx + aby * aby
+    if ab2 < 0.000000000001 { return 1.0 }
+    let param = (aqx * abx + aqy * aby) / ab2
+    if param > 0.0 && param < 1.0 {
+        return 0.0
+    }
+    let eqx = x0 - px
+    let eqy = y0 - py
+    if param > 0.5 {
+        eqx = x1 - px
+        eqy = y1 - py
+    }
+    return mk_ortho(abx, aby, eqx, eqy)
+}
+
+fn mk_lin_pseudo(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, dist: f32) f32 {
+    let aqx = px - x0
+    let aqy = py - y0
+    let abx = x1 - x0
+    let aby = y1 - y0
+    let ab2 = abx * abx + aby * aby
+    if ab2 < 0.000000000001 { return dist }
+    let param = (aqx * abx + aqy * aby) / ab2
+    let ab_len = sqrt(ab2)
+    let dirx = abx / ab_len
+    let diry = aby / ab_len
+    if param < 0.0 {
+        let ts = mk_dot(aqx, aqy, dirx, diry)
+        if ts < 0.0 {
+            let pd = mk_cross(dirx, diry, aqx, aqy)
+            if abs(pd) <= abs(dist) { return pd }
+        }
+    } else if param > 1.0 {
+        let bqx = px - x1
+        let bqy = py - y1
+        let ts = mk_dot(bqx, bqy, dirx, diry)
+        if ts > 0.0 {
+            let pd = mk_cross(dirx, diry, bqx, bqy)
+            if abs(pd) <= abs(dist) { return pd }
+        }
+    }
+    return dist
+}
+
+fn mk_quad_px(x0: f32, x1: f32, x2: f32, t: f32) f32 {
+    let mt = 1.0 - t
+    return mt * mt * x0 + 2.0 * mt * t * x1 + t * t * x2
+}
+
+fn mk_quad_dx(x0: f32, x1: f32, x2: f32, t: f32) f32 {
+    return 2.0 * ((1.0 - t) * (x1 - x0) + t * (x2 - x1))
+}
+
+fn mk_quad_pseudo(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, dist: f32, param: f32) f32 {
+    if param < 0.0 {
+        let dx = x1 - x0
+        let dy = y1 - y0
+        if dx * dx + dy * dy < 0.000000000001 {
+            dx = x2 - x0
+            dy = y2 - y0
+        }
+        let dl = sqrt(dx * dx + dy * dy)
+        if dl < 0.00000001 { return dist }
+        let dirx = dx / dl
+        let diry = dy / dl
+        let aqx = px - x0
+        let aqy = py - y0
+        if mk_dot(aqx, aqy, dirx, diry) < 0.0 {
+            let pd = mk_cross(dirx, diry, aqx, aqy)
+            if abs(pd) <= abs(dist) { return pd }
+        }
+    } else if param > 1.0 {
+        let dx = x2 - x1
+        let dy = y2 - y1
+        if dx * dx + dy * dy < 0.000000000001 {
+            dx = x2 - x0
+            dy = y2 - y0
+        }
+        let dl = sqrt(dx * dx + dy * dy)
+        if dl < 0.00000001 { return dist }
+        let dirx = dx / dl
+        let diry = dy / dl
+        let bqx = px - x2
+        let bqy = py - y2
+        if mk_dot(bqx, bqy, dirx, diry) > 0.0 {
+            let pd = mk_cross(dirx, diry, bqx, bqy)
+            if abs(pd) <= abs(dist) { return pd }
+        }
+    }
+    return dist
+}
+
+fn mk_quad_cand(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, t: f32) f32 {
+    let qx = mk_quad_px(x0, x1, x2, t) - px
+    let qy = mk_quad_px(y0, y1, y2, t) - py
+    let dx = mk_quad_dx(x0, x1, x2, t)
+    let dy = mk_quad_dx(y0, y1, y2, t)
+    return mk_nonzero_sign(mk_cross(dx, dy, -qx, -qy)) * sqrt(qx * qx + qy * qy)
+}
+
+fn mk_quad_find_best_t(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32) f32 {
+    let qax = x0 - px
+    let qay = y0 - py
+    let abx = x1 - x0
+    let aby = y1 - y0
+    let brx = (x2 - x1) - abx
+    let bry = (y2 - y1) - aby
+    let a = mk_dot(brx, bry, brx, bry)
+    let b = 3.0 * mk_dot(abx, aby, brx, bry)
+    let c = 2.0 * mk_dot(abx, aby, abx, aby) + mk_dot(qax, qay, brx, bry)
+    let d = mk_dot(qax, qay, abx, aby)
+
+    let best_d = sqrt(qax * qax + qay * qay)
+    let best_t = -1.0
+    let e2x = x2 - px
+    let e2y = y2 - py
+    let d1 = sqrt(e2x * e2x + e2y * e2y)
+    if d1 < best_d {
+        best_d = d1
+        best_t = 2.0
+    }
+
+    if abs(a) < 0.00000001 {
+        // Quadratic fallback
+        let disc = c * c - 4.0 * b * d
+        if abs(b) > 0.00000001 && disc >= 0.0 {
+            let sd = sqrt(disc)
+            let t0 = (-c + sd) / (2.0 * b)
+            if t0 > 0.0 && t0 < 1.0 {
+                let cx = mk_quad_px(x0, x1, x2, t0) - px
+                let cy = mk_quad_px(y0, y1, y2, t0) - py
+                let cd = sqrt(cx * cx + cy * cy)
+                if cd < best_d {
+                    best_d = cd
+                    best_t = t0
+                }
+            }
+            let t1 = (-c - sd) / (2.0 * b)
+            if t1 > 0.0 && t1 < 1.0 {
+                let cx = mk_quad_px(x0, x1, x2, t1) - px
+                let cy = mk_quad_px(y0, y1, y2, t1) - py
+                let cd = sqrt(cx * cx + cy * cy)
+                if cd < best_d {
+                    best_d = cd
+                    best_t = t1
+                }
+            }
+        } else if abs(c) > 0.00000001 {
+            let t0 = -d / c
+            if t0 > 0.0 && t0 < 1.0 {
+                let cx = mk_quad_px(x0, x1, x2, t0) - px
+                let cy = mk_quad_px(y0, y1, y2, t0) - py
+                let cd = sqrt(cx * cx + cy * cy)
+                if cd < best_d {
+                    best_d = cd
+                    best_t = t0
+                }
+            }
+        }
+        return best_t
+    }
+
+    let bn = b / a
+    let cn = c / a
+    let dn = d / a
+    let p = (bn * bn - 3.0 * cn) / 9.0
+    let q = (2.0 * bn * bn * bn - 9.0 * bn * cn + 27.0 * dn) / 54.0
+    let r2 = q * q
+    let p3 = p * p * p
+    let shift = bn / 3.0
+    if r2 < p3 && p > 0.0 {
+        let ang = mk_acos_approx(q / sqrt(p3))
+        let amp = -2.0 * sqrt(p)
+        let t0 = amp * cos(ang / 3.0) - shift
+        let t1 = amp * cos((ang + 6.2831853) / 3.0) - shift
+        let t2 = amp * cos((ang - 6.2831853) / 3.0) - shift
+        if t0 > 0.0 && t0 < 1.0 {
+            let cx = mk_quad_px(x0, x1, x2, t0) - px
+            let cy = mk_quad_px(y0, y1, y2, t0) - py
+            let cd = sqrt(cx * cx + cy * cy)
+            if cd < best_d {
+                best_d = cd
+                best_t = t0
+            }
+        }
+        if t1 > 0.0 && t1 < 1.0 {
+            let cx = mk_quad_px(x0, x1, x2, t1) - px
+            let cy = mk_quad_px(y0, y1, y2, t1) - py
+            let cd = sqrt(cx * cx + cy * cy)
+            if cd < best_d {
+                best_d = cd
+                best_t = t1
+            }
+        }
+        if t2 > 0.0 && t2 < 1.0 {
+            let cx = mk_quad_px(x0, x1, x2, t2) - px
+            let cy = mk_quad_px(y0, y1, y2, t2) - py
+            let cd = sqrt(cx * cx + cy * cy)
+            if cd < best_d {
+                best_d = cd
+                best_t = t2
+            }
+        }
+    } else {
+        let u = -mk_cbrt(abs(q) + sqrt(max(0.0, r2 - p3)))
+        if q < 0.0 { u = -u }
+        let v = 0.0
+        if abs(u) > 0.000000000001 { v = p / u }
+        let t0 = (u + v) - shift
+        if t0 > 0.0 && t0 < 1.0 {
+            let cx = mk_quad_px(x0, x1, x2, t0) - px
+            let cy = mk_quad_px(y0, y1, y2, t0) - py
+            let cd = sqrt(cx * cx + cy * cy)
+            if cd < best_d {
+                best_d = cd
+                best_t = t0
+            }
+        }
+    }
+    return best_t
+}
+
+fn mk_cubic_px(x0: f32, x1: f32, x2: f32, x3: f32, t: f32) f32 {
+    let mt = 1.0 - t
+    return mt * mt * mt * x0 + 3.0 * mt * mt * t * x1 + 3.0 * mt * t * t * x2 + t * t * t * x3
+}
+
+fn mk_cubic_dx(x0: f32, x1: f32, x2: f32, x3: f32, t: f32) f32 {
+    let mt = 1.0 - t
+    return 3.0 * (mt * mt * (x1 - x0) + 2.0 * mt * t * (x2 - x1) + t * t * (x3 - x2))
+}
+
+fn mk_cubic_d2x(x0: f32, x1: f32, x2: f32, x3: f32, t: f32) f32 {
+    let mt = 1.0 - t
+    return 6.0 * (mt * (x2 - 2.0 * x1 + x0) + t * (x3 - 2.0 * x2 + x1))
+}
+
+fn mk_cubic_find_best_t(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32) f32 {
+    let e0x = x0 - px
+    let e0y = y0 - py
+    let best_d = sqrt(e0x * e0x + e0y * e0y)
+    let best_t = -1.0
+    let e3x = x3 - px
+    let e3y = y3 - py
+    let d3 = sqrt(e3x * e3x + e3y * e3y)
+    if d3 < best_d {
+        best_d = d3
+        best_t = 2.0
+    }
+    for s in 0 to 4 {
+        let t = (s as f32) / 4.0 + 0.125
+        for it in 0 to 4 {
+            let qx = mk_cubic_px(x0, x1, x2, x3, t) - px
+            let qy = mk_cubic_px(y0, y1, y2, y3, t) - py
+            let d1x = mk_cubic_dx(x0, x1, x2, x3, t)
+            let d1y = mk_cubic_dx(y0, y1, y2, y3, t)
+            let d2x = mk_cubic_d2x(x0, x1, x2, x3, t)
+            let d2y = mk_cubic_d2x(y0, y1, y2, y3, t)
+            let num = mk_dot(qx, qy, d1x, d1y)
+            let den = mk_dot(d1x, d1y, d1x, d1y) + mk_dot(qx, qy, d2x, d2y)
+            if abs(den) < 0.00000001 { break }
+            let nt = t - num / den
+            if nt < 0.0 || nt > 1.0 { break }
+            t = nt
+        }
+        if t > 0.0 && t < 1.0 {
+            let qx = mk_cubic_px(x0, x1, x2, x3, t) - px
+            let qy = mk_cubic_px(y0, y1, y2, y3, t) - py
+            let cd = sqrt(qx * qx + qy * qy)
+            if cd < best_d {
+                best_d = cd
+                best_t = t
+            }
+        }
+    }
+    return best_t
+}
+
+fn mk_cubic_cand(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32, t: f32) f32 {
+    let qx = mk_cubic_px(x0, x1, x2, x3, t) - px
+    let qy = mk_cubic_px(y0, y1, y2, y3, t) - py
+    let dx = mk_cubic_dx(x0, x1, x2, x3, t)
+    let dy = mk_cubic_dx(y0, y1, y2, y3, t)
+    return mk_nonzero_sign(mk_cross(dx, dy, -qx, -qy)) * sqrt(qx * qx + qy * qy)
+}
+
+fn mk_edge_eval_d(base: i32, px: f32, py: f32, kind: i32) f32 {
+    let x0 = shader_buffer_f32(1, base + 4)
+    let y0 = shader_buffer_f32(1, base + 5)
+    let x1 = shader_buffer_f32(1, base + 6)
+    let y1 = shader_buffer_f32(1, base + 7)
+    if kind == 1 {
+        return mk_lin_eval_d(px, py, x0, y0, x1, y1)
+    }
+    let x2 = shader_buffer_f32(1, base + 8)
+    let y2 = shader_buffer_f32(1, base + 9)
+    if kind == 2 {
+        let bt = mk_quad_find_best_t(px, py, x0, y0, x1, y1, x2, y2)
+        if bt < 0.0 {
+            let dx = x1 - x0
+            let dy = y1 - y0
+            if dx * dx + dy * dy < 0.000000000001 {
+                dx = x2 - x0
+                dy = y2 - y0
+            }
+            let ex = x0 - px
+            let ey = y0 - py
+            return mk_nonzero_sign(mk_cross(dx, dy, -ex, -ey)) * sqrt(ex * ex + ey * ey)
+        }
+        if bt > 1.0 {
+            let dx = x2 - x1
+            let dy = y2 - y1
+            if dx * dx + dy * dy < 0.000000000001 {
+                dx = x2 - x0
+                dy = y2 - y0
+            }
+            let ex = x2 - px
+            let ey = y2 - py
+            return mk_nonzero_sign(mk_cross(dx, dy, -ex, -ey)) * sqrt(ex * ex + ey * ey)
+        }
+        return mk_quad_cand(px, py, x0, y0, x1, y1, x2, y2, bt)
+    }
+    let x3 = shader_buffer_f32(1, base + 10)
+    let y3 = shader_buffer_f32(1, base + 11)
+    let bt = mk_cubic_find_best_t(px, py, x0, y0, x1, y1, x2, y2, x3, y3)
+    if bt < 0.0 {
+        let dx = x1 - x0
+        let dy = y1 - y0
+        if dx * dx + dy * dy < 0.000000000001 {
+            dx = x2 - x0
+            dy = y2 - y0
+        }
+        let ex = x0 - px
+        let ey = y0 - py
+        return mk_nonzero_sign(mk_cross(dx, dy, -ex, -ey)) * sqrt(ex * ex + ey * ey)
+    }
+    if bt > 1.0 {
+        let dx = x3 - x2
+        let dy = y3 - y2
+        if dx * dx + dy * dy < 0.000000000001 {
+            dx = x3 - x1
+            dy = y3 - y1
+        }
+        let ex = x3 - px
+        let ey = y3 - py
+        return mk_nonzero_sign(mk_cross(dx, dy, -ex, -ey)) * sqrt(ex * ex + ey * ey)
+    }
+    return mk_cubic_cand(px, py, x0, y0, x1, y1, x2, y2, x3, y3, bt)
+}
+
+fn mk_edge_eval_o(base: i32, px: f32, py: f32, kind: i32) f32 {
+    let x0 = shader_buffer_f32(1, base + 4)
+    let y0 = shader_buffer_f32(1, base + 5)
+    let x1 = shader_buffer_f32(1, base + 6)
+    let y1 = shader_buffer_f32(1, base + 7)
+    if kind == 1 {
+        return mk_lin_eval_o(px, py, x0, y0, x1, y1)
+    }
+    let x2 = shader_buffer_f32(1, base + 8)
+    let y2 = shader_buffer_f32(1, base + 9)
+    if kind == 2 {
+        let bt = mk_quad_find_best_t(px, py, x0, y0, x1, y1, x2, y2)
+        if bt < 0.0 {
+            let dx = x1 - x0
+            let dy = y1 - y0
+            if dx * dx + dy * dy < 0.000000000001 {
+                dx = x2 - x0
+                dy = y2 - y0
+            }
+            return mk_ortho(dx, dy, x0 - px, y0 - py)
+        }
+        if bt > 1.0 {
+            let dx = x2 - x1
+            let dy = y2 - y1
+            if dx * dx + dy * dy < 0.000000000001 {
+                dx = x2 - x0
+                dy = y2 - y0
+            }
+            return mk_ortho(dx, dy, x2 - px, y2 - py)
+        }
+        return 0.0
+    }
+    let x3 = shader_buffer_f32(1, base + 10)
+    let y3 = shader_buffer_f32(1, base + 11)
+    let bt = mk_cubic_find_best_t(px, py, x0, y0, x1, y1, x2, y2, x3, y3)
+    if bt < 0.0 {
+        let dx = x1 - x0
+        let dy = y1 - y0
+        if dx * dx + dy * dy < 0.000000000001 {
+            dx = x2 - x0
+            dy = y2 - y0
+        }
+        return mk_ortho(dx, dy, x0 - px, y0 - py)
+    }
+    if bt > 1.0 {
+        let dx = x3 - x2
+        let dy = y3 - y2
+        if dx * dx + dy * dy < 0.000000000001 {
+            dx = x3 - x1
+            dy = y3 - y1
+        }
+        return mk_ortho(dx, dy, x3 - px, y3 - py)
+    }
+    return 0.0
+}
+
+fn mk_edge_pseudo(base: i32, px: f32, py: f32, kind: i32, dist: f32) f32 {
+    let x0 = shader_buffer_f32(1, base + 4)
+    let y0 = shader_buffer_f32(1, base + 5)
+    let x1 = shader_buffer_f32(1, base + 6)
+    let y1 = shader_buffer_f32(1, base + 7)
+    if kind == 1 {
+        return mk_lin_pseudo(px, py, x0, y0, x1, y1, dist)
+    }
+    let x2 = shader_buffer_f32(1, base + 8)
+    let y2 = shader_buffer_f32(1, base + 9)
+    if kind == 2 {
+        let bt = mk_quad_find_best_t(px, py, x0, y0, x1, y1, x2, y2)
+        if bt >= 0.0 && bt <= 1.0 { return dist }
+        return mk_quad_pseudo(px, py, x0, y0, x1, y1, x2, y2, dist, bt)
+    }
+    let x3 = shader_buffer_f32(1, base + 10)
+    let y3 = shader_buffer_f32(1, base + 11)
+    let bt = mk_cubic_find_best_t(px, py, x0, y0, x1, y1, x2, y2, x3, y3)
+    if bt < 0.0 {
+        let dx = x1 - x0
+        let dy = y1 - y0
+        if dx * dx + dy * dy < 0.000000000001 {
+            dx = x2 - x0
+            dy = y2 - y0
+        }
+        let dl = sqrt(dx * dx + dy * dy)
+        if dl < 0.00000001 { return dist }
+        let dirx = dx / dl
+        let diry = dy / dl
+        let aqx = px - x0
+        let aqy = py - y0
+        if mk_dot(aqx, aqy, dirx, diry) < 0.0 {
+            let pd = mk_cross(dirx, diry, aqx, aqy)
+            if abs(pd) <= abs(dist) { return pd }
+        }
+    } else if bt > 1.0 {
+        let dx = x3 - x2
+        let dy = y3 - y2
+        if dx * dx + dy * dy < 0.000000000001 {
+            dx = x3 - x1
+            dy = y3 - y1
+        }
+        let dl = sqrt(dx * dx + dy * dy)
+        if dl < 0.00000001 { return dist }
+        let dirx = dx / dl
+        let diry = dy / dl
+        let bqx = px - x3
+        let bqy = py - y3
+        if mk_dot(bqx, bqy, dirx, diry) > 0.0 {
+            let pd = mk_cross(dirx, diry, bqx, bqy)
+            if abs(pd) <= abs(dist) { return pd }
+        }
+    }
+    return dist
+}
+
+// Ray winding contribution of linear sub-segment (x0, y0) -> (x1, y1) at y = py, x' > px.
+fn mk_seg_winding(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) i32 {
+    if (y0 <= py && y1 > py) {
+        let t = (py - y0) / (y1 - y0)
+        if x0 + t * (x1 - x0) > px { return 1 }
+    } else if (y1 <= py && y0 > py) {
+        let t = (py - y0) / (y1 - y0)
+        if x0 + t * (x1 - x0) > px { return -1 }
+    }
+    return 0
+}
+
+fn mk_edge_winding(base: i32, px: f32, py: f32, kind: i32) i32 {
+    let x0 = shader_buffer_f32(1, base + 4)
+    let y0 = shader_buffer_f32(1, base + 5)
+    let x1 = shader_buffer_f32(1, base + 6)
+    let y1 = shader_buffer_f32(1, base + 7)
+    if kind == 1 {
+        return mk_seg_winding(px, py, x0, y0, x1, y1)
+    }
+    let x2 = shader_buffer_f32(1, base + 8)
+    let y2 = shader_buffer_f32(1, base + 9)
+    let w = 0
+    if kind == 2 {
+        let min_y = min(y0, min(y1, y2))
+        let max_y = max(y0, max(y1, y2))
+        if py < min_y || py > max_y { return 0 }
+        let px0 = x0
+        let py0 = y0
+        for s in 1 to 17 {
+            let t = (s as f32) / 16.0
+            let qx = mk_quad_px(x0, x1, x2, t)
+            let qy = mk_quad_px(y0, y1, y2, t)
+            w = w + mk_seg_winding(px, py, px0, py0, qx, qy)
+            px0 = qx
+            py0 = qy
+        }
+        return w
+    }
+    let x3 = shader_buffer_f32(1, base + 10)
+    let y3 = shader_buffer_f32(1, base + 11)
+    let min_y = min(min(y0, y1), min(y2, y3))
+    let max_y = max(max(y0, y1), max(y2, y3))
+    if py < min_y || py > max_y { return 0 }
+    let px0 = x0
+    let py0 = y0
+    for s in 1 to 21 {
+        let t = (s as f32) / 20.0
+        let qx = mk_cubic_px(x0, x1, x2, x3, t)
+        let qy = mk_cubic_px(y0, y1, y2, y3, t)
+        w = w + mk_seg_winding(px, py, px0, py0, qx, qy)
+        px0 = qx
+        py0 = qy
+    }
+    return w
+}
+
+fn mk_find_glyph(pid: i32, glyph_count: i32) i32 {
+    let lo = 0
+    let hi = glyph_count - 1
+    loop lo <= hi {
+        let mid = (lo + hi) / 2
+        let mbase = mid * MK_META_STRIDE
+        let pbase = shader_buffer_i32(0, mbase)
+        let gw = shader_buffer_i32(0, mbase + 1)
+        let gh = shader_buffer_i32(0, mbase + 2)
+        let pend = pbase + gw * gh
+        if pid < pbase {
+            hi = mid - 1
+        } else if pid >= pend {
+            lo = mid + 1
+        } else {
+            return mid
+        }
+    }
+    return -1
+}
+
+fn cs_msdf_eval() void {
+    let total_pixels = shader_root_f32(0) as i32
+    let glyph_count = shader_root_f32(1) as i32
+    let grid_w = shader_root_f32(2) as i32
+    let field_mode = shader_root_f32(3) as i32
+    let px_range = shader_root_f32(4)
+
+    let pid = shader_global_id_y() * grid_w + shader_global_id_x()
+    if pid >= total_pixels || glyph_count <= 0 { return }
+
+    let gi = mk_find_glyph(pid, glyph_count)
+    if gi < 0 { return }
+
+    let mbase = gi * MK_META_STRIDE
+    let pbase = shader_buffer_i32(0, mbase)
+    let gw = shader_buffer_i32(0, mbase + 1)
+    let edge_start = shader_buffer_i32(0, mbase + 3)
+    let edge_count = shader_buffer_i32(0, mbase + 4)
+    let x_off = f32_from_bits(shader_buffer_i32(0, mbase + 5) as u32)
+    let y_off = f32_from_bits(shader_buffer_i32(0, mbase + 6) as u32)
+
+    let local = pid - pbase
+    let lx = local % gw
+    let ly = local / gw
+    let px = (lx as f32) + 0.5 - x_off
+    let py = (ly as f32) + 0.5 - y_off
+
+    let r_d = -MK_BIG_DIST
+    let r_o = 1.0
+    let r_e = -1
+    let g_d = -MK_BIG_DIST
+    let g_o = 1.0
+    let g_e = -1
+    let b_d = -MK_BIG_DIST
+    let b_o = 1.0
+    let b_e = -1
+    let t_d = -MK_BIG_DIST
+    let t_o = 1.0
+    let t_e = -1
+    let winding = 0
+
+    for ei in 0 to edge_count {
+        let eidx = edge_start + ei
+        let ebase = eidx * MK_EDGE_STRIDE
+        let kind = shader_buffer_f32(1, ebase) as i32
+        let color = shader_buffer_f32(1, ebase + 1) as i32
+        let d = mk_edge_eval_d(ebase, px, py, kind)
+        let o = mk_edge_eval_o(ebase, px, py, kind)
+        if mk_better(d, o, t_d, t_o) {
+            t_d = d
+            t_o = o
+            t_e = eidx
+        }
+        if field_mode == 0 || field_mode == 3 {
+            if (color & 1) != 0 && mk_better(d, o, r_d, r_o) {
+                r_d = d
+                r_o = o
+                r_e = eidx
+            }
+            if (color & 2) != 0 && mk_better(d, o, g_d, g_o) {
+                g_d = d
+                g_o = o
+                g_e = eidx
+            }
+            if (color & 4) != 0 && mk_better(d, o, b_d, b_o) {
+                b_d = d
+                b_o = o
+                b_e = eidx
+            }
+        }
+        winding = winding + mk_edge_winding(ebase, px, py, kind)
+    }
+
+    let inv_range = 1.0 / max(px_range, 0.0001)
+    let inside = winding != 0
+    let out_r = 0.0
+    let out_g = 0.0
+    let out_b = 0.0
+    let out_a = 0.0
+
+    if field_mode == 1 {
+        let v = t_d * inv_range + 0.5
+        if inside != (v > 0.5) { v = 1.0 - v }
+        if v == 0.5 { if inside { v = 0.5001 } else { v = 0.4999 } }
+        out_r = v
+        out_g = v
+        out_b = v
+        out_a = v
+    } else if field_mode == 2 {
+        let pd = t_d
+        if t_e >= 0 {
+            let ebase = t_e * MK_EDGE_STRIDE
+            pd = mk_edge_pseudo(ebase, px, py, shader_buffer_f32(1, ebase) as i32, t_d)
+        }
+        let v = pd * inv_range + 0.5
+        if inside != (v > 0.5) { v = 1.0 - v }
+        out_r = v
+        out_g = v
+        out_b = v
+        out_a = v
+    } else {
+        if r_e >= 0 {
+            let ebase = r_e * MK_EDGE_STRIDE
+            r_d = mk_edge_pseudo(ebase, px, py, shader_buffer_f32(1, ebase) as i32, r_d)
+        }
+        if g_e >= 0 {
+            let ebase = g_e * MK_EDGE_STRIDE
+            g_d = mk_edge_pseudo(ebase, px, py, shader_buffer_f32(1, ebase) as i32, g_d)
+        }
+        if b_e >= 0 {
+            let ebase = b_e * MK_EDGE_STRIDE
+            b_d = mk_edge_pseudo(ebase, px, py, shader_buffer_f32(1, ebase) as i32, b_d)
+        }
+        out_r = r_d * inv_range + 0.5
+        out_g = g_d * inv_range + 0.5
+        out_b = b_d * inv_range + 0.5
+        let med = mk_median3(out_r, out_g, out_b)
+        if inside != (med > 0.5) {
+            out_r = 1.0 - out_r
+            out_g = 1.0 - out_g
+            out_b = 1.0 - out_b
+        }
+        if field_mode == 3 {
+            let tv = t_d * inv_range + 0.5
+            if inside != (tv > 0.5) { tv = 1.0 - tv }
+            out_a = tv
+        } else {
+            out_a = 1.0
+        }
+    }
+
+    let obase = pid * 4
+    shader_buffer_store_f32(2, obase, out_r)
+    shader_buffer_store_f32(2, obase + 1, out_g)
+    shader_buffer_store_f32(2, obase + 2, out_b)
+    shader_buffer_store_f32(2, obase + 3, out_a)
+}
+
+fn mk_has_clash(a: f32, b: f32, thresh: f32) bool {
+    let sa = (a > 0.5) != (b > 0.5)
+    return sa && abs(a - b) >= thresh
+}
+
+fn mk_pair_artifact(r: f32, g: f32, b: f32, nr: f32, ng: f32, nb: f32, thresh: f32) bool {
+    let med = mk_median3(r, g, b)
+    let nmed = mk_median3(nr, ng, nb)
+    let med_flip = (med > 0.5) != (nmed > 0.5)
+    if !med_flip { return false }
+    let r_clash = mk_has_clash(r, nr, thresh)
+    let g_clash = mk_has_clash(g, ng, thresh)
+    let b_clash = mk_has_clash(b, nb, thresh)
+    let cnt = 0
+    if r_clash { cnt = cnt + 1 }
+    if g_clash { cnt = cnt + 1 }
+    if b_clash { cnt = cnt + 1 }
+    return cnt >= 2
+}
+
+fn mk_to_byte(v: f32) i32 {
+    let c = clamp(v, 0.0, 1.0)
+    return clamp(floor(256.0 * c) as i32, 0, 255)
+}
+
+fn cs_msdf_correct() void {
+    let total_pixels = shader_root_f32(0) as i32
+    let glyph_count = shader_root_f32(1) as i32
+    let grid_w = shader_root_f32(2) as i32
+    let field_mode = shader_root_f32(3) as i32
+    let px_range = shader_root_f32(4)
+    let err_corr = shader_root_f32(5)
+
+    let pid = shader_global_id_y() * grid_w + shader_global_id_x()
+    if pid >= total_pixels || glyph_count <= 0 { return }
+
+    let ibase = pid * 4
+    let r = shader_buffer_f32(1, ibase)
+    let g = shader_buffer_f32(1, ibase + 1)
+    let b = shader_buffer_f32(1, ibase + 2)
+    let a = shader_buffer_f32(1, ibase + 3)
+
+    if (field_mode == 0 || field_mode == 3) && err_corr > 0.5 {
+        let gi = mk_find_glyph(pid, glyph_count)
+        if gi >= 0 {
+            let mbase = gi * MK_META_STRIDE
+            let pbase = shader_buffer_i32(0, mbase)
+            let gw = shader_buffer_i32(0, mbase + 1)
+            let gh = shader_buffer_i32(0, mbase + 2)
+            let local = pid - pbase
+            let lx = local % gw
+            let ly = local / gw
+            let thresh = 1.1111111 / max(px_range, 0.0001)
+            let clash = false
+            if lx > 0 {
+                let nb = (pid - 1) * 4
+                if mk_pair_artifact(r, g, b, shader_buffer_f32(1, nb), shader_buffer_f32(1, nb + 1), shader_buffer_f32(1, nb + 2), thresh) { clash = true }
+            }
+            if !clash && lx + 1 < gw {
+                let nb = (pid + 1) * 4
+                if mk_pair_artifact(r, g, b, shader_buffer_f32(1, nb), shader_buffer_f32(1, nb + 1), shader_buffer_f32(1, nb + 2), thresh) { clash = true }
+            }
+            if !clash && ly > 0 {
+                let nb = (pid - gw) * 4
+                if mk_pair_artifact(r, g, b, shader_buffer_f32(1, nb), shader_buffer_f32(1, nb + 1), shader_buffer_f32(1, nb + 2), thresh) { clash = true }
+            }
+            if !clash && ly + 1 < gh {
+                let nb = (pid + gw) * 4
+                if mk_pair_artifact(r, g, b, shader_buffer_f32(1, nb), shader_buffer_f32(1, nb + 1), shader_buffer_f32(1, nb + 2), thresh) { clash = true }
+            }
+            if clash {
+                let med = mk_median3(r, g, b)
+                r = med
+                g = med
+                b = med
+            }
+        }
+    }
+
+    let br = mk_to_byte(r)
+    let bg = mk_to_byte(g)
+    let bb = mk_to_byte(b)
+    let ba = 255
+    if field_mode == 1 || field_mode == 2 {
+        bg = br
+        bb = br
+        ba = br
+    } else if field_mode == 3 {
+        ba = mk_to_byte(a)
+    }
+    let packed = (br & 255) | ((bg & 255) << 8) | ((bb & 255) << 16) | ((ba & 255) << 24)
+    shader_buffer_store_i32(2, pid, packed)
+}

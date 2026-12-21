@@ -1,0 +1,200 @@
+use json
+
+// Output serializers for JSON, BMFont XML (.fnt), BMFont text (.fnt), SVG debug,
+// and reusable .cfg configuration files.
+
+struct kern_entry {
+    first: i32,
+    second: i32,
+    amount: f64
+}
+
+struct font_output_data {
+    page_name: str,
+    width: i32,
+    height: i32,
+    font_size: f64,
+    line_height: f64,
+    baseline: f64,
+    round_decimal: i32,
+    items: [pack_item],
+    item_count: i32,
+    kernings: [kern_entry],
+    kern_count: i32
+}
+
+struct multi_face_output {
+    key: str,
+    source: str,
+    font_size: f64,
+    line_height: f64,
+    round_decimal: i32,
+    items: [pack_item],
+    item_count: i32,
+    kernings: [kern_entry],
+    kern_count: i32
+}
+
+fn out_append_chars_and_kernings(sb: ref u_strbuf, items: [pack_item], item_count: i32, kernings: [kern_entry], kern_count: i32, rd: i32) {
+    u_sb_push(sb, "\"chars\":[")
+    for i in 0 to item_count {
+        let it = items[i]
+        if i > 0 { u_sb_push(sb, ",") }
+        u_sb_push(sb, "[" + u_i32_to_str(it.codepoint) + "," +
+            u_i32_to_str(it.width) + "," +
+            u_i32_to_str(it.height) + "," +
+            u_format_num(it.xoffset, rd) + "," +
+            u_format_num(it.yoffset, rd) + "," +
+            u_format_num(it.xadvance, rd) + "," +
+            u_i32_to_str(it.x) + "," +
+            u_i32_to_str(it.y) + "]")
+    }
+    u_sb_push(sb, "],\"kernings\":{")
+    let first_grp = true
+    let k = 0
+    loop k < kern_count {
+        let fk = kernings[k].first
+        if !first_grp { u_sb_push(sb, ",") }
+        first_grp = false
+        u_sb_push(sb, "\"" + u_i32_to_str(fk) + "\":{")
+        let first_e = true
+        loop k < kern_count && kernings[k].first == fk {
+            if !first_e { u_sb_push(sb, ",") }
+            first_e = false
+            u_sb_push(sb, "\"" + u_i32_to_str(kernings[k].second) + "\":" + u_format_num(kernings[k].amount, rd))
+            k += 1
+        }
+        u_sb_push(sb, "}")
+    }
+    u_sb_push(sb, "}")
+}
+
+fn out_format_json(d: font_output_data) str {
+    let rd = d.round_decimal
+    let sb = u_sb_new()
+    u_sb_push(sb, "{\"pages\":[\"" + d.page_name + "\"],")
+    out_append_chars_and_kernings(sb, d.items, d.item_count, d.kernings, d.kern_count, rd)
+    u_sb_push(sb, ",\"size\":" + u_format_num(d.font_size, rd) +
+        ",\"width\":" + u_i32_to_str(d.width) +
+        ",\"height\":" + u_i32_to_str(d.height) +
+        ",\"line_height\":" + u_format_num(d.line_height, rd) + "}")
+    return u_sb_build(sb)
+}
+
+fn out_format_multi_json(page_name: str, width: i32, height: i32, faces: [multi_face_output], face_count: i32) str {
+    let sb = u_sb_new()
+    u_sb_push(sb, "{\"pages\":[\"" + page_name + "\"],\"width\":" +
+        u_i32_to_str(width) + ",\"height\":" + u_i32_to_str(height) + ",\"fonts\":{")
+    for i in 0 to face_count {
+        let f = faces[i]
+        if i > 0 { u_sb_push(sb, ",") }
+        u_sb_push(sb, "\"" + f.key + "\":{\"source\":\"" + f.source + "\",")
+        out_append_chars_and_kernings(sb, f.items, f.item_count, f.kernings, f.kern_count, f.round_decimal)
+        u_sb_push(sb, ",\"size\":" + u_format_num(f.font_size, f.round_decimal) +
+            ",\"line_height\":" + u_format_num(f.line_height, f.round_decimal) + "}")
+    }
+    u_sb_push(sb, "}}")
+    return u_sb_build(sb)
+}
+
+fn out_format_xml(d: font_output_data, face: str, field_type: str, dist_range: f64) str {
+    let rd = d.round_decimal
+    let sb = u_sb_new()
+    u_sb_push(sb, "<?xml version=\"1.0\"?>\n<font>\n")
+    u_sb_push(sb, "  <info face=\"" + u_xml_escape(face) + "\" size=\"" + u_format_num(d.font_size, rd) + "\" bold=\"0\" italic=\"0\" unicode=\"1\" stretchH=\"100\" smooth=\"1\" aa=\"1\"/>\n")
+    u_sb_push(sb, "  <common lineHeight=\"" + u_format_num(d.line_height, rd) + "\" base=\"" + u_format_num(d.baseline, rd) + "\" scaleW=\"" + u_i32_to_str(d.width) + "\" scaleH=\"" + u_i32_to_str(d.height) + "\" pages=\"1\" packed=\"0\"/>\n")
+    u_sb_push(sb, "  <distanceField fieldType=\"" + u_xml_escape(field_type) + "\" distanceRange=\"" + u_format_num(dist_range, rd) + "\"/>\n")
+    u_sb_push(sb, "  <pages>\n    <page id=\"0\" file=\"" + u_xml_escape(d.page_name) + "\"/>\n  </pages>\n")
+    u_sb_push(sb, "  <chars count=\"" + u_i32_to_str(d.item_count) + "\">\n")
+    for i in 0 to d.item_count {
+        let it = d.items[i]
+        u_sb_push(sb, "    <char id=\"" + u_i32_to_str(it.codepoint) +
+            "\" x=\"" + u_i32_to_str(it.x) +
+            "\" y=\"" + u_i32_to_str(it.y) +
+            "\" width=\"" + u_i32_to_str(it.width) +
+            "\" height=\"" + u_i32_to_str(it.height) +
+            "\" xoffset=\"" + u_format_num(it.xoffset, rd) +
+            "\" yoffset=\"" + u_format_num(it.yoffset, rd) +
+            "\" xadvance=\"" + u_format_num(it.xadvance, rd) +
+            "\" page=\"0\" chnl=\"15\"/>\n")
+    }
+    u_sb_push(sb, "  </chars>\n")
+    u_sb_push(sb, "  <kernings count=\"" + u_i32_to_str(d.kern_count) + "\">\n")
+    for k in 0 to d.kern_count {
+        let ke = d.kernings[k]
+        u_sb_push(sb, "    <kerning first=\"" + u_i32_to_str(ke.first) +
+            "\" second=\"" + u_i32_to_str(ke.second) +
+            "\" amount=\"" + u_format_num(ke.amount, rd) + "\"/>\n")
+    }
+    u_sb_push(sb, "  </kernings>\n</font>\n")
+    return u_sb_build(sb)
+}
+
+fn out_format_txt(d: font_output_data, face: str, field_type: str, dist_range: f64) str {
+    let rd = d.round_decimal
+    let sb = u_sb_new()
+    u_sb_push(sb, "info face=\"" + face + "\" size=" + u_format_num(d.font_size, rd) + " bold=0 italic=0 unicode=1 stretchH=100 smooth=1 aa=1\n")
+    u_sb_push(sb, "common lineHeight=" + u_format_num(d.line_height, rd) + " base=" + u_format_num(d.baseline, rd) + " scaleW=" + u_i32_to_str(d.width) + " scaleH=" + u_i32_to_str(d.height) + " pages=1 packed=0\n")
+    u_sb_push(sb, "distanceField fieldType=" + field_type + " distanceRange=" + u_format_num(dist_range, rd) + "\n")
+    u_sb_push(sb, "page id=0 file=\"" + d.page_name + "\"\n")
+    u_sb_push(sb, "chars count=" + u_i32_to_str(d.item_count) + "\n")
+    for i in 0 to d.item_count {
+        let it = d.items[i]
+        u_sb_push(sb, "char id=" + u_i32_to_str(it.codepoint) +
+            " x=" + u_i32_to_str(it.x) +
+            " y=" + u_i32_to_str(it.y) +
+            " width=" + u_i32_to_str(it.width) +
+            " height=" + u_i32_to_str(it.height) +
+            " xoffset=" + u_format_num(it.xoffset, rd) +
+            " yoffset=" + u_format_num(it.yoffset, rd) +
+            " xadvance=" + u_format_num(it.xadvance, rd) +
+            " page=0 chnl=15\n")
+    }
+    u_sb_push(sb, "kernings count=" + u_i32_to_str(d.kern_count) + "\n")
+    for k in 0 to d.kern_count {
+        let ke = d.kernings[k]
+        u_sb_push(sb, "kerning first=" + u_i32_to_str(ke.first) +
+            " second=" + u_i32_to_str(ke.second) +
+            " amount=" + u_format_num(ke.amount, rd) + "\n")
+    }
+    return u_sb_build(sb)
+}
+
+fn out_wrap_svg(width: i32, height: i32, body: str) str {
+    return "<?xml version=\"1.0\"?>\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" width=\"" + u_i32_to_str(width) + "\" height=\"" + u_i32_to_str(height) + "\">\n" + body + "</svg>\n"
+}
+
+fn out_cfg_save(opts: cli_options, page_name: str, bin: pack_bin) str {
+    let sb = u_sb_new()
+    u_sb_push(sb, "{\n\t\"opt\": {\n")
+    u_sb_push(sb, "\t\t\"outputType\": \"" + opts.output_type + "\",\n")
+    u_sb_push(sb, "\t\t\"imageType\": \"" + opts.image_type + "\",\n")
+    u_sb_push(sb, "\t\t\"filename\": \"" + opts.out_name + "\",\n")
+    u_sb_push(sb, "\t\t\"fontSize\": " + u_format_num(opts.font_size, -1) + ",\n")
+    u_sb_push(sb, "\t\t\"textureSize\": [" + u_i32_to_str(opts.tex_w) + ", " + u_i32_to_str(opts.tex_h) + "],\n")
+    u_sb_push(sb, "\t\t\"texturePadding\": " + u_i32_to_str(opts.padding) + ",\n")
+    u_sb_push(sb, "\t\t\"border\": " + u_i32_to_str(opts.border) + ",\n")
+    u_sb_push(sb, "\t\t\"distanceRange\": " + u_format_num(opts.distance_range, -1) + ",\n")
+    u_sb_push(sb, "\t\t\"fieldType\": \"" + opts.field_type + "\",\n")
+    u_sb_push(sb, "\t\t\"roundDecimal\": " + u_i32_to_str(opts.round_decimal) + ",\n")
+    u_sb_push(sb, "\t\t\"smartSize\": " + out_bool_str(opts.smart_size) + ",\n")
+    u_sb_push(sb, "\t\t\"pot\": " + out_bool_str(opts.pot) + ",\n")
+    u_sb_push(sb, "\t\t\"square\": " + out_bool_str(opts.square) + ",\n")
+    u_sb_push(sb, "\t\t\"rot\": " + out_bool_str(opts.rot) + ",\n")
+    u_sb_push(sb, "\t\t\"rtl\": " + out_bool_str(opts.rtl) + ",\n")
+    u_sb_push(sb, "\t\t\"tolerance\": " + u_format_num(opts.tolerance, -1) + "\n")
+    u_sb_push(sb, "\t},\n\t\"pages\": [\"" + page_name + "\"],\n")
+    u_sb_push(sb, "\t\"packer\": {\n\t\t\"bins\": [{\n\t\t\t\"width\": " + u_i32_to_str(bin.width) + ",\n\t\t\t\"height\": " + u_i32_to_str(bin.height) + ",\n\t\t\t\"rects\": [")
+    for i in 0 to bin.item_count {
+        let it = bin.items[i]
+        if i > 0 { u_sb_push(sb, ",") }
+        u_sb_push(sb, "{\"x\":" + u_i32_to_str(it.x) + ",\"y\":" + u_i32_to_str(it.y) + ",\"width\":" + u_i32_to_str(it.width) + ",\"height\":" + u_i32_to_str(it.height) + "}")
+    }
+    u_sb_push(sb, "]\n\t\t}]\n\t}\n}\n")
+    return u_sb_build(sb)
+}
+
+fn out_bool_str(v: bool) str {
+    if v { return "true" }
+    return "false"
+}

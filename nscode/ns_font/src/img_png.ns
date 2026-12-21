@@ -1,0 +1,58 @@
+use compress
+
+// Pure-ns RGBA8 PNG encoder backed by lib/compress (zlib deflate + CRC32).
+
+fn png_push_chunk(out: ref u_bytes, t0: u8, t1: u8, t2: u8, t3: u8, body: [u8], body_len: i32) {
+    u_bytes_push_u32_be(out, body_len as u32)
+    let crc_buf = [u8](4 + body_len)
+    crc_buf[0] = t0
+    crc_buf[1] = t1
+    crc_buf[2] = t2
+    crc_buf[3] = t3
+    for i in 0 to body_len { crc_buf[4 + i] = body[i] }
+    let crc = compress_crc32(COMPRESS_CRC32_INIT, crc_buf, 4 + body_len)
+    u_bytes_push_slice(out, crc_buf, 0, 4 + body_len)
+    u_bytes_push_u32_be(out, crc)
+}
+
+fn png_encode(img: pack_image) [u8] {
+    let w = img.width
+    let h = img.height
+    let stride = w * 4
+    let raw_len = (stride + 1) * h
+    let raw = [u8](raw_len)
+    for y in 0 to h {
+        let ro = y * (stride + 1)
+        let so = y * stride
+        raw[ro] = 0ub
+        u_copy_bytes(raw, ro + 1, img.data, so, stride)
+    }
+    let bound = compress_zlib_bound(raw_len)
+    let zbuf = [u8](bound)
+    let zlen = compress_zlib_deflate(raw, raw_len, zbuf, bound, COMPRESS_LEVEL_DEFAULT)
+    if zlen < 0 { return [u8](0) }
+
+    let out = u_bytes_new(zlen + 128)
+    // PNG signature
+    u_bytes_push(out, 137ub)
+    u_bytes_push(out, 80ub)
+    u_bytes_push(out, 78ub)
+    u_bytes_push(out, 71ub)
+    u_bytes_push(out, 13ub)
+    u_bytes_push(out, 10ub)
+    u_bytes_push(out, 26ub)
+    u_bytes_push(out, 10ub)
+
+    let ihdr = [u8](13)
+    u_write_u32_be(ihdr, 0, w as u32)
+    u_write_u32_be(ihdr, 4, h as u32)
+    ihdr[8] = 8ub
+    ihdr[9] = 6ub
+    ihdr[10] = 0ub
+    ihdr[11] = 0ub
+    ihdr[12] = 0ub
+    png_push_chunk(out, 73ub, 72ub, 68ub, 82ub, ihdr, 13) // IHDR
+    png_push_chunk(out, 73ub, 68ub, 65ub, 84ub, zbuf, zlen) // IDAT
+    png_push_chunk(out, 73ub, 69ub, 78ub, 68ub, [u8](0), 0) // IEND
+    return u_bytes_trim(out)
+}

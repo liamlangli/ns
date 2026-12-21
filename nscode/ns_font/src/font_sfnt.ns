@@ -1,0 +1,347 @@
+use compress
+
+// OpenType / TrueType / WOFF1 container loader and core table parser.
+
+lit SFNT_OUTLINE_NONE = 0
+lit SFNT_OUTLINE_TRUETYPE = 1
+lit SFNT_OUTLINE_CFF = 2
+
+struct sfnt_table {
+    tag: u32,
+    offset: i32,
+    length: i32
+}
+
+struct sfnt_font {
+    data: [u8],
+    ok: bool,
+    err: str,
+    outlines_format: i32,
+    tables: [sfnt_table],
+    table_count: i32,
+    units_per_em: i32,
+    index_to_loc_format: i32,
+    num_glyphs: i32,
+    num_h_metrics: i32,
+    ascender: i32,
+    descender: i32,
+    line_gap: i32,
+    advance_widths: [i32],
+    cmap_offset: i32,
+    cmap_format: i32,
+    glyf_offset: i32,
+    glyf_length: i32,
+    loca_offset: i32,
+    loca_length: i32,
+    cff_offset: i32,
+    cff_length: i32,
+    gpos_offset: i32,
+    gpos_length: i32,
+    kern_offset: i32,
+    kern_length: i32
+}
+
+fn sfnt_empty(err: str) sfnt_font {
+    return sfnt_font {
+        [u8](0), false, err, SFNT_OUTLINE_NONE,
+        [sfnt_table](0), 0,
+        1000, 0, 0, 0,
+        800, -200, 0,
+        [i32](0),
+        -1, 0,
+        -1, 0, -1, 0,
+        -1, 0,
+        -1, 0, -1, 0
+    }
+}
+
+fn sfnt_unpack_woff1(raw: [u8]) [u8] {
+    if raw.len < 44 { return [u8](0) }
+    let flavor = u_read_u32_be(raw, 4)
+    let num_tables = u_read_u16_be(raw, 12)
+    let total_sfnt = u_read_u32_be(raw, 16) as i32
+    if num_tables <= 0 || raw.len < 44 + num_tables * 20 || total_sfnt < 12 + num_tables * 16 {
+        return [u8](0)
+    }
+    let out = [u8](total_sfnt + 64)
+    u_write_u32_be(out, 0, flavor)
+    u_write_u16_be(out, 4, num_tables)
+    let max_pow = 1
+    let entry_sel = 0
+    loop max_pow * 2 <= num_tables {
+        max_pow = max_pow * 2
+        entry_sel += 1
+    }
+    let search_range = max_pow * 16
+    u_write_u16_be(out, 6, search_range)
+    u_write_u16_be(out, 8, entry_sel)
+    u_write_u16_be(out, 10, num_tables * 16 - search_range)
+
+    let cursor = 12 + num_tables * 16
+    for i in 0 to num_tables {
+        let e = 44 + i * 20
+        let tag = u_read_u32_be(raw, e)
+        let off = u_read_u32_be(raw, e + 4) as i32
+        let comp_len = u_read_u32_be(raw, e + 8) as i32
+        let orig_len = u_read_u32_be(raw, e + 12) as i32
+        let csum = u_read_u32_be(raw, e + 16)
+        if off < 0 || comp_len < 0 || orig_len < 0 || off + comp_len > raw.len {
+            return [u8](0)
+        }
+        if cursor + orig_len > out.len {
+            let grown = [u8](cursor + orig_len + 1024)
+            u_copy_bytes(grown, 0, out, 0, cursor)
+            out = grown
+        }
+        if comp_len < orig_len {
+            let src = [u8](comp_len)
+            u_copy_bytes(src, 0, raw, off, comp_len)
+            let dst = [u8](orig_len)
+            let got = compress_zlib_inflate(src, comp_len, dst, orig_len)
+            if got != orig_len { return [u8](0) }
+            u_copy_bytes(out, cursor, dst, 0, orig_len)
+        } else {
+            u_copy_bytes(out, cursor, raw, off, orig_len)
+        }
+        let rec = 12 + i * 16
+        u_write_u32_be(out, rec, tag)
+        u_write_u32_be(out, rec + 4, csum)
+        u_write_u32_be(out, rec + 8, cursor as u32)
+        u_write_u32_be(out, rec + 12, orig_len as u32)
+        cursor += orig_len
+        loop (cursor & 3) != 0 {
+            if cursor >= out.len { break }
+            out[cursor] = 0ub
+            cursor += 1
+        }
+    }
+    return out
+}
+
+fn sfnt_find_table(font: sfnt_font, tag: u32) i32 {
+    for i in 0 to font.table_count {
+        if font.tables[i].tag == tag { return i }
+    }
+    return -1
+}
+
+fn sfnt_parse_cmap(font: ref sfnt_font) bool {
+    let idx = sfnt_find_table(font, u_tag(99, 109, 97, 112)) // 'cmap'
+    if idx < 0 { return false }
+    let base = font.tables[idx].offset
+    if base + 4 > font.data.len { return false }
+    let num_sub = u_read_u16_be(font.data, base + 2)
+    let best_prio = -1
+    let best_off = -1
+    let best_fmt = 0
+    for i in 0 to num_sub {
+        let rec = base + 4 + i * 8
+        let plat = u_read_u16_be(font.data, rec)
+        let enc = u_read_u16_be(font.data, rec + 2)
+        let sub_off = base + u_read_i32_be(font.data, rec + 4)
+        if sub_off < 0 || sub_off + 2 > font.data.len { continue }
+        let fmt = u_read_u16_be(font.data, sub_off)
+        let prio = -1
+        if fmt == 12 && ((plat == 3 && enc == 10) || (plat == 0 && enc == 4)) { prio = 100 } else if fmt == 12 { prio = 80 } else if fmt == 4 && ((plat == 3 && enc == 1) || (plat == 0 && enc == 3)) { prio = 70 } else if fmt == 4 && plat == 0 { prio = 60 } else if fmt == 4 { prio = 50 } else if fmt == 6 { prio = 30 } else if fmt == 0 { prio = 10 }
+        if prio > best_prio {
+            best_prio = prio
+            best_off = sub_off
+            best_fmt = fmt
+        }
+    }
+    if best_off < 0 { return false }
+    font.cmap_offset = best_off
+    font.cmap_format = best_fmt
+    return true
+}
+
+fn sfnt_cmap_lookup_fmt4(data: [u8], base: i32, cp: i32) i32 {
+    if cp < 0 || cp > 0xffff { return 0 }
+    let seg_count_x2 = u_read_u16_be(data, base + 6)
+    let seg_count = seg_count_x2 / 2
+    let end_arr = base + 14
+    let start_arr = end_arr + seg_count_x2 + 2
+    let delta_arr = start_arr + seg_count_x2
+    let range_arr = delta_arr + seg_count_x2
+    let lo = 0
+    let hi = seg_count - 1
+    loop lo <= hi {
+        let mid = (lo + hi) / 2
+        let end_code = u_read_u16_be(data, end_arr + mid * 2)
+        if cp > end_code {
+            lo = mid + 1
+        } else {
+            let start_code = u_read_u16_be(data, start_arr + mid * 2)
+            if cp < start_code {
+                hi = mid - 1
+            } else {
+                let id_delta = u_read_i16_be(data, delta_arr + mid * 2)
+                let id_range_pos = range_arr + mid * 2
+                let id_range = u_read_u16_be(data, id_range_pos)
+                if id_range == 0 {
+                    return (cp + id_delta) & 0xffff
+                }
+                let glyph_pos = id_range_pos + id_range + (cp - start_code) * 2
+                let gid = u_read_u16_be(data, glyph_pos)
+                if gid == 0 { return 0 }
+                return (gid + id_delta) & 0xffff
+            }
+        }
+    }
+    return 0
+}
+
+fn sfnt_cmap_lookup_fmt12(data: [u8], base: i32, cp: i32) i32 {
+    let num_groups = u_read_i32_be(data, base + 12)
+    let lo = 0
+    let hi = num_groups - 1
+    loop lo <= hi {
+        let mid = (lo + hi) / 2
+        let g = base + 16 + mid * 12
+        let start_c = u_read_i32_be(data, g)
+        let end_c = u_read_i32_be(data, g + 4)
+        if cp < start_c {
+            hi = mid - 1
+        } else if cp > end_c {
+            lo = mid + 1
+        } else {
+            let start_gid = u_read_i32_be(data, g + 8)
+            return start_gid + (cp - start_c)
+        }
+    }
+    return 0
+}
+
+fn sfnt_char_to_glyph(font: sfnt_font, cp: i32) i32 {
+    if font.cmap_offset < 0 { return 0 }
+    if font.cmap_format == 12 { return sfnt_cmap_lookup_fmt12(font.data, font.cmap_offset, cp) }
+    if font.cmap_format == 4 { return sfnt_cmap_lookup_fmt4(font.data, font.cmap_offset, cp) }
+    if font.cmap_format == 6 {
+        let first = u_read_u16_be(font.data, font.cmap_offset + 6)
+        let count = u_read_u16_be(font.data, font.cmap_offset + 8)
+        if cp >= first && cp < first + count {
+            return u_read_u16_be(font.data, font.cmap_offset + 10 + (cp - first) * 2)
+        }
+        return 0
+    }
+    if font.cmap_format == 0 && cp >= 0 && cp < 256 {
+        return u_get_u8(font.data, font.cmap_offset + 6 + cp)
+    }
+    return 0
+}
+
+fn sfnt_parse_tables(font: ref sfnt_font) bool {
+    let data = font.data
+    if data.len < 12 { return false }
+    let num_tables = u_read_u16_be(data, 4)
+    if num_tables <= 0 || data.len < 12 + num_tables * 16 { return false }
+    font.tables = [sfnt_table](num_tables)
+    font.table_count = num_tables
+    for i in 0 to num_tables {
+        let rec = 12 + i * 16
+        let tag = u_read_u32_be(data, rec)
+        let off = u_read_u32_be(data, rec + 8) as i32
+        let len = u_read_u32_be(data, rec + 12) as i32
+        font.tables[i] = sfnt_table { tag, off, len }
+        if tag == u_tag(103, 108, 121, 102) { // 'glyf'
+            font.glyf_offset = off
+            font.glyf_length = len
+        } else if tag == u_tag(108, 111, 99, 97) { // 'loca'
+            font.loca_offset = off
+            font.loca_length = len
+        } else if tag == u_tag(67, 70, 70, 32) { // 'CFF '
+            font.cff_offset = off
+            font.cff_length = len
+        } else if tag == u_tag(71, 80, 79, 83) { // 'GPOS'
+            font.gpos_offset = off
+            font.gpos_length = len
+        } else if tag == u_tag(107, 101, 114, 110) { // 'kern'
+            font.kern_offset = off
+            font.kern_length = len
+        }
+    }
+    return true
+}
+
+fn sfnt_parse_metrics(font: ref sfnt_font) bool {
+    let head_i = sfnt_find_table(font, u_tag(104, 101, 97, 100)) // 'head'
+    let maxp_i = sfnt_find_table(font, u_tag(109, 97, 120, 112)) // 'maxp'
+    let hhea_i = sfnt_find_table(font, u_tag(104, 104, 101, 97)) // 'hhea'
+    let hmtx_i = sfnt_find_table(font, u_tag(104, 109, 116, 120)) // 'hmtx'
+    if head_i < 0 || maxp_i < 0 || hhea_i < 0 || hmtx_i < 0 { return false }
+
+    let head = font.tables[head_i].offset
+    font.units_per_em = u_read_u16_be(font.data, head + 18)
+    font.index_to_loc_format = u_read_i16_be(font.data, head + 50)
+    if font.units_per_em <= 0 { return false }
+
+    let maxp = font.tables[maxp_i].offset
+    font.num_glyphs = u_read_u16_be(font.data, maxp + 4)
+
+    let hhea = font.tables[hhea_i].offset
+    font.ascender = u_read_i16_be(font.data, hhea + 4)
+    font.descender = u_read_i16_be(font.data, hhea + 6)
+    font.line_gap = u_read_i16_be(font.data, hhea + 8)
+    font.num_h_metrics = u_read_u16_be(font.data, hhea + 34)
+
+    let os2_i = sfnt_find_table(font, u_tag(79, 83, 47, 50)) // 'OS/2'
+    if os2_i >= 0 && font.tables[os2_i].length >= 74 {
+        let os2 = font.tables[os2_i].offset
+        font.ascender = u_read_i16_be(font.data, os2 + 68)
+        font.descender = u_read_i16_be(font.data, os2 + 70)
+        font.line_gap = u_read_i16_be(font.data, os2 + 72)
+    }
+
+    let hmtx = font.tables[hmtx_i].offset
+    let adv = [i32](font.num_glyphs)
+    let last_aw = 0
+    for i in 0 to font.num_glyphs {
+        if i < font.num_h_metrics {
+            last_aw = u_read_u16_be(font.data, hmtx + i * 4)
+        }
+        adv[i] = last_aw
+    }
+    font.advance_widths = adv
+    return true
+}
+
+fn sfnt_load_bytes(raw: [u8]) sfnt_font {
+    if raw.len < 12 { return sfnt_empty("font file too small") }
+    let magic = u_read_u32_be(raw, 0)
+    let data = raw
+    if magic == u_tag(119, 79, 70, 70) { // 'wOFF'
+        data = sfnt_unpack_woff1(raw)
+        if data.len < 12 { return sfnt_empty("failed to unpack WOFF1 font") }
+        magic = u_read_u32_be(data, 0)
+    }
+    let is_tt = magic == 0x00010000u || magic == u_tag(116, 114, 117, 101)
+    let is_otf = magic == u_tag(79, 84, 84, 79) // 'OTTO'
+    if !is_tt && !is_otf {
+        return sfnt_empty("unsupported font format (expected ttf, otf, or woff)")
+    }
+    let font = sfnt_empty("")
+    font.data = data
+    if !sfnt_parse_tables(font) { return sfnt_empty("invalid SFNT table directory") }
+    if font.glyf_offset >= 0 && font.loca_offset >= 0 {
+        font.outlines_format = SFNT_OUTLINE_TRUETYPE
+    } else if font.cff_offset >= 0 {
+        font.outlines_format = SFNT_OUTLINE_CFF
+    } else {
+        return sfnt_empty("must specify a truetype or CFF font (ttf, otf, woff)")
+    }
+    if !sfnt_parse_metrics(font) { return sfnt_empty("missing required font metrics tables") }
+    if !sfnt_parse_cmap(font) { return sfnt_empty("missing supported cmap subtable") }
+    font.ok = true
+    return font
+}
+
+fn sfnt_load_file(path: str) sfnt_font {
+    let raw = u_read_file_all_bytes(path)
+    if raw.len == 0 { return sfnt_empty(`cannot read font file: {path}`) }
+    return sfnt_load_bytes(raw)
+}
+
+fn sfnt_advance_width(font: sfnt_font, glyph_id: i32) i32 {
+    if glyph_id < 0 || glyph_id >= font.num_glyphs { return 0 }
+    return font.advance_widths[glyph_id]
+}

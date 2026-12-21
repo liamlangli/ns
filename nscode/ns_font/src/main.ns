@@ -1,0 +1,478 @@
+use std
+use os
+
+struct glyph_prep {
+    codepoint: i32,
+    glyph_id: i32,
+    path: path_list,
+    width: i32,
+    height: i32,
+    xoffset: f64,
+    yoffset: f64,
+    x_tr: f64,
+    y_tr: f64,
+    xadvance: f64,
+    edge_start: i32,
+    edge_count: i32,
+    pixel_base: i32
+}
+
+fn nf_glyph_path(font: sfnt_font, cff: cff_info, gid: i32, font_size: f64) path_list {
+    if font.outlines_format == SFNT_OUTLINE_TRUETYPE {
+        return glyf_get_path(font, gid, font_size)
+    }
+    return cff_get_path(font, cff, gid, font_size)
+}
+
+fn nf_is_blank_glyph(rgba: [u8], pixel_base: i32, npix: i32) bool {
+    let start = pixel_base * 4
+    let end = start + npix * 4
+    for i in start to end {
+        if rgba[i] != 0ub { return false }
+    }
+    return true
+}
+
+fn nf_generate(opt: cli_options) bool {
+    let t_start = os_time_us()
+    let font = sfnt_load_file(opt.font_file)
+    if !font.ok {
+        print("ns_font: " + font.err + "\n")
+        return false
+    }
+    let cff = cff_empty_info()
+    if font.outlines_format == SFNT_OUTLINE_CFF {
+        cff = cff_parse_info(font)
+        if !cff.ok {
+            print("ns_font: failed to parse CFF table\n")
+            return false
+        }
+    }
+    let charset_text = cli_load_charset(opt)
+    if charset_text == "" { return false }
+    let cps = u_dedupe_charset(charset_text)
+    let n = cps.len
+    let gids = [i32](n)
+    for i in 0 to n { gids[i] = sfnt_char_to_glyph(font, cps[i]) }
+
+    let scale = opt.font_size / (font.units_per_em as f64)
+    let pad = (opt.distance_range as i32) >> 1
+    let baseline = (font.ascender as f64) * scale
+    let line_height = ((font.ascender - font.descender + font.line_gap) as f64) * scale
+    let angle_rad = opt.angle_deg * 3.141592653589793d / 180.0d
+    let field_mode = mp_field_mode(opt.field_type)
+
+    let preps = [glyph_prep](n)
+    let edge_buf = u_f32s_new(n * 128)
+    let meta_buf = u_i32s_new(n * GLYPH_META_STRIDE)
+    let total_pixels = 0
+    let active_glyphs = 0
+
+    for i in 0 to n {
+        let cp = cps[i]
+        let gid = gids[i]
+        let path = nf_glyph_path(font, cff, gid, opt.font_size)
+        let bbox = path_get_bbox(path)
+        let clean = path_filter_contours(path, opt.tolerance)
+        let rounded = path_round3(clean)
+        let gw = (u_js_round(bbox.x2 - bbox.x1) as i32) + pad + pad
+        let gh = (u_js_round(bbox.y2 - bbox.y1) as i32) + pad + pad
+        let x_tr = u_js_round(-bbox.x1) + (pad as f64)
+        let y_tr = u_js_round(-bbox.y1) + (pad as f64)
+        if opt.round_decimal >= 0 {
+            x_tr = u_round_decimal(x_tr, opt.round_decimal)
+            y_tr = u_round_decimal(y_tr, opt.round_decimal)
+        }
+        let xoff = u_js_round(bbox.x1) - (pad as f64)
+        let yoff = u_js_round(bbox.y1) + (pad as f64) + baseline
+        let xadv = (sfnt_advance_width(font, gid) as f64) * scale
+
+        let estart = edge_buf.len / EDGE_STRIDE
+        let ecount = 0
+        let pbase = total_pixels
+        let sh = mp_path_to_shape(rounded, angle_rad, opt.seed)
+        ecount = mp_pack_shape(edge_buf, sh)
+        if ecount > 0 && gw > 0 && gh > 0 {
+            u_i32s_push(meta_buf, pbase)
+            u_i32s_push(meta_buf, gw)
+            u_i32s_push(meta_buf, gh)
+            u_i32s_push(meta_buf, estart)
+            u_i32s_push(meta_buf, ecount)
+            u_i32s_push(meta_buf, f32_bits(x_tr as f32) as i32)
+            u_i32s_push(meta_buf, f32_bits(y_tr as f32) as i32)
+            u_i32s_push(meta_buf, f32_bits(opt.distance_range as f32) as i32)
+            u_i32s_push(meta_buf, field_mode)
+            u_i32s_push(meta_buf, 0)
+            total_pixels += gw * gh
+            active_glyphs += 1
+        } else {
+            gw = 0
+            gh = 0
+        }
+        preps[i] = glyph_prep { cp, gid, path, gw, gh, xoff, yoff, x_tr, y_tr, xadv, estart, ecount, pbase }
+    }
+
+    let t_prep = os_time_us()
+    let rgba = [u8](total_pixels * 4)
+    let used_gpu = false
+    if !opt.force_cpu && active_glyphs > 0 {
+        used_gpu = mgpu_eval_batch(meta_buf.data, active_glyphs, edge_buf.data, edge_buf.len, opt.distance_range, field_mode, opt.error_correction, rgba)
+        if !used_gpu && opt.force_gpu {
+            print("ns_font: GPU compute unavailable\n")
+            return false
+        }
+    }
+    if !used_gpu && active_glyphs > 0 {
+        mcpu_eval_batch(meta_buf.data, active_glyphs, edge_buf.data, opt.distance_range, field_mode, opt.error_correction, rgba)
+    }
+    let t_eval = os_time_us()
+
+    let pitems = [pack_item](n)
+    for i in 0 to n {
+        let gp = preps[i]
+        let gw = gp.width
+        let gh = gp.height
+        if gw == 0 || gh == 0 || nf_is_blank_glyph(rgba, gp.pixel_base, gw * gh) {
+            print("Warning: no bitmap for character '" + u_codepoint_to_utf8(gp.codepoint) + "' (" + u_i32_to_str(gp.codepoint) + "), adding to font as empty\n")
+            gw = 0
+            gh = 0
+        }
+        pitems[i] = pack_item { i, gp.codepoint, gw, gh, gp.xoffset, gp.yoffset, gp.xadvance, 0, 0, false }
+    }
+
+    let popts = pack_opts { opt.tex_w, opt.tex_h, opt.padding, opt.border, opt.smart_size, opt.pot, opt.square, opt.rot }
+    let bin = pack_find_best(pitems, n, popts)
+    if bin.item_count == 0 {
+        print("ns_font: unable to pack glyphs into a single texture\n")
+        return false
+    }
+
+    let fill_a = 0ub
+    if field_mode == FIELD_MTSDF { fill_a = 255ub }
+    let atlas = pack_img_create(bin.width, bin.height, 0ub, 0ub, 0ub, fill_a)
+    let svg_sb = u_sb_new()
+    for i in 0 to bin.item_count {
+        let it = bin.items[i]
+        if it.width > 0 && it.height > 0 {
+            let gp = preps[it.index]
+            pack_img_blit(atlas, rgba, gp.pixel_base * 4, it.width, it.height, it.x, it.y, it.rot)
+            if opt.vector {
+                let x_w = (it.x as f64) - it.xoffset + (pad as f64)
+                let y_w = (it.y as f64) - it.yoffset + baseline + (pad as f64) + (pad as f64)
+                u_sb_push(svg_sb, path_to_svg(gp.path, x_w, y_w) + "\n")
+            }
+        }
+    }
+
+    let kd = kern_init(font)
+    let kernings = nf_build_kernings(font, kd, cps, gids, scale)
+
+    let face = u_path_basename_no_ext(opt.font_file)
+    let out_dir = u_path_dirname(opt.font_file)
+    let tex_name = face
+    if opt.out_path != "" {
+        out_dir = u_path_dirname(opt.out_path)
+        tex_name = u_path_basename_no_ext(opt.out_path)
+    }
+    if out_dir != "" && out_dir != "." { os_make_dirs(out_dir) }
+    let page_file = tex_name + "." + opt.image_type
+    let tex_path = u_path_join(out_dir, page_file)
+    let meta_ext = ".fnt"
+    if opt.output_type == "json" { meta_ext = ".json" }
+    let meta_path = u_path_join(out_dir, face + meta_ext)
+
+    let fdata = font_output_data {
+        page_file, bin.width, bin.height, opt.font_size, line_height, baseline + (pad as f64),
+        opt.round_decimal, bin.items, bin.item_count, kernings, kernings.len
+    }
+    let meta_text = ""
+    if opt.output_type == "json" { meta_text = out_format_json(fdata) } else if opt.output_type == "xml" { meta_text = out_format_xml(fdata, face, opt.field_type, opt.distance_range) } else { meta_text = out_format_txt(fdata, face, opt.field_type, opt.distance_range) }
+
+    let encoded = [u8](0)
+    if opt.image_type == "png" { encoded = png_encode(atlas) } else { encoded = webp_encode_lossless(atlas) }
+    if encoded.len == 0 {
+        print("ns_font: failed to encode " + opt.image_type + " image\n")
+        return false
+    }
+
+    if os_write_file_bytes_atomic(tex_path, encoded, encoded.len) == 0 {
+        print("ns_font: failed to write " + tex_path + "\n")
+        return false
+    }
+    if os_write_file_atomic(meta_path, meta_text) == 0 {
+        print("ns_font: failed to write " + meta_path + "\n")
+        return false
+    }
+    if opt.vector {
+        let svg_path = u_path_join(out_dir, tex_name + ".svg")
+        os_write_file_atomic(svg_path, out_wrap_svg(bin.width, bin.height, u_sb_build(svg_sb)))
+        print("wrote svg              : " + svg_path + "\n")
+    }
+    if opt.reuse {
+        let cfg_path = opt.reuse_file
+        if cfg_path == "" { cfg_path = u_path_join(out_dir, tex_name + ".cfg") }
+        os_write_file_atomic(cfg_path, out_cfg_save(opt, page_file, bin))
+        print("wrote cfg file         : " + cfg_path + "\n")
+    }
+
+    let t_end = os_time_us()
+    let backend = "cpu"
+    if used_gpu { backend = "gpu" }
+    let eval_ms = ((t_eval - t_prep) as f64) / 1000.0d
+    let total_ms = ((t_end - t_start) as f64) / 1000.0d
+    print("wrote font file        : " + meta_path + "\n")
+    print("wrote spritesheet[ 0 ] : " + tex_path + " (" + u_i32_to_str(bin.width) + "x" + u_i32_to_str(bin.height) + ", " + u_i32_to_str(encoded.len) + " bytes)\n")
+    print("done in " + u_format_fixed(total_ms, 1) + " ms (msdf " + backend + ": " + u_format_fixed(eval_ms, 1) + " ms, glyphs: " + u_i32_to_str(n) + ", pixels: " + u_i32_to_str(total_pixels) + ")\n")
+    if used_gpu {
+        print("gpu breakdown          : upload " + u_format_fixed(mgpu_last_upload_ms, 2) + " ms, kernel " + u_format_fixed(mgpu_last_kernel_ms, 2) + " ms, readback " + u_format_fixed(mgpu_last_readback_ms, 2) + " ms\n")
+    }
+    mgpu_shutdown()
+    return true
+}
+
+fn cff_empty_info() cff_info {
+    let e = cff_empty_index(0)
+    return cff_info { false, e, e, e, false, e, -1 }
+}
+
+struct nf_face_state {
+    ok: bool,
+    key: str,
+    source: str,
+    font: sfnt_font,
+    cff: cff_info,
+    cps: [i32],
+    gids: [i32],
+    scale: f64,
+    baseline: f64,
+    line_height: f64
+}
+
+struct nf_batch_buf {
+    preps: [glyph_prep],
+    face_of: [i32],
+    edge_buf: u_f32s,
+    meta_buf: u_i32s,
+    prep_count: i32,
+    total_pixels: i32,
+    active_glyphs: i32
+}
+
+fn nf_load_face(key: str, path: str, cps: [i32], font_size: f64) nf_face_state {
+    let font = sfnt_load_file(path)
+    let cff = cff_empty_info()
+    let empty_i = [i32](0)
+    if !font.ok {
+        print("ns_font: " + font.err + "\n")
+        return nf_face_state { false, key, "", font, cff, empty_i, empty_i, 0.0d, 0.0d, 0.0d }
+    }
+    if font.outlines_format == SFNT_OUTLINE_CFF {
+        cff = cff_parse_info(font)
+        if !cff.ok {
+            print("ns_font: failed to parse CFF table in " + path + "\n")
+            return nf_face_state { false, key, "", font, cff, empty_i, empty_i, 0.0d, 0.0d, 0.0d }
+        }
+    }
+    let gids = [i32](cps.len)
+    for i in 0 to cps.len { gids[i] = sfnt_char_to_glyph(font, cps[i]) }
+    let scale = font_size / (font.units_per_em as f64)
+    let baseline = (font.ascender as f64) * scale
+    let line_height = ((font.ascender - font.descender + font.line_gap) as f64) * scale
+    let source = u_path_basename_no_ext(path)
+    return nf_face_state { true, key, source, font, cff, cps, gids, scale, baseline, line_height }
+}
+
+fn nf_prep_face_glyphs(fs: nf_face_state, face_idx: i32, opt: cli_options, pad: i32, angle_rad: f64, field_mode: i32, batch: ref nf_batch_buf) {
+    let n = fs.cps.len
+    for i in 0 to n {
+        let cp = fs.cps[i]
+        let gid = fs.gids[i]
+        let path = nf_glyph_path(fs.font, fs.cff, gid, opt.font_size)
+        let bbox = path_get_bbox(path)
+        let clean = path_filter_contours(path, opt.tolerance)
+        let rounded = path_round3(clean)
+        let gw = (u_js_round(bbox.x2 - bbox.x1) as i32) + pad + pad
+        let gh = (u_js_round(bbox.y2 - bbox.y1) as i32) + pad + pad
+        let x_tr = u_js_round(-bbox.x1) + (pad as f64)
+        let y_tr = u_js_round(-bbox.y1) + (pad as f64)
+        if opt.round_decimal >= 0 {
+            x_tr = u_round_decimal(x_tr, opt.round_decimal)
+            y_tr = u_round_decimal(y_tr, opt.round_decimal)
+        }
+        let xoff = u_js_round(bbox.x1) - (pad as f64)
+        let yoff = u_js_round(bbox.y1) + (pad as f64) + fs.baseline
+        let xadv = (sfnt_advance_width(fs.font, gid) as f64) * fs.scale
+        let estart = batch.edge_buf.len / EDGE_STRIDE
+        let pbase = batch.total_pixels
+        let sh = mp_path_to_shape(rounded, angle_rad, opt.seed)
+        let ecount = mp_pack_shape(batch.edge_buf, sh)
+        if ecount > 0 && gw > 0 && gh > 0 {
+            u_i32s_push(batch.meta_buf, pbase)
+            u_i32s_push(batch.meta_buf, gw)
+            u_i32s_push(batch.meta_buf, gh)
+            u_i32s_push(batch.meta_buf, estart)
+            u_i32s_push(batch.meta_buf, ecount)
+            u_i32s_push(batch.meta_buf, f32_bits(x_tr as f32) as i32)
+            u_i32s_push(batch.meta_buf, f32_bits(y_tr as f32) as i32)
+            u_i32s_push(batch.meta_buf, f32_bits(opt.distance_range as f32) as i32)
+            u_i32s_push(batch.meta_buf, field_mode)
+            u_i32s_push(batch.meta_buf, 0)
+            batch.total_pixels += gw * gh
+            batch.active_glyphs += 1
+        } else {
+            gw = 0
+            gh = 0
+        }
+        let idx = batch.prep_count
+        batch.preps[idx] = glyph_prep { cp, gid, path, gw, gh, xoff, yoff, x_tr, y_tr, xadv, estart, ecount, pbase }
+        batch.face_of[idx] = face_idx
+        batch.prep_count = idx + 1
+    }
+}
+
+fn nf_build_multi_outputs(faces: [nf_face_state], face_count: i32, bin: pack_bin, face_of: [i32], opt: cli_options) [multi_face_output] {
+    let outs = [multi_face_output](face_count)
+    let counts = [i32](face_count)
+    for i in 0 to bin.item_count {
+        let fi = face_of[bin.items[i].index]
+        counts[fi] += 1
+    }
+    let write_idx = [i32](face_count)
+    for fi in 0 to face_count {
+        let fs = faces[fi]
+        let kd = kern_init(fs.font)
+        let kerns = nf_build_kernings(fs.font, kd, fs.cps, fs.gids, fs.scale)
+        outs[fi] = multi_face_output {
+            fs.key, fs.source, opt.font_size, fs.line_height, opt.round_decimal,
+            [pack_item](counts[fi]), counts[fi], kerns, kerns.len
+        }
+    }
+    for i in 0 to bin.item_count {
+        let it = bin.items[i]
+        let fi = face_of[it.index]
+        outs[fi].items[write_idx[fi]] = it
+        write_idx[fi] += 1
+    }
+    return outs
+}
+
+fn nf_generate_multi(opt: cli_options) bool {
+    let t_start = os_time_us()
+    let charset_text = cli_load_charset(opt)
+    if charset_text == "" { return false }
+    let cps = u_dedupe_charset(charset_text)
+    let fc = opt.face_count
+    let faces = [nf_face_state](fc)
+    for fi in 0 to fc {
+        faces[fi] = nf_load_face(opt.face_names[fi], opt.face_files[fi], cps, opt.font_size)
+        if !faces[fi].ok { return false }
+    }
+    let total_glyphs = fc * cps.len
+    let pad = (opt.distance_range as i32) >> 1
+    let angle_rad = opt.angle_deg * 3.141592653589793d / 180.0d
+    let field_mode = mp_field_mode(opt.field_type)
+    let batch = nf_batch_buf {
+        [glyph_prep](total_glyphs), [i32](total_glyphs),
+        u_f32s_new(total_glyphs * 128), u_i32s_new(total_glyphs * GLYPH_META_STRIDE),
+        0, 0, 0
+    }
+    for fi in 0 to fc {
+        nf_prep_face_glyphs(faces[fi], fi, opt, pad, angle_rad, field_mode, batch)
+    }
+    let t_prep = os_time_us()
+    let rgba = [u8](batch.total_pixels * 4)
+    let used_gpu = false
+    if !opt.force_cpu && batch.active_glyphs > 0 {
+        used_gpu = mgpu_eval_batch(batch.meta_buf.data, batch.active_glyphs, batch.edge_buf.data, batch.edge_buf.len, opt.distance_range, field_mode, opt.error_correction, rgba)
+        if !used_gpu && opt.force_gpu {
+            print("ns_font: GPU compute unavailable\n")
+            return false
+        }
+    }
+    if !used_gpu && batch.active_glyphs > 0 {
+        mcpu_eval_batch(batch.meta_buf.data, batch.active_glyphs, batch.edge_buf.data, opt.distance_range, field_mode, opt.error_correction, rgba)
+    }
+    let t_eval = os_time_us()
+    let pitems = [pack_item](batch.prep_count)
+    for i in 0 to batch.prep_count {
+        let gp = batch.preps[i]
+        let gw = gp.width
+        let gh = gp.height
+        if gw == 0 || gh == 0 || nf_is_blank_glyph(rgba, gp.pixel_base, gw * gh) {
+            gw = 0
+            gh = 0
+        }
+        pitems[i] = pack_item { i, gp.codepoint, gw, gh, gp.xoffset, gp.yoffset, gp.xadvance, 0, 0, false }
+    }
+    let popts = pack_opts { opt.tex_w, opt.tex_h, opt.padding, opt.border, opt.smart_size, opt.pot, opt.square, opt.rot }
+    let bin = pack_find_best(pitems, batch.prep_count, popts)
+    if bin.item_count == 0 {
+        print("ns_font: unable to pack multi-face glyphs into a single texture\n")
+        return false
+    }
+    let fill_a = 0ub
+    if field_mode == FIELD_MTSDF { fill_a = 255ub }
+    let atlas = pack_img_create(bin.width, bin.height, 0ub, 0ub, 0ub, fill_a)
+    for i in 0 to bin.item_count {
+        let it = bin.items[i]
+        if it.width > 0 && it.height > 0 {
+            let gp = batch.preps[it.index]
+            pack_img_blit(atlas, rgba, gp.pixel_base * 4, it.width, it.height, it.x, it.y, it.rot)
+        }
+    }
+    let out_dir = u_path_dirname(opt.out_path)
+    let tex_name = u_path_basename_no_ext(opt.out_path)
+    if out_dir != "" && out_dir != "." { os_make_dirs(out_dir) }
+    let page_file = tex_name + "." + opt.image_type
+    let tex_path = u_path_join(out_dir, page_file)
+    let meta_path = u_path_join(out_dir, tex_name + ".json")
+    let outs = nf_build_multi_outputs(faces, fc, bin, batch.face_of, opt)
+    let meta_text = out_format_multi_json(page_file, bin.width, bin.height, outs, fc)
+    let encoded = [u8](0)
+    if opt.image_type == "png" { encoded = png_encode(atlas) } else { encoded = webp_encode_lossless(atlas) }
+    if encoded.len == 0 {
+        print("ns_font: failed to encode " + opt.image_type + " image\n")
+        return false
+    }
+    if os_write_file_bytes_atomic(tex_path, encoded, encoded.len) == 0 {
+        print("ns_font: failed to write " + tex_path + "\n")
+        return false
+    }
+    if os_write_file_atomic(meta_path, meta_text) == 0 {
+        print("ns_font: failed to write " + meta_path + "\n")
+        return false
+    }
+    let t_end = os_time_us()
+    let backend = "cpu"
+    if used_gpu { backend = "gpu" }
+    let eval_ms = ((t_eval - t_prep) as f64) / 1000.0d
+    let total_ms = ((t_end - t_start) as f64) / 1000.0d
+    print("wrote font file        : " + meta_path + "\n")
+    print("wrote spritesheet[ 0 ] : " + tex_path + " (" + u_i32_to_str(bin.width) + "x" + u_i32_to_str(bin.height) + ", " + u_i32_to_str(encoded.len) + " bytes)\n")
+    print("done in " + u_format_fixed(total_ms, 1) + " ms (msdf " + backend + ": " + u_format_fixed(eval_ms, 1) + " ms, faces: " + u_i32_to_str(fc) + ", glyphs: " + u_i32_to_str(batch.prep_count) + ", pixels: " + u_i32_to_str(batch.total_pixels) + ")\n")
+    if used_gpu {
+        print("gpu breakdown          : upload " + u_format_fixed(mgpu_last_upload_ms, 2) + " ms, kernel " + u_format_fixed(mgpu_last_kernel_ms, 2) + " ms, readback " + u_format_fixed(mgpu_last_readback_ms, 2) + " ms\n")
+    }
+    mgpu_shutdown()
+    return true
+}
+
+fn main() {
+    let opt = cli_parse_args()
+    if opt.help {
+        cli_print_help()
+        return
+    }
+    if opt.version {
+        print("ns_font v" + NS_FONT_VERSION + "\n")
+        return
+    }
+    if !opt.ok {
+        print(opt.err + "\n")
+        assert false
+    }
+    if opt.reuse && opt.reuse_file != "" { cli_load_cfg(opt) }
+    let ok = false
+    if opt.face_count > 0 { ok = nf_generate_multi(opt) } else { ok = nf_generate(opt) }
+    assert ok
+}

@@ -1,0 +1,70 @@
+# ns_font
+
+Pure Nano Script BMFont signed distance field atlas generator with GPU compute
+acceleration (Metal/Vulkan/DX12/WebGPU via `gpu`/`shader`) and automatic CPU
+fallback. Replaces the Node.js `ufont` (`@liamlangli/font`) tool and its
+external `msdfgen`, `opentype.js`, and `sharp` dependencies with zero external
+runtime dependencies.
+
+## Features
+
+- Pure Nano Script font parsing: TrueType (`glyf`/`loca`), OpenType CFF (`CFF `
+  Type 2 CharStrings), and `WOFF1` (via `lib/compress` zlib inflate).
+- Exact kerning extraction: OpenType `GPOS` (`PairPos` Format 1/2, `Extension`
+  LookupType 9) and legacy `kern` Format 0.
+- Full distance field modes: `msdf`, `sdf`, `psdf`, and `mtsdf` with shape
+  normalization, `edgeColoringSimple`, pseudo-distance extension, scanline
+  nonzero-fill sign correction, and MSDF error correction.
+- GPU compute acceleration (`cs_msdf_eval`, `cs_msdf_correct`) transpiled and
+  AOT-folded during `ns build`, with automatic CPU fallback (`--cpu` to force
+  CPU, `--gpu` to require GPU).
+- Exact `ShelfPacker` layout (`--smart-size`, `--pot`, `--square`, `--rot`,
+  `--border`, `--texture-padding`).
+- Pure Nano Script lossless image encoders: RGBA8 PNG (`lib/compress`) and
+  lossless WebP (`VP8L`, RFC 9649 with SubtractGreen, LZ77, and canonical
+  Huffman coding).
+- Metadata and debug outputs: BMFont JSON, XML (`.fnt`), text (`.fnt`), SVG
+  vector debug (`--vector`), and reusable config files (`--reuse`).
+- Built-in `zh_cn` charset preset (`charset/en_common.txt` +
+  `charset/zh_cn_3500.txt`).
+
+## Usage
+
+```sh
+ns font [options] <font-file>
+```
+
+Common examples:
+
+```sh
+# Default: JSON metadata + lossless WebP MSDF atlas using GPU compute
+ns font ./Lato.ttf
+
+# PNG output with custom path and font size
+ns font -f json --image-type png -s 64 -o ./dist/Lato ./Lato.ttf
+
+# Simplified Chinese preset (3,600 ASCII + CJK glyphs)
+ns font -c zh_cn -o ./dist/zh ./ArialUnicode.ttf
+
+# Choose field type: msdf | sdf | psdf | mtsdf
+ns font -t mtsdf --image-type png -o ./dist/Lato ./Lato.ttf
+
+# Force CPU evaluation or save reusable config + SVG debug
+ns font --cpu -v -u ./lato.cfg -o ./dist/Lato ./Lato.ttf
+
+# Pack multiple named faces into one combined atlas (e.g. latin_mono)
+ns font \
+  --face FONT_MAIN=nscode/ns_font/test/fixtures/Lato.ttf \
+  --face FONT_MONO=nscode/ns_font/test/fixtures/GoogleSansCode-Regular.otf \
+  --image-type png --pot --square -m 512,512 -p 2 -b 2 -s 42 -r 4 --gpu \
+  -o lib/assets/latin_mono
+```
+
+## Testing
+
+```sh
+bin/ns lint nscode/ns_font/src nscode/ns_font/test
+bin/ns test nscode/ns_font
+bin/ns build nscode/ns_font
+sh nscode/ns_font/test/parity_test.sh
+```

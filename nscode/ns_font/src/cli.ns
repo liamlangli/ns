@@ -1,0 +1,405 @@
+use std
+use os
+use json
+
+lit NS_FONT_VERSION = "0.1.0"
+lit DEFAULT_ASCII = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+struct cli_options {
+    help: bool,
+    version: bool,
+    ok: bool,
+    err: str,
+    font_file: str,
+    output_type: str,
+    image_type: str,
+    out_path: str,
+    out_name: str,
+    font_size: f64,
+    charset_preset: str,
+    charset_file: str,
+    tex_w: i32,
+    tex_h: i32,
+    padding: i32,
+    border: i32,
+    distance_range: f64,
+    field_type: str,
+    round_decimal: i32,
+    vector: bool,
+    reuse: bool,
+    reuse_file: str,
+    smart_size: bool,
+    pot: bool,
+    square: bool,
+    rot: bool,
+    rtl: bool,
+    tolerance: f64,
+    angle_deg: f64,
+    seed: u64,
+    force_cpu: bool,
+    force_gpu: bool,
+    error_correction: bool,
+    face_names: [str],
+    face_files: [str],
+    face_count: i32
+}
+
+fn cli_default_options() cli_options {
+    return cli_options {
+        false, false, true, "",
+        "", "json", "webp", "", "",
+        42.0d, "", "",
+        2048, 2048, 1, 0,
+        4.0d, "msdf", 0,
+        false, false, "",
+        true, false, false, false, false,
+        0.0d, 171.8873385d, 0ul,
+        false, false, true,
+        [str](16), [str](16), 0
+    }
+}
+
+fn cli_print_help() {
+    print("ns_font v" + NS_FONT_VERSION + " (Nano Script)\n\n")
+    print("Usage: ns_font [options] <font-file>\n\n")
+    print("Creates a BMFont compatible bitmap font of signed distance fields from a ttf/otf/woff file.\n")
+    print("Uses GPU compute acceleration by default with automatic CPU fallback.\n\n")
+    print("Options:\n")
+    print("  -f, --output-type <format>       font file format: json(default) | xml | txt\n")
+    print("      --image-type <format>        texture image format: webp(default) | png\n")
+    print("  -o, --filename <atlas_path>      output base filename for atlas images\n")
+    print("  -s, --font-size <fontSize>       font size for generated textures (default: 42)\n")
+    print("  -c, --charset <preset>           built-in charset preset: zh_cn\n")
+    print("  -i, --charset-file <charset>     user-specified characters from text file\n")
+    print("  -m, --texture-size <w,h>         preferred atlas shape (default: 2048,2048)\n")
+    print("  -p, --texture-padding <n>        padding between glyphs (default: 1)\n")
+    print("  -b, --border <n>                 space between glyphs textures & edge (default: 0)\n")
+    print("  -r, --distance-range <n>         distance range for SDF (default: 4)\n")
+    print("  -t, --field-type <type>          msdf(default) | sdf | psdf | mtsdf\n")
+    print("  -d, --round-decimal <digit>      rounded digits of output metadata (default: 0)\n")
+    print("  -v, --vector                     generate svg vector debug file\n")
+    print("  -u, --reuse [file.cfg]           save/reuse generation settings from config file\n")
+    print("      --smart-size                 auto-size the single atlas (default: true)\n")
+    print("      --no-smart-size              keep requested texture size\n")
+    print("      --pot                        force power-of-two size after packing\n")
+    print("      --square                     atlas size shall be square\n")
+    print("      --rot                        allow 90-degree rotation while packing\n")
+    print("      --rtl                        enable RTL character flag\n")
+    print("      --tolerance <n>              contour simplification tolerance (default: 0)\n")
+    print("      --angle <deg>                corner angle threshold in degrees (default: 171.89)\n")
+    print("      --seed <n>                   edge coloring seed (default: 0)\n")
+    print("      --no-error-correction        disable MSDF error correction pass\n")
+    print("      --cpu                        force CPU evaluation\n")
+    print("      --gpu                        require GPU compute acceleration\n")
+    print("      --face <NAME=font-file>      pack multiple named faces into one JSON atlas (repeatable)\n")
+    print("  -h, --help                       display help\n")
+    print("  -V, --version                    display version\n")
+}
+
+fn cli_get_arg(idx: i32) str {
+    return os_env("NS_ARG" + u_i32_to_str(idx))
+}
+
+fn cli_parse_tex_size(val: str, opt: ref cli_options) bool {
+    let comma = -1
+    for i in 0 to val.len {
+        if val[i] == 44 {
+            comma = i
+            break
+        }
+    }
+    if comma <= 0 || comma + 1 >= val.len { return false }
+    opt.tex_w = u_str_to_i32(substr(val, 0, comma))
+    opt.tex_h = u_str_to_i32(substr(val, comma + 1, val.len - comma - 1))
+    return opt.tex_w > 0 && opt.tex_h > 0
+}
+
+fn cli_parse_face(spec: str, opt: ref cli_options) bool {
+    let eq = -1
+    for i in 0 to spec.len {
+        if spec[i] == 61 {
+            eq = i
+            break
+        }
+    }
+    if eq <= 0 || eq + 1 >= spec.len { return false }
+    if opt.face_count >= opt.face_names.len { return false }
+    opt.face_names[opt.face_count] = substr(spec, 0, eq)
+    opt.face_files[opt.face_count] = substr(spec, eq + 1, spec.len - eq - 1)
+    opt.face_count += 1
+    return true
+}
+
+fn cli_parse_args() cli_options {
+    let opt = cli_default_options()
+    let argc_str = os_env("NS_ARGC")
+    let argc = 0
+    if argc_str != "" { argc = u_str_to_i32(argc_str) }
+    let i = 0
+    loop i < argc {
+        let a = cli_get_arg(i)
+        if a == "-h" || a == "--help" {
+            opt.help = true
+            return opt
+        } else if a == "-V" || a == "--version" {
+            opt.version = true
+            return opt
+        } else if a == "-f" || a == "--output-type" {
+            i += 1; if i >= argc {
+                opt.ok = false
+                opt.err = "Missing value for " + a
+                return opt
+            }
+            opt.output_type = cli_get_arg(i)
+        } else if a == "--image-type" {
+            i += 1; if i >= argc {
+                opt.ok = false
+                opt.err = "Missing value for " + a
+                return opt
+            }
+            opt.image_type = cli_get_arg(i)
+        } else if a == "-o" || a == "--filename" {
+            i += 1; if i >= argc {
+                opt.ok = false
+                opt.err = "Missing value for " + a
+                return opt
+            }
+            opt.out_path = cli_get_arg(i)
+        } else if a == "-s" || a == "--font-size" {
+            i += 1; if i >= argc {
+                opt.ok = false
+                opt.err = "Missing value for " + a
+                return opt
+            }
+            opt.font_size = stof(cli_get_arg(i))
+        } else if a == "-c" || a == "--charset" {
+            i += 1; if i >= argc {
+                opt.ok = false
+                opt.err = "Missing value for " + a
+                return opt
+            }
+            opt.charset_preset = cli_get_arg(i)
+        } else if a == "-i" || a == "--charset-file" {
+            i += 1; if i >= argc {
+                opt.ok = false
+                opt.err = "Missing value for " + a
+                return opt
+            }
+            opt.charset_file = cli_get_arg(i)
+        } else if a == "-m" || a == "--texture-size" {
+            i += 1; if i >= argc {
+                opt.ok = false
+                opt.err = "Missing value for " + a
+                return opt
+            }
+            if !cli_parse_tex_size(cli_get_arg(i), opt) {
+                opt.ok = false
+                opt.err = "Invalid texture-size"
+                return opt
+            }
+        } else if a == "-p" || a == "--texture-padding" {
+            i += 1; if i >= argc {
+                opt.ok = false
+                opt.err = "Missing value for " + a
+                return opt
+            }
+            opt.padding = u_str_to_i32(cli_get_arg(i))
+        } else if a == "-b" || a == "--border" {
+            i += 1; if i >= argc {
+                opt.ok = false
+                opt.err = "Missing value for " + a
+                return opt
+            }
+            opt.border = u_str_to_i32(cli_get_arg(i))
+        } else if a == "-r" || a == "--distance-range" {
+            i += 1; if i >= argc {
+                opt.ok = false
+                opt.err = "Missing value for " + a
+                return opt
+            }
+            opt.distance_range = stof(cli_get_arg(i))
+        } else if a == "-t" || a == "--field-type" {
+            i += 1; if i >= argc {
+                opt.ok = false
+                opt.err = "Missing value for " + a
+                return opt
+            }
+            opt.field_type = cli_get_arg(i)
+        } else if a == "-d" || a == "--round-decimal" {
+            i += 1; if i >= argc {
+                opt.ok = false
+                opt.err = "Missing value for " + a
+                return opt
+            }
+            opt.round_decimal = u_str_to_i32(cli_get_arg(i))
+        } else if a == "--tolerance" {
+            i += 1; if i >= argc {
+                opt.ok = false
+                opt.err = "Missing value for " + a
+                return opt
+            }
+            opt.tolerance = stof(cli_get_arg(i))
+        } else if a == "--angle" {
+            i += 1; if i >= argc {
+                opt.ok = false
+                opt.err = "Missing value for " + a
+                return opt
+            }
+            opt.angle_deg = stof(cli_get_arg(i))
+        } else if a == "--seed" {
+            i += 1; if i >= argc {
+                opt.ok = false
+                opt.err = "Missing value for " + a
+                return opt
+            }
+            opt.seed = u_str_to_i32(cli_get_arg(i)) as u64
+        } else if a == "--face" {
+            i += 1
+            if i >= argc {
+                opt.ok = false
+                opt.err = "Missing value for " + a
+                return opt
+            }
+            if !cli_parse_face(cli_get_arg(i), opt) {
+                opt.ok = false
+                opt.err = "Invalid --face spec (expected NAME=font-file)"
+                return opt
+            }
+        } else if a == "-v" || a == "--vector" { opt.vector = true } else if a == "-u" || a == "--reuse" {
+            opt.reuse = true
+            if i + 1 < argc {
+                let nx = cli_get_arg(i + 1)
+                if nx.len > 0 && nx[0] != 45 && os_path_kind(nx) != 1 {
+                    opt.reuse_file = nx
+                    i += 1
+                } else if nx.len > 0 && nx[0] != 45 && i + 2 < argc {
+                    opt.reuse_file = nx
+                    i += 1
+                }
+            }
+        } else if a == "--smart-size" { opt.smart_size = true } else if a == "--no-smart-size" { opt.smart_size = false } else if a == "--pot" { opt.pot = true } else if a == "--square" { opt.square = true } else if a == "--rot" { opt.rot = true } else if a == "--rtl" { opt.rtl = true } else if a == "--no-error-correction" { opt.error_correction = false } else if a == "--cpu" { opt.force_cpu = true } else if a == "--gpu" { opt.force_gpu = true } else if a.len > 0 && a[0] == 45 {
+            opt.ok = false
+            opt.err = "Unknown option: " + a
+            return opt
+        } else {
+            opt.font_file = a
+        }
+        i += 1
+    }
+    if opt.font_file == "" && opt.face_count == 0 {
+        opt.ok = false
+        opt.err = "Must specify font-file, use: 'ns_font -h' for more information"
+        return opt
+    }
+    if opt.face_count > 0 && opt.out_path == "" {
+        opt.ok = false
+        opt.err = "Must specify -o <atlas_path> when using --face"
+        return opt
+    }
+    if opt.field_type != "msdf" && opt.field_type != "sdf" && opt.field_type != "psdf" && opt.field_type != "mtsdf" {
+        opt.ok = false
+        opt.err = "fieldType must be one of msdf, sdf, psdf, or mtsdf"
+        return opt
+    }
+    if opt.image_type != "webp" && opt.image_type != "png" {
+        opt.ok = false
+        opt.err = "imageType must be one of webp or png"
+        return opt
+    }
+    return opt
+}
+
+fn cli_find_charset_dir() str {
+    let env_root = os_env("NS_FONT_ROOT")
+    if env_root != "" && os_path_kind(u_path_join(env_root, "charset/en_common.txt")) == 1 {
+        return u_path_join(env_root, "charset")
+    }
+    if os_path_kind("nscode/ns_font/charset/en_common.txt") == 1 {
+        return "nscode/ns_font/charset"
+    }
+    if os_path_kind("charset/en_common.txt") == 1 {
+        return "charset"
+    }
+    let home = os_env("HOME")
+    if home != "" {
+        let p = u_path_join(home, ".ns/share/nscode/ns_font/charset")
+        if os_path_kind(u_path_join(p, "en_common.txt")) == 1 { return p }
+    }
+    return ""
+}
+
+fn cli_load_charset(opt: cli_options) str {
+    if opt.charset_file != "" {
+        let txt = os_read_file(opt.charset_file)
+        if txt != "" { return txt }
+        print("Warning: no valid charset file loaded, fallback to ASCII\n")
+        return DEFAULT_ASCII
+    }
+    if opt.charset_preset == "" { return DEFAULT_ASCII }
+    if opt.charset_preset != "zh_cn" {
+        print("Unknown charset preset: " + opt.charset_preset + ". Available presets: zh_cn\n")
+        return ""
+    }
+    let cdir = cli_find_charset_dir()
+    if cdir == "" {
+        print("Warning: cannot locate charset preset zh_cn, fallback to ASCII\n")
+        return DEFAULT_ASCII
+    }
+    let en = os_read_file(u_path_join(cdir, "en_common.txt"))
+    let zh = os_read_file(u_path_join(cdir, "zh_cn_3500.txt"))
+    if en == "" || zh == "" {
+        print("Warning: failed reading zh_cn preset files, fallback to ASCII\n")
+        return DEFAULT_ASCII
+    }
+    return cli_strip_bom(en) + cli_strip_bom(zh)
+}
+
+fn cli_strip_bom(s: str) str {
+    if s.len >= 3 && (s[0] & 255) == 239 && (s[1] & 255) == 187 && (s[2] & 255) == 191 {
+        return substr(s, 3, s.len - 3)
+    }
+    return s
+}
+
+fn cli_load_cfg(opt: ref cli_options) {
+    if opt.reuse_file == "" || os_path_kind(opt.reuse_file) != 1 { return }
+    let txt = os_read_file(opt.reuse_file)
+    if txt == "" { return }
+    let doc = json_parse(txt)
+    if !doc.ok { return }
+    let o = json_get(doc, doc.root, "opt")
+    if o < 0 { return }
+    let n = json_get(doc, o, "outputType")
+    if n >= 0 && doc.kind[n] == JSON_STRING { opt.output_type = doc.text[n] }
+    n = json_get(doc, o, "imageType")
+    if n >= 0 && doc.kind[n] == JSON_STRING { opt.image_type = doc.text[n] }
+    n = json_get(doc, o, "fontSize")
+    if n >= 0 && doc.kind[n] == JSON_NUMBER { opt.font_size = doc.number[n] }
+    n = json_get(doc, o, "texturePadding")
+    if n >= 0 && doc.kind[n] == JSON_NUMBER { opt.padding = doc.number[n] as i32 }
+    n = json_get(doc, o, "border")
+    if n >= 0 && doc.kind[n] == JSON_NUMBER { opt.border = doc.number[n] as i32 }
+    n = json_get(doc, o, "distanceRange")
+    if n >= 0 && doc.kind[n] == JSON_NUMBER { opt.distance_range = doc.number[n] }
+    n = json_get(doc, o, "fieldType")
+    if n >= 0 && doc.kind[n] == JSON_STRING { opt.field_type = doc.text[n] }
+    n = json_get(doc, o, "roundDecimal")
+    if n >= 0 && doc.kind[n] == JSON_NUMBER { opt.round_decimal = doc.number[n] as i32 }
+    n = json_get(doc, o, "smartSize")
+    if n >= 0 && doc.kind[n] == JSON_BOOL { opt.smart_size = doc.number[n] != 0.0d }
+    n = json_get(doc, o, "pot")
+    if n >= 0 && doc.kind[n] == JSON_BOOL { opt.pot = doc.number[n] != 0.0d }
+    n = json_get(doc, o, "square")
+    if n >= 0 && doc.kind[n] == JSON_BOOL { opt.square = doc.number[n] != 0.0d }
+    n = json_get(doc, o, "rot")
+    if n >= 0 && doc.kind[n] == JSON_BOOL { opt.rot = doc.number[n] != 0.0d }
+    n = json_get(doc, o, "textureSize")
+    if n >= 0 && doc.kind[n] == JSON_ARRAY && json_len(doc, n) == 2 {
+        let w = json_at(doc, n, 0)
+        let h = json_at(doc, n, 1)
+        if w >= 0 && h >= 0 {
+            opt.tex_w = doc.number[w] as i32
+            opt.tex_h = doc.number[h] as i32
+        }
+    }
+}

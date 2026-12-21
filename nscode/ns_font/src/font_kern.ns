@@ -1,0 +1,288 @@
+// OpenType GPOS (PairPos LookupType 2 / Extension LookupType 9) and TrueType
+// 'kern' (Format 0) kerning lookup matching opentype.js getKerningValue.
+
+struct kern_data {
+    use_gpos: bool,
+    lookup_offsets: [i32],
+    lookup_count: i32,
+    pair_keys: [u32],
+    pair_vals: [i32],
+    pair_count: i32
+}
+
+fn kern_value_record_size(fmt: i32) i32 {
+    let count = 0
+    for b in 0 to 8 {
+        if (fmt & (1 << b)) != 0 { count += 1 }
+    }
+    return count * 2
+}
+
+fn kern_value_x_advance(data: [u8], pos: i32, fmt: i32) i32 {
+    if (fmt & 4) == 0 { return 0 }
+    let off = 0
+    if (fmt & 1) != 0 { off += 2 }
+    if (fmt & 2) != 0 { off += 2 }
+    return u_read_i16_be(data, pos + off)
+}
+
+fn kern_coverage_index(data: [u8], cov_off: i32, gid: i32) i32 {
+    if cov_off < 0 || cov_off + 4 > data.len { return -1 }
+    let fmt = u_read_u16_be(data, cov_off)
+    let count = u_read_u16_be(data, cov_off + 2)
+    if fmt == 1 {
+        let lo = 0
+        let hi = count - 1
+        loop lo <= hi {
+            let mid = (lo + hi) / 2
+            let g = u_read_u16_be(data, cov_off + 4 + mid * 2)
+            if gid < g { hi = mid - 1 } else if gid > g { lo = mid + 1 } else { return mid }
+        }
+        return -1
+    }
+    if fmt == 2 {
+        let lo = 0
+        let hi = count - 1
+        loop lo <= hi {
+            let mid = (lo + hi) / 2
+            let p = cov_off + 4 + mid * 6
+            let start_g = u_read_u16_be(data, p)
+            let end_g = u_read_u16_be(data, p + 2)
+            if gid < start_g { hi = mid - 1 } else if gid > end_g { lo = mid + 1 } else { return u_read_u16_be(data, p + 4) + (gid - start_g) }
+        }
+    }
+    return -1
+}
+
+fn kern_class_def(data: [u8], cd_off: i32, gid: i32) i32 {
+    if cd_off < 0 || cd_off + 4 > data.len { return 0 }
+    let fmt = u_read_u16_be(data, cd_off)
+    if fmt == 1 {
+        let start_g = u_read_u16_be(data, cd_off + 2)
+        let count = u_read_u16_be(data, cd_off + 4)
+        if gid >= start_g && gid < start_g + count {
+            return u_read_u16_be(data, cd_off + 6 + (gid - start_g) * 2)
+        }
+        return 0
+    }
+    if fmt == 2 {
+        let count = u_read_u16_be(data, cd_off + 2)
+        let lo = 0
+        let hi = count - 1
+        loop lo <= hi {
+            let mid = (lo + hi) / 2
+            let p = cd_off + 4 + mid * 6
+            let start_g = u_read_u16_be(data, p)
+            let end_g = u_read_u16_be(data, p + 2)
+            if gid < start_g { hi = mid - 1 } else if gid > end_g { lo = mid + 1 } else { return u_read_u16_be(data, p + 4) }
+        }
+    }
+    return 0
+}
+
+fn kern_find_script_langsys(data: [u8], script_list: i32) i32 {
+    let count = u_read_u16_be(data, script_list)
+    let chosen = -1
+    let prio = -1
+    let dflt_tag = u_tag(68, 70, 76, 84) // 'DFLT'
+    let latn_tag = u_tag(108, 97, 116, 110) // 'latn'
+    for i in 0 to count {
+        let rec = script_list + 2 + i * 6
+        let tag = u_read_u32_be(data, rec)
+        let p = 1
+        if tag == dflt_tag { p = 3 } else if tag == latn_tag { p = 2 }
+        if p > prio {
+            prio = p
+            chosen = script_list + u_read_u16_be(data, rec + 4)
+        }
+    }
+    if chosen < 0 { return -1 }
+    let dflt_lang = u_read_u16_be(data, chosen)
+    if dflt_lang != 0 { return chosen + dflt_lang }
+    let lang_cnt = u_read_u16_be(data, chosen + 2)
+    if lang_cnt > 0 { return chosen + u_read_u16_be(data, chosen + 8) }
+    return -1
+}
+
+fn kern_init_gpos(data: [u8], base: i32, out: ref kern_data) bool {
+    if base < 0 || base + 10 > data.len { return false }
+    let script_list = base + u_read_u16_be(data, base + 4)
+    let feature_list = base + u_read_u16_be(data, base + 6)
+    let lookup_list = base + u_read_u16_be(data, base + 8)
+    let lang = kern_find_script_langsys(data, script_list)
+    if lang < 0 { return false }
+    let feat_cnt = u_read_u16_be(data, lang + 4)
+    let kern_tag = u_tag(107, 101, 114, 110) // 'kern'
+    let lookup_total = u_read_u16_be(data, lookup_list)
+    let offsets = u_i32s_new(16)
+    let seen = set[i32](32)
+    for i in 0 to feat_cnt {
+        let fi = u_read_u16_be(data, lang + 6 + i * 2)
+        let frec = feature_list + 2 + fi * 6
+        if u_read_u32_be(data, frec) != kern_tag { continue }
+        let ftbl = feature_list + u_read_u16_be(data, frec + 4)
+        let lcnt = u_read_u16_be(data, ftbl + 2)
+        for j in 0 to lcnt {
+            let li = u_read_u16_be(data, ftbl + 4 + j * 2)
+            if li >= lookup_total || !insert(seen, li) { continue }
+            let loff = lookup_list + u_read_u16_be(data, lookup_list + 2 + li * 2)
+            let ltype = u_read_u16_be(data, loff)
+            if ltype == 2 || ltype == 9 {
+                u_i32s_push(offsets, loff)
+            }
+        }
+    }
+    if offsets.len == 0 { return false }
+    out.use_gpos = true
+    out.lookup_offsets = [i32](offsets.len)
+    for i in 0 to offsets.len { out.lookup_offsets[i] = offsets.data[i] }
+    out.lookup_count = offsets.len
+    return true
+}
+
+fn kern_init_legacy(data: [u8], base: i32, length: i32, out: ref kern_data) {
+    if base < 0 || length < 4 { return }
+    let num_tables = u_read_u16_be(data, base + 2)
+    let pos = base + 4
+    let end = base + length
+    for t in 0 to num_tables {
+        if pos + 6 > end { break }
+        let sub_len = u_read_u16_be(data, pos + 2)
+        let coverage = u_read_u16_be(data, pos + 4)
+        let fmt = coverage >> 8
+        let horiz = (coverage & 1) != 0
+        if fmt == 0 && horiz && pos + 14 <= end {
+            let n_pairs = u_read_u16_be(data, pos + 6)
+            if n_pairs > 0 {
+                let keys = [u32](n_pairs)
+                let vals = [i32](n_pairs)
+                let cnt = 0
+                for i in 0 to n_pairs {
+                    let pp = pos + 14 + i * 6
+                    if pp + 6 > end { break }
+                    let left = u_read_u16_be(data, pp) as u32
+                    let right = u_read_u16_be(data, pp + 2) as u32
+                    let val = u_read_i16_be(data, pp + 4)
+                    keys[cnt] = (left << 16u) | right
+                    vals[cnt] = val
+                    cnt += 1
+                }
+                out.pair_keys = keys
+                out.pair_vals = vals
+                out.pair_count = cnt
+            }
+        }
+        pos += sub_len
+    }
+}
+
+fn kern_init(font: sfnt_font) kern_data {
+    let out = kern_data { false, [i32](0), 0, [u32](0), [i32](0), 0 }
+    if font.gpos_offset >= 0 && kern_init_gpos(font.data, font.gpos_offset, out) {
+        return out
+    }
+    if font.kern_offset >= 0 {
+        kern_init_legacy(font.data, font.kern_offset, font.kern_length, out)
+    }
+    return out
+}
+
+fn kern_subtable_lookup(data: [u8], st: i32, left: i32, right: i32) i32 {
+    let fmt = u_read_u16_be(data, st)
+    let cov_off = st + u_read_u16_be(data, st + 2)
+    let cov_idx = kern_coverage_index(data, cov_off, left)
+    if cov_idx < 0 { return 0 }
+    let vf1 = u_read_u16_be(data, st + 4)
+    let vf2 = u_read_u16_be(data, st + 6)
+    let sz1 = kern_value_record_size(vf1)
+    let sz2 = kern_value_record_size(vf2)
+    if fmt == 1 {
+        let ps_cnt = u_read_u16_be(data, st + 8)
+        if cov_idx >= ps_cnt { return 0 }
+        let ps_off = st + u_read_u16_be(data, st + 10 + cov_idx * 2)
+        let pv_cnt = u_read_u16_be(data, ps_off)
+        let rec_sz = 2 + sz1 + sz2
+        for k in 0 to pv_cnt {
+            let p = ps_off + 2 + k * rec_sz
+            let g2 = u_read_u16_be(data, p)
+            if g2 == right {
+                return kern_value_x_advance(data, p + 2, vf1)
+            }
+        }
+        return 0
+    }
+    if fmt == 2 {
+        let cd1 = st + u_read_u16_be(data, st + 8)
+        let cd2 = st + u_read_u16_be(data, st + 10)
+        let c1_cnt = u_read_u16_be(data, st + 12)
+        let c2_cnt = u_read_u16_be(data, st + 14)
+        let c1 = kern_class_def(data, cd1, left)
+        let c2 = kern_class_def(data, cd2, right)
+        if c1 < 0 || c1 >= c1_cnt || c2 < 0 || c2 >= c2_cnt { return 0 }
+        let rec_sz = sz1 + sz2
+        let p = st + 16 + (c1 * c2_cnt + c2) * rec_sz
+        return kern_value_x_advance(data, p, vf1)
+    }
+    return 0
+}
+
+fn kern_get_value(font: sfnt_font, kd: kern_data, left: i32, right: i32) i32 {
+    if !kd.use_gpos {
+        if kd.pair_count <= 0 { return 0 }
+        let key = ((left as u32) << 16u) | (right as u32)
+        let lo = 0
+        let hi = kd.pair_count - 1
+        loop lo <= hi {
+            let mid = (lo + hi) / 2
+            let mk = kd.pair_keys[mid]
+            if key < mk { hi = mid - 1 } else if key > mk { lo = mid + 1 } else { return kd.pair_vals[mid] }
+        }
+        return 0
+    }
+    let data = font.data
+    for i in 0 to kd.lookup_count {
+        let loff = kd.lookup_offsets[i]
+        let ltype = u_read_u16_be(data, loff)
+        let scnt = u_read_u16_be(data, loff + 4)
+        for j in 0 to scnt {
+            let st = loff + u_read_u16_be(data, loff + 6 + j * 2)
+            if ltype == 9 {
+                let ext_type = u_read_u16_be(data, st + 2)
+                if ext_type != 2 { continue }
+                st = st + u_read_i32_be(data, st + 4)
+            }
+            let cov_off = st + u_read_u16_be(data, st + 2)
+            if kern_coverage_index(data, cov_off, left) < 0 { continue }
+            let fmt = u_read_u16_be(data, st)
+            let val = kern_subtable_lookup(data, st, left, right)
+            if fmt == 2 { return val }
+            if val != 0 { return val }
+        }
+    }
+    return 0
+}
+
+fn nf_build_kernings(font: sfnt_font, kd: kern_data, cps: [i32], gids: [i32], scale: f64) [kern_entry] {
+    let n = cps.len
+    let cap = 64
+    let out = [kern_entry](cap)
+    let count = 0
+    for i in 0 to n {
+        let gi = gids[i]
+        for j in 0 to n {
+            let amt = kern_get_value(font, kd, gi, gids[j])
+            if amt != 0 {
+                if count >= out.len {
+                    let nd = [kern_entry](out.len * 2)
+                    for k in 0 to count { nd[k] = out[k] }
+                    out = nd
+                }
+                out[count] = kern_entry { cps[i], cps[j], (amt as f64) * scale }
+                count += 1
+            }
+        }
+    }
+    let res = [kern_entry](count)
+    for k in 0 to count { res[k] = out[k] }
+    return res
+}

@@ -1,0 +1,266 @@
+// TrueType 'glyf' / 'loca' outline decoder (simple + composite glyphs).
+// Matches opentype.js glyf.js contour-to-path behavior exactly.
+
+lit CMD_M = 1
+lit CMD_L = 2
+lit CMD_Q = 3
+lit CMD_C = 4
+lit CMD_Z = 5
+
+struct path_cmd {
+    kind: i32,
+    x: f64,
+    y: f64,
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64
+}
+
+struct path_list {
+    items: [path_cmd],
+    len: i32
+}
+
+fn path_list_new(cap: i32) path_list {
+    let c = cap
+    if c < 16 { c = 16 }
+    return path_list { [path_cmd](c), 0 }
+}
+
+fn path_push(p: ref path_list, cmd: path_cmd) {
+    if p.len >= p.items.len {
+        let nd = [path_cmd](p.items.len * 2)
+        for i in 0 to p.len { nd[i] = p.items[i] }
+        p.items = nd
+    }
+    p.items[p.len] = cmd
+    p.len += 1
+}
+
+struct glyf_point {
+    x: f64,
+    y: f64,
+    on_curve: bool
+}
+
+fn glyf_offset_for(font: sfnt_font, glyph_id: i32) i32 {
+    if glyph_id < 0 || glyph_id >= font.num_glyphs { return -1 }
+    if font.index_to_loc_format == 0 {
+        let o0 = u_read_u16_be(font.data, font.loca_offset + glyph_id * 2) * 2
+        let o1 = u_read_u16_be(font.data, font.loca_offset + (glyph_id + 1) * 2) * 2
+        if o1 <= o0 { return -1 }
+        return font.glyf_offset + o0
+    }
+    let o0 = u_read_i32_be(font.data, font.loca_offset + glyph_id * 4)
+    let o1 = u_read_i32_be(font.data, font.loca_offset + (glyph_id + 1) * 4)
+    if o1 <= o0 { return -1 }
+    return font.glyf_offset + o0
+}
+
+fn glyf_decode_contour(pts: [glyf_point], start: i32, end: i32, out: ref path_list) {
+    let n = end - start + 1
+    if n <= 0 { return }
+    let first = pts[start]
+    let last = pts[end]
+    let cur_x = first.x
+    let cur_y = first.y
+    let start_idx = 0
+    if first.on_curve {
+        path_push(out, path_cmd { CMD_M, cur_x, cur_y, 0.0d, 0.0d, 0.0d, 0.0d })
+        start_idx = 1
+    } else if last.on_curve {
+        cur_x = last.x
+        cur_y = last.y
+        path_push(out, path_cmd { CMD_M, cur_x, cur_y, 0.0d, 0.0d, 0.0d, 0.0d })
+        start_idx = 0
+    } else {
+        cur_x = (first.x + last.x) * 0.5d
+        cur_y = (first.y + last.y) * 0.5d
+        path_push(out, path_cmd { CMD_M, cur_x, cur_y, 0.0d, 0.0d, 0.0d, 0.0d })
+        start_idx = 0
+    }
+
+    let prev_x = cur_x
+    let prev_y = cur_y
+    let have_ctrl = false
+    let i = start_idx
+    loop i < n {
+        let pt = pts[start + i]
+        if have_ctrl {
+            if pt.on_curve {
+                path_push(out, path_cmd { CMD_Q, pt.x, pt.y, prev_x, prev_y, 0.0d, 0.0d })
+                have_ctrl = false
+            } else {
+                let mx = (prev_x + pt.x) * 0.5d
+                let my = (prev_y + pt.y) * 0.5d
+                path_push(out, path_cmd { CMD_Q, mx, my, prev_x, prev_y, 0.0d, 0.0d })
+                prev_x = pt.x
+                prev_y = pt.y
+            }
+        } else {
+            if pt.on_curve {
+                path_push(out, path_cmd { CMD_L, pt.x, pt.y, 0.0d, 0.0d, 0.0d, 0.0d })
+            } else {
+                prev_x = pt.x
+                prev_y = pt.y
+                have_ctrl = true
+            }
+        }
+        i += 1
+    }
+    if have_ctrl {
+        path_push(out, path_cmd { CMD_Q, cur_x, cur_y, prev_x, prev_y, 0.0d, 0.0d })
+    }
+    path_push(out, path_cmd { CMD_Z, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d })
+}
+
+fn glyf_read_simple(data: [u8], off: i32, num_contours: i32, m0: f64, m1: f64, m2: f64, m3: f64, tx: f64, ty: f64, scale: f64, out: ref path_list) {
+    if num_contours <= 0 { return }
+    let end_pts = [i32](num_contours)
+    let pos = off + 10
+    for i in 0 to num_contours {
+        end_pts[i] = u_read_u16_be(data, pos)
+        pos += 2
+    }
+    let num_pts = end_pts[num_contours - 1] + 1
+    let ins_len = u_read_u16_be(data, pos)
+    pos += 2 + ins_len
+    let flags = [i32](num_pts)
+    let fi = 0
+    loop fi < num_pts {
+        let f = u_get_u8(data, pos)
+        pos += 1
+        flags[fi] = f
+        fi += 1
+        if (f & 8) != 0 {
+            let rep = u_get_u8(data, pos)
+            pos += 1
+            for r in 0 to rep {
+                if fi < num_pts {
+                    flags[fi] = f
+                    fi += 1
+                }
+            }
+        }
+    }
+    let xs = [i32](num_pts)
+    let x = 0
+    for i in 0 to num_pts {
+        let f = flags[i]
+        if (f & 2) != 0 {
+            let dx = u_get_u8(data, pos)
+            pos += 1
+            if (f & 16) != 0 { x += dx } else { x -= dx }
+        } else if (f & 16) == 0 {
+            x += u_read_i16_be(data, pos)
+            pos += 2
+        }
+        xs[i] = x
+    }
+    let ys = [i32](num_pts)
+    let y = 0
+    for i in 0 to num_pts {
+        let f = flags[i]
+        if (f & 4) != 0 {
+            let dy = u_get_u8(data, pos)
+            pos += 1
+            if (f & 32) != 0 { y += dy } else { y -= dy }
+        } else if (f & 32) == 0 {
+            y += u_read_i16_be(data, pos)
+            pos += 2
+        }
+        ys[i] = y
+    }
+    let pts = [glyf_point](num_pts)
+    for i in 0 to num_pts {
+        let px = xs[i] as f64
+        let py = ys[i] as f64
+        let sx = (m0 * px + m2 * py + tx) * scale
+        let sy = -(m1 * px + m3 * py + ty) * scale
+        pts[i] = glyf_point { sx, sy, (flags[i] & 1) != 0 }
+    }
+    let start = 0
+    for c in 0 to num_contours {
+        let end = end_pts[c]
+        glyf_decode_contour(pts, start, end, out)
+        start = end + 1
+    }
+}
+
+fn glyf_read_f2dot14(data: [u8], pos: i32) f64 {
+    return (u_read_i16_be(data, pos) as f64) / 16384.0d
+}
+
+fn glyf_decode_rec(font: sfnt_font, glyph_id: i32, m0: f64, m1: f64, m2: f64, m3: f64, tx: f64, ty: f64, scale: f64, depth: i32, out: ref path_list) {
+    if depth > 8 { return }
+    let off = glyf_offset_for(font, glyph_id)
+    if off < 0 || off + 10 > font.data.len { return }
+    let data = font.data
+    let num_contours = u_read_i16_be(data, off)
+    if num_contours >= 0 {
+        glyf_read_simple(data, off, num_contours, m0, m1, m2, m3, tx, ty, scale, out)
+        return
+    }
+    let pos = off + 10
+    let more = true
+    loop more {
+        if pos + 4 > data.len { break }
+        let flags = u_read_u16_be(data, pos)
+        let comp_gid = u_read_u16_be(data, pos + 2)
+        pos += 4
+        let dx = 0.0d
+        let dy = 0.0d
+        if (flags & 1) != 0 { // ARG_1_AND_2_ARE_WORDS
+            if (flags & 2) != 0 {
+                dx = u_read_i16_be(data, pos) as f64
+                dy = u_read_i16_be(data, pos + 2) as f64
+            }
+            pos += 4
+        } else {
+            if (flags & 2) != 0 {
+                let bx = u_get_u8(data, pos)
+                if bx >= 128 { bx -= 256 }
+                let by = u_get_u8(data, pos + 1)
+                if by >= 128 { by -= 256 }
+                dx = bx as f64
+                dy = by as f64
+            }
+            pos += 2
+        }
+        let a = 1.0d
+        let b = 0.0d
+        let c = 0.0d
+        let d = 1.0d
+        if (flags & 8) != 0 { // WE_HAVE_A_SCALE
+            a = glyf_read_f2dot14(data, pos)
+            d = a
+            pos += 2
+        } else if (flags & 64) != 0 { // WE_HAVE_AN_X_AND_Y_SCALE
+            a = glyf_read_f2dot14(data, pos)
+            d = glyf_read_f2dot14(data, pos + 2)
+            pos += 4
+        } else if (flags & 128) != 0 { // WE_HAVE_A_TWO_BY_TWO
+            a = glyf_read_f2dot14(data, pos)
+            b = glyf_read_f2dot14(data, pos + 2)
+            c = glyf_read_f2dot14(data, pos + 4)
+            d = glyf_read_f2dot14(data, pos + 6)
+            pos += 8
+        }
+        let nm0 = m0 * a + m2 * b
+        let nm1 = m1 * a + m3 * b
+        let nm2 = m0 * c + m2 * d
+        let nm3 = m1 * c + m3 * d
+        let ntx = m0 * dx + m2 * dy + tx
+        let nty = m1 * dx + m3 * dy + ty
+        glyf_decode_rec(font, comp_gid, nm0, nm1, nm2, nm3, ntx, nty, scale, depth + 1, out)
+        more = (flags & 32) != 0
+    }
+}
+
+fn glyf_get_path(font: sfnt_font, glyph_id: i32, font_size: f64) path_list {
+    let out = path_list_new(32)
+    let scale = font_size / (font.units_per_em as f64)
+    glyf_decode_rec(font, glyph_id, 1.0d, 0.0d, 0.0d, 1.0d, 0.0d, 0.0d, scale, 0, out)
+    return out
+}

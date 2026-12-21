@@ -1,0 +1,578 @@
+// Pure-ns lossless WebP (RIFF / WEBP / VP8L, RFC 9649 Section 3) encoder.
+// Uses SubtractGreen transform + LZ77 hash-chain + canonical Huffman coding.
+
+struct webp_bw {
+    data: [u8],
+    len: i32,
+    acc: u64,
+    bits: i32
+}
+
+fn webp_bw_new(cap: i32) webp_bw {
+    let c = cap
+    if c < 16 { c = 16 }
+    return webp_bw { [u8](c), 0, 0ul, 0 }
+}
+
+fn webp_bw_push_byte(bw: ref webp_bw, v: u8) {
+    if bw.len >= bw.data.len {
+        let ncap = bw.data.len * 2
+        let nd = [u8](ncap)
+        for i in 0 to bw.len { nd[i] = bw.data[i] }
+        bw.data = nd
+    }
+    bw.data[bw.len] = v
+    bw.len += 1
+}
+
+fn webp_bw_put(bw: ref webp_bw, val: u32, nbits: i32) {
+    if nbits <= 0 { return }
+    let mask = (1ul << (nbits as u64)) - 1ul
+    bw.acc = bw.acc | (((val as u64) & mask) << (bw.bits as u64))
+    bw.bits += nbits
+    loop bw.bits >= 8 {
+        webp_bw_push_byte(bw, (bw.acc & 255ul) as u8)
+        bw.acc = bw.acc >> 8ul
+        bw.bits -= 8
+    }
+}
+
+fn webp_bw_flush(bw: ref webp_bw) {
+    if bw.bits > 0 {
+        webp_bw_push_byte(bw, (bw.acc & 255ul) as u8)
+        bw.acc = 0ul
+        bw.bits = 0
+    }
+}
+
+fn webp_bit_reverse(code: u32, len: i32) u32 {
+    let r = 0u
+    let c = code
+    for i in 0 to len {
+        r = (r << 1u) | (c & 1u)
+        c = c >> 1u
+    }
+    return r
+}
+
+fn webp_highest_bit(v: i32) i32 {
+    let b = 0
+    let x = v
+    loop x > 1 {
+        x = x >> 1
+        b += 1
+    }
+    return b
+}
+
+// Encodes positive integer (>= 1) using VP8L prefix code (RFC 9649 3.6).
+fn webp_prefix_code(val: i32) i32 {
+    if val <= 4 { return val - 1 }
+    let v = val - 1
+    let hi = webp_highest_bit(v)
+    let second = (v >> (hi - 1)) & 1
+    return 2 * hi + second
+}
+
+fn webp_prefix_extra_bits(code: i32) i32 {
+    if code < 4 { return 0 }
+    return (code - 2) >> 1
+}
+
+fn webp_prefix_extra_val(val: i32, code: i32) i32 {
+    if code < 4 { return 0 }
+    let eb = (code - 2) >> 1
+    let off = (2 + (code & 1)) << eb
+    return (val - 1) - off
+}
+
+// Canonical length-limited Huffman code lengths (package-merge free: greedy
+// Huffman tree + Kraft redistribution if max_depth > max_bits).
+fn webp_build_lengths(freqs: [i32], alpha_size: i32, max_bits: i32) [i32] {
+    let lens = [i32](alpha_size)
+    let max_nodes = alpha_size * 2 + 4
+    let syms = [i32](max_nodes)
+    let wt = [i32](max_nodes)
+    let left = [i32](max_nodes)
+    let right = [i32](max_nodes)
+    let active = [i32](max_nodes)
+    let parent = [i32](max_nodes)
+    let n_act = 0
+    let n_nodes = 0
+    for s in 0 to alpha_size {
+        if freqs[s] > 0 {
+            syms[n_nodes] = s
+            wt[n_nodes] = freqs[s]
+            left[n_nodes] = -1
+            right[n_nodes] = -1
+            parent[n_nodes] = -1
+            active[n_act] = n_nodes
+            n_act += 1
+            n_nodes += 1
+        }
+    }
+    if n_act <= 1 {
+        if n_act == 1 { lens[syms[0]] = 1 }
+        return lens
+    }
+    loop n_act > 1 {
+        let i0 = 0
+        let i1 = 1
+        if wt[active[i1]] < wt[active[i0]] {
+            i0 = 1
+            i1 = 0
+        }
+        for k in 2 to n_act {
+            let wk = wt[active[k]]
+            if wk < wt[active[i0]] {
+                i1 = i0
+                i0 = k
+            } else if wk < wt[active[i1]] { i1 = k }
+        }
+        if i0 > i1 {
+            let tmp = i0
+            i0 = i1
+            i1 = tmp
+        }
+        let a = active[i0]
+        let b = active[i1]
+        let nid = n_nodes
+        n_nodes += 1
+        syms[nid] = -1
+        wt[nid] = wt[a] + wt[b]
+        left[nid] = a
+        right[nid] = b
+        parent[nid] = -1
+        parent[a] = nid
+        parent[b] = nid
+        active[i0] = nid
+        if i1 != n_act - 1 {
+            active[i1] = active[n_act - 1]
+        }
+        n_act -= 1
+    }
+    let overflow = 0
+    for s in 0 to n_nodes {
+        if syms[s] >= 0 {
+            let d = 0
+            let cur = parent[s]
+            loop cur >= 0 {
+                d += 1
+                cur = parent[cur]
+            }
+            if d > max_bits {
+                d = max_bits
+                overflow += 1
+            }
+            lens[syms[s]] = d
+        }
+    }
+    if overflow > 0 {
+        let bl_count = [i32](max_bits + 1)
+        for s in 0 to alpha_size {
+            if lens[s] > 0 { bl_count[lens[s]] += 1 }
+        }
+        let target = 1 << max_bits
+        let sum = 0
+        for b in 1 to (max_bits + 1) { sum += bl_count[b] << (max_bits - b) }
+        loop sum > target {
+            let b = max_bits - 1
+            loop b >= 1 && bl_count[b] == 0 { b -= 1 }
+            if b == 0 { break }
+            bl_count[b] -= 1
+            bl_count[b + 1] += 1
+            sum -= 1 << (max_bits - b - 1)
+        }
+        loop sum < target {
+            let b = 2
+            let moved = false
+            loop b <= max_bits {
+                let gain = 1 << (max_bits - b)
+                if bl_count[b] > 0 && sum + gain <= target {
+                    bl_count[b] -= 1
+                    bl_count[b - 1] += 1
+                    sum += gain
+                    moved = true
+                    break
+                }
+                b += 1
+            }
+            if !moved { break }
+        }
+        let rem = [i32](alpha_size)
+        let rc = 0
+        for s in 0 to alpha_size {
+            if freqs[s] > 0 {
+                rem[rc] = s
+                rc += 1
+            }
+        }
+        // Sort active symbols by ascending frequency (insertion sort is fine for <= 280).
+        for i in 1 to rc {
+            let key = rem[i]
+            let kf = freqs[key]
+            let j = i - 1
+            loop j >= 0 && freqs[rem[j]] > kf {
+                rem[j + 1] = rem[j]
+                j -= 1
+            }
+            rem[j + 1] = key
+        }
+        let pos = 0
+        let b = max_bits
+        loop b >= 1 {
+            let cnt = bl_count[b]
+            for k in 0 to cnt {
+                if pos < rc {
+                    lens[rem[pos]] = b
+                    pos += 1
+                }
+            }
+            b -= 1
+        }
+    }
+    return lens
+}
+
+// Builds LSB-first reversed canonical codes for VP8L.
+fn webp_build_codes(lens: [i32], alpha_size: i32, max_bits: i32) [u32] {
+    let bl_count = [i32](max_bits + 1)
+    for s in 0 to alpha_size {
+        if lens[s] > 0 { bl_count[lens[s]] += 1 }
+    }
+    let next_code = [u32](max_bits + 1)
+    let code = 0u
+    for b in 1 to (max_bits + 1) {
+        code = (code + (bl_count[b - 1] as u32)) << 1u
+        next_code[b] = code
+    }
+    let codes = [u32](alpha_size)
+    for s in 0 to alpha_size {
+        let l = lens[s]
+        if l > 0 {
+            codes[s] = webp_bit_reverse(next_code[l], l)
+            next_code[l] = next_code[l] + 1u
+        }
+    }
+    return codes
+}
+
+struct webp_huff {
+    lens: [i32],
+    codes: [u32],
+    alpha_size: i32
+}
+
+fn webp_write_huff_table(bw: ref webp_bw, freqs: [i32], alpha_size: i32) webp_huff {
+    let nonzero = 0
+    let s0 = -1
+    let s1 = -1
+    for s in 0 to alpha_size {
+        if freqs[s] > 0 {
+            if nonzero == 0 { s0 = s } else if nonzero == 1 { s1 = s }
+            nonzero += 1
+        }
+    }
+    if nonzero == 0 {
+        bw_put_simple1(bw, 0)
+        return webp_huff { [i32](alpha_size), [u32](alpha_size), alpha_size }
+    }
+    if nonzero == 1 && s0 <= 255 {
+        bw_put_simple1(bw, s0)
+        let lens = [i32](alpha_size)
+        lens[s0] = 0
+        return webp_huff { lens, [u32](alpha_size), alpha_size }
+    }
+    if nonzero == 2 && s0 <= 255 && s1 <= 255 {
+        webp_bw_put(bw, 1u, 1) // simple
+        webp_bw_put(bw, 1u, 1) // num_symbols - 1 = 1
+        let first8 = 0
+        if s0 > 1 { first8 = 1 }
+        webp_bw_put(bw, first8 as u32, 1)
+        if first8 == 1 { webp_bw_put(bw, s0 as u32, 8) } else { webp_bw_put(bw, s0 as u32, 1) }
+        webp_bw_put(bw, s1 as u32, 8)
+        let lens = [i32](alpha_size)
+        let codes = [u32](alpha_size)
+        lens[s0] = 1
+        lens[s1] = 1
+        codes[s0] = 0u
+        codes[s1] = 1u
+        return webp_huff { lens, codes, alpha_size }
+    }
+
+    // Normal prefix code
+    let lens = webp_build_lengths(freqs, alpha_size, 15)
+    let codes = webp_build_codes(lens, alpha_size, 15)
+
+    // Encode lens using 19-symbol code-length alphabet (with RLE 16/17/18).
+    let cl_syms = u_i32s_new(alpha_size + 16)
+    let cl_extra = u_i32s_new(alpha_size + 16)
+    let cl_freq = [i32](19)
+    let i = 0
+    loop i < alpha_size {
+        let l = lens[i]
+        let run = 1
+        loop i + run < alpha_size && lens[i + run] == l { run += 1 }
+        let consumed = run
+        if l == 0 {
+            loop run > 0 {
+                if run >= 11 {
+                    let take = u_min_i32(run, 138)
+                    u_i32s_push(cl_syms, 18)
+                    u_i32s_push(cl_extra, take - 11)
+                    cl_freq[18] += 1
+                    run -= take
+                } else if run >= 3 {
+                    u_i32s_push(cl_syms, 17)
+                    u_i32s_push(cl_extra, run - 3)
+                    cl_freq[17] += 1
+                    run = 0
+                } else {
+                    u_i32s_push(cl_syms, 0)
+                    u_i32s_push(cl_extra, 0)
+                    cl_freq[0] += 1
+                    run -= 1
+                }
+            }
+        } else {
+            u_i32s_push(cl_syms, l)
+            u_i32s_push(cl_extra, 0)
+            cl_freq[l] += 1
+            run -= 1
+            loop run >= 3 {
+                let take = u_min_i32(run, 6)
+                u_i32s_push(cl_syms, 16)
+                u_i32s_push(cl_extra, take - 3)
+                cl_freq[16] += 1
+                run -= take
+            }
+            loop run > 0 {
+                u_i32s_push(cl_syms, l)
+                u_i32s_push(cl_extra, 0)
+                cl_freq[l] += 1
+                run -= 1
+            }
+        }
+        i += consumed
+    }
+
+    let cl_lens = webp_build_lengths(cl_freq, 19, 7)
+    let cl_codes = webp_build_codes(cl_lens, 19, 7)
+    let order = [i32](19)
+    order[0] = 17
+    order[1] = 18
+    order[2] = 0
+    order[3] = 1
+    order[4] = 2
+    order[5] = 3
+    order[6] = 4
+    order[7] = 5
+    order[8] = 16
+    order[9] = 6
+    order[10] = 7
+    order[11] = 8
+    order[12] = 9
+    order[13] = 10
+    order[14] = 11
+    order[15] = 12
+    order[16] = 13
+    order[17] = 14
+    order[18] = 15
+
+    let num_cl = 19
+    loop num_cl > 4 && cl_lens[order[num_cl - 1]] == 0 { num_cl -= 1 }
+    webp_bw_put(bw, 0u, 1) // normal code
+    webp_bw_put(bw, (num_cl - 4) as u32, 4)
+    for k in 0 to num_cl {
+        webp_bw_put(bw, cl_lens[order[k]] as u32, 3)
+    }
+    webp_bw_put(bw, 0u, 1) // use_max_symbol = 0
+    for k in 0 to cl_syms.len {
+        let sym = cl_syms.data[k]
+        let ex = cl_extra.data[k]
+        webp_bw_put(bw, cl_codes[sym], cl_lens[sym])
+        if sym == 16 { webp_bw_put(bw, ex as u32, 2) } else if sym == 17 { webp_bw_put(bw, ex as u32, 3) } else if sym == 18 { webp_bw_put(bw, ex as u32, 7) }
+    }
+    return webp_huff { lens, codes, alpha_size }
+}
+
+fn bw_put_simple1(bw: ref webp_bw, sym: i32) {
+    webp_bw_put(bw, 1u, 1) // simple
+    webp_bw_put(bw, 0u, 1) // num_symbols - 1 = 0
+    let is8 = 0
+    if sym > 1 { is8 = 1 }
+    webp_bw_put(bw, is8 as u32, 1)
+    if is8 == 1 { webp_bw_put(bw, sym as u32, 8) } else { webp_bw_put(bw, sym as u32, 1) }
+}
+
+fn webp_write_sym(bw: ref webp_bw, h: webp_huff, sym: i32) {
+    let l = h.lens[sym]
+    if l > 0 { webp_bw_put(bw, h.codes[sym], l) }
+}
+
+fn webp_encode_lossless(img: pack_image) [u8] {
+    let w = img.width
+    let h = img.height
+    let npix = w * h
+
+    // Pack SubtractGreen-transformed ARGB pixels into [u32]
+    let pix = [u32](npix)
+    for i in 0 to npix {
+        let p = i * 4
+        let r = (img.data[p] as i32) & 255
+        let g = (img.data[p + 1] as i32) & 255
+        let b = (img.data[p + 2] as i32) & 255
+        let a = (img.data[p + 3] as i32) & 255
+        let sr = (r - g) & 255
+        let sb = (b - g) & 255
+        pix[i] = ((a as u32) << 24u) | ((sr as u32) << 16u) | ((g as u32) << 8u) | (sb as u32)
+    }
+
+    // Fast LZ77 tokenization: tok_len[t] == 0 -> literal pix index in tok_val[t];
+    // tok_len[t] > 0 -> match length, tok_val[t] = linear distance.
+    let hash_bits = 14
+    let hash_size = 1 << hash_bits
+    let head = [i32](hash_size)
+    for i in 0 to hash_size { head[i] = -1 }
+
+    let tok_len = u_i32s_new(npix + 16)
+    let tok_val = u_i32s_new(npix + 16)
+    let fg = [i32](280)
+    let fr = [i32](256)
+    let fb = [i32](256)
+    let fa = [i32](256)
+    let fd = [i32](40)
+
+    let pos = 0
+    loop pos < npix {
+        let cur = pix[pos]
+        let best_len = 0
+        let best_dist = 0
+        let hv = (((cur * 2654435761u) >> (32u - (hash_bits as u32))) as i32) & (hash_size - 1)
+        let cand = head[hv]
+        head[hv] = pos
+
+        if pos > 0 && pix[pos - 1] == cur {
+            let max_l = u_min_i32(4096, npix - pos)
+            let l = 1
+            loop l < max_l && pix[pos + l] == pix[pos - 1 + l] { l += 1 }
+            best_len = l
+            best_dist = 1
+        }
+        if cand >= 0 && pos - cand <= 65536 && best_len < 64 {
+            let max_l = u_min_i32(4096, npix - pos)
+            let l = 0
+            loop l < max_l && pix[pos + l] == pix[cand + l] { l += 1 }
+            if l > best_len && (l >= 2) {
+                best_len = l
+                best_dist = pos - cand
+            }
+        }
+        if pos >= w && best_len < 64 && pix[pos - w] == cur {
+            let max_l = u_min_i32(4096, npix - pos)
+            let l = 1
+            loop l < max_l && pix[pos + l] == pix[pos - w + l] { l += 1 }
+            if l > best_len && l >= 2 {
+                best_len = l
+                best_dist = w
+            }
+        }
+
+        if best_len >= 2 {
+            u_i32s_push(tok_len, best_len)
+            u_i32s_push(tok_val, best_dist)
+            let lc = webp_prefix_code(best_len)
+            fg[256 + lc] += 1
+            let dc = webp_prefix_code(best_dist + 120)
+            fd[dc] += 1
+            // Populate hash for skipped positions
+            let end_p = pos + best_len
+            let sp = pos + 1
+            let step = 1
+            if best_len > 32 { step = 4 }
+            loop sp < end_p {
+                let sv = pix[sp]
+                let shv = (((sv * 2654435761u) >> (32u - (hash_bits as u32))) as i32) & (hash_size - 1)
+                head[shv] = sp
+                sp += step
+            }
+            pos = end_p
+        } else {
+            u_i32s_push(tok_len, 0)
+            u_i32s_push(tok_val, pos)
+            fg[((cur >> 8u) & 255u) as i32] += 1
+            fr[((cur >> 16u) & 255u) as i32] += 1
+            fb[(cur & 255u) as i32] += 1
+            fa[((cur >> 24u) & 255u) as i32] += 1
+            pos += 1
+        }
+    }
+
+    let bw = webp_bw_new(npix + 256)
+    // VP8L header
+    webp_bw_put(bw, 0x2fu, 8)
+    webp_bw_put(bw, (w - 1) as u32, 14)
+    webp_bw_put(bw, (h - 1) as u32, 14)
+    webp_bw_put(bw, 1u, 1) // alpha_is_used
+    webp_bw_put(bw, 0u, 3) // version
+    // SubtractGreen transform
+    webp_bw_put(bw, 1u, 1)
+    webp_bw_put(bw, 2u, 2)
+    webp_bw_put(bw, 0u, 1) // end transforms
+    webp_bw_put(bw, 0u, 1) // no color cache
+    webp_bw_put(bw, 0u, 1) // no meta-prefix
+
+    let hg = webp_write_huff_table(bw, fg, 280)
+    let hr = webp_write_huff_table(bw, fr, 256)
+    let hb = webp_write_huff_table(bw, fb, 256)
+    let ha = webp_write_huff_table(bw, fa, 256)
+    let hd = webp_write_huff_table(bw, fd, 40)
+
+    for t in 0 to tok_len.len {
+        let tl = tok_len.data[t]
+        let tv = tok_val.data[t]
+        if tl == 0 {
+            let p = pix[tv]
+            webp_write_sym(bw, hg, ((p >> 8u) & 255u) as i32)
+            webp_write_sym(bw, hr, ((p >> 16u) & 255u) as i32)
+            webp_write_sym(bw, hb, (p & 255u) as i32)
+            webp_write_sym(bw, ha, ((p >> 24u) & 255u) as i32)
+        } else {
+            let lc = webp_prefix_code(tl)
+            webp_write_sym(bw, hg, 256 + lc)
+            let leb = webp_prefix_extra_bits(lc)
+            if leb > 0 { webp_bw_put(bw, webp_prefix_extra_val(tl, lc) as u32, leb) }
+            let dval = tv + 120
+            let dc = webp_prefix_code(dval)
+            webp_write_sym(bw, hd, dc)
+            let deb = webp_prefix_extra_bits(dc)
+            if deb > 0 { webp_bw_put(bw, webp_prefix_extra_val(dval, dc) as u32, deb) }
+        }
+    }
+    webp_bw_flush(bw)
+
+    let vp8l_len = bw.len
+    let pad = vp8l_len & 1
+    let riff_payload = 4 + 8 + vp8l_len + pad
+    let out = u_bytes_new(8 + riff_payload)
+    // RIFF header
+    u_bytes_push(out, 82ub)
+    u_bytes_push(out, 73ub)
+    u_bytes_push(out, 70ub)
+    u_bytes_push(out, 70ub)
+    u_bytes_push_u32_le(out, riff_payload as u32)
+    // WEBP
+    u_bytes_push(out, 87ub)
+    u_bytes_push(out, 69ub)
+    u_bytes_push(out, 66ub)
+    u_bytes_push(out, 80ub)
+    // VP8L chunk
+    u_bytes_push(out, 86ub)
+    u_bytes_push(out, 80ub)
+    u_bytes_push(out, 56ub)
+    u_bytes_push(out, 76ub)
+    u_bytes_push_u32_le(out, vp8l_len as u32)
+    u_bytes_push_slice(out, bw.data, 0, vp8l_len)
+    if pad == 1 { u_bytes_push(out, 0ub) }
+    return u_bytes_trim(out)
+}

@@ -1,0 +1,290 @@
+use io
+use os
+use std
+
+fn ft_find_fixture(rel: str) str {
+    if os_path_kind(rel) == 1 { return rel }
+    let alt = "nscode/ns_font/" + rel
+    if os_path_kind(alt) == 1 { return alt }
+    return rel
+}
+
+fn ft_square_path(cw: bool) path_list {
+    let p = path_list_new(8)
+    path_push(p, path_cmd { CMD_M, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d })
+    if cw {
+        path_push(p, path_cmd { CMD_L, 0.0d, 10.0d, 0.0d, 0.0d, 0.0d, 0.0d })
+        path_push(p, path_cmd { CMD_L, 10.0d, 10.0d, 0.0d, 0.0d, 0.0d, 0.0d })
+        path_push(p, path_cmd { CMD_L, 10.0d, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d })
+    } else {
+        path_push(p, path_cmd { CMD_L, 10.0d, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d })
+        path_push(p, path_cmd { CMD_L, 10.0d, 10.0d, 0.0d, 0.0d, 0.0d, 0.0d })
+        path_push(p, path_cmd { CMD_L, 0.0d, 10.0d, 0.0d, 0.0d, 0.0d, 0.0d })
+    }
+    path_push(p, path_cmd { CMD_Z, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d })
+    return p
+}
+
+fn ft_triangle_path() path_list {
+    let p = path_list_new(8)
+    path_push(p, path_cmd { CMD_M, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d })
+    path_push(p, path_cmd { CMD_L, 10.0d, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d })
+    path_push(p, path_cmd { CMD_L, 0.0d, 10.0d, 0.0d, 0.0d, 0.0d, 0.0d })
+    path_push(p, path_cmd { CMD_Z, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d })
+    return p
+}
+
+fn ft_eval_single(p: path_list, w: i32, h: i32, xoff: f64, yoff: f64, px_range: f64, mode: i32, use_gpu: bool) [u8] {
+    let sh = mp_path_to_shape(p, 3.0d, 0ul)
+    let edges = u_f32s_new(64)
+    let ecount = mp_pack_shape(edges, sh)
+    let meta = [i32](GLYPH_META_STRIDE)
+    meta[0] = 0
+    meta[1] = w
+    meta[2] = h
+    meta[3] = 0
+    meta[4] = ecount
+    meta[5] = f32_bits(xoff as f32) as i32
+    meta[6] = f32_bits(yoff as f32) as i32
+    meta[7] = f32_bits(px_range as f32) as i32
+    meta[8] = mode
+    meta[9] = 0
+    let out = [u8](w * h * 4)
+    if use_gpu && mgpu_eval_batch(meta, 1, edges.data, edges.len, px_range, mode, true, out) {
+        return out
+    }
+    mcpu_eval_batch(meta, 1, edges.data, px_range, mode, true, out)
+    return out
+}
+
+fn ft_abs_i32(x: i32) i32 {
+    if x < 0 { return -x }
+    return x
+}
+
+fn ft_median_byte(r: i32, g: i32, b: i32) i32 {
+    return u_max_i32(u_min_i32(r, g), u_min_i32(u_max_i32(r, g), b))
+}
+
+fn test_sfnt_lato_metrics() {
+    let font = sfnt_load_file(ft_find_fixture("test/fixtures/Lato.ttf"))
+    assert font.ok
+    assert font.outlines_format == SFNT_OUTLINE_TRUETYPE
+    assert font.units_per_em == 2000
+    assert font.ascender == 1610
+    assert font.descender == -390
+    assert font.line_gap == 400
+    assert font.num_glyphs == 275
+
+    let gid_a = sfnt_char_to_glyph(font, 65)
+    assert gid_a == 36
+    assert sfnt_advance_width(font, gid_a) == 1360
+
+    let p_a = glyf_get_path(font, gid_a, 42.0d)
+    let bb = path_get_bbox(p_a)
+    assert u_abs_f64(bb.x1 - 0.21d) < 0.01d
+    assert u_abs_f64(bb.y1 - (-30.093d)) < 0.01d
+    assert u_abs_f64(bb.x2 - 28.413d) < 0.01d
+    assert u_abs_f64(bb.y2 - 0.0d) < 0.01d
+
+    let kd = kern_init(font)
+    assert kd.use_gpos
+    let cps = u_dedupe_charset(DEFAULT_ASCII)
+    assert cps.len == 95
+    let gids = [i32](cps.len)
+    for i in 0 to cps.len { gids[i] = sfnt_char_to_glyph(font, cps[i]) }
+    let kerns = nf_build_kernings(font, kd, cps, gids, 42.0d / 2000.0d)
+    assert kerns.len == 641
+}
+
+fn test_analytic_sdf_and_msdf() {
+    let sq_ccw = ft_square_path(false)
+    let sq_cw = ft_square_path(true)
+    let sdf_ccw = ft_eval_single(sq_ccw, 14, 14, 2.0d, 2.0d, 4.0d, FIELD_SDF, true)
+    let sdf_cw = ft_eval_single(sq_cw, 14, 14, 2.0d, 2.0d, 4.0d, FIELD_SDF, true)
+    // Check msdfgen v1.10.0 exact SDF bytes: corner 0x00, (1,1)=0x52, (2,2)=0xA0, (3,3)=0xE0, center=0xFF
+    assert sdf_ccw[0] == 0ub
+    assert ft_abs_i32((sdf_ccw[(1 * 14 + 1) * 4] as i32) - 0x52) <= 1
+    assert ft_abs_i32((sdf_ccw[(2 * 14 + 2) * 4] as i32) - 0xa0) <= 1
+    assert ft_abs_i32((sdf_ccw[(3 * 14 + 3) * 4] as i32) - 0xe0) <= 1
+    assert sdf_ccw[(6 * 14 + 6) * 4] == 255ub
+    // CW square must produce identical signed distances via scanline nonzero fill
+    for i in 0 to (14 * 14 * 4) {
+        assert ft_abs_i32((sdf_ccw[i] as i32) - (sdf_cw[i] as i32)) <= 1
+    }
+
+    // Triangle MSDF corner must preserve pseudo-distance (0x20, 0x20, 0x20)
+    let tri = ft_triangle_path()
+    let msdf_gpu = ft_eval_single(tri, 14, 14, 2.0d, 2.0d, 4.0d, FIELD_MSDF, true)
+    let msdf_cpu = ft_eval_single(tri, 14, 14, 2.0d, 2.0d, 4.0d, FIELD_MSDF, false)
+    assert ft_abs_i32((msdf_gpu[0] as i32) - 0x20) <= 1
+    assert ft_abs_i32((msdf_gpu[1] as i32) - 0x20) <= 1
+    assert ft_abs_i32((msdf_gpu[2] as i32) - 0x20) <= 1
+    assert msdf_gpu[3] == 255ub
+
+    // Diagonal sample on triangle (12,2): median matches msdfgen 0x52 / 0x25 / 0x80
+    let m10_2 = ft_median_byte(msdf_gpu[(2 * 14 + 10) * 4] as i32, msdf_gpu[(2 * 14 + 10) * 4 + 1] as i32, msdf_gpu[(2 * 14 + 10) * 4 + 2] as i32)
+    assert ft_abs_i32(m10_2 - 0xa0) <= 1
+    let m12_2 = ft_median_byte(msdf_gpu[(2 * 14 + 12) * 4] as i32, msdf_gpu[(2 * 14 + 12) * 4 + 1] as i32, msdf_gpu[(2 * 14 + 12) * 4 + 2] as i32)
+    assert ft_abs_i32(m12_2 - 0x52) <= 1
+
+    // GPU vs CPU parity across triangle MSDF
+    for i in 0 to (14 * 14 * 4) {
+        assert ft_abs_i32((msdf_gpu[i] as i32) - (msdf_cpu[i] as i32)) <= 1
+    }
+
+    // MTSDF preserves alpha as true SDF
+    let mtsdf = ft_eval_single(sq_ccw, 14, 14, 2.0d, 2.0d, 4.0d, FIELD_MTSDF, true)
+    assert mtsdf[3] == 0ub
+    assert mtsdf[(6 * 14 + 6) * 4 + 3] == 255ub
+    mgpu_shutdown()
+}
+
+fn test_png_and_webp_roundtrip() {
+    let w = 24
+    let h = 16
+    let img = pack_img_create(w, h, 0ub, 0ub, 0ub, 255ub)
+    for y in 0 to h {
+        for x in 0 to w {
+            let p = (y * w + x) * 4
+            img.data[p] = ((x * 10) & 255) as u8
+            img.data[p + 1] = ((y * 15) & 255) as u8
+            img.data[p + 2] = (((x + y) * 7) & 255) as u8
+            img.data[p + 3] = 255ub
+        }
+    }
+    // Add a repeated block to exercise LZ77 backward references in VP8L
+    for y in 4 to 8 {
+        for x in 4 to 12 {
+            let p = (y * w + x) * 4
+            img.data[p] = 123ub
+            img.data[p + 1] = 200ub
+            img.data[p + 2] = 45ub
+            img.data[p + 3] = 255ub
+        }
+    }
+
+    let png_bytes = png_encode(img)
+    let webp_bytes = webp_encode_lossless(img)
+    assert png_bytes.len > 32
+    assert webp_bytes.len > 32
+
+    let png_path = "/tmp/ns_font_test_rt.png"
+    let webp_path = "/tmp/ns_font_test_rt.webp"
+    assert os_write_file_bytes_atomic(png_path, png_bytes, png_bytes.len) == 1
+    assert os_write_file_bytes_atomic(webp_path, webp_bytes, webp_bytes.len) == 1
+
+    let dp = io_load_image(png_path)
+    assert dp.width == w && dp.height == h
+    let buf_p = [u8](w * h * 4)
+    let np = io_image_copy_data(dp, buf_p, buf_p.len)
+    assert np == w * h * 4
+    for i in 0 to (w * h * 4) {
+        assert buf_p[i] == img.data[i]
+    }
+    io_image_destroy(dp)
+
+    let dw = io_load_image(webp_path)
+    assert dw.width == w && dw.height == h
+    let buf_w = [u8](w * h * 4)
+    let nw = io_image_copy_data(dw, buf_w, buf_w.len)
+    assert nw == w * h * 4
+    for i in 0 to (w * h * 4) {
+        assert buf_w[i] == img.data[i]
+    }
+    io_image_destroy(dw)
+
+    os_remove_path(png_path)
+    os_remove_path(webp_path)
+}
+
+fn test_packer_and_outputs() {
+    let items = [pack_item](4)
+    items[0] = pack_item { 0, 65, 20, 30, 0.0d, 5.0d, 22.0d, 0, 0, false }
+    items[1] = pack_item { 1, 66, 18, 28, 1.0d, 5.0d, 20.0d, 0, 0, false }
+    items[2] = pack_item { 2, 67, 10, 10, 0.0d, 10.0d, 12.0d, 0, 0, false }
+    items[3] = pack_item { 3, 32, 0, 0, 0.0d, 36.0d, 8.0d, 0, 0, false }
+
+    let smart_bin = pack_find_best(items, 4, pack_opts { 512, 512, 1, 0, true, false, false, false })
+    assert smart_bin.item_count == 4
+    assert smart_bin.width > 0 && smart_bin.height > 0
+
+    let pot_bin = pack_find_best(items, 4, pack_opts { 512, 512, 2, 2, true, true, true, false })
+    assert pot_bin.width == pot_bin.height
+    assert (pot_bin.width & (pot_bin.width - 1)) == 0
+
+    let kerns = [kern_entry](1)
+    kerns[0] = kern_entry { 65, 86, -2.0d }
+    let fd = font_output_data { "test.webp", smart_bin.width, smart_bin.height, 42.0d, 50.0d, 36.0d, 0, smart_bin.items, smart_bin.item_count, kerns, 1 }
+    let j = out_format_json(fd)
+    assert j.len > 40
+    let x = out_format_xml(fd, "Test", "msdf", 4.0d)
+    assert x.len > 80
+    let t = out_format_txt(fd, "Test", "msdf", 4.0d)
+    assert t.len > 80
+    let s = out_wrap_svg(64, 64, "<path d=\"M0 0L10 10Z\"/>\n")
+    assert s.len > 80
+}
+
+fn test_cff_otf_google_sans_code() {
+    let font = sfnt_load_file(ft_find_fixture("test/fixtures/GoogleSansCode-Regular.otf"))
+    assert font.ok
+    assert font.outlines_format == SFNT_OUTLINE_CFF
+    assert font.units_per_em == 2000
+    assert font.ascender == 1932
+    assert font.descender == -572
+    assert font.line_gap == 0
+    let cff = cff_parse_info(font)
+    assert cff.ok
+    for cp in 32 to 127 {
+        let gid = sfnt_char_to_glyph(font, cp)
+        assert gid > 0
+        assert sfnt_advance_width(font, gid) == 1200
+    }
+    let gid_q = sfnt_char_to_glyph(font, 81)
+    let p_q = cff_get_path(font, cff, gid_q, 42.0d)
+    let bb = path_get_bbox(p_q)
+    let w = (u_js_round(bb.x2 - bb.x1) as i32) + 4
+    let h = (u_js_round(bb.y2 - bb.y1) as i32) + 4
+    let x_tr = u_js_round(-bb.x1) + 2.0d
+    let y_tr = u_js_round(-bb.y1) + 2.0d
+    let gpu = ft_eval_single(path_round3(path_filter_contours(p_q, 0.0d)), w, h, x_tr, y_tr, 4.0d, FIELD_MSDF, true)
+    let cpu = ft_eval_single(path_round3(path_filter_contours(p_q, 0.0d)), w, h, x_tr, y_tr, 4.0d, FIELD_MSDF, false)
+    for i in 0 to (w * h * 4) {
+        assert ft_abs_i32((gpu[i] as i32) - (cpu[i] as i32)) <= 1
+    }
+    mgpu_shutdown()
+}
+
+fn test_multi_face_atlas() {
+    let items_a = [pack_item](1)
+    items_a[0] = pack_item { 0, 65, 20, 30, 0.0d, 5.0d, 22.0d, 2, 2, false }
+    let items_b = [pack_item](1)
+    items_b[0] = pack_item { 1, 65, 22, 32, 1.0d, 6.0d, 25.0d, 24, 2, false }
+    let kerns_a = [kern_entry](1)
+    kerns_a[0] = kern_entry { 65, 86, -2.0d }
+    let empty_k = [kern_entry](0)
+    let faces = [multi_face_output](2)
+    faces[0] = multi_face_output { "FONT_MAIN", "Lato", 42.0d, 50.0d, 0, items_a, 1, kerns_a, 1 }
+    faces[1] = multi_face_output { "FONT_MONO", "GoogleSansCode-Regular", 42.0d, 53.0d, 0, items_b, 1, empty_k, 0 }
+    let mj = out_format_multi_json("latin_mono.png", 512, 512, faces, 2)
+    assert mj.len > 120
+    let doc = json_parse(mj)
+    assert doc.ok
+    let fonts = json_get(doc, doc.root, "fonts")
+    assert fonts >= 0
+    assert json_get(doc, fonts, "FONT_MAIN") >= 0
+    assert json_get(doc, fonts, "FONT_MONO") >= 0
+}
+
+fn test_util_helpers() {
+    assert u_js_round(2.5d) == 3.0d
+    assert u_js_round(-0.1d) == 0.0d
+    assert u_format_num(-0.0d, 0) == "0"
+    assert u_format_num(3.14159d, 2) == "3.14"
+    assert u_format_num(42.0d, 0) == "42"
+    assert u_path_dirname("/a/b/c.ttf") == "/a/b"
+    assert u_path_basename_no_ext("/a/b/Lato.ttf") == "Lato"
+    assert u_path_join("/a/b", "Lato.webp") == "/a/b/Lato.webp"
+    assert u_dedupe_charset("ABA\n\r\tC").len == 3
+}

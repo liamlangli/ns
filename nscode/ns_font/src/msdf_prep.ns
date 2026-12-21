@@ -1,0 +1,489 @@
+use std
+
+// Shape extraction, normalization (msdfgen Shape::normalize), edge coloring
+// (msdfgen edgeColoringSimple), and flat buffer packing for GPU/CPU kernels.
+
+lit FIELD_MSDF = 0
+lit FIELD_SDF = 1
+lit FIELD_PSDF = 2
+lit FIELD_MTSDF = 3
+
+lit EDGE_LINEAR = 1
+lit EDGE_QUAD = 2
+lit EDGE_CUBIC = 3
+
+lit COLOR_BLACK = 0
+lit COLOR_RED = 1
+lit COLOR_GREEN = 2
+lit COLOR_YELLOW = 3
+lit COLOR_BLUE = 4
+lit COLOR_MAGENTA = 5
+lit COLOR_CYAN = 6
+lit COLOR_WHITE = 7
+
+lit GLYPH_META_STRIDE = 10
+lit EDGE_STRIDE = 12
+
+struct msdf_edge {
+    kind: i32,
+    color: i32,
+    contour_id: i32,
+    p0x: f64,
+    p0y: f64,
+    p1x: f64,
+    p1y: f64,
+    p2x: f64,
+    p2y: f64,
+    p3x: f64,
+    p3y: f64
+}
+
+struct msdf_contour {
+    edges: [msdf_edge],
+    len: i32,
+    winding: i32
+}
+
+struct msdf_shape {
+    contours: [msdf_contour],
+    len: i32
+}
+
+fn mp_contour_new(cap: i32) msdf_contour {
+    let c = cap
+    if c < 8 { c = 8 }
+    return msdf_contour { [msdf_edge](c), 0, 1 }
+}
+
+fn mp_contour_push(ct: ref msdf_contour, e: msdf_edge) {
+    if ct.len >= ct.edges.len {
+        let nd = [msdf_edge](ct.edges.len * 2)
+        for i in 0 to ct.len { nd[i] = ct.edges[i] }
+        ct.edges = nd
+    }
+    ct.edges[ct.len] = e
+    ct.len += 1
+}
+
+fn mp_shape_new(cap: i32) msdf_shape {
+    let c = cap
+    if c < 4 { c = 4 }
+    return msdf_shape { [msdf_contour](c), 0 }
+}
+
+fn mp_shape_push(sh: ref msdf_shape, ct: msdf_contour) {
+    if sh.len >= sh.contours.len {
+        let nd = [msdf_contour](sh.contours.len * 2)
+        for i in 0 to sh.len { nd[i] = sh.contours[i] }
+        sh.contours = nd
+    }
+    sh.contours[sh.len] = ct
+    sh.len += 1
+}
+
+fn mp_edge_linear(x0: f64, y0: f64, x1: f64, y1: f64, cid: i32) msdf_edge {
+    return msdf_edge { EDGE_LINEAR, COLOR_WHITE, cid, x0, y0, x1, y1, 0.0d, 0.0d, 0.0d, 0.0d }
+}
+
+fn mp_edge_quad(x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, cid: i32) msdf_edge {
+    return msdf_edge { EDGE_QUAD, COLOR_WHITE, cid, x0, y0, x1, y1, x2, y2, 0.0d, 0.0d }
+}
+
+fn mp_edge_cubic(x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64, cid: i32) msdf_edge {
+    return msdf_edge { EDGE_CUBIC, COLOR_WHITE, cid, x0, y0, x1, y1, x2, y2, x3, y3 }
+}
+
+fn mp_same_pt(x0: f64, y0: f64, x1: f64, y1: f64) bool {
+    return u_abs_f64(x0 - x1) < 0.000000001d && u_abs_f64(y0 - y1) < 0.000000001d
+}
+
+fn mp_lerp(a: f64, b: f64, t: f64) f64 {
+    return (1.0d - t) * a + t * b
+}
+
+fn mp_edge_point(e: msdf_edge, t: f64, is_y: bool) f64 {
+    let mt = 1.0d - t
+    if e.kind == EDGE_LINEAR {
+        if is_y { return mp_lerp(e.p0y, e.p1y, t) }
+        return mp_lerp(e.p0x, e.p1x, t)
+    }
+    if e.kind == EDGE_QUAD {
+        let a = e.p0x
+        let b = e.p1x
+        let c = e.p2x
+        if is_y {
+            a = e.p0y
+            b = e.p1y
+            c = e.p2y
+        }
+        return mt * mt * a + 2.0d * mt * t * b + t * t * c
+    }
+    let a = e.p0x
+    let b = e.p1x
+    let c = e.p2x
+    let d = e.p3x
+    if is_y {
+        a = e.p0y
+        b = e.p1y
+        c = e.p2y
+        d = e.p3y
+    }
+    return mt * mt * mt * a + 3.0d * mt * mt * t * b + 3.0d * mt * t * t * c + t * t * t * d
+}
+
+struct mp_vec2 {
+    x: f64,
+    y: f64
+}
+
+struct mp_color_state {
+    color: i32,
+    seed: u64
+}
+
+fn mp_edge_dir_start(e: msdf_edge) mp_vec2 {
+    if e.kind == EDGE_LINEAR {
+        return mp_vec2 { e.p1x - e.p0x, e.p1y - e.p0y }
+    }
+    if e.kind == EDGE_QUAD {
+        let dx = e.p1x - e.p0x
+        let dy = e.p1y - e.p0y
+        if mp_same_pt(dx, dy, 0.0d, 0.0d) {
+            dx = e.p2x - e.p0x
+            dy = e.p2y - e.p0y
+        }
+        return mp_vec2 { dx, dy }
+    }
+    let dx = e.p1x - e.p0x
+    let dy = e.p1y - e.p0y
+    if mp_same_pt(dx, dy, 0.0d, 0.0d) {
+        dx = e.p2x - e.p0x
+        dy = e.p2y - e.p0y
+        if mp_same_pt(dx, dy, 0.0d, 0.0d) {
+            dx = e.p3x - e.p0x
+            dy = e.p3y - e.p0y
+        }
+    }
+    return mp_vec2 { dx, dy }
+}
+
+fn mp_edge_dir_end(e: msdf_edge) mp_vec2 {
+    if e.kind == EDGE_LINEAR {
+        return mp_vec2 { e.p1x - e.p0x, e.p1y - e.p0y }
+    }
+    if e.kind == EDGE_QUAD {
+        let dx = e.p2x - e.p1x
+        let dy = e.p2y - e.p1y
+        if mp_same_pt(dx, dy, 0.0d, 0.0d) {
+            dx = e.p2x - e.p0x
+            dy = e.p2y - e.p0y
+        }
+        return mp_vec2 { dx, dy }
+    }
+    let dx = e.p3x - e.p2x
+    let dy = e.p3y - e.p2y
+    if mp_same_pt(dx, dy, 0.0d, 0.0d) {
+        dx = e.p3x - e.p1x
+        dy = e.p3y - e.p1y
+        if mp_same_pt(dx, dy, 0.0d, 0.0d) {
+            dx = e.p3x - e.p0x
+            dy = e.p3y - e.p0y
+        }
+    }
+    return mp_vec2 { dx, dy }
+}
+
+fn mp_split_in_thirds(e: msdf_edge, p0: ref msdf_edge, p1: ref msdf_edge, p2: ref msdf_edge) {
+    let cid = e.contour_id
+    let col = e.color
+    let ax = mp_edge_point(e, 1.0d / 3.0d, false)
+    let ay = mp_edge_point(e, 1.0d / 3.0d, true)
+    let bx = mp_edge_point(e, 2.0d / 3.0d, false)
+    let by = mp_edge_point(e, 2.0d / 3.0d, true)
+    if e.kind == EDGE_LINEAR {
+        p0 = mp_edge_linear(e.p0x, e.p0y, ax, ay, cid)
+        p1 = mp_edge_linear(ax, ay, bx, by, cid)
+        p2 = mp_edge_linear(bx, by, e.p1x, e.p1y, cid)
+    } else if e.kind == EDGE_QUAD {
+        p0 = mp_edge_quad(e.p0x, e.p0y, mp_lerp(e.p0x, e.p1x, 1.0d / 3.0d), mp_lerp(e.p0y, e.p1y, 1.0d / 3.0d), ax, ay, cid)
+        p1 = mp_edge_quad(ax, ay, mp_lerp(mp_lerp(e.p0x, e.p1x, 5.0d / 9.0d), mp_lerp(e.p1x, e.p2x, 4.0d / 9.0d), 0.5d), mp_lerp(mp_lerp(e.p0y, e.p1y, 5.0d / 9.0d), mp_lerp(e.p1y, e.p2y, 4.0d / 9.0d), 0.5d), bx, by, cid)
+        p2 = mp_edge_quad(bx, by, mp_lerp(e.p1x, e.p2x, 2.0d / 3.0d), mp_lerp(e.p1y, e.p2y, 2.0d / 3.0d), e.p2x, e.p2y, cid)
+    } else {
+        let p01x = mp_lerp(e.p0x, e.p1x, 1.0d / 3.0d)
+        let p01y = mp_lerp(e.p0y, e.p1y, 1.0d / 3.0d)
+        let p12x = mp_lerp(e.p1x, e.p2x, 1.0d / 3.0d)
+        let p12y = mp_lerp(e.p1y, e.p2y, 1.0d / 3.0d)
+        let p012x = mp_lerp(p01x, p12x, 1.0d / 3.0d)
+        let p012y = mp_lerp(p01y, p12y, 1.0d / 3.0d)
+        let q1x = mp_lerp(e.p0x, e.p1x, 2.0d / 3.0d)
+        let q1y = mp_lerp(e.p0y, e.p1y, 2.0d / 3.0d)
+        let q2x = mp_lerp(e.p1x, e.p2x, 2.0d / 3.0d)
+        let q2y = mp_lerp(e.p1y, e.p2y, 2.0d / 3.0d)
+        let q3x = mp_lerp(e.p2x, e.p3x, 2.0d / 3.0d)
+        let q3y = mp_lerp(e.p2y, e.p3y, 2.0d / 3.0d)
+        let r1x = mp_lerp(mp_lerp(e.p0x, e.p1x, 1.0d / 3.0d), mp_lerp(e.p1x, e.p2x, 1.0d / 3.0d), 2.0d / 3.0d)
+        let r1y = mp_lerp(mp_lerp(e.p0y, e.p1y, 1.0d / 3.0d), mp_lerp(e.p1y, e.p2y, 1.0d / 3.0d), 2.0d / 3.0d)
+        let r2x = mp_lerp(mp_lerp(q1x, q2x, 1.0d / 3.0d), mp_lerp(q2x, q3x, 1.0d / 3.0d), 1.0d / 3.0d)
+        let r2y = mp_lerp(mp_lerp(q1y, q2y, 1.0d / 3.0d), mp_lerp(q2y, q3y, 1.0d / 3.0d), 1.0d / 3.0d)
+        let s1x = mp_lerp(q2x, q3x, 2.0d / 3.0d)
+        let s1y = mp_lerp(q2y, q3y, 2.0d / 3.0d)
+        p0 = mp_edge_cubic(e.p0x, e.p0y, p01x, p01y, p012x, p012y, ax, ay, cid)
+        p1 = mp_edge_cubic(ax, ay, r1x, r1y, r2x, r2y, bx, by, cid)
+        p2 = mp_edge_cubic(bx, by, s1x, s1y, q3x, q3y, e.p3x, e.p3y, cid)
+    }
+    p0.color = col
+    p1.color = col
+    p2.color = col
+}
+
+fn mp_is_corner(ax: f64, ay: f64, bx: f64, by: f64, cross_thresh: f64) bool {
+    let al = sqrt(ax * ax + ay * ay)
+    let bl = sqrt(bx * bx + by * by)
+    if al < 0.000000000001d || bl < 0.000000000001d { return false }
+    let nax = ax / al
+    let nay = ay / al
+    let nbx = bx / bl
+    let nby = by / bl
+    let d = nax * nbx + nay * nby
+    let c = u_abs_f64(nax * nby - nay * nbx)
+    return d <= 0.0d || c > cross_thresh
+}
+
+fn mp_switch_color(st: ref mp_color_state, banned: i32) {
+    let combined = st.color & banned
+    if combined == COLOR_RED || combined == COLOR_GREEN || combined == COLOR_BLUE {
+        st.color = combined ^ COLOR_WHITE
+        return
+    }
+    if st.color == COLOR_BLACK || st.color == COLOR_WHITE {
+        let start = (st.seed % 3ul) as i32
+        st.seed = st.seed / 3ul
+        if start == 0 { st.color = COLOR_CYAN } else if start == 1 { st.color = COLOR_MAGENTA } else { st.color = COLOR_YELLOW }
+        return
+    }
+    let shifted = st.color << (1 + ((st.seed & 1ul) as i32))
+    st.color = (shifted | (shifted >> 3)) & COLOR_WHITE
+    st.seed = st.seed >> 1ul
+}
+
+fn mp_contour_winding(ct: msdf_contour) i32 {
+    let total = 0.0d
+    for i in 0 to ct.len {
+        let e = ct.edges[i]
+        let ex = e.p1x
+        let ey = e.p1y
+        if e.kind == EDGE_QUAD {
+            ex = e.p2x
+            ey = e.p2y
+        } else if e.kind == EDGE_CUBIC {
+            ex = e.p3x
+            ey = e.p3y
+        }
+        total += (ex - e.p0x) * (ey + e.p0y)
+    }
+    if total >= 0.0d { return 1 }
+    return -1
+}
+
+fn mp_normalize_contour(ct: ref msdf_contour) {
+    if ct.len == 1 {
+        let e0 = ct.edges[0]
+        let p0 = e0
+        let p1 = e0
+        let p2 = e0
+        mp_split_in_thirds(e0, p0, p1, p2)
+        ct.edges = [msdf_edge](4)
+        ct.edges[0] = p0
+        ct.edges[1] = p1
+        ct.edges[2] = p2
+        ct.len = 3
+    }
+    ct.winding = mp_contour_winding(ct)
+}
+
+fn mp_color_contour(ct: ref msdf_contour, cross_thresh: f64, cstate: ref mp_color_state) {
+    if ct.len == 0 { return }
+    let corners = u_i32s_new(ct.len + 2)
+    let prev = ct.edges[ct.len - 1]
+    let pdir = mp_edge_dir_end(prev)
+    for i in 0 to ct.len {
+        let cur = ct.edges[i]
+        let cdir = mp_edge_dir_start(cur)
+        if mp_is_corner(pdir.x, pdir.y, cdir.x, cdir.y, cross_thresh) {
+            u_i32s_push(corners, i)
+        }
+        pdir = mp_edge_dir_end(cur)
+    }
+    if corners.len == 0 {
+        for i in 0 to ct.len { ct.edges[i].color = COLOR_WHITE }
+        return
+    }
+    if corners.len == 1 {
+        let colors = [i32](3)
+        cstate.color = COLOR_WHITE
+        mp_switch_color(cstate, COLOR_BLACK)
+        colors[0] = cstate.color
+        colors[1] = COLOR_WHITE
+        mp_switch_color(cstate, COLOR_BLACK)
+        colors[2] = cstate.color
+        let corner = corners.data[0]
+        if ct.len >= 3 {
+            let m = ct.len
+            for i in 0 to m {
+                let ci = (corner + i) % m
+                let idx = 1 + ((i * 2) / m)
+                if i == 0 { idx = 0 } else if i == m - 1 { idx = 2 }
+                ct.edges[ci].color = colors[idx]
+            }
+        } else if ct.len == 2 {
+            let e0 = ct.edges[corner]
+            let e1 = ct.edges[(corner + 1) % 2]
+            let a0 = e0
+            let a1 = e0
+            let a2 = e0
+            let b0 = e1
+            let b1 = e1
+            let b2 = e1
+            mp_split_in_thirds(e0, a0, a1, a2)
+            mp_split_in_thirds(e1, b0, b1, b2)
+            a0.color = colors[0]
+            a1.color = colors[0]
+            a2.color = colors[1]
+            b0.color = colors[1]
+            b1.color = colors[2]
+            b2.color = colors[2]
+            ct.edges = [msdf_edge](6)
+            ct.edges[0] = a0
+            ct.edges[1] = a1
+            ct.edges[2] = a2
+            ct.edges[3] = b0
+            ct.edges[4] = b1
+            ct.edges[5] = b2
+            ct.len = 6
+        }
+        return
+    }
+    let spline = 0
+    let start = corners.data[0]
+    let m = ct.len
+    cstate.color = COLOR_WHITE
+    mp_switch_color(cstate, COLOR_BLACK)
+    let init_color = cstate.color
+    for i in 0 to m {
+        let idx = (start + i) % m
+        if spline + 1 < corners.len && corners.data[spline + 1] == idx {
+            spline += 1
+            let banned = COLOR_BLACK
+            if spline == corners.len - 1 { banned = init_color }
+            mp_switch_color(cstate, banned)
+        }
+        ct.edges[idx].color = cstate.color
+    }
+}
+
+fn mp_path_to_shape(p: path_list, angle_threshold: f64, seed_in: u64) msdf_shape {
+    let sh = mp_shape_new(4)
+    let ct = mp_contour_new(16)
+    let sx = 0.0d
+    let sy = 0.0d
+    let px = 0.0d
+    let py = 0.0d
+    let cid = 0
+    for i in 0 to p.len {
+        let cmd = p.items[i]
+        if cmd.kind == CMD_M {
+            if ct.len > 0 {
+                if !mp_same_pt(px, py, sx, sy) {
+                    mp_contour_push(ct, mp_edge_linear(px, py, sx, sy, cid))
+                }
+                mp_normalize_contour(ct)
+                mp_shape_push(sh, ct)
+                cid += 1
+                ct = mp_contour_new(16)
+            }
+            sx = cmd.x
+            sy = cmd.y
+            px = cmd.x
+            py = cmd.y
+        } else if cmd.kind == CMD_L {
+            if !mp_same_pt(px, py, cmd.x, cmd.y) {
+                mp_contour_push(ct, mp_edge_linear(px, py, cmd.x, cmd.y, cid))
+            }
+            px = cmd.x
+            py = cmd.y
+        } else if cmd.kind == CMD_Q {
+            if !mp_same_pt(px, py, cmd.x, cmd.y) || !mp_same_pt(px, py, cmd.x1, cmd.y1) {
+                mp_contour_push(ct, mp_edge_quad(px, py, cmd.x1, cmd.y1, cmd.x, cmd.y, cid))
+            }
+            px = cmd.x
+            py = cmd.y
+        } else if cmd.kind == CMD_C {
+            if !mp_same_pt(px, py, cmd.x, cmd.y) || !mp_same_pt(px, py, cmd.x1, cmd.y1) || !mp_same_pt(px, py, cmd.x2, cmd.y2) {
+                mp_contour_push(ct, mp_edge_cubic(px, py, cmd.x1, cmd.y1, cmd.x2, cmd.y2, cmd.x, cmd.y, cid))
+            }
+            px = cmd.x
+            py = cmd.y
+        } else if cmd.kind == CMD_Z {
+            if !mp_same_pt(px, py, sx, sy) {
+                mp_contour_push(ct, mp_edge_linear(px, py, sx, sy, cid))
+            }
+            px = sx
+            py = sy
+        }
+    }
+    if ct.len > 0 {
+        if !mp_same_pt(px, py, sx, sy) {
+            mp_contour_push(ct, mp_edge_linear(px, py, sx, sy, cid))
+        }
+        mp_normalize_contour(ct)
+        mp_shape_push(sh, ct)
+    }
+    let cross_thresh = sin(angle_threshold)
+    let cstate = mp_color_state { COLOR_WHITE, seed_in }
+    for c in 0 to sh.len {
+        let cur = sh.contours[c]
+        mp_color_contour(cur, cross_thresh, cstate)
+        sh.contours[c] = cur
+    }
+    return sh
+}
+
+fn mp_shape_edge_count(sh: msdf_shape) i32 {
+    let total = 0
+    for c in 0 to sh.len { total += sh.contours[c].len }
+    return total
+}
+
+fn mp_pack_edge(buf: ref u_f32s, e: msdf_edge, winding: i32) {
+    u_f32s_push(buf, e.kind as f32)
+    u_f32s_push(buf, e.color as f32)
+    u_f32s_push(buf, e.contour_id as f32)
+    u_f32s_push(buf, winding as f32)
+    u_f32s_push(buf, e.p0x as f32)
+    u_f32s_push(buf, e.p0y as f32)
+    u_f32s_push(buf, e.p1x as f32)
+    u_f32s_push(buf, e.p1y as f32)
+    u_f32s_push(buf, e.p2x as f32)
+    u_f32s_push(buf, e.p2y as f32)
+    u_f32s_push(buf, e.p3x as f32)
+    u_f32s_push(buf, e.p3y as f32)
+}
+
+fn mp_pack_shape(buf: ref u_f32s, sh: msdf_shape) i32 {
+    let count = 0
+    for c in 0 to sh.len {
+        let ct = sh.contours[c]
+        for i in 0 to ct.len {
+            mp_pack_edge(buf, ct.edges[i], ct.winding)
+            count += 1
+        }
+    }
+    return count
+}
+
+fn mp_field_mode(name: str) i32 {
+    if name == "sdf" { return FIELD_SDF }
+    if name == "psdf" { return FIELD_PSDF }
+    if name == "mtsdf" { return FIELD_MTSDF }
+    return FIELD_MSDF
+}

@@ -1,0 +1,510 @@
+use std
+use os
+
+// ---- binary readers & writers on [u8] -------------------------------------
+
+fn u_get_u8(buf: [u8], pos: i32) i32 {
+    if pos < 0 || pos >= buf.len { return 0 }
+    return (buf[pos] as i32) & 255
+}
+
+fn u_read_u16_be(buf: [u8], pos: i32) i32 {
+    return (u_get_u8(buf, pos) << 8) | u_get_u8(buf, pos + 1)
+}
+
+fn u_read_i16_be(buf: [u8], pos: i32) i32 {
+    let v = u_read_u16_be(buf, pos)
+    if v >= 32768 { return v - 65536 }
+    return v
+}
+
+fn u_read_u32_be(buf: [u8], pos: i32) u32 {
+    let b0 = (u_get_u8(buf, pos) as u32) << 24u
+    let b1 = (u_get_u8(buf, pos + 1) as u32) << 16u
+    let b2 = (u_get_u8(buf, pos + 2) as u32) << 8u
+    let b3 = u_get_u8(buf, pos + 3) as u32
+    return b0 | b1 | b2 | b3
+}
+
+fn u_read_i32_be(buf: [u8], pos: i32) i32 {
+    return u_read_u32_be(buf, pos) as i32
+}
+
+fn u_write_u16_be(buf: [u8], pos: i32, val: i32) {
+    buf[pos] = ((val >> 8) & 255) as u8
+    buf[pos + 1] = (val & 255) as u8
+}
+
+fn u_write_u32_be(buf: [u8], pos: i32, val: u32) {
+    buf[pos] = ((val >> 24u) & 255u) as u8
+    buf[pos + 1] = ((val >> 16u) & 255u) as u8
+    buf[pos + 2] = ((val >> 8u) & 255u) as u8
+    buf[pos + 3] = (val & 255u) as u8
+}
+
+fn u_write_u32_le(buf: [u8], pos: i32, val: u32) {
+    buf[pos] = (val & 255u) as u8
+    buf[pos + 1] = ((val >> 8u) & 255u) as u8
+    buf[pos + 2] = ((val >> 16u) & 255u) as u8
+    buf[pos + 3] = ((val >> 24u) & 255u) as u8
+}
+
+fn u_copy_bytes(dst: [u8], dst_off: i32, src: [u8], src_off: i32, count: i32) {
+    for i in 0 to count {
+        dst[dst_off + i] = src[src_off + i]
+    }
+}
+
+fn u_tag(a: i32, b: i32, c: i32, d: i32) u32 {
+    return ((a as u32) << 24u) | ((b as u32) << 16u) | ((c as u32) << 8u) | (d as u32)
+}
+
+// ---- growable typed buffers -----------------------------------------------
+
+struct u_bytes {
+    data: [u8],
+    len: i32
+}
+
+fn u_bytes_new(cap: i32) u_bytes {
+    let c = cap
+    if c < 16 { c = 16 }
+    return u_bytes { [u8](c), 0 }
+}
+
+fn u_bytes_grow(b: ref u_bytes, need: i32) {
+    if need <= b.data.len { return }
+    let ncap = b.data.len
+    loop ncap < need { ncap = ncap * 2 }
+    let nd = [u8](ncap)
+    for i in 0 to b.len { nd[i] = b.data[i] }
+    b.data = nd
+}
+
+fn u_bytes_push(b: ref u_bytes, v: u8) {
+    if b.len >= b.data.len { u_bytes_grow(b, b.len + 1) }
+    b.data[b.len] = v
+    b.len += 1
+}
+
+fn u_bytes_push_u32_be(b: ref u_bytes, v: u32) {
+    u_bytes_grow(b, b.len + 4)
+    u_write_u32_be(b.data, b.len, v)
+    b.len += 4
+}
+
+fn u_bytes_push_u32_le(b: ref u_bytes, v: u32) {
+    u_bytes_grow(b, b.len + 4)
+    u_write_u32_le(b.data, b.len, v)
+    b.len += 4
+}
+
+fn u_bytes_push_slice(b: ref u_bytes, src: [u8], off: i32, count: i32) {
+    u_bytes_grow(b, b.len + count)
+    for i in 0 to count { b.data[b.len + i] = src[off + i] }
+    b.len += count
+}
+
+fn u_bytes_trim(b: u_bytes) [u8] {
+    if b.len == b.data.len { return b.data }
+    let out = [u8](b.len)
+    for i in 0 to b.len { out[i] = b.data[i] }
+    return out
+}
+
+struct u_i32s {
+    data: [i32],
+    len: i32
+}
+
+fn u_i32s_new(cap: i32) u_i32s {
+    let c = cap
+    if c < 16 { c = 16 }
+    return u_i32s { [i32](c), 0 }
+}
+
+fn u_i32s_grow(b: ref u_i32s, need: i32) {
+    if need <= b.data.len { return }
+    let ncap = b.data.len
+    loop ncap < need { ncap = ncap * 2 }
+    let nd = [i32](ncap)
+    for i in 0 to b.len { nd[i] = b.data[i] }
+    b.data = nd
+}
+
+fn u_i32s_push(b: ref u_i32s, v: i32) {
+    if b.len >= b.data.len { u_i32s_grow(b, b.len + 1) }
+    b.data[b.len] = v
+    b.len += 1
+}
+
+struct u_f32s {
+    data: [f32],
+    len: i32
+}
+
+fn u_f32s_new(cap: i32) u_f32s {
+    let c = cap
+    if c < 16 { c = 16 }
+    return u_f32s { [f32](c), 0 }
+}
+
+fn u_f32s_grow(b: ref u_f32s, need: i32) {
+    if need <= b.data.len { return }
+    let ncap = b.data.len
+    loop ncap < need { ncap = ncap * 2 }
+    let nd = [f32](ncap)
+    for i in 0 to b.len { nd[i] = b.data[i] }
+    b.data = nd
+}
+
+fn u_f32s_push(b: ref u_f32s, v: f32) {
+    if b.len >= b.data.len { u_f32s_grow(b, b.len + 1) }
+    b.data[b.len] = v
+    b.len += 1
+}
+
+// ---- fast string builder --------------------------------------------------
+
+struct u_strbuf {
+    chunks: [str],
+    len: i32
+}
+
+fn u_sb_new() u_strbuf {
+    return u_strbuf { [str](64), 0 }
+}
+
+fn u_sb_push(sb: ref u_strbuf, s: str) {
+    if s.len == 0 { return }
+    if sb.len >= sb.chunks.len {
+        let nd = [str](sb.chunks.len * 2)
+        for i in 0 to sb.len { nd[i] = sb.chunks[i] }
+        sb.chunks = nd
+    }
+    sb.chunks[sb.len] = s
+    sb.len += 1
+}
+
+fn u_sb_join_range(chunks: [str], lo: i32, hi: i32) str {
+    let n = hi - lo
+    if n <= 0 { return "" }
+    if n == 1 { return chunks[lo] }
+    if n == 2 { return chunks[lo] + chunks[lo + 1] }
+    let mid = lo + (n / 2)
+    return u_sb_join_range(chunks, lo, mid) + u_sb_join_range(chunks, mid, hi)
+}
+
+fn u_sb_build(sb: u_strbuf) str {
+    return u_sb_join_range(sb.chunks, 0, sb.len)
+}
+
+// ---- math & formatting ----------------------------------------------------
+
+fn u_abs_f64(x: f64) f64 {
+    if x < 0.0d { return -x }
+    return x
+}
+
+fn u_min_f64(a: f64, b: f64) f64 {
+    if a < b { return a }
+    return b
+}
+
+fn u_max_f64(a: f64, b: f64) f64 {
+    if a > b { return a }
+    return b
+}
+
+fn u_clamp_f64(x: f64, lo: f64, hi: f64) f64 {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
+
+fn u_min_i32(a: i32, b: i32) i32 {
+    if a < b { return a }
+    return b
+}
+
+fn u_max_i32(a: i32, b: i32) i32 {
+    if a > b { return a }
+    return b
+}
+
+fn u_clamp_i32(x: i32, lo: i32, hi: i32) i32 {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
+
+// Matches JavaScript Math.round(x): floor(x + 0.5), normalizing -0 to 0.
+fn u_js_round(x: f64) f64 {
+    let r = floor(x + 0.5d)
+    if r == 0.0d { return 0.0d }
+    return r
+}
+
+fn u_pow10(digits: i32) f64 {
+    let s = 1.0d
+    for i in 0 to digits { s = s * 10.0d }
+    return s
+}
+
+fn u_round_decimal(x: f64, digits: i32) f64 {
+    if digits < 0 { return x }
+    if digits == 0 { return u_js_round(x) }
+    let s = u_pow10(digits)
+    let r = u_js_round(x * s) / s
+    if r == 0.0d { return 0.0d }
+    return r
+}
+
+fn u_i64_to_str(n: i64) str {
+    if n == 0l { return "0" }
+    let neg = n < 0l
+    let v = n
+    if neg { v = -v }
+    let rev = ""
+    loop v > 0l {
+        let d = (v % 10l) as i32
+        rev = rev + substr("0123456789", d, 1)
+        v = v / 10l
+    }
+    let out = ""
+    if neg { out = "-" }
+    let i = rev.len - 1
+    loop i >= 0 {
+        out = out + substr(rev, i, 1)
+        i -= 1
+    }
+    return out
+}
+
+fn u_i32_to_str(n: i32) str {
+    return u_i64_to_str(n as i64)
+}
+
+fn u_trim_decimal(s: str) str {
+    let dot = -1
+    for i in 0 to s.len {
+        if s[i] == 46 { dot = i }
+    }
+    if dot < 0 { return s }
+    let end = s.len
+    loop end > dot + 1 && s[end - 1] == 48 { end -= 1 }
+    if end == dot + 1 { end = dot }
+    return substr(s, 0, end)
+}
+
+fn u_format_fixed(x: f64, digits: i32) str {
+    if digits <= 0 {
+        return u_i64_to_str(u_js_round(x) as i64)
+    }
+    let scale = u_pow10(digits)
+    let scaled = u_js_round(x * scale) as i64
+    if scaled == 0l { return "0" }
+    let neg = scaled < 0l
+    if neg { scaled = -scaled }
+    let sc_int = scale as i64
+    let whole = scaled / sc_int
+    let frac = scaled % sc_int
+    let prefix = ""
+    if neg { prefix = "-" }
+    if frac == 0l { return prefix + u_i64_to_str(whole) }
+    let frac_str = u_i64_to_str(frac)
+    loop frac_str.len < digits { frac_str = "0" + frac_str }
+    let trimmed = u_trim_decimal(prefix + u_i64_to_str(whole) + "." + frac_str)
+    if trimmed == "-0" { return "0" }
+    return trimmed
+}
+
+fn u_format_num(x: f64, digits: i32) str {
+    if digits >= 0 {
+        return u_format_fixed(x, digits)
+    }
+    let rounded = u_js_round(x)
+    if u_abs_f64(x - rounded) < 0.000000000001d {
+        return u_i64_to_str(rounded as i64)
+    }
+    let s = u_trim_decimal(ftos(x))
+    if s == "-0" { return "0" }
+    return s
+}
+
+// ---- UTF-8 decode/encode & charset normalization --------------------------
+
+fn u_utf8_decode(text: str) u_i32s {
+    let out = u_i32s_new(text.len + 4)
+    let i = 0
+    loop i < text.len {
+        let b0 = text[i] & 255
+        if b0 < 128 {
+            u_i32s_push(out, b0)
+            i += 1
+        } else if (b0 & 224) == 192 && i + 1 < text.len {
+            let b1 = text[i + 1] & 255
+            u_i32s_push(out, ((b0 & 31) << 6) | (b1 & 63))
+            i += 2
+        } else if (b0 & 240) == 224 && i + 2 < text.len {
+            let b1 = text[i + 1] & 255
+            let b2 = text[i + 2] & 255
+            u_i32s_push(out, ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63))
+            i += 3
+        } else if (b0 & 248) == 240 && i + 3 < text.len {
+            let b1 = text[i + 1] & 255
+            let b2 = text[i + 2] & 255
+            let b3 = text[i + 3] & 255
+            u_i32s_push(out, ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63))
+            i += 4
+        } else {
+            u_i32s_push(out, b0)
+            i += 1
+        }
+    }
+    return out
+}
+
+fn u_hex_digit(v: i32) str {
+    return substr("0123456789abcdef", v & 15, 1)
+}
+
+fn u_codepoint_to_utf8(cp: i32) str {
+    if cp >= 32 && cp < 127 {
+        let ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+        return substr(ascii, cp - 32, 1)
+    }
+    let hex = ""
+    let v = cp
+    if v <= 0 { return "" }
+    loop v > 0 {
+        hex = u_hex_digit(v & 15) + hex
+        v = v >> 4
+    }
+    return unescape("\\u{" + hex + "}")
+}
+
+fn u_dedupe_charset(text: str) [i32] {
+    let raw = u_utf8_decode(text)
+    let out = u_i32s_new(raw.len)
+    let seen = set[i32](raw.len * 2 + 16)
+    let start = 0
+    if raw.len > 0 && raw.data[0] == 0xfeff { start = 1 }
+    for i in start to raw.len {
+        let cp = raw.data[i]
+        if cp == 10 || cp == 13 || cp == 9 { continue }
+        if insert(seen, cp) {
+            u_i32s_push(out, cp)
+        }
+    }
+    let res = [i32](out.len)
+    for i in 0 to out.len { res[i] = out.data[i] }
+    return res
+}
+
+// ---- string & path helpers ------------------------------------------------
+
+fn u_trim(s: str) str {
+    let lo = 0
+    let hi = s.len
+    loop lo < hi && s[lo] <= 32 { lo += 1 }
+    loop hi > lo && s[hi - 1] <= 32 { hi -= 1 }
+    return substr(s, lo, hi - lo)
+}
+
+fn u_str_to_i32(s: str) i32 {
+    let t = u_trim(s)
+    if t.len == 0 { return 0 }
+    return u_js_round(stof(t)) as i32
+}
+
+fn u_is_numeric_str(s: str) bool {
+    let t = u_trim(s)
+    if t.len == 0 { return false }
+    let i = 0
+    if t[i] == 45 || t[i] == 43 { i += 1 }
+    let has_digit = false
+    loop i < t.len {
+        let c = t[i]
+        if c >= 48 && c <= 57 {
+            has_digit = true
+            i += 1
+        } else if c == 46 || c == 101 || c == 69 || c == 45 || c == 43 {
+            i += 1
+        } else {
+            return false
+        }
+    }
+    return has_digit
+}
+
+fn u_find_last_slash(path: str) i32 {
+    let last = -1
+    for i in 0 to path.len {
+        if path[i] == 47 || path[i] == 92 { last = i }
+    }
+    return last
+}
+
+fn u_path_dirname(path: str) str {
+    let idx = u_find_last_slash(path)
+    if idx < 0 { return "." }
+    if idx == 0 { return "/" }
+    return substr(path, 0, idx)
+}
+
+fn u_path_basename(path: str) str {
+    let idx = u_find_last_slash(path)
+    if idx < 0 { return path }
+    return substr(path, idx + 1, path.len - idx - 1)
+}
+
+fn u_path_basename_no_ext(path: str) str {
+    let base = u_path_basename(path)
+    let dot = -1
+    for i in 0 to base.len {
+        if base[i] == 46 { dot = i }
+    }
+    if dot <= 0 { return base }
+    return substr(base, 0, dot)
+}
+
+fn u_path_join(dir: str, name: str) str {
+    if dir == "" || dir == "." { return name }
+    if name.len > 0 && name[0] == 47 { return name }
+    let last = dir[dir.len - 1]
+    if last == 47 || last == 92 { return dir + name }
+    return dir + "/" + name
+}
+
+fn u_pad_right(s: str, width: i32) str {
+    let out = s
+    loop out.len < width { out = out + " " }
+    return out
+}
+
+fn u_read_file_all_bytes(path: str) [u8] {
+    let sz = os_file_size(path)
+    if sz <= 0l { return [u8](0) }
+    let cap = sz as i32
+    let data = [u8](cap)
+    let got = os_read_file_bytes(path, data, cap)
+    if got <= 0l { return [u8](0) }
+    if got == sz { return data }
+    let out = [u8](got as i32)
+    for i in 0 to (got as i32) { out[i] = data[i] }
+    return out
+}
+
+fn u_f64_ln(x: f64) f64 {
+    return log2(x) * 0.6931471805599453d
+}
+
+fn u_xml_escape(s: str) str {
+    let sb = u_sb_new()
+    for i in 0 to s.len {
+        let c = s[i]
+        if c == 38 { u_sb_push(sb, "&amp;") } else if c == 60 { u_sb_push(sb, "&lt;") } else if c == 62 { u_sb_push(sb, "&gt;") } else if c == 34 { u_sb_push(sb, "&quot;") } else { u_sb_push(sb, substr(s, i, 1)) }
+    }
+    return u_sb_build(sb)
+}
