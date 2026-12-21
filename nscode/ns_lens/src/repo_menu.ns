@@ -5,8 +5,8 @@ use ui
 
 lit LENS_REPO_X = LENS_EDIT_X + LENS_EDIT_W + 8.0
 lit LENS_REPO_W = 64.0
-lit LENS_REPO_MENU_W = 200.0
-lit LENS_REPO_ITEMS = 6
+lit LENS_REPO_MENU_W = 216.0
+lit LENS_REPO_ITEMS = 7
 let g_lens_repo_menu_open = false
 let g_lens_repo_menu_block = false
 
@@ -20,25 +20,27 @@ fn lens_repo_menu_end() f64 {
 
 fn lens_repo_label(index: i32) str {
     if index == 0 { return "Clone Repository..." }
-    if index == 1 { return "Commit Identity..." }
+    if index == 1 { return "Manage Repositories..." }
     if index == 2 { return "Generate SSH Key" }
     if index == 3 { return "Copy Public Key" }
     if index == 4 { return "Import SSH Key..." }
+    if index == 5 { return "Commit Identity..." }
     return "Remove SSH Key"
 }
 
 fn lens_repo_action(v: ref view, index: i32) {
     g_lens_repo_menu_open = false
     if index == 0 { lens_mobile_clone() }
-    if index == 1 {
+    if index == 1 { lens_repos_show() }
+    if index == 2 { lens_mobile_generate_key(v) }
+    if index == 3 { lens_mobile_copy_key(v) }
+    if index == 4 { lens_mobile_import_key() }
+    if index == 5 {
         if g_workspace_root == "" {
             g_lens_message = "Open or clone a repository first"
         } else { lens_mobile_author() }
     }
-    if index == 2 { lens_mobile_generate_key(v) }
-    if index == 3 { lens_mobile_copy_key(v) }
-    if index == 4 { lens_mobile_import_key() }
-    if index == 5 { lens_mobile_forget_key() }
+    if index == 6 { lens_mobile_forget_key() }
     g_lens_input_dirty = true
 }
 

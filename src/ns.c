@@ -359,7 +359,7 @@ void ns_help() {
     printf("  init [path]       scaffold an ns project in place (default: cwd)\n");
     printf("                    writes ns.mod, src/main.ns, README.md, AGENTS.md and .gitignore\n");
     printf("  create <name>     scaffold an ns project in a new <name> folder\n");
-    printf("  update [path]     migrate ns.mod and refresh project support files\n");
+    printf("  update [path]     migrate ns.mod, refresh support files and generated ns dependencies\n");
     printf("  upgrade           upgrade the installed ns SDK to the latest release\n");
     printf("       --version <v>  install a specific release version\n");
     printf("       --force        reinstall even when already on that version\n");
@@ -5704,17 +5704,57 @@ static ns_bool ns_project_ship_patch(ns_str root, ns_str safe, ns_str patch_name
     return true;
 }
 
-void ns_exec_project(ns_str path) {
-    ns_str start = path;
-    if (start.len == 0) start = ns_getcwd();
-    ns_str root = ns_project_root(start);
-    root = ns_project_absolute_path(root);
+static ns_bool ns_project_has_generated_artifacts(ns_str root, ns_str safe_name) {
+    ns_str bin = ns_path_join(root, ns_str_cstr("bin"));
+    ns_str managed = ns_path_join(bin, ns_str_concat(safe_name, ns_str_cstr(".nsproject")));
+    ns_bool exists = ns_is_dir(managed);
+    ns_str_free(managed);
+#if defined(NS_DARWIN)
+    if (!exists) {
+        ns_str xcodeproj = ns_path_join(bin, ns_str_concat(safe_name, ns_str_cstr(".xcodeproj")));
+        exists = ns_is_dir(xcodeproj);
+        ns_str_free(xcodeproj);
+    }
+#elif defined(_WIN32) || defined(NS_WIN)
+    if (!exists) {
+        ns_str sln = ns_path_join(bin, ns_str_concat(safe_name, ns_str_cstr(".sln")));
+        ns_str vcxproj = ns_path_join(bin, ns_str_concat(safe_name, ns_str_cstr(".vcxproj")));
+        exists = ns_file_exists(sln) || ns_file_exists(vcxproj);
+        ns_str_free(sln);
+        ns_str_free(vcxproj);
+    }
+#endif
+    ns_str_free(bin);
+    return exists;
+}
+
+static ns_bool ns_project_generate_for_root(ns_str root, ns_bool only_if_existing, i32 *out_changed,
+                                            ns_str *out_managed_dir) {
+    if (out_changed) *out_changed = 0;
+    if (out_managed_dir) *out_managed_dir = ns_str_null;
+    const char *tag = only_if_existing ? "update" : "project";
 
     ns_str manifest = ns_path_join(root, ns_str_cstr("ns.mod"));
+    ns_str name = ns_build_manifest_value(root, "name");
+    if (only_if_existing) {
+        if (name.data == ns_null || name.len == 0) {
+            ns_str_free(manifest);
+            ns_str_free(name);
+            return false;
+        }
+        ns_str check_safe = ns_project_safe_name(name);
+        if (!ns_project_has_generated_artifacts(root, check_safe)) {
+            ns_str_free(check_safe);
+            ns_str_free(manifest);
+            ns_str_free(name);
+            return false;
+        }
+        ns_str_free(check_safe);
+    }
+
     // A multi-target manifest generates the IDE project of its default target.
     ns_manifest_selection selection = ns_manifest_select(root, ns_str_null);
     ns_str schema = ns_build_manifest_value(root, "schema");
-    ns_str name = ns_build_manifest_value(root, "name");
     ns_str module_type = selection.type;
     ns_str project_target = selection.platform;
     ns_str version = ns_build_manifest_value(root, "version");
@@ -5723,19 +5763,27 @@ void ns_exec_project(ns_str path) {
     // `ns update` rewrites it.
     if (!ns_str_equals(schema, ns_str_cstr(NS_MANIFEST_SCHEMA_CURRENT)) &&
         !ns_str_equals(schema, ns_str_cstr(NS_MANIFEST_SCHEMA_V1))) {
-        ns_exit(1, "project", "%.*s must declare schema = \"" NS_MANIFEST_SCHEMA_CURRENT "\"; run `ns update`.\n",
+        ns_exit(1, tag, "%.*s must declare schema = \"" NS_MANIFEST_SCHEMA_CURRENT "\"; run `ns update`.\n",
                 manifest.len, manifest.data);
     }
     if (name.data == ns_null || name.len == 0) {
-        ns_exit(1, "project", "%.*s must declare a non-empty project name.\n", manifest.len, manifest.data);
+        ns_exit(1, tag, "%.*s must declare a non-empty project name.\n", manifest.len, manifest.data);
     }
 
     if (ns_build_target_is_wasm(project_target)) {
+        if (only_if_existing) return false;
         if (!ns_build_type_is_app(module_type))
-            ns_exit(1, "project", "target = \"wasm\" currently supports type = \"app\" only.\n");
+            ns_exit(1, tag, "target = \"wasm\" currently supports type = \"app\" only.\n");
         ns_exec_build_target(root, ns_str_null, NS_BUILD_AUTO, false, selection.target_name);
-        return;
+        return true;
     }
+
+#if !defined(NS_DARWIN) && !defined(_WIN32) && !defined(NS_WIN)
+    if (only_if_existing) {
+        ns_info("update", "skipping IDE dependency refresh on this platform.\n");
+        return false;
+    }
+#endif
 
     // A `cli` target has an entry and an executable artifact like an app, but
     // no host app bundle, so it generates the host build/test targets instead
@@ -5745,7 +5793,7 @@ void ns_exec_project(ns_str path) {
     if (ns_build_type_is_app(module_type) || cli_project) kind = NS_PROJECT_APP;
     else if (ns_build_type_is_library(module_type)) kind = NS_PROJECT_LIBRARY;
     else {
-        ns_exit(1, "project", "%.*s has unsupported type `%.*s`; expected app, cli or library.\n",
+        ns_exit(1, tag, "%.*s has unsupported type `%.*s`; expected app, cli or library.\n",
                 manifest.len, manifest.data, module_type.len, module_type.data);
     }
     if (version.data == ns_null || version.len == 0) version = ns_str_cstr("0.1.0");
@@ -5775,11 +5823,11 @@ void ns_exec_project(ns_str path) {
     ns_bool link_emu = kind == NS_PROJECT_APP && !cli_project && !host_build && selection.mode == NS_RUN_EMU;
 
     ns_str executable = ns_project_current_executable();
-    if (executable.data == ns_null) ns_exit(1, "project", "failed to locate the ns executable.\n");
+    if (executable.data == ns_null) ns_exit(1, tag, "failed to locate the ns executable.\n");
     ns_str runtime_root = kind == NS_PROJECT_APP && !host_build ? ns_project_runtime_root(executable) : ns_str_null;
 #if defined(NS_DARWIN)
     if (kind == NS_PROJECT_APP && !host_build && runtime_root.data == ns_null) {
-        ns_exit(1, "project", "language runtime SDK not found; reinstall ns or set NS_RUNTIME_ROOT.\n");
+        ns_exit(1, tag, "language runtime SDK not found; reinstall ns or set NS_RUNTIME_ROOT.\n");
     }
 #endif
 
@@ -5803,6 +5851,7 @@ void ns_exec_project(ns_str path) {
         }
     }
 
+    i32 dep_changed = 0;
     ns_project_spec spec = {
         .kind = kind,
         .host_build = host_build,
@@ -5832,6 +5881,7 @@ void ns_exec_project(ns_str path) {
         .patch_name = selection.name,
         .patch_base_version = patch_base_version,
         .patch_base_label = patch_base_label,
+        .changed_files = &dep_changed,
     };
 
     ns_bool generated = false;
@@ -5840,18 +5890,38 @@ void ns_exec_project(ns_str path) {
 #elif defined(_WIN32) || defined(NS_WIN)
     generated = ns_project_generate_visual_studio(&spec);
 #else
-    ns_exit(1, "project", "IDE project generation is supported on Darwin and Windows hosts only.\n");
+    ns_exit(1, tag, "IDE project generation is supported on Darwin and Windows hosts only.\n");
 #endif
     ns_project_asset_paths_free(spec.assets);
-    if (!generated) ns_exit(1, "project", "failed to generate IDE project.\n");
+    if (!generated) {
+        ns_exit(1, tag, "%s\n", only_if_existing ? "failed to refresh generated ns dependencies." : "failed to generate IDE project.");
+    }
 
+    if (out_changed) *out_changed = dep_changed;
+    if (out_managed_dir) {
+        ns_str bin = ns_path_join(root, ns_str_cstr("bin"));
+        *out_managed_dir = ns_path_join(bin, ns_str_concat(spec.safe_name, ns_str_cstr(".nsproject")));
+        ns_str_free(bin);
+    }
+
+    if (!only_if_existing) {
 #if defined(NS_DARWIN)
-    ns_info("project", "Xcode project %.*s/bin/%.*s.xcodeproj\n",
-            root.len, root.data, spec.safe_name.len, spec.safe_name.data);
+        ns_info("project", "Xcode project %.*s/bin/%.*s.xcodeproj\n",
+                root.len, root.data, spec.safe_name.len, spec.safe_name.data);
 #else
-    ns_info("project", "Visual Studio solution %.*s/bin/%.*s.sln\n",
-            root.len, root.data, spec.safe_name.len, spec.safe_name.data);
+        ns_info("project", "Visual Studio solution %.*s/bin/%.*s.sln\n",
+                root.len, root.data, spec.safe_name.len, spec.safe_name.data);
 #endif
+    }
+    return true;
+}
+
+void ns_exec_project(ns_str path) {
+    ns_str start = path;
+    if (start.len == 0) start = ns_getcwd();
+    ns_str root = ns_project_root(start);
+    root = ns_project_absolute_path(root);
+    ns_project_generate_for_root(root, false, ns_null, ns_null);
 }
 
 // ---------------------------------------------------------------------------
@@ -6561,10 +6631,19 @@ void ns_exec_update(ns_str path) {
         changed_count++;
     }
 
+    i32 dep_changed = 0;
+    ns_str managed_dir = ns_str_null;
+    if (ns_project_generate_for_root(root, true, &dep_changed, &managed_dir) && dep_changed > 0) {
+        ns_info("update", "refreshed %d ns dependency file%s in %.*s\n",
+                dep_changed, dep_changed == 1 ? "" : "s", managed_dir.len, managed_dir.data);
+        changed_count++;
+    }
+    ns_str_free(managed_dir);
+
     if (changed_count == 0) {
         ns_info("update", "%.*s is already up to date (" NS_MANIFEST_SCHEMA_CURRENT ").\n", root.len, root.data);
     } else {
-        ns_info("update", "migrated %.*s to " NS_MANIFEST_SCHEMA_CURRENT "; changed %d file%s.\n",
+        ns_info("update", "updated %.*s (" NS_MANIFEST_SCHEMA_CURRENT "); changed %d item%s.\n",
                 root.len, root.data, changed_count, changed_count == 1 ? "" : "s");
     }
 

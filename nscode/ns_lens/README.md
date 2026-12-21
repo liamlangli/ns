@@ -92,6 +92,13 @@ snaps back to orthographic.
     and leaves the list. **Clear Recent**, below a separator at the end of the
     submenu, empties the list, the open project included; it is dimmed while
     the list is empty.
+  - **Repositories...** opens the repository manager dialog listing the open
+    project, Open Recent entries, and (on iOS) every folder under Documents.
+    Rows open on click/tap, remove entries from the recent list, or move a
+    repository to Trash (delete on device/non-macOS) after an in-dialog
+    confirmation. Deleting the open repository closes it cleanly without
+    saving panel state and refuses while editor tabs have unsaved changes.
+    On mobile, the dialog uses larger touch rows/buttons and drag scrolling.
   - **Search** (Cmd+P) matches file names at once and scans file contents on
     a worker; a query without capitals ignores case. Matching leaves are
     outlined, and Enter or a click flies to the file or the matching line.
@@ -373,6 +380,8 @@ than replacing the trusted key. HTTPS certificate validation remains enabled;
 HTTPS cloning currently supports public repositories, not token entry.
 
 Repo > Clone Repository accepts an SSH/HTTPS URL and a local folder name.
+Repo > Manage Repositories... opens the same repository manager as
+File > Repositories... and the empty screen's **Repositories...** button.
 Cloned repositories and imported folders live in the app's Documents folder,
 so the Files app shows every file under On My iPhone > ns-lens; they reopen
 through Open Recent, which the empty screen lists under Open Folder. Clones and

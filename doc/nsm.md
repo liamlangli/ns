@@ -322,10 +322,14 @@ custom manifest fields and source files, upgrades a missing, `ns.mod/v0` or
 becomes `target = "exec"`, `link = false` or none becomes the interpreted
 default, `platform = "wasm"` becomes `target = "wasm"`, and a `triple` becomes
 `target_os`/`target_arch`), refreshes `AGENTS.md`, and additively merges the
-standard generated-file rules into `.gitignore`. Before replacing an existing
-file, it keeps the original under `bin/ns-update-backup/`. Distinct later
-revisions use numbered backup names. Unknown newer schemas are rejected, and
-an already-current project is left unchanged.
+standard generated-file rules into `.gitignore`. When the project already has a
+generated IDE project under `bin/`, `ns update` also refreshes its managed `ns`
+runtime, native, resource, and config dependencies (preserving local overrides
+such as `NS.Local.xcconfig` / `NS.Local.props` and cached `Dependencies/`).
+Before replacing an existing metadata file, it keeps the original under
+`bin/ns-update-backup/`. Distinct later revisions use numbered backup names.
+Unknown newer schemas are rejected, and an already-current project is left
+unchanged.
 
 ### IDE projects
 

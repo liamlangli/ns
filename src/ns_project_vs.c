@@ -239,7 +239,31 @@ static ns_bool ns_vs_mkdir_p(const char *path) {
     return result;
 }
 
-static ns_bool ns_vs_write_buffer(const char *path, const ns_vs_buffer *buffer, ns_bool overwrite) {
+static ns_bool ns_vs_file_matches_bytes(const char *path, const char *data, size_t len) {
+    struct stat info;
+    if (stat(path, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0 || (size_t)info.st_size != len) {
+        return false;
+    }
+    if (len == 0) return true;
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) return false;
+    char chunk[16384];
+    size_t offset = 0;
+    ns_bool same = true;
+    while (offset < len) {
+        size_t want = len - offset;
+        if (want > sizeof(chunk)) want = sizeof(chunk);
+        if (fread(chunk, 1, want, file) != want || memcmp(chunk, data + offset, want) != 0) {
+            same = false;
+            break;
+        }
+        offset += want;
+    }
+    fclose(file);
+    return same;
+}
+
+static ns_bool ns_vs_write_buffer(const char *path, const ns_vs_buffer *buffer, ns_bool overwrite, i32 *changed_files) {
     if (!buffer->ok) {
         fprintf(stderr, "ns project: out of memory while generating %s.\n", path);
         return false;
@@ -247,6 +271,7 @@ static ns_bool ns_vs_write_buffer(const char *path, const ns_vs_buffer *buffer, 
 
     enum ns_vs_path_kind kind = ns_vs_path_kind(path);
     if (!overwrite && kind == NS_VS_PATH_FILE) return true;
+    if (overwrite && kind == NS_VS_PATH_FILE && ns_vs_file_matches_bytes(path, buffer->data, buffer->len)) return true;
     if (kind == NS_VS_PATH_DIRECTORY || kind == NS_VS_PATH_OTHER) {
         fprintf(stderr, "ns project: cannot write %s because a non-file already exists there.\n", path);
         return false;
@@ -288,6 +313,7 @@ static ns_bool ns_vs_write_buffer(const char *path, const ns_vs_buffer *buffer, 
     }
 
     free(write_path);
+    if (changed_files != NULL) (*changed_files)++;
     return true;
 
 replace_failure:
@@ -611,8 +637,12 @@ ns_bool ns_project_generate_visual_studio(const ns_project_spec *spec) {
     ns_vs_generate_solution(&solution, spec, project_guid, solution_guid);
     ns_vs_generate_vcxproj(&project, spec, project_guid);
 
-    ns_bool write_ok = ns_vs_write_buffer(generated_path, &generated, true) && ns_vs_write_buffer(local_path, &local, false) &&
-                       ns_vs_write_buffer(project_path, &project, false) && ns_vs_write_buffer(solution_path, &solution, false);
+    if (spec->changed_files != NULL) *spec->changed_files = 0;
+    ns_bool write_ok =
+        ns_vs_write_buffer(generated_path, &generated, true, spec->changed_files) &&
+        ns_vs_write_buffer(local_path, &local, false, spec->changed_files) &&
+        ns_vs_write_buffer(project_path, &project, false, spec->changed_files) &&
+        ns_vs_write_buffer(solution_path, &solution, false, spec->changed_files);
     ns_vs_buffer_free(&generated);
     ns_vs_buffer_free(&local);
     ns_vs_buffer_free(&solution);

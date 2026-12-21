@@ -389,7 +389,7 @@ int main(void) {
               "Xcode configuration escapes executable paths without embedding shell-breaking quotes.");
     ns_expect(text_has(xgenerated, "-Wno-shorten-64-to-32") && !text_has(xgenerated, "ZSTD") &&
                   !text_has(pbx, "\"-framework\", AppIntents") &&
-                  text_has(pbx, "NSProjectGeneratorVersion = 23") &&
+                  text_has(pbx, "NSProjectGeneratorVersion = 24") &&
                   text_has(pbx, "XROS_DEPLOYMENT_TARGET = 26.0"),
               "Xcode configuration keeps intentional embedded ABI narrowing quiet without linking unused AppIntents services.");
     ns_expect(text_has(pbx, "Cook Textures") && text_has(pbx, "--platform") &&
@@ -430,7 +430,7 @@ int main(void) {
                                  "DEVELOPMENT_TEAM = IOSDEBUG1;") &&
                   replace_text_after(pbx, "4E5350520000004800000016 /* Release */", "DEVELOPMENT_TEAM = \"\";",
                                      "DEVELOPMENT_TEAM = IOSRELSE2;") &&
-                  replace_text_after(pbx, "NSProjectGeneratorVersion = 23;", "NSProjectGeneratorVersion = 23;",
+                  replace_text_after(pbx, "NSProjectGeneratorVersion = 24;", "NSProjectGeneratorVersion = 24;",
                                      "NSProjectGeneratorVersion = 18;"),
               "project test simulates iOS signing choices before a structural refresh.");
     ns_expect(ns_project_generate_xcode(&app), "Xcode structural project refresh succeeds.");
@@ -544,11 +544,14 @@ int main(void) {
                   !text_has(emu_bridge, "ns_program_main"),
               "Xcode emu app runs the image on ns_cpu with the embedded native call shims.");
     ns_expect(access(emu_cpu, R_OK) == 0, "Xcode emu app copies ns_cpu.c into its embedded runtime.");
-    char emu_fp4_hdr[PATH_MAX], emu_wg_hdr[PATH_MAX];
+    char emu_fp4_hdr[PATH_MAX], emu_wg_hdr[PATH_MAX], emu_wgsl_hdr[PATH_MAX], emu_dl_hdr[PATH_MAX];
     path(emu_fp4_hdr, emu_root, "bin/demo-app.nsproject/Runtime/include/ns_fp4.h");
     path(emu_wg_hdr, emu_root, "bin/demo-app.nsproject/Runtime/include/ns_workgroup.h");
-    ns_expect(access(emu_fp4_hdr, R_OK) == 0 && access(emu_wg_hdr, R_OK) == 0,
-              "Xcode project runtime copies ns_fp4.h and ns_workgroup.h.");
+    path(emu_wgsl_hdr, emu_root, "bin/demo-app.nsproject/Runtime/include/ns_wgsl.h");
+    path(emu_dl_hdr, emu_root, "bin/demo-app.nsproject/Runtime/include/ns_dl.h");
+    ns_expect(access(emu_fp4_hdr, R_OK) == 0 && access(emu_wg_hdr, R_OK) == 0 &&
+                  access(emu_wgsl_hdr, R_OK) == 0 && access(emu_dl_hdr, R_OK) == 0,
+              "Xcode project runtime copies ns_fp4.h, ns_workgroup.h, ns_wgsl.h and ns_dl.h.");
     ns_expect(!text_has(emu_bridge, "ns_patch_update"), "Xcode app without a patch URL never checks for patches.");
     char emu_patch[PATH_MAX];
     path(emu_patch, emu_root, "bin/demo-app.nsproject/Runtime/src/ns_patch.c");

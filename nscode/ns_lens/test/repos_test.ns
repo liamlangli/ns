@@ -1,0 +1,155 @@
+// Repository manager tests: discovery, deduplication, mobile layout and
+// touch drag scrolling, safety guards, remove-from-recent, and confirmed deletion.
+use std
+use os
+use view
+
+fn repos_check(name: str, ok: bool) {
+    if ok {
+        print("ok   " + name + "\n")
+    } else {
+        print("FAIL " + name + "\n")
+        assert false
+    }
+}
+
+fn repos_make_dir(root: str, is_git: bool) str {
+    assert os_make_dirs(root + "/src") != 0
+    assert os_write_file_atomic(root + "/src/main.ns", "fn main() {\n}\n") != 0
+    if is_git {
+        assert os_make_dirs(root + "/.git") != 0
+    }
+    return root
+}
+
+fn main() {
+    let stamp = os_time_us() % 1000000000
+    let base = "/tmp/ns_lens_repos_" + itos(stamp as i32)
+    assert os_make_dirs(base) != 0
+    let docs = base + "/Documents"
+    assert os_make_dirs(docs) != 0
+
+    g_recent_file = base + "/recent"
+    g_panel_state = false
+    g_lens_repos_docs_override = docs
+    g_lens_repos_mobile_override = 1
+    // Use Linux deletion path in tests so automated runs never touch the macOS Trash.
+    g_lens_repos_platform_override = OS_PLATFORM_LINUX
+
+    let open_repo = repos_make_dir(base + "/open_repo", true)
+    let recent_repo = repos_make_dir(base + "/recent_repo", false)
+    let managed_repo = repos_make_dir(docs + "/cloned_repo", true)
+    let missing_repo = base + "/missing_repo"
+    assert os_write_file_atomic(docs + "/.DS_Store", "ignored") != 0
+    assert os_write_file_atomic(docs + "/note.txt", "not a dir") != 0
+
+    recent_clear()
+    recent_add(missing_repo)
+    recent_add(recent_repo)
+    recent_add(managed_repo)
+    recent_add(open_repo)
+
+    g_workspace_streaming = true
+    g_workspace_root = open_repo
+    workspace_init()
+
+    lens_repos_show()
+    repos_check("merges open, recent and docs without dotfiles or files", g_lens_repos_count == 4)
+    repos_check("open repo leads the list", g_lens_repos_path[0] == open_repo && g_lens_repos_git[0] && g_lens_repos_exists[0])
+    let managed_idx = lens_repos_find(managed_repo)
+    repos_check("documents repo is marked managed and git", managed_idx >= 0 && g_lens_repos_managed[managed_idx] && g_lens_repos_git[managed_idx])
+    let recent_idx = lens_repos_find(recent_repo)
+    repos_check("external repo is not managed or git", recent_idx >= 0 && !g_lens_repos_managed[recent_idx] && !g_lens_repos_git[recent_idx])
+    let missing_idx = lens_repos_find(missing_repo)
+    repos_check("missing repo is flagged", missing_idx >= 0 && !g_lens_repos_exists[missing_idx])
+    repos_check("managed repo displays concise mobile location", lens_repos_place_text(managed_idx) == "On Device")
+
+    // Mobile layout sizing matches compact dropmenu style and fits 375x812 viewport.
+    let phone_w = 375.0
+    let phone_h = 812.0
+    repos_check("mobile row and button heights match compact dropmenu style", lens_repos_row_h() == 52.0 && lens_repos_btn_h() == 24.0 && lens_repos_row_btn_h() == 22.0)
+    repos_check("mobile dialog fits inside phone viewport", lens_repos_width(phone_w) <= phone_w - 16.0 && lens_repos_height(phone_h) <= phone_h - STATUS_BAR_H)
+    g_lens_repos_mobile_override = 0
+    repos_check("desktop row and button heights stay compact", lens_repos_row_h() == 48.0 && lens_repos_btn_h() == 22.0 && lens_repos_row_btn_h() == 20.0)
+    g_lens_repos_mobile_override = 1
+
+    // Touch drag scrolls without activating tap; tap without drag requests delete.
+    let extra_1 = repos_make_dir(docs + "/extra_1", false)
+    let extra_2 = repos_make_dir(docs + "/extra_2", false)
+    let extra_3 = repos_make_dir(docs + "/extra_3", false)
+    let extra_4 = repos_make_dir(docs + "/extra_4", false)
+    let extra_5 = repos_make_dir(docs + "/extra_5", false)
+    let extra_6 = repos_make_dir(docs + "/extra_6", false)
+    lens_repos_refresh()
+    repos_check("extra repos make list scrollable", lens_repos_scroll_max(460.0) > 0.0)
+    let v = view_create("repos touch test", 375, 460)
+    let px = lens_repos_x(375.0)
+    let pw = lens_repos_width(375.0)
+    let list_y = lens_repos_list_y(460.0)
+    g_mouse_x = px + pw - LENS_REPOS_PAD - 20.0
+    g_mouse_y = list_y + 28.0
+    v.mouse_pressed = true
+    v.mouse_down = true
+    v.mouse_released = false
+    lens_repos_mouse(v, 375.0, 460.0)
+    g_mouse_y = list_y + 28.0 - 40.0
+    v.mouse_pressed = false
+    v.mouse_down = true
+    v.mouse_released = false
+    lens_repos_mouse(v, 375.0, 460.0)
+    repos_check("touch drag scrolls the list", g_lens_repos_scroll > 0.0)
+    v.mouse_down = false
+    v.mouse_released = true
+    lens_repos_mouse(v, 375.0, 460.0)
+    repos_check("touch drag does not trigger delete", g_lens_repos_confirm_index == -1)
+
+    // Safety guards refuse unsafe paths.
+    repos_check("refuses deleting root", !lens_repos_can_delete_path("/"))
+    let home = os_env("HOME")
+    if home != "" {
+        repos_check("refuses deleting home", !lens_repos_can_delete_path(home))
+    }
+    repos_check("refuses deleting documents directory", !lens_repos_can_delete_path(docs))
+    repos_check("refuses deleting app data directory", !lens_repos_can_delete_path(os_app_data_dir("ns_lens")))
+
+    // Remove from list drops the recent entry without deleting the directory.
+    let rem_idx = lens_repos_find(recent_repo)
+    lens_repos_remove_from_list(rem_idx)
+    repos_check("remove keeps folder on disk", os_path_kind(recent_repo) == 2 && recent_find(recent_repo) < 0)
+
+    // Deleting a non-open repo requires confirmation and removes it from disk and recent.
+    let del_idx = lens_repos_find(managed_repo)
+    lens_repos_request_delete(del_idx)
+    repos_check("request opens confirm without deleting", g_lens_repos_confirm_index == del_idx && os_path_kind(managed_repo) == 2)
+    lens_repos_cancel_delete()
+    repos_check("cancel keeps folder on disk", g_lens_repos_confirm_index == -1 && os_path_kind(managed_repo) == 2)
+    lens_repos_request_delete(lens_repos_find(managed_repo))
+    repos_check("confirm deletes repo and removes from recent", lens_repos_confirm_delete() && os_path_kind(managed_repo) == 0 && recent_find(managed_repo) < 0)
+
+    // Deleting the open repo closes it cleanly without recreating bin/ns_lens/layout.
+    let open_idx = lens_repos_find(open_repo)
+    g_lens_editing = false
+    lens_repos_request_delete(open_idx)
+    repos_check("confirm deletes open repo and resets workspace", lens_repos_confirm_delete() && g_workspace_root == "" && os_path_kind(open_repo) == 0 && os_path_kind(open_repo + "/bin/ns_lens/layout") == 0)
+
+    // Refuses deleting the open repo when an editor tab has unsaved edits.
+    assert lens_open_root(extra_1)
+    assert lens_open(workspace_find("main.ns"))
+    insert_str("// unsaved")
+    repos_check("unsaved edit state is detected", lens_edits_unsaved())
+    lens_repos_refresh()
+    lens_repos_request_delete(lens_repos_find(extra_1))
+    repos_check("refuses deleting open repo with unsaved edits", !lens_repos_confirm_delete() && os_path_kind(extra_1) == 2 && g_lens_repos_error != "")
+
+    // Clean up temporary directory.
+    g_lens_repos_open = false
+    g_lens_repos_docs_override = ""
+    g_lens_repos_mobile_override = -1
+    g_lens_repos_platform_override = -1
+    lens_close_root()
+    view_close(v)
+    let unused_check = extra_2 != "" && extra_3 != "" && extra_4 != "" && extra_5 != "" && extra_6 != ""
+    assert unused_check
+    os_remove_tree(base)
+    print("repos_test: passed\n")
+}

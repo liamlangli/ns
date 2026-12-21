@@ -1149,6 +1149,7 @@ fn lens_render_empty(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     g_render_settings_block = false
     g_lens_view_w = w
     g_lens_canvas_h = h
+    if g_lens_repos_open { lens_repos_keys(v) }
     lens_menu_mouse(v, w, h)
     let top = main_menu_h()
     ui_fill_surface(r, col_editor_bg())
@@ -1158,63 +1159,96 @@ fn lens_render_empty(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
         recent_load()
         g_lens_empty_recent_poll = now + LENS_EMPTY_RECENT_POLL
     }
+    let mobile = lens_mobile()
+    let btn_h: f64 = LENS_MODE_ITEM
+    let btn_w: f64 = clamp(w - 32.0, 140.0, 190.0)
+    let btn_gap: f64 = 6.0
+    let row_h: f64 = LENS_EMPTY_RECENT_ROW
+    let btn_count: i32 = 2
+    if mobile { btn_count = 3 }
+    let buttons_h: f64 = (btn_count as f64) * btn_h + ((btn_count - 1) as f64) * btn_gap
     let message_h: f64 = 0.0
     if g_lens_message != "" {
         message_h = 32.0
     }
-    // The list shows as many projects as fit below the button.
+    // The list shows as many projects as fit below the buttons.
     let list_x: f64 = (w - LENS_EMPTY_RECENT_W) * 0.5
     let list_w: f64 = LENS_EMPTY_RECENT_W
     if list_x < 16.0 {
         list_x = 16.0
         list_w = w - 32.0
     }
-    let room = ((h - top - LENS_EMPTY_BUTTON_H - message_h - 96.0) / LENS_EMPTY_RECENT_ROW) as i32 - 1
+    let room = ((h - top - buttons_h - message_h - 96.0) / row_h) as i32 - 1
     let rows = clamp_i(g_recent_count, 0, clamp_i(room, 0, RECENT_KEEP))
     let list_h: f64 = 0.0
     if rows > 0 {
-        list_h = 24.0 + LENS_EMPTY_RECENT_ROW * ((rows + 1) as f64)
+        list_h = 24.0 + row_h * ((rows + 1) as f64)
     }
-    let extra_h: f64 = 0.0
-    let block_h = LENS_EMPTY_BUTTON_H + extra_h + message_h + list_h
-    let bx = (w - LENS_EMPTY_BUTTON_W) * 0.5
-    let by = top + (h - top - block_h) * 0.5
-    lens_draw_button(r, v, bx, by, LENS_EMPTY_BUTTON_W, LENS_EMPTY_BUTTON_H, "Open Folder...", false)
+    let block_h = buttons_h + message_h + list_h
+    let by = top + clamp((h - top - block_h) * 0.5, 16.0, 10000.0)
+    let bx: f64 = (w - btn_w) * 0.5
+    let open_by: f64 = by
+    let clone_by: f64 = by + btn_h + btn_gap
+    let repos_by: f64 = by + btn_h + btn_gap
+    if mobile {
+        repos_by = by + (btn_h + btn_gap) * 2.0
+    }
+    lens_draw_button(r, v, bx, open_by, btn_w, btn_h, "Open Folder...", false)
+    if mobile {
+        lens_draw_button(r, v, bx, clone_by, btn_w, btn_h, "Clone...", false)
+    }
+    lens_draw_button(r, v, bx, repos_by, btn_w, btn_h, "Repositories...", false)
     if g_lens_message != "" {
-        draw_centered_text(r, 0.0, by + LENS_EMPTY_BUTTON_H + extra_h + 12.0, w, 20.0, g_lens_message, small_px(), col_muted())
+        draw_centered_text(r, 0.0, by + buttons_h + 12.0, w, 20.0, g_lens_message, small_px(), col_muted())
     }
-    let pressed = v.mouse_pressed && raw_hit(v, bx, by, LENS_EMPTY_BUTTON_W, LENS_EMPTY_BUTTON_H)
+    let modal_active = g_lens_repos_open
+    let pressed_open = !modal_active && v.mouse_pressed && raw_hit(v, bx, open_by, btn_w, btn_h)
+    let pressed_clone = mobile && !modal_active && v.mouse_pressed && raw_hit(v, bx, clone_by, btn_w, btn_h)
+    let pressed_repos = !modal_active && v.mouse_pressed && raw_hit(v, bx, repos_by, btn_w, btn_h)
     let open_row = -1
     if rows > 0 {
-        let hy = by + LENS_EMPTY_BUTTON_H + extra_h + message_h + 24.0
-        let head_ty = ui_text_v_center_y(r, hy, LENS_EMPTY_RECENT_ROW, small_px(), FONT_MONO())
-        draw_text_clipped(r, list_x + 10.0, head_ty, list_w - 20.0, LENS_EMPTY_RECENT_ROW, "Recent", small_px(), col_muted())
-        ui_fill_rect(r, list_x, hy + LENS_EMPTY_RECENT_ROW - 1.0, list_w, 1.0, col_editor_panel_hi(), 0.0)
+        let hy = by + buttons_h + message_h + 24.0
+        let head_ty = ui_text_v_center_y(r, hy, row_h, small_px(), FONT_MONO())
+        draw_text_clipped(r, list_x + 10.0, head_ty, list_w - 92.0, row_h, "Recent", small_px(), col_muted())
+        let manage_w: f64 = 72.0
+        let manage_x = list_x + list_w - manage_w
+        let manage_col = col_muted()
+        let manage_hot = !modal_active && raw_hit(v, manage_x, hy, manage_w, row_h)
+        if manage_hot {
+            manage_col = col_accent()
+            if v.mouse_pressed { pressed_repos = true }
+        }
+        draw_centered_text(r, manage_x, hy, manage_w, row_h, "Manage", small_px(), manage_col)
+        ui_fill_rect(r, list_x, hy + row_h - 1.0, list_w, 1.0, col_editor_panel_hi(), 0.0)
         for i in 0 to rows {
-            let iy = hy + ((i + 1) as f64) * LENS_EMPTY_RECENT_ROW
-            let hot = raw_hit(v, list_x, iy, list_w, LENS_EMPTY_RECENT_ROW)
+            let iy = hy + ((i + 1) as f64) * row_h
+            let hot = !modal_active && raw_hit(v, list_x, iy, list_w, row_h)
             if hot {
-                ui_fill_round_rect(r, list_x, iy, list_w, LENS_EMPTY_RECENT_ROW, 3.0, col_editor_panel_hi(), 0.0)
+                ui_fill_round_rect(r, list_x, iy, list_w, row_h, 3.0, col_editor_panel_hi(), 0.0)
                 if v.mouse_pressed {
                     open_row = i
                 }
             }
             let path = g_recent[i]
             let name = recent_name(path)
-            let row_ty = ui_text_v_center_y(r, iy, LENS_EMPTY_RECENT_ROW, small_px(), FONT_MONO())
+            let row_ty = ui_text_v_center_y(r, iy, row_h, small_px(), FONT_MONO())
             let nw = clamp(ui_text_width(r, name, small_px(), FONT_MONO()), 0.0, list_w - 20.0)
             let name_color = col_text()
             if hot {
                 name_color = col_accent()
             }
-            draw_text_clipped(r, list_x + 10.0, row_ty, nw, LENS_EMPTY_RECENT_ROW, name, small_px(), name_color)
+            draw_text_clipped(r, list_x + 10.0, row_ty, nw, row_h, name, small_px(), name_color)
             let px = list_x + 10.0 + nw + 16.0
-            draw_text_clipped(r, px, row_ty, list_x + list_w - 10.0 - px, LENS_EMPTY_RECENT_ROW, recent_place(path), small_px(), col_muted())
+            draw_text_clipped(r, px, row_ty, list_x + list_w - 10.0 - px, row_h, recent_place(path), small_px(), col_muted())
         }
     }
     v.mouse_pressed = false
-    if pressed || (cmd_down(v) && key_edge(v, 79)) {
+    if pressed_open || (!modal_active && cmd_down(v) && key_edge(v, 79)) {
         lens_open_project()
+    } else if pressed_clone {
+        lens_mobile_clone()
+    } else if pressed_repos {
+        lens_repos_show()
     } else if open_row >= 0 {
         lens_open_root(g_recent[open_row])
     }
@@ -1223,6 +1257,7 @@ fn lens_render_empty(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     lens_draw_edit_menu(r, v)
     lens_draw_repo_menu(r, v)
     lens_draw_help_menu(r, v)
+    lens_draw_repos(r, v, w, h)
     if g_mobile_git_running { lens_draw_activity(r, h - STATUS_BAR_H - LENS_ACTIVITY_H, w) }
     if lens_animating() {
         g_lens_frame_delay = 0

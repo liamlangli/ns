@@ -13,14 +13,15 @@ use ui
 lit LENS_FILE_X = 12.0
 lit LENS_FILE_W = 64.0
 lit LENS_FILE_MENU_W = 220.0
-lit LENS_FILE_ITEMS = 7
+lit LENS_FILE_ITEMS = 8
 lit LENS_FILE_NEW_WINDOW = 0
 lit LENS_FILE_OPEN = 1
 lit LENS_FILE_RECENT = 2
-lit LENS_FILE_SEARCH = 3
-lit LENS_FILE_COMMIT = 4
-lit LENS_FILE_PUSH = 5
-lit LENS_FILE_IGNORE = 6
+lit LENS_FILE_REPOS = 3
+lit LENS_FILE_SEARCH = 4
+lit LENS_FILE_COMMIT = 5
+lit LENS_FILE_PUSH = 6
+lit LENS_FILE_IGNORE = 7
 // Every Lens window is its own process, so the Dock icon's menu offers the
 // same New Window as the File menu, then a separator and recent projects.
 lit LENS_DOCK_NEW_WINDOW = 0
@@ -110,6 +111,9 @@ fn lens_file_item_label(i: i32) str {
     }
     if i == LENS_FILE_RECENT {
         return "Open Recent"
+    }
+    if i == LENS_FILE_REPOS {
+        return "Repositories..."
     }
     if i == LENS_FILE_SEARCH {
         return "Search..."
@@ -258,7 +262,8 @@ fn lens_hint_action(i: i32) str {
 }
 
 // Keys belong to the search box, the commit dialog, the branch dialogs, the
-// ignore editor, an outline prompt or the terminal while any of them is open.
+// ignore editor, the repository manager, an outline prompt or the terminal
+// while any of them is open.
 fn lens_typing() bool {
     return (lens_debug_active() && g_debug_target_focus) || g_lens_ignore_open || g_lens_commit_open || g_lens_search_open || g_lens_branch_create_open || g_lens_remote_open || outline_prompt_active() || terminal_focused()
 }
@@ -266,7 +271,7 @@ fn lens_typing() bool {
 // Pointer input the map must not also take this frame. Floating panels block
 // their own rectangles with their hit tests, so only popups belong here.
 fn lens_menu_blocks() bool {
-    return g_file_popup_path != "" || g_lens_edit_menu_open || g_lens_repo_menu_open || g_lens_help_menu_open || g_lens_ignore_open || g_lens_commit_open || g_lens_branch_create_open || g_lens_file_block || g_lens_recent_block || g_lens_view_open || g_lens_view_block || g_lens_search_block || g_lens_branch_block || g_lens_remote_block || g_render_settings_block
+    return g_file_popup_path != "" || g_lens_edit_menu_open || g_lens_repo_menu_open || g_lens_help_menu_open || g_lens_repos_open || g_lens_repos_block || g_lens_ignore_open || g_lens_commit_open || g_lens_branch_create_open || g_lens_file_block || g_lens_recent_block || g_lens_view_open || g_lens_view_block || g_lens_search_block || g_lens_branch_block || g_lens_remote_block || g_render_settings_block
 }
 
 fn cmd_down(v: ref view) bool {
@@ -275,6 +280,7 @@ fn cmd_down(v: ref view) bool {
 
 fn lens_search_show() {
     lens_branch_hide()
+    lens_repos_close()
     g_lens_search_open = true
     g_lens_commit_open = false
     g_lens_file_open = false
@@ -282,6 +288,7 @@ fn lens_search_show() {
 
 fn lens_commit_show() {
     lens_branch_hide()
+    lens_repos_close()
     g_lens_commit_open = true
     g_lens_search_open = false
     g_lens_file_open = false
@@ -415,6 +422,8 @@ fn lens_file_action(i: i32) {
         lens_new_window()
     } else if i == LENS_FILE_OPEN {
         lens_open_project()
+    } else if i == LENS_FILE_REPOS {
+        lens_repos_show()
     } else if i == LENS_FILE_SEARCH {
         lens_search_show()
     } else if i == LENS_FILE_COMMIT {
@@ -569,6 +578,10 @@ fn lens_field_edit(v: ref view, text: str) str {
 // Runs before the editor, so neither the editor nor the map sees keys meant
 // for the shortcuts, the search box or the commit dialog.
 fn lens_menu_keys(v: ref view) {
+    if g_lens_repos_open {
+        lens_repos_keys(v)
+        return
+    }
     if g_lens_edit_menu_open || g_lens_repo_menu_open || g_lens_help_menu_open {
         if key_edge(v, 256) {
             g_lens_edit_menu_open = false
@@ -749,6 +762,10 @@ fn lens_commit_menu_y(h: f64) f64 {
 // Pointer input for the File menu, the search box, the commit dialog and the
 // branch menu, ahead of the map. A click outside an open popup closes it.
 fn lens_menu_mouse(v: ref view, w: f64, h: f64) {
+    if g_lens_repos_open {
+        lens_repos_mouse(v, w, h)
+        return
+    }
     if lens_edit_menu_mouse(v) { return }
     // Panels drawn over the hints keep their own presses.
     if g_workspace_root != "" && !terminal_blocks_pointer(v) && !outline_blocks_pointer(v) && lens_hints_mouse(v, h) { return }
@@ -1416,6 +1433,7 @@ fn lens_draw_menus(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     lens_draw_commit(r, v, w, h)
     lens_draw_branch_popups(r, v, w, h)
     lens_draw_ignore(r, v, w, h)
+    lens_draw_repos(r, v, w, h)
 }
 
 // The shared dialogs also fit an iPhone with the software keyboard visible.

@@ -121,7 +121,7 @@ static ns_bool ns_xcode_file_exists(const char *path) {
 // `expects_assets` is the project-attribute line the packaged paths of this
 // manifest produce, so a project generated for a different set of them, or for
 // none, is regenerated rather than left carrying the wrong resources.
-#define NS_XCODE_GENERATOR_VERSION "23"
+#define NS_XCODE_GENERATOR_VERSION "24"
 
 static ns_bool ns_xcode_generated_project_needs_upgrade(const char *path, const char *expects_assets,
                                                         ns_bool expects_app_icon, ns_bool expects_link_native,
@@ -263,8 +263,66 @@ static ns_bool ns_xcode_ensure_parent(const char *path) {
     return result;
 }
 
+static i32 *ns_xcode_changed_files = NULL;
+
+static ns_bool ns_xcode_file_matches_bytes(const char *path, const char *data, size_t len) {
+    struct stat info;
+    if (stat(path, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0 || (size_t)info.st_size != len) {
+        return false;
+    }
+    if (len == 0) return true;
+    FILE *file = fopen(path, "rb");
+    if (!file) return false;
+    char chunk[16384];
+    size_t offset = 0;
+    ns_bool same = true;
+    while (offset < len) {
+        size_t want = len - offset;
+        if (want > sizeof(chunk)) want = sizeof(chunk);
+        if (fread(chunk, 1, want, file) != want || memcmp(chunk, data + offset, want) != 0) {
+            same = false;
+            break;
+        }
+        offset += want;
+    }
+    fclose(file);
+    return same;
+}
+
+static ns_bool ns_xcode_files_match(const char *source, const char *destination) {
+    struct stat src_info;
+    struct stat dst_info;
+    if (stat(source, &src_info) != 0 || !S_ISREG(src_info.st_mode)) return false;
+    if (stat(destination, &dst_info) != 0 || !S_ISREG(dst_info.st_mode)) return false;
+    if (src_info.st_size != dst_info.st_size) return false;
+    FILE *in = fopen(source, "rb");
+    if (!in) return false;
+    FILE *out = fopen(destination, "rb");
+    if (!out) {
+        fclose(in);
+        return false;
+    }
+    char a[16384];
+    char b[16384];
+    ns_bool same = true;
+    while (true) {
+        size_t na = fread(a, 1, sizeof(a), in);
+        size_t nb = fread(b, 1, sizeof(b), out);
+        if (na != nb || (na > 0 && memcmp(a, b, na) != 0)) {
+            same = false;
+            break;
+        }
+        if (na == 0) break;
+    }
+    if (ferror(in) || ferror(out)) same = false;
+    fclose(in);
+    fclose(out);
+    return same;
+}
+
 static ns_bool ns_xcode_write(const char *path, const char *data, size_t len, ns_bool overwrite) {
     if (!overwrite && ns_xcode_file_exists(path)) return true;
+    if (overwrite && ns_xcode_file_matches_bytes(path, data, len)) return true;
     if (!ns_xcode_ensure_parent(path)) return false;
     FILE *file = fopen(path, "wb");
     if (!file) {
@@ -274,10 +332,12 @@ static ns_bool ns_xcode_write(const char *path, const char *data, size_t len, ns
     ns_bool ok = len == 0 || fwrite(data, 1, len, file) == len;
     if (fclose(file) != 0) ok = false;
     if (!ok) fprintf(stderr, "project: failed writing %s\n", path);
+    else if (ns_xcode_changed_files) (*ns_xcode_changed_files)++;
     return ok;
 }
 
 static ns_bool ns_xcode_copy(const char *source, const char *destination) {
+    if (ns_xcode_files_match(source, destination)) return true;
     FILE *input = fopen(source, "rb");
     if (!input) {
         fprintf(stderr, "project: required runtime SDK file is missing: %s\n", source);
@@ -306,11 +366,19 @@ static ns_bool ns_xcode_copy(const char *source, const char *destination) {
     if (fclose(input) != 0) ok = false;
     if (fclose(output) != 0) ok = false;
     if (!ok) fprintf(stderr, "project: failed copying %s to %s\n", source, destination);
+    else if (ns_xcode_changed_files) (*ns_xcode_changed_files)++;
     return ok;
 }
 
 #if defined(__APPLE__)
 static ns_bool ns_xcode_resize_icon(const char *source, const char *destination, unsigned pixels, const char *format) {
+    struct stat src_info;
+    struct stat dst_info;
+    if (stat(source, &src_info) == 0 && S_ISREG(src_info.st_mode) &&
+        stat(destination, &dst_info) == 0 && S_ISREG(dst_info.st_mode) &&
+        dst_info.st_size > 0 && dst_info.st_mtime >= src_info.st_mtime) {
+        return true;
+    }
     char size[16];
     snprintf(size, sizeof(size), "%u", pixels);
     pid_t child = fork();
@@ -338,6 +406,7 @@ static ns_bool ns_xcode_resize_icon(const char *source, const char *destination,
         fprintf(stderr, "project: failed converting app icon %s\n", source);
         return false;
     }
+    if (ns_xcode_changed_files) (*ns_xcode_changed_files)++;
     return true;
 }
 #endif
@@ -729,6 +798,7 @@ static const char *const ns_xcode_runtime_headers[] = {
     "ns_ast.h",
     "ns_vm.h",
     "ns_shader.h",
+    "ns_wgsl.h",
     "ns_workgroup.h",
     "ns_profile.h",
     "ns_profile_live.h",
@@ -737,6 +807,7 @@ static const char *const ns_xcode_runtime_headers[] = {
     "ns_cpu.h",
     "ns_cpu_isa.h",
     "os/ns_os.h",
+    "ns_dl.h",
     "ns_patch.h",
     "ns_sha256_core.h",
 };
@@ -2525,6 +2596,9 @@ ns_bool ns_project_generate_xcode(const ns_project_spec *spec) {
         return false;
     }
 
+    ns_xcode_changed_files = spec->changed_files;
+    if (ns_xcode_changed_files) *ns_xcode_changed_files = 0;
+
     char *root = ns_xcode_str_dup(spec->root);
     char *safe_name = ns_xcode_str_dup(spec->safe_name);
     char *version = ns_xcode_str_dup(spec->version);
@@ -2570,6 +2644,7 @@ ns_bool ns_project_generate_xcode(const ns_project_spec *spec) {
     }
 
 cleanup:
+    ns_xcode_changed_files = NULL;
     free(root);
     free(safe_name);
     free(version);

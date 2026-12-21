@@ -28,6 +28,7 @@ fn main() {
     // Repository and SSH key actions live in Repo, not File.
     assert lens_file_items() == LENS_FILE_ITEMS
     assert lens_repo_label(0) == "Clone Repository..."
+    assert lens_repo_label(1) == "Manage Repositories..."
     assert lens_repo_label(2) == "Generate SSH Key"
     assert lens_repo_label(LENS_REPO_ITEMS - 1) == "Remove SSH Key"
     assert lens_repo_menu_end() == LENS_EDIT_X + LENS_EDIT_W || lens_mobile()

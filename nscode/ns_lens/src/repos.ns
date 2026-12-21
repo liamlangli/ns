@@ -1,0 +1,755 @@
+// Unified repository manager dialog for desktop and mobile. Lists the open
+// project, Open Recent entries, and (on mobile) every folder under Documents.
+// Follows the shared translucent monochrome popup style, uses larger hit
+// targets and touch drag scrolling on mobile, and requires an in-dialog
+// confirmation before moving a repository to Trash or deleting it.
+use std
+use os
+use view
+use ui
+
+lit LENS_REPOS_MAX = 128
+lit LENS_REPOS_W = 620.0
+lit LENS_REPOS_DRAG_SLOP = 8.0
+lit LENS_REPOS_PAD = 10.0
+lit LENS_REPOS_GAP = 6.0
+lit LENS_REPOS_ROW_BTN_GAP = 4.0
+
+// Test overrides: inactive at their defaults.
+let g_lens_repos_docs_override = ""
+let g_lens_repos_mobile_override: i32 = -1
+let g_lens_repos_platform_override: i32 = -1
+
+let g_lens_repos_path = [str](LENS_REPOS_MAX)
+let g_lens_repos_managed = [bool](LENS_REPOS_MAX)
+let g_lens_repos_exists = [bool](LENS_REPOS_MAX)
+let g_lens_repos_git = [bool](LENS_REPOS_MAX)
+let g_lens_repos_count: i32 = 0
+
+let g_lens_repos_open = false
+let g_lens_repos_block = false
+let g_lens_repos_scroll: f64 = 0.0
+let g_lens_repos_confirm_index: i32 = -1
+let g_lens_repos_confirm_path = ""
+let g_lens_repos_error = ""
+
+// Touch scroll state for mobile drag-to-scroll without triggering a tap.
+let g_lens_repos_touch_down = false
+let g_lens_repos_touch_drag = false
+let g_lens_repos_touch_start_x: f64 = 0.0
+let g_lens_repos_touch_start_y: f64 = 0.0
+let g_lens_repos_touch_last_y: f64 = 0.0
+
+fn col_repos_danger() u32 { return ui_pack_color("#ff7777") }
+
+fn lens_repos_mobile() bool {
+    if g_lens_repos_mobile_override >= 0 { return g_lens_repos_mobile_override != 0 }
+    return lens_mobile()
+}
+
+fn lens_repos_platform() i32 {
+    if g_lens_repos_platform_override >= 0 { return g_lens_repos_platform_override }
+    return os_platform()
+}
+
+fn lens_repos_docs_dir() str {
+    if g_lens_repos_docs_override != "" { return recent_normalize(g_lens_repos_docs_override) }
+    if lens_repos_mobile() { return recent_normalize(os_documents_dir("ns_lens")) }
+    return ""
+}
+
+fn lens_repos_in_docs(path: str, docs: str) bool {
+    if docs == "" || path.len <= docs.len { return false }
+    if substr(path, 0, docs.len) != docs { return false }
+    let sep = (path[docs.len] as i32) & 255
+    return sep == 47 || sep == 92
+}
+
+fn lens_repos_find(path: str) i32 {
+    for i in 0 to g_lens_repos_count {
+        if g_lens_repos_path[i] == path { return i }
+    }
+    return -1
+}
+
+fn lens_repos_add(path: str, managed: bool, docs: str) {
+    let p = recent_normalize(path)
+    if p == "" || recent_is_app_default(p) { return }
+    let existing = lens_repos_find(p)
+    if existing >= 0 {
+        if managed || lens_repos_in_docs(p, docs) { g_lens_repos_managed[existing] = true }
+        return
+    }
+    if g_lens_repos_count >= LENS_REPOS_MAX { return }
+    let at = g_lens_repos_count
+    let exists = os_path_kind(p) == 2
+    g_lens_repos_path[at] = p
+    g_lens_repos_managed[at] = managed || lens_repos_in_docs(p, docs)
+    g_lens_repos_exists[at] = exists
+    g_lens_repos_git[at] = exists && os_path_kind(p + "/.git") != 0
+    g_lens_repos_count = at + 1
+}
+
+fn lens_repos_refresh() {
+    recent_load()
+    g_lens_repos_count = 0
+    let docs = lens_repos_docs_dir()
+    if g_workspace_root != "" {
+        lens_repos_add(g_workspace_root, false, docs)
+    }
+    for i in 0 to g_recent_count {
+        lens_repos_add(g_recent[i], false, docs)
+    }
+    if docs != "" {
+        let listing = os_dir_list(docs)
+        let names = [str](LENS_REPOS_MAX)
+        let name_count: i32 = 0
+        let start: i32 = 0
+        for i in 0 to listing.len + 1 {
+            let eol = i == listing.len
+            if !eol { eol = ((listing[i] as i32) & 255) == 10 }
+            if eol {
+                if i > start && name_count < LENS_REPOS_MAX {
+                    let name = substr(listing, start, i - start)
+                    if name.len > 0 && ((name[0] as i32) & 255) != 46 {
+                        names[name_count] = name
+                        name_count = name_count + 1
+                    }
+                }
+                start = i + 1
+            }
+        }
+        for i in 0 to name_count {
+            let full = docs + "/" + names[i]
+            if os_path_kind(full) == 2 {
+                lens_repos_add(full, true, docs)
+            }
+        }
+    }
+    if g_lens_repos_confirm_path != "" {
+        g_lens_repos_confirm_index = lens_repos_find(g_lens_repos_confirm_path)
+        if g_lens_repos_confirm_index < 0 { g_lens_repos_confirm_path = "" }
+    } else {
+        g_lens_repos_confirm_index = -1
+    }
+    g_lens_repos_scroll = clamp(g_lens_repos_scroll, 0.0, lens_repos_scroll_max(g_lens_canvas_h))
+}
+
+fn lens_repos_show() {
+    g_lens_file_open = false
+    g_lens_recent_open = false
+    g_lens_view_open = false
+    g_lens_mode_open = false
+    g_lens_edit_menu_open = false
+    lens_repo_menu_close()
+    lens_help_menu_close()
+    g_lens_search_open = false
+    g_lens_commit_open = false
+    g_lens_ignore_open = false
+    lens_branch_hide()
+    g_lens_repos_open = true
+    g_lens_repos_block = true
+    g_lens_repos_scroll = 0.0
+    g_lens_repos_confirm_index = -1
+    g_lens_repos_confirm_path = ""
+    g_lens_repos_error = ""
+    g_lens_repos_touch_down = false
+    g_lens_repos_touch_drag = false
+    lens_repos_refresh()
+    g_lens_input_dirty = true
+}
+
+fn lens_repos_close() {
+    g_lens_repos_open = false
+    g_lens_repos_block = false
+    g_lens_repos_confirm_index = -1
+    g_lens_repos_confirm_path = ""
+    g_lens_repos_error = ""
+    g_lens_repos_touch_down = false
+    g_lens_repos_touch_drag = false
+    g_lens_input_dirty = true
+}
+
+fn lens_repos_can_delete_path(path: str) bool {
+    let p = recent_normalize(path)
+    if p == "" || p == "/" { return false }
+    if recent_is_app_default(p) { return false }
+    let home = recent_normalize(os_env("HOME"))
+    if home != "" && p == home { return false }
+    let docs = recent_normalize(os_documents_dir("ns_lens"))
+    if docs != "" && p == docs { return false }
+    let override_docs = recent_normalize(g_lens_repos_docs_override)
+    if override_docs != "" && p == override_docs { return false }
+    let app_data = recent_normalize(os_app_data_dir("ns_lens"))
+    if app_data != "" && p == app_data { return false }
+    return os_path_kind(p) == 2
+}
+
+fn lens_repos_remove_from_list(index: i32) {
+    if index < 0 || index >= g_lens_repos_count { return }
+    let path = g_lens_repos_path[index]
+    let name = recent_name(path)
+    if g_lens_repos_confirm_path == path {
+        g_lens_repos_confirm_index = -1
+        g_lens_repos_confirm_path = ""
+    }
+    recent_remove(path)
+    g_lens_repos_error = ""
+    g_lens_message = "Removed from recent: " + name
+    lens_repos_refresh()
+    g_lens_input_dirty = true
+}
+
+fn lens_repos_request_delete(index: i32) {
+    if index < 0 || index >= g_lens_repos_count { return }
+    if g_lens_repos_exists[index] == false { return }
+    g_lens_repos_confirm_index = index
+    g_lens_repos_confirm_path = g_lens_repos_path[index]
+    g_lens_repos_error = ""
+    g_lens_input_dirty = true
+}
+
+fn lens_repos_cancel_delete() {
+    g_lens_repos_confirm_index = -1
+    g_lens_repos_confirm_path = ""
+    g_lens_repos_error = ""
+    g_lens_input_dirty = true
+}
+
+fn lens_repos_delete_label() str {
+    if lens_repos_platform() == OS_PLATFORM_MACOS { return "Trash" }
+    return "Delete"
+}
+
+fn lens_repos_confirm_title(path: str) str {
+    let name = recent_name(path)
+    let plat = lens_repos_platform()
+    if plat == OS_PLATFORM_MACOS { return "Move \"" + name + "\" to Trash?" }
+    if plat == OS_PLATFORM_IOS { return "Delete \"" + name + "\" from device?" }
+    return "Permanently delete \"" + name + "\"?"
+}
+
+fn lens_repos_confirm_delete() bool {
+    if g_lens_repos_confirm_index < 0 || g_lens_repos_confirm_index >= g_lens_repos_count {
+        g_lens_repos_confirm_index = -1
+        g_lens_repos_confirm_path = ""
+        return false
+    }
+    let path = g_lens_repos_path[g_lens_repos_confirm_index]
+    let managed = g_lens_repos_managed[g_lens_repos_confirm_index]
+    if g_lens_repos_confirm_path != "" && path != g_lens_repos_confirm_path {
+        g_lens_repos_error = "Repository list changed; try again"
+        lens_repos_refresh()
+        return false
+    }
+    if g_mobile_git_running || lens_job_visible() {
+        g_lens_repos_error = "Wait for the current repository operation to finish"
+        return false
+    }
+    let is_open = g_workspace_root != "" && recent_normalize(g_workspace_root) == path
+    if is_open && lens_edits_unsaved() {
+        g_lens_repos_error = "Save edited files before deleting this repository"
+        return false
+    }
+    if lens_repos_can_delete_path(path) == false {
+        g_lens_repos_error = "This folder cannot be deleted"
+        return false
+    }
+    // Close the open workspace without saving panel state so we do not
+    // recreate bin/ns_lens/layout right before deleting the directory.
+    if is_open {
+        g_lens_editing = false
+        g_lens_reading = false
+        g_lens_selected = -1
+        g_lens_selected_path = ""
+        g_lens_scope = -1
+        g_lens_scope_path = ""
+        outline_reset()
+        terminal_shutdown()
+        lens_close_root()
+    }
+    let plat = lens_repos_platform()
+    let deleted = false
+    if plat == OS_PLATFORM_MACOS {
+        if os_trash_path(path) != 0 {
+            deleted = true
+        } else {
+            g_lens_repos_error = "Could not move repository to Trash"
+        }
+    } else if plat == OS_PLATFORM_IOS {
+        if os_trash_path(path) != 0 {
+            deleted = true
+        } else if managed && os_remove_tree(path) != 0 {
+            deleted = true
+        } else {
+            g_lens_repos_error = "Could not delete repository"
+        }
+    } else {
+        if os_remove_tree(path) != 0 {
+            deleted = true
+        } else {
+            g_lens_repos_error = "Could not delete repository"
+        }
+    }
+    if deleted == false {
+        g_lens_input_dirty = true
+        return false
+    }
+    let name = recent_name(path)
+    recent_remove(path)
+    g_lens_repos_confirm_index = -1
+    g_lens_repos_confirm_path = ""
+    g_lens_repos_error = ""
+    if plat == OS_PLATFORM_MACOS {
+        g_lens_message = "Moved to Trash: " + name
+    } else {
+        g_lens_message = "Deleted repository: " + name
+    }
+    lens_repos_refresh()
+    g_lens_input_dirty = true
+    return true
+}
+
+// Responsive layout metrics shared by hit testing and rendering.
+fn lens_repos_width(w: f64) f64 {
+    if lens_repos_mobile() { return clamp(w - 16.0, 260.0, 560.0) }
+    return clamp(w - 32.0, 320.0, LENS_REPOS_W)
+}
+
+fn lens_repos_header_h() f64 {
+    if lens_repos_mobile() { return 32.0 }
+    return 30.0
+}
+
+fn lens_repos_row_h() f64 {
+    if lens_repos_mobile() { return 52.0 }
+    return 48.0
+}
+
+fn lens_repos_btn_h() f64 {
+    if lens_repos_mobile() { return 24.0 }
+    return 22.0
+}
+
+fn lens_repos_row_btn_h() f64 {
+    if lens_repos_mobile() { return 22.0 }
+    return 20.0
+}
+
+fn lens_repos_btn_w() f64 {
+    return 56.0
+}
+
+fn lens_repos_footer_h() f64 {
+    let bh = lens_repos_btn_h()
+    if lens_repos_mobile() { return bh * 3.0 + LENS_REPOS_GAP * 2.0 + 16.0 }
+    return bh * 2.0 + LENS_REPOS_GAP + 16.0
+}
+
+fn lens_repos_error_h() f64 {
+    if g_lens_repos_error != "" { return 24.0 }
+    return 0.0
+}
+
+fn lens_repos_confirm_h() f64 {
+    if g_lens_repos_confirm_index < 0 { return 0.0 }
+    if lens_repos_mobile() { return 114.0 }
+    return 102.0
+}
+
+fn lens_repos_height(h: f64) f64 {
+    let top = main_menu_h() + LENS_TOP_BAR_H
+    let max_h = clamp(h - top - STATUS_BAR_H - 16.0, 180.0, 10000.0)
+    let content_rows = clamp_i(g_lens_repos_count, 2, 8)
+    let want = lens_repos_header_h() + (content_rows as f64) * lens_repos_row_h() + lens_repos_error_h() + lens_repos_confirm_h() + lens_repos_footer_h()
+    return clamp(want, 180.0, max_h)
+}
+
+fn lens_repos_x(w: f64) f64 { return (w - lens_repos_width(w)) * 0.5 }
+
+fn lens_repos_y(h: f64) f64 {
+    let top = main_menu_h() + LENS_TOP_BAR_H
+    let avail = h - top - STATUS_BAR_H
+    return top + clamp((avail - lens_repos_height(h)) * 0.5, 8.0, 10000.0)
+}
+
+fn lens_repos_list_y(h: f64) f64 { return lens_repos_y(h) + lens_repos_header_h() }
+
+fn lens_repos_list_h(h: f64) f64 {
+    let used = lens_repos_header_h() + lens_repos_error_h() + lens_repos_confirm_h() + lens_repos_footer_h()
+    return clamp(lens_repos_height(h) - used, lens_repos_row_h(), 10000.0)
+}
+
+fn lens_repos_scroll_max(h: f64) f64 {
+    let total = (g_lens_repos_count as f64) * lens_repos_row_h()
+    return clamp(total - lens_repos_list_h(h), 0.0, 1000000.0)
+}
+
+fn lens_repos_place_text(index: i32) str {
+    let path = g_lens_repos_path[index]
+    if lens_repos_mobile() && g_lens_repos_managed[index] {
+        return "On Device"
+    }
+    return recent_place(path)
+}
+
+fn lens_repos_scroll_by(delta: f64, h: f64) {
+    g_lens_repos_scroll = clamp(g_lens_repos_scroll + delta, 0.0, lens_repos_scroll_max(h))
+}
+
+fn lens_repos_keys(v: ref view) {
+    if key_edge(v, 256) {
+        if g_lens_repos_confirm_index >= 0 {
+            lens_repos_cancel_delete()
+        } else {
+            lens_repos_close()
+        }
+    }
+}
+
+fn lens_repos_row_action(index: i32, px: f64, py: f64, x: f64, pw: f64, ry: f64, row_h: f64) {
+    if index < 0 || index >= g_lens_repos_count { return }
+    let bw = lens_repos_btn_w()
+    let bh = lens_repos_row_btn_h()
+    let bx = x + pw - LENS_REPOS_PAD - bw
+    let has_del = g_lens_repos_exists[index]
+    let has_rem = g_lens_repos_managed[index] == false || has_del == false
+    if has_rem && has_del {
+        let total_h = bh * 2.0 + LENS_REPOS_ROW_BTN_GAP
+        let rem_y = ry + (row_h - total_h) * 0.5
+        let del_y = rem_y + bh + LENS_REPOS_ROW_BTN_GAP
+        if px >= bx && px < bx + bw {
+            if py >= rem_y && py < rem_y + bh {
+                lens_repos_remove_from_list(index)
+                return
+            }
+            if py >= del_y && py < del_y + bh {
+                lens_repos_request_delete(index)
+                return
+            }
+        }
+    } else if has_del {
+        let del_y = ry + (row_h - bh) * 0.5
+        if px >= bx && px < bx + bw && py >= del_y && py < del_y + bh {
+            lens_repos_request_delete(index)
+            return
+        }
+    } else if has_rem {
+        let rem_y = ry + (row_h - bh) * 0.5
+        if px >= bx && px < bx + bw && py >= rem_y && py < rem_y + bh {
+            lens_repos_remove_from_list(index)
+            return
+        }
+    }
+    // Tap or click on the row body opens the repository.
+    if g_lens_repos_exists[index] == false {
+        g_lens_repos_error = "Folder no longer exists"
+        g_lens_input_dirty = true
+        return
+    }
+    let target = g_lens_repos_path[index]
+    lens_repos_close()
+    if recent_normalize(g_workspace_root) != target {
+        lens_open_root(target)
+    }
+}
+
+fn lens_repos_footer_click(px: f64, py: f64, x: f64, pw: f64, footer_y: f64) bool {
+    let bx = x + LENS_REPOS_PAD
+    let bw = pw - LENS_REPOS_PAD * 2.0
+    if px < bx || px >= bx + bw { return false }
+    let bh = lens_repos_btn_h()
+    let mobile = lens_repos_mobile()
+    let open_y = footer_y + 8.0
+    if py >= open_y && py < open_y + bh {
+        lens_repos_close()
+        lens_open_project()
+        return true
+    }
+    let next_y = open_y + bh + LENS_REPOS_GAP
+    if mobile {
+        if py >= next_y && py < next_y + bh {
+            lens_repos_close()
+            lens_mobile_clone()
+            return true
+        }
+        next_y = next_y + bh + LENS_REPOS_GAP
+    }
+    if py >= next_y && py < next_y + bh {
+        lens_repos_close()
+        return true
+    }
+    return false
+}
+
+fn lens_repos_confirm_click(px: f64, py: f64, x: f64, pw: f64, cy: f64, ch: f64) {
+    let bx = x + 14.0
+    let bw = pw - 28.0
+    if px < bx || px >= bx + bw { return }
+    let bh = lens_repos_btn_h()
+    let del_y = cy + ch - 10.0 - bh
+    let cancel_y = del_y - LENS_REPOS_GAP - bh
+    if py >= del_y && py < del_y + bh {
+        lens_repos_confirm_delete()
+    } else if py >= cancel_y && py < cancel_y + bh {
+        lens_repos_cancel_delete()
+    }
+}
+
+fn lens_repos_mouse(v: ref view, w: f64, h: f64) {
+    g_lens_repos_block = g_lens_repos_open
+    if g_lens_repos_open == false { return }
+    let pw = lens_repos_width(w)
+    let ph = lens_repos_height(h)
+    let x = lens_repos_x(w)
+    let y = lens_repos_y(h)
+    let list_y = lens_repos_list_y(h)
+    let list_h = lens_repos_list_h(h)
+    let row_h = lens_repos_row_h()
+    let header_h = lens_repos_header_h()
+    let footer_h = lens_repos_footer_h()
+    let confirm_h = lens_repos_confirm_h()
+    let footer_y = y + ph - footer_h
+    let confirm_y = footer_y - confirm_h
+
+    g_lens_repos_scroll = clamp(g_lens_repos_scroll, 0.0, lens_repos_scroll_max(h))
+    if v.scroll_y != 0.0 && raw_hit(v, x, list_y, pw, list_h) {
+        lens_repos_scroll_by(-v.scroll_y * 28.0, h)
+        g_lens_input_dirty = true
+    }
+
+    // Touch drag scrolling inside the repository list on mobile.
+    if lens_repos_mobile() && g_lens_repos_touch_down {
+        let dy = g_mouse_y - g_lens_repos_touch_last_y
+        let total = abs(g_mouse_y - g_lens_repos_touch_start_y) + abs(g_mouse_x - g_lens_repos_touch_start_x)
+        if total > LENS_REPOS_DRAG_SLOP {
+            g_lens_repos_touch_drag = true
+        }
+        if g_lens_repos_touch_drag && dy != 0.0 {
+            lens_repos_scroll_by(-dy, h)
+            g_lens_input_dirty = true
+        }
+        g_lens_repos_touch_last_y = g_mouse_y
+        if v.mouse_released || !v.mouse_down {
+            let dragged = g_lens_repos_touch_drag
+            g_lens_repos_touch_down = false
+            g_lens_repos_touch_drag = false
+            if !dragged && raw_hit(v, x, list_y, pw, list_h) {
+                let row = ((g_mouse_y - list_y + g_lens_repos_scroll) / row_h) as i32
+                let ry = list_y + (row as f64) * row_h - g_lens_repos_scroll
+                lens_repos_row_action(row, g_mouse_x, g_mouse_y, x, pw, ry, row_h)
+            }
+        }
+        v.mouse_pressed = false
+        v.mouse_right_pressed = false
+        v.scroll_y = 0.0
+        return
+    }
+
+    if v.mouse_pressed {
+        if raw_hit(v, x, y, pw, ph) == false {
+            if g_lens_repos_confirm_index >= 0 {
+                lens_repos_cancel_delete()
+            } else {
+                lens_repos_close()
+            }
+        } else if g_mouse_y < y + header_h {
+            if g_mouse_x >= x + pw - header_h {
+                lens_repos_close()
+            }
+        } else if confirm_h > 0.0 && g_mouse_y >= confirm_y && g_mouse_y < footer_y {
+            lens_repos_confirm_click(g_mouse_x, g_mouse_y, x, pw, confirm_y, confirm_h)
+        } else if g_mouse_y >= footer_y {
+            lens_repos_footer_click(g_mouse_x, g_mouse_y, x, pw, footer_y)
+        } else if g_mouse_y >= list_y && g_mouse_y < list_y + list_h {
+            if lens_repos_mobile() {
+                g_lens_repos_touch_down = true
+                g_lens_repos_touch_drag = false
+                g_lens_repos_touch_start_x = g_mouse_x
+                g_lens_repos_touch_start_y = g_mouse_y
+                g_lens_repos_touch_last_y = g_mouse_y
+            } else {
+                let row = ((g_mouse_y - list_y + g_lens_repos_scroll) / row_h) as i32
+                let ry = list_y + (row as f64) * row_h - g_lens_repos_scroll
+                lens_repos_row_action(row, g_mouse_x, g_mouse_y, x, pw, ry, row_h)
+            }
+        }
+    }
+    v.mouse_pressed = false
+    v.mouse_right_pressed = false
+    v.scroll_y = 0.0
+}
+
+fn lens_draw_danger_button(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, h: f64, label: str, strong: bool) {
+    let danger = col_repos_danger()
+    let border = danger
+    let fill = col_editor_panel_hi()
+    if strong {
+        fill = (danger & 0x00ffffffu) | 0x33000000u
+    } else if raw_hit(v, x, y, w, h) {
+        fill = (danger & 0x00ffffffu) | 0x22000000u
+    } else {
+        border = (danger & 0x00ffffffu) | 0x99000000u
+    }
+    ui_fill_round_rect(r, x, y, w, h, 3.0, fill, 0.0)
+    ui_stroke_round_rect(r, x, y, w, h, 3.0, 1.0, border, 0.0)
+    draw_centered_text(r, x, y, w, h, label, small_px(), danger)
+}
+
+fn lens_draw_repos_row(r: ref ui_renderer, v: ref view, x: f64, pw: f64, ry: f64, row_h: f64, index: i32, open_path: str) {
+    let path = g_lens_repos_path[index]
+    let exists = g_lens_repos_exists[index]
+    let managed = g_lens_repos_managed[index]
+    let is_open = open_path != "" && path == open_path
+    let hot = !lens_repos_mobile() && raw_hit(v, x + 2.0, ry, pw - 4.0, row_h)
+    if hot || index == g_lens_repos_confirm_index {
+        ui_fill_rect(r, x + 1.0, ry, pw - 2.0, row_h, col_popup_hi(), 0.0)
+    }
+    ui_fill_rect(r, x + LENS_REPOS_PAD, ry + row_h - 1.0, pw - LENS_REPOS_PAD * 2.0, 1.0, col_editor_panel_hi(), 0.0)
+
+    let bh = lens_repos_row_btn_h()
+    let bw = lens_repos_btn_w()
+    let bx_btn = x + pw - LENS_REPOS_PAD - bw
+    let has_del = exists
+    let has_rem = !managed || !exists
+    if has_rem && has_del {
+        let total_h = bh * 2.0 + LENS_REPOS_ROW_BTN_GAP
+        let rem_y = ry + (row_h - total_h) * 0.5
+        let del_y = rem_y + bh + LENS_REPOS_ROW_BTN_GAP
+        lens_draw_button(r, v, bx_btn, rem_y, bw, bh, "Remove", false)
+        lens_draw_danger_button(r, v, bx_btn, del_y, bw, bh, lens_repos_delete_label(), false)
+    } else if has_del {
+        let del_y = ry + (row_h - bh) * 0.5
+        lens_draw_danger_button(r, v, bx_btn, del_y, bw, bh, lens_repos_delete_label(), false)
+    } else if has_rem {
+        let rem_y = ry + (row_h - bh) * 0.5
+        lens_draw_button(r, v, bx_btn, rem_y, bw, bh, "Remove", false)
+    }
+    let right = bx_btn - LENS_REPOS_GAP
+
+    let left = x + LENS_REPOS_PAD
+    let text_w = clamp(right - left - 4.0, 20.0, 10000.0)
+    let name = recent_name(path)
+    let name_color = col_text()
+    if !exists {
+        name_color = col_muted()
+    } else if hot || is_open {
+        name_color = col_accent()
+    }
+    let line_h = row_h * 0.5
+    let top_ty = ui_text_v_center_y(r, ry + 2.0, line_h, small_px(), FONT_MONO())
+    let sub_ty = ui_text_v_center_y(r, ry + line_h - 2.0, line_h, small_px(), FONT_MONO())
+    let nw = clamp(ui_text_width(r, name, small_px(), FONT_MONO()), 0.0, text_w)
+    draw_text_clipped(r, left, top_ty, nw, line_h, name, small_px(), name_color)
+    let bx = left + nw + 8.0
+    if is_open && bx < left + text_w {
+        let bw_tag = ui_text_width(r, "open", small_px(), FONT_MONO())
+        draw_text_clipped(r, bx, top_ty, left + text_w - bx, line_h, "open", small_px(), col_accent())
+        bx = bx + bw_tag + 8.0
+    }
+    if !exists && bx < left + text_w {
+        let mw = ui_text_width(r, "missing", small_px(), FONT_MONO())
+        draw_text_clipped(r, bx, top_ty, left + text_w - bx, line_h, "missing", small_px(), col_repos_danger())
+        bx = bx + mw + 8.0
+    } else if g_lens_repos_git[index] && bx < left + text_w {
+        draw_text_clipped(r, bx, top_ty, left + text_w - bx, line_h, "git", small_px(), col_muted())
+    }
+    draw_text_clipped(r, left, sub_ty, text_w, line_h, lens_repos_place_text(index), small_px(), col_muted())
+}
+
+fn lens_draw_repos(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
+    if g_lens_repos_open == false { return }
+    let pw = lens_repos_width(w)
+    let ph = lens_repos_height(h)
+    let x = lens_repos_x(w)
+    let y = lens_repos_y(h)
+    let header_h = lens_repos_header_h()
+    let list_y = lens_repos_list_y(h)
+    let list_h = lens_repos_list_h(h)
+    let row_h = lens_repos_row_h()
+    let footer_h = lens_repos_footer_h()
+    let confirm_h = lens_repos_confirm_h()
+    let error_h = lens_repos_error_h()
+    let footer_y = y + ph - footer_h
+    let confirm_y = footer_y - confirm_h
+    let error_y = confirm_y - error_h
+
+    ui_fill_round_rect(r, x, y, pw, ph, 4.0, col_popup_bg(), 0.0)
+    ui_stroke_round_rect(r, x, y, pw, ph, 4.0, 1.0, col_muted(), 0.0)
+
+    // Header bar
+    let title = "Repositories"
+    if g_lens_repos_count > 0 { title = "Repositories (" + itos(g_lens_repos_count) + ")" }
+    let title_ty = ui_text_v_center_y(r, y, header_h, small_px(), FONT_MONO())
+    draw_text_clipped(r, x + LENS_REPOS_PAD, title_ty, pw - header_h - LENS_REPOS_PAD * 2.0, header_h, title, small_px(), col_text())
+    let close_col = col_muted()
+    if raw_hit(v, x + pw - header_h, y, header_h, header_h) { close_col = col_accent() }
+    draw_centered_text(r, x + pw - header_h, y, header_h, header_h, "x", small_px(), close_col)
+    ui_fill_rect(r, x + 1.0, y + header_h - 1.0, pw - 2.0, 1.0, col_editor_panel_hi(), 0.0)
+
+    // Scrollable repository rows
+    let open_path = recent_normalize(g_workspace_root)
+    ui_push_clip(r, x + 1.0, list_y, pw - 2.0, list_h)
+    if g_lens_repos_count == 0 {
+        draw_centered_text(r, x, list_y, pw, list_h, "No repositories yet", small_px(), col_muted())
+    } else {
+        for i in 0 to g_lens_repos_count {
+            let ry = list_y + (i as f64) * row_h - g_lens_repos_scroll
+            if ry + row_h > list_y && ry < list_y + list_h {
+                lens_draw_repos_row(r, v, x, pw, ry, row_h, i, open_path)
+            }
+        }
+    }
+    ui_pop_clip(r)
+
+    let max_scroll = lens_repos_scroll_max(h)
+    if max_scroll > 0.0 {
+        let total = (g_lens_repos_count as f64) * row_h
+        let thumb_h = clamp(list_h * list_h / total, 20.0, list_h)
+        let frac = clamp(g_lens_repos_scroll / max_scroll, 0.0, 1.0)
+        ui_fill_rect(r, x + pw - 5.0, list_y + (list_h - thumb_h) * frac, 2.0, thumb_h, col_muted(), 0.0)
+    }
+
+    // Inline error line
+    if error_h > 0.0 {
+        let ety = ui_text_v_center_y(r, error_y, error_h, small_px(), FONT_MONO())
+        draw_text_clipped(r, x + LENS_REPOS_PAD, ety, pw - LENS_REPOS_PAD * 2.0, error_h, g_lens_repos_error, small_px(), col_repos_danger())
+    }
+
+    // In-dialog delete confirmation bar
+    if confirm_h > 0.0 && g_lens_repos_confirm_index >= 0 && g_lens_repos_confirm_index < g_lens_repos_count {
+        let cpath = g_lens_repos_path[g_lens_repos_confirm_index]
+        ui_fill_round_rect(r, x + 8.0, confirm_y + 4.0, pw - 16.0, confirm_h - 8.0, 3.0, col_popup_hi(), 0.0)
+        ui_stroke_round_rect(r, x + 8.0, confirm_y + 4.0, pw - 16.0, confirm_h - 8.0, 3.0, 1.0, col_repos_danger(), 0.0)
+        let title_top = confirm_y + 10.0
+        if lens_repos_mobile() { title_top = confirm_y + 6.0 }
+        let cty = ui_text_v_center_y(r, title_top, 22.0, small_px(), FONT_MONO())
+        draw_text_clipped(r, x + 14.0, cty, pw - 28.0, 22.0, lens_repos_confirm_title(cpath), small_px(), col_repos_danger())
+        if lens_repos_mobile() {
+            let pty = ui_text_v_center_y(r, confirm_y + 27.0, 18.0, small_px(), FONT_MONO())
+            draw_text_clipped(r, x + 14.0, pty, pw - 28.0, 18.0, lens_repos_place_text(g_lens_repos_confirm_index), small_px(), col_muted())
+        }
+        let bh = lens_repos_btn_h()
+        let bx_c = x + 14.0
+        let bw_c = pw - 28.0
+        let del_y = confirm_y + confirm_h - 10.0 - bh
+        let cancel_y = del_y - LENS_REPOS_GAP - bh
+        lens_draw_button(r, v, bx_c, cancel_y, bw_c, bh, "Cancel", false)
+        lens_draw_danger_button(r, v, bx_c, del_y, bw_c, bh, lens_repos_delete_label(), true)
+    }
+
+    // Footer bar
+    ui_fill_rect(r, x + 1.0, footer_y, pw - 2.0, 1.0, col_editor_panel_hi(), 0.0)
+    let mobile = lens_repos_mobile()
+    let fbh = lens_repos_btn_h()
+    let fbx = x + LENS_REPOS_PAD
+    let fbw = pw - LENS_REPOS_PAD * 2.0
+    let fby = footer_y + 8.0
+    lens_draw_button(r, v, fbx, fby, fbw, fbh, "Open Folder...", false)
+    fby = fby + fbh + LENS_REPOS_GAP
+    if mobile {
+        lens_draw_button(r, v, fbx, fby, fbw, fbh, "Clone...", false)
+        fby = fby + fbh + LENS_REPOS_GAP
+    }
+    lens_draw_button(r, v, fbx, fby, fbw, fbh, "Done", true)
+}

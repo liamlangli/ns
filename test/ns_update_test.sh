@@ -151,4 +151,48 @@ if "$ns" update "$update_tmp/not-a-project" > "$update_tmp/not-a-project.out" 2>
 fi
 grep -q 'no ns.mod found' "$update_tmp/not-a-project.out"
 
-printf '%s\n' 'PASS: ns update migrates project metadata, preserves custom content, and is idempotent.'
+if [ "$(uname -s)" = "Darwin" ]; then
+    mkdir -p "$update_tmp/dep-app/src"
+    printf '%s\n' \
+        'schema = "ns.mod/v2"' \
+        'name = "Dep App"' \
+        'version = "0.1.0"' \
+        'type = "app"' \
+        'source = "src"' \
+        'entry = "main.ns"' \
+        'target = "exec"' > "$update_tmp/dep-app/ns.mod"
+    printf '%s\n' \
+        'use std' \
+        'fn main() {' \
+        '    print("dep app\n")' \
+        '}' > "$update_tmp/dep-app/src/main.ns"
+    "$ns" project "$update_tmp/dep-app" > /dev/null
+    managed="$update_tmp/dep-app/bin/dep-app.nsproject"
+    test -f "$managed/Runtime/include/ns_type.h"
+    test -f "$managed/Resources/std.ns"
+    test -f "$managed/Generated/LinkedProject.ns"
+
+    # Seed AGENTS.md and .gitignore so the update below only touches deps.
+    "$ns" update "$update_tmp/dep-app" > /dev/null
+    "$ns" update "$update_tmp/dep-app" > "$update_tmp/dep-clean.out"
+    grep -q 'already up to date' "$update_tmp/dep-clean.out"
+
+    # Corrupt a managed dependency, customize NS.Local.xcconfig, and add a
+    # cached dependency marker under Dependencies/Git.
+    orig_std="$root/lib/std.ns"
+    printf '%s\n' '// stale managed std' > "$managed/Resources/std.ns"
+    printf '%s\n' '// local user override' > "$managed/Config/NS.Local.xcconfig"
+    mkdir -p "$managed/Dependencies/Git"
+    printf '%s\n' 'cached' > "$managed/Dependencies/Git/keep.txt"
+
+    "$ns" update "$update_tmp/dep-app" > "$update_tmp/dep-refresh.out"
+    grep -q 'refreshed .* ns dependency' "$update_tmp/dep-refresh.out"
+    cmp "$orig_std" "$managed/Resources/std.ns"
+    test "$(cat "$managed/Config/NS.Local.xcconfig")" = '// local user override'
+    test "$(cat "$managed/Dependencies/Git/keep.txt")" = 'cached'
+
+    "$ns" update "$update_tmp/dep-app" > "$update_tmp/dep-idempotent.out"
+    grep -q 'already up to date' "$update_tmp/dep-idempotent.out"
+fi
+
+printf '%s\n' 'PASS: ns update migrates project metadata, refreshes generated ns dependencies, preserves custom content, and is idempotent.'
