@@ -20,14 +20,19 @@ format = "bc3"
 max_size = 0
 ```
 
-Platforms: `ios`, `macos`, `windows`, `linux`, `android`, `visionos`.
-Formats: `astc_4x4`, `astc_6x6`, `bc1`, `bc3`. ASTC platforms are Apple and
-Android; BC formats are intended for desktop GPUs. macOS ASTC requires Apple
-silicon; use BC3 for Intel Mac targets. These rules do not add new native
-packaging or GPU backends to platforms the toolchain does not support yet.
+Platforms: `ios`, `macos`, `windows`, `linux`, `android`, `visionos`, `wasm`,
+`wasm_mobile`.
+Formats: `astc_4x4`, `astc_6x6`, `bc1`, `bc3`. ASTC platforms are Apple,
+Android, and `wasm_mobile`; BC formats are intended for desktop GPUs and `wasm`.
+For `wasm` and `wasm_mobile`, `whole_blocks` is enabled automatically so
+cooked dimensions round down to whole block multiples as required by WebGPU
+mip 0. macOS ASTC requires Apple silicon; use BC3 for Intel Mac targets. These
+rules do not add new native packaging or GPU backends to platforms the toolchain
+does not support yet.
 
 `max_size` limits the longest edge while preserving aspect ratio. Zero means
-unlimited; omitted means 512 for iOS, Android and visionOS, unlimited elsewhere.
+unlimited; omitted means 512 for `ios`, `android`, `visionos`, and
+`wasm_mobile`, unlimited elsewhere.
 Optional `include` and `exclude` are arrays of case-sensitive project-relative
 globs; `*` also matches `/`. All PNG/JPEG/WebP/TGA/BMP files in the manifest's
 `assets` are selected by default. `exclude` wins. Optional `quality` is an
@@ -63,7 +68,8 @@ itself.
 
 The app ships neither the cooker nor the encoder. The language-only `ns`
 executable does not link image or GPU libraries. Encoded results are cached
-under the project's `bin/.ns-cook/`, keyed by source contents, settings,
+under the project's `bin/.ns-cook/` for `ns_cook` (or `bin/.ns-tex/` for
+`ns_tex`), keyed by source contents, settings,
 cooker and encoder identity. Missing dependencies or failed encoding fail the
 build. Source assets are never modified.
 

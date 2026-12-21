@@ -95,8 +95,9 @@ the canvas focus outline and context menu; pointer drags retain capture until
 release, including when the pointer moves outside the canvas. Pass that view to
 the normal typed `gpu_request_device(v: ref view)` API; it reports whether the
 automatically requested adapter/device is available. GPU calls return failure
-values or safely do nothing when it is not. Device loss triggers a new
-adapter/device request. The Wasm module exports `memory`, `__ns_alloc`,
+values or safely do nothing when it is not. In a browser, device loss calls
+`location.reload()` (falling back to requesting a new adapter/device when
+`location.reload` is unavailable). The Wasm module exports `memory`, `__ns_alloc`,
 `__ns_init`, `main`, and optional `frame`. Shader functions named `vs_*`,
 `fs_*`, `ps_*`, or `cs_*` are transpiled to WGSL during the build and stored
 with vertex reflection in the `ns.shaders` custom section.
@@ -124,17 +125,28 @@ deployed static bundles do not reconnect to a nonexistent endpoint.
 
 The browser ABI supports typed scalar and enum computation, mutable globals,
 functions/control flow, UTF-8 strings including runtime concatenation and
-lexicographic comparison, checked arrays, plain structs,
-portable `std` imports, `simd`, WGSL shader metadata, browser `gpu`,
-canvas-backed `view`, and the `ui` module. Arrays use a wasm32 descriptor
-containing data, length, and capacity; plain structs use compiler-resolved
-field offsets in linear memory. Unsupported dynamic or host-only operations
-produce source-located build diagnostics; in particular arbitrary `any`,
-unions, task/async, closures, dicts/sets, and the `io`, `net`, `http`,
-`audio`, `compress`, and `storage` modules are not browser
-features, and `os` is limited to the documented portable subset. The browser
-event loop remains owned by the generated shell, so `view_run` is nonblocking
-and the exported `frame` function is the frame callback.
+lexicographic comparison, checked arrays, plain structs, `ref` (lowered to
+`i32`), portable `std`, `simd`, `nn`, `trace`, `shader` (WGSL metadata),
+browser `gpu`, canvas-backed `view` (including WebXR `view_immersive_*` and
+`view_hand*`), `ui`, and browser subsets of `os` (portable subset), `io`
+(preloaded images and GLB), `audio` (Web Audio), `compress` (gzip/zlib),
+`storage` (`localStorage` KV and in-memory blob cache), and `net` (see
+`lib/wasm/README.md`). Arrays use a wasm32 descriptor containing data, length,
+and capacity; plain structs use compiler-resolved field offsets in linear
+memory. Unsupported dynamic or host-only operations produce source-located
+build diagnostics; in particular arbitrary `any`, unions, task/async, closures,
+dicts/sets, and the `http`, `sono`, `camera`, `desktop`, `secure`, `term`,
+`archive`, and `json` modules are not browser features. The browser event loop
+remains owned by the generated shell, so `view_run` is nonblocking and the
+exported `frame` function is the frame callback.
+
+## WebXR
+
+When a module imports `view_immersive_*` or `view_hand*`, `ns build` includes
+`lib/wasm/xr.js` in `ns-wasm.js`. It manages `immersive-vr` WebXR sessions
+using `XRGPUBinding` with an `XRWebGLLayer` fallback, runs the stereo eye loop,
+exposes spatial ray pointers, and tracks `XRHand` joints when available (see
+[hands.md](hands.md)).
 
 Every struct is laid out the same compact wasm32 way, including the structs a
 lib module such as `view` or `ui` declares: fields sit in declaration order,

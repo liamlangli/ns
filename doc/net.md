@@ -6,10 +6,11 @@ The standard library ships two modules for network programming:
 - **`http`** — minimal HTTP/1.1 helpers built on `net`, including a complete
   static file server.
 
-Both are implemented in C (`lib/src/net.c`, `lib/src/http.c`) and compiled
-position-independent directly into the `ns` binary, resolved at runtime through
-the static symbol table in `src/ns_vm_lib.c` (no shared object to load). The ns
-bindings live in `lib/net.ns` and `lib/http.ns`.
+Both are implemented in C (`lib/src/net.c`, `lib/src/http.c`, plus
+`lib/src/http.apple.m` on macOS for async `NSURLSession` fetches) and built as
+shared libraries (`net.dylib`/`.so`/`.dll`, `http.dylib`/`.so`/`.dll`) and
+static archives (`libnet.a`, `libhttp.a`), resolved at runtime through FFI.
+The ns bindings live in `lib/net.ns` and `lib/http.ns`.
 
 ## FFI shape
 
@@ -19,16 +20,18 @@ subset that marshals reliably from inside an ns function body:
 - scalar `i32` arguments and return values, and
 - `str` and `[u8]` arguments for text and binary payloads.
 
-It never returns a `str` or a `ref struct`. Received bytes are staged in a
-shared file-scope buffer and read back one byte at a time with `net_buf_byte()`,
-or copied out in bulk into a `[u8]` with `net_buf_read()` when a payload is
-large; payloads are sent with an explicit length (pass `s.len`) so binary data
-is handled correctly, and `net_send_bytes()` sends a `[u8]` for protocol frames
-that contain NUL bytes. The model is blocking and single-threaded: a server
-calls `net_tcp_listen()` once and then loops over `net_tcp_accept()`. A program
-with its own frame loop instead sets `net_set_nonblocking()` and polls with
-`net_recv_try()`, which separates "nothing ready" from a closed peer; the live
-profiler viewer (`nscode/ns_profiler/src/live.ns`) is built that way.
+It never returns a `ref struct` (`http_fetch_body` is the one call that returns
+a `str`). Received bytes are staged in a thread-local (`ns_thread_local`)
+receive buffer and read back one byte at a time with `net_buf_byte()`, or
+copied out in bulk into a `[u8]` with `net_buf_read()` when a payload is large;
+payloads are sent with an explicit length (pass `s.len`) so binary data is
+handled correctly, and `net_send_bytes()` sends a `[u8]` for protocol frames
+that contain NUL bytes. Blocking `net_*` socket calls yield the VM lock while
+waiting so servers and clients can run concurrently in worker tasks (`use task`).
+A server calls `net_tcp_listen()` once and then loops over `net_tcp_accept()`.
+A program with its own frame loop instead sets `net_set_nonblocking()` and polls
+with `net_recv_try()`, which separates "nothing ready" from a closed peer; the
+live profiler viewer (`nscode/ns_profiler/src/live.ns`) is built that way.
 
 ## Static file server
 
@@ -159,24 +162,26 @@ encoding embedded NUL bytes as text.
 | Function | Description |
 | --- | --- |
 | `net_tcp_listen(port) i32` | Bind+listen on all interfaces; listening fd or -1. |
+| `net_tcp_listen_local(port) i32` | Bind+listen on the loopback interface only; listening fd or -1. |
 | `net_tcp_accept(server_fd) i32` | Block for a client; client fd or -1. |
+| `net_set_nonblocking(fd, enabled) i32` | Enable or disable nonblocking I/O on a socket; 0 or -1. |
 | `net_tcp_connect(host, port) i32` | Connect; socket fd or -1. |
 | `net_udp_bind(port) i32` | UDP socket bound for receiving; fd or -1. |
 | `net_udp_bind_reuse(port) i32` | UDP bind with `SO_REUSEADDR`, for shared discovery ports. |
 | `net_udp_socket() i32` | Unbound UDP socket for sending; fd or -1. |
 | `net_udp_set_broadcast(fd, enabled) i32` | Toggle IPv4 broadcast sends; 0 or -1. |
-| `net_recv(fd) i32` | TCP read into shared buffer; byte count (0=closed) or -1. |
+| `net_recv(fd) i32` | TCP read into thread-local receive buffer; byte count (0=closed) or -1. |
 | `net_recv_try(fd) i32` | Nonblocking read; bytes, 0 = nothing ready, -1 = closed, -2 = error. |
 | `net_udp_recv(fd) i32` | Receive one datagram (remembers sender); count or -1. |
-| `net_buf_len() i32` | Bytes in the shared receive buffer. |
+| `net_buf_len() i32` | Bytes in the thread-local receive buffer. |
 | `net_buf_byte(i) i32` | Byte `i` (0..255), or -1 out of range. |
-| `net_buf_read(data, offset, max) i32` | Bulk copy of the buffer into a `[u8]`; bytes copied. |
+| `net_buf_read(data, offset, max) i32` | Bulk copy of the thread-local receive buffer into a `[u8]`; bytes copied. |
 | `net_udp_sender_address_byte(index) i32` | Octet 0..3 of the last UDP sender's IPv4 address. |
 | `net_udp_sender_port() i32` | Port of the last UDP sender. |
 | `net_send(fd, data, len) i32` | Send `len` bytes; pass `s.len`. Bytes sent or -1. |
 | `net_send_str(fd, s) i32` | Send NUL-terminated text; bytes sent or -1. |
 | `net_send_bytes(fd, data, len) i32` | Send raw `[u8]` bytes; use for payloads with NULs. |
-| `net_send_buf(fd, len) i32` | Forward the first `len` bytes of the shared buffer. |
+| `net_send_buf(fd, len) i32` | Forward the first `len` bytes of the thread-local receive buffer. |
 | `net_udp_reply(fd, data, len) i32` | Reply to the last datagram's sender. |
 | `net_udp_reply_bytes(fd, data, len) i32` | Binary `[u8]` reply to the last datagram's sender. |
 | `net_udp_send(fd, host, port, data, len) i32` | Send a datagram to host:port. |
@@ -193,11 +198,18 @@ encoding embedded NUL bytes as text.
 | `http_method() i32` | Method code of the last parsed request. |
 | `http_path_len() i32` | Length of the decoded request path. |
 | `http_path_byte(i) i32` | Byte `i` of the decoded path, or -1. |
+| `http_websocket_is_upgrade() bool` | True if the last parsed request is a WebSocket upgrade. |
+| `http_websocket_accept(fd) i32` | Complete the RFC 6455 handshake on `fd`; 0 or -1. |
+| `http_websocket_send_text(fd, text, len) i32` | Send a text WebSocket frame on `fd`; bytes sent or -1. |
 | `http_send_response(fd, status, content_type, body, body_len) i32` | Full response; 0 or -1. |
 | `http_send_file(fd, path) i32` | 200 with file body + inferred type; body bytes or -1. |
 | `http_send_status(fd, status) i32` | Status-only response with a small HTML body. |
 | `http_serve_static(port, root) i32` | Complete blocking static file server. |
 | `http_get(host, port, path) i32` | Connect + send GET; fd to read with `net_recv`, or -1. |
+| `http_fetch_start(method, url, headers, body, timeout_ms) i32` | Start an async HTTP/HTTPS request (`headers` newline-separated); returns handle or -1. |
+| `http_fetch_status(handle) i32` | 0 pending, >0 HTTP status code, -1 error/timeout, -2 invalid handle. |
+| `http_fetch_body(handle) str` | Response body of a completed async fetch. |
+| `http_fetch_release(handle)` | Release an async fetch handle. |
 
 Method codes: `HTTP_GET=0`, `HTTP_HEAD=1`, `HTTP_POST=2`, `HTTP_PUT=3`,
 `HTTP_DELETE=4`, `HTTP_OTHER=5`.

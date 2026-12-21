@@ -30,8 +30,11 @@ insertion:
    invariant for the new capacity.
 
 By induction, every literal and present source location gets the ID of its
-first occurrence in the instruction scan. Both emitters pass those same
-ordered arrays to the constructor writer. The writer emits an explicit
+first occurrence in the instruction scan. The Mach-O (`src/ns_macho.c`) and
+ELF (`src/ns_elf.c`) emitters pass those same ordered arrays to the C
+constructor writer; the Windows COFF emitter (`src/ns_coff.c`) embeds them
+directly in `.rdata`/`.data` with a `.CRT$XCU` initializer calling
+`ns_rt_set_strtab`. The writer emits an explicit
 length and three-digit octal escapes for nonprintable and non-ASCII bytes
 that lack a named escape. A following digit cannot extend such an escape.
 Escaped question marks also prevent C17 trigraph substitution, which occurs

@@ -6,6 +6,7 @@ interpreter (doc/cpu.md) consume this IR.
 
 ## Public API
 
+- `ns_str ns_ssa_op_to_string(ns_ssa_op op)`
 - `ns_return_ptr ns_ssa_build(ns_ast_ctx *ctx)`
 - `ns_return_ptr ns_ssa_build_with_runtime_paths(...)`
 - `ns_return_ptr ns_ssa_build_with_runtime_paths_options(..., wasm_target)`
@@ -13,19 +14,27 @@ interpreter (doc/cpu.md) consume this IR.
 - `void ns_ssa_module_free(ns_ssa_module *m)`
 - `i32 ns_ssa_phi_incoming(ns_ssa_inst *phi, i32 pred)`
 - `void ns_ssa_phi_set_incoming(ns_ssa_inst *phi, i32 pred, i32 value)`
+- `i32 *ns_ssa_last_uses(ns_ssa_fn *fn, i32 nvalues)`
+- `ns_code_loc ns_ssa_inst_loc(ns_ssa_module *m, ns_ssa_inst *inst)`
+- `ns_str ns_ssa_assert_loc(ns_ssa_module *m, ns_ssa_inst *inst)`
+- `void ns_ssa_native_strtab(ns_ssa_module *m, char ***strings, i32 **lengths, i32 *count)`
+- `ns_return_bool ns_ssa_write_native_strtab(ns_str path, char **strings, const i32 *lens, i32 n)`
 
 Defined in `include/ns_ssa.h` and `src/ns_ssa.c`.
 
 ## Pipeline (native)
 
 ```
-Darwin: AST → SSA → AArch64 bytes → Mach-O object → clang + ns_native_rt.c + strtab → executable
-Linux:  AST → SSA → AMD64 bytes   → ELF object    → cc    + ns_native_rt.c + strtab → executable
+Darwin:  AST → SSA → AArch64 bytes → Mach-O object → clang + ns_native_rt.c + strtab → executable
+Linux:   AST → SSA → AMD64 bytes   → ELF object    → cc    + ns_native_rt.c + strtab → executable
+Windows: AST → SSA → AMD64 bytes   → COFF object (src/ns_coff.c) → built-in PE linker (src/ns_pe_link.c) → executable
 ```
 
-Both hosts end in the system toolchain, which links the emitted object against
-the native runtime, the generated string table, and one shared library per
-imported feature module. Only the object format and the instruction encoder
+Darwin and Linux finish in the system toolchain, which links the emitted object
+against the native runtime, the generated string table, and one shared library
+per imported feature module. Windows links in-process against `ns_native_rt.o`,
+`lib/win64/ns_win_crt.lib`, and `lib/win64/imports.txt` with no external
+compiler or linker required. Only the object format and instruction encoder
 differ; every lowering decision above them is shared.
 
 `ns build` / `ns build --exe` is this path. `ns run` is the interpreter and is
@@ -44,7 +53,10 @@ layout.
 
 - `ns_ssa_module`: functions, imports, globals, shaders, owned strings.
 - `ns_ssa_fn`: `blocks`, flat `insts`, params, return type.
-- `ns_ssa_inst`: opcode, `dst`/`a`/`b`/`c`, branch targets, type, name, module.
+- `ns_ssa_inst`: opcode, `dst`/`a`/`b`/`c`, branch targets, `debug_location`
+  (string-table ID for debug builds), type, name, module.
+- Scope reclamation opcodes: `NS_SSA_OP_SCOPE_ENTER`, `NS_SSA_OP_SCOPE_LEAVE`,
+  and `NS_SSA_OP_PIN`.
 - Phi nodes may carry `phi_edges` (pred, value) for more than two predecessors.
   `a`/`b`/`target0`/`target1` stay in sync for the first two edges (Wasm).
 
@@ -164,5 +176,6 @@ through the slot the callee address was parked in.
 
 `v.on_frame({ ... })` stores an `ns_rt_callback` trampoline into the native
 function-pointer slot. Field access on a `ref` struct uses the VM's C layout
-(`field.o` / `field.s`), not the Wasm32 heap layout. Wasm continues to reject
-`ref` / `union` / `async` / `task`.
+(`field.o` / `field.s`), not the Wasm32 heap layout. Wasm lowers `ref` to `i32`
+and continues to reject `any` / `dict` / `set` / `task` / `block` / `fn` /
+`union`.

@@ -1,7 +1,11 @@
 # Audio module
 
 `audio` loads local music and sound effects and plays them through Apple's
-AVFAudio framework. The first backend supports macOS, iOS, and visionOS.
+AVFAudio framework (`lib/src/audio.apple.m`) on macOS, iOS, and visionOS. On
+the Wasm target, `lib/wasm/audio.js` provides a Web Audio backend (where
+`audio_position` and `audio_seek` return `0` and `audio_pause` suspends the
+`AudioContext`). On Linux and Windows, `lib/src/audio.stub.c` provides a silent
+fallback stub.
 
 ```ns
 use audio
@@ -53,3 +57,29 @@ and starts the player on a background queue, so `-[AVAudioPlayer play]` never
 activates the session on the main thread. On macOS it is a lightweight no-op. All other calls initialize
 their native storage lazily, but explicit initialization is recommended so
 session errors can be handled at startup.
+
+## API Reference
+
+Constants: `AUDIO_MUSIC = 1`, `AUDIO_SFX = 2`.
+
+| Function | Description |
+| --- | --- |
+| `audio_init() bool` | Initialize platform audio services. |
+| `audio_shutdown()` | Release audio resources. |
+| `audio_load(path, kind) i32` | Load an asset with `AUDIO_MUSIC` or `AUDIO_SFX`; returns handle or 0. |
+| `audio_load_music(path) i32` | Load a music asset. |
+| `audio_load_sfx(path) i32` | Load an SFX asset. |
+| `audio_unload(handle)` | Unload an asset handle. |
+| `audio_play(handle, looping) bool` | Start playback (SFX voices may overlap; music restarts). |
+| `audio_pause(handle)` | Pause playback. |
+| `audio_resume(handle) bool` | Resume paused playback. |
+| `audio_stop(handle)` | Stop playback for one handle. |
+| `audio_stop_all()` | Stop all active playback. |
+| `audio_set_volume(handle, volume)` | Set per-asset volume (`0.0`..`1.0`). |
+| `audio_set_master_volume(volume)` | Set master volume (`0.0`..`1.0`). |
+| `audio_is_playing(handle) bool` | True while the handle has active playback. |
+| `audio_duration(handle) f64` | Asset duration in seconds. |
+| `audio_position(handle) f64` | Current playback position in seconds. |
+| `audio_seek(handle, seconds) bool` | Seek music playback to `seconds`. |
+| `audio_last_error() str` | Last load, session, handle, or playback error message. |
+| `audio_speak(text, lang, rate)` | Speak UTF-8 text (`AVSpeechSynthesizer` on Apple platforms). |

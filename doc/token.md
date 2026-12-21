@@ -1,15 +1,17 @@
+- any
 - as
+- assert
 - async
 - await
+- bool
 - break
-- const
 - continue
-- default
 - do
 - else
 - enum
 - f32
 - f64
+- false
 - fn
 - for
 - fp4
@@ -19,19 +21,26 @@
 - i8
 - if
 - in
-- use
-- kernel
 - let
+- lit
+- loop
+- match
+- mod
 - nil
+- ops
 - ref
+- return
 - str
 - struct
+- to
+- true
 - type
 - u16
 - u32
 - u64
 - u8
-- loop
+- use
+- void
 
 ## utf8 source and strings
 

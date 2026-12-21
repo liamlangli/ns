@@ -37,8 +37,13 @@ directory of the server.
 ## Make a patch
 
 ```sh
-ns patch [path | target] [--release | --label <text>]
+ns patch [path | target] [--release | --label <text>] [--cook-platform <platform>]
 ```
+
+When `ns.mod` defines `[cook.*]` texture rules, pass `--cook-platform`
+(e.g. `ios`, `macos`, `windows`, `linux`, `android`, `visionos`) so assets are
+cooked to `.nstex` in a staging snapshot before bundling (see
+[texture_cook.md](texture_cook.md)).
 
 `ns patch` links the target exactly as the host runs it - the linked source for
 `eval`, the ns_cpu image for `emu` - collects every file the manifest's

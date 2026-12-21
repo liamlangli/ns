@@ -122,5 +122,4 @@ On the initial Apple M4 Max (14 CPU / 32 GPU cores, 36 GB) measurements, GPU
 last-use reduction itself is fast, but packing and submission cost more than
 the CPU analysis. Cold service setup adds roughly 40–50 ms per process. The
 GPU path therefore remains opt-in; these measurements do not justify enabling
-it automatically. See [the benchmark report](compiler_gpu_benchmark.md) for
-measured totals.
+it automatically.

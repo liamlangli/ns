@@ -90,7 +90,8 @@ zlib is portable C and is compiled straight into the compress feature library
 by `lib/Makefile`. Run `make zlib` or `make compress_deps` to download the
 pinned sources explicitly; the normal
 `make`, `make std`, and install flows also download them when absent. They
-produce and install `compress.dylib` on macOS or `compress.so` on Linux/Windows,
+produce and install `compress.dylib` on macOS, `compress.so` on Linux, or
+`compress.dll` on Windows,
 and need only the C runtime.
 
 Generated Apple IDE apps compile the adapter directly into their macOS, iOS,

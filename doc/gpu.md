@@ -82,11 +82,11 @@ raw pointers is a real obstacle. ns is better positioned: the `shader`
 module transpiles ns functions into MSL/HLSL/GLSL/WGSL, so **`gpu_addr` and
 `gpu_texture` are language-level types whose lowering is per-backend**:
 
-| Concept | Metal | DX12 (SM 6.6) | Vulkan (future) | WebGPU |
+| Concept | Metal | DX12 (SM 5.1) | Vulkan (Linux) | WebGPU |
 | --- | --- | --- | --- | --- |
-| `gpu_addr` deref | device pointer (`gpuAddress`, argument buffer) | pooled `ByteAddressBuffer` via `ResourceDescriptorHeap[pool]` + offset | `VK_KHR_buffer_device_address` pointer | pooled storage buffer in a bind group + offset |
-| `gpu_texture` index | texture in argument-buffer heap | `ResourceDescriptorHeap[index]` | descriptor-indexed heap | per-draw bind group patched from indices the root struct actually uses |
-| root pointer | `setVertexBytes`/argument buffer address | root constants carrying address | push constants carrying address | small uniform buffer |
+| `gpu_addr` deref | device pointer (`gpuAddress`, argument buffer) | fixed-root `RWByteAddressBuffer` (`u3..u18`) + offset | `VK_KHR_buffer_device_address` / storage buffer + offset | pooled storage buffer in a bind group + offset |
+| `gpu_texture` index | texture in argument-buffer heap | fixed table `t0..t18`, `u1`, `u15` | descriptor-indexed heap | per-draw bind group patched from indices the root struct actually uses |
+| root pointer | `setVertexBytes`/argument buffer address | root CBV (`b0`/`b2`) | push constants carrying address | small uniform buffer |
 
 On backends without hardware pointers, `gpu_malloc` allocates from large
 pooled buffers and returns a *virtual* address: `pool_index << 40 | offset`.
@@ -103,6 +103,7 @@ enum gpu_caps_flags {
     GPU_CAP_INDIRECT_DRAW     = 1 << 2,
     GPU_CAP_ASYNC_COMPUTE     = 1 << 3, // split barriers are real
     GPU_CAP_READBACK          = 1 << 4,
+    GPU_CAP_NATIVE_F16        = 1 << 5,
 };
 u32 gpu_caps(void);
 ```
@@ -117,9 +118,13 @@ fixed at 8.
 
 ```c
 ns_bool gpu_request_device(view *v);
+ns_bool gpu_request_default_device(void);
 void    gpu_destroy_device(void);
+void    gpu_wait_idle(void);
 u32     gpu_caps(void);
 u32     gpu_storage_slot_count(void); // 0 without a device
+void    gpu_set_hud(ns_bool enabled);
+const char *gpu_shader_target(void); // "msl" | "hlsl" | "glsl" | "wgsl"
 
 void gpu_commit(void);        // submit + present, recycles the frame ring
 ```
@@ -310,13 +315,12 @@ state as `gpu_state_stencil(state, COMPARE_ALWAYS, STENCIL_OP_KEEP)`. Masks
 are full (`0xff`) for reading and writing, and front and back faces share
 one test.
 
-The stencil buffer belongs to the screen pass. Metal, Vulkan and WebGPU each
-keep a depth-stencil target the size of the drawable (8-bit stencil), whose
-stencil is cleared to 0 by the frame's first screen pass and loaded by every
-later screen pass of the frame. `gpu_pass_begin` targets have no stencil
-plane yet, nor do the visionOS immersive eye targets, and the DirectX 12
-backend does not draw yet; there a stencil state draws exactly like its
-stencil-off base. On Metal the test lives in the depth-stencil state rather
+The stencil buffer belongs to the screen pass. Metal, Vulkan, DX12
+(`DXGI_FORMAT_D24_UNORM_S8_UINT`), and WebGPU each keep a depth-stencil target
+the size of the drawable (8-bit stencil), whose stencil is cleared to 0 by the
+frame's first screen pass and loaded by every later screen pass of the frame.
+`gpu_pass_begin` targets and visionOS immersive eye targets do not have a
+stencil plane yet. On Metal the test lives in the depth-stencil state rather
 than the pipeline, so switching between stencil variants of one state never
 compiles a pipeline.
 
@@ -596,7 +600,7 @@ Hand-written HLSL compute shaders share the DX12 root signature:
   `ns_shadow_map`), `t1` (`ns_texture_map`), `t2` (`ns_mask_map`), `t3..t18`
   (`ns_texture_table[16]`), `u1` (`RWTexture2D` `ns_write_texture`), and `u15`
   (`RWTexture2D` `ns_secondary_write_texture`).
-- **Storage buffers (`u3..u18`):** `gpu_set_storage(slot, ...)` for `slot`
+- **Storage buffers (`u3..u18`):** `gpu_set_storage_at(slot, ...)` for `slot`
   0..15 binds as a raw byte-addressed UAV (`RWByteAddressBuffer`) at
   `register(u3)`..`register(u18)`. Read/write 32-bit words at byte offsets
   (`index * 4u`) via `.Load(byte_offset)`, `.Store(byte_offset, bits)`, and
@@ -698,48 +702,25 @@ void gpu_wait_before(gpu_addr addr, u64 value);
 
 ## Shader ABI
 
-A v2 graphics shader is a pair of ns fns whose first parameter is a `ref`
-to the root struct; builtins arrive as dedicated parameters. Vertex fetch is
-ordinary code:
+Shaders are ordinary Nano Script functions transpiled at runtime (or build time
+for Wasm) by the `shader` module (`lib/shader.ns`). Entry points follow stage
+naming (`vs_*`, `fs_*`, `ps_*`, `cs_*`) or explicit stage selection via
+`shader_transpile_stage(f, target, stage)`:
 
-```ns
-use simd
-use gpu
-
-struct sprite_vertex { pos: float2, uv: float2, col: float4 }
-
-struct sprite_args {
-    vertices: gpu_addr,      // -> [sprite_vertex]
-    view_size: float2,
-    atlas: gpu_texture,
-    atlas_smp: gpu_sampler,
-}
-
-fn vs_sprite(args: ref sprite_args, vid: vertex_id) sprite_varying {
-    let v = gpu_load[sprite_vertex](args.vertices, vid)
-    let ndc = float2(v.pos.x / args.view_size.x * 2.0 - 1.0,
-                     1.0 - v.pos.y / args.view_size.y * 2.0)
-    return sprite_varying(float4(ndc, 0.0, 1.0), v.uv, v.col)
-}
-
-fn fs_sprite(args: ref sprite_args, in: sprite_varying) float4 {
-    return in.col * sample(args.atlas, args.atlas_smp, in.uv)
-}
-```
-
-Transpiler work this needs (`shader` module):
-
-- `gpu_addr` as a typed device-address in shader code, with
-  `gpu_load[T](addr, index)` / `gpu_store[T](addr, index, value)` intrinsics.
-  Lowered to pointer deref (MSL/GLSL), `ByteAddressBuffer.Load` on a
-  heap-indexed pool (HLSL), or a pooled storage-buffer access (WGSL).
-- `gpu_texture`/`gpu_sampler` as heap indices; `sample(tex, smp, uv)`
-  lowered per backend. On WebGPU the transpiler records which root-struct
-  fields are texture indices so the runtime can patch a bind group per draw.
-- Builtins: `vertex_id`, `instance_id`, `thread_id` (compute).
-- Root struct reflection emitted once per shader (field offsets + which
-  fields are addresses/textures) — used only by portable-tier backends, never
-  by user code.
+- **Targets:** `"msl"` (Metal), `"glsl"` (Vulkan GLSL 450), `"hlsl"` (DirectX 12
+  SM 5.1), and `"wgsl"` (WebGPU). `shader_transpile_wgsl(source, target)` also
+  transpiles hand-written WGSL compute shaders to the active backend ABI.
+- **Builtins & resources:** shaders access stage inputs and bound resources
+  through `lib/shader.ns` intrinsics — `shader_vertex_id()`,
+  `shader_instance_id()`, `shader_root_f32()` (and typed root readers),
+  `shader_buffer_*` for storage buffers, and `shader_sample_texture*` for
+  sampled textures.
+- **Root data:** pass CPU-packed bytes to the active draw/dispatch with
+  `gpu_set_root_data(data: [any], size: u64)` or bind a GPU buffer directly with
+  `gpu_set_root(addr)`.
+- **Additional helpers:** `gpu_pass_begin_layer` targets a specific slice/layer
+  of an array/cube texture, `gpu_texture_load_cooked` uploads cooked `.nstex`
+  compressed textures directly, and `gpu_pixel_format_*` computes layout sizes.
 
 ## ns surface (`lib/gpu.ns`)
 
@@ -794,16 +775,16 @@ fn gpu_shader_graphics(vs: any, fs: any) gpu_shader
 fn gpu_shader_compute(f: any) gpu_shader
 ```
 
-A migrated frame:
+Example frame:
 
 ```ns
 // Per-frame uniforms go through the ring; CPU-written vertex data is framed.
 let vertices = gpu_frame_write(sprite_bytes, sprite_bytes.len as u64)
-let args = sprite_args(vertices, view_size(), g_atlas, g_linear)
+// Pack root_bytes ([u8]) with vertices, view_size, g_atlas, g_linear.
 gpu_screen_pass_begin("sprites", 0.1, 0.1, 0.1, 1.0)
 gpu_set_shader(g_shader)
 gpu_set_state(g_alpha_blend)
-gpu_set_root_data(ref args, 24)
+gpu_set_root_data(root_bytes, root_bytes.len as u64)
 gpu_draw_indexed(g_indices, GPU_INDEX_UINT32, index_count, 1, 0)
 gpu_pass_end()
 gpu_commit()
@@ -813,7 +794,7 @@ And a compute-fed indirect draw:
 
 ```ns
 gpu_set_shader(g_cull_compute)
-gpu_set_root_data(ref cull_args, 32)
+gpu_set_root_data(cull_args_bytes, cull_args_bytes.len as u64)
 gpu_dispatch("instance cull", instance_count, 1, 1)  // writes draw args + count
 
 gpu_screen_pass_begin("scene", 0.0, 0.0, 0.0, 1.0)
@@ -833,51 +814,31 @@ gpu_pass_end()
   (shader, state, pass formats), and Metal's tracked resources provide the
   default ordering model. Windowed devices present with display sync and three
   swap drawables by default, with up to three command buffers in flight.
-- **DX12.** Pool allocations in large committed buffers;
-  `GetGPUVirtualAddress` exists, but HLSL lacks raw pointers, so addresses
-  stay pooled (`pool << 40 | offset`) and derefs compile to
-  `ResourceDescriptorHeap[pool].Load(offset)` under SM 6.6. Root signature:
-  one 64-bit root constant (the root address) + the shared descriptor heap.
-  Barriers: enhanced barriers with a global scope between passes; split
-  barriers via fence signals on the compute queue. The flip-discard swap chain
-  presents at the display interval with three back buffers; per-buffer fences
-  only stall when the CPU catches the buffer still owned by the GPU.
-- **WebGPU (`target = "wasm"`).** Portable browser tier:
-  pooled buffers in bind group 0, root struct in a uniform slot, textures
-  patched into bind group 1 per draw using the transpiler's root reflection.
-  No indirect-count draws; `gpu_draw_indirect` loops on the CPU or degrades
-  to `draw_count` fixed submissions. Caps report no raw pointers, no async
+- **DX12 (`lib/src/gpu.dx12.c`).** Compiles HLSL shaders with `D3DCompile`
+  using Shader Model 5.1 profiles (`vs_5_1`, `ps_5_1`, `cs_5_1`) against a
+  fixed root signature (`b0`/`b2` root CBVs, `t0..t18` textures, `u1`/`u15`
+  storage textures, `u3..u18` raw `RWByteAddressBuffer` storage slots, and
+  `s0..s2` static samplers). Supports graphics, compute, indirect
+  draw/dispatch, and a `DXGI_FORMAT_D24_UNORM_S8_UINT` screen depth-stencil
+  target. The flip-discard swap chain presents at the display interval with
+  three back buffers; per-buffer fences only stall when the CPU catches the
+  buffer still owned by the GPU.
+- **Vulkan (Linux, `lib/src/gpu.vulkan.c`).** Uses Wayland via `view` and
+  Vulkan for rendering and compute, compiling emitted GLSL 450 to SPIR-V at
+  runtime with `shaderc`.
+- **WebGPU (`target = "wasm"`).** Portable browser tier: pooled buffers in
+  bind group 0, root struct in a uniform slot, textures patched into bind group
+  1 per draw using the transpiler's root reflection. Supports compute storage
+  textures and requests the optional `texture-formats-tier1` feature for
+  `R11G11B10F`, falling back internally to `RGBA16F` when unavailable. No
+  indirect-count draws; `gpu_draw_indirect` loops on the CPU or degrades to
+  `draw_count` fixed submissions. Caps report no raw pointers and no async
   compute. The generated `ns-wasm.js` middleware requests the adapter/device,
-  configures the full-page canvas, maps GPU imports to WebGPU
-  resources and command passes, and rebuilds after device loss. Build-time
-  WGSL and vertex reflection come from the Wasm `ns.shaders` custom section,
-  so the browser never compiles Nano Script source. `view_create` returns the
-  canvas-backed `ref view` passed to the unchanged typed
-  `gpu_request_device(v: ref view)` API.
-- **Linux/null.** Every call is safe,
-  `gpu_request_device` returns false, `gpu_caps()` returns 0.
-
-## Migration status
-
-The Nano Script and Wasm import surfaces are v2-only. Samples and tests use
-persistent graphics/compute shaders, root data, GPU addresses, and bindless
-texture IDs. Browser WebGPU supports compute storage textures and requests
-the optional `texture-formats-tier1` feature for `R11G11B10F`, falling back
-internally to `RGBA16F` when the feature is unavailable.
-
-## Open questions
-
-- `gpu_load[T]` needs a bounded generic form in the shader subset; if
-  parametric intrinsics are unwanted, per-type loads
-  (`gpu_load_f32x4`, struct loads via `ref` cast) are the fallback.
-- Whether `gpu_set_root_data` should accept any ns struct directly (VM
-  copies value memory) or require an explicit `[u8]` pack step; the former
-  is far more ergonomic, and struct layout already matches the shader ABI.
-- Index buffers on WebGPU must come from pools flagged INDEX at
-  `gpu_malloc` time (WebGPU usage bits are immutable); a `GPU_MEM_INDEX`
-  flag or transparent dual-pool allocation — leaning transparent.
-- Whether pass attachments beyond 4 colors matter for ns programs before
-  Vulkan lands.
+  configures the full-page canvas, and maps GPU imports to WebGPU resources and
+  command passes. Build-time WGSL and vertex reflection come from the Wasm
+  `ns.shaders` custom section, so the browser never compiles Nano Script source.
+  `view_create` returns the canvas-backed `ref view` passed to the unchanged
+  typed `gpu_request_device(v: ref view)` API.
 
 ## MetalFX upscaling and frame interpolation
 

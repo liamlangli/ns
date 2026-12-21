@@ -41,9 +41,10 @@ accepted for compatibility but is redundant; `use` is needed for built-in and
 external modules.
 
 The built-in runtime modules — `std`, `view`, `gpu`, `ui`, `os`, `io`,
-`storage`, `compress`, `audio`, `net`, `http`, `task`, `term`, `simd`,
-`shader` — ship with the toolchain and resolve from the installed
-SDK. A source file reaches them with `use <name>` alone; the manifest does not
+`storage`, `compress`, `audio`, `camera`, `sono`, `net`, `http`, `secure`,
+`task`, `term`, `simd`, `shader`, `nn`, `trace`, `json`, `archive`, `desktop`,
+`wasm_dev` — ship with the toolchain and resolve from the installed SDK. A
+source file reaches them with `use <name>` alone; the manifest does not
 declare them, and a `[[dependencies.runtime]]` table listing one is ignored.
 
 ### Packaged assets
@@ -242,7 +243,8 @@ plain executable, and
 project uses that project's recursive source set. A file outside a project is
 built as a standalone script and may link local sibling modules it imports. Use
 `-o <path>` to set the output path, or `--exe` / `--lib` to force the artifact
-kind. Native code generation covers Darwin arm64 and Linux x86_64. A Linux app
+kind. Native code generation covers Darwin arm64, Linux x86_64, and Windows x86_64
+(in-process COFF emitter and PE linker; see `doc/build.md`). A Linux app
 build packs its AppDir into a type 2 AppImage without external tools: `ns`
 writes the squashfs image itself (zlib-compressed when the toolchain was built
 with `third_party/zlib`) behind `ns-appimage-runtime`, the launcher `make`
@@ -353,9 +355,10 @@ patch, that phase copies `Generated/ShippedPatch.nsc`, and an `eval` app
 copies `Generated/ShippedPatch.ns` over `LinkedProject.ns`, so the packaged
 app runs that patch and only downloads a higher version (doc/patch.md). No code is generated at run time in
 any mode, so all three run on iOS. Status appears in the app, while `print`
-output and diagnostics appear in the Xcode console. Generated Apple apps embed
-the official `std`, `task`, `shader`, `simd`, `view`, `ui`, `os`, `gpu`, `io`,
-`net`, `storage`, `compress`, and `audio` modules. Other external or dynamically loaded FFI modules
+output and diagnostics appear in the Xcode console. Generated Apple apps embed the official `std`, `nn`, `trace`, `task`,
+`shader`, `simd`, `view`, `ui`, `os`, `gpu`, `io`, `net`, `secure`, `storage`,
+`compress`, `audio`, `camera`, and `sono` modules. Other external or
+dynamically loaded FFI modules
 are not available; generation falls back to host build/test targets instead of
 silently producing a broken app.
 
@@ -404,17 +407,3 @@ created once and preserved. Xcode builds rerun `ns project` to refresh the fixed
 project.
 
 Other host operating systems report that IDE project generation is unsupported.
-
-The `nsm` module is a module manager for nanoscript. It allows you to create, install, and manage modules for your nanoscript projects. The `nsm` module is a core module and is included with the nanoscript runtime.
-
-### Usage
-
-| Command                          | Description                          |
-|----------------------------------|--------------------------------------|
-| `nsm create example`             | Create a new app module              |
-| `nsm create lib_example --lib`   | Create a new lib module              |
-| `nsm build`                      | Build the current module             |
-| `nsm run`                        | Run the app module                   |
-| `nsm lint`                       | Lint the module                      |
-| `nsm add [mod_name]`             | Add a module to the current module   |
-| `nsm remove [mod_name]`          | Remove a module from the current module |

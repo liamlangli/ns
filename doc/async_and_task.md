@@ -86,7 +86,7 @@ let v = await expr   // expr must be task-typed
 The interpreter implements tasks as **stackful concurrency**: every task owns
 a real execution stack for the whole of its run, so `await`, `wait` and
 `sleep` may appear at any depth of the call chain (unlike stackless
-coroutines, no function-coloring or state-machine transform is needed). In
+coroutines, no function-coloring or state-machine transform is needed).
 Cross-level tasks use an OS worker thread. A dispatch targeting the caller's
 current logical level parks the caller's eval context and runs the child as an
 inline coroutine on the same OS thread, avoiding thread creation and handoff.
@@ -107,11 +107,17 @@ Each task keeps its own eval context (call stack, scope stack, symbol stack,
 value stack); acquiring the vm lock swaps the owner's context into the vm.
 This gives concurrent, interleaved execution with I/O overlap — the same
 model as Python's GIL or JavaScript workers sharing a runtime — while keeping
-the single-threaded interpreter core untouched. Native FFI calls normally run
-while holding the lock, so a long blocking native call delays other tasks. The
-blocking `os_lock_acquire` and `os_semaphore_wait` calls are synchronization-
-aware exceptions: they hand off the VM lock while waiting, then restore the
-calling task's eval context before returning.
+the single-threaded interpreter core untouched. Native FFI calls normally run while holding the lock, so a long blocking
+native call delays other tasks. The blocking `os_lock_acquire` and
+`os_semaphore_wait` calls, as well as blocking `net` socket calls
+(`net_tcp_accept`, `net_tcp_connect`, `net_recv`, `net_udp_recv`, `net_send`,
+`net_send_str`, `net_send_buf`, `net_udp_reply`, `net_udp_reply_bytes`,
+`net_udp_send`, `net_udp_send_bytes`, `net_send_file`), are exceptions: they
+hand off the VM lock while waiting, then restore the calling task's eval
+context before returning.
+
+Native builds and `ns_cpu` also support `async`/`await` and `task` through the
+`ns_rt_task_*` runtime helpers (see [ssa.md](ssa.md) and [cpu.md](cpu.md)).
 
 ## capture and value-passing semantics
 
@@ -157,7 +163,7 @@ afterwards.
 
 `gpu_shader_compute` transpiles an ordinary Nano Script function once to MSL
 on Metal, HLSL on DirectX 12, WGSL in the browser, or GLSL on the fallback
-target. Bind that persistent v2 shader and dispatch a logical grid through the
+target. Bind that persistent shader and dispatch a logical grid through the
 platform GPU dynamic library:
 
 ```ns
@@ -181,5 +187,6 @@ through the shader intrinsics.
 
 ## kernel fns (future work)
 
-`kernel fn` (data-parallel dispatch over index domains, e.g. for pixels)
-remains reserved and unimplemented; it will build on the same task runtime.
+`kernel fn` (data-parallel dispatch over index domains, e.g. for pixels) is not
+currently a lexer keyword or implemented syntax; it is planned as future work
+on top of the same task runtime.
