@@ -145,7 +145,7 @@ $(NS_IO_OBJS): lib/include/io.internal.h
 # The adapter itself sees the zlib headers, and must be built with the same
 # Z_PREFIX renaming as the zlib objects it links against.
 $(NS_BINDIR)/lib/compress.o: lib/src/compress.c $(NS_HEADERS) $(NS_LIB_HEADERS) $(NS_ZLIB_HEADERS) | $(NS_DIRS)
-	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -g $< -o $@ $(NS_LIB_INC) $(NS_ZLIB_INC) $(NS_ZLIB_DEF) $(NS_CFLAGS)
+	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -g -O2 $< -o $@ $(NS_LIB_INC) $(NS_ZLIB_INC) $(NS_ZLIB_DEF) $(NS_CFLAGS)
 
 NS_STD_SHARED = \
 	$(NS_IO_DYLIB) \
@@ -232,8 +232,8 @@ $(NS_GPU_DYLIB): $(NS_GPU_OBJS) $(if $(filter $(NS_WIN),$(NS_OS)),$(NS_VIEW_DYLI
 $(NS_VIEW_DYLIB): $(NS_VIEW_OBJS) $(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_GPU_DYLIB),) | $(NS_BINDIR)
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $(NS_VIEW_OBJS) $(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_GPU_DYLIB),) -o $@ $(NS_VIEW_DYLIB_DEPS)
 
-$(NS_UI_DYLIB): $(NS_UI_OBJS) $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) | $(NS_BINDIR)
-	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $(NS_UI_OBJS) $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) -o $@ $(NS_UI_DYLIB_DEPS)
+$(NS_UI_DYLIB): $(NS_UI_OBJS) $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB) | $(NS_BINDIR)
+	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $(NS_UI_OBJS) $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB) -o $@ $(NS_UI_DYLIB_DEPS)
 
 $(NS_AUDIO_DYLIB): $(NS_AUDIO_OBJS) | $(NS_BINDIR)
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $^ -o $@ $(NS_AUDIO_DYLIB_DEPS)

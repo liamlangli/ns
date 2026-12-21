@@ -13,6 +13,7 @@ struct cli_options {
     font_file: str,
     output_type: str,
     image_type: str,
+    image_type_set: bool,
     out_path: str,
     out_name: str,
     font_size: f64,
@@ -39,6 +40,10 @@ struct cli_options {
     force_cpu: bool,
     force_gpu: bool,
     error_correction: bool,
+    compress: bool,
+    pack_meta: str,
+    pack_image: str,
+    reencode_png: bool,
     face_names: [str],
     face_files: [str],
     face_count: i32
@@ -47,7 +52,7 @@ struct cli_options {
 fn cli_default_options() cli_options {
     return cli_options {
         false, false, true, "",
-        "", "json", "webp", "", "",
+        "", "json", "webp", false, "", "",
         42.0d, "", "",
         2048, 2048, 1, 0,
         4.0d, "msdf", 0,
@@ -55,6 +60,7 @@ fn cli_default_options() cli_options {
         true, false, false, false, false,
         0.0d, 171.8873385d, 0ul,
         false, false, true,
+        true, "", "", false,
         [str](16), [str](16), 0
     }
 }
@@ -65,8 +71,8 @@ fn cli_print_help() {
     print("Creates a BMFont compatible bitmap font of signed distance fields from a ttf/otf/woff file.\n")
     print("Uses GPU compute acceleration by default with automatic CPU fallback.\n\n")
     print("Options:\n")
-    print("  -f, --output-type <format>       font file format: json(default) | xml | txt\n")
-    print("      --image-type <format>        texture image format: webp(default) | png\n")
+    print("  -f, --output-type <format>       font file format: json(default) | nsfont | xml | txt\n")
+    print("      --image-type <format>        texture image format: webp(default) | png | msdf (nsfont default)\n")
     print("  -o, --filename <atlas_path>      output base filename for atlas images\n")
     print("  -s, --font-size <fontSize>       font size for generated textures (default: 42)\n")
     print("  -c, --charset <preset>           built-in charset preset: zh_cn\n")
@@ -91,7 +97,11 @@ fn cli_print_help() {
     print("      --no-error-correction        disable MSDF error correction pass\n")
     print("      --cpu                        force CPU evaluation\n")
     print("      --gpu                        require GPU compute acceleration\n")
-    print("      --face <NAME=font-file>      pack multiple named faces into one JSON atlas (repeatable)\n")
+    print("      --face <NAME=font-file>      pack multiple named faces into one JSON/nsfont atlas (repeatable)\n")
+    print("      --no-compress                store uncompressed metadata in .nsfont output\n")
+    print("      --pack <meta-file>           pack existing .glyphs/.json + image into .nsfont\n")
+    print("      --pack-image <image-file>    explicit atlas image path for --pack\n")
+    print("      --reencode-png               re-encode PNG with Sub filter + zlib-9 when smaller\n")
     print("  -h, --help                       display help\n")
     print("  -V, --version                    display version\n")
 }
@@ -158,6 +168,7 @@ fn cli_parse_args() cli_options {
                 return opt
             }
             opt.image_type = cli_get_arg(i)
+            opt.image_type_set = true
         } else if a == "-o" || a == "--filename" {
             i += 1; if i >= argc {
                 opt.ok = false
@@ -265,7 +276,23 @@ fn cli_parse_args() cli_options {
                 opt.err = "Invalid --face spec (expected NAME=font-file)"
                 return opt
             }
-        } else if a == "-v" || a == "--vector" { opt.vector = true } else if a == "-u" || a == "--reuse" {
+        } else if a == "--pack" {
+            i += 1
+            if i >= argc {
+                opt.ok = false
+                opt.err = "Missing value for " + a
+                return opt
+            }
+            opt.pack_meta = cli_get_arg(i)
+        } else if a == "--pack-image" {
+            i += 1
+            if i >= argc {
+                opt.ok = false
+                opt.err = "Missing value for " + a
+                return opt
+            }
+            opt.pack_image = cli_get_arg(i)
+        } else if a == "--no-compress" { opt.compress = false } else if a == "--reencode-png" { opt.reencode_png = true } else if a == "-v" || a == "--vector" { opt.vector = true } else if a == "-u" || a == "--reuse" {
             opt.reuse = true
             if i + 1 < argc {
                 let nx = cli_get_arg(i + 1)
@@ -286,7 +313,7 @@ fn cli_parse_args() cli_options {
         }
         i += 1
     }
-    if opt.font_file == "" && opt.face_count == 0 {
+    if opt.pack_meta == "" && opt.font_file == "" && opt.face_count == 0 {
         opt.ok = false
         opt.err = "Must specify font-file, use: 'ns_font -h' for more information"
         return opt
@@ -296,14 +323,29 @@ fn cli_parse_args() cli_options {
         opt.err = "Must specify -o <atlas_path> when using --face"
         return opt
     }
+    if opt.face_count > 0 && opt.output_type != "json" && opt.output_type != "nsfont" {
+        opt.ok = false
+        opt.err = "--face supports outputType json or nsfont"
+        return opt
+    }
+    if opt.output_type != "json" && opt.output_type != "nsfont" && opt.output_type != "xml" && opt.output_type != "txt" {
+        opt.ok = false
+        opt.err = "outputType must be one of json, nsfont, xml, or txt"
+        return opt
+    }
     if opt.field_type != "msdf" && opt.field_type != "sdf" && opt.field_type != "psdf" && opt.field_type != "mtsdf" {
         opt.ok = false
         opt.err = "fieldType must be one of msdf, sdf, psdf, or mtsdf"
         return opt
     }
-    if opt.image_type != "webp" && opt.image_type != "png" {
+    if opt.image_type != "webp" && opt.image_type != "png" && opt.image_type != "msdf" {
         opt.ok = false
-        opt.err = "imageType must be one of webp or png"
+        opt.err = "imageType must be one of webp, png, or msdf"
+        return opt
+    }
+    if opt.image_type == "msdf" && opt.output_type != "nsfont" && opt.pack_meta == "" {
+        opt.ok = false
+        opt.err = "imageType msdf requires -f nsfont or --pack"
         return opt
     }
     return opt

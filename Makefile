@@ -526,8 +526,8 @@ ifneq ($(NS_OS), $(NS_WIN))
 NS_UI_TEST_LDFLAGS = -Wl,-rpath,$(CURDIR)/$(NS_BINDIR)
 endif
 test: $(NS_BINDIR)/ui_triangle_test
-$(NS_BINDIR)/ui_triangle_test: test/ui_triangle_test.c lib/src/ui.c $(NS_HEADERS) $(NS_LIB) $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB)
-	$(Q)$(call ns_step,LINK,$@,quiet) $(NS_CC) -o $@ $< $(NS_LIB_INC) $(NS_CFLAGS) -L$(NS_BINDIR) -lns $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_LDFLAGS) $(NS_UI_TEST_LDFLAGS)
+$(NS_BINDIR)/ui_triangle_test: test/ui_triangle_test.c lib/src/ui.c $(NS_HEADERS) $(NS_LIB) $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB)
+	$(Q)$(call ns_step,LINK,$@,quiet) $(NS_CC) -o $@ $< $(NS_LIB_INC) $(NS_CFLAGS) -L$(NS_BINDIR) -lns $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB) $(NS_LDFLAGS) $(NS_UI_TEST_LDFLAGS)
 
 test: $(NS_BINDIR)/gpu_cooked_test
 $(NS_BINDIR)/gpu_cooked_test: test/gpu_cooked_test.c lib/include/gpu.h lib/include/gpu_const.h $(NS_HEADERS) $(NS_LIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB)
@@ -623,7 +623,7 @@ install: all
 	$(Q)$(NS_CP) include/. "$(NS_INSTALL_ROOT)"/share/ns-runtime/include/
 	$(Q)cp lib/std.ns lib/nn.ns lib/trace.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns lib/os.ns lib/gpu.ns lib/io.ns \
 		lib/net.ns lib/secure.ns lib/compress.ns lib/storage.ns lib/audio.ns lib/camera.ns lib/sono.ns \
-		lib/json.ns lib/archive.ns \
+		lib/json.ns lib/archive.ns lib/nsfont.ns \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/ref/
 	$(Q)cp lib/src/io.c lib/src/io.image.apple.c lib/src/secure.c lib/src/net.c lib/src/os.c lib/src/os.git.c lib/src/os.ssh.c lib/src/os.git.build.sh lib/src/os.osx.m lib/src/os.ios.m lib/src/os.haptic.apple.m lib/src/os.motion.apple.m \
 		lib/src/view.c lib/src/view.osx.m lib/src/view.ios.m lib/src/view.gamepad.apple.m \

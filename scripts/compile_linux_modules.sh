@@ -57,10 +57,10 @@ case "$("$gcc" -print-file-name=libshaderc_shared.so)" in
     /*) shaderc=-lshaderc_shared ;;
 esac
 link gpu "$obj/gpu.o" "$obj/gpu.vulkan.o" -lvulkan "$shaderc"
-link ui "$obj/ui.o" "$out/io.so" "$out/gpu.so" "$out/view.so"
+link compress "$obj/compress.o" "$obj/zlib"/*.o
+link ui "$obj/ui.o" "$out/io.so" "$out/gpu.so" "$out/view.so" "$out/compress.so"
 link audio "$obj/audio.stub.o"
 link storage "$obj/storage.db.o" "$obj/storage.cache.o" "$obj/storage.json.o" -lsqlite3
-link compress "$obj/compress.o" "$obj/zlib"/*.o
 link sono "$obj/sono.o"
 link secure "$obj/secure.o" -lssl -lcrypto -ldl
 link desktop "$obj/desktop.stub.o"

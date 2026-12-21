@@ -132,4 +132,47 @@ assert compress_adler32(adler_head, tail, 5) == 152961502u
 assert compress_status_str(COMPRESS_ERROR_BUFFER) == "destination buffer too small"
 assert compress_status_str(0) == "ok"
 
+// Lossless glyph-tiled MSDF-RC round-trip (RGB MSDF and RGBA MTSDF).
+let mw = 24
+let mh = 16
+let mtotal = mw * mh * 4
+let msrc = [u8](mtotal)
+let mdst = [u8](mtotal)
+let mbound = compress_msdf_bound(mw, mh)
+assert mbound > mtotal
+let mpacked = [u8](mbound)
+let mrects = [i32](4)
+mrects[0] = 2
+mrects[1] = 2
+mrects[2] = 16
+mrects[3] = 12
+for y in 2 to 14 {
+    for x in 2 to 18 {
+        let p = (y * mw + x) * 4
+        let v = ((x * 11 + y * 7) & 255) as u8
+        msrc[p + 0] = v
+        msrc[p + 1] = v
+        msrc[p + 2] = (((x * 5 + y * 13) & 255)) as u8
+        msrc[p + 3] = 255ub
+    }
+}
+let menc = compress_msdf_encode(msrc, mw, mh, mrects, 1, 0, mpacked, mbound)
+assert menc > 6
+assert compress_msdf_decode(mpacked, menc, mw, mh, mrects, 1, mdst, mtotal) == mtotal
+assert same_bytes(msrc, mdst, mtotal)
+
+// MTSDF with alpha channel and opaque background (alpha=255 outside glyph rect).
+for i in 0 to (mw * mh) {
+    msrc[i * 4 + 3] = 255ub
+}
+for y in 2 to 14 {
+    for x in 2 to 18 {
+        msrc[(y * mw + x) * 4 + 3] = (((x * 13 + y * 3) & 255)) as u8
+    }
+}
+let menc_a = compress_msdf_encode(msrc, mw, mh, mrects, 1, COMPRESS_MSDF_ALPHA | COMPRESS_MSDF_BG_ALPHA_255, mpacked, mbound)
+assert menc_a > 6
+assert compress_msdf_decode(mpacked, menc_a, mw, mh, mrects, 1, mdst, mtotal) == mtotal
+assert same_bytes(msrc, mdst, mtotal)
+
 print("compress zlib tests passed\n")

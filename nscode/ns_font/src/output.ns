@@ -1,4 +1,5 @@
 use json
+use nsfont
 
 // Output serializers for JSON, BMFont XML (.fnt), BMFont text (.fnt), SVG debug,
 // and reusable .cfg configuration files.
@@ -197,4 +198,74 @@ fn out_cfg_save(opts: cli_options, page_name: str, bin: pack_bin) str {
 fn out_bool_str(v: bool) str {
     if v { return "true" }
     return "false"
+}
+
+fn out_field_type_code(field_type: str) i32 {
+    if field_type == "sdf" { return NSFONT_FIELD_SDF }
+    if field_type == "psdf" { return NSFONT_FIELD_PSDF }
+    if field_type == "mtsdf" { return NSFONT_FIELD_MTSDF }
+    return NSFONT_FIELD_MSDF
+}
+
+fn out_image_codec_code(image_type: str) i32 {
+    if image_type == "png" { return NSFONT_IMAGE_PNG }
+    if image_type == "webp" { return NSFONT_IMAGE_WEBP }
+    return NSFONT_IMAGE_NONE
+}
+
+fn out_items_to_nsfont_glyphs(items: [pack_item], item_count: i32) [nsfont_glyph] {
+    let glyphs = [nsfont_glyph](item_count)
+    for i in 0 to item_count {
+        let it = items[i]
+        glyphs[i] = nsfont_glyph {
+            it.codepoint, it.width, it.height,
+            it.xoffset as f32, it.yoffset as f32, it.xadvance as f32,
+            it.x, it.y
+        }
+    }
+    return glyphs
+}
+
+fn out_kernings_to_nsfont(kernings: [kern_entry], kern_count: i32) [nsfont_kerning] {
+    let out = [nsfont_kerning](kern_count)
+    for i in 0 to kern_count {
+        let k = kernings[i]
+        out[i] = nsfont_kerning { k.first, k.second, k.amount as f32 }
+    }
+    return out
+}
+
+fn out_build_nsfont_single(d: font_output_data, face_source: str, field_type: str, dist_range: f64, image_codec: i32, image: [u8]) nsfont_file {
+    let faces = [nsfont_face](1)
+    faces[0] = nsfont_face {
+        "", face_source,
+        d.font_size as f32, d.line_height as f32, d.baseline as f32,
+        out_items_to_nsfont_glyphs(d.items, d.item_count),
+        out_kernings_to_nsfont(d.kernings, d.kern_count)
+    }
+    return nsfont_file {
+        true, NSFONT_VERSION, 0,
+        d.width, d.height,
+        out_field_type_code(field_type), image_codec,
+        dist_range as f32, faces, image
+    }
+}
+
+fn out_build_nsfont_multi(width: i32, height: i32, multi_faces: [multi_face_output], face_count: i32, field_type: str, dist_range: f64, image_codec: i32, image: [u8]) nsfont_file {
+    let faces = [nsfont_face](face_count)
+    for i in 0 to face_count {
+        let f = multi_faces[i]
+        faces[i] = nsfont_face {
+            f.key, f.source,
+            f.font_size as f32, f.line_height as f32, 0.0,
+            out_items_to_nsfont_glyphs(f.items, f.item_count),
+            out_kernings_to_nsfont(f.kernings, f.kern_count)
+        }
+    }
+    return nsfont_file {
+        true, NSFONT_VERSION, 0,
+        width, height,
+        out_field_type_code(field_type), image_codec,
+        dist_range as f32, faces, image
+    }
 }

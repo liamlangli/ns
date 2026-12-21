@@ -56,3 +56,15 @@ ref fn compress_status_str(status: i32) str
 
 // Pinned upstream zlib version, e.g. "1.3.1".
 ref fn compress_zlib_version() str
+
+// Lossless glyph-tiled MSDF range codec (MSDF-RC) flags.
+lit COMPRESS_MSDF_ALPHA = 1
+lit COMPRESS_MSDF_BG_ALPHA_255 = 2
+
+// Worst-case encoded size for an atlas_w x atlas_h RGBA8 atlas, or negative status.
+ref fn compress_msdf_bound(atlas_w: i32, atlas_h: i32) i32
+
+// Encode/decode non-overlapping glyph rects (flat x, y, w, h i32 quads) from an
+// atlas_w x atlas_h RGBA8 buffer. When rect_count == 0, encodes the full atlas.
+ref fn compress_msdf_encode(rgba: [u8], atlas_w: i32, atlas_h: i32, rects: [i32], rect_count: i32, flags: i32, dst: [u8], capacity: i32) i32
+ref fn compress_msdf_decode(src: [u8], size: i32, atlas_w: i32, atlas_h: i32, rects: [i32], rect_count: i32, rgba: [u8], capacity: i32) i32

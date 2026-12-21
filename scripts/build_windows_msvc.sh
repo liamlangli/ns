@@ -170,10 +170,10 @@ build_mod wasm_dev "$obj_dir/lib/wasm_dev.obj" "" "ws2_32.lib"
 build_mod term "$obj_dir/lib/term.win.obj" "" "kernel32.lib"
 build_mod view "$obj_dir/lib/view.obj $obj_dir/lib/view.win.obj" "" "user32.lib gdi32.lib xinput.lib"
 build_mod gpu "$obj_dir/lib/gpu.obj $obj_dir/lib/gpu.dx12.obj" "$obj_dir/view.imp.lib" "d3d12.lib dxgi.lib d3dcompiler.lib gdi32.lib user32.lib"
-build_mod ui "$obj_dir/lib/ui.obj" "$obj_dir/io.imp.lib $obj_dir/gpu.imp.lib $obj_dir/view.imp.lib" "user32.lib gdi32.lib"
+build_mod compress "$obj_dir/lib/compress.obj" "$ZLIB_OBJS" "" "z_"
+build_mod ui "$obj_dir/lib/ui.obj" "$obj_dir/io.imp.lib $obj_dir/gpu.imp.lib $obj_dir/view.imp.lib $obj_dir/compress.imp.lib" "user32.lib gdi32.lib"
 build_mod audio "$obj_dir/lib/audio.stub.obj" "" ""
 build_mod desktop "$obj_dir/lib/desktop.stub.obj" "$obj_dir/view.imp.lib" ""
-build_mod compress "$obj_dir/lib/compress.obj" "$ZLIB_OBJS" "" "z_"
 build_mod storage "$obj_dir/lib/storage.db.obj $obj_dir/lib/storage.cache.obj $obj_dir/lib/storage.json.obj" \
     "$obj_dir/sqlite/sqlite3.obj" "shell32.lib ole32.lib advapi32.lib" "sqlite3_"
 build_mod sono "$obj_dir/lib/sono.obj" "" ""
@@ -216,7 +216,7 @@ cp src/ns_fmt.c src/ns_type.c src/ns_profile.c src/ns_profile_live.c src/ns_os.c
 
 cp lib/std.ns lib/nn.ns lib/trace.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns \
    lib/os.ns lib/gpu.ns lib/io.ns lib/net.ns lib/secure.ns lib/compress.ns lib/storage.ns \
-   lib/audio.ns lib/camera.ns lib/sono.ns lib/json.ns lib/archive.ns \
+   lib/audio.ns lib/camera.ns lib/sono.ns lib/json.ns lib/archive.ns lib/nsfont.ns \
    "$install_root/share/ns-runtime/ref/"
 
 cp lib/src/io.c lib/src/io.image.win.c lib/src/secure.c lib/src/net.c lib/src/os.c lib/src/os.win.c \

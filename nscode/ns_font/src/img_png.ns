@@ -24,12 +24,18 @@ fn png_encode(img: pack_image) [u8] {
     for y in 0 to h {
         let ro = y * (stride + 1)
         let so = y * stride
-        raw[ro] = 0ub
-        u_copy_bytes(raw, ro + 1, img.data, so, stride)
+        // PNG Filter Type 1 (Sub, bpp=4) compresses RGBA MSDF atlases significantly better.
+        raw[ro] = 1ub
+        for x in 0 to stride {
+            let cur = (img.data[so + x] as i32) & 255
+            let left = 0
+            if x >= 4 { left = (img.data[so + x - 4] as i32) & 255 }
+            raw[ro + 1 + x] = ((cur - left) & 255) as u8
+        }
     }
     let bound = compress_zlib_bound(raw_len)
     let zbuf = [u8](bound)
-    let zlen = compress_zlib_deflate(raw, raw_len, zbuf, bound, COMPRESS_LEVEL_DEFAULT)
+    let zlen = compress_zlib_deflate(raw, raw_len, zbuf, bound, COMPRESS_LEVEL_BEST)
     if zlen < 0 { return [u8](0) }
 
     let out = u_bytes_new(zlen + 128)

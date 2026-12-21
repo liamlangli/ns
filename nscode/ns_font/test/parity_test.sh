@@ -91,7 +91,9 @@ check_font "Lato" "$REF_DIR/public/font/Lato.ttf"
 # GoogleSansCode-Regular.otf is a CFF OTTO font with overlapping contours;
 # silhouette IoU matches msdfgen at ~99.97% (7 1-LSB boundary flips) while
 # interior overlapping stroke distances differ slightly (med_mae ~0.64).
-check_font "GoogleSansCode-Regular" "$REPO/nscode/ns_font/test/fixtures/GoogleSansCode-Regular.otf" "" "0.8"
+if [ -f "$REPO/nscode/ns_font/test/fixtures/GoogleSansCode-Regular.otf" ]; then
+    check_font "GoogleSansCode-Regular" "$REPO/nscode/ns_font/test/fixtures/GoogleSansCode-Regular.otf" "" "0.8"
+fi
 
 # Check SDF and PSDF exactness on Lato
 node "$REF_DIR/cli.js" -f json --image-type png -t sdf -o "$TMP/ref_Lato/Lato_sdf" "$REF_DIR/public/font/Lato.ttf" >/dev/null

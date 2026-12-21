@@ -760,6 +760,31 @@ io_image* io_load_image(const char *path) {
     return img;
 }
 
+io_image* io_load_image_bytes(const u8 *bytes, i32 size) {
+    io_image *img = (io_image*)ns_malloc(sizeof(io_image));
+    if (img == NULL) {
+        ns_error("io", "Failed to allocate memory for image\n");
+        return NULL;
+    }
+
+    img->width = 0;
+    img->height = 0;
+    img->channels = 0;
+    img->data = NULL;
+    if (!bytes || size <= 0) {
+        ns_error("io", "Failed to load image from memory (%d bytes)\n", size);
+        return img;
+    }
+
+    img->data = io_image_decode_memory(bytes, (size_t)size, &img->width, &img->height, &img->channels, 0);
+    if (img->data == NULL) {
+        ns_error("io", "Failed to load image from memory (%d bytes)\n", size);
+        return img;
+    }
+
+    return img;
+}
+
 // io_load_image for files that may not be images at all, such as previews of
 // whatever a project holds: a file that does not decode returns NULL
 // instead of reporting an error. Free the result as io_load_image's.

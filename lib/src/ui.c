@@ -111,8 +111,12 @@ typedef struct io_image {
 } io_image;
 
 extern io_image *io_load_image(const char *path);
+extern io_image *io_load_image_bytes(const u8 *data, i32 size);
 extern io_image *io_try_load_image(const char *path);
 extern void io_image_destroy(io_image *img);
+extern i32 compress_zlib_inflate(const u8 *src, i32 size, u8 *dst, i32 capacity);
+extern i32 compress_msdf_decode(const u8 *src, i32 size, i32 atlas_w, i32 atlas_h,
+                                const i32 *rects, i32 rect_count, u8 *rgba, i32 capacity);
 
 #define UI_PATH_MAX 4096
 
@@ -1263,10 +1267,318 @@ static void ui_font_pack_retire(ui_renderer *r) {
     r->font_pack_zh = false;
 }
 
+#define UI_NSFONT_HEADER_SIZE 32
+#define UI_NSFONT_VERSION 1
+#define UI_NSFONT_FLAG_COMPRESSED 1
+#define UI_NSFONT_IMAGE_MSDF 3
+#define UI_NSFONT_MAX_META_SIZE (64u * 1024u * 1024u)
+
+typedef struct ui_nsfont_header {
+    u16 version;
+    u16 flags;
+    u16 atlas_width;
+    u16 atlas_height;
+    u8 field_type;
+    u8 image_codec;
+    u16 face_count;
+    f32 distance_range;
+    u32 meta_raw_size;
+    u32 meta_stored_size;
+    u32 image_size;
+} ui_nsfont_header;
+
+static u16 ui_le16(const u8 *p) {
+    return (u16)((u16)p[0] | ((u16)p[1] << 8));
+}
+
+static u32 ui_le32(const u8 *p) {
+    return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+}
+
+static f32 ui_lef32(const u8 *p) {
+    u32 bits = ui_le32(p);
+    f32 v = 0.0f;
+    memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+
+static ns_bool ui_is_nsfont_file(const char *path) {
+    FILE *f = path && path[0] ? fopen(path, "rb") : NULL;
+    if (!f) return false;
+    u8 magic[4] = {0};
+    ns_bool ok = fread(magic, 1, 4, f) == 4 &&
+                 magic[0] == 'N' && magic[1] == 'S' && magic[2] == 'F' && magic[3] == 'T';
+    fclose(f);
+    return ok;
+}
+
+static ns_bool ui_nsfont_parse_header(const u8 buf[UI_NSFONT_HEADER_SIZE], ui_nsfont_header *hdr) {
+    if (buf[0] != 'N' || buf[1] != 'S' || buf[2] != 'F' || buf[3] != 'T') return false;
+    hdr->version = ui_le16(buf + 4);
+    hdr->flags = ui_le16(buf + 6);
+    hdr->atlas_width = ui_le16(buf + 8);
+    hdr->atlas_height = ui_le16(buf + 10);
+    hdr->field_type = buf[12];
+    hdr->image_codec = buf[13];
+    hdr->face_count = ui_le16(buf + 14);
+    hdr->distance_range = ui_lef32(buf + 16);
+    hdr->meta_raw_size = ui_le32(buf + 20);
+    hdr->meta_stored_size = ui_le32(buf + 24);
+    hdr->image_size = ui_le32(buf + 28);
+    return hdr->version == UI_NSFONT_VERSION &&
+           hdr->face_count >= 1 &&
+           hdr->meta_raw_size <= UI_NSFONT_MAX_META_SIZE &&
+           hdr->meta_stored_size <= UI_NSFONT_MAX_META_SIZE;
+}
+
+static ns_bool ui_nsfont_read_meta(const char *path, ui_nsfont_header *hdr, u8 **out_meta) {
+    *out_meta = NULL;
+    FILE *f = path && path[0] ? fopen(path, "rb") : NULL;
+    if (!f) return false;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return false; }
+    long file_size = ftell(f);
+    if (file_size < UI_NSFONT_HEADER_SIZE || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return false; }
+    u8 hbuf[UI_NSFONT_HEADER_SIZE];
+    if (fread(hbuf, 1, UI_NSFONT_HEADER_SIZE, f) != UI_NSFONT_HEADER_SIZE ||
+        !ui_nsfont_parse_header(hbuf, hdr)) {
+        fclose(f);
+        return false;
+    }
+    u64 end_off = (u64)UI_NSFONT_HEADER_SIZE + (u64)hdr->meta_stored_size + (u64)hdr->image_size;
+    if (end_off > (u64)file_size) { fclose(f); return false; }
+    if (hdr->meta_raw_size == 0) { fclose(f); return false; }
+    u8 *stored = (u8 *)malloc(hdr->meta_stored_size ? hdr->meta_stored_size : 1);
+    if (!stored) { fclose(f); return false; }
+    if (hdr->meta_stored_size > 0 && fread(stored, 1, hdr->meta_stored_size, f) != hdr->meta_stored_size) {
+        free(stored);
+        fclose(f);
+        return false;
+    }
+    fclose(f);
+    if ((hdr->flags & UI_NSFONT_FLAG_COMPRESSED) != 0) {
+        u8 *raw = (u8 *)malloc(hdr->meta_raw_size);
+        if (!raw) { free(stored); return false; }
+        i32 got = compress_zlib_inflate(stored, (i32)hdr->meta_stored_size, raw, (i32)hdr->meta_raw_size);
+        free(stored);
+        if (got != (i32)hdr->meta_raw_size) { free(raw); return false; }
+        *out_meta = raw;
+        return true;
+    }
+    if (hdr->meta_stored_size != hdr->meta_raw_size) { free(stored); return false; }
+    *out_meta = stored;
+    return true;
+}
+
+static ns_bool ui_nsfont_load_face(const u8 *meta, size_t meta_len, const ui_nsfont_header *hdr,
+                                   const char *face_name, ui_font *font) {
+    size_t pos = 0;
+    const ns_bool match_first = !face_name || !face_name[0];
+    const size_t target_len = match_first ? 0 : strlen(face_name);
+    for (u16 fi = 0; fi < hdr->face_count; fi++) {
+        if (pos + 4 > meta_len) return false;
+        const u16 name_len = ui_le16(meta + pos);
+        const u16 source_len = ui_le16(meta + pos + 2);
+        pos += 4;
+        if (pos + name_len + source_len + 20 > meta_len) return false;
+        const char *name_ptr = (const char *)(meta + pos);
+        pos += name_len;
+        pos += source_len;
+        const f32 font_size = ui_lef32(meta + pos);
+        const f32 line_height = ui_lef32(meta + pos + 4);
+        const u32 glyph_count = ui_le32(meta + pos + 12);
+        const u32 kern_count = ui_le32(meta + pos + 16);
+        pos += 20;
+        const u64 glyph_bytes = (u64)glyph_count * 24u;
+        const u64 kern_bytes = (u64)kern_count * 12u;
+        if (glyph_bytes + kern_bytes > (u64)(meta_len - pos)) return false;
+        const ns_bool selected = match_first ? (fi == 0)
+                                             : (name_len == target_len && memcmp(name_ptr, face_name, target_len) == 0);
+        if (selected) {
+            ui_glyph *glyphs = (ui_glyph *)calloc(glyph_count ? glyph_count : 1, sizeof(ui_glyph));
+            if (!glyphs) return false;
+            const u8 *p_cp = meta + pos;
+            const u8 *p_w = p_cp + (size_t)glyph_count * 4;
+            const u8 *p_h = p_w + (size_t)glyph_count * 2;
+            const u8 *p_x = p_h + (size_t)glyph_count * 2;
+            const u8 *p_y = p_x + (size_t)glyph_count * 2;
+            const u8 *p_xo = p_y + (size_t)glyph_count * 2;
+            const u8 *p_yo = p_xo + (size_t)glyph_count * 4;
+            const u8 *p_xa = p_yo + (size_t)glyph_count * 4;
+            i32 cp = 0;
+            ns_bool sorted = true;
+            for (u32 i = 0; i < glyph_count; i++) {
+                const i32 delta = (i32)ui_le32(p_cp + i * 4);
+                const i32 next_cp = cp + delta;
+                if (i > 0 && next_cp < cp) sorted = false;
+                cp = next_cp;
+                glyphs[i].code = cp;
+                glyphs[i].width = (f64)ui_le16(p_w + i * 2);
+                glyphs[i].height = (f64)ui_le16(p_h + i * 2);
+                glyphs[i].atlas_x = (f64)ui_le16(p_x + i * 2);
+                glyphs[i].atlas_y = (f64)ui_le16(p_y + i * 2);
+                glyphs[i].x_offset = (f64)ui_lef32(p_xo + i * 4);
+                glyphs[i].y_offset = (f64)ui_lef32(p_yo + i * 4);
+                glyphs[i].x_advance = (f64)ui_lef32(p_xa + i * 4);
+            }
+            if (!sorted) qsort(glyphs, glyph_count, sizeof(ui_glyph), ui_glyph_cmp);
+            font->glyphs = glyphs;
+            font->glyph_count = (i32)glyph_count;
+            font->texture_width = hdr->atlas_width;
+            font->texture_height = hdr->atlas_height;
+            font->font_size = font_size > 0.0f ? (f64)font_size : 42.0;
+            font->line_height = line_height > 0.0f ? (f64)line_height : font->font_size * 1.4;
+            ui_detect_cap_metrics(font);
+            return true;
+        }
+        pos += (size_t)(glyph_bytes + kern_bytes);
+    }
+    return false;
+}
+
+static ns_bool ui_nsfont_collect_rects(const u8 *meta, size_t meta_len, const ui_nsfont_header *hdr,
+                                       i32 **out_rects, i32 *out_count) {
+    *out_rects = NULL;
+    *out_count = 0;
+    size_t pos = 0;
+    u32 total = 0;
+    for (u16 fi = 0; fi < hdr->face_count; fi++) {
+        if (pos + 4 > meta_len) return false;
+        const u16 name_len = ui_le16(meta + pos);
+        const u16 source_len = ui_le16(meta + pos + 2);
+        pos += 4;
+        if (pos + name_len + source_len + 20 > meta_len) return false;
+        pos += name_len + source_len;
+        const u32 glyph_count = ui_le32(meta + pos + 12);
+        const u32 kern_count = ui_le32(meta + pos + 16);
+        pos += 20;
+        const u64 glyph_bytes = (u64)glyph_count * 24u;
+        const u64 kern_bytes = (u64)kern_count * 12u;
+        if (glyph_bytes + kern_bytes > (u64)(meta_len - pos)) return false;
+        const u8 *p_w = meta + pos + (size_t)glyph_count * 4;
+        const u8 *p_h = p_w + (size_t)glyph_count * 2;
+        for (u32 i = 0; i < glyph_count; i++) {
+            if (ui_le16(p_w + i * 2) > 0 && ui_le16(p_h + i * 2) > 0) total++;
+        }
+        pos += (size_t)(glyph_bytes + kern_bytes);
+    }
+    if (total == 0) return true;
+    i32 *rects = (i32 *)malloc((size_t)total * 4u * sizeof(i32));
+    if (!rects) return false;
+    pos = 0;
+    u32 wi = 0;
+    for (u16 fi = 0; fi < hdr->face_count; fi++) {
+        const u16 name_len = ui_le16(meta + pos);
+        const u16 source_len = ui_le16(meta + pos + 2);
+        pos += 4 + name_len + source_len;
+        const u32 glyph_count = ui_le32(meta + pos + 12);
+        const u32 kern_count = ui_le32(meta + pos + 16);
+        pos += 20;
+        const u8 *p_w = meta + pos + (size_t)glyph_count * 4;
+        const u8 *p_h = p_w + (size_t)glyph_count * 2;
+        const u8 *p_x = p_h + (size_t)glyph_count * 2;
+        const u8 *p_y = p_x + (size_t)glyph_count * 2;
+        for (u32 i = 0; i < glyph_count; i++) {
+            const u16 gw = ui_le16(p_w + i * 2);
+            const u16 gh = ui_le16(p_h + i * 2);
+            if (gw > 0 && gh > 0) {
+                rects[wi * 4 + 0] = (i32)ui_le16(p_x + i * 2);
+                rects[wi * 4 + 1] = (i32)ui_le16(p_y + i * 2);
+                rects[wi * 4 + 2] = (i32)gw;
+                rects[wi * 4 + 3] = (i32)gh;
+                wi++;
+            }
+        }
+        pos += (size_t)glyph_count * 24u + (size_t)kern_count * 12u;
+    }
+    *out_rects = rects;
+    *out_count = (i32)total;
+    return true;
+}
+
+static io_image *ui_nsfont_load_image(const char *path) {
+    FILE *f = path && path[0] ? fopen(path, "rb") : NULL;
+    if (!f) return NULL;
+    u8 hbuf[UI_NSFONT_HEADER_SIZE];
+    ui_nsfont_header hdr = {0};
+    if (fread(hbuf, 1, UI_NSFONT_HEADER_SIZE, f) != UI_NSFONT_HEADER_SIZE ||
+        !ui_nsfont_parse_header(hbuf, &hdr) ||
+        hdr.image_codec == 0 || hdr.image_size == 0 || hdr.image_size > (u32)INT32_MAX) {
+        fclose(f);
+        return NULL;
+    }
+    if (fseek(f, (long)(UI_NSFONT_HEADER_SIZE + hdr.meta_stored_size), SEEK_SET) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    u8 *encoded = (u8 *)malloc(hdr.image_size);
+    if (!encoded) { fclose(f); return NULL; }
+    if (fread(encoded, 1, hdr.image_size, f) != hdr.image_size) {
+        free(encoded);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
+    if (hdr.image_codec == UI_NSFONT_IMAGE_MSDF) {
+        ui_nsfont_header mhdr = {0};
+        u8 *meta = NULL;
+        i32 *rects = NULL;
+        i32 rect_count = 0;
+        if (!ui_nsfont_read_meta(path, &mhdr, &meta) ||
+            !ui_nsfont_collect_rects(meta, mhdr.meta_raw_size, &mhdr, &rects, &rect_count)) {
+            free(meta);
+            free(rects);
+            free(encoded);
+            return NULL;
+        }
+        free(meta);
+        const i64 total = (i64)hdr.atlas_width * (i64)hdr.atlas_height * 4;
+        if (total <= 0 || total > INT32_MAX) {
+            free(rects);
+            free(encoded);
+            return NULL;
+        }
+        u8 *rgba = (u8 *)malloc((size_t)total);
+        io_image *image = (io_image *)malloc(sizeof(io_image));
+        i32 got = (rgba && image) ? compress_msdf_decode(encoded, (i32)hdr.image_size,
+                                                         hdr.atlas_width, hdr.atlas_height,
+                                                         rects, rect_count, rgba, (i32)total) : -1;
+        free(rects);
+        free(encoded);
+        if (got != (i32)total) {
+            free(rgba);
+            free(image);
+            return NULL;
+        }
+        image->width = hdr.atlas_width;
+        image->height = hdr.atlas_height;
+        image->channels = 4;
+        image->data = rgba;
+        return image;
+    }
+    io_image *image = io_load_image_bytes(encoded, (i32)hdr.image_size);
+    free(encoded);
+    if (image && (!image->data || image->channels != 4 || image->width <= 0 || image->height <= 0)) {
+        io_image_destroy(image);
+        image = NULL;
+    }
+    return image;
+}
+
 static ns_bool ui_load_fonts(ui_renderer *r) {
+    char font_path[UI_PATH_MAX];
+    if (ui_resolve_asset("latin_mono.nsfont", font_path)) {
+        ui_nsfont_header hdr = {0};
+        u8 *meta = NULL;
+        if (!ui_nsfont_read_meta(font_path, &hdr, &meta)) return false;
+        ns_bool ok = ui_nsfont_load_face(meta, hdr.meta_raw_size, &hdr, "FONT_MAIN", &r->fonts[UI_FONT_MAIN]) &&
+                     ui_nsfont_load_face(meta, hdr.meta_raw_size, &hdr, "FONT_MONO", &r->fonts[UI_FONT_MONO]);
+        free(meta);
+        if (ok) snprintf(r->font_main_image, UI_PATH_MAX, "%s", font_path);
+        return ok;
+    }
     char json_path[UI_PATH_MAX];
     if (!ui_resolve_asset("latin_mono.json", json_path)) {
-        fprintf(stderr, "ui: cannot locate latin_mono.json\n");
+        fprintf(stderr, "ui: cannot locate latin_mono.nsfont or latin_mono.json\n");
         return false;
     }
     size_t len = 0;
@@ -1857,7 +2169,39 @@ ui_renderer *ui_renderer_create(view *v) {
 }
 
 ns_bool ui_load_font(ui_renderer *r, const char *json_path, const char *image_path) {
-    if (!r || !json_path || !image_path) return false;
+    if (!r || !json_path) return false;
+    if (ui_is_nsfont_file(json_path)) {
+        const char *img_src = (image_path && image_path[0]) ? image_path : json_path;
+        const ns_bool embedded = (img_src == json_path) || strcmp(img_src, json_path) == 0;
+        ui_nsfont_header hdr = {0};
+        u8 *meta = NULL;
+        if (!ui_nsfont_read_meta(json_path, &hdr, &meta)) return false;
+        if (embedded ? (hdr.image_codec == 0 || hdr.image_size == 0) : !ui_file_readable(img_src)) {
+            free(meta);
+            return false;
+        }
+        ui_font main_font = {0};
+        ui_font mono_font = {0};
+        ns_bool loaded = hdr.face_count == 1
+                             ? ui_nsfont_load_face(meta, hdr.meta_raw_size, &hdr, NULL, &main_font) &&
+                                   ui_nsfont_load_face(meta, hdr.meta_raw_size, &hdr, NULL, &mono_font)
+                             : ui_nsfont_load_face(meta, hdr.meta_raw_size, &hdr, "FONT_MAIN", &main_font) &&
+                                   ui_nsfont_load_face(meta, hdr.meta_raw_size, &hdr, "FONT_MONO", &mono_font);
+        free(meta);
+        if (!loaded || snprintf(r->font_main_image, UI_PATH_MAX, "%s", img_src) >= UI_PATH_MAX) {
+            if (!loaded) { free(main_font.glyphs); free(mono_font.glyphs); }
+            else { r->font_main_image[0] = '\0'; free(main_font.glyphs); free(mono_font.glyphs); }
+            return false;
+        }
+        free(r->fonts[UI_FONT_MAIN].glyphs);
+        free(r->fonts[UI_FONT_MONO].glyphs);
+        r->fonts[UI_FONT_MAIN] = main_font;
+        r->fonts[UI_FONT_MONO] = mono_font;
+        r->font_texture_failed = false;
+        ui_font_pack_retire(r);
+        return true;
+    }
+    if (!image_path) return false;
     size_t json_len = 0;
     char *json = ui_read_file(json_path, &json_len);
     ns_unused(json_len);
@@ -1907,7 +2251,31 @@ ns_bool ui_load_font(ui_renderer *r, const char *json_path, const char *image_pa
 }
 
 ns_bool ui_load_chinese_font(ui_renderer *r, const char *json_path, const char *image_path) {
-    if (!r || !json_path || !image_path) return false;
+    if (!r || !json_path) return false;
+    if (ui_is_nsfont_file(json_path)) {
+        const char *img_src = (image_path && image_path[0]) ? image_path : json_path;
+        const ns_bool embedded = (img_src == json_path) || strcmp(img_src, json_path) == 0;
+        ui_nsfont_header hdr = {0};
+        u8 *meta = NULL;
+        if (!ui_nsfont_read_meta(json_path, &hdr, &meta)) return false;
+        if (embedded ? (hdr.image_codec == 0 || hdr.image_size == 0) : !ui_file_readable(img_src)) {
+            free(meta);
+            return false;
+        }
+        ui_font zh_font = {0};
+        ns_bool loaded = ui_nsfont_load_face(meta, hdr.meta_raw_size, &hdr, NULL, &zh_font);
+        free(meta);
+        if (!loaded || snprintf(r->font_zh_image, UI_PATH_MAX, "%s", img_src) >= UI_PATH_MAX) {
+            free(zh_font.glyphs);
+            return false;
+        }
+        free(r->fonts[UI_FONT_ZH].glyphs);
+        r->fonts[UI_FONT_ZH] = zh_font;
+        r->font_zh_texture_failed = false;
+        if (r->font_pack_zh) ui_font_pack_retire(r);
+        return true;
+    }
+    if (!image_path) return false;
     size_t json_len = 0;
     i32 path_len = snprintf(NULL, 0, "%s", image_path);
     if (path_len <= 0 || path_len >= UI_PATH_MAX || !ui_file_readable(image_path)) return false;
@@ -1946,6 +2314,10 @@ ns_bool ui_load_chinese_font(ui_renderer *r, const char *json_path, const char *
 // PingFang SC MSDF atlas shipped beside latin_mono. MAIN/MONO draws fall back
 // to it for missing code points once it is loaded.
 ns_bool ui_load_builtin_chinese_font(ui_renderer *r) {
+    char chinese_nsfont[UI_PATH_MAX];
+    if (ui_resolve_asset("pingfang_sc.nsfont", chinese_nsfont)) {
+        return ui_load_chinese_font(r, chinese_nsfont, chinese_nsfont);
+    }
     char chinese_json[UI_PATH_MAX];
     char chinese_image[UI_PATH_MAX];
     if (!ui_resolve_asset("pingfang_sc.json", chinese_json) ||
@@ -2567,7 +2939,9 @@ static ns_bool ui_upload_storage(ui_renderer *r, u32 *clip_offset, u32 *root_off
 
 // An MSDF atlas image as RGBA texels, or NULL. The caller frees the image.
 static io_image *ui_font_image_load(const char *path) {
-    io_image *image = path && path[0] ? io_load_image(path) : NULL;
+    if (!path || !path[0]) return NULL;
+    if (ui_is_nsfont_file(path)) return ui_nsfont_load_image(path);
+    io_image *image = io_load_image(path);
     if (image && (!image->data || image->channels != 4 || image->width <= 0 || image->height <= 0)) {
         free(image->data);
         free(image);
@@ -2587,10 +2961,11 @@ static u32 ui_font_pack(ui_renderer *r, ns_bool zh) {
     zh = zh || r->font_pack_zh;
     char main_path[UI_PATH_MAX];
     if (r->font_main_image[0]) snprintf(main_path, UI_PATH_MAX, "%s", r->font_main_image);
-    else if (!ui_resolve_asset("latin_mono.png", main_path)) main_path[0] = '\0';
+    else if (!ui_resolve_asset("latin_mono.nsfont", main_path) &&
+             !ui_resolve_asset("latin_mono.png", main_path)) main_path[0] = '\0';
     io_image *main = r->font_texture_failed ? NULL : ui_font_image_load(main_path);
     if (!main && !r->font_texture_failed) {
-        fprintf(stderr, "ui: cannot locate or load %s\n", main_path[0] ? main_path : "latin_mono.png");
+        fprintf(stderr, "ui: cannot locate or load %s\n", main_path[0] ? main_path : "latin_mono.nsfont");
         r->font_texture_failed = true;
     }
     io_image *chinese = zh ? ui_font_image_load(r->font_zh_image) : NULL;

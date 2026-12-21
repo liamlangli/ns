@@ -1,4 +1,5 @@
 use os
+use nsfont
 
 struct vision_font {
     texture: u32,
@@ -66,7 +67,120 @@ fn numbers(text: str) [f32] {
     return out
 }
 
+fn font_populate_from_nsfont(font: ref vision_font, nf: nsfont_file) bool {
+    if !nf.ok || nf.faces.len == 0 {
+        return false
+    }
+    let face = nf.faces[0]
+    font.size = face.font_size
+    font.width = nf.atlas_width as f32
+    font.height = nf.atlas_height as f32
+    font.line_height = face.line_height
+    let n = face.glyphs.len
+    let cap = n * 4
+    if cap < 256 {
+        cap = 256
+    }
+    font.glyphs = [f32](n * 8)
+    font.index = [i32: i32](cap)
+    for i in 0 to n {
+        let g = face.glyphs[i]
+        let base = i * 8
+        font.index[g.codepoint] = i
+        font.glyphs[base + 0] = g.codepoint as f32
+        font.glyphs[base + 1] = g.width as f32
+        font.glyphs[base + 2] = g.height as f32
+        font.glyphs[base + 3] = g.xoffset
+        font.glyphs[base + 4] = g.yoffset
+        font.glyphs[base + 5] = g.xadvance
+        font.glyphs[base + 6] = g.x as f32
+        font.glyphs[base + 7] = g.y as f32
+    }
+    return true
+}
+
+fn font_try_path(path: str) str {
+    if os_path_kind(path) == 1 {
+        return path
+    }
+    return ""
+}
+
+fn font_resolve_in_root(root: str, filename: str) str {
+    if root.len == 0 {
+        return ""
+    }
+    let found = font_try_path(`{root}/.ns/ref/assets/{filename}`)
+    if found.len > 0 {
+        return found
+    }
+    return font_try_path(`{root}/.ns/lib/assets/{filename}`)
+}
+
+fn font_resolve_path(filename: str) str {
+    let found = font_try_path(`assets/{filename}`)
+    if found.len > 0 {
+        return found
+    }
+    let asset_root = os_env("NS_UI_ASSET_ROOT")
+    if asset_root.len > 0 {
+        found = font_try_path(`{asset_root}/{filename}`)
+        if found.len > 0 {
+            return found
+        }
+    }
+    found = font_try_path(`../../lib/assets/{filename}`)
+    if found.len > 0 {
+        return found
+    }
+    found = font_try_path(`lib/assets/{filename}`)
+    if found.len > 0 {
+        return found
+    }
+    found = font_try_path(`../../../../../../lib/assets/{filename}`)
+    if found.len > 0 {
+        return found
+    }
+    found = font_resolve_in_root(os_env("NS_HOME"), filename)
+    if found.len > 0 {
+        return found
+    }
+    let home = os_env("HOME")
+    if home.len > 0 {
+        found = font_resolve_in_root(home, filename)
+        if found.len > 0 {
+            return found
+        }
+        found = font_try_path(`{home}/ns/ref/assets/{filename}`)
+        if found.len > 0 {
+            return found
+        }
+        found = font_try_path(`{home}/ns/lib/assets/{filename}`)
+        if found.len > 0 {
+            return found
+        }
+        return ""
+    }
+    return font_resolve_in_root(os_env("USERPROFILE"), filename)
+}
+
 fn font_load(name: str) ref vision_font {
+    let packed_path = font_resolve_path(`{name}.nsfont`)
+    if packed_path.len > 0 {
+        let nf = nsfont_read(packed_path)
+        let font = ref vision_font {
+            texture: 0u, size: 32.0, width: 1.0, height: 1.0, line_height: 40.0, glyphs: [f32](0), index: [i32: i32](16)
+        }
+        if font_populate_from_nsfont(font, nf) {
+            if nf.image_codec == NSFONT_IMAGE_MSDF {
+                let pixels = nsfont_decode_msdf_rgba(nf)
+                font.texture = load_texture_rgba(pixels, nf.atlas_width, nf.atlas_height, packed_path)
+            } else {
+                font.texture = load_texture_bytes(nf.image, packed_path)
+            }
+        }
+        return font
+    }
     let font = ref vision_font {
         texture: load_texture(`assets/{name}.png`), size: 32.0, width: 1.0, height: 1.0, line_height: 40.0, glyphs: [f32](32768), index: [i32: i32](16384)
     }

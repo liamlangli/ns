@@ -154,7 +154,7 @@ int main(void) {
         asset_paths("assets"));
 #if defined(__APPLE__)
     char app_icon_source[PATH_MAX];
-    path(app_icon_source, runtime, "lib/assets/latin_mono.png");
+    path(app_icon_source, runtime, "nscode/ns_vision/assets/ns_vision.png");
     app.icon = ns_str_cstr((i8*)app_icon_source);
 #endif
 
@@ -197,7 +197,7 @@ int main(void) {
     path(audio_module, app_root, "bin/demo-app.nsproject/Resources/audio.ns");
     path(task_module, app_root, "bin/demo-app.nsproject/Resources/task.ns");
     path(net_module, app_root, "bin/demo-app.nsproject/Resources/net.ns");
-    path(ui_asset, app_root, "bin/demo-app.nsproject/Resources/latin_mono.json");
+    path(ui_asset, app_root, "bin/demo-app.nsproject/Resources/latin_mono.nsfont");
     path(ios_plist, app_root, "bin/demo-app.nsproject/Info/iOS-Info.plist");
     path(vision_plist, app_root, "bin/demo-app.nsproject/Info/visionOS-Info.plist");
     path(swift_app, app_root, "bin/demo-app.nsproject/Sources/NSApp.swift");
@@ -324,8 +324,8 @@ int main(void) {
                   !text_has(embedded_ffi, "ui_scene_"),
               "embedded forwarding preserves native ABIs and names missing functions precisely.");
     ns_expect(access(ui_asset, R_OK) == 0 &&
-                  text_has(pbx, "latin_mono.json in Resources") &&
-                  text_has(pbx, "pingfang_sc.png in Resources"),
+                  text_has(pbx, "latin_mono.nsfont in Resources") &&
+                  text_has(pbx, "pingfang_sc.nsfont in Resources"),
               "Xcode app targets bundle the UI runtime assets.");
 #if defined(__APPLE__)
     ns_expect(text_has(pbx, "App Icon Assets in Resources") && text_has(pbx, "ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon"),

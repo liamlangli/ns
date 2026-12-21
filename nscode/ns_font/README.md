@@ -23,7 +23,8 @@ runtime dependencies.
 - Pure Nano Script lossless image encoders: RGBA8 PNG (`lib/compress`) and
   lossless WebP (`VP8L`, RFC 9649 with SubtractGreen, LZ77, and canonical
   Huffman coding).
-- Metadata and debug outputs: BMFont JSON, XML (`.fnt`), text (`.fnt`), SVG
+- Metadata and debug outputs: compact zlib-compressed `.nsfont` (single file
+  with embedded atlas image), BMFont JSON, XML (`.fnt`), text (`.fnt`), SVG
   vector debug (`--vector`), and reusable config files (`--reuse`).
 - Built-in `zh_cn` charset preset (`charset/en_common.txt` +
   `charset/zh_cn_3500.txt`).
@@ -52,11 +53,20 @@ ns font -t mtsdf --image-type png -o ./dist/Lato ./Lato.ttf
 # Force CPU evaluation or save reusable config + SVG debug
 ns font --cpu -v -u ./lato.cfg -o ./dist/Lato ./Lato.ttf
 
+# Compact single-file .nsfont (default: zlib metadata + lossless MSDF-RC image)
+ns font -f nsfont -c zh_cn -o ./dist/zh ./ArialUnicode.ttf
+
+# Pack existing .glyphs/.json/.nsfont + image into lossless MSDF-RC .nsfont
+ns font --pack ./cjk.glyphs -o ./cjk.nsfont
+
+# Embed PNG or WebP explicitly instead of MSDF-RC
+ns font -f nsfont --image-type png -c zh_cn -o ./dist/zh ./ArialUnicode.ttf
+
 # Pack multiple named faces into one combined atlas (e.g. latin_mono)
 ns font \
-  --face FONT_MAIN=nscode/ns_font/test/fixtures/Lato.ttf \
-  --face FONT_MONO=nscode/ns_font/test/fixtures/GoogleSansCode-Regular.otf \
-  --image-type png --pot --square -m 512,512 -p 2 -b 2 -s 42 -r 4 --gpu \
+  --face FONT_MAIN=./Lato.ttf \
+  --face FONT_MONO=./GoogleSansCode-Regular.otf \
+  -f nsfont --image-type png --pot --square -m 512,512 -p 2 -b 2 -s 42 -r 4 --gpu \
   -o lib/assets/latin_mono
 ```
 

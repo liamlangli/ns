@@ -79,6 +79,36 @@ fn load_texture(path: str) u32 {
     return tex
 }
 
+fn load_texture_rgba(pixels: [u8], width: i32, height: i32, label: str) u32 {
+    let size = width * height * 4
+    if width <= 0 || height <= 0 || pixels.len < size {
+        return 0u
+    }
+    let tex = gpu_texture_create(width, height, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, label)
+    gpu_texture_upload(tex, 0, 0, pixels, size as u64)
+    return tex
+}
+
+fn load_texture_bytes(encoded: [u8], label: str) u32 {
+    if encoded.len == 0 {
+        return 0u
+    }
+    let image = io_load_image_bytes(encoded, encoded.len)
+    if image.width <= 0 || image.height <= 0 {
+        io_image_destroy(image)
+        return 0u
+    }
+    let size = image.width * image.height * image.channels
+    let bytes = [u8](size)
+    let tex: u32 = 0
+    if io_image_copy_data(image, bytes, size) == size {
+        tex = gpu_texture_create(image.width, image.height, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, label)
+        gpu_texture_upload(tex, 0, 0, bytes, size as u64)
+    }
+    io_image_destroy(image)
+    return tex
+}
+
 fn render_init() bool {
     let target = gpu_shader_target()
     g_quad_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_vision, target, "vertex"), shader_transpile_stage(fs_vision, target, "fragment"), shader_entry(vs_vision, target), shader_entry(fs_vision, target))

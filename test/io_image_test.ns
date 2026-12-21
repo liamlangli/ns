@@ -1,6 +1,7 @@
 use std
 use io
 use os
+use nsfont
 
 fn check_load(path: str, min_w: i32, min_h: i32, expected_channels: i32) {
     let image = io_load_image(path)
@@ -32,7 +33,16 @@ fn check_roundtrip(path: str, w: i32, h: i32, ch: i32, pixels: [u8]) {
 fn main() i32 {
     os_make_dirs("bin")
 
-    check_load("lib/assets/latin_mono.png", 512, 512, 4)
+    let nf = nsfont_read("lib/assets/latin_mono.nsfont")
+    assert nf.ok && nf.atlas_width == 512 && nf.atlas_height == 512
+    assert nf.faces.len == 2 && nf.image_codec == NSFONT_IMAGE_MSDF && nf.image.len > 0
+    let nf_pixels = nsfont_decode_msdf_rgba(nf)
+    assert nf_pixels.len == 512 * 512 * 4
+    let nf_nonzero = 0
+    for i in 0 to nf_pixels.len {
+        if nf_pixels[i] != 0ub { nf_nonzero += 1 }
+    }
+    assert nf_nonzero > 100000
     check_load("nscode/ns_vision/assets/ns_vision.png", 512, 512, 3)
     check_load("nscode/ns_vision/assets/warehouse_floor.png", 1536, 1024, 4)
 

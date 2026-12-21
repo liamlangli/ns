@@ -53,7 +53,6 @@ windows)
     wine "$ns" build
     wine cmd /c 'bin\smoke.cmd'
     mkdir -p test
-    cp "$root/ref/assets/latin_mono.png" atlas.png
     cat >test/modules_test.ns <<'NS'
 use std
 use io
@@ -76,7 +75,12 @@ fn main() {
     assert storage_stmt_column_str(st, 0) == "ns"
     storage_stmt_finalize(st)
     storage_db_close(db)
+    let src_pixels = [u8](16)
+    for i in 0 to 16 { src_pixels[i] = (i * 17) as u8 }
+    let src_image = io_image { 2, 2, 4, src_pixels }
+    assert io_save_image("atlas.png", ref src_image)
     let image = io_load_image("atlas.png")
+    assert image.width == 2 && image.height == 2
     io_image_destroy(image)
     assert gpu_shader_target() == "hlsl"
     assert pow(2.0, 3.0) == 8.0

@@ -635,7 +635,37 @@ static void test_world_scopes(void) {
     free(r->vertices); free(r->draws); free(r);
 }
 
+static void test_nsfont_builtin_assets(void) {
+    // Keep ns_type allocators linked for io.dylib when running under debug builds.
+    void *keep = ns_malloc(1);
+    ns_free(keep);
+    ui_renderer *r = calloc(1, sizeof(*r));
+    assert(r);
+    assert(ui_load_fonts(r));
+    assert(r->fonts[UI_FONT_MAIN].glyph_count > 50);
+    assert(r->fonts[UI_FONT_MONO].glyph_count > 50);
+    assert(r->fonts[UI_FONT_MAIN].texture_width == 512 && r->fonts[UI_FONT_MAIN].texture_height == 512);
+    assert(ui_font_glyph(&r->fonts[UI_FONT_MAIN], 'A') != NULL);
+    assert(ui_font_glyph(&r->fonts[UI_FONT_MONO], '0') != NULL);
+    io_image *main_img = ui_font_image_load(r->font_main_image);
+    assert(main_img && main_img->width == 512 && main_img->height == 512 && main_img->channels == 4);
+    free(main_img->data);
+    free(main_img);
+
+    assert(ui_load_builtin_chinese_font(r));
+    assert(r->fonts[UI_FONT_ZH].glyph_count > 3000);
+    assert(ui_font_glyph(&r->fonts[UI_FONT_ZH], 0x4E2D) != NULL);
+    io_image *zh_img = ui_font_image_load(r->font_zh_image);
+    assert(zh_img && zh_img->width == 2598 && zh_img->height == 2571 && zh_img->channels == 4);
+    free(zh_img->data);
+    free(zh_img);
+
+    for (i32 i = 0; i < UI_FONT_COUNT; i++) free(r->fonts[i].glyphs);
+    free(r);
+}
+
 int main(void) {
+    test_nsfont_builtin_assets();
     test_world_scopes();
     test_preview();
     test_plane_spin();

@@ -13,8 +13,8 @@ fi
 temporary=$(mktemp -d "${TMPDIR:-/tmp}/ns_tex cook's test.XXXXXX")
 trap 'rm -rf "$temporary"' EXIT HUP INT TERM
 mkdir -p "$temporary/res/tex" "$temporary/bin/output/res/tex"
-cp "$root/lib/assets/latin_mono.png" "$temporary/res/tex/icon's name.png"
-cp "$root/lib/assets/latin_mono.png" "$temporary/res/tex/skip.png"
+cp "$root/nscode/ns_vision/assets/ns_vision.png" "$temporary/res/tex/icon's name.png"
+cp "$root/nscode/ns_vision/assets/ns_vision.png" "$temporary/res/tex/skip.png"
 cp "$temporary/res/tex/skip.png" "$temporary/bin/output/res/tex/skip.png"
 printf stale > "$temporary/bin/output/res/tex/skip.png.nstex"
 cat > "$temporary/ns.mod" <<'EOF'
@@ -56,7 +56,7 @@ test -s "$temporary/bin/output/res/tex/icon's name.png.nstex"
 test ! -e "$temporary/bin/output/res/tex/icon's name.png"
 test ! -e "$temporary/bin/output/res/tex/skip.png.nstex"
 test -s "$temporary/bin/output/res/tex/skip.png"
-cmp "$root/lib/assets/latin_mono.png" "$temporary/res/tex/icon's name.png"
+cmp "$root/nscode/ns_vision/assets/ns_vision.png" "$temporary/res/tex/icon's name.png"
 cp "$temporary/bin/output/res/tex/icon's name.png.nstex" "$temporary/first.nstex"
 "$launcher" "$temporary" ios "$temporary/bin/output" > "$temporary/cached.log"
 test ! -s "$temporary/cached.log"
@@ -90,5 +90,5 @@ if "$launcher" "$temporary" ios "$temporary/bin/linked-output" > "$temporary/sym
     exit 1
 fi
 test ! -e "$temporary/res/tex/icon's name.png.nstex"
-cmp "$root/lib/assets/latin_mono.png" "$temporary/res/tex/icon's name.png"
+cmp "$root/nscode/ns_vision/assets/ns_vision.png" "$temporary/res/tex/icon's name.png"
 echo 'native texture cooking: all assertions passed'

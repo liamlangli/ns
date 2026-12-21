@@ -1,0 +1,717 @@
+use std
+use os
+use io
+use nsfont
+
+// Pack existing .glyphs or BMFont .json metadata together with its atlas image
+// into a single compressed .nsfont file.
+
+fn pn_ends_with(s: str, suffix: str) bool {
+    if s.len < suffix.len { return false }
+    return substr(s, s.len - suffix.len, suffix.len) == suffix
+}
+
+fn pn_detect_image_codec(bytes: [u8]) i32 {
+    if bytes.len >= 8 && bytes[0] == 137ub && bytes[1] == 80ub && bytes[2] == 78ub && bytes[3] == 71ub {
+        return NSFONT_IMAGE_PNG
+    }
+    if bytes.len >= 12 &&
+        bytes[0] == 82ub && bytes[1] == 73ub && bytes[2] == 70ub && bytes[3] == 70ub &&
+        bytes[8] == 87ub && bytes[9] == 69ub && bytes[10] == 66ub && bytes[11] == 80ub {
+        return NSFONT_IMAGE_WEBP
+    }
+    return NSFONT_IMAGE_NONE
+}
+
+fn pn_maybe_reencode_png(image_path: str, raw: [u8], codec: i32, reencode: bool) [u8] {
+    if !reencode || codec != NSFONT_IMAGE_PNG { return raw }
+    let img = io_load_image(image_path)
+    if img.width <= 0 || img.height <= 0 || img.channels != 4 {
+        io_image_destroy(img)
+        return raw
+    }
+    let count = img.width * img.height * 4
+    let pixels = [u8](count)
+    let copied = io_image_copy_data(img, pixels, count)
+    let w = img.width
+    let h = img.height
+    io_image_destroy(img)
+    if copied != count { return raw }
+    let reenc = png_encode(pack_image { w, h, pixels })
+    if reenc.len > 0 && reenc.len < raw.len {
+        return reenc
+    }
+    return raw
+}
+
+fn pn_split_lines(text: str) [str] {
+    let total = 0
+    for i in 0 to text.len {
+        if text[i] == 10 { total += 1 }
+    }
+    if text.len > 0 && text[text.len - 1] != 10 { total += 1 }
+    let lines = [str](total)
+    let start = 0
+    let count = 0
+    for i in 0 to text.len {
+        if text[i] == 10 {
+            let length = i - start
+            if length > 0 && text[i - 1] == 13 { length -= 1 }
+            lines[count] = substr(text, start, length)
+            count += 1
+            start = i + 1
+        }
+    }
+    if start < text.len { lines[count] = substr(text, start, text.len - start) }
+    return lines
+}
+
+fn pn_parse_numbers(text: str) [f64] {
+    let total = 0
+    let in_word = false
+    for i in 0 to text.len {
+        let sp = text[i] == 32 || text[i] == 9 || text[i] == 13
+        if !sp && !in_word { total += 1 }
+        in_word = !sp
+    }
+    let out = [f64](total)
+    let i = 0
+    let count = 0
+    loop i < text.len {
+        loop i < text.len && (text[i] == 32 || text[i] == 9 || text[i] == 13) { i += 1 }
+        let start = i
+        loop i < text.len && text[i] != 32 && text[i] != 9 && text[i] != 13 { i += 1 }
+        if i > start {
+            out[count] = stof(substr(text, start, i - start))
+            count += 1
+        }
+    }
+    return out
+}
+
+fn pn_parse_glyphs_text(meta_path: str, text: str) nsfont_file {
+    let lines = pn_split_lines(text)
+    if lines.len == 0 { return nsfont_empty() }
+    let hdr = pn_parse_numbers(lines[0])
+    if hdr.len < 4 { return nsfont_empty() }
+    let count = 0
+    for i in 1 to lines.len {
+        if pn_parse_numbers(lines[i]).len == 8 { count += 1 }
+    }
+    let glyphs = [nsfont_glyph](count)
+    let gi = 0
+    for i in 1 to lines.len {
+        let v = pn_parse_numbers(lines[i])
+        if v.len == 8 {
+            glyphs[gi] = nsfont_glyph {
+                v[0] as i32, v[1] as i32, v[2] as i32,
+                v[3] as f32, v[4] as f32, v[5] as f32,
+                v[6] as i32, v[7] as i32
+            }
+            gi += 1
+        }
+    }
+    let faces = [nsfont_face](1)
+    faces[0] = nsfont_face {
+        "", u_path_basename_no_ext(meta_path),
+        hdr[0] as f32, hdr[3] as f32, 0.0,
+        glyphs, [nsfont_kerning](0)
+    }
+    return nsfont_file {
+        true, NSFONT_VERSION, 0,
+        hdr[1] as i32, hdr[2] as i32,
+        NSFONT_FIELD_MSDF, NSFONT_IMAGE_NONE, 4.0,
+        faces, [u8](0)
+    }
+}
+
+struct pn_jcursor {
+    text: str,
+    pos: i32,
+    ok: bool
+}
+
+fn pn_jws(c: ref pn_jcursor) {
+    loop c.pos < c.text.len {
+        let ch = c.text[c.pos]
+        if ch == 32 || ch == 9 || ch == 10 || ch == 13 { c.pos += 1 } else { break }
+    }
+}
+
+fn pn_jexpect(c: ref pn_jcursor, code: i32) bool {
+    pn_jws(c)
+    if c.pos < c.text.len && c.text[c.pos] == code {
+        c.pos += 1
+        return true
+    }
+    c.ok = false
+    return false
+}
+
+fn pn_jstr(c: ref pn_jcursor) str {
+    pn_jws(c)
+    if c.pos >= c.text.len || c.text[c.pos] != 34 {
+        c.ok = false
+        return ""
+    }
+    c.pos += 1
+    let start = c.pos
+    let out = ""
+    loop c.pos < c.text.len {
+        let ch = c.text[c.pos]
+        if ch == 34 {
+            out = out + substr(c.text, start, c.pos - start)
+            c.pos += 1
+            return out
+        }
+        if ch == 92 {
+            out = out + substr(c.text, start, c.pos - start)
+            c.pos += 1
+            if c.pos < c.text.len {
+                out = out + substr(c.text, c.pos, 1)
+                c.pos += 1
+            }
+            start = c.pos
+            continue
+        }
+        c.pos += 1
+    }
+    c.ok = false
+    return ""
+}
+
+fn pn_jnum(c: ref pn_jcursor) f64 {
+    pn_jws(c)
+    let start = c.pos
+    if c.pos < c.text.len && c.text[c.pos] == 45 { c.pos += 1 }
+    loop c.pos < c.text.len {
+        let ch = c.text[c.pos]
+        if (ch >= 48 && ch <= 57) || ch == 46 || ch == 101 || ch == 69 || ch == 43 || ch == 45 {
+            c.pos += 1
+        } else {
+            break
+        }
+    }
+    if c.pos == start {
+        c.ok = false
+        return 0.0d
+    }
+    return stof(substr(c.text, start, c.pos - start))
+}
+
+fn pn_jskip(c: ref pn_jcursor) {
+    pn_jws(c)
+    if c.pos >= c.text.len {
+        c.ok = false
+        return
+    }
+    let ch = c.text[c.pos]
+    if ch == 34 {
+        let _ = pn_jstr(c)
+        return
+    }
+    if ch == 123 || ch == 91 {
+        let close = 125
+        if ch == 91 { close = 93 }
+        c.pos += 1
+        pn_jws(c)
+        if c.pos < c.text.len && c.text[c.pos] == close {
+            c.pos += 1
+            return
+        }
+        loop c.ok && c.pos < c.text.len {
+            if ch == 123 {
+                let _ = pn_jstr(c)
+                if !pn_jexpect(c, 58) { return }
+            }
+            pn_jskip(c)
+            pn_jws(c)
+            if c.pos < c.text.len && c.text[c.pos] == 44 {
+                c.pos += 1
+                continue
+            }
+            if c.pos < c.text.len && c.text[c.pos] == close {
+                c.pos += 1
+                return
+            }
+            c.ok = false
+            return
+        }
+        return
+    }
+    if ch == 45 || (ch >= 48 && ch <= 57) {
+        let _ = pn_jnum(c)
+        return
+    }
+    loop c.pos < c.text.len {
+        let k = c.text[c.pos]
+        if (k >= 97 && k <= 122) || (k >= 65 && k <= 90) { c.pos += 1 } else { break }
+    }
+}
+
+fn pn_jread_page(c: ref pn_jcursor) str {
+    let page = ""
+    if !pn_jexpect(c, 91) { return "" }
+    pn_jws(c)
+    if c.pos < c.text.len && c.text[c.pos] == 93 {
+        c.pos += 1
+        return ""
+    }
+    let idx = 0
+    loop c.ok && c.pos < c.text.len {
+        if idx == 0 { page = pn_jstr(c) } else { pn_jskip(c) }
+        idx += 1
+        pn_jws(c)
+        if c.pos < c.text.len && c.text[c.pos] == 44 {
+            c.pos += 1
+            continue
+        }
+        if c.pos < c.text.len && c.text[c.pos] == 93 {
+            c.pos += 1
+            return page
+        }
+        c.ok = false
+        return ""
+    }
+    return page
+}
+
+struct pn_glyph_buf {
+    data: [nsfont_glyph],
+    len: i32
+}
+
+fn pn_glyph_buf_push(b: ref pn_glyph_buf, g: nsfont_glyph) {
+    if b.len >= b.data.len {
+        let nd = [nsfont_glyph](b.data.len * 2)
+        for i in 0 to b.len { nd[i] = b.data[i] }
+        b.data = nd
+    }
+    b.data[b.len] = g
+    b.len += 1
+}
+
+struct pn_kern_buf {
+    data: [nsfont_kerning],
+    len: i32
+}
+
+fn pn_kern_buf_push(b: ref pn_kern_buf, k: nsfont_kerning) {
+    if b.len >= b.data.len {
+        let nd = [nsfont_kerning](b.data.len * 2)
+        for i in 0 to b.len { nd[i] = b.data[i] }
+        b.data = nd
+    }
+    b.data[b.len] = k
+    b.len += 1
+}
+
+fn pn_jread_chars(c: ref pn_jcursor) [nsfont_glyph] {
+    let buf = pn_glyph_buf { [nsfont_glyph](128), 0 }
+    if !pn_jexpect(c, 91) { return [nsfont_glyph](0) }
+    pn_jws(c)
+    if c.pos < c.text.len && c.text[c.pos] == 93 {
+        c.pos += 1
+        return [nsfont_glyph](0)
+    }
+    loop c.ok && c.pos < c.text.len {
+        if !pn_jexpect(c, 91) { return [nsfont_glyph](0) }
+        let cp = pn_jnum(c) as i32
+        let _ = pn_jexpect(c, 44)
+        let w = pn_jnum(c) as i32
+        let _ = pn_jexpect(c, 44)
+        let h = pn_jnum(c) as i32
+        let _ = pn_jexpect(c, 44)
+        let xo = pn_jnum(c) as f32
+        let _ = pn_jexpect(c, 44)
+        let yo = pn_jnum(c) as f32
+        let _ = pn_jexpect(c, 44)
+        let xa = pn_jnum(c) as f32
+        let _ = pn_jexpect(c, 44)
+        let x = pn_jnum(c) as i32
+        let _ = pn_jexpect(c, 44)
+        let y = pn_jnum(c) as i32
+        pn_jws(c)
+        loop c.ok && c.pos < c.text.len && c.text[c.pos] == 44 {
+            c.pos += 1
+            pn_jskip(c)
+            pn_jws(c)
+        }
+        if !pn_jexpect(c, 93) { return [nsfont_glyph](0) }
+        pn_glyph_buf_push(buf, nsfont_glyph { cp, w, h, xo, yo, xa, x, y })
+        pn_jws(c)
+        if c.pos < c.text.len && c.text[c.pos] == 44 {
+            c.pos += 1
+            continue
+        }
+        if c.pos < c.text.len && c.text[c.pos] == 93 {
+            c.pos += 1
+            break
+        }
+        c.ok = false
+        return [nsfont_glyph](0)
+    }
+    let out = [nsfont_glyph](buf.len)
+    for i in 0 to buf.len { out[i] = buf.data[i] }
+    return out
+}
+
+fn pn_jread_kernings(c: ref pn_jcursor) [nsfont_kerning] {
+    let buf = pn_kern_buf { [nsfont_kerning](64), 0 }
+    if !pn_jexpect(c, 123) { return [nsfont_kerning](0) }
+    pn_jws(c)
+    if c.pos < c.text.len && c.text[c.pos] == 125 {
+        c.pos += 1
+        return [nsfont_kerning](0)
+    }
+    loop c.ok && c.pos < c.text.len {
+        let first_cp = u_str_to_i32(pn_jstr(c))
+        if !pn_jexpect(c, 58) || !pn_jexpect(c, 123) { return [nsfont_kerning](0) }
+        pn_jws(c)
+        if c.pos < c.text.len && c.text[c.pos] == 125 {
+            c.pos += 1
+        } else {
+            loop c.ok && c.pos < c.text.len {
+                let sec_cp = u_str_to_i32(pn_jstr(c))
+                if !pn_jexpect(c, 58) { return [nsfont_kerning](0) }
+                let amt = pn_jnum(c) as f32
+                pn_kern_buf_push(buf, nsfont_kerning { first_cp, sec_cp, amt })
+                pn_jws(c)
+                if c.pos < c.text.len && c.text[c.pos] == 44 {
+                    c.pos += 1
+                    continue
+                }
+                if c.pos < c.text.len && c.text[c.pos] == 125 {
+                    c.pos += 1
+                    break
+                }
+                c.ok = false
+                return [nsfont_kerning](0)
+            }
+        }
+        pn_jws(c)
+        if c.pos < c.text.len && c.text[c.pos] == 44 {
+            c.pos += 1
+            continue
+        }
+        if c.pos < c.text.len && c.text[c.pos] == 125 {
+            c.pos += 1
+            break
+        }
+        c.ok = false
+        return [nsfont_kerning](0)
+    }
+    let out = [nsfont_kerning](buf.len)
+    for i in 0 to buf.len { out[i] = buf.data[i] }
+    return out
+}
+
+fn pn_jread_face_obj(c: ref pn_jcursor, name: str, fallback_source: str) nsfont_face {
+    let source = fallback_source
+    let size: f32 = 42.0
+    let lh: f32 = 0.0
+    let glyphs = [nsfont_glyph](0)
+    let kerns = [nsfont_kerning](0)
+    if !pn_jexpect(c, 123) { return nsfont_face { name, source, size, lh, 0.0, glyphs, kerns } }
+    pn_jws(c)
+    if c.pos < c.text.len && c.text[c.pos] == 125 {
+        c.pos += 1
+        return nsfont_face { name, source, size, lh, 0.0, glyphs, kerns }
+    }
+    loop c.ok && c.pos < c.text.len {
+        let key = pn_jstr(c)
+        if !pn_jexpect(c, 58) { break }
+        if key == "source" { source = pn_jstr(c) } else if key == "size" { size = pn_jnum(c) as f32 } else if key == "line_height" { lh = pn_jnum(c) as f32 } else if key == "chars" { glyphs = pn_jread_chars(c) } else if key == "kernings" { kerns = pn_jread_kernings(c) } else { pn_jskip(c) }
+        pn_jws(c)
+        if c.pos < c.text.len && c.text[c.pos] == 44 {
+            c.pos += 1
+            continue
+        }
+        if c.pos < c.text.len && c.text[c.pos] == 125 {
+            c.pos += 1
+            break
+        }
+        c.ok = false
+        break
+    }
+    if lh <= 0.0 { lh = size * 1.4 }
+    return nsfont_face { name, source, size, lh, 0.0, glyphs, kerns }
+}
+
+struct pn_face_buf {
+    data: [nsfont_face],
+    len: i32
+}
+
+fn pn_face_buf_push(b: ref pn_face_buf, f: nsfont_face) {
+    if b.len >= b.data.len {
+        let nd = [nsfont_face](b.data.len * 2)
+        for i in 0 to b.len { nd[i] = b.data[i] }
+        b.data = nd
+    }
+    b.data[b.len] = f
+    b.len += 1
+}
+
+struct pn_json_result {
+    font: nsfont_file,
+    page: str
+}
+
+fn pn_parse_json_doc(meta_path: str, text: str) pn_json_result {
+    let c = ref pn_jcursor { text, 0, true }
+    let w = 0
+    let h = 0
+    let page = ""
+    let source = u_path_basename_no_ext(meta_path)
+    let size: f32 = 42.0
+    let lh: f32 = 0.0
+    let glyphs = [nsfont_glyph](0)
+    let kerns = [nsfont_kerning](0)
+    let multi = pn_face_buf { [nsfont_face](4), 0 }
+    if !pn_jexpect(c, 123) { return pn_json_result { nsfont_empty(), "" } }
+    pn_jws(c)
+    loop c.ok && c.pos < c.text.len {
+        let key = pn_jstr(c)
+        if !pn_jexpect(c, 58) { break }
+        if key == "pages" { page = pn_jread_page(c) } else if key == "width" { w = pn_jnum(c) as i32 } else if key == "height" { h = pn_jnum(c) as i32 } else if key == "source" { source = pn_jstr(c) } else if key == "size" { size = pn_jnum(c) as f32 } else if key == "line_height" { lh = pn_jnum(c) as f32 } else if key == "chars" { glyphs = pn_jread_chars(c) } else if key == "kernings" { kerns = pn_jread_kernings(c) } else if key == "fonts" {
+            if !pn_jexpect(c, 123) { break }
+            pn_jws(c)
+            if c.pos < c.text.len && c.text[c.pos] == 125 {
+                c.pos += 1
+            } else {
+                loop c.ok && c.pos < c.text.len {
+                    let fname = pn_jstr(c)
+                    if !pn_jexpect(c, 58) { break }
+                    pn_face_buf_push(multi, pn_jread_face_obj(c, fname, ""))
+                    pn_jws(c)
+                    if c.pos < c.text.len && c.text[c.pos] == 44 {
+                        c.pos += 1
+                        continue
+                    }
+                    if c.pos < c.text.len && c.text[c.pos] == 125 {
+                        c.pos += 1
+                        break
+                    }
+                    c.ok = false
+                    break
+                }
+            }
+        } else { pn_jskip(c) }
+        pn_jws(c)
+        if c.pos < c.text.len && c.text[c.pos] == 44 {
+            c.pos += 1
+            continue
+        }
+        if c.pos < c.text.len && c.text[c.pos] == 125 {
+            c.pos += 1
+            break
+        }
+        c.ok = false
+        break
+    }
+    if !c.ok { return pn_json_result { nsfont_empty(), "" } }
+    let faces = [nsfont_face](0)
+    if multi.len > 0 {
+        faces = [nsfont_face](multi.len)
+        for i in 0 to multi.len { faces[i] = multi.data[i] }
+    } else {
+        if lh <= 0.0 { lh = size * 1.4 }
+        faces = [nsfont_face](1)
+        faces[0] = nsfont_face { "", source, size, lh, 0.0, glyphs, kerns }
+    }
+    return pn_json_result {
+        nsfont_file { true, NSFONT_VERSION, 0, w, h, NSFONT_FIELD_MSDF, NSFONT_IMAGE_NONE, 4.0, faces, [u8](0) },
+        page
+    }
+}
+
+fn pn_resolve_out_path(opt: cli_options, meta_path: str) str {
+    if opt.out_path != "" {
+        if pn_ends_with(opt.out_path, ".nsfont") { return opt.out_path }
+        return opt.out_path + ".nsfont"
+    }
+    return u_path_join(u_path_dirname(meta_path), u_path_basename_no_ext(meta_path) + ".nsfont")
+}
+
+fn pn_detect_msdf_flags(nf: nsfont_file, rgba: [u8]) i32 {
+    let aw = nf.atlas_width
+    let ah = nf.atlas_height
+    let mask = [u8](aw * ah)
+    let has_alpha = false
+    for fi in 0 to nf.faces.len {
+        let gs = nf.faces[fi].glyphs
+        for i in 0 to gs.len {
+            let g = gs[i]
+            if g.width <= 0 || g.height <= 0 { continue }
+            for y in g.y to (g.y + g.height) {
+                let row = y * aw
+                for x in g.x to (g.x + g.width) {
+                    mask[row + x] = 1ub
+                    if rgba[(row + x) * 4 + 3] != 255ub { has_alpha = true }
+                }
+            }
+        }
+    }
+    let bg_alpha_255 = false
+    for i in 0 to (aw * ah) {
+        if mask[i] == 0ub && rgba[i * 4 + 3] == 255ub {
+            bg_alpha_255 = true
+            break
+        }
+    }
+    let flags = 0
+    if has_alpha { flags = flags | COMPRESS_MSDF_ALPHA }
+    if bg_alpha_255 { flags = flags | COMPRESS_MSDF_BG_ALPHA_255 }
+    return flags
+}
+
+fn pn_repack_nsfont(opt: cli_options, in_path: str) bool {
+    let nf = nsfont_read(in_path)
+    if !nf.ok {
+        print("ns_font: failed to read nsfont " + in_path + "\n")
+        return false
+    }
+    let orig_img_len = nf.image.len
+    let w = nf.atlas_width
+    let h = nf.atlas_height
+    let total = w * h * 4
+    let pixels = [u8](0)
+    if nf.image_codec == NSFONT_IMAGE_MSDF {
+        pixels = nsfont_decode_msdf_rgba(nf)
+    } else {
+        let img = io_load_image_bytes(nf.image, nf.image.len)
+        if img.width != w || img.height != h || img.channels != 4 {
+            io_image_destroy(img)
+            print("ns_font: failed to decode embedded image in " + in_path + "\n")
+            return false
+        }
+        pixels = [u8](total)
+        let copied = io_image_copy_data(img, pixels, total)
+        io_image_destroy(img)
+        if copied != total { return false }
+    }
+    if pixels.len != total {
+        print("ns_font: failed to decode image in " + in_path + "\n")
+        return false
+    }
+    let use_msdf = !opt.image_type_set || opt.image_type == "msdf"
+    if use_msdf {
+        let mflags = pn_detect_msdf_flags(nf, pixels)
+        let has_a = (mflags & COMPRESS_MSDF_ALPHA) != 0
+        let bg_a = (mflags & COMPRESS_MSDF_BG_ALPHA_255) != 0
+        let saved_codec = nf.image_codec
+        let saved_img = nf.image
+        if !nsfont_pack_msdf_rgba(nf, pixels, has_a, bg_a) || (saved_codec != NSFONT_IMAGE_NONE && nf.image.len >= saved_img.len) {
+            nf.image_codec = saved_codec
+            nf.image = saved_img
+        }
+    } else if opt.image_type == "png" {
+        let enc = png_encode(pack_image { w, h, pixels })
+        if enc.len == 0 { return false }
+        nf.image_codec = NSFONT_IMAGE_PNG
+        nf.image = enc
+    } else {
+        let enc = webp_encode_lossless(pack_image { w, h, pixels })
+        if enc.len == 0 { return false }
+        nf.image_codec = NSFONT_IMAGE_WEBP
+        nf.image = enc
+    }
+    let out_path = pn_resolve_out_path(opt, in_path)
+    let out_dir = u_path_dirname(out_path)
+    if out_dir != "" && out_dir != "." { os_make_dirs(out_dir) }
+    if !nsfont_write(out_path, nf, opt.compress) {
+        print("ns_font: failed to write " + out_path + "\n")
+        return false
+    }
+    let total_size = os_file_size(out_path)
+    print("packed nsfont          : " + out_path + " (" + u_i64_to_str(total_size) + " bytes, image: " + u_i32_to_str(orig_img_len) + " -> " + u_i32_to_str(nf.image.len) + " bytes, codec: " + u_i32_to_str(nf.image_codec) + ", faces: " + u_i32_to_str(nf.faces.len) + ")\n")
+    return true
+}
+
+fn nf_pack_existing(opt: cli_options) bool {
+    let meta_path = opt.pack_meta
+    if pn_ends_with(meta_path, ".nsfont") {
+        return pn_repack_nsfont(opt, meta_path)
+    }
+    let meta_text = os_read_file(meta_path)
+    if meta_text == "" {
+        print("ns_font: failed to read metadata file " + meta_path + "\n")
+        return false
+    }
+    let meta_dir = u_path_dirname(meta_path)
+    let is_json = pn_ends_with(meta_path, ".json")
+    let nf = nsfont_empty()
+    let img_path = opt.pack_image
+    if is_json {
+        let parsed = pn_parse_json_doc(meta_path, meta_text)
+        if !parsed.font.ok {
+            print("ns_font: invalid JSON in " + meta_path + "\n")
+            return false
+        }
+        if img_path == "" && parsed.page != "" {
+            img_path = u_path_join(meta_dir, parsed.page)
+        }
+        nf = parsed.font
+    } else {
+        if img_path == "" {
+            img_path = u_path_join(meta_dir, u_path_basename_no_ext(meta_path) + ".png")
+        }
+        nf = pn_parse_glyphs_text(meta_path, meta_text)
+    }
+    if !nf.ok {
+        print("ns_font: failed to parse " + meta_path + "\n")
+        return false
+    }
+    let img_bytes = u_read_file_all_bytes(img_path)
+    if img_bytes.len == 0 {
+        print("ns_font: failed to read image " + img_path + "\n")
+        return false
+    }
+    let codec = pn_detect_image_codec(img_bytes)
+    if codec == NSFONT_IMAGE_NONE {
+        print("ns_font: unsupported image format in " + img_path + "\n")
+        return false
+    }
+    let orig_len = img_bytes.len
+    let packed_img = pn_maybe_reencode_png(img_path, img_bytes, codec, opt.reencode_png)
+    nf.image_codec = codec
+    nf.image = packed_img
+    nf.field_type = out_field_type_code(opt.field_type)
+    nf.distance_range = opt.distance_range as f32
+
+    let use_msdf = !opt.image_type_set || opt.image_type == "msdf"
+    if use_msdf {
+        let img = io_load_image(img_path)
+        if img.width == nf.atlas_width && img.height == nf.atlas_height && img.channels == 4 {
+            let total = img.width * img.height * 4
+            let pixels = [u8](total)
+            let copied = io_image_copy_data(img, pixels, total)
+            io_image_destroy(img)
+            if copied == total {
+                let mflags = pn_detect_msdf_flags(nf, pixels)
+                let saved_codec = nf.image_codec
+                let saved_img = nf.image
+                if !nsfont_pack_msdf_rgba(nf, pixels, (mflags & COMPRESS_MSDF_ALPHA) != 0, (mflags & COMPRESS_MSDF_BG_ALPHA_255) != 0) || nf.image.len >= saved_img.len {
+                    nf.image_codec = saved_codec
+                    nf.image = saved_img
+                } else {
+                    packed_img = nf.image
+                }
+            }
+        } else {
+            io_image_destroy(img)
+        }
+    }
+
+    let out_path = pn_resolve_out_path(opt, meta_path)
+    let out_dir = u_path_dirname(out_path)
+    if out_dir != "" && out_dir != "." { os_make_dirs(out_dir) }
+    if !nsfont_write(out_path, nf, opt.compress) {
+        print("ns_font: failed to write " + out_path + "\n")
+        return false
+    }
+    let total_size = os_file_size(out_path)
+    print("packed nsfont          : " + out_path + " (" + u_i64_to_str(total_size) + " bytes, image: " + u_i32_to_str(orig_len) + " -> " + u_i32_to_str(packed_img.len) + " bytes, codec: " + u_i32_to_str(nf.image_codec) + ", faces: " + u_i32_to_str(nf.faces.len) + ")\n")
+    return true
+}

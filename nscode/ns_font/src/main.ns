@@ -177,31 +177,55 @@ fn nf_generate(opt: cli_options) bool {
     if out_dir != "" && out_dir != "." { os_make_dirs(out_dir) }
     let page_file = tex_name + "." + opt.image_type
     let tex_path = u_path_join(out_dir, page_file)
-    let meta_ext = ".fnt"
-    if opt.output_type == "json" { meta_ext = ".json" }
-    let meta_path = u_path_join(out_dir, face + meta_ext)
+    let use_msdf = opt.output_type == "nsfont" && (!opt.image_type_set || opt.image_type == "msdf")
+    let encoded = [u8](0)
+    if !use_msdf {
+        if opt.image_type == "png" { encoded = png_encode(atlas) } else { encoded = webp_encode_lossless(atlas) }
+        if encoded.len == 0 {
+            print("ns_font: failed to encode " + opt.image_type + " image\n")
+            return false
+        }
+    }
 
     let fdata = font_output_data {
         page_file, bin.width, bin.height, opt.font_size, line_height, baseline + (pad as f64),
         opt.round_decimal, bin.items, bin.item_count, kernings, kernings.len
     }
-    let meta_text = ""
-    if opt.output_type == "json" { meta_text = out_format_json(fdata) } else if opt.output_type == "xml" { meta_text = out_format_xml(fdata, face, opt.field_type, opt.distance_range) } else { meta_text = out_format_txt(fdata, face, opt.field_type, opt.distance_range) }
-
-    let encoded = [u8](0)
-    if opt.image_type == "png" { encoded = png_encode(atlas) } else { encoded = webp_encode_lossless(atlas) }
-    if encoded.len == 0 {
-        print("ns_font: failed to encode " + opt.image_type + " image\n")
-        return false
-    }
-
-    if os_write_file_bytes_atomic(tex_path, encoded, encoded.len) == 0 {
-        print("ns_font: failed to write " + tex_path + "\n")
-        return false
-    }
-    if os_write_file_atomic(meta_path, meta_text) == 0 {
-        print("ns_font: failed to write " + meta_path + "\n")
-        return false
+    let meta_path = ""
+    if opt.output_type == "nsfont" {
+        let out_name = tex_name + ".nsfont"
+        if opt.out_path != "" && pn_ends_with(opt.out_path, ".nsfont") {
+            meta_path = opt.out_path
+        } else {
+            meta_path = u_path_join(out_dir, out_name)
+        }
+        let nf = out_build_nsfont_single(fdata, face, opt.field_type, opt.distance_range, out_image_codec_code(opt.image_type), encoded)
+        if use_msdf {
+            let is_mtsdf = field_mode == FIELD_MTSDF
+            if !nsfont_pack_msdf_rgba(nf, atlas.data, is_mtsdf, is_mtsdf) {
+                print("ns_font: failed to encode msdf image\n")
+                return false
+            }
+            encoded = nf.image
+        }
+        if !nsfont_write(meta_path, nf, opt.compress) {
+            print("ns_font: failed to write " + meta_path + "\n")
+            return false
+        }
+    } else {
+        let meta_ext = ".fnt"
+        if opt.output_type == "json" { meta_ext = ".json" }
+        meta_path = u_path_join(out_dir, face + meta_ext)
+        let meta_text = ""
+        if opt.output_type == "json" { meta_text = out_format_json(fdata) } else if opt.output_type == "xml" { meta_text = out_format_xml(fdata, face, opt.field_type, opt.distance_range) } else { meta_text = out_format_txt(fdata, face, opt.field_type, opt.distance_range) }
+        if os_write_file_bytes_atomic(tex_path, encoded, encoded.len) == 0 {
+            print("ns_font: failed to write " + tex_path + "\n")
+            return false
+        }
+        if os_write_file_atomic(meta_path, meta_text) == 0 {
+            print("ns_font: failed to write " + meta_path + "\n")
+            return false
+        }
     }
     if opt.vector {
         let svg_path = u_path_join(out_dir, tex_name + ".svg")
@@ -221,7 +245,9 @@ fn nf_generate(opt: cli_options) bool {
     let eval_ms = ((t_eval - t_prep) as f64) / 1000.0d
     let total_ms = ((t_end - t_start) as f64) / 1000.0d
     print("wrote font file        : " + meta_path + "\n")
-    print("wrote spritesheet[ 0 ] : " + tex_path + " (" + u_i32_to_str(bin.width) + "x" + u_i32_to_str(bin.height) + ", " + u_i32_to_str(encoded.len) + " bytes)\n")
+    if opt.output_type != "nsfont" {
+        print("wrote spritesheet[ 0 ] : " + tex_path + " (" + u_i32_to_str(bin.width) + "x" + u_i32_to_str(bin.height) + ", " + u_i32_to_str(encoded.len) + " bytes)\n")
+    }
     print("done in " + u_format_fixed(total_ms, 1) + " ms (msdf " + backend + ": " + u_format_fixed(eval_ms, 1) + " ms, glyphs: " + u_i32_to_str(n) + ", pixels: " + u_i32_to_str(total_pixels) + ")\n")
     if used_gpu {
         print("gpu breakdown          : upload " + u_format_fixed(mgpu_last_upload_ms, 2) + " ms, kernel " + u_format_fixed(mgpu_last_kernel_ms, 2) + " ms, readback " + u_format_fixed(mgpu_last_readback_ms, 2) + " ms\n")
@@ -425,22 +451,43 @@ fn nf_generate_multi(opt: cli_options) bool {
     if out_dir != "" && out_dir != "." { os_make_dirs(out_dir) }
     let page_file = tex_name + "." + opt.image_type
     let tex_path = u_path_join(out_dir, page_file)
-    let meta_path = u_path_join(out_dir, tex_name + ".json")
     let outs = nf_build_multi_outputs(faces, fc, bin, batch.face_of, opt)
-    let meta_text = out_format_multi_json(page_file, bin.width, bin.height, outs, fc)
+    let use_msdf = opt.output_type == "nsfont" && (!opt.image_type_set || opt.image_type == "msdf")
     let encoded = [u8](0)
-    if opt.image_type == "png" { encoded = png_encode(atlas) } else { encoded = webp_encode_lossless(atlas) }
-    if encoded.len == 0 {
-        print("ns_font: failed to encode " + opt.image_type + " image\n")
-        return false
+    if !use_msdf {
+        if opt.image_type == "png" { encoded = png_encode(atlas) } else { encoded = webp_encode_lossless(atlas) }
+        if encoded.len == 0 {
+            print("ns_font: failed to encode " + opt.image_type + " image\n")
+            return false
+        }
     }
-    if os_write_file_bytes_atomic(tex_path, encoded, encoded.len) == 0 {
-        print("ns_font: failed to write " + tex_path + "\n")
-        return false
-    }
-    if os_write_file_atomic(meta_path, meta_text) == 0 {
-        print("ns_font: failed to write " + meta_path + "\n")
-        return false
+    let meta_path = ""
+    if opt.output_type == "nsfont" {
+        if pn_ends_with(opt.out_path, ".nsfont") { meta_path = opt.out_path } else { meta_path = u_path_join(out_dir, tex_name + ".nsfont") }
+        let nf = out_build_nsfont_multi(bin.width, bin.height, outs, fc, opt.field_type, opt.distance_range, out_image_codec_code(opt.image_type), encoded)
+        if use_msdf {
+            let is_mtsdf = field_mode == FIELD_MTSDF
+            if !nsfont_pack_msdf_rgba(nf, atlas.data, is_mtsdf, is_mtsdf) {
+                print("ns_font: failed to encode msdf image\n")
+                return false
+            }
+            encoded = nf.image
+        }
+        if !nsfont_write(meta_path, nf, opt.compress) {
+            print("ns_font: failed to write " + meta_path + "\n")
+            return false
+        }
+    } else {
+        meta_path = u_path_join(out_dir, tex_name + ".json")
+        let meta_text = out_format_multi_json(page_file, bin.width, bin.height, outs, fc)
+        if os_write_file_bytes_atomic(tex_path, encoded, encoded.len) == 0 {
+            print("ns_font: failed to write " + tex_path + "\n")
+            return false
+        }
+        if os_write_file_atomic(meta_path, meta_text) == 0 {
+            print("ns_font: failed to write " + meta_path + "\n")
+            return false
+        }
     }
     let t_end = os_time_us()
     let backend = "cpu"
@@ -448,7 +495,9 @@ fn nf_generate_multi(opt: cli_options) bool {
     let eval_ms = ((t_eval - t_prep) as f64) / 1000.0d
     let total_ms = ((t_end - t_start) as f64) / 1000.0d
     print("wrote font file        : " + meta_path + "\n")
-    print("wrote spritesheet[ 0 ] : " + tex_path + " (" + u_i32_to_str(bin.width) + "x" + u_i32_to_str(bin.height) + ", " + u_i32_to_str(encoded.len) + " bytes)\n")
+    if opt.output_type != "nsfont" {
+        print("wrote spritesheet[ 0 ] : " + tex_path + " (" + u_i32_to_str(bin.width) + "x" + u_i32_to_str(bin.height) + ", " + u_i32_to_str(encoded.len) + " bytes)\n")
+    }
     print("done in " + u_format_fixed(total_ms, 1) + " ms (msdf " + backend + ": " + u_format_fixed(eval_ms, 1) + " ms, faces: " + u_i32_to_str(fc) + ", glyphs: " + u_i32_to_str(batch.prep_count) + ", pixels: " + u_i32_to_str(batch.total_pixels) + ")\n")
     if used_gpu {
         print("gpu breakdown          : upload " + u_format_fixed(mgpu_last_upload_ms, 2) + " ms, kernel " + u_format_fixed(mgpu_last_kernel_ms, 2) + " ms, readback " + u_format_fixed(mgpu_last_readback_ms, 2) + " ms\n")
@@ -473,6 +522,6 @@ fn main() {
     }
     if opt.reuse && opt.reuse_file != "" { cli_load_cfg(opt) }
     let ok = false
-    if opt.face_count > 0 { ok = nf_generate_multi(opt) } else { ok = nf_generate(opt) }
+    if opt.pack_meta != "" { ok = nf_pack_existing(opt) } else if opt.face_count > 0 { ok = nf_generate_multi(opt) } else { ok = nf_generate(opt) }
     assert ok
 }

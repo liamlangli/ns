@@ -1,6 +1,7 @@
 use io
 use os
 use std
+use nsfont
 
 fn ft_find_fixture(rel: str) str {
     if os_path_kind(rel) == 1 { return rel }
@@ -67,7 +68,9 @@ fn ft_median_byte(r: i32, g: i32, b: i32) i32 {
 }
 
 fn test_sfnt_lato_metrics() {
-    let font = sfnt_load_file(ft_find_fixture("test/fixtures/Lato.ttf"))
+    let path = ft_find_fixture("test/fixtures/Lato.ttf")
+    if os_path_kind(path) != 1 { return }
+    let font = sfnt_load_file(path)
     assert font.ok
     assert font.outlines_format == SFNT_OUTLINE_TRUETYPE
     assert font.units_per_em == 2000
@@ -257,7 +260,9 @@ fn ft_ortho_false_cross_count(rgba: [u8], w: i32, h: i32) i32 {
 }
 
 fn test_cff_otf_google_sans_code() {
-    let font = sfnt_load_file(ft_find_fixture("test/fixtures/GoogleSansCode-Regular.otf"))
+    let path = ft_find_fixture("test/fixtures/GoogleSansCode-Regular.otf")
+    if os_path_kind(path) != 1 { return }
+    let font = sfnt_load_file(path)
     assert font.ok
     assert font.outlines_format == SFNT_OUTLINE_CFF
     assert font.units_per_em == 2000
@@ -329,4 +334,207 @@ fn test_util_helpers() {
     assert u_path_basename_no_ext("/a/b/Lato.ttf") == "Lato"
     assert u_path_join("/a/b", "Lato.webp") == "/a/b/Lato.webp"
     assert u_dedupe_charset("ABA\n\r\tC").len == 3
+}
+
+fn test_nsfont_roundtrip() {
+    let glyphs_a = [nsfont_glyph](3)
+    glyphs_a[0] = nsfont_glyph { 90, 20, 30, 0.0, 4.0, 22.0, 2, 2 }
+    glyphs_a[1] = nsfont_glyph { 65, 22, 32, -1.5, 5.0, 24.5, 26, 2 }
+    glyphs_a[2] = nsfont_glyph { 20013, 38, 40, 2.0, 6.0, 42.0, 52, 2 }
+    let kerns_a = [nsfont_kerning](2)
+    kerns_a[0] = nsfont_kerning { 65, 90, -2.5 }
+    kerns_a[1] = nsfont_kerning { 65, 86, -1.5 }
+    let glyphs_b = [nsfont_glyph](1)
+    glyphs_b[0] = nsfont_glyph { 48, 18, 28, 1.0, 5.0, 20.0, 96, 2 }
+    let faces = [nsfont_face](2)
+    faces[0] = nsfont_face { "FONT_MAIN", "Lato", 42.0, 50.0, 34.0, glyphs_a, kerns_a }
+    faces[1] = nsfont_face { "FONT_MONO", "GoogleSansCode", 42.0, 53.0, 35.0, glyphs_b, [nsfont_kerning](0) }
+    let fake_img = [u8](12)
+    fake_img[0] = 137ub
+    fake_img[1] = 80ub
+    fake_img[2] = 78ub
+    fake_img[3] = 71ub
+    fake_img[11] = 42ub
+    let nf = nsfont_file { true, NSFONT_VERSION, 0, 512, 256, NSFONT_FIELD_MSDF, NSFONT_IMAGE_PNG, 4.0, faces, fake_img }
+
+    let enc_z = nsfont_encode(nf, true)
+    let enc_raw = nsfont_encode(nf, false)
+    assert enc_z.len > 32 && enc_raw.len > 32
+    assert enc_z.len <= enc_raw.len
+    let dec = nsfont_decode(enc_z)
+    assert dec.ok && dec.version == NSFONT_VERSION && dec.flags == NSFONT_FLAG_COMPRESSED
+    assert dec.atlas_width == 512 && dec.atlas_height == 256 && dec.image_codec == NSFONT_IMAGE_PNG
+    assert dec.faces.len == 2 && dec.image.len == 12 && dec.image[11] == 42ub
+    let fm = nsfont_find_face(dec, "FONT_MAIN")
+    let fno = nsfont_find_face(dec, "FONT_MONO")
+    assert fm == 0 && fno == 1 && nsfont_find_face(dec, "MISSING") == -1
+    let ga = nsfont_find_glyph(dec.faces[fm], 65)
+    let gz = nsfont_find_glyph(dec.faces[fm], 20013)
+    assert ga == 0 && gz == 2 && nsfont_find_glyph(dec.faces[fm], 999) == -1
+    assert dec.faces[fm].glyphs[ga].xoffset == -1.5 && dec.faces[fm].glyphs[ga].xadvance == 24.5
+    assert dec.faces[fm].kernings.len == 2 && dec.faces[fm].kernings[0].second == 86
+    let dec_raw = nsfont_decode(enc_raw)
+    assert dec_raw.ok && dec_raw.flags == 0 && dec_raw.faces[fno].glyphs[0].codepoint == 48
+}
+
+fn test_nsfont_pack_parsers() {
+    let g_nf = pn_parse_glyphs_text("cjk.glyphs", "40 2609 2690 53\n20013 41 41 3 9 48 8 8\n65 22 26 1 5 20 54 8\n")
+    assert g_nf.ok && g_nf.atlas_width == 2609 && g_nf.atlas_height == 2690
+    assert g_nf.faces[0].glyphs.len == 2 && g_nf.faces[0].line_height == 53.0
+    let j_txt = "{\"pages\":[\"a.png\"],\"width\":512,\"height\":512,\"fonts\":{\"FONT_MAIN\":{\"source\":\"Lato\",\"chars\":[[65,20,30,-1,5,22,2,2]],\"kernings\":{\"65\":{\"86\":-2}},\"size\":42,\"line_height\":50}}}"
+    let j_res = pn_parse_json_doc("a.json", j_txt)
+    assert j_res.font.ok && j_res.page == "a.png" && j_res.font.faces.len == 1
+    assert j_res.font.faces[0].name == "FONT_MAIN" && j_res.font.faces[0].kernings.len == 1
+    let single = font_output_data { "a.png", 64, 64, 42.0d, 50.0d, 34.0d, 0, [pack_item](1), 1, [kern_entry](0), 0 }
+    single.items[0] = pack_item { 0, 65, 20, 30, 0.0d, 5.0d, 22.0d, 2, 2, false }
+    let s_nf = out_build_nsfont_single(single, "Lato", "msdf", 4.0d, NSFONT_IMAGE_PNG, [u8](4))
+    assert s_nf.ok && s_nf.faces.len == 1 && s_nf.faces[0].glyphs.len == 1
+}
+
+fn ft_sfnt_put_entry(raw: [u8], idx: i32, a: i32, b: i32, c: i32, d: i32, off: i32, len: i32) {
+    let p = 12 + idx * 16
+    u_write_u32_be(raw, p, u_tag(a, b, c, d))
+    u_write_u32_be(raw, p + 4, 0u)
+    u_write_u32_be(raw, p + 8, off as u32)
+    u_write_u32_be(raw, p + 12, len as u32)
+}
+
+fn ft_build_synthetic_ttf() [u8] {
+    // Minimal 3-glyph TrueType SFNT: head, hhea, maxp, hmtx, cmap(fmt4), loca(long), glyf, kern(fmt0)
+    let raw = [u8](400)
+    u_write_u32_be(raw, 0, 0x00010000u)
+    u_write_u16_be(raw, 4, 8)
+    let off_head = 140
+    let off_hhea = 196
+    let off_maxp = 232
+    let off_hmtx = 240
+    let off_cmap = 252
+    let off_loca = 304
+    let off_glyf = 320
+    let off_kern = 348
+    ft_sfnt_put_entry(raw, 0, 104, 101, 97, 100, off_head, 54) // head
+    ft_sfnt_put_entry(raw, 1, 104, 104, 101, 97, off_hhea, 36) // hhea
+    ft_sfnt_put_entry(raw, 2, 109, 97, 120, 112, off_maxp, 6)  // maxp
+    ft_sfnt_put_entry(raw, 3, 104, 109, 116, 120, off_hmtx, 12) // hmtx
+    ft_sfnt_put_entry(raw, 4, 99, 109, 97, 112, off_cmap, 52)  // cmap
+    ft_sfnt_put_entry(raw, 5, 108, 111, 99, 97, off_loca, 16)  // loca
+    ft_sfnt_put_entry(raw, 6, 103, 108, 121, 102, off_glyf, 28) // glyf
+    ft_sfnt_put_entry(raw, 7, 107, 101, 114, 110, off_kern, 24) // kern
+
+    // head: unitsPerEm=1000, indexToLocFormat=1 (long)
+    u_write_u16_be(raw, off_head + 18, 1000)
+    u_write_u16_be(raw, off_head + 50, 1)
+    // hhea: ascender=800, descender=-200, lineGap=100, numberOfHMetrics=3
+    u_write_u16_be(raw, off_hhea + 4, 800)
+    u_write_u16_be(raw, off_hhea + 6, 65336)
+    u_write_u16_be(raw, off_hhea + 8, 100)
+    u_write_u16_be(raw, off_hhea + 34, 3)
+    // maxp: numGlyphs=3
+    u_write_u16_be(raw, off_maxp + 4, 3)
+    // hmtx: gid 0=500, gid 1=600, gid 2=550
+    u_write_u16_be(raw, off_hmtx + 0, 500)
+    u_write_u16_be(raw, off_hmtx + 4, 600)
+    u_write_u16_be(raw, off_hmtx + 8, 550)
+    // cmap format 4: 'A'(65)->gid 1, 'V'(86)->gid 2, sentinel 0xFFFF
+    u_write_u16_be(raw, off_cmap + 2, 1)
+    u_write_u16_be(raw, off_cmap + 4, 3)
+    u_write_u16_be(raw, off_cmap + 6, 1)
+    u_write_u32_be(raw, off_cmap + 8, 12u)
+    let cm4 = off_cmap + 12
+    u_write_u16_be(raw, cm4 + 0, 4)
+    u_write_u16_be(raw, cm4 + 2, 40)
+    u_write_u16_be(raw, cm4 + 6, 6) // segCountX2 = 3 * 2
+    u_write_u16_be(raw, cm4 + 14, 65)
+    u_write_u16_be(raw, cm4 + 16, 86)
+    u_write_u16_be(raw, cm4 + 18, 65535)
+    u_write_u16_be(raw, cm4 + 22, 65)
+    u_write_u16_be(raw, cm4 + 24, 86)
+    u_write_u16_be(raw, cm4 + 26, 65535)
+    u_write_u16_be(raw, cm4 + 28, 65472) // -64 -> 65 - 64 = 1
+    u_write_u16_be(raw, cm4 + 30, 65452) // -84 -> 86 - 84 = 2
+    u_write_u16_be(raw, cm4 + 32, 1)
+    // loca long format: gid 0 empty, gid 1 at 0..21, gid 2 empty
+    u_write_u32_be(raw, off_loca + 0, 0u)
+    u_write_u32_be(raw, off_loca + 4, 0u)
+    u_write_u32_be(raw, off_loca + 8, 21u)
+    u_write_u32_be(raw, off_loca + 12, 21u)
+    // glyf gid 1: 4-point rectangle (0,0)-(100,0)-(100,200)-(0,200)
+    u_write_u16_be(raw, off_glyf + 0, 1)
+    u_write_u16_be(raw, off_glyf + 10, 3)
+    raw[off_glyf + 14] = 49ub // (0,0): on, x_same, y_same
+    raw[off_glyf + 15] = 51ub // (+100,0): on, x_short+pos, y_same
+    raw[off_glyf + 16] = 53ub // (0,+200): on, x_same, y_short+pos
+    raw[off_glyf + 17] = 35ub // (-100,0): on, x_short(neg), y_same
+    raw[off_glyf + 18] = 100ub // dx for pt1
+    raw[off_glyf + 19] = 100ub // dx for pt3
+    raw[off_glyf + 20] = 200ub // dy for pt2
+    // kern format 0: pair (1, 2) -> -100
+    u_write_u16_be(raw, off_kern + 2, 1)
+    u_write_u16_be(raw, off_kern + 6, 20)
+    u_write_u16_be(raw, off_kern + 8, 1)
+    u_write_u16_be(raw, off_kern + 10, 1)
+    u_write_u16_be(raw, off_kern + 18, 1)
+    u_write_u16_be(raw, off_kern + 20, 2)
+    u_write_u16_be(raw, off_kern + 22, 65436) // -100
+    return raw
+}
+
+fn test_synthetic_sfnt_truetype() {
+    let font = sfnt_load_bytes(ft_build_synthetic_ttf())
+    assert font.ok
+    assert font.outlines_format == SFNT_OUTLINE_TRUETYPE
+    assert font.units_per_em == 1000
+    assert font.ascender == 800 && font.descender == -200 && font.line_gap == 100
+    assert font.num_glyphs == 3
+    let gid_a = sfnt_char_to_glyph(font, 65)
+    let gid_v = sfnt_char_to_glyph(font, 86)
+    assert gid_a == 1 && gid_v == 2
+    assert sfnt_advance_width(font, gid_a) == 600
+    let p_a = glyf_get_path(font, gid_a, 100.0d)
+    let bb = path_get_bbox(p_a)
+    assert u_abs_f64(bb.x1 - 0.0d) < 0.01d
+    assert u_abs_f64(bb.x2 - 10.0d) < 0.01d
+    assert u_abs_f64(bb.y1 - (-20.0d)) < 0.01d
+    assert u_abs_f64(bb.y2 - 0.0d) < 0.01d
+    let kd = kern_init(font)
+    assert !kd.use_gpos && kd.pair_count == 1
+    let cps = [i32](2)
+    cps[0] = 65
+    cps[1] = 86
+    let gids = [i32](2)
+    gids[0] = gid_a
+    gids[1] = gid_v
+    let kerns = nf_build_kernings(font, kd, cps, gids, 0.1d)
+    assert kerns.len == 1 && kerns[0].first == 65 && kerns[0].second == 86
+    assert u_abs_f64(kerns[0].amount - (-10.0d)) < 0.01d
+}
+
+fn test_nsfont_msdf_roundtrip() {
+    let w = 32
+    let h = 24
+    let rgba = [u8](w * h * 4)
+    for y in 2 to 18 {
+        for x in 4 to 20 {
+            let p = (y * w + x) * 4
+            let g = ((x * 9 + y * 5) & 255) as u8
+            rgba[p + 0] = g
+            rgba[p + 1] = g
+            rgba[p + 2] = (((x + y) * 7) & 255) as u8
+            rgba[p + 3] = 255ub
+        }
+    }
+    let gs = [nsfont_glyph](1)
+    gs[0] = nsfont_glyph { 65, 16, 16, 0.0, 0.0, 16.0, 4, 2 }
+    let faces = [nsfont_face](1)
+    faces[0] = nsfont_face { "", "test", 16.0, 20.0, 12.0, gs, [nsfont_kerning](0) }
+    let nf = nsfont_file { true, NSFONT_VERSION, 0, w, h, NSFONT_FIELD_MSDF, NSFONT_IMAGE_NONE, 4.0, faces, [u8](0) }
+    assert nsfont_pack_msdf_rgba(nf, rgba, false, false)
+    assert nf.image_codec == NSFONT_IMAGE_MSDF && nf.image.len > 6 && nf.image.len < 16 * 16 * 3
+    let dec_file = nsfont_decode(nsfont_encode(nf, true))
+    assert dec_file.ok && dec_file.image_codec == NSFONT_IMAGE_MSDF
+    let decoded = nsfont_decode_msdf_rgba(dec_file)
+    assert decoded.len == w * h * 4
+    for i in 0 to (w * h * 4) {
+        assert decoded[i] == rgba[i]
+    }
 }

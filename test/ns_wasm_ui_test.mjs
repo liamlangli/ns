@@ -485,7 +485,7 @@ gpuRuntime.device = {
   createTexture() { return gpuContext.getCurrentTexture(); },
   createBindGroup() { return {}; },
   createBuffer({ size }) { return { size }; },
-  queue: { writeTexture() {}, writeBuffer() {} },
+  queue: { writeTexture() {}, writeBuffer() {}, copyExternalImageToTexture() {} },
   createCommandEncoder() {
     return { beginRenderPass(descriptor) {
       const draws = [];
@@ -506,6 +506,42 @@ gpuRuntime.ui('ui_flush_overlay', [gpuUI, 0]);
 assert.equal(gpuPasses.length, 1);
 assert.equal(gpuPasses[0].descriptor.colorAttachments[0].clearValue.a, 0);
 assert.deepEqual(gpuPasses[0].draws, [[6, 3, 0, 0]], 'solid UI commands are batched together');
+
+// Real .nsfont loading: both FONT_MAIN and FONT_MONO come from one fetch and one MSDF-RC decode.
+const nsfontPath = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../lib/assets/latin_mono.nsfont');
+const nsfontBytes = new Uint8Array(fs.readFileSync(nsfontPath));
+const prevFetch = globalThis.fetch;
+const prevWriteTexture = gpuRuntime.device.queue.writeTexture;
+let fetchCount = 0;
+let uploadBytes = 0;
+let uploadedNonZero = 0;
+globalThis.fetch = async url => {
+  fetchCount++;
+  assert.equal(url, 'latin_mono.nsfont');
+  return { ok: true, async arrayBuffer() { return nsfontBytes.buffer.slice(nsfontBytes.byteOffset, nsfontBytes.byteOffset + nsfontBytes.byteLength); } };
+};
+gpuRuntime.device.queue.writeTexture = (dest, data, layout, size) => {
+  if (layout?.bytesPerRow === 512 * 4 && size?.[0] === 512 && size?.[1] === 512) {
+    uploadBytes = data.length;
+    for (let i = 0; i < data.length; i++) if (data[i] !== 0) uploadedNonZero++;
+  }
+};
+try {
+  await gpuRuntime.uiGPU.loadFonts({
+    0: ['latin_mono.nsfont', 'FONT_MAIN'],
+    1: ['latin_mono.nsfont', 'FONT_MONO'],
+  });
+} finally {
+  globalThis.fetch = prevFetch;
+  gpuRuntime.device.queue.writeTexture = prevWriteTexture;
+}
+assert.equal(fetchCount, 1, '.nsfont is fetched once for multiple faces');
+assert.equal(uploadBytes, 512 * 512 * 4, '.nsfont MSDF-RC image decodes to full 512x512 RGBA8');
+assert(uploadedNonZero > 100000, '.nsfont MSDF-RC decoded pixels are non-empty');
+assert(gpuRuntime.uiGPU.fonts.get(0).glyphs.size > 50);
+assert(gpuRuntime.uiGPU.fonts.get(1).glyphs.size > 50);
+assert(gpuRuntime.uiGPU.fonts.get(0).glyphs.has(65));
+assert(gpuRuntime.uiGPU.fonts.get(1).glyphs.has(48));
 
 fs.rmSync(root, { recursive: true, force: true });
 console.log('PASS: the ui module compiles to wasm and runs on the browser middleware (renderer, widgets, text metrics, selection).');

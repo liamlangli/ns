@@ -23,7 +23,7 @@ fn main() {
     }
     g_font_main = font_load("oxanium")
     g_font_alternate = font_load("roboto")
-    g_font_cjk = font_load("cjk")
+    g_font_cjk = font_load("pingfang_sc")
     if g_demo {
         demo_init()
     } else {

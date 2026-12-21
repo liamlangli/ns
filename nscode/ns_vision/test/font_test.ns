@@ -1,0 +1,61 @@
+use std
+use io
+use os
+use nsfont
+
+fn find_asset(rel: str) str {
+    if os_path_kind(rel) == 1 { return rel }
+    let alt = "nscode/ns_vision/" + rel
+    if os_path_kind(alt) == 1 { return alt }
+    return rel
+}
+
+fn find_shared_nsfont(name: str) str {
+    let filename = `{name}.nsfont`
+    let path = `lib/assets/{filename}`
+    if os_path_kind(path) == 1 { return path }
+    path = `../../lib/assets/{filename}`
+    if os_path_kind(path) == 1 { return path }
+    let asset_root = os_env("NS_UI_ASSET_ROOT")
+    if asset_root.len > 0 {
+        path = `{asset_root}/{filename}`
+        if os_path_kind(path) == 1 { return path }
+    }
+    let ns_home = os_env("NS_HOME")
+    if ns_home.len > 0 {
+        path = `{ns_home}/.ns/ref/assets/{filename}`
+        if os_path_kind(path) == 1 { return path }
+    }
+    let home = os_env("HOME")
+    if home.len > 0 {
+        path = `{home}/.ns/ref/assets/{filename}`
+        if os_path_kind(path) == 1 { return path }
+    }
+    return `lib/assets/{filename}`
+}
+
+fn check_nsfont_path(path: str, min_glyphs: i32, sample_cp: i32) {
+    let nf = nsfont_read(path)
+    assert nf.ok && nf.faces.len == 1 && nf.image.len > 0
+    let face = nf.faces[0]
+    assert nf.atlas_width > 0 && nf.atlas_height > 0
+    assert face.font_size > 0.0 && face.line_height > 0.0
+    assert face.glyphs.len >= min_glyphs
+    let gi = nsfont_find_glyph(face, sample_cp)
+    assert gi >= 0 && face.glyphs[gi].codepoint == sample_cp
+    assert face.glyphs[gi].width > 0 && face.glyphs[gi].height > 0
+    assert nf.image_codec == NSFONT_IMAGE_MSDF
+    let rgba = nsfont_decode_msdf_rgba(nf)
+    assert rgba.len == nf.atlas_width * nf.atlas_height * 4
+    let g = face.glyphs[gi]
+    let p = ((g.y + g.height / 2) * nf.atlas_width + g.x + g.width / 2) * 4
+    assert rgba[p + 3] == 255ub
+}
+
+fn main() {
+    check_nsfont_path(find_asset("assets/oxanium.nsfont"), 90, 65)
+    check_nsfont_path(find_asset("assets/oxanium.nsfont"), 90, 43)
+    check_nsfont_path(find_asset("assets/roboto.nsfont"), 90, 65)
+    check_nsfont_path(find_shared_nsfont("pingfang_sc"), 3500, 20013)
+    print("vision: nsfont assets verified\n")
+}

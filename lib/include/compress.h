@@ -53,4 +53,26 @@ const char *compress_status_str(int32_t status);
 // Pinned upstream zlib version, e.g. "1.3.1".
 const char *compress_zlib_version(void);
 
+// Lossless glyph-tiled MSDF range codec (MSDF-RC).
+// Flags control alpha-channel coding and background alpha value outside glyph rects.
+enum {
+    NS_COMPRESS_MSDF_ALPHA = 1,
+    NS_COMPRESS_MSDF_BG_ALPHA_255 = 2
+};
+
+// Worst-case encoded buffer size for an atlas_w x atlas_h RGBA8 atlas.
+int32_t compress_msdf_bound(int32_t atlas_w, int32_t atlas_h);
+
+// Encode non-overlapping glyph rects (flat x, y, w, h i32 quads) from an
+// atlas_w x atlas_h RGBA8 image. When rect_count == 0, encodes the full atlas.
+int32_t compress_msdf_encode(const uint8_t *rgba, int32_t atlas_w, int32_t atlas_h,
+                             const int32_t *rects, int32_t rect_count, int32_t flags,
+                             uint8_t *dst, int32_t capacity);
+
+// Decode an MSDF-RC stream back into a tightly packed atlas_w x atlas_h RGBA8 buffer.
+int32_t compress_msdf_decode(const uint8_t *src, int32_t size,
+                             int32_t atlas_w, int32_t atlas_h,
+                             const int32_t *rects, int32_t rect_count,
+                             uint8_t *rgba, int32_t capacity);
+
 #endif // NS_COMPRESS_H
