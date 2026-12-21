@@ -1,6 +1,6 @@
 # Container Types
 
-Nano Script supports explicit container type labels for arrays, dictionaries,
+Nanoscript supports explicit container type labels for arrays, dictionaries,
 and sets:
 
 ```ns

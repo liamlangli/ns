@@ -1,4 +1,4 @@
-# Build and install Nano Script on Windows using native MSVC (no MinGW/LLVM/MSYS2).
+# Build and install Nanoscript on Windows using native MSVC (no MinGW/LLVM/MSYS2).
 # Run from a Visual Studio x64 Native Tools / Developer PowerShell:
 #   powershell -ExecutionPolicy Bypass -File scripts\build_windows_msvc.ps1
 $ErrorActionPreference = 'Stop'
@@ -157,4 +157,4 @@ Copy-Item 'bin\win64\imports.txt' "$installRoot\lib\win64\imports.txt"
 Copy-Item 'bin\*.dll', 'bin\lib*.a' "$installRoot\lib\"
 Copy-Item 'third_party\zlib\LICENSE' "$installRoot\share\licenses\zlib\LICENSE"
 
-Write-Host "Installed Nano Script ($version) into $installRoot"
+Write-Host "Installed Nanoscript ($version) into $installRoot"

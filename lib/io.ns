@@ -24,7 +24,7 @@ ref fn io_image_resize(img: ref io_image, width: i32, height: i32) ref io_image
 // GLB documents and decoded primitives are opaque handles. The document keeps
 // its original JSON and BIN chunks intact, so read/write preserves fields the
 // mesh convenience reader does not interpret. Bulk copies publish tightly
-// packed attributes into caller-owned Nano Script arrays.
+// packed attributes into caller-owned Nanoscript arrays.
 ref fn io_glb_read(path: str) u64
 ref fn io_glb_create(json: [u8], json_size: i32, data: [u8], data_size: i32) u64
 ref fn io_glb_valid(glb: u64) bool

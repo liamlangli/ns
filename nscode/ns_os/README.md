@@ -1,6 +1,6 @@
 # ns_os
 
-A bare-metal **AArch64 (ARMv8-A)** operating system written in **Nano Script**
+A bare-metal **AArch64 (ARMv8-A)** operating system written in **Nanoscript**
 and compiled with `ns`'s native AArch64 backend (`ns --macho-o --strtab`),
 executed directly on Apple Silicon hardware virtualization via a minimal macOS
 **Hypervisor.framework (HVF)** VMM with a **QEMU `virt`-compatible** memory map.
@@ -20,7 +20,7 @@ nscode/ns_os/
       hal.S               MMIO, sysregs, MMU/TLBI/I-cache, PSCI, EL0 trampoline
       kernel.order        pins _start at offset 0 of __TEXT,__text
     rt/
-      ns_krt.c            freestanding zero-libc Nano Script runtime (8 MiB heap)
+      ns_krt.c            freestanding zero-libc Nanoscript runtime (8 MiB heap)
       macho_to_bin.c      flattens -preload Mach-O kernel to flat kernel.bin
     hal.ns                board memory map constants and HAL ref fn declarations
     fmt.ns                hex/string parsing and formatting helpers
@@ -54,7 +54,7 @@ nscode/ns_os/
 | `0x0900_0000 - 0x0900_0FFF` | 4 KiB   | PL011 UART0 (INTID 33)                     |
 | `0x0A00_0000 - 0x0A00_0FFF` | 4 KiB   | NSBLK MMIO block device (256 × 512B)       |
 | `0x4000_0000 - 0x401F_FFFF` | 2 MiB   | Kernel image (`_start` at `0x4000_0000`)   |
-| `0x4020_0000 - 0x409F_FFFF` | 8 MiB   | Freestanding Nano Script heap (`ns_krt.c`) |
+| `0x4020_0000 - 0x409F_FFFF` | 8 MiB   | Freestanding Nanoscript heap (`ns_krt.c`) |
 | `0x40A0_0000 - 0x40BF_FFFF` | 2 MiB   | Stage-1 page table pool (L1/L2/L3)         |
 | `0x40C0_0000 - 0x43FF_FFFF` | 52 MiB  | Physical 4 KiB page frame allocator (PMM)  |
 | `0x4400_0000`               | —       | Unmapped guard VA (tested via `AT S1E1R`)  |

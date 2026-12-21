@@ -1,7 +1,7 @@
 {
     "name": "nslang",
-    "displayName": "Nano Script",
-    "description": "Nano Script language support, including project run and build commands.",
+    "displayName": "Nanoscript",
+    "description": "Nanoscript language support, including project run and build commands.",
     "version": "0.1.3",
     "publisher": "liamlangli",
     "license": "MIT",
@@ -25,7 +25,7 @@
             {
                 "id": "ns",
                 "aliases": [
-                    "Nano Script",
+                    "Nanoscript",
                     "ns",
                     "nslang"
                 ],
@@ -48,7 +48,7 @@
         ],
         "themes": [
             {
-                "label": "Nano Script",
+                "label": "Nanoscript",
                 "uiTheme": "vs-dark",
                 "path": "./themes/nanoscript-color-theme.json"
             }
@@ -57,13 +57,13 @@
             {
                 "command": "nslang.run",
                 "title": "Run Project",
-                "category": "Nano Script",
+                "category": "Nanoscript",
                 "icon": "$(play)"
             },
             {
                 "command": "nslang.build",
                 "title": "Build Project",
-                "category": "Nano Script",
+                "category": "Nanoscript",
                 "icon": "$(tools)"
             }
         ],
@@ -82,13 +82,13 @@
             ]
         },
         "configuration": {
-            "title": "Nano Script",
+            "title": "Nanoscript",
             "properties": {
                 "nslang.executablePath": {
                     "type": "string",
                     "default": "ns",
                     "scope": "resource",
-                    "description": "Path or command name for the Nano Script executable used by Run Project and Build Project."
+                    "description": "Path or command name for the Nanoscript executable used by Run Project and Build Project."
                 }
             }
         },

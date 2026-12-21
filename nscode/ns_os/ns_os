@@ -24,7 +24,7 @@ fi
 case "${1:-}" in
     --help|-h)
         echo 'Usage: ns_os [--build | --test | --cmd <script> | --timeout <ms> | --mem <mb>]'
-        echo 'Build the bare-metal AArch64 Nano Script kernel and run it under macOS HVF.'
+        echo 'Build the bare-metal AArch64 Nanoscript kernel and run it under macOS HVF.'
         echo 'With no --cmd, attaches directly to the interactive serial console (Ctrl-A x to quit).'
         exit 0
         ;;

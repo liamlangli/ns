@@ -1,6 +1,6 @@
 # ns_tex
 
-Apple texture cooking written in Nano Script. `ns_tex` reads the project's
+Apple texture cooking written in Nanoscript. `ns_tex` reads the project's
 `ns.mod`, selects its `[cook.ios]` or `[cook.macos]` rule, invokes Xcode's
 `textureconverter`, validates the KTX1 output and packs NSTX v1 files for
 `gpu_texture_load_cooked` and UI atlases. It needs ns, its `os`/`io` modules,

@@ -504,7 +504,7 @@ void view_set_app_name(view *v, const char *name) {
 }
 
 // The title is copied: the caller's string may not outlive the window. A
-// Nano Script str crosses into native code as a temporary C copy that is
+// Nanoscript str crosses into native code as a temporary C copy that is
 // released when the call returns, so the view never keeps that pointer.
 static char *view_title_copy;
 

@@ -284,7 +284,7 @@ fn fs_tonemap(data: fragment_input) float4 {
     }
 }
 
-let canvas_view = view_create("Nano Script — Compute MIS Path Tracer", 960, 540)
+let canvas_view = view_create("Nanoscript — Compute MIS Path Tracer", 960, 540)
 let path_shader = 0u
 let tonemap_shader = 0u
 let tonemap_state = 0u

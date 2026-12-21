@@ -1,6 +1,12 @@
-Nano Script
------------
-> A minimal, data-oriented functional programming language.
+Nanoscript
+----------
+> A gpu-oriented programming language.
+
+Built for high-performance program development by pairing simple, low-nesting
+data structures (plain value structs, flat arrays, explicit concrete types)
+with a compiler and shader transpiler (`MSL` / `GLSL` / `HLSL` / `WGSL`,
+native AOT, Wasm, and GPU-parallel `nsc`) designed to unlock full GPU
+performance. See [doc/README.md](doc/README.md) for the full documentation.
 
 ## Install
 

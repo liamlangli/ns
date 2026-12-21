@@ -2,7 +2,7 @@
 
 #include "ns_type.h"
 
-// Nano Script linter.
+// Nanoscript linter.
 //
 // The linter works on the token stream instead of the AST: style is about the
 // bytes between tokens, and a file that does not parse should still be

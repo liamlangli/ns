@@ -12,7 +12,7 @@
 // thread-local buffer and read back with net_buf_byte()/net_buf_read().
 //
 // Sockets are identified by their integer file descriptor. Blocking calls
-// release the Nano Script interpreter lock, so they are suitable for worker
+// release the Nanoscript interpreter lock, so they are suitable for worker
 // tasks. Each worker has independent receive/UDP-reply staging state.
 //
 // Two implementations provide the same symbols:

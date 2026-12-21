@@ -1,10 +1,10 @@
 # GPU-assisted compilation
 
 This is an experimental **compiler acceleration** path, not a new execution
-target for Nano Script programs. AArch64 and AMD64 native compilation can run
+target for Nanoscript programs. AArch64 and AMD64 native compilation can run
 their module-wide SSA last-use analysis on Metal. Parsing, semantic analysis,
 SSA lowering, register assignment, instruction emission and system linking
-still execute on the CPU. Wasm and ns_cpu emission are unchanged.
+still execute on the CPU. Wasm and ns_cpu emission are unchanged. For the self-hosted GPU-parallel function-block compiler, see [nsc/README.md](../nsc/README.md).
 
 ## Use
 

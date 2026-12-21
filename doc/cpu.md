@@ -1,6 +1,6 @@
 # ns_cpu: register bytecode interpreter
 
-`ns_cpu` is a third way to run Nano Script, next to the AST interpreter
+`ns_cpu` is a third way to run Nanoscript, next to the AST interpreter
 (`ns run`) and native code (`ns build`). It lowers the SSA module the native
 backends consume (doc/ssa.md) into the instruction set of a small virtual CPU,
 and a threaded interpreter runs that code. It exists for two reasons:

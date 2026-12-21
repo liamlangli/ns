@@ -1,6 +1,6 @@
 // nsc/lexer.ns
 // ---------------------------------------------------------------------------
-// A self-hosted tokenizer for Nano Script, written in Nano Script itself.
+// A self-hosted tokenizer for Nanoscript, written in Nanoscript itself.
 //
 // This is the first stage of the clean-room "ns in ns" reimplementation of the
 // language front-end. It scans a source string into a flat array of tokens,

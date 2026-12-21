@@ -54,6 +54,7 @@ extern void *view_linux_display(void) __attribute__((weak));
 #define GPU_VK_USE_WRITE_TEXTURE (1u << 6)
 #define GPU_VK_USE_SECONDARY_WRITE_TEXTURE (1u << 7)
 #define GPU_VK_USE_TEXTURE_TABLE (1u << 8)
+#define GPU_VK_USE_MASK_LINEAR (1u << 9)
 
 typedef struct gpu_vk_buffer {
     VkBuffer buffer;
@@ -77,6 +78,7 @@ typedef struct gpu_vk_texture {
     u32 usage;
     ns_bool depth;
     ns_bool transient;
+    gpu_pixel_format pixel_format;
 } gpu_vk_texture;
 
 typedef struct gpu_vk_pipeline_entry {
@@ -316,6 +318,29 @@ static VkFormat gpu_vk_format(gpu_pixel_format format) {
         case PIXELFORMAT_DEPTH: return VK_FORMAT_D32_SFLOAT;
         case PIXELFORMAT_DEPTH16: return VK_FORMAT_D16_UNORM;
         case PIXELFORMAT_DEPTH_STENCIL: return VK_FORMAT_D24_UNORM_S8_UINT;
+        case PIXELFORMAT_BC1_RGBA: return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+        case PIXELFORMAT_BC2_RGBA: return VK_FORMAT_BC2_UNORM_BLOCK;
+        case PIXELFORMAT_BC3_RGBA: return VK_FORMAT_BC3_UNORM_BLOCK;
+        case PIXELFORMAT_BC3_SRGBA: return VK_FORMAT_BC3_SRGB_BLOCK;
+        case PIXELFORMAT_BC4_R: return VK_FORMAT_BC4_UNORM_BLOCK;
+        case PIXELFORMAT_BC4_RSN: return VK_FORMAT_BC4_SNORM_BLOCK;
+        case PIXELFORMAT_BC5_RG: return VK_FORMAT_BC5_UNORM_BLOCK;
+        case PIXELFORMAT_BC5_RGSN: return VK_FORMAT_BC5_SNORM_BLOCK;
+        case PIXELFORMAT_BC6H_RGBF: return VK_FORMAT_BC6H_SFLOAT_BLOCK;
+        case PIXELFORMAT_BC6H_RGBUF: return VK_FORMAT_BC6H_UFLOAT_BLOCK;
+        case PIXELFORMAT_BC7_RGBA: return VK_FORMAT_BC7_UNORM_BLOCK;
+        case PIXELFORMAT_BC7_SRGBA: return VK_FORMAT_BC7_SRGB_BLOCK;
+        case PIXELFORMAT_ETC2_RGB8: return VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK;
+        case PIXELFORMAT_ETC2_SRGB8: return VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK;
+        case PIXELFORMAT_ETC2_RGB8A1: return VK_FORMAT_ETC2_R8G8B8A1_UNORM_BLOCK;
+        case PIXELFORMAT_ETC2_RGBA8: return VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK;
+        case PIXELFORMAT_ETC2_SRGB8A8: return VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK;
+        case PIXELFORMAT_ETC2_RG11: return VK_FORMAT_EAC_R11G11_UNORM_BLOCK;
+        case PIXELFORMAT_ETC2_RG11SN: return VK_FORMAT_EAC_R11G11_SNORM_BLOCK;
+        case PIXELFORMAT_ASTC_4x4_RGBA: return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+        case PIXELFORMAT_ASTC_4x4_SRGBA: return VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
+        case PIXELFORMAT_ASTC_6x6_RGBA: return VK_FORMAT_ASTC_6x6_UNORM_BLOCK;
+        case PIXELFORMAT_ASTC_6x6_SRGBA: return VK_FORMAT_ASTC_6x6_SRGB_BLOCK;
         default: return VK_FORMAT_UNDEFINED;
     }
 }
@@ -709,6 +734,7 @@ static u32 gpu_vk_source_usage(const char *source) {
     if (gpu_vk_source_uses(source, "ns_shadow_map")) usage |= GPU_VK_USE_SHADOW;
     if (gpu_vk_source_uses(source, "ns_texture_map")) usage |= GPU_VK_USE_TEXTURE_MAP;
     if (gpu_vk_source_uses(source, "ns_mask_map")) usage |= GPU_VK_USE_MASK_MAP;
+    if (gpu_vk_source_uses(source, "ns_mask_sample_lod")) usage |= GPU_VK_USE_MASK_LINEAR;
     if (gpu_vk_source_uses(source, "ns_read_texture")) usage |= GPU_VK_USE_READ_TEXTURE;
     if (gpu_vk_source_uses(source, "ns_write_texture")) usage |= GPU_VK_USE_WRITE_TEXTURE;
     if (gpu_vk_source_uses(source, "ns_secondary_write_texture")) usage |= GPU_VK_USE_SECONDARY_WRITE_TEXTURE;
@@ -1776,6 +1802,19 @@ static void gpu_vk_mem_copy_end(void) {
 
 // ---- textures and samplers --------------------------------------------------
 
+static ns_bool gpu_vk_block_compressed(gpu_pixel_format format) {
+    return format >= PIXELFORMAT_BC1_RGBA && format <= PIXELFORMAT_ASTC_6x6_SRGBA;
+}
+
+static ns_bool gpu_vk_texture_format_supported(i32 format) {
+    if (!_vk.physical || !_vk.device) return false;
+    VkFormat vk_format = gpu_vk_format((gpu_pixel_format)format);
+    if (vk_format == VK_FORMAT_UNDEFINED) return false;
+    VkFormatProperties props;
+    vkGetPhysicalDeviceFormatProperties(_vk.physical, vk_format, &props);
+    return (props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
+}
+
 static u32 gpu_vk_texture_create(i32 width, i32 height, i32 depth_or_layers,
                                  i32 format, u32 usage, i32 mip_count, i32 kind, const char *name) {
     (void)name;
@@ -1786,10 +1825,16 @@ static u32 gpu_vk_texture_create(i32 width, i32 height, i32 depth_or_layers,
         ns_warn("gpu", "unsupported texture format %d\n", format);
         return 0;
     }
+    if (gpu_vk_block_compressed((gpu_pixel_format)format) && !gpu_vk_texture_format_supported(format)) {
+        return 0;
+    }
     ns_bool depth = format == PIXELFORMAT_DEPTH || format == PIXELFORMAT_DEPTH16 || format == PIXELFORMAT_DEPTH_STENCIL;
     ns_bool transient = (usage & TEXTURE_USAGE_RENDER_TARGET) &&
                         !(usage & (TEXTURE_USAGE_READ | TEXTURE_USAGE_WRITE));
     VkImageUsageFlags image_usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (gpu_vk_block_compressed((gpu_pixel_format)format)) {
+        image_usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    }
     if (depth) image_usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     if (usage & TEXTURE_USAGE_RENDER_TARGET) {
         if (depth) image_usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
@@ -1871,6 +1916,7 @@ static u32 gpu_vk_texture_create(i32 width, i32 height, i32 depth_or_layers,
     texture->depth = depth;
     texture->transient = transient;
     texture->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    texture->pixel_format = (gpu_pixel_format)format;
     return _vk.texture_count++;
 }
 
@@ -2042,6 +2088,156 @@ static void gpu_vk_texture_upload(u32 tex, i32 mip, i32 layer, const void *data,
     }
     vkDestroyBuffer(_vk.device, staging, NULL);
     vkFreeMemory(_vk.device, staging_memory, NULL);
+}
+
+static ns_bool gpu_vk_texture_generate_mipmaps(u32 tex) {
+    if (!gpu_vk_texture_valid(tex) || _vk.pass_open) return false;
+    gpu_vk_texture *texture = &_vk.textures[tex];
+    if (texture->mips <= 1 || texture->depth || texture->transient ||
+        texture->sample_count != 1 || gpu_vk_block_compressed(texture->pixel_format)) return false;
+    VkFormatProperties props;
+    vkGetPhysicalDeviceFormatProperties(_vk.physical, texture->vk_format, &props);
+    if (!(props.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) ||
+        !(props.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) ||
+        !(props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) return false;
+    ns_bool use_active = _vk.frame_active && _vk.commands_active;
+    VkCommandBuffer commands = use_active ? _vk.commands : gpu_vk_oneshot_begin();
+    if (commands == VK_NULL_HANDLE) return false;
+    gpu_vk_texture_transition(commands, texture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    i32 mip_w = texture->width;
+    i32 mip_h = texture->height;
+    i32 mip_d = texture->kind == TEXTURE_3D ? texture->depth_layers : 1;
+    for (i32 i = 1; i < texture->mips; i++) {
+        VkImageMemoryBarrier2 barrier = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+            .srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+            .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            .dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+            .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = texture->image,
+            .subresourceRange = {
+                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                .baseMipLevel = (u32)(i - 1),
+                .levelCount = 1,
+                .baseArrayLayer = 0,
+                .layerCount = (u32)texture->layers,
+            },
+        };
+        VkDependencyInfo dep = {
+            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+            .imageMemoryBarrierCount = 1,
+            .pImageMemoryBarriers = &barrier,
+        };
+        vkCmdPipelineBarrier2(commands, &dep);
+        i32 next_w = mip_w > 1 ? mip_w / 2 : 1;
+        i32 next_h = mip_h > 1 ? mip_h / 2 : 1;
+        i32 next_d = (texture->kind == TEXTURE_3D && mip_d > 1) ? mip_d / 2 : 1;
+        VkImageBlit blit = {
+            .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, (u32)(i - 1), 0, (u32)texture->layers},
+            .srcOffsets = {{0, 0, 0}, {mip_w, mip_h, mip_d}},
+            .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, (u32)i, 0, (u32)texture->layers},
+            .dstOffsets = {{0, 0, 0}, {next_w, next_h, next_d}},
+        };
+        vkCmdBlitImage(commands, texture->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+        mip_w = next_w;
+        mip_h = next_h;
+        mip_d = next_d;
+    }
+    VkImageLayout settled = (texture->usage & TEXTURE_USAGE_WRITE)
+                                ? VK_IMAGE_LAYOUT_GENERAL
+                                : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkImageMemoryBarrier2 end_barriers[2] = {
+        {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+            .srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+            .srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT,
+            .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            .newLayout = settled,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = texture->image,
+            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, (u32)(texture->mips - 1), 0, (u32)texture->layers},
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+            .srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+            .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .newLayout = settled,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = texture->image,
+            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, (u32)(texture->mips - 1), 1, 0, (u32)texture->layers},
+        },
+    };
+    VkDependencyInfo end_dep = {
+        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+        .imageMemoryBarrierCount = 2,
+        .pImageMemoryBarriers = end_barriers,
+    };
+    vkCmdPipelineBarrier2(commands, &end_dep);
+    texture->layout = settled;
+    if (!use_active) gpu_vk_oneshot_end(commands);
+    return true;
+}
+
+static ns_bool gpu_vk_texture_copy_from_buffer(u32 tex, i32 mip, i32 layer,
+                                               u32 src_slot, u64 src_offset,
+                                               u32 row_pitch, u32 image_pitch) {
+    ns_unused(image_pitch);
+    if (!gpu_vk_texture_valid(tex) || _vk.pass_open || mip < 0 || layer < 0) return false;
+    if (src_slot >= GPU_RESOURCE_POOL_SIZE || !_vk.buffers[src_slot].buffer) return false;
+    gpu_vk_texture *texture = &_vk.textures[tex];
+    if (mip >= texture->mips || layer >= texture->layers) return false;
+    u32 width = (u32)(texture->width >> mip); if (width == 0) width = 1;
+    u32 height = (u32)(texture->height >> mip); if (height == 0) height = 1;
+    u32 depth = texture->kind == TEXTURE_3D ? (u32)(texture->depth_layers >> mip) : 1;
+    if (depth == 0) depth = 1;
+    u32 row_len = 0;
+    if (row_pitch > 0) {
+        i32 block_w = 1;
+        i32 unit_bytes = gpu_pixel_format_size(texture->pixel_format);
+        if (unit_bytes == 0) {
+            block_w = (texture->pixel_format == PIXELFORMAT_ASTC_6x6_RGBA ||
+                       texture->pixel_format == PIXELFORMAT_ASTC_6x6_SRGBA) ? 6 : 4;
+            unit_bytes = gpu_pixel_format_row_pitch(texture->pixel_format, block_w, 1);
+        }
+        if (unit_bytes > 0) row_len = (row_pitch / (u32)unit_bytes) * (u32)block_w;
+    }
+    ns_bool use_active = _vk.frame_active && _vk.commands_active;
+    VkCommandBuffer commands = use_active ? _vk.commands : gpu_vk_oneshot_begin();
+    if (commands == VK_NULL_HANDLE) return false;
+    gpu_vk_texture_transition(commands, texture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkBufferImageCopy region = {
+        .bufferOffset = src_offset,
+        .bufferRowLength = row_len,
+        .bufferImageHeight = 0,
+        .imageSubresource = {
+            .aspectMask = texture->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
+            .mipLevel = (u32)mip,
+            .baseArrayLayer = (u32)layer,
+            .layerCount = 1,
+        },
+        .imageOffset = {0, 0, 0},
+        .imageExtent = {width, height, depth},
+    };
+    vkCmdCopyBufferToImage(commands, _vk.buffers[src_slot].buffer, texture->image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    VkImageLayout settled = (texture->usage & TEXTURE_USAGE_WRITE)
+                                ? VK_IMAGE_LAYOUT_GENERAL
+                                : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    gpu_vk_texture_transition(commands, texture, settled);
+    if (!use_active) gpu_vk_oneshot_end(commands);
+    return true;
 }
 
 static void gpu_vk_texture_destroy(u32 tex) {
@@ -2607,7 +2803,7 @@ static VkDescriptorSet gpu_vk_build_set(gpu_vk_shader *shader, u32 texture0, u32
     struct { u32 binding; u32 texture; VkSampler sampler; gpu_vk_texture *fallback; } images[] = {
         {0, shadow_tex, _vk.sampler_shadow, &_vk.dummy_depth},
         {1, texture0, _vk.sampler_linear, &_vk.dummy_texture},
-        {GPU_VK_MASK_BINDING, texture1, _vk.sampler_nearest, &_vk.dummy_texture},
+        {GPU_VK_MASK_BINDING, texture1, (shader->usage & GPU_VK_USE_MASK_LINEAR) ? _vk.sampler_linear : _vk.sampler_nearest, &_vk.dummy_texture},
     };
     u32 image_mask = 0;
     if (shader->usage & GPU_VK_USE_SHADOW) image_mask |= 1;
@@ -2825,6 +3021,9 @@ static const gpu_v2_ops _vulkan_v2_ops = {
     .texture_create = gpu_vk_texture_create,
     .texture_create_msaa = gpu_vk_texture_create_msaa,
     .texture_upload = gpu_vk_texture_upload,
+    .texture_format_supported = gpu_vk_texture_format_supported,
+    .texture_generate_mipmaps = gpu_vk_texture_generate_mipmaps,
+    .texture_copy_from_buffer = gpu_vk_texture_copy_from_buffer,
     .texture_destroy = gpu_vk_texture_destroy,
     .sampler_create = gpu_vk_sampler_create,
     .sampler_destroy = gpu_vk_sampler_destroy,

@@ -1,0 +1,247 @@
+use std
+use os
+use simd
+use shader
+use view
+use gpu
+
+struct rt_vertex {
+    position: float4,
+    uv: float2
+}
+
+fn vs_rt() rt_vertex {
+    let id = shader_vertex_id()
+    let x = -1.0
+    let y = -1.0
+    if id == 1 { x = 3.0 }
+    if id == 2 { y = 3.0 }
+    return rt_vertex { float4 { x, y, 0.0, 1.0 }, float2 { (x + 1.0) * 0.5, (1.0 - y) * 0.5 } }
+}
+
+fn fs_rt_lod(input: rt_vertex) float4 {
+    return shader_sample_texture_lod(input.uv, shader_root_f32(4))
+}
+
+fn cs_rt_read() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let w = shader_root_f32(4) as i32
+    let h = shader_root_f32(5) as i32
+    if x >= w || y >= h { return }
+    let c = shader_read_texture(x, y)
+    let r = (gpu_tex_clampf(c.x, 0.0, 1.0) * 255.0 + 0.5) as i32
+    let g = (gpu_tex_clampf(c.y, 0.0, 1.0) * 255.0 + 0.5) as i32
+    let b = (gpu_tex_clampf(c.z, 0.0, 1.0) * 255.0 + 0.5) as i32
+    let a = (gpu_tex_clampf(c.w, 0.0, 1.0) * 255.0 + 0.5) as i32
+    shader_buffer_store_i32(0, y * w + x, r | (g << 8) | (b << 16) | (a << 24))
+}
+
+fn cs_rt_fetch_mip() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let w = shader_root_f32(4) as i32
+    let h = shader_root_f32(5) as i32
+    if x >= w || y >= h { return }
+    let c = shader_fetch_texture_mip(x, y, shader_root_f32(6) as i32)
+    let r = (gpu_tex_clampf(c.x, 0.0, 1.0) * 255.0 + 0.5) as i32
+    let g = (gpu_tex_clampf(c.y, 0.0, 1.0) * 255.0 + 0.5) as i32
+    let b = (gpu_tex_clampf(c.z, 0.0, 1.0) * 255.0 + 0.5) as i32
+    let a = (gpu_tex_clampf(c.w, 0.0, 1.0) * 255.0 + 0.5) as i32
+    shader_buffer_store_i32(0, y * w + x, r | (g << 8) | (b << 16) | (a << 24))
+}
+
+fn fill_quadrants(buf: [u8], w: i32, h: i32) {
+    for y in 0 to h {
+        for x in 0 to w {
+            let i = (y * w + x) * 4
+            let r = 0
+            let g = 0
+            let b = 0
+            if x < w / 2 && y < h / 2 { r = 240; g = 40; b = 40 }
+            if x >= w / 2 && y < h / 2 { r = 40; g = 220; b = 60 }
+            if x < w / 2 && y >= h / 2 { r = 40; g = 80; b = 240 }
+            if x >= w / 2 && y >= h / 2 { r = 220; g = 200; b = 40 }
+            buf[i] = r as u8
+            buf[i + 1] = g as u8
+            buf[i + 2] = b as u8
+            buf[i + 3] = 255 as u8
+        }
+    }
+}
+
+fn fill_pbr_pattern(buf: [u8], w: i32, h: i32) {
+    for y in 0 to h {
+        for x in 0 to w {
+            let i = (y * w + x) * 4
+            let u = x as f32 / w as f32
+            let v = y as f32 / h as f32
+            let r = (128.0 + 90.0 * sin(u * 12.56637) as f32) as i32
+            let g = (128.0 + 90.0 * cos(v * 12.56637) as f32) as i32
+            let b = ((x * 29 + y * 53) % 256)
+            if (x % 16) == 0 || (y % 16) == 0 { b = 245 }
+            let a = (170.0 + 60.0 * sin((u + v) * 6.283185) as f32) as i32
+            buf[i] = r as u8
+            buf[i + 1] = g as u8
+            buf[i + 2] = b as u8
+            buf[i + 3] = a as u8
+        }
+    }
+}
+
+fn read_tex_mip(tex: u32, mip: i32, w: i32, h: i32, cs_fetch: u32) [i32] {
+    let rb = gpu_malloc((w * h * 4) as u64, GPU_MEM_SHARED, "rt fetch readback")
+    assert rb != 0
+    let root = [f32](8)
+    root[0] = tex as f32
+    root[4] = w as f32
+    root[5] = h as f32
+    root[6] = mip as f32
+    gpu_set_shader(cs_fetch)
+    gpu_set_root_data(root, 32)
+    gpu_set_storage(rb)
+    gpu_dispatch("rt fetch mip", w, h, 1)
+    gpu_wait_idle()
+    let out = [i32](w * h)
+    assert gpu_read(rb, out, (w * h * 4) as u64)
+    gpu_free(rb)
+    return out
+}
+
+fn sample_tex_lod(tex: u32, lod: f32, w: i32, h: i32, gfx: u32, st: u32, cs_read: u32) [i32] {
+    let target = gpu_texture_create(w, h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_RENDER_TARGET | GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, "rt sample target")
+    let rb = gpu_malloc((w * h * 4) as u64, GPU_MEM_SHARED, "rt sample readback")
+    assert target != 0u && rb != 0
+    let root = [f32](8)
+    root[0] = tex as f32
+    root[4] = lod
+    gpu_pass_begin("rt sample lod", target, 0u, 0u, 0u, 0u, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 0.0, 0.0)
+    gpu_set_viewport(0, 0, w, h)
+    gpu_set_scissor(0, 0, w, h)
+    gpu_set_shader(gfx)
+    gpu_set_state(st)
+    gpu_set_root_data(root, 32)
+    gpu_draw_vertices(0, 3, 1)
+    gpu_pass_end()
+    root[0] = target as f32
+    root[4] = w as f32
+    root[5] = h as f32
+    gpu_set_shader(cs_read)
+    gpu_set_root_data(root, 32)
+    gpu_set_storage(rb)
+    gpu_dispatch("rt read target", w, h, 1)
+    gpu_wait_idle()
+    let out = [i32](w * h)
+    assert gpu_read(rb, out, (w * h * 4) as u64)
+    gpu_free(rb)
+    gpu_texture_destroy(target)
+    return out
+}
+
+fn channel_error(p: i32, expected: i32, shift: i32) f32 {
+    return abs(((p >> shift) & 255) - expected) as f32
+}
+
+fn check_format(format: i32, label: str, src_data: [u8], w: i32, h: i32, mips: i32, channels: i32, max_mean_err: f32, gfx: u32, st: u32, cs_read: u32) bool {
+    if !gpu_texture_format_supported(format) {
+        print(`  {label}: unsupported, skipped\n`)
+        return false
+    }
+    let src = gpu_texture_create(w, h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, mips, GPU_TEXTURE_2D, "rt compress src")
+    assert src != 0u
+    gpu_texture_upload(src, 0, 0, src_data, (w * h * 4) as u64)
+    let dst = gpu_texture_finalize_pcg(src, w, h, mips, format, "rt compress dst")
+    assert dst != 0u
+    let sampled = sample_tex_lod(dst, 0.0, w, h, gfx, st, cs_read)
+    let err_sum: f32 = 0.0
+    let max_err: f32 = 0.0
+    let count = 0
+    for y in 0 to h {
+        for x in 0 to w {
+            let p = sampled[y * w + x]
+            let i = (y * w + x) * 4
+            for c in 0 to channels {
+                let e = channel_error(p, src_data[i + c] as i32, c * 8)
+                err_sum = err_sum + e
+                if e > max_err { max_err = e }
+                count = count + 1
+            }
+        }
+    }
+    let mean_err = err_sum / count as f32
+    print(`  {label} {w}x{h} ({mips} mips): mean_err={mean_err:.2f} max_err={max_err:.0f}\n`)
+    assert mean_err <= max_mean_err
+    // Also verify tail mip decodes non-zero.
+    let tail = sample_tex_lod(dst, (mips - 1) as f32, 1, 1, gfx, st, cs_read)
+    assert ((tail[0] & 255) + ((tail[0] >> 8) & 255) + ((tail[0] >> 16) & 255) + ((tail[0] >> 24) & 255)) > 0
+    gpu_texture_destroy(dst)
+    gpu_texture_destroy(src)
+    return true
+}
+
+fn main() {
+    let v = view_create("runtime texture test", 64, 64)
+    if !gpu_request_device(v) {
+        print("gpu_runtime_tex_test: no GPU, skipped\n")
+        return
+    }
+    let gfx = gpu_shader_graphics(vs_rt, fs_rt_lod).resource_id
+    let cs_read = gpu_shader_compute(cs_rt_read).resource_id
+    let cs_fetch = gpu_shader_compute(cs_rt_fetch_mip).resource_id
+    let st = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_ALWAYS, false, GPU_BLEND_OFF, 15u)
+    assert gfx != 0u && cs_read != 0u && cs_fetch != 0u && st != 0u
+
+    // 1. Hardware mipmap generation check (64x64 4-quadrant average).
+    let q_mips = gpu_texture_mip_count(64, 64)
+    assert q_mips == 7
+    let q_data = [u8](64 * 64 * 4)
+    fill_quadrants(q_data, 64, 64)
+    let q_tex = gpu_texture_create(64, 64, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, q_mips, GPU_TEXTURE_2D, "rt quad mip")
+    gpu_texture_upload(q_tex, 0, 0, q_data, (64 * 64 * 4) as u64)
+    assert gpu_texture_generate_mipmaps(q_tex)
+    let m0 = read_tex_mip(q_tex, 0, 64, 64, cs_fetch)
+    assert (m0[0] & 255) == 240 && ((m0[63] >> 8) & 255) == 220
+    let m6 = read_tex_mip(q_tex, 6, 1, 1, cs_fetch)
+    let avg_r = m6[0] & 255
+    let avg_g = (m6[0] >> 8) & 255
+    let avg_b = (m6[0] >> 16) & 255
+    assert abs(avg_r - 135) <= 4 && abs(avg_g - 135) <= 4 && abs(avg_b - 95) <= 4
+    let s6 = sample_tex_lod(q_tex, 6.0, 1, 1, gfx, st, cs_read)
+    assert abs((s6[0] & 255) - avg_r) <= 2 && abs(((s6[0] >> 8) & 255) - avg_g) <= 2
+    gpu_texture_destroy(q_tex)
+    print("gpu_runtime_tex_test: mipmap generation verified\n")
+
+    // 2. Runtime compression check across every supported format.
+    let pbr = [u8](64 * 64 * 4)
+    fill_pbr_pattern(pbr, 64, 64)
+    let tested = 0
+    if check_format(GPU_PIXELFORMAT_BC7, "BC7", pbr, 64, 64, 7, 4, 14.0, gfx, st, cs_read) { tested = tested + 1 }
+    if check_format(GPU_PIXELFORMAT_ASTC_4X4, "ASTC_4X4", pbr, 64, 64, 7, 4, 18.0, gfx, st, cs_read) { tested = tested + 1 }
+    if check_format(GPU_PIXELFORMAT_BC3, "BC3", pbr, 64, 64, 7, 4, 22.0, gfx, st, cs_read) { tested = tested + 1 }
+    if check_format(GPU_PIXELFORMAT_BC1, "BC1", pbr, 64, 64, 7, 3, 24.0, gfx, st, cs_read) { tested = tested + 1 }
+    if check_format(GPU_PIXELFORMAT_BC4, "BC4", pbr, 64, 64, 7, 1, 8.0, gfx, st, cs_read) { tested = tested + 1 }
+    if check_format(GPU_PIXELFORMAT_BC5, "BC5", pbr, 64, 64, 7, 2, 8.0, gfx, st, cs_read) { tested = tested + 1 }
+    assert tested > 0
+
+    // 3. Non-power-of-two partial blocks (13x7, 4 mips).
+    let npot = [u8](13 * 7 * 4)
+    fill_pbr_pattern(npot, 13, 7)
+    let best = gpu_texture_best_compressed_format()
+    assert best != GPU_PIXELFORMAT_NONE
+    check_format(best, "NPOT-auto", npot, 13, 7, gpu_texture_mip_count(13, 7), 4, 22.0, gfx, st, cs_read)
+
+    // 4. 1024x1024 11-mip timing benchmark.
+    let big_mips = gpu_texture_mip_count(1024, 1024)
+    assert big_mips == 11
+    let big_src = gpu_texture_create(1024, 1024, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, big_mips, GPU_TEXTURE_2D, "rt bench src")
+    let t0 = os_time()
+    let big_dst = gpu_texture_finalize_pcg(big_src, 1024, 1024, big_mips, 0, "rt bench dst")
+    gpu_wait_idle()
+    let dt_ms = (os_time() - t0) * 1000.0
+    assert big_dst != 0u
+    print(`gpu_runtime_tex_test: 1024x1024 (11 mips) finalize_pcg format={best} took {dt_ms:.1f} ms\n`)
+    gpu_texture_destroy(big_dst)
+    gpu_texture_destroy(big_src)
+    gpu_texture_compress_release_scratch()
+    print(`gpu_runtime_tex_test: {tested} formats verified\n`)
+}

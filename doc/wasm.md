@@ -1,6 +1,6 @@
 # WebAssembly browser projects
 
-Nano Script browser applications use the normal `app` module type plus the
+Nanoscript browser applications use the normal `app` module type plus the
 orthogonal Wasm target:
 
 ```toml
@@ -20,7 +20,7 @@ entry = "main.ns"
 the manifest above and `bin/<target name>` for a browser `[[targets]]` table,
 which keeps two browser targets of one project apart. The generated page title is the manifest
 `name`. Its favicon is copied from the manifest `icon`; without one, the
-official `ns.svg` installed with Nano Script is copied into the bundle and
+official `ns.svg` installed with Nanoscript is copied into the bundle and
 used instead. A canvas `view_create` title is retained as its accessibility
 label and does not replace the page title. If `<source>/assets` exists, its tree is synchronized into
 `<bundle>/assets` without removing unrelated output. `-o path/app.wasm` puts all

@@ -25,7 +25,7 @@ fn identity(x: num) num {
 
 ## Narrowing with `as`
 
-Nano Script is explicitly typed, so a union value cannot be used directly where
+Nanoscript is explicitly typed, so a union value cannot be used directly where
 a specific member type is required. Use the `as` cast to narrow a union to one
 of its members:
 

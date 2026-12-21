@@ -1,5 +1,5 @@
 #!/bin/sh
-# Launcher for nsc (the GPU-accelerated Nano Script compiler in ns-core).
+# Launcher for nsc (the GPU-accelerated Nanoscript compiler in ns-core).
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 NS_ARGC=$#

@@ -24,7 +24,7 @@ async function execute(action) {
 
     if (!document || document.languageId !== "ns" || document.uri.scheme !== "file") {
         void vscode.window.showWarningMessage(
-            "Open a saved Nano Script file before running or building."
+            "Open a saved Nanoscript file before running or building."
         );
         return;
     }
@@ -53,7 +53,7 @@ async function execute(action) {
         },
         scope,
         title,
-        "Nano Script",
+        "Nanoscript",
         execution
     );
 

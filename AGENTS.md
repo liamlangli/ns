@@ -2,9 +2,12 @@
 
 ## Language design
 
-- Keep Nano Script small, explicitly typed and data-oriented. Prefer plain
-  structs, concrete types and small functions. Reserve `any` for dynamic or
-  FFI boundaries where a concrete type cannot describe the value.
+- Keep Nanoscript small, explicitly typed, and gpu-oriented for
+  high-performance program development: pair simple, low-nesting data
+  structures with a compiler and shader transpiler that maximize GPU
+  performance. Prefer plain structs, flat arrays, concrete types, and small
+  functions; avoid deep nesting and reserve `any` for dynamic or FFI
+  boundaries where a concrete type cannot describe the value.
 - Preserve value semantics. Copying a plain value creates an independent
   copy. References and reference-backed containers share storage.
 - Keep `lit` strictly compile-time and immutable. Reject initialisers that
@@ -27,5 +30,5 @@
   short, self-contained functions minimize warp divergence, keep per-block
   scratch within GPU limits, and maximize GPU compilation throughput. Split
   long or multi-responsibility functions into smaller cohesive helpers.
-- Run `ns lint` on changed Nano Script sources. Use `ns lint_fix` for
+- Run `ns lint` on changed Nanoscript sources. Use `ns lint_fix` for
   mechanical fixes.

@@ -1,13 +1,27 @@
-# Nano Script Documentation
+# Nanoscript Documentation
 
 ## Design Goal
 
-- Minimal syntax and keywords for ease of learning and use.
-- Supports both interpretation and compilation, plus a register bytecode
-  interpreter (`ns run --cpu`, `.nsc` images) for platforms without JIT and for
-  hot updates; see [cpu.md](cpu.md).
-- Utilizes an explicit type system, avoiding generic types.
-- Follows a data-oriented programming approach.
+Nanoscript is built for high-performance program development by pairing
+simple, low-nesting data structures with a compiler and shader transpiler
+designed to unlock full GPU performance:
+
+- **Simple, low-nesting data structures.** Explicit concrete types (no
+  generics), plain value structs, and flat arrays keep memory layouts
+  predictable and avoid deep nesting or indirection across CPU and GPU
+  memory.
+- **GPU-first shader transpiler.** Ordinary Nanoscript functions transpile
+  directly to MSL, GLSL, HLSL, and WGSL (AOT-folded at build time or at
+  runtime) over a memory-addressed, bindless `gpu` surface; see
+  [gpu.md](gpu.md).
+- **High-throughput compiler and runtimes.** Native AOT (AArch64/AMD64),
+  WebAssembly, the `ns_cpu` register bytecode interpreter (`ns run --cpu`,
+  `.nsc` images for platforms without JIT and for hot updates; see
+  [cpu.md](cpu.md)), and GPU-parallel compilation (`nsc` function-block
+  compiler and Metal-assisted SSA analysis; see [nsc](../nsc/README.md) and
+  [compiler_gpu.md](compiler_gpu.md)).
+- **Small, direct syntax.** Minimal keywords and short, cohesive function
+  blocks that compile cleanly and in parallel on both CPU and GPU.
 
 ## Documentation
 

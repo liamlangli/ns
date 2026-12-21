@@ -4,7 +4,7 @@ nanoscript module manager
 > `ns.mod` - nanoscript module manager config file
 
 Scope-based projects require an `ns.mod` file at the project root. The file is
-TOML so tools can read project metadata before compiling any Nano Script source.
+TOML so tools can read project metadata before compiling any Nanoscript source.
 
 ```toml
 schema = "ns.mod/v2"
@@ -254,10 +254,10 @@ the image through FUSE, that launcher extracts it once into
 runs its `AppRun`; a rebuilt app extracts afresh and replaces the older copy.
 `--appimage-extract` unpacks it into `./squashfs-root`, and
 `--appimage-offset` prints where the image starts for `unsquashfs -o`. The
-manifest `icon` must name a PNG or SVG image; without one, the bundled Nano
-Script icon is used. A cross-build from another host uses the Linux launcher
-`make cross-linux` fetches. The AppImage contains the program, imported Nano
-Script shared modules, and project assets.
+manifest `icon` must name a PNG or SVG image; without one, the bundled
+Nanoscript icon is used. A cross-build from another host uses the Linux launcher
+`make cross-linux` fetches. The AppImage contains the program, imported
+Nanoscript shared modules, and project assets.
 `ns run` of an `exec` target builds a direct executable for interactive runs. An
 `eval` target runs interpreted, so on a host whose native code generator
 cannot emit an executable `ns build` still builds it: it writes a launcher that
@@ -312,7 +312,7 @@ declared target, `bin/` for a manifest without targets - while
 loopback-only live-reload server. Port 0 selects an available port. See
 `doc/wasm.md` for the lifecycle, browser ABI, WebGPU middleware, and supported
 language subset. The HTML title uses the manifest `name`; `icon` becomes the
-favicon, falling back to Nano Script's installed `ns.svg` when omitted. Set
+favicon, falling back to Nanoscript's installed `ns.svg` when omitted. Set
 `shell` to use a custom project HTML page; the build expands its `{{wasm}}`,
 `{{title}}`, and `{{favicon}}` placeholders and copies it as the bundle's
 `index.html`.
@@ -377,7 +377,7 @@ On Windows, it creates `bin/<safe-name>.sln` and
 `bin/<safe-name>.vcxproj` for Visual Studio 2022. App projects are x64 NMake
 projects in Debug and Release configurations: Build invokes
 `ns build <module> --exe -o <output>`, Clean removes that executable, and
-debugging launches it. Nano Script source files are visible in Solution Explorer,
+debugging launches it. Nanoscript source files are visible in Solution Explorer,
 excluding `bin`. Library manifests produce browsing/utility projects; their
 Build and Rebuild actions run `ns test` rather than claiming a native Windows
 library artifact.

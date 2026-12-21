@@ -1,5 +1,5 @@
 // nsc/main.ns
-// CLI entry point for nsc: the self-hosted, GPU-accelerated Nano Script compiler.
+// CLI entry point for nsc: the self-hosted, GPU-accelerated Nanoscript compiler.
 
 use std
 use os
@@ -200,7 +200,7 @@ fn cmd_check_or_run(path: str, do_run: bool) i32 {
 }
 
 fn print_usage() void {
-    print("nsc — GPU-accelerated Nano Script compiler (written in Nano Script)\n")
+    print("nsc — GPU-accelerated Nanoscript compiler (written in Nanoscript)\n")
     print("usage:\n")
     print("  nsc demo                           run 4-stage + GPU block compiler demo\n")
     print("  nsc bench [--quick] [--repeats N]  benchmark GPU vs CPU block compilation\n")

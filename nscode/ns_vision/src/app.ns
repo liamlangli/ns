@@ -86,7 +86,7 @@ fn draw_panels() {
             })
             let message = "Waiting for window capture..."
             if g_demo {
-                message = "Nano Script  |  Pure ns desktop space"
+                message = "Nanoscript  |  Pure ns desktop space"
             }
             centered_label(message, width * 0.5, height * 0.5, 24.0, float4 {
                 0.61, 0.61, 0.61, 1
@@ -207,7 +207,7 @@ fn draw_empty() {
 
 fn demo_init() {
     g_panel_count = 7
-    let names = split_lines("Nano Script\nTerminal\nSafari\nCode\nNotes\nCalendar\nMusic")
+    let names = split_lines("Nanoscript\nTerminal\nSafari\nCode\nNotes\nCalendar\nMusic")
     for i in 0 to g_panel_count {
         let slot = default_slot(i)
         g_panels[i] = vision_panel {

@@ -1,6 +1,6 @@
-# nsc: GPU-accelerated Nano Script compiler (written in Nano Script)
+# nsc: GPU-accelerated Nanoscript compiler (written in Nanoscript)
 
-`nsc` is the self-hosted Nano Script compiler (formerly `ns/`), designed around
+`nsc` is the self-hosted Nanoscript compiler (formerly `ns/`), designed around
 **ultra-fast, massively parallel GPU compilation**. In Iteration 1, `nsc` keeps
 the full 4-stage self-hosted front-end/interpreter (`lexer` → `parser` →
 `checker` → `interp`) and adds a **GPU function-block compiler** that compiles

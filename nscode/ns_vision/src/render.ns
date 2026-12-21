@@ -3,10 +3,13 @@ use io
 let g_root = [f32](48)
 lit ROOT_BYTES = 192
 let g_quad_shader: u32 = 0
-// Warehouse floor normal (RGB) and roughness (A); 0 when the asset is missing.
+// Warehouse floor normal (RGB) and roughness (A); baked lazily on the GPU.
 let g_floor_texture: u32 = 0u
-// Warehouse wall normal/roughness mip atlas; 0 when the asset is missing.
+// Warehouse wall normal/roughness/cavity; baked lazily on the GPU.
 let g_wall_texture: u32 = 0u
+let g_wh_wall_bake_shader: u32 = 0
+let g_wh_floor_bake_shader: u32 = 0
+let g_wh_textures_ready = false
 let g_background_shader: u32 = 0
 let g_storm_noise_shader: u32 = 0
 let g_storm_bg_shader: u32 = 0
@@ -119,6 +122,8 @@ fn render_init() bool {
     let target = gpu_shader_target()
     g_quad_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_vision, target, "vertex"), shader_transpile_stage(fs_vision, target, "fragment"), shader_entry(vs_vision, target), shader_entry(fs_vision, target))
     g_background_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_background, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_background, target))
+    g_wh_wall_bake_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_wh_wall_bake, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_wh_wall_bake, target))
+    g_wh_floor_bake_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_wh_floor_bake, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_wh_floor_bake, target))
     g_storm_noise_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_storm_noise_bake, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_storm_noise_bake, target))
     g_storm_bg_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_storm_bg, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_storm_bg, target))
     g_storm_sky_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen_far, target, "vertex"), shader_transpile_stage(fs_storm_sky, target, "fragment"), shader_entry(vs_fullscreen_far, target), shader_entry(fs_storm_sky, target))
@@ -141,14 +146,12 @@ fn render_init() bool {
     // Soft shadows are depth tested but never occlude: a shadow that wrote
     // depth would cut into the panels it falls across.
     g_shadow_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_NEARER_EQUAL, false, GPU_BLEND_ALPHA, GPU_COLOR_MASK_ALL)
-    g_floor_texture = load_texture("assets/warehouse_floor.png")
-    g_wall_texture = load_texture("assets/warehouse_wall.png")
     g_flat_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_ALWAYS, false, GPU_BLEND_ALPHA, GPU_COLOR_MASK_ALL)
     g_opaque_flat_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_ALWAYS, false, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
     g_bg_depth_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_EQUAL, false, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
     g_lens_write_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_ALWAYS, true, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
     g_storm_noise_tex = gpu_texture_create(513, 513, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "storm meadow tileable noise")
-    return g_quad_shader != 0u && g_background_shader != 0u && g_storm_noise_shader != 0u && g_storm_bg_shader != 0u && g_storm_sky_shader != 0u && g_storm_weather_shader != 0u && g_storm_blit_shader != 0u && g_storm_blit_blend_shader != 0u && g_storm_seed_cs != 0u && g_storm_animate_cs != 0u && g_storm_grass_near_shader != 0u && g_storm_grass_near_fade_shader != 0u && g_storm_grass_far_shader != 0u && g_storm_grass_far_fade_shader != 0u && g_storm_terrain_shader != 0u && g_dot_shader != 0u && g_lens_blur_shader != 0u && g_lens_sharp_shader != 0u && g_lens_dof_shader != 0u && g_storm_noise_tex != 0u && storm_grass_init()
+    return g_quad_shader != 0u && g_background_shader != 0u && g_wh_wall_bake_shader != 0u && g_wh_floor_bake_shader != 0u && g_storm_noise_shader != 0u && g_storm_bg_shader != 0u && g_storm_sky_shader != 0u && g_storm_weather_shader != 0u && g_storm_blit_shader != 0u && g_storm_blit_blend_shader != 0u && g_storm_seed_cs != 0u && g_storm_animate_cs != 0u && g_storm_grass_near_shader != 0u && g_storm_grass_near_fade_shader != 0u && g_storm_grass_far_shader != 0u && g_storm_grass_far_fade_shader != 0u && g_storm_terrain_shader != 0u && g_dot_shader != 0u && g_lens_blur_shader != 0u && g_lens_sharp_shader != 0u && g_lens_dof_shader != 0u && g_storm_noise_tex != 0u && storm_grass_init()
 }
 
 fn root_camera() {
@@ -305,9 +308,53 @@ fn render_targets(width: i32, height: i32) {
     }
 }
 
+fn warehouse_bake_texture(bake_shader: u32, scratch: u32, mips: i32, name: str) u32 {
+    gpu_pass_begin("warehouse pcg bake", scratch, 0u, 0u, 0u, 0u, GPU_LOAD_DONTCARE, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
+    gpu_set_viewport(0, 0, WH_TEX_SIZE, WH_TEX_SIZE)
+    gpu_set_shader(bake_shader)
+    gpu_set_state(g_opaque_flat_state)
+    gpu_draw_vertices(0, 3, 1)
+    gpu_pass_end()
+    let compressed = gpu_texture_finalize_pcg(scratch, WH_TEX_SIZE, WH_TEX_SIZE, mips, 0, name)
+    if compressed != 0u {
+        return compressed
+    }
+    let fallback = gpu_texture_create(WH_TEX_SIZE, WH_TEX_SIZE, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, mips, GPU_TEXTURE_2D, name)
+    if fallback != 0u {
+        gpu_pass_begin("warehouse pcg bake fallback", fallback, 0u, 0u, 0u, 0u, GPU_LOAD_DONTCARE, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
+        gpu_set_viewport(0, 0, WH_TEX_SIZE, WH_TEX_SIZE)
+        gpu_set_shader(bake_shader)
+        gpu_set_state(g_opaque_flat_state)
+        gpu_draw_vertices(0, 3, 1)
+        gpu_pass_end()
+        gpu_texture_generate_mipmaps(fallback)
+    }
+    return fallback
+}
+
+fn warehouse_ensure_textures() {
+    if g_wh_textures_ready {
+        return
+    }
+    g_wh_textures_ready = true
+    let mips = gpu_texture_mip_count(WH_TEX_SIZE, WH_TEX_SIZE)
+    let scratch = gpu_texture_create(WH_TEX_SIZE, WH_TEX_SIZE, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, mips, GPU_TEXTURE_2D, "warehouse pcg scratch")
+    if scratch == 0u {
+        return
+    }
+    g_wall_texture = warehouse_bake_texture(g_wh_wall_bake_shader, scratch, mips, "warehouse wall pcg")
+    g_floor_texture = warehouse_bake_texture(g_wh_floor_bake_shader, scratch, mips, "warehouse floor pcg")
+    gpu_commit()
+    gpu_texture_destroy(scratch)
+}
+
 fn render_begin() {
     root_camera()
     render_targets((g_frame_w * g_scale) as i32, (g_frame_h * g_scale) as i32)
+    let need_warehouse = g_environment == 2 || g_environment_previous == 2 || (g_launcher_mode == 1 && g_launcher_view == 1)
+    if need_warehouse {
+        warehouse_ensure_textures()
+    }
     let blend = ease(g_environment_blend)
     let grass: f32 = 0.0
     if g_environment == ENVIRONMENT_STORM_MEADOW {

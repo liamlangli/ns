@@ -61,7 +61,7 @@ static os_file_entry os_entries[OS_MAX_ENTRIES];
 static i32 os_entry_count = 0;
 
 #ifdef NS_WIN
-// Nano Script paths are UTF-8. Wide Win32 APIs keep names the process ACP
+// Nanoscript paths are UTF-8. Wide Win32 APIs keep names the process ACP
 // cannot represent, such as the Chinese smoke-test directory.
 static ns_bool os_win_utf8_to_wide(const char *text, wchar_t *wide, i32 cap) {
     if (!text || !wide || cap <= 0) return false;

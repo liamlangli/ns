@@ -34,10 +34,10 @@ _start:
     msr  vbar_el1, x9
     isb
 
-    // Initialize freestanding Nano Script runtime and intern string table.
+    // Initialize freestanding Nanoscript runtime and intern string table.
     bl   _krt_early_init
 
-    // Enter Nano Script kernel main().
+    // Enter Nanoscript kernel main().
     bl   _main
 
     // Clean shutdown if main() returns.

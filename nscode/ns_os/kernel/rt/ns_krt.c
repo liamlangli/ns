@@ -1,8 +1,8 @@
 /*
- * ns_krt.c - Freestanding Nano Script linear-memory runtime for bare-metal AArch64.
+ * ns_krt.c - Freestanding Nanoscript linear-memory runtime for bare-metal AArch64.
  *
  * Heap region is fixed at [0x4020_0000, 0x40A0_0000) (8 MiB), keeping all
- * Nano Script addresses as 32-bit offsets matching src/ns_native_rt.c.
+ * Nanoscript addresses as 32-bit offsets matching src/ns_native_rt.c.
  * All mutations guard against IRQ re-entrancy with hal_irq_save/restore.
  */
 

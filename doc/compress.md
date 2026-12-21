@@ -1,6 +1,6 @@
 # Compress Module
 
-`compress` is Nano Script's native byte-compression module. It is backed by one
+`compress` is Nanoscript's native byte-compression module. It is backed by one
 pinned third-party download:
 
 | Library | Version | Commit | License |
@@ -96,7 +96,7 @@ and need only the C runtime.
 
 Generated Apple IDE apps compile the adapter directly into their macOS, iOS,
 and visionOS targets. Those targets use the platform `libz` for raw deflate,
-zlib, gzip, and checksums, while preserving the same Nano Script API and status
+zlib, gzip, and checksums, while preserving the same Nanoscript API and status
 codes.
 
 zlib is compiled with `Z_PREFIX`, so its entry points are renamed to `z_*` and

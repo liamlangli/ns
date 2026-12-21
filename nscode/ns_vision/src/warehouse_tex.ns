@@ -1,0 +1,297 @@
+// Procedural Warehouse concrete materials baked once on the GPU to 1024x1024,
+// then mipmapped and compressed with gpu_texture_finalize_pcg.
+//
+// Channel packing matches the original warehouse atlases:
+//   R, G = OpenGL (Y+) tangent-space normal x, y encoded in [0, 1]
+//   B    = baked cavity (joints, tie-hole cones, concrete air-bubble pores)
+//   A    = roughness (on walls, also scaled into concrete base colour)
+
+lit WH_TEX_SIZE = 1024
+lit WH_TEX_INV_SIZE: f32 = 1.0 / 1024.0
+
+fn wh_tex_wrap_idx(i: f32, period: f32) f32 {
+    let w = i - env_floor(i / period) * period
+    if w < 0.0 {
+        w = w + period
+    }
+    if w >= period {
+        w = w - period
+    }
+    return w
+}
+
+// Fast trig-free 2D hash in [0, 1) with integer lattice stability on CPU/GPU.
+fn wh_hash2(ix: f32, iy: f32, seed: f32) f32 {
+    let p = env_fract(ix * 0.1031 + seed * 0.1731)
+    let q = env_fract(iy * 0.1030 + seed * 0.2917)
+    let s = env_fract((ix + iy + seed * 13.7) * 0.0973)
+    let stir = p * (q + 33.33) + q * (s + 33.33) + s * (p + 33.33)
+    return env_fract((p + q + 2.0 * stir) * (s + stir))
+}
+
+// Seamless periodic C2 quintic value noise on [0, 1)^2 with lattice period (px, py).
+fn wh_tile_noise(u: f32, v: f32, px: f32, py: f32, seed: f32) f32 {
+    let x = env_fract(u) * px
+    let y = env_fract(v) * py
+    let fx = env_fract(x)
+    let fy = env_fract(y)
+    let ix0 = wh_tex_wrap_idx(x - fx, px)
+    let iy0 = wh_tex_wrap_idx(y - fy, py)
+    let ix1 = wh_tex_wrap_idx(ix0 + 1.0, px)
+    let iy1 = wh_tex_wrap_idx(iy0 + 1.0, py)
+    let ux = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0)
+    let uy = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0)
+    let a = mixf(wh_hash2(ix0, iy0, seed), wh_hash2(ix1, iy0, seed), ux)
+    let b = mixf(wh_hash2(ix0, iy1, seed), wh_hash2(ix1, iy1, seed), ux)
+    return mixf(a, b, uy)
+}
+
+// Periodic sparse circular air-bubble pore field. Returns:
+//   x = cavity depth in [0, 1], y/z = normalized offset from pore centre.
+fn wh_tile_pore(u: f32, v: f32, cells: f32, seed: f32, prob: f32, radius_frac: f32) float3 {
+    let x = env_fract(u) * cells
+    let y = env_fract(v) * cells
+    let fx = env_fract(x)
+    let fy = env_fract(y)
+    let cx = x - fx
+    let cy = y - fy
+    let best_d: f32 = 0.0
+    let best_dx: f32 = 0.0
+    let best_dy: f32 = 0.0
+    for oy in -1 to 2 {
+        for ox in -1 to 2 {
+            let nx = wh_tex_wrap_idx(cx + ox as f32, cells)
+            let ny = wh_tex_wrap_idx(cy + oy as f32, cells)
+            let keep = wh_hash2(nx, ny, seed + 5.1)
+            if keep < prob {
+                let jx = 0.18 + 0.64 * wh_hash2(nx, ny, seed + 1.3)
+                let jy = 0.18 + 0.64 * wh_hash2(nx, ny, seed + 2.7)
+                let sz = 0.65 + 0.70 * wh_hash2(nx, ny, seed + 7.9)
+                let r = radius_frac * sz
+                let dx = (ox as f32 + jx) - fx
+                let dy = (oy as f32 + jy) - fy
+                let dist = sqrt(dx * dx + dy * dy) as f32
+                if dist < r {
+                    let depth = 1.0 - env_smooth(r * 0.28, r, dist)
+                    if depth > best_d {
+                        best_d = depth
+                        let inv = 1.0 / maxf(r, 0.0001)
+                        best_dx = dx * inv
+                        best_dy = dy * inv
+                    }
+                }
+            }
+        }
+    }
+    return float3 { best_d, best_dx, best_dy }
+}
+
+fn wh_wall_rough_base(u: f32, v: f32) f32 {
+    let n0 = wh_tile_noise(u, v, 4.0, 4.0, 1.0) - 0.5
+    let n1 = wh_tile_noise(u, v, 8.0, 8.0, 2.0) - 0.5
+    let n2 = wh_tile_noise(u, v, 16.0, 16.0, 3.0) - 0.5
+    let n3 = wh_tile_noise(u, v, 32.0, 32.0, 4.0) - 0.5
+    let n4 = wh_tile_noise(u, v, 64.0, 64.0, 5.0) - 0.5
+    let n5 = wh_tile_noise(u, v, 128.0, 128.0, 6.0) - 0.5
+    let n6 = wh_tile_noise(u, v, 256.0, 256.0, 7.0) - 0.5
+    let streak = wh_tile_noise(u, v, 12.0, 3.0, 8.5) - 0.5
+    let detail = n0 * 0.060 + n1 * 0.048 + n2 * 0.052 + n3 * 0.056 + n4 * 0.064 + n5 * 0.060 + n6 * 0.066 + streak * 0.022
+    return clampf(0.816 + detail, 0.68, 0.915)
+}
+
+fn wh_wall_height(u: f32, v: f32) f32 {
+    let r = wh_wall_rough_base(u, v) - 0.816
+    let g0 = wh_tile_noise(u, v, 160.0, 160.0, 11.0) - 0.5
+    let g1 = wh_tile_noise(u, v, 320.0, 320.0, 12.0) - 0.5
+    let g2 = wh_tile_noise(u, v, 512.0, 512.0, 13.0) - 0.5
+    return r * 1.45 + g0 * 0.065 + g1 * 0.085 + g2 * 0.075
+}
+
+fn wh_wall_tie_hole(u: f32, v: f32, hx: f32, hy: f32, cur: float4) float4 {
+    let dx = u - hx
+    let dy = v - hy
+    if dx > 0.5 { dx = dx - 1.0 }
+    if dx < -0.5 { dx = dx + 1.0 }
+    if dy > 0.5 { dy = dy - 1.0 }
+    if dy < -0.5 { dy = dy + 1.0 }
+    let dist = sqrt(dx * dx + dy * dy) as f32
+    if dist > 0.015 {
+        return cur
+    }
+    let rx: f32 = 0.0
+    let ry: f32 = 0.0
+    if dist > 0.0001 {
+        rx = dx / dist
+        ry = 0.0 - dy / dist
+    }
+    let nx = cur.x
+    let ny = cur.y
+    let cav = cur.z
+    let rough = cur.w
+    if dist < 0.0024 {
+        cav = 0.02
+        rough = 0.717 + (rough - 0.816) * 0.35
+        return float4 { nx * 0.4, ny * 0.4, cav, rough }
+    }
+    let plug_edge = env_smooth(0.0020, 0.0033, dist)
+    let outer_edge = 1.0 - env_smooth(0.0082, 0.0096, dist)
+    let ring = plug_edge * outer_edge
+    let nr: f32 = 0.0
+    if dist >= 0.0035 && dist < 0.0086 {
+        let mid = 1.0 - absf((dist - 0.0060) / 0.0026)
+        nr = 0.0 - 0.42 * clampf(mid * 1.4, 0.0, 1.0)
+    } else {
+        if dist >= 0.0088 && dist < 0.0135 {
+            let lip = 1.0 - (dist - 0.0088) / 0.0047
+            nr = 0.065 * clampf(lip, 0.0, 1.0)
+        }
+    }
+    let hole_blend = 1.0 - env_smooth(0.0082, 0.0102, dist)
+    nx = nx * (1.0 - hole_blend * 0.65) + rx * nr
+    ny = ny * (1.0 - hole_blend * 0.65) + ry * nr
+    cav = maxf(cav, ring * 0.995)
+    let hole_rough = mixf(0.755, 0.805, env_smooth(0.0045, 0.0088, dist))
+    rough = mixf(rough, hole_rough, maxf(ring * 0.85, (1.0 - plug_edge) * 0.6))
+    return float4 { nx, ny, cav, rough }
+}
+
+fn wh_wall_joints(u: f32, v: f32, cur: float4) float4 {
+    let wob_h = (wh_tile_noise(u, v, 64.0, 64.0, 21.0) - 0.5) * 0.0009
+    let wob_v = (wh_tile_noise(u, v, 64.0, 64.0, 22.0) - 0.5) * 0.0009
+    let dv_raw = v + wob_h
+    let dv = minf(env_fract(dv_raw), 1.0 - env_fract(dv_raw))
+    let du_raw = u * 2.0 + wob_v
+    let du = minf(env_fract(du_raw), 1.0 - env_fract(du_raw)) * 0.5
+    let nx = cur.x
+    let ny = cur.y
+    let cav = cur.z
+    let rough = cur.w
+    if dv < 0.0065 {
+        let sign_y: f32 = 1.0
+        if env_fract(dv_raw) > 0.5 {
+            sign_y = -1.0
+        }
+        let s = 1.0 - env_smooth(0.0018, 0.0052, dv)
+        let bevel = env_smooth(0.0004, 0.0020, dv) * (1.0 - env_smooth(0.0024, 0.0052, dv))
+        ny = ny + sign_y * bevel * 0.24
+        cav = maxf(cav, s * 0.68)
+        rough = rough - s * 0.075
+    }
+    if du < 0.0060 {
+        let sign_x: f32 = 1.0
+        if env_fract(du_raw) > 0.5 {
+            sign_x = -1.0
+        }
+        let s = 1.0 - env_smooth(0.0010, 0.0046, du)
+        let bevel = env_smooth(0.0003, 0.0016, du) * (1.0 - env_smooth(0.0019, 0.0046, du))
+        nx = nx + sign_x * bevel * 0.20
+        cav = maxf(cav, s * 0.36)
+        rough = rough - s * 0.048
+    }
+    return float4 { nx, ny, cav, rough }
+}
+
+// Evaluate seamless warehouse formwork wall material at UV in [0, 1]^2.
+fn wh_wall_surface(u: f32, v: f32) float4 {
+    let e = WH_TEX_INV_SIZE
+    let hx0 = wh_wall_height(u - e, v)
+    let hx1 = wh_wall_height(u + e, v)
+    let hy0 = wh_wall_height(u, v - e)
+    let hy1 = wh_wall_height(u, v + e)
+    // Image +v points down; OpenGL tangent-space +y points up.
+    let nx = (hx0 - hx1) * 1.15
+    let ny = (hy1 - hy0) * 1.15
+    let rough = wh_wall_rough_base(u, v)
+    let pit_field = wh_tile_noise(u, v, 96.0, 96.0, 15.0) * 0.5 + wh_tile_noise(u, v, 192.0, 192.0, 16.0) * 0.5
+    let cav = env_smooth(0.62, 0.90, pit_field) * 0.28
+    let pore = wh_tile_pore(u, v, 48.0, 17.0, 0.14, 0.14)
+    if pore.x > 0.0 {
+        cav = maxf(cav, pore.x * 0.52)
+        nx = nx - pore.y * pore.x * 0.08
+        ny = ny + pore.z * pore.x * 0.08
+        rough = rough - pore.x * 0.025
+    }
+    let state = wh_wall_joints(u, v, float4 { nx, ny, cav, rough })
+    // 4x3 tie-hole grid matching the two 1.8 x 3.6 m formwork panels.
+    let hy0_pos: f32 = 0.1376
+    let hy1_pos: f32 = 0.4855
+    let hy2_pos: f32 = 0.8586
+    state = wh_wall_tie_hole(u, v, 0.0897, hy0_pos, state)
+    state = wh_wall_tie_hole(u, v, 0.0897, hy1_pos, state)
+    state = wh_wall_tie_hole(u, v, 0.0897, hy2_pos, state)
+    state = wh_wall_tie_hole(u, v, 0.3905, hy0_pos, state)
+    state = wh_wall_tie_hole(u, v, 0.3905, hy1_pos, state)
+    state = wh_wall_tie_hole(u, v, 0.3905, hy2_pos, state)
+    state = wh_wall_tie_hole(u, v, 0.6092, hy0_pos, state)
+    state = wh_wall_tie_hole(u, v, 0.6092, hy1_pos, state)
+    state = wh_wall_tie_hole(u, v, 0.6092, hy2_pos, state)
+    state = wh_wall_tie_hole(u, v, 0.9100, hy0_pos, state)
+    state = wh_wall_tie_hole(u, v, 0.9100, hy1_pos, state)
+    state = wh_wall_tie_hole(u, v, 0.9100, hy2_pos, state)
+    return float4 {
+        clampf(state.x * 0.5 + 0.5, 0.0, 1.0),
+        clampf(state.y * 0.5 + 0.5, 0.0, 1.0),
+        clampf(state.z, 0.0, 1.0),
+        clampf(state.w, 0.68, 0.92),
+    }
+}
+
+fn wh_floor_rough_base(u: f32, v: f32) f32 {
+    let n0 = wh_tile_noise(u, v, 2.0, 2.0, 31.0) - 0.5
+    let n1 = wh_tile_noise(u, v, 4.0, 4.0, 32.0) - 0.5
+    let n2 = wh_tile_noise(u, v, 8.0, 8.0, 33.0) - 0.5
+    let n3 = wh_tile_noise(u, v, 16.0, 16.0, 34.0) - 0.5
+    let n4 = wh_tile_noise(u, v, 32.0, 32.0, 35.0) - 0.5
+    let n5 = wh_tile_noise(u, v, 64.0, 64.0, 36.0) - 0.5
+    let n6 = wh_tile_noise(u, v, 128.0, 128.0, 37.0) - 0.5
+    let d = n0 * 0.068 + n1 * 0.064 + n2 * 0.060 + n3 * 0.048 + n4 * 0.042 + n5 * 0.036 + n6 * 0.028
+    return clampf(0.828 + d, 0.72, 0.915)
+}
+
+fn wh_floor_height(u: f32, v: f32) f32 {
+    let r = wh_floor_rough_base(u, v) - 0.828
+    let g0 = wh_tile_noise(u, v, 64.0, 64.0, 41.0) - 0.5
+    let g1 = wh_tile_noise(u, v, 128.0, 128.0, 42.0) - 0.5
+    let g2 = wh_tile_noise(u, v, 256.0, 256.0, 43.0) - 0.5
+    let g3 = wh_tile_noise(u, v, 384.0, 384.0, 44.0) - 0.5
+    return r * 0.65 + g0 * 0.055 + g1 * 0.085 + g2 * 0.070 + g3 * 0.032
+}
+
+// Evaluate seamless honed concrete warehouse floor material at UV in [0, 1]^2.
+fn wh_floor_surface(u: f32, v: f32) float4 {
+    let e = WH_TEX_INV_SIZE
+    let hx0 = wh_floor_height(u - e, v)
+    let hx1 = wh_floor_height(u + e, v)
+    let hy0 = wh_floor_height(u, v - e)
+    let hy1 = wh_floor_height(u, v + e)
+    let nx = (hx0 - hx1) * 1.45
+    let ny = (hy1 - hy0) * 1.45
+    let rough = wh_floor_rough_base(u, v)
+    let cav: f32 = 0.0
+    let p0 = wh_tile_pore(u, v, 24.0, 51.0, 0.085, 0.095)
+    if p0.x > 0.0 {
+        cav = maxf(cav, p0.x * 0.94)
+        nx = nx - p0.y * p0.x * 0.14
+        ny = ny + p0.z * p0.x * 0.14
+    }
+    let p1 = wh_tile_pore(u, v, 48.0, 52.0, 0.075, 0.125)
+    if p1.x > 0.0 {
+        cav = maxf(cav, p1.x * 0.62)
+        nx = nx - p1.y * p1.x * 0.09
+        ny = ny + p1.z * p1.x * 0.09
+    }
+    return float4 {
+        clampf(nx * 0.5 + 0.5, 0.35, 0.65),
+        clampf(ny * 0.5 + 0.5, 0.35, 0.65),
+        clampf(cav, 0.0, 1.0),
+        clampf(rough, 0.72, 0.92),
+    }
+}
+
+fn fs_wh_wall_bake(input: vision_vertex) float4 {
+    return wh_wall_surface(input.uv.x, input.uv.y)
+}
+
+fn fs_wh_floor_bake(input: vision_vertex) float4 {
+    return wh_floor_surface(input.uv.x, input.uv.y)
+}

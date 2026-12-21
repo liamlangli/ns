@@ -1,11 +1,11 @@
-// Bare-metal AArch64 Nano Script kernel entry point.
+// Bare-metal AArch64 Nanoscript kernel entry point.
 
 fn main() {
     uart_init()
     print("\n")
     print("========================================\n")
     print("  ns_os 0.1.0 - AArch64 Bare-Metal OS\n")
-    print("  written in Nano Script (EL1 + EL0)\n")
+    print("  written in Nanoscript (EL1 + EL0)\n")
     print("========================================\n")
     let magic = hal_boot_magic()
     let ram_mb = hal_ram_size() / 1048576ul

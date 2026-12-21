@@ -79,7 +79,7 @@ fn storage_db_global_close_test() {
 // that the reader will not take is a setting silently lost between sessions.
 fn storage_kv_reload_test() {
     assert storage_kv_clear()
-    assert storage_kv_set_str("reload.name", "Nano Script")
+    assert storage_kv_set_str("reload.name", "Nanoscript")
     assert storage_kv_set_i64("reload.count", -17)
     assert storage_kv_set_f64("reload.scale", 2.5)
     assert storage_kv_set_bool("reload.on", true)
@@ -87,7 +87,7 @@ fn storage_kv_reload_test() {
     assert storage_kv_sync()
 
     assert storage_init("ns-storage-test")
-    assert storage_kv_get_str("reload.name", "missing") == "Nano Script"
+    assert storage_kv_get_str("reload.name", "missing") == "Nanoscript"
     assert storage_kv_get_i64("reload.count", 0) == -17
     assert storage_kv_get_f64("reload.scale", 0.0) == 2.5
     assert storage_kv_get_bool("reload.on", false)

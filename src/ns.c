@@ -4412,12 +4412,12 @@ static const char *ns_wasm_embedded_runtime_source =
 "  const connect = () => {\n"
 "    if (stopped) return; const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';\n"
 "    socket = new WebSocket(`${protocol}//${location.host}/__ns/reload`);\n"
-"    socket.onmessage = e => { if (e.data === 'reload') location.reload(); else if (e.data === 'build-error') console.error('Nano Script rebuild failed; keeping the last good app.'); };\n"
+"    socket.onmessage = e => { if (e.data === 'reload') location.reload(); else if (e.data === 'build-error') console.error('Nanoscript rebuild failed; keeping the last good app.'); };\n"
 "    socket.onclose = () => { if (!stopped) setTimeout(connect, 500); };\n"
 "  }; connect(); return () => { stopped = true; if (socket) socket.close(); };\n"
 "}\n"
 "export async function start(options = {}) {\n"
-"  if (!navigator.gpu) throw new Error('WebGPU is required by this Nano Script application.');\n"
+"  if (!navigator.gpu) throw new Error('WebGPU is required by this Nanoscript application.');\n"
 "  const adapter = await navigator.gpu.requestAdapter();\n"
 "  if (!adapter) throw new Error('No WebGPU adapter is available.');\n"
 "  const device = await adapter.requestDevice();\n"
@@ -4432,7 +4432,7 @@ static const char *ns_wasm_embedded_runtime_source =
 "    host[item.name] = (...args) => {\n"
 "      if (item.name === 'print') { console.log(text(exports.memory, args[0])); return 0; }\n"
 "      if (item.name === 'gpu_shader_target') return 0;\n"
-"      throw new Error(`Unsupported Nano Script browser import: ${item.name}`);\n"
+"      throw new Error(`Unsupported Nanoscript browser import: ${item.name}`);\n"
 "    };\n"
 "  }\n"
 "  const instance = await WebAssembly.instantiate(module, { ns: host }); exports = instance.exports;\n"
@@ -6154,7 +6154,7 @@ static ns_str ns_scaffold_manifest_text(ns_str name) {
     ns_str_append_cstr(&s, "\"\n");
     ns_str_append_cstr(&s, "version = \"0.1.0\"\n");
     ns_str_append_cstr(&s, "type = \"app\"\n");
-    ns_str_append_cstr(&s, "description = \"A Nano Script project.\"\n");
+    ns_str_append_cstr(&s, "description = \"A Nanoscript project.\"\n");
     ns_str_append_cstr(&s, "source = \"" NS_SCAFFOLD_SOURCE_DIR "\"\n");
     ns_str_append_cstr(&s, "entry = \"main.ns\"\n");
     return s;
@@ -6178,7 +6178,7 @@ static ns_str ns_scaffold_readme_text(ns_str name) {
     ns_str_append(&s, name);
     ns_str_append_cstr(&s, "\n");
     ns_str_append_cstr(&s, "\n");
-    ns_str_append_cstr(&s, "A Nano Script project.\n");
+    ns_str_append_cstr(&s, "A Nanoscript project.\n");
     ns_str_append_cstr(&s, "\n");
     ns_str_append_cstr(&s, "## Run\n");
     ns_str_append_cstr(&s, "\n");

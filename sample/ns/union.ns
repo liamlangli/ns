@@ -2,7 +2,7 @@
 //
 //   type Name = A | B | C
 //
-// A union-typed variable can be assigned any member value. Because Nano Script
+// A union-typed variable can be assigned any member value. Because Nanoscript
 // is explicitly typed, reading a union back as a concrete type uses the `as`
 // cast to narrow it to one of its members.
 

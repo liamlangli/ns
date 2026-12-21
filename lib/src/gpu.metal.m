@@ -677,7 +677,7 @@ ns_bool gpu_request_device(view* v) {
 
     if (v != NULL && v->native_window != NULL) {
 #if TARGET_OS_OSX
-        // Hosted apps run the Nano Script VM on a worker so view_run() can
+        // Hosted apps run the Nanoscript VM on a worker so view_run() can
         // wait without blocking SwiftUI's main actor. Keep AppKit access on
         // the main thread even when GPU setup originates from that worker.
         void (^attach_view)(void) = ^{
@@ -1099,7 +1099,7 @@ void gpu_set_scissor(int x, int y, int width, int height) {
     [_state.cmd_encoder setScissorRect: scissor];
 }
 
-// Nano Script GPU v2 backend.
+// Nanoscript GPU v2 backend.
 
 static ns_bool mtl_v2_mem_create(u32 slot, u64 size, u32 flags, const char *name, u64 *base_va) {
     ns_unused(flags);
@@ -1419,6 +1419,66 @@ static void mtl_v2_texture_upload(u32 tex, i32 mip, i32 layer, const void *data,
                      bytesPerImage:image];
 }
 
+static ns_bool mtl_v2_texture_format_supported(i32 format) {
+    if (!_state.valid || !_state.device.device) return false;
+    if (mtl_block_compressed((gpu_pixel_format)format)) {
+        return mtl_block_format_supported((gpu_pixel_format)format);
+    }
+    return _mtl_pixel_format((gpu_pixel_format)format) != MTLPixelFormatInvalid;
+}
+
+static ns_bool mtl_v2_texture_generate_mipmaps(u32 tex) {
+    if (!_state.valid || !tex || tex >= _state.texture_count || _state.cmd_encoder != nil) return false;
+    gpu_texture_mtl *t = &_state.textures[tex];
+    if (!t->texture || t->texture.mipmapLevelCount <= 1 || t->sample_count != 1 ||
+        t->transient_render_target || mtl_block_compressed(t->format)) return false;
+    if (t->format == PIXELFORMAT_DEPTH || t->format == PIXELFORMAT_DEPTH16 ||
+        t->format == PIXELFORMAT_DEPTH_STENCIL) return false;
+    mtl_v2_ensure_frame();
+    if (_state.blit_encoder) mtl_v2_mem_copy_end();
+    if (_state.cmd_buffer == nil) return false;
+    id<MTLBlitCommandEncoder> blit = [_state.cmd_buffer blitCommandEncoder];
+    mtl_v2_label_encoder(blit, "generate mipmaps");
+    [blit generateMipmapsForTexture:t->texture];
+    [blit endEncoding];
+    return true;
+}
+
+static ns_bool mtl_v2_texture_copy_from_buffer(u32 tex, i32 mip, i32 layer,
+                                               u32 src_slot, u64 src_offset,
+                                               u32 row_pitch, u32 image_pitch) {
+    if (!_state.valid || !tex || tex >= _state.texture_count || _state.cmd_encoder != nil) return false;
+    if (src_slot >= GPU_RESOURCE_POOL_SIZE || !_state.v2_memory[src_slot]) return false;
+    gpu_texture_mtl *t = &_state.textures[tex];
+    if (!t->texture || mip < 0 || (NSUInteger)mip >= t->texture.mipmapLevelCount || layer < 0) return false;
+    if (t->type != TEXTURE_3D && (NSUInteger)layer >= t->texture.arrayLength) return false;
+    NSUInteger width = MAX((NSUInteger)1, t->width >> mip);
+    NSUInteger height = MAX((NSUInteger)1, t->height >> mip);
+    NSUInteger depth = t->type == TEXTURE_3D ? MAX((NSUInteger)1, t->depth >> mip) : 1;
+    NSUInteger row = row_pitch ? (NSUInteger)row_pitch
+                               : (NSUInteger)gpu_pixel_format_row_pitch(t->format, (i32)width, 1);
+    NSUInteger image = image_pitch ? (NSUInteger)image_pitch
+                                   : row * (NSUInteger)gpu_pixel_format_row_count(t->format, (i32)height);
+    u64 buf_size = _state.v2_memory_size[src_slot];
+    if (src_offset > buf_size || (u64)image * (u64)depth > buf_size - src_offset) return false;
+    mtl_v2_ensure_frame();
+    if (_state.blit_encoder) mtl_v2_mem_copy_end();
+    if (_state.cmd_buffer == nil) return false;
+    id<MTLBlitCommandEncoder> blit = [_state.cmd_buffer blitCommandEncoder];
+    mtl_v2_label_encoder(blit, "copy buffer to texture");
+    [blit copyFromBuffer:_state.v2_memory[src_slot]
+            sourceOffset:(NSUInteger)src_offset
+       sourceBytesPerRow:row
+     sourceBytesPerImage:image
+              sourceSize:MTLSizeMake(width, height, depth)
+               toTexture:t->texture
+        destinationSlice:(NSUInteger)layer
+        destinationLevel:(NSUInteger)mip
+       destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [blit endEncoding];
+    return true;
+}
+
 static void mtl_v2_texture_destroy(u32 tex) {
     if (!tex || tex >= GPU_RESOURCE_POOL_SIZE) return;
 #ifndef ENABLE_ARC
@@ -1727,6 +1787,7 @@ static u32 mtl_v2_shader_compute_create(const char *src, const char *entry,
     record.fixed_workgroup = strstr(src, NS_WORKGROUP_METAL_MARKER) != NULL;
     record.uses_root = mtl_source_uses(src, "ns_root");
     record.uses_read_texture = mtl_source_uses(src, "ns_read_texture");
+    record.uses_texture_map = mtl_source_uses(src, "ns_texture_map");
     record.uses_write_texture = mtl_source_uses(src, "ns_write_texture");
     record.uses_write_texture_secondary = mtl_source_uses(src, "ns_secondary_write_texture");
     _state.shaders[id] = record;
@@ -2027,6 +2088,8 @@ static void mtl_v2_bind_root(gpu_shader_mtl *shader, id<MTLCommandEncoder> encod
         id<MTLComputeCommandEncoder> compute_encoder = (id<MTLComputeCommandEncoder>)encoder;
         if (shader->uses_read_texture && texture0 < _state.texture_count)
             [compute_encoder setTexture:_state.textures[texture0].texture atIndex:0];
+        if (shader->uses_texture_map && texture0 < _state.texture_count)
+            [compute_encoder setTexture:_state.textures[texture0].texture atIndex:2];
         if (shader->uses_write_texture && texture1 < _state.texture_count)
             [compute_encoder setTexture:_state.textures[texture1].texture atIndex:1];
         if (shader->uses_write_texture_secondary && texture2 < _state.texture_count)
@@ -2556,6 +2619,9 @@ static const gpu_v2_ops _mtl_v2_ops = {
     .texture_create = mtl_v2_texture_create,
     .texture_create_msaa = mtl_v2_texture_create_msaa,
     .texture_upload = mtl_v2_texture_upload,
+    .texture_format_supported = mtl_v2_texture_format_supported,
+    .texture_generate_mipmaps = mtl_v2_texture_generate_mipmaps,
+    .texture_copy_from_buffer = mtl_v2_texture_copy_from_buffer,
     .texture_destroy = mtl_v2_texture_destroy,
     .sampler_create = mtl_v2_sampler_create,
     .sampler_destroy = mtl_v2_sampler_destroy,

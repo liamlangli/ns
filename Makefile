@@ -222,7 +222,7 @@ NS_EMBED_RUNTIME_SRCS = src/ns_fmt.c \
 	src/ns_cpu.c \
 	src/ns_patch.c
 
-# The generator is Nano Script (tools/gen_embedded_ffi.ns); the embedded
+# The generator is Nanoscript (tools/gen_embedded_ffi.ns); the embedded
 # module and native-source lists live in its main(). It needs the interpreter
 # plus the os/term feature dylibs it reads and writes files through.
 .PHONY: regen-embedded-ffi
@@ -341,7 +341,7 @@ all:
 	$(call ns_say,DONE,$(TARGET)$(NS_SUFFIX) and feature modules ready)
 
 .PHONY: nsc install-nsc
-# Self-hosted GPU-accelerated Nano Script compiler (shipped in ns-core).
+# Self-hosted GPU-accelerated Nanoscript compiler (shipped in ns-core).
 nsc: $(TARGET)$(NS_SUFFIX) std
 	$(Q)$(CURDIR)/$(TARGET)$(NS_SUFFIX) build nsc
 	$(Q)cp nsc/bin/nsc $(NS_BINDIR)/.nsc.new
@@ -695,7 +695,7 @@ IOS_OBJS   := $(NS_IOS_LIB_SRCS:%.c=$(IOS_OBJDIR)/%.o)
 
 # Native feature modules are separate from the language runtime. Build one
 # archive per module for device linking; consumers select only the modules
-# their Nano Script source imports and add the corresponding Apple frameworks.
+# their Nanoscript source imports and add the corresponding Apple frameworks.
 IOS_FEATURE_OBJDIR := $(APPLE_OUTDIR)/ios-arm64/feature-obj
 IOS_FEATURE_LIBDIR := $(APPLE_OUTDIR)/ios-arm64
 IOS_FEATURE_INC := $(NS_INC) -Ilib/include -Ithird_party/zlib

@@ -161,9 +161,8 @@ afterwards.
 
 ## GPU dispatch
 
-`gpu_shader_compute` transpiles an ordinary Nano Script function once to MSL
-on Metal, HLSL on DirectX 12, WGSL in the browser, or GLSL on the fallback
-target. Bind that persistent shader and dispatch a logical grid through the
+`gpu_shader_compute` transpiles an ordinary Nanoscript function once to MSL
+on Metal, GLSL on Vulkan, HLSL on DirectX 12, or WGSL in the browser. Bind that persistent shader and dispatch a logical grid through the
 platform GPU dynamic library:
 
 ```ns

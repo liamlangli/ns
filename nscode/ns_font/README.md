@@ -1,6 +1,6 @@
 # ns_font
 
-Pure Nano Script BMFont signed distance field atlas generator with GPU compute
+Pure Nanoscript BMFont signed distance field atlas generator with GPU compute
 acceleration (Metal/Vulkan/DX12/WebGPU via `gpu`/`shader`) and automatic CPU
 fallback. Replaces the Node.js `ufont` (`@liamlangli/font`) tool and its
 external `msdfgen`, `opentype.js`, and `sharp` dependencies with zero external
@@ -8,7 +8,7 @@ runtime dependencies.
 
 ## Features
 
-- Pure Nano Script font parsing: TrueType (`glyf`/`loca`), OpenType CFF (`CFF `
+- Pure Nanoscript font parsing: TrueType (`glyf`/`loca`), OpenType CFF (`CFF `
   Type 2 CharStrings), and `WOFF1` (via `lib/compress` zlib inflate).
 - Exact kerning extraction: OpenType `GPOS` (`PairPos` Format 1/2, `Extension`
   LookupType 9) and legacy `kern` Format 0.
@@ -20,7 +20,7 @@ runtime dependencies.
   CPU, `--gpu` to require GPU).
 - Exact `ShelfPacker` layout (`--smart-size`, `--pot`, `--square`, `--rot`,
   `--border`, `--texture-padding`).
-- Pure Nano Script lossless image encoders: RGBA8 PNG (`lib/compress`) and
+- Pure Nanoscript lossless image encoders: RGBA8 PNG (`lib/compress`) and
   lossless WebP (`VP8L`, RFC 9649 with SubtractGreen, LZ77, and canonical
   Huffman coding).
 - Metadata and debug outputs: compact zlib-compressed `.nsfont` (single file

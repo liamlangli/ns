@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install Nano Script into ~/.ns.
+# Install Nanoscript into ~/.ns.
 #
 #   curl -fsSL https://liamlangli.com/ns/install.sh | sh
 #
@@ -314,7 +314,7 @@ add_to_path() {
         :
     else
         mkdir -p "$(dirname "$rc")"
-        printf '\n# Nano Script\n%s\n' "$line" >>"$rc"
+        printf '\n# Nanoscript\n%s\n' "$line" >>"$rc"
         say "added $bin to PATH in $rc"
     fi
     say "restart the shell or run: $line"

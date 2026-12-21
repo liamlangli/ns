@@ -109,6 +109,10 @@ ref fn shader_scene_receives_shadow() f32
 
 // Legacy regular-RGBA texture sampling intrinsic.
 ref fn shader_sample_texture(coord: float2) float4
+// Sample `ns_texture_map` linearly at an explicit hardware mip level.
+ref fn shader_sample_texture_lod(coord: float2, lod: f32) float4
+// Read an exact texel from `ns_texture_map` at an explicit mip level.
+ref fn shader_fetch_texture_mip(x: i32, y: i32, mip: i32) float4
 // Read the nearest texel from `ns_texture_map`. Use this when a one-to-one
 // fullscreen pass must preserve high-frequency source pixels.
 ref fn shader_sample_texture_nearest(coord: float2) float4
@@ -118,6 +122,8 @@ ref fn shader_sample_texture_array(coord: float2, layer: i32) float4
 // Legacy single-channel mask sampling intrinsic. The value is returned in `.x`
 // on every backend.
 ref fn shader_sample_mask(coord: float2) float4
+// Sample `ns_mask_map` linearly at an explicit hardware mip level.
+ref fn shader_sample_mask_lod(coord: float2, lod: f32) float4
 
 // Fragment-only screen-space derivatives. The VM returns 0; the transpiler
 // lowers them to dfdx/dFdx/ddx/dpdx and dfdy/dFdy/ddy/dpdy.

@@ -38,7 +38,7 @@ int gpu_pixel_format_surface_pitch(gpu_pixel_format format, int width, int heigh
 int gpu_pixel_format_row_pitch(gpu_pixel_format format, int width, int row_alignment);
 
 // ============================================================================
-// Public Nano Script API (doc/gpu.md): the GPU as a processor with memory.
+// Public Nanoscript API (doc/gpu.md): the GPU as a processor with memory.
 //
 // GPU memory is addressed with 64-bit gpu_addr values obtained from
 // gpu_malloc; suballocation is plain address arithmetic. Textures and
@@ -80,6 +80,10 @@ u32  gpu_texture_create(i32 width, i32 height, i32 depth_or_layers,
 u32  gpu_texture_create_msaa(i32 width, i32 height, i32 format,
                              i32 sample_count, const char *name);
 void gpu_texture_upload(u32 tex, i32 mip, i32 layer, const void *data, u64 size);
+ns_bool gpu_texture_format_supported(i32 format);
+ns_bool gpu_texture_generate_mipmaps(u32 tex);
+ns_bool gpu_texture_copy_from_buffer(u32 tex, i32 mip, i32 layer,
+                                     gpu_addr src, u32 row_pitch, u32 image_pitch);
 void gpu_texture_destroy(u32 tex);
 #if defined(NS_DARWIN)
 // Service bridge, called on the rendering thread inside an active GPU frame.
@@ -247,6 +251,11 @@ typedef struct gpu_v2_ops {
     u32  (*texture_create_msaa)(i32 width, i32 height, i32 format,
                                 i32 sample_count, const char *name);
     void (*texture_upload)(u32 tex, i32 mip, i32 layer, const void *data, u64 size);
+    ns_bool (*texture_format_supported)(i32 format);
+    ns_bool (*texture_generate_mipmaps)(u32 tex);
+    ns_bool (*texture_copy_from_buffer)(u32 tex, i32 mip, i32 layer,
+                                        u32 src_slot, u64 src_offset,
+                                        u32 row_pitch, u32 image_pitch);
     void (*texture_destroy)(u32 tex);
     u32  (*sampler_create)(i32 min_filter, i32 mag_filter, i32 mip_filter,
                            i32 wrap_u, i32 wrap_v, i32 wrap_w,

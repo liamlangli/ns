@@ -1,6 +1,6 @@
 {
     "$schema": "vscode://schemas/color-theme",
-    "name": "Nano Script",
+    "name": "Nanoscript",
     "type": "dark",
     "semanticHighlighting": false,
     "colors": {
@@ -16,7 +16,7 @@
     },
     "tokenColors": [
         {
-            "name": "Nano Script text and punctuation",
+            "name": "Nanoscript text and punctuation",
             "scope": [
                 "source.ns",
                 "variable.other.ns"
@@ -27,7 +27,7 @@
             }
         },
         {
-            "name": "Nano Script keywords",
+            "name": "Nanoscript keywords",
             "scope": [
                 "keyword.control.ns",
                 "keyword.declaration.ns",
@@ -43,7 +43,7 @@
             }
         },
         {
-            "name": "Nano Script primitive types",
+            "name": "Nanoscript primitive types",
             "scope": "storage.type.primitive.ns",
             "settings": {
                 "foreground": "#61D394",
@@ -51,7 +51,7 @@
             }
         },
         {
-            "name": "Nano Script declared type names",
+            "name": "Nanoscript declared type names",
             "scope": [
                 "entity.name.type.ns",
                 "meta.enum.ns entity.name.type.enum.ns"
@@ -62,7 +62,7 @@
             }
         },
         {
-            "name": "Nano Script strings",
+            "name": "Nanoscript strings",
             "scope": "source.ns string",
             "settings": {
                 "foreground": "#B7DC6F",
@@ -70,7 +70,7 @@
             }
         },
         {
-            "name": "Nano Script comments",
+            "name": "Nanoscript comments",
             "scope": "source.ns comment",
             "settings": {
                 "foreground": "#737373",
@@ -78,7 +78,7 @@
             }
         },
         {
-            "name": "Nano Script numbers and functions",
+            "name": "Nanoscript numbers and functions",
             "scope": [
                 "source.ns constant.numeric",
                 "source.ns entity.name.function"

@@ -51,5 +51,5 @@ fn read_index_tip() {
 
 The backend publishes measurements only. Gesture names, finger openness
 thresholds, palm direction conventions, debounce, simulation and game actions
-belong in the application's Nano Script code. `ns project` and `make install`
+belong in the application's Nanoscript code. `ns project` and `make install`
 package the backend automatically; no application-local native adapter is needed.

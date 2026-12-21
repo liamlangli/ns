@@ -3,7 +3,7 @@
 #include "ns_type.h"
 
 /*
- * ns_cpu: a register-machine bytecode for Nano Script and the interpreter that
+ * ns_cpu: a register-machine bytecode for Nanoscript and the interpreter that
  * runs it (doc/cpu.md).
  *
  * The AST evaluator walks the tree for every expression it runs. ns_cpu instead

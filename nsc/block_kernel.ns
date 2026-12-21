@@ -1,5 +1,5 @@
 // nsc/block_kernel.ns
-// GPU compute shader compiler for Nano Script function blocks.
+// GPU compute shader compiler for Nanoscript function blocks.
 // One GPU lane compiles and optimizes one top-level function block directly
 // from packed UTF-8 source bytes into flat 4-word register bytecode.
 //

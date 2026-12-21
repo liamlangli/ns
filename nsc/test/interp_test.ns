@@ -108,7 +108,7 @@ fn test_runtime_and_compile_errors() void {
 
 fn test_self_hosting_metacircular() void {
     print("test_self_hosting_metacircular\n")
-    // Run a mini lexer + arithmetic expression evaluator written in Nano Script
+    // Run a mini lexer + arithmetic expression evaluator written in Nanoscript
     // INSIDE our Stage 4 tree-walking interpreter!
     let inner = "struct mtok { kind: i32, val: i32 }\nfn lex_expr(s: str, out: [mtok]) i32 {\n let n = 0\n let i = 0\n loop i < s.len {\n  let c = s[i]\n  if c == 32 { i += 1; continue }\n  if c >= 48 && c <= 57 {\n   let acc = 0\n   loop i < s.len && s[i] >= 48 && s[i] <= 57 {\n    acc = acc * 10 + (s[i] - 48)\n    i += 1\n   }\n   out[n] = mtok(1, acc)\n   n += 1\n   continue\n  }\n  out[n] = mtok(2, c)\n  n += 1\n  i += 1\n }\n return n\n}\nfn eval_expr(toks: [mtok], n: i32) i32 {\n let acc = toks[0].val\n let i = 1\n loop i < n {\n  let op = toks[i].val\n  let rhs = toks[i + 1].val\n  if op == 43 { acc += rhs } else if op == 45 { acc -= rhs } else if op == 42 { acc *= rhs }\n  i += 2\n }\n return acc\n}\nfn main() i32 {\n let src = \"12 + 30 * 2 - 4\"\n let toks = [mtok](16)\n let n = lex_expr(src, toks)\n let res = eval_expr(toks, n)\n print(`toks={n},res={res}`)\n return res\n}\n"
     let v = run_ok(inner, "metacircular mini lexer+evaluator")

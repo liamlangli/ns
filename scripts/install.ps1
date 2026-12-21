@@ -1,4 +1,4 @@
-# Install Nano Script into %USERPROFILE%\.ns.
+# Install Nanoscript into %USERPROFILE%\.ns.
 #
 #   irm https://liamlangli.com/ns/install.ps1 | iex
 #

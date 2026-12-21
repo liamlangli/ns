@@ -674,6 +674,30 @@ void gpu_texture_upload(u32 tex, i32 mip, i32 layer, const void *data, u64 size)
     }
 }
 
+ns_bool gpu_texture_format_supported(i32 format) {
+    if (!_v2.ops || !_v2.ops->texture_format_supported) return false;
+    return _v2.ops->texture_format_supported(format);
+}
+
+ns_bool gpu_texture_generate_mipmaps(u32 tex) {
+    if (!tex) return false;
+    gpu_v2_flush_uploads();
+    if (!_v2.ops || !_v2.ops->texture_generate_mipmaps) return false;
+    return _v2.ops->texture_generate_mipmaps(tex);
+}
+
+ns_bool gpu_texture_copy_from_buffer(u32 tex, i32 mip, i32 layer,
+                                     gpu_addr src, u32 row_pitch, u32 image_pitch) {
+    if (!tex || !src || mip < 0 || layer < 0) return false;
+    u32 slot = 0;
+    u64 offset = 0;
+    if (!gpu_v2_decode(src, &slot, &offset)) return false;
+    offset = gpu_v2_frame_offset(&_v2.slots[slot], offset, false);
+    gpu_v2_flush_uploads();
+    if (!_v2.ops || !_v2.ops->texture_copy_from_buffer) return false;
+    return _v2.ops->texture_copy_from_buffer(tex, mip, layer, slot, offset, row_pitch, image_pitch);
+}
+
 void gpu_texture_destroy(u32 tex) {
     if (tex && _v2.ops && _v2.ops->texture_destroy) _v2.ops->texture_destroy(tex);
 }

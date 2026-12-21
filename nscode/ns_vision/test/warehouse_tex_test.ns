@@ -1,0 +1,76 @@
+use std
+use shader
+use gpu
+use view
+
+fn main() {
+    // 1. Transpile procedural bake shaders to all 4 GPU targets.
+    let targets = split_lines("msl\nglsl\nhlsl\nwgsl")
+    for target in targets {
+        let wall = shader_transpile_stage(fs_wh_wall_bake, target, "fragment")
+        let floor = shader_transpile_stage(fs_wh_floor_bake, target, "fragment")
+        assert wall.len > 100 && floor.len > 100
+    }
+
+    // 2. Verify seamlessness and fitted statistics on CPU.
+    let sum_wr: f32 = 0.0
+    let sum_wr2: f32 = 0.0
+    let sum_fr: f32 = 0.0
+    let sum_fr2: f32 = 0.0
+    let n = 64
+    let count = n * n
+    for iy in 0 to n {
+        let v = (iy as f32 + 0.5) / n as f32
+        let w0 = wh_wall_surface(0.0, v)
+        let w1 = wh_wall_surface(1.0, v)
+        assert absf(w0.x - w1.x) < 0.0005 && absf(w0.w - w1.w) < 0.0005
+        let f0 = wh_floor_surface(0.0, v)
+        let f1 = wh_floor_surface(1.0, v)
+        assert absf(f0.x - f1.x) < 0.0005 && absf(f0.w - f1.w) < 0.0005
+        for ix in 0 to n {
+            let u = (ix as f32 + 0.5) / n as f32
+            let w = wh_wall_surface(u, v)
+            let f = wh_floor_surface(u, v)
+            sum_wr = sum_wr + w.w
+            sum_wr2 = sum_wr2 + w.w * w.w
+            sum_fr = sum_fr + f.w
+            sum_fr2 = sum_fr2 + f.w * f.w
+        }
+    }
+    let w_mean = sum_wr / count as f32
+    let w_std = sqrt(maxf(sum_wr2 / count as f32 - w_mean * w_mean, 0.0)) as f32
+    let f_mean = sum_fr / count as f32
+    let f_std = sqrt(maxf(sum_fr2 / count as f32 - f_mean * f_mean, 0.0)) as f32
+    assert w_mean >= 0.78 && w_mean <= 0.85
+    assert w_std >= 0.015 && w_std <= 0.07
+    assert f_mean >= 0.80 && f_mean <= 0.86
+    assert f_std >= 0.012 && f_std <= 0.06
+
+    // 3. Verify wall formwork joints and tie-hole plug/recess profile.
+    let seam_h = wh_wall_surface(0.25, 0.001)
+    assert seam_h.z > 0.35
+    let seam_v = wh_wall_surface(0.5005, 0.25)
+    assert seam_v.z > 0.15
+    let hole_center = wh_wall_surface(0.0897, 0.1376)
+    let hole_ring = wh_wall_surface(0.0897 + 0.0060, 0.1376)
+    assert hole_center.z < 0.10
+    assert hole_ring.z > 0.75
+    assert hole_ring.x < 0.42
+
+    // 4. Verify live GPU bake + mipmap + compress when a GPU is available.
+    let v = view_create("warehouse tex test", 64, 64)
+    if gpu_request_device(v) {
+        let target = gpu_shader_target()
+        g_wh_wall_bake_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_wh_wall_bake, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_wh_wall_bake, target))
+        g_wh_floor_bake_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_wh_floor_bake, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_wh_floor_bake, target))
+        g_opaque_flat_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_ALWAYS, false, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
+        assert g_wh_wall_bake_shader != 0u && g_wh_floor_bake_shader != 0u
+        warehouse_ensure_textures()
+        gpu_wait_idle()
+        assert g_wall_texture != 0u && g_floor_texture != 0u
+        gpu_texture_destroy(g_wall_texture)
+        gpu_texture_destroy(g_floor_texture)
+        gpu_texture_compress_release_scratch()
+    }
+    print(`vision: warehouse pcg textures passed (wall rough={w_mean:.3f}+-{w_std:.3f}, floor rough={f_mean:.3f}+-{f_std:.3f})\n`)
+}

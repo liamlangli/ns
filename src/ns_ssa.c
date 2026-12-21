@@ -1210,7 +1210,7 @@ static i32 ns_ssa_ffi_struct_box(ns_ssa_builder *b, i32 value, ns_type pt, i32 a
     return box;
 }
 
-// Plain structs are values in Nano Script. The Wasm ABI represents them by a
+// Plain structs are values in Nanoscript. The Wasm ABI represents them by a
 // linear-memory address, so copy their bytes whenever they cross an ordinary
 // value boundary. Reference-backed fields remain shared, as they do natively.
 static i32 ns_ssa_clone_struct(ns_ssa_builder *b, i32 value, i32 ast) {
@@ -1493,7 +1493,10 @@ static ns_bool ns_ssa_shader_stage_intrinsic(ns_str name) {
            ns_str_equals_STR(name, "shader_buffer_store_i32") ||
            ns_str_equals_STR(name, "shader_buffer_atomic_add_i32") ||
            ns_str_equals_STR(name, "shader_sample_mask") ||
+           ns_str_equals_STR(name, "shader_sample_mask_lod") ||
            ns_str_equals_STR(name, "shader_sample_texture") ||
+           ns_str_equals_STR(name, "shader_sample_texture_lod") ||
+           ns_str_equals_STR(name, "shader_fetch_texture_mip") ||
            ns_str_equals_STR(name, "shader_sample_texture_nearest") ||
            ns_str_equals_STR(name, "shader_sample_texture_array") ||
            ns_str_equals_STR(name, "shader_sample_shadow") ||

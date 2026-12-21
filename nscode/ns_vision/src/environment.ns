@@ -253,96 +253,44 @@ fn wh_sunlight(p: float3) f32 {
     return env_smooth(WH_TOP - soft, WH_TOP + soft, p.y + s * sun.y)
 }
 
-// The wall material: assets/warehouse_wall.png, bound as root texture 1 (the
-// mask map), one tile of two 1.8 x 3.6 m formwork panels with joints and
-// 4 x 3 tie holes. R and G hold an OpenGL (Y+) tangent-space normal's x and y
-// (z is rebuilt), B a baked cavity marking the joints and holes, A roughness.
-// The shader sampler has no mipmaps and the walls are always tens of metres
-// off, so the file is a hand-built mip atlas of WH_ATLAS_LEVELS levels: level
-// 0 (1024) at x 0, level k (1024 / 2^k, k >= 1) at x 1024, y 1024 - 2 * size.
+// The wall material: procedurally baked into a hardware-mipmapped compressed
+// texture bound as root texture 1 (the mask map), one tile of two 1.8 x 3.6 m
+// formwork panels with joints and 4 x 3 tie holes. R and G hold an OpenGL (Y+)
+// tangent-space normal's x and y (z is rebuilt), B a baked cavity marking the
+// joints and holes, A roughness.
 // Mipmapping averages a joint's opposed slopes to a flat normal; the cavity
 // channel keeps it visible at distance, fading with the share of a pixel it
-// covers. The floor's texture is an atlas of the same layout.
+// covers. The floor's texture is baked and mipmapped the same way.
 // A square tile, two rows of it up the wall's full height.
 lit WH_WALL_TILE: f32 = (WH_TOP - WH_FLOOR) * 0.5
-lit WH_ATLAS_LEVELS = 6
 lit WH_WALL_CAVITY: f32 = 0.85
 // The wall's base colour is its roughness map scaled by WH_WALL_ALBEDO: the
 // map's light, matte patches and darker, smoother marks read as cast concrete,
 // and the scale brings its mean of about 0.82 to an albedo near 0.58.
 lit WH_WALL_ALBEDO: f32 = 0.71
 
-// Atlas coordinate of tile uv at mip `level` of a WH_ATLAS_LEVELS atlas.
-// Half a texel in from the level's edges, so filtering never bleeds into its
-// neighbour in the atlas.
-fn wh_atlas_coord(uv: float2, level: i32) float2 {
-    let size: f32 = 1024.0
-    for k in 0 to WH_ATLAS_LEVELS {
-        if k < level {
-            size = size * 0.5
-        }
-    }
-    let x0: f32 = 0.0
-    let y0: f32 = 0.0
-    if level > 0 {
-        x0 = 1024.0
-        y0 = 1024.0 - 2.0 * size
-    }
-    let px = clampf(uv.x * size, 0.5, size - 0.5)
-    let py = clampf(uv.y * size, 0.5, size - 0.5)
-    return float2 {
-        (x0 + px) / 1536.0, (y0 + py) / 1024.0
-    }
+// Hardware mip level for a pixel spanning `texels` level-0 texels.
+fn wh_mip_lod(texels: f32) f32 {
+    return clampf(log2(maxf(texels, 1.0)) as f32, 0.0, 10.0)
 }
 
-// Mip level and blend toward the next for a pixel spanning `texels` level-0
-// texels: level + blend approximates log2(texels), clamped to the atlas.
-fn wh_atlas_lod(texels: f32) float2 {
-    let x = maxf(texels, 1.0)
-    let level: f32 = 0.0
-    for k in 0 to WH_ATLAS_LEVELS - 1 {
-        if x >= 2.0 {
-            x = x * 0.5
-            level = level + 1.0
-        }
-    }
-    if level >= (WH_ATLAS_LEVELS - 1) as f32 {
-        return float2 {
-            level - 1.0, 1.0
-        }
-    }
-    return float2 {
-        level, clampf(x - 1.0, 0.0, 1.0)
-    }
-}
-
-fn env_mix4(a: float4, b: float4, t: f32) float4 {
-    return float4 {
-        mixf(a.x, b.x, t), mixf(a.y, b.y, t), mixf(a.z, b.z, t), mixf(a.w, b.w, t)
-    }
-}
-
-// Trilinear sample of the wall atlas (mask map) at wall metres (u, v) along a
-// wall `length` metres long. The tile is stretched across to a whole number
-// of tiles, so both corners land on a tile edge (u = 0 or 1).
+// Hardware-mipmapped sample of the wall texture (mask map) at wall metres (u, v)
+// along a wall `length` metres long. The tile is stretched across to a whole
+// number of tiles, so both corners land on a tile edge (u = 0 or 1).
 fn wh_wall_texel(u: f32, v: f32, length: f32, texels: f32) float4 {
     let count = maxf(env_floor(length / WH_WALL_TILE + 0.5), 1.0)
     let uv = float2 {
         env_fract(u * count / length), 1.0 - env_fract(v / WH_WALL_TILE)
     }
-    let lod = wh_atlas_lod(texels)
-    let level = lod.x as i32
-    return env_mix4(shader_sample_mask(wh_atlas_coord(uv, level)), shader_sample_mask(wh_atlas_coord(uv, level + 1)), lod.y)
+    return shader_sample_mask_lod(uv, wh_mip_lod(texels))
 }
 
-// Trilinear sample of the floor atlas (texture map) at floor metres (x, z).
+// Hardware-mipmapped sample of the floor texture (texture map) at floor metres (x, z).
 fn wh_floor_texel(x: f32, z: f32, texels: f32) float4 {
     let uv = float2 {
         env_fract(x / WH_FLOOR_TILE), env_fract(z / WH_FLOOR_TILE)
     }
-    let lod = wh_atlas_lod(texels)
-    let level = lod.x as i32
-    return env_mix4(shader_sample_texture(wh_atlas_coord(uv, level)), shader_sample_texture(wh_atlas_coord(uv, level + 1)), lod.y)
+    return shader_sample_texture_lod(uv, wh_mip_lod(texels))
 }
 
 // Schlick Fresnel for a dielectric (F0 = 0.04) at cosine `c`.
@@ -419,6 +367,9 @@ fn wh_wall_lit(p: float3, d: float3, xwall: bool, albedo: f32, n: float3, rough:
 fn wh_wall(p: float3, d: float3, xwall: bool, t: f32) float3 {
     let q = wh_wall_uv(p, xwall)
     let base = wh_wall_normal(d, xwall)
+    if shader_root_f32(1) <= 0.5 {
+        return wh_wall_lit(p, d, xwall, 0.56, base, 0.82)
+    }
     let along = maxf(absf(dot3(d, base)), 0.15)
     let metres = t * 2.0 * shader_root_f32(18) / shader_root_f32(2) / along
     let texel = wh_wall_texel(q.x, q.y, q.z, metres / WH_WALL_TILE * 1024.0)
@@ -534,9 +485,9 @@ fn wh_floor_slope(x: f32, z: f32, fine: f32) float2 {
 // skim it, which would pile every such sample onto the dark wall foot.
 lit WH_GLOSS_SAMPLES = 8
 lit WH_GLOSS_SPREAD: f32 = 0.2
-// The floor material: assets/warehouse_floor.png, bound as root texture 0, a
-// mip atlas laid out as the wall's (R, G normal x and y, B cavity, A
-// roughness), tiled every WH_FLOOR_TILE metres. The normal is bent by
+// The floor material: procedurally baked into a hardware-mipmapped compressed
+// texture bound as root texture 0 (R, G normal x and y, B cavity, A roughness),
+// tiled every WH_FLOOR_TILE metres. The normal is bent by
 // WH_FLOOR_NORMAL and the cavity darkens the odd pore by WH_FLOOR_CAVITY. The roughness map spans only about 0.78 to 0.88 around its
 // mean WH_FLOOR_ROUGH, so WH_FLOOR_ROUGH_CONTRAST stretches it about that
 // mean until its patches show as changes in sheen; the mean stays the map's.

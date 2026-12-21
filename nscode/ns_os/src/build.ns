@@ -149,7 +149,7 @@ fn os_build(root: str) bool {
 
     if !os_merge_kernel(root, merged) { return false }
 
-    // 1. Compile Nano Script kernel -> arm64 Mach-O object + string table C source.
+    // 1. Compile Nanoscript kernel -> arm64 Mach-O object + string table C source.
     let ns_argv = `{ns_bin}\n--macho-o\n--strtab\n{strtab_c}\n-o\n{kernel_ns_o}\n{merged}`
     if !os_run_step("ns --macho-o", ns_argv, root, 60000) { return false }
 

@@ -13,7 +13,7 @@ fn os_parse_i32(s: str, fallback: i32) i32 {
 }
 
 fn os_print_usage() {
-    print("ns_os - bare-metal AArch64 OS in Nano Script (macOS HVF)\n")
+    print("ns_os - bare-metal AArch64 OS in Nanoscript (macOS HVF)\n")
     print("usage:\n")
     print("  ns run nscode/ns_os -- --build\n")
     print("  ns run nscode/ns_os -- --demo\n")

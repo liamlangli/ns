@@ -1,5 +1,5 @@
 #include "ns_fp4.h"
-// ns_wasm.c — WebAssembly binary emitter for NanoScript
+// ns_wasm.c — WebAssembly binary emitter for Nanoscript
 //
 // Translates SSA IR into a .wasm binary (MVP / WebAssembly 1.0).
 //
@@ -484,7 +484,7 @@ static i32 ns_wasm_infer_types(ns_ssa_fn *fn, ns_ssa_global *globals, i32 n_glob
     return n;
 }
 
-// Recover the Nano Script type of an SSA value when the WebAssembly valtype
+// Recover the Nanoscript type of an SSA value when the WebAssembly valtype
 // alone is ambiguous (strings, arrays, structs, and i32 all lower to i32).
 // COPY/PHI nodes commonly omit an explicit type, so follow their first input.
 static ns_type ns_wasm_value_ns_type(ns_ssa_fn *fn, i32 value) {
@@ -2644,7 +2644,7 @@ static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
             "gpu_shader_bind|gpu_shader_release|gpu_pass_begin_target|gpu_request_device|gpu_request_default_device|gpu_destroy_device|"
             "gpu_shader_target|gpu_set_viewport|gpu_set_scissor|gpu_commit|gpu_wait_idle|gpu_set_hud|"
             "gpu_fx_supported|gpu_fx_create|gpu_fx_encode|gpu_fx_destroy|gpu_caps|gpu_storage_slot_count|gpu_malloc|gpu_free|gpu_write|gpu_read|gpu_frame_alloc|gpu_texture_create|gpu_texture_create_msaa|"
-            "gpu_texture_upload|gpu_texture_destroy|gpu_sampler_create|gpu_sampler_destroy|"
+            "gpu_texture_upload|gpu_texture_format_supported|gpu_texture_generate_mipmaps|gpu_texture_copy_from_buffer|gpu_texture_destroy|gpu_sampler_create|gpu_sampler_destroy|"
             "gpu_shader_graphics_create|gpu_shader_compute_create|gpu_shader_destroy|gpu_state_create|gpu_state_stencil|"
             "gpu_pass_begin|gpu_pass_begin_layer|gpu_pass_begin_msaa|gpu_screen_pass_begin|gpu_screen_pass_begin_depth|gpu_pass_end|gpu_set_shader|gpu_set_state|gpu_set_stencil_ref|gpu_set_root|"
             "gpu_set_root_data|gpu_set_storage|gpu_set_storage_at|gpu_set_texture_table|gpu_draw_vertices|gpu_draw_indexed|gpu_draw_indirect|gpu_dispatch|"
@@ -2709,7 +2709,7 @@ static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
 }
 
 static ns_bool ns_wasm_portable_use(ns_str module) {
-    // simd, nn, and trace are pure Nano Script and carry no native imports of their own;
+    // simd, nn, and trace are pure Nanoscript and carry no native imports of their own;
     // browser-safe services are implemented by the generated JavaScript
     // middleware.
     return ns_wasm_supported_module(module) || ns_str_equals(module, ns_str_cstr("simd")) ||

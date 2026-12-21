@@ -12,7 +12,7 @@ fn fs_init() {
         g_fs_path[i] = ""
         g_fs_data[i] = ""
     }
-    fs_write("/etc/motd", "Welcome to ns_os (bare-metal AArch64 in Nano Script)\n")
+    fs_write("/etc/motd", "Welcome to ns_os (bare-metal AArch64 in Nanoscript)\n")
     fs_write("/etc/version", "ns_os 0.1.0 (aarch64, EL1+EL0, HVF/virt)\n")
     fs_write("/etc/arch", "arm64 / ARMv8-A / 4KiB Stage-1 MMU / GICv2 / PL011\n")
     fs_write("/README.txt", "Type 'help' for shell commands.\n")

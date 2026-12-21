@@ -10,7 +10,7 @@
 
 The `gpu` built-in module is designed around the ideas in "No Graphics API":
 treat the GPU as a processor with memory rather than a state machine with
-bound objects. This memory-addressed API is the only Nano Script GPU surface,
+bound objects. This memory-addressed API is the only Nanoscript GPU surface,
 including the native UI renderer and platform backends.
 
 ## The article's argument, in short
@@ -488,7 +488,7 @@ Browser code that used to divide the extent into workgroups before calling
 `gpu_dispatch` now passes the extent directly. Indirect dispatch arguments
 still contain workgroup counts.
 
-**Workgroup storage and synchronization.** A Nano Script compute entry can
+**Workgroup storage and synchronization.** A Nanoscript compute entry can
 read its lane coordinates with `shader_local_id_x/y/z()` and its group
 coordinates with `shader_workgroup_id_x/y/z()`. A compute entry using these
 intrinsics, shared memory, or a barrier uses full `8 × 8 × 1` groups on Metal
@@ -702,8 +702,8 @@ void gpu_wait_before(gpu_addr addr, u64 value);
 
 ## Shader ABI
 
-Shaders are ordinary Nano Script functions transpiled at runtime (or build time
-for Wasm) by the `shader` module (`lib/shader.ns`). Entry points follow stage
+Shaders are ordinary Nanoscript functions transpiled at build time (AOT-folded
+for native and Wasm builds) or at runtime by the `shader` module (`lib/shader.ns`). Entry points follow stage
 naming (`vs_*`, `fs_*`, `ps_*`, `cs_*`) or explicit stage selection via
 `shader_transpile_stage(f, target, stage)`:
 
@@ -836,7 +836,7 @@ gpu_pass_end()
   compute. The generated `ns-wasm.js` middleware requests the adapter/device,
   configures the full-page canvas, and maps GPU imports to WebGPU resources and
   command passes. Build-time WGSL and vertex reflection come from the Wasm
-  `ns.shaders` custom section, so the browser never compiles Nano Script source.
+  `ns.shaders` custom section, so the browser never compiles Nanoscript source.
   `view_create` returns the canvas-backed `ref view` passed to the unchanged
   typed `gpu_request_device(v: ref view)` API.
 
@@ -914,3 +914,29 @@ AA needs jittered rendering and correct motion to improve fine edge stability.
 output back into host memory, exercises history reset and stale handles, and
 runs interpreted or as a native executable. Unsupported backends skip cleanly.
 `test/gpu_fx_test.c` covers dispatch, FFI layout and unsupported backend fallback.
+
+## Runtime Mipmaps and GPU Texture Compression
+
+Procedural textures (PCG) can be rendered to an uncompressed mipmapped target,
+downsampled on the GPU, and compressed directly into a device-native block format
+without leaving the GPU:
+
+```ns
+let mips = gpu_texture_mip_count(size, size)
+let scratch = gpu_texture_create(size, size, 1, GPU_PIXELFORMAT_RGBA8,
+    GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, mips, GPU_TEXTURE_2D, "pcg scratch")
+// render mip 0 into scratch ...
+let compressed = gpu_texture_finalize_pcg(scratch, size, size, mips, 0, "pcg material")
+```
+
+Primitives (`lib/include/gpu.h`, `lib/gpu.ns`):
+
+- `gpu_texture_format_supported(format)` queries whether the active device can sample `format` (including `GPU_PIXELFORMAT_BC1/BC3/BC4/BC5/BC7/ASTC_4X4`).
+- `gpu_texture_generate_mipmaps(tex)` generates levels `1..mip_count-1` from level `0` using the backend's native mipmap path (`generateMipmapsForTexture:` on Metal, `vkCmdBlitImage` on Vulkan, linear fullscreen blit on DX12 and WebGPU).
+- `gpu_texture_copy_from_buffer(tex, mip, layer, src, row_pitch, image_pitch)` copies pitch-aligned data from GPU memory straight into `(mip, layer)`.
+- `gpu_texture_mip_count(width, height)` returns the full mip chain length (`>= 1`).
+- `gpu_texture_best_compressed_format()` picks `BC7`, then `ASTC_4X4`, then `BC3`, or `GPU_PIXELFORMAT_NONE`.
+- `gpu_texture_compress(src, width, height, mip_count, format, name)` compresses every mip level of `src` using Nano Script compute shaders (BC1, BC3, BC4, BC5, BC7 Mode 6 + Mode 5 with 4 rotations, and ASTC 4x4) into a 256-byte row-aligned, 512-byte mip-aligned GPU scratch buffer and blits it into a private compressed texture. Call `gpu_texture_compress_release_scratch()` once encoding is done to free the shared scratch buffer.
+- `gpu_texture_compress_auto(...)` and `gpu_texture_finalize_pcg(...)` wrap format selection, mipmap generation, and compression into a single call.
+
+Shaders sample explicit hardware mip levels with `shader_sample_texture_lod(uv, lod)` and `shader_sample_mask_lod(uv, lod)` (linear + mip filtering across MSL, GLSL, HLSL, and WGSL); compute shaders fetch exact mip texels with `shader_fetch_texture_mip(x, y, mip)`. `shader_sample_mask(uv)` keeps its nearest-filtered behaviour for existing G-buffer callers.

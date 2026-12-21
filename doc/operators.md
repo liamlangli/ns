@@ -1,4 +1,4 @@
-Nano Script expression operators, from lowest to highest binding (matching the
+Nanoscript expression operators, from lowest to highest binding (matching the
 operator token order in `include/ns_type.h` and `src/ns_ast_expr.c`). Binary
 operators are left-associative; the prefix unary operators bind tighter than
 any binary operator and may be stacked (`!!a`, `- -a`).

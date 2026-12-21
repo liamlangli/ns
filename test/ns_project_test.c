@@ -220,7 +220,7 @@ int main(void) {
     ns_expect(text_has(pbx, "path = \"demo-app.nsproject\"") && !text_has(pbx, "../demo-app.nsproject"),
               "Xcode project resolves its managed sibling directory from SRCROOT.");
     ns_expect(text_has(pbx, "name = \"Project Sources\"") && text_has(pbx, app_root),
-              "Xcode project navigator exposes the real Nano Script source directory.");
+              "Xcode project navigator exposes the real Nanoscript source directory.");
     ns_expect(text_has(pbx, "name = \"assets\"") && text_has(pbx, "assets in Resources") &&
                   text_has(pbx, app_assets) && text_has(pbx, "NSProjectAssets = \"assets\";"),
               "Xcode app targets bundle each packaged project path as a folder resource under its own name.");

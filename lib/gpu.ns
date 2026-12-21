@@ -10,7 +10,7 @@ use shader
 // As with the other native modules, the interface exposed to ns is the FFI-safe
 // subset: scalars, `str`, `ref` pointers, arrays, 64-bit GPU addresses, and
 // bindless texture/sampler IDs. Native renderer implementation details are not
-// part of the Nano Script API.
+// part of the Nanoscript API.
 
 // Entries gpu_set_texture_table binds for ns_texture_table.
 lit GPU_TEXTURE_TABLE_SIZE = 16
@@ -25,6 +25,15 @@ lit GPU_PIXELFORMAT_RG11B10F = 30
 lit GPU_PIXELFORMAT_RGBA16F = 39
 lit GPU_PIXELFORMAT_RGBA32F = 42
 lit GPU_PIXELFORMAT_DEPTH = 43
+lit GPU_PIXELFORMAT_BC1 = 45
+lit GPU_PIXELFORMAT_BC3 = 47
+lit GPU_PIXELFORMAT_BC3_SRGB = 48
+lit GPU_PIXELFORMAT_BC4 = 49
+lit GPU_PIXELFORMAT_BC5 = 51
+lit GPU_PIXELFORMAT_BC7 = 55
+lit GPU_PIXELFORMAT_BC7_SRGB = 56
+lit GPU_PIXELFORMAT_ETC2_RGB8 = 61
+lit GPU_PIXELFORMAT_ETC2_RGBA8 = 64
 lit GPU_PIXELFORMAT_ASTC_4X4 = 68
 lit GPU_PIXELFORMAT_ASTC_4X4_SRGB = 69
 lit GPU_PIXELFORMAT_ASTC_6X6 = 70
@@ -165,6 +174,12 @@ ref fn gpu_texture_create(width: i32, height: i32, depth_or_layers: i32, format:
 // tile GPUs keep it memoryless and discard its samples after resolve.
 ref fn gpu_texture_create_msaa(width: i32, height: i32, format: i32, sample_count: i32, name: str) u32
 ref fn gpu_texture_upload(tex: u32, mip: i32, layer: i32, data: [any], size: u64)
+// Query whether the active GPU device can sample `format` (including block-compressed formats).
+ref fn gpu_texture_format_supported(format: i32) bool
+// Generate mip levels 1..mip_count-1 from mip 0 on the GPU for an uncompressed color texture.
+ref fn gpu_texture_generate_mipmaps(tex: u32) bool
+// Copy tightly or pitch-aligned bytes from GPU memory into a texture subresource.
+ref fn gpu_texture_copy_from_buffer(tex: u32, mip: i32, layer: i32, src: u64, row_pitch: u32, image_pitch: u32) bool
 ref fn gpu_texture_destroy(tex: u32)
 ref fn gpu_sampler_create(min_filter: i32, mag_filter: i32, mip_filter: i32, wrap_u: i32, wrap_v: i32, wrap_w: i32, compare_func: i32, max_anisotropy: i32) u32
 ref fn gpu_sampler_destroy(smp: u32)
@@ -544,3 +559,928 @@ ref fn gpu_fx_create(kind: i32, color: u32, depth: u32, motion: u32, output: u32
 // composited separately at display rate. This call does not present or simulate.
 ref fn gpu_fx_encode(effect: u32, color: u32, depth: u32, motion: u32, previous: u32, output: u32, frame: ref gpu_fx_frame) bool
 ref fn gpu_fx_destroy(effect: u32)
+
+// ---- runtime GPU mipmap & texture compression (PCG textures) ---------------
+//
+// Compresses any mipmapped GPU texture on the device into BC1, BC3, BC4, BC5,
+// BC7 (Mode 6 + Mode 5 with 4 rotations), or ASTC 4x4 using pure Nano Script
+// compute shaders, then copies the aligned scratch buffer directly into a
+// private compressed texture with full mip chain.
+
+let g_gpu_cs_bc1: u32 = 0u
+let g_gpu_cs_bc3: u32 = 0u
+let g_gpu_cs_bc4: u32 = 0u
+let g_gpu_cs_bc5: u32 = 0u
+let g_gpu_cs_bc7: u32 = 0u
+let g_gpu_cs_astc4: u32 = 0u
+let g_gpu_compress_scratch: u64 = 0
+let g_gpu_compress_scratch_size: u64 = 0
+
+fn gpu_tex_u8(v: f32) i32 {
+    let c = v
+    if c < 0.0 { c = 0.0 }
+    if c > 1.0 { c = 1.0 }
+    return (c * 255.0 + 0.5) as i32
+}
+
+fn gpu_tex_clampf(v: f32, lo: f32, hi: f32) f32 {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    return v
+}
+
+fn gpu_tex_clamp_i32(v: i32, lo: i32, hi: i32) i32 {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    return v
+}
+
+fn gpu_tex_abs_i32(v: i32) i32 {
+    if v < 0 { return 0 - v }
+    return v
+}
+
+fn gpu_tex_rgb565(r: i32, g: i32, b: i32) i32 {
+    let r5 = gpu_tex_clamp_i32((r * 31 + 127) / 255, 0, 31)
+    let g6 = gpu_tex_clamp_i32((g * 63 + 127) / 255, 0, 63)
+    let b5 = gpu_tex_clamp_i32((b * 31 + 127) / 255, 0, 31)
+    return (r5 << 11) | (g6 << 5) | b5
+}
+
+fn gpu_tex_from565_r(c: i32) i32 {
+    let v = (c >> 11) & 31
+    return (v << 3) | (v >> 2)
+}
+
+fn gpu_tex_from565_g(c: i32) i32 {
+    let v = (c >> 5) & 63
+    return (v << 2) | (v >> 4)
+}
+
+fn gpu_tex_from565_b(c: i32) i32 {
+    let v = c & 31
+    return (v << 3) | (v >> 2)
+}
+
+struct gpu_tex_words4 {
+    w0: i32,
+    w1: i32,
+    w2: i32,
+    w3: i32
+}
+
+struct gpu_tex_bc_cand {
+    err: i32,
+    w0: i32,
+    w1: i32,
+    w2: i32,
+    w3: i32
+}
+
+struct gpu_tex_axis {
+    lo: float4,
+    hi: float4
+}
+
+fn gpu_tex_add_word(cur: gpu_tex_words4, word_idx: i32, bits: i32) gpu_tex_words4 {
+    if word_idx == 0 { return gpu_tex_words4 { cur.w0 | bits, cur.w1, cur.w2, cur.w3 } }
+    if word_idx == 1 { return gpu_tex_words4 { cur.w0, cur.w1 | bits, cur.w2, cur.w3 } }
+    if word_idx == 2 { return gpu_tex_words4 { cur.w0, cur.w1, cur.w2 | bits, cur.w3 } }
+    return gpu_tex_words4 { cur.w0, cur.w1, cur.w2, cur.w3 | bits }
+}
+
+fn gpu_tex_put4(cur: gpu_tex_words4, bit_pos: i32, count: i32, val: i32) gpu_tex_words4 {
+    let w = bit_pos / 32
+    let shift = bit_pos - w * 32
+    let mask = (1 << count) - 1
+    let v = val & mask
+    let out = gpu_tex_add_word(cur, w, v << shift)
+    let spill = shift + count - 32
+    if spill > 0 {
+        out = gpu_tex_add_word(out, w + 1, v >> (count - spill))
+    }
+    return out
+}
+
+fn gpu_tex_set_bit4(cur: gpu_tex_words4, bit_pos: i32, bit_val: i32) gpu_tex_words4 {
+    if (bit_val & 1) == 0 { return cur }
+    let w = bit_pos / 32
+    let shift = bit_pos - w * 32
+    return gpu_tex_add_word(cur, w, 1 << shift)
+}
+
+fn gpu_tex_weight16(idx: i32) i32 {
+    if idx == 0 { return 0 }
+    if idx == 1 { return 4 }
+    if idx == 2 { return 9 }
+    if idx == 3 { return 13 }
+    if idx == 4 { return 17 }
+    if idx == 5 { return 21 }
+    if idx == 6 { return 26 }
+    if idx == 7 { return 30 }
+    if idx == 8 { return 34 }
+    if idx == 9 { return 38 }
+    if idx == 10 { return 43 }
+    if idx == 11 { return 47 }
+    if idx == 12 { return 51 }
+    if idx == 13 { return 55 }
+    if idx == 14 { return 60 }
+    return 64
+}
+
+fn gpu_tex_weight4(idx: i32) i32 {
+    if idx == 0 { return 0 }
+    if idx == 1 { return 21 }
+    if idx == 2 { return 43 }
+    return 64
+}
+
+fn gpu_tex_interp(e0: i32, e1: i32, w: i32) i32 {
+    return (e0 * (64 - w) + e1 * w + 32) >> 6
+}
+
+fn gpu_tex_fetch_u8(bx: i32, by: i32, mip: i32, i: i32) float4 {
+    let lx = i & 3
+    let ly = i >> 2
+    let c = shader_fetch_texture_mip(bx * 4 + lx, by * 4 + ly, mip)
+    return float4 {
+        gpu_tex_u8(c.x) as f32,
+        gpu_tex_u8(c.y) as f32,
+        gpu_tex_u8(c.z) as f32,
+        gpu_tex_u8(c.w) as f32
+    }
+}
+
+fn gpu_tex_ch_u8(c: float4, ch: i32) i32 {
+    if ch == 0 { return c.x as i32 }
+    if ch == 1 { return c.y as i32 }
+    if ch == 2 { return c.z as i32 }
+    return c.w as i32
+}
+
+fn gpu_tex_bc4_encode(bx: i32, by: i32, mip: i32, ch: i32, out_base: i32) void {
+    let lo = 255
+    let hi = 0
+    for i in 0 to 16 {
+        let v = gpu_tex_ch_u8(gpu_tex_fetch_u8(bx, by, mip, i), ch)
+        if v < lo { lo = v }
+        if v > hi { hi = v }
+    }
+    let out = gpu_tex_words4 { hi | (lo << 8), 0, 0, 0 }
+    if hi > lo {
+        let p = [i32](8)
+        p[0] = hi
+        p[1] = lo
+        p[2] = (6 * hi + lo + 3) / 7
+        p[3] = (5 * hi + 2 * lo + 3) / 7
+        p[4] = (4 * hi + 3 * lo + 3) / 7
+        p[5] = (3 * hi + 4 * lo + 3) / 7
+        p[6] = (2 * hi + 5 * lo + 3) / 7
+        p[7] = (hi + 6 * lo + 3) / 7
+        let bit = 16
+        for i in 0 to 16 {
+            let v = gpu_tex_ch_u8(gpu_tex_fetch_u8(bx, by, mip, i), ch)
+            let best = 0
+            let best_d = gpu_tex_abs_i32(v - p[0])
+            for k in 1 to 8 {
+                let d = gpu_tex_abs_i32(v - p[k])
+                if d < best_d {
+                    best_d = d
+                    best = k
+                }
+            }
+            out = gpu_tex_put4(out, bit, 3, best)
+            bit = bit + 3
+        }
+    }
+    shader_buffer_store_i32(0, out_base, out.w0)
+    shader_buffer_store_i32(0, out_base + 1, out.w1)
+}
+
+fn gpu_tex_bc1_encode(bx: i32, by: i32, mip: i32, out_base: i32) void {
+    let min_r = 255
+    let min_g = 255
+    let min_b = 255
+    let max_r = 0
+    let max_g = 0
+    let max_b = 0
+    for i in 0 to 16 {
+        let c = gpu_tex_fetch_u8(bx, by, mip, i)
+        let r = c.x as i32
+        let g = c.y as i32
+        let b = c.z as i32
+        if r < min_r { min_r = r }
+        if g < min_g { min_g = g }
+        if b < min_b { min_b = b }
+        if r > max_r { max_r = r }
+        if g > max_g { max_g = g }
+        if b > max_b { max_b = b }
+    }
+    let ir = (max_r - min_r) / 16
+    let ig = (max_g - min_g) / 16
+    let ib = (max_b - min_b) / 16
+    let c0 = gpu_tex_rgb565(max_r - ir, max_g - ig, max_b - ib)
+    let c1 = gpu_tex_rgb565(min_r + ir, min_g + ig, min_b + ib)
+    if c0 < c1 {
+        let t = c0
+        c0 = c1
+        c1 = t
+    }
+    let w1 = 0
+    if c0 > c1 {
+        let pr = [i32](4)
+        let pg = [i32](4)
+        let pb = [i32](4)
+        pr[0] = gpu_tex_from565_r(c0)
+        pg[0] = gpu_tex_from565_g(c0)
+        pb[0] = gpu_tex_from565_b(c0)
+        pr[1] = gpu_tex_from565_r(c1)
+        pg[1] = gpu_tex_from565_g(c1)
+        pb[1] = gpu_tex_from565_b(c1)
+        pr[2] = (2 * pr[0] + pr[1] + 1) / 3
+        pg[2] = (2 * pg[0] + pg[1] + 1) / 3
+        pb[2] = (2 * pb[0] + pb[1] + 1) / 3
+        pr[3] = (pr[0] + 2 * pr[1] + 1) / 3
+        pg[3] = (pg[0] + 2 * pg[1] + 1) / 3
+        pb[3] = (pb[0] + 2 * pb[1] + 1) / 3
+        for i in 0 to 16 {
+            let c = gpu_tex_fetch_u8(bx, by, mip, i)
+            let r = c.x as i32
+            let g = c.y as i32
+            let b = c.z as i32
+            let best = 0
+            let dr = r - pr[0]
+            let dg = g - pg[0]
+            let db = b - pb[0]
+            let best_d = dr * dr + dg * dg + db * db
+            for k in 1 to 4 {
+                dr = r - pr[k]
+                dg = g - pg[k]
+                db = b - pb[k]
+                let d = dr * dr + dg * dg + db * db
+                if d < best_d {
+                    best_d = d
+                    best = k
+                }
+            }
+            w1 = w1 | (best << (i * 2))
+        }
+    }
+    shader_buffer_store_i32(0, out_base, c0 | (c1 << 16))
+    shader_buffer_store_i32(0, out_base + 1, w1)
+}
+
+fn gpu_tex_block_out_word(bx: i32, by: i32, words_per_block: i32) i32 {
+    let stride = shader_root_f32(4) as i32
+    let base = shader_root_f32(5) as i32
+    return base + by * stride + bx * words_per_block
+}
+
+fn cs_gpu_compress_bc1() void {
+    let bx = shader_global_id_x()
+    let by = shader_global_id_y()
+    let blocks_x = shader_root_f32(2) as i32
+    let blocks_y = shader_root_f32(3) as i32
+    if bx >= blocks_x || by >= blocks_y { return }
+    gpu_tex_bc1_encode(bx, by, shader_root_f32(1) as i32, gpu_tex_block_out_word(bx, by, 2))
+}
+
+fn cs_gpu_compress_bc3() void {
+    let bx = shader_global_id_x()
+    let by = shader_global_id_y()
+    let blocks_x = shader_root_f32(2) as i32
+    let blocks_y = shader_root_f32(3) as i32
+    if bx >= blocks_x || by >= blocks_y { return }
+    let mip = shader_root_f32(1) as i32
+    let out_base = gpu_tex_block_out_word(bx, by, 4)
+    gpu_tex_bc4_encode(bx, by, mip, 3, out_base)
+    gpu_tex_bc1_encode(bx, by, mip, out_base + 2)
+}
+
+fn cs_gpu_compress_bc4() void {
+    let bx = shader_global_id_x()
+    let by = shader_global_id_y()
+    let blocks_x = shader_root_f32(2) as i32
+    let blocks_y = shader_root_f32(3) as i32
+    if bx >= blocks_x || by >= blocks_y { return }
+    gpu_tex_bc4_encode(bx, by, shader_root_f32(1) as i32, 0, gpu_tex_block_out_word(bx, by, 2))
+}
+
+fn cs_gpu_compress_bc5() void {
+    let bx = shader_global_id_x()
+    let by = shader_global_id_y()
+    let blocks_x = shader_root_f32(2) as i32
+    let blocks_y = shader_root_f32(3) as i32
+    if bx >= blocks_x || by >= blocks_y { return }
+    let mip = shader_root_f32(1) as i32
+    let out_base = gpu_tex_block_out_word(bx, by, 4)
+    gpu_tex_bc4_encode(bx, by, mip, 0, out_base)
+    gpu_tex_bc4_encode(bx, by, mip, 1, out_base + 2)
+}
+
+fn gpu_tex_fit_axis_4d(bx: i32, by: i32, mip: i32) gpu_tex_axis {
+    let mx: f32 = 0.0
+    let my: f32 = 0.0
+    let mz: f32 = 0.0
+    let mw: f32 = 0.0
+    let min_x: f32 = 255.0
+    let min_y: f32 = 255.0
+    let min_z: f32 = 255.0
+    let min_w: f32 = 255.0
+    let max_x: f32 = 0.0
+    let max_y: f32 = 0.0
+    let max_z: f32 = 0.0
+    let max_w: f32 = 0.0
+    for i in 0 to 16 {
+        let c = gpu_tex_fetch_u8(bx, by, mip, i)
+        mx = mx + c.x
+        my = my + c.y
+        mz = mz + c.z
+        mw = mw + c.w
+        if c.x < min_x { min_x = c.x }
+        if c.y < min_y { min_y = c.y }
+        if c.z < min_z { min_z = c.z }
+        if c.w < min_w { min_w = c.w }
+        if c.x > max_x { max_x = c.x }
+        if c.y > max_y { max_y = c.y }
+        if c.z > max_z { max_z = c.z }
+        if c.w > max_w { max_w = c.w }
+    }
+    mx = mx * 0.0625
+    my = my * 0.0625
+    mz = mz * 0.0625
+    mw = mw * 0.0625
+    let ax = max_x - min_x
+    let ay = max_y - min_y
+    let az = max_z - min_z
+    let aw = max_w - min_w
+    let al = ax * ax + ay * ay + az * az + aw * aw
+    if al < 0.001 {
+        let mid = float4 { mx, my, mz, mw }
+        return gpu_tex_axis { mid, mid }
+    }
+    for it in 0 to 4 {
+        let sx: f32 = 0.0
+        let sy: f32 = 0.0
+        let sz: f32 = 0.0
+        let sw: f32 = 0.0
+        for i in 0 to 16 {
+            let c = gpu_tex_fetch_u8(bx, by, mip, i)
+            let dx = c.x - mx
+            let dy = c.y - my
+            let dz = c.z - mz
+            let dw = c.w - mw
+            let d = dx * ax + dy * ay + dz * az + dw * aw
+            sx = sx + dx * d
+            sy = sy + dy * d
+            sz = sz + dz * d
+            sw = sw + dw * d
+        }
+        let nl = sx * sx + sy * sy + sz * sz + sw * sw
+        if nl > 0.0001 {
+            let inv = 1.0 / (sqrt(nl) as f32)
+            ax = sx * inv
+            ay = sy * inv
+            az = sz * inv
+            aw = sw * inv
+        }
+    }
+    let min_t: f32 = 1000000.0
+    let max_t: f32 = -1000000.0
+    for i in 0 to 16 {
+        let c = gpu_tex_fetch_u8(bx, by, mip, i)
+        let t = (c.x - mx) * ax + (c.y - my) * ay + (c.z - mz) * az + (c.w - mw) * aw
+        if t < min_t { min_t = t }
+        if t > max_t { max_t = t }
+    }
+    let lo = float4 {
+        gpu_tex_clampf(mx + ax * min_t, 0.0, 255.0),
+        gpu_tex_clampf(my + ay * min_t, 0.0, 255.0),
+        gpu_tex_clampf(mz + az * min_t, 0.0, 255.0),
+        gpu_tex_clampf(mw + aw * min_t, 0.0, 255.0)
+    }
+    let hi = float4 {
+        gpu_tex_clampf(mx + ax * max_t, 0.0, 255.0),
+        gpu_tex_clampf(my + ay * max_t, 0.0, 255.0),
+        gpu_tex_clampf(mz + az * max_t, 0.0, 255.0),
+        gpu_tex_clampf(mw + aw * max_t, 0.0, 255.0)
+    }
+    return gpu_tex_axis { lo, hi }
+}
+
+fn gpu_tex_bc7_eval_mode6(bx: i32, by: i32, mip: i32, axis: gpu_tex_axis) gpu_tex_bc_cand {
+    let v0r = gpu_tex_clamp_i32((axis.lo.x + 0.5) as i32, 0, 255)
+    let v0g = gpu_tex_clamp_i32((axis.lo.y + 0.5) as i32, 0, 255)
+    let v0b = gpu_tex_clamp_i32((axis.lo.z + 0.5) as i32, 0, 255)
+    let v0a = gpu_tex_clamp_i32((axis.lo.w + 0.5) as i32, 0, 255)
+    let v1r = gpu_tex_clamp_i32((axis.hi.x + 0.5) as i32, 0, 255)
+    let v1g = gpu_tex_clamp_i32((axis.hi.y + 0.5) as i32, 0, 255)
+    let v1b = gpu_tex_clamp_i32((axis.hi.z + 0.5) as i32, 0, 255)
+    let v1a = gpu_tex_clamp_i32((axis.hi.w + 0.5) as i32, 0, 255)
+    let q0 = [i32](4)
+    let q1 = [i32](4)
+    q0[0] = v0r >> 1
+    q0[1] = v0g >> 1
+    q0[2] = v0b >> 1
+    q0[3] = v0a >> 1
+    q1[0] = v1r >> 1
+    q1[1] = v1g >> 1
+    q1[2] = v1b >> 1
+    q1[3] = v1a >> 1
+    let p0 = 0
+    if (v0r & 1) + (v0g & 1) + (v0b & 1) + (v0a & 1) >= 2 { p0 = 1 }
+    let p1 = 0
+    if (v1r & 1) + (v1g & 1) + (v1b & 1) + (v1a & 1) >= 2 { p1 = 1 }
+    let e0 = [i32](4)
+    let e1 = [i32](4)
+    for c in 0 to 4 {
+        e0[c] = (q0[c] << 1) | p0
+        e1[c] = (q1[c] << 1) | p1
+    }
+    let idx = [i32](16)
+    let err = 0
+    for i in 0 to 16 {
+        let px = gpu_tex_fetch_u8(bx, by, mip, i)
+        let r = px.x as i32
+        let g = px.y as i32
+        let b = px.z as i32
+        let a = px.w as i32
+        let best = 0
+        let dr = r - e0[0]
+        let dg = g - e0[1]
+        let db = b - e0[2]
+        let da = a - e0[3]
+        let best_d = dr * dr + dg * dg + db * db + da * da
+        for k in 1 to 16 {
+            let w = gpu_tex_weight16(k)
+            dr = r - gpu_tex_interp(e0[0], e1[0], w)
+            dg = g - gpu_tex_interp(e0[1], e1[1], w)
+            db = b - gpu_tex_interp(e0[2], e1[2], w)
+            da = a - gpu_tex_interp(e0[3], e1[3], w)
+            let d = dr * dr + dg * dg + db * db + da * da
+            if d < best_d {
+                best_d = d
+                best = k
+            }
+        }
+        idx[i] = best
+        err = err + best_d
+    }
+    if idx[0] >= 8 {
+        for c in 0 to 4 {
+            let t = q0[c]
+            q0[c] = q1[c]
+            q1[c] = t
+        }
+        let tp = p0
+        p0 = p1
+        p1 = tp
+        for i in 0 to 16 { idx[i] = 15 - idx[i] }
+    }
+    let out = gpu_tex_words4 { 0, 0, 0, 0 }
+    out = gpu_tex_put4(out, 0, 7, 64)
+    out = gpu_tex_put4(out, 7, 7, q0[0])
+    out = gpu_tex_put4(out, 14, 7, q1[0])
+    out = gpu_tex_put4(out, 21, 7, q0[1])
+    out = gpu_tex_put4(out, 28, 7, q1[1])
+    out = gpu_tex_put4(out, 35, 7, q0[2])
+    out = gpu_tex_put4(out, 42, 7, q1[2])
+    out = gpu_tex_put4(out, 49, 7, q0[3])
+    out = gpu_tex_put4(out, 56, 7, q1[3])
+    out = gpu_tex_put4(out, 63, 1, p0)
+    out = gpu_tex_put4(out, 64, 1, p1)
+    out = gpu_tex_put4(out, 65, 3, idx[0])
+    let bit = 68
+    for i in 1 to 16 {
+        out = gpu_tex_put4(out, bit, 4, idx[i])
+        bit = bit + 4
+    }
+    return gpu_tex_bc_cand { err, out.w0, out.w1, out.w2, out.w3 }
+}
+
+fn gpu_tex_rot_pixel(c: float4, rot: i32) float4 {
+    if rot == 1 { return float4 { c.w, c.y, c.z, c.x } }
+    if rot == 2 { return float4 { c.x, c.w, c.z, c.y } }
+    if rot == 3 { return float4 { c.x, c.y, c.w, c.z } }
+    return c
+}
+
+fn gpu_tex_bc7_eval_mode5(bx: i32, by: i32, mip: i32, rot: i32) gpu_tex_bc_cand {
+    let s_min = 255
+    let s_max = 0
+    let mx: f32 = 0.0
+    let my: f32 = 0.0
+    let mz: f32 = 0.0
+    let min_x: f32 = 255.0
+    let min_y: f32 = 255.0
+    let min_z: f32 = 255.0
+    let max_x: f32 = 0.0
+    let max_y: f32 = 0.0
+    let max_z: f32 = 0.0
+    for i in 0 to 16 {
+        let rc = gpu_tex_rot_pixel(gpu_tex_fetch_u8(bx, by, mip, i), rot)
+        let sv = rc.w as i32
+        if sv < s_min { s_min = sv }
+        if sv > s_max { s_max = sv }
+        mx = mx + rc.x
+        my = my + rc.y
+        mz = mz + rc.z
+        if rc.x < min_x { min_x = rc.x }
+        if rc.y < min_y { min_y = rc.y }
+        if rc.z < min_z { min_z = rc.z }
+        if rc.x > max_x { max_x = rc.x }
+        if rc.y > max_y { max_y = rc.y }
+        if rc.z > max_z { max_z = rc.z }
+    }
+    mx = mx * 0.0625
+    my = my * 0.0625
+    mz = mz * 0.0625
+    let lo_x = mx
+    let lo_y = my
+    let lo_z = mz
+    let hi_x = mx
+    let hi_y = my
+    let hi_z = mz
+    let ax = max_x - min_x
+    let ay = max_y - min_y
+    let az = max_z - min_z
+    if ax * ax + ay * ay + az * az > 0.001 {
+        for it in 0 to 3 {
+            let sx: f32 = 0.0
+            let sy: f32 = 0.0
+            let sz: f32 = 0.0
+            for i in 0 to 16 {
+                let rc = gpu_tex_rot_pixel(gpu_tex_fetch_u8(bx, by, mip, i), rot)
+                let dx = rc.x - mx
+                let dy = rc.y - my
+                let dz = rc.z - mz
+                let d = dx * ax + dy * ay + dz * az
+                sx = sx + dx * d
+                sy = sy + dy * d
+                sz = sz + dz * d
+            }
+            let nl = sx * sx + sy * sy + sz * sz
+            if nl > 0.0001 {
+                let inv = 1.0 / (sqrt(nl) as f32)
+                ax = sx * inv
+                ay = sy * inv
+                az = sz * inv
+            }
+        }
+        let min_t: f32 = 1000000.0
+        let max_t: f32 = -1000000.0
+        for i in 0 to 16 {
+            let rc = gpu_tex_rot_pixel(gpu_tex_fetch_u8(bx, by, mip, i), rot)
+            let t = (rc.x - mx) * ax + (rc.y - my) * ay + (rc.z - mz) * az
+            if t < min_t { min_t = t }
+            if t > max_t { max_t = t }
+        }
+        lo_x = gpu_tex_clampf(mx + ax * min_t, 0.0, 255.0)
+        lo_y = gpu_tex_clampf(my + ay * min_t, 0.0, 255.0)
+        lo_z = gpu_tex_clampf(mz + az * min_t, 0.0, 255.0)
+        hi_x = gpu_tex_clampf(mx + ax * max_t, 0.0, 255.0)
+        hi_y = gpu_tex_clampf(my + ay * max_t, 0.0, 255.0)
+        hi_z = gpu_tex_clampf(mz + az * max_t, 0.0, 255.0)
+    }
+    let q0 = [i32](3)
+    let q1 = [i32](3)
+    let e0 = [i32](3)
+    let e1 = [i32](3)
+    q0[0] = gpu_tex_clamp_i32(((lo_x + 1.0) as i32) >> 1, 0, 127)
+    q0[1] = gpu_tex_clamp_i32(((lo_y + 1.0) as i32) >> 1, 0, 127)
+    q0[2] = gpu_tex_clamp_i32(((lo_z + 1.0) as i32) >> 1, 0, 127)
+    q1[0] = gpu_tex_clamp_i32(((hi_x + 1.0) as i32) >> 1, 0, 127)
+    q1[1] = gpu_tex_clamp_i32(((hi_y + 1.0) as i32) >> 1, 0, 127)
+    q1[2] = gpu_tex_clamp_i32(((hi_z + 1.0) as i32) >> 1, 0, 127)
+    for c in 0 to 3 {
+        e0[c] = (q0[c] << 1) | (q0[c] >> 6)
+        e1[c] = (q1[c] << 1) | (q1[c] >> 6)
+    }
+    let cidx = [i32](16)
+    let aidx = [i32](16)
+    let err = 0
+    for i in 0 to 16 {
+        let rc = gpu_tex_rot_pixel(gpu_tex_fetch_u8(bx, by, mip, i), rot)
+        let vx = rc.x as i32
+        let vy = rc.y as i32
+        let vz = rc.z as i32
+        let best_c = 0
+        let dx = vx - e0[0]
+        let dy = vy - e0[1]
+        let dz = vz - e0[2]
+        let best_cd = dx * dx + dy * dy + dz * dz
+        for k in 1 to 4 {
+            let w = gpu_tex_weight4(k)
+            dx = vx - gpu_tex_interp(e0[0], e1[0], w)
+            dy = vy - gpu_tex_interp(e0[1], e1[1], w)
+            dz = vz - gpu_tex_interp(e0[2], e1[2], w)
+            let d = dx * dx + dy * dy + dz * dz
+            if d < best_cd {
+                best_cd = d
+                best_c = k
+            }
+        }
+        cidx[i] = best_c
+        let sv = rc.w as i32
+        let best_a = 0
+        let best_ad = (sv - s_min) * (sv - s_min)
+        for k in 1 to 4 {
+            let w = gpu_tex_weight4(k)
+            let da = sv - gpu_tex_interp(s_min, s_max, w)
+            let d = da * da
+            if d < best_ad {
+                best_ad = d
+                best_a = k
+            }
+        }
+        aidx[i] = best_a
+        err = err + best_cd + best_ad
+    }
+    if cidx[0] >= 2 {
+        for c in 0 to 3 {
+            let t = q0[c]
+            q0[c] = q1[c]
+            q1[c] = t
+        }
+        for i in 0 to 16 { cidx[i] = 3 - cidx[i] }
+    }
+    let a0 = s_min
+    let a1 = s_max
+    if aidx[0] >= 2 {
+        a0 = s_max
+        a1 = s_min
+        for i in 0 to 16 { aidx[i] = 3 - aidx[i] }
+    }
+    let out = gpu_tex_words4 { 0, 0, 0, 0 }
+    out = gpu_tex_put4(out, 0, 6, 32)
+    out = gpu_tex_put4(out, 6, 2, rot)
+    out = gpu_tex_put4(out, 8, 7, q0[0])
+    out = gpu_tex_put4(out, 15, 7, q1[0])
+    out = gpu_tex_put4(out, 22, 7, q0[1])
+    out = gpu_tex_put4(out, 29, 7, q1[1])
+    out = gpu_tex_put4(out, 36, 7, q0[2])
+    out = gpu_tex_put4(out, 43, 7, q1[2])
+    out = gpu_tex_put4(out, 50, 8, a0)
+    out = gpu_tex_put4(out, 58, 8, a1)
+    out = gpu_tex_put4(out, 66, 1, cidx[0])
+    let bit = 67
+    for i in 1 to 16 {
+        out = gpu_tex_put4(out, bit, 2, cidx[i])
+        bit = bit + 2
+    }
+    out = gpu_tex_put4(out, 97, 1, aidx[0])
+    bit = 98
+    for i in 1 to 16 {
+        out = gpu_tex_put4(out, bit, 2, aidx[i])
+        bit = bit + 2
+    }
+    return gpu_tex_bc_cand { err, out.w0, out.w1, out.w2, out.w3 }
+}
+
+fn cs_gpu_compress_bc7() void {
+    let bx = shader_global_id_x()
+    let by = shader_global_id_y()
+    let blocks_x = shader_root_f32(2) as i32
+    let blocks_y = shader_root_f32(3) as i32
+    if bx >= blocks_x || by >= blocks_y { return }
+    let mip = shader_root_f32(1) as i32
+    let axis = gpu_tex_fit_axis_4d(bx, by, mip)
+    let best = gpu_tex_bc7_eval_mode6(bx, by, mip, axis)
+    for rot in 0 to 4 {
+        let cand = gpu_tex_bc7_eval_mode5(bx, by, mip, rot)
+        if cand.err < best.err {
+            best = cand
+        }
+    }
+    let out_base = gpu_tex_block_out_word(bx, by, 4)
+    shader_buffer_store_i32(0, out_base, best.w0)
+    shader_buffer_store_i32(0, out_base + 1, best.w1)
+    shader_buffer_store_i32(0, out_base + 2, best.w2)
+    shader_buffer_store_i32(0, out_base + 3, best.w3)
+}
+
+fn cs_gpu_compress_astc_4x4() void {
+    let bx = shader_global_id_x()
+    let by = shader_global_id_y()
+    let blocks_x = shader_root_f32(2) as i32
+    let blocks_y = shader_root_f32(3) as i32
+    if bx >= blocks_x || by >= blocks_y { return }
+    let mip = shader_root_f32(1) as i32
+    let axis = gpu_tex_fit_axis_4d(bx, by, mip)
+    let e0r = gpu_tex_clamp_i32((axis.lo.x + 0.5) as i32, 0, 255)
+    let e0g = gpu_tex_clamp_i32((axis.lo.y + 0.5) as i32, 0, 255)
+    let e0b = gpu_tex_clamp_i32((axis.lo.z + 0.5) as i32, 0, 255)
+    let e0a = gpu_tex_clamp_i32((axis.lo.w + 0.5) as i32, 0, 255)
+    let e1r = gpu_tex_clamp_i32((axis.hi.x + 0.5) as i32, 0, 255)
+    let e1g = gpu_tex_clamp_i32((axis.hi.y + 0.5) as i32, 0, 255)
+    let e1b = gpu_tex_clamp_i32((axis.hi.z + 0.5) as i32, 0, 255)
+    let e1a = gpu_tex_clamp_i32((axis.hi.w + 0.5) as i32, 0, 255)
+    // 2D 4x4 weight grid, single plane, 2-bit weights (range 0..3): block mode 0x042 = 66.
+    // 1 partition (0), CEM 12 (LDR RGBA Direct).
+    let out = gpu_tex_words4 { 0, 0, 0, 0 }
+    out = gpu_tex_put4(out, 0, 11, 66)
+    out = gpu_tex_put4(out, 11, 2, 0)
+    out = gpu_tex_put4(out, 13, 4, 12)
+    out = gpu_tex_put4(out, 17, 8, e0r)
+    out = gpu_tex_put4(out, 25, 8, e1r)
+    out = gpu_tex_put4(out, 33, 8, e0g)
+    out = gpu_tex_put4(out, 41, 8, e1g)
+    out = gpu_tex_put4(out, 49, 8, e0b)
+    out = gpu_tex_put4(out, 57, 8, e1b)
+    out = gpu_tex_put4(out, 65, 8, e0a)
+    out = gpu_tex_put4(out, 73, 8, e1a)
+    // ASTC stores weights in reverse bit order starting at bit 127 downwards.
+    for i in 0 to 16 {
+        let px = gpu_tex_fetch_u8(bx, by, mip, i)
+        let r = px.x as i32
+        let g = px.y as i32
+        let b = px.z as i32
+        let a = px.w as i32
+        let best = 0
+        let dr = r - e0r
+        let dg = g - e0g
+        let db = b - e0b
+        let da = a - e0a
+        let best_d = dr * dr + dg * dg + db * db + da * da
+        for k in 1 to 4 {
+            let w = gpu_tex_weight4(k)
+            dr = r - gpu_tex_interp(e0r, e1r, w)
+            dg = g - gpu_tex_interp(e0g, e1g, w)
+            db = b - gpu_tex_interp(e0b, e1b, w)
+            da = a - gpu_tex_interp(e0a, e1a, w)
+            let d = dr * dr + dg * dg + db * db + da * da
+            if d < best_d {
+                best_d = d
+                best = k
+            }
+        }
+        out = gpu_tex_set_bit4(out, 127 - i * 2, best & 1)
+        out = gpu_tex_set_bit4(out, 126 - i * 2, (best >> 1) & 1)
+    }
+    let out_base = gpu_tex_block_out_word(bx, by, 4)
+    shader_buffer_store_i32(0, out_base, out.w0)
+    shader_buffer_store_i32(0, out_base + 1, out.w1)
+    shader_buffer_store_i32(0, out_base + 2, out.w2)
+    shader_buffer_store_i32(0, out_base + 3, out.w3)
+}
+
+fn gpu_texture_mip_count(width: i32, height: i32) i32 {
+    let dim = width
+    if height > dim { dim = height }
+    if dim <= 1 { return 1 }
+    let count = 1
+    loop dim > 1 {
+        dim = dim >> 1
+        count = count + 1
+    }
+    return count
+}
+
+fn gpu_texture_new_2d_mips(width: i32, height: i32, format: i32, usage: u32, mip_count: i32, name: str) gpu_texture {
+    return gpu_texture_new(width, height, 1, format, usage, mip_count, GPU_TEXTURE_2D, name)
+}
+
+fn gpu_texture_best_compressed_format() i32 {
+    if gpu_texture_format_supported(GPU_PIXELFORMAT_BC7) { return GPU_PIXELFORMAT_BC7 }
+    if gpu_texture_format_supported(GPU_PIXELFORMAT_ASTC_4X4) { return GPU_PIXELFORMAT_ASTC_4X4 }
+    if gpu_texture_format_supported(GPU_PIXELFORMAT_BC3) { return GPU_PIXELFORMAT_BC3 }
+    return GPU_PIXELFORMAT_NONE
+}
+
+fn gpu_compress_shader_for(format: i32) u32 {
+    if format == GPU_PIXELFORMAT_BC1 {
+        if g_gpu_cs_bc1 == 0u { g_gpu_cs_bc1 = gpu_shader_compute(cs_gpu_compress_bc1).resource_id }
+        return g_gpu_cs_bc1
+    }
+    if format == GPU_PIXELFORMAT_BC3 || format == GPU_PIXELFORMAT_BC3_SRGB {
+        if g_gpu_cs_bc3 == 0u { g_gpu_cs_bc3 = gpu_shader_compute(cs_gpu_compress_bc3).resource_id }
+        return g_gpu_cs_bc3
+    }
+    if format == GPU_PIXELFORMAT_BC4 {
+        if g_gpu_cs_bc4 == 0u { g_gpu_cs_bc4 = gpu_shader_compute(cs_gpu_compress_bc4).resource_id }
+        return g_gpu_cs_bc4
+    }
+    if format == GPU_PIXELFORMAT_BC5 {
+        if g_gpu_cs_bc5 == 0u { g_gpu_cs_bc5 = gpu_shader_compute(cs_gpu_compress_bc5).resource_id }
+        return g_gpu_cs_bc5
+    }
+    if format == GPU_PIXELFORMAT_BC7 || format == GPU_PIXELFORMAT_BC7_SRGB {
+        if g_gpu_cs_bc7 == 0u { g_gpu_cs_bc7 = gpu_shader_compute(cs_gpu_compress_bc7).resource_id }
+        return g_gpu_cs_bc7
+    }
+    if format == GPU_PIXELFORMAT_ASTC_4X4 || format == GPU_PIXELFORMAT_ASTC_4X4_SRGB {
+        if g_gpu_cs_astc4 == 0u { g_gpu_cs_astc4 = gpu_shader_compute(cs_gpu_compress_astc_4x4).resource_id }
+        return g_gpu_cs_astc4
+    }
+    return 0u
+}
+
+fn gpu_compress_scratch_ensure(bytes: u64) u64 {
+    if bytes == 0 { return 0 }
+    if g_gpu_compress_scratch != 0 && g_gpu_compress_scratch_size >= bytes {
+        return g_gpu_compress_scratch
+    }
+    if g_gpu_compress_scratch != 0 {
+        gpu_free(g_gpu_compress_scratch)
+        g_gpu_compress_scratch = 0
+        g_gpu_compress_scratch_size = 0
+    }
+    g_gpu_compress_scratch = gpu_malloc(bytes, GPU_MEM_DEVICE, "gpu runtime compress scratch")
+    if g_gpu_compress_scratch != 0 {
+        g_gpu_compress_scratch_size = bytes
+    }
+    return g_gpu_compress_scratch
+}
+
+fn gpu_texture_compress_release_scratch() {
+    if g_gpu_compress_scratch != 0 {
+        gpu_free(g_gpu_compress_scratch)
+        g_gpu_compress_scratch = 0
+        g_gpu_compress_scratch_size = 0
+    }
+}
+
+fn gpu_texture_compress(src_tex: u32, width: i32, height: i32, mip_count: i32, format: i32, name: str) u32 {
+    if src_tex == 0u || width <= 0 || height <= 0 || mip_count < 1 { return 0u }
+    if !gpu_texture_format_supported(format) { return 0u }
+    let cs = gpu_compress_shader_for(format)
+    if cs == 0u { return 0u }
+    let dst = gpu_texture_create(width, height, 1, format, GPU_TEXTURE_USAGE_READ, mip_count, GPU_TEXTURE_2D, name)
+    if dst == 0u { return 0u }
+    let total: u64 = 0
+    let mw = width
+    let mh = height
+    for mip in 0 to mip_count {
+        let row_pitch = gpu_pixel_format_row_pitch(format, mw, 256) as u64
+        let block_rows = ((mh + 3) / 4) as u64
+        let mip_bytes = row_pitch * block_rows
+        let aligned = ((mip_bytes + 511) / 512) * 512
+        total = total + aligned
+        if mw > 1 { mw = mw >> 1 }
+        if mh > 1 { mh = mh >> 1 }
+    }
+    let scratch = gpu_compress_scratch_ensure(total)
+    if scratch == 0 {
+        gpu_texture_destroy(dst)
+        return 0u
+    }
+    let root = [f32](8)
+    let offset: u64 = 0
+    mw = width
+    mh = height
+    for mip in 0 to mip_count {
+        let bx = (mw + 3) / 4
+        let by = (mh + 3) / 4
+        let row_pitch = gpu_pixel_format_row_pitch(format, mw, 256)
+        let block_rows = (mh + 3) / 4
+        let mip_bytes = row_pitch * block_rows
+        root[0] = src_tex as f32
+        root[1] = mip as f32
+        root[2] = bx as f32
+        root[3] = by as f32
+        root[4] = (row_pitch / 4) as f32
+        root[5] = (offset / 4) as f32
+        gpu_set_shader(cs)
+        gpu_set_root_data(root, 32)
+        gpu_set_storage(scratch)
+        gpu_dispatch("gpu compress mip", bx, by, 1)
+        let aligned = (((mip_bytes as u64) + 511) / 512) * 512
+        offset = offset + aligned
+        if mw > 1 { mw = mw >> 1 }
+        if mh > 1 { mh = mh >> 1 }
+    }
+    offset = 0
+    mw = width
+    mh = height
+    for mip in 0 to mip_count {
+        let row_pitch = gpu_pixel_format_row_pitch(format, mw, 256)
+        let block_rows = (mh + 3) / 4
+        let mip_bytes = row_pitch * block_rows
+        if !gpu_texture_copy_from_buffer(dst, mip, 0, scratch + offset, row_pitch as u32, mip_bytes as u32) {
+            gpu_texture_destroy(dst)
+            return 0u
+        }
+        let aligned = (((mip_bytes as u64) + 511) / 512) * 512
+        offset = offset + aligned
+        if mw > 1 { mw = mw >> 1 }
+        if mh > 1 { mh = mh >> 1 }
+    }
+    return dst
+}
+
+fn gpu_texture_compress_auto(src_tex: u32, width: i32, height: i32, mip_count: i32, name: str) u32 {
+    let format = gpu_texture_best_compressed_format()
+    if format == GPU_PIXELFORMAT_NONE { return 0u }
+    return gpu_texture_compress(src_tex, width, height, mip_count, format, name)
+}
+
+fn gpu_texture_finalize_pcg(src_tex: u32, width: i32, height: i32, mip_count: i32, format: i32, name: str) u32 {
+    if src_tex == 0u || width <= 0 || height <= 0 || mip_count < 1 { return 0u }
+    if mip_count > 1 {
+        if !gpu_texture_generate_mipmaps(src_tex) { return 0u }
+    }
+    if format == 0 || format == GPU_PIXELFORMAT_NONE {
+        return gpu_texture_compress_auto(src_tex, width, height, mip_count, name)
+    }
+    return gpu_texture_compress(src_tex, width, height, mip_count, format, name)
+}

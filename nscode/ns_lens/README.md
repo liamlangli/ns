@@ -29,7 +29,7 @@ app relaunches itself, `ns run` reruns the interpreter); the new window opens
 empty. Each window shows its own Dock icon.
 
 The scan follows the project's root `.gitignore`, excludes Git metadata, and
-recognizes Nano Script, common native/web/shader languages, scripts, manifests,
+recognizes Nanoscript, common native/web/shader languages, scripts, manifests,
 and text documentation. Directories only group a weighted binary treemap and
 are not drawn; a file's area is proportional to its actual full-file line count. The
 map is laid out flat, so leaves tile edge to edge. Flat, the camera is

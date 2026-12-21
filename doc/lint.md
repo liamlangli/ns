@@ -1,6 +1,6 @@
 # Lint
 
-`ns lint` reports style findings for Nano Script sources and `ns lint_fix`
+`ns lint` reports style findings for Nanoscript sources and `ns lint_fix`
 (also spelled `ns lint --fix`) rewrites the ones that have a mechanical fix.
 
 ```bash

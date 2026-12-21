@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build and install Windows x86_64 Nano Script using MSVC (via msvc-wine on
+# Build and install Windows x86_64 Nanoscript using MSVC (via msvc-wine on
 # Linux/macOS container). Zero MinGW, zero LLVM, zero MSYS2 runtime DLLs.
 #
 # Usage (inside msvc-wine container):

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Launch the Nano Script cooker. Rules, encoding and NSTX packing stay in ns.
+# Launch the Nanoscript cooker. Rules, encoding and NSTX packing stay in ns.
 set -eu
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
     echo "Usage: ns_cook PROJECT_ROOT PLATFORM OUTPUT"

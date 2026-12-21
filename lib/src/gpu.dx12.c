@@ -1544,6 +1544,158 @@ static void dx12_texture_upload(u32 tex, i32 mip, i32 layer, const void *data, u
     }
 }
 
+static ns_bool dx12_texture_format_supported(i32 format) {
+    if (!_state.valid || !_state.device) return false;
+    gpu_dx12_fmt fmt = dx12_format_info((gpu_pixel_format)format);
+    if (fmt.resource == DXGI_FORMAT_UNKNOWN) return false;
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT support = {0};
+    support.Format = fmt.resource;
+    if (FAILED(ID3D12Device_CheckFeatureSupport(_state.device, D3D12_FEATURE_FORMAT_SUPPORT,
+                                                &support, sizeof(support)))) return false;
+    return (support.Support1 & D3D12_FORMAT_SUPPORT1_TEXTURE2D) != 0 &&
+           (support.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE) != 0;
+}
+
+static ns_bool dx12_texture_generate_mipmaps(u32 tex) {
+    gpu_dx12_texture *t = dx12_tex_get(tex);
+    if (!t || _state.pass_open || t->mips <= 1 || t->is_depth || t->sample_count != 1 ||
+        t->kind != TEXTURE_2D || !t->has_rtv_dsv) return false;
+    static const char mip_vs[] =
+        "struct VOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
+        "VOut vs_mip(uint id : SV_VertexID) {\n"
+        "    VOut o; float2 uv = float2((id == 1) ? 2.0 : 0.0, (id == 2) ? 2.0 : 0.0);\n"
+        "    o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0); o.uv = uv; return o;\n"
+        "}\n";
+    static const char mip_ps[] =
+        "Texture2D<float4> ns_texture_map : register(t1);\n"
+        "SamplerState ns_texture_sampler : register(s1);\n"
+        "float4 ps_mip(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n"
+        "    return ns_texture_map.SampleLevel(ns_texture_sampler, uv, 0.0);\n"
+        "}\n";
+    static ID3DBlob *s_vs = NULL;
+    static ID3DBlob *s_ps = NULL;
+    if (!s_vs) s_vs = dx12_compile_hlsl(mip_vs, "vs_mip", "vs_5_1", "ns_mip_vs");
+    if (!s_ps) s_ps = dx12_compile_hlsl(mip_ps, "ps_mip", "ps_5_1", "ns_mip_ps");
+    if (!s_vs || !s_ps) return false;
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pdesc = {0};
+    pdesc.pRootSignature = _state.root_sig;
+    pdesc.VS.pShaderBytecode = ID3D10Blob_GetBufferPointer(s_vs);
+    pdesc.VS.BytecodeLength = ID3D10Blob_GetBufferSize(s_vs);
+    pdesc.PS.pShaderBytecode = ID3D10Blob_GetBufferPointer(s_ps);
+    pdesc.PS.BytecodeLength = ID3D10Blob_GetBufferSize(s_ps);
+    pdesc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    pdesc.SampleMask = UINT_MAX;
+    pdesc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    pdesc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    pdesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pdesc.NumRenderTargets = 1;
+    pdesc.RTVFormats[0] = t->rtv_dsv_format;
+    pdesc.SampleDesc.Count = 1;
+    ID3D12PipelineState *pso = NULL;
+    if (FAILED(ID3D12Device_CreateGraphicsPipelineState(_state.device, &pdesc,
+                                                        &IID_ID3D12PipelineState, (void **)&pso))) return false;
+    dx12_ensure_frame();
+    ID3D12DescriptorHeap *heaps[1] = {_state.shader_srv_heap};
+    ID3D12GraphicsCommandList_SetDescriptorHeaps(_state.command_list, 1, heaps);
+    ID3D12GraphicsCommandList_SetGraphicsRootSignature(_state.command_list, _state.root_sig);
+    ID3D12GraphicsCommandList_SetPipelineState(_state.command_list, pso);
+    ID3D12GraphicsCommandList_IASetPrimitiveTopology(_state.command_list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(_state.command_list, 0, _state.dummy_cbv_va);
+    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(_state.command_list, 1, _state.dummy_cbv_va);
+    dx12_transition(t->resource, &t->state,
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    for (i32 mip = 1; mip < t->mips; mip++) {
+        if (_state.shader_heap_cursor + 22 > GPU_DX12_SHADER_SRV_HEAP_SIZE ||
+            _state.tex_rtv_cursor + 1 > GPU_DX12_MAX_TEXTURES * 2) break;
+        i32 mw = t->width >> mip; if (mw < 1) mw = 1;
+        i32 mh = t->height >> mip; if (mh < 1) mh = 1;
+        D3D12_RESOURCE_BARRIER b0 = {0};
+        b0.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b0.Transition.pResource = t->resource;
+        b0.Transition.Subresource = (UINT)mip;
+        b0.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        b0.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        ID3D12GraphicsCommandList_ResourceBarrier(_state.command_list, 1, &b0);
+        u32 base = _state.shader_heap_cursor;
+        _state.shader_heap_cursor += 22;
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv = {0};
+        srv.Format = t->srv_format;
+        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Texture2D.MostDetailedMip = (UINT)(mip - 1);
+        srv.Texture2D.MipLevels = 1;
+        ID3D12Device_CreateShaderResourceView(_state.device, t->resource, &srv,
+                                              dx12_cpu_handle(_state.shader_srv_heap, _state.srv_inc, base + 1));
+        u32 rtv_idx = _state.tex_rtv_cursor++;
+        D3D12_CPU_DESCRIPTOR_HANDLE rtv = dx12_cpu_handle(_state.tex_rtv_heap, _state.rtv_inc, rtv_idx);
+        D3D12_RENDER_TARGET_VIEW_DESC rdesc = {0};
+        rdesc.Format = t->rtv_dsv_format;
+        rdesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+        rdesc.Texture2D.MipSlice = (UINT)mip;
+        ID3D12Device_CreateRenderTargetView(_state.device, t->resource, &rdesc, rtv);
+        ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(_state.command_list, 2,
+                                                                 dx12_gpu_handle(_state.shader_srv_heap, _state.srv_inc, base));
+        ID3D12GraphicsCommandList_OMSetRenderTargets(_state.command_list, 1, &rtv, FALSE, NULL);
+        D3D12_VIEWPORT vp = {0.0f, 0.0f, (FLOAT)mw, (FLOAT)mh, 0.0f, 1.0f};
+        D3D12_RECT sc = {0, 0, (LONG)mw, (LONG)mh};
+        ID3D12GraphicsCommandList_RSSetViewports(_state.command_list, 1, &vp);
+        ID3D12GraphicsCommandList_RSSetScissorRects(_state.command_list, 1, &sc);
+        ID3D12GraphicsCommandList_DrawInstanced(_state.command_list, 3, 1, 0, 0);
+        D3D12_RESOURCE_BARRIER b1 = b0;
+        b1.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        b1.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        ID3D12GraphicsCommandList_ResourceBarrier(_state.command_list, 1, &b1);
+    }
+    dx12_defer_release((IUnknown *)pso);
+    return true;
+}
+
+static ns_bool dx12_texture_copy_from_buffer(u32 tex, i32 mip, i32 layer,
+                                             u32 src_slot, u64 src_offset,
+                                             u32 row_pitch, u32 image_pitch) {
+    ns_unused(image_pitch);
+    gpu_dx12_texture *t = dx12_tex_get(tex);
+    gpu_dx12_memory *m = dx12_mem_get(src_slot);
+    if (!t || !m || _state.pass_open || mip < 0 || mip >= t->mips || layer < 0 || layer >= t->layers) return false;
+    i32 mip_w = t->width >> mip; if (mip_w < 1) mip_w = 1;
+    i32 mip_h = t->height >> mip; if (mip_h < 1) mip_h = 1;
+    i32 mip_d = t->kind == TEXTURE_3D ? (t->depth_or_layers >> mip) : 1;
+    if (mip_d < 1) mip_d = 1;
+    UINT pitch = row_pitch ? (UINT)row_pitch
+                           : (UINT)gpu_pixel_format_row_pitch(t->pixel_format, mip_w, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+    if ((src_offset % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT) != 0 ||
+        (pitch % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT) != 0) return false;
+    dx12_ensure_frame();
+    ID3D12Resource *src_res = NULL;
+    if (m->gpu_resource) {
+        dx12_mem_sync_to_gpu(m);
+        dx12_transition(m->gpu_resource, &m->gpu_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        src_res = m->gpu_resource;
+    } else if (m->upload_resource) {
+        src_res = m->upload_resource;
+    } else {
+        return false;
+    }
+    dx12_transition(t->resource, &t->state, D3D12_RESOURCE_STATE_COPY_DEST);
+    D3D12_TEXTURE_COPY_LOCATION dst_loc = {0};
+    dst_loc.pResource = t->resource;
+    dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dst_loc.SubresourceIndex = (UINT)mip + (UINT)layer * (UINT)t->mips;
+    D3D12_TEXTURE_COPY_LOCATION src_loc = {0};
+    src_loc.pResource = src_res;
+    src_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    src_loc.PlacedFootprint.Offset = src_offset;
+    src_loc.PlacedFootprint.Footprint.Format = t->resource_format;
+    src_loc.PlacedFootprint.Footprint.Width = (UINT)mip_w;
+    src_loc.PlacedFootprint.Footprint.Height = (UINT)mip_h;
+    src_loc.PlacedFootprint.Footprint.Depth = (UINT)mip_d;
+    src_loc.PlacedFootprint.Footprint.RowPitch = pitch;
+    ID3D12GraphicsCommandList_CopyTextureRegion(_state.command_list, &dst_loc, 0, 0, 0, &src_loc, NULL);
+    dx12_transition(t->resource, &t->state,
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    return true;
+}
+
 static void dx12_texture_destroy(u32 tex) {
     gpu_dx12_texture *t = dx12_tex_get(tex);
     if (!t) return;
@@ -2526,6 +2678,9 @@ static const gpu_v2_ops _dx12_v2_ops = {
     .texture_create = dx12_texture_create,
     .texture_create_msaa = dx12_texture_create_msaa,
     .texture_upload = dx12_texture_upload,
+    .texture_format_supported = dx12_texture_format_supported,
+    .texture_generate_mipmaps = dx12_texture_generate_mipmaps,
+    .texture_copy_from_buffer = dx12_texture_copy_from_buffer,
     .texture_destroy = dx12_texture_destroy,
     .sampler_create = dx12_sampler_create,
     .sampler_destroy = dx12_sampler_destroy,

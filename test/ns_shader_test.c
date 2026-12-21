@@ -1109,6 +1109,52 @@ int main() {
             "mixing shader_sample_shadow and shader_sample_shadow_array in one stage is rejected.");
     }
 
+    // --- explicit mipmap sampling and compute mip fetch across all 4 targets ---
+    {
+        const char *mip_src =
+            "use std\n"
+            "use simd\n"
+            "use shader\n"
+            "struct mip_io { position: float4, uv: float2 }\n"
+            "fn fs_mip(data: mip_io) float4 {\n"
+            "    let a = shader_sample_texture_lod(data.uv, 2.0)\n"
+            "    let b = shader_sample_mask_lod(data.uv, 1.5)\n"
+            "    return float4 { a.x + b.x, a.y + b.y, a.z + b.z, a.w }\n"
+            "}\n"
+            "fn cs_mip() void {\n"
+            "    let c = shader_fetch_texture_mip(shader_global_id_x(), shader_global_id_y(), shader_root_f32(1) as i32)\n"
+            "    shader_buffer_store_f32(0, 0, c.x)\n"
+            "}\n";
+        ns_ast_ctx mip_ctx = {0};
+        ns_return_bool mip_parsed = ns_ast_parse(&mip_ctx, ns_str_cstr((i8 *)mip_src), ns_str_cstr("<mip_shader_test>"));
+        ns_expect(!ns_return_is_error(mip_parsed) && mip_parsed.r, "mip shader test source parses.");
+        ns_vm mip_vm = {0};
+        ns_return_bool mip_sem = ns_vm_parse(&mip_vm, &mip_ctx);
+        ns_expect(!ns_return_is_error(mip_sem) && mip_sem.r, "mip shader test source type-checks.");
+        i32 fs_mip = ns_shader_test_fn(&mip_vm, "fs_mip");
+        i32 cs_mip = ns_shader_test_fn(&mip_vm, "cs_mip");
+        ns_shader_target targets[4] = {NS_SHADER_MSL, NS_SHADER_GLSL_VULKAN, NS_SHADER_HLSL, NS_SHADER_WGSL};
+        for (i32 t = 0; t < 4; ++t) {
+            ns_return_str fr = ns_shader_transpile(&mip_vm, &mip_ctx, fs_mip, targets[t], NS_SHADER_STAGE_FRAGMENT);
+            ns_expect(!ns_return_is_error(fr) && ns_shader_test_has(fr.r, "ns_texture_sample_lod") &&
+                          ns_shader_test_has(fr.r, "ns_mask_sample_lod"),
+                      "shader_sample_texture_lod and shader_sample_mask_lod transpile across all 4 targets.");
+            if (targets[t] == NS_SHADER_MSL && !ns_return_is_error(fr)) {
+                ns_expect(ns_shader_test_has(fr.r, "mip_filter::linear"), "msl lod sampler enables linear mip filter.");
+            }
+            if (!ns_return_is_error(fr)) ns_array_free(fr.r.data);
+
+            ns_return_str cr = ns_shader_transpile(&mip_vm, &mip_ctx, cs_mip, targets[t], NS_SHADER_STAGE_COMPUTE);
+            ns_expect(!ns_return_is_error(cr) && ns_shader_test_has(cr.r, "ns_texture_fetch_mip"),
+                      "shader_fetch_texture_mip transpiles in compute across all 4 targets.");
+            if (targets[t] == NS_SHADER_WGSL && !ns_return_is_error(cr)) {
+                ns_expect(!ns_shader_test_has(cr.r, "ns_texture_sampler"),
+                          "wgsl compute mip fetch omits unused ns_texture_sampler.");
+            }
+            if (!ns_return_is_error(cr)) ns_array_free(cr.r.data);
+        }
+    }
+
     // --- HLSL reserved-word escaping across locals, params, structs, loops, and helpers ---
     {
         const char *hlsl_kw_src =

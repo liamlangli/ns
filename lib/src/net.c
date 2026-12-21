@@ -42,7 +42,7 @@
 #endif
 
 // Per-thread staging keeps net_recv()/net_buf_byte() pairs independent when
-// Nano Script dispatches blocking socket work to multiple worker tasks.
+// Nanoscript dispatches blocking socket work to multiple worker tasks.
 #define NS_NET_BUF_CAP 65536
 static ns_thread_local char g_buf[NS_NET_BUF_CAP];
 static ns_thread_local int g_buf_len = 0;

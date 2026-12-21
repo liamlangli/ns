@@ -1,5 +1,5 @@
 @echo off
-rem Install Nano Script into %USERPROFILE%\.ns by running install.ps1.
+rem Install Nanoscript into %USERPROFILE%\.ns by running install.ps1.
 rem
 rem   curl -fsSLO https://liamlangli.com/ns/install.bat && install.bat
 rem

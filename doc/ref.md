@@ -1,4 +1,4 @@
-Nano Script uses `ref` to manage aliasing and mutable references. Use `lit`
+Nanoscript uses `ref` to manage aliasing and mutable references. Use `lit`
 for compile-time constants (see [lit.md](lit.md)).
 
 ```ns
