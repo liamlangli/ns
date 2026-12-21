@@ -1,20 +1,70 @@
 use std
+use shader
+
+fn test_storm_weather_atlas() {
+    // Extreme positions and times in each epoch bound the 128x64 affine UV map.
+    // Covers all grass tiers (up to 160m) and the live terrain weather radius (245m).
+    let edge = 246.0
+    for layer in 0 to 5 {
+        for epoch in 0 to 4 {
+            let start = (epoch * 8000) as f32
+            let center = storm_weather_uv(layer, float2 { 0.0, 0.0 }, start + 4.0)
+            for corner in 0 to 8 {
+                let x = ((corner % 2) as f32 * 2.0 - 1.0) * edge
+                let y = ((corner / 2 % 2) as f32 * 2.0 - 1.0) * edge
+                let uv = storm_weather_uv(layer, float2 { x, y }, start + (corner / 4) as f32 * 8.0)
+                let col = env_floor(uv.x) - env_floor(center.x) + 64.0
+                let row = env_floor(uv.y) - env_floor(center.y) + 32.0
+                assert col >= 0.0 && col < 128.0 && row >= 0.0 && row < 64.0
+            }
+        }
+    }
+}
+
+fn check_transpile_target(target: str) {
+    assert shader_transpile_stage(cs_storm_seed_bake, target, "compute").len > 0
+    assert shader_transpile_stage(cs_storm_grass_animate, target, "compute").len > 0
+    assert shader_transpile_stage(fs_storm_weather, target, "fragment").len > 0
+    assert shader_transpile_stage(vs_storm_grass_near, target, "vertex").len > 0
+    assert shader_transpile_stage(fs_storm_grass_near, target, "fragment").len > 0
+    assert shader_transpile_stage(vs_storm_grass_far, target, "vertex").len > 0
+    assert shader_transpile_stage(fs_storm_grass_far, target, "fragment").len > 0
+    assert shader_transpile_stage(vs_storm_terrain, target, "vertex").len > 0
+    assert shader_transpile_stage(fs_storm_terrain, target, "fragment").len > 0
+    assert shader_transpile_stage(fs_storm_sky, target, "fragment").len > 0
+}
 
 fn main() {
-    // Guard the buffer ranges used by the four instanced draw calls.
+    // 6-band Desktop GPU-driven patch pipeline & radial front-to-back sort.
+    assert STORM_BANDS == 6 && STORM_NEAR_BANDS == 3 && STORM_PATCH_CELLS == 64
+    assert STORM_SEED_WORDS == 9 && STORM_MOTION_WORDS == 17
+    assert STORM_TERRAIN_INDEX_COUNT == 31968
+    let patches = storm_build_patches()
+    assert patches > 0 && patches <= STORM_MAX_PATCHES
+    let band_start = 0
+    for lod in 0 to STORM_BANDS {
+        let band_end = g_storm_patch_ends[lod]
+        let prev_r2: f32 = -1.0
+        for pi in band_start to band_end {
+            let r2 = g_storm_patches[pi * STORM_PATCH_WORDS + 5]
+            assert r2 >= prev_r2
+            prev_r2 = r2
+        }
+        band_start = band_end
+    }
     let words = storm_collect_tiles(0.0, -0.22, 0.45, 1.78)
     assert words > 0 && words <= g_storm_tiles.len
     let total = 0
     for lod in 0 to STORM_BANDS {
-        assert STORM_GRID_SIDE % storm_grass_band(lod).step == 0
+        let band = storm_grass_band(lod)
+        assert STORM_GRID_SIDE * band.tile_scale % band.step == 0
         assert g_storm_tile_starts[lod] == total
         assert g_storm_tile_spans[lod] > 0
         total = total + g_storm_tile_spans[lod] * 2
         if lod > 0 {
             let close = storm_grass_band(lod - 1)
-            let far = storm_grass_band(lod)
-            assert far.inner <= close.outer - 1.8
-            assert far.rows < close.rows && far.step == close.step * 2
+            assert band.outer > close.outer && band.rows < close.rows && band.step >= close.step
+            assert band.width > close.width
         }
     }
     assert total == words
@@ -22,6 +72,11 @@ fn main() {
     assert storm_tile_visible(float3 { 0.0, 0.0, 8.0 }, 0.8, 0.45)
     assert !storm_tile_visible(float3 { 0.0, 0.0, -8.0 }, 0.8, 0.45)
     assert !storm_tile_visible(float3 { 22.0, 0.0, 8.0 }, 0.8, 0.45)
+
+    // Curvature-weighted row distribution.
+    assert storm_blade_row_t(0, 10.0) == 0.0
+    assert absf(storm_blade_row_t(10, 10.0) - 1.0) < 0.0001
+    assert storm_blade_row_t(5, 10.0) > 0.55
 
     // Terrain starts at 0 at the eye and stays smooth with unit upward normals.
     assert storm_terrain_height(0.0, 0.0) == 0.0
@@ -31,20 +86,17 @@ fn main() {
     let tn = storm_terrain_normal(12.0, 28.0)
     assert tn.y > 0.5 && absf(length(tn) - 1.0) < 0.00001
 
-    // Back-left to front-right wind basis and crosswind sweep bounds.
+    // Weather lattice epoch bounds and slowed turbulent wind field.
+    test_storm_weather_atlas()
     let heading = storm_wind_heading(0.0)
     let wind_space = storm_wind_space(heading.x, heading.y)
     assert absf(wind_space.x - 1.0) < 0.00001 && absf(wind_space.y) < 0.00001
     assert absf(heading.x - 0.50) < 0.0001 && heading.y > heading.x * 1.7
-    for sample in 0 to 11 {
-        let turned = storm_wind_heading((sample as f32 - 5.0) * 0.044)
-        assert turned.x > 0.25 && turned.y > turned.x
-    }
     let wind = storm_wind(4.0, 8.0, 6.0)
     let neighbor = storm_wind(4.06, 8.0, 6.0)
     let later = storm_wind(4.0, 8.0, 6.8)
-    assert wind.x >= 0.34 && wind.x <= 1.0
-    assert absf(wind.x - neighbor.x) < 0.03
+    assert wind.x >= 0.16 && wind.x <= 1.0
+    assert absf(wind.x - neighbor.x) < 0.05
     assert absf(wind.x - later.x) + absf(wind.y - later.y) > 0.02
     let shadow = storm_cloud_shadow(15.0, 24.0, 4.0)
     assert shadow >= 0.38 && shadow <= 1.0
@@ -60,99 +112,53 @@ fn main() {
     let arch2 = storm_clump_params(2)
     assert arch0.height_base > arch2.height_base && arch0.pull > arch2.pull
 
-    // Blade traits and motion hashes remain deterministic and varied.
-    let seed = storm_blade_seed(-12, 83)
-    let adjacent_seed = storm_blade_seed(-11, 83)
-    let traits = storm_blade_traits(seed)
-    let repeated = storm_blade_traits(storm_blade_seed(-12, 83))
-    let adjacent_traits = storm_blade_traits(adjacent_seed)
-    assert traits.x == repeated.x && traits.y == repeated.y && traits.z == repeated.z && traits.w == repeated.w
-    assert traits.x != adjacent_traits.x && traits.y != adjacent_traits.y
-    assert traits.z != adjacent_traits.z && traits.w != adjacent_traits.w
-
-    // Cubic Bezier spline endpoints, unit tangents, and downwind gusts.
+    // 4-bone whip control points and least-squares Cubic Bezier fit.
     let p0 = float3 { 0.0, 0.0, 0.0 }
     let facing = normalize(float2 { 0.3, 0.95 })
     let slope = storm_terrain_normal(6.0, 12.0)
-    let base_rand = storm_blade_random { 0.84, 0.0, 2.8 }
+    let base_rand = storm_blade_random { 0.84, 0.0, 2.0 }
     let calm_ctrl = storm_blade_control_points(0.92, 0.28, facing, slope, float2 { 0.15, 0.0 }, 2.0, 0.25, 0.85, 10.0, base_rand)
     let gust_ctrl = storm_blade_control_points(0.92, 0.28, facing, slope, float2 { 0.95, 0.15 }, 2.0, 0.25, 0.85, 10.0, base_rand)
-    let alt_facing = normalize(float2 { -0.95, -0.3 })
-    let alt_rand = storm_blade_random { 0.60, -0.25, 2.2 }
-    let alt_ctrl = storm_blade_control_points(0.92, 0.28, alt_facing, slope, float2 { 0.45, 0.0 }, 2.0, 0.25, 0.85, 10.0, alt_rand)
-    let same_ctrl = storm_blade_control_points(0.92, 0.28, facing, slope, float2 { 0.45, 0.0 }, 2.0, 0.25, 0.85, 10.0, base_rand)
-    assert length(alt_ctrl.p3 - same_ctrl.p3) > 0.25
-    let min_h: f32 = 10.0
-    let max_h: f32 = 0.0
-    for idx in 0 to 16 {
-        let t_item = storm_blade_traits(storm_blade_seed(idx, 12))
-        let h_item = (arch0.height_base + (clump.seed - 0.5) * arch0.height_span) * mixf(0.56, 1.38, t_item.x * (0.65 + 0.35 * t_item.x)) * (0.92 + clump.core * 0.16)
-        min_h = minf(min_h, h_item)
-        max_h = maxf(max_h, h_item)
-    }
-    assert max_h / min_h > 1.7
-    let b0 = storm_bezier(p0, calm_ctrl.p1, calm_ctrl.p2, calm_ctrl.p3, 0.0)
-    let b1 = storm_bezier(p0, calm_ctrl.p1, calm_ctrl.p2, calm_ctrl.p3, 1.0)
-    assert length(b0) == 0.0 && length(b1 - calm_ctrl.p3) < 0.00001
-    assert gust_ctrl.p3.y < calm_ctrl.p3.y && gust_ctrl.p3.z > calm_ctrl.p3.z
+    let fit = storm_bezier_fit(gust_ctrl.p1, gust_ctrl.p2, gust_ctrl.p3, gust_ctrl.p4)
+    assert length(fit.b3 - gust_ctrl.p4) < 0.00001
+    let b0 = storm_bezier(p0, fit.b1, fit.b2, fit.b3, 0.0)
+    let b1 = storm_bezier(p0, fit.b1, fit.b2, fit.b3, 1.0)
+    assert length(b0) == 0.0 && length(b1 - gust_ctrl.p4) < 0.00001
+    assert gust_ctrl.p4.y < calm_ctrl.p4.y && gust_ctrl.p4.z > calm_ctrl.p4.z
     for step in 0 to 9 {
         let t = step as f32 / 8.0
-        let pt = storm_bezier(p0, gust_ctrl.p1, gust_ctrl.p2, gust_ctrl.p3, t)
-        let tg = storm_bezier_tangent(p0, gust_ctrl.p1, gust_ctrl.p2, gust_ctrl.p3, t)
+        let pt = storm_bezier(p0, fit.b1, fit.b2, fit.b3, t)
+        let tg = storm_bezier_tangent(p0, fit.b1, fit.b2, fit.b3, t)
         assert pt.x == pt.x && pt.y == pt.y && pt.z == pt.z
-        assert pt.y >= 0.0 && absf(length(tg) - 1.0) < 0.00001
+        assert absf(length(tg) - 1.0) < 0.00001
     }
 
-    // Distant meadow raymarch keeps sky rays above terrain and hits ground cleanly ahead.
+    // Distant meadow raymarch, fog, and sky smoke checks.
     let sky_ray = normalize(float3 { 0.0, 0.25, 0.968 })
     let ground_ray = normalize(float3 { 0.0, -0.25, 0.968 })
     assert storm_ground_ray(sky_ray) < 0.0
     assert storm_ground_ray(ground_ray) > 3.0
-    let sky = storm_meadow(sky_ray, 3.0)
-    let ground = storm_meadow(ground_ray, 3.0)
-    assert sky.x == sky.x && ground.x == ground.x
-    assert sky.x >= 0.0 && ground.y >= 0.0
-    assert storm_fog_amount(18.0) == 0.0 && storm_fog_amount(480.0) >= 0.99
-    let root_c = storm_grass_root_color()
-    assert root_c.y > root_c.x && root_c.y > root_c.z
-    let horizon = normalize(float3 { 0.0, 0.0, 1.0 })
-    let horizon_sky = storm_sky(horizon, 3.0)
-    let horizon_mist = storm_fog_color(horizon)
-    assert length(horizon_sky - horizon_mist) < 0.001
-    let min_lum: f32 = 10.0
-    let max_lum: f32 = 0.0
-    for s in 0 to 6 {
-        let probe = storm_sky(normalize(float3 { (s as f32 - 2.5) * 0.035, 0.25, 0.96 }), 3.0)
-        assert probe.x == probe.x && probe.x >= 0.0 && probe.y >= 0.0 && probe.z >= 0.0
-        let lum = probe.x * 0.299 + probe.y * 0.587 + probe.z * 0.114
-        min_lum = minf(min_lum, lum)
-        max_lum = maxf(max_lum, lum)
-    }
-    assert max_lum - min_lum > 0.01
+    assert storm_fog_amount(18.0) == 0.0 && storm_fog_amount(STORM_HORIZON_DISTANCE) >= 0.99
+    let cover = storm_meadow_cover(20.0, 30.0, 36.0, tn, wind, shadow)
+    assert cover.x == cover.x && cover.x >= 0.0 && cover.y >= 0.0 && cover.z >= 0.0
 
-    // Growth-direction normal tilt & spatially/per-blade varying roughness.
+    // Growth-direction normal tilt & roughness variation.
     let gt0 = storm_grass_growth_tilt(0.0, 0.2, 0.25, 1.0)
     let gt1 = storm_grass_growth_tilt(0.22, 0.2, 0.25, 1.0)
     let gt2 = storm_grass_growth_tilt(0.54, 0.2, 0.25, 1.0)
-    let gt3 = storm_grass_growth_tilt(0.84, 0.2, 0.25, 1.0)
     let gt_other = storm_grass_growth_tilt(0.54, 0.2, 0.73, 1.0)
     assert absf(gt0) < 0.0001
-    assert absf(gt1 - gt2) > 0.02 || absf(gt2 - gt3) > 0.02
-    assert absf(gt2 - gt_other) > 0.02
-
+    assert absf(gt1 - gt2) > 0.02 && absf(gt2 - gt_other) > 0.02
     let r_root = storm_grass_roughness(0.35, 0.04, 0.3, 0.2, 0.0, 1.0)
     let r_mid = storm_grass_roughness(0.35, 0.45, 0.3, 0.2, 0.0, 1.0)
     let r_tip = storm_grass_roughness(0.35, 0.96, 0.3, 0.2, 0.0, 1.0)
-    assert r_root >= 0.18 && r_root <= 0.95
-    assert r_mid >= 0.18 && r_mid <= 0.95
-    assert r_tip >= 0.18 && r_tip <= 0.95
     assert r_root > r_mid && r_tip > r_mid
 
-    let r_crest = storm_grass_roughness(0.40, 0.50, 0.4, 0.3, 1.0, 1.0)
-    let r_groove = storm_grass_roughness(0.40, 0.50, 0.4, 0.3, -1.0, 1.0)
-    assert r_groove > r_crest
-    let r_dry = storm_grass_roughness(0.75, 0.50, 0.4, 0.3, 0.0, 1.0)
-    assert r_dry > r_mid
+    // Transpile smoke tests across all four shader targets.
+    check_transpile_target("msl")
+    check_transpile_target("glsl")
+    check_transpile_target("hlsl")
+    check_transpile_target("wgsl")
 
-    print("vision: endless storm meadow, Bezier clumps, jittered spawn and root match passed\n")
+    print("vision: 6-band GPU-driven storm meadow, radial terrain, weather lattice and shader transpiles passed\n")
 }

@@ -1,5 +1,6 @@
 // All distances are in metres around the dome's fixed eye.
 lit STORM_EYE_HEIGHT: f32 = 1.88
+lit STORM_HORIZON_DISTANCE: f32 = 480.0
 // The default view looks along +z, with +x to the right.
 // Back-left to front-right wind with a gentle rightward sweep.
 lit STORM_WIND_X: f32 = 0.50
@@ -15,7 +16,9 @@ fn storm_wind_space(x: f32, z: f32) float2 {
 }
 
 fn storm_wind_heading(turn: f32) float2 {
-    return normalize(float2 { STORM_WIND_X + turn * STORM_WIND_Z, STORM_WIND_Z - turn * STORM_WIND_X })
+    let c = cos(turn) as f32
+    let s = sin(turn) as f32
+    return float2 { STORM_WIND_X * c + STORM_WIND_Z * s, STORM_WIND_Z * c - STORM_WIND_X * s }
 }
 
 fn storm_light_dir() float3 {
@@ -146,25 +149,45 @@ fn storm_terrain_normal(x: f32, z: f32) float3 {
     return normalize(float3 { -dhx, 1.0, -dhz })
 }
 
-// The same advected wind field drives blade bending, ribbons, and the meadow.
+// The ground, blades and weather lattice share the same five advected noise
+// layers. Constant layer indices let the shader fold the selection.
+fn storm_weather_uv(layer: i32, p: float2, t: f32) float2 {
+    if layer == 0 { return float2 { p.x * 0.065 - t * 0.14, p.y * 0.060 + t * 0.08 } }
+    if layer == 1 { return float2 { (p.x - 3.2 * t) * 0.125, (p.y + 1.6 * t) * 0.095 } }
+    if layer == 2 { return float2 { (p.x - 4.3 * t) * 0.22 + 20.1, (p.y - 1.6 * t) * 0.115 } }
+    if layer == 3 { return float2 { (p.x - 2.24 * t) * 0.036 + 11.4, p.y * 0.028 - 4.2 } }
+    return float2 { (p.x - 3.08 * t) * 0.085 - 3.7, p.y * 0.070 + 8.9 }
+}
+
+fn storm_weather_noise(layer: i32, p: float2, t: f32) f32 {
+    let uv = storm_weather_uv(layer, p, t)
+    return storm_noise(uv.x, uv.y)
+}
+
+fn storm_wind_from_noise(along: f32, time: f32, warp: f32, sweep: f32, billows: f32) float2 {
+    let surge_a = 0.5 + 0.5 * sin((along - 3.4 * time) * 0.19 + warp * 5.2 - sweep * 2.6) as f32
+    let surge_b = 0.5 + 0.5 * sin((along - 5.3 * time) * 0.31 + billows * 6.4 - warp * 3.4) as f32
+    let raw_gust = sweep * 0.36 + billows * 0.28 + surge_a * 0.20 + surge_b * 0.16 + (warp - 0.5) * 0.34
+    let gust = env_smooth(0.16, 0.84, raw_gust)
+    let eddy_a = sin((warp - sweep) * 11.0 + time * 0.575) as f32 * 0.62
+    let eddy_b = sin((billows - warp) * 13.0 - time * 0.925) as f32 * 0.44
+    let turn = (warp - 0.5) * 2.4 + (sweep - 0.5) * 2.2 + (billows - 0.5) * 1.9 + eddy_a + eddy_b
+    return float2 { 0.16 + gust * 0.84, turn }
+}
+
+fn storm_shadow_from_noise(broad: f32, break_up: f32) f32 {
+    let sun_patch = env_smooth(0.24, 0.76, broad * 0.68 + break_up * 0.32)
+    return mixf(0.38, 1.0, sun_patch)
+}
+
 fn storm_wind(x: f32, z: f32, time: f32) float2 {
-    let local = storm_wind_space(x, z)
-    let along = local.x
-    let across = local.y
-    let warp = storm_noise(along * 0.045 - time * 0.18, across * 0.032) * 3.8
-    let surge = 0.5 + 0.5 * sin((along - 7.4 * time) * 0.22 + warp) as f32
-    let sweep = storm_noise((along - 6.8 * time) * 0.095, across * 0.034)
-    let billows = storm_noise((along - 9.2 * time) * 0.22 + 20.1, across * 0.095 - time * 0.14)
-    let gust = env_smooth(0.14, 0.86, surge * 0.46 + sweep * 0.38 + billows * 0.16)
-    return float2 { 0.34 + gust * 0.66, (billows - 0.5) * 0.44 }
+    let p = storm_wind_space(x, z)
+    return storm_wind_from_noise(p.x, time, storm_weather_noise(0, p, time), storm_weather_noise(1, p, time), storm_weather_noise(2, p, time))
 }
 
 fn storm_cloud_shadow(x: f32, z: f32, time: f32) f32 {
-    let local = storm_wind_space(x, z)
-    let broad = storm_noise((local.x - 3.2 * time) * 0.036 + 11.4, local.y * 0.028 - 4.2)
-    let break_up = storm_noise((local.x - 4.4 * time) * 0.085 - 3.7, local.y * 0.070 + 8.9)
-    let sun_patch = env_smooth(0.24, 0.76, broad * 0.68 + break_up * 0.32)
-    return mixf(0.38, 1.0, sun_patch)
+    let p = storm_wind_space(x, z)
+    return storm_shadow_from_noise(storm_weather_noise(3, p, time), storm_weather_noise(4, p, time))
 }
 
 fn storm_fog_color(d: float3) float3 {
@@ -177,7 +200,7 @@ fn storm_fog_color(d: float3) float3 {
 fn storm_fog_amount(distance: f32) f32 {
     let dist = maxf(distance - 18.0, 0.0)
     let exp_fog = 1.0 - storm_exp_neg(dist * 0.0072)
-    let horizon_fade = env_smooth(340.0, 480.0, distance)
+    let horizon_fade = env_smooth(340.0, STORM_HORIZON_DISTANCE, distance)
     return clampf(mixf(exp_fog, 1.0, horizon_fade), 0.0, 1.0)
 }
 
@@ -197,7 +220,7 @@ fn storm_sky(d: float3, time: f32) float3 {
 
     // Curved upper storm deck drifting along the wind heading with fine wispy detail.
     let plane = storm_cloud_shell_dist(elevation, 1.25)
-    let drift = time * 0.048
+    let drift = time * 0.0336
     let x = (dir.x * plane - drift * STORM_WIND_X) * 0.46 + 2.3
     let z = (dir.z * plane - drift * STORM_WIND_Z) * 0.46 + 7.2
     let detail_fade = env_smooth(0.012, 0.13, elevation)
@@ -274,33 +297,44 @@ fn storm_ground_ray(d: float3) f32 {
     return -1.0
 }
 
-fn storm_ground(d: float3, distance: f32, time: f32) float3 {
-    let x = d.x * distance
-    let z = d.z * distance
-    let normal = storm_terrain_normal(x, z)
-    let wind = float2 { 0.30, 0.0 }
-    if distance < 260.0 {
-        wind = storm_wind(x, z, time)
-    }
-    let shadow = storm_cloud_shadow(x, z, time)
-    let light_dir = storm_light_dir()
+// The terrain canopy and fading blades sample the same world-space cover.
+fn storm_meadow_cover(x: f32, z: f32, radius: f32, normal: float3, wind: float2, shadow: f32) float3 {
     let broad = storm_noise(x * 0.09 + 1.3, z * 0.09 - 2.4)
     let dry_patch = env_smooth(0.45, 0.85, storm_noise(x * 0.18 - 5.1, z * 0.18 + 3.7))
-    let wave = wind.x * (1.0 - env_smooth(90.0, 260.0, distance))
+    let wave = wind.x * (1.0 - env_smooth(90.0, 260.0, radius))
 
     let root_base = env_mix(storm_grass_root_color(), env_rgb(0.030, 0.044, 0.018), broad * 0.45)
     let root_tinted = env_mix(root_base, env_rgb(0.042, 0.040, 0.022), dry_patch * 0.22)
     let root_albedo = env_scale3(root_tinted, STORM_GRASS_ROOT_AO)
-    let far_lush = env_mix(env_rgb(0.020, 0.036, 0.014), env_rgb(0.052, 0.082, 0.031), broad * 0.55 + wave * 0.45)
-    let far_albedo = env_mix(far_lush, env_rgb(0.095, 0.088, 0.046), dry_patch * 0.32)
-    let base_albedo = env_mix(root_albedo, far_albedo, env_smooth(26.0, 54.0, distance))
+    let lush = env_mix(env_rgb(0.020, 0.036, 0.014), env_rgb(0.052, 0.082, 0.031), broad * 0.55 + wave * 0.45)
+    let canopy = env_mix(lush, env_rgb(0.095, 0.088, 0.046), dry_patch * 0.32)
 
+    let canopy_detail = 1.0 - env_smooth(85.0, 175.0, radius)
+    if radius > 13.0 && canopy_detail > 0.0 {
+        let local = storm_wind_space(x, z)
+        let streak = storm_noise(local.x * 0.28 + 7.4, local.y * 1.22 + wind.y * 0.18)
+        canopy = env_scale3(canopy, 1.0 + (streak - 0.5) * 0.30 * canopy_detail)
+    }
+
+    let albedo = env_mix(root_albedo, canopy, env_smooth(14.0, 56.0, radius))
     let sky_lit = mixf(0.18, 0.46, clampf(normal.y * 0.5 + 0.5, 0.0, 1.0))
-    let direct = (absf(dot3(normal, light_dir)) * 0.55 + 0.25) * 0.42 * shadow
-    let light = sky_lit + direct
-    let color = env_scale3(base_albedo, light)
+    let direct = (absf(dot3(normal, storm_light_dir())) * 0.55 + 0.25) * 0.42 * shadow
+    return env_scale3(albedo, sky_lit + direct)
+}
 
-    let detail = 1.0 - env_smooth(12.0, 42.0, distance)
+fn storm_ground(d: float3, distance: f32, time: f32) float3 {
+    let x = d.x * distance
+    let z = d.z * distance
+    let radius = sqrt(x * x + z * z) as f32
+    let normal = storm_terrain_normal(x, z)
+    let wind = float2 { 0.30, 0.0 }
+    if radius < 260.0 {
+        wind = storm_wind(x, z, time)
+    }
+    let shadow = storm_cloud_shadow(x, z, time)
+    let color = storm_meadow_cover(x, z, radius, normal, wind, shadow)
+
+    let detail = 1.0 - env_smooth(12.0, 42.0, radius)
     if detail > 0.0 {
         let local = storm_wind_space(x, z)
         let along = local.x
@@ -397,7 +431,7 @@ fn storm_sky_gpu(d: float3, time: f32) float3 {
     let sky_glow = env_add(zenith, env_scale3(env_rgb(0.75, 0.76, 0.68), sun_break * (1.0 - elevation * 0.4)))
 
     let plane = storm_cloud_shell_dist(elevation, 1.25)
-    let drift = time * 0.048
+    let drift = time * 0.0336
     let x = (dir.x * plane - drift * STORM_WIND_X) * 0.46 + 2.3
     let z = (dir.z * plane - drift * STORM_WIND_Z) * 0.46 + 7.2
     let detail_fade = env_smooth(0.012, 0.13, elevation)
@@ -516,6 +550,13 @@ fn fs_storm_bg(input: vision_vertex) float4 {
         c = storm_ground_gpu(dir, hit, time)
     }
     return float4 { c.x, c.y, c.z, 1.0 }
+}
+
+fn fs_storm_sky(input: vision_vertex) float4 {
+    let dir = camera_ray(input.uv.x, input.uv.y, shader_root_f32(16), shader_root_f32(17), shader_root_f32(18), shader_root_f32(19))
+    let c = storm_sky_gpu(dir, shader_root_f32(35))
+    let n = environment_dither(input.uv.x * shader_root_f32(32) * shader_root_f32(2) / shader_root_f32(33), input.uv.y * shader_root_f32(2)) * 0.006
+    return float4 { c.x + n, c.y + n, c.z + n, 1.0 }
 }
 
 fn fs_storm_blit(input: vision_vertex) float4 {
