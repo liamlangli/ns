@@ -228,6 +228,12 @@ fn lens_job_start(kind: i32, steps: [str]) {
     lens_job_begin(kind, steps, "")
 }
 
+fn lens_str_slot_sync(arr: [str], index: i32, value: str) {
+    if arr[index] != value {
+        arr[index] = value
+    }
+}
+
 fn lens_job_begin(kind: i32, steps: [str], subject: str) {
     if g_workspace_root == "" {
         return
@@ -312,15 +318,15 @@ fn lens_job_begin(kind: i32, steps: [str], subject: str) {
             remotes = ""
         }
         os_lock_acquire(lock)
-        output[0] = text
+        lens_str_slot_sync(output, 0, text)
         code[0] = status
-        counts[0] = sync
+        lens_str_slot_sync(counts, 0, sync)
         upstreams[0] = upstream
-        refs[0] = branch
-        refs[1] = detached
-        refs[2] = locals
-        refs[3] = remotes
-        refs[4] = head
+        lens_str_slot_sync(refs, 0, branch)
+        lens_str_slot_sync(refs, 1, detached)
+        lens_str_slot_sync(refs, 2, locals)
+        lens_str_slot_sync(refs, 3, remotes)
+        lens_str_slot_sync(refs, 4, head)
         done[0] = 1
         os_lock_release(lock)
     }
@@ -722,7 +728,7 @@ fn lens_changes_request(stale: bool) {
         let text = os_git_change_kinds(root)
         let status = os_git_status()
         os_lock_acquire(lock)
-        output[0] = text
+        lens_str_slot_sync(output, 0, text)
         state[1] = status
         state[0] = 1
         os_lock_release(lock)
@@ -810,6 +816,23 @@ fn lens_join_path(root: str, relative: str) str {
     return substr(root, 0, n) + "/" + relative
 }
 
+fn lens_patch_file_diff(root: str, relative: str) str {
+    let full = lens_join_path(root, relative)
+    let size = os_file_size(full)
+    if size < 0 || size > LENS_PATCH_BYTES {
+        return ""
+    }
+    let base = os_git_base(full, 1048576)
+    if os_git_status() != 0 {
+        return LENS_PATCH_NEW
+    }
+    let patch = lens_patch_body(os_git_diff_text(base, os_read_file(full), 1048576))
+    if os_git_status() >= 0 && patch != "" {
+        return patch
+    }
+    return ""
+}
+
 fn lens_patch_start() {
     if g_lens_patch_lock_ready == false {
         g_lens_patch_lock = os_lock_create()
@@ -839,22 +862,11 @@ fn lens_patch_start() {
                     // A deleted file has nothing to diff.
                     if i > start + 2 && count < LENS_PATCH_FILES && ((listed[start] as i32) & 255) != 68 {
                         let relative = substr(listed, start + 2, i - start - 2)
-                        let full = lens_join_path(root, relative)
-                        let size = os_file_size(full)
-                        if size >= 0 && size <= LENS_PATCH_BYTES {
-                            let base = os_git_base(full, 1048576)
-                            if os_git_status() != 0 {
-                                paths[count] = relative
-                                texts[count] = LENS_PATCH_NEW
-                                count = count + 1
-                            } else {
-                                let patch = lens_patch_body(os_git_diff_text(base, os_read_file(full), 1048576))
-                                if os_git_status() >= 0 && patch != "" {
-                                    paths[count] = relative
-                                    texts[count] = patch
-                                    count = count + 1
-                                }
-                            }
+                        let patch = lens_patch_file_diff(root, relative)
+                        if patch != "" {
+                            lens_str_slot_sync(paths, count, relative)
+                            lens_str_slot_sync(texts, count, patch)
+                            count = count + 1
                         }
                     }
                     start = i + 1
@@ -862,7 +874,7 @@ fn lens_patch_start() {
             }
         }
         os_lock_acquire(lock)
-        listings[0] = listed
+        lens_str_slot_sync(listings, 0, listed)
         state[2] = status
         state[1] = count
         state[0] = 1
@@ -882,7 +894,27 @@ fn lens_patch_invalidate(i: i32) {
     }
 }
 
+fn lens_patch_same(count: i32) bool {
+    let live: i32 = 0
+    for path in g_lens_patches {
+        live = live + 1
+    }
+    if live != count {
+        return false
+    }
+    for k in 0 to count {
+        let path = g_lens_patch_paths[k]
+        if has(g_lens_patches, path) == false || g_lens_patches[path] != g_lens_patch_texts[k] {
+            return false
+        }
+    }
+    return true
+}
+
 fn lens_patch_apply(count: i32) {
+    if lens_patch_same(count) {
+        return
+    }
     let next = [str: str](8192)
     let serials = [str: i32](8192)
     let changed = set[str](1024)
@@ -916,6 +948,9 @@ fn lens_patch_tick(moving: bool) {
     if g_lens_patch_root != g_workspace_root && g_lens_patch_running == false {
         g_lens_patches = [str: str](8192)
         g_lens_patch_serials = [str: i32](8192)
+        if g_lens_patch_listed[0] != "" {
+            g_lens_patch_listed[0] = ""
+        }
         g_lens_patch_root = g_workspace_root
         g_lens_patch_seen = -1
     }
@@ -927,7 +962,6 @@ fn lens_patch_tick(moving: bool) {
         os_lock_release(g_lens_patch_lock)
         if done {
             g_lens_patch_running = false
-            g_lens_patch_listed[0] = ""
             if g_lens_patch_root == g_workspace_root {
                 lens_patch_apply(count)
                 // A file reloaded from disk in the editor takes its new rows

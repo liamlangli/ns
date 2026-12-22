@@ -44,11 +44,11 @@
     X(BFEQ32, "rrtt") X(BFNE32, "rrtt") X(BFLT32, "rrtt") X(BFLE32, "rrtt") \
     X(SEXT8, "dr") X(ZEXT8, "dr") X(SEXT16, "dr") X(ZEXT16, "dr") X(SEXT32, "dr") X(ZEXT32, "dr") \
     X(I2F64, "dr") X(I2F32, "dr") X(F64TOI, "dr") X(F32TOI, "dr") X(F32TO64, "dr") X(F64TO32, "dr") \
-    X(LD8S, "drw") X(LD8U, "drw") X(LD16S, "drw") X(LD16U, "drw") X(LD32, "drw") X(LD64, "drw") \
+    X(LD8S, "drw") X(LD8U, "drw") X(LD16S, "drw") X(LD16U, "drw") X(LD32, "drw") X(LD32U, "drw") X(LD64, "drw") \
     X(LDX64, "drr") \
     X(ST8, "rwr") X(ST16, "rwr") X(ST32, "rwr") X(ST64, "rwr") \
     X(STCOPY, "rwrw") \
-    X(AIDX8S, "drr") X(AIDX8U, "drr") X(AIDX16S, "drr") X(AIDX16U, "drr") X(AIDX32, "drr") X(AIDX64, "drr") \
+    X(AIDX8S, "drr") X(AIDX8U, "drr") X(AIDX16S, "drr") X(AIDX16U, "drr") X(AIDX32, "drr") X(AIDX32U, "drr") X(AIDX64, "drr") \
     X(ASLOT, "drrw") \
     X(AST8, "rrr") X(AST16, "rrr") X(AST32, "rrr") X(AST64, "rrr") \
     X(ASTCOPY, "rrrw") \

@@ -3,43 +3,51 @@
 #include <stdint.h>
 #include <stdio.h>
 
-// Linear-memory runtime used by AArch64-compiled ns programs. Addresses are
-// 32-bit offsets into a growable heap so SSA's Wasm32 field/array layout
-// (pointer at +0, len at +4, cap at +8) is valid on a 64-bit host. The heap
-// base is reserved once and committed in place under a lock so concurrent
-// `ns_rt_alloc` calls from worker tasks cannot race or invalidate host
-// pointers held by other threads.
+// Linear-memory runtime used by AArch64/AMD64-compiled ns programs and ns_cpu.
+// Addresses are 32-bit offsets into a single 4 GiB reserved virtual space so
+// SSA's Wasm32 field/array layout (pointer at +0, len at +4, cap at +8) stays
+// valid on 64-bit hosts without moving host pointers. The space is partitioned
+// into 64 KiB granules across two tiers (zero GC, zero reference counting):
+//   - Tier 1: per-thread lock-free scratch bump arenas (rewound on scope exit).
+//   - Tier 2: a separate persistent heap for escaping values and literals.
 
 void ns_rt_init(void);
 
-// Heap base and committed size. The base is fixed once ns_rt_init has run and
-// the size only grows, so an address below ns_rt_cap is ns_rt_mem + addr. Every
-// other address above 0x10000 is a host pointer (see ns_rt_native_ptr).
+// Heap base and committed VA upper bound. The base is fixed once ns_rt_init
+// has run and ns_rt_cap only grows, so an address below ns_rt_cap is
+// ns_rt_mem + addr. Every other address above 0x10000 is a host pointer.
 extern uint8_t *ns_rt_mem;
 extern uint32_t ns_rt_cap;
 void ns_rt_reset(void);
 void ns_rt_set_strtab(const char **tab, const int32_t *lens, int n);
 
 int64_t ns_rt_alloc(int64_t size);
+int64_t ns_rt_alloc_persist(int64_t size);
 int64_t ns_rt_clone(int64_t src, int64_t size);
+int64_t ns_rt_clone_persist(int64_t src, int64_t size);
 
-// Call scope reclamation. The heap is a bump allocator with no free, so a
-// program that allocates every frame would keep growing until the 4 GiB of
-// address space ran out. A function whose allocations provably cannot outlive
-// the call records the heap top on entry and hands it back on return, which
-// turns those temporaries into stack-like storage. The compiler emits the pair
-// only where its escape analysis proves nothing is kept (see ns_ssa.c).
+// Call scope reclamation. Each thread owns a lock-free stack of scratch slabs.
+// A function whose allocations may stay local records its logical arena position
+// `(slab_order << 32) | offset` on entry and rewinds on return.
 //
-// `ns_rt_scope_leave` returns the value the function returns: a struct result
-// that lives in the region being dropped is moved down to the mark first, so a
-// caller keeps a valid address. `size` is the byte size of that result, or 0
-// when the function returns nothing that lives in the heap.
+// `ns_rt_scope_leave` returns the value the function returns: a flat struct
+// (`size > 0`) or string (`size < 0`) that lives in the rewound region is
+// compacted down to the mark first, so the caller keeps a valid address.
 int64_t ns_rt_scope_enter(void);
 int64_t ns_rt_scope_leave(int64_t mark, int64_t value, int64_t size);
 
-// Keep a value that has just become reachable from outside the call that made
-// it. Each form pins the whole extent the value owns, so no later scope release
-// can recycle it; pinning something the caller already owned is free.
+// Immutable value promotion into the persistent heap. Each returns the original
+// address in O(1) if it is already persistent (or, for `_str_in`, if it stays
+// inside the running thread's scratch scope); otherwise it copies the value to
+// Tier 2 so the caller's scratch slab remains completely reclaimable.
+int64_t ns_rt_promote_str(int64_t str);
+int64_t ns_rt_promote_str_in(int64_t container, int64_t str);
+int64_t ns_rt_promote_block(int64_t addr, int64_t size);
+
+// Slab-local pin fallback for dynamic/opaque escapes (dicts, arrays of handles,
+// unknown types, or refs). Persistent addresses are O(1) no-ops; scratch
+// addresses only raise their containing slab's floor, never blocking other
+// threads' scratch arenas.
 void ns_rt_pin(int64_t addr, int64_t size);
 void ns_rt_pin_str(int64_t str);
 void ns_rt_pin_array(int64_t arr, int64_t stride);
@@ -54,6 +62,7 @@ void ns_rt_store(int64_t addr, int64_t off, int64_t val, int64_t size);
 void ns_rt_copy(int64_t dst, int64_t doff, int64_t src, int64_t size);
 
 int64_t ns_rt_array_new(int64_t count, int64_t stride);
+int64_t ns_rt_array_new_persist(int64_t count, int64_t stride);
 void ns_rt_array_store(int64_t arr, int64_t idx, int64_t val, int64_t stride);
 int64_t ns_rt_array_index(int64_t arr, int64_t idx, int64_t stride);
 int64_t ns_rt_array_slot(int64_t arr, int64_t idx, int64_t stride);
@@ -63,6 +72,7 @@ void ns_rt_gset(int64_t idx, int64_t val);
 
 int64_t ns_rt_intern(int64_t id);
 int64_t ns_rt_from_bytes(const char *s, int32_t len);
+int64_t ns_rt_from_bytes_persist(const char *s, int32_t len);
 int64_t ns_rt_print(int64_t str);
 // A failed `assert`: flush what the program printed, report the string-table
 // entry `loc` ("file:line", or -1 when unknown) on stderr, then abort.
@@ -102,6 +112,7 @@ int64_t ns_rt_log2(int64_t bits);
 int64_t ns_rt_pow(int64_t x_bits, int64_t y_bits);
 
 int64_t ns_rt_map_new(int64_t cap, int64_t flags);
+int64_t ns_rt_map_new_persist(int64_t cap, int64_t flags);
 int64_t ns_rt_map_get(int64_t map, int64_t key);
 void ns_rt_map_set(int64_t map, int64_t key, int64_t val);
 int64_t ns_rt_map_has(int64_t map, int64_t key);
@@ -116,6 +127,7 @@ int64_t ns_rt_write(int64_t fd, int64_t buf);
 void ns_rt_close(int64_t fd);
 
 int64_t ns_rt_union_new(int64_t tag, int64_t payload);
+int64_t ns_rt_union_new_persist(int64_t tag, int64_t payload);
 int64_t ns_rt_union_as(int64_t u, int64_t want_tag);
 
 int64_t ns_rt_to_cstr(int64_t str);

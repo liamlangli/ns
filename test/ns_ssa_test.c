@@ -98,10 +98,102 @@ static void test_native_str_args_unpinned(void) {
     ns_ssa_module_free(m);
 }
 
+/* A by-value flat struct passed to a native library function (e.g. ui_color_rgba
+ * to ui_flush) is never retained past the call, so it must not be pinned. */
+static void test_native_struct_value_args_unpinned(void) {
+    const char *source =
+        "use ui\n"
+        "fn draw(r: ref ui_renderer) {\n"
+        "    ui_flush(r, ui_color_rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })\n"
+        "}\n"
+        "fn main() i32 { return 0 }\n";
+    ns_ast_ctx ctx = {0};
+    ns_return_bool parsed = ns_ast_parse(&ctx, ns_str_cstr((i8 *)source), ns_str_cstr("<native_struct_pin_test>"));
+    ns_expect(!ns_return_is_error(parsed), "native struct value argument source parses.");
+    ns_str lib = ns_str_cstr("lib");
+    ns_return_ptr built = ns_ssa_build_with_runtime_paths_options(&ctx, lib, lib, ns_str_null, false);
+    ns_expect(!ns_return_is_error(built), "native struct value argument source lowers.");
+    if (ns_return_is_error(built)) return;
+    ns_ssa_module *m = built.r;
+    ns_bool draw_seen = false, pinned_struct = false;
+    for (i32 i = 0; i < (i32)ns_array_length(m->fns); ++i) {
+        ns_ssa_fn *fn = &m->fns[i];
+        if (!ns_str_equals_STR(fn->name, "draw")) continue;
+        draw_seen = true;
+        for (i32 j = 0; j < (i32)ns_array_length(fn->insts); ++j) {
+            ns_ssa_inst *inst = &fn->insts[j];
+            if (inst->op == NS_SSA_OP_PIN && (inst->target0 == 0 || inst->target0 == 3)) pinned_struct = true;
+        }
+    }
+    ns_expect(draw_seen && !pinned_struct, "a flat by-value struct handed to a native library is not pinned.");
+    ns_ssa_module_free(m);
+}
+
+static void test_scratch_persist_promotion(void) {
+    ns_rt_reset();
+    int64_t mark = ns_rt_scope_enter();
+    int64_t scratch = ns_rt_alloc(32);
+    int64_t local = ns_rt_from_bytes("hello-persist", 13);
+    int64_t promoted = ns_rt_promote_str(local);
+    ns_expect(promoted != local, "promoting a scratch string copies it into Tier 2.");
+    ns_expect(ns_rt_promote_str(promoted) == promoted, "re-promoting a persistent string is an O(1) no-op.");
+    ns_rt_scope_leave(mark, 0, 0);
+    ns_expect(ns_rt_alloc(32) == scratch, "promoting a string leaves the caller's scratch slab fully reclaimable.");
+    int64_t expected = ns_rt_from_bytes("hello-persist", 13);
+    ns_expect(ns_rt_strcmp(promoted, expected) == 0, "promoted string remains intact after scratch rewind.");
+    ns_rt_reset();
+
+    const char *source =
+        "let g_arr = [i32](0)\n"
+        "let g_dict = [str: i32](8)\n"
+        "let g_str = \"\"\n"
+        "fn setup(n: i32) {\n"
+        "    let a = [i32](4)\n"
+        "    a[0] = n\n"
+        "    g_arr = a\n"
+        "    let d = [str: i32](8)\n"
+        "    let tmp_set = set[str](8)\n"
+        "    insert(tmp_set, \"local\")\n"
+        "    d[\"k\"] = tmp_set.len\n"
+        "    g_dict = d\n"
+        "    g_str = \"hi\" + \"!\"\n"
+        "}\n"
+        "fn main() i32 { setup(1)\n return g_arr[0] }\n";
+    ns_ast_ctx ctx = {0};
+    ns_return_bool parsed = ns_ast_parse(&ctx, ns_str_cstr((i8 *)source), ns_str_cstr("<two_tier_ssa_test>"));
+    ns_expect(!ns_return_is_error(parsed), "two-tier escape test source parses.");
+    ns_return_ptr built = ns_ssa_build_with_runtime_paths_options(&ctx, ns_str_null, ns_str_null, ns_str_null, false);
+    ns_expect(!ns_return_is_error(built), "two-tier escape test source lowers.");
+    if (!ns_return_is_error(built)) {
+        ns_ssa_module *m = built.r;
+        ns_bool setup_seen = false, arr_persist = false, dict_persist = false, local_set_scratch = false;
+        ns_bool str_promoted = false, any_pin_all = false;
+        for (i32 i = 0; i < (i32)ns_array_length(m->fns); ++i) {
+            ns_ssa_fn *fn = &m->fns[i];
+            if (!ns_str_equals_STR(fn->name, "setup")) continue;
+            setup_seen = true;
+            for (i32 j = 0; j < (i32)ns_array_length(fn->insts); ++j) {
+                ns_ssa_inst *inst = &fn->insts[j];
+                if (inst->op == NS_SSA_OP_ARRAY_NEW && inst->target1 == 1) arr_persist = true;
+                if (inst->op == NS_SSA_OP_CALL && ns_str_equals_STR(inst->name, "ns_rt_map_new_persist")) dict_persist = true;
+                if (inst->op == NS_SSA_OP_CALL && ns_str_equals_STR(inst->name, "ns_rt_map_new")) local_set_scratch = true;
+                if (inst->op == NS_SSA_OP_PIN && inst->dst >= 0 && inst->target0 == 1) str_promoted = true;
+                if (inst->op == NS_SSA_OP_PIN && inst->dst < 0 && inst->target0 == 3) any_pin_all = true;
+            }
+        }
+        ns_expect(setup_seen && arr_persist, "unconditionally escaping array is allocated directly in Tier 2.");
+        ns_expect(dict_persist && local_set_scratch, "escaping dict uses ns_rt_map_new_persist while local set stays scratch.");
+        ns_expect(str_promoted && !any_pin_all, "escaping str uses value-returning promotion with no pin_all.");
+        ns_ssa_module_free(m);
+    }
+}
+
 int main(void) {
     test_native_pins();
+    test_scratch_persist_promotion();
     test_allocation_free_scopes();
     test_native_str_args_unpinned();
+    test_native_struct_value_args_unpinned();
     const char *source =
         "use std\n"
         "lit folded = 6 * 7\n"

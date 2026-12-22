@@ -1387,7 +1387,9 @@ fn lens_draw_activity(r: ref ui_renderer, y: f64, w: f64) {
         g_lens_activity_shown = clamp(fraction, 0.0, 1.0)
         g_lens_activity_time = now
     }
-    g_lens_activity_label = label
+    if label != g_lens_activity_label {
+        g_lens_activity_label = label
+    }
     let ty = ui_text_v_center_y(r, y, LENS_ACTIVITY_H, small_px(), FONT_MONO())
     let x: f64 = 12.0
     if label != "" {

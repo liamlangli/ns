@@ -155,4 +155,126 @@ case "$out" in
         ;;
 esac
 
+# Allocations past 2 GiB must treat 32-bit heap offsets as unsigned in both
+# compiled executables and the ns_cpu interpreter. The padding arrays stay
+# untouched so OS demand-paging uses negligible RSS.
+cat > "$tmp/highaddr.ns" <<'NS'
+use std
+
+struct box_data {
+    label: str,
+    nums: [i32]
+}
+
+fn make_label(n: i32) str {
+    let base = `item-{n}`
+    return substr(base, 0, 4) + `:{n + 1}`
+}
+
+fn main() {
+    let pad0 = [u8](1073741824)
+    let pad1 = [u8](1073741824)
+    let s = make_label(41)
+    let arr = [str](2)
+    arr[0] = s
+    arr[1] = "ok-" + s
+    let nums = [i32](2)
+    nums[0] = 7
+    nums[1] = pad0.len - pad1.len
+    let b = box_data { label: arr[1], nums: nums }
+    let d = [str: str](16)
+    d[arr[0]] = b.label
+    if arr[0] == "item:42" && d[arr[0]] == "ok-item:42" && b.nums[0] == 7 && b.nums[1] == 0 {
+        print(`highaddr {d[arr[0]]}\n`)
+    } else {
+        print(`highaddr BAD {arr[0]} {b.label}\n`)
+    }
+}
+NS
+
+"$ns" build --exe "$tmp/highaddr.ns" -o "$tmp/highaddr" >/dev/null
+if ! out=$("$tmp/highaddr" 2>"$tmp/highaddr.err"); then
+    printf '%s\n' "FAIL: high-address (>2 GiB) compiled program crashed." >&2
+    sed -n '1,5p' "$tmp/highaddr.err" >&2
+    exit 1
+fi
+if [ "$out" != "highaddr ok-item:42" ]; then
+    printf '%s\n' "FAIL: high-address compiled output wrong: $out" >&2
+    exit 1
+fi
+
+if ! out=$("$ns" run "$tmp/highaddr.ns" 2>"$tmp/highaddr_run.err"); then
+    printf '%s\n' "FAIL: high-address (>2 GiB) interpreted program crashed." >&2
+    sed -n '1,5p' "$tmp/highaddr_run.err" >&2
+    exit 1
+fi
+if [ "$out" != "highaddr ok-item:42" ]; then
+    printf '%s\n' "FAIL: high-address interpreted output wrong: $out" >&2
+    exit 1
+fi
+
+# Two-tier scratch/persistent stress test: over 4 GiB of scratch crossing
+# 64 KiB/256 KiB slab boundaries while periodically promoting strings into a
+# global and dispatching concurrent worker threads. Neither global promotions
+# nor worker tasks may permanently lock the main thread's scratch arena.
+cat > "$tmp/two_tier.ns" <<'NS'
+use std
+use task
+
+let g_last = ""
+let g_sum = 0
+
+fn tick(round: i32) {
+    let scratch = [f32](16384)
+    scratch[0] = round as f32
+    scratch[16383] = 2.0
+    if round % 500 == 0 {
+        g_last = `tick-{round}`
+    }
+    if round % 2000 == 0 {
+        let out = [str](1)
+        let pending = dispatch(queue_worker) { in
+            let wbuf = [f32](16384)
+            wbuf[0] = 1.0
+            out[0] = `w-{round}`
+        }
+        wait(pending)
+        g_sum = (g_sum + out[0].len) % 1000003
+    }
+    g_sum = (g_sum + (scratch[0] as i32) + (scratch[16383] as i32)) % 1000003
+}
+
+fn main() {
+    // 70000 rounds * 64 KiB ~= 4.37 GiB (> 4 GiB VA space).
+    for round in 0 to 70000 {
+        tick(round)
+    }
+    print(`two_tier {g_last} {g_sum}\n`)
+}
+NS
+
+"$ns" build --exe "$tmp/two_tier.ns" -o "$tmp/two_tier" >/dev/null
+if ! out=$("$tmp/two_tier" 2>"$tmp/two_tier.err"); then
+    printf '%s\n' "FAIL: two-tier compiled stress test exited non-zero." >&2
+    sed -n '1,5p' "$tmp/two_tier.err" >&2
+    exit 1
+fi
+case "$out" in
+    "two_tier tick-69500 "*) ;;
+    *)
+        printf '%s\n' "FAIL: two-tier compiled output wrong: $out" >&2
+        exit 1
+        ;;
+esac
+
+if ! out_cpu=$("$ns" run "$tmp/two_tier.ns" 2>"$tmp/two_tier_cpu.err"); then
+    printf '%s\n' "FAIL: two-tier interpreted stress test exited non-zero." >&2
+    sed -n '1,5p' "$tmp/two_tier_cpu.err" >&2
+    exit 1
+fi
+if [ "$out_cpu" != "$out" ]; then
+    printf '%s\n' "FAIL: two-tier compiled/interpreted mismatch: '$out' vs '$out_cpu'" >&2
+    exit 1
+fi
+
 printf '%s\n' "PASS: released memory is reused, so a long run stays inside the heap."

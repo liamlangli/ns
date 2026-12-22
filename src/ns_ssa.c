@@ -4093,9 +4093,9 @@ static ns_bool ns_ssa_scope_call_pins_itself(ns_ssa_module *m, ns_ssa_inst *inst
          * and interpolation - kept each call's temporaries for good. */
         static const char *const keep_nothing[] = {
             "ns_rt_strcat", "ns_rt_itos", "ns_rt_utos", "ns_rt_btos", "ns_rt_fmtf",
-            "ns_rt_map_new", "ns_rt_map_get", "ns_rt_map_has", "ns_rt_map_remove",
-            "ns_rt_map_slot_live", "ns_rt_map_slot_key", "ns_rt_union_as", "ns_rt_task_await",
-            "ns_rt_task_spawn",
+            "ns_rt_map_new", "ns_rt_map_new_persist", "ns_rt_map_get", "ns_rt_map_has", "ns_rt_map_remove",
+            "ns_rt_map_slot_live", "ns_rt_map_slot_key", "ns_rt_union_new_persist", "ns_rt_union_as",
+            "ns_rt_task_await", "ns_rt_task_spawn",
             "ns_rt_shader_source_hash",
         };
         for (szt k = 0; k < sizeof(keep_nothing) / sizeof(keep_nothing[0]); ++k) {
@@ -4114,12 +4114,13 @@ static ns_bool ns_ssa_scope_call_pins_itself(ns_ssa_module *m, ns_ssa_inst *inst
  * (ns_rt_to_cstr), so the callee never sees the ns address and keeping the
  * string - and with the floor, everything allocated before it - is pure waste:
  * a frame that measures or draws a freshly built label would otherwise retain
- * the whole frame's temporaries for good. The parameter type decides, as it
- * does in the backends: an `any` parameter still receives the ns address. A
- * Wasm import reads linear memory directly, so it keeps its pins. */
+ * the whole frame's temporaries for good. By-value flat structs (e.g.
+ * `ui_color_rgba` passed to `ui_flush`) carry value semantics and are never
+ * retained past the FFI call either. The parameter type decides, as it does
+ * in the backends: an `any` parameter still receives the ns address. A Wasm
+ * import reads linear memory directly, so it keeps its pins. */
 static ns_bool ns_ssa_scope_arg_copied(ns_ssa_builder *b, ns_ssa_module *m, ns_ssa_inst *call,
                                        i32 index, ns_type value_type) {
-    (void)b;
     if (index < 0 || call->name.len == 0 || call->module.len == 0) return false;
     if (ns_str_equals(call->module, ns_str_cstr("std")) || ns_str_equals(call->module, ns_str_cstr("task")) ||
         ns_str_equals(call->module, ns_str_cstr("simd")) || ns_str_equals(call->module, ns_str_cstr("shader"))) {
@@ -4132,7 +4133,8 @@ static ns_bool ns_ssa_scope_arg_copied(ns_ssa_builder *b, ns_ssa_module *m, ns_s
         if (index < (i32)ns_array_length(im->params)) param = im->params[index];
         break;
     }
-    return ns_type_is(param, NS_TYPE_STRING) && !ns_type_is_array(param) && !ns_type_is_ref(param);
+    return (ns_type_is(param, NS_TYPE_STRING) && !ns_type_is_array(param) && !ns_type_is_ref(param)) ||
+           (ns_ssa_scope_struct_value(param) && ns_ssa_scope_flat(b, param, 0));
 }
 
 /* `container`, when not -1, is the object the value is being stored into. A
@@ -4211,8 +4213,224 @@ static ns_bool ns_ssa_scope_allocates(ns_ssa_module *m, ns_ssa_fn *fn,
     return false;
 }
 
+/* Post-dominator-based unconditional escape analysis for native/ns_cpu targets.
+ * Marks mutable/heap allocations born directly in Tier 2 (persistent heap) when
+ * they unconditionally flow to a global or already-persistent container. */
+static ns_bool ns_ssa_is_persist_alloc_inst(const ns_ssa_inst *inst) {
+    if (inst->op == NS_SSA_OP_ALLOC || inst->op == NS_SSA_OP_CLONE ||
+        inst->op == NS_SSA_OP_ARRAY_NEW) {
+        return true;
+    }
+    if (inst->op == NS_SSA_OP_CALL && inst->module.len == 0 &&
+        (ns_str_equals_STR(inst->name, "ns_rt_map_new") ||
+         ns_str_equals_STR(inst->name, "ns_rt_union_new"))) {
+        return true;
+    }
+    return false;
+}
+
+static uint8_t *ns_ssa_compute_pdom(ns_ssa_fn *fn) {
+    i32 nblocks = (i32)ns_array_length(fn->blocks);
+    if (nblocks <= 0 || nblocks > 2048) return NULL;
+    uint8_t *pdom = ns_malloc((szt)nblocks * (szt)nblocks);
+    uint8_t *is_exit = ns_malloc((szt)nblocks);
+    memset(is_exit, 0, (szt)nblocks);
+    for (i32 bi = 0; bi < nblocks; ++bi) {
+        ns_ssa_block *bb = &fn->blocks[bi];
+        i32 nsucc = (i32)ns_array_length(bb->succs);
+        ns_bool term_exit = false;
+        i32 ninst = (i32)ns_array_length(bb->insts);
+        if (ninst > 0) {
+            ns_ssa_op last = fn->insts[bb->insts[ninst - 1]].op;
+            if (last == NS_SSA_OP_RET || last == NS_SSA_OP_TRAP) term_exit = true;
+        }
+        if (nsucc == 0 || term_exit) {
+            is_exit[bi] = 1;
+            memset(pdom + (szt)bi * (szt)nblocks, 0, (szt)nblocks);
+            pdom[(szt)bi * (szt)nblocks + (szt)bi] = 1;
+        } else {
+            memset(pdom + (szt)bi * (szt)nblocks, 1, (szt)nblocks);
+        }
+    }
+    ns_bool changed = true;
+    while (changed) {
+        changed = false;
+        for (i32 bi = 0; bi < nblocks; ++bi) {
+            if (is_exit[bi]) continue;
+            ns_ssa_block *bb = &fn->blocks[bi];
+            uint8_t *row = pdom + (szt)bi * (szt)nblocks;
+            for (i32 k = 0; k < nblocks; ++k) {
+                uint8_t want = (k == bi) ? 1 : 1;
+                if (k != bi) {
+                    ns_bool any_succ = false;
+                    for (i32 si = 0, sl = (i32)ns_array_length(bb->succs); si < sl; ++si) {
+                        i32 s = bb->succs[si];
+                        if (s < 0 || s >= nblocks) continue;
+                        any_succ = true;
+                        if (!pdom[(szt)s * (szt)nblocks + (szt)k]) { want = 0; break; }
+                    }
+                    if (!any_succ) want = 0;
+                }
+                if (row[k] != want) {
+                    row[k] = want;
+                    changed = true;
+                }
+            }
+        }
+    }
+    ns_free(is_exit);
+    return pdom;
+}
+
+static void ns_ssa_try_mark_persist(ns_ssa_fn *fn, const uint8_t *pdom, i32 nblocks,
+                                    const i32 *def_block, const i32 *def_inst, i32 nvalues,
+                                    ns_bool *uncond_persist, uint8_t *visiting,
+                                    i32 val, i32 esc_block, ns_bool *changed) {
+    if (val < 0 || val >= nvalues || uncond_persist[val] || visiting[val]) return;
+    i32 db = def_block[val];
+    i32 di = def_inst[val];
+    if (db < 0 || db >= nblocks || di < 0) return;
+    if (!pdom[(szt)db * (szt)nblocks + (szt)esc_block]) return;
+    visiting[val] = 1;
+    ns_ssa_inst *inst = &fn->insts[di];
+    if (ns_ssa_is_persist_alloc_inst(inst)) {
+        uncond_persist[val] = true;
+        *changed = true;
+        visiting[val] = 0;
+        return;
+    }
+    if (inst->op == NS_SSA_OP_COPY) {
+        ns_ssa_try_mark_persist(fn, pdom, nblocks, def_block, def_inst, nvalues,
+                                uncond_persist, visiting, inst->a, esc_block, changed);
+    } else if (inst->op == NS_SSA_OP_PHI) {
+        ns_ssa_try_mark_persist(fn, pdom, nblocks, def_block, def_inst, nvalues,
+                                uncond_persist, visiting, inst->a, esc_block, changed);
+        ns_ssa_try_mark_persist(fn, pdom, nblocks, def_block, def_inst, nvalues,
+                                uncond_persist, visiting, inst->b, esc_block, changed);
+        for (i32 e = 0, el = (i32)ns_array_length(inst->phi_edges); e < el; ++e) {
+            ns_ssa_try_mark_persist(fn, pdom, nblocks, def_block, def_inst, nvalues,
+                                    uncond_persist, visiting, inst->phi_edges[e].value, esc_block, changed);
+        }
+    }
+    visiting[val] = 0;
+}
+
+static ns_bool *ns_ssa_compute_persist_clean(ns_ssa_builder *b, ns_ssa_fn *fn,
+                                             const ns_type *types, const ns_ssa_op *ops,
+                                             i32 nvalues) {
+    ns_bool *clean = ns_malloc((szt)nvalues * sizeof(ns_bool));
+    memset(clean, 0, (szt)nvalues * sizeof(ns_bool));
+    i32 nblocks = (i32)ns_array_length(fn->blocks);
+    if (nblocks <= 0) return clean;
+    uint8_t *pdom = ns_ssa_compute_pdom(fn);
+    if (!pdom) return clean;
+
+    i32 *def_block = ns_malloc((szt)nvalues * sizeof(i32));
+    i32 *def_inst = ns_malloc((szt)nvalues * sizeof(i32));
+    ns_bool *uncond_persist = ns_malloc((szt)nvalues * sizeof(ns_bool));
+    uint8_t *visiting = ns_malloc((szt)nvalues);
+    memset(visiting, 0, (szt)nvalues);
+    for (i32 v = 0; v < nvalues; ++v) {
+        def_block[v] = -1;
+        def_inst[v] = -1;
+        uncond_persist[v] = false;
+    }
+    for (i32 bi = 0; bi < nblocks; ++bi) {
+        ns_ssa_block *bb = &fn->blocks[bi];
+        for (i32 ii = 0, il = (i32)ns_array_length(bb->insts); ii < il; ++ii) {
+            i32 idx = bb->insts[ii];
+            i32 dst = fn->insts[idx].dst;
+            if (dst < 0 || dst >= nvalues) continue;
+            if (def_block[dst] >= 0) {
+                // Defined multiple times: keep conservative.
+                def_block[dst] = -2;
+                def_inst[dst] = -1;
+            } else if (def_block[dst] == -1) {
+                def_block[dst] = bi;
+                def_inst[dst] = idx;
+            }
+        }
+    }
+
+    ns_bool changed = true;
+    while (changed) {
+        changed = false;
+        for (i32 bi = 0; bi < nblocks; ++bi) {
+            ns_ssa_block *bb = &fn->blocks[bi];
+            i32 count = (i32)ns_array_length(bb->insts);
+            for (i32 ii = 0; ii < count; ++ii) {
+                ns_ssa_inst *inst = &fn->insts[bb->insts[ii]];
+                if (inst->op == NS_SSA_OP_GLOBAL_SET) {
+                    ns_ssa_try_mark_persist(fn, pdom, nblocks, def_block, def_inst, nvalues,
+                                            uncond_persist, visiting, inst->a, bi, &changed);
+                } else if (inst->op == NS_SSA_OP_STORE || inst->op == NS_SSA_OP_ARRAY_STORE) {
+                    i32 ctr = inst->a;
+                    if (ctr >= 0 && ctr < nvalues &&
+                        (ops[ctr] == NS_SSA_OP_GLOBAL_GET || uncond_persist[ctr])) {
+                        ns_ssa_try_mark_persist(fn, pdom, nblocks, def_block, def_inst, nvalues,
+                                                uncond_persist, visiting, inst->b, bi, &changed);
+                    }
+                } else if (inst->op == NS_SSA_OP_CALL && inst->module.len == 0 &&
+                           (ns_str_equals_STR(inst->name, "ns_rt_map_set") ||
+                            ns_str_equals_STR(inst->name, "ns_rt_map_insert"))) {
+                    i32 start = ii;
+                    while (start > 0 && fn->insts[bb->insts[start - 1]].op == NS_SSA_OP_ARG) --start;
+                    if (start < ii) {
+                        i32 map = fn->insts[bb->insts[start]].a;
+                        if (map >= 0 && map < nvalues &&
+                            (ops[map] == NS_SSA_OP_GLOBAL_GET || uncond_persist[map])) {
+                            for (i32 a = start + 1; a < ii; ++a) {
+                                ns_ssa_try_mark_persist(fn, pdom, nblocks, def_block, def_inst, nvalues,
+                                                        uncond_persist, visiting,
+                                                        fn->insts[bb->insts[a]].a, bi, &changed);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for (i32 v = 0; v < nvalues; ++v) {
+        if (!uncond_persist[v] || def_inst[v] < 0) continue;
+        ns_ssa_inst *inst = &fn->insts[def_inst[v]];
+        if (inst->op == NS_SSA_OP_ALLOC || inst->op == NS_SSA_OP_CLONE ||
+            inst->op == NS_SSA_OP_ARRAY_NEW) {
+            inst->target1 = 1;
+        } else if (inst->op == NS_SSA_OP_CALL && inst->module.len == 0) {
+            if (ns_str_equals_STR(inst->name, "ns_rt_map_new")) {
+                inst->name = ns_str_cstr("ns_rt_map_new_persist");
+            } else if (ns_str_equals_STR(inst->name, "ns_rt_union_new")) {
+                inst->name = ns_str_cstr("ns_rt_union_new_persist");
+            }
+        }
+        if (!(inst->op == NS_SSA_OP_CLONE && !ns_ssa_scope_flat(b, types[v], 0))) {
+            clean[v] = true;
+        }
+    }
+    ns_bool prop = true;
+    while (prop) {
+        prop = false;
+        for (i32 v = 0; v < nvalues; ++v) {
+            if (clean[v] || def_inst[v] < 0) continue;
+            ns_ssa_inst *inst = &fn->insts[def_inst[v]];
+            if (inst->op == NS_SSA_OP_COPY && inst->a >= 0 && inst->a < nvalues && clean[inst->a]) {
+                clean[v] = true;
+                prop = true;
+            }
+        }
+    }
+
+    ns_free(visiting);
+    ns_free(def_block);
+    ns_free(def_inst);
+    ns_free(uncond_persist);
+    ns_free(pdom);
+    return clean;
+}
+
 /* Rewrite one function: a mark on entry, a release before every return, and a
- * pin in front of every instruction that publishes an address. */
+ * pin/promotion around every instruction that publishes an address. */
 static void ns_ssa_scope_rewrite(ns_ssa_builder *b, ns_ssa_module *m, ns_ssa_fn *fn, ns_bool allocates) {
     i32 nvalues = 0;
     for (i32 i = 0, l = (i32)ns_array_length(fn->insts); i < l; ++i) {
@@ -4243,6 +4461,10 @@ static void ns_ssa_scope_rewrite(ns_ssa_builder *b, ns_ssa_module *m, ns_ssa_fn 
         ? ns_ssa_wasm32_size(b, fn->ret) : (scoped && string_result ? -1 : 0);
     ns_type *types = ns_ssa_scope_value_types(fn, nvalues);
     ns_ssa_op *ops = ns_ssa_scope_value_ops(fn, nvalues);
+    ns_bool *persist_clean = NULL;
+    if (!b->wasm_target) {
+        persist_clean = ns_ssa_compute_persist_clean(b, fn, types, ops, nvalues);
+    }
 
     for (i32 bi = 0, bl = (i32)ns_array_length(fn->blocks); bi < bl; ++bi) {
         i32 *old = fn->blocks[bi].insts;
@@ -4309,16 +4531,28 @@ static void ns_ssa_scope_rewrite(ns_ssa_builder *b, ns_ssa_module *m, ns_ssa_fn 
                     for (i32 a = i; a < call; ++a) {
                         i32 value = fn->insts[old[a]].a;
                         if (value < 0 || value >= nvalues) continue;
+                        /* Mutating a dict/set in place does not publish the map itself. */
+                        if (map >= 0 && value == map) continue;
+                        if (persist_clean && persist_clean[value]) continue;
                         if (ns_ssa_scope_arg_copied(b, m, &callee, nargs - (call - a), types[value])) continue;
                         i32 kind = 0, size = 0;
                         /* A value whose type the IR does not carry may still be
                          * an address the callee keeps, so it is pinned whole. */
                         if (ns_type_is(types[value], NS_TYPE_UNKNOWN)) kind = NS_SSA_PIN_ALL;
                         else if (!ns_ssa_scope_pin_kind(b, types[value], &kind, &size)) continue;
+                        ns_ssa_inst pin = ns_ssa_scope_pin_inst(value, kind, size, value == map ? -1 : map,
+                                                                fn->insts[index].ast);
+                        if (!b->wasm_target && map >= 0 && value != map && kind == NS_SSA_PIN_STR) {
+                            pin.dst = next_value++;
+                            pin.type = types[value];
+                            fn->insts[old[a]].a = pin.dst;
+                            i32 pin_index = (i32)ns_array_length(fn->insts);
+                            ns_array_push(fn->insts, pin);
+                            ns_array_push(out, pin_index);
+                            continue;
+                        }
                         i32 pin_index = (i32)ns_array_length(fn->insts);
-                        ns_array_push(fn->insts,
-                                      ns_ssa_scope_pin_inst(value, kind, size, value == map ? -1 : map,
-                                                            fn->insts[index].ast));
+                        ns_array_push(fn->insts, pin);
                         ns_array_push(*into, pin_index);
                     }
                 }
@@ -4340,12 +4574,11 @@ static void ns_ssa_scope_rewrite(ns_ssa_builder *b, ns_ssa_module *m, ns_ssa_fn 
                 ns_array_push(*into, leave_index);
             }
 
-            ns_array_push(out, index);
-
             i32 published = -1;
             i32 container = -1;
             ns_type type = fn->insts[index].type;
-            switch (fn->insts[index].op) {
+            ns_ssa_op op = fn->insts[index].op;
+            switch (op) {
             case NS_SSA_OP_GLOBAL_SET:
                 published = fn->insts[index].a;
                 break;
@@ -4357,22 +4590,55 @@ static void ns_ssa_scope_rewrite(ns_ssa_builder *b, ns_ssa_module *m, ns_ssa_fn 
                  * since any other base may sit inside an older object. */
                 container = fn->insts[index].a;
                 if (container < 0 || container >= nvalues ||
-                    (fn->insts[index].op == NS_SSA_OP_STORE && ops[container] != NS_SSA_OP_ALLOC)) {
+                    (op == NS_SSA_OP_STORE && ops[container] != NS_SSA_OP_ALLOC)) {
                     container = -1;
                 }
                 break;
             default:
                 break;
             }
-            if (published >= 0 && published < nvalues) {
-                i32 kind = 0, size = 0;
-                if (ns_ssa_scope_pin_kind(b, type, &kind, &size)) {
-                    i32 pin_index = (i32)ns_array_length(fn->insts);
-                    ns_array_push(fn->insts,
-                                  ns_ssa_scope_pin_inst(published, kind, size,
-                                                        published == container ? -1 : container,
-                                                        fn->insts[index].ast));
-                    ns_array_push(*into, pin_index);
+            ns_bool promoted_before = false;
+            if (!b->wasm_target && published >= 0 && published < nvalues) {
+                if (persist_clean && persist_clean[published]) {
+                    promoted_before = true;
+                } else {
+                    i32 kind = 0, size = 0;
+                    if (ns_ssa_scope_pin_kind(b, type, &kind, &size)) {
+                        ns_bool can_promote =
+                            (op == NS_SSA_OP_GLOBAL_SET && (kind == NS_SSA_PIN_STR ||
+                                (kind == NS_SSA_PIN_BLOCK && !ns_type_is_ref(type)))) ||
+                            ((op == NS_SSA_OP_STORE || op == NS_SSA_OP_ARRAY_STORE) && kind == NS_SSA_PIN_STR);
+                        if (can_promote) {
+                            ns_ssa_inst pin = ns_ssa_scope_pin_inst(published, kind, size,
+                                                                    op == NS_SSA_OP_GLOBAL_SET ? -1 :
+                                                                    (published == container ? -1 : container),
+                                                                    fn->insts[index].ast);
+                            pin.dst = next_value++;
+                            pin.type = type;
+                            if (op == NS_SSA_OP_GLOBAL_SET) fn->insts[index].a = pin.dst;
+                            else fn->insts[index].b = pin.dst;
+                            i32 pin_index = (i32)ns_array_length(fn->insts);
+                            ns_array_push(fn->insts, pin);
+                            ns_array_push(out, pin_index);
+                            promoted_before = true;
+                        }
+                    }
+                }
+            }
+
+            ns_array_push(out, index);
+
+            if (!promoted_before && published >= 0 && published < nvalues) {
+                if (!(persist_clean && persist_clean[published])) {
+                    i32 kind = 0, size = 0;
+                    if (ns_ssa_scope_pin_kind(b, type, &kind, &size)) {
+                        i32 pin_index = (i32)ns_array_length(fn->insts);
+                        ns_array_push(fn->insts,
+                                      ns_ssa_scope_pin_inst(published, kind, size,
+                                                            published == container ? -1 : container,
+                                                            fn->insts[index].ast));
+                        ns_array_push(*into, pin_index);
+                    }
                 }
             }
         }
@@ -4389,6 +4655,7 @@ static void ns_ssa_scope_rewrite(ns_ssa_builder *b, ns_ssa_module *m, ns_ssa_fn 
         ns_array_free(fn->blocks[bi].insts);
         fn->blocks[bi].insts = out;
     }
+    ns_free(persist_clean);
     ns_free(types);
     ns_free(ops);
 }

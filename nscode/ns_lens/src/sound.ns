@@ -43,6 +43,7 @@ let g_lens_sound_drag = 0
 let g_lens_sound_drag_x: f64 = 0.0
 let g_lens_sound_drag_w: f64 = 0.0
 let g_lens_sound_bar_count = 0
+let g_lens_sound_bar_index = [i32](32)
 let g_lens_sound_bar_path = [str](32)
 let g_lens_sound_bar_x = [f64](32)
 let g_lens_sound_bar_y = [f64](32)
@@ -206,6 +207,13 @@ fn lens_sound_input(v: ref view, over_map: bool) {
             continue
         }
         let path = g_lens_sound_bar_path[k]
+        if path == "" {
+            let idx = g_lens_sound_bar_index[k]
+            if idx < 0 || idx >= g_workspace_count {
+                continue
+            }
+            path = os_entry_path(idx)
+        }
         v.mouse_pressed = false
         g_lens_input_dirty = true
         if g_mouse_x < bar.track_x {
@@ -275,6 +283,10 @@ fn lens_sound_triangle(r: ref ui_renderer, x0: f64, y0: f64, x1: f64, y1: f64, x
 // Draw the player bar of file `index` centred in the box (x, y, w, h) and
 // record it for the next frame's input. False for a file that is no audio.
 fn lens_sound_draw(r: ref ui_renderer, index: i32, x: f64, y: f64, w: f64, h: f64) bool {
+    let name = g_lens_names[index]
+    if name != "" && lens_sound_kind(name) == false {
+        return false
+    }
     let path = os_entry_path(index)
     if lens_sound_kind(path) == false {
         return false
@@ -293,7 +305,10 @@ fn lens_sound_draw(r: ref ui_renderer, index: i32, x: f64, y: f64, w: f64, h: f6
     let bar = lens_sound_layout(x + (w - bw) * 0.5, y + (h - bh) * 0.5, bw, bh)
     if g_lens_sound_bar_count < LENS_SOUND_BARS {
         let k = g_lens_sound_bar_count
-        g_lens_sound_bar_path[k] = path
+        g_lens_sound_bar_index[k] = index
+        if g_lens_sound_bar_path[k] != "" {
+            g_lens_sound_bar_path[k] = ""
+        }
         g_lens_sound_bar_x[k] = bar.x
         g_lens_sound_bar_y[k] = bar.y
         g_lens_sound_bar_w[k] = bar.w

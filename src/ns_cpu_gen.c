@@ -245,6 +245,15 @@ static ns_bool ns_cpu_is_inline_struct(ns_type t) {
     return ns_type_is(t, NS_TYPE_STRUCT) && !ns_type_is_array(t) && !ns_type_is_ref(t);
 }
 
+static ns_bool ns_cpu_load_u32(ns_type t) {
+    return !ns_type_is_ref(t) &&
+           (ns_type_is_array(t) || ns_type_is(t, NS_TYPE_STRING) ||
+            ns_type_is(t, NS_TYPE_FN) || ns_type_is(t, NS_TYPE_BLOCK) ||
+            ns_type_is(t, NS_TYPE_UNION) || ns_type_is(t, NS_TYPE_DICT) ||
+            ns_type_is(t, NS_TYPE_SET) || ns_type_is(t, NS_TYPE_TASK) ||
+            ns_type_is(t, NS_TYPE_U32) || ns_type_is(t, NS_TYPE_BOOL));
+}
+
 // ns_amd64_load_size: the width a scalar of type `t` occupies in memory.
 static i32 ns_cpu_load_size(ns_type t) {
     if (ns_type_is(t, NS_TYPE_I8)) return 1;
@@ -253,6 +262,7 @@ static i32 ns_cpu_load_size(ns_type t) {
     if (ns_type_is(t, NS_TYPE_U16)) return -2;
     if (ns_type_is_ref(t) || ns_type_is(t, NS_TYPE_ANY) || ns_type_is(t, NS_TYPE_I64) ||
         ns_type_is(t, NS_TYPE_U64) || ns_type_is(t, NS_TYPE_F64)) return 8;
+    if (ns_cpu_load_u32(t)) return -4;
     return 4;
 }
 
@@ -781,12 +791,14 @@ static void ns_cpu_gen_inst(ns_cpu_gen *g, i32 pos, i32 index) {
     case NS_SSA_OP_ALLOC: {
         if (inst->dst < 0) break;
         i32 args[1] = {ns_cpu_gen_imm(g, (u64)(u32)(inst->c > 0 ? inst->c : 0))};
-        ns_cpu_gen_rt_call(g, ns_cpu_gen_dst(g, inst->dst), "ns_rt_alloc", args, 1);
+        ns_cpu_gen_rt_call(g, ns_cpu_gen_dst(g, inst->dst),
+                           inst->target1 == 1 ? "ns_rt_alloc_persist" : "ns_rt_alloc", args, 1);
     } break;
     case NS_SSA_OP_CLONE: {
         if (inst->dst < 0) break;
         i32 args[2] = {ns_cpu_gen_reg(g, inst->a), ns_cpu_gen_imm(g, (u64)(u32)(inst->c > 0 ? inst->c : 0))};
-        ns_cpu_gen_rt_call(g, ns_cpu_gen_dst(g, inst->dst), "ns_rt_clone", args, 2);
+        ns_cpu_gen_rt_call(g, ns_cpu_gen_dst(g, inst->dst),
+                           inst->target1 == 1 ? "ns_rt_clone_persist" : "ns_rt_clone", args, 2);
     } break;
     case NS_SSA_OP_SCOPE_ENTER:
         if (inst->dst < 0) break;
@@ -799,6 +811,20 @@ static void ns_cpu_gen_inst(ns_cpu_gen *g, i32 pos, i32 index) {
         ns_cpu_gen_rt_call(g, ns_cpu_gen_dst(g, inst->dst), "ns_rt_scope_leave", args, 3);
     } break;
     case NS_SSA_OP_PIN: {
+        if (inst->dst >= 0) {
+            if (inst->b >= 0 && inst->target0 == 1) {
+                i32 args[2] = {ns_cpu_gen_reg(g, inst->b), ns_cpu_gen_reg(g, inst->a)};
+                ns_cpu_gen_rt_call(g, ns_cpu_gen_dst(g, inst->dst), "ns_rt_promote_str_in", args, 2);
+            } else if (inst->target0 == 1) {
+                i32 args[1] = {ns_cpu_gen_reg(g, inst->a)};
+                ns_cpu_gen_rt_call(g, ns_cpu_gen_dst(g, inst->dst), "ns_rt_promote_str", args, 1);
+            } else {
+                i32 args[2] = {ns_cpu_gen_reg(g, inst->a),
+                               ns_cpu_gen_imm(g, (u64)(u32)(inst->c > 0 ? inst->c : 0))};
+                ns_cpu_gen_rt_call(g, ns_cpu_gen_dst(g, inst->dst), "ns_rt_promote_block", args, 2);
+            }
+            break;
+        }
         if (inst->b >= 0) {
             i32 args[4] = {ns_cpu_gen_reg(g, inst->b),
                            inst->a >= 0 ? ns_cpu_gen_reg(g, inst->a) : ns_cpu_gen_imm(g, 0),
@@ -827,9 +853,12 @@ static void ns_cpu_gen_inst(ns_cpu_gen *g, i32 pos, i32 index) {
             break;
         }
         i32 size = inst->target0 > 0 ? inst->target0 : ns_cpu_load_size(inst->type);
+        if (size == 1 && (ns_type_is(inst->type, NS_TYPE_U8) || ns_type_is_fp4(inst->type))) size = -1;
+        else if (size == 2 && ns_type_is(inst->type, NS_TYPE_U16)) size = -2;
+        else if (size == 4 && ns_cpu_load_u32(inst->type)) size = -4;
         ns_cpu_op op = size == 1 ? NS_CPU_LD8S : size == -1 ? NS_CPU_LD8U :
                        size == 2 ? NS_CPU_LD16S : size == -2 ? NS_CPU_LD16U :
-                       size == 8 ? NS_CPU_LD64 : NS_CPU_LD32;
+                       size == -4 ? NS_CPU_LD32U : size == 8 ? NS_CPU_LD64 : NS_CPU_LD32;
         ns_cpu_gen_rr(g, op, d, a);
         ns_cpu_gen_u32(g, (u32)inst->c);
     } break;
@@ -855,7 +884,8 @@ static void ns_cpu_gen_inst(ns_cpu_gen *g, i32 pos, i32 index) {
     case NS_SSA_OP_ARRAY_NEW: {
         if (inst->dst < 0) break;
         i32 args[2] = {ns_cpu_gen_reg(g, inst->a), ns_cpu_gen_imm(g, (u64)(u32)(inst->c > 0 ? inst->c : 1))};
-        ns_cpu_gen_rt_call(g, ns_cpu_gen_dst(g, inst->dst), "ns_rt_array_new", args, 2);
+        ns_cpu_gen_rt_call(g, ns_cpu_gen_dst(g, inst->dst),
+                           inst->target1 == 1 ? "ns_rt_array_new_persist" : "ns_rt_array_new", args, 2);
     } break;
     case NS_SSA_OP_ARRAY_STORE: {
         i32 stride = inst->c > 0 ? inst->c : 4;
@@ -891,10 +921,12 @@ static void ns_cpu_gen_inst(ns_cpu_gen *g, i32 pos, i32 index) {
         if (stride == 1 && ns_type_is(inst->type, NS_TYPE_I32)) stride = -1;
         else if (ns_type_is(inst->type, NS_TYPE_U8) || ns_type_is_fp4(inst->type)) stride = -1;
         else if (ns_type_is(inst->type, NS_TYPE_U16)) stride = -2;
+        else if (stride == 4 && ns_cpu_load_u32(inst->type)) stride = -4;
         ns_cpu_op op = NS_CPU_NOP;
         switch (stride) {
         case -1: op = NS_CPU_AIDX8U; break;
         case -2: op = NS_CPU_AIDX16U; break;
+        case -4: op = NS_CPU_AIDX32U; break;
         case 1: op = NS_CPU_AIDX8S; break;
         case 2: op = NS_CPU_AIDX16S; break;
         case 4: op = NS_CPU_AIDX32; break;

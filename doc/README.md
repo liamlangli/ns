@@ -49,6 +49,7 @@ designed to unlock full GPU performance:
 ### Compiler & Targets
 
 - [ssa.md](ssa.md) — SSA IR and native backend lowering
+- [memory.md](memory.md) — Two-tier linear memory, escape analysis, and value promotion (no GC/RC)
 - [cpu.md](cpu.md) — `ns_cpu` register bytecode interpreter and `.nsc` format
 - [wasm.md](wasm.md) — WebAssembly browser target and `ns-wasm.js` runtime
 - [native_string_table.md](native_string_table.md) — Native object string table invariants

@@ -355,6 +355,15 @@ static ns_type ns_aarch_value_type(ns_ssa_fn *fn, i32 value) {
     return ns_type_unknown;
 }
 
+static ns_bool ns_aarch_load_u32(ns_type t) {
+    return !ns_type_is_ref(t) &&
+           (ns_type_is_array(t) || ns_type_is(t, NS_TYPE_STRING) ||
+            ns_type_is(t, NS_TYPE_FN) || ns_type_is(t, NS_TYPE_BLOCK) ||
+            ns_type_is(t, NS_TYPE_UNION) || ns_type_is(t, NS_TYPE_DICT) ||
+            ns_type_is(t, NS_TYPE_SET) || ns_type_is(t, NS_TYPE_TASK) ||
+            ns_type_is(t, NS_TYPE_U32) || ns_type_is(t, NS_TYPE_BOOL));
+}
+
 static i32 ns_aarch_load_size(ns_type t) {
     if (ns_type_is(t, NS_TYPE_I8)) return 1;
     if (ns_type_is(t, NS_TYPE_U8) || ns_type_is_fp4(t)) return -1;
@@ -363,6 +372,7 @@ static i32 ns_aarch_load_size(ns_type t) {
     if (ns_type_is_ref(t) || ns_type_is(t, NS_TYPE_ANY) ||
         ns_type_is(t, NS_TYPE_I64) || ns_type_is(t, NS_TYPE_U64) ||
         ns_type_is(t, NS_TYPE_F64)) return 8;
+    if (ns_aarch_load_u32(t)) return -4;
     if (ns_type_is(t, NS_TYPE_F32)) return 4;
     return 4;
 }
@@ -1272,14 +1282,14 @@ static void ns_aarch_emit_inst(ns_aarch_ctx *c, ns_ssa_inst *inst) {
     case NS_SSA_OP_ALLOC: {
         if (inst->dst < 0) break;
         ns_aarch_emit_const_u64(c, NS_AARCH_X0, (u64)(u32)(inst->c > 0 ? inst->c : 0));
-        ns_aarch_emit_rt_call(c, "ns_rt_alloc");
+        ns_aarch_emit_rt_call(c, inst->target1 == 1 ? "ns_rt_alloc_persist" : "ns_rt_alloc");
         ns_aarch_store_value(c, inst->dst, NS_AARCH_X0);
     } break;
     case NS_SSA_OP_CLONE: {
         if (inst->dst < 0) break;
         ns_aarch_load_value(c, NS_AARCH_X0, inst->a);
         ns_aarch_emit_const_u64(c, 1, (u64)(u32)(inst->c > 0 ? inst->c : 0));
-        ns_aarch_emit_rt_call(c, "ns_rt_clone");
+        ns_aarch_emit_rt_call(c, inst->target1 == 1 ? "ns_rt_clone_persist" : "ns_rt_clone");
         ns_aarch_store_value(c, inst->dst, NS_AARCH_X0);
     } break;
     case NS_SSA_OP_SCOPE_ENTER: {
@@ -1296,6 +1306,24 @@ static void ns_aarch_emit_inst(ns_aarch_ctx *c, ns_ssa_inst *inst) {
         if (inst->dst >= 0) ns_aarch_store_value(c, inst->dst, 0);
     } break;
     case NS_SSA_OP_PIN: {
+        /* Value-returning promotion for immutable escaping values (str / flat
+         * block) copies scratch values into Tier 2 and returns the address. */
+        if (inst->dst >= 0) {
+            if (inst->b >= 0 && inst->target0 == 1) {
+                ns_aarch_load_value(c, NS_AARCH_X0, inst->b);
+                ns_aarch_load_value(c, 1, inst->a);
+                ns_aarch_emit_rt_call(c, "ns_rt_promote_str_in");
+            } else if (inst->target0 == 1) {
+                ns_aarch_load_value(c, NS_AARCH_X0, inst->a);
+                ns_aarch_emit_rt_call(c, "ns_rt_promote_str");
+            } else {
+                ns_aarch_load_value(c, NS_AARCH_X0, inst->a);
+                ns_aarch_emit_const_u64(c, 1, (u64)(u32)(inst->c > 0 ? inst->c : 0));
+                ns_aarch_emit_rt_call(c, "ns_rt_promote_block");
+            }
+            ns_aarch_store_value(c, inst->dst, NS_AARCH_X0);
+            break;
+        }
         /* target0 selects how much of the value the runtime has to keep: a flat
          * block of inst->c bytes, a string and its bytes, an array and its
          * payload of inst->c-byte elements, or everything allocated so far.
@@ -1343,7 +1371,10 @@ static void ns_aarch_emit_inst(ns_aarch_ctx *c, ns_ssa_inst *inst) {
         ns_aarch_emit_const_u64(c, 1, (u64)(u32)inst->c);
         {
             i32 size = inst->target0 > 0 ? inst->target0 : ns_aarch_load_size(inst->type);
-            ns_aarch_emit_const_u64(c, 2, (u64)(u32)size);
+            if (size == 1 && (ns_type_is(inst->type, NS_TYPE_U8) || ns_type_is_fp4(inst->type))) size = -1;
+            else if (size == 2 && ns_type_is(inst->type, NS_TYPE_U16)) size = -2;
+            else if (size == 4 && ns_aarch_load_u32(inst->type)) size = -4;
+            ns_aarch_emit_const_u64(c, 2, (u64)(i64)size);
         }
         ns_aarch_emit_rt_call(c, "ns_rt_load");
         ns_aarch_store_value(c, inst->dst, NS_AARCH_X0);
@@ -1371,7 +1402,7 @@ static void ns_aarch_emit_inst(ns_aarch_ctx *c, ns_ssa_inst *inst) {
         if (inst->dst < 0) break;
         ns_aarch_load_value(c, NS_AARCH_X0, inst->a);
         ns_aarch_emit_const_u64(c, 1, (u64)(u32)(inst->c > 0 ? inst->c : 1));
-        ns_aarch_emit_rt_call(c, "ns_rt_array_new");
+        ns_aarch_emit_rt_call(c, inst->target1 == 1 ? "ns_rt_array_new_persist" : "ns_rt_array_new");
         ns_aarch_store_value(c, inst->dst, NS_AARCH_X0);
     } break;
     case NS_SSA_OP_ARRAY_STORE: {
@@ -1409,6 +1440,7 @@ static void ns_aarch_emit_inst(ns_aarch_ctx *c, ns_ssa_inst *inst) {
         if (stride == 1 && ns_type_is(inst->type, NS_TYPE_I32)) stride = -1;
         else if (ns_type_is(inst->type, NS_TYPE_U8) || ns_type_is_fp4(inst->type)) stride = -1;
         else if (ns_type_is(inst->type, NS_TYPE_U16)) stride = -2;
+        else if (stride == 4 && ns_aarch_load_u32(inst->type)) stride = -4;
         ns_aarch_load_value(c, NS_AARCH_X0, inst->a);
         ns_aarch_load_value(c, 1, inst->b);
         ns_aarch_emit_const_u64(c, 2, (u64)stride);

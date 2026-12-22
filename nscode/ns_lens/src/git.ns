@@ -315,8 +315,12 @@ fn lens_head_request(path: str) {
             }
         }
         os_lock_acquire(lock)
-        output[0] = revision
-        output[1] = base
+        if output[0] != revision {
+            output[0] = revision
+        }
+        if output[1] != base {
+            output[1] = base
+        }
         state[1] = read
         state[0] = 1
         os_lock_release(lock)

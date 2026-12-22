@@ -88,18 +88,110 @@ static void ns_rt_enter_packaged_directory(void) {
 }
 #endif
 
-// Addresses are 32-bit offsets, so the heap cannot exceed 4 GiB. Reserve that
-// VA once and commit pages in place: realloc would move the base and invalidate
-// host pointers other threads already hold from ns_rt_ptr / array slots.
+// Addresses are 32-bit offsets into a single 4 GiB reserved virtual space so
+// host pointers returned by ns_rt_ptr / array slots never move. The space is
+// carved into 64 KiB-aligned slabs across two tiers (zero GC, zero RC):
+//   - Tier 1 (SCRATCH): per-thread lock-free bump arenas, rewound on scope exit.
+//   - Tier 2 (PERSIST): a separate persistent heap for escaping values/literals.
 #define NS_RT_HEAP_RESERVE ((size_t)4 * 1024 * 1024 * 1024)
+#define NS_RT_GRANULE_SHIFT 16
+#define NS_RT_GRANULE (1u << NS_RT_GRANULE_SHIFT)
+#define NS_RT_GRANULES (1u << (32 - NS_RT_GRANULE_SHIFT))
+#define NS_RT_VA_LIMIT 0xffff0000u
 
-// The base and committed size are visible to the ns_cpu interpreter, which
-// reads and writes the heap in place instead of calling ns_rt_load/ns_rt_store
-// (see ns_native_rt.h). The base never moves once reserved.
+#define NS_RT_SLAB_PERSIST 0u
+#define NS_RT_SLAB_SCRATCH 1u
+#define NS_RT_SLAB_FREE 2u
+
+#define NS_RT_SCRATCH_MIN_SLAB (64u * 1024u)
+#define NS_RT_SCRATCH_MAX_SLAB (4u * 1024u * 1024u)
+#define NS_RT_PERSIST_MIN_SLAB (256u * 1024u)
+#define NS_RT_PERSIST_MAX_SLAB (4u * 1024u * 1024u)
+
+#define NS_RT_HOLD_MAX 256
+#define NS_RT_SCOPE_DEPTH_MAX 4096
+
+// The base and committed VA upper bound are visible to the ns_cpu interpreter,
+// which reads and writes the heap in place instead of calling ns_rt_load/store
+// (see ns_native_rt.h). The base never moves once reserved, and ns_rt_cap only
+// grows monotonically.
 uint8_t *ns_rt_mem = NULL;
-static uint32_t ns_rt_used = 16;
 uint32_t ns_rt_cap = 0;
 static size_t ns_rt_page = 0;
+static uint32_t ns_rt_va_used = 0;
+static _Atomic uint32_t ns_rt_epoch = 1;
+
+typedef struct ns_rt_pos {
+    uint32_t order;
+    uint32_t offset;
+} ns_rt_pos;
+
+static inline int ns_rt_pos_lt(ns_rt_pos a, ns_rt_pos b) {
+    return a.order < b.order || (a.order == b.order && a.offset < b.offset);
+}
+
+static inline int ns_rt_pos_gt(ns_rt_pos a, ns_rt_pos b) {
+    return a.order > b.order || (a.order == b.order && a.offset > b.offset);
+}
+
+static inline uint64_t ns_rt_pos_pack(ns_rt_pos p) {
+    return ((uint64_t)p.order << 32) | (uint64_t)p.offset;
+}
+
+static inline ns_rt_pos ns_rt_pos_unpack(uint64_t v) {
+    return (ns_rt_pos){ .order = (uint32_t)(v >> 32), .offset = (uint32_t)v };
+}
+
+typedef struct ns_rt_owned {
+    ns_rt_pos owner;
+    ns_rt_pos top;
+} ns_rt_owned;
+
+struct ns_rt_arena;
+
+typedef struct ns_rt_slab {
+    uint32_t base;
+    uint32_t cap;
+    uint32_t used;
+    uint32_t high;
+    uint32_t floor;
+    uint32_t order;
+    uint8_t kind;
+    struct ns_rt_arena *owner;
+    struct ns_rt_slab *prev;
+    struct ns_rt_slab *free_next;
+    struct ns_rt_slab *all_next;
+} ns_rt_slab;
+
+typedef struct ns_rt_arena {
+    uint32_t epoch;
+    int32_t refs;
+    ns_rt_slab *top;
+    uint32_t next_order;
+    uint32_t next_slab_size;
+    ns_rt_pos scopes[NS_RT_SCOPE_DEPTH_MAX];
+    int32_t scope_depth;
+    int scope_poisoned;
+    ns_rt_owned *owned_pins;
+    int32_t owned_n;
+    int32_t owned_cap;
+    ns_rt_pos holds[NS_RT_HOLD_MAX];
+    int32_t hold_n;
+    _Atomic int32_t hold_count;
+    _Atomic uint64_t top_hold;
+} ns_rt_arena;
+
+// Granule tables indexed by `addr >> 16`. `kind` is updated with release
+// semantics so ns_rt_is_persist(addr) is lock-free O(1).
+static _Atomic uint8_t ns_rt_granule_kind[NS_RT_GRANULES];
+static ns_rt_slab *ns_rt_slab_map[NS_RT_GRANULES];
+
+static ns_rt_slab *ns_rt_persist_slab = NULL;
+static uint32_t ns_rt_persist_next_size = NS_RT_PERSIST_MIN_SLAB;
+static ns_rt_slab *ns_rt_free_slabs = NULL;
+static ns_rt_slab *ns_rt_all_slabs = NULL;
+
+static ns_rt_tls ns_rt_arena *ns_rt_tls_arena = NULL;
 
 #ifdef _WIN32
 static CRITICAL_SECTION ns_rt_heap_mu;
@@ -118,152 +210,89 @@ static void ns_rt_heap_lock(void) {
 static void ns_rt_heap_unlock(void) { LeaveCriticalSection(&ns_rt_heap_mu); }
 #else
 static pthread_mutex_t ns_rt_heap_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_key_t ns_rt_arena_key;
+static int ns_rt_arena_key_ready = 0;
 static void ns_rt_heap_lock(void) { pthread_mutex_lock(&ns_rt_heap_mu); }
 static void ns_rt_heap_unlock(void) { pthread_mutex_unlock(&ns_rt_heap_mu); }
 #endif
 
-#ifdef _WIN32
-typedef DWORD ns_rt_thread;
-static ns_rt_thread ns_rt_self(void) { return GetCurrentThreadId(); }
-static int ns_rt_thread_eq(ns_rt_thread a, ns_rt_thread b) { return a == b; }
-#else
-typedef pthread_t ns_rt_thread;
-static ns_rt_thread ns_rt_self(void) { return pthread_self(); }
-static int ns_rt_thread_eq(ns_rt_thread a, ns_rt_thread b) { return pthread_equal(a, b) != 0; }
+static void ns_rt_arena_release_thread(ns_rt_arena *a);
+#ifndef _WIN32
+static void ns_rt_arena_tls_dtor(void *ptr) {
+    if (ptr) ns_rt_arena_release_thread((ns_rt_arena *)ptr);
+}
 #endif
 
-// The bump pointer is shared by every thread, so a scope may only drop what its
-// own thread put on top of the heap. A run is an unbroken stretch of
-// allocations by one thread, and `ns_rt_runs` lists them in address order:
-// another thread allocating starts a new run, and a scope whose region holds
-// someone else's live run keeps its memory instead of dropping data that
-// thread still uses. A task thread that ends marks its runs dead - what it
-// left behind is either pinned or garbage - so they no longer stop the thread
-// that dispatched it from releasing its own temporaries around them.
-typedef struct {
-    ns_rt_thread owner;
-    uint32_t base;
-    int dead;
-} ns_rt_run;
-static ns_rt_run *ns_rt_runs = NULL;
-static int32_t ns_rt_run_n = 0;
-static int32_t ns_rt_run_cap = 0;
-
-// Allocations that must outlive every scope: a string literal is materialized
-// once and cached forever, so releasing past it would leave the cache holding a
-// recycled address.
-static _Atomic uint32_t ns_rt_floor = 0;
-
-// A running task reads what its closure and arguments captured, all of which
-// was allocated before it was spawned. Each running task holds the heap below
-// its spawn point until it ends; `ns_rt_hold` is the highest such hold, and no
-// scope releases below it meanwhile. Unlike the floor, a hold goes away.
-#define NS_RT_HOLD_MAX 256
-static uint32_t ns_rt_holds[NS_RT_HOLD_MAX];
-static int32_t ns_rt_hold_n = 0;
-static _Atomic uint32_t ns_rt_hold = 0;
-
-// Everything below this address is kept, whichever thread asks. Heap lock held.
-static uint32_t ns_rt_keep_locked(void) {
-    uint32_t hold = atomic_load_explicit(&ns_rt_hold, memory_order_relaxed);
-    return ns_rt_floor > hold ? ns_rt_floor : hold;
+static inline int ns_rt_is_persist(int64_t addr) {
+    if (addr <= 0 || (uint64_t)addr >= (uint64_t)ns_rt_cap) return 0;
+    return atomic_load_explicit(&ns_rt_granule_kind[(uint32_t)addr >> NS_RT_GRANULE_SHIFT],
+                                memory_order_acquire) == NS_RT_SLAB_PERSIST;
 }
 
-// A value stored into a container that is itself still in some scope's region
-// only has to live as long as that container. Such a store records an owned
-// pin, {owner: the container, top: the end of the value}, instead of raising
-// the floor for good: a release to T keeps the top of every pin whose owner
-// survives it (owner < T), and forgets the pins whose owner it drops.
-//
-// Only the pins no other pin dominates are kept - one with a lower owner and a
-// higher top keeps at least as much for at least as long - so the list is
-// ordered by owner with ascending tops.
-typedef struct {
-    uint32_t owner;
-    uint32_t top;
-} ns_rt_owned;
-static ns_rt_owned *ns_rt_owned_pins = NULL;
-static int32_t ns_rt_owned_n = 0;
-static int32_t ns_rt_owned_cap = 0;
+static inline ns_rt_slab *ns_rt_slab_of(uint32_t addr) {
+    if (addr >= ns_rt_cap) return NULL;
+    return ns_rt_slab_map[addr >> NS_RT_GRANULE_SHIFT];
+}
 
-// Heap lock held.
-static void ns_rt_owned_add(uint32_t owner, uint32_t top) {
-    int32_t lo = 0, hi = ns_rt_owned_n;
+// Thread-local owned pins: a value stored into a container that sits in an
+// outer scope of the same thread's scratch arena only has to live as long as
+// that container. Ordered by owner with ascending tops.
+static void ns_rt_arena_owned_add(ns_rt_arena *a, ns_rt_pos owner, ns_rt_pos top) {
+    if (!ns_rt_pos_gt(top, owner)) return;
+    int32_t lo = 0, hi = a->owned_n;
     while (lo < hi) {
         int32_t mid = (lo + hi) / 2;
-        if (ns_rt_owned_pins[mid].owner < owner) lo = mid + 1;
+        if (ns_rt_pos_lt(a->owned_pins[mid].owner, owner)) lo = mid + 1;
         else hi = mid;
     }
-    if (lo > 0 && ns_rt_owned_pins[lo - 1].top >= top) return;
-    if (lo < ns_rt_owned_n && ns_rt_owned_pins[lo].owner == owner && ns_rt_owned_pins[lo].top >= top) return;
+    if (lo > 0 && !ns_rt_pos_lt(a->owned_pins[lo - 1].top, top)) return;
+    if (lo < a->owned_n && a->owned_pins[lo].owner.order == owner.order &&
+        a->owned_pins[lo].owner.offset == owner.offset &&
+        !ns_rt_pos_lt(a->owned_pins[lo].top, top)) return;
     int32_t end = lo;
-    while (end < ns_rt_owned_n && ns_rt_owned_pins[end].top <= top) end++;
+    while (end < a->owned_n && !ns_rt_pos_gt(a->owned_pins[end].top, top)) end++;
     if (end == lo) {
-        if (ns_rt_owned_n == ns_rt_owned_cap) {
-            int32_t cap = ns_rt_owned_cap ? ns_rt_owned_cap * 2 : 256;
-            ns_rt_owned *pins = (ns_rt_owned *)realloc(ns_rt_owned_pins, (size_t)cap * sizeof(*pins));
+        if (a->owned_n == a->owned_cap) {
+            int32_t cap = a->owned_cap ? a->owned_cap * 2 : 64;
+            ns_rt_owned *pins = (ns_rt_owned *)realloc(a->owned_pins, (size_t)cap * sizeof(*pins));
             if (!pins) abort();
-            ns_rt_owned_pins = pins;
-            ns_rt_owned_cap = cap;
+            a->owned_pins = pins;
+            a->owned_cap = cap;
         }
-        memmove(ns_rt_owned_pins + lo + 1, ns_rt_owned_pins + lo,
-                (size_t)(ns_rt_owned_n - lo) * sizeof(*ns_rt_owned_pins));
-        ns_rt_owned_n++;
+        memmove(a->owned_pins + lo + 1, a->owned_pins + lo,
+                (size_t)(a->owned_n - lo) * sizeof(*a->owned_pins));
+        a->owned_n++;
     } else if (end > lo + 1) {
-        memmove(ns_rt_owned_pins + lo + 1, ns_rt_owned_pins + end,
-                (size_t)(ns_rt_owned_n - end) * sizeof(*ns_rt_owned_pins));
-        ns_rt_owned_n -= end - lo - 1;
+        memmove(a->owned_pins + lo + 1, a->owned_pins + end,
+                (size_t)(a->owned_n - end) * sizeof(*a->owned_pins));
+        a->owned_n -= end - lo - 1;
     }
-    ns_rt_owned_pins[lo].owner = owner;
-    ns_rt_owned_pins[lo].top = top;
+    a->owned_pins[lo].owner = owner;
+    a->owned_pins[lo].top = top;
 }
 
-// Heap lock held. The lowest address a release aiming at `target` may drop to:
-// raised past every owned pin whose owner stays, until no pin moves it.
-static uint32_t ns_rt_owned_target(uint32_t target) {
+static ns_rt_pos ns_rt_arena_owned_target(ns_rt_arena *a, ns_rt_pos target) {
     int32_t i = 0;
-    while (i < ns_rt_owned_n && ns_rt_owned_pins[i].owner < target) {
-        if (ns_rt_owned_pins[i].top > target) target = ns_rt_owned_pins[i].top;
+    while (i < a->owned_n && ns_rt_pos_lt(a->owned_pins[i].owner, target)) {
+        if (ns_rt_pos_gt(a->owned_pins[i].top, target)) target = a->owned_pins[i].top;
         i++;
     }
     return target;
 }
 
-// Heap lock held. The region from `top` up is gone, and the pins it owned with
-// it; pins already below what is kept for good need no record.
-static void ns_rt_owned_trim(uint32_t top) {
-    while (ns_rt_owned_n > 0 && ns_rt_owned_pins[ns_rt_owned_n - 1].owner >= top) ns_rt_owned_n--;
-    int32_t drop = 0;
-    while (drop < ns_rt_owned_n && ns_rt_owned_pins[drop].top <= ns_rt_floor) drop++;
-    if (drop > 0) {
-        memmove(ns_rt_owned_pins, ns_rt_owned_pins + drop,
-                (size_t)(ns_rt_owned_n - drop) * sizeof(*ns_rt_owned_pins));
-        ns_rt_owned_n -= drop;
+static void ns_rt_arena_owned_trim(ns_rt_arena *a, ns_rt_pos top) {
+    while (a->owned_n > 0 && !ns_rt_pos_lt(a->owned_pins[a->owned_n - 1].owner, top)) {
+        a->owned_n--;
     }
 }
 
-// Each thread's open scope marks, innermost last. Only ns_rt_pin_in reads
-// them, to tell a container the running call built from one it was handed.
-// A leave that does not match the innermost mark poisons the stack, and a
-// poisoned thread pins everything as it did before.
-#define NS_RT_SCOPE_DEPTH_MAX 4096
-static ns_rt_tls uint32_t ns_rt_scope_marks[NS_RT_SCOPE_DEPTH_MAX];
-static ns_rt_tls int32_t ns_rt_scope_depth = 0;
-static ns_rt_tls int ns_rt_scope_poisoned = 0;
-
-// A release another thread's live run blocked. The scope at that depth has
-// ended and returned nothing in its region, so once that thread is done the
-// region is garbage; the next scope at the same depth that releases retries
-// it. Any allocation by the code around those scopes - which may be holding
-// on to it - drops the retry instead.
-static ns_rt_tls uint32_t ns_rt_deferred_mark = 0;
-static ns_rt_tls int32_t ns_rt_deferred_depth = 0;
-
-// How far the heap has ever been used. Committing a page zeroes it, so an
-// allocation that has never been handed out is already blank; one that comes
-// back from a released scope is not, and a program that reads a fresh array or
-// struct before writing it has always seen zeroes.
-static uint32_t ns_rt_high = 16;
+static ns_rt_pos ns_rt_arena_effective_target(ns_rt_arena *a, ns_rt_pos target) {
+    if (atomic_load_explicit(&a->hold_count, memory_order_acquire) > 0) {
+        ns_rt_pos h = ns_rt_pos_unpack(atomic_load_explicit(&a->top_hold, memory_order_acquire));
+        if (ns_rt_pos_gt(h, target)) target = h;
+    }
+    return ns_rt_arena_owned_target(a, target);
+}
 
 static int64_t *ns_rt_globals = NULL;
 static size_t ns_rt_global_capacity = 0;
@@ -318,26 +347,17 @@ static void ns_rt_commit(uint32_t from, uint32_t to) {
     // capacity resident at once, even the part the program has not reached.
 }
 
-static void ns_rt_grow(uint64_t need) {
-    if (need <= (uint64_t)ns_rt_cap) return;
-    if (need > (uint64_t)UINT32_MAX) {
-        fprintf(stderr, "ns_rt: heap overflow\n");
-        abort();
+// Heap lock held.
+static void ns_rt_slab_set_granules(ns_rt_slab *s, uint8_t kind) {
+    uint32_t first = s->base >> NS_RT_GRANULE_SHIFT;
+    uint32_t last = (s->cap - 1u) >> NS_RT_GRANULE_SHIFT;
+    for (uint32_t g = first; g <= last; ++g) {
+        ns_rt_slab_map[g] = s;
+        atomic_store_explicit(&ns_rt_granule_kind[g], kind, memory_order_release);
     }
-    uint64_t cap = ns_rt_cap ? ns_rt_cap : ns_rt_align_page(4096);
-    while (cap < need) {
-        cap *= 2;
-        if (cap > (uint64_t)UINT32_MAX) cap = UINT32_MAX;
-    }
-    cap = ns_rt_align_page((uint32_t)cap);
-    if (cap < need) {
-        fprintf(stderr, "ns_rt: heap overflow\n");
-        abort();
-    }
-    ns_rt_commit(ns_rt_cap, (uint32_t)cap);
-    ns_rt_cap = (uint32_t)cap;
 }
 
+// Heap lock held.
 static void ns_rt_init_locked(void) {
     if (!ns_rt_mem) {
 #ifdef _WIN32
@@ -355,9 +375,13 @@ static void ns_rt_init_locked(void) {
         ns_rt_mem = (uint8_t *)mem;
 #endif
         ns_rt_cap = 0;
-        ns_rt_grow(4096);
     }
-    if (ns_rt_used < 16) ns_rt_used = 16;
+#ifndef _WIN32
+    if (!ns_rt_arena_key_ready) {
+        pthread_key_create(&ns_rt_arena_key, ns_rt_arena_tls_dtor);
+        ns_rt_arena_key_ready = 1;
+    }
+#endif
 #if defined(__APPLE__) || defined(__linux__)
     // The allocator calls this on every miss, so the directory is resolved once.
     static int entered_bundle = 0;
@@ -372,23 +396,200 @@ static void ns_rt_init_locked(void) {
 #endif
 }
 
+// Heap lock held. Carve a new 64 KiB-aligned slab from the monotonic VA space.
+static ns_rt_slab *ns_rt_slab_carve_locked(uint64_t size, uint8_t kind) {
+    ns_rt_init_locked();
+    uint32_t base = 0;
+    uint32_t cap = 0;
+    if (ns_rt_va_used == 0) {
+        // Reserve slab 0 starting at offset 16 so 0 stays null.
+        uint64_t first = size < NS_RT_GRANULE ? NS_RT_GRANULE : size;
+        first = (first + (NS_RT_GRANULE - 1u)) & ~((uint64_t)NS_RT_GRANULE - 1u);
+        if (first > NS_RT_VA_LIMIT) {
+            fprintf(stderr, "ns_rt: heap overflow\n");
+            abort();
+        }
+        base = 16u;
+        cap = (uint32_t)first;
+        ns_rt_va_used = cap;
+    } else {
+        uint64_t aligned = (size + (NS_RT_GRANULE - 1u)) & ~((uint64_t)NS_RT_GRANULE - 1u);
+        if (aligned < NS_RT_GRANULE) aligned = NS_RT_GRANULE;
+        if ((uint64_t)ns_rt_va_used + aligned > (uint64_t)NS_RT_VA_LIMIT) {
+            fprintf(stderr, "ns_rt: heap overflow\n");
+            abort();
+        }
+        base = ns_rt_va_used;
+        cap = ns_rt_va_used + (uint32_t)aligned;
+        ns_rt_va_used = cap;
+    }
+    if (cap > ns_rt_cap) {
+        uint32_t commit_to = ns_rt_align_page(cap);
+        if (commit_to < cap) commit_to = cap;
+        ns_rt_commit(ns_rt_cap, commit_to);
+        ns_rt_cap = commit_to;
+    }
+    ns_rt_slab *s = (ns_rt_slab *)calloc(1, sizeof(*s));
+    if (!s) abort();
+    s->base = base;
+    s->cap = cap;
+    s->used = base;
+    s->high = base;
+    s->floor = base;
+    s->kind = kind;
+    s->all_next = ns_rt_all_slabs;
+    ns_rt_all_slabs = s;
+    ns_rt_slab_set_granules(s, kind);
+    return s;
+}
+
+// Heap lock held. Ensure slab 0 exists and is a persistent slab.
+static void ns_rt_ensure_persist_locked(void) {
+    if (!ns_rt_persist_slab) {
+        ns_rt_persist_slab = ns_rt_slab_carve_locked(NS_RT_GRANULE, NS_RT_SLAB_PERSIST);
+    }
+}
+
+// Heap lock held. Recycle a popped scratch slab: clean slabs return to the
+// global free pool; slabs containing a dynamic pin detach as persistent.
+static void ns_rt_slab_recycle_locked(ns_rt_slab *s) {
+    if (!s) return;
+    s->owner = NULL;
+    s->prev = NULL;
+    if (s->floor > s->base) {
+        s->kind = NS_RT_SLAB_PERSIST;
+        ns_rt_slab_set_granules(s, NS_RT_SLAB_PERSIST);
+        return;
+    }
+    s->used = s->base;
+    s->floor = s->base;
+    s->kind = NS_RT_SLAB_FREE;
+    ns_rt_slab_set_granules(s, NS_RT_SLAB_FREE);
+    s->free_next = ns_rt_free_slabs;
+    ns_rt_free_slabs = s;
+}
+
+// Heap lock held. Take a best-fit clean slab from the free pool or carve one.
+static ns_rt_slab *ns_rt_slab_acquire_scratch_locked(ns_rt_arena *a, uint64_t need) {
+    ns_rt_ensure_persist_locked();
+    uint64_t want = need + 32u;
+    uint64_t max_accept = want > NS_RT_SCRATCH_MAX_SLAB ? want * 2u : NS_RT_SCRATCH_MAX_SLAB;
+    ns_rt_slab **best_pp = NULL;
+    uint64_t best_size = UINT64_MAX;
+    for (ns_rt_slab **pp = &ns_rt_free_slabs; *pp; pp = &(*pp)->free_next) {
+        uint64_t sz = (uint64_t)((*pp)->cap - (*pp)->base);
+        if (sz >= want && sz <= max_accept && sz < best_size) {
+            best_pp = pp;
+            best_size = sz;
+        }
+    }
+    ns_rt_slab *s = NULL;
+    if (best_pp) {
+        s = *best_pp;
+        *best_pp = s->free_next;
+        s->free_next = NULL;
+        s->used = s->base;
+        s->floor = s->base;
+        s->kind = NS_RT_SLAB_SCRATCH;
+        ns_rt_slab_set_granules(s, NS_RT_SLAB_SCRATCH);
+    } else {
+        uint64_t slab_size = want > a->next_slab_size ? want : a->next_slab_size;
+        if (a->next_slab_size < NS_RT_SCRATCH_MAX_SLAB && want <= NS_RT_SCRATCH_MAX_SLAB) {
+            uint64_t next = (uint64_t)a->next_slab_size * 4u;
+            a->next_slab_size = next > NS_RT_SCRATCH_MAX_SLAB ? NS_RT_SCRATCH_MAX_SLAB : (uint32_t)next;
+        }
+        s = ns_rt_slab_carve_locked(slab_size, NS_RT_SLAB_SCRATCH);
+    }
+    s->owner = a;
+    s->order = a->next_order++;
+    s->prev = NULL;
+    return s;
+}
+
+static void ns_rt_arena_destroy_locked(ns_rt_arena *a) {
+    uint32_t epoch = atomic_load_explicit(&ns_rt_epoch, memory_order_relaxed);
+    if (a->epoch == epoch) {
+        ns_rt_slab *s = a->top;
+        while (s) {
+            ns_rt_slab *prev = s->prev;
+            ns_rt_slab_recycle_locked(s);
+            s = prev;
+        }
+        a->top = NULL;
+    }
+    free(a->owned_pins);
+    a->owned_pins = NULL;
+    free(a);
+}
+
+static void ns_rt_arena_release_thread(ns_rt_arena *a) {
+    if (!a) return;
+    ns_rt_tls_arena = NULL;
+#ifndef _WIN32
+    if (ns_rt_arena_key_ready) pthread_setspecific(ns_rt_arena_key, NULL);
+#endif
+    ns_rt_heap_lock();
+    if (--a->refs <= 0) ns_rt_arena_destroy_locked(a);
+    ns_rt_heap_unlock();
+}
+
+static ns_rt_arena *ns_rt_arena_init_slow(void) {
+    ns_rt_arena *a = (ns_rt_arena *)calloc(1, sizeof(*a));
+    if (!a) abort();
+    a->refs = 1;
+    a->next_slab_size = NS_RT_SCRATCH_MIN_SLAB;
+    ns_rt_heap_lock();
+    a->epoch = atomic_load_explicit(&ns_rt_epoch, memory_order_relaxed);
+    a->top = ns_rt_slab_acquire_scratch_locked(a, NS_RT_SCRATCH_MIN_SLAB - 32u);
+#ifndef _WIN32
+    pthread_setspecific(ns_rt_arena_key, a);
+#endif
+    ns_rt_heap_unlock();
+    ns_rt_tls_arena = a;
+    return a;
+}
+
+static inline ns_rt_arena *ns_rt_arena_current(void) {
+    ns_rt_arena *a = ns_rt_tls_arena;
+    if (a && a->epoch == atomic_load_explicit(&ns_rt_epoch, memory_order_acquire)) return a;
+    return ns_rt_arena_init_slow();
+}
+
 void ns_rt_init(void) {
     if (ns_rt_mem) return;
     ns_rt_heap_lock();
     ns_rt_init_locked();
+    ns_rt_ensure_persist_locked();
     ns_rt_heap_unlock();
 }
 
 void ns_rt_reset(void) {
     ns_rt_heap_lock();
-    ns_rt_used = 16;
-    ns_rt_high = 16;
-    ns_rt_floor = 0;
-    ns_rt_run_n = 0;
-    ns_rt_owned_n = 0;
-    ns_rt_hold_n = 0;
-    ns_rt_hold = 0;
-    if (ns_rt_mem && ns_rt_cap) memset(ns_rt_mem, 0, ns_rt_cap);
+    atomic_fetch_add_explicit(&ns_rt_epoch, 1u, memory_order_release);
+    ns_rt_slab *s = ns_rt_all_slabs;
+    while (s) {
+        ns_rt_slab *next = s->all_next;
+        if (ns_rt_mem && s->high > s->base) {
+            memset(ns_rt_mem + s->base, 0, (size_t)(s->high - s->base));
+        }
+        uint32_t first = s->base >> NS_RT_GRANULE_SHIFT;
+        uint32_t last = (s->cap - 1u) >> NS_RT_GRANULE_SHIFT;
+        for (uint32_t g = first; g <= last; ++g) {
+            ns_rt_slab_map[g] = NULL;
+            atomic_store_explicit(&ns_rt_granule_kind[g], NS_RT_SLAB_PERSIST, memory_order_release);
+        }
+        free(s);
+        s = next;
+    }
+    ns_rt_all_slabs = NULL;
+    ns_rt_free_slabs = NULL;
+    ns_rt_persist_slab = NULL;
+    ns_rt_persist_next_size = NS_RT_PERSIST_MIN_SLAB;
+    ns_rt_va_used = 0;
+    ns_rt_tls_arena = NULL;
+#ifndef _WIN32
+    if (ns_rt_arena_key_ready) pthread_setspecific(ns_rt_arena_key, NULL);
+#endif
     if (ns_rt_globals) memset(ns_rt_globals, 0, ns_rt_global_capacity * sizeof(*ns_rt_globals));
     ns_rt_cb_n = 0;
     memset(ns_rt_cb_slot, 0, sizeof(ns_rt_cb_slot));
@@ -407,89 +608,82 @@ void ns_rt_set_strtab(const char **tab, const int32_t *lens, int n) {
         free(ns_rt_strcache);
         ns_rt_strcache = NULL;
     }
-    // Materialize every literal now, before any call scope exists. Interning
-    // one lazily instead would pin the heap wherever the first use happened to
-    // land and stop every scope below that point from reclaiming anything.
+    // Materialize every literal into the persistent heap.
     for (int i = 0; i < n; ++i) ns_rt_intern(i);
 }
 
-// Runs entirely below what is kept can never be released into again, and two
-// neighbouring dead runs, or two of the same live thread, are one run.
-static void ns_rt_run_compact(void) {
-    uint32_t keep = ns_rt_keep_locked();
-    int32_t first = 0;
-    while (first + 1 < ns_rt_run_n && ns_rt_runs[first + 1].base <= keep) first++;
-    int32_t n = 0;
-    for (int32_t i = first; i < ns_rt_run_n; ++i) {
-        ns_rt_run r = ns_rt_runs[i];
-        if (n > 0) {
-            ns_rt_run *prev = &ns_rt_runs[n - 1];
-            if ((prev->dead && r.dead) ||
-                (!prev->dead && !r.dead && ns_rt_thread_eq(prev->owner, r.owner))) {
-                continue;
-            }
-        }
-        ns_rt_runs[n++] = r;
+static int64_t ns_rt_alloc_slow(ns_rt_arena *a, uint32_t n) {
+    ns_rt_heap_lock();
+    ns_rt_slab *s = ns_rt_slab_acquire_scratch_locked(a, n);
+    s->prev = a->top;
+    a->top = s;
+    ns_rt_heap_unlock();
+    uint32_t addr = (s->used + 7u) & ~7u;
+    uint32_t next = addr + n;
+    s->used = next;
+    if (addr < s->high) {
+        uint32_t stop = next < s->high ? next : s->high;
+        memset(ns_rt_mem + addr, 0, (size_t)(stop - addr));
     }
-    ns_rt_run_n = n;
-}
-
-// Heap lock held. Record that `self` allocated at `addr`, the top of the heap.
-static void ns_rt_run_push(ns_rt_thread self, uint32_t addr) {
-    if (ns_rt_run_n > 0) {
-        ns_rt_run *top = &ns_rt_runs[ns_rt_run_n - 1];
-        if (!top->dead && ns_rt_thread_eq(top->owner, self)) return;
-    }
-    if (ns_rt_run_n == ns_rt_run_cap) ns_rt_run_compact();
-    if (ns_rt_run_n == ns_rt_run_cap) {
-        int32_t cap = ns_rt_run_cap ? ns_rt_run_cap * 2 : 64;
-        ns_rt_run *runs = (ns_rt_run *)realloc(ns_rt_runs, (size_t)cap * sizeof(*runs));
-        if (!runs) abort();
-        ns_rt_runs = runs;
-        ns_rt_run_cap = cap;
-    }
-    ns_rt_runs[ns_rt_run_n].owner = self;
-    ns_rt_runs[ns_rt_run_n].base = addr;
-    ns_rt_runs[ns_rt_run_n].dead = 0;
-    ns_rt_run_n++;
-}
-
-// Heap lock held. Whether every allocation in [target, used) belongs to `self`
-// or to a thread that has ended.
-static int ns_rt_run_releasable(ns_rt_thread self, uint32_t target) {
-    for (int32_t i = ns_rt_run_n - 1; i >= 0; --i) {
-        ns_rt_run *r = &ns_rt_runs[i];
-        if (!r->dead && !ns_rt_thread_eq(r->owner, self)) return 0;
-        if (r->base <= target) return 1;
-    }
-    return ns_rt_run_n > 0;
-}
-
-// Heap lock held. Forget the runs above `top`, the new top of the heap.
-static void ns_rt_run_trim(uint32_t top) {
-    while (ns_rt_run_n > 0 && ns_rt_runs[ns_rt_run_n - 1].base >= top) ns_rt_run_n--;
+    if (next > s->high) s->high = next;
+    return (int64_t)addr;
 }
 
 int64_t ns_rt_alloc(int64_t size) {
     if (size < 0) size = 0;
-    if ((uint64_t)size > (uint64_t)UINT32_MAX) {
+    if ((uint64_t)size > (uint64_t)NS_RT_VA_LIMIT) {
+        fprintf(stderr, "ns_rt: heap overflow\n");
+        abort();
+    }
+    uint32_t n = (uint32_t)size;
+    ns_rt_arena *a = ns_rt_arena_current();
+    ns_rt_slab *s = a->top;
+    uint32_t addr = (s->used + 7u) & ~7u;
+    if ((uint64_t)addr + (uint64_t)n + 16u <= (uint64_t)s->cap) {
+        uint32_t next = addr + n;
+        s->used = next;
+        if (addr < s->high) {
+            uint32_t stop = next < s->high ? next : s->high;
+            memset(ns_rt_mem + addr, 0, (size_t)(stop - addr));
+        }
+        if (next > s->high) s->high = next;
+        return (int64_t)addr;
+    }
+    return ns_rt_alloc_slow(a, n);
+}
+
+int64_t ns_rt_alloc_persist(int64_t size) {
+    if (size < 0) size = 0;
+    if ((uint64_t)size > (uint64_t)NS_RT_VA_LIMIT) {
         fprintf(stderr, "ns_rt: heap overflow\n");
         abort();
     }
     uint32_t n = (uint32_t)size;
     ns_rt_heap_lock();
-    ns_rt_init_locked();
-    uint32_t addr = (ns_rt_used + 7u) & ~7u;
-    ns_rt_grow((uint64_t)addr + n + 16);
-    ns_rt_used = addr + n;
-    if (addr < ns_rt_high) {
-        uint32_t stop = ns_rt_used < ns_rt_high ? ns_rt_used : ns_rt_high;
-        memset(ns_rt_mem + addr, 0, (size_t)(stop - addr));
+    ns_rt_ensure_persist_locked();
+    ns_rt_slab *s = ns_rt_persist_slab;
+    uint32_t addr = (s->used + 7u) & ~7u;
+    if ((uint64_t)addr + (uint64_t)n + 16u > (uint64_t)s->cap) {
+        uint64_t want = (uint64_t)n + 32u;
+        uint64_t slab_size = want > ns_rt_persist_next_size ? want : ns_rt_persist_next_size;
+        if (ns_rt_persist_next_size < NS_RT_PERSIST_MAX_SLAB && want <= NS_RT_PERSIST_MAX_SLAB) {
+            uint64_t next = (uint64_t)ns_rt_persist_next_size * 4u;
+            ns_rt_persist_next_size = next > NS_RT_PERSIST_MAX_SLAB ? NS_RT_PERSIST_MAX_SLAB : (uint32_t)next;
+        }
+        ns_rt_slab *ns = ns_rt_slab_carve_locked(slab_size, NS_RT_SLAB_PERSIST);
+        addr = (ns->used + 7u) & ~7u;
+        ns->used = addr + n;
+        if (ns->used > ns->high) ns->high = ns->used;
+        // Keep whichever slab has more room left as the active persistent slab.
+        uint32_t old_rem = s->cap > s->used ? s->cap - s->used : 0u;
+        uint32_t new_rem = ns->cap > ns->used ? ns->cap - ns->used : 0u;
+        if (new_rem >= old_rem) ns_rt_persist_slab = ns;
+        ns_rt_heap_unlock();
+        return (int64_t)addr;
     }
-    if (ns_rt_used > ns_rt_high) ns_rt_high = ns_rt_used;
-    ns_rt_run_push(ns_rt_self(), addr);
+    s->used = addr + n;
+    if (s->used > s->high) s->high = s->used;
     ns_rt_heap_unlock();
-    if (ns_rt_deferred_mark && ns_rt_scope_depth < ns_rt_deferred_depth) ns_rt_deferred_mark = 0;
     return (int64_t)addr;
 }
 
@@ -512,92 +706,91 @@ int64_t ns_rt_clone(int64_t src, int64_t size) {
 }
 
 
-int64_t ns_rt_scope_enter(void) {
-    ns_rt_heap_lock();
-    ns_rt_init_locked();
-    uint32_t mark = (ns_rt_used + 7u) & ~7u;
-    ns_rt_heap_unlock();
-    if (ns_rt_scope_depth < NS_RT_SCOPE_DEPTH_MAX) ns_rt_scope_marks[ns_rt_scope_depth] = mark;
-    ns_rt_scope_depth++;
-    return (int64_t)mark;
+int64_t ns_rt_clone_persist(int64_t src, int64_t size) {
+    int64_t dst = ns_rt_alloc_persist(size);
+    if (size > 0) memcpy(ns_rt_ptr(dst), ns_rt_ptr(src), (size_t)size);
+    return dst;
 }
 
-static void ns_rt_str_parts(int64_t str, int32_t *bytes, int32_t *len);
+static void ns_rt_str_parts(int64_t str, uint32_t *bytes, int32_t *len);
 
-// An address that is reachable after the call that made it - stored into a
-// global, into a container, or handed to a native library that may keep it -
-// has to survive every scope release, and a bump heap can only give back a
-// contiguous top. `ns_rt_floor` is the highest address any such value reaches,
-// and no scope drops below it. Pinning something the caller already owned costs
-// nothing, because that address is below the marks that matter.
-static void ns_rt_raise_floor(uint32_t to) {
-    if (to > ns_rt_used) to = ns_rt_used;
-    if (to > ns_rt_floor) ns_rt_floor = to;
+int64_t ns_rt_scope_enter(void) {
+    ns_rt_arena *a = ns_rt_arena_current();
+    ns_rt_slab *s = a->top;
+    uint32_t mark_off = (s->used + 7u) & ~7u;
+    if (mark_off > s->cap) mark_off = s->cap;
+    ns_rt_pos mark = { .order = s->order, .offset = mark_off };
+    if (a->scope_depth < NS_RT_SCOPE_DEPTH_MAX) a->scopes[a->scope_depth] = mark;
+    a->scope_depth++;
+    return (int64_t)ns_rt_pos_pack(mark);
+}
+
+// Raise a scratch slab's floor to keep [addr, addr + size) alive when it is
+// rewound. O(1) lock-free no-op for persistent addresses.
+static void ns_rt_pin_slab_range(uint32_t addr, uint64_t size) {
+    if (addr == 0 || ns_rt_is_persist((int64_t)addr)) return;
+    ns_rt_heap_lock();
+    ns_rt_slab *s = ns_rt_slab_of(addr);
+    if (s && s->kind == NS_RT_SLAB_SCRATCH) {
+        uint64_t end = (uint64_t)addr + size;
+        if (end > s->used) end = s->used;
+        if ((uint32_t)end > s->floor) s->floor = (uint32_t)end;
+    }
+    ns_rt_heap_unlock();
 }
 
 // A self-contained block: a flat struct, whose bytes hold no further address.
 void ns_rt_pin(int64_t addr, int64_t size) {
-    if (addr <= 0 || size < 0 || (uint64_t)addr > UINT32_MAX) return;
-    uint32_t floor = atomic_load_explicit(&ns_rt_floor, memory_order_acquire);
-    if ((uint64_t)addr + (uint64_t)size <= floor) return;
-    ns_rt_heap_lock();
-    if ((uint64_t)addr < (uint64_t)ns_rt_used) ns_rt_raise_floor((uint32_t)(addr + size));
-    ns_rt_heap_unlock();
+    if (addr <= 0 || size < 0 || (uint64_t)addr >= (uint64_t)ns_rt_cap) return;
+    ns_rt_pin_slab_range((uint32_t)addr, (uint64_t)size);
 }
 
 // A string keeps its bytes in a second block, which a substring may share with
 // the string it was cut from, so both extents are pinned.
 void ns_rt_pin_str(int64_t str) {
-    if (str <= 0 || (uint64_t)str > UINT32_MAX) return;
-    // Published descriptors/bytes are immutable and cannot be reclaimed by a
-    // scope. Re-pinning them needs no mutex, which lets parallel FFI readers
-    // consume the same source strings without serializing on the heap lock.
-    uint32_t floor = atomic_load_explicit(&ns_rt_floor, memory_order_acquire);
-    if ((uint64_t)str + 8 <= floor) {
-        int32_t bytes = 0, len = 0;
-        ns_rt_str_parts(str, &bytes, &len);
-        if (bytes <= 0 || len <= 0 || (uint64_t)(uint32_t)bytes + (uint32_t)len <= floor) return;
-    }
-    ns_rt_heap_lock();
-    // Reading the descriptor goes through ns_rt_ptr, which takes this lock to
-    // initialize the heap; only an initialized heap can hold this address.
-    if (ns_rt_mem && (uint64_t)str < (uint64_t)ns_rt_used) {
-        int32_t bytes = 0, len = 0;
-        ns_rt_str_parts(str, &bytes, &len);
-        ns_rt_raise_floor((uint32_t)(str + 8));
-        if (bytes > 0 && len > 0) ns_rt_raise_floor((uint32_t)(bytes + len));
-    }
-    ns_rt_heap_unlock();
+    if (str <= 0 || (uint64_t)str >= (uint64_t)ns_rt_cap) return;
+    if (ns_rt_is_persist(str)) return;
+    uint32_t bytes = 0;
+    int32_t len = 0;
+    ns_rt_str_parts(str, &bytes, &len);
+    ns_rt_pin_slab_range((uint32_t)str, 8u);
+    if (bytes > 0 && len > 0) ns_rt_pin_slab_range(bytes, (uint64_t)(uint32_t)len);
 }
 
 // An array of values: its header plus the payload the header points at.
 void ns_rt_pin_array(int64_t arr, int64_t stride) {
-    if (arr <= 0) return;
+    if (arr <= 0 || (uint64_t)arr >= (uint64_t)ns_rt_cap) return;
+    if (ns_rt_is_persist(arr)) return;
+    uint32_t data = (uint32_t)ns_rt_load(arr, 0, -4);
+    int32_t count = (int32_t)ns_rt_load(arr, 4, 4);
+    if (stride < 0) stride = 0;
+    ns_rt_pin_slab_range((uint32_t)arr, 16u);
+    if (data > 0 && count > 0 && stride > 0) {
+        ns_rt_pin_slab_range(data, (uint64_t)(uint32_t)count * (uint64_t)stride);
+    }
+}
+
+// A value whose reachable set the compiler cannot describe - a dictionary, a
+// closure, an array of handles, a struct with a string in it. Pin only the
+// running thread's active scratch slabs, never other threads' arenas.
+void ns_rt_pin_all(void) {
+    ns_rt_arena *a = ns_rt_tls_arena;
+    if (!a || a->epoch != atomic_load_explicit(&ns_rt_epoch, memory_order_acquire)) return;
     ns_rt_heap_lock();
-    if (ns_rt_mem && (uint64_t)arr < (uint64_t)ns_rt_used) {
-        int32_t data = (int32_t)ns_rt_load(arr, 0, 4);
-        int32_t count = (int32_t)ns_rt_load(arr, 4, 4);
-        if (stride < 0) stride = 0;
-        ns_rt_raise_floor((uint32_t)(arr + 16));
-        if (data > 0 && count > 0) ns_rt_raise_floor((uint32_t)(data + count * (int32_t)stride));
+    for (ns_rt_slab *s = a->top; s; s = s->prev) {
+        if (s->used > s->floor) s->floor = s->used;
     }
     ns_rt_heap_unlock();
 }
 
-// A value whose reachable set the compiler cannot describe - a dictionary, a
-// closure, an array of handles, a struct with a string in it. Everything
-// allocated so far stays.
-void ns_rt_pin_all(void) {
-    ns_rt_heap_lock();
-    ns_rt_raise_floor(ns_rt_used);
-    ns_rt_heap_unlock();
-}
-
-// A complex ns ref can reach arbitrary heap objects, but an opaque native
-// pointer (ui_renderer, os_lock, etc.) is outside the offset-addressed heap.
-// Passing those handles to FFI must not pin the entire ns heap on every call.
+// A complex ns ref can reach arbitrary heap objects (including a persistent
+// shallow clone whose inner handle fields still reside in scratch), so pin the
+// running thread's active scratch slabs for any ns heap address. Opaque native
+// pointers (ui_renderer, os_lock, etc.) lie outside ns_rt_cap and are skipped.
 void ns_rt_pin_ref(int64_t addr) {
-    if (addr > 0 && (uint64_t)addr <= UINT32_MAX) ns_rt_pin_all();
+    if (addr > 0 && (uint64_t)addr < (uint64_t)ns_rt_cap) {
+        ns_rt_pin_all();
+    }
 }
 
 static void ns_rt_pin_kind(int64_t value, int64_t kind, int64_t size) {
@@ -610,178 +803,266 @@ static void ns_rt_pin_kind(int64_t value, int64_t kind, int64_t size) {
     }
 }
 
-// Heap lock held. The end of everything a value of this pin kind reaches, or 0
-// when it reaches nothing in the heap.
-static uint32_t ns_rt_pin_top(int64_t value, int64_t kind, int64_t size) {
-    if (kind == 3) return ns_rt_used;
-    if (value <= 0 || (uint64_t)value >= (uint64_t)ns_rt_used) return 0;
+// Position of the end of `value` inside `a`'s scratch slabs, or {0,0} if
+// nothing in `value` lies in `a` (persistent or another thread's arena).
+static int ns_rt_arena_pin_top(ns_rt_arena *a, int64_t value, int64_t kind, int64_t size, ns_rt_pos *out) {
+    if (kind == 3) {
+        if (!a->top) return 0;
+        *out = (ns_rt_pos){ .order = a->top->order, .offset = a->top->used };
+        return 1;
+    }
+    if (value <= 0 || (uint64_t)value >= (uint64_t)ns_rt_cap) return 0;
+    if (ns_rt_is_persist(value)) return 0;
+    ns_rt_slab *vs = ns_rt_slab_of((uint32_t)value);
+    if (!vs || vs->kind != NS_RT_SLAB_SCRATCH || vs->owner != a) return 0;
     uint32_t addr = (uint32_t)value;
     uint64_t top = addr;
+    ns_rt_pos best = { .order = vs->order, .offset = addr };
     switch (kind) {
     case 0:
         top = (uint64_t)addr + (uint64_t)(size > 0 ? size : 0);
+        if (top > vs->used) top = vs->used;
+        best.offset = (uint32_t)top;
         break;
     case 1: {
-        int32_t bytes = 0, len = 0;
+        uint32_t bytes = 0;
+        int32_t len = 0;
         ns_rt_str_parts(value, &bytes, &len);
-        top = (uint64_t)addr + 8;
-        if (bytes > 0 && len > 0 && (uint64_t)(uint32_t)bytes + (uint32_t)len > top) {
-            top = (uint64_t)(uint32_t)bytes + (uint32_t)len;
+        top = (uint64_t)addr + 8u;
+        if (top > vs->used) top = vs->used;
+        best.offset = (uint32_t)top;
+        if (bytes > 0 && len > 0 && !ns_rt_is_persist((int64_t)bytes)) {
+            ns_rt_slab *bs = ns_rt_slab_of(bytes);
+            if (bs && bs->kind == NS_RT_SLAB_SCRATCH && bs->owner == a) {
+                uint64_t bend = (uint64_t)bytes + (uint64_t)(uint32_t)len;
+                if (bend > bs->used) bend = bs->used;
+                ns_rt_pos bpos = { .order = bs->order, .offset = (uint32_t)bend };
+                if (ns_rt_pos_gt(bpos, best)) best = bpos;
+            }
         }
     } break;
     case 2: {
-        int32_t data = (int32_t)ns_rt_load(value, 0, 4);
+        uint32_t data = (uint32_t)ns_rt_load(value, 0, -4);
         int32_t count = (int32_t)ns_rt_load(value, 4, 4);
-        top = (uint64_t)addr + 16;
-        if (data > 0 && count > 0 && size > 0) {
-            uint64_t end = (uint64_t)(uint32_t)data + (uint64_t)count * (uint64_t)size;
-            if (end > top) top = end;
+        top = (uint64_t)addr + 16u;
+        if (top > vs->used) top = vs->used;
+        best.offset = (uint32_t)top;
+        if (data > 0 && count > 0 && size > 0 && !ns_rt_is_persist((int64_t)data)) {
+            ns_rt_slab *ds = ns_rt_slab_of(data);
+            if (ds && ds->kind == NS_RT_SLAB_SCRATCH && ds->owner == a) {
+                uint64_t dend = (uint64_t)data + (uint64_t)(uint32_t)count * (uint64_t)size;
+                if (dend > ds->used) dend = ds->used;
+                ns_rt_pos dpos = { .order = ds->order, .offset = (uint32_t)dend };
+                if (ns_rt_pos_gt(dpos, best)) best = dpos;
+            }
         }
     } break;
     default:
-        top = ns_rt_used;
+        if (!a->top) return 0;
+        best = (ns_rt_pos){ .order = a->top->order, .offset = a->top->used };
         break;
     }
-    return top > ns_rt_used ? ns_rt_used : (uint32_t)top;
+    *out = best;
+    return 1;
+}
+
+// Promote an immutable string to the persistent heap if it lives in scratch.
+int64_t ns_rt_promote_str(int64_t str) {
+    if (str <= 0 || (uint64_t)str >= (uint64_t)ns_rt_cap) return str;
+    if (ns_rt_is_persist(str)) return str;
+    uint32_t bytes = 0;
+    int32_t len = 0;
+    ns_rt_str_parts(str, &bytes, &len);
+    const char *src = len > 0 ? (const char *)ns_rt_ptr((int64_t)bytes) : "";
+    return ns_rt_from_bytes_persist(src, len);
+}
+
+// Promote a flat block to the persistent heap if it lives in scratch.
+int64_t ns_rt_promote_block(int64_t addr, int64_t size) {
+    if (addr <= 0 || size <= 0 || (uint64_t)addr >= (uint64_t)ns_rt_cap) return addr;
+    if (ns_rt_is_persist(addr)) return addr;
+    int64_t dst = ns_rt_alloc_persist(size);
+    memcpy(ns_rt_ptr(dst), ns_rt_ptr(addr), (size_t)size);
+    return dst;
+}
+
+// Promote `str` being stored into `container`:
+//   - Already persistent: O(1) no-op.
+//   - `container` in current thread's innermost scratch scope: O(1) no-op.
+//   - `container` in outer scratch scope of same thread: thread-local owned pin.
+//   - `container` persistent or owned by another thread: copy `str` to Tier 2.
+int64_t ns_rt_promote_str_in(int64_t container, int64_t str) {
+    if (str <= 0 || (uint64_t)str >= (uint64_t)ns_rt_cap) return str;
+    if (ns_rt_is_persist(str)) return str;
+    if (container > 0 && (uint64_t)container < (uint64_t)ns_rt_cap && !ns_rt_is_persist(container)) {
+        ns_rt_arena *a = ns_rt_tls_arena;
+        ns_rt_slab *cs = ns_rt_slab_of((uint32_t)container);
+        if (a && a->epoch == atomic_load_explicit(&ns_rt_epoch, memory_order_acquire) &&
+            cs && cs->kind == NS_RT_SLAB_SCRATCH && cs->owner == a) {
+            ns_rt_pos cpos = { .order = cs->order, .offset = (uint32_t)container };
+            if (!a->scope_poisoned && a->scope_depth > 0 && a->scope_depth <= NS_RT_SCOPE_DEPTH_MAX) {
+                ns_rt_pos mark = a->scopes[a->scope_depth - 1];
+                ns_rt_pos eff = ns_rt_arena_effective_target(a, mark);
+                if (!ns_rt_pos_lt(cpos, mark) && !ns_rt_pos_lt(cpos, eff)) return str;
+            }
+            ns_rt_pos top = {0, 0};
+            if (ns_rt_arena_pin_top(a, str, 1, 0, &top)) {
+                ns_rt_arena_owned_add(a, cpos, top);
+            }
+            return str;
+        }
+    }
+    return ns_rt_promote_str(str);
 }
 
 // Pin `value`, which is being stored into `container`, for as long as the
-// container lives rather than for good.
-//
-// A container the running call allocated, that nothing has kept yet, needs no
-// pin at all: it is released together with what it holds, and when it escapes
-// it is pinned whole, which keeps everything allocated before it. It counts as
-// the call's own when it lies at or above this thread's innermost scope mark
-// and above everything kept for this call. A container another thread
-// allocated there is only reachable through something that thread published,
-// which kept it; one a running task captured lies below that task's hold.
-//
-// Any other container still in some scope's region gets an owned pin. Only a
-// container kept for good - a global's, or one handed to a native library -
-// raises the floor.
-//
-// Pinning everything for good kept, for the life of the process, every
-// temporary allocated before the stored value: filling a fresh struct or
-// dictionary, or a caller's array from a worker, leaked the whole region.
+// container lives. Skips completely if the container belongs to the running
+// thread's innermost scope; uses thread-local owned pins for outer scopes of
+// the same thread; otherwise falls back to slab-local pinning.
 void ns_rt_pin_in(int64_t container, int64_t value, int64_t kind, int64_t size) {
-    if (container <= 0 || (uint64_t)container > UINT32_MAX) {
+    if (kind != 3 && (value <= 0 || (uint64_t)value >= (uint64_t)ns_rt_cap || ns_rt_is_persist(value))) {
+        return;
+    }
+    if (container <= 0 || (uint64_t)container >= (uint64_t)ns_rt_cap || ns_rt_is_persist(container)) {
         ns_rt_pin_kind(value, kind, size);
         return;
     }
-    ns_rt_heap_lock();
-    if (!ns_rt_mem || (uint64_t)container >= (uint64_t)ns_rt_used) {
-        ns_rt_heap_unlock();
-        ns_rt_pin_kind(value, kind, size);
-        return;
-    }
-    uint32_t owner = (uint32_t)container;
-    uint32_t keep = ns_rt_keep_locked();
-    if (!ns_rt_scope_poisoned && ns_rt_scope_depth > 0 && ns_rt_scope_depth <= NS_RT_SCOPE_DEPTH_MAX) {
-        uint32_t mark = ns_rt_scope_marks[ns_rt_scope_depth - 1];
-        uint32_t release = ns_rt_owned_target(mark > keep ? mark : keep);
-        if (owner >= mark && owner >= release) {
-            ns_rt_heap_unlock();
-            return;
+    ns_rt_arena *a = ns_rt_tls_arena;
+    ns_rt_slab *cs = ns_rt_slab_of((uint32_t)container);
+    if (a && a->epoch == atomic_load_explicit(&ns_rt_epoch, memory_order_acquire) &&
+        cs && cs->kind == NS_RT_SLAB_SCRATCH && cs->owner == a) {
+        ns_rt_pos owner = { .order = cs->order, .offset = (uint32_t)container };
+        if (!a->scope_poisoned && a->scope_depth > 0 && a->scope_depth <= NS_RT_SCOPE_DEPTH_MAX) {
+            ns_rt_pos mark = a->scopes[a->scope_depth - 1];
+            ns_rt_pos eff = ns_rt_arena_effective_target(a, mark);
+            if (!ns_rt_pos_lt(owner, mark) && !ns_rt_pos_lt(owner, eff)) return;
         }
+        ns_rt_pos top = {0, 0};
+        if (ns_rt_arena_pin_top(a, value, kind, size, &top)) {
+            ns_rt_arena_owned_add(a, owner, top);
+        }
+        return;
     }
-    uint32_t top = ns_rt_pin_top(value, kind, size);
-    if (owner < ns_rt_floor) {
-        ns_rt_raise_floor(top);
-    } else if (top > ns_rt_floor) {
-        ns_rt_owned_add(owner, top);
+    ns_rt_pin_kind(value, kind, size);
+}
+
+// Recycle all slabs strictly above `keep_slab` in `a`.
+static void ns_rt_arena_rewind_slabs(ns_rt_arena *a, ns_rt_slab *keep_slab) {
+    if (a->top == keep_slab) return;
+    ns_rt_heap_lock();
+    while (a->top && a->top != keep_slab) {
+        ns_rt_slab *drop = a->top;
+        a->top = drop->prev;
+        ns_rt_slab_recycle_locked(drop);
     }
     ns_rt_heap_unlock();
 }
 
 int64_t ns_rt_scope_leave(int64_t mark, int64_t value, int64_t size) {
-    int32_t depth = ns_rt_scope_depth;
-    if (ns_rt_deferred_mark && depth < ns_rt_deferred_depth) ns_rt_deferred_mark = 0;
-    if (ns_rt_scope_depth > 0) {
-        ns_rt_scope_depth--;
-        if (ns_rt_scope_depth < NS_RT_SCOPE_DEPTH_MAX &&
-            (int64_t)ns_rt_scope_marks[ns_rt_scope_depth] != mark) {
-            ns_rt_scope_poisoned = 1;
+    ns_rt_arena *a = ns_rt_tls_arena;
+    if (!a || a->epoch != atomic_load_explicit(&ns_rt_epoch, memory_order_acquire)) return value;
+    ns_rt_pos m = ns_rt_pos_unpack((uint64_t)mark);
+    if (a->scope_depth > 0) {
+        a->scope_depth--;
+        if (a->scope_depth < NS_RT_SCOPE_DEPTH_MAX &&
+            (a->scopes[a->scope_depth].order != m.order || a->scopes[a->scope_depth].offset != m.offset)) {
+            a->scope_poisoned = 1;
         }
     } else {
-        ns_rt_scope_poisoned = 1;
+        a->scope_poisoned = 1;
     }
-    if (mark <= 0 || (uint64_t)mark > (uint64_t)UINT32_MAX) return value;
-    uint32_t target = (uint32_t)mark;
-    int64_t result = value;
-    ns_rt_heap_lock();
-    // Whatever was pinned inside the call stays, and the release starts above
-    // it: the rest of the region is this call's own dead temporaries.
-    // Values stored into containers that outlive the call stay too.
-    uint32_t keep = ns_rt_keep_locked();
-    if (target < keep) target = keep;
-    target = ns_rt_owned_target(target);
-    ns_rt_thread self = ns_rt_self();
-    if (target <= ns_rt_used && ns_rt_run_releasable(self, target)) {
-        if (value < (int64_t)target || value >= (int64_t)ns_rt_used) {
-            ns_rt_used = target;
-            ns_rt_run_trim(target);
-            ns_rt_owned_trim(target);
-            uint32_t older = ns_rt_deferred_mark;
-            if (older && depth == ns_rt_deferred_depth) {
-                if (older < keep) older = keep;
-                older = ns_rt_owned_target(older);
-                if (older >= ns_rt_used) {
-                    ns_rt_deferred_mark = 0;
-                } else if (ns_rt_run_releasable(self, older)) {
-                    ns_rt_used = older;
-                    ns_rt_run_trim(older);
-                    ns_rt_owned_trim(older);
-                    ns_rt_deferred_mark = 0;
+    if (m.offset == 0 && m.order == 0) return value;
+    ns_rt_pos target = ns_rt_arena_effective_target(a, m);
+
+    // Find the target slab, clamping upward if any slab above it has a floor.
+    ns_rt_slab *target_slab = a->top;
+    while (target_slab && target_slab->order > target.order) {
+        if (target_slab->floor > target_slab->base) {
+            target = (ns_rt_pos){ .order = target_slab->order, .offset = target_slab->floor };
+            break;
+        }
+        target_slab = target_slab->prev;
+    }
+    if (!target_slab) return value;
+    if (target_slab->order > target.order) {
+        target = (ns_rt_pos){ .order = target_slab->order, .offset = target_slab->floor };
+    }
+    if (target.offset < target_slab->floor) target.offset = target_slab->floor;
+    if (target.offset < target_slab->base) target.offset = target_slab->base;
+    if (target.offset > target_slab->used) target.offset = target_slab->used;
+
+    // Check whether `value` lies in the rewound region of `a`.
+    int in_rewound = 0;
+    ns_rt_slab *vs = NULL;
+    if (value > 0 && (uint64_t)value < (uint64_t)ns_rt_cap && !ns_rt_is_persist(value)) {
+        vs = ns_rt_slab_of((uint32_t)value);
+        if (vs && vs->kind == NS_RT_SLAB_SCRATCH && vs->owner == a) {
+            ns_rt_pos vpos = { .order = vs->order, .offset = (uint32_t)value };
+            if (!ns_rt_pos_lt(vpos, target)) in_rewound = 1;
+        }
+    }
+
+    if (!in_rewound) {
+        target_slab->used = target.offset;
+        ns_rt_arena_rewind_slabs(a, target_slab);
+        ns_rt_arena_owned_trim(a, target);
+        return value;
+    }
+
+    if (size > 0 && (uint64_t)(uint32_t)value + (uint64_t)size <= (uint64_t)vs->used) {
+        if ((uint64_t)target.offset + (uint64_t)size + 16u <= (uint64_t)target_slab->cap) {
+            memmove(ns_rt_mem + target.offset, ns_rt_mem + (uint32_t)value, (size_t)size);
+            uint32_t next = target.offset + (uint32_t)size;
+            target_slab->used = next;
+            if (next > target_slab->high) target_slab->high = next;
+            ns_rt_arena_rewind_slabs(a, target_slab);
+            ns_rt_arena_owned_trim(a, target);
+            return (int64_t)target.offset;
+        }
+        return value;
+    }
+
+    if (size < 0 && (uint64_t)(uint32_t)value + 8u <= (uint64_t)vs->used) {
+        uint32_t bytes = 0;
+        int32_t len = 0;
+        ns_rt_str_parts(value, &bytes, &len);
+        if (len < 0) len = 0;
+        ns_rt_slab *bs = NULL;
+        int bytes_rewound = 0;
+        int bytes_straddle = 0;
+        if (len > 0 && bytes > 0 && (uint64_t)bytes < (uint64_t)ns_rt_cap && !ns_rt_is_persist((int64_t)bytes)) {
+            bs = ns_rt_slab_of(bytes);
+            if (bs && bs->kind == NS_RT_SLAB_SCRATCH && bs->owner == a) {
+                ns_rt_pos bpos = { .order = bs->order, .offset = bytes };
+                if (!ns_rt_pos_lt(bpos, target)) {
+                    bytes_rewound = 1;
+                } else if (bs == target_slab && (uint64_t)bytes + (uint64_t)(uint32_t)len > (uint64_t)target.offset) {
+                    bytes_straddle = 1;
                 }
             }
-        } else if (size > 0 && value + size <= (int64_t)ns_rt_used) {
-            // A struct result built inside the scope moves down to the release
-            // point, so the caller reads the same bytes from live memory.
-            memmove(ns_rt_mem + target, ns_rt_mem + (uint32_t)value, (size_t)size);
-            ns_rt_used = target + (uint32_t)size;
-            result = (int64_t)target;
-            ns_rt_run_trim(target);
-            ns_rt_owned_trim(target);
-            ns_rt_run_push(self, target);
-        } else if (size < 0 && value + 8 <= (int64_t)ns_rt_used) {
-            // A string result (size -1) moves down the same way: its bytes
-            // follow the descriptor at the release point, unless they lie
-            // below it, in a string the caller already owned, and stay there.
-            int32_t bytes = 0, len = 0;
-            ns_rt_str_parts(value, &bytes, &len);
-            if (len < 0) len = 0;
-            uint32_t top = target + 8;
-            if (len > 0 && (uint32_t)bytes >= target && (int64_t)bytes + len <= (int64_t)ns_rt_used) {
-                memmove(ns_rt_mem + top, ns_rt_mem + (uint32_t)bytes, (size_t)len);
-                bytes = (int32_t)top;
+        }
+        if (bytes_straddle) return value;
+        uint64_t need = 8u + (bytes_rewound ? (uint64_t)(uint32_t)len : 0u);
+        if ((uint64_t)target.offset + need + 16u <= (uint64_t)target_slab->cap) {
+            uint32_t top = target.offset + 8u;
+            if (bytes_rewound) {
+                memmove(ns_rt_mem + top, ns_rt_mem + bytes, (size_t)len);
+                bytes = top;
                 top += (uint32_t)len;
-            } else if (len > 0 && (uint64_t)(uint32_t)bytes + (uint32_t)len > target) {
-                // Bytes straddling the release point: keep the region.
-                ns_rt_heap_unlock();
-                return result;
             }
-            ns_rt_store(target, 0, bytes, 4);
-            ns_rt_store(target, 4, len, 4);
-            ns_rt_used = top;
-            result = (int64_t)target;
-            ns_rt_run_trim(target);
-            ns_rt_owned_trim(target);
-            ns_rt_run_push(self, target);
+            ns_rt_store(target.offset, 0, (int64_t)bytes, 4);
+            ns_rt_store(target.offset, 4, len, 4);
+            target_slab->used = top;
+            if (top > target_slab->high) target_slab->high = top;
+            ns_rt_arena_rewind_slabs(a, target_slab);
+            ns_rt_arena_owned_trim(a, target);
+            return (int64_t)target.offset;
         }
-        // Any other heap result is one the scope cannot move: keeping the
-        // region costs memory but never hands back a recycled address.
-    } else if (target < ns_rt_used) {
-        if (value >= (int64_t)target && value < (int64_t)ns_rt_used) {
-            ns_rt_deferred_mark = 0;
-        } else if (!ns_rt_deferred_mark || depth <= ns_rt_deferred_depth) {
-            if (!ns_rt_deferred_mark || target < ns_rt_deferred_mark || depth < ns_rt_deferred_depth) {
-                ns_rt_deferred_mark = target;
-            }
-            ns_rt_deferred_depth = depth;
-        }
+        return value;
     }
-    ns_rt_heap_unlock();
-    return result;
+
+    // Any other heap result is one the scope cannot move: keep slabs live.
+    return value;
 }
 
 int64_t ns_rt_load(int64_t addr, int64_t off, int64_t size) {
@@ -797,6 +1078,11 @@ int64_t ns_rt_load(int64_t addr, int64_t off, int64_t size) {
     case -2: {
         uint16_t v;
         memcpy(&v, p, 2);
+        return (int64_t)v;
+    }
+    case -4: {
+        uint32_t v;
+        memcpy(&v, p, 4);
         return (int64_t)v;
     }
     case 8: {
@@ -839,50 +1125,67 @@ void ns_rt_copy(int64_t dst, int64_t doff, int64_t src, int64_t size) {
     memcpy(ns_rt_ptr(dst + doff), ns_rt_ptr(src), (size_t)size);
 }
 
-int64_t ns_rt_from_bytes(const char *s, int32_t len) {
+static int64_t ns_rt_from_bytes_impl(const char *s, int32_t len, int persist) {
     if (!s) {
         s = "";
         len = 0;
     }
     if (len < 0) len = (int32_t)strlen(s);
-    int64_t desc = ns_rt_alloc(8 + len);
-    int32_t bytes = (int32_t)(desc + 8);
-    ns_rt_store(desc, 0, bytes, 4);
+    int64_t desc = persist ? ns_rt_alloc_persist(8 + (int64_t)len) : ns_rt_alloc(8 + (int64_t)len);
+    uint32_t bytes = (uint32_t)(desc + 8);
+    ns_rt_store(desc, 0, (int64_t)bytes, 4);
     ns_rt_store(desc, 4, len, 4);
-    if (len > 0) memcpy(ns_rt_ptr(bytes), s, (size_t)len);
+    if (len > 0) memcpy(ns_rt_ptr((int64_t)bytes), s, (size_t)len);
     return desc;
 }
 
-static void ns_rt_str_parts(int64_t str, int32_t *bytes, int32_t *len) {
+int64_t ns_rt_from_bytes(const char *s, int32_t len) {
+    return ns_rt_from_bytes_impl(s, len, 0);
+}
+
+int64_t ns_rt_from_bytes_persist(const char *s, int32_t len) {
+    return ns_rt_from_bytes_impl(s, len, 1);
+}
+
+static void ns_rt_str_parts(int64_t str, uint32_t *bytes, int32_t *len) {
     if (str <= 0) {
         *bytes = 0;
         *len = 0;
         return;
     }
-    *bytes = (int32_t)ns_rt_load(str, 0, 4);
+    *bytes = (uint32_t)ns_rt_load(str, 0, -4);
     *len = (int32_t)ns_rt_load(str, 4, 4);
 }
 
 static char *ns_rt_cstr(int64_t str) {
-    int32_t bytes = 0, len = 0;
+    uint32_t bytes = 0;
+    int32_t len = 0;
     ns_rt_str_parts(str, &bytes, &len);
     char *out = (char *)malloc((size_t)len + 1);
     if (!out) abort();
-    if (len > 0) memcpy(out, ns_rt_ptr(bytes), (size_t)len);
+    if (len > 0) memcpy(out, ns_rt_ptr((int64_t)bytes), (size_t)len);
     out[len] = 0;
     return out;
 }
 
-int64_t ns_rt_array_new(int64_t count, int64_t stride) {
+static int64_t ns_rt_array_new_impl(int64_t count, int64_t stride, int persist) {
     if (count < 0) count = 0;
     if (stride < 0) stride = 0;
     int64_t payload = count * stride;
-    int64_t arr = ns_rt_alloc(16 + payload);
-    int32_t data = (int32_t)(arr + 16);
-    ns_rt_store(arr, 0, data, 4);
+    int64_t arr = persist ? ns_rt_alloc_persist(16 + payload) : ns_rt_alloc(16 + payload);
+    uint32_t data = (uint32_t)(arr + 16);
+    ns_rt_store(arr, 0, (int64_t)data, 4);
     ns_rt_store(arr, 4, count, 4);
     ns_rt_store(arr, 8, count, 4);
     return arr;
+}
+
+int64_t ns_rt_array_new(int64_t count, int64_t stride) {
+    return ns_rt_array_new_impl(count, stride, 0);
+}
+
+int64_t ns_rt_array_new_persist(int64_t count, int64_t stride) {
+    return ns_rt_array_new_impl(count, stride, 1);
 }
 
 static int32_t ns_rt_array_len(int64_t arr) {
@@ -895,9 +1198,9 @@ void ns_rt_array_store(int64_t arr, int64_t idx, int64_t val, int64_t stride) {
         fprintf(stderr, "ns_rt: array store oob %lld / %d\n", (long long)idx, len);
         abort();
     }
-    int32_t data = (int32_t)ns_rt_load(arr, 0, 4);
+    uint32_t data = (uint32_t)ns_rt_load(arr, 0, -4);
     if (stride <= 8) {
-        ns_rt_store(data, idx * stride, val, stride);
+        ns_rt_store((int64_t)data, idx * stride, val, stride);
     } else {
         int64_t dst = (int64_t)data + idx * stride;
         memcpy(ns_rt_ptr(dst), ns_rt_ptr(val), (size_t)stride);
@@ -912,7 +1215,7 @@ int64_t ns_rt_array_slot(int64_t arr, int64_t idx, int64_t stride) {
     }
     if (stride < 0) stride = -stride;
     if (stride <= 0) stride = 1;
-    int32_t data = (int32_t)ns_rt_load(arr, 0, 4);
+    uint32_t data = (uint32_t)ns_rt_load(arr, 0, -4);
     return (int64_t)data + idx * stride;
 }
 
@@ -922,7 +1225,7 @@ int64_t ns_rt_array_index(int64_t arr, int64_t idx, int64_t stride) {
         fprintf(stderr, "ns_rt: array index oob %lld / %d\n", (long long)idx, len);
         abort();
     }
-    int32_t data = (int32_t)ns_rt_load(arr, 0, 4);
+    uint32_t data = (uint32_t)ns_rt_load(arr, 0, -4);
     int64_t step = stride;
     int64_t load_size = stride;
     if (stride == -1) {
@@ -931,6 +1234,9 @@ int64_t ns_rt_array_index(int64_t arr, int64_t idx, int64_t stride) {
     } else if (stride == -2) {
         step = 2;
         load_size = -2;
+    } else if (stride == -4) {
+        step = 4;
+        load_size = -4;
     } else if (stride <= 0) {
         step = 1;
         load_size = 1;
@@ -982,13 +1288,8 @@ int64_t ns_rt_intern(int64_t id) {
     if (ns_rt_strcache[id] != 0) return ns_rt_strcache[id];
     int32_t len = ns_rt_strlens ? ns_rt_strlens[id] : (int32_t)strlen(ns_rt_strtab[id] ? ns_rt_strtab[id] : "");
     const char *s = ns_rt_strtab[id] ? ns_rt_strtab[id] : "";
-    int64_t desc = ns_rt_from_bytes(s, len);
+    int64_t desc = ns_rt_from_bytes_persist(s, len);
     ns_rt_strcache[id] = desc;
-    // The cache keeps this address for the life of the program, so no call
-    // scope may reclaim it, whichever frame first asked for the literal.
-    ns_rt_heap_lock();
-    if (ns_rt_used > ns_rt_floor) ns_rt_floor = ns_rt_used;
-    ns_rt_heap_unlock();
     return desc;
 }
 
@@ -997,9 +1298,10 @@ int64_t ns_rt_print(int64_t str) {
         fputc('\n', stdout);
         return 0;
     }
-    int32_t bytes = 0, len = 0;
+    uint32_t bytes = 0;
+    int32_t len = 0;
     ns_rt_str_parts(str, &bytes, &len);
-    if (len > 0) fwrite(ns_rt_ptr(bytes), 1, (size_t)len, stdout);
+    if (len > 0) fwrite(ns_rt_ptr((int64_t)bytes), 1, (size_t)len, stdout);
     return 0;
 }
 
@@ -1015,25 +1317,27 @@ void ns_rt_assert_fail(int64_t loc) {
 }
 
 int64_t ns_rt_strcat(int64_t a, int64_t b) {
-    int32_t ab = 0, al = 0, bb = 0, bl = 0;
+    uint32_t ab = 0, bb = 0;
+    int32_t al = 0, bl = 0;
     ns_rt_str_parts(a, &ab, &al);
     ns_rt_str_parts(b, &bb, &bl);
     int64_t desc = ns_rt_alloc(8 + (int64_t)al + (int64_t)bl);
-    int32_t bytes = (int32_t)(desc + 8);
-    ns_rt_store(desc, 0, bytes, 4);
+    uint32_t bytes = (uint32_t)(desc + 8);
+    ns_rt_store(desc, 0, (int64_t)bytes, 4);
     ns_rt_store(desc, 4, (int64_t)al + (int64_t)bl, 4);
-    if (al > 0) memcpy(ns_rt_ptr(bytes), ns_rt_ptr(ab), (size_t)al);
-    if (bl > 0) memcpy(ns_rt_ptr(bytes + al), ns_rt_ptr(bb), (size_t)bl);
+    if (al > 0) memcpy(ns_rt_ptr((int64_t)bytes), ns_rt_ptr((int64_t)ab), (size_t)al);
+    if (bl > 0) memcpy(ns_rt_ptr((int64_t)bytes + (int64_t)al), ns_rt_ptr((int64_t)bb), (size_t)bl);
     return desc;
 }
 
 int64_t ns_rt_strcmp(int64_t a, int64_t b) {
-    int32_t ab = 0, al = 0, bb = 0, bl = 0;
+    uint32_t ab = 0, bb = 0;
+    int32_t al = 0, bl = 0;
     ns_rt_str_parts(a, &ab, &al);
     ns_rt_str_parts(b, &bb, &bl);
     int32_t n = al < bl ? al : bl;
     int c = 0;
-    if (n > 0) c = memcmp(ns_rt_ptr(ab), ns_rt_ptr(bb), (size_t)n);
+    if (n > 0) c = memcmp(ns_rt_ptr((int64_t)ab), ns_rt_ptr((int64_t)bb), (size_t)n);
     if (c == 0) c = al - bl;
     if (c < 0) return -1;
     if (c > 0) return 1;
@@ -1041,20 +1345,22 @@ int64_t ns_rt_strcmp(int64_t a, int64_t b) {
 }
 
 int64_t ns_rt_substr(int64_t str, int64_t start, int64_t len) {
-    int32_t bytes = 0, slen = 0;
+    uint32_t bytes = 0;
+    int32_t slen = 0;
     ns_rt_str_parts(str, &bytes, &slen);
     if (start < 0) start = 0;
     if (start > slen) start = slen;
     if (len < 0) len = 0;
     if (start + len > slen) len = slen - start;
     if (len == 0) return ns_rt_from_bytes("", 0);
-    return ns_rt_from_bytes((const char *)ns_rt_ptr(bytes + (int32_t)start), (int32_t)len);
+    return ns_rt_from_bytes((const char *)ns_rt_ptr((int64_t)bytes + start), (int32_t)len);
 }
 
 int64_t ns_rt_unescape(int64_t str) {
-    int32_t bytes = 0, len = 0;
+    uint32_t bytes = 0;
+    int32_t len = 0;
     ns_rt_str_parts(str, &bytes, &len);
-    const uint8_t *s = len > 0 ? ns_rt_ptr(bytes) : (const uint8_t *)"";
+    const uint8_t *s = len > 0 ? ns_rt_ptr((int64_t)bytes) : (const uint8_t *)"";
     uint8_t *tmp = (uint8_t *)malloc((size_t)len * 4 + 1);
     if (!tmp) abort();
     int32_t o = 0;
@@ -1112,9 +1418,10 @@ int64_t ns_rt_unescape(int64_t str) {
 }
 
 int64_t ns_rt_utf8_len(int64_t str) {
-    int32_t bytes = 0, len = 0;
+    uint32_t bytes = 0;
+    int32_t len = 0;
     ns_rt_str_parts(str, &bytes, &len);
-    const uint8_t *s = len > 0 ? ns_rt_ptr(bytes) : (const uint8_t *)"";
+    const uint8_t *s = len > 0 ? ns_rt_ptr((int64_t)bytes) : (const uint8_t *)"";
     int64_t n = 0;
     for (int32_t i = 0; i < len; ) {
         uint8_t c = s[i];
@@ -1265,9 +1572,10 @@ static uint64_t ns_rt_hash_int(uint64_t n) {
 static uint64_t ns_rt_map_hash(int64_t map, int64_t key) {
     int32_t flags = (int32_t)ns_rt_load(map, 12, 4);
     if (flags & NS_RT_MAP_STRKEY) {
-        int32_t bytes = 0, len = 0;
+        uint32_t bytes = 0;
+        int32_t len = 0;
         ns_rt_str_parts(key, &bytes, &len);
-        return ns_rt_hash_bytes(len > 0 ? ns_rt_ptr(bytes) : (const uint8_t *)"", len);
+        return ns_rt_hash_bytes(len > 0 ? ns_rt_ptr((int64_t)bytes) : (const uint8_t *)"", len);
     }
     return ns_rt_hash_int((uint64_t)key);
 }
@@ -1275,26 +1583,36 @@ static uint64_t ns_rt_map_hash(int64_t map, int64_t key) {
 static int ns_rt_map_keyeq(int64_t map, int64_t a, int64_t b) {
     int32_t flags = (int32_t)ns_rt_load(map, 12, 4);
     if (!(flags & NS_RT_MAP_STRKEY)) return a == b;
-    int32_t ab = 0, al = 0, bb = 0, bl = 0;
+    uint32_t ab = 0, bb = 0;
+    int32_t al = 0, bl = 0;
     ns_rt_str_parts(a, &ab, &al);
     ns_rt_str_parts(b, &bb, &bl);
     if (al != bl) return 0;
     if (al <= 0) return 1;
-    return memcmp(ns_rt_ptr(ab), ns_rt_ptr(bb), (size_t)al) == 0;
+    return memcmp(ns_rt_ptr((int64_t)ab), ns_rt_ptr((int64_t)bb), (size_t)al) == 0;
 }
 
 static int64_t ns_rt_map_slot(int64_t map, int64_t idx) {
     return map + 16 + idx * NS_RT_MAP_SLOT;
 }
 
-int64_t ns_rt_map_new(int64_t cap, int64_t flags) {
+static int64_t ns_rt_map_new_impl(int64_t cap, int64_t flags, int persist) {
     if (cap < 1) cap = 1;
-    int64_t map = ns_rt_alloc(16 + cap * NS_RT_MAP_SLOT);
+    int64_t map = persist ? ns_rt_alloc_persist(16 + cap * NS_RT_MAP_SLOT)
+                          : ns_rt_alloc(16 + cap * NS_RT_MAP_SLOT);
     ns_rt_store(map, 0, 0, 4);
     ns_rt_store(map, 4, 0, 4);
     ns_rt_store(map, 8, cap, 4);
     ns_rt_store(map, 12, flags, 4);
     return map;
+}
+
+int64_t ns_rt_map_new(int64_t cap, int64_t flags) {
+    return ns_rt_map_new_impl(cap, flags, 0);
+}
+
+int64_t ns_rt_map_new_persist(int64_t cap, int64_t flags) {
+    return ns_rt_map_new_impl(cap, flags, 1);
 }
 
 static int64_t ns_rt_map_probe(int64_t map, int64_t key, int64_t *insert_slot) {
@@ -1442,10 +1760,11 @@ int64_t ns_rt_read(int64_t fd) {
 
 int64_t ns_rt_write(int64_t fd, int64_t buf) {
     FILE *f = (FILE *)(uintptr_t)fd;
-    int32_t bytes = 0, len = 0;
+    uint32_t bytes = 0;
+    int32_t len = 0;
     ns_rt_str_parts(buf, &bytes, &len);
     if (!f || len <= 0) return 0;
-    size_t n = fwrite(ns_rt_ptr(bytes), (size_t)len, 1, f);
+    size_t n = fwrite(ns_rt_ptr((int64_t)bytes), (size_t)len, 1, f);
     return (int64_t)n;
 }
 
@@ -1470,6 +1789,13 @@ void ns_rt_close(int64_t fd) {
 
 int64_t ns_rt_union_new(int64_t tag, int64_t payload) {
     int64_t u = ns_rt_alloc(16);
+    ns_rt_store(u, 0, tag, 4);
+    ns_rt_store(u, 8, payload, 8);
+    return u;
+}
+
+int64_t ns_rt_union_new_persist(int64_t tag, int64_t payload) {
+    int64_t u = ns_rt_alloc_persist(16);
     ns_rt_store(u, 0, tag, 4);
     ns_rt_store(u, 8, payload, 8);
     return u;
@@ -1553,7 +1879,7 @@ static float *ns_rt_f32_array(int64_t arr, int64_t *length) {
     *length = 0;
     if (arr <= 0) return NULL;
     *length = ns_rt_load(arr, 4, 4);
-    int64_t data = ns_rt_load(arr, 0, 4);
+    int64_t data = ns_rt_load(arr, 0, -4);
     return data > 0 ? (float *)(void *)ns_rt_ptr(data) : NULL;
 }
 
@@ -1593,7 +1919,7 @@ uint32_t ns_rt_widen_storage16(uint16_t bits, int bfloat) {
 
 int64_t ns_rt_shader_host_buffer_u32(int64_t slot, int64_t array) {
     if (slot < 0 || slot >= 32 || array <= 0) return 0;
-    int64_t data = ns_rt_load(array, 0, 4);
+    int64_t data = ns_rt_load(array, 0, -4);
     if (data <= 0) return 0;
     ns_rt_shader.buffers[slot] = NULL;
     ns_rt_shader.packed[slot] = (uint32_t *)(void *)ns_rt_ptr(data);
@@ -1750,10 +2076,11 @@ void ns_rt_shader_write_texture(int64_t x, int64_t y, int64_t color, int64_t sec
 
 // FNV-1a 64 over the string's bytes, as ns_shader_source_hash.
 int64_t ns_rt_shader_source_hash(int64_t str) {
-    int32_t bytes = 0, len = 0;
+    uint32_t bytes = 0;
+    int32_t len = 0;
     ns_rt_str_parts(str, &bytes, &len);
     uint64_t hash = 14695981039346656037ull;
-    const uint8_t *p = len > 0 ? ns_rt_ptr(bytes) : NULL;
+    const uint8_t *p = len > 0 ? ns_rt_ptr((int64_t)bytes) : NULL;
     for (int32_t i = 0; i < len; ++i) {
         hash ^= (uint64_t)p[i];
         hash *= 1099511628211ull;
@@ -1793,7 +2120,7 @@ int64_t ns_rt_native_ptr(int64_t addr) {
  * the ffi boundary as the address of its payload, not of its header. */
 int64_t ns_rt_array_ptr(int64_t arr) {
     if (arr <= 0) return 0;
-    int64_t data = ns_rt_load(arr, 0, 4);
+    int64_t data = ns_rt_load(arr, 0, -4);
     if (data <= 0) return 0;
     return (int64_t)(uintptr_t)ns_rt_ptr(data);
 }
@@ -1846,7 +2173,9 @@ typedef struct ns_rt_task {
     int32_t nargs;
     int32_t queue;
     int32_t returns;
-    uint32_t hold;
+    ns_rt_arena *hold_arena;
+    ns_rt_pos hold_pos;
+    int has_hold;
     volatile int32_t state;
     volatile int32_t cancel;
     int64_t result;
@@ -1902,46 +2231,77 @@ static int64_t ns_rt_task_invoke(ns_rt_task *t) {
 }
 
 // Heap lock held for both.
-static void ns_rt_hold_update(void) {
-    uint32_t max = 0;
-    for (int32_t i = 0; i < ns_rt_hold_n; ++i) {
-        if (ns_rt_holds[i] > max) max = ns_rt_holds[i];
+static void ns_rt_arena_hold_update_locked(ns_rt_arena *a) {
+    ns_rt_pos max = {0, 0};
+    for (int32_t i = 0; i < a->hold_n; ++i) {
+        if (ns_rt_pos_gt(a->holds[i], max)) max = a->holds[i];
     }
-    atomic_store_explicit(&ns_rt_hold, max, memory_order_release);
+    atomic_store_explicit(&a->top_hold, ns_rt_pos_pack(max), memory_order_release);
+    atomic_store_explicit(&a->hold_count, a->hold_n, memory_order_release);
 }
 
-static void ns_rt_hold_add(ns_rt_task *t) {
-    t->hold = 0;
-    if (ns_rt_hold_n >= NS_RT_HOLD_MAX) {
-        // Too many tasks at once to track: keep their captures for good.
-        ns_rt_raise_floor(ns_rt_used);
+static void ns_rt_hold_add(ns_rt_task *t, ns_rt_arena *parent) {
+    t->hold_arena = NULL;
+    t->has_hold = 0;
+    if (!parent || !parent->top) return;
+    if (parent->hold_n >= NS_RT_HOLD_MAX) {
+        // Too many tasks at once to track: pin the parent's current slabs.
+        for (ns_rt_slab *s = parent->top; s; s = s->prev) {
+            if (s->used > s->floor) s->floor = s->used;
+        }
         return;
     }
-    t->hold = ns_rt_used;
-    ns_rt_holds[ns_rt_hold_n++] = t->hold;
-    ns_rt_hold_update();
+    ns_rt_pos pos = { .order = parent->top->order, .offset = parent->top->used };
+    parent->holds[parent->hold_n++] = pos;
+    parent->refs++;
+    t->hold_arena = parent;
+    t->hold_pos = pos;
+    t->has_hold = 1;
+    ns_rt_arena_hold_update_locked(parent);
 }
 
-// A thread task has run to its end. Its result may be an address the awaiting
-// thread has yet to read, so a task that returns one keeps everything; then
-// its hold goes, and its runs stop belonging to a live thread.
-static void ns_rt_task_release(ns_rt_task *t) {
-    ns_rt_heap_lock();
-    if (t->returns) ns_rt_raise_floor(ns_rt_used);
-    if (t->hold) {
-        for (int32_t i = 0; i < ns_rt_hold_n; ++i) {
-            if (ns_rt_holds[i] == t->hold) {
-                ns_rt_holds[i] = ns_rt_holds[--ns_rt_hold_n];
+// Heap lock held.
+static void ns_rt_hold_remove_locked(ns_rt_task *t) {
+    if (!t->has_hold || !t->hold_arena) return;
+    ns_rt_arena *p = t->hold_arena;
+    uint32_t epoch = atomic_load_explicit(&ns_rt_epoch, memory_order_relaxed);
+    if (p->epoch == epoch) {
+        for (int32_t i = 0; i < p->hold_n; ++i) {
+            if (p->holds[i].order == t->hold_pos.order && p->holds[i].offset == t->hold_pos.offset) {
+                p->holds[i] = p->holds[--p->hold_n];
                 break;
             }
         }
-        t->hold = 0;
-        ns_rt_hold_update();
+        ns_rt_arena_hold_update_locked(p);
     }
-    ns_rt_thread self = ns_rt_self();
-    for (int32_t i = 0; i < ns_rt_run_n; ++i) {
-        if (!ns_rt_runs[i].dead && ns_rt_thread_eq(ns_rt_runs[i].owner, self)) ns_rt_runs[i].dead = 1;
+    t->hold_arena = NULL;
+    t->has_hold = 0;
+    if (--p->refs <= 0) ns_rt_arena_destroy_locked(p);
+}
+
+// A thread task has run to its end. If it returns a value that lives inside
+// its own scratch arena, detach those slabs as persistent so the awaiting
+// thread can read it safely; otherwise recycle all clean worker slabs.
+static void ns_rt_task_release(ns_rt_task *t, int64_t result) {
+    ns_rt_arena *worker = ns_rt_tls_arena;
+    ns_rt_tls_arena = NULL;
+#ifndef _WIN32
+    if (ns_rt_arena_key_ready) pthread_setspecific(ns_rt_arena_key, NULL);
+#endif
+    ns_rt_heap_lock();
+    uint32_t epoch = atomic_load_explicit(&ns_rt_epoch, memory_order_relaxed);
+    if (worker && worker->epoch == epoch) {
+        if (t->returns && result > 0 && (uint64_t)result < (uint64_t)ns_rt_cap && !ns_rt_is_persist(result)) {
+            ns_rt_slab *rs = ns_rt_slab_of((uint32_t)result);
+            if (rs && rs->kind == NS_RT_SLAB_SCRATCH && rs->owner == worker) {
+                for (ns_rt_slab *s = worker->top; s; s = s->prev) {
+                    if (s->used > s->floor) s->floor = s->used;
+                }
+            }
+        }
     }
+    ns_rt_hold_remove_locked(t);
+    if (worker && --worker->refs <= 0) ns_rt_arena_destroy_locked(worker);
     ns_rt_heap_unlock();
 }
 
@@ -1959,7 +2319,7 @@ static DWORD WINAPI ns_rt_task_thread(LPVOID arg) {
     ns_rt_task_self = t;
     t->state = 1;
     int64_t r = ns_rt_task_invoke(t);
-    ns_rt_task_release(t);
+    ns_rt_task_release(t, r);
     ns_rt_task_finish(t, r, t->cancel);
     ns_rt_task_self = NULL;
     ns_rt_task_put(t);
@@ -1971,7 +2331,7 @@ static void *ns_rt_task_thread(void *arg) {
     ns_rt_task_self = t;
     t->state = 1;
     int64_t r = ns_rt_task_invoke(t);
-    ns_rt_task_release(t);
+    ns_rt_task_release(t, r);
     ns_rt_task_finish(t, r, t->cancel);
     ns_rt_task_self = NULL;
     ns_rt_task_put(t);
@@ -2128,11 +2488,12 @@ static int64_t ns_rt_task_start(int64_t fn, int64_t env, int64_t nargs,
         ns_rt_task_put(t);
         return handle;
     }
-    // The compiler does not pin what a task is handed (ns_ssa.c): the hold
-    // keeps it while the task runs.
+    // The compiler does not pin what a task is handed (ns_ssa.c): a hold on
+    // the parent's scratch arena keeps captures alive while the task runs,
+    // without blocking any other thread or allocations above the hold.
+    ns_rt_arena *parent = ns_rt_arena_current();
     ns_rt_heap_lock();
-    ns_rt_init_locked();
-    ns_rt_hold_add(t);
+    ns_rt_hold_add(t, parent);
     ns_rt_heap_unlock();
     // The registered reference is the thread's, and a quick task drops it
     // before the thread create call even returns. Starting holds one of its
@@ -2150,16 +2511,7 @@ static int64_t ns_rt_task_start(int64_t fn, int64_t env, int64_t nargs,
 #endif
     if (!t->started) {
         ns_rt_heap_lock();
-        if (t->hold) {
-            for (int32_t i = 0; i < ns_rt_hold_n; ++i) {
-                if (ns_rt_holds[i] == t->hold) {
-                    ns_rt_holds[i] = ns_rt_holds[--ns_rt_hold_n];
-                    break;
-                }
-            }
-            t->hold = 0;
-            ns_rt_hold_update();
-        }
+        ns_rt_hold_remove_locked(t);
         ns_rt_heap_unlock();
         ns_rt_task_finish(t, 0, 1);
         ns_rt_task_put(t);

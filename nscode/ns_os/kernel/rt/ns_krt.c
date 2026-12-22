@@ -255,6 +255,11 @@ int64_t ns_rt_load(int64_t addr, int64_t off, int64_t size) {
         memcpy(&v, p, 2);
         return (int64_t)v;
     }
+    case -4: {
+        uint32_t v;
+        memcpy(&v, p, 4);
+        return (int64_t)v;
+    }
     case 8: {
         int64_t v;
         memcpy(&v, p, 8);
@@ -303,13 +308,13 @@ int64_t ns_rt_clone(int64_t src, int64_t size) {
     return dst;
 }
 
-static void krt_str_parts(int64_t str, int32_t *bytes, int32_t *len) {
+static void krt_str_parts(int64_t str, uint32_t *bytes, int32_t *len) {
     if (str <= 0) {
         *bytes = 0;
         *len = 0;
         return;
     }
-    *bytes = (int32_t)ns_rt_load(str, 0, 4);
+    *bytes = (uint32_t)ns_rt_load(str, 0, -4);
     *len = (int32_t)ns_rt_load(str, 4, 4);
 }
 
@@ -328,7 +333,10 @@ int64_t ns_rt_scope_enter(void) {
 void ns_rt_pin(int64_t addr, int64_t size) {
     if (addr <= 0 || size < 0 || (uint64_t)addr >= KRT_HEAP_CAP) return;
     uint64_t daif = hal_irq_save();
-    if ((uint64_t)addr < krt_used) krt_raise_floor((uint32_t)(addr + size));
+    if ((uint64_t)addr < krt_used) {
+        uint64_t end = (uint64_t)addr + (uint64_t)size;
+        krt_raise_floor(end > krt_used ? krt_used : (uint32_t)end);
+    }
     hal_irq_restore(daif);
 }
 
@@ -336,10 +344,15 @@ void ns_rt_pin_str(int64_t str) {
     if (str <= 0 || (uint64_t)str >= KRT_HEAP_CAP) return;
     uint64_t daif = hal_irq_save();
     if ((uint64_t)str < krt_used) {
-        int32_t bytes = 0, len = 0;
+        uint32_t bytes = 0;
+        int32_t len = 0;
         krt_str_parts(str, &bytes, &len);
-        krt_raise_floor((uint32_t)(str + 8));
-        if (bytes > 0 && len > 0) krt_raise_floor((uint32_t)(bytes + len));
+        uint64_t str_end = (uint64_t)str + 8u;
+        krt_raise_floor(str_end > krt_used ? krt_used : (uint32_t)str_end);
+        if (bytes > 0 && len > 0) {
+            uint64_t end = (uint64_t)bytes + (uint64_t)(uint32_t)len;
+            krt_raise_floor(end > krt_used ? krt_used : (uint32_t)end);
+        }
     }
     hal_irq_restore(daif);
 }
@@ -348,11 +361,15 @@ void ns_rt_pin_array(int64_t arr, int64_t stride) {
     if (arr <= 0 || (uint64_t)arr >= KRT_HEAP_CAP) return;
     uint64_t daif = hal_irq_save();
     if ((uint64_t)arr < krt_used) {
-        int32_t data = (int32_t)ns_rt_load(arr, 0, 4);
+        uint32_t data = (uint32_t)ns_rt_load(arr, 0, -4);
         int32_t count = (int32_t)ns_rt_load(arr, 4, 4);
         if (stride < 0) stride = 0;
-        krt_raise_floor((uint32_t)(arr + 16));
-        if (data > 0 && count > 0) krt_raise_floor((uint32_t)(data + count * (int32_t)stride));
+        uint64_t arr_end = (uint64_t)arr + 16u;
+        krt_raise_floor(arr_end > krt_used ? krt_used : (uint32_t)arr_end);
+        if (data > 0 && count > 0 && stride > 0) {
+            uint64_t end = (uint64_t)data + (uint64_t)(uint32_t)count * (uint64_t)stride;
+            krt_raise_floor(end > krt_used ? krt_used : (uint32_t)end);
+        }
     }
     hal_irq_restore(daif);
 }
@@ -387,20 +404,21 @@ static uint32_t krt_pin_top(int64_t value, int64_t kind, int64_t size) {
         top = (uint64_t)addr + (uint64_t)(size > 0 ? size : 0);
         break;
     case 1: {
-        int32_t bytes = 0, len = 0;
+        uint32_t bytes = 0;
+        int32_t len = 0;
         krt_str_parts(value, &bytes, &len);
         top = (uint64_t)addr + 8u;
-        if (bytes > 0 && len > 0 && (uint64_t)(uint32_t)bytes + (uint32_t)len > top) {
-            top = (uint64_t)(uint32_t)bytes + (uint32_t)len;
+        if (bytes > 0 && len > 0 && (uint64_t)bytes + (uint64_t)(uint32_t)len > top) {
+            top = (uint64_t)bytes + (uint64_t)(uint32_t)len;
         }
         break;
     }
     case 2: {
-        int32_t data = (int32_t)ns_rt_load(value, 0, 4);
+        uint32_t data = (uint32_t)ns_rt_load(value, 0, -4);
         int32_t count = (int32_t)ns_rt_load(value, 4, 4);
         top = (uint64_t)addr + 16u;
         if (data > 0 && count > 0 && size > 0) {
-            uint64_t end = (uint64_t)(uint32_t)data + (uint64_t)count * (uint64_t)size;
+            uint64_t end = (uint64_t)data + (uint64_t)(uint32_t)count * (uint64_t)size;
             if (end > top) top = end;
         }
         break;
@@ -470,19 +488,20 @@ int64_t ns_rt_scope_leave(int64_t mark, int64_t value, int64_t size) {
             result = (int64_t)target;
             krt_owned_trim(target);
         } else if (size < 0 && value + 8 <= (int64_t)krt_used) {
-            int32_t bytes = 0, len = 0;
+            uint32_t bytes = 0;
+            int32_t len = 0;
             krt_str_parts(value, &bytes, &len);
             if (len < 0) len = 0;
             uint32_t top = target + 8u;
-            if (len > 0 && (uint32_t)bytes >= target && (int64_t)bytes + len <= (int64_t)krt_used) {
-                memmove(krt_mem + top, krt_mem + (uint32_t)bytes, (size_t)len);
-                bytes = (int32_t)top;
+            if (len > 0 && bytes >= target && (uint64_t)bytes + (uint64_t)(uint32_t)len <= (uint64_t)krt_used) {
+                memmove(krt_mem + top, krt_mem + bytes, (size_t)len);
+                bytes = top;
                 top += (uint32_t)len;
-            } else if (len > 0 && (uint64_t)(uint32_t)bytes + (uint32_t)len > target) {
+            } else if (len > 0 && (uint64_t)bytes + (uint64_t)(uint32_t)len > (uint64_t)target) {
                 hal_irq_restore(daif);
                 return result;
             }
-            ns_rt_store(target, 0, bytes, 4);
+            ns_rt_store(target, 0, (int64_t)bytes, 4);
             ns_rt_store(target, 4, len, 4);
             krt_used = top;
             result = (int64_t)target;
@@ -499,8 +518,8 @@ int64_t ns_rt_array_new(int64_t count, int64_t stride) {
     if (stride < 0) stride = 0;
     int64_t payload = count * stride;
     int64_t arr = ns_rt_alloc(16 + payload);
-    int32_t data = (int32_t)(arr + 16);
-    ns_rt_store(arr, 0, data, 4);
+    uint32_t data = (uint32_t)(arr + 16);
+    ns_rt_store(arr, 0, (int64_t)data, 4);
     ns_rt_store(arr, 4, count, 4);
     ns_rt_store(arr, 8, count, 4);
     return arr;
@@ -509,9 +528,9 @@ int64_t ns_rt_array_new(int64_t count, int64_t stride) {
 void ns_rt_array_store(int64_t arr, int64_t idx, int64_t val, int64_t stride) {
     int32_t len = (int32_t)ns_rt_load(arr, 4, 4);
     if (idx < 0 || idx >= (int64_t)len) krt_panic("array store oob", idx);
-    int32_t data = (int32_t)ns_rt_load(arr, 0, 4);
+    uint32_t data = (uint32_t)ns_rt_load(arr, 0, -4);
     if (stride <= 8) {
-        ns_rt_store(data, idx * stride, val, stride);
+        ns_rt_store((int64_t)data, idx * stride, val, stride);
     } else {
         memcpy(krt_ptr((int64_t)data + idx * stride), krt_ptr(val), (size_t)stride);
     }
@@ -522,14 +541,14 @@ int64_t ns_rt_array_slot(int64_t arr, int64_t idx, int64_t stride) {
     if (idx < 0 || idx >= (int64_t)len) krt_panic("array slot oob", idx);
     if (stride < 0) stride = -stride;
     if (stride <= 0) stride = 1;
-    int32_t data = (int32_t)ns_rt_load(arr, 0, 4);
+    uint32_t data = (uint32_t)ns_rt_load(arr, 0, -4);
     return (int64_t)data + idx * stride;
 }
 
 int64_t ns_rt_array_index(int64_t arr, int64_t idx, int64_t stride) {
     int32_t len = (int32_t)ns_rt_load(arr, 4, 4);
     if (idx < 0 || idx >= (int64_t)len) krt_panic("array index oob", idx);
-    int32_t data = (int32_t)ns_rt_load(arr, 0, 4);
+    uint32_t data = (uint32_t)ns_rt_load(arr, 0, -4);
     int64_t step = stride;
     int64_t load_size = stride;
     if (stride == -1) {
@@ -538,6 +557,9 @@ int64_t ns_rt_array_index(int64_t arr, int64_t idx, int64_t stride) {
     } else if (stride == -2) {
         step = 2;
         load_size = -2;
+    } else if (stride == -4) {
+        step = 4;
+        load_size = -4;
     } else if (stride <= 0) {
         step = 1;
         load_size = 1;
@@ -549,8 +571,8 @@ int64_t ns_rt_array_index(int64_t arr, int64_t idx, int64_t stride) {
 
 int64_t ns_rt_array_ptr(int64_t arr) {
     if (arr <= 0) return 0;
-    int32_t data = (int32_t)ns_rt_load(arr, 0, 4);
-    return (int64_t)(uintptr_t)krt_ptr(data);
+    uint32_t data = (uint32_t)ns_rt_load(arr, 0, -4);
+    return (int64_t)(uintptr_t)krt_ptr((int64_t)data);
 }
 
 int64_t ns_rt_native_ptr(int64_t addr) {
@@ -578,11 +600,11 @@ void ns_rt_gset(int64_t idx, int64_t val) {
 int64_t ns_rt_from_bytes(const char *s, int32_t len) {
     if (!s) { s = ""; len = 0; }
     if (len < 0) len = (int32_t)strlen(s);
-    int64_t desc = ns_rt_alloc(8 + len);
-    int32_t bytes = (int32_t)(desc + 8);
-    ns_rt_store(desc, 0, bytes, 4);
+    int64_t desc = ns_rt_alloc(8 + (int64_t)len);
+    uint32_t bytes = (uint32_t)(desc + 8);
+    ns_rt_store(desc, 0, (int64_t)bytes, 4);
     ns_rt_store(desc, 4, len, 4);
-    if (len > 0) memcpy(krt_ptr(bytes), s, (size_t)len);
+    if (len > 0) memcpy(krt_ptr((int64_t)bytes), s, (size_t)len);
     return desc;
 }
 
@@ -613,10 +635,11 @@ int64_t ns_rt_print(int64_t str) {
         krt_putc('\n');
         return 0;
     }
-    int32_t bytes = 0, len = 0;
+    uint32_t bytes = 0;
+    int32_t len = 0;
     krt_str_parts(str, &bytes, &len);
     if (len > 0) {
-        const uint8_t *p = krt_ptr(bytes);
+        const uint8_t *p = krt_ptr((int64_t)bytes);
         for (int32_t i = 0; i < len; i++) krt_putc((char)p[i]);
     }
     return 0;
@@ -633,25 +656,27 @@ void ns_rt_assert_fail(int64_t loc) {
 }
 
 int64_t ns_rt_strcat(int64_t a, int64_t b) {
-    int32_t ab = 0, al = 0, bb = 0, bl = 0;
+    uint32_t ab = 0, bb = 0;
+    int32_t al = 0, bl = 0;
     krt_str_parts(a, &ab, &al);
     krt_str_parts(b, &bb, &bl);
     int64_t desc = ns_rt_alloc(8 + (int64_t)al + (int64_t)bl);
-    int32_t bytes = (int32_t)(desc + 8);
-    ns_rt_store(desc, 0, bytes, 4);
+    uint32_t bytes = (uint32_t)(desc + 8);
+    ns_rt_store(desc, 0, (int64_t)bytes, 4);
     ns_rt_store(desc, 4, (int64_t)al + (int64_t)bl, 4);
-    if (al > 0) memcpy(krt_ptr(bytes), krt_ptr(ab), (size_t)al);
-    if (bl > 0) memcpy(krt_ptr(bytes + al), krt_ptr(bb), (size_t)bl);
+    if (al > 0) memcpy(krt_ptr((int64_t)bytes), krt_ptr((int64_t)ab), (size_t)al);
+    if (bl > 0) memcpy(krt_ptr((int64_t)bytes + (int64_t)al), krt_ptr((int64_t)bb), (size_t)bl);
     return desc;
 }
 
 int64_t ns_rt_strcmp(int64_t a, int64_t b) {
-    int32_t ab = 0, al = 0, bb = 0, bl = 0;
+    uint32_t ab = 0, bb = 0;
+    int32_t al = 0, bl = 0;
     krt_str_parts(a, &ab, &al);
     krt_str_parts(b, &bb, &bl);
     int32_t n = al < bl ? al : bl;
     int c = 0;
-    if (n > 0) c = memcmp(krt_ptr(ab), krt_ptr(bb), (size_t)n);
+    if (n > 0) c = memcmp(krt_ptr((int64_t)ab), krt_ptr((int64_t)bb), (size_t)n);
     if (c == 0) c = al - bl;
     if (c < 0) return -1;
     if (c > 0) return 1;
@@ -659,14 +684,15 @@ int64_t ns_rt_strcmp(int64_t a, int64_t b) {
 }
 
 int64_t ns_rt_substr(int64_t str, int64_t start, int64_t len) {
-    int32_t bytes = 0, slen = 0;
+    uint32_t bytes = 0;
+    int32_t slen = 0;
     krt_str_parts(str, &bytes, &slen);
     if (start < 0) start = 0;
     if (start > slen) start = slen;
     if (len < 0) len = 0;
     if (start + len > slen) len = slen - start;
     if (len == 0) return ns_rt_from_bytes("", 0);
-    return ns_rt_from_bytes((const char *)krt_ptr(bytes + (int32_t)start), (int32_t)len);
+    return ns_rt_from_bytes((const char *)krt_ptr((int64_t)bytes + start), (int32_t)len);
 }
 
 int64_t ns_rt_unescape(int64_t str) {
@@ -674,9 +700,10 @@ int64_t ns_rt_unescape(int64_t str) {
 }
 
 int64_t ns_rt_utf8_len(int64_t str) {
-    int32_t bytes = 0, len = 0;
+    uint32_t bytes = 0;
+    int32_t len = 0;
     krt_str_parts(str, &bytes, &len);
-    const uint8_t *s = len > 0 ? krt_ptr(bytes) : (const uint8_t *)"";
+    const uint8_t *s = len > 0 ? krt_ptr((int64_t)bytes) : (const uint8_t *)"";
     int32_t count = 0;
     for (int32_t i = 0; i < len; i++) {
         if ((s[i] & 0xC0u) != 0x80u) count++;
@@ -743,11 +770,12 @@ int64_t ns_rt_stof(int64_t str) {
 }
 
 int64_t ns_rt_to_cstr(int64_t str) {
-    int32_t bytes = 0, len = 0;
+    uint32_t bytes = 0;
+    int32_t len = 0;
     krt_str_parts(str, &bytes, &len);
     int64_t buf = ns_rt_alloc((int64_t)len + 1);
     uint8_t *p = krt_ptr(buf);
-    if (len > 0) memcpy(p, krt_ptr(bytes), (size_t)len);
+    if (len > 0) memcpy(p, krt_ptr((int64_t)bytes), (size_t)len);
     p[len] = 0;
     return (int64_t)(uintptr_t)p;
 }
@@ -766,9 +794,10 @@ int64_t ns_rt_from_cstr(int64_t ptr) {
 static uint64_t krt_hash_key(int64_t key, int32_t flags) {
     uint64_t h = 14695981039346656037ULL;
     if (flags & 2) {
-        int32_t bytes = 0, len = 0;
+        uint32_t bytes = 0;
+        int32_t len = 0;
         krt_str_parts(key, &bytes, &len);
-        const uint8_t *p = len > 0 ? krt_ptr(bytes) : (const uint8_t *)"";
+        const uint8_t *p = len > 0 ? krt_ptr((int64_t)bytes) : (const uint8_t *)"";
         for (int32_t i = 0; i < len; i++) {
             h ^= p[i];
             h *= 1099511628211ULL;
@@ -800,11 +829,11 @@ int64_t ns_rt_map_new(int64_t cap, int64_t flags) {
 }
 
 static int64_t krt_map_find(int64_t map, int64_t key, int32_t *out_cap, int64_t *out_slots, int32_t *out_flags) {
-    int32_t slots = (int32_t)ns_rt_load(map, 0, 4);
+    uint32_t slots = (uint32_t)ns_rt_load(map, 0, -4);
     int32_t cap = (int32_t)ns_rt_load(map, 8, 4);
     int32_t flags = (int32_t)ns_rt_load(map, 12, 4);
     *out_cap = cap;
-    *out_slots = slots;
+    *out_slots = (int64_t)slots;
     *out_flags = flags;
     if (cap <= 0) return -1;
     uint64_t start = krt_hash_key(key, flags) % (uint64_t)cap;
@@ -828,7 +857,7 @@ int64_t ns_rt_map_get(int64_t map, int64_t key) {
 
 void ns_rt_map_set(int64_t map, int64_t key, int64_t val) {
     int32_t cap = (int32_t)ns_rt_load(map, 8, 4);
-    int32_t slots = (int32_t)ns_rt_load(map, 0, 4);
+    uint32_t slots = (uint32_t)ns_rt_load(map, 0, -4);
     int32_t flags = (int32_t)ns_rt_load(map, 12, 4);
     if (cap <= 0) krt_panic("map uninitialized", 0);
     uint64_t start = krt_hash_key(key, flags) % (uint64_t)cap;
@@ -890,13 +919,13 @@ int64_t ns_rt_map_remove(int64_t map, int64_t key) {
 
 int64_t ns_rt_map_slot_live(int64_t map, int64_t idx) {
     int32_t cap = (int32_t)ns_rt_load(map, 8, 4);
-    int32_t slots = (int32_t)ns_rt_load(map, 0, 4);
+    uint32_t slots = (uint32_t)ns_rt_load(map, 0, -4);
     if (idx < 0 || idx >= cap) return 0;
     return ns_rt_load((int64_t)slots + idx * 24, 0, 4) == 1 ? 1 : 0;
 }
 
 int64_t ns_rt_map_slot_key(int64_t map, int64_t idx) {
-    int32_t slots = (int32_t)ns_rt_load(map, 0, 4);
+    uint32_t slots = (uint32_t)ns_rt_load(map, 0, -4);
     return ns_rt_load((int64_t)slots + idx * 24, 8, 8);
 }
 
@@ -912,4 +941,56 @@ int64_t ns_rt_union_as(int64_t u, int64_t want_tag) {
     int32_t tag = (int32_t)ns_rt_load(u, 0, 4);
     if (tag != (int32_t)want_tag) krt_panic("union tag mismatch", tag);
     return ns_rt_load(u, 8, 8);
+}
+
+/* ---- Two-tier runtime compatibility wrappers ---- */
+int64_t ns_rt_alloc_persist(int64_t size) {
+    int64_t addr = ns_rt_alloc(size);
+    ns_rt_pin(addr, size);
+    return addr;
+}
+
+int64_t ns_rt_clone_persist(int64_t src, int64_t size) {
+    int64_t dst = ns_rt_clone(src, size);
+    ns_rt_pin(dst, size);
+    return dst;
+}
+
+int64_t ns_rt_array_new_persist(int64_t count, int64_t stride) {
+    int64_t arr = ns_rt_array_new(count, stride);
+    ns_rt_pin_array(arr, stride);
+    return arr;
+}
+
+int64_t ns_rt_map_new_persist(int64_t cap, int64_t flags) {
+    int64_t map = ns_rt_map_new(cap, flags);
+    ns_rt_pin_all();
+    return map;
+}
+
+int64_t ns_rt_union_new_persist(int64_t tag, int64_t payload) {
+    int64_t u = ns_rt_union_new(tag, payload);
+    ns_rt_pin_all();
+    return u;
+}
+
+int64_t ns_rt_from_bytes_persist(const char *s, int32_t len) {
+    int64_t str = ns_rt_from_bytes(s, len);
+    ns_rt_pin_str(str);
+    return str;
+}
+
+int64_t ns_rt_promote_str(int64_t str) {
+    ns_rt_pin_str(str);
+    return str;
+}
+
+int64_t ns_rt_promote_str_in(int64_t container, int64_t str) {
+    ns_rt_pin_in(container, str, 1, 0);
+    return str;
+}
+
+int64_t ns_rt_promote_block(int64_t addr, int64_t size) {
+    ns_rt_pin(addr, size);
+    return addr;
 }

@@ -146,9 +146,14 @@ struct ns_cpu_module {
 #define NS_CPU_RT(name, arity, is_void) {#name, (void *)(uintptr_t)name, arity, is_void}
 static const ns_cpu_rt ns_cpu_rt_table[] = {
     NS_CPU_RT(ns_rt_alloc, 1, 0),
+    NS_CPU_RT(ns_rt_alloc_persist, 1, 0),
     NS_CPU_RT(ns_rt_clone, 2, 0),
+    NS_CPU_RT(ns_rt_clone_persist, 2, 0),
     NS_CPU_RT(ns_rt_scope_enter, 0, 0),
     NS_CPU_RT(ns_rt_scope_leave, 3, 0),
+    NS_CPU_RT(ns_rt_promote_str, 1, 0),
+    NS_CPU_RT(ns_rt_promote_str_in, 2, 0),
+    NS_CPU_RT(ns_rt_promote_block, 2, 0),
     NS_CPU_RT(ns_rt_pin, 2, 1),
     NS_CPU_RT(ns_rt_pin_str, 1, 1),
     NS_CPU_RT(ns_rt_pin_array, 2, 1),
@@ -157,6 +162,7 @@ static const ns_cpu_rt ns_cpu_rt_table[] = {
     NS_CPU_RT(ns_rt_store, 4, 1),
     NS_CPU_RT(ns_rt_copy, 4, 1),
     NS_CPU_RT(ns_rt_array_new, 2, 0),
+    NS_CPU_RT(ns_rt_array_new_persist, 2, 0),
     NS_CPU_RT(ns_rt_array_store, 4, 1),
     NS_CPU_RT(ns_rt_array_index, 3, 0),
     NS_CPU_RT(ns_rt_array_slot, 3, 0),
@@ -243,6 +249,9 @@ static const ns_cpu_rt ns_cpu_rt_table[] = {
     NS_CPU_RT(ns_rt_task_sleep, 1, 1),
     NS_CPU_RT(ns_rt_pin_ref, 1, 1),
     NS_CPU_RT(ns_rt_pin_in, 4, 1),
+    NS_CPU_RT(ns_rt_map_new_persist, 2, 0),
+    NS_CPU_RT(ns_rt_union_new_persist, 2, 0),
+    NS_CPU_RT(ns_rt_from_bytes_persist, 2, 0),
     NS_CPU_RT(ns_rt_fp4_encode, 1, 0),
     NS_CPU_RT(ns_rt_fp4_decode, 1, 0),
     NS_CPU_RT(ns_rt_fp4_bits, 1, 0),
@@ -378,6 +387,7 @@ static inline u8 *ns_cpu_addr(ns_cpu_fn *fn, i64 addr) {
 static inline i16 ns_cpu_rd_i16(const u8 *p) { i16 v; memcpy(&v, p, 2); return v; }
 static inline u16 ns_cpu_rd_u16(const u8 *p) { u16 v; memcpy(&v, p, 2); return v; }
 static inline i32 ns_cpu_rd_i32(const u8 *p) { i32 v; memcpy(&v, p, 4); return v; }
+static inline u32 ns_cpu_rd_u32(const u8 *p) { u32 v; memcpy(&v, p, 4); return v; }
 static inline i64 ns_cpu_rd_i64(const u8 *p) { i64 v; memcpy(&v, p, 8); return v; }
 static inline void ns_cpu_wr16(u8 *p, u16 v) { memcpy(p, &v, 2); }
 static inline void ns_cpu_wr32(u8 *p, u32 v) { memcpy(p, &v, 4); }
@@ -387,7 +397,7 @@ static inline void ns_cpu_wr64(u8 *p, u64 v) { memcpy(p, &v, 8); }
 // way ns_rt_array_index does.
 static inline u8 *ns_cpu_elem(ns_cpu_fn *fn, i64 arr, i64 idx, i64 step) {
     u8 *h = ns_cpu_addr(fn, arr);
-    i32 data = ns_cpu_rd_i32(h);
+    u32 data = ns_cpu_rd_u32(h);
     i32 len = ns_cpu_rd_i32(h + 4);
     if (NS_CPU_UNLIKELY(idx < 0 || idx >= (i64)len)) {
         ns_cpu_fault(fn, "array index out of bounds %lld / %d", (long long)idx, len);
@@ -397,7 +407,7 @@ static inline u8 *ns_cpu_elem(ns_cpu_fn *fn, i64 arr, i64 idx, i64 step) {
 
 static inline i64 ns_cpu_elem_at(ns_cpu_fn *fn, i64 arr, i64 idx, i64 step) {
     u8 *h = ns_cpu_addr(fn, arr);
-    i32 data = ns_cpu_rd_i32(h);
+    u32 data = ns_cpu_rd_u32(h);
     i32 len = ns_cpu_rd_i32(h + 4);
     if (NS_CPU_UNLIKELY(idx < 0 || idx >= (i64)len)) {
         ns_cpu_fault(fn, "array index out of bounds %lld / %d", (long long)idx, len);
@@ -879,6 +889,7 @@ dispatch:
     NS_CPU_LOAD(LD16S, (i64)ns_cpu_rd_i16(p))
     NS_CPU_LOAD(LD16U, ns_cpu_rd_u16(p))
     NS_CPU_LOAD(LD32, (i64)ns_cpu_rd_i32(p))
+    NS_CPU_LOAD(LD32U, (u64)ns_cpu_rd_u32(p))
     NS_CPU_LOAD(LD64, ns_cpu_rd_i64(p))
     NS_CPU_CASE(LDX64) { D = (u64)ns_cpu_rd_i64(ns_cpu_addr(fn, (i64)(A + B))); pc += 4; NS_CPU_NEXT(); }
     NS_CPU_STORE(ST8, p[0] = (u8)v)
@@ -900,6 +911,7 @@ dispatch:
     NS_CPU_AIDX(AIDX16S, 2, (i64)ns_cpu_rd_i16(p))
     NS_CPU_AIDX(AIDX16U, 2, ns_cpu_rd_u16(p))
     NS_CPU_AIDX(AIDX32, 4, (i64)ns_cpu_rd_i32(p))
+    NS_CPU_AIDX(AIDX32U, 4, (u64)ns_cpu_rd_u32(p))
     NS_CPU_AIDX(AIDX64, 8, ns_cpu_rd_i64(p))
     NS_CPU_CASE(ASLOT) {
         D = (u64)ns_cpu_elem_at(fn, (i64)A, (i64)B, (i64)NS_CPU_U32(pc + 4));
@@ -1318,8 +1330,7 @@ static ns_bool ns_cpu_link_ffi(ns_cpu_module *m, ns_cpu_ffi_site *site, char *er
 static i64 ns_cpu_literal(ns_cpu_module *m, u32 index) {
     if (m->literals[index]) return m->literals[index];
     ns_str s = m->strings[index];
-    i64 addr = ns_rt_from_bytes(s.data, s.len);
-    ns_rt_pin(addr, 8 + s.len);
+    i64 addr = ns_rt_from_bytes_persist(s.data, s.len);
     m->literals[index] = addr;
     return addr;
 }
