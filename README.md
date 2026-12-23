@@ -10,13 +10,15 @@ performance. See [doc/README.md](doc/README.md) for the full documentation.
 
 ## Install
 
+**macOS / Linux**
+
 ```sh
-# macOS / Linux
 curl -fsSL https://liamlangli.com/ns/install.sh | sh
 ```
 
+**Windows (PowerShell)**
+
 ```powershell
-# Windows
 irm https://liamlangli.com/ns/install.ps1 | iex
 ```
 
