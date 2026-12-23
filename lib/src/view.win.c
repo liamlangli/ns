@@ -11,6 +11,8 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <xinput.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef void (*view_on_launch)(view *);
@@ -22,12 +24,94 @@ static HWND _hwnd;
 static HINSTANCE _hinstance;
 static ns_bool _quit;
 #define VIEW_FRAME_TIMER_ID 1
+#define VIEW_CONTINUOUS_TIMER_ID 2
 // Desktop browsers on Windows map one WHEEL_DELTA notch to 100 CSS pixels.
 // Scale notches to logical points so native matches web.
 #define VIEW_WIN_WHEEL_NOTCH_POINTS 100.0
 // The GPU backend's end of frame, registered by gpu.dx12.c: gpu links against
 // view on Windows, so view cannot call into gpu directly.
 static void (*_view_win_frame_end)(void);
+static ns_bool (*_view_win_close_interceptor)(void);
+static ns_bool _continuous_timer_active;
+static wchar_t _pending_high_surrogate;
+
+typedef BOOL (WINAPI *pfn_SetProcessDpiAwarenessContext)(HANDLE value);
+typedef UINT (WINAPI *pfn_GetDpiForWindow)(HWND hwnd);
+static pfn_GetDpiForWindow _pGetDpiForWindow;
+
+static void view_win_dpi_init(void) {
+    static ns_bool initialized;
+    if (initialized) return;
+    initialized = true;
+    HMODULE user32 = GetModuleHandleA("user32.dll");
+    if (!user32) return;
+    pfn_SetProcessDpiAwarenessContext set_ctx =
+        (pfn_SetProcessDpiAwarenessContext)(void *)GetProcAddress(user32, "SetProcessDpiAwarenessContext");
+    if (set_ctx) {
+        // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 == (HANDLE)-4
+        set_ctx((HANDLE)(intptr_t)-4);
+    }
+    _pGetDpiForWindow = (pfn_GetDpiForWindow)(void *)GetProcAddress(user32, "GetDpiForWindow");
+}
+
+static f64 view_win_dpi_ratio(HWND hwnd) {
+    if (_pGetDpiForWindow && hwnd) {
+        UINT dpi = _pGetDpiForWindow(hwnd);
+        if (dpi > 0) return (f64)dpi / 96.0;
+    }
+    return 1.0;
+}
+
+static void view_win_apply_size(i32 phys_w, i32 phys_h) {
+    f64 ratio = _view.display_ratio > 0.0 ? _view.display_ratio : 1.0;
+    _view.framebuffer_width = phys_w;
+    _view.framebuffer_height = phys_h;
+    i32 logical_w = (i32)((f64)phys_w / ratio + 0.5);
+    i32 logical_h = (i32)((f64)phys_h / ratio + 0.5);
+    if (phys_w > 0 && logical_w < 1) logical_w = 1;
+    if (phys_h > 0 && logical_h < 1) logical_h = 1;
+    view_on_resize(&_view, logical_w, logical_h);
+}
+
+static void view_win_sync_continuous_timer(void) {
+    if (!_hwnd) return;
+    i32 fps = view_frame_per_second();
+    ns_bool want = fps > 0 || view_continuous_render();
+    if (want) {
+        UINT interval = fps > 0 ? (UINT)(1000 / fps) : 16;
+        if (interval < 1) interval = 1;
+        SetTimer(_hwnd, VIEW_CONTINUOUS_TIMER_ID, interval, NULL);
+        _continuous_timer_active = true;
+    } else if (_continuous_timer_active) {
+        KillTimer(_hwnd, VIEW_CONTINUOUS_TIMER_ID);
+        _continuous_timer_active = false;
+    }
+}
+
+static void view_win_emit_codepoint(u32 cp) {
+    if (cp < 0x20 || cp == 0x7F) return;
+    char utf8[5];
+    i32 len = 0;
+    if (cp <= 0x7F) {
+        utf8[len++] = (char)cp;
+    } else if (cp <= 0x7FF) {
+        utf8[len++] = (char)(0xC0 | (cp >> 6));
+        utf8[len++] = (char)(0x80 | (cp & 0x3F));
+    } else if (cp <= 0xFFFF) {
+        utf8[len++] = (char)(0xE0 | (cp >> 12));
+        utf8[len++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        utf8[len++] = (char)(0x80 | (cp & 0x3F));
+    } else if (cp <= 0x10FFFF) {
+        utf8[len++] = (char)(0xF0 | (cp >> 18));
+        utf8[len++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        utf8[len++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        utf8[len++] = (char)(0x80 | (cp & 0x3F));
+    } else {
+        return;
+    }
+    utf8[len] = '\0';
+    view_on_text_input(&_view, utf8);
+}
 
 static f32 view_win_gamepad_axis(SHORT value, ns_bool invert) {
     f32 normalized = value < 0 ? (f32)value / 32768.0f : (f32)value / 32767.0f;
@@ -94,12 +178,17 @@ void view_platform_request_frame_after(view *v, i32 milliseconds) {
 void view_platform_set_frame_per_second(view *v, i32 frames) {
     ns_unused(v);
     ns_unused(frames);
+    view_win_sync_continuous_timer();
 }
 
 // Win32 virtual-key -> VIEW_KEY_* mapping (parallels view_osx_key_map).
-static i32 view_win_key_map(i32 vk) {
+static i32 view_win_key_map(WPARAM wparam, LPARAM lparam) {
+    i32 vk = (i32)wparam;
     if (vk >= 'A' && vk <= 'Z') return VIEW_KEY_A + (vk - 'A');
     if (vk >= '0' && vk <= '9') return VIEW_KEY_0 + (vk - '0');
+    if (vk >= VK_F1 && vk <= VK_F24) return VIEW_KEY_F1 + (vk - VK_F1);
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return VIEW_KEY_KP_0 + (vk - VK_NUMPAD0);
+    ns_bool extended = (lparam & (1L << 24)) != 0;
     switch (vk) {
         case VK_SPACE: return VIEW_KEY_SPACE;
         case VK_RETURN: return VIEW_KEY_ENTER;
@@ -116,10 +205,27 @@ static i32 view_win_key_map(i32 vk) {
         case VK_END: return VIEW_KEY_END;
         case VK_PRIOR: return VIEW_KEY_PAGE_UP;
         case VK_NEXT: return VIEW_KEY_PAGE_DOWN;
-        case VK_LSHIFT: case VK_SHIFT: return VIEW_KEY_LEFT_SHIFT;
-        case VK_LCONTROL: case VK_CONTROL: return VIEW_KEY_LEFT_CONTROL;
-        case VK_LMENU: case VK_MENU: return VIEW_KEY_LEFT_ALT;
+        case VK_CAPITAL: return VIEW_KEY_CAPS_LOCK;
+        case VK_SHIFT: {
+            UINT sc = (UINT)((lparam >> 16) & 0xFF);
+            UINT ex = MapVirtualKeyW(sc, MAPVK_VSC_TO_VK_EX);
+            return ex == VK_RSHIFT ? VIEW_KEY_RIGHT_SHIFT : VIEW_KEY_LEFT_SHIFT;
+        }
+        case VK_LSHIFT: return VIEW_KEY_LEFT_SHIFT;
+        case VK_RSHIFT: return VIEW_KEY_RIGHT_SHIFT;
+        case VK_CONTROL: return extended ? VIEW_KEY_RIGHT_CONTROL : VIEW_KEY_LEFT_CONTROL;
+        case VK_LCONTROL: return VIEW_KEY_LEFT_CONTROL;
+        case VK_RCONTROL: return VIEW_KEY_RIGHT_CONTROL;
+        case VK_MENU: return extended ? VIEW_KEY_RIGHT_ALT : VIEW_KEY_LEFT_ALT;
+        case VK_LMENU: return VIEW_KEY_LEFT_ALT;
+        case VK_RMENU: return VIEW_KEY_RIGHT_ALT;
         case VK_LWIN: return VIEW_KEY_LEFT_SUPER;
+        case VK_RWIN: return VIEW_KEY_RIGHT_SUPER;
+        case VK_MULTIPLY: return VIEW_KEY_KP_MULTIPLY;
+        case VK_ADD: return VIEW_KEY_KP_ADD;
+        case VK_SUBTRACT: return VIEW_KEY_KP_SUBTRACT;
+        case VK_DECIMAL: return VIEW_KEY_KP_DECIMAL;
+        case VK_DIVIDE: return VIEW_KEY_KP_DIVIDE;
         case VK_OEM_1: return VIEW_KEY_SEMICOLON;
         case VK_OEM_PLUS: return VIEW_KEY_EQUAL;
         case VK_OEM_COMMA: return VIEW_KEY_COMMA;
@@ -137,18 +243,18 @@ static i32 view_win_key_map(i32 vk) {
 
 // The system cursor view_set_cursor asked for; WM_SETCURSOR shows it over the
 // client area and leaves the frame's own resize cursors alone.
-static LPCSTR _cursor_id = IDC_ARROW;
+static LPCWSTR _cursor_id = (LPCWSTR)(uintptr_t)IDC_ARROW;
 
-static LPCSTR view_win_cursor_id(i32 cursor) {
+static LPCWSTR view_win_cursor_id(i32 cursor) {
     switch (cursor) {
-        case VIEW_CURSOR_TEXT: return IDC_IBEAM;
-        case VIEW_CURSOR_POINTER: return IDC_HAND;
-        case VIEW_CURSOR_RESIZE_EW: return IDC_SIZEWE;
-        case VIEW_CURSOR_RESIZE_NS: return IDC_SIZENS;
-        case VIEW_CURSOR_RESIZE_NWSE: return IDC_SIZENWSE;
-        case VIEW_CURSOR_RESIZE_NESW: return IDC_SIZENESW;
-        case VIEW_CURSOR_MOVE: return IDC_SIZEALL;
-        default: return IDC_ARROW;
+        case VIEW_CURSOR_TEXT: return (LPCWSTR)(uintptr_t)IDC_IBEAM;
+        case VIEW_CURSOR_POINTER: return (LPCWSTR)(uintptr_t)IDC_HAND;
+        case VIEW_CURSOR_RESIZE_EW: return (LPCWSTR)(uintptr_t)IDC_SIZEWE;
+        case VIEW_CURSOR_RESIZE_NS: return (LPCWSTR)(uintptr_t)IDC_SIZENS;
+        case VIEW_CURSOR_RESIZE_NWSE: return (LPCWSTR)(uintptr_t)IDC_SIZENWSE;
+        case VIEW_CURSOR_RESIZE_NESW: return (LPCWSTR)(uintptr_t)IDC_SIZENESW;
+        case VIEW_CURSOR_MOVE: return (LPCWSTR)(uintptr_t)IDC_SIZEALL;
+        default: return (LPCWSTR)(uintptr_t)IDC_ARROW;
     }
 }
 
@@ -161,20 +267,21 @@ static LRESULT CALLBACK view_win_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
             return 0;
         case WM_SETCURSOR:
             if (LOWORD(lparam) == HTCLIENT) {
-                SetCursor(LoadCursor(NULL, _cursor_id));
+                SetCursor(LoadCursorW(NULL, _cursor_id));
                 return TRUE;
             }
-            return DefWindowProc(hwnd, msg, wparam, lparam);
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         case WM_MOUSEMOVE: {
-            const i32 x = (i32)GET_X_LPARAM(lparam);
-            const i32 y = (i32)GET_Y_LPARAM(lparam);
-            view_on_mouse_move(&_view, (f64)x, (f64)y);
+            f64 ratio = _view.display_ratio > 0.0 ? _view.display_ratio : 1.0;
+            view_on_mouse_move(&_view, (f64)GET_X_LPARAM(lparam) / ratio, (f64)GET_Y_LPARAM(lparam) / ratio);
             return 0;
         }
-        case WM_LBUTTONDOWN:
-            view_on_mouse_move(&_view, (f64)GET_X_LPARAM(lparam), (f64)GET_Y_LPARAM(lparam));
+        case WM_LBUTTONDOWN: {
+            f64 ratio = _view.display_ratio > 0.0 ? _view.display_ratio : 1.0;
+            view_on_mouse_move(&_view, (f64)GET_X_LPARAM(lparam) / ratio, (f64)GET_Y_LPARAM(lparam) / ratio);
             view_on_mouse_btn(&_view, VIEW_MOUSE_BUTTON_LEFT, VIEW_BUTTON_ACTION_PRESS);
             return 0;
+        }
         case WM_LBUTTONUP:
             view_on_mouse_btn(&_view, VIEW_MOUSE_BUTTON_LEFT, VIEW_BUTTON_ACTION_RELEASE);
             return 0;
@@ -196,22 +303,64 @@ static LRESULT CALLBACK view_win_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
         case WM_MOUSEHWHEEL:
             view_on_scroll(&_view, ((f64)(i32)(i16)HIWORD(wparam) / (f64)WHEEL_DELTA) * VIEW_WIN_WHEEL_NOTCH_POINTS, 0.0);
             return 0;
+        case WM_CHAR: {
+            wchar_t ch = (wchar_t)wparam;
+            if (ch >= 0xD800 && ch <= 0xDBFF) {
+                _pending_high_surrogate = ch;
+            } else if (ch >= 0xDC00 && ch <= 0xDFFF) {
+                if (_pending_high_surrogate) {
+                    u32 cp = 0x10000u + (((u32)(_pending_high_surrogate - 0xD800u)) << 10) + (u32)(ch - 0xDC00u);
+                    _pending_high_surrogate = 0;
+                    view_win_emit_codepoint(cp);
+                }
+            } else {
+                _pending_high_surrogate = 0;
+                view_win_emit_codepoint((u32)ch);
+            }
+            return 0;
+        }
+        case WM_UNICHAR:
+            if (wparam == UNICODE_NOCHAR) return TRUE;
+            view_win_emit_codepoint((u32)wparam);
+            return FALSE;
+        case WM_SYSKEYDOWN:
+            if (wparam == VK_F4 && (lparam & (1L << 29))) {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
+            // Fall through to deliver Alt shortcuts (Alt+W/E/B/Q, etc.).
         case WM_KEYDOWN: {
             // Bit 30 marks an OS repeat. view_take_key_repeat owns the cadence.
             if (lparam & (1L << 30)) return 0;
-            i32 key = view_win_key_map((i32)wparam);
+            i32 key = view_win_key_map(wparam, lparam);
             if (key >= 0) view_on_key_action(&_view, key, VIEW_BUTTON_ACTION_PRESS);
             return 0;
         }
+        case WM_SYSKEYUP:
         case WM_KEYUP: {
-            i32 key = view_win_key_map((i32)wparam);
+            i32 key = view_win_key_map(wparam, lparam);
             if (key >= 0) view_on_key_action(&_view, key, VIEW_BUTTON_ACTION_RELEASE);
+            return 0;
+        }
+        case WM_DPICHANGED: {
+            UINT new_dpi = HIWORD(wparam);
+            if (new_dpi > 0) _view.display_ratio = (f64)new_dpi / 96.0;
+            RECT *suggested = (RECT *)lparam;
+            if (suggested) {
+                SetWindowPos(hwnd, NULL, suggested->left, suggested->top,
+                             suggested->right - suggested->left,
+                             suggested->bottom - suggested->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            RECT client;
+            if (GetClientRect(hwnd, &client)) {
+                view_win_apply_size((i32)(client.right - client.left), (i32)(client.bottom - client.top));
+            }
             return 0;
         }
         case WM_SIZE: {
             const i32 w = (i32)LOWORD(lparam);
             const i32 h = (i32)HIWORD(lparam);
-            view_on_resize(&_view, w, h);
+            view_win_apply_size(w, h);
             return 0;
         }
         case WM_PAINT: {
@@ -236,46 +385,82 @@ static LRESULT CALLBACK view_win_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
                 view_request_frame(&_view, 1);
                 return 0;
             }
-            return DefWindowProc(hwnd, msg, wparam, lparam);
+            if (wparam == VIEW_CONTINUOUS_TIMER_ID) {
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        case WM_CLOSE:
+            if (_view_win_close_interceptor && _view_win_close_interceptor()) {
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         case WM_DESTROY: {
             view_on_terminate terminate = (view_on_terminate)_view.on_terminate;
             if (terminate) terminate(&_view);
+            if (_continuous_timer_active) {
+                KillTimer(hwnd, VIEW_CONTINUOUS_TIMER_ID);
+                _continuous_timer_active = false;
+            }
             _quit = true;
             PostQuitMessage(0);
             return 0;
         }
         default:
-            return DefWindowProc(hwnd, msg, wparam, lparam);
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
 }
 
-static view *view_win_create(const char *title, i32 width, i32 height) {
-    _hinstance = GetModuleHandle(NULL);
+static wchar_t *view_win_utf8_to_wide(const char *text) {
+    if (!text) text = "";
+    int len = MultiByteToWideChar(CP_UTF8, 0, text, -1, NULL, 0);
+    if (len <= 0) return NULL;
+    wchar_t *out = (wchar_t *)malloc((size_t)len * sizeof(wchar_t));
+    if (!out) return NULL;
+    MultiByteToWideChar(CP_UTF8, 0, text, -1, out, len);
+    return out;
+}
 
-    WNDCLASSEX wc = {0};
+static view *view_win_create(const char *title, i32 width, i32 height) {
+    view_win_dpi_init();
+    _hinstance = GetModuleHandleW(NULL);
+
+    WNDCLASSEXW wc = {0};
     wc.cbSize = sizeof(wc);
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = view_win_proc;
     wc.hInstance = _hinstance;
-    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
-    wc.lpszClassName = "ns_view_window";
-    RegisterClassEx(&wc);
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)(uintptr_t)IDC_ARROW);
+    wc.lpszClassName = L"ns_view_window";
+    RegisterClassExW(&wc);
 
     RECT rect = {0, 0, width, height};
     const DWORD style = WS_OVERLAPPEDWINDOW;
     AdjustWindowRect(&rect, style, FALSE);
-    _hwnd = CreateWindowEx(0, wc.lpszClassName, title, style,
-                           CW_USEDEFAULT, CW_USEDEFAULT,
-                           rect.right - rect.left, rect.bottom - rect.top,
-                           NULL, NULL, _hinstance, NULL);
+    wchar_t *wtitle = view_win_utf8_to_wide(title);
+    _hwnd = CreateWindowExW(0, wc.lpszClassName, wtitle ? wtitle : L"", style,
+                            CW_USEDEFAULT, CW_USEDEFAULT,
+                            rect.right - rect.left, rect.bottom - rect.top,
+                            NULL, NULL, _hinstance, NULL);
+    free(wtitle);
     if (!_hwnd) return ns_null;
 
-    _view.width = width;
-    _view.height = height;
+    f64 ratio = view_win_dpi_ratio(_hwnd);
+    RECT client = {0, 0, width, height};
+    GetClientRect(_hwnd, &client);
+    i32 phys_w = (i32)(client.right - client.left);
+    i32 phys_h = (i32)(client.bottom - client.top);
+    if (phys_w <= 0) phys_w = width;
+    if (phys_h <= 0) phys_h = height;
+
+    _view.display_ratio = ratio;
     _view.ui_scale = 1.0;
-    _view.display_ratio = 1.0;
-    _view.framebuffer_width = width;
-    _view.framebuffer_height = height;
+    _view.framebuffer_width = phys_w;
+    _view.framebuffer_height = phys_h;
+    _view.width = (i32)((f64)phys_w / ratio + 0.5);
+    _view.height = (i32)((f64)phys_h / ratio + 0.5);
+    if (_view.width < 1) _view.width = 1;
+    if (_view.height < 1) _view.height = 1;
     _view.title = view_keep_title(title);
     _view.native_window = (void *)_hwnd;
 
@@ -301,14 +486,15 @@ void view_run(view *v) {
     view_on_launch launch = (view_on_launch)_view.on_launch;
     if (launch) launch(&_view);
     view_request_frame(&_view, 1);
+    view_win_sync_continuous_timer();
 
     // The message loop sleeps until input, resize, or animation work requests
     // another frame. WM_PAINT retains the previous swap-chain image otherwise.
     MSG message;
     _quit = false;
-    while (!_quit && GetMessage(&message, NULL, 0, 0) > 0) {
+    while (!_quit && GetMessageW(&message, NULL, 0, 0) > 0) {
         TranslateMessage(&message);
-        DispatchMessage(&message);
+        DispatchMessageW(&message);
     }
 }
 
@@ -332,13 +518,17 @@ void view_platform_set_cursor(view *v, i32 cursor) {
     POINT at;
     RECT client;
     if (_hwnd && GetCursorPos(&at) && ScreenToClient(_hwnd, &at) && GetClientRect(_hwnd, &client) && PtInRect(&client, at)) {
-        SetCursor(LoadCursor(NULL, _cursor_id));
+        SetCursor(LoadCursorW(NULL, _cursor_id));
     }
 }
 
 void view_platform_set_title(view *v, const char *title) {
     ns_unused(v);
-    if (_hwnd) SetWindowTextA(_hwnd, title ? title : "");
+    if (_hwnd) {
+        wchar_t *wtitle = view_win_utf8_to_wide(title);
+        SetWindowTextW(_hwnd, wtitle ? wtitle : L"");
+        free(wtitle);
+    }
 }
 
 // Borderless monitor coverage, the Windows form of fullscreen. The previous
@@ -380,6 +570,8 @@ void view_platform_set_fullscreen(view *v, ns_bool fullscreen) {
 void *view_win_hwnd(void) { return (void *)_hwnd; }
 
 void view_win_set_frame_end(void (*end)(void)) { _view_win_frame_end = end; }
+
+void view_win_set_close_interceptor(ns_bool (*fn)(void)) { _view_win_close_interceptor = fn; }
 
 int view_win_width(void) {
     RECT rect;

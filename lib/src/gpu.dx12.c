@@ -238,6 +238,7 @@ static gpu_state_dx12 _state;
 static const gpu_v2_ops _dx12_v2_ops;
 static void gpu_dx12_end_frame(void);
 static void dx12_pass_end(void);
+static ID3DBlob *dx12_compile_hlsl(const char *src, const char *entry, const char *profile, const char *name);
 
 // ---- logging & helpers ------------------------------------------------------
 
@@ -1600,12 +1601,13 @@ static ns_bool dx12_texture_generate_mipmaps(u32 tex) {
     ID3D12GraphicsCommandList_SetGraphicsRootSignature(_state.command_list, _state.root_sig);
     ID3D12GraphicsCommandList_SetPipelineState(_state.command_list, pso);
     ID3D12GraphicsCommandList_IASetPrimitiveTopology(_state.command_list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(_state.command_list, 0, _state.dummy_cbv_va);
-    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(_state.command_list, 1, _state.dummy_cbv_va);
+    D3D12_GPU_VIRTUAL_ADDRESS dummy_cbv_va = ID3D12Resource_GetGPUVirtualAddress(_state.dummy_cbv);
+    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(_state.command_list, 0, dummy_cbv_va);
+    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(_state.command_list, 1, dummy_cbv_va);
     dx12_transition(t->resource, &t->state,
                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     for (i32 mip = 1; mip < t->mips; mip++) {
-        if (_state.shader_heap_cursor + 22 > GPU_DX12_SHADER_SRV_HEAP_SIZE ||
+        if (_state.shader_heap_cursor + 22 > GPU_DX12_SHADER_HEAP_PER_FRAME ||
             _state.tex_rtv_cursor + 1 > GPU_DX12_MAX_TEXTURES * 2) break;
         i32 mw = t->width >> mip; if (mw < 1) mw = 1;
         i32 mh = t->height >> mip; if (mh < 1) mh = 1;
@@ -1616,7 +1618,7 @@ static ns_bool dx12_texture_generate_mipmaps(u32 tex) {
         b0.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         b0.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
         ID3D12GraphicsCommandList_ResourceBarrier(_state.command_list, 1, &b0);
-        u32 base = _state.shader_heap_cursor;
+        u32 base = _state.frame_slot * GPU_DX12_SHADER_HEAP_PER_FRAME + _state.shader_heap_cursor;
         _state.shader_heap_cursor += 22;
         D3D12_SHADER_RESOURCE_VIEW_DESC srv = {0};
         srv.Format = t->srv_format;

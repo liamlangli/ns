@@ -164,6 +164,28 @@ fn font_resolve_path(filename: str) str {
     return font_resolve_in_root(os_env("USERPROFILE"), filename)
 }
 
+fn vision_asset_path(rel: str) str {
+    let found = font_try_path(`assets/{rel}`)
+    if found.len > 0 {
+        return found
+    }
+    let home = os_env("USERPROFILE")
+    if home.len > 0 {
+        found = font_try_path(`{home}/.ns/share/nscode/ns_vision/assets/{rel}`)
+        if found.len > 0 {
+            return found
+        }
+    }
+    let posix_home = os_env("HOME")
+    if posix_home.len > 0 {
+        found = font_try_path(`{posix_home}/.ns/share/nscode/ns_vision/assets/{rel}`)
+        if found.len > 0 {
+            return found
+        }
+    }
+    return `assets/{rel}`
+}
+
 fn font_load(name: str) ref vision_font {
     let packed_path = font_resolve_path(`{name}.nsfont`)
     if packed_path.len > 0 {
@@ -182,9 +204,9 @@ fn font_load(name: str) ref vision_font {
         return font
     }
     let font = ref vision_font {
-        texture: load_texture(`assets/{name}.png`), size: 32.0, width: 1.0, height: 1.0, line_height: 40.0, glyphs: [f32](32768), index: [i32: i32](16384)
+        texture: load_texture(vision_asset_path(`{name}.png`)), size: 32.0, width: 1.0, height: 1.0, line_height: 40.0, glyphs: [f32](32768), index: [i32: i32](16384)
     }
-    let lines = split_lines(os_read_file(`assets/{name}.glyphs`))
+    let lines = split_lines(os_read_file(vision_asset_path(`{name}.glyphs`)))
     if lines.len == 0 {
         return font
     }

@@ -339,12 +339,12 @@ NS_DESKTOP_DEPS = $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) -framework Cocoa -framework S
 $(NS_DESKTOP_OBJ): lib/src/desktop.osx.m $(NS_HEADERS) $(NS_LIB_HEADERS) | $(NS_DIRS)
 	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -fobjc-arc -g $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS) -Wno-deprecated-declarations
 else ifeq ($(NS_OS), $(NS_WIN))
-NS_DESKTOP_OBJ = $(NS_BINDIR)/lib/desktop.stub.o
-NS_DESKTOP_DEPS = $(NS_VIEW_DYLIB)
+NS_DESKTOP_OBJ = $(NS_BINDIR)/lib/desktop.win.o
+NS_DESKTOP_DEPS = $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) -luser32 -lgdi32 -lshell32 -lole32 -lcomdlg32 -ladvapi32 -luuid
 else
 NS_DESKTOP_OBJ = $(NS_BINDIR)/lib/desktop.stub.o
 endif
-$(NS_DESKTOP_DYLIB): $(NS_DESKTOP_OBJ) $(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_GPU_DYLIB) $(NS_VIEW_DYLIB),) $(if $(filter $(NS_WIN),$(NS_OS)),$(NS_VIEW_DYLIB),)
+$(NS_DESKTOP_DYLIB): $(NS_DESKTOP_OBJ) $(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_GPU_DYLIB) $(NS_VIEW_DYLIB),) $(if $(filter $(NS_WIN),$(NS_OS)),$(NS_GPU_DYLIB) $(NS_VIEW_DYLIB),)
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $(NS_DESKTOP_OBJ) -o $@ $(NS_DESKTOP_DEPS)
 $(NS_DESKTOP_STATIC): $(NS_DESKTOP_OBJ)
 	$(Q)$(call ns_step,AR,$@,hide) $(NS_AR) rcs $@ $^

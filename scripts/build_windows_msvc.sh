@@ -121,7 +121,7 @@ $CL /c $COMMON_CFLAGS $LIB_INC /Fo"$obj_dir/lib/" \
     lib/src/net.c lib/src/http.c lib/src/wasm_dev.c \
     lib/src/term.win.c lib/src/view.c lib/src/view.win.c \
     lib/src/gpu.c lib/src/gpu.dx12.c lib/src/ui.c \
-    lib/src/audio.stub.c lib/src/desktop.stub.c \
+    lib/src/audio.stub.c lib/src/desktop.win.c \
     lib/src/storage.cache.c lib/src/storage.json.c \
     lib/src/sono.c lib/src/secure.c
 
@@ -173,7 +173,8 @@ build_mod gpu "$obj_dir/lib/gpu.obj $obj_dir/lib/gpu.dx12.obj" "$obj_dir/view.im
 build_mod compress "$obj_dir/lib/compress.obj" "$ZLIB_OBJS" "" "z_"
 build_mod ui "$obj_dir/lib/ui.obj" "$obj_dir/io.imp.lib $obj_dir/gpu.imp.lib $obj_dir/view.imp.lib $obj_dir/compress.imp.lib" "user32.lib gdi32.lib"
 build_mod audio "$obj_dir/lib/audio.stub.obj" "" ""
-build_mod desktop "$obj_dir/lib/desktop.stub.obj" "$obj_dir/view.imp.lib" ""
+build_mod desktop "$obj_dir/lib/desktop.win.obj" "$obj_dir/gpu.imp.lib $obj_dir/view.imp.lib" \
+    "user32.lib gdi32.lib shell32.lib ole32.lib comdlg32.lib advapi32.lib uuid.lib"
 build_mod storage "$obj_dir/lib/storage.db.obj $obj_dir/lib/storage.cache.obj $obj_dir/lib/storage.json.obj" \
     "$obj_dir/sqlite/sqlite3.obj" "shell32.lib ole32.lib advapi32.lib" "sqlite3_"
 build_mod sono "$obj_dir/lib/sono.obj" "" ""
@@ -222,7 +223,7 @@ cp lib/std.ns lib/nn.ns lib/trace.ns lib/shader.ns lib/simd.ns lib/task.ns lib/v
 cp lib/src/io.c lib/src/io.image.win.c lib/src/secure.c lib/src/net.c lib/src/os.c lib/src/os.win.c \
    lib/src/view.c lib/src/view.win.c lib/src/gpu.c lib/src/gpu.dx12.c lib/src/ui.c \
    lib/src/storage.db.c lib/src/storage.cache.c lib/src/storage.json.c lib/src/compress.c \
-   lib/src/audio.stub.c lib/src/desktop.stub.c lib/src/sono.c lib/src/term.win.c \
+   lib/src/audio.stub.c lib/src/desktop.win.c lib/src/sono.c lib/src/term.win.c \
    "$install_root/share/ns-runtime/feature/src/"
 
 cp lib/include/io.internal.h lib/include/secure.h lib/include/net.h lib/include/os.h \

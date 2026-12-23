@@ -1767,7 +1767,243 @@ i32 os_launch_self(const char *arg) {
 #define OS_PTY_SLOTS 4
 #define OS_PTY_READ_MAX 65536
 
-#if defined(NS_WIN) || (defined(__APPLE__) && (TARGET_OS_IOS || (defined(TARGET_OS_VISION) && TARGET_OS_VISION)))
+#if defined(NS_WIN)
+
+typedef void *ns_hpcon_t;
+typedef HRESULT (WINAPI *pfn_CreatePseudoConsole)(COORD size, HANDLE hInput, HANDLE hOutput, DWORD dwFlags, ns_hpcon_t *phPC);
+typedef HRESULT (WINAPI *pfn_ResizePseudoConsole)(ns_hpcon_t hPC, COORD size);
+typedef void (WINAPI *pfn_ClosePseudoConsole)(ns_hpcon_t hPC);
+
+#ifndef PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
+#define PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE 0x00020016
+#endif
+
+typedef struct os_win_pty_slot {
+    ns_hpcon_t hpc;
+    HANDLE h_in_write;
+    HANDLE h_out_read;
+    HANDLE h_process;
+    HANDLE h_thread;
+    i32 alive;
+} os_win_pty_slot;
+
+static os_win_pty_slot os_win_ptys[OS_PTY_SLOTS];
+static ns_thread_local char os_pty_text[OS_PTY_READ_MAX + 1];
+static pfn_CreatePseudoConsole p_CreatePseudoConsole;
+static pfn_ResizePseudoConsole p_ResizePseudoConsole;
+static pfn_ClosePseudoConsole p_ClosePseudoConsole;
+static ns_bool os_win_conpty_loaded = false;
+
+static ns_bool os_win_load_conpty(void) {
+    if (!os_win_conpty_loaded) {
+        os_win_conpty_loaded = true;
+        HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+        if (k32) {
+            p_CreatePseudoConsole = (pfn_CreatePseudoConsole)(void *)GetProcAddress(k32, "CreatePseudoConsole");
+            p_ResizePseudoConsole = (pfn_ResizePseudoConsole)(void *)GetProcAddress(k32, "ResizePseudoConsole");
+            p_ClosePseudoConsole = (pfn_ClosePseudoConsole)(void *)GetProcAddress(k32, "ClosePseudoConsole");
+        }
+    }
+    return p_CreatePseudoConsole && p_ResizePseudoConsole && p_ClosePseudoConsole;
+}
+
+static os_win_pty_slot *os_win_pty_at(i32 handle) {
+    if (handle <= 0 || handle > OS_PTY_SLOTS) return NULL;
+    os_win_pty_slot *slot = &os_win_ptys[handle - 1];
+    return slot->hpc ? slot : NULL;
+}
+
+static void os_win_pty_check(os_win_pty_slot *slot) {
+    if (!slot || !slot->alive || !slot->h_process) return;
+    if (WaitForSingleObject(slot->h_process, 0) != WAIT_TIMEOUT) {
+        slot->alive = 0;
+    }
+}
+
+i32 os_pty_open(const char *folder, i32 cols, i32 rows) {
+    if (!os_win_load_conpty()) return 0;
+    if (cols < 2) cols = 2;
+    if (rows < 2) rows = 2;
+    if (cols > 1000) cols = 1000;
+    if (rows > 1000) rows = 1000;
+
+    i32 index = -1;
+    for (i32 i = 0; i < OS_PTY_SLOTS; i++) {
+        if (!os_win_ptys[i].hpc) { index = i; break; }
+    }
+    if (index < 0) return 0;
+
+    HANDLE in_read = NULL, in_write = NULL;
+    HANDLE out_read = NULL, out_write = NULL;
+    if (!CreatePipe(&in_read, &in_write, NULL, 0)) return 0;
+    if (!CreatePipe(&out_read, &out_write, NULL, 0)) {
+        CloseHandle(in_read);
+        CloseHandle(in_write);
+        return 0;
+    }
+
+    COORD size = { (SHORT)cols, (SHORT)rows };
+    ns_hpcon_t hpc = NULL;
+    HRESULT hr = p_CreatePseudoConsole(size, in_read, out_write, 0, &hpc);
+    CloseHandle(in_read);
+    CloseHandle(out_write);
+    if (FAILED(hr) || !hpc) {
+        CloseHandle(in_write);
+        CloseHandle(out_read);
+        return 0;
+    }
+
+    SIZE_T attr_size = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &attr_size);
+    LPPROC_THREAD_ATTRIBUTE_LIST attr_list = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attr_size);
+    if (!attr_list || !InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_size)) {
+        free(attr_list);
+        p_ClosePseudoConsole(hpc);
+        CloseHandle(in_write);
+        CloseHandle(out_read);
+        return 0;
+    }
+    if (!UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                                   hpc, sizeof(hpc), NULL, NULL)) {
+        DeleteProcThreadAttributeList(attr_list);
+        free(attr_list);
+        p_ClosePseudoConsole(hpc);
+        CloseHandle(in_write);
+        CloseHandle(out_read);
+        return 0;
+    }
+
+    wchar_t wcwd[OS_MAX_PATH];
+    LPCWSTR cwd_ptr = NULL;
+    if (folder && folder[0] && os_win_utf8_to_wide(folder, wcwd, OS_MAX_PATH)) {
+        cwd_ptr = wcwd;
+    }
+
+    wchar_t cmd[MAX_PATH];
+    wchar_t comspec[MAX_PATH];
+    DWORD clen = GetEnvironmentVariableW(L"COMSPEC", comspec, MAX_PATH);
+    if (clen > 0 && clen < MAX_PATH) {
+        wcsncpy(cmd, comspec, MAX_PATH - 1);
+        cmd[MAX_PATH - 1] = L'\0';
+    } else {
+        wcscpy(cmd, L"powershell.exe");
+    }
+
+    STARTUPINFOEXW si;
+    ZeroMemory(&si, sizeof(si));
+    si.StartupInfo.cb = sizeof(si);
+    si.lpAttributeList = attr_list;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&pi, sizeof(pi));
+
+    BOOL ok = CreateProcessW(NULL, cmd, NULL, NULL, FALSE,
+                             EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                             NULL, cwd_ptr, &si.StartupInfo, &pi);
+    if (!ok) {
+        wcscpy(cmd, L"cmd.exe");
+        ok = CreateProcessW(NULL, cmd, NULL, NULL, FALSE,
+                            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                            NULL, cwd_ptr, &si.StartupInfo, &pi);
+    }
+    DeleteProcThreadAttributeList(attr_list);
+    free(attr_list);
+    if (!ok) {
+        p_ClosePseudoConsole(hpc);
+        CloseHandle(in_write);
+        CloseHandle(out_read);
+        return 0;
+    }
+
+    os_win_pty_slot *slot = &os_win_ptys[index];
+    slot->hpc = hpc;
+    slot->h_in_write = in_write;
+    slot->h_out_read = out_read;
+    slot->h_process = pi.hProcess;
+    slot->h_thread = pi.hThread;
+    slot->alive = 1;
+    return index + 1;
+}
+
+const char *os_pty_read(i32 handle, i32 capacity) {
+    os_win_pty_slot *slot = os_win_pty_at(handle);
+    if (!slot || capacity <= 0) return "";
+    if (capacity > OS_PTY_READ_MAX) capacity = OS_PTY_READ_MAX;
+    DWORD avail = 0;
+    if (!PeekNamedPipe(slot->h_out_read, NULL, 0, NULL, &avail, NULL)) {
+        slot->alive = 0;
+        return "";
+    }
+    if (avail == 0) {
+        os_win_pty_check(slot);
+        return "";
+    }
+    DWORD want = (DWORD)capacity;
+    if (avail < want) want = avail;
+    DWORD got = 0;
+    if (!ReadFile(slot->h_out_read, os_pty_text, want, &got, NULL) || got == 0) {
+        os_win_pty_check(slot);
+        return "";
+    }
+    os_pty_text[got] = '\0';
+    return os_pty_text;
+}
+
+i32 os_pty_write(i32 handle, const char *data) {
+    os_win_pty_slot *slot = os_win_pty_at(handle);
+    if (!slot || !data) return -1;
+    size_t len = strlen(data);
+    size_t total = 0;
+    while (total < len) {
+        DWORD chunk = (len - total > 65536) ? 65536 : (DWORD)(len - total);
+        DWORD written = 0;
+        if (!WriteFile(slot->h_in_write, data + total, chunk, &written, NULL) || written == 0) {
+            return total > 0 ? (i32)total : -1;
+        }
+        total += (size_t)written;
+    }
+    return (i32)total;
+}
+
+i32 os_pty_resize(i32 handle, i32 cols, i32 rows) {
+    os_win_pty_slot *slot = os_win_pty_at(handle);
+    if (!slot || !os_win_load_conpty()) return 0;
+    if (cols < 2) cols = 2;
+    if (rows < 2) rows = 2;
+    if (cols > 1000) cols = 1000;
+    if (rows > 1000) rows = 1000;
+    COORD size = { (SHORT)cols, (SHORT)rows };
+    return SUCCEEDED(p_ResizePseudoConsole(slot->hpc, size)) ? 1 : 0;
+}
+
+i32 os_pty_running(i32 handle) {
+    os_win_pty_slot *slot = os_win_pty_at(handle);
+    if (!slot) return 0;
+    os_win_pty_check(slot);
+    return slot->alive;
+}
+
+void os_pty_close(i32 handle) {
+    os_win_pty_slot *slot = os_win_pty_at(handle);
+    if (!slot) return;
+    if (slot->hpc && p_ClosePseudoConsole) {
+        p_ClosePseudoConsole(slot->hpc);
+        slot->hpc = NULL;
+    }
+    if (slot->h_in_write) { CloseHandle(slot->h_in_write); slot->h_in_write = NULL; }
+    if (slot->h_out_read) { CloseHandle(slot->h_out_read); slot->h_out_read = NULL; }
+    if (slot->h_process) {
+        if (slot->alive) {
+            TerminateProcess(slot->h_process, 1);
+            WaitForSingleObject(slot->h_process, 500);
+        }
+        CloseHandle(slot->h_process);
+        slot->h_process = NULL;
+    }
+    if (slot->h_thread) { CloseHandle(slot->h_thread); slot->h_thread = NULL; }
+    slot->alive = 0;
+}
+
+#elif defined(__APPLE__) && (TARGET_OS_IOS || (defined(TARGET_OS_VISION) && TARGET_OS_VISION))
 
 i32 os_pty_open(const char *folder, i32 cols, i32 rows) {
     ns_unused(folder);
@@ -2123,10 +2359,11 @@ const char *os_file_hash(const char *path) {
     if (!path) return "";
     FILE *file = os_fopen(path, "rb");
     if (!file) return "";
-    struct stat before = {0}, after = {0};
 #ifdef NS_WIN
-    if (fstat(_fileno(file), &before) != 0) { fclose(file); return ""; }
+    struct _stat64 before = {0}, after = {0};
+    if (_fstat64(_fileno(file), &before) != 0) { fclose(file); return ""; }
 #else
+    struct stat before = {0}, after = {0};
     if (fstat(fileno(file), &before) != 0) { fclose(file); return ""; }
 #endif
     ns_sha256_core_ctx ctx;
@@ -2136,9 +2373,16 @@ const char *os_file_hash(const char *path) {
     while ((size = fread(data, 1, sizeof(data), file)) > 0) ns_sha256_core_update(&ctx, data, size);
     int failed = ferror(file);
     fclose(file);
+#ifdef NS_WIN
+    wchar_t wide[OS_MAX_PATH];
+    int st_rc = os_win_utf8_to_wide(path, wide, OS_MAX_PATH) ? _wstat64(wide, &after) : _stat64(path, &after);
+    if (failed || st_rc != 0 || before.st_size != after.st_size ||
+        before.st_mtime != after.st_mtime || before.st_ctime != after.st_ctime) return "";
+#else
     if (failed || stat(path, &after) != 0 || before.st_size != after.st_size ||
         before.st_ino != after.st_ino || before.st_dev != after.st_dev ||
         before.st_mtime != after.st_mtime || before.st_ctime != after.st_ctime) return "";
+#endif
 #if defined(__APPLE__)
     if (before.st_mtimespec.tv_nsec != after.st_mtimespec.tv_nsec || before.st_ctimespec.tv_nsec != after.st_ctimespec.tv_nsec) return "";
 #elif !defined(NS_WIN)
@@ -2149,12 +2393,14 @@ const char *os_file_hash(const char *path) {
     return os_hash_hex;
 }
 
-#if !defined(NS_WIN) && !(defined(__APPLE__) && TARGET_OS_IPHONE)
+#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
+#if !defined(NS_WIN)
 #include <spawn.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/wait.h>
 extern char **environ;
+#endif
 static ns_thread_local char *os_git_output;
 static ns_thread_local size_t os_git_output_len;
 static ns_thread_local i32 os_git_last_status = -1;
@@ -2162,6 +2408,205 @@ i32 os_git_status(void) { return os_git_last_status; }
 // A thread's last Git result lives until its next call. Lens calls Git from
 // worker tasks, each on a thread of its own, so a result left in thread-local
 // storage leaked when the thread ended; these keys free it at thread exit.
+#ifdef NS_WIN
+static DWORD os_git_fls_index = FLS_OUT_OF_INDEXES;
+static INIT_ONCE os_git_fls_once = INIT_ONCE_STATIC_INIT;
+static void WINAPI os_git_fls_free(void *ptr) {
+    if (!ptr) return;
+    char **slots = (char **)ptr;
+    for (int i = 0; i < 3; ++i) free(slots[i]);
+    free(slots);
+}
+static BOOL CALLBACK os_git_fls_init(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    ns_unused(once); ns_unused(param); ns_unused(ctx);
+    os_git_fls_index = FlsAlloc(os_git_fls_free);
+    return TRUE;
+}
+static char *os_git_keep(int which, char *text) {
+    InitOnceExecuteOnce(&os_git_fls_once, os_git_fls_init, NULL, NULL);
+    if (os_git_fls_index != FLS_OUT_OF_INDEXES && which >= 0 && which < 3) {
+        char **slots = (char **)FlsGetValue(os_git_fls_index);
+        if (!slots) {
+            slots = (char **)calloc(3, sizeof(char *));
+            if (slots) FlsSetValue(os_git_fls_index, slots);
+        }
+        if (slots) slots[which] = text;
+    }
+    return text;
+}
+
+static ns_bool os_git_win_append(wchar_t **buf, size_t *len, size_t *cap, const wchar_t *s, size_t n) {
+    if (*len + n + 1 > *cap) {
+        size_t ncap = (*cap ? *cap : 256);
+        while (ncap < *len + n + 1) ncap *= 2;
+        wchar_t *grown = (wchar_t *)realloc(*buf, ncap * sizeof(wchar_t));
+        if (!grown) return false;
+        *buf = grown;
+        *cap = ncap;
+    }
+    if (n > 0) memcpy(*buf + *len, s, n * sizeof(wchar_t));
+    *len += n;
+    (*buf)[*len] = L'\0';
+    return true;
+}
+
+static ns_bool os_git_win_quote_arg(wchar_t **buf, size_t *len, size_t *cap, const char *utf8) {
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+    if (wlen <= 0) return false;
+    wchar_t *arg = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
+    if (!arg) return false;
+    MultiByteToWideChar(CP_UTF8, 0, utf8, -1, arg, wlen);
+    size_t alen = (size_t)(wlen - 1);
+    ns_bool need_quote = (alen == 0);
+    for (size_t i = 0; i < alen; i++) {
+        if (arg[i] == L' ' || arg[i] == L'\t' || arg[i] == L'"') { need_quote = true; break; }
+    }
+    ns_bool ok = true;
+    if (!need_quote) {
+        ok = os_git_win_append(buf, len, cap, arg, alen);
+    } else {
+        ok = os_git_win_append(buf, len, cap, L"\"", 1);
+        for (size_t i = 0; ok && i < alen; i++) {
+            size_t bs = 0;
+            while (i < alen && arg[i] == L'\\') { bs++; i++; }
+            if (i == alen) {
+                for (size_t k = 0; ok && k < bs * 2; k++) ok = os_git_win_append(buf, len, cap, L"\\", 1);
+                break;
+            } else if (arg[i] == L'"') {
+                for (size_t k = 0; ok && k < bs * 2 + 1; k++) ok = os_git_win_append(buf, len, cap, L"\\", 1);
+                ok = ok && os_git_win_append(buf, len, cap, L"\"", 1);
+            } else {
+                for (size_t k = 0; ok && k < bs; k++) ok = os_git_win_append(buf, len, cap, L"\\", 1);
+                ok = ok && os_git_win_append(buf, len, cap, &arg[i], 1);
+            }
+        }
+        ok = ok && os_git_win_append(buf, len, cap, L"\"", 1);
+    }
+    free(arg);
+    return ok;
+}
+
+static wchar_t *os_git_win_build_cmdline(char *const argv[]) {
+    wchar_t *buf = NULL;
+    size_t len = 0, cap = 0;
+    for (int i = 0; argv[i]; i++) {
+        if (i > 0 && !os_git_win_append(&buf, &len, &cap, L" ", 1)) { free(buf); return NULL; }
+        const char *a = (i == 0 && strcmp(argv[i], "git") == 0) ? "git.exe" : argv[i];
+        if (!os_git_win_quote_arg(&buf, &len, &cap, a)) { free(buf); return NULL; }
+    }
+    return buf;
+}
+
+static wchar_t *os_git_win_build_env(void) {
+    LPWCH base = GetEnvironmentStringsW();
+    if (!base) return NULL;
+    size_t total = 0;
+    for (const wchar_t *p = base; *p; ) {
+        size_t elen = wcslen(p);
+        if (_wcsnicmp(p, L"GIT_TERMINAL_PROMPT=", 20) != 0) total += elen + 1;
+        p += elen + 1;
+    }
+    static const wchar_t prompt_off[] = L"GIT_TERMINAL_PROMPT=0";
+    total += (sizeof(prompt_off) / sizeof(wchar_t)) + 1;
+    wchar_t *out = (wchar_t *)malloc(total * sizeof(wchar_t));
+    if (!out) { FreeEnvironmentStringsW(base); return NULL; }
+    size_t pos = 0;
+    for (const wchar_t *p = base; *p; ) {
+        size_t elen = wcslen(p);
+        if (_wcsnicmp(p, L"GIT_TERMINAL_PROMPT=", 20) != 0) {
+            memcpy(out + pos, p, (elen + 1) * sizeof(wchar_t));
+            pos += elen + 1;
+        }
+        p += elen + 1;
+    }
+    FreeEnvironmentStringsW(base);
+    memcpy(out + pos, prompt_off, sizeof(prompt_off));
+    pos += sizeof(prompt_off) / sizeof(wchar_t);
+    out[pos] = L'\0';
+    return out;
+}
+
+static ns_bool os_git_win_spawn(char *const argv[], ns_bool merge_stderr, ns_bool no_prompt_env,
+                                HANDLE *out_read, PROCESS_INFORMATION *out_pi) {
+    *out_read = NULL;
+    ZeroMemory(out_pi, sizeof(*out_pi));
+    wchar_t *cmdline = os_git_win_build_cmdline(argv);
+    if (!cmdline) return false;
+    wchar_t *env = no_prompt_env ? os_git_win_build_env() : NULL;
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+    HANDLE pipe_r = NULL, pipe_w = NULL;
+    if (!CreatePipe(&pipe_r, &pipe_w, &sa, 0)) {
+        free(env); free(cmdline); return false;
+    }
+    SetHandleInformation(pipe_r, HANDLE_FLAG_INHERIT, 0);
+    HANDLE h_nul_in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                  &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE h_nul_err = merge_stderr ? pipe_w :
+                       CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                   &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    STARTUPINFOW si;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = (h_nul_in != INVALID_HANDLE_VALUE) ? h_nul_in : NULL;
+    si.hStdOutput = pipe_w;
+    si.hStdError = (h_nul_err != INVALID_HANDLE_VALUE) ? h_nul_err : NULL;
+    BOOL ok = CreateProcessW(NULL, cmdline, NULL, NULL, TRUE,
+                             CREATE_NO_WINDOW | (env ? CREATE_UNICODE_ENVIRONMENT : 0),
+                             env, NULL, &si, out_pi);
+    CloseHandle(pipe_w);
+    if (h_nul_in != INVALID_HANDLE_VALUE) CloseHandle(h_nul_in);
+    if (!merge_stderr && h_nul_err != INVALID_HANDLE_VALUE) CloseHandle(h_nul_err);
+    free(env);
+    free(cmdline);
+    if (!ok) {
+        CloseHandle(pipe_r);
+        return false;
+    }
+    *out_read = pipe_r;
+    return true;
+}
+
+static const char *os_git_capture(char *const argv[], i32 limit, int *exit_status) {
+    free(os_git_output);
+    os_git_output = os_git_keep(0, NULL);
+    os_git_output_len = 0;
+    *exit_status = -1;
+    os_git_last_status = -1;
+    if (limit < 1 || limit > 1048576) return "";
+    HANDLE pipe_r = NULL;
+    PROCESS_INFORMATION pi;
+    if (!os_git_win_spawn(argv, false, false, &pipe_r, &pi)) return "";
+    os_git_output = os_git_keep(0, (char *)malloc((size_t)limit + 1));
+    size_t used = 0;
+    ns_bool failed = os_git_output == NULL;
+    char chunk[8192];
+    while (!failed) {
+        DWORD n = 0;
+        if (!ReadFile(pipe_r, chunk, sizeof(chunk), &n, NULL)) {
+            if (GetLastError() == ERROR_BROKEN_PIPE) break;
+            failed = true;
+            break;
+        }
+        if (n == 0) break;
+        if (used + (size_t)n > (size_t)limit) { failed = true; break; }
+        memcpy(os_git_output + used, chunk, (size_t)n);
+        used += (size_t)n;
+    }
+    if (failed) TerminateProcess(pi.hProcess, 1);
+    CloseHandle(pipe_r);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = (DWORD)-1;
+    if (GetExitCodeProcess(pi.hProcess, &code)) *exit_status = (int)code;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (failed) { free(os_git_output); os_git_output = os_git_keep(0, NULL); return ""; }
+    os_git_output[used] = 0;
+    os_git_output_len = used;
+    os_git_last_status = *exit_status;
+    return os_git_output;
+}
+#else
 static pthread_key_t os_git_keys[3];
 static pthread_once_t os_git_keys_once = PTHREAD_ONCE_INIT;
 static void os_git_keys_init(void) { for (int i = 0; i < 3; ++i) pthread_key_create(&os_git_keys[i], free); }
@@ -2219,6 +2664,7 @@ static const char *os_git_capture(char *const argv[], i32 limit, int *exit_statu
     os_git_last_status = *exit_status;
     return os_git_output;
 }
+#endif
 
 // Porcelain v1 -z: "XY PATH\0", or "XY TO\0FROM\0" when either status is R/C.
 // NUL separators cannot cross the FFI string boundary, so the result is one
@@ -2325,9 +2771,16 @@ const char *os_git_change_kinds(const char *path) { return os_git_changes_list(p
 static ns_bool os_git_path(const char *path, char parent[OS_MAX_PATH], const char **name) {
     if (!path || !path[0] || strlen(path) >= OS_MAX_PATH) return false;
     const char *slash = strrchr(path, '/');
+#ifdef NS_WIN
+    const char *backslash = strrchr(path, '\\');
+    if (backslash && (!slash || backslash > slash)) slash = backslash;
+#endif
     if (!slash) { strcpy(parent, "."); *name = path; return true; }
     size_t n = (size_t)(slash - path);
     if (n == 0) n = 1;
+#ifdef NS_WIN
+    else if (n == 2 && slash[-1] == ':') n = 3;
+#endif
     memcpy(parent, path, n); parent[n] = 0;
     *name = slash + 1;
     return (*name)[0] != 0;
@@ -2363,6 +2816,24 @@ const char *os_git_base(const char *path, i32 max_bytes) {
 }
 
 static ns_bool os_git_temp(char path[OS_MAX_PATH], const char *text) {
+#ifdef NS_WIN
+    wchar_t dir[MAX_PATH];
+    wchar_t wfile[MAX_PATH];
+    DWORD dlen = GetTempPathW(MAX_PATH, dir);
+    if (dlen == 0 || dlen >= MAX_PATH) return false;
+    if (GetTempFileNameW(dir, L"nsd", 0, wfile) == 0) return false;
+    if (!os_win_wide_to_utf8(wfile, path, OS_MAX_PATH)) {
+        DeleteFileW(wfile);
+        return false;
+    }
+    FILE *fp = _wfopen(wfile, L"wb");
+    if (!fp) { DeleteFileW(wfile); return false; }
+    size_t len = strlen(text);
+    ns_bool ok = (len == 0) || (fwrite(text, 1, len, fp) == len);
+    if (fclose(fp) != 0) ok = false;
+    if (!ok) { DeleteFileW(wfile); return false; }
+    return true;
+#else
     const char *tmp = getenv("TMPDIR");
     if (!tmp || !tmp[0]) tmp = "/tmp";
     if (snprintf(path, OS_MAX_PATH, "%s/ns-lens-diff-XXXXXX", tmp) >= OS_MAX_PATH) return false;
@@ -2377,6 +2848,17 @@ static ns_bool os_git_temp(char path[OS_MAX_PATH], const char *text) {
     }
     if (close(fd) != 0) { unlink(path); return false; }
     return true;
+#endif
+}
+
+static void os_git_unlink(const char *path) {
+#ifdef NS_WIN
+    wchar_t wpath[OS_MAX_PATH];
+    if (os_win_utf8_to_wide(path, wpath, OS_MAX_PATH)) DeleteFileW(wpath);
+    else _unlink(path);
+#else
+    unlink(path);
+#endif
 }
 
 const char *os_git_diff_text(const char *before, const char *after, i32 max_bytes) {
@@ -2384,24 +2866,32 @@ const char *os_git_diff_text(const char *before, const char *after, i32 max_byte
     if (strcmp(before, after) == 0) { os_git_last_status = 0; return ""; }
     char a[OS_MAX_PATH], b[OS_MAX_PATH]; int status;
     if (!os_git_temp(a, before)) return "";
-    if (!os_git_temp(b, after)) { unlink(a); return ""; }
+    if (!os_git_temp(b, after)) { os_git_unlink(a); return ""; }
     char *args[] = {"git", "--no-pager", "diff", "--no-index", "--no-ext-diff", "--no-textconv",
                     "--no-color", "--unified=0", "--", a, b, NULL};
     const char *result = os_git_capture(args, max_bytes, &status);
-    unlink(a); unlink(b);
+    os_git_unlink(a); os_git_unlink(b);
     return status == 0 || status == 1 ? result : "";
 }
 
 // Progress is process-wide so the thread that draws can read it while a
 // worker thread waits on Git.
+#ifdef NS_WIN
+static volatile LONG os_git_progress_value = -1;
+i32 os_git_progress(void) { return (i32)InterlockedCompareExchange(&os_git_progress_value, 0, 0); }
+static void os_git_progress_set(i32 v) { InterlockedExchange(&os_git_progress_value, (LONG)v); }
+#else
 static i32 os_git_progress_value = -1;
 i32 os_git_progress(void) { return __atomic_load_n(&os_git_progress_value, __ATOMIC_RELAXED); }
+static void os_git_progress_set(i32 v) { __atomic_store_n(&os_git_progress_value, v, __ATOMIC_RELAXED); }
+#endif
 
 #define OS_GIT_RUN_KEEP 65536
 // Enough for a commit that names each of its paths.
 #define OS_GIT_RUN_ARGS 8192
 static ns_thread_local char *os_git_run_text;
 
+#ifndef NS_WIN
 // The environment plus GIT_TERMINAL_PROMPT=0, so a missing credential fails
 // instead of waiting on a prompt nobody can see.
 static char **os_git_run_env(void) {
@@ -2417,6 +2907,7 @@ static char **os_git_run_env(void) {
     env[used] = NULL;
     return env;
 }
+#endif
 
 // Track the last "NN%" in Git's progress output across read boundaries.
 static void os_git_run_scan(const char *data, size_t n, i32 *number, i32 *digits) {
@@ -2427,7 +2918,7 @@ static void os_git_run_scan(const char *data, size_t n, i32 *number, i32 *digits
             (*digits)++;
         } else {
             if (c == '%' && *digits >= 1 && *digits <= 3 && *number <= 100)
-                __atomic_store_n(&os_git_progress_value, *number, __ATOMIC_RELAXED);
+                os_git_progress_set(*number);
             *number = 0;
             *digits = 0;
         }
@@ -2438,11 +2929,15 @@ const char *os_git_run(const char *folder, const char *args) {
     free(os_git_run_text);
     os_git_run_text = os_git_keep(2, NULL);
     os_git_last_status = -1;
-    __atomic_store_n(&os_git_progress_value, -1, __ATOMIC_RELAXED);
+    os_git_progress_set(-1);
     if (!folder || !folder[0] || !args) return "";
+#ifdef NS_WIN
+    char *list = _strdup(args);
+#else
     char *list = strdup(args);
+#endif
     if (!list) return "";
-    char **argv = malloc((OS_GIT_RUN_ARGS + 4) * sizeof(char *));
+    char **argv = (char **)malloc((OS_GIT_RUN_ARGS + 4) * sizeof(char *));
     if (!argv) { free(list); return ""; }
     int argc = 0;
     argv[argc++] = "git";
@@ -2459,6 +2954,42 @@ const char *os_git_run(const char *folder, const char *args) {
         p = end + 1;
     }
     argv[argc] = NULL;
+#ifdef NS_WIN
+    HANDLE pipe_r = NULL;
+    PROCESS_INFORMATION pi;
+    ns_bool ok = os_git_win_spawn(argv, true, true, &pipe_r, &pi);
+    free(argv);
+    free(list);
+    if (!ok) return "";
+    // Keep only the tail: the last lines carry Git's result or error.
+    char *text = (char *)malloc(OS_GIT_RUN_KEEP * 2 + 1);
+    size_t used = 0;
+    i32 number = 0, digits = 0;
+    char chunk[8192];
+    for (;;) {
+        DWORD n = 0;
+        if (!ReadFile(pipe_r, chunk, sizeof(chunk), &n, NULL) || n == 0) break;
+        os_git_run_scan(chunk, (size_t)n, &number, &digits);
+        if (!text) continue;
+        if (used + (size_t)n > OS_GIT_RUN_KEEP * 2) {
+            memmove(text, text + used - OS_GIT_RUN_KEEP, OS_GIT_RUN_KEEP);
+            used = OS_GIT_RUN_KEEP;
+        }
+        memcpy(text + used, chunk, (size_t)n);
+        used += (size_t)n;
+    }
+    CloseHandle(pipe_r);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = (DWORD)-1;
+    int status = GetExitCodeProcess(pi.hProcess, &code) ? (int)code : -1;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (!text) return "";
+    text[used] = 0;
+    os_git_run_text = os_git_keep(2, text);
+    os_git_last_status = status;
+    return os_git_run_text;
+#else
     char **env = os_git_run_env();
     int pipes[2];
     if (!env || pipe(pipes) != 0) { free(env); free(argv); free(list); return ""; }
@@ -2513,6 +3044,7 @@ const char *os_git_run(const char *folder, const char *args) {
     os_git_run_text = os_git_keep(2, text);
     os_git_last_status = status >= 0 && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     return os_git_run_text;
+#endif
 }
 #elif !defined(NS_GIT_EMBEDDED)
 i32 os_git_status(void) { return -1; }

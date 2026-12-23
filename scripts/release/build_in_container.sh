@@ -104,6 +104,28 @@ NS
     wait "$server" 2>/dev/null || true
     wineserver -k 2>/dev/null || true
     rm -rf "$smoke_tmp"
+
+    # Build and stage Windows executables and resources for ns_lens and ns_vision.
+    cd /work/src
+    for app in ns_lens ns_vision; do
+        echo "[WIN] building nscode/$app"
+        wine "$ns" build --force "nscode/$app"
+        artifact=""
+        for candidate in "nscode/$app/bin/$app/$app.exe" "nscode/$app/bin/$app.exe"; do
+            if [ -f "$candidate" ]; then
+                artifact="$candidate"
+                break
+            fi
+        done
+        test -n "$artifact" || { echo "build_in_container: nscode/$app produced no .exe" >&2; exit 1; }
+        cp "$artifact" "$root/bin/$app.exe"
+        share="$root/share/nscode/$app"
+        rm -rf "$share"
+        mkdir -p "$share"
+        (cd "nscode/$app" && tar -cf - --exclude ./bin --exclude ./test .) | (cd "$share" && tar -xf -)
+        : > "$share/.ns-resources"
+    done
+    wineserver -k 2>/dev/null || true
     ;;
 *)
     echo "build_in_container: unknown target $target" >&2

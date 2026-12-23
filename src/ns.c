@@ -9233,11 +9233,180 @@ static i32 ns_exec_installed_app(i32 argc, i8 **argv) {
     return code;
 }
 #else
+static void ns_win_cmd_append(char **buf, size_t *len, size_t *cap, const char *s, size_t n) {
+    if (*len + n + 1 > *cap) {
+        size_t ncap = *cap ? *cap : 256;
+        while (ncap < *len + n + 1) ncap *= 2;
+        char *grown = (char *)realloc(*buf, ncap);
+        if (!grown) return;
+        *buf = grown;
+        *cap = ncap;
+    }
+    if (n > 0) memcpy(*buf + *len, s, n);
+    *len += n;
+    (*buf)[*len] = '\0';
+}
+
+static void ns_win_cmd_quote(char **buf, size_t *len, size_t *cap, const char *arg) {
+    size_t alen = arg ? strlen(arg) : 0;
+    ns_bool need_quote = (alen == 0);
+    for (size_t i = 0; i < alen; i++) {
+        if (arg[i] == ' ' || arg[i] == '\t' || arg[i] == '"') { need_quote = true; break; }
+    }
+    if (!need_quote) {
+        ns_win_cmd_append(buf, len, cap, arg, alen);
+        return;
+    }
+    ns_win_cmd_append(buf, len, cap, "\"", 1);
+    for (size_t i = 0; i < alen; i++) {
+        size_t bs = 0;
+        while (i < alen && arg[i] == '\\') { bs++; i++; }
+        if (i == alen) {
+            for (size_t k = 0; k < bs * 2; k++) ns_win_cmd_append(buf, len, cap, "\\", 1);
+            break;
+        } else if (arg[i] == '"') {
+            for (size_t k = 0; k < bs * 2 + 1; k++) ns_win_cmd_append(buf, len, cap, "\\", 1);
+            ns_win_cmd_append(buf, len, cap, "\"", 1);
+        } else {
+            for (size_t k = 0; k < bs; k++) ns_win_cmd_append(buf, len, cap, "\\", 1);
+            ns_win_cmd_append(buf, len, cap, &arg[i], 1);
+        }
+    }
+    ns_win_cmd_append(buf, len, cap, "\"", 1);
+}
+
 static i32 ns_exec_installed_app(i32 argc, i8 **argv) {
-    ns_unused(argc);
-    ns_unused(argv);
-    ns_unused(ns_command_words);
-    return -1;
+    const char *word = argv[0];
+    if (!word || !word[0] || word[0] == '-' || strchr(word, '/') != ns_null || strchr(word, '\\') != ns_null) {
+        return -1;
+    }
+    for (size_t i = 0; i < sizeof(ns_command_words) / sizeof(ns_command_words[0]); i++) {
+        if (strcmp(word, ns_command_words[i]) == 0) return -1;
+    }
+    DWORD attrs = GetFileAttributesA(word);
+    if (attrs != INVALID_FILE_ATTRIBUTES) return -1;
+
+    ns_str self = ns_project_current_executable();
+    if (self.data == ns_null) return -1;
+    ns_str bin = ns_path_dirname_safe(self);
+    ns_str root = ns_path_parent(bin);
+
+    char names[2][512];
+    snprintf(names[0], sizeof(names[0]), "ns_%s", word);
+    snprintf(names[1], sizeof(names[1]), "%s", word);
+
+    char exe[4096] = {0};
+    char share_dir[4096] = {0};
+    ns_bool is_exe = false;
+    ns_bool is_cmd = false;
+    ns_bool is_source = false;
+
+    for (i32 i = 0; i < 2 && !is_exe && !is_cmd; i++) {
+        char candidate[4096];
+        snprintf(candidate, sizeof(candidate), "%.*s\\%s.exe", bin.len, bin.data, names[i]);
+        if (_stricmp(candidate, self.data) != 0 && ns_file_exists(ns_str_cstr(candidate))) {
+            snprintf(exe, sizeof(exe), "%s", candidate);
+            snprintf(share_dir, sizeof(share_dir), "%.*s\\share\\nscode\\%s", root.len, root.data, names[i]);
+            is_exe = true;
+            break;
+        }
+        snprintf(candidate, sizeof(candidate), "%.*s\\%s.cmd", bin.len, bin.data, names[i]);
+        if (ns_file_exists(ns_str_cstr(candidate))) {
+            snprintf(exe, sizeof(exe), "%s", candidate);
+            is_cmd = true;
+            break;
+        }
+    }
+
+    if (!is_exe && !is_cmd) {
+        const char *sources[2] = {"share\\nscode", "nscode"};
+        for (i32 i = 0; i < 2 && !is_source; i++) {
+            for (i32 j = 0; j < 2 && !is_source; j++) {
+                char mod[4096];
+                snprintf(mod, sizeof(mod), "%.*s\\%s\\%s\\ns.mod", root.len, root.data, sources[j], names[i]);
+                if (ns_file_exists(ns_str_cstr(mod))) {
+                    snprintf(exe, sizeof(exe), "%.*s\\%s\\%s", root.len, root.data, sources[j], names[i]);
+                    is_source = true;
+                }
+            }
+        }
+    }
+
+    ns_str_free(root);
+    ns_str_free(bin);
+    ns_str_free(self);
+
+    if (!is_exe && !is_cmd && !is_source) return -1;
+
+    i32 count = argc - 1;
+    char **resolved = (char **)calloc((size_t)(count > 0 ? count : 1), sizeof(char *));
+    if (!resolved) return 1;
+    for (i32 i = 0; i < count; i++) {
+        const char *arg = argv[i + 1];
+        char full[4096];
+        if (arg && arg[0] != '-' && GetFullPathNameA(arg, sizeof(full), full, NULL) > 0 &&
+            GetFileAttributesA(full) != INVALID_FILE_ATTRIBUTES) {
+            resolved[i] = _strdup(full);
+        } else {
+            resolved[i] = _strdup(arg ? arg : "");
+        }
+    }
+
+    ns_publish_program_args(count, resolved);
+    for (i32 i = count; i < 64; i++) {
+        char envname[32];
+        snprintf(envname, sizeof(envname), "NS_ARG%d", i);
+        SetEnvironmentVariableA(envname, NULL);
+    }
+
+    i32 code = 0;
+    if (is_source) {
+        ns_info("app", "running %s\n", exe);
+        ns_configure_vm_runtime_paths(&vm);
+        ns_exec_run(ns_str_cstr(exe), 0, false, true);
+    } else {
+        char *cmdline = NULL;
+        size_t clen = 0, ccap = 0;
+        if (is_cmd) {
+            ns_win_cmd_quote(&cmdline, &clen, &ccap, "cmd.exe");
+            ns_win_cmd_append(&cmdline, &clen, &ccap, " /c ", 4);
+        }
+        ns_win_cmd_quote(&cmdline, &clen, &ccap, exe);
+        for (i32 i = 0; i < count; i++) {
+            ns_win_cmd_append(&cmdline, &clen, &ccap, " ", 1);
+            ns_win_cmd_quote(&cmdline, &clen, &ccap, resolved[i]);
+        }
+
+        // Launch resource-heavy apps (like ns_vision) inside their share directory
+        // so relative assets/ lookups succeed; keep caller cwd for editors (ns_lens).
+        const char *cwd = NULL;
+        if (is_exe && share_dir[0]) {
+            char assets_dir[4096];
+            snprintf(assets_dir, sizeof(assets_dir), "%s\\assets", share_dir);
+            if (ns_is_dir(ns_str_cstr(assets_dir))) cwd = share_dir;
+        }
+
+        STARTUPINFOA si;
+        PROCESS_INFORMATION pi;
+        ZeroMemory(&si, sizeof(si));
+        ZeroMemory(&pi, sizeof(pi));
+        si.cb = sizeof(si);
+        if (!CreateProcessA(NULL, cmdline, NULL, NULL, FALSE, 0, NULL, cwd, &si, &pi)) {
+            ns_warn("app", "failed to launch %s\n", exe);
+            code = 1;
+        } else {
+            WaitForSingleObject(pi.hProcess, INFINITE);
+            DWORD exit_code = 0;
+            if (GetExitCodeProcess(pi.hProcess, &exit_code)) code = (i32)exit_code;
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+        free(cmdline);
+    }
+
+    for (i32 i = 0; i < count; i++) free(resolved[i]);
+    free(resolved);
+    return code;
 }
 #endif
 

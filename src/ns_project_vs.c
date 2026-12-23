@@ -240,10 +240,17 @@ static ns_bool ns_vs_mkdir_p(const char *path) {
 }
 
 static ns_bool ns_vs_file_matches_bytes(const char *path, const char *data, size_t len) {
+#if defined(_WIN32)
+    struct _stat info;
+    if (_stat(path, &info) != 0 || (info.st_mode & _S_IFMT) != _S_IFREG || info.st_size < 0 || (size_t)info.st_size != len) {
+        return false;
+    }
+#else
     struct stat info;
     if (stat(path, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0 || (size_t)info.st_size != len) {
         return false;
     }
+#endif
     if (len == 0) return true;
     FILE *file = fopen(path, "rb");
     if (file == NULL) return false;
