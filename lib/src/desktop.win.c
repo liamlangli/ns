@@ -31,6 +31,7 @@
 
 extern void *view_win_hwnd(void);
 extern void view_win_set_close_interceptor(ns_bool (*fn)(void));
+extern ns_bool gpu_dx12_adapter_luid(u32 *low, i32 *high);
 
 // ---- Verified COM / WinRT GUIDs --------------------------------------------
 
@@ -252,6 +253,7 @@ typedef HRESULT (WINAPI *pfn_D3D11CreateDevice)(IDXGIAdapter *, D3D_DRIVER_TYPE,
 typedef HRESULT (WINAPI *pfn_CreateDirect3D11DeviceFromDXGIDevice)(IDXGIDevice *, IUnknown **);
 typedef HRESULT (WINAPI *pfn_DwmGetWindowAttribute)(HWND, DWORD, PVOID, DWORD);
 typedef HRESULT (WINAPI *pfn_DwmExtendFrameIntoClientArea)(HWND, const ns_margins *);
+typedef HRESULT (WINAPI *pfn_CreateDXGIFactory1)(REFIID riid, void **ppFactory);
 
 // ---- Module state ----------------------------------------------------------
 
@@ -272,6 +274,7 @@ typedef struct ns_win_app_entry {
 typedef struct ns_win_capture {
     u64 handle;
     HWND hwnd;
+    // Worker-owned WGC / D3D11 resources:
     ns_capture_item *item;
     ns_frame_pool *pool;
     ns_capture_session *session;
@@ -281,14 +284,26 @@ typedef struct ns_win_capture {
     ns_size_int32 pool_size;
     i32 max_width;
     u64 min_interval_ms;
-    u64 last_upload_ms;
+    u64 last_capture_ms;
+    u8 *work_buf;
+    size_t work_cap;
+    // Lock-protected CPU pixel handoff (worker -> main thread):
+    u8 *ready_buf;
+    size_t ready_cap;
+    i32 ready_w;
+    i32 ready_h;
+    u64 frame_seq;
+    // Main-thread-owned DX12 upload state:
+    u8 *upload_buf;
+    size_t upload_cap;
+    u64 uploaded_seq;
     u32 texture;
     i32 tex_w;
     i32 tex_h;
-    u8 *pack_buf;
-    size_t pack_cap;
+    // Shared status flags (protected by _cap_lock):
     i32 state;
     ns_bool paused;
+    ns_bool closing;
     ns_bool used;
 } ns_win_capture;
 
@@ -297,12 +312,14 @@ static struct {
     ns_bool wgc_ready;
     HMODULE combase;
     HMODULE d3d11_mod;
+    HMODULE dxgi_mod;
     HMODULE dwmapi;
     pfn_RoInitialize RoInitialize;
     pfn_RoGetActivationFactory RoGetActivationFactory;
     pfn_WindowsCreateStringReference WindowsCreateStringReference;
     pfn_D3D11CreateDevice D3D11CreateDevice;
     pfn_CreateDirect3D11DeviceFromDXGIDevice CreateDirect3D11DeviceFromDXGIDevice;
+    pfn_CreateDXGIFactory1 CreateDXGIFactory1;
     pfn_DwmGetWindowAttribute DwmGetWindowAttribute;
     pfn_DwmExtendFrameIntoClientArea DwmExtendFrameIntoClientArea;
     ID3D11Device *d3d_device;
@@ -314,6 +331,10 @@ static struct {
 
 static ns_win_capture _captures[DESKTOP_MAX_CAPTURES];
 static u64 _next_handle = 1;
+static INIT_ONCE _cap_lock_once = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION _cap_lock;
+static HANDLE _cap_thread;
+static volatile LONG _cap_stop;
 
 static ns_win_window_entry *_windows;
 static i32 _window_count;
@@ -449,12 +470,68 @@ static ns_bool desktop_wgc_init(void) {
         return false;
     }
 
+    // Prefer the exact hardware adapter chosen by gpu.dx12.c (or largest VRAM)
+    // so dual-GPU AMD X3D + discrete RTX systems never capture on the iGPU.
+    IDXGIAdapter1 *chosen_adapter = NULL;
+    _wgc.dxgi_mod = LoadLibraryW(L"dxgi.dll");
+    if (_wgc.dxgi_mod) {
+        _wgc.CreateDXGIFactory1 = (pfn_CreateDXGIFactory1)(void *)
+            GetProcAddress(_wgc.dxgi_mod, "CreateDXGIFactory1");
+        if (_wgc.CreateDXGIFactory1) {
+            static const GUID kIID_IDXGIFactory1 =
+                {0x770aae78, 0xf26f, 0x4dba, {0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}};
+            IDXGIFactory1 *factory = NULL;
+            if (SUCCEEDED(_wgc.CreateDXGIFactory1(&kIID_IDXGIFactory1, (void **)&factory)) && factory) {
+                u32 want_lo = 0;
+                i32 want_hi = 0;
+                ns_bool match_luid = gpu_dx12_adapter_luid(&want_lo, &want_hi);
+                SIZE_T best_vram = 0;
+                for (UINT i = 0; ; i++) {
+                    IDXGIAdapter1 *cand = NULL;
+                    if (FAILED(factory->lpVtbl->EnumAdapters1(factory, i, &cand)) || !cand) break;
+                    DXGI_ADAPTER_DESC1 desc = {0};
+                    if (SUCCEEDED(cand->lpVtbl->GetDesc1(cand, &desc)) &&
+                        !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+                        if (match_luid &&
+                            (u32)desc.AdapterLuid.LowPart == want_lo &&
+                            (i32)desc.AdapterLuid.HighPart == want_hi) {
+                            if (chosen_adapter) chosen_adapter->lpVtbl->Release(chosen_adapter);
+                            chosen_adapter = cand;
+                            cand = NULL;
+                            break;
+                        }
+                        if (!chosen_adapter || desc.DedicatedVideoMemory > best_vram) {
+                            if (chosen_adapter) chosen_adapter->lpVtbl->Release(chosen_adapter);
+                            chosen_adapter = cand;
+                            best_vram = desc.DedicatedVideoMemory;
+                            cand = NULL;
+                        }
+                    }
+                    if (cand) cand->lpVtbl->Release(cand);
+                }
+                factory->lpVtbl->Release(factory);
+            }
+        }
+    }
+
     D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
     D3D_FEATURE_LEVEL chosen = D3D_FEATURE_LEVEL_11_0;
-    hr = _wgc.D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL,
-                                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                                levels, 2, D3D11_SDK_VERSION,
-                                &_wgc.d3d_device, &chosen, &_wgc.d3d_ctx);
+    if (chosen_adapter) {
+        hr = _wgc.D3D11CreateDevice((IDXGIAdapter *)chosen_adapter, D3D_DRIVER_TYPE_UNKNOWN, NULL,
+                                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                    levels, 2, D3D11_SDK_VERSION,
+                                    &_wgc.d3d_device, &chosen, &_wgc.d3d_ctx);
+        chosen_adapter->lpVtbl->Release(chosen_adapter);
+        chosen_adapter = NULL;
+    } else {
+        hr = E_FAIL;
+    }
+    if (FAILED(hr)) {
+        hr = _wgc.D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL,
+                                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                    levels, 2, D3D11_SDK_VERSION,
+                                    &_wgc.d3d_device, &chosen, &_wgc.d3d_ctx);
+    }
     if (FAILED(hr)) {
         hr = _wgc.D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL,
                                     D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -671,17 +748,30 @@ const char *desktop_window_path(i32 index) {
     return (index >= 0 && index < _window_count && _windows[index].path) ? _windows[index].path : "";
 }
 
-// ---- WGC Capture -----------------------------------------------------------
+// ---- WGC Capture (async worker thread) -------------------------------------
+
+static BOOL CALLBACK desktop_cap_lock_init(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    ns_unused(once); ns_unused(param); ns_unused(ctx);
+    InitializeCriticalSection(&_cap_lock);
+    return TRUE;
+}
+
+static void desktop_cap_lock_ensure(void) {
+    InitOnceExecuteOnce(&_cap_lock_once, desktop_cap_lock_init, NULL, NULL);
+}
 
 static ns_win_capture *desktop_find_capture(u64 handle) {
     if (handle == 0) return NULL;
+    desktop_cap_lock_ensure();
     for (i32 i = 0; i < DESKTOP_MAX_CAPTURES; i++) {
-        if (_captures[i].used && _captures[i].handle == handle) return &_captures[i];
+        if (_captures[i].used && !_captures[i].closing && _captures[i].handle == handle) {
+            return &_captures[i];
+        }
     }
     return NULL;
 }
 
-static void desktop_capture_release_resources(ns_win_capture *cap) {
+static void desktop_capture_release_worker_resources(ns_win_capture *cap) {
     if (cap->session) {
         desktop_close_winrt((IUnknown *)cap->session);
         cap->session->lpVtbl->Release(cap->session);
@@ -700,26 +790,199 @@ static void desktop_capture_release_resources(ns_win_capture *cap) {
         cap->staging->lpVtbl->Release(cap->staging);
         cap->staging = NULL;
     }
-    if (cap->texture) {
-        gpu_texture_destroy(cap->texture);
-        cap->texture = 0;
+    free(cap->work_buf);
+    cap->work_buf = NULL;
+    cap->work_cap = 0;
+    EnterCriticalSection(&_cap_lock);
+    free(cap->ready_buf);
+    cap->ready_buf = NULL;
+    cap->ready_cap = 0;
+    cap->ready_w = 0;
+    cap->ready_h = 0;
+    cap->closing = false;
+    cap->used = false;
+    LeaveCriticalSection(&_cap_lock);
+}
+
+static void desktop_capture_poll_slot(ns_win_capture *cap, u64 now) {
+    if (!cap->pool || !IsWindow(cap->hwnd)) {
+        EnterCriticalSection(&_cap_lock);
+        cap->state = -2;
+        LeaveCriticalSection(&_cap_lock);
+        return;
     }
-    free(cap->pack_buf);
-    cap->pack_buf = NULL;
-    cap->pack_cap = 0;
+    if (now - cap->last_capture_ms < cap->min_interval_ms) return;
+
+    // Drain the free-threaded pool so we only process the newest frame.
+    ns_capture_frame *latest = NULL;
+    for (i32 tries = 0; tries < 8; tries++) {
+        ns_capture_frame *next = NULL;
+        HRESULT hr = cap->pool->lpVtbl->TryGetNextFrame(cap->pool, &next);
+        if (FAILED(hr) || !next) break;
+        if (latest) latest->lpVtbl->Release(latest);
+        latest = next;
+    }
+    if (!latest) return;
+
+    ns_size_int32 csize = {0, 0};
+    if (SUCCEEDED(latest->lpVtbl->get_ContentSize(latest, &csize)) &&
+        csize.width > 0 && csize.height > 0 &&
+        (csize.width != cap->pool_size.width || csize.height != cap->pool_size.height)) {
+        if (SUCCEEDED(cap->pool->lpVtbl->Recreate(cap->pool, _wgc.winrt_device,
+                                                  NS_DXGI_FORMAT_B8G8R8A8_UNORM, 2, csize))) {
+            cap->pool_size = csize;
+        }
+    }
+
+    void *surf_raw = NULL;
+    if (SUCCEEDED(latest->lpVtbl->get_Surface(latest, &surf_raw)) && surf_raw) {
+        IUnknown *surf = (IUnknown *)surf_raw;
+        ns_dxgi_access *access = NULL;
+        if (SUCCEEDED(surf->lpVtbl->QueryInterface(surf, &kIID_IDirect3DDxgiInterfaceAccess, (void **)&access)) && access) {
+            ID3D11Texture2D *src_tex = NULL;
+            if (SUCCEEDED(access->lpVtbl->GetInterface(access, &kIID_ID3D11Texture2D, (void **)&src_tex)) && src_tex) {
+                D3D11_TEXTURE2D_DESC desc;
+                src_tex->lpVtbl->GetDesc(src_tex, &desc);
+                i32 src_w = (i32)desc.Width;
+                i32 src_h = (i32)desc.Height;
+                if (src_w > 0 && src_h > 0) {
+                    if (!cap->staging || cap->staging_w != src_w || cap->staging_h != src_h) {
+                        if (cap->staging) {
+                            cap->staging->lpVtbl->Release(cap->staging);
+                            cap->staging = NULL;
+                        }
+                        D3D11_TEXTURE2D_DESC sd = desc;
+                        sd.MipLevels = 1;
+                        sd.ArraySize = 1;
+                        sd.SampleDesc.Count = 1;
+                        sd.SampleDesc.Quality = 0;
+                        sd.Usage = D3D11_USAGE_STAGING;
+                        sd.BindFlags = 0;
+                        sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                        sd.MiscFlags = 0;
+                        if (SUCCEEDED(_wgc.d3d_device->lpVtbl->CreateTexture2D(_wgc.d3d_device, &sd, NULL, &cap->staging))) {
+                            cap->staging_w = src_w;
+                            cap->staging_h = src_h;
+                        }
+                    }
+
+                    if (cap->staging) {
+                        _wgc.d3d_ctx->lpVtbl->CopyResource(_wgc.d3d_ctx, (ID3D11Resource *)cap->staging,
+                                                           (ID3D11Resource *)src_tex);
+                        D3D11_MAPPED_SUBRESOURCE mapped = {0};
+                        if (SUCCEEDED(_wgc.d3d_ctx->lpVtbl->Map(_wgc.d3d_ctx, (ID3D11Resource *)cap->staging,
+                                                                0, D3D11_MAP_READ, 0, &mapped))) {
+                            i32 use_w = (csize.width > 0 && csize.width < src_w) ? csize.width : src_w;
+                            i32 use_h = (csize.height > 0 && csize.height < src_h) ? csize.height : src_h;
+                            i32 out_w = use_w;
+                            i32 out_h = use_h;
+                            if (out_w > cap->max_width) {
+                                out_h = (i32)((int64_t)use_h * cap->max_width / use_w);
+                                if (out_h < 1) out_h = 1;
+                                out_w = cap->max_width;
+                            }
+                            size_t need = (size_t)out_w * (size_t)out_h * 4;
+                            if (need > cap->work_cap) {
+                                u8 *grown = (u8 *)realloc(cap->work_buf, need);
+                                if (grown) { cap->work_buf = grown; cap->work_cap = need; }
+                            }
+                            if (cap->work_cap >= need) {
+                                const u8 *base = (const u8 *)mapped.pData;
+                                if (out_w == use_w && out_h == use_h) {
+                                    size_t row_bytes = (size_t)out_w * 4;
+                                    for (i32 y = 0; y < out_h; y++) {
+                                        memcpy(cap->work_buf + (size_t)y * row_bytes,
+                                               base + (size_t)y * mapped.RowPitch, row_bytes);
+                                    }
+                                } else {
+                                    for (i32 y = 0; y < out_h; y++) {
+                                        i32 sy = (i32)((int64_t)y * use_h / out_h);
+                                        const u32 *srow = (const u32 *)(base + (size_t)sy * mapped.RowPitch);
+                                        u32 *drow = (u32 *)(cap->work_buf + (size_t)y * (size_t)out_w * 4);
+                                        for (i32 x = 0; x < out_w; x++) {
+                                            i32 sx = (i32)((int64_t)x * use_w / out_w);
+                                            drow[x] = srow[sx];
+                                        }
+                                    }
+                                }
+                                // Swap finished CPU buffer into ready slot without copying.
+                                EnterCriticalSection(&_cap_lock);
+                                if (!cap->closing) {
+                                    u8 *tmp_buf = cap->ready_buf;
+                                    size_t tmp_cap = cap->ready_cap;
+                                    cap->ready_buf = cap->work_buf;
+                                    cap->ready_cap = cap->work_cap;
+                                    cap->work_buf = tmp_buf;
+                                    cap->work_cap = tmp_cap;
+                                    cap->ready_w = out_w;
+                                    cap->ready_h = out_h;
+                                    cap->state = 1;
+                                    cap->frame_seq++;
+                                }
+                                LeaveCriticalSection(&_cap_lock);
+                                cap->last_capture_ms = now;
+                            }
+                            _wgc.d3d_ctx->lpVtbl->Unmap(_wgc.d3d_ctx, (ID3D11Resource *)cap->staging, 0);
+                        }
+                    }
+                }
+                src_tex->lpVtbl->Release(src_tex);
+            }
+            access->lpVtbl->Release(access);
+        }
+        surf->lpVtbl->Release(surf);
+    }
+    latest->lpVtbl->Release(latest);
+}
+
+static DWORD WINAPI desktop_capture_worker(LPVOID param) {
+    ns_unused(param);
+    if (_wgc.RoInitialize) _wgc.RoInitialize(NS_RO_INIT_MULTITHREADED);
+    while (!InterlockedCompareExchange(&_cap_stop, 0, 0)) {
+        ns_bool any_active = false;
+        u64 now = (u64)GetTickCount64();
+        for (i32 i = 0; i < DESKTOP_MAX_CAPTURES; i++) {
+            ns_win_capture *cap = &_captures[i];
+            EnterCriticalSection(&_cap_lock);
+            ns_bool used = cap->used;
+            ns_bool closing = cap->closing;
+            ns_bool paused = cap->paused;
+            LeaveCriticalSection(&_cap_lock);
+            if (!used) continue;
+            if (closing) {
+                desktop_capture_release_worker_resources(cap);
+                continue;
+            }
+            if (paused) continue;
+            any_active = true;
+            desktop_capture_poll_slot(cap, now);
+        }
+        Sleep(any_active ? 4 : 30);
+    }
+    return 0;
+}
+
+static void desktop_capture_worker_ensure(void) {
+    if (_cap_thread) return;
+    InterlockedExchange(&_cap_stop, 0);
+    _cap_thread = CreateThread(NULL, 0, desktop_capture_worker, NULL, 0, NULL);
 }
 
 u64 desktop_capture_open(u64 window, i32 max_width, i32 fps) {
     if (!desktop_wgc_init()) return 0;
+    desktop_cap_lock_ensure();
     HWND hwnd = (HWND)(uintptr_t)window;
     if (!hwnd || !IsWindow(hwnd)) {
         desktop_set_error("Invalid window handle");
         return 0;
     }
+
+    EnterCriticalSection(&_cap_lock);
     i32 slot = -1;
     for (i32 i = 0; i < DESKTOP_MAX_CAPTURES; i++) {
         if (!_captures[i].used) { slot = i; break; }
     }
+    LeaveCriticalSection(&_cap_lock);
     if (slot < 0) {
         desktop_set_error("Maximum simultaneous window captures reached");
         return 0;
@@ -786,6 +1049,7 @@ u64 desktop_capture_open(u64 window, i32 max_width, i32 fps) {
     if (max_width < 320) max_width = 320;
     if (max_width > 4096) max_width = 4096;
 
+    EnterCriticalSection(&_cap_lock);
     ns_win_capture *cap = &_captures[slot];
     memset(cap, 0, sizeof(*cap));
     cap->handle = _next_handle++;
@@ -798,159 +1062,82 @@ u64 desktop_capture_open(u64 window, i32 max_width, i32 fps) {
     cap->min_interval_ms = (fps == 15) ? 66u : 33u;
     cap->state = 0; // DESKTOP_PENDING
     cap->used = true;
-    return cap->handle;
+    u64 handle = cap->handle;
+    LeaveCriticalSection(&_cap_lock);
+
+    desktop_capture_worker_ensure();
+    return handle;
 }
 
 i32 desktop_capture_status(u64 handle) {
     ns_win_capture *cap = desktop_find_capture(handle);
-    return cap ? cap->state : -1;
+    if (!cap) return -1;
+    EnterCriticalSection(&_cap_lock);
+    i32 st = cap->state;
+    LeaveCriticalSection(&_cap_lock);
+    return st;
 }
 
 u32 desktop_capture_texture(u64 handle) {
     ns_win_capture *cap = desktop_find_capture(handle);
     if (!cap) return 0;
-    if (!IsWindow(cap->hwnd)) {
-        cap->state = -2;
-        return cap->texture;
-    }
-    if (cap->paused) return cap->texture;
 
-    u64 now = (u64)GetTickCount64();
-    if (cap->texture && now - cap->last_upload_ms < cap->min_interval_ms) {
-        return cap->texture;
+    i32 out_w = 0, out_h = 0;
+    ns_bool got_frame = false;
+    EnterCriticalSection(&_cap_lock);
+    if (cap->frame_seq != cap->uploaded_seq && cap->ready_buf && cap->ready_w > 0 && cap->ready_h > 0) {
+        u8 *tmp_buf = cap->upload_buf;
+        size_t tmp_cap = cap->upload_cap;
+        cap->upload_buf = cap->ready_buf;
+        cap->upload_cap = cap->ready_cap;
+        cap->ready_buf = tmp_buf;
+        cap->ready_cap = tmp_cap;
+        out_w = cap->ready_w;
+        out_h = cap->ready_h;
+        cap->uploaded_seq = cap->frame_seq;
+        got_frame = true;
     }
+    LeaveCriticalSection(&_cap_lock);
 
-    // Drain the free-threaded pool so we only process the newest frame.
-    ns_capture_frame *latest = NULL;
-    for (i32 tries = 0; tries < 8; tries++) {
-        ns_capture_frame *next = NULL;
-        HRESULT hr = cap->pool->lpVtbl->TryGetNextFrame(cap->pool, &next);
-        if (FAILED(hr) || !next) break;
-        if (latest) latest->lpVtbl->Release(latest);
-        latest = next;
-    }
-    if (!latest) return cap->texture;
-
-    ns_size_int32 csize = {0, 0};
-    if (SUCCEEDED(latest->lpVtbl->get_ContentSize(latest, &csize)) &&
-        csize.width > 0 && csize.height > 0 &&
-        (csize.width != cap->pool_size.width || csize.height != cap->pool_size.height)) {
-        if (SUCCEEDED(cap->pool->lpVtbl->Recreate(cap->pool, _wgc.winrt_device,
-                                                  NS_DXGI_FORMAT_B8G8R8A8_UNORM, 2, csize))) {
-            cap->pool_size = csize;
+    if (got_frame) {
+        size_t need = (size_t)out_w * (size_t)out_h * 4;
+        if (!cap->texture || cap->tex_w != out_w || cap->tex_h != out_h) {
+            if (cap->texture) gpu_texture_destroy(cap->texture);
+            cap->texture = gpu_texture_create(out_w, out_h, 1, PIXELFORMAT_BGRA8,
+                                              TEXTURE_USAGE_READ, 1, TEXTURE_2D,
+                                              "desktop captured window");
+            cap->tex_w = out_w;
+            cap->tex_h = out_h;
+        }
+        if (cap->texture) {
+            gpu_texture_upload(cap->texture, 0, 0, cap->upload_buf, (u64)need);
         }
     }
-
-    void *surf_raw = NULL;
-    if (SUCCEEDED(latest->lpVtbl->get_Surface(latest, &surf_raw)) && surf_raw) {
-        IUnknown *surf = (IUnknown *)surf_raw;
-        ns_dxgi_access *access = NULL;
-        if (SUCCEEDED(surf->lpVtbl->QueryInterface(surf, &kIID_IDirect3DDxgiInterfaceAccess, (void **)&access)) && access) {
-            ID3D11Texture2D *src_tex = NULL;
-            if (SUCCEEDED(access->lpVtbl->GetInterface(access, &kIID_ID3D11Texture2D, (void **)&src_tex)) && src_tex) {
-                D3D11_TEXTURE2D_DESC desc;
-                src_tex->lpVtbl->GetDesc(src_tex, &desc);
-                i32 src_w = (i32)desc.Width;
-                i32 src_h = (i32)desc.Height;
-                if (src_w > 0 && src_h > 0) {
-                    if (!cap->staging || cap->staging_w != src_w || cap->staging_h != src_h) {
-                        if (cap->staging) {
-                            cap->staging->lpVtbl->Release(cap->staging);
-                            cap->staging = NULL;
-                        }
-                        D3D11_TEXTURE2D_DESC sd = desc;
-                        sd.MipLevels = 1;
-                        sd.ArraySize = 1;
-                        sd.SampleDesc.Count = 1;
-                        sd.SampleDesc.Quality = 0;
-                        sd.Usage = D3D11_USAGE_STAGING;
-                        sd.BindFlags = 0;
-                        sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-                        sd.MiscFlags = 0;
-                        if (SUCCEEDED(_wgc.d3d_device->lpVtbl->CreateTexture2D(_wgc.d3d_device, &sd, NULL, &cap->staging))) {
-                            cap->staging_w = src_w;
-                            cap->staging_h = src_h;
-                        }
-                    }
-
-                    if (cap->staging) {
-                        _wgc.d3d_ctx->lpVtbl->CopyResource(_wgc.d3d_ctx, (ID3D11Resource *)cap->staging,
-                                                           (ID3D11Resource *)src_tex);
-                        D3D11_MAPPED_SUBRESOURCE mapped = {0};
-                        if (SUCCEEDED(_wgc.d3d_ctx->lpVtbl->Map(_wgc.d3d_ctx, (ID3D11Resource *)cap->staging,
-                                                                0, D3D11_MAP_READ, 0, &mapped))) {
-                            i32 use_w = (csize.width > 0 && csize.width < src_w) ? csize.width : src_w;
-                            i32 use_h = (csize.height > 0 && csize.height < src_h) ? csize.height : src_h;
-                            i32 out_w = use_w;
-                            i32 out_h = use_h;
-                            if (out_w > cap->max_width) {
-                                out_h = (i32)((int64_t)use_h * cap->max_width / use_w);
-                                if (out_h < 1) out_h = 1;
-                                out_w = cap->max_width;
-                            }
-                            size_t need = (size_t)out_w * (size_t)out_h * 4;
-                            if (need > cap->pack_cap) {
-                                u8 *grown = (u8 *)realloc(cap->pack_buf, need);
-                                if (grown) { cap->pack_buf = grown; cap->pack_cap = need; }
-                            }
-                            if (cap->pack_cap >= need) {
-                                const u8 *base = (const u8 *)mapped.pData;
-                                if (out_w == use_w && out_h == use_h) {
-                                    size_t row_bytes = (size_t)out_w * 4;
-                                    for (i32 y = 0; y < out_h; y++) {
-                                        memcpy(cap->pack_buf + (size_t)y * row_bytes,
-                                               base + (size_t)y * mapped.RowPitch, row_bytes);
-                                    }
-                                } else {
-                                    for (i32 y = 0; y < out_h; y++) {
-                                        i32 sy = (i32)((int64_t)y * use_h / out_h);
-                                        const u32 *srow = (const u32 *)(base + (size_t)sy * mapped.RowPitch);
-                                        u32 *drow = (u32 *)(cap->pack_buf + (size_t)y * (size_t)out_w * 4);
-                                        for (i32 x = 0; x < out_w; x++) {
-                                            i32 sx = (i32)((int64_t)x * use_w / out_w);
-                                            drow[x] = srow[sx];
-                                        }
-                                    }
-                                }
-                                if (!cap->texture || cap->tex_w != out_w || cap->tex_h != out_h) {
-                                    if (cap->texture) gpu_texture_destroy(cap->texture);
-                                    cap->texture = gpu_texture_create(out_w, out_h, 1, PIXELFORMAT_BGRA8,
-                                                                      TEXTURE_USAGE_READ, 1, TEXTURE_2D,
-                                                                      "desktop captured window");
-                                    cap->tex_w = out_w;
-                                    cap->tex_h = out_h;
-                                }
-                                if (cap->texture) {
-                                    gpu_texture_upload(cap->texture, 0, 0, cap->pack_buf, (u64)need);
-                                    cap->state = 1;
-                                    cap->last_upload_ms = now;
-                                }
-                            }
-                            _wgc.d3d_ctx->lpVtbl->Unmap(_wgc.d3d_ctx, (ID3D11Resource *)cap->staging, 0);
-                        }
-                    }
-                }
-                src_tex->lpVtbl->Release(src_tex);
-            }
-            access->lpVtbl->Release(access);
-        }
-        surf->lpVtbl->Release(surf);
-    }
-    latest->lpVtbl->Release(latest);
     return cap->texture;
 }
 
 void desktop_capture_pause(u64 handle, ns_bool paused) {
     ns_win_capture *cap = desktop_find_capture(handle);
     if (!cap) return;
+    EnterCriticalSection(&_cap_lock);
     cap->paused = paused ? true : false;
+    LeaveCriticalSection(&_cap_lock);
 }
 
 void desktop_capture_close(u64 handle) {
     ns_win_capture *cap = desktop_find_capture(handle);
     if (!cap) return;
-    desktop_capture_release_resources(cap);
-    memset(cap, 0, sizeof(*cap));
+    if (cap->texture) {
+        gpu_texture_destroy(cap->texture);
+        cap->texture = 0;
+    }
+    free(cap->upload_buf);
+    cap->upload_buf = NULL;
+    cap->upload_cap = 0;
+    EnterCriticalSection(&_cap_lock);
+    cap->handle = 0;
+    cap->closing = true;
+    LeaveCriticalSection(&_cap_lock);
 }
 
 // ---- Window Control --------------------------------------------------------

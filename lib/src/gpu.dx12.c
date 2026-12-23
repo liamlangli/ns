@@ -48,8 +48,9 @@ extern void view_win_set_frame_end(void (*end)(void));
 #define GPU_DX12_CBV_SCRATCH_PER_FRAME (1024 * 1024)
 #define GPU_DX12_RTV_HEAP_SIZE 2048
 #define GPU_DX12_DSV_HEAP_SIZE 1024
-#define GPU_DX12_CPU_SRV_HEAP_SIZE (GPU_DX12_MAX_TEXTURES * 3 + 16)
-#define GPU_DX12_MAX_DEFERRED_STAGING (64ull * 1024ull * 1024ull)
+#define GPU_DX12_CPU_SRV_HEAP_SIZE (GPU_DX12_MAX_TEXTURES * 3 + 64)
+#define GPU_DX12_TEX_UPLOAD_PER_FRAME (32ull * 1024ull * 1024ull)
+#define GPU_DX12_MAX_DEFERRED_STAGING (256ull * 1024ull * 1024ull)
 #define GPU_DX12_SHADER_NAME_CAPACITY 128
 
 #define GPU_DX12_USE_ROOT (1u << 0)
@@ -173,6 +174,13 @@ typedef struct gpu_state_dx12 {
     D3D12_GPU_VIRTUAL_ADDRESS cbv_scratch_va;
     u32 cbv_scratch_cursor;
 
+    ID3D12Resource *tex_upload_ring;
+    u8 *tex_upload_mapped;
+    u64 tex_upload_cursor;
+
+    LUID adapter_luid;
+    ns_bool has_adapter_luid;
+
     ID3D12RootSignature *root_sig;
     ID3D12CommandSignature *draw_indirect_sig;
     ID3D12CommandSignature *dispatch_indirect_sig;
@@ -232,6 +240,8 @@ typedef struct gpu_state_dx12 {
     ID3D12Resource *dummy_cbv;
     ID3D12Resource *dummy_uav_buf;
     D3D12_CPU_DESCRIPTOR_HANDLE dummy_buf_uav;
+    D3D12_CPU_DESCRIPTOR_HANDLE dummy_srv_table_base;
+    D3D12_CPU_DESCRIPTOR_HANDLE dummy_uav_table_base;
 } gpu_state_dx12;
 
 static gpu_state_dx12 _state;
@@ -365,6 +375,7 @@ static void dx12_ensure_frame(void) {
     ID3D12GraphicsCommandList_SetDescriptorHeaps(_state.command_list, 1, heaps);
     _state.shader_heap_cursor = 0;
     _state.cbv_scratch_cursor = 0;
+    _state.tex_upload_cursor = 0;
     _state.screen_pass_count = 0;
     _state.screen_depth_cleared = false;
     _state.swapchain_touched = false;
@@ -863,6 +874,23 @@ static ns_bool dx12_create_dummies(void) {
     buav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
     ID3D12Device_CreateUnorderedAccessView(_state.device, _state.dummy_uav_buf, NULL, &buav, _state.dummy_buf_uav);
 
+    // Pre-filled contiguous dummy SRV/UAV tables so dx12_bind_resources copies
+    // all 19 slots in one CopyDescriptorsSimple call instead of 38 calls.
+    _state.dummy_srv_table_base = dx12_cpu_handle(_state.cpu_srv_heap, _state.srv_inc, slot);
+    for (u32 i = 0; i < GPU_DX12_SRV_TABLE_COUNT; i++) {
+        ID3D12Device_CopyDescriptorsSimple(_state.device, 1,
+                                           dx12_cpu_handle(_state.cpu_srv_heap, _state.srv_inc, slot + i),
+                                           _state.dummy_tex_srv, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    }
+    slot += GPU_DX12_SRV_TABLE_COUNT;
+    _state.dummy_uav_table_base = dx12_cpu_handle(_state.cpu_srv_heap, _state.srv_inc, slot);
+    for (u32 i = 0; i < GPU_DX12_UAV_TABLE_COUNT; i++) {
+        ID3D12Device_CopyDescriptorsSimple(_state.device, 1,
+                                           dx12_cpu_handle(_state.cpu_srv_heap, _state.srv_inc, slot + i),
+                                           _state.dummy_buf_uav, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    }
+    slot += GPU_DX12_UAV_TABLE_COUNT;
+
     // Per-frame CBV scratch upload ring for unaligned root offsets
     if (!dx12_create_committed_buffer(D3D12_HEAP_TYPE_UPLOAD,
                                       (u64)GPU_SWAP_BUFFER_COUNT * GPU_DX12_CBV_SCRATCH_PER_FRAME,
@@ -870,6 +898,50 @@ static ns_bool dx12_create_dummies(void) {
                                       "ns cbv scratch", &_state.cbv_scratch)) return false;
     if (FAILED(ID3D12Resource_Map(_state.cbv_scratch, 0, NULL, (void **)&_state.cbv_scratch_mapped))) return false;
     _state.cbv_scratch_va = ID3D12Resource_GetGPUVirtualAddress(_state.cbv_scratch);
+    return true;
+}
+
+static IDXGIAdapter1 *dx12_pick_adapter(IDXGIFactory4 *factory, LUID *out_luid, ns_bool *out_has_luid) {
+    IDXGIAdapter1 *best = NULL;
+    SIZE_T best_vram = 0;
+    DXGI_ADAPTER_DESC1 best_desc = {0};
+    for (UINT i = 0; ; i++) {
+        IDXGIAdapter1 *cand = NULL;
+        if (FAILED(IDXGIFactory4_EnumAdapters1(factory, i, &cand))) break;
+        DXGI_ADAPTER_DESC1 desc = {0};
+        if (SUCCEEDED(IDXGIAdapter1_GetDesc1(cand, &desc))) {
+            if (!(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+                if (SUCCEEDED(D3D12CreateDevice((IUnknown *)cand, D3D_FEATURE_LEVEL_11_0,
+                                                &IID_ID3D12Device, NULL))) {
+                    if (!best || desc.DedicatedVideoMemory > best_vram) {
+                        if (best) IDXGIAdapter1_Release(best);
+                        best = cand;
+                        best_vram = desc.DedicatedVideoMemory;
+                        best_desc = desc;
+                        cand = NULL;
+                    }
+                }
+            }
+        }
+        if (cand) IDXGIAdapter1_Release(cand);
+    }
+    if (best) {
+        if (out_luid) *out_luid = best_desc.AdapterLuid;
+        if (out_has_luid) *out_has_luid = true;
+        if (dx12_trace()) {
+            char name[256] = {0};
+            WideCharToMultiByte(CP_UTF8, 0, best_desc.Description, -1, name, sizeof(name), NULL, NULL);
+            dx12_trace_line("nsdx12 adapter: %s (%llu MiB VRAM)\n",
+                            name, (unsigned long long)(best_vram / (1024ull * 1024ull)));
+        }
+    }
+    return best;
+}
+
+ns_bool gpu_dx12_adapter_luid(u32 *low, i32 *high) {
+    if (!_state.has_adapter_luid) return false;
+    if (low) *low = (u32)_state.adapter_luid.LowPart;
+    if (high) *high = (i32)_state.adapter_luid.HighPart;
     return true;
 }
 
@@ -893,8 +965,12 @@ ns_bool gpu_request_device(view *v) {
 
     IDXGIFactory4 *factory = NULL;
     if (FAILED(CreateDXGIFactory2(0, &IID_IDXGIFactory4, (void **)&factory))) return false;
-    if (FAILED(D3D12CreateDevice(NULL, D3D_FEATURE_LEVEL_11_0,
-                                 &IID_ID3D12Device, (void **)&_state.device))) {
+    IDXGIAdapter1 *adapter = dx12_pick_adapter(factory, &_state.adapter_luid, &_state.has_adapter_luid);
+    HRESULT dev_hr = D3D12CreateDevice((IUnknown *)adapter, D3D_FEATURE_LEVEL_11_0,
+                                       &IID_ID3D12Device, (void **)&_state.device);
+    if (adapter) IDXGIAdapter1_Release(adapter);
+    if (FAILED(dev_hr)) {
+        _state.has_adapter_luid = false;
         IDXGIFactory4_Release(factory);
         return false;
     }
@@ -1020,6 +1096,10 @@ void gpu_destroy_device(void) {
         free(s->pipelines);
     }
 
+    if (_state.tex_upload_ring) {
+        if (_state.tex_upload_mapped) ID3D12Resource_Unmap(_state.tex_upload_ring, 0, NULL);
+        ID3D12Resource_Release(_state.tex_upload_ring);
+    }
     if (_state.cbv_scratch) {
         if (_state.cbv_scratch_mapped) ID3D12Resource_Unmap(_state.cbv_scratch, 0, NULL);
         ID3D12Resource_Release(_state.cbv_scratch);
@@ -1499,15 +1579,47 @@ static void dx12_texture_upload(u32 tex, i32 mip, i32 layer, const void *data, u
                                        &footprint, &num_rows, &row_size_bytes, &total_bytes);
     if (total_bytes == 0 || num_rows == 0) return;
 
+    dx12_ensure_frame();
+
+    // Slice from the persistent per-frame mapped upload ring when possible to
+    // avoid CreateCommittedResource/Map/Unmap stalls on every texture upload.
     ID3D12Resource *staging = NULL;
-    if (!dx12_create_committed_buffer(D3D12_HEAP_TYPE_UPLOAD, total_bytes,
-                                      D3D12_RESOURCE_FLAG_NONE,
-                                      D3D12_RESOURCE_STATE_GENERIC_READ,
-                                      "ns tex upload staging", &staging)) return;
     u8 *mapped = NULL;
-    if (FAILED(ID3D12Resource_Map(staging, 0, NULL, (void **)&mapped))) {
-        ID3D12Resource_Release(staging);
-        return;
+    ns_bool use_ring = false;
+    if (!_state.tex_upload_ring && total_bytes <= GPU_DX12_TEX_UPLOAD_PER_FRAME) {
+        ID3D12Resource *ring = NULL;
+        if (dx12_create_committed_buffer(D3D12_HEAP_TYPE_UPLOAD,
+                                         (u64)GPU_SWAP_BUFFER_COUNT * GPU_DX12_TEX_UPLOAD_PER_FRAME,
+                                         D3D12_RESOURCE_FLAG_NONE,
+                                         D3D12_RESOURCE_STATE_GENERIC_READ,
+                                         "ns tex upload ring", &ring)) {
+            if (SUCCEEDED(ID3D12Resource_Map(ring, 0, NULL, (void **)&_state.tex_upload_mapped))) {
+                _state.tex_upload_ring = ring;
+            } else {
+                ID3D12Resource_Release(ring);
+            }
+        }
+    }
+    u64 ring_off = 0;
+    if (_state.tex_upload_ring && _state.tex_upload_mapped) {
+        u64 aligned = dx12_align_up(_state.tex_upload_cursor, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+        if (aligned + total_bytes <= GPU_DX12_TEX_UPLOAD_PER_FRAME) {
+            ring_off = (u64)_state.frame_slot * GPU_DX12_TEX_UPLOAD_PER_FRAME + aligned;
+            _state.tex_upload_cursor = aligned + total_bytes;
+            staging = _state.tex_upload_ring;
+            mapped = _state.tex_upload_mapped + ring_off;
+            use_ring = true;
+        }
+    }
+    if (!use_ring) {
+        if (!dx12_create_committed_buffer(D3D12_HEAP_TYPE_UPLOAD, total_bytes,
+                                          D3D12_RESOURCE_FLAG_NONE,
+                                          D3D12_RESOURCE_STATE_GENERIC_READ,
+                                          "ns tex upload staging", &staging)) return;
+        if (FAILED(ID3D12Resource_Map(staging, 0, NULL, (void **)&mapped))) {
+            ID3D12Resource_Release(staging);
+            return;
+        }
     }
 
     u64 src_row_pitch = (u64)gpu_pixel_format_row_pitch(t->pixel_format, mip_w, 1);
@@ -1522,9 +1634,8 @@ static void dx12_texture_upload(u32 tex, i32 mip, i32 layer, const void *data, u
             memcpy(mapped + dst_off, src + src_off, (size_t)copy_bytes);
         }
     }
-    ID3D12Resource_Unmap(staging, 0, NULL);
+    if (!use_ring) ID3D12Resource_Unmap(staging, 0, NULL);
 
-    dx12_ensure_frame();
     dx12_transition(t->resource, &t->state, D3D12_RESOURCE_STATE_COPY_DEST);
     D3D12_TEXTURE_COPY_LOCATION dst_loc = {0};
     dst_loc.pResource = t->resource;
@@ -1534,14 +1645,17 @@ static void dx12_texture_upload(u32 tex, i32 mip, i32 layer, const void *data, u
     src_loc.pResource = staging;
     src_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     src_loc.PlacedFootprint = footprint;
+    src_loc.PlacedFootprint.Offset += ring_off;
     ID3D12GraphicsCommandList_CopyTextureRegion(_state.command_list, &dst_loc, 0, 0, 0, &src_loc, NULL);
     dx12_transition(t->resource, &t->state,
                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    dx12_defer_release((IUnknown *)staging);
-    _state.frames[_state.frame_slot].deferred_staging_bytes += total_bytes;
-    if (!_state.pass_open &&
-        _state.frames[_state.frame_slot].deferred_staging_bytes > GPU_DX12_MAX_DEFERRED_STAGING) {
-        dx12_flush_and_wait();
+    if (!use_ring) {
+        dx12_defer_release((IUnknown *)staging);
+        _state.frames[_state.frame_slot].deferred_staging_bytes += total_bytes;
+        if (!_state.pass_open &&
+            _state.frames[_state.frame_slot].deferred_staging_bytes > GPU_DX12_MAX_DEFERRED_STAGING) {
+            dx12_flush_and_wait();
+        }
     }
 }
 
@@ -2419,32 +2533,43 @@ static ns_bool dx12_bind_resources(gpu_dx12_shader *shader, ns_bool compute) {
     u32 srv_base = base;
     u32 uav_base = base + GPU_DX12_SRV_TABLE_COUNT;
 
-    // Populate SRVs t0..t18
-    D3D12_CPU_DESCRIPTOR_HANDLE srvs[GPU_DX12_SRV_TABLE_COUNT];
-    for (u32 i = 0; i < GPU_DX12_SRV_TABLE_COUNT; i++) srvs[i] = _state.dummy_tex_srv;
+    // Populate SRVs t0..t18 with a single batch dummy copy, then patch active slots.
+    ID3D12Device_CopyDescriptorsSimple(_state.device, GPU_DX12_SRV_TABLE_COUNT,
+                                       dx12_cpu_handle(_state.shader_srv_heap, _state.srv_inc, srv_base),
+                                       _state.dummy_srv_table_base, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
     if (shader->usage & GPU_DX12_USE_SHADOW) {
         gpu_dx12_texture *t = dx12_tex_get(shadow_id);
-        if (shader->usage & GPU_DX12_USE_SHADOW_ARRAY) {
-            srvs[0] = (t && t->sample_count == 1) ? t->srv_array_cpu : _state.dummy_depth_array_srv;
-        } else {
-            srvs[0] = (t && t->sample_count == 1 && t->kind != TEXTURE_ARRAY) ? t->srv_cpu : _state.dummy_depth_srv;
-        }
+        D3D12_CPU_DESCRIPTOR_HANDLE src = (shader->usage & GPU_DX12_USE_SHADOW_ARRAY)
+            ? ((t && t->sample_count == 1) ? t->srv_array_cpu : _state.dummy_depth_array_srv)
+            : ((t && t->sample_count == 1 && t->kind != TEXTURE_ARRAY) ? t->srv_cpu : _state.dummy_depth_srv);
+        ID3D12Device_CopyDescriptorsSimple(_state.device, 1,
+                                           dx12_cpu_handle(_state.shader_srv_heap, _state.srv_inc, srv_base + 0),
+                                           src, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     } else if (shader->usage & GPU_DX12_USE_READ_TEXTURE) {
         gpu_dx12_texture *t = dx12_tex_get(t0_id);
-        srvs[0] = (t && t->sample_count == 1) ? t->srv_cpu : _state.dummy_tex_srv;
+        if (t && t->sample_count == 1) {
+            ID3D12Device_CopyDescriptorsSimple(_state.device, 1,
+                                               dx12_cpu_handle(_state.shader_srv_heap, _state.srv_inc, srv_base + 0),
+                                               t->srv_cpu, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        }
     }
     if (shader->usage & GPU_DX12_USE_TEXTURE_MAP) {
         gpu_dx12_texture *t = dx12_tex_get(t0_id);
-        if (shader->usage & GPU_DX12_USE_TEXTURE_MAP_ARRAY) {
-            srvs[1] = (t && t->sample_count == 1) ? t->srv_array_cpu : _state.dummy_tex_array_srv;
-        } else {
-            srvs[1] = (t && t->sample_count == 1 && t->kind != TEXTURE_ARRAY) ? t->srv_cpu : _state.dummy_tex_srv;
-        }
+        D3D12_CPU_DESCRIPTOR_HANDLE src = (shader->usage & GPU_DX12_USE_TEXTURE_MAP_ARRAY)
+            ? ((t && t->sample_count == 1) ? t->srv_array_cpu : _state.dummy_tex_array_srv)
+            : ((t && t->sample_count == 1 && t->kind != TEXTURE_ARRAY) ? t->srv_cpu : _state.dummy_tex_srv);
+        ID3D12Device_CopyDescriptorsSimple(_state.device, 1,
+                                           dx12_cpu_handle(_state.shader_srv_heap, _state.srv_inc, srv_base + 1),
+                                           src, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     }
     if (shader->usage & GPU_DX12_USE_MASK_MAP) {
         gpu_dx12_texture *t = dx12_tex_get(t1_id);
-        srvs[2] = (t && t->sample_count == 1) ? t->srv_cpu : _state.dummy_tex_srv;
+        if (t && t->sample_count == 1) {
+            ID3D12Device_CopyDescriptorsSimple(_state.device, 1,
+                                               dx12_cpu_handle(_state.shader_srv_heap, _state.srv_inc, srv_base + 2),
+                                               t->srv_cpu, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        }
     }
     if (shader->usage & GPU_DX12_USE_TEXTURE_TABLE) {
         D3D12_CPU_DESCRIPTOR_HANDLE fallback = _state.dummy_tex_srv;
@@ -2454,50 +2579,48 @@ static ns_bool dx12_bind_resources(gpu_dx12_shader *shader, ns_bool compute) {
         }
         for (u32 i = 0; i < GPU_TEXTURE_TABLE_SIZE; i++) {
             gpu_dx12_texture *t = dx12_tex_get(_state.texture_table[i]);
-            srvs[3 + i] = (t && t->sample_count == 1) ? t->srv_cpu : fallback;
+            D3D12_CPU_DESCRIPTOR_HANDLE src = (t && t->sample_count == 1) ? t->srv_cpu : fallback;
+            ID3D12Device_CopyDescriptorsSimple(_state.device, 1,
+                                               dx12_cpu_handle(_state.shader_srv_heap, _state.srv_inc, srv_base + 3 + i),
+                                               src, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         }
-    }
-    for (u32 i = 0; i < GPU_DX12_SRV_TABLE_COUNT; i++) {
-        ID3D12Device_CopyDescriptorsSimple(_state.device, 1,
-                                           dx12_cpu_handle(_state.shader_srv_heap, _state.srv_inc, srv_base + i),
-                                           srvs[i], D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     }
 
-    // Populate UAVs u0..u18
-    for (u32 i = 0; i < GPU_DX12_UAV_TABLE_COUNT; i++) {
-        D3D12_CPU_DESCRIPTOR_HANDLE dst = dx12_cpu_handle(_state.shader_srv_heap, _state.srv_inc, uav_base + i);
-        if (i == 1 && (shader->usage & GPU_DX12_USE_WRITE_TEXTURE)) {
-            gpu_dx12_texture *t = dx12_tex_get(t1_id);
-            D3D12_CPU_DESCRIPTOR_HANDLE src = (t && t->has_uav) ? t->uav_cpu : _state.dummy_tex_uav;
-            ID3D12Device_CopyDescriptorsSimple(_state.device, 1, dst, src, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-            continue;
+    // Populate UAVs u0..u18 with a single batch dummy copy, then patch active slots.
+    ID3D12Device_CopyDescriptorsSimple(_state.device, GPU_DX12_UAV_TABLE_COUNT,
+                                       dx12_cpu_handle(_state.shader_srv_heap, _state.srv_inc, uav_base),
+                                       _state.dummy_uav_table_base, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+
+    if (shader->usage & GPU_DX12_USE_WRITE_TEXTURE) {
+        gpu_dx12_texture *t = dx12_tex_get(t1_id);
+        D3D12_CPU_DESCRIPTOR_HANDLE src = (t && t->has_uav) ? t->uav_cpu : _state.dummy_tex_uav;
+        ID3D12Device_CopyDescriptorsSimple(_state.device, 1,
+                                           dx12_cpu_handle(_state.shader_srv_heap, _state.srv_inc, uav_base + 1),
+                                           src, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    }
+    if (shader->usage & GPU_DX12_USE_SECONDARY_WRITE_TEXTURE) {
+        gpu_dx12_texture *t = dx12_tex_get(t2_id);
+        D3D12_CPU_DESCRIPTOR_HANDLE src = (t && t->has_uav) ? t->uav_cpu : _state.dummy_tex_uav;
+        ID3D12Device_CopyDescriptorsSimple(_state.device, 1,
+                                           dx12_cpu_handle(_state.shader_srv_heap, _state.srv_inc, uav_base + 15),
+                                           src, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    }
+    for (u32 slot_idx = 0; slot_idx < shader->storage_count && slot_idx < GPU_DX12_STORAGE_SLOT_COUNT; slot_idx++) {
+        if (!_state.storage_valid[slot_idx]) continue;
+        gpu_dx12_memory *m = dx12_mem_get(_state.storage_slots[slot_idx]);
+        u64 off = _state.storage_offsets[slot_idx];
+        if (m && m->gpu_resource && off < m->size) {
+            u64 rem = m->size - off;
+            D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {0};
+            uav.Format = DXGI_FORMAT_R32_TYPELESS;
+            uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+            uav.Buffer.FirstElement = off / 4ull;
+            uav.Buffer.NumElements = (UINT)(rem / 4ull);
+            uav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+            D3D12_CPU_DESCRIPTOR_HANDLE dst = dx12_cpu_handle(_state.shader_srv_heap, _state.srv_inc,
+                                                              uav_base + GPU_DX12_CORE_STORAGE_BINDING_BASE + slot_idx);
+            ID3D12Device_CreateUnorderedAccessView(_state.device, m->gpu_resource, NULL, &uav, dst);
         }
-        if (i == 15 && (shader->usage & GPU_DX12_USE_SECONDARY_WRITE_TEXTURE)) {
-            gpu_dx12_texture *t = dx12_tex_get(t2_id);
-            D3D12_CPU_DESCRIPTOR_HANDLE src = (t && t->has_uav) ? t->uav_cpu : _state.dummy_tex_uav;
-            ID3D12Device_CopyDescriptorsSimple(_state.device, 1, dst, src, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-            continue;
-        }
-        if (i >= GPU_DX12_CORE_STORAGE_BINDING_BASE) {
-            u32 slot_idx = i - GPU_DX12_CORE_STORAGE_BINDING_BASE;
-            if (slot_idx < shader->storage_count && _state.storage_valid[slot_idx]) {
-                gpu_dx12_memory *m = dx12_mem_get(_state.storage_slots[slot_idx]);
-                u64 off = _state.storage_offsets[slot_idx];
-                if (m && m->gpu_resource && off < m->size) {
-                    u64 rem = m->size - off;
-                    D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {0};
-                    uav.Format = DXGI_FORMAT_R32_TYPELESS;
-                    uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-                    uav.Buffer.FirstElement = off / 4ull;
-                    uav.Buffer.NumElements = (UINT)(rem / 4ull);
-                    uav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-                    ID3D12Device_CreateUnorderedAccessView(_state.device, m->gpu_resource, NULL, &uav, dst);
-                    continue;
-                }
-            }
-        }
-        ID3D12Device_CopyDescriptorsSimple(_state.device, 1, dst, _state.dummy_buf_uav,
-                                           D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     }
 
     D3D12_GPU_VIRTUAL_ADDRESS root_va = dx12_root_cbv_address();

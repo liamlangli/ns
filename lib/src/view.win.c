@@ -24,7 +24,6 @@ static HWND _hwnd;
 static HINSTANCE _hinstance;
 static ns_bool _quit;
 #define VIEW_FRAME_TIMER_ID 1
-#define VIEW_CONTINUOUS_TIMER_ID 2
 // Desktop browsers on Windows map one WHEEL_DELTA notch to 100 CSS pixels.
 // Scale notches to logical points so native matches web.
 #define VIEW_WIN_WHEEL_NOTCH_POINTS 100.0
@@ -32,7 +31,10 @@ static ns_bool _quit;
 // view on Windows, so view cannot call into gpu directly.
 static void (*_view_win_frame_end)(void);
 static ns_bool (*_view_win_close_interceptor)(void);
-static ns_bool _continuous_timer_active;
+static ns_bool _in_run_loop;
+static ns_bool _in_sizemove;
+static ns_bool _pad_connected[VIEW_GAMEPAD_CAPACITY];
+static ULONGLONG _pad_next_probe_ms[VIEW_GAMEPAD_CAPACITY];
 static wchar_t _pending_high_surrogate;
 
 typedef BOOL (WINAPI *pfn_SetProcessDpiAwarenessContext)(HANDLE value);
@@ -73,21 +75,6 @@ static void view_win_apply_size(i32 phys_w, i32 phys_h) {
     view_on_resize(&_view, logical_w, logical_h);
 }
 
-static void view_win_sync_continuous_timer(void) {
-    if (!_hwnd) return;
-    i32 fps = view_frame_per_second();
-    ns_bool want = fps > 0 || view_continuous_render();
-    if (want) {
-        UINT interval = fps > 0 ? (UINT)(1000 / fps) : 16;
-        if (interval < 1) interval = 1;
-        SetTimer(_hwnd, VIEW_CONTINUOUS_TIMER_ID, interval, NULL);
-        _continuous_timer_active = true;
-    } else if (_continuous_timer_active) {
-        KillTimer(_hwnd, VIEW_CONTINUOUS_TIMER_ID);
-        _continuous_timer_active = false;
-    }
-}
-
 static void view_win_emit_codepoint(u32 cp) {
     if (cp < 0x20 || cp == 0x7F) return;
     char utf8[5];
@@ -124,14 +111,26 @@ static void view_win_gamepad_button(i32 slot, i32 button, WORD buttons, WORD mas
 }
 
 static void view_win_gamepad_poll(void) {
+    ULONGLONG now = GetTickCount64();
     for (i32 slot = 0; slot < VIEW_GAMEPAD_CAPACITY; slot++) {
-        XINPUT_STATE state = {0};
-        if (XInputGetState((DWORD)slot, &state) != ERROR_SUCCESS) {
-            view_on_gamepad_connected(&_view, slot, false);
+        if (!_pad_connected[slot] && now < _pad_next_probe_ms[slot]) {
             continue;
         }
+        XINPUT_STATE state = {0};
+        if (XInputGetState((DWORD)slot, &state) != ERROR_SUCCESS) {
+            if (_pad_connected[slot]) {
+                _pad_connected[slot] = false;
+                view_on_gamepad_connected(&_view, slot, false);
+            }
+            // Calling XInputGetState on disconnected slots can stall ~15-40 ms on Windows.
+            _pad_next_probe_ms[slot] = now + 2000ull;
+            continue;
+        }
+        if (!_pad_connected[slot]) {
+            _pad_connected[slot] = true;
+            view_on_gamepad_connected(&_view, slot, true);
+        }
         XINPUT_GAMEPAD *pad = &state.Gamepad;
-        view_on_gamepad_connected(&_view, slot, true);
         view_on_gamepad_axis(&_view, slot, VIEW_GAMEPAD_AXIS_LEFT_X, view_win_gamepad_axis(pad->sThumbLX, false));
         view_on_gamepad_axis(&_view, slot, VIEW_GAMEPAD_AXIS_LEFT_Y, view_win_gamepad_axis(pad->sThumbLY, true));
         view_on_gamepad_axis(&_view, slot, VIEW_GAMEPAD_AXIS_RIGHT_X, view_win_gamepad_axis(pad->sThumbRX, false));
@@ -160,6 +159,19 @@ static void view_win_gamepad_poll(void) {
     }
 }
 
+static ns_bool view_win_render_frame(void) {
+    if (!view_take_frame_request(&_view)) return false;
+    view_win_gamepad_poll();
+    view_on_frame frame = (view_on_frame)_view.on_frame;
+    if (frame) {
+        frame(&_view);
+        // Submit and present whatever the frame encoded, once.
+        if (_view_win_frame_end) _view_win_frame_end();
+    }
+    view_complete_frame(&_view);
+    return true;
+}
+
 ns_bool view_is_active(view *v) {
     return v && _hwnd && GetForegroundWindow() == _hwnd &&
            IsWindowVisible(_hwnd) && !IsIconic(_hwnd);
@@ -167,7 +179,9 @@ ns_bool view_is_active(view *v) {
 
 void view_platform_request_frame(view *v) {
     ns_unused(v);
-    if (_hwnd) InvalidateRect(_hwnd, NULL, FALSE);
+    if (!_hwnd) return;
+    if (_in_run_loop) PostMessageW(_hwnd, WM_NULL, 0, 0);
+    else InvalidateRect(_hwnd, NULL, FALSE);
 }
 
 void view_platform_request_frame_after(view *v, i32 milliseconds) {
@@ -178,7 +192,7 @@ void view_platform_request_frame_after(view *v, i32 milliseconds) {
 void view_platform_set_frame_per_second(view *v, i32 frames) {
     ns_unused(v);
     ns_unused(frames);
-    view_win_sync_continuous_timer();
+    if (_hwnd && _in_run_loop) PostMessageW(_hwnd, WM_NULL, 0, 0);
 }
 
 // Win32 virtual-key -> VIEW_KEY_* mapping (parallels view_osx_key_map).
@@ -363,30 +377,28 @@ static LRESULT CALLBACK view_win_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
             view_win_apply_size(w, h);
             return 0;
         }
+        case WM_DEVICECHANGE:
+            for (i32 slot = 0; slot < VIEW_GAMEPAD_CAPACITY; slot++) _pad_next_probe_ms[slot] = 0;
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        case WM_ENTERSIZEMOVE:
+            _in_sizemove = true;
+            return 0;
+        case WM_EXITSIZEMOVE:
+            _in_sizemove = false;
+            return 0;
         case WM_PAINT: {
             PAINTSTRUCT paint;
             BeginPaint(hwnd, &paint);
-            if (view_take_frame_request(&_view)) {
-                view_win_gamepad_poll();
-                view_on_frame frame = (view_on_frame)_view.on_frame;
-                if (frame) {
-                    frame(&_view);
-                    // Submit and present whatever the frame encoded, once.
-                    if (_view_win_frame_end) _view_win_frame_end();
-                }
+            if (!_in_run_loop || _in_sizemove) {
+                view_win_render_frame();
             }
             EndPaint(hwnd, &paint);
-            view_complete_frame(&_view);
             return 0;
         }
         case WM_TIMER:
             if (wparam == VIEW_FRAME_TIMER_ID) {
                 KillTimer(hwnd, VIEW_FRAME_TIMER_ID);
                 view_request_frame(&_view, 1);
-                return 0;
-            }
-            if (wparam == VIEW_CONTINUOUS_TIMER_ID) {
-                InvalidateRect(hwnd, NULL, FALSE);
                 return 0;
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -398,10 +410,6 @@ static LRESULT CALLBACK view_win_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
         case WM_DESTROY: {
             view_on_terminate terminate = (view_on_terminate)_view.on_terminate;
             if (terminate) terminate(&_view);
-            if (_continuous_timer_active) {
-                KillTimer(hwnd, VIEW_CONTINUOUS_TIMER_ID);
-                _continuous_timer_active = false;
-            }
             _quit = true;
             PostQuitMessage(0);
             return 0;
@@ -486,16 +494,27 @@ void view_run(view *v) {
     view_on_launch launch = (view_on_launch)_view.on_launch;
     if (launch) launch(&_view);
     view_request_frame(&_view, 1);
-    view_win_sync_continuous_timer();
 
-    // The message loop sleeps until input, resize, or animation work requests
-    // another frame. WM_PAINT retains the previous swap-chain image otherwise.
+    // Drain input before each render so high-polling-rate mice never starve
+    // frames behind WM_PAINT. Idle on-demand apps sleep in WaitMessage().
     MSG message;
     _quit = false;
-    while (!_quit && GetMessageW(&message, NULL, 0, 0) > 0) {
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
+    _in_run_loop = true;
+    while (!_quit) {
+        while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+            if (message.message == WM_QUIT) {
+                _quit = true;
+                break;
+            }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        if (_quit) break;
+        if (!view_win_render_frame() && !_quit) {
+            WaitMessage();
+        }
     }
+    _in_run_loop = false;
 }
 
 // Post the close the title bar's button posts, so the window delegate path and
