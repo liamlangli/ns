@@ -294,7 +294,7 @@ fn lens_debug_mouse(v: ref view) {
     if !lens_debug_active() { return }
     lens_debug_panels_init()
     if g_debug_target_focus {
-        g_debug_target = lens_field_edit(v, g_debug_target)
+        g_debug_target = lens_field_edit(v, g_debug_target, LENS_REPEAT_DEBUG)
         if key_edge(v, 257) || key_edge(v, 256) { g_debug_target_focus = false }
     }
     if lens_debug_panel_drag(v) { return }

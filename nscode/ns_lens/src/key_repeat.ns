@@ -1,0 +1,20 @@
+use view
+
+// Only the input that saw the initial press may repeat it.
+lit LENS_REPEAT_TERMINAL = 1
+lit LENS_REPEAT_SEARCH = 2
+lit LENS_REPEAT_COMMIT = 3
+lit LENS_REPEAT_BRANCH = 4
+lit LENS_REPEAT_REMOTE = 5
+lit LENS_REPEAT_DEBUG = 6
+lit LENS_REPEAT_IGNORE = 7
+// Reserve the remaining IDs for individual editor tabs.
+lit LENS_REPEAT_EDITOR_BASE = 8
+let g_lens_repeat = view_key_repeat_new()
+
+fn lens_repeat_at(v: ref view, k: i32, owner: i32, now: f64) bool {
+    let mods = view_take_key_repeat(v, ref g_lens_repeat, k, owner, now)
+    if mods < 0 { return false }
+    g_key_event_mods = mods
+    return true
+}

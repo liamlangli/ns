@@ -623,7 +623,7 @@ ns_return_type ns_vm_parse_type(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n) {
     if (is_array && n->type_label.elem != 0) {
         ns_return_type elem_ret = ns_vm_parse_type(vm, ctx, &ctx->nodes[n->type_label.elem]);
         if (ns_return_is_error(elem_ret)) return elem_ret;
-        ns_type rt = ns_type_set_ref(elem_ret.r, is_ref);
+        ns_type rt = ns_type_set_ref(elem_ret.r, is_ref || ns_type_is_ref(elem_ret.r));
         rt.array = true;
         rt.stack = true;
         return ns_return_ok(type, rt);
@@ -1259,7 +1259,6 @@ ns_return_void ns_vm_parse_struct_def(ns_vm *vm, ns_ast_ctx *ctx) {
 
                 ns_type item_type = ret_item_type.r;
                 t = item_type;
-                t.ref = type->type_label.is_ref;
                 t.array = true;
                 t.stack = true;
             } else {
@@ -1291,11 +1290,11 @@ ns_return_void ns_vm_parse_struct_def_ref(ns_vm *vm, ns_ast_ctx *ctx) {
             continue;
         for (i32 j = 0, l = ns_array_length(st->st.fields); j < l; ++j) {
             ns_struct_field *f = &st->st.fields[j];
-            if (!ns_type_is_ref(f->t) || ns_type_is_array(f->t))
+            if (!ns_type_is_ref(f->t) || ns_type_is_array(f->t) || !ns_type_is(f->t, NS_TYPE_STRUCT))
                 continue;
             ns_str n = ns_vm_get_type_name(vm, f->t);
             ns_symbol *t = ns_vm_find_symbol(vm, n, false);
-            if (t->type == NS_SYMBOL_INVALID) {
+            if (!t || t->type == NS_SYMBOL_INVALID) {
                 ns_ast_t *field = &ctx->nodes[st->st.ast];
                 return ns_return_error(void, ns_ast_state_loc(ctx, field->state), NS_ERR_SYNTAX, "unknown ref type");
             }

@@ -1,6 +1,7 @@
 // Search (Cmd+P). File names match at once; file contents are scanned on a
 // worker task that reports how many files it has read. Smart case: a query
 // without capital letters ignores case.
+use std
 use os
 use task
 
@@ -140,6 +141,40 @@ fn lens_search_add(file: i32, line: i32, row: i32, text: str) {
     g_lens_search_mark[file] = g_lens_search_generation
 }
 
+// Stable counting sort before either kind of hit can fill the result limit.
+fn lens_search_order(names: [str]) [i32] {
+    let lengths = [i32](names.len)
+    let longest: i32 = 0
+    for i in 0 to names.len {
+        if g_lens_files[i] != 0 {
+            names[i] = lens_relative_path(os_entry_path(i))
+            lengths[i] = utf8_len(names[i])
+            if lengths[i] > longest {
+                longest = lengths[i]
+            }
+        }
+    }
+    let next = [i32](longest + 2)
+    for i in 0 to names.len {
+        if g_lens_files[i] != 0 {
+            let slot = lengths[i] + 1
+            next[slot] = next[slot] + 1
+        }
+    }
+    for i in 1 to next.len {
+        next[i] = next[i] + next[i - 1]
+    }
+    let order = [i32](next[longest + 1])
+    for i in 0 to names.len {
+        if g_lens_files[i] != 0 {
+            let size = lengths[i]
+            order[next[size]] = i
+            next[size] = next[size] + 1
+        }
+    }
+    return order
+}
+
 fn lens_search_start() {
     let query = g_lens_search_query
     g_lens_search_generation = g_lens_search_generation + 1
@@ -153,23 +188,23 @@ fn lens_search_start() {
     }
     let fold = lens_search_folds(query)
     // Names first: they are what Cmd+P usually looks for.
+    let names = [str](g_workspace_count)
+    let order = lens_search_order(names)
     let total: i32 = 0
-    for i in 0 to g_workspace_count {
-        if g_lens_files[i] != 0 {
-            let path = lens_relative_path(os_entry_path(i))
-            if lens_search_find(path, 0, path.len, query, fold) >= 0 {
-                lens_search_add(i, -1, 0, "")
-            }
-            if g_lens_files[i] == 1 {
-                total = total + 1
-            }
+    for i in order {
+        let path = names[i]
+        if lens_search_find(path, 0, path.len, query, fold) >= 0 {
+            lens_search_add(i, -1, 0, "")
+        }
+        if g_lens_files[i] == 1 {
+            total = total + 1
         }
     }
     let paths = [str](total)
     let index = [i32](total)
     let wraps = [i32](total)
     let k: i32 = 0
-    for i in 0 to g_workspace_count {
+    for i in order {
         if g_lens_files[i] == 1 {
             paths[k] = os_entry_path(i)
             index[k] = i

@@ -658,11 +658,29 @@ fn check_diff_seed(base: str) {
     g_lens_editing = false
 }
 
+fn check_search_limit(base: str) {
+    let root = base + "/large"
+    os_make_dirs(root + "/.tmp")
+    assert os_write_file_atomic(root + "/config.toml", "") != 0
+    assert os_write_file_atomic(root + "/.tmp/config.toml", "") != 0
+    for i in 0 to 4096 {
+        os_make_dirs(root + "/.tmp/cache_" + stamp_text(i as u64))
+    }
+    let count = os_dir_scan(root)
+    assert count == 4096
+    assert os_entry_path(count - 1) == root + "/config.toml"
+    assert os_entry_parent(count - 1) == -1
+    assert os_entry_parent(count - 2) == 0
+    os_remove_tree(root)
+}
+
 fn check_search_scan(base: str) {
     let root = base + "/search"
     os_make_dirs(root + "/src")
     assert os_write_file_atomic(root + "/src/alpha.ns", "fn alpha() {\n    let needle = 1\n}\n") != 0
     assert os_write_file_atomic(root + "/src/needle_file.ns", "fn other() {}\n") != 0
+    assert os_write_file_atomic(root + "/src/zneedle.ns", "fn z() {}\n") != 0
+    assert os_write_file_atomic(root + "/src/中文.ns", "needle one\nneedle two\n") != 0
     g_workspace_streaming = true
     g_workspace_root = root
     workspace_init()
@@ -671,12 +689,14 @@ fn check_search_scan(base: str) {
     lens_search_set_query("needle")
     finish_search()
     assert g_lens_search_done_query == "needle"
-    assert g_lens_hit_count == 2
-    // Name matches come first, then the matching lines.
-    assert g_lens_hit_line[0] == -1
-    assert lens_relative_path(os_entry_path(g_lens_hit_file[0])) == "src/needle_file.ns"
-    assert g_lens_hit_line[1] == 1 && g_lens_hit_text[1] == "let needle = 1"
-    assert lens_search_marked(g_lens_hit_file[0]) && lens_search_marked(g_lens_hit_file[1])
+    assert g_lens_hit_count == 5
+    // Names precede content. Each group uses path characters, not UTF-8 bytes.
+    assert g_lens_hit_line[0] == -1 && g_lens_hit_line[1] == -1
+    assert lens_relative_path(os_entry_path(g_lens_hit_file[0])) == "src/zneedle.ns"
+    assert lens_relative_path(os_entry_path(g_lens_hit_file[1])) == "src/needle_file.ns"
+    assert g_lens_hit_text[2] == "needle one" && g_lens_hit_text[3] == "needle two"
+    assert g_lens_hit_line[4] == 1 && g_lens_hit_text[4] == "let needle = 1"
+    assert lens_search_marked(g_lens_hit_file[0]) && lens_search_marked(g_lens_hit_file[4])
     assert lens_search_fraction() == 1.0
     // A capital letter makes the search case sensitive.
     lens_search_set_query("Needle")
@@ -685,9 +705,9 @@ fn check_search_scan(base: str) {
     // Going to a hit selects the file and closes the search.
     lens_search_set_query("needle")
     finish_search()
-    lens_search_go(1)
+    lens_search_go(4)
     assert g_lens_search_open == false
-    assert g_lens_selected == g_lens_hit_file[1]
+    assert g_lens_selected == g_lens_hit_file[4]
     assert g_lens_target_distance > 0.0
 }
 
@@ -960,6 +980,7 @@ fn main() {
     check_branch_helpers()
     check_search_helpers()
     check_git(base)
+    check_search_limit(base)
     check_search_scan(base)
     check_change_list(base)
     check_partial_commit(base)

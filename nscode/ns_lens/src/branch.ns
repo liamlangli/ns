@@ -511,7 +511,7 @@ fn lens_branch_create_keys(v: ref view) {
         lens_branch_create_submit()
         return
     }
-    g_lens_branch_create_name = lens_field_edit(v, g_lens_branch_create_name)
+    g_lens_branch_create_name = lens_field_edit(v, g_lens_branch_create_name, LENS_REPEAT_BRANCH)
 }
 
 fn lens_remote_keys(v: ref view) {
@@ -537,7 +537,7 @@ fn lens_remote_keys(v: ref view) {
     if g_lens_remote_selected >= g_lens_remote_scroll + lens_search_rows() {
         g_lens_remote_scroll = g_lens_remote_selected - lens_search_rows() + 1
     }
-    g_lens_remote_query = lens_field_edit(v, g_lens_remote_query)
+    g_lens_remote_query = lens_field_edit(v, g_lens_remote_query, LENS_REPEAT_REMOTE)
     lens_remote_filter()
 }
 

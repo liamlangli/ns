@@ -8,6 +8,7 @@
 # `make install`, the same as a checkout would. Windows uses install.ps1.
 #
 # Environment:
+#   NS_ROOT            SDK destination (default: ~/.ns)
 #   NS_VERSION         release to install (default: the one named by latest)
 #   NS_RELEASE_URL     where releases live (default: https://liamlangli.com/ns)
 #   NS_FULL=1          also install the ns-tool apps (lens, profiler, trace, vision, tex)
@@ -152,19 +153,23 @@ install_tree() {
                 break
             fi
         fi
+        # Include the current directory even if publishing its replacement fails.
+        swapped="$d $swapped"
         if ! mv "$swap_stage/$d" "$NS_ROOT/$d"; then
             failed=1
             break
         fi
-        swapped="$d $swapped"
     done
 
     if [ "$failed" = 1 ]; then
         for d in $swapped; do
             rm -rf "$NS_ROOT/$d"
-            [ -e "$backup/$d" ] && mv "$backup/$d" "$NS_ROOT/$d" || true
+            if [ -e "$backup/$d" ] && ! mv "$backup/$d" "$NS_ROOT/$d"; then
+                warn "could not restore $d; backup retained in $backup"
+            fi
         done
-        rm -rf "$swap_stage" "$backup"
+        rm -rf "$swap_stage"
+        rmdir "$backup" 2>/dev/null || true
         die "failed to replace installed SDK in $NS_ROOT"
     fi
 
@@ -264,8 +269,9 @@ install_from_source() {
         sh "$work/src/scripts/install_linux_deps.sh" ||
             warn "could not install every Linux build package; continuing"
     fi
-    # The Makefile installs into $(NS_HOME)/.ns, which is NS_ROOT.
-    (cd "$work/src" && make NS_DEBUG=0 install NS_HOME="$HOME") ||
+    # Resolve relative destinations before changing into the checkout.
+    case "$NS_ROOT" in /*) ;; *) NS_ROOT="$PWD/$NS_ROOT" ;; esac
+    (cd "$work/src" && make NS_DEBUG=0 install NS_INSTALL_ROOT="$NS_ROOT" NS_INSTALL_DISPLAY="$NS_ROOT") ||
         die "make install failed; see the output above"
 }
 
@@ -340,7 +346,7 @@ main() {
         install_from_source "$work"
         ;;
     *)
-        die "unsupported host $platform; on Windows build from source with MSYS2"
+        die "unsupported host $platform; on Windows use install.ps1"
         ;;
     esac
 

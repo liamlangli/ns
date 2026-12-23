@@ -100,7 +100,9 @@ snaps back to orthographic.
     saving panel state and refuses while editor tabs have unsaved changes.
     On mobile, the dialog uses larger touch rows/buttons and drag scrolling.
   - **Search** (Cmd+P) matches file names at once and scans file contents on
-    a worker; a query without capitals ignores case. Matching leaves are
+    a worker. File names appear first, followed by content matches. Each group
+    lists shorter relative paths first. A query without capitals ignores case.
+    Matching leaves are
     outlined, and Enter or a click flies to the file or the matching line.
   - **Commit** (Cmd+Enter) asks for a one-line message and lists every
     changed file under the opened folder, untracked files included, below the
@@ -317,8 +319,9 @@ UI resources, metadata, cached preview lines and one pending worker result also
 consume memory.
 Filesystem changes invalidate the layout and preview cache.
 
-Current limits: the shared filesystem API snapshots at most 4096 entries;
-Lens displays a warning at that limit. Source hashing and range loading run on the worker. Commit, push, fetch, search,
+The shared filesystem API snapshots at most 4096 entries. Before scanning
+subdirectories, it reserves space for the current directory’s visible entries.
+Lens displays a warning at the limit. Source hashing and range loading run on the worker. Commit, push, fetch, search,
 the change list (for the change view, the commit dialog's files and the
 outline's Git states) and the
 open file's HEAD check and diff run on workers, so no Git process runs on the

@@ -1,0 +1,34 @@
+use view
+
+let held = view_key_repeat_new()
+
+fn main() {
+    let v = view_create("view key repeat", 200, 200)
+    // A tap completed between frames is delivered once and never repeats.
+    view_on_key_action(v, 259, 0)
+    view_on_key_action(v, 259, 1)
+    assert view_take_key_repeat(v, ref held, 259, 1, 1.0) == 0
+    assert held.key == -1
+    assert view_take_key_repeat(v, ref held, 259, 1, 2.0) == -1
+
+    // A held key keeps its original modifiers, including after input reset.
+    view_on_key_action(v, 340, 0)
+    view_on_key_action(v, 65, 0)
+    assert view_take_key_repeat(v, ref held, 65, 1, 3.0) == 1
+    view_key_repeat_end(ref held)
+    view_input_reset(v)
+    view_on_key_action(v, 340, 1)
+    assert view_take_key_press(v, 65) == -1
+    assert view_take_key_repeat(v, ref held, 65, 1, 3.39) == -1
+    assert view_take_key_repeat(v, ref held, 65, 1, 3.4) == 1
+    assert view_take_key_repeat(v, ref held, 65, 1, 3.41) == -1
+    assert view_take_key_repeat(v, ref held, 65, 1, 3.434) == 1
+    view_key_repeat_end(ref held)
+
+    // Routing to another control cancels the previous hold.
+    assert view_take_key_repeat(v, ref held, 65, 2, 4.0) == -1
+    view_key_repeat_end(ref held)
+    assert view_take_key_repeat(v, ref held, 65, 1, 5.0) == -1
+    view_on_key_action(v, 65, 1)
+    view_close(v)
+}

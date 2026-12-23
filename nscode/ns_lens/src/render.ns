@@ -793,6 +793,26 @@ fn shift_down(v: ref view) bool {
     return false
 }
 
+fn code_navigation_key(v: ref view, k: i32, owner: i32, now: f64) bool {
+    if k == VK_BACKSPACE() || k == VK_DELETE() || (k >= VK_RIGHT() && k <= VK_UP()) {
+        return lens_repeat_at(v, k, owner, now)
+    }
+    return key_edge(v, k)
+}
+
+fn process_code_navigation(v: ref view, now: f64) {
+    let owner = LENS_REPEAT_EDITOR_BASE + g_workspace_active + 1
+    if g_lens_ignore_open { owner = LENS_REPEAT_IGNORE }
+    for k in VK_ENTER() to VK_END() + 1 {
+        if k == 258 || k == 260 { continue }
+        if code_navigation_key(v, k, owner, now) && key_event_cmd() == false {
+            set_shift(key_event_shift())
+            process_view_key(k)
+            g_caret_follow = true
+        }
+    }
+}
+
 fn process_code_keys(v: ref view) {
     if lens_mobile() {
         let text = view_take_text(v)
@@ -801,21 +821,7 @@ fn process_code_keys(v: ref view) {
     }
     set_shift(shift_down(v))
 
-    // Structural and navigation keys: enter(257), backspace(259), delete(261),
-    // arrows/home/end/page (262..269). Tab(258) and insert(260) are skipped.
-    for k in 257 to 270 {
-        if k != 258 {
-            if k != 260 {
-                if key_edge(v, k) {
-                    if key_event_cmd() == false {
-                        set_shift(key_event_shift())
-                        process_view_key(k)
-                        g_caret_follow = true
-                    }
-                }
-            }
-        }
-    }
+    process_code_navigation(v, os_time())
 
     if key_edge(v, 258) {
         if key_event_cmd() == false {

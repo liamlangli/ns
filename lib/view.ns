@@ -223,6 +223,59 @@ ref fn view_is_key_pressed(v: ref view, key: i32) bool
 ref fn view_take_key_press(v: ref view, key: i32) i32
 ref fn view_clear_key_presses(v: ref view)
 
+// Keep one state per keyboard focus group. The most recent repeatable
+// press wins. Use distinct owner IDs for controls sharing the same state.
+struct view_key_repeat {
+    key: i32,
+    owner: i32,
+    mods: i32,
+    deadline: f64,
+    polled: bool
+}
+
+fn view_key_repeat_new() view_key_repeat {
+    return view_key_repeat { -1, 0, 0, 0.0, false }
+}
+
+fn view_key_repeat_stop(state: ref view_key_repeat) {
+    state.key = -1
+    state.polled = false
+}
+
+// Call after routing input each frame to cancel on focus changes.
+fn view_key_repeat_end(state: ref view_key_repeat) {
+    if state.polled == false { view_key_repeat_stop(state) }
+    state.polled = false
+}
+
+// Like view_take_key_press, return modifiers or -1. Poll once per frame
+// with time in seconds. Use view_take_key_press alone for one-shot actions.
+// Stop on window deactivation even if the app skips inactive frames.
+fn view_take_key_repeat(v: ref view, state: ref view_key_repeat, key: i32, owner: i32, now: f64) i32 {
+    let mods = view_take_key_press(v, key)
+    if mods >= 0 {
+        state.key = key
+        state.owner = owner
+        state.mods = mods
+        state.deadline = now + 0.4
+    }
+    if state.key != key || state.owner != owner { return -1 }
+    if view_is_key_pressed(v, key) == false {
+        view_key_repeat_stop(state)
+        return mods
+    }
+    state.polled = true
+    let result = mods
+    if now >= state.deadline {
+        result = state.mods
+        // Skip missed repeats after a slow frame.
+        state.deadline = state.deadline + 0.033
+        if state.deadline <= now { state.deadline = now + 0.033 }
+    }
+    view_request_frame_after(v, ((state.deadline - now) * 1000.0) as i32 + 1)
+    return result
+}
+
 // Up to four standard-layout gamepads are exposed as stable slots. A button
 // press stays latched until it is taken or view_input_reset clears the frame's
 // edges; held state and analog values survive input reset.

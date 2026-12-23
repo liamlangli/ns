@@ -56,10 +56,10 @@ fn lens_frame(r: ref ui_renderer, v: ref view) {
     let active = view_is_active(v)
     let input = view_input_pending(v)
     if active == false {
-        terminal_repeat_stop()
+        view_key_repeat_stop(ref g_lens_repeat)
     }
-    // A held terminal key repeats without new events; keep frames coming.
-    if active && (input || terminal_repeating()) {
+    // A held key repeats without new events; keep frames coming.
+    if active && (input || g_lens_repeat.key >= 0) {
         g_lens_input_time = now
     }
     // Dock actions (including opening a project) must work while inactive.
@@ -80,6 +80,7 @@ fn lens_frame(r: ref ui_renderer, v: ref view) {
         lens_window_title(v)
         ui_begin_frame(r)
         render_frame(r, v)
+        view_key_repeat_end(ref g_lens_repeat)
         ui_flush(r, ui_color_rgba { r: 0.071, g: 0.071, b: 0.071, a: 1.0 })
         reset_view_input(v)
         lens_file_menu_run()

@@ -1,0 +1,47 @@
+use view
+
+fn hold_editor_key(v: ref view, k: i32) {
+    view_on_key_action(v, k, 0)
+    process_code_navigation(v, 1.0)
+    view_key_repeat_end(ref g_lens_repeat)
+    view_input_reset(v)
+    process_code_navigation(v, 1.39)
+    process_code_navigation(v, 1.4)
+    view_on_key_action(v, k, 1)
+    process_code_navigation(v, 2.0)
+    assert g_lens_repeat.key == -1
+}
+
+fn main() {
+    let v = view_create("editor repeat", 200, 200)
+    load_str("ab中🙂cd")
+    place_cursor(0, 2, false)
+    hold_editor_key(v, VK_DELETE())
+    assert g_doc == "abcd"
+    hold_editor_key(v, VK_BACKSPACE())
+    assert g_doc == "cd"
+    load_str("abcd\nefgh\nijkl\nmnop")
+    place_cursor(0, 1, false)
+    hold_editor_key(v, VK_DOWN())
+    assert cur_line() == 2 && cur_col() == 1
+    hold_editor_key(v, VK_RIGHT())
+    assert cur_col() == 3
+    hold_editor_key(v, VK_UP())
+    assert cur_line() == 0 && cur_col() == 3
+    view_on_key_action(v, 340, 0)
+    hold_editor_key(v, VK_LEFT())
+    assert selected_text() == "bc"
+    view_on_key_action(v, 340, 1)
+
+    // Keeping Backspace down while switching tabs must not delete in the new tab.
+    view_on_key_action(v, VK_BACKSPACE(), 0)
+    process_code_navigation(v, 3.0)
+    assert line_text(0) == "ad"
+    g_workspace_active = 1
+    load_str("other")
+    place_cursor(0, 3, false)
+    process_code_navigation(v, 4.0)
+    assert g_doc == "other"
+    view_on_key_action(v, VK_BACKSPACE(), 1)
+    view_close(v)
+}

@@ -1289,8 +1289,9 @@ static i32 os_entry_push(const char *name, const char *path, i32 depth, i32 pare
     return index;
 }
 
+static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent, i32 limit) {
 #ifdef NS_WIN
-static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent) {
+    const char separator = '\\';
     char pattern[OS_MAX_PATH];
     wchar_t wide_pattern[OS_MAX_PATH];
     snprintf(pattern, sizeof(pattern), "%s\\*", root);
@@ -1330,22 +1331,8 @@ static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent) {
         } while (FindNextFileA(handle, &found));
         FindClose(handle);
     }
-    qsort(children, (size_t)count, sizeof(os_scan_child), os_scan_child_compare);
-
-    for (i32 i = 0; i < count && os_entry_count < OS_MAX_ENTRIES; i++) {
-        char path[OS_MAX_PATH];
-        snprintf(path, sizeof(path), "%s\\%s", root, children[i].name);
-        char relative[OS_MAX_PATH];
-        os_relative_path(path, relative, sizeof(relative));
-        if (strcmp(relative, "bin/ns_lens") == 0 || strncmp(relative, "bin/ns_lens/", 12) == 0) continue;
-        if (os_path_ignored(relative, children[i].is_dir)) continue;
-        i32 index = os_entry_push(children[i].name, path, depth, parent, children[i].is_dir);
-        if (index >= 0 && children[i].is_dir) os_dir_scan_recursive(path, depth + 1, index);
-    }
-    free(children);
-}
 #else
-static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent) {
+    const char separator = '/';
     DIR *dir = opendir(root);
     if (!dir) return;
 
@@ -1366,21 +1353,32 @@ static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent) {
         count++;
     }
     closedir(dir);
-    qsort(children, (size_t)count, sizeof(os_scan_child), os_scan_child_compare);
+#endif
+    if (count > 1) qsort(children, (size_t)count, sizeof(os_scan_child), os_scan_child_compare);
 
-    for (i32 i = 0; i < count && os_entry_count < OS_MAX_ENTRIES; i++) {
-        char path[OS_MAX_PATH];
-        snprintf(path, sizeof(path), "%s/%s", root, children[i].name);
+    // Reserve visible siblings before descending, keeping the tree in preorder.
+    // A large first subtree must not crowd root files out of the snapshot.
+    i32 kept = 0;
+    char path[OS_MAX_PATH];
+    for (i32 i = 0; i < count && kept < limit - os_entry_count; i++) {
+        snprintf(path, sizeof(path), "%s%c%s", root, separator, children[i].name);
         char relative[OS_MAX_PATH];
         os_relative_path(path, relative, sizeof(relative));
         if (strcmp(relative, "bin/ns_lens") == 0 || strncmp(relative, "bin/ns_lens/", 12) == 0) continue;
         if (os_path_ignored(relative, children[i].is_dir)) continue;
+        if (kept != i) children[kept] = children[i];
+        kept++;
+    }
+    for (i32 i = 0; i < kept; i++) {
+        snprintf(path, sizeof(path), "%s%c%s", root, separator, children[i].name);
         i32 index = os_entry_push(children[i].name, path, depth, parent, children[i].is_dir);
-        if (index >= 0 && children[i].is_dir) os_dir_scan_recursive(path, depth + 1, index);
+        i32 child_limit = limit - (kept - i - 1);
+        if (index >= 0 && children[i].is_dir && os_entry_count < child_limit) {
+            os_dir_scan_recursive(path, depth + 1, index, child_limit);
+        }
     }
     free(children);
 }
-#endif
 
 i32 os_dir_scan(const char *path) {
     os_entry_count = 0;
@@ -1396,7 +1394,7 @@ i32 os_dir_scan(const char *path) {
 #ifndef NS_WIN
     os_load_lens_ignore(path);
 #endif
-    os_dir_scan_recursive(path, 0, -1);
+    os_dir_scan_recursive(path, 0, -1, OS_MAX_ENTRIES);
     return os_entry_count;
 }
 

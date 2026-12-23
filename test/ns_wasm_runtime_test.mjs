@@ -135,6 +135,9 @@ assert.equal(runtime.view().getInt32(canvasView + 52, true), 0);
 windowEvents.get('keydown')({ key: 'A' });
 assert.equal(runtime.viewImport('view_is_key_pressed', [canvasView, 65]), 1);
 assert.equal(runtime.viewImport('view_take_key_press', [canvasView, 65]), 0);
+windowEvents.get('keydown')({ key: 'A', repeat: true });
+assert.equal(runtime.viewImport('view_take_key_press', [canvasView, 65]), -1);
+assert.equal(runtime.viewImport('view_is_key_pressed', [canvasView, 65]), 1);
 browserGamepads = [{ mapping: 'standard', axes: [-0.25, -0.75, 0.5, 0.125],
   buttons: Array.from({ length: 17 }, (_, button) => ({ value: button === 0 ? 1 : 0, pressed: button === 0 })) }];
 assert.equal(runtime.viewImport('view_gamepad_count', [canvasView]), 1);

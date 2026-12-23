@@ -370,7 +370,7 @@ apps: $(TARGET)$(NS_SUFFIX) std
 # yet, so a Windows install has no app to install.
 install-apps: $(TARGET)$(NS_SUFFIX) std
 ifneq ($(NS_OS), $(NS_WIN))
-	$(Q)sh scripts/nscode_apps.sh install $(CURDIR)/$(TARGET)$(NS_SUFFIX) $(NS_INSTALL_ROOT) "$(NS_APP_INSTALL_DIR)"
+	$(Q)sh scripts/nscode_apps.sh install "$(CURDIR)/$(TARGET)$(NS_SUFFIX)" "$(NS_INSTALL_ROOT)" "$(NS_APP_INSTALL_DIR)"
 endif
 
 $(NS_DIRS):
@@ -476,6 +476,7 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	$(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_BINDIR)/desktop_metal_test,)
 	$(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_BINDIR)/view_osx_terminate_test,)
 	$(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_BINDIR)/view_osx_scroll_test,)
+	$(CURDIR)/$(TARGET)$(NS_SUFFIX) run test/view_key_repeat_test.ns
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) run test/gpu_fx_test.ns
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) run test/shader_float_buffer_test.ns
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) run test/shader_instance_id_test.ns
@@ -508,6 +509,7 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nsc
 	sh nscode/ns_tex/test/integration.sh
 	sh test/ns_check_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	sh test/ns_install_test.sh
 	sh test/ns_wasm_project_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_cross_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/storage_apple_compile.sh
@@ -843,8 +845,8 @@ $(NS_COMPILE_GPU): src/ns_compile_gpu.m include/ns_compile_gpu_abi.h | $(NS_BIND
 install: install-compiler-gpu
 .PHONY: install-compiler-gpu
 install-compiler-gpu: $(NS_COMPILE_GPU)
-	$(Q)mkdir -p $(NS_INSTALL_ROOT)/bin
-	$(Q)cp $(NS_COMPILE_GPU) $(NS_INSTALL_ROOT)/bin/
+	$(Q)mkdir -p "$(NS_INSTALL_ROOT)"/bin
+	$(Q)cp $(NS_COMPILE_GPU) "$(NS_INSTALL_ROOT)"/bin/
 endif
 
 $(NS_BINDIR)/ns_compiler_bench: bench/compiler/compare.c $(NS_HEADERS) $(NS_LIB)

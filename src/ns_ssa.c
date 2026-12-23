@@ -87,6 +87,7 @@ typedef struct ns_ssa_builder {
     i32 capture_env;
     ns_ssa_capture *captures;
     ns_str *ref_names;
+    ns_str *local_ref_names;
     ns_str *shader_only;
     ns_return_str fold_error;
     // Lowering for the browser: WGSL shader metadata and the wasm32 struct
@@ -858,7 +859,7 @@ static i32 ns_ssa_union_unwrap(ns_ssa_builder *b, i32 value, ns_type dst, i32 as
 }
 
 static i32 ns_ssa_maybe_box_name(ns_ssa_builder *b, ns_str name, i32 value, ns_type type, i32 ast) {
-    if (!ns_ssa_needs_box(b, name) || ns_type_is_ref(type)) {
+    if (!ns_ssa_name_listed(b->local_ref_names, name) || ns_type_is_ref(type)) {
         ns_ssa_env_push(b, name, value, type);
         return value;
     }
@@ -1805,6 +1806,7 @@ static ns_bool ns_ssa_embed_module(ns_str lib) {
     return ns_str_equals(lib, ns_str_cstr("simd")) ||
            ns_str_equals(lib, ns_str_cstr("trace")) ||
            ns_str_equals(lib, ns_str_cstr("nsfont")) ||
+           ns_str_equals(lib, ns_str_cstr("view")) ||
            ns_str_equals(lib, ns_str_cstr("std")) ||
            ns_str_equals(lib, ns_str_cstr("task"));
 }
@@ -2758,6 +2760,11 @@ static i32 ns_ssa_lower_expr(ns_ssa_builder *b, i32 i) {
         ns_type src_t = ns_ssa_value_type(b, src);
         if (ns_type_is_unknown(src_t)) {
             src_t = ns_ssa_type_literal(b, src, ns_type_unknown);
+        }
+        if (ns_type_is_ref(src_t) && !ns_type_is_array(src_t) &&
+            ns_type_is_number(ns_type_set_ref(src_t, false)) && ns_type_is_number(dst)) {
+            src = ns_ssa_load_ref(b, src, src_t, i);
+            src_t = ns_ssa_value_type(b, src);
         }
         if (!b->wasm_target && ns_type_is_fp4(dst) && ns_type_is(src_t, NS_TYPE_F32)) {
             return ns_ssa_emit_named_call(b, "ns_rt_fp4_encode", &src, 1, dst, i);
@@ -3726,7 +3733,7 @@ static ns_str ns_ssa_ensure_block_fn(ns_ssa_builder *b, i32 symbol_index) {
             ns_struct_field *f = &sym->bc.st.fields[fi];
             i32 off = ns_ssa_block_field_off(b, sym, fi);
             ns_type cap_t = f->t;
-            if (ns_ssa_needs_box(b, f->name)) cap_t = ns_type_set_ref(f->t, true);
+            if (ns_ssa_name_listed(b->local_ref_names, f->name)) cap_t = ns_type_set_ref(f->t, true);
             i32 v = ns_ssa_emit_value(b, NS_SSA_OP_LOAD, env, off, cap_t, f->name,
                                       (ns_token_t){0}, fn->body);
             b->fn->insts[ns_array_last(b->fn->blocks[b->block].insts)[0]].target0 =
@@ -3847,6 +3854,13 @@ static void ns_ssa_lower_fn(ns_ssa_builder *b, ns_symbol *fn_symbol, i32 ast, ns
     b->loops = NULL;
     b->captures = NULL;
     b->capture_env = -1;
+    // Only references in this function can require boxing its locals.
+    // Globals still need the union of references across the module.
+    ns_str *module_refs = b->ref_names;
+    b->ref_names = NULL;
+    ns_ssa_collect_ref_in(b, body);
+    b->local_ref_names = b->ref_names;
+    b->ref_names = module_refs;
     i32 arg = arg_head;
     ns_ssa_param_box *boxes = NULL;
     for (i32 ai = 0; ai < arg_count && arg > 0; ++ai) {
@@ -3886,6 +3900,8 @@ static void ns_ssa_lower_fn(ns_ssa_builder *b, ns_symbol *fn_symbol, i32 ast, ns
     ns_array_free(b->loops);
     b->env = NULL;
     b->loops = NULL;
+    ns_array_free(b->local_ref_names);
+    b->local_ref_names = NULL;
     ns_ssa_profile_end(name, profile_lib, profile_start);
 }
 

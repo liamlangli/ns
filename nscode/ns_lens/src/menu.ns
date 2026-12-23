@@ -551,10 +551,10 @@ fn lens_recent_clear() {
 
 // One-line text entry from the latched keys: printable keys, Backspace and
 // Cmd+V. The caret stays at the end.
-fn lens_field_edit(v: ref view, text: str) str {
+fn lens_field_edit(v: ref view, text: str, owner: i32) str {
     let value = text
     if lens_mobile() { value = value + lens_one_line(view_take_text(v)) }
-    if key_edge(v, 259) && value.len > 0 {
+    if lens_repeat_at(v, 259, owner, os_time()) && value.len > 0 {
         let cut = value.len - 1
         loop cut > 0 && (lens_byte(value, cut) & 192) == 128 {
             cut = cut - 1
@@ -617,7 +617,7 @@ fn lens_menu_keys(v: ref view) {
                 g_lens_commit_mode = clamp_i(g_lens_commit_mode - 1, 0, LENS_COMMIT_MODES - 1)
             }
         }
-        g_lens_commit_message = lens_field_edit(v, g_lens_commit_message)
+        g_lens_commit_message = lens_field_edit(v, g_lens_commit_message, LENS_REPEAT_COMMIT)
         return
     }
     if lens_branch_keys(v) {
@@ -644,7 +644,7 @@ fn lens_menu_keys(v: ref view) {
         if g_lens_search_selected >= g_lens_search_scroll + lens_search_rows() {
             g_lens_search_scroll = g_lens_search_selected - lens_search_rows() + 1
         }
-        lens_search_set_query(lens_field_edit(v, g_lens_search_query))
+        lens_search_set_query(lens_field_edit(v, g_lens_search_query, LENS_REPEAT_SEARCH))
         return
     }
     if lens_debug_active() && g_debug_target_focus { return }

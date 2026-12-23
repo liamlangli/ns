@@ -56,6 +56,42 @@ fn answer() i32 {
         p.x - 6 + p2.x - 100 + touched - 99 + box1.p.x - 6 + box2.p.x - 70 +
         box1.name.len - 4 + box1.values[0] - 9 + box1.points.len - 1 + box1.points[0].x - 17
 }
+struct handles { bytes: [u8], samples: [f32], target: ref point }
+fn handle_ops() i32 {
+    let bytes = [u8](2)
+    let samples = [f32](2)
+    let p = point { 7, 8 }
+    let h = handles { bytes, samples, ref p }
+    let copy = h
+    copy.target.x = 33
+    if p.x != 33 { return 4 }
+    h.bytes[1] = 251 as u8
+    h.samples[1] = 12.5
+    h.target.y = 42
+    if bytes[1] != 251 { return 1 }
+    if samples[1] != 12.5 { return 2 }
+    if p.y != 42 { return 3 }
+    return 0
+}
+// Reuse the name p from answer() to catch cross-function aliasing.
+fn ref_ops() i32 {
+    let p = point { 7, 8 }
+    let refs = [ref point](2)
+    refs[1] = ref p
+    refs[1].x = 99
+    if p.x != 99 { return -1 }
+    p.y = 55
+    return refs[1].y
+}
+struct byte_ref { value: ref u8 }
+fn byte_ref_ops() i32 {
+    let small = 1 as u8
+    let h = byte_ref { ref small }
+    let alias = h.value
+    alias = 250 as u8
+    if small != 250 { return -1 }
+    return h.value as i32
+}
 fn string_ops() i32 {
     let joined = "nano" + "script"
     if joined == "nanoscript" {
@@ -259,6 +295,9 @@ const rawRequest = (port, request) => new Promise((resolve, reject) => {
     });
     instance.instance.exports.__ns_init();
     assert.strictEqual(instance.instance.exports.main(), 0);
+    assert.strictEqual(instance.instance.exports.handle_ops(), 0);
+    assert.strictEqual(instance.instance.exports.ref_ops(), 55);
+    assert.strictEqual(instance.instance.exports.byte_ref_ops(), 250);
     assert.strictEqual(instance.instance.exports.string_ops(), 10);
     for (const file of ['/', '/ns-wasm.js', '/ns.svg', '/wasm-e2e.wasm', '/wasm-e2e.wasm.map']) assert.strictEqual((await fetch(base + file)).status, 200);
     assert.strictEqual((await fetch(base + '/ns.svg')).headers.get('content-type'), 'image/svg+xml');

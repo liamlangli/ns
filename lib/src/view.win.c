@@ -197,6 +197,8 @@ static LRESULT CALLBACK view_win_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
             view_on_scroll(&_view, ((f64)(i32)(i16)HIWORD(wparam) / (f64)WHEEL_DELTA) * VIEW_WIN_WHEEL_NOTCH_POINTS, 0.0);
             return 0;
         case WM_KEYDOWN: {
+            // Bit 30 marks an OS repeat. view_take_key_repeat owns the cadence.
+            if (lparam & (1L << 30)) return 0;
             i32 key = view_win_key_map((i32)wparam);
             if (key >= 0) view_on_key_action(&_view, key, VIEW_BUTTON_ACTION_PRESS);
             return 0;
