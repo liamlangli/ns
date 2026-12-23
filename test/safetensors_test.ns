@@ -1,0 +1,164 @@
+use std
+use os
+use shader
+use gpu
+use safetensors
+
+lit TEST_FILE = "bin/safetensors_test/test.safetensors"
+lit BAD_FILE = "bin/safetensors_test/bad.safetensors"
+
+fn cs_st_read_f32() void {
+    let idx = shader_global_id_x()
+    let count = shader_root_f32(0) as i32
+    let bias = shader_root_f32(1) as i32
+    if idx < count {
+        shader_buffer_store_f32(1, idx, shader_buffer_f32(0, bias + idx))
+    }
+}
+
+fn cs_st_read_f16() void {
+    let idx = shader_global_id_x()
+    let count = shader_root_f32(0) as i32
+    let bias = shader_root_f32(1) as i32
+    if idx < count {
+        shader_buffer_store_f32(1, idx, shader_buffer_f16(0, bias + idx))
+    }
+}
+
+fn cs_st_read_bf16() void {
+    let idx = shader_global_id_x()
+    let count = shader_root_f32(0) as i32
+    let bias = shader_root_f32(1) as i32
+    if idx < count {
+        shader_buffer_store_f32(1, idx, shader_buffer_bf16(0, bias + idx))
+    }
+}
+
+fn make_root(a: i32, b: i32) [f32] {
+    let root = [f32](2)
+    root[0] = a as f32
+    root[1] = b as f32
+    return root
+}
+
+fn run_read_kernel(shader: u32, src: u64, bias: i32, count: i32) [f32] {
+    let out_gpu = gpu_malloc((count * 4) as u64, GPU_MEM_SHARED, "st test readback")
+    assert out_gpu != 0ul
+    gpu_set_shader(shader)
+    gpu_set_storage_at(0, src)
+    gpu_set_storage_at(1, out_gpu)
+    gpu_set_root_data(make_root(count, bias), 8ul)
+    gpu_dispatch("st test read", count, 1, 1)
+    gpu_wait_idle()
+    let out = [f32](count)
+    assert gpu_read(out_gpu, out, (count * 4) as u64)
+    gpu_free(out_gpu)
+    return out
+}
+
+fn main() i32 {
+    assert gpu_request_default_device()
+
+    let missing = safetensors_open("bin/safetensors_test/does_not_exist.safetensors")
+    assert !missing.ok
+    assert missing.error != ""
+
+    let bad = safetensors_open(BAD_FILE)
+    assert !bad.ok
+    assert bad.error != ""
+
+    let t0 = os_time_us()
+    let st = safetensors_open(TEST_FILE)
+    let t1 = os_time_us()
+    if !st.ok {
+        print(`safetensors_open failed: {st.error}\n`)
+        gpu_destroy_device()
+        return 1
+    }
+    let open_ms = ((t1 - t0) as f64) / 1000.0
+    print(`safetensors_open (16 MiB, 6 tensors): {open_ms} ms\n`)
+
+    assert st.count == 6
+    assert !safetensors_has(st, "__metadata__")
+    assert !safetensors_has(st, "missing.tensor")
+
+    let conv_w = safetensors_get(st, "model.encoder.conv1.weight")
+    assert conv_w.ok && conv_w.dtype == SAFETENSORS_DTYPE_F16
+    assert conv_w.ndim == 3 && conv_w.dim0 == 4 && conv_w.dim1 == 3 && conv_w.dim2 == 3
+    assert conv_w.numel == 36 && conv_w.elem_bias == 0
+
+    let conv_b = safetensors_get(st, "model.encoder.conv1.bias")
+    assert conv_b.ok && conv_b.dtype == SAFETENSORS_DTYPE_F16 && conv_b.numel == 3
+
+    let q_proj = safetensors_get(st, "model.encoder.layers.0.self_attn.q_proj.weight")
+    assert q_proj.ok && q_proj.dtype == SAFETENSORS_DTYPE_F16
+    assert q_proj.ndim == 2 && q_proj.dim0 == 4 && q_proj.dim1 == 4
+    assert q_proj.elem_bias == 1
+
+    let ln_w = safetensors_get(st, "model.encoder.layer_norm.weight")
+    assert ln_w.ok && ln_w.dtype == SAFETENSORS_DTYPE_BF16 && ln_w.numel == 8
+
+    let emb_w = safetensors_get(st, "model.encoder.embed_positions.weight")
+    assert emb_w.ok && emb_w.dtype == SAFETENSORS_DTYPE_F32 && emb_w.numel == 16
+
+    let large_w = safetensors_get(st, "model.large_weight")
+    assert large_w.ok && large_w.dtype == SAFETENSORS_DTYPE_F16
+    assert large_w.dim0 == 2048 && large_w.dim1 == 4096 && large_w.numel == 8388608
+
+    let cs_f32 = gpu_shader_compute(cs_st_read_f32).resource_id
+    let cs_f16 = gpu_shader_compute(cs_st_read_f16).resource_id
+    let cs_bf16 = gpu_shader_compute(cs_st_read_bf16).resource_id
+    assert cs_f32 != 0u && cs_f16 != 0u && cs_bf16 != 0u
+
+    // Zero-copy Metal read on F16 unaligned tensor (elem_bias == 1).
+    let q_gpu = run_read_kernel(cs_f16, q_proj.gpu_addr, q_proj.elem_bias, 16)
+    let q_cpu = [f32](16)
+    assert safetensors_read_f32(st, q_proj, q_cpu)
+    for i in 0 to 16 {
+        let expected = ((i + 1) as f32) * 0.25
+        assert q_gpu[i] == expected
+        assert q_cpu[i] == expected
+    }
+
+    // Zero-copy Metal read on BF16 tensor.
+    let ln_gpu = run_read_kernel(cs_bf16, ln_w.gpu_addr, ln_w.elem_bias, 8)
+    let ln_cpu = [f32](8)
+    assert safetensors_read_f32(st, ln_w, ln_cpu)
+    assert ln_gpu[0] == 1.0 && ln_gpu[1] == 2.0 && ln_gpu[2] == -0.5 && ln_gpu[3] == 0.25
+    assert ln_gpu[4] == 4.0 && ln_gpu[5] == -8.0 && ln_gpu[6] == 0.125 && ln_gpu[7] == 3.5
+    for i in 0 to 8 {
+        assert ln_cpu[i] == ln_gpu[i]
+    }
+
+    // Zero-copy Metal read on F32 tensor.
+    let emb_gpu = run_read_kernel(cs_f32, emb_w.gpu_addr, emb_w.elem_bias, 16)
+    let emb_cpu = [f32](16)
+    assert safetensors_read_f32(st, emb_w, emb_cpu)
+    for i in 0 to 16 {
+        let expected = ((i - 7) as f32) * 0.5
+        assert emb_gpu[i] == expected
+        assert emb_cpu[i] == expected
+    }
+
+    // Zero-copy Metal read across start, middle, and tail of 16 MiB mmap'd tensor.
+    let head = run_read_kernel(cs_f16, large_w.gpu_addr, large_w.elem_bias, 2)
+    assert head[0] == 1.5 && head[1] == -2.5
+    let mid_elem = 1024 * 4096 + 2048
+    let mid = run_read_kernel(cs_f16, large_w.gpu_addr, large_w.elem_bias + mid_elem, 1)
+    assert mid[0] == 3.25
+    let tail_elem = 2047 * 4096 + 4094
+    let tail = run_read_kernel(cs_f16, large_w.gpu_addr, large_w.elem_bias + tail_elem, 2)
+    assert tail[0] == -4.75 && tail[1] == 6.5
+
+    // Verify conv1.weight start/end.
+    let cw_gpu = run_read_kernel(cs_f16, conv_w.gpu_addr, conv_w.elem_bias, 36)
+    assert cw_gpu[0] == -2.25 && cw_gpu[18] == 0.0 && cw_gpu[35] == 2.125
+
+    gpu_shader_destroy(cs_f32)
+    gpu_shader_destroy(cs_f16)
+    gpu_shader_destroy(cs_bf16)
+    safetensors_close(st)
+    gpu_destroy_device()
+    print("safetensors ok\n")
+    return 0
+}

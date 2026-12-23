@@ -1,0 +1,383 @@
+use std
+use os
+use view
+use ui
+
+lit CHAT_COL_BG = 0xff0f1115u
+lit CHAT_COL_SURFACE = 0xff191d24u
+lit CHAT_COL_PANEL = 0xff222833u
+lit CHAT_COL_BORDER = 0xff2e3645u
+lit CHAT_COL_TEXT = 0xffeef2f6u
+lit CHAT_COL_DIM = 0xff9aa4b2u
+lit CHAT_COL_ACCENT = 0xff5ec522u
+lit CHAT_COL_ACCENT_DARK = 0xff3b8a16u
+lit CHAT_COL_USER_BUBBLE = 0xff2e6b22u
+lit CHAT_COL_BOT_BUBBLE = 0xff232934u
+lit CHAT_COL_DANGER = 0xff4444efu
+lit CHAT_COL_WARN = 0xff38b4f5u
+
+lit CHAT_KEY_SPACE = 32
+lit CHAT_KEY_ENTER = 257
+lit CHAT_KEY_BACKSPACE = 259
+
+fn chat_utf8_pop(s: str) str {
+    let n = s.len
+    if n <= 0 { return "" }
+    let i = n - 1
+    // Walk back across UTF-8 continuation bytes (10xxxxxx = 0x80..0xBF).
+    loop i > 0 && ((s[i] as i32) & 0xc0) == 0x80 {
+        i = i - 1
+    }
+    if i <= 0 { return "" }
+    return substr(s, 0, i)
+}
+
+fn chat_pill_button(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64, label: str, fill: u32, border: u32, fg: u32, mx: f64, my: f64, pressed: bool) bool {
+    let hover = mx >= x && mx <= x + w && my >= y && my <= y + h
+    let bg = fill
+    if hover { bg = fill + 0x00101010u }
+    ui_fill_round_rect(r, x, y, w, h, h * 0.5, bg, 0.8)
+    ui_stroke_round_rect(r, x, y, w, h, h * 0.5, 1.0, border, 0.8)
+    let tw = ui_text_width(r, label, 12.0, UI_FONT_MAIN)
+    let ty = ui_text_v_center_y(r, y, h, 12.0, UI_FONT_MAIN)
+    ui_draw_text(r, x + (w - tw) * 0.5, ty, label, 12.0, fg, UI_FONT_MAIN)
+    return hover && pressed
+}
+
+fn chat_msg_height(r: ref ui_renderer, idx: i32, max_bubble_w: f64) f64 {
+    let kind = g_msg_kind[idx]
+    let text = g_msg_text[idx]
+    let meta = g_msg_meta[idx]
+    if kind == CHAT_MSG_SYSTEM {
+        return 38.0
+    }
+    if kind == CHAT_MSG_USER_VOICE {
+        let h: f64 = 42.0
+        if text != "" {
+            let line_h = ui_text_line_height(r, 13.5, UI_FONT_MAIN)
+            let est_w = ui_text_width(r, text, 13.5, UI_FONT_MAIN)
+            let wrap_w = max_bubble_w - 24.0
+            let lines = ((est_w / wrap_w) as i32) + 1
+            if lines < 1 { lines = 1 }
+            h = h + 10.0 + (lines as f64) * line_h
+        }
+        if meta != "" {
+            h = h + 20.0
+        }
+        return h + 22.0
+    }
+    let line_h = ui_text_line_height(r, 13.5, UI_FONT_MAIN)
+    let est_w = ui_text_width(r, text, 13.5, UI_FONT_MAIN)
+    let wrap_w = max_bubble_w - 24.0
+    let lines = ((est_w / wrap_w) as i32) + 1
+    if lines < 1 { lines = 1 }
+    let h: f64 = 22.0 + (lines as f64) * line_h
+    if meta != "" { h = h + 18.0 }
+    return h + 16.0
+}
+
+fn chat_draw_message(r: ref ui_renderer, idx: i32, w: f64, y: f64, max_bubble_w: f64, mx: f64, my: f64, pressed: bool, list_top: f64, list_bot: f64) f64 {
+    let kind = g_msg_kind[idx]
+    let text = g_msg_text[idx]
+    let meta = g_msg_meta[idx]
+    let bh = chat_msg_height(r, idx, max_bubble_w)
+    if y + bh < list_top - 40.0 || y > list_bot + 40.0 {
+        return y + bh
+    }
+    if kind == CHAT_MSG_SYSTEM {
+        let tw = ui_text_width(r, text, 11.5, UI_FONT_MAIN)
+        let pw = tw + 22.0
+        if pw > w - 32.0 { pw = w - 32.0 }
+        let px = (w - pw) * 0.5
+        ui_fill_round_rect(r, px, y + 6.0, pw, 26.0, 13.0, 0xff1a1f28u, 0.8)
+        let ty = ui_text_v_center_y(r, y + 6.0, 26.0, 11.5, UI_FONT_MAIN)
+        let fg = CHAT_COL_DIM
+        if g_msg_status[idx] == CHAT_STATUS_ERROR { fg = 0xff7070ffu }
+        ui_draw_text(r, px + 11.0, ty, text, 11.5, fg, UI_FONT_MAIN)
+        return y + bh
+    }
+    let is_user = kind == CHAT_MSG_USER_TEXT || kind == CHAT_MSG_USER_VOICE
+    let pad_x: f64 = 14.0
+    if kind == CHAT_MSG_USER_VOICE {
+        let dur = g_msg_duration[idx]
+        let voice_w: f64 = 128.0 + dur * 16.0
+        if voice_w > max_bubble_w { voice_w = max_bubble_w }
+        let card_w: f64 = voice_w
+        let text_w: f64 = ui_text_width(r, text, 13.5, UI_FONT_MAIN) + 28.0
+        if text_w > card_w { card_w = text_w }
+        if card_w > max_bubble_w { card_w = max_bubble_w }
+        let bx = w - pad_x - card_w
+        let is_playing = g_playing_msg == idx
+        let vx = w - pad_x - voice_w
+        ui_fill_round_rect(r, vx, y + 2.0, voice_w, 36.0, 12.0, CHAT_COL_USER_BUBBLE, 0.8)
+        ui_stroke_round_rect(r, vx, y + 2.0, voice_w, 36.0, 12.0, 1.0, CHAT_COL_ACCENT_DARK, 0.8)
+        let icon = "▶"
+        if is_playing { icon = "■" }
+        let dur_lbl = `{chat_fmt_f1(dur)}"`
+        let vy = ui_text_v_center_y(r, y + 2.0, 36.0, 13.0, UI_FONT_MAIN)
+        ui_draw_text(r, vx + 12.0, vy, icon, 12.5, CHAT_COL_TEXT, UI_FONT_MAIN)
+        // Static mini waveform inside voice bubble.
+        let bar_x = vx + 34.0
+        for b in 0 to 10 {
+            let bh_bar = 6.0 + (((idx * 7 + b * 13) % 11) as f64) * 1.4
+            let bar_col = 0xffc6f6c0u
+            if is_playing { bar_col = 0xffffffffu }
+            ui_fill_round_rect(r, bar_x + (b as f64) * 6.5, y + 20.0 - bh_bar * 0.5, 3.0, bh_bar, 1.5, bar_col, 0.4)
+        }
+        let dw = ui_text_width(r, dur_lbl, 12.0, UI_FONT_MAIN)
+        ui_draw_text(r, vx + voice_w - dw - 10.0, vy, dur_lbl, 12.0, 0xffe0f5dcu, UI_FONT_MAIN)
+        if pressed && mx >= vx && mx <= vx + voice_w && my >= y + 2.0 && my <= y + 38.0 {
+            chat_toggle_play_msg(idx)
+        }
+        let cy = y + 44.0
+        if text != "" {
+            let card_h = bh - 56.0
+            if card_h < 32.0 { card_h = 32.0 }
+            ui_fill_round_rect(r, bx, cy, card_w, card_h, 12.0, CHAT_COL_PANEL, 0.8)
+            ui_stroke_round_rect(r, bx, cy, card_w, card_h, 12.0, 1.0, CHAT_COL_BORDER, 0.8)
+            let tfg = CHAT_COL_TEXT
+            if g_msg_status[idx] == CHAT_STATUS_TRANSCRIBING { tfg = CHAT_COL_WARN }
+            if g_msg_status[idx] == CHAT_STATUS_ERROR { tfg = 0xff7070ffu }
+            let ty_end = ui_draw_text_wrapped(r, bx + 12.0, cy + 8.0, card_w - 24.0, text, 13.5, tfg, UI_FONT_MAIN)
+            if meta != "" {
+                ui_draw_text(r, bx + 12.0, ty_end + 3.0, meta, 10.5, CHAT_COL_DIM, UI_FONT_MAIN)
+            }
+        }
+        return y + bh
+    }
+
+    let est_w: f64 = ui_text_width(r, text, 13.5, UI_FONT_MAIN) + 28.0
+    let bw: f64 = est_w
+    if bw < 64.0 { bw = 64.0 }
+    if bw > max_bubble_w { bw = max_bubble_w }
+    let meta_w: f64 = ui_text_width(r, meta, 10.5, UI_FONT_MAIN) + 28.0
+    if meta != "" && meta_w > bw {
+        bw = meta_w
+        if bw > max_bubble_w { bw = max_bubble_w }
+    }
+    let bx: f64 = pad_x
+    let fill = CHAT_COL_BOT_BUBBLE
+    if is_user {
+        bx = w - pad_x - bw
+        fill = CHAT_COL_USER_BUBBLE
+    }
+    let card_h = bh - 12.0
+    ui_fill_round_rect(r, bx, y + 2.0, bw, card_h, 12.0, fill, 0.8)
+    ui_stroke_round_rect(r, bx, y + 2.0, bw, card_h, 12.0, 1.0, CHAT_COL_BORDER, 0.6)
+    let ty_end = ui_draw_text_wrapped(r, bx + 12.0, y + 10.0, bw - 24.0, text, 13.5, CHAT_COL_TEXT, UI_FONT_MAIN)
+    if meta != "" {
+        ui_draw_text(r, bx + 12.0, ty_end + 3.0, meta, 10.5, CHAT_COL_DIM, UI_FONT_MAIN)
+    }
+    return y + bh
+}
+
+fn chat_handle_keyboard(v: ref view) {
+    if !g_voice_mode {
+        let typed = view_take_text(v)
+        if typed != "" {
+            g_input_text = g_input_text + typed
+        }
+        if view_take_key_press(v, CHAT_KEY_BACKSPACE) >= 0 {
+            g_input_text = chat_utf8_pop(g_input_text)
+        }
+        if view_take_key_press(v, CHAT_KEY_ENTER) >= 0 {
+            chat_send_text_message()
+        }
+    } else {
+        let _ignored = view_take_text(v)
+        if view_take_key_press(v, CHAT_KEY_SPACE) >= 0 {
+            if g_recording {
+                chat_finish_recording()
+            } else {
+                chat_begin_recording(false)
+            }
+        }
+    }
+}
+
+fn chat_draw_frame(r: ref ui_renderer, v: ref view) {
+    let w = ui_canvas_width(r) as f64
+    let h = ui_canvas_height(r) as f64
+    let mx = ui_content_x(r, v.mouse_x)
+    let my = ui_content_y(r, v.mouse_y)
+    let pressed = v.mouse_pressed
+    let released = v.mouse_released
+    let down = v.mouse_down
+
+    view_set_text_input(v, !g_voice_mode)
+    chat_handle_keyboard(v)
+
+    let header_h: f64 = 68.0
+    let quick_h: f64 = 38.0
+    let composer_h: f64 = 74.0
+    let bottom_h: f64 = quick_h + composer_h
+    let list_top: f64 = header_h
+    let list_bot: f64 = h - bottom_h
+    let list_h: f64 = list_bot - list_top
+    if list_h < 80.0 { list_h = 80.0 }
+
+    // Background.
+    ui_fill_surface(r, CHAT_COL_BG)
+
+    // Header.
+    ui_fill_rect(r, 0.0, 0.0, w, header_h, CHAT_COL_SURFACE, 0.0)
+    ui_fill_rect(r, 0.0, header_h - 1.0, w, 1.0, CHAT_COL_BORDER, 0.0)
+    ui_draw_text(r, 14.0, 14.0, "Whisper 语音测试", 16.0, CHAT_COL_TEXT, UI_FONT_MAIN)
+    ui_draw_text(r, 14.0, 40.0, g_status_banner, 11.5, CHAT_COL_DIM, UI_FONT_MAIN)
+
+    let model_lbl = "无模型"
+    if g_active_model_idx >= 0 && g_active_model_idx < g_model_count {
+        model_lbl = g_model_names[g_active_model_idx]
+    }
+    let lang_lbl = chat_lang_label(g_lang_mode)
+    if chat_pill_button(r, w - 72.0, 16.0, 58.0, 30.0, lang_lbl, CHAT_COL_PANEL, CHAT_COL_BORDER, CHAT_COL_TEXT, mx, my, pressed) {
+        chat_cycle_lang()
+    }
+    if chat_pill_button(r, w - 166.0, 16.0, 86.0, 30.0, model_lbl, CHAT_COL_PANEL, CHAT_COL_ACCENT_DARK, CHAT_COL_TEXT, mx, my, pressed) {
+        chat_cycle_model()
+    }
+
+    // Message list scroll input.
+    let max_bubble_w = w * 0.78
+    let total_h: f64 = 16.0
+    for i in 0 to g_msg_count {
+        total_h = total_h + chat_msg_height(r, i, max_bubble_w)
+    }
+    g_max_scroll = total_h - list_h
+    if g_max_scroll < 0.0 { g_max_scroll = 0.0 }
+    if g_auto_scroll {
+        g_scroll_y = g_max_scroll
+        g_auto_scroll = false
+    }
+    let over_list = my >= list_top && my <= list_bot
+    if over_list && v.scroll_y != 0.0 {
+        g_scroll_y = g_scroll_y - v.scroll_y
+    }
+    if pressed && over_list {
+        g_drag_active = true
+        g_drag_last_y = my
+    }
+    if g_drag_active {
+        if down {
+            g_scroll_y = g_scroll_y - (my - g_drag_last_y)
+            g_drag_last_y = my
+        } else {
+            g_drag_active = false
+        }
+    }
+    if g_scroll_y < 0.0 { g_scroll_y = 0.0 }
+    if g_scroll_y > g_max_scroll { g_scroll_y = g_max_scroll }
+
+    // Draw messages inside clipped list rect.
+    ui_push_clip(r, 0.0, list_top, w, list_h)
+    let cur_y: f64 = list_top + 10.0 - g_scroll_y
+    for i in 0 to g_msg_count {
+        cur_y = chat_draw_message(r, i, w, cur_y, max_bubble_w, mx, my, pressed, list_top, list_bot)
+    }
+    ui_pop_clip(r)
+
+    // Floating recording overlay above composer.
+    if g_recording {
+        let ow = w - 48.0
+        let oh = 74.0
+        let ox = 24.0
+        let oy = list_bot - oh - 12.0
+        ui_fill_round_rect(r, ox, oy, ow, oh, 16.0, 0xe8161a22u, 1.0)
+        ui_stroke_round_rect(r, ox, oy, ow, oh, 16.0, 1.2, CHAT_COL_DANGER, 0.8)
+        let dur_s = chat_fmt_f1(audio_rec_duration())
+        ui_draw_text(r, ox + 16.0, oy + 10.0, `正在录音 {dur_s}s  (松开或再点发送)`, 12.5, CHAT_COL_TEXT, UI_FONT_MAIN)
+        let bw = (ow - 32.0) / (CHAT_WAVE_BARS as f64)
+        for i in 0 to CHAT_WAVE_BARS {
+            let amp = g_wave_bars[i] as f64
+            let bar_h = 6.0 + amp * 26.0
+            ui_fill_round_rect(r, ox + 16.0 + (i as f64) * bw + 1.0, oy + 50.0 - bar_h * 0.5, bw - 3.0, bar_h, 2.0, CHAT_COL_ACCENT, 0.4)
+        }
+    }
+
+    // Bottom quick action bar.
+    let qy = list_bot
+    ui_fill_rect(r, 0.0, qy, w, bottom_h, CHAT_COL_SURFACE, 0.0)
+    ui_fill_rect(r, 0.0, qy, w, 1.0, CHAT_COL_BORDER, 0.0)
+    let qgap: f64 = 8.0
+    let qw: f64 = (w - 28.0 - qgap * 3.0) / 4.0
+    if chat_pill_button(r, 14.0, qy + 6.0, qw, 26.0, "导入WAV", CHAT_COL_PANEL, CHAT_COL_BORDER, CHAT_COL_TEXT, mx, my, pressed) {
+        if os_platform() == OS_PLATFORM_IOS {
+            chat_push_msg(CHAT_MSG_SYSTEM, "iOS 端请直接按住录音，或点击「测中文」「测英文」测试", "", "", 0.0, CHAT_STATUS_DONE)
+        } else {
+            let picked = os_open_file_dialog("选择 16-bit PCM WAV 文件")
+            if picked != "" {
+                chat_queue_wav_file(picked, picked)
+            }
+        }
+    }
+    if chat_pill_button(r, 14.0 + (qw + qgap), qy + 6.0, qw, 26.0, "测中文", CHAT_COL_PANEL, CHAT_COL_BORDER, CHAT_COL_TEXT, mx, my, pressed) {
+        g_lang_mode = CHAT_LANG_ZH
+        chat_queue_wav_file(g_sample_zh_path, "test_zh.wav")
+    }
+    if chat_pill_button(r, 14.0 + (qw + qgap) * 2.0, qy + 6.0, qw, 26.0, "测英文", CHAT_COL_PANEL, CHAT_COL_BORDER, CHAT_COL_TEXT, mx, my, pressed) {
+        g_lang_mode = CHAT_LANG_EN
+        chat_queue_wav_file(g_sample_en_path, "test_en.wav")
+    }
+    if chat_pill_button(r, 14.0 + (qw + qgap) * 3.0, qy + 6.0, qw, 26.0, "清空", CHAT_COL_PANEL, CHAT_COL_BORDER, CHAT_COL_DIM, mx, my, pressed) {
+        chat_clear_messages()
+    }
+
+    // Bottom composer.
+    let cy = qy + quick_h
+    let toggle_lbl = "键盘"
+    if !g_voice_mode { toggle_lbl = "语音" }
+    if chat_pill_button(r, 14.0, cy + 12.0, 56.0, 42.0, toggle_lbl, CHAT_COL_PANEL, CHAT_COL_BORDER, CHAT_COL_TEXT, mx, my, pressed) {
+        g_voice_mode = !g_voice_mode
+    }
+    if g_voice_mode {
+        let rx = 80.0
+        let rw = w - 94.0
+        let ry = cy + 12.0
+        let rh = 42.0
+        let rfill = CHAT_COL_ACCENT_DARK
+        let rlbl = "按住说话 / 点击录音 (Space)"
+        if g_recording {
+            rfill = CHAT_COL_DANGER
+            rlbl = `结束录音并识别 ({chat_fmt_f1(audio_rec_duration())}s)`
+        }
+        let hover_rec = mx >= rx && mx <= rx + rw && my >= ry && my <= ry + rh
+        ui_fill_round_rect(r, rx, ry, rw, rh, 12.0, rfill, 0.8)
+        let tw = ui_text_width(r, rlbl, 14.0, UI_FONT_MAIN)
+        let ty = ui_text_v_center_y(r, ry, rh, 14.0, UI_FONT_MAIN)
+        ui_draw_text(r, rx + (rw - tw) * 0.5, ty, rlbl, 14.0, 0xffffffffu, UI_FONT_MAIN)
+        if hover_rec && pressed {
+            if g_recording {
+                chat_finish_recording()
+            } else {
+                chat_begin_recording(true)
+            }
+        } else if g_recording && g_record_hold && released {
+            let held_ms = ((os_time_us() - g_record_press_us) as f64) / 1000.0
+            if held_ms > 350.0 {
+                chat_finish_recording()
+            } else {
+                g_record_hold = false
+            }
+        }
+    } else {
+        let ix = 80.0
+        let iw = w - 158.0
+        let iy = cy + 12.0
+        let ih = 42.0
+        ui_fill_round_rect(r, ix, iy, iw, ih, 10.0, CHAT_COL_PANEL, 0.8)
+        ui_stroke_round_rect(r, ix, iy, iw, ih, 10.0, 1.0, CHAT_COL_BORDER, 0.8)
+        let show = g_input_text
+        let fg = CHAT_COL_TEXT
+        if show == "" {
+            show = "输入消息..."
+            fg = CHAT_COL_DIM
+        }
+        let ty = ui_text_v_center_y(r, iy, ih, 13.5, UI_FONT_MAIN)
+        ui_push_clip(r, ix + 10.0, iy, iw - 20.0, ih)
+        ui_draw_text(r, ix + 10.0, ty, show, 13.5, fg, UI_FONT_MAIN)
+        ui_pop_clip(r)
+        if chat_pill_button(r, w - 68.0, cy + 12.0, 54.0, 42.0, "发送", CHAT_COL_ACCENT_DARK, CHAT_COL_ACCENT, 0xffffffffu, mx, my, pressed) {
+            chat_send_text_message()
+        }
+    }
+}

@@ -1,0 +1,743 @@
+mod safetensors
+
+use std
+use os
+use gpu
+
+// Minimal, zero-dependency Safetensors parser and weight mapper.
+//
+// Files are mapped read-only with gpu_map_file() (mmap + Metal
+// newBufferWithBytesNoCopy on Apple Silicon for zero-copy unified memory).
+// Tensor metadata is stored in flat SoA arrays with a hash index for O(1)
+// name lookup. For 16-bit tensors whose byte offset is only 2-byte aligned,
+// `gpu_addr` rounds down to a 4-byte boundary and `elem_bias` records the
+// leading element offset for shader_buffer_f16 / shader_buffer_bf16.
+
+lit SAFETENSORS_DTYPE_UNKNOWN = 0
+lit SAFETENSORS_DTYPE_F32 = 1
+lit SAFETENSORS_DTYPE_F16 = 2
+lit SAFETENSORS_DTYPE_BF16 = 3
+lit SAFETENSORS_DTYPE_F64 = 4
+lit SAFETENSORS_DTYPE_I8 = 5
+lit SAFETENSORS_DTYPE_U8 = 6
+lit SAFETENSORS_DTYPE_I16 = 7
+lit SAFETENSORS_DTYPE_U16 = 8
+lit SAFETENSORS_DTYPE_I32 = 9
+lit SAFETENSORS_DTYPE_U32 = 10
+lit SAFETENSORS_DTYPE_I64 = 11
+lit SAFETENSORS_DTYPE_U64 = 12
+lit SAFETENSORS_DTYPE_BOOL = 13
+
+lit SAFETENSORS_MAX_DIMS = 4
+lit SAFETENSORS_MAX_HEADER_BYTES: u64 = 67108864
+
+struct safetensors_tensor {
+    name: str,
+    dtype: i32,
+    ndim: i32,
+    dim0: i64,
+    dim1: i64,
+    dim2: i64,
+    dim3: i64,
+    byte_offset: u64,
+    byte_size: u64,
+    gpu_addr: u64,
+    elem_bias: i32,
+    numel: i64,
+    ok: bool
+}
+
+struct safetensors_file {
+    base_addr: u64,
+    file_size: u64,
+    data_base: u64,
+    count: i32,
+    hash_mask: i32,
+    hash_slots: [i32],
+    names: [str],
+    dtypes: [i32],
+    ndims: [i32],
+    dims: [i64],
+    byte_offsets: [u64],
+    byte_sizes: [u64],
+    numels: [i64],
+    error: str,
+    ok: bool
+}
+
+fn safetensors_dtype_size(dtype: i32) i32 {
+    if dtype == SAFETENSORS_DTYPE_F32 || dtype == SAFETENSORS_DTYPE_I32 || dtype == SAFETENSORS_DTYPE_U32 { return 4 }
+    if dtype == SAFETENSORS_DTYPE_F16 || dtype == SAFETENSORS_DTYPE_BF16 ||
+        dtype == SAFETENSORS_DTYPE_I16 || dtype == SAFETENSORS_DTYPE_U16 { return 2 }
+    if dtype == SAFETENSORS_DTYPE_F64 || dtype == SAFETENSORS_DTYPE_I64 || dtype == SAFETENSORS_DTYPE_U64 { return 8 }
+    if dtype == SAFETENSORS_DTYPE_I8 || dtype == SAFETENSORS_DTYPE_U8 || dtype == SAFETENSORS_DTYPE_BOOL { return 1 }
+    return 0
+}
+
+fn safetensors_dtype_name(dtype: i32) str {
+    if dtype == SAFETENSORS_DTYPE_F32 { return "F32" }
+    if dtype == SAFETENSORS_DTYPE_F16 { return "F16" }
+    if dtype == SAFETENSORS_DTYPE_BF16 { return "BF16" }
+    if dtype == SAFETENSORS_DTYPE_F64 { return "F64" }
+    if dtype == SAFETENSORS_DTYPE_I8 { return "I8" }
+    if dtype == SAFETENSORS_DTYPE_U8 { return "U8" }
+    if dtype == SAFETENSORS_DTYPE_I16 { return "I16" }
+    if dtype == SAFETENSORS_DTYPE_U16 { return "U16" }
+    if dtype == SAFETENSORS_DTYPE_I32 { return "I32" }
+    if dtype == SAFETENSORS_DTYPE_U32 { return "U32" }
+    if dtype == SAFETENSORS_DTYPE_I64 { return "I64" }
+    if dtype == SAFETENSORS_DTYPE_U64 { return "U64" }
+    if dtype == SAFETENSORS_DTYPE_BOOL { return "BOOL" }
+    return "UNKNOWN"
+}
+
+fn st_parse_dtype(tag: str) i32 {
+    if tag == "F32" { return SAFETENSORS_DTYPE_F32 }
+    if tag == "F16" { return SAFETENSORS_DTYPE_F16 }
+    if tag == "BF16" { return SAFETENSORS_DTYPE_BF16 }
+    if tag == "F64" { return SAFETENSORS_DTYPE_F64 }
+    if tag == "I8" { return SAFETENSORS_DTYPE_I8 }
+    if tag == "U8" { return SAFETENSORS_DTYPE_U8 }
+    if tag == "I16" { return SAFETENSORS_DTYPE_I16 }
+    if tag == "U16" { return SAFETENSORS_DTYPE_U16 }
+    if tag == "I32" { return SAFETENSORS_DTYPE_I32 }
+    if tag == "U32" { return SAFETENSORS_DTYPE_U32 }
+    if tag == "I64" { return SAFETENSORS_DTYPE_I64 }
+    if tag == "U64" { return SAFETENSORS_DTYPE_U64 }
+    if tag == "BOOL" { return SAFETENSORS_DTYPE_BOOL }
+    return SAFETENSORS_DTYPE_UNKNOWN
+}
+
+fn st_error_file(message: str) safetensors_file {
+    return safetensors_file {
+        0ul, 0ul, 0ul, 0,
+        0, [i32](0), [str](0), [i32](0), [i32](0),
+        [i64](0), [u64](0), [u64](0), [i64](0), message, false
+    }
+}
+
+fn st_hash_str(text: str) u32 {
+    let h: u32 = 2166136261u
+    for i in 0 to text.len {
+        h = (h ^ (text[i] as u32)) * 16777619u
+    }
+    return h
+}
+
+fn st_table_cap(count: i32) i32 {
+    let cap = 16
+    let want = count * 2 + 8
+    loop cap < want {
+        cap = cap * 2
+    }
+    return cap
+}
+
+fn st_index_insert(st: safetensors_file, name: str, idx: i32) {
+    let slot = (st_hash_str(name) as i32) & st.hash_mask
+    loop st.hash_slots[slot] != 0 {
+        slot = (slot + 1) & st.hash_mask
+    }
+    st.hash_slots[slot] = idx + 1
+}
+
+fn st_empty_tensor() safetensors_tensor {
+    return safetensors_tensor {
+        "", SAFETENSORS_DTYPE_UNKNOWN, 0,
+        0, 0, 0, 0,
+        0ul, 0ul, 0ul, 0, 0, false
+    }
+}
+
+fn st_skip_ws(text: str, at: i32) i32 {
+    let cursor = at
+    loop cursor < text.len {
+        let ch = text[cursor]
+        if ch != 32 && ch != 9 && ch != 10 && ch != 13 {
+            return cursor
+        }
+        cursor = cursor + 1
+    }
+    return cursor
+}
+
+fn st_scan_string_end(text: str, at: i32) i32 {
+    if at >= text.len || text[at] != 34 {
+        return -1
+    }
+    let cursor = at + 1
+    loop cursor < text.len {
+        let ch = text[cursor]
+        if ch == 34 {
+            return cursor + 1
+        }
+        if ch == 92 {
+            cursor = cursor + 1
+        }
+        cursor = cursor + 1
+    }
+    return -1
+}
+
+fn st_decode_escaped(text: str, start: i32, end: i32) str {
+    let cursor = start
+    let result = ""
+    loop cursor < end {
+        let ch = text[cursor]
+        if ch != 92 {
+            result = result + substr(text, cursor, 1)
+            cursor = cursor + 1
+            continue
+        }
+        cursor = cursor + 1
+        if cursor >= end {
+            return ""
+        }
+        let esc = text[cursor]
+        if esc == 34 || esc == 92 || esc == 47 { result = result + substr(text, cursor, 1) }
+        if esc == 98 { result = result + unescape("\\b") }
+        if esc == 102 { result = result + unescape("\\f") }
+        if esc == 110 { result = result + "\n" }
+        if esc == 114 { result = result + "\r" }
+        if esc == 116 { result = result + "\t" }
+        if esc == 117 {
+            if cursor + 4 >= end {
+                return ""
+            }
+            result = result + unescape("\\u{" + substr(text, cursor + 1, 4) + "}")
+            cursor = cursor + 4
+        }
+        cursor = cursor + 1
+    }
+    return result
+}
+
+fn st_read_string(text: str, at: i32) str {
+    let end = st_scan_string_end(text, at)
+    if end < 0 {
+        return ""
+    }
+    let content_start = at + 1
+    let content_end = end - 1
+    for i in content_start to content_end {
+        if text[i] == 92 {
+            return st_decode_escaped(text, content_start, content_end)
+        }
+    }
+    return substr(text, content_start, content_end - content_start)
+}
+
+fn st_skip_value(text: str, at: i32) i32 {
+    let cursor = st_skip_ws(text, at)
+    if cursor >= text.len {
+        return -1
+    }
+    let ch = text[cursor]
+    if ch == 34 {
+        return st_scan_string_end(text, cursor)
+    }
+    if ch == 123 || ch == 91 {
+        let depth = 1
+        cursor = cursor + 1
+        loop cursor < text.len && depth > 0 {
+            let c = text[cursor]
+            if c == 34 {
+                cursor = st_scan_string_end(text, cursor)
+                if cursor < 0 {
+                    return -1
+                }
+                continue
+            }
+            if c == 123 || c == 91 {
+                depth = depth + 1
+            } else if c == 125 || c == 93 {
+                depth = depth - 1
+            }
+            cursor = cursor + 1
+        }
+        if depth != 0 {
+            return -1
+        }
+        return cursor
+    }
+    loop cursor < text.len {
+        let c = text[cursor]
+        if c == 44 || c == 125 || c == 93 || c == 32 || c == 9 || c == 10 || c == 13 {
+            return cursor
+        }
+        cursor = cursor + 1
+    }
+    return cursor
+}
+
+fn st_parse_u64(text: str, at: i32, out_val: [u64]) i32 {
+    let cursor = st_skip_ws(text, at)
+    let start = cursor
+    let val: u64 = 0
+    let max_u64: u64 = 18446744073709551615
+    loop cursor < text.len {
+        let ch = text[cursor]
+        if ch < 48 || ch > 57 {
+            break
+        }
+        let digit = (ch - 48) as u64
+        if val > (max_u64 - digit) / 10ul {
+            return -1
+        }
+        val = val * 10ul + digit
+        cursor = cursor + 1
+    }
+    if cursor == start {
+        return -1
+    }
+    out_val[0] = val
+    return cursor
+}
+
+fn st_count_tensors(text: str) i32 {
+    let cursor = st_skip_ws(text, 0)
+    if cursor >= text.len || text[cursor] != 123 {
+        return -1
+    }
+    cursor = st_skip_ws(text, cursor + 1)
+    if cursor < text.len && text[cursor] == 125 {
+        return 0
+    }
+    let count = 0
+    loop cursor < text.len {
+        let key_end = st_scan_string_end(text, cursor)
+        if key_end < 0 {
+            return -1
+        }
+        let key = st_read_string(text, cursor)
+        cursor = st_skip_ws(text, key_end)
+        if cursor >= text.len || text[cursor] != 58 {
+            return -1
+        }
+        cursor = st_skip_value(text, cursor + 1)
+        if cursor < 0 {
+            return -1
+        }
+        if key != "__metadata__" {
+            count = count + 1
+        }
+        cursor = st_skip_ws(text, cursor)
+        if cursor >= text.len {
+            return -1
+        }
+        if text[cursor] == 125 {
+            return count
+        }
+        if text[cursor] != 44 {
+            return -1
+        }
+        cursor = st_skip_ws(text, cursor + 1)
+    }
+    return -1
+}
+
+fn st_parse_shape(text: str, at: i32, out_dims: [i64], out_ndim: [i32], st: safetensors_file) i32 {
+    let cursor = st_skip_ws(text, at)
+    if cursor >= text.len || text[cursor] != 91 {
+        return -1
+    }
+    cursor = st_skip_ws(text, cursor + 1)
+    let ndim = 0
+    let tmp = [u64](1)
+    if cursor < text.len && text[cursor] == 93 {
+        out_ndim[0] = 0
+        return cursor + 1
+    }
+    loop cursor < text.len {
+        if ndim >= SAFETENSORS_MAX_DIMS {
+            st.error = "tensor rank exceeds SAFETENSORS_MAX_DIMS (4)"
+            return -1
+        }
+        cursor = st_parse_u64(text, cursor, tmp)
+        if cursor < 0 {
+            return -1
+        }
+        out_dims[ndim] = tmp[0] as i64
+        ndim = ndim + 1
+        cursor = st_skip_ws(text, cursor)
+        if cursor >= text.len {
+            return -1
+        }
+        if text[cursor] == 93 {
+            out_ndim[0] = ndim
+            return cursor + 1
+        }
+        if text[cursor] != 44 {
+            return -1
+        }
+        cursor = st_skip_ws(text, cursor + 1)
+    }
+    return -1
+}
+
+fn st_parse_offsets(text: str, at: i32, out_off: [u64]) i32 {
+    let cursor = st_skip_ws(text, at)
+    if cursor >= text.len || text[cursor] != 91 {
+        return -1
+    }
+    let tmp = [u64](1)
+    cursor = st_parse_u64(text, cursor + 1, tmp)
+    if cursor < 0 {
+        return -1
+    }
+    out_off[0] = tmp[0]
+    cursor = st_skip_ws(text, cursor)
+    if cursor >= text.len || text[cursor] != 44 {
+        return -1
+    }
+    cursor = st_parse_u64(text, cursor + 1, tmp)
+    if cursor < 0 {
+        return -1
+    }
+    out_off[1] = tmp[0]
+    cursor = st_skip_ws(text, cursor)
+    if cursor >= text.len || text[cursor] != 93 {
+        return -1
+    }
+    return cursor + 1
+}
+
+fn st_parse_tensor_entry(text: str, at: i32, st: safetensors_file, idx: i32, name: str) i32 {
+    let cursor = st_skip_ws(text, at)
+    if cursor >= text.len || text[cursor] != 123 {
+        st.error = "expected object for tensor entry"
+        return -1
+    }
+    cursor = st_skip_ws(text, cursor + 1)
+    let dtype = SAFETENSORS_DTYPE_UNKNOWN
+    let shape_dims = [i64](SAFETENSORS_MAX_DIMS)
+    let ndim_box = [i32](1)
+    let offsets = [u64](2)
+    let got_dtype = false
+    let got_shape = false
+    let got_offsets = false
+    loop cursor < text.len {
+        let key_end = st_scan_string_end(text, cursor)
+        if key_end < 0 {
+            st.error = "invalid key in tensor entry"
+            return -1
+        }
+        let field = st_read_string(text, cursor)
+        cursor = st_skip_ws(text, key_end)
+        if cursor >= text.len || text[cursor] != 58 {
+            st.error = "expected ':' after tensor field key"
+            return -1
+        }
+        cursor = st_skip_ws(text, cursor + 1)
+        if field == "dtype" {
+            let val_end = st_scan_string_end(text, cursor)
+            if val_end < 0 {
+                st.error = "invalid dtype string"
+                return -1
+            }
+            dtype = st_parse_dtype(st_read_string(text, cursor))
+            got_dtype = true
+            cursor = val_end
+        } else if field == "shape" {
+            cursor = st_parse_shape(text, cursor, shape_dims, ndim_box, st)
+            if cursor < 0 {
+                return -1
+            }
+            got_shape = true
+        } else if field == "data_offsets" {
+            cursor = st_parse_offsets(text, cursor, offsets)
+            if cursor < 0 {
+                st.error = "invalid data_offsets array"
+                return -1
+            }
+            got_offsets = true
+        } else {
+            cursor = st_skip_value(text, cursor)
+            if cursor < 0 {
+                return -1
+            }
+        }
+        cursor = st_skip_ws(text, cursor)
+        if cursor >= text.len {
+            return -1
+        }
+        if text[cursor] == 125 {
+            cursor = cursor + 1
+            break
+        }
+        if text[cursor] != 44 {
+            return -1
+        }
+        cursor = st_skip_ws(text, cursor + 1)
+    }
+    if !got_dtype || !got_shape || !got_offsets || dtype == SAFETENSORS_DTYPE_UNKNOWN {
+        st.error = "tensor entry missing dtype/shape/data_offsets or has unsupported dtype"
+        return -1
+    }
+    let ndim = ndim_box[0]
+    let numel: i64 = 1
+    for d in 0 to ndim {
+        if shape_dims[d] < 0 {
+            st.error = "negative tensor dimension"
+            return -1
+        }
+        numel = numel * shape_dims[d]
+    }
+    let off_begin = offsets[0]
+    let off_end = offsets[1]
+    if off_begin > off_end || off_end > st.file_size - st.data_base {
+        st.error = "tensor data_offsets exceed file bounds"
+        return -1
+    }
+    let byte_size = off_end - off_begin
+    let expected_size = (numel as u64) * (safetensors_dtype_size(dtype) as u64)
+    if byte_size != expected_size {
+        st.error = "tensor byte size does not match shape * dtype size"
+        return -1
+    }
+    st.names[idx] = name
+    st.dtypes[idx] = dtype
+    st.ndims[idx] = ndim
+    let dim_base = idx * SAFETENSORS_MAX_DIMS
+    for d in 0 to SAFETENSORS_MAX_DIMS {
+        if d < ndim {
+            st.dims[dim_base + d] = shape_dims[d]
+        } else {
+            st.dims[dim_base + d] = 0
+        }
+    }
+    st.byte_offsets[idx] = st.data_base + off_begin
+    st.byte_sizes[idx] = byte_size
+    st.numels[idx] = numel
+    st_index_insert(st, name, idx)
+    return cursor
+}
+
+fn st_parse_header(text: str, st: safetensors_file) bool {
+    let cursor = st_skip_ws(text, 0)
+    if cursor >= text.len || text[cursor] != 123 {
+        st.error = "safetensors header is not a JSON object"
+        return false
+    }
+    cursor = st_skip_ws(text, cursor + 1)
+    if cursor < text.len && text[cursor] == 125 {
+        return true
+    }
+    let idx = 0
+    loop cursor < text.len {
+        let key_end = st_scan_string_end(text, cursor)
+        if key_end < 0 {
+            st.error = "invalid key in safetensors header"
+            return false
+        }
+        let name = st_read_string(text, cursor)
+        cursor = st_skip_ws(text, key_end)
+        if cursor >= text.len || text[cursor] != 58 {
+            st.error = "expected ':' after key in safetensors header"
+            return false
+        }
+        if name == "__metadata__" {
+            cursor = st_skip_value(text, cursor + 1)
+            if cursor < 0 {
+                st.error = "invalid __metadata__ value"
+                return false
+            }
+        } else {
+            cursor = st_parse_tensor_entry(text, cursor + 1, st, idx, name)
+            if cursor < 0 {
+                return false
+            }
+            idx = idx + 1
+        }
+        cursor = st_skip_ws(text, cursor)
+        if cursor >= text.len {
+            st.error = "unterminated safetensors header"
+            return false
+        }
+        if text[cursor] == 125 {
+            return idx == st.count
+        }
+        if text[cursor] != 44 {
+            st.error = "expected ',' between entries in safetensors header"
+            return false
+        }
+        cursor = st_skip_ws(text, cursor + 1)
+    }
+    st.error = "unexpected end of safetensors header"
+    return false
+}
+
+fn st_read_u64_le(data: [u8], at: i32) u64 {
+    let val: u64 = 0
+    for i in 0 to 8 {
+        val = val | ((data[at + i] as u64) << ((i * 8) as u64))
+    }
+    return val
+}
+
+fn safetensors_open(path: str) safetensors_file {
+    let size_raw = os_file_size(path)
+    if size_raw < 8 {
+        return st_error_file("safetensors file missing or smaller than 8 bytes")
+    }
+    let file_size = size_raw as u64
+    let len_buf = [u8](8)
+    if os_read_file_bytes(path, len_buf, 8) != 8 {
+        return st_error_file("failed to read safetensors header length")
+    }
+    let header_len = st_read_u64_le(len_buf, 0)
+    if header_len == 0ul || header_len > SAFETENSORS_MAX_HEADER_BYTES || header_len > file_size - 8ul {
+        return st_error_file("invalid safetensors header length")
+    }
+    let header = os_read_file_part(path, 8, header_len as i64)
+    if header.len != (header_len as i32) {
+        return st_error_file("failed to read safetensors header JSON")
+    }
+    let count = st_count_tensors(header)
+    if count < 0 {
+        return st_error_file("malformed safetensors header JSON")
+    }
+    let base_addr = gpu_map_file(path, path)
+    if base_addr == 0ul {
+        return st_error_file("gpu_map_file failed for safetensors file")
+    }
+    let hash_cap = st_table_cap(count)
+    let st = safetensors_file {
+        base_addr,
+        file_size,
+        8ul + header_len,
+        count,
+        hash_cap - 1,
+        [i32](hash_cap),
+        [str](count),
+        [i32](count),
+        [i32](count),
+        [i64](count * SAFETENSORS_MAX_DIMS),
+        [u64](count),
+        [u64](count),
+        [i64](count),
+        "",
+        false
+    }
+    if !st_parse_header(header, st) {
+        let msg = st.error
+        gpu_free(base_addr)
+        if msg == "" {
+            msg = "failed to parse safetensors header"
+        }
+        return st_error_file(msg)
+    }
+    st.ok = true
+    st.error = ""
+    return st
+}
+
+fn safetensors_close(st: safetensors_file) {
+    if st.base_addr != 0ul {
+        gpu_free(st.base_addr)
+    }
+}
+
+fn safetensors_find(st: safetensors_file, name: str) i32 {
+    if !st.ok || st.hash_slots.len == 0 {
+        return -1
+    }
+    let slot = (st_hash_str(name) as i32) & st.hash_mask
+    loop true {
+        let entry = st.hash_slots[slot]
+        if entry == 0 {
+            return -1
+        }
+        let idx = entry - 1
+        if st.names[idx] == name {
+            return idx
+        }
+        slot = (slot + 1) & st.hash_mask
+    }
+    return -1
+}
+
+fn safetensors_has(st: safetensors_file, name: str) bool {
+    return safetensors_find(st, name) >= 0
+}
+
+fn safetensors_tensor_at(st: safetensors_file, idx: i32) safetensors_tensor {
+    if !st.ok || idx < 0 || idx >= st.count {
+        return st_empty_tensor()
+    }
+    let dtype = st.dtypes[idx]
+    let byte_offset = st.byte_offsets[idx]
+    let aligned = byte_offset - (byte_offset & 3ul)
+    let esize = safetensors_dtype_size(dtype) as u64
+    let elem_bias = 0
+    if esize > 0ul {
+        elem_bias = ((byte_offset - aligned) / esize) as i32
+    }
+    let dim_base = idx * SAFETENSORS_MAX_DIMS
+    return safetensors_tensor {
+        st.names[idx],
+        dtype,
+        st.ndims[idx],
+        st.dims[dim_base],
+        st.dims[dim_base + 1],
+        st.dims[dim_base + 2],
+        st.dims[dim_base + 3],
+        byte_offset,
+        st.byte_sizes[idx],
+        st.base_addr + aligned,
+        elem_bias,
+        st.numels[idx],
+        true
+    }
+}
+
+fn safetensors_get(st: safetensors_file, name: str) safetensors_tensor {
+    let idx = safetensors_find(st, name)
+    if idx < 0 {
+        st.error = "tensor not found: " + name
+        return st_empty_tensor()
+    }
+    return safetensors_tensor_at(st, idx)
+}
+
+fn safetensors_read_f32(st: safetensors_file, t: safetensors_tensor, out: [f32]) bool {
+    if !st.ok || !t.ok {
+        st.error = "invalid safetensors file or tensor"
+        return false
+    }
+    if t.numel < 0 || t.numel > (out.len as i64) {
+        st.error = "output buffer smaller than tensor element count"
+        return false
+    }
+    if t.numel == 0 {
+        return true
+    }
+    let count = t.numel as i32
+    let src = st.base_addr + t.byte_offset
+    if t.dtype == SAFETENSORS_DTYPE_F32 {
+        if !gpu_read(src, out, t.byte_size) {
+            st.error = "gpu_read failed for F32 tensor"
+            return false
+        }
+        return true
+    }
+    if t.dtype != SAFETENSORS_DTYPE_F16 && t.dtype != SAFETENSORS_DTYPE_BF16 {
+        st.error = "safetensors_read_f32 only supports F32, F16, and BF16 tensors"
+        return false
+    }
+    let raw = [u8](t.byte_size as i32)
+    if !gpu_read(src, raw, t.byte_size) {
+        st.error = "gpu_read failed for 16-bit tensor"
+        return false
+    }
+    for i in 0 to count {
+        let off = i * 2
+        let bits = (raw[off] as u32) | ((raw[off + 1] as u32) << 8u)
+        if t.dtype == SAFETENSORS_DTYPE_F16 {
+            out[i] = f16_bits_to_f32(bits)
+        } else {
+            out[i] = bf16_bits_to_f32(bits)
+        }
+    }
+    return true
+}

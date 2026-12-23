@@ -783,6 +783,8 @@ static const char *const ns_xcode_resource_modules[] = {
     "std.ns", "shader.ns", "simd.ns", "task.ns", "view.ns", "ui.ns", "os.ns", "gpu.ns", "io.ns", "net.ns",
     "secure.ns", "storage.ns", "compress.ns", "audio.ns", "camera.ns",
     "sono.ns", "nn.ns", "trace.ns", "nsfont.ns",
+    "safetensors.ns", "whisper_ops.ns", "whisper_encoder.ns", "whisper_decoder.ns",
+    "whisper_tokenizer.ns", "whisper.ns",
 };
 
 static const char *const ns_xcode_ui_assets[] = {
@@ -974,7 +976,13 @@ static ns_bool ns_xcode_validate_modules(const char *linked_source) {
             (len == 6 && strncmp(start, "secure", len) == 0) || (len == 3 && strncmp(start, "net", len) == 0) || (len == 7 && strncmp(start, "storage", len) == 0) ||
             (len == 8 && strncmp(start, "compress", len) == 0) || (len == 5 && strncmp(start, "audio", len) == 0) || (len == 6 && strncmp(start, "camera", len) == 0) ||
             (len == 4 && strncmp(start, "sono", len) == 0) ||
-            (len == 6 && strncmp(start, "nsfont", len) == 0)) {
+            (len == 6 && strncmp(start, "nsfont", len) == 0) ||
+            (len == 11 && strncmp(start, "safetensors", len) == 0) ||
+            (len == 11 && strncmp(start, "whisper_ops", len) == 0) ||
+            (len == 15 && strncmp(start, "whisper_encoder", len) == 0) ||
+            (len == 15 && strncmp(start, "whisper_decoder", len) == 0) ||
+            (len == 17 && strncmp(start, "whisper_tokenizer", len) == 0) ||
+            (len == 7 && strncmp(start, "whisper", len) == 0)) {
             line = *end ? end + 1 : end;
             continue;
         }
@@ -1400,6 +1408,7 @@ static ns_bool ns_xcode_write_plist(const ns_project_spec *spec, const char *man
     // usage string would terminate the app at that call instead.
     if (!ns_xcode_buffer_append(&plist,
             "  <key>NSCameraUsageDescription</key><string>Capture video for on-device processing.</string>\n"
+            "  <key>NSMicrophoneUsageDescription</key><string>Record voice messages for on-device speech recognition.</string>\n"
             "  <key>NSPhotoLibraryAddUsageDescription</key><string>Save exported room photos to your library.</string>\n"
             "  <key>NSLocalNetworkUsageDescription</key><string>Connect to devices and services on the local network.</string>\n"
             // The service a Debug build advertises for `ns profiler --device`.

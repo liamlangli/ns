@@ -1,0 +1,274 @@
+use std
+use os
+use whisper
+
+lit CHAT_MSG_SYSTEM = 0
+lit CHAT_MSG_USER_TEXT = 1
+lit CHAT_MSG_USER_VOICE = 2
+lit CHAT_MSG_BOT = 3
+
+lit CHAT_STATUS_DONE = 0
+lit CHAT_STATUS_TRANSCRIBING = 1
+lit CHAT_STATUS_ERROR = 2
+
+lit CHAT_LANG_ZH = 0
+lit CHAT_LANG_EN = 1
+lit CHAT_LANG_AUTO = 2
+
+lit CHAT_MAX_MODELS = 8
+lit CHAT_MAX_MESSAGES = 256
+lit CHAT_WAVE_BARS = 24
+lit CHAT_SAMPLE_RATE = 16000
+lit CHAT_MAX_REC_SECONDS = 30
+lit CHAT_MAX_SAMPLES = 480000
+
+// Message list (flat SoA arrays).
+let g_msg_kind = [i32](CHAT_MAX_MESSAGES)
+let g_msg_text = [str](CHAT_MAX_MESSAGES)
+let g_msg_meta = [str](CHAT_MAX_MESSAGES)
+let g_msg_wav_path = [str](CHAT_MAX_MESSAGES)
+let g_msg_duration = [f64](CHAT_MAX_MESSAGES)
+let g_msg_time = [str](CHAT_MAX_MESSAGES)
+let g_msg_status = [i32](CHAT_MAX_MESSAGES)
+let g_msg_cap = CHAT_MAX_MESSAGES
+let g_msg_count = 0
+
+// Discovered model catalog.
+let g_model_names = [str](CHAT_MAX_MODELS)
+let g_model_paths = [str](CHAT_MAX_MODELS)
+let g_model_tok_paths = [str](CHAT_MAX_MODELS)
+let g_model_count = 0
+let g_active_model_idx = -1
+let g_loaded_model_idx = -1
+let g_model_load_ms: f64 = 0.0
+let g_model_loaded = false
+let g_model_error = ""
+let g_model = whisper_empty_model(whisper_config_small(), "not loaded")
+
+// UI & composer state.
+let g_lang_mode = CHAT_LANG_ZH
+let g_voice_mode = true
+let g_input_text = ""
+let g_status_banner = "就绪"
+let g_scroll_y: f64 = 0.0
+let g_max_scroll: f64 = 0.0
+let g_auto_scroll = true
+let g_drag_active = false
+let g_drag_last_y: f64 = 0.0
+
+// Recording & playback state.
+let g_recording = false
+let g_record_hold = false
+let g_record_press_us: u64 = 0ul
+let g_record_seq = 0
+let g_wave_bars = [f32](CHAT_WAVE_BARS)
+let g_wave_tick = 0
+let g_playing_msg = -1
+let g_playing_handle = 0
+
+// Deferred 2-frame state machine so UI paints status before GPU compute runs.
+let g_pending_load_idx = -1
+let g_pending_transcribe_msg = -1
+let g_pending_paint_done = false
+let g_pending_pcm = [f32](0)
+let g_pending_pcm_len = 0
+
+// Cached sample clip paths.
+let g_sample_zh_path = ""
+let g_sample_en_path = ""
+let g_data_dir = ""
+
+fn chat_itos(n: i32) str {
+    if n == 0 { return "0" }
+    let neg = false
+    let v = n
+    if v < 0 {
+        neg = true
+        v = 0 - v
+    }
+    let digits = ""
+    loop v > 0 {
+        digits = substr("0123456789", v % 10, 1) + digits
+        v = v / 10
+    }
+    if neg { return "-" + digits }
+    return digits
+}
+
+fn chat_fmt_f1(v: f64) str {
+    let tenths = ((v * 10.0) + 0.5) as i32
+    if v < 0.0 { tenths = ((v * 10.0) - 0.5) as i32 }
+    let whole = tenths / 10
+    let frac = tenths % 10
+    if frac < 0 { frac = 0 - frac }
+    return `{chat_itos(whole)}.{chat_itos(frac)}`
+}
+
+fn chat_fmt_ms(ms: f64) str {
+    if ms < 10.0 {
+        return `{chat_fmt_f1(ms)}ms`
+    }
+    let rounded = (ms + 0.5) as i32
+    return `{chat_itos(rounded)}ms`
+}
+
+fn chat_short_time() str {
+    let d = os_date_now()
+    let hh = chat_itos(d.hour)
+    let mm = chat_itos(d.minute)
+    if d.hour < 10 { hh = "0" + hh }
+    if d.minute < 10 { mm = "0" + mm }
+    return `{hh}:{mm}`
+}
+
+fn chat_lang_label(mode: i32) str {
+    if mode == CHAT_LANG_ZH { return "中文" }
+    if mode == CHAT_LANG_EN { return "EN" }
+    return "Auto"
+}
+
+fn chat_lang_tag(mode: i32) str {
+    if mode == CHAT_LANG_ZH { return "<|zh|>" }
+    if mode == CHAT_LANG_EN { return "<|en|>" }
+    return ""
+}
+
+fn chat_grow_messages() {
+    let new_cap = g_msg_cap * 2
+    let nk = [i32](new_cap)
+    let nt = [str](new_cap)
+    let nm = [str](new_cap)
+    let nw = [str](new_cap)
+    let nd = [f64](new_cap)
+    let ntm = [str](new_cap)
+    let ns = [i32](new_cap)
+    for i in 0 to g_msg_count {
+        nk[i] = g_msg_kind[i]
+        nt[i] = g_msg_text[i]
+        nm[i] = g_msg_meta[i]
+        nw[i] = g_msg_wav_path[i]
+        nd[i] = g_msg_duration[i]
+        ntm[i] = g_msg_time[i]
+        ns[i] = g_msg_status[i]
+    }
+    g_msg_kind = nk
+    g_msg_text = nt
+    g_msg_meta = nm
+    g_msg_wav_path = nw
+    g_msg_duration = nd
+    g_msg_time = ntm
+    g_msg_status = ns
+    g_msg_cap = new_cap
+}
+
+fn chat_push_msg(kind: i32, text: str, meta: str, wav_path: str, duration: f64, status: i32) i32 {
+    if g_msg_count >= g_msg_cap {
+        chat_grow_messages()
+    }
+    let idx = g_msg_count
+    g_msg_kind[idx] = kind
+    g_msg_text[idx] = text
+    g_msg_meta[idx] = meta
+    g_msg_wav_path[idx] = wav_path
+    g_msg_duration[idx] = duration
+    g_msg_time[idx] = chat_short_time()
+    g_msg_status[idx] = status
+    g_msg_count = g_msg_count + 1
+    g_auto_scroll = true
+    return idx
+}
+
+fn chat_clear_messages() {
+    g_msg_count = 0
+    g_scroll_y = 0.0
+    g_max_scroll = 0.0
+    g_auto_scroll = true
+    chat_push_msg(CHAT_MSG_SYSTEM, "已清空会话，点击下方录音或导入 WAV 测试 Whisper。", "", "", 0.0, CHAT_STATUS_DONE)
+}
+
+fn chat_resolve_existing(candidates: [str]) str {
+    for i in 0 to candidates.len {
+        let p = candidates[i]
+        if p != "" && os_file_size(p) > 0 {
+            return p
+        }
+    }
+    return ""
+}
+
+fn chat_add_model_pair(label: str, m_path: str, t_path: str) bool {
+    if m_path == "" || t_path == "" { return false }
+    if g_model_count >= CHAT_MAX_MODELS { return false }
+    for i in 0 to g_model_count {
+        if g_model_names[i] == label { return true }
+    }
+    g_model_names[g_model_count] = label
+    g_model_paths[g_model_count] = m_path
+    g_model_tok_paths[g_model_count] = t_path
+    g_model_count = g_model_count + 1
+    return true
+}
+
+fn chat_add_model_candidate(label: str, rel_model: str, rel_tok: str) {
+    let pwd = os_env("PWD")
+    let m_cands = [str](6)
+    m_cands[0] = rel_model
+    m_cands[1] = "../../" + rel_model
+    m_cands[2] = "../../../../../../" + rel_model
+    m_cands[3] = pwd + "/" + rel_model
+    m_cands[4] = os_documents_dir("ns_chat") + "/" + rel_model
+    m_cands[5] = os_app_data_dir("ns_chat") + "/" + rel_model
+    let m_path = chat_resolve_existing(m_cands)
+    if m_path == "" { return }
+
+    let t_cands = [str](6)
+    t_cands[0] = rel_tok
+    t_cands[1] = "../../" + rel_tok
+    t_cands[2] = "../../../../../../" + rel_tok
+    t_cands[3] = pwd + "/" + rel_tok
+    t_cands[4] = os_documents_dir("ns_chat") + "/" + rel_tok
+    t_cands[5] = os_app_data_dir("ns_chat") + "/" + rel_tok
+    let t_path = chat_resolve_existing(t_cands)
+    if t_path == "" { return }
+
+    chat_add_model_pair(label, m_path, t_path)
+}
+
+fn chat_discover_assets() {
+    g_data_dir = os_app_data_dir("ns_chat")
+    if g_data_dir == "" { g_data_dir = "bin/ns_chat_data" }
+    os_make_dirs(g_data_dir)
+
+    g_model_names = [str](CHAT_MAX_MODELS)
+    g_model_paths = [str](CHAT_MAX_MODELS)
+    g_model_tok_paths = [str](CHAT_MAX_MODELS)
+    g_model_count = 0
+
+    // Prefer bundled assets (iOS app bundle) first so offline launch works immediately.
+    if os_file_size("assets/model_q4.safetensors") > 0 && os_file_size("assets/tokenizer.json") > 0 {
+        chat_add_model_pair("Small Q4", "assets/model_q4.safetensors", "assets/tokenizer.json")
+    }
+    chat_add_model_candidate("Small Q4", "bin/whisper_small/model_q4.safetensors", "bin/whisper_small/tokenizer.json")
+    chat_add_model_candidate("Small Q8", "bin/whisper_small/model_q8.safetensors", "bin/whisper_small/tokenizer.json")
+    chat_add_model_candidate("Small F32", "bin/whisper_small/model.safetensors", "bin/whisper_small/tokenizer.json")
+    chat_add_model_candidate("Turbo F16", "bin/whisper_v3_turbo/model.safetensors", "bin/whisper_v3_turbo/tokenizer.json")
+
+    let pwd = os_env("PWD")
+    let zh_cands = [str](6)
+    zh_cands[0] = "assets/test_zh.wav"
+    zh_cands[1] = "bin/whisper_v3_turbo/test_zh.wav"
+    zh_cands[2] = "../../bin/whisper_v3_turbo/test_zh.wav"
+    zh_cands[3] = "../../../../../../bin/whisper_v3_turbo/test_zh.wav"
+    zh_cands[4] = pwd + "/bin/whisper_v3_turbo/test_zh.wav"
+    zh_cands[5] = os_documents_dir("ns_chat") + "/test_zh.wav"
+    g_sample_zh_path = chat_resolve_existing(zh_cands)
+
+    let en_cands = [str](6)
+    en_cands[0] = "assets/test_en.wav"
+    en_cands[1] = "bin/whisper_v3_turbo/test_en.wav"
+    en_cands[2] = "../../bin/whisper_v3_turbo/test_en.wav"
+    en_cands[3] = "../../../../../../bin/whisper_v3_turbo/test_en.wav"
+    en_cands[4] = pwd + "/bin/whisper_v3_turbo/test_en.wav"
+    en_cands[5] = os_documents_dir("ns_chat") + "/test_en.wav"
+    g_sample_en_path = chat_resolve_existing(en_cands)
+}

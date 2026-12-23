@@ -96,3 +96,36 @@ void audio_speak(const char *text, const char *lang, f64 rate) {
     ns_unused(lang);
     ns_unused(rate);
 }
+
+ns_bool audio_rec_start(i32 sample_rate, i32 max_seconds) {
+    ns_unused(sample_rate);
+    ns_unused(max_seconds);
+    return false;
+}
+
+i32 audio_rec_stop(void) {
+    return 0;
+}
+
+ns_bool audio_rec_is_recording(void) {
+    return false;
+}
+
+f64 audio_rec_level(void) {
+    return 0.0;
+}
+
+f64 audio_rec_duration(void) {
+    return 0.0;
+}
+
+i32 audio_rec_read(f32 *out, i32 max_samples) {
+    ns_unused(out);
+    ns_unused(max_samples);
+    return 0;
+}
+
+ns_bool audio_rec_save_wav(const char *path) {
+    ns_unused(path);
+    return false;
+}

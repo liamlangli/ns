@@ -1,0 +1,116 @@
+use std
+use os
+use gpu
+use safetensors
+use whisper_ops
+
+fn load_f32(path: str, count: i32) [f32] {
+    let raw = [u8](count * 4)
+    let got = os_read_file_bytes(path, raw, count * 4)
+    if got != (count * 4) as i64 {
+        return [f32](0)
+    }
+    let out = [f32](count)
+    for i in 0 to count {
+        let b = i * 4
+        let bits = (raw[b] as u32) | ((raw[b + 1] as u32) << 8) | ((raw[b + 2] as u32) << 16) | ((raw[b + 3] as u32) << 24)
+        out[i] = f32_from_bits(bits)
+    }
+    return out
+}
+
+fn max_abs_diff(a: [f32], b: [f32], n: i32) f32 {
+    let mx: f32 = 0.0
+    for i in 0 to n {
+        let d = abs(a[i] - b[i])
+        if d > mx { mx = d }
+    }
+    return mx
+}
+
+fn main() {
+    if !gpu_request_default_device() {
+        print("FAIL: no GPU device\n")
+        return
+    }
+    let dir = "bin/whisper_quant_test"
+    let st = safetensors_open(dir + "/quant_test.safetensors")
+    if !st.ok {
+        print("FAIL: safetensors_open: " + st.error + "\n")
+        return
+    }
+    let wops = whisper_ops_create()
+    if !wops.ok {
+        print("FAIL: whisper_ops_create\n")
+        safetensors_close(st)
+        return
+    }
+    let m = 12
+    let n = 72
+    let k = 128
+    let x = load_f32(dir + "/x.f32", m * k)
+    let ref_q4_lin = load_f32(dir + "/y_q4_lin.f32", m * n)
+    let ref_q8_lin = load_f32(dir + "/y_q8_lin.f32", m * n)
+    let ref_q4_mv = load_f32(dir + "/y_q4_mv.f32", n)
+    let ref_q8_mv = load_f32(dir + "/y_q8_mv.f32", n)
+    let ref_q4_emb = load_f32(dir + "/y_q4_emb.f32", k)
+
+    let x_buf = gpu_malloc((m * k * 4) as u64, GPU_MEM_SHARED, "qtest x")
+    let y_lin_buf = gpu_malloc((m * n * 4) as u64, GPU_MEM_SHARED, "qtest y lin")
+    let y_mv_buf = gpu_malloc((n * 4) as u64, GPU_MEM_SHARED, "qtest y mv")
+    let y_emb_buf = gpu_malloc((k * 4) as u64, GPU_MEM_SHARED, "qtest y emb")
+    gpu_write(x_buf, x, (m * k * 4) as u64)
+
+    let w4 = safetensors_get(st, "w_q4")
+    let s4 = safetensors_get(st, "w_q4.scales")
+    let z4 = safetensors_get(st, "w_q4.biases")
+    let w8 = safetensors_get(st, "w_q8")
+    let s8 = safetensors_get(st, "w_q8.scales")
+    let z8 = safetensors_get(st, "w_q8.biases")
+    let bias = safetensors_get(st, "bias")
+    let pos = safetensors_get(st, "pos")
+
+    let got_lin = [f32](m * n)
+    let got_mv = [f32](n)
+    let got_emb = [f32](k)
+
+    wop_dispatch_linear_q(wops, x_buf, w4.gpu_addr, WOP_DTYPE_Q4, w4.elem_bias, s4.gpu_addr, s4.elem_bias, z4.gpu_addr, z4.elem_bias, 1, bias.gpu_addr, bias.dtype, bias.elem_bias, 0, x_buf, 0, m, n, k, y_lin_buf)
+    gpu_wait_idle()
+    gpu_read(y_lin_buf, got_lin, (m * n * 4) as u64)
+    let err_q4_lin = max_abs_diff(got_lin, ref_q4_lin, m * n)
+
+    wop_dispatch_linear_q(wops, x_buf, w8.gpu_addr, WOP_DTYPE_Q8, w8.elem_bias, s8.gpu_addr, s8.elem_bias, z8.gpu_addr, z8.elem_bias, 1, bias.gpu_addr, bias.dtype, bias.elem_bias, 0, x_buf, 0, m, n, k, y_lin_buf)
+    gpu_wait_idle()
+    gpu_read(y_lin_buf, got_lin, (m * n * 4) as u64)
+    let err_q8_lin = max_abs_diff(got_lin, ref_q8_lin, m * n)
+
+    wop_dispatch_matvec_q(wops, x_buf, w4.gpu_addr, WOP_DTYPE_Q4, w4.elem_bias, s4.gpu_addr, s4.elem_bias, z4.gpu_addr, z4.elem_bias, 1, bias.gpu_addr, bias.dtype, bias.elem_bias, 0, x_buf, 0, n, k, y_mv_buf, 0)
+    gpu_wait_idle()
+    gpu_read(y_mv_buf, got_mv, (n * 4) as u64)
+    let err_q4_mv = max_abs_diff(got_mv, ref_q4_mv, n)
+
+    wop_dispatch_matvec_q(wops, x_buf, w8.gpu_addr, WOP_DTYPE_Q8, w8.elem_bias, s8.gpu_addr, s8.elem_bias, z8.gpu_addr, z8.elem_bias, 1, bias.gpu_addr, bias.dtype, bias.elem_bias, 0, x_buf, 0, n, k, y_mv_buf, 0)
+    gpu_wait_idle()
+    gpu_read(y_mv_buf, got_mv, (n * 4) as u64)
+    let err_q8_mv = max_abs_diff(got_mv, ref_q8_mv, n)
+
+    wop_dispatch_embed_add_q(wops, w4.gpu_addr, WOP_DTYPE_Q4, w4.elem_bias, s4.gpu_addr, s4.elem_bias, z4.gpu_addr, z4.elem_bias, pos.gpu_addr, pos.dtype, pos.elem_bias, k, 5, 3, y_emb_buf)
+    gpu_wait_idle()
+    gpu_read(y_emb_buf, got_emb, (k * 4) as u64)
+    let err_q4_emb = max_abs_diff(got_emb, ref_q4_emb, k)
+
+    print("whisper_quant_test errors: q4_lin={err_q4_lin}, q8_lin={err_q8_lin}, q4_mv={err_q4_mv}, q8_mv={err_q8_mv}, q4_emb={err_q4_emb}\n")
+
+    gpu_free(x_buf)
+    gpu_free(y_lin_buf)
+    gpu_free(y_mv_buf)
+    gpu_free(y_emb_buf)
+    whisper_ops_destroy(wops)
+    safetensors_close(st)
+
+    if err_q4_lin > 0.0005 || err_q8_lin > 0.0005 || err_q4_mv > 0.0005 || err_q8_mv > 0.0005 || err_q4_emb > 0.0005 {
+        print("FAIL: quantization dequant error exceeded tolerance\n")
+        return
+    }
+    print("PASS: whisper_quant_test\n")
+}

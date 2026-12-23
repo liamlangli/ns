@@ -154,6 +154,10 @@ ref fn gpu_storage_slot_count() u32
 // Per-frame CPU data: GPU_MEM_SHARED | GPU_MEM_FRAMES, or gpu_frame_write.
 // Static / GPU-owned data: GPU_MEM_DEVICE and write once.
 ref fn gpu_malloc(size: u64, flags: u32, name: str) u64
+// Map an existing read-only file directly into GPU-accessible memory. On Apple
+// Silicon this uses mmap + Metal newBufferWithBytesNoCopy for zero-copy unified
+// memory; other backends stream into a shared buffer. Release with gpu_free.
+ref fn gpu_map_file(path: str, name: str) u64
 ref fn gpu_free(addr: u64)
 // Temporary (frame ring) and GPU_MEM_FRAMES: one memcpy into the current
 // in-flight copy. Persistent single-copy: stage the dirty bytes in the ring

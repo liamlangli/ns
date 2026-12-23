@@ -1,0 +1,605 @@
+mod whisper_tokenizer
+
+use std
+use os
+
+// Zero-dependency Whisper byte-level BPE tokenizer/detokenizer.
+// Loads either HuggingFace `tokenizer.json` (model.vocab + added_tokens) or
+// flat `vocab.json`, builds the exact GPT-2/Whisper unicode-to-byte table,
+// and reassembles split multi-byte UTF-8 sequences cleanly into UTF-8 `str`.
+
+lit WHISPER_TOKEN_EOT = 50257
+lit WHISPER_TOKEN_SOT = 50258
+lit WHISPER_TOKEN_EN = 50259
+lit WHISPER_TOKEN_ZH = 50260
+lit WHISPER_TOKEN_TRANSLATE = 50359
+lit WHISPER_TOKEN_TRANSCRIBE = 50360
+lit WHISPER_TOKEN_NO_SPEECH = 50363
+lit WHISPER_TOKEN_NO_TIMESTAMPS = 50364
+lit WHISPER_TOKEN_TIMESTAMP_BEGIN = 50365
+
+lit WTOK_U2B_LEN = 324
+lit WTOK_ASCII_PRINTABLE = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+struct whisper_tokenizer {
+    vocab_size: i32,
+    tokens: [str],
+    is_special: [u8],
+    u2b: [i32],
+    hash_mask: i32,
+    hash_slots: [i32],
+    eot_id: i32,
+    sot_id: i32,
+    transcribe_id: i32,
+    translate_id: i32,
+    no_timestamps_id: i32,
+    timestamp_begin_id: i32,
+    error: str,
+    ok: bool
+}
+
+fn wtok_error(message: str) whisper_tokenizer {
+    return whisper_tokenizer {
+        0, [str](0), [u8](0), [i32](0), 0, [i32](0),
+        -1, -1, -1, -1, -1, -1, message, false
+    }
+}
+
+fn wtok_build_u2b() [i32] {
+    let u2b = [i32](WTOK_U2B_LEN)
+    for i in 0 to WTOK_U2B_LEN {
+        u2b[i] = -1
+    }
+    let present = [u8](256)
+    for b in 33 to 127 {
+        u2b[b] = b
+        present[b] = 1
+    }
+    for b in 161 to 173 {
+        u2b[b] = b
+        present[b] = 1
+    }
+    for b in 174 to 256 {
+        u2b[b] = b
+        present[b] = 1
+    }
+    let next_cp = 256
+    for b in 0 to 256 {
+        if present[b] == 0 {
+            u2b[next_cp] = b
+            next_cp = next_cp + 1
+        }
+    }
+    return u2b
+}
+
+fn wtok_hash_str(text: str) u32 {
+    let h: u32 = 2166136261u
+    for i in 0 to text.len {
+        h = (h ^ ((text[i] & 255) as u32)) * 16777619u
+    }
+    return h
+}
+
+fn wtok_table_cap(count: i32) i32 {
+    let cap = 16
+    let want = count * 2 + 8
+    loop cap < want {
+        cap = cap * 2
+    }
+    return cap
+}
+
+fn wtok_index_insert(tok: whisper_tokenizer, text: str, id: i32) {
+    if text == "" || tok.hash_slots.len == 0 {
+        return
+    }
+    let slot = (wtok_hash_str(text) as i32) & tok.hash_mask
+    loop tok.hash_slots[slot] != 0 {
+        let existing_id = tok.hash_slots[slot] - 1
+        if tok.tokens[existing_id] == text {
+            tok.hash_slots[slot] = id + 1
+            return
+        }
+        slot = (slot + 1) & tok.hash_mask
+    }
+    tok.hash_slots[slot] = id + 1
+}
+
+fn wtok_hex_val(ch: i32) i32 {
+    if ch >= 48 && ch <= 57 { return ch - 48 }
+    if ch >= 97 && ch <= 102 { return ch - 87 }
+    if ch >= 65 && ch <= 70 { return ch - 55 }
+    return -1
+}
+
+fn wtok_parse_hex4(text: str, at: i32) i32 {
+    if at + 4 > text.len { return -1 }
+    let v = 0
+    for i in 0 to 4 {
+        let d = wtok_hex_val(text[at + i] & 255)
+        if d < 0 { return -1 }
+        v = (v << 4) | d
+    }
+    return v
+}
+
+fn wtok_cp_hex(cp: i32) str {
+    let digits = "0123456789abcdef"
+    if cp == 0 { return "0" }
+    let v = cp
+    let out = ""
+    loop v > 0 {
+        out = substr(digits, v & 15, 1) + out
+        v = v >> 4
+    }
+    return out
+}
+
+fn wtok_cp_str(cp: i32) str {
+    if cp == 10 { return "\n" }
+    if cp == 13 { return "\r" }
+    if cp == 9 { return "\t" }
+    if cp >= 32 && cp <= 126 {
+        return substr(WTOK_ASCII_PRINTABLE, cp - 32, 1)
+    }
+    return unescape("\\u{" + wtok_cp_hex(cp) + "}")
+}
+
+fn wtok_skip_ws(text: str, at: i32) i32 {
+    let cursor = at
+    loop cursor < text.len {
+        let ch = text[cursor] & 255
+        if ch != 32 && ch != 9 && ch != 10 && ch != 13 {
+            return cursor
+        }
+        cursor = cursor + 1
+    }
+    return cursor
+}
+
+fn wtok_scan_str_end(text: str, at: i32) i32 {
+    if at >= text.len || (text[at] & 255) != 34 {
+        return -1
+    }
+    let cursor = at + 1
+    loop cursor < text.len {
+        let ch = text[cursor] & 255
+        if ch == 34 {
+            return cursor + 1
+        }
+        if ch == 92 {
+            cursor = cursor + 1
+        }
+        cursor = cursor + 1
+    }
+    return -1
+}
+
+fn wtok_decode_escaped(text: str, start: i32, end: i32) str {
+    let cursor = start
+    let out = ""
+    loop cursor < end {
+        let ch = text[cursor] & 255
+        if ch != 92 {
+            let run_start = cursor
+            loop cursor < end && (text[cursor] & 255) != 92 {
+                cursor = cursor + 1
+            }
+            out = out + substr(text, run_start, cursor - run_start)
+            continue
+        }
+        cursor = cursor + 1
+        if cursor >= end {
+            return out
+        }
+        let esc = text[cursor] & 255
+        if esc == 34 || esc == 92 || esc == 47 { out = out + substr(text, cursor, 1) }
+        if esc == 98 { out = out + unescape("\\b") }
+        if esc == 102 { out = out + unescape("\\f") }
+        if esc == 110 { out = out + "\n" }
+        if esc == 114 { out = out + "\r" }
+        if esc == 116 { out = out + "\t" }
+        if esc == 117 {
+            let cp = wtok_parse_hex4(text, cursor + 1)
+            cursor = cursor + 4
+            if cp >= 0xd800 && cp <= 0xdbff && cursor + 6 < end &&
+                (text[cursor + 1] & 255) == 92 && (text[cursor + 2] & 255) == 117 {
+                let lo = wtok_parse_hex4(text, cursor + 3)
+                if lo >= 0xdc00 && lo <= 0xdfff {
+                    cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00)
+                    cursor = cursor + 6
+                }
+            }
+            if cp >= 0 {
+                out = out + wtok_cp_str(cp)
+            }
+        }
+        cursor = cursor + 1
+    }
+    return out
+}
+
+fn wtok_read_str(text: str, at: i32) str {
+    let end = wtok_scan_str_end(text, at)
+    if end < 0 {
+        return ""
+    }
+    let s = at + 1
+    let e = end - 1
+    for i in s to e {
+        if (text[i] & 255) == 92 {
+            return wtok_decode_escaped(text, s, e)
+        }
+    }
+    return substr(text, s, e - s)
+}
+
+fn wtok_skip_value(text: str, at: i32) i32 {
+    let cursor = wtok_skip_ws(text, at)
+    if cursor >= text.len { return -1 }
+    let ch = text[cursor] & 255
+    if ch == 34 {
+        return wtok_scan_str_end(text, cursor)
+    }
+    if ch == 123 || ch == 91 {
+        let depth = 1
+        cursor = cursor + 1
+        loop cursor < text.len && depth > 0 {
+            let c = text[cursor] & 255
+            if c == 34 {
+                cursor = wtok_scan_str_end(text, cursor)
+                if cursor < 0 { return -1 }
+                continue
+            }
+            if c == 123 || c == 91 { depth = depth + 1 } else if c == 125 || c == 93 { depth = depth - 1 }
+            cursor = cursor + 1
+        }
+        if depth != 0 { return -1 }
+        return cursor
+    }
+    loop cursor < text.len {
+        let c = text[cursor] & 255
+        if c == 44 || c == 125 || c == 93 || c == 32 || c == 9 || c == 10 || c == 13 {
+            return cursor
+        }
+        cursor = cursor + 1
+    }
+    return cursor
+}
+
+fn wtok_parse_i32(text: str, at: i32, out_val: [i32]) i32 {
+    let cursor = wtok_skip_ws(text, at)
+    let neg = false
+    if cursor < text.len && (text[cursor] & 255) == 45 {
+        neg = true
+        cursor = cursor + 1
+    }
+    let start = cursor
+    let v = 0
+    loop cursor < text.len {
+        let ch = text[cursor] & 255
+        if ch < 48 || ch > 57 { break }
+        v = v * 10 + (ch - 48)
+        cursor = cursor + 1
+    }
+    if cursor == start { return -1 }
+    if neg { v = 0 - v }
+    out_val[0] = v
+    return cursor
+}
+
+fn wtok_find_obj_key(text: str, obj_at: i32, target: str) i32 {
+    let cursor = wtok_skip_ws(text, obj_at)
+    if cursor >= text.len || (text[cursor] & 255) != 123 { return -1 }
+    cursor = wtok_skip_ws(text, cursor + 1)
+    if cursor < text.len && (text[cursor] & 255) == 125 { return -1 }
+    loop cursor < text.len {
+        let key_end = wtok_scan_str_end(text, cursor)
+        if key_end < 0 { return -1 }
+        let key = wtok_read_str(text, cursor)
+        cursor = wtok_skip_ws(text, key_end)
+        if cursor >= text.len || (text[cursor] & 255) != 58 { return -1 }
+        let val_at = wtok_skip_ws(text, cursor + 1)
+        if key == target { return val_at }
+        cursor = wtok_skip_value(text, val_at)
+        if cursor < 0 { return -1 }
+        cursor = wtok_skip_ws(text, cursor)
+        if cursor >= text.len || (text[cursor] & 255) == 125 { return -1 }
+        if (text[cursor] & 255) != 44 { return -1 }
+        cursor = wtok_skip_ws(text, cursor + 1)
+    }
+    return -1
+}
+
+fn wtok_scan_vocab_max(text: str, obj_at: i32, max_box: [i32]) bool {
+    let cursor = wtok_skip_ws(text, obj_at)
+    if cursor >= text.len || (text[cursor] & 255) != 123 { return false }
+    cursor = wtok_skip_ws(text, cursor + 1)
+    if cursor < text.len && (text[cursor] & 255) == 125 { return true }
+    let tmp = [i32](1)
+    loop cursor < text.len {
+        let key_end = wtok_scan_str_end(text, cursor)
+        if key_end < 0 { return false }
+        cursor = wtok_skip_ws(text, key_end)
+        if cursor >= text.len || (text[cursor] & 255) != 58 { return false }
+        cursor = wtok_parse_i32(text, cursor + 1, tmp)
+        if cursor < 0 { return false }
+        if tmp[0] > max_box[0] { max_box[0] = tmp[0] }
+        cursor = wtok_skip_ws(text, cursor)
+        if cursor >= text.len { return false }
+        if (text[cursor] & 255) == 125 { return true }
+        if (text[cursor] & 255) != 44 { return false }
+        cursor = wtok_skip_ws(text, cursor + 1)
+    }
+    return false
+}
+
+fn wtok_is_bracket_special(piece: str) bool {
+    if piece.len < 4 { return false }
+    return (piece[0] & 255) == 60 && (piece[1] & 255) == 124 &&
+        (piece[piece.len - 2] & 255) == 124 && (piece[piece.len - 1] & 255) == 62
+}
+
+fn wtok_load_vocab_entries(text: str, obj_at: i32, tok: whisper_tokenizer) bool {
+    let cursor = wtok_skip_ws(text, obj_at)
+    if cursor >= text.len || (text[cursor] & 255) != 123 { return false }
+    cursor = wtok_skip_ws(text, cursor + 1)
+    if cursor < text.len && (text[cursor] & 255) == 125 { return true }
+    let tmp = [i32](1)
+    loop cursor < text.len {
+        let key_end = wtok_scan_str_end(text, cursor)
+        if key_end < 0 { return false }
+        let piece = wtok_read_str(text, cursor)
+        cursor = wtok_skip_ws(text, key_end)
+        if cursor >= text.len || (text[cursor] & 255) != 58 { return false }
+        cursor = wtok_parse_i32(text, cursor + 1, tmp)
+        if cursor < 0 { return false }
+        let id = tmp[0]
+        if id >= 0 && id < tok.vocab_size {
+            tok.tokens[id] = piece
+            if wtok_is_bracket_special(piece) {
+                tok.is_special[id] = 1
+            }
+            wtok_index_insert(tok, piece, id)
+        }
+        cursor = wtok_skip_ws(text, cursor)
+        if cursor >= text.len { return false }
+        if (text[cursor] & 255) == 125 { return true }
+        if (text[cursor] & 255) != 44 { return false }
+        cursor = wtok_skip_ws(text, cursor + 1)
+    }
+    return false
+}
+
+fn wtok_scan_added_max(text: str, arr_at: i32, max_box: [i32]) {
+    let cursor = wtok_skip_ws(text, arr_at)
+    if cursor >= text.len || (text[cursor] & 255) != 91 { return }
+    cursor = wtok_skip_ws(text, cursor + 1)
+    let tmp = [i32](1)
+    loop cursor < text.len && (text[cursor] & 255) != 93 {
+        let id_at = wtok_find_obj_key(text, cursor, "id")
+        if id_at >= 0 && wtok_parse_i32(text, id_at, tmp) >= 0 {
+            if tmp[0] > max_box[0] { max_box[0] = tmp[0] }
+        }
+        cursor = wtok_skip_value(text, cursor)
+        if cursor < 0 { return }
+        cursor = wtok_skip_ws(text, cursor)
+        if cursor < text.len && (text[cursor] & 255) == 44 {
+            cursor = wtok_skip_ws(text, cursor + 1)
+        }
+    }
+}
+
+fn wtok_load_added_entries(text: str, arr_at: i32, tok: whisper_tokenizer) {
+    let cursor = wtok_skip_ws(text, arr_at)
+    if cursor >= text.len || (text[cursor] & 255) != 91 { return }
+    cursor = wtok_skip_ws(text, cursor + 1)
+    let tmp = [i32](1)
+    loop cursor < text.len && (text[cursor] & 255) != 93 {
+        let id_at = wtok_find_obj_key(text, cursor, "id")
+        let content_at = wtok_find_obj_key(text, cursor, "content")
+        let spec_at = wtok_find_obj_key(text, cursor, "special")
+        if id_at >= 0 && content_at >= 0 && wtok_parse_i32(text, id_at, tmp) >= 0 {
+            let id = tmp[0]
+            if id >= 0 && id < tok.vocab_size {
+                let piece = wtok_read_str(text, content_at)
+                tok.tokens[id] = piece
+                let special = wtok_is_bracket_special(piece)
+                if spec_at >= 0 && (text[spec_at] & 255) == 116 {
+                    special = true
+                }
+                if special { tok.is_special[id] = 1 }
+                wtok_index_insert(tok, piece, id)
+            }
+        }
+        cursor = wtok_skip_value(text, cursor)
+        if cursor < 0 { return }
+        cursor = wtok_skip_ws(text, cursor)
+        if cursor < text.len && (text[cursor] & 255) == 44 {
+            cursor = wtok_skip_ws(text, cursor + 1)
+        }
+    }
+}
+
+fn whisper_tokenizer_id(tok: whisper_tokenizer, text: str) i32 {
+    if !tok.ok || tok.hash_slots.len == 0 || text == "" {
+        return -1
+    }
+    let slot = (wtok_hash_str(text) as i32) & tok.hash_mask
+    loop true {
+        let entry = tok.hash_slots[slot]
+        if entry == 0 {
+            return -1
+        }
+        let id = entry - 1
+        if tok.tokens[id] == text {
+            return id
+        }
+        slot = (slot + 1) & tok.hash_mask
+    }
+    return -1
+}
+
+fn whisper_tokenizer_token(tok: whisper_tokenizer, id: i32) str {
+    if !tok.ok || id < 0 || id >= tok.vocab_size {
+        return ""
+    }
+    return tok.tokens[id]
+}
+
+fn whisper_tokenizer_load(path: str) whisper_tokenizer {
+    let text = os_read_file(path)
+    if text == "" {
+        return wtok_error("failed to read tokenizer file: " + path)
+    }
+    let vocab_at = 0
+    let added_at = -1
+    let model_at = wtok_find_obj_key(text, 0, "model")
+    if model_at >= 0 {
+        let inner_vocab = wtok_find_obj_key(text, model_at, "vocab")
+        if inner_vocab < 0 {
+            return wtok_error("tokenizer.json missing model.vocab object")
+        }
+        vocab_at = inner_vocab
+        added_at = wtok_find_obj_key(text, 0, "added_tokens")
+    }
+    let max_box = [i32](1)
+    max_box[0] = -1
+    if !wtok_scan_vocab_max(text, vocab_at, max_box) {
+        return wtok_error("malformed vocab JSON in " + path)
+    }
+    if added_at >= 0 {
+        wtok_scan_added_max(text, added_at, max_box)
+    }
+    if max_box[0] < 0 {
+        return wtok_error("empty vocabulary in " + path)
+    }
+    let vocab_size = max_box[0] + 1
+    let hash_cap = wtok_table_cap(vocab_size)
+    let tok = whisper_tokenizer {
+        vocab_size, [str](vocab_size), [u8](vocab_size), wtok_build_u2b(),
+        hash_cap - 1, [i32](hash_cap),
+        -1, -1, -1, -1, -1, -1, "", false
+    }
+    if !wtok_load_vocab_entries(text, vocab_at, tok) {
+        return wtok_error("failed to load vocab entries from " + path)
+    }
+    if added_at >= 0 {
+        wtok_load_added_entries(text, added_at, tok)
+    }
+    tok.ok = true
+    tok.eot_id = whisper_tokenizer_id(tok, "<|endoftext|>")
+    tok.sot_id = whisper_tokenizer_id(tok, "<|startoftranscript|>")
+    tok.transcribe_id = whisper_tokenizer_id(tok, "<|transcribe|>")
+    tok.translate_id = whisper_tokenizer_id(tok, "<|translate|>")
+    tok.no_timestamps_id = whisper_tokenizer_id(tok, "<|notimestamps|>")
+    tok.timestamp_begin_id = whisper_tokenizer_id(tok, "<|0.00|>")
+    return tok
+}
+
+fn wtok_bytes_to_str(raw: [u8], length: i32) str {
+    let out = ""
+    let i = 0
+    loop i < length {
+        let b0 = (raw[i] as i32) & 255
+        if b0 < 128 {
+            let run_start = i
+            let run_buf = ""
+            loop i < length {
+                let c = (raw[i] as i32) & 255
+                if c >= 128 { break }
+                run_buf = run_buf + wtok_cp_str(c)
+                i = i + 1
+            }
+            out = out + run_buf
+            continue
+        }
+        if (b0 & 0xe0) == 0xc0 && i + 1 < length {
+            let b1 = (raw[i + 1] as i32) & 255
+            if (b1 & 0xc0) == 0x80 {
+                let cp = ((b0 & 0x1f) << 6) | (b1 & 0x3f)
+                out = out + wtok_cp_str(cp)
+                i = i + 2
+                continue
+            }
+        }
+        if (b0 & 0xf0) == 0xe0 && i + 2 < length {
+            let b1 = (raw[i + 1] as i32) & 255
+            let b2 = (raw[i + 2] as i32) & 255
+            if (b1 & 0xc0) == 0x80 && (b2 & 0xc0) == 0x80 {
+                let cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f)
+                out = out + wtok_cp_str(cp)
+                i = i + 3
+                continue
+            }
+        }
+        if (b0 & 0xf8) == 0xf0 && i + 3 < length {
+            let b1 = (raw[i + 1] as i32) & 255
+            let b2 = (raw[i + 2] as i32) & 255
+            let b3 = (raw[i + 3] as i32) & 255
+            if (b1 & 0xc0) == 0x80 && (b2 & 0xc0) == 0x80 && (b3 & 0xc0) == 0x80 {
+                let cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f)
+                out = out + wtok_cp_str(cp)
+                i = i + 4
+                continue
+            }
+        }
+        out = out + unescape("\\u{fffd}")
+        i = i + 1
+    }
+    return out
+}
+
+fn whisper_tokenizer_decode(tok: whisper_tokenizer, ids: [i32], count: i32, skip_special: bool) str {
+    if !tok.ok || count <= 0 {
+        return ""
+    }
+    let limit = count
+    if limit > ids.len { limit = ids.len }
+    let max_bytes = 0
+    for idx in 0 to limit {
+        let id = ids[idx]
+        if id < 0 || id >= tok.vocab_size { continue }
+        if skip_special && tok.is_special[id] != 0 { continue }
+        max_bytes = max_bytes + tok.tokens[id].len
+    }
+    if max_bytes == 0 {
+        return ""
+    }
+    let raw = [u8](max_bytes)
+    let raw_len = 0
+    for idx in 0 to limit {
+        let id = ids[idx]
+        if id < 0 || id >= tok.vocab_size { continue }
+        if skip_special && tok.is_special[id] != 0 { continue }
+        let piece = tok.tokens[id]
+        let i = 0
+        loop i < piece.len {
+            let b0 = piece[i] & 255
+            let cp = b0
+            let step = 1
+            if (b0 & 0xe0) == 0xc0 && i + 1 < piece.len {
+                cp = ((b0 & 0x1f) << 6) | (piece[i + 1] & 0x3f)
+                step = 2
+            } else if (b0 & 0xf0) == 0xe0 && i + 2 < piece.len {
+                cp = ((b0 & 0x0f) << 12) | ((piece[i + 1] & 0x3f) << 6) | (piece[i + 2] & 0x3f)
+                step = 3
+            } else if (b0 & 0xf8) == 0xf0 && i + 3 < piece.len {
+                cp = ((b0 & 0x07) << 18) | ((piece[i + 1] & 0x3f) << 12) | ((piece[i + 2] & 0x3f) << 6) | (piece[i + 3] & 0x3f)
+                step = 4
+            }
+            if cp >= 0 && cp < WTOK_U2B_LEN && tok.u2b[cp] >= 0 {
+                raw[raw_len] = tok.u2b[cp] as u8
+                raw_len = raw_len + 1
+            } else {
+                for j in 0 to step {
+                    raw[raw_len] = (piece[i + j] & 255) as u8
+                    raw_len = raw_len + 1
+                }
+            }
+            i = i + step
+        }
+    }
+    return wtok_bytes_to_str(raw, raw_len)
+}

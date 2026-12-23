@@ -1,0 +1,496 @@
+mod whisper_encoder
+
+use std
+use gpu
+use safetensors
+use whisper_ops
+
+// Whisper Large v3 Turbo GPU Encoder (Metal / Vulkan / DX12 via ns compute).
+// Consumes a GPU Log-Mel buffer [n_mels, n_frames] (e.g. audio_mel_plan.mel_buf)
+// directly without CPU copy and leaves [seq_len, d_model] in `enc.out_buf` for
+// downstream Decoder Cross-Attention.
+
+lit WENC_SLOTS_PER_LAYER = 16
+lit WENC_ATTN_LN_W = 0
+lit WENC_ATTN_LN_B = 1
+lit WENC_Q_W = 2
+lit WENC_Q_B = 3
+lit WENC_K_W = 4
+lit WENC_K_B = 5
+lit WENC_V_W = 6
+lit WENC_V_B = 7
+lit WENC_OUT_W = 8
+lit WENC_OUT_B = 9
+lit WENC_FFN_LN_W = 10
+lit WENC_FFN_LN_B = 11
+lit WENC_FC1_W = 12
+lit WENC_FC1_B = 13
+lit WENC_FC2_W = 14
+lit WENC_FC2_B = 15
+
+struct whisper_encoder_config {
+    n_mels: i32,
+    n_frames: i32,
+    d_model: i32,
+    n_heads: i32,
+    ffn_dim: i32,
+    n_layers: i32,
+    layer_norm_eps: f32
+}
+
+struct whisper_encoder {
+    cfg: whisper_encoder_config,
+    seq_len: i32,
+    head_dim: i32,
+    wops: whisper_ops_shaders,
+    conv1_w_addr: u64,
+    conv1_w_dtype: i32,
+    conv1_w_bias: i32,
+    conv1_b_addr: u64,
+    conv1_b_dtype: i32,
+    conv1_b_bias: i32,
+    conv2_w_addr: u64,
+    conv2_w_dtype: i32,
+    conv2_w_bias: i32,
+    conv2_b_addr: u64,
+    conv2_b_dtype: i32,
+    conv2_b_bias: i32,
+    pos_addr: u64,
+    pos_dtype: i32,
+    pos_bias: i32,
+    pos_owned_buf: u64,
+    ln_post_w_addr: u64,
+    ln_post_w_dtype: i32,
+    ln_post_w_bias: i32,
+    ln_post_b_addr: u64,
+    ln_post_b_dtype: i32,
+    ln_post_b_bias: i32,
+    layer_addrs: [u64],
+    layer_dtypes: [i32],
+    layer_biases: [i32],
+    layer_scale_addrs: [u64],
+    layer_scale_biases: [i32],
+    layer_zero_addrs: [u64],
+    layer_zero_biases: [i32],
+    layer_has_kbias: [i32],
+    conv1_buf: u64,
+    x_buf: u64,
+    norm_buf: u64,
+    q_buf: u64,
+    k_buf: u64,
+    v_buf: u64,
+    attn_buf: u64,
+    ff_buf: u64,
+    out_buf: u64,
+    error: str,
+    ok: bool
+}
+
+fn whisper_encoder_config_large_v3_turbo() whisper_encoder_config {
+    return whisper_encoder_config { 128, 3000, 1280, 20, 5120, 32, 0.00001 }
+}
+
+fn whisper_encoder_config_small() whisper_encoder_config {
+    return whisper_encoder_config { 80, 3000, 768, 12, 3072, 12, 0.00001 }
+}
+
+fn whisper_encoder_config_base() whisper_encoder_config {
+    return whisper_encoder_config { 80, 3000, 512, 8, 2048, 6, 0.00001 }
+}
+
+fn whisper_encoder_config_tiny() whisper_encoder_config {
+    return whisper_encoder_config { 80, 3000, 384, 6, 1536, 4, 0.00001 }
+}
+
+fn whisper_encoder_seq_len(cfg: whisper_encoder_config) i32 {
+    return cfg.n_frames / 2
+}
+
+fn wenc_empty(cfg: whisper_encoder_config, message: str) whisper_encoder {
+    return whisper_encoder {
+        cfg, 0, 0,
+        whisper_ops_shaders { 0u, 0u, 0u, 0u, 0u, 0u, 0u, false },
+        0ul, 0, 0, 0ul, 0, 0,
+        0ul, 0, 0, 0ul, 0, 0,
+        0ul, 0, 0, 0ul,
+        0ul, 0, 0, 0ul, 0, 0,
+        [u64](0), [i32](0), [i32](0), [u64](0), [i32](0), [u64](0), [i32](0), [i32](0),
+        0ul, 0ul, 0ul, 0ul, 0ul, 0ul, 0ul, 0ul, 0ul,
+        message, false
+    }
+}
+
+fn wenc_itos(n: i32) str {
+    if n == 0 { return "0" }
+    let value = n
+    let digits = ""
+    loop value > 0 {
+        digits = substr("0123456789", value % 10, 1) + digits
+        value = value / 10
+    }
+    return digits
+}
+
+fn wenc_dtype_ok(dtype: i32) bool {
+    return dtype == SAFETENSORS_DTYPE_F32 || dtype == SAFETENSORS_DTYPE_F16 || dtype == SAFETENSORS_DTYPE_BF16
+}
+
+fn wenc_store_slot(enc: whisper_encoder, layer: i32, slot: i32, t: safetensors_tensor) {
+    let idx = layer * WENC_SLOTS_PER_LAYER + slot
+    enc.layer_addrs[idx] = t.gpu_addr
+    enc.layer_dtypes[idx] = t.dtype
+    enc.layer_biases[idx] = t.elem_bias
+    enc.layer_scale_addrs[idx] = t.gpu_addr
+    enc.layer_scale_biases[idx] = 0
+    enc.layer_zero_addrs[idx] = t.gpu_addr
+    enc.layer_zero_biases[idx] = 0
+}
+
+fn wenc_bind_linear_2d(st: safetensors_file, enc: whisper_encoder, layer: i32, slot: i32, name: str, d0: i64, d1: i64) bool {
+    let t = safetensors_get(st, name)
+    if !t.ok || t.ndim != 2 || t.dim0 != d0 {
+        enc.error = "missing or mismatched 2D tensor: " + name
+        return false
+    }
+    let s_name = name + ".scales"
+    let z_name = name + ".biases"
+    if t.dtype == SAFETENSORS_DTYPE_U32 && safetensors_has(st, s_name) && safetensors_has(st, z_name) {
+        let q_dtype = 0
+        if t.dim1 * 8 == d1 {
+            q_dtype = WOP_DTYPE_Q4
+        } else if t.dim1 * 4 == d1 {
+            q_dtype = WOP_DTYPE_Q8
+        } else {
+            enc.error = "unsupported quantized tensor shape: " + name
+            return false
+        }
+        let g = d1 / (WOP_Q_GROUP as i64)
+        let ts = safetensors_get(st, s_name)
+        let tz = safetensors_get(st, z_name)
+        if d1 % (WOP_Q_GROUP as i64) != 0 || !ts.ok || !tz.ok ||
+            ts.dtype != SAFETENSORS_DTYPE_F16 || tz.dtype != SAFETENSORS_DTYPE_F16 ||
+            ts.ndim != 2 || ts.dim0 != d0 || ts.dim1 != g ||
+            tz.ndim != 2 || tz.dim0 != d0 || tz.dim1 != g {
+            enc.error = "mismatched quantized scales/biases for: " + name
+            return false
+        }
+        let idx = layer * WENC_SLOTS_PER_LAYER + slot
+        enc.layer_addrs[idx] = t.gpu_addr
+        enc.layer_dtypes[idx] = q_dtype
+        enc.layer_biases[idx] = t.elem_bias
+        enc.layer_scale_addrs[idx] = ts.gpu_addr
+        enc.layer_scale_biases[idx] = ts.elem_bias
+        enc.layer_zero_addrs[idx] = tz.gpu_addr
+        enc.layer_zero_biases[idx] = tz.elem_bias
+        return true
+    }
+    if !wenc_dtype_ok(t.dtype) || t.dim1 != d1 {
+        enc.error = "missing or mismatched 2D tensor: " + name
+        return false
+    }
+    wenc_store_slot(enc, layer, slot, t)
+    return true
+}
+
+fn wenc_check_1d(st: safetensors_file, name: str, d0: i64, enc: whisper_encoder) safetensors_tensor {
+    let t = safetensors_get(st, name)
+    if !t.ok || !wenc_dtype_ok(t.dtype) || t.ndim != 1 || t.dim0 != d0 {
+        enc.error = "missing or mismatched 1D tensor: " + name
+        t.ok = false
+    }
+    return t
+}
+
+fn wenc_check_2d(st: safetensors_file, name: str, d0: i64, d1: i64, enc: whisper_encoder) safetensors_tensor {
+    let t = safetensors_get(st, name)
+    if !t.ok || !wenc_dtype_ok(t.dtype) || t.ndim != 2 || t.dim0 != d0 || t.dim1 != d1 {
+        enc.error = "missing or mismatched 2D tensor: " + name
+        t.ok = false
+    }
+    return t
+}
+
+fn wenc_check_3d(st: safetensors_file, name: str, d0: i64, d1: i64, d2: i64, enc: whisper_encoder) safetensors_tensor {
+    let t = safetensors_get(st, name)
+    if !t.ok || !wenc_dtype_ok(t.dtype) || t.ndim != 3 || t.dim0 != d0 || t.dim1 != d1 || t.dim2 != d2 {
+        enc.error = "missing or mismatched 3D tensor: " + name
+        t.ok = false
+    }
+    return t
+}
+
+fn wenc_build_sinusoids(seq_len: i32, d_model: i32) u64 {
+    let half = d_model / 2
+    let data = [f32](seq_len * d_model)
+    let log_inc: f64 = (log2(10000.0) * 0.69314718055994530942) / ((half - 1) as f64)
+    for pos in 0 to seq_len {
+        let row = pos * d_model
+        for i in 0 to half {
+            let inv_ts: f64 = exp((0.0 - log_inc) * (i as f64))
+            let angle: f64 = (pos as f64) * inv_ts
+            data[row + i] = sin(angle) as f32
+            data[row + half + i] = cos(angle) as f32
+        }
+    }
+    let bytes = (data.len * 4) as u64
+    let addr = gpu_malloc(bytes, GPU_MEM_SHARED, "whisper enc sinusoids")
+    if addr != 0ul {
+        gpu_write(addr, data, bytes)
+    }
+    return addr
+}
+
+fn wenc_bind_layer(st: safetensors_file, enc: whisper_encoder, layer: i32) bool {
+    let prefix = "model.encoder.layers." + wenc_itos(layer) + "."
+    let d = enc.cfg.d_model as i64
+    let ff = enc.cfg.ffn_dim as i64
+
+    let t = wenc_check_1d(st, prefix + "self_attn_layer_norm.weight", d, enc)
+    if !t.ok { return false }
+    wenc_store_slot(enc, layer, WENC_ATTN_LN_W, t)
+    t = wenc_check_1d(st, prefix + "self_attn_layer_norm.bias", d, enc)
+    if !t.ok { return false }
+    wenc_store_slot(enc, layer, WENC_ATTN_LN_B, t)
+
+    if !wenc_bind_linear_2d(st, enc, layer, WENC_Q_W, prefix + "self_attn.q_proj.weight", d, d) { return false }
+    t = wenc_check_1d(st, prefix + "self_attn.q_proj.bias", d, enc)
+    if !t.ok { return false }
+    wenc_store_slot(enc, layer, WENC_Q_B, t)
+
+    if !wenc_bind_linear_2d(st, enc, layer, WENC_K_W, prefix + "self_attn.k_proj.weight", d, d) { return false }
+    let kb_name = prefix + "self_attn.k_proj.bias"
+    if safetensors_has(st, kb_name) {
+        t = wenc_check_1d(st, kb_name, d, enc)
+        if !t.ok { return false }
+        wenc_store_slot(enc, layer, WENC_K_B, t)
+        enc.layer_has_kbias[layer] = 1
+    } else {
+        enc.layer_has_kbias[layer] = 0
+        let k_idx = layer * WENC_SLOTS_PER_LAYER + WENC_K_B
+        enc.layer_addrs[k_idx] = enc.layer_addrs[layer * WENC_SLOTS_PER_LAYER + WENC_K_W]
+        enc.layer_dtypes[k_idx] = WOP_DTYPE_F16
+        enc.layer_biases[k_idx] = 0
+    }
+
+    if !wenc_bind_linear_2d(st, enc, layer, WENC_V_W, prefix + "self_attn.v_proj.weight", d, d) { return false }
+    t = wenc_check_1d(st, prefix + "self_attn.v_proj.bias", d, enc)
+    if !t.ok { return false }
+    wenc_store_slot(enc, layer, WENC_V_B, t)
+
+    if !wenc_bind_linear_2d(st, enc, layer, WENC_OUT_W, prefix + "self_attn.out_proj.weight", d, d) { return false }
+    t = wenc_check_1d(st, prefix + "self_attn.out_proj.bias", d, enc)
+    if !t.ok { return false }
+    wenc_store_slot(enc, layer, WENC_OUT_B, t)
+
+    t = wenc_check_1d(st, prefix + "final_layer_norm.weight", d, enc)
+    if !t.ok { return false }
+    wenc_store_slot(enc, layer, WENC_FFN_LN_W, t)
+    t = wenc_check_1d(st, prefix + "final_layer_norm.bias", d, enc)
+    if !t.ok { return false }
+    wenc_store_slot(enc, layer, WENC_FFN_LN_B, t)
+
+    if !wenc_bind_linear_2d(st, enc, layer, WENC_FC1_W, prefix + "fc1.weight", ff, d) { return false }
+    t = wenc_check_1d(st, prefix + "fc1.bias", ff, enc)
+    if !t.ok { return false }
+    wenc_store_slot(enc, layer, WENC_FC1_B, t)
+
+    if !wenc_bind_linear_2d(st, enc, layer, WENC_FC2_W, prefix + "fc2.weight", d, ff) { return false }
+    t = wenc_check_1d(st, prefix + "fc2.bias", d, enc)
+    if !t.ok { return false }
+    wenc_store_slot(enc, layer, WENC_FC2_B, t)
+    return true
+}
+
+fn whisper_encoder_destroy(enc: whisper_encoder) {
+    if enc.pos_owned_buf != 0ul { gpu_free(enc.pos_owned_buf) }
+    if enc.conv1_buf != 0ul { gpu_free(enc.conv1_buf) }
+    if enc.x_buf != 0ul { gpu_free(enc.x_buf) }
+    if enc.norm_buf != 0ul { gpu_free(enc.norm_buf) }
+    if enc.q_buf != 0ul { gpu_free(enc.q_buf) }
+    if enc.k_buf != 0ul { gpu_free(enc.k_buf) }
+    if enc.v_buf != 0ul { gpu_free(enc.v_buf) }
+    if enc.attn_buf != 0ul { gpu_free(enc.attn_buf) }
+    if enc.ff_buf != 0ul { gpu_free(enc.ff_buf) }
+    if enc.out_buf != 0ul { gpu_free(enc.out_buf) }
+    whisper_ops_destroy(enc.wops)
+}
+
+fn whisper_encoder_create(cfg: whisper_encoder_config, weights: safetensors_file) whisper_encoder {
+    if !weights.ok {
+        return wenc_empty(cfg, "safetensors weights file is not valid")
+    }
+    if cfg.n_mels <= 0 || cfg.n_frames <= 0 || (cfg.n_frames & 1) != 0 ||
+        cfg.d_model <= 0 || cfg.n_heads <= 0 || cfg.ffn_dim <= 0 || cfg.n_layers <= 0 {
+        return wenc_empty(cfg, "invalid whisper encoder dimensions")
+    }
+    if cfg.d_model % cfg.n_heads != 0 || cfg.d_model / cfg.n_heads > 64 {
+        return wenc_empty(cfg, "d_model must be divisible by n_heads and head_dim must be <= 64")
+    }
+    let wops = whisper_ops_create()
+    if !wops.ok {
+        return wenc_empty(cfg, "failed to compile whisper encoder compute shaders")
+    }
+    let seq_len = whisper_encoder_seq_len(cfg)
+    let head_dim = cfg.d_model / cfg.n_heads
+    let total_slots = cfg.n_layers * WENC_SLOTS_PER_LAYER
+    let enc = whisper_encoder {
+        cfg, seq_len, head_dim, wops,
+        0ul, 0, 0, 0ul, 0, 0,
+        0ul, 0, 0, 0ul, 0, 0,
+        0ul, 0, 0, 0ul,
+        0ul, 0, 0, 0ul, 0, 0,
+        [u64](total_slots), [i32](total_slots), [i32](total_slots),
+        [u64](total_slots), [i32](total_slots), [u64](total_slots), [i32](total_slots),
+        [i32](cfg.n_layers),
+        0ul, 0ul, 0ul, 0ul, 0ul, 0ul, 0ul, 0ul, 0ul,
+        "", false
+    }
+
+    let d = cfg.d_model as i64
+    let t = wenc_check_3d(weights, "model.encoder.conv1.weight", d, cfg.n_mels as i64, 3, enc)
+    if !t.ok {
+        whisper_encoder_destroy(enc)
+        return enc
+    }
+    enc.conv1_w_addr = t.gpu_addr
+    enc.conv1_w_dtype = t.dtype
+    enc.conv1_w_bias = t.elem_bias
+
+    t = wenc_check_1d(weights, "model.encoder.conv1.bias", d, enc)
+    if !t.ok {
+        whisper_encoder_destroy(enc)
+        return enc
+    }
+    enc.conv1_b_addr = t.gpu_addr
+    enc.conv1_b_dtype = t.dtype
+    enc.conv1_b_bias = t.elem_bias
+
+    t = wenc_check_3d(weights, "model.encoder.conv2.weight", d, d, 3, enc)
+    if !t.ok {
+        whisper_encoder_destroy(enc)
+        return enc
+    }
+    enc.conv2_w_addr = t.gpu_addr
+    enc.conv2_w_dtype = t.dtype
+    enc.conv2_w_bias = t.elem_bias
+
+    t = wenc_check_1d(weights, "model.encoder.conv2.bias", d, enc)
+    if !t.ok {
+        whisper_encoder_destroy(enc)
+        return enc
+    }
+    enc.conv2_b_addr = t.gpu_addr
+    enc.conv2_b_dtype = t.dtype
+    enc.conv2_b_bias = t.elem_bias
+
+    if safetensors_has(weights, "model.encoder.embed_positions.weight") {
+        t = wenc_check_2d(weights, "model.encoder.embed_positions.weight", seq_len as i64, d, enc)
+        if !t.ok {
+            whisper_encoder_destroy(enc)
+            return enc
+        }
+        enc.pos_addr = t.gpu_addr
+        enc.pos_dtype = t.dtype
+        enc.pos_bias = t.elem_bias
+    } else {
+        enc.pos_owned_buf = wenc_build_sinusoids(seq_len, cfg.d_model)
+        if enc.pos_owned_buf == 0ul {
+            enc.error = "failed to allocate sinusoidal position embeddings"
+            whisper_encoder_destroy(enc)
+            return enc
+        }
+        enc.pos_addr = enc.pos_owned_buf
+        enc.pos_dtype = WOP_DTYPE_F32
+        enc.pos_bias = 0
+    }
+
+    t = wenc_check_1d(weights, "model.encoder.layer_norm.weight", d, enc)
+    if !t.ok {
+        whisper_encoder_destroy(enc)
+        return enc
+    }
+    enc.ln_post_w_addr = t.gpu_addr
+    enc.ln_post_w_dtype = t.dtype
+    enc.ln_post_w_bias = t.elem_bias
+
+    t = wenc_check_1d(weights, "model.encoder.layer_norm.bias", d, enc)
+    if !t.ok {
+        whisper_encoder_destroy(enc)
+        return enc
+    }
+    enc.ln_post_b_addr = t.gpu_addr
+    enc.ln_post_b_dtype = t.dtype
+    enc.ln_post_b_bias = t.elem_bias
+
+    for layer in 0 to cfg.n_layers {
+        if !wenc_bind_layer(weights, enc, layer) {
+            whisper_encoder_destroy(enc)
+            return enc
+        }
+    }
+
+    let td_bytes = (seq_len * cfg.d_model * 4) as u64
+    enc.conv1_buf = gpu_malloc((cfg.d_model * cfg.n_frames * 4) as u64, GPU_MEM_DEVICE, "whisper enc conv1")
+    enc.x_buf = gpu_malloc(td_bytes, GPU_MEM_DEVICE, "whisper enc x")
+    enc.norm_buf = gpu_malloc(td_bytes, GPU_MEM_DEVICE, "whisper enc norm")
+    enc.q_buf = gpu_malloc(td_bytes, GPU_MEM_DEVICE, "whisper enc q")
+    enc.k_buf = gpu_malloc(td_bytes, GPU_MEM_DEVICE, "whisper enc k")
+    enc.v_buf = gpu_malloc(td_bytes, GPU_MEM_DEVICE, "whisper enc v")
+    enc.attn_buf = gpu_malloc(td_bytes, GPU_MEM_DEVICE, "whisper enc attn")
+    enc.ff_buf = gpu_malloc((seq_len * cfg.ffn_dim * 4) as u64, GPU_MEM_DEVICE, "whisper enc ff")
+    enc.out_buf = gpu_malloc(td_bytes, GPU_MEM_SHARED, "whisper enc out")
+    if enc.conv1_buf == 0ul || enc.x_buf == 0ul || enc.norm_buf == 0ul ||
+        enc.q_buf == 0ul || enc.k_buf == 0ul || enc.v_buf == 0ul ||
+        enc.attn_buf == 0ul || enc.ff_buf == 0ul || enc.out_buf == 0ul {
+        enc.error = "failed to allocate whisper encoder activation buffers"
+        whisper_encoder_destroy(enc)
+        return enc
+    }
+    enc.ok = true
+    return enc
+}
+
+fn wenc_run_layer(enc: whisper_encoder, layer: i32) {
+    let base = layer * WENC_SLOTS_PER_LAYER
+    let t = enc.seq_len
+    let d = enc.cfg.d_model
+    let ff = enc.cfg.ffn_dim
+    let eps = enc.cfg.layer_norm_eps
+
+    wop_dispatch_layer_norm(enc.wops, enc.x_buf, enc.layer_addrs[base + WENC_ATTN_LN_W], enc.layer_dtypes[base + WENC_ATTN_LN_W], enc.layer_biases[base + WENC_ATTN_LN_W], enc.layer_addrs[base + WENC_ATTN_LN_B], enc.layer_dtypes[base + WENC_ATTN_LN_B], enc.layer_biases[base + WENC_ATTN_LN_B], t, d, eps, enc.norm_buf)
+    wop_dispatch_linear_q(enc.wops, enc.norm_buf, enc.layer_addrs[base + WENC_Q_W], enc.layer_dtypes[base + WENC_Q_W], enc.layer_biases[base + WENC_Q_W], enc.layer_scale_addrs[base + WENC_Q_W], enc.layer_scale_biases[base + WENC_Q_W], enc.layer_zero_addrs[base + WENC_Q_W], enc.layer_zero_biases[base + WENC_Q_W], 1, enc.layer_addrs[base + WENC_Q_B], enc.layer_dtypes[base + WENC_Q_B], enc.layer_biases[base + WENC_Q_B], 0, enc.norm_buf, 0, t, d, d, enc.q_buf)
+    wop_dispatch_linear_q(enc.wops, enc.norm_buf, enc.layer_addrs[base + WENC_K_W], enc.layer_dtypes[base + WENC_K_W], enc.layer_biases[base + WENC_K_W], enc.layer_scale_addrs[base + WENC_K_W], enc.layer_scale_biases[base + WENC_K_W], enc.layer_zero_addrs[base + WENC_K_W], enc.layer_zero_biases[base + WENC_K_W], enc.layer_has_kbias[layer], enc.layer_addrs[base + WENC_K_B], enc.layer_dtypes[base + WENC_K_B], enc.layer_biases[base + WENC_K_B], 0, enc.norm_buf, 0, t, d, d, enc.k_buf)
+    wop_dispatch_linear_q(enc.wops, enc.norm_buf, enc.layer_addrs[base + WENC_V_W], enc.layer_dtypes[base + WENC_V_W], enc.layer_biases[base + WENC_V_W], enc.layer_scale_addrs[base + WENC_V_W], enc.layer_scale_biases[base + WENC_V_W], enc.layer_zero_addrs[base + WENC_V_W], enc.layer_zero_biases[base + WENC_V_W], 1, enc.layer_addrs[base + WENC_V_B], enc.layer_dtypes[base + WENC_V_B], enc.layer_biases[base + WENC_V_B], 0, enc.norm_buf, 0, t, d, d, enc.v_buf)
+    wop_dispatch_mha_self(enc.wops, enc.q_buf, enc.k_buf, enc.v_buf, t, d, enc.cfg.n_heads, enc.head_dim, enc.attn_buf)
+    wop_dispatch_linear_q(enc.wops, enc.attn_buf, enc.layer_addrs[base + WENC_OUT_W], enc.layer_dtypes[base + WENC_OUT_W], enc.layer_biases[base + WENC_OUT_W], enc.layer_scale_addrs[base + WENC_OUT_W], enc.layer_scale_biases[base + WENC_OUT_W], enc.layer_zero_addrs[base + WENC_OUT_W], enc.layer_zero_biases[base + WENC_OUT_W], 1, enc.layer_addrs[base + WENC_OUT_B], enc.layer_dtypes[base + WENC_OUT_B], enc.layer_biases[base + WENC_OUT_B], 1, enc.x_buf, 0, t, d, d, enc.x_buf)
+    wop_dispatch_layer_norm(enc.wops, enc.x_buf, enc.layer_addrs[base + WENC_FFN_LN_W], enc.layer_dtypes[base + WENC_FFN_LN_W], enc.layer_biases[base + WENC_FFN_LN_W], enc.layer_addrs[base + WENC_FFN_LN_B], enc.layer_dtypes[base + WENC_FFN_LN_B], enc.layer_biases[base + WENC_FFN_LN_B], t, d, eps, enc.norm_buf)
+    wop_dispatch_linear_q(enc.wops, enc.norm_buf, enc.layer_addrs[base + WENC_FC1_W], enc.layer_dtypes[base + WENC_FC1_W], enc.layer_biases[base + WENC_FC1_W], enc.layer_scale_addrs[base + WENC_FC1_W], enc.layer_scale_biases[base + WENC_FC1_W], enc.layer_zero_addrs[base + WENC_FC1_W], enc.layer_zero_biases[base + WENC_FC1_W], 1, enc.layer_addrs[base + WENC_FC1_B], enc.layer_dtypes[base + WENC_FC1_B], enc.layer_biases[base + WENC_FC1_B], 0, enc.norm_buf, 1, t, ff, d, enc.ff_buf)
+    wop_dispatch_linear_q(enc.wops, enc.ff_buf, enc.layer_addrs[base + WENC_FC2_W], enc.layer_dtypes[base + WENC_FC2_W], enc.layer_biases[base + WENC_FC2_W], enc.layer_scale_addrs[base + WENC_FC2_W], enc.layer_scale_biases[base + WENC_FC2_W], enc.layer_zero_addrs[base + WENC_FC2_W], enc.layer_zero_biases[base + WENC_FC2_W], 1, enc.layer_addrs[base + WENC_FC2_B], enc.layer_dtypes[base + WENC_FC2_B], enc.layer_biases[base + WENC_FC2_B], 1, enc.x_buf, 0, t, d, ff, enc.x_buf)
+}
+
+// Encodes the full Whisper Encoder directly on GPU, reading [n_mels, n_frames]
+// from `mel_buf` and leaving [seq_len, d_model] in `enc.out_buf` (no wait).
+fn whisper_encoder_run(enc: whisper_encoder, mel_buf: u64) bool {
+    if !enc.ok || mel_buf == 0ul {
+        return false
+    }
+    wop_dispatch_conv1d(enc.wops, mel_buf, enc.conv1_w_addr, enc.conv1_w_dtype, enc.conv1_w_bias, enc.conv1_b_addr, enc.conv1_b_dtype, enc.conv1_b_bias, enc.conv1_b_addr, enc.conv1_b_dtype, enc.conv1_b_bias, 0, enc.cfg.n_mels, enc.cfg.n_frames, enc.cfg.d_model, enc.cfg.n_frames, 1, enc.conv1_buf)
+    wop_dispatch_conv1d(enc.wops, enc.conv1_buf, enc.conv2_w_addr, enc.conv2_w_dtype, enc.conv2_w_bias, enc.conv2_b_addr, enc.conv2_b_dtype, enc.conv2_b_bias, enc.pos_addr, enc.pos_dtype, enc.pos_bias, 1, enc.cfg.d_model, enc.cfg.n_frames, enc.cfg.d_model, enc.seq_len, 2, enc.x_buf)
+    for layer in 0 to enc.cfg.n_layers {
+        wenc_run_layer(enc, layer)
+    }
+    wop_dispatch_layer_norm(enc.wops, enc.x_buf, enc.ln_post_w_addr, enc.ln_post_w_dtype, enc.ln_post_w_bias, enc.ln_post_b_addr, enc.ln_post_b_dtype, enc.ln_post_b_bias, enc.seq_len, enc.cfg.d_model, enc.cfg.layer_norm_eps, enc.out_buf)
+    return true
+}
+
+fn whisper_encoder_forward(enc: whisper_encoder, mel_buf: u64, out: [f32]) bool {
+    let total = enc.seq_len * enc.cfg.d_model
+    if !enc.ok || out.len < total {
+        return false
+    }
+    if !whisper_encoder_run(enc, mel_buf) {
+        return false
+    }
+    gpu_wait_idle()
+    return gpu_read(enc.out_buf, out, (total * 4) as u64)
+}

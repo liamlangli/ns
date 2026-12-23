@@ -1,0 +1,519 @@
+mod whisper_decoder
+
+use std
+use gpu
+use safetensors
+use whisper_ops
+
+// Whisper Large v3 Turbo GPU Decoder (Metal / Vulkan / DX12 via ns compute).
+// Precomputes encoder cross-attention KV caches once from `whisper_encoder.out_buf`
+// and executes autoregressive token steps with persistent self-attention KV
+// caches and tied/untied LM head projection directly on GPU.
+
+lit WDEC_SLOTS_PER_LAYER = 26
+lit WDEC_SELF_LN_W = 0
+lit WDEC_SELF_LN_B = 1
+lit WDEC_SELF_Q_W = 2
+lit WDEC_SELF_Q_B = 3
+lit WDEC_SELF_K_W = 4
+lit WDEC_SELF_K_B = 5
+lit WDEC_SELF_V_W = 6
+lit WDEC_SELF_V_B = 7
+lit WDEC_SELF_OUT_W = 8
+lit WDEC_SELF_OUT_B = 9
+lit WDEC_CROSS_LN_W = 10
+lit WDEC_CROSS_LN_B = 11
+lit WDEC_CROSS_Q_W = 12
+lit WDEC_CROSS_Q_B = 13
+lit WDEC_CROSS_K_W = 14
+lit WDEC_CROSS_K_B = 15
+lit WDEC_CROSS_V_W = 16
+lit WDEC_CROSS_V_B = 17
+lit WDEC_CROSS_OUT_W = 18
+lit WDEC_CROSS_OUT_B = 19
+lit WDEC_FFN_LN_W = 20
+lit WDEC_FFN_LN_B = 21
+lit WDEC_FC1_W = 22
+lit WDEC_FC1_B = 23
+lit WDEC_FC2_W = 24
+lit WDEC_FC2_B = 25
+
+struct whisper_decoder_config {
+    vocab_size: i32,
+    max_target_positions: i32,
+    enc_seq_len: i32,
+    d_model: i32,
+    n_heads: i32,
+    ffn_dim: i32,
+    n_layers: i32,
+    layer_norm_eps: f32
+}
+
+struct whisper_decoder {
+    cfg: whisper_decoder_config,
+    head_dim: i32,
+    wops: whisper_ops_shaders,
+    tok_addr: u64,
+    tok_dtype: i32,
+    tok_bias: i32,
+    tok_scale_addr: u64,
+    tok_scale_bias: i32,
+    tok_zero_addr: u64,
+    tok_zero_bias: i32,
+    pos_addr: u64,
+    pos_dtype: i32,
+    pos_bias: i32,
+    ln_w_addr: u64,
+    ln_w_dtype: i32,
+    ln_w_bias: i32,
+    ln_b_addr: u64,
+    ln_b_dtype: i32,
+    ln_b_bias: i32,
+    lm_addr: u64,
+    lm_dtype: i32,
+    lm_bias: i32,
+    lm_scale_addr: u64,
+    lm_scale_bias: i32,
+    lm_zero_addr: u64,
+    lm_zero_bias: i32,
+    layer_addrs: [u64],
+    layer_dtypes: [i32],
+    layer_biases: [i32],
+    layer_scale_addrs: [u64],
+    layer_scale_biases: [i32],
+    layer_zero_addrs: [u64],
+    layer_zero_biases: [i32],
+    layer_has_self_kbias: [i32],
+    layer_has_cross_kbias: [i32],
+    self_k_caches: [u64],
+    self_v_caches: [u64],
+    cross_k_caches: [u64],
+    cross_v_caches: [u64],
+    x_buf: u64,
+    norm_buf: u64,
+    q_buf: u64,
+    attn_buf: u64,
+    ff_buf: u64,
+    logits_buf: u64,
+    error: str,
+    ok: bool
+}
+
+fn whisper_decoder_config_large_v3_turbo() whisper_decoder_config {
+    return whisper_decoder_config { 51866, 448, 1500, 1280, 20, 5120, 4, 0.00001 }
+}
+
+fn whisper_decoder_config_small() whisper_decoder_config {
+    return whisper_decoder_config { 51865, 448, 1500, 768, 12, 3072, 12, 0.00001 }
+}
+
+fn whisper_decoder_config_base() whisper_decoder_config {
+    return whisper_decoder_config { 51865, 448, 1500, 512, 8, 2048, 6, 0.00001 }
+}
+
+fn whisper_decoder_config_tiny() whisper_decoder_config {
+    return whisper_decoder_config { 51865, 448, 1500, 384, 6, 1536, 4, 0.00001 }
+}
+
+fn wdec_empty(cfg: whisper_decoder_config, message: str) whisper_decoder {
+    return whisper_decoder {
+        cfg, 0,
+        whisper_ops_shaders { 0u, 0u, 0u, 0u, 0u, 0u, 0u, false },
+        0ul, 0, 0, 0ul, 0, 0ul, 0, 0ul, 0, 0,
+        0ul, 0, 0, 0ul, 0, 0,
+        0ul, 0, 0, 0ul, 0, 0ul, 0,
+        [u64](0), [i32](0), [i32](0), [u64](0), [i32](0), [u64](0), [i32](0), [i32](0), [i32](0),
+        [u64](0), [u64](0), [u64](0), [u64](0),
+        0ul, 0ul, 0ul, 0ul, 0ul, 0ul,
+        message, false
+    }
+}
+
+fn wdec_itos(n: i32) str {
+    if n == 0 { return "0" }
+    let value = n
+    let digits = ""
+    loop value > 0 {
+        digits = substr("0123456789", value % 10, 1) + digits
+        value = value / 10
+    }
+    return digits
+}
+
+fn wdec_dtype_ok(dtype: i32) bool {
+    return dtype == SAFETENSORS_DTYPE_F32 || dtype == SAFETENSORS_DTYPE_F16 || dtype == SAFETENSORS_DTYPE_BF16
+}
+
+fn wdec_store_slot(dec: whisper_decoder, layer: i32, slot: i32, t: safetensors_tensor) {
+    let idx = layer * WDEC_SLOTS_PER_LAYER + slot
+    dec.layer_addrs[idx] = t.gpu_addr
+    dec.layer_dtypes[idx] = t.dtype
+    dec.layer_biases[idx] = t.elem_bias
+    dec.layer_scale_addrs[idx] = t.gpu_addr
+    dec.layer_scale_biases[idx] = 0
+    dec.layer_zero_addrs[idx] = t.gpu_addr
+    dec.layer_zero_biases[idx] = 0
+}
+
+struct wdec_q_binding {
+    addr: u64,
+    dtype: i32,
+    bias: i32,
+    scale_addr: u64,
+    scale_bias: i32,
+    zero_addr: u64,
+    zero_bias: i32,
+    ok: bool
+}
+
+fn wdec_resolve_2d(st: safetensors_file, name: str, d0: i64, d1: i64, dec: whisper_decoder) wdec_q_binding {
+    let empty = wdec_q_binding { 0ul, 0, 0, 0ul, 0, 0ul, 0, false }
+    let t = safetensors_get(st, name)
+    if !t.ok || t.ndim != 2 || t.dim0 != d0 {
+        dec.error = "missing or mismatched 2D tensor: " + name
+        return empty
+    }
+    let s_name = name + ".scales"
+    let z_name = name + ".biases"
+    if t.dtype == SAFETENSORS_DTYPE_U32 && safetensors_has(st, s_name) && safetensors_has(st, z_name) {
+        let q_dtype = 0
+        if t.dim1 * 8 == d1 {
+            q_dtype = WOP_DTYPE_Q4
+        } else if t.dim1 * 4 == d1 {
+            q_dtype = WOP_DTYPE_Q8
+        } else {
+            dec.error = "unsupported quantized tensor shape: " + name
+            return empty
+        }
+        let g = d1 / (WOP_Q_GROUP as i64)
+        let ts = safetensors_get(st, s_name)
+        let tz = safetensors_get(st, z_name)
+        if d1 % (WOP_Q_GROUP as i64) != 0 || !ts.ok || !tz.ok ||
+            ts.dtype != SAFETENSORS_DTYPE_F16 || tz.dtype != SAFETENSORS_DTYPE_F16 ||
+            ts.ndim != 2 || ts.dim0 != d0 || ts.dim1 != g ||
+            tz.ndim != 2 || tz.dim0 != d0 || tz.dim1 != g {
+            dec.error = "mismatched quantized scales/biases for: " + name
+            return empty
+        }
+        return wdec_q_binding { t.gpu_addr, q_dtype, t.elem_bias, ts.gpu_addr, ts.elem_bias, tz.gpu_addr, tz.elem_bias, true }
+    }
+    if !wdec_dtype_ok(t.dtype) || t.dim1 != d1 {
+        dec.error = "missing or mismatched 2D tensor: " + name
+        return empty
+    }
+    return wdec_q_binding { t.gpu_addr, t.dtype, t.elem_bias, t.gpu_addr, 0, t.gpu_addr, 0, true }
+}
+
+fn wdec_bind_linear_2d(st: safetensors_file, dec: whisper_decoder, layer: i32, slot: i32, name: str, d0: i64, d1: i64) bool {
+    let b = wdec_resolve_2d(st, name, d0, d1, dec)
+    if !b.ok { return false }
+    let idx = layer * WDEC_SLOTS_PER_LAYER + slot
+    dec.layer_addrs[idx] = b.addr
+    dec.layer_dtypes[idx] = b.dtype
+    dec.layer_biases[idx] = b.bias
+    dec.layer_scale_addrs[idx] = b.scale_addr
+    dec.layer_scale_biases[idx] = b.scale_bias
+    dec.layer_zero_addrs[idx] = b.zero_addr
+    dec.layer_zero_biases[idx] = b.zero_bias
+    return true
+}
+
+fn wdec_check_1d(st: safetensors_file, name: str, d0: i64, dec: whisper_decoder) safetensors_tensor {
+    let t = safetensors_get(st, name)
+    if !t.ok || !wdec_dtype_ok(t.dtype) || t.ndim != 1 || t.dim0 != d0 {
+        dec.error = "missing or mismatched 1D tensor: " + name
+        t.ok = false
+    }
+    return t
+}
+
+fn wdec_check_2d(st: safetensors_file, name: str, d0: i64, d1: i64, dec: whisper_decoder) safetensors_tensor {
+    let t = safetensors_get(st, name)
+    if !t.ok || !wdec_dtype_ok(t.dtype) || t.ndim != 2 || t.dim0 != d0 || t.dim1 != d1 {
+        dec.error = "missing or mismatched 2D tensor: " + name
+        t.ok = false
+    }
+    return t
+}
+
+fn wdec_bind_attn(st: safetensors_file, dec: whisper_decoder, layer: i32, prefix: str, ln_name: str, attn_name: str, base_slot: i32, is_cross: bool) bool {
+    let d = dec.cfg.d_model as i64
+    let t = wdec_check_1d(st, prefix + ln_name + ".weight", d, dec)
+    if !t.ok { return false }
+    wdec_store_slot(dec, layer, base_slot, t)
+    t = wdec_check_1d(st, prefix + ln_name + ".bias", d, dec)
+    if !t.ok { return false }
+    wdec_store_slot(dec, layer, base_slot + 1, t)
+
+    let ap = prefix + attn_name + "."
+    if !wdec_bind_linear_2d(st, dec, layer, base_slot + 2, ap + "q_proj.weight", d, d) { return false }
+    t = wdec_check_1d(st, ap + "q_proj.bias", d, dec)
+    if !t.ok { return false }
+    wdec_store_slot(dec, layer, base_slot + 3, t)
+
+    if !wdec_bind_linear_2d(st, dec, layer, base_slot + 4, ap + "k_proj.weight", d, d) { return false }
+    let kb_name = ap + "k_proj.bias"
+    if safetensors_has(st, kb_name) {
+        t = wdec_check_1d(st, kb_name, d, dec)
+        if !t.ok { return false }
+        wdec_store_slot(dec, layer, base_slot + 5, t)
+        if is_cross { dec.layer_has_cross_kbias[layer] = 1 } else { dec.layer_has_self_kbias[layer] = 1 }
+    } else {
+        if is_cross { dec.layer_has_cross_kbias[layer] = 0 } else { dec.layer_has_self_kbias[layer] = 0 }
+        let k_idx = layer * WDEC_SLOTS_PER_LAYER + base_slot + 5
+        dec.layer_addrs[k_idx] = dec.layer_addrs[layer * WDEC_SLOTS_PER_LAYER + base_slot + 4]
+        dec.layer_dtypes[k_idx] = WOP_DTYPE_F16
+        dec.layer_biases[k_idx] = 0
+    }
+
+    if !wdec_bind_linear_2d(st, dec, layer, base_slot + 6, ap + "v_proj.weight", d, d) { return false }
+    t = wdec_check_1d(st, ap + "v_proj.bias", d, dec)
+    if !t.ok { return false }
+    wdec_store_slot(dec, layer, base_slot + 7, t)
+
+    if !wdec_bind_linear_2d(st, dec, layer, base_slot + 8, ap + "out_proj.weight", d, d) { return false }
+    t = wdec_check_1d(st, ap + "out_proj.bias", d, dec)
+    if !t.ok { return false }
+    wdec_store_slot(dec, layer, base_slot + 9, t)
+    return true
+}
+
+fn wdec_bind_layer(st: safetensors_file, dec: whisper_decoder, layer: i32) bool {
+    let prefix = "model.decoder.layers." + wdec_itos(layer) + "."
+    if !wdec_bind_attn(st, dec, layer, prefix, "self_attn_layer_norm", "self_attn", WDEC_SELF_LN_W, false) { return false }
+    if !wdec_bind_attn(st, dec, layer, prefix, "encoder_attn_layer_norm", "encoder_attn", WDEC_CROSS_LN_W, true) { return false }
+
+    let d = dec.cfg.d_model as i64
+    let ff = dec.cfg.ffn_dim as i64
+    let t = wdec_check_1d(st, prefix + "final_layer_norm.weight", d, dec)
+    if !t.ok { return false }
+    wdec_store_slot(dec, layer, WDEC_FFN_LN_W, t)
+    t = wdec_check_1d(st, prefix + "final_layer_norm.bias", d, dec)
+    if !t.ok { return false }
+    wdec_store_slot(dec, layer, WDEC_FFN_LN_B, t)
+
+    if !wdec_bind_linear_2d(st, dec, layer, WDEC_FC1_W, prefix + "fc1.weight", ff, d) { return false }
+    t = wdec_check_1d(st, prefix + "fc1.bias", ff, dec)
+    if !t.ok { return false }
+    wdec_store_slot(dec, layer, WDEC_FC1_B, t)
+
+    if !wdec_bind_linear_2d(st, dec, layer, WDEC_FC2_W, prefix + "fc2.weight", d, ff) { return false }
+    t = wdec_check_1d(st, prefix + "fc2.bias", d, dec)
+    if !t.ok { return false }
+    wdec_store_slot(dec, layer, WDEC_FC2_B, t)
+    return true
+}
+
+fn whisper_decoder_destroy(dec: whisper_decoder) {
+    for i in 0 to dec.self_k_caches.len {
+        if dec.self_k_caches[i] != 0ul { gpu_free(dec.self_k_caches[i]) }
+        if dec.self_v_caches[i] != 0ul { gpu_free(dec.self_v_caches[i]) }
+        if dec.cross_k_caches[i] != 0ul { gpu_free(dec.cross_k_caches[i]) }
+        if dec.cross_v_caches[i] != 0ul { gpu_free(dec.cross_v_caches[i]) }
+    }
+    if dec.x_buf != 0ul { gpu_free(dec.x_buf) }
+    if dec.norm_buf != 0ul { gpu_free(dec.norm_buf) }
+    if dec.q_buf != 0ul { gpu_free(dec.q_buf) }
+    if dec.attn_buf != 0ul { gpu_free(dec.attn_buf) }
+    if dec.ff_buf != 0ul { gpu_free(dec.ff_buf) }
+    if dec.logits_buf != 0ul { gpu_free(dec.logits_buf) }
+    whisper_ops_destroy(dec.wops)
+}
+
+fn whisper_decoder_create(cfg: whisper_decoder_config, weights: safetensors_file) whisper_decoder {
+    if !weights.ok {
+        return wdec_empty(cfg, "safetensors weights file is not valid")
+    }
+    if cfg.vocab_size <= 0 || cfg.max_target_positions <= 0 || cfg.enc_seq_len <= 0 ||
+        cfg.d_model <= 0 || cfg.n_heads <= 0 || cfg.ffn_dim <= 0 || cfg.n_layers <= 0 {
+        return wdec_empty(cfg, "invalid whisper decoder dimensions")
+    }
+    if cfg.d_model % cfg.n_heads != 0 || cfg.d_model / cfg.n_heads > 64 {
+        return wdec_empty(cfg, "d_model must be divisible by n_heads and head_dim must be <= 64")
+    }
+    let wops = whisper_ops_create()
+    if !wops.ok {
+        return wdec_empty(cfg, "failed to compile whisper decoder compute shaders")
+    }
+    let total_slots = cfg.n_layers * WDEC_SLOTS_PER_LAYER
+    let dec = whisper_decoder {
+        cfg, cfg.d_model / cfg.n_heads, wops,
+        0ul, 0, 0, 0ul, 0, 0ul, 0, 0ul, 0, 0,
+        0ul, 0, 0, 0ul, 0, 0,
+        0ul, 0, 0, 0ul, 0, 0ul, 0,
+        [u64](total_slots), [i32](total_slots), [i32](total_slots),
+        [u64](total_slots), [i32](total_slots), [u64](total_slots), [i32](total_slots),
+        [i32](cfg.n_layers), [i32](cfg.n_layers),
+        [u64](cfg.n_layers), [u64](cfg.n_layers), [u64](cfg.n_layers), [u64](cfg.n_layers),
+        0ul, 0ul, 0ul, 0ul, 0ul, 0ul,
+        "", false
+    }
+
+    let d = cfg.d_model as i64
+    let v = cfg.vocab_size as i64
+    let tb = wdec_resolve_2d(weights, "model.decoder.embed_tokens.weight", v, d, dec)
+    if !tb.ok {
+        whisper_decoder_destroy(dec)
+        return dec
+    }
+    dec.tok_addr = tb.addr
+    dec.tok_dtype = tb.dtype
+    dec.tok_bias = tb.bias
+    dec.tok_scale_addr = tb.scale_addr
+    dec.tok_scale_bias = tb.scale_bias
+    dec.tok_zero_addr = tb.zero_addr
+    dec.tok_zero_bias = tb.zero_bias
+
+    let t = wdec_check_2d(weights, "model.decoder.embed_positions.weight", cfg.max_target_positions as i64, d, dec)
+    if !t.ok {
+        whisper_decoder_destroy(dec)
+        return dec
+    }
+    dec.pos_addr = t.gpu_addr
+    dec.pos_dtype = t.dtype
+    dec.pos_bias = t.elem_bias
+
+    t = wdec_check_1d(weights, "model.decoder.layer_norm.weight", d, dec)
+    if !t.ok {
+        whisper_decoder_destroy(dec)
+        return dec
+    }
+    dec.ln_w_addr = t.gpu_addr
+    dec.ln_w_dtype = t.dtype
+    dec.ln_w_bias = t.elem_bias
+
+    t = wdec_check_1d(weights, "model.decoder.layer_norm.bias", d, dec)
+    if !t.ok {
+        whisper_decoder_destroy(dec)
+        return dec
+    }
+    dec.ln_b_addr = t.gpu_addr
+    dec.ln_b_dtype = t.dtype
+    dec.ln_b_bias = t.elem_bias
+
+    if safetensors_has(weights, "proj_out.weight") {
+        let lb = wdec_resolve_2d(weights, "proj_out.weight", v, d, dec)
+        if !lb.ok {
+            whisper_decoder_destroy(dec)
+            return dec
+        }
+        dec.lm_addr = lb.addr
+        dec.lm_dtype = lb.dtype
+        dec.lm_bias = lb.bias
+        dec.lm_scale_addr = lb.scale_addr
+        dec.lm_scale_bias = lb.scale_bias
+        dec.lm_zero_addr = lb.zero_addr
+        dec.lm_zero_bias = lb.zero_bias
+    } else {
+        dec.lm_addr = dec.tok_addr
+        dec.lm_dtype = dec.tok_dtype
+        dec.lm_bias = dec.tok_bias
+        dec.lm_scale_addr = dec.tok_scale_addr
+        dec.lm_scale_bias = dec.tok_scale_bias
+        dec.lm_zero_addr = dec.tok_zero_addr
+        dec.lm_zero_bias = dec.tok_zero_bias
+    }
+
+    let self_kv_bytes = (cfg.max_target_positions * cfg.d_model * 4) as u64
+    let cross_kv_bytes = (cfg.enc_seq_len * cfg.d_model * 4) as u64
+    for layer in 0 to cfg.n_layers {
+        if !wdec_bind_layer(weights, dec, layer) {
+            whisper_decoder_destroy(dec)
+            return dec
+        }
+        dec.self_k_caches[layer] = gpu_malloc(self_kv_bytes, GPU_MEM_DEVICE, "whisper dec self k")
+        dec.self_v_caches[layer] = gpu_malloc(self_kv_bytes, GPU_MEM_DEVICE, "whisper dec self v")
+        dec.cross_k_caches[layer] = gpu_malloc(cross_kv_bytes, GPU_MEM_DEVICE, "whisper dec cross k")
+        dec.cross_v_caches[layer] = gpu_malloc(cross_kv_bytes, GPU_MEM_DEVICE, "whisper dec cross v")
+        if dec.self_k_caches[layer] == 0ul || dec.self_v_caches[layer] == 0ul ||
+            dec.cross_k_caches[layer] == 0ul || dec.cross_v_caches[layer] == 0ul {
+            dec.error = "failed to allocate whisper decoder kv cache buffers"
+            whisper_decoder_destroy(dec)
+            return dec
+        }
+    }
+
+    let d_bytes = (cfg.d_model * 4) as u64
+    dec.x_buf = gpu_malloc(d_bytes, GPU_MEM_DEVICE, "whisper dec x")
+    dec.norm_buf = gpu_malloc(d_bytes, GPU_MEM_DEVICE, "whisper dec norm")
+    dec.q_buf = gpu_malloc(d_bytes, GPU_MEM_DEVICE, "whisper dec q")
+    dec.attn_buf = gpu_malloc(d_bytes, GPU_MEM_DEVICE, "whisper dec attn")
+    dec.ff_buf = gpu_malloc((cfg.ffn_dim * 4) as u64, GPU_MEM_DEVICE, "whisper dec ff")
+    dec.logits_buf = gpu_malloc((cfg.vocab_size * 4) as u64, GPU_MEM_SHARED, "whisper dec logits")
+    if dec.x_buf == 0ul || dec.norm_buf == 0ul || dec.q_buf == 0ul ||
+        dec.attn_buf == 0ul || dec.ff_buf == 0ul || dec.logits_buf == 0ul {
+        dec.error = "failed to allocate whisper decoder activation buffers"
+        whisper_decoder_destroy(dec)
+        return dec
+    }
+    dec.ok = true
+    return dec
+}
+
+// Precompute encoder cross-attention K/V projections once per audio chunk.
+fn whisper_decoder_prepare_cross_kv(dec: whisper_decoder, enc_out_buf: u64) bool {
+    if !dec.ok || enc_out_buf == 0ul {
+        return false
+    }
+    let t = dec.cfg.enc_seq_len
+    let d = dec.cfg.d_model
+    for layer in 0 to dec.cfg.n_layers {
+        let base = layer * WDEC_SLOTS_PER_LAYER
+        wop_dispatch_linear_q(dec.wops, enc_out_buf, dec.layer_addrs[base + WDEC_CROSS_K_W], dec.layer_dtypes[base + WDEC_CROSS_K_W], dec.layer_biases[base + WDEC_CROSS_K_W], dec.layer_scale_addrs[base + WDEC_CROSS_K_W], dec.layer_scale_biases[base + WDEC_CROSS_K_W], dec.layer_zero_addrs[base + WDEC_CROSS_K_W], dec.layer_zero_biases[base + WDEC_CROSS_K_W], dec.layer_has_cross_kbias[layer], dec.layer_addrs[base + WDEC_CROSS_K_B], dec.layer_dtypes[base + WDEC_CROSS_K_B], dec.layer_biases[base + WDEC_CROSS_K_B], 0, enc_out_buf, 0, t, d, d, dec.cross_k_caches[layer])
+        wop_dispatch_linear_q(dec.wops, enc_out_buf, dec.layer_addrs[base + WDEC_CROSS_V_W], dec.layer_dtypes[base + WDEC_CROSS_V_W], dec.layer_biases[base + WDEC_CROSS_V_W], dec.layer_scale_addrs[base + WDEC_CROSS_V_W], dec.layer_scale_biases[base + WDEC_CROSS_V_W], dec.layer_zero_addrs[base + WDEC_CROSS_V_W], dec.layer_zero_biases[base + WDEC_CROSS_V_W], 1, dec.layer_addrs[base + WDEC_CROSS_V_B], dec.layer_dtypes[base + WDEC_CROSS_V_B], dec.layer_biases[base + WDEC_CROSS_V_B], 0, enc_out_buf, 0, t, d, d, dec.cross_v_caches[layer])
+    }
+    return true
+}
+
+fn wdec_run_layer(dec: whisper_decoder, layer: i32, pos: i32) {
+    let base = layer * WDEC_SLOTS_PER_LAYER
+    let d = dec.cfg.d_model
+    let ff = dec.cfg.ffn_dim
+    let eps = dec.cfg.layer_norm_eps
+    let kv_off = pos * d
+
+    // 1. Causal self-attention (KV cache append at pos).
+    wop_dispatch_layer_norm(dec.wops, dec.x_buf, dec.layer_addrs[base + WDEC_SELF_LN_W], dec.layer_dtypes[base + WDEC_SELF_LN_W], dec.layer_biases[base + WDEC_SELF_LN_W], dec.layer_addrs[base + WDEC_SELF_LN_B], dec.layer_dtypes[base + WDEC_SELF_LN_B], dec.layer_biases[base + WDEC_SELF_LN_B], 1, d, eps, dec.norm_buf)
+    wop_dispatch_matvec_q(dec.wops, dec.norm_buf, dec.layer_addrs[base + WDEC_SELF_Q_W], dec.layer_dtypes[base + WDEC_SELF_Q_W], dec.layer_biases[base + WDEC_SELF_Q_W], dec.layer_scale_addrs[base + WDEC_SELF_Q_W], dec.layer_scale_biases[base + WDEC_SELF_Q_W], dec.layer_zero_addrs[base + WDEC_SELF_Q_W], dec.layer_zero_biases[base + WDEC_SELF_Q_W], 1, dec.layer_addrs[base + WDEC_SELF_Q_B], dec.layer_dtypes[base + WDEC_SELF_Q_B], dec.layer_biases[base + WDEC_SELF_Q_B], 0, dec.norm_buf, 0, d, d, dec.q_buf, 0)
+    wop_dispatch_matvec_q(dec.wops, dec.norm_buf, dec.layer_addrs[base + WDEC_SELF_K_W], dec.layer_dtypes[base + WDEC_SELF_K_W], dec.layer_biases[base + WDEC_SELF_K_W], dec.layer_scale_addrs[base + WDEC_SELF_K_W], dec.layer_scale_biases[base + WDEC_SELF_K_W], dec.layer_zero_addrs[base + WDEC_SELF_K_W], dec.layer_zero_biases[base + WDEC_SELF_K_W], dec.layer_has_self_kbias[layer], dec.layer_addrs[base + WDEC_SELF_K_B], dec.layer_dtypes[base + WDEC_SELF_K_B], dec.layer_biases[base + WDEC_SELF_K_B], 0, dec.norm_buf, 0, d, d, dec.self_k_caches[layer], kv_off)
+    wop_dispatch_matvec_q(dec.wops, dec.norm_buf, dec.layer_addrs[base + WDEC_SELF_V_W], dec.layer_dtypes[base + WDEC_SELF_V_W], dec.layer_biases[base + WDEC_SELF_V_W], dec.layer_scale_addrs[base + WDEC_SELF_V_W], dec.layer_scale_biases[base + WDEC_SELF_V_W], dec.layer_zero_addrs[base + WDEC_SELF_V_W], dec.layer_zero_biases[base + WDEC_SELF_V_W], 1, dec.layer_addrs[base + WDEC_SELF_V_B], dec.layer_dtypes[base + WDEC_SELF_V_B], dec.layer_biases[base + WDEC_SELF_V_B], 0, dec.norm_buf, 0, d, d, dec.self_v_caches[layer], kv_off)
+    wop_dispatch_mha_kv(dec.wops, dec.q_buf, dec.self_k_caches[layer], dec.self_v_caches[layer], 1, pos + 1, d, dec.cfg.n_heads, dec.head_dim, dec.attn_buf)
+    wop_dispatch_matvec_q(dec.wops, dec.attn_buf, dec.layer_addrs[base + WDEC_SELF_OUT_W], dec.layer_dtypes[base + WDEC_SELF_OUT_W], dec.layer_biases[base + WDEC_SELF_OUT_W], dec.layer_scale_addrs[base + WDEC_SELF_OUT_W], dec.layer_scale_biases[base + WDEC_SELF_OUT_W], dec.layer_zero_addrs[base + WDEC_SELF_OUT_W], dec.layer_zero_biases[base + WDEC_SELF_OUT_W], 1, dec.layer_addrs[base + WDEC_SELF_OUT_B], dec.layer_dtypes[base + WDEC_SELF_OUT_B], dec.layer_biases[base + WDEC_SELF_OUT_B], 1, dec.x_buf, 0, d, d, dec.x_buf, 0)
+
+    // 2. Encoder cross-attention (reads precomputed cross_k/v caches).
+    wop_dispatch_layer_norm(dec.wops, dec.x_buf, dec.layer_addrs[base + WDEC_CROSS_LN_W], dec.layer_dtypes[base + WDEC_CROSS_LN_W], dec.layer_biases[base + WDEC_CROSS_LN_W], dec.layer_addrs[base + WDEC_CROSS_LN_B], dec.layer_dtypes[base + WDEC_CROSS_LN_B], dec.layer_biases[base + WDEC_CROSS_LN_B], 1, d, eps, dec.norm_buf)
+    wop_dispatch_matvec_q(dec.wops, dec.norm_buf, dec.layer_addrs[base + WDEC_CROSS_Q_W], dec.layer_dtypes[base + WDEC_CROSS_Q_W], dec.layer_biases[base + WDEC_CROSS_Q_W], dec.layer_scale_addrs[base + WDEC_CROSS_Q_W], dec.layer_scale_biases[base + WDEC_CROSS_Q_W], dec.layer_zero_addrs[base + WDEC_CROSS_Q_W], dec.layer_zero_biases[base + WDEC_CROSS_Q_W], 1, dec.layer_addrs[base + WDEC_CROSS_Q_B], dec.layer_dtypes[base + WDEC_CROSS_Q_B], dec.layer_biases[base + WDEC_CROSS_Q_B], 0, dec.norm_buf, 0, d, d, dec.q_buf, 0)
+    wop_dispatch_mha_kv(dec.wops, dec.q_buf, dec.cross_k_caches[layer], dec.cross_v_caches[layer], 1, dec.cfg.enc_seq_len, d, dec.cfg.n_heads, dec.head_dim, dec.attn_buf)
+    wop_dispatch_matvec_q(dec.wops, dec.attn_buf, dec.layer_addrs[base + WDEC_CROSS_OUT_W], dec.layer_dtypes[base + WDEC_CROSS_OUT_W], dec.layer_biases[base + WDEC_CROSS_OUT_W], dec.layer_scale_addrs[base + WDEC_CROSS_OUT_W], dec.layer_scale_biases[base + WDEC_CROSS_OUT_W], dec.layer_zero_addrs[base + WDEC_CROSS_OUT_W], dec.layer_zero_biases[base + WDEC_CROSS_OUT_W], 1, dec.layer_addrs[base + WDEC_CROSS_OUT_B], dec.layer_dtypes[base + WDEC_CROSS_OUT_B], dec.layer_biases[base + WDEC_CROSS_OUT_B], 1, dec.x_buf, 0, d, d, dec.x_buf, 0)
+
+    // 3. Feed-forward network.
+    wop_dispatch_layer_norm(dec.wops, dec.x_buf, dec.layer_addrs[base + WDEC_FFN_LN_W], dec.layer_dtypes[base + WDEC_FFN_LN_W], dec.layer_biases[base + WDEC_FFN_LN_W], dec.layer_addrs[base + WDEC_FFN_LN_B], dec.layer_dtypes[base + WDEC_FFN_LN_B], dec.layer_biases[base + WDEC_FFN_LN_B], 1, d, eps, dec.norm_buf)
+    wop_dispatch_matvec_q(dec.wops, dec.norm_buf, dec.layer_addrs[base + WDEC_FC1_W], dec.layer_dtypes[base + WDEC_FC1_W], dec.layer_biases[base + WDEC_FC1_W], dec.layer_scale_addrs[base + WDEC_FC1_W], dec.layer_scale_biases[base + WDEC_FC1_W], dec.layer_zero_addrs[base + WDEC_FC1_W], dec.layer_zero_biases[base + WDEC_FC1_W], 1, dec.layer_addrs[base + WDEC_FC1_B], dec.layer_dtypes[base + WDEC_FC1_B], dec.layer_biases[base + WDEC_FC1_B], 0, dec.norm_buf, 1, ff, d, dec.ff_buf, 0)
+    wop_dispatch_matvec_q(dec.wops, dec.ff_buf, dec.layer_addrs[base + WDEC_FC2_W], dec.layer_dtypes[base + WDEC_FC2_W], dec.layer_biases[base + WDEC_FC2_W], dec.layer_scale_addrs[base + WDEC_FC2_W], dec.layer_scale_biases[base + WDEC_FC2_W], dec.layer_zero_addrs[base + WDEC_FC2_W], dec.layer_zero_biases[base + WDEC_FC2_W], 1, dec.layer_addrs[base + WDEC_FC2_B], dec.layer_dtypes[base + WDEC_FC2_B], dec.layer_biases[base + WDEC_FC2_B], 1, dec.x_buf, 0, d, ff, dec.x_buf, 0)
+}
+
+// Encodes one autoregressive token step leaving logits in `dec.logits_buf`.
+fn whisper_decoder_step_run(dec: whisper_decoder, token_id: i32, pos: i32) bool {
+    if !dec.ok || token_id < 0 || token_id >= dec.cfg.vocab_size || pos < 0 || pos >= dec.cfg.max_target_positions {
+        return false
+    }
+    let d = dec.cfg.d_model
+    wop_dispatch_embed_add_q(dec.wops, dec.tok_addr, dec.tok_dtype, dec.tok_bias, dec.tok_scale_addr, dec.tok_scale_bias, dec.tok_zero_addr, dec.tok_zero_bias, dec.pos_addr, dec.pos_dtype, dec.pos_bias, d, token_id, pos, dec.x_buf)
+    for layer in 0 to dec.cfg.n_layers {
+        wdec_run_layer(dec, layer, pos)
+    }
+    wop_dispatch_layer_norm(dec.wops, dec.x_buf, dec.ln_w_addr, dec.ln_w_dtype, dec.ln_w_bias, dec.ln_b_addr, dec.ln_b_dtype, dec.ln_b_bias, 1, d, dec.cfg.layer_norm_eps, dec.norm_buf)
+    wop_dispatch_matvec_q(dec.wops, dec.norm_buf, dec.lm_addr, dec.lm_dtype, dec.lm_bias, dec.lm_scale_addr, dec.lm_scale_bias, dec.lm_zero_addr, dec.lm_zero_bias, 0, dec.lm_addr, dec.lm_dtype, dec.lm_bias, 0, dec.norm_buf, 0, dec.cfg.vocab_size, d, dec.logits_buf, 0)
+    return true
+}
+
+fn whisper_decoder_step(dec: whisper_decoder, token_id: i32, pos: i32, logits_out: [f32]) bool {
+    if !dec.ok || logits_out.len < dec.cfg.vocab_size {
+        return false
+    }
+    if !whisper_decoder_step_run(dec, token_id, pos) {
+        return false
+    }
+    gpu_wait_idle()
+    return gpu_read(dec.logits_buf, logits_out, (dec.cfg.vocab_size * 4) as u64)
+}

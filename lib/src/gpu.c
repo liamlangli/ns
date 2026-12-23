@@ -207,6 +207,7 @@ typedef struct gpu_v2_slot {
     u32 flags;
     ns_bool used;
     ns_bool backend;  // backing lives in the backend, not in `shadow`
+    ns_bool readonly; // mapped read-only (gpu_map_file); rejects gpu_write
     u64 base_va;      // nonzero when the backend exposed a real device address
     u8 *shadow;       // host backing for slots created without a backend
     ns_bool wrote_this_frame; // GPU_MEM_FRAMES: CPU wrote the current section
@@ -404,6 +405,95 @@ gpu_addr gpu_malloc(u64 size, u32 flags, const char *name) {
     return gpu_v2_encode(slot, 0);
 }
 
+static u32 gpu_v2_alloc_slot(void) {
+    u32 slot = _v2.slot_count;
+    for (u32 i = 0; i < _v2.slot_count; i++) {
+        if (!_v2.slots[i].used) { slot = i; break; }
+    }
+    if (slot == _v2.slot_count) {
+        if (((u64)_v2.slot_count + 1) << GPU_V2_OFFSET_BITS == 0) return UINT32_MAX;
+        gpu_v2_slot *grown = (gpu_v2_slot *)realloc(_v2.slots, sizeof(gpu_v2_slot) * (_v2.slot_count + 1));
+        if (!grown) return UINT32_MAX;
+        _v2.slots = grown;
+        _v2.slot_count++;
+    }
+    memset(&_v2.slots[slot], 0, sizeof(gpu_v2_slot));
+    return slot;
+}
+
+gpu_addr gpu_map_file(const char *path, const char *name) {
+    if (!path || !path[0] || !name || !name[0]) return 0;
+
+    if (_v2.ops && _v2.ops->mem_map_file) {
+        u32 slot = gpu_v2_alloc_slot();
+        if (slot == UINT32_MAX) return 0;
+        u64 size = 0;
+        u64 base_va = 0;
+        if (!_v2.ops->mem_map_file(slot, path, name, &size, &base_va)) return 0;
+        if (size == 0 || size > GPU_V2_OFFSET_MASK) {
+            if (_v2.ops->mem_destroy) _v2.ops->mem_destroy(slot);
+            return 0;
+        }
+        gpu_v2_slot *s = &_v2.slots[slot];
+        s->size = size;
+        s->flags = GPU_MEM_SHARED;
+        s->backend = true;
+        s->readonly = true;
+        s->base_va = base_va;
+        s->used = true;
+        return gpu_v2_encode(slot, 0);
+    }
+
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return 0;
+    }
+    long end = ftell(f);
+    if (end <= 0 || (u64)end > GPU_V2_OFFSET_MASK || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return 0;
+    }
+    u64 size = (u64)end;
+    gpu_addr addr = gpu_malloc(size, GPU_MEM_SHARED, name);
+    if (!addr) {
+        fclose(f);
+        return 0;
+    }
+    u32 slot = 0;
+    u64 off = 0;
+    if (!gpu_v2_decode(addr, &slot, &off)) {
+        gpu_free(addr);
+        fclose(f);
+        return 0;
+    }
+    const size_t chunk_cap = 1024 * 1024;
+    u8 *chunk = (u8 *)malloc(chunk_cap);
+    if (!chunk) {
+        gpu_free(addr);
+        fclose(f);
+        return 0;
+    }
+    u64 written = 0;
+    while (written < size) {
+        size_t want = (size - written) < chunk_cap ? (size_t)(size - written) : chunk_cap;
+        size_t got = fread(chunk, 1, want, f);
+        if (got == 0) {
+            free(chunk);
+            gpu_free(addr);
+            fclose(f);
+            return 0;
+        }
+        gpu_write(addr + written, chunk, (u64)got);
+        written += (u64)got;
+    }
+    free(chunk);
+    fclose(f);
+    _v2.slots[slot].readonly = true;
+    return addr;
+}
+
 void gpu_free(gpu_addr addr) {
     u32 slot;
     u64 offset;
@@ -532,6 +622,10 @@ void gpu_write(gpu_addr dst, const void *src, u64 size) {
     u64 offset;
     if (!gpu_v2_decode(dst, &slot, &offset)) return;
     gpu_v2_slot *s = &_v2.slots[slot];
+    if (s->readonly) {
+        ns_warn("gpu", "gpu_write: target allocation is read-only.\n");
+        return;
+    }
     if (size > s->size - offset) {
         ns_warn("gpu", "gpu_write: range exceeds allocation.\n");
         return;

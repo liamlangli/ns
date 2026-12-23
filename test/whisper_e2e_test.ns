@@ -1,0 +1,145 @@
+use std
+use os
+use audio
+use gpu
+use safetensors
+use whisper_encoder
+use whisper_decoder
+use whisper_tokenizer
+use whisper
+
+lit E2E_DIR = "bin/whisper_e2e_ref"
+lit MINI_MELS = 128
+lit MINI_FRAMES = 64
+lit MINI_SEQ = 32
+lit MINI_D = 128
+lit MINI_HEADS = 2
+lit MINI_FFN = 512
+lit MINI_ENC_LAYERS = 2
+lit MINI_DEC_LAYERS = 2
+lit MINI_VOCAB = 64
+lit MINI_MAX_POS = 24
+
+fn load_f32_file(path: str, count: i32) [f32] {
+    let byte_count = count * 4
+    let raw = [u8](byte_count)
+    assert os_read_file_bytes(path, raw, byte_count) == (byte_count as i64)
+    let values = [f32](count)
+    for i in 0 to count {
+        let off = i * 4
+        let bits = (raw[off] as u32) |
+            ((raw[off + 1] as u32) << 8u) |
+            ((raw[off + 2] as u32) << 16u) |
+            ((raw[off + 3] as u32) << 24u)
+        values[i] = f32_from_bits(bits)
+    }
+    return values
+}
+
+fn load_i32_file(path: str) [i32] {
+    let size = os_file_size(path)
+    assert size >= 0
+    let count = (size / 4) as i32
+    let raw = [u8](count * 4)
+    if count > 0 {
+        assert os_read_file_bytes(path, raw, count * 4) == (count * 4) as i64
+    }
+    let values = [i32](count)
+    for i in 0 to count {
+        let off = i * 4
+        let bits = (raw[off] as u32) |
+            ((raw[off + 1] as u32) << 8u) |
+            ((raw[off + 2] as u32) << 16u) |
+            ((raw[off + 3] as u32) << 24u)
+        values[i] = bits as i32
+    }
+    return values
+}
+
+fn test_tokenizer(path: str) {
+    let tok = whisper_tokenizer_load(path)
+    if !tok.ok {
+        print(`tokenizer load failed ({path}): {tok.error}\n`)
+        assert false
+    }
+    assert tok.vocab_size == MINI_VOCAB
+    assert tok.eot_id == 50
+    assert tok.sot_id == 51
+    assert whisper_tokenizer_id(tok, "<|zh|>") == 52
+    assert tok.transcribe_id == 53
+    assert tok.no_timestamps_id == 54
+    assert tok.timestamp_begin_id == 55
+
+    // Includes leading/trailing special tokens and split 3-byte UTF-8 Chinese "你好".
+    let seq = [i32](14)
+    seq[0] = 51
+    seq[1] = 52
+    seq[2] = 1
+    seq[3] = 2
+    seq[4] = 3
+    seq[5] = 4
+    seq[6] = 5
+    seq[7] = 6
+    seq[8] = 7
+    seq[9] = 8
+    seq[10] = 9
+    seq[11] = 10
+    seq[12] = 11
+    seq[13] = 50
+    let text = whisper_tokenizer_decode(tok, seq, 14, true)
+    let expected = unescape("Hello, world!\n你好，Whisper！")
+    if text != expected {
+        print(`tokenizer mismatch ({path}): got=[{text}] expected=[{expected}]\n`)
+        assert false
+    }
+    print(`tokenizer ok ({path}): [{text}]\n`)
+}
+
+fn main() i32 {
+    test_tokenizer(E2E_DIR + "/tokenizer.json")
+    test_tokenizer(E2E_DIR + "/vocab.json")
+
+    assert gpu_request_default_device()
+    let cfg = whisper_config {
+        audio_mel_config { 16000, 400, 160, MINI_MELS, MINI_FRAMES * 160, 0.0, 8000.0 },
+        whisper_encoder_config { MINI_MELS, MINI_FRAMES, MINI_D, MINI_HEADS, MINI_FFN, MINI_ENC_LAYERS, 0.00001 },
+        whisper_decoder_config { MINI_VOCAB, MINI_MAX_POS, MINI_SEQ, MINI_D, MINI_HEADS, MINI_FFN, MINI_DEC_LAYERS, 0.00001 }
+    }
+    let model = whisper_load(cfg, E2E_DIR + "/mini_whisper.safetensors", E2E_DIR + "/tokenizer.json")
+    if !model.ok {
+        print(`whisper_load failed: {model.error}\n`)
+        gpu_destroy_device()
+        return 1
+    }
+
+    let pcm = load_f32_file(E2E_DIR + "/pcm.bin", MINI_FRAMES * 160)
+    let golden_ids = load_i32_file(E2E_DIR + "/golden_tokens.bin")
+    let opts = whisper_decode_options_default()
+    opts.lang_token = whisper_tokenizer_id(model.tok, "<|zh|>")
+    opts.task_token = model.tok.transcribe_id
+    opts.no_timestamps = true
+    opts.max_tokens = 8
+
+    let res = whisper_transcribe(model, pcm, pcm.len, opts)
+    if !res.ok {
+        print(`whisper_transcribe failed: {res.error}\n`)
+        whisper_close(model)
+        gpu_destroy_device()
+        return 1
+    }
+    assert res.token_count == golden_ids.len
+    for i in 0 to res.token_count {
+        if res.tokens[i] != golden_ids[i] {
+            print(`token mismatch at {i}: got={res.tokens[i]} ref={golden_ids[i]}\n`)
+            assert false
+        }
+    }
+    let golden_text = whisper_tokenizer_decode(model.tok, golden_ids, golden_ids.len, true)
+    assert res.text == golden_text
+    print(`e2e ok: tokens={res.token_count} mel={res.mel_ms}ms enc={res.enc_ms}ms dec={res.dec_ms}ms\n`)
+
+    whisper_close(model)
+    gpu_destroy_device()
+    print("whisper_e2e ok\n")
+    return 0
+}

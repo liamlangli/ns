@@ -11,9 +11,12 @@
 #endif
 #include <assert.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #import <dispatch/semaphore.h>
 #import <QuartzCore/CoreAnimation.h> // needed for CAMetalDrawable
@@ -1110,6 +1113,40 @@ static ns_bool mtl_v2_mem_create(u32 slot, u64 size, u32 flags, const char *name
     buffer.label = [NSString stringWithUTF8String:name];
     _state.v2_memory[slot] = buffer;
     _state.v2_memory_size[slot] = size;
+    if (base_va) *base_va = 0;
+    return true;
+}
+
+static ns_bool mtl_v2_mem_map_file(u32 slot, const char *path, const char *name, u64 *out_size, u64 *base_va) {
+    if (slot >= GPU_RESOURCE_POOL_SIZE || !_state.device.device || !path || !path[0] || !name || !name[0]) return false;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return false;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || (u64)st.st_size > (u64)NSUIntegerMax) {
+        close(fd);
+        return false;
+    }
+    u64 file_size = (u64)st.st_size;
+    long page_raw = sysconf(_SC_PAGESIZE);
+    size_t page = page_raw > 0 ? (size_t)page_raw : 4096u;
+    size_t mapped_len = ((size_t)file_size + page - 1u) & ~(page - 1u);
+    void *ptr = mmap(NULL, mapped_len, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (ptr == MAP_FAILED) return false;
+    id<MTLBuffer> buffer = [_state.device.device newBufferWithBytesNoCopy:ptr
+                                                                   length:(NSUInteger)mapped_len
+                                                                  options:MTLResourceStorageModeShared
+                                                              deallocator:^(void *pointer, NSUInteger length) {
+        munmap(pointer, (size_t)length);
+    }];
+    if (!buffer) {
+        munmap(ptr, mapped_len);
+        return false;
+    }
+    buffer.label = [NSString stringWithUTF8String:name];
+    _state.v2_memory[slot] = buffer;
+    _state.v2_memory_size[slot] = file_size;
+    if (out_size) *out_size = file_size;
     if (base_va) *base_va = 0;
     return true;
 }
@@ -2610,6 +2647,7 @@ static const gpu_v2_ops _mtl_v2_ops = {
     .fx_encode = mtl_v2_fx_encode,
     .fx_destroy = mtl_v2_fx_destroy,
     .mem_create = mtl_v2_mem_create,
+    .mem_map_file = mtl_v2_mem_map_file,
     .mem_destroy = mtl_v2_mem_destroy,
     .mem_write = mtl_v2_mem_write,
     .mem_read = mtl_v2_mem_read,

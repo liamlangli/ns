@@ -250,6 +250,59 @@ static ns_bool audio_session_set_active(BOOL active) {
     }
     return true;
 }
+static ns_bool audio_session_activate_record_apply(char *message, size_t capacity) {
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    __block NSError *local = nil;
+    __block BOOL ok = [session setCategory:AVAudioSessionCategoryPlayAndRecord
+                                      mode:AVAudioSessionModeMeasurement
+                                   options:AVAudioSessionCategoryOptionDefaultToSpeaker
+                                     error:&local];
+    if (ok) {
+        if (@available(iOS 27.0, visionOS 27.0, *)) {
+            dispatch_semaphore_t activated = dispatch_semaphore_create(0);
+            void (^handler)(BOOL, NSError *) = ^(BOOL success, NSError *_Nullable err) {
+                ok = success;
+                local = err;
+                dispatch_semaphore_signal(activated);
+            };
+            [session activateWithOptions:AVAudioSessionActivationOptionNone completionHandler:handler];
+            dispatch_semaphore_wait(activated, DISPATCH_TIME_FOREVER);
+        } else {
+            ok = [session setActive:YES error:&local];
+        }
+    }
+    atomic_store(&audio_session_live, ok);
+    if (!ok) {
+        const char *utf8 = [[local localizedDescription] UTF8String];
+        snprintf(message, capacity, "%s", utf8 ? utf8 : "unknown audio error");
+    }
+    return ok;
+}
+
+static ns_bool audio_session_activate_record(void) {
+    __block ns_bool ok = false;
+    char message_storage[512];
+    message_storage[0] = '\0';
+    char *message = message_storage;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+
+    audio_session_watch();
+    dispatch_async(audio_session_queue(), ^{
+        @autoreleasepool {
+            ok = audio_session_activate_record_apply(message, 512);
+        }
+        dispatch_semaphore_signal(done);
+    });
+    audio_session_wait(done);
+
+    if (!ok) {
+        @synchronized(audio_lock()) {
+            audio_set_error([NSString stringWithUTF8String:message[0] ? message : "unknown audio error"]);
+        }
+        return false;
+    }
+    return true;
+}
 #endif
 
 // Called with audio_lock held. -play goes through the same session activation
@@ -304,9 +357,50 @@ ns_bool audio_init(void) {
     }
 }
 
+static AVAudioEngine *audio_rec_engine;
+static AVAudioConverter *audio_rec_converter;
+static AVAudioFormat *audio_rec_target_format;
+static f32 *audio_rec_buffer;
+static i32 audio_rec_sample_rate;
+static i32 audio_rec_capacity;
+static i32 audio_rec_count;
+static f64 audio_rec_rms;
+static ns_bool audio_rec_active;
+
+static void audio_rec_stop_locked(void) {
+    if (audio_rec_engine) {
+        @try {
+            [[audio_rec_engine inputNode] removeTapOnBus:0];
+        } @catch (NSException *exception) {
+            (void)exception;
+        }
+        [audio_rec_engine stop];
+        AUDIO_RELEASE(audio_rec_engine);
+        audio_rec_engine = nil;
+    }
+    if (audio_rec_converter) {
+        AUDIO_RELEASE(audio_rec_converter);
+        audio_rec_converter = nil;
+    }
+    if (audio_rec_target_format) {
+        AUDIO_RELEASE(audio_rec_target_format);
+        audio_rec_target_format = nil;
+    }
+    audio_rec_active = false;
+    audio_rec_rms = 0.0;
+}
+
 void audio_shutdown(void) {
     @autoreleasepool {
         @synchronized(audio_lock()) {
+            audio_rec_stop_locked();
+            if (audio_rec_buffer) {
+                free(audio_rec_buffer);
+                audio_rec_buffer = NULL;
+            }
+            audio_rec_capacity = 0;
+            audio_rec_count = 0;
+            audio_rec_sample_rate = 0;
             for (i32 i = 0; i < AUDIO_MAX_VOICES; ++i) {
                 if (audio_voices[i].player) audio_release_voice(i);
             }
@@ -676,5 +770,255 @@ void audio_speak(const char *text, const char *lang, f64 rate) {
         f64 clamped = rate <= 0.0 ? 0.43 : (rate < 0.1 ? 0.1 : (rate > 1.0 ? 1.0 : rate));
         utterance.rate = (float)clamped;
         [voice speakUtterance:utterance];
+    }
+}
+
+static void audio_rec_put_u16(unsigned char *p, u32 v) {
+    p[0] = (unsigned char)(v & 0xffu);
+    p[1] = (unsigned char)((v >> 8) & 0xffu);
+}
+
+static void audio_rec_put_u32(unsigned char *p, u32 v) {
+    p[0] = (unsigned char)(v & 0xffu);
+    p[1] = (unsigned char)((v >> 8) & 0xffu);
+    p[2] = (unsigned char)((v >> 16) & 0xffu);
+    p[3] = (unsigned char)((v >> 24) & 0xffu);
+}
+
+static void audio_rec_append_samples(const f32 *samples, i32 frames) {
+    if (!samples || frames <= 0) return;
+    @synchronized(audio_lock()) {
+        if (!audio_rec_active || !audio_rec_buffer || audio_rec_capacity <= 0) return;
+        i32 avail = audio_rec_capacity - audio_rec_count;
+        i32 take = frames < avail ? frames : avail;
+        if (take > 0) {
+            memcpy(audio_rec_buffer + audio_rec_count, samples, (size_t)take * sizeof(f32));
+            audio_rec_count += take;
+        }
+        f64 sum_sq = 0.0;
+        for (i32 i = 0; i < frames; ++i) {
+            f64 v = (f64)samples[i];
+            sum_sq += v * v;
+        }
+        f64 rms = sqrt(sum_sq / (f64)frames);
+        if (rms > 1.0) rms = 1.0;
+        audio_rec_rms = audio_rec_rms * 0.45 + rms * 0.55;
+    }
+}
+
+ns_bool audio_rec_start(i32 sample_rate, i32 max_seconds) {
+    @autoreleasepool {
+        if (sample_rate <= 0) sample_rate = 16000;
+        if (max_seconds <= 0) max_seconds = 30;
+        if (max_seconds > 300) max_seconds = 300;
+        i64 cap64 = (i64)sample_rate * (i64)max_seconds;
+        if (cap64 <= 0 || cap64 > 16000000) {
+            audio_set_error(@"invalid recording buffer size");
+            return false;
+        }
+        @synchronized(audio_lock()) {
+            audio_clear_error();
+            audio_rec_stop_locked();
+            i32 cap = (i32)cap64;
+            if (cap != audio_rec_capacity || !audio_rec_buffer) {
+                f32 *nb = (f32 *)realloc(audio_rec_buffer, (size_t)cap * sizeof(f32));
+                if (!nb) {
+                    audio_set_error(@"failed to allocate recording buffer");
+                    return false;
+                }
+                audio_rec_buffer = nb;
+                audio_rec_capacity = cap;
+            }
+            audio_rec_sample_rate = sample_rate;
+            audio_rec_count = 0;
+            audio_rec_rms = 0.0;
+        }
+#if AUDIO_SESSION
+        if (!audio_session_activate_record()) {
+            return false;
+        }
+#endif
+        @synchronized(audio_lock()) {
+            AVAudioEngine *engine = [[AVAudioEngine alloc] init];
+            AVAudioInputNode *input = [engine inputNode];
+            AVAudioFormat *in_fmt = [input outputFormatForBus:0];
+            if (!in_fmt || [in_fmt sampleRate] <= 0.0 || [in_fmt channelCount] == 0) {
+                AUDIO_RELEASE(engine);
+                audio_set_error(@"no audio input device available");
+                return false;
+            }
+            AVAudioFormat *out_fmt = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
+                                                                      sampleRate:(double)sample_rate
+                                                                        channels:1
+                                                                     interleaved:NO];
+            AVAudioConverter *conv = [[AVAudioConverter alloc] initFromFormat:in_fmt toFormat:out_fmt];
+            if (!conv) {
+                AUDIO_RELEASE(out_fmt);
+                AUDIO_RELEASE(engine);
+                audio_set_error(@"failed to create audio input converter");
+                return false;
+            }
+            audio_rec_engine = engine;
+            audio_rec_target_format = out_fmt;
+            audio_rec_converter = conv;
+            audio_rec_active = true;
+
+            double ratio = (double)sample_rate / [in_fmt sampleRate];
+            AVAudioNodeTapBlock tap_block = ^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
+                (void)when;
+                if (!buffer || buffer.frameLength == 0) return;
+                AVAudioFrameCount out_cap = (AVAudioFrameCount)((double)buffer.frameLength * ratio + 32.0);
+                if (out_cap < 64) out_cap = 64;
+                AVAudioPCMBuffer *converted = [[AVAudioPCMBuffer alloc] initWithPCMFormat:out_fmt frameCapacity:out_cap];
+                if (!converted) return;
+                __block BOOL fed = NO;
+                NSError *conv_err = nil;
+                AVAudioConverterOutputStatus status = [conv convertToBuffer:converted
+                                                                      error:&conv_err
+                                                         withInputFromBlock:^AVAudioBuffer *(AVAudioPacketCount in_packets, AVAudioConverterInputStatus *out_status) {
+                    (void)in_packets;
+                    if (fed) {
+                        *out_status = AVAudioConverterInputStatus_NoDataNow;
+                        return nil;
+                    }
+                    fed = YES;
+                    *out_status = AVAudioConverterInputStatus_HaveData;
+                    return buffer;
+                }];
+                if ((status == AVAudioConverterOutputStatus_HaveData ||
+                     status == AVAudioConverterOutputStatus_InputRanDry) &&
+                    converted.frameLength > 0 && converted.floatChannelData && converted.floatChannelData[0]) {
+                    audio_rec_append_samples(converted.floatChannelData[0], (i32)converted.frameLength);
+                }
+                AUDIO_RELEASE(converted);
+            };
+            if (@available(macOS 27.0, iOS 27.0, visionOS 27.0, *)) {
+                NSError *tap_err = nil;
+                if (![input installTapOnBus:0 bufferSize:1024 format:in_fmt error:&tap_err block:tap_block]) {
+                    audio_rec_stop_locked();
+                    audio_set_error(tap_err ? tap_err.localizedDescription : @"failed to install audio input tap");
+                    return false;
+                }
+            } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                [input installTapOnBus:0 bufferSize:1024 format:in_fmt block:tap_block];
+#pragma clang diagnostic pop
+            }
+
+            NSError *start_err = nil;
+            [engine prepare];
+            if (![engine startAndReturnError:&start_err]) {
+                audio_rec_stop_locked();
+                audio_set_error(start_err ? start_err.localizedDescription : @"failed to start audio recording engine");
+                return false;
+            }
+            return true;
+        }
+    }
+}
+
+i32 audio_rec_stop(void) {
+    @autoreleasepool {
+        i32 captured = 0;
+        @synchronized(audio_lock()) {
+            audio_rec_stop_locked();
+            captured = audio_rec_count;
+            audio_clear_error();
+        }
+        return captured;
+    }
+}
+
+ns_bool audio_rec_is_recording(void) {
+    @synchronized(audio_lock()) {
+        return audio_rec_active;
+    }
+}
+
+f64 audio_rec_level(void) {
+    @synchronized(audio_lock()) {
+        return audio_rec_active ? audio_rec_rms : 0.0;
+    }
+}
+
+f64 audio_rec_duration(void) {
+    @synchronized(audio_lock()) {
+        if (audio_rec_sample_rate <= 0) return 0.0;
+        return (f64)audio_rec_count / (f64)audio_rec_sample_rate;
+    }
+}
+
+i32 audio_rec_read(f32 *out, i32 max_samples) {
+    if (!out || max_samples <= 0) return 0;
+    @synchronized(audio_lock()) {
+        if (!audio_rec_buffer || audio_rec_count <= 0) return 0;
+        i32 take = audio_rec_count < max_samples ? audio_rec_count : max_samples;
+        memcpy(out, audio_rec_buffer, (size_t)take * sizeof(f32));
+        return take;
+    }
+}
+
+ns_bool audio_rec_save_wav(const char *path) {
+    @autoreleasepool {
+        if (!path || !path[0]) return false;
+        f32 *copy = NULL;
+        i32 count = 0;
+        i32 sr = 16000;
+        @synchronized(audio_lock()) {
+            audio_clear_error();
+            if (!audio_rec_buffer || audio_rec_count <= 0) {
+                audio_set_error(@"no recorded audio to save");
+                return false;
+            }
+            count = audio_rec_count;
+            sr = audio_rec_sample_rate > 0 ? audio_rec_sample_rate : 16000;
+            copy = (f32 *)malloc((size_t)count * sizeof(f32));
+            if (!copy) {
+                audio_set_error(@"out of memory saving wav");
+                return false;
+            }
+            memcpy(copy, audio_rec_buffer, (size_t)count * sizeof(f32));
+        }
+        u32 data_bytes = (u32)count * 2u;
+        u32 total_bytes = 44u + data_bytes;
+        unsigned char *wav = (unsigned char *)malloc(total_bytes);
+        if (!wav) {
+            free(copy);
+            return false;
+        }
+        memcpy(wav, "RIFF", 4);
+        audio_rec_put_u32(wav + 4, 36u + data_bytes);
+        memcpy(wav + 8, "WAVE", 4);
+        memcpy(wav + 12, "fmt ", 4);
+        audio_rec_put_u32(wav + 16, 16u);
+        audio_rec_put_u16(wav + 20, 1u);
+        audio_rec_put_u16(wav + 22, 1u);
+        audio_rec_put_u32(wav + 24, (u32)sr);
+        audio_rec_put_u32(wav + 28, (u32)sr * 2u);
+        audio_rec_put_u16(wav + 32, 2u);
+        audio_rec_put_u16(wav + 34, 16u);
+        memcpy(wav + 36, "data", 4);
+        audio_rec_put_u32(wav + 40, data_bytes);
+        unsigned char *dst = wav + 44;
+        for (i32 i = 0; i < count; ++i) {
+            f32 s = copy[i];
+            if (s > 1.0f) s = 1.0f;
+            if (s < -1.0f) s = -1.0f;
+            i32 v = (i32)(s * 32767.0f);
+            audio_rec_put_u16(dst + (size_t)i * 2u, (u32)(v & 0xffff));
+        }
+        free(copy);
+        NSString *ns_path = [[NSString stringWithUTF8String:path] stringByExpandingTildeInPath];
+        NSData *data = [NSData dataWithBytesNoCopy:wav length:total_bytes freeWhenDone:YES];
+        NSError *err = nil;
+        BOOL ok = [data writeToFile:ns_path options:NSDataWritingAtomic error:&err];
+        if (!ok) {
+            @synchronized(audio_lock()) {
+                audio_set_error(err ? err.localizedDescription : @"failed to write wav file");
+            }
+            return false;
+        }
+        return true;
     }
 }
