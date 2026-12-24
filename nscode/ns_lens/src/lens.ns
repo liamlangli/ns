@@ -37,6 +37,7 @@ lit LENS_SPIN_SNAP = 0.08726646259971647
 // then does a map near level or upright settle.
 lit LENS_PAD_HOLD = 0.3
 lit LENS_PI = 3.141592653589793
+lit LENS_DEG_TO_RAD = 0.017453292519943295
 lit LENS_EDIT_ZOOM = 0.5
 lit LENS_GLYPH_ZOOM: f64 = 0.18
 // On a tilted plane the far edge compresses many lines into a few screen
@@ -182,6 +183,8 @@ let g_lens_target_y: f64 = 0.0
 // orthographic and a released drag settles back to 0; past it the map is a
 // plane in perspective.
 let g_lens_tilt: f64 = 0.0
+let g_lens_orbiting = false
+let g_lens_screen_drag_x: f64 = 0.0
 let g_lens_screen_drag_y: f64 = 0.0
 // Map spin in radians, counterclockwise on screen: the flat map turns about
 // the plane's pivot before it tilts, so the tilt always recedes up the screen.
@@ -1403,9 +1406,7 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
         over_map = g_lens_mode_block == false && lens_menu_blocks() == false && over_panel == false && hit(v, 0.0, bar_bottom, map_w, h - STATUS_BAR_H - bar_bottom)
     }
     let now = os_time()
-    if over_map && v.mouse_middle_down {
-        lens_tilt_by(screen_y - g_lens_screen_drag_y)
-    }
+    lens_middle_step(over_map, v.mouse_middle_pressed, v.mouse_middle_down, v.mouse_middle_released, screen_x, screen_y)
     // A trackpad has no touches of its own: its three-finger drag arrives as
     // the orbit gesture, travel in points with down positive, and tilts the
     // map like three fingers on a screen. A touch screen's one-finger drag
@@ -1416,10 +1417,9 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
         g_lens_pad_tilt_time = now
     }
     let pad_tilt = lens_pad_held(g_lens_pad_tilt_time, now)
-    if v.mouse_middle_down == false && g_lens_touch_tilt == false && pad_tilt == false && abs(g_lens_tilt) < LENS_ORTHO_SNAP {
+    if g_lens_orbiting == false && g_lens_touch_tilt == false && pad_tilt == false && abs(g_lens_tilt) < LENS_ORTHO_SNAP {
         g_lens_tilt = 0.0
     }
-    g_lens_screen_drag_y = screen_y
     lens_plane_setup(w, top, body_h)
     lens_unproject(screen_x, screen_y)
     g_mouse_x = g_lens_plane_x
@@ -1432,7 +1432,7 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     if turn != 0.0 && g_lens_touch_held == false {
         g_lens_pad_spin_time = now
     }
-    lens_spin_settle(g_lens_touch_held || lens_pad_held(g_lens_pad_spin_time, now) || g_render_drag == RENDER_ROW_SPIN)
+    lens_spin_settle(g_lens_orbiting || g_lens_touch_held || lens_pad_held(g_lens_pad_spin_time, now) || g_render_drag == RENDER_ROW_SPIN)
     if over_map {
         if shift_down(v) == false && v.scroll_y != 0.0 {
             lens_zoom_at(g_mouse_x, g_mouse_y, w, top, body_h, v.scroll_y)
@@ -1775,6 +1775,45 @@ fn lens_tilt_by(dy: f64) {
     g_lens_tilt = clamp(g_lens_tilt + dy * 0.25, -LENS_MAX_TILT, LENS_MAX_TILT)
 }
 
+// Wrap a spin angle into [-LENS_PI, LENS_PI].
+fn lens_spin_wrap(spin: f64) f64 {
+    let wrapped = spin
+    loop wrapped > LENS_PI {
+        wrapped = wrapped - 2.0 * LENS_PI
+    }
+    loop wrapped < -LENS_PI {
+        wrapped = wrapped + 2.0 * LENS_PI
+    }
+    return wrapped
+}
+
+// Rotate the map about its pivot by a horizontal drag of `dx` screen points:
+// dragging right turns counterclockwise so the near foreground follows the
+// pointer.
+fn lens_spin_by(dx: f64) {
+    if dx == 0.0 {
+        return
+    }
+    g_lens_spin = lens_spin_wrap(g_lens_spin + dx * 0.25 * LENS_DEG_TO_RAD)
+}
+
+// Capture only middle-button drags starting on the map; vertical motion tilts
+// and horizontal motion rotates about the plane pivot.
+fn lens_middle_step(over_map: bool, pressed: bool, down: bool, released: bool, screen_x: f64, screen_y: f64) {
+    if pressed {
+        g_lens_orbiting = over_map
+    }
+    if g_lens_orbiting && down && !pressed {
+        lens_tilt_by(screen_y - g_lens_screen_drag_y)
+        lens_spin_by(screen_x - g_lens_screen_drag_x)
+    }
+    if released || !down {
+        g_lens_orbiting = false
+    }
+    g_lens_screen_drag_x = screen_x
+    g_lens_screen_drag_y = screen_y
+}
+
 // Turn the map by `turn` radians counterclockwise about the flat point
 // (mx, my), which keeps its place on screen. Every flat point moves by the
 // same offset, so the pointer and the drag anchor follow it and a pan or
@@ -1783,10 +1822,7 @@ fn lens_spin_at(mx: f64, my: f64, turn: f64) {
     if turn == 0.0 {
         return
     }
-    let spin = g_lens_spin + turn
-    if spin > LENS_PI { spin = spin - 2.0 * LENS_PI }
-    if spin < -LENS_PI { spin = spin + 2.0 * LENS_PI }
-    g_lens_spin = spin
+    g_lens_spin = lens_spin_wrap(g_lens_spin + turn)
     let s = sin(turn)
     let c = cos(turn)
     let ux = mx - g_lens_plane_cx
@@ -1847,7 +1883,7 @@ fn lens_plane_setup(w: f64, top: f64, body_h: f64) {
     g_lens_plane_cos = cos(g_lens_spin)
     g_lens_plane_tilt = 0.0
     if abs(g_lens_tilt) >= LENS_ORTHO_SNAP {
-        g_lens_plane_tilt = clamp(g_lens_tilt, -LENS_MAX_TILT, LENS_MAX_TILT) * 0.017453292519943295
+        g_lens_plane_tilt = clamp(g_lens_tilt, -LENS_MAX_TILT, LENS_MAX_TILT) * LENS_DEG_TO_RAD
     }
     let far: f64 = lens_unproject_y(top - g_lens_plane_cy)
     let near: f64 = lens_unproject_y(body_h * 0.5)

@@ -254,7 +254,7 @@ fn lens_hint_action(i: i32) str {
     if i == 1 { return "scroll code" }
     if i == 2 { return "pan" }
     if i == 3 { return "select" }
-    if i == 4 { return "tilt" }
+    if i == 4 { return "tilt / rotate" }
     if i == 5 { return "open" }
     if i == 6 { return "search" }
     if i == 7 { return "commit" }

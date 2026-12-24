@@ -1,0 +1,534 @@
+// Visual, quantitative coverage, and performance regression suite for UI
+// thin lines, rounded-rectangle fills/strokes, rectangles, and circles across
+// DPI scales, stroke widths, corner radii, fractional offsets, and themes.
+use std
+use os
+use simd
+use view
+use gpu
+use shader
+use ui
+use io
+
+lit SHEET_W = 480
+lit SHEET_H = 248
+lit MEAS_W = 200
+lit MEAS_H = 120
+lit BENCH_W = 480
+lit BENCH_H = 320
+lit BENCH_FRAMES = 200
+lit BENCH_RECTS = 100
+
+lit COL_DARK_BG = 0xff191919u
+lit COL_DARK_BORDER = 0xff666666u
+lit COL_DARK_FILL = 0xff242424u
+lit COL_LIGHT_BG = 0xfff2f2f2u
+lit COL_LIGHT_BORDER = 0xff555555u
+lit COL_LIGHT_FILL = 0xffe4e4e4u
+lit COL_WHITE = 0xffffffffu
+
+struct edge_metrics {
+    top_peak: f64,
+    bot_peak: f64,
+    left_peak: f64,
+    right_peak: f64,
+    top_sum: f64,
+    bot_sum: f64,
+    left_sum: f64,
+    right_sum: f64,
+    corner_peak: f64,
+    corner_mean: f64
+}
+
+fn read_tex_probe() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let c = shader_read_texture(x, y)
+    let w = shader_root_f32(4) as i32
+    let r = (c.x * 255.0 + 0.5) as i32
+    let g = (c.y * 255.0 + 0.5) as i32
+    let b = (c.z * 255.0 + 0.5) as i32
+    let a = (c.w * 255.0 + 0.5) as i32
+    if r < 0 { r = 0 }
+    if r > 255 { r = 255 }
+    if g < 0 { g = 0 }
+    if g > 255 { g = 255 }
+    if b < 0 { b = 0 }
+    if b > 255 { b = 255 }
+    if a < 0 { a = 0 }
+    if a > 255 { a = 255 }
+    let packed = (r & 255) | ((g & 255) << 8) | ((b & 255) << 16) | ((a & 255) << 24)
+    shader_buffer_store_i32(0, y * w + x, packed)
+}
+
+fn clamp_i(v: i32, lo: i32, hi: i32) i32 {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    return v
+}
+
+fn round_i(v: f64) i32 {
+    return (v + 0.5) as i32
+}
+
+fn max_f(a: f64, b: f64) f64 {
+    if a > b { return a }
+    return b
+}
+
+fn min_f(a: f64, b: f64) f64 {
+    if a < b { return a }
+    return b
+}
+
+fn abs_f(a: f64) f64 {
+    if a < 0.0 { return -a }
+    return a
+}
+
+fn fmt2(v: f64) str {
+    let neg = v < 0.0
+    let av = abs_f(v)
+    let scaled = (av * 100.0 + 0.5) as i64
+    let whole = scaled / 100
+    let frac = scaled % 100
+    let fs = `{frac}`
+    if frac < 10 { fs = "0" + fs }
+    let out = `{whole}.{fs}`
+    if neg { return "-" + out }
+    return out
+}
+
+fn unpack_u8_pixels(packed: [i32], count: i32) [u8] {
+    let out = [u8](count * 4)
+    for i in 0 to count {
+        let p = packed[i]
+        out[i * 4 + 0] = (p & 255) as u8
+        out[i * 4 + 1] = ((p >> 8) & 255) as u8
+        out[i * 4 + 2] = ((p >> 16) & 255) as u8
+        out[i * 4 + 3] = ((p >> 24) & 255) as u8
+    }
+    return out
+}
+
+fn save_png(path: str, w: i32, h: i32, pixels: [u8]) {
+    let img = io_image { w, h, 4, pixels }
+    assert io_save_image(path, ref img)
+}
+
+fn save_magnified(path: str, src: [u8], sw: i32, sh: i32, cx: i32, cy: i32, cw: i32, ch: i32, zoom: i32) {
+    let x0 = clamp_i(cx, 0, sw - 1)
+    let y0 = clamp_i(cy, 0, sh - 1)
+    let x1 = clamp_i(cx + cw, x0 + 1, sw)
+    let y1 = clamp_i(cy + ch, y0 + 1, sh)
+    let rw = x1 - x0
+    let rh = y1 - y0
+    let dw = rw * zoom
+    let dh = rh * zoom
+    let dst = [u8](dw * dh * 4)
+    for y in 0 to rh {
+        for x in 0 to rw {
+            let si = ((y0 + y) * sw + (x0 + x)) * 4
+            let r = src[si + 0]
+            let g = src[si + 1]
+            let b = src[si + 2]
+            let a = src[si + 3]
+            for zy in 0 to zoom {
+                let dy = y * zoom + zy
+                for zx in 0 to zoom {
+                    let dx = x * zoom + zx
+                    let di = (dy * dw + dx) * 4
+                    dst[di + 0] = r
+                    dst[di + 1] = g
+                    dst[di + 2] = b
+                    dst[di + 3] = a
+                }
+            }
+        }
+    }
+    save_png(path, dw, dh, dst)
+}
+
+fn render_and_read(r: ref ui_renderer, probe: u32, tex: u32, w: i32, h: i32) [u8] {
+    let count = w * h
+    let readback = gpu_malloc((count * 4) as u64, GPU_MEM_SHARED, "ui visual readback")
+    let root = [f32](8)
+    root[0] = tex as f32
+    root[4] = w as f32
+    gpu_set_shader(probe)
+    gpu_set_root_data(root, 32)
+    gpu_set_storage(readback)
+    gpu_dispatch("ui visual read pixels", w, h, 1)
+    gpu_commit()
+    gpu_wait_idle()
+    let packed = [i32](count)
+    assert gpu_read(readback, packed, (count * 4) as u64)
+    gpu_free(readback)
+    return unpack_u8_pixels(packed, count)
+}
+
+fn px_red(pixels: [u8], w: i32, h: i32, x: i32, y: i32) f64 {
+    if x < 0 || y < 0 || x >= w || y >= h { return 0.0 }
+    return (pixels[(y * w + x) * 4] as f64) / 255.0
+}
+
+fn measure_rrect(pixels: [u8], pw: i32, ph: i32, x: f64, y: f64, w: f64, h: f64, t: f64, rad: f64, scale: f64) edge_metrics {
+    let mid_x = round_i((x + w * 0.5) * scale)
+    let mid_y = round_i((y + h * 0.5) * scale)
+    let pad = round_i(max_f(3.0, t * scale + 2.0))
+    let top_y = round_i(y * scale)
+    let bot_y = round_i((y + h) * scale)
+    let left_x = round_i(x * scale)
+    let right_x = round_i((x + w) * scale)
+
+    let top_peak: f64 = 0.0
+    let top_sum: f64 = 0.0
+    for yy in top_y - pad to top_y + pad + 1 {
+        let v = px_red(pixels, pw, ph, mid_x, yy)
+        top_peak = max_f(top_peak, v)
+        top_sum = top_sum + v
+    }
+
+    let bot_peak: f64 = 0.0
+    let bot_sum: f64 = 0.0
+    for yy in bot_y - pad to bot_y + pad + 1 {
+        let v = px_red(pixels, pw, ph, mid_x, yy)
+        bot_peak = max_f(bot_peak, v)
+        bot_sum = bot_sum + v
+    }
+
+    let left_peak: f64 = 0.0
+    let left_sum: f64 = 0.0
+    for xx in left_x - pad to left_x + pad + 1 {
+        let v = px_red(pixels, pw, ph, xx, mid_y)
+        left_peak = max_f(left_peak, v)
+        left_sum = left_sum + v
+    }
+
+    let right_peak: f64 = 0.0
+    let right_sum: f64 = 0.0
+    for xx in right_x - pad to right_x + pad + 1 {
+        let v = px_red(pixels, pw, ph, xx, mid_y)
+        right_peak = max_f(right_peak, v)
+        right_sum = right_sum + v
+    }
+
+    let corner_peak: f64 = 0.0
+    let corner_hits: f64 = 0.0
+    let corner_cnt: f64 = 0.0
+    let cx = (x + rad) * scale
+    let cy = (y + rad) * scale
+    let rs = max_f(rad * scale, 1.0)
+    for k in 0 to 5 {
+        let ang = 3.14159265 + 1.57079632 * ((k as f64) + 0.5) / 5.0
+        let sample_peak: f64 = 0.0
+        let steps = (pad * 2 + 1) * 2
+        for s in 0 to steps {
+            let dr = (s as f64) * 0.5 - (pad as f64)
+            let sx = round_i(cx + cos(ang) * (rs + dr))
+            let sy = round_i(cy + sin(ang) * (rs + dr))
+            sample_peak = max_f(sample_peak, px_red(pixels, pw, ph, sx, sy))
+        }
+        corner_peak = max_f(corner_peak, sample_peak)
+        corner_hits = corner_hits + sample_peak
+        corner_cnt = corner_cnt + 1.0
+    }
+    return edge_metrics {
+        top_peak, bot_peak, left_peak, right_peak,
+        top_sum, bot_sum, left_sum, right_sum,
+        corner_peak, corner_hits / max_f(corner_cnt, 1.0)
+    }
+}
+
+fn draw_visual_sheet(r: ref ui_renderer) {
+    ui_fill_rect(r, 0.0, 0.0, SHEET_W as f64, 174.0, COL_DARK_BG, 0.0)
+    ui_fill_rect(r, 0.0, 174.0, SHEET_W as f64, (SHEET_H - 174) as f64, COL_LIGHT_BG, 0.0)
+
+    // Row 1: coordinate styles (integer, paired fill+stroke, +0.5, +0.25, +0.3, +0.7)
+    let xs = [12.0 as f64, 88.0 as f64, 164.0 as f64, 240.0 as f64, 316.0 as f64, 392.0 as f64]
+    let offs = [0.0 as f64, 0.0 as f64, 0.5 as f64, 0.25 as f64, 0.3 as f64, 0.7 as f64]
+    for i in 0 to 6 {
+        let bx = xs[i] + offs[i]
+        let by = 12.0 + offs[i]
+        let bw = 64.0
+        let bh = 28.0
+        if i == 1 {
+            ui_fill_round_rect(r, bx, by, bw, bh, 3.0, COL_DARK_FILL, 0.0)
+            ui_stroke_round_rect(r, bx, by, bw, bh, 3.0, 1.0, COL_DARK_BORDER, 0.0)
+        } else if i == 2 {
+            ui_fill_round_rect(r, xs[i], 12.0, bw, bh, 3.0, COL_DARK_FILL, 0.0)
+            ui_stroke_round_rect(r, bx, by, bw - 1.0, bh - 1.0, 3.0, 1.0, COL_DARK_BORDER, 0.0)
+        } else {
+            ui_stroke_round_rect(r, bx, by, bw, bh, 3.0, 1.0, COL_DARK_BORDER, 0.0)
+        }
+    }
+
+    // Row 2: stroke widths 0.5, 1.0, 1.5, 2.0, 3.0
+    let widths = [0.5 as f64, 1.0 as f64, 1.5 as f64, 2.0 as f64, 3.0 as f64]
+    for i in 0 to 5 {
+        let bx = 12.0 + (i as f64) * 90.0
+        ui_fill_round_rect(r, bx, 52.0, 76.0, 28.0, 4.0, COL_DARK_FILL, 0.0)
+        ui_stroke_round_rect(r, bx, 52.0, 76.0, 28.0, 4.0, widths[i], COL_DARK_BORDER, 0.0)
+    }
+
+    // Row 3: corner radii 0, 2, 4, 6, 8, 12
+    let radii = [0.0 as f64, 2.0 as f64, 4.0 as f64, 6.0 as f64, 8.0 as f64, 12.0 as f64]
+    for i in 0 to 6 {
+        let bx = 12.0 + (i as f64) * 76.0
+        ui_fill_round_rect(r, bx, 92.0, 64.0, 32.0, radii[i], COL_DARK_FILL, 0.0)
+        ui_stroke_round_rect(r, bx, 92.0, 64.0, 32.0, radii[i], 1.0, COL_DARK_BORDER, 0.0)
+    }
+
+    // Row 4: ui_stroke_rect, thin fill_rect dividers, stroke_line, stroke_circle
+    ui_stroke_rect(r, 12.0, 136.0, 64.0, 28.0, 1.0, COL_DARK_BORDER, 0.0)
+    ui_stroke_rect(r, 88.0, 136.0, 64.0, 28.0, 0.5, COL_DARK_BORDER, 0.0)
+    ui_fill_rect(r, 168.0, 140.0, 56.0, 0.5, COL_DARK_BORDER, 0.0)
+    ui_fill_rect(r, 168.0, 148.0, 56.0, 1.0, COL_DARK_BORDER, 0.0)
+    ui_fill_rect(r, 168.0, 156.0, 56.0, 1.5, COL_DARK_BORDER, 0.0)
+    ui_fill_rect(r, 238.0, 136.0, 0.5, 28.0, COL_DARK_BORDER, 0.0)
+    ui_fill_rect(r, 248.0, 136.0, 1.0, 28.0, COL_DARK_BORDER, 0.0)
+    ui_stroke_line(r, 266.0, 140.0, 330.0, 140.0, 0.5, COL_DARK_BORDER, 0.0)
+    ui_stroke_line(r, 266.0, 148.0, 330.0, 148.0, 1.0, COL_DARK_BORDER, 0.0)
+    ui_stroke_line(r, 266.0, 158.0, 330.0, 158.0, 2.0, COL_DARK_BORDER, 0.0)
+    ui_stroke_circle(r, 360.0, 150.0, 12.0, 0.5, COL_DARK_BORDER, 0.0)
+    ui_stroke_circle(r, 400.0, 150.0, 12.0, 1.0, COL_DARK_BORDER, 0.0)
+    ui_stroke_circle(r, 440.0, 150.0, 12.0, 2.0, COL_DARK_BORDER, 0.0)
+
+    // Row 5: light theme
+    ui_fill_round_rect(r, 12.0, 188.0, 64.0, 28.0, 3.0, COL_LIGHT_FILL, 0.0)
+    ui_stroke_round_rect(r, 12.0, 188.0, 64.0, 28.0, 3.0, 1.0, COL_LIGHT_BORDER, 0.0)
+    ui_stroke_round_rect(r, 88.5, 188.5, 63.0, 27.0, 3.0, 1.0, COL_LIGHT_BORDER, 0.0)
+    ui_stroke_round_rect(r, 164.0, 188.0, 64.0, 28.0, 0.0, 1.0, COL_LIGHT_BORDER, 0.0)
+    ui_stroke_round_rect(r, 240.0, 188.0, 64.0, 28.0, 8.0, 0.5, COL_LIGHT_BORDER, 0.0)
+    ui_stroke_rect(r, 316.0, 188.0, 56.0, 28.0, 1.0, COL_LIGHT_BORDER, 0.0)
+    ui_fill_rect(r, 12.0, 228.0, 220.0, 1.0, COL_LIGHT_BORDER, 0.0)
+    ui_fill_rect(r, 12.0, 236.0, 220.0, 0.5, COL_LIGHT_BORDER, 0.0)
+    ui_stroke_line(r, 250.0, 232.0, 380.0, 232.0, 1.0, COL_LIGHT_BORDER, 0.0)
+    ui_stroke_circle(r, 412.0, 206.0, 14.0, 1.0, COL_LIGHT_BORDER, 0.0)
+    ui_stroke_circle(r, 448.0, 206.0, 14.0, 2.0, COL_LIGHT_BORDER, 0.0)
+}
+
+fn measure_case(r: ref ui_renderer, probe: u32, scale: f64, label: str, x: f64, y: f64, w: f64, h: f64, rad: f64, t: f64, baseline: bool) {
+    let pw = round_i((MEAS_W as f64) * scale)
+    let ph = round_i((MEAS_H as f64) * scale)
+    let usage = (GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET) as u32
+    let tex = gpu_texture_create(pw, ph, 1, GPU_PIXELFORMAT_RGBA8, usage, 1, GPU_TEXTURE_2D, "ui visual meas")
+    ui_resize_to(r, MEAS_W, MEAS_H)
+    ui_set_pixel_scale(r, scale)
+    ui_begin_frame(r)
+    ui_stroke_round_rect(r, x, y, w, h, rad, t, COL_WHITE, 0.0)
+    ui_flush_to(r, ui_color_rgba { 0.0, 0.0, 0.0, 1.0 }, tex, pw, ph, false)
+    let pixels = render_and_read(r, probe, tex, pw, ph)
+    gpu_texture_destroy(tex)
+    let m = measure_rrect(pixels, pw, ph, x, y, w, h, t, rad, scale)
+    let min_edge = min_f(min_f(m.top_peak, m.bot_peak), min_f(m.left_peak, m.right_peak))
+    let max_edge = max_f(max_f(m.top_peak, m.bot_peak), max_f(m.left_peak, m.right_peak))
+    let min_sum = min_f(min_f(m.top_sum, m.bot_sum), min_f(m.left_sum, m.right_sum))
+    let max_sum = max_f(max_f(m.top_sum, m.bot_sum), max_f(m.left_sum, m.right_sum))
+    let ratio = min_edge / max_f(m.corner_mean, 0.001)
+    let pct = round_i(scale * 100.0)
+    print(`dpi={pct}% {label} t={fmt2(t)} r={fmt2(rad)} | T={fmt2(m.top_peak)}({fmt2(m.top_sum)}) B={fmt2(m.bot_peak)}({fmt2(m.bot_sum)}) L={fmt2(m.left_peak)}({fmt2(m.left_sum)}) R={fmt2(m.right_peak)}({fmt2(m.right_sum)}) C={fmt2(m.corner_mean)} ratio={fmt2(ratio)}\n`)
+    if !baseline {
+        assert min_edge >= 0.90
+        assert max_edge - min_edge <= 0.10
+        assert max_sum - min_sum <= 0.12
+        assert m.corner_peak >= 0.80
+        assert m.corner_mean >= 0.70
+        assert ratio >= 0.85
+    }
+}
+
+fn measure_primitives(r: ref ui_renderer, probe: u32, scale: f64, baseline: bool) {
+    let pw = round_i((MEAS_W as f64) * scale)
+    let ph = round_i((MEAS_H as f64) * scale)
+    let usage = (GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET) as u32
+    let tex = gpu_texture_create(pw, ph, 1, GPU_PIXELFORMAT_RGBA8, usage, 1, GPU_TEXTURE_2D, "ui prim meas")
+    ui_resize_to(r, MEAS_W, MEAS_H)
+    ui_set_pixel_scale(r, scale)
+    ui_begin_frame(r)
+    ui_stroke_rect(r, 20.0, 20.0, 60.0, 30.0, 1.0, COL_WHITE, 0.0)
+    ui_fill_rect(r, 20.0, 65.0, 60.0, 0.5, COL_WHITE, 0.0)
+    ui_fill_rect(r, 20.0, 75.0, 60.0, 1.0, COL_WHITE, 0.0)
+    ui_stroke_line(r, 20.0, 88.0, 80.0, 88.0, 0.5, COL_WHITE, 0.0)
+    ui_stroke_line(r, 20.0, 98.0, 80.0, 98.0, 1.0, COL_WHITE, 0.0)
+    ui_stroke_circle(r, 140.0, 50.0, 20.0, 1.0, COL_WHITE, 0.0)
+    ui_fill_round_rect(r, 110.0, 82.0, 60.0, 24.0, 0.0, COL_WHITE, 0.0)
+    ui_flush_to(r, ui_color_rgba { 0.0, 0.0, 0.0, 1.0 }, tex, pw, ph, false)
+    let pixels = render_and_read(r, probe, tex, pw, ph)
+    gpu_texture_destroy(tex)
+
+    let rect_m = measure_rrect(pixels, pw, ph, 20.0, 20.0, 60.0, 30.0, 1.0, 0.0, scale)
+    let fill0_c = px_red(pixels, pw, ph, round_i(140.0 * scale), round_i(94.0 * scale))
+    let div05: f64 = 0.0
+    let div10: f64 = 0.0
+    let ln05: f64 = 0.0
+    let ln10: f64 = 0.0
+    let mx = round_i(50.0 * scale)
+    for dy in -3 to 4 {
+        div05 = max_f(div05, px_red(pixels, pw, ph, mx, round_i(65.0 * scale) + dy))
+        div10 = max_f(div10, px_red(pixels, pw, ph, mx, round_i(75.0 * scale) + dy))
+        ln05 = max_f(ln05, px_red(pixels, pw, ph, mx, round_i(88.0 * scale) + dy))
+        ln10 = max_f(ln10, px_red(pixels, pw, ph, mx, round_i(98.0 * scale) + dy))
+    }
+    let circ_r: f64 = 0.0
+    for dr in -3 to 4 {
+        circ_r = max_f(circ_r, px_red(pixels, pw, ph, round_i(160.0 * scale) + dr, round_i(50.0 * scale)))
+    }
+    let pct = round_i(scale * 100.0)
+    print(`dpi={pct}% prims | stroke_rect min={fmt2(min_f(min_f(rect_m.top_peak, rect_m.bot_peak), min_f(rect_m.left_peak, rect_m.right_peak)))} fill_r0={fmt2(fill0_c)} div0.5={fmt2(div05)} div1={fmt2(div10)} line0.5={fmt2(ln05)} line1={fmt2(ln10)} circ={fmt2(circ_r)}\n`)
+    if !baseline {
+        assert min_f(min_f(rect_m.top_peak, rect_m.bot_peak), min_f(rect_m.left_peak, rect_m.right_peak)) >= 0.90
+        assert fill0_c >= 0.99
+        assert div05 >= 0.95 && div10 >= 0.95
+        assert ln05 >= 0.95 && ln10 >= 0.95
+        assert circ_r >= 0.90
+    }
+}
+
+fn measure_pan_zoom(r: ref ui_renderer, probe: u32, baseline: bool) {
+    let usage = (GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET) as u32
+    let tex = gpu_texture_create(MEAS_W, MEAS_H, 1, GPU_PIXELFORMAT_RGBA8, usage, 1, GPU_TEXTURE_2D, "ui pan meas")
+    ui_resize_to(r, MEAS_W, MEAS_H)
+    ui_set_pixel_scale(r, 1.0)
+    ui_set_pixel_snap(r, false)
+    let min_e: f64 = 1000.0
+    let max_e: f64 = 0.0
+    for step in 0 to 6 {
+        let dx = (step as f64) * 0.2
+        ui_begin_frame(r)
+        ui_stroke_round_rect(r, 20.0 + dx, 20.0 + dx, 64.0, 28.0, 3.0, 1.0, COL_WHITE, 0.0)
+        ui_flush_to(r, ui_color_rgba { 0.0, 0.0, 0.0, 1.0 }, tex, MEAS_W, MEAS_H, false)
+        let pixels = render_and_read(r, probe, tex, MEAS_W, MEAS_H)
+        let m = measure_rrect(pixels, MEAS_W, MEAS_H, 20.0 + dx, 20.0 + dx, 64.0, 28.0, 1.0, 3.0, 1.0)
+        min_e = min_f(min_e, m.top_sum)
+        max_e = max_f(max_e, m.top_sum)
+    }
+    print(`pan unsnapped t=1.00 | energy_min={fmt2(min_e)} energy_max={fmt2(max_e)}\n`)
+    if !baseline {
+        assert min_e >= 0.95 && max_e <= 1.05
+    }
+    let zooms = [0.85 as f64, 0.95 as f64, 1.0 as f64, 1.1 as f64, 1.25 as f64]
+    let zmin: f64 = 1000.0
+    let zmax: f64 = 0.0
+    for zi in 0 to 5 {
+        let z = zooms[zi]
+        ui_begin_frame(r)
+        ui_stroke_round_rect(r, 20.0, 20.0, 64.0 * z, 28.0 * z, 3.0 * z, 1.0 * z, COL_WHITE, 0.0)
+        ui_flush_to(r, ui_color_rgba { 0.0, 0.0, 0.0, 1.0 }, tex, MEAS_W, MEAS_H, false)
+        let pixels = render_and_read(r, probe, tex, MEAS_W, MEAS_H)
+        let m = measure_rrect(pixels, MEAS_W, MEAS_H, 20.0, 20.0, 64.0 * z, 28.0 * z, 1.0 * z, 3.0 * z, 1.0)
+        zmin = min_f(zmin, m.top_sum / z)
+        zmax = max_f(zmax, m.top_sum / z)
+    }
+    print(`zoom unsnapped | norm_energy_min={fmt2(zmin)} norm_energy_max={fmt2(zmax)}\n`)
+    if !baseline {
+        assert zmin >= 0.90 && zmax <= 1.10
+    }
+    ui_set_pixel_snap(r, true)
+    gpu_texture_destroy(tex)
+}
+
+fn run_bench(r: ref ui_renderer, scale: f64) {
+    let pw = round_i((BENCH_W as f64) * scale)
+    let ph = round_i((BENCH_H as f64) * scale)
+    let usage = (GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET) as u32
+    let tex = gpu_texture_create(pw, ph, 1, GPU_PIXELFORMAT_RGBA8, usage, 1, GPU_TEXTURE_2D, "ui bench")
+    ui_resize_to(r, BENCH_W, BENCH_H)
+    ui_set_pixel_scale(r, scale)
+    // Warm up one frame so shader/PSO compile isn't counted.
+    ui_begin_frame(r)
+    ui_fill_round_rect(r, 10.0, 10.0, 40.0, 20.0, 3.0, COL_DARK_FILL, 0.0)
+    ui_stroke_round_rect(r, 10.0, 10.0, 40.0, 20.0, 3.0, 1.0, COL_DARK_BORDER, 0.0)
+    ui_flush_to(r, ui_color_rgba { 0.0, 0.0, 0.0, 1.0 }, tex, pw, ph, false)
+    gpu_commit()
+    gpu_wait_idle()
+
+    let record_us: u64 = 0u
+    let flush_us: u64 = 0u
+    for f in 0 to BENCH_FRAMES {
+        let t0 = os_time_us()
+        ui_begin_frame(r)
+        for i in 0 to BENCH_RECTS {
+            let col = i % 10
+            let row = i / 10
+            let x = 10.0 + (col as f64) * 46.0
+            let y = 10.0 + (row as f64) * 30.0
+            ui_fill_round_rect(r, x, y, 40.0, 24.0, 3.0, COL_DARK_FILL, 0.0)
+            ui_stroke_round_rect(r, x, y, 40.0, 24.0, 3.0, 1.0, COL_DARK_BORDER, 0.0)
+        }
+        let t1 = os_time_us()
+        ui_flush_to(r, ui_color_rgba { 0.0, 0.0, 0.0, 1.0 }, tex, pw, ph, false)
+        gpu_commit()
+        let t2 = os_time_us()
+        record_us = record_us + (t1 - t0)
+        flush_us = flush_us + (t2 - t1)
+    }
+    let tw0 = os_time_us()
+    gpu_wait_idle()
+    let tw1 = os_time_us()
+    let avg_rec = (record_us as f64) / (BENCH_FRAMES as f64) / 1000.0
+    let avg_fl = ((flush_us + (tw1 - tw0)) as f64) / (BENCH_FRAMES as f64) / 1000.0
+    let pct = round_i(scale * 100.0)
+    print(`bench dpi={pct}% frames={BENCH_FRAMES} rects={BENCH_RECTS}x2 | record={fmt2(avg_rec)}ms/f flush+commit={fmt2(avg_fl)}ms/f\n`)
+    gpu_texture_destroy(tex)
+}
+
+fn main() {
+    let out_dir = os_env("UI_VISUAL_OUT_DIR")
+    let baseline = os_env("UI_VISUAL_BASELINE") == "1"
+    if out_dir != "" {
+        os_make_dirs(out_dir)
+    }
+    let v = view_create("UI stroke visual test", SHEET_W, SHEET_H)
+    if !gpu_request_device(v) {
+        print("ui_stroke_visual_test: no GPU, skipped\n")
+        return
+    }
+    let r = ui_renderer_create(v)
+    let probe = gpu_shader_compute(read_tex_probe).resource_id
+    assert probe != 0u
+
+    let scales = [1.0 as f64, 1.25 as f64, 1.5 as f64, 1.75 as f64, 2.0 as f64, 3.0 as f64]
+    for si in 0 to 6 {
+        let s = scales[si]
+        let pct = round_i(s * 100.0)
+        let pw = round_i((SHEET_W as f64) * s)
+        let ph = round_i((SHEET_H as f64) * s)
+        let usage = (GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET) as u32
+        let tex = gpu_texture_create(pw, ph, 1, GPU_PIXELFORMAT_RGBA8, usage, 1, GPU_TEXTURE_2D, "ui visual sheet")
+        ui_resize_to(r, SHEET_W, SHEET_H)
+        ui_set_pixel_scale(r, s)
+        ui_begin_frame(r)
+        draw_visual_sheet(r)
+        ui_flush_to(r, ui_color_rgba { 0.0, 0.0, 0.0, 1.0 }, tex, pw, ph, false)
+        let pixels = render_and_read(r, probe, tex, pw, ph)
+        gpu_texture_destroy(tex)
+        if out_dir != "" {
+            save_png(`{out_dir}/sheet_{pct}.png`, pw, ph, pixels)
+            // 8x nearest-neighbor crop covering integer, paired, and +0.5 round rects.
+            save_magnified(`{out_dir}/crop_row1_{pct}.png`, pixels, pw, ph, round_i(8.0 * s), round_i(8.0 * s), round_i(236.0 * s), round_i(36.0 * s), 8)
+            if pct == 100 || pct == 125 || pct == 200 {
+                save_magnified(`{out_dir}/crop_corner_{pct}.png`, pixels, pw, ph, round_i(10.0 * s), round_i(10.0 * s), round_i(32.0 * s), round_i(32.0 * s), 8)
+            }
+        }
+        measure_case(r, probe, s, "int", 20.0, 20.0, 64.0, 28.0, 3.0, 1.0, baseline)
+        measure_case(r, probe, s, "half", 20.5, 20.5, 63.0, 27.0, 3.0, 1.0, baseline)
+        measure_case(r, probe, s, "frac25", 20.25, 20.25, 64.0, 28.0, 3.0, 1.0, baseline)
+        measure_case(r, probe, s, "frac70", 20.7, 20.7, 64.0, 28.0, 3.0, 1.0, baseline)
+        measure_case(r, probe, s, "thin", 20.0, 20.0, 64.0, 28.0, 4.0, 0.5, baseline)
+        measure_case(r, probe, s, "r0", 20.0, 20.0, 64.0, 28.0, 0.0, 1.0, baseline)
+        measure_case(r, probe, s, "r8", 20.0, 20.0, 64.0, 32.0, 8.0, 1.5, baseline)
+        measure_case(r, probe, s, "r12", 20.0, 20.0, 64.0, 32.0, 12.0, 2.0, baseline)
+        measure_primitives(r, probe, s, baseline)
+    }
+
+    measure_pan_zoom(r, probe, baseline)
+    run_bench(r, 1.0)
+    run_bench(r, 2.0)
+    ui_set_pixel_scale(r, 0.0)
+
+    gpu_shader_destroy(probe)
+    ui_renderer_destroy(r)
+    gpu_destroy_device()
+    print("ui_stroke_visual_test: passed\n")
+}

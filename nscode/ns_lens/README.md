@@ -33,9 +33,9 @@ recognizes Nanoscript, common native/web/shader languages, scripts, manifests,
 and text documentation. Directories only group a weighted binary treemap and
 are not drawn; a file's area is proportional to its actual full-file line count. The
 map is laid out flat, so leaves tile edge to edge. Flat, the camera is
-orthographic; middle drag tilts the map plane up to 60 degrees and the camera
-becomes a perspective one looking across it. A tilt released under 5 degrees
-snaps back to orthographic.
+orthographic; middle drag tilts the map plane vertically (up to 60 degrees)
+and rotates it horizontally, turning the camera into a perspective view. A tilt
+or rotation released under 5 degrees snaps back to level or upright.
 
 - The interface is monochrome. Syntax highlighting and Git change backgrounds
   use color; leaf outlines are rounded rectangles with a 3-point radius.
@@ -68,8 +68,9 @@ snaps back to orthographic.
 - The Full and Change maps preview PNG and JPEG files, including mixed-case
   `.jpg` and `.jpeg` extensions.
 - Left drag: pan. Right click a code leaf to focus it; right drag selects text in its editor.
-  Middle drag, or a three-finger drag on a trackpad or touch screen: tilt the
-  map into perspective. Within five degrees of level it settles flat. On a Mac
+  Middle drag tilts the map vertically into perspective and rotates it
+  horizontally about its centre (three-finger drag on a trackpad or touch screen
+  tilts). Within five degrees of level or upright it settles flat. On a Mac
   the trackpad's three-finger swipes must not be taken by Mission Control or
   Accessibility's three-finger drag (System Settings > Trackpad > More
   Gestures).

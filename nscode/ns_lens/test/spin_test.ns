@@ -54,6 +54,42 @@ fn main() {
     g_lens_spin = -0.09
     lens_spin_settle(false)
     assert g_lens_spin == -0.09
+    // lens_spin_by rotates by 0.25 deg/pt and wraps past +/- pi.
     g_lens_spin = 0.0
+    lens_spin_by(40.0)
+    assert abs(g_lens_spin - 10.0 * LENS_DEG_TO_RAD) < 0.000001
+    lens_spin_by(-80.0)
+    assert abs(g_lens_spin + 10.0 * LENS_DEG_TO_RAD) < 0.000001
+    lens_spin_by(2200.0)
+    assert g_lens_spin >= -LENS_PI && g_lens_spin <= LENS_PI
+    // Middle drag captures only when started over the map, avoids a jump on
+    // the press frame, tilts vertically and rotates horizontally, keeps
+    // orbiting past the map edge, and clears on release.
+    g_lens_tilt = 0.0
+    g_lens_spin = 0.0
+    g_lens_orbiting = false
+    g_lens_screen_drag_x = 999.0
+    g_lens_screen_drag_y = 999.0
+    lens_middle_step(true, true, true, false, 100.0, 200.0)
+    assert g_lens_orbiting && g_lens_tilt == 0.0 && g_lens_spin == 0.0
+    lens_middle_step(true, false, true, false, 140.0, 220.0)
+    assert abs(g_lens_tilt - 5.0) < 0.000001
+    assert abs(g_lens_spin - 10.0 * LENS_DEG_TO_RAD) < 0.000001
+    lens_middle_step(false, false, true, false, 120.0, 210.0)
+    assert abs(g_lens_tilt - 2.5) < 0.000001
+    assert abs(g_lens_spin - 5.0 * LENS_DEG_TO_RAD) < 0.000001
+    lens_middle_step(false, false, false, true, 120.0, 210.0)
+    assert g_lens_orbiting == false
+    // Pressing outside the map never tilts or rotates when dragging across it.
+    lens_middle_step(false, true, true, false, 10.0, 10.0)
+    assert g_lens_orbiting == false
+    lens_middle_step(true, false, true, false, 110.0, 110.0)
+    assert abs(g_lens_tilt - 2.5) < 0.000001
+    assert abs(g_lens_spin - 5.0 * LENS_DEG_TO_RAD) < 0.000001
+    lens_middle_step(true, false, false, true, 110.0, 110.0)
+    assert lens_hint_action(4) == "tilt / rotate"
+    g_lens_tilt = 0.0
+    g_lens_spin = 0.0
+    g_lens_orbiting = false
     print("spin_test: passed\n")
 }

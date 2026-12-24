@@ -456,6 +456,13 @@ ref fn ui_pop_clip(r: ref ui_renderer)
 
 // Framebuffer pixels per ui unit, for snapping thin strokes to whole pixels.
 ref fn ui_pixel_scale(r: ref ui_renderer) f64
+// Enable or disable automatic physical-pixel snapping for axis-aligned borders
+// and hairlines (enabled by default; disable for smooth sub-pixel pan/zoom).
+ref fn ui_set_pixel_snap(r: ref ui_renderer, enabled: bool)
+ref fn ui_pixel_snap(r: ref ui_renderer) bool
+// Override the physical-pixel scale used for snapping and minimum hairline
+// widths (pass <= 0.0 to follow the view/framebuffer ratio).
+ref fn ui_set_pixel_scale(r: ref ui_renderer, scale: f64)
 
 // True when the rect is fully outside the active clip (skip drawing it).
 ref fn ui_rect_clipped(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64) bool

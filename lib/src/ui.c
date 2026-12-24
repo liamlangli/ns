@@ -55,6 +55,12 @@
 #define UI_KIND_IMAGE 0
 #define UI_KIND_MSDF 1
 #define UI_KIND_ARC_SDF 2
+// Analytic rounded-rectangle fill or inset stroke in a single quad. The upper
+// 19 bits of ui_vertex.meta carry stroke thickness in 1/256 logical points
+// (0 = filled rounded rect, >0 = inset border).
+#define UI_KIND_RRECT_SDF 3
+#define UI_RRECT_META_SHIFT 13
+#define UI_RRECT_META_MASK ((1u << UI_RRECT_META_SHIFT) - 1u)
 // Only in ui_vertex.meta: an image command with no texture of its own, drawn
 // in its vertex colour.
 #define UI_KIND_SOLID 4
@@ -456,6 +462,12 @@ typedef struct ui_renderer {
     ui_rect rect;
     ui_rect safe_rect;
     f64 content_scale;
+    // Pixel snapping keeps flat axis-aligned strokes and hairlines crisp on
+    // physical pixel boundaries; apps disable it for smoothly panning/zooming
+    // sub-pixel motion. pixel_scale_override lets offscreen flushes/tests set
+    // an explicit DPI ratio independently of the host view.
+    ns_bool pixel_snap_disabled;
+    f64 pixel_scale_override;
 
     // Device safe area. `insets` mirrors the view unless an application
     // overrides it; `safe_rect` is resolved from them by ui_resolve_safe_area
@@ -801,6 +813,28 @@ static const char *ui_shader_src =
 "    if (in.params.x < 0.0) { opacity = arc_distance <= 0.0 ? 1.0 : 0.0; }\n"
 "    return ui_world_color(float4(in.col.rgb, in.col.a * opacity), in.meta);\n"
 "  }\n"
+"  if (kind == 3u) {\n"
+"    float2 half_size = max(in.params.xy, float2(0.0));\n"
+"    float rad = clamp(in.params.z, 0.0, min(half_size.x, half_size.y));\n"
+"    float2 inner_half = max(half_size - float2(rad), float2(0.0));\n"
+"    float2 p = in.uv;\n"
+"    float2 q = abs(p) - inner_half;\n"
+"    float d_out = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - rad;\n"
+"    float2 n = (q.x > 0.0 && q.y > 0.0) ? (q / max(length(q), 1e-6)) : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));\n"
+"    n *= float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);\n"
+"    float aa_step = length(float2(dot(n, uv_dx), dot(n, uv_dy)));\n"
+"    if (aa_step < 1e-6) { aa_step = 1.0 / max(ns_root.vertex_scale.w, 0.001); }\n"
+"    float d_px = d_out / aa_step;\n"
+"    uint stroke_fixed = in.meta >> 13u;\n"
+"    float opacity;\n"
+"    if (stroke_fixed == 0u) {\n"
+"      opacity = clamp(0.5 - d_px, 0.0, 1.0);\n"
+"    } else {\n"
+"      float t_px = (float(stroke_fixed) * (1.0 / 256.0)) / aa_step;\n"
+"      opacity = clamp(min(d_px + 0.5, 0.0) - max(d_px - 0.5, -t_px), 0.0, 1.0);\n"
+"    }\n"
+"    return ui_world_color(float4(in.col.rgb, in.col.a * opacity), in.meta);\n"
+"  }\n"
 "  if (kind == 4u) { return ui_world_color(in.col, in.meta); }\n"
 "  constexpr sampler samp(mag_filter::linear, min_filter::linear, address::clamp_to_edge);\n"
 "  if (kind == 1u) {\n"
@@ -966,6 +1000,29 @@ static const char *ui_shader_glsl_fs_body =
     "    if (kind == 2u) {\n"
     "        float opacity = 1.0 - smoothstep(-arc_aa, arc_aa, arc_distance);\n"
     "        if (ns_params.x < 0.0) { opacity = arc_distance <= 0.0 ? 1.0 : 0.0; }\n"
+    "        ns_frag_color = ui_world_color(vec4(ns_col.rgb, ns_col.a * opacity));\n"
+    "        return;\n"
+    "    }\n"
+    "    if (kind == 3u) {\n"
+    "        vec2 half_size = max(ns_params.xy, vec2(0.0));\n"
+    "        float rad = clamp(ns_params.z, 0.0, min(half_size.x, half_size.y));\n"
+    "        vec2 inner_half = max(half_size - vec2(rad), vec2(0.0));\n"
+    "        vec2 p = ns_uv;\n"
+    "        vec2 q = abs(p) - inner_half;\n"
+    "        float d_out = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - rad;\n"
+    "        vec2 n = (q.x > 0.0 && q.y > 0.0) ? (q / max(length(q), 1e-6)) : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0));\n"
+    "        n *= vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);\n"
+    "        float aa_step = length(vec2(dot(n, uv_dx), dot(n, uv_dy)));\n"
+    "        if (aa_step < 1e-6) { aa_step = 1.0 / max(ns_root.vertex_scale.w, 0.001); }\n"
+    "        float d_px = d_out / aa_step;\n"
+    "        uint stroke_fixed = ns_meta >> 13u;\n"
+    "        float opacity;\n"
+    "        if (stroke_fixed == 0u) {\n"
+    "            opacity = clamp(0.5 - d_px, 0.0, 1.0);\n"
+    "        } else {\n"
+    "            float t_px = (float(stroke_fixed) * (1.0 / 256.0)) / aa_step;\n"
+    "            opacity = clamp(min(d_px + 0.5, 0.0) - max(d_px - 0.5, -t_px), 0.0, 1.0);\n"
+    "        }\n"
     "        ns_frag_color = ui_world_color(vec4(ns_col.rgb, ns_col.a * opacity));\n"
     "        return;\n"
     "    }\n"
@@ -1158,6 +1215,28 @@ static const char *ui_shader_hlsl_src =
     "    if (kind == 2u) {\n"
     "        float opacity = 1.0 - smoothstep(-arc_aa, arc_aa, arc_distance);\n"
     "        if (inp.params.x < 0.0) { opacity = arc_distance <= 0.0 ? 1.0 : 0.0; }\n"
+    "        return ui_world_color(float4(inp.col.rgb, inp.col.a * opacity), inp.meta);\n"
+    "    }\n"
+    "    if (kind == 3u) {\n"
+    "        float2 half_size = max(inp.params.xy, float2(0.0, 0.0));\n"
+    "        float rad = clamp(inp.params.z, 0.0, min(half_size.x, half_size.y));\n"
+    "        float2 inner_half = max(half_size - float2(rad, rad), float2(0.0, 0.0));\n"
+    "        float2 p = inp.uv;\n"
+    "        float2 q = abs(p) - inner_half;\n"
+    "        float d_out = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - rad;\n"
+    "        float2 n = (q.x > 0.0 && q.y > 0.0) ? (q / max(length(q), 1e-6)) : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));\n"
+    "        n *= float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);\n"
+    "        float aa_step = length(float2(dot(n, uv_dx), dot(n, uv_dy)));\n"
+    "        if (aa_step < 1e-6) { aa_step = 1.0 / max(vertex_scale.w, 0.001); }\n"
+    "        float d_px = d_out / aa_step;\n"
+    "        uint stroke_fixed = inp.meta >> 13u;\n"
+    "        float opacity;\n"
+    "        if (stroke_fixed == 0u) {\n"
+    "            opacity = clamp(0.5 - d_px, 0.0, 1.0);\n"
+    "        } else {\n"
+    "            float t_px = (float(stroke_fixed) * (1.0 / 256.0)) / aa_step;\n"
+    "            opacity = clamp(min(d_px + 0.5, 0.0) - max(d_px - 0.5, -t_px), 0.0, 1.0);\n"
+    "        }\n"
     "        return ui_world_color(float4(inp.col.rgb, inp.col.a * opacity), inp.meta);\n"
     "    }\n"
     "    if (kind == 4u) { return ui_world_color(inp.col, inp.meta); }\n"
@@ -2043,8 +2122,105 @@ void ui_fill_ring_sector(ui_renderer *r, f64 cx, f64 cy, f64 inner, f64 outer,
     }
 }
 
+static void ui_pixel_scale_xy(const ui_renderer *r, f64 *out_sx, f64 *out_sy) {
+    f64 sx = 1.0, sy = 1.0;
+    if (r) {
+        if (r->pixel_scale_override > 0.0) {
+            sx = r->pixel_scale_override;
+            sy = r->pixel_scale_override;
+        } else if (r->v && r->v->framebuffer_width > 0 && r->v->framebuffer_height > 0 &&
+                   r->rect.w > 0.0 && r->rect.h > 0.0) {
+            sx = (f64)r->v->framebuffer_width / r->rect.w;
+            sy = (f64)r->v->framebuffer_height / r->rect.h;
+        } else if (r->content_scale > 0.0) {
+            sx = r->content_scale;
+            sy = r->content_scale;
+        }
+    }
+    if (sx <= 0.001) sx = 1.0;
+    if (sy <= 0.001) sy = 1.0;
+    *out_sx = sx;
+    *out_sy = sy;
+}
+
+static ns_bool ui_should_snap(const ui_renderer *r) {
+    return r && !r->pixel_snap_disabled && r->current_plane == 0 && !r->panel;
+}
+
+static f64 ui_snap_nearest(f64 v) { return floor(v + 0.5); }
+static f64 ui_snap_min(f64 v) { return floor(v + 0.5 + 1e-9); }
+static f64 ui_snap_max(f64 v) { return ceil(v - 0.5 - 1e-9); }
+
+static void ui_emit_rrect_sdf(ui_renderer *r, f64 ox0, f64 oy0, f64 ox1, f64 oy1,
+                              f64 r_out, f64 stroke_t, u32 rgba) {
+    if (!r) return;
+    const f64 hx = (ox1 - ox0) * 0.5;
+    const f64 hy = (oy1 - oy0) * 0.5;
+    if (hx <= 0.0 || hy <= 0.0) return;
+    const f64 cx = (ox0 + ox1) * 0.5;
+    const f64 cy = (oy0 + oy1) * 0.5;
+    const f64 rad = ui_clamp_f64(r_out, 0.0, fmin(hx, hy));
+    if (stroke_t > 0.0 && (stroke_t >= 2047.0 || stroke_t >= fmin(hx, hy) * 2.0)) {
+        stroke_t = 0.0;
+    }
+    u32 stroke_meta = 0u;
+    if (stroke_t > 0.0) {
+        const u32 fixed = (u32)ui_clamp_f64(floor(stroke_t * 256.0 + 0.5), 1.0, 524287.0);
+        stroke_meta = fixed << UI_RRECT_META_SHIFT;
+    }
+    f64 sx = 1.0, sy = 1.0;
+    ui_pixel_scale_xy(r, &sx, &sy);
+    const f64 pad = fmax(2.0 / fmin(sx, sy), 1.0);
+    const ui_clip clip = ui_current_clip(r);
+    const f64 cx0 = fmax(ox0 - pad, clip.x);
+    const f64 cy0 = fmax(oy0 - pad, clip.y);
+    const f64 cx1 = fmin(ox1 + pad, clip.x + clip.w);
+    const f64 cy1 = fmin(oy1 + pad, clip.y + clip.h);
+    if (cx1 <= cx0 || cy1 <= cy0) return;
+    r->current_texture_id = UI_WHITE_TEXTURE;
+    const f64 clip_param = ui_clip_param(r, clip);
+    const f64 px[4] = {cx0, cx1, cx1, cx0};
+    const f64 py[4] = {cy0, cy0, cy1, cy1};
+    const i32 order[6] = {0, 1, 2, 0, 2, 3};
+    const i32 base = r->vertex_count;
+    for (i32 i = 0; i < 6; i++) {
+        const i32 k = order[i];
+        if (!ui_push_vertex(r, px[k], py[k], px[k] - cx, py[k] - cy, rgba, hx, hy, rad, clip_param)) {
+            r->vertex_count = base;
+            return;
+        }
+        r->vertices[base + i].meta = stroke_meta;
+    }
+    ui_emit_command(r, base, 6, UI_KIND_RRECT_SDF);
+}
+
 void ui_stroke_line(ui_renderer *r, f64 x0, f64 y0, f64 x1, f64 y1, f64 thickness, u32 rgba, f64 feather) {
     if (!r || thickness <= 0.0) return;
+    f64 sx = 1.0, sy = 1.0;
+    ui_pixel_scale_xy(r, &sx, &sy);
+    if (feather <= 0.0 && ui_should_snap(r)) {
+        if (fabs(y1 - y0) < 1e-6) {
+            const f64 sry = r->safe_rect.y;
+            const f64 eff_t_px = fmax(1.0, floor(fmax(thickness, 1.0 / sy) * sy + 0.5));
+            const f64 eff_t = eff_t_px / sy;
+            const f64 edge_px = ui_snap_min((y0 - eff_t * 0.5 + sry) * sy);
+            const f64 cy = (edge_px + eff_t_px * 0.5) / sy - sry;
+            y0 = cy;
+            y1 = cy;
+            thickness = eff_t;
+        } else if (fabs(x1 - x0) < 1e-6) {
+            const f64 srx = r->safe_rect.x;
+            const f64 eff_t_px = fmax(1.0, floor(fmax(thickness, 1.0 / sx) * sx + 0.5));
+            const f64 eff_t = eff_t_px / sx;
+            const f64 edge_px = ui_snap_min((x0 - eff_t * 0.5 + srx) * sx);
+            const f64 cx = (edge_px + eff_t_px * 0.5) / sx - srx;
+            x0 = cx;
+            x1 = cx;
+            thickness = eff_t;
+        } else {
+            thickness = fmax(thickness, 1.0 / fmin(sx, sy));
+        }
+    }
     f64 dx = x1 - x0;
     f64 dy = y1 - y0;
     f64 len = sqrt(dx * dx + dy * dy);
@@ -2085,6 +2261,22 @@ void ui_stroke_polyline(ui_renderer *r, f64 *points, i32 point_count, f64 thickn
 
 void ui_stroke_circle(ui_renderer *r, f64 cx, f64 cy, f64 radius, f64 thickness, u32 rgba, f64 feather) {
     if (!r || radius <= 0.0 || thickness <= 0.0) return;
+    if (feather <= 1.5) {
+        f64 sx = 1.0, sy = 1.0;
+        ui_pixel_scale_xy(r, &sx, &sy);
+        const f64 s = fmin(sx, sy);
+        const f64 eff_t = ui_should_snap(r) ? fmax(thickness, 1.0 / s) : thickness;
+        f64 r_out = radius + eff_t * 0.5;
+        if (ui_should_snap(r)) {
+            const f64 srx = r->safe_rect.x;
+            const f64 sry = r->safe_rect.y;
+            cx = ui_snap_nearest((cx + srx) * sx) / sx - srx;
+            cy = ui_snap_nearest((cy + sry) * sy) / sy - sry;
+            r_out = ui_snap_min(r_out * s) / s;
+        }
+        ui_emit_rrect_sdf(r, cx - r_out, cy - r_out, cx + r_out, cy + r_out, r_out, eff_t, rgba);
+        return;
+    }
     r->current_texture_id = UI_WHITE_TEXTURE;
 
     const i32 seg = 48;
@@ -2128,32 +2320,45 @@ void ui_stroke_circle(ui_renderer *r, f64 cx, f64 cy, f64 radius, f64 thickness,
 void ui_stroke_rect(ui_renderer *r, f64 x, f64 y, f64 w, f64 h, f64 thickness, u32 rgba, f64 feather) {
     ns_unused(feather);
     if (!r || w <= 0.0 || h <= 0.0 || thickness <= 0.0) return;
-    ui_fill_rect(r, x, y, w, thickness, rgba, 0.0);
-    ui_fill_rect(r, x, y + h - thickness, w, thickness, rgba, 0.0);
-    ui_fill_rect(r, x, y, thickness, h, rgba, 0.0);
-    ui_fill_rect(r, x + w - thickness, y, thickness, h, rgba, 0.0);
+    if (ui_should_snap(r)) {
+        f64 sx = 1.0, sy = 1.0;
+        ui_pixel_scale_xy(r, &sx, &sy);
+        const f64 eff_t = fmax(thickness, 1.0 / fmin(sx, sy));
+        const f64 srx = r->safe_rect.x;
+        const f64 sry = r->safe_rect.y;
+        const f64 x0 = ui_snap_nearest((x + srx) * sx) / sx - srx;
+        const f64 y0 = ui_snap_nearest((y + sry) * sy) / sy - sry;
+        const f64 x1 = ui_snap_nearest((x + w + srx) * sx) / sx - srx;
+        const f64 y1 = ui_snap_nearest((y + h + sry) * sy) / sy - sry;
+        ui_emit_rrect_sdf(r, x0, y0, fmax(x1, x0 + 1.0 / sx), fmax(y1, y0 + 1.0 / sy), 0.0, eff_t, rgba);
+        return;
+    }
+    ui_emit_rrect_sdf(r, x, y, x + w, y + h, 0.0, thickness, rgba);
 }
 
 void ui_stroke_round_rect(ui_renderer *r, f64 x, f64 y, f64 w, f64 h, f64 radius, f64 thickness, u32 rgba, f64 feather) {
+    ns_unused(feather);
     if (!r || w <= 0.0 || h <= 0.0 || thickness <= 0.0) return;
-    const f64 f = ui_clamp_f64(ui_resolve_feather(feather), 0.0, thickness * 0.5);
+    if (ui_should_snap(r)) {
+        f64 sx = 1.0, sy = 1.0;
+        ui_pixel_scale_xy(r, &sx, &sy);
+        const f64 eff_t = fmax(thickness, 1.0 / fmin(sx, sy));
+        const f64 half = eff_t * 0.5;
+        const f64 srx = r->safe_rect.x;
+        const f64 sry = r->safe_rect.y;
+        const f64 ox0 = ui_snap_min((x - half + srx) * sx) / sx - srx;
+        const f64 oy0 = ui_snap_min((y - half + sry) * sy) / sy - sry;
+        const f64 ox1 = ui_snap_max((x + w + half + srx) * sx) / sx - srx;
+        const f64 oy1 = ui_snap_max((y + h + half + sry) * sy) / sy - sry;
+        const f64 inset_x = 0.5 * ((x - ox0) + (ox1 - (x + w)));
+        const f64 inset_y = 0.5 * ((y - oy0) + (oy1 - (y + h)));
+        const f64 r_out = radius > 0.0 ? fmax(0.0, radius + 0.5 * (inset_x + inset_y)) : 0.0;
+        ui_emit_rrect_sdf(r, ox0, oy0, fmax(ox1, ox0 + 1.0 / sx), fmax(oy1, oy0 + 1.0 / sy), r_out, eff_t, rgba);
+        return;
+    }
     const f64 half = thickness * 0.5;
-    f64 outer[4 * 9 * 2], outer_solid[4 * 9 * 2];
-    f64 inner_solid[4 * 9 * 2], inner[4 * 9 * 2];
-    i32 n = 0, n2 = 0;
-    ui_round_rect_points(outer, &n, x - half, y - half, w + thickness, h + thickness, radius + half);
-    ui_round_rect_points(outer_solid, &n2, x - half + f, y - half + f,
-                         w + thickness - f * 2.0, h + thickness - f * 2.0, fmax(0.01, radius + half - f));
-    ui_round_rect_points(inner_solid, &n2, x + half - f, y + half - f,
-                         w - thickness + f * 2.0, h - thickness + f * 2.0, fmax(0.01, radius - half + f));
-    ui_round_rect_points(inner, &n2, x + half, y + half,
-                         w - thickness, h - thickness, fmax(0.01, radius - half));
-    if (n < 3 || n2 != n) return;
-    r->current_texture_id = UI_WHITE_TEXTURE;
-    const u32 transparent = ui_color_alpha_mul(rgba, 0.0);
-    ui_draw_round_ring(r, outer, outer_solid, n, transparent, rgba);
-    ui_draw_round_ring(r, outer_solid, inner_solid, n, rgba, rgba);
-    ui_draw_round_ring(r, inner_solid, inner, n, rgba, transparent);
+    const f64 r_out = radius > 0.0 ? radius + half : 0.0;
+    ui_emit_rrect_sdf(r, x - half, y - half, x + w + half, y + h + half, r_out, thickness, rgba);
 }
 
 void ui_stroke_round_rect_per_corner(ui_renderer *r, f64 x, f64 y, f64 w, f64 h, f64 rtl, f64 rtr, f64 rbl, f64 rbr, f64 thickness, u32 rgba, f64 feather) {
@@ -4143,7 +4348,7 @@ static ns_bool ui_plan_draws(ui_renderer *r, ns_bool panel, ns_bool hud) {
         if (msdf) run->msdf = true;
         run->vertex_count += cmd->vertex_count;
         ui_vertex *v = r->vertices + cmd->vertex_offset;
-        for (i32 j = 0; j < cmd->vertex_count; j++) v[j].meta = meta;
+        for (i32 j = 0; j < cmd->vertex_count; j++) v[j].meta = (v[j].meta & ~UI_RRECT_META_MASK) | meta;
     }
     return true;
 }
@@ -5074,8 +5279,23 @@ f64 ui_widgets_mouse_y(ui_widgets *w) { return w ? w->input.mouse_y : 0.0; }
 
 f64 ui_pixel_scale(ui_renderer *r) {
     if (!r) return 1.0;
+    if (r->pixel_scale_override > 0.0) return r->pixel_scale_override;
     if (r->v && r->v->framebuffer_width > 0 && r->rect.w > 0.0) return (f64)r->v->framebuffer_width / r->rect.w;
     return r->content_scale > 0.0 ? r->content_scale : 1.0;
+}
+
+void ui_set_pixel_snap(ui_renderer *r, ns_bool enabled) {
+    if (!r) return;
+    r->pixel_snap_disabled = !enabled;
+}
+
+ns_bool ui_pixel_snap(ui_renderer *r) {
+    return r && !r->pixel_snap_disabled;
+}
+
+void ui_set_pixel_scale(ui_renderer *r, f64 scale) {
+    if (!r) return;
+    r->pixel_scale_override = scale > 0.0 ? scale : 0.0;
 }
 
 ns_bool ui_rect_clipped(ui_renderer *r, f64 x, f64 y, f64 w, f64 h) {
@@ -5088,6 +5308,20 @@ void ui_fill_rect(ui_renderer *r, f64 x, f64 y, f64 w, f64 h, u32 rgba, f64 feat
     feather = ui_resolve_feather(feather);
     ns_unused(feather);
     if (!r || w <= 0 || h <= 0) return;
+    if (ui_should_snap(r)) {
+        f64 sx = 1.0, sy = 1.0;
+        ui_pixel_scale_xy(r, &sx, &sy);
+        if (w * sx <= 2.5) {
+            const f64 srx = r->safe_rect.x;
+            x = ui_snap_nearest((x + srx) * sx) / sx - srx;
+            w = fmax(1.0, floor(w * sx + 0.5)) / sx;
+        }
+        if (h * sy <= 2.5) {
+            const f64 sry = r->safe_rect.y;
+            y = ui_snap_nearest((y + sry) * sy) / sy - sry;
+            h = fmax(1.0, floor(h * sy + 0.5)) / sy;
+        }
+    }
     r->current_texture_id = UI_WHITE_TEXTURE;
     ui_push_quad_ex(r, x, y, x + w, y + h, 0, 0, 0, 0, rgba, UI_KIND_IMAGE, 0, 0, 0);
 }
@@ -5152,11 +5386,28 @@ static void ui_draw_round_ring(ui_renderer *r, const f64 *outer, const f64 *inne
 
 void ui_fill_round_rect(ui_renderer *r, f64 x, f64 y, f64 w, f64 h, f64 radius, u32 rgba, f64 feather) {
     if (!r || w <= 0 || h <= 0) return;
+    if (feather <= 1.5) {
+        if (ui_should_snap(r)) {
+            f64 sx = 1.0, sy = 1.0;
+            ui_pixel_scale_xy(r, &sx, &sy);
+            const f64 srx = r->safe_rect.x;
+            const f64 sry = r->safe_rect.y;
+            const f64 x0 = ui_snap_nearest((x + srx) * sx) / sx - srx;
+            const f64 y0 = ui_snap_nearest((y + sry) * sy) / sy - sry;
+            const f64 x1 = ui_snap_nearest((x + w + srx) * sx) / sx - srx;
+            const f64 y1 = ui_snap_nearest((y + h + sry) * sy) / sy - sry;
+            ui_emit_rrect_sdf(r, x0, y0, fmax(x1, x0 + 1.0 / sx), fmax(y1, y0 + 1.0 / sy), radius, 0.0, rgba);
+            return;
+        }
+        ui_emit_rrect_sdf(r, x, y, x + w, y + h, radius, 0.0, rgba);
+        return;
+    }
     const f64 f = ui_clamp_f64(ui_resolve_feather(feather), 0.0, fmin(w, h) * 0.5);
     f64 outer[4 * 9 * 2], inner[4 * 9 * 2];
     i32 n = 0, inner_n = 0;
+    const f64 inner_rad = radius <= 0.0 ? 0.0 : fmax(0.01, radius - f);
     ui_round_rect_points(outer, &n, x, y, w, h, radius);
-    ui_round_rect_points(inner, &inner_n, x + f, y + f, w - f * 2.0, h - f * 2.0, fmax(0.01, radius - f));
+    ui_round_rect_points(inner, &inner_n, x + f, y + f, w - f * 2.0, h - f * 2.0, inner_rad);
     if (n < 3 || inner_n != n) return;
     r->current_texture_id = UI_WHITE_TEXTURE;
     const f64 cx = x + w * 0.5;

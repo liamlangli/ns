@@ -155,6 +155,9 @@ extern void ui_push_clip(void *, f64, f64, f64, f64);
 extern void ui_push_clip_round(void *, f64, f64, f64, f64, f64);
 extern void ui_pop_clip(void *);
 extern f64 ui_pixel_scale(void *);
+extern void ui_set_pixel_snap(void *, ns_bool);
+extern ns_bool ui_pixel_snap(void *);
+extern void ui_set_pixel_scale(void *, f64);
 extern ns_bool ui_rect_clipped(void *, f64, f64, f64, f64);
 extern i32 ui_rect_batch_create(void *);
 extern void ui_rect_batch_destroy(void *, i32);
@@ -1990,7 +1993,7 @@ static ns_return_bool ns_embedded_sig204(ns_vm *vm, void *target) {
 }
 
 static ns_return_bool ns_embedded_sig205(ns_vm *vm, void *target) {
-    ((void (*)(void *, f64, f64, f64))target)(ns_embedded_arg_pointer(vm, 0), ns_eval_number_f64(vm, ns_embedded_arg(vm, 1)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 2)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 3)));
+    ((void (*)(void *, f64))target)(ns_embedded_arg_pointer(vm, 0), ns_eval_number_f64(vm, ns_embedded_arg(vm, 1)));
     ns_call *call = ns_array_last(vm->call_stack);
     call->ret = ns_nil;
     return ns_return_ok(bool, true);
@@ -2004,62 +2007,69 @@ static ns_return_bool ns_embedded_sig206(ns_vm *vm, void *target) {
 }
 
 static ns_return_bool ns_embedded_sig207(ns_vm *vm, void *target) {
+    ((void (*)(void *, f64, f64, f64))target)(ns_embedded_arg_pointer(vm, 0), ns_eval_number_f64(vm, ns_embedded_arg(vm, 1)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 2)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 3)));
+    ns_call *call = ns_array_last(vm->call_stack);
+    call->ret = ns_nil;
+    return ns_return_ok(bool, true);
+}
+
+static ns_return_bool ns_embedded_sig208(ns_vm *vm, void *target) {
     f64 result = ((f64 (*)(void *, const char *, f64, f64, f64, f64, f64, f64, f64, ns_bool))target)(ns_embedded_arg_pointer(vm, 0), ns_embedded_arg_str(vm, 1), ns_eval_number_f64(vm, ns_embedded_arg(vm, 2)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 3)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 4)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 5)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 6)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 7)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 8)), ns_eval_bool(vm, ns_embedded_arg(vm, 9)));
     ns_embedded_return_scalar(vm, &result, sizeof(result));
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig208(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig209(ns_vm *vm, void *target) {
     f64 result = ((f64 (*)(void *, i32, void *, f64, f64, f64))target)(ns_embedded_arg_pointer(vm, 0), ns_eval_number_i32(vm, ns_embedded_arg(vm, 1)), ns_embedded_arg_pointer(vm, 2), ns_eval_number_f64(vm, ns_embedded_arg(vm, 3)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 4)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 5)));
     ns_embedded_return_scalar(vm, &result, sizeof(result));
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig209(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig210(ns_vm *vm, void *target) {
     f64 result = ((f64 (*)(void *, const char *, void *, f64, f64, f64))target)(ns_embedded_arg_pointer(vm, 0), ns_embedded_arg_str(vm, 1), ns_embedded_arg_pointer(vm, 2), ns_eval_number_f64(vm, ns_embedded_arg(vm, 3)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 4)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 5)));
     ns_embedded_return_scalar(vm, &result, sizeof(result));
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig210(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig211(ns_vm *vm, void *target) {
     ((void (*)(void *, void *, i32, f64, u32, f64))target)(ns_embedded_arg_pointer(vm, 0), ns_embedded_arg_pointer(vm, 1), ns_eval_number_i32(vm, ns_embedded_arg(vm, 2)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 3)), ns_eval_number_u32(vm, ns_embedded_arg(vm, 4)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 5)));
     ns_call *call = ns_array_last(vm->call_stack);
     call->ret = ns_nil;
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig211(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig212(ns_vm *vm, void *target) {
     ((void (*)(void *, f64, f64, f64, f64, f64, f64, f64, f64, f64, u32, f64))target)(ns_embedded_arg_pointer(vm, 0), ns_eval_number_f64(vm, ns_embedded_arg(vm, 1)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 2)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 3)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 4)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 5)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 6)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 7)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 8)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 9)), ns_eval_number_u32(vm, ns_embedded_arg(vm, 10)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 11)));
     ns_call *call = ns_array_last(vm->call_stack);
     call->ret = ns_nil;
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig212(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig213(ns_vm *vm, void *target) {
     i32 result = ((i32 (*)(void *, const char *, f64, i32, f64))target)(ns_embedded_arg_pointer(vm, 0), ns_embedded_arg_str(vm, 1), ns_eval_number_f64(vm, ns_embedded_arg(vm, 2)), ns_eval_number_i32(vm, ns_embedded_arg(vm, 3)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 4)));
     ns_embedded_return_scalar(vm, &result, sizeof(result));
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig213(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig214(ns_vm *vm, void *target) {
     f64 result = ((f64 (*)(void *, const char *, i32, f64, i32))target)(ns_embedded_arg_pointer(vm, 0), ns_embedded_arg_str(vm, 1), ns_eval_number_i32(vm, ns_embedded_arg(vm, 2)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 3)), ns_eval_number_i32(vm, ns_embedded_arg(vm, 4)));
     ns_embedded_return_scalar(vm, &result, sizeof(result));
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig214(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig215(ns_vm *vm, void *target) {
     ns_bool result = ((ns_bool (*)(void *, void *, const char *))target)(ns_embedded_arg_pointer(vm, 0), ns_embedded_arg_pointer(vm, 1), ns_embedded_arg_str(vm, 2));
     ns_embedded_return_scalar(vm, &result, sizeof(result));
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig215(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig216(ns_vm *vm, void *target) {
     ns_bool result = ((ns_bool (*)(void *, void *, i32, const char *, f64, f64, f64, f64, f64, i32, f64, f64, ns_bool, ns_bool, ns_bool))target)(ns_embedded_arg_pointer(vm, 0), ns_embedded_arg_pointer(vm, 1), ns_eval_number_i32(vm, ns_embedded_arg(vm, 2)), ns_embedded_arg_str(vm, 3), ns_eval_number_f64(vm, ns_embedded_arg(vm, 4)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 5)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 6)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 7)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 8)), ns_eval_number_i32(vm, ns_embedded_arg(vm, 9)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 10)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 11)), ns_eval_bool(vm, ns_embedded_arg(vm, 12)), ns_eval_bool(vm, ns_embedded_arg(vm, 13)), ns_eval_bool(vm, ns_embedded_arg(vm, 14)));
     ns_embedded_return_scalar(vm, &result, sizeof(result));
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig216(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig217(ns_vm *vm, void *target) {
     const char *result = ((const char * (*)(const char *, void *))target)(ns_embedded_arg_str(vm, 0), ns_embedded_arg_pointer(vm, 1));
     ns_call *call = ns_array_last(vm->call_stack);
     call->ret.t = ns_type_str;
@@ -2067,57 +2077,57 @@ static ns_return_bool ns_embedded_sig216(ns_vm *vm, void *target) {
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig217(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig218(ns_vm *vm, void *target) {
     f64 result = ((f64 (*)(void *, f64, f64, f64, i32))target)(ns_embedded_arg_pointer(vm, 0), ns_eval_number_f64(vm, ns_embedded_arg(vm, 1)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 2)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 3)), ns_eval_number_i32(vm, ns_embedded_arg(vm, 4)));
     ns_embedded_return_scalar(vm, &result, sizeof(result));
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig218(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig219(ns_vm *vm, void *target) {
     f64 result = ((f64 (*)(void *, const char *, f64, i32))target)(ns_embedded_arg_pointer(vm, 0), ns_embedded_arg_str(vm, 1), ns_eval_number_f64(vm, ns_embedded_arg(vm, 2)), ns_eval_number_i32(vm, ns_embedded_arg(vm, 3)));
     ns_embedded_return_scalar(vm, &result, sizeof(result));
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig219(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig220(ns_vm *vm, void *target) {
     ((void (*)(void *, void *, void *))target)(ns_embedded_arg_pointer(vm, 0), ns_embedded_arg_pointer(vm, 1), ns_embedded_arg_pointer(vm, 2));
     ns_call *call = ns_array_last(vm->call_stack);
     call->ret = ns_nil;
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig220(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig221(ns_vm *vm, void *target) {
     ((void (*)(void *, void *, void *, ns_bool))target)(ns_embedded_arg_pointer(vm, 0), ns_embedded_arg_pointer(vm, 1), ns_embedded_arg_pointer(vm, 2), ns_eval_bool(vm, ns_embedded_arg(vm, 3)));
     ns_call *call = ns_array_last(vm->call_stack);
     call->ret = ns_nil;
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig221(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig222(ns_vm *vm, void *target) {
     ns_bool result = ((ns_bool (*)(u32, u32))target)(ns_eval_number_u32(vm, ns_embedded_arg(vm, 0)), ns_eval_number_u32(vm, ns_embedded_arg(vm, 1)));
     ns_embedded_return_scalar(vm, &result, sizeof(result));
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig222(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig223(ns_vm *vm, void *target) {
     i32 result = ((i32 (*)(f64, f64))target)(ns_eval_number_f64(vm, ns_embedded_arg(vm, 0)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 1)));
     ns_embedded_return_scalar(vm, &result, sizeof(result));
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig223(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig224(ns_vm *vm, void *target) {
     void *result = ((void * (*)(const char *, i32, i32))target)(ns_embedded_arg_str(vm, 0), ns_eval_number_i32(vm, ns_embedded_arg(vm, 1)), ns_eval_number_i32(vm, ns_embedded_arg(vm, 2)));
     ns_embedded_return_pointer(vm, result);
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig224(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig225(ns_vm *vm, void *target) {
     f32 result = ((f32 (*)(void *, i32, i32))target)(ns_embedded_arg_pointer(vm, 0), ns_eval_number_i32(vm, ns_embedded_arg(vm, 1)), ns_eval_number_i32(vm, ns_embedded_arg(vm, 2)));
     ns_embedded_return_scalar(vm, &result, sizeof(result));
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig225(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig226(ns_vm *vm, void *target) {
     const char *result = ((const char * (*)(void *))target)(ns_embedded_arg_pointer(vm, 0));
     ns_call *call = ns_array_last(vm->call_stack);
     call->ret.t = ns_type_str;
@@ -2125,47 +2135,47 @@ static ns_return_bool ns_embedded_sig225(ns_vm *vm, void *target) {
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig226(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig227(ns_vm *vm, void *target) {
     f64 result = ((f64 (*)(i32, i32, i32))target)(ns_eval_number_i32(vm, ns_embedded_arg(vm, 0)), ns_eval_number_i32(vm, ns_embedded_arg(vm, 1)), ns_eval_number_i32(vm, ns_embedded_arg(vm, 2)));
     ns_embedded_return_scalar(vm, &result, sizeof(result));
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig227(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig228(ns_vm *vm, void *target) {
     ns_bool result = ((ns_bool (*)(ns_bool))target)(ns_eval_bool(vm, ns_embedded_arg(vm, 0)));
     ns_embedded_return_scalar(vm, &result, sizeof(result));
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig228(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig229(ns_vm *vm, void *target) {
     ((void (*)(void *, f64, f64))target)(ns_embedded_arg_pointer(vm, 0), ns_eval_number_f64(vm, ns_embedded_arg(vm, 1)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 2)));
     ns_call *call = ns_array_last(vm->call_stack);
     call->ret = ns_nil;
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig229(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig230(ns_vm *vm, void *target) {
     ((void (*)(void *, i32, i32, i32, f64, f64, f64, f64, f64, f64, i32))target)(ns_embedded_arg_pointer(vm, 0), ns_eval_number_i32(vm, ns_embedded_arg(vm, 1)), ns_eval_number_i32(vm, ns_embedded_arg(vm, 2)), ns_eval_number_i32(vm, ns_embedded_arg(vm, 3)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 4)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 5)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 6)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 7)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 8)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 9)), ns_eval_number_i32(vm, ns_embedded_arg(vm, 10)));
     ns_call *call = ns_array_last(vm->call_stack);
     call->ret = ns_nil;
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig230(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig231(ns_vm *vm, void *target) {
     ((void (*)(void *, i32, f64))target)(ns_embedded_arg_pointer(vm, 0), ns_eval_number_i32(vm, ns_embedded_arg(vm, 1)), ns_eval_number_f64(vm, ns_embedded_arg(vm, 2)));
     ns_call *call = ns_array_last(vm->call_stack);
     call->ret = ns_nil;
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig231(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig232(ns_vm *vm, void *target) {
     ((void (*)(i32, const char *, const char *, f64))target)(ns_eval_number_i32(vm, ns_embedded_arg(vm, 0)), ns_embedded_arg_str(vm, 1), ns_embedded_arg_str(vm, 2), ns_eval_number_f64(vm, ns_embedded_arg(vm, 3)));
     ns_call *call = ns_array_last(vm->call_stack);
     call->ret = ns_nil;
     return ns_return_ok(bool, true);
 }
 
-static ns_return_bool ns_embedded_sig232(ns_vm *vm, void *target) {
+static ns_return_bool ns_embedded_sig233(ns_vm *vm, void *target) {
     ((void (*)(void *, const char *))target)(ns_embedded_arg_pointer(vm, 0), ns_embedded_arg_str(vm, 1));
     ns_call *call = ns_array_last(vm->call_stack);
     call->ret = ns_nil;
@@ -3089,7 +3099,7 @@ static u64 ns_embedded_cpu204(void *target, const u64 *a) {
 }
 
 static u64 ns_embedded_cpu205(void *target, const u64 *a) {
-    ((void (*)(void *, f64, f64, f64))target)((void *)(uintptr_t)a[0], ns_cpu_shim_f64(a[1]), ns_cpu_shim_f64(a[2]), ns_cpu_shim_f64(a[3]));
+    ((void (*)(void *, f64))target)((void *)(uintptr_t)a[0], ns_cpu_shim_f64(a[1]));
     return 0;
 }
 
@@ -3099,114 +3109,119 @@ static u64 ns_embedded_cpu206(void *target, const u64 *a) {
 }
 
 static u64 ns_embedded_cpu207(void *target, const u64 *a) {
-    return ns_cpu_shim_f64_bits(((f64 (*)(void *, const char *, f64, f64, f64, f64, f64, f64, f64, ns_bool))target)((void *)(uintptr_t)a[0], (const char *)(uintptr_t)a[1], ns_cpu_shim_f64(a[2]), ns_cpu_shim_f64(a[3]), ns_cpu_shim_f64(a[4]), ns_cpu_shim_f64(a[5]), ns_cpu_shim_f64(a[6]), ns_cpu_shim_f64(a[7]), ns_cpu_shim_f64(a[8]), (ns_bool)a[9]));
+    ((void (*)(void *, f64, f64, f64))target)((void *)(uintptr_t)a[0], ns_cpu_shim_f64(a[1]), ns_cpu_shim_f64(a[2]), ns_cpu_shim_f64(a[3]));
+    return 0;
 }
 
 static u64 ns_embedded_cpu208(void *target, const u64 *a) {
-    return ns_cpu_shim_f64_bits(((f64 (*)(void *, i32, void *, f64, f64, f64))target)((void *)(uintptr_t)a[0], (i32)a[1], (void *)(uintptr_t)a[2], ns_cpu_shim_f64(a[3]), ns_cpu_shim_f64(a[4]), ns_cpu_shim_f64(a[5])));
+    return ns_cpu_shim_f64_bits(((f64 (*)(void *, const char *, f64, f64, f64, f64, f64, f64, f64, ns_bool))target)((void *)(uintptr_t)a[0], (const char *)(uintptr_t)a[1], ns_cpu_shim_f64(a[2]), ns_cpu_shim_f64(a[3]), ns_cpu_shim_f64(a[4]), ns_cpu_shim_f64(a[5]), ns_cpu_shim_f64(a[6]), ns_cpu_shim_f64(a[7]), ns_cpu_shim_f64(a[8]), (ns_bool)a[9]));
 }
 
 static u64 ns_embedded_cpu209(void *target, const u64 *a) {
-    return ns_cpu_shim_f64_bits(((f64 (*)(void *, const char *, void *, f64, f64, f64))target)((void *)(uintptr_t)a[0], (const char *)(uintptr_t)a[1], (void *)(uintptr_t)a[2], ns_cpu_shim_f64(a[3]), ns_cpu_shim_f64(a[4]), ns_cpu_shim_f64(a[5])));
+    return ns_cpu_shim_f64_bits(((f64 (*)(void *, i32, void *, f64, f64, f64))target)((void *)(uintptr_t)a[0], (i32)a[1], (void *)(uintptr_t)a[2], ns_cpu_shim_f64(a[3]), ns_cpu_shim_f64(a[4]), ns_cpu_shim_f64(a[5])));
 }
 
 static u64 ns_embedded_cpu210(void *target, const u64 *a) {
+    return ns_cpu_shim_f64_bits(((f64 (*)(void *, const char *, void *, f64, f64, f64))target)((void *)(uintptr_t)a[0], (const char *)(uintptr_t)a[1], (void *)(uintptr_t)a[2], ns_cpu_shim_f64(a[3]), ns_cpu_shim_f64(a[4]), ns_cpu_shim_f64(a[5])));
+}
+
+static u64 ns_embedded_cpu211(void *target, const u64 *a) {
     ((void (*)(void *, void *, i32, f64, u32, f64))target)((void *)(uintptr_t)a[0], (void *)(uintptr_t)a[1], (i32)a[2], ns_cpu_shim_f64(a[3]), (u32)a[4], ns_cpu_shim_f64(a[5]));
     return 0;
 }
 
-static u64 ns_embedded_cpu211(void *target, const u64 *a) {
+static u64 ns_embedded_cpu212(void *target, const u64 *a) {
     ((void (*)(void *, f64, f64, f64, f64, f64, f64, f64, f64, f64, u32, f64))target)((void *)(uintptr_t)a[0], ns_cpu_shim_f64(a[1]), ns_cpu_shim_f64(a[2]), ns_cpu_shim_f64(a[3]), ns_cpu_shim_f64(a[4]), ns_cpu_shim_f64(a[5]), ns_cpu_shim_f64(a[6]), ns_cpu_shim_f64(a[7]), ns_cpu_shim_f64(a[8]), ns_cpu_shim_f64(a[9]), (u32)a[10], ns_cpu_shim_f64(a[11]));
     return 0;
 }
 
-static u64 ns_embedded_cpu212(void *target, const u64 *a) {
+static u64 ns_embedded_cpu213(void *target, const u64 *a) {
     return (u64)(i64)((i32 (*)(void *, const char *, f64, i32, f64))target)((void *)(uintptr_t)a[0], (const char *)(uintptr_t)a[1], ns_cpu_shim_f64(a[2]), (i32)a[3], ns_cpu_shim_f64(a[4]));
 }
 
-static u64 ns_embedded_cpu213(void *target, const u64 *a) {
+static u64 ns_embedded_cpu214(void *target, const u64 *a) {
     return ns_cpu_shim_f64_bits(((f64 (*)(void *, const char *, i32, f64, i32))target)((void *)(uintptr_t)a[0], (const char *)(uintptr_t)a[1], (i32)a[2], ns_cpu_shim_f64(a[3]), (i32)a[4]));
 }
 
-static u64 ns_embedded_cpu214(void *target, const u64 *a) {
+static u64 ns_embedded_cpu215(void *target, const u64 *a) {
     return (u64)(i64)((ns_bool (*)(void *, void *, const char *))target)((void *)(uintptr_t)a[0], (void *)(uintptr_t)a[1], (const char *)(uintptr_t)a[2]);
 }
 
-static u64 ns_embedded_cpu215(void *target, const u64 *a) {
+static u64 ns_embedded_cpu216(void *target, const u64 *a) {
     return (u64)(i64)((ns_bool (*)(void *, void *, i32, const char *, f64, f64, f64, f64, f64, i32, f64, f64, ns_bool, ns_bool, ns_bool))target)((void *)(uintptr_t)a[0], (void *)(uintptr_t)a[1], (i32)a[2], (const char *)(uintptr_t)a[3], ns_cpu_shim_f64(a[4]), ns_cpu_shim_f64(a[5]), ns_cpu_shim_f64(a[6]), ns_cpu_shim_f64(a[7]), ns_cpu_shim_f64(a[8]), (i32)a[9], ns_cpu_shim_f64(a[10]), ns_cpu_shim_f64(a[11]), (ns_bool)a[12], (ns_bool)a[13], (ns_bool)a[14]);
 }
 
-static u64 ns_embedded_cpu216(void *target, const u64 *a) {
+static u64 ns_embedded_cpu217(void *target, const u64 *a) {
     return (u64)(uintptr_t)((const char * (*)(const char *, void *))target)((const char *)(uintptr_t)a[0], (void *)(uintptr_t)a[1]);
 }
 
-static u64 ns_embedded_cpu217(void *target, const u64 *a) {
+static u64 ns_embedded_cpu218(void *target, const u64 *a) {
     return ns_cpu_shim_f64_bits(((f64 (*)(void *, f64, f64, f64, i32))target)((void *)(uintptr_t)a[0], ns_cpu_shim_f64(a[1]), ns_cpu_shim_f64(a[2]), ns_cpu_shim_f64(a[3]), (i32)a[4]));
 }
 
-static u64 ns_embedded_cpu218(void *target, const u64 *a) {
+static u64 ns_embedded_cpu219(void *target, const u64 *a) {
     return ns_cpu_shim_f64_bits(((f64 (*)(void *, const char *, f64, i32))target)((void *)(uintptr_t)a[0], (const char *)(uintptr_t)a[1], ns_cpu_shim_f64(a[2]), (i32)a[3]));
 }
 
-static u64 ns_embedded_cpu219(void *target, const u64 *a) {
+static u64 ns_embedded_cpu220(void *target, const u64 *a) {
     ((void (*)(void *, void *, void *))target)((void *)(uintptr_t)a[0], (void *)(uintptr_t)a[1], (void *)(uintptr_t)a[2]);
     return 0;
 }
 
-static u64 ns_embedded_cpu220(void *target, const u64 *a) {
+static u64 ns_embedded_cpu221(void *target, const u64 *a) {
     ((void (*)(void *, void *, void *, ns_bool))target)((void *)(uintptr_t)a[0], (void *)(uintptr_t)a[1], (void *)(uintptr_t)a[2], (ns_bool)a[3]);
     return 0;
 }
 
-static u64 ns_embedded_cpu221(void *target, const u64 *a) {
+static u64 ns_embedded_cpu222(void *target, const u64 *a) {
     return (u64)(i64)((ns_bool (*)(u32, u32))target)((u32)a[0], (u32)a[1]);
 }
 
-static u64 ns_embedded_cpu222(void *target, const u64 *a) {
+static u64 ns_embedded_cpu223(void *target, const u64 *a) {
     return (u64)(i64)((i32 (*)(f64, f64))target)(ns_cpu_shim_f64(a[0]), ns_cpu_shim_f64(a[1]));
 }
 
-static u64 ns_embedded_cpu223(void *target, const u64 *a) {
+static u64 ns_embedded_cpu224(void *target, const u64 *a) {
     return (u64)(uintptr_t)((void * (*)(const char *, i32, i32))target)((const char *)(uintptr_t)a[0], (i32)a[1], (i32)a[2]);
 }
 
-static u64 ns_embedded_cpu224(void *target, const u64 *a) {
+static u64 ns_embedded_cpu225(void *target, const u64 *a) {
     return ns_cpu_shim_f32_bits(((f32 (*)(void *, i32, i32))target)((void *)(uintptr_t)a[0], (i32)a[1], (i32)a[2]));
 }
 
-static u64 ns_embedded_cpu225(void *target, const u64 *a) {
+static u64 ns_embedded_cpu226(void *target, const u64 *a) {
     return (u64)(uintptr_t)((const char * (*)(void *))target)((void *)(uintptr_t)a[0]);
 }
 
-static u64 ns_embedded_cpu226(void *target, const u64 *a) {
+static u64 ns_embedded_cpu227(void *target, const u64 *a) {
     return ns_cpu_shim_f64_bits(((f64 (*)(i32, i32, i32))target)((i32)a[0], (i32)a[1], (i32)a[2]));
 }
 
-static u64 ns_embedded_cpu227(void *target, const u64 *a) {
+static u64 ns_embedded_cpu228(void *target, const u64 *a) {
     return (u64)(i64)((ns_bool (*)(ns_bool))target)((ns_bool)a[0]);
 }
 
-static u64 ns_embedded_cpu228(void *target, const u64 *a) {
+static u64 ns_embedded_cpu229(void *target, const u64 *a) {
     ((void (*)(void *, f64, f64))target)((void *)(uintptr_t)a[0], ns_cpu_shim_f64(a[1]), ns_cpu_shim_f64(a[2]));
     return 0;
 }
 
-static u64 ns_embedded_cpu229(void *target, const u64 *a) {
+static u64 ns_embedded_cpu230(void *target, const u64 *a) {
     ((void (*)(void *, i32, i32, i32, f64, f64, f64, f64, f64, f64, i32))target)((void *)(uintptr_t)a[0], (i32)a[1], (i32)a[2], (i32)a[3], ns_cpu_shim_f64(a[4]), ns_cpu_shim_f64(a[5]), ns_cpu_shim_f64(a[6]), ns_cpu_shim_f64(a[7]), ns_cpu_shim_f64(a[8]), ns_cpu_shim_f64(a[9]), (i32)a[10]);
     return 0;
 }
 
-static u64 ns_embedded_cpu230(void *target, const u64 *a) {
+static u64 ns_embedded_cpu231(void *target, const u64 *a) {
     ((void (*)(void *, i32, f64))target)((void *)(uintptr_t)a[0], (i32)a[1], ns_cpu_shim_f64(a[2]));
     return 0;
 }
 
-static u64 ns_embedded_cpu231(void *target, const u64 *a) {
+static u64 ns_embedded_cpu232(void *target, const u64 *a) {
     ((void (*)(i32, const char *, const char *, f64))target)((i32)a[0], (const char *)(uintptr_t)a[1], (const char *)(uintptr_t)a[2], ns_cpu_shim_f64(a[3]));
     return 0;
 }
 
-static u64 ns_embedded_cpu232(void *target, const u64 *a) {
+static u64 ns_embedded_cpu233(void *target, const u64 *a) {
     ((void (*)(void *, const char *))target)((void *)(uintptr_t)a[0], (const char *)(uintptr_t)a[1]);
     return 0;
 }
@@ -3701,6 +3716,7 @@ static const ns_embedded_entry ns_embedded_entries[] = {
     { "ui_pack_rgba_floats", (void *)ui_pack_rgba_floats, ns_embedded_sig190, ns_embedded_cpu190 },
     { "ui_panel_touch_update", (void *)ui_panel_touch_update, ns_embedded_sig191, ns_embedded_cpu191 },
     { "ui_pixel_scale", (void *)ui_pixel_scale, ns_embedded_sig185, ns_embedded_cpu185 },
+    { "ui_pixel_snap", (void *)ui_pixel_snap, ns_embedded_sig57, ns_embedded_cpu57 },
     { "ui_pop_clip", (void *)ui_pop_clip, ns_embedded_sig86, ns_embedded_cpu86 },
     { "ui_preview_draw", (void *)ui_preview_draw, ns_embedded_sig192, ns_embedded_cpu192 },
     { "ui_preview_height", (void *)ui_preview_height, ns_embedded_sig9, ns_embedded_cpu9 },
@@ -3735,74 +3751,76 @@ static const ns_embedded_entry ns_embedded_entries[] = {
     { "ui_safe_area_enabled", (void *)ui_safe_area_enabled, ns_embedded_sig57, ns_embedded_cpu57 },
     { "ui_safe_rect", (void *)ui_safe_rect, ns_embedded_sig202, ns_embedded_cpu202 },
     { "ui_set_panel", (void *)ui_set_panel, ns_embedded_sig204, ns_embedded_cpu204 },
-    { "ui_set_plane_focus", (void *)ui_set_plane_focus, ns_embedded_sig205, ns_embedded_cpu205 },
+    { "ui_set_pixel_scale", (void *)ui_set_pixel_scale, ns_embedded_sig205, ns_embedded_cpu205 },
+    { "ui_set_pixel_snap", (void *)ui_set_pixel_snap, ns_embedded_sig206, ns_embedded_cpu206 },
+    { "ui_set_plane_focus", (void *)ui_set_plane_focus, ns_embedded_sig207, ns_embedded_cpu207 },
     { "ui_set_safe_area_enabled", (void *)ui_set_safe_area_enabled, ns_embedded_sig206, ns_embedded_cpu206 },
     { "ui_set_safe_area_insets", (void *)ui_set_safe_area_insets, ns_embedded_sig193, ns_embedded_cpu193 },
-    { "ui_slider", (void *)ui_slider, ns_embedded_sig207, ns_embedded_cpu207 },
-    { "ui_slider_id", (void *)ui_slider_id, ns_embedded_sig208, ns_embedded_cpu208 },
-    { "ui_slider_rect", (void *)ui_slider_rect, ns_embedded_sig209, ns_embedded_cpu209 },
+    { "ui_slider", (void *)ui_slider, ns_embedded_sig208, ns_embedded_cpu208 },
+    { "ui_slider_id", (void *)ui_slider_id, ns_embedded_sig209, ns_embedded_cpu209 },
+    { "ui_slider_rect", (void *)ui_slider_rect, ns_embedded_sig210, ns_embedded_cpu210 },
     { "ui_stroke_circle", (void *)ui_stroke_circle, ns_embedded_sig177, ns_embedded_cpu177 },
     { "ui_stroke_line", (void *)ui_stroke_line, ns_embedded_sig179, ns_embedded_cpu179 },
-    { "ui_stroke_polyline", (void *)ui_stroke_polyline, ns_embedded_sig210, ns_embedded_cpu210 },
+    { "ui_stroke_polyline", (void *)ui_stroke_polyline, ns_embedded_sig211, ns_embedded_cpu211 },
     { "ui_stroke_rect", (void *)ui_stroke_rect, ns_embedded_sig179, ns_embedded_cpu179 },
     { "ui_stroke_round_rect", (void *)ui_stroke_round_rect, ns_embedded_sig174, ns_embedded_cpu174 },
-    { "ui_stroke_round_rect_per_corner", (void *)ui_stroke_round_rect_per_corner, ns_embedded_sig211, ns_embedded_cpu211 },
+    { "ui_stroke_round_rect_per_corner", (void *)ui_stroke_round_rect_per_corner, ns_embedded_sig212, ns_embedded_cpu212 },
     { "ui_surface_height", (void *)ui_surface_height, ns_embedded_sig140, ns_embedded_cpu140 },
     { "ui_surface_rect", (void *)ui_surface_rect, ns_embedded_sig202, ns_embedded_cpu202 },
     { "ui_surface_width", (void *)ui_surface_width, ns_embedded_sig140, ns_embedded_cpu140 },
     { "ui_surface_x", (void *)ui_surface_x, ns_embedded_sig168, ns_embedded_cpu168 },
     { "ui_surface_y", (void *)ui_surface_y, ns_embedded_sig168, ns_embedded_cpu168 },
-    { "ui_text_index_at_x", (void *)ui_text_index_at_x, ns_embedded_sig212, ns_embedded_cpu212 },
+    { "ui_text_index_at_x", (void *)ui_text_index_at_x, ns_embedded_sig213, ns_embedded_cpu213 },
     { "ui_text_line_height", (void *)ui_text_line_height, ns_embedded_sig189, ns_embedded_cpu189 },
-    { "ui_text_prefix_width", (void *)ui_text_prefix_width, ns_embedded_sig213, ns_embedded_cpu213 },
+    { "ui_text_prefix_width", (void *)ui_text_prefix_width, ns_embedded_sig214, ns_embedded_cpu214 },
     { "ui_text_sel_clear", (void *)ui_text_sel_clear, ns_embedded_sig86, ns_embedded_cpu86 },
-    { "ui_text_sel_copy", (void *)ui_text_sel_copy, ns_embedded_sig214, ns_embedded_cpu214 },
+    { "ui_text_sel_copy", (void *)ui_text_sel_copy, ns_embedded_sig215, ns_embedded_cpu215 },
     { "ui_text_sel_create", (void *)ui_text_sel_create, ns_embedded_sig100, ns_embedded_cpu100 },
     { "ui_text_sel_has", (void *)ui_text_sel_has, ns_embedded_sig57, ns_embedded_cpu57 },
     { "ui_text_sel_hi", (void *)ui_text_sel_hi, ns_embedded_sig140, ns_embedded_cpu140 },
-    { "ui_text_sel_interact", (void *)ui_text_sel_interact, ns_embedded_sig215, ns_embedded_cpu215 },
+    { "ui_text_sel_interact", (void *)ui_text_sel_interact, ns_embedded_sig216, ns_embedded_cpu216 },
     { "ui_text_sel_lo", (void *)ui_text_sel_lo, ns_embedded_sig140, ns_embedded_cpu140 },
-    { "ui_text_sel_slice", (void *)ui_text_sel_slice, ns_embedded_sig216, ns_embedded_cpu216 },
-    { "ui_text_v_center_y", (void *)ui_text_v_center_y, ns_embedded_sig217, ns_embedded_cpu217 },
+    { "ui_text_sel_slice", (void *)ui_text_sel_slice, ns_embedded_sig217, ns_embedded_cpu217 },
+    { "ui_text_v_center_y", (void *)ui_text_v_center_y, ns_embedded_sig218, ns_embedded_cpu218 },
     { "ui_text_vertical_column_count", (void *)ui_text_vertical_column_count, ns_embedded_sig5, ns_embedded_cpu5 },
     { "ui_text_vertical_column_width", (void *)ui_text_vertical_column_width, ns_embedded_sig189, ns_embedded_cpu189 },
     { "ui_text_vertical_max_run", (void *)ui_text_vertical_max_run, ns_embedded_sig5, ns_embedded_cpu5 },
     { "ui_text_vertical_size", (void *)ui_text_vertical_size, ns_embedded_sig188, ns_embedded_cpu188 },
-    { "ui_text_width", (void *)ui_text_width, ns_embedded_sig218, ns_embedded_cpu218 },
+    { "ui_text_width", (void *)ui_text_width, ns_embedded_sig219, ns_embedded_cpu219 },
     { "ui_theme_empty", (void *)ui_theme_empty, ns_embedded_sig100, ns_embedded_cpu100 },
-    { "ui_widgets_begin_frame", (void *)ui_widgets_begin_frame, ns_embedded_sig219, ns_embedded_cpu219 },
-    { "ui_widgets_begin_view", (void *)ui_widgets_begin_view, ns_embedded_sig220, ns_embedded_cpu220 },
+    { "ui_widgets_begin_frame", (void *)ui_widgets_begin_frame, ns_embedded_sig220, ns_embedded_cpu220 },
+    { "ui_widgets_begin_view", (void *)ui_widgets_begin_view, ns_embedded_sig221, ns_embedded_cpu221 },
     { "ui_widgets_create", (void *)ui_widgets_create, ns_embedded_sig202, ns_embedded_cpu202 },
     { "ui_widgets_destroy", (void *)ui_widgets_destroy, ns_embedded_sig86, ns_embedded_cpu86 },
     { "ui_widgets_end_frame", (void *)ui_widgets_end_frame, ns_embedded_sig86, ns_embedded_cpu86 },
     { "ui_widgets_mouse_x", (void *)ui_widgets_mouse_x, ns_embedded_sig185, ns_embedded_cpu185 },
     { "ui_widgets_mouse_y", (void *)ui_widgets_mouse_y, ns_embedded_sig185, ns_embedded_cpu185 },
     { "ui_widgets_set_light", (void *)ui_widgets_set_light, ns_embedded_sig206, ns_embedded_cpu206 },
-    { "view_ar_camera_texture", (void *)view_ar_camera_texture, ns_embedded_sig221, ns_embedded_cpu221 },
-    { "view_ar_snapshot", (void *)view_ar_snapshot, ns_embedded_sig222, ns_embedded_cpu222 },
+    { "view_ar_camera_texture", (void *)view_ar_camera_texture, ns_embedded_sig222, ns_embedded_cpu222 },
+    { "view_ar_snapshot", (void *)view_ar_snapshot, ns_embedded_sig223, ns_embedded_cpu223 },
     { "view_ar_start", (void *)view_ar_start, ns_embedded_sig12, ns_embedded_cpu12 },
     { "view_ar_stop", (void *)view_ar_stop, ns_embedded_sig16, ns_embedded_cpu16 },
     { "view_ar_value", (void *)view_ar_value, ns_embedded_sig0, ns_embedded_cpu0 },
     { "view_capture_require", (void *)view_capture_require, ns_embedded_sig86, ns_embedded_cpu86 },
     { "view_clear_key_presses", (void *)view_clear_key_presses, ns_embedded_sig86, ns_embedded_cpu86 },
     { "view_close", (void *)view_close, ns_embedded_sig86, ns_embedded_cpu86 },
-    { "view_create", (void *)view_create, ns_embedded_sig223, ns_embedded_cpu223 },
-    { "view_create_no_title", (void *)view_create_no_title, ns_embedded_sig223, ns_embedded_cpu223 },
-    { "view_gamepad_axis", (void *)view_gamepad_axis, ns_embedded_sig224, ns_embedded_cpu224 },
-    { "view_gamepad_button", (void *)view_gamepad_button, ns_embedded_sig224, ns_embedded_cpu224 },
+    { "view_create", (void *)view_create, ns_embedded_sig224, ns_embedded_cpu224 },
+    { "view_create_no_title", (void *)view_create_no_title, ns_embedded_sig224, ns_embedded_cpu224 },
+    { "view_gamepad_axis", (void *)view_gamepad_axis, ns_embedded_sig225, ns_embedded_cpu225 },
+    { "view_gamepad_button", (void *)view_gamepad_button, ns_embedded_sig225, ns_embedded_cpu225 },
     { "view_gamepad_button_pressed", (void *)view_gamepad_button_pressed, ns_embedded_sig197, ns_embedded_cpu197 },
     { "view_gamepad_connected", (void *)view_gamepad_connected, ns_embedded_sig152, ns_embedded_cpu152 },
     { "view_gamepad_count", (void *)view_gamepad_count, ns_embedded_sig140, ns_embedded_cpu140 },
     { "view_gesture", (void *)view_gesture, ns_embedded_sig202, ns_embedded_cpu202 },
-    { "view_get_clipboard", (void *)view_get_clipboard, ns_embedded_sig225, ns_embedded_cpu225 },
-    { "view_hand_joint_position", (void *)view_hand_joint_position, ns_embedded_sig226, ns_embedded_cpu226 },
+    { "view_get_clipboard", (void *)view_get_clipboard, ns_embedded_sig226, ns_embedded_cpu226 },
+    { "view_hand_joint_position", (void *)view_hand_joint_position, ns_embedded_sig227, ns_embedded_cpu227 },
     { "view_hand_joint_tracked", (void *)view_hand_joint_tracked, ns_embedded_sig11, ns_embedded_cpu11 },
     { "view_hand_tracked", (void *)view_hand_tracked, ns_embedded_sig2, ns_embedded_cpu2 },
     { "view_hands_snapshot", (void *)view_hands_snapshot, ns_embedded_sig12, ns_embedded_cpu12 },
     { "view_hands_start", (void *)view_hands_start, ns_embedded_sig12, ns_embedded_cpu12 },
     { "view_hands_stop", (void *)view_hands_stop, ns_embedded_sig16, ns_embedded_cpu16 },
     { "view_immersive_eye", (void *)view_immersive_eye, ns_embedded_sig12, ns_embedded_cpu12 },
-    { "view_immersive_request", (void *)view_immersive_request, ns_embedded_sig227, ns_embedded_cpu227 },
+    { "view_immersive_request", (void *)view_immersive_request, ns_embedded_sig228, ns_embedded_cpu228 },
     { "view_immersive_status", (void *)view_immersive_status, ns_embedded_sig12, ns_embedded_cpu12 },
     { "view_immersive_supported", (void *)view_immersive_supported, ns_embedded_sig1, ns_embedded_cpu1 },
     { "view_immersive_value", (void *)view_immersive_value, ns_embedded_sig0, ns_embedded_cpu0 },
@@ -3815,32 +3833,32 @@ static const ns_embedded_entry ns_embedded_entries[] = {
     { "view_on_gesture", (void *)view_on_gesture, ns_embedded_sig193, ns_embedded_cpu193 },
     { "view_on_key_action", (void *)view_on_key_action, ns_embedded_sig203, ns_embedded_cpu203 },
     { "view_on_mouse_btn", (void *)view_on_mouse_btn, ns_embedded_sig203, ns_embedded_cpu203 },
-    { "view_on_mouse_move", (void *)view_on_mouse_move, ns_embedded_sig228, ns_embedded_cpu228 },
-    { "view_on_pointer_event", (void *)view_on_pointer_event, ns_embedded_sig229, ns_embedded_cpu229 },
+    { "view_on_mouse_move", (void *)view_on_mouse_move, ns_embedded_sig229, ns_embedded_cpu229 },
+    { "view_on_pointer_event", (void *)view_on_pointer_event, ns_embedded_sig230, ns_embedded_cpu230 },
     { "view_on_resize", (void *)view_on_resize, ns_embedded_sig203, ns_embedded_cpu203 },
-    { "view_on_scroll", (void *)view_on_scroll, ns_embedded_sig228, ns_embedded_cpu228 },
+    { "view_on_scroll", (void *)view_on_scroll, ns_embedded_sig229, ns_embedded_cpu229 },
     { "view_on_text_input", (void *)view_on_text_input, ns_embedded_sig141, ns_embedded_cpu141 },
-    { "view_on_tool_action", (void *)view_on_tool_action, ns_embedded_sig230, ns_embedded_cpu230 },
+    { "view_on_tool_action", (void *)view_on_tool_action, ns_embedded_sig231, ns_embedded_cpu231 },
     { "view_overlay_action_value", (void *)view_overlay_action_value, ns_embedded_sig3, ns_embedded_cpu3 },
     { "view_overlay_available", (void *)view_overlay_available, ns_embedded_sig1, ns_embedded_cpu1 },
     { "view_overlay_poll_action", (void *)view_overlay_poll_action, ns_embedded_sig12, ns_embedded_cpu12 },
-    { "view_overlay_publish", (void *)view_overlay_publish, ns_embedded_sig231, ns_embedded_cpu231 },
+    { "view_overlay_publish", (void *)view_overlay_publish, ns_embedded_sig232, ns_embedded_cpu232 },
     { "view_request_frame", (void *)view_request_frame, ns_embedded_sig158, ns_embedded_cpu158 },
     { "view_request_frame_after", (void *)view_request_frame_after, ns_embedded_sig158, ns_embedded_cpu158 },
     { "view_run", (void *)view_run, ns_embedded_sig86, ns_embedded_cpu86 },
-    { "view_set_app_name", (void *)view_set_app_name, ns_embedded_sig232, ns_embedded_cpu232 },
-    { "view_set_clipboard", (void *)view_set_clipboard, ns_embedded_sig232, ns_embedded_cpu232 },
+    { "view_set_app_name", (void *)view_set_app_name, ns_embedded_sig233, ns_embedded_cpu233 },
+    { "view_set_clipboard", (void *)view_set_clipboard, ns_embedded_sig233, ns_embedded_cpu233 },
     { "view_set_cursor", (void *)view_set_cursor, ns_embedded_sig158, ns_embedded_cpu158 },
-    { "view_set_dock_menu", (void *)view_set_dock_menu, ns_embedded_sig232, ns_embedded_cpu232 },
+    { "view_set_dock_menu", (void *)view_set_dock_menu, ns_embedded_sig233, ns_embedded_cpu233 },
     { "view_set_frame_per_second", (void *)view_set_frame_per_second, ns_embedded_sig158, ns_embedded_cpu158 },
     { "view_set_fullscreen", (void *)view_set_fullscreen, ns_embedded_sig206, ns_embedded_cpu206 },
     { "view_set_safe_area", (void *)view_set_safe_area, ns_embedded_sig193, ns_embedded_cpu193 },
     { "view_set_text_input", (void *)view_set_text_input, ns_embedded_sig206, ns_embedded_cpu206 },
-    { "view_set_title", (void *)view_set_title, ns_embedded_sig232, ns_embedded_cpu232 },
+    { "view_set_title", (void *)view_set_title, ns_embedded_sig233, ns_embedded_cpu233 },
     { "view_take_dock_menu", (void *)view_take_dock_menu, ns_embedded_sig140, ns_embedded_cpu140 },
     { "view_take_gamepad_button_press", (void *)view_take_gamepad_button_press, ns_embedded_sig197, ns_embedded_cpu197 },
     { "view_take_key_press", (void *)view_take_key_press, ns_embedded_sig9, ns_embedded_cpu9 },
-    { "view_take_text", (void *)view_take_text, ns_embedded_sig225, ns_embedded_cpu225 },
+    { "view_take_text", (void *)view_take_text, ns_embedded_sig226, ns_embedded_cpu226 },
 };
 
 // strcmp over an ns_str (data, len) and a NUL-terminated entry name.

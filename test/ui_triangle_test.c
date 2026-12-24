@@ -800,7 +800,115 @@ static void test_hlsl_ui_shader_and_quad_origin(void) {
     gpu_commit();
 }
 
+static void test_rrect_sdf_primitives(void) {
+    // All three shader backends must handle UI_KIND_RRECT_SDF (kind == 3u),
+    // and HLSL must use two-argument float2 constructors.
+    assert(strstr(ui_shader_src, "if (kind == 3u)") != NULL);
+    assert(strstr(ui_shader_glsl_fs_body, "if (kind == 3u)") != NULL);
+    const char *hlsl_k3 = strstr(ui_shader_hlsl_src, "if (kind == 3u)");
+    assert(hlsl_k3 != NULL);
+    assert(strstr(hlsl_k3, "float2(0.0, 0.0)") != NULL);
+    assert(strstr(hlsl_k3, "float2(rad, rad)") != NULL);
+    assert(strstr(hlsl_k3, "float2(0.0)") == NULL);
+    assert(strstr(hlsl_k3, "float2(rad)") == NULL);
+
+    ui_renderer *r = calloc(1, sizeof(*r));
+    assert(r);
+    r->rect = r->safe_rect = (ui_rect){0, 0, 200, 100};
+    assert(ui_pixel_snap(r));
+    ui_set_pixel_scale(r, 1.0);
+    assert(fabs(ui_pixel_scale(r) - 1.0) < 1e-9);
+
+    // 1) Four SDF primitives each emit 6 vertices and merge into one draw call
+    //    while preserving the upper 19-bit stroke thickness in meta.
+    ui_begin_frame(r);
+    ui_fill_round_rect(r, 10, 10, 40, 20, 3.0, 0xffffffffu, 0.0);
+    ui_stroke_round_rect(r, 10, 10, 40, 20, 3.0, 1.0, 0xffffffffu, 0.0);
+    ui_stroke_rect(r, 60, 10, 40, 20, 1.0, 0xffffffffu, 0.0);
+    ui_stroke_circle(r, 130, 20, 10.0, 1.0, 0xffffffffu, 0.0);
+    assert(r->command_count == 1 && r->vertex_count == 24);
+    assert(r->commands[0].kind == UI_KIND_RRECT_SDF);
+    assert(ui_plan_draws(r, false, false));
+    assert(r->draw_count == 1);
+    assert((r->vertices[0].meta & UI_RRECT_META_MASK) == UI_KIND_RRECT_SDF);
+    assert((r->vertices[0].meta >> UI_RRECT_META_SHIFT) == 0u);
+    assert((r->vertices[6].meta & UI_RRECT_META_MASK) == UI_KIND_RRECT_SDF);
+    assert((r->vertices[6].meta >> UI_RRECT_META_SHIFT) == 256u);
+    assert((r->vertices[12].meta >> UI_RRECT_META_SHIFT) == 256u);
+    assert((r->vertices[18].meta >> UI_RRECT_META_SHIFT) == 256u);
+
+    // 2) Both (x, y, w, h) and (x+0.5, y+0.5, w-1, h-1) align outer edges to
+    //    exact integer physical pixels across all target DPI scales.
+    const f64 scales[] = {1.0, 1.25, 1.5, 1.75, 2.0, 3.0};
+    for (i32 si = 0; si < 6; si++) {
+        const f64 s = scales[si];
+        ui_set_pixel_scale(r, s);
+        ui_begin_frame(r);
+        ui_stroke_round_rect(r, 12.0, 12.0, 64.0, 28.0, 3.0, 1.0, 0xffffffffu, 0.0);
+        ui_stroke_round_rect(r, 12.5, 12.5, 63.0, 27.0, 3.0, 1.0, 0xffffffffu, 0.0);
+        const ui_vertex *a = &r->vertices[0];
+        const ui_vertex *b = &r->vertices[6];
+        const f64 acx = a->x - a->u, acy = a->y - a->v;
+        const f64 ax0 = acx - a->range, ax1 = acx + a->range;
+        const f64 ay0 = acy - a->weight, ay1 = acy + a->weight;
+        assert(fabs(ax0 * s - floor(ax0 * s + 0.5)) < 1e-4);
+        assert(fabs(ax1 * s - floor(ax1 * s + 0.5)) < 1e-4);
+        assert(fabs(ay0 * s - floor(ay0 * s + 0.5)) < 1e-4);
+        assert(fabs(ay1 * s - floor(ay1 * s + 0.5)) < 1e-4);
+        if (s == 1.0) {
+            const f64 bcx = b->x - b->u, bcy = b->y - b->v;
+            assert(fabs(ax0 - 12.0) < 1e-4 && fabs(ax1 - 76.0) < 1e-4);
+            assert(fabs((bcx - b->range) - ax0) < 1e-4 && fabs((bcx + b->range) - ax1) < 1e-4);
+            assert(fabs((bcy - b->weight) - ay0) < 1e-4 && fabs((bcy + b->weight) - ay1) < 1e-4);
+            assert(fabs(a->softness - 3.0) < 1e-4 && fabs(b->softness - 3.5) < 1e-4);
+        }
+        // 0.5pt hairline snaps to minimum 1 physical pixel width.
+        ui_begin_frame(r);
+        ui_stroke_round_rect(r, 12.0, 12.0, 64.0, 28.0, 3.0, 0.5, 0xffffffffu, 0.0);
+        const u32 fixed = r->vertices[0].meta >> UI_RRECT_META_SHIFT;
+        assert(fabs((f64)fixed / 256.0 - fmax(0.5, 1.0 / s)) < 0.01);
+    }
+
+    // 3) Unsnapped mode and tilted planes emit exact sub-pixel coordinates and
+    //    thickness without clamping or snapping.
+    ui_set_pixel_scale(r, 1.0);
+    ui_set_pixel_snap(r, false);
+    assert(!ui_pixel_snap(r));
+    ui_begin_frame(r);
+    ui_stroke_round_rect(r, 10.25, 10.25, 40.0, 20.0, 3.0, 0.5, 0xffffffffu, 0.0);
+    assert((r->vertices[0].meta >> UI_RRECT_META_SHIFT) == 128u);
+    assert(fabs((r->vertices[0].x - r->vertices[0].u) - 30.25) < 1e-4);
+    ui_set_pixel_snap(r, true);
+    ui_begin_frame(r);
+    ui_begin_plane(r, 100, 50, 0.3, 0.0, 400, 0, 0, 200, 100);
+    ui_stroke_round_rect(r, 10.25, 10.25, 40.0, 20.0, 3.0, 0.5, 0xffffffffu, 0.0);
+    ui_end_plane(r);
+    assert((r->vertices[0].meta >> UI_RRECT_META_SHIFT) == 128u);
+
+    // 4) radius == 0 works for both SDF and feathered fallback.
+    ui_begin_frame(r);
+    ui_fill_round_rect(r, 10, 10, 40, 20, 0.0, 0xffffffffu, 0.0);
+    assert(r->vertex_count == 6 && r->vertices[0].softness == 0.0f);
+    ui_begin_frame(r);
+    ui_fill_round_rect(r, 10, 10, 40, 20, 0.0, 0xffffffffu, 3.0);
+    assert(r->vertex_count > 6);
+
+    // 5) Thin fill_rect divider and feather=0 stroke_line snap to 1 physical px.
+    ui_begin_frame(r);
+    ui_fill_rect(r, 10.0, 20.3, 50.0, 0.5, 0xffffffffu, 0.0);
+    assert(r->vertex_count == 6);
+    assert(fabs(r->vertices[0].y - 20.0) < 1e-4 && fabs(r->vertices[2].y - 21.0) < 1e-4);
+    ui_begin_frame(r);
+    ui_stroke_line(r, 10.0, 20.0, 60.0, 20.0, 0.5, 0xffffffffu, 0.0);
+    assert(r->vertex_count == 6);
+    assert(fabs(r->vertices[0].y - 21.0) < 1e-4 && fabs(r->vertices[2].y - 20.0) < 1e-4);
+
+    ui_renderer_destroy(r);
+    gpu_commit();
+}
+
 int main(void) {
+    test_rrect_sdf_primitives();
     test_hlsl_ui_shader_and_quad_origin();
     test_nsfont_builtin_assets();
     test_world_scopes();
