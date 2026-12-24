@@ -489,7 +489,16 @@ ns_bool os_motion_attitude(f64 *values) {
 #endif
 
 static ns_thread_local char *os_read_buffer = NULL;
-#ifndef NS_WIN
+#ifdef NS_WIN
+static DWORD os_read_buffer_fls = FLS_OUT_OF_INDEXES;
+static INIT_ONCE os_read_buffer_fls_once = INIT_ONCE_STATIC_INIT;
+static void WINAPI os_read_buffer_fls_free(void *data) { free(data); }
+static BOOL CALLBACK os_read_buffer_fls_init(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    ns_unused(once); ns_unused(param); ns_unused(ctx);
+    os_read_buffer_fls = FlsAlloc(os_read_buffer_fls_free);
+    return TRUE;
+}
+#else
 static pthread_key_t os_read_buffer_key;
 static pthread_once_t os_read_buffer_once = PTHREAD_ONCE_INIT;
 static void os_read_buffer_cleanup(void *data) { free(data); }
@@ -499,13 +508,18 @@ static void os_read_buffer_key_init(void) { pthread_key_create(&os_read_buffer_k
 static const char *os_take_read_buffer(ns_str data) {
     free(os_read_buffer);
     os_read_buffer = NULL;
-#ifndef NS_WIN
+#ifdef NS_WIN
+    InitOnceExecuteOnce(&os_read_buffer_fls_once, os_read_buffer_fls_init, NULL, NULL);
+    if (os_read_buffer_fls != FLS_OUT_OF_INDEXES) FlsSetValue(os_read_buffer_fls, NULL);
+#else
     pthread_once(&os_read_buffer_once, os_read_buffer_key_init);
     pthread_setspecific(os_read_buffer_key, NULL);
 #endif
     if (data.data == ns_null) return "";
     os_read_buffer = data.data;
-#ifndef NS_WIN
+#ifdef NS_WIN
+    if (os_read_buffer_fls != FLS_OUT_OF_INDEXES) FlsSetValue(os_read_buffer_fls, os_read_buffer);
+#else
     pthread_setspecific(os_read_buffer_key, os_read_buffer);
 #endif
     return os_read_buffer;
@@ -546,8 +560,15 @@ i64 os_read_file_bytes(const char *path, u8 *data, i32 capacity) {
 
 i32 os_write_file_bytes_atomic(const char *path, const u8 *data, i32 size) {
     if (!path || !path[0] || (!data && size > 0) || size < 0) return 0;
+#ifdef NS_WIN
+    static volatile LONGLONG os_atomic_tmp_seq = 0;
+    unsigned long long seq = (unsigned long long)InterlockedIncrement64(&os_atomic_tmp_seq);
+#else
+    static u64 os_atomic_tmp_seq = 0;
+    unsigned long long seq = (unsigned long long)__atomic_add_fetch(&os_atomic_tmp_seq, 1, __ATOMIC_RELAXED);
+#endif
     char temporary[OS_MAX_PATH];
-    if (snprintf(temporary, sizeof(temporary), "%s.tmp", path) >= (int)sizeof(temporary)) return 0;
+    if (snprintf(temporary, sizeof(temporary), "%s.%llu.tmp", path, seq) >= (int)sizeof(temporary)) return 0;
     FILE *file = os_fopen(temporary, "wb");
     if (!file) return 0;
     size_t len = (size_t)size;
@@ -572,15 +593,18 @@ i32 os_write_file_bytes_atomic(const char *path, const u8 *data, i32 size) {
         wchar_t wide_path[OS_MAX_PATH], wide_tmp[OS_MAX_PATH];
         if (os_win_utf8_to_wide(path, wide_path, OS_MAX_PATH) &&
             os_win_utf8_to_wide(temporary, wide_tmp, OS_MAX_PATH)) {
-            _wremove(wide_path);
-            if (_wrename(wide_tmp, wide_path) != 0) {
+            if (!MoveFileExW(wide_tmp, wide_path, MOVEFILE_REPLACE_EXISTING)) {
                 _wremove(wide_tmp);
                 return 0;
             }
             return 1;
         }
+        if (!MoveFileExA(temporary, path, MOVEFILE_REPLACE_EXISTING)) {
+            remove(temporary);
+            return 0;
+        }
+        return 1;
     }
-    remove(path);
 #endif
     if (rename(temporary, path) != 0) {
         remove(temporary);

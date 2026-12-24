@@ -512,7 +512,7 @@ fn lens_scope_clear() {
     lens_map_home()
 }
 
-fn lens_include_file(index: i32) {
+fn lens_include_file(index: i32) str {
     let path = os_entry_path(index)
     if workspace_entry_editable(index) {
         let metrics = lens_file_metrics(path)
@@ -521,12 +521,12 @@ fn lens_include_file(index: i32) {
             g_lens_source_rows[index] = clamp_i(metrics.rows as i32, 1, 100000000)
             g_lens_source_columns[index] = clamp_i(metrics.typical as i32, 1, 100000000)
             g_lens_weight[index] = g_lens_source_rows[index] as f64
-            return
+            return metrics.hash
         }
     }
     let bytes = os_file_size(path)
     if bytes < 0 {
-        return
+        return ""
     }
     let lines = (bytes / 64) as i32
     if lines < 4 {
@@ -539,6 +539,7 @@ fn lens_include_file(index: i32) {
     g_lens_source_rows[index] = lines
     g_lens_source_columns[index] = 40
     g_lens_weight[index] = lines as f64
+    return ""
 }
 
 fn lens_set_mode(mode: i32) {
@@ -625,12 +626,13 @@ fn lens_rebuild() {
         }
     }
     lens_cache_init()
+    let hashes = [str](g_workspace_count)
     for i in 0 to g_workspace_count {
         g_lens_weight[i] = 0.0
         g_lens_files[i] = 0
         g_lens_folder_header[i] = 0.0
         if lens_entry_shown(i) {
-            lens_include_file(i)
+            hashes[i] = lens_include_file(i)
         }
     }
     for i in g_workspace_count to 4096 {
@@ -666,6 +668,7 @@ fn lens_rebuild() {
         lens_store_layout(signature)
     }
     lens_leaf_fits()
+    lens_mini_restore_done(hashes)
     g_lens_generation = g_workspace_generation
 }
 
@@ -1339,7 +1342,10 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     g_lens_render_serial = g_lens_render_serial + 1
     lens_batch_window_reset()
     lens_io_poll()
-    lens_sync_generation()
+    let rebuilt = lens_sync_generation()
+    if !rebuilt && g_lens_render_serial > 1 {
+        lens_warm_cache()
+    }
     lens_mini_update(r)
     g_lens_canvas_h = h
     g_lens_screen_h = ui_surface_height(r) as f64
@@ -1617,7 +1623,7 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
                     ui_pop_clip(r)
                     if need_text {
                         let allow = read_budget > 0 || hovered
-                        let pending = lens_preview_stream(i, allow && g_lens_io_running == false)
+                        let pending = lens_preview_stream(i, allow && lens_io_foreground_busy() == false)
                         if g_lens_preview_read {
                             read_budget = 0
                         }
@@ -1683,15 +1689,16 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     }
 
     lens_warm_cache()
-    if moving || lens_animating() {
-        // The display paces a moving camera and every animation (progress
-        // bars, the caret fade). A timer started after the frame would add
-        // its delay to the frame's own cost.
+    if moving || lens_animating() || (g_lens_mini_queue_count > 0 && g_lens_close_view == false) {
+        // The display paces a moving camera, animations and queued minimaps.
+        // A timer started after the frame would add its delay to the frame's own cost.
         g_lens_frame_delay = 0
     } else if g_lens_input_dirty {
         // A panel action or terminal chunk changed what this frame should show.
         g_lens_input_dirty = false
         g_lens_frame_delay = 1
+    } else if lens_io_warm_active() > 0 {
+        g_lens_frame_delay = 4
     } else if read_budget == 0 || g_lens_io_running || g_lens_change_running || lens_history_busy() || g_lens_close_view {
         g_lens_frame_delay = 16
     } else {

@@ -29,6 +29,10 @@ fn main() {
     assert lens_warm_pick() == 0
     g_lens_on_screen[2] = 1
     assert lens_warm_pick() == 2
+    // A queued minimap entry is skipped so the same file is not re-dispatched.
+    lens_mini_offer(2, "fn main() {}\n")
+    assert lens_warm_pick() == 0
+    g_lens_mini_queue_count = 0
     for i in 0 to 3 {
         g_lens_source_done[i] = true
     }

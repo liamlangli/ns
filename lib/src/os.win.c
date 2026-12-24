@@ -4,20 +4,103 @@
 #include <windows.h>
 #include <commdlg.h>
 #include <shlobj.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <wchar.h>
 
 // Windows-specific OS functions
 // File system, process management, etc.
 
 #endif // NS_WIN
 
-static HANDLE os_watch_handle = INVALID_HANDLE_VALUE;
+#define OS_WATCH_BUF_SIZE 65536
+#define OS_WATCH_NOTIFY_FILTER \
+    (FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | \
+     FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | \
+     FILE_NOTIFY_CHANGE_ATTRIBUTES)
+
+static HANDLE os_watch_dir = INVALID_HANDLE_VALUE;
+static HANDLE os_watch_event = NULL;
+static OVERLAPPED os_watch_ov;
+static ns_bool os_watch_pending = false;
 static char os_watch_path[4096] = {0};
+// DWORD-aligned storage for FILE_NOTIFY_INFORMATION records.
+static DWORD os_watch_buf[OS_WATCH_BUF_SIZE / sizeof(DWORD)];
+
+static ns_bool os_watch_utf8_to_wide(const char *text, wchar_t *wide, i32 cap) {
+    if (!text || !wide || cap <= 0) return false;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, wide, cap) > 0) return true;
+    return MultiByteToWideChar(CP_ACP, 0, text, -1, wide, cap) > 0;
+}
+
+static wchar_t os_watch_ascii_lower(wchar_t ch) {
+    if (ch >= L'A' && ch <= L'Z') return (wchar_t)(ch + (L'a' - L'A'));
+    if (ch == L'\\') return L'/';
+    return ch;
+}
+
+static ns_bool os_watch_has_segment(const wchar_t *path, size_t len, const char *pattern) {
+    size_t plen = strlen(pattern);
+    if (plen == 0 || len < plen) return false;
+    for (size_t i = 0; i + plen <= len; i++) {
+        if (i > 0) {
+            wchar_t prev = path[i - 1];
+            if (prev != L'\\' && prev != L'/') continue;
+        }
+        size_t j = 0;
+        for (; j < plen; j++) {
+            wchar_t pc = os_watch_ascii_lower(path[i + j]);
+            wchar_t qc = (wchar_t)(unsigned char)pattern[j];
+            if (qc >= L'A' && qc <= L'Z') qc = (wchar_t)(qc + (L'a' - L'A'));
+            if (pc != qc) break;
+        }
+        if (j == plen) {
+            if (i + plen == len) return true;
+            wchar_t next = path[i + plen];
+            if (next == L'\\' || next == L'/') return true;
+        }
+    }
+    return false;
+}
+
+static ns_bool os_watch_ignored(const wchar_t *rel, size_t len) {
+    return os_watch_has_segment(rel, len, ".git") ||
+           os_watch_has_segment(rel, len, ".ns/chat") ||
+           os_watch_has_segment(rel, len, "bin/ns_lens");
+}
+
+static ns_bool os_watch_arm(void) {
+    if (os_watch_dir == INVALID_HANDLE_VALUE || !os_watch_event) return false;
+    ResetEvent(os_watch_event);
+    ZeroMemory(&os_watch_ov, sizeof(os_watch_ov));
+    os_watch_ov.hEvent = os_watch_event;
+    DWORD bytes = 0;
+    BOOL ok = ReadDirectoryChangesW(os_watch_dir, os_watch_buf, OS_WATCH_BUF_SIZE, TRUE,
+                                    OS_WATCH_NOTIFY_FILTER, &bytes, &os_watch_ov, NULL);
+    if (ok || GetLastError() == ERROR_IO_PENDING) {
+        os_watch_pending = true;
+        return true;
+    }
+    os_watch_pending = false;
+    return false;
+}
 
 void os_watch_stop(void) {
-    if (os_watch_handle != INVALID_HANDLE_VALUE) FindCloseChangeNotification(os_watch_handle);
-    os_watch_handle = INVALID_HANDLE_VALUE;
+    if (os_watch_dir != INVALID_HANDLE_VALUE) {
+        if (os_watch_pending) {
+            CancelIoEx(os_watch_dir, &os_watch_ov);
+            DWORD bytes = 0;
+            GetOverlappedResult(os_watch_dir, &os_watch_ov, &bytes, TRUE);
+            os_watch_pending = false;
+        }
+        CloseHandle(os_watch_dir);
+        os_watch_dir = INVALID_HANDLE_VALUE;
+    }
+    if (os_watch_event) {
+        CloseHandle(os_watch_event);
+        os_watch_event = NULL;
+    }
     os_watch_path[0] = '\0';
 }
 
@@ -26,23 +109,76 @@ i32 os_watch_start(const char *path) {
         os_watch_stop();
         return 0;
     }
-    if (os_watch_handle != INVALID_HANDLE_VALUE && strcmp(os_watch_path, path) == 0) {
+    if (os_watch_dir != INVALID_HANDLE_VALUE && strcmp(os_watch_path, path) == 0) {
+        if (!os_watch_pending) os_watch_arm();
         return 1;
     }
     os_watch_stop();
-    os_watch_handle = FindFirstChangeNotificationA(path, TRUE,
-        FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
-        FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_ATTRIBUTES);
-    if (os_watch_handle == INVALID_HANDLE_VALUE) return 0;
+    wchar_t wide[4096];
+    if (os_watch_utf8_to_wide(path, wide, 4096)) {
+        os_watch_dir = CreateFileW(wide, FILE_LIST_DIRECTORY,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   NULL, OPEN_EXISTING,
+                                   FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL);
+    } else {
+        os_watch_dir = CreateFileA(path, FILE_LIST_DIRECTORY,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   NULL, OPEN_EXISTING,
+                                   FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL);
+    }
+    if (os_watch_dir == INVALID_HANDLE_VALUE) return 0;
+    os_watch_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!os_watch_event || !os_watch_arm()) {
+        os_watch_stop();
+        return 0;
+    }
     snprintf(os_watch_path, sizeof(os_watch_path), "%s", path);
     return 1;
 }
 
 i32 os_watch_poll(void) {
-    if (os_watch_handle == INVALID_HANDLE_VALUE) return 0;
-    if (WaitForSingleObject(os_watch_handle, 0) != WAIT_OBJECT_0) return 0;
-    FindNextChangeNotification(os_watch_handle);
-    return 1;
+    if (os_watch_dir == INVALID_HANDLE_VALUE || !os_watch_event) return 0;
+    if (!os_watch_pending && !os_watch_arm()) return 0;
+    i32 changed = 0;
+    for (i32 pass = 0; pass < 16 && os_watch_pending; pass++) {
+        if (WaitForSingleObject(os_watch_event, 0) != WAIT_OBJECT_0) break;
+        DWORD bytes = 0;
+        BOOL ok = GetOverlappedResult(os_watch_dir, &os_watch_ov, &bytes, FALSE);
+        if (!ok) {
+            DWORD err = GetLastError();
+            if (err == ERROR_IO_INCOMPLETE) break;
+            os_watch_pending = false;
+            if (err == ERROR_NOTIFY_ENUM_DIR) {
+                changed = 1;
+                os_watch_arm();
+            }
+            break;
+        }
+        os_watch_pending = false;
+        if (bytes == 0) {
+            changed = 1;
+        } else {
+            const u8 *base = (const u8 *)os_watch_buf;
+            size_t offset = 0;
+            const size_t name_hdr = offsetof(FILE_NOTIFY_INFORMATION, FileName);
+            while (offset + name_hdr <= (size_t)bytes) {
+                const FILE_NOTIFY_INFORMATION *info = (const FILE_NOTIFY_INFORMATION *)(base + offset);
+                size_t name_bytes = (size_t)info->FileNameLength;
+                if (name_bytes <= (size_t)bytes - (offset + name_hdr)) {
+                    size_t wlen = name_bytes / sizeof(wchar_t);
+                    if (!os_watch_ignored(info->FileName, wlen)) {
+                        changed = 1;
+                    }
+                }
+                if (info->NextEntryOffset == 0) break;
+                size_t step = (size_t)info->NextEntryOffset;
+                if (step > (size_t)bytes - offset) break;
+                offset += step;
+            }
+        }
+        os_watch_arm();
+    }
+    return changed;
 }
 
 const char *os_open_file_dialog(const char *title) {

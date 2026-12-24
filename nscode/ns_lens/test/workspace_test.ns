@@ -104,6 +104,18 @@ fn main() i32 {
         removed = os_watch_poll() != 0
     }
     check("same-root watch restart preserves deletion event", removed)
+    os_make_dirs(watch_root + "/bin/ns_lens/files")
+    os_make_dirs(watch_root + "/.git")
+    sleep(100)
+    os_watch_poll()
+    let ignored_cache = open(watch_root + "/bin/ns_lens/files/test.cache", "wb")
+    write(ignored_cache, "cache")
+    close(ignored_cache)
+    let ignored_git = open(watch_root + "/.git/index", "wb")
+    write(ignored_git, "git")
+    close(ignored_git)
+    sleep(120)
+    check("workspace watcher ignores bin/ns_lens and .git", os_watch_poll() == 0)
     os_watch_stop()
 
     check("temporary workspace opens", workspace_open_root(watch_root))

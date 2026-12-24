@@ -18,6 +18,7 @@ static FILE *ns_os_fopen(const char *path, const char *mode) {
     return fopen(path, mode);
 }
 #else
+#include <sys/stat.h>
 #define ns_os_fopen fopen
 #endif
 
@@ -80,15 +81,39 @@ static i64 ns_os_file_tell(FILE *file) {
 }
 
 i64 ns_os_file_size(ns_str path) {
-    FILE *file = ns_os_fopen(path.data, "rb");
-    if (!file) return -1;
-    if (!ns_os_file_seek(file, 0, SEEK_END)) {
-        fclose(file);
-        return -1;
+    if (!path.data || path.len <= 0) return -1;
+#ifdef _WIN32
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    wchar_t wide_path[4096];
+    BOOL ok = FALSE;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data, -1, wide_path, 4096) > 0) {
+        ok = GetFileAttributesExW(wide_path, GetFileExInfoStandard, &info);
+    } else {
+        ok = GetFileAttributesExA(path.data, GetFileExInfoStandard, &info);
     }
-    i64 size = ns_os_file_tell(file);
-    fclose(file);
-    return size;
+    if (!ok) return -1;
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return 0;
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+        FILE *file = ns_os_fopen(path.data, "rb");
+        if (!file) return -1;
+        if (!ns_os_file_seek(file, 0, SEEK_END)) {
+            fclose(file);
+            return -1;
+        }
+        i64 size = ns_os_file_tell(file);
+        fclose(file);
+        return size;
+    }
+    ULARGE_INTEGER size;
+    size.LowPart = info.nFileSizeLow;
+    size.HighPart = info.nFileSizeHigh;
+    if (size.QuadPart > (ULONGLONG)INT64_MAX) return -1;
+    return (i64)size.QuadPart;
+#else
+    struct stat st;
+    if (stat(path.data, &st) != 0) return -1;
+    return (i64)st.st_size;
+#endif
 }
 
 ns_str ns_os_read_file_part(ns_str path, i64 offset, i64 size) {

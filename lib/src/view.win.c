@@ -24,6 +24,12 @@ static HWND _hwnd;
 static HINSTANCE _hinstance;
 static ns_bool _quit;
 #define VIEW_FRAME_TIMER_ID 1
+#ifndef CREATE_WAITABLE_TIMER_MANUAL_RESET
+#define CREATE_WAITABLE_TIMER_MANUAL_RESET 0x00000001
+#endif
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
 // Desktop browsers on Windows map one WHEEL_DELTA notch to 100 CSS pixels.
 // Scale notches to logical points so native matches web.
 #define VIEW_WIN_WHEEL_NOTCH_POINTS 100.0
@@ -33,9 +39,31 @@ static void (*_view_win_frame_end)(void);
 static ns_bool (*_view_win_close_interceptor)(void);
 static ns_bool _in_run_loop;
 static ns_bool _in_sizemove;
+static HANDLE _frame_timer;
+static ns_bool _frame_timer_armed;
+static ULONGLONG _frame_timer_deadline_qpc;
+static LARGE_INTEGER _qpc_freq;
 static ns_bool _pad_connected[VIEW_GAMEPAD_CAPACITY];
 static ULONGLONG _pad_next_probe_ms[VIEW_GAMEPAD_CAPACITY];
 static wchar_t _pending_high_surrogate;
+
+static void view_win_timer_init(void) {
+    if (_frame_timer) return;
+    QueryPerformanceFrequency(&_qpc_freq);
+    _frame_timer = CreateWaitableTimerExW(NULL, NULL,
+                                          CREATE_WAITABLE_TIMER_MANUAL_RESET |
+                                          CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                          TIMER_ALL_ACCESS);
+    if (!_frame_timer) {
+        _frame_timer = CreateWaitableTimerW(NULL, TRUE, NULL);
+    }
+}
+
+static void view_win_timer_cancel(void) {
+    _frame_timer_armed = false;
+    _frame_timer_deadline_qpc = 0;
+    if (_frame_timer) CancelWaitableTimer(_frame_timer);
+}
 
 typedef BOOL (WINAPI *pfn_SetProcessDpiAwarenessContext)(HANDLE value);
 typedef UINT (WINAPI *pfn_GetDpiForWindow)(HWND hwnd);
@@ -112,8 +140,9 @@ static void view_win_gamepad_button(i32 slot, i32 button, WORD buttons, WORD mas
 
 static void view_win_gamepad_poll(void) {
     ULONGLONG now = GetTickCount64();
+    ns_bool probed_disconnected = false;
     for (i32 slot = 0; slot < VIEW_GAMEPAD_CAPACITY; slot++) {
-        if (!_pad_connected[slot] && now < _pad_next_probe_ms[slot]) {
+        if (!_pad_connected[slot] && (probed_disconnected || now < _pad_next_probe_ms[slot])) {
             continue;
         }
         XINPUT_STATE state = {0};
@@ -123,7 +152,9 @@ static void view_win_gamepad_poll(void) {
                 view_on_gamepad_connected(&_view, slot, false);
             }
             // Calling XInputGetState on disconnected slots can stall ~15-40 ms on Windows.
-            _pad_next_probe_ms[slot] = now + 2000ull;
+            // Probe at most one disconnected slot per frame on a staggered schedule.
+            probed_disconnected = true;
+            _pad_next_probe_ms[slot] = now + 2000ull + (ULONGLONG)slot * 500ull;
             continue;
         }
         if (!_pad_connected[slot]) {
@@ -161,6 +192,7 @@ static void view_win_gamepad_poll(void) {
 
 static ns_bool view_win_render_frame(void) {
     if (!view_take_frame_request(&_view)) return false;
+    view_win_timer_cancel();
     view_win_gamepad_poll();
     view_on_frame frame = (view_on_frame)_view.on_frame;
     if (frame) {
@@ -185,8 +217,31 @@ void view_platform_request_frame(view *v) {
 }
 
 void view_platform_request_frame_after(view *v, i32 milliseconds) {
-    ns_unused(v);
-    if (_hwnd) SetTimer(_hwnd, VIEW_FRAME_TIMER_ID, (UINT)milliseconds, NULL);
+    if (!_hwnd) return;
+    if (milliseconds <= 0) {
+        view_request_frame(v, 1);
+        return;
+    }
+    if (!_in_run_loop || _in_sizemove || !_frame_timer) {
+        SetTimer(_hwnd, VIEW_FRAME_TIMER_ID, (UINT)milliseconds, NULL);
+        return;
+    }
+    LARGE_INTEGER now_li = {0};
+    QueryPerformanceCounter(&now_li);
+    ULONGLONG now_qpc = (ULONGLONG)now_li.QuadPart;
+    ULONGLONG delta = _qpc_freq.QuadPart > 0
+        ? ((ULONGLONG)milliseconds * (ULONGLONG)_qpc_freq.QuadPart + 999ull) / 1000ull
+        : (ULONGLONG)milliseconds;
+    ULONGLONG deadline = now_qpc + delta;
+    if (_frame_timer_armed && _frame_timer_deadline_qpc <= deadline) return;
+    LARGE_INTEGER due;
+    due.QuadPart = -(LONGLONG)milliseconds * 10000LL;
+    if (SetWaitableTimer(_frame_timer, &due, 0, NULL, NULL, FALSE)) {
+        _frame_timer_armed = true;
+        _frame_timer_deadline_qpc = deadline;
+    } else {
+        SetTimer(_hwnd, VIEW_FRAME_TIMER_ID, (UINT)milliseconds, NULL);
+    }
 }
 
 void view_platform_set_frame_per_second(view *v, i32 frames) {
@@ -408,6 +463,11 @@ static LRESULT CALLBACK view_win_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         case WM_DESTROY: {
+            view_win_timer_cancel();
+            if (_frame_timer) {
+                CloseHandle(_frame_timer);
+                _frame_timer = NULL;
+            }
             view_on_terminate terminate = (view_on_terminate)_view.on_terminate;
             if (terminate) terminate(&_view);
             _quit = true;
@@ -431,6 +491,7 @@ static wchar_t *view_win_utf8_to_wide(const char *text) {
 
 static view *view_win_create(const char *title, i32 width, i32 height) {
     view_win_dpi_init();
+    view_win_timer_init();
     _hinstance = GetModuleHandleW(NULL);
 
     WNDCLASSEXW wc = {0};
@@ -511,7 +572,15 @@ void view_run(view *v) {
         }
         if (_quit) break;
         if (!view_win_render_frame() && !_quit) {
-            WaitMessage();
+            if (_frame_timer && _frame_timer_armed) {
+                DWORD wait = MsgWaitForMultipleObjects(1, &_frame_timer, FALSE, INFINITE, QS_ALLINPUT);
+                if (wait == WAIT_OBJECT_0) {
+                    view_win_timer_cancel();
+                    view_request_frame(&_view, 1);
+                }
+            } else {
+                WaitMessage();
+            }
         }
     }
     _in_run_loop = false;

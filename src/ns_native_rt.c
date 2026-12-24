@@ -13,6 +13,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <wchar.h>
 #ifdef _MSC_VER
 #include <intrin.h>
 #define ns_rt_tls __declspec(thread)
@@ -21,8 +22,10 @@
 #endif
 #else
 #define ns_rt_tls __thread
+#include <errno.h>
 #include <pthread.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #ifndef MAP_ANONYMOUS
@@ -2180,16 +2183,14 @@ typedef struct ns_rt_task {
     volatile int32_t cancel;
     int64_t result;
 #ifdef _WIN32
-    HANDLE thread;
     CRITICAL_SECTION mu;
     CONDITION_VARIABLE cv;
 #else
-    pthread_t thread;
     pthread_mutex_t mu;
     pthread_cond_t cv;
 #endif
-    int started;
     int32_t slot;
+    struct ns_rt_task *pool_next;
 } ns_rt_task;
 
 #ifdef _WIN32
@@ -2313,9 +2314,7 @@ static void ns_rt_task_finish(ns_rt_task *t, int64_t result, int cancelled) {
     ns_rt_task_unlock(t);
 }
 
-#ifdef _WIN32
-static DWORD WINAPI ns_rt_task_thread(LPVOID arg) {
-    ns_rt_task *t = (ns_rt_task *)arg;
+static void ns_rt_task_run_one(ns_rt_task *t) {
     ns_rt_task_self = t;
     t->state = 1;
     int64_t r = ns_rt_task_invoke(t);
@@ -2323,21 +2322,213 @@ static DWORD WINAPI ns_rt_task_thread(LPVOID arg) {
     ns_rt_task_finish(t, r, t->cancel);
     ns_rt_task_self = NULL;
     ns_rt_task_put(t);
-    return 0;
+}
+
+// Deadlock-free elastic worker pool: whenever pending tasks exceed idle
+// workers an extra thread is spawned, so nested dispatch/await or blocking I/O
+// can never starve. Excess threads exit after idling for 5 seconds.
+#define NS_RT_POOL_IDLE_MS 5000
+
+typedef struct ns_rt_pool {
+    ns_rt_task *head;
+    ns_rt_task *tail;
+    int32_t pending;
+    int32_t workers;
+    int32_t idle;
+    int32_t keep_idle;
+#ifdef _WIN32
+    CRITICAL_SECTION mu;
+    CONDITION_VARIABLE cv;
+    INIT_ONCE once;
+#else
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    pthread_once_t once;
+#endif
+} ns_rt_pool;
+
+static ns_rt_pool ns_rt_pool_state = {
+#ifdef _WIN32
+    .once = INIT_ONCE_STATIC_INIT,
+#else
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .cv = PTHREAD_COND_INITIALIZER,
+    .once = PTHREAD_ONCE_INIT,
+#endif
+};
+
+static int32_t ns_rt_pool_default_keep_idle(void) {
+    int32_t count = 1;
+#ifdef _WIN32
+    DWORD n = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+    if (n > 0 && n <= 0x7fffffffu) count = (int32_t)n;
+#else
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n > 0 && n <= 0x7fffffffL) count = (int32_t)n;
+#endif
+    if (count < 4) count = 4;
+    if (count > 32) count = 32;
+    return count;
+}
+
+#ifdef _WIN32
+static BOOL CALLBACK ns_rt_pool_once_init(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
+    InitializeCriticalSection(&ns_rt_pool_state.mu);
+    InitializeConditionVariable(&ns_rt_pool_state.cv);
+    ns_rt_pool_state.keep_idle = ns_rt_pool_default_keep_idle();
+    return TRUE;
+}
+
+static void ns_rt_pool_lock(void) {
+    InitOnceExecuteOnce(&ns_rt_pool_state.once, ns_rt_pool_once_init, NULL, NULL);
+    EnterCriticalSection(&ns_rt_pool_state.mu);
+}
+
+static void ns_rt_pool_unlock(void) {
+    LeaveCriticalSection(&ns_rt_pool_state.mu);
+}
+
+static DWORD WINAPI ns_rt_pool_thread(LPVOID arg) {
+    (void)arg;
+    for (;;) {
+        ns_rt_pool_lock();
+        while (!ns_rt_pool_state.head) {
+            ns_rt_pool_state.idle++;
+            int timed_out = 0;
+            if (ns_rt_pool_state.workers > ns_rt_pool_state.keep_idle) {
+                if (!SleepConditionVariableCS(&ns_rt_pool_state.cv, &ns_rt_pool_state.mu, NS_RT_POOL_IDLE_MS)) {
+                    if (GetLastError() == ERROR_TIMEOUT) timed_out = 1;
+                }
+            } else {
+                SleepConditionVariableCS(&ns_rt_pool_state.cv, &ns_rt_pool_state.mu, INFINITE);
+            }
+            ns_rt_pool_state.idle--;
+            if (timed_out && !ns_rt_pool_state.head && ns_rt_pool_state.workers > ns_rt_pool_state.keep_idle) {
+                ns_rt_pool_state.workers--;
+                ns_rt_pool_unlock();
+                return 0;
+            }
+        }
+        ns_rt_task *t = ns_rt_pool_state.head;
+        ns_rt_pool_state.head = t->pool_next;
+        if (!ns_rt_pool_state.head) ns_rt_pool_state.tail = NULL;
+        t->pool_next = NULL;
+        ns_rt_pool_state.pending--;
+        ns_rt_pool_unlock();
+        ns_rt_task_run_one(t);
+    }
 }
 #else
-static void *ns_rt_task_thread(void *arg) {
-    ns_rt_task *t = (ns_rt_task *)arg;
-    ns_rt_task_self = t;
-    t->state = 1;
-    int64_t r = ns_rt_task_invoke(t);
-    ns_rt_task_release(t, r);
-    ns_rt_task_finish(t, r, t->cancel);
-    ns_rt_task_self = NULL;
-    ns_rt_task_put(t);
-    return NULL;
+static void ns_rt_pool_once_init(void) {
+    ns_rt_pool_state.keep_idle = ns_rt_pool_default_keep_idle();
+}
+
+static void ns_rt_pool_lock(void) {
+    pthread_once(&ns_rt_pool_state.once, ns_rt_pool_once_init);
+    pthread_mutex_lock(&ns_rt_pool_state.mu);
+}
+
+static void ns_rt_pool_unlock(void) {
+    pthread_mutex_unlock(&ns_rt_pool_state.mu);
+}
+
+static void *ns_rt_pool_thread(void *arg) {
+    (void)arg;
+    for (;;) {
+        ns_rt_pool_lock();
+        while (!ns_rt_pool_state.head) {
+            ns_rt_pool_state.idle++;
+            int timed_out = 0;
+            if (ns_rt_pool_state.workers > ns_rt_pool_state.keep_idle) {
+                struct timespec ts;
+                clock_gettime(CLOCK_REALTIME, &ts);
+                ts.tv_sec += NS_RT_POOL_IDLE_MS / 1000;
+                ts.tv_nsec += (long)(NS_RT_POOL_IDLE_MS % 1000) * 1000000L;
+                if (ts.tv_nsec >= 1000000000L) {
+                    ts.tv_sec++;
+                    ts.tv_nsec -= 1000000000L;
+                }
+                if (pthread_cond_timedwait(&ns_rt_pool_state.cv, &ns_rt_pool_state.mu, &ts) == ETIMEDOUT) {
+                    timed_out = 1;
+                }
+            } else {
+                pthread_cond_wait(&ns_rt_pool_state.cv, &ns_rt_pool_state.mu);
+            }
+            ns_rt_pool_state.idle--;
+            if (timed_out && !ns_rt_pool_state.head && ns_rt_pool_state.workers > ns_rt_pool_state.keep_idle) {
+                ns_rt_pool_state.workers--;
+                ns_rt_pool_unlock();
+                return NULL;
+            }
+        }
+        ns_rt_task *t = ns_rt_pool_state.head;
+        ns_rt_pool_state.head = t->pool_next;
+        if (!ns_rt_pool_state.head) ns_rt_pool_state.tail = NULL;
+        t->pool_next = NULL;
+        ns_rt_pool_state.pending--;
+        ns_rt_pool_unlock();
+        ns_rt_task_run_one(t);
+    }
 }
 #endif
+
+static int ns_rt_pool_submit(ns_rt_task *t) {
+    t->pool_next = NULL;
+    ns_rt_pool_lock();
+    if (ns_rt_pool_state.tail) ns_rt_pool_state.tail->pool_next = t;
+    else ns_rt_pool_state.head = t;
+    ns_rt_pool_state.tail = t;
+    ns_rt_pool_state.pending++;
+    int need_thread = ns_rt_pool_state.pending > ns_rt_pool_state.idle;
+    if (!need_thread) {
+#ifdef _WIN32
+        WakeConditionVariable(&ns_rt_pool_state.cv);
+#else
+        pthread_cond_signal(&ns_rt_pool_state.cv);
+#endif
+        ns_rt_pool_unlock();
+        return 1;
+    }
+    ns_rt_pool_state.workers++;
+    ns_rt_pool_unlock();
+
+    int spawned = 0;
+#ifdef _WIN32
+    HANDLE th = CreateThread(NULL, 0, ns_rt_pool_thread, NULL, 0, NULL);
+    if (th) {
+        CloseHandle(th);
+        spawned = 1;
+    }
+#else
+    pthread_t th;
+    if (pthread_create(&th, NULL, ns_rt_pool_thread, NULL) == 0) {
+        pthread_detach(th);
+        spawned = 1;
+    }
+#endif
+    if (spawned) return 1;
+
+    ns_rt_pool_lock();
+    ns_rt_pool_state.workers--;
+    int removed = 0;
+    ns_rt_task *prev = NULL;
+    for (ns_rt_task *cur = ns_rt_pool_state.head; cur; prev = cur, cur = cur->pool_next) {
+        if (cur == t) {
+            if (prev) prev->pool_next = cur->pool_next;
+            else ns_rt_pool_state.head = cur->pool_next;
+            if (ns_rt_pool_state.tail == cur) ns_rt_pool_state.tail = prev;
+            cur->pool_next = NULL;
+            ns_rt_pool_state.pending--;
+            removed = 1;
+            break;
+        }
+    }
+    ns_rt_pool_unlock();
+    return removed ? 0 : 1;
+}
 
 // A handle names an entry in this table. The running thread holds a reference
 // to the task record, and so does every call working on the handle for its
@@ -2495,21 +2686,11 @@ static int64_t ns_rt_task_start(int64_t fn, int64_t env, int64_t nargs,
     ns_rt_heap_lock();
     ns_rt_hold_add(t, parent);
     ns_rt_heap_unlock();
-    // The registered reference is the thread's, and a quick task drops it
-    // before the thread create call even returns. Starting holds one of its
-    // own, so the record it still writes and reads here is never freed.
+    // The registered reference is the worker's, and a quick task drops it
+    // before submit even returns. Starting holds one of its own, so the
+    // record it still writes and reads here is never freed.
     ns_rt_task_ref(t);
-#ifdef _WIN32
-    t->thread = CreateThread(NULL, 0, ns_rt_task_thread, t, 0, NULL);
-    t->started = t->thread != NULL;
-    if (t->started) CloseHandle(t->thread);
-#else
-    t->started = pthread_create(&t->thread, NULL, ns_rt_task_thread, t) == 0;
-    // Task completion is joined through its condition variable. No OS join
-    // consumes this thread, so release its resources automatically at exit.
-    if (t->started) pthread_detach(t->thread);
-#endif
-    if (!t->started) {
+    if (!ns_rt_pool_submit(t)) {
         ns_rt_heap_lock();
         ns_rt_hold_remove_locked(t);
         ns_rt_heap_unlock();
@@ -2650,34 +2831,88 @@ static ns_rt_host_str ns_rt_host_str_null(void) {
     return s;
 }
 
-int64_t ns_os_file_size(ns_rt_host_str path) {
-    if (!path.data) return -1;
-    FILE *file = fopen(path.data, "rb");
-    if (!file) return -1;
-    if (fseek(file, 0, SEEK_END) != 0) {
-        fclose(file);
-        return -1;
+#ifdef _WIN32
+static FILE *ns_rt_os_fopen(const char *path, const char *mode) {
+    wchar_t wide_path[4096];
+    wchar_t wide_mode[8];
+    if (path && mode &&
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide_path, 4096) > 0 &&
+        MultiByteToWideChar(CP_UTF8, 0, mode, -1, wide_mode, 8) > 0) {
+        return _wfopen(wide_path, wide_mode);
     }
-    long size = ftell(file);
-    fclose(file);
-    return size < 0 ? -1 : (int64_t)size;
+    return fopen(path, mode);
+}
+
+static int ns_rt_os_fseek(FILE *file, int64_t offset, int origin) {
+    return _fseeki64(file, offset, origin) == 0;
+}
+
+static int64_t ns_rt_os_ftell(FILE *file) {
+    return (int64_t)_ftelli64(file);
+}
+#else
+#define ns_rt_os_fopen fopen
+
+static int ns_rt_os_fseek(FILE *file, int64_t offset, int origin) {
+    return fseeko(file, (off_t)offset, origin) == 0;
+}
+
+static int64_t ns_rt_os_ftell(FILE *file) {
+    return (int64_t)ftello(file);
+}
+#endif
+
+int64_t ns_os_file_size(ns_rt_host_str path) {
+    if (!path.data || path.len <= 0) return -1;
+#ifdef _WIN32
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    wchar_t wide_path[4096];
+    BOOL ok = FALSE;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data, -1, wide_path, 4096) > 0) {
+        ok = GetFileAttributesExW(wide_path, GetFileExInfoStandard, &info);
+    } else {
+        ok = GetFileAttributesExA(path.data, GetFileExInfoStandard, &info);
+    }
+    if (!ok) return -1;
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return 0;
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+        FILE *file = ns_rt_os_fopen(path.data, "rb");
+        if (!file) return -1;
+        if (!ns_rt_os_fseek(file, 0, SEEK_END)) {
+            fclose(file);
+            return -1;
+        }
+        int64_t size = ns_rt_os_ftell(file);
+        fclose(file);
+        return size;
+    }
+    ULARGE_INTEGER size;
+    size.LowPart = info.nFileSizeLow;
+    size.HighPart = info.nFileSizeHigh;
+    if (size.QuadPart > (ULONGLONG)INT64_MAX) return -1;
+    return (int64_t)size.QuadPart;
+#else
+    struct stat st;
+    if (stat(path.data, &st) != 0) return -1;
+    return (int64_t)st.st_size;
+#endif
 }
 
 ns_rt_host_str ns_os_read_file_part(ns_rt_host_str path, int64_t offset, int64_t size) {
     if (!path.data || offset < 0 || size < 0 || size > 0x7fffffff) return ns_rt_host_str_null();
-    FILE *file = fopen(path.data, "rb");
+    FILE *file = ns_rt_os_fopen(path.data, "rb");
     if (!file) return ns_rt_host_str_null();
-    if (fseek(file, 0, SEEK_END) != 0) {
+    if (!ns_rt_os_fseek(file, 0, SEEK_END)) {
         fclose(file);
         return ns_rt_host_str_null();
     }
-    long file_size = ftell(file);
-    if (file_size < 0 || offset > (int64_t)file_size) {
+    int64_t file_size = ns_rt_os_ftell(file);
+    if (file_size < 0 || offset > file_size) {
         fclose(file);
         return ns_rt_host_str_null();
     }
-    if (size > (int64_t)file_size - offset) size = (int64_t)file_size - offset;
-    if (fseek(file, (long)offset, SEEK_SET) != 0) {
+    if (size > file_size - offset) size = file_size - offset;
+    if (!ns_rt_os_fseek(file, offset, SEEK_SET)) {
         fclose(file);
         return ns_rt_host_str_null();
     }

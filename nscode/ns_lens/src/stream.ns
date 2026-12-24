@@ -1,103 +1,188 @@
-// One worker owns source I/O. Main-thread drawing only consumes completed work.
+// Slot 0 serves foreground preview/open reads; slots 1..8 prefetch minimap
+// sources in parallel. Main-thread drawing only consumes completed work.
 use task
 use os
 
+lit LENS_IO_SLOTS = 9
+lit LENS_IO_WARM_CAP = 8
+
 let g_lens_io_lock: ref os_lock = nil
 let g_lens_io_lock_ready = false
-let g_lens_io_done = [i32](1)
+let g_lens_io_done = [i32](9)
+let g_lens_io_result = [str](9)
+let g_lens_io_hash = [str](9)
+let g_lens_io_slot_running = [bool](9)
+let g_lens_io_slot_index = [i32](9)
+let g_lens_io_slot_offset = [i64](9)
+let g_lens_io_slot_generation = [i32](9)
+let g_lens_io_slot_mode = [i32](9)
+let g_lens_io_active: i32 = 0
 let g_lens_io_running = false
-let g_lens_io_index: i32 = -1
-let g_lens_io_offset: i64 = 0
-let g_lens_io_generation: i32 = -1
-let g_lens_io_mode: i32 = 0
-let g_lens_io_result = [str](1)
 let g_lens_ready_index: i32 = -1
 let g_lens_ready_text = ""
 let g_lens_prefetch_index: i32 = -1
 let g_lens_prefetch_text = ""
 
+fn lens_io_warm_active() i32 {
+    let count: i32 = 0
+    for s in 1 to LENS_IO_SLOTS {
+        if g_lens_io_slot_running[s] {
+            count = count + 1
+        }
+    }
+    return count
+}
+
+fn lens_io_foreground_busy() bool {
+    return g_lens_io_slot_running[0]
+}
+
+fn lens_io_is_pending(index: i32) bool {
+    if g_lens_io_active == 0 {
+        return false
+    }
+    for s in 0 to LENS_IO_SLOTS {
+        if g_lens_io_slot_running[s] && g_lens_io_slot_generation[s] == g_workspace_generation && g_lens_io_slot_index[s] == index {
+            return true
+        }
+    }
+    return false
+}
+
+fn lens_io_free_slot(mode: i32) i32 {
+    if mode != 2 {
+        if g_lens_io_slot_running[0] == false {
+            return 0
+        }
+        return -1
+    }
+    for s in 1 to LENS_IO_SLOTS {
+        if g_lens_io_slot_running[s] == false {
+            return s
+        }
+    }
+    return -1
+}
+
 fn lens_io_start(index: i32, offset: i64, bytes: i32, mode: i32) {
+    let slot = lens_io_free_slot(mode)
+    if slot < 0 {
+        return
+    }
     let path = os_entry_path(index)
     let root = g_lens_cache_root
-    g_lens_io_index = index
-    g_lens_io_offset = offset
-    g_lens_io_generation = g_workspace_generation
-    g_lens_io_mode = mode
     if g_lens_io_lock_ready == false {
         g_lens_io_lock = os_lock_create()
         g_lens_io_lock_ready = true
     }
+    g_lens_io_slot_index[slot] = index
+    g_lens_io_slot_offset[slot] = offset
+    g_lens_io_slot_generation[slot] = g_workspace_generation
+    g_lens_io_slot_mode[slot] = mode
+    g_lens_io_slot_running[slot] = true
+    g_lens_io_active = g_lens_io_active + 1
+    g_lens_io_running = true
     let lock = g_lens_io_lock
     let output = g_lens_io_result
+    let hashes = g_lens_io_hash
     let signal = g_lens_io_done
-    g_lens_io_result[0] = ""
-    g_lens_io_done[0] = 0
-    g_lens_io_running = true
+    os_lock_acquire(lock)
+    output[slot] = ""
+    hashes[slot] = ""
+    signal[slot] = 0
+    os_lock_release(lock)
+    let want_hash = mode == 2 || (mode == 0 && offset == 0)
     let pending = dispatch(queue_worker) { in
         let text = lens_disk_source(root, path, offset, bytes)
+        let hash = ""
+        if want_hash {
+            hash = os_text_hash(text)
+        }
         os_lock_acquire(lock)
-        output[0] = text
-        signal[0] = 1
+        output[slot] = text
+        hashes[slot] = hash
+        signal[slot] = 1
         os_lock_release(lock)
     }
 }
 
-fn lens_io_poll() {
-    if g_lens_io_running == false || os_lock_try_acquire(g_lens_io_lock) == false {
-        return
-    }
-    let ready = g_lens_io_done[0] != 0
-    os_lock_release(g_lens_io_lock)
-    if ready == false {
-        return
-    }
-    g_lens_io_running = false
-    if g_lens_io_generation == g_workspace_generation {
-        if g_lens_io_mode == 1 {
-            g_lens_ready_index = g_lens_io_index
-            g_lens_ready_text = g_lens_io_result[0]
-        } else if g_lens_io_mode == 2 {
-            // One whole-file read fills that file's resident minimap.
-            let index = g_lens_io_index
-            lens_mini_offer(index, g_lens_io_result[0])
+fn lens_io_consume(index: i32, offset: i64, mode: i32, text: str, hash: str) {
+    if mode == 1 {
+        g_lens_ready_index = index
+        g_lens_ready_text = text
+    } else if mode == 2 {
+        // One whole-file read fills that file's resident minimap.
+        if lens_mini_offer_hashed(index, text, hash) {
             g_lens_source_done[index] = true
-            let size = os_file_size(os_entry_path(index))
+            let size = text.len as i64
+            if size == 0 {
+                size = os_file_size(os_entry_path(index))
+            }
             if size > 0 {
                 g_lens_source_next[index] = size
             }
-        } else if g_lens_io_mode == 0 {
-            if g_lens_io_offset == 0 {
-                lens_mini_offer(g_lens_io_index, g_lens_io_result[0])
+        }
+    } else if mode == 0 {
+        if offset == 0 {
+            let offered = lens_mini_offer_hashed(index, text, hash)
+        }
+        let victim: i32 = 0
+        for slot in 0 to LENS_CACHE_SLOTS {
+            if g_lens_cache_age[slot] < g_lens_cache_age[victim] {
+                victim = slot
             }
-            let victim: i32 = 0
-            for slot in 0 to LENS_CACHE_SLOTS {
-                if g_lens_cache_age[slot] < g_lens_cache_age[victim] {
-                    victim = slot
-                }
+        }
+        g_lens_clock = g_lens_clock + 1
+        g_lens_cache_id[victim] = index
+        g_lens_cache_offset[victim] = offset
+        g_lens_cache_text[victim] = text
+        g_lens_cache_age[victim] = g_lens_clock
+        g_lens_slot_block[victim] = 0
+        let block = g_lens_block_first[index]
+        loop block != 0 {
+            if g_lens_blocks[block].offset == offset {
+                g_lens_slot_block[victim] = block
+                break
             }
-            g_lens_clock = g_lens_clock + 1
-            g_lens_cache_id[victim] = g_lens_io_index
-            g_lens_cache_offset[victim] = g_lens_io_offset
-            g_lens_cache_text[victim] = g_lens_io_result[0]
-            g_lens_cache_age[victim] = g_lens_clock
-            g_lens_slot_block[victim] = 0
-            let block = g_lens_block_first[g_lens_io_index]
-            loop block != 0 {
-                if g_lens_blocks[block].offset == g_lens_io_offset {
-                    g_lens_slot_block[victim] = block
-                    break
-                }
-                block = g_lens_blocks[block].next
-            }
-            lens_build_preview(victim, g_lens_io_result[0])
+            block = g_lens_blocks[block].next
+        }
+        lens_build_preview(victim, text)
+    }
+}
+
+fn lens_io_poll() {
+    if g_lens_io_active == 0 || os_lock_try_acquire(g_lens_io_lock) == false {
+        return
+    }
+    let ready = [bool](9)
+    let texts = [str](9)
+    let hashes = [str](9)
+    for s in 0 to LENS_IO_SLOTS {
+        if g_lens_io_slot_running[s] && g_lens_io_done[s] != 0 {
+            ready[s] = true
+            texts[s] = g_lens_io_result[s]
+            hashes[s] = g_lens_io_hash[s]
+            g_lens_io_done[s] = 0
+            g_lens_io_result[s] = ""
+            g_lens_io_hash[s] = ""
         }
     }
-    g_lens_io_result[0] = ""
+    os_lock_release(g_lens_io_lock)
+    for s in 0 to LENS_IO_SLOTS {
+        if ready[s] {
+            g_lens_io_slot_running[s] = false
+            g_lens_io_active = g_lens_io_active - 1
+            if g_lens_io_slot_generation[s] == g_workspace_generation {
+                lens_io_consume(g_lens_io_slot_index[s], g_lens_io_slot_offset[s], g_lens_io_slot_mode[s], texts[s], hashes[s])
+            }
+        }
+    }
+    g_lens_io_running = g_lens_io_active > 0
 }
 
 fn lens_preview_stream(index: i32, allow_read: bool) str {
     let text = lens_preview(index, false)
-    if g_lens_preview_slot >= 0 || allow_read == false || g_lens_io_running {
+    if g_lens_preview_slot >= 0 || allow_read == false || lens_io_foreground_busy() {
         return text
     }
     let path = os_entry_path(index)
@@ -123,7 +208,7 @@ fn lens_request_near(index: i32) {
         g_lens_prefetch_text = ""
         return
     }
-    if g_lens_io_running == false {
+    if lens_io_foreground_busy() == false {
         let path = os_entry_path(index)
         if os_file_size(path) < 0 {
             return
@@ -136,11 +221,15 @@ fn lens_warm_cache() {
     // Bars keep loading while the camera moves, so a drag across the map
     // fills it in. Tessellating them would block the frame the user is using
     // to read code, so loading pauses while any leaf is at glyph size.
-    if g_lens_io_running || g_lens_close_view {
+    if g_lens_close_view {
         return
     }
-    let index = lens_warm_pick()
-    if index >= 0 {
+    let limit = clamp_i(os_cpu_count(), 2, LENS_IO_WARM_CAP)
+    loop lens_io_warm_active() < limit && g_lens_mini_queue_count + lens_io_warm_active() < LENS_MINI_QUEUE_CAP - 4 {
+        let index = lens_warm_pick()
+        if index < 0 {
+            break
+        }
         lens_io_start(index, 0 as i64, lens_source_bytes(os_entry_path(index)), 2)
     }
 }
@@ -158,6 +247,9 @@ fn lens_warm_pick() i32 {
         let seen = g_lens_on_screen[i] != 0
         let area = g_lens_w[i] * g_lens_h[i]
         if best < 0 || (seen && !best_seen) || (seen == best_seen && area > best_area) {
+            if lens_io_is_pending(i) || lens_mini_queued(i) {
+                continue
+            }
             best = i
             best_area = area
             best_seen = seen

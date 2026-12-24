@@ -21,10 +21,14 @@ let g_lens_mini_fit = [f64](4096)
 let g_lens_mini_drop = [i32](4096)
 let g_lens_mini_drop_count: i32 = 0
 // Texts read since the last frame, built when a renderer is at hand.
-let g_lens_mini_queue_index = [i32](8)
-let g_lens_mini_queue_text = [str](8)
-let g_lens_mini_queue_block = [i32](8)
+lit LENS_MINI_QUEUE_CAP = 32
+lit LENS_MINI_BUDGET_MS: f64 = 8.0
+let g_lens_mini_queue_index = [i32](32)
+let g_lens_mini_queue_text = [str](32)
+let g_lens_mini_queue_hash = [str](32)
+let g_lens_mini_queue_block = [i32](32)
 let g_lens_mini_build_block: i32 = 0
+let g_lens_mini_build_hash = ""
 let g_lens_mini_queue_count: i32 = 0
 
 // The project the batch paths are relative to.
@@ -103,25 +107,57 @@ fn lens_mini_remap() {
         g_lens_mini_doc_version[i] = -1
         g_lens_mini_diff_version[i] = -1
     }
+    for q in 0 to g_lens_mini_queue_count {
+        g_lens_mini_queue_text[q] = ""
+        g_lens_mini_queue_hash[q] = ""
+    }
     g_lens_mini_queue_count = 0
 }
 
-fn lens_mini_offer(index: i32, text: str) {
-    if index < 0 || index >= g_workspace_count || g_lens_mini_queue_count >= 8 {
-        return
+fn lens_mini_queued(index: i32) bool {
+    for q in 0 to g_lens_mini_queue_count {
+        if g_lens_mini_queue_index[q] == index && g_lens_mini_queue_block[q] == 0 {
+            return true
+        }
+    }
+    return false
+}
+
+fn lens_mini_offer_hashed(index: i32, text: str, hash: str) bool {
+    if index < 0 || index >= g_workspace_count {
+        return false
+    }
+    for q in 0 to g_lens_mini_queue_count {
+        if g_lens_mini_queue_index[q] == index && g_lens_mini_queue_block[q] == 0 {
+            g_lens_mini_queue_text[q] = text
+            g_lens_mini_queue_hash[q] = hash
+            return true
+        }
+    }
+    if g_lens_mini_queue_count >= LENS_MINI_QUEUE_CAP {
+        return false
     }
     g_lens_mini_queue_block[g_lens_mini_queue_count] = 0
     g_lens_mini_queue_index[g_lens_mini_queue_count] = index
     g_lens_mini_queue_text[g_lens_mini_queue_count] = text
+    g_lens_mini_queue_hash[g_lens_mini_queue_count] = hash
     g_lens_mini_queue_count = g_lens_mini_queue_count + 1
+    return true
+}
+
+fn lens_mini_offer(index: i32, text: str) {
+    let ok = lens_mini_offer_hashed(index, text, "")
 }
 
 fn lens_mini_offer_block(index: i32, text: str, block: i32) {
-    let slot = g_lens_mini_queue_count
-    lens_mini_offer(index, text)
-    if g_lens_mini_queue_count > slot {
-        g_lens_mini_queue_block[slot] = block
+    if index < 0 || index >= g_workspace_count || g_lens_mini_queue_count >= LENS_MINI_QUEUE_CAP {
+        return
     }
+    g_lens_mini_queue_block[g_lens_mini_queue_count] = block
+    g_lens_mini_queue_index[g_lens_mini_queue_count] = index
+    g_lens_mini_queue_text[g_lens_mini_queue_count] = text
+    g_lens_mini_queue_hash[g_lens_mini_queue_count] = ""
+    g_lens_mini_queue_count = g_lens_mini_queue_count + 1
 }
 
 fn lens_mini_ready(index: i32) bool {
@@ -134,6 +170,25 @@ fn lens_mini_stale(index: i32) bool {
     return g_lens_flow_fit != g_lens_mini_fit[index] || g_lens_flow_rows != g_lens_mini_rows[index] || g_lens_flow_column_pitch != g_lens_mini_column_pitch[index] || g_lens_flow_line_pitch != g_lens_mini_line_pitch[index]
 }
 
+// After a rescan, files whose content, wrap width, patch serial and
+// layout flow still match their retained minimap stay done instead of
+// being re-read from disk.
+fn lens_mini_restore_done(hashes: [str]) {
+    for i in 0 to g_workspace_count {
+        if g_lens_files[i] != 1 || g_lens_mini_batch[i] == 0 || g_lens_mini_document[i] {
+            continue
+        }
+        let file_hash = hashes[i]
+        if file_hash.len != 64 {
+            continue
+        }
+        let expected = file_hash + ":w" + itos(lens_wrap_cols(i)) + ":p" + itos(lens_leaf_patch_serial(i))
+        if g_lens_mini_hash[i] == expected && !lens_mini_stale(i) {
+            g_lens_source_done[i] = true
+        }
+    }
+}
+
 fn lens_mini_update(r: ref ui_renderer) {
     for d in 0 to g_lens_mini_drop_count {
         ui_rect_batch_destroy(r, g_lens_mini_drop[d])
@@ -141,21 +196,30 @@ fn lens_mini_update(r: ref ui_renderer) {
     g_lens_mini_drop_count = 0
     // A close view only spends the frame on leaves actually on screen.
     // Off-screen texts stay queued until the camera pulls back.
+    let start = os_time()
+    let built: i32 = 0
     let keep: i32 = 0
     for q in 0 to g_lens_mini_queue_count {
         let index = g_lens_mini_queue_index[q]
-        let build = g_lens_close_view == false || (index >= 0 && index < g_workspace_count && g_lens_on_screen[index] != 0)
-        if build {
+        let eligible = g_lens_close_view == false || (index >= 0 && index < g_workspace_count && g_lens_on_screen[index] != 0)
+        let within_budget = built == 0 || (os_time() - start) * 1000.0 < LENS_MINI_BUDGET_MS
+        if eligible && within_budget {
             g_lens_mini_build_block = g_lens_mini_queue_block[q]
+            g_lens_mini_build_hash = g_lens_mini_queue_hash[q]
             lens_mini_build(r, index, g_lens_mini_queue_text[q])
             g_lens_mini_build_block = 0
+            g_lens_mini_build_hash = ""
             g_lens_mini_queue_text[q] = ""
+            g_lens_mini_queue_hash[q] = ""
+            built = built + 1
         } else {
             if keep != q {
                 g_lens_mini_queue_index[keep] = index
                 g_lens_mini_queue_block[keep] = g_lens_mini_queue_block[q]
                 g_lens_mini_queue_text[keep] = g_lens_mini_queue_text[q]
+                g_lens_mini_queue_hash[keep] = g_lens_mini_queue_hash[q]
                 g_lens_mini_queue_text[q] = ""
+                g_lens_mini_queue_hash[q] = ""
             }
             keep = keep + 1
         }
@@ -207,7 +271,11 @@ fn lens_mini_build_content(r: ref ui_renderer, index: i32, text: str, document: 
     }
     lens_code_flow(index, lines)
     let rows = g_lens_flow_rows
-    let hash = os_text_hash(text) + ":w" + itos(wrap) + ":p" + itos(lens_leaf_patch_serial(index))
+    let content_hash = g_lens_mini_build_hash
+    if document || content_hash.len != 64 {
+        content_hash = os_text_hash(text)
+    }
+    let hash = content_hash + ":w" + itos(wrap) + ":p" + itos(lens_leaf_patch_serial(index))
     if document {
         hash = hash + ":" + itos(g_lens_diff_revision)
     } else if g_lens_mini_build_block != 0 {

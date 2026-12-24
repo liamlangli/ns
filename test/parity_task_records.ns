@@ -5,6 +5,21 @@ async fn double(n: i32) i32 {
     return n * 2
 }
 
+fn nested_worker_check(nested: [i32], i: i32, count: i32) i32 {
+    if i >= count { return 0 }
+    let slot = i
+    let outer = dispatch(queue_worker) { in
+        let inner = dispatch(queue_worker) { in
+            return slot + 1
+        }
+        let val = await inner
+        nested[slot] = val
+        return val
+    }
+    let rest = nested_worker_check(nested, i + 1, count)
+    return (await outer) + rest
+}
+
 // A finished task frees its record; its outcome must stay readable through
 // the handle however much later it is asked for.
 fn main() {
@@ -36,5 +51,13 @@ fn main() {
     assert cancelled(late)
     cancel(first)
     assert !cancelled(first)
+    // Nested worker dispatches must never deadlock an elastic worker pool.
+    let nested = [i32](8)
+    let nested_sum = nested_worker_check(nested, 0, 8)
+    let check_sum: i32 = 0
+    for i in 0 to 8 {
+        check_sum = check_sum + nested[i]
+    }
+    assert nested_sum == 36 && check_sum == 36
     print("task records ok\n")
 }

@@ -55,6 +55,54 @@ fn main() {
     assert lens_open(index)
     assert g_lens_editing && g_lens_large_index == -1
     assert g_doc.len == text.len
+    // Unchanged files keep their done state across rebuilds; edited files reset.
+    lens_rebuild()
+    let same_index = workspace_find("complete.ns")
+    assert same_index >= 0 && g_lens_mini_batch[same_index] != 0
+    assert g_lens_source_done[same_index]
+    assert os_write_file_atomic(path, text + "\n// edited") != 0
+    lens_rebuild()
+    let edited_index = workspace_find("complete.ns")
+    assert edited_index >= 0 && !g_lens_source_done[edited_index]
+    assert os_write_file_atomic(path, text) != 0
+    // Multi-slot warming prefetches distinct files concurrently without blocking slot 0.
+    let warm_root = "/tmp/ns_lens_atlas_warm_test"
+    os_remove_tree(warm_root)
+    os_make_dirs(warm_root)
+    for n in 0 to 10 {
+        let name = warm_root + "/warm_" + itos(n) + ".ns"
+        assert os_write_file_atomic(name, "fn f" + itos(n) + "() i32 { return " + itos(n) + " }\n") != 0
+    }
+    assert workspace_open_root(warm_root)
+    lens_rebuild()
+    g_lens_close_view = false
+    lens_warm_cache()
+    let active_warm = lens_io_warm_active()
+    assert active_warm >= 2
+    assert lens_io_foreground_busy() == false
+    for a in 1 to LENS_IO_SLOTS {
+        if g_lens_io_slot_running[a] {
+            for b in a + 1 to LENS_IO_SLOTS {
+                if g_lens_io_slot_running[b] {
+                    assert g_lens_io_slot_index[a] != g_lens_io_slot_index[b]
+                }
+            }
+        }
+    }
+    let warm_deadline = os_time() + 5.0
+    loop (lens_warm_pick() >= 0 || g_lens_io_running || g_lens_mini_queue_count > 0) && os_time() < warm_deadline {
+        lens_io_poll()
+        lens_warm_cache()
+        lens_mini_update(r)
+        sleep(1)
+    }
+    assert !g_lens_io_running && g_lens_mini_queue_count == 0 && lens_warm_pick() < 0
+    for n in 0 to 10 {
+        let wi = workspace_find("warm_" + itos(n) + ".ns")
+        assert wi >= 0 && g_lens_source_done[wi] && lens_mini_ready(wi)
+        assert ui_rect_batch_vertex_count(r, g_lens_mini_batch[wi]) > 0
+    }
+    os_remove_tree(warm_root)
     ui_renderer_destroy(r)
     view_close(v)
     os_watch_stop()
