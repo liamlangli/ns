@@ -664,7 +664,59 @@ static void test_nsfont_builtin_assets(void) {
     free(r);
 }
 
+static void test_hlsl_ui_shader_and_quad_origin(void) {
+    assert(strstr(ui_shader_hlsl_src, "ByteAddressBuffer ns_storage_buffer_0 : register(t19);") != NULL);
+    assert(strstr(ui_shader_hlsl_src, "RWByteAddressBuffer") == NULL);
+    assert(strstr(ui_shader_hlsl_src, "register(u3)") == NULL);
+    assert(strstr(ui_shader_hlsl_src, "uint vertex_id = raw_vertex_id + quad_origin;") != NULL);
+
+    // Ensure projection_offset reads are guarded by vertex_scale.z > 0.5 so
+    // Root SRV draws on small retained batches never read out of bounds.
+    const char *proj_if = strstr(ui_shader_hlsl_src, "if (proj > 0u) {");
+    assert(proj_if != NULL);
+    const char *proj_guard = strstr(proj_if, "if (vertex_scale.z > 0.5)");
+    const char *proj_load = strstr(proj_if, "ui_word(p)");
+    assert(proj_guard != NULL && proj_load != NULL && proj_guard < proj_load);
+
+    const char *clip_if = strstr(ui_shader_hlsl_src, "if (proj > 0u && proj < 9u) {");
+    assert(clip_if != NULL);
+    const char *clip_guard = strstr(clip_if, "if (vertex_scale.z > 0.5)");
+    const char *clip_load = strstr(clip_if, "ui_word(p)");
+    assert(clip_guard != NULL && clip_load != NULL && clip_guard < clip_load);
+
+    // Verify ui_encode_draws stamps root.quad_origin == vertex_offset for both
+    // immediate draws with non-zero vertex_offset and retained draws.
+    ui_renderer *r = calloc(1, sizeof(*r));
+    assert(r);
+    r->rect = r->safe_rect = (ui_rect){0, 0, 200, 100};
+    for (i32 i = 0; i < UI_MAX_TEXTURES; i++) r->textures[i] = 100 + (u32)i;
+    ui_begin_frame(r);
+    // Immediate draw 0 (vertex_offset 0) with texture 3.
+    r->current_texture_id = 3;
+    ui_push_quad_ex(r, 0, 0, 10, 10, 0, 0, 1, 1, 0xffffffffu, UI_KIND_IMAGE, 0, 0, 0);
+    // Immediate draw 1 (vertex_offset 6) with texture 4.
+    r->current_texture_id = 4;
+    ui_push_quad_ex(r, 10, 0, 20, 10, 0, 0, 1, 1, 0xffffffffu, UI_KIND_IMAGE, 0, 0, 0);
+    assert(ui_plan_draws(r, false, false));
+    assert(r->draw_count == 2);
+    assert(r->draws[0].command == -1 && r->draws[0].vertex_offset == 0);
+    assert(r->draws[1].command == -1 && r->draws[1].vertex_offset == 6);
+
+    ui_flush_frame f = {.width = 200, .height = 100};
+    assert(ui_upload_storage(r, &f.clip_offset, &f.root_offset));
+    ui_encode_draws(r, &f, 0, r->draw_count);
+
+    ui_gpu_root root0 = {0}, root1 = {0};
+    assert(gpu_read(r->storage + f.root_offset + 0u * GPU_V2_ALLOC_ALIGN, &root0, sizeof(root0)));
+    assert(gpu_read(r->storage + f.root_offset + 1u * GPU_V2_ALLOC_ALIGN, &root1, sizeof(root1)));
+    assert(root0.quad_origin == 0u);
+    assert(root1.quad_origin == 6u);
+    ui_renderer_destroy(r);
+    gpu_commit();
+}
+
 int main(void) {
+    test_hlsl_ui_shader_and_quad_origin();
     test_nsfont_builtin_assets();
     test_world_scopes();
     test_preview();
