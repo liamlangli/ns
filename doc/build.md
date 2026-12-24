@@ -72,8 +72,9 @@ containers. It uploads the `ns-core` (including `ns` and `nsc`) and `ns-tool` ar
 checksums, the installers, and the install page to `liamlangli.com/ns`.
 
 ```sh
-make publish                                    # build and upload all three platforms
-make publish RELEASE_ARGS=--dry-run             # package into bin/release without uploading
-make publish RELEASE_ARGS="linux-x86_64 --dry-run" # single platform (darwin-arm64, linux-x86_64, windows-x86_64)
-make publish RELEASE_ARGS=--installers          # upload only installers and the install page
+make publish                                         # build and upload all three platforms
+make publish RELEASE_ARGS=--build-only               # package into bin/release without uploading
+make publish BUILD_ONLY=1                            # same as above (alias: RELEASE_ARGS=--dry-run)
+make publish RELEASE_ARGS="linux-x86_64 --build-only" # single platform (darwin-arm64, linux-x86_64, windows-x86_64)
+make publish RELEASE_ARGS=--installers               # upload only installers and the install page
 ```

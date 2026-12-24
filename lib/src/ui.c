@@ -19,6 +19,7 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <time.h>
 #endif
 
 #define UI_VERTEX_STRIDE 40
@@ -281,22 +282,92 @@ typedef struct ui_rect_batch {
     i32 texture_id;
     // True when any MSDF glyph in this batch samples the Chinese face.
     ns_bool msdf_zh;
-    // The batch's own GPU copy, rewritten only when the vertices changed and
-    // the batch is drawn, so a large retained batch costs no per-frame upload.
-    gpu_addr buffer;
-    u64 buffer_size;
+    // Persistent slice inside r->batch_slabs[slab_id - 1]; slab_id == 0 means
+    // the batch is not currently GPU-resident.
+    i32 slab_id;
+    u32 gpu_offset;
+    u32 gpu_capacity;
     ns_bool dirty;
     ns_bool used;
     u64 last_draw_frame;
+    u64 last_gpu_frame;
 } ui_rect_batch;
 
-// A replaced batch buffer may still be read by a frame in flight.
+// A replaced buffer may still be read by a frame in flight.
 #define UI_RETIRED_BUFFERS 32
-#define UI_BATCH_GPU_CACHE 64
+// Persistent GPU-resident slab pool for retained UI batches.
+// Keeps up to UI_BATCH_SLAB_MAX backend buffer slots (safe for Metal/Vulkan's
+// 256-slot pool) while holding hundreds or thousands of retained batches in
+// VRAM with zero per-batch allocations and pressure-only LRU eviction.
+#define UI_BATCH_SLAB_MAX 16
+#define UI_BATCH_SPAN_ALIGN_VERTS 6u
+#define UI_BATCH_POOL_DEFAULT_BUDGET_BYTES (256ull * 1024ull * 1024ull)
+#define UI_BATCH_SLAB_DEDICATED_CAP_BYTES (64ull * 1024ull * 1024ull)
+#define UI_BATCH_SLAB_EMPTY_RECLAIM_FRAMES 120u
+#define UI_PERF_HISTORY 256
+
 typedef struct ui_retired_buffer {
     gpu_addr addr;
     i32 frames;
 } ui_retired_buffer;
+
+typedef struct ui_batch_span {
+    u32 offset; // in vertices
+    u32 count;  // in vertices
+} ui_batch_span;
+
+typedef struct ui_batch_slab {
+    gpu_addr buffer;
+    u32 capacity_verts;
+    u32 used_verts;
+    u64 capacity_bytes;
+    u64 empty_since_frame;
+    ui_batch_span *free_spans;
+    i32 free_count;
+    i32 free_cap;
+    ns_bool used;
+} ui_batch_slab;
+
+typedef struct ui_batch_retired_span {
+    i32 slab_id; // 1-based
+    u32 offset;
+    u32 count;
+    u64 safe_frame;
+} ui_batch_retired_span;
+
+typedef struct ui_perf_counters {
+    f64 preview_sync_ms;
+    f64 plan_draws_ms;
+    f64 upload_storage_ms;
+    f64 reclaim_ms;
+    f64 batch_upload_ms;
+    f64 storage_upload_ms;
+    f64 projections_ms;
+    f64 pass_begin_ms;
+    f64 encode_draws_ms;
+    f64 pass_end_ms;
+    f64 retire_ms;
+    f64 flush_total_ms;
+    u64 batch_draws;
+    u64 cache_hits;
+    u64 cache_misses;
+    u64 batch_uploads;
+    u64 batch_upload_bytes;
+    u64 evictions;
+    u64 overflows;
+} ui_perf_counters;
+
+typedef struct ui_perf_state {
+    i32 enabled; // 0 unset, 1 off, 2 on
+    u64 frame_count;
+    u32 window_frames;
+    u32 hist_count;
+    u32 hist_next;
+    f64 hist_flush_ms[UI_PERF_HISTORY];
+    ui_perf_counters frame;
+    ui_perf_counters accum;
+    gpu_perf_stats gpu_accum;
+} ui_perf_state;
 
 typedef struct ui_glyph {
     i32 code;
@@ -461,7 +532,15 @@ typedef struct ui_renderer {
     i32 preview_cell_heights[UI_PREVIEW_SLOTS];
     i32 texture_heights[UI_MAX_TEXTURES];
     ui_rect_batch rect_batches[UI_MAX_RECT_BATCHES];
+    ui_batch_slab batch_slabs[UI_BATCH_SLAB_MAX];
+    ui_batch_retired_span *retired_spans;
+    i32 retired_span_count;
+    i32 retired_span_cap;
+    u64 batch_pool_budget_bytes;
+    u64 batch_pool_allocated_bytes;
+    u64 batch_pool_used_bytes;
     ui_retired_buffer retired[UI_RETIRED_BUFFERS];
+    ui_perf_state perf;
     u64 frame_serial;
     // Tilted-plane projections for this frame (ui_begin_plane) and the
     // screen rectangle each one is scissored to.
@@ -2341,12 +2420,495 @@ ns_bool ui_load_builtin_chinese_font(ui_renderer *r) {
     return ui_load_chinese_font(r, chinese_json, chinese_image);
 }
 
+static f64 ui_perf_now_ms(void) {
+#if defined(_WIN32)
+    static LARGE_INTEGER freq = {0};
+    if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
+    LARGE_INTEGER now = {0};
+    QueryPerformanceCounter(&now);
+    return freq.QuadPart > 0 ? (f64)now.QuadPart * 1000.0 / (f64)freq.QuadPart : 0.0;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (f64)ts.tv_sec * 1000.0 + (f64)ts.tv_nsec * 1e-6;
+#endif
+}
+
+static ns_bool ui_perf_enabled(ui_renderer *r) {
+    if (!r) return false;
+    if (r->perf.enabled == 0) {
+        const char *env = getenv("NS_UI_PERF");
+        r->perf.enabled = (env && env[0] && env[0] != '0') ? 2 : 1;
+    }
+    return r->perf.enabled == 2;
+}
+
+static i32 ui_perf_cmp_f64(const void *a, const void *b) {
+    f64 da = *(const f64 *)a;
+    f64 db = *(const f64 *)b;
+    return (da > db) - (da < db);
+}
+
+static f64 ui_perf_pct(const f64 *sorted, u32 n, f64 p) {
+    if (n == 0) return 0.0;
+    u32 idx = (u32)(p * (f64)(n - 1) + 0.5);
+    if (idx >= n) idx = n - 1;
+    return sorted[idx];
+}
+
+static i32 ui_batch_slab_active_count(const ui_renderer *r) {
+    i32 n = 0;
+    for (i32 i = 0; i < UI_BATCH_SLAB_MAX; i++) {
+        if (r->batch_slabs[i].used) n++;
+    }
+    return n;
+}
+
+static void ui_perf_report(ui_renderer *r, const char *tag) {
+    if (!r || r->perf.window_frames == 0) return;
+    f64 tmp[UI_PERF_HISTORY];
+    u32 hc = r->perf.hist_count;
+    if (hc > UI_PERF_HISTORY) hc = UI_PERF_HISTORY;
+    memcpy(tmp, r->perf.hist_flush_ms, (size_t)hc * sizeof(f64));
+    qsort(tmp, hc, sizeof(f64), ui_perf_cmp_f64);
+    f64 n = (f64)r->perf.window_frames;
+    const ui_perf_counters *a = &r->perf.accum;
+    const gpu_perf_stats *g = &r->perf.gpu_accum;
+    f64 hit_rate = (a->cache_hits + a->cache_misses) > 0
+        ? (f64)a->cache_hits * 100.0 / (f64)(a->cache_hits + a->cache_misses)
+        : 100.0;
+    fprintf(stderr,
+            "[ui_perf %s f=%llu n=%u] flush p50=%.2f p95=%.2f p99=%.2f max=%.2fms | "
+            "plan=%.2f up=%.2f(rec=%.2f bat=%.2f stg=%.2f) proj=%.2f pass=%.2f enc=%.2f end=%.2f ret=%.2f | "
+            "bdraw=%.1f hit=%.1f%%(%llu/%llu) bup=%.1f(%.1fKB) ev=%llu ov=%llu | "
+            "slabs=%d %.1f/%.1fMB | "
+            "gpu=%.2f wait=%.2f grave=%.2f sub=%.2f pres=%.2f dc=%.1f v=%.0f buf+%llu/-%llu srv=%llu/%llu\n",
+            tag,
+            (unsigned long long)r->perf.frame_count,
+            r->perf.window_frames,
+            ui_perf_pct(tmp, hc, 0.50),
+            ui_perf_pct(tmp, hc, 0.95),
+            ui_perf_pct(tmp, hc, 0.99),
+            hc > 0 ? tmp[hc - 1] : 0.0,
+            a->plan_draws_ms / n,
+            a->upload_storage_ms / n,
+            a->reclaim_ms / n,
+            a->batch_upload_ms / n,
+            a->storage_upload_ms / n,
+            a->projections_ms / n,
+            a->pass_begin_ms / n,
+            a->encode_draws_ms / n,
+            a->pass_end_ms / n,
+            a->retire_ms / n,
+            (f64)a->batch_draws / n,
+            hit_rate,
+            (unsigned long long)a->cache_hits,
+            (unsigned long long)a->cache_misses,
+            (f64)a->batch_uploads / n,
+            (f64)a->batch_upload_bytes / (n * 1024.0),
+            (unsigned long long)a->evictions,
+            (unsigned long long)a->overflows,
+            ui_batch_slab_active_count(r),
+            (f64)r->batch_pool_used_bytes / (1024.0 * 1024.0),
+            (f64)r->batch_pool_allocated_bytes / (1024.0 * 1024.0),
+            g->gpu_exec_ms / n,
+            g->fence_wait_ms / n,
+            g->graveyard_drain_ms / n,
+            g->submit_ms / n,
+            g->present_ms / n,
+            (f64)g->draw_calls / n,
+            (f64)g->vertices / n,
+            (unsigned long long)g->buffer_creates,
+            (unsigned long long)g->buffer_destroys,
+            (unsigned long long)g->srv_cache_hits,
+            (unsigned long long)g->srv_cache_misses);
+    fflush(stderr);
+    memset(&r->perf.accum, 0, sizeof(r->perf.accum));
+    memset(&r->perf.gpu_accum, 0, sizeof(r->perf.gpu_accum));
+    r->perf.window_frames = 0;
+}
+
+static void ui_perf_finish_frame(ui_renderer *r) {
+    if (!ui_perf_enabled(r)) return;
+    gpu_perf_stats g = {0};
+    gpu_perf_get_stats(&g, true);
+    const ui_perf_counters *f = &r->perf.frame;
+    ui_perf_counters *a = &r->perf.accum;
+    r->perf.frame_count++;
+    r->perf.window_frames++;
+    r->perf.hist_flush_ms[r->perf.hist_next] = f->flush_total_ms;
+    r->perf.hist_next = (r->perf.hist_next + 1u) % UI_PERF_HISTORY;
+    if (r->perf.hist_count < UI_PERF_HISTORY) r->perf.hist_count++;
+    a->preview_sync_ms += f->preview_sync_ms;
+    a->plan_draws_ms += f->plan_draws_ms;
+    a->upload_storage_ms += f->upload_storage_ms;
+    a->reclaim_ms += f->reclaim_ms;
+    a->batch_upload_ms += f->batch_upload_ms;
+    a->storage_upload_ms += f->storage_upload_ms;
+    a->projections_ms += f->projections_ms;
+    a->pass_begin_ms += f->pass_begin_ms;
+    a->encode_draws_ms += f->encode_draws_ms;
+    a->pass_end_ms += f->pass_end_ms;
+    a->retire_ms += f->retire_ms;
+    a->flush_total_ms += f->flush_total_ms;
+    a->batch_draws += f->batch_draws;
+    a->cache_hits += f->cache_hits;
+    a->cache_misses += f->cache_misses;
+    a->batch_uploads += f->batch_uploads;
+    a->batch_upload_bytes += f->batch_upload_bytes;
+    a->evictions += f->evictions;
+    a->overflows += f->overflows;
+    r->perf.gpu_accum.gpu_exec_ms += g.gpu_exec_ms;
+    r->perf.gpu_accum.fence_wait_ms += g.fence_wait_ms;
+    r->perf.gpu_accum.graveyard_drain_ms += g.graveyard_drain_ms;
+    r->perf.gpu_accum.submit_ms += g.submit_ms;
+    r->perf.gpu_accum.present_ms += g.present_ms;
+    r->perf.gpu_accum.draw_calls += g.draw_calls;
+    r->perf.gpu_accum.vertices += g.vertices;
+    r->perf.gpu_accum.upload_copies += g.upload_copies;
+    r->perf.gpu_accum.upload_bytes += g.upload_bytes;
+    r->perf.gpu_accum.buffer_creates += g.buffer_creates;
+    r->perf.gpu_accum.buffer_destroys += g.buffer_destroys;
+    r->perf.gpu_accum.cl_submits += g.cl_submits;
+    r->perf.gpu_accum.pso_creates += g.pso_creates;
+    r->perf.gpu_accum.srv_cache_hits += g.srv_cache_hits;
+    r->perf.gpu_accum.srv_cache_misses += g.srv_cache_misses;
+    if (f->flush_total_ms > 6.94) {
+        fprintf(stderr,
+                "[ui_spike f=%llu] total=%.2fms (up=%.2f[bat=%.2f stg=%.2f] enc=%.2f pass=%.2f end=%.2f) "
+                "bdraw=%llu hit=%llu miss=%llu bup=%llu(%.1fKB) ev=%llu ov=%llu\n",
+                (unsigned long long)r->perf.frame_count,
+                f->flush_total_ms, f->upload_storage_ms, f->batch_upload_ms, f->storage_upload_ms,
+                f->encode_draws_ms, f->pass_begin_ms, f->pass_end_ms,
+                (unsigned long long)f->batch_draws,
+                (unsigned long long)f->cache_hits,
+                (unsigned long long)f->cache_misses,
+                (unsigned long long)f->batch_uploads,
+                (f64)f->batch_upload_bytes / 1024.0,
+                (unsigned long long)f->evictions,
+                (unsigned long long)f->overflows);
+        fflush(stderr);
+    }
+    if (r->perf.window_frames >= 60) {
+        ui_perf_report(r, "win60");
+    }
+}
+
+static u64 ui_batch_pool_budget(ui_renderer *r) {
+    if (r->batch_pool_budget_bytes > 0) return r->batch_pool_budget_bytes;
+    const char *env = getenv("NS_UI_BATCH_VRAM_MB");
+    if (env && env[0]) {
+        long mb = strtol(env, NULL, 10);
+        if (mb >= 1 && mb <= 4096) {
+            r->batch_pool_budget_bytes = (u64)mb * 1024ull * 1024ull;
+            return r->batch_pool_budget_bytes;
+        }
+    }
+    r->batch_pool_budget_bytes = UI_BATCH_POOL_DEFAULT_BUDGET_BYTES;
+    return r->batch_pool_budget_bytes;
+}
+
+static ns_bool ui_batch_slab_reserve_free(ui_batch_slab *slab, i32 needed) {
+    if (needed <= slab->free_cap) return true;
+    i32 cap = slab->free_cap > 0 ? slab->free_cap * 2 : 32;
+    while (cap < needed) cap *= 2;
+    ui_batch_span *grown = (ui_batch_span *)realloc(slab->free_spans, (size_t)cap * sizeof(ui_batch_span));
+    if (!grown) return false;
+    slab->free_spans = grown;
+    slab->free_cap = cap;
+    return true;
+}
+
+static void ui_batch_slab_free_span(ui_batch_slab *slab, u32 offset, u32 count) {
+    if (!slab || !slab->used || count == 0) return;
+    i32 pos = 0;
+    while (pos < slab->free_count && slab->free_spans[pos].offset < offset) pos++;
+    // Merge with previous span if contiguous.
+    if (pos > 0 && slab->free_spans[pos - 1].offset + slab->free_spans[pos - 1].count == offset) {
+        slab->free_spans[pos - 1].count += count;
+        if (pos < slab->free_count &&
+            slab->free_spans[pos - 1].offset + slab->free_spans[pos - 1].count == slab->free_spans[pos].offset) {
+            slab->free_spans[pos - 1].count += slab->free_spans[pos].count;
+            memmove(&slab->free_spans[pos], &slab->free_spans[pos + 1],
+                    (size_t)(slab->free_count - pos - 1) * sizeof(ui_batch_span));
+            slab->free_count--;
+        }
+        return;
+    }
+    // Merge with next span if contiguous.
+    if (pos < slab->free_count && offset + count == slab->free_spans[pos].offset) {
+        slab->free_spans[pos].offset = offset;
+        slab->free_spans[pos].count += count;
+        return;
+    }
+    if (!ui_batch_slab_reserve_free(slab, slab->free_count + 1)) return;
+    if (pos < slab->free_count) {
+        memmove(&slab->free_spans[pos + 1], &slab->free_spans[pos],
+                (size_t)(slab->free_count - pos) * sizeof(ui_batch_span));
+    }
+    slab->free_spans[pos] = (ui_batch_span){.offset = offset, .count = count};
+    slab->free_count++;
+}
+
+static ns_bool ui_batch_slab_alloc_span(ui_batch_slab *slab, u32 need_verts, u32 *out_offset) {
+    if (!slab || !slab->used || need_verts == 0) return false;
+    i32 best = -1;
+    for (i32 i = 0; i < slab->free_count; i++) {
+        if (slab->free_spans[i].count < need_verts) continue;
+        if (best < 0 || slab->free_spans[i].count < slab->free_spans[best].count) {
+            best = i;
+            if (slab->free_spans[i].count == need_verts) break;
+        }
+    }
+    if (best < 0) return false;
+    *out_offset = slab->free_spans[best].offset;
+    if (slab->free_spans[best].count == need_verts) {
+        memmove(&slab->free_spans[best], &slab->free_spans[best + 1],
+                (size_t)(slab->free_count - best - 1) * sizeof(ui_batch_span));
+        slab->free_count--;
+    } else {
+        slab->free_spans[best].offset += need_verts;
+        slab->free_spans[best].count -= need_verts;
+    }
+    slab->used_verts += need_verts;
+    slab->empty_since_frame = 0;
+    return true;
+}
+
+static void ui_batch_retire_span(ui_renderer *r, i32 slab_id, u32 offset, u32 count, u64 last_gpu_frame) {
+    if (!r || slab_id <= 0 || slab_id > UI_BATCH_SLAB_MAX || count == 0) return;
+    ui_batch_slab *slab = &r->batch_slabs[slab_id - 1];
+    if (!slab->used) return;
+    const u64 bytes = (u64)count * UI_VERTEX_STRIDE;
+    slab->used_verts = slab->used_verts >= count ? slab->used_verts - count : 0;
+    r->batch_pool_used_bytes = r->batch_pool_used_bytes >= bytes ? r->batch_pool_used_bytes - bytes : 0;
+    const u64 safe_frame = last_gpu_frame > 0 ? last_gpu_frame + (u64)GPU_SWAP_BUFFER_COUNT + 1ull : 0ull;
+    if (safe_frame <= r->frame_serial) {
+        ui_batch_slab_free_span(slab, offset, count);
+        return;
+    }
+    if (r->retired_span_count == r->retired_span_cap) {
+        i32 cap = r->retired_span_cap > 0 ? r->retired_span_cap * 2 : 64;
+        ui_batch_retired_span *grown = (ui_batch_retired_span *)realloc(
+            r->retired_spans, (size_t)cap * sizeof(ui_batch_retired_span));
+        if (!grown) {
+            ui_batch_slab_free_span(slab, offset, count);
+            return;
+        }
+        r->retired_spans = grown;
+        r->retired_span_cap = cap;
+    }
+    r->retired_spans[r->retired_span_count++] = (ui_batch_retired_span){
+        .slab_id = slab_id,
+        .offset = offset,
+        .count = count,
+        .safe_frame = safe_frame,
+    };
+}
+
+static void ui_batch_release_gpu(ui_renderer *r, ui_rect_batch *batch) {
+    if (!batch || batch->slab_id <= 0) return;
+    ui_batch_retire_span(r, batch->slab_id, batch->gpu_offset, batch->gpu_capacity, batch->last_gpu_frame);
+    batch->slab_id = 0;
+    batch->gpu_offset = 0;
+    batch->gpu_capacity = 0;
+    batch->dirty = true;
+}
+
+static void ui_retire_buffer(ui_renderer *r, gpu_addr addr);
+
+static void ui_batch_reclaim_spans(ui_renderer *r) {
+    i32 write = 0;
+    for (i32 i = 0; i < r->retired_span_count; i++) {
+        ui_batch_retired_span s = r->retired_spans[i];
+        if (s.safe_frame <= r->frame_serial) {
+            if (s.slab_id > 0 && s.slab_id <= UI_BATCH_SLAB_MAX) {
+                ui_batch_slab_free_span(&r->batch_slabs[s.slab_id - 1], s.offset, s.count);
+            }
+        } else {
+            r->retired_spans[write++] = s;
+        }
+    }
+    r->retired_span_count = write;
+
+    i32 active = ui_batch_slab_active_count(r);
+    if (active <= 1) {
+        for (i32 i = 0; i < UI_BATCH_SLAB_MAX; i++) r->batch_slabs[i].empty_since_frame = 0;
+        return;
+    }
+    for (i32 i = 0; i < UI_BATCH_SLAB_MAX && active > 1; i++) {
+        ui_batch_slab *slab = &r->batch_slabs[i];
+        if (!slab->used || slab->used_verts > 0) {
+            slab->empty_since_frame = 0;
+            continue;
+        }
+        ns_bool has_retired = false;
+        for (i32 j = 0; j < r->retired_span_count; j++) {
+            if (r->retired_spans[j].slab_id == i + 1) { has_retired = true; break; }
+        }
+        if (has_retired) {
+            slab->empty_since_frame = 0;
+            continue;
+        }
+        if (slab->empty_since_frame == 0) {
+            slab->empty_since_frame = r->frame_serial;
+        } else if (r->frame_serial - slab->empty_since_frame > UI_BATCH_SLAB_EMPTY_RECLAIM_FRAMES) {
+            ui_retire_buffer(r, slab->buffer);
+            r->batch_pool_allocated_bytes = r->batch_pool_allocated_bytes >= slab->capacity_bytes
+                ? r->batch_pool_allocated_bytes - slab->capacity_bytes
+                : 0;
+            free(slab->free_spans);
+            memset(slab, 0, sizeof(*slab));
+            active--;
+        }
+    }
+}
+
+static ns_bool ui_batch_pool_create_slab(ui_renderer *r, u32 min_verts) {
+    i32 slot = -1;
+    i32 active = 0;
+    for (i32 i = 0; i < UI_BATCH_SLAB_MAX; i++) {
+        if (r->batch_slabs[i].used) active++;
+        else if (slot < 0) slot = i;
+    }
+    if (slot < 0) return false;
+    const u64 budget = ui_batch_pool_budget(r);
+    if (r->batch_pool_allocated_bytes >= budget) return false;
+    const u64 min_bytes = (u64)min_verts * UI_VERTEX_STRIDE;
+    if (min_bytes > UI_BATCH_SLAB_DEDICATED_CAP_BYTES) return false;
+    const u64 remaining = budget - r->batch_pool_allocated_bytes;
+    if (min_bytes > remaining) return false;
+
+    u64 want = active == 0 ? (4ull * 1024ull * 1024ull)
+             : (active == 1 ? (8ull * 1024ull * 1024ull)
+                            : (16ull * 1024ull * 1024ull));
+    if (min_bytes > want) {
+        const u64 step = 4ull * 1024ull * 1024ull;
+        want = ((min_bytes + step - 1ull) / step) * step;
+        if (want > UI_BATCH_SLAB_DEDICATED_CAP_BYTES) want = UI_BATCH_SLAB_DEDICATED_CAP_BYTES;
+    }
+    if (want > remaining) want = remaining;
+    u32 cap_verts = (u32)(want / UI_VERTEX_STRIDE);
+    cap_verts -= cap_verts % UI_BATCH_SPAN_ALIGN_VERTS;
+    if (cap_verts < min_verts) return false;
+    const u64 alloc_bytes = (u64)cap_verts * UI_VERTEX_STRIDE;
+
+    gpu_addr buffer = gpu_malloc(alloc_bytes, GPU_MEM_DEVICE, "ui retained batch slab");
+    if (!buffer) return false;
+    ui_batch_slab *slab = &r->batch_slabs[slot];
+    memset(slab, 0, sizeof(*slab));
+    slab->buffer = buffer;
+    slab->capacity_verts = cap_verts;
+    slab->capacity_bytes = alloc_bytes;
+    slab->used = true;
+    if (!ui_batch_slab_reserve_free(slab, 8)) {
+        gpu_free(buffer);
+        memset(slab, 0, sizeof(*slab));
+        return false;
+    }
+    slab->free_spans[0] = (ui_batch_span){.offset = 0, .count = cap_verts};
+    slab->free_count = 1;
+    r->batch_pool_allocated_bytes += alloc_bytes;
+    return true;
+}
+
+static ns_bool ui_batch_pool_evict_lru(ui_renderer *r) {
+    ui_rect_batch *victim = NULL;
+    u64 oldest = 0;
+    for (i32 i = 0; i < UI_MAX_RECT_BATCHES; i++) {
+        ui_rect_batch *b = &r->rect_batches[i];
+        if (!b->used || b->slab_id <= 0) continue;
+        u64 last_use = b->last_draw_frame > b->last_gpu_frame ? b->last_draw_frame : b->last_gpu_frame;
+        if (r->frame_serial <= last_use || r->frame_serial - last_use <= (u64)GPU_SWAP_BUFFER_COUNT) continue;
+        if (!victim || last_use < oldest) {
+            victim = b;
+            oldest = last_use;
+        }
+    }
+    if (!victim) return false;
+    // The victim has not been drawn or bound for > GPU_SWAP_BUFFER_COUNT frames,
+    // so its span is immediately reusable and coalesces cleanly.
+    ui_batch_slab *slab = &r->batch_slabs[victim->slab_id - 1];
+    const u32 count = victim->gpu_capacity;
+    const u64 bytes = (u64)count * UI_VERTEX_STRIDE;
+    slab->used_verts = slab->used_verts >= count ? slab->used_verts - count : 0;
+    r->batch_pool_used_bytes = r->batch_pool_used_bytes >= bytes ? r->batch_pool_used_bytes - bytes : 0;
+    ui_batch_slab_free_span(slab, victim->gpu_offset, count);
+    victim->slab_id = 0;
+    victim->gpu_offset = 0;
+    victim->gpu_capacity = 0;
+    victim->dirty = true;
+    r->perf.frame.evictions++;
+    return true;
+}
+
+static ns_bool ui_batch_alloc_gpu_span(ui_renderer *r, ui_rect_batch *batch, u32 need_verts) {
+    const u32 aligned = ((need_verts + UI_BATCH_SPAN_ALIGN_VERTS - 1u) / UI_BATCH_SPAN_ALIGN_VERTS) *
+                        UI_BATCH_SPAN_ALIGN_VERTS;
+    if (aligned == 0 || (u64)aligned * UI_VERTEX_STRIDE > UI_BATCH_SLAB_DEDICATED_CAP_BYTES) return false;
+
+    for (i32 attempt = 0; attempt < 2; attempt++) {
+        i32 best_slab = -1;
+        u32 best_slack = UINT32_MAX;
+        for (i32 i = 0; i < UI_BATCH_SLAB_MAX; i++) {
+            ui_batch_slab *slab = &r->batch_slabs[i];
+            if (!slab->used) continue;
+            for (i32 s = 0; s < slab->free_count; s++) {
+                if (slab->free_spans[s].count < aligned) continue;
+                u32 slack = slab->free_spans[s].count - aligned;
+                if (slack < best_slack) {
+                    best_slack = slack;
+                    best_slab = i;
+                    if (slack == 0) break;
+                }
+            }
+            if (best_slack == 0) break;
+        }
+        if (best_slab >= 0) {
+            u32 offset = 0;
+            if (ui_batch_slab_alloc_span(&r->batch_slabs[best_slab], aligned, &offset)) {
+                batch->slab_id = best_slab + 1;
+                batch->gpu_offset = offset;
+                batch->gpu_capacity = aligned;
+                r->batch_pool_used_bytes += (u64)aligned * UI_VERTEX_STRIDE;
+                return true;
+            }
+        }
+        if (attempt == 0 && ui_batch_pool_create_slab(r, aligned)) {
+            continue;
+        }
+        while (ui_batch_pool_evict_lru(r)) {
+            if (best_slab >= 0) break;
+            for (i32 i = 0; i < UI_BATCH_SLAB_MAX; i++) {
+                ui_batch_slab *slab = &r->batch_slabs[i];
+                if (!slab->used) continue;
+                u32 offset = 0;
+                if (ui_batch_slab_alloc_span(slab, aligned, &offset)) {
+                    batch->slab_id = i + 1;
+                    batch->gpu_offset = offset;
+                    batch->gpu_capacity = aligned;
+                    r->batch_pool_used_bytes += (u64)aligned * UI_VERTEX_STRIDE;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 void ui_renderer_destroy(ui_renderer *r) {
     if (!r) return;
+    if (ui_perf_enabled(r) && r->perf.window_frames > 0) {
+        ui_perf_report(r, "final");
+    }
     for (i32 i = 0; i < UI_MAX_RECT_BATCHES; i++) {
         free(r->rect_batches[i].vertices);
-        if (r->rect_batches[i].buffer) gpu_free(r->rect_batches[i].buffer);
     }
+    for (i32 i = 0; i < UI_BATCH_SLAB_MAX; i++) {
+        if (r->batch_slabs[i].buffer) gpu_free(r->batch_slabs[i].buffer);
+        free(r->batch_slabs[i].free_spans);
+    }
+    free(r->retired_spans);
     for (i32 i = 0; i < UI_RETIRED_BUFFERS; i++) {
         if (r->retired[i].addr) gpu_free(r->retired[i].addr);
     }
@@ -2431,7 +2993,7 @@ static void ui_age_retired_buffers(ui_renderer *r) {
 void ui_rect_batch_destroy(ui_renderer *r, i32 batch_id) {
     ui_rect_batch *batch = ui_rect_batch_get(r, batch_id);
     if (!batch) return;
-    ui_retire_buffer(r, batch->buffer);
+    ui_batch_release_gpu(r, batch);
     free(batch->vertices);
     memset(batch, 0, sizeof(*batch));
 }
@@ -2860,47 +3422,53 @@ static u64 ui_align_u64(u64 value, u64 alignment) {
 
 static ns_bool ui_upload_storage(ui_renderer *r, u32 *clip_offset, u32 *root_offset) {
     if (!r || !clip_offset || !root_offset) return false;
-    // Keep a bounded cache of GPU copies. CPU batches remain retained even
-    // when a project has more files than the backend's buffer-slot limit.
-    i32 cached = 0;
-    for (i32 i = 0; i < UI_MAX_RECT_BATCHES; i++) {
-        ui_rect_batch *batch = &r->rect_batches[i];
-        if (!batch->buffer) continue;
-        if (r->frame_serial - batch->last_draw_frame > GPU_SWAP_BUFFER_COUNT) {
-            gpu_free(batch->buffer);
-            batch->buffer = 0;
-            batch->buffer_size = 0;
-            batch->dirty = true;
-        } else {
-            cached++;
-        }
-    }
+    const ns_bool perf = ui_perf_enabled(r);
+    f64 t0 = perf ? ui_perf_now_ms() : 0.0;
+    ui_batch_reclaim_spans(r);
+    f64 t_reclaim = perf ? ui_perf_now_ms() : 0.0;
+    if (perf) r->perf.frame.reclaim_ms += t_reclaim - t0;
+
     for (i32 i = 0; i < r->command_count; i++) {
         ui_command *cmd = &r->commands[i];
         ui_rect_batch *batch = ui_rect_batch_get(r, cmd->rect_batch_id);
         if (!batch) continue;
-        const u64 size = (u64)(u32)batch->vertex_count * UI_VERTEX_STRIDE;
-        if (size > batch->buffer_size && (batch->buffer || cached < UI_BATCH_GPU_CACHE)) {
-            u64 capacity = batch->buffer_size > 0 ? batch->buffer_size : 4096;
-            while (capacity < size) capacity *= 2;
-            gpu_addr buffer = gpu_malloc(capacity, GPU_MEM_SHARED, "ui retained batch vertices");
-            if (buffer) {
-                if (!batch->buffer) cached++;
-                ui_retire_buffer(r, batch->buffer);
-                batch->buffer = buffer;
-                batch->buffer_size = capacity;
-            }
+        if (perf) r->perf.frame.batch_draws++;
+        const u32 need_verts = (u32)batch->vertex_count;
+        if (need_verts == 0) {
+            ui_batch_release_gpu(r, batch);
+            continue;
         }
-        if (batch->buffer && size <= batch->buffer_size) {
-            if (batch->dirty) {
-                gpu_write(batch->buffer, batch->vertices, size);
-                batch->dirty = false;
+        const u64 size = (u64)need_verts * UI_VERTEX_STRIDE;
+        if (batch->slab_id > 0 && !batch->dirty && need_verts <= batch->gpu_capacity) {
+            if (perf) r->perf.frame.cache_hits++;
+            continue;
+        }
+        if (perf) r->perf.frame.cache_misses++;
+        // Ensure a safe, non-in-flight slab span before uploading.
+        ns_bool can_reuse = batch->slab_id > 0 && need_verts <= batch->gpu_capacity &&
+                            (batch->last_gpu_frame == 0 ||
+                             (r->frame_serial > batch->last_gpu_frame &&
+                              r->frame_serial - batch->last_gpu_frame > (u64)GPU_SWAP_BUFFER_COUNT));
+        if (!can_reuse) {
+            ui_batch_release_gpu(r, batch);
+            ui_batch_alloc_gpu_span(r, batch, need_verts);
+        }
+        if (batch->slab_id > 0) {
+            ui_batch_slab *slab = &r->batch_slabs[batch->slab_id - 1];
+            f64 tb0 = perf ? ui_perf_now_ms() : 0.0;
+            gpu_write(slab->buffer + (u64)batch->gpu_offset * UI_VERTEX_STRIDE, batch->vertices, size);
+            batch->dirty = false;
+            if (perf) {
+                r->perf.frame.batch_upload_ms += ui_perf_now_ms() - tb0;
+                r->perf.frame.batch_uploads++;
+                r->perf.frame.batch_upload_bytes += size;
             }
             continue;
         }
-        // Overflow draws share the renderer's triple-buffered frame storage.
-        // Preserve local coordinates, transform and fragment clip for glyphs
-        // and tilted planes; only the vertex source changes.
+        // Overflow draws share the renderer's triple-buffered frame storage
+        // only when the entire slab budget is filled with live current-frame
+        // batches or a single batch exceeds UI_BATCH_SLAB_DEDICATED_CAP_BYTES.
+        if (perf) r->perf.frame.overflows++;
         if (cmd->vertex_count > INT32_MAX - r->vertex_count) return false;
         const i32 base = r->vertex_count;
         const i32 required = base + cmd->vertex_count;
@@ -2921,6 +3489,7 @@ static ns_bool ui_upload_storage(ui_renderer *r, u32 *clip_offset, u32 *root_off
         cmd->vertex_offset = base;
         cmd->rect_batch_id = 0;
     }
+    f64 ts0 = perf ? ui_perf_now_ms() : 0.0;
     u64 cursor = (u64)(u32)r->vertex_count * UI_VERTEX_STRIDE;
     cursor = ui_align_u64(cursor, 16);
     *clip_offset = (u32)cursor;
@@ -2938,7 +3507,7 @@ static ns_bool ui_upload_storage(ui_renderer *r, u32 *clip_offset, u32 *root_off
         while (capacity < required) capacity *= 2;
         gpu_addr storage = gpu_malloc(capacity, GPU_MEM_SHARED | GPU_MEM_FRAMES, "ui renderer storage");
         if (!storage) return false;
-        if (r->storage) gpu_free(r->storage);
+        if (r->storage) ui_retire_buffer(r, r->storage);
         r->storage = storage;
         r->storage_capacity = capacity;
     }
@@ -2948,6 +3517,7 @@ static ns_bool ui_upload_storage(ui_renderer *r, u32 *clip_offset, u32 *root_off
     ui_gpu_clip empty_clip = {0};
     const void *clips = r->gpu_clip_count > 0 ? (const void *)r->gpu_clips : (const void *)&empty_clip;
     gpu_write(r->storage + *clip_offset, clips, clip_size);
+    if (perf) r->perf.frame.storage_upload_ms += ui_perf_now_ms() - ts0;
     return true;
 }
 
@@ -3912,10 +4482,14 @@ static void ui_encode_draws(ui_renderer *r, const ui_flush_frame *f, i32 from, i
     const i32 framebuffer_height = f->height;
     gpu_set_viewport(0, 0, framebuffer_width, framebuffer_height);
     gpu_set_scissor(0, 0, framebuffer_width, framebuffer_height);
-    gpu_set_state(f->hud ? r->render_state_hud : r->render_state);
+    u32 bound_state = f->hud ? r->render_state_hud : r->render_state;
+    gpu_set_state(bound_state);
     gpu_set_shader(r->shader);
     gpu_set_storage(r->storage);
     gpu_addr bound_storage = r->storage;
+    u32 bound_tex0 = 0;
+    u32 bound_tex1 = 0;
+    ns_bool has_bound_textures = false;
     for (i32 i = from; i < to; i++) {
         const ui_draw *d = &r->draws[i];
         ui_gpu_root root = {
@@ -3939,10 +4513,15 @@ static void ui_encode_draws(ui_renderer *r, const ui_flush_frame *f, i32 from, i
             const ui_command *cmd = &r->commands[d->command];
             if (cmd->rect_batch_id > 0) {
                 ui_rect_batch *batch = ui_rect_batch_get(r, cmd->rect_batch_id);
-                if (!batch || !batch->buffer || batch->dirty) continue;
-                storage = batch->buffer;
+                if (!batch || batch->slab_id <= 0 || batch->dirty) continue;
+                ui_batch_slab *slab = &r->batch_slabs[batch->slab_id - 1];
+                if (!slab->used || !slab->buffer) continue;
+                storage = slab->buffer;
+                vertex_offset = (i32)batch->gpu_offset + cmd->vertex_offset;
+                batch->last_gpu_frame = r->frame_serial;
+            } else {
+                vertex_offset = cmd->vertex_offset;
             }
-            vertex_offset = cmd->vertex_offset;
             vertex_count = cmd->vertex_count;
             root.offset_x = (f32)cmd->offset_x;
             root.offset_y = (f32)cmd->offset_y;
@@ -3961,7 +4540,11 @@ static void ui_encode_draws(ui_renderer *r, const ui_flush_frame *f, i32 from, i
             }
         }
         const ns_bool world = (d->batch_meta & UI_META_WORLD) != 0;
-        gpu_set_state(world ? r->render_state_world : (f->hud ? r->render_state_hud : r->render_state));
+        const u32 want_state = world ? r->render_state_world : (f->hud ? r->render_state_hud : r->render_state);
+        if (want_state != bound_state) {
+            gpu_set_state(want_state);
+            bound_state = want_state;
+        }
         if (f->hud && !world) ui_fill_hud_root(&root, &f->hud_frame);
         // All roots have reserved, aligned space in this frame's private
         // storage. Large command lists no longer consume the frame ring once
@@ -3970,7 +4553,12 @@ static void ui_encode_draws(ui_renderer *r, const ui_flush_frame *f, i32 from, i
         gpu_addr root_addr = r->storage + f->root_offset + (u64)(u32)i * GPU_V2_ALLOC_ALIGN;
         gpu_write(root_addr, &root, sizeof(root));
         gpu_set_root(root_addr);
-        gpu_set_texture_table(textures, 2);
+        if (!has_bound_textures || textures[0] != bound_tex0 || textures[1] != bound_tex1) {
+            gpu_set_texture_table(textures, 2);
+            bound_tex0 = textures[0];
+            bound_tex1 = textures[1];
+            has_bound_textures = true;
+        }
         if (storage != bound_storage) {
             gpu_set_storage(storage);
             bound_storage = storage;
@@ -4004,6 +4592,13 @@ static void ui_composite_focus(ui_renderer *r, const ui_flush_frame *f, u32 plan
 
 void ui_flush(ui_renderer *r, ui_color_rgba *clear) {
     if (!r || !r->gpu_ready) return;
+    const ns_bool perf = ui_perf_enabled(r);
+    f64 t_start = 0.0, t_mark = 0.0;
+    if (perf) {
+        memset(&r->perf.frame, 0, sizeof(r->perf.frame));
+        t_start = ui_perf_now_ms();
+        t_mark = t_start;
+    }
     // ui_color_rgba is by value at the ns surface and arrives here as a
     // pointer to the caller's copy on every host (libffi, embedded, ns_cpu).
     // A null pointer keeps the opaque black default.
@@ -4019,8 +4614,23 @@ void ui_flush(ui_renderer *r, ui_color_rgba *clear) {
     // The immersive HUD places itself; a 3D panel otherwise.
     ns_bool panel = !f.hud && r->panel;
     ui_preview_sync(r);
+    if (perf) {
+        f64 now = ui_perf_now_ms();
+        r->perf.frame.preview_sync_ms = now - t_mark;
+        t_mark = now;
+    }
     if (!ui_plan_draws(r, panel, f.hud)) return;
+    if (perf) {
+        f64 now = ui_perf_now_ms();
+        r->perf.frame.plan_draws_ms = now - t_mark;
+        t_mark = now;
+    }
     if (!ui_upload_storage(r, &f.clip_offset, &f.root_offset)) return;
+    if (perf) {
+        f64 now = ui_perf_now_ms();
+        r->perf.frame.upload_storage_ms = now - t_mark;
+        t_mark = now;
+    }
     const f64 fallback_scale = r->content_scale > 0.0 ? r->content_scale : 1.0;
     f.width = r->v && r->v->framebuffer_width > 0
                   ? r->v->framebuffer_width
@@ -4030,6 +4640,11 @@ void ui_flush(ui_renderer *r, ui_color_rgba *clear) {
                    : (i32)(r->rect.h * fallback_scale + 0.5);
     ui_upload_projections(r, (f64)f.width / r->rect.w, (f64)f.height / r->rect.h, f.projection_words);
     f.pack = r->plan_msdf ? ui_font_pack(r, r->plan_zh) : r->font_pack;
+    if (perf) {
+        f64 now = ui_perf_now_ms();
+        r->perf.frame.projections_ms = now - t_mark;
+        t_mark = now;
+    }
     // One pass, one pipeline: clips, planes and the panel are resolved per
     // fragment, so nothing changes between the draws but their roots. Only a
     // run of draws on a plane with depth of field leaves the screen: it draws
@@ -4050,15 +4665,21 @@ void ui_flush(ui_renderer *r, ui_color_rgba *clear) {
             gpu_pass_end();
         }
         if (!screen) {
+            f64 tp0 = perf ? ui_perf_now_ms() : 0.0;
             if (f.hud) gpu_screen_pass_begin("ui", clear_r, clear_g, clear_b, clear_a);
             else gpu_screen_pass_begin_depth("ui", clear_r, clear_g, clear_b, clear_a, 0.0);
+            if (perf) r->perf.frame.pass_begin_ms += ui_perf_now_ms() - tp0;
             screen = true;
         }
+        f64 te0 = perf ? ui_perf_now_ms() : 0.0;
         if (focus) ui_composite_focus(r, &f, planes);
         else ui_encode_draws(r, &f, i, end);
+        if (perf) r->perf.frame.encode_draws_ms += ui_perf_now_ms() - te0;
         i = end;
     }
+    f64 t_end0 = perf ? ui_perf_now_ms() : 0.0;
     gpu_pass_end();
+    if (perf) r->perf.frame.pass_end_ms = ui_perf_now_ms() - t_end0;
     // No commit: the pass joins the frame's one command buffer, which the
     // host submits and presents when the frame callback returns. Committing
     // here split every flush into its own buffer and advanced the frame ring
@@ -4066,7 +4687,14 @@ void ui_flush(ui_renderer *r, ui_color_rgba *clear) {
     r->vertex_count = 0;
     r->command_count = 0;
     r->draw_count = 0;
+    f64 t_ret0 = perf ? ui_perf_now_ms() : 0.0;
     ui_age_retired_buffers(r);
+    if (perf) {
+        f64 now = ui_perf_now_ms();
+        r->perf.frame.retire_ms = now - t_ret0;
+        r->perf.frame.flush_total_ms = now - t_start;
+        ui_perf_finish_frame(r);
+    }
 }
 
 // The canvas is the safe content area: laying out inside it keeps an

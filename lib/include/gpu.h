@@ -233,6 +233,30 @@ void gpu_dispatch_indirect(const char *label, gpu_addr args);
 void gpu_signal_after(gpu_addr addr, u64 value);
 void gpu_wait_before(gpu_addr addr, u64 value);
 
+// ---- runtime perf statistics (optional; enabled via NS_DX12_PERF/NS_UI_PERF) -
+typedef struct gpu_perf_stats {
+    f64 gpu_exec_ms;
+    f64 fence_wait_ms;
+    f64 graveyard_drain_ms;
+    f64 submit_ms;
+    f64 present_ms;
+    u64 draw_calls;
+    u64 vertices;
+    u64 upload_copies;
+    u64 upload_bytes;
+    u64 buffer_creates;
+    u64 buffer_destroys;
+    u64 cl_submits;
+    u64 pso_creates;
+    u64 srv_cache_hits;
+    u64 srv_cache_misses;
+    u64 vram_default_bytes;
+    u64 vram_upload_bytes;
+    u64 live_buffers;
+} gpu_perf_stats;
+
+ns_bool gpu_perf_get_stats(gpu_perf_stats *out, ns_bool reset_frame);
+
 // ---- internal backend seam (not part of the ns surface) ----------------------
 // The portable core in gpu.c owns virtual addressing, the frame ring, and the
 // state registry; a platform backend registers gpu_v2_ops from
@@ -334,6 +358,7 @@ typedef struct gpu_v2_ops {
     ns_bool (*fx_encode)(u32 effect, u32 color, u32 depth, u32 motion,
                          u32 previous, u32 output, const gpu_fx_frame *frame);
     void (*fx_destroy)(u32 effect);
+    void (*perf_snapshot)(gpu_perf_stats *out, ns_bool reset_frame);
 } gpu_v2_ops;
 
 void gpu_v2_set_backend(const gpu_v2_ops *ops, u32 caps, u32 storage_slot_count);

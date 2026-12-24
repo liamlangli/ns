@@ -470,6 +470,7 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	$(NS_BINDIR)/ns_profile_test
 	$(NS_BINDIR)/ns_patch_test
 	$(NS_BINDIR)/ui_triangle_test
+	$(NS_BINDIR)/ui_batch_perf_test
 	$(NS_BINDIR)/gpu_cooked_test
 	$(NS_BINDIR)/gpu_fx_test
 	$(NS_BINDIR)/gpu_frame_write_test
@@ -532,6 +533,10 @@ test: $(NS_BINDIR)/ui_triangle_test
 $(NS_BINDIR)/ui_triangle_test: test/ui_triangle_test.c lib/src/ui.c $(NS_HEADERS) $(NS_LIB) $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB)
 	$(Q)$(call ns_step,LINK,$@,quiet) $(NS_CC) -o $@ $< $(NS_LIB_INC) $(NS_CFLAGS) -L$(NS_BINDIR) -lns $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB) $(NS_LDFLAGS) $(NS_UI_TEST_LDFLAGS)
 
+test: $(NS_BINDIR)/ui_batch_perf_test
+$(NS_BINDIR)/ui_batch_perf_test: test/ui_batch_perf_test.c lib/src/ui.c $(NS_HEADERS) $(NS_LIB) $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB)
+	$(Q)$(call ns_step,LINK,$@,quiet) $(NS_CC) -o $@ $< $(NS_LIB_INC) $(NS_CFLAGS) -L$(NS_BINDIR) -lns $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB) $(NS_LDFLAGS) $(NS_UI_TEST_LDFLAGS)
+
 test: $(NS_BINDIR)/gpu_cooked_test
 $(NS_BINDIR)/gpu_cooked_test: test/gpu_cooked_test.c lib/include/gpu.h lib/include/gpu_const.h $(NS_HEADERS) $(NS_LIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB)
 	$(Q)$(call ns_step,LINK,$@,quiet) $(NS_CC) -o $@ $< $(NS_LIB_INC) $(NS_CFLAGS) -L$(NS_BINDIR) -lns $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_LDFLAGS) $(NS_UI_TEST_LDFLAGS)
@@ -590,16 +595,21 @@ endif
 
 # Build the macOS arm64, Linux x86_64 and Windows x86_64 releases from a clean
 # export of this tree and upload them with the installers to liamlangli.com/ns
-# (scripts/release.sh). Runs on an arm64 Mac with Apple's `container` tool.
-#   make publish                              all three, uploaded
-#   make publish RELEASE_ARGS=--dry-run       package into bin/release only
-#   make publish RELEASE_ARGS=linux-x86_64    one platform (dry-run only)
-#   make publish RELEASE_ARGS=--installers    only the installers and page
+# (scripts/release.sh). Runs on an arm64 Mac; Linux and Windows builds require
+# Apple's `container` tool. GNU Make rejects unknown `--...` flags directly, so
+# pass `--build-only` via `RELEASE_ARGS` or set `BUILD_ONLY=1`:
+#   make publish                                      all three, uploaded
+#   make publish RELEASE_ARGS=--build-only            package into bin/release only
+#   make publish BUILD_ONLY=1                         same as above
+#   make publish RELEASE_ARGS="linux-x86_64 --build-only"  one platform, local only
+#   make publish RELEASE_ARGS=--installers            only the installers and page
+NS_PUBLISH_ARGS = $(RELEASE_ARGS)
+ifneq ($(filter 1,$(BUILD_ONLY)),)
+NS_PUBLISH_ARGS += --build-only
+endif
 .PHONY: publish
 publish:
-	@command -v container >/dev/null 2>&1 || { echo "publish: Apple's container tool is required (github.com/apple/container)" >&2; exit 1; }
-	@container system status >/dev/null 2>&1 || container system start >/dev/null
-	sh scripts/release.sh $(RELEASE_ARGS)
+	sh scripts/release.sh $(NS_PUBLISH_ARGS)
 
 install: all
 	$(Q)$(NS_MKDIR) "$(NS_INSTALL_ROOT)"/bin "$(NS_INSTALL_ROOT)"/lib "$(NS_INSTALL_ROOT)"/ref \

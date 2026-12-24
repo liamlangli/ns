@@ -53,7 +53,19 @@ extern void view_win_set_frame_end(void (*end)(void));
 #define GPU_DX12_CPU_SRV_HEAP_SIZE (GPU_DX12_MAX_TEXTURES * 3 + 64)
 #define GPU_DX12_TEX_UPLOAD_PER_FRAME (32ull * 1024ull * 1024ull)
 #define GPU_DX12_MAX_DEFERRED_STAGING (256ull * 1024ull * 1024ull)
+#define GPU_DX12_COPY_DST_CAP 64
 #define GPU_DX12_SHADER_NAME_CAPACITY 128
+
+#define DX12_HEAP_NONE 0
+#define DX12_HEAP_DEFAULT 1
+#define DX12_HEAP_UPLOAD 2
+#define DX12_HEAP_READBACK 3
+
+typedef struct gpu_dx12_grave {
+    IUnknown *obj;
+    u64 size;
+    u8 heap_kind;
+} gpu_dx12_grave;
 
 #define GPU_DX12_USE_ROOT (1u << 0)
 #define GPU_DX12_USE_SCENE (1u << 1)
@@ -80,6 +92,8 @@ typedef struct gpu_dx12_memory {
     u32 flags;
     u64 dirty_lo;
     u64 dirty_hi;
+    f32 cached_root_words[3];
+    ns_bool has_cached_root_words;
     ns_bool gpu_written;
     ns_bool used;
     char debug_name[128];
@@ -150,7 +164,7 @@ typedef struct gpu_dx12_frame {
     ID3D12CommandAllocator *allocators[GPU_DX12_MAX_COMMITS];
     u32 allocator_index;
     UINT64 fence_value;
-    IUnknown **graveyard;
+    gpu_dx12_grave *graveyard;
     u32 graveyard_count;
     u32 graveyard_capacity;
     u64 deferred_staging_bytes;
@@ -188,6 +202,13 @@ typedef struct gpu_state_dx12 {
     dx12_srv_cache_entry srv_cache[GPU_DX12_SRV_CACHE_SIZE];
     u32 srv_cache_next;
     u32 tex_generation;
+    ns_bool srv_table_dirty;
+    D3D12_GPU_DESCRIPTOR_HANDLE srv_cache_last_gpu;
+    u32 srv_cache_last_usage;
+    u32 srv_cache_last_gen;
+
+    u32 copy_dst_slots[GPU_DX12_COPY_DST_CAP];
+    u32 copy_dst_count;
 
     ns_bool cl_gfx_root_sig;
     ns_bool cl_cmp_root_sig;
@@ -212,6 +233,25 @@ typedef struct gpu_state_dx12 {
 
     LUID adapter_luid;
     ns_bool has_adapter_luid;
+    ns_bool vsync;
+    ns_bool allow_tearing;
+
+    ns_bool perf_enabled;
+    ns_bool perf_log_enabled;
+    FILE *perf_log;
+    u64 perf_frame_index;
+    u32 perf_log_frames;
+    LARGE_INTEGER qpc_freq;
+    ID3D12QueryHeap *ts_heap;
+    ID3D12Resource *ts_readback;
+    UINT64 ts_freq;
+    ns_bool ts_frame_active;
+    ns_bool ts_slot_valid[GPU_SWAP_BUFFER_COUNT];
+    gpu_perf_stats perf_frame;
+    gpu_perf_stats perf_accum;
+    u64 vram_default_bytes;
+    u64 vram_upload_bytes;
+    u64 live_buffers;
 
     ID3D12RootSignature *root_sig;
     ID3D12CommandSignature *draw_indirect_sig;
@@ -254,6 +294,7 @@ typedef struct gpu_state_dx12 {
     u32 storage_slots[GPU_DX12_STORAGE_SLOT_COUNT];
     u64 storage_offsets[GPU_DX12_STORAGE_SLOT_COUNT];
     u32 texture_table[GPU_TEXTURE_TABLE_SIZE];
+    u32 texture_table_count;
 
     gpu_dx12_memory *memory;
     u32 memory_capacity;
@@ -303,6 +344,164 @@ static void dx12_trace_line(const char *fmt, ...) {
     vfprintf(stderr, fmt, args);
     va_end(args);
     fflush(stderr);
+}
+
+static LARGE_INTEGER dx12_qpc_now(void) {
+    LARGE_INTEGER v = {0};
+    QueryPerformanceCounter(&v);
+    return v;
+}
+
+static f64 dx12_qpc_ms(LARGE_INTEGER start, LARGE_INTEGER end) {
+    if (_state.qpc_freq.QuadPart <= 0) return 0.0;
+    return (f64)(end.QuadPart - start.QuadPart) * 1000.0 / (f64)_state.qpc_freq.QuadPart;
+}
+
+static void dx12_perf_init(void) {
+    QueryPerformanceFrequency(&_state.qpc_freq);
+    const char *dp = getenv("NS_DX12_PERF");
+    const char *up = getenv("NS_UI_PERF");
+    _state.perf_log_enabled = (dp && dp[0] && dp[0] != '0');
+    _state.perf_enabled = _state.perf_log_enabled || (up && up[0] && up[0] != '0');
+    if (_state.perf_log_enabled) {
+        const char *log_path = getenv("NS_DX12_PERF_LOG");
+        if (log_path && log_path[0]) {
+            _state.perf_log = fopen(log_path, "w");
+        }
+        if (!_state.perf_log) _state.perf_log = stderr;
+    }
+    const char *vs = getenv("NS_DX12_VSYNC");
+    if (!vs || !vs[0]) vs = getenv("NS_GPU_VSYNC");
+    _state.vsync = !(vs && vs[0] == '0');
+}
+
+static void dx12_perf_log_frame(void) {
+    if (!_state.perf_log_enabled || !_state.perf_log) return;
+    _state.perf_frame_index++;
+    _state.perf_log_frames++;
+    gpu_perf_stats *a = &_state.perf_accum;
+    const gpu_perf_stats *f = &_state.perf_frame;
+    a->gpu_exec_ms += f->gpu_exec_ms;
+    a->fence_wait_ms += f->fence_wait_ms;
+    a->graveyard_drain_ms += f->graveyard_drain_ms;
+    a->submit_ms += f->submit_ms;
+    a->present_ms += f->present_ms;
+    a->draw_calls += f->draw_calls;
+    a->vertices += f->vertices;
+    a->upload_copies += f->upload_copies;
+    a->upload_bytes += f->upload_bytes;
+    a->buffer_creates += f->buffer_creates;
+    a->buffer_destroys += f->buffer_destroys;
+    a->cl_submits += f->cl_submits;
+    a->pso_creates += f->pso_creates;
+    a->srv_cache_hits += f->srv_cache_hits;
+    a->srv_cache_misses += f->srv_cache_misses;
+    if (f->fence_wait_ms > 6.94 || f->graveyard_drain_ms > 6.94 ||
+        f->submit_ms > 6.94 || f->present_ms > 20.0 || f->gpu_exec_ms > 6.94) {
+        fprintf(_state.perf_log,
+                "[dx12 spike f=%llu] gpu=%.2fms wait=%.2fms grave=%.2fms sub=%.2fms pres=%.2fms draws=%llu verts=%llu up=%llu(%.1fKB) buf+%llu/-%llu\n",
+                (unsigned long long)_state.perf_frame_index,
+                f->gpu_exec_ms, f->fence_wait_ms, f->graveyard_drain_ms, f->submit_ms, f->present_ms,
+                (unsigned long long)f->draw_calls, (unsigned long long)f->vertices,
+                (unsigned long long)f->upload_copies, (f64)f->upload_bytes / 1024.0,
+                (unsigned long long)f->buffer_creates, (unsigned long long)f->buffer_destroys);
+        fflush(_state.perf_log);
+    }
+    if (_state.perf_log_frames >= 60) {
+        f64 n = (f64)_state.perf_log_frames;
+        fprintf(_state.perf_log,
+                "[dx12 avg60 f=%llu] gpu=%.2fms wait=%.2fms grave=%.2fms sub=%.2fms pres=%.2fms draws=%.1f verts=%.0f up=%.1f(%.1fKB) buf+%llu/-%llu pso+%llu srv=%llu/%llu vram_def=%.1fMB vram_up=%.1fMB live=%llu\n",
+                (unsigned long long)_state.perf_frame_index,
+                a->gpu_exec_ms / n, a->fence_wait_ms / n, a->graveyard_drain_ms / n, a->submit_ms / n, a->present_ms / n,
+                (f64)a->draw_calls / n, (f64)a->vertices / n,
+                (f64)a->upload_copies / n, (f64)a->upload_bytes / (n * 1024.0),
+                (unsigned long long)a->buffer_creates, (unsigned long long)a->buffer_destroys,
+                (unsigned long long)a->pso_creates,
+                (unsigned long long)a->srv_cache_hits, (unsigned long long)a->srv_cache_misses,
+                (f64)_state.vram_default_bytes / (1024.0 * 1024.0),
+                (f64)_state.vram_upload_bytes / (1024.0 * 1024.0),
+                (unsigned long long)_state.live_buffers);
+        fflush(_state.perf_log);
+        memset(a, 0, sizeof(*a));
+        _state.perf_log_frames = 0;
+    }
+}
+
+static void dx12_perf_snapshot(gpu_perf_stats *out, ns_bool reset_frame) {
+    if (!out) return;
+    *out = _state.perf_frame;
+    out->vram_default_bytes = _state.vram_default_bytes;
+    out->vram_upload_bytes = _state.vram_upload_bytes;
+    out->live_buffers = _state.live_buffers;
+    if (reset_frame) memset(&_state.perf_frame, 0, sizeof(_state.perf_frame));
+}
+
+static void dx12_track_buffer_create(u8 heap_kind, u64 size) {
+    if (heap_kind == DX12_HEAP_DEFAULT) _state.vram_default_bytes += size;
+    else if (heap_kind == DX12_HEAP_UPLOAD || heap_kind == DX12_HEAP_READBACK) _state.vram_upload_bytes += size;
+    else return;
+    _state.live_buffers++;
+    _state.perf_frame.buffer_creates++;
+}
+
+static void dx12_track_buffer_destroy(u8 heap_kind, u64 size) {
+    if (heap_kind == DX12_HEAP_DEFAULT) {
+        _state.vram_default_bytes = _state.vram_default_bytes >= size ? _state.vram_default_bytes - size : 0;
+    } else if (heap_kind == DX12_HEAP_UPLOAD || heap_kind == DX12_HEAP_READBACK) {
+        _state.vram_upload_bytes = _state.vram_upload_bytes >= size ? _state.vram_upload_bytes - size : 0;
+    } else {
+        return;
+    }
+    if (_state.live_buffers > 0) _state.live_buffers--;
+    _state.perf_frame.buffer_destroys++;
+}
+
+static void dx12_create_timestamp_heap(void) {
+    if (!_state.perf_enabled || !_state.device || !_state.queue) return;
+    if (FAILED(ID3D12CommandQueue_GetTimestampFrequency(_state.queue, &_state.ts_freq)) || _state.ts_freq == 0) {
+        return;
+    }
+    D3D12_QUERY_HEAP_DESC qh = {0};
+    qh.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+    qh.Count = GPU_SWAP_BUFFER_COUNT * 2;
+    if (FAILED(ID3D12Device_CreateQueryHeap(_state.device, &qh, &IID_ID3D12QueryHeap, (void **)&_state.ts_heap))) {
+        _state.ts_heap = NULL;
+        return;
+    }
+    D3D12_HEAP_PROPERTIES hp = {0};
+    hp.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC rd = {0};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = (UINT64)GPU_SWAP_BUFFER_COUNT * 2ull * sizeof(UINT64);
+    rd.Height = 1;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(ID3D12Device_CreateCommittedResource(_state.device, &hp, D3D12_HEAP_FLAG_NONE,
+                                                    &rd, D3D12_RESOURCE_STATE_COPY_DEST, NULL,
+                                                    &IID_ID3D12Resource, (void **)&_state.ts_readback))) {
+        ID3D12QueryHeap_Release(_state.ts_heap);
+        _state.ts_heap = NULL;
+        _state.ts_readback = NULL;
+    }
+}
+
+static void dx12_read_timestamp(u32 slot) {
+    if (!_state.perf_enabled || !_state.ts_readback || !_state.ts_freq || !_state.ts_slot_valid[slot]) return;
+    _state.ts_slot_valid[slot] = false;
+    UINT64 offset = (UINT64)slot * 2ull * sizeof(UINT64);
+    D3D12_RANGE range = {(SIZE_T)offset, (SIZE_T)(offset + 2ull * sizeof(UINT64))};
+    UINT64 *mapped = NULL;
+    if (SUCCEEDED(ID3D12Resource_Map(_state.ts_readback, 0, &range, (void **)&mapped))) {
+        UINT64 t0 = mapped[slot * 2u];
+        UINT64 t1 = mapped[slot * 2u + 1u];
+        D3D12_RANGE empty = {0, 0};
+        ID3D12Resource_Unmap(_state.ts_readback, 0, &empty);
+        if (t1 >= t0) {
+            _state.perf_frame.gpu_exec_ms = (f64)(t1 - t0) * 1000.0 / (f64)_state.ts_freq;
+        }
+    }
 }
 
 static u64 dx12_align_up(u64 v, u64 align) {
@@ -357,10 +556,11 @@ static void dx12_reset_cl_cache(void) {
     _state.cl_gfx_uav_table.ptr = 0;
 }
 
-static void dx12_defer_release(IUnknown *obj) {
+static void dx12_defer_release_tracked(IUnknown *obj, u64 size, u8 heap_kind) {
     if (!obj) return;
     if (!_state.valid) {
         obj->lpVtbl->Release(obj);
+        dx12_track_buffer_destroy(heap_kind, size);
         return;
     }
     u32 slot = _state.frame_slot;
@@ -371,41 +571,62 @@ static void dx12_defer_release(IUnknown *obj) {
             slot = prev;
         } else {
             obj->lpVtbl->Release(obj);
+            dx12_track_buffer_destroy(heap_kind, size);
             return;
         }
     }
     gpu_dx12_frame *f = &_state.frames[slot];
     if (f->graveyard_count == f->graveyard_capacity) {
         u32 cap = f->graveyard_capacity ? f->graveyard_capacity * 2 : 64;
-        IUnknown **grown = (IUnknown **)realloc(f->graveyard, sizeof(IUnknown *) * cap);
+        gpu_dx12_grave *grown = (gpu_dx12_grave *)realloc(f->graveyard, sizeof(gpu_dx12_grave) * cap);
         if (!grown) {
             obj->lpVtbl->Release(obj);
+            dx12_track_buffer_destroy(heap_kind, size);
             return;
         }
         f->graveyard = grown;
         f->graveyard_capacity = cap;
     }
-    f->graveyard[f->graveyard_count++] = obj;
+    f->graveyard[f->graveyard_count++] = (gpu_dx12_grave){.obj = obj, .size = size, .heap_kind = heap_kind};
+}
+
+static void dx12_defer_release(IUnknown *obj) {
+    dx12_defer_release_tracked(obj, 0, DX12_HEAP_NONE);
 }
 
 static void dx12_drain_graveyard(u32 slot) {
     gpu_dx12_frame *f = &_state.frames[slot];
+    if (f->graveyard_count == 0) {
+        f->deferred_staging_bytes = 0;
+        return;
+    }
+    LARGE_INTEGER t0 = _state.perf_enabled ? dx12_qpc_now() : (LARGE_INTEGER){0};
     for (u32 i = 0; i < f->graveyard_count; i++) {
-        if (f->graveyard[i]) f->graveyard[i]->lpVtbl->Release(f->graveyard[i]);
+        gpu_dx12_grave g = f->graveyard[i];
+        if (g.obj) g.obj->lpVtbl->Release(g.obj);
+        if (g.heap_kind != DX12_HEAP_NONE) dx12_track_buffer_destroy(g.heap_kind, g.size);
     }
     f->graveyard_count = 0;
     f->deferred_staging_bytes = 0;
+    if (_state.perf_enabled) {
+        _state.perf_frame.graveyard_drain_ms += dx12_qpc_ms(t0, dx12_qpc_now());
+    }
 }
 
 static void dx12_wait_for_fence(UINT64 target) {
     if (target == 0 || ID3D12Fence_GetCompletedValue(_state.fence) >= target) return;
+    LARGE_INTEGER t0 = _state.perf_enabled ? dx12_qpc_now() : (LARGE_INTEGER){0};
     ID3D12Fence_SetEventOnCompletion(_state.fence, target, _state.fence_event);
     WaitForSingleObject(_state.fence_event, INFINITE);
+    if (_state.perf_enabled) {
+        _state.perf_frame.fence_wait_ms += dx12_qpc_ms(t0, dx12_qpc_now());
+    }
 }
 
 static void dx12_wait_for_frame(u32 slot) {
     dx12_wait_for_fence(_state.frames[slot].fence_value);
     _state.frames[slot].fence_value = 0;
+    dx12_read_timestamp(slot);
     dx12_drain_graveyard(slot);
 }
 
@@ -416,6 +637,7 @@ static void dx12_wait_for_gpu(void) {
     dx12_wait_for_fence(target);
     for (u32 i = 0; i < GPU_SWAP_BUFFER_COUNT; i++) {
         _state.frames[i].fence_value = 0;
+        dx12_read_timestamp(i);
         dx12_drain_graveyard(i);
     }
 }
@@ -433,12 +655,22 @@ static void dx12_ensure_frame(void) {
     _state.shader_heap_cursor = 0;
     memset(_state.srv_cache, 0, sizeof(_state.srv_cache));
     _state.srv_cache_next = 0;
+    _state.srv_table_dirty = true;
+    _state.srv_cache_last_gpu.ptr = 0;
+    _state.srv_cache_last_usage = 0;
+    _state.copy_dst_count = 0;
     dx12_reset_cl_cache();
     _state.cbv_scratch_cursor = 0;
     _state.tex_upload_cursor = 0;
     _state.screen_pass_count = 0;
     _state.screen_depth_cleared = false;
     _state.swapchain_touched = false;
+    _state.ts_frame_active = false;
+    if (_state.perf_enabled && _state.ts_heap && _state.ts_readback) {
+        ID3D12GraphicsCommandList_EndQuery(_state.command_list, _state.ts_heap,
+                                           D3D12_QUERY_TYPE_TIMESTAMP, _state.frame_slot * 2u);
+        _state.ts_frame_active = true;
+    }
     _state.commands_open = true;
 }
 
@@ -446,11 +678,25 @@ static void dx12_flush_and_wait(void) {
     if (!_state.valid) return;
     if (_state.pass_open) dx12_pass_end();
     if (_state.commands_open) {
+        if (_state.ts_frame_active && _state.ts_heap && _state.ts_readback) {
+            UINT idx = _state.frame_slot * 2u;
+            ID3D12GraphicsCommandList_EndQuery(_state.command_list, _state.ts_heap,
+                                               D3D12_QUERY_TYPE_TIMESTAMP, idx + 1u);
+            ID3D12GraphicsCommandList_ResolveQueryData(_state.command_list, _state.ts_heap,
+                                                       D3D12_QUERY_TYPE_TIMESTAMP, idx, 2u,
+                                                       _state.ts_readback, (UINT64)idx * sizeof(UINT64));
+            _state.ts_slot_valid[_state.frame_slot] = true;
+            _state.ts_frame_active = false;
+        }
         ID3D12GraphicsCommandList_Close(_state.command_list);
         ID3D12CommandList *lists[] = {(ID3D12CommandList *)_state.command_list};
         ID3D12CommandQueue_ExecuteCommandLists(_state.queue, 1, lists);
+        _state.perf_frame.cl_submits++;
         _state.commands_open = false;
     }
+    _state.copy_dst_count = 0;
+    _state.srv_table_dirty = true;
+    _state.srv_cache_last_gpu.ptr = 0;
     dx12_reset_cl_cache();
     dx12_wait_for_gpu();
 }
@@ -842,8 +1088,9 @@ static ns_bool dx12_ensure_swapchain_size(void) {
     if ((UINT)w == _state.swap_width && (UINT)h == _state.swap_height && _state.render_targets[0]) return true;
     dx12_flush_and_wait();
     dx12_release_swapchain_targets();
+    UINT swap_flags = _state.allow_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
     if (FAILED(IDXGISwapChain3_ResizeBuffers(_state.swapchain, GPU_SWAP_BUFFER_COUNT,
-                                             (UINT)w, (UINT)h, DXGI_FORMAT_B8G8R8A8_UNORM, 0))) {
+                                             (UINT)w, (UINT)h, DXGI_FORMAT_B8G8R8A8_UNORM, swap_flags))) {
         dx12_log("IDXGISwapChain3::ResizeBuffers failed");
         return false;
     }
@@ -1031,6 +1278,7 @@ ns_bool gpu_request_device(view *v) {
         return false;
     }
 
+    dx12_perf_init();
     const char *dbg = getenv("NS_DX12_DEBUG");
     if (dbg && dbg[0] && dbg[0] != '0') {
         ID3D12Debug *debug = NULL;
@@ -1042,6 +1290,15 @@ ns_bool gpu_request_device(view *v) {
 
     IDXGIFactory4 *factory = NULL;
     if (FAILED(CreateDXGIFactory2(0, &IID_IDXGIFactory4, (void **)&factory))) return false;
+    IDXGIFactory5 *factory5 = NULL;
+    if (SUCCEEDED(IDXGIFactory4_QueryInterface(factory, &IID_IDXGIFactory5, (void **)&factory5))) {
+        BOOL tearing = FALSE;
+        if (SUCCEEDED(IDXGIFactory5_CheckFeatureSupport(factory5, DXGI_FEATURE_PRESENT_ALLOW_TEARING,
+                                                        &tearing, sizeof(tearing))) && tearing) {
+            _state.allow_tearing = true;
+        }
+        IDXGIFactory5_Release(factory5);
+    }
     IDXGIAdapter1 *adapter = dx12_pick_adapter(factory, &_state.adapter_luid, &_state.has_adapter_luid);
     HRESULT dev_hr = D3D12CreateDevice((IUnknown *)adapter, D3D_FEATURE_LEVEL_11_0,
                                        &IID_ID3D12Device, (void **)&_state.device);
@@ -1074,6 +1331,7 @@ ns_bool gpu_request_device(view *v) {
     swap_desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     swap_desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     swap_desc.SampleDesc.Count = 1;
+    swap_desc.Flags = _state.allow_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
     IDXGISwapChain1 *swapchain = NULL;
     if (FAILED(IDXGIFactory4_CreateSwapChainForHwnd(factory, (IUnknown *)_state.queue, hwnd,
                                                     &swap_desc, NULL, NULL, &swapchain))) {
@@ -1090,6 +1348,7 @@ ns_bool gpu_request_device(view *v) {
         gpu_destroy_device();
         return false;
     }
+    dx12_create_timestamp_heap();
 
     for (UINT i = 0; i < GPU_SWAP_BUFFER_COUNT; i++) {
         for (UINT c = 0; c < GPU_DX12_MAX_COMMITS; c++) {
@@ -1194,6 +1453,9 @@ void gpu_destroy_device(void) {
             if (_state.frames[i].allocators[c]) ID3D12CommandAllocator_Release(_state.frames[i].allocators[c]);
         }
     }
+    if (_state.ts_readback) ID3D12Resource_Release(_state.ts_readback);
+    if (_state.ts_heap) ID3D12QueryHeap_Release(_state.ts_heap);
+    if (_state.perf_log && _state.perf_log != stderr) fclose(_state.perf_log);
     if (_state.fence_event) CloseHandle(_state.fence_event);
     if (_state.command_list) ID3D12GraphicsCommandList_Release(_state.command_list);
     if (_state.fence) ID3D12Fence_Release(_state.fence);
@@ -1232,6 +1494,39 @@ static gpu_dx12_memory *dx12_mem_get(u32 slot) {
     return m->used ? m : NULL;
 }
 
+static ns_bool dx12_upload_ring_alloc(u64 size, u64 align,
+                                     ID3D12Resource **out_res, u64 *out_off, u8 **out_mapped) {
+    if (size == 0 || size > GPU_DX12_TEX_UPLOAD_PER_FRAME) return false;
+    if (!_state.tex_upload_ring) {
+        ID3D12Resource *ring = NULL;
+        if (!dx12_create_committed_buffer(D3D12_HEAP_TYPE_UPLOAD,
+                                          (u64)GPU_SWAP_BUFFER_COUNT * GPU_DX12_TEX_UPLOAD_PER_FRAME,
+                                          D3D12_RESOURCE_FLAG_NONE,
+                                          D3D12_RESOURCE_STATE_GENERIC_READ,
+                                          "ns upload ring", &ring)) {
+            return false;
+        }
+        if (FAILED(ID3D12Resource_Map(ring, 0, NULL, (void **)&_state.tex_upload_mapped))) {
+            ID3D12Resource_Release(ring);
+            return false;
+        }
+        _state.tex_upload_ring = ring;
+        dx12_track_buffer_create(DX12_HEAP_UPLOAD, (u64)GPU_SWAP_BUFFER_COUNT * GPU_DX12_TEX_UPLOAD_PER_FRAME);
+    }
+    if (!_state.tex_upload_ring || !_state.tex_upload_mapped) return false;
+    u64 aligned = dx12_align_up(_state.tex_upload_cursor, align > 0 ? align : 16ull);
+    if (aligned + size > GPU_DX12_TEX_UPLOAD_PER_FRAME) return false;
+    u64 ring_off = (u64)_state.frame_slot * GPU_DX12_TEX_UPLOAD_PER_FRAME + aligned;
+    _state.tex_upload_cursor = aligned + size;
+    *out_res = _state.tex_upload_ring;
+    *out_off = ring_off;
+    *out_mapped = _state.tex_upload_mapped + ring_off;
+    return true;
+}
+
+static void dx12_record_copy_dst(u32 slot);
+static void dx12_mem_copy_end(void);
+
 static ns_bool dx12_mem_ensure_gpu_resource(gpu_dx12_memory *m) {
     if (!m || !m->used) return false;
     if (m->gpu_resource) return true;
@@ -1241,20 +1536,20 @@ static ns_bool dx12_mem_ensure_gpu_resource(gpu_dx12_memory *m) {
                                       m->debug_name, &m->gpu_resource)) {
         return false;
     }
+    dx12_track_buffer_create(DX12_HEAP_DEFAULT, m->size);
     m->gpu_state = D3D12_RESOURCE_STATE_COMMON;
-    if (m->upload_resource) {
-        m->dirty_lo = 0;
-        m->dirty_hi = m->logical;
-    }
     return true;
 }
 
 static void dx12_mem_sync_to_gpu(gpu_dx12_memory *m) {
     if (!m || !m->upload_resource || !m->gpu_resource || m->dirty_hi <= m->dirty_lo) return;
     dx12_ensure_frame();
+    u64 size = m->dirty_hi - m->dirty_lo;
     dx12_transition(m->gpu_resource, &m->gpu_state, D3D12_RESOURCE_STATE_COPY_DEST);
     ID3D12GraphicsCommandList_CopyBufferRegion(_state.command_list, m->gpu_resource, m->dirty_lo,
-                                               m->upload_resource, m->dirty_lo, m->dirty_hi - m->dirty_lo);
+                                               m->upload_resource, m->dirty_lo, size);
+    _state.perf_frame.upload_copies++;
+    _state.perf_frame.upload_bytes += size;
     m->dirty_lo = 0;
     m->dirty_hi = 0;
 }
@@ -1269,6 +1564,7 @@ static ns_bool dx12_mem_create(u32 slot, u64 size, u32 flags, const char *name, 
     m->size = alloc_size;
     m->logical = size;
     m->flags = flags;
+    m->has_cached_root_words = true;
 
     if (flags & GPU_MEM_SHARED) {
         if (!dx12_create_committed_buffer(D3D12_HEAP_TYPE_UPLOAD, alloc_size,
@@ -1283,6 +1579,7 @@ static ns_bool dx12_mem_create(u32 slot, u64 size, u32 flags, const char *name, 
             memset(m, 0, sizeof(*m));
             return false;
         }
+        dx12_track_buffer_create(DX12_HEAP_UPLOAD, alloc_size);
         memset(m->mapped, 0, (size_t)alloc_size);
     } else {
         if (!dx12_create_committed_buffer(D3D12_HEAP_TYPE_DEFAULT, alloc_size,
@@ -1292,6 +1589,7 @@ static ns_bool dx12_mem_create(u32 slot, u64 size, u32 flags, const char *name, 
             memset(m, 0, sizeof(*m));
             return false;
         }
+        dx12_track_buffer_create(DX12_HEAP_DEFAULT, alloc_size);
         m->gpu_state = D3D12_RESOURCE_STATE_COMMON;
     }
 
@@ -1307,14 +1605,21 @@ static void dx12_mem_destroy(u32 slot) {
     for (u32 i = 0; i < GPU_DX12_STORAGE_SLOT_COUNT; i++) {
         if (_state.storage_valid[i] && _state.storage_slots[i] == slot) _state.storage_valid[i] = false;
     }
+    for (u32 i = 0; i < _state.copy_dst_count; ) {
+        if (_state.copy_dst_slots[i] == slot) {
+            _state.copy_dst_slots[i] = _state.copy_dst_slots[--_state.copy_dst_count];
+        } else {
+            i++;
+        }
+    }
     _state.cl_gfx_cbv0 = 0;
     _state.cl_gfx_cbv1 = 0;
     _state.cl_gfx_srv4 = 0;
     if (m->upload_resource) {
         if (m->mapped) ID3D12Resource_Unmap(m->upload_resource, 0, NULL);
-        dx12_defer_release((IUnknown *)m->upload_resource);
+        dx12_defer_release_tracked((IUnknown *)m->upload_resource, m->size, DX12_HEAP_UPLOAD);
     }
-    if (m->gpu_resource) dx12_defer_release((IUnknown *)m->gpu_resource);
+    if (m->gpu_resource) dx12_defer_release_tracked((IUnknown *)m->gpu_resource, m->size, DX12_HEAP_DEFAULT);
     memset(m, 0, sizeof(*m));
 }
 
@@ -1332,47 +1637,98 @@ static void dx12_mem_mark_dirty(gpu_dx12_memory *m, u64 offset, u64 size) {
 static void dx12_mem_write(u32 slot, u64 offset, const void *src, u64 size) {
     gpu_dx12_memory *m = dx12_mem_get(slot);
     if (!m || !src || size == 0 || offset > m->size || size > m->size - offset) return;
+    if (offset < sizeof(m->cached_root_words)) {
+        u64 n = sizeof(m->cached_root_words) - offset;
+        if (size < n) n = size;
+        memcpy((u8 *)m->cached_root_words + offset, src, (size_t)n);
+    }
     if (m->mapped) {
         memcpy(m->mapped + offset, src, (size_t)size);
         dx12_mem_mark_dirty(m, offset, size);
         return;
     }
     if (!m->gpu_resource) return;
+    dx12_ensure_frame();
     ID3D12Resource *staging = NULL;
-    if (!dx12_create_committed_buffer(D3D12_HEAP_TYPE_UPLOAD, size,
-                                      D3D12_RESOURCE_FLAG_NONE,
-                                      D3D12_RESOURCE_STATE_GENERIC_READ,
-                                      "ns mem write staging", &staging)) return;
-    void *dst = NULL;
-    if (FAILED(ID3D12Resource_Map(staging, 0, NULL, &dst))) {
-        ID3D12Resource_Release(staging);
-        return;
+    u64 staging_off = 0;
+    u8 *dst = NULL;
+    ns_bool use_ring = dx12_upload_ring_alloc(size, 16ull, &staging, &staging_off, &dst);
+    if (!use_ring) {
+        if (!dx12_create_committed_buffer(D3D12_HEAP_TYPE_UPLOAD, size,
+                                          D3D12_RESOURCE_FLAG_NONE,
+                                          D3D12_RESOURCE_STATE_GENERIC_READ,
+                                          "ns mem write staging", &staging)) return;
+        dx12_track_buffer_create(DX12_HEAP_UPLOAD, size);
+        void *mapped = NULL;
+        if (FAILED(ID3D12Resource_Map(staging, 0, NULL, &mapped))) {
+            ID3D12Resource_Release(staging);
+            dx12_track_buffer_destroy(DX12_HEAP_UPLOAD, size);
+            return;
+        }
+        dst = (u8 *)mapped;
     }
     memcpy(dst, src, (size_t)size);
-    ID3D12Resource_Unmap(staging, 0, NULL);
-    dx12_ensure_frame();
+    if (!use_ring) ID3D12Resource_Unmap(staging, 0, NULL);
     dx12_transition(m->gpu_resource, &m->gpu_state, D3D12_RESOURCE_STATE_COPY_DEST);
-    ID3D12GraphicsCommandList_CopyBufferRegion(_state.command_list, m->gpu_resource, offset, staging, 0, size);
-    dx12_defer_release((IUnknown *)staging);
-    _state.frames[_state.frame_slot].deferred_staging_bytes += size;
-    if (!_state.pass_open &&
-        _state.frames[_state.frame_slot].deferred_staging_bytes > GPU_DX12_MAX_DEFERRED_STAGING) {
-        dx12_flush_and_wait();
+    ID3D12GraphicsCommandList_CopyBufferRegion(_state.command_list, m->gpu_resource, offset, staging, staging_off, size);
+    _state.perf_frame.upload_copies++;
+    _state.perf_frame.upload_bytes += size;
+    if (!_state.pass_open) dx12_record_copy_dst(slot);
+    if (!use_ring) {
+        dx12_defer_release_tracked((IUnknown *)staging, size, DX12_HEAP_UPLOAD);
+        _state.frames[_state.frame_slot].deferred_staging_bytes += size;
+        if (!_state.pass_open &&
+            _state.frames[_state.frame_slot].deferred_staging_bytes > GPU_DX12_MAX_DEFERRED_STAGING) {
+            dx12_flush_and_wait();
+        }
     }
 }
 
+static void dx12_record_copy_dst(u32 slot) {
+    for (u32 i = 0; i < _state.copy_dst_count; i++) {
+        if (_state.copy_dst_slots[i] == slot) return;
+    }
+    if (_state.copy_dst_count >= GPU_DX12_COPY_DST_CAP) {
+        dx12_mem_copy_end();
+    }
+    _state.copy_dst_slots[_state.copy_dst_count++] = slot;
+}
+
+static void dx12_mem_copy_end(void) {
+    if (!_state.valid || !_state.commands_open || _state.copy_dst_count == 0) {
+        _state.copy_dst_count = 0;
+        return;
+    }
+    D3D12_RESOURCE_BARRIER barriers[GPU_DX12_COPY_DST_CAP];
+    u32 count = 0;
+    for (u32 i = 0; i < _state.copy_dst_count; i++) {
+        gpu_dx12_memory *m = dx12_mem_get(_state.copy_dst_slots[i]);
+        if (!m || !m->gpu_resource || m->gpu_state != D3D12_RESOURCE_STATE_COPY_DEST) continue;
+        D3D12_RESOURCE_BARRIER *b = &barriers[count++];
+        memset(b, 0, sizeof(*b));
+        b->Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b->Transition.pResource = m->gpu_resource;
+        b->Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+        b->Transition.StateAfter = D3D12_RESOURCE_STATE_GENERIC_READ;
+        b->Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        m->gpu_state = D3D12_RESOURCE_STATE_GENERIC_READ;
+    }
+    if (count > 0) {
+        ID3D12GraphicsCommandList_ResourceBarrier(_state.command_list, count, barriers);
+    }
+    _state.copy_dst_count = 0;
+}
+
 static ns_bool dx12_mem_copy(u32 dst_slot, u64 dst_offset, u32 src_slot, u64 src_offset, u64 size) {
+    if (_state.pass_open) return false;
     gpu_dx12_memory *dst = dx12_mem_get(dst_slot);
     gpu_dx12_memory *src = dx12_mem_get(src_slot);
     if (!dst || !src || size == 0) return false;
     if (dst_offset > dst->size || size > dst->size - dst_offset) return false;
     if (src_offset > src->size || size > src->size - src_offset) return false;
 
-    if (dst->mapped && !dst->gpu_resource && src->mapped && !src->gpu_written) {
-        memcpy(dst->mapped + dst_offset, src->mapped + src_offset, (size_t)size);
-        dx12_mem_mark_dirty(dst, dst_offset, size);
-        return true;
-    }
+    // Never CPU-memcpy between Write-Combined upload heaps: copy on the GPU
+    // timeline into the destination's DEFAULT-heap resource instead.
     if (!dx12_mem_ensure_gpu_resource(dst)) return false;
     dx12_ensure_frame();
     dx12_mem_sync_to_gpu(dst);
@@ -1389,6 +1745,17 @@ static ns_bool dx12_mem_copy(u32 dst_slot, u64 dst_offset, u32 src_slot, u64 src
     ID3D12GraphicsCommandList_CopyBufferRegion(_state.command_list, dst->gpu_resource, dst_offset,
                                                src_res, src_offset, size);
     dst->gpu_written = true;
+    if (dst_offset < sizeof(dst->cached_root_words)) {
+        if (src->has_cached_root_words && src_offset == 0 && dst_offset == 0 && size >= sizeof(dst->cached_root_words)) {
+            memcpy(dst->cached_root_words, src->cached_root_words, sizeof(dst->cached_root_words));
+            dst->has_cached_root_words = true;
+        } else {
+            dst->has_cached_root_words = false;
+        }
+    }
+    dx12_record_copy_dst(dst_slot);
+    _state.perf_frame.upload_copies++;
+    _state.perf_frame.upload_bytes += size;
     return true;
 }
 
@@ -1625,6 +1992,7 @@ static u32 dx12_texture_create_internal(i32 width, i32 height, i32 depth_or_laye
 
     t->used = true;
     _state.tex_generation++;
+    _state.srv_table_dirty = true;
     return id;
 }
 
@@ -1671,39 +2039,18 @@ static void dx12_texture_upload(u32 tex, i32 mip, i32 layer, const void *data, u
     // avoid CreateCommittedResource/Map/Unmap stalls on every texture upload.
     ID3D12Resource *staging = NULL;
     u8 *mapped = NULL;
-    ns_bool use_ring = false;
-    if (!_state.tex_upload_ring && total_bytes <= GPU_DX12_TEX_UPLOAD_PER_FRAME) {
-        ID3D12Resource *ring = NULL;
-        if (dx12_create_committed_buffer(D3D12_HEAP_TYPE_UPLOAD,
-                                         (u64)GPU_SWAP_BUFFER_COUNT * GPU_DX12_TEX_UPLOAD_PER_FRAME,
-                                         D3D12_RESOURCE_FLAG_NONE,
-                                         D3D12_RESOURCE_STATE_GENERIC_READ,
-                                         "ns tex upload ring", &ring)) {
-            if (SUCCEEDED(ID3D12Resource_Map(ring, 0, NULL, (void **)&_state.tex_upload_mapped))) {
-                _state.tex_upload_ring = ring;
-            } else {
-                ID3D12Resource_Release(ring);
-            }
-        }
-    }
     u64 ring_off = 0;
-    if (_state.tex_upload_ring && _state.tex_upload_mapped) {
-        u64 aligned = dx12_align_up(_state.tex_upload_cursor, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
-        if (aligned + total_bytes <= GPU_DX12_TEX_UPLOAD_PER_FRAME) {
-            ring_off = (u64)_state.frame_slot * GPU_DX12_TEX_UPLOAD_PER_FRAME + aligned;
-            _state.tex_upload_cursor = aligned + total_bytes;
-            staging = _state.tex_upload_ring;
-            mapped = _state.tex_upload_mapped + ring_off;
-            use_ring = true;
-        }
-    }
+    ns_bool use_ring = dx12_upload_ring_alloc(total_bytes, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT,
+                                              &staging, &ring_off, &mapped);
     if (!use_ring) {
         if (!dx12_create_committed_buffer(D3D12_HEAP_TYPE_UPLOAD, total_bytes,
                                           D3D12_RESOURCE_FLAG_NONE,
                                           D3D12_RESOURCE_STATE_GENERIC_READ,
                                           "ns tex upload staging", &staging)) return;
+        dx12_track_buffer_create(DX12_HEAP_UPLOAD, total_bytes);
         if (FAILED(ID3D12Resource_Map(staging, 0, NULL, (void **)&mapped))) {
             ID3D12Resource_Release(staging);
+            dx12_track_buffer_destroy(DX12_HEAP_UPLOAD, total_bytes);
             return;
         }
     }
@@ -1736,7 +2083,7 @@ static void dx12_texture_upload(u32 tex, i32 mip, i32 layer, const void *data, u
     dx12_transition(t->resource, &t->state,
                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     if (!use_ring) {
-        dx12_defer_release((IUnknown *)staging);
+        dx12_defer_release_tracked((IUnknown *)staging, total_bytes, DX12_HEAP_UPLOAD);
         _state.frames[_state.frame_slot].deferred_staging_bytes += total_bytes;
         if (!_state.pass_open &&
             _state.frames[_state.frame_slot].deferred_staging_bytes > GPU_DX12_MAX_DEFERRED_STAGING) {
@@ -1905,6 +2252,7 @@ static void dx12_texture_destroy(u32 tex) {
     dx12_defer_release((IUnknown *)t->resource);
     memset(t, 0, sizeof(*t));
     _state.tex_generation++;
+    _state.srv_table_dirty = true;
 }
 
 static u32 dx12_sampler_create(i32 min_filter, i32 mag_filter, i32 mip_filter,
@@ -2221,6 +2569,7 @@ static ID3D12PipelineState *dx12_graphics_pso(gpu_dx12_shader *s) {
         ns_warn("gpu", "DX12 CreateGraphicsPipelineState failed for %s\n", s->name);
         return NULL;
     }
+    _state.perf_frame.pso_creates++;
 
     if (s->pipeline_count == s->pipeline_capacity) {
         u32 cap = s->pipeline_capacity ? s->pipeline_capacity * 2 : 8;
@@ -2309,6 +2658,7 @@ static void dx12_pass_begin(const char *label,
     if (w == 0 || h == 0) return;
 
     dx12_begin_event(label);
+    _state.srv_table_dirty = true;
     _state.pass_open = true;
     _state.pass_is_screen = false;
     _state.pass_num_rtvs = num_rtvs;
@@ -2365,6 +2715,7 @@ static void dx12_pass_begin_msaa(const char *label,
     }
 
     dx12_begin_event(label);
+    _state.srv_table_dirty = true;
     _state.pass_open = true;
     _state.pass_is_screen = false;
     _state.pass_num_rtvs = 1;
@@ -2424,6 +2775,7 @@ static void dx12_screen_pass_begin(const char *label, gpu_color clear, ns_bool d
     }
 
     dx12_begin_event(label);
+    _state.srv_table_dirty = true;
     _state.pass_open = true;
     _state.pass_is_screen = true;
     _state.screen_pass_count++;
@@ -2459,6 +2811,7 @@ static void dx12_pass_end(void) {
         }
     }
     ID3D12GraphicsCommandList_EndEvent(_state.command_list);
+    _state.srv_table_dirty = true;
     _state.pass_open = false;
     _state.pass_is_screen = false;
     _state.pass_msaa_color_id = 0;
@@ -2492,7 +2845,7 @@ static void dx12_set_stencil_ref(u32 ref) { _state.stencil_ref = ref; }
 static void dx12_set_root(u32 slot, u64 offset, gpu_addr addr) {
     ns_unused(addr);
     gpu_dx12_memory *m = dx12_mem_get(slot);
-    if (!m || !m->upload_resource) return;
+    if (!m || (!m->upload_resource && !m->gpu_resource)) return;
     _state.root_slot = slot;
     _state.root_offset = offset;
     _state.root_valid = true;
@@ -2510,8 +2863,14 @@ static void dx12_set_storage(u32 binding, u32 slot, u64 offset, gpu_addr addr) {
 }
 
 static void dx12_set_texture_table(const u32 *textures, u32 count) {
-    ns_unused(count);
+    u32 clamped = count < GPU_TEXTURE_TABLE_SIZE ? count : GPU_TEXTURE_TABLE_SIZE;
+    if (_state.texture_table_count == clamped &&
+        memcmp(_state.texture_table, textures, sizeof(_state.texture_table)) == 0) {
+        return;
+    }
     memcpy(_state.texture_table, textures, sizeof(_state.texture_table));
+    _state.texture_table_count = clamped;
+    _state.srv_table_dirty = true;
 }
 
 static gpu_dx12_shader *dx12_current_shader(void) {
@@ -2524,8 +2883,17 @@ static void dx12_root_words(u32 *t0, u32 *t1, u32 *t2) {
     *t0 = *t1 = *t2 = 0;
     if (!_state.root_valid) return;
     gpu_dx12_memory *m = dx12_mem_get(_state.root_slot);
-    if (!m || !m->mapped || _state.root_offset + 12 > m->logical) return;
-    const f32 *words = (const f32 *)(m->mapped + _state.root_offset);
+    if (!m || _state.root_offset + 12 > m->logical) return;
+    f32 words[3];
+    if (_state.root_offset == 0 && m->has_cached_root_words) {
+        words[0] = m->cached_root_words[0];
+        words[1] = m->cached_root_words[1];
+        words[2] = m->cached_root_words[2];
+    } else if (m->mapped) {
+        memcpy(words, m->mapped + _state.root_offset, sizeof(words));
+    } else {
+        return;
+    }
     if (words[0] > 0.0f) *t0 = (u32)(words[0] + 0.5f);
     if (words[1] > 0.0f) *t1 = (u32)(words[1] + 0.5f);
     if (words[2] > 0.0f) *t2 = (u32)(words[2] + 0.5f);
@@ -2542,7 +2910,15 @@ static ns_bool dx12_tex_is_pass_attachment(u32 tex_id) {
 static D3D12_GPU_VIRTUAL_ADDRESS dx12_root_cbv_address(void) {
     if (!_state.root_valid) return ID3D12Resource_GetGPUVirtualAddress(_state.dummy_cbv);
     gpu_dx12_memory *m = dx12_mem_get(_state.root_slot);
-    if (!m || !m->upload_resource) return ID3D12Resource_GetGPUVirtualAddress(_state.dummy_cbv);
+    if (!m) return ID3D12Resource_GetGPUVirtualAddress(_state.dummy_cbv);
+    if (m->gpu_resource && (m->gpu_written || !m->upload_resource)) {
+        dx12_mem_sync_to_gpu(m);
+        if ((_state.root_offset & 255ull) == 0) {
+            dx12_transition(m->gpu_resource, &m->gpu_state, D3D12_RESOURCE_STATE_GENERIC_READ);
+            return ID3D12Resource_GetGPUVirtualAddress(m->gpu_resource) + _state.root_offset;
+        }
+    }
+    if (!m->upload_resource) return ID3D12Resource_GetGPUVirtualAddress(_state.dummy_cbv);
     if ((_state.root_offset & 255ull) == 0) {
         return ID3D12Resource_GetGPUVirtualAddress(m->upload_resource) + _state.root_offset;
     }
@@ -2565,6 +2941,7 @@ static D3D12_GPU_VIRTUAL_ADDRESS dx12_root_cbv_address(void) {
 }
 
 static D3D12_GPU_VIRTUAL_ADDRESS dx12_ro_storage0_address(ns_bool compute) {
+    ns_unused(compute);
     if (!_state.storage_valid[0]) return ID3D12Resource_GetGPUVirtualAddress(_state.dummy_cbv);
     gpu_dx12_memory *m = dx12_mem_get(_state.storage_slots[0]);
     u64 off = _state.storage_offsets[0];
@@ -2574,16 +2951,18 @@ static D3D12_GPU_VIRTUAL_ADDRESS dx12_ro_storage0_address(ns_bool compute) {
     }
     if (!dx12_mem_ensure_gpu_resource(m)) return ID3D12Resource_GetGPUVirtualAddress(_state.dummy_cbv);
     dx12_mem_sync_to_gpu(m);
-    D3D12_RESOURCE_STATES srv_state =
-        compute ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
-                : (D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    dx12_transition(m->gpu_resource, &m->gpu_state, srv_state);
+    dx12_transition(m->gpu_resource, &m->gpu_state, D3D12_RESOURCE_STATE_GENERIC_READ);
     return ID3D12Resource_GetGPUVirtualAddress(m->gpu_resource) + off;
 }
 
 static ns_bool dx12_bind_resources(gpu_dx12_shader *shader, ns_bool compute) {
-    u32 t0_id, t1_id, t2_id;
-    dx12_root_words(&t0_id, &t1_id, &t2_id);
+    const u32 root_tex_usage = GPU_DX12_USE_SHADOW | GPU_DX12_USE_READ_TEXTURE |
+                               GPU_DX12_USE_TEXTURE_MAP | GPU_DX12_USE_MASK_MAP |
+                               GPU_DX12_USE_WRITE_TEXTURE | GPU_DX12_USE_SECONDARY_WRITE_TEXTURE;
+    u32 t0_id = 0, t1_id = 0, t2_id = 0;
+    if (shader->usage & root_tex_usage) {
+        dx12_root_words(&t0_id, &t1_id, &t2_id);
+    }
     u32 shadow_id = ((shader->usage & GPU_DX12_USE_TEXTURE_MAP) || t2_id > 0) ? t2_id : t0_id;
 
     // Transition textures & sync storage buffers before writing descriptors.
@@ -2591,26 +2970,39 @@ static ns_bool dx12_bind_resources(gpu_dx12_shader *shader, ns_bool compute) {
         compute ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
                 : (D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
-    if (shader->usage & GPU_DX12_USE_SHADOW) {
-        gpu_dx12_texture *t = dx12_tex_get(shadow_id);
-        if (t && !dx12_tex_is_pass_attachment(shadow_id)) dx12_transition(t->resource, &t->state, srv_state);
-    } else if (shader->usage & GPU_DX12_USE_READ_TEXTURE) {
-        gpu_dx12_texture *t = dx12_tex_get(t0_id);
-        if (t && !dx12_tex_is_pass_attachment(t0_id)) dx12_transition(t->resource, &t->state, srv_state);
-    }
-    if (shader->usage & GPU_DX12_USE_TEXTURE_MAP) {
-        gpu_dx12_texture *t = dx12_tex_get(t0_id);
-        if (t && !dx12_tex_is_pass_attachment(t0_id)) dx12_transition(t->resource, &t->state, srv_state);
-    }
-    if (shader->usage & GPU_DX12_USE_MASK_MAP) {
-        gpu_dx12_texture *t = dx12_tex_get(t1_id);
-        if (t && !dx12_tex_is_pass_attachment(t1_id)) dx12_transition(t->resource, &t->state, srv_state);
-    }
-    if (shader->usage & GPU_DX12_USE_TEXTURE_TABLE) {
-        for (u32 i = 0; i < GPU_TEXTURE_TABLE_SIZE; i++) {
-            u32 tid = _state.texture_table[i];
-            gpu_dx12_texture *t = dx12_tex_get(tid);
-            if (t && !dx12_tex_is_pass_attachment(tid)) dx12_transition(t->resource, &t->state, srv_state);
+    const u32 srv_usage = shader->usage & (GPU_DX12_USE_SHADOW | GPU_DX12_USE_SHADOW_ARRAY |
+                                           GPU_DX12_USE_TEXTURE_MAP | GPU_DX12_USE_TEXTURE_MAP_ARRAY |
+                                           GPU_DX12_USE_MASK_MAP | GPU_DX12_USE_READ_TEXTURE |
+                                           GPU_DX12_USE_TEXTURE_TABLE);
+    const ns_bool srv_fast_hit = !compute &&
+                                 srv_usage == GPU_DX12_USE_TEXTURE_TABLE &&
+                                 !_state.srv_table_dirty &&
+                                 _state.srv_cache_last_usage == srv_usage &&
+                                 _state.srv_cache_last_gen == _state.tex_generation &&
+                                 _state.srv_cache_last_gpu.ptr != 0;
+
+    if (!srv_fast_hit) {
+        if (shader->usage & GPU_DX12_USE_SHADOW) {
+            gpu_dx12_texture *t = dx12_tex_get(shadow_id);
+            if (t && !dx12_tex_is_pass_attachment(shadow_id)) dx12_transition(t->resource, &t->state, srv_state);
+        } else if (shader->usage & GPU_DX12_USE_READ_TEXTURE) {
+            gpu_dx12_texture *t = dx12_tex_get(t0_id);
+            if (t && !dx12_tex_is_pass_attachment(t0_id)) dx12_transition(t->resource, &t->state, srv_state);
+        }
+        if (shader->usage & GPU_DX12_USE_TEXTURE_MAP) {
+            gpu_dx12_texture *t = dx12_tex_get(t0_id);
+            if (t && !dx12_tex_is_pass_attachment(t0_id)) dx12_transition(t->resource, &t->state, srv_state);
+        }
+        if (shader->usage & GPU_DX12_USE_MASK_MAP) {
+            gpu_dx12_texture *t = dx12_tex_get(t1_id);
+            if (t && !dx12_tex_is_pass_attachment(t1_id)) dx12_transition(t->resource, &t->state, srv_state);
+        }
+        if (shader->usage & GPU_DX12_USE_TEXTURE_TABLE) {
+            for (u32 i = 0; i < GPU_TEXTURE_TABLE_SIZE; i++) {
+                u32 tid = _state.texture_table[i];
+                gpu_dx12_texture *t = dx12_tex_get(tid);
+                if (t && !dx12_tex_is_pass_attachment(tid)) dx12_transition(t->resource, &t->state, srv_state);
+            }
         }
     }
     if (shader->usage & GPU_DX12_USE_WRITE_TEXTURE) {
@@ -2635,10 +3027,6 @@ static ns_bool dx12_bind_resources(gpu_dx12_shader *shader, ns_bool compute) {
         ? dx12_ro_storage0_address(compute)
         : dummy_cbv_va;
 
-    const u32 srv_usage = shader->usage & (GPU_DX12_USE_SHADOW | GPU_DX12_USE_SHADOW_ARRAY |
-                                           GPU_DX12_USE_TEXTURE_MAP | GPU_DX12_USE_TEXTURE_MAP_ARRAY |
-                                           GPU_DX12_USE_MASK_MAP | GPU_DX12_USE_READ_TEXTURE |
-                                           GPU_DX12_USE_TEXTURE_TABLE);
     const ns_bool uses_uav = shader->storage_count > 0 ||
                              (shader->usage & (GPU_DX12_USE_WRITE_TEXTURE | GPU_DX12_USE_SECONDARY_WRITE_TEXTURE)) != 0;
 
@@ -2650,7 +3038,11 @@ static ns_bool dx12_bind_resources(gpu_dx12_shader *shader, ns_bool compute) {
     ns_bool srv_hit = false;
     D3D12_GPU_DESCRIPTOR_HANDLE gpu_srv = _state.static_dummy_srv_gpu;
     D3D12_GPU_DESCRIPTOR_HANDLE gpu_uav = _state.static_dummy_uav_gpu;
-    if (srv_usage != 0) {
+    if (srv_fast_hit) {
+        gpu_srv = _state.srv_cache_last_gpu;
+        srv_hit = true;
+        _state.perf_frame.srv_cache_hits++;
+    } else if (srv_usage != 0) {
         for (u32 i = 0; i < GPU_DX12_SRV_CACHE_SIZE; i++) {
             dx12_srv_cache_entry *e = &_state.srv_cache[i];
             if (!e->valid || e->tex_gen != _state.tex_generation || e->srv_usage != srv_usage ||
@@ -2664,8 +3056,10 @@ static ns_bool dx12_bind_resources(gpu_dx12_shader *shader, ns_bool compute) {
             }
             gpu_srv = e->gpu_handle;
             srv_hit = true;
+            _state.perf_frame.srv_cache_hits++;
             break;
         }
+        if (!srv_hit) _state.perf_frame.srv_cache_misses++;
     } else {
         srv_hit = true;
     }
@@ -2760,6 +3154,12 @@ static ns_bool dx12_bind_resources(gpu_dx12_shader *shader, ns_bool compute) {
             memset(e->table, 0, sizeof(e->table));
         }
         e->gpu_handle = gpu_srv;
+    }
+    if (!compute && srv_usage == GPU_DX12_USE_TEXTURE_TABLE) {
+        _state.srv_cache_last_gpu = gpu_srv;
+        _state.srv_cache_last_usage = srv_usage;
+        _state.srv_cache_last_gen = _state.tex_generation;
+        _state.srv_table_dirty = false;
     }
 
     if (uses_uav) {
@@ -2878,6 +3278,8 @@ static void dx12_draw(i32 vertex_base, i32 vertex_count, i32 instance_count) {
     if (!dx12_prepare_draw()) return;
     ID3D12GraphicsCommandList_DrawInstanced(_state.command_list, (UINT)vertex_count, (UINT)instance_count,
                                             (UINT)vertex_base, 0);
+    _state.perf_frame.draw_calls++;
+    _state.perf_frame.vertices += (u64)vertex_count * (u64)instance_count;
 }
 
 static void dx12_draw_indexed(u32 index_slot, u64 index_offset, i32 index_type,
@@ -2972,19 +3374,45 @@ void gpu_commit(void) {
                             &_state.swap_states[_state.backbuffer_index],
                             D3D12_RESOURCE_STATE_PRESENT);
         }
+        if (_state.ts_frame_active && _state.ts_heap && _state.ts_readback) {
+            UINT idx = _state.frame_slot * 2u;
+            ID3D12GraphicsCommandList_EndQuery(_state.command_list, _state.ts_heap,
+                                               D3D12_QUERY_TYPE_TIMESTAMP, idx + 1u);
+            ID3D12GraphicsCommandList_ResolveQueryData(_state.command_list, _state.ts_heap,
+                                                       D3D12_QUERY_TYPE_TIMESTAMP, idx, 2u,
+                                                       _state.ts_readback, (UINT64)idx * sizeof(UINT64));
+            _state.ts_slot_valid[_state.frame_slot] = true;
+            _state.ts_frame_active = false;
+        }
+        LARGE_INTEGER s0 = _state.perf_enabled ? dx12_qpc_now() : (LARGE_INTEGER){0};
         ID3D12GraphicsCommandList_Close(_state.command_list);
         ID3D12CommandList *lists[] = {(ID3D12CommandList *)_state.command_list};
         ID3D12CommandQueue_ExecuteCommandLists(_state.queue, 1, lists);
-        if (_state.swapchain_touched) {
-            IDXGISwapChain3_Present(_state.swapchain, GPU_PRESENT_SYNC_INTERVAL, 0);
-        }
         const UINT64 submitted = ++_state.fence_value;
         ID3D12CommandQueue_Signal(_state.queue, _state.fence, submitted);
         _state.frames[_state.frame_slot].fence_value = submitted;
+        _state.perf_frame.cl_submits++;
+        if (_state.perf_enabled) {
+            _state.perf_frame.submit_ms += dx12_qpc_ms(s0, dx12_qpc_now());
+        }
+        // Signal before Present so frame fences track GPU execution, not VSync wait.
+        if (_state.swapchain_touched) {
+            LARGE_INTEGER p0 = _state.perf_enabled ? dx12_qpc_now() : (LARGE_INTEGER){0};
+            UINT sync = _state.vsync ? (UINT)GPU_PRESENT_SYNC_INTERVAL : 0u;
+            UINT flags = (sync == 0u && _state.allow_tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+            IDXGISwapChain3_Present(_state.swapchain, sync, flags);
+            if (_state.perf_enabled) {
+                _state.perf_frame.present_ms += dx12_qpc_ms(p0, dx12_qpc_now());
+            }
+        }
         _state.commands_open = false;
         _state.swapchain_touched = false;
         _state.screen_pass_count = 0;
+        _state.copy_dst_count = 0;
+        _state.srv_table_dirty = true;
+        _state.srv_cache_last_gpu.ptr = 0;
         dx12_reset_cl_cache();
+        dx12_perf_log_frame();
     }
     // Keep _state.frame_slot and _v2.ring_section strictly in lockstep.
     _state.frame_slot = (_state.frame_slot + 1) % GPU_SWAP_BUFFER_COUNT;
@@ -3033,6 +3461,7 @@ static const gpu_v2_ops _dx12_v2_ops = {
     .mem_read = dx12_mem_read,
     .mem_host_ptr = dx12_mem_host_ptr,
     .mem_copy = dx12_mem_copy,
+    .mem_copy_end = dx12_mem_copy_end,
     .texture_create = dx12_texture_create,
     .texture_create_msaa = dx12_texture_create_msaa,
     .texture_upload = dx12_texture_upload,
@@ -3060,6 +3489,7 @@ static const gpu_v2_ops _dx12_v2_ops = {
     .draw_indirect = dx12_draw_indirect,
     .dispatch = dx12_dispatch,
     .dispatch_indirect = dx12_dispatch_indirect,
+    .perf_snapshot = dx12_perf_snapshot,
 };
 
 #endif // NS_GPU_DX12

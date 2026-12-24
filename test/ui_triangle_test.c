@@ -373,6 +373,32 @@ static void test_one_draw(void) {
     gpu_commit();
 }
 
+static void assert_slab_invariants(const ui_renderer *r) {
+    u64 alloc_sum = 0;
+    u64 used_sum = 0;
+    for (i32 i = 0; i < UI_BATCH_SLAB_MAX; i++) {
+        const ui_batch_slab *s = &r->batch_slabs[i];
+        if (!s->used) continue;
+        alloc_sum += s->capacity_bytes;
+        used_sum += (u64)s->used_verts * UI_VERTEX_STRIDE;
+        u32 free_sum = 0;
+        for (i32 f = 0; f < s->free_count; f++) {
+            assert(s->free_spans[f].count > 0);
+            if (f > 0) {
+                assert(s->free_spans[f - 1].offset + s->free_spans[f - 1].count < s->free_spans[f].offset);
+            }
+            free_sum += s->free_spans[f].count;
+        }
+        u32 retired_sum = 0;
+        for (i32 j = 0; j < r->retired_span_count; j++) {
+            if (r->retired_spans[j].slab_id == i + 1) retired_sum += r->retired_spans[j].count;
+        }
+        assert(s->used_verts + free_sum + retired_sum == s->capacity_verts);
+    }
+    assert(alloc_sum == r->batch_pool_allocated_bytes);
+    assert(used_sum == r->batch_pool_used_bytes);
+}
+
 static void test_batch_gpu_pressure(void) {
     ui_renderer *r = calloc(1, sizeof(*r));
     assert(r);
@@ -388,23 +414,18 @@ static void test_batch_gpu_pressure(void) {
     }
     u32 clips, roots;
     assert(ui_upload_storage(r, &clips, &roots));
+    assert_slab_invariants(r);
     i32 cached = 0, streamed = 0;
     for (i32 i = 0; i < batches; i++) {
         ui_rect_batch *batch = &r->rect_batches[i];
         ui_command *cmd = &r->commands[i];
-        if (batch->buffer) cached++;
-        if (!cmd->rect_batch_id) {
-            streamed++;
-            assert(cmd->retained);
-            assert(cmd->offset_x == 10 && cmd->offset_y == 20);
-            assert(cmd->scale_x == 2 && cmd->scale_y == 3);
-            assert(cmd->batch_clip.w == 640 && cmd->batch_clip.h == 480);
-            assert(memcmp(r->vertices + cmd->vertex_offset, batch->vertices,
-                          6 * sizeof(ui_vertex)) == 0);
-        }
+        if (batch->slab_id > 0) cached++;
+        if (!cmd->rect_batch_id) streamed++;
     }
-    assert(cached == UI_BATCH_GPU_CACHE && streamed == batches - cached);
-    assert(r->vertex_count == streamed * 6);
+    // All 300 retained batches reside inside the persistent slab pool with zero overflow.
+    assert(cached == batches && streamed == 0);
+    assert(r->vertex_count == 0);
+    assert(ui_batch_slab_active_count(r) == 1);
 
     // A full command list reserves all root parameters in framed storage.
     // Uploading them must not allocate another byte of the transient ring.
@@ -428,17 +449,81 @@ static void test_batch_gpu_pressure(void) {
                     &read, sizeof(read)));
     assert(read.screen_width == 640 && read.screen_height == 480);
 
-    // Reclaim GPU copies after their in-flight reads finish, keeping CPU data.
-    for (i32 i = 0; i <= GPU_SWAP_BUFFER_COUNT; i++) {
+    // Encoding a retained batch stamps its slab-relative quad_origin.
+    ui_begin_frame(r);
+    ui_rect_batch_draw_range(r, 2, 0, 6, 5, 6, 1, 1);
+    assert(ui_plan_draws(r, false, false));
+    assert(ui_upload_storage(r, &clips, &roots));
+    ui_flush_frame ff = {.width = 640, .height = 480, .clip_offset = clips, .root_offset = roots};
+    ui_encode_draws(r, &ff, 0, r->draw_count);
+    ui_gpu_root b2_root = {0};
+    assert(gpu_read(r->storage + roots, &b2_root, sizeof(b2_root)));
+    assert(b2_root.quad_origin == r->rect_batches[1].gpu_offset);
+    assert(r->rect_batches[1].last_gpu_frame == r->frame_serial);
+
+    // Off-screen batches stay resident instead of thrashing after 3 frames.
+    for (i32 i = 0; i <= GPU_SWAP_BUFFER_COUNT + 2; i++) {
         gpu_commit();
         ui_begin_frame(r);
     }
     ui_rect_batch_draw_range(r, 1, 0, 6, 0, 0, 1, 1);
     assert(ui_upload_storage(r, &clips, &roots));
-    assert(r->rect_batches[0].buffer);
-    assert(!r->rect_batches[1].buffer && r->rect_batches[1].dirty);
-    assert(r->rect_batches[1].vertex_count == 6);
+    assert_slab_invariants(r);
+    assert(r->rect_batches[0].slab_id > 0 && !r->rect_batches[0].dirty);
+    assert(r->rect_batches[1].slab_id > 0 && !r->rect_batches[1].dirty);
+
+    // Modifying a recently drawn batch retires its old span instead of overwriting in flight.
+    r->rect_batches[1].last_gpu_frame = r->frame_serial;
+    ui_rect_batch_begin(r, 2);
+    ui_rect_batch_add(r, 2, 3, 4, 5, 6, 0x00ff00ffu);
+    ui_rect_batch_draw_range(r, 2, 0, 6, 0, 0, 1, 1);
+    assert(ui_upload_storage(r, &clips, &roots));
+    assert(r->retired_span_count > 0);
+    assert_slab_invariants(r);
+
+    // Pressure-only LRU eviction preserves CPU vertices and marks victim dirty.
     ui_renderer_destroy(r);
+    gpu_commit();
+
+    ui_renderer *p = calloc(1, sizeof(*p));
+    assert(p);
+    p->rect = p->safe_rect = (ui_rect){0, 0, 640, 480};
+    p->batch_pool_budget_bytes = 2400; // fits exactly 10 quads (60 vertices * 40 bytes)
+    for (i32 i = 0; i < 10; i++) {
+        ui_begin_frame(p);
+        i32 id = ui_rect_batch_create(p);
+        ui_rect_batch_begin(p, id);
+        ui_rect_batch_add(p, id, i, 0, 10, 10, 0xffffffffu);
+        ui_rect_batch_draw_range(p, id, 0, 6, 0, 0, 1, 1);
+        assert(ui_upload_storage(p, &clips, &roots));
+        p->rect_batches[id - 1].last_gpu_frame = p->frame_serial;
+        gpu_commit();
+    }
+    for (i32 i = 0; i < GPU_SWAP_BUFFER_COUNT + 1; i++) {
+        ui_begin_frame(p);
+        gpu_commit();
+    }
+    // Draw batch 11: forces LRU eviction of batch 1, preserving batch 1's CPU data.
+    ui_begin_frame(p);
+    i32 id11 = ui_rect_batch_create(p);
+    ui_rect_batch_begin(p, id11);
+    ui_rect_batch_add(p, id11, 99, 0, 10, 10, 0xffffffffu);
+    ui_rect_batch_draw_range(p, id11, 0, 6, 0, 0, 1, 1);
+    assert(ui_upload_storage(p, &clips, &roots));
+    assert_slab_invariants(p);
+    assert(p->rect_batches[id11 - 1].slab_id > 0);
+    assert(p->rect_batches[0].slab_id == 0 && p->rect_batches[0].dirty);
+    assert(p->rect_batches[0].vertex_count == 6);
+
+    // Live single-frame demand exceeding budget falls back to overflow storage cleanly.
+    ui_begin_frame(p);
+    for (i32 i = 1; i <= 11; i++) {
+        ui_rect_batch_draw_range(p, i, 0, 6, 0, 0, 1, 1);
+    }
+    assert(ui_upload_storage(p, &clips, &roots));
+    assert_slab_invariants(p);
+    assert(p->vertex_count == 6);
+    ui_renderer_destroy(p);
     gpu_commit();
 }
 

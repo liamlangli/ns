@@ -1,15 +1,15 @@
 #!/bin/sh
 # Build the prebuilt releases and publish them with the installers.
 #
-#   sh scripts/release.sh [--dry-run] [platform...]
+#   sh scripts/release.sh [--build-only] [platform...]
 #   sh scripts/release.sh --installers
 #
 # Platforms are darwin-arm64 (built on this Mac), linux-x86_64 and
 # windows-x86_64 (built in amd64 Linux containers with Apple's `container`
 # tool from the images in scripts/release/). With none named, all three build.
-# --dry-run packages into bin/release without uploading. --installers builds
-# nothing and uploads only the installers and the install page, leaving the
-# published release and its latest marker as they are.
+# --build-only (alias: --dry-run) builds and packages into bin/release without
+# uploading. --installers builds nothing and uploads only the installers and the
+# install page, leaving the published release and its latest marker as they are.
 #
 # Each build compiles an incremental source-synced copy of the working tree
 # (tracked and untracked, non-ignored files) with NS_DEBUG=0, installs it into a
@@ -39,12 +39,12 @@ set -eu
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 host=${NS_RELEASE_HOST:-lang}
 dir=${NS_RELEASE_DIR:-/var/www/ns}
-dry_run=0
+build_only=0
 installers_only=0
 platforms=""
 for arg in "$@"; do
     case "$arg" in
-    --dry-run) dry_run=1 ;;
+    --build-only | --dry-run) build_only=1 ;;
     --installers) installers_only=1 ;;
     darwin-arm64 | linux-x86_64 | windows-x86_64) platforms="$platforms $arg" ;;
     *) echo "release: unknown argument $arg" >&2; exit 2 ;;
@@ -54,7 +54,7 @@ done
 
 version=$(git -C "$repo" describe --tags --always --dirty)
 out=$repo/bin/release
-mkdir -p "$out/$version"
+mkdir -p "$out"
 
 release_ns() {
     if [ -n "${NS_RELEASE_NS:-}" ] && [ -x "$NS_RELEASE_NS" ]; then
@@ -83,7 +83,16 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-if [ "$dry_run" = 0 ]; then
+if [ "$installers_only" = 0 ]; then
+    case "$platforms" in
+    *linux-x86_64* | *windows-x86_64*)
+        command -v container >/dev/null 2>&1 || { echo "release: Apple's container tool is required (github.com/apple/container)" >&2; exit 1; }
+        container system status >/dev/null 2>&1 || container system start >/dev/null
+        ;;
+    esac
+fi
+
+if [ "$build_only" = 0 ]; then
     ctl="/tmp/ns-release-ssh-$$"
     ssh -fNM -S "$ctl" -o ControlPersist=300 "$host"
     ssh_opts="-o ControlPath=$ctl"
@@ -109,11 +118,16 @@ upload_installers() {
 
 if [ "$installers_only" = 1 ]; then
     stage_installers
-    [ "$dry_run" = 1 ] && exit 0
+    if [ "$build_only" = 1 ]; then
+        echo "release: staged installers in $out"
+        exit 0
+    fi
     upload_installers
     echo "release: published the installers to $host:$dir"
     exit 0
 fi
+
+mkdir -p "$out/$version"
 
 # Incrementally mirror tracked + untracked non-ignored files from $repo into $1,
 # preserving unchanged mtimes and keeping bin/ build caches intact.
@@ -184,7 +198,7 @@ pack_one() {
         "$(release_ns)" run "$repo/scripts/release/windows_sdk.ns" --verify "$out/$version/$archive"
     fi
     echo "release: packaged $out/$version/$archive"
-    if [ "$dry_run" = 0 ]; then
+    if [ "$build_only" = 0 ]; then
         scp -q $ssh_opts "$out/$version/$archive" "$out/$version/$archive.sha256" "$host:$dir/$version/"
     fi
 }
@@ -260,12 +274,12 @@ build() {
     hash=$(awk '{print $1; exit}' "$out/$version/ns-core-$platform.$ext.sha256")
     printf '%s  %s\n' "$hash" "$legacy" >"$out/$version/$legacy.sha256"
     echo "release: packaged $out/$version/$legacy"
-    if [ "$dry_run" = 0 ]; then
+    if [ "$build_only" = 0 ]; then
         scp -q $ssh_opts "$out/$version/$legacy" "$out/$version/$legacy.sha256" "$host:$dir/$version/"
     fi
 }
 
-if [ "$dry_run" = 0 ]; then
+if [ "$build_only" = 0 ]; then
     ssh $ssh_opts "$host" "mkdir -p '$dir/$version'"
 fi
 
@@ -293,7 +307,10 @@ done
 stage_installers
 printf '%s\n' "$version" >"$out/latest"
 
-[ "$dry_run" = 1 ] && exit 0
+if [ "$build_only" = 1 ]; then
+    echo "release: built $version in $out/$version"
+    exit 0
+fi
 
 # A release must carry every platform the installers point at.
 for platform in darwin-arm64 linux-x86_64 windows-x86_64; do

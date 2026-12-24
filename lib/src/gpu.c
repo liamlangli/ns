@@ -223,7 +223,12 @@ typedef struct gpu_v2_upload {
     ns_bool copied;
 } gpu_v2_upload;
 
-enum { GPU_V2_UPLOAD_CAP = 128, GPU_V2_STAGING_ALIGN = 16 };
+enum {
+    GPU_V2_UPLOAD_INITIAL_CAP = 256,
+    GPU_V2_STAGING_ALIGN = 16,
+    GPU_V2_MAX_STAGED_UPLOAD = 16 * 1024 * 1024,
+    GPU_V2_RING_GROW_CAP = 32 * 1024 * 1024,
+};
 
 typedef struct gpu_v2_core {
     const gpu_v2_ops *ops;
@@ -248,8 +253,10 @@ typedef struct gpu_v2_core {
     u64 ring_section_size;
     struct { u32 slot; gpu_addr base; u32 ttl; } ring_retired[8];
 
-    gpu_v2_upload uploads[GPU_V2_UPLOAD_CAP];
+    gpu_v2_upload *uploads;
     u32 upload_count;
+    u32 upload_flushed;
+    u32 upload_capacity;
 
     gpu_v2_state_desc states[GPU_V2_STATE_POOL_SIZE];
     u32 state_count;
@@ -278,6 +285,7 @@ void gpu_v2_set_backend(const gpu_v2_ops *ops, u32 caps, u32 storage_slot_count)
         _v2.ring_head = 0;
         _v2.ring_section_size = 0;
         _v2.upload_count = 0;
+        _v2.upload_flushed = 0;
     }
 }
 
@@ -578,9 +586,9 @@ static ns_bool gpu_v2_copy_host(gpu_v2_upload *u) {
 }
 
 void gpu_v2_flush_uploads(void) {
-    if (_v2.upload_count == 0) return;
+    if (_v2.upload_flushed >= _v2.upload_count) return;
     ns_bool used_copy = false;
-    for (u32 i = 0; i < _v2.upload_count; i++) {
+    for (u32 i = _v2.upload_flushed; i < _v2.upload_count; i++) {
         gpu_v2_upload *u = &_v2.uploads[i];
         if (u->copied) continue;
         if (_v2.ops && _v2.ops->mem_copy &&
@@ -592,6 +600,7 @@ void gpu_v2_flush_uploads(void) {
         gpu_v2_copy_host(u);
         u->copied = true;
     }
+    _v2.upload_flushed = _v2.upload_count;
     if (used_copy && _v2.ops && _v2.ops->mem_copy_end) _v2.ops->mem_copy_end();
 }
 
@@ -600,13 +609,31 @@ static u64 gpu_v2_ring_section_size(void) {
     return (GPU_V2_FRAME_RING_SIZE / GPU_SWAP_BUFFER_COUNT) & ~((u64)GPU_V2_ALLOC_ALIGN - 1);
 }
 
+static ns_bool gpu_v2_upload_reserve(u32 needed) {
+    if (needed <= _v2.upload_capacity) return true;
+    u32 cap = _v2.upload_capacity ? _v2.upload_capacity : GPU_V2_UPLOAD_INITIAL_CAP;
+    while (cap < needed) {
+        if (cap > (1u << 20)) return false;
+        cap *= 2u;
+    }
+    gpu_v2_upload *grown = (gpu_v2_upload *)realloc(_v2.uploads, sizeof(gpu_v2_upload) * (size_t)cap);
+    if (!grown) return false;
+    _v2.uploads = grown;
+    _v2.upload_capacity = cap;
+    return true;
+}
+
 static void gpu_v2_queue_upload(u32 dst_slot, u64 dst_offset, const void *src, u64 size) {
-    if (_v2.upload_count == GPU_V2_UPLOAD_CAP) gpu_v2_flush_uploads();
     u64 section = gpu_v2_ring_section_size();
     u64 head = (_v2.ring_head + GPU_V2_STAGING_ALIGN - 1) & ~((u64)GPU_V2_STAGING_ALIGN - 1);
-    // A volume bigger than the ring section (voxel pool, lander cells) stays
-    // a direct write. Staging is for dirty ranges that fit this frame.
-    if (head + size > section || _v2.upload_count == GPU_V2_UPLOAD_CAP) {
+    // Very large volumes stay direct writes. Otherwise stage through the
+    // frame ring, allowing ring growth up to GPU_V2_RING_GROW_CAP.
+    if (size > GPU_V2_MAX_STAGED_UPLOAD ||
+        (head + size > section && (head + size > GPU_V2_RING_GROW_CAP || size > GPU_V2_RING_GROW_CAP))) {
+        gpu_v2_direct_write(&_v2.slots[dst_slot], dst_slot, dst_offset, src, size);
+        return;
+    }
+    if (!gpu_v2_upload_reserve(_v2.upload_count + 1u)) {
         gpu_v2_direct_write(&_v2.slots[dst_slot], dst_slot, dst_offset, src, size);
         return;
     }
@@ -740,6 +767,7 @@ gpu_addr gpu_frame_alloc(u64 size, u32 align) {
 
 void gpu_v2_frame_end(void) {
     _v2.upload_count = 0;
+    _v2.upload_flushed = 0;
     for (u32 i = 0; i < _v2.slot_count; i++) {
         if (_v2.slots[i].used) _v2.slots[i].wrote_this_frame = false;
     }
@@ -1313,4 +1341,12 @@ ns_bool gpu_fx_encode(u32 effect, u32 color, u32 depth, u32 motion,
 
 void gpu_fx_destroy(u32 effect) {
     if (effect && _v2.ops && _v2.ops->fx_destroy) _v2.ops->fx_destroy(effect);
+}
+
+ns_bool gpu_perf_get_stats(gpu_perf_stats *out, ns_bool reset_frame) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    if (!_v2.ops || !_v2.ops->perf_snapshot) return false;
+    _v2.ops->perf_snapshot(out, reset_frame);
+    return true;
 }

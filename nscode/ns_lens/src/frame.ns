@@ -19,6 +19,84 @@ let g_lens_frame_active = false
 let g_lens_frame_w: i32 = 0
 let g_lens_frame_h: i32 = 0
 let g_lens_frame_ratio: f64 = 0.0
+lit LENS_PERF_WINDOW = 60
+let g_lens_perf_state: i32 = 0
+let g_lens_perf_count: i32 = 0
+let g_lens_perf_total = [f64](60)
+let g_lens_perf_render = [f64](60)
+let g_lens_perf_flush = [f64](60)
+let g_lens_perf_interval = [f64](60)
+let g_lens_perf_prev: f64 = -1.0
+
+fn lens_perf_enabled() bool {
+    if g_lens_perf_state == 0 {
+        let env = os_env("NS_LENS_PERF")
+        if env == "1" {
+            g_lens_perf_state = 2
+        } else {
+            g_lens_perf_state = 1
+        }
+    }
+    return g_lens_perf_state == 2
+}
+
+fn lens_perf_percentile(samples: [f64], count: i32, pct: f64) f64 {
+    if count <= 0 { return 0.0 }
+    let sorted = [f64](count)
+    for i in 0 to count {
+        sorted[i] = samples[i]
+    }
+    for i in 1 to count {
+        let key = sorted[i]
+        let j = i - 1
+        loop j >= 0 && sorted[j] > key {
+            sorted[j + 1] = sorted[j]
+            j = j - 1
+        }
+        sorted[j + 1] = key
+    }
+    let idx = (pct * ((count - 1) as f64) + 0.5) as i32
+    if idx < 0 { idx = 0 }
+    if idx >= count { idx = count - 1 }
+    return sorted[idx]
+}
+
+fn lens_perf_fmt_ms(ms: f64) str {
+    let hundredths = (ms * 100.0 + 0.5) as i64
+    let whole = hundredths / 100
+    let frac = hundredths % 100
+    if frac < 0 { frac = -frac }
+    if frac < 10 {
+        return itos(whole) + ".0" + itos(frac)
+    }
+    return itos(whole) + "." + itos(frac)
+}
+
+fn lens_perf_record(total_ms: f64, render_ms: f64, flush_ms: f64, interval_ms: f64) {
+    let idx = g_lens_perf_count
+    g_lens_perf_total[idx] = total_ms
+    g_lens_perf_render[idx] = render_ms
+    g_lens_perf_flush[idx] = flush_ms
+    g_lens_perf_interval[idx] = interval_ms
+    g_lens_perf_count = idx + 1
+    if g_lens_perf_count < LENS_PERF_WINDOW { return }
+    let n = g_lens_perf_count
+    let msg = "[lens_perf win60]" +
+        " cpu p50=" + lens_perf_fmt_ms(lens_perf_percentile(g_lens_perf_total, n, 0.50)) +
+        " p95=" + lens_perf_fmt_ms(lens_perf_percentile(g_lens_perf_total, n, 0.95)) +
+        " p99=" + lens_perf_fmt_ms(lens_perf_percentile(g_lens_perf_total, n, 0.99)) +
+        " max=" + lens_perf_fmt_ms(lens_perf_percentile(g_lens_perf_total, n, 1.0)) + "ms" +
+        " | render p99=" + lens_perf_fmt_ms(lens_perf_percentile(g_lens_perf_render, n, 0.99)) +
+        " max=" + lens_perf_fmt_ms(lens_perf_percentile(g_lens_perf_render, n, 1.0)) + "ms" +
+        " | flush p50=" + lens_perf_fmt_ms(lens_perf_percentile(g_lens_perf_flush, n, 0.50)) +
+        " p95=" + lens_perf_fmt_ms(lens_perf_percentile(g_lens_perf_flush, n, 0.95)) +
+        " p99=" + lens_perf_fmt_ms(lens_perf_percentile(g_lens_perf_flush, n, 0.99)) +
+        " max=" + lens_perf_fmt_ms(lens_perf_percentile(g_lens_perf_flush, n, 1.0)) + "ms" +
+        " | dt p95=" + lens_perf_fmt_ms(lens_perf_percentile(g_lens_perf_interval, n, 0.95)) +
+        " max=" + lens_perf_fmt_ms(lens_perf_percentile(g_lens_perf_interval, n, 1.0)) + "ms"
+    print(msg + "\n")
+    g_lens_perf_count = 0
+}
 
 fn lens_input_recent(now: f64) bool {
     if g_lens_input_time < 0.0 || now < g_lens_input_time { return false }
@@ -78,10 +156,26 @@ fn lens_frame(r: ref ui_renderer, v: ref view) {
         g_lens_frame_h = v.framebuffer_height
         g_lens_frame_ratio = v.display_ratio
         lens_window_title(v)
+        let perf = lens_perf_enabled()
+        let t_frame: f64 = 0.0
+        let interval_ms: f64 = 0.0
+        if perf {
+            t_frame = os_time()
+            if g_lens_perf_prev >= 0.0 {
+                interval_ms = (t_frame - g_lens_perf_prev) * 1000.0
+            }
+            g_lens_perf_prev = t_frame
+        }
         ui_begin_frame(r)
         render_frame(r, v)
+        let t_after_render: f64 = 0.0
+        if perf { t_after_render = os_time() }
         view_key_repeat_end(ref g_lens_repeat)
         ui_flush(r, ui_color_rgba { r: 0.071, g: 0.071, b: 0.071, a: 1.0 })
+        if perf {
+            let t_end = os_time()
+            lens_perf_record((t_end - t_frame) * 1000.0, (t_after_render - t_frame) * 1000.0, (t_end - t_after_render) * 1000.0, interval_ms)
+        }
         reset_view_input(v)
         lens_file_menu_run()
     } else if active == false {
