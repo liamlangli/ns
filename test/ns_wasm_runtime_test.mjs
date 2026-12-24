@@ -103,6 +103,63 @@ canvas.clientWidth = 320;
 runtime.resizeCanvas();
 assert.equal(configureCount, 3);
 
+// Display changes must switch the real screen target without affecting XR,
+// explicit RGBA8 textures or applications that don't opt in.
+{
+  const display = { matches: true };
+  const previous = globalThis.matchMedia;
+  globalThis.matchMedia = query => {
+    assert.equal(query, '(dynamic-range: high)');
+    return display;
+  };
+  const modes = [];
+  const hdr = new NSBrowserRuntime({ ...canvas, addEventListener() {} });
+  hdr.device = device;
+  hdr.format = 'bgra8unorm';
+  let config, calls = 0;
+  hdr.context = {
+    configure(next) { config = next; calls++; },
+    getConfiguration() { return config; },
+    getCurrentTexture() {
+      return { format: config.format, width: 640, height: 360, createView() { return {}; } };
+    },
+  };
+  hdr.resizeCanvas();
+  assert.equal(config.format, 'bgra8unorm');
+  hdr.instance = { exports: { set_hdr_output: v => modes.push(v) } };
+  hdr.resizeCanvas();
+  assert.equal(config.format, 'rgba16float');
+  assert.equal(config.toneMapping.mode, 'extended');
+  assert.equal(hdr.formatFor(23), 'rgba8unorm');
+  hdr.gpu('gpu_screen_pass_begin', [0, 0, 0, 0, 1]);
+  assert.deepEqual(hdr.activeColorFormats, ['rgba16float']);
+  hdr.gpu('gpu_pass_end', []);
+  renderPasses.pop();
+  hdr.resizeCanvas();
+  assert.equal(calls, 2);
+  display.matches = false;
+  hdr.resizeCanvas();
+  assert.equal(config.format, 'bgra8unorm');
+  assert.deepEqual(modes, [1, 0]);
+  display.matches = true;
+  hdr.context.getConfiguration = () => ({ format: 'rgba16float' });
+  hdr.resizeCanvas();
+  assert.equal(config.format, 'bgra8unorm');
+  const before = calls;
+  hdr.resizeCanvas();
+  assert.equal(calls, before);
+  hdr.context.configure = next => {
+    if (next.toneMapping) throw new TypeError('Unsupported HDR');
+    config = next;
+  };
+  hdr.canvas.clientWidth++;
+  hdr.resizeCanvas();
+  assert.equal(config.format, 'bgra8unorm');
+  assert.equal(hdr.hdrActive, false);
+  if (previous === undefined) delete globalThis.matchMedia;
+  else globalThis.matchMedia = previous;
+}
+
 const stringPointer = runtime.writeString('hello wasm');
 assert.equal(runtime.readString(stringPointer), 'hello wasm');
 const mobileKey = runtime.writeString('NS_MOBILE');

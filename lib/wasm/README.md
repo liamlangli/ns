@@ -23,3 +23,15 @@ needed files below (in this exact order) into `<bundle>/ns-wasm.js`.
 Rules:
 - Keep the assembly order in `src/ns.c` (`ns_wasm_assemble_runtime`) and `test/ns_wasm_loader.mjs` (`ALL_WASM_PARTS`) in sync with this table.
 - Optional cross-module calls from always-included or lower-layer files must use optional chaining or presence checks (`this.unlockAudio?.()`, `this.syncUIOverlay?.()`, `this.clearBindGroupCaches?.()`, `this.resizeCanvas?.()`, `runtime.preloadFiles`, `runtime.gpu`).
+
+### HDR canvas
+
+A WebGPU app can export `fn set_hdr_output(enabled: i32)` to opt in.
+Start in SDR. On each canvas resize or frame, the runtime checks the display
+and calls the setter on transitions. A value of 1 means the canvas confirmed
+an extended sRGB `rgba16float` configuration. Use floating-point scene targets
+and output sRGB-encoded highlights above 1.0. Leave ordinary UI whites at 1.0.
+Zero means use the original SDR path. The setter should only store the mode.
+Rebuild affected targets before the next draw, even if the size is unchanged.
+Custom shells must call `runtime.resizeCanvas()` before drawing frames.
+XR uses its own target format. The built-in WebGPU UI renderer stays SDR.
