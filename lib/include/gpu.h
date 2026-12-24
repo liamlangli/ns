@@ -126,6 +126,37 @@ u32  gpu_shader_graphics_create(const char *vs_src, const char *fs_src,
 u32  gpu_shader_compute_create(const char *src, const char *entry);
 void gpu_shader_destroy(u32 shader);
 
+// ---- pipeline prewarming & compilation profiling ----------------------------
+void gpu_pipeline_set_concurrency(i32 max_concurrent);
+u32  gpu_pipeline_prewarm_compute(u32 shader, i32 priority);
+u32  gpu_pipeline_prewarm_graphics(u32 shader, u32 state,
+                                   i32 color0_fmt, i32 color1_fmt,
+                                   i32 color2_fmt, i32 color3_fmt,
+                                   i32 depth_fmt, i32 sample_count,
+                                   i32 priority);
+u32  gpu_pipeline_prewarm_pass(u32 shader, u32 state,
+                               u32 color0, u32 color1, u32 color2, u32 color3,
+                               u32 depth, i32 priority);
+u32  gpu_pipeline_prewarm_screen(u32 shader, u32 state, ns_bool depth_test, i32 priority);
+i32  gpu_pipeline_status(u32 handle);
+ns_bool gpu_pipeline_is_ready(u32 handle);
+ns_bool gpu_pipeline_ready(i32 min_priority);
+i32  gpu_pipeline_total(void);
+i32  gpu_pipeline_completed(void);
+i32  gpu_pipeline_pending(void);
+i32  gpu_pipeline_failed(void);
+f64  gpu_pipeline_progress(void);
+const char *gpu_pipeline_error(u32 handle);
+
+void gpu_pipeline_profile_enable(ns_bool enabled);
+void gpu_pipeline_profile_reset(void);
+i32  gpu_pipeline_profile_count(void);
+const char *gpu_pipeline_profile_name(i32 index);
+f64  gpu_pipeline_profile_compile_ms(i32 index);
+f64  gpu_pipeline_profile_wait_ms(i32 index);
+f64  gpu_pipeline_profile_metric(i32 metric);
+const char *gpu_pipeline_profile_report(void);
+
 // Immutable, value-deduplicated state key; equal arguments return the same id.
 u32 gpu_state_create(i32 primitive_type, i32 cull_mode, i32 face_winding,
                      i32 depth_compare, ns_bool depth_write,

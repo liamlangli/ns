@@ -253,6 +253,17 @@ typedef struct gpu_v2_core {
 
     gpu_v2_state_desc states[GPU_V2_STATE_POOL_SIZE];
     u32 state_count;
+
+    // Pipeline prewarm handle table (native backends treat valid requests as ready).
+    struct {
+        u64 key;
+        i32 priority;
+        i32 state;
+    } prewarm_items[GPU_RESOURCE_POOL_SIZE];
+    u32 prewarm_count;
+    i32 pipeline_concurrency;
+    ns_bool profile_enabled;
+    char profile_report[256];
 } gpu_v2_core;
 
 static gpu_v2_core _v2 = {0};
@@ -857,6 +868,166 @@ u32 gpu_shader_compute_create(const char *src, const char *entry) {
 
 void gpu_shader_destroy(u32 shader) {
     if (shader && _v2.ops && _v2.ops->shader_destroy) _v2.ops->shader_destroy(shader);
+}
+
+static u32 gpu_v2_prewarm_intern(u64 key, i32 priority, ns_bool valid) {
+    if (priority < GPU_PIPELINE_PRIORITY_HIGH) priority = GPU_PIPELINE_PRIORITY_HIGH;
+    if (priority > GPU_PIPELINE_PRIORITY_LOW) priority = GPU_PIPELINE_PRIORITY_LOW;
+    for (u32 i = 0; i < _v2.prewarm_count; ++i) {
+        if (_v2.prewarm_items[i].key == key) {
+            if (priority < _v2.prewarm_items[i].priority) _v2.prewarm_items[i].priority = priority;
+            return i + 1;
+        }
+    }
+    if (_v2.prewarm_count >= GPU_RESOURCE_POOL_SIZE) return 0;
+    u32 idx = _v2.prewarm_count++;
+    _v2.prewarm_items[idx].key = key;
+    _v2.prewarm_items[idx].priority = priority;
+    _v2.prewarm_items[idx].state = valid ? GPU_PIPELINE_STATE_READY : GPU_PIPELINE_STATE_ERROR;
+    return idx + 1;
+}
+
+static u64 gpu_v2_mix_u64(u64 h, u64 v) {
+    h ^= v;
+    h *= 1099511628211ull;
+    return h;
+}
+
+void gpu_pipeline_set_concurrency(i32 max_concurrent) {
+    if (max_concurrent < 1) max_concurrent = 1;
+    if (max_concurrent > 32) max_concurrent = 32;
+    _v2.pipeline_concurrency = max_concurrent;
+}
+
+u32 gpu_pipeline_prewarm_compute(u32 shader, i32 priority) {
+    u64 key = gpu_v2_mix_u64(gpu_v2_mix_u64(14695981039346656037ull, 1u), shader);
+    return gpu_v2_prewarm_intern(key, priority, shader != 0);
+}
+
+u32 gpu_pipeline_prewarm_graphics(u32 shader, u32 state,
+                                  i32 color0_fmt, i32 color1_fmt,
+                                  i32 color2_fmt, i32 color3_fmt,
+                                  i32 depth_fmt, i32 sample_count,
+                                  i32 priority) {
+    u64 key = 14695981039346656037ull;
+    key = gpu_v2_mix_u64(key, 2u);
+    key = gpu_v2_mix_u64(key, shader);
+    key = gpu_v2_mix_u64(key, state);
+    key = gpu_v2_mix_u64(key, (u64)(u32)color0_fmt);
+    key = gpu_v2_mix_u64(key, (u64)(u32)color1_fmt);
+    key = gpu_v2_mix_u64(key, (u64)(u32)color2_fmt);
+    key = gpu_v2_mix_u64(key, (u64)(u32)color3_fmt);
+    key = gpu_v2_mix_u64(key, (u64)(u32)depth_fmt);
+    key = gpu_v2_mix_u64(key, (u64)(u32)(sample_count > 1 ? sample_count : 1));
+    return gpu_v2_prewarm_intern(key, priority, shader != 0 && state > 0 && state <= _v2.state_count);
+}
+
+u32 gpu_pipeline_prewarm_pass(u32 shader, u32 state,
+                              u32 color0, u32 color1, u32 color2, u32 color3,
+                              u32 depth, i32 priority) {
+    u64 key = 14695981039346656037ull;
+    key = gpu_v2_mix_u64(key, 3u);
+    key = gpu_v2_mix_u64(key, shader);
+    key = gpu_v2_mix_u64(key, state);
+    key = gpu_v2_mix_u64(key, color0);
+    key = gpu_v2_mix_u64(key, color1);
+    key = gpu_v2_mix_u64(key, color2);
+    key = gpu_v2_mix_u64(key, color3);
+    key = gpu_v2_mix_u64(key, depth);
+    return gpu_v2_prewarm_intern(key, priority, shader != 0 && state > 0 && state <= _v2.state_count);
+}
+
+u32 gpu_pipeline_prewarm_screen(u32 shader, u32 state, ns_bool depth_test, i32 priority) {
+    u64 key = 14695981039346656037ull;
+    key = gpu_v2_mix_u64(key, 4u);
+    key = gpu_v2_mix_u64(key, shader);
+    key = gpu_v2_mix_u64(key, state);
+    key = gpu_v2_mix_u64(key, depth_test ? 1u : 0u);
+    return gpu_v2_prewarm_intern(key, priority, shader != 0 && state > 0 && state <= _v2.state_count);
+}
+
+i32 gpu_pipeline_status(u32 handle) {
+    if (handle == 0 || handle > _v2.prewarm_count) return GPU_PIPELINE_STATE_INVALID;
+    return _v2.prewarm_items[handle - 1].state;
+}
+
+ns_bool gpu_pipeline_is_ready(u32 handle) {
+    return gpu_pipeline_status(handle) == GPU_PIPELINE_STATE_READY;
+}
+
+ns_bool gpu_pipeline_ready(i32 min_priority) {
+    for (u32 i = 0; i < _v2.prewarm_count; ++i) {
+        if (_v2.prewarm_items[i].priority <= min_priority) {
+            i32 st = _v2.prewarm_items[i].state;
+            if (st == GPU_PIPELINE_STATE_PENDING || st == GPU_PIPELINE_STATE_COMPILING) return false;
+        }
+    }
+    return true;
+}
+
+i32 gpu_pipeline_total(void) { return (i32)_v2.prewarm_count; }
+
+i32 gpu_pipeline_completed(void) {
+    i32 n = 0;
+    for (u32 i = 0; i < _v2.prewarm_count; ++i) {
+        if (_v2.prewarm_items[i].state == GPU_PIPELINE_STATE_READY ||
+            _v2.prewarm_items[i].state == GPU_PIPELINE_STATE_ERROR) n++;
+    }
+    return n;
+}
+
+i32 gpu_pipeline_pending(void) {
+    i32 n = 0;
+    for (u32 i = 0; i < _v2.prewarm_count; ++i) {
+        if (_v2.prewarm_items[i].state == GPU_PIPELINE_STATE_PENDING ||
+            _v2.prewarm_items[i].state == GPU_PIPELINE_STATE_COMPILING) n++;
+    }
+    return n;
+}
+
+i32 gpu_pipeline_failed(void) {
+    i32 n = 0;
+    for (u32 i = 0; i < _v2.prewarm_count; ++i) {
+        if (_v2.prewarm_items[i].state == GPU_PIPELINE_STATE_ERROR) n++;
+    }
+    return n;
+}
+
+f64 gpu_pipeline_progress(void) {
+    if (_v2.prewarm_count == 0) return 1.0;
+    return (f64)gpu_pipeline_completed() / (f64)_v2.prewarm_count;
+}
+
+const char *gpu_pipeline_error(u32 handle) {
+    if (handle == 0 || handle > _v2.prewarm_count) return "invalid pipeline handle";
+    if (_v2.prewarm_items[handle - 1].state == GPU_PIPELINE_STATE_ERROR) return "invalid shader or state";
+    return "";
+}
+
+void gpu_pipeline_profile_enable(ns_bool enabled) {
+    _v2.profile_enabled = enabled;
+}
+
+void gpu_pipeline_profile_reset(void) {
+    _v2.prewarm_count = 0;
+}
+
+i32 gpu_pipeline_profile_count(void) { return 0; }
+const char *gpu_pipeline_profile_name(i32 index) { ns_unused(index); return ""; }
+f64 gpu_pipeline_profile_compile_ms(i32 index) { ns_unused(index); return 0.0; }
+f64 gpu_pipeline_profile_wait_ms(i32 index) { ns_unused(index); return 0.0; }
+
+f64 gpu_pipeline_profile_metric(i32 metric) {
+    if (metric == GPU_PROFILE_CACHE_HIT_RATE) return 1.0;
+    return 0.0;
+}
+
+const char *gpu_pipeline_profile_report(void) {
+    snprintf(_v2.profile_report, sizeof(_v2.profile_report),
+             "{\"backend\":\"native\",\"total\":%u,\"completed\":%d,\"pending\":%d,\"failed\":%d,\"concurrency\":%d,\"entries\":[]}",
+             _v2.prewarm_count, gpu_pipeline_completed(), gpu_pipeline_pending(), gpu_pipeline_failed(),
+             _v2.pipeline_concurrency > 0 ? _v2.pipeline_concurrency : 1);
+    return _v2.profile_report;
 }
 
 // States are deduplicated by value; every desc is zeroed first so padding

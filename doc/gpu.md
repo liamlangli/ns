@@ -940,3 +940,120 @@ Primitives (`lib/include/gpu.h`, `lib/gpu.ns`):
 - `gpu_texture_compress_auto(...)` and `gpu_texture_finalize_pcg(...)` wrap format selection, mipmap generation, and compression into a single call.
 
 Shaders sample explicit hardware mip levels with `shader_sample_texture_lod(uv, lod)` and `shader_sample_mask_lod(uv, lod)` (linear + mip filtering across MSL, GLSL, HLSL, and WGSL); compute shaders fetch exact mip texels with `shader_fetch_texture_mip(x, y, mip)`. `shader_sample_mask(uv)` keeps its nearest-filtered behaviour for existing G-buffer callers.
+
+## Pipeline prewarming, caching, and profiling
+
+Large 3D scenes can prewarm graphics and compute pipelines asynchronously
+during initialization so WebGPU compiles pipelines in parallel with asset
+loading and scene setup instead of blocking the first frame.
+
+### Constants (`lib/gpu.ns`, `lib/include/gpu_const.h`)
+
+- **Priority:** `GPU_PIPELINE_PRIORITY_HIGH` (`0`),
+  `GPU_PIPELINE_PRIORITY_NORMAL` (`1`), `GPU_PIPELINE_PRIORITY_LOW` (`2`).
+- **Task state:** `GPU_PIPELINE_STATE_INVALID` (`0`),
+  `GPU_PIPELINE_STATE_PENDING` (`1`), `GPU_PIPELINE_STATE_COMPILING` (`2`),
+  `GPU_PIPELINE_STATE_READY` (`3`), `GPU_PIPELINE_STATE_ERROR` (`4`).
+- **Profile metrics:** `GPU_PROFILE_SHADER_MODULE_HITS` (`0`),
+  `GPU_PROFILE_SHADER_MODULE_MISSES` (`1`), `GPU_PROFILE_PIPELINE_HITS` (`2`),
+  `GPU_PROFILE_PIPELINE_MISSES` (`3`), `GPU_PROFILE_PROMISE_REUSES` (`4`),
+  `GPU_PROFILE_SYNC_FALLBACKS` (`5`), `GPU_PROFILE_TOTAL_COMPILE_MS` (`6`),
+  `GPU_PROFILE_WALL_COMPILE_MS` (`7`), `GPU_PROFILE_FIRST_USE_WAIT_MS` (`8`),
+  `GPU_PROFILE_FIRST_FRAME_READY_MS` (`9`),
+  `GPU_PROFILE_FIRST_FRAME_QUEUE_MS` (`10`),
+  `GPU_PROFILE_CACHE_HIT_RATE` (`11`).
+
+### API (`lib/gpu.ns`, `lib/include/gpu.h`)
+
+```ns
+fn gpu_pipeline_set_concurrency(max_concurrent: i32)
+fn gpu_pipeline_prewarm_compute(shader: u32, priority: i32) u32
+fn gpu_pipeline_prewarm_graphics(shader: u32, state: u32,
+                                 color0_fmt: i32, color1_fmt: i32,
+                                 color2_fmt: i32, color3_fmt: i32,
+                                 depth_fmt: i32, sample_count: i32,
+                                 priority: i32) u32
+fn gpu_pipeline_prewarm_pass(shader: u32, state: u32,
+                             color0: u32, color1: u32,
+                             color2: u32, color3: u32,
+                             depth: u32, priority: i32) u32
+fn gpu_pipeline_prewarm_screen(shader: u32, state: u32,
+                               depth_test: bool, priority: i32) u32
+
+fn gpu_pipeline_status(handle: u32) i32
+fn gpu_pipeline_is_ready(handle: u32) bool
+fn gpu_pipeline_ready(min_priority: i32) bool
+fn gpu_pipeline_total() i32
+fn gpu_pipeline_completed() i32
+fn gpu_pipeline_pending() i32
+fn gpu_pipeline_failed() i32
+fn gpu_pipeline_progress() f64
+fn gpu_pipeline_error(handle: u32) str
+
+fn gpu_pipeline_profile_enable(enabled: bool)
+fn gpu_pipeline_profile_reset()
+fn gpu_pipeline_profile_count() i32
+fn gpu_pipeline_profile_name(index: i32) str
+fn gpu_pipeline_profile_compile_ms(index: i32) f64
+fn gpu_pipeline_profile_wait_ms(index: i32) f64
+fn gpu_pipeline_profile_metric(metric: i32) f64
+fn gpu_pipeline_profile_report() str
+```
+
+### Backend behavior
+
+- **WebGPU (`target = "wasm"`):** Schedules `createRenderPipelineAsync` /
+  `createComputePipelineAsync` on a priority queue bounded by
+  `gpu_pipeline_set_concurrency` (default `clamp(floor(hardwareConcurrency * 0.75), 2, 8)`).
+  Duplicate canonical pipeline descriptors reuse the cached pipeline or the
+  in-flight `Promise` (`GPU_PROFILE_PROMISE_REUSES`), and deterministic labels
+  enable browser-native shader caching across sessions. Failed tasks transition
+  to `GPU_PIPELINE_STATE_ERROR` with diagnostics in `gpu_pipeline_error` so
+  `gpu_pipeline_ready` never deadlocks. If a draw or dispatch runs before its
+  async task finishes, the runtime falls back to synchronous creation, records
+  `GPU_PROFILE_SYNC_FALLBACKS` and `GPU_PROFILE_FIRST_USE_WAIT_MS`, and marks
+  the pending task ready.
+- **Native backends (C `lib/src/gpu.c`):** Preserves API parity by recording
+  prewarm handles as immediately `GPU_PIPELINE_STATE_READY`, reporting
+  `gpu_pipeline_progress() == 1.0`, and returning a JSON stub from
+  `gpu_pipeline_profile_report()`.
+
+### WGSL derivative uniformity check
+
+WebGPU/WGSL requires fragment derivatives (`ddx`/`ddy`, lowered to
+`dpdx`/`dpdy`) to execute only in uniform control flow inside a fragment stage.
+When targeting WGSL, `ns_shader` rejects `ddx`/`ddy` in vertex or compute
+entries (`"shader: ddx/ddy derivatives are only valid in fragment shaders."`)
+and rejects calls inside divergent branches, after divergent early returns,
+inside non-uniform loops or loops with divergent `break`, or on short-circuit
+RHS expressions after a non-uniform LHS (`"shader: WGSL ddx/ddy must be called in uniform control flow."`).
+Hoist `ddx`/`ddy` computations above any non-uniform branch or early return and
+pass the computed gradient/LOD into helper functions. Calls after
+`shader_discard()` remain allowed, matching the WGSL specification.
+
+### Example (`.ns`)
+
+```ns
+fn init_pipelines() {
+    gpu_pipeline_profile_enable(true)
+    gpu_pipeline_prewarm_compute(sh_cull, GPU_PIPELINE_PRIORITY_HIGH)
+    gpu_pipeline_prewarm_graphics(
+        sh_scene, st_fwd_opaque,
+        GPU_PIXELFORMAT_RG11B10F, GPU_PIXELFORMAT_RGBA8, 0, 0,
+        GPU_PIXELFORMAT_DEPTH, 1, GPU_PIPELINE_PRIORITY_HIGH)
+    gpu_pipeline_prewarm_screen(sh_tonemap, st_fs_replace, false,
+                                GPU_PIPELINE_PRIORITY_HIGH)
+    gpu_pipeline_prewarm_graphics(
+        sh_orbit, st_fwd_opaque,
+        GPU_PIXELFORMAT_RG11B10F, GPU_PIXELFORMAT_RGBA8, 0, 0,
+        GPU_PIXELFORMAT_DEPTH, 1, GPU_PIPELINE_PRIORITY_LOW)
+}
+
+fn frame(time_ms: f64, width: i32, height: i32) {
+    if waiting_for_start && !gpu_pipeline_ready(GPU_PIPELINE_PRIORITY_HIGH) {
+        return
+    }
+    waiting_for_start = false
+    // Draw normally; first-frame pipelines are already compiled.
+}
+```

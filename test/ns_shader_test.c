@@ -340,7 +340,7 @@ int main() {
                           ns_shader_test_has(r.r, "@builtin(position) position: vec4<f32>"),
                       "wgsl vertex inputs and clip position use WebGPU attributes.");
             ns_expect(ns_shader_test_has(r.r, "-> @location(0) vec4<f32>"), "wgsl fragment result has a color location.");
-            ns_expect(ns_shader_test_has(r.r, "return ((a + b) * c);"),
+            ns_expect(ns_shader_test_has(r.r, "return (a + b) * c;"),
                       "shader binary expressions preserve AST grouping.");
             ns_array_free(r.r.data);
         }
@@ -401,7 +401,7 @@ int main() {
         if (!ns_return_is_error(r)) {
             ns_expect(ns_shader_test_has(r.r, "fn vertex_index(ns_vertex_id: u32)") &&
                           ns_shader_test_has(r.r, "vertex_index(ns_vertex_id)") &&
-                          ns_shader_test_has(r.r, "var ns_patch: i32 = (i32(ns_vertex_id) >> u32(1))"),
+                          ns_shader_test_has(r.r, "let ns_patch: i32 = i32(ns_vertex_id) >> u32(1)"),
                       "wgsl threads vertex indices, casts shift counts, and escapes reserved identifiers.");
         }
         if (!ns_return_is_error(r)) ns_array_free(r.r.data);
@@ -437,7 +437,7 @@ int main() {
         if (!ns_return_is_error(r)) ns_array_free(r.r.data);
 
         r = ns_shader_transpile(&vm, &ctx, cs_simd, NS_SHADER_WGSL, NS_SHADER_STAGE_AUTO);
-        ns_expect(!ns_return_is_error(r) && ns_shader_test_has(r.r, "(a + b)") && ns_shader_test_has(r.r, "normalize(") &&
+        ns_expect(!ns_return_is_error(r) && ns_shader_test_has(r.r, "a + b") && ns_shader_test_has(r.r, "normalize(") &&
                       ns_shader_test_has(r.r, "dot(") && ns_shader_test_has(r.r, "mix("),
                   "wgsl simd operators and math fns emit native vector ops.");
         if (!ns_return_is_error(r)) ns_array_free(r.r.data);
@@ -739,7 +739,7 @@ int main() {
 
         r = ns_shader_transpile(&vm, &ctx, cs_helper, NS_SHADER_WGSL, NS_SHADER_STAGE_AUTO);
         ns_expect(!ns_return_is_error(r) && ns_shader_test_has(r.r, "var scratch: array<vec4<f32>, 4>") &&
-                      ns_shader_test_has(r.r, "fn shade_probe(ns_arg_x: i32, ns_arg_y: i32) -> vec4<f32>") &&
+                      ns_shader_test_has(r.r, "fn shade_probe(x: i32, y: i32) -> vec4<f32>") &&
                       ns_shader_test_has(r.r, "shade_probe(i32(ns_global_id.x), i32(ns_global_id.y))"),
                   "wgsl declares local arrays and reaches module-scope resources without threading.");
         if (!ns_return_is_error(r)) ns_array_free(r.r.data);
@@ -1320,6 +1320,219 @@ int main() {
                       ns_shader_test_has(hl.r, "exp2(log2("),
                   "hlsl emits InterlockedAdd, tex dim helpers, log2, exp2.");
         if (!ns_return_is_error(hl)) ns_array_free(hl.r.data);
+    }
+
+    // --- WGSL optimization & ddx/ddy uniformity tests ---
+    {
+        const char *opt_src =
+            "use std\n"
+            "use simd\n"
+            "use shader\n"
+            "struct opt_in { position: float4, uv: float2 }\n"
+            "struct opt_vin { position: float3, uv: float2 }\n"
+            "struct opt_pair { a: f32, b: f32 }\n"
+            "fn min_f32(a: f32, b: f32) f32 { if a < b { return a } return b }\n"
+            "fn max_f32(a: f32, b: f32) f32 { if a > b { return a } return b }\n"
+            "fn abs_f32(a: f32) f32 { if a < 0.0 { return -a } return a }\n"
+            "fn clamp_f32(x: f32, lo: f32, hi: f32) f32 { if x < lo { return lo } if x > hi { return hi } return x }\n"
+            "fn fract_f32(x: f32) f32 { return x - floor(x) }\n"
+            "fn mix_f32(a: f32, b: f32, t: f32) f32 { return a + (b - a) * t }\n"
+            "fn helper_mut(x: f32, y: f32) f32 {\n"
+            "    x = x + y\n"
+            "    let imm: f32 = y * 2.0\n"
+            "    let mut_s: float2 = float2 { imm, x }\n"
+            "    mut_s.x = imm + 1.0\n"
+            "    let arr = [f32](2)\n"
+            "    arr[0] = mut_s.x\n"
+            "    return arr[0] + x\n"
+            "}\n"
+            "fn make_pair(u: f32, v: f32) opt_pair {\n"
+            "    return opt_pair { u, v }\n"
+            "}\n"
+            "fn fs_wgsl_const_root(inp: opt_in) float4 {\n"
+            "    let r0 = shader_root_f32(0)\n"
+            "    let r5 = shader_root_f32(5)\n"
+            "    let c = clamp_f32(inp.uv.x, 0.0, 1.0)\n"
+            "    let cd = clamp_f32(inp.uv.x, r0, r5)\n"
+            "    let m = min_f32(max_f32(abs_f32(inp.uv.y), 0.1), 0.9)\n"
+            "    let f = fract_f32(inp.uv.x * 3.0)\n"
+            "    let x = mix_f32(c, m, f)\n"
+            "    let same = x as f32\n"
+            "    let lit_cast = 1.0 as f32\n"
+            "    let p = make_pair(same, lit_cast)\n"
+            "    let q = helper_mut(p.a, p.b + cd)\n"
+            "    return float4 { q, p.a, p.b, 1.0 }\n"
+            "}\n"
+            "fn fs_wgsl_paren_edge(inp: opt_in) float4 {\n"
+            "    let a = inp.uv.x\n"
+            "    let b = inp.uv.y\n"
+            "    let c = 2\n"
+            "    let d0 = (a - b) / (c as f32)\n"
+            "    let d1 = -(a + b)\n"
+            "    let d2 = ((a + b) as f32) * d0\n"
+            "    let flag = !(a > 0.0 && b > 0.0)\n"
+            "    let v1 = float2 { a, b }\n"
+            "    let v2 = float2 { d0, d1 }\n"
+            "    let vx = (v1 + v2).x\n"
+            "    let s0 = (c + 1) << 2\n"
+            "    let u0 = ((c as u32) >> 8u) & 255u\n"
+            "    if flag { return float4 { vx, d2, s0 as f32, u0 as f32 } }\n"
+            "    return float4 { d0, d1, d2, vx }\n"
+            "}\n"
+            "fn fs_wgsl_dyn_root(inp: opt_in) float4 {\n"
+            "    let idx = (inp.uv.x * 4.0) as i32\n"
+            "    let v = shader_root_f32(idx)\n"
+            "    return float4 { v, v, v, 1.0 }\n"
+            "}\n"
+            "fn fs_ddx_ok(inp: opt_in) float4 {\n"
+            "    let g = 0.0\n"
+            "    if shader_root_f32(0) > 0.5 {\n"
+            "        g = ddx(inp.uv.x) + ddy(inp.uv.y)\n"
+            "    }\n"
+            "    if inp.uv.x < 0.0 { shader_discard() }\n"
+            "    let g2 = ddx(inp.uv.y)\n"
+            "    return float4 { g, g2, 0.0, 1.0 }\n"
+            "}\n"
+            "fn helper_ddx(x: f32) f32 { return ddx(x) }\n"
+            "fn fs_ddx_bad_if(inp: opt_in) float4 {\n"
+            "    let g = 0.0\n"
+            "    if inp.uv.x > 0.5 { g = ddx(inp.uv.y) }\n"
+            "    return float4 { g, 0.0, 0.0, 1.0 }\n"
+            "}\n"
+            "fn fs_ddx_bad_helper(inp: opt_in) float4 {\n"
+            "    let g = 0.0\n"
+            "    if inp.uv.x > 0.5 { g = helper_ddx(inp.uv.y) }\n"
+            "    return float4 { g, 0.0, 0.0, 1.0 }\n"
+            "}\n"
+            "fn fs_ddx_bad_ret(inp: opt_in) float4 {\n"
+            "    if inp.uv.x > 0.5 { return float4 { 0.0, 0.0, 0.0, 1.0 } }\n"
+            "    let g = ddx(inp.uv.y)\n"
+            "    return float4 { g, 0.0, 0.0, 1.0 }\n"
+            "}\n"
+            "fn fs_ddx_bad_loop(inp: opt_in) float4 {\n"
+            "    let s = 0.0\n"
+            "    let n = (inp.uv.x * 4.0) as i32\n"
+            "    for i in 0 to n { s = s + ddx(inp.uv.y) }\n"
+            "    return float4 { s, 0.0, 0.0, 1.0 }\n"
+            "}\n"
+            "fn fs_ddx_bad_break(inp: opt_in) float4 {\n"
+            "    let s = 0.0\n"
+            "    for i in 0 to 4 {\n"
+            "        s = s + ddx(inp.uv.y)\n"
+            "        if inp.uv.x > 0.5 { break }\n"
+            "    }\n"
+            "    return float4 { s, 0.0, 0.0, 1.0 }\n"
+            "}\n"
+            "fn fs_ddx_bad_short_circuit(inp: opt_in) float4 {\n"
+            "    let hit = inp.uv.x > 0.5 && ddx(inp.uv.y) > 0.0\n"
+            "    if hit { return float4 { 1.0, 1.0, 1.0, 1.0 } }\n"
+            "    return float4 { 0.0, 0.0, 0.0, 1.0 }\n"
+            "}\n"
+            "fn vs_ddx_bad(inp: opt_vin) opt_in {\n"
+            "    let g = ddx(inp.uv.x)\n"
+            "    return opt_in { float4 { inp.position.x, inp.position.y, inp.position.z, 1.0 }, float2 { g, inp.uv.y } }\n"
+            "}\n"
+            "fn cs_ddx_bad() void {\n"
+            "    let g = ddx(0.5)\n"
+            "    shader_write_texture(0, 0, float4 { g, 0.0, 0.0, 1.0 })\n"
+            "}\n";
+        ns_ast_ctx octx = {0};
+        ns_vm ovm = {0};
+        ns_return_bool opr = ns_ast_parse(&octx, ns_str_cstr(opt_src), ns_str_cstr("<wgsl_opt_test>"));
+        ns_expect(!ns_return_is_error(opr), "wgsl opt test source parses.");
+        ns_return_bool otr = ns_vm_parse(&ovm, &octx);
+        ns_expect(!ns_return_is_error(otr), "wgsl opt test source type-checks.");
+
+        i32 fn_const = ns_shader_test_fn(&ovm, "fs_wgsl_const_root");
+        ns_return_str wg_const = ns_shader_transpile(&ovm, &octx, fn_const, NS_SHADER_WGSL, NS_SHADER_STAGE_FRAGMENT);
+        ns_expect(!ns_return_is_error(wg_const), "fs_wgsl_const_root transpiles to WGSL.");
+        if (!ns_return_is_error(wg_const)) {
+            ns_expect(ns_shader_test_has(wg_const.r, "fn helper_mut(ns_arg_x: f32, y: f32)") &&
+                          ns_shader_test_has(wg_const.r, "var x = ns_arg_x;") &&
+                          ns_shader_test_has(wg_const.r, "let imm: f32 =") &&
+                          ns_shader_test_has(wg_const.r, "var mut_s: vec2<f32> =") &&
+                          ns_shader_test_has(wg_const.r, "var arr: array<f32, 2>"),
+                      "wgsl distinguishes immutable let/params from mutated var/ns_arg_ and local arrays.");
+            ns_expect(ns_shader_test_has(wg_const.r, "return opt_pair(u, v);") &&
+                          !ns_shader_test_has(wg_const.r, "var ns_t"),
+                      "wgsl emits inline struct constructors without hoisted ns_t temporaries.");
+            ns_expect(ns_shader_test_has(wg_const.r, "ns_root.values[0u].x") &&
+                          ns_shader_test_has(wg_const.r, "ns_root.values[1u].y") &&
+                          !ns_shader_test_has(wg_const.r, "fn ns_root_f32("),
+                      "wgsl lowers constant shader_root_f32 reads and drops dead ns_root_f32 helper.");
+            ns_expect(!ns_shader_test_has(wg_const.r, "fn ns_texture_sample(") &&
+                          !ns_shader_test_has(wg_const.r, "ns_texture_sampler") &&
+                          !ns_shader_test_has(wg_const.r, "fn ns_mask_sample(") &&
+                          !ns_shader_test_has(wg_const.r, "fn ns_shadow_compare("),
+                      "wgsl drops unused prelude texture/mask/shadow helpers and samplers.");
+            ns_expect(ns_shader_test_has(wg_const.r, "let same: f32 = x;") &&
+                          ns_shader_test_has(wg_const.r, "let lit_cast: f32 = f32(1.0);"),
+                      "wgsl elides identity scalar casts on typed exprs while preserving literal casts.");
+            ns_expect(ns_shader_test_has(wg_const.r, "clamp(inp.uv.x, 0.0, 1.0)") &&
+                          ns_shader_test_has(wg_const.r, "min(max(inp.uv.x, r0), r5)") &&
+                          ns_shader_test_has(wg_const.r, "min(") &&
+                          ns_shader_test_has(wg_const.r, "max(") &&
+                          ns_shader_test_has(wg_const.r, "abs(") &&
+                          ns_shader_test_has(wg_const.r, "fract(") &&
+                          ns_shader_test_has(wg_const.r, "mix(") &&
+                          !ns_shader_test_has(wg_const.r, "fn min_f32(") &&
+                          !ns_shader_test_has(wg_const.r, "fn max_f32(") &&
+                          !ns_shader_test_has(wg_const.r, "fn abs_f32(") &&
+                          !ns_shader_test_has(wg_const.r, "fn clamp_f32(") &&
+                          !ns_shader_test_has(wg_const.r, "fn fract_f32(") &&
+                          !ns_shader_test_has(wg_const.r, "fn mix_f32("),
+                      "wgsl lowers pure scalar math helpers to builtins and drops dead helper definitions.");
+            ns_array_free(wg_const.r.data);
+        }
+
+        i32 fn_parens = ns_shader_test_fn(&ovm, "fs_wgsl_paren_edge");
+        ns_return_str wg_parens = ns_shader_transpile(&ovm, &octx, fn_parens, NS_SHADER_WGSL, NS_SHADER_STAGE_FRAGMENT);
+        ns_expect(!ns_return_is_error(wg_parens) &&
+                      ns_shader_test_has(wg_parens.r, "let d0: f32 = (a - b) / f32(c);") &&
+                      ns_shader_test_has(wg_parens.r, "let d1: f32 = -(a + b);") &&
+                      ns_shader_test_has(wg_parens.r, "let d2: f32 = (a + b) * d0;") &&
+                      ns_shader_test_has(wg_parens.r, "let flag: bool = !(a > 0.0 && b > 0.0);") &&
+                      ns_shader_test_has(wg_parens.r, "let vx: f32 = (v1 + v2).x;") &&
+                      ns_shader_test_has(wg_parens.r, "let s0: i32 = (c + 1) << u32(2);") &&
+                      ns_shader_test_has(wg_parens.r, "let u0: u32 = (u32(c) >> u32(8)) & 255;"),
+                  "wgsl preserves balanced parens across binary, unary, cast, member, shift, and bitwise ops.");
+        if (!ns_return_is_error(wg_parens)) ns_array_free(wg_parens.r.data);
+
+        i32 fn_dyn = ns_shader_test_fn(&ovm, "fs_wgsl_dyn_root");
+        ns_return_str wg_dyn = ns_shader_transpile(&ovm, &octx, fn_dyn, NS_SHADER_WGSL, NS_SHADER_STAGE_FRAGMENT);
+        ns_expect(!ns_return_is_error(wg_dyn) && ns_shader_test_has(wg_dyn.r, "fn ns_root_f32("),
+                  "wgsl retains ns_root_f32 when shader_root_f32 uses a dynamic index.");
+        if (!ns_return_is_error(wg_dyn)) ns_array_free(wg_dyn.r.data);
+
+        i32 fn_ddx_ok = ns_shader_test_fn(&ovm, "fs_ddx_ok");
+        ns_return_str wg_ddx_ok = ns_shader_transpile(&ovm, &octx, fn_ddx_ok, NS_SHADER_WGSL, NS_SHADER_STAGE_FRAGMENT);
+        ns_expect(!ns_return_is_error(wg_ddx_ok), "wgsl accepts ddx/ddy in uniform if and after shader_discard().");
+        if (!ns_return_is_error(wg_ddx_ok)) ns_array_free(wg_ddx_ok.r.data);
+
+        ns_shader_expect_transpile_error(
+            ns_shader_transpile(&ovm, &octx, ns_shader_test_fn(&ovm, "fs_ddx_bad_if"), NS_SHADER_WGSL, NS_SHADER_STAGE_FRAGMENT),
+            "wgsl rejects ddx in non-uniform if branch.");
+        ns_shader_expect_transpile_error(
+            ns_shader_transpile(&ovm, &octx, ns_shader_test_fn(&ovm, "fs_ddx_bad_helper"), NS_SHADER_WGSL, NS_SHADER_STAGE_FRAGMENT),
+            "wgsl rejects helper calling ddx in non-uniform if branch.");
+        ns_shader_expect_transpile_error(
+            ns_shader_transpile(&ovm, &octx, ns_shader_test_fn(&ovm, "fs_ddx_bad_ret"), NS_SHADER_WGSL, NS_SHADER_STAGE_FRAGMENT),
+            "wgsl rejects ddx after non-uniform early return.");
+        ns_shader_expect_transpile_error(
+            ns_shader_transpile(&ovm, &octx, ns_shader_test_fn(&ovm, "fs_ddx_bad_loop"), NS_SHADER_WGSL, NS_SHADER_STAGE_FRAGMENT),
+            "wgsl rejects ddx in non-uniform loop bound.");
+        ns_shader_expect_transpile_error(
+            ns_shader_transpile(&ovm, &octx, ns_shader_test_fn(&ovm, "fs_ddx_bad_break"), NS_SHADER_WGSL, NS_SHADER_STAGE_FRAGMENT),
+            "wgsl rejects ddx in loop with divergent break.");
+        ns_shader_expect_transpile_error(
+            ns_shader_transpile(&ovm, &octx, ns_shader_test_fn(&ovm, "fs_ddx_bad_short_circuit"), NS_SHADER_WGSL, NS_SHADER_STAGE_FRAGMENT),
+            "wgsl rejects ddx on short-circuit RHS after non-uniform LHS.");
+        ns_shader_expect_transpile_error(
+            ns_shader_transpile(&ovm, &octx, ns_shader_test_fn(&ovm, "vs_ddx_bad"), NS_SHADER_WGSL, NS_SHADER_STAGE_VERTEX),
+            "wgsl rejects ddx in vertex shader stage.");
+        ns_shader_expect_transpile_error(
+            ns_shader_transpile(&ovm, &octx, ns_shader_test_fn(&ovm, "cs_ddx_bad"), NS_SHADER_WGSL, NS_SHADER_STAGE_COMPUTE),
+            "wgsl rejects ddx in compute shader stage.");
     }
 
     ns_expect(ns_shader_eval_bool(

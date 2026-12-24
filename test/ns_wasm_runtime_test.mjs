@@ -771,4 +771,283 @@ try {
   WebAssembly.instantiate = originalInstantiate;
 }
 
+// --- Pipeline prewarm, caching, async compilation, profiling & memory.grow regression tests ---
+{
+  // 1. memory.grow(1) stale DataView stress test: force memory growth on every __ns_alloc.
+  const growRt = new NSBrowserRuntime(canvas);
+  growRt.memory = new WebAssembly.Memory({ initial: 1 });
+  let growHeap = 2048;
+  growRt.instance = { exports: { __ns_alloc(size) {
+    growRt.memory.grow(1);
+    const p = growHeap;
+    growHeap += Math.max(8, Number(size));
+    return p;
+  } } };
+  growRt.device = device;
+  const gTitle = growRt.writeString('Grow view');
+  const gView = growRt.invoke('view', 'view_create', [gTitle, 640, 480]);
+  assert.equal(growRt.view().getInt32(gView + 4, true), 320);
+  const gGest = growRt.viewImport('view_gesture', [gView]);
+  assert(gGest > 0);
+  const gVs = growRt.writeString('@vertex fn vs_g() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }');
+  const gFs = growRt.writeString('@fragment fn fs_g() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }');
+  const gCs = growRt.writeString('@compute @workgroup_size(4, 1, 1) fn cs_g() {}');
+  assert(growRt.gpu('gpu_shader_graphics_create', [gVs, gFs, growRt.writeString('vs_g'), growRt.writeString('fs_g')]) > 0);
+  assert(growRt.gpu('gpu_shader_compute_create', [gCs, growRt.writeString('cs_g')]) > 0);
+  assert(growRt.gpu('gpu_texture_create', [4, 4, 1, 23, 1, 1, 0, growRt.writeString('g_tex')]) > 0);
+  assert(growRt.gpu('gpu_state_create', [4, 0, 0, 5, true, 0, 15]) > 0);
+  const gAllocPtr = growRt.gpu('gpu_memory_alloc', [16]);
+  assert(gAllocPtr > 0);
+  assert.equal(growRt.readString(growRt.writeString('survives grow')), 'survives grow');
+}
+
+{
+  // 2–7. State dedup, ShaderModule cache, async concurrency/priority, promise reuse, error handling, sync fallback, profiling.
+  let moduleCreations = 0;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const startedOrder = [];
+  const resolvers = new Map();
+  let syncRenderCalls = 0;
+  let syncComputeCalls = 0;
+  let resolveFirstWorkDone;
+
+  const asyncDevice = {
+    lost: new Promise(() => {}),
+    limits: { maxStorageBuffersPerShaderStage: 8, maxBindingsPerBindGroup: 1000 },
+    queue: {
+      writeBuffer() {},
+      submit() {},
+      onSubmittedWorkDone() { return new Promise(r => { resolveFirstWorkDone = r; }); },
+    },
+    createBuffer(desc) { return { desc, size: desc.size, destroy() {} }; },
+    createTexture(desc) { return { desc, createView() { return { textureDesc: desc }; }, destroy() {} }; },
+    createSampler(desc) { return { desc }; },
+    createShaderModule(desc) { moduleCreations++; return { desc, getCompilationInfo: async () => ({ messages: [] }) }; },
+    createRenderPipeline(desc) { syncRenderCalls++; return { desc, kind: 'render-sync', getBindGroupLayout() { return {}; } }; },
+    createComputePipeline(desc) { syncComputeCalls++; return { desc, kind: 'compute-sync', getBindGroupLayout() { return {}; } }; },
+    createRenderPipelineAsync(desc) {
+      inFlight++;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      startedOrder.push(desc.label);
+      return new Promise((resolve, reject) => {
+        resolvers.set(desc.label, {
+          ok: () => { inFlight--; resolve({ desc, kind: 'render-async', getBindGroupLayout() { return {}; } }); },
+          fail: (err) => { inFlight--; reject(err); },
+        });
+      });
+    },
+    createComputePipelineAsync(desc) {
+      inFlight++;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      startedOrder.push(desc.label);
+      return new Promise((resolve, reject) => {
+        resolvers.set(desc.label, {
+          ok: () => { inFlight--; resolve({ desc, kind: 'compute-async', getBindGroupLayout() { return {}; } }); },
+          fail: (err) => { inFlight--; reject(err); },
+        });
+      });
+    },
+    createCommandEncoder() {
+      return {
+        beginRenderPass() { return { end() {}, draw() {}, setPipeline() {}, setBindGroup() {}, setStencilReference() {} }; },
+        beginComputePass() { return { end() {}, setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {} }; },
+        finish() { return {}; },
+      };
+    },
+    createBindGroup() { return {}; },
+  };
+
+  const pipeRt = new NSBrowserRuntime(canvas);
+  pipeRt.device = asyncDevice;
+  pipeRt.format = 'bgra8unorm';
+  pipeRt.memory = runtime.memory;
+  pipeRt.instance = runtime.instance;
+  pipeRt.autoPrewarmCompute = false;
+  pipeRt.gpu('gpu_pipeline_profile_enable', [1]);
+  pipeRt.gpu('gpu_pipeline_profile_reset', []);
+  pipeRt.gpu('gpu_pipeline_set_concurrency', [2]);
+
+  // State dedup
+  const sA = pipeRt.gpu('gpu_state_create', [4, 2, 0, 5, true, 0, 15]);
+  const sB = pipeRt.gpu('gpu_state_create', [4, 2, 0, 5, true, 0, 15]);
+  const sC = pipeRt.gpu('gpu_state_create', [4, 0, 0, 5, false, 1, 15]);
+  assert.equal(sA, sB);
+  assert.notEqual(sA, sC);
+  const sSt1 = pipeRt.gpu('gpu_state_stencil', [sA, 3, 2]);
+  const sSt2 = pipeRt.gpu('gpu_state_stencil', [sA, 3, 2]);
+  const sSt3 = pipeRt.gpu('gpu_state_stencil', [sA, 4, 2]);
+  assert.equal(sSt1, sSt2);
+  assert.notEqual(sSt1, sSt3);
+
+  // ShaderModule caching
+  const vs1 = pipeRt.writeString('@vertex fn vs_p() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }');
+  const fsLow = pipeRt.writeString('@fragment fn fs_low() -> @location(0) vec4<f32> { return vec4<f32>(0.1); }');
+  const fsHigh = pipeRt.writeString('@fragment fn fs_high() -> @location(0) vec4<f32> { return vec4<f32>(0.9); }');
+  const fsErr = pipeRt.writeString('@fragment fn fs_err() -> @location(0) vec4<f32> { return vec4<f32>(0.5); }');
+  const cs1 = pipeRt.writeString('@compute @workgroup_size(8, 1, 1) fn cs_p() {}');
+  const shLow = pipeRt.gpu('gpu_shader_graphics_create', [vs1, fsLow, pipeRt.writeString('vs_p'), pipeRt.writeString('fs_low')]);
+  const shLowDup = pipeRt.gpu('gpu_shader_graphics_create', [vs1, fsLow, pipeRt.writeString('vs_p'), pipeRt.writeString('fs_low')]);
+  const shHigh = pipeRt.gpu('gpu_shader_graphics_create', [vs1, fsHigh, pipeRt.writeString('vs_p'), pipeRt.writeString('fs_high')]);
+  const shErr = pipeRt.gpu('gpu_shader_graphics_create', [vs1, fsErr, pipeRt.writeString('vs_p'), pipeRt.writeString('fs_err')]);
+  const shCs = pipeRt.gpu('gpu_shader_compute_create', [cs1, pipeRt.writeString('cs_p')]);
+  assert.equal(moduleCreations, 5); // vs_p, fs_low, fs_high, fs_err, cs_p (dup reused!)
+  assert.equal(pipeRt.gpu('gpu_pipeline_profile_metric', [0]), 4); // shLowDup hits 2 + shHigh hits 1 + shErr hits 1 = 4.
+  assert.equal(pipeRt.gpu('gpu_pipeline_profile_metric', [1]), 5);
+
+  // Enqueue: concurrency=2. Enqueue 2 LOW first (they start immediately), then 1 HIGH, 1 ERROR, 1 COMPUTE, and 1 duplicate of LOW.
+  const tLow1 = pipeRt.gpu('gpu_pipeline_prewarm_graphics', [shLow, sA, 39, 0, 0, 0, 43, 1, 2]);
+  const tLowDup = pipeRt.gpu('gpu_pipeline_prewarm_graphics', [shLowDup, sA, 39, 0, 0, 0, 43, 1, 2]);
+  assert.equal(tLow1, tLowDup); // in-flight promise reuse!
+  const tErr = pipeRt.gpu('gpu_pipeline_prewarm_graphics', [shErr, sA, 39, 0, 0, 0, 43, 1, 2]);
+  const tLow2 = pipeRt.gpu('gpu_pipeline_prewarm_graphics', [shLow, sC, 39, 0, 0, 0, 43, 1, 2]);
+  const tHigh = pipeRt.gpu('gpu_pipeline_prewarm_graphics', [shHigh, sA, 39, 0, 0, 0, 43, 1, 0]);
+  const tComp = pipeRt.gpu('gpu_pipeline_prewarm_compute', [shCs, 0]);
+  const tScreen = pipeRt.gpu('gpu_pipeline_prewarm_screen', [shHigh, sA, 0, 1]);
+
+  assert.equal(inFlight, 2);
+  assert.equal(maxInFlight, 2);
+  assert.equal(pipeRt.gpu('gpu_pipeline_status', [tLow1]), 2); // compiling
+  assert.equal(pipeRt.gpu('gpu_pipeline_status', [tHigh]), 1); // queued
+  assert.equal(pipeRt.gpu('gpu_pipeline_ready', [0]), 0); // HIGH not ready
+  assert.equal(pipeRt.gpu('gpu_pipeline_total', []), 6);
+  assert.equal(pipeRt.gpu('gpu_pipeline_profile_metric', [4]), 1); // promiseReuses == 1
+
+  // Sync fallback on early draw before tHigh finishes
+  pipeRt.activeColorFormats = ['rgba16float'];
+  pipeRt.activeDepthFormat = 'depth32float';
+  pipeRt.activeStencilFormat = null;
+  pipeRt.activeSampleCount = 1;
+  const earlyPipe = pipeRt.graphicsPipeline(shHigh, sA);
+  assert.equal(earlyPipe.kind, 'render-sync');
+  assert.equal(syncRenderCalls, 1);
+  assert.equal(pipeRt.gpu('gpu_pipeline_status', [tHigh]), 3); // marked ready immediately!
+
+  // Resolve tLow1 and reject tErr -> queue should pick tComp (HIGH) before tLow2 (LOW)
+  resolvers.get('ns:render:vs_p+fs_low').ok();
+  const origConsoleError = console.error;
+  console.error = () => {};
+  try {
+    resolvers.get('ns:render:vs_p+fs_err').fail(new Error('synthetic wgsl failure'));
+    await new Promise(r => setImmediate(r));
+    assert.equal(pipeRt.gpu('gpu_pipeline_status', [tErr]), 4); // failed
+    assert.match(pipeRt.readString(pipeRt.gpu('gpu_pipeline_error', [tErr])), /synthetic wgsl failure/);
+    assert.equal(pipeRt.gpu('gpu_pipeline_failed', []), 1);
+    assert.equal(startedOrder[2], 'ns:compute:cs_p'); // HIGH compute ran before MEDIUM tScreen and LOW tLow2
+    assert.equal(startedOrder[3], 'ns:render:vs_p+fs_high'); // tScreen (priority 1), NOT tHigh (already sync-resolved!)
+    assert.equal(startedOrder.filter(x => x === 'ns:render:vs_p+fs_high').length, 1);
+    assert.equal(pipeRt.gpu('gpu_pipeline_status', [tScreen]), 2); // compiling
+    assert(!startedOrder.includes('ns:render:vs_p+fs_low') || startedOrder.filter(x => x === 'ns:render:vs_p+fs_low').length === 1);
+
+    // Sync fallback for compute before async finishes
+    const earlyComp = pipeRt.computePipeline(pipeRt.get(shCs, 'shader'));
+    assert.equal(earlyComp.kind, 'compute-sync');
+    assert.equal(syncComputeCalls, 1);
+    assert.equal(pipeRt.gpu('gpu_pipeline_status', [tComp]), 3);
+
+    // Drain remaining tasks
+    for (let guard = 0; guard < 10 && pipeRt.gpu('gpu_pipeline_pending', []) > 0; guard++) {
+      for (const [label, ctrl] of [...resolvers.entries()]) {
+        resolvers.delete(label);
+        ctrl.ok();
+      }
+      await new Promise(r => setImmediate(r));
+    }
+    await pipeRt.waitForPrewarm(2);
+  } finally {
+    console.error = origConsoleError;
+  }
+
+  assert.equal(maxInFlight, 2);
+  assert.equal(pipeRt.gpu('gpu_pipeline_pending', []), 0);
+  assert.equal(pipeRt.gpu('gpu_pipeline_progress', []), 1);
+  assert.equal(pipeRt.gpu('gpu_pipeline_ready', [0]), 1);
+  assert.equal(pipeRt.gpu('gpu_pipeline_ready', [2]), 1); // failed task does NOT deadlock ready()!
+  assert.equal(pipeRt.gpu('gpu_pipeline_is_ready', [tLow1]), 1);
+  assert.equal(pipeRt.gpu('gpu_pipeline_is_ready', [tErr]), 0);
+
+  // First-frame GPU queue timing & JSON report
+  pipeRt.ensureEncoder();
+  pipeRt.gpu('gpu_commit', []);
+  resolveFirstWorkDone?.();
+  await new Promise(r => setImmediate(r));
+  const report = JSON.parse(pipeRt.readString(pipeRt.gpu('gpu_pipeline_profile_report', [])));
+  assert.equal(report.backend, 'webgpu');
+  assert.equal(report.concurrency, 2);
+  assert.equal(report.total, 6);
+  assert.equal(report.failed, 1);
+  assert.equal(report.syncFallbacks, 2);
+  assert.equal(report.promiseReuses, 1);
+  assert(report.firstFrameReadyMs >= 0);
+  assert(report.firstFrameQueueMs >= 0);
+  assert(report.cacheHitRate >= 0 && report.cacheHitRate <= 1);
+  assert(Array.isArray(report.entries) && report.entries.length > 0);
+  assert(pipeRt.gpu('gpu_pipeline_profile_count', []) > 0);
+  assert(pipeRt.readString(pipeRt.gpu('gpu_pipeline_profile_name', [0])).startsWith('ns:'));
+  assert(pipeRt.gpu('gpu_pipeline_profile_compile_ms', [0]) >= 0);
+  assert(pipeRt.gpu('gpu_pipeline_profile_wait_ms', [0]) >= 0);
+}
+
+{
+  // 8. boot() early prewarmEmbeddedShaders + prewarmEmbeddedComputePipelines overlapping preloadFiles()
+  const navBefore = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const fetchBefore = globalThis.fetch;
+  const instantiateBefore = WebAssembly.instantiate;
+  const compileBefore = WebAssembly.compile;
+  const events = [];
+  const progressEvents = [];
+  const csWgsl = '@compute @workgroup_size(4, 1, 1) fn cs_boot() {}';
+  const payload = [1, 1, ...leb(1), 3, ...bytes('cs_boot'), ...bytes(csWgsl), ...leb(0), 0];
+  const sec = [...bytes('ns.shaders'), ...payload];
+  const wasmBytes = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, 0, ...leb(sec.length), ...sec);
+  let finishBootAsset;
+  const bootAssetPromise = new Promise(r => { finishBootAsset = r; });
+
+  const bootDevice = {
+    lost: new Promise(() => {}),
+    limits: { maxStorageBuffersPerShaderStage: 8, maxBindingsPerBindGroup: 1000 },
+    queue: { writeBuffer() {}, submit() {} },
+    createBuffer(desc) { return { desc, size: desc.size, destroy() {} }; },
+    createTexture(desc) { return { desc, createView() { return {}; }, destroy() {} }; },
+    createSampler(desc) { return { desc }; },
+    createShaderModule(desc) { events.push(`mod:${desc.label}`); return { desc }; },
+    createComputePipelineAsync(desc) { events.push(`prewarm:${desc.label}`); return Promise.resolve({ desc }); },
+    createComputePipeline(desc) { return { desc }; },
+    createRenderPipeline(desc) { return { desc }; },
+    createCommandEncoder() { return { finish() { return {}; } }; },
+  };
+  try {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { gpu: { async requestAdapter() { return { async requestDevice() { return bootDevice; } }; },
+        getPreferredCanvasFormat() { return 'bgra8unorm'; } } },
+    });
+    globalThis.fetch = async url => {
+      if (url === 'slow-asset.bin') return bootAssetPromise;
+      return new Response(wasmBytes, { headers: { 'Content-Type': 'application/wasm' } });
+    };
+    WebAssembly.compile = async () => new WebAssembly.Module(wasmBytes);
+    WebAssembly.instantiate = async () => ({ exports: { memory: new WebAssembly.Memory({ initial: 1 }) } });
+    const pBoot = boot('prewarm.wasm', {
+      assets: ['slow-asset.bin'],
+      pipelineConcurrency: 3,
+      prewarmShaders: true,
+      prewarmCompute: true,
+      onPipelineProgress(info) { progressEvents.push(info); },
+    });
+    await new Promise(r => setTimeout(r, 20));
+    assert(events.includes('mod:ns:compute:cs_boot'));
+    assert(events.includes('prewarm:ns:compute:cs_boot'));
+    finishBootAsset(new Response('ok'));
+    const { runtime: bootRt } = await pBoot;
+    assert.equal(bootRt.pipelineConcurrency, 3);
+    assert(progressEvents.length > 0);
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', navBefore);
+    globalThis.fetch = fetchBefore;
+    WebAssembly.instantiate = instantiateBefore;
+    WebAssembly.compile = compileBefore;
+  }
+}
+
 console.log('PASS: mocked browser middleware covers view/WebGPU, Canvas UI, browser files, shader metadata, and adapter fallback.');

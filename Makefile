@@ -455,6 +455,7 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	$(NS_BINDIR)/ns_shader_test
 	$(NS_BINDIR)/ns_wgsl_test
 	sh test/ns_workgroup_check_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	sh test/ns_wgsl_derivative_check_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	$(NS_BINDIR)/ns_ssa_test
 	$(NS_BINDIR)/ns_cpu_test
 	$(NS_BINDIR)/ns_compile_gpu_test

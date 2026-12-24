@@ -65,6 +65,71 @@ before running another frame. If the module exports
 `fn gpu_frame_time(ms: f64)`, it receives elapsed time from the start of
 the submitted frame through GPU queue completion.
 
+### Async pipeline prewarming, caching, and profiling
+
+The browser middleware (`lib/wasm/gpu_pipeline.js`) optimizes WebGPU shader and
+pipeline compilation across startup and runtime:
+
+- **Async parallel compilation:** Prewarmed pipelines compile via
+  `createRenderPipelineAsync` / `createComputePipelineAsync` through a
+  priority queue (`HIGH` / `NORMAL` / `LOW`) with bounded concurrency.
+- **Deduplication & caching:** `GPUShaderModule`, render-state handles
+  (`gpu_state_create` / `gpu_state_stencil`), `GPURenderPipeline`, and
+  `GPUComputePipeline` are cached by canonical descriptor keys. Concurrent
+  requests for the same pipeline share a single in-flight `Promise`, and
+  deterministic labels (`ns:vertex:<entry>`, `ns:render:<vs>+<fs>`,
+  `ns:compute:<entry>`) support browser-native cache hits. Render passes also
+  cache a fast lookup map keyed by `(stateHandle, activePassFormatKey)` per
+  shader.
+- **Automatic overlap in `boot()`:** Immediately after `initializeGPU()`
+  succeeds, `boot()` prewarms embedded `ns.shaders` modules and compute
+  pipelines in parallel with `preloadFiles()` and `prepare()`.
+- **UI pipeline overlap:** The WebGPU UI backend (`lib/wasm/ui_webgpu.js`)
+  compiles its render pipeline asynchronously in parallel with `loadFonts()`,
+  falling back synchronously only if `flush()` runs before compilation resolves.
+- **WASM `memory.grow` safety:** Browser middleware helpers (`view.js`,
+  `gpu.js`) allocate WASM memory and write string payloads *before* acquiring
+  `this.view()`, preventing stale `DataView` exceptions when `memory.grow`
+  detaches the backing `ArrayBuffer`.
+- **WGSL codegen & validation:** When emitting WGSL, `ns_shader` emits `let`
+  for immutable locals, drops `ns_arg_` copies for immutable parameters, uses
+  inline struct constructors, lowers constant `shader_root_f32(K)` reads,
+  eliminates dead prelude/math helpers, strips redundant parentheses and
+  identity scalar casts, and enforces fragment-stage uniform control flow for
+  `ddx`/`ddy`.
+
+`boot()` accepts these optional pipeline controls:
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `pipelineConcurrency` | `clamp(floor(hwConc * 0.75), 2, 8)` | Maximum in-flight async pipeline compilations. |
+| `onPipelineProgress` | `null` | Callback `{ total, completed, pending, failed, progress }`. |
+| `autoPrewarmCompute` | `true` | Automatically enqueue compute pipelines at `NORMAL` priority on creation. |
+| `prewarmShaders` | `true` | Pre-create `GPUShaderModule`s for `ns.shaders` during `boot()`. |
+| `prewarmCompute` | `true` | Prewarm embedded compute pipelines during `boot()`. |
+
+`NSBrowserRuntime` also exposes `prewarmEmbeddedShaders()`,
+`prewarmEmbeddedComputePipelines(priority = 1)`, `waitForPrewarm(minPriority = 2)`,
+and `getPipelineProfile()`, which returns:
+`{ backend, concurrency, total, completed, pending, failed, shaderModuleHits, shaderModuleMisses, pipelineHits, pipelineMisses, promiseReuses, syncFallbacks, totalCompileMs, wallCompileMs, firstUseWaitMs, firstFrameReadyMs, firstFrameQueueMs, cacheHitRate, entries }`.
+
+Example custom `index.html`:
+
+```js
+import { boot } from "./ns-wasm.js";
+
+const game = await boot("./app.wasm", {
+  assets: preloadAssets,
+  pipelineConcurrency: 6,
+  prewarmShaders: true,
+  prewarmCompute: true,
+  onPipelineProgress({ completed, total, progress }) {
+    loadStatus.textContent = `SHADERS ${completed}/${total} · ${Math.round(progress * 100)}%`;
+  },
+});
+window.__pipelineProfile = () => game.runtime.getPipelineProfile();
+```
+
 The Wasm module carries the standard `sourceMappingURL` custom section pointing
 to its sibling Source Map v3 file. Generated columns are absolute byte offsets
 in the Wasm binary, as required by the WebAssembly debugging convention. The

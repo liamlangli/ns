@@ -350,3 +350,34 @@ enum {
     GPU_V2_FRAME_RING_SIZE = GPU_UB_SIZE,
     GPU_V2_STATE_POOL_SIZE = 256,
 };
+
+// Pipeline prewarm priorities and states.
+typedef enum gpu_pipeline_priority {
+    GPU_PIPELINE_PRIORITY_HIGH = 0,
+    GPU_PIPELINE_PRIORITY_NORMAL = 1,
+    GPU_PIPELINE_PRIORITY_LOW = 2,
+} gpu_pipeline_priority;
+
+typedef enum gpu_pipeline_state {
+    GPU_PIPELINE_STATE_INVALID = 0,
+    GPU_PIPELINE_STATE_PENDING = 1,
+    GPU_PIPELINE_STATE_COMPILING = 2,
+    GPU_PIPELINE_STATE_READY = 3,
+    GPU_PIPELINE_STATE_ERROR = 4,
+} gpu_pipeline_state;
+
+// Pipeline compilation profiling metric keys.
+typedef enum gpu_profile_metric {
+    GPU_PROFILE_SHADER_MODULE_HITS = 0,
+    GPU_PROFILE_SHADER_MODULE_MISSES = 1,
+    GPU_PROFILE_PIPELINE_HITS = 2,
+    GPU_PROFILE_PIPELINE_MISSES = 3,
+    GPU_PROFILE_PROMISE_REUSES = 4,
+    GPU_PROFILE_SYNC_FALLBACKS = 5,
+    GPU_PROFILE_TOTAL_COMPILE_MS = 6,
+    GPU_PROFILE_WALL_COMPILE_MS = 7,
+    GPU_PROFILE_FIRST_USE_WAIT_MS = 8,
+    GPU_PROFILE_FIRST_FRAME_READY_MS = 9,
+    GPU_PROFILE_FIRST_FRAME_QUEUE_MS = 10,
+    GPU_PROFILE_CACHE_HIT_RATE = 11,
+} gpu_profile_metric;

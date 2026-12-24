@@ -192,6 +192,59 @@ ref fn gpu_shader_graphics_create(vs_src: str, fs_src: str, vs_entry: str, fs_en
 ref fn gpu_shader_compute_create(src: str, entry: str) u32
 ref fn gpu_shader_destroy(shader: u32)
 
+// ---- pipeline prewarming & compilation profiling ----------------------------
+//
+// Prewarm pipelines during initialization so WebGPU async compilation
+// overlaps asset loading and scene setup instead of stalling the first frame.
+// Native backends treat these as synchronous/ready queries while sharing the
+// exact same API surface and handle semantics.
+lit GPU_PIPELINE_PRIORITY_HIGH = 0
+lit GPU_PIPELINE_PRIORITY_NORMAL = 1
+lit GPU_PIPELINE_PRIORITY_LOW = 2
+
+lit GPU_PIPELINE_STATE_INVALID = 0
+lit GPU_PIPELINE_STATE_PENDING = 1
+lit GPU_PIPELINE_STATE_COMPILING = 2
+lit GPU_PIPELINE_STATE_READY = 3
+lit GPU_PIPELINE_STATE_ERROR = 4
+
+lit GPU_PROFILE_SHADER_MODULE_HITS = 0
+lit GPU_PROFILE_SHADER_MODULE_MISSES = 1
+lit GPU_PROFILE_PIPELINE_HITS = 2
+lit GPU_PROFILE_PIPELINE_MISSES = 3
+lit GPU_PROFILE_PROMISE_REUSES = 4
+lit GPU_PROFILE_SYNC_FALLBACKS = 5
+lit GPU_PROFILE_TOTAL_COMPILE_MS = 6
+lit GPU_PROFILE_WALL_COMPILE_MS = 7
+lit GPU_PROFILE_FIRST_USE_WAIT_MS = 8
+lit GPU_PROFILE_FIRST_FRAME_READY_MS = 9
+lit GPU_PROFILE_FIRST_FRAME_QUEUE_MS = 10
+lit GPU_PROFILE_CACHE_HIT_RATE = 11
+
+ref fn gpu_pipeline_set_concurrency(max_concurrent: i32)
+ref fn gpu_pipeline_prewarm_compute(shader: u32, priority: i32) u32
+ref fn gpu_pipeline_prewarm_graphics(shader: u32, state: u32, color0_fmt: i32, color1_fmt: i32, color2_fmt: i32, color3_fmt: i32, depth_fmt: i32, sample_count: i32, priority: i32) u32
+ref fn gpu_pipeline_prewarm_pass(shader: u32, state: u32, color0: u32, color1: u32, color2: u32, color3: u32, depth: u32, priority: i32) u32
+ref fn gpu_pipeline_prewarm_screen(shader: u32, state: u32, depth_test: bool, priority: i32) u32
+ref fn gpu_pipeline_status(handle: u32) i32
+ref fn gpu_pipeline_is_ready(handle: u32) bool
+ref fn gpu_pipeline_ready(min_priority: i32) bool
+ref fn gpu_pipeline_total() i32
+ref fn gpu_pipeline_completed() i32
+ref fn gpu_pipeline_pending() i32
+ref fn gpu_pipeline_failed() i32
+ref fn gpu_pipeline_progress() f64
+ref fn gpu_pipeline_error(handle: u32) str
+
+ref fn gpu_pipeline_profile_enable(enabled: bool)
+ref fn gpu_pipeline_profile_reset()
+ref fn gpu_pipeline_profile_count() i32
+ref fn gpu_pipeline_profile_name(index: i32) str
+ref fn gpu_pipeline_profile_compile_ms(index: i32) f64
+ref fn gpu_pipeline_profile_wait_ms(index: i32) f64
+ref fn gpu_pipeline_profile_metric(metric: i32) f64
+ref fn gpu_pipeline_profile_report() str
+
 // Immutable value-cached render-state key: equal arguments return the same
 // id. Not a pipeline; the backend hashes (shader, state, pass formats) into
 // its internal pipeline cache on first use.
