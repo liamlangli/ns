@@ -1359,20 +1359,37 @@ static void ns_ssa_collect_module_consts(ns_ssa_builder *b, ns_ast_ctx *ctx) {
     }
 }
 
-static void ns_ssa_collect_module_globals(ns_ssa_builder *b) {
-    for (i32 i = b->ctx->section_begin; i < b->ctx->section_end; ++i) {
-        ns_ast_t *n = &b->ctx->nodes[b->ctx->sections[i]];
+static ns_bool ns_ssa_embed_fn_body(ns_ssa_builder *b, ns_str lib);
+
+static void ns_ssa_collect_ctx_globals(ns_ssa_builder *b, ns_ast_ctx *ctx) {
+    for (i32 i = ctx->section_begin; i < ctx->section_end; ++i) {
+        ns_ast_t *n = &ctx->nodes[ctx->sections[i]];
         if (n->type != NS_AST_VAR_DEF || n->var_def.is_lit ||
-            ns_ssa_global_const_seen(b, n->var_def.name.val)) continue;
+            ns_ssa_global_const_seen(b, n->var_def.name.val) ||
+            ns_ssa_global_index(b, n->var_def.name.val) >= 0) continue;
         ns_symbol *symbol = ns_vm_find_symbol(b->vm, n->var_def.name.val, false);
         ns_type type = symbol && symbol->type == NS_SYMBOL_VALUE ? symbol->val.t : ns_type_unknown;
         if (ns_type_is(type, NS_TYPE_UNKNOWN) && n->var_def.expr > 0) {
-            ns_return_type parsed = ns_vm_parse_expr(b->vm, b->ctx, n->var_def.expr, ns_type_infer);
+            ns_return_type parsed = ns_vm_parse_expr(b->vm, ctx, n->var_def.expr, ns_type_infer);
             if (!ns_return_is_error(parsed)) type = parsed.r;
         }
         if (ns_type_is(type, NS_TYPE_ENUM)) type = ns_enum_underlying_type(b->vm, type);
         ns_array_push(b->m->globals, ((ns_ssa_global){.name = n->var_def.name.val, .type = type}));
     }
+}
+
+static void ns_ssa_collect_module_globals(ns_ssa_builder *b) {
+    ns_ssa_collect_ctx_globals(b, b->ctx);
+    ns_str prev_lib = b->vm->lib;
+    for (i32 i = 0, l = (i32)ns_array_length(b->vm->libs); i < l; ++i) {
+        ns_lib *lib = &b->vm->libs[i];
+        if (!lib->ctx || !ns_ssa_embed_fn_body(b, lib->name)) continue;
+        b->vm->lib = lib->name;
+        b->vm->symbol_gen++;
+        ns_ssa_collect_ctx_globals(b, lib->ctx);
+    }
+    b->vm->lib = prev_lib;
+    b->vm->symbol_gen++;
 }
 
 static ns_ssa_op ns_ssa_binary_op(ns_token_t op) {
@@ -4760,6 +4777,19 @@ ns_return_ptr ns_ssa_build_with_runtime_paths_options(ns_ast_ctx *ctx, ns_str re
     for (i32 i = ctx->section_begin; i < ctx->section_end; ++i) {
         ns_ssa_collect_ref_in(&b, ctx->sections[i]);
     }
+    for (i32 li = 0, ll = (i32)ns_array_length(b.vm->libs); li < ll; ++li) {
+        ns_lib *lib = &b.vm->libs[li];
+        if (!lib->ctx || !ns_ssa_embed_fn_body(&b, lib->name)) continue;
+        b.ctx = lib->ctx;
+        for (i32 i = lib->ctx->section_begin; i < lib->ctx->section_end; ++i) {
+            i32 s = lib->ctx->sections[i];
+            ns_ast_t *n = &lib->ctx->nodes[s];
+            if (n->type == NS_AST_VAR_DEF && !n->var_def.is_lit) {
+                ns_ssa_collect_ref_in(&b, s);
+            }
+        }
+    }
+    b.ctx = ctx;
     ns_ssa_profile_phase_end("collect_references", references_start);
 
     if (wasm_target) {
@@ -4812,6 +4842,22 @@ ns_return_ptr ns_ssa_build_with_runtime_paths_options(ns_ast_ctx *ctx, ns_str re
     ns_free(by_ast);
     ns_ssa_profile_phase_end("lower_functions", functions_start);
 
+    if (!has_init) {
+        for (i32 li = 0, ll = (i32)ns_array_length(b.vm->libs); li < ll && !has_init; ++li) {
+            ns_lib *lib = &b.vm->libs[li];
+            if (!lib->ctx || !ns_ssa_embed_fn_body(&b, lib->name)) continue;
+            for (i32 i = lib->ctx->section_begin; i < lib->ctx->section_end; ++i) {
+                i32 s = lib->ctx->sections[i];
+                ns_ast_t *n = &lib->ctx->nodes[s];
+                if (n->type == NS_AST_VAR_DEF && !n->var_def.is_lit &&
+                    !ns_ssa_global_const_seen(&b, n->var_def.name.val)) {
+                    has_init = true;
+                    break;
+                }
+            }
+        }
+    }
+
     if (has_init) {
         f64 init_start = ns_ssa_profile_phase_begin("lower_module_init");
         ns_ssa_fn fn = {0};
@@ -4827,6 +4873,25 @@ ns_return_ptr ns_ssa_build_with_runtime_paths_options(ns_ast_ctx *ctx, ns_str re
         b.loops = NULL;
         b.captures = NULL;
         b.capture_env = -1;
+        ns_str prev_lib = b.vm->lib;
+        for (i32 li = 0, ll = (i32)ns_array_length(b.vm->libs); li < ll; ++li) {
+            ns_lib *lib = &b.vm->libs[li];
+            if (!lib->ctx || !ns_ssa_embed_fn_body(&b, lib->name)) continue;
+            b.ctx = lib->ctx;
+            b.vm->lib = lib->name;
+            b.vm->symbol_gen++;
+            for (i32 i = lib->ctx->section_begin; i < lib->ctx->section_end; ++i) {
+                i32 s = lib->ctx->sections[i];
+                ns_ast_t *n = &lib->ctx->nodes[s];
+                if (n->type != NS_AST_VAR_DEF || n->var_def.is_lit ||
+                    ns_ssa_global_const_seen(&b, n->var_def.name.val)) continue;
+                if (b.fn->blocks[b.block].terminated) break;
+                ns_ssa_lower_stmt(&b, s);
+            }
+        }
+        b.ctx = ctx;
+        b.vm->lib = prev_lib;
+        b.vm->symbol_gen++;
         for (i32 i = ctx->section_begin; i < ctx->section_end; ++i) {
             i32 s = ctx->sections[i];
             ns_ast_t *n = &ctx->nodes[s];

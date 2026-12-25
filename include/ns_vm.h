@@ -141,6 +141,7 @@ typedef struct ns_lib {
     void *lib;
     ns_str name;
     ns_str path;
+    ns_ast_ctx *ctx;
 } ns_lib;
 
 typedef struct ns_vm {

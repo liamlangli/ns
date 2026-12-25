@@ -154,6 +154,18 @@ fn main() {
     let r_tip = storm_grass_roughness(0.35, 0.96, 0.3, 0.2, 0.0, 1.0)
     assert r_root > r_mid && r_tip > r_mid
 
+    // Safe normalization and midtone grading.
+    let fallback = float3 { 0.0, 1.0, 0.0 }
+    let sn_zero = storm_safe_norm(float3 { 0.0, 0.0, 0.0 }, fallback)
+    assert sn_zero.x == 0.0 && sn_zero.y == 1.0 && sn_zero.z == 0.0
+    let sn_unit = storm_safe_norm(float3 { 3.0, 4.0, 0.0 }, fallback)
+    assert absf(length(sn_unit) - 1.0) < 0.00001
+    let g0 = storm_grade(float3 { 0.0, 0.0, 0.0 })
+    let g1 = storm_grade(float3 { 1.0, 1.0, 1.0 })
+    let gm = storm_grade(float3 { 0.3, 0.3, 0.3 })
+    assert absf(g0.x) < 0.0001 && absf(g1.x - 1.0) < 0.0001
+    assert gm.x > 0.3 && gm.x < 0.4
+
     // Transpile smoke tests across all four shader targets.
     check_transpile_target("msl")
     check_transpile_target("glsl")

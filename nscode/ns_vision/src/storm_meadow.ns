@@ -31,6 +31,28 @@ fn storm_exp_neg(x: f32) f32 {
     return 1.0 / (1.0 + t + 0.48 * t * t + 0.235 * t * t * t)
 }
 
+fn storm_safe_norm(v: float3, fallback: float3) float3 {
+    let l2 = dot3(v, v)
+    if l2 > 0.0000000001 {
+        return env_scale3(v, 1.0 / (sqrt(l2) as f32))
+    }
+    return fallback
+}
+
+// Keep black and white fixed, with a slight lift in the midtones.
+fn storm_grade(c: float3) float3 {
+    let sx = clampf(c.x, 0.0, 1.0)
+    let sy = clampf(c.y, 0.0, 1.0)
+    let sz = clampf(c.z, 0.0, 1.0)
+    let y = clampf(sx * 0.2126 + sy * 0.7152 + sz * 0.0722, 0.0, 1.0)
+    let offset = y * (0.095 - 0.11 * y)
+    return float3 {
+        clampf(sx * 1.015 + offset, 0.0, 1.0),
+        clampf(sy * 1.015 + offset, 0.0, 1.0),
+        clampf(sz * 1.015 + offset, 0.0, 1.0)
+    }
+}
+
 fn storm_hash(x: f32, z: f32) f32 {
     let a = env_fract(x * 0.1031)
     let b = env_fract(z * 0.1030)
@@ -265,20 +287,24 @@ fn storm_sky(d: float3, time: f32) float3 {
 }
 
 fn storm_ground_ray(d: float3) f32 {
-    if d.y > 0.12 {
+    // The terrain is entirely below eye height. Only downward rays can hit it.
+    if d.y >= 0.0 {
         return -1.0
     }
     let t: f32 = 0.5
-    let prev_t: f32 = 0.5
-    for step in 0 to 22 {
-        let dt = 0.65 + t * 0.27
-        let next_t = t + dt
+    for step in 0 to 32 {
+        if t >= STORM_HORIZON_DISTANCE {
+            break
+        }
+        // Bound the march step so shallow rays still find distant hill crests.
+        let dt = minf(0.65 + t * 0.27, 32.0)
+        let next_t = minf(t + dt, STORM_HORIZON_DISTANCE)
         let ray_y = d.y * next_t
         let ground_y = -STORM_EYE_HEIGHT + storm_terrain_height(d.x * next_t, d.z * next_t)
         if ray_y <= ground_y {
-            let low = prev_t
+            let low = t
             let high = next_t
-            for refine in 0 to 4 {
+            for refine in 0 to 5 {
                 let mid = (low + high) * 0.5
                 if d.y * mid <= -STORM_EYE_HEIGHT + storm_terrain_height(d.x * mid, d.z * mid) {
                     high = mid
@@ -288,11 +314,7 @@ fn storm_ground_ray(d: float3) f32 {
             }
             return (low + high) * 0.5
         }
-        prev_t = next_t
         t = next_t
-        if t > 480.0 {
-            return -1.0
-        }
     }
     return -1.0
 }
@@ -353,9 +375,9 @@ fn storm_meadow(d: float3, time: f32) float3 {
     let dir = normalize(d)
     let hit = storm_ground_ray(dir)
     if hit > 0.0 {
-        return storm_ground(dir, hit, time)
+        return storm_grade(storm_ground(dir, hit, time))
     }
-    return storm_sky(dir, time)
+    return storm_grade(storm_sky(dir, time))
 }
 
 fn storm_tile_noise(u: f32, v: f32, period: f32) f32 {
@@ -549,14 +571,15 @@ fn fs_storm_bg(input: vision_vertex) float4 {
     if hit > 0.0 {
         c = storm_ground_gpu(dir, hit, time)
     }
-    return float4 { c.x, c.y, c.z, 1.0 }
+    let graded = storm_grade(c)
+    return float4 { graded.x, graded.y, graded.z, 1.0 }
 }
 
 fn fs_storm_sky(input: vision_vertex) float4 {
     let dir = camera_ray(input.uv.x, input.uv.y, shader_root_f32(16), shader_root_f32(17), shader_root_f32(18), shader_root_f32(19))
-    let c = storm_sky_gpu(dir, shader_root_f32(35))
+    let c = storm_grade(storm_sky_gpu(dir, shader_root_f32(35)))
     let n = environment_dither(input.uv.x * shader_root_f32(32) * shader_root_f32(2) / shader_root_f32(33), input.uv.y * shader_root_f32(2)) * 0.006
-    return float4 { c.x + n, c.y + n, c.z + n, 1.0 }
+    return float4 { clampf(c.x + n, 0.0, 1.0), clampf(c.y + n, 0.0, 1.0), clampf(c.z + n, 0.0, 1.0), 1.0 }
 }
 
 fn fs_storm_blit(input: vision_vertex) float4 {

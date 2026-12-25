@@ -570,12 +570,11 @@ struct storm_blade_random {
 fn storm_blade_control_points(height: f32, bend: f32, facing: float2, slope: float3, wind: float2, time: f32, phase: f32, stiffness: f32, world_along: f32, rand: storm_blade_random) storm_bezier_points {
     let jitter_scale = 0.45 + 0.55 * (1.0 - wind.x)
     let wind_dir2 = storm_wind_heading(wind.y + rand.yaw_jitter * jitter_scale)
-    let tip_blend = clampf(0.42 + wind.x * 0.50, 0.42, 0.92)
-    let flex = 1.25 - stiffness * 0.40
-    let base_lean = 0.30 + (1.0 - rand.rest_tilt) * 1.05 + wind.x * 0.72 * flex
-    let arch_step = bend * 0.84 + wind.x * 0.14
-    let wave_base = time * rand.freq - world_along * 0.34 + phase * 3.6
-    let fast_base = time * (rand.freq * 2.15) - world_along * 0.68 + phase * 9.4
+    let flex = (1.42 - stiffness * 0.55) * clampf(0.78 + height * 0.34, 0.82, 1.16)
+    let load = (0.32 + wind.x * 0.86) * flex
+    // The gust travels through the stand. Only the faster recovery is blade-specific.
+    let wave_base = time * 2.65 - world_along * 0.68 + wind.y * 0.32 + phase * 0.42
+    let fast_base = time * rand.freq * 2.65 - world_along * 0.96 + phase * 6.2831853
     let seg_len = height * 0.25
     let pos = float3 { 0.0, 0.0, 0.0 }
     let p1 = pos
@@ -584,25 +583,25 @@ fn storm_blade_control_points(height: f32, bend: f32, facing: float2, slope: flo
     let p4 = pos
     for k in 0 to 4 {
         let kf = k as f32
-        let b = clampf(tip_blend * (0.45 + kf * 0.22), 0.18, 0.96)
-        let raw_x = mixf(facing.x, wind_dir2.x, b) + slope.x * 0.16
-        let raw_z = mixf(facing.y, wind_dir2.y, b) + slope.z * 0.16
-        let raw_l = sqrt(raw_x * raw_x + raw_z * raw_z) as f32
-        let dx = wind_dir2.x
-        let dz = wind_dir2.y
-        if raw_l > 0.0001 {
-            dx = raw_x / raw_l
-            dz = raw_z / raw_l
-        }
-        let lag = kf * (0.55 + kf * 0.067)
-        let w_ph = wave_base - lag
-        let f_ph = fast_base - lag * 1.65
-        let w_main = sin(w_ph) as f32 + 0.30 * sin(2.0 * w_ph - 0.65) as f32
-        let sway = (w_main * 0.40 + sin(f_ph) as f32 * 0.20) * (0.24 + wind.x * 0.96) * flex * (0.08 + kf * kf * 0.145 + kf * 0.04)
-        let cross_amt = (sin(f_ph * 0.82 + 1.1) as f32 * 0.30 + sin(w_ph * 1.35 - 0.8) as f32 * 0.22) * (0.26 + wind.x * 0.92) * flex * (0.04 + kf * kf * 0.135)
-        let theta = clampf(base_lean * (0.34 + kf * (0.48 - kf * 0.045)) + arch_step * (kf * (0.44 - kf * 0.035)) + sway, 0.12, 2.20)
-        let s_th = sin(theta) as f32
-        let dir = normalize(float3 { dx * s_th - dz * cross_amt, cos(theta) as f32, dz * s_th + dx * cross_amt })
+        let u = kf / 3.0
+        let lag = u * (0.72 + 0.88 * u) * flex
+        let wave = wave_base - lag
+        let pulse = sin(wave) as f32 + 0.26 * sin(2.0 * wave - 0.65) as f32
+        let flutter = sin(fast_base - lag * 1.85) as f32
+        // Move the mid-blade with the gust, then let the tip overrun it and spring back.
+        let response = load * (0.045 + u * (0.82 + u * 0.32))
+        let sway = response * (pulse * 0.48 + flutter * u * 0.19)
+        let lateral = response * (sin(wave + 1.35) as f32 * 0.43 + flutter * u * 0.10)
+        let pressure = load * (0.14 + u * (1.92 - u * 0.78)) + sway
+        let growth = (1.0 - rand.rest_tilt) * (0.72 + u * 0.64) + bend * u * (0.55 + u)
+        let lean = growth * (1.0 - u * (0.42 + wind.x * 0.42))
+        // Add angular deflections before normalizing so opposing forces pass through vertical.
+        let ax = facing.x * lean + slope.x * 0.18 + wind_dir2.x * pressure - wind_dir2.y * lateral
+        let az = facing.y * lean + slope.z * 0.18 + wind_dir2.y * pressure + wind_dir2.x * lateral
+        let magnitude = sqrt(ax * ax + az * az + 0.0000001) as f32
+        let theta = minf(magnitude, 2.12)
+        let scale = sin(theta) as f32 / magnitude
+        let dir = float3 { ax * scale, cos(theta) as f32, az * scale }
         pos = env_add(pos, env_scale3(dir, seg_len))
         pos.y = maxf(pos.y, height * (0.05 + 0.01 * kf))
         if k == 0 {
@@ -866,10 +865,10 @@ fn storm_eval_motion(key: i32) storm_motion_out {
         !storm_blade_edge_ok(c3, tan_x, tan_y, px, py) {
         return empty
     }
-    let twist_wave = sin(time * (freq * 1.25) - p.x * 0.38 + tw_seed * 1.4) as f32
-    let twist_lin = wind.y * 1.25 + yaw_jitter * (0.80 / 0.38)
-    let twist_quad = wind.x * (tz_seed - 0.35) * 1.95 + twist_wave * (0.34 + wind.x * 0.78)
-    let whip_twist = sin(time * (freq * 2.15) - p.x * 0.68 + tw_seed * 9.4 - 2.25) as f32 * (0.42 + wind.x * 0.95)
+    let twist_wave = sin(time * 2.65 - p.x * 0.68 + wind.y * 0.32 + tw_seed * 0.42 - 1.1) as f32
+    let twist_lin = yaw_jitter * 1.7 + wind.y * 0.19
+    let twist_quad = (tz_seed - 0.5) * 1.25 + twist_wave * (0.19 + wind.x * 0.44)
+    let whip_twist = sin(time * freq * 2.65 - p.x * 0.96 + tw_seed * 6.2831853 - 3.33) as f32 * wind.x * 0.34
     let cover_w = storm_unpack_u8(shp, 24)
     let canopy = zero3
     if cover_w > 0.002 {
@@ -1000,13 +999,16 @@ fn storm_eval_blade_vertex(point: i32, instance: i32) storm_vertex {
     let tangent = storm_bezier_tangent(zero, b1, b2, b3, t)
 
     let angle = storm_unpack_u8(shp, 0) * 6.2831853
-    let raw_side = cross(float3 { 0.0, 1.0, 0.0 }, tangent)
-    let side_len = sqrt(dot3(raw_side, raw_side)) as f32
-    let width_axis = float3 { -sin(angle) as f32, 0.0, cos(angle) as f32 }
-    if side_len > 0.001 {
-        width_axis = env_scale3(raw_side, 1.0 / side_len)
+    // Rotate the seed frame from up to the tangent without flipping at vertical.
+    let rest_side = float3 { -sin(angle) as f32, 0.0, cos(angle) as f32 }
+    let bisector = float3 { tangent.x, tangent.y + 1.0, tangent.z }
+    let dot_rt = dot3(rest_side, tangent)
+    let raw_width = env_add(rest_side, env_scale3(tangent, -dot_rt))
+    if bisector.y > 0.001 {
+        raw_width = env_add(rest_side, env_scale3(bisector, -dot_rt / bisector.y))
     }
-    let base_normal = normalize(cross(tangent, width_axis))
+    let width_axis = storm_safe_norm(raw_width, rest_side)
+    let base_normal = storm_safe_norm(cross(tangent, width_axis), float3 { 0.0, 1.0, 0.0 })
     let twist = t * twist_lin + t * t * twist_quad + t * t * t * whip_twist
     let ct = cos(twist) as f32
     let st = sin(twist) as f32
@@ -1030,7 +1032,7 @@ fn storm_eval_blade_vertex(point: i32, instance: i32) storm_vertex {
     let aa_rough = clampf((width - base_w) / maxf(min_w, 0.0001) * 0.18, 0.0, 0.24)
 
     let world = env_add(world_center, env_scale3(width_axis, side * width))
-    let observer = normalize(env_scale3(world, -1.0))
+    let observer = storm_safe_norm(env_scale3(world, -1.0), float3 { 0.0, 1.0, 0.0 })
     let camera = camera_space(world, yaw, pitch)
     let view_dot = clampf(absf(dot3(base_normal, observer)), 0.0, 1.0)
     let vd2 = view_dot * view_dot
@@ -1045,7 +1047,7 @@ fn storm_eval_blade_vertex(point: i32, instance: i32) storm_vertex {
     let radius = sqrt(root.x * root.x + root.z * root.z) as f32
     let distant_n = storm_decode_nrm(storm_unpack_u8(nrm, 16), storm_unpack_u8(nrm, 24))
     let clump_blend = env_smooth(6.0, 26.0, radius) * (1.0 - t * 0.55)
-    let out_normal = normalize(env_mix(base_normal, distant_n, clump_blend))
+    let out_normal = storm_safe_norm(env_mix(base_normal, distant_n, clump_blend), distant_n)
     let out_width = env_scale3(width_axis, 0.65 * (1.0 - clump_blend * 0.85))
     let out_tangent = env_scale3(tangent, 1.0 - clump_blend * 0.85)
 
@@ -1082,11 +1084,11 @@ fn vs_storm_grass_near() storm_vertex {
 }
 
 fn storm_grass_shade(input: storm_vertex) float4 {
-    let edge = input.info.x
+    let edge = clampf(input.info.x, -1.0, 1.0)
     let shadow = input.info.y
     let atten = input.info.z
     let t = clampf(input.info.w, 0.0, 1.0)
-    let base_rough = input.surface.x
+    let base_rough = clampf(input.surface.x, 0.18, 0.95)
     let phase = input.surface.y
     let detail_fade = input.surface.z
     let dry_factor = input.surface.w
@@ -1117,8 +1119,9 @@ fn storm_grass_shade(input: storm_vertex) float4 {
         roughness = clampf(base_rough + root_rough + mid_wax + tip_rough + growth_patch, 0.18, 0.95)
     }
 
-    let n = normalize(env_add(env_add(input.normal, env_scale3(input.width_axis, across_tilt)), env_scale3(input.tangent_axis, growth_tilt)))
-    let v = normalize(input.view_dir)
+    let n_base = storm_safe_norm(input.normal, float3 { 0.0, 1.0, 0.0 })
+    let n = storm_safe_norm(env_add(env_add(n_base, env_scale3(input.width_axis, across_tilt)), env_scale3(input.tangent_axis, growth_tilt)), n_base)
+    let v = storm_safe_norm(input.view_dir, float3 { 0.0, 1.0, 0.0 })
     if dot3(n, v) < 0.0 { n = env_scale3(n, -1.0) }
     let light_dir = storm_light_dir()
     let raw_ndotl = dot3(n, light_dir)
@@ -1129,7 +1132,7 @@ fn storm_grass_shade(input: storm_vertex) float4 {
     let direct = (ndotl * 0.66 + back_lit * 0.24 + 0.18) * 0.42 * shadow
     let midrib = mixf(0.90, 1.04, 1.0 - absf(edge)) * mixf(0.95, 1.04, 0.5 + 0.5 * vein_ridge * detail_fade)
 
-    let h = normalize(env_add(light_dir, v))
+    let h = storm_safe_norm(env_add(light_dir, v), n)
     let ndoth = maxf(dot3(n, h), 0.0)
     let vdoth = maxf(dot3(v, h), 0.0)
     let alpha = roughness * roughness
@@ -1155,9 +1158,10 @@ fn storm_grass_shade(input: storm_vertex) float4 {
     let back_view = maxf(-dot3(v, light_dir), 0.0)
     let sss = back_view * back_view * back_view * (0.25 + 0.75 * t) * (1.0 - dry_factor * 0.65) * shadow * 0.26
     let spec_sss = env_scale3(env_rgb(0.24, 0.32, 0.10), sss)
-    let diffuse_col = env_scale3(input.pigment, (sky_lit + direct) * midrib * (1.0 - f_env * 0.30))
+    let pigment = float3 { clampf(input.pigment.x, 0.0, 1.0), clampf(input.pigment.y, 0.0, 1.0), clampf(input.pigment.z, 0.0, 1.0) }
+    let diffuse_col = env_scale3(pigment, (sky_lit + direct) * midrib * (1.0 - f_env * 0.30))
     let shaded = env_add(diffuse_col, env_add(env_add(spec_key, spec_sky), spec_sss))
-    let final_col = env_add(env_scale3(shaded, atten), input.env_add)
+    let final_col = storm_grade(env_add(env_scale3(shaded, atten), input.env_add))
     return float4 { final_col.x, final_col.y, final_col.z, 1.0 }
 }
 
@@ -1177,7 +1181,7 @@ fn vs_storm_grass_far() storm_far_vertex {
     let e = storm_eval_blade_vertex(point, shader_instance_id())
     let t = e.info.w
     let shadow = e.info.y
-    let n = normalize(env_add(e.normal, env_scale3(e.width_axis, e.info.x * 0.35)))
+    let n = storm_safe_norm(env_add(e.normal, env_scale3(e.width_axis, e.info.x * 0.35)), float3 { 0.0, 1.0, 0.0 })
     let v = e.view_dir
     let light_dir = storm_light_dir()
     let raw_ndotl = dot3(n, light_dir)
@@ -1186,7 +1190,7 @@ fn vs_storm_grass_far() storm_far_vertex {
     let ndotv = maxf(absf(dot3(n, v)), 0.02)
     let sky_lit = mixf(0.18, 0.46, clampf(n.y * 0.5 + 0.5, 0.0, 1.0))
     let direct = (ndotl * 0.66 + back_lit * 0.24 + 0.18) * 0.42 * shadow
-    let h = normalize(env_add(light_dir, v))
+    let h = storm_safe_norm(env_add(light_dir, v), n)
     let ndoth = maxf(dot3(n, h), 0.0)
     let sp2 = ndoth * ndoth
     let sp8 = sp2 * sp2 * sp2 * sp2
@@ -1194,19 +1198,26 @@ fn vs_storm_grass_far() storm_far_vertex {
     let sheen = (1.0 - e.surface.x * 0.72) * (1.0 - ndotv) * (1.0 - ndotv) * shadow * 0.16 * t
     let back_view = maxf(-dot3(v, light_dir), 0.0)
     let sss = back_view * back_view * back_view * (0.25 + 0.75 * t) * (1.0 - e.surface.w * 0.65) * shadow * 0.24
-    let shaded = env_add(env_add(env_scale3(e.pigment, sky_lit + direct), env_scale3(env_rgb(0.42, 0.46, 0.44), sheen + spec)), env_scale3(env_rgb(0.24, 0.32, 0.10), sss))
-    return storm_far_vertex { e.position, env_add(env_scale3(shaded, e.info.z), e.env_add) }
+    let pigment = float3 { maxf(e.pigment.x, 0.0), maxf(e.pigment.y, 0.0), maxf(e.pigment.z, 0.0) }
+    let shaded = env_add(env_add(env_scale3(pigment, sky_lit + direct), env_scale3(env_rgb(0.42, 0.46, 0.44), sheen + spec)), env_scale3(env_rgb(0.24, 0.32, 0.10), sss))
+    let out_col = env_add(env_scale3(shaded, e.info.z), e.env_add)
+    return storm_far_vertex {
+        e.position,
+        float3 { clampf(out_col.x, 0.0, 1.0), clampf(out_col.y, 0.0, 1.0), clampf(out_col.z, 0.0, 1.0) }
+    }
 }
 
 fn fs_storm_grass_far(input: storm_far_vertex) float4 {
-    return float4 { input.color.x, input.color.y, input.color.z, 1.0 }
+    let graded = storm_grade(input.color)
+    return float4 { graded.x, graded.y, graded.z, 1.0 }
 }
 
 fn fs_storm_grass_far_fade(input: storm_far_vertex) float4 {
     if environment_dither(input.position.x, input.position.y) + 0.5 >= shader_root_f32(5) {
         shader_discard()
     }
-    return float4 { input.color.x, input.color.y, input.color.z, 1.0 }
+    let graded = storm_grade(input.color)
+    return float4 { graded.x, graded.y, graded.z, 1.0 }
 }
 
 struct storm_terrain_vertex {
@@ -1242,7 +1253,7 @@ fn fs_storm_terrain(input: storm_terrain_vertex) float4 {
     let x = input.world_xz.x
     let z = input.world_xz.y
     let radius = sqrt(x * x + z * z) as f32
-    let normal = normalize(input.normal)
+    let normal = storm_safe_norm(input.normal, float3 { 0.0, 1.0, 0.0 })
     let time = shader_root_f32(35)
     let local = storm_wind_space(x, z)
     let wind = float2 { 0.32, 0.0 }
@@ -1258,8 +1269,13 @@ fn fs_storm_terrain(input: storm_terrain_vertex) float4 {
         let strand = env_smooth(0.27, 0.76, storm_noise(local.x * 4.2 + lay * 1.3, lay * 26.0 + local.x * 2.8))
         color = env_mix(color, env_scale3(color, 0.86 + strand * 0.28), strand_detail)
     }
-    let ray = float3 { input.ray_dist.x, input.ray_dist.y, input.ray_dist.z }
-    let fogged = storm_apply_fog(color, ray, input.ray_dist.w)
+    let ray = storm_safe_norm(float3 { input.ray_dist.x, input.ray_dist.y, input.ray_dist.z }, float3 { 0.0, -1.0, 0.0 })
+    let fogged = storm_grade(storm_apply_fog(color, ray, input.ray_dist.w))
     let dither = environment_dither(input.position.x, input.position.y) * 0.006
-    return float4 { fogged.x + dither, fogged.y + dither, fogged.z + dither, 1.0 }
+    return float4 {
+        clampf(fogged.x + dither, 0.0, 1.0),
+        clampf(fogged.y + dither, 0.0, 1.0),
+        clampf(fogged.z + dither, 0.0, 1.0),
+        1.0
+    }
 }

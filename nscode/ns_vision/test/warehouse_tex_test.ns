@@ -3,6 +3,57 @@ use shader
 use gpu
 use view
 
+fn cs_wh_sample_check() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let w = shader_root_f32(4) as i32
+    let h = shader_root_f32(5) as i32
+    if x >= w || y >= h {
+        return
+    }
+    let uv = float2 { (x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32 }
+    let c = shader_sample_texture_lod(uv, 0.0)
+    let r = (clampf(c.x, 0.0, 1.0) * 255.0 + 0.5) as i32
+    let g = (clampf(c.y, 0.0, 1.0) * 255.0 + 0.5) as i32
+    let b = (clampf(c.z, 0.0, 1.0) * 255.0 + 0.5) as i32
+    let a = (clampf(c.w, 0.0, 1.0) * 255.0 + 0.5) as i32
+    shader_buffer_store_i32(0, y * w + x, r | (g << 8) | (b << 16) | (a << 24))
+}
+
+fn check_baked_texture(tex: u32, cs: u32) {
+    let dim = 16
+    let rb = gpu_malloc((dim * dim * 4) as u64, GPU_MEM_SHARED, "wh tex readback")
+    assert rb != 0
+    let root = [f32](8)
+    root[0] = tex as f32
+    root[4] = dim as f32
+    root[5] = dim as f32
+    gpu_set_shader(cs)
+    gpu_set_root_data(root, 32)
+    gpu_set_storage(rb)
+    gpu_dispatch("wh sample check", dim, dim, 1)
+    gpu_wait_idle()
+    let out = [i32](dim * dim)
+    assert gpu_read(rb, out, (dim * dim * 4) as u64)
+    gpu_free(rb)
+    let sum_r: f32 = 0.0
+    let sum_g: f32 = 0.0
+    let sum_a: f32 = 0.0
+    for i in 0 to dim * dim {
+        let p = out[i]
+        sum_r = sum_r + (p & 255) as f32 / 255.0
+        sum_g = sum_g + ((p >> 8) & 255) as f32 / 255.0
+        sum_a = sum_a + ((p >> 24) & 255) as f32 / 255.0
+    }
+    let count = (dim * dim) as f32
+    let mean_r = sum_r / count
+    let mean_g = sum_g / count
+    let mean_a = sum_a / count
+    assert mean_r > 0.35 && mean_r < 0.65
+    assert mean_g > 0.35 && mean_g < 0.65
+    assert mean_a > 0.70 && mean_a < 0.92
+}
+
 fn main() {
     // 1. Transpile procedural bake shaders to all 4 GPU targets.
     let targets = split_lines("msl\nglsl\nhlsl\nwgsl")
@@ -68,6 +119,10 @@ fn main() {
         warehouse_ensure_textures()
         gpu_wait_idle()
         assert g_wall_texture != 0u && g_floor_texture != 0u
+        let cs_check = gpu_shader_compute_create(shader_transpile_stage(cs_wh_sample_check, target, "compute"), shader_entry(cs_wh_sample_check, target))
+        assert cs_check != 0u
+        check_baked_texture(g_wall_texture, cs_check)
+        check_baked_texture(g_floor_texture, cs_check)
         gpu_texture_destroy(g_wall_texture)
         gpu_texture_destroy(g_floor_texture)
         gpu_texture_compress_release_scratch()

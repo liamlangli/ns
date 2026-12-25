@@ -236,7 +236,7 @@ ns_lib* ns_lib_import(ns_vm *vm, ns_str lib_name) {
     ns_lib *lib = ns_lib_find(vm, lib_name);
     if (lib) return lib;
 
-    ns_lib pending = { .name = lib_name, .path = ns_str_null, .lib = ns_null };
+    ns_lib pending = { .name = lib_name, .path = ns_str_null, .lib = ns_null, .ctx = ctx };
     ns_array_push(vm->libs, pending);
     i32 lib_index = (i32)ns_array_length(vm->libs) - 1;
 
