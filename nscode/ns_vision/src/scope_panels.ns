@@ -175,10 +175,13 @@ fn scope_panels_tick(v: ref view, now: f64) {
         let rd = false
         let rr = false
         if over_content {
+            let cam_mod = view_is_key_pressed(v, 343) || view_is_key_pressed(v, 347) || view_is_key_pressed(v, 341) || view_is_key_pressed(v, 345)
             mx = (g_hover_hit.x - 10.0) as f64 * (g_panels[i].scope_surface_w as f64) / maxf(g_panels[i].width, 1.0) as f64
             my = (g_hover_hit.y - 40.0) as f64 * (g_panels[i].scope_surface_h as f64) / maxf(g_panels[i].height, 1.0) as f64
-            sx = v.scroll_x
-            sy = v.scroll_y
+            if !cam_mod {
+                sx = v.scroll_x
+                sy = v.scroll_y
+            }
             mp = v.mouse_pressed
             md = v.mouse_down
             mr = v.mouse_released

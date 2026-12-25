@@ -283,6 +283,43 @@ export function createPagesRuntime({ api, runtime, canvas, isMobile }) {
   let wasAddOpen = false;
   let saving = false;
   let editingPageId = null;
+  let lastBlocked = false;
+  let cmdCtrlHeld = false;
+
+  const applyPointerPassThrough = () => {
+    const mode = (lastBlocked || cmdCtrlHeld) ? 'none' : 'auto';
+    for (const surf of surfaces.values()) surf.body.style.pointerEvents = mode;
+  };
+  const setCmdCtrl = next => {
+    const held = Boolean(next);
+    if (held !== cmdCtrlHeld) {
+      cmdCtrlHeld = held;
+      applyPointerPassThrough();
+    }
+  };
+  window.addEventListener('keydown', e => setCmdCtrl(e.metaKey || e.ctrlKey), true);
+  window.addEventListener('keyup', e => setCmdCtrl(e.metaKey || e.ctrlKey), true);
+  window.addEventListener('blur', () => setCmdCtrl(false));
+  window.addEventListener('pointermove', e => setCmdCtrl(e.metaKey || e.ctrlKey), true);
+  window.addEventListener('pointerdown', e => setCmdCtrl(e.metaKey || e.ctrlKey), true);
+  window.addEventListener('wheel', e => {
+    if (!(e.metaKey || e.ctrlKey) || e.target === canvas || !layer.contains(e.target)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    canvas.dispatchEvent(new WheelEvent('wheel', {
+      deltaX: e.deltaX,
+      deltaY: e.deltaY,
+      deltaMode: e.deltaMode,
+      clientX: e.clientX,
+      clientY: e.clientY,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      shiftKey: e.shiftKey,
+      altKey: e.altKey,
+      bubbles: false,
+      cancelable: true,
+    }));
+  }, { capture: true, passive: false });
 
   const writeStr = value => runtime.writeString(value, true);
   const errorStrings = new Map();
@@ -522,7 +559,7 @@ export function createPagesRuntime({ api, runtime, canvas, isMobile }) {
       cv.addEventListener('pointermove', e => { if (runner) { const [x, y] = pt(e); runner.setPointer(x, y, (e.buttons & 1) !== 0, false, false); } });
       cv.addEventListener('pointerdown', e => { cv.focus({ preventScroll: true }); if (runner) { const [x, y] = pt(e); runner.setPointer(x, y, e.button === 0, e.button === 0, false, e.button === 2, e.button === 2, false); } });
       cv.addEventListener('pointerup', e => { if (runner) { const [x, y] = pt(e); runner.setPointer(x, y, false, false, e.button === 0, false, false, e.button === 2); } });
-      cv.addEventListener('wheel', e => { if (runner) { e.preventDefault(); runner.onWheel(-e.deltaX * 0.1, -e.deltaY * 0.1); } }, { passive: false });
+      cv.addEventListener('wheel', e => { if (e.metaKey || e.ctrlKey) return; if (runner) { e.preventDefault(); runner.onWheel(-e.deltaX * 0.1, -e.deltaY * 0.1); } }, { passive: false });
       cv.addEventListener('keydown', e => { if (runner) { e.stopPropagation(); runner.onKey(e.keyCode, true, (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0), e.key.length === 1 ? e.key : ''); } });
       cv.addEventListener('keyup', e => { if (runner) runner.onKey(e.keyCode, false, 0, ''); });
       reloadBtn.onclick = load;
@@ -888,6 +925,7 @@ export function createPagesRuntime({ api, runtime, canvas, isMobile }) {
     }
 
     const blocked = api.overlay_blocked() !== 0;
+    lastBlocked = blocked;
     const visibleIds = new Set();
     const n = api.open_panel_count();
     for (let i = 0; i < n; i++) {
@@ -917,7 +955,7 @@ export function createPagesRuntime({ api, runtime, canvas, isMobile }) {
       surf.frame.style.display = 'flex';
       surf.frame.style.transform = `translate3d(${rect.left}px,${rect.top}px,0) ${proj.matrix}`;
       surf.frame.style.zIndex = String(Math.max(1, Math.round(10000 - proj.depth)));
-      surf.body.style.pointerEvents = blocked ? 'none' : 'auto';
+      surf.body.style.pointerEvents = (blocked || cmdCtrlHeld) ? 'none' : 'auto';
     }
     for (const [pid, surf] of surfaces.entries()) {
       if (!visibleIds.has(pid)) surf.frame.style.display = 'none';

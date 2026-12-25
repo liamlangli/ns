@@ -232,7 +232,8 @@ fn pointer_input(v: ref view, ray: float3, dt: f32) {
     if g_menu && menu_input(v) {
         return
     }
-    let over_scope_content = scope_is_panel(g_hovered) && !g_hover_close && g_hover_hit.y >= 40.0 && !g_scope_bar_open
+    let cam_mod = view_is_key_pressed(v, 343) || view_is_key_pressed(v, 347) || view_is_key_pressed(v, 341) || view_is_key_pressed(v, 345)
+    let over_scope_content = scope_is_panel(g_hovered) && !g_hover_close && g_hover_hit.y >= 40.0 && !g_scope_bar_open && !cam_mod
     if v.scroll_y != 0.0 && !over_scope_content {
         g_target_fov = clampf(g_target_fov - clampf(v.scroll_y as f32, -20.0, 20.0) * 0.006, 0.50, 1.45)
         g_settings_dirty = true
