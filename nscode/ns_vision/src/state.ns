@@ -13,7 +13,11 @@ struct vision_panel {
     radius: f32,
     capture: u64,
     texture: u32,
-    seen: bool
+    seen: bool,
+    scope_tab: i32,
+    scope_url: str,
+    scope_surface_w: i32,
+    scope_surface_h: i32
 }
 
 struct vision_app {
@@ -352,7 +356,7 @@ fn app_icon(path: str) u32 {
     if has(g_icon_cache, path) {
         return g_icon_cache[path]
     }
-    let texture = desktop_app_icon(path, 128)
+    let texture = desktop_app_icon(path, 64)
     g_icon_cache[path] = texture
     g_icon_paths[g_icon_count] = path
     g_icon_count = g_icon_count + 1
@@ -369,7 +373,7 @@ fn panels_sync() {
     }
     g_generation = generation
     for i in 0 to g_panel_count {
-        g_panels[i].seen = false
+        g_panels[i].seen = g_panels[i].scope_tab >= 0
     }
     for i in 0 to desktop_window_count() {
         let info = desktop_window_at(i)
@@ -378,7 +382,7 @@ fn panels_sync() {
         }
         let found = -1
         for j in 0 to g_panel_count {
-            if g_panels[j].id == info.id {
+            if g_panels[j].scope_tab < 0 && g_panels[j].id == info.id {
                 found = j
                 break
             }
@@ -395,7 +399,7 @@ fn panels_sync() {
                 slot = g_slots[key]
             }
             g_panels[found] = vision_panel {
-                info.id, info.pid, desktop_window_title(i), key, desktop_window_path(i), 1010.0, 568.0, slot.a, slot.e, slot.radius, 0, 0u, true
+                info.id, info.pid, desktop_window_title(i), key, desktop_window_path(i), 1010.0, 568.0, slot.a, slot.e, slot.radius, 0, 0u, true, -1, "", 0, 0
             }
         }
         g_panels[found].seen = true

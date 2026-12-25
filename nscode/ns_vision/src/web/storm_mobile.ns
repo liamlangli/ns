@@ -1,0 +1,937 @@
+use gpu
+use shader
+
+// Unified WebGPU compute + indirect rendering backend for Storm Meadow across
+// Desktop, XR, and Mobile. All tiers share:
+//   - 32-byte packed SeedRecord (4 blades per 128B cache line)
+//   - 36-byte packed Cubic-Bezier motion record with folded fog/canopy terms
+//   - 128x320 RGBA16F weather lattice (covers >250m radius)
+//   - Workgroup-local atomic compaction (1 patch = 1 @workgroup_size(64,1,1))
+//   - Dual pipelines: Full-PBR Hero (LOD 0..2) & Vertex-Lit Far (LOD 3..5)
+//   - Standalone radial polar terrain mesh with live weather-lattice wind/shadow
+let g_storm_seeds: u64 = 0
+let g_storm_args: u64 = 0
+let g_storm_commands = [u32](STORM_BANDS * 5)
+let g_storm_seeds_ready = false
+let g_storm_seed_shader: u32 = 0
+let g_storm_weather_shader: u32 = 0
+let g_storm_weather: u32 = 0
+let g_storm_weather_epoch = -1
+let g_storm_origins = [f32](10)
+
+fn storm_mobile_shaders(source: str, target: str) {
+    if g_storm_seed_shader != 0u && g_storm_prepare_shader != 0u && g_storm_weather_shader != 0u &&
+        g_storm_far_opaque_shader != 0u && g_storm_terrain_shader != 0u {
+        return
+    }
+    let vs_near = source + storm_near_vertex_wgsl()
+    let vs_far = source + storm_far_vertex_wgsl()
+    g_storm_seed_shader = gpu_shader_compute_create(source + storm_seed_kernel(), "bake_seeds")
+    g_storm_prepare_shader = gpu_shader_compute_create(source + storm_motion_kernel(), "animate_visible")
+    g_storm_weather_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_storm_weather, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_storm_weather, target))
+    g_storm_opaque_shader = gpu_shader_graphics_create(vs_near, storm_near_fragment_wgsl(false), "vs_grass_near", "fs_grass_near_opaque")
+    g_storm_grass_shader = gpu_shader_graphics_create(vs_near, storm_near_fragment_wgsl(true), "vs_grass_near", "fs_grass_near_blend")
+    g_storm_far_opaque_shader = gpu_shader_graphics_create(vs_far, storm_far_fragment_wgsl(false), "vs_grass_far", "fs_grass_far_opaque")
+    g_storm_far_blend_shader = gpu_shader_graphics_create(vs_far, storm_far_fragment_wgsl(true), "vs_grass_far", "fs_grass_far_blend")
+    g_storm_terrain_shader = gpu_shader_graphics_create(storm_terrain_vertex_wgsl(), storm_terrain_fragment_wgsl(), "vs_storm_terrain", "fs_storm_terrain")
+}
+
+fn storm_mobile_init(patches: i32) bool {
+    let cells = patches * STORM_PATCH_CELLS
+    g_storm_seeds = gpu_malloc((cells * STORM_SEED_WORDS * 4) as u64, GPU_MEM_DEVICE, "meadow static seeds")
+    g_storm_blades = gpu_malloc((cells * STORM_MOTION_WORDS * 4) as u64, GPU_MEM_DEVICE, "meadow visible motion")
+    if g_storm_args == 0 {
+        g_storm_args = gpu_malloc((STORM_BANDS * 20) as u64, GPU_MEM_SHARED | GPU_MEM_FRAMES, "meadow indexed commands")
+    }
+    if g_storm_weather == 0u {
+        g_storm_weather = gpu_texture_create(128, 320, 1, GPU_PIXELFORMAT_RGBA16F, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "meadow wind and shadow lattices")
+    }
+    return g_storm_seeds != 0 && g_storm_blades != 0 && g_storm_args != 0 && g_storm_weather != 0u &&
+        g_storm_prepare_shader != 0u && g_storm_seed_shader != 0u && g_storm_weather_shader != 0u &&
+        g_storm_opaque_shader != 0u && g_storm_far_opaque_shader != 0u && g_storm_terrain_shader != 0u
+}
+
+fn storm_bake_seeds(tier: i32) {
+    let patches = g_storm_patch_ends[STORM_BANDS - 1]
+    for i in 0 to patches {
+        g_storm_tiles[i * 2] = g_storm_patches[i * STORM_PATCH_WORDS + 3]
+        g_storm_tiles[i * 2 + 1] = g_storm_patches[i * STORM_PATCH_WORDS + 4]
+    }
+    g_storm_patch_words = -1
+    let coords = gpu_frame_write(g_storm_tiles, (patches * 8) as u64)
+    if coords == 0 { return }
+    for i in 0 to STORM_BANDS - 1 {
+        g_root[8 + i] = g_storm_patch_ends[i] as f32
+    }
+    g_root[14] = tier as f32
+    gpu_set_shader(g_storm_seed_shader)
+    gpu_set_storage_at(0, coords)
+    gpu_set_storage_at(1, g_storm_seeds)
+    gpu_set_root_data(g_root, ROOT_BYTES)
+    gpu_dispatch("bake meadow seeds", patches * STORM_PATCH_CELLS, 1, 1)
+    g_storm_seeds_ready = true
+}
+
+// Cache the four corners of each noise cell in a 128x64 lattice per layer (5 layers = 128x320).
+// Covers >250m radius for both grass (up to 160m) and the radial terrain mesh.
+fn fs_storm_weather(input: vision_vertex) float4 {
+    let row = input.position.y as i32
+    let layer = row / 64
+    let x = shader_root_f32(20 + layer * 2) + (input.position.x as i32) as f32
+    let z = shader_root_f32(21 + layer * 2) + (row % 64) as f32
+    return float4 { storm_hash(x, z), storm_hash(x + 1.0, z), storm_hash(x, z + 1.0), storm_hash(x + 1.0, z + 1.0) }
+}
+
+fn storm_update_weather() {
+    let epoch = (g_elapsed * 0.125) as i32
+    if epoch != g_storm_weather_epoch {
+        for i in 0 to 5 {
+            let center = storm_weather_uv(i, float2 { 0.0, 0.0 }, epoch as f32 * 8.0 + 4.0)
+            g_storm_origins[i * 2] = env_floor(center.x) - 64.0
+            g_storm_origins[i * 2 + 1] = env_floor(center.y) - 32.0
+        }
+    }
+    for i in 0 to 10 { g_root[20 + i] = g_storm_origins[i] }
+    if epoch != g_storm_weather_epoch {
+        bake_fullscreen(g_storm_weather, g_storm_weather_shader, "cache meadow weather")
+        g_storm_weather_epoch = epoch
+    }
+}
+
+fn storm_animate_visible(tiles: u64, vis_patches: i32, tier: i32) u64 {
+    storm_update_weather()
+    g_root[0] = g_storm_weather as f32
+    g_root[7] = vis_patches as f32
+    for lod in 0 to STORM_BANDS {
+        let strip = lod
+        if g_storm_recovery { strip = lod + STORM_BANDS }
+        g_root[8 + lod] = (g_storm_tile_starts[lod] / 2 * STORM_PATCH_CELLS) as f32
+        g_storm_commands[lod * 5] = g_storm_index_counts[strip] as u32
+        g_storm_commands[lod * 5 + 1] = 0u
+        g_storm_commands[lod * 5 + 2] = g_storm_index_starts[strip] as u32
+        g_storm_commands[lod * 5 + 3] = 0u
+        g_storm_commands[lod * 5 + 4] = 0u
+    }
+    gpu_write(g_storm_args, g_storm_commands, (STORM_BANDS * 20) as u64)
+    gpu_set_shader(g_storm_prepare_shader)
+    gpu_set_storage_at(0, tiles)
+    gpu_set_storage_at(1, g_storm_seeds)
+    gpu_set_storage_at(2, g_storm_blades)
+    gpu_set_storage_at(3, g_storm_args)
+    gpu_set_root_data(g_root, ROOT_BYTES)
+    gpu_dispatch("prepare storm meadow", vis_patches * STORM_PATCH_CELLS, 1, 1)
+    return g_storm_blades
+}
+
+// 32-byte packed SeedRecord (4 blades per 128B cache line). Core WGSL 1.0 only.
+fn storm_seed_layout() str {
+    return "
+// The transpiler inlines constant root reads. Dynamic offsets still need an accessor.
+fn storm_root_f32(i: i32) -> f32 {
+    return ns_root.values[i >> 2u][i & 3];
+}
+
+struct SeedRecord {
+    root_xy: vec2f,
+    root_z: f32,
+    size: u32,
+    normals: u32,
+    shape: u32,
+    material: u32,
+    flex: u32
+}
+"
+}
+
+fn storm_seed_kernel() str {
+    return storm_seed_layout() + "
+@group(0) @binding(8) var<storage, read_write> ns_storage_buffer_1: array<SeedRecord>;
+@compute @workgroup_size(64,1,1)
+fn bake_seeds(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) lid: u32) {
+    let patch_id = wid.x;
+    var lod = 0;
+    for (var i = 0; i < 5; i++) {
+        if (i32(patch_id) >= i32(storm_root_f32(8 + i))) { lod = i + 1; }
+    }
+    let tier = i32(storm_root_f32(14));
+    let s = storm_seed_blade(lod, tier, 8, i32(patch_id) * 2, i32(lid));
+    let facing_angle = fract(atan2(s.facing_dry.y, s.facing_dry.x) * 0.15915494);
+    let dry_blend = clamp(s.facing_dry.z * s.facing_dry.w, 0.0, 1.0);
+    let tint_01 = clamp((s.material_head.x - 0.75) / 0.45, 0.0, 1.0);
+    let bend_01 = clamp((s.flex.x - 0.12) / 0.38, 0.0, 1.0);
+    let stiff_01 = clamp((s.flex.y - 0.58) / 0.52, 0.0, 1.0);
+    ns_storage_buffer_1[patch_id * 64u + lid] = SeedRecord(
+        s.root_width.xy,
+        s.root_width.z,
+        pack2x16float(vec2f(s.root_width.w, s.slope_height.w)),
+        pack4x8unorm(vec4f(s.slope_height.x * 0.5 + 0.5, s.slope_height.z * 0.5 + 0.5, s.distant_radius.x * 0.5 + 0.5, s.distant_radius.z * 0.5 + 0.5)),
+        pack4x8unorm(vec4f(facing_angle, dry_blend, s.material_head.w, s.random_cover.w)),
+        pack4x8unorm(vec4f(tint_01, s.material_head.y, s.material_head.z, 0.0)),
+        pack4x8unorm(vec4f(bend_01, stiff_01, s.flex.z, s.flex.w))
+    );
+}
+"
+}
+
+fn storm_seed_reader() str {
+    return storm_seed_layout() + "
+@group(0) @binding(8) var<storage, read> ns_storage_buffer_1: array<SeedRecord>;
+fn decode_nrm(x01: f32, z01: f32) -> vec3f {
+    let nx = x01 * 2.0 - 1.0;
+    let nz = z01 * 2.0 - 1.0;
+    let ny = sqrt(max(1.0 - nx * nx - nz * nz, 0.0));
+    return vec3f(nx, ny, nz);
+}
+"
+}
+
+fn storm_motion_kernel() str {
+    return storm_seed_reader() + "
+@group(0) @binding(0) var ns_read_texture: texture_2d<f32>;
+@group(0) @binding(9) var<storage, read_write> ns_storage_buffer_2: array<u32>;
+@group(0) @binding(10) var<storage, read_write> ns_storage_buffer_3: array<atomic<u32>>;
+
+var<workgroup> wg_patch: u32;
+var<workgroup> wg_lod: u32;
+var<workgroup> wg_count: atomic<u32>;
+var<workgroup> wg_base: u32;
+
+fn weather(layer: i32, local: vec2f, time: f32) -> f32 {
+    let p = storm_weather_uv(layer, local, time);
+    let origin = vec2f(storm_root_f32(20 + layer * 2), storm_root_f32(21 + layer * 2));
+    let cell = floor(p);
+    let ic = clamp(vec2i(cell - origin), vec2i(0, 0), vec2i(127, 63));
+    let v = textureLoad(ns_read_texture, ic + vec2i(0, layer * 64), 0);
+    let f = smoothstep(vec2f(0.0), vec2f(1.0), p - cell);
+    return mix(mix(v.x, v.y, f.x), mix(v.z, v.w, f.x), f.y);
+}
+
+fn edge_dist(p: vec3f, tanXY: vec2f) -> vec4f {
+    let limit = p.z * tanXY;
+    return vec4f(limit + p.xy, limit - p.xy);
+}
+
+fn fit_b1(p1: vec3f, p2: vec3f, p3: vec3f, p4: vec3f) -> vec3f {
+    return 2.248366 * p1 + 0.627451 * p2 - 1.307190 * p3 + 0.437908 * p4;
+}
+
+fn fit_b2(p1: vec3f, p2: vec3f, p3: vec3f, p4: vec3f) -> vec3f {
+    return -1.307190 * p1 + 0.627451 * p2 + 2.248366 * p3 - 1.006536 * p4;
+}
+
+@compute @workgroup_size(64,1,1)
+fn animate_visible(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) lid: u32) {
+    if (lid == 0u) {
+        let tile = wid.x * 2u;
+        wg_patch = u32(bitcast<f32>(ns_storage_buffer_0[tile]));
+        wg_lod = u32(bitcast<f32>(ns_storage_buffer_0[tile + 1u]));
+        atomicStore(&wg_count, 0u);
+    }
+    workgroupBarrier();
+
+    var alive = false;
+    var local_slot = 0u;
+    var key = 0u;
+    var shadow = 1.0;
+    var out_b1 = vec4f(0.0);
+    var out_b2 = vec4f(0.0);
+    var out_b3 = vec4f(0.0);
+    var out_env = vec4f(0.0);
+
+    if (wid.x < u32(storm_root_f32(7))) {
+        key = wg_patch * 64u + lid;
+        let s = ns_storage_buffer_1[key];
+        let size = unpack2x16float(s.size);
+        if (size.x > 0.0) {
+            let root = vec3f(s.root_xy.x, s.root_xy.y, s.root_z);
+            let cam = view_camera_space(root, 1.0);
+            let tanXY = vec2f(storm_root_f32(19), 1.0) * storm_root_f32(18);
+            let planes = sqrt(vec2f(1.0) + tanXY * tanXY);
+            let ipd_pad = storm_root_f32(15);
+            let margin = size.y * 1.12 + 0.28 + ipd_pad;
+            if (cam.z >= -margin && all(abs(cam.xy) <= cam.z * tanXY + planes * margin)) {
+                let nrm = unpack4x8unorm(s.normals);
+                let tn = decode_nrm(nrm.x, nrm.y);
+                let shp = unpack4x8unorm(s.shape);
+                let angle = shp.x * 6.2831853;
+                let facing = vec2f(cos(angle), sin(angle));
+                let flx = unpack4x8unorm(s.flex);
+                let bend = 0.12 + flx.x * 0.38;
+                let stiffness = 0.58 + flx.y * 0.52;
+                let tw_seed = flx.z;
+                let tz_seed = flx.w;
+                let rt_bits = storm_blade_hash(key ^ 1640531527u);
+                let rest_tilt = mix(0.66, 0.92, f32((rt_bits >> 8u) & 255u) / 255.0);
+                let yaw_jitter = (f32(rt_bits & 255u) / 255.0 - 0.5) * 0.38;
+                let freq = mix(1.82, 2.24, f32((rt_bits >> 24u) & 255u) / 255.0);
+                let rand = storm_blade_random(rest_tilt, yaw_jitter, freq);
+
+                let t = storm_root_f32(35);
+                let p = storm_wind_space(root.x, root.z);
+                let wind = storm_wind_from_noise(p.x, t, weather(0, p, t), weather(1, p, t), weather(2, p, t));
+                shadow = storm_shadow_from_noise(weather(3, p, t), weather(4, p, t));
+                let ctrl = storm_blade_control_points(size.y, bend, facing, tn, wind, t, tw_seed, stiffness, p.x, rand);
+                let b1 = fit_b1(ctrl.p1, ctrl.p2, ctrl.p3, ctrl.p4);
+                let b2 = fit_b2(ctrl.p1, ctrl.p2, ctrl.p3, ctrl.p4);
+                let b3 = ctrl.p4;
+
+                let d0 = edge_dist(cam, tanXY);
+                let d1 = edge_dist(cam + view_camera_space(b1, 0.0), tanXY);
+                let d2 = edge_dist(cam + view_camera_space(b2, 0.0), tanXY);
+                let d3 = edge_dist(cam + view_camera_space(b3, 0.0), tanXY);
+                let pad = (2.5 * size.x + 0.065 + ipd_pad) * planes;
+                if (!any(max(max(d0, d1), max(d2, d3)) < -pad.xyxy)) {
+                    let twist_wave = sin(t * 2.65 - p.x * 0.68 + wind.y * 0.32 + tw_seed * 0.42 - 1.1);
+                    let linear = yaw_jitter * 1.7 + wind.y * 0.19;
+                    let quadratic = (tz_seed - 0.5) * 1.25 + twist_wave * (0.19 + wind.x * 0.44);
+                    let whip_twist = sin(t * freq * 2.65 - p.x * 0.96 + tw_seed * 6.2831853 - 3.33) * wind.x * 0.34;
+                    let root_radius = sqrt(root.x * root.x + root.z * root.z);
+                    let cover_w = shp.w;
+                    var canopy = vec3f(0.0);
+                    if (cover_w > 0.002) {
+                        canopy = storm_meadow_cover(root.x, root.z, root_radius, tn, wind, shadow);
+                    }
+                    let fog_f = storm_fog_amount(sqrt(dot(root, root)));
+                    let fog_c = storm_fog_color(root);
+                    let atten = (1.0 - cover_w) * (1.0 - fog_f);
+                    let env_add = canopy * (cover_w * (1.0 - fog_f)) + fog_c * fog_f;
+
+                    out_b1 = vec4f(b1, linear);
+                    out_b2 = vec4f(b2, quadratic);
+                    out_b3 = vec4f(b3, whip_twist);
+                    out_env = vec4f(env_add, atten);
+                    local_slot = atomicAdd(&wg_count, 1u);
+                    alive = true;
+                }
+            }
+        }
+    }
+    workgroupBarrier();
+
+    if (lid == 0u) {
+        let total = atomicLoad(&wg_count);
+        if (total > 0u) {
+            wg_base = atomicAdd(&ns_storage_buffer_3[wg_lod * 5u + 1u], total);
+        } else {
+            wg_base = 0u;
+        }
+    }
+    workgroupBarrier();
+
+    if (alive) {
+        let base = (u32(storm_root_f32(8 + i32(wg_lod))) + wg_base + local_slot) * 9u;
+        let sh_bits = u32(clamp(shadow, 0.0, 1.0) * 1023.0 + 0.5);
+        ns_storage_buffer_2[base] = (key & 0x3FFFFFu) | (sh_bits << 22u);
+        ns_storage_buffer_2[base + 1u] = pack2x16float(out_b1.xy);
+        ns_storage_buffer_2[base + 2u] = pack2x16float(out_b1.zw);
+        ns_storage_buffer_2[base + 3u] = pack2x16float(out_b2.xy);
+        ns_storage_buffer_2[base + 4u] = pack2x16float(out_b2.zw);
+        ns_storage_buffer_2[base + 5u] = pack2x16float(out_b3.xy);
+        ns_storage_buffer_2[base + 6u] = pack2x16float(out_b3.zw);
+        ns_storage_buffer_2[base + 7u] = pack2x16float(out_env.xy);
+        ns_storage_buffer_2[base + 8u] = pack2x16float(out_env.zw);
+    }
+}
+"
+}
+
+fn storm_blade_eval_shared() str {
+    return storm_seed_reader() + "
+fn load_motion4(at: u32) -> vec4f {
+    return vec4f(unpack2x16float(u32(ns_storage_buffer_0[at])), unpack2x16float(u32(ns_storage_buffer_0[at + 1u])));
+}
+
+fn storm_safe_norm(v: vec3f, fallback: vec3f) -> vec3f {
+    let l2 = dot(v, v);
+    if (l2 > 1e-10) {
+        return v * inverseSqrt(l2);
+    }
+    return fallback;
+}
+
+struct BladeEval {
+    clip: vec4f,
+    pigment: vec3f,
+    normal: vec3f,
+    width_axis: vec3f,
+    tangent_axis: vec3f,
+    observer: vec3f,
+    env_add: vec3f,
+    atten: f32,
+    side: f32,
+    t: f32,
+    blade_shadow: f32,
+    base_rough: f32,
+    blade_phase: f32,
+    detail_fade: f32,
+    dry_factor: f32,
+    dry_base: f32,
+    blade_head: f32,
+    tangent_sign: f32
+}
+
+fn eval_blade_vertex(point: u32, instance: u32) -> BladeEval {
+    let base = (u32(storm_root_f32(6)) + instance) * 9u;
+    let packed_key = u32(ns_storage_buffer_0[base]);
+    let key = packed_key & 0x3FFFFFu;
+    let blade_shadow = f32(packed_key >> 22u) / 1023.0;
+    let s = ns_storage_buffer_1[key];
+    let size = unpack2x16float(s.size);
+    let nrm = unpack4x8unorm(s.normals);
+    let shp = unpack4x8unorm(s.shape);
+    let mat = unpack4x8unorm(s.material);
+
+    let b1t = load_motion4(base + 1u);
+    let b2t = load_motion4(base + 3u);
+    let b3t = load_motion4(base + 5u);
+    let env_packed = load_motion4(base + 7u);
+    let b1 = b1t.xyz;
+    let b2 = b2t.xyz;
+    let b3 = b3t.xyz;
+
+    let row = point / 2u;
+    let side = f32(point % 2u) * 2.0 - 1.0;
+    let u = f32(row) / max(storm_root_f32(7), 1.0);
+    let t = u * (1.22 - 0.22 * u);
+    let omt = 1.0 - t;
+    let spine = (3.0 * omt * omt * t) * b1 + (3.0 * omt * t * t) * b2 + (t * t * t) * b3;
+    let raw_tan = (3.0 * omt * omt) * b1 + (6.0 * omt * t) * (b2 - b1) + (3.0 * t * t) * (b3 - b2);
+    let tangent = storm_safe_norm(raw_tan, vec3f(0.0, 1.0, 0.0));
+
+    let angle = shp.x * 6.2831853;
+    // Rotate the seed frame from up to the tangent without flipping at vertical.
+    let rest_side = vec3f(-sin(angle), 0.0, cos(angle));
+    let bisector = tangent + vec3f(0.0, 1.0, 0.0);
+    var raw_width = rest_side - tangent * dot(rest_side, tangent);
+    if (bisector.y > 0.001) {
+        raw_width = rest_side - bisector * (dot(rest_side, tangent) / bisector.y);
+    }
+    var width_axis = storm_safe_norm(raw_width, rest_side);
+    var base_normal = storm_safe_norm(cross(tangent, width_axis), vec3f(0.0, 1.0, 0.0));
+    let twist = t * b1t.w + t * t * b2t.w + t * t * t * b3t.w;
+    let ct = cos(twist);
+    let st = sin(twist);
+    let tw = width_axis * ct + base_normal * st;
+    let tn = base_normal * ct - width_axis * st;
+    width_axis = tw;
+    base_normal = tn;
+
+    let blade_head = shp.z;
+    let seed_head = blade_head * smoothstep(0.66, 0.86, t);
+    let taper = (1.0 - t * t * t) * (1.0 + 0.12 * (1.0 - t)) + seed_head * (1.0 - smoothstep(0.88, 1.0, t)) * 0.22;
+    let base_width = size.x * taper;
+
+    let root = vec3f(s.root_xy.x, s.root_xy.y, s.root_z);
+    let world_center = root + spine;
+    var cam_center = view_camera_space(world_center, 1.0);
+    var pixel_world = 0.0;
+    let target_h = max(storm_root_f32(2), 256.0);
+    if (storm_root_f32(56) > 0.5) {
+        pixel_world = 2.0 * max(cam_center.z, 0.1) / (storm_root_f32(70) * target_h);
+    } else {
+        pixel_world = 2.0 * max(cam_center.z, 0.1) * storm_root_f32(18) / target_h;
+    }
+    let min_w = pixel_world * 0.42 * (1.0 - t * 0.65);
+    let width = max(base_width, min_w);
+    let aa_rough = clamp((width - base_width) / max(min_w, 0.0001) * 0.18, 0.0, 0.24);
+
+    let world = world_center + width_axis * (side * width);
+    var observer = storm_safe_norm(-world, vec3f(0.0, 1.0, 0.0));
+    if (storm_root_f32(56) > 0.5) {
+        observer = storm_safe_norm(vec3f(storm_root_f32(66) - world.x, storm_root_f32(67) - world.y, storm_root_f32(68) - world.z), vec3f(0.0, 1.0, 0.0));
+    }
+    var camera = view_camera_space(world, 1.0);
+    // GDC 2021 View-Space Thickening for edge-on blades.
+    let view_dot = clamp(abs(dot(base_normal, observer)), 0.0, 1.0);
+    let vd2 = view_dot * view_dot;
+    let thicken = (1.0 - vd2 * vd2) * smoothstep(0.0, 0.28, view_dot);
+    camera.x = camera.x + side * thicken * width * 0.85;
+
+    var clip = vec4f(0.0, 0.0, 0.0, 1.0);
+    if (storm_root_f32(56) > 0.5) {
+        clip = vec4f(
+            camera.x * storm_root_f32(69) - camera.z * storm_root_f32(71),
+            camera.y * storm_root_f32(70) - camera.z * storm_root_f32(72),
+            0.000015,
+            camera.z
+        );
+    } else {
+        let tan_fov = storm_root_f32(18);
+        let aspect = storm_root_f32(19);
+        clip = reverse_z_clip(camera.x / (tan_fov * aspect), camera.y / tan_fov, 1.0, 0.000015);
+        clip.w = camera.z;
+    }
+
+    var tangent_sign = 1.0;
+    if (dot(base_normal, observer) < 0.0) {
+        base_normal = -base_normal;
+        tangent_sign = -1.0;
+    }
+    let radius = sqrt(root.x * root.x + root.z * root.z);
+    let distant_n = decode_nrm(nrm.z, nrm.w);
+    let clump_blend = smoothstep(6.0, 26.0, radius) * (1.0 - t * 0.55);
+    let out_normal = storm_safe_norm(mix(base_normal, distant_n, clump_blend), distant_n);
+    let out_width = width_axis * (0.65 * (1.0 - clump_blend * 0.85));
+    let out_tangent = tangent * (1.0 - clump_blend * 0.85);
+
+    let root_col = vec3f(0.016, 0.032, 0.013);
+    let mid_col = vec3f(0.068, 0.122, 0.044);
+    let tip_col = vec3f(0.22, 0.26, 0.12);
+    var healthy = mix(root_col, mid_col, clamp(t * 2.0, 0.0, 1.0));
+    if (t >= 0.5) {
+        healthy = mix(mid_col, tip_col, clamp((t - 0.5) * 2.0, 0.0, 1.0));
+    }
+    let dry_base = shp.y;
+    var pigment = mix(healthy, vec3f(0.30, 0.27, 0.16), dry_base * (0.20 + 0.55 * t));
+    pigment = mix(pigment, vec3f(0.38, 0.37, 0.28), seed_head * 0.78);
+    let tint = 0.75 + mat.x * 0.45;
+    let ao = mix(0.24, 1.0, t * t * (1.4 - 0.4 * t));
+    pigment = pigment * (tint * ao);
+
+    let dry_factor = clamp(dry_base * 1.15 + seed_head * 0.65, 0.0, 1.0);
+    let blade_var = mat.y;
+    let dist_aa = smoothstep(5.0, 26.0, radius) * 0.28 + aa_rough;
+    let base_rough = clamp(mix(mix(0.24, 0.46, blade_var), mix(0.58, 0.86, blade_var), dry_factor) + dist_aa, 0.20, 0.94);
+    let blade_phase = mat.z;
+    let detail_fade = 1.0 - smoothstep(4.5, 22.0, radius);
+
+    return BladeEval(
+        clip, pigment, out_normal, out_width, out_tangent, observer,
+        env_packed.xyz, env_packed.w, side, t, blade_shadow,
+        base_rough, blade_phase, detail_fade, dry_factor, dry_base, blade_head, tangent_sign
+    );
+}
+"
+}
+
+fn storm_near_vertex_wgsl() str {
+    return storm_blade_eval_shared() + "
+struct NearOut {
+    @builtin(position) position: vec4f,
+    @location(0) @interpolate(perspective, centroid) pigment_t: vec4f,
+    @location(1) @interpolate(perspective, centroid) normal_edge: vec4f,
+    @location(2) @interpolate(perspective, centroid) width_sign: vec4f,
+    @location(3) @interpolate(perspective, centroid) view_dir: vec3f,
+    @location(4) @interpolate(flat) flat_env: vec2u,
+    @location(5) @interpolate(flat) flat_mat: vec2u
+}
+@vertex fn vs_grass_near(@builtin(vertex_index) point: u32, @builtin(instance_index) instance: u32) -> NearOut {
+    let e = eval_blade_vertex(point, instance);
+    return NearOut(
+        e.clip,
+        vec4f(e.pigment, e.t),
+        vec4f(e.normal, e.side),
+        vec4f(e.width_axis, e.tangent_sign),
+        e.observer,
+        vec2u(pack2x16float(e.env_add.xy), pack2x16float(vec2f(e.env_add.z, e.atten))),
+        vec2u(pack4x8unorm(vec4f(e.base_rough, e.blade_phase, e.detail_fade, e.dry_base)), pack2x16float(vec2f(e.blade_shadow, e.blade_head)))
+    );
+}
+"
+}
+
+// Shared by all meadow fragment paths, before the panel and lens passes.
+fn storm_grade_wgsl() str {
+    return "
+fn storm_safe_norm(v: vec3f, fallback: vec3f) -> vec3f {
+    let l2 = dot(v, v);
+    if (l2 > 1e-10) {
+        return v * inverseSqrt(l2);
+    }
+    return fallback;
+}
+fn storm_grade(c: vec3f) -> vec3f {
+    let s = clamp(select(vec3f(0.0), c, c >= vec3f(0.0)), vec3f(0.0), vec3f(1.0));
+    let y = clamp(dot(s, vec3f(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    let offset = y * (0.095 - 0.11 * y);
+    return clamp(s * 1.015 + vec3f(offset), vec3f(0.0), vec3f(1.0));
+}
+"
+}
+
+fn storm_near_fragment_wgsl(blended: bool) str {
+    let entry = "fs_grass_near_opaque"
+    let dither = ""
+    if blended {
+        entry = "fs_grass_near_blend"
+        dither = "
+    let w = ns_root.w[1].y;
+    if (w < 0.999) {
+        let d = fract(52.9829189 * fract(0.06711056 * in.position.x + 0.00583715 * in.position.y));
+        if (d >= w) { discard; }
+    }"
+    }
+    return storm_grade_wgsl() + "
+struct ns_root_block { w: array<vec4f, 256> }
+@group(0) @binding(2) var<uniform> ns_root: ns_root_block;
+struct NearIn {
+    @builtin(position) position: vec4f,
+    @location(0) @interpolate(perspective, centroid) pigment_t: vec4f,
+    @location(1) @interpolate(perspective, centroid) normal_edge: vec4f,
+    @location(2) @interpolate(perspective, centroid) width_sign: vec4f,
+    @location(3) @interpolate(perspective, centroid) view_dir: vec3f,
+    @location(4) @interpolate(flat) flat_env: vec2u,
+    @location(5) @interpolate(flat) flat_mat: vec2u
+}
+@fragment fn " + entry + "(in: NearIn) -> @location(0) vec4f {" + dither + "
+    let edge = clamp(in.normal_edge.w, -1.0, 1.0);
+    let t = clamp(in.pigment_t.w, 0.0, 1.0);
+    let m0 = unpack4x8unorm(in.flat_mat.x);
+    let m1 = unpack2x16float(in.flat_mat.y);
+    let base_rough = clamp(m0.x, 0.18, 0.95);
+    let phase = m0.y;
+    let detail_fade = m0.z;
+    let seed_head = m1.y * smoothstep(0.66, 0.86, t);
+    let dry_factor = clamp(m0.w * 1.15 + seed_head * 0.65, 0.0, 1.0);
+    let shadow = mix(m1.x, 1.0, 0.25 * (1.0 - t));
+
+    var vein_ridge = 0.0;
+    var across_tilt = edge;
+    var growth_tilt = 0.0;
+    var roughness = base_rough;
+    let root_rough = (1.0 - smoothstep(0.0, 0.24, t)) * 0.22;
+    let mid_wax = -smoothstep(0.14, 0.44, t) * (1.0 - smoothstep(0.62, 0.90, t)) * 0.08;
+    let tip_rough = smoothstep(0.70, 1.0, t) * 0.20;
+    let patch_f = 4.0 + fract(phase * 5.37) * 5.0;
+    var growth_patch = sin(t * patch_f + phase * 13.7) * 0.085;
+    let root_env = smoothstep(0.0, 0.14, t);
+    let wave1 = sin(t * (5.2 + phase * 4.8) + phase * 17.3) * 0.26;
+    let kink_pos = 0.34 + fract(phase * 3.713) * 0.44;
+    let kink_x = (t - kink_pos) * 10.5;
+    let kink = (kink_x / (1.0 + kink_x * kink_x)) * (0.36 * (fract(phase * 11.91) * 2.0 - 1.0));
+
+    if (detail_fade > 0.004) {
+        let ae = abs(edge);
+        let vein_phase = ae * 15.70796 + t * 1.15 + phase * 6.28318;
+        vein_ridge = sin(vein_phase);
+        let vein_sign = select(-1.0, 1.0, edge >= 0.0);
+        across_tilt = edge + cos(vein_phase) * vein_sign * 0.16 * detail_fade + (edge / (ae + 0.18)) * 0.15 * detail_fade;
+        let wave2 = sin(t * (15.0 + fract(phase * 7.137) * 11.0) - phase * 29.1 + ae * 1.4) * 0.15 * detail_fade;
+        growth_tilt = (wave1 * (0.50 + 0.50 * detail_fade) + wave2 + kink * (0.55 + 0.45 * detail_fade)) * root_env;
+        growth_patch = growth_patch + sin(t * (patch_f * 2.35) - phase * 21.4) * 0.045 * detail_fade;
+        let midrib_rough = (1.0 - smoothstep(0.0, 0.18, ae)) * 0.065;
+        roughness = clamp(base_rough + root_rough + mid_wax + tip_rough + growth_patch + (-vein_ridge * 0.055 + midrib_rough) * detail_fade, 0.18, 0.95);
+    } else {
+        growth_tilt = (wave1 * 0.50 + kink * 0.55) * root_env;
+        roughness = clamp(base_rough + root_rough + mid_wax + tip_rough + growth_patch, 0.18, 0.95);
+    }
+
+    let n_base = storm_safe_norm(in.normal_edge.xyz, vec3f(0.0, 1.0, 0.0));
+    let tangent_axis = cross(in.width_sign.xyz, n_base) * (clamp(in.width_sign.w, -1.0, 1.0) / 0.65);
+    var n = storm_safe_norm(n_base + in.width_sign.xyz * across_tilt + tangent_axis * growth_tilt, n_base);
+    let v = storm_safe_norm(in.view_dir, vec3f(0.0, 1.0, 0.0));
+    if (dot(n, v) < 0.0) { n = -n; }
+
+    let light_dir = normalize(vec3f(-0.56, 0.36, 0.74));
+    let raw_ndotl = dot(n, light_dir);
+    let ndotl = max(raw_ndotl, 0.0);
+    let back_lit = max(-raw_ndotl, 0.0);
+    let ndotv = max(dot(n, v), 0.02);
+
+    let sky_lit = mix(0.18, 0.46, clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+    let direct = (ndotl * 0.66 + back_lit * 0.24 + 0.18) * 0.42 * shadow;
+    let midrib = mix(0.90, 1.04, 1.0 - abs(edge)) * mix(0.95, 1.04, 0.5 + 0.5 * vein_ridge * detail_fade);
+
+    let h = storm_safe_norm(light_dir + v, n);
+    let ndoth = max(dot(n, h), 0.0);
+    let vdoth = max(dot(v, h), 0.0);
+    let alpha = roughness * roughness;
+    let alpha2 = alpha * alpha;
+    let denom_h = ndoth * ndoth * (alpha2 - 1.0) + 1.0;
+    let d_ggx = alpha2 / max(3.14159265 * denom_h * denom_h, 0.0001);
+    let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+    let vis = 0.25 / max((ndotv * (1.0 - k) + k) * (ndotl * (1.0 - k) + k), 0.01);
+    let f0 = mix(0.045, 0.024, dry_factor);
+    let fh1 = clamp(1.0 - vdoth, 0.0, 1.0);
+    let fh2 = fh1 * fh1;
+    let f_key = f0 + (1.0 - f0) * (fh2 * fh2 * fh1);
+    let ao_spec = smoothstep(0.04, 0.34, t);
+    let spec_brdf = min(d_ggx * vis * f_key, 1.4);
+    let spec_key = vec3f(0.68, 0.72, 0.66) * (spec_brdf * ndotl * shadow * ao_spec * 0.58);
+
+    let refl = n * (2.0 * ndotv) - v;
+    let sky_refl = mix(vec3f(0.14, 0.17, 0.19), vec3f(0.36, 0.40, 0.41), clamp(refl.y * 0.5 + 0.5, 0.0, 1.0));
+    let fv1 = clamp(1.0 - ndotv, 0.0, 1.0);
+    let fv2 = fv1 * fv1;
+    let f_env = f0 + (max(1.0 - roughness, f0) - f0) * (fv2 * fv2 * fv1);
+    let spec_sky = sky_refl * ((1.0 - roughness * 0.72) * f_env * ao_spec * mix(0.45, 1.0, shadow) * 0.72);
+
+    let back_view = max(-dot(v, light_dir), 0.0);
+    let sss = back_view * back_view * back_view * (0.25 + 0.75 * t) * (1.0 - dry_factor * 0.65) * shadow * 0.26;
+    let spec_sss = vec3f(0.24, 0.32, 0.10) * sss;
+
+    let pigment = clamp(in.pigment_t.xyz, vec3f(0.0), vec3f(1.0));
+    let diffuse_col = pigment * ((sky_lit + direct) * midrib * (1.0 - f_env * 0.30));
+    let shaded = diffuse_col + spec_key + spec_sky + spec_sss;
+
+    let e0 = unpack2x16float(in.flat_env.x);
+    let e1 = unpack2x16float(in.flat_env.y);
+    let final_col = shaded * e1.y + vec3f(e0.x, e0.y, e1.x);
+    return vec4f(storm_grade(final_col), 1.0);
+}
+"
+}
+
+fn storm_far_vertex_wgsl() str {
+    return storm_blade_eval_shared() + "
+struct FarOut {
+    @builtin(position) position: vec4f,
+    @location(0) @interpolate(perspective, centroid) color: vec3f
+}
+@vertex fn vs_grass_far(@builtin(vertex_index) point: u32, @builtin(instance_index) instance: u32) -> FarOut {
+    let e = eval_blade_vertex(point, instance);
+    let t = e.t;
+    let shadow = mix(e.blade_shadow, 1.0, 0.25 * (1.0 - t));
+    let n = storm_safe_norm(e.normal + e.width_axis * (e.side * 0.35), vec3f(0.0, 1.0, 0.0));
+    let v = e.observer;
+    let light_dir = normalize(vec3f(-0.56, 0.36, 0.74));
+    let raw_ndotl = dot(n, light_dir);
+    let ndotl = max(raw_ndotl, 0.0);
+    let back_lit = max(-raw_ndotl, 0.0);
+    let ndotv = max(abs(dot(n, v)), 0.02);
+    let sky_lit = mix(0.18, 0.46, clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+    let direct = (ndotl * 0.66 + back_lit * 0.24 + 0.18) * 0.42 * shadow;
+    let h = storm_safe_norm(light_dir + v, n);
+    let ndoth = max(dot(n, h), 0.0);
+    let sp2 = ndoth * ndoth;
+    let spec = sp2 * sp2 * sp2 * sp2 * (1.0 - e.dry_factor * 0.55) * shadow * ndotl * 0.22 * t;
+    let sheen = (1.0 - e.base_rough * 0.72) * (1.0 - ndotv) * (1.0 - ndotv) * shadow * 0.16 * t;
+    let back_view = max(-dot(v, light_dir), 0.0);
+    let sss = back_view * back_view * back_view * (0.25 + 0.75 * t) * (1.0 - e.dry_factor * 0.65) * shadow * 0.24;
+    let shaded = max(e.pigment, vec3f(0.0)) * (sky_lit + direct) + vec3f(0.42, 0.46, 0.44) * (sheen + spec) + vec3f(0.24, 0.32, 0.10) * sss;
+    return FarOut(e.clip, clamp(shaded * e.atten + e.env_add, vec3f(0.0), vec3f(1.0)));
+}
+"
+}
+
+fn storm_far_fragment_wgsl(blended: bool) str {
+    if blended {
+        return storm_grade_wgsl() + "
+struct ns_root_block { w: array<vec4f, 256> }
+@group(0) @binding(2) var<uniform> ns_root: ns_root_block;
+struct FarIn {
+    @builtin(position) position: vec4f,
+    @location(0) @interpolate(perspective, centroid) color: vec3f
+}
+@fragment fn fs_grass_far_blend(in: FarIn) -> @location(0) vec4f {
+    let w = ns_root.w[1].y;
+    if (w < 0.999) {
+        let d = fract(52.9829189 * fract(0.06711056 * in.position.x + 0.00583715 * in.position.y));
+        if (d >= w) { discard; }
+    }
+    return vec4f(storm_grade(in.color), 1.0);
+}
+"
+    }
+    return storm_grade_wgsl() + "
+struct FarIn {
+    @location(0) @interpolate(perspective, centroid) color: vec3f
+}
+@fragment fn fs_grass_far_opaque(in: FarIn) -> @location(0) vec4f {
+    return vec4f(storm_grade(in.color), 1.0);
+}
+"
+}
+
+fn storm_terrain_vertex_wgsl() str {
+    return "
+struct ns_root_block { w: array<vec4f, 256> }
+@group(0) @binding(2) var<uniform> ns_root: ns_root_block;
+fn r_f(i: u32) -> f32 { return ns_root.w[i >> 2u][i & 3u]; }
+
+fn terrain_raw(x: f32, z: f32) -> f32 {
+    return sin(x * 0.042 + z * 0.025 + 0.6) * 0.85
+         + cos(x * 0.019 - z * 0.038 - 0.9) * 1.05
+         + sin(x * 0.115 - z * 0.092 + 1.4) * 0.22;
+}
+fn terrain_height(x: f32, z: f32) -> f32 {
+    let r = sqrt(x * x + z * z);
+    if (r <= 0.0001) { return 0.0; }
+    let t = clamp(r / 4.5, 0.0, 1.0);
+    return (terrain_raw(x, z) - terrain_raw(0.0, 0.0)) * (t * t * (3.0 - 2.0 * t));
+}
+fn terrain_normal(x: f32, z: f32) -> vec3f {
+    let r = sqrt(x * x + z * z);
+    let t = clamp(r / 4.5, 0.0, 1.0);
+    let ramp = t * t * (3.0 - 2.0 * t);
+    let c0 = cos(x * 0.042 + z * 0.025 + 0.6);
+    let s1 = sin(x * 0.019 - z * 0.038 - 0.9);
+    let c2 = cos(x * 0.115 - z * 0.092 + 1.4);
+    let dhx = (0.0357 * c0 - 0.01995 * s1 + 0.0253 * c2) * ramp;
+    let dhz = (0.02125 * c0 + 0.0399 * s1 - 0.02024 * c2) * ramp;
+    return normalize(vec3f(-dhx, 1.0, -dhz));
+}
+
+struct TerrainOut {
+    @builtin(position) position: vec4f,
+    @location(0) @interpolate(perspective, centroid) world_xz: vec2f,
+    @location(1) @interpolate(perspective, centroid) normal: vec3f,
+    @location(2) @interpolate(perspective, centroid) ray_dist: vec4f
+}
+
+@vertex fn vs_storm_terrain(@builtin(vertex_index) vid: u32) -> TerrainOut {
+    var x = 0.0;
+    var z = 0.0;
+    if (vid > 0u) {
+        let idx = vid - 1u;
+        let ring = idx / 96u + 1u;
+        let slice = idx % 96u;
+        let u = f32(ring) / 56.0;
+        let radius = 480.0 * pow(u, 2.4);
+        let angle = f32(slice) * (6.283185307 / 96.0);
+        x = cos(angle) * radius;
+        z = sin(angle) * radius;
+    }
+    let y = -1.88 + terrain_height(x, z) - 0.002;
+    let world = vec3f(x, y, z);
+    let n = terrain_normal(x, z);
+    var cam = vec3f(0.0);
+    var ray = world;
+    var clip = vec4f(0.0, 0.0, 0.0, 1.0);
+    if (r_f(56u) > 0.5) {
+        ray = vec3f(world.x - r_f(66u), world.y - r_f(67u), world.z - r_f(68u));
+        cam = vec3f(
+            ray.x * r_f(57u) + ray.y * r_f(58u) + ray.z * r_f(59u),
+            ray.x * r_f(60u) + ray.y * r_f(61u) + ray.z * r_f(62u),
+            ray.x * r_f(63u) + ray.y * r_f(64u) + ray.z * r_f(65u)
+        );
+        clip = vec4f(
+            cam.x * r_f(69u) - cam.z * r_f(71u),
+            cam.y * r_f(70u) - cam.z * r_f(72u),
+            0.000015,
+            cam.z
+        );
+    } else {
+        let yaw = r_f(16u);
+        let pitch = r_f(17u);
+        let cy = cos(yaw);
+        let sy = sin(yaw);
+        let cp = cos(pitch);
+        let sp = sin(pitch);
+        let cx = cy * world.x - sy * world.z;
+        let cz0 = sy * world.x + cy * world.z;
+        cam = vec3f(cx, cp * world.y - sp * cz0, sp * world.y + cp * cz0);
+        let tan_fov = r_f(18u);
+        let aspect = r_f(19u);
+        clip = vec4f(cam.x / (tan_fov * aspect), cam.y / tan_fov, 0.000015, cam.z);
+    }
+    return TerrainOut(clip, vec2f(x, z), n, vec4f(ray, length(ray)));
+}
+"
+}
+
+fn storm_terrain_fragment_wgsl() str {
+    return storm_grade_wgsl() + "
+@group(0) @binding(0) var ns_read_texture: texture_2d<f32>;
+struct ns_root_block { w: array<vec4f, 256> }
+@group(0) @binding(2) var<uniform> ns_root: ns_root_block;
+fn r_f(i: u32) -> f32 { return ns_root.w[i >> 2u][i & 3u]; }
+
+fn t_hash(x: f32, z: f32) -> f32 {
+    let a = fract(x * 0.1031);
+    let b = fract(z * 0.1030);
+    let c = fract((x + z) * 0.0973);
+    let s = a * (b + 33.33) + b * (c + 33.33) + c * (a + 33.33);
+    return fract((a + b + 2.0 * s) * (c + s));
+}
+fn t_noise(x: f32, z: f32) -> f32 {
+    let u = fract(x);
+    let v = fract(z);
+    let ix = x - u;
+    let iz = z - v;
+    let a = u * u * (3.0 - 2.0 * u);
+    let b = v * v * (3.0 - 2.0 * v);
+    return mix(mix(t_hash(ix, iz), t_hash(ix + 1.0, iz), a), mix(t_hash(ix, iz + 1.0), t_hash(ix + 1.0, iz + 1.0), a), b);
+}
+fn t_wind_uv(layer: i32, p: vec2f, t: f32) -> vec2f {
+    if (layer == 0) { return vec2f(p.x * 0.065 - t * 0.14, p.y * 0.060 + t * 0.08); }
+    if (layer == 1) { return vec2f((p.x - 3.2 * t) * 0.125, (p.y + 1.6 * t) * 0.095); }
+    if (layer == 2) { return vec2f((p.x - 4.3 * t) * 0.22 + 20.1, (p.y - 1.6 * t) * 0.115); }
+    if (layer == 3) { return vec2f((p.x - 2.24 * t) * 0.036 + 11.4, p.y * 0.028 - 4.2); }
+    return vec2f((p.x - 3.08 * t) * 0.085 - 3.7, p.y * 0.070 + 8.9);
+}
+fn t_weather(layer: i32, p: vec2f, t: f32) -> f32 {
+    let uv = t_wind_uv(layer, p, t);
+    let origin = vec2f(r_f(u32(20 + layer * 2)), r_f(u32(21 + layer * 2)));
+    let cell = floor(uv);
+    let ic = clamp(vec2i(cell - origin), vec2i(0, 0), vec2i(127, 63));
+    let v = textureLoad(ns_read_texture, ic + vec2i(0, layer * 64), 0);
+    let f = smoothstep(vec2f(0.0), vec2f(1.0), uv - cell);
+    return mix(mix(v.x, v.y, f.x), mix(v.z, v.w, f.x), f.y);
+}
+fn t_exp_neg(x: f32) -> f32 {
+    let d = max(x, 0.0);
+    return 1.0 / (1.0 + d + 0.48 * d * d + 0.235 * d * d * d);
+}
+
+struct TerrainIn {
+    @builtin(position) position: vec4f,
+    @location(0) @interpolate(perspective, centroid) world_xz: vec2f,
+    @location(1) @interpolate(perspective, centroid) normal: vec3f,
+    @location(2) @interpolate(perspective, centroid) ray_dist: vec4f
+}
+@fragment fn fs_storm_terrain(in: TerrainIn) -> @location(0) vec4f {
+    let x = in.world_xz.x;
+    let z = in.world_xz.y;
+    let radius = sqrt(x * x + z * z);
+    let normal = storm_safe_norm(in.normal, vec3f(0.0, 1.0, 0.0));
+    let time = r_f(35u);
+    let local = vec2f(x * 0.50 + z * 0.8660254, x * 0.8660254 - z * 0.50);
+
+    var wind = vec2f(0.32, 0.0);
+    var shadow = 0.82;
+    if (radius < 245.0) {
+        let warp = t_weather(0, local, time);
+        let sweep = t_weather(1, local, time);
+        let billows = t_weather(2, local, time);
+        let surge_a = 0.5 + 0.5 * sin((local.x - 3.4 * time) * 0.19 + warp * 5.2 - sweep * 2.6);
+        let surge_b = 0.5 + 0.5 * sin((local.x - 5.3 * time) * 0.31 + billows * 6.4 - warp * 3.4);
+        let gust = smoothstep(0.16, 0.84, sweep * 0.36 + billows * 0.28 + surge_a * 0.20 + surge_b * 0.16 + (warp - 0.5) * 0.34);
+        let turn = (warp - 0.5) * 2.4 + (sweep - 0.5) * 2.2 + (billows - 0.5) * 1.9;
+        wind = vec2f(0.16 + gust * 0.84, turn);
+        let broad_s = t_weather(3, local, time);
+        let break_s = t_weather(4, local, time);
+        shadow = mix(0.38, 1.0, smoothstep(0.24, 0.76, broad_s * 0.68 + break_s * 0.32));
+    }
+
+    let broad = t_noise(x * 0.09 + 1.3, z * 0.09 - 2.4);
+    let dry_patch = smoothstep(0.45, 0.85, t_noise(x * 0.18 - 5.1, z * 0.18 + 3.7));
+    let wave = wind.x * (1.0 - smoothstep(90.0, 245.0, radius));
+    let root_base = mix(vec3f(0.016, 0.032, 0.013), vec3f(0.030, 0.044, 0.018), broad * 0.45);
+    let root_albedo = mix(root_base, vec3f(0.042, 0.040, 0.022), dry_patch * 0.22) * 0.24;
+    let lush = mix(vec3f(0.020, 0.036, 0.014), vec3f(0.052, 0.082, 0.031), broad * 0.55 + wave * 0.45);
+    var canopy = mix(lush, vec3f(0.095, 0.088, 0.046), dry_patch * 0.32);
+
+    let canopy_detail = 1.0 - smoothstep(85.0, 175.0, radius);
+    if (radius > 10.0 && canopy_detail > 0.0) {
+        let streak = t_noise(local.x * 0.28 + 7.4, local.y * 1.22 + wind.y * 0.18);
+        canopy = canopy * (1.0 + (streak - 0.5) * 0.30 * canopy_detail);
+    }
+
+    let albedo = mix(root_albedo, canopy, smoothstep(14.0, 56.0, radius));
+    let sky_lit = mix(0.18, 0.46, clamp(normal.y * 0.5 + 0.5, 0.0, 1.0));
+    let light_dir = normalize(vec3f(-0.56, 0.36, 0.74));
+    let direct = (abs(dot(normal, light_dir)) * 0.55 + 0.25) * 0.42 * shadow;
+    var color = albedo * (sky_lit + direct);
+
+    let strand_detail = (1.0 - smoothstep(85.0, 140.0, radius)) * smoothstep(10.0, 22.0, radius);
+    if (strand_detail > 0.0 && r_f(51u) < 0.5) {
+        let lay = local.y + wind.y * 0.055 * sin(local.x * 1.65);
+        let coarse = t_noise(local.x * 4.2 + lay * 1.3, lay * 26.0 + local.x * 2.8);
+        let strand = smoothstep(0.27, 0.76, coarse);
+        color = mix(color, color * (0.86 + strand * 0.28), strand_detail);
+    }
+
+    let dir = storm_safe_norm(in.ray_dist.xyz, vec3f(0.0, -1.0, 0.0));
+    let dist = in.ray_dist.w;
+    let sun_align = max(dot(dir, light_dir), 0.0);
+    let fog_col = mix(vec3f(0.22, 0.25, 0.26), vec3f(0.35, 0.38, 0.36), sun_align * sun_align * 0.58);
+    let exp_fog = 1.0 - t_exp_neg(max(dist - 18.0, 0.0) * 0.0072);
+    let horizon_fade = smoothstep(340.0, 480.0, dist);
+    let fog = clamp(mix(exp_fog, 1.0, horizon_fade), 0.0, 1.0);
+    let dither = (fract(52.9829189 * fract(0.06711056 * in.position.x + 0.00583715 * in.position.y)) - 0.5) * 0.006;
+    let out_c = clamp(storm_grade(mix(color, fog_col, fog)) + vec3f(dither), vec3f(0.0), vec3f(1.0));
+    return vec4f(out_c, 1.0);
+}
+"
+}

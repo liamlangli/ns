@@ -1,0 +1,291 @@
+// Live ns_scope-compatible 3D dome panels for native ns_vision.
+use std
+use os
+use view
+use font
+use scope
+
+lit SCOPE_PANEL_W: f32 = 1080.0
+lit SCOPE_PANEL_H: f32 = 720.0
+lit SCOPE_SURFACE_W = 1080
+lit SCOPE_SURFACE_H = 720
+
+let g_start_urls = [str](16)
+let g_start_url_count = 0
+let g_scope_inited = false
+let g_scope_default_font = ""
+
+fn scope_is_panel(index: i32) bool {
+    return index >= 0 && index < g_panel_count && g_panels[index].scope_tab >= 0
+}
+
+fn scope_default_demo_path() str {
+    let cwd = os_cwd()
+    let c1 = sc_path_join(cwd, "demo/index.ns")
+    if os_file_size(c1) >= 0 { return c1 }
+    let c2 = sc_path_join(cwd, "nscode/ns_vision/demo/index.ns")
+    if os_file_size(c2) >= 0 { return c2 }
+    let exe_dir = sc_path_dirname(os_env("NS_EXE"))
+    if exe_dir != "" && exe_dir != "." {
+        let c3 = sc_path_join(exe_dir, "../share/nscode/ns_vision/demo/index.ns")
+        if os_file_size(c3) >= 0 { return sc_path_norm(c3) }
+    }
+    return ""
+}
+
+fn scope_panels_init(v: ref view) {
+    if g_scope_inited { return }
+    g_scope_inited = true
+    scope_host_attach(v, 0.0)
+    history_load()
+    if !g_demo {
+        let fcache = sc_path_join(g_data_dir, "font_cache")
+        let fpath = font_resolve_system_cached(fcache)
+        if fpath != "" {
+            g_scope_default_font = fpath
+            scope_host_set_default_font(fpath)
+        }
+    }
+    for i in 0 to g_start_url_count {
+        scope_panel_open(g_start_urls[i])
+    }
+}
+
+fn scope_pick_open_slot() layout_slot {
+    let a = wrap_angle(g_yaw)
+    let e = clampf(g_pitch, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
+    let offset = 0
+    for step in 0 to 8 {
+        let try_a = wrap_angle(a + offset as f32 * 0.14)
+        let clash = false
+        for i in 0 to g_panel_count {
+            let p = g_panels[i]
+            if absf(wrap_angle(p.a - try_a)) < 0.08 && absf(p.e - e) < 0.08 {
+                clash = true
+                break
+            }
+        }
+        if !clash {
+            return layout_slot { try_a, e, DOME_RADIUS }
+        }
+        if step % 2 == 0 {
+            offset = (step / 2) + 1
+        } else {
+            offset = 0 - ((step / 2) + 1)
+        }
+    }
+    return layout_slot { a, e, DOME_RADIUS }
+}
+
+fn scope_panel_open(raw_address: str) i32 {
+    let addr = sc_trim(raw_address)
+    if addr == "" { return -1 }
+    let target = scope_parse_address(addr, os_cwd())
+    if target.kind == ADDR_EMPTY {
+        notify("Enter a valid .nsc, .ns, directory, or repo URL")
+        return -1
+    }
+    if g_panel_count >= 64 {
+        notify("Maximum dome panels reached")
+        return -1
+    }
+    let tab_id = scope_tab_create()
+    if tab_id < 0 {
+        notify("Maximum NS pages reached")
+        return -1
+    }
+    let tex = scope_tab_set_surface(tab_id, SCOPE_SURFACE_W, SCOPE_SURFACE_H)
+    let slot = scope_pick_open_slot()
+    let idx = g_panel_count
+    let key = "scope-" + target.cache_key
+    g_panels[idx] = vision_panel {
+        0u, 0, target.label, key, addr,
+        SCOPE_PANEL_W, SCOPE_PANEL_H,
+        slot.a, slot.e, slot.radius,
+        0u, tex, true,
+        tab_id, addr, SCOPE_SURFACE_W, SCOPE_SURFACE_H
+    }
+    g_panel_count = g_panel_count + 1
+    g_selected = idx
+    history_push(addr)
+    loader_start_for(tab_id, target, false)
+    notify("Opening " + target.label + "...")
+    return idx
+}
+
+fn scope_panel_close(index: i32) {
+    if !scope_is_panel(index) { return }
+    let tab = g_panels[index].scope_tab
+    loader_cancel_for(tab)
+    scope_tab_destroy(tab)
+    if g_selected == index {
+        g_selected = -1
+    } else if g_selected > index {
+        g_selected = g_selected - 1
+    }
+    if g_hovered == index {
+        g_hovered = -1
+    } else if g_hovered > index {
+        g_hovered = g_hovered - 1
+    }
+    for j in index to g_panel_count - 1 {
+        g_panels[j] = g_panels[j + 1]
+    }
+    g_panel_count = g_panel_count - 1
+    g_drag_mode = 0
+}
+
+fn scope_panel_reload(index: i32, force: bool) {
+    if !scope_is_panel(index) { return }
+    let tab = g_panels[index].scope_tab
+    let url = g_panels[index].scope_url
+    let target = scope_parse_address(url, os_cwd())
+    if target.kind == ADDR_EMPTY { return }
+    scope_tab_unload(tab)
+    loader_start_for(tab, target, force)
+    notify("Reloading " + target.label + "...")
+}
+
+fn scope_panels_tick(v: ref view, now: f64) {
+    loader_poll_all()
+    let i = 0
+    loop i < g_panel_count {
+        let tab = g_panels[i].scope_tab
+        if tab < 0 {
+            i = i + 1
+            continue
+        }
+        let t_title = scope_tab_title(tab)
+        if t_title != "" {
+            g_panels[i].title = t_title
+        } else if loader_title(tab) != "" {
+            g_panels[i].title = loader_title(tab)
+        }
+        let overlay_open = g_menu || g_launcher_mode > 0 || g_scope_bar_open
+        let over_content = g_hovered == i && !overlay_open && !g_hover_close && g_drag_mode != 2 && g_hover_hit.y >= 40.0
+        let focused = g_selected == i && !overlay_open
+        let mx: f64 = -1.0
+        let my: f64 = -1.0
+        let sx: f64 = 0.0
+        let sy: f64 = 0.0
+        let mp = false
+        let md = false
+        let mr = false
+        let rp = false
+        let rd = false
+        let rr = false
+        if over_content {
+            mx = (g_hover_hit.x - 10.0) as f64 * (g_panels[i].scope_surface_w as f64) / maxf(g_panels[i].width, 1.0) as f64
+            my = (g_hover_hit.y - 40.0) as f64 * (g_panels[i].scope_surface_h as f64) / maxf(g_panels[i].height, 1.0) as f64
+            sx = v.scroll_x
+            sy = v.scroll_y
+            mp = v.mouse_pressed
+            md = v.mouse_down
+            mr = v.mouse_released
+            rp = v.mouse_right_pressed
+            rd = v.mouse_right_down
+            rr = v.mouse_right_released
+        }
+        scope_tab_set_input(tab, over_content, focused, mx, my, mp, md, mr, rp, rd, rr, sx, sy)
+        if scope_tab_state(tab) == SCOPE_STATE_RUNNING {
+            scope_tab_frame(tab, now)
+        }
+        g_panels[i].texture = scope_tab_texture(tab)
+        if scope_tab_close_requested(tab) {
+            scope_panel_close(i)
+            continue
+        }
+        i = i + 1
+    }
+}
+
+fn scope_panels_shutdown() {
+    for i in 0 to g_panel_count {
+        let tab = g_panels[i].scope_tab
+        if tab >= 0 {
+            loader_cancel_for(tab)
+            scope_tab_destroy(tab)
+            g_panels[i].scope_tab = -1
+        }
+    }
+}
+
+fn scope_last_lines(text: str, max_lines: i32) [str] {
+    let all = split_lines(text)
+    if all.len <= max_lines { return all }
+    let out = [str](max_lines)
+    let start = all.len - max_lines
+    for i in 0 to max_lines {
+        out[i] = all[start + i]
+    }
+    return out
+}
+
+fn draw_scope_panel_fallback(p: vision_panel) {
+    let tab = p.scope_tab
+    let x: f32 = 10.0
+    let y: f32 = 40.0
+    let w = p.width
+    let h = p.height
+    // Neutral monochrome dark surface per doc/ns_style.md (#121212 / #191919).
+    plate(x, y, w, h, 4.0, float4 { 0.071, 0.071, 0.071, 0.96 })
+    ring(x, y, w, h, 4.0, float4 { 0.267, 0.267, 0.267, 0.9 }, 1.5)
+
+    let state = scope_tab_state(tab)
+    if loader_is_active(tab) {
+        let msg = loader_status(tab)
+        if msg == "" { msg = "Loading Nanoscript page..." }
+        centered_label(short_title(p.title, 40), x + w * 0.5, y + h * 0.38, 22.0, float4 { 0.933, 0.933, 0.933, 1.0 })
+        centered_label(short_title(msg, 64), x + w * 0.5, y + h * 0.48, 15.0, float4 { 0.565, 0.565, 0.565, 1.0 })
+        let pct = loader_progress(tab)
+        let bar_w: f32 = 340.0
+        let bar_x = x + (w - bar_w) * 0.5
+        let bar_y = y + h * 0.58
+        plate(bar_x, bar_y, bar_w, 10.0, 3.0, float4 { 0.071, 0.071, 0.071, 1.0 })
+        ring(bar_x, bar_y, bar_w, 10.0, 3.0, float4 { 0.565, 0.565, 0.565, 1.0 }, 1.0)
+        if pct >= 0 {
+            let fill = clampf(pct as f32 / 100.0, 0.04, 1.0)
+            plate(bar_x + 2.0, bar_y + 2.0, (bar_w - 4.0) * fill, 6.0, 2.0, float4 { 0.565, 0.565, 0.565, 1.0 })
+        }
+        return
+    }
+
+    let err = loader_error(tab)
+    if err == "" { err = scope_tab_error(tab) }
+    if err != "" || state == SCOPE_STATE_FAULT {
+        centered_label("Load Error", x + w * 0.5, y + h * 0.34, 22.0, float4 { 1.0, 0.467, 0.467, 1.0 })
+        centered_label(short_title(err, 72), x + w * 0.5, y + h * 0.45, 14.0, float4 { 0.867, 0.867, 0.867, 1.0 })
+        centered_label("Cmd+R to retry  |  Click x to close", x + w * 0.5, y + h * 0.56, 13.0, float4 { 0.565, 0.565, 0.565, 1.0 })
+        return
+    }
+
+    label(short_title(p.title, 44), x + 28.0, y + 22.0, 18.0, float4 { 0.933, 0.933, 0.933, 1.0 })
+    let sub = "Exited"
+    if state == SCOPE_STATE_EXITED {
+        sub = `Exited with status {scope_tab_exit_status(tab)}`
+    } else if state == SCOPE_STATE_RUNNING {
+        sub = "Running (no graphical view)"
+    }
+    label(sub, x + 28.0, y + 48.0, 13.0, float4 { 0.565, 0.565, 0.565, 1.0 })
+    plate(x + 24.0, y + 74.0, w - 48.0, 1.0, 0.0, float4 { 0.267, 0.267, 0.267, 0.9 })
+    let console = scope_tab_console_text(tab)
+    let lines = scope_last_lines(console, 20)
+    for li in 0 to lines.len {
+        label(short_title(lines[li], 88), x + 28.0, y + 90.0 + li as f32 * 24.0, 14.0, float4 { 0.867, 0.867, 0.867, 1.0 })
+    }
+}
+
+fn draw_scope_chrome(p: vision_panel, hovered: bool, selected: bool) {
+    if !hovered && !selected { return }
+    let bar_h: f32 = 28.0
+    plate(10.0, 6.0, p.width, bar_h, 3.0, float4 { 0.098, 0.098, 0.098, 0.80 })
+    ring(10.0, 6.0, p.width, bar_h, 3.0, float4 { 0.565, 0.565, 0.565, 0.65 }, 1.0)
+    label(short_title(p.title, 48), 22.0, 12.0, 13.0, float4 { 0.933, 0.933, 0.933, 0.95 })
+    let r_alpha: f32 = 0.65
+    if hovered && g_hover_hit.x >= p.width - 74.0 && g_hover_hit.x <= p.width - 42.0 && g_hover_hit.y >= 6.0 && g_hover_hit.y <= 34.0 {
+        r_alpha = 1.0
+    }
+    plate(p.width - 72.0, 9.0, 28.0, 22.0, 3.0, float4 { 0.125, 0.125, 0.125, 0.9 })
+    ring(p.width - 72.0, 9.0, 28.0, 22.0, 3.0, float4 { 0.565, 0.565, 0.565, r_alpha }, 1.0)
+    centered_label("R", p.width - 58.0, 12.0, 13.0, float4 { 0.933, 0.933, 0.933, r_alpha })
+}

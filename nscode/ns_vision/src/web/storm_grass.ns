@@ -1,0 +1,941 @@
+use gpu
+use shader
+
+lit STORM_TILE_WIDTH: f32 = 2.304
+lit STORM_TILE_MARGIN: f32 = 4.5
+lit STORM_GRID_SIDE = 48
+lit STORM_BANDS = 6
+lit STORM_NEAR_BANDS = 3
+lit STORM_DESKTOP_GRASS_RANGE: f32 = 160.0
+lit STORM_XR_GRASS_RANGE: f32 = 132.0
+lit STORM_MOBILE_GRASS_RANGE: f32 = 112.0
+lit STORM_GRASS_NEAR: f32 = 0.000015
+
+lit STORM_TIER_DESKTOP = 0
+lit STORM_TIER_XR = 1
+lit STORM_TIER_MOBILE = 2
+
+// Eight cells divide every LOD tile evenly (48 / 8 = 6). One 8x8 patch maps 1:1
+// to a single @workgroup_size(64, 1, 1) compute workgroup with zero div/mod.
+lit STORM_PATCH_SIDE = 8
+lit STORM_PATCH_CELLS = STORM_PATCH_SIDE * STORM_PATCH_SIDE
+lit STORM_SEED_WORDS = 8
+lit STORM_MOTION_WORDS = 9
+lit STORM_MAX_PATCHES = 8192
+lit STORM_DISPATCH_WIDTH = 64
+
+// Exponential radial polar terrain mesh (5,377 verts, 10,656 tris, 128 KB IBO).
+lit STORM_TERRAIN_RINGS = 56
+lit STORM_TERRAIN_SLICES = 96
+lit STORM_TERRAIN_INDEX_COUNT = (STORM_TERRAIN_SLICES * 3) + ((STORM_TERRAIN_RINGS - 1) * STORM_TERRAIN_SLICES * 6)
+
+struct storm_band {
+    step: i32,
+    rows: i32,
+    tile_scale: i32,
+    outer: f32,
+    transition: f32,
+    width: f32
+}
+
+fn storm_grass_tier() i32 {
+    if g_xr_active { return STORM_TIER_XR }
+    if g_mobile { return STORM_TIER_MOBILE }
+    return STORM_TIER_DESKTOP
+}
+
+// Unified 6-band step progression (1, 2, 3, 6, 12, 24) across all tiers:
+// high density, rich curvature in the near/mid field, and zero flat 2-row
+// triangles in steady-state mode.
+fn storm_grass_band_for_tier(lod: i32, tier: i32) storm_band {
+    if tier == STORM_TIER_XR {
+        if lod == 0 { return storm_band { 1, 11, 1, 5.2, 1.4, 1.00 } }
+        if lod == 1 { return storm_band { 2, 8, 1, 11.2, 2.5, 1.38 } }
+        if lod == 2 { return storm_band { 3, 6, 1, 19.5, 4.5, 1.78 } }
+        if lod == 3 { return storm_band { 6, 4, 1, 38.0, 9.5, 2.95 } }
+        if lod == 4 { return storm_band { 12, 3, 2, 72.0, 18.0, 4.60 } }
+        return storm_band { 24, 3, 4, STORM_XR_GRASS_RANGE, 0.0, 6.60 }
+    }
+    if tier == STORM_TIER_MOBILE {
+        if lod == 0 { return storm_band { 1, 10, 1, 3.6, 1.0, 1.00 } }
+        if lod == 1 { return storm_band { 2, 7, 1, 8.5, 2.0, 1.38 } }
+        if lod == 2 { return storm_band { 3, 5, 1, 16.0, 3.8, 1.78 } }
+        if lod == 3 { return storm_band { 6, 4, 1, 32.0, 8.0, 2.95 } }
+        if lod == 4 { return storm_band { 12, 3, 2, 62.0, 15.0, 4.60 } }
+        return storm_band { 24, 3, 4, STORM_MOBILE_GRASS_RANGE, 0.0, 6.60 }
+    }
+    if lod == 0 { return storm_band { 1, 15, 1, 7.0, 1.8, 1.00 } }
+    if lod == 1 { return storm_band { 2, 10, 1, 14.5, 3.2, 1.38 } }
+    if lod == 2 { return storm_band { 3, 7, 1, 24.5, 5.5, 1.78 } }
+    if lod == 3 { return storm_band { 6, 5, 1, 46.0, 11.0, 2.95 } }
+    if lod == 4 { return storm_band { 12, 4, 2, 88.0, 22.0, 4.60 } }
+    return storm_band { 24, 3, 4, STORM_DESKTOP_GRASS_RANGE, 0.0, 6.60 }
+}
+
+fn storm_grass_band_for(lod: i32, mobile: bool) storm_band {
+    if mobile { return storm_grass_band_for_tier(lod, STORM_TIER_MOBILE) }
+    return storm_grass_band_for_tier(lod, STORM_TIER_DESKTOP)
+}
+
+fn storm_grass_band_side(band: storm_band) i32 {
+    return STORM_GRID_SIDE * band.tile_scale / band.step
+}
+
+// Curvature-weighted row distribution concentrating vertices in the upper arch and whip tip.
+fn storm_blade_row_t(row: i32, max_row: f32) f32 {
+    let u = clampf(row as f32 / maxf(max_row, 1.0), 0.0, 1.0)
+    return u * (1.22 - 0.22 * u)
+}
+
+struct storm_bezier_fit_result {
+    b1: float3,
+    b2: float3,
+    b3: float3
+}
+
+// Exact least-squares Cubic Bezier fit to a 4-bone Catmull-Rom whip spine.
+fn storm_bezier_fit(p1: float3, p2: float3, p3: float3, p4: float3) storm_bezier_fit_result {
+    let b1 = float3 {
+        2.248366 * p1.x + 0.627451 * p2.x - 1.307190 * p3.x + 0.437908 * p4.x,
+        2.248366 * p1.y + 0.627451 * p2.y - 1.307190 * p3.y + 0.437908 * p4.y,
+        2.248366 * p1.z + 0.627451 * p2.z - 1.307190 * p3.z + 0.437908 * p4.z
+    }
+    let b2 = float3 {
+        -1.307190 * p1.x + 0.627451 * p2.x + 2.248366 * p3.x - 1.006536 * p4.x,
+        -1.307190 * p1.y + 0.627451 * p2.y + 2.248366 * p3.y - 1.006536 * p4.y,
+        -1.307190 * p1.z + 0.627451 * p2.z + 2.248366 * p3.z - 1.006536 * p4.z
+    }
+    return storm_bezier_fit_result { b1, b2, p4 }
+}
+
+let g_storm_grass_inited = false
+let g_storm_active_tier = -1
+let g_storm_indices: u64 = 0
+let g_storm_terrain_indices: u64 = 0
+let g_storm_index_starts = [i32](STORM_BANDS * 2)
+let g_storm_index_counts = [i32](STORM_BANDS * 2)
+let g_storm_tile_spans = [i32](STORM_BANDS)
+let g_storm_tile_starts = [i32](STORM_BANDS)
+let g_storm_tiles = [f32](2 * STORM_MAX_PATCHES)
+
+let g_storm_blades: u64 = 0
+let g_storm_prepare_shader: u32 = 0
+let g_storm_opaque_shader: u32 = 0
+let g_storm_far_opaque_shader: u32 = 0
+let g_storm_far_blend_shader: u32 = 0
+let g_storm_terrain_shader: u32 = 0
+let g_storm_sky_shader: u32 = 0
+
+// World centre xyz, integer patch coordinates xz, and squared radius r2 for radial sort.
+lit STORM_PATCH_WORDS = 6
+let g_storm_patches = [f32](STORM_MAX_PATCHES * STORM_PATCH_WORDS)
+let g_storm_patch_ends = [i32](STORM_BANDS)
+let g_storm_last_view = float4 { 0.0, 0.0, 0.0, 0.0 }
+let g_storm_last_eye = float3 { 0.0, 0.0, 0.0 }
+let g_storm_last_tier = -1
+let g_storm_patch_words = -1
+
+// Browser frame timestamps include GPU wait time. Sustained budget misses select
+// recovery strips (fewer rows per blade) without shrinking range or density.
+let g_storm_recovery = false
+let g_storm_last_ms: f64 = 0.0
+let g_storm_samples = 0
+let g_storm_late = 0
+let g_storm_stable = 0
+
+fn storm_frame_budget(now_ms: f64) {
+    let interval = now_ms - g_storm_last_ms
+    g_storm_last_ms = now_ms
+    if g_environment != ENVIRONMENT_STORM_MEADOW || g_environment_blend < 0.999 || interval > 100.0 || interval <= 0.0 {
+        g_storm_samples = 0
+        g_storm_late = 0
+        g_storm_stable = 0
+        return
+    }
+    let threshold = 19.0
+    if view_immersive_status() == 2 { threshold = 15.5 }
+    g_storm_samples = g_storm_samples + 1
+    if interval > threshold { g_storm_late = g_storm_late + 1 }
+    if g_storm_samples < 30 { return }
+    if g_storm_late >= 5 {
+        g_storm_recovery = true
+        g_storm_stable = 0
+    } else if g_storm_recovery {
+        if g_storm_late <= 1 {
+            g_storm_stable = g_storm_stable + 1
+        } else {
+            g_storm_stable = 0
+        }
+        if g_storm_stable >= 12 {
+            g_storm_recovery = false
+            g_storm_stable = 0
+        }
+    }
+    g_storm_samples = 0
+    g_storm_late = 0
+}
+
+fn storm_patch_side(band: storm_band) i32 {
+    return STORM_PATCH_SIDE
+}
+
+fn storm_patch_width(band: storm_band) f32 {
+    return STORM_TILE_WIDTH * (band.step * STORM_PATCH_SIDE) as f32 / STORM_GRID_SIDE as f32
+}
+
+fn storm_patch_padding(band: storm_band, width: f32) f32 {
+    return width * 0.707107 + STORM_TILE_WIDTH * band.step as f32 / STORM_GRID_SIDE as f32
+}
+
+// Sort one LOD band slice [first..end) by ascending r2 for 360-degree front-to-back Early-Z / TBDR HSR.
+fn storm_sort_patch_slice(first: i32, end: i32) {
+    let n = end - first
+    if n <= 1 { return }
+    let gap = n / 2
+    loop gap > 0 {
+        for i in gap to n {
+            let cur_idx = (first + i) * STORM_PATCH_WORDS
+            let k0 = g_storm_patches[cur_idx]
+            let k1 = g_storm_patches[cur_idx + 1]
+            let k2 = g_storm_patches[cur_idx + 2]
+            let k3 = g_storm_patches[cur_idx + 3]
+            let k4 = g_storm_patches[cur_idx + 4]
+            let kr2 = g_storm_patches[cur_idx + 5]
+            let j = i
+            loop j >= gap {
+                let prev_idx = (first + j - gap) * STORM_PATCH_WORDS
+                if g_storm_patches[prev_idx + 5] <= kr2 { break }
+                let dst_idx = (first + j) * STORM_PATCH_WORDS
+                g_storm_patches[dst_idx] = g_storm_patches[prev_idx]
+                g_storm_patches[dst_idx + 1] = g_storm_patches[prev_idx + 1]
+                g_storm_patches[dst_idx + 2] = g_storm_patches[prev_idx + 2]
+                g_storm_patches[dst_idx + 3] = g_storm_patches[prev_idx + 3]
+                g_storm_patches[dst_idx + 4] = g_storm_patches[prev_idx + 4]
+                g_storm_patches[dst_idx + 5] = g_storm_patches[prev_idx + 5]
+                j = j - gap
+            }
+            let out_idx = (first + j) * STORM_PATCH_WORDS
+            g_storm_patches[out_idx] = k0
+            g_storm_patches[out_idx + 1] = k1
+            g_storm_patches[out_idx + 2] = k2
+            g_storm_patches[out_idx + 3] = k3
+            g_storm_patches[out_idx + 4] = k4
+            g_storm_patches[out_idx + 5] = kr2
+        }
+        gap = gap / 2
+    }
+}
+
+fn storm_build_patches_for(tier: i32) i32 {
+    let count = 0
+    let next_inner: f32 = 0.0
+    for lod in 0 to STORM_BANDS {
+        let band_start = count
+        let band = storm_grass_band_for_tier(lod, tier)
+        let width = storm_patch_width(band)
+        let pad = storm_patch_padding(band, width)
+        let inner = maxf(next_inner - pad, 0.0)
+        let outer = band.outer + pad
+        let limit = (outer / width) as i32 + 1
+        next_inner = band.outer - band.transition
+        for iz in -limit to limit {
+            for ix in -limit to limit {
+                let x = (ix as f32 + 0.5) * width
+                let z = (iz as f32 + 0.5) * width
+                let r2 = x * x + z * z
+                if r2 < inner * inner || r2 > outer * outer {
+                    continue
+                }
+                if count >= STORM_MAX_PATCHES { return 0 }
+                let base = count * STORM_PATCH_WORDS
+                g_storm_patches[base] = x
+                g_storm_patches[base + 1] = -STORM_EYE_HEIGHT + storm_terrain_height(x, z) + 0.55
+                g_storm_patches[base + 2] = z
+                g_storm_patches[base + 3] = ix as f32
+                g_storm_patches[base + 4] = iz as f32
+                g_storm_patches[base + 5] = r2
+                count = count + 1
+            }
+        }
+        storm_sort_patch_slice(band_start, count)
+        g_storm_patch_ends[lod] = count
+    }
+    g_storm_patch_words = -1
+    return count
+}
+
+fn storm_build_patches() i32 {
+    return storm_build_patches_for(storm_grass_tier())
+}
+
+fn storm_collect_tiles_for(tier: i32, yaw: f32, pitch: f32, tangent: f32, aspect: f32) i32 {
+    let is_xr = tier == STORM_TIER_XR
+    let ox: f32 = 0.0
+    let oy: f32 = 0.0
+    let oz: f32 = 0.0
+    if is_xr {
+        ox = g_xr_head_pos_m.x
+        oy = g_xr_head_pos_m.y
+        oz = g_xr_head_pos_m.z
+    }
+    let last = g_storm_last_view
+    let le = g_storm_last_eye
+    if g_storm_patch_words >= 0 && g_storm_last_tier == tier && yaw == last.x && pitch == last.y && tangent == last.z && aspect == last.w && ox == le.x && oy == le.y && oz == le.z {
+        return g_storm_patch_words
+    }
+    let right = dome_right(yaw)
+    let up = dome_up(yaw, pitch)
+    let front = dome_normal(yaw, pitch)
+    if is_xr {
+        right = g_xr_head_right
+        up = g_xr_head_up
+        front = g_xr_head_forward
+    }
+    let tan_x = tangent * aspect
+    let plane_x = sqrt(1.0 + tan_x * tan_x) as f32
+    let plane_y = sqrt(1.0 + tangent * tangent) as f32
+    let first = 0
+    let words = 0
+    for lod in 0 to STORM_BANDS {
+        let band = storm_grass_band_for_tier(lod, tier)
+        let width = storm_patch_width(band)
+        let pad = storm_patch_padding(band, width)
+        let margin = pad * 1.04 + 2.15
+        let margin_x = margin * plane_x
+        let margin_y = margin * plane_y
+        g_storm_tile_starts[lod] = words
+        for i in first to g_storm_patch_ends[lod] {
+            let base = i * STORM_PATCH_WORDS
+            let x = g_storm_patches[base] - ox
+            let y = g_storm_patches[base + 1] - oy
+            let z = g_storm_patches[base + 2] - oz
+            let depth = x * front.x + y * front.y + z * front.z
+            if depth < -margin { continue }
+            let cx = x * right.x + y * right.y + z * right.z
+            let bound_x = depth * tan_x + margin_x
+            if cx < -bound_x || cx > bound_x { continue }
+            let cy = x * up.x + y * up.y + z * up.z
+            let bound_y = depth * tangent + margin_y
+            if cy < -bound_y || cy > bound_y { continue }
+            g_storm_tiles[words] = i as f32
+            g_storm_tiles[words + 1] = lod as f32
+            words = words + 2
+        }
+        first = g_storm_patch_ends[lod]
+        g_storm_tile_spans[lod] = (words - g_storm_tile_starts[lod]) / 2
+    }
+    g_storm_last_view = float4 { yaw, pitch, tangent, aspect }
+    g_storm_last_eye = float3 { ox, oy, oz }
+    g_storm_last_tier = tier
+    g_storm_patch_words = words
+    return words
+}
+
+fn storm_collect_tiles(yaw: f32, pitch: f32, tangent: f32, aspect: f32) i32 {
+    return storm_collect_tiles_for(storm_grass_tier(), yaw, pitch, tangent, aspect)
+}
+
+// Strips 0..STORM_BANDS-1 are normal rows; STORM_BANDS..2*STORM_BANDS-1 are recovery rows.
+fn storm_strip_rows_for(strip: i32, tier: i32) i32 {
+    if strip < STORM_BANDS {
+        return storm_grass_band_for_tier(strip, tier).rows
+    }
+    let lod = strip - STORM_BANDS
+    if tier == STORM_TIER_XR {
+        if lod == 0 { return 8 }
+        if lod == 1 { return 6 }
+        if lod == 2 { return 4 }
+        if lod == 3 { return 3 }
+        return 2
+    }
+    if tier == STORM_TIER_MOBILE {
+        if lod == 0 { return 7 }
+        if lod == 1 { return 5 }
+        if lod == 2 { return 4 }
+        if lod == 3 { return 3 }
+        return 2
+    }
+    if lod == 0 { return 11 }
+    if lod == 1 { return 7 }
+    if lod == 2 { return 5 }
+    if lod == 3 { return 4 }
+    if lod == 4 { return 3 }
+    return 2
+}
+
+fn storm_strip_rows(strip: i32) i32 {
+    return storm_strip_rows_for(strip, storm_grass_tier())
+}
+
+fn storm_build_terrain_indices() bool {
+    if g_storm_terrain_indices != 0 { return true }
+    let indices = [u32](STORM_TERRAIN_INDEX_COUNT)
+    let count = 0
+    // Ring 0 center fan: vertex 0 is origin, ring 1 starts at vertex 1.
+    for s in 0 to STORM_TERRAIN_SLICES {
+        let s_next = (s + 1) % STORM_TERRAIN_SLICES
+        indices[count] = 0u
+        indices[count + 1] = (1 + s) as u32
+        indices[count + 2] = (1 + s_next) as u32
+        count = count + 3
+    }
+    for r in 1 to STORM_TERRAIN_RINGS {
+        let row0 = 1 + (r - 1) * STORM_TERRAIN_SLICES
+        let row1 = 1 + r * STORM_TERRAIN_SLICES
+        for s in 0 to STORM_TERRAIN_SLICES {
+            let s_next = (s + 1) % STORM_TERRAIN_SLICES
+            let a = (row0 + s) as u32
+            let b = (row0 + s_next) as u32
+            let c = (row1 + s) as u32
+            let d = (row1 + s_next) as u32
+            indices[count] = a
+            indices[count + 1] = c
+            indices[count + 2] = b
+            indices[count + 3] = b
+            indices[count + 4] = c
+            indices[count + 5] = d
+            count = count + 6
+        }
+    }
+    let bytes = (count * 4) as u64
+    g_storm_terrain_indices = gpu_malloc(bytes, GPU_MEM_SHARED, "storm meadow terrain indices")
+    if g_storm_terrain_indices == 0 { return false }
+    gpu_write(g_storm_terrain_indices, indices, bytes)
+    return true
+}
+
+fn storm_grass_ensure_tier(tier: i32) bool {
+    if g_storm_grass_inited && g_storm_active_tier == tier {
+        return true
+    }
+    if g_storm_seeds != 0 {
+        gpu_free(g_storm_seeds)
+        g_storm_seeds = 0
+    }
+    if g_storm_blades != 0 {
+        gpu_free(g_storm_blades)
+        g_storm_blades = 0
+    }
+    if g_storm_indices != 0 {
+        gpu_free(g_storm_indices)
+        g_storm_indices = 0
+    }
+    g_storm_seeds_ready = false
+    g_storm_recovery = false
+    g_storm_samples = 0
+    g_storm_late = 0
+    g_storm_stable = 0
+    g_storm_patch_words = -1
+    g_storm_active_tier = tier
+
+    let patches = storm_build_patches_for(tier)
+    if patches == 0 { return false }
+    let strips = STORM_BANDS * 2
+    let index_capacity = 0
+    for s in 0 to strips {
+        index_capacity = index_capacity + (storm_strip_rows_for(s, tier) - 2) * 6 + 3
+    }
+    let indices = [u32](index_capacity)
+    let count = 0
+    for s in 0 to strips {
+        let rows = storm_strip_rows_for(s, tier)
+        g_storm_index_starts[s] = count
+        for row in 0 to rows - 2 {
+            let k = row * 2
+            indices[count] = k as u32
+            indices[count + 1] = (k + 1) as u32
+            indices[count + 2] = (k + 3) as u32
+            indices[count + 3] = k as u32
+            indices[count + 4] = (k + 3) as u32
+            indices[count + 5] = (k + 2) as u32
+            count = count + 6
+        }
+        let tip = (rows - 1) * 2
+        indices[count] = (tip - 2) as u32
+        indices[count + 1] = (tip - 1) as u32
+        indices[count + 2] = tip as u32
+        count = count + 3
+        g_storm_index_counts[s] = count - g_storm_index_starts[s]
+    }
+    let bytes = (count * 4) as u64
+    g_storm_indices = gpu_malloc(bytes, GPU_MEM_SHARED, "storm meadow grass LOD indices")
+    if g_storm_indices == 0 { return false }
+    gpu_write(g_storm_indices, indices, bytes)
+    if !storm_build_terrain_indices() { return false }
+    let ok = storm_mobile_init(patches)
+    g_storm_grass_inited = ok
+    return ok
+}
+
+fn storm_grass_init() bool {
+    return storm_grass_ensure_tier(storm_grass_tier())
+}
+
+fn storm_prepare_grass() u64 {
+    let tier = storm_grass_tier()
+    if !storm_grass_ensure_tier(tier) { return 0 }
+    if !g_storm_seeds_ready {
+        storm_bake_seeds(tier)
+        if !g_storm_seeds_ready { return 0 }
+    }
+    let words = storm_collect_tiles_for(tier, g_yaw, g_pitch, g_root[18], g_root[19])
+    if words == 0 { return 0 }
+    let tiles = gpu_frame_write(g_storm_tiles, (words * 4) as u64)
+    if tiles == 0 { return 0 }
+    let vis_patches = words / 2
+    if tier == STORM_TIER_XR {
+        // Temporarily swap eye pose for stereo head-pose union frustum culling.
+        g_root[15] = 0.12
+        g_root[57] = g_xr_head_right.x
+        g_root[58] = g_xr_head_right.y
+        g_root[59] = g_xr_head_right.z
+        g_root[60] = g_xr_head_up.x
+        g_root[61] = g_xr_head_up.y
+        g_root[62] = g_xr_head_up.z
+        g_root[63] = g_xr_head_forward.x
+        g_root[64] = g_xr_head_forward.y
+        g_root[65] = g_xr_head_forward.z
+        g_root[66] = g_xr_head_pos_m.x
+        g_root[67] = g_xr_head_pos_m.y
+        g_root[68] = g_xr_head_pos_m.z
+        let res = storm_animate_visible(tiles, vis_patches, tier)
+        g_root[15] = 0.0
+        root_camera()
+        return res
+    }
+    g_root[15] = 0.0
+    return storm_animate_visible(tiles, vis_patches, tier)
+}
+
+fn draw_storm_grass(weight: f32, data: u64, target_h: f32) {
+    let tier = storm_grass_tier()
+    if data == 0 || g_storm_seeds == 0 || g_storm_indices == 0 || g_storm_args == 0 {
+        return
+    }
+    let near_shader = g_storm_opaque_shader
+    let far_shader = g_storm_far_opaque_shader
+    if weight < 0.999 {
+        let nb = ensure_storm_blend_shader()
+        if nb != 0u { near_shader = nb }
+        if g_storm_far_blend_shader != 0u { far_shader = g_storm_far_blend_shader }
+    }
+    if near_shader == 0u || far_shader == 0u { return }
+    gpu_set_state(g_storm_grass_state)
+    gpu_set_storage_at(0, data)
+    gpu_set_storage_at(1, g_storm_seeds)
+    gpu_set_storage_at(2, g_storm_indices)
+    g_root[2] = maxf(target_h, 256.0)
+    g_root[5] = weight
+    let active_shader: u32 = 0u
+    for lod in 0 to STORM_BANDS {
+        let count = g_storm_tile_spans[lod] * STORM_PATCH_CELLS
+        if count <= 0 { continue }
+        let want_shader = near_shader
+        if lod >= STORM_NEAR_BANDS { want_shader = far_shader }
+        if active_shader != want_shader {
+            gpu_set_shader(want_shader)
+            active_shader = want_shader
+        }
+        let strip = lod
+        if g_storm_recovery { strip = lod + STORM_BANDS }
+        let start = g_storm_tile_starts[lod] / 2 * STORM_PATCH_CELLS
+        g_root[4] = lod as f32
+        g_root[6] = start as f32
+        g_root[7] = (storm_strip_rows_for(strip, tier) - 1) as f32
+        gpu_set_root_data(g_root, ROOT_BYTES)
+        gpu_draw_indirect(g_storm_args + (lod * 20) as u64, 1, 20)
+    }
+}
+
+fn draw_storm_terrain(target_h: f32) {
+    if g_storm_terrain_shader == 0u || g_storm_terrain_indices == 0 || g_storm_weather == 0u {
+        return
+    }
+    storm_update_weather()
+    g_root[0] = g_storm_weather as f32
+    g_root[2] = maxf(target_h, 256.0)
+    gpu_set_shader(g_storm_terrain_shader)
+    gpu_set_state(g_storm_grass_state)
+    gpu_set_root_data(g_root, ROOT_BYTES)
+    gpu_draw_indexed(g_storm_terrain_indices, GPU_INDEX_UINT32, STORM_TERRAIN_INDEX_COUNT, 1, 0)
+}
+
+struct storm_vertex {
+    position: float4,
+    pigment: float3,
+    normal: float3,
+    width_axis: float3,
+    tangent_axis: float3,
+    view_dir: float3,
+    fog_color: float3,
+    info: float4,
+    surface: float4,
+    cover: float4
+}
+
+fn storm_hidden_blade() storm_vertex {
+    let zero = float3 { 0.0, 0.0, 0.0 }
+    let z4 = float4 { 0.0, 0.0, 0.0, 0.0 }
+    return storm_vertex { float4 { 2.0, 2.0, 0.0, 1.0 }, zero, zero, zero, zero, zero, zero, z4, z4, z4 }
+}
+
+struct storm_clump {
+    offset: float2,
+    seed: f32,
+    core: f32,
+    kind: i32
+}
+
+struct storm_clump_archetype {
+    pull: f32,
+    align: f32,
+    height_base: f32,
+    height_span: f32,
+    bend_base: f32,
+    dry: f32
+}
+
+fn storm_clump_params(kind: i32) storm_clump_archetype {
+    if kind == 0 {
+        return storm_clump_archetype { 0.20, 0.36, 0.90, 0.16, 0.31, 0.35 }
+    }
+    if kind == 1 {
+        return storm_clump_archetype { 0.15, 0.25, 0.75, 0.16, 0.27, 0.16 }
+    }
+    return storm_clump_archetype { 0.10, 0.16, 0.62, 0.16, 0.23, 0.48 }
+}
+
+fn storm_clump_at(x: f32, z: f32) storm_clump {
+    let scale: f32 = 1.15
+    let u = x * scale + 0.37
+    let v = z * scale + 0.63
+    let ix = env_floor(u - 0.5)
+    let iz = env_floor(v - 0.5)
+    let nearest: f32 = 9.0
+    let offset = float2 { 0.0, 0.0 }
+    let seed: f32 = 0.0
+    let kind = 1
+    for site in 0 to 4 {
+        let cx = ix + (site % 2) as f32
+        let cz = iz + (site / 2) as f32
+        let jx = storm_hash(cx + 12.7, cz - 44.9)
+        let jz = storm_hash(cx - 31.2, cz + 6.7)
+        let dx = (cx + 0.5 + (jx - 0.5) * 0.68 - u) / scale
+        let dz = (cz + 0.5 + (jz - 0.5) * 0.68 - v) / scale
+        let dist_sq = dx * dx + dz * dz
+        if dist_sq < nearest {
+            nearest = dist_sq
+            offset = float2 { dx, dz }
+            seed = jx
+            let pick = storm_hash(cx * 3.1 + 7.4, cz * 5.7 - 2.9)
+            if pick < 0.25 {
+                kind = 0
+            } else if pick < 0.75 {
+                kind = 1
+            } else {
+                kind = 2
+            }
+        }
+    }
+    let core = 1.0 - env_smooth(0.01, 0.36, nearest)
+    return storm_clump { offset, seed, core, kind }
+}
+
+fn storm_blade_seed(ix: i32, iz: i32) u32 {
+    return ((ix as u32) * 2654435761u) ^ ((iz as u32) * 2246822519u)
+}
+
+fn storm_blade_hash(seed: u32) u32 {
+    let bits = (seed ^ (seed >> 16)) * 2146121005u
+    bits = (bits ^ (bits >> 15)) * 2221713035u
+    return bits ^ (bits >> 16)
+}
+
+fn storm_blade_traits(seed: u32) float4 {
+    let bits = storm_blade_hash(seed)
+    return float4 {
+        (bits & 255u) as f32 / 255.0,
+        ((bits >> 8) & 255u) as f32 / 255.0,
+        ((bits >> 16) & 255u) as f32 / 255.0,
+        (bits >> 24) as f32 / 255.0
+    }
+}
+
+fn storm_blade_spine(p1: float3, p2: float3, p3: float3, p4: float3, t: f32) float3 {
+    let s = clampf(t * 4.0, 0.0, 4.0)
+    let f = s
+    let q0 = float3 { -p1.x * 0.35, -p1.y, -p1.z * 0.35 }
+    let q1 = float3 { 0.0, 0.0, 0.0 }
+    let q2 = p1
+    let q3 = p2
+    if s >= 3.0 {
+        f = s - 3.0
+        q0 = p2
+        q1 = p3
+        q2 = p4
+        q3 = float3 { 2.0 * p4.x - p3.x, 2.0 * p4.y - p3.y, 2.0 * p4.z - p3.z }
+    } else if s >= 2.0 {
+        f = s - 2.0
+        q0 = p1
+        q1 = p2
+        q2 = p3
+        q3 = p4
+    } else if s >= 1.0 {
+        f = s - 1.0
+        q0 = q1
+        q1 = p1
+        q2 = p2
+        q3 = p3
+    }
+    let f2 = f * f
+    let f3 = f2 * f
+    let a = env_scale3(q0, -0.5 * f + f2 - 0.5 * f3)
+    let b = env_scale3(q1, 1.0 - 2.5 * f2 + 1.5 * f3)
+    let c = env_scale3(q2, 0.5 * f + 2.0 * f2 - 1.5 * f3)
+    let d = env_scale3(q3, -0.5 * f2 + 0.5 * f3)
+    return env_add(env_add(a, b), env_add(c, d))
+}
+
+struct storm_bezier_points {
+    p1: float3,
+    p2: float3,
+    p3: float3,
+    p4: float3
+}
+
+struct storm_blade_random {
+    rest_tilt: f32,
+    yaw_jitter: f32,
+    freq: f32
+}
+
+fn storm_blade_control_points(height: f32, bend: f32, facing: float2, slope: float3, wind: float2, time: f32, phase: f32, stiffness: f32, world_along: f32, rand: storm_blade_random) storm_bezier_points {
+    let jitter_scale = 0.45 + 0.55 * (1.0 - wind.x)
+    let wind_dir2 = storm_wind_heading(wind.y + rand.yaw_jitter * jitter_scale)
+    let flex = (1.42 - stiffness * 0.55) * clampf(0.78 + height * 0.34, 0.82, 1.16)
+    let load = (0.32 + wind.x * 0.86) * flex
+    // The gust travels through the stand. Only the faster recovery is blade-specific.
+    let wave_base = time * 2.65 - world_along * 0.68 + wind.y * 0.32 + phase * 0.42
+    let fast_base = time * rand.freq * 2.65 - world_along * 0.96 + phase * 6.2831853
+    let seg_len = height * 0.25
+    let pos = float3 { 0.0, 0.0, 0.0 }
+    let p1 = pos
+    let p2 = pos
+    let p3 = pos
+    let p4 = pos
+    for k in 0 to 4 {
+        let kf = k as f32
+        let u = kf / 3.0
+        let lag = u * (0.72 + 0.88 * u) * flex
+        let wave = wave_base - lag
+        let pulse = sin(wave) as f32 + 0.26 * sin(2.0 * wave - 0.65) as f32
+        let flutter = sin(fast_base - lag * 1.85) as f32
+        // Move the mid-blade with the gust, then let the tip overrun it and spring back.
+        let response = load * (0.045 + u * (0.82 + u * 0.32))
+        let sway = response * (pulse * 0.48 + flutter * u * 0.19)
+        let lateral = response * (sin(wave + 1.35) as f32 * 0.43 + flutter * u * 0.10)
+        let pressure = load * (0.14 + u * (1.92 - u * 0.78)) + sway
+        let growth = (1.0 - rand.rest_tilt) * (0.72 + u * 0.64) + bend * u * (0.55 + u)
+        let lean = growth * (1.0 - u * (0.42 + wind.x * 0.42))
+        // Add angular deflections before normalizing so opposing forces pass through vertical.
+        let ax = facing.x * lean + slope.x * 0.18 + wind_dir2.x * pressure - wind_dir2.y * lateral
+        let az = facing.y * lean + slope.z * 0.18 + wind_dir2.y * pressure + wind_dir2.x * lateral
+        let magnitude = sqrt(ax * ax + az * az + 0.0000001) as f32
+        let theta = minf(magnitude, 2.12)
+        let scale = sin(theta) as f32 / magnitude
+        let dir = float3 { ax * scale, cos(theta) as f32, az * scale }
+        pos = env_add(pos, env_scale3(dir, seg_len))
+        pos.y = maxf(pos.y, height * (0.05 + 0.01 * kf))
+        if k == 0 {
+            p1 = pos
+        } else if k == 1 {
+            p2 = pos
+        } else if k == 2 {
+            p3 = pos
+        } else {
+            p4 = pos
+        }
+    }
+    return storm_bezier_points { p1, p2, p3, p4 }
+}
+
+fn storm_grass_growth_tilt(t: f32, edge: f32, phase: f32, detail_fade: f32) f32 {
+    let root_env = env_smooth(0.0, 0.14, t)
+    let wave1 = sin(t * (5.2 + phase * 4.8) + phase * 17.3) as f32 * 0.26
+    let wave2: f32 = 0.0
+    if detail_fade > 0.0 {
+        wave2 = sin(t * (15.0 + env_fract(phase * 7.137) * 11.0) - phase * 29.1 + absf(edge) * 1.4) as f32 * 0.15 * detail_fade
+    }
+    let kink_pos = 0.34 + env_fract(phase * 3.713) * 0.44
+    let kink_x = (t - kink_pos) * 10.5
+    let kink = (kink_x / (1.0 + kink_x * kink_x)) * (0.36 * (env_fract(phase * 11.91) * 2.0 - 1.0))
+    return (wave1 * (0.50 + 0.50 * detail_fade) + wave2 + kink * (0.55 + 0.45 * detail_fade)) * root_env
+}
+
+fn storm_grass_roughness(base_rough: f32, t: f32, edge: f32, phase: f32, vein_ridge: f32, detail_fade: f32) f32 {
+    let root_rough = (1.0 - env_smooth(0.0, 0.24, t)) * 0.22
+    let mid_wax = -env_smooth(0.14, 0.44, t) * (1.0 - env_smooth(0.62, 0.90, t)) * 0.08
+    let tip_rough = env_smooth(0.70, 1.0, t) * 0.20
+    let patch_f = 4.0 + env_fract(phase * 5.37) * 5.0
+    let growth_patch = sin(t * patch_f + phase * 13.7) as f32 * 0.085
+    let vein_rough: f32 = 0.0
+    if detail_fade > 0.0 {
+        growth_patch = growth_patch + sin(t * (patch_f * 2.35) - phase * 21.4) as f32 * 0.045 * detail_fade
+        let midrib_rough = (1.0 - env_smooth(0.0, 0.18, absf(edge))) * 0.065
+        vein_rough = (-vein_ridge * 0.055 + midrib_rough) * detail_fade
+    }
+    return clampf(base_rough + root_rough + mid_wax + tip_rough + growth_patch + vein_rough, 0.18, 0.95)
+}
+
+fn storm_grass_lod_transition(radius: f32, band: storm_band, x: f32, z: f32, seed: f32) f32 {
+    let start = band.outer - band.transition
+    if radius <= start { return 0.0 }
+    if radius >= band.outer { return 1.0 }
+    let patch = storm_noise(x * 0.13 + 8.7, z * 0.13 - 4.2)
+    let stagger = mixf(0.17, 0.83, seed * 0.68 + patch * 0.32)
+    return env_smooth(stagger - 0.17, stagger + 0.17, (radius - start) / band.transition)
+}
+
+fn storm_grass_edge_coverage(radius: f32, start: f32, end: f32, offset: f32) f32 {
+    return 1.0 - env_smooth(start + offset, end, radius)
+}
+
+struct storm_seed_data {
+    root_width: float4,
+    slope_height: float4,
+    facing_dry: float4,
+    distant_radius: float4,
+    material_head: float4,
+    flex: float4,
+    random_cover: float4
+}
+
+fn storm_seed_blade(lod: i32, tier: i32, side_count: i32, tile: i32, cell: i32) storm_seed_data {
+    let band = storm_grass_band_for_tier(lod, tier)
+    let zero = float4 { 0.0, 0.0, 0.0, 0.0 }
+    let empty = storm_seed_data { zero, zero, zero, zero, zero, zero, zero }
+    let cell_x = cell % side_count
+    let cell_z = cell / side_count
+    let step_f = band.step as f32
+    let grid = side_count * band.step
+    let ix_i = (shader_buffer_f32(0, tile) as i32) * grid + cell_x * band.step
+    let iz_i = (shader_buffer_f32(0, tile + 1) as i32) * grid + cell_z * band.step
+    let blade_seed = storm_blade_seed(ix_i, iz_i)
+    let pos_traits = storm_blade_traits(blade_seed ^ 2654435761u)
+    let stagger = (cell_z % 2) as f32 * 0.5
+    let cell_unit = STORM_TILE_WIDTH / STORM_GRID_SIDE as f32
+    let x = (ix_i as f32 + (stagger + (pos_traits.x - 0.5) * 1.35) * step_f) * cell_unit
+    let z = (iz_i as f32 + (pos_traits.y - 0.5) * 1.35 * step_f) * cell_unit
+    let radius = sqrt(x * x + z * z) as f32
+    if radius > band.outer {
+        return empty
+    }
+    let seed = pos_traits.z
+    let coverage: f32 = 1.0
+    if lod < STORM_BANDS - 1 {
+        coverage = 1.0 - storm_grass_lod_transition(radius, band, x, z, seed)
+    }
+    if lod > 0 {
+        let previous = storm_grass_band_for_tier(lod - 1, tier)
+        coverage = coverage * storm_grass_lod_transition(radius, previous, x, z, seed)
+    }
+    if coverage <= 0.005 {
+        return empty
+    }
+
+    if lod == STORM_BANDS - 1 {
+        let fade_start = band.outer * 0.62
+        if radius > fade_start - 10.0 {
+            let edge_warp = (storm_noise(x * 0.11 + 3.1, z * 0.11 - 5.4) - 0.5) * 13.0 + (pos_traits.w - 0.5) * 7.0
+            coverage = coverage * storm_grass_edge_coverage(radius, fade_start, band.outer, edge_warp)
+        }
+        if coverage <= 0.005 {
+            return empty
+        }
+    }
+
+    let clump = storm_clump_at(x, z)
+    let archetype = storm_clump_params(clump.kind)
+    let bx = x + clump.offset.x * archetype.pull
+    let bz = z + clump.offset.y * archetype.pull
+    let ground_y = -STORM_EYE_HEIGHT + storm_terrain_height(bx, bz)
+    let terrain_n = storm_terrain_normal(bx, bz)
+
+    let traits = storm_blade_traits(blade_seed)
+    let traits2 = storm_blade_traits(blade_seed ^ 1640531527u)
+    let blade_scale = mixf(0.56, 1.38, traits.x * (0.65 + 0.35 * traits.x))
+    let height = (archetype.height_base + (clump.seed - 0.5) * archetype.height_span) * blade_scale * (0.92 + clump.core * 0.16) * mixf(0.35, 1.0, coverage)
+    let blade_angle = traits.y * 6.2831853
+    let clump_angle = clump.seed * 6.2831853
+    let blade_dir = float2 { cos(blade_angle) as f32, sin(blade_angle) as f32 }
+    let clump_dir = float2 { cos(clump_angle) as f32, sin(clump_angle) as f32 }
+    let raw_facing = float2 { mixf(blade_dir.x, clump_dir.x, archetype.align) - clump.offset.x * 0.28, mixf(blade_dir.y, clump_dir.y, archetype.align) - clump.offset.y * 0.28 }
+    let facing_len = sqrt(raw_facing.x * raw_facing.x + raw_facing.y * raw_facing.y) as f32
+    let facing = blade_dir
+    if facing_len > 0.0001 {
+        facing = float2 { raw_facing.x / facing_len, raw_facing.y / facing_len }
+    }
+
+    let bend = clampf(archetype.bend_base + (traits2.z - 0.5) * 0.26, 0.12, 0.50)
+    let stiffness = mixf(0.58, 1.10, traits.z)
+    let width_scale = band.width
+    if lod < STORM_BANDS - 1 {
+        let next = storm_grass_band_for_tier(lod + 1, tier)
+        let thinning = env_smooth(band.outer - band.transition, band.outer, radius)
+        width_scale = mixf(band.width, next.width, thinning)
+    }
+    let width = (0.0064 + traits.w * 0.0055 + clump.core * 0.0020) * width_scale * coverage
+    let head = 0.0
+    if clump.kind == 0 { head = env_smooth(0.68, 0.90, seed) }
+    let clump_normal = normalize(float3 { -clump.offset.x * 1.4, 0.78, -clump.offset.y * 1.4 })
+    let distant_n = normalize(env_mix(clump_normal, terrain_n, env_smooth(22.0, 52.0, radius)))
+    let dry_mask = clampf((traits.z * 0.60 + clump.seed * 0.40 - 0.35) * 1.4 + archetype.dry * 0.55, 0.0, 1.0)
+    let tint = mixf(0.78, 1.16, traits.z * 0.50 + clump.seed * 0.35 + clump.core * 0.15)
+    let blade_var = traits2.w * 0.65 + pos_traits.w * 0.35
+    let blade_phase = env_fract(traits.w * 0.618034 + traits2.y * 0.381966 + pos_traits.x * 0.27)
+    let cover_weight = env_smooth(22.0, 72.0, radius) * mixf(1.0, 0.58, coverage)
+    return storm_seed_data {
+        float4 { bx, ground_y, bz, width },
+        float4 { terrain_n.x, terrain_n.y, terrain_n.z, height },
+        float4 { facing.x, facing.y, dry_mask, archetype.dry },
+        float4 { distant_n.x, distant_n.y, distant_n.z, radius },
+        float4 { tint, blade_var, blade_phase, head },
+        float4 { bend, stiffness, traits.w, traits.z },
+        float4 { mixf(0.66, 0.92, traits2.y), (traits2.x - 0.5) * 0.38, traits2.w * 255.0, cover_weight }
+    }
+}
+
+// Transpilation anchor exporting shared placement, physics, lighting, fog, and
+// camera math into g_grass_base_source for the compute & dual-pipeline WGSL entries.
+fn vs_storm_grass() storm_vertex {
+    let lod = shader_root_f32(4) as i32
+    let tier = shader_root_f32(14) as i32
+    let s = storm_seed_blade(lod, tier, STORM_PATCH_SIDE, shader_root_f32(6) as i32, shader_instance_id() % STORM_PATCH_CELLS)
+    if s.root_width.w <= 0.0 { return storm_hidden_blade() }
+    let root = float3 { s.root_width.x, s.root_width.y, s.root_width.z }
+    let cam = view_camera_space(root, 1.0)
+    let t = shader_root_f32(35)
+    let p = storm_wind_space(root.x, root.z)
+    let wuv = storm_weather_uv(0, p, t)
+    let wind = storm_wind_from_noise(p.x, t, wuv.x * 0.0 + 0.5, 0.5, 0.5)
+    let sh = storm_shadow_from_noise(0.5, 0.5)
+    let rand = storm_blade_random { s.random_cover.x, s.random_cover.y, mixf(1.82, 2.24, s.random_cover.z / 255.0) }
+    let ctrl = storm_blade_control_points(s.slope_height.w, s.flex.x, float2 { s.facing_dry.x, s.facing_dry.y }, float3 { s.slope_height.x, s.slope_height.y, s.slope_height.z }, wind, t, s.flex.z, s.flex.y, p.x, rand)
+    let cover = storm_meadow_cover(root.x, root.z, s.distant_radius.w, float3 { s.slope_height.x, s.slope_height.y, s.slope_height.z }, wind, sh)
+    let fog_c = storm_fog_color(root)
+    let fog_a = storm_fog_amount(sqrt(dot3(root, root)) as f32)
+    let clip = reverse_z_clip(cam.x, cam.y, 1.0, STORM_GRASS_NEAR)
+    let zero = float3 { 0.0, 0.0, 0.0 }
+    return storm_vertex {
+        clip,
+        env_add(storm_grass_root_color(), storm_light_dir()),
+        ctrl.p4,
+        zero,
+        zero,
+        zero,
+        fog_c,
+        float4 { fog_a, s.material_head.x, 0.0, 0.0 },
+        float4 { s.flex.w, 0.0, 0.0, 0.0 },
+        float4 { cover.x, cover.y, cover.z, s.random_cover.w }
+    }
+}

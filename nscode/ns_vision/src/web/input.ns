@@ -1,0 +1,490 @@
+let g_mouse_x: f32 = 0.0
+let g_mouse_y: f32 = 0.0
+let g_drag_mode = 0
+let g_drag_index = -1
+let g_drag_right = false
+let g_drag_start_x: f32 = 0.0
+let g_drag_start_y: f32 = 0.0
+let g_drag_a: f32 = 0.0
+let g_drag_e: f32 = 0.0
+let g_drag_r: f32 = 0.0
+let g_drag_ray_a: f32 = 0.0
+let g_drag_ray_e: f32 = 0.0
+let g_drag_distance: f32 = 0.0
+let g_drag_press_time: f32 = 0.0
+let g_touch_count = 0
+let g_pinch_locked = false
+let g_last_click: f32 = -10.0
+let g_last_clicked_panel = -1
+let g_hover_hit = float4 {
+    0, 0, 0, 0
+}
+let g_hover_close = false
+let g_hud_hover = -1
+let g_touch_dolly_dirty = false
+lit FOV_MIN: f32 = 0.50
+lit FOV_MAX: f32 = 2.10
+lit FOV_OVER_MIN: f32 = 0.38
+lit FOV_OVER_MAX: f32 = 2.30
+let g_pinch_zoom_timer: f32 = 0.0
+
+fn hud_ui_scale() f32 {
+    if g_frame_w < g_frame_h {
+        return maxf(g_frame_w / 900.0, 0.72)
+    }
+    return maxf(g_frame_h / 1080.0, 0.72)
+}
+
+fn hud_home_visible() bool {
+    return g_mobile || view_immersive_supported()
+}
+
+fn hud_home_rect() float4 {
+    let ui = hud_ui_scale()
+    let w = 144.0 * ui
+    let h = 46.0 * ui
+    let y = 22.0 * ui
+    return float4 {
+        (g_frame_w - w) * 0.5, y, w, h
+    }
+}
+
+fn pick_hud_controls() {
+    g_hud_hover = -1
+    if !hud_home_visible() || g_add_window {
+        return
+    }
+    let pad = 12.0 * hud_ui_scale()
+    let r = hud_home_rect()
+    if g_mouse_x >= r.x - pad && g_mouse_x <= r.x + r.z + pad && g_mouse_y >= r.y - pad && g_mouse_y <= r.y + r.w + pad {
+        g_hud_hover = 0
+    }
+}
+
+fn focused_key(v: ref view, key: i32) bool {
+    return view_take_key_press(v, key) >= 0
+}
+
+fn handle_keys(v: ref view) {
+    if g_add_window {
+        if focused_key(v, 256) {
+            add_page_close()
+        }
+        return
+    }
+    if focused_key(v, 256) {
+        if g_launcher_mode > 0 {
+            launcher_reset_pointer()
+            g_launcher_mode = 0
+        } else if g_menu_dropdown >= 0 {
+            g_menu_dropdown = -1
+        } else {
+            menu_open()
+        }
+    }
+    if focused_key(v, 69) {
+        if g_launcher_view != 0 {
+            g_launcher_view = 0
+            g_settings_dirty = true
+        }
+        launcher_open(1)
+    }
+    if focused_key(v, 83) {
+        launcher_reset_pointer()
+        if g_launcher_mode == 1 && g_launcher_view == 1 {
+            g_launcher_mode = 0
+        } else {
+            if g_launcher_view != 1 {
+                g_launcher_view = 1
+                g_settings_dirty = true
+            }
+            if g_launcher_mode == 0 {
+                launcher_open(1)
+            } else {
+                g_launcher_time = 0.0
+            }
+        }
+    }
+    if focused_key(v, 88) && view_immersive_supported() && xr_can_toggle_from_frame() {
+        xr_toggle()
+    }
+    if focused_key(v, 67) {
+        g_ca = !g_ca
+        g_settings_dirty = true
+    }
+    if focused_key(v, 86) {
+        if g_curve > 0.0 {
+            g_last_curve = g_curve
+            g_curve = 0.0
+        } else {
+            g_curve = g_last_curve
+        }
+        g_settings_dirty = true
+    }
+    if focused_key(v, 91) {
+        g_dof = maxf(0.0, (g_dof - 1) as f32) as i32
+        g_settings_dirty = true
+    }
+    if focused_key(v, 93) {
+        g_dof = minf(3.0, (g_dof + 1) as f32) as i32
+        g_settings_dirty = true
+    }
+    if focused_key(v, 44) {
+        g_focus_radius = maxf(0.05, g_focus_radius - 0.04)
+        g_settings_dirty = true
+    }
+    if focused_key(v, 46) {
+        g_focus_radius = minf(0.70, g_focus_radius + 0.04)
+        g_settings_dirty = true
+    }
+    let direction = 0
+    if focused_key(v, 262) {
+        direction = 1
+    }
+    if focused_key(v, 263) {
+        direction = -1
+    }
+    if direction != 0 && g_panel_count > 0 {
+        g_selected = (g_selected + direction + g_panel_count) % g_panel_count
+        g_target_yaw = g_yaw + wrap_angle(g_panels[g_selected].a - g_yaw)
+        g_target_pitch = g_panels[g_selected].e
+    }
+    if g_settings_dirty {
+        save_settings()
+    }
+}
+
+fn pick_panels(ray: float3) {
+    g_hovered = -1
+    g_hover_close = false
+    g_hovered_link = 0
+    let nearest: f32 = 10000000.0
+    for i in 0 to g_panel_count {
+        let p = g_panels[i]
+        let hit = panel_hit(ray, p.a, p.e, p.radius, p.width + 20.0, p.height + 60.0, curve_radius(g_curve))
+        if hit.w > 0.5 && hit.z < nearest {
+            nearest = hit.z
+            g_hovered = i
+            g_hover_hit = hit
+            // The close button sits inside the content's top-right corner.
+            let dx = hit.x - (p.width - 18.0)
+            let dy = hit.y - 68.0
+            g_hover_close = dx * dx + dy * dy < 22.0 * 22.0
+            if !g_hover_close {
+                g_hovered_link = page_link_at(p.page_id, hit.x - 10.0, hit.y - 40.0)
+            }
+        }
+    }
+}
+
+fn enter_pinch_lock() {
+    if !g_pinch_locked && g_drag_mode == 1 && g_elapsed - g_drag_press_time < 0.22 {
+        g_target_yaw = g_drag_a
+        g_target_pitch = g_drag_e
+        g_yaw = g_drag_a
+        g_pitch = g_drag_e
+    }
+    g_pinch_locked = true
+    g_drag_mode = 0
+    g_yaw_velocity = 0.0
+    g_pitch_velocity = 0.0
+}
+
+fn set_touch_count(count: i32) {
+    g_touch_count = count
+    if count >= 2 {
+        launcher_reset_pointer()
+        enter_pinch_lock()
+    } else if count == 0 && g_touch_dolly_dirty {
+        g_touch_dolly_dirty = false
+        save_layout()
+    }
+}
+
+fn apply_pinch_zoom(zoom_factor: f32) {
+    let next_fov = g_target_fov / zoom_factor
+    let delta = next_fov - g_target_fov
+    if next_fov < FOV_MIN && delta < 0.0 {
+        let base = minf(g_target_fov, FOV_MIN)
+        let excess = next_fov - base
+        let over = clampf((FOV_MIN - g_target_fov) / (FOV_MIN - FOV_OVER_MIN), 0.0, 1.0)
+        let resist = 0.35 * (1.0 - over) * (1.0 - over)
+        g_target_fov = maxf(FOV_OVER_MIN, base + excess * resist)
+    } else if next_fov > FOV_MAX && delta > 0.0 {
+        let base = maxf(g_target_fov, FOV_MAX)
+        let excess = next_fov - base
+        let over = clampf((g_target_fov - FOV_MAX) / (FOV_OVER_MAX - FOV_MAX), 0.0, 1.0)
+        let resist = 0.35 * (1.0 - over) * (1.0 - over)
+        g_target_fov = minf(FOV_OVER_MAX, base + excess * resist)
+    } else {
+        g_target_fov = clampf(next_fov, FOV_OVER_MIN, FOV_OVER_MAX)
+    }
+    g_pinch_zoom_timer = 0.10
+    g_settings_dirty = true
+}
+
+fn touch_dolly(dy: f32) {
+    if g_launcher_mode > 0 {
+        return
+    }
+    if g_add_window {
+        g_add_radius = clampf(g_add_radius * (1.0 - dy / 450.0), 900.0, 4800.0)
+        return
+    }
+    if g_menu {
+        g_menu_radius = clampf(g_menu_radius * (1.0 - dy / 450.0), 900.0, 4800.0)
+        return
+    }
+    let idx = g_selected
+    if idx < 0 || idx >= g_panel_count {
+        idx = g_hovered
+    }
+    if idx < 0 && g_panel_count > 0 {
+        idx = 0
+    }
+    if idx >= 0 && idx < g_panel_count {
+        g_panels[idx].radius = clampf(g_panels[idx].radius * (1.0 - dy / 450.0), 300.0, 7200.0)
+        g_touch_dolly_dirty = true
+    }
+}
+
+fn pointer_input(v: ref view, ray: float3, dt: f32) {
+    pick_hud_controls()
+    pick_panels(ray)
+    if g_menu {
+        menu_pick(ray)
+    } else {
+        g_menu_hit.w = 0.0
+    }
+    if g_add_window {
+        add_page_pick(ray)
+    } else {
+        g_add_hit.w = 0.0
+    }
+    if !g_add_window && hud_home_visible() && !g_launcher_armed && !g_pinch_locked && g_touch_count < 2 && g_hud_hover == 0 && (v.mouse_pressed || v.mouse_released) {
+        if v.mouse_pressed {
+            launcher_open(1)
+        }
+        g_drag_mode = 0
+        return
+    }
+    if g_launcher_mode > 0 {
+        launcher_update(dt)
+        if g_pinch_locked {
+            if g_touch_count == 0 && !v.mouse_down && !v.mouse_pressed && !v.mouse_released {
+                g_pinch_locked = false
+            }
+        } else {
+            launcher_input(v)
+        }
+        return
+    }
+    if g_menu && menu_input(v) {
+        return
+    }
+    if g_add_window && (g_add_saving || add_page_input(v)) {
+        return
+    }
+    let gesture = view_gesture(v)
+    if gesture.zoom_factor != 1.0 && gesture.zoom_factor > 0.0 {
+        apply_pinch_zoom(gesture.zoom_factor as f32)
+    }
+    if v.scroll_y != 0.0 {
+        g_target_fov = clampf(g_target_fov - clampf(v.scroll_y as f32, -20.0, 20.0) * 0.006, FOV_MIN, FOV_MAX)
+        g_settings_dirty = true
+    }
+    if g_touch_count >= 2 || (gesture.zoom_factor != 1.0 && gesture.zoom_factor > 0.0) {
+        enter_pinch_lock()
+    } else if g_pinch_locked && g_touch_count == 0 && !v.mouse_down && !v.mouse_pressed && !v.mouse_released {
+        g_pinch_locked = false
+    }
+    if g_pinch_locked {
+        return
+    }
+    let ray_a = atan2(ray.x, ray.z) as f32
+    let ray_e = atan2(ray.y, sqrt(ray.x * ray.x + ray.z * ray.z)) as f32
+    if v.mouse_pressed || v.mouse_right_pressed {
+        g_drag_mode = 1
+        g_drag_index = -1
+        g_drag_right = v.mouse_right_pressed
+        g_drag_start_x = g_mouse_x
+        g_drag_start_y = g_mouse_y
+        g_drag_distance = 0.0
+        g_drag_press_time = g_elapsed
+        g_drag_a = g_target_yaw
+        g_drag_e = g_target_pitch
+        g_drag_ray_a = ray_a
+        g_drag_ray_e = ray_e
+        if g_add_window {
+            if g_add_hit.w < 0.5 {
+                g_drag_mode = 0
+                return
+            }
+            g_drag_mode = 4
+            g_drag_a = g_add_a
+            g_drag_e = g_add_e
+            g_drag_r = g_add_radius
+        } else if g_menu && g_menu_hit.w > 0.5 {
+            g_drag_mode = 3
+            g_drag_a = g_menu_a
+            g_drag_e = g_menu_e
+            g_drag_r = g_menu_radius
+        } else if g_hovered >= 0 {
+            g_drag_mode = 2
+            g_drag_index = g_hovered
+            g_drag_a = g_panels[g_hovered].a
+            g_drag_e = g_panels[g_hovered].e
+            g_drag_r = g_panels[g_hovered].radius
+            if g_hover_close && v.mouse_pressed {
+                close_panel(g_hovered)
+                return
+            }
+        }
+        g_yaw_velocity = 0.0
+        g_pitch_velocity = 0.0
+    }
+    if g_drag_mode > 0 && (v.mouse_down || v.mouse_right_down) {
+        let dx = g_mouse_x - g_drag_start_x
+        let dy = g_mouse_y - g_drag_start_y
+        g_drag_distance = maxf(g_drag_distance, sqrt(dx * dx + dy * dy) as f32)
+        if g_drag_distance > 4.0 {
+            if g_drag_mode == 1 {
+                if !g_xr_active {
+                    let old_yaw = g_target_yaw
+                    let old_pitch = g_target_pitch
+                    let mapping = 2.0 * tan(g_fov * 0.5) as f32 / g_frame_h
+                    g_target_yaw = g_drag_a - dx * mapping
+                    g_target_pitch = clampf(g_drag_e + dy * mapping, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
+                    g_yaw_velocity = clampf((g_target_yaw - old_yaw) / maxf(dt, 0.001), -6.0, 6.0)
+                    g_pitch_velocity = clampf((g_target_pitch - old_pitch) / maxf(dt, 0.001), -6.0, 6.0)
+                    g_yaw = g_target_yaw
+                    g_pitch = g_target_pitch
+                }
+            } else {
+                let a = wrap_angle(g_drag_a + wrap_angle(ray_a - g_drag_ray_a))
+                let e = clampf(g_drag_e + ray_e - g_drag_ray_e, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
+                let r = clampf(g_drag_r * (1.0 - dy / 800.0), 300.0, 7200.0)
+                if g_drag_mode == 2 {
+                    if g_drag_right {
+                        g_panels[g_drag_index].radius = r
+                    } else {
+                        g_panels[g_drag_index].a = a
+                        g_panels[g_drag_index].e = e
+                    }
+                } else if g_drag_mode == 3 {
+                    if g_drag_right {
+                        g_menu_radius = clampf(r, 900.0, 4800.0)
+                    } else {
+                        g_menu_a = a
+                        g_menu_e = e
+                    }
+                } else {
+                    if g_drag_right {
+                        g_add_radius = clampf(r, 900.0, 4800.0)
+                    } else {
+                        g_add_a = a
+                        g_add_e = e
+                    }
+                }
+            }
+        }
+    }
+    if g_drag_mode > 0 && (v.mouse_released || v.mouse_right_released) {
+        if g_drag_mode == 2 {
+            save_layout()
+            if g_drag_distance <= 4.0 && !g_drag_right {
+                g_selected = g_drag_index
+                if g_last_clicked_panel == g_selected && g_elapsed - g_last_click < 0.35 {
+                    let p = g_panels[g_selected]
+                    g_target_yaw = g_yaw + wrap_angle(p.a - g_yaw)
+                    g_target_pitch = p.e
+                    g_last_clicked_panel = -1
+                } else {
+                    g_last_clicked_panel = g_selected
+                    g_last_click = g_elapsed
+                }
+            }
+        }
+        if g_drag_mode == 1 && g_drag_distance <= 4.0 {
+            g_selected = -1
+        }
+        g_drag_mode = 0
+    }
+}
+
+fn update_cursor(v: ref view) {
+    let clickable = !g_add_window && hud_home_visible() && g_hud_hover >= 0
+    if g_launcher_mode > 0 {
+        if g_launcher_drag_page_id > 0 {
+            view_set_cursor(v, 7)
+            return
+        }
+        clickable = clickable || g_launcher_hover >= 0 || g_tab_hover >= 0
+    } else if g_add_window {
+        clickable = !g_add_saving && (g_add_hover == 2 || g_add_hover == 3)
+    } else if g_menu && g_menu_hit.w > 0.5 {
+        clickable = clickable || g_menu_hover >= 0
+    } else if g_hovered >= 0 {
+        clickable = clickable || g_hover_close || g_hovered_link > 0
+    }
+    if clickable {
+        view_set_cursor(v, 2)
+    } else {
+        view_set_cursor(v, 0)
+    }
+}
+
+fn update_camera(dt: f32) {
+    if g_drag_mode == 0 {
+        g_target_yaw = g_target_yaw + g_yaw_velocity * dt
+        g_target_pitch = clampf(g_target_pitch + g_pitch_velocity * dt, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
+        g_yaw_velocity = g_yaw_velocity * maxf(0.0, 1.0 - dt * 5.0)
+        g_pitch_velocity = g_pitch_velocity * maxf(0.0, 1.0 - dt * 5.0)
+    }
+    g_pinch_zoom_timer = maxf(0.0, g_pinch_zoom_timer - dt)
+    if g_touch_count < 2 && g_pinch_zoom_timer <= 0.0 {
+        let spring = minf(1.0, dt * 14.0)
+        if g_target_fov < FOV_MIN {
+            g_target_fov = mixf(g_target_fov, FOV_MIN, spring)
+            if absf(FOV_MIN - g_target_fov) < 0.001 {
+                g_target_fov = FOV_MIN
+            }
+        } else if g_target_fov > FOV_MAX {
+            g_target_fov = mixf(g_target_fov, FOV_MAX, spring)
+            if absf(g_target_fov - FOV_MAX) < 0.001 {
+                g_target_fov = FOV_MAX
+            }
+        }
+    }
+    let t = minf(1.0, dt * 16.0)
+    g_yaw = mixf(g_yaw, g_target_yaw, t)
+    g_pitch = mixf(g_pitch, g_target_pitch, t)
+    g_fov = mixf(g_fov, g_target_fov, t)
+    let u: f32 = 0.5
+    let v: f32 = 0.5
+    let inner: f32 = 0.0
+    let focus = g_selected
+    if focus < 0 {
+        focus = g_hovered
+    }
+    if focus >= 0 && focus < g_panel_count {
+        let p = g_panels[focus]
+        let n = dome_normal(p.a, p.e)
+        let center = camera_space(float3 {
+            n.x * p.radius, n.y * p.radius, n.z * p.radius
+        }, g_yaw, g_pitch)
+        if center.z > NEAR {
+            u = center.x / (center.z * tan(g_fov * 0.5) as f32 * g_frame_w / g_frame_h) * 0.5 + 0.5
+            v = 0.5 - center.y / (center.z * tan(g_fov * 0.5) as f32) * 0.5
+            inner = sqrt(p.width * p.width + p.height * p.height) as f32 / (center.z * tan(g_fov * 0.5) as f32) * 0.30
+        }
+    }
+    if g_menu || g_add_window {
+        inner = 0.72
+        u = 0.5
+        v = 0.5
+    }
+    g_focus_u = mixf(g_focus_u, u, t)
+    g_focus_v = mixf(g_focus_v, v, t)
+    g_focus_inner = mixf(g_focus_inner, inner, t)
+}

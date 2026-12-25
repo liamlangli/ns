@@ -361,11 +361,25 @@ typedef struct gpu_v2_ops {
                          u32 previous, u32 output, const gpu_fx_frame *frame);
     void (*fx_destroy)(u32 effect);
     void (*perf_snapshot)(gpu_perf_stats *out, ns_bool reset_frame);
+    // Optional async pipeline prewarming (NULL on backends without async PSOs).
+    ns_bool (*pipeline_prewarm_compute)(u32 shader, i32 priority, u32 handle);
+    ns_bool (*pipeline_prewarm_graphics)(u32 shader, const gpu_v2_state_desc *state,
+                                         i32 color0_fmt, i32 color1_fmt,
+                                         i32 color2_fmt, i32 color3_fmt,
+                                         i32 depth_fmt, i32 sample_count,
+                                         i32 priority, u32 handle);
+    ns_bool (*pipeline_prewarm_pass)(u32 shader, const gpu_v2_state_desc *state,
+                                     u32 color0, u32 color1, u32 color2, u32 color3,
+                                     u32 depth, i32 priority, u32 handle);
+    ns_bool (*pipeline_prewarm_screen)(u32 shader, const gpu_v2_state_desc *state,
+                                       ns_bool depth_test, i32 priority, u32 handle);
 } gpu_v2_ops;
 
 void gpu_v2_set_backend(const gpu_v2_ops *ops, u32 caps, u32 storage_slot_count);
+void gpu_v2_prewarm_complete(u32 handle, ns_bool ok);
 void gpu_v2_flush_uploads(void); // encode pending persistent gpu_write copies
 void gpu_v2_frame_end(void); // backends call this from gpu_commit to recycle the ring
+void gpu_v2_set_screen_redirect(u32 color_tex, u32 depth_tex, i32 width, i32 height);
 
 // ---- Vulkan/Wayland frame seam (Linux) --------------------------------------
 // view.linux.c resolves these with dlsym around each application frame: the

@@ -1,0 +1,14 @@
+{
+  "name": "liamlangli-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "./scripts/build.sh",
+    "build:local": "./scripts/build.sh --local",
+    "deploy": "ns scripts/deploy.ns"
+  },
+  "devDependencies": {
+    "@gfx/zopfli": "1.0.15",
+    "esbuild": "0.27.0"
+  }
+}

@@ -20,7 +20,7 @@ let g_data_dir_override = ""
 
 fn history_data_dir() str {
     if g_data_dir_override != "" { return g_data_dir_override }
-    return os_app_data_dir("ns_scope")
+    return os_app_data_dir("ns_vision")
 }
 
 fn history_read_list(path: str, out: [str], limit: i32) i32 {

@@ -1,0 +1,237 @@
+lit ADD_WIDTH: f32 = 540.0
+lit ADD_HEIGHT: f32 = 210.0
+lit EDIT_WEB_HEIGHT: f32 = 278.0
+lit FORM_FIELD_GAP: f32 = 68.0
+lit ADD_WPP: f32 = 1.8
+
+let g_add_window = false
+let g_edit_kind = 0
+let g_add_a: f32 = 0.0
+let g_add_e: f32 = 0.0
+let g_add_radius: f32 = 1600.0
+let g_add_hit = float4 {
+    0, 0, 0, 0
+}
+// 0 = none, 1 = first input, 2 = submit, 3 = close, 4 = second input.
+let g_add_hover = 0
+let g_add_error = ""
+let g_add_focused = 0
+let g_add_pressed = 0
+let g_add_saving = false
+let g_pending_add_submit = 0
+
+fn page_form_has_url() bool {
+    return g_edit_kind == PAGE_KIND_WEB || g_edit_kind == PAGE_KIND_NSC
+}
+
+fn page_form_height() f32 {
+    if page_form_has_url() {
+        return EDIT_WEB_HEIGHT
+    }
+    return ADD_HEIGHT
+}
+
+fn open_page_form(kind: i32) {
+    g_edit_kind = kind
+    g_launcher_mode = 0
+    g_menu = false
+    g_menu_dropdown = -1
+    g_add_window = true
+    g_add_a = g_yaw
+    g_add_e = g_pitch
+    g_add_radius = 1600.0
+    let half_fov = tan(minf(g_fov, g_target_fov) * 0.5) as f32
+    let aspect = maxf(g_frame_w / maxf(g_frame_h, 1.0), 0.1)
+    let fit = ADD_WPP * maxf(ADD_WIDTH / aspect, page_form_height()) / (1.66 * half_fov)
+    g_add_radius = maxf(g_add_radius, fit + 70.0)
+    g_target_yaw = g_yaw
+    g_target_pitch = g_pitch
+    g_yaw_velocity = 0.0
+    g_pitch_velocity = 0.0
+    g_drag_mode = 0
+    g_add_error = ""
+    g_add_hover = 0
+    g_add_focused = 0
+    g_add_pressed = 0
+    g_add_saving = false
+    g_pending_add_submit = 0
+}
+
+fn add_page_open() {
+    open_page_form(0)
+}
+
+fn edit_page_open(kind: i32) {
+    open_page_form(kind)
+}
+
+fn add_page_close() {
+    if g_add_saving {
+        return
+    }
+    g_add_window = false
+    g_edit_kind = 0
+    g_drag_mode = 0
+    g_add_pressed = 0
+    g_add_focused = 0
+    g_add_error = ""
+    g_add_hover = 0
+    g_pending_add_submit = 0
+}
+
+fn add_page_pick(ray: float3) {
+    g_add_hover = 0
+    g_add_hit = panel_hit(ray, g_add_a, g_add_e, g_add_radius, ADD_WIDTH * ADD_WPP, page_form_height() * ADD_WPP, curve_radius(g_curve))
+    if g_add_hit.w < 0.5 {
+        return
+    }
+    g_add_hit.x = g_add_hit.x / ADD_WPP
+    g_add_hit.y = g_add_hit.y / ADD_WPP
+    let x = g_add_hit.x
+    let y = g_add_hit.y
+    let dx = x - 518.0
+    let dy = y - 22.0
+    if dx * dx + dy * dy < 16.0 * 16.0 {
+        g_add_hover = 3
+        return
+    }
+    if x >= 32.0 && x <= 508.0 && y >= 76.0 && y <= 120.0 {
+        g_add_hover = 1
+        return
+    }
+    if page_form_has_url() && x >= 32.0 && x <= 508.0 && y >= 144.0 && y <= 188.0 {
+        g_add_hover = 4
+        return
+    }
+    let button_y = page_form_height() - 64.0
+    if x >= 398.0 && x <= 508.0 && y >= button_y && y <= button_y + 40.0 {
+        g_add_hover = 2
+    }
+}
+
+fn add_page_input(v: ref view) bool {
+    if v.mouse_pressed && g_add_hover > 0 {
+        g_add_pressed = g_add_hover
+        return true
+    }
+    if v.mouse_released && g_add_pressed > 0 {
+        let pressed = g_add_pressed
+        g_add_pressed = 0
+        if pressed == g_add_hover {
+            if pressed == 2 {
+                add_window_submit()
+            } else if pressed == 3 {
+                add_page_close()
+            }
+        }
+        return true
+    }
+    return false
+}
+
+fn draw_page_form_field(y: f32, field: i32) {
+    let input_border: f32 = 0.24
+    if g_add_hover == field {
+        input_border = 0.45
+    }
+    if g_add_focused == field {
+        input_border = 0.78
+    }
+    plate(32.0, y, 476.0, 44.0, 9.0, panel_ink(0.0, 0.42))
+    ring(32.0, y, 476.0, 44.0, 9.0, panel_ink(1.0, input_border), 1.4)
+}
+
+fn draw_add_page() {
+    let height = page_form_height()
+    draw_space(ADD_WIDTH, height, g_add_a, g_add_e, g_add_radius, ADD_WPP, curve_radius(g_curve), false, true)
+    plate(0.0, 0.0, ADD_WIDTH, height, 18.0, panel_ink(0.065, 0.98))
+    if g_add_hit.w > 0.5 {
+        ring(-5.0, -5.0, ADD_WIDTH + 10.0, height + 10.0, 23.0, ink(1.0, 0.65), 3.0)
+    }
+    let heading = "Add Page"
+    if g_edit_kind != 0 {
+        heading = "Edit Page"
+        label("Title", 34.0, 57.0, 13.0, panel_ink(0.72, 1.0))
+    }
+    label(heading, 32.0, 24.0, 22.0, panel_ink(0.98, 1.0))
+    draw_page_form_field(76.0, 1)
+    if page_form_has_url() {
+        label("URL", 34.0, 57.0 + FORM_FIELD_GAP, 13.0, panel_ink(0.72, 1.0))
+        draw_page_form_field(76.0 + FORM_FIELD_GAP, 4)
+    }
+    if g_add_error.len > 0 {
+        label(g_add_error, 34.0, height - 80.0, 13.0, float4 { 0.98, 0.48, 0.48, 0.95 })
+    }
+
+    let btn_fill: f32 = 0.22
+    let btn_ring: f32 = 0.36
+    if g_add_hover == 2 {
+        btn_fill = 0.34
+        btn_ring = 0.72
+    }
+    let button_y = height - 64.0
+    plate(398.0, button_y, 110.0, 40.0, 9.0, panel_ink(0.65, btn_fill))
+    ring(398.0, button_y, 110.0, 40.0, 9.0, panel_ink(1.0, btn_ring), 1.2)
+    let button = "Add"
+    if g_edit_kind != 0 {
+        button = "Save"
+    }
+    if g_add_saving {
+        button = "Saving..."
+    }
+    centered_label(button, 453.0, button_y + 11.0, 16.0, panel_ink(0.98, 1.0))
+
+    let x_alpha: f32 = 0.35
+    if g_add_hover == 3 {
+        x_alpha = 0.75
+    }
+    plate(510.0, 14.0, 16.0, 16.0, 8.0, panel_ink(0.42, x_alpha))
+    centered_label("x", 518.0, 14.0, 13.0, panel_ink(1.0, 0.9))
+}
+
+fn add_window_open() i32 {
+    if g_add_window {
+        return 1
+    }
+    return 0
+}
+
+fn add_window_a() f32 {
+    return g_add_a
+}
+
+fn add_window_e() f32 {
+    return g_add_e
+}
+
+fn add_window_r() f32 {
+    return g_add_radius
+}
+
+fn add_window_set_focused(focused: i32) {
+    g_add_focused = focused
+}
+
+fn add_window_set_saving(saving: i32) {
+    g_add_saving = saving != 0
+}
+
+fn add_window_set_error(text: str) {
+    g_add_error = text
+}
+
+fn add_window_submit() {
+    if g_add_window && !g_add_saving {
+        g_pending_add_submit = 1
+    }
+}
+
+fn add_window_close() {
+    add_page_close()
+}
+
+fn take_add_submit() i32 {
+    let v = g_pending_add_submit
+    g_pending_add_submit = 0
+    return v
+}

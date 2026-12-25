@@ -24,6 +24,9 @@ ref fn scope_compile_error() str
 
 ref fn scope_tab_create() i32
 ref fn scope_tab_destroy(tab_id: i32)
+ref fn scope_tab_set_surface(tab_id: i32, width: i32, height: i32) u32
+ref fn scope_tab_texture(tab_id: i32) u32
+ref fn scope_tab_set_input(tab_id: i32, hovered: bool, focused: bool, mouse_x: f64, mouse_y: f64, pressed: bool, down: bool, released: bool, right_pressed: bool, right_down: bool, right_released: bool, scroll_x: f64, scroll_y: f64)
 ref fn scope_tab_load_nsc(tab_id: i32, nsc_path: str, work_dir: str, entry_kind: i32) bool
 ref fn scope_tab_frame(tab_id: i32, now_seconds: f64) bool
 ref fn scope_tab_unload(tab_id: i32)

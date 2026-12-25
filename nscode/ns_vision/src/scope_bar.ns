@@ -1,0 +1,252 @@
+// Floating 3D address bar for opening ns_scope-compatible pages in ns_vision.
+// Styled in neutral monochrome dark per doc/ns_style.md.
+use std
+use view
+
+lit SCOPE_BAR_W: f32 = 620.0
+lit SCOPE_BAR_H: f32 = 340.0
+lit SCOPE_BAR_WPP: f32 = 1.8
+
+let g_scope_bar_open = false
+let g_scope_bar_a: f32 = 0.0
+let g_scope_bar_e: f32 = 0.0
+let g_scope_bar_radius: f32 = 1600.0
+let g_scope_bar_hit = float4 { 0, 0, 0, 0 }
+let g_scope_bar_text = ""
+let g_scope_bar_cursor = 0
+let g_scope_bar_error = ""
+// 0=none, 1=input, 2=Open, 3=Demo, 4=close, 10+i=recent/bookmark row i
+let g_scope_bar_hover = 0
+let g_scope_bar_pressed = 0
+
+fn scope_bar_open() {
+    g_scope_bar_open = true
+    g_menu = false
+    g_menu_dropdown = -1
+    g_launcher_mode = 0
+    g_scope_bar_a = g_yaw
+    g_scope_bar_e = g_pitch
+    g_scope_bar_radius = 1600.0
+    g_scope_bar_error = ""
+    g_scope_bar_hover = 0
+    g_scope_bar_pressed = 0
+    g_scope_bar_cursor = g_scope_bar_text.len
+    g_target_yaw = g_yaw
+    g_target_pitch = g_pitch
+    g_yaw_velocity = 0.0
+    g_pitch_velocity = 0.0
+}
+
+fn scope_bar_close() {
+    g_scope_bar_open = false
+    g_scope_bar_hover = 0
+    g_scope_bar_pressed = 0
+    g_scope_bar_error = ""
+}
+
+fn scope_bar_insert(s: str) {
+    let clean = sc_one_line(s)
+    if clean == "" { return }
+    let left = substr(g_scope_bar_text, 0, g_scope_bar_cursor)
+    let right = substr(g_scope_bar_text, g_scope_bar_cursor, g_scope_bar_text.len - g_scope_bar_cursor)
+    g_scope_bar_text = left + clean + right
+    g_scope_bar_cursor = g_scope_bar_cursor + clean.len
+    g_scope_bar_error = ""
+}
+
+fn scope_bar_submit(addr: str) {
+    let trimmed = sc_trim(addr)
+    if trimmed == "" {
+        g_scope_bar_error = "Enter a .nsc, .ns, directory, or GitHub URL"
+        return
+    }
+    let idx = scope_panel_open(trimmed)
+    if idx >= 0 {
+        g_scope_bar_text = ""
+        g_scope_bar_cursor = 0
+        scope_bar_close()
+    } else {
+        g_scope_bar_error = "Could not open address"
+    }
+}
+
+fn scope_bar_handle_keys(v: ref view) {
+    view_set_text_input(v, true)
+    let cmd = view_is_key_pressed(v, 343) || view_is_key_pressed(v, 347) || view_is_key_pressed(v, 341) || view_is_key_pressed(v, 345)
+    if focused_key(v, 256) {
+        scope_bar_close()
+        return
+    }
+    if focused_key(v, 257) || focused_key(v, 335) {
+        scope_bar_submit(g_scope_bar_text)
+        return
+    }
+    if cmd && focused_key(v, 86) {
+        scope_bar_insert(view_get_clipboard(v))
+        return
+    }
+    if focused_key(v, 259) {
+        if g_scope_bar_cursor > 0 {
+            let prev = sc_utf8_prev(g_scope_bar_text, g_scope_bar_cursor)
+            let left = substr(g_scope_bar_text, 0, prev)
+            let right = substr(g_scope_bar_text, g_scope_bar_cursor, g_scope_bar_text.len - g_scope_bar_cursor)
+            g_scope_bar_text = left + right
+            g_scope_bar_cursor = prev
+        }
+        return
+    }
+    if focused_key(v, 263) {
+        g_scope_bar_cursor = sc_utf8_prev(g_scope_bar_text, g_scope_bar_cursor)
+    }
+    if focused_key(v, 262) {
+        g_scope_bar_cursor = sc_utf8_next(g_scope_bar_text, g_scope_bar_cursor)
+    }
+    if focused_key(v, 268) {
+        g_scope_bar_cursor = 0
+    }
+    if focused_key(v, 269) {
+        g_scope_bar_cursor = g_scope_bar_text.len
+    }
+    let typed = view_take_text(v)
+    if typed != "" {
+        scope_bar_insert(typed)
+    }
+}
+
+fn scope_bar_row_count() i32 {
+    let n = g_recent_count
+    if n > 5 { n = 5 }
+    return n
+}
+
+fn scope_bar_pick(ray: float3) {
+    g_scope_bar_hover = 0
+    g_scope_bar_hit = panel_hit(ray, g_scope_bar_a, g_scope_bar_e, g_scope_bar_radius, SCOPE_BAR_W * SCOPE_BAR_WPP, SCOPE_BAR_H * SCOPE_BAR_WPP, curve_radius(g_curve))
+    if g_scope_bar_hit.w < 0.5 { return }
+    g_scope_bar_hit.x = g_scope_bar_hit.x / SCOPE_BAR_WPP
+    g_scope_bar_hit.y = g_scope_bar_hit.y / SCOPE_BAR_WPP
+    let x = g_scope_bar_hit.x
+    let y = g_scope_bar_hit.y
+    if x >= SCOPE_BAR_W - 44.0 && x <= SCOPE_BAR_W - 14.0 && y >= 14.0 && y <= 44.0 {
+        g_scope_bar_hover = 4
+        return
+    }
+    if x >= 24.0 && x <= SCOPE_BAR_W - 24.0 && y >= 58.0 && y <= 94.0 {
+        g_scope_bar_hover = 1
+        return
+    }
+    if x >= 24.0 && x <= 120.0 && y >= 106.0 && y <= 134.0 {
+        g_scope_bar_hover = 2
+        return
+    }
+    if x >= 132.0 && x <= 248.0 && y >= 106.0 && y <= 134.0 {
+        g_scope_bar_hover = 3
+        return
+    }
+    let rows = scope_bar_row_count()
+    for i in 0 to rows {
+        let ry = 178.0 + i as f32 * 28.0
+        if x >= 24.0 && x <= SCOPE_BAR_W - 24.0 && y >= ry && y < ry + 26.0 {
+            g_scope_bar_hover = 10 + i
+            return
+        }
+    }
+}
+
+fn scope_bar_input(v: ref view) bool {
+    if v.mouse_pressed {
+        if g_scope_bar_hit.w < 0.5 {
+            scope_bar_close()
+            return false
+        }
+        g_scope_bar_pressed = g_scope_bar_hover
+        return true
+    }
+    if v.mouse_released && g_scope_bar_pressed > 0 {
+        let pressed = g_scope_bar_pressed
+        g_scope_bar_pressed = 0
+        if pressed == g_scope_bar_hover {
+            if pressed == 2 {
+                scope_bar_submit(g_scope_bar_text)
+            } else if pressed == 3 {
+                let demo = scope_default_demo_path()
+                if demo != "" {
+                    scope_bar_submit(demo)
+                } else {
+                    g_scope_bar_error = "Demo file not found"
+                }
+            } else if pressed == 4 {
+                scope_bar_close()
+            } else if pressed >= 10 {
+                let ri = pressed - 10
+                if ri >= 0 && ri < g_recent_count {
+                    scope_bar_submit(g_recent_urls[ri])
+                }
+            }
+        }
+        return true
+    }
+    return g_scope_bar_hit.w > 0.5
+}
+
+fn draw_scope_bar_button(x: f32, y: f32, w: f32, h: f32, text: str, hot: bool) {
+    plate(x, y, w, h, 3.0, float4 { 0.098, 0.098, 0.098, 0.96 })
+    let c = float4 { 0.565, 0.565, 0.565, 0.9 }
+    let tc = float4 { 0.867, 0.867, 0.867, 1.0 }
+    if hot {
+        c = float4 { 0.933, 0.933, 0.933, 1.0 }
+        tc = float4 { 0.933, 0.933, 0.933, 1.0 }
+    }
+    ring(x, y, w, h, 3.0, c, 1.0)
+    centered_label(text, x + w * 0.5, y + (h - 14.0) * 0.5, 13.0, tc)
+}
+
+fn draw_scope_bar() {
+    draw_space(SCOPE_BAR_W, SCOPE_BAR_H, g_scope_bar_a, g_scope_bar_e, g_scope_bar_radius, SCOPE_BAR_WPP, curve_radius(g_curve), false, true)
+    plate(0.0, 0.0, SCOPE_BAR_W, SCOPE_BAR_H, 4.0, float4 { 0.071, 0.071, 0.071, 0.88 })
+    ring(0.0, 0.0, SCOPE_BAR_W, SCOPE_BAR_H, 4.0, float4 { 0.565, 0.565, 0.565, 0.85 }, 1.0)
+
+    label("Open NS Page", 24.0, 20.0, 18.0, float4 { 0.933, 0.933, 0.933, 1.0 })
+    let x_col = float4 { 0.565, 0.565, 0.565, 1.0 }
+    if g_scope_bar_hover == 4 { x_col = float4 { 0.933, 0.933, 0.933, 1.0 } }
+    centered_label("x", SCOPE_BAR_W - 28.0, 19.0, 16.0, x_col)
+
+    plate(24.0, 58.0, SCOPE_BAR_W - 48.0, 36.0, 3.0, float4 { 0.071, 0.071, 0.071, 1.0 })
+    ring(24.0, 58.0, SCOPE_BAR_W - 48.0, 36.0, 3.0, float4 { 0.933, 0.933, 0.933, 1.0 }, 1.0)
+    if g_scope_bar_text == "" {
+        label("github.com/owner/repo, path/to/app.nsc, or .ns", 34.0, 68.0, 13.0, float4 { 0.565, 0.565, 0.565, 0.9 })
+    } else {
+        label(short_title(g_scope_bar_text, 62), 34.0, 68.0, 13.0, float4 { 0.867, 0.867, 0.867, 1.0 })
+    }
+    let blink = ((g_elapsed * 2.0) as i32 % 2) == 0
+    if blink {
+        let prefix = substr(g_scope_bar_text, 0, g_scope_bar_cursor)
+        let cx = 34.0 + text_width(short_title(prefix, 62), 13.0)
+        if cx > SCOPE_BAR_W - 36.0 { cx = SCOPE_BAR_W - 36.0 }
+        plate(cx, 66.0, 1.5, 20.0, 0.0, float4 { 0.933, 0.933, 0.933, 1.0 })
+    }
+
+    draw_scope_bar_button(24.0, 106.0, 96.0, 28.0, "Open", g_scope_bar_hover == 2)
+    draw_scope_bar_button(132.0, 106.0, 116.0, 28.0, "Open Demo", g_scope_bar_hover == 3)
+    if g_scope_bar_error != "" {
+        label(short_title(g_scope_bar_error, 40), 264.0, 112.0, 12.0, float4 { 1.0, 0.467, 0.467, 1.0 })
+    }
+
+    label("Recent", 24.0, 150.0, 12.0, float4 { 0.565, 0.565, 0.565, 1.0 })
+    plate(24.0, 170.0, SCOPE_BAR_W - 48.0, 1.0, 0.0, float4 { 0.267, 0.267, 0.267, 0.9 })
+    let rows = scope_bar_row_count()
+    if rows == 0 {
+        label("No recent NS pages yet.", 24.0, 184.0, 13.0, float4 { 0.565, 0.565, 0.565, 0.85 })
+    } else {
+        for i in 0 to rows {
+            let ry = 178.0 + i as f32 * 28.0
+            let hot = g_scope_bar_hover == 10 + i
+            if hot {
+                plate(24.0, ry, SCOPE_BAR_W - 48.0, 26.0, 3.0, float4 { 0.125, 0.125, 0.125, 0.8 })
+            }
+            let tc = float4 { 0.867, 0.867, 0.867, 1.0 }
+            if hot { tc = float4 { 0.933, 0.933, 0.933, 1.0 } }
+            label(short_title(g_recent_urls[i], 68), 32.0, ry + 6.0, 12.5, tc)
+        }
+    }
+}

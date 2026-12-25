@@ -22,6 +22,7 @@ fn main() {
         return
     }
     g_font_main = font_load("oxanium")
+    scope_panels_init(v)
     if g_demo {
         demo_init()
     } else {

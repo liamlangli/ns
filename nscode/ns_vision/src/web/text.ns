@@ -1,0 +1,391 @@
+use os
+use nsfont
+
+struct vision_font {
+    texture: u32,
+    size: f32,
+    width: f32,
+    height: f32,
+    line_height: f32,
+    glyphs: [f32],
+    ascii: [i32],
+    codepoints: [i32]
+}
+let g_font_main = vision_font { 0u, 32.0, 1.0, 1.0, 40.0, [f32](0), [i32](0), [i32](0) }
+let g_font_alternate = vision_font { 0u, 32.0, 1.0, 1.0, 40.0, [f32](0), [i32](0), [i32](0) }
+let g_font_cjk = vision_font { 0u, 32.0, 1.0, 1.0, 40.0, [f32](0), [i32](0), [i32](0) }
+let g_fonts_loaded = false
+let g_cjk_loaded = false
+let g_cjk_needed = false
+
+fn split_lines(text: str) [str] {
+    let total = 0
+    for i in 0 to text.len {
+        if text[i] == 10 { total = total + 1 }
+    }
+    if text.len > 0 && text[text.len - 1] != 10 { total = total + 1 }
+    let lines = [str](total)
+    let start = 0
+    let count = 0
+    for i in 0 to text.len {
+        if text[i] == 10 {
+            let length = i - start
+            if length > 0 && text[i - 1] == 13 {
+                length = length - 1
+            }
+            lines[count] = substr(text, start, length)
+            count = count + 1
+            start = i + 1
+        }
+    }
+    if start < text.len {
+        lines[count] = substr(text, start, text.len - start)
+    }
+    return lines
+}
+
+fn numbers(text: str) [f32] {
+    let total = 0
+    let in_word = false
+    for i in 0 to text.len {
+        let space = text[i] == 32 || text[i] == 9 || text[i] == 13
+        if !space && !in_word { total = total + 1 }
+        in_word = !space
+    }
+    let out = [f32](total)
+    let i = 0
+    let count = 0
+    loop i < text.len {
+        loop i < text.len && (text[i] == 32 || text[i] == 9 || text[i] == 13) {
+            i = i + 1
+        }
+        let start = i
+        loop i < text.len && text[i] != 32 && text[i] != 9 && text[i] != 13 {
+            i = i + 1
+        }
+        if i > start {
+            out[count] = stof(substr(text, start, i - start)) as f32
+            count = count + 1
+        }
+    }
+    return out
+}
+
+fn font_empty() vision_font {
+    let ascii = [i32](256)
+    for k in 0 to 256 {
+        ascii[k] = -1
+    }
+    return vision_font {
+        0u, 32.0, 1.0, 1.0, 40.0, [f32](0), ascii, [i32](0)
+    }
+}
+
+fn font_from_nsfont(nf: nsfont_file) vision_font {
+    if !nf.ok || nf.faces.len == 0 {
+        return font_empty()
+    }
+    let face = nf.faces[0]
+    let n = face.glyphs.len
+    let ascii = [i32](256)
+    for k in 0 to 256 {
+        ascii[k] = -1
+    }
+    let codepoints = [i32](n)
+    let glyphs = [f32](n * 8)
+    for i in 0 to n {
+        let g = face.glyphs[i]
+        let base = i * 8
+        codepoints[i] = g.codepoint
+        if g.codepoint >= 0 && g.codepoint < 256 {
+            ascii[g.codepoint] = i
+        }
+        glyphs[base + 0] = g.codepoint as f32
+        glyphs[base + 1] = g.width as f32
+        glyphs[base + 2] = g.height as f32
+        glyphs[base + 3] = g.xoffset
+        glyphs[base + 4] = g.yoffset
+        glyphs[base + 5] = g.xadvance
+        glyphs[base + 6] = g.x as f32
+        glyphs[base + 7] = g.y as f32
+    }
+    return vision_font {
+        0u, face.font_size, nf.atlas_width as f32, nf.atlas_height as f32, face.line_height, glyphs, ascii, codepoints
+    }
+}
+
+fn font_try_path(path: str) str {
+    if os_path_kind(path) == 1 {
+        return path
+    }
+    return ""
+}
+
+fn font_resolve_in_root(root: str, filename: str) str {
+    if root.len == 0 {
+        return ""
+    }
+    let found = font_try_path(`{root}/.ns/ref/assets/{filename}`)
+    if found.len > 0 {
+        return found
+    }
+    return font_try_path(`{root}/.ns/lib/assets/{filename}`)
+}
+
+fn font_resolve_path(filename: str) str {
+    let found = font_try_path(`assets/{filename}`)
+    if found.len > 0 {
+        return found
+    }
+    found = font_try_path(`nscode/ns_vision/assets/{filename}`)
+    if found.len > 0 {
+        return found
+    }
+    let asset_root = os_env("NS_UI_ASSET_ROOT")
+    if asset_root.len > 0 {
+        found = font_try_path(`{asset_root}/{filename}`)
+        if found.len > 0 {
+            return found
+        }
+    }
+    found = font_try_path(`../../lib/assets/{filename}`)
+    if found.len > 0 {
+        return found
+    }
+    found = font_try_path(`lib/assets/{filename}`)
+    if found.len > 0 {
+        return found
+    }
+    found = font_try_path(`../ns/lib/assets/{filename}`)
+    if found.len > 0 {
+        return found
+    }
+    found = font_resolve_in_root(os_env("NS_HOME"), filename)
+    if found.len > 0 {
+        return found
+    }
+    let home = os_env("HOME")
+    if home.len > 0 {
+        found = font_resolve_in_root(home, filename)
+        if found.len > 0 {
+            return found
+        }
+        found = font_try_path(`{home}/ns/ref/assets/{filename}`)
+        if found.len > 0 {
+            return found
+        }
+        found = font_try_path(`{home}/ns/lib/assets/{filename}`)
+        if found.len > 0 {
+            return found
+        }
+        return ""
+    }
+    return font_resolve_in_root(os_env("USERPROFILE"), filename)
+}
+
+fn font_load(name: str) vision_font {
+    let packed_path = font_resolve_path(`{name}.nsfont`)
+    if packed_path.len == 0 {
+        return font_empty()
+    }
+    let nf = nsfont_read(packed_path)
+    let font = font_from_nsfont(nf)
+    if font.codepoints.len > 0 {
+        if nf.image_codec == NSFONT_IMAGE_MSDF {
+            let pixels = nsfont_decode_msdf_rgba(nf)
+            font.texture = load_texture_rgba(pixels, nf.atlas_width, nf.atlas_height, packed_path)
+        } else {
+            font.texture = load_texture_bytes(nf.image, packed_path)
+        }
+    }
+    return font
+}
+
+fn active_font() vision_font {
+    if g_font_choice == 1 && g_font_alternate.texture != 0u {
+        return g_font_alternate
+    }
+    return g_font_main
+}
+
+fn codepoint(text: str, at: i32) float2 {
+    let c = text[at]
+    if c < 128 {
+        return float2 {
+            c as f32, 1.0
+        }
+    }
+    if c < 224 && at + 1 < text.len {
+        return float2 {
+            ((c & 31) * 64 + (text[at + 1] & 63)) as f32, 2.0
+        }
+    }
+    if c < 240 && at + 2 < text.len {
+        return float2 {
+            ((c & 15) * 4096 + (text[at + 1] & 63) * 64 + (text[at + 2] & 63)) as f32, 3.0
+        }
+    }
+    if at + 3 < text.len {
+        return float2 {
+            ((c & 7) * 262144 + (text[at + 1] & 63) * 4096 + (text[at + 2] & 63) * 64 + (text[at + 3] & 63)) as f32, 4.0
+        }
+    }
+    return float2 {
+        63, 1
+    }
+}
+
+fn glyph_slot(font: vision_font, cp: i32) i32 {
+    if cp >= 0 && cp < 256 {
+        if font.ascii.len >= 256 {
+            return font.ascii[cp]
+        }
+        return -1
+    }
+    let lo = 0
+    let hi = font.codepoints.len - 1
+    loop lo <= hi {
+        let mid = lo + (hi - lo) / 2
+        let cur = font.codepoints[mid]
+        if cur == cp {
+            return mid
+        }
+        if cur < cp {
+            lo = mid + 1
+        } else {
+            hi = mid - 1
+        }
+    }
+    return -1
+}
+
+fn font_for_codepoint(cp: i32) vision_font {
+    let font = active_font()
+    if glyph_slot(font, cp) >= 0 {
+        return font
+    }
+    if !g_cjk_loaded {
+        g_cjk_needed = true
+    } else if glyph_slot(g_font_cjk, cp) >= 0 {
+        return g_font_cjk
+    }
+    return font
+}
+
+fn text_width(text: str, size: f32) f32 {
+    if !g_fonts_loaded {
+        return text.len as f32 * size * 0.5
+    }
+    let width: f32 = 0.0
+    let i = 0
+    loop i < text.len {
+        let cp = codepoint(text, i)
+        i = i + cp.y as i32
+        let font = font_for_codepoint(cp.x as i32)
+        let slot = glyph_slot(font, cp.x as i32)
+        if slot >= 0 {
+            width = width + font.glyphs[slot * 8 + 5] * size / font.size
+        } else {
+            width = width + size * 0.5
+        }
+    }
+    return width
+}
+
+fn label(text: str, x: f32, y: f32, size: f32, rgba: float4) {
+    if !g_fonts_loaded {
+        return
+    }
+    let cursor = x
+    let i = 0
+    loop i < text.len {
+        let cp = codepoint(text, i)
+        i = i + cp.y as i32
+        let font = font_for_codepoint(cp.x as i32)
+        if font.texture == 0u {
+            cursor = cursor + size * 0.5
+            continue
+        }
+        let slot = glyph_slot(font, cp.x as i32)
+        if slot < 0 {
+            cursor = cursor + size * 0.5
+            continue
+        }
+        let offset = slot * 8
+        let scale = size / font.size
+        let width = font.glyphs[offset + 1]
+        let height = font.glyphs[offset + 2]
+        let gx = font.glyphs[offset + 6]
+        let gy = font.glyphs[offset + 7]
+        if width > 0.0 && height > 0.0 {
+            draw_quad(3, font.texture, cursor + font.glyphs[offset + 3] * scale, y + font.glyphs[offset + 4] * scale, width * scale, height * scale, 0.0, rgba, 0.0, float4 {
+                gx / font.width, gy / font.height, (gx + width) / font.width, (gy + height) / font.height
+            })
+        }
+        cursor = cursor + font.glyphs[offset + 5] * scale
+    }
+}
+
+fn centered_label(text: str, x: f32, y: f32, size: f32, rgba: float4) {
+    label(text, x - text_width(text, size) * 0.5, y, size, rgba)
+}
+
+// One glyph centred on (x, y) by its own ink box in the active font, for a
+// symbol such as "+" that must sit in the middle of a shape whatever the
+// font's baseline and padding.
+fn centered_mark(text: str, x: f32, y: f32, size: f32, rgba: float4) {
+    if !g_fonts_loaded {
+        return
+    }
+    let cp = codepoint(text, 0).x as i32
+    let font = font_for_codepoint(cp)
+    if font.texture == 0u {
+        return
+    }
+    let slot = glyph_slot(font, cp)
+    if slot < 0 {
+        centered_label(text, x, y - size * 0.5, size, rgba)
+        return
+    }
+    let offset = slot * 8
+    let scale = size / font.size
+    let left = x - (font.glyphs[offset + 3] + font.glyphs[offset + 1] * 0.5) * scale
+    let top = y - (font.glyphs[offset + 4] + font.glyphs[offset + 2] * 0.5) * scale
+    label(text, left, top, size, rgba)
+}
+
+fn short_title(text: str, maximum: i32) str {
+    let i = 0
+    let count = 0
+    loop i < text.len && count < maximum {
+        let cp = codepoint(text, i)
+        i = i + cp.y as i32
+        count = count + 1
+    }
+    if i < text.len {
+        return substr(text, 0, i) + "..."
+    }
+    return text
+}
+
+fn format_two_digits(value: i32) str {
+    if value < 10 {
+        return `0{value}`
+    }
+    return `{value}`
+}
+
+fn format_clock_time() str {
+    let d = os_date_now()
+    return `{format_two_digits(d.hour)}:{format_two_digits(d.minute)}`
+}
+
+fn format_clock_date() str {
+    let d = os_date_now()
+    let months = split_lines("Jan\nFeb\nMar\nApr\nMay\nJun\nJul\nAug\nSep\nOct\nNov\nDec")
+    let m = d.month - 1
+    if m < 0 || m >= months.len {
+        m = 0
+    }
+    return `{months[m]} {d.day}, {d.year}`
+}

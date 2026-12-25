@@ -12,6 +12,7 @@
 #include <assert.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -378,6 +379,104 @@ static bool mtl_cache_available(void) {
     return _mtl_cache.path && _mtl_cache.adopt;
 }
 
+static pthread_mutex_t _mtl_pso_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t _mtl_cache_path_lock = PTHREAD_MUTEX_INITIALIZER;
+static dispatch_queue_t _mtl_cache_queue = nil;
+
+static dispatch_queue_t mtl_cache_queue(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        _mtl_cache_queue = dispatch_queue_create("ns.gpu.metal.archive", attr);
+    });
+    return _mtl_cache_queue;
+}
+
+static NSString *mtl_cache_copy_path(const char *name, u64 hash) {
+    if (!name || !name[0] || !mtl_cache_available()) return nil;
+    pthread_mutex_lock(&_mtl_cache_path_lock);
+    const char *path = _mtl_cache.path(name, hash);
+    NSString *copy = (path && path[0]) ? [NSString stringWithUTF8String:path] : nil;
+    pthread_mutex_unlock(&_mtl_cache_path_lock);
+    return copy;
+}
+
+static void mtl_cache_write_archive(id<MTLBinaryArchive> archive, NSString *target_path,
+                                    NSString *cache_name, u64 cache_hash, bool has_builtin) {
+    if (!archive || !target_path) return;
+    NSString *scratch = [target_path stringByAppendingString:@".part"];
+    if (!scratch) return;
+    [[NSFileManager defaultManager] removeItemAtPath:scratch error:nil];
+    NSError *error = nil;
+    if (![archive serializeToURL:[NSURL fileURLWithPath:scratch] error:&error]) {
+        [[NSFileManager defaultManager] removeItemAtPath:scratch error:nil];
+        return;
+    }
+    if (has_builtin) {
+        if (rename([scratch UTF8String], [target_path UTF8String]) != 0) {
+            unlink([scratch UTF8String]);
+        }
+    } else if (cache_name) {
+        pthread_mutex_lock(&_mtl_cache_path_lock);
+        _mtl_cache.adopt([cache_name UTF8String], cache_hash, [scratch UTF8String]);
+        pthread_mutex_unlock(&_mtl_cache_path_lock);
+    }
+}
+
+static void mtl_shader_cache_store_render_async(id<MTLBinaryArchive> archive,
+                                                  const char *cache_name, u64 cache_hash,
+                                                  MTLRenderPipelineDescriptor *desc) {
+    if (!archive || !cache_name || !cache_name[0] || !desc) return;
+    NSString *target_path = mtl_cache_copy_path(cache_name, cache_hash);
+    if (!target_path) return;
+    bool has_builtin = _mtl_cache.has_builtin;
+    NSString *name_copy = [NSString stringWithUTF8String:cache_name];
+    MTLRenderPipelineDescriptor *desc_copy = [desc copy];
+#ifndef ENABLE_ARC
+    [archive retain];
+    [target_path retain];
+    [name_copy retain];
+#endif
+    dispatch_async(mtl_cache_queue(), ^{
+        if ([archive addRenderPipelineFunctionsWithDescriptor:desc_copy error:nil]) {
+            mtl_cache_write_archive(archive, target_path, name_copy, cache_hash, has_builtin);
+        }
+#ifndef ENABLE_ARC
+        [desc_copy release];
+        [name_copy release];
+        [target_path release];
+        [archive release];
+#endif
+    });
+}
+
+static void mtl_shader_cache_store_compute_async(id<MTLBinaryArchive> archive,
+                                                   const char *cache_name, u64 cache_hash,
+                                                   MTLComputePipelineDescriptor *desc) {
+    if (!archive || !cache_name || !cache_name[0] || !desc) return;
+    NSString *target_path = mtl_cache_copy_path(cache_name, cache_hash);
+    if (!target_path) return;
+    bool has_builtin = _mtl_cache.has_builtin;
+    NSString *name_copy = [NSString stringWithUTF8String:cache_name];
+    MTLComputePipelineDescriptor *desc_copy = [desc copy];
+#ifndef ENABLE_ARC
+    [archive retain];
+    [target_path retain];
+    [name_copy retain];
+#endif
+    dispatch_async(mtl_cache_queue(), ^{
+        if ([archive addComputePipelineFunctionsWithDescriptor:desc_copy error:nil]) {
+            mtl_cache_write_archive(archive, target_path, name_copy, cache_hash, has_builtin);
+        }
+#ifndef ENABLE_ARC
+        [desc_copy release];
+        [name_copy release];
+        [target_path release];
+        [archive release];
+#endif
+    });
+}
+
 typedef struct gpu_shader_mtl {
     id<MTLLibrary> vertex_lib;
     id<MTLLibrary> fragment_lib;
@@ -389,6 +488,7 @@ typedef struct gpu_shader_mtl {
     gpu_mtl_pso_entry v2_psos[GPU_MTL_PSO_SLOTS];
     u32 v2_pso_count;
     u32 v2_pso_next; // the slot replaced once all are taken
+    u32 generation;  // incremented on destroy so async PSO callbacks detect slot reuse
     // Compiled-pipeline cache: `archive` holds every pipeline this shader has
     // been drawn with, `cache_name`/`cache_hash` address its storage entry.
     id<MTLBinaryArchive> archive;
@@ -811,6 +911,9 @@ void gpu_destroy_device() {
         for (i32 i = 0; i < GPU_SWAP_BUFFER_COUNT; ++i) {
             dispatch_semaphore_signal(_state.semaphore);
         }
+    }
+    if (_mtl_cache_queue != nil) {
+        dispatch_sync(_mtl_cache_queue, ^{});
     }
     mtl_v2_fx_destroy_all();
     if (_state.pixel_buffer_cache) CFRelease(_state.pixel_buffer_cache);
@@ -1765,25 +1868,7 @@ static bool mtl_archive_first_use(gpu_shader_mtl *shader, const gpu_mtl_pipeline
 
 // Serialize the archive over its storage entry. MTLBinaryArchive refuses to
 // write onto an existing file, so it writes beside the entry and storage moves
-// the result into place.
-static void mtl_shader_cache_store(gpu_shader_mtl *record) {
-    if (!record->archive || !record->cache_name[0] || !mtl_cache_available()) return;
-    const char *path = _mtl_cache.path(record->cache_name, record->cache_hash);
-    if (!path || !path[0]) return;
-    NSString *scratch = [[NSString stringWithUTF8String:path] stringByAppendingString:@".part"];
-    if (!scratch) return;
-    [[NSFileManager defaultManager] removeItemAtPath:scratch error:nil];
-    NSError *error = nil;
-    if (![record->archive serializeToURL:[NSURL fileURLWithPath:scratch] error:&error]) {
-        [[NSFileManager defaultManager] removeItemAtPath:scratch error:nil];
-        // A device that cannot serialize archives keeps working uncached.
-        record->cache_name[0] = '\0';
-        return;
-    }
-    if (!_mtl_cache.adopt(record->cache_name, record->cache_hash, [scratch UTF8String])) {
-        record->cache_name[0] = '\0';
-    }
-}
+// the result into place (performed asynchronously on mtl_cache_queue).
 
 static u32 mtl_v2_shader_graphics_create(const char *vs_src, const char *fs_src,
                                          const char *vs_entry, const char *fs_entry,
@@ -1809,11 +1894,13 @@ static u32 mtl_v2_shader_graphics_create(const char *vs_src, const char *fs_src,
     }
     u32 id = _state.shader_count++;
     gpu_shader_mtl *record = &_state.shaders[id];
+    u32 gen = record->generation;
     *record = (gpu_shader_mtl){
         .vertex_lib = vertex_lib,
         .fragment_lib = fragment_lib,
         .vertex_func = vertex_func,
         .fragment_func = fragment_func,
+        .generation = gen,
     };
     mtl_shader_cache_open(record, name, hash);
     record->uses_root = mtl_source_uses(vs_src, "ns_root") || mtl_source_uses(fs_src, "ns_root");
@@ -1857,9 +1944,8 @@ static u32 mtl_v2_shader_compute_create(const char *src, const char *entry,
                                                                            options:MTLPipelineOptionNone
                                                                         reflection:NULL
                                                                              error:&error];
-            if (pipeline && record.archive &&
-                [record.archive addComputePipelineFunctionsWithDescriptor:desc error:nil]) {
-                mtl_shader_cache_store(&record);
+            if (pipeline && record.archive) {
+                mtl_shader_cache_store_compute_async(record.archive, record.cache_name, record.cache_hash, desc);
             }
         }
 #ifndef ENABLE_ARC
@@ -1876,6 +1962,7 @@ static u32 mtl_v2_shader_compute_create(const char *src, const char *entry,
         return 0;
     }
     u32 id = _state.shader_count++;
+    record.generation = _state.shaders[id].generation;
     record.compute_lib = library;
     record.compute_func = function;
     record.compute_pso = pipeline;
@@ -1892,6 +1979,8 @@ static u32 mtl_v2_shader_compute_create(const char *src, const char *entry,
 static void mtl_v2_shader_destroy(u32 shader) {
     if (!shader || shader >= GPU_RESOURCE_POOL_SIZE) return;
     gpu_shader_mtl *record = &_state.shaders[shader];
+    pthread_mutex_lock(&_mtl_pso_lock);
+    u32 next_gen = record->generation + 1;
 #ifndef ENABLE_ARC
     [record->vertex_func release];
     [record->fragment_func release];
@@ -1904,6 +1993,8 @@ static void mtl_v2_shader_destroy(u32 shader) {
     [record->archive release];
 #endif
     memset(record, 0, sizeof(*record));
+    record->generation = next_gen;
+    pthread_mutex_unlock(&_mtl_pso_lock);
 }
 
 static void mtl_v2_ensure_frame(void) {
@@ -2201,6 +2292,63 @@ static void mtl_v2_bind_root(gpu_shader_mtl *shader, id<MTLCommandEncoder> encod
     }
 }
 
+// Build a Metal render pipeline descriptor from shader functions and a
+// normalized pipeline key (depth/stencil fields ignored).
+static MTLRenderPipelineDescriptor *mtl_v2_make_render_pipeline_desc(
+    id<MTLFunction> vertex_func, id<MTLFunction> fragment_func,
+    const gpu_mtl_pipeline_key *key) {
+    MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
+    desc.vertexFunction = vertex_func;
+    desc.fragmentFunction = fragment_func;
+    desc.rasterSampleCount = (NSUInteger)(key->sample_count > 1 ? key->sample_count : 1);
+    for (u32 i = 0; i < 4; ++i) {
+        desc.colorAttachments[i].pixelFormat = key->colors[i];
+        desc.colorAttachments[i].writeMask = (MTLColorWriteMask)key->state.color_mask;
+        if (key->state.blend_preset != GPU_BLEND_OFF) {
+            desc.colorAttachments[i].blendingEnabled = YES;
+            desc.colorAttachments[i].rgbBlendOperation = MTLBlendOperationAdd;
+            desc.colorAttachments[i].alphaBlendOperation = MTLBlendOperationAdd;
+            if (key->state.blend_preset == GPU_BLEND_ADDITIVE) {
+                desc.colorAttachments[i].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+                desc.colorAttachments[i].destinationRGBBlendFactor = MTLBlendFactorOne;
+            } else if (key->state.blend_preset == GPU_BLEND_PREMULTIPLIED) {
+                desc.colorAttachments[i].sourceRGBBlendFactor = MTLBlendFactorOne;
+                desc.colorAttachments[i].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            } else {
+                desc.colorAttachments[i].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+                desc.colorAttachments[i].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            }
+            desc.colorAttachments[i].sourceAlphaBlendFactor = MTLBlendFactorOne;
+            desc.colorAttachments[i].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+        }
+    }
+    desc.depthAttachmentPixelFormat = key->depth;
+    desc.stencilAttachmentPixelFormat = key->stencil;
+    return desc;
+}
+
+static void mtl_v2_insert_pso_locked(gpu_shader_mtl *shader, const gpu_mtl_pipeline_key *key,
+                                     id<MTLRenderPipelineState> pso) {
+    for (u32 i = 0; i < shader->v2_pso_count; ++i) {
+        if (memcmp(&shader->v2_psos[i].key, key, sizeof(*key)) == 0) return;
+    }
+    u32 slot = shader->v2_pso_count;
+    if (slot < GPU_MTL_PSO_SLOTS) {
+        shader->v2_pso_count++;
+    } else {
+        slot = shader->v2_pso_next;
+        shader->v2_pso_next = (slot + 1) % GPU_MTL_PSO_SLOTS;
+#ifndef ENABLE_ARC
+        [shader->v2_psos[slot].pso release];
+#endif
+    }
+#ifndef ENABLE_ARC
+    [pso retain];
+#endif
+    shader->v2_psos[slot].key = *key;
+    shader->v2_psos[slot].pso = pso;
+}
+
 // The pipeline for the current render state and pass formats, built on the
 // shader's first draw under them and kept for later ones; nil on failure.
 static id<MTLRenderPipelineState> mtl_v2_ensure_pipeline(gpu_shader_mtl *shader) {
@@ -2219,39 +2367,22 @@ static id<MTLRenderPipelineState> mtl_v2_ensure_pipeline(gpu_shader_mtl *shader)
     key.depth = _state.v2_pass_depth;
     key.stencil = _state.v2_pass_stencil;
     key.sample_count = _state.v2_pass_sample_count > 1 ? _state.v2_pass_sample_count : 1;
+
+    pthread_mutex_lock(&_mtl_pso_lock);
     for (u32 i = 0; i < shader->v2_pso_count; ++i) {
-        if (memcmp(&shader->v2_psos[i].key, &key, sizeof(key)) == 0) return shader->v2_psos[i].pso;
-    }
-    MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
-    desc.vertexFunction = shader->vertex_func;
-    desc.fragmentFunction = shader->fragment_func;
-    desc.rasterSampleCount = (NSUInteger)key.sample_count;
-    for (u32 i = 0; i < 4; ++i) {
-        desc.colorAttachments[i].pixelFormat = _state.v2_pass_colors[i];
-        desc.colorAttachments[i].writeMask = (MTLColorWriteMask)_state.v2_render_state.color_mask;
-        if (_state.v2_render_state.blend_preset != GPU_BLEND_OFF) {
-            desc.colorAttachments[i].blendingEnabled = YES;
-            desc.colorAttachments[i].rgbBlendOperation = MTLBlendOperationAdd;
-            desc.colorAttachments[i].alphaBlendOperation = MTLBlendOperationAdd;
-            if (_state.v2_render_state.blend_preset == GPU_BLEND_ADDITIVE) {
-                desc.colorAttachments[i].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
-                desc.colorAttachments[i].destinationRGBBlendFactor = MTLBlendFactorOne;
-            } else if (_state.v2_render_state.blend_preset == GPU_BLEND_PREMULTIPLIED) {
-                desc.colorAttachments[i].sourceRGBBlendFactor = MTLBlendFactorOne;
-                desc.colorAttachments[i].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-            } else {
-                desc.colorAttachments[i].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
-                desc.colorAttachments[i].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-            }
-            desc.colorAttachments[i].sourceAlphaBlendFactor = MTLBlendFactorOne;
-            desc.colorAttachments[i].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+        if (memcmp(&shader->v2_psos[i].key, &key, sizeof(key)) == 0) {
+            id<MTLRenderPipelineState> hit = shader->v2_psos[i].pso;
+            pthread_mutex_unlock(&_mtl_pso_lock);
+            return hit;
         }
     }
-    desc.depthAttachmentPixelFormat = _state.v2_pass_depth;
-    desc.stencilAttachmentPixelFormat = _state.v2_pass_stencil;
+    bool try_archive = shader->archive != nil && mtl_archive_first_use(shader, &key);
+    pthread_mutex_unlock(&_mtl_pso_lock);
+
+    MTLRenderPipelineDescriptor *desc = mtl_v2_make_render_pipeline_desc(shader->vertex_func, shader->fragment_func, &key);
     NSError *error = nil;
     id<MTLRenderPipelineState> pso = nil;
-    if (shader->archive && mtl_archive_first_use(shader, &key)) {
+    if (try_archive) {
         // Ask the archive alone first: a hit skips the compile, and a miss has
         // to be told apart from it so the compiled pipeline can be recorded.
         desc.binaryArchives = @[shader->archive];
@@ -2261,12 +2392,10 @@ static id<MTLRenderPipelineState> mtl_v2_ensure_pipeline(gpu_shader_mtl *shader)
                                                                    error:&error];
         if (!pso) {
             error = nil;
+            desc.binaryArchives = nil;
             pso = [_state.device.device newRenderPipelineStateWithDescriptor:desc error:&error];
-            // Each distinct render state is its own archive entry, so a shader
-            // drawn under several states grows its entry until every
-            // combination the program uses is on disk.
-            if (pso && [shader->archive addRenderPipelineFunctionsWithDescriptor:desc error:nil]) {
-                mtl_shader_cache_store(shader);
+            if (pso && shader->archive) {
+                mtl_shader_cache_store_render_async(shader->archive, shader->cache_name, shader->cache_hash, desc);
             }
         }
     }
@@ -2275,26 +2404,228 @@ static id<MTLRenderPipelineState> mtl_v2_ensure_pipeline(gpu_shader_mtl *shader)
         desc.binaryArchives = nil;
         pso = [_state.device.device newRenderPipelineStateWithDescriptor:desc error:&error];
     }
-#ifndef ENABLE_ARC
-    [desc release];
-#endif
     if (!pso) {
+#ifndef ENABLE_ARC
+        [desc release];
+#endif
         NSLog(@"Failed to create v2 render pipeline: %@", error);
         return nil;
     }
-    u32 slot = shader->v2_pso_count;
-    if (slot < GPU_MTL_PSO_SLOTS) {
-        shader->v2_pso_count++;
-    } else {
-        slot = shader->v2_pso_next;
-        shader->v2_pso_next = (slot + 1) % GPU_MTL_PSO_SLOTS;
+    pthread_mutex_lock(&_mtl_pso_lock);
+    mtl_v2_insert_pso_locked(shader, &key, pso);
+    pthread_mutex_unlock(&_mtl_pso_lock);
 #ifndef ENABLE_ARC
-        [shader->v2_psos[slot].pso release];
+    [pso release];
+    [desc release];
 #endif
-    }
-    shader->v2_psos[slot].key = key;
-    shader->v2_psos[slot].pso = pso;
     return pso;
+}
+
+static gpu_mtl_pipeline_key mtl_v2_normalize_key(const gpu_v2_state_desc *state,
+                                                 const MTLPixelFormat colors[4],
+                                                 MTLPixelFormat depth, MTLPixelFormat stencil,
+                                                 u32 sample_count) {
+    gpu_mtl_pipeline_key key;
+    memset(&key, 0, sizeof(key));
+    key.state = *state;
+    key.state.depth_compare = 0;
+    key.state.depth_write = false;
+    key.state.stencil_compare = 0;
+    key.state.stencil_pass_op = 0;
+    memcpy(key.colors, colors, sizeof(key.colors));
+    key.depth = depth;
+    key.stencil = stencil;
+    key.sample_count = sample_count > 1 ? sample_count : 1;
+    return key;
+}
+
+static ns_bool mtl_v2_pipeline_prewarm_key(u32 shader_id, const gpu_mtl_pipeline_key *key,
+                                           i32 priority, u32 handle) {
+    if (!_state.valid || !_state.device.device || !shader_id || shader_id >= _state.shader_count) {
+        return false;
+    }
+    gpu_shader_mtl *shader = &_state.shaders[shader_id];
+    pthread_mutex_lock(&_mtl_pso_lock);
+    if (!shader->vertex_func || !shader->fragment_func) {
+        pthread_mutex_unlock(&_mtl_pso_lock);
+        return false;
+    }
+    for (u32 i = 0; i < shader->v2_pso_count; ++i) {
+        if (memcmp(&shader->v2_psos[i].key, key, sizeof(*key)) == 0) {
+            pthread_mutex_unlock(&_mtl_pso_lock);
+            return false;
+        }
+    }
+    u32 gen = shader->generation;
+    id<MTLDevice> device = _state.device.device;
+    id<MTLFunction> vf = shader->vertex_func;
+    id<MTLFunction> ff = shader->fragment_func;
+    id<MTLBinaryArchive> archive = shader->archive;
+    bool archive_first = (archive != nil && mtl_archive_first_use(shader, key));
+    char cache_name_buf[GPU_MTL_CACHE_NAME_CAPACITY];
+    memcpy(cache_name_buf, shader->cache_name, sizeof(cache_name_buf));
+    u64 cache_hash = shader->cache_hash;
+#ifndef ENABLE_ARC
+    [device retain];
+    [vf retain];
+    [ff retain];
+    [archive retain];
+#endif
+    pthread_mutex_unlock(&_mtl_pso_lock);
+
+    NSString *name_copy = cache_name_buf[0] ? [NSString stringWithUTF8String:cache_name_buf] : nil;
+    NSString *target_path = (archive != nil && cache_name_buf[0]) ? mtl_cache_copy_path(cache_name_buf, cache_hash) : nil;
+    bool has_builtin = _mtl_cache.has_builtin;
+    MTLRenderPipelineDescriptor *desc = mtl_v2_make_render_pipeline_desc(vf, ff, key);
+    gpu_mtl_pipeline_key key_copy = *key;
+#ifndef ENABLE_ARC
+    [name_copy retain];
+    [target_path retain];
+#endif
+    long qos = priority == GPU_PIPELINE_PRIORITY_HIGH ? QOS_CLASS_USER_INITIATED : QOS_CLASS_UTILITY;
+    dispatch_async(dispatch_get_global_queue(qos, 0), ^{
+        if (archive_first && archive != nil) {
+            desc.binaryArchives = @[archive];
+            NSError *arch_err = nil;
+            id<MTLRenderPipelineState> hit = [device newRenderPipelineStateWithDescriptor:desc
+                                                                                 options:MTLPipelineOptionFailOnBinaryArchiveMiss
+                                                                              reflection:NULL
+                                                                                   error:&arch_err];
+            if (hit != nil) {
+                pthread_mutex_lock(&_mtl_pso_lock);
+                if (_state.valid && shader_id < _state.shader_count &&
+                    _state.shaders[shader_id].generation == gen) {
+                    mtl_v2_insert_pso_locked(&_state.shaders[shader_id], &key_copy, hit);
+                }
+                pthread_mutex_unlock(&_mtl_pso_lock);
+                gpu_v2_prewarm_complete(handle, true);
+#ifndef ENABLE_ARC
+                [hit release];
+                [desc release];
+                [target_path release];
+                [name_copy release];
+                [archive release];
+                [ff release];
+                [vf release];
+                [device release];
+#endif
+                return;
+            }
+        }
+        desc.binaryArchives = nil;
+        [device newRenderPipelineStateWithDescriptor:desc
+                                   completionHandler:^(id<MTLRenderPipelineState> pso, NSError *err) {
+            (void)err;
+            if (pso != nil) {
+                pthread_mutex_lock(&_mtl_pso_lock);
+                if (_state.valid && shader_id < _state.shader_count &&
+                    _state.shaders[shader_id].generation == gen) {
+                    mtl_v2_insert_pso_locked(&_state.shaders[shader_id], &key_copy, pso);
+                }
+                pthread_mutex_unlock(&_mtl_pso_lock);
+                if (archive != nil && target_path != nil && name_copy != nil) {
+                    MTLRenderPipelineDescriptor *store_desc = [desc copy];
+#ifndef ENABLE_ARC
+                    [archive retain];
+                    [target_path retain];
+                    [name_copy retain];
+#endif
+                    dispatch_async(mtl_cache_queue(), ^{
+                        if ([archive addRenderPipelineFunctionsWithDescriptor:store_desc error:nil]) {
+                            mtl_cache_write_archive(archive, target_path, name_copy, cache_hash, has_builtin);
+                        }
+#ifndef ENABLE_ARC
+                        [store_desc release];
+                        [name_copy release];
+                        [target_path release];
+                        [archive release];
+#endif
+                    });
+                }
+            }
+            gpu_v2_prewarm_complete(handle, pso != nil);
+#ifndef ENABLE_ARC
+            [desc release];
+            [target_path release];
+            [name_copy release];
+            [archive release];
+            [ff release];
+            [vf release];
+            [device release];
+#endif
+        }];
+    });
+    return true;
+}
+
+static ns_bool mtl_v2_pipeline_prewarm_compute(u32 shader, i32 priority, u32 handle) {
+    ns_unused(shader);
+    ns_unused(priority);
+    ns_unused(handle);
+    // Compute PSOs are already created during shader creation.
+    return false;
+}
+
+static ns_bool mtl_v2_pipeline_prewarm_graphics(u32 shader, const gpu_v2_state_desc *state,
+                                                i32 color0_fmt, i32 color1_fmt,
+                                                i32 color2_fmt, i32 color3_fmt,
+                                                i32 depth_fmt, i32 sample_count,
+                                                i32 priority, u32 handle) {
+    if (!state) return false;
+    MTLPixelFormat colors[4] = {
+        _mtl_pixel_format((gpu_pixel_format)color0_fmt),
+        _mtl_pixel_format((gpu_pixel_format)color1_fmt),
+        _mtl_pixel_format((gpu_pixel_format)color2_fmt),
+        _mtl_pixel_format((gpu_pixel_format)color3_fmt),
+    };
+    MTLPixelFormat depth = _mtl_pixel_format((gpu_pixel_format)depth_fmt);
+    MTLPixelFormat stencil = depth == MTLPixelFormatDepth32Float_Stencil8 ? depth : MTLPixelFormatInvalid;
+    gpu_mtl_pipeline_key key = mtl_v2_normalize_key(state, colors, depth, stencil,
+                                                    sample_count > 1 ? (u32)sample_count : 1);
+    return mtl_v2_pipeline_prewarm_key(shader, &key, priority, handle);
+}
+
+static ns_bool mtl_v2_pipeline_prewarm_pass(u32 shader, const gpu_v2_state_desc *state,
+                                            u32 color0, u32 color1, u32 color2, u32 color3,
+                                            u32 depth_tex, i32 priority, u32 handle) {
+    if (!state) return false;
+    u32 tex_ids[4] = {color0, color1, color2, color3};
+    MTLPixelFormat colors[4] = {0, 0, 0, 0};
+    u32 sample_count = 1;
+    for (u32 i = 0; i < 4; ++i) {
+        if (!tex_ids[i] || tex_ids[i] >= _state.texture_count) continue;
+        gpu_texture_mtl *t = &_state.textures[tex_ids[i]];
+        colors[i] = _mtl_pixel_format(t->format);
+        if (t->sample_count > sample_count) sample_count = t->sample_count;
+    }
+    MTLPixelFormat depth = MTLPixelFormatInvalid;
+    MTLPixelFormat stencil = MTLPixelFormatInvalid;
+    if (depth_tex && depth_tex < _state.texture_count) {
+        gpu_texture_mtl *dt = &_state.textures[depth_tex];
+        depth = _mtl_pixel_format(dt->format);
+        if (depth == MTLPixelFormatDepth32Float_Stencil8) stencil = depth;
+        if (dt->sample_count > sample_count) sample_count = dt->sample_count;
+    }
+    gpu_mtl_pipeline_key key = mtl_v2_normalize_key(state, colors, depth, stencil, sample_count);
+    return mtl_v2_pipeline_prewarm_key(shader, &key, priority, handle);
+}
+
+static ns_bool mtl_v2_pipeline_prewarm_screen(u32 shader, const gpu_v2_state_desc *state,
+                                              ns_bool depth_test, i32 priority, u32 handle) {
+    if (!state) return false;
+    ns_unused(depth_test);
+    MTLPixelFormat colors[4] = {
+        _state.swapchain.color_format ? _mtl_pixel_format(_state.swapchain.color_format) : MTLPixelFormatBGRA8Unorm,
+        MTLPixelFormatInvalid,
+        MTLPixelFormatInvalid,
+        MTLPixelFormatInvalid,
+    };
+    u32 sample_count = _state.swapchain.sample_count > 1 ? (u32)_state.swapchain.sample_count : 1;
+    gpu_mtl_pipeline_key key = mtl_v2_normalize_key(state, colors,
+                                                    MTLPixelFormatDepth32Float_Stencil8,
+                                                    MTLPixelFormatDepth32Float_Stencil8,
+                                                    sample_count);
+    return mtl_v2_pipeline_prewarm_key(shader, &key, priority, handle);
 }
 
 // The depth-stencil state for the current render state and pass. Without a
@@ -2739,4 +3070,8 @@ static const gpu_v2_ops _mtl_v2_ops = {
     .draw_indirect = mtl_v2_draw_indirect,
     .dispatch = mtl_v2_dispatch,
     .dispatch_indirect = mtl_v2_dispatch_indirect,
+    .pipeline_prewarm_compute = mtl_v2_pipeline_prewarm_compute,
+    .pipeline_prewarm_graphics = mtl_v2_pipeline_prewarm_graphics,
+    .pipeline_prewarm_pass = mtl_v2_pipeline_prewarm_pass,
+    .pipeline_prewarm_screen = mtl_v2_pipeline_prewarm_screen,
 };

@@ -1,0 +1,869 @@
+struct launcher_removal {
+    active: bool,
+    saved: bool,
+    started: f32,
+    x: f32,
+    y: f32,
+    size: f32
+}
+
+struct launcher_motion {
+    kind: i32,
+    started: f32,
+    from: float4
+}
+
+struct launcher_position {
+    index: i32,
+    cell: float4
+}
+
+lit LAUNCHER_HOLD = 1
+lit LAUNCHER_SLIDE = 2
+lit LAUNCHER_RETURN = 3
+lit SLIDE_DURATION: f32 = 0.30
+lit RETURN_DURATION: f32 = 0.34
+lit LAUNCHER_CELL_ABOUT = 0
+lit LAUNCHER_CELL_SETTINGS = 1
+lit LAUNCHER_CELL_XR = 2
+lit LAUNCHER_USER_START = 3
+
+fn launcher_cell_for_order(order_index: i32) i32 {
+    if order_index <= 0 {
+        return 0
+    }
+    return order_index + 2
+}
+
+fn launcher_order_for_cell(cell_index: i32) i32 {
+    if cell_index == LAUNCHER_CELL_ABOUT {
+        return 0
+    }
+    if cell_index >= LAUNCHER_USER_START && cell_index < g_page_count + 2 {
+        return cell_index - 2
+    }
+    return -1
+}
+
+fn launcher_add_cell() i32 {
+    return g_page_count + 2
+}
+
+fn launcher_cell_screen_rect(index: i32) float4 {
+    if g_launcher_mode == 0 || g_launcher_view != 0 || index < 0 || index >= g_cell_count {
+        return float4 { 0, 0, 0, 0 }
+    }
+    let cell = g_cells[index]
+    if cell.w <= ease(0.3) {
+        return float4 { 0, 0, 0, 0 }
+    }
+    let scale = launcher_scale()
+    let cx = (cell.x - 380.0) * scale + g_frame_w * 0.5
+    let cy = (cell.y - 350.0) * scale + g_frame_h * 0.5
+    let r = cell.z * 0.92 * scale
+    return float4 { cx - r, cy - r, r * 2.0, r * 2.0 }
+}
+
+let g_launcher_page_order = [i32](MAX_PAGES)
+let g_launcher_removals = [launcher_removal](MAX_PAGES)
+let g_launcher_motions = [launcher_motion](MAX_PAGES)
+let g_launcher_before_swap = [launcher_position](MAX_PAGES)
+let g_launcher_swap_from = -1
+let g_launcher_swap_to = -1
+let g_launcher_reduced_motion = false
+let g_cells = [float4](24)
+let g_cell_count = 0
+let g_launcher_hover = -1
+let g_launcher_pressed = -1
+let g_launcher_press_page_id = -1
+let g_launcher_drag_page_id = -1
+let g_launcher_press_x: f32 = 0.0
+let g_launcher_press_y: f32 = 0.0
+let g_launcher_has_press_origin = false
+let g_launcher_released_over_remove = false
+let g_launcher_has_release_origin = false
+let g_launcher_release_x: f32 = 0.0
+let g_launcher_release_y: f32 = 0.0
+let g_launcher_released_over_page = -1
+let g_launcher_pointer_cancelled = false
+let g_launcher_x: f32 = 0.0
+let g_launcher_y: f32 = 0.0
+let g_lens_x: f32 = 380.0
+let g_lens_y: f32 = 400.0
+let g_lens_strength: f32 = 0.0
+let g_tab_hover = -1
+let g_tab_pressed = -1
+let g_launcher_armed = false
+// Highlight position between the tabs, easing towards g_launcher_view.
+let g_tab_slide: f32 = 0.0
+// The Pages / Spaces view switch: two pill rows, icon then label.
+lit TAB_LEFT: f32 = -118.0
+lit TAB_W: f32 = 96.0
+lit TAB_H: f32 = 32.0
+lit TAB_GAP: f32 = 36.0
+lit REMOVE_X: f32 = 380.0
+lit REMOVE_Y: f32 = -45.0
+lit REMOVE_RADIUS: f32 = 65.0
+lit REMOVE_DURATION: f32 = 0.42
+
+fn launcher_portrait() bool {
+    return g_frame_w < g_frame_h * 0.85
+}
+
+fn launcher_fit() f32 {
+    let needed_w: f32 = 980.0
+    if launcher_portrait() {
+        needed_w = 560.0
+    }
+    let w_fit = g_frame_w * 0.88 / needed_w * 700.0 / maxf(g_frame_h, 1.0)
+    return minf(0.72, w_fit)
+}
+
+fn launcher_scale() f32 {
+    return maxf(g_frame_h * launcher_fit() / 700.0, 0.01)
+}
+
+fn tab_rect(index: i32) float4 {
+    if launcher_portrait() {
+        let gap: f32 = 8.0
+        let total = TAB_W * 2.0 + gap
+        let left = 380.0 - total * 0.5 + index as f32 * (TAB_W + gap)
+        return float4 {
+            left, 108.0 - TAB_H * 0.5, TAB_W, TAB_H
+        }
+    }
+    let y = 382.0 + index as f32 * TAB_GAP
+    return float4 {
+        TAB_LEFT, y - TAB_H * 0.5, TAB_W, TAB_H
+    }
+}
+
+fn launcher_page_id(index: i32) i32 {
+    if index < 0 || index >= g_page_count {
+        return -1
+    }
+    return g_launcher_page_order[index]
+}
+
+fn launcher_page_index(page_id: i32) i32 {
+    for i in 0 to g_page_count {
+        if g_launcher_page_order[i] == page_id {
+            return i
+        }
+    }
+    return -1
+}
+
+fn launcher_place_page(page_id: i32, index: i32) {
+    let from = launcher_page_index(page_id)
+    if from > 0 && index > 0 && index < g_page_count {
+        g_launcher_page_order[from] = g_launcher_page_order[index]
+        g_launcher_page_order[index] = page_id
+    }
+}
+
+fn take_launcher_moved_page_id() i32 {
+    let id = g_launcher_swap_from
+    g_launcher_swap_from = -1
+    return id
+}
+
+fn launcher_swap_target_id() i32 {
+    return g_launcher_swap_to
+}
+
+fn launcher_set_reduced_motion(reduced: i32) {
+    g_launcher_reduced_motion = reduced != 0
+}
+
+fn launcher_motion_progress(motion: launcher_motion) f32 {
+    if motion.kind == LAUNCHER_HOLD {
+        return 0.0
+    }
+    let duration = SLIDE_DURATION
+    if motion.kind == LAUNCHER_RETURN {
+        duration = RETURN_DURATION
+    }
+    return clampf((g_elapsed - motion.started) / duration, 0.0, 1.0)
+}
+
+fn launcher_motion_active(slot: i32) bool {
+    let motion = g_launcher_motions[slot]
+    return !g_launcher_reduced_motion && motion.kind != 0 && launcher_motion_progress(motion) < 1.0
+}
+
+fn launcher_motion_cell(slot: i32, destination: float4) float4 {
+    let motion = g_launcher_motions[slot]
+    if g_launcher_reduced_motion || motion.kind == 0 {
+        return destination
+    }
+    if motion.kind == LAUNCHER_HOLD {
+        return motion.from
+    }
+
+    let t = launcher_motion_progress(motion)
+    if t <= 0.0 {
+        return motion.from
+    }
+    if t >= 1.0 {
+        return destination
+    }
+    let smooth = ease(t)
+    let blend = smooth
+    if motion.kind == LAUNCHER_RETURN {
+        let remaining = t - 1.0
+        blend = 1.0 + (2.35 * remaining + 1.35) * remaining * remaining
+    }
+    return float4 {
+        mixf(motion.from.x, destination.x, blend), mixf(motion.from.y, destination.y, blend),
+        mixf(motion.from.z, destination.z, smooth), mixf(motion.from.w, destination.w, smooth)
+    }
+}
+
+fn launcher_display_cell(index: i32) float4 {
+    let destination = g_cells[index]
+    if g_launcher_view == 0 {
+        let order_index = launcher_order_for_cell(index)
+        if order_index > 0 {
+            let slot = page_slot_for_id(launcher_page_id(order_index))
+            if slot > 0 {
+                return launcher_motion_cell(slot, destination)
+            }
+        }
+    }
+    return destination
+}
+
+fn launcher_begin_swap_animation() {
+    if g_launcher_mode == 0 || g_launcher_view != 0 || g_launcher_reduced_motion {
+        return
+    }
+    for index in 1 to g_page_count {
+        let slot = page_slot_for_id(launcher_page_id(index))
+        g_launcher_before_swap[slot] = launcher_position { index, launcher_motion_cell(slot, g_cells[launcher_cell_for_order(index)]) }
+    }
+}
+
+fn launcher_finish_swap_animation(moved_id: i32, saved: i32) {
+    let moved = page_slot_for_id(moved_id)
+    if moved <= 0 {
+        return
+    }
+    let held = g_launcher_motions[moved]
+    if saved == 0 {
+        if held.kind == LAUNCHER_HOLD {
+            g_launcher_motions[moved] = launcher_motion { LAUNCHER_RETURN, g_elapsed, held.from }
+        }
+        return
+    }
+
+    if g_launcher_mode == 0 || g_launcher_view != 0 || g_launcher_reduced_motion {
+        if held.kind == LAUNCHER_HOLD {
+            g_launcher_motions[moved].kind = 0
+        }
+        return
+    }
+    for index in 1 to g_page_count {
+        let id = launcher_page_id(index)
+        let slot = page_slot_for_id(id)
+        let before = g_launcher_before_swap[slot]
+        let waiting = g_launcher_motions[slot].kind == LAUNCHER_HOLD
+        if !g_launcher_removals[slot].active && id != g_launcher_drag_page_id && (id == moved_id || (!waiting && before.index != index)) {
+            g_launcher_motions[slot] = launcher_motion { LAUNCHER_SLIDE, g_elapsed, before.cell }
+        }
+    }
+}
+
+fn launcher_finish_removal(page_id: i32, saved: i32) {
+    let slot = page_slot_for_id(page_id)
+    if slot <= 0 || !g_launcher_removals[slot].active {
+        return
+    }
+    if saved == 0 {
+        g_launcher_removals[slot].active = false
+        return
+    }
+    g_launcher_removals[slot].saved = true
+    page_close(page_id)
+}
+
+fn launcher_update_removals(finish_saved: bool) {
+    let slot = 1
+    loop slot < g_page_count {
+        let removal = g_launcher_removals[slot]
+        if removal.active && removal.saved && (finish_saved || g_launcher_reduced_motion || g_elapsed - removal.started >= REMOVE_DURATION) {
+            page_remove(g_pages[slot].id)
+        } else {
+            slot = slot + 1
+        }
+    }
+}
+
+fn launcher_reset_pointer() {
+    g_launcher_pressed = -1
+    g_launcher_press_page_id = -1
+    g_launcher_drag_page_id = -1
+    g_tab_pressed = -1
+    g_launcher_armed = false
+    g_launcher_has_press_origin = false
+    g_launcher_released_over_remove = false
+    g_launcher_has_release_origin = false
+    g_launcher_released_over_page = -1
+}
+
+fn launcher_cancel_pointer() {
+    launcher_reset_pointer()
+    g_launcher_pointer_cancelled = true
+}
+
+fn launcher_pointer_position(u: f32, v: f32) float2 {
+    let scale = launcher_scale()
+    return float2 {
+        (u - 0.5) * g_frame_w / scale + 380.0, (v - 0.5) * g_frame_h / scale + 350.0
+    }
+}
+
+fn launcher_pointer_origin(u: f32, v: f32) {
+    g_launcher_pointer_cancelled = false
+    if g_launcher_mode > 0 {
+        launcher_reset_pointer()
+        let point = launcher_pointer_position(u, v)
+        launcher_capture_press(point.x, point.y)
+        g_launcher_has_press_origin = true
+    }
+}
+
+// The next frame may receive more pointer movement after the release.
+fn launcher_pointer_release(u: f32, v: f32) {
+    if g_launcher_mode > 0 && g_launcher_drag_page_id > 0 {
+        let point = launcher_pointer_position(u, v)
+        g_launcher_has_release_origin = true
+        g_launcher_release_x = point.x
+        g_launcher_release_y = point.y
+        g_launcher_released_over_remove = launcher_remove_hit(point.x, point.y)
+        g_launcher_released_over_page = launcher_drop_page_at(point.x, point.y)
+    }
+}
+
+fn launcher_open(mode: i32) {
+    launcher_reset_pointer()
+    if g_launcher_mode == mode {
+        g_launcher_mode = 0
+        return
+    }
+    g_menu = false
+    g_launcher_mode = mode
+    g_tab_slide = g_launcher_view as f32
+    g_launcher_time = 0.0
+}
+
+fn launcher_count() i32 {
+    if g_launcher_view == 1 {
+        return ENVIRONMENT_COUNT
+    }
+    return g_page_count + 3
+}
+
+fn launcher_cell_pos(index: i32) float3 {
+    return hex_position(index)
+}
+
+fn launcher_update(dt: f32) {
+    g_launcher_time = g_launcher_time + dt
+    let scale = launcher_scale()
+    g_launcher_x = (g_mouse_x - g_frame_w * 0.5) / scale + 380.0
+    g_launcher_y = (g_mouse_y - g_frame_h * 0.5) / scale + 350.0
+    g_lens_x = mixf(g_lens_x, g_launcher_x, minf(1.0, dt * 18.0))
+    g_lens_y = mixf(g_lens_y, g_launcher_y, minf(1.0, dt * 18.0))
+    let target: f32 = 0.0
+    if g_launcher_x > TAB_LEFT - 20.0 && g_launcher_x < 810.0 && g_launcher_y > 0.0 && g_launcher_y < 750.0 {
+        target = 1.0
+    }
+    g_lens_strength = mixf(g_lens_strength, target, minf(1.0, dt * 12.0))
+    let count = launcher_count()
+    g_cell_count = count
+    g_tab_slide = mixf(g_tab_slide, g_launcher_view as f32, minf(1.0, dt * 14.0))
+    let pitch: f32 = 52.0 * 1.32 * 1.12
+    for i in 0 to g_cell_count {
+        let pos = launcher_cell_pos(i)
+        let t = clampf((g_launcher_time - pos.z * 0.085) / 0.40, 0.0, 1.0)
+        let spring = 1.0 + 2.7 * (t - 1.0) * (t - 1.0) * (t - 1.0) + 1.7 * (t - 1.0) * (t - 1.0)
+        let x = 380.0 + pos.x * pitch * spring
+        let y = 400.0 + pos.y * pitch * spring
+        let dx = x - g_lens_x
+        let dy = y - g_lens_y
+        let falloff = clampf(1.0 - sqrt(dx * dx + dy * dy) as f32 / 200.0, 0.0, 1.0)
+        let zoom = 1.0 + 0.30 * falloff * falloff * falloff * g_lens_strength
+        x = g_lens_x + dx * zoom
+        y = g_lens_y + dy * zoom
+        let size = 66.0 * (0.2 + 0.8 * ease(t)) * zoom
+        g_cells[i] = float4 {
+            x, y, size, ease(t)
+        }
+    }
+    g_tab_hover = launcher_tab_at(g_launcher_x, g_launcher_y)
+    g_launcher_hover = launcher_cell_at(g_launcher_x, g_launcher_y)
+}
+
+fn launcher_tab_at(x: f32, y: f32) i32 {
+    for i in 0 to 2 {
+        let r = tab_rect(i)
+        if x >= r.x && x <= r.x + r.z && y >= r.y - 2.0 && y <= r.y + r.w + 2.0 {
+            return i
+        }
+    }
+    return -1
+}
+
+fn launcher_cell_at(x: f32, y: f32) i32 {
+    let hit = -1
+    let hit_is_moving = false
+    for i in 0 to g_cell_count {
+        let moving = false
+        if g_launcher_view == 0 {
+            let order_index = launcher_order_for_cell(i)
+            if order_index > 0 {
+                let slot = page_slot_for_id(launcher_page_id(order_index))
+                if slot > 0 {
+                    if g_launcher_removals[slot].active || g_launcher_motions[slot].kind == LAUNCHER_HOLD {
+                        continue
+                    }
+                    moving = launcher_motion_active(slot)
+                }
+            }
+        }
+        if (moving || !hit_is_moving) && launcher_cell_contains(launcher_display_cell(i), x, y) {
+            hit = i
+            hit_is_moving = moving
+        }
+    }
+    return hit
+}
+
+fn launcher_cell_contains(cell: float4, x: f32, y: f32) bool {
+    let dx = x - cell.x
+    let dy = y - cell.y
+    return cell.w > ease(0.3) && dx * dx + dy * dy < cell.z * cell.z * 0.85
+}
+
+fn launcher_drop_page_at(x: f32, y: f32) i32 {
+    let hit = -1
+    let hit_is_moving = false
+    for index in 1 to g_page_count {
+        let id = launcher_page_id(index)
+        let slot = page_slot_for_id(id)
+        if id != g_launcher_drag_page_id && slot > 0 && !g_launcher_removals[slot].active && g_launcher_motions[slot].kind != LAUNCHER_HOLD {
+            let moving = launcher_motion_active(slot)
+            if (moving || !hit_is_moving) && launcher_cell_contains(launcher_motion_cell(slot, g_cells[launcher_cell_for_order(index)]), x, y) {
+                hit = id
+                hit_is_moving = moving
+            }
+        }
+    }
+    return hit
+}
+
+fn launcher_remove_hit(x: f32, y: f32) bool {
+    let dx = x - REMOVE_X
+    let dy = y - REMOVE_Y
+    return dx * dx + dy * dy < REMOVE_RADIUS * REMOVE_RADIUS
+}
+
+fn launcher_capture_press(x: f32, y: f32) {
+    g_launcher_press_x = x
+    g_launcher_press_y = y
+    g_tab_pressed = launcher_tab_at(x, y)
+    g_launcher_pressed = launcher_cell_at(x, y)
+    g_launcher_press_page_id = -1
+    if g_launcher_view == 0 && g_tab_pressed < 0 {
+        let order_index = launcher_order_for_cell(g_launcher_pressed)
+        if order_index > 0 {
+            let id = launcher_page_id(order_index)
+            let slot = page_slot_for_id(id)
+            if slot > 0 && !g_launcher_removals[slot].active {
+                g_launcher_press_page_id = id
+            }
+        }
+    }
+}
+
+fn launcher_input(v: ref view) {
+    if g_launcher_pointer_cancelled {
+        return
+    }
+    if v.mouse_pressed {
+        g_launcher_drag_page_id = -1
+        if !g_launcher_has_press_origin {
+            launcher_capture_press(g_launcher_x, g_launcher_y)
+        }
+        g_launcher_has_press_origin = false
+        g_launcher_armed = true
+    }
+    if !g_launcher_armed {
+        return
+    }
+    if v.mouse_down && g_launcher_press_page_id > 0 && g_launcher_drag_page_id < 0 {
+        let scale = launcher_scale()
+        let dx = (g_launcher_x - g_launcher_press_x) * scale
+        let dy = (g_launcher_y - g_launcher_press_y) * scale
+        let threshold = 6.0 * g_frame_w / maxf(v.width as f32, 1.0)
+        if dx * dx + dy * dy >= threshold * threshold {
+            g_launcher_drag_page_id = g_launcher_press_page_id
+            let slot = page_slot_for_id(g_launcher_drag_page_id)
+            if slot > 0 {
+                g_launcher_motions[slot].kind = 0
+            }
+        }
+    }
+    if !v.mouse_released || v.mouse_down {
+        return
+    }
+    if g_launcher_drag_page_id > 0 {
+        let slot = page_slot_for_id(g_launcher_drag_page_id)
+        if g_launcher_view == 0 && slot > 0 && !g_launcher_removals[slot].active {
+            let index = launcher_cell_for_order(launcher_page_index(g_launcher_drag_page_id))
+            let size = maxf(g_cells[index].z, 70.0)
+            let release_x = g_launcher_x
+            let release_y = g_launcher_y
+            if g_launcher_has_release_origin {
+                release_x = g_launcher_release_x
+                release_y = g_launcher_release_y
+            }
+            let release = float4 { release_x, release_y, size, 0.95 }
+            if g_launcher_released_over_remove {
+                g_launcher_removals[slot] = launcher_removal {
+                    true, false, g_elapsed, release_x, release_y, size
+                }
+                g_pending_deleted_page_id = g_launcher_drag_page_id
+            } else if g_launcher_released_over_page > 0 {
+                g_launcher_motions[slot] = launcher_motion { LAUNCHER_HOLD, g_elapsed, release }
+                g_launcher_swap_from = g_launcher_drag_page_id
+                g_launcher_swap_to = g_launcher_released_over_page
+            } else {
+                g_launcher_motions[slot] = launcher_motion { LAUNCHER_RETURN, g_elapsed, release }
+            }
+        }
+    } else if g_tab_pressed >= 0 {
+        if g_tab_pressed == g_tab_hover && g_launcher_view != g_tab_hover {
+            g_launcher_view = g_tab_hover
+            save_settings()
+            g_launcher_time = 0.0
+        }
+    } else if g_launcher_pressed == g_launcher_hover {
+        if g_launcher_hover >= 0 && g_launcher_hover < launcher_count() {
+            if g_launcher_view == 1 {
+                set_environment(g_launcher_hover)
+                g_launcher_mode = 0
+            } else if g_launcher_hover == LAUNCHER_CELL_SETTINGS {
+                g_menu = false
+                menu_open()
+            } else if g_launcher_hover == LAUNCHER_CELL_XR {
+                if view_immersive_supported() {
+                    if xr_can_toggle_from_frame() {
+                        g_launcher_mode = 0
+                        xr_toggle()
+                    }
+                } else {
+                    notify("WebXR unavailable")
+                }
+            } else if g_launcher_hover == launcher_add_cell() {
+                if g_launcher_press_page_id < 0 {
+                    add_page_open()
+                }
+            } else if g_launcher_hover == LAUNCHER_CELL_ABOUT {
+                open_or_focus_slot(page_slot_for_id(PAGE_ABOUT))
+                g_launcher_mode = 0
+            } else {
+                let order_index = launcher_order_for_cell(g_launcher_hover)
+                if order_index > 0 && g_launcher_press_page_id > 0 && launcher_page_id(order_index) == g_launcher_press_page_id {
+                    open_or_focus_slot(page_slot_for_id(launcher_page_id(order_index)))
+                    g_launcher_mode = 0
+                }
+            }
+        } else {
+            g_launcher_mode = 0
+        }
+    }
+    launcher_reset_pointer()
+}
+
+fn draw_environment_cell(index: i32, cell: float4) {
+    draw_quad(6, 0u, cell.x - cell.z * 0.82, cell.y - cell.z * 0.82, cell.z * 1.64, cell.z * 1.64, 0.0, ink(1.0, cell.w), index as f32, float4 {
+        0, 0, 1, 1
+    })
+    let current = index == g_environment
+    if current || index == g_launcher_hover {
+        let alpha: f32 = 0.6
+        if current {
+            alpha = 0.95
+        }
+        draw_quad(4, 0u, cell.x - cell.z * 0.9, cell.y - cell.z * 0.9, cell.z * 1.8, cell.z * 1.8, 0.0, ink(1.0, cell.w * alpha), 1.5, float4 {
+            0, 0, 1, 1
+        })
+    }
+    let gray: f32 = 0.78
+    if current {
+        gray = 1.0
+    }
+    let name = environment_name(index)
+    let y = cell.y + cell.z * 0.82 + 4.0
+    centered_label(name, cell.x + 0.5, y + 0.5, 12.0, shade(cell.w))
+    centered_label(name, cell.x, y, 12.0, ink(gray, cell.w * 0.95))
+}
+
+fn draw_page_icon(slot: i32, cell: float4) bool {
+    if slot <= 0 || slot >= g_page_count || !g_page_icon_ready[slot] || g_page_icon_textures[slot] == 0u {
+        return false
+    }
+    let icon_size = cell.z * 0.80
+    texture_quad(g_page_icon_textures[slot], cell.x - icon_size * 0.5, cell.y - icon_size * 0.5, icon_size, icon_size, icon_size * 0.22, cell.w)
+    return true
+}
+
+fn draw_page_hex(cell: float4, alpha: f32, thickness: f32) {
+    draw_quad(4, 0u, cell.x - cell.z * 0.9, cell.y - cell.z * 0.9, cell.z * 1.8, cell.z * 1.8, 0.0, ink(1.0, cell.w * alpha), thickness, float4 {
+        0, 0, 1, 1
+    })
+}
+
+fn draw_page_cell(index: i32, cell: float4, hovered: bool) {
+    let label_text = "+"
+    let border_alpha: f32 = 0.42
+    let gray: f32 = 0.78
+    let alpha: f32 = 0.90
+    let thickness: f32 = 1.5
+    let size = cell.z * 0.46
+    let has_icon = false
+    let active = false
+    if index == -1 {
+        label_text = "Settings"
+        size = cell.z * 0.28
+        active = g_menu
+        if g_settings_icon_texture != 0u {
+            let icon_size = cell.z * 0.98
+            texture_quad(g_settings_icon_texture, cell.x - icon_size * 0.5, cell.y - icon_size * 0.5, icon_size, icon_size, 0.0, cell.w)
+            has_icon = true
+        }
+    } else if index == -2 {
+        label_text = "WebXR"
+        if xr_session_active() {
+            label_text = "Exit XR"
+            active = true
+        }
+        size = cell.z * 0.28
+        if g_avp_icon_texture != 0u {
+            let icon_size = cell.z * 1.08
+            texture_quad(g_avp_icon_texture, cell.x - icon_size * 0.5, cell.y - icon_size * 0.5, icon_size, icon_size, 0.0, cell.w)
+            has_icon = true
+        }
+    } else if index < g_page_count {
+        let entry = g_pages[index]
+        label_text = short_title(entry.title, 15)
+        size = cell.z * 0.28
+        active = panel_for_page_id(entry.id) >= 0
+        has_icon = draw_page_icon(index, cell)
+    }
+    if active {
+        border_alpha = 0.78
+        gray = 0.94
+        alpha = 0.96
+        thickness = 2.0
+    }
+    if hovered {
+        border_alpha = 0.98
+        gray = 1.0
+        alpha = 1.0
+        thickness = 2.0
+    }
+    draw_page_hex(cell, border_alpha, thickness)
+    let title_texture = 0u
+    if index > 0 && index < g_page_count {
+        title_texture = g_page_title_textures[index]
+    }
+    if title_texture != 0u {
+        let width: f32 = 104.0
+        let y = cell.y + cell.z * 0.82
+        if !has_icon {
+            y = cell.y - 10.0
+        }
+        draw_page_title_texture(title_texture, cell.x - width * 0.5, y, width, ink(gray, cell.w * 0.95))
+    } else if has_icon {
+        let ly = cell.y + cell.z * 0.82 + 4.0
+        centered_label(label_text, cell.x + 0.5, ly + 0.5, 12.0, shade(cell.w))
+        centered_label(label_text, cell.x, ly, 12.0, ink(gray, cell.w * 0.95))
+    } else {
+        let max_w = cell.z * 1.12
+        let measured = text_width(label_text, size)
+        if measured > max_w && measured > 1.0 {
+            size = maxf(size * (max_w / measured), 10.0)
+        }
+        let y = cell.y - size * 0.52
+        centered_label(label_text, cell.x + 1.0, y + 1.0, size, shade(cell.w * 0.85))
+        centered_label(label_text, cell.x, y, size, ink(gray, cell.w * alpha))
+    }
+}
+
+fn draw_launcher_remove() {
+    let highlight: f32 = 0.42
+    if launcher_remove_hit(g_launcher_x, g_launcher_y) {
+        highlight = 0.92
+    }
+    let diameter = REMOVE_RADIUS * 2.0
+    ring(REMOVE_X - REMOVE_RADIUS, REMOVE_Y - REMOVE_RADIUS, diameter, diameter, REMOVE_RADIUS, ink(1.0, highlight), 1.5)
+    let core: f32 = 86.0
+    draw_quad(5, 0u, REMOVE_X - core * 0.5, REMOVE_Y - core * 0.5, core, core, 0.0, ink(1.0, 1.0), 0.0, float4 {
+        0, 0, 1, 1
+    })
+    centered_label("Remove", REMOVE_X, REMOVE_Y - REMOVE_RADIUS - 16.0, 13.0, ink(1.0, 0.9))
+}
+
+fn draw_launcher_removal(slot: i32) {
+    let removal = g_launcher_removals[slot]
+    let t = clampf((g_elapsed - removal.started) / REMOVE_DURATION, 0.0, 1.0)
+    let spin = 8.4 * t * t
+    let c = cos(spin) as f32
+    let s = sin(spin) as f32
+    let left = 1.0 - t
+    let offset_x = (removal.x - REMOVE_X) * left * left
+    let offset_y = (removal.y - REMOVE_Y) * left * left
+    let cell = float4 {
+        REMOVE_X + offset_x * c - offset_y * s, REMOVE_Y + offset_x * s + offset_y * c,
+        removal.size * left, 0.95 * (1.0 - t * t)
+    }
+    g_draw_rotation = float2 { c, s }
+    draw_page_icon(slot, cell)
+    draw_page_hex(cell, 0.98, maxf(0.5, 2.0 * left))
+    g_draw_rotation = float2 { 1.0, 0.0 }
+}
+
+// App / Spaces view switch, stacked on the left on landscape or side-by-side
+// above the field on narrow portrait screens.
+fn draw_launcher_tabs() {
+    let pad: f32 = 4.0
+    let r0 = tab_rect(0)
+    let r1 = tab_rect(1)
+    if launcher_portrait() {
+        plate(r0.x - pad, r0.y - pad, r1.x + r1.z - r0.x + pad * 2.0, TAB_H + pad * 2.0, TAB_H * 0.5 + pad, panel_ink(0.12, 0.5))
+        let slide_x = mixf(r0.x, r1.x, g_tab_slide)
+        plate(slide_x, r0.y, TAB_W, TAB_H, TAB_H * 0.5, panel_ink(1.0, 0.14))
+    } else {
+        plate(r0.x - pad, r0.y - pad, TAB_W + pad * 2.0, TAB_H + TAB_GAP + pad * 2.0, TAB_H * 0.5 + pad, panel_ink(0.12, 0.5))
+        plate(r0.x, r0.y + g_tab_slide * TAB_GAP, TAB_W, TAB_H, TAB_H * 0.5, panel_ink(1.0, 0.14))
+    }
+    let names = split_lines("App\nSpaces")
+    for i in 0 to 2 {
+        let r = tab_rect(i)
+        let icon_x = r.x + 18.0
+        let y = r.y + r.w * 0.5
+        let alpha = mixf(0.45, 1.0, clampf(1.0 - absf(g_tab_slide - i as f32), 0.0, 1.0))
+        if i == g_tab_hover {
+            alpha = maxf(alpha, 0.75)
+        }
+        if i == 0 {
+            for k in 0 to 4 {
+                plate(icon_x - 7.0 + (k % 2) as f32 * 8.0, y - 7.0 + (k / 2) as f32 * 8.0, 6.0, 6.0, 1.8, panel_ink(1.0, alpha * 0.9))
+            }
+        } else {
+            draw_quad(6, 0u, icon_x - 11.0, y - 11.0, 22.0, 22.0, 0.0, panel_ink(1.0, alpha), g_environment as f32, float4 {
+                0, 0, 1, 1
+            })
+        }
+        label(names[i], icon_x + 16.0, y - 6.0, 12.0, panel_ink(1.0, alpha * 0.9))
+    }
+}
+
+fn draw_launcher_pages(dragged: i32, swap_target: i32, moving: bool) {
+    for i in 0 to g_cell_count {
+        let hovered = dragged < 0 && i == g_launcher_hover
+        if i == LAUNCHER_CELL_SETTINGS {
+            if !moving {
+                draw_page_cell(-1, g_cells[i], hovered)
+            }
+            continue
+        }
+        if i == LAUNCHER_CELL_XR {
+            if !moving {
+                draw_page_cell(-2, g_cells[i], hovered)
+            }
+            continue
+        }
+        if i == launcher_add_cell() {
+            if !moving {
+                draw_page_cell(g_page_count, g_cells[i], hovered)
+            }
+            continue
+        }
+        let order_index = launcher_order_for_cell(i)
+        if order_index >= 0 {
+            let id = launcher_page_id(order_index)
+            let slot = page_slot_for_id(id)
+            if slot >= 0 && slot != dragged && !g_launcher_removals[slot].active && launcher_motion_active(slot) == moving {
+                draw_page_cell(slot, launcher_motion_cell(slot, g_cells[i]), hovered || (id > 0 && id == swap_target))
+            }
+        }
+    }
+}
+
+fn draw_launcher() {
+    let wpp = 2.0 * 1500.0 * tan(g_fov * 0.5) as f32 * launcher_fit() / 700.0
+    draw_space(760.0, 700.0, g_yaw, g_pitch, 1500.0, wpp, 0.0, false, true)
+    let title = "App"
+    let subtitle = `{g_panel_count} open`
+    let action = "Click to open"
+    if g_mobile {
+        action = "Tap to open"
+    }
+    let hint = `{action}  |  + Add page`
+    if g_page_count == 2 {
+        hint = `{action}  |  Drag to remove  |  + Add page`
+    } else if g_page_count > 2 {
+        hint = `{action}  |  Drag to swap or remove  |  + Add page`
+    }
+    if g_launcher_view == 1 {
+        title = "Spaces"
+        subtitle = `{ENVIRONMENT_COUNT} environments`
+        hint = "Click a space to step into it  |  Esc to return"
+    }
+    centered_label(title, 380.0, 24.0, 28.0, ink(1.0, 1.0))
+    centered_label(subtitle, 380.0, 63.0, 13.0, ink(0.7, 1.0))
+    draw_launcher_tabs()
+    let dragged = page_slot_for_id(g_launcher_drag_page_id)
+    let swap_target = -1
+    if dragged > 0 {
+        swap_target = launcher_drop_page_at(g_launcher_x, g_launcher_y)
+    }
+    if g_launcher_view == 1 {
+        for i in 0 to g_cell_count {
+            draw_environment_cell(i, g_cells[i])
+        }
+    } else {
+        draw_launcher_pages(dragged, swap_target, false)
+        draw_launcher_pages(dragged, swap_target, true)
+        let show_hole = dragged > 0
+        if !g_launcher_reduced_motion {
+            for slot in 1 to g_page_count {
+                let removal = g_launcher_removals[slot]
+                if removal.active && g_elapsed - removal.started < REMOVE_DURATION {
+                    show_hole = true
+                }
+            }
+        }
+        if show_hole {
+            draw_launcher_remove()
+        }
+        if !g_launcher_reduced_motion {
+            for slot in 1 to g_page_count {
+                let removal = g_launcher_removals[slot]
+                if removal.active && g_elapsed - removal.started < REMOVE_DURATION {
+                    draw_launcher_removal(slot)
+                }
+            }
+        }
+        if dragged > 0 {
+            let index = launcher_cell_for_order(launcher_page_index(g_launcher_drag_page_id))
+            let size = maxf(g_cells[index].z, 70.0)
+            draw_page_cell(dragged, float4 { g_launcher_x, g_launcher_y, size, 0.95 }, true)
+        }
+    }
+    centered_label(hint, 380.0, 683.0, 12.0, ink(0.7, 1.0))
+}

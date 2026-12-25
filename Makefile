@@ -468,8 +468,7 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_lens
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_font
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_cook
-	$(CURDIR)/$(TARGET)$(NS_SUFFIX) lint nscode/ns_scope
-	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_scope
+	$(CURDIR)/$(TARGET)$(NS_SUFFIX) lint nscode/ns_vision
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_vision
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) lint nsc
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nsc

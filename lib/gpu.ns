@@ -1541,3 +1541,126 @@ fn gpu_texture_finalize_pcg(src_tex: u32, width: i32, height: i32, mip_count: i3
     }
     return gpu_texture_compress(src_tex, width, height, mip_count, format, name)
 }
+
+fn gpu_tex_block_rows(format: i32, height: i32) i32 {
+    if format == GPU_PIXELFORMAT_ASTC_6X6 || format == GPU_PIXELFORMAT_ASTC_6X6_SRGB {
+        return (height + 5) / 6
+    }
+    return (height + 3) / 4
+}
+
+// Total tightly-packed byte count across all mips for a compressed texture.
+fn gpu_texture_compressed_bytes(width: i32, height: i32, mip_count: i32, format: i32) i32 {
+    let total = 0
+    let mw = width
+    let mh = height
+    for mip in 0 to mip_count {
+        let row_pitch = gpu_pixel_format_row_pitch(format, mw, 1)
+        let rows = gpu_tex_block_rows(format, mh)
+        total = total + row_pitch * rows
+        if mw > 1 { mw = mw >> 1 }
+        if mh > 1 { mh = mh >> 1 }
+    }
+    return total
+}
+
+// Compress a mipmapped texture into `format` and copy the tightly-packed mip
+// chain into `out_bytes` (sized >= gpu_texture_compressed_bytes). Returns the
+// compressed texture handle, or 0 on failure.
+fn gpu_texture_compress_to_bytes(src_tex: u32, width: i32, height: i32, mip_count: i32, format: i32, name: str, out_bytes: [u8]) u32 {
+    if src_tex == 0u || width <= 0 || height <= 0 || mip_count < 1 { return 0u }
+    if !gpu_texture_format_supported(format) { return 0u }
+    let packed_total = gpu_texture_compressed_bytes(width, height, mip_count, format)
+    if packed_total <= 0 || out_bytes.len < packed_total { return 0u }
+    let cs = gpu_compress_shader_for(format)
+    if cs == 0u { return 0u }
+    let dst = gpu_texture_create(width, height, 1, format, GPU_TEXTURE_USAGE_READ, mip_count, GPU_TEXTURE_2D, name)
+    if dst == 0u { return 0u }
+    let total: u64 = 0
+    let mw = width
+    let mh = height
+    for mip in 0 to mip_count {
+        let row_pitch = gpu_pixel_format_row_pitch(format, mw, 256) as u64
+        let block_rows = ((mh + 3) / 4) as u64
+        let mip_bytes = row_pitch * block_rows
+        let aligned = ((mip_bytes + 511) / 512) * 512
+        total = total + aligned
+        if mw > 1 { mw = mw >> 1 }
+        if mh > 1 { mh = mh >> 1 }
+    }
+    let staging = gpu_malloc(total, GPU_MEM_SHARED, "gpu compress readback staging")
+    if staging == 0 {
+        gpu_texture_destroy(dst)
+        return 0u
+    }
+    let root = [f32](8)
+    let offset: u64 = 0
+    mw = width
+    mh = height
+    for mip in 0 to mip_count {
+        let bx = (mw + 3) / 4
+        let by = (mh + 3) / 4
+        let row_pitch = gpu_pixel_format_row_pitch(format, mw, 256)
+        let block_rows = (mh + 3) / 4
+        let mip_bytes = row_pitch * block_rows
+        root[0] = src_tex as f32
+        root[1] = mip as f32
+        root[2] = bx as f32
+        root[3] = by as f32
+        root[4] = (row_pitch / 4) as f32
+        root[5] = (offset / 4) as f32
+        gpu_set_shader(cs)
+        gpu_set_root_data(root, 32)
+        gpu_set_storage(staging)
+        gpu_dispatch("gpu compress mip cached", bx, by, 1)
+        let aligned = (((mip_bytes as u64) + 511) / 512) * 512
+        offset = offset + aligned
+        if mw > 1 { mw = mw >> 1 }
+        if mh > 1 { mh = mh >> 1 }
+    }
+    offset = 0
+    mw = width
+    mh = height
+    for mip in 0 to mip_count {
+        let row_pitch = gpu_pixel_format_row_pitch(format, mw, 256)
+        let block_rows = (mh + 3) / 4
+        let mip_bytes = row_pitch * block_rows
+        if !gpu_texture_copy_from_buffer(dst, mip, 0, staging + offset, row_pitch as u32, mip_bytes as u32) {
+            gpu_free(staging)
+            gpu_texture_destroy(dst)
+            return 0u
+        }
+        let aligned = (((mip_bytes as u64) + 511) / 512) * 512
+        offset = offset + aligned
+        if mw > 1 { mw = mw >> 1 }
+        if mh > 1 { mh = mh >> 1 }
+    }
+    gpu_wait_idle()
+    let raw = [u8](total as i32)
+    let ok = gpu_read(staging, raw, total)
+    gpu_free(staging)
+    if ok {
+        let src_off = 0
+        let dst_off = 0
+        mw = width
+        mh = height
+        for mip in 0 to mip_count {
+            let aligned_pitch = gpu_pixel_format_row_pitch(format, mw, 256)
+            let tight_pitch = gpu_pixel_format_row_pitch(format, mw, 1)
+            let rows = gpu_tex_block_rows(format, mh)
+            for row in 0 to rows {
+                let s = src_off + row * aligned_pitch
+                let d = dst_off + row * tight_pitch
+                for b in 0 to tight_pitch {
+                    out_bytes[d + b] = raw[s + b]
+                }
+            }
+            let mip_bytes = aligned_pitch * ((mh + 3) / 4)
+            src_off = src_off + ((mip_bytes + 511) / 512) * 512
+            dst_off = dst_off + tight_pitch * rows
+            if mw > 1 { mw = mw >> 1 }
+            if mh > 1 { mh = mh >> 1 }
+        }
+    }
+    return dst
+}

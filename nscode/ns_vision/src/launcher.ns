@@ -14,6 +14,8 @@ let g_lens_y: f32 = 400.0
 let g_lens_strength: f32 = 0.0
 let g_tab_hover = -1
 let g_tab_pressed = -1
+lit ICON_LOADS_PER_FRAME = 3
+let g_icon_loads_this_frame = 0
 // Highlight position between the tabs, easing towards g_launcher_view.
 let g_tab_slide: f32 = 0.0
 // The Apps / Spaces view switch: two pill rows, icon then label, left of the
@@ -165,6 +167,7 @@ fn launcher_open(mode: i32) {
         return
     }
     g_menu = false
+    g_scope_bar_open = false
     g_launcher_mode = mode
     g_tab_slide = g_launcher_view as f32
     g_launcher_time = 0.0
@@ -476,11 +479,16 @@ fn draw_launcher_icon(index: i32, cell: float4) {
     }
     let app = launcher_app(index)
     if app.icon == 0u && !g_demo {
-        app.icon = app_icon(app.path)
-        if g_launcher_mode == 1 {
-            g_apps[index].icon = app.icon
-        } else {
-            g_background[index].icon = app.icon
+        if has(g_icon_cache, app.path) || g_icon_loads_this_frame < ICON_LOADS_PER_FRAME {
+            if !has(g_icon_cache, app.path) {
+                g_icon_loads_this_frame = g_icon_loads_this_frame + 1
+            }
+            app.icon = app_icon(app.path)
+            if g_launcher_mode == 1 {
+                g_apps[index].icon = app.icon
+            } else {
+                g_background[index].icon = app.icon
+            }
         }
     }
     if index == g_launcher_hover || index == g_drop_cell {
@@ -499,10 +507,11 @@ fn draw_launcher_icon(index: i32, cell: float4) {
 }
 
 fn draw_launcher() {
+    g_icon_loads_this_frame = 0
     let wpp = 2.0 * 1500.0 * tan(g_fov * 0.5) as f32 * 0.72 / 700.0
     draw_space(760.0, 700.0, g_yaw, g_pitch, 1500.0, wpp, 0.0, false, true)
     let title = "Programs"
-    let hint = "Click to open  |  Drag to reorder or remove  |  + Add application"
+    let hint = "Click to open  |  Drag to reorder or remove  |  + Add application  |  Cmd+L Open NS page"
     if g_launcher_mode == 2 {
         title = "Background"
         hint = "Wake an existing application  |  Esc to return"

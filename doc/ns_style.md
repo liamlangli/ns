@@ -74,4 +74,3 @@ Reserve chromatic colors strictly for semantic states (never for focus rings, pr
 - [menu.ns](../nscode/ns_lens/src/menu.ns)
 - [repos.ns](../nscode/ns_lens/src/repos.ns)
 - [terminal.ns](../nscode/ns_lens/src/terminal.ns)
-- [style.ns](../nscode/ns_scope/src/style.ns)

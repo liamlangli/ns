@@ -21,6 +21,7 @@ fn set_hidden(v: ref view, hidden: bool) {
     g_hidden = hidden
     if hidden {
         g_menu = false
+        g_scope_bar_open = false
         g_launcher_mode = 0
         g_drag_mode = 0
         save_layout()
@@ -67,16 +68,53 @@ fn handle_keys(v: ref view) {
         }
         launcher_open(mode)
     }
+    if g_scope_bar_open {
+        scope_bar_handle_keys(v)
+        return
+    }
+    let cmd = view_is_key_pressed(v, 343) || view_is_key_pressed(v, 347) || view_is_key_pressed(v, 341) || view_is_key_pressed(v, 345)
+    let alt = view_is_key_pressed(v, 342) || view_is_key_pressed(v, 346)
+    let shift = view_is_key_pressed(v, 340) || view_is_key_pressed(v, 344)
+    if (cmd && (focused_key(v, 76) || focused_key(v, 84))) || (alt && focused_key(v, 79)) {
+        scope_bar_open()
+        return
+    }
+    if cmd && focused_key(v, 82) && scope_is_panel(g_selected) {
+        scope_panel_reload(g_selected, shift)
+        return
+    }
+    if cmd && focused_key(v, 87) && scope_is_panel(g_selected) {
+        scope_panel_close(g_selected)
+        return
+    }
+    let scope_focused = scope_is_panel(g_selected) && !g_menu && g_launcher_mode == 0 && !g_scope_bar_open
     if focused_key(v, 256) {
         if g_launcher_mode > 0 {
             g_launcher_mode = 0
+        } else if g_menu_dropdown >= 0 {
+            g_menu_dropdown = -1
+        } else if scope_focused {
+            g_selected = -1
         } else {
-            if g_menu_dropdown >= 0 {
-                g_menu_dropdown = -1
-            } else {
-                menu_open()
+            menu_open()
+        }
+    }
+    if scope_focused {
+        if !g_shortcuts && alt {
+            if focused_key(v, 81) {
+                view_close(v)
+            }
+            if focused_key(v, 87) {
+                set_hidden(v, !g_hidden)
+            }
+            if focused_key(v, 69) {
+                launcher_open(1)
+            }
+            if focused_key(v, 66) {
+                launcher_open(2)
             }
         }
+        return
     }
     if focused_key(v, 290) {
         set_hidden(v, !g_hidden)
@@ -178,6 +216,14 @@ fn pointer_input(v: ref view, ray: float3, dt: f32) {
     } else {
         g_menu_hit.w = 0.0
     }
+    if g_scope_bar_open {
+        scope_bar_pick(ray)
+        if scope_bar_input(v) {
+            return
+        }
+    } else {
+        g_scope_bar_hit.w = 0.0
+    }
     if g_launcher_mode > 0 {
         launcher_update(dt)
         launcher_input(v)
@@ -186,7 +232,8 @@ fn pointer_input(v: ref view, ray: float3, dt: f32) {
     if g_menu && menu_input(v) {
         return
     }
-    if v.scroll_y != 0.0 {
+    let over_scope_content = scope_is_panel(g_hovered) && !g_hover_close && g_hover_hit.y >= 40.0 && !g_scope_bar_open
+    if v.scroll_y != 0.0 && !over_scope_content {
         g_target_fov = clampf(g_target_fov - clampf(v.scroll_y as f32, -20.0, 20.0) * 0.006, 0.50, 1.45)
         g_settings_dirty = true
     }
@@ -197,6 +244,11 @@ fn pointer_input(v: ref view, ray: float3, dt: f32) {
     if g_windowed && v.mouse_y < view_titlebar_height(v) {
         mouse_pressed = false
         mouse_right_pressed = false
+    }
+    if over_scope_content && mouse_pressed {
+        g_selected = g_hovered
+        g_drag_mode = 0
+        return
     }
     if mouse_pressed || mouse_right_pressed {
         g_drag_mode = 1
@@ -222,6 +274,11 @@ fn pointer_input(v: ref view, ray: float3, dt: f32) {
                 g_drag_e = g_panels[g_hovered].e
                 g_drag_r = g_panels[g_hovered].radius
                 if g_hover_close && v.mouse_pressed {
+                    if scope_is_panel(g_hovered) {
+                        scope_panel_close(g_hovered)
+                        g_drag_mode = 0
+                        return
+                    }
                     if !desktop_accessibility(true) {
                         set_hidden(v, true)
                         g_drag_mode = 0
@@ -232,6 +289,14 @@ fn pointer_input(v: ref view, ray: float3, dt: f32) {
                     }
                     g_drag_mode = 0
                     return
+                }
+                if scope_is_panel(g_hovered) && v.mouse_pressed {
+                    let pw = g_panels[g_hovered].width
+                    if g_hover_hit.x >= pw - 74.0 && g_hover_hit.x <= pw - 42.0 && g_hover_hit.y >= 6.0 && g_hover_hit.y <= 34.0 {
+                        scope_panel_reload(g_hovered, false)
+                        g_drag_mode = 0
+                        return
+                    }
                 }
             }
         }
@@ -280,7 +345,7 @@ fn pointer_input(v: ref view, ray: float3, dt: f32) {
             save_layout()
             if g_drag_distance <= 4.0 && !g_drag_right {
                 g_selected = g_drag_index
-                if !g_demo {
+                if !g_demo && !scope_is_panel(g_selected) {
                     let p = g_panels[g_selected]
                     if desktop_window_activate(p.id, p.pid) {
                         set_hidden(v, true)

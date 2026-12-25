@@ -1,0 +1,703 @@
+use std
+use os
+use compress
+
+fn fail(msg: str) {
+    print("ERROR: " + msg + "\n")
+    assert false
+}
+
+fn digit_char(v: i32) str {
+    return substr("0123456789", v, 1)
+}
+
+fn pad2(v: i32) str {
+    return digit_char(v / 10 % 10) + digit_char(v % 10)
+}
+
+fn pad4(v: i32) str {
+    return digit_char(v / 1000 % 10) + digit_char(v / 100 % 10) + digit_char(v / 10 % 10) + digit_char(v % 10)
+}
+
+fn itos_i64(v: i64) str {
+    if v == 0 {
+        return "0"
+    }
+    let neg = false
+    let n = v
+    if n < 0 {
+        neg = true
+        n = 0 - n
+    }
+    let out = ""
+    loop n > 0 {
+        let d = (n % 10) as i32
+        out = digit_char(d) + out
+        n = n / 10
+    }
+    if neg {
+        out = "-" + out
+    }
+    return out
+}
+
+fn utc_release_id(unix_sec: i64) str {
+    let days = unix_sec / 86400
+    let rem = unix_sec % 86400
+    if rem < 0 {
+        rem = rem + 86400
+        days = days - 1
+    }
+    let hour = (rem / 3600) as i32
+    let minute = ((rem % 3600) / 60) as i32
+    let second = (rem % 60) as i32
+    let z = days + 719468
+    let z_era = z
+    if z_era < 0 {
+        z_era = z_era - 146096
+    }
+    let era = z_era / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = (doy - (153 * mp + 2) / 5 + 1) as i32
+    let m = (mp + 3) as i32
+    if mp >= 10 {
+        m = (mp - 9) as i32
+    }
+    if m <= 2 {
+        y = y + 1
+    }
+    return pad4(y as i32) + pad2(m) + pad2(d) + "T" + pad2(hour) + pad2(minute) + pad2(second) + "Z"
+}
+
+fn str_find(s: str, sub: str) i32 {
+    if sub.len == 0 {
+        return 0
+    }
+    if sub.len > s.len {
+        return -1
+    }
+    let limit = s.len - sub.len + 1
+    for i in 0 to limit {
+        let matched = true
+        for j in 0 to sub.len {
+            if s[i + j] != sub[j] {
+                matched = false
+                break
+            }
+        }
+        if matched {
+            return i
+        }
+    }
+    return -1
+}
+
+fn ascii_lower(s: str) str {
+    let alpha = "abcdefghijklmnopqrstuvwxyz"
+    let out = ""
+    for i in 0 to s.len {
+        let c = s[i] as i32
+        if c >= 65 && c <= 90 {
+            out = out + substr(alpha, c - 65, 1)
+        } else {
+            out = out + substr(s, i, 1)
+        }
+    }
+    return out
+}
+
+fn is_space_byte(c: i32) bool {
+    return c == 32 || c == 9 || c == 13 || c == 10
+}
+
+fn trim_ascii(s: str) str {
+    let start = 0
+    let stop = s.len
+    loop start < stop && is_space_byte(s[start] as i32) {
+        start = start + 1
+    }
+    loop stop > start && is_space_byte(s[stop - 1] as i32) {
+        stop = stop - 1
+    }
+    return substr(s, start, stop - start)
+}
+
+fn split_lines_raw(s: str) [str] {
+    let count = 0
+    if s.len > 0 {
+        count = 1
+        for i in 0 to s.len {
+            if s[i] == 10 {
+                count = count + 1
+            }
+        }
+    }
+    let out = [str](count)
+    let idx = 0
+    let start = 0
+    for i in 0 to s.len {
+        if s[i] == 10 {
+            let stop = i
+            if stop > start && s[stop - 1] == 13 {
+                stop = stop - 1
+            }
+            out[idx] = substr(s, start, stop - start)
+            idx = idx + 1
+            start = i + 1
+        }
+    }
+    if idx < count {
+        let stop = s.len
+        if stop > start && s[stop - 1] == 13 {
+            stop = stop - 1
+        }
+        out[idx] = substr(s, start, stop - start)
+    }
+    return out
+}
+
+fn read_bytes(path: str) [u8] {
+    let size = os_file_size(path)
+    if size < 0 || size > 2147483647 {
+        fail("cannot stat file: " + path)
+    }
+    let n = size as i32
+    let data = [u8](n)
+    if n > 0 {
+        let got = os_read_file_bytes(path, data, n)
+        if got != size {
+            fail("short read on file: " + path)
+        }
+    }
+    return data
+}
+
+fn str_to_bytes(s: str) [u8] {
+    let out = [u8](s.len)
+    for i in 0 to s.len {
+        out[i] = s[i] as u8
+    }
+    return out
+}
+
+fn bytes_equal(a: [u8], b: [u8]) bool {
+    if a.len != b.len {
+        return false
+    }
+    for i in 0 to a.len {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    return true
+}
+
+fn bytes_contains_str(hay: [u8], needle: str) bool {
+    if needle.len == 0 {
+        return true
+    }
+    if needle.len > hay.len {
+        return false
+    }
+    let limit = hay.len - needle.len + 1
+    for i in 0 to limit {
+        let matched = true
+        for j in 0 to needle.len {
+            if (hay[i + j] as i32) != ((needle[j] as i32) & 255) {
+                matched = false
+                break
+            }
+        }
+        if matched {
+            return true
+        }
+    }
+    return false
+}
+
+fn gzip_inflate_exact(gz: [u8], expected_len: i32, label: str) [u8] {
+    if gz.len < 18 {
+        fail("gzip too short: " + label)
+    }
+    let trailer = compress_gzip_decoded_size(gz, gz.len)
+    if expected_len >= 0 && trailer != expected_len {
+        fail("gzip decoded size mismatch for " + label + ": " + itos_i64(trailer as i64) + " != " + itos_i64(expected_len as i64))
+    }
+    if trailer < 0 || trailer > 67108864 {
+        fail("gzip decoded size out of bounds for " + label + ": " + itos_i64(trailer as i64))
+    }
+    let out = [u8](trailer)
+    let got = compress_gzip_inflate(gz, gz.len, out, trailer)
+    if got != trailer {
+        fail("gzip inflate failed for " + label + ": " + compress_status_str(got))
+    }
+    return out
+}
+
+fn gzip_deflate_bytes(src: [u8], level: i32, label: str) [u8] {
+    let cap = compress_gzip_bound(src.len)
+    if cap <= 0 {
+        fail("gzip bound failed for " + label)
+    }
+    let tmp = [u8](cap)
+    let wrote = compress_gzip_deflate(src, src.len, tmp, cap, level)
+    if wrote <= 0 {
+        fail("gzip deflate failed for " + label + ": " + compress_status_str(wrote))
+    }
+    let out = [u8](wrote)
+    for i in 0 to wrote {
+        out[i] = tmp[i]
+    }
+    return out
+}
+
+fn verify_gzip_companion(path: str) {
+    let raw = read_bytes(path)
+    let gz = read_bytes(path + ".gz")
+    let inflated = gzip_inflate_exact(gz, raw.len, path + ".gz")
+    if !bytes_equal(inflated, raw) {
+        fail("Invalid gzip: " + path)
+    }
+}
+
+fn tar_write_str(buf: [u8], at: i32, s: str) {
+    for i in 0 to s.len {
+        buf[at + i] = s[i] as u8
+    }
+}
+
+fn tar_write_octal(buf: [u8], at: i32, digits: i32, val: i64) {
+    let n = val
+    let i = digits - 1
+    loop i >= 0 {
+        let d = (n % 8) as i32
+        buf[at + i] = (48 + d) as u8
+        n = n / 8
+        i = i - 1
+    }
+    buf[at + digits] = 0 as u8
+}
+
+fn tar_write_header(buf: [u8], at: i32, name: str, size: i32, mtime: i64, is_dir: bool) {
+    if name.len > 99 {
+        fail("tar entry name too long: " + name)
+    }
+    tar_write_str(buf, at, name)
+    if is_dir {
+        tar_write_str(buf, at + 100, "0000755")
+    } else {
+        tar_write_str(buf, at + 100, "0000644")
+    }
+    tar_write_str(buf, at + 108, "0000000")
+    tar_write_str(buf, at + 116, "0000000")
+    tar_write_octal(buf, at + 124, 11, size as i64)
+    tar_write_octal(buf, at + 136, 11, mtime)
+    for i in 0 to 8 {
+        buf[at + 148 + i] = 32 as u8
+    }
+    if is_dir {
+        buf[at + 156] = 53 as u8
+    } else {
+        buf[at + 156] = 48 as u8
+    }
+    tar_write_str(buf, at + 257, "ustar")
+    buf[at + 262] = 0 as u8
+    buf[at + 263] = 48 as u8
+    buf[at + 264] = 48 as u8
+    let sum = 0
+    for i in 0 to 512 {
+        sum = sum + ((buf[at + i] as i32) & 255)
+    }
+    tar_write_octal(buf, at + 148, 6, sum as i64)
+    buf[at + 154] = 0 as u8
+    buf[at + 155] = 32 as u8
+}
+
+fn tar_padded(size: i32) i32 {
+    return ((size + 511) / 512) * 512
+}
+
+fn build_release_tar_gz(release_html: [u8], release_html_gz: [u8], mtime: i64, out_path: str) {
+    let root_entries = split_lines_raw(os_dir_list("dist"))
+    let asset_entries = split_lines_raw(os_dir_list("dist/assets"))
+    let max_files = root_entries.len + asset_entries.len + 4
+    let names = [str](max_files)
+    let sources = [str](max_files)
+    let sizes = [i32](max_files)
+    let count = 0
+    let seen_index = false
+    let seen_index_gz = false
+    for i in 0 to root_entries.len {
+        let entry = root_entries[i]
+        if entry.len == 0 || entry[0] == 46 {
+            continue
+        }
+        let full = "dist/" + entry
+        if os_path_kind(full) != 1 {
+            continue
+        }
+        names[count] = entry
+        sources[count] = full
+        if entry == "index.html" {
+            sizes[count] = release_html.len
+            seen_index = true
+        } else if entry == "index.html.gz" {
+            sizes[count] = release_html_gz.len
+            seen_index_gz = true
+        } else {
+            let sz = os_file_size(full)
+            if sz < 0 || sz > 2147483647 {
+                fail("cannot stat dist entry: " + full)
+            }
+            sizes[count] = sz as i32
+        }
+        count = count + 1
+    }
+    if !seen_index {
+        names[count] = "index.html"
+        sources[count] = ""
+        sizes[count] = release_html.len
+        count = count + 1
+    }
+    if !seen_index_gz {
+        names[count] = "index.html.gz"
+        sources[count] = ""
+        sizes[count] = release_html_gz.len
+        count = count + 1
+    }
+    for i in 0 to asset_entries.len {
+        let entry = asset_entries[i]
+        if entry.len == 0 || entry[0] == 46 {
+            continue
+        }
+        let full = "dist/assets/" + entry
+        if os_path_kind(full) != 1 {
+            continue
+        }
+        let sz = os_file_size(full)
+        if sz < 0 || sz > 2147483647 {
+            fail("cannot stat asset entry: " + full)
+        }
+        names[count] = "assets/" + entry
+        sources[count] = full
+        sizes[count] = sz as i32
+        count = count + 1
+    }
+    let total = 512 + 1024
+    for i in 0 to count {
+        total = total + 512 + tar_padded(sizes[i])
+    }
+    let tar_buf = [u8](total)
+    let at = 0
+    tar_write_header(tar_buf, at, "assets/", 0, mtime, true)
+    at = at + 512
+    for i in 0 to count {
+        let name = names[i]
+        let sz = sizes[i]
+        tar_write_header(tar_buf, at, name, sz, mtime, false)
+        at = at + 512
+        let payload = release_html
+        if name == "index.html" {
+            payload = release_html
+        } else if name == "index.html.gz" {
+            payload = release_html_gz
+        } else {
+            payload = read_bytes(sources[i])
+        }
+        if payload.len != sz {
+            fail("file size changed while packaging: " + name)
+        }
+        for b in 0 to sz {
+            tar_buf[at + b] = payload[b]
+        }
+        at = at + tar_padded(sz)
+    }
+    let gz = gzip_deflate_bytes(tar_buf, COMPRESS_LEVEL_FASTEST, "release tarball")
+    if os_write_file_bytes_atomic(out_path, gz, gz.len) != 1 {
+        fail("failed to write tarball: " + out_path)
+    }
+}
+
+fn validate_dist() {
+    let wasm = read_bytes("dist/liamlangli.wasm")
+    if wasm.len < 4 || (wasm[0] as i32) != 0 || (wasm[1] as i32) != 97 || (wasm[2] as i32) != 115 || (wasm[3] as i32) != 109 {
+        fail("dist/liamlangli.wasm has invalid WASM magic header")
+    }
+    verify_gzip_companion("dist/index.html")
+    verify_gzip_companion("dist/liamlangli.wasm")
+    verify_gzip_companion("dist/assets/app.js")
+    let wasm_br_size = os_file_size("dist/liamlangli.wasm.br")
+    let wasm_gz_size = os_file_size("dist/liamlangli.wasm.gz")
+    if wasm_br_size <= 0 {
+        fail("missing or empty dist/liamlangli.wasm.br")
+    }
+    if wasm_br_size >= wasm_gz_size {
+        fail("expected dist/liamlangli.wasm.br to be smaller than dist/liamlangli.wasm.gz")
+    }
+    let required = split_lines_raw("north-of-home.mp3\nmeadow.mp3\noxanium.nsfont\nroboto.nsfont\npingfang_sc.nsfont\nicon_settings.webp\nicon_avp.webp\napp.js\napp.js.gz")
+    for i in 0 to required.len {
+        let p = "dist/assets/" + required[i]
+        if os_file_size(p) <= 0 {
+            fail("missing or empty required asset: " + p)
+        }
+    }
+}
+
+fn prepare_release_html(release_id: str) str {
+    let html = os_read_file("dist/index.html")
+    if str_find(html, "{{wasm}}") >= 0 {
+        fail("dist/index.html still contains {{wasm}} placeholder")
+    }
+    if str_find(html, "liamlangli.wasm") < 0 {
+        fail("dist/index.html missing liamlangli.wasm reference")
+    }
+    let head_pos = str_find(html, "<head>")
+    if head_pos < 0 {
+        fail("dist/index.html missing <head> tag")
+    }
+    let split_at = head_pos + 6
+    let base_tag = "\n<base href=\"/personal-space/releases/" + release_id + "/\">"
+    return substr(html, 0, split_at) + base_tag + substr(html, split_at, html.len - split_at)
+}
+
+fn parse_status_code(line: str) str {
+    let sp1 = str_find(line, " ")
+    if sp1 < 0 {
+        return ""
+    }
+    let rest = trim_ascii(substr(line, sp1 + 1, line.len - sp1 - 1))
+    let sp2 = str_find(rest, " ")
+    if sp2 >= 0 {
+        return substr(rest, 0, sp2)
+    }
+    return rest
+}
+
+struct http_reply {
+    status: str,
+    content_encoding: str,
+    content_type: str,
+    vary: str,
+    body: [u8]
+}
+
+fn http_fetch(url: str, accept_encoding: str, hdr_path: str, body_path: str) http_reply {
+    let argv = "curl\n-sS\n--max-time\n30\n-D\n" + hdr_path + "\n-o\n" + body_path + "\n-H\nAccept-Encoding: " + accept_encoding + "\n" + url
+    let code = os_run(argv, "", 45000)
+    if code != 0 {
+        let out = os_run_output()
+        os_remove_path(hdr_path)
+        os_remove_path(body_path)
+        fail("curl failed for " + url + ": " + out)
+    }
+    let raw_hdr = os_read_file(hdr_path)
+    let body = read_bytes(body_path)
+    os_remove_path(hdr_path)
+    os_remove_path(body_path)
+    let lines = split_lines_raw(raw_hdr)
+    let status = ""
+    let encoding = ""
+    let ctype = ""
+    let vary = ""
+    for i in 0 to lines.len {
+        let line = lines[i]
+        if line.len >= 5 && substr(line, 0, 5) == "HTTP/" {
+            status = parse_status_code(line)
+            encoding = ""
+            ctype = ""
+            vary = ""
+            continue
+        }
+        let colon = str_find(line, ":")
+        if colon > 0 {
+            let key = ascii_lower(trim_ascii(substr(line, 0, colon)))
+            let val = trim_ascii(substr(line, colon + 1, line.len - colon - 1))
+            if key == "content-encoding" {
+                encoding = ascii_lower(val)
+            } else if key == "content-type" {
+                ctype = ascii_lower(val)
+            } else if key == "vary" {
+                if vary.len > 0 {
+                    vary = vary + ", " + ascii_lower(val)
+                } else {
+                    vary = ascii_lower(val)
+                }
+            }
+        }
+    }
+    return http_reply {
+        status, encoding, ctype, vary, body
+    }
+}
+
+fn verify_live_asset(origin: str, release_id: str, file: str, is_js: bool, hdr_path: str, body_path: str) {
+    let path = "/personal-space/releases/" + release_id + "/" + file
+    let url = origin + path
+    let expected = read_bytes("dist/" + file)
+    let gz_reply = http_fetch(url, "gzip", hdr_path, body_path)
+    if gz_reply.status != "200" {
+        fail("live status " + gz_reply.status + " for " + path)
+    }
+    if gz_reply.content_encoding != "gzip" {
+        fail("Nginx must serve gzip: " + path + " (got '" + gz_reply.content_encoding + "')")
+    }
+    if is_js {
+        if str_find(gz_reply.content_type, "application/javascript") < 0 && str_find(gz_reply.content_type, "text/javascript") < 0 {
+            fail("unexpected content-type for " + path + ": " + gz_reply.content_type)
+        }
+    } else {
+        if str_find(gz_reply.content_type, "application/wasm") < 0 {
+            fail("unexpected content-type for " + path + ": " + gz_reply.content_type)
+        }
+    }
+    if str_find(gz_reply.vary, "accept-encoding") < 0 {
+        fail("missing Vary: Accept-Encoding for " + path)
+    }
+    let decoded = gzip_inflate_exact(gz_reply.body, expected.len, "live " + path)
+    if !bytes_equal(decoded, expected) {
+        fail("Gzip response differs: " + path)
+    }
+    let br_len: i64 = 0
+    if !is_js {
+        let expected_br = read_bytes("dist/" + file + ".br")
+        let br_reply = http_fetch(url, "gzip, deflate, br", hdr_path, body_path)
+        if br_reply.status != "200" {
+            fail("br status " + br_reply.status + " for " + path)
+        }
+        if br_reply.content_encoding != "br" {
+            fail("Nginx must serve br for Accept-Encoding: gzip, deflate, br: " + path + " (got '" + br_reply.content_encoding + "')")
+        }
+        if str_find(br_reply.content_type, "application/wasm") < 0 {
+            fail("unexpected br content-type for " + path + ": " + br_reply.content_type)
+        }
+        if str_find(br_reply.vary, "accept-encoding") < 0 {
+            fail("missing Vary: Accept-Encoding on br response for " + path)
+        }
+        if !bytes_equal(br_reply.body, expected_br) {
+            fail("Brotli response differs from dist/" + file + ".br: " + path)
+        }
+        br_len = br_reply.body.len as i64
+        let direct_br = http_fetch(url + ".br", "identity", hdr_path, body_path)
+        if direct_br.status != "404" {
+            fail("expected 404 for direct internal .br request " + path + ".br (got " + direct_br.status + ")")
+        }
+    }
+    let plain_reply = http_fetch(url, "identity", hdr_path, body_path)
+    if plain_reply.status != "200" {
+        fail("identity status " + plain_reply.status + " for " + path)
+    }
+    if plain_reply.content_encoding.len > 0 && plain_reply.content_encoding != "identity" {
+        fail("identity fallback returned encoding '" + plain_reply.content_encoding + "' for " + path)
+    }
+    if !bytes_equal(plain_reply.body, expected) {
+        fail("Identity fallback differs: " + path)
+    }
+    if is_js {
+        print("PASS: live " + file + ": gzip " + itos_i64(gz_reply.body.len as i64) + " / original " + itos_i64(expected.len as i64) + " bytes; MIME and identity fallback verified.\n")
+    } else {
+        print("PASS: live " + file + ": br " + itos_i64(br_len) + " / gzip " + itos_i64(gz_reply.body.len as i64) + " / original " + itos_i64(expected.len as i64) + " bytes; MIME, br/gzip negotiation, and identity fallback verified.\n")
+    }
+}
+
+fn verify_deployment(release_id: str) {
+    let origin = os_env("DEPLOY_URL")
+    if origin.len == 0 {
+        origin = "https://liamlangli.com"
+    }
+    loop origin.len > 0 && origin[origin.len - 1] == 47 {
+        origin = substr(origin, 0, origin.len - 1)
+    }
+    let hdr_path = "bin/.deploy-hdr"
+    let body_path = "bin/.deploy-body"
+    verify_live_asset(origin, release_id, "assets/app.js", true, hdr_path, body_path)
+    verify_live_asset(origin, release_id, "liamlangli.wasm", false, hdr_path, body_path)
+    let home = http_fetch(origin + "/", "gzip", hdr_path, body_path)
+    if home.status != "200" {
+        fail("Homepage must be available (status " + home.status + ")")
+    }
+    let html_bytes = home.body
+    if home.content_encoding == "gzip" {
+        html_bytes = gzip_inflate_exact(home.body, -1, "live homepage")
+    }
+    let marker = "<base href=\"/personal-space/releases/" + release_id + "/\">"
+    if !bytes_contains_str(html_bytes, marker) {
+        fail("Homepage must point at the new release: " + release_id)
+    }
+    print("PASS: homepage points at release " + release_id + ".\n")
+}
+
+fn main() str {
+    let built = os_env("DEPLOY_BUILT") == "1"
+    let host = os_env("DEPLOY_HOST")
+    if host.len == 0 {
+        host = "lang"
+    }
+    let argc_s = os_env("NS_ARGC")
+    let argc = 0
+    if argc_s.len > 0 {
+        argc = stof(argc_s) as i32
+    }
+    if argc > 0 {
+        let a0 = os_env("NS_ARG0")
+        if a0 == "--built" {
+            built = true
+            if argc > 1 {
+                let a1 = os_env("NS_ARG1")
+                if a1.len > 0 {
+                    host = a1
+                }
+            }
+        } else if a0.len > 0 {
+            host = a0
+        }
+    }
+    if !built {
+        let bcode = os_run("./scripts/build.sh\n--local", "", 0)
+        let bout = os_run_output()
+        if bout.len > 0 {
+            print(bout)
+        }
+        if bcode != 0 {
+            fail("local build failed with exit code " + itos_i64(bcode as i64))
+        }
+    }
+    validate_dist()
+    let unix_sec = (os_time_ms() / (1000 as u64)) as i64
+    let release_id = utc_release_id(unix_sec)
+    let release_html = prepare_release_html(release_id)
+    let release_html_bytes = str_to_bytes(release_html)
+    let release_html_gz = gzip_deflate_bytes(release_html_bytes, COMPRESS_LEVEL_BEST, "index.html.gz")
+    let check_html = gzip_inflate_exact(release_html_gz, release_html_bytes.len, "index.html.gz")
+    if !bytes_equal(check_html, release_html_bytes) {
+        fail("Invalid generated gzip: index.html.gz")
+    }
+    os_make_dirs("bin")
+    let tar_path = "bin/deploy-" + release_id + ".tar.gz"
+    build_release_tar_gz(release_html_bytes, release_html_gz, unix_sec, tar_path)
+    let remote_archive = "/tmp/liamlangli-" + release_id + ".tar.gz"
+    let scp_code = os_run("scp\n-o\nBatchMode=yes\n" + tar_path + "\n" + host + ":" + remote_archive, "", 120000)
+    let scp_out = os_run_output()
+    os_remove_path(tar_path)
+    if scp_code != 0 {
+        fail("scp upload failed: " + scp_out)
+    }
+    let release_path = "/var/www/personal-space/releases/" + release_id
+    let backup_path = "/var/backups/liamlangli/" + release_id
+    let remote_cmd = "set -eu; release='" + release_path + "'; archive='" + remote_archive + "'; backup='" + backup_path + "'; mkdir -p \"$release\" \"$backup\"; tar -xzf \"$archive\" -C \"$release\"; rm -f \"$archive\"; test -s \"$release/index.html\" -a -s \"$release/index.html.gz\" -a -s \"$release/liamlangli.wasm\" -a -s \"$release/liamlangli.wasm.gz\" -a -s \"$release/liamlangli.wasm.br\" -a -s \"$release/assets/app.js\" -a -s \"$release/assets/app.js.gz\"; if [ -e /var/www/index.html ] || [ -L /var/www/index.html ]; then cp -pL /var/www/index.html \"$backup/index.html\"; readlink -f /var/www/index.html > \"$backup/previous-target.txt\"; fi; pending=/var/www/.personal-space-index-next; rm -f \"$pending\"; ln -s \"$release/index.html\" \"$pending\"; mv -Tf \"$pending\" /var/www/index.html; for old in /var/www/personal-space/releases/????????T??????Z; do if [ -d \"$old\" ] && [ \"$old\" != \"$release\" ]; then rm -rf -- \"$old\"; fi; done; for old in /var/backups/liamlangli/????????T??????Z; do if [ -d \"$old\" ] && [ \"$old\" != \"$backup\" ]; then rm -rf -- \"$old\"; fi; done"
+    let ssh_code = os_run("ssh\n-o\nBatchMode=yes\n" + host + "\n" + remote_cmd, "", 60000)
+    let ssh_out = os_run_output()
+    if ssh_out.len > 0 {
+        print(ssh_out)
+    }
+    if ssh_code != 0 {
+        fail("remote release switch failed: " + ssh_out)
+    }
+    print("Published release: " + release_id + "\n")
+    print("Homepage backup: " + backup_path + "/index.html\n")
+    verify_deployment(release_id)
+    return "Deploy complete: " + release_id
+}

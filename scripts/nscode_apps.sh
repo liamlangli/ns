@@ -72,7 +72,7 @@ copy_share() {
         share=$dest/share/nscode/$dir
         rm -rf "$share"
         mkdir -p "$share"
-        (cd "$project" && tar -cf - --exclude ./bin --exclude ./test .) | (cd "$share" && tar -xf -)
+        (cd "$project" && tar -cf - --exclude ./bin --exclude ./dist --exclude ./node_modules --exclude ./test .) | (cd "$share" && tar -xf -)
     fi
 }
 

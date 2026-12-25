@@ -1,0 +1,137 @@
+use std
+use os
+use view
+use gpu
+
+let canvas_view = view_create("LANG LI - SPACE", 1600, 900)
+
+fn main() {
+    g_data_dir = "liamlangli_vision"
+    init_default_pages()
+    load_settings()
+    load_layout()
+    view_run(canvas_view)
+    if !gpu_request_device(canvas_view) {
+        print("LANG LI SPACE needs a WebGPU-backed canvas.\n")
+        return
+    }
+    if !render_init() {
+        print("Shader initialization failed.\n")
+        return
+    }
+    g_font_main = font_load("oxanium")
+    g_font_alternate = font_load("roboto")
+    g_font_cjk = font_load("pingfang_sc")
+    g_cjk_loaded = g_font_cjk.texture != 0u
+    g_fonts_loaded = true
+    pages_init()
+    panels_init()
+    g_start_time = os_time()
+    g_previous_time = g_start_time
+    g_ready = true
+}
+
+fn set_mobile_mode(enabled: i32) {
+    g_mobile = enabled != 0
+}
+
+fn frame(time_ms: f64, width: i32, height: i32) {
+    if (g_mobile || view_immersive_status() == 2) && view_immersive_eye() <= 0 { storm_frame_budget(time_ms) }
+    vision_frame(canvas_view, width, height)
+}
+
+fn on_launcher_icons_ready() {
+    reload_launcher_icon_textures()
+}
+
+fn on_roboto_ready() {
+    let loaded = font_load("roboto")
+    if loaded.texture != 0u {
+        g_font_alternate = loaded
+        if g_font_choice == 1 {
+            pages_mark_all_dirty()
+        }
+    }
+}
+
+fn on_cjk_ready() {
+    let loaded = font_load("pingfang_sc")
+    if loaded.texture != 0u {
+        g_font_cjk = loaded
+        g_cjk_loaded = true
+        pages_mark_all_dirty()
+    }
+}
+
+fn xr_pill_css(axis: i32) f64 {
+    let r = xr_pill_rect()
+    let sx = maxf(canvas_view.width as f32, 1.0) / maxf(g_frame_w, 1.0)
+    let sy = maxf(canvas_view.height as f32, 1.0) / maxf(g_frame_h, 1.0)
+    if axis == 0 {
+        return (r.x * sx) as f64
+    }
+    if axis == 1 {
+        return (r.y * sy) as f64
+    }
+    if axis == 2 {
+        return (r.z * sx) as f64
+    }
+    return (r.w * sy) as f64
+}
+
+fn xr_button_at_screen(sx: f64, sy: f64) i32 {
+    if !g_ready || g_add_window || !view_immersive_supported() {
+        return 0
+    }
+    let vw = maxf(canvas_view.width as f32, 1.0)
+    let vh = maxf(canvas_view.height as f32, 1.0)
+    let px = sx as f32 * g_frame_w / vw
+    let py = sy as f32 * g_frame_h / vh
+    if xr_pill_contains(px, py) {
+        return 1
+    }
+    if g_menu {
+        let u = clampf(sx as f32 / vw, 0.0, 1.0)
+        let v = clampf(sy as f32 / vh, 0.0, 1.0)
+        let ray = camera_ray(u, v, g_yaw, g_pitch, tan(g_fov * 0.5) as f32, g_frame_w / maxf(g_frame_h, 1.0))
+        if g_xr_active {
+            ray = xr_eye_ray(u, v)
+        }
+        if menu_xr_button_at_ray(ray) {
+            return 1
+        }
+    }
+    return 0
+}
+
+fn link_at_screen(sx: f64, sy: f64) i32 {
+    if !g_ready || g_menu || g_add_window || g_launcher_mode > 0 {
+        return 0
+    }
+    let vw = maxf(canvas_view.width as f32, 1.0)
+    let vh = maxf(canvas_view.height as f32, 1.0)
+    let u = clampf(sx as f32 / vw, 0.0, 1.0)
+    let v = clampf(sy as f32 / vh, 0.0, 1.0)
+    let ray = camera_ray(u, v, g_yaw, g_pitch, tan(g_fov * 0.5) as f32, g_frame_w / maxf(g_frame_h, 1.0))
+    if g_xr_active {
+        ray = xr_eye_ray(u, v)
+    }
+    let nearest: f32 = 10000000.0
+    let hit_page = -1
+    let hit_x: f32 = 0.0
+    let hit_y: f32 = 0.0
+    for i in 0 to g_panel_count {
+        let p = g_panels[i]
+        let hit = panel_hit(ray, p.a, p.e, p.radius, p.width + 20.0, p.height + 60.0, curve_radius(g_curve))
+        if hit.w > 0.5 && hit.z < nearest {
+            nearest = hit.z
+            hit_page = p.page_id
+            hit_x = hit.x
+            hit_y = hit.y
+        }
+    }
+    if hit_page < 0 {
+        return 0
+    }
+    return page_link_at(hit_page, hit_x - 10.0, hit_y - 40.0)
+}

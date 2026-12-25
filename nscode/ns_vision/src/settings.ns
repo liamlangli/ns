@@ -22,6 +22,7 @@ lit MENU_ABOUT_X_ACCOUNT = "@liam_langli"
 
 fn menu_open() {
     g_menu = !g_menu
+    g_scope_bar_open = false
     g_launcher_mode = 0
     g_menu_dropdown = -1
     g_menu_copied = -1

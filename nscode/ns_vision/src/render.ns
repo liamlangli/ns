@@ -11,6 +11,9 @@ let g_wall_texture: u32 = 0u
 let g_wh_wall_bake_shader: u32 = 0
 let g_wh_floor_bake_shader: u32 = 0
 let g_wh_textures_ready = false
+let g_wh_cache_checked = false
+let g_wh_scratch: u32 = 0
+let g_prewarm_stage = 0
 let g_background_shader: u32 = 0
 let g_background_warehouse_shader: u32 = 0
 let g_storm_noise_shader: u32 = 0
@@ -416,13 +419,120 @@ fn render_targets(width: i32, height: i32) {
     }
 }
 
-fn warehouse_bake_texture(bake_shader: u32, scratch: u32, mips: i32, name: str) u32 {
+lit WH_CACHE_HEADER = 24
+lit WH_CACHE_MAGIC = 0x57485431
+lit WH_CACHE_VERSION = 1
+
+fn wh_put_i32(buf: [u8], at: i32, val: i32) {
+    buf[at + 0] = (val & 255) as u8
+    buf[at + 1] = ((val >> 8) & 255) as u8
+    buf[at + 2] = ((val >> 16) & 255) as u8
+    buf[at + 3] = ((val >> 24) & 255) as u8
+}
+
+fn wh_get_i32(buf: [u8], at: i32) i32 {
+    return (buf[at + 0] as i32 & 255) |
+        ((buf[at + 1] as i32 & 255) << 8) |
+        ((buf[at + 2] as i32 & 255) << 16) |
+        ((buf[at + 3] as i32 & 255) << 24)
+}
+
+fn warehouse_cache_path(kind: str, format: i32) str {
+    if g_data_dir.len == 0 {
+        return ""
+    }
+    return state_path(`wh_{kind}_v{WH_CACHE_VERSION}_{format}.bin`)
+}
+
+fn warehouse_try_load_cache(kind: str, name: str) u32 {
+    let format = gpu_texture_best_compressed_format()
+    if format == GPU_PIXELFORMAT_NONE {
+        return 0u
+    }
+    let path = warehouse_cache_path(kind, format)
+    if path.len == 0 {
+        return 0u
+    }
+    let mips = gpu_texture_mip_count(WH_TEX_SIZE, WH_TEX_SIZE)
+    let payload_size = gpu_texture_compressed_bytes(WH_TEX_SIZE, WH_TEX_SIZE, mips, format)
+    let expected = WH_CACHE_HEADER + payload_size
+    if os_file_size(path) != expected as i64 {
+        return 0u
+    }
+    let data = [u8](expected)
+    if os_read_file_bytes(path, data, expected) != expected as i64 {
+        return 0u
+    }
+    if wh_get_i32(data, 0) != WH_CACHE_MAGIC ||
+        wh_get_i32(data, 4) != WH_CACHE_VERSION ||
+        wh_get_i32(data, 8) != WH_TEX_SIZE ||
+        wh_get_i32(data, 12) != WH_TEX_SIZE ||
+        wh_get_i32(data, 16) != mips ||
+        wh_get_i32(data, 20) != format {
+        return 0u
+    }
+    let tex = gpu_texture_create(WH_TEX_SIZE, WH_TEX_SIZE, 1, format, GPU_TEXTURE_USAGE_READ, mips, GPU_TEXTURE_2D, name)
+    if tex == 0u {
+        return 0u
+    }
+    let src_off = WH_CACHE_HEADER
+    let mw = WH_TEX_SIZE
+    let mh = WH_TEX_SIZE
+    for mip in 0 to mips {
+        let mip_bytes = gpu_pixel_format_row_pitch(format, mw, 1) * gpu_tex_block_rows(format, mh)
+        let mip_buf = [u8](mip_bytes)
+        for i in 0 to mip_bytes {
+            mip_buf[i] = data[src_off + i]
+        }
+        gpu_texture_upload(tex, mip, 0, mip_buf, mip_bytes as u64)
+        src_off = src_off + mip_bytes
+        if mw > 1 { mw = mw >> 1 }
+        if mh > 1 { mh = mh >> 1 }
+    }
+    return tex
+}
+
+fn warehouse_save_cache(kind: str, format: i32, payload: [u8]) bool {
+    let path = warehouse_cache_path(kind, format)
+    if path.len == 0 || payload.len <= 0 {
+        return false
+    }
+    let mips = gpu_texture_mip_count(WH_TEX_SIZE, WH_TEX_SIZE)
+    let total = WH_CACHE_HEADER + payload.len
+    let data = [u8](total)
+    wh_put_i32(data, 0, WH_CACHE_MAGIC)
+    wh_put_i32(data, 4, WH_CACHE_VERSION)
+    wh_put_i32(data, 8, WH_TEX_SIZE)
+    wh_put_i32(data, 12, WH_TEX_SIZE)
+    wh_put_i32(data, 16, mips)
+    wh_put_i32(data, 20, format)
+    for i in 0 to payload.len {
+        data[WH_CACHE_HEADER + i] = payload[i]
+    }
+    return os_write_file_bytes_atomic(path, data, total) == 1
+}
+
+fn warehouse_bake_texture(bake_shader: u32, scratch: u32, mips: i32, kind: str, name: str) u32 {
     gpu_pass_begin("warehouse pcg bake", scratch, 0u, 0u, 0u, 0u, GPU_LOAD_DONTCARE, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
     gpu_set_viewport(0, 0, WH_TEX_SIZE, WH_TEX_SIZE)
     gpu_set_shader(bake_shader)
     gpu_set_state(g_opaque_flat_state)
     gpu_draw_vertices(0, 3, 1)
     gpu_pass_end()
+    let format = gpu_texture_best_compressed_format()
+    if g_data_dir.len > 0 && format != GPU_PIXELFORMAT_NONE {
+        if gpu_texture_generate_mipmaps(scratch) {
+            let payload_len = gpu_texture_compressed_bytes(WH_TEX_SIZE, WH_TEX_SIZE, mips, format)
+            if payload_len > 0 {
+                let payload = [u8](payload_len)
+                let cached = gpu_texture_compress_to_bytes(scratch, WH_TEX_SIZE, WH_TEX_SIZE, mips, format, name, payload)
+                if cached != 0u {
+                    warehouse_save_cache(kind, format, payload)
+                    return cached
+                }
+            }
+        }
+    }
     let compressed = gpu_texture_finalize_pcg(scratch, WH_TEX_SIZE, WH_TEX_SIZE, mips, 0, name)
     if compressed != 0u {
         return compressed
@@ -440,9 +550,66 @@ fn warehouse_bake_texture(bake_shader: u32, scratch: u32, mips: i32, name: str) 
     return fallback
 }
 
+fn warehouse_step_textures() {
+    if g_wh_textures_ready {
+        return
+    }
+    if !g_wh_cache_checked {
+        g_wh_cache_checked = true
+        if g_wall_texture == 0u {
+            g_wall_texture = warehouse_try_load_cache("wall", "warehouse wall pcg")
+        }
+        if g_floor_texture == 0u {
+            g_floor_texture = warehouse_try_load_cache("floor", "warehouse floor pcg")
+        }
+        if g_wall_texture != 0u && g_floor_texture != 0u {
+            g_wh_textures_ready = true
+            return
+        }
+    }
+    if g_frames < 1 {
+        return
+    }
+    if !ensure_warehouse_bake_shaders() {
+        return
+    }
+    let mips = gpu_texture_mip_count(WH_TEX_SIZE, WH_TEX_SIZE)
+    if g_wh_scratch == 0u {
+        g_wh_scratch = gpu_texture_create(WH_TEX_SIZE, WH_TEX_SIZE, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, mips, GPU_TEXTURE_2D, "warehouse pcg scratch")
+        if g_wh_scratch == 0u {
+            return
+        }
+    }
+    if g_wall_texture == 0u {
+        g_wall_texture = warehouse_bake_texture(g_wh_wall_bake_shader, g_wh_scratch, mips, "wall", "warehouse wall pcg")
+        gpu_commit()
+        return
+    }
+    if g_floor_texture == 0u {
+        g_floor_texture = warehouse_bake_texture(g_wh_floor_bake_shader, g_wh_scratch, mips, "floor", "warehouse floor pcg")
+        gpu_commit()
+    }
+    gpu_texture_destroy(g_wh_scratch)
+    g_wh_scratch = 0u
+    g_wh_textures_ready = g_wall_texture != 0u && g_floor_texture != 0u
+}
+
 fn warehouse_ensure_textures() {
     if g_wh_textures_ready {
         return
+    }
+    if g_data_dir.len > 0 && !g_wh_cache_checked {
+        g_wh_cache_checked = true
+        if g_wall_texture == 0u {
+            g_wall_texture = warehouse_try_load_cache("wall", "warehouse wall pcg")
+        }
+        if g_floor_texture == 0u {
+            g_floor_texture = warehouse_try_load_cache("floor", "warehouse floor pcg")
+        }
+        if g_wall_texture != 0u && g_floor_texture != 0u {
+            g_wh_textures_ready = true
+            return
+        }
     }
     if !ensure_warehouse_bake_shaders() {
         return
@@ -453,18 +620,56 @@ fn warehouse_ensure_textures() {
     if scratch == 0u {
         return
     }
-    g_wall_texture = warehouse_bake_texture(g_wh_wall_bake_shader, scratch, mips, "warehouse wall pcg")
-    g_floor_texture = warehouse_bake_texture(g_wh_floor_bake_shader, scratch, mips, "warehouse floor pcg")
+    if g_wall_texture == 0u {
+        g_wall_texture = warehouse_bake_texture(g_wh_wall_bake_shader, scratch, mips, "wall", "warehouse wall pcg")
+    }
+    if g_floor_texture == 0u {
+        g_floor_texture = warehouse_bake_texture(g_wh_floor_bake_shader, scratch, mips, "floor", "warehouse floor pcg")
+    }
     gpu_commit()
     gpu_texture_destroy(scratch)
+}
+
+fn step_pipeline_prewarm() {
+    if g_scene_color == 0u || g_frames < 1 {
+        return
+    }
+    if g_prewarm_stage == 0 {
+        gpu_pipeline_prewarm_pass(g_quad_shader, g_scene_state, g_scene_color, 0u, 0u, 0u, g_scene_depth, GPU_PIPELINE_PRIORITY_HIGH)
+        gpu_pipeline_prewarm_screen(g_quad_shader, g_flat_state, true, GPU_PIPELINE_PRIORITY_HIGH)
+        let preview = ensure_env_preview_shader()
+        if preview != 0u {
+            gpu_pipeline_prewarm_screen(preview, g_flat_state, true, GPU_PIPELINE_PRIORITY_HIGH)
+        }
+        if ensure_lens_dof_shaders() {
+            let blur_tex = ensure_scene_blur_target()
+            if blur_tex != 0u {
+                gpu_pipeline_prewarm_pass(g_lens_blur_shader, g_opaque_flat_state, blur_tex, 0u, 0u, 0u, 0u, GPU_PIPELINE_PRIORITY_HIGH)
+            }
+            gpu_pipeline_prewarm_screen(g_lens_dof_shader, g_lens_write_state, true, GPU_PIPELINE_PRIORITY_HIGH)
+        }
+        if ensure_dot_shader() {
+            gpu_pipeline_prewarm_pass(g_dot_shader, g_scene_state, g_scene_color, 0u, 0u, 0u, g_scene_depth, GPU_PIPELINE_PRIORITY_HIGH)
+        }
+        g_prewarm_stage = 1
+        return
+    }
+    if g_prewarm_stage == 1 && g_frames >= 4 {
+        let wh_bg = ensure_warehouse_bg_shader()
+        if wh_bg != 0u {
+            gpu_pipeline_prewarm_pass(wh_bg, g_flat_state, g_scene_color, 0u, 0u, 0u, g_scene_depth, GPU_PIPELINE_PRIORITY_LOW)
+        }
+        g_prewarm_stage = 2
+    }
 }
 
 fn render_begin() {
     root_camera()
     render_targets((g_frame_w * g_scale) as i32, (g_frame_h * g_scale) as i32)
-    let need_warehouse = g_environment == 2 || g_environment_previous == 2 || (g_launcher_mode == 1 && g_launcher_view == 1)
+    step_pipeline_prewarm()
+    let need_warehouse = g_environment == 2 || g_environment_previous == 2
     if need_warehouse {
-        warehouse_ensure_textures()
+        warehouse_step_textures()
     }
     let blend = ease(g_environment_blend)
     let grass: f32 = 0.0

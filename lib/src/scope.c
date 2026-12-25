@@ -356,6 +356,23 @@ struct scope_tab {
     i32 track_fx_n;
     gpu_addr track_mem[SCOPE_TRACK_MAX];
     i32 track_mem_n;
+    u32 surface_color;
+    u32 surface_depth;
+    i32 surface_w;
+    i32 surface_h;
+    ns_bool has_custom_input;
+    ns_bool custom_hovered;
+    ns_bool custom_focused;
+    f64 custom_mouse_x;
+    f64 custom_mouse_y;
+    f64 custom_scroll_x;
+    f64 custom_scroll_y;
+    ns_bool custom_pressed;
+    ns_bool custom_down;
+    ns_bool custom_released;
+    ns_bool custom_right_pressed;
+    ns_bool custom_right_down;
+    ns_bool custom_right_released;
 };
 
 static view *g_host_view = NULL;
@@ -505,6 +522,22 @@ static void scope_release_tab_resources(scope_tab *tab) {
     }
 }
 
+static ns_bool scope_tab_allow_keyboard(void) {
+    if (g_exec_tab && g_exec_tab->has_custom_input) return g_exec_tab->custom_focused;
+    return g_guest_has_keyboard;
+}
+
+static ns_bool scope_tab_allow_pointer(void) {
+    if (g_exec_tab && g_exec_tab->has_custom_input) {
+        return g_exec_tab->custom_hovered || g_exec_tab->custom_down || g_exec_tab->custom_right_down;
+    }
+    return g_guest_has_pointer;
+}
+
+static ns_bool scope_tab_has_surface(const scope_tab *tab) {
+    return tab && tab->surface_color != 0 && tab->surface_w > 0 && tab->surface_h > 0;
+}
+
 static void scope_sync_guest_view(scope_tab *tab, ns_bool mask_input) {
     if (!tab) return;
     if (g_host_view) {
@@ -513,20 +546,63 @@ static void scope_sync_guest_view(scope_tab *tab, ns_bool mask_input) {
         void *saved_term = tab->guest_view.on_terminate;
         ns_str saved_title = tab->guest_view.title;
 
-        tab->guest_view.width = g_host_view->width;
-        tab->guest_view.height = g_host_view->height;
-        tab->guest_view.framebuffer_width = g_host_view->framebuffer_width;
-        tab->guest_view.framebuffer_height = g_host_view->framebuffer_height;
-        tab->guest_view.display_ratio = g_host_view->display_ratio > 0.0 ? g_host_view->display_ratio : 1.0;
-        tab->guest_view.ui_scale = g_host_view->ui_scale > 0.0 ? g_host_view->ui_scale : tab->guest_view.display_ratio;
-        tab->guest_view.safe_area_top = g_host_view->safe_area_top + g_top_inset;
-        tab->guest_view.safe_area_bottom = g_host_view->safe_area_bottom + g_bottom_inset;
-        tab->guest_view.safe_area_left = g_host_view->safe_area_left;
-        tab->guest_view.safe_area_right = g_host_view->safe_area_right;
+        if (scope_tab_has_surface(tab)) {
+            tab->guest_view.width = tab->surface_w;
+            tab->guest_view.height = tab->surface_h;
+            tab->guest_view.framebuffer_width = tab->surface_w;
+            tab->guest_view.framebuffer_height = tab->surface_h;
+            tab->guest_view.display_ratio = 1.0;
+            tab->guest_view.ui_scale = 1.0;
+            tab->guest_view.safe_area_top = 0.0;
+            tab->guest_view.safe_area_bottom = 0.0;
+            tab->guest_view.safe_area_left = 0.0;
+            tab->guest_view.safe_area_right = 0.0;
+        } else {
+            tab->guest_view.width = g_host_view->width;
+            tab->guest_view.height = g_host_view->height;
+            tab->guest_view.framebuffer_width = g_host_view->framebuffer_width;
+            tab->guest_view.framebuffer_height = g_host_view->framebuffer_height;
+            tab->guest_view.display_ratio = g_host_view->display_ratio > 0.0 ? g_host_view->display_ratio : 1.0;
+            tab->guest_view.ui_scale = g_host_view->ui_scale > 0.0 ? g_host_view->ui_scale : tab->guest_view.display_ratio;
+            tab->guest_view.safe_area_top = g_host_view->safe_area_top + g_top_inset;
+            tab->guest_view.safe_area_bottom = g_host_view->safe_area_bottom + g_bottom_inset;
+            tab->guest_view.safe_area_left = g_host_view->safe_area_left;
+            tab->guest_view.safe_area_right = g_host_view->safe_area_right;
+        }
         tab->guest_view.native_window = g_host_view->native_window;
         tab->guest_view.gpu_device = g_host_view->gpu_device;
 
-        if (!mask_input || g_guest_has_pointer) {
+        if (tab->has_custom_input) {
+            if (tab->custom_hovered || tab->custom_down || tab->custom_right_down) {
+                tab->guest_view.mouse_x = tab->custom_mouse_x;
+                tab->guest_view.mouse_y = tab->custom_mouse_y;
+                tab->guest_view.scroll_x = tab->custom_scroll_x;
+                tab->guest_view.scroll_y = tab->custom_scroll_y;
+                tab->guest_view.mouse_down = tab->custom_down;
+                tab->guest_view.mouse_pressed = tab->custom_pressed;
+                tab->guest_view.mouse_released = tab->custom_released;
+                tab->guest_view.mouse_right_down = tab->custom_right_down;
+                tab->guest_view.mouse_right_pressed = tab->custom_right_pressed;
+                tab->guest_view.mouse_right_released = tab->custom_right_released;
+                tab->guest_view.mouse_middle_down = false;
+                tab->guest_view.mouse_middle_pressed = false;
+                tab->guest_view.mouse_middle_released = false;
+            } else {
+                tab->guest_view.mouse_x = -1.0;
+                tab->guest_view.mouse_y = -1.0;
+                tab->guest_view.scroll_x = 0.0;
+                tab->guest_view.scroll_y = 0.0;
+                tab->guest_view.mouse_down = false;
+                tab->guest_view.mouse_pressed = false;
+                tab->guest_view.mouse_released = false;
+                tab->guest_view.mouse_right_down = false;
+                tab->guest_view.mouse_right_pressed = false;
+                tab->guest_view.mouse_right_released = false;
+                tab->guest_view.mouse_middle_down = false;
+                tab->guest_view.mouse_middle_pressed = false;
+                tab->guest_view.mouse_middle_released = false;
+            }
+        } else if (!mask_input || g_guest_has_pointer) {
             tab->guest_view.mouse_x = g_host_view->mouse_x;
             tab->guest_view.mouse_y = g_host_view->mouse_y;
             tab->guest_view.scroll_x = g_host_view->scroll_x;
@@ -562,18 +638,24 @@ static void scope_sync_guest_view(scope_tab *tab, ns_bool mask_input) {
         tab->guest_view.title = saved_title;
     } else if (!tab->has_view) {
         memset(&tab->guest_view, 0, sizeof(tab->guest_view));
-        tab->guest_view.width = 1280;
-        tab->guest_view.height = 800;
-        tab->guest_view.framebuffer_width = 1280;
-        tab->guest_view.framebuffer_height = 800;
+        tab->guest_view.width = scope_tab_has_surface(tab) ? tab->surface_w : 1280;
+        tab->guest_view.height = scope_tab_has_surface(tab) ? tab->surface_h : 800;
+        tab->guest_view.framebuffer_width = tab->guest_view.width;
+        tab->guest_view.framebuffer_height = tab->guest_view.height;
         tab->guest_view.display_ratio = 1.0;
         tab->guest_view.ui_scale = 1.0;
-        tab->guest_view.safe_area_top = g_top_inset;
-        tab->guest_view.safe_area_bottom = g_bottom_inset;
+        tab->guest_view.safe_area_top = scope_tab_has_surface(tab) ? 0.0 : g_top_inset;
+        tab->guest_view.safe_area_bottom = scope_tab_has_surface(tab) ? 0.0 : g_bottom_inset;
     }
 }
 
 static void scope_content_fb_rect(i32 *out_top, i32 *out_w, i32 *out_h) {
+    if (scope_tab_has_surface(g_exec_tab)) {
+        if (out_top) *out_top = 0;
+        if (out_w) *out_w = g_exec_tab->surface_w;
+        if (out_h) *out_h = g_exec_tab->surface_h;
+        return;
+    }
     i32 fb_w = g_host_view && g_host_view->framebuffer_width > 0 ? g_host_view->framebuffer_width : 1280;
     i32 fb_h = g_host_view && g_host_view->framebuffer_height > 0 ? g_host_view->framebuffer_height : 800;
     f64 ratio = g_host_view && g_host_view->display_ratio > 0.0 ? g_host_view->display_ratio : 1.0;
@@ -700,8 +782,8 @@ static void scope_v_view_set_safe_area(view *v, f64 top, f64 right, f64 bottom, 
     ns_unused(v);
     scope_tab *tab = g_exec_tab;
     if (!tab) return;
-    f64 min_top = (g_host_view ? g_host_view->safe_area_top : 0.0) + g_top_inset;
-    f64 min_bot = (g_host_view ? g_host_view->safe_area_bottom : 0.0) + g_bottom_inset;
+    f64 min_top = scope_tab_has_surface(tab) ? 0.0 : ((g_host_view ? g_host_view->safe_area_top : 0.0) + g_top_inset);
+    f64 min_bot = scope_tab_has_surface(tab) ? 0.0 : ((g_host_view ? g_host_view->safe_area_bottom : 0.0) + g_bottom_inset);
     tab->guest_view.safe_area_top = top > min_top ? top : min_top;
     tab->guest_view.safe_area_bottom = bottom > min_bot ? bottom : min_bot;
     tab->guest_view.safe_area_right = right > 0.0 ? right : 0.0;
@@ -714,57 +796,57 @@ static void scope_v_view_input_reset(view *v) {
 
 static ns_bool scope_v_view_is_key_pressed(view *v, view_keycode key) {
     ns_unused(v);
-    if (!g_guest_has_keyboard || !g_host_view) return false;
+    if (!scope_tab_allow_keyboard() || !g_host_view) return false;
     return view_is_key_pressed(g_host_view, key);
 }
 
 static i32 scope_v_view_take_key_press(view *v, view_keycode key) {
     ns_unused(v);
-    if (!g_guest_has_keyboard || !g_host_view) return -1;
+    if (!scope_tab_allow_keyboard() || !g_host_view) return -1;
     return view_take_key_press(g_host_view, key);
 }
 
 static void scope_v_view_clear_key_presses(view *v) {
     ns_unused(v);
-    if (!g_guest_has_keyboard || !g_host_view) return;
+    if (!scope_tab_allow_keyboard() || !g_host_view) return;
     view_clear_key_presses(g_host_view);
 }
 
 static const char *scope_v_view_take_text(view *v) {
     ns_unused(v);
-    if (!g_guest_has_keyboard || !g_host_view) return "";
+    if (!scope_tab_allow_keyboard() || !g_host_view) return "";
     return view_take_text(g_host_view);
 }
 
 static void scope_v_view_set_text_input(view *v, ns_bool enabled) {
     ns_unused(v);
-    if (!g_guest_has_keyboard || !g_host_view) return;
+    if (!scope_tab_allow_keyboard() || !g_host_view) return;
     view_set_text_input(g_host_view, enabled);
 }
 
 static i32 scope_v_view_input_count(view *v) {
     ns_unused(v);
-    if (!g_guest_has_pointer || !g_host_view) return 0;
+    if (!scope_tab_allow_pointer() || !g_host_view) return 0;
     return view_input_count(g_host_view);
 }
 
 static view_input_event *scope_v_view_input_at(view *v, i32 index) {
     ns_unused(v);
     static view_input_event empty_ev;
-    if (!g_guest_has_pointer || !g_host_view) return &empty_ev;
+    if (!scope_tab_allow_pointer() || !g_host_view) return &empty_ev;
     return view_input_at(g_host_view, index);
 }
 
 static view_gesture_state *scope_v_view_gesture(view *v) {
     ns_unused(v);
     static view_gesture_state neutral = {.zoom_factor = 1.0};
-    if (!g_guest_has_pointer || !g_host_view) return &neutral;
+    if (!scope_tab_allow_pointer() || !g_host_view) return &neutral;
     return view_gesture(g_host_view);
 }
 
 static void scope_v_view_set_cursor(view *v, i32 cursor) {
     ns_unused(v);
-    if (!g_guest_has_pointer || !g_host_view) return;
+    if (!scope_tab_allow_pointer() || !g_host_view) return;
     view_set_cursor(g_host_view, cursor);
 }
 
@@ -772,7 +854,7 @@ static ns_bool scope_v_view_input_pending(view *v) {
     ns_unused(v);
     if (g_exec_tab && g_exec_tab->force_redraw) return true;
     if (!g_host_view) return false;
-    if (!g_guest_has_pointer && !g_guest_has_keyboard) return false;
+    if (!scope_tab_allow_pointer() && !scope_tab_allow_keyboard()) return false;
     return view_input_pending(g_host_view);
 }
 
@@ -987,6 +1069,11 @@ static void scope_v_ui_flush_overlay(ui_renderer *r, ui_color_rgba *clear) {
 }
 
 static void scope_v_ui_set_safe_area_enabled(ui_renderer *r, ns_bool enabled) {
+    if (scope_tab_has_surface(g_exec_tab)) {
+        ui_set_safe_area_enabled(r, enabled);
+        ui_set_safe_area_insets(r, 0.0, 0.0, 0.0, 0.0);
+        return;
+    }
     ns_unused(enabled);
     f64 min_top = (g_host_view ? g_host_view->safe_area_top : 0.0) + g_top_inset;
     f64 min_bot = (g_host_view ? g_host_view->safe_area_bottom : 0.0) + g_bottom_inset;
@@ -995,6 +1082,10 @@ static void scope_v_ui_set_safe_area_enabled(ui_renderer *r, ns_bool enabled) {
 }
 
 static void scope_v_ui_set_safe_area_insets(ui_renderer *r, f64 top, f64 right, f64 bottom, f64 left) {
+    if (scope_tab_has_surface(g_exec_tab)) {
+        ui_set_safe_area_insets(r, top, right, bottom, left);
+        return;
+    }
     f64 min_top = (g_host_view ? g_host_view->safe_area_top : 0.0) + g_top_inset;
     f64 min_bot = (g_host_view ? g_host_view->safe_area_bottom : 0.0) + g_bottom_inset;
     ui_set_safe_area_insets(r, top > min_top ? top : min_top, right, bottom > min_bot ? bottom : min_bot, left);
@@ -1273,10 +1364,93 @@ void scope_tab_unload(i32 tab_id) {
     tab->work_dir[0] = '\0';
 }
 
+u32 scope_tab_set_surface(i32 tab_id, i32 width, i32 height) {
+    scope_tab *tab = scope_tab_get(tab_id);
+    if (!tab) return 0;
+    if (width <= 0 || height <= 0) {
+        if (tab->surface_color != 0) {
+            gpu_texture_destroy(tab->surface_color);
+            tab->surface_color = 0;
+        }
+        if (tab->surface_depth != 0) {
+            gpu_texture_destroy(tab->surface_depth);
+            tab->surface_depth = 0;
+        }
+        tab->surface_w = 0;
+        tab->surface_h = 0;
+        return 0;
+    }
+    if (tab->surface_color != 0 && tab->surface_w == width && tab->surface_h == height) {
+        return tab->surface_color;
+    }
+    if (tab->surface_color != 0) {
+        gpu_texture_destroy(tab->surface_color);
+        tab->surface_color = 0;
+    }
+    if (tab->surface_depth != 0) {
+        gpu_texture_destroy(tab->surface_depth);
+        tab->surface_depth = 0;
+    }
+    u32 color = gpu_texture_create(width, height, 1, PIXELFORMAT_RGBA8,
+                                   TEXTURE_USAGE_READ | TEXTURE_USAGE_RENDER_TARGET,
+                                   1, TEXTURE_2D, "scope tab color");
+    if (color == 0) {
+        tab->surface_w = 0;
+        tab->surface_h = 0;
+        return 0;
+    }
+    u32 depth = gpu_texture_create(width, height, 1, PIXELFORMAT_DEPTH,
+                                   TEXTURE_USAGE_RENDER_TARGET,
+                                   1, TEXTURE_2D, "scope tab depth");
+    tab->surface_color = color;
+    tab->surface_depth = depth;
+    tab->surface_w = width;
+    tab->surface_h = height;
+    tab->force_redraw = true;
+    return color;
+}
+
+u32 scope_tab_texture(i32 tab_id) {
+    scope_tab *tab = scope_tab_get(tab_id);
+    return tab ? tab->surface_color : 0;
+}
+
+void scope_tab_set_input(i32 tab_id, ns_bool hovered, ns_bool focused,
+                         f64 mouse_x, f64 mouse_y,
+                         ns_bool pressed, ns_bool down, ns_bool released,
+                         ns_bool right_pressed, ns_bool right_down, ns_bool right_released,
+                         f64 scroll_x, f64 scroll_y) {
+    scope_tab *tab = scope_tab_get(tab_id);
+    if (!tab) return;
+    tab->has_custom_input = true;
+    tab->custom_hovered = hovered;
+    tab->custom_focused = focused;
+    tab->custom_mouse_x = mouse_x;
+    tab->custom_mouse_y = mouse_y;
+    tab->custom_pressed = pressed;
+    tab->custom_down = down;
+    tab->custom_released = released;
+    tab->custom_right_pressed = right_pressed;
+    tab->custom_right_down = right_down;
+    tab->custom_right_released = right_released;
+    tab->custom_scroll_x = scroll_x;
+    tab->custom_scroll_y = scroll_y;
+}
+
 void scope_tab_destroy(i32 tab_id) {
     scope_tab *tab = scope_tab_get(tab_id);
     if (!tab) return;
     scope_tab_unload(tab_id);
+    if (tab->surface_color != 0) {
+        gpu_texture_destroy(tab->surface_color);
+        tab->surface_color = 0;
+    }
+    if (tab->surface_depth != 0) {
+        gpu_texture_destroy(tab->surface_depth);
+        tab->surface_depth = 0;
+    }
+    tab->surface_w = 0;
+    tab->surface_h = 0;
     free(tab->console_buf);
     tab->console_buf = NULL;
     tab->console_len = 0;
@@ -1446,6 +1620,10 @@ ns_bool scope_tab_frame(i32 tab_id, f64 now_seconds) {
     }
     g_in_guest_frame = true;
     tab->drew_screen = false;
+    ns_bool redirected = scope_tab_has_surface(tab);
+    if (redirected) {
+        gpu_v2_set_screen_redirect(tab->surface_color, tab->surface_depth, tab->surface_w, tab->surface_h);
+    }
 
     f64 t0 = scope_now_ms();
     ns_rt_set_print_hook(scope_tab_console_append, tab);
@@ -1456,7 +1634,9 @@ ns_bool scope_tab_frame(i32 tab_id, f64 now_seconds) {
     } else if (tab->has_frame_fn) {
         i32 top_fb = 0, cw = 1, ch = 1;
         scope_content_fb_rect(&top_fb, &cw, &ch);
-        tab->guest_view.mouse_y = tab->guest_view.mouse_y - g_top_inset;
+        if (!redirected) {
+            tab->guest_view.mouse_y = tab->guest_view.mouse_y - g_top_inset;
+        }
         f64 elapsed_ms = (now_seconds - tab->start_seconds) * 1000.0;
         u64 tbits = 0;
         memcpy(&tbits, &elapsed_ms, sizeof(tbits));
@@ -1470,6 +1650,9 @@ ns_bool scope_tab_frame(i32 tab_id, f64 now_seconds) {
         }
     }
 
+    if (redirected) {
+        gpu_v2_set_screen_redirect(0, 0, 0, 0);
+    }
     ns_rt_set_print_hook(NULL, NULL);
     g_in_guest_frame = false;
     tab->force_redraw = false;

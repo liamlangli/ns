@@ -1,0 +1,748 @@
+struct page_entry {
+    id: i32,
+    kind: i32,
+    title: str,
+    url: str,
+    width: f32,
+    height: f32,
+    default_a: f32,
+    default_e: f32
+}
+
+struct vision_panel {
+    page_slot: i32,
+    page_id: i32,
+    title: str,
+    width: f32,
+    height: f32,
+    a: f32,
+    e: f32,
+    radius: f32,
+    texture: u32,
+    dirty: bool
+}
+
+struct layout_slot {
+    a: f32, e: f32, radius: f32
+}
+
+let g_pages = [page_entry](MAX_PAGES)
+let g_page_count = 0
+let g_panels = [vision_panel](64)
+let g_panel_count = 0
+let g_page_slots = [layout_slot](MAX_PAGES)
+let g_page_slot_has = [bool](MAX_PAGES)
+let g_layout_revision = 0
+let g_pending_deleted_page_id = -1
+let g_data_dir = "liamlangli_vision"
+let g_yaw: f32 = 0.0
+let g_pitch: f32 = 0.0
+let g_target_yaw: f32 = 0.0
+let g_target_pitch: f32 = 0.0
+let g_yaw_velocity: f32 = 0.0
+let g_pitch_velocity: f32 = 0.0
+let g_fov: f32 = 0.90
+let g_target_fov: f32 = 0.90
+let g_scale: f32 = 1.0
+let g_dof = 2
+let g_focus_radius: f32 = 0.56
+let g_ca = true
+let g_curve: f32 = 15.0 * DEG
+let g_last_curve: f32 = 15.0 * DEG
+let g_font_choice = 0
+let g_hud_guide = true
+let g_hud_clock = true
+let g_focus_u: f32 = 0.5
+let g_focus_v: f32 = 0.5
+let g_focus_inner: f32 = 0.0
+let g_selected = -1
+let g_hovered = -1
+let g_hovered_link = 0
+let g_menu = false
+let g_menu_a: f32 = 0.0
+let g_menu_e: f32 = 0.0
+let g_menu_radius: f32 = 1600.0
+let g_menu_dropdown = -1
+let g_launcher_mode = 0
+// 0 lists pages, 1 lists environments (Spaces).
+let g_launcher_view = 0
+let g_environment = ENVIRONMENT_STORM_MEADOW
+let g_environment_previous = ENVIRONMENT_STORM_MEADOW
+let g_environment_blend: f32 = 1.0
+let g_launcher_time: f32 = 0.0
+let g_launcher_blur: f32 = 0.0
+let g_dof_blend: f32 = 0.85
+let g_elapsed: f32 = 0.0
+let g_status = ""
+let g_status_until: f32 = 0.0
+let g_settings_dirty = false
+let g_mobile = false
+
+fn init_default_pages() {
+    if g_page_count > 0 {
+        return
+    }
+    g_pages[0] = page_entry {
+        PAGE_ABOUT, PAGE_KIND_ABOUT, "About", "", 700.0, 590.0, 0.0, 0.0
+    }
+    g_page_count = 1
+}
+
+fn page_slot_for_id(page_id: i32) i32 {
+    for i in 0 to g_page_count {
+        if g_pages[i].id == page_id {
+            return i
+        }
+    }
+    return -1
+}
+
+fn panel_for_page_id(page_id: i32) i32 {
+    for i in 0 to g_panel_count {
+        if g_panels[i].page_id == page_id {
+            return i
+        }
+    }
+    return -1
+}
+
+fn notify(message: str) {
+    g_status = message
+    g_status_until = g_elapsed + 5.0
+}
+
+fn state_path(name: str) str {
+    return g_data_dir + "/" + name
+}
+
+let g_master_volume: f32 = 1.0
+let g_music_volume: f32 = 0.40
+let g_effects_volume: f32 = 0.55
+
+fn audio_volume(channel: i32) f32 {
+    if channel == 1 { return g_music_volume }
+    if channel == 2 { return g_effects_volume }
+    return g_master_volume
+}
+
+fn set_audio_volume(channel: i32, value: f32) {
+    let level = clampf(value, 0.0, 1.0)
+    if channel == 0 { g_master_volume = level }
+    if channel == 1 { g_music_volume = level }
+    if channel == 2 { g_effects_volume = level }
+}
+
+fn settings_text() str {
+    return `master_volume {ftos(g_master_volume)}\nmusic_volume {ftos(g_music_volume)}\neffects_level {ftos(g_effects_volume)}\nscale {ftos(g_scale)}\nfov {ftos(clampf(g_target_fov, FOV_MIN, FOV_MAX))}\ndof {g_dof}\nfocus {ftos(g_focus_radius)}\nca {g_ca as i32}\ncurve {ftos(g_curve)}\nlast_curve {ftos(g_last_curve)}\nfont {g_font_choice}\nhud_guide {g_hud_guide as i32}\nhud_clock {g_hud_clock as i32}\nenvironment {g_environment}\nlauncher_view {g_launcher_view}\nyaw {ftos(wrap_angle(g_target_yaw))}\npitch {ftos(g_target_pitch)}\n`
+}
+
+fn save_settings() {
+    os_write_file_atomic(state_path("settings.txt"), settings_text())
+    g_settings_dirty = false
+}
+
+fn dof_target_strength(level: i32) f32 {
+    if level <= 0 {
+        return 0.0
+    }
+    if level == 1 {
+        return 0.55
+    }
+    if level == 2 {
+        return 0.85
+    }
+    return 1.0
+}
+
+fn load_settings() {
+    let seen_dof = false
+    for line in split_lines(os_read_file(state_path("settings.txt"))) {
+        let at = 0
+        loop at < line.len && line[at] != 32 {
+            at = at + 1
+        }
+        if at + 1 >= line.len {
+            continue
+        }
+        let key = substr(line, 0, at)
+        let value = stof(substr(line, at + 1, line.len - at - 1)) as f32
+        if key == "master_volume" { set_audio_volume(0, value) }
+        if key == "music_volume" { set_audio_volume(1, value) }
+        // Older settings saved 100% even when the effects slider was untouched.
+        if key == "effects_level" || (key == "effects_volume" && value < 1.0) {
+            set_audio_volume(2, value)
+        }
+        if key == "scale" {
+            g_scale = clampf(value, 1.0, 2.0)
+        }
+        if key == "fov" {
+            g_target_fov = clampf(value, FOV_MIN, FOV_MAX)
+        }
+        if key == "dof" {
+            g_dof = clampf(value, 0.0, 3.0) as i32
+            seen_dof = true
+        }
+        if key == "focus" {
+            g_focus_radius = clampf(value, 0.05, 0.70)
+        }
+        if key == "ca" {
+            g_ca = value != 0.0
+        }
+        if key == "curve" {
+            g_curve = clampf(value, 0.0, 60.0 * DEG)
+        }
+        if key == "last_curve" {
+            g_last_curve = clampf(value, DEG, 60.0 * DEG)
+        }
+        if key == "font" {
+            g_font_choice = clampf(value, 0.0, 1.0) as i32
+        }
+        if key == "hud_guide" {
+            g_hud_guide = value != 0.0
+        }
+        if key == "hud_clock" {
+            g_hud_clock = value != 0.0
+        }
+        if key == "environment" {
+            g_environment = clampf(value, 0.0, (ENVIRONMENT_COUNT - 1) as f32) as i32
+        }
+        if key == "launcher_view" {
+            g_launcher_view = clampf(value, 0.0, 1.0) as i32
+        }
+        if key == "yaw" {
+            g_target_yaw = wrap_angle(value)
+        }
+        if key == "pitch" {
+            g_target_pitch = clampf(value, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
+        }
+    }
+    if !seen_dof && g_mobile {
+        g_dof = 1
+    }
+    g_dof_blend = dof_target_strength(g_dof)
+    g_fov = g_target_fov
+    g_yaw = g_target_yaw
+    g_pitch = g_target_pitch
+    g_environment_previous = g_environment
+}
+
+fn set_environment(index: i32) {
+    let clamped = clampf(index as f32, 0.0, (ENVIRONMENT_COUNT - 1) as f32) as i32
+    if clamped == g_environment {
+        return
+    }
+    g_environment_previous = g_environment
+    g_environment = clamped
+    g_environment_blend = 0.0
+    save_settings()
+}
+
+fn advance_environment_blend(dt: f32) {
+    g_environment_blend = minf(1.0, g_environment_blend + dt * 1.2)
+    if g_environment_blend >= 1.0 {
+        g_environment_previous = g_environment
+    }
+}
+
+fn save_layout() {
+    for i in 0 to g_panel_count {
+        let p = g_panels[i]
+        if p.page_slot >= 0 && p.page_slot < g_page_count {
+            g_page_slots[p.page_slot] = layout_slot {
+                p.a, p.e, p.radius
+            }
+            g_page_slot_has[p.page_slot] = true
+        }
+    }
+    let text = ""
+    if g_page_slot_has[0] {
+        let s = g_page_slots[0]
+        text = `page-about {ftos(s.a)} {ftos(s.e)} {ftos(s.radius)}\n`
+    }
+    os_write_file_atomic(state_path("layout.txt"), text)
+    g_layout_revision = g_layout_revision + 1
+}
+
+fn load_layout() {
+    for line in split_lines(os_read_file(state_path("layout.txt"))) {
+        let at = 0
+        loop at < line.len && line[at] != 32 {
+            at = at + 1
+        }
+        if at + 1 >= line.len {
+            continue
+        }
+        let key = substr(line, 0, at)
+        if key == "page-about" || key == "doc-about" {
+            let values = numbers(substr(line, at + 1, line.len - at - 1))
+            if values.len == 3 {
+                g_page_slots[0] = layout_slot {
+                    wrap_angle(values[0]), clampf(values[1], 0.0 - PITCH_LIMIT, PITCH_LIMIT), clampf(values[2], 300.0, 7200.0)
+                }
+                g_page_slot_has[0] = true
+            }
+        }
+    }
+}
+
+fn default_page_radius() f32 {
+    if g_mobile {
+        return 1720.0
+    }
+    return 2050.0
+}
+
+fn angle_occupied(a: f32) bool {
+    for i in 0 to g_panel_count {
+        if absf(wrap_angle(g_panels[i].a - a)) < 0.22 {
+            return true
+        }
+    }
+    return false
+}
+
+fn next_spawn_angle() f32 {
+    let base = wrap_angle(g_yaw)
+    if !angle_occupied(base) {
+        return base
+    }
+    for k in 1 to 8 {
+        let offset = (k as f32) * 0.42
+        let right = wrap_angle(base + offset)
+        if !angle_occupied(right) {
+            return right
+        }
+        let left = wrap_angle(base - offset)
+        if !angle_occupied(left) {
+            return left
+        }
+    }
+    return wrap_angle(base + 0.42)
+}
+
+fn panels_init() {
+    init_default_pages()
+    g_panel_count = 0
+    let meta = g_pages[0]
+    let slot = layout_slot {
+        meta.default_a, meta.default_e, default_page_radius()
+    }
+    if g_page_slot_has[0] {
+        slot = g_page_slots[0]
+    }
+    g_panels[0] = vision_panel {
+        0, meta.id, meta.title, meta.width, meta.height, slot.a, slot.e, slot.radius, ensure_page_texture(0), true
+    }
+    g_panel_count = 1
+    g_selected = 0
+}
+
+fn open_or_focus_slot_impl(slot: i32, focus_cam: bool) {
+    if slot < 0 || slot >= g_page_count {
+        return
+    }
+    let entry = g_pages[slot]
+    let found = panel_for_page_id(entry.id)
+    if found < 0 {
+        if g_panel_count >= 64 {
+            return
+        }
+        let spawn = layout_slot {
+            next_spawn_angle(), clampf(g_pitch, 0.0 - PITCH_LIMIT, PITCH_LIMIT), default_page_radius()
+        }
+        if g_page_slot_has[slot] {
+            spawn = g_page_slots[slot]
+        }
+        found = g_panel_count
+        g_panels[found] = vision_panel {
+            slot, entry.id, entry.title, entry.width, entry.height, spawn.a, spawn.e, spawn.radius, ensure_page_texture(slot), true
+        }
+        g_panel_count = g_panel_count + 1
+        if !g_page_tex_custom[slot] {
+            g_page_dirty[slot] = true
+        }
+        save_layout()
+    }
+    if focus_cam {
+        g_selected = found
+        g_target_yaw = g_yaw + wrap_angle(g_panels[found].a - g_yaw)
+        g_target_pitch = g_panels[found].e
+    }
+}
+
+fn open_or_focus_slot(slot: i32) {
+    open_or_focus_slot_impl(slot, true)
+}
+
+fn open_or_focus_page(page_id: i32) {
+    open_or_focus_slot_impl(page_slot_for_id(page_id), true)
+}
+
+fn close_panel(index: i32) {
+    if index < 0 || index >= g_panel_count {
+        return
+    }
+    let p = g_panels[index]
+    if p.page_slot >= 0 && p.page_slot < g_page_count {
+        g_page_slots[p.page_slot] = layout_slot {
+            p.a, p.e, p.radius
+        }
+        g_page_slot_has[p.page_slot] = true
+    }
+    if g_selected == index {
+        g_selected = -1
+    } else if g_selected > index {
+        g_selected = g_selected - 1
+    }
+    for j in index to g_panel_count - 1 {
+        g_panels[j] = g_panels[j + 1]
+    }
+    g_panel_count = g_panel_count - 1
+    g_drag_mode = 0
+    save_layout()
+}
+
+// Restores the default layout: the About panel centred in front of the viewer.
+fn reset_layout() {
+    init_default_pages()
+    for id in 0 to MAX_PAGES {
+        g_page_slot_has[id] = false
+    }
+    let meta = g_pages[0]
+    g_panels[0] = vision_panel {
+        0, meta.id, meta.title, meta.width, meta.height, wrap_angle(g_yaw), 0.0, default_page_radius(), ensure_page_texture(0), true
+    }
+    g_page_dirty[0] = true
+    g_panel_count = 1
+    g_selected = 0
+    g_target_yaw = g_yaw
+    g_target_pitch = 0.0
+    g_target_fov = 0.90
+    save_layout()
+}
+
+fn page_upsert(page_id: i32, kind: i32, title: str, url: str, width: f32, height: f32, has_pose: i32, a: f32, e: f32, radius: f32, open_now: i32, focus_now: i32) i32 {
+    init_default_pages()
+    let slot = page_slot_for_id(page_id)
+    let is_new = false
+    if slot < 0 {
+        if g_page_count >= MAX_PAGES {
+            launcher_update_removals(true)
+            if g_page_count >= MAX_PAGES {
+                return -1
+            }
+        }
+        slot = g_page_count
+        g_launcher_page_order[slot] = page_id
+        g_page_count = g_page_count + 1
+        is_new = true
+    }
+    let w = clampf(width, 360.0, 1280.0)
+    let h = clampf(height, 300.0, 960.0)
+    g_pages[slot] = page_entry {
+        page_id, kind, title, url, w, h, next_spawn_angle(), clampf(g_pitch, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
+    }
+    if has_pose != 0 {
+        g_page_slots[slot] = layout_slot {
+            wrap_angle(a), clampf(e, 0.0 - PITCH_LIMIT, PITCH_LIMIT), clampf(radius, 300.0, 7200.0)
+        }
+        g_page_slot_has[slot] = true
+    }
+    if is_new {
+        g_page_tex_custom[slot] = false
+        g_page_icon_ready[slot] = false
+    }
+    let tex = ensure_page_texture(slot)
+    if !g_page_tex_custom[slot] {
+        g_page_dirty[slot] = true
+    }
+    let pidx = panel_for_page_id(page_id)
+    if pidx >= 0 {
+        g_panels[pidx].page_slot = slot
+        g_panels[pidx].title = title
+        g_panels[pidx].width = w
+        g_panels[pidx].height = h
+        g_panels[pidx].texture = tex
+        if has_pose != 0 {
+            g_panels[pidx].a = g_page_slots[slot].a
+            g_panels[pidx].e = g_page_slots[slot].e
+            g_panels[pidx].radius = g_page_slots[slot].radius
+        }
+        g_layout_revision = g_layout_revision + 1
+    }
+    if open_now != 0 {
+        open_or_focus_slot_impl(slot, focus_now != 0)
+    } else if !is_new {
+        g_layout_revision = g_layout_revision + 1
+    }
+    return slot
+}
+
+fn page_update_details(page_id: i32, title: str, url: str) {
+    let slot = page_slot_for_id(page_id)
+    if slot <= 0 {
+        return
+    }
+    g_pages[slot].title = title
+    g_pages[slot].url = url
+    g_page_dirty[slot] = !g_page_tex_custom[slot]
+    let panel = panel_for_page_id(page_id)
+    if panel >= 0 {
+        g_panels[panel].title = title
+    }
+}
+
+fn page_remove(page_id: i32) {
+    if page_id == PAGE_ABOUT {
+        return
+    }
+    let slot = page_slot_for_id(page_id)
+    if slot <= 0 {
+        return
+    }
+    let pidx = panel_for_page_id(page_id)
+    if pidx >= 0 {
+        close_panel(pidx)
+    }
+    if g_page_textures[slot] != 0u {
+        gpu_texture_destroy(g_page_textures[slot])
+        g_page_textures[slot] = 0u
+    }
+    if g_page_icon_textures[slot] != 0u {
+        gpu_texture_destroy(g_page_icon_textures[slot])
+        g_page_icon_textures[slot] = 0u
+    }
+    page_title_texture_handle(page_id, 0)
+    let launcher_index = launcher_page_index(page_id)
+    for i in launcher_index to g_page_count - 1 {
+        g_launcher_page_order[i] = g_launcher_page_order[i + 1]
+    }
+    for i in slot to g_page_count - 1 {
+        g_pages[i] = g_pages[i + 1]
+        g_launcher_removals[i] = g_launcher_removals[i + 1]
+        g_launcher_motions[i] = g_launcher_motions[i + 1]
+        g_page_textures[i] = g_page_textures[i + 1]
+        g_page_icon_textures[i] = g_page_icon_textures[i + 1]
+        g_page_title_textures[i] = g_page_title_textures[i + 1]
+        g_page_dirty[i] = g_page_dirty[i + 1]
+        g_page_tex_custom[i] = g_page_tex_custom[i + 1]
+        g_page_icon_ready[i] = g_page_icon_ready[i + 1]
+        g_page_slots[i] = g_page_slots[i + 1]
+        g_page_slot_has[i] = g_page_slot_has[i + 1]
+    }
+    let last = g_page_count - 1
+    g_launcher_page_order[last] = 0
+    g_launcher_removals[last].active = false
+    g_launcher_motions[last].kind = 0
+    g_page_textures[last] = 0u
+    g_page_icon_textures[last] = 0u
+    g_page_title_textures[last] = 0u
+    g_page_dirty[last] = false
+    g_page_tex_custom[last] = false
+    g_page_icon_ready[last] = false
+    g_page_slot_has[last] = false
+    g_page_count = last
+    for k in 0 to g_panel_count {
+        g_panels[k].page_slot = page_slot_for_id(g_panels[k].page_id)
+    }
+    g_layout_revision = g_layout_revision + 1
+}
+
+fn page_open(page_id: i32, focus: i32) {
+    open_or_focus_slot_impl(page_slot_for_id(page_id), focus != 0)
+}
+
+fn page_close(page_id: i32) {
+    let pidx = panel_for_page_id(page_id)
+    if pidx >= 0 {
+        close_panel(pidx)
+    }
+}
+
+fn page_set_about_pose(a: f32, e: f32, radius: f32, is_open: i32) {
+    init_default_pages()
+    let s = layout_slot {
+        wrap_angle(a), clampf(e, 0.0 - PITCH_LIMIT, PITCH_LIMIT), clampf(radius, 300.0, 7200.0)
+    }
+    g_page_slots[0] = s
+    g_page_slot_has[0] = true
+    let pidx = panel_for_page_id(PAGE_ABOUT)
+    if is_open != 0 {
+        if pidx >= 0 {
+            g_panels[pidx].a = s.a
+            g_panels[pidx].e = s.e
+            g_panels[pidx].radius = s.radius
+        } else {
+            open_or_focus_slot_impl(0, false)
+        }
+    } else if pidx >= 0 {
+        close_panel(pidx)
+    }
+}
+
+fn page_mark_html_rendered(page_id: i32, rendered: i32) {
+    let slot = page_slot_for_id(page_id)
+    if slot <= 0 {
+        return
+    }
+    g_page_tex_custom[slot] = rendered != 0
+    if rendered == 0 {
+        g_page_dirty[slot] = true
+    } else {
+        g_page_dirty[slot] = false
+    }
+}
+
+fn page_texture_handle(page_id: i32) u32 {
+    let slot = page_slot_for_id(page_id)
+    if slot < 0 {
+        return 0u
+    }
+    return ensure_page_texture(slot)
+}
+
+fn page_icon_texture_handle(page_id: i32) u32 {
+    let slot = page_slot_for_id(page_id)
+    if slot <= 0 {
+        return 0u
+    }
+    return ensure_page_icon_texture(slot)
+}
+
+fn page_set_icon_ready(page_id: i32, ready: i32) {
+    let slot = page_slot_for_id(page_id)
+    if slot <= 0 {
+        return
+    }
+    g_page_icon_ready[slot] = ready != 0
+}
+
+fn saved_page_capacity() i32 {
+    return MAX_PAGES - 1
+}
+
+fn take_deleted_page_id() i32 {
+    let id = g_pending_deleted_page_id
+    g_pending_deleted_page_id = -1
+    return id
+}
+
+fn layout_revision() i32 {
+    return g_layout_revision
+}
+
+fn camera_yaw() f32 {
+    return g_yaw
+}
+
+fn camera_pitch() f32 {
+    return g_pitch
+}
+
+fn camera_fov() f32 {
+    return g_fov
+}
+
+fn curve_arc() f32 {
+    return g_curve
+}
+
+fn frame_width() f32 {
+    return g_frame_w
+}
+
+fn frame_height() f32 {
+    return g_frame_h
+}
+
+fn overlay_blocked() i32 {
+    if g_xr_active || xr_session_active() || g_launcher_mode > 0 || g_menu || g_add_window || g_drag_mode > 0 {
+        return 1
+    }
+    return 0
+}
+
+fn overlay_hidden() i32 {
+    if g_xr_active || xr_session_active() || g_launcher_mode > 0 || g_menu || g_add_window {
+        return 1
+    }
+    return 0
+}
+
+fn open_panel_count() i32 {
+    return g_panel_count
+}
+
+fn open_panel_page_id(index: i32) i32 {
+    if index < 0 || index >= g_panel_count {
+        return -1
+    }
+    return g_panels[index].page_id
+}
+
+fn open_panel_page_kind(index: i32) i32 {
+    if index < 0 || index >= g_panel_count {
+        return 0
+    }
+    let slot = g_panels[index].page_slot
+    if slot < 0 || slot >= g_page_count {
+        return 0
+    }
+    return g_pages[slot].kind
+}
+
+fn open_panel_a(index: i32) f32 {
+    if index < 0 || index >= g_panel_count {
+        return 0.0
+    }
+    return g_panels[index].a
+}
+
+fn open_panel_e(index: i32) f32 {
+    if index < 0 || index >= g_panel_count {
+        return 0.0
+    }
+    return g_panels[index].e
+}
+
+fn open_panel_r(index: i32) f32 {
+    if index < 0 || index >= g_panel_count {
+        return 0.0
+    }
+    return g_panels[index].radius
+}
+
+fn open_panel_w(index: i32) f32 {
+    if index < 0 || index >= g_panel_count {
+        return 0.0
+    }
+    return g_panels[index].width
+}
+
+fn open_panel_h(index: i32) f32 {
+    if index < 0 || index >= g_panel_count {
+        return 0.0
+    }
+    return g_panels[index].height
+}
+
+fn deferred_assets_mask() i32 {
+    let mask = 0
+    if g_font_choice == 1 || g_menu {
+        mask = mask | 1
+    }
+    if g_launcher_mode > 0 && g_launcher_view == 0 {
+        mask = mask | 4
+    }
+    if g_cjk_needed && !g_cjk_loaded {
+        mask = mask | 8
+    }
+    return mask
+}
+
+fn open_panel_selected(index: i32) i32 {
+    if index == g_selected {
+        return 1
+    }
+    return 0
+}

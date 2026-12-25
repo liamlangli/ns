@@ -1,0 +1,414 @@
+use std
+use os
+use view
+use gpu
+
+let g_start_time: f64 = 0.0
+let g_previous_time: f64 = 0.0
+let g_frames = 0
+let g_ready = false
+
+fn upload_panel_shapes() {
+    for i in 0 to g_panel_count {
+        let p = g_panels[i]
+        let base = i * SHAPE_STRIDE
+        let width = p.width + 20.0
+        let height = p.height + 60.0
+        g_shapes[base] = p.a
+        g_shapes[base + 1] = p.e
+        g_shapes[base + 2] = p.radius
+        g_shapes[base + 3] = width
+        g_shapes[base + 4] = height
+        let n = dome_normal(p.a, p.e)
+        let reach = 0.5 * sqrt(width * width + height * height) as f32
+        let count = 0
+        for j in 0 to i {
+            if count >= SHAPE_NEIGHBORS {
+                break
+            }
+            let q = g_panels[j]
+            let m = dome_normal(q.a, q.e)
+            let dx = n.x * p.radius - m.x * q.radius
+            let dy = n.y * p.radius - m.y * q.radius
+            let dz = n.z * p.radius - m.z * q.radius
+            let qw = q.width + 20.0
+            let qh = q.height + 60.0
+            let limit = reach + 0.5 * sqrt(qw * qw + qh * qh) as f32 + INTERSECT_FADE
+            if dx * dx + dy * dy + dz * dz < limit * limit {
+                g_shapes[base + 6 + count] = j as f32
+                count = count + 1
+            }
+        }
+        g_shapes[base + 5] = count as f32
+    }
+    g_shape_addr = gpu_frame_write(g_shapes, (maxf(g_panel_count as f32, 1.0) as i32 * SHAPE_STRIDE * 4) as u64)
+}
+
+fn draw_panels() {
+    upload_panel_shapes()
+    let hovered = g_hovered
+    if g_menu || g_launcher_mode > 0 {
+        hovered = -1
+    }
+    for i in 0 to g_panel_count {
+        let p = g_panels[i]
+        let tex = g_page_textures[p.page_slot]
+        if tex == 0u {
+            tex = ensure_page_texture(p.page_slot)
+        }
+        let n = dome_normal(p.a, p.e)
+        let facing = camera_space(n, g_yaw, g_pitch).z
+        if g_xr_active {
+            facing = dot3(n, g_xr_forward)
+        }
+        if facing < -0.5 {
+            continue
+        }
+        let width = p.width + 20.0
+        let height = p.height + 60.0
+        draw_space(width, height, p.a, p.e, p.radius, 1.0, curve_radius(g_curve), false, false)
+        g_draw_panel = i
+        g_draw_bias = 2.0
+        texture_quad(tex, 10.0, 40.0, p.width, p.height, 14.0, 0.92)
+        g_draw_bias = 3.0
+        ring(10.0, 40.0, p.width, p.height, 14.0, float4 {
+            1.0, 1.0, 1.0, 0.14
+        }, 1.2)
+        if p.page_id != PAGE_ABOUT {
+            let title_texture = g_page_title_textures[p.page_slot]
+            if title_texture != 0u {
+                draw_page_title_texture(title_texture, 22.0, 10.0, 125.0, ink(0.92, 0.88))
+            } else {
+                label(short_title(p.title, 32), 22.0, 14.0, 14.0, ink(0.92, 0.88))
+            }
+        }
+        g_draw_bias = 4.0
+        if i == g_selected || i == hovered {
+            ring(5.0, 35.0, p.width + 10.0, p.height + 10.0, 18.0, ink(1.0, 0.65), 3.0)
+            if i == hovered {
+                let alpha: f32 = 0.55
+                if g_hover_close {
+                    alpha = 0.85
+                }
+                plate(p.width - 34.0, 52.0, 32.0, 32.0, 16.0, float4 {
+                    0.12, 0.12, 0.12, alpha
+                })
+                centered_label("x", p.width - 18.0, 52.0, 28.0, float4 {
+                    1, 1, 1, 0.95
+                })
+            }
+        }
+    }
+}
+
+fn hud_heat(x: f32, y: f32, width: f32, height: f32, ui: f32) f32 {
+    if g_mouse_x < 0.0 || g_mouse_y < 0.0 || g_mouse_x > g_frame_w || g_mouse_y > g_frame_h {
+        return 0.0
+    }
+    let dx = maxf(absf(g_mouse_x - x) - width * 0.5, 0.0)
+    let dy = maxf(absf(g_mouse_y - y) - height * 0.5, 0.0)
+    let t = clampf(1.0 - sqrt(dx * dx + dy * dy) as f32 / (32.0 * ui), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+}
+
+fn hud_text(text: str, x: f32, y: f32, size: f32, gray: f32, alpha: f32, ui: f32) {
+    let top = y - size * 0.8
+    label(text, x + 1.0 * ui, top + 1.0 * ui, size, shade(0.40 * alpha))
+    label(text, x + 0.5 * ui, top + 0.5 * ui, size, shade(0.70 * alpha))
+    label(text, x, top, size, ink(gray, alpha))
+}
+
+fn hud_base_margins(ui: f32) float2 {
+    if !g_mobile {
+        return float2 { 36.0 * ui, 20.0 * ui }
+    }
+    if g_frame_w < g_frame_h {
+        return float2 { 32.0 * ui, 38.0 * ui }
+    }
+    return float2 { 48.0 * ui, 32.0 * ui }
+}
+
+fn hud_lean_project(px: f32, py: f32, cx: f32, cy: f32, width: f32, height: f32, scale: f32, pivot_x: f32, pivot_y: f32, tangent: f32, aspect: f32) float2 {
+    let frame_w = maxf(g_frame_w, 1.0)
+    let frame_h = maxf(g_frame_h, 1.0)
+    let hy = HUD_DISTANCE * tangent
+    let hx = hy * aspect
+    let wpp = 2.0 * hy / frame_h
+    let ax = cx / frame_w * 2.0 - 1.0
+    let ay = cy / frame_h * 2.0 - 1.0
+    let t = tan(HUD_TILT) as f32
+    let f = float3 {
+        ax * t, 0.0 - ay * t, 1.0
+    }
+    let fl = sqrt(dot3(f, f)) as f32
+    f = float3 {
+        f.x / fl, f.y / fl, f.z / fl
+    }
+    let u = float3 {
+        0.0 - f.x * f.y, 1.0 - f.y * f.y, 0.0 - f.z * f.y
+    }
+    let ul = sqrt(dot3(u, u)) as f32
+    u = float3 {
+        u.x / ul, u.y / ul, u.z / ul
+    }
+    let r = float3 {
+        u.y * f.z - u.z * f.y, u.z * f.x - u.x * f.z, u.x * f.y - u.y * f.x
+    }
+    let rl = sqrt(dot3(r, r)) as f32
+    let piv_x = pivot_x * width * wpp
+    let piv_y = pivot_y * height * wpp
+    let lx = ((px - width * 0.5) * wpp - piv_x) * scale + piv_x
+    let ly = ((height * 0.5 - py) * wpp - piv_y) * scale + piv_y
+    let cam_x = ax * hx + r.x / rl * lx + u.x * ly
+    let cam_y = 0.0 - ay * hy + r.y / rl * lx + u.y * ly
+    let cam_z = maxf(HUD_DISTANCE + r.z / rl * lx + u.z * ly, 1.0)
+    let ndc_x = cam_x / (tangent * aspect * cam_z)
+    let ndc_y = cam_y / (tangent * cam_z)
+    return float2 {
+        (ndc_x + 1.0) * 0.5 * frame_w,
+        (1.0 - ndc_y) * 0.5 * frame_h
+    }
+}
+
+fn hud_panel_margins(ui: f32, width: f32, height: f32, is_right: bool) float2 {
+    let base = hud_base_margins(ui)
+    let tangent = tan(g_fov * 0.5) as f32
+    let aspect = g_frame_w / maxf(g_frame_h, 1.0)
+    if g_xr_active {
+        tangent = xr_cull_tangent()
+        aspect = xr_cull_aspect()
+    }
+    let ref_tangent = tan(0.45) as f32
+    let px_outer: f32 = 0.0
+    let pivot_x: f32 = -0.5
+    if is_right {
+        px_outer = width
+        pivot_x = 0.5
+    }
+    let ref_cx = base.x + width * 0.5
+    if is_right {
+        ref_cx = g_frame_w - base.x - width * 0.5
+    }
+    let ref_cy = g_frame_h - base.y - height * 0.5
+    let ref_pt = hud_lean_project(px_outer, height, ref_cx, ref_cy, width, height, 0.86, pivot_x, -0.5, ref_tangent, aspect)
+    let ref_edge_x = ref_pt.x
+    if is_right {
+        ref_edge_x = g_frame_w - ref_pt.x
+    }
+    let ref_edge_y = g_frame_h - ref_pt.y
+    let target_x = maxf(ref_edge_x, 12.0 * ui)
+    let target_y = maxf(ref_edge_y, 9.0 * ui)
+    let guide_w = 320.0 * ui
+    let clock_w = 260.0 * ui
+    if g_mobile {
+        guide_w = 236.0 * ui
+        clock_w = 168.0 * ui
+    }
+    let max_mx = maxf(base.x, (g_frame_w - (guide_w + clock_w) * 0.86 - 24.0 * ui) * 0.5)
+    let max_my = maxf(base.y, g_frame_h * 0.45 - height * 0.5)
+    let mx = base.x
+    let my = base.y
+    for i in 0 to 8 {
+        let cx = mx + width * 0.5
+        if is_right {
+            cx = g_frame_w - mx - width * 0.5
+        }
+        let cy = g_frame_h - my - height * 0.5
+        let pt = hud_lean_project(px_outer, height, cx, cy, width, height, 0.86, pivot_x, -0.5, tangent, aspect)
+        let edge_x = pt.x
+        if is_right {
+            edge_x = g_frame_w - pt.x
+        }
+        let edge_y = g_frame_h - pt.y
+        let dx = target_x - edge_x
+        let dy = target_y - edge_y
+        if dx > 0.01 {
+            mx = minf(max_mx, mx + dx * 0.55)
+        } else if mx > base.x && dx < -0.01 {
+            mx = maxf(base.x, mx + dx * 0.55)
+        }
+        if dy > 0.01 {
+            my = minf(max_my, my + dy * 0.55)
+        } else if my > base.y && dy < -0.01 {
+            my = maxf(base.y, my + dy * 0.55)
+        }
+    }
+    return float2 { mx, my }
+}
+
+fn hud_corner_margins(ui: f32) float2 {
+    if g_mobile {
+        return hud_panel_margins(ui, 236.0 * ui, 112.0 * ui, false)
+    }
+    return hud_panel_margins(ui, 320.0 * ui, 176.0 * ui, false)
+}
+
+fn draw_home_pill() {
+    let ui = hud_ui_scale()
+    let r = hud_home_rect()
+    let active = g_launcher_mode > 0
+    let hot = g_hud_hover == 0
+    let bg_alpha: f32 = 0.56
+    let border_alpha: f32 = 0.22
+    if hot {
+        bg_alpha = 0.74
+        border_alpha = 0.42
+    }
+    if active {
+        bg_alpha = 0.82
+        border_alpha = 0.68
+    }
+    plate(r.x, r.y, r.z, r.w, r.w * 0.5, panel_ink(0.09, bg_alpha))
+    ring(r.x, r.y, r.z, r.w, r.w * 0.5, panel_ink(1.0, border_alpha), 1.4)
+    centered_label("Home", r.x + r.z * 0.5, r.y + r.w * 0.5 - 9.6 * ui, 18.0 * ui, panel_ink(0.96, 0.98))
+}
+
+fn draw_hud() {
+    let ui = hud_ui_scale()
+    let show_guide = !g_xr_active && g_hud_guide && g_launcher_mode == 0 && (g_mobile || g_frame_w >= 820.0 * ui)
+    if show_guide {
+        if g_mobile {
+            let width = 236.0 * ui
+            let height = 112.0 * ui
+            let margins = hud_panel_margins(ui, width, height, false)
+            let x = margins.x + width * 0.5
+            let y = g_frame_h - margins.y - height * 0.5
+            let heat = hud_heat(x, y, width, height, ui)
+            let alpha = 0.68 + 0.32 * heat
+            lean_space(x, y, width, height, 0.86 + 0.34 * heat, -0.5, -0.5)
+            hud_text("Gestures", 14.0 * ui, 22.0 * ui, 11.0 * ui, 0.74, 0.92 * alpha, ui)
+            let keys = split_lines("1-finger\n2-finger\nPinch")
+            let names = split_lines("Move on dome\nMove forward / back\nZoom camera")
+            for i in 0 to keys.len {
+                let row = (46.0 + 22.0 * i as f32) * ui
+                hud_text(keys[i], 14.0 * ui, row, 13.0 * ui, 0.98, 0.98 * alpha, ui)
+                hud_text(names[i], 96.0 * ui, row, 12.5 * ui, 0.76, 0.96 * alpha, ui)
+            }
+        } else {
+            let width = 320.0 * ui
+            let height = 176.0 * ui
+            let margins = hud_panel_margins(ui, width, height, false)
+            let x = margins.x + width * 0.5
+            let y = g_frame_h - margins.y - height * 0.5
+            let heat = hud_heat(x, y, width, height, ui)
+            let alpha = 0.68 + 0.32 * heat
+            lean_space(x, y, width, height, 0.86 + 0.34 * heat, -0.5, -0.5)
+            hud_text("Shortcuts", 18.0 * ui, 24.0 * ui, 12.0 * ui, 0.74, 0.92 * alpha, ui)
+            let keys = split_lines("E\nS\nEsc\nLeft drag\nRight drag")
+            let names = split_lines("App\nSpaces\nSettings\nMove on dome\nMove forward / back")
+            for i in 0 to keys.len {
+                let row = (50.0 + 25.0 * i as f32) * ui
+                hud_text(keys[i], 18.0 * ui, row, 15.0 * ui, 0.98, 0.98 * alpha, ui)
+                hud_text(names[i], 120.0 * ui, row, 14.0 * ui, 0.76, 0.96 * alpha, ui)
+            }
+        }
+    }
+    if g_hud_clock && g_launcher_mode == 0 {
+        let width = 260.0 * ui
+        let height = 96.0 * ui
+        let time_size = 36.0 * ui
+        let date_size = 13.0 * ui
+        let time_y = 46.0 * ui
+        let date_y = 76.0 * ui
+        let pad_r: f32 = 18.0
+        if g_mobile {
+            width = 168.0 * ui
+            height = 76.0 * ui
+            time_size = 28.0 * ui
+            date_size = 11.5 * ui
+            time_y = 36.0 * ui
+            date_y = 60.0 * ui
+            pad_r = 12.0
+        }
+        let margins = hud_panel_margins(ui, width, height, true)
+        let x = g_frame_w - margins.x - width * 0.5
+        let y = g_frame_h - margins.y - height * 0.5
+        let heat = hud_heat(x, y, width, height, ui)
+        let alpha = 0.68 + 0.32 * heat
+        lean_space(x, y, width, height, 0.86 + 0.34 * heat, 0.5, -0.5)
+        let right = width - pad_r * ui
+        let time = format_clock_time()
+        hud_text(time, right - text_width(time, time_size), time_y, time_size, 0.98, 0.99 * alpha, ui)
+        let date = format_clock_date()
+        hud_text(date, right - text_width(date, date_size), date_y, date_size, 0.76, 0.96 * alpha, ui)
+    }
+    if !g_add_window && hud_home_visible() {
+        draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
+        draw_home_pill()
+    }
+    if g_status_until > g_elapsed && g_status.len > 0 {
+        draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
+        let toast_y = 28.0 * ui
+        if hud_home_visible() {
+            toast_y = 84.0 * ui
+        }
+        let width = text_width(g_status, 15.0 * ui) + 40.0 * ui
+        plate((g_frame_w - width) * 0.5, toast_y, width, 42.0 * ui, 10.0 * ui, panel_ink(0.127, 0.72))
+        centered_label(g_status, g_frame_w * 0.5, toast_y + 12.0 * ui, 15.0 * ui, panel_ink(0.957, 1.0))
+    }
+    draw_xr_reticle()
+}
+
+fn vision_frame(v: ref view, fb_width: i32, fb_height: i32) {
+    if !g_ready {
+        return
+    }
+    xr_begin_frame()
+    let fw = v.framebuffer_width
+    let fh = v.framebuffer_height
+    if fw <= 0 { fw = fb_width }
+    if fh <= 0 { fh = fb_height }
+    g_frame_w = maxf(fw as f32, 1.0)
+    g_frame_h = maxf(fh as f32, 1.0)
+    g_mouse_x = v.mouse_x as f32 * g_frame_w / maxf(v.width as f32, 1.0)
+    g_mouse_y = v.mouse_y as f32 * g_frame_h / maxf(v.height as f32, 1.0)
+    if g_xr_eye <= 0 {
+        let now = os_time()
+        let dt = clampf((now - g_previous_time) as f32, 0.001, 0.1)
+        g_previous_time = now
+        g_elapsed = (now - g_start_time) as f32
+        launcher_update_removals(false)
+        handle_keys(v)
+        let ray = camera_ray(g_mouse_x / g_frame_w, g_mouse_y / g_frame_h, g_yaw, g_pitch, tan(g_fov * 0.5) as f32, g_frame_w / g_frame_h)
+        if g_xr_active {
+            ray = xr_eye_ray(g_mouse_x / g_frame_w, g_mouse_y / g_frame_h)
+        }
+        pointer_input(v, ray, dt)
+        update_cursor(v)
+        update_camera(dt)
+        advance_environment_blend(dt)
+        g_theme = mixf(environment_theme(g_environment_previous), environment_theme(g_environment), ease(g_environment_blend))
+        if g_launcher_mode > 0 {
+            g_launcher_blur = minf(1.0, g_launcher_blur + dt * 4.2)
+        } else {
+            g_launcher_blur = maxf(0.0, g_launcher_blur - dt * 4.2)
+        }
+        let dof_target = dof_target_strength(g_dof)
+        if g_dof_blend < dof_target {
+            g_dof_blend = minf(dof_target, g_dof_blend + dt * 4.5)
+        } else if g_dof_blend > dof_target {
+            g_dof_blend = maxf(dof_target, g_dof_blend - dt * 4.5)
+        }
+        bake_dirty_pages()
+    }
+    render_begin()
+    draw_panels()
+    if g_menu {
+        draw_settings()
+    }
+    if g_add_window {
+        draw_add_page()
+    }
+    render_resolve()
+    draw_hud()
+    if g_launcher_mode > 0 {
+        draw_launcher()
+    }
+    render_end()
+    if g_xr_eye <= 0 {
+        g_frames = g_frames + 1
+        view_input_reset(v)
+    }
+    g_xr_active = false
+    g_xr_eye = -1
+}

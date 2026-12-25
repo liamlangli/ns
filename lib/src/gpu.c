@@ -271,6 +271,11 @@ typedef struct gpu_v2_core {
     i32 pipeline_concurrency;
     ns_bool profile_enabled;
     char profile_report[256];
+    u32 screen_redirect_color;
+    u32 screen_redirect_depth;
+    i32 screen_redirect_w;
+    i32 screen_redirect_h;
+    ns_bool screen_redirect_first_pass;
 } gpu_v2_core;
 
 static gpu_v2_core _v2 = {0};
@@ -898,7 +903,31 @@ void gpu_shader_destroy(u32 shader) {
     if (shader && _v2.ops && _v2.ops->shader_destroy) _v2.ops->shader_destroy(shader);
 }
 
-static u32 gpu_v2_prewarm_intern(u64 key, i32 priority, ns_bool valid) {
+static inline i32 gpu_v2_state_load(const i32 *p) {
+#if defined(_MSC_VER)
+    return *(const volatile i32 *)p;
+#else
+    return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+#endif
+}
+
+static inline void gpu_v2_state_store(i32 *p, i32 v) {
+#if defined(_MSC_VER)
+    InterlockedExchange((volatile LONG *)p, (LONG)v);
+#else
+    __atomic_store_n(p, v, __ATOMIC_RELEASE);
+#endif
+}
+
+void gpu_v2_prewarm_complete(u32 handle, ns_bool ok) {
+    if (handle == 0 || handle > _v2.prewarm_count) return;
+    gpu_v2_state_store(&_v2.prewarm_items[handle - 1].state,
+                       ok ? GPU_PIPELINE_STATE_READY : GPU_PIPELINE_STATE_ERROR);
+}
+
+static u32 gpu_v2_prewarm_intern(u64 key, i32 priority, ns_bool valid,
+                                 ns_bool async_capable, ns_bool *out_created) {
+    if (out_created) *out_created = false;
     if (priority < GPU_PIPELINE_PRIORITY_HIGH) priority = GPU_PIPELINE_PRIORITY_HIGH;
     if (priority > GPU_PIPELINE_PRIORITY_LOW) priority = GPU_PIPELINE_PRIORITY_LOW;
     for (u32 i = 0; i < _v2.prewarm_count; ++i) {
@@ -911,7 +940,10 @@ static u32 gpu_v2_prewarm_intern(u64 key, i32 priority, ns_bool valid) {
     u32 idx = _v2.prewarm_count++;
     _v2.prewarm_items[idx].key = key;
     _v2.prewarm_items[idx].priority = priority;
-    _v2.prewarm_items[idx].state = valid ? GPU_PIPELINE_STATE_READY : GPU_PIPELINE_STATE_ERROR;
+    i32 initial = !valid ? GPU_PIPELINE_STATE_ERROR
+                         : (async_capable ? GPU_PIPELINE_STATE_COMPILING : GPU_PIPELINE_STATE_READY);
+    gpu_v2_state_store(&_v2.prewarm_items[idx].state, initial);
+    if (out_created) *out_created = valid;
     return idx + 1;
 }
 
@@ -929,7 +961,15 @@ void gpu_pipeline_set_concurrency(i32 max_concurrent) {
 
 u32 gpu_pipeline_prewarm_compute(u32 shader, i32 priority) {
     u64 key = gpu_v2_mix_u64(gpu_v2_mix_u64(14695981039346656037ull, 1u), shader);
-    return gpu_v2_prewarm_intern(key, priority, shader != 0);
+    ns_bool async_op = _v2.ops && _v2.ops->pipeline_prewarm_compute != NULL;
+    ns_bool created = false;
+    u32 handle = gpu_v2_prewarm_intern(key, priority, shader != 0, async_op, &created);
+    if (created && async_op) {
+        if (!_v2.ops->pipeline_prewarm_compute(shader, priority, handle)) {
+            gpu_v2_prewarm_complete(handle, true);
+        }
+    }
+    return handle;
 }
 
 u32 gpu_pipeline_prewarm_graphics(u32 shader, u32 state,
@@ -947,7 +987,18 @@ u32 gpu_pipeline_prewarm_graphics(u32 shader, u32 state,
     key = gpu_v2_mix_u64(key, (u64)(u32)color3_fmt);
     key = gpu_v2_mix_u64(key, (u64)(u32)depth_fmt);
     key = gpu_v2_mix_u64(key, (u64)(u32)(sample_count > 1 ? sample_count : 1));
-    return gpu_v2_prewarm_intern(key, priority, shader != 0 && state > 0 && state <= _v2.state_count);
+    ns_bool valid = shader != 0 && state > 0 && state <= _v2.state_count;
+    ns_bool async_op = _v2.ops && _v2.ops->pipeline_prewarm_graphics != NULL;
+    ns_bool created = false;
+    u32 handle = gpu_v2_prewarm_intern(key, priority, valid, async_op, &created);
+    if (created && async_op) {
+        if (!_v2.ops->pipeline_prewarm_graphics(shader, &_v2.states[state - 1],
+                                                color0_fmt, color1_fmt, color2_fmt, color3_fmt,
+                                                depth_fmt, sample_count, priority, handle)) {
+            gpu_v2_prewarm_complete(handle, true);
+        }
+    }
+    return handle;
 }
 
 u32 gpu_pipeline_prewarm_pass(u32 shader, u32 state,
@@ -962,7 +1013,18 @@ u32 gpu_pipeline_prewarm_pass(u32 shader, u32 state,
     key = gpu_v2_mix_u64(key, color2);
     key = gpu_v2_mix_u64(key, color3);
     key = gpu_v2_mix_u64(key, depth);
-    return gpu_v2_prewarm_intern(key, priority, shader != 0 && state > 0 && state <= _v2.state_count);
+    ns_bool valid = shader != 0 && state > 0 && state <= _v2.state_count;
+    ns_bool async_op = _v2.ops && _v2.ops->pipeline_prewarm_pass != NULL;
+    ns_bool created = false;
+    u32 handle = gpu_v2_prewarm_intern(key, priority, valid, async_op, &created);
+    if (created && async_op) {
+        if (!_v2.ops->pipeline_prewarm_pass(shader, &_v2.states[state - 1],
+                                            color0, color1, color2, color3, depth,
+                                            priority, handle)) {
+            gpu_v2_prewarm_complete(handle, true);
+        }
+    }
+    return handle;
 }
 
 u32 gpu_pipeline_prewarm_screen(u32 shader, u32 state, ns_bool depth_test, i32 priority) {
@@ -971,12 +1033,22 @@ u32 gpu_pipeline_prewarm_screen(u32 shader, u32 state, ns_bool depth_test, i32 p
     key = gpu_v2_mix_u64(key, shader);
     key = gpu_v2_mix_u64(key, state);
     key = gpu_v2_mix_u64(key, depth_test ? 1u : 0u);
-    return gpu_v2_prewarm_intern(key, priority, shader != 0 && state > 0 && state <= _v2.state_count);
+    ns_bool valid = shader != 0 && state > 0 && state <= _v2.state_count;
+    ns_bool async_op = _v2.ops && _v2.ops->pipeline_prewarm_screen != NULL;
+    ns_bool created = false;
+    u32 handle = gpu_v2_prewarm_intern(key, priority, valid, async_op, &created);
+    if (created && async_op) {
+        if (!_v2.ops->pipeline_prewarm_screen(shader, &_v2.states[state - 1],
+                                              depth_test, priority, handle)) {
+            gpu_v2_prewarm_complete(handle, true);
+        }
+    }
+    return handle;
 }
 
 i32 gpu_pipeline_status(u32 handle) {
     if (handle == 0 || handle > _v2.prewarm_count) return GPU_PIPELINE_STATE_INVALID;
-    return _v2.prewarm_items[handle - 1].state;
+    return gpu_v2_state_load(&_v2.prewarm_items[handle - 1].state);
 }
 
 ns_bool gpu_pipeline_is_ready(u32 handle) {
@@ -986,7 +1058,7 @@ ns_bool gpu_pipeline_is_ready(u32 handle) {
 ns_bool gpu_pipeline_ready(i32 min_priority) {
     for (u32 i = 0; i < _v2.prewarm_count; ++i) {
         if (_v2.prewarm_items[i].priority <= min_priority) {
-            i32 st = _v2.prewarm_items[i].state;
+            i32 st = gpu_v2_state_load(&_v2.prewarm_items[i].state);
             if (st == GPU_PIPELINE_STATE_PENDING || st == GPU_PIPELINE_STATE_COMPILING) return false;
         }
     }
@@ -998,8 +1070,8 @@ i32 gpu_pipeline_total(void) { return (i32)_v2.prewarm_count; }
 i32 gpu_pipeline_completed(void) {
     i32 n = 0;
     for (u32 i = 0; i < _v2.prewarm_count; ++i) {
-        if (_v2.prewarm_items[i].state == GPU_PIPELINE_STATE_READY ||
-            _v2.prewarm_items[i].state == GPU_PIPELINE_STATE_ERROR) n++;
+        i32 st = gpu_v2_state_load(&_v2.prewarm_items[i].state);
+        if (st == GPU_PIPELINE_STATE_READY || st == GPU_PIPELINE_STATE_ERROR) n++;
     }
     return n;
 }
@@ -1007,8 +1079,8 @@ i32 gpu_pipeline_completed(void) {
 i32 gpu_pipeline_pending(void) {
     i32 n = 0;
     for (u32 i = 0; i < _v2.prewarm_count; ++i) {
-        if (_v2.prewarm_items[i].state == GPU_PIPELINE_STATE_PENDING ||
-            _v2.prewarm_items[i].state == GPU_PIPELINE_STATE_COMPILING) n++;
+        i32 st = gpu_v2_state_load(&_v2.prewarm_items[i].state);
+        if (st == GPU_PIPELINE_STATE_PENDING || st == GPU_PIPELINE_STATE_COMPILING) n++;
     }
     return n;
 }
@@ -1016,7 +1088,7 @@ i32 gpu_pipeline_pending(void) {
 i32 gpu_pipeline_failed(void) {
     i32 n = 0;
     for (u32 i = 0; i < _v2.prewarm_count; ++i) {
-        if (_v2.prewarm_items[i].state == GPU_PIPELINE_STATE_ERROR) n++;
+        if (gpu_v2_state_load(&_v2.prewarm_items[i].state) == GPU_PIPELINE_STATE_ERROR) n++;
     }
     return n;
 }
@@ -1028,7 +1100,7 @@ f64 gpu_pipeline_progress(void) {
 
 const char *gpu_pipeline_error(u32 handle) {
     if (handle == 0 || handle > _v2.prewarm_count) return "invalid pipeline handle";
-    if (_v2.prewarm_items[handle - 1].state == GPU_PIPELINE_STATE_ERROR) return "invalid shader or state";
+    if (gpu_v2_state_load(&_v2.prewarm_items[handle - 1].state) == GPU_PIPELINE_STATE_ERROR) return "invalid shader or state";
     return "";
 }
 
@@ -1134,18 +1206,39 @@ void gpu_pass_begin_msaa(const char *label,
                              color_msaa, color_resolve, depth_msaa, load_flags, clear, (f32)depth_clear);
 }
 
+void gpu_v2_set_screen_redirect(u32 color_tex, u32 depth_tex, i32 width, i32 height) {
+    _v2.screen_redirect_color = color_tex;
+    _v2.screen_redirect_depth = depth_tex;
+    _v2.screen_redirect_w = width;
+    _v2.screen_redirect_h = height;
+    _v2.screen_redirect_first_pass = (color_tex != 0);
+}
+
+static void gpu_v2_screen_pass_dispatch(const char *label, gpu_color clear, ns_bool use_depth, f32 depth_clear) {
+    const char *lbl = gpu_v2_label(label, "unnamed screen pass");
+    if (_v2.screen_redirect_color != 0 && _v2.ops && _v2.ops->pass_begin) {
+        u32 color_load = _v2.screen_redirect_first_pass ? LOAD_ACTION_CLEAR : LOAD_ACTION_LOAD;
+        u32 depth_load = _v2.screen_redirect_first_pass ? LOAD_ACTION_CLEAR : LOAD_ACTION_LOAD;
+        u32 load_flags = (color_load << GPU_PASS_COLOR0_SHIFT) | (depth_load << GPU_PASS_DEPTH_SHIFT);
+        _v2.screen_redirect_first_pass = false;
+        u32 depth_tex = use_depth ? _v2.screen_redirect_depth : 0;
+        _v2.ops->pass_begin(lbl, _v2.screen_redirect_color, 0, 0, 0, depth_tex, 0, load_flags, clear, depth_clear);
+        return;
+    }
+    if (!_v2.ops || !_v2.ops->screen_pass_begin) return;
+    _v2.ops->screen_pass_begin(lbl, clear, use_depth, depth_clear);
+}
+
 void gpu_screen_pass_begin(const char *label, f64 r, f64 g, f64 b, f64 a) {
     gpu_v2_flush_uploads();
-    if (!_v2.ops || !_v2.ops->screen_pass_begin) return;
     gpu_color clear = {(f32)r, (f32)g, (f32)b, (f32)a};
-    _v2.ops->screen_pass_begin(gpu_v2_label(label, "unnamed screen pass"), clear, false, 0.0f);
+    gpu_v2_screen_pass_dispatch(label, clear, false, 0.0f);
 }
 
 void gpu_screen_pass_begin_depth(const char *label, f64 r, f64 g, f64 b, f64 a, f64 depth_clear) {
     gpu_v2_flush_uploads();
-    if (!_v2.ops || !_v2.ops->screen_pass_begin) return;
     gpu_color clear = {(f32)r, (f32)g, (f32)b, (f32)a};
-    _v2.ops->screen_pass_begin(gpu_v2_label(label, "unnamed screen pass"), clear, true, (f32)depth_clear);
+    gpu_v2_screen_pass_dispatch(label, clear, true, (f32)depth_clear);
 }
 
 void gpu_pass_end(void) {

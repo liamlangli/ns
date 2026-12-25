@@ -125,7 +125,40 @@ fn main() {
         check_baked_texture(g_floor_texture, cs_check)
         gpu_texture_destroy(g_wall_texture)
         gpu_texture_destroy(g_floor_texture)
+
+        // 5. Verify disk cache write + reload round-trip.
+        g_data_dir = "bin/wh-cache-test"
+        os_make_dirs(g_data_dir)
+        g_wall_texture = 0u
+        g_floor_texture = 0u
+        g_wh_textures_ready = false
+        g_wh_cache_checked = false
+        warehouse_ensure_textures()
+        assert g_wall_texture != 0u && g_floor_texture != 0u
+        gpu_texture_destroy(g_wall_texture)
+        gpu_texture_destroy(g_floor_texture)
+
+        g_wall_texture = 0u
+        g_floor_texture = 0u
+        g_wh_textures_ready = false
+        g_wh_cache_checked = false
+        let fmt = gpu_texture_best_compressed_format()
+        if fmt != GPU_PIXELFORMAT_NONE {
+            g_wall_texture = warehouse_try_load_cache("wall", "warehouse wall cached")
+            g_floor_texture = warehouse_try_load_cache("floor", "warehouse floor cached")
+            assert g_wall_texture != 0u && g_floor_texture != 0u
+            check_baked_texture(g_wall_texture, cs_check)
+            check_baked_texture(g_floor_texture, cs_check)
+            gpu_texture_destroy(g_wall_texture)
+            gpu_texture_destroy(g_floor_texture)
+        }
+        os_remove_tree(g_data_dir)
+        g_data_dir = ""
         gpu_texture_compress_release_scratch()
     }
-    print(`vision: warehouse pcg textures passed (wall rough={w_mean:.3f}+-{w_std:.3f}, floor rough={f_mean:.3f}+-{f_std:.3f})\n`)
+    let preview_msl = shader_transpile_stage(fs_env_preview, "msl", "fragment")
+    let preview_wgsl = shader_transpile_stage(fs_env_preview, "wgsl", "fragment")
+    assert preview_msl.len > 100 && preview_msl.len < 20000
+    assert preview_wgsl.len > 100 && preview_wgsl.len < 20000
+    print(`vision: warehouse pcg textures passed (wall rough={w_mean:.3f}+-{w_std:.3f}, floor rough={f_mean:.3f}+-{f_std:.3f}, preview msl={preview_msl.len}B wgsl={preview_wgsl.len}B)\n`)
 }

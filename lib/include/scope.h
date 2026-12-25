@@ -31,6 +31,13 @@ const char *scope_compile_error(void);
 
 i32 scope_tab_create(void);
 void scope_tab_destroy(i32 tab_id);
+u32 scope_tab_set_surface(i32 tab_id, i32 width, i32 height);
+u32 scope_tab_texture(i32 tab_id);
+void scope_tab_set_input(i32 tab_id, ns_bool hovered, ns_bool focused,
+                         f64 mouse_x, f64 mouse_y,
+                         ns_bool pressed, ns_bool down, ns_bool released,
+                         ns_bool right_pressed, ns_bool right_down, ns_bool right_released,
+                         f64 scroll_x, f64 scroll_y);
 ns_bool scope_tab_load_nsc(i32 tab_id, const char *nsc_path, const char *work_dir, i32 entry_kind);
 ns_bool scope_tab_frame(i32 tab_id, f64 now_seconds);
 void scope_tab_unload(i32 tab_id);

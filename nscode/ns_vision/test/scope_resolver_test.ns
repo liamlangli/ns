@@ -89,7 +89,7 @@ fn main() {
     let cwd = os_cwd()
     let demo_dir = sc_path_join(cwd, "demo")
     if os_path_kind(demo_dir) != 2 {
-        demo_dir = sc_path_join(cwd, "nscode/ns_scope/demo")
+        demo_dir = sc_path_join(cwd, "nscode/ns_vision/demo")
     }
     assert os_path_kind(demo_dir) == 2
     let r7 = scope_resolve_dir(demo_dir, "")

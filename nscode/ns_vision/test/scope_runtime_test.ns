@@ -151,6 +151,16 @@ fn main() {
     scope_tab_frame(ta, 4.0)
     assert scope_tab_frame_count(ta) == 4
     assert sc_contains(scope_tab_console_text(ta), "tick=4")
+
+    // 11. Offscreen surface & synthetic panel-local input API sanity (headless or GPU).
+    let surf_tex = scope_tab_set_surface(ta, 640, 480)
+    assert scope_tab_texture(ta) == surf_tex
+    scope_tab_set_input(ta, true, true, 120.0, 80.0, false, false, false, false, false, false, 0.0, 1.0)
+    scope_tab_frame(ta, 5.0)
+    assert scope_tab_frame_count(ta) == 5
+    assert scope_tab_set_surface(ta, 0, 0) == 0u
+    assert scope_tab_texture(ta) == 0u
+
     scope_tab_destroy(tb)
     scope_tab_destroy(ta)
 

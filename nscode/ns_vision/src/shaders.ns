@@ -314,7 +314,7 @@ fn fs_env_preview(input: vision_vertex) vision_pixel {
     let aa = maxf(absf(ddx(d)) + absf(ddy(d)), 0.7)
     let alpha = clampf(0.5 - d / aa, 0.0, 1.0)
     let index = shader_root_f32(28) as i32
-    let scene = environment_sample(index, camera_ray(input.uv.x, input.uv.y, 0.0, 0.0, 0.62, 1.0), input.uv)
+    let scene = environment_sample_preview(index, camera_ray(input.uv.x, input.uv.y, 0.0, 0.0, 0.62, 1.0), input.uv)
     let gx = fract_dot(input.uv.x * 9.0)
     let gy = fract_dot(input.uv.y * 9.0)
     let dot = clampf(1.0 - (gx * gx + gy * gy) / 0.02, 0.0, 1.0) * 0.62
@@ -323,22 +323,7 @@ fn fs_env_preview(input: vision_vertex) vision_pixel {
     let color = float4 {
         scene.x, scene.y, scene.z, shader_root_f32(23) * alpha
     }
-    let surface = input.distance
-    let point = input.world
-    if shader_root_f32(30) < 0.5 {
-        let hit = panel_hit(input.world, shader_root_f32(12), shader_root_f32(13), shader_root_f32(14), 1000000.0, 1000000.0, shader_root_f32(11))
-        if hit.w > 0.5 {
-            surface = hit.z * input.distance
-            point = float3 {
-                input.world.x * hit.z, input.world.y * hit.z, input.world.z * hit.z
-            }
-        }
-        let panel = shader_root_f32(44) as i32
-        if panel >= 0 {
-            color.w = color.w * intersect_fade(panel, point, shader_root_f32(11))
-        }
-    }
-    let depth = reverse_z_depth(maxf(surface, NEAR), NEAR) * (1.0 + shader_root_f32(29) * LAYER_EPSILON)
+    let depth = reverse_z_depth(maxf(input.distance, NEAR), NEAR) * (1.0 + shader_root_f32(29) * LAYER_EPSILON)
     if color.w < 0.01 {
         depth = 0.0
     }

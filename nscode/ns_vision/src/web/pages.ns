@@ -1,0 +1,245 @@
+use gpu
+
+lit MAX_PAGES = 16
+lit PAGE_ABOUT = 0
+lit PAGE_KIND_ABOUT = 0
+lit PAGE_KIND_WEB = 1
+lit PAGE_KIND_HTML = 2
+lit PAGE_KIND_NSC = 3
+lit PAGE_TEX_W = 1440
+lit PAGE_TEX_H = 1220
+lit PAGE_ICON_SIZE = 64
+lit PAGE_TITLE_W = 256
+lit PAGE_TITLE_H = 48
+
+let g_page_textures = [u32](MAX_PAGES)
+let g_page_icon_textures = [u32](MAX_PAGES)
+let g_page_title_textures = [u32](MAX_PAGES)
+let g_page_depth: u32 = 0u
+let g_page_dirty = [bool](MAX_PAGES)
+let g_page_tex_custom = [bool](MAX_PAGES)
+let g_page_icon_ready = [bool](MAX_PAGES)
+let g_about_baked_link = 0
+
+fn pages_init() {
+    g_page_depth = gpu_texture_create(PAGE_TEX_W, PAGE_TEX_H, 1, GPU_PIXELFORMAT_DEPTH, GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "vision page bake depth")
+    if g_page_textures[0] == 0u {
+        g_page_textures[0] = gpu_texture_create(PAGE_TEX_W, PAGE_TEX_H, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "vision page About")
+    }
+    g_page_dirty[0] = true
+    g_page_tex_custom[0] = false
+    g_about_baked_link = 0
+}
+
+fn ensure_page_texture(slot: i32) u32 {
+    if slot < 0 || slot >= MAX_PAGES || g_page_depth == 0u {
+        return 0u
+    }
+    if g_page_textures[slot] == 0u {
+        g_page_textures[slot] = gpu_texture_create(PAGE_TEX_W, PAGE_TEX_H, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, `vision page {slot}`)
+    }
+    return g_page_textures[slot]
+}
+
+fn ensure_page_icon_texture(slot: i32) u32 {
+    if slot <= 0 || slot >= MAX_PAGES {
+        return 0u
+    }
+    if g_page_icon_textures[slot] == 0u {
+        g_page_icon_textures[slot] = gpu_texture_create(PAGE_ICON_SIZE, PAGE_ICON_SIZE, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, `vision page icon {slot}`)
+    }
+    return g_page_icon_textures[slot]
+}
+
+// The browser rasterizes titles that need glyphs outside the bundled atlas.
+fn page_title_texture_handle(page_id: i32, enabled: i32) u32 {
+    let slot = page_slot_for_id(page_id)
+    if slot <= 0 {
+        return 0u
+    }
+    let texture = g_page_title_textures[slot]
+    if enabled == 0 {
+        if texture != 0u {
+            gpu_texture_destroy(texture)
+            g_page_title_textures[slot] = 0u
+        }
+        return 0u
+    }
+    if texture == 0u {
+        texture = gpu_texture_create(PAGE_TITLE_W, PAGE_TITLE_H, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, `vision page title {slot}`)
+        g_page_title_textures[slot] = texture
+    }
+    return texture
+}
+
+fn draw_page_title_texture(texture: u32, x: f32, y: f32, width: f32, rgba: float4) {
+    draw_quad(0, texture, x, y, width, width * PAGE_TITLE_H as f32 / PAGE_TITLE_W as f32, 0.0, rgba, 0.0, float4 {
+        0, 0, 1, 1
+    })
+}
+
+fn pages_mark_all_dirty() {
+    for i in 0 to g_page_count {
+        if !g_page_tex_custom[i] {
+            g_page_dirty[i] = true
+        }
+    }
+}
+
+// Local coordinates (lx, ly) inside About content area [0..width, 0..height].
+// Returns: 0 = none, 1 = X (@liam_langli), 2 = GitHub (github.com/liamlangli/ns).
+fn page_link_at(page_id: i32, lx: f32, ly: f32) i32 {
+    if page_id != PAGE_ABOUT {
+        return 0
+    }
+    if lx >= 234.0 && lx <= 422.0 && ly >= 72.0 && ly <= 118.0 {
+        return 1
+    }
+    if lx >= 102.0 && lx <= 380.0 && ly >= 453.0 && ly <= 497.0 {
+        return 2
+    }
+    return 0
+}
+
+fn ns_green(alpha: f32) float4 {
+    return float4 {
+        0.302, 0.835, 0.604, alpha
+    }
+}
+
+fn page_draw_header(tag: str, width: f32) {
+    label(tag, 44.0, 26.0, 13.0, panel_ink(0.65, 1.0))
+    plate(44.0, 50.0, width - 88.0, 1.0, 0.0, panel_ink(1.0, 0.12))
+}
+
+fn bake_page_about(w: f32, h: f32, hovered_link: i32) {
+    page_draw_header("ABOUT", w)
+    label("LANG LI", 44.0, 72.0, 38.0, panel_ink(0.98, 1.0))
+
+    let x_alpha: f32 = 0.12
+    let x_text: f32 = 0.94
+    if hovered_link == 1 {
+        x_alpha = 0.26
+        x_text = 1.0
+    }
+    plate(240.0, 78.0, 176.0, 34.0, 8.0, ns_green(x_alpha))
+    ring(240.0, 78.0, 176.0, 34.0, 8.0, ns_green(x_alpha * 1.8), 1.0)
+    label("X  @liam_langli", 254.0, 86.0, 15.0, ns_green(x_text))
+
+    label("Game engine developer at NetEase (~10 yrs in game rendering & engines).", 44.0, 130.0, 16.0, panel_ink(0.88, 1.0))
+    label("Focused on GPU performance optimization and language design.", 44.0, 156.0, 16.0, panel_ink(0.88, 1.0))
+    plate(44.0, 190.0, w - 88.0, 1.0, 0.0, panel_ink(1.0, 0.10))
+
+    label("EXPERIENCE", 44.0, 206.0, 12.0, panel_ink(0.62, 1.0))
+    let companies = split_lines("NetEase\nByteDance\nTencent\nQunhe")
+    let periods = split_lines("2025.05 - Present\n2022 - 2025.05\n2020 - 2022\n2017 - 2020")
+    let roles = split_lines("Unreal Engine Engineer\nUnity Engine Engineer\nIn-house Game Engine Researcher\nRendering Engine Engineer")
+    for i in 0 to 4 {
+        let cy = 236.0 + i as f32 * 42.0
+        if i == 0 {
+            plate(44.0, cy + 7.0, 6.0, 6.0, 3.0, ns_green(0.95))
+            label(companies[i], 58.0, cy, 17.5, panel_ink(0.98, 1.0))
+        } else {
+            label(companies[i], 44.0, cy, 17.5, panel_ink(0.92, 1.0))
+        }
+        label(roles[i], 200.0, cy + 1.0, 15.5, panel_ink(0.82, 1.0))
+        label(periods[i], w - 44.0 - text_width(periods[i], 13.5), cy + 2.0, 13.5, panel_ink(0.60, 1.0))
+    }
+
+    plate(44.0, 414.0, w - 88.0, 1.0, 0.0, panel_ink(1.0, 0.10))
+    label("OPEN SOURCE", 44.0, 430.0, 12.0, panel_ink(0.62, 1.0))
+    label("ns", 44.0, 456.0, 32.0, ns_green(0.98))
+
+    let ns_alpha: f32 = 0.12
+    let ns_text: f32 = 0.94
+    if hovered_link == 2 {
+        ns_alpha = 0.26
+        ns_text = 1.0
+    }
+    plate(108.0, 459.0, 266.0, 32.0, 8.0, ns_green(ns_alpha))
+    ring(108.0, 459.0, 266.0, 32.0, 8.0, ns_green(ns_alpha * 1.8), 1.0)
+    label("github.com/liamlangli/ns", 122.0, 467.0, 15.0, ns_green(ns_text))
+
+    label("Nano Script: data-oriented language for native apps, graphics & WASM.", 44.0, 506.0, 15.5, panel_ink(0.86, 1.0))
+    label("This 3D space renders directly through its WebGPU backend.", 44.0, 534.0, 15.5, panel_ink(0.80, 1.0))
+}
+
+fn bake_page_placeholder(slot: i32, w: f32, h: f32) {
+    let entry = g_pages[slot]
+    let tag = "WEB PAGE"
+    let subtitle = "Interactive web surface"
+    let hint = "If embedding is blocked, use Open in top bar"
+    if entry.kind == PAGE_KIND_HTML {
+        tag = "HTML PAGE"
+    } else if entry.kind == PAGE_KIND_NSC {
+        tag = "NS APP"
+        subtitle = "ns_cpu bytecode runner"
+        hint = "Runs live on Canvas 2D inside your browser"
+    }
+    page_draw_header(tag, w)
+    let title_texture = g_page_title_textures[slot]
+    if title_texture != 0u {
+        draw_page_title_texture(title_texture, 44.0, 67.0, 235.0, panel_ink(0.96, 1.0))
+    } else {
+        label(short_title(entry.title, 38), 44.0, 74.0, 28.0, panel_ink(0.96, 1.0))
+    }
+    if entry.url.len > 0 {
+        label(entry.url, 44.0, 114.0, 14.0, ns_green(0.86))
+    }
+    plate(44.0, 152.0, w - 88.0, 1.0, 0.0, panel_ink(1.0, 0.08))
+    centered_label(subtitle, w * 0.5, h * 0.5 - 12.0, 18.0, panel_ink(0.70, 1.0))
+    centered_label(hint, w * 0.5, h * 0.5 + 22.0, 14.0, panel_ink(0.52, 1.0))
+}
+
+fn bake_page(slot: i32) {
+    if slot < 0 || slot >= g_page_count || g_page_depth == 0u {
+        return
+    }
+    if g_page_tex_custom[slot] {
+        g_page_dirty[slot] = false
+        return
+    }
+    let tex = ensure_page_texture(slot)
+    if tex == 0u {
+        return
+    }
+    let entry = g_pages[slot]
+    let link_hot = 0
+    if entry.id == PAGE_ABOUT && (g_hovered_link == 1 || g_hovered_link == 2) {
+        link_hot = g_hovered_link
+    }
+    g_shape_addr = 0
+    gpu_pass_begin(`bake page {entry.title}`, tex, 0u, 0u, 0u, g_page_depth, 0u, 0.055, 0.060, 0.070, 1.0, GPU_DEPTH_CLEAR)
+    draw_space(entry.width, entry.height, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
+    g_root[32] = entry.width
+    g_root[33] = entry.height
+    if entry.id == PAGE_ABOUT {
+        bake_page_about(entry.width, entry.height, link_hot)
+    } else {
+        bake_page_placeholder(slot, entry.width, entry.height)
+    }
+    gpu_pass_end()
+    root_camera()
+    g_page_dirty[slot] = false
+    if entry.id == PAGE_ABOUT {
+        g_about_baked_link = link_hot
+    }
+}
+
+fn bake_dirty_pages() {
+    if g_page_count <= 0 {
+        return
+    }
+    let want_link = 0
+    if g_hovered_link == 1 || g_hovered_link == 2 {
+        want_link = g_hovered_link
+    }
+    if g_page_dirty[0] || g_about_baked_link != want_link {
+        bake_page(0)
+    }
+    for i in 1 to g_page_count {
+        if g_page_dirty[i] && !g_page_tex_custom[i] && panel_for_page_id(g_pages[i].id) >= 0 {
+            bake_page(i)
+        }
+    }
+}

@@ -1,0 +1,165 @@
+use view
+use std
+use os
+
+// WebXR stereo 6-DoF state driven by ns's cross-platform view_immersive_* API.
+// World space uses +X right, +Y up, +Z forward (dome units = 1000 per metre,
+// Storm Meadow grass/terrain = 1 unit per metre). WebXR uses +X right, +Y up,
+// -Z forward in metres, so converting a vector or offset negates Z.
+let g_xr_active = false
+let g_xr_eye = -1
+let g_xr_was_active = false
+let g_xr_origin = float3 { 0.0, 0.0, 0.0 }
+let g_xr_right = float3 { 1.0, 0.0, 0.0 }
+let g_xr_up = float3 { 0.0, 1.0, 0.0 }
+let g_xr_forward = float3 { 0.0, 0.0, 1.0 }
+let g_xr_eye_m = float3 { 0.0, 0.0, 0.0 }
+let g_xr_head_right = float3 { 1.0, 0.0, 0.0 }
+let g_xr_head_up = float3 { 0.0, 1.0, 0.0 }
+let g_xr_head_forward = float3 { 0.0, 0.0, 1.0 }
+let g_xr_head_pos_m = float3 { 0.0, 0.0, 0.0 }
+let g_xr_proj_x: f32 = 1.0
+let g_xr_proj_y: f32 = 1.0
+let g_xr_proj_zx: f32 = 0.0
+let g_xr_proj_zy: f32 = 0.0
+let g_xr_grass_data: u64 = 0
+
+// 1000 dome units = 1 metre so a 700x590 panel at radius 2050 sits 2.05m away.
+lit XR_DOME_SCALE: f32 = 1000.0
+
+fn xr_supported() bool {
+    return view_immersive_supported()
+}
+
+fn xr_session_active() bool {
+    return view_immersive_status() == 2
+}
+
+fn xr_can_toggle_from_frame() bool {
+    return xr_session_active() || os_platform() != 0
+}
+
+fn xr_enter_from_gesture() {
+    launcher_reset_pointer()
+    g_launcher_mode = 0
+    g_menu = false
+    g_drag_mode = 0
+    notify("Entering WebXR...")
+}
+
+fn xr_toggle() {
+    if !view_immersive_supported() {
+        return
+    }
+    let next = !xr_session_active()
+    if view_immersive_request(next) {
+        if next {
+            notify("Entering WebXR...")
+        } else {
+            notify("Exiting WebXR...")
+        }
+    }
+}
+
+fn xr_vec_from_rh(x: f32, y: f32, z: f32) float3 {
+    return float3 { x, y, 0.0 - z }
+}
+
+fn xr_eye_ray_for(u: f32, v: f32, right: float3, up: float3, forward: float3, px: f32, py: f32, zx: f32, zy: f32) float3 {
+    let rx = (2.0 * u - 1.0 + zx) / maxf(px, 0.001)
+    let ry = (1.0 - 2.0 * v + zy) / maxf(py, 0.001)
+    let d = float3 {
+        right.x * rx + up.x * ry + forward.x,
+        right.y * rx + up.y * ry + forward.y,
+        right.z * rx + up.z * ry + forward.z
+    }
+    let len = sqrt(dot3(d, d)) as f32
+    if len <= 0.00001 {
+        return forward
+    }
+    return float3 { d.x / len, d.y / len, d.z / len }
+}
+
+fn xr_eye_ray(u: f32, v: f32) float3 {
+    return xr_eye_ray_for(u, v, g_xr_right, g_xr_up, g_xr_forward, g_xr_proj_x, g_xr_proj_y, g_xr_proj_zx, g_xr_proj_zy)
+}
+
+fn xr_cull_tangent() f32 {
+    let inv_y = (1.0 + absf(g_xr_proj_zy)) / maxf(g_xr_proj_y, 0.1)
+    return clampf(inv_y * 1.06, 0.45, 2.5)
+}
+
+fn xr_cull_aspect() f32 {
+    let inv_y = (1.0 + absf(g_xr_proj_zy)) / maxf(g_xr_proj_y, 0.1)
+    let inv_x = (1.0 + absf(g_xr_proj_zx)) / maxf(g_xr_proj_x, 0.1)
+    let cos_cant = clampf(dot3(g_xr_forward, g_xr_head_forward), 0.7, 1.0)
+    let tan_cant = sqrt(maxf(1.0 - cos_cant * cos_cant, 0.0)) as f32 / cos_cant
+    let union_tan_x = clampf((inv_x + tan_cant) / maxf(1.0 - inv_x * tan_cant, 0.25) * 1.06, 0.45, 3.0)
+    return clampf(union_tan_x / maxf(inv_y * 1.06, 0.1), 0.75, 2.4)
+}
+
+fn xr_begin_frame() {
+    g_xr_eye = view_immersive_eye()
+    g_xr_active = g_xr_eye >= 0
+    if g_xr_active {
+        let hx = view_immersive_value(44) as f32
+        let hy = view_immersive_value(45) as f32
+        let hz = view_immersive_value(46) as f32
+        if !g_xr_was_active {
+            g_xr_origin = float3 { hx, hy, hz }
+            g_xr_was_active = true
+            g_yaw_velocity = 0.0
+            g_pitch_velocity = 0.0
+            g_drag_mode = 0
+        }
+        g_xr_right = xr_vec_from_rh(view_immersive_value(0) as f32, view_immersive_value(1) as f32, view_immersive_value(2) as f32)
+        g_xr_up = xr_vec_from_rh(view_immersive_value(4) as f32, view_immersive_value(5) as f32, view_immersive_value(6) as f32)
+        g_xr_forward = xr_vec_from_rh(0.0 - view_immersive_value(8) as f32, 0.0 - view_immersive_value(9) as f32, 0.0 - view_immersive_value(10) as f32)
+        g_xr_eye_m = xr_vec_from_rh(view_immersive_value(12) as f32 - g_xr_origin.x, view_immersive_value(13) as f32 - g_xr_origin.y, view_immersive_value(14) as f32 - g_xr_origin.z)
+        g_xr_proj_x = maxf(absf(view_immersive_value(16) as f32), 0.1)
+        g_xr_proj_y = maxf(absf(view_immersive_value(21) as f32), 0.1)
+        g_xr_proj_zx = view_immersive_value(24) as f32
+        g_xr_proj_zy = view_immersive_value(25) as f32
+        g_xr_head_right = xr_vec_from_rh(view_immersive_value(32) as f32, view_immersive_value(33) as f32, view_immersive_value(34) as f32)
+        g_xr_head_up = xr_vec_from_rh(view_immersive_value(36) as f32, view_immersive_value(37) as f32, view_immersive_value(38) as f32)
+        g_xr_head_forward = xr_vec_from_rh(0.0 - view_immersive_value(40) as f32, 0.0 - view_immersive_value(41) as f32, 0.0 - view_immersive_value(42) as f32)
+        g_xr_head_pos_m = xr_vec_from_rh(hx - g_xr_origin.x, hy - g_xr_origin.y, hz - g_xr_origin.z)
+        if g_xr_eye == 0 {
+            let hf = g_xr_head_forward
+            let hyaw = atan2(hf.x, hf.z) as f32
+            let hpitch = clampf(asin(clampf(hf.y, -1.0, 1.0)) as f32, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
+            g_yaw = hyaw
+            g_target_yaw = hyaw
+            g_pitch = hpitch
+            g_target_pitch = hpitch
+        }
+    } else if g_xr_was_active {
+        g_xr_was_active = false
+        g_xr_grass_data = 0
+    }
+}
+
+fn xr_pill_rect() float4 {
+    return launcher_cell_screen_rect(LAUNCHER_CELL_XR)
+}
+
+fn xr_pill_visible() i32 {
+    if g_ready && !g_add_window && g_launcher_mode == 1 && g_launcher_view == 0 && g_launcher_drag_page_id < 0 && view_immersive_supported() && !xr_session_active() {
+        let r = launcher_cell_screen_rect(LAUNCHER_CELL_XR)
+        if r.z > 1.0 && r.w > 1.0 {
+            return 1
+        }
+    }
+    return 0
+}
+
+fn xr_pill_contains(px: f32, py: f32) bool {
+    if !view_immersive_supported() || g_launcher_drag_page_id > 0 {
+        return false
+    }
+    let r = launcher_cell_screen_rect(LAUNCHER_CELL_XR)
+    return r.z > 1.0 && px >= r.x && px <= r.x + r.z && py >= r.y && py <= r.y + r.w
+}
+
+fn draw_xr_reticle() {
+}

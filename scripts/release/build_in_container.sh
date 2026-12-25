@@ -91,7 +91,7 @@ NS
 
     # Build and stage Windows executables and resources for ns_lens and ns_vision.
     cd /work/src
-    for app in ns_lens ns_vision ns_scope; do
+    for app in ns_lens ns_vision; do
         echo "[WIN] building nscode/$app"
         wine "$ns" build --force "nscode/$app"
         artifact=""
@@ -106,7 +106,7 @@ NS
         share="$root/share/nscode/$app"
         rm -rf "$share"
         mkdir -p "$share"
-        (cd "nscode/$app" && tar -cf - --exclude ./bin --exclude ./test .) | (cd "$share" && tar -xf -)
+        (cd "nscode/$app" && tar -cf - --exclude ./bin --exclude ./dist --exclude ./node_modules --exclude ./test .) | (cd "$share" && tar -xf -)
         : > "$share/.ns-resources"
     done
     wineserver -k 2>/dev/null || true

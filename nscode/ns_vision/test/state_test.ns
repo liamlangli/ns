@@ -33,7 +33,7 @@ fn main() {
     g_target_pitch = 0.0
     g_panel_count = 1
     let key = os_text_hash("application\twindow 中文")
-    g_panels[0] = vision_panel { 42, 123, "Window", key, "", 800.0, 600.0, 2.4, -0.3, 7100.0, 0, 0u, true }
+    g_panels[0] = vision_panel { 42, 123, "Window", key, "", 800.0, 600.0, 2.4, -0.3, 7100.0, 0, 0u, true, -1, "", 0, 0 }
     save_layout()
     g_slots = [str: layout_slot](4096)
     load_layout()
@@ -47,7 +47,7 @@ fn main() {
     g_yaw = 1.0
     g_panel_count = 7
     for i in 0 to 7 {
-        g_panels[i] = vision_panel { (i + 1) as u64, 1, "Window", `tile-{i}`, "", 1010.0, 568.0, 3.0, 0.5, 5000.0, 0, 0u, true }
+        g_panels[i] = vision_panel { (i + 1) as u64, 1, "Window", `tile-{i}`, "", 1010.0, 568.0, 3.0, 0.5, 5000.0, 0, 0u, true, -1, "", 0, 0 }
     }
     reset_layout()
     let mean: f32 = 0.0

@@ -113,8 +113,8 @@ fn loader_reset_slot(slot: i32) {
 
 fn loader_cache_root() str {
     if g_loader_cache_override != "" { return g_loader_cache_override }
-    let base = os_app_data_dir("ns_scope")
-    if base == "" { return "/tmp/ns_scope_cache" }
+    let base = os_app_data_dir("ns_vision")
+    if base == "" { return "/tmp/ns_vision_scope_cache" }
     return sc_path_join(base, "cache")
 }
 

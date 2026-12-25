@@ -1,0 +1,938 @@
+use std
+use shader
+use gpu
+
+fn test_panel(a: f32, e: f32, radius: f32, arc: f32, x: f32, y: f32) {
+    let bend = curve_radius(arc)
+    let curved = curve_point(x, bend)
+    let n = dome_normal(a, e)
+    let right = dome_right(a)
+    let up = dome_up(a, e)
+    let z = radius + curved.y
+    let p = float3 { n.x * z + right.x * curved.x + up.x * y, n.y * z + up.y * y, n.z * z + right.z * curved.x + up.z * y }
+    let length = sqrt(dot3(p, p)) as f32
+    let ray = float3 { p.x / length, p.y / length, p.z / length }
+    let hit = panel_hit(ray, a, e, radius, 740.0, 520.0, bend)
+    assert hit.w == 1.0
+    assert absf(hit.x - (x + 370.0)) < 0.06
+    assert absf(hit.y - (260.0 - y)) < 0.06
+    assert absf(hit.z - length) < 0.06
+}
+
+fn test_storm_weather_atlas() {
+    // Extreme positions and times in each epoch bound the 128x64 affine UV map.
+    // Covers all grass tiers (up to 160m) and the live terrain weather radius (245m).
+    let edge = 246.0
+    for layer in 0 to 5 {
+        for epoch in 0 to 4 {
+            let start = (epoch * 8000) as f32
+            let center = storm_weather_uv(layer, float2 { 0.0, 0.0 }, start + 4.0)
+            for corner in 0 to 8 {
+                let x = ((corner % 2) as f32 * 2.0 - 1.0) * edge
+                let y = ((corner / 2 % 2) as f32 * 2.0 - 1.0) * edge
+                let uv = storm_weather_uv(layer, float2 { x, y }, start + (corner / 4) as f32 * 8.0)
+                let col = env_floor(uv.x) - env_floor(center.x) + 64.0
+                let row = env_floor(uv.y) - env_floor(center.y) + 32.0
+                assert col >= 0.0 && col < 128.0 && row >= 0.0 && row < 64.0
+            }
+        }
+    }
+}
+
+fn test_env_preview() {
+    let preview_wgsl = shader_transpile_stage(fs_env_preview, "wgsl", "fragment")
+    assert preview_wgsl.len > 100 && preview_wgsl.len < 20000
+    let preview_dirs = [float3](3)
+    preview_dirs[0] = normalize(float3 { 0.0, 0.35, 1.0 })
+    preview_dirs[1] = normalize(float3 { 0.85, 0.0, 0.52 })
+    preview_dirs[2] = normalize(float3 { 0.0, -0.35, 1.0 })
+    for env_idx in 0 to ENVIRONMENT_COUNT {
+        for di in 0 to 3 {
+            let sample = environment_sample(env_idx, preview_dirs[di], float2 { 0.5, 0.5 })
+            assert sample.x >= 0.0 && sample.x <= 1.5
+            assert sample.y >= 0.0 && sample.y <= 1.5
+            assert sample.z >= 0.0 && sample.z <= 1.5
+        }
+    }
+}
+
+fn main() {
+    // 1. Curved dome geometry & picking
+    for ci in 0 to 3 {
+        let arc = ci as f32 * 30.0 * DEG
+        for ai in 0 to 3 {
+            let a = (ai as f32 - 1.0) * 0.7
+            test_panel(a, 0.0, DOME_RADIUS, arc, -180.0, 0.0)
+            test_panel(a, 0.0, DOME_RADIUS, arc, 180.0, 120.0)
+        }
+    }
+    assert reverse_z_depth(1.0, 1.0) == 1.0
+    assert reverse_z_depth(7200.0, 1.0) > 0.0
+    assert reverse_z_depth(7200.0, 1.0) < reverse_z_depth(300.0, 1.0)
+    for i in 0 to 4 {
+        let p = hex_position(i)
+        for j in 0 to i {
+            let q = hex_position(j)
+            assert absf(p.x - q.x) + absf(p.y - q.y) > 0.1
+        }
+    }
+
+    // 2. Default environment, sky projection & mobile grass LODs
+    assert g_environment == ENVIRONMENT_STORM_MEADOW
+    assert environment_name(g_environment) == "Storm Meadow"
+    set_environment(1)
+    assert g_environment == 1 && g_environment_previous == ENVIRONMENT_STORM_MEADOW && g_environment_blend == 0.0
+    assert environment_name(g_environment) == "Light"
+    set_environment(2)
+    advance_environment_blend(1.0)
+    assert g_environment == 2 && g_environment_previous == 2 && g_environment_blend == 1.0
+    set_environment(ENVIRONMENT_STORM_MEADOW)
+    advance_environment_blend(1.0)
+    assert g_environment == ENVIRONMENT_STORM_MEADOW && g_environment_previous == ENVIRONMENT_STORM_MEADOW && g_environment_blend == 1.0
+
+    let sky_dir = storm_sky_dir(float2 { 0.65, 0.45 })
+    let sky_uv = storm_sky_uv(sky_dir)
+    assert absf(sky_uv.x - 0.65) < 0.002 && absf(sky_uv.y - 0.45) < 0.002
+    let wh_dir = wh_sky_dir(float2 { 0.38, 0.52 })
+    let wh_uv = wh_sky_uv(wh_dir)
+    assert absf(wh_uv.x - 0.38) < 0.002 && absf(wh_uv.y - 0.52) < 0.002
+    let wh_sample = wh_sky_baked(wh_dir)
+    assert wh_sample.x >= 0.0 && wh_sample.x <= 1.0 && wh_sample.y >= 0.0 && wh_sample.y <= 1.0 && wh_sample.z >= 0.0 && wh_sample.z <= 1.0
+    assert wh_sample.w > 0.0 && wh_sample.w <= 1.0
+    assert SKY_TEX_W == 4096 && SKY_TEX_H == 1024
+    assert SKY_FAST_W < SKY_TEX_W && SKY_FAST_H < SKY_TEX_H
+    assert SKY_TEX_W % sky_bake_bands(false) == 0 && SKY_TEX_W % sky_bake_bands(true) == 0
+    assert storm_grass_band_for(0, true).rows < storm_grass_band_for(0, false).rows
+    assert storm_grass_band_for(0, true).step == 1 && storm_grass_band_for(0, false).step == 1
+    assert storm_grass_band_for(0, true).outer < storm_grass_band_for(0, false).outer
+
+    test_storm_weather_atlas()
+    assert scene_color_format(false) == GPU_PIXELFORMAT_RGBA8
+    assert scene_color_format(true) == GPU_PIXELFORMAT_RG11B10F
+    let sun = float4 { 0.8, 0.82, 0.78, 1.0 }
+    let sdr = storm_sky_output(sun, 0.0)
+    let hdr = storm_sky_output(sun, 1.0)
+    assert sdr.y < 1.0 && hdr.y > 1.0
+    assert sdr.y == storm_grade(float3 { sun.x, sun.y, sun.z }).y
+    let dark = float3 { 0.12, 0.14, 0.16 }
+    assert storm_sky_highlight(storm_light_dir(), dark) == 0.0
+    let black = storm_grade(float3 { 0.0, 0.0, 0.0 })
+    let white = storm_grade(float3 { 1.0, 1.0, 1.0 })
+    assert black.x == 0.0 && absf(white.x - 1.0) < 0.0001
+    let shade = storm_grade(float3 { 0.05, 0.05, 0.05 })
+    let clouds = storm_grade(float3 { 0.8, 0.8, 0.8 })
+    assert absf(shade.x - 0.055) < 0.003 && shade.x == shade.y
+    assert absf(clouds.x - 0.818) < 0.003 && clouds.x == clouds.z
+    let blade = storm_grade(float3 { 0.08, 0.18, 0.04 })
+    assert absf(blade.y - blade.x - 0.1015) < 0.0001
+    let saved_elapsed = g_elapsed
+    let saved_yaw = g_yaw
+    g_elapsed = 12.3
+    g_yaw = 0.0
+    let listener = storm_wind(0.0, 0.0, g_elapsed)
+    assert meadow_audio_wind(1) == listener.x
+    assert meadow_audio_wind(0) == storm_wind(-4.0 * STORM_WIND_X, -4.0 * STORM_WIND_Z, g_elapsed).x
+    let pan = meadow_audio_wind(2)
+    assert absf(pan - storm_wind_heading(listener.y).x) < 0.0001
+    g_yaw = 3.14159265
+    assert absf(pan + meadow_audio_wind(2)) < 0.0001
+    g_elapsed = saved_elapsed
+    g_yaw = saved_yaw
+    // Unified 6-band GPU-driven WGSL contract across all 3 tiers.
+    assert STORM_BANDS == 6 && STORM_NEAR_BANDS == 3 && STORM_PATCH_CELLS == 64 && STORM_DISPATCH_WIDTH == 64
+    assert STORM_SEED_WORDS == 8 && STORM_MOTION_WORDS == 9
+    assert STORM_TERRAIN_INDEX_COUNT == 31968
+    assert storm_blade_row_t(0, 10.0) == 0.0
+    assert absf(storm_blade_row_t(10, 10.0) - 1.0) < 0.0001
+    assert storm_blade_row_t(5, 10.0) > 0.55
+
+    // Verify all 3 tiers (Desktop, XR, Mobile): radial front-to-back sort, all 6 bands active, rows >= 3.
+    g_xr_head_right = float3 { 1.0, 0.0, 0.0 }
+    g_xr_head_up = float3 { 0.0, 1.0, 0.0 }
+    g_xr_head_forward = float3 { 0.0, 0.0, 1.0 }
+    g_xr_head_pos_m = float3 { 0.0, 0.0, 0.0 }
+    for tier in 0 to 3 {
+        let far = storm_grass_band_for_tier(STORM_BANDS - 1, tier)
+        let mid = storm_grass_band_for_tier(STORM_BANDS - 2, tier)
+        assert far.tile_scale == mid.tile_scale * 2
+        assert far.step == mid.step * 2
+        assert far.rows >= 3 && far.width > mid.width
+        let patches = storm_build_patches_for(tier)
+        assert patches > 0 && patches <= STORM_MAX_PATCHES
+        // Check ascending r2 sort within each band.
+        let b_start = 0
+        for lod in 0 to STORM_BANDS {
+            let b_end = g_storm_patch_ends[lod]
+            let prev_r2: f32 = -1.0
+            for pi in b_start to b_end {
+                let r2 = g_storm_patches[pi * STORM_PATCH_WORDS + 5]
+                assert r2 >= prev_r2
+                prev_r2 = r2
+            }
+            b_start = b_end
+        }
+        let words = storm_collect_tiles_for(tier, 0.7, 0.24, 0.90, 2.00)
+        assert words > 0 && words <= g_storm_tiles.len
+        assert g_storm_tile_spans[STORM_BANDS - 1] > 0
+        assert storm_collect_tiles_for(tier, 0.7, 0.24, 0.90, 2.00) == words
+        let offset = 0
+        for lod in 0 to STORM_BANDS {
+            let band = storm_grass_band_for_tier(lod, tier)
+            let side = storm_patch_side(band)
+            assert storm_grass_band_side(band) % side == 0 && side % 2 == 0
+            assert g_storm_tile_starts[lod] == offset
+            let prev = -1
+            if lod > 0 { prev = g_storm_patch_ends[lod - 1] - 1 }
+            for tile in 0 to g_storm_tile_spans[lod] {
+                let id = g_storm_tiles[offset + tile * 2] as i32
+                assert id > prev && id < g_storm_patch_ends[lod]
+                assert g_storm_tiles[offset + tile * 2 + 1] == lod as f32
+                prev = id
+            }
+            assert storm_strip_rows_for(lod + STORM_BANDS, tier) < storm_strip_rows_for(lod, tier)
+            offset = offset + g_storm_tile_spans[lod] * 2
+        }
+        assert offset == words
+        let portrait = storm_collect_tiles_for(tier, 0.0, 0.0, 0.483, 0.46)
+        assert portrait > 0 && portrait < words
+    }
+    // Normal 120/60 Hz delivery and one isolated stall keep the original strip.
+    let stamp: f64 = 0.0
+    for i in 0 to 60 {
+        stamp = stamp + 8.333
+        if i >= 30 { stamp = stamp + 8.333 }
+        if i == 42 { stamp = stamp + 35.0 }
+        storm_frame_budget(stamp)
+    }
+    assert !g_storm_recovery
+    for i in 0 to 30 {
+        stamp = stamp + 33.3
+        storm_frame_budget(stamp)
+    }
+    assert g_storm_recovery
+    for i in 0 to 360 {
+        stamp = stamp + 16.67
+        storm_frame_budget(stamp)
+    }
+    assert !g_storm_recovery
+    g_mobile = false
+
+    let shallow_ray = normalize(float3 { 0.0, -0.008, 1.0 })
+    let desktop_hit = storm_ground_ray(shallow_ray, false)
+    let mobile_hit = storm_ground_ray(shallow_ray, true)
+    assert desktop_hit > 250.0 && desktop_hit < 290.0
+    assert absf(desktop_hit - mobile_hit) < 5.0
+
+    let blend_band = storm_grass_band_for(STORM_BANDS - 2, false)
+    let blend_start = blend_band.outer - blend_band.transition
+    assert storm_grass_lod_transition(blend_start, blend_band, 1.0, 50.0, 0.5) == 0.0
+    let blend_mid = storm_grass_lod_transition(blend_band.outer - blend_band.transition * 0.5, blend_band, 1.0, 50.0, 0.5)
+    assert blend_mid > 0.0 && blend_mid < 1.0
+    assert storm_grass_lod_transition(blend_band.outer, blend_band, 1.0, 50.0, 0.5) == 1.0
+    assert storm_grass_edge_coverage(STORM_DESKTOP_GRASS_RANGE, 65.0, STORM_DESKTOP_GRASS_RANGE, -8.5) == 0.0
+    assert storm_grass_edge_coverage(STORM_DESKTOP_GRASS_RANGE, 65.0, STORM_DESKTOP_GRASS_RANGE, 8.5) == 0.0
+
+    // 3. Consolidated About page & dynamic user pages lifecycle
+    panels_init()
+    assert g_page_count == 1
+    assert g_panel_count == 1
+    assert panel_for_page_id(PAGE_ABOUT) == 0
+
+    let rev0 = layout_revision()
+    let added_slot = page_upsert(1, PAGE_KIND_WEB, "Example", "https://example.com", 820.0, 560.0, 0, 0.0, 0.0, 0.0, 1, 1)
+    assert added_slot == 1
+    assert g_page_count == 2
+    assert g_panel_count == 2
+    assert panel_for_page_id(1) >= 0
+    assert layout_revision() > rev0
+
+    page_close(1)
+    assert g_page_count == 2
+    assert g_panel_count == 1
+    assert panel_for_page_id(1) == -1
+
+    page_open(1, 1)
+    assert g_panel_count == 2
+    assert panel_for_page_id(1) >= 0
+
+    page_remove(PAGE_ABOUT)
+    assert g_page_count == 2
+
+    page_remove(1)
+    assert g_page_count == 1
+    assert g_panel_count == 1
+    assert panel_for_page_id(1) == -1
+
+    g_yaw = 0.5
+    reset_layout()
+    assert g_panel_count == 1
+    assert panel_for_page_id(PAGE_ABOUT) == 0
+    assert absf(g_panels[0].a - 0.5) < 0.01
+
+    // 4. Consolidated About clickable links (X + ns GitHub)
+    assert page_link_at(PAGE_ABOUT, 290.0, 95.0) == 1
+    assert page_link_at(PAGE_ABOUT, 220.0, 475.0) == 2
+    assert page_link_at(PAGE_ABOUT, 20.0, 20.0) == 0
+
+    // 5. Text & number parsing
+    let lines = split_lines("one\r\ntwo\nthree")
+    assert lines.len == 3 && lines[0] == "one" && lines[2] == "three"
+    let values = numbers(" -1.5  2\t3 ")
+    assert values.len == 3 && values[0] == -1.5 && values[2] == 3.0
+
+    // 6. Pinch lockout rolls back brief pre-pinch drag
+    g_drag_mode = 1
+    g_drag_a = 0.25
+    g_drag_e = 0.15
+    g_drag_press_time = 10.0
+    g_elapsed = 10.10
+    g_target_yaw = 0.42
+    g_target_pitch = 0.31
+    g_yaw = 0.42
+    g_pitch = 0.31
+    g_yaw_velocity = 1.5
+    g_pitch_velocity = -0.8
+    set_touch_count(2)
+    assert g_pinch_locked
+    assert g_drag_mode == 0
+    assert absf(g_target_yaw - 0.25) < 0.001 && absf(g_target_pitch - 0.15) < 0.001
+    assert absf(g_yaw - 0.25) < 0.001 && absf(g_pitch - 0.15) < 0.001
+    assert g_yaw_velocity == 0.0 && g_pitch_velocity == 0.0
+    set_touch_count(0)
+    g_pinch_locked = false
+
+    let prev_r = g_panels[0].radius
+    let yaw_before = g_yaw
+    let pitch_before = g_pitch
+    touch_dolly(90.0)
+    assert g_panels[0].radius < prev_r
+    assert g_yaw == yaw_before && g_pitch == pitch_before
+    touch_dolly(-90.0)
+    assert g_panels[0].radius > prev_r - 120.0
+    g_touch_dolly_dirty = false
+
+    // 7. Two-finger pinch zoom rubber-band overscroll & spring-back
+    assert FOV_MAX >= 2.0 && FOV_OVER_MAX > FOV_MAX
+    g_touch_count = 2
+    g_target_fov = FOV_MIN
+    apply_pinch_zoom(1.30)
+    assert g_target_fov < FOV_MIN && g_target_fov >= FOV_OVER_MIN
+    g_touch_count = 0
+    g_pinch_zoom_timer = 0.0
+    for s in 0 to 40 {
+        update_camera(0.03)
+    }
+    assert absf(g_target_fov - FOV_MIN) < 0.001
+
+    g_touch_count = 2
+    g_target_fov = FOV_MAX
+    apply_pinch_zoom(0.75)
+    assert g_target_fov > FOV_MAX && g_target_fov <= FOV_OVER_MAX
+    g_touch_count = 0
+    g_pinch_zoom_timer = 0.0
+    for s in 0 to 40 {
+        update_camera(0.03)
+    }
+    assert absf(g_target_fov - FOV_MAX) < 0.001
+
+    g_target_fov = 2.0
+    let saved_fov = -1.0 as f32
+    for line in split_lines(settings_text()) {
+        if substr(line, 0, 4) == "fov " {
+            saved_fov = stof(substr(line, 4, line.len - 4)) as f32
+        }
+    }
+    assert absf(saved_fov - 2.0) < 0.01
+
+    g_target_fov = 0.90
+    g_fov = 0.90
+    g_settings_dirty = false
+
+    // 8. Native Add Page window & favicon ready flags
+    add_page_open()
+    assert add_window_open() == 1
+    add_window_set_focused(1)
+    assert g_add_focused == 1
+    add_window_submit()
+    assert take_add_submit() == 1
+    assert take_add_submit() == 0
+    add_window_set_saving(1)
+    add_window_submit()
+    assert take_add_submit() == 0
+    add_window_close()
+    assert add_window_open() == 1
+    add_window_set_saving(0)
+    add_window_close()
+    assert add_window_open() == 0
+    assert g_add_focused == 0
+    assert saved_page_capacity() == MAX_PAGES - 1
+
+    page_upsert(2, PAGE_KIND_WEB, "github.com", "https://github.com", 820.0, 560.0, 0, 0.0, 0.0, 0.0, 0, 0)
+    page_set_icon_ready(2, 1)
+    let slot2 = page_slot_for_id(2)
+    assert slot2 > 0 && g_page_icon_ready[slot2]
+    page_open(2, 0)
+    let panel2 = panel_for_page_id(2)
+    let radius = g_panels[panel2].radius
+    page_update_details(2, "Updated", "https://example.com/new")
+    assert g_pages[slot2].url == "https://example.com/new"
+    assert g_panels[panel2].title == "Updated"
+    assert g_panels[panel2].radius == radius
+
+    edit_page_open(PAGE_KIND_WEB)
+    assert add_window_open() == 1 && page_form_height() == EDIT_WEB_HEIGHT
+    add_window_set_focused(4)
+    assert g_add_focused == 4
+    add_window_close()
+    add_page_open()
+    assert page_form_height() == ADD_HEIGHT
+    add_window_close()
+    page_upsert(3, PAGE_KIND_WEB, "Other", "https://example.com", 820.0, 560.0, 0, 0.0, 0.0, 0.0, 0, 0)
+    assert launcher_page_id(0) == PAGE_ABOUT && launcher_page_id(1) == 2 && launcher_page_id(2) == 3
+    let slot3 = page_slot_for_id(3)
+    g_launcher_mode = 1
+    let first_cell = float4 { 100.0, 400.0, 70.0, 1.0 }
+    let second_cell = float4 { 200.0, 400.0, 70.0, 1.0 }
+    g_cells[launcher_cell_for_order(1)] = first_cell
+    g_cells[launcher_cell_for_order(2)] = second_cell
+    let released = float4 { 90.0, 370.0, 78.0, 0.95 }
+    g_launcher_motions[slot3] = launcher_motion { LAUNCHER_HOLD, g_elapsed, released }
+    launcher_begin_swap_animation()
+    launcher_place_page(3, 1)
+    launcher_finish_swap_animation(3, 1)
+    assert launcher_motion_cell(slot3, first_cell).y == 370.0
+    assert launcher_motion_cell(slot2, second_cell).x == 100.0
+    g_elapsed = g_elapsed + SLIDE_DURATION * 0.5
+    assert absf(launcher_motion_cell(slot3, first_cell).y - 385.0) < 0.01
+    assert absf(launcher_motion_cell(slot2, second_cell).x - 150.0) < 0.01
+    g_elapsed = g_elapsed + SLIDE_DURATION
+    assert launcher_motion_cell(slot2, second_cell).x == 200.0
+
+    g_launcher_motions[slot2] = launcher_motion { LAUNCHER_RETURN, g_elapsed, released }
+    assert launcher_motion_cell(slot2, second_cell).x == 90.0
+    g_elapsed = g_elapsed + RETURN_DURATION * 0.68
+    assert launcher_motion_cell(slot2, second_cell).x > 200.0
+    g_elapsed = g_elapsed + RETURN_DURATION
+    assert launcher_motion_cell(slot2, second_cell).x == 200.0
+    g_launcher_mode = 0
+    assert launcher_page_id(1) == 3 && launcher_page_id(2) == 2
+    assert page_slot_for_id(2) == slot2 && g_panels[panel2].page_slot == slot2
+    assert g_panels[panel2].radius == radius
+
+    g_launcher_removals[slot3] = launcher_removal { true, false, g_elapsed, REMOVE_X, REMOVE_Y, 70.0 }
+    launcher_update_removals(false)
+    assert launcher_page_id(1) == 3
+    launcher_finish_removal(3, 0)
+    assert !g_launcher_removals[slot3].active
+    g_launcher_removals[slot3] = launcher_removal { true, false, g_elapsed, REMOVE_X, REMOVE_Y, 70.0 }
+    launcher_finish_removal(3, 1)
+    launcher_update_removals(false)
+    assert launcher_page_id(1) == 3
+    g_elapsed = g_elapsed + REMOVE_DURATION + 0.01
+    launcher_update_removals(false)
+    assert launcher_page_id(1) == 2 && launcher_page_id(2) == -1
+    page_remove(2)
+
+    // 9. Storm Meadow grass growth-direction normal & roughness variation
+    let gt0 = storm_grass_growth_tilt(0.0, 0.2, 0.25, 1.0)
+    let gt1 = storm_grass_growth_tilt(0.22, 0.2, 0.25, 1.0)
+    let gt2 = storm_grass_growth_tilt(0.54, 0.2, 0.25, 1.0)
+    let gt3 = storm_grass_growth_tilt(0.84, 0.2, 0.25, 1.0)
+    let gt_other = storm_grass_growth_tilt(0.54, 0.2, 0.73, 1.0)
+    assert absf(gt0) < 0.0001
+    assert absf(gt1 - gt2) > 0.02 || absf(gt2 - gt3) > 0.02
+    assert absf(gt2 - gt_other) > 0.02
+
+    let r_root = storm_grass_roughness(0.35, 0.04, 0.3, 0.2, 0.0, 1.0)
+    let r_mid = storm_grass_roughness(0.35, 0.45, 0.3, 0.2, 0.0, 1.0)
+    let r_tip = storm_grass_roughness(0.35, 0.96, 0.3, 0.2, 0.0, 1.0)
+    assert r_root >= 0.18 && r_root <= 0.95
+    assert r_mid >= 0.18 && r_mid <= 0.95
+    assert r_tip >= 0.18 && r_tip <= 0.95
+    assert r_root > r_mid && r_tip > r_mid
+
+    let r_crest = storm_grass_roughness(0.40, 0.50, 0.4, 0.3, 1.0, 1.0)
+    let r_groove = storm_grass_roughness(0.40, 0.50, 0.4, 0.3, -1.0, 1.0)
+    assert r_groove > r_crest
+    let r_dry = storm_grass_roughness(0.75, 0.50, 0.4, 0.3, 0.0, 1.0)
+    assert r_dry > r_mid
+
+    let gt_far = storm_grass_growth_tilt(0.54, 0.2, 0.25, 0.0)
+    let r_far = storm_grass_roughness(0.40, 0.50, 0.4, 0.3, 0.5, 0.0)
+    assert gt_far > -2.0 && gt_far < 2.0
+    assert r_far >= 0.18 && r_far <= 0.95
+
+    // 10. Half-resolution environment routing (mobile Storm Meadow & Warehouse only)
+    assert !env_half_res_for(false, ENVIRONMENT_STORM_MEADOW, ENVIRONMENT_STORM_MEADOW, true, 1.0)
+    assert !env_half_res_for(false, 2, 2, true, 0.0)
+    assert env_half_res_for(true, ENVIRONMENT_STORM_MEADOW, ENVIRONMENT_STORM_MEADOW, true, 1.0)
+    assert env_half_res_for(true, 2, 2, true, 0.0)
+    assert !env_half_res_for(true, 0, 0, true, 0.0)
+    assert !env_half_res_for(true, 1, 1, true, 0.0)
+    assert env_half_res_for(true, 0, ENVIRONMENT_STORM_MEADOW, false, 0.4)
+    assert env_half_res_for(true, 0, 2, false, 0.0)
+    assert !env_half_res_for(true, 1, 0, false, 0.0)
+    assert env_msaa_for(true, true, 1.0)
+    assert env_msaa_for(true, true, 0.4)
+    assert !env_msaa_for(true, true, 0.0)
+    assert !env_msaa_for(false, true, 1.0)
+    assert !env_msaa_for(true, false, 1.0)
+
+    // 11. Storm Meadow chaotic turbulent wind field and blade response
+    let h0 = storm_wind_heading(0.0)
+    assert absf(h0.x - STORM_WIND_X) < 0.0001 && absf(h0.y - STORM_WIND_Z) < 0.0001
+    let h1 = storm_wind_heading(1.2)
+    let h2 = storm_wind_heading(-2.1)
+    let h3 = storm_wind_heading(PI)
+    assert absf(sqrt(h1.x * h1.x + h1.y * h1.y) as f32 - 1.0) < 0.0001
+    assert absf(sqrt(h2.x * h2.x + h2.y * h2.y) as f32 - 1.0) < 0.0001
+    assert absf(sqrt(h3.x * h3.x + h3.y * h3.y) as f32 - 1.0) < 0.0001
+    assert h0.x * h1.x + h0.y * h1.y < 0.5
+
+    let min_s: f32 = 10.0
+    let max_s: f32 = -10.0
+    let min_turn: f32 = 10.0
+    let max_turn: f32 = -10.0
+    for gz in -4 to 5 {
+        for gx in -4 to 5 {
+            let w = storm_wind(gx as f32 * 6.0, gz as f32 * 6.0, 12.3)
+            assert w.x >= 0.10 && w.x <= 1.00
+            if w.x < min_s { min_s = w.x }
+            if w.x > max_s { max_s = w.x }
+            if w.y < min_turn { min_turn = w.y }
+            if w.y > max_turn { max_turn = w.y }
+        }
+    }
+    assert max_s - min_s >= 0.45
+    assert min_turn < -0.5 && max_turn > 0.5 && max_turn - min_turn >= 1.8
+
+    for sample in 0 to 3 {
+        let sx: f32 = 0.0
+        let sz: f32 = 0.0
+        if sample == 1 {
+            sx = 12.0
+            sz = -8.0
+        } else if sample == 2 {
+            sx = -15.0
+            sz = 10.0
+        }
+        let w0 = storm_wind(sx, sz, 12.3)
+        let w1 = storm_wind(sx, sz, 12.35)
+        assert absf(w1.x - w0.x) < 0.15
+        assert absf(w1.y - w0.y) < 0.45
+    }
+
+    let slope_up = float3 { 0.0, 1.0, 0.0 }
+    let blade_h: f32 = 0.72
+    let rand = storm_blade_random { 0.78, 0.11, 2.9 }
+    for ti in 0 to 3 {
+        let turn: f32 = (ti as f32 - 1.0) * 1.5
+        for si in 0 to 2 {
+            let strength: f32 = 0.25
+            if si == 1 { strength = 0.95 }
+            let ctrl = storm_blade_control_points(blade_h, 0.28, float2 { 1.0, 0.0 }, slope_up, float2 { strength, turn }, 1.7, 0.37, 0.84, 2.5, rand)
+            assert ctrl.p1.y > 0.0 && ctrl.p2.y > 0.0 && ctrl.p3.y > 0.0 && ctrl.p4.y > 0.0
+            let sp0 = storm_blade_spine(ctrl.p1, ctrl.p2, ctrl.p3, ctrl.p4, 0.0)
+            let sp1 = storm_blade_spine(ctrl.p1, ctrl.p2, ctrl.p3, ctrl.p4, 1.0)
+            assert absf(sp0.x) < 0.0001 && absf(sp0.y) < 0.0001 && absf(sp0.z) < 0.0001
+            assert absf(sp1.x - ctrl.p4.x) < 0.0001 && absf(sp1.y - ctrl.p4.y) < 0.0001 && absf(sp1.z - ctrl.p4.z) < 0.0001
+            let arc: f32 = 0.0
+            let prev_pt = sp0
+            for k in 1 to 17 {
+                let pt = storm_blade_spine(ctrl.p1, ctrl.p2, ctrl.p3, ctrl.p4, k as f32 / 16.0)
+                let seg = float3 { pt.x - prev_pt.x, pt.y - prev_pt.y, pt.z - prev_pt.z }
+                arc = arc + sqrt(dot3(seg, seg)) as f32
+                prev_pt = pt
+            }
+            assert arc >= blade_h * 0.92 && arc <= blade_h * 1.08
+        }
+    }
+
+    // A blade growing against the wind should straighten continuously as the gust rises.
+    let opposed = float2 { -STORM_WIND_X, -STORM_WIND_Z }
+    let straight = storm_blade_random { 0.78, 0.0, 2.0 }
+    let last_tip = float3 { 0.0, 0.0, 0.0 }
+    for sample_idx in 0 to 101 {
+        let gust = float2 { sample_idx as f32 * 0.01, 0.0 }
+        let curve = storm_blade_control_points(blade_h, 0.28, opposed, slope_up, gust, 1.2, 0.35, 0.84, 0.0, straight)
+        let tip = curve.p4
+        let delta = float3 { tip.x - last_tip.x, tip.y - last_tip.y, tip.z - last_tip.z }
+        if sample_idx > 0 { assert dot3(delta, delta) < 0.000625 }
+        last_tip = tip
+    }
+
+    // Even at the wind floor, the tip should sweep sideways while the base stays planted.
+    let min_side: f32 = blade_h
+    let max_side: f32 = -blade_h
+    for tick in 0 to 24 {
+        let breeze = storm_blade_control_points(blade_h, 0.28, opposed, slope_up, float2 { 0.16, 0.0 }, tick as f32 * 0.1, 0.35, 0.84, 0.0, straight)
+        let side = storm_wind_space(breeze.p4.x, breeze.p4.z).y
+        min_side = minf(min_side, side)
+        max_side = maxf(max_side, side)
+        assert absf(storm_wind_space(breeze.p1.x, breeze.p1.z).y) < blade_h * 0.01
+    }
+    assert max_side - min_side > blade_h * 0.15
+
+    let p1_min = float3 { 99.0, 99.0, 99.0 }
+    let p1_max = float3 { -99.0, -99.0, -99.0 }
+    let p4_min = float3 { 99.0, 99.0, 99.0 }
+    let p4_max = float3 { -99.0, -99.0, -99.0 }
+    let saw_s_curve = false
+    let saw_whip_snap = false
+    for step in 0 to 16 {
+        let t = step as f32 * 0.16
+        let ctrl = storm_blade_control_points(blade_h, 0.28, float2 { 1.0, 0.0 }, slope_up, float2 { 0.95, 0.0 }, t, 0.50, 0.80, 0.0, rand)
+        p1_min = float3 { minf(p1_min.x, ctrl.p1.x), minf(p1_min.y, ctrl.p1.y), minf(p1_min.z, ctrl.p1.z) }
+        p1_max = float3 { maxf(p1_max.x, ctrl.p1.x), maxf(p1_max.y, ctrl.p1.y), maxf(p1_max.z, ctrl.p1.z) }
+        p4_min = float3 { minf(p4_min.x, ctrl.p4.x), minf(p4_min.y, ctrl.p4.y), minf(p4_min.z, ctrl.p4.z) }
+        p4_max = float3 { maxf(p4_max.x, ctrl.p4.x), maxf(p4_max.y, ctrl.p4.y), maxf(p4_max.z, ctrl.p4.z) }
+        let d3 = normalize(float3 { ctrl.p3.x - ctrl.p2.x, ctrl.p3.y - ctrl.p2.y, ctrl.p3.z - ctrl.p2.z })
+        let d4 = normalize(float3 { ctrl.p4.x - ctrl.p3.x, ctrl.p4.y - ctrl.p3.y, ctrl.p4.z - ctrl.p3.z })
+        if d4.y > d3.y + 0.03 { saw_s_curve = true }
+        if d4.y < d3.y - 0.15 { saw_whip_snap = true }
+    }
+    let p1_span_v = float3 { p1_max.x - p1_min.x, p1_max.y - p1_min.y, p1_max.z - p1_min.z }
+    let p4_span_v = float3 { p4_max.x - p4_min.x, p4_max.y - p4_min.y, p4_max.z - p4_min.z }
+    let p1_span = sqrt(dot3(p1_span_v, p1_span_v)) as f32
+    let p4_span = sqrt(dot3(p4_span_v, p4_span_v)) as f32
+    assert p4_span >= p1_span * 3.0
+    assert saw_s_curve && saw_whip_snap
+
+    // Verify LS Cubic Bezier fit accuracy against the 4-bone Catmull-Rom whip spine.
+    let fit_ctrl = storm_blade_control_points(blade_h, 0.28, float2 { 1.0, 0.0 }, slope_up, float2 { 0.85, 0.0 }, 1.2, 0.50, 0.80, 0.0, rand)
+    let fit = storm_bezier_fit(fit_ctrl.p1, fit_ctrl.p2, fit_ctrl.p3, fit_ctrl.p4)
+    let max_fit_err: f32 = 0.0
+    for fk in 0 to 17 {
+        let ft = fk as f32 / 16.0
+        let cr = storm_blade_spine(fit_ctrl.p1, fit_ctrl.p2, fit_ctrl.p3, fit_ctrl.p4, ft)
+        let omt = 1.0 - ft
+        let bz = float3 {
+            3.0 * omt * omt * ft * fit.b1.x + 3.0 * omt * ft * ft * fit.b2.x + ft * ft * ft * fit.b3.x,
+            3.0 * omt * omt * ft * fit.b1.y + 3.0 * omt * ft * ft * fit.b2.y + ft * ft * ft * fit.b3.y,
+            3.0 * omt * omt * ft * fit.b1.z + 3.0 * omt * ft * ft * fit.b2.z + ft * ft * ft * fit.b3.z
+        }
+        let d = float3 { cr.x - bz.x, cr.y - bz.y, cr.z - bz.z }
+        let err = sqrt(dot3(d, d)) as f32
+        if err > max_fit_err { max_fit_err = err }
+    }
+    assert max_fit_err < 0.035
+
+    // 12. WebXR coordinate conversion, asymmetric eye frustum & overlay gating
+    let rh_fwd = xr_vec_from_rh(0.0, 0.0, -1.0)
+    assert absf(rh_fwd.x) < 0.0001 && absf(rh_fwd.y) < 0.0001 && absf(rh_fwd.z - 1.0) < 0.0001
+    let yaw_r: f32 = 0.55
+    let xr_r = xr_vec_from_rh(cos(yaw_r) as f32, 0.0, sin(yaw_r) as f32)
+    let xr_f = xr_vec_from_rh(sin(yaw_r) as f32, 0.0, 0.0 - cos(yaw_r) as f32)
+    let dn = dome_normal(yaw_r, 0.0)
+    let dr = dome_right(yaw_r)
+    assert absf(xr_r.x - dr.x) < 0.0001 && absf(xr_r.z - dr.z) < 0.0001
+    assert absf(xr_f.x - dn.x) < 0.0001 && absf(xr_f.z - dn.z) < 0.0001
+
+    // Asymmetric eye ray unprojection matches forward projection round-trip.
+    let test_px: f32 = 1.15
+    let test_py: f32 = 1.25
+    let test_zx: f32 = -0.06
+    let test_zy: f32 = 0.03
+    let ray_c = xr_eye_ray_for(0.62, 0.35, float3 { 1.0, 0.0, 0.0 }, float3 { 0.0, 1.0, 0.0 }, float3 { 0.0, 0.0, 1.0 }, test_px, test_py, test_zx, test_zy)
+    let proj_ndc_x = ray_c.x * test_px / ray_c.z - test_zx
+    let proj_ndc_y = ray_c.y * test_py / ray_c.z - test_zy
+    assert absf(proj_ndc_x - (2.0 * 0.62 - 1.0)) < 0.001
+    assert absf(proj_ndc_y - (1.0 - 2.0 * 0.35)) < 0.001
+
+    g_xr_proj_x = test_px
+    g_xr_proj_y = test_py
+    g_xr_proj_zx = test_zx
+    g_xr_proj_zy = test_zy
+    assert xr_cull_tangent() > 0.8 && xr_cull_aspect() > 0.75
+    assert overlay_hidden() == 0
+    g_xr_active = true
+    assert overlay_hidden() == 1 && overlay_blocked() == 1
+    g_xr_active = false
+    assert overlay_hidden() == 0
+
+    // 13. Lazy asset demand gates, Home pill, mobile margins, App launcher slots & XR pill visibility
+    g_environment = ENVIRONMENT_STORM_MEADOW
+    g_environment_previous = ENVIRONMENT_STORM_MEADOW
+    g_launcher_mode = 0
+    g_launcher_view = 0
+    g_font_choice = 0
+    g_menu = false
+    assert deferred_assets_mask() == 0
+    g_environment = 2
+    assert deferred_assets_mask() == 0
+    g_environment = ENVIRONMENT_STORM_MEADOW
+    g_launcher_mode = 1
+    g_launcher_view = 0
+    assert deferred_assets_mask() == 4
+    assert launcher_count() == g_page_count + 3
+    assert launcher_order_for_cell(LAUNCHER_CELL_SETTINGS) == -1
+    assert launcher_order_for_cell(LAUNCHER_CELL_XR) == -1
+    assert launcher_order_for_cell(LAUNCHER_CELL_ABOUT) == 0
+    assert launcher_order_for_cell(launcher_add_cell()) == -1
+    let temp_slot = page_upsert(99, PAGE_KIND_WEB, "Temp", "https://example.com", 820.0, 560.0, 0, 0.0, 0.0, 0.0, 0, 0)
+    assert temp_slot == 1
+    assert launcher_order_for_cell(launcher_cell_for_order(1)) == 1
+    page_remove(99)
+    g_launcher_view = 1
+    assert deferred_assets_mask() == 0
+    g_launcher_mode = 0
+    g_launcher_view = 0
+    g_menu = true
+    assert deferred_assets_mask() == 1
+    g_menu = false
+    g_font_choice = 1
+    assert deferred_assets_mask() == 1
+    g_font_choice = 0
+
+    // Home capsule toggles launcher while preserving the last visited view (App or Spaces).
+    g_launcher_mode = 0
+    g_launcher_view = 1
+    launcher_open(1)
+    assert g_launcher_mode == 1 && g_launcher_view == 1
+    launcher_open(1)
+    assert g_launcher_mode == 0 && g_launcher_view == 1
+    g_launcher_view = 0
+    launcher_open(1)
+    assert g_launcher_mode == 1 && g_launcher_view == 0
+    launcher_open(1)
+    assert g_launcher_mode == 0 && g_launcher_view == 0
+
+    // Home pill is centered horizontally at the top; mobile corner margins are enlarged.
+    g_mobile = true
+    g_frame_w = 390.0
+    g_frame_h = 844.0
+    let p_ui = hud_ui_scale()
+    let p_margins = hud_corner_margins(p_ui)
+    assert p_margins.x >= 30.0 * p_ui && p_margins.y >= 30.0 * p_ui
+    let p_home = hud_home_rect()
+    assert absf(p_home.x + p_home.z * 0.5 - g_frame_w * 0.5) < 0.01 && p_home.y < 60.0
+    g_frame_w = 844.0
+    g_frame_h = 390.0
+    let l_ui = hud_ui_scale()
+    let l_margins = hud_corner_margins(l_ui)
+    assert l_margins.x >= 30.0 * l_ui && l_margins.y >= 30.0 * l_ui
+    let l_home = hud_home_rect()
+    assert absf(l_home.x + l_home.z * 0.5 - g_frame_w * 0.5) < 0.01 && l_home.y < 60.0
+    g_mobile = false
+
+    // FOV-aware HUD corner margins keep both leaned corner panels on-screen at high FOV.
+    g_frame_w = 1920.0
+    g_frame_h = 1080.0
+    let hud_ui = hud_ui_scale()
+    g_fov = 0.90
+    let m0 = hud_corner_margins(hud_ui)
+    g_fov = 1.50
+    let m1 = hud_corner_margins(hud_ui)
+    g_fov = FOV_MAX
+    let m2 = hud_corner_margins(hud_ui)
+    g_fov = FOV_OVER_MAX
+    let m3 = hud_corner_margins(hud_ui)
+    assert m1.x > m0.x && m2.x > m1.x && m3.x > m2.x
+    assert m1.y > m0.y && m2.y > m1.y && m3.y > m2.y
+
+    let fovs = [f32](4)
+    fovs[0] = 0.90
+    fovs[1] = 1.50
+    fovs[2] = FOV_MAX
+    fovs[3] = FOV_OVER_MAX
+    for fi in 0 to 4 {
+        g_fov = fovs[fi]
+        let tan_f = tan(g_fov * 0.5) as f32
+        let asp_f = g_frame_w / g_frame_h
+        let lw = 320.0 * hud_ui
+        let lh = 176.0 * hud_ui
+        let lm = hud_panel_margins(hud_ui, lw, lh, false)
+        let lcx = lm.x + lw * 0.5
+        let lcy = g_frame_h - lm.y - lh * 0.5
+        let rw = 260.0 * hud_ui
+        let rh = 96.0 * hud_ui
+        let rm = hud_panel_margins(hud_ui, rw, rh, true)
+        let rcx = g_frame_w - rm.x - rw * 0.5
+        let rcy = g_frame_h - rm.y - rh * 0.5
+        for si in 0 to 2 {
+            let sc: f32 = 0.86
+            if si == 1 {
+                sc = 1.20
+            }
+            for ci in 0 to 4 {
+                let px: f32 = 0.0
+                let py: f32 = 0.0
+                if ci == 1 || ci == 3 { px = 1.0 }
+                if ci == 2 || ci == 3 { py = 1.0 }
+                let lp = hud_lean_project(px * lw, py * lh, lcx, lcy, lw, lh, sc, -0.5, -0.5, tan_f, asp_f)
+                assert lp.x >= 10.0 * hud_ui && lp.x <= g_frame_w - 10.0 * hud_ui
+                assert lp.y >= 0.0 && lp.y <= g_frame_h - 8.0 * hud_ui
+                let rp = hud_lean_project(px * rw, py * rh, rcx, rcy, rw, rh, sc, 0.5, -0.5, tan_f, asp_f)
+                assert rp.x >= 10.0 * hud_ui && rp.x <= g_frame_w - 10.0 * hud_ui
+                assert rp.y >= 0.0 && rp.y <= g_frame_h - 8.0 * hud_ui
+            }
+        }
+    }
+
+    // Ultrawide desktop 2560x1080 at FOV_MAX and FOV_OVER_MAX.
+    g_frame_w = 2560.0
+    g_frame_h = 1080.0
+    let uw_ui = hud_ui_scale()
+    for fi in 2 to 4 {
+        g_fov = fovs[fi]
+        let tan_f = tan(g_fov * 0.5) as f32
+        let asp_f = g_frame_w / g_frame_h
+        let lw = 320.0 * uw_ui
+        let lh = 176.0 * uw_ui
+        let lm = hud_panel_margins(uw_ui, lw, lh, false)
+        let lpt = hud_lean_project(0.0, lh, lm.x + lw * 0.5, g_frame_h - lm.y - lh * 0.5, lw, lh, 0.86, -0.5, -0.5, tan_f, asp_f)
+        assert lpt.x >= 10.0 * uw_ui && lpt.x <= g_frame_w - 10.0 * uw_ui && lpt.y <= g_frame_h - 8.0 * uw_ui
+        let rw = 260.0 * uw_ui
+        let rh = 96.0 * uw_ui
+        let rm = hud_panel_margins(uw_ui, rw, rh, true)
+        let rpt = hud_lean_project(rw, rh, g_frame_w - rm.x - rw * 0.5, g_frame_h - rm.y - rh * 0.5, rw, rh, 0.86, 0.5, -0.5, tan_f, asp_f)
+        assert rpt.x >= 10.0 * uw_ui && rpt.x <= g_frame_w - 10.0 * uw_ui && rpt.y <= g_frame_h - 8.0 * uw_ui
+    }
+
+    // Mobile landscape 844x390 and portrait 390x844 at FOV_MAX and FOV_OVER_MAX stay on-screen without overlapping.
+    g_mobile = true
+    for mi in 0 to 2 {
+        if mi == 0 {
+            g_frame_w = 844.0
+            g_frame_h = 390.0
+        } else {
+            g_frame_w = 390.0
+            g_frame_h = 844.0
+        }
+        let m_ui = hud_ui_scale()
+        let lw = 236.0 * m_ui
+        let lh = 112.0 * m_ui
+        let rw = 168.0 * m_ui
+        let rh = 76.0 * m_ui
+        for fi in 2 to 4 {
+            g_fov = fovs[fi]
+            let tan_f = tan(g_fov * 0.5) as f32
+            let asp_f = g_frame_w / g_frame_h
+            let lm = hud_panel_margins(m_ui, lw, lh, false)
+            let rm = hud_panel_margins(m_ui, rw, rh, true)
+            let lcx = lm.x + lw * 0.5
+            let lcy = g_frame_h - lm.y - lh * 0.5
+            let rcx = g_frame_w - rm.x - rw * 0.5
+            let rcy = g_frame_h - rm.y - rh * 0.5
+            let l_max_x: f32 = -10000.0
+            let r_min_x: f32 = 10000.0
+            for ci in 0 to 4 {
+                let px: f32 = 0.0
+                let py: f32 = 0.0
+                if ci == 1 || ci == 3 { px = 1.0 }
+                if ci == 2 || ci == 3 { py = 1.0 }
+                let lp = hud_lean_project(px * lw, py * lh, lcx, lcy, lw, lh, 0.86, -0.5, -0.5, tan_f, asp_f)
+                let rp = hud_lean_project(px * rw, py * rh, rcx, rcy, rw, rh, 0.86, 0.5, -0.5, tan_f, asp_f)
+                assert lp.x >= 0.0 && lp.x <= g_frame_w && lp.y >= 0.0 && lp.y <= g_frame_h
+                assert rp.x >= 0.0 && rp.x <= g_frame_w && rp.y >= 0.0 && rp.y <= g_frame_h
+                if lp.x > l_max_x { l_max_x = lp.x }
+                if rp.x < r_min_x { r_min_x = rp.x }
+            }
+            assert l_max_x < r_min_x
+        }
+    }
+    g_fov = 0.90
+    g_mobile = false
+    g_frame_w = 1600.0
+    g_frame_h = 900.0
+
+    assert !menu_xr_button_at_ray(float3 { 0.0, 0.0, 1.0 })
+    assert xr_pill_visible() == 0
+
+    // 14. .nsfont assets and shared default pingfang_sc CJK fallback
+    let ox_path = font_resolve_path("oxanium.nsfont")
+    assert ox_path.len > 0
+    let ox_nf = nsfont_read(ox_path)
+    assert ox_nf.ok && ox_nf.image_codec == NSFONT_IMAGE_MSDF
+    let ox_rgba = nsfont_decode_msdf_rgba(ox_nf)
+    assert ox_rgba.len == ox_nf.atlas_width * ox_nf.atlas_height * 4
+    let ox_font = font_from_nsfont(ox_nf)
+    assert ox_font.codepoints.len > 0
+    assert glyph_slot(ox_font, 65) >= 0 && glyph_slot(ox_font, 43) >= 0
+
+    let rb_path = font_resolve_path("roboto.nsfont")
+    assert rb_path.len > 0
+    let rb_nf = nsfont_read(rb_path)
+    assert rb_nf.ok && rb_nf.image_codec == NSFONT_IMAGE_MSDF
+    let rb_font = font_from_nsfont(rb_nf)
+    assert rb_font.codepoints.len > 0
+    assert glyph_slot(rb_font, 65) >= 0
+
+    let cjk_path = font_resolve_path("pingfang_sc.nsfont")
+    assert cjk_path.len > 0
+    let cjk_nf = nsfont_read(cjk_path)
+    assert cjk_nf.ok && cjk_nf.image_codec == NSFONT_IMAGE_MSDF && cjk_nf.faces[0].glyphs.len >= 3500
+    let cjk_font = font_from_nsfont(cjk_nf)
+    assert cjk_font.codepoints.len >= 3500
+    let cjk_slot = glyph_slot(cjk_font, 20013)
+    assert cjk_slot >= 0
+    let cjk_rgba = nsfont_decode_msdf_rgba(cjk_nf)
+    assert cjk_rgba.len == cjk_nf.atlas_width * cjk_nf.atlas_height * 4
+
+    g_font_main = ox_font
+    g_font_cjk = font_empty()
+    g_cjk_loaded = false
+    g_cjk_needed = false
+    assert (deferred_assets_mask() & 8) == 0
+    assert glyph_slot(g_font_main, 20013) == -1
+    let _fallback = font_for_codepoint(20013)
+    assert g_cjk_needed && (deferred_assets_mask() & 8) == 8
+    g_cjk_needed = false
+
+    // 15. Procedural Warehouse concrete textures and hardware mip LOD
+    let wh_targets = split_lines("msl\nglsl\nhlsl\nwgsl")
+    for target in wh_targets {
+        let wall_src = shader_transpile_stage(fs_wh_wall_bake, target, "fragment")
+        let floor_src = shader_transpile_stage(fs_wh_floor_bake, target, "fragment")
+        assert wall_src.len > 100 && floor_src.len > 100
+    }
+    let sum_wr: f32 = 0.0
+    let sum_wr2: f32 = 0.0
+    let sum_fr: f32 = 0.0
+    let sum_fr2: f32 = 0.0
+    let wh_n = 64
+    let wh_count = wh_n * wh_n
+    for iy in 0 to wh_n {
+        let v = (iy as f32 + 0.5) / wh_n as f32
+        let w0 = wh_wall_surface(0.0, v)
+        let w1 = wh_wall_surface(1.0, v)
+        assert absf(w0.x - w1.x) < 0.0005 && absf(w0.w - w1.w) < 0.0005
+        let f0 = wh_floor_surface(0.0, v)
+        let f1 = wh_floor_surface(1.0, v)
+        assert absf(f0.x - f1.x) < 0.0005 && absf(f0.w - f1.w) < 0.0005
+        for ix in 0 to wh_n {
+            let u = (ix as f32 + 0.5) / wh_n as f32
+            let w = wh_wall_surface(u, v)
+            let f = wh_floor_surface(u, v)
+            sum_wr = sum_wr + w.w
+            sum_wr2 = sum_wr2 + w.w * w.w
+            sum_fr = sum_fr + f.w
+            sum_fr2 = sum_fr2 + f.w * f.w
+        }
+    }
+    let w_mean = sum_wr / wh_count as f32
+    let w_std = sqrt(maxf(sum_wr2 / wh_count as f32 - w_mean * w_mean, 0.0)) as f32
+    let f_mean = sum_fr / wh_count as f32
+    let f_std = sqrt(maxf(sum_fr2 / wh_count as f32 - f_mean * f_mean, 0.0)) as f32
+    assert w_mean >= 0.78 && w_mean <= 0.85
+    assert w_std >= 0.015 && w_std <= 0.07
+    assert f_mean >= 0.80 && f_mean <= 0.86
+    assert f_std >= 0.012 && f_std <= 0.06
+    let seam_h = wh_wall_surface(0.25, 0.001)
+    assert seam_h.z > 0.35
+    let seam_v = wh_wall_surface(0.5005, 0.25)
+    assert seam_v.z > 0.15
+    let hole_center = wh_wall_surface(0.0897, 0.1376)
+    let hole_ring = wh_wall_surface(0.0897 + 0.0060, 0.1376)
+    assert hole_center.z < 0.10
+    assert hole_ring.z > 0.75
+    assert hole_ring.x < 0.42
+    assert wh_mip_lod(1.0) == 0.0
+    assert absf(wh_mip_lod(4.0) - 2.0) < 0.001
+    assert wh_mip_lod(1024.0) == 10.0
+
+    // 16. Lightweight launcher preview shader and environment sampling
+    test_env_preview()
+
+    print("liamlangli vision tests passed\n")
+}

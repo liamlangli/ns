@@ -587,3 +587,68 @@ fn fs_storm_blit(input: vision_vertex) float4 {
     let n = environment_dither(input.uv.x * shader_root_f32(32) * shader_root_f32(2) / shader_root_f32(33), input.uv.y * shader_root_f32(2)) * 0.006
     return float4 { bg.x + n, bg.y + n, bg.z + n, shader_root_f32(3) }
 }
+
+fn storm_sky_fast(d: float3, time: f32) float3 {
+    let dir = normalize(d)
+    let elevation = maxf(0.0, dir.y)
+    let mist = storm_fog_color(dir)
+    let zenith = env_mix(mist, env_rgb(0.35, 0.40, 0.44), env_smooth(0.02, 0.55, elevation))
+    let light = storm_light_dir()
+    let sun_dot = maxf(dot3(dir, light), 0.0)
+    let sun_break = pow(sun_dot, 8.0) as f32 * 0.38
+    let sky_glow = env_add(zenith, env_scale3(env_rgb(0.75, 0.76, 0.68), sun_break * (1.0 - elevation * 0.4)))
+    let plane = storm_cloud_shell_dist(elevation, 1.25)
+    let drift = time * 0.0336
+    let x = (dir.x * plane - drift * STORM_WIND_X) * 0.46 + 2.3
+    let z = (dir.z * plane - drift * STORM_WIND_Z) * 0.46 + 7.2
+    let density = storm_cloud_light_fbm(x, z) * 0.68 + storm_noise(x * 2.4 + 1.7, z * 2.4 - 3.1) * 0.32
+    let d_lit = storm_cloud_light_fbm(x + light.x * 0.24, z + light.z * 0.24)
+    let cover = env_smooth(0.34, 0.66, density)
+    let sun_lit = clampf((density - d_lit) * 3.8 + 0.5, 0.0, 1.0)
+    let belly = env_mix(env_rgb(0.055, 0.068, 0.080), env_rgb(0.12, 0.135, 0.15), sun_lit)
+    let top = env_mix(env_rgb(0.38, 0.41, 0.42), env_rgb(0.56, 0.58, 0.54), sun_dot * sun_dot)
+    let cloud = env_mix(belly, top, clampf(sun_lit * 0.65 + (1.0 - maxf(d_lit - 0.34, 0.0)) * 0.35, 0.0, 1.0))
+    let combined = env_mix(sky_glow, cloud, cover)
+    return env_mix(mist, combined, env_smooth(0.0, 0.12, elevation))
+}
+
+// Lightweight ground intersection for launcher thumbnails (no nested refinement).
+fn storm_preview_ground_ray(d: float3) f32 {
+    if d.y >= 0.0 {
+        return -1.0
+    }
+    let t: f32 = 1.0
+    let prev_gap: f32 = STORM_EYE_HEIGHT - storm_terrain_height(d.x, d.z)
+    for step in 0 to 8 {
+        if t >= STORM_HORIZON_DISTANCE {
+            break
+        }
+        let next_t = minf(t * 2.15 + 1.5, STORM_HORIZON_DISTANCE)
+        let next_gap = d.y * next_t + STORM_EYE_HEIGHT - storm_terrain_height(d.x * next_t, d.z * next_t)
+        if next_gap <= 0.0 {
+            let frac = clampf(prev_gap / maxf(prev_gap - next_gap, 0.0001), 0.0, 1.0)
+            return mixf(t, next_t, frac)
+        }
+        t = next_t
+        prev_gap = next_gap
+    }
+    return -1.0
+}
+
+fn storm_meadow_preview(d: float3, time: f32) float3 {
+    let dir = normalize(d)
+    let hit = storm_preview_ground_ray(dir)
+    if hit > 0.0 {
+        let x = dir.x * hit
+        let z = dir.z * hit
+        let normal = storm_terrain_normal(x, z)
+        let broad = storm_noise(x * 0.09 + 1.3, z * 0.09 - 2.4)
+        let dry_patch = env_smooth(0.45, 0.85, storm_noise(x * 0.18 - 5.1, z * 0.18 + 3.7))
+        let lush = env_mix(env_rgb(0.020, 0.036, 0.014), env_rgb(0.052, 0.082, 0.031), broad * 0.55 + 0.25)
+        let albedo = env_mix(lush, env_rgb(0.095, 0.088, 0.046), dry_patch * 0.32)
+        let sky_lit = mixf(0.18, 0.46, clampf(normal.y * 0.5 + 0.5, 0.0, 1.0))
+        let direct = (absf(dot3(normal, storm_light_dir())) * 0.55 + 0.25) * 0.30
+        return storm_grade(storm_apply_fog(env_scale3(albedo, sky_lit + direct), dir, hit))
+    }
+    return storm_grade(storm_sky_fast(dir, time))
+}

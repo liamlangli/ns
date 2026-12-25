@@ -117,6 +117,18 @@ fn environment_sample_bg(index: i32, d: float3, uv: float2) float3 {
     return environment_sample_simple(index, d, uv)
 }
 
+// Lightweight preview sampling for launcher hex tiles and tab icons: never
+// drags raymarched Warehouse or full Storm Meadow into fs_env_preview.
+fn environment_sample_preview(index: i32, d: float3, uv: float2) float3 {
+    if index == 2 {
+        return env_warehouse_preview(d)
+    }
+    if index == ENVIRONMENT_STORM_MEADOW {
+        return storm_meadow_preview(d, shader_root_f32(35))
+    }
+    return environment_sample_simple(index, d, uv)
+}
+
 // Void and Light grade gently with the world up axis (view direction
 // `d`), so looking up reads brighter than looking down, under a soft
 // screen-space vignette. Void: dark grey. Light: soft grey.
@@ -630,6 +642,88 @@ fn env_warehouse(view: float3, uv: float2) float3 {
     return wh_wall(float3 {
         d.x * tw, y, d.z * tw
     }, d, tx < tz, tw)
+}
+
+fn wh_room_dir(view: float3) float3 {
+    let cs = cos(WH_TURN) as f32
+    let sn = sin(WH_TURN) as f32
+    return float3 {
+        cs * view.x - sn * view.z, view.y, sn * view.x + cs * view.z
+    }
+}
+
+// Lightweight analytical cumulus preview for launcher thumbnails and tab icon.
+fn wh_sky_preview(d: float3) float3 {
+    let h = maxf(d.y, 0.0)
+    let denom = maxf(h + 0.35, 0.35)
+    let cu = d.x / denom * 1.4 + 2.3
+    let cv = d.z / denom * 1.4 - 1.7
+    let field = storm_noise(cu, cv) * 0.65 + storm_noise(cu * 2.1 + 3.1, cv * 2.1 - 2.4) * 0.35
+    let cover = env_smooth(0.46, 0.78, field) * env_smooth(0.06, 0.38, h)
+    let sunward = 0.5 + 0.5 * dot3(d, wh_sun())
+    let cloud = env_mix(env_rgb(0.72, 0.76, 0.82), env_rgb(0.97, 0.97, 0.96), sunward)
+    return env_mix(wh_sky_plain(d), cloud, cover * 0.75)
+}
+
+// Lightweight single-reflection floor preview without glossy loop or textures.
+fn wh_floor_preview(d: float3, t: f32) float3 {
+    let sun = wh_sun()
+    let p = float3 {
+        d.x * t, WH_FLOOR, d.z * t
+    }
+    let width = 0.015 + t * 0.002
+    let jx = env_fract(p.x / 2.4)
+    let jz = env_fract(p.z / 2.4)
+    let joint = 1.0 - env_smooth(0.0, width, minf(minf(jx, 1.0 - jx), minf(jz, 1.0 - jz)) * 2.4)
+    let albedo = 0.43 * (1.0 - 0.35 * joint)
+    let wall = minf(minf(p.x - WH_X0, WH_X1 - p.x), minf(p.z - WH_Z0, WH_Z1 - p.z))
+    let ao = 0.55 + 0.45 * env_smooth(0.0, 3.0, wall)
+    let sunlit = wh_sunlight(p)
+    let cv = maxf(0.0 - d.y, 0.0)
+    let f = wh_fresnel(cv)
+    let col = env_scale3(wh_diffuse(albedo, sun.y, sunlit, ao), 1.0 - f)
+    let r = float3 { d.x, maxf(absf(d.y), 0.002), d.z }
+    col = env_add(col, env_scale3(wh_trace(p, r), f * (1.0 - 0.55 * WH_FLOOR_ROUGH) * (1.0 - 0.6 * joint)))
+    let hx = sun.x - d.x
+    let hy = sun.y - d.y
+    let hz = sun.z - d.z
+    let hl = sqrt(hx * hx + hy * hy + hz * hz) as f32
+    let ndh = maxf(hy / hl, 0.0)
+    let a2 = WH_FLOOR_ROUGH * WH_FLOOR_ROUGH * WH_FLOOR_ROUGH * WH_FLOOR_ROUGH
+    let q = ndh * ndh * (a2 - 1.0) + 1.0
+    let ggx = a2 / (PI * q * q)
+    let spec = minf(ggx * wh_fresnel((sun.x * hx + sun.y * hy + sun.z * hz) / hl) * 0.25 / maxf(cv, 0.15), 3.0)
+    return env_add(col, env_scale3(env_rgb(1.0, 0.95, 0.86), spec * sunlit * maxf(sun.y, 0.0)))
+}
+
+// Analytical Warehouse preview requiring no baked textures or multi-ray loops.
+fn env_warehouse_preview(view: float3) float3 {
+    let d = wh_room_dir(view)
+    let tx: f32 = 1000000.0
+    if d.x > 0.0001 {
+        tx = WH_X1 / d.x
+    }
+    if d.x < -0.0001 {
+        tx = WH_X0 / d.x
+    }
+    let tz: f32 = 1000000.0
+    if d.z > 0.0001 {
+        tz = WH_Z1 / d.z
+    }
+    if d.z < -0.0001 {
+        tz = WH_Z0 / d.z
+    }
+    let tw = minf(tx, tz)
+    if d.y < 0.0 && WH_FLOOR / d.y < tw {
+        return wh_floor_preview(d, WH_FLOOR / d.y)
+    }
+    let y = d.y * tw
+    if y > WH_TOP {
+        return wh_sky_preview(d)
+    }
+    return wh_wall_lit(float3 {
+        d.x * tw, y, d.z * tw
+    }, d, tx < tz, 0.56, wh_wall_normal(d, tx < tz), 0.82)
 }
 
 fn env_add(a: float3, b: float3) float3 {

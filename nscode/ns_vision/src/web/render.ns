@@ -1,0 +1,1297 @@
+use gpu
+use io
+
+let g_root = [f32](80)
+lit ROOT_BYTES = 320
+let g_quad_shader: u32 = 0
+let g_env_preview_shader: u32 = 0
+let g_storm_bg_shader: u32 = 0
+let g_env_upsample_shader: u32 = 0
+let g_dummy_texture: u32 = 0u
+let g_dummy_storage: u64 = 0
+// Warehouse floor normal (RGB) and roughness (A); baked lazily on the GPU.
+let g_floor_texture: u32 = 0u
+// Warehouse wall normal/roughness/cavity; baked lazily on the GPU.
+let g_wall_texture: u32 = 0u
+let g_wh_wall_bake_shader: u32 = 0u
+let g_wh_floor_bake_shader: u32 = 0u
+let g_wh_textures_ready = false
+let g_floor_ready = false
+let g_wall_ready = false
+let g_settings_icon_texture: u32 = 0u
+let g_avp_icon_texture: u32 = 0u
+lit SKY_TEX_W = 4096
+lit SKY_TEX_H = 1024
+lit SKY_FAST_W = 512
+lit SKY_FAST_H = 128
+
+fn sky_bake_bands(mobile: bool) i32 {
+    if mobile {
+        return 16
+    }
+    return 8
+}
+
+let g_sky_texture: u32 = 0u
+let g_sky_fast_texture: u32 = 0u
+let g_sky_fast_ready = false
+let g_sky_bake_shader: u32 = 0u
+let g_sky_bake_state: u32 = 0u
+let g_bg_depth_state: u32 = 0u
+let g_bg_blend_state: u32 = 0u
+let g_sky_w = SKY_TEX_W
+let g_sky_h = SKY_TEX_H
+let g_sky_bands = 8
+let g_sky_hires_ready = false
+let g_sky_band = 0
+let g_wh_sky_bake_shader: u32 = 0u
+let g_wh_sky_bg_shader: u32 = 0u
+let g_wh_room_bg_shader: u32 = 0u
+let g_wh_sky_texture: u32 = 0u
+let g_wh_sky_fast_texture: u32 = 0u
+let g_wh_sky_fast_ready = false
+let g_wh_sky_hires_ready = false
+let g_wh_sky_band = 0
+let g_prewarm_stage = 0
+let g_prewarm_hdr = false
+let g_wh_wall_bake_pipe: u32 = 0u
+let g_wh_floor_bake_pipe: u32 = 0u
+let g_wh_sky_bake_pipe: u32 = 0u
+let g_storm_sky_bake_pipe: u32 = 0u
+let g_storm_mobile_shaders_ready = false
+let g_fullscreen_vs = ""
+let g_fullscreen_vs_entry = ""
+let g_vision_vs = ""
+let g_vision_vs_entry = ""
+let g_grass_base_source = ""
+let g_grass_source = ""
+let g_grass_entry = ""
+let g_gradient_bg_shader: u32 = 0
+let g_storm_grass_shader: u32 = 0
+let g_storm_grass_state: u32 = 0
+let g_lens_shader: u32 = 0
+let g_blur_down_shader: u32 = 0
+let g_blur_gauss_shader: u32 = 0
+let g_dot_shader: u32 = 0
+let g_scene_state: u32 = 0
+let g_shadow_state: u32 = 0
+let g_flat_state: u32 = 0
+let g_scene_color: u32 = 0
+let g_scene_depth: u32 = 0
+let g_env_msaa_color: u32 = 0
+let g_env_depth: u32 = 0
+let g_blur_half_a: u32 = 0
+let g_blur_half_b: u32 = 0
+let g_blur_qtr_a: u32 = 0
+let g_blur_qtr_b: u32 = 0
+let g_blur_half_w = 0
+let g_blur_half_h = 0
+let g_blur_qtr_w = 0
+let g_blur_qtr_h = 0
+let g_hdr_output = false
+let g_target_hdr = false
+let g_target_w = 0
+let g_target_h = 0
+let g_frame_w: f32 = 1600.0
+let g_frame_h: f32 = 900.0
+let g_author_w: f32 = 0.0
+let g_author_h: f32 = 0.0
+let g_draw_a: f32 = 0.0
+let g_draw_e: f32 = 0.0
+let g_draw_r: f32 = 1600.0
+let g_draw_rotation = float2 { 1.0, 0.0 }
+let g_draw_wpp: f32 = 1.0
+let g_draw_curve: f32 = 0.0
+let g_draw_screen = false
+let g_draw_nearest = false
+let g_draw_bias: f32 = 0.0
+let g_draw_shadow = false
+let g_draw_lean = false
+// The dome panel the next draws belong to, or -1; selects its record in the
+// shape buffer for the intersection fade.
+let g_draw_panel = -1
+let g_shapes = [f32](64 * SHAPE_STRIDE)
+let g_shape_addr: u64 = 0
+let g_lean_x: f32 = 0.0
+let g_lean_y: f32 = 0.0
+let g_lean_w: f32 = 0.0
+let g_lean_h: f32 = 0.0
+let g_lean_scale: f32 = 1.0
+let g_lean_pivot_x: f32 = 0.0
+let g_lean_pivot_y: f32 = 0.0
+
+fn load_texture(path: str) u32 {
+    let image = io_load_image(path)
+    if image.width <= 0 || image.height <= 0 {
+        return 0u
+    }
+    let size = image.width * image.height * image.channels
+    let bytes = [u8](size)
+    let tex: u32 = 0
+    if io_image_copy_data(image, bytes, size) == size {
+        tex = gpu_texture_create(image.width, image.height, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, path)
+        gpu_texture_upload(tex, 0, 0, bytes, size as u64)
+    }
+    io_image_destroy(image)
+    return tex
+}
+
+fn load_texture_rgba(pixels: [u8], width: i32, height: i32, label: str) u32 {
+    let size = width * height * 4
+    if width <= 0 || height <= 0 || pixels.len < size {
+        return 0u
+    }
+    let tex = gpu_texture_create(width, height, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, label)
+    gpu_texture_upload(tex, 0, 0, pixels, size as u64)
+    return tex
+}
+
+fn load_texture_bytes(encoded: [u8], label: str) u32 {
+    if encoded.len == 0 {
+        return 0u
+    }
+    let image = io_load_image_bytes(encoded, encoded.len)
+    if image.width <= 0 || image.height <= 0 {
+        io_image_destroy(image)
+        return 0u
+    }
+    let size = image.width * image.height * image.channels
+    let bytes = [u8](size)
+    let tex: u32 = 0
+    if io_image_copy_data(image, bytes, size) == size {
+        tex = gpu_texture_create(image.width, image.height, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, label)
+        gpu_texture_upload(tex, 0, 0, bytes, size as u64)
+    }
+    io_image_destroy(image)
+    return tex
+}
+
+fn ensure_wh_bake_shaders() bool {
+    let target = gpu_shader_target()
+    let fsv = ensure_fullscreen_vs()
+    if g_wh_wall_bake_shader == 0u {
+        g_wh_wall_bake_shader = gpu_shader_graphics_create(fsv, shader_transpile_stage(fs_wh_wall_bake, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_wh_wall_bake, target))
+    }
+    if g_wh_floor_bake_shader == 0u {
+        g_wh_floor_bake_shader = gpu_shader_graphics_create(fsv, shader_transpile_stage(fs_wh_floor_bake, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_wh_floor_bake, target))
+    }
+    return g_wh_wall_bake_shader != 0u && g_wh_floor_bake_shader != 0u
+}
+
+fn warehouse_bake_texture(bake_shader: u32, mips: i32, name: str) u32 {
+    let tex = gpu_texture_create(WH_TEX_SIZE, WH_TEX_SIZE, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, mips, GPU_TEXTURE_2D, name)
+    if tex == 0u {
+        return 0u
+    }
+    gpu_pass_begin("warehouse pcg bake", tex, 0u, 0u, 0u, 0u, GPU_LOAD_DONTCARE, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
+    gpu_set_viewport(0, 0, WH_TEX_SIZE, WH_TEX_SIZE)
+    gpu_set_shader(bake_shader)
+    gpu_set_state(g_sky_bake_state)
+    gpu_draw_vertices(0, 3, 1)
+    gpu_pass_end()
+    gpu_texture_generate_mipmaps(tex)
+    return tex
+}
+
+fn warehouse_mip_count() i32 {
+    let mips = 1
+    let dim = WH_TEX_SIZE
+    loop dim > 1 {
+        dim = dim >> 1
+        mips = mips + 1
+    }
+    return mips
+}
+
+fn warehouse_bake_wall() {
+    if g_wall_ready || !ensure_wh_bake_shaders() {
+        return
+    }
+    let wall_tex = warehouse_bake_texture(g_wh_wall_bake_shader, warehouse_mip_count(), "warehouse wall pcg")
+    if wall_tex != 0u {
+        g_wall_texture = wall_tex
+        g_wall_ready = true
+        g_root[49] = 1.0
+    }
+}
+
+fn warehouse_bake_floor() {
+    if g_floor_ready || !ensure_wh_bake_shaders() {
+        return
+    }
+    let floor_tex = warehouse_bake_texture(g_wh_floor_bake_shader, warehouse_mip_count(), "warehouse floor pcg")
+    if floor_tex != 0u {
+        g_floor_texture = floor_tex
+        g_floor_ready = true
+        g_root[48] = 1.0
+    }
+}
+
+fn warehouse_ensure_textures() {
+    if g_wall_ready && g_floor_ready {
+        g_wh_textures_ready = true
+        return
+    }
+    warehouse_bake_wall()
+    warehouse_bake_floor()
+    g_wh_textures_ready = g_wall_ready && g_floor_ready
+}
+
+fn reload_launcher_icon_textures() {
+    if g_settings_icon_texture == 0u {
+        g_settings_icon_texture = load_texture("assets/icon_settings.webp")
+    }
+    if g_avp_icon_texture == 0u {
+        g_avp_icon_texture = load_texture("assets/icon_avp.webp")
+    }
+}
+
+fn ensure_fullscreen_vs() str {
+    if g_fullscreen_vs.len == 0 {
+        let target = gpu_shader_target()
+        g_fullscreen_vs = shader_transpile_stage(vs_fullscreen, target, "vertex")
+        g_fullscreen_vs_entry = shader_entry(vs_fullscreen, target)
+    }
+    return g_fullscreen_vs
+}
+
+fn ensure_vision_vs() str {
+    if g_vision_vs.len == 0 {
+        let target = gpu_shader_target()
+        g_vision_vs = shader_transpile_stage(vs_vision, target, "vertex")
+        g_vision_vs_entry = shader_entry(vs_vision, target)
+    }
+    return g_vision_vs
+}
+
+fn ensure_env_preview_shader() u32 {
+    if g_env_preview_shader == 0u {
+        let target = gpu_shader_target()
+        g_env_preview_shader = gpu_shader_graphics_create(ensure_vision_vs(), shader_transpile_stage(fs_env_preview, target, "fragment"), g_vision_vs_entry, shader_entry(fs_env_preview, target))
+    }
+    return g_env_preview_shader
+}
+
+fn ensure_gradient_bg_shader() u32 {
+    if g_gradient_bg_shader == 0u {
+        let target = gpu_shader_target()
+        g_gradient_bg_shader = gpu_shader_graphics_create(ensure_fullscreen_vs(), shader_transpile_stage(fs_gradient_bg, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_gradient_bg, target))
+    }
+    return g_gradient_bg_shader
+}
+
+fn ensure_dot_shader() u32 {
+    if g_dot_shader == 0u {
+        let target = gpu_shader_target()
+        g_dot_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_dots, target, "vertex"), shader_transpile_stage(fs_dots, target, "fragment"), shader_entry(vs_dots, target), shader_entry(fs_dots, target))
+    }
+    return g_dot_shader
+}
+
+fn ensure_env_upsample_shader() u32 {
+    if g_env_upsample_shader == 0u {
+        let target = gpu_shader_target()
+        g_env_upsample_shader = gpu_shader_graphics_create(ensure_fullscreen_vs(), shader_transpile_stage(fs_env_upsample, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_env_upsample, target))
+    }
+    return g_env_upsample_shader
+}
+
+fn ensure_blur_shaders() bool {
+    let target = gpu_shader_target()
+    let fsv = ensure_fullscreen_vs()
+    if g_blur_down_shader == 0u {
+        g_blur_down_shader = gpu_shader_graphics_create(fsv, shader_transpile_stage(fs_blur_down, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_blur_down, target))
+    }
+    if g_blur_gauss_shader == 0u {
+        g_blur_gauss_shader = gpu_shader_graphics_create(fsv, shader_transpile_stage(fs_blur_gauss, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_blur_gauss, target))
+    }
+    return g_blur_down_shader != 0u && g_blur_gauss_shader != 0u
+}
+
+fn ensure_wh_shaders() bool {
+    let target = gpu_shader_target()
+    let fsv = ensure_fullscreen_vs()
+    if g_wh_sky_bake_shader == 0u {
+        g_wh_sky_bake_shader = gpu_shader_graphics_create(fsv, shader_transpile_stage(fs_wh_sky_bake, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_wh_sky_bake, target))
+    }
+    if g_wh_sky_bg_shader == 0u {
+        g_wh_sky_bg_shader = gpu_shader_graphics_create(fsv, shader_transpile_stage(fs_wh_sky_bg, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_wh_sky_bg, target))
+    }
+    if g_wh_room_bg_shader == 0u {
+        g_wh_room_bg_shader = gpu_shader_graphics_create(fsv, shader_transpile_stage(fs_wh_room_bg, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_wh_room_bg, target))
+    }
+    return g_wh_sky_bake_shader != 0u && g_wh_sky_bg_shader != 0u && g_wh_room_bg_shader != 0u
+}
+
+fn ensure_grass_source() str {
+    if g_grass_source.len == 0 {
+        let target = gpu_shader_target()
+        g_grass_base_source = shader_transpile_stage(vs_storm_grass, target, "vertex")
+        g_grass_source = g_grass_base_source
+        g_grass_entry = "vs_grass_near"
+    }
+    return g_grass_source
+}
+
+fn ensure_storm_base_shaders() bool {
+    let target = gpu_shader_target()
+    let fsv = ensure_fullscreen_vs()
+    if g_storm_bg_shader == 0u {
+        g_storm_bg_shader = gpu_shader_graphics_create(fsv, shader_transpile_stage(fs_storm_bg, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_storm_bg, target))
+    }
+    if g_storm_sky_shader == 0u {
+        g_storm_sky_shader = gpu_shader_graphics_create(fsv, shader_transpile_stage(fs_storm_sky, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_storm_sky, target))
+    }
+    if g_sky_bake_shader == 0u {
+        g_sky_bake_shader = gpu_shader_graphics_create(fsv, shader_transpile_stage(fs_storm_sky_bake, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_storm_sky_bake, target))
+    }
+    ensure_grass_source()
+    if !g_storm_mobile_shaders_ready {
+        storm_mobile_shaders(g_grass_base_source, target)
+        g_storm_mobile_shaders_ready = true
+        if g_mobile { ensure_env_upsample_shader() }
+    }
+    return g_storm_bg_shader != 0u && g_storm_sky_shader != 0u && g_sky_bake_shader != 0u &&
+        g_storm_opaque_shader != 0u && g_storm_far_opaque_shader != 0u && g_storm_terrain_shader != 0u && storm_grass_init()
+}
+
+fn ensure_storm_blend_shader() u32 {
+    if g_storm_grass_shader == 0u {
+        let target = gpu_shader_target()
+        ensure_grass_source()
+        if !g_storm_mobile_shaders_ready {
+            storm_mobile_shaders(g_grass_base_source, target)
+            g_storm_mobile_shaders_ready = true
+        }
+    }
+    return g_storm_grass_shader
+}
+
+fn render_init() bool {
+    let target = gpu_shader_target()
+    g_quad_shader = gpu_shader_graphics_create(ensure_vision_vs(), shader_transpile_stage(fs_vision, target, "fragment"), g_vision_vs_entry, shader_entry(fs_vision, target))
+    g_lens_shader = gpu_shader_graphics_create(ensure_fullscreen_vs(), shader_transpile_stage(fs_lens, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_lens, target))
+    g_scene_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_NEARER_EQUAL, true, GPU_BLEND_ALPHA, GPU_COLOR_MASK_ALL)
+    g_storm_grass_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_NEARER_EQUAL, true, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
+    g_bg_depth_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_NEARER_EQUAL, false, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
+    g_bg_blend_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_NEARER_EQUAL, false, GPU_BLEND_ALPHA, GPU_COLOR_MASK_ALL)
+    g_sky_bake_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_ALWAYS, false, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
+    // Soft shadows are depth tested but never occlude: a shadow that wrote
+    // depth would cut into the panels it falls across.
+    g_shadow_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_NEARER_EQUAL, false, GPU_BLEND_ALPHA, GPU_COLOR_MASK_ALL)
+    g_flat_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_ALWAYS, false, GPU_BLEND_ALPHA, GPU_COLOR_MASK_ALL)
+
+    g_sky_w = SKY_TEX_W
+    g_sky_h = SKY_TEX_H
+    g_sky_bands = sky_bake_bands(g_mobile)
+
+    g_dummy_texture = gpu_texture_create(1, 1, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, "vision dummy texture")
+    let pixel = [u8](4)
+    pixel[0] = 255 as u8
+    pixel[1] = 255 as u8
+    pixel[2] = 255 as u8
+    pixel[3] = 255 as u8
+    gpu_texture_upload(g_dummy_texture, 0, 0, pixel, 4 as u64)
+
+    g_dummy_storage = gpu_malloc(64 as u64, GPU_MEM_SHARED, "vision dummy storage")
+    let zeros = [f32](16)
+    gpu_write(g_dummy_storage, zeros, 64 as u64)
+
+    g_floor_texture = g_dummy_texture
+    g_wall_texture = g_dummy_texture
+    reload_launcher_icon_textures()
+    let env_ok = false
+    if g_environment == ENVIRONMENT_STORM_MEADOW {
+        env_ok = ensure_storm_base_shaders()
+    } else if g_environment == 2 {
+        warehouse_ensure_textures()
+        if g_mobile {
+            ensure_env_upsample_shader()
+        }
+        env_ok = ensure_wh_shaders()
+    } else {
+        env_ok = ensure_gradient_bg_shader() != 0u
+    }
+    return g_quad_shader != 0u && g_lens_shader != 0u && env_ok
+}
+
+// NS calls this only after confirming extended canvas presentation.
+fn set_hdr_output(enabled: i32) {
+    g_hdr_output = enabled != 0
+}
+
+fn scene_color_format(hdr: bool) i32 {
+    if hdr { return GPU_PIXELFORMAT_RG11B10F }
+    return GPU_PIXELFORMAT_RGBA8
+}
+
+fn root_camera() {
+    g_root[54] = 0.0
+    if g_hdr_output && !g_xr_active { g_root[54] = 1.0 }
+    g_root[16] = g_yaw
+    g_root[17] = g_pitch
+    if g_xr_active {
+        g_root[18] = xr_cull_tangent()
+        g_root[19] = xr_cull_aspect()
+    } else {
+        g_root[18] = tan(g_fov * 0.5) as f32
+        g_root[19] = g_frame_w / maxf(g_frame_h, 1.0)
+    }
+    g_root[32] = g_frame_w
+    g_root[33] = g_frame_h
+    g_root[35] = g_elapsed
+    g_root[48] = 0.0
+    if g_floor_ready { g_root[48] = 1.0 }
+    g_root[49] = 0.0
+    if g_wall_ready { g_root[49] = 1.0 }
+    g_root[50] = 0.0
+    g_root[51] = 0.0
+    if g_mobile { g_root[51] = 1.0 }
+    g_root[56] = 0.0
+    if g_xr_active {
+        g_root[56] = 1.0
+        g_root[57] = g_xr_right.x
+        g_root[58] = g_xr_right.y
+        g_root[59] = g_xr_right.z
+        g_root[60] = g_xr_up.x
+        g_root[61] = g_xr_up.y
+        g_root[62] = g_xr_up.z
+        g_root[63] = g_xr_forward.x
+        g_root[64] = g_xr_forward.y
+        g_root[65] = g_xr_forward.z
+        g_root[66] = g_xr_eye_m.x
+        g_root[67] = g_xr_eye_m.y
+        g_root[68] = g_xr_eye_m.z
+        g_root[69] = g_xr_proj_x
+        g_root[70] = g_xr_proj_y
+        g_root[71] = g_xr_proj_zx
+        g_root[72] = g_xr_proj_zy
+    }
+}
+
+fn draw_space(width: f32, height: f32, a: f32, e: f32, radius: f32, wpp: f32, bend: f32, screen: bool, nearest: bool) {
+    g_author_w = width
+    g_author_h = height
+    g_draw_a = a
+    g_draw_e = e
+    g_draw_r = radius
+    g_draw_wpp = wpp
+    g_draw_rotation = float2 { 1.0, 0.0 }
+    g_draw_curve = bend
+    g_draw_screen = screen
+    g_draw_nearest = nearest
+    g_draw_bias = 0.0
+    g_draw_shadow = false
+    g_draw_lean = false
+    g_draw_panel = -1
+}
+
+// A head-locked screen panel of width x height pixels centred on screen pixel
+// (x, y), leaned towards the frame centre and scaled about its pivot (-0.5 /
+// 0.5 = left / right, bottom / top). Draw calls then take panel-local pixels.
+fn lean_space(x: f32, y: f32, width: f32, height: f32, scale: f32, pivot_x: f32, pivot_y: f32) {
+    draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
+    g_draw_lean = true
+    g_lean_x = x
+    g_lean_y = y
+    g_lean_w = width
+    g_lean_h = height
+    g_lean_scale = scale
+    g_lean_pivot_x = pivot_x
+    g_lean_pivot_y = pivot_y
+}
+
+fn draw_quad(mode: i32, texture: u32, x: f32, y: f32, width: f32, height: f32, radius: f32, rgba: float4, thickness: f32, uv: float4) {
+    let tex = texture
+    if tex == 0u {
+        tex = g_dummy_texture
+    }
+    g_root[0] = tex as f32
+    g_root[1] = g_wall_texture as f32
+    let target_h = g_target_h as f32
+    if g_xr_active {
+        target_h = g_frame_h
+    }
+    g_root[2] = maxf(target_h, 256.0)
+    g_root[3] = mode as f32
+    g_root[4] = x + width * 0.5
+    g_root[5] = y + height * 0.5
+    g_root[6] = width
+    g_root[7] = height
+    g_root[8] = g_author_w
+    g_root[9] = g_author_h
+    g_root[10] = g_draw_wpp
+    g_root[11] = g_draw_curve
+    g_root[12] = g_draw_a
+    g_root[13] = g_draw_e
+    g_root[14] = g_draw_r
+    g_root[15] = radius
+    g_root[20] = rgba.x
+    g_root[21] = rgba.y
+    g_root[22] = rgba.z
+    g_root[23] = rgba.w
+    g_root[24] = uv.x
+    g_root[25] = uv.y
+    g_root[26] = uv.z
+    g_root[27] = uv.w
+    g_root[28] = thickness
+    g_root[29] = g_draw_bias
+    if mode == 3 { g_root[29] = g_root[29] + 2.0 }
+    g_root[30] = 0.0
+    if g_draw_screen {
+        g_root[30] = 1.0
+    }
+    let segments = curve_segments(width * g_draw_wpp, g_draw_curve)
+    g_root[31] = segments as f32
+    g_root[36] = 0.0
+    if g_draw_lean {
+        g_root[36] = 1.0
+    }
+    g_root[37] = g_lean_x
+    g_root[38] = g_lean_y
+    g_root[39] = g_lean_w
+    g_root[40] = g_lean_h
+    g_root[41] = g_lean_scale
+    g_root[42] = g_lean_pivot_x
+    g_root[43] = g_lean_pivot_y
+    g_root[44] = -1.0
+    if g_shape_addr != 0 {
+        g_root[44] = g_draw_panel as f32
+    }
+    g_root[34] = 0.0
+    if g_draw_nearest {
+        g_root[34] = 1.0
+    }
+    g_root[48] = 0.0
+    if g_floor_ready { g_root[48] = 1.0 }
+    g_root[49] = 0.0
+    if g_wall_ready { g_root[49] = 1.0 }
+    g_root[50] = 0.0
+    g_root[51] = 0.0
+    if g_mobile { g_root[51] = 1.0 }
+    g_root[52] = g_draw_rotation.x
+    g_root[53] = g_draw_rotation.y
+    if mode == 6 {
+        let preview = ensure_env_preview_shader()
+        if preview == 0u {
+            return
+        }
+        gpu_set_shader(preview)
+    } else {
+        if g_quad_shader == 0u {
+            return
+        }
+        gpu_set_shader(g_quad_shader)
+    }
+    if g_shape_addr != 0 {
+        gpu_set_storage_at(0, g_shape_addr)
+    } else {
+        gpu_set_storage_at(0, g_dummy_storage)
+    }
+    if g_draw_screen {
+        gpu_set_state(g_flat_state)
+    } else {
+        if g_draw_shadow {
+            gpu_set_state(g_shadow_state)
+        } else {
+            gpu_set_state(g_scene_state)
+        }
+    }
+    gpu_set_root_data(g_root, ROOT_BYTES)
+    gpu_draw_vertices(0, segments * 6, 1)
+}
+
+fn plate(x: f32, y: f32, width: f32, height: f32, radius: f32, rgba: float4) {
+    draw_quad(1, 0u, x, y, width, height, radius, rgba, 0.0, float4 {
+        0, 0, 1, 1
+    })
+}
+
+fn ring(x: f32, y: f32, width: f32, height: f32, radius: f32, rgba: float4, thickness: f32) {
+    draw_quad(2, 0u, x, y, width, height, radius, rgba, thickness, float4 {
+        0, 0, 1, 1
+    })
+}
+
+fn texture_quad(texture: u32, x: f32, y: f32, width: f32, height: f32, radius: f32, alpha: f32) {
+    draw_quad(0, texture, x, y, width, height, radius, float4 {
+        1, 1, 1, alpha
+    }, 0.0, float4 {
+        0, 0, 1, 1
+    })
+}
+
+fn render_targets(width: i32, height: i32) {
+    if width == g_target_w && height == g_target_h && g_target_hdr == g_hdr_output {
+        return
+    }
+    if g_scene_color != 0u {
+        gpu_texture_destroy(g_scene_color)
+        gpu_texture_destroy(g_scene_depth)
+    }
+    if g_env_msaa_color != 0u {
+        gpu_texture_destroy(g_env_msaa_color)
+        g_env_msaa_color = 0u
+    }
+    if g_env_depth != 0u {
+        gpu_texture_destroy(g_env_depth)
+        g_env_depth = 0u
+    }
+    if g_blur_half_a != 0u {
+        gpu_texture_destroy(g_blur_half_a)
+        gpu_texture_destroy(g_blur_half_b)
+        gpu_texture_destroy(g_blur_qtr_a)
+        gpu_texture_destroy(g_blur_qtr_b)
+    }
+    g_target_hdr = g_hdr_output
+    let color_format = scene_color_format(g_target_hdr)
+    g_target_w = width
+    g_target_h = height
+    g_blur_half_w = maxf((width / 2) as f32, 1.0) as i32
+    g_blur_half_h = maxf((height / 2) as f32, 1.0) as i32
+    g_blur_qtr_w = maxf((width / 4) as f32, 1.0) as i32
+    g_blur_qtr_h = maxf((height / 4) as f32, 1.0) as i32
+    g_scene_color = gpu_texture_create(width, height, 1, color_format, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "vision supersampled dome color")
+    g_scene_depth = gpu_texture_create(width, height, 1, GPU_PIXELFORMAT_DEPTH, GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "vision reverse-z dome depth")
+    if g_mobile {
+        g_env_msaa_color = gpu_texture_create_msaa(g_blur_half_w, g_blur_half_h, color_format, 4, "vision half-res environment msaa color")
+        g_env_depth = gpu_texture_create_msaa(g_blur_half_w, g_blur_half_h, GPU_PIXELFORMAT_DEPTH, 4, "vision half-res environment msaa depth")
+        if g_env_msaa_color == 0u || g_env_depth == 0u {
+            if g_env_msaa_color != 0u {
+                gpu_texture_destroy(g_env_msaa_color)
+                g_env_msaa_color = 0u
+            }
+            if g_env_depth != 0u {
+                gpu_texture_destroy(g_env_depth)
+                g_env_depth = 0u
+            }
+            g_env_depth = gpu_texture_create(g_blur_half_w, g_blur_half_h, 1, GPU_PIXELFORMAT_DEPTH, GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "vision half-res environment depth")
+        }
+    }
+    g_blur_half_a = gpu_texture_create(g_blur_half_w, g_blur_half_h, 1, color_format, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "vision blur half a")
+    g_blur_half_b = gpu_texture_create(g_blur_half_w, g_blur_half_h, 1, color_format, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "vision blur half b")
+    g_blur_qtr_a = gpu_texture_create(g_blur_qtr_w, g_blur_qtr_h, 1, color_format, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "vision blur qtr a")
+    g_blur_qtr_b = gpu_texture_create(g_blur_qtr_w, g_blur_qtr_h, 1, color_format, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "vision blur qtr b")
+}
+
+fn blur_downsample(src: u32, dst: u32, src_w: i32, src_h: i32) {
+    gpu_pass_begin("blur downsample", dst, 0u, 0u, 0u, 0u, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0, 0.0)
+    g_root[0] = src as f32
+    g_root[4] = 1.0 / maxf(src_w as f32, 1.0)
+    g_root[5] = 1.0 / maxf(src_h as f32, 1.0)
+    gpu_set_shader(g_blur_down_shader)
+    gpu_set_state(g_sky_bake_state)
+    gpu_set_root_data(g_root, ROOT_BYTES)
+    gpu_draw_vertices(0, 3, 1)
+    gpu_pass_end()
+}
+
+fn blur_gauss_hv(a: u32, b: u32, w: i32, h: i32, step: f32) {
+    let inv_w = step / maxf(w as f32, 1.0)
+    let inv_h = step / maxf(h as f32, 1.0)
+    gpu_pass_begin("blur gaussian h", b, 0u, 0u, 0u, 0u, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0, 0.0)
+    g_root[0] = a as f32
+    g_root[4] = inv_w
+    g_root[5] = 0.0
+    gpu_set_shader(g_blur_gauss_shader)
+    gpu_set_state(g_sky_bake_state)
+    gpu_set_root_data(g_root, ROOT_BYTES)
+    gpu_draw_vertices(0, 3, 1)
+    gpu_pass_end()
+
+    gpu_pass_begin("blur gaussian v", a, 0u, 0u, 0u, 0u, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0, 0.0)
+    g_root[0] = b as f32
+    g_root[4] = 0.0
+    g_root[5] = inv_h
+    gpu_set_shader(g_blur_gauss_shader)
+    gpu_set_state(g_sky_bake_state)
+    gpu_set_root_data(g_root, ROOT_BYTES)
+    gpu_draw_vertices(0, 3, 1)
+    gpu_pass_end()
+}
+
+fn render_blur_pyramid() u32 {
+    if g_blur_half_a == 0u || g_blur_qtr_a == 0u || !ensure_blur_shaders() {
+        return 0u
+    }
+    let lt = ease(g_launcher_blur)
+    if lt > 0.001 {
+        blur_downsample(g_scene_color, g_blur_half_a, g_target_w, g_target_h)
+        blur_downsample(g_blur_half_a, g_blur_qtr_a, g_blur_half_w, g_blur_half_h)
+        blur_gauss_hv(g_blur_qtr_a, g_blur_qtr_b, g_blur_qtr_w, g_blur_qtr_h, mixf(0.45, 1.25, lt))
+        if lt > 0.15 {
+            blur_gauss_hv(g_blur_qtr_a, g_blur_qtr_b, g_blur_qtr_w, g_blur_qtr_h, (lt - 0.15) / 0.85 * 1.60)
+        }
+        return g_blur_qtr_a
+    }
+    if g_dof_blend <= 0.001 {
+        return 0u
+    }
+    if g_dof >= 3 {
+        blur_downsample(g_scene_color, g_blur_half_a, g_target_w, g_target_h)
+        blur_downsample(g_blur_half_a, g_blur_qtr_a, g_blur_half_w, g_blur_half_h)
+        blur_gauss_hv(g_blur_qtr_a, g_blur_qtr_b, g_blur_qtr_w, g_blur_qtr_h, mixf(0.50, 1.25, g_dof_blend))
+        return g_blur_qtr_a
+    }
+    blur_downsample(g_scene_color, g_blur_half_a, g_target_w, g_target_h)
+    blur_gauss_hv(g_blur_half_a, g_blur_half_b, g_blur_half_w, g_blur_half_h, mixf(0.50, 1.35, g_dof_blend))
+    return g_blur_half_a
+}
+
+fn bake_fullscreen(target_tex: u32, shader: u32, label: str) {
+    gpu_pass_begin(label, target_tex, 0u, 0u, 0u, 0u, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0, 0.0)
+    gpu_set_shader(shader)
+    gpu_set_state(g_sky_bake_state)
+    gpu_set_root_data(g_root, ROOT_BYTES)
+    gpu_draw_vertices(0, 3, 1)
+    gpu_pass_end()
+}
+
+fn bake_sky_band(target_tex: u32, shader: u32, label: str, band: i32, bands: i32, tex_w: i32, tex_h: i32) {
+    let band_w = tex_w / bands
+    let band_x = band * band_w
+    let load_op = GPU_LOAD_LOAD
+    if band == 0 {
+        load_op = GPU_LOAD_CLEAR
+    }
+    gpu_pass_begin(label, target_tex, 0u, 0u, 0u, 0u, load_op, 0.0, 0.0, 0.0, 1.0, 0.0)
+    gpu_set_scissor(band_x, 0, band_w, tex_h)
+    gpu_set_shader(shader)
+    gpu_set_state(g_sky_bake_state)
+    gpu_set_root_data(g_root, ROOT_BYTES)
+    gpu_draw_vertices(0, 3, 1)
+    gpu_pass_end()
+}
+
+fn ensure_sky_hires(target_tex: u32, shader: u32, label: str, band: i32, fast_tex: u32) bool {
+    bake_sky_band(target_tex, shader, label, band, g_sky_bands, SKY_TEX_W, SKY_TEX_H)
+    if band + 1 >= g_sky_bands {
+        if fast_tex != 0u {
+            gpu_texture_destroy(fast_tex)
+        }
+        return true
+    }
+    return false
+}
+
+fn step_storm_sky_hires() {
+    if g_sky_texture == 0u {
+        g_sky_texture = gpu_texture_create(SKY_TEX_W, SKY_TEX_H, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "storm sky")
+    }
+    if g_sky_texture != 0u {
+        if ensure_sky_hires(g_sky_texture, g_sky_bake_shader, "storm sky band", g_sky_band, g_sky_fast_texture) {
+            g_sky_hires_ready = true
+            g_sky_fast_texture = 0u
+        }
+        g_sky_band = g_sky_band + 1
+    }
+}
+
+fn step_wh_sky_hires() {
+    if g_wh_sky_texture == 0u {
+        g_wh_sky_texture = gpu_texture_create(SKY_TEX_W, SKY_TEX_H, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "wh sky")
+    }
+    if g_wh_sky_texture != 0u {
+        if ensure_sky_hires(g_wh_sky_texture, g_wh_sky_bake_shader, "wh sky band", g_wh_sky_band, g_wh_sky_fast_texture) {
+            g_wh_sky_hires_ready = true
+            g_wh_sky_fast_texture = 0u
+        }
+        g_wh_sky_band = g_wh_sky_band + 1
+    }
+}
+
+fn ensure_storm_sky_ready() {
+    if g_sky_hires_ready || !ensure_storm_base_shaders() || g_sky_bake_shader == 0u {
+        return
+    }
+    let saved_t = g_root[35]
+    g_root[35] = 0.0
+    if !g_sky_fast_ready {
+        if g_sky_fast_texture == 0u {
+            g_sky_fast_texture = gpu_texture_create(SKY_FAST_W, SKY_FAST_H, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "storm sky preview")
+        }
+        if g_sky_fast_texture != 0u {
+            bake_fullscreen(g_sky_fast_texture, g_sky_bake_shader, "storm sky preview")
+            g_sky_fast_ready = true
+        }
+    } else if g_frames >= 2 && g_xr_eye <= 0 {
+        step_storm_sky_hires()
+    }
+    g_root[35] = saved_t
+}
+
+fn ensure_wh_sky_ready() {
+    if g_wh_sky_hires_ready || !ensure_wh_shaders() {
+        return
+    }
+    if !g_wh_sky_fast_ready {
+        if g_wh_sky_fast_texture == 0u {
+            g_wh_sky_fast_texture = gpu_texture_create(SKY_FAST_W, SKY_FAST_H, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "wh sky preview")
+        }
+        if g_wh_sky_fast_texture != 0u {
+            bake_fullscreen(g_wh_sky_fast_texture, g_wh_sky_bake_shader, "wh sky preview")
+            g_wh_sky_fast_ready = true
+        }
+    } else if g_frames >= 2 && g_xr_eye <= 0 {
+        step_wh_sky_hires()
+    }
+}
+
+fn prewarm_launcher_pipelines() {
+    if g_quad_shader != 0u {
+        gpu_pipeline_prewarm_screen(g_quad_shader, g_scene_state, true, GPU_PIPELINE_PRIORITY_HIGH)
+    }
+    let preview = ensure_env_preview_shader()
+    if preview != 0u {
+        gpu_pipeline_prewarm_screen(preview, g_scene_state, true, GPU_PIPELINE_PRIORITY_HIGH)
+    }
+    if ensure_blur_shaders() {
+        if g_blur_half_a != 0u && g_blur_down_shader != 0u {
+            gpu_pipeline_prewarm_pass(g_blur_down_shader, g_sky_bake_state, g_blur_half_a, 0u, 0u, 0u, 0u, GPU_PIPELINE_PRIORITY_HIGH)
+        }
+        if g_blur_qtr_a != 0u && g_blur_gauss_shader != 0u {
+            gpu_pipeline_prewarm_pass(g_blur_gauss_shader, g_sky_bake_state, g_blur_qtr_a, 0u, 0u, 0u, 0u, GPU_PIPELINE_PRIORITY_HIGH)
+        }
+    }
+}
+
+fn prewarm_env_color_target() u32 {
+    if g_mobile && g_env_msaa_color != 0u && g_env_depth != 0u {
+        return g_env_msaa_color
+    }
+    if g_mobile && g_blur_half_a != 0u && g_env_depth != 0u {
+        return g_blur_half_a
+    }
+    return g_scene_color
+}
+
+fn prewarm_env_depth_target() u32 {
+    if g_mobile && g_env_depth != 0u {
+        return g_env_depth
+    }
+    return g_scene_depth
+}
+
+fn prewarm_gradient_pipelines() {
+    let grad = ensure_gradient_bg_shader()
+    if grad != 0u {
+        gpu_pipeline_prewarm_pass(grad, g_bg_depth_state, g_scene_color, 0u, 0u, 0u, g_scene_depth, GPU_PIPELINE_PRIORITY_NORMAL)
+        gpu_pipeline_prewarm_pass(grad, g_bg_blend_state, g_scene_color, 0u, 0u, 0u, g_scene_depth, GPU_PIPELINE_PRIORITY_NORMAL)
+        if g_mobile {
+            let env_c = prewarm_env_color_target()
+            let env_d = prewarm_env_depth_target()
+            gpu_pipeline_prewarm_pass(grad, g_bg_depth_state, env_c, 0u, 0u, 0u, env_d, GPU_PIPELINE_PRIORITY_NORMAL)
+            gpu_pipeline_prewarm_pass(grad, g_bg_blend_state, env_c, 0u, 0u, 0u, env_d, GPU_PIPELINE_PRIORITY_NORMAL)
+        }
+    }
+    let dots = ensure_dot_shader()
+    if dots != 0u {
+        gpu_pipeline_prewarm_pass(dots, g_scene_state, g_scene_color, 0u, 0u, 0u, g_scene_depth, GPU_PIPELINE_PRIORITY_NORMAL)
+    }
+}
+
+fn prewarm_wh_pipelines() {
+    if ensure_wh_shaders() {
+        if g_wh_sky_bake_pipe == 0u && g_wh_sky_bake_shader != 0u {
+            g_wh_sky_bake_pipe = gpu_pipeline_prewarm_graphics(g_wh_sky_bake_shader, g_sky_bake_state, GPU_PIXELFORMAT_RGBA8, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, 1, GPU_PIPELINE_PRIORITY_LOW)
+        }
+        if g_mobile {
+            if g_blur_half_a != 0u {
+                gpu_pipeline_prewarm_pass(g_wh_sky_bg_shader, g_bg_depth_state, g_blur_half_a, 0u, 0u, 0u, 0u, GPU_PIPELINE_PRIORITY_LOW)
+                gpu_pipeline_prewarm_pass(g_wh_sky_bg_shader, g_bg_blend_state, g_blur_half_a, 0u, 0u, 0u, 0u, GPU_PIPELINE_PRIORITY_LOW)
+                gpu_pipeline_prewarm_pass(g_wh_room_bg_shader, g_bg_depth_state, g_blur_half_a, 0u, 0u, 0u, 0u, GPU_PIPELINE_PRIORITY_LOW)
+                gpu_pipeline_prewarm_pass(g_wh_room_bg_shader, g_bg_blend_state, g_blur_half_a, 0u, 0u, 0u, 0u, GPU_PIPELINE_PRIORITY_LOW)
+            }
+            let env_c = prewarm_env_color_target()
+            let env_d = prewarm_env_depth_target()
+            gpu_pipeline_prewarm_pass(g_wh_sky_bg_shader, g_bg_depth_state, env_c, 0u, 0u, 0u, env_d, GPU_PIPELINE_PRIORITY_LOW)
+            gpu_pipeline_prewarm_pass(g_wh_sky_bg_shader, g_bg_blend_state, env_c, 0u, 0u, 0u, env_d, GPU_PIPELINE_PRIORITY_LOW)
+            gpu_pipeline_prewarm_pass(g_wh_room_bg_shader, g_bg_depth_state, env_c, 0u, 0u, 0u, env_d, GPU_PIPELINE_PRIORITY_LOW)
+            gpu_pipeline_prewarm_pass(g_wh_room_bg_shader, g_bg_blend_state, env_c, 0u, 0u, 0u, env_d, GPU_PIPELINE_PRIORITY_LOW)
+            let upsample = ensure_env_upsample_shader()
+            if upsample != 0u {
+                gpu_pipeline_prewarm_pass(upsample, g_bg_depth_state, g_scene_color, 0u, 0u, 0u, g_scene_depth, GPU_PIPELINE_PRIORITY_LOW)
+            }
+        } else {
+            gpu_pipeline_prewarm_pass(g_wh_sky_bg_shader, g_bg_depth_state, g_scene_color, 0u, 0u, 0u, g_scene_depth, GPU_PIPELINE_PRIORITY_LOW)
+            gpu_pipeline_prewarm_pass(g_wh_sky_bg_shader, g_bg_blend_state, g_scene_color, 0u, 0u, 0u, g_scene_depth, GPU_PIPELINE_PRIORITY_LOW)
+            gpu_pipeline_prewarm_pass(g_wh_room_bg_shader, g_bg_depth_state, g_scene_color, 0u, 0u, 0u, g_scene_depth, GPU_PIPELINE_PRIORITY_LOW)
+            gpu_pipeline_prewarm_pass(g_wh_room_bg_shader, g_bg_blend_state, g_scene_color, 0u, 0u, 0u, g_scene_depth, GPU_PIPELINE_PRIORITY_LOW)
+        }
+    }
+    if ensure_wh_bake_shaders() {
+        if g_wh_wall_bake_pipe == 0u && g_wh_wall_bake_shader != 0u {
+            g_wh_wall_bake_pipe = gpu_pipeline_prewarm_graphics(g_wh_wall_bake_shader, g_sky_bake_state, GPU_PIXELFORMAT_RGBA8, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, 1, GPU_PIPELINE_PRIORITY_LOW)
+        }
+        if g_wh_floor_bake_pipe == 0u && g_wh_floor_bake_shader != 0u {
+            g_wh_floor_bake_pipe = gpu_pipeline_prewarm_graphics(g_wh_floor_bake_shader, g_sky_bake_state, GPU_PIXELFORMAT_RGBA8, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, 1, GPU_PIPELINE_PRIORITY_LOW)
+        }
+    }
+}
+
+fn prewarm_storm_pipelines() {
+    let env_c = prewarm_env_color_target()
+    let env_d = prewarm_env_depth_target()
+    if g_storm_bg_shader != 0u {
+        gpu_pipeline_prewarm_pass(g_storm_bg_shader, g_bg_blend_state, env_c, 0u, 0u, 0u, env_d, GPU_PIPELINE_PRIORITY_LOW)
+        gpu_pipeline_prewarm_pass(g_storm_bg_shader, g_bg_depth_state, env_c, 0u, 0u, 0u, env_d, GPU_PIPELINE_PRIORITY_LOW)
+    }
+    if g_storm_grass_shader != 0u {
+        gpu_pipeline_prewarm_pass(g_storm_grass_shader, g_storm_grass_state, env_c, 0u, 0u, 0u, env_d, GPU_PIPELINE_PRIORITY_LOW)
+    }
+    if g_storm_far_blend_shader != 0u {
+        gpu_pipeline_prewarm_pass(g_storm_far_blend_shader, g_storm_grass_state, env_c, 0u, 0u, 0u, env_d, GPU_PIPELINE_PRIORITY_LOW)
+    }
+    if !g_sky_hires_ready && g_sky_bake_shader != 0u && g_storm_sky_bake_pipe == 0u {
+        g_storm_sky_bake_pipe = gpu_pipeline_prewarm_graphics(g_sky_bake_shader, g_sky_bake_state, GPU_PIXELFORMAT_RGBA8, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, 1, GPU_PIPELINE_PRIORITY_LOW)
+    }
+}
+
+fn prewarm_space_pipelines() {
+    prewarm_gradient_pipelines()
+    prewarm_wh_pipelines()
+    prewarm_storm_pipelines()
+}
+
+fn step_pipeline_prewarm() {
+    if g_xr_active || g_xr_eye > 0 || g_scene_color == 0u || g_frames < 1 {
+        return
+    }
+    if g_prewarm_stage > 0 && g_prewarm_hdr != g_hdr_output {
+        g_prewarm_stage = 0
+    }
+    if g_prewarm_stage == 0 {
+        prewarm_launcher_pipelines()
+        g_prewarm_hdr = g_hdr_output
+        g_prewarm_stage = 1
+    }
+    if g_prewarm_stage == 1 && (g_frames >= 3 || (g_launcher_mode > 0 && g_launcher_view == 1)) {
+        prewarm_space_pipelines()
+        g_prewarm_stage = 2
+    }
+}
+
+fn prewarm_inactive_skies() {
+    if g_xr_active || (g_frames < 60 && !(g_launcher_mode > 0 && g_launcher_view == 1)) {
+        return
+    }
+    if (g_environment == ENVIRONMENT_STORM_MEADOW && !g_sky_hires_ready) || (g_environment == 2 && !g_wh_sky_hires_ready) {
+        return
+    }
+    if !g_wh_sky_hires_ready && g_wh_sky_bake_pipe != 0u && gpu_pipeline_is_ready(g_wh_sky_bake_pipe) {
+        step_wh_sky_hires()
+        return
+    }
+    if g_wh_sky_hires_ready {
+        if !g_wall_ready && g_wh_wall_bake_pipe != 0u && gpu_pipeline_is_ready(g_wh_wall_bake_pipe) {
+            warehouse_bake_wall()
+            return
+        }
+        if !g_floor_ready && g_wh_floor_bake_pipe != 0u && gpu_pipeline_is_ready(g_wh_floor_bake_pipe) {
+            warehouse_bake_floor()
+            g_wh_textures_ready = g_wall_ready && g_floor_ready
+            return
+        }
+    }
+    if !g_sky_hires_ready && ensure_storm_base_shaders() && g_sky_bake_shader != 0u {
+        if g_storm_sky_bake_pipe == 0u {
+            g_storm_sky_bake_pipe = gpu_pipeline_prewarm_graphics(g_sky_bake_shader, g_sky_bake_state, GPU_PIXELFORMAT_RGBA8, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, 1, GPU_PIPELINE_PRIORITY_LOW)
+            return
+        }
+        if gpu_pipeline_is_ready(g_storm_sky_bake_pipe) {
+            let saved_t = g_root[35]
+            g_root[35] = 0.0
+            step_storm_sky_hires()
+            g_root[35] = saved_t
+        }
+    }
+}
+
+fn env_half_res_for(mobile: bool, env: i32, prev: i32, settled: bool, grass: f32) bool {
+    if !mobile {
+        return false
+    }
+    if grass > 0.0 || env == 2 || env == ENVIRONMENT_STORM_MEADOW {
+        return true
+    }
+    return !settled && (prev == 2 || prev == ENVIRONMENT_STORM_MEADOW)
+}
+
+fn env_msaa_for(mobile: bool, half_env: bool, grass: f32) bool {
+    return mobile && half_env && grass > 0.0
+}
+
+fn draw_environment_layer(env: i32, alpha: f32, state: u32, target_h: f32) {
+    g_root[2] = target_h
+    g_root[44] = env as f32
+    g_root[46] = alpha
+    if env == ENVIRONMENT_STORM_MEADOW {
+        if !ensure_storm_base_shaders() || g_storm_bg_shader == 0u {
+            return
+        }
+        let sky_tex = g_dummy_texture
+        if g_sky_hires_ready && g_sky_texture != 0u {
+            sky_tex = g_sky_texture
+        } else if g_sky_fast_texture != 0u {
+            sky_tex = g_sky_fast_texture
+        }
+        if alpha >= 0.999 && g_storm_terrain_shader != 0u && g_storm_sky_shader != 0u {
+            draw_storm_terrain(target_h)
+            g_root[0] = sky_tex as f32
+            g_root[2] = target_h
+            g_root[44] = env as f32
+            g_root[46] = alpha
+            g_root[50] = 1.0
+            gpu_set_shader(g_storm_sky_shader)
+            gpu_set_state(state)
+            gpu_set_root_data(g_root, ROOT_BYTES)
+            gpu_draw_vertices(0, 3, 1)
+            g_root[50] = 0.0
+            return
+        }
+        g_root[0] = sky_tex as f32
+        g_root[50] = 1.0
+        gpu_set_shader(g_storm_bg_shader)
+        gpu_set_state(state)
+        gpu_set_root_data(g_root, ROOT_BYTES)
+        gpu_draw_vertices(0, 3, 1)
+        g_root[50] = 0.0
+        return
+    }
+    if env == 2 {
+        if !ensure_wh_shaders() {
+            return
+        }
+        let sky_tex = g_dummy_texture
+        if g_wh_sky_hires_ready && g_wh_sky_texture != 0u {
+            sky_tex = g_wh_sky_texture
+        } else if g_wh_sky_fast_texture != 0u {
+            sky_tex = g_wh_sky_fast_texture
+        }
+        g_root[0] = sky_tex as f32
+        gpu_set_shader(g_wh_sky_bg_shader)
+        gpu_set_state(state)
+        gpu_set_root_data(g_root, ROOT_BYTES)
+        gpu_draw_vertices(0, 3, 1)
+        g_root[0] = g_floor_texture as f32
+        g_root[1] = g_wall_texture as f32
+        gpu_set_shader(g_wh_room_bg_shader)
+        gpu_set_state(state)
+        gpu_set_root_data(g_root, ROOT_BYTES)
+        gpu_draw_vertices(0, 3, 1)
+        return
+    }
+    let grad_shader = ensure_gradient_bg_shader()
+    if grad_shader == 0u {
+        return
+    }
+    g_root[0] = g_dummy_texture as f32
+    gpu_set_shader(grad_shader)
+    gpu_set_state(state)
+    gpu_set_root_data(g_root, ROOT_BYTES)
+    gpu_draw_vertices(0, 3, 1)
+}
+
+fn draw_environment_pass(settled: bool, blend: f32, target_h: f32) {
+    if settled {
+        draw_environment_layer(g_environment, 1.0, g_bg_depth_state, target_h)
+    } else {
+        draw_environment_layer(g_environment_previous, 1.0, g_bg_depth_state, target_h)
+        if blend > 0.001 {
+            draw_environment_layer(g_environment, blend, g_bg_blend_state, target_h)
+        }
+    }
+}
+
+fn meadow_weight(blend: f32) f32 {
+    let settled = blend >= 0.999
+    let grass: f32 = 0.0
+    if g_environment == ENVIRONMENT_STORM_MEADOW {
+        grass = blend
+    }
+    if !settled && g_environment_previous == ENVIRONMENT_STORM_MEADOW {
+        grass = grass + 1.0 - blend
+    }
+    return grass
+}
+
+fn meadow_audio_weight() f32 {
+    return meadow_weight(ease(g_environment_blend))
+}
+
+// Sample the same clock and world coordinates as the blade shader.
+fn meadow_audio_wind(channel: i32) f32 {
+    let x: f32 = 0.0
+    let z: f32 = 0.0
+    if g_xr_was_active {
+        x = g_xr_head_pos_m.x
+        z = g_xr_head_pos_m.z
+    }
+    if channel == 0 {
+        return storm_wind(x - 4.0 * STORM_WIND_X, z - 4.0 * STORM_WIND_Z, g_elapsed).x
+    }
+    let local = storm_wind(x, z, g_elapsed)
+    if channel == 1 { return local.x }
+    let heading = storm_wind_heading(local.y)
+    let right = dome_right(g_yaw)
+    if g_xr_was_active { right = g_xr_head_right }
+    return heading.x * right.x + heading.y * right.z
+}
+
+fn render_begin() {
+    root_camera()
+    let pass_h = g_frame_h
+    if !g_xr_active {
+        render_targets((g_frame_w * g_scale) as i32, (g_frame_h * g_scale) as i32)
+        pass_h = g_target_h as f32
+    }
+    step_pipeline_prewarm()
+    let blend = ease(g_environment_blend)
+    let settled = blend >= 0.999
+    let grass = meadow_weight(blend)
+    if grass > 0.0 {
+        ensure_storm_sky_ready()
+    }
+    let need_warehouse = g_environment == 2 || (!settled && g_environment_previous == 2)
+    if need_warehouse {
+        warehouse_ensure_textures()
+    }
+    if g_environment == 2 || (!settled && g_environment_previous == 2) {
+        ensure_wh_sky_ready()
+    }
+    if g_xr_eye <= 0 {
+        prewarm_inactive_skies()
+    }
+    let grass_data: u64 = 0
+    if grass > 0.0 {
+        if g_xr_eye > 0 && g_xr_grass_data != 0 {
+            grass_data = g_xr_grass_data
+        } else {
+            grass_data = storm_prepare_grass()
+            if g_xr_eye == 0 {
+                g_xr_grass_data = grass_data
+            }
+        }
+    } else if g_xr_eye <= 0 {
+        g_xr_grass_data = 0
+    }
+    let upsample_shader: u32 = 0u
+    let want_half = !g_xr_active && env_half_res_for(g_mobile, g_environment, g_environment_previous, settled, grass)
+    if want_half {
+        upsample_shader = ensure_env_upsample_shader()
+    }
+    let half_env = want_half && g_blur_half_a != 0u && upsample_shader != 0u && (grass <= 0.0 || g_env_depth != 0u)
+    if half_env {
+        let use_msaa = env_msaa_for(g_mobile, half_env, grass) && g_env_msaa_color != 0u && g_env_depth != 0u
+        if use_msaa {
+            gpu_pass_begin_msaa("vision half-res environment msaa", g_env_msaa_color, g_blur_half_a, g_env_depth, 0u, 0.012, 0.012, 0.012, 1.0, GPU_DEPTH_CLEAR)
+        } else {
+            let env_depth: u32 = 0u
+            if grass > 0.0 && g_env_msaa_color == 0u {
+                env_depth = g_env_depth
+            }
+            gpu_pass_begin("vision half-res environment", g_blur_half_a, 0u, 0u, 0u, env_depth, 0u, 0.012, 0.012, 0.012, 1.0, GPU_DEPTH_CLEAR)
+        }
+        if grass_data != 0 {
+            draw_storm_grass(grass, grass_data, g_blur_half_h as f32)
+        }
+        g_root[50] = 0.0
+        draw_environment_pass(settled, blend, g_blur_half_h as f32)
+        gpu_pass_end()
+    }
+    if g_xr_active {
+        gpu_screen_pass_begin_depth("vision xr direct", 0.012, 0.012, 0.012, 1.0, GPU_DEPTH_CLEAR)
+    } else {
+        gpu_pass_begin("vision live window dome", g_scene_color, 0u, 0u, 0u, g_scene_depth, 0u, 0.012, 0.012, 0.012, 1.0, GPU_DEPTH_CLEAR)
+    }
+    if half_env {
+        g_root[0] = g_blur_half_a as f32
+        gpu_set_shader(g_env_upsample_shader)
+        gpu_set_state(g_bg_depth_state)
+        gpu_set_root_data(g_root, ROOT_BYTES)
+        gpu_draw_vertices(0, 3, 1)
+    } else {
+        if grass_data != 0 {
+            draw_storm_grass(grass, grass_data, pass_h)
+        }
+        g_root[50] = 0.0
+        draw_environment_pass(settled, blend, pass_h)
+    }
+    // Dot grey, crossfading with the background.
+    g_root[47] = mixf(environment_dot(g_environment_previous), environment_dot(g_environment), blend)
+    g_root[3] = mixf(environment_dot_alpha(g_environment_previous), environment_dot_alpha(g_environment), blend)
+    if g_root[3] > 0.01 {
+        let dot_shader = ensure_dot_shader()
+        if dot_shader != 0u {
+            gpu_set_shader(dot_shader)
+            gpu_set_state(g_scene_state)
+            gpu_set_root_data(g_root, ROOT_BYTES)
+            gpu_draw_vertices(0, DOT_COUNT as i32 * 6, 1)
+        }
+    }
+}
+
+fn render_resolve() {
+    if g_xr_active {
+        let lt = ease(g_launcher_blur)
+        if lt > 0.001 {
+            let gray = mixf(0.0, 0.84, g_theme)
+            let alpha = mixf(0.42, 0.62, g_theme) * lt
+            draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
+            plate(0.0, 0.0, g_frame_w, g_frame_h, 0.0, float4 { gray, gray, gray, alpha })
+        }
+        return
+    }
+    gpu_pass_end()
+    let dof_blend = g_dof_blend
+    if g_xr_active {
+        dof_blend = 0.0
+    }
+    let blur_tex: u32 = 0u
+    if !g_xr_active || g_launcher_blur > 0.001 {
+        blur_tex = render_blur_pyramid()
+    }
+    gpu_screen_pass_begin_depth("vision lens and sharp launcher", 0.012, 0.012, 0.012, 1.0, GPU_DEPTH_CLEAR)
+    root_camera()
+    g_root[4] = g_focus_u
+    g_root[5] = g_focus_v
+    g_root[6] = maxf(g_focus_inner, g_focus_radius)
+    g_root[10] = g_theme
+    // Lateral chromatic aberration scaled across out-of-focus edges.
+    g_root[9] = 0.0
+    if g_ca && !g_xr_active {
+        g_root[9] = 0.0025
+    }
+    g_root[11] = 0.0
+    if g_scale > 1.01 && !g_xr_active {
+        g_root[11] = 1.0
+    }
+    let lt = ease(g_launcher_blur)
+    if lt >= 0.999 && blur_tex != 0u {
+        g_root[0] = blur_tex as f32
+        g_root[1] = g_dummy_texture as f32
+        g_root[7] = dof_blend
+        g_root[8] = 1.0
+    } else if lt <= 0.001 && (dof_blend <= 0.001 || blur_tex == 0u) {
+        g_root[0] = g_scene_color as f32
+        g_root[1] = g_dummy_texture as f32
+        g_root[7] = 0.0
+        g_root[8] = 0.0
+    } else {
+        g_root[0] = blur_tex as f32
+        g_root[1] = g_scene_color as f32
+        g_root[7] = dof_blend
+        g_root[8] = lt
+    }
+    gpu_set_shader(g_lens_shader)
+    gpu_set_state(g_scene_state)
+    gpu_set_root_data(g_root, ROOT_BYTES)
+    gpu_draw_vertices(0, 3, 1)
+}
+
+fn render_end() {
+    gpu_pass_end()
+    if !g_xr_active {
+        gpu_commit()
+    }
+}

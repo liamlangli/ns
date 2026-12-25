@@ -8,8 +8,6 @@ Applications and developer tools written in Nanoscript:
   source streaming and a focused editor. See `ns_lens/README.md`.
 - **`ns_os/`** — a bare-metal AArch64 operating system written in Nanoscript
   with a macOS Hypervisor.framework VMM. See [ns_os/README.md](ns_os/README.md).
-- **`ns_scope/`** — a browser-like Nanoscript application runner that loads
-  remote repositories (packaged `.nsc` images or `ns.mod` fallback) and runs
-  them on the built-in `ns_cpu` engine. See [ns_scope/README.md](ns_scope/README.md).
-- **`ns_vision/`** — a live desktop window dome written in Nanoscript, used as
-  a showcase for desktop capture and GPU passes.
+- **`ns_vision/`** — a live desktop window dome, built-in `ns_cpu` application
+  runner (`.nsc`, `.ns`, `ns.mod`, and Git repositories), and WASM personal
+  space, written in Nanoscript.
