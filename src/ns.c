@@ -5617,7 +5617,10 @@ static ns_bool ns_project_module_embeddable(ns_str module) {
            ns_str_equals(module, ns_str_cstr("io")) ||
            ns_str_equals(module, ns_str_cstr("compress")) ||
            ns_str_equals(module, ns_str_cstr("audio")) ||
+           ns_str_equals(module, ns_str_cstr("nsfont")) ||
            ns_str_equals(module, ns_str_cstr("font")) ||
+           ns_str_equals(module, ns_str_cstr("desktop")) ||
+           ns_str_equals(module, ns_str_cstr("scope")) ||
            ns_str_equals(module, ns_str_cstr("safetensors"));
 }
 

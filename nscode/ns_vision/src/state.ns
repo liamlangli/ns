@@ -65,6 +65,10 @@ let g_last_curve: f32 = 15.0 * DEG
 let g_font_choice = 0
 let g_hud_guide = true
 let g_hud_clock = true
+let g_master_volume: f32 = 1.0
+let g_music_volume: f32 = 0.40
+let g_effects_volume: f32 = 0.55
+let g_audio_muted = false
 let g_focus_u: f32 = 0.5
 let g_focus_v: f32 = 0.5
 let g_focus_inner: f32 = 0.0
@@ -80,8 +84,8 @@ let g_launcher_mode = 0
 // which settings keep across launches; --environments forces the second.
 let g_launcher_view = 0
 let g_start_view = -1
-let g_environment = 0
-let g_environment_previous = 0
+let g_environment = ENVIRONMENT_STORM_MEADOW
+let g_environment_previous = ENVIRONMENT_STORM_MEADOW
 let g_environment_blend: f32 = 1.0
 let g_launcher_time: f32 = 0.0
 let g_hidden = false
@@ -109,8 +113,29 @@ fn state_path(name: str) str {
     return g_data_dir + "/" + name
 }
 
+fn audio_volume(channel: i32) f32 {
+    if channel == 1 {
+        return g_music_volume
+    }
+    if channel == 2 {
+        return g_effects_volume
+    }
+    return g_master_volume
+}
+
+fn set_audio_volume(channel: i32, value: f32) {
+    let level = clampf(value, 0.0, 1.0)
+    if channel == 0 {
+        g_master_volume = level
+    } else if channel == 1 {
+        g_music_volume = level
+    } else if channel == 2 {
+        g_effects_volume = level
+    }
+}
+
 fn settings_text() str {
-    return `scale {ftos(g_scale)}\nfov {ftos(g_target_fov)}\ndof {g_dof}\nfocus {ftos(g_focus_radius)}\nca {g_ca as i32}\ncurve {ftos(g_curve)}\nlast_curve {ftos(g_last_curve)}\nfont {g_font_choice}\nhud_guide {g_hud_guide as i32}\nhud_clock {g_hud_clock as i32}\nenvironment {g_environment}\nlauncher_view {g_launcher_view}\nyaw {ftos(wrap_angle(g_target_yaw))}\npitch {ftos(g_target_pitch)}\n`
+    return `master_volume {ftos(g_master_volume)}\nmusic_volume {ftos(g_music_volume)}\neffects_level {ftos(g_effects_volume)}\nscale {ftos(g_scale)}\nfov {ftos(g_target_fov)}\ndof {g_dof}\nfocus {ftos(g_focus_radius)}\nca {g_ca as i32}\ncurve {ftos(g_curve)}\nlast_curve {ftos(g_last_curve)}\nfont {g_font_choice}\nhud_guide {g_hud_guide as i32}\nhud_clock {g_hud_clock as i32}\nenvironment {g_environment}\nlauncher_view {g_launcher_view}\nyaw {ftos(wrap_angle(g_target_yaw))}\npitch {ftos(g_target_pitch)}\n`
 }
 
 fn save_settings() {
@@ -164,6 +189,15 @@ fn load_settings() {
         if key == "hud_clock" {
             g_hud_clock = value != 0.0
         }
+        if key == "master_volume" {
+            g_master_volume = clampf(value, 0.0, 1.0)
+        }
+        if key == "music_volume" {
+            g_music_volume = clampf(value, 0.0, 1.0)
+        }
+        if key == "effects_level" {
+            g_effects_volume = clampf(value, 0.0, 1.0)
+        }
         if key == "environment" {
             g_environment = clampf(value, 0.0, (ENVIRONMENT_COUNT - 1) as f32) as i32
         }
@@ -181,6 +215,7 @@ fn load_settings() {
     g_fov = g_target_fov
     g_yaw = g_target_yaw
     g_pitch = g_target_pitch
+    g_environment_previous = g_environment
 }
 
 fn set_environment(index: i32) {
@@ -226,6 +261,18 @@ fn load_layout() {
             }
         }
     }
+}
+
+// Minimum dome distance so a (possibly curved) panel fits comfortably inside
+// the current viewport without clipping off the screen edges.
+fn panel_fit_radius(world_w: f32, world_h: f32, base_radius: f32) f32 {
+    let half_fov = maxf(tan(minf(g_fov, g_target_fov) * 0.5) as f32, 0.05)
+    let aspect = maxf(g_frame_w / maxf(g_frame_h, 1.0), 0.1)
+    let edge = curve_point(world_w * 0.5, curve_radius(g_curve))
+    let sag = maxf(0.0 - edge.y, 0.0)
+    let fit_w = edge.x / (0.88 * half_fov * aspect) + sag
+    let fit_h = (world_h * 0.5) / (0.78 * half_fov) + sag
+    return clampf(maxf(base_radius, maxf(fit_w, fit_h)), base_radius, 7200.0)
 }
 
 fn default_slot(index: i32) layout_slot {

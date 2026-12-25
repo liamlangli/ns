@@ -18,6 +18,16 @@ let g_scope_bar_error = ""
 // 0=none, 1=input, 2=Open, 3=Demo, 4=close, 10+i=recent/bookmark row i
 let g_scope_bar_hover = 0
 let g_scope_bar_pressed = 0
+let g_scope_bar_focused = false
+let g_scope_bar_ime_on = false
+
+fn scope_bar_sync_ime(v: ref view) {
+    let want = g_scope_bar_open && g_scope_bar_focused
+    if want != g_scope_bar_ime_on {
+        g_scope_bar_ime_on = want
+        view_set_text_input(v, want)
+    }
+}
 
 fn scope_bar_open() {
     g_scope_bar_open = true
@@ -26,10 +36,11 @@ fn scope_bar_open() {
     g_launcher_mode = 0
     g_scope_bar_a = g_yaw
     g_scope_bar_e = g_pitch
-    g_scope_bar_radius = 1600.0
+    g_scope_bar_radius = clampf(panel_fit_radius(SCOPE_BAR_W * SCOPE_BAR_WPP, SCOPE_BAR_H * SCOPE_BAR_WPP, 1600.0), 900.0, 4800.0)
     g_scope_bar_error = ""
     g_scope_bar_hover = 0
     g_scope_bar_pressed = 0
+    g_scope_bar_focused = os_platform() != OS_PLATFORM_IOS
     g_scope_bar_cursor = g_scope_bar_text.len
     g_target_yaw = g_yaw
     g_target_pitch = g_pitch
@@ -41,6 +52,7 @@ fn scope_bar_close() {
     g_scope_bar_open = false
     g_scope_bar_hover = 0
     g_scope_bar_pressed = 0
+    g_scope_bar_focused = false
     g_scope_bar_error = ""
 }
 
@@ -71,10 +83,12 @@ fn scope_bar_submit(addr: str) {
 }
 
 fn scope_bar_handle_keys(v: ref view) {
-    view_set_text_input(v, true)
     let cmd = view_is_key_pressed(v, 343) || view_is_key_pressed(v, 347) || view_is_key_pressed(v, 341) || view_is_key_pressed(v, 345)
     if focused_key(v, 256) {
         scope_bar_close()
+        return
+    }
+    if !g_scope_bar_focused && os_platform() == OS_PLATFORM_IOS {
         return
     }
     if focused_key(v, 257) || focused_key(v, 335) {
@@ -127,7 +141,7 @@ fn scope_bar_pick(ray: float3) {
     g_scope_bar_hit.y = g_scope_bar_hit.y / SCOPE_BAR_WPP
     let x = g_scope_bar_hit.x
     let y = g_scope_bar_hit.y
-    if x >= SCOPE_BAR_W - 44.0 && x <= SCOPE_BAR_W - 14.0 && y >= 14.0 && y <= 44.0 {
+    if x >= SCOPE_BAR_W - 52.0 && x <= SCOPE_BAR_W - 8.0 && y >= 8.0 && y <= 50.0 {
         g_scope_bar_hover = 4
         return
     }
@@ -156,11 +170,21 @@ fn scope_bar_pick(ray: float3) {
 fn scope_bar_input(v: ref view) bool {
     if v.mouse_pressed {
         if g_scope_bar_hit.w < 0.5 {
-            scope_bar_close()
+            g_scope_bar_focused = false
             return false
         }
-        g_scope_bar_pressed = g_scope_bar_hover
-        return true
+        if g_scope_bar_hover == 1 {
+            g_scope_bar_focused = true
+            g_scope_bar_pressed = 1
+            return true
+        }
+        if g_scope_bar_hover > 1 {
+            g_scope_bar_focused = false
+            g_scope_bar_pressed = g_scope_bar_hover
+            return true
+        }
+        g_scope_bar_focused = false
+        return false
     }
     if v.mouse_released && g_scope_bar_pressed > 0 {
         let pressed = g_scope_bar_pressed
@@ -186,7 +210,7 @@ fn scope_bar_input(v: ref view) bool {
         }
         return true
     }
-    return g_scope_bar_hit.w > 0.5
+    return false
 }
 
 fn draw_scope_bar_button(x: f32, y: f32, w: f32, h: f32, text: str, hot: bool) {
@@ -212,14 +236,18 @@ fn draw_scope_bar() {
     centered_label("x", SCOPE_BAR_W - 28.0, 19.0, 16.0, x_col)
 
     plate(24.0, 58.0, SCOPE_BAR_W - 48.0, 36.0, 3.0, float4 { 0.071, 0.071, 0.071, 1.0 })
-    ring(24.0, 58.0, SCOPE_BAR_W - 48.0, 36.0, 3.0, float4 { 0.933, 0.933, 0.933, 1.0 }, 1.0)
+    let input_ring = float4 { 0.565, 0.565, 0.565, 1.0 }
+    if g_scope_bar_focused {
+        input_ring = float4 { 0.933, 0.933, 0.933, 1.0 }
+    }
+    ring(24.0, 58.0, SCOPE_BAR_W - 48.0, 36.0, 3.0, input_ring, 1.0)
     if g_scope_bar_text == "" {
         label("github.com/owner/repo, path/to/app.nsc, or .ns", 34.0, 68.0, 13.0, float4 { 0.565, 0.565, 0.565, 0.9 })
     } else {
         label(short_title(g_scope_bar_text, 62), 34.0, 68.0, 13.0, float4 { 0.867, 0.867, 0.867, 1.0 })
     }
     let blink = ((g_elapsed * 2.0) as i32 % 2) == 0
-    if blink {
+    if g_scope_bar_focused && blink {
         let prefix = substr(g_scope_bar_text, 0, g_scope_bar_cursor)
         let cx = 34.0 + text_width(short_title(prefix, 62), 13.0)
         if cx > SCOPE_BAR_W - 36.0 { cx = SCOPE_BAR_W - 36.0 }

@@ -6,7 +6,7 @@ type = "app"
 description = "A live desktop window dome and Nanoscript app runner, written in Nanoscript."
 source = "src"
 icon = "assets/ns_vision.png"
-assets = ["assets"]
+assets = ["assets", "demo"]
 
 [[targets]]
 name = "ns_vision"
@@ -22,4 +22,4 @@ entry = "web/web_main.ns"
 type = "app"
 target = "wasm"
 shell = "index.html"
-exclude = ["app.ns", "environment.ns", "input.ns", "launcher.ns", "render.ns", "scope/", "scope_bar.ns", "scope_panels.ns", "settings.ns", "shaders.ns", "state.ns", "storm_grass.ns", "storm_meadow.ns", "text.ns"]
+exclude = ["app.ns", "environment.ns", "input.ns", "launcher.ns", "meadow_audio.ns", "render.ns", "scope/", "scope_bar.ns", "scope_panels.ns", "settings.ns", "shaders.ns", "state.ns", "storm_grass.ns", "storm_meadow.ns", "text.ns"]

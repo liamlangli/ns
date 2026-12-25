@@ -68,6 +68,7 @@ fn handle_keys(v: ref view) {
         }
         launcher_open(mode)
     }
+    scope_bar_sync_ime(v)
     if g_scope_bar_open {
         scope_bar_handle_keys(v)
         return
@@ -115,6 +116,14 @@ fn handle_keys(v: ref view) {
             }
         }
         return
+    }
+    if !cmd && !alt && focused_key(v, 77) {
+        g_audio_muted = !g_audio_muted
+        if g_audio_muted {
+            notify("Audio muted")
+        } else {
+            notify("Audio unmuted")
+        }
     }
     if focused_key(v, 290) {
         set_hidden(v, !g_hidden)
@@ -267,6 +276,11 @@ fn pointer_input(v: ref view, ray: float3, dt: f32) {
             g_drag_a = g_menu_a
             g_drag_e = g_menu_e
             g_drag_r = g_menu_radius
+        } else if g_scope_bar_open && g_scope_bar_hit.w > 0.5 {
+            g_drag_mode = 4
+            g_drag_a = g_scope_bar_a
+            g_drag_e = g_scope_bar_e
+            g_drag_r = g_scope_bar_radius
         } else {
             if g_hovered >= 0 {
                 g_drag_mode = 2
@@ -329,6 +343,13 @@ fn pointer_input(v: ref view, ray: float3, dt: f32) {
                     } else {
                         g_panels[g_drag_index].a = a
                         g_panels[g_drag_index].e = e
+                    }
+                } else if g_drag_mode == 4 {
+                    if g_drag_right {
+                        g_scope_bar_radius = clampf(r, 900.0, 4800.0)
+                    } else {
+                        g_scope_bar_a = a
+                        g_scope_bar_e = e
                     }
                 } else {
                     if g_drag_right {

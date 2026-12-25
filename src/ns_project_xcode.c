@@ -121,7 +121,7 @@ static ns_bool ns_xcode_file_exists(const char *path) {
 // `expects_assets` is the project-attribute line the packaged paths of this
 // manifest produce, so a project generated for a different set of them, or for
 // none, is regenerated rather than left carrying the wrong resources.
-#define NS_XCODE_GENERATOR_VERSION "25"
+#define NS_XCODE_GENERATOR_VERSION "26"
 
 static ns_bool ns_xcode_generated_project_needs_upgrade(const char *path, const char *expects_assets,
                                                         ns_bool expects_app_icon, ns_bool expects_link_native,
@@ -730,6 +730,8 @@ static const char *const ns_xcode_runtime_sources[] = {
     "ns_wgsl.c",
     "ns_native_rt.c",
     "ns_cpu.c",
+    "ns_ssa.c",
+    "ns_cpu_gen.c",
 };
 
 static const char *const ns_xcode_feature_sources[] = {
@@ -753,6 +755,9 @@ static const char *const ns_xcode_feature_sources[] = {
     "ui.c",
     "compress.c",
     "audio.apple.m",
+    "desktop.stub.c",
+    "scope.c",
+    "scope.apple.m",
 };
 
 static const char *const ns_xcode_feature_headers[] = {
@@ -764,11 +769,13 @@ static const char *const ns_xcode_feature_headers[] = {
     "gpu_const.h",
     "compress.h",
     "audio.h",
+    "desktop.h",
+    "scope.h",
 };
 
 static const char *const ns_xcode_resource_modules[] = {
     "std.ns", "shader.ns", "simd.ns", "task.ns", "view.ns", "ui.ns", "os.ns", "gpu.ns", "io.ns", "net.ns",
-    "compress.ns", "audio.ns",
+    "compress.ns", "audio.ns", "desktop.ns", "scope.ns",
     "nn.ns", "nsfont.ns", "font.ns",
     "safetensors.ns",
 };
@@ -792,6 +799,7 @@ static const char *const ns_xcode_runtime_headers[] = {
     "ns_fp4.h",
     "ns_cpu.h",
     "ns_cpu_isa.h",
+    "ns_ssa.h",
     "os/ns_os.h",
     "ns_dl.h",
     "ns_sha256_core.h",
@@ -961,6 +969,8 @@ static ns_bool ns_xcode_validate_modules(const char *linked_source) {
             (len == 8 && strncmp(start, "compress", len) == 0) || (len == 5 && strncmp(start, "audio", len) == 0) ||
             (len == 6 && strncmp(start, "nsfont", len) == 0) ||
             (len == 4 && strncmp(start, "font", len) == 0) ||
+            (len == 7 && strncmp(start, "desktop", len) == 0) ||
+            (len == 5 && strncmp(start, "scope", len) == 0) ||
             (len == 11 && strncmp(start, "safetensors", len) == 0)) {
             line = *end ? end + 1 : end;
             continue;

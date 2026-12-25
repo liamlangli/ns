@@ -1,0 +1,196 @@
+use audio
+use view
+
+let g_audio_inited = false
+let g_audio_init_failed = false
+let g_music_handle = 0
+let g_music_failed = false
+let g_music_started = false
+let g_music_playing = false
+let g_music_cur_vol: f32 = 0.0
+let g_wind_handle = 0
+let g_wind_failed = false
+let g_wind_started = false
+let g_wind_playing = false
+let g_wind_cur_vol: f32 = 0.0
+
+fn meadow_audio_weight() f32 {
+    let blend = ease(g_environment_blend)
+    let grass: f32 = 0.0
+    if g_environment == ENVIRONMENT_STORM_MEADOW {
+        grass = blend
+    }
+    if blend < 0.999 && g_environment_previous == ENVIRONMENT_STORM_MEADOW {
+        grass = grass + 1.0 - blend
+    }
+    return grass
+}
+
+fn meadow_audio_wind_level() f32 {
+    let upwind = storm_wind(0.0 - 4.0 * STORM_WIND_X, 0.0 - 4.0 * STORM_WIND_Z, g_elapsed).x
+    let local = storm_wind(0.0, 0.0, g_elapsed).x
+    let breeze = 0.6 * upwind + 0.4 * local
+    return clampf(0.095 + 0.54 * breeze * breeze + 0.42 * local * local, 0.0, 1.0)
+}
+
+fn meadow_audio_ensure_init() bool {
+    if g_audio_inited {
+        return true
+    }
+    if g_audio_init_failed {
+        return false
+    }
+    if !audio_init() {
+        g_audio_init_failed = true
+        return false
+    }
+    g_audio_inited = true
+    return true
+}
+
+fn meadow_audio_load_track(is_music: bool) i32 {
+    if is_music {
+        if g_music_handle > 0 {
+            return g_music_handle
+        }
+        if g_music_failed {
+            return 0
+        }
+        let path = vision_asset_path("north-of-home.mp3")
+        g_music_handle = audio_load_music(path)
+        if g_music_handle <= 0 {
+            g_music_failed = true
+            return 0
+        }
+        return g_music_handle
+    }
+    if g_wind_handle > 0 {
+        return g_wind_handle
+    }
+    if g_wind_failed {
+        return 0
+    }
+    let path = vision_asset_path("meadow.mp3")
+    g_wind_handle = audio_load_music(path)
+    if g_wind_handle <= 0 {
+        g_wind_failed = true
+        return 0
+    }
+    return g_wind_handle
+}
+
+fn meadow_audio_step_music(target: f32, active: bool, dt: f32) {
+    let goal: f32 = 0.0
+    if active {
+        goal = target
+    }
+    if goal > 0.001 && !g_music_playing {
+        if !meadow_audio_ensure_init() {
+            return
+        }
+        let h = meadow_audio_load_track(true)
+        if h <= 0 {
+            return
+        }
+        g_music_cur_vol = mixf(g_music_cur_vol, goal, minf(1.0, dt * 6.0))
+        audio_set_volume(h, g_music_cur_vol as f64)
+        if !g_music_started {
+            if audio_play(h, true) {
+                g_music_started = true
+                g_music_playing = true
+            }
+        } else {
+            if audio_resume(h) {
+                g_music_playing = true
+            }
+        }
+        return
+    }
+    if g_music_handle <= 0 || !g_music_playing {
+        g_music_cur_vol = 0.0
+        return
+    }
+    g_music_cur_vol = mixf(g_music_cur_vol, goal, minf(1.0, dt * 8.0))
+    audio_set_volume(g_music_handle, g_music_cur_vol as f64)
+    if !active || (goal <= 0.001 && g_music_cur_vol < 0.002) {
+        audio_pause(g_music_handle)
+        g_music_playing = false
+        g_music_cur_vol = 0.0
+    }
+}
+
+fn meadow_audio_step_wind(target: f32, active: bool, dt: f32) {
+    let goal: f32 = 0.0
+    if active {
+        goal = target
+    }
+    if goal > 0.001 && !g_wind_playing {
+        if !meadow_audio_ensure_init() {
+            return
+        }
+        let h = meadow_audio_load_track(false)
+        if h <= 0 {
+            return
+        }
+        g_wind_cur_vol = mixf(g_wind_cur_vol, goal, minf(1.0, dt * 6.0))
+        audio_set_volume(h, g_wind_cur_vol as f64)
+        if !g_wind_started {
+            if audio_play(h, true) {
+                g_wind_started = true
+                g_wind_playing = true
+            }
+        } else {
+            if audio_resume(h) {
+                g_wind_playing = true
+            }
+        }
+        return
+    }
+    if g_wind_handle <= 0 || !g_wind_playing {
+        g_wind_cur_vol = 0.0
+        return
+    }
+    g_wind_cur_vol = mixf(g_wind_cur_vol, goal, minf(1.0, dt * 6.0))
+    audio_set_volume(g_wind_handle, g_wind_cur_vol as f64)
+    if !active || (goal <= 0.001 && g_wind_cur_vol < 0.002) {
+        audio_pause(g_wind_handle)
+        g_wind_playing = false
+        g_wind_cur_vol = 0.0
+    }
+}
+
+fn meadow_audio_update(v: ref view, dt: f32) {
+    if g_auto_exit > 0.0 {
+        return
+    }
+    let active = !g_hidden && !g_audio_muted && view_is_active(v)
+    let weight = meadow_audio_weight()
+    let master = weight * audio_volume(0)
+    let target_music = master * audio_volume(1)
+    let target_wind = master * audio_volume(2) * meadow_audio_wind_level()
+    meadow_audio_step_music(target_music, active, dt)
+    meadow_audio_step_wind(target_wind, active, dt)
+}
+
+fn meadow_audio_shutdown() {
+    if g_music_handle > 0 {
+        audio_stop(g_music_handle)
+        audio_unload(g_music_handle)
+        g_music_handle = 0
+    }
+    if g_wind_handle > 0 {
+        audio_stop(g_wind_handle)
+        audio_unload(g_wind_handle)
+        g_wind_handle = 0
+    }
+    g_music_started = false
+    g_music_playing = false
+    g_music_cur_vol = 0.0
+    g_wind_started = false
+    g_wind_playing = false
+    g_wind_cur_vol = 0.0
+    if g_audio_inited {
+        audio_shutdown()
+        g_audio_inited = false
+    }
+}

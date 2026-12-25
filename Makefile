@@ -213,7 +213,9 @@ NS_EMBED_RUNTIME_SRCS = src/ns_fmt.c \
 	src/ns_shader.c \
 	src/ns_wgsl.c \
 	src/ns_native_rt.c \
-	src/ns_cpu.c
+	src/ns_cpu.c \
+	src/ns_ssa.c \
+	src/ns_cpu_gen.c
 
 # The generator is Nanoscript (tools/gen_embedded_ffi.ns); the embedded
 # module and native-source lists live in its main(). It needs the interpreter
@@ -590,7 +592,7 @@ install: all
 	$(Q)cp $(NS_NATIVE_RT_OBJ) "$(NS_INSTALL_ROOT)"/lib/ns_native_rt.o
 	$(Q)$(NS_CP) include/. "$(NS_INSTALL_ROOT)"/share/ns-runtime/include/
 	$(Q)cp lib/std.ns lib/nn.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns lib/os.ns lib/gpu.ns lib/io.ns \
-		lib/net.ns lib/compress.ns lib/audio.ns \
+		lib/net.ns lib/compress.ns lib/audio.ns lib/desktop.ns lib/scope.ns \
 		lib/json.ns lib/archive.ns lib/nsfont.ns lib/font.ns \
 		lib/safetensors.ns \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/ref/
@@ -598,10 +600,10 @@ install: all
 		lib/src/view.c lib/src/view.osx.m lib/src/view.ios.m lib/src/view.gamepad.apple.m \
 		lib/src/gpu.c lib/src/gpu.metal.m lib/src/NSApp.swift lib/src/view.hands.vision.swift \
 		lib/src/ui.c lib/src/compress.c \
-		lib/src/audio.apple.m \
+		lib/src/audio.apple.m lib/src/desktop.stub.c lib/src/scope.c lib/src/scope.apple.m \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/src/
 	$(Q)cp lib/include/io.internal.h lib/include/net.h lib/include/os.h lib/include/view.h lib/include/gpu.h lib/include/gpu_const.h \
-		lib/include/compress.h lib/include/audio.h \
+		lib/include/compress.h lib/include/audio.h lib/include/desktop.h lib/include/scope.h \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/include/
 	$(Q)cp third_party/zlib/LICENSE "$(NS_INSTALL_ROOT)"/share/licenses/zlib/LICENSE
 	$(Q)find $(NS_BINDIR) -maxdepth 1 -type f \( -name '*.a' -o -name '*.so' -o -name '*.dylib' -o -name '*.dll' \) -exec sh -c '\

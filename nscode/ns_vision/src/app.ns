@@ -282,81 +282,173 @@ fn draw_caption_buttons(v: ref view, right_inset: f32, tb_h: f32, scale: f32) {
     }
 }
 
+fn hud_ui_scale() f32 {
+    if g_frame_w < g_frame_h {
+        return maxf(g_frame_w / 900.0, 0.72)
+    }
+    return maxf(g_frame_h / 1080.0, 0.72)
+}
+
+fn hud_home_rect(v: ref view) float4 {
+    let ui = hud_ui_scale()
+    let scale = g_frame_w / maxf(v.width as f32, 1.0)
+    let w = 136.0 * ui
+    let h = 44.0 * ui
+    let y = maxf(v.safe_area_top as f32 * scale, 12.0 * scale) + 8.0 * ui
+    return float4 {
+        (g_frame_w - w) * 0.5, y, w, h
+    }
+}
+
+fn draw_ios_home_pill(v: ref view) {
+    let ui = hud_ui_scale()
+    let r = hud_home_rect(v)
+    let active = g_launcher_mode > 0
+    let bg_alpha: f32 = 0.56
+    let border_alpha: f32 = 0.24
+    if active {
+        bg_alpha = 0.82
+        border_alpha = 0.68
+    }
+    plate(r.x, r.y, r.z, r.w, r.w * 0.5, panel_ink(0.09, bg_alpha))
+    ring(r.x, r.y, r.z, r.w, r.w * 0.5, panel_ink(1.0, border_alpha), 1.4)
+    let label_size = 16.0 * ui
+    centered_label("Home", r.x + r.z * 0.5, r.y + (r.w - label_size) * 0.5 - 1.0 * ui, label_size, panel_ink(0.96, 0.98))
+}
+
 fn draw_hud(v: ref view) {
+    let is_ios = os_platform() == OS_PLATFORM_IOS
+    let scale = g_frame_w / maxf(v.width as f32, 1.0)
     let ui = g_frame_h / 1080.0
     // Kept clear of the screen edges even at the 120% hover scale.
     let margin_x = 72.0 * ui
     let margin_y = 40.0 * ui
+    if is_ios {
+        ui = hud_ui_scale()
+        margin_x = 18.0 * ui
+        margin_y = maxf(v.safe_area_bottom as f32 * scale, 16.0 * ui) + 10.0 * ui
+    }
     if g_hud_guide && g_launcher_mode == 0 {
-        let width = 320.0 * ui
-        let height = 251.0 * ui
-        let x = margin_x + width * 0.5
-        let y = g_frame_h - margin_y - height * 0.5
-        let heat = hud_heat(x, y, width, height, ui)
-        let alpha = 0.5 + 0.5 * heat
-        lean_space(x, y, width, height, 0.86 + 0.34 * heat, -0.5, -0.5)
-        hud_text("Shortcuts", 18.0 * ui, 24.0 * ui, 12.0 * ui, 0.62, 0.90 * alpha, ui)
-        let keys = split_lines("Alt+E\nAlt+B\nCmd+L\nEsc\nAlt+W\nAlt+Q\nLeft drag\nRight drag")
-        let names = split_lines("Programs\nBackground\nOpen NS page\nSettings\nHide / restore\nQuit\nMove on dome\nMove forward / back")
-        for i in 0 to keys.len {
-            let row = (50.0 + 25.0 * i as f32) * ui
-            hud_text(keys[i], 18.0 * ui, row, 15.0 * ui, 0.96, 0.98 * alpha, ui)
-            hud_text(names[i], 120.0 * ui, row, 14.0 * ui, 0.66, 0.95 * alpha, ui)
+        if is_ios {
+            let width = 228.0 * ui
+            let height = 88.0 * ui
+            let x = margin_x + width * 0.5
+            let y = g_frame_h - margin_y - height * 0.5
+            let heat = hud_heat(x, y, width, height, ui)
+            let alpha = 0.56 + 0.44 * heat
+            lean_space(x, y, width, height, 0.86 + 0.34 * heat, -0.5, -0.5)
+            hud_text("Gestures", 12.0 * ui, 18.0 * ui, 10.0 * ui, 0.62, 0.90 * alpha, ui)
+            let keys = split_lines("1-finger\n2-finger\nPinch")
+            let names = split_lines("Move on dome\nMove forward / back\nZoom camera")
+            for i in 0 to keys.len {
+                let row = (38.0 + 19.0 * i as f32) * ui
+                hud_text(keys[i], 12.0 * ui, row, 11.5 * ui, 0.96, 0.98 * alpha, ui)
+                hud_text(names[i], 76.0 * ui, row, 11.0 * ui, 0.66, 0.95 * alpha, ui)
+            }
+        } else {
+            let width = 320.0 * ui
+            let height = 251.0 * ui
+            let x = margin_x + width * 0.5
+            let y = g_frame_h - margin_y - height * 0.5
+            let heat = hud_heat(x, y, width, height, ui)
+            let alpha = 0.5 + 0.5 * heat
+            lean_space(x, y, width, height, 0.86 + 0.34 * heat, -0.5, -0.5)
+            hud_text("Shortcuts", 18.0 * ui, 24.0 * ui, 12.0 * ui, 0.62, 0.90 * alpha, ui)
+            let keys = split_lines("Alt+E\nAlt+B\nCmd+L\nEsc\nAlt+W\nAlt+Q\nLeft drag\nRight drag")
+            let names = split_lines("Programs\nBackground\nOpen NS page\nSettings\nHide / restore\nQuit\nMove on dome\nMove forward / back")
+            for i in 0 to keys.len {
+                let row = (50.0 + 25.0 * i as f32) * ui
+                hud_text(keys[i], 18.0 * ui, row, 15.0 * ui, 0.96, 0.98 * alpha, ui)
+                hud_text(names[i], 120.0 * ui, row, 14.0 * ui, 0.66, 0.95 * alpha, ui)
+            }
         }
     }
     if g_hud_clock && g_launcher_mode == 0 {
-        let width = 260.0 * ui
-        let height = 96.0 * ui
-        let x = g_frame_w - margin_x - width * 0.5
-        let y = g_frame_h - margin_y - height * 0.5
-        let heat = hud_heat(x, y, width, height, ui)
-        let alpha = 0.5 + 0.5 * heat
-        lean_space(x, y, width, height, 0.86 + 0.34 * heat, 0.5, -0.5)
-        let right = (260.0 - 18.0) * ui
-        let time = os_time_string()
-        hud_text(time, right - text_width(time, 36.0 * ui), 46.0 * ui, 36.0 * ui, 0.98, 0.99 * alpha, ui)
-        let date = os_locale_date_string()
-        hud_text(date, right - text_width(date, 13.0 * ui), 76.0 * ui, 13.0 * ui, 0.66, 0.95 * alpha, ui)
+        if is_ios {
+            let width = 148.0 * ui
+            let height = 68.0 * ui
+            let x = g_frame_w - margin_x - width * 0.5
+            let y = g_frame_h - margin_y - height * 0.5
+            let heat = hud_heat(x, y, width, height, ui)
+            let alpha = 0.56 + 0.44 * heat
+            lean_space(x, y, width, height, 0.86 + 0.34 * heat, 0.5, -0.5)
+            let right = (148.0 - 12.0) * ui
+            let time = os_time_string()
+            hud_text(time, right - text_width(time, 22.0 * ui), 32.0 * ui, 22.0 * ui, 0.98, 0.99 * alpha, ui)
+            let date = os_locale_date_string()
+            hud_text(date, right - text_width(date, 10.5 * ui), 52.0 * ui, 10.5 * ui, 0.66, 0.95 * alpha, ui)
+        } else {
+            let width = 260.0 * ui
+            let height = 96.0 * ui
+            let x = g_frame_w - margin_x - width * 0.5
+            let y = g_frame_h - margin_y - height * 0.5
+            let heat = hud_heat(x, y, width, height, ui)
+            let alpha = 0.5 + 0.5 * heat
+            lean_space(x, y, width, height, 0.86 + 0.34 * heat, 0.5, -0.5)
+            let right = (260.0 - 18.0) * ui
+            let time = os_time_string()
+            hud_text(time, right - text_width(time, 36.0 * ui), 46.0 * ui, 36.0 * ui, 0.98, 0.99 * alpha, ui)
+            let date = os_locale_date_string()
+            hud_text(date, right - text_width(date, 13.0 * ui), 76.0 * ui, 13.0 * ui, 0.66, 0.95 * alpha, ui)
+        }
     }
     draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
-    let scale = g_frame_w / maxf(v.width as f32, 1.0)
-    let left_inset = view_titlebar_inset_left(v) as f32 * scale
-    let right_inset = view_titlebar_inset_right(v) as f32 * scale
-    let tb_h = view_titlebar_height(v) as f32 * scale
-    let label_x: f32 = 28.0
-    if left_inset > 0.0 && left_inset > label_x { label_x = left_inset }
-    let label_y: f32 = 22.0
-    let label_size: f32 = 12.0 * scale
-    if tb_h > 0.0 {
-        label_y = (tb_h - label_size) * 0.5
-    }
-    label(`NS VISION   /   {g_panel_count} windows`, label_x, label_y, label_size, ink(0.64, 0.65))
-    if right_inset > 0.0 && tb_h > 0.0 {
-        draw_caption_buttons(v, right_inset, tb_h, scale)
+    if !is_ios {
+        let left_inset = view_titlebar_inset_left(v) as f32 * scale
+        let right_inset = view_titlebar_inset_right(v) as f32 * scale
+        let tb_h = view_titlebar_height(v) as f32 * scale
+        let label_x: f32 = 28.0
+        if left_inset > 0.0 && left_inset > label_x { label_x = left_inset }
+        let label_y: f32 = 22.0
+        let label_size: f32 = 12.0 * scale
+        if tb_h > 0.0 {
+            label_y = (tb_h - label_size) * 0.5
+        }
+        label(`NS VISION   /   {g_panel_count} windows`, label_x, label_y, label_size, ink(0.64, 0.65))
+        if right_inset > 0.0 && tb_h > 0.0 {
+            draw_caption_buttons(v, right_inset, tb_h, scale)
+        }
     }
     if g_status_until > g_elapsed && g_status.len > 0 {
         let width = text_width(g_status, 15.0) + 40.0
-        plate((g_frame_w - width) * 0.5, 28.0, width, 42.0, 10.0, panel_ink(0.127, 0.5))
-        centered_label(g_status, g_frame_w * 0.5, 40.0, 15.0, panel_ink(0.957, 1.0))
+        let toast_y: f32 = 28.0
+        if is_ios {
+            let hr = hud_home_rect(v)
+            toast_y = hr.y + hr.w + 12.0 * ui
+        }
+        plate((g_frame_w - width) * 0.5, toast_y, width, 42.0, 10.0, panel_ink(0.127, 0.5))
+        centered_label(g_status, g_frame_w * 0.5, toast_y + 12.0, 15.0, panel_ink(0.957, 1.0))
     }
 }
 
+fn handle_ios_home_tap(v: ref view) bool {
+    if os_platform() != OS_PLATFORM_IOS || !v.mouse_pressed || g_menu || g_scope_bar_open {
+        return false
+    }
+    let pad = 12.0 * hud_ui_scale()
+    let r = hud_home_rect(v)
+    if g_mouse_x >= r.x - pad && g_mouse_x <= r.x + r.z + pad && g_mouse_y >= r.y - pad && g_mouse_y <= r.y + r.w + pad {
+        launcher_open(1)
+        if g_launcher_mode > 0 {
+            g_launcher_pressed = -2
+        }
+        return true
+    }
+    return false
+}
+
 fn draw_empty() {
-    if g_panel_count > 0 || g_launcher_mode > 0 {
+    if g_panel_count > 0 || g_launcher_mode > 0 || !desktop_supported() {
         return
     }
     draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
     centered_label("Your windows, around you.", g_frame_w * 0.5, g_frame_h * 0.36, 32.0, ink(0.957, 1.0))
     let message = "Waiting for desktop windows..."
-    if !desktop_supported() {
-        message = "Desktop capture requires macOS 13 or later"
-    } else {
-        if !desktop_permission() {
-            message = "Allow Screen Recording to bring your windows into this space."
-        }
+    if !desktop_permission() {
+        message = "Allow Screen Recording to bring your windows into this space."
     }
     centered_label(message, g_frame_w * 0.5, g_frame_h * 0.36 + 58.0, 16.0, ink(0.68, 1.0))
-    if desktop_supported() && !desktop_permission() {
+    if !desktop_permission() {
         let x = g_frame_w * 0.5 - 132.0
         let y = g_frame_h * 0.36 + 111.0
         plate(x, y, 264.0, 44.0, 8.0, panel_ink(0.5, 0.5))
@@ -420,6 +512,7 @@ fn parse_args() {
             }
             if arg == "--environment" {
                 g_environment = clampf(stof(next) as f32, 0.0, (ENVIRONMENT_COUNT - 1) as f32) as i32
+                g_environment_previous = g_environment
                 i = i + 1
                 consumed = true
             }
@@ -504,9 +597,11 @@ fn vision_frame(v: ref view) {
         return
     }
     if g_hidden {
+        meadow_audio_update(v, dt)
         view_input_reset(v)
         return
     }
+    meadow_audio_update(v, dt)
     if g_elapsed - g_refresh_time > 2.0 {
         g_refresh_time = g_elapsed
         if !g_demo {
@@ -525,8 +620,8 @@ fn vision_frame(v: ref view) {
         background_sync()
     }
     let ray = camera_ray(g_mouse_x / g_frame_w, g_mouse_y / g_frame_h, g_yaw, g_pitch, tan(g_fov * 0.5) as f32, g_frame_w / g_frame_h)
-    let permission_click = false
-    if !g_demo && !desktop_permission() && g_panel_count == 0 && v.mouse_pressed && g_launcher_mode == 0 && !g_menu {
+    let permission_click = handle_ios_home_tap(v)
+    if !permission_click && !g_demo && desktop_supported() && !desktop_permission() && g_panel_count == 0 && v.mouse_pressed && g_launcher_mode == 0 && !g_menu {
         let x = g_frame_w * 0.5 - 132.0
         let y = g_frame_h * 0.36 + 111.0
         if g_mouse_x >= x && g_mouse_x <= x + 264.0 && g_mouse_y >= y && g_mouse_y <= y + 44.0 {
@@ -574,6 +669,10 @@ fn vision_frame(v: ref view) {
     if g_launcher_mode > 0 {
         draw_launcher()
     }
+    if os_platform() == OS_PLATFORM_IOS && !g_menu && !g_scope_bar_open {
+        draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
+        draw_ios_home_pill(v)
+    }
     render_end()
     if perf {
         let t_end = os_time()
@@ -592,6 +691,7 @@ fn vision_terminate(v: ref view) {
     // Always: the camera view is a setting no change marks dirty.
     save_settings()
     scope_panels_shutdown()
+    meadow_audio_shutdown()
     desktop_shortcuts_stop()
     for i in 0 to g_panel_count {
         if g_panels[i].capture != 0 {

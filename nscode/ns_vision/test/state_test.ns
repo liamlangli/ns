@@ -8,8 +8,15 @@ fn main() {
     g_target_fov = 1.1
     g_curve = 23.0 * DEG
     g_hud_clock = false
+    set_audio_volume(0, 0.75)
+    set_audio_volume(1, 0.30)
+    set_audio_volume(2, 0.85)
+    assert absf(audio_volume(0) - 0.75) < 0.001
+    assert absf(audio_volume(1) - 0.30) < 0.001
+    assert absf(audio_volume(2) - 0.85) < 0.001
     g_target_yaw = 0.7
     g_target_pitch = -0.2
+    assert g_environment == ENVIRONMENT_STORM_MEADOW && g_environment_previous == ENVIRONMENT_STORM_MEADOW
     g_environment = 2
     set_environment(ENVIRONMENT_STORM_MEADOW)
     assert g_environment_previous == 2 && g_environment_blend == 0.0
@@ -20,10 +27,16 @@ fn main() {
     g_target_fov = 0.5
     g_curve = 0.0
     g_hud_clock = true
+    set_audio_volume(0, 0.1)
+    set_audio_volume(1, 0.1)
+    set_audio_volume(2, 0.1)
     load_settings()
     assert g_environment == ENVIRONMENT_STORM_MEADOW
     assert environment_name(g_environment) == "Storm Meadow"
     assert environment_dot_alpha(g_environment) == 0.0
+    assert absf(audio_volume(0) - 0.75) < 0.001
+    assert absf(audio_volume(1) - 0.30) < 0.001
+    assert absf(audio_volume(2) - 0.85) < 0.001
     assert g_scale == 2.0 && absf(g_target_fov - 1.1) < 0.001
     assert absf(g_curve - 23.0 * DEG) < 0.001 && !g_hud_clock
     assert absf(g_yaw - 0.7) < 0.001 && absf(g_pitch + 0.2) < 0.001 && g_target_yaw == g_yaw
@@ -74,5 +87,20 @@ fn main() {
     append_app("One", "/One.app", false)
     assert g_app_count == 1
     assert has(g_removed, "/One.app")
+    // Default panel radius keeps 3D windows inside narrow portrait viewports.
+    g_fov = 0.85
+    g_target_fov = 0.85
+    g_curve = 15.0 * DEG
+    g_frame_w = 1600.0
+    g_frame_h = 900.0
+    assert panel_fit_radius(1100.0, 780.0, DOME_RADIUS) == DOME_RADIUS
+    g_frame_w = 1320.0
+    g_frame_h = 2868.0
+    let portrait_r = panel_fit_radius(1100.0, 780.0, DOME_RADIUS)
+    let edge = curve_point(550.0, curve_radius(g_curve))
+    let half_fov = tan(g_fov * 0.5) as f32
+    let aspect = g_frame_w / g_frame_h
+    let ndc_x = edge.x / (half_fov * aspect * (portrait_r + edge.y))
+    assert portrait_r > DOME_RADIUS && ndc_x <= 0.90
     print("vision: settings, layout, launcher persistence passed\n")
 }

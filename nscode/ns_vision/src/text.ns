@@ -171,6 +171,10 @@ fn vision_asset_path(rel: str) str {
     if found.len > 0 {
         return found
     }
+    found = font_try_path(`nscode/ns_vision/assets/{rel}`)
+    if found.len > 0 {
+        return found
+    }
     let home = os_env("USERPROFILE")
     if home.len > 0 {
         found = font_try_path(`{home}/.ns/share/nscode/ns_vision/assets/{rel}`)

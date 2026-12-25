@@ -161,7 +161,7 @@ static void scope_init_paths(void) {
     }
 
     if (mod_dir[0]) {
-        const char *rels[] = {"../lib", "../ref", "../share/ns-runtime/ref", "ref", "lib"};
+        const char *rels[] = {".", "../lib", "../ref", "../share/ns-runtime/ref", "ref", "lib"};
         char cand[SCOPE_PATH_MAX];
         for (size_t i = 0; i < sizeof(rels) / sizeof(rels[0]); ++i) {
             i32 n = snprintf(cand, sizeof(cand), "%s/%s", mod_dir, rels[i]);

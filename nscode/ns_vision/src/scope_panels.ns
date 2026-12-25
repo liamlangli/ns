@@ -54,6 +54,7 @@ fn scope_panels_init(v: ref view) {
 fn scope_pick_open_slot() layout_slot {
     let a = wrap_angle(g_yaw)
     let e = clampf(g_pitch, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
+    let radius = panel_fit_radius(SCOPE_PANEL_W + 20.0, SCOPE_PANEL_H + 60.0, DOME_RADIUS)
     let offset = 0
     for step in 0 to 8 {
         let try_a = wrap_angle(a + offset as f32 * 0.14)
@@ -66,7 +67,7 @@ fn scope_pick_open_slot() layout_slot {
             }
         }
         if !clash {
-            return layout_slot { try_a, e, DOME_RADIUS }
+            return layout_slot { try_a, e, radius }
         }
         if step % 2 == 0 {
             offset = (step / 2) + 1
@@ -74,7 +75,7 @@ fn scope_pick_open_slot() layout_slot {
             offset = 0 - ((step / 2) + 1)
         }
     }
-    return layout_slot { a, e, DOME_RADIUS }
+    return layout_slot { a, e, radius }
 }
 
 fn scope_panel_open(raw_address: str) i32 {

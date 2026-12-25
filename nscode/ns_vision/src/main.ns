@@ -22,6 +22,10 @@ fn main() {
         return
     }
     g_font_main = font_load("oxanium")
+    if v.framebuffer_width > 0 && v.framebuffer_height > 0 {
+        g_frame_w = v.framebuffer_width as f32
+        g_frame_h = v.framebuffer_height as f32
+    }
     scope_panels_init(v)
     if g_demo {
         demo_init()

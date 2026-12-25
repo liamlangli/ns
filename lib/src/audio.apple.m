@@ -179,7 +179,7 @@ static ns_bool audio_session_apply(BOOL active, char *message, size_t capacity) 
     __block NSError *local = nil;
     __block BOOL ok = YES;
     if (active) {
-        ok = [session setCategory:AVAudioSessionCategoryAmbient
+        ok = [session setCategory:AVAudioSessionCategoryPlayback
                              mode:AVAudioSessionModeDefault
                           options:AVAudioSessionCategoryOptionMixWithOthers
                             error:&local];
