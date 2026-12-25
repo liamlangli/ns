@@ -29,6 +29,7 @@
 # Environment:
 #   NS_RELEASE_HOST       ssh host to upload to (default: lang)
 #   NS_RELEASE_DIR        web directory on that host (default: /var/www/ns)
+#   NS_PRUNE_RELEASES     set to 0 to keep older version dirs on host (default: 1)
 #   MACOSX_DEPLOYMENT_TARGET  oldest macOS the build runs on (default: 14.0)
 #   NS_REBUILD_IMAGE      set to 1 to force rebuilding container builder images
 #   NS_CLEAN_RELEASE      set to 1 to discard cached per-platform build trees
@@ -108,11 +109,16 @@ stage_installers() {
 
 upload_installers() {
     scp -q $ssh_opts "$out/install.sh" "$out/install.ps1" "$out/install.bat" "$out/index.html" \
-        "$out/ns.svg" "$@" "$host:$dir/"
+        "$out/ns.svg" "$host:$dir/"
     if [ "$installers_only" = 1 ]; then
         ssh $ssh_opts "$host" "chmod a+r '$dir/install.sh' '$dir/install.ps1' '$dir/install.bat' '$dir/index.html' '$dir/ns.svg'"
     else
-        ssh $ssh_opts "$host" "chmod -R a+rX '$dir/$version' && chmod a+r '$dir/install.sh' '$dir/install.ps1' '$dir/install.bat' '$dir/index.html' '$dir/ns.svg' '$dir/latest'"
+        scp -q $ssh_opts "$out/latest" "$host:$dir/.latest.tmp"
+        if [ "${NS_PRUNE_RELEASES:-1}" = 1 ]; then
+            ssh $ssh_opts "$host" "chmod -R a+rX '$dir/$version' && chmod a+r '$dir/install.sh' '$dir/install.ps1' '$dir/install.bat' '$dir/index.html' '$dir/ns.svg' '$dir/.latest.tmp' && mv -f '$dir/.latest.tmp' '$dir/latest' && find '$dir' -mindepth 1 -maxdepth 1 -type d ! -name '$version' -exec rm -rf -- {} +"
+        else
+            ssh $ssh_opts "$host" "chmod -R a+rX '$dir/$version' && chmod a+r '$dir/install.sh' '$dir/install.ps1' '$dir/install.bat' '$dir/index.html' '$dir/ns.svg' '$dir/.latest.tmp' && mv -f '$dir/.latest.tmp' '$dir/latest'"
+        fi
     fi
 }
 
@@ -320,5 +326,5 @@ for platform in darwin-arm64 linux-x86_64 windows-x86_64; do
     done
 done
 
-upload_installers "$out/latest"
+upload_installers
 echo "release: published $version to $host:$dir"
