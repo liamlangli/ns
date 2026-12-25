@@ -12,7 +12,7 @@
 # release) writes a plain ELF; install then hides it as bin/.<name> and puts a
 # wrapper at bin/<name> that runs it from share/nscode/<project>, so the app
 # uses the SDK's lib/ and the project's own assets. A project that keeps an
-# executable launcher named after its manifest at its root (ns_tex) installs
+# executable launcher named after its manifest at its root (ns_cook) installs
 # that launcher instead of building. `ns <word>` finds either one by the name
 # ns_<word> or <word> beside ns or in APPDIR (/Applications on Darwin).
 set -eu
@@ -68,7 +68,7 @@ copy_share() {
     dir=$2
     if [ "$mode" = install ]; then
         # The source too, for `ns <word>` on a host without the compiled app
-        # and for tools that locate their project (ns_tex).
+        # and for tools that locate their project (ns_cook).
         share=$dest/share/nscode/$dir
         rm -rf "$share"
         mkdir -p "$share"
@@ -150,7 +150,7 @@ build_one() {
     fi
 }
 
-# Pass 1: launcher-only tools (such as ns_tex) must land beside $ns before
+# Pass 1: launcher-only tools (such as ns_cook) must land beside $ns before
 # compiled apps invoke them.
 for manifest in "$repo"/nscode/*/ns.mod; do
     [ -f "$manifest" ] || continue

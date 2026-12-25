@@ -22,7 +22,8 @@ max_size = 0
 
 Platforms: `ios`, `macos`, `windows`, `linux`, `android`, `visionos`, `wasm`,
 `wasm_mobile`.
-Formats: `astc_4x4`, `astc_6x6`, `bc1`, `bc3`. ASTC platforms are Apple,
+Formats: `astc_4x4`, `astc_6x6`, `bc1`, `bc3`. Omitted `format` defaults to
+`astc_4x4` for `ios` and `macos`, and `bc3` elsewhere. ASTC platforms are Apple,
 Android, and `wasm_mobile`; BC formats are intended for desktop GPUs and `wasm`.
 For `wasm` and `wasm_mobile`, `whole_blocks` is enabled automatically so
 cooked dimensions round down to whole block multiples as required by WebGPU
@@ -47,29 +48,28 @@ rewritten. Font loaders and `io_load_image` still require original image files.
 
 ## Build dependencies
 
-On macOS, Apple texture cooking delegates to the Nanoscript tool
-[`ns_tex`](../nscode/ns_tex/README.md): `make` places it beside `bin/ns`,
-and `make install` installs its launcher and sources. It uses Xcode's bundled
-`textureconverter` for ASTC and does not require Python, Pillow or astcenc:
+All platforms use the Nanoscript cooker
+[`ns_cook`](../nscode/ns_cook/README.md): `make` places it beside `bin/ns`,
+and `make install` installs its launcher and sources:
 
 ```sh
-ns_tex /absolute/project ios /absolute/project/bin/resources
+ns_cook /absolute/project ios /absolute/project/bin/resources
 ```
 
-Apple `ns run`, `ns build`, `ns cook --platform ios|macos` and
-`ns patch --cook-platform ios|macos` all use this path. Other platforms use
-the Nanoscript cooker `ns_cook`, installed beside `ns`.
+On macOS, ASTC for `ios`, `macos`, and `visionos` uses Xcode's bundled
+`textureconverter` (discovered with `xcrun --find textureconverter`, or
+overridden with `NS_TEXTURECONVERTER`) and does not require Python, Pillow, or
+astcenc.
 
-ASTC on those platforms requires Arm's [astcenc](https://github.com/ARM-software/astc-encoder).
-Build a pinned copy with `sh scripts/bootstrap_astcenc.sh`; it writes
-`bin/astcenc`, which `make install` also installs. Alternatively put `astcenc`
-on PATH or set `NS_ASTCENC` to its executable. BC1 and BC3 encode in `ns_cook`
-itself.
+ASTC on other platforms (or when `textureconverter` is unavailable) requires
+Arm's [astcenc](https://github.com/ARM-software/astc-encoder). Build a pinned
+copy with `sh scripts/bootstrap_astcenc.sh`; it writes `bin/astcenc`, which
+`make install` also installs. Alternatively put `astcenc` on PATH or set
+`NS_ASTCENC` to its executable. BC1 and BC3 encode in `ns_cook` itself.
 
 The app ships neither the cooker nor the encoder. The language-only `ns`
 executable does not link image or GPU libraries. Encoded results are cached
-under the project's `bin/.ns-cook/` for `ns_cook` (or `bin/.ns-tex/` for
-`ns_tex`), keyed by source contents, settings,
+under the project's `bin/.ns-cook/`, keyed by source contents, settings,
 cooker and encoder identity. Missing dependencies or failed encoding fail the
 build. Source assets are never modified.
 

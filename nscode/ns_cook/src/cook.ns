@@ -15,7 +15,9 @@ struct cook_rule {
     asset_count: i32,
     enabled: bool,
     // WebGPU accepts only whole compressed blocks at mip 0.
-    whole_blocks: bool
+    whole_blocks: bool,
+    // Encode ASTC with Xcode's textureconverter instead of astcenc.
+    apple_encoder: bool
 }
 
 fn cook_fail(message: str) {
@@ -109,8 +111,14 @@ fn cook_platform_name(platform: str) str {
     return platform
 }
 
+fn cook_apple_platform(platform: str) bool {
+    return platform == "ios" || platform == "macos" || platform == "visionos"
+}
+
 fn cook_parse(text: str, platform: str) cook_rule {
-    let rule = cook_rule { "bc3", 0, false, "medium", [str](64), [str](64), [str](64), 1, 0, 2, false, platform == "wasm" || platform == "wasm_mobile" }
+    let default_format = "bc3"
+    if platform == "ios" || platform == "macos" { default_format = "astc_4x4" }
+    let rule = cook_rule { default_format, 0, false, "medium", [str](64), [str](64), [str](64), 1, 0, 2, false, platform == "wasm" || platform == "wasm_mobile", false }
     rule.include[0] = "*"
     rule.assets[0] = "assets"
     rule.assets[1] = "src/assets"
@@ -200,8 +208,20 @@ fn cook_image(path: str) bool {
     return cook_glob(path, "*.png") || cook_glob(path, "*.jpg") || cook_glob(path, "*.jpeg") || cook_glob(path, "*.webp") || cook_glob(path, "*.tga") || cook_glob(path, "*.bmp")
 }
 
+fn cook_u32(data: [u8], at: i32) i32 {
+    return (data[at] as i32) | ((data[at + 1] as i32) << 8) | ((data[at + 2] as i32) << 16) | ((data[at + 3] as i32) << 24)
+}
+
 fn cook_put_u32(data: [u8], at: i32, value: i32) {
     for i in 0 to 4 { data[at + i] = ((value >> (i * 8)) & 255) as u8 }
+}
+
+fn cook_read_bytes(path: str) [u8] {
+    let size = os_file_size(path)
+    if size < 1 || size > 268435456 { cook_fail(`invalid file size: {path}`) }
+    let bytes = [u8](size as i32)
+    if os_read_file_bytes(path, bytes, size as i32) != size { cook_fail(`cannot read: {path}`) }
+    return bytes
 }
 
 fn cook_rgba(image: ref io_image) [u8] {
@@ -467,6 +487,66 @@ fn cook_whole_blocks(value: i32, rule: cook_rule) i32 {
     return value - value % block
 }
 
+fn cook_converter_quality(quality: str) str {
+    if quality == "fastest" || quality == "fast" { return "Fastest" }
+    if quality == "thorough" { return "Production" }
+    if quality == "exhaustive" { return "Highest" }
+    return "Normal"
+}
+
+fn cook_ktx_magic(ktx: [u8]) bool {
+    return ktx[0] == (171 as u8) && ktx[1] == (75 as u8) && ktx[2] == (84 as u8) && ktx[3] == (88 as u8) &&
+        ktx[4] == (32 as u8) && ktx[5] == (49 as u8) && ktx[6] == (49 as u8) && ktx[7] == (187 as u8) &&
+        ktx[8] == (13 as u8) && ktx[9] == (10 as u8) && ktx[10] == (26 as u8) && ktx[11] == (10 as u8)
+}
+
+// Validate a single-mip KTX1 from Apple's textureconverter and return its payload.
+fn cook_ktx_payload(ktx: [u8], rule: cook_rule, width: i32, height: i32) [u8] {
+    let size = ktx.len
+    if size < 68 { cook_fail("truncated KTX") }
+    if !cook_ktx_magic(ktx) { cook_fail("invalid KTX magic") }
+    let block = 4
+    let internal = 37808
+    if rule.format == "astc_6x6" {
+        block = 6
+        internal = 37812
+    }
+    if rule.srgb { internal += 32 }
+    if cook_u32(ktx, 12) != 67305985 || cook_u32(ktx, 16) != 0 || cook_u32(ktx, 20) != 1 || cook_u32(ktx, 24) != 0 ||
+        cook_u32(ktx, 28) != internal || cook_u32(ktx, 44) != 0 || cook_u32(ktx, 48) != 0 ||
+        cook_u32(ktx, 52) != 1 || cook_u32(ktx, 56) != 1 {
+        cook_fail("unexpected KTX layout or format")
+    }
+    if cook_u32(ktx, 36) != width || cook_u32(ktx, 40) != height {
+        cook_fail("unexpected KTX dimensions")
+    }
+    let metadata = cook_u32(ktx, 60)
+    if metadata < 0 || metadata > size - 68 || metadata % 4 != 0 {
+        cook_fail("invalid KTX metadata")
+    }
+    let expected = ((width + block - 1) / block) * ((height + block - 1) / block) * 16
+    let offset = 68 + metadata
+    if cook_u32(ktx, offset - 4) != expected || size - offset != expected {
+        cook_fail("invalid KTX payload size")
+    }
+    let payload = [u8](expected)
+    for i in 0 to expected { payload[i] = ktx[offset + i] }
+    return payload
+}
+
+fn cook_textureconverter(source_png: str, rule: cook_rule, encoder: str, dest: str, width: i32, height: i32) [u8] {
+    let format = "ASTC4x4"
+    if rule.format == "astc_6x6" { format = "ASTC6x6" }
+    let extent = width
+    if height > extent { extent = height }
+    let argv = encoder + "\n--compression_format=" + format + "\n--compression_quality=" + cook_converter_quality(rule.quality) +
+        "\n--alpha_mode=Preserve\n--gamma_in=1\n--gamma_out=1\n--max_mipmaps=1\n--max_extent=" + `{extent}`
+    if rule.srgb { argv = argv + "\n--srgb_format" }
+    argv = argv + "\n--output=" + dest + "\n" + source_png
+    if os_run(argv, "", 120000) != 0 { cook_fail(`textureconverter failed: {os_run_output()}`) }
+    return cook_ktx_payload(cook_read_bytes(dest), rule, width, height)
+}
+
 fn cook_astc(source_png: str, rule: cook_rule, encoder: str, dest: str) [u8] {
     let block = 4
     if rule.format == "astc_6x6" { block = 6 }
@@ -482,6 +562,28 @@ fn cook_astc(source_png: str, rule: cook_rule, encoder: str, dest: str) [u8] {
     if encoded[4] != (block as u8) || encoded[5] != (block as u8) || encoded[6] != 1 { cook_fail("invalid ASTC encoder output") }
     let payload = [u8]((size as i32) - 16)
     for i in 0 to payload.len { payload[i] = encoded[16 + i] }
+    return payload
+}
+
+fn cook_astc_payload(rgba: [u8], width: i32, height: i32, rule: cook_rule, encoder: str, base: str) [u8] {
+    if encoder == "" {
+        cook_fail("ASTC cooking requires Xcode's textureconverter (Apple platforms), astcenc on PATH, or NS_ASTCENC=/path/to/astcenc")
+    }
+    let png = base + ".png"
+    let saved = io_image { width, height, 4, rgba }
+    if !io_save_image(png, ref saved) { cook_fail("cannot write temporary PNG") }
+    let payload = [u8](0)
+    if rule.apple_encoder {
+        payload = cook_textureconverter(png, rule, encoder, base + ".ktx", width, height)
+    } else {
+        payload = cook_astc(png, rule, encoder, base + ".astc")
+    }
+    os_remove_path(png)
+    os_remove_path(base + ".ktx")
+    os_remove_path(base + ".astc")
+    let block = cook_block(rule)
+    let expected = ((width + block - 1) / block) * ((height + block - 1) / block) * 16
+    if payload.len != expected { cook_fail("encoder payload size mismatch") }
     return payload
 }
 
@@ -526,18 +628,7 @@ fn cook_one(root: str, output: str, relative: str, rule: cook_rule, cache_root: 
             payload = cook_encode_bc(cook_rgba(image), width, height, rule.format)
         }
         if rule.format == "astc_4x4" || rule.format == "astc_6x6" {
-            if encoder == "" { cook_fail("ASTC cooking requires astcenc on PATH, or NS_ASTCENC=/path/to/astcenc") }
-            let png = cache_root + "/" + key + ".png"
-            let rgba = cook_rgba(image)
-            let saved = io_image { width, height, 4, rgba }
-            if !io_save_image(png, ref saved) { cook_fail(`cannot write temporary PNG: {relative}`) }
-            payload = cook_astc(png, rule, encoder, cache_root + "/" + key + ".astc")
-            os_remove_path(png)
-            os_remove_path(cache_root + "/" + key + ".astc")
-            let block = 4
-            if rule.format == "astc_6x6" { block = 6 }
-            let expected = ((width + block - 1) / block) * ((height + block - 1) / block) * 16
-            if payload.len != expected { cook_fail(`{relative}: encoder payload size mismatch`) }
+            payload = cook_astc_payload(cook_rgba(image), width, height, rule, encoder, cache_root + "/" + key)
         }
         io_image_destroy(image)
         let packed = cook_nstx(cook_format_id(rule), width, height, original_width, original_height, payload)
@@ -570,6 +661,11 @@ fn cook_run(root: str, platform_name: str, output: str) {
     if os_make_dirs(cache_root) == 0 { cook_fail("cannot create cache") }
     let encoder = os_env("NS_ASTCENC")
     if encoder == "" { encoder = os_env("NS_COOK_ASTCENC") }
+    let converter = os_env("NS_TEXTURECONVERTER")
+    if converter != "" && cook_apple_platform(platform) && (rule.format == "astc_4x4" || rule.format == "astc_6x6") {
+        encoder = converter
+        rule.apple_encoder = true
+    }
     let tool = os_env("NS_COOK_ROOT")
     let identity = manifest + os_file_hash(tool + "/src/cook.ns") + os_file_hash(tool + "/src/main.ns")
     if encoder != "" { identity = identity + os_file_hash(encoder) }

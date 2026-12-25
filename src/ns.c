@@ -400,7 +400,7 @@ void ns_help() {
     printf("                    --target x86_64-linux-gnu cross-compiles a native build\n");
     printf("  cook [path]       cook an app's textures into --output <dir>\n");
     printf("                    --platform <ios|macos|windows|linux|android|visionos>\n");
-    printf("                    uses ns_tex beside ns on Apple ios/macos, else ns_cook\n");
+    printf("                    uses ns_cook beside ns (Xcode textureconverter for Apple ASTC)\n");
     printf("  patch [path|target] write the eval/emu target's over-the-air patch to\n");
     printf("                    bin/<name>_patch: <name>.nsapp and its .nsbundle files;\n");
     printf("                    --label <text> publishes free text with the version, else\n");
@@ -2783,20 +2783,18 @@ static void ns_project_asset_paths_free(ns_str *paths) {
 // beside it. Files the linker discovers are added afterwards by
 // ns_compile_build_input, and remain guarded by the recorded stamps of the
 // previous build.
-#ifdef NS_DARWIN
-static ns_str ns_tex_project_path(ns_str executable) {
+static ns_str ns_cook_project_path(ns_str executable) {
     ns_str directory = ns_path_dirname_safe(executable);
-    ns_str project = ns_path_join(directory, ns_str_cstr("../nscode/ns_tex"));
+    ns_str project = ns_path_join(directory, ns_str_cstr("../nscode/ns_cook"));
     ns_str manifest = ns_path_join(project, ns_str_cstr("ns.mod"));
     if (!ns_file_exists(manifest)) {
         ns_str_free(project);
-        project = ns_path_join(directory, ns_str_cstr("../share/nscode/ns_tex"));
+        project = ns_path_join(directory, ns_str_cstr("../share/nscode/ns_cook"));
     }
     ns_str_free(manifest);
     ns_str_free(directory);
     return project;
 }
-#endif
 
 static void ns_build_cache_collect(ns_build_cache *cache, ns_build_input *in) {
     // A rebuilt ns emits different code from the same sources.
@@ -2812,20 +2810,12 @@ static void ns_build_cache_collect(ns_build_cache *cache, ns_build_input *in) {
     ns_str_free(manifest);
     ns_build_cache_add_package(cache, in->icon);
     ns_build_cache_add_package(cache, in->shell);
-    ns_str self_cook = ns_project_current_executable();
-    ns_str cook_dir = ns_path_dirname_safe(self_cook);
-    ns_str cook_launcher = ns_path_join(cook_dir, ns_str_cstr("ns_cook"));
-    ns_build_cache_add_package(cache, cook_launcher);
-    ns_str_free(cook_launcher);
-    ns_str_free(cook_dir);
-    ns_str_free(self_cook);
-#ifdef NS_DARWIN
-    // Apple packaging delegates to ns_tex. A change to its launcher, rules or
-    // packer must refresh the bundle even when application sources are intact.
+    // Packaging delegates to ns_cook. A change to its launcher, rules or
+    // encoders must refresh the bundle even when application sources are intact.
     ns_str self = ns_project_current_executable();
-    ns_str tool_project = ns_tex_project_path(self);
+    ns_str tool_project = ns_cook_project_path(self);
     ns_str directory = ns_path_dirname_safe(self);
-    ns_str launcher = ns_path_join(directory, ns_str_cstr("ns_tex"));
+    ns_str launcher = ns_path_join(directory, ns_str_cstr("ns_cook"));
     ns_str tool_manifest = ns_path_join(tool_project, ns_str_cstr("ns.mod"));
     ns_str tool_sources = ns_path_join(tool_project, ns_str_cstr("src"));
     ns_build_cache_add_package(cache, launcher);
@@ -2837,7 +2827,6 @@ static void ns_build_cache_collect(ns_build_cache *cache, ns_build_input *in) {
     ns_str_free(directory);
     ns_str_free(tool_project);
     ns_str_free(self);
-#endif
 
     ns_project_source *sources = ns_project_sources(in->scope, in->filename);
     for (i32 i = 0, count = ns_array_length(sources); i < count; i++) {
@@ -4186,13 +4175,6 @@ static i32 ns_cook_command(i32 argc, const char **argv) {
     }
     if (!valid || !platform || !output)
         ns_exit(1, "cook", "usage: ns cook [path] --platform <ios|macos|windows|linux|android|visionos> --output <resources>\n");
-#ifdef NS_DARWIN
-    if (!strcmp(platform, "ios") || !strcmp(platform, "macos") ||
-        !strcmp(platform, "iphoneos") || !strcmp(platform, "iphonesimulator") ||
-        !strcmp(platform, "macosx") || !strcmp(platform, "darwin")) {
-        return ns_cook_launch("ns_tex", root, !strcmp(platform, "darwin") ? "macos" : platform, output);
-    }
-#endif
     return ns_cook_launch("ns_cook", root, platform, output);
 }
 

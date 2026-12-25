@@ -9,13 +9,17 @@ fn test_rule() {
     let mac = cook_parse(manifest, "macos")
     assert mac.enabled && mac.format == "astc_4x4" && mac.max_size == 0 && !mac.srgb
     assert !cook_parse(manifest, "visionos").enabled
+    assert cook_parse("[cook.ios]\n", "ios").format == "astc_4x4"
+    assert cook_parse("[cook.linux]\n", "linux").format == "bc3"
+    assert cook_converter_quality("thorough") == "Production"
+    assert cook_converter_quality("medium") == "Normal"
+    assert cook_apple_platform("visionos") && !cook_apple_platform("android")
     let conventional = cook_parse("source = \"code\"\n[cook.ios]\nformat = \"astc_6x6\"\n", "ios")
     assert conventional.asset_count == 2
     assert conventional.assets[0] == "assets" && conventional.assets[1] == "code/assets"
     assert cook_glob("res/sub/thing.png", "res/*/*.p?g")
     assert !cook_glob("res/thing.jpg", "*.png")
     assert cook_glob("", "*")
-    assert cook_quote("a'b c") == "'a'\"'\"'b c'"
     assert cook_relative("res/icon.png")
     assert !cook_relative("../src/file")
     assert !cook_relative("res/../src/file")
@@ -24,7 +28,7 @@ fn test_rule() {
 }
 
 fn test_ktx(srgb: bool) {
-    // One 6x6 block, with a smaller 5x3 texture and original atlas dimensions.
+    // One 6x6 block, with a smaller 5x3 texture.
     let ktx = [u8](84)
     ktx[0] = 171 as u8
     ktx[1] = 75 as u8
@@ -51,17 +55,9 @@ fn test_ktx(srgb: bool) {
     for i in 0 to 16 { ktx[68 + i] = (i * 11) as u8 }
     let rule = cook_parse("[cook.ios]\nformat = \"astc_6x6\"\n", "ios")
     rule.srgb = srgb
-    let result = cook_pack(ktx, 84, rule, 1152, 384)
-    assert result.len == 48
-    assert result[0] == 78 && result[1] == 83 && result[2] == 84 && result[3] == 88
-    assert cook_u32(result, 4) == 1
-    let format = 70
-    if srgb { format += 1 }
-    assert cook_u32(result, 8) == format
-    assert cook_u32(result, 12) == 5 && cook_u32(result, 16) == 3
-    assert cook_u32(result, 20) == 1152 && cook_u32(result, 24) == 384
-    assert cook_u32(result, 28) == 16
-    for i in 0 to 16 { assert result[32 + i] == ktx[68 + i] }
+    let payload = cook_ktx_payload(ktx, rule, 5, 3)
+    assert payload.len == 16
+    for i in 0 to 16 { assert payload[i] == ktx[68 + i] }
 }
 
 fn main() {

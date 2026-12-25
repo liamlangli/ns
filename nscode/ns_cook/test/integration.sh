@@ -3,14 +3,14 @@
 set -eu
 tool=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 root=$(CDPATH= cd -- "$tool/../.." && pwd)
-launcher=${1:-"$tool/ns_tex"}
+launcher=${1:-"$tool/ns_cook"}
 NS_EXECUTABLE=${NS_EXECUTABLE:-"$root/bin/ns"}
 export NS_EXECUTABLE
 if ! xcrun --find textureconverter >/dev/null 2>&1; then
-    echo 'ns_tex integration: skipped (Xcode textureconverter unavailable)'
+    echo 'ns_cook integration: skipped (Xcode textureconverter unavailable)'
     exit 0
 fi
-temporary=$(mktemp -d "${TMPDIR:-/tmp}/ns_tex cook's test.XXXXXX")
+temporary=$(mktemp -d "${TMPDIR:-/tmp}/ns_cook cook's test.XXXXXX")
 trap 'rm -rf "$temporary"' EXIT HUP INT TERM
 mkdir -p "$temporary/res/tex" "$temporary/bin/output/res/tex"
 cp "$root/nscode/ns_vision/assets/ns_vision.png" "$temporary/res/tex/icon's name.png"
@@ -19,7 +19,7 @@ cp "$temporary/res/tex/skip.png" "$temporary/bin/output/res/tex/skip.png"
 printf stale > "$temporary/bin/output/res/tex/skip.png.nstex"
 cat > "$temporary/ns.mod" <<'EOF'
 schema = "ns.mod/v2"
-name = "ns-tex-run-test"
+name = "ns-cook-run-test"
 version = "0.1.0"
 type = "app"
 target = "exec"
@@ -46,7 +46,7 @@ fn main() {
     assert os_file_size("res/tex/icon's name.png.nstex") > 32
     assert os_file_size("res/tex/icon's name.png") < 0
     assert os_file_size("res/tex/skip.png") > 0
-    print("ns_tex native run passed\n")
+    print("ns_cook native run passed\n")
 }
 EOF
 cp "$temporary/res/tex/icon's name.png" "$temporary/bin/output/res/tex/icon's name.png"
@@ -70,19 +70,13 @@ NS_ASTCENC=/missing/astcenc \
 cmp "$temporary/bin/mac-output/res/tex/icon's name.png.nstex" "$temporary/bin/driver-output/res/tex/icon's name.png.nstex"
 NS_ASTCENC=/missing/astcenc \
     "$NS_EXECUTABLE" run "$temporary" > "$temporary/run.log" 2>&1
-grep -q 'ns_tex native run passed' "$temporary/run.log"
+grep -q 'ns_cook native run passed' "$temporary/run.log"
 sed 's/target = "exec"/target = "eval"/' "$temporary/ns.mod" > "$temporary/patch.mod"
 mv "$temporary/patch.mod" "$temporary/ns.mod"
 NS_ASTCENC=/missing/astcenc \
     "$NS_EXECUTABLE" patch --cook-platform ios "$temporary" > "$temporary/patch.log" 2>&1
-test -s "$temporary/bin/ns-tex-run-test_patch/ns-tex-run-test.nsapp"
-test ! -e "$temporary/bin/ns-tex-run-test_patch/cook-staging"
-printf bad > "$temporary/bad.ktx"
-if "$NS_EXECUTABLE" run "$tool" --pack "$temporary/bad.ktx" "$temporary/bad.nstex" astc_6x6 false 96 96 > "$temporary/invalid.log" 2>&1; then
-    echo 'Malformed KTX unexpectedly accepted' >&2
-    exit 1
-fi
-test ! -e "$temporary/bad.nstex"
+test -s "$temporary/bin/ns-cook-run-test_patch/ns-cook-run-test.nsapp"
+test ! -e "$temporary/bin/ns-cook-run-test_patch/cook-staging"
 mkdir -p "$temporary/bin/linked-output"
 ln -s "$temporary/res" "$temporary/bin/linked-output/res"
 if "$launcher" "$temporary" ios "$temporary/bin/linked-output" > "$temporary/symlink.log" 2>&1; then

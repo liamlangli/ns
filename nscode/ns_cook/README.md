@@ -1,0 +1,62 @@
+# ns_cook
+
+Cross-platform GPU texture cooking written in Nanoscript. `ns_cook` reads the
+project's `ns.mod`, selects its `[cook.<platform>]` rule, resizes and encodes
+selected images, and packs NSTX v1 files for `gpu_texture_load_cooked` and UI
+atlases.
+
+```sh
+make                         # bin/ns_cook, alongside bin/ns
+make install                 # install launcher and .ns sources into the SDK
+bin/ns_cook /absolute/project ios /absolute/project/bin/resources
+bin/ns_cook /absolute/project windows /absolute/project/bin/win-resources
+```
+
+`make` and `make install` include the tool. Installed sources live in
+`share/nscode/ns_cook`; projects call the `ns_cook` executable beside their `ns`
+executable. `NS_EXECUTABLE` may select the ns runtime explicitly. The source
+launcher `nscode/ns_cook/ns_cook` also works without installation.
+
+The third argument is an already copied resource directory. The tool replaces
+selected packaged images with `<original path>.nstex` only after successful
+encoding, and never rewrites source assets. Outputs must be separate from
+source directories; output symlink directories are rejected. Cached results
+live in the input project's `bin/.ns-cook/`, keyed by source content, manifest,
+tool sources and encoder identity.
+
+Supported platforms: `ios`, `macos`, `windows`, `linux`, `android`, `visionos`,
+`wasm`, `wasm_mobile` (plus Apple SDK aliases `iphoneos`, `iphonesimulator`,
+`macosx`, `darwin`, `xros`, `xrsimulator`).
+Supported formats: `astc_4x4`, `astc_6x6`, `bc1`, `bc3`, optionally
+`srgb = true` (BC1 sRGB is unsupported). Omitted `format` defaults to `astc_4x4`
+for `ios` and `macos`, and `bc3` elsewhere.
+The other rule keys are `max_size`, `include`, `exclude` and `quality`.
+`max_size` defaults to 512 for `ios`, `android`, `visionos` and `wasm_mobile`,
+and 0 (unlimited) elsewhere. Alpha stays straight and original atlas
+dimensions are preserved in the NSTX header.
+
+BC1 and BC3 are encoded inside `ns_cook`. For ASTC on Apple platforms (`ios`,
+`macos`, `visionos`), `ns_cook` uses Xcode's `textureconverter` (discovered via
+`xcrun --find textureconverter`, or overridden with `NS_TEXTURECONVERTER`) and
+validates its single-mip KTX1 output. Elsewhere (or when `textureconverter` is
+unavailable), ASTC uses `astcenc` (from `NS_ASTCENC`, `NS_COOK_ASTCENC`, beside
+`ns_cook`, or on `PATH`; build one with `sh scripts/bootstrap_astcenc.sh`).
+
+The manifest reader supports one-line quoted string values and arrays with
+`*`/`?` globs and trailing comments. It reads top-level `assets` and `source`;
+without explicit assets it scans `assets` and `<source>/assets`. Missing
+asset roots are skipped. Unknown cook options, unsupported formats, malformed
+arrays, 16-bit data PNGs and invalid encoder output fail the build. Mesh/VAT
+data and CPU-read images should be excluded from compression.
+
+Tests:
+
+```sh
+bin/ns test nscode/ns_cook
+NS_COOK_TEST_NS=$PWD/bin/ns NS_COOK_TEST_TOOL=$PWD/bin/ns_cook bin/ns run test/ns_cook_test.ns
+sh nscode/ns_cook/test/integration.sh
+```
+
+The integration test uses Xcode's real `textureconverter` and skips when it is
+unavailable. `ns cook`, `ns run`, `ns build`, and `ns patch --cook-platform`
+all delegate to this tool.

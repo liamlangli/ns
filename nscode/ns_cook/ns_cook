@@ -3,7 +3,7 @@
 set -eu
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
     echo "Usage: ns_cook PROJECT_ROOT PLATFORM OUTPUT"
-    echo "Cook textures from ns.mod into an already copied resource directory."
+    echo "Cook textures from ns.mod into an already copied resource directory (ASTC uses Xcode textureconverter on Apple platforms, else astcenc)."
     exit 0
 fi
 if [ "$#" -ne 3 ]; then
@@ -37,5 +37,8 @@ if [ -z "${NS_ASTCENC:-}" ]; then
         NS_ASTCENC=$(command -v astcenc-neon)
     fi
 fi
-export NS_COOK_ROOT NS_COOK_NS NS_ASTCENC
+if [ -z "${NS_TEXTURECONVERTER:-}" ] && [ "$(uname -s)" = Darwin ]; then
+    NS_TEXTURECONVERTER=$(xcrun --find textureconverter 2>/dev/null || true)
+fi
+export NS_COOK_ROOT NS_COOK_NS NS_ASTCENC NS_TEXTURECONVERTER
 exec "$NS_COOK_NS" run "$NS_COOK_ROOT" "$root" "$2" "$output"

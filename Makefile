@@ -361,7 +361,7 @@ install-nsc: nsc
 
 .PHONY: apps install-apps
 # Every nscode project with an ns.mod is an app: `make` builds each one beside
-# bin/ns and `make install` installs it, so `ns <word>` (`ns lens`, `ns tex`)
+# bin/ns and `make install` installs it, so `ns <word>` (`ns lens`, `ns cook`)
 # finds it as ns_<word> or <word> (scripts/nscode_apps.sh).
 apps: $(TARGET)$(NS_SUFFIX) std
 	$(Q)sh scripts/nscode_apps.sh build $(CURDIR)/$(TARGET)$(NS_SUFFIX) $(CURDIR)/$(NS_BINDIR)
@@ -505,11 +505,11 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	sh test/ns_profile_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_lens
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_font
-	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_tex
+	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_cook
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_vision
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) lint nsc
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nsc
-	sh nscode/ns_tex/test/integration.sh
+	sh nscode/ns_cook/test/integration.sh
 	sh test/ns_check_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_install_test.sh
 	sh test/ns_wasm_project_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
