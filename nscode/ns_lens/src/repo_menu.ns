@@ -14,8 +14,8 @@ fn lens_repo_menu_shown() bool { return lens_mobile() }
 
 // The map mode menu follows the Repo button where there is one.
 fn lens_repo_menu_end() f64 {
-    if lens_repo_menu_shown() { return LENS_REPO_X + LENS_REPO_W }
-    return LENS_EDIT_X + LENS_EDIT_W
+    if lens_repo_menu_shown() { return lens_repo_x() + LENS_REPO_W }
+    return lens_edit_x() + LENS_EDIT_W
 }
 
 fn lens_repo_label(index: i32) str {
@@ -51,10 +51,11 @@ fn lens_repo_menu_close() {
 
 fn lens_repo_menu_mouse(v: ref view) bool {
     if lens_repo_menu_shown() == false { return false }
+    let x = lens_repo_x()
     let y = lens_mode_popup_y()
-    g_lens_repo_menu_block = g_lens_repo_menu_open && raw_hit(v, LENS_REPO_X, y, LENS_REPO_MENU_W, LENS_MODE_ITEM * (LENS_REPO_ITEMS as f64))
+    g_lens_repo_menu_block = g_lens_repo_menu_open && raw_hit(v, x, y, LENS_REPO_MENU_W, LENS_MODE_ITEM * (LENS_REPO_ITEMS as f64))
     if v.mouse_pressed == false { return false }
-    if raw_hit(v, LENS_REPO_X, lens_mode_y(), LENS_REPO_W, LENS_MODE_H) {
+    if raw_hit(v, x, lens_mode_y(), LENS_REPO_W, LENS_MODE_H) {
         g_lens_repo_menu_open = !g_lens_repo_menu_open
         g_lens_edit_menu_open = false
         g_lens_help_menu_open = false
@@ -78,13 +79,14 @@ fn lens_repo_menu_mouse(v: ref view) bool {
 
 fn lens_draw_repo_menu(r: ref ui_renderer, v: ref view) {
     if lens_repo_menu_shown() == false { return }
-    lens_draw_menu_button(r, LENS_REPO_X, lens_mode_y(), LENS_REPO_W, LENS_MODE_H, "Repo", g_lens_repo_menu_open)
+    let x = lens_repo_x()
+    lens_draw_menu_button(r, x, lens_mode_y(), LENS_REPO_W, LENS_MODE_H, "Repo", g_lens_repo_menu_open)
     if g_lens_repo_menu_open == false { return }
     let top = lens_mode_popup_y()
-    lens_draw_menu_popup(r, LENS_REPO_X, top, LENS_REPO_MENU_W, LENS_MODE_ITEM * (LENS_REPO_ITEMS as f64))
+    lens_draw_menu_popup(r, x, top, LENS_REPO_MENU_W, LENS_MODE_ITEM * (LENS_REPO_ITEMS as f64))
     for index in 0 to LENS_REPO_ITEMS {
         let row = top + (index as f64) * LENS_MODE_ITEM
-        if raw_hit(v, LENS_REPO_X, row, LENS_REPO_MENU_W, LENS_MODE_ITEM) { lens_draw_menu_row_hi(r, LENS_REPO_X, row, LENS_REPO_MENU_W) }
-        draw_text_clipped(r, LENS_REPO_X + 10.0, ui_text_v_center_y(r, row, LENS_MODE_ITEM, small_px(), FONT_MONO()), LENS_REPO_MENU_W - 20.0, LENS_MODE_ITEM, lens_repo_label(index), small_px(), col_text())
+        if raw_hit(v, x, row, LENS_REPO_MENU_W, LENS_MODE_ITEM) { lens_draw_menu_row_hi(r, x, row, LENS_REPO_MENU_W) }
+        draw_text_clipped(r, x + 10.0, ui_text_v_center_y(r, row, LENS_MODE_ITEM, small_px(), FONT_MONO()), LENS_REPO_MENU_W - 20.0, LENS_MODE_ITEM, lens_repo_label(index), small_px(), col_text())
     }
 }

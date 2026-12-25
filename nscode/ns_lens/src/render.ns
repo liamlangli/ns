@@ -205,6 +205,8 @@ fn col_blue() u32 { return ui_pack_color("#b0b0b0") }
 fn render_frame(r: ref ui_renderer, v: ref view) {
     status_sample(os_time())
     ui_resize(r)
+    g_lens_titlebar_left = view_titlebar_inset_left(v)
+    g_lens_titlebar_right = view_titlebar_inset_right(v)
     g_mouse_x = ui_content_x(r, v.mouse_x)
     g_mouse_y = ui_content_y(r, v.mouse_y)
     lens_touch_update(r, v)
@@ -223,6 +225,24 @@ lit STATUS_BAR_H = 28.0
 fn lens_draw_top_bar(r: ref ui_renderer, top: f64) {
     let s = ui_surface_rect(r)
     ui_fill_rect(r, s.x, s.y, s.w, top + LENS_TOP_BAR_H - s.y, col_bar(), 0.0)
+}
+
+fn lens_draw_window_title(r: ref ui_renderer, top: f64, w: f64, menus_end: f64) {
+    let title = lens_window_title_text()
+    if title == "" { return }
+    let left_lim = menus_end + 16.0
+    let right_lim = w - g_lens_titlebar_right - 12.0
+    let avail = right_lim - left_lim
+    if avail < 40.0 { return }
+    let tw = ui_text_width(r, title, small_px(), FONT_MONO())
+    if tw <= 0.0 { tw = title.len as f64 * small_px() * 0.6 }
+    let tx = (w - tw) * 0.5
+    if tx < left_lim || tx + tw > right_lim {
+        tx = right_lim - tw
+        if tx < left_lim { tx = left_lim }
+    }
+    let ty = ui_text_v_center_y(r, top, LENS_TOP_BAR_H, small_px(), FONT_MONO())
+    draw_text_clipped(r, tx, ty, clamp(right_lim - tx, 0.0, avail), LENS_TOP_BAR_H, title, small_px(), col_muted())
 }
 
 fn draw_status_bar(r: ref ui_renderer, x: f64, y: f64, w: f64, detail: lens_detail) {

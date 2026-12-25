@@ -5,9 +5,9 @@ use ui
 
 lit SCOPE_RADIUS: f64 = 3.0
 lit SCOPE_PANEL_RADIUS: f64 = 4.0
-lit SCOPE_TAB_BAR_H: f64 = 28.0
+lit SCOPE_TAB_BAR_H: f64 = 32.0
 lit SCOPE_NAV_BAR_H: f64 = 32.0
-lit SCOPE_TOP_BAR_H: f64 = 60.0
+lit SCOPE_TOP_BAR_H: f64 = 64.0
 lit SCOPE_CTRL_H: f64 = 22.0
 lit SCOPE_ROW_H: f64 = 26.0
 lit SCOPE_FONT_PX: f64 = 13.0

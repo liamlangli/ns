@@ -44,6 +44,33 @@ static void (*_view_win_frame_end)(void);
 static ns_bool (*_view_win_close_interceptor)(void);
 static ns_bool _in_run_loop;
 static ns_bool _in_sizemove;
+static ns_bool _fullscreen;
+static i32 _caption_hover;
+static i32 _caption_pressed;
+static f64 _last_titlebar_h = 32.0;
+#define VIEW_WIN_CAPTION_BTN_W 46.0
+#define VIEW_WIN_CAPTION_RIGHT_INSET (VIEW_WIN_CAPTION_BTN_W * 3.0)
+#ifndef SM_CXPADDEDBORDER
+#define SM_CXPADDEDBORDER 92
+#endif
+#ifndef TME_NONCLIENT
+#define TME_NONCLIENT 0x00000010
+#endif
+#ifndef WM_NCMOUSELEAVE
+#define WM_NCMOUSELEAVE 0x02A2
+#endif
+
+typedef struct view_win_margins {
+    int cxLeftWidth;
+    int cxRightWidth;
+    int cyTopHeight;
+    int cyBottomHeight;
+} view_win_margins;
+
+typedef HRESULT (WINAPI *pfn_DwmExtendFrameIntoClientArea)(HWND hwnd, const view_win_margins *margins);
+typedef HRESULT (WINAPI *pfn_DwmSetWindowAttribute)(HWND hwnd, DWORD attr, LPCVOID value, DWORD size);
+static pfn_DwmExtendFrameIntoClientArea _pDwmExtendFrameIntoClientArea;
+static pfn_DwmSetWindowAttribute _pDwmSetWindowAttribute;
 static HANDLE _frame_timer;
 static ns_bool _frame_timer_armed;
 static ULONGLONG _frame_timer_deadline_qpc;
@@ -86,7 +113,9 @@ static void view_win_timer_cancel(void) {
 
 typedef BOOL (WINAPI *pfn_SetProcessDpiAwarenessContext)(HANDLE value);
 typedef UINT (WINAPI *pfn_GetDpiForWindow)(HWND hwnd);
+typedef int (WINAPI *pfn_GetSystemMetricsForDpi)(int index, UINT dpi);
 static pfn_GetDpiForWindow _pGetDpiForWindow;
+static pfn_GetSystemMetricsForDpi _pGetSystemMetricsForDpi;
 
 static void view_win_dpi_init(void) {
     static ns_bool initialized;
@@ -101,6 +130,63 @@ static void view_win_dpi_init(void) {
         set_ctx((HANDLE)(intptr_t)-4);
     }
     _pGetDpiForWindow = (pfn_GetDpiForWindow)(void *)GetProcAddress(user32, "GetDpiForWindow");
+    _pGetSystemMetricsForDpi = (pfn_GetSystemMetricsForDpi)(void *)GetProcAddress(user32, "GetSystemMetricsForDpi");
+}
+
+static void view_win_dwm_init(void) {
+    static ns_bool initialized;
+    if (initialized) return;
+    initialized = true;
+    HMODULE dwmapi = LoadLibraryW(L"dwmapi.dll");
+    if (!dwmapi) return;
+    _pDwmExtendFrameIntoClientArea =
+        (pfn_DwmExtendFrameIntoClientArea)(void *)GetProcAddress(dwmapi, "DwmExtendFrameIntoClientArea");
+    _pDwmSetWindowAttribute =
+        (pfn_DwmSetWindowAttribute)(void *)GetProcAddress(dwmapi, "DwmSetWindowAttribute");
+}
+
+static int view_win_metric(int index, UINT dpi) {
+    if (_pGetSystemMetricsForDpi && dpi > 0) {
+        return _pGetSystemMetricsForDpi(index, dpi);
+    }
+    return GetSystemMetrics(index);
+}
+
+static UINT view_win_hwnd_dpi(HWND hwnd) {
+    if (_pGetDpiForWindow && hwnd) {
+        UINT dpi = _pGetDpiForWindow(hwnd);
+        if (dpi > 0) return dpi;
+    }
+    return 96;
+}
+
+static void view_win_apply_dwm_frame(HWND hwnd, ns_bool fullscreen) {
+    if (!hwnd) return;
+    view_win_dwm_init();
+    if (_pDwmSetWindowAttribute) {
+        BOOL dark = TRUE;
+        if (FAILED(_pDwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark)))) {
+            _pDwmSetWindowAttribute(hwnd, 19, &dark, sizeof(dark));
+        }
+    }
+    if (_pDwmExtendFrameIntoClientArea) {
+        view_win_margins margins = { 0, 0, fullscreen ? 0 : 1, 0 };
+        _pDwmExtendFrameIntoClientArea(hwnd, &margins);
+    }
+}
+
+static f64 view_win_caption_height(void) {
+    f64 h = view_titlebar_requested_height();
+    if (h < 24.0) h = 24.0;
+    if (h > 48.0) h = 48.0;
+    return h;
+}
+
+static i32 view_win_caption_btn_from_hit(WPARAM hit) {
+    if (hit == HTMINBUTTON) return 1;
+    if (hit == HTMAXBUTTON) return 2;
+    if (hit == HTCLOSE) return 3;
+    return 0;
 }
 
 static f64 view_win_dpi_ratio(HWND hwnd) {
@@ -348,6 +434,161 @@ static LPCWSTR view_win_cursor_id(i32 cursor) {
 
 static LRESULT CALLBACK view_win_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     switch (msg) {
+        case WM_NCCALCSIZE: {
+            if (wparam == TRUE) {
+                if (_fullscreen) return 0;
+                NCCALCSIZE_PARAMS *params = (NCCALCSIZE_PARAMS *)lparam;
+                UINT dpi = view_win_hwnd_dpi(hwnd);
+                int pad = view_win_metric(SM_CXPADDEDBORDER, dpi);
+                int frame_x = view_win_metric(SM_CXSIZEFRAME, dpi) + pad;
+                int frame_y = view_win_metric(SM_CYSIZEFRAME, dpi) + pad;
+                if (IsZoomed(hwnd)) {
+                    params->rgrc[0].left += frame_x;
+                    params->rgrc[0].right -= frame_x;
+                    params->rgrc[0].top += frame_y;
+                    params->rgrc[0].bottom -= frame_y;
+                } else {
+                    params->rgrc[0].left += frame_x;
+                    params->rgrc[0].right -= frame_x;
+                    params->rgrc[0].bottom -= frame_y;
+                }
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        case WM_NCHITTEST: {
+            if (_fullscreen) return HTCLIENT;
+            POINT spt = { GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
+            POINT cpt = spt;
+            ScreenToClient(hwnd, &cpt);
+            f64 ratio = _view.display_ratio > 0.0 ? _view.display_ratio : 1.0;
+            if (!IsZoomed(hwnd)) {
+                LRESULT def_hit = DefWindowProcW(hwnd, msg, wparam, lparam);
+                if (def_hit == HTLEFT || def_hit == HTRIGHT || def_hit == HTBOTTOM ||
+                    def_hit == HTBOTTOMLEFT || def_hit == HTBOTTOMRIGHT ||
+                    def_hit == HTTOPLEFT || def_hit == HTTOPRIGHT) {
+                    return def_hit;
+                }
+                RECT client;
+                if (GetClientRect(hwnd, &client)) {
+                    UINT dpi = view_win_hwnd_dpi(hwnd);
+                    int pad = view_win_metric(SM_CXPADDEDBORDER, dpi);
+                    int frame_x = view_win_metric(SM_CXSIZEFRAME, dpi) + pad;
+                    int top_band = (int)(5.0 * ratio + 0.5);
+                    if (top_band < 4) top_band = 4;
+                    if (cpt.y >= 0 && cpt.y < top_band) {
+                        if (cpt.x < frame_x) return HTTOPLEFT;
+                        if (cpt.x >= client.right - frame_x) return HTTOPRIGHT;
+                        return HTTOP;
+                    }
+                }
+            }
+            RECT client;
+            if (!GetClientRect(hwnd, &client)) return HTCLIENT;
+            f64 lw = (f64)(client.right - client.left) / ratio;
+            f64 lx = (f64)cpt.x / ratio;
+            f64 ly = (f64)cpt.y / ratio;
+            f64 cap_h = view_win_caption_height();
+            if (ly >= 0.0 && ly < cap_h && lx >= lw - VIEW_WIN_CAPTION_RIGHT_INSET && lx <= lw) {
+                if (lx >= lw - VIEW_WIN_CAPTION_BTN_W) return HTCLOSE;
+                if (lx >= lw - VIEW_WIN_CAPTION_BTN_W * 2.0) return HTMAXBUTTON;
+                return HTMINBUTTON;
+            }
+            f64 tb_h = view_platform_titlebar_height(&_view);
+            if (tb_h > 0.0 && ly >= 0.0 && ly < tb_h && lx >= 0.0 && lx < lw - VIEW_WIN_CAPTION_RIGHT_INSET) {
+                if (!view_titlebar_is_no_drag(&_view, lx, ly)) return HTCAPTION;
+            }
+            return HTCLIENT;
+        }
+        case WM_NCMOUSEMOVE: {
+            i32 btn = view_win_caption_btn_from_hit(wparam);
+            if (btn != _caption_hover) {
+                _caption_hover = btn;
+                view_request_frame(&_view, 1);
+            }
+            if (btn != 0) {
+                TRACKMOUSEEVENT tme = {0};
+                tme.cbSize = sizeof(tme);
+                tme.dwFlags = TME_NONCLIENT | TME_LEAVE;
+                tme.hwndTrack = hwnd;
+                TrackMouseEvent(&tme);
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        case WM_NCMOUSELEAVE: {
+            ns_bool changed = (_caption_hover != 0);
+            _caption_hover = 0;
+            if (!(GetKeyState(VK_LBUTTON) & 0x8000) && _caption_pressed != 0) {
+                _caption_pressed = 0;
+                changed = true;
+            }
+            if (changed) view_request_frame(&_view, 1);
+            return 0;
+        }
+        case WM_NCLBUTTONDOWN: {
+            i32 btn = view_win_caption_btn_from_hit(wparam);
+            if (btn != 0) {
+                _caption_pressed = btn;
+                _caption_hover = btn;
+                view_request_frame(&_view, 1);
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        case WM_NCLBUTTONUP: {
+            i32 btn = view_win_caption_btn_from_hit(wparam);
+            if (btn != 0) {
+                i32 was = _caption_pressed;
+                _caption_pressed = 0;
+                view_request_frame(&_view, 1);
+                if (was == btn) {
+                    if (btn == 1) PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+                    else if (btn == 2) PostMessageW(hwnd, WM_SYSCOMMAND, IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);
+                    else if (btn == 3) PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                }
+                return 0;
+            }
+            if (_caption_pressed != 0) {
+                _caption_pressed = 0;
+                view_request_frame(&_view, 1);
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        case WM_NCRBUTTONUP: {
+            if (wparam == HTCAPTION) {
+                HMENU sys_menu = GetSystemMenu(hwnd, FALSE);
+                if (sys_menu) {
+                    BOOL zoomed = IsZoomed(hwnd);
+                    EnableMenuItem(sys_menu, SC_RESTORE, MF_BYCOMMAND | (zoomed ? MF_ENABLED : MF_GRAYED));
+                    EnableMenuItem(sys_menu, SC_MOVE, MF_BYCOMMAND | (zoomed ? MF_GRAYED : MF_ENABLED));
+                    EnableMenuItem(sys_menu, SC_SIZE, MF_BYCOMMAND | (zoomed ? MF_GRAYED : MF_ENABLED));
+                    EnableMenuItem(sys_menu, SC_MINIMIZE, MF_BYCOMMAND | MF_ENABLED);
+                    EnableMenuItem(sys_menu, SC_MAXIMIZE, MF_BYCOMMAND | (zoomed ? MF_GRAYED : MF_ENABLED));
+                    EnableMenuItem(sys_menu, SC_CLOSE, MF_BYCOMMAND | MF_ENABLED);
+                    int cmd = TrackPopupMenu(sys_menu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
+                                             GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam), 0, hwnd, NULL);
+                    if (cmd) PostMessageW(hwnd, WM_SYSCOMMAND, (WPARAM)cmd, 0);
+                }
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        case WM_NCACTIVATE:
+            view_request_frame(&_view, 1);
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        case WM_KILLFOCUS:
+            if (_caption_hover != 0 || _caption_pressed != 0) {
+                _caption_hover = 0;
+                _caption_pressed = 0;
+                view_request_frame(&_view, 1);
+            }
+            return 0;
+        case WM_CAPTURECHANGED:
+            if (_caption_pressed != 0) {
+                _caption_pressed = 0;
+                view_request_frame(&_view, 1);
+            }
+            return 0;
         case WM_ERASEBKGND:
             return 1;
         case WM_SETFOCUS:
@@ -360,6 +601,10 @@ static LRESULT CALLBACK view_win_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         case WM_MOUSEMOVE: {
+            if (_caption_hover != 0) {
+                _caption_hover = 0;
+                view_request_frame(&_view, 1);
+            }
             f64 ratio = _view.display_ratio > 0.0 ? _view.display_ratio : 1.0;
             view_on_mouse_move(&_view, (f64)GET_X_LPARAM(lparam) / ratio, (f64)GET_Y_LPARAM(lparam) / ratio);
             return 0;
@@ -637,18 +882,20 @@ static view *view_win_create(const char *title, i32 width, i32 height) {
 
     WNDCLASSEXW wc = {0};
     wc.cbSize = sizeof(wc);
-    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wc.lpfnWndProc = view_win_proc;
     wc.hInstance = _hinstance;
     wc.hIcon = _icon_big;
     wc.hIconSm = _icon_small;
     wc.hCursor = LoadCursorW(NULL, (LPCWSTR)(uintptr_t)IDC_ARROW);
+    wc.hbrBackground = CreateSolidBrush(RGB(18, 18, 18));
     wc.lpszClassName = L"ns_view_window";
     RegisterClassExW(&wc);
 
     RECT rect = {0, 0, width, height};
     const DWORD style = WS_OVERLAPPEDWINDOW;
     AdjustWindowRect(&rect, style, FALSE);
+    rect.top = 0;
     wchar_t *wtitle = view_win_utf8_to_wide(title);
     _hwnd = CreateWindowExW(0, wc.lpszClassName, wtitle ? wtitle : L"", style,
                             CW_USEDEFAULT, CW_USEDEFAULT,
@@ -656,6 +903,10 @@ static view *view_win_create(const char *title, i32 width, i32 height) {
                             NULL, NULL, _hinstance, NULL);
     free(wtitle);
     if (!_hwnd) return ns_null;
+    view_win_dwm_init();
+    view_win_apply_dwm_frame(_hwnd, false);
+    SetWindowPos(_hwnd, NULL, 0, 0, 0, 0,
+                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     if (_icon_big) SendMessageW(_hwnd, WM_SETICON, ICON_BIG, (LPARAM)_icon_big);
     if (_icon_small) SendMessageW(_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)_icon_small);
 
@@ -767,7 +1018,6 @@ void view_platform_set_title(view *v, const char *title) {
 // Borderless monitor coverage, the Windows form of fullscreen. The previous
 // style and placement are restored on the way out so the window returns to the
 // size and position the title bar had.
-static ns_bool _fullscreen;
 static LONG_PTR _fullscreen_style;
 static WINDOWPLACEMENT _fullscreen_placement;
 
@@ -776,24 +1026,81 @@ void view_platform_set_fullscreen(view *v, ns_bool fullscreen) {
     if (!_hwnd) return;
     ns_bool want = fullscreen ? true : false;
     if (want == _fullscreen) return;
+    _caption_hover = 0;
+    _caption_pressed = 0;
     if (want) {
         _fullscreen_style = GetWindowLongPtr(_hwnd, GWL_STYLE);
         _fullscreen_placement.length = sizeof(_fullscreen_placement);
         if (!GetWindowPlacement(_hwnd, &_fullscreen_placement)) return;
         MONITORINFO monitor = {.cbSize = sizeof(monitor)};
         if (!GetMonitorInfo(MonitorFromWindow(_hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+        _fullscreen = true;
+        view_win_apply_dwm_frame(_hwnd, true);
         SetWindowLongPtr(_hwnd, GWL_STYLE, _fullscreen_style & ~(WS_CAPTION | WS_THICKFRAME));
         SetWindowPos(_hwnd, HWND_TOP, monitor.rcMonitor.left, monitor.rcMonitor.top,
                      monitor.rcMonitor.right - monitor.rcMonitor.left,
                      monitor.rcMonitor.bottom - monitor.rcMonitor.top,
                      SWP_NOZORDER | SWP_FRAMECHANGED);
-        _fullscreen = true;
     } else {
+        _fullscreen = false;
         SetWindowLongPtr(_hwnd, GWL_STYLE, _fullscreen_style);
         SetWindowPlacement(_hwnd, &_fullscreen_placement);
+        view_win_apply_dwm_frame(_hwnd, false);
         SetWindowPos(_hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
-        _fullscreen = false;
     }
+}
+
+f64 view_platform_titlebar_height(view *v) {
+    if (!v || v != &_view || !_hwnd || _fullscreen) return 0.0;
+    return view_titlebar_requested_height();
+}
+
+f64 view_platform_titlebar_inset_left(view *v) {
+    ns_unused(v);
+    return 0.0;
+}
+
+f64 view_platform_titlebar_inset_right(view *v) {
+    if (!v || v != &_view || !_hwnd || _fullscreen) return 0.0;
+    return VIEW_WIN_CAPTION_RIGHT_INSET;
+}
+
+void view_platform_set_titlebar_height(view *v, f64 height) {
+    if (!v || v != &_view || !_hwnd) return;
+    if (height != _last_titlebar_h) {
+        _last_titlebar_h = height;
+        view_request_frame(&_view, 1);
+    }
+}
+
+i32 view_platform_titlebar_hovered_button(view *v) {
+    if (!v || v != &_view || !_hwnd || _fullscreen) return 0;
+    return _caption_hover;
+}
+
+i32 view_platform_titlebar_pressed_button(view *v) {
+    if (!v || v != &_view || !_hwnd || _fullscreen) return 0;
+    return _caption_pressed;
+}
+
+void view_platform_window_minimize(view *v) {
+    if (!v || v != &_view || !_hwnd) return;
+    ShowWindow(_hwnd, SW_MINIMIZE);
+}
+
+void view_platform_window_toggle_maximize(view *v) {
+    if (!v || v != &_view || !_hwnd) return;
+    ShowWindow(_hwnd, IsZoomed(_hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+}
+
+ns_bool view_platform_window_is_maximized(view *v) {
+    if (!v || v != &_view || !_hwnd) return false;
+    return IsZoomed(_hwnd) != 0;
+}
+
+ns_bool view_platform_window_is_fullscreen(view *v) {
+    if (!v || v != &_view || !_hwnd) return false;
+    return _fullscreen;
 }
 
 // view_capture_require is provided generically by view.c.

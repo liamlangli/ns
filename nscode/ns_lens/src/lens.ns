@@ -1158,7 +1158,12 @@ fn lens_render_empty(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     if g_lens_repos_open { lens_repos_keys(v) }
     lens_menu_mouse(v, w, h)
     let top = main_menu_h()
+    view_set_titlebar_height(v, LENS_TOP_BAR_H)
+    view_titlebar_clear_rects(v)
+    view_titlebar_add_no_drag(v, lens_file_x(), top, lens_help_menu_end() - lens_file_x(), LENS_TOP_BAR_H)
     ui_fill_surface(r, col_editor_bg())
+    lens_draw_top_bar(r, top)
+    lens_draw_window_title(r, top, w, lens_help_menu_end())
     view_set_cursor(v, VIEW_CURSOR_ARROW)
     let now = os_time()
     if now >= g_lens_empty_recent_poll {
@@ -1375,7 +1380,10 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     // With the controls hidden (lens_ui_toggle) the map is all there is: it
     // takes the whole window, and no hidden control takes the pointer.
     let shown = lens_ui_shown()
+    view_set_titlebar_height(v, LENS_TOP_BAR_H)
+    view_titlebar_clear_rects(v)
     if shown {
+        view_titlebar_add_no_drag(v, lens_file_x(), top, (lens_mode_x() + LENS_MODE_W) - lens_file_x(), LENS_TOP_BAR_H)
         lens_menu_mouse(v, w, h)
         lens_mode_handle(v, w)
         render_settings_mouse(v)
@@ -1711,6 +1719,7 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
 // shows while the controls are hidden.
 fn lens_draw_controls(r: ref ui_renderer, v: ref view, w: f64, h: f64, top: f64, body_h: f64, code_ready: i32, code_total: i32, bars_ready: i32, bars_total: i32) {
     lens_draw_top_bar(r, top)
+    lens_draw_window_title(r, top, w, lens_mode_x() + LENS_MODE_W)
     if lens_history_active() {
         lens_history_note(r, w, top, body_h)
     } else if lens_file_count() == 0 {

@@ -11,6 +11,19 @@ use view
 use ui
 
 lit LENS_FILE_X = 12.0
+let g_lens_titlebar_left: f64 = 0.0
+let g_lens_titlebar_right: f64 = 0.0
+
+fn lens_file_x() f64 {
+    if g_lens_titlebar_left > LENS_FILE_X { return g_lens_titlebar_left }
+    return LENS_FILE_X
+}
+
+fn lens_view_x() f64 { return lens_file_x() + LENS_FILE_W + 8.0 }
+
+fn lens_edit_x() f64 { return lens_view_x() + LENS_VIEW_W + 8.0 }
+
+fn lens_repo_x() f64 { return lens_edit_x() + LENS_EDIT_W + 8.0 }
 lit LENS_FILE_W = 64.0
 lit LENS_FILE_MENU_W = 220.0
 lit LENS_FILE_ITEMS = 8
@@ -147,7 +160,7 @@ fn lens_file_item_keys(i: i32) str {
 
 fn lens_recent_x() f64 {
     if lens_mobile() { return clamp(g_lens_view_w - lens_recent_width() - 12.0, 12.0, 100000.0) }
-    return LENS_FILE_X + LENS_FILE_MENU_W
+    return lens_file_x() + LENS_FILE_MENU_W
 }
 
 fn lens_recent_y() f64 {
@@ -773,7 +786,8 @@ fn lens_menu_mouse(v: ref view, w: f64, h: f64) {
     if lens_help_menu_mouse(v) { return }
     let pop_y = lens_mode_popup_y()
     let pop_h = LENS_MODE_ITEM * (lens_file_items() as f64)
-    g_lens_file_block = g_lens_file_open && raw_hit(v, LENS_FILE_X, pop_y, LENS_FILE_MENU_W, pop_h)
+    let file_x = lens_file_x()
+    g_lens_file_block = g_lens_file_open && raw_hit(v, file_x, pop_y, LENS_FILE_MENU_W, pop_h)
     g_lens_recent_block = g_lens_file_open && g_lens_recent_open && raw_hit(v, lens_recent_x(), lens_recent_y(), lens_recent_width(), lens_recent_h())
     // Pointing at a File row shows Open Recent's submenu for its own row and
     // hides it for the others; leaving the popup keeps it as it is.
@@ -781,7 +795,8 @@ fn lens_menu_mouse(v: ref view, w: f64, h: f64) {
         g_lens_recent_open = clamp_i(((g_mouse_y - pop_y) / LENS_MODE_ITEM) as i32, 0, lens_file_items() - 1) == LENS_FILE_RECENT
     }
     let view_pop_h = LENS_MODE_ITEM * (lens_view_items() as f64)
-    g_lens_view_block = g_lens_view_open && raw_hit(v, LENS_VIEW_X, pop_y, LENS_VIEW_MENU_W, view_pop_h)
+    let view_x = lens_view_x()
+    g_lens_view_block = g_lens_view_open && raw_hit(v, view_x, pop_y, LENS_VIEW_MENU_W, view_pop_h)
     let sx = lens_search_x(w)
     let sy = lens_search_y()
     g_lens_search_block = g_lens_search_open && raw_hit(v, sx, sy, lens_search_width(), lens_search_panel_h())
@@ -846,7 +861,7 @@ fn lens_menu_mouse(v: ref view, w: f64, h: f64) {
         v.mouse_pressed = false
         return
     }
-    if raw_hit(v, LENS_FILE_X, lens_mode_y(), LENS_FILE_W, LENS_MODE_H) {
+    if raw_hit(v, file_x, lens_mode_y(), LENS_FILE_W, LENS_MODE_H) {
         g_lens_file_open = g_lens_file_open == false
         g_lens_recent_open = false
         g_lens_branch_open = false
@@ -859,7 +874,7 @@ fn lens_menu_mouse(v: ref view, w: f64, h: f64) {
         v.mouse_pressed = false
         return
     }
-    if raw_hit(v, LENS_VIEW_X, lens_mode_y(), LENS_VIEW_W, LENS_MODE_H) {
+    if raw_hit(v, view_x, lens_mode_y(), LENS_VIEW_W, LENS_MODE_H) {
         g_lens_view_open = g_lens_view_open == false
         g_lens_file_open = false
         g_lens_branch_open = false
@@ -936,24 +951,25 @@ fn lens_menu_mouse(v: ref view, w: f64, h: f64) {
 }
 
 fn lens_draw_file_menu(r: ref ui_renderer, v: ref view) {
-    lens_draw_menu_button(r, LENS_FILE_X, lens_mode_y(), LENS_FILE_W, LENS_MODE_H, "File", g_lens_file_open)
+    let file_x = lens_file_x()
+    lens_draw_menu_button(r, file_x, lens_mode_y(), LENS_FILE_W, LENS_MODE_H, "File", g_lens_file_open)
     if g_lens_file_open == false {
         return
     }
     let pop_y = lens_mode_popup_y()
     let pop_h = LENS_MODE_ITEM * (lens_file_items() as f64)
-    lens_draw_menu_popup(r, LENS_FILE_X, pop_y, LENS_FILE_MENU_W, pop_h)
+    lens_draw_menu_popup(r, file_x, pop_y, LENS_FILE_MENU_W, pop_h)
     for i in 0 to lens_file_items() {
         let iy = pop_y + (i as f64) * LENS_MODE_ITEM
         let parent = i == LENS_FILE_RECENT && g_lens_recent_open
-        if parent || raw_hit(v, LENS_FILE_X, iy, LENS_FILE_MENU_W, LENS_MODE_ITEM) {
-            lens_draw_menu_row_hi(r, LENS_FILE_X, iy, LENS_FILE_MENU_W)
+        if parent || raw_hit(v, file_x, iy, LENS_FILE_MENU_W, LENS_MODE_ITEM) {
+            lens_draw_menu_row_hi(r, file_x, iy, LENS_FILE_MENU_W)
         }
         let row_ty = ui_text_v_center_y(r, iy, LENS_MODE_ITEM, small_px(), FONT_MONO())
-        draw_text_clipped(r, LENS_FILE_X + 10.0, row_ty, 110.0, LENS_MODE_ITEM, lens_file_item_label(i), small_px(), col_text())
+        draw_text_clipped(r, file_x + 10.0, row_ty, 110.0, LENS_MODE_ITEM, lens_file_item_label(i), small_px(), col_text())
         let keys = lens_file_item_keys(i)
         let kw = ui_text_width(r, keys, small_px(), FONT_MONO())
-        draw_text_clipped(r, LENS_FILE_X + LENS_FILE_MENU_W - 10.0 - kw, row_ty, kw, LENS_MODE_ITEM, keys, small_px(), col_muted())
+        draw_text_clipped(r, file_x + LENS_FILE_MENU_W - 10.0 - kw, row_ty, kw, LENS_MODE_ITEM, keys, small_px(), col_muted())
     }
     if g_lens_recent_open {
         lens_draw_recent_menu(r, v)
@@ -1009,24 +1025,25 @@ fn lens_draw_recent_menu(r: ref ui_renderer, v: ref view) {
 }
 
 fn lens_draw_view_menu(r: ref ui_renderer, v: ref view) {
-    lens_draw_menu_button(r, LENS_VIEW_X, lens_mode_y(), LENS_VIEW_W, LENS_MODE_H, "View", g_lens_view_open)
+    let view_x = lens_view_x()
+    lens_draw_menu_button(r, view_x, lens_mode_y(), LENS_VIEW_W, LENS_MODE_H, "View", g_lens_view_open)
     if g_lens_view_open == false {
         return
     }
     let pop_y = lens_mode_popup_y()
     let pop_h = LENS_MODE_ITEM * (lens_view_items() as f64)
-    lens_draw_menu_popup(r, LENS_VIEW_X, pop_y, LENS_VIEW_MENU_W, pop_h)
+    lens_draw_menu_popup(r, view_x, pop_y, LENS_VIEW_MENU_W, pop_h)
     for i in 0 to lens_view_items() {
         let iy = pop_y + (i as f64) * LENS_MODE_ITEM
-        if raw_hit(v, LENS_VIEW_X, iy, LENS_VIEW_MENU_W, LENS_MODE_ITEM) {
-            lens_draw_menu_row_hi(r, LENS_VIEW_X, iy, LENS_VIEW_MENU_W)
+        if raw_hit(v, view_x, iy, LENS_VIEW_MENU_W, LENS_MODE_ITEM) {
+            lens_draw_menu_row_hi(r, view_x, iy, LENS_VIEW_MENU_W)
         }
         let row_ty = ui_text_v_center_y(r, iy, LENS_MODE_ITEM, small_px(), FONT_MONO())
-        draw_text_clipped(r, LENS_VIEW_X + 10.0, row_ty, 140.0, LENS_MODE_ITEM, lens_view_item_label(i), small_px(), col_text())
+        draw_text_clipped(r, view_x + 10.0, row_ty, 140.0, LENS_MODE_ITEM, lens_view_item_label(i), small_px(), col_text())
         if lens_view_item_on(i) {
             let state = "on"
             let sw = ui_text_width(r, state, small_px(), FONT_MONO())
-            draw_text_clipped(r, LENS_VIEW_X + LENS_VIEW_MENU_W - 10.0 - sw, row_ty, sw, LENS_MODE_ITEM, state, small_px(), col_accent())
+            draw_text_clipped(r, view_x + LENS_VIEW_MENU_W - 10.0 - sw, row_ty, sw, LENS_MODE_ITEM, state, small_px(), col_accent())
         }
     }
 }

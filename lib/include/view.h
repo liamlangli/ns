@@ -260,15 +260,31 @@ typedef struct view {
 
 // View management functions.
 //
-// view_create() opens the window and returns the view WITHOUT entering the event
-// loop, so callers can attach on_launch / on_frame / on_terminate callbacks
-// before driving frames with view_run(). view_run() blocks until the window
-// closes. A host with no compositor to connect to gets a no-op view instead and
-// view_run() returns immediately.
+// view_create() opens a full-window (custom titlebar) view and returns it
+// WITHOUT entering the event loop, so callers can attach on_launch / on_frame /
+// on_terminate callbacks before driving frames with view_run(). view_run() blocks
+// until the window closes. A host with no compositor to connect to gets a no-op
+// view instead and view_run() returns immediately.
 view* view_create(const char *title, i32 width, i32 height);
-// Compatibility alias. Current native backends use platform titlebars and
-// window controls rather than app-drawn chrome.
+// Compatibility alias for view_create().
 view* view_create_no_title(const char *title, i32 width, i32 height);
+// Custom titlebar & window control insets (logical points, drawable space).
+// Caption button IDs returned by hovered/pressed queries:
+// 0 = none, 1 = minimize, 2 = maximize/restore, 3 = close.
+f64 view_titlebar_height(view *v);
+f64 view_titlebar_inset_left(view *v);
+f64 view_titlebar_inset_right(view *v);
+void view_set_titlebar_height(view *v, f64 height);
+void view_titlebar_clear_rects(view *v);
+void view_titlebar_add_no_drag(view *v, f64 x, f64 y, f64 w, f64 h);
+ns_bool view_titlebar_is_no_drag(view *v, f64 x, f64 y);
+i32 view_titlebar_hovered_button(view *v);
+i32 view_titlebar_pressed_button(view *v);
+void view_window_minimize(view *v);
+void view_window_toggle_maximize(view *v);
+ns_bool view_window_is_maximized(view *v);
+ns_bool view_window_is_fullscreen(view *v);
+f64 view_titlebar_requested_height(void);
 void view_run(view *v);
 // Ask the window to close, which is the same path the title bar's close button
 // takes: on_terminate runs and view_run() returns, so a program can end itself
@@ -351,6 +367,16 @@ void view_platform_set_title(view *v, const char *title);
 ns_str view_keep_title(const char *title);
 void view_platform_set_app_name(view *v, const char *name);
 void view_platform_set_cursor(view *v, i32 cursor);
+f64 view_platform_titlebar_height(view *v);
+f64 view_platform_titlebar_inset_left(view *v);
+f64 view_platform_titlebar_inset_right(view *v);
+void view_platform_set_titlebar_height(view *v, f64 height);
+i32 view_platform_titlebar_hovered_button(view *v);
+i32 view_platform_titlebar_pressed_button(view *v);
+void view_platform_window_minimize(view *v);
+void view_platform_window_toggle_maximize(view *v);
+ns_bool view_platform_window_is_maximized(view *v);
+ns_bool view_platform_window_is_fullscreen(view *v);
 
 // View event handling functions
 void view_on_scroll(view *v, f64 x, f64 y);

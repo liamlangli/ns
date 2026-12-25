@@ -64,7 +64,7 @@ fn render_settings_reset() {
     g_render_fringe = RENDER_FRINGE_DEFAULT
 }
 
-fn render_settings_x() f64 { return LENS_VIEW_X }
+fn render_settings_x() f64 { return lens_view_x() }
 
 fn render_settings_y() f64 { return lens_mode_popup_y() }
 

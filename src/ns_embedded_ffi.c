@@ -18,6 +18,18 @@ typedef struct {
 
 extern void * view_create(const char *, i32, i32);
 extern void * view_create_no_title(const char *, i32, i32);
+extern f64 view_titlebar_height(void *);
+extern f64 view_titlebar_inset_left(void *);
+extern f64 view_titlebar_inset_right(void *);
+extern void view_set_titlebar_height(void *, f64);
+extern void view_titlebar_clear_rects(void *);
+extern void view_titlebar_add_no_drag(void *, f64, f64, f64, f64);
+extern i32 view_titlebar_hovered_button(void *);
+extern i32 view_titlebar_pressed_button(void *);
+extern void view_window_minimize(void *);
+extern void view_window_toggle_maximize(void *);
+extern ns_bool view_window_is_maximized(void *);
+extern ns_bool view_window_is_fullscreen(void *);
 extern void view_run(void *);
 extern void view_close(void *);
 extern void view_set_title(void *, const char *);
@@ -3215,10 +3227,22 @@ static const ns_embedded_entry ns_embedded_entries[] = {
     { "view_set_safe_area", (void *)view_set_safe_area, ns_embedded_sig152, ns_embedded_cpu152 },
     { "view_set_text_input", (void *)view_set_text_input, ns_embedded_sig166, ns_embedded_cpu166 },
     { "view_set_title", (void *)view_set_title, ns_embedded_sig194, ns_embedded_cpu194 },
+    { "view_set_titlebar_height", (void *)view_set_titlebar_height, ns_embedded_sig165, ns_embedded_cpu165 },
     { "view_take_dock_menu", (void *)view_take_dock_menu, ns_embedded_sig123, ns_embedded_cpu123 },
     { "view_take_gamepad_button_press", (void *)view_take_gamepad_button_press, ns_embedded_sig156, ns_embedded_cpu156 },
     { "view_take_key_press", (void *)view_take_key_press, ns_embedded_sig9, ns_embedded_cpu9 },
     { "view_take_text", (void *)view_take_text, ns_embedded_sig186, ns_embedded_cpu186 },
+    { "view_titlebar_add_no_drag", (void *)view_titlebar_add_no_drag, ns_embedded_sig152, ns_embedded_cpu152 },
+    { "view_titlebar_clear_rects", (void *)view_titlebar_clear_rects, ns_embedded_sig82, ns_embedded_cpu82 },
+    { "view_titlebar_height", (void *)view_titlebar_height, ns_embedded_sig144, ns_embedded_cpu144 },
+    { "view_titlebar_hovered_button", (void *)view_titlebar_hovered_button, ns_embedded_sig123, ns_embedded_cpu123 },
+    { "view_titlebar_inset_left", (void *)view_titlebar_inset_left, ns_embedded_sig144, ns_embedded_cpu144 },
+    { "view_titlebar_inset_right", (void *)view_titlebar_inset_right, ns_embedded_sig144, ns_embedded_cpu144 },
+    { "view_titlebar_pressed_button", (void *)view_titlebar_pressed_button, ns_embedded_sig123, ns_embedded_cpu123 },
+    { "view_window_is_fullscreen", (void *)view_window_is_fullscreen, ns_embedded_sig53, ns_embedded_cpu53 },
+    { "view_window_is_maximized", (void *)view_window_is_maximized, ns_embedded_sig53, ns_embedded_cpu53 },
+    { "view_window_minimize", (void *)view_window_minimize, ns_embedded_sig82, ns_embedded_cpu82 },
+    { "view_window_toggle_maximize", (void *)view_window_toggle_maximize, ns_embedded_sig82, ns_embedded_cpu82 },
 };
 
 // strcmp over an ns_str (data, len) and a NUL-terminated entry name.

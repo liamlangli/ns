@@ -483,6 +483,54 @@ void view_platform_set_fullscreen(view *value, ns_bool fullscreen) {
     ns_unused(fullscreen);
 }
 
+f64 view_platform_titlebar_height(view *value) {
+    ns_unused(value);
+    return 0.0;
+}
+
+f64 view_platform_titlebar_inset_left(view *value) {
+    ns_unused(value);
+    return 0.0;
+}
+
+f64 view_platform_titlebar_inset_right(view *value) {
+    ns_unused(value);
+    return 0.0;
+}
+
+void view_platform_set_titlebar_height(view *value, f64 height) {
+    ns_unused(value);
+    ns_unused(height);
+}
+
+i32 view_platform_titlebar_hovered_button(view *value) {
+    ns_unused(value);
+    return 0;
+}
+
+i32 view_platform_titlebar_pressed_button(view *value) {
+    ns_unused(value);
+    return 0;
+}
+
+void view_platform_window_minimize(view *value) {
+    ns_unused(value);
+}
+
+void view_platform_window_toggle_maximize(view *value) {
+    ns_unused(value);
+}
+
+ns_bool view_platform_window_is_maximized(view *value) {
+    ns_unused(value);
+    return false;
+}
+
+ns_bool view_platform_window_is_fullscreen(view *value) {
+    ns_unused(value);
+    return false;
+}
+
 ns_bool view_is_active(view *v) {
     return v && !view_ios_inactive && view_ios_metal_view && !view_ios_metal_view.hidden;
 }

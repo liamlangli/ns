@@ -1436,7 +1436,7 @@ void desktop_overlay_transparent(view *v, ns_bool enabled) {
         SetWindowLongPtrW(hwnd, GWL_STYLE, _saved_style);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, _saved_exstyle | (_overlay_passthrough ? WS_EX_TRANSPARENT : 0));
         if (_wgc.DwmExtendFrameIntoClientArea) {
-            ns_margins m = { 0, 0, 0, 0 };
+            ns_margins m = { 0, 0, 1, 0 };
             _wgc.DwmExtendFrameIntoClientArea(hwnd, &m);
         }
         SetWindowPos(hwnd, HWND_NOTOPMOST, _saved_rect.left, _saved_rect.top,

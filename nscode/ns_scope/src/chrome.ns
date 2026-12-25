@@ -68,19 +68,29 @@ fn chrome_tab_dot_color(rt_id: i32) u32 {
 fn chrome_draw_tab_bar(r: ref ui_renderer, v: ref view, cw: f64, over_guest: bool) chrome_event {
     let bar_bg = sc_col_tab_bar()
     if over_guest { bar_bg = sc_col_tab_bar_float() }
-    ui_fill_rect(r, 0.0, 0.0, cw, SCOPE_TAB_BAR_H, bar_bg, 0.0)
-    ui_fill_rect(r, 0.0, SCOPE_TAB_BAR_H - 1.0, cw, 1.0, sc_col_panel_hi(), 0.0)
+    let s = ui_surface_rect(r)
+    ui_fill_rect(r, s.x, s.y, s.w, SCOPE_TAB_BAR_H - s.y, bar_bg, 0.0)
+    ui_fill_rect(r, s.x, SCOPE_TAB_BAR_H - 1.0, s.w, 1.0, sc_col_panel_hi(), 0.0)
+
+    let left_inset = view_titlebar_inset_left(v)
+    let right_inset = view_titlebar_inset_right(v)
+    let start_x: f64 = 8.0
+    if left_inset > start_x { start_x = left_inset }
+    let end_pad: f64 = 8.0
+    if right_inset > 0.0 { end_pad = right_inset + 8.0 }
+    let drag_reserve: f64 = 0.0
+    if cw > 360.0 { drag_reserve = 40.0 }
 
     let count = g_tab_count
     if count < 1 { count = 1 }
-    let avail = cw - 16.0 - SCOPE_TAB_PLUS_W - SCOPE_TAB_GAP - (SCOPE_TAB_GAP * ((count - 1) as f64))
+    let avail = cw - start_x - end_pad - drag_reserve - SCOPE_TAB_PLUS_W - SCOPE_TAB_GAP - (SCOPE_TAB_GAP * ((count - 1) as f64))
     let tw = avail / (count as f64)
     if tw > SCOPE_TAB_MAX_W { tw = SCOPE_TAB_MAX_W }
     if tw < SCOPE_TAB_MIN_W { tw = SCOPE_TAB_MIN_W }
 
-    let ty: f64 = 3.0
-    let th: f64 = SCOPE_TAB_BAR_H - 6.0
-    let x: f64 = 8.0
+    let ty: f64 = 4.0
+    let th: f64 = SCOPE_TAB_BAR_H - 8.0
+    let x: f64 = start_x
     let mx = ui_content_x(r, v.mouse_x)
     let my = ui_content_y(r, v.mouse_y)
     let ev = chrome_event_none()
@@ -142,6 +152,9 @@ fn chrome_draw_tab_bar(r: ref ui_renderer, v: ref view, cw: f64, over_guest: boo
     if sc_draw_button(r, v, x, ty, SCOPE_TAB_PLUS_W, th, "+", g_tab_count < SCOPE_UI_MAX_TABS, false, plus_fill) {
         ev = chrome_event { CHROME_ACT_TAB_NEW, -1 }
     }
+    view_set_titlebar_height(v, SCOPE_TAB_BAR_H)
+    view_titlebar_clear_rects(v)
+    view_titlebar_add_no_drag(v, start_x, 0.0, (x + SCOPE_TAB_PLUS_W) - start_x, SCOPE_TAB_BAR_H)
     return ev
 }
 

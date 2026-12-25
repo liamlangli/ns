@@ -1605,6 +1605,60 @@ void view_platform_set_fullscreen(view *v, ns_bool fullscreen) {
     if (_state.display) wl_display_flush(_state.display);
 }
 
+f64 view_platform_titlebar_height(view *v) {
+    ns_unused(v);
+    return 0.0;
+}
+
+f64 view_platform_titlebar_inset_left(view *v) {
+    ns_unused(v);
+    return 0.0;
+}
+
+f64 view_platform_titlebar_inset_right(view *v) {
+    ns_unused(v);
+    return 0.0;
+}
+
+void view_platform_set_titlebar_height(view *v, f64 height) {
+    ns_unused(v);
+    ns_unused(height);
+}
+
+i32 view_platform_titlebar_hovered_button(view *v) {
+    ns_unused(v);
+    return 0;
+}
+
+i32 view_platform_titlebar_pressed_button(view *v) {
+    ns_unused(v);
+    return 0;
+}
+
+void view_platform_window_minimize(view *v) {
+    ns_unused(v);
+    if (!_state.toplevel) return;
+    xdg_toplevel_set_minimized(_state.toplevel);
+    if (_state.display) wl_display_flush(_state.display);
+}
+
+void view_platform_window_toggle_maximize(view *v) {
+    ns_unused(v);
+    if (!_state.toplevel) return;
+    xdg_toplevel_set_maximized(_state.toplevel);
+    if (_state.display) wl_display_flush(_state.display);
+}
+
+ns_bool view_platform_window_is_maximized(view *v) {
+    ns_unused(v);
+    return false;
+}
+
+ns_bool view_platform_window_is_fullscreen(view *v) {
+    ns_unused(v);
+    return false;
+}
+
 const char *view_get_clipboard(view *v) {
     ns_unused(v);
     if (!_state.selection_offer) return ns_null;

@@ -137,9 +137,31 @@ struct view_gesture_state {
 
 // On a Wasm project this returns the generated HTML canvas's view record. The
 // browser owns the event loop and keeps its metrics and input fields current.
+// Native desktop backends open a full-window custom titlebar by default while
+// preserving close, minimize, and maximize/fullscreen controls.
 ref fn view_create(title: str, width: i32, height: i32) ref view
-// Compatibility alias; native backends use platform titlebars and controls.
+// Compatibility alias for view_create.
 ref fn view_create_no_title(title: str, width: i32, height: i32) ref view
+// Caption button IDs reported by view_titlebar_hovered_button / pressed_button.
+lit VIEW_CAPTION_NONE = 0
+lit VIEW_CAPTION_MINIMIZE = 1
+lit VIEW_CAPTION_MAXIMIZE = 2
+lit VIEW_CAPTION_CLOSE = 3
+// Custom titlebar metrics in logical points (drawable space). Apps shift top
+// chrome away from left/right insets and mark interactive controls no-drag so
+// remaining titlebar area drags the window and toggles zoom/maximize.
+ref fn view_titlebar_height(v: ref view) f64
+ref fn view_titlebar_inset_left(v: ref view) f64
+ref fn view_titlebar_inset_right(v: ref view) f64
+ref fn view_set_titlebar_height(v: ref view, height: f64)
+ref fn view_titlebar_clear_rects(v: ref view)
+ref fn view_titlebar_add_no_drag(v: ref view, x: f64, y: f64, w: f64, h: f64)
+ref fn view_titlebar_hovered_button(v: ref view) i32
+ref fn view_titlebar_pressed_button(v: ref view) i32
+ref fn view_window_minimize(v: ref view)
+ref fn view_window_toggle_maximize(v: ref view)
+ref fn view_window_is_maximized(v: ref view) bool
+ref fn view_window_is_fullscreen(v: ref view) bool
 // Native targets enter their platform event loop. The browser implementation
 // is nonblocking because the generated shell drives the exported frame fn.
 ref fn view_run(v: ref view)

@@ -31,15 +31,9 @@ void gpu_mtl_end_frame(MTKView *view);
 // status still needs a visible window: AppKit throws for a hidden one.
 @interface ViewWindow : NSWindow
 @property (nonatomic) BOOL suppressedInitialShow;
-@end
-
-@implementation ViewWindow
-- (BOOL)canBecomeKeyWindow { return YES; }
-- (BOOL)canBecomeMainWindow { return self.isVisible; }
-- (void)orderOut:(id)sender {
-    self.suppressedInitialShow = YES;
-    [super orderOut:sender];
-}
+@property (nonatomic) BOOL titlebarClientLeft;
+@property (nonatomic) BOOL titlebarClientRight;
+@property (nonatomic) BOOL titlebarClientOther;
 @end
 
 typedef void(*view_on_launch)(view*);
@@ -65,6 +59,8 @@ static ns_bool view_osx_hosted;
 static ns_bool view_osx_finished;
 static i32 view_osx_last_fb_w;
 static i32 view_osx_last_fb_h;
+static f64 view_osx_chrome_left;
+static f64 view_osx_native_tb_h = 32.0;
 
 static view _view;
 
@@ -152,16 +148,189 @@ static f64 view_osx_current_display_ratio(void) {
 }
 
 // AppKit reports insets for the notch of a built-in display and for a
-// full-size content view that runs under the title bar; ordinary windows
-// report zero.
+// full-size content view that runs under the title bar; ordinary windowed
+// full-size content views keep safe area at zero so app chrome owns the top
+// edge while avoiding traffic lights via view_titlebar_inset_left().
 static void view_osx_sync_safe_area(void) {
     NSEdgeInsets insets = NSEdgeInsetsMake(0.0, 0.0, 0.0, 0.0);
-    if (@available(macOS 11.0, *)) {
-        NSView *content = view_mtk_view ? (NSView *)view_mtk_view : [view_window contentView];
-        if (content) insets = [content safeAreaInsets];
+    if (view_window && ([view_window styleMask] & NSWindowStyleMaskFullScreen) != 0) {
+        if (@available(macOS 11.0, *)) {
+            NSView *content = view_mtk_view ? (NSView *)view_mtk_view : [view_window contentView];
+            if (content) insets = [content safeAreaInsets];
+        }
     }
     view_set_safe_area(&_view, insets.top, insets.right, insets.bottom, insets.left);
 }
+
+static void view_osx_sync_chrome(void) {
+    if (!view_window ||
+        !([view_window styleMask] & NSWindowStyleMaskTitled) ||
+        ([view_window styleMask] & NSWindowStyleMaskFullScreen) != 0) {
+        view_osx_chrome_left = 0.0;
+        view_osx_native_tb_h = 0.0;
+        return;
+    }
+    NSView *content = [view_window contentView];
+    CGFloat max_right = 0.0;
+    const NSWindowButton kinds[3] = {
+        NSWindowCloseButton,
+        NSWindowMiniaturizeButton,
+        NSWindowZoomButton,
+    };
+    for (int i = 0; i < 3; i++) {
+        NSButton *btn = [view_window standardWindowButton:kinds[i]];
+        if (!btn || [btn isHidden]) continue;
+        NSRect r = content ? [btn convertRect:[btn bounds] toView:content]
+                           : [btn convertRect:[btn bounds] toView:nil];
+        if (NSMaxX(r) > max_right) max_right = NSMaxX(r);
+    }
+    view_osx_chrome_left = max_right > 0.0 ? (f64)max_right + 12.0 : 80.0;
+    f64 tb_h = 32.0;
+    if (@available(macOS 11.0, *)) {
+        if (content) {
+            const CGFloat top_inset = [content safeAreaInsets].top;
+            if (top_inset > 0.0) tb_h = top_inset >= 28.0 ? (f64)top_inset : 28.0;
+        }
+    }
+    view_osx_native_tb_h = tb_h;
+}
+
+static void view_osx_apply_chrome_style(NSWindow *window) {
+    if (!window || !([window styleMask] & NSWindowStyleMaskTitled)) return;
+    [window setStyleMask:[window styleMask] | NSWindowStyleMaskFullSizeContentView];
+    [window setTitlebarAppearsTransparent:YES];
+    [window setTitleVisibility:NSWindowTitleHidden];
+    [window setMovableByWindowBackground:NO];
+    if (@available(macOS 11.0, *)) {
+        [window setTitlebarSeparatorStyle:NSTitlebarSeparatorStyleNone];
+    }
+}
+
+static BOOL view_osx_point_in_traffic_lights(NSWindow *win, NSPoint winPt) {
+    NSRect u = NSZeroRect;
+    BOOL have = NO;
+    const NSWindowButton kinds[3] = {
+        NSWindowCloseButton,
+        NSWindowMiniaturizeButton,
+        NSWindowZoomButton,
+    };
+    for (int i = 0; i < 3; i++) {
+        NSButton *btn = [win standardWindowButton:kinds[i]];
+        if (!btn || [btn isHidden]) continue;
+        NSRect r = [btn convertRect:[btn bounds] toView:nil];
+        u = have ? NSUnionRect(u, r) : r;
+        have = YES;
+    }
+    if (!have) return NO;
+    return NSPointInRect(winPt, NSInsetRect(u, -4.0, -4.0));
+}
+
+static BOOL view_osx_point_on_resize_edge(NSWindow *win, NSPoint winPt) {
+    const NSWindowStyleMask mask = [win styleMask];
+    if (!(mask & NSWindowStyleMaskResizable) || (mask & NSWindowStyleMaskFullScreen)) return NO;
+    NSView *content = [win contentView];
+    if (!content) return NO;
+    const NSRect b = [content bounds];
+    const CGFloat band = 4.0;
+    return winPt.x < b.origin.x + band || winPt.x > NSMaxX(b) - band ||
+           winPt.y < b.origin.y + band || winPt.y > NSMaxY(b) - band;
+}
+
+static void view_osx_titlebar_double_click(NSWindow *win) {
+    NSString *action = [[NSUserDefaults standardUserDefaults] stringForKey:@"AppleActionOnDoubleClick"];
+    if ([action isEqualToString:@"Minimize"]) {
+        [win miniaturize:nil];
+    } else if ([action isEqualToString:@"None"]) {
+        return;
+    } else {
+        [win performZoom:nil];
+    }
+}
+
+@implementation ViewWindow
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return self.isVisible; }
+- (void)orderOut:(id)sender {
+    self.suppressedInitialShow = YES;
+    [super orderOut:sender];
+}
+- (void)sendEvent:(NSEvent *)event {
+    const NSEventType type = [event type];
+    const NSWindowStyleMask mask = [self styleMask];
+    const BOOL custom = view_mtk_view != nil && [event window] == self &&
+                        (mask & NSWindowStyleMaskTitled) != 0 &&
+                        (mask & NSWindowStyleMaskFullScreen) == 0;
+    if (custom) {
+        if (self.titlebarClientLeft &&
+            (type == NSEventTypeLeftMouseDragged || type == NSEventTypeLeftMouseUp)) {
+            if (type == NSEventTypeLeftMouseUp) {
+                self.titlebarClientLeft = NO;
+                [view_mtk_view mouseUp:event];
+            } else {
+                [view_mtk_view mouseDragged:event];
+            }
+            return;
+        }
+        if (self.titlebarClientRight &&
+            (type == NSEventTypeRightMouseDragged || type == NSEventTypeRightMouseUp)) {
+            if (type == NSEventTypeRightMouseUp) {
+                self.titlebarClientRight = NO;
+                [view_mtk_view rightMouseUp:event];
+            } else {
+                [view_mtk_view rightMouseDragged:event];
+            }
+            return;
+        }
+        if (self.titlebarClientOther &&
+            (type == NSEventTypeOtherMouseDragged || type == NSEventTypeOtherMouseUp)) {
+            if (type == NSEventTypeOtherMouseUp) {
+                self.titlebarClientOther = NO;
+                [view_mtk_view otherMouseUp:event];
+            } else {
+                [view_mtk_view otherMouseDragged:event];
+            }
+            return;
+        }
+        if (type == NSEventTypeLeftMouseDown ||
+            type == NSEventTypeRightMouseDown ||
+            type == NSEventTypeOtherMouseDown) {
+            const NSPoint p = [event locationInWindow];
+            const NSRect bounds = [view_mtk_view bounds];
+            const f64 x = p.x;
+            const f64 y = bounds.size.height - p.y;
+            const f64 tb_h = view_platform_titlebar_height(&_view);
+            const f64 band_h = view_osx_native_tb_h > tb_h ? view_osx_native_tb_h : tb_h;
+            if (y >= 0.0 && y < band_h &&
+                !view_osx_point_in_traffic_lights(self, p) &&
+                !view_osx_point_on_resize_edge(self, p)) {
+                if (![self isKeyWindow]) [self makeKeyAndOrderFront:nil];
+                if (type == NSEventTypeLeftMouseDown) {
+                    if (tb_h > 0.0 && y < tb_h && !view_titlebar_is_no_drag(&_view, x, y)) {
+                        if ([event clickCount] == 2) {
+                            view_osx_titlebar_double_click(self);
+                        } else {
+                            [self performWindowDragWithEvent:event];
+                        }
+                        return;
+                    }
+                    self.titlebarClientLeft = YES;
+                    [view_mtk_view mouseDown:event];
+                    return;
+                }
+                if (type == NSEventTypeRightMouseDown) {
+                    self.titlebarClientRight = YES;
+                    [view_mtk_view rightMouseDown:event];
+                    return;
+                }
+                self.titlebarClientOther = YES;
+                [view_mtk_view otherMouseDown:event];
+                return;
+            }
+        }
+    }
+    [super sendEvent:event];
+}
+@end
 
 static void view_osx_sync_metrics(f64 width, f64 height) {
     const f64 ratio = view_osx_current_display_ratio();
@@ -172,6 +341,7 @@ static void view_osx_sync_metrics(f64 width, f64 height) {
     _view.framebuffer_width = (i32)(width * ratio + 0.5);
     _view.framebuffer_height = (i32)(height * ratio + 0.5);
     view_osx_sync_safe_area();
+    view_osx_sync_chrome();
 }
 
 static void view_osx_sync_mtk_view_metrics(MTKView *mtk_view) {
@@ -408,6 +578,26 @@ i32 view_osx_key_map(i32 k) {
 }
 
 - (void)windowDidChangeBackingProperties:(NSNotification*)notification {
+    (void)notification;
+    view_osx_note_window_size();
+}
+
+- (void)windowWillEnterFullScreen:(NSNotification*)notification {
+    (void)notification;
+    view_osx_note_window_size();
+}
+
+- (void)windowDidEnterFullScreen:(NSNotification*)notification {
+    (void)notification;
+    view_osx_note_window_size();
+}
+
+- (void)windowWillExitFullScreen:(NSNotification*)notification {
+    (void)notification;
+    view_osx_note_window_size();
+}
+
+- (void)windowDidExitFullScreen:(NSNotification*)notification {
     (void)notification;
     view_osx_note_window_size();
 }
@@ -745,7 +935,8 @@ void view_osx_create(i32 w, i32 h, const char* title) {
         NSWindowStyleMaskTitled |
         NSWindowStyleMaskClosable |
         NSWindowStyleMaskMiniaturizable |
-        NSWindowStyleMaskResizable;
+        NSWindowStyleMaskResizable |
+        NSWindowStyleMaskFullSizeContentView;
     view_window = view_osx_hosted ? [NSApp keyWindow] : nil;
     if (!view_window && view_osx_hosted) view_window = [[NSApp windows] firstObject];
     if (!view_window) {
@@ -755,6 +946,7 @@ void view_osx_create(i32 w, i32 h, const char* title) {
             backing: NSBackingStoreBuffered
             defer: NO];
     }
+    view_osx_apply_chrome_style(view_window);
     [view_window setTitle:[NSString stringWithUTF8String: view_title]];
     [view_window setBackgroundColor:[NSColor colorWithSRGBRed:0.012 green:0.012 blue:0.012 alpha:1.0]];
     [view_window setAcceptsMouseMovedEvents: YES];
@@ -991,6 +1183,74 @@ void view_platform_set_fullscreen(view *v, ns_bool fullscreen) {
     };
     if ([NSThread isMainThread]) apply();
     else dispatch_async(dispatch_get_main_queue(), apply);
+}
+
+f64 view_platform_titlebar_height(view *v) {
+    if (!v || v != &_view || !view_window) return 0.0;
+    const NSWindowStyleMask mask = [view_window styleMask];
+    if (!(mask & NSWindowStyleMaskTitled) || (mask & NSWindowStyleMaskFullScreen)) return 0.0;
+    return view_titlebar_requested_height();
+}
+
+f64 view_platform_titlebar_inset_left(view *v) {
+    if (!v || v != &_view || !view_window) return 0.0;
+    const NSWindowStyleMask mask = [view_window styleMask];
+    if (!(mask & NSWindowStyleMaskTitled) || (mask & NSWindowStyleMaskFullScreen)) return 0.0;
+    return view_osx_chrome_left;
+}
+
+f64 view_platform_titlebar_inset_right(view *v) {
+    ns_unused(v);
+    return 0.0;
+}
+
+void view_platform_set_titlebar_height(view *v, f64 height) {
+    ns_unused(v);
+    ns_unused(height);
+}
+
+i32 view_platform_titlebar_hovered_button(view *v) {
+    ns_unused(v);
+    return 0;
+}
+
+i32 view_platform_titlebar_pressed_button(view *v) {
+    ns_unused(v);
+    return 0;
+}
+
+void view_platform_window_minimize(view *v) {
+    if (!v || v != &_view || !view_window) return;
+    void (^apply)(void) = ^{ if (view_window) [view_window miniaturize:nil]; };
+    if ([NSThread isMainThread]) apply();
+    else dispatch_async(dispatch_get_main_queue(), apply);
+}
+
+void view_platform_window_toggle_maximize(view *v) {
+    if (!v || v != &_view || !view_window) return;
+    void (^apply)(void) = ^{ if (view_window) [view_window performZoom:nil]; };
+    if ([NSThread isMainThread]) apply();
+    else dispatch_async(dispatch_get_main_queue(), apply);
+}
+
+ns_bool view_platform_window_is_maximized(view *v) {
+    if (!v || v != &_view || !view_window) return false;
+    __block BOOL zoomed = NO;
+    void (^read)(void) = ^{ zoomed = view_window ? [view_window isZoomed] : NO; };
+    if ([NSThread isMainThread]) read();
+    else dispatch_sync(dispatch_get_main_queue(), read);
+    return zoomed ? true : false;
+}
+
+ns_bool view_platform_window_is_fullscreen(view *v) {
+    if (!v || v != &_view || !view_window) return false;
+    __block BOOL fs = NO;
+    void (^read)(void) = ^{
+        fs = view_window ? (([view_window styleMask] & NSWindowStyleMaskFullScreen) != 0) : NO;
+    };
+    if ([NSThread isMainThread]) read();
+    else dispatch_sync(dispatch_get_main_queue(), read);
+    return fs ? true : false;
 }
 
 void view_platform_request_frame_after(view *v, i32 milliseconds) {

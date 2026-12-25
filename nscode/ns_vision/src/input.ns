@@ -192,10 +192,16 @@ fn pointer_input(v: ref view, ray: float3, dt: f32) {
     }
     let ray_a = atan2(ray.x, ray.z) as f32
     let ray_e = atan2(ray.y, sqrt(ray.x * ray.x + ray.z * ray.z)) as f32
-    if v.mouse_pressed || v.mouse_right_pressed {
+    let mouse_pressed = v.mouse_pressed
+    let mouse_right_pressed = v.mouse_right_pressed
+    if g_windowed && v.mouse_y < view_titlebar_height(v) {
+        mouse_pressed = false
+        mouse_right_pressed = false
+    }
+    if mouse_pressed || mouse_right_pressed {
         g_drag_mode = 1
         g_drag_index = -1
-        g_drag_right = v.mouse_right_pressed
+        g_drag_right = mouse_right_pressed
         g_drag_start_x = g_mouse_x
         g_drag_start_y = g_mouse_y
         g_drag_distance = 0.0

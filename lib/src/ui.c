@@ -4795,6 +4795,78 @@ static void ui_composite_focus(ui_renderer *r, const ui_flush_frame *f, u32 plan
     }
 }
 
+// Draw native-styled Windows caption controls (minimize, maximize/restore,
+// close) over the top-right titlebar inset when the backend reserves one.
+static void ui_draw_window_controls(ui_renderer *r) {
+    if (!r || !r->v) return;
+    const f64 inset_r = view_titlebar_inset_right(r->v);
+    if (inset_r <= 0.0) return;
+    f64 btn_h = view_titlebar_height(r->v);
+    if (btn_h < 24.0) btn_h = 32.0;
+    if (btn_h > 48.0) btn_h = 48.0;
+    const f64 btn_w = inset_r / 3.0;
+
+    const i32 saved_clip_count = r->clip_count;
+    const i32 saved_clip_skipped = r->clip_skipped;
+    const ui_clip saved_clip0 = r->clips[0];
+    const i32 saved_plane = r->current_plane;
+    const ns_bool saved_overlay = r->overlay;
+    r->clip_count = 1;
+    r->clip_skipped = 0;
+    r->clips[0] = ui_surface_clip(r);
+    r->current_plane = 0;
+    r->overlay = false;
+
+    const f64 x0 = r->rect.w - inset_r - r->safe_rect.x;
+    const f64 y0 = -r->safe_rect.y;
+    const i32 hover = view_titlebar_hovered_button(r->v);
+    const i32 press = view_titlebar_pressed_button(r->v);
+    const ns_bool active = view_is_active(r->v);
+    const ns_bool zoomed = view_window_is_maximized(r->v);
+
+    for (i32 i = 0; i < 3; i++) {
+        const i32 btn = i + 1;
+        const f64 bx = x0 + (f64)i * btn_w;
+        const ns_bool is_press = (press == btn);
+        const ns_bool is_hover = (hover == btn);
+        u32 bg = 0u;
+        if (btn == 3) {
+            if (is_press) bg = 0xff1c2ab2u;
+            else if (is_hover) bg = 0xff1c2bc4u;
+        } else {
+            if (is_press) bg = 0x24ffffffu;
+            else if (is_hover) bg = 0x16ffffffu;
+        }
+        if (bg != 0u) {
+            ui_fill_rect(r, bx, y0, btn_w, btn_h, bg, 0.0);
+        }
+        const u32 fg = (is_hover || is_press) ? 0xffffffffu
+                       : (active ? 0xffccccccu : 0xff6e6e6eu);
+        const f64 cx = bx + btn_w * 0.5;
+        const f64 cy = y0 + btn_h * 0.5;
+        if (btn == 1) {
+            ui_stroke_line(r, cx - 5.0, cy, cx + 5.0, cy, 1.0, fg, 0.0);
+        } else if (btn == 2) {
+            if (zoomed) {
+                ui_stroke_rect(r, cx - 5.0, cy - 3.0, 8.0, 8.0, 1.0, fg, 0.0);
+                ui_stroke_line(r, cx - 3.0, cy - 5.0, cx + 5.0, cy - 5.0, 1.0, fg, 0.0);
+                ui_stroke_line(r, cx + 5.0, cy - 5.0, cx + 5.0, cy + 3.0, 1.0, fg, 0.0);
+            } else {
+                ui_stroke_rect(r, cx - 5.0, cy - 5.0, 10.0, 10.0, 1.0, fg, 0.0);
+            }
+        } else {
+            ui_stroke_line(r, cx - 5.0, cy - 5.0, cx + 5.0, cy + 5.0, 1.1, fg, 0.5);
+            ui_stroke_line(r, cx + 5.0, cy - 5.0, cx - 5.0, cy + 5.0, 1.1, fg, 0.5);
+        }
+    }
+
+    r->clips[0] = saved_clip0;
+    r->clip_count = saved_clip_count;
+    r->clip_skipped = saved_clip_skipped;
+    r->current_plane = saved_plane;
+    r->overlay = saved_overlay;
+}
+
 void ui_flush(ui_renderer *r, ui_color_rgba *clear) {
     if (!r || !r->gpu_ready) return;
     const ns_bool perf = ui_perf_enabled(r);
@@ -4824,6 +4896,7 @@ void ui_flush(ui_renderer *r, ui_color_rgba *clear) {
         r->perf.frame.preview_sync_ms = now - t_mark;
         t_mark = now;
     }
+    if (!panel && !f.hud) ui_draw_window_controls(r);
     if (!ui_plan_draws(r, panel, f.hud)) return;
     if (perf) {
         f64 now = ui_perf_now_ms();

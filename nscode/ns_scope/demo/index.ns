@@ -542,6 +542,8 @@ fn demo_frame(r: ref ui_renderer, v: ref view) {
     if content_w < 240.0 { content_w = cw_f - 16.0 }
     let x0 = (cw_f - content_w) * 0.5
     let y0: f64 = 24.0
+    let tb_h = view_titlebar_height(v)
+    if tb_h > 0.0 && tb_h + 12.0 > y0 { y0 = tb_h + 12.0 }
 
     ui_begin_frame(r)
     draw_header(r, v, x0, y0, content_w, cw, ch)

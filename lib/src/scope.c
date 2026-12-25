@@ -656,6 +656,37 @@ static void scope_v_view_set_fullscreen(view *v, ns_bool fullscreen) {
     ns_unused(v); ns_unused(fullscreen);
 }
 
+static f64 scope_v_view_titlebar_zero_f64(view *v) {
+    ns_unused(v);
+    return 0.0;
+}
+
+static void scope_v_view_set_titlebar_height(view *v, f64 height) {
+    ns_unused(v); ns_unused(height);
+}
+
+static void scope_v_view_titlebar_clear_rects(view *v) {
+    ns_unused(v);
+}
+
+static void scope_v_view_titlebar_add_no_drag(view *v, f64 x, f64 y, f64 w, f64 h) {
+    ns_unused(v); ns_unused(x); ns_unused(y); ns_unused(w); ns_unused(h);
+}
+
+static i32 scope_v_view_titlebar_zero_i32(view *v) {
+    ns_unused(v);
+    return 0;
+}
+
+static void scope_v_view_window_noop(view *v) {
+    ns_unused(v);
+}
+
+static ns_bool scope_v_view_window_false(view *v) {
+    ns_unused(v);
+    return false;
+}
+
 static void scope_v_view_set_dock_menu(view *v, const char *items) {
     ns_unused(v); ns_unused(items);
 }
@@ -1010,6 +1041,18 @@ static void *scope_resolve_ffi(void *user, const char *module, const char *name)
     if (strcmp(name, "view_set_title") == 0) return (void *)scope_v_view_set_title;
     if (strcmp(name, "view_set_app_name") == 0) return (void *)scope_v_view_set_app_name;
     if (strcmp(name, "view_set_fullscreen") == 0) return (void *)scope_v_view_set_fullscreen;
+    if (strcmp(name, "view_titlebar_height") == 0) return (void *)scope_v_view_titlebar_zero_f64;
+    if (strcmp(name, "view_titlebar_inset_left") == 0) return (void *)scope_v_view_titlebar_zero_f64;
+    if (strcmp(name, "view_titlebar_inset_right") == 0) return (void *)scope_v_view_titlebar_zero_f64;
+    if (strcmp(name, "view_set_titlebar_height") == 0) return (void *)scope_v_view_set_titlebar_height;
+    if (strcmp(name, "view_titlebar_clear_rects") == 0) return (void *)scope_v_view_titlebar_clear_rects;
+    if (strcmp(name, "view_titlebar_add_no_drag") == 0) return (void *)scope_v_view_titlebar_add_no_drag;
+    if (strcmp(name, "view_titlebar_hovered_button") == 0) return (void *)scope_v_view_titlebar_zero_i32;
+    if (strcmp(name, "view_titlebar_pressed_button") == 0) return (void *)scope_v_view_titlebar_zero_i32;
+    if (strcmp(name, "view_window_minimize") == 0) return (void *)scope_v_view_window_noop;
+    if (strcmp(name, "view_window_toggle_maximize") == 0) return (void *)scope_v_view_window_noop;
+    if (strcmp(name, "view_window_is_maximized") == 0) return (void *)scope_v_view_window_false;
+    if (strcmp(name, "view_window_is_fullscreen") == 0) return (void *)scope_v_view_window_false;
     if (strcmp(name, "view_set_dock_menu") == 0) return (void *)scope_v_view_set_dock_menu;
     if (strcmp(name, "view_take_dock_menu") == 0) return (void *)scope_v_view_take_dock_menu;
     if (strcmp(name, "view_set_safe_area") == 0) return (void *)scope_v_view_set_safe_area;

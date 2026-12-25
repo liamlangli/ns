@@ -227,7 +227,55 @@ fn hud_text(text: str, x: f32, y: f32, size: f32, gray: f32, alpha: f32, ui: f32
     label(text, x, top, size, ink(gray, alpha))
 }
 
-fn draw_hud() {
+fn draw_caption_buttons(v: ref view, right_inset: f32, tb_h: f32, scale: f32) {
+    let btn_w = right_inset / 3.0
+    let x0 = g_frame_w - right_inset
+    let hover = view_titlebar_hovered_button(v)
+    let press = view_titlebar_pressed_button(v)
+    let active = view_is_active(v)
+    let zoomed = view_window_is_maximized(v)
+    for i in 0 to 3 {
+        let btn = i + 1
+        let bx = x0 + (i as f32) * btn_w
+        let is_press = press == btn
+        let is_hover = hover == btn
+        if btn == 3 {
+            if is_press {
+                plate(bx, 0.0, btn_w, tb_h, 0.0, float4 { 0.70, 0.16, 0.11, 1.0 })
+            } else if is_hover {
+                plate(bx, 0.0, btn_w, tb_h, 0.0, float4 { 0.77, 0.17, 0.11, 1.0 })
+            }
+        } else {
+            if is_press {
+                plate(bx, 0.0, btn_w, tb_h, 0.0, float4 { 1.0, 1.0, 1.0, 0.14 })
+            } else if is_hover {
+                plate(bx, 0.0, btn_w, tb_h, 0.0, float4 { 1.0, 1.0, 1.0, 0.09 })
+            }
+        }
+        let fg = float4 { 0.43, 0.43, 0.43, 1.0 }
+        if is_hover || is_press {
+            fg = float4 { 1.0, 1.0, 1.0, 1.0 }
+        } else if active {
+            fg = float4 { 0.80, 0.80, 0.80, 1.0 }
+        }
+        let cx = bx + btn_w * 0.5
+        let cy = tb_h * 0.5
+        if btn == 1 {
+            plate(cx - 5.0 * scale, cy - 0.5 * scale, 10.0 * scale, 1.0 * scale, 0.0, fg)
+        } else if btn == 2 {
+            if zoomed {
+                ring(cx - 3.0 * scale, cy - 5.0 * scale, 8.0 * scale, 8.0 * scale, 0.0, fg, 1.0 * scale)
+                ring(cx - 5.0 * scale, cy - 3.0 * scale, 8.0 * scale, 8.0 * scale, 0.0, fg, 1.0 * scale)
+            } else {
+                ring(cx - 5.0 * scale, cy - 5.0 * scale, 10.0 * scale, 10.0 * scale, 0.0, fg, 1.0 * scale)
+            }
+        } else {
+            centered_label("x", cx, cy - 8.0 * scale, 14.0 * scale, fg)
+        }
+    }
+}
+
+fn draw_hud(v: ref view) {
     let ui = g_frame_h / 1080.0
     // Kept clear of the screen edges even at the 120% hover scale.
     let margin_x = 72.0 * ui
@@ -264,7 +312,21 @@ fn draw_hud() {
         hud_text(date, right - text_width(date, 13.0 * ui), 76.0 * ui, 13.0 * ui, 0.66, 0.95 * alpha, ui)
     }
     draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
-    label(`NS VISION   /   {g_panel_count} windows`, 28.0, 22.0, 12.0, ink(0.64, 0.65))
+    let scale = g_frame_w / maxf(v.width as f32, 1.0)
+    let left_inset = view_titlebar_inset_left(v) as f32 * scale
+    let right_inset = view_titlebar_inset_right(v) as f32 * scale
+    let tb_h = view_titlebar_height(v) as f32 * scale
+    let label_x: f32 = 28.0
+    if left_inset > 0.0 && left_inset > label_x { label_x = left_inset }
+    let label_y: f32 = 22.0
+    let label_size: f32 = 12.0 * scale
+    if tb_h > 0.0 {
+        label_y = (tb_h - label_size) * 0.5
+    }
+    label(`NS VISION   /   {g_panel_count} windows`, label_x, label_y, label_size, ink(0.64, 0.65))
+    if right_inset > 0.0 && tb_h > 0.0 {
+        draw_caption_buttons(v, right_inset, tb_h, scale)
+    }
     if g_status_until > g_elapsed && g_status.len > 0 {
         let width = text_width(g_status, 15.0) + 40.0
         plate((g_frame_w - width) * 0.5, 28.0, width, 42.0, 10.0, panel_ink(0.127, 0.5))
@@ -404,6 +466,12 @@ fn vision_frame(v: ref view) {
     // view pointer coordinates are in logical points, render roots in pixels.
     g_mouse_x = v.mouse_x as f32 * g_frame_w / maxf(v.width as f32, 1.0)
     g_mouse_y = v.mouse_y as f32 * g_frame_h / maxf(v.height as f32, 1.0)
+    if g_windowed {
+        view_set_titlebar_height(v, 32.0)
+    } else {
+        view_set_titlebar_height(v, 0.0)
+    }
+    view_titlebar_clear_rects(v)
     if g_permission_hide {
         g_permission_hide = false
         set_hidden(v, true)
@@ -476,7 +544,7 @@ fn vision_frame(v: ref view) {
         t_after_scene = os_time()
     }
     render_resolve()
-    draw_hud()
+    draw_hud(v)
     draw_empty()
     if g_launcher_mode > 0 {
         draw_launcher()

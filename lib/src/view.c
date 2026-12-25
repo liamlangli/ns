@@ -445,6 +445,94 @@ void view_set_fullscreen(view *v, ns_bool fullscreen) {
     view_platform_set_fullscreen(v, fullscreen);
 }
 
+#define VIEW_TITLEBAR_MAX_RECTS 32
+typedef struct view_titlebar_rect {
+    f64 x;
+    f64 y;
+    f64 w;
+    f64 h;
+} view_titlebar_rect;
+
+static view_titlebar_rect view_titlebar_rects[VIEW_TITLEBAR_MAX_RECTS];
+static i32 view_titlebar_rect_count;
+static f64 view_titlebar_req_h = 32.0;
+
+f64 view_titlebar_requested_height(void) {
+    return view_titlebar_req_h;
+}
+
+f64 view_titlebar_height(view *v) {
+    if (!v) return 0.0;
+    return view_platform_titlebar_height(v);
+}
+
+f64 view_titlebar_inset_left(view *v) {
+    if (!v) return 0.0;
+    return view_platform_titlebar_inset_left(v);
+}
+
+f64 view_titlebar_inset_right(view *v) {
+    if (!v) return 0.0;
+    return view_platform_titlebar_inset_right(v);
+}
+
+void view_set_titlebar_height(view *v, f64 height) {
+    if (!v) return;
+    if (height < 0.0) height = 0.0;
+    view_titlebar_req_h = height;
+    view_platform_set_titlebar_height(v, height);
+}
+
+void view_titlebar_clear_rects(view *v) {
+    if (!v) return;
+    view_titlebar_rect_count = 0;
+}
+
+void view_titlebar_add_no_drag(view *v, f64 x, f64 y, f64 w, f64 h) {
+    if (!v || w <= 0.0 || h <= 0.0) return;
+    if (view_titlebar_rect_count >= VIEW_TITLEBAR_MAX_RECTS) return;
+    view_titlebar_rects[view_titlebar_rect_count++] = (view_titlebar_rect){ x, y, w, h };
+}
+
+ns_bool view_titlebar_is_no_drag(view *v, f64 x, f64 y) {
+    if (!v) return false;
+    for (i32 i = 0; i < view_titlebar_rect_count; i++) {
+        const view_titlebar_rect r = view_titlebar_rects[i];
+        if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) return true;
+    }
+    return false;
+}
+
+i32 view_titlebar_hovered_button(view *v) {
+    if (!v) return 0;
+    return view_platform_titlebar_hovered_button(v);
+}
+
+i32 view_titlebar_pressed_button(view *v) {
+    if (!v) return 0;
+    return view_platform_titlebar_pressed_button(v);
+}
+
+void view_window_minimize(view *v) {
+    if (!v) return;
+    view_platform_window_minimize(v);
+}
+
+void view_window_toggle_maximize(view *v) {
+    if (!v) return;
+    view_platform_window_toggle_maximize(v);
+}
+
+ns_bool view_window_is_maximized(view *v) {
+    if (!v) return false;
+    return view_platform_window_is_maximized(v);
+}
+
+ns_bool view_window_is_fullscreen(view *v) {
+    if (!v) return false;
+    return view_platform_window_is_fullscreen(v);
+}
+
 // Backends are only told about a change; an immediate-mode program calls this
 // every frame with the shape under the pointer.
 static i32 view_cursor_current = VIEW_CURSOR_ARROW;

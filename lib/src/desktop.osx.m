@@ -729,6 +729,10 @@ void desktop_overlay_transparent(view *v, ns_bool enabled) {
         overlay_transparent_window = nil;
         window.ignoresMouseEvents = NO;
         window.styleMask = saved_style;
+        if (saved_style & NSWindowStyleMaskFullSizeContentView) {
+            window.titlebarAppearsTransparent = YES;
+            window.titleVisibility = NSWindowTitleHidden;
+        }
         window.contentMinSize = (saved_min_size.width > 1 && saved_min_size.height > 1) ? saved_min_size : NSMakeSize(830, 610);
         window.level = NSNormalWindowLevel;
         window.collectionBehavior = saved_behavior;
