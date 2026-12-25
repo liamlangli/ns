@@ -3,6 +3,7 @@ use io
 let g_root = [f32](48)
 lit ROOT_BYTES = 192
 let g_quad_shader: u32 = 0
+let g_env_preview_shader: u32 = 0
 // Warehouse floor normal (RGB) and roughness (A); baked lazily on the GPU.
 let g_floor_texture: u32 = 0u
 // Warehouse wall normal/roughness/cavity; baked lazily on the GPU.
@@ -11,12 +12,13 @@ let g_wh_wall_bake_shader: u32 = 0
 let g_wh_floor_bake_shader: u32 = 0
 let g_wh_textures_ready = false
 let g_background_shader: u32 = 0
+let g_background_warehouse_shader: u32 = 0
 let g_storm_noise_shader: u32 = 0
 let g_storm_bg_shader: u32 = 0
 let g_storm_sky_shader: u32 = 0
 let g_storm_weather_shader: u32 = 0
-let g_storm_blit_shader: u32 = 0
 let g_storm_blit_blend_shader: u32 = 0
+let g_storm_resources_ready = false
 let g_storm_seed_cs: u32 = 0
 let g_storm_animate_cs: u32 = 0
 let g_storm_grass_near_shader: u32 = 0
@@ -123,25 +125,7 @@ fn render_init() bool {
     let target = gpu_shader_target()
     g_quad_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_vision, target, "vertex"), shader_transpile_stage(fs_vision, target, "fragment"), shader_entry(vs_vision, target), shader_entry(fs_vision, target))
     g_background_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_background, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_background, target))
-    g_wh_wall_bake_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_wh_wall_bake, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_wh_wall_bake, target))
-    g_wh_floor_bake_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_wh_floor_bake, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_wh_floor_bake, target))
-    g_storm_noise_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_storm_noise_bake, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_storm_noise_bake, target))
-    g_storm_bg_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_storm_bg, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_storm_bg, target))
-    g_storm_sky_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen_far, target, "vertex"), shader_transpile_stage(fs_storm_sky, target, "fragment"), shader_entry(vs_fullscreen_far, target), shader_entry(fs_storm_sky, target))
-    g_storm_weather_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_storm_weather, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_storm_weather, target))
-    g_storm_blit_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen_far, target, "vertex"), shader_transpile_stage(fs_storm_blit, target, "fragment"), shader_entry(vs_fullscreen_far, target), shader_entry(fs_storm_blit, target))
-    g_storm_blit_blend_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_storm_blit, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_storm_blit, target))
-    g_storm_seed_cs = gpu_shader_compute_create(shader_transpile_stage(cs_storm_seed_bake, target, "compute"), shader_entry(cs_storm_seed_bake, target))
-    g_storm_animate_cs = gpu_shader_compute_create(shader_transpile_stage(cs_storm_grass_animate, target, "compute"), shader_entry(cs_storm_grass_animate, target))
-    g_storm_grass_near_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_storm_grass_near, target, "vertex"), shader_transpile_stage(fs_storm_grass_near, target, "fragment"), shader_entry(vs_storm_grass_near, target), shader_entry(fs_storm_grass_near, target))
-    g_storm_grass_near_fade_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_storm_grass_near, target, "vertex"), shader_transpile_stage(fs_storm_grass_near_fade, target, "fragment"), shader_entry(vs_storm_grass_near, target), shader_entry(fs_storm_grass_near_fade, target))
-    g_storm_grass_far_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_storm_grass_far, target, "vertex"), shader_transpile_stage(fs_storm_grass_far, target, "fragment"), shader_entry(vs_storm_grass_far, target), shader_entry(fs_storm_grass_far, target))
-    g_storm_grass_far_fade_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_storm_grass_far, target, "vertex"), shader_transpile_stage(fs_storm_grass_far_fade, target, "fragment"), shader_entry(vs_storm_grass_far, target), shader_entry(fs_storm_grass_far_fade, target))
-    g_storm_terrain_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_storm_terrain, target, "vertex"), shader_transpile_stage(fs_storm_terrain, target, "fragment"), shader_entry(vs_storm_terrain, target), shader_entry(fs_storm_terrain, target))
-    g_dot_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_dots, target, "vertex"), shader_transpile_stage(fs_dots, target, "fragment"), shader_entry(vs_dots, target), shader_entry(fs_dots, target))
-    g_lens_blur_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_lens_blur, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_lens_blur, target))
     g_lens_sharp_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_lens_sharp, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_lens_sharp, target))
-    g_lens_dof_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_lens_dof, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_lens_dof, target))
     g_scene_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_NEARER_EQUAL, true, GPU_BLEND_ALPHA, GPU_COLOR_MASK_ALL)
     g_storm_grass_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_NEARER_EQUAL, true, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
     // Soft shadows are depth tested but never occlude: a shadow that wrote
@@ -151,9 +135,122 @@ fn render_init() bool {
     g_opaque_flat_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_ALWAYS, false, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
     g_bg_depth_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_EQUAL, false, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
     g_lens_write_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_ALWAYS, true, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
-    g_storm_noise_tex = gpu_texture_create(513, 513, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "storm meadow tileable noise")
     g_shape_buf = gpu_malloc((64 * SHAPE_STRIDE * 4) as u64, GPU_MEM_SHARED | GPU_MEM_FRAMES, "vision panel shapes")
-    return g_quad_shader != 0u && g_background_shader != 0u && g_wh_wall_bake_shader != 0u && g_wh_floor_bake_shader != 0u && g_storm_noise_shader != 0u && g_storm_bg_shader != 0u && g_storm_sky_shader != 0u && g_storm_weather_shader != 0u && g_storm_blit_shader != 0u && g_storm_blit_blend_shader != 0u && g_storm_seed_cs != 0u && g_storm_animate_cs != 0u && g_storm_grass_near_shader != 0u && g_storm_grass_near_fade_shader != 0u && g_storm_grass_far_shader != 0u && g_storm_grass_far_fade_shader != 0u && g_storm_terrain_shader != 0u && g_dot_shader != 0u && g_lens_blur_shader != 0u && g_lens_sharp_shader != 0u && g_lens_dof_shader != 0u && g_storm_noise_tex != 0u && g_shape_buf != 0 && storm_grass_init()
+    return g_quad_shader != 0u && g_background_shader != 0u && g_lens_sharp_shader != 0u && g_shape_buf != 0
+}
+
+fn ensure_env_preview_shader() u32 {
+    if g_env_preview_shader != 0u {
+        return g_env_preview_shader
+    }
+    let target = gpu_shader_target()
+    g_env_preview_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_vision, target, "vertex"), shader_transpile_stage(fs_env_preview, target, "fragment"), shader_entry(vs_vision, target), shader_entry(fs_env_preview, target))
+    return g_env_preview_shader
+}
+
+fn ensure_dot_shader() bool {
+    if g_dot_shader != 0u {
+        return true
+    }
+    let target = gpu_shader_target()
+    g_dot_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_dots, target, "vertex"), shader_transpile_stage(fs_dots, target, "fragment"), shader_entry(vs_dots, target), shader_entry(fs_dots, target))
+    return g_dot_shader != 0u
+}
+
+fn ensure_lens_dof_shaders() bool {
+    let target = gpu_shader_target()
+    if g_lens_blur_shader == 0u {
+        g_lens_blur_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_lens_blur, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_lens_blur, target))
+    }
+    if g_lens_dof_shader == 0u {
+        g_lens_dof_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_lens_dof, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_lens_dof, target))
+    }
+    return g_lens_blur_shader != 0u && g_lens_dof_shader != 0u
+}
+
+fn ensure_warehouse_bake_shaders() bool {
+    let target = gpu_shader_target()
+    if g_wh_wall_bake_shader == 0u {
+        g_wh_wall_bake_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_wh_wall_bake, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_wh_wall_bake, target))
+    }
+    if g_wh_floor_bake_shader == 0u {
+        g_wh_floor_bake_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_wh_floor_bake, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_wh_floor_bake, target))
+    }
+    return g_wh_wall_bake_shader != 0u && g_wh_floor_bake_shader != 0u
+}
+
+fn ensure_warehouse_bg_shader() u32 {
+    if g_background_warehouse_shader != 0u {
+        return g_background_warehouse_shader
+    }
+    let target = gpu_shader_target()
+    g_background_warehouse_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_background_warehouse, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_background_warehouse, target))
+    return g_background_warehouse_shader
+}
+
+fn ensure_storm_bg_target() u32 {
+    if g_storm_bg == 0u && g_half_w > 0 && g_half_h > 0 {
+        g_storm_bg = gpu_texture_create(g_half_w, g_half_h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "storm meadow half-res background")
+    }
+    return g_storm_bg
+}
+
+fn ensure_scene_blur_target() u32 {
+    if g_scene_blur == 0u && g_half_w > 0 && g_half_h > 0 {
+        g_scene_blur = gpu_texture_create(g_half_w, g_half_h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "vision half-res lens blur")
+    }
+    return g_scene_blur
+}
+
+fn ensure_storm_resources() bool {
+    if g_storm_resources_ready {
+        return true
+    }
+    let target = gpu_shader_target()
+    if g_storm_noise_shader == 0u {
+        g_storm_noise_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_storm_noise_bake, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_storm_noise_bake, target))
+    }
+    if g_storm_bg_shader == 0u {
+        g_storm_bg_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_storm_bg, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_storm_bg, target))
+    }
+    if g_storm_sky_shader == 0u {
+        g_storm_sky_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen_far, target, "vertex"), shader_transpile_stage(fs_storm_sky, target, "fragment"), shader_entry(vs_fullscreen_far, target), shader_entry(fs_storm_sky, target))
+    }
+    if g_storm_weather_shader == 0u {
+        g_storm_weather_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_storm_weather, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_storm_weather, target))
+    }
+    if g_storm_blit_blend_shader == 0u {
+        g_storm_blit_blend_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_storm_blit, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_storm_blit, target))
+    }
+    if g_storm_seed_cs == 0u {
+        g_storm_seed_cs = gpu_shader_compute_create(shader_transpile_stage(cs_storm_seed_bake, target, "compute"), shader_entry(cs_storm_seed_bake, target))
+    }
+    if g_storm_animate_cs == 0u {
+        g_storm_animate_cs = gpu_shader_compute_create(shader_transpile_stage(cs_storm_grass_animate, target, "compute"), shader_entry(cs_storm_grass_animate, target))
+    }
+    if g_storm_grass_near_shader == 0u {
+        g_storm_grass_near_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_storm_grass_near, target, "vertex"), shader_transpile_stage(fs_storm_grass_near, target, "fragment"), shader_entry(vs_storm_grass_near, target), shader_entry(fs_storm_grass_near, target))
+    }
+    if g_storm_grass_near_fade_shader == 0u {
+        g_storm_grass_near_fade_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_storm_grass_near, target, "vertex"), shader_transpile_stage(fs_storm_grass_near_fade, target, "fragment"), shader_entry(vs_storm_grass_near, target), shader_entry(fs_storm_grass_near_fade, target))
+    }
+    if g_storm_grass_far_shader == 0u {
+        g_storm_grass_far_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_storm_grass_far, target, "vertex"), shader_transpile_stage(fs_storm_grass_far, target, "fragment"), shader_entry(vs_storm_grass_far, target), shader_entry(fs_storm_grass_far, target))
+    }
+    if g_storm_grass_far_fade_shader == 0u {
+        g_storm_grass_far_fade_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_storm_grass_far, target, "vertex"), shader_transpile_stage(fs_storm_grass_far_fade, target, "fragment"), shader_entry(vs_storm_grass_far, target), shader_entry(fs_storm_grass_far_fade, target))
+    }
+    if g_storm_terrain_shader == 0u {
+        g_storm_terrain_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_storm_terrain, target, "vertex"), shader_transpile_stage(fs_storm_terrain, target, "fragment"), shader_entry(vs_storm_terrain, target), shader_entry(fs_storm_terrain, target))
+    }
+    if g_storm_noise_tex == 0u {
+        g_storm_noise_tex = gpu_texture_create(513, 513, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "storm meadow tileable noise")
+    }
+    if !g_storm_grass_inited {
+        storm_grass_init()
+    }
+    g_storm_resources_ready = g_storm_noise_shader != 0u && g_storm_bg_shader != 0u && g_storm_sky_shader != 0u && g_storm_weather_shader != 0u && g_storm_blit_blend_shader != 0u && g_storm_seed_cs != 0u && g_storm_animate_cs != 0u && g_storm_grass_near_shader != 0u && g_storm_grass_near_fade_shader != 0u && g_storm_grass_far_shader != 0u && g_storm_grass_far_fade_shader != 0u && g_storm_terrain_shader != 0u && g_storm_noise_tex != 0u && g_storm_grass_inited
+    return g_storm_resources_ready
 }
 
 fn root_camera() {
@@ -248,7 +345,14 @@ fn draw_quad(mode: i32, texture: u32, x: f32, y: f32, width: f32, height: f32, r
     if g_draw_nearest {
         g_root[34] = 1.0
     }
-    gpu_set_shader(g_quad_shader)
+    let shader = g_quad_shader
+    if mode == 6 {
+        shader = ensure_env_preview_shader()
+        if shader == 0u {
+            return
+        }
+    }
+    gpu_set_shader(shader)
     if g_shape_addr != 0 {
         gpu_set_storage_at(0, g_shape_addr)
     }
@@ -299,14 +403,16 @@ fn render_targets(width: i32, height: i32) {
     let half_w = maxf(g_frame_w * 0.5, 1.0) as i32
     let half_h = maxf(g_frame_h * 0.5, 1.0) as i32
     if half_w != g_half_w || half_h != g_half_h {
-        if g_storm_bg != 0u {
-            gpu_texture_destroy(g_storm_bg)
-            gpu_texture_destroy(g_scene_blur)
-        }
         g_half_w = half_w
         g_half_h = half_h
-        g_storm_bg = gpu_texture_create(half_w, half_h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "storm meadow half-res background")
-        g_scene_blur = gpu_texture_create(half_w, half_h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "vision half-res lens blur")
+        if g_storm_bg != 0u {
+            gpu_texture_destroy(g_storm_bg)
+            g_storm_bg = gpu_texture_create(half_w, half_h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "storm meadow half-res background")
+        }
+        if g_scene_blur != 0u {
+            gpu_texture_destroy(g_scene_blur)
+            g_scene_blur = gpu_texture_create(half_w, half_h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "vision half-res lens blur")
+        }
     }
 }
 
@@ -338,6 +444,9 @@ fn warehouse_ensure_textures() {
     if g_wh_textures_ready {
         return
     }
+    if !ensure_warehouse_bake_shaders() {
+        return
+    }
     g_wh_textures_ready = true
     let mips = gpu_texture_mip_count(WH_TEX_SIZE, WH_TEX_SIZE)
     let scratch = gpu_texture_create(WH_TEX_SIZE, WH_TEX_SIZE, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, mips, GPU_TEXTURE_2D, "warehouse pcg scratch")
@@ -365,7 +474,11 @@ fn render_begin() {
     if g_environment_previous == ENVIRONMENT_STORM_MEADOW {
         grass = grass + 1.0 - blend
     }
+    let storm_ok = false
     if grass > 0.0 {
+        storm_ok = ensure_storm_resources()
+    }
+    if storm_ok {
         if !g_storm_noise_ready {
             g_storm_noise_ready = true
             gpu_pass_begin("storm noise bake", g_storm_noise_tex, 0u, 0u, 0u, 0u, GPU_LOAD_DONTCARE, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
@@ -377,14 +490,17 @@ fn render_begin() {
         }
         storm_grass_prepare()
         if grass < 0.999 {
-            gpu_pass_begin("storm meadow background", g_storm_bg, 0u, 0u, 0u, 0u, GPU_LOAD_DONTCARE, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
-            gpu_set_viewport(0, 0, g_half_w, g_half_h)
-            g_root[0] = g_storm_noise_tex as f32
-            gpu_set_shader(g_storm_bg_shader)
-            gpu_set_state(g_opaque_flat_state)
-            gpu_set_root_data(g_root, ROOT_BYTES)
-            gpu_draw_vertices(0, 3, 1)
-            gpu_pass_end()
+            let storm_bg = ensure_storm_bg_target()
+            if storm_bg != 0u {
+                gpu_pass_begin("storm meadow background", storm_bg, 0u, 0u, 0u, 0u, GPU_LOAD_DONTCARE, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
+                gpu_set_viewport(0, 0, g_half_w, g_half_h)
+                g_root[0] = g_storm_noise_tex as f32
+                gpu_set_shader(g_storm_bg_shader)
+                gpu_set_state(g_opaque_flat_state)
+                gpu_set_root_data(g_root, ROOT_BYTES)
+                gpu_draw_vertices(0, 3, 1)
+                gpu_pass_end()
+            }
         }
     }
     gpu_pass_begin("vision live window dome", g_scene_color, 0u, 0u, 0u, g_scene_depth, 0u, 0.012, 0.012, 0.012, 1.0, GPU_DEPTH_CLEAR)
@@ -395,7 +511,7 @@ fn render_begin() {
     g_root[1] = g_wall_texture as f32
     g_root[2] = g_target_h as f32
     let dot_alpha = mixf(environment_dot_alpha(g_environment_previous), environment_dot_alpha(g_environment), blend)
-    if grass >= 0.999 {
+    if grass >= 0.999 && storm_ok {
         draw_storm_grass(1.0)
         draw_storm_terrain()
         g_root[0] = g_storm_noise_tex as f32
@@ -421,20 +537,30 @@ fn render_begin() {
         // Dot grey, crossfading with the background.
         g_root[47] = mixf(environment_dot(g_environment_previous), environment_dot(g_environment), blend)
         g_root[3] = dot_alpha
-        gpu_set_shader(g_background_shader)
+        let bg_shader = g_background_shader
+        if g_environment == 2 || g_environment_previous == 2 {
+            let wh_bg = ensure_warehouse_bg_shader()
+            if wh_bg != 0u {
+                bg_shader = wh_bg
+            }
+        }
+        gpu_set_shader(bg_shader)
         gpu_set_state(g_flat_state)
         gpu_set_root_data(g_root, ROOT_BYTES)
         gpu_draw_vertices(0, 3, 1)
-        if grass > 0.0 {
-            g_root[0] = g_storm_bg as f32
-            g_root[3] = grass
-            gpu_set_shader(g_storm_blit_blend_shader)
-            gpu_set_state(g_flat_state)
-            gpu_set_root_data(g_root, ROOT_BYTES)
-            gpu_draw_vertices(0, 3, 1)
+        if storm_ok {
+            let storm_bg = ensure_storm_bg_target()
+            if storm_bg != 0u {
+                g_root[0] = storm_bg as f32
+                g_root[3] = grass
+                gpu_set_shader(g_storm_blit_blend_shader)
+                gpu_set_state(g_flat_state)
+                gpu_set_root_data(g_root, ROOT_BYTES)
+                gpu_draw_vertices(0, 3, 1)
+            }
             draw_storm_grass(grass)
         }
-        if dot_alpha > 0.01 {
+        if dot_alpha > 0.01 && ensure_dot_shader() {
             g_root[3] = dot_alpha
             g_root[47] = mixf(environment_dot(g_environment_previous), environment_dot(g_environment), blend)
             gpu_set_shader(g_dot_shader)
@@ -466,25 +592,30 @@ fn render_resolve() {
         g_root[9] = 0.0004
     }
     let need_blur = g_dof > 0 || g_launcher_mode > 0
+    let blur_ready = false
     if need_blur {
-        gpu_pass_begin("vision lens blur", g_scene_blur, 0u, 0u, 0u, 0u, GPU_LOAD_DONTCARE, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
-        gpu_set_viewport(0, 0, g_half_w, g_half_h)
-        gpu_set_shader(g_lens_blur_shader)
-        gpu_set_state(g_opaque_flat_state)
-        gpu_set_root_data(g_root, ROOT_BYTES)
-        gpu_draw_vertices(0, 3, 1)
-        gpu_pass_end()
+        let blur_tex = ensure_scene_blur_target()
+        if blur_tex != 0u && ensure_lens_dof_shaders() {
+            blur_ready = true
+            gpu_pass_begin("vision lens blur", blur_tex, 0u, 0u, 0u, 0u, GPU_LOAD_DONTCARE, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
+            gpu_set_viewport(0, 0, g_half_w, g_half_h)
+            gpu_set_shader(g_lens_blur_shader)
+            gpu_set_state(g_opaque_flat_state)
+            gpu_set_root_data(g_root, ROOT_BYTES)
+            gpu_draw_vertices(0, 3, 1)
+            gpu_pass_end()
+        }
     }
     gpu_screen_pass_begin_depth("vision lens and sharp launcher", 0.012, 0.012, 0.012, 1.0, GPU_DEPTH_CLEAR)
     gpu_set_viewport(0, 0, g_frame_w as i32, g_frame_h as i32)
-    if g_launcher_mode == 0 {
+    if g_launcher_mode == 0 || !blur_ready {
         g_root[0] = g_scene_color as f32
         gpu_set_shader(g_lens_sharp_shader)
         gpu_set_state(g_lens_write_state)
         gpu_set_root_data(g_root, ROOT_BYTES)
         gpu_draw_vertices(0, 3, 1)
     }
-    if need_blur {
+    if blur_ready {
         g_root[0] = g_scene_blur as f32
         gpu_set_shader(g_lens_dof_shader)
         if g_launcher_mode > 0 {

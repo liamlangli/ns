@@ -101,6 +101,16 @@ fn append_app(name: str, path: str, manual: bool) {
     g_app_count = g_app_count + 1
 }
 
+let g_launcher_loaded = false
+
+fn launcher_ensure_loaded() {
+    if g_launcher_loaded || g_demo {
+        return
+    }
+    g_launcher_loaded = true
+    launcher_load()
+}
+
 fn launcher_load() {
     load_launcher_state()
     let total = desktop_apps_refresh()
@@ -132,9 +142,6 @@ fn launcher_load() {
     for i in 0 to total {
         append_app(desktop_app_name(i), desktop_app_path(i), false)
     }
-    for i in 0 to minf(g_app_count as f32, 19.0) as i32 {
-        g_apps[i].icon = app_icon(g_apps[i].path)
-    }
 }
 
 fn background_sync() {
@@ -163,6 +170,9 @@ fn launcher_open(mode: i32) {
     g_launcher_time = 0.0
     g_launcher_drag = -1
     g_launcher_pressed = -1
+    if mode == 1 {
+        launcher_ensure_loaded()
+    }
     if mode == 2 {
         desktop_refresh()
         background_sync()

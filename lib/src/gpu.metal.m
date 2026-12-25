@@ -311,14 +311,69 @@ typedef int (*gpu_mtl_cache_adopt_fn)(const char *name, u64 hash, const char *pa
 static struct {
     gpu_mtl_cache_path_fn path;
     gpu_mtl_cache_adopt_fn adopt;
+    char dir[1024];
+    char last_path[1280];
+    bool has_builtin;
     bool resolved;
 } _mtl_cache;
+
+static const char *mtl_builtin_cache_path(const char *name, u64 hash) {
+    if (!_mtl_cache.has_builtin || !name || !name[0]) return NULL;
+    char clean[GPU_MTL_CACHE_NAME_CAPACITY];
+    size_t j = 0;
+    for (size_t i = 0; name[i] && j + 1 < sizeof(clean); i++) {
+        char c = name[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_' || c == '-';
+        clean[j++] = ok ? c : '_';
+    }
+    clean[j] = '\0';
+    int n = snprintf(_mtl_cache.last_path, sizeof(_mtl_cache.last_path),
+                     "%s/%s_%016llx.metallib", _mtl_cache.dir, clean, (unsigned long long)hash);
+    if (n <= 0 || (size_t)n >= sizeof(_mtl_cache.last_path)) return NULL;
+    return _mtl_cache.last_path;
+}
+
+static int mtl_builtin_cache_adopt(const char *name, u64 hash, const char *path) {
+    const char *target = mtl_builtin_cache_path(name, hash);
+    if (!target || !path || !path[0]) return 0;
+    if (rename(path, target) != 0) {
+        unlink(path);
+        return 0;
+    }
+    return 1;
+}
 
 static bool mtl_cache_available(void) {
     if (!_mtl_cache.resolved) {
         _mtl_cache.resolved = true;
+        const char *disabled = getenv("NS_SHADER_CACHE");
+        if (disabled && disabled[0] == '0' && disabled[1] == '\0') {
+            return false;
+        }
         _mtl_cache.path = (gpu_mtl_cache_path_fn)dlsym(RTLD_DEFAULT, "storage_cache_path");
         _mtl_cache.adopt = (gpu_mtl_cache_adopt_fn)dlsym(RTLD_DEFAULT, "storage_cache_adopt");
+        if (!_mtl_cache.path || !_mtl_cache.adopt) {
+            const char *override = getenv("NS_SHADER_CACHE_DIR");
+            const char *home = getenv("HOME");
+            int n = 0;
+            if (override && override[0]) {
+                n = snprintf(_mtl_cache.dir, sizeof(_mtl_cache.dir), "%s", override);
+            } else if (home && home[0]) {
+                n = snprintf(_mtl_cache.dir, sizeof(_mtl_cache.dir), "%s/Library/Caches/ns/metal", home);
+            }
+            if (n > 0 && (size_t)n < sizeof(_mtl_cache.dir)) {
+                NSString *dir_str = [NSString stringWithUTF8String:_mtl_cache.dir];
+                if (dir_str && [[NSFileManager defaultManager] createDirectoryAtPath:dir_str
+                                                         withIntermediateDirectories:YES
+                                                                          attributes:nil
+                                                                               error:nil]) {
+                    _mtl_cache.has_builtin = true;
+                    _mtl_cache.path = mtl_builtin_cache_path;
+                    _mtl_cache.adopt = mtl_builtin_cache_adopt;
+                }
+            }
+        }
     }
     return _mtl_cache.path && _mtl_cache.adopt;
 }

@@ -97,16 +97,7 @@ fn environment_dot(index: i32) f32 {
     return 0.52
 }
 
-// Void and Light grade gently with the world up axis (view direction
-// `d`), so looking up reads brighter than looking down, under a soft
-// screen-space vignette. Void: dark grey. Light: soft grey.
-fn environment_sample(index: i32, d: float3, uv: float2) float3 {
-    if index == 2 {
-        return env_warehouse(d, uv)
-    }
-    if index == ENVIRONMENT_STORM_MEADOW {
-        return storm_meadow(d, shader_root_f32(35))
-    }
+fn environment_sample_simple(index: i32, d: float3, uv: float2) float3 {
     let up = ease(d.y * 0.5 + 0.5)
     let dx = uv.x - 0.5
     let dy = uv.y - 0.46
@@ -117,6 +108,23 @@ fn environment_sample(index: i32, d: float3, uv: float2) float3 {
     }
     let g = mixf(0.022, 0.070, up) * (1.0 - 0.6 * r)
     return env_rgb(g, g, g)
+}
+
+fn environment_sample_bg(index: i32, d: float3, uv: float2) float3 {
+    if index == 2 {
+        return env_warehouse(d, uv)
+    }
+    return environment_sample_simple(index, d, uv)
+}
+
+// Void and Light grade gently with the world up axis (view direction
+// `d`), so looking up reads brighter than looking down, under a soft
+// screen-space vignette. Void: dark grey. Light: soft grey.
+fn environment_sample(index: i32, d: float3, uv: float2) float3 {
+    if index == ENVIRONMENT_STORM_MEADOW {
+        return storm_meadow(d, shader_root_f32(35))
+    }
+    return environment_sample_bg(index, d, uv)
 }
 
 // Interleaved gradient noise at pixel (x, y): a cheap blue-noise-like

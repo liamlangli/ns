@@ -22,12 +22,9 @@ fn main() {
         return
     }
     g_font_main = font_load("oxanium")
-    g_font_alternate = font_load("roboto")
-    g_font_cjk = font_load("pingfang_sc")
     if g_demo {
         demo_init()
     } else {
-        launcher_load()
         // Only Screen Recording is needed to display windows in the dome.
         if desktop_supported() && !desktop_permission() {
             desktop_request_permission()

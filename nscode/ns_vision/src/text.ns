@@ -13,6 +13,8 @@ struct vision_font {
 let g_font_main: ref vision_font = nil
 let g_font_alternate: ref vision_font = nil
 let g_font_cjk: ref vision_font = nil
+let g_font_alternate_loaded = false
+let g_font_cjk_loaded = false
 
 fn split_lines(text: str) [str] {
     let total = 0
@@ -234,9 +236,21 @@ fn font_load(name: str) ref vision_font {
 
 fn active_font() ref vision_font {
     if g_font_choice == 1 {
+        if !g_font_alternate_loaded {
+            g_font_alternate_loaded = true
+            g_font_alternate = font_load("roboto")
+        }
         return g_font_alternate
     }
     return g_font_main
+}
+
+fn cjk_font() ref vision_font {
+    if !g_font_cjk_loaded {
+        g_font_cjk_loaded = true
+        g_font_cjk = font_load("pingfang_sc")
+    }
+    return g_font_cjk
 }
 
 fn codepoint(text: str, at: i32) float2 {
@@ -272,12 +286,13 @@ fn text_width(text: str, size: f32) f32 {
     loop i < text.len {
         let cp = codepoint(text, i)
         i = i + cp.y as i32
+        let cp_i = cp.x as i32
         let font = active_font()
-        if !has(font.index, cp.x as i32) {
-            font = g_font_cjk
+        if !has(font.index, cp_i) {
+            font = cjk_font()
         }
-        if has(font.index, cp.x as i32) {
-            width = width + font.glyphs[font.index[cp.x as i32] * 8 + 5] * size / font.size
+        if has(font.index, cp_i) {
+            width = width + font.glyphs[font.index[cp_i] * 8 + 5] * size / font.size
         } else {
             width = width + size * 0.5
         }
@@ -291,15 +306,16 @@ fn label(text: str, x: f32, y: f32, size: f32, rgba: float4) {
     loop i < text.len {
         let cp = codepoint(text, i)
         i = i + cp.y as i32
+        let cp_i = cp.x as i32
         let font = active_font()
-        if !has(font.index, cp.x as i32) {
-            font = g_font_cjk
+        if !has(font.index, cp_i) {
+            font = cjk_font()
         }
-        if !has(font.index, cp.x as i32) {
+        if !has(font.index, cp_i) {
             cursor = cursor + size * 0.5
             continue
         }
-        let offset = font.index[cp.x as i32] * 8
+        let offset = font.index[cp_i] * 8
         let scale = size / font.size
         let width = font.glyphs[offset + 1]
         let height = font.glyphs[offset + 2]

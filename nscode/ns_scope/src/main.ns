@@ -21,9 +21,12 @@ fn main() {
     }
     let r = ui_renderer_create(v)
     ui_load_builtin_chinese_font(r)
-    let sys_font = font_resolve_system_cached(sc_path_join(loader_cache_root(), "fonts"))
+    let font_cache_dir = sc_path_join(loader_cache_root(), "fonts")
+    let sys_font = font_find_system_cached(font_cache_dir)
     if sys_font != "" && ui_load_font(r, sys_font, sys_font) {
         scope_host_set_default_font(sys_font)
+    } else if sys_font == "" {
+        scope_sys_font_start(font_cache_dir)
     }
     scope_host_attach(v, SCOPE_TOP_BAR_H)
     tabs_init()

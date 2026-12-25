@@ -136,10 +136,15 @@ typedef struct gpu_dx12_pso_entry {
     ID3D12PipelineState *pso;
 } gpu_dx12_pso_entry;
 
+typedef struct dx12_bytecode {
+    u8 *data;
+    size_t size;
+} dx12_bytecode;
+
 typedef struct gpu_dx12_shader {
-    ID3DBlob *vs;
-    ID3DBlob *fs;
-    ID3DBlob *cs;
+    dx12_bytecode vs;
+    dx12_bytecode fs;
+    dx12_bytecode cs;
     ID3D12PipelineState *compute_pso;
     u32 tg_x, tg_y, tg_z;
     u32 usage;
@@ -325,7 +330,8 @@ static gpu_state_dx12 _state;
 static const gpu_v2_ops _dx12_v2_ops;
 static void gpu_dx12_end_frame(void);
 static void dx12_pass_end(void);
-static ID3DBlob *dx12_compile_hlsl(const char *src, const char *entry, const char *profile, const char *name);
+static ns_bool dx12_compile_hlsl(const char *src, const char *entry, const char *profile,
+                                 const char *name, dx12_bytecode *out);
 
 // ---- logging & helpers ------------------------------------------------------
 
@@ -1426,9 +1432,9 @@ void gpu_destroy_device(void) {
     }
     for (u32 i = 0; i < GPU_DX12_MAX_SHADERS; i++) {
         gpu_dx12_shader *s = &_state.shaders[i];
-        if (s->vs) ID3D10Blob_Release(s->vs);
-        if (s->fs) ID3D10Blob_Release(s->fs);
-        if (s->cs) ID3D10Blob_Release(s->cs);
+        free(s->vs.data);
+        free(s->fs.data);
+        free(s->cs.data);
         if (s->compute_pso) ID3D12PipelineState_Release(s->compute_pso);
         for (u32 p = 0; p < s->pipeline_count; p++) {
             if (s->pipelines[p].pso) ID3D12PipelineState_Release(s->pipelines[p].pso);
@@ -2138,17 +2144,17 @@ static ns_bool dx12_texture_generate_mipmaps(u32 tex) {
         "float4 ps_mip(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n"
         "    return ns_texture_map.SampleLevel(ns_texture_sampler, uv, 0.0);\n"
         "}\n";
-    static ID3DBlob *s_vs = NULL;
-    static ID3DBlob *s_ps = NULL;
-    if (!s_vs) s_vs = dx12_compile_hlsl(mip_vs, "vs_mip", "vs_5_1", "ns_mip_vs");
-    if (!s_ps) s_ps = dx12_compile_hlsl(mip_ps, "ps_mip", "ps_5_1", "ns_mip_ps");
-    if (!s_vs || !s_ps) return false;
+    static dx12_bytecode s_vs = {0};
+    static dx12_bytecode s_ps = {0};
+    if (!s_vs.data) dx12_compile_hlsl(mip_vs, "vs_mip", "vs_5_1", "ns_mip_vs", &s_vs);
+    if (!s_ps.data) dx12_compile_hlsl(mip_ps, "ps_mip", "ps_5_1", "ns_mip_ps", &s_ps);
+    if (!s_vs.data || !s_ps.data) return false;
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pdesc = {0};
     pdesc.pRootSignature = _state.root_sig;
-    pdesc.VS.pShaderBytecode = ID3D10Blob_GetBufferPointer(s_vs);
-    pdesc.VS.BytecodeLength = ID3D10Blob_GetBufferSize(s_vs);
-    pdesc.PS.pShaderBytecode = ID3D10Blob_GetBufferPointer(s_ps);
-    pdesc.PS.BytecodeLength = ID3D10Blob_GetBufferSize(s_ps);
+    pdesc.VS.pShaderBytecode = s_vs.data;
+    pdesc.VS.BytecodeLength = s_vs.size;
+    pdesc.PS.pShaderBytecode = s_ps.data;
+    pdesc.PS.BytecodeLength = s_ps.size;
     pdesc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     pdesc.SampleMask = UINT_MAX;
     pdesc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -2401,26 +2407,300 @@ static const char *dx12_detect_foreign_shader_lang(const char *src) {
     return NULL;
 }
 
-static ID3DBlob *dx12_compile_hlsl(const char *src, const char *entry, const char *profile, const char *name) {
-    if (!src || !src[0] || !entry || !entry[0]) return NULL;
+#define DX12_SHADER_CACHE_MAGIC 0x4E534458u
+#define DX12_SHADER_CACHE_VERSION 1u
+#define DX12_SHADER_COMPILE_FLAGS D3DCOMPILE_OPTIMIZATION_LEVEL3
+
+typedef struct dx12_shader_cache_header {
+    u32 magic;
+    u32 version;
+    u32 size;
+    u32 checksum;
+} dx12_shader_cache_header;
+
+static ns_bool dx12_shader_perf_enabled(void) {
+    static i32 enabled = -1;
+    if (enabled < 0) {
+        const char *v = getenv("NS_GPU_SHADER_PERF");
+        enabled = (v && v[0] && v[0] != '0') ? 1 : 0;
+    }
+    return enabled == 1;
+}
+
+static f64 dx12_now_ms(void) {
+    LARGE_INTEGER freq = _state.qpc_freq;
+    if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
+    LARGE_INTEGER now = {0};
+    QueryPerformanceCounter(&now);
+    return freq.QuadPart > 0 ? (f64)now.QuadPart * 1000.0 / (f64)freq.QuadPart : 0.0;
+}
+
+static u64 dx12_fnv1a_64_update(u64 h, const void *data, size_t len) {
+    const u8 *p = (const u8 *)data;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (u64)p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static u32 dx12_fnv1a_32(const void *data, size_t len) {
+    u32 h = 2166136261u;
+    const u8 *p = (const u8 *)data;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (u32)p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void dx12_mkdirs(const char *path) {
+    if (!path || !path[0]) return;
+    char buf[MAX_PATH];
+    size_t n = strlen(path);
+    if (n >= sizeof(buf)) return;
+    memcpy(buf, path, n + 1);
+    for (size_t i = 0; i < n; i++) {
+        if (buf[i] == '\\' || buf[i] == '/') {
+            if (i == 2 && buf[1] == ':') continue;
+            if (i == 0) continue;
+            char saved = buf[i];
+            buf[i] = '\0';
+            CreateDirectoryA(buf, NULL);
+            buf[i] = saved;
+        }
+    }
+    CreateDirectoryA(buf, NULL);
+}
+
+static ns_bool dx12_shader_cache_dir(char *out, size_t cap) {
+    static i32 state = 0;
+    static char cached_dir[MAX_PATH];
+    if (state == 0) {
+        char disabled[16];
+        DWORD dn = GetEnvironmentVariableA("NS_SHADER_CACHE", disabled, (DWORD)sizeof(disabled));
+        if (dn > 0 && disabled[0] == '0' && disabled[1] == '\0') {
+            state = -1;
+        } else {
+            char env[MAX_PATH];
+            DWORD n = GetEnvironmentVariableA("NS_SHADER_CACHE_DIR", env, (DWORD)sizeof(env));
+            if (n > 0 && n < sizeof(cached_dir)) {
+                snprintf(cached_dir, sizeof(cached_dir), "%s", env);
+                state = 1;
+            } else {
+                n = GetEnvironmentVariableA("LOCALAPPDATA", env, (DWORD)sizeof(env));
+                if (n > 0 && n + 16 < sizeof(cached_dir)) {
+                    snprintf(cached_dir, sizeof(cached_dir), "%s\\ns\\cache\\dx12", env);
+                    state = 1;
+                } else {
+                    n = GetEnvironmentVariableA("TEMP", env, (DWORD)sizeof(env));
+                    if (n > 0 && n + 20 < sizeof(cached_dir)) {
+                        snprintf(cached_dir, sizeof(cached_dir), "%s\\ns-shader-cache\\dx12", env);
+                        state = 1;
+                    } else {
+                        state = -1;
+                    }
+                }
+            }
+            if (state == 1) dx12_mkdirs(cached_dir);
+        }
+    }
+    if (state != 1) return false;
+    size_t len = strlen(cached_dir);
+    if (len == 0 || len >= cap) return false;
+    memcpy(out, cached_dir, len + 1);
+    return true;
+}
+
+static ns_bool dx12_shader_cache_path(const char *src, const char *entry, const char *profile,
+                                      char *out, size_t cap) {
+    char dir[MAX_PATH];
+    if (!dx12_shader_cache_dir(dir, sizeof(dir))) return false;
+    u32 ver = DX12_SHADER_CACHE_VERSION;
+    u32 flags = DX12_SHADER_COMPILE_FLAGS;
+    u64 src_len = (u64)strlen(src);
+    size_t entry_len = strlen(entry);
+    size_t profile_len = strlen(profile);
+
+    u64 h0 = 14695981039346656037ull;
+    h0 = dx12_fnv1a_64_update(h0, &ver, sizeof(ver));
+    h0 = dx12_fnv1a_64_update(h0, profile, profile_len + 1);
+    h0 = dx12_fnv1a_64_update(h0, entry, entry_len + 1);
+    h0 = dx12_fnv1a_64_update(h0, &flags, sizeof(flags));
+    h0 = dx12_fnv1a_64_update(h0, &src_len, sizeof(src_len));
+    h0 = dx12_fnv1a_64_update(h0, src, (size_t)src_len);
+
+    u64 h1 = 0x9E3779B97F4A7C15ull ^ 14695981039346656037ull;
+    h1 = dx12_fnv1a_64_update(h1, src, (size_t)src_len);
+    h1 = dx12_fnv1a_64_update(h1, &src_len, sizeof(src_len));
+    h1 = dx12_fnv1a_64_update(h1, &flags, sizeof(flags));
+    h1 = dx12_fnv1a_64_update(h1, entry, entry_len + 1);
+    h1 = dx12_fnv1a_64_update(h1, profile, profile_len + 1);
+    h1 = dx12_fnv1a_64_update(h1, &ver, sizeof(ver));
+
+    int written = snprintf(out, cap, "%s\\%016llx_%016llx.dxbc", dir,
+                           (unsigned long long)h0, (unsigned long long)h1);
+    return written > 0 && (size_t)written < cap;
+}
+
+static ns_bool dx12_read_all(HANDLE fh, void *buf, DWORD bytes) {
+    u8 *p = (u8 *)buf;
+    DWORD done = 0;
+    while (done < bytes) {
+        DWORD got = 0;
+        if (!ReadFile(fh, p + done, bytes - done, &got, NULL) || got == 0) return false;
+        done += got;
+    }
+    return true;
+}
+
+static ns_bool dx12_write_all(HANDLE fh, const void *buf, DWORD bytes) {
+    const u8 *p = (const u8 *)buf;
+    DWORD done = 0;
+    while (done < bytes) {
+        DWORD put = 0;
+        if (!WriteFile(fh, p + done, bytes - done, &put, NULL) || put == 0) return false;
+        done += put;
+    }
+    return true;
+}
+
+static ns_bool dx12_shader_cache_load(const char *path, dx12_bytecode *out) {
+    out->data = NULL;
+    out->size = 0;
+    if (!path || !path[0]) return false;
+    HANDLE fh = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (fh == INVALID_HANDLE_VALUE) return false;
+
+    LARGE_INTEGER fsz = {0};
+    dx12_shader_cache_header hdr = {0};
+    ns_bool ok = false;
+    u8 *data = NULL;
+    if (GetFileSizeEx(fh, &fsz) && fsz.QuadPart > (LONGLONG)sizeof(hdr) &&
+        fsz.QuadPart < (64ll * 1024ll * 1024ll) &&
+        dx12_read_all(fh, &hdr, (DWORD)sizeof(hdr)) &&
+        hdr.magic == DX12_SHADER_CACHE_MAGIC &&
+        hdr.version == DX12_SHADER_CACHE_VERSION &&
+        hdr.size > 0 &&
+        (LONGLONG)sizeof(hdr) + (LONGLONG)hdr.size == fsz.QuadPart) {
+        data = (u8 *)malloc((size_t)hdr.size);
+        if (data && dx12_read_all(fh, data, (DWORD)hdr.size) &&
+            dx12_fnv1a_32(data, (size_t)hdr.size) == hdr.checksum) {
+            out->data = data;
+            out->size = (size_t)hdr.size;
+            data = NULL;
+            ok = true;
+        }
+    }
+    free(data);
+    CloseHandle(fh);
+    return ok;
+}
+
+static void dx12_shader_cache_save(const char *path, const dx12_bytecode *bc) {
+    if (!path || !path[0] || !bc || !bc->data || bc->size == 0 || bc->size > 0x7FFFFFFFu) return;
+    char tmp[MAX_PATH + 64];
+    int n = snprintf(tmp, sizeof(tmp), "%s.%lu.%lu.tmp", path,
+                     (unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentThreadId());
+    if (n <= 0 || (size_t)n >= sizeof(tmp)) return;
+    HANDLE fh = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (fh == INVALID_HANDLE_VALUE) return;
+    dx12_shader_cache_header hdr = {
+        .magic = DX12_SHADER_CACHE_MAGIC,
+        .version = DX12_SHADER_CACHE_VERSION,
+        .size = (u32)bc->size,
+        .checksum = dx12_fnv1a_32(bc->data, bc->size),
+    };
+    ns_bool ok = dx12_write_all(fh, &hdr, (DWORD)sizeof(hdr)) &&
+                 dx12_write_all(fh, bc->data, (DWORD)bc->size);
+    CloseHandle(fh);
+    if (!ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileA(tmp);
+    }
+}
+
+typedef struct dx12_compile_task {
+    const char *src;
+    const char *entry;
+    const char *profile;
+    const char *name;
+    dx12_bytecode out;
+    ns_bool ok;
+    char error[1024];
+} dx12_compile_task;
+
+static ns_bool dx12_compile_hlsl_raw(const char *src, const char *entry, const char *profile,
+                                     const char *name, dx12_bytecode *out, char *err_buf, size_t err_cap) {
+    out->data = NULL;
+    out->size = 0;
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (!src || !src[0] || !entry || !entry[0]) return false;
     ID3DBlob *code = NULL;
     ID3DBlob *err = NULL;
     HRESULT hr = D3DCompile(src, strlen(src), name ? name : entry, NULL, NULL,
-                            entry, profile, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err);
+                            entry, profile, DX12_SHADER_COMPILE_FLAGS, 0, &code, &err);
     if (FAILED(hr)) {
         const char *msg = err ? (const char *)ID3D10Blob_GetBufferPointer(err) : "(no error message)";
-        const char *foreign = dx12_detect_foreign_shader_lang(src);
-        if (foreign) {
-            ns_warn("gpu", "DX12 requires HLSL source (gpu_shader_target() == \"hlsl\") for %s, but %s appears to be %s\n",
-                    profile, name ? name : entry, foreign);
-        }
-        ns_warn("gpu", "DX12 HLSL compile failed (%s %s): %s\n", name ? name : entry, profile, msg);
+        if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "%s", msg);
         if (code) ID3D10Blob_Release(code);
         if (err) ID3D10Blob_Release(err);
-        return NULL;
+        return false;
     }
     if (err) ID3D10Blob_Release(err);
-    return code;
+    size_t sz = (size_t)ID3D10Blob_GetBufferSize(code);
+    u8 *copy = sz > 0 ? (u8 *)malloc(sz) : NULL;
+    if (!copy) {
+        ID3D10Blob_Release(code);
+        if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "out of memory copying DXBC");
+        return false;
+    }
+    memcpy(copy, ID3D10Blob_GetBufferPointer(code), sz);
+    ID3D10Blob_Release(code);
+    out->data = copy;
+    out->size = sz;
+    return true;
+}
+
+static void dx12_report_compile_error(const char *src, const char *entry, const char *profile,
+                                      const char *name, const char *msg) {
+    const char *foreign = dx12_detect_foreign_shader_lang(src);
+    if (foreign) {
+        ns_warn("gpu", "DX12 requires HLSL source (gpu_shader_target() == \"hlsl\") for %s, but %s appears to be %s\n",
+                profile, name ? name : entry, foreign);
+    }
+    ns_warn("gpu", "DX12 HLSL compile failed (%s %s): %s\n",
+            name ? name : entry, profile, (msg && msg[0]) ? msg : "(no error message)");
+}
+
+static DWORD WINAPI dx12_compile_thread(LPVOID param) {
+    dx12_compile_task *task = (dx12_compile_task *)param;
+    task->ok = dx12_compile_hlsl_raw(task->src, task->entry, task->profile, task->name,
+                                     &task->out, task->error, sizeof(task->error));
+    return 0;
+}
+
+static ns_bool dx12_compile_hlsl(const char *src, const char *entry, const char *profile,
+                                 const char *name, dx12_bytecode *out) {
+    out->data = NULL;
+    out->size = 0;
+    if (!src || !src[0] || !entry || !entry[0]) return false;
+    ns_bool perf = dx12_shader_perf_enabled();
+    f64 t0 = perf ? dx12_now_ms() : 0.0;
+    char cache_path[MAX_PATH];
+    ns_bool have_path = dx12_shader_cache_path(src, entry, profile, cache_path, sizeof(cache_path));
+    if (have_path && dx12_shader_cache_load(cache_path, out)) {
+        if (perf) fprintf(stderr, "[dx12 shader] %s %s hit %.2fms\n", name ? name : entry, profile, dx12_now_ms() - t0);
+        return true;
+    }
+    char err_buf[1024];
+    if (!dx12_compile_hlsl_raw(src, entry, profile, name, out, err_buf, sizeof(err_buf))) {
+        dx12_report_compile_error(src, entry, profile, name, err_buf);
+        return false;
+    }
+    if (have_path) dx12_shader_cache_save(cache_path, out);
+    if (perf) fprintf(stderr, "[dx12 shader] %s %s miss %.2fms\n", name ? name : entry, profile, dx12_now_ms() - t0);
+    return true;
 }
 
 static u32 dx12_shader_graphics_create(const char *vs_src, const char *fs_src,
@@ -2434,11 +2714,67 @@ static u32 dx12_shader_graphics_create(const char *vs_src, const char *fs_src,
     }
     if (id == 0) return 0;
 
-    ID3DBlob *vs = dx12_compile_hlsl(vs_src, vs_entry, "vs_5_1", name);
-    ID3DBlob *fs = dx12_compile_hlsl(fs_src, fs_entry, "ps_5_1", name);
-    if (!vs || !fs) {
-        if (vs) ID3D10Blob_Release(vs);
-        if (fs) ID3D10Blob_Release(fs);
+    ns_bool perf = dx12_shader_perf_enabled();
+    f64 t0 = perf ? dx12_now_ms() : 0.0;
+    char vs_path[MAX_PATH] = {0};
+    char fs_path[MAX_PATH] = {0};
+    ns_bool have_vs_path = dx12_shader_cache_path(vs_src, vs_entry, "vs_5_1", vs_path, sizeof(vs_path));
+    ns_bool have_fs_path = dx12_shader_cache_path(fs_src, fs_entry, "ps_5_1", fs_path, sizeof(fs_path));
+
+    dx12_bytecode vs = {0};
+    dx12_bytecode fs = {0};
+    ns_bool vs_ok = have_vs_path && dx12_shader_cache_load(vs_path, &vs);
+    ns_bool fs_ok = have_fs_path && dx12_shader_cache_load(fs_path, &fs);
+    ns_bool vs_hit = vs_ok;
+    ns_bool fs_hit = fs_ok;
+
+    if (!vs_ok && !fs_ok) {
+        dx12_compile_task vs_task = {
+            .src = vs_src,
+            .entry = vs_entry,
+            .profile = "vs_5_1",
+            .name = name,
+        };
+        char fs_err[1024];
+        HANDLE thread = CreateThread(NULL, 0, dx12_compile_thread, &vs_task, 0, NULL);
+        if (thread) {
+            fs_ok = dx12_compile_hlsl_raw(fs_src, fs_entry, "ps_5_1", name, &fs, fs_err, sizeof(fs_err));
+            WaitForSingleObject(thread, INFINITE);
+            CloseHandle(thread);
+            vs_ok = vs_task.ok;
+            vs = vs_task.out;
+            if (!vs_ok) dx12_report_compile_error(vs_src, vs_entry, "vs_5_1", name, vs_task.error);
+            if (!fs_ok) dx12_report_compile_error(fs_src, fs_entry, "ps_5_1", name, fs_err);
+        } else {
+            vs_ok = dx12_compile_hlsl_raw(vs_src, vs_entry, "vs_5_1", name, &vs, vs_task.error, sizeof(vs_task.error));
+            if (!vs_ok) dx12_report_compile_error(vs_src, vs_entry, "vs_5_1", name, vs_task.error);
+            fs_ok = dx12_compile_hlsl_raw(fs_src, fs_entry, "ps_5_1", name, &fs, fs_err, sizeof(fs_err));
+            if (!fs_ok) dx12_report_compile_error(fs_src, fs_entry, "ps_5_1", name, fs_err);
+        }
+    } else {
+        if (!vs_ok) {
+            char vs_err[1024];
+            vs_ok = dx12_compile_hlsl_raw(vs_src, vs_entry, "vs_5_1", name, &vs, vs_err, sizeof(vs_err));
+            if (!vs_ok) dx12_report_compile_error(vs_src, vs_entry, "vs_5_1", name, vs_err);
+        }
+        if (!fs_ok) {
+            char fs_err[1024];
+            fs_ok = dx12_compile_hlsl_raw(fs_src, fs_entry, "ps_5_1", name, &fs, fs_err, sizeof(fs_err));
+            if (!fs_ok) dx12_report_compile_error(fs_src, fs_entry, "ps_5_1", name, fs_err);
+        }
+    }
+
+    if (vs_ok && !vs_hit && have_vs_path) dx12_shader_cache_save(vs_path, &vs);
+    if (fs_ok && !fs_hit && have_fs_path) dx12_shader_cache_save(fs_path, &fs);
+    if (perf) {
+        fprintf(stderr, "[dx12 shader] %s vs=%s ps=%s %.2fms\n",
+                name ? name : "shader", vs_hit ? "hit" : "miss", fs_hit ? "hit" : "miss",
+                dx12_now_ms() - t0);
+    }
+
+    if (!vs_ok || !fs_ok) {
+        free(vs.data);
+        free(fs.data);
         return 0;
     }
     u32 vs_mask = 0;
@@ -2469,18 +2805,18 @@ static u32 dx12_shader_compute_create(const char *src, const char *entry, const 
     }
     if (id == 0) return 0;
 
-    ID3DBlob *cs = dx12_compile_hlsl(src, entry, "cs_5_1", name);
-    if (!cs) return 0;
+    dx12_bytecode cs = {0};
+    if (!dx12_compile_hlsl(src, entry, "cs_5_1", name, &cs)) return 0;
 
     D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {0};
     desc.pRootSignature = _state.root_sig;
-    desc.CS.pShaderBytecode = ID3D10Blob_GetBufferPointer(cs);
-    desc.CS.BytecodeLength = ID3D10Blob_GetBufferSize(cs);
+    desc.CS.pShaderBytecode = cs.data;
+    desc.CS.BytecodeLength = cs.size;
     ID3D12PipelineState *pso = NULL;
     if (FAILED(ID3D12Device_CreateComputePipelineState(_state.device, &desc,
                                                        &IID_ID3D12PipelineState, (void **)&pso))) {
         ns_warn("gpu", "DX12 CreateComputePipelineState failed for %s\n", name ? name : entry);
-        ID3D10Blob_Release(cs);
+        free(cs.data);
         return 0;
     }
 
@@ -2505,9 +2841,9 @@ static void dx12_shader_destroy(u32 shader_id) {
     if (shader_id == 0 || shader_id >= GPU_DX12_MAX_SHADERS) return;
     gpu_dx12_shader *s = &_state.shaders[shader_id];
     if (!s->used) return;
-    if (s->vs) ID3D10Blob_Release(s->vs);
-    if (s->fs) ID3D10Blob_Release(s->fs);
-    if (s->cs) ID3D10Blob_Release(s->cs);
+    free(s->vs.data);
+    free(s->fs.data);
+    free(s->cs.data);
     if (s->compute_pso) dx12_defer_release((IUnknown *)s->compute_pso);
     for (u32 i = 0; i < s->pipeline_count; i++) {
         if (s->pipelines[i].pso) dx12_defer_release((IUnknown *)s->pipelines[i].pso);
@@ -2517,7 +2853,7 @@ static void dx12_shader_destroy(u32 shader_id) {
 }
 
 static ID3D12PipelineState *dx12_graphics_pso(gpu_dx12_shader *s) {
-    if (!s || !s->vs || !s->fs) return NULL;
+    if (!s || !s->vs.data || !s->fs.data) return NULL;
     u32 samples = _state.pass_samples > 1 ? _state.pass_samples : 1;
     for (u32 i = 0; i < s->pipeline_count; i++) {
         gpu_dx12_pso_entry *e = &s->pipelines[i];
@@ -2534,10 +2870,10 @@ static ID3D12PipelineState *dx12_graphics_pso(gpu_dx12_shader *s) {
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {0};
     desc.pRootSignature = _state.root_sig;
-    desc.VS.pShaderBytecode = ID3D10Blob_GetBufferPointer(s->vs);
-    desc.VS.BytecodeLength = ID3D10Blob_GetBufferSize(s->vs);
-    desc.PS.pShaderBytecode = ID3D10Blob_GetBufferPointer(s->fs);
-    desc.PS.BytecodeLength = ID3D10Blob_GetBufferSize(s->fs);
+    desc.VS.pShaderBytecode = s->vs.data;
+    desc.VS.BytecodeLength = s->vs.size;
+    desc.PS.pShaderBytecode = s->fs.data;
+    desc.PS.BytecodeLength = s->fs.size;
     desc.SampleMask = UINT_MAX;
 
     desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -3288,7 +3624,7 @@ static ns_bool dx12_bind_resources(gpu_dx12_shader *shader, ns_bool compute) {
 static ns_bool dx12_prepare_draw(void) {
     if (!_state.valid || !_state.pass_open) return false;
     gpu_dx12_shader *s = dx12_current_shader();
-    if (!s || !s->vs || !s->fs) return false;
+    if (!s || !s->vs.data || !s->fs.data) return false;
     ID3D12PipelineState *pso = dx12_graphics_pso(s);
     if (!pso) return false;
     if (!dx12_bind_resources(s, false)) return false;

@@ -1,12 +1,59 @@
 // Top-level browser controller coordinating tabs, chrome, loaders, and ns_cpu guests.
 use std
 use os
+use task
 use view
 use ui
+use font
 use scope
 
 let g_startup_cwd = ""
 let g_window_title = ""
+let g_sys_font_lock: ref os_lock = nil
+let g_sys_font_lock_ready = false
+let g_sys_font_active = false
+// 0 = idle/applied, 1 = baking, 2 = ready
+let g_sys_font_state = [i32](1)
+let g_sys_font_path = [str](1)
+
+fn scope_sys_font_start(cache_dir: str) {
+    if g_sys_font_active { return }
+    if !g_sys_font_lock_ready {
+        g_sys_font_lock = os_lock_create()
+        g_sys_font_lock_ready = true
+    }
+    let lock = g_sys_font_lock
+    let st = g_sys_font_state
+    let out = g_sys_font_path
+    st[0] = 1
+    out[0] = ""
+    g_sys_font_active = true
+    let job = dispatch(queue_worker) { in
+        let resolved = font_resolve_system_cached(cache_dir)
+        os_lock_acquire(lock)
+        out[0] = resolved
+        st[0] = 2
+        os_lock_release(lock)
+    }
+    let _ignore = job
+}
+
+fn scope_sys_font_poll(r: ref ui_renderer, v: ref view) {
+    if !g_sys_font_active || !g_sys_font_lock_ready { return }
+    os_lock_acquire(g_sys_font_lock)
+    let ready = g_sys_font_state[0] == 2
+    let path = g_sys_font_path[0]
+    if ready {
+        g_sys_font_state[0] = 0
+    }
+    os_lock_release(g_sys_font_lock)
+    if !ready { return }
+    g_sys_font_active = false
+    if path != "" && ui_load_font(r, path, path) {
+        scope_host_set_default_font(path)
+        view_request_frame(v, 2)
+    }
+}
 
 fn scope_app_drawer_height(console_open: bool, ch: f64) f64 {
     if !console_open { return 0.0 }
@@ -209,6 +256,7 @@ fn scope_app_update_cursor(r: ref ui_renderer, v: ref view, rt_id: i32) {
 
 fn scope_app_frame(r: ref ui_renderer, v: ref view) {
     let now = os_time()
+    scope_sys_font_poll(r, v)
     loader_poll_all()
     scope_app_shortcuts(v)
 
@@ -282,7 +330,7 @@ fn scope_app_frame(r: ref ui_renderer, v: ref view) {
     ui_flush(r, ui_color_rgba { 0.071, 0.071, 0.071, 1.0 })
     view_input_reset(v)
 
-    if loader_any_active() || scope_tab_state(tabs_active_rt_id()) == SCOPE_STATE_RUNNING || g_url_bar.focused {
+    if loader_any_active() || g_sys_font_active || scope_tab_state(tabs_active_rt_id()) == SCOPE_STATE_RUNNING || g_url_bar.focused {
         view_request_frame_after(v, 16)
     } else {
         view_request_frame_after(v, 120)

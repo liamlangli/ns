@@ -18,6 +18,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define VK_USE_PLATFORM_WAYLAND_KHR 1
 #include <vulkan/vulkan.h>
@@ -834,10 +836,164 @@ static const char *gpu_vk_shader_source(const char *source, char **owned) {
     return text;
 }
 
+#define GPU_VK_SHADER_CACHE_MAGIC 0x4E53564Bu
+#define GPU_VK_SHADER_CACHE_VERSION 1u
+
+typedef struct gpu_vk_cache_header {
+    u32 magic;
+    u32 version;
+    u32 size;
+    u32 checksum;
+} gpu_vk_cache_header;
+
+static u64 gpu_vk_fnv1a_64_update(u64 h, const void *data, size_t len) {
+    const u8 *p = (const u8 *)data;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (u64)p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static u32 gpu_vk_fnv1a_32(const void *data, size_t len) {
+    u32 h = 2166136261u;
+    const u8 *p = (const u8 *)data;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (u32)p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void gpu_vk_mkdirs(const char *path) {
+    if (!path || !path[0]) return;
+    char buf[1024];
+    size_t n = strlen(path);
+    if (n >= sizeof(buf)) return;
+    memcpy(buf, path, n + 1);
+    for (size_t i = 1; i < n; i++) {
+        if (buf[i] == '/') {
+            buf[i] = '\0';
+            mkdir(buf, 0755);
+            buf[i] = '/';
+        }
+    }
+    mkdir(buf, 0755);
+}
+
+static ns_bool gpu_vk_shader_cache_path(const char *text, shaderc_shader_kind kind,
+                                        char *out, size_t cap) {
+    static i32 state = 0;
+    static char cached_dir[1024];
+    if (state == 0) {
+        const char *disabled = getenv("NS_SHADER_CACHE");
+        if (disabled && disabled[0] == '0' && disabled[1] == '\0') {
+            state = -1;
+        } else {
+            const char *override = getenv("NS_SHADER_CACHE_DIR");
+            const char *xdg = getenv("XDG_CACHE_HOME");
+            const char *home = getenv("HOME");
+            int n = 0;
+            if (override && override[0]) {
+                n = snprintf(cached_dir, sizeof(cached_dir), "%s", override);
+            } else if (xdg && xdg[0]) {
+                n = snprintf(cached_dir, sizeof(cached_dir), "%s/ns/vk", xdg);
+            } else if (home && home[0]) {
+                n = snprintf(cached_dir, sizeof(cached_dir), "%s/.cache/ns/vk", home);
+            }
+            if (n > 0 && (size_t)n < sizeof(cached_dir)) {
+                gpu_vk_mkdirs(cached_dir);
+                state = 1;
+            } else {
+                state = -1;
+            }
+        }
+    }
+    if (state != 1) return false;
+    u32 ver = GPU_VK_SHADER_CACHE_VERSION;
+    u32 k = (u32)kind;
+    u64 len = (u64)strlen(text);
+
+    u64 h0 = 14695981039346656037ull;
+    h0 = gpu_vk_fnv1a_64_update(h0, &ver, sizeof(ver));
+    h0 = gpu_vk_fnv1a_64_update(h0, &k, sizeof(k));
+    h0 = gpu_vk_fnv1a_64_update(h0, &len, sizeof(len));
+    h0 = gpu_vk_fnv1a_64_update(h0, text, (size_t)len);
+
+    u64 h1 = 0x9E3779B97F4A7C15ull ^ 14695981039346656037ull;
+    h1 = gpu_vk_fnv1a_64_update(h1, text, (size_t)len);
+    h1 = gpu_vk_fnv1a_64_update(h1, &len, sizeof(len));
+    h1 = gpu_vk_fnv1a_64_update(h1, &k, sizeof(k));
+    h1 = gpu_vk_fnv1a_64_update(h1, &ver, sizeof(ver));
+
+    int written = snprintf(out, cap, "%s/%016llx_%016llx.spv", cached_dir,
+                           (unsigned long long)h0, (unsigned long long)h1);
+    return written > 0 && (size_t)written < cap;
+}
+
+static VkShaderModule gpu_vk_cache_load_module(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return VK_NULL_HANDLE;
+    gpu_vk_cache_header hdr = {0};
+    VkShaderModule module = VK_NULL_HANDLE;
+    u8 *data = NULL;
+    if (fread(&hdr, 1, sizeof(hdr), f) == sizeof(hdr) &&
+        hdr.magic == GPU_VK_SHADER_CACHE_MAGIC &&
+        hdr.version == GPU_VK_SHADER_CACHE_VERSION &&
+        hdr.size > 0 && (hdr.size % 4) == 0 &&
+        hdr.size < (64u * 1024u * 1024u)) {
+        data = (u8 *)malloc((size_t)hdr.size);
+        if (data && fread(data, 1, (size_t)hdr.size, f) == (size_t)hdr.size &&
+            gpu_vk_fnv1a_32(data, (size_t)hdr.size) == hdr.checksum) {
+            VkShaderModuleCreateInfo info = {
+                .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                .codeSize = (size_t)hdr.size,
+                .pCode = (const uint32_t *)data,
+            };
+            if (vkCreateShaderModule(_vk.device, &info, NULL, &module) != VK_SUCCESS) {
+                module = VK_NULL_HANDLE;
+            }
+        }
+    }
+    free(data);
+    fclose(f);
+    return module;
+}
+
+static void gpu_vk_cache_save(const char *path, const void *bytes, size_t size) {
+    if (!path || !path[0] || !bytes || size == 0 || (size % 4) != 0 || size > 0x7FFFFFFFu) return;
+    char tmp[1152];
+    int n = snprintf(tmp, sizeof(tmp), "%s.%ld.tmp", path, (long)getpid());
+    if (n <= 0 || (size_t)n >= sizeof(tmp)) return;
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    gpu_vk_cache_header hdr = {
+        .magic = GPU_VK_SHADER_CACHE_MAGIC,
+        .version = GPU_VK_SHADER_CACHE_VERSION,
+        .size = (u32)size,
+        .checksum = gpu_vk_fnv1a_32(bytes, size),
+    };
+    ns_bool ok = fwrite(&hdr, 1, sizeof(hdr), f) == sizeof(hdr) &&
+                 fwrite(bytes, 1, size, f) == size;
+    if (fclose(f) != 0) ok = false;
+    if (!ok || rename(tmp, path) != 0) {
+        unlink(tmp);
+    }
+}
+
 static VkShaderModule gpu_vk_compile(const char *source, const char *name, shaderc_shader_kind kind) {
     if (!source || !source[0]) return VK_NULL_HANDLE;
     char *owned = NULL;
     const char *text = gpu_vk_shader_source(source, &owned);
+    char cache_path[1100];
+    ns_bool have_path = gpu_vk_shader_cache_path(text, kind, cache_path, sizeof(cache_path));
+    if (have_path) {
+        VkShaderModule cached = gpu_vk_cache_load_module(cache_path);
+        if (cached) {
+            free(owned);
+            return cached;
+        }
+    }
     shaderc_compilation_result_t result = shaderc_compile_into_spv(
         _vk.compiler, text, strlen(text), kind, name, "main", _vk.compile_options);
     free(owned);
@@ -848,15 +1004,19 @@ static VkShaderModule gpu_vk_compile(const char *source, const char *name, shade
         shaderc_result_release(result);
         return VK_NULL_HANDLE;
     }
+    size_t spv_len = shaderc_result_get_length(result);
+    const char *spv_bytes = shaderc_result_get_bytes(result);
     VkShaderModuleCreateInfo info = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = shaderc_result_get_length(result),
-        .pCode = (const uint32_t *)shaderc_result_get_bytes(result),
+        .codeSize = spv_len,
+        .pCode = (const uint32_t *)spv_bytes,
     };
     VkShaderModule module = VK_NULL_HANDLE;
     if (vkCreateShaderModule(_vk.device, &info, NULL, &module) != VK_SUCCESS) {
         ns_warn("gpu", "failed to create a shader module for %s\n", name);
         module = VK_NULL_HANDLE;
+    } else if (have_path) {
+        gpu_vk_cache_save(cache_path, spv_bytes, spv_len);
     }
     shaderc_result_release(result);
     return module;

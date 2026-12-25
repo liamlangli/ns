@@ -5694,9 +5694,7 @@ fn font_is_nsfont_path(path: str) bool {
     return hdr[0] == 78ub && hdr[1] == 83ub && hdr[2] == 70ub && hdr[3] == 84ub
 }
 
-fn font_resolve_cached(main_path: str, mono_path: str, cache_dir: str) str {
-    if main_path == "" || os_path_kind(main_path) != 1 { return "" }
-    if font_is_nsfont_path(main_path) { return main_path }
+fn font_cached_path(main_path: str, mono_path: str, cache_dir: str) str {
     let main_sz = u_i64_to_str(os_file_size(main_path))
     let mono_sz = "0"
     if mono_path != "" && os_path_kind(mono_path) == 1 {
@@ -5706,7 +5704,30 @@ fn font_resolve_cached(main_path: str, mono_path: str, cache_dir: str) str {
     let hash = os_text_hash(key_src)
     if hash.len > 16 { hash = substr(hash, 0, 16) }
     if hash == "" { return "" }
-    let cached = u_path_join(cache_dir, "font_" + hash + ".nsfont")
+    return u_path_join(cache_dir, "font_" + hash + ".nsfont")
+}
+
+fn font_find_cached(main_path: str, mono_path: str, cache_dir: str) str {
+    if main_path == "" || os_path_kind(main_path) != 1 { return "" }
+    if font_is_nsfont_path(main_path) { return main_path }
+    let cached = font_cached_path(main_path, mono_path, cache_dir)
+    if cached != "" && os_path_kind(cached) == 1 && os_file_size(cached) > (NSFONT_HEADER_SIZE as i64) {
+        return cached
+    }
+    return ""
+}
+
+fn font_find_system_cached(cache_dir: str) str {
+    let main_p = font_system_main_path()
+    if main_p == "" { return "" }
+    return font_find_cached(main_p, font_system_mono_path(), cache_dir)
+}
+
+fn font_resolve_cached(main_path: str, mono_path: str, cache_dir: str) str {
+    if main_path == "" || os_path_kind(main_path) != 1 { return "" }
+    if font_is_nsfont_path(main_path) { return main_path }
+    let cached = font_cached_path(main_path, mono_path, cache_dir)
+    if cached == "" { return "" }
     if os_path_kind(cached) == 1 && os_file_size(cached) > (NSFONT_HEADER_SIZE as i64) {
         return cached
     }

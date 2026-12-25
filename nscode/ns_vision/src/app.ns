@@ -547,9 +547,15 @@ fn vision_terminate(v: ref view) {
         if g_scene_depth != 0u {
             gpu_texture_destroy(g_scene_depth)
         }
-        gpu_texture_destroy(g_font_main.texture)
-        gpu_texture_destroy(g_font_alternate.texture)
-        gpu_texture_destroy(g_font_cjk.texture)
+        if g_font_main.texture != 0u {
+            gpu_texture_destroy(g_font_main.texture)
+        }
+        if g_font_alternate_loaded && g_font_alternate.texture != 0u {
+            gpu_texture_destroy(g_font_alternate.texture)
+        }
+        if g_font_cjk_loaded && g_font_cjk.texture != 0u {
+            gpu_texture_destroy(g_font_cjk.texture)
+        }
         if g_floor_texture != 0u {
             gpu_texture_destroy(g_floor_texture)
         }

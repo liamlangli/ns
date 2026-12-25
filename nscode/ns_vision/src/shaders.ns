@@ -218,22 +218,6 @@ fn fs_vision(input: vision_vertex) vision_pixel {
         let aa = maxf(absf(ddx(d)) + absf(ddy(d)), 0.7)
         alpha = clampf(0.5 - absf(d) / aa + shader_root_f32(28) / aa, 0.0, 1.0)
     }
-    if mode == 6 {
-        // A filled hex window onto environment root 28, seen straight ahead.
-        let d = hex_distance(input.uv, width, height)
-        let aa = maxf(absf(ddx(d)) + absf(ddy(d)), 0.7)
-        alpha = clampf(0.5 - d / aa, 0.0, 1.0)
-        let index = shader_root_f32(28) as i32
-        let scene = environment_sample(index, camera_ray(input.uv.x, input.uv.y, 0.0, 0.0, 0.62, 1.0), input.uv)
-        let gx = fract_dot(input.uv.x * 9.0)
-        let gy = fract_dot(input.uv.y * 9.0)
-        let dot = clampf(1.0 - (gx * gx + gy * gy) / 0.02, 0.0, 1.0) * 0.62
-        let ink = environment_dot(index)
-        scene = env_mix(scene, env_rgb(ink, ink, ink), dot * environment_dot_alpha(index))
-        color = float4 {
-            scene.x, scene.y, scene.z, color.w
-        }
-    }
     if mode == 5 {
         let x = (input.uv.x - 0.5) * 2.0
         let y = (input.uv.y - 0.5) * 2.0
@@ -321,17 +305,77 @@ fn vs_fullscreen_far() vision_vertex {
     }
 }
 
+// Dedicated shader for mode 6 (launcher hex environment preview), kept out
+// of fs_vision so normal UI/panel draws never compile the raymarched worlds.
+fn fs_env_preview(input: vision_vertex) vision_pixel {
+    let width = shader_root_f32(6)
+    let height = shader_root_f32(7)
+    let d = hex_distance(input.uv, width, height)
+    let aa = maxf(absf(ddx(d)) + absf(ddy(d)), 0.7)
+    let alpha = clampf(0.5 - d / aa, 0.0, 1.0)
+    let index = shader_root_f32(28) as i32
+    let scene = environment_sample(index, camera_ray(input.uv.x, input.uv.y, 0.0, 0.0, 0.62, 1.0), input.uv)
+    let gx = fract_dot(input.uv.x * 9.0)
+    let gy = fract_dot(input.uv.y * 9.0)
+    let dot = clampf(1.0 - (gx * gx + gy * gy) / 0.02, 0.0, 1.0) * 0.62
+    let ink = environment_dot(index)
+    scene = env_mix(scene, env_rgb(ink, ink, ink), dot * environment_dot_alpha(index))
+    let color = float4 {
+        scene.x, scene.y, scene.z, shader_root_f32(23) * alpha
+    }
+    let surface = input.distance
+    let point = input.world
+    if shader_root_f32(30) < 0.5 {
+        let hit = panel_hit(input.world, shader_root_f32(12), shader_root_f32(13), shader_root_f32(14), 1000000.0, 1000000.0, shader_root_f32(11))
+        if hit.w > 0.5 {
+            surface = hit.z * input.distance
+            point = float3 {
+                input.world.x * hit.z, input.world.y * hit.z, input.world.z * hit.z
+            }
+        }
+        let panel = shader_root_f32(44) as i32
+        if panel >= 0 {
+            color.w = color.w * intersect_fade(panel, point, shader_root_f32(11))
+        }
+    }
+    let depth = reverse_z_depth(maxf(surface, NEAR), NEAR) * (1.0 + shader_root_f32(29) * LAYER_EPSILON)
+    if color.w < 0.01 {
+        depth = 0.0
+    }
+    if shader_root_f32(34) > 0.5 && color.w >= 0.01 {
+        depth = 0.99
+    }
+    return vision_pixel {
+        color, depth
+    }
+}
+
 // The current environment (root 44), crossfading from the previous one
-// (root 45) while root 46 rises to 1.
+// (root 45) while root 46 rises to 1. Simple Void/Light variant kept small so
+// default startup never compiles Warehouse or Storm Meadow.
 fn fs_background(input: vision_vertex) float4 {
     let view = camera_ray(input.uv.x, input.uv.y, shader_root_f32(16), shader_root_f32(17), shader_root_f32(18), shader_root_f32(19))
-    let c = environment_sample(shader_root_f32(44) as i32, view, input.uv)
+    let c = environment_sample_simple(shader_root_f32(44) as i32, view, input.uv)
     let blend = shader_root_f32(46)
     if blend < 0.999 {
-        c = env_mix(environment_sample(shader_root_f32(45) as i32, view, input.uv), c, blend)
+        c = env_mix(environment_sample_simple(shader_root_f32(45) as i32, view, input.uv), c, blend)
     }
     // About one 8-bit step of dither over the scene target's pixels: root 2
     // is its height, and the frame's aspect (roots 32, 33) gives its width.
+    let n = environment_dither(input.uv.x * shader_root_f32(32) * shader_root_f32(2) / shader_root_f32(33), input.uv.y * shader_root_f32(2)) * 0.006
+    return float4 {
+        c.x + n, c.y + n, c.z + n, 1.0
+    }
+}
+
+// Background variant including Warehouse (never Storm Meadow), compiled lazily.
+fn fs_background_warehouse(input: vision_vertex) float4 {
+    let view = camera_ray(input.uv.x, input.uv.y, shader_root_f32(16), shader_root_f32(17), shader_root_f32(18), shader_root_f32(19))
+    let c = environment_sample_bg(shader_root_f32(44) as i32, view, input.uv)
+    let blend = shader_root_f32(46)
+    if blend < 0.999 {
+        c = env_mix(environment_sample_bg(shader_root_f32(45) as i32, view, input.uv), c, blend)
+    }
     let n = environment_dither(input.uv.x * shader_root_f32(32) * shader_root_f32(2) / shader_root_f32(33), input.uv.y * shader_root_f32(2)) * 0.006
     return float4 {
         c.x + n, c.y + n, c.z + n, 1.0
