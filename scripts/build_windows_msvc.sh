@@ -106,7 +106,7 @@ echo "[MSVC] linking bin/ns.exe"
 $LINK /nologo /OUT:bin/ns.exe /SUBSYSTEM:CONSOLE /STACK:67108864 \
     /NODEFAULTLIB:vcruntime.lib /NODEFAULTLIB:vcruntime_1.lib \
     "$obj_dir/core/"*.obj \
-    msvcrt.lib libvcruntime.lib ucrt.lib ws2_32.lib advapi32.lib kernel32.lib user32.lib shell32.lib
+    msvcrt.lib libvcruntime.lib ucrt.lib ws2_32.lib advapi32.lib kernel32.lib user32.lib shell32.lib ole32.lib
 
 # Compile feature module sources.
 echo "[MSVC] compiling feature modules"
@@ -156,7 +156,7 @@ build_mod os "$obj_dir/lib/os.obj $obj_dir/lib/os.win.obj" "$obj_dir/core/ns_os.
 build_mod net "$obj_dir/lib/net.obj" "" "ws2_32.lib"
 build_mod http "$obj_dir/lib/http.obj" "$obj_dir/net.imp.lib" "ws2_32.lib"
 build_mod wasm_dev "$obj_dir/lib/wasm_dev.obj" "" "ws2_32.lib"
-build_mod view "$obj_dir/lib/view.obj $obj_dir/lib/view.win.obj" "" "user32.lib gdi32.lib xinput.lib"
+build_mod view "$obj_dir/lib/view.obj $obj_dir/lib/view.win.obj" "" "user32.lib gdi32.lib xinput.lib ole32.lib"
 build_mod gpu "$obj_dir/lib/gpu.obj $obj_dir/lib/gpu.dx12.obj" "$obj_dir/view.imp.lib" "d3d12.lib dxgi.lib d3dcompiler.lib gdi32.lib user32.lib"
 build_mod compress "$obj_dir/lib/compress.obj" "$ZLIB_OBJS" "" "z_"
 build_mod ui "$obj_dir/lib/ui.obj" "$obj_dir/io.imp.lib $obj_dir/gpu.imp.lib $obj_dir/view.imp.lib $obj_dir/compress.imp.lib" "user32.lib gdi32.lib"

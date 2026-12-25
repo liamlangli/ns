@@ -46,7 +46,7 @@ extern void view_win_set_frame_end(void (*end)(void));
 #define GPU_DX12_MAX_SHADERS 256
 #define GPU_DX12_STATIC_DESC_COUNT (GPU_DX12_SRV_TABLE_COUNT + GPU_DX12_UAV_TABLE_COUNT)
 #define GPU_DX12_SHADER_HEAP_PER_FRAME 262144
-#define GPU_DX12_SRV_CACHE_SIZE 8
+#define GPU_DX12_SRV_CACHE_SIZE 32
 #define GPU_DX12_CBV_SCRATCH_PER_FRAME (1024 * 1024)
 #define GPU_DX12_RTV_HEAP_SIZE 2048
 #define GPU_DX12_DSV_HEAP_SIZE 1024
@@ -94,6 +94,9 @@ typedef struct gpu_dx12_memory {
     u64 dirty_hi;
     f32 cached_root_words[3];
     ns_bool has_cached_root_words;
+    u64 last_write_offset;
+    f32 last_write_words[3];
+    ns_bool has_last_write_words;
     ns_bool gpu_written;
     ns_bool used;
     char debug_name[128];
@@ -141,6 +144,7 @@ typedef struct gpu_dx12_shader {
     u32 tg_x, tg_y, tg_z;
     u32 usage;
     u32 storage_count;
+    u32 uav_storage_mask;
     gpu_dx12_pso_entry *pipelines;
     u32 pipeline_count;
     u32 pipeline_capacity;
@@ -1642,6 +1646,15 @@ static void dx12_mem_write(u32 slot, u64 offset, const void *src, u64 size) {
         if (size < n) n = size;
         memcpy((u8 *)m->cached_root_words + offset, src, (size_t)n);
     }
+    if (size >= sizeof(m->last_write_words)) {
+        m->last_write_offset = offset;
+        memcpy(m->last_write_words, src, sizeof(m->last_write_words));
+        m->has_last_write_words = true;
+    } else if (m->has_last_write_words &&
+               offset < m->last_write_offset + sizeof(m->last_write_words) &&
+               offset + size > m->last_write_offset) {
+        m->has_last_write_words = false;
+    }
     if (m->mapped) {
         memcpy(m->mapped + offset, src, (size_t)size);
         dx12_mem_mark_dirty(m, offset, size);
@@ -1752,6 +1765,11 @@ static ns_bool dx12_mem_copy(u32 dst_slot, u64 dst_offset, u32 src_slot, u64 src
         } else {
             dst->has_cached_root_words = false;
         }
+    }
+    if (dst->has_last_write_words &&
+        dst_offset < dst->last_write_offset + sizeof(dst->last_write_words) &&
+        dst_offset + size > dst->last_write_offset) {
+        dst->has_last_write_words = false;
     }
     dx12_record_copy_dst(dst_slot);
     _state.perf_frame.upload_copies++;
@@ -2272,9 +2290,11 @@ static ns_bool dx12_source_uses(const char *src, const char *sym) {
     return src && strstr(src, sym) != NULL;
 }
 
-static u32 dx12_source_storage_slots(const char *src) {
+static u32 dx12_source_storage_slots(const char *src, u32 *out_mask) {
     static const char prefix[] = "ns_storage_buffer_";
     u32 count = 0;
+    u32 mask = 0;
+    if (out_mask) *out_mask = 0;
     if (!src) return 0;
     ns_bool has_ro_storage_0 = dx12_source_uses(src, "register(t19)") &&
                                !dx12_source_uses(src, "RWByteAddressBuffer ns_storage_buffer_0");
@@ -2288,6 +2308,7 @@ static u32 dx12_source_storage_slots(const char *src) {
             at++;
         }
         if (index == 0 && has_ro_storage_0) continue;
+        if (index < GPU_DX12_STORAGE_SLOT_COUNT) mask |= (1u << (u32)index);
         u32 req = index >= 0xffffffffu ? 0xffffffffu : (u32)index + 1;
         if (req > count) count = req;
     }
@@ -2317,10 +2338,13 @@ static u32 dx12_source_storage_slots(const char *src) {
         if (reg >= GPU_DX12_CORE_STORAGE_BINDING_BASE &&
             reg < GPU_DX12_CORE_STORAGE_BINDING_BASE + GPU_DX12_STORAGE_SLOT_COUNT) {
             if (reg == 15u && has_secondary_tex) continue;
-            u32 req = (u32)(reg - GPU_DX12_CORE_STORAGE_BINDING_BASE) + 1u;
+            u32 slot_idx = (u32)(reg - GPU_DX12_CORE_STORAGE_BINDING_BASE);
+            mask |= (1u << slot_idx);
+            u32 req = slot_idx + 1u;
             if (req > count) count = req;
         }
     }
+    if (out_mask) *out_mask = mask;
     return count;
 }
 
@@ -2417,8 +2441,10 @@ static u32 dx12_shader_graphics_create(const char *vs_src, const char *fs_src,
         if (fs) ID3D10Blob_Release(fs);
         return 0;
     }
-    u32 storage = dx12_source_storage_slots(vs_src);
-    u32 fs_storage = dx12_source_storage_slots(fs_src);
+    u32 vs_mask = 0;
+    u32 fs_mask = 0;
+    u32 storage = dx12_source_storage_slots(vs_src, &vs_mask);
+    u32 fs_storage = dx12_source_storage_slots(fs_src, &fs_mask);
     if (fs_storage > storage) storage = fs_storage;
     if (storage > GPU_DX12_STORAGE_SLOT_COUNT) storage = GPU_DX12_STORAGE_SLOT_COUNT;
 
@@ -2428,6 +2454,7 @@ static u32 dx12_shader_graphics_create(const char *vs_src, const char *fs_src,
     s->fs = fs;
     s->usage = dx12_source_usage(vs_src) | dx12_source_usage(fs_src);
     s->storage_count = storage;
+    s->uav_storage_mask = vs_mask | fs_mask;
     s->used = true;
     snprintf(s->name, sizeof(s->name), "%s", name ? name : "shader");
     return id;
@@ -2457,7 +2484,8 @@ static u32 dx12_shader_compute_create(const char *src, const char *entry, const 
         return 0;
     }
 
-    u32 storage = dx12_source_storage_slots(src);
+    u32 cs_mask = 0;
+    u32 storage = dx12_source_storage_slots(src, &cs_mask);
     if (storage > GPU_DX12_STORAGE_SLOT_COUNT) storage = GPU_DX12_STORAGE_SLOT_COUNT;
 
     gpu_dx12_shader *s = &_state.shaders[id];
@@ -2467,6 +2495,7 @@ static u32 dx12_shader_compute_create(const char *src, const char *entry, const 
     dx12_parse_numthreads(src, &s->tg_x, &s->tg_y, &s->tg_z);
     s->usage = dx12_source_usage(src);
     s->storage_count = storage;
+    s->uav_storage_mask = cs_mask;
     s->used = true;
     snprintf(s->name, sizeof(s->name), "%s", name ? name : "compute");
     return id;
@@ -2889,6 +2918,10 @@ static void dx12_root_words(u32 *t0, u32 *t1, u32 *t2) {
         words[0] = m->cached_root_words[0];
         words[1] = m->cached_root_words[1];
         words[2] = m->cached_root_words[2];
+    } else if (m->has_last_write_words && _state.root_offset == m->last_write_offset) {
+        words[0] = m->last_write_words[0];
+        words[1] = m->last_write_words[1];
+        words[2] = m->last_write_words[2];
     } else if (m->mapped) {
         memcpy(words, m->mapped + _state.root_offset, sizeof(words));
     } else {
@@ -2946,7 +2979,7 @@ static D3D12_GPU_VIRTUAL_ADDRESS dx12_ro_storage0_address(ns_bool compute) {
     gpu_dx12_memory *m = dx12_mem_get(_state.storage_slots[0]);
     u64 off = _state.storage_offsets[0];
     if (!m || off >= m->size) return ID3D12Resource_GetGPUVirtualAddress(_state.dummy_cbv);
-    if (m->upload_resource && !m->gpu_written && (m->flags & GPU_MEM_FRAMES)) {
+    if (m->upload_resource && !m->gpu_written && (m->flags & (GPU_MEM_FRAMES | GPU_MEM_INTERNAL_RING))) {
         return ID3D12Resource_GetGPUVirtualAddress(m->upload_resource) + off;
     }
     if (!dx12_mem_ensure_gpu_resource(m)) return ID3D12Resource_GetGPUVirtualAddress(_state.dummy_cbv);
@@ -3014,6 +3047,7 @@ static ns_bool dx12_bind_resources(gpu_dx12_shader *shader, ns_bool compute) {
         if (t && t->has_uav) dx12_transition(t->resource, &t->state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
     for (u32 i = 0; i < shader->storage_count && i < GPU_DX12_STORAGE_SLOT_COUNT; i++) {
+        if (!(shader->uav_storage_mask & (1u << i))) continue;
         if (!_state.storage_valid[i]) continue;
         gpu_dx12_memory *m = dx12_mem_get(_state.storage_slots[i]);
         if (!m || !dx12_mem_ensure_gpu_resource(m)) continue;
@@ -3027,7 +3061,7 @@ static ns_bool dx12_bind_resources(gpu_dx12_shader *shader, ns_bool compute) {
         ? dx12_ro_storage0_address(compute)
         : dummy_cbv_va;
 
-    const ns_bool uses_uav = shader->storage_count > 0 ||
+    const ns_bool uses_uav = shader->uav_storage_mask != 0 ||
                              (shader->usage & (GPU_DX12_USE_WRITE_TEXTURE | GPU_DX12_USE_SECONDARY_WRITE_TEXTURE)) != 0;
 
     u32 eff_shadow = (srv_usage & GPU_DX12_USE_SHADOW) ? shadow_id : 0;
@@ -3184,6 +3218,7 @@ static ns_bool dx12_bind_resources(gpu_dx12_shader *shader, ns_bool compute) {
                                                src, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         }
         for (u32 slot_idx = 0; slot_idx < shader->storage_count && slot_idx < GPU_DX12_STORAGE_SLOT_COUNT; slot_idx++) {
+            if (!(shader->uav_storage_mask & (1u << slot_idx))) continue;
             if (!_state.storage_valid[slot_idx]) continue;
             gpu_dx12_memory *m = dx12_mem_get(_state.storage_slots[slot_idx]);
             u64 off = _state.storage_offsets[slot_idx];
@@ -3302,6 +3337,8 @@ static void dx12_draw_indexed(u32 index_slot, u64 index_offset, i32 index_type,
     ID3D12GraphicsCommandList_IASetIndexBuffer(_state.command_list, &view);
     ID3D12GraphicsCommandList_DrawIndexedInstanced(_state.command_list, (UINT)index_count, (UINT)instance_count,
                                                    0, base_vertex, 0);
+    _state.perf_frame.draw_calls++;
+    _state.perf_frame.vertices += (u64)index_count * (u64)instance_count;
 }
 
 static void dx12_draw_indirect(u32 args_slot, u64 args_offset, i32 draw_count, i32 stride) {
@@ -3321,6 +3358,7 @@ static void dx12_draw_indirect(u32 args_slot, u64 args_offset, i32 draw_count, i
                                                       1, m->gpu_resource, args_offset + (u64)i * step, NULL, 0);
         }
     }
+    _state.perf_frame.draw_calls += (u64)draw_count;
 }
 
 static void dx12_dispatch(const char *label, i32 x, i32 y, i32 z) {

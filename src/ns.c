@@ -24,7 +24,12 @@
 #include "ns_sha256_core.h"
 
 #if defined(_WIN32)
+#ifndef COBJMACROS
+#define COBJMACROS
+#endif
 #include <windows.h>
+#include <objbase.h>
+#include <wincodec.h>
 #include <direct.h>
 #include <io.h>
 #include <process.h>
@@ -4388,7 +4393,228 @@ static ns_bool ns_build_host_emits_executable(void) {
 }
 
 #ifdef _WIN32
-static void ns_win_link(ns_ssa_module *ssa, ns_str output) {
+static const GUID ns_clsid_wic_factory = {
+    0xcacaf262, 0x9370, 0x4615, {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}
+};
+static const GUID ns_iid_wic_factory = {
+    0xec5ec8a9, 0xc395, 0x4314, {0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70}
+};
+static const GUID ns_wic_fmt_32bpp_bgra = {
+    0x6fddc324, 0x4e03, 0x4bfe, {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0f}
+};
+static const GUID ns_wic_container_png = {
+    0x1b7cfaf4, 0x713f, 0x473c, {0xbb, 0xcd, 0x61, 0x37, 0x42, 0x5f, 0xae, 0xaf}
+};
+
+static void ns_win_wr16(u8 *p, u16 v) { memcpy(p, &v, 2); }
+static void ns_win_wr32(u8 *p, u32 v) { memcpy(p, &v, 4); }
+
+static ns_bool ns_win_icon_is_ico(ns_str icon) {
+    if (!icon.data || icon.len < 4) return false;
+    const char *ext = icon.data + icon.len - 4;
+    return ext[0] == '.' &&
+           (ext[1] == 'i' || ext[1] == 'I') &&
+           (ext[2] == 'c' || ext[2] == 'C') &&
+           (ext[3] == 'o' || ext[3] == 'O');
+}
+
+static u8 *ns_win_pack_dib_icon(const u8 *bgra, u32 sz, size_t *out_len) {
+    u32 xor_bytes = sz * sz * 4u;
+    u32 mask_stride = ((sz + 31u) / 32u) * 4u;
+    u32 mask_bytes = mask_stride * sz;
+    size_t total = 40u + (size_t)xor_bytes + (size_t)mask_bytes;
+    u8 *buf = (u8 *)calloc(1, total);
+    if (!buf) return NULL;
+    // BITMAPINFOHEADER (40 bytes); biHeight is doubled to cover XOR + AND masks.
+    ns_win_wr32(buf + 0, 40u);
+    ns_win_wr32(buf + 4, sz);
+    ns_win_wr32(buf + 8, sz * 2u);
+    ns_win_wr16(buf + 12, 1u);
+    ns_win_wr16(buf + 14, 32u);
+    ns_win_wr32(buf + 16, 0u);
+    ns_win_wr32(buf + 20, xor_bytes + mask_bytes);
+    u8 *xor_dst = buf + 40u;
+    u8 *and_dst = xor_dst + xor_bytes;
+    for (u32 y = 0; y < sz; y++) {
+        const u8 *src_row = bgra + (size_t)(sz - 1u - y) * (size_t)sz * 4u;
+        memcpy(xor_dst + (size_t)y * (size_t)sz * 4u, src_row, (size_t)sz * 4u);
+        u8 *mask_row = and_dst + (size_t)y * (size_t)mask_stride;
+        for (u32 x = 0; x < sz; x++) {
+            if (src_row[x * 4u + 3u] == 0) {
+                mask_row[x >> 3] |= (u8)(0x80u >> (x & 7u));
+            }
+        }
+    }
+    *out_len = total;
+    return buf;
+}
+
+static u8 *ns_win_encode_png_icon(IWICImagingFactory *factory, const u8 *bgra, u32 sz, size_t *out_len) {
+    IStream *stream = NULL;
+    IWICBitmapEncoder *encoder = NULL;
+    IWICBitmapFrameEncode *frame = NULL;
+    u8 *result = NULL;
+    if (FAILED(CreateStreamOnHGlobal(NULL, TRUE, &stream))) return NULL;
+    GUID fmt = ns_wic_fmt_32bpp_bgra;
+    UINT stride = sz * 4u;
+    UINT bytes = stride * sz;
+    if (SUCCEEDED(IWICImagingFactory_CreateEncoder(factory, &ns_wic_container_png, NULL, &encoder)) &&
+        SUCCEEDED(IWICBitmapEncoder_Initialize(encoder, stream, WICBitmapEncoderNoCache)) &&
+        SUCCEEDED(IWICBitmapEncoder_CreateNewFrame(encoder, &frame, NULL)) &&
+        SUCCEEDED(IWICBitmapFrameEncode_Initialize(frame, NULL)) &&
+        SUCCEEDED(IWICBitmapFrameEncode_SetSize(frame, sz, sz)) &&
+        SUCCEEDED(IWICBitmapFrameEncode_SetPixelFormat(frame, &fmt)) &&
+        IsEqualGUID(&fmt, &ns_wic_fmt_32bpp_bgra) &&
+        SUCCEEDED(IWICBitmapFrameEncode_WritePixels(frame, sz, stride, bytes, (BYTE *)(uintptr_t)bgra)) &&
+        SUCCEEDED(IWICBitmapFrameEncode_Commit(frame)) &&
+        SUCCEEDED(IWICBitmapEncoder_Commit(encoder))) {
+        HGLOBAL hmem = NULL;
+        if (SUCCEEDED(GetHGlobalFromStream(stream, &hmem)) && hmem) {
+            SIZE_T hsz = GlobalSize(hmem);
+            const void *ptr = GlobalLock(hmem);
+            if (ptr && hsz > 0) {
+                result = (u8 *)malloc(hsz);
+                if (result) {
+                    memcpy(result, ptr, hsz);
+                    *out_len = (size_t)hsz;
+                }
+            }
+            if (ptr) GlobalUnlock(hmem);
+        }
+    }
+    if (frame) IWICBitmapFrameEncode_Release(frame);
+    if (encoder) IWICBitmapEncoder_Release(encoder);
+    if (stream) IStream_Release(stream);
+    return result;
+}
+
+static u8 *ns_win_build_ico(ns_str icon, size_t *out_size) {
+    *out_size = 0;
+    if (!icon.data || icon.len <= 0) return NULL;
+    if (!ns_file_exists(icon)) ns_exit(1, "build", "icon file not found: %.*s.\n", icon.len, icon.data);
+
+    if (ns_win_icon_is_ico(icon)) {
+        FILE *f = fopen(icon.data, "rb");
+        if (!f) ns_exit(1, "build", "failed to read icon %.*s.\n", icon.len, icon.data);
+        if (fseek(f, 0, SEEK_END) != 0) { fclose(f); ns_exit(1, "build", "failed to seek icon %.*s.\n", icon.len, icon.data); }
+        long len = ftell(f);
+        if (len <= 0) { fclose(f); ns_exit(1, "build", "empty icon %.*s.\n", icon.len, icon.data); }
+        rewind(f);
+        u8 *raw = (u8 *)malloc((size_t)len);
+        if (!raw || fread(raw, 1, (size_t)len, f) != (size_t)len) {
+            free(raw);
+            fclose(f);
+            ns_exit(1, "build", "failed to read icon %.*s.\n", icon.len, icon.data);
+        }
+        fclose(f);
+        *out_size = (size_t)len;
+        return raw;
+    }
+
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, icon.data, icon.len, NULL, 0);
+    if (wlen <= 0) ns_exit(1, "build", "failed to convert icon %.*s.\n", icon.len, icon.data);
+    wchar_t *wpath = (wchar_t *)malloc(((size_t)wlen + 1u) * sizeof(wchar_t));
+    if (!wpath) ns_exit(1, "build", "out of memory converting icon %.*s.\n", icon.len, icon.data);
+    MultiByteToWideChar(CP_UTF8, 0, icon.data, icon.len, wpath, wlen);
+    wpath[wlen] = L'\0';
+
+    HRESULT co_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    ns_bool need_uninit = (co_hr == S_OK || co_hr == S_FALSE);
+    if (FAILED(co_hr) && co_hr != RPC_E_CHANGED_MODE) {
+        free(wpath);
+        ns_exit(1, "build", "failed to convert icon %.*s.\n", icon.len, icon.data);
+    }
+
+    static const u32 sizes[6] = {16u, 24u, 32u, 48u, 64u, 256u};
+    u8 *blobs[6] = {0};
+    size_t blob_sizes[6] = {0};
+    ns_bool ok = false;
+
+    IWICImagingFactory *factory = NULL;
+    IWICBitmapDecoder *decoder = NULL;
+    IWICBitmapFrameDecode *frame = NULL;
+    if (SUCCEEDED(CoCreateInstance(&ns_clsid_wic_factory, NULL, CLSCTX_INPROC_SERVER,
+                                   &ns_iid_wic_factory, (void **)&factory)) &&
+        SUCCEEDED(IWICImagingFactory_CreateDecoderFromFilename(factory, wpath, NULL, GENERIC_READ,
+                                                               WICDecodeMetadataCacheOnDemand, &decoder)) &&
+        SUCCEEDED(IWICBitmapDecoder_GetFrame(decoder, 0, &frame))) {
+        ok = true;
+        for (size_t i = 0; i < 6; i++) {
+            u32 sz = sizes[i];
+            IWICBitmapScaler *scaler = NULL;
+            IWICFormatConverter *conv = NULL;
+            u8 *bgra = (u8 *)malloc((size_t)sz * (size_t)sz * 4u);
+            ns_bool entry_ok = false;
+            if (bgra && SUCCEEDED(IWICImagingFactory_CreateBitmapScaler(factory, &scaler))) {
+                HRESULT shr = IWICBitmapScaler_Initialize(scaler, (IWICBitmapSource *)frame, sz, sz,
+                                                          WICBitmapInterpolationModeFant);
+                if (FAILED(shr)) {
+                    shr = IWICBitmapScaler_Initialize(scaler, (IWICBitmapSource *)frame, sz, sz,
+                                                      WICBitmapInterpolationModeLinear);
+                }
+                if (SUCCEEDED(shr) &&
+                    SUCCEEDED(IWICImagingFactory_CreateFormatConverter(factory, &conv)) &&
+                    SUCCEEDED(IWICFormatConverter_Initialize(conv, (IWICBitmapSource *)scaler,
+                                                             &ns_wic_fmt_32bpp_bgra,
+                                                             WICBitmapDitherTypeNone, NULL, 0.0,
+                                                             WICBitmapPaletteTypeCustom)) &&
+                    SUCCEEDED(IWICFormatConverter_CopyPixels(conv, NULL, sz * 4u,
+                                                             sz * sz * 4u, bgra))) {
+                    if (sz == 256u) {
+                        blobs[i] = ns_win_encode_png_icon(factory, bgra, sz, &blob_sizes[i]);
+                    }
+                    if (!blobs[i]) {
+                        blobs[i] = ns_win_pack_dib_icon(bgra, sz, &blob_sizes[i]);
+                    }
+                    entry_ok = (blobs[i] != NULL && blob_sizes[i] > 0);
+                }
+            }
+            free(bgra);
+            if (conv) IWICFormatConverter_Release(conv);
+            if (scaler) IWICBitmapScaler_Release(scaler);
+            if (!entry_ok) { ok = false; break; }
+        }
+    }
+
+    if (frame) IWICBitmapFrameDecode_Release(frame);
+    if (decoder) IWICBitmapDecoder_Release(decoder);
+    if (factory) IWICImagingFactory_Release(factory);
+    if (need_uninit) CoUninitialize();
+    free(wpath);
+
+    u8 *ico = NULL;
+    if (ok) {
+        size_t total = 6u + 6u * 16u;
+        for (size_t i = 0; i < 6; i++) total += blob_sizes[i];
+        ico = (u8 *)calloc(1, total);
+        if (ico) {
+            ns_win_wr16(ico + 0, 0u);
+            ns_win_wr16(ico + 2, 1u);
+            ns_win_wr16(ico + 4, 6u);
+            u32 off = 6u + 6u * 16u;
+            for (size_t i = 0; i < 6; i++) {
+                u8 *e = ico + 6u + i * 16u;
+                u32 sz = sizes[i];
+                e[0] = (sz >= 256u) ? 0u : (u8)sz;
+                e[1] = (sz >= 256u) ? 0u : (u8)sz;
+                e[2] = 0u;
+                e[3] = 0u;
+                ns_win_wr16(e + 4, 1u);
+                ns_win_wr16(e + 6, 32u);
+                ns_win_wr32(e + 8, (u32)blob_sizes[i]);
+                ns_win_wr32(e + 12, off);
+                memcpy(ico + off, blobs[i], blob_sizes[i]);
+                off += (u32)blob_sizes[i];
+            }
+            *out_size = total;
+        }
+    }
+    for (size_t i = 0; i < 6; i++) free(blobs[i]);
+    if (!ico) ns_exit(1, "build", "failed to convert icon %.*s.\n", icon.len, icon.data);
+    return ico;
+}
+
+static void ns_win_link(ns_ssa_module *ssa, ns_str output, ns_str icon) {
     ns_return_ptr lowered = ns_amd64_from_ssa(ssa);
     if (ns_return_is_error(lowered)) ns_return_assert(lowered);
     ns_amd64_module_bin *m = lowered.r;
@@ -4448,7 +4674,10 @@ static void ns_win_link(ns_ssa_module *ssa, ns_str output) {
     ns_array_push(args, crt_lib.data);
     ns_array_push(args, imports_txt.data);
     ns_array_push(args, NULL);
-    ns_pe_link(args, output.data);
+    size_t ico_size = 0;
+    u8 *ico_data = ns_win_build_ico(icon, &ico_size);
+    ns_pe_link_ex(args, output.data, ico_data, ico_size);
+    free(ico_data);
     ns_array_free(args);
     remove(obj.data);
     RemoveDirectoryA(stage);
@@ -4708,7 +4937,7 @@ static void ns_build_emit(ns_build_input *in, ns_build_kind kind, ns_str output,
         f64 executable_start = ns_build_profile_begin("emit_executable");
 #ifdef _WIN32
         if (target.arch != NS_ARCH_X64) ns_exit(1, "build", "Windows native linking requires x64.\n");
-        ns_win_link(ssa, output);
+        ns_win_link(ssa, output, in->icon);
         ns_bool uses_ui = false;
         for (i32 i = 0; i < (i32)ns_array_length(ssa->imports); ++i) {
             if (ns_str_equals_STR(ssa->imports[i].module, "ui")) {

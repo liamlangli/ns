@@ -10,6 +10,89 @@ let g_frames = 0
 let g_exit_saved = false
 let g_ready = false
 
+lit VISION_PERF_WINDOW = 60
+let g_vision_perf_state: i32 = 0
+let g_vision_perf_count: i32 = 0
+let g_vision_perf_total = [f64](60)
+let g_vision_perf_scene = [f64](60)
+let g_vision_perf_resolve = [f64](60)
+let g_vision_perf_interval = [f64](60)
+let g_vision_perf_prev: f64 = -1.0
+
+fn vision_perf_enabled() bool {
+    if g_vision_perf_state == 0 {
+        if os_env("NS_VISION_PERF") == "1" {
+            g_vision_perf_state = 2
+        } else {
+            g_vision_perf_state = 1
+        }
+    }
+    return g_vision_perf_state == 2
+}
+
+fn vision_perf_percentile(samples: [f64], count: i32, pct: f64) f64 {
+    if count <= 0 {
+        return 0.0
+    }
+    let sorted = [f64](count)
+    for i in 0 to count {
+        sorted[i] = samples[i]
+    }
+    for i in 1 to count {
+        let key = sorted[i]
+        let j = i - 1
+        loop j >= 0 && sorted[j] > key {
+            sorted[j + 1] = sorted[j]
+            j = j - 1
+        }
+        sorted[j + 1] = key
+    }
+    let idx = (pct * ((count - 1) as f64) + 0.5) as i32
+    if idx < 0 {
+        idx = 0
+    }
+    if idx >= count {
+        idx = count - 1
+    }
+    return sorted[idx]
+}
+
+fn vision_perf_fmt_ms(ms: f64) str {
+    let hundredths = (ms * 100.0 + 0.5) as i32
+    let whole = hundredths / 100
+    let frac = hundredths % 100
+    if frac < 0 {
+        frac = -frac
+    }
+    if frac < 10 {
+        return `{whole}.0{frac}`
+    }
+    return `{whole}.{frac}`
+}
+
+fn vision_perf_record(total_ms: f64, scene_ms: f64, resolve_ms: f64, interval_ms: f64) {
+    let idx = g_vision_perf_count
+    g_vision_perf_total[idx] = total_ms
+    g_vision_perf_scene[idx] = scene_ms
+    g_vision_perf_resolve[idx] = resolve_ms
+    g_vision_perf_interval[idx] = interval_ms
+    g_vision_perf_count = idx + 1
+    if g_vision_perf_count < VISION_PERF_WINDOW {
+        return
+    }
+    let n = g_vision_perf_count
+    let msg = "[vision_perf win60]" +
+        " cpu p50=" + vision_perf_fmt_ms(vision_perf_percentile(g_vision_perf_total, n, 0.50)) +
+        " p95=" + vision_perf_fmt_ms(vision_perf_percentile(g_vision_perf_total, n, 0.95)) +
+        " max=" + vision_perf_fmt_ms(vision_perf_percentile(g_vision_perf_total, n, 1.0)) + "ms" +
+        " | scene p95=" + vision_perf_fmt_ms(vision_perf_percentile(g_vision_perf_scene, n, 0.95)) + "ms" +
+        " | resolve p95=" + vision_perf_fmt_ms(vision_perf_percentile(g_vision_perf_resolve, n, 0.95)) + "ms" +
+        " | dt p95=" + vision_perf_fmt_ms(vision_perf_percentile(g_vision_perf_interval, n, 0.95)) +
+        " max=" + vision_perf_fmt_ms(vision_perf_percentile(g_vision_perf_interval, n, 1.0)) + "ms"
+    print(msg + "\n")
+    g_vision_perf_count = 0
+}
+
 // This frame's panel shapes for the intersection fade. Each panel lists the
 // earlier-drawn panels whose bounding spheres come within INTERSECT_FADE of
 // its own, so a fragment tests a handful of patches at most.
@@ -46,11 +129,27 @@ fn upload_panel_shapes() {
         }
         g_shapes[base + 5] = count as f32
     }
-    g_shape_addr = gpu_frame_write(g_shapes, (maxf(g_panel_count as f32, 1.0) as i32 * SHAPE_STRIDE * 4) as u64)
+    if g_shape_buf != 0 {
+        gpu_write(g_shape_buf, g_shapes, (maxf(g_panel_count as f32, 1.0) as i32 * SHAPE_STRIDE * 4) as u64)
+        g_shape_addr = g_shape_buf
+    } else {
+        g_shape_addr = 0
+    }
+}
+
+fn update_panel_captures() {
+    for i in 0 to g_panel_count {
+        let cap = g_panels[i].capture
+        if cap != 0 {
+            let texture = desktop_capture_texture(cap)
+            if texture != 0u {
+                g_panels[i].texture = texture
+            }
+        }
+    }
 }
 
 fn draw_panels() {
-    upload_panel_shapes()
     // A window under the pointer shows no hover outline or close button while
     // the settings menu or the launcher is open over it.
     let hovered = g_hovered
@@ -59,13 +158,6 @@ fn draw_panels() {
     }
     for i in 0 to g_panel_count {
         let p = g_panels[i]
-        if p.capture != 0 {
-            let texture = desktop_capture_texture(p.capture)
-            if texture != 0u {
-                g_panels[i].texture = texture
-                p.texture = texture
-            }
-        }
         let center = camera_space(dome_normal(p.a, p.e), g_yaw, g_pitch)
         if center.z < -0.5 {
             continue
@@ -362,10 +454,26 @@ fn vision_frame(v: ref view) {
     update_camera(dt)
     g_environment_blend = minf(1.0, g_environment_blend + dt * 1.2)
     g_theme = mixf(environment_theme(g_environment_previous), environment_theme(g_environment), ease(g_environment_blend))
+    let perf = vision_perf_enabled()
+    let t_frame: f64 = 0.0
+    let interval_ms: f64 = 0.0
+    if perf {
+        t_frame = os_time()
+        if g_vision_perf_prev >= 0.0 {
+            interval_ms = (t_frame - g_vision_perf_prev) * 1000.0
+        }
+        g_vision_perf_prev = t_frame
+    }
+    update_panel_captures()
+    upload_panel_shapes()
     render_begin()
     draw_panels()
     if g_menu {
         draw_settings()
+    }
+    let t_after_scene: f64 = 0.0
+    if perf {
+        t_after_scene = os_time()
     }
     render_resolve()
     draw_hud()
@@ -374,6 +482,10 @@ fn vision_frame(v: ref view) {
         draw_launcher()
     }
     render_end()
+    if perf {
+        let t_end = os_time()
+        vision_perf_record((t_end - t_frame) * 1000.0, (t_after_scene - t_frame) * 1000.0, (t_end - t_after_scene) * 1000.0, interval_ms)
+    }
     g_frames = g_frames + 1
     view_input_reset(v)
 }
@@ -399,9 +511,26 @@ fn vision_terminate(v: ref view) {
         }
     }
     if g_ready {
-        gpu_free(g_storm_indices)
+        if g_shape_buf != 0 {
+            gpu_free(g_shape_buf)
+        }
+        if g_storm_indices != 0 {
+            gpu_free(g_storm_indices)
+        }
+        if g_storm_terrain_indices != 0 {
+            gpu_free(g_storm_terrain_indices)
+        }
+        if g_storm_seeds != 0 {
+            gpu_free(g_storm_seeds)
+        }
         if g_storm_blades != 0 {
             gpu_free(g_storm_blades)
+        }
+        if g_storm_args != 0 {
+            gpu_free(g_storm_args)
+        }
+        if g_storm_tiles_buf != 0 {
+            gpu_free(g_storm_tiles_buf)
         }
         if g_storm_noise_tex != 0u {
             gpu_texture_destroy(g_storm_noise_tex)

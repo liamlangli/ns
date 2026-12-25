@@ -86,7 +86,7 @@ $coreObjs = Get-ChildItem "$objDir\core\*.obj" | ForEach-Object { $_.FullName }
 Invoke-Checked 'link.exe' (@('/nologo', '/OUT:bin\ns.exe', '/SUBSYSTEM:CONSOLE', '/STACK:67108864',
     '/NODEFAULTLIB:vcruntime.lib', '/NODEFAULTLIB:vcruntime_1.lib') +
     $coreObjs +
-    @('msvcrt.lib', 'libvcruntime.lib', 'ucrt.lib', 'ws2_32.lib', 'advapi32.lib', 'kernel32.lib', 'user32.lib', 'shell32.lib'))
+    @('msvcrt.lib', 'libvcruntime.lib', 'ucrt.lib', 'ws2_32.lib', 'advapi32.lib', 'kernel32.lib', 'user32.lib', 'shell32.lib', 'ole32.lib'))
 
 $modSrcs = @(
     'lib\src\io.c', 'lib\src\io.image.win.c', 'lib\src\os.c', 'lib\src\os.win.c',
@@ -117,7 +117,7 @@ Build-Mod 'os' @("$objDir\lib\os.obj", "$objDir\lib\os.win.obj") @("$objDir\core
 Build-Mod 'net' @("$objDir\lib\net.obj") @() @('ws2_32.lib')
 Build-Mod 'http' @("$objDir\lib\http.obj") @("$objDir\net.imp.lib") @('ws2_32.lib')
 Build-Mod 'wasm_dev' @("$objDir\lib\wasm_dev.obj") @() @('ws2_32.lib')
-Build-Mod 'view' @("$objDir\lib\view.obj", "$objDir\lib\view.win.obj") @() @('user32.lib', 'gdi32.lib', 'xinput.lib')
+Build-Mod 'view' @("$objDir\lib\view.obj", "$objDir\lib\view.win.obj") @() @('user32.lib', 'gdi32.lib', 'xinput.lib', 'ole32.lib')
 Build-Mod 'gpu' @("$objDir\lib\gpu.obj", "$objDir\lib\gpu.dx12.obj") @("$objDir\view.imp.lib") @('d3d12.lib', 'dxgi.lib', 'd3dcompiler.lib', 'gdi32.lib', 'user32.lib')
 Build-Mod 'compress' @("$objDir\lib\compress.obj") $zlibObjs @() @('z_')
 Build-Mod 'ui' @("$objDir\lib\ui.obj") @("$objDir\io.imp.lib", "$objDir\gpu.imp.lib", "$objDir\view.imp.lib", "$objDir\compress.imp.lib") @('user32.lib', 'gdi32.lib')

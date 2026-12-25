@@ -234,6 +234,8 @@ void gpu_signal_after(gpu_addr addr, u64 value);
 void gpu_wait_before(gpu_addr addr, u64 value);
 
 // ---- runtime perf statistics (optional; enabled via NS_DX12_PERF/NS_UI_PERF) -
+#define GPU_MEM_INTERNAL_RING (1u << 16)
+
 typedef struct gpu_perf_stats {
     f64 gpu_exec_ms;
     f64 fence_wait_ms;

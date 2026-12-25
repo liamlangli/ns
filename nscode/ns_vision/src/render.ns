@@ -63,6 +63,7 @@ let g_draw_lean = false
 // shape buffer for the intersection fade.
 let g_draw_panel = -1
 let g_shapes = [f32](64 * SHAPE_STRIDE)
+let g_shape_buf: u64 = 0
 let g_shape_addr: u64 = 0
 let g_lean_x: f32 = 0.0
 let g_lean_y: f32 = 0.0
@@ -151,7 +152,8 @@ fn render_init() bool {
     g_bg_depth_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_EQUAL, false, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
     g_lens_write_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_ALWAYS, true, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
     g_storm_noise_tex = gpu_texture_create(513, 513, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "storm meadow tileable noise")
-    return g_quad_shader != 0u && g_background_shader != 0u && g_wh_wall_bake_shader != 0u && g_wh_floor_bake_shader != 0u && g_storm_noise_shader != 0u && g_storm_bg_shader != 0u && g_storm_sky_shader != 0u && g_storm_weather_shader != 0u && g_storm_blit_shader != 0u && g_storm_blit_blend_shader != 0u && g_storm_seed_cs != 0u && g_storm_animate_cs != 0u && g_storm_grass_near_shader != 0u && g_storm_grass_near_fade_shader != 0u && g_storm_grass_far_shader != 0u && g_storm_grass_far_fade_shader != 0u && g_storm_terrain_shader != 0u && g_dot_shader != 0u && g_lens_blur_shader != 0u && g_lens_sharp_shader != 0u && g_lens_dof_shader != 0u && g_storm_noise_tex != 0u && storm_grass_init()
+    g_shape_buf = gpu_malloc((64 * SHAPE_STRIDE * 4) as u64, GPU_MEM_SHARED | GPU_MEM_FRAMES, "vision panel shapes")
+    return g_quad_shader != 0u && g_background_shader != 0u && g_wh_wall_bake_shader != 0u && g_wh_floor_bake_shader != 0u && g_storm_noise_shader != 0u && g_storm_bg_shader != 0u && g_storm_sky_shader != 0u && g_storm_weather_shader != 0u && g_storm_blit_shader != 0u && g_storm_blit_blend_shader != 0u && g_storm_seed_cs != 0u && g_storm_animate_cs != 0u && g_storm_grass_near_shader != 0u && g_storm_grass_near_fade_shader != 0u && g_storm_grass_far_shader != 0u && g_storm_grass_far_fade_shader != 0u && g_storm_terrain_shader != 0u && g_dot_shader != 0u && g_lens_blur_shader != 0u && g_lens_sharp_shader != 0u && g_lens_dof_shader != 0u && g_storm_noise_tex != 0u && g_shape_buf != 0 && storm_grass_init()
 }
 
 fn root_camera() {

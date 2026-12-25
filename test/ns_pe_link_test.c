@@ -634,6 +634,96 @@ int main(void) {
 #endif
 
     test_msvc_comdat_and_manifest();
+
+    // Verify .rsrc icon embedding with a minimal 2-entry .ico (16x16 DIB + 256x256 PNG stub).
+    {
+        static const u8 blob0[8] = {0x28, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00};
+        static const u8 blob1[12] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3, 4};
+        buf ico = {0};
+        b_u16(&ico, 0);
+        b_u16(&ico, 1);
+        b_u16(&ico, 2);
+        // Entry 0: 16x16, 32bpp
+        b_u8(&ico, 16); b_u8(&ico, 16); b_u8(&ico, 0); b_u8(&ico, 0);
+        b_u16(&ico, 1); b_u16(&ico, 32);
+        b_u32(&ico, (u32)sizeof(blob0));
+        b_u32(&ico, 6 + 32);
+        // Entry 1: 256x256 (encoded as 0x0), 32bpp
+        b_u8(&ico, 0); b_u8(&ico, 0); b_u8(&ico, 0); b_u8(&ico, 0);
+        b_u16(&ico, 1); b_u16(&ico, 32);
+        b_u32(&ico, (u32)sizeof(blob1));
+        b_u32(&ico, 6 + 32 + (u32)sizeof(blob0));
+        b_bytes(&ico, blob0, sizeof(blob0));
+        b_bytes(&ico, blob1, sizeof(blob1));
+
+        buf ico_obj = build_simple_obj("main", NULL, 0xc3);
+        write_file_bytes("bin/ns_pe_link_ico.obj", &ico_obj);
+        free(ico_obj.data);
+        const char *ico_in[] = {"bin/ns_pe_link_ico.obj", NULL};
+        ns_pe_link_ex(ico_in, "bin/ns_pe_link_ico.exe", ico.data, ico.len);
+
+        FILE *fi = fopen("bin/ns_pe_link_ico.exe", "rb");
+        assert(fi && fseek(fi, 0, SEEK_END) == 0);
+        long isz = ftell(fi);
+        rewind(fi);
+        u8 *ipe = malloc((size_t)isz);
+        assert(ipe && fread(ipe, 1, (size_t)isz, fi) == (size_t)isz);
+        fclose(fi);
+
+        u32 ipe_off = r32(ipe + 60);
+        u16 insec = r16(ipe + ipe_off + 6);
+        u32 iopt = ipe_off + 24;
+        assert(insec == 11);
+        const u8 *rsrc_sh = ipe + iopt + 240 + 10 * 40;
+        assert(memcmp(rsrc_sh, ".rsrc\0\0\0", 8) == 0);
+        assert(r32(rsrc_sh + 36) == 0x40000040);
+        u32 rsrc_vsz = r32(rsrc_sh + 8);
+        u32 rsrc_rva = r32(rsrc_sh + 12);
+        u32 rsrc_raw = r32(rsrc_sh + 20);
+        assert(r32(ipe + iopt + 112 + 2 * 8) == rsrc_rva);
+        assert(r32(ipe + iopt + 112 + 2 * 8 + 4) == rsrc_vsz);
+        assert(rsrc_vsz > 0 && rsrc_raw + rsrc_vsz <= (u32)isz);
+
+        const u8 *r = ipe + rsrc_raw;
+        assert(r16(r + 14) == 2);
+        assert(r32(r + 16) == 3 && (r32(r + 20) & 0x80000000u));
+        assert(r32(r + 24) == 14 && (r32(r + 28) & 0x80000000u));
+
+        const u8 *icon_dir = r + (r32(r + 20) & 0x7fffffffu);
+        assert(r16(icon_dir + 14) == 2);
+        for (u32 i = 0; i < 2; i++) {
+            assert(r32(icon_dir + 16 + i * 8) == i + 1);
+            const u8 *lang = r + (r32(icon_dir + 20 + i * 8) & 0x7fffffffu);
+            assert(r16(lang + 14) == 1 && r32(lang + 16) == 0x0409u);
+            const u8 *de = r + r32(lang + 20);
+            u32 data_rva = r32(de);
+            u32 data_sz = r32(de + 4);
+            assert(data_rva >= rsrc_rva && data_rva + data_sz <= rsrc_rva + rsrc_vsz);
+            const u8 *pay = r + (data_rva - rsrc_rva);
+            if (i == 0) {
+                assert(data_sz == sizeof(blob0) && memcmp(pay, blob0, sizeof(blob0)) == 0);
+            } else {
+                assert(data_sz == sizeof(blob1) && memcmp(pay, blob1, sizeof(blob1)) == 0);
+            }
+        }
+
+        const u8 *grp_dir = r + (r32(r + 28) & 0x7fffffffu);
+        assert(r16(grp_dir + 14) == 1 && r32(grp_dir + 16) == 1);
+        const u8 *glang = r + (r32(grp_dir + 20) & 0x7fffffffu);
+        assert(r16(glang + 14) == 1 && r32(glang + 16) == 0x0409u);
+        const u8 *gde = r + r32(glang + 20);
+        u32 grva = r32(gde);
+        u32 gsz = r32(gde + 4);
+        assert(grva >= rsrc_rva && grva + gsz <= rsrc_rva + rsrc_vsz && gsz == 6 + 2 * 14);
+        const u8 *gp = r + (grva - rsrc_rva);
+        assert(r16(gp) == 0 && r16(gp + 2) == 1 && r16(gp + 4) == 2);
+        assert(gp[6] == 16 && gp[7] == 16 && r16(gp + 6 + 12) == 1);
+        assert(gp[20] == 0 && gp[21] == 0 && r16(gp + 20 + 12) == 2);
+
+        free(ipe);
+        free(ico.data);
+    }
+
     printf("PASS: ns_pe_link_test\n");
     return 0;
 }

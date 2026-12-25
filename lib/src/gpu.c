@@ -713,7 +713,7 @@ void *gpu_addr_host(gpu_addr addr) {
 static ns_bool gpu_v2_ring_create(u64 section_size) {
     u64 total = section_size * (u64)GPU_SWAP_BUFFER_COUNT;
     if (total > GPU_V2_OFFSET_MASK) return false;
-    gpu_addr base = gpu_malloc(total, GPU_MEM_SHARED, "ns frame ring");
+    gpu_addr base = gpu_malloc(total, GPU_MEM_SHARED | GPU_MEM_INTERNAL_RING, "ns frame ring");
     if (!base) return false;
     u32 slot = 0;
     u64 off = 0;
@@ -1215,6 +1215,8 @@ void gpu_draw_indexed(gpu_addr indices, i32 index_type,
     u32 slot;
     u64 offset;
     if (!gpu_v2_decode(indices, &slot, &offset)) return;
+    offset = gpu_v2_frame_offset(&_v2.slots[slot], offset, false);
+    gpu_v2_flush_uploads();
     if (_v2.ops && _v2.ops->draw_indexed) {
         _v2.ops->draw_indexed(slot, offset, index_type, index_count, instance_count, base_vertex);
     }
@@ -1225,6 +1227,8 @@ void gpu_draw_indirect(gpu_addr args, i32 draw_count, i32 stride) {
     u32 slot;
     u64 offset;
     if (!gpu_v2_decode(args, &slot, &offset)) return;
+    offset = gpu_v2_frame_offset(&_v2.slots[slot], offset, false);
+    gpu_v2_flush_uploads();
     if (_v2.ops && _v2.ops->draw_indirect) _v2.ops->draw_indirect(slot, offset, draw_count, stride);
 }
 
@@ -1238,6 +1242,7 @@ void gpu_dispatch_indirect(const char *label, gpu_addr args) {
     u32 slot;
     u64 offset;
     if (!gpu_v2_decode(args, &slot, &offset)) return;
+    offset = gpu_v2_frame_offset(&_v2.slots[slot], offset, false);
     gpu_v2_flush_uploads();
     if (_v2.ops && _v2.ops->dispatch_indirect) {
         _v2.ops->dispatch_indirect(gpu_v2_label(label, "unnamed dispatch"), slot, offset);

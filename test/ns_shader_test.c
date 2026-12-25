@@ -188,6 +188,10 @@ static const char *ns_shader_test_src =
     "        color: float4 { x: tint, y: tint, z: tint, w: 1.0 },\n"
     "    }\n"
     "}\n"
+    "fn fs_ro_buf0(data: FragmentInput) float4 {\n"
+    "    let v = shader_buffer_f32(0, 0)\n"
+    "    return float4 { x: v, y: v, z: v, w: 1.0 }\n"
+    "}\n"
     "fn cs_simd() void {\n"
     "    let a = float3 { 1.0, 2.0, 3.0 }\n"
     "    let b = float3 { 4.0, 5.0, 6.0 }\n"
@@ -423,6 +427,15 @@ int main() {
         ns_expect(!ns_return_is_error(r) && ns_shader_test_has(r.r, "device int* ns_storage_buffer_2 [[buffer(5)]]") &&
                       !ns_shader_test_has(r.r, "device const int* ns_storage_buffer_2"),
                   "a buffer any entry in the program stores to stays writable.");
+        if (!ns_return_is_error(r)) ns_array_free(r.r.data);
+
+        // Read-only HLSL storage buffer 0 binds as ByteAddressBuffer at t19, not UAV u3.
+        i32 fs_ro_buf0 = ns_shader_test_fn(&vm, "fs_ro_buf0");
+        r = ns_shader_transpile(&vm, &ctx, fs_ro_buf0, NS_SHADER_HLSL, NS_SHADER_STAGE_AUTO);
+        ns_expect(!ns_return_is_error(r) &&
+                      ns_shader_test_has(r.r, "ByteAddressBuffer ns_storage_buffer_0 : register(t19);") &&
+                      !ns_shader_test_has(r.r, "register(u3)"),
+                  "hlsl read-only storage buffer 0 uses ByteAddressBuffer at register(t19).");
         if (!ns_return_is_error(r)) ns_array_free(r.r.data);
     }
 

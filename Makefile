@@ -557,20 +557,14 @@ endif
 # Build the macOS arm64, Linux x86_64 and Windows x86_64 releases from a clean
 # export of this tree and upload them with the installers to liamlangli.com/ns
 # (scripts/release.sh). Runs on an arm64 Mac; Linux and Windows builds require
-# Apple's `container` tool. GNU Make rejects unknown `--...` flags directly, so
-# pass `--build-only` via `RELEASE_ARGS` or set `BUILD_ONLY=1`:
-#   make publish                                      all three, uploaded
-#   make publish RELEASE_ARGS=--build-only            package into bin/release only
-#   make publish BUILD_ONLY=1                         same as above
-#   make publish RELEASE_ARGS="linux-x86_64 --build-only"  one platform, local only
-#   make publish RELEASE_ARGS=--installers            only the installers and page
-NS_PUBLISH_ARGS = $(RELEASE_ARGS)
-ifneq ($(filter 1,$(BUILD_ONLY)),)
-NS_PUBLISH_ARGS += --build-only
-endif
+# Apple's `container` tool.
+#   make publish                                   all three, uploaded
+#   make publish RELEASE_ARGS=--dry-run            package into bin/release only
+#   make publish RELEASE_ARGS="linux-x86_64 --dry-run"  one platform, local only
+#   make publish RELEASE_ARGS=--installers         only the installers and page
 .PHONY: publish
 publish:
-	sh scripts/release.sh $(NS_PUBLISH_ARGS)
+	sh scripts/release.sh $(RELEASE_ARGS)
 
 install: all
 	$(Q)$(NS_MKDIR) "$(NS_INSTALL_ROOT)"/bin "$(NS_INSTALL_ROOT)"/lib "$(NS_INSTALL_ROOT)"/ref \

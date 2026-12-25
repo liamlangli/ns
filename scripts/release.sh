@@ -1,15 +1,15 @@
 #!/bin/sh
 # Build the prebuilt releases and publish them with the installers.
 #
-#   sh scripts/release.sh [--build-only] [platform...]
+#   sh scripts/release.sh [--dry-run] [platform...]
 #   sh scripts/release.sh --installers
 #
 # Platforms are darwin-arm64 (built on this Mac), linux-x86_64 and
 # windows-x86_64 (built in amd64 Linux containers with Apple's `container`
 # tool from the images in scripts/release/). With none named, all three build.
-# --build-only (alias: --dry-run) builds and packages into bin/release without
-# uploading. --installers builds nothing and uploads only the installers and the
-# install page, leaving the published release and its latest marker as they are.
+# --dry-run packages into bin/release without uploading. --installers builds
+# nothing and uploads only the installers and the install page, leaving the
+# published release and its latest marker as they are.
 #
 # Each build compiles an incremental source-synced copy of the working tree
 # (tracked and untracked, non-ignored files) with NS_DEBUG=0, installs it into a
@@ -40,12 +40,12 @@ set -eu
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 host=${NS_RELEASE_HOST:-lang}
 dir=${NS_RELEASE_DIR:-/var/www/ns}
-build_only=0
+dry_run=0
 installers_only=0
 platforms=""
 for arg in "$@"; do
     case "$arg" in
-    --build-only | --dry-run) build_only=1 ;;
+    --dry-run) dry_run=1 ;;
     --installers) installers_only=1 ;;
     darwin-arm64 | linux-x86_64 | windows-x86_64) platforms="$platforms $arg" ;;
     *) echo "release: unknown argument $arg" >&2; exit 2 ;;
@@ -93,7 +93,7 @@ if [ "$installers_only" = 0 ]; then
     esac
 fi
 
-if [ "$build_only" = 0 ]; then
+if [ "$dry_run" = 0 ]; then
     ctl="/tmp/ns-release-ssh-$$"
     ssh -fNM -S "$ctl" -o ControlPersist=300 "$host"
     ssh_opts="-o ControlPath=$ctl"
@@ -124,7 +124,7 @@ upload_installers() {
 
 if [ "$installers_only" = 1 ]; then
     stage_installers
-    if [ "$build_only" = 1 ]; then
+    if [ "$dry_run" = 1 ]; then
         echo "release: staged installers in $out"
         exit 0
     fi
@@ -204,7 +204,7 @@ pack_one() {
         "$(release_ns)" run "$repo/scripts/release/windows_sdk.ns" --verify "$out/$version/$archive"
     fi
     echo "release: packaged $out/$version/$archive"
-    if [ "$build_only" = 0 ]; then
+    if [ "$dry_run" = 0 ]; then
         scp -q $ssh_opts "$out/$version/$archive" "$out/$version/$archive.sha256" "$host:$dir/$version/"
     fi
 }
@@ -277,12 +277,12 @@ build() {
     hash=$(awk '{print $1; exit}' "$out/$version/ns-core-$platform.$ext.sha256")
     printf '%s  %s\n' "$hash" "$legacy" >"$out/$version/$legacy.sha256"
     echo "release: packaged $out/$version/$legacy"
-    if [ "$build_only" = 0 ]; then
+    if [ "$dry_run" = 0 ]; then
         scp -q $ssh_opts "$out/$version/$legacy" "$out/$version/$legacy.sha256" "$host:$dir/$version/"
     fi
 }
 
-if [ "$build_only" = 0 ]; then
+if [ "$dry_run" = 0 ]; then
     ssh $ssh_opts "$host" "mkdir -p '$dir/$version'"
 fi
 
@@ -310,7 +310,7 @@ done
 stage_installers
 printf '%s\n' "$version" >"$out/latest"
 
-if [ "$build_only" = 1 ]; then
+if [ "$dry_run" = 1 ]; then
     echo "release: built $version in $out/$version"
     exit 0
 fi

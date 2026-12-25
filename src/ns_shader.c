@@ -4462,13 +4462,15 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
             ns_shader_cstr(&e.out, ".values\n\n");
         }
         if (target == NS_SHADER_HLSL) {
-            // A read-only buffer stays a UAV: dropping the RW would move it to
-            // the SRV register space and change the binding the host sets up.
-            ns_shader_cstr(&e.out, "RWByteAddressBuffer ns_storage_buffer_");
-            ns_shader_i32(&e.out, index);
-            ns_shader_cstr(&e.out, " : register(u");
-            ns_shader_i32(&e.out, NS_SHADER_STORAGE_BINDING_BASE + index);
-            ns_shader_cstr(&e.out, ");\n\n");
+            if (index == 0 && read_only && !ns_shader_storage_is_atomic(&e, index)) {
+                ns_shader_cstr(&e.out, "ByteAddressBuffer ns_storage_buffer_0 : register(t19);\n\n");
+            } else {
+                ns_shader_cstr(&e.out, "RWByteAddressBuffer ns_storage_buffer_");
+                ns_shader_i32(&e.out, index);
+                ns_shader_cstr(&e.out, " : register(u");
+                ns_shader_i32(&e.out, NS_SHADER_STORAGE_BINDING_BASE + index);
+                ns_shader_cstr(&e.out, ");\n\n");
+            }
         }
         if (target == NS_SHADER_WGSL) {
             ns_bool is_atomic = ns_shader_storage_is_atomic(&e, index);

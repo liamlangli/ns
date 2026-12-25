@@ -16,7 +16,7 @@
             fail("invalid COFF input (%s)\n", #x);                                                                             \
     } while (0)
 #define BASE 0x140000000ULL
-enum { CODE, RO, RW, ZERO, PD, XD, TLS, CRT, ID, RELOC, COUNT };
+enum { CODE, RO, RW, ZERO, PD, XD, TLS, CRT, ID, RELOC, RSRC, COUNT };
 typedef struct piece piece;
 typedef struct sym sym;
 typedef struct import_spec import_spec;
@@ -65,6 +65,10 @@ typedef struct {
     ns_pe_section_header sh[COUNT];
     ns_pe_optional_header opt;
     u8 *image;
+    const u8 *ico_data;
+    size_t ico_size;
+    u8 *rsrc_buf;
+    u32 rsrc_size;
 } link_state;
 
 static void *alloc_mem(link_state *l, size_t n) {
@@ -565,6 +569,111 @@ static void base_relocs(link_state *l) {
     l->opt.data_dir[5] = (ns_pe_data_directory){s->virtual_size ? s->virtual_address : 0, s->virtual_size};
     l->opt.size_of_image = align_to(pos, 4096);
 }
+static void build_icon_rsrc(link_state *l, u32 rsrc_rva) {
+    const u8 *ico = l->ico_data;
+    size_t n = l->ico_size;
+    if (!ico || n == 0) return;
+    check(n >= 6);
+    u16 reserved = rd16(ico + 0);
+    u16 type = rd16(ico + 2);
+    u16 count = rd16(ico + 4);
+    check(reserved == 0 && type == 1 && count >= 1 && count <= 64);
+    check(6 + (size_t)count * 16 <= n);
+
+    for (u16 i = 0; i < count; i++) {
+        const u8 *e = ico + 6 + (size_t)i * 16;
+        u32 bytes = rd(e + 8);
+        u32 off = rd(e + 12);
+        check(bytes > 0 && off <= n && bytes <= n - off);
+    }
+
+    // Resource directory layout:
+    //   Root dir: 16 + 2*8 = 32 bytes (type 3 RT_ICON, type 14 RT_GROUP_ICON)
+    //   RT_ICON id dir: 16 + count*8
+    //   RT_GROUP_ICON id dir: 16 + 8 = 24
+    //   (count + 1) lang dirs: 24 each (lang 0x0409)
+    //   (count + 1) data entries: 16 each
+    //   Payloads (4-byte aligned): count icon blobs + GRPICONDIR (6 + count*14)
+    u32 root_off = 0;
+    u32 icon_id_off = 32;
+    u32 group_id_off = icon_id_off + 16u + (u32)count * 8u;
+    u32 lang_off = group_id_off + 24u;
+    u32 data_entry_off = lang_off + ((u32)count + 1u) * 24u;
+    u32 payload_off = data_entry_off + ((u32)count + 1u) * 16u;
+
+    u32 icon_payload_off[64];
+    u32 icon_payload_sz[64];
+    u32 cur = payload_off;
+    for (u16 i = 0; i < count; i++) {
+        const u8 *e = ico + 6 + (size_t)i * 16;
+        u32 bytes = rd(e + 8);
+        icon_payload_off[i] = cur;
+        icon_payload_sz[i] = bytes;
+        cur = align_to(cur + bytes, 4);
+    }
+    u32 group_payload_off = cur;
+    u32 group_payload_sz = 6u + (u32)count * 14u;
+    cur = align_to(cur + group_payload_sz, 4);
+
+    u8 *buf = alloc_mem(l, cur);
+    l->rsrc_buf = buf;
+    l->rsrc_size = cur;
+
+    // Root directory (2 ID entries: 3 = RT_ICON, 14 = RT_GROUP_ICON)
+    wr16(buf + root_off + 14, 2);
+    wr(buf + root_off + 16, 3);
+    wr(buf + root_off + 20, 0x80000000u | icon_id_off);
+    wr(buf + root_off + 24, 14);
+    wr(buf + root_off + 28, 0x80000000u | group_id_off);
+
+    // RT_ICON ID directory (IDs 1..count)
+    wr16(buf + icon_id_off + 14, count);
+    for (u16 i = 0; i < count; i++) {
+        u32 ent = icon_id_off + 16u + (u32)i * 8u;
+        u32 loff = lang_off + (u32)i * 24u;
+        wr(buf + ent, (u32)i + 1u);
+        wr(buf + ent + 4, 0x80000000u | loff);
+    }
+
+    // RT_GROUP_ICON ID directory (ID 1)
+    u32 group_lang_off = lang_off + (u32)count * 24u;
+    wr16(buf + group_id_off + 14, 1);
+    wr(buf + group_id_off + 16, 1);
+    wr(buf + group_id_off + 20, 0x80000000u | group_lang_off);
+
+    // Language directories + IMAGE_RESOURCE_DATA_ENTRY records
+    for (u16 i = 0; i < count; i++) {
+        u32 loff = lang_off + (u32)i * 24u;
+        u32 deoff = data_entry_off + (u32)i * 16u;
+        wr16(buf + loff + 14, 1);
+        wr(buf + loff + 16, 0x0409u);
+        wr(buf + loff + 20, deoff);
+        wr(buf + deoff, rsrc_rva + icon_payload_off[i]);
+        wr(buf + deoff + 4, icon_payload_sz[i]);
+        const u8 *e = ico + 6 + (size_t)i * 16;
+        u32 off = rd(e + 12);
+        memcpy(buf + icon_payload_off[i], ico + off, icon_payload_sz[i]);
+    }
+
+    u32 gdeoff = data_entry_off + (u32)count * 16u;
+    wr16(buf + group_lang_off + 14, 1);
+    wr(buf + group_lang_off + 16, 0x0409u);
+    wr(buf + group_lang_off + 20, gdeoff);
+    wr(buf + gdeoff, rsrc_rva + group_payload_off);
+    wr(buf + gdeoff + 4, group_payload_sz);
+
+    // GRPICONDIR payload
+    u8 *gp = buf + group_payload_off;
+    wr16(gp + 0, 0);
+    wr16(gp + 2, 1);
+    wr16(gp + 4, count);
+    for (u16 i = 0; i < count; i++) {
+        const u8 *e = ico + 6 + (size_t)i * 16;
+        u8 *ge = gp + 6 + (size_t)i * 14;
+        memcpy(ge, e, 12);
+        wr16(ge + 12, (u16)(i + 1));
+    }
+}
 static void layout(link_state *l) {
     static const char *names[] = {".text", ".rdata", ".data", ".bss", ".pdata", ".xdata", ".tls", ".CRT", ".idata", ".reloc"};
     u32 n = ns_array_length(l->parts), pos = 4096, index = 0;
@@ -573,7 +682,7 @@ static void layout(link_state *l) {
     if (ns_array_length(l->imports) > 1)
         qsort(l->imports, ns_array_length(l->imports), sizeof(import), compare_import);
     size_t capacity = 0;
-    for (int g = 0; g < COUNT; g++) {
+    for (int g = 0; g <= RELOC; g++) {
         ns_pe_section_header *s = &l->sh[g];
         strcpy(s->name, names[g]);
         s->virtual_address = pos;
@@ -610,11 +719,25 @@ static void layout(link_state *l) {
     l->opt.data_dir[3] = (ns_pe_data_directory){pd.virtual_size ? pd.virtual_address : 0, pd.virtual_size};
     l->opt.data_dir[9] = lookup(l, "_tls_used")->defined ? (ns_pe_data_directory){resolved(l, "_tls_used"), 40} : (ns_pe_data_directory){0, 0};
     base_relocs(l);
+    if (l->ico_data && l->ico_size) {
+        u32 rsrc_rva = l->opt.size_of_image;
+        build_icon_rsrc(l, rsrc_rva);
+        ns_pe_section_header *s = &l->sh[RSRC];
+        strcpy(s->name, ".rsrc");
+        s->virtual_address = rsrc_rva;
+        s->virtual_size = l->rsrc_size;
+        s->characteristics = 0x40000040u;
+        l->opt.data_dir[2] = (ns_pe_data_directory){rsrc_rva, l->rsrc_size};
+        l->opt.size_of_image = align_to(rsrc_rva + l->rsrc_size, 4096);
+    } else {
+        l->opt.data_dir[2] = (ns_pe_data_directory){0, 0};
+    }
 }
 static void emit_image(link_state *l, const char *path) {
+    int nsec = l->rsrc_size ? COUNT : COUNT - 1;
     ns_pe_dos_header dos = {.e_magic = 0x5a4d, .e_lfanew = 64};
     ns_pe_file_header file = {.machine = NS_PE_MACHINE_AMD64,
-                              .number_of_sections = COUNT,
+                              .number_of_sections = (u16)nsec,
                               .size_of_optional_header = sizeof(l->opt),
                               .characteristics = 0x22};
     ns_pe_optional_header *o = &l->opt;
@@ -633,7 +756,7 @@ static void emit_image(link_state *l, const char *path) {
     o->base_of_code = 4096;
     o->address_of_entry_point = lookup(l, "mainCRTStartup")->defined ? resolved(l, "mainCRTStartup") : resolved(l, "main");
     u32 raw = o->size_of_headers;
-    for (int i = 0; i < COUNT; i++) {
+    for (int i = 0; i < nsec; i++) {
         ns_pe_section_header *s = &l->sh[i];
         if (i == ZERO) {
             o->size_of_uninitialized_data = s->virtual_size;
@@ -652,21 +775,32 @@ static void emit_image(link_state *l, const char *path) {
     wr(m + 64, NS_PE_SIGNATURE);
     memcpy(m + 68, &file, sizeof(file));
     memcpy(m + 88, o, sizeof(*o));
-    memcpy(m + 328, l->sh, sizeof(l->sh));
+    memcpy(m + 328, l->sh, (size_t)nsec * sizeof(ns_pe_section_header));
     FILE *f = fopen(path, "wb");
     if (!f)
         fail("cannot create %s\n", path);
     check(fwrite(m, 1, 1024, f) == 1024);
-    for (int i = 0; i < COUNT; i++) {
+    for (int i = 0; i < nsec; i++) {
         ns_pe_section_header s = l->sh[i];
-        if (s.size_of_raw_data)
+        if (!s.size_of_raw_data) continue;
+        if (i == RSRC) {
+            check(fwrite(l->rsrc_buf, 1, l->rsrc_size, f) == l->rsrc_size);
+            u32 pad = s.size_of_raw_data - l->rsrc_size;
+            if (pad) {
+                static const u8 zeros[512] = {0};
+                check(fwrite(zeros, 1, pad, f) == pad);
+            }
+        } else {
             check(fwrite(m + s.virtual_address, 1, s.size_of_raw_data, f) == s.size_of_raw_data);
+        }
     }
     check(!fclose(f));
 }
-void ns_pe_link(const char **inputs, const char *path) {
+void ns_pe_link_ex(const char **inputs, const char *path, const u8 *ico_data, size_t ico_size) {
     link_state *l = calloc(1, sizeof(*l));
     check(l);
+    l->ico_data = ico_data;
+    l->ico_size = ico_size;
     define(lookup(l, "__ImageBase"), NULL, 0);
     static const u64 empty[] = {~0ULL, 0};
     piece *list = add(l, ".rdata", RO, 8, 16, (const u8 *)empty);
@@ -718,4 +852,7 @@ void ns_pe_link(const char **inputs, const char *path) {
     ns_array_free(l->imports);
     ns_array_free(l->bases);
     free(l);
+}
+void ns_pe_link(const char **inputs, const char *path) {
+    ns_pe_link_ex(inputs, path, NULL, 0);
 }

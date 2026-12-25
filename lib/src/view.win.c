@@ -8,8 +8,13 @@
 #include "view.h"
 
 #ifdef NS_WIN
+#ifndef COBJMACROS
+#define COBJMACROS
+#endif
 #include <windows.h>
 #include <windowsx.h>
+#include <objbase.h>
+#include <wincodec.h>
 #include <xinput.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -46,6 +51,20 @@ static LARGE_INTEGER _qpc_freq;
 static ns_bool _pad_connected[VIEW_GAMEPAD_CAPACITY];
 static ULONGLONG _pad_next_probe_ms[VIEW_GAMEPAD_CAPACITY];
 static wchar_t _pending_high_surrogate;
+static HICON _icon_big;
+static HICON _icon_small;
+static ns_bool _icon_big_owned;
+static ns_bool _icon_small_owned;
+
+static const GUID view_win_clsid_wic_factory = {
+    0xcacaf262, 0x9370, 0x4615, {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}
+};
+static const GUID view_win_iid_wic_factory = {
+    0xec5ec8a9, 0xc395, 0x4314, {0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70}
+};
+static const GUID view_win_wic_fmt_32bpp_bgra = {
+    0x6fddc324, 0x4e03, 0x4bfe, {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0f}
+};
 
 static void view_win_timer_init(void) {
     if (_frame_timer) return;
@@ -489,16 +508,140 @@ static wchar_t *view_win_utf8_to_wide(const char *text) {
     return out;
 }
 
+static ns_bool view_win_path_is_ico(const char *path) {
+    if (!path) return false;
+    size_t len = strlen(path);
+    if (len < 4) return false;
+    const char *ext = path + len - 4;
+    return ext[0] == '.' &&
+           (ext[1] == 'i' || ext[1] == 'I') &&
+           (ext[2] == 'c' || ext[2] == 'C') &&
+           (ext[3] == 'o' || ext[3] == 'O');
+}
+
+static HICON view_win_hicon_from_image_file(const char *path, int w, int h) {
+    if (!path || !path[0] || w <= 0 || h <= 0) return NULL;
+    wchar_t *wpath = view_win_utf8_to_wide(path);
+    if (!wpath) return NULL;
+    if (view_win_path_is_ico(path)) {
+        HICON icon = (HICON)LoadImageW(NULL, wpath, IMAGE_ICON, w, h, LR_LOADFROMFILE | LR_DEFAULTCOLOR);
+        free(wpath);
+        return icon;
+    }
+
+    HRESULT co_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    ns_bool need_uninit = (co_hr == S_OK || co_hr == S_FALSE);
+    if (FAILED(co_hr) && co_hr != RPC_E_CHANGED_MODE) {
+        free(wpath);
+        return NULL;
+    }
+
+    HICON icon = NULL;
+    IWICImagingFactory *factory = NULL;
+    IWICBitmapDecoder *decoder = NULL;
+    IWICBitmapFrameDecode *frame = NULL;
+    IWICBitmapScaler *scaler = NULL;
+    IWICFormatConverter *conv = NULL;
+
+    if (SUCCEEDED(CoCreateInstance(&view_win_clsid_wic_factory, NULL, CLSCTX_INPROC_SERVER,
+                                   &view_win_iid_wic_factory, (void **)&factory)) &&
+        SUCCEEDED(IWICImagingFactory_CreateDecoderFromFilename(factory, wpath, NULL, GENERIC_READ,
+                                                               WICDecodeMetadataCacheOnDemand, &decoder)) &&
+        SUCCEEDED(IWICBitmapDecoder_GetFrame(decoder, 0, &frame)) &&
+        SUCCEEDED(IWICImagingFactory_CreateBitmapScaler(factory, &scaler))) {
+        HRESULT shr = IWICBitmapScaler_Initialize(scaler, (IWICBitmapSource *)frame, (UINT)w, (UINT)h,
+                                                  WICBitmapInterpolationModeFant);
+        if (FAILED(shr)) {
+            shr = IWICBitmapScaler_Initialize(scaler, (IWICBitmapSource *)frame, (UINT)w, (UINT)h,
+                                              WICBitmapInterpolationModeLinear);
+        }
+        if (SUCCEEDED(shr) &&
+            SUCCEEDED(IWICImagingFactory_CreateFormatConverter(factory, &conv)) &&
+            SUCCEEDED(IWICFormatConverter_Initialize(conv, (IWICBitmapSource *)scaler,
+                                                     &view_win_wic_fmt_32bpp_bgra,
+                                                     WICBitmapDitherTypeNone, NULL, 0.0,
+                                                     WICBitmapPaletteTypeCustom))) {
+            BITMAPINFO bi;
+            memset(&bi, 0, sizeof(bi));
+            bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bi.bmiHeader.biWidth = w;
+            bi.bmiHeader.biHeight = -h;
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = BI_RGB;
+            void *bits = NULL;
+            HDC hdc = GetDC(NULL);
+            HBITMAP color_bmp = CreateDIBSection(hdc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+            if (hdc) ReleaseDC(NULL, hdc);
+            if (color_bmp && bits) {
+                if (SUCCEEDED(IWICFormatConverter_CopyPixels(conv, NULL, (UINT)w * 4u,
+                                                             (UINT)w * (UINT)h * 4u, (BYTE *)bits))) {
+                    size_t mask_bytes = (size_t)(((w + 15) / 16) * 2) * (size_t)h;
+                    void *mask_bits = calloc(1, mask_bytes);
+                    HBITMAP mask_bmp = mask_bits ? CreateBitmap(w, h, 1, 1, mask_bits) : NULL;
+                    free(mask_bits);
+                    if (mask_bmp) {
+                        ICONINFO ii;
+                        memset(&ii, 0, sizeof(ii));
+                        ii.fIcon = TRUE;
+                        ii.hbmMask = mask_bmp;
+                        ii.hbmColor = color_bmp;
+                        icon = CreateIconIndirect(&ii);
+                        DeleteObject(mask_bmp);
+                    }
+                }
+            }
+            if (color_bmp) DeleteObject(color_bmp);
+        }
+    }
+
+    if (conv) IWICFormatConverter_Release(conv);
+    if (scaler) IWICBitmapScaler_Release(scaler);
+    if (frame) IWICBitmapFrameDecode_Release(frame);
+    if (decoder) IWICBitmapDecoder_Release(decoder);
+    if (factory) IWICImagingFactory_Release(factory);
+    if (need_uninit) CoUninitialize();
+    free(wpath);
+    return icon;
+}
+
+static void view_win_load_icons(void) {
+    if (_icon_big || _icon_small) return;
+    int big_w = GetSystemMetrics(SM_CXICON);
+    int big_h = GetSystemMetrics(SM_CYICON);
+    int sm_w = GetSystemMetrics(SM_CXSMICON);
+    int sm_h = GetSystemMetrics(SM_CYSMICON);
+    if (big_w <= 0) big_w = 32;
+    if (big_h <= 0) big_h = 32;
+    if (sm_w <= 0) sm_w = 16;
+    if (sm_h <= 0) sm_h = 16;
+
+    _icon_big = (HICON)LoadImageW(_hinstance, MAKEINTRESOURCEW(1), IMAGE_ICON, big_w, big_h, LR_DEFAULTCOLOR);
+    _icon_small = (HICON)LoadImageW(_hinstance, MAKEINTRESOURCEW(1), IMAGE_ICON, sm_w, sm_h, LR_DEFAULTCOLOR);
+    if (!_icon_big && !_icon_small) {
+        const char *icon_path = getenv("NS_APP_ICON");
+        if (icon_path && icon_path[0] != '\0') {
+            _icon_big = view_win_hicon_from_image_file(icon_path, big_w, big_h);
+            _icon_small = view_win_hicon_from_image_file(icon_path, sm_w, sm_h);
+            _icon_big_owned = (_icon_big != NULL);
+            _icon_small_owned = (_icon_small != NULL);
+        }
+    }
+}
+
 static view *view_win_create(const char *title, i32 width, i32 height) {
     view_win_dpi_init();
     view_win_timer_init();
     _hinstance = GetModuleHandleW(NULL);
+    view_win_load_icons();
 
     WNDCLASSEXW wc = {0};
     wc.cbSize = sizeof(wc);
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = view_win_proc;
     wc.hInstance = _hinstance;
+    wc.hIcon = _icon_big;
+    wc.hIconSm = _icon_small;
     wc.hCursor = LoadCursorW(NULL, (LPCWSTR)(uintptr_t)IDC_ARROW);
     wc.lpszClassName = L"ns_view_window";
     RegisterClassExW(&wc);
@@ -513,6 +656,8 @@ static view *view_win_create(const char *title, i32 width, i32 height) {
                             NULL, NULL, _hinstance, NULL);
     free(wtitle);
     if (!_hwnd) return ns_null;
+    if (_icon_big) SendMessageW(_hwnd, WM_SETICON, ICON_BIG, (LPARAM)_icon_big);
+    if (_icon_small) SendMessageW(_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)_icon_small);
 
     f64 ratio = view_win_dpi_ratio(_hwnd);
     RECT client = {0, 0, width, height};

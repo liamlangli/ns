@@ -72,6 +72,7 @@ let g_storm_terrain_indices: u64 = 0
 let g_storm_seeds: u64 = 0
 let g_storm_blades: u64 = 0
 let g_storm_args: u64 = 0
+let g_storm_tiles_buf: u64 = 0
 let g_storm_weather: u32 = 0u
 let g_storm_weather_epoch = -1
 let g_storm_seeds_ready = false
@@ -252,7 +253,7 @@ fn storm_build_strip_indices() bool {
         g_storm_index_counts[lod] = count - g_storm_index_starts[lod]
     }
     let bytes = (count * 4) as u64
-    g_storm_indices = gpu_malloc(bytes, GPU_MEM_SHARED, "storm meadow grass LOD indices")
+    g_storm_indices = gpu_malloc(bytes, GPU_MEM_DEVICE, "storm meadow grass LOD indices")
     if g_storm_indices == 0 { return false }
     gpu_write(g_storm_indices, indices, bytes)
     return true
@@ -287,7 +288,7 @@ fn storm_build_terrain_indices() bool {
         }
     }
     let bytes = (count * 4) as u64
-    g_storm_terrain_indices = gpu_malloc(bytes, GPU_MEM_SHARED, "storm meadow terrain indices")
+    g_storm_terrain_indices = gpu_malloc(bytes, GPU_MEM_DEVICE, "storm meadow terrain indices")
     if g_storm_terrain_indices == 0 { return false }
     gpu_write(g_storm_terrain_indices, indices, bytes)
     return true
@@ -301,10 +302,11 @@ fn storm_grass_init() bool {
     g_storm_seeds = gpu_malloc((cells * STORM_SEED_WORDS * 4) as u64, GPU_MEM_DEVICE, "meadow static seeds")
     g_storm_blades = gpu_malloc((cells * STORM_MOTION_WORDS * 4) as u64, GPU_MEM_DEVICE, "meadow visible motion")
     g_storm_args = gpu_malloc((STORM_BANDS * 16) as u64, GPU_MEM_SHARED | GPU_MEM_FRAMES, "meadow indirect commands")
+    g_storm_tiles_buf = gpu_malloc((2 * STORM_MAX_PATCHES * 4) as u64, GPU_MEM_SHARED | GPU_MEM_FRAMES, "meadow visible tiles")
     g_storm_weather = gpu_texture_create(128, 320, 1, GPU_PIXELFORMAT_RGBA16F, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "meadow wind and shadow lattices")
     g_storm_seeds_ready = false
     g_storm_weather_epoch = -1
-    g_storm_grass_inited = g_storm_seeds != 0 && g_storm_blades != 0 && g_storm_args != 0 && g_storm_weather != 0u
+    g_storm_grass_inited = g_storm_seeds != 0 && g_storm_blades != 0 && g_storm_args != 0 && g_storm_tiles_buf != 0 && g_storm_weather != 0u
     return g_storm_grass_inited
 }
 
@@ -366,8 +368,7 @@ fn storm_grass_prepare() {
     }
     let words = storm_collect_tiles(g_yaw, g_pitch, g_root[18], g_root[19])
     if words == 0 { return }
-    let tiles = gpu_frame_write(g_storm_tiles, (words * 4) as u64)
-    if tiles == 0 { return }
+    gpu_write(g_storm_tiles_buf, g_storm_tiles, (words * 4) as u64)
     let vis_patches = words / 2
     storm_update_weather()
     g_root[0] = g_storm_weather as f32
@@ -381,7 +382,7 @@ fn storm_grass_prepare() {
     }
     gpu_write(g_storm_args, g_storm_commands, (STORM_BANDS * 16) as u64)
     gpu_set_shader(g_storm_animate_cs)
-    gpu_set_storage_at(0, tiles)
+    gpu_set_storage_at(0, g_storm_tiles_buf)
     gpu_set_storage_at(1, g_storm_seeds)
     gpu_set_storage_at(2, g_storm_blades)
     gpu_set_storage_at(3, g_storm_args)
