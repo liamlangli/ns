@@ -1,0 +1,294 @@
+// Single-line browser address bar with caret, selection, clipboard, and IME.
+use std
+use os
+use view
+use ui
+
+lit URL_REPEAT_OWNER = 1
+lit URL_FONT_PX: f64 = 13.0
+lit URL_PAD_X: f64 = 10.0
+
+struct url_bar_state {
+    text: str,
+    caret: i32,
+    anchor: i32,
+    focused: bool,
+    dragging: bool,
+    scroll_x: f64,
+    blink_start: f64,
+    last_x: f64,
+    last_y: f64,
+    last_w: f64,
+    last_h: f64
+}
+
+let g_url_bar = url_bar_state { "", 0, 0, false, false, 0.0, 0.0, 0.0, 0.0, 200.0, 30.0 }
+let g_url_repeat = view_key_repeat_new()
+
+fn url_bar_has_sel() bool {
+    return g_url_bar.anchor != g_url_bar.caret
+}
+
+fn url_bar_sel_lo() i32 {
+    if g_url_bar.anchor < g_url_bar.caret { return g_url_bar.anchor }
+    return g_url_bar.caret
+}
+
+fn url_bar_sel_hi() i32 {
+    if g_url_bar.anchor > g_url_bar.caret { return g_url_bar.anchor }
+    return g_url_bar.caret
+}
+
+fn url_bar_set_text(text: str) {
+    g_url_bar.text = sc_one_line(text)
+    g_url_bar.caret = g_url_bar.text.len
+    g_url_bar.anchor = g_url_bar.caret
+    g_url_bar.scroll_x = 0.0
+}
+
+fn url_bar_focus(v: ref view, select_all: bool) {
+    g_url_bar.focused = true
+    g_url_bar.blink_start = os_time()
+    view_set_text_input(v, true)
+    if select_all {
+        g_url_bar.anchor = 0
+        g_url_bar.caret = g_url_bar.text.len
+    }
+}
+
+fn url_bar_blur(v: ref view) {
+    g_url_bar.focused = false
+    g_url_bar.dragging = false
+    g_url_bar.anchor = g_url_bar.caret
+    view_key_repeat_stop(ref g_url_repeat)
+    view_set_text_input(v, false)
+}
+
+fn url_bar_replace_sel(insert_text: str) {
+    let s = sc_one_line(insert_text)
+    let lo = url_bar_sel_lo()
+    let hi = url_bar_sel_hi()
+    let left = substr(g_url_bar.text, 0, lo)
+    let right = substr(g_url_bar.text, hi, g_url_bar.text.len - hi)
+    g_url_bar.text = left + s + right
+    g_url_bar.caret = lo + s.len
+    g_url_bar.anchor = g_url_bar.caret
+    g_url_bar.blink_start = os_time()
+}
+
+fn url_bar_backspace() {
+    if url_bar_has_sel() {
+        url_bar_replace_sel("")
+        return
+    }
+    if g_url_bar.caret <= 0 { return }
+    let prev = sc_utf8_prev(g_url_bar.text, g_url_bar.caret)
+    g_url_bar.anchor = prev
+    url_bar_replace_sel("")
+}
+
+fn url_bar_delete_fwd() {
+    if url_bar_has_sel() {
+        url_bar_replace_sel("")
+        return
+    }
+    if g_url_bar.caret >= g_url_bar.text.len { return }
+    let nxt = sc_utf8_next(g_url_bar.text, g_url_bar.caret)
+    g_url_bar.anchor = nxt
+    url_bar_replace_sel("")
+}
+
+fn url_bar_move_caret(pos: i32, keep_sel: bool) {
+    let c = sc_clamp_i32(pos, 0, g_url_bar.text.len)
+    g_url_bar.caret = c
+    if !keep_sel { g_url_bar.anchor = c }
+    g_url_bar.blink_start = os_time()
+}
+
+fn url_bar_mod_cmd(mods: i32) bool {
+    let plat = os_platform()
+    if plat == OS_PLATFORM_MACOS || plat == OS_PLATFORM_IOS {
+        return (mods & 8) != 0
+    }
+    return (mods & 2) != 0
+}
+
+fn url_bar_handle_nav_key(v: ref view, now: f64) bool {
+    let shift = view_is_key_pressed(v, 340) || view_is_key_pressed(v, 344)
+    if view_take_key_repeat(v, ref g_url_repeat, 259, URL_REPEAT_OWNER, now) >= 0 {
+        url_bar_backspace()
+        return true
+    }
+    if view_take_key_repeat(v, ref g_url_repeat, 261, URL_REPEAT_OWNER, now) >= 0 {
+        url_bar_delete_fwd()
+        return true
+    }
+    if view_take_key_repeat(v, ref g_url_repeat, 263, URL_REPEAT_OWNER, now) >= 0 {
+        url_bar_move_caret(sc_utf8_prev(g_url_bar.text, g_url_bar.caret), shift)
+        return true
+    }
+    if view_take_key_repeat(v, ref g_url_repeat, 262, URL_REPEAT_OWNER, now) >= 0 {
+        url_bar_move_caret(sc_utf8_next(g_url_bar.text, g_url_bar.caret), shift)
+        return true
+    }
+    if view_take_key_press(v, 268) >= 0 {
+        url_bar_move_caret(0, shift)
+        return true
+    }
+    if view_take_key_press(v, 269) >= 0 {
+        url_bar_move_caret(g_url_bar.text.len, shift)
+        return true
+    }
+    return false
+}
+
+fn url_bar_handle_shortcuts(v: ref view) bool {
+    let mods = 0
+    if view_is_key_pressed(v, 343) || view_is_key_pressed(v, 347) { mods = mods | 8 }
+    if view_is_key_pressed(v, 341) || view_is_key_pressed(v, 345) { mods = mods | 2 }
+    if !url_bar_mod_cmd(mods) { return false }
+
+    if view_take_key_press(v, 65) >= 0 {
+        g_url_bar.anchor = 0
+        g_url_bar.caret = g_url_bar.text.len
+        return true
+    }
+    if view_take_key_press(v, 67) >= 0 && url_bar_has_sel() {
+        let lo = url_bar_sel_lo()
+        let hi = url_bar_sel_hi()
+        view_set_clipboard(v, substr(g_url_bar.text, lo, hi - lo))
+        return true
+    }
+    if view_take_key_press(v, 88) >= 0 && url_bar_has_sel() {
+        let lo = url_bar_sel_lo()
+        let hi = url_bar_sel_hi()
+        view_set_clipboard(v, substr(g_url_bar.text, lo, hi - lo))
+        url_bar_replace_sel("")
+        return true
+    }
+    if view_take_key_press(v, 86) >= 0 {
+        let clip = view_get_clipboard(v)
+        if clip != "" { url_bar_replace_sel(clip) }
+        return true
+    }
+    return false
+}
+
+// Returns submitted URL string when Enter was pressed, "" otherwise.
+fn url_bar_update_keys(v: ref view, revert_url: str, now: f64) str {
+    if !g_url_bar.focused { return "" }
+    if view_take_key_press(v, 256) >= 0 {
+        url_bar_set_text(revert_url)
+        url_bar_blur(v)
+        return ""
+    }
+    if view_take_key_press(v, 257) >= 0 || view_take_key_press(v, 335) >= 0 {
+        let submitted = sc_trim(g_url_bar.text)
+        url_bar_blur(v)
+        return submitted
+    }
+    url_bar_handle_shortcuts(v)
+    url_bar_handle_nav_key(v, now)
+
+    let typed = sc_one_line(view_take_text(v))
+    if typed != "" {
+        url_bar_replace_sel(typed)
+    } else if os_platform() != OS_PLATFORM_MACOS && os_platform() != OS_PLATFORM_IOS {
+        let shift = view_is_key_pressed(v, 340) || view_is_key_pressed(v, 344)
+        for k in 32 to 97 {
+            if view_take_key_press(v, k) >= 0 {
+                let ch = sc_key_char(k, shift)
+                if ch != "" { url_bar_replace_sel(ch) }
+            }
+        }
+    }
+    view_key_repeat_end(ref g_url_repeat)
+    return ""
+}
+
+fn url_bar_update_mouse(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, h: f64) {
+    g_url_bar.last_x = x
+    g_url_bar.last_y = y
+    g_url_bar.last_w = w
+    g_url_bar.last_h = h
+    let mx = ui_content_x(r, v.mouse_x)
+    let my = ui_content_y(r, v.mouse_y)
+    let inside = mx >= x && mx < x + w && my >= y && my < y + h
+
+    if v.mouse_pressed {
+        if inside {
+            let local_x = mx - (x + URL_PAD_X) + g_url_bar.scroll_x
+            if !g_url_bar.focused {
+                url_bar_focus(v, true)
+                g_url_bar.dragging = false
+            } else {
+                let idx = ui_text_index_at_x(r, g_url_bar.text, URL_FONT_PX, UI_FONT_MAIN, local_x)
+                g_url_bar.caret = idx
+                g_url_bar.anchor = idx
+                g_url_bar.dragging = true
+                g_url_bar.blink_start = os_time()
+            }
+        } else if g_url_bar.focused {
+            url_bar_blur(v)
+        }
+    }
+    if g_url_bar.dragging && v.mouse_down {
+        let local_x = mx - (x + URL_PAD_X) + g_url_bar.scroll_x
+        g_url_bar.caret = ui_text_index_at_x(r, g_url_bar.text, URL_FONT_PX, UI_FONT_MAIN, local_x)
+    }
+    if v.mouse_released {
+        g_url_bar.dragging = false
+    }
+}
+
+fn url_bar_keep_caret_visible(r: ref ui_renderer, inner_w: f64) {
+    let caret_x = ui_text_prefix_width(r, g_url_bar.text, g_url_bar.caret, URL_FONT_PX, UI_FONT_MAIN)
+    let total_w = ui_text_width(r, g_url_bar.text, URL_FONT_PX, UI_FONT_MAIN)
+    if caret_x - g_url_bar.scroll_x > inner_w - 4.0 {
+        g_url_bar.scroll_x = caret_x - inner_w + 8.0
+    }
+    if caret_x - g_url_bar.scroll_x < 0.0 {
+        g_url_bar.scroll_x = caret_x - 8.0
+    }
+    let max_scroll = total_w - inner_w + 8.0
+    if max_scroll < 0.0 { max_scroll = 0.0 }
+    g_url_bar.scroll_x = sc_clamp_f64(g_url_bar.scroll_x, 0.0, max_scroll)
+}
+
+fn url_bar_draw(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64, now: f64) {
+    let border = sc_col_muted()
+    if g_url_bar.focused { border = sc_col_accent() }
+    ui_fill_round_rect(r, x, y, w, h, SCOPE_RADIUS, sc_col_bg(), 0.0)
+    ui_stroke_round_rect(r, x, y, w, h, SCOPE_RADIUS, 1.0, border, 0.0)
+
+    let inner_x = x + URL_PAD_X
+    let inner_w = w - URL_PAD_X * 2.0
+    if inner_w <= 8.0 { return }
+
+    url_bar_keep_caret_visible(r, inner_w)
+    let tx = inner_x - g_url_bar.scroll_x
+    let ty = ui_text_v_center_y(r, y, h, URL_FONT_PX, UI_FONT_MAIN)
+
+    ui_push_clip(r, inner_x - 1.0, y + 1.0, inner_w + 2.0, h - 2.0)
+    if g_url_bar.text == "" && !g_url_bar.focused {
+        let ph = "git repo URL, .nsc URL, or local path"
+        ui_draw_text(r, inner_x, ty, ph, URL_FONT_PX, sc_col_muted(), UI_FONT_MAIN)
+    } else {
+        if g_url_bar.focused && url_bar_has_sel() {
+            let lo = url_bar_sel_lo()
+            let hi = url_bar_sel_hi()
+            let sx0 = tx + ui_text_prefix_width(r, g_url_bar.text, lo, URL_FONT_PX, UI_FONT_MAIN)
+            let sx1 = tx + ui_text_prefix_width(r, g_url_bar.text, hi, URL_FONT_PX, UI_FONT_MAIN)
+            ui_fill_rect(r, sx0, y + 4.0, sx1 - sx0, h - 8.0, sc_col_sel(), 0.0)
+        }
+        ui_draw_text(r, tx, ty, g_url_bar.text, URL_FONT_PX, sc_col_text(), UI_FONT_MAIN)
+        if g_url_bar.focused {
+            let blink = (now - g_url_bar.blink_start) * 2.0
+            if blink - ((blink as i64) as f64) < 0.6 {
+                let cx = tx + ui_text_prefix_width(r, g_url_bar.text, g_url_bar.caret, URL_FONT_PX, UI_FONT_MAIN)
+                ui_fill_rect(r, cx, y + 5.0, 1.5, h - 10.0, sc_col_accent(), 0.0)
+            }
+        }
+    }
+    ui_pop_clip(r)
+}

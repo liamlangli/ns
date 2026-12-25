@@ -1,5 +1,6 @@
 use std
 use os
+use font
 
 struct glyph_prep {
     codepoint: i32,
@@ -254,11 +255,6 @@ fn nf_generate(opt: cli_options) bool {
     }
     mgpu_shutdown()
     return true
-}
-
-fn cff_empty_info() cff_info {
-    let e = cff_empty_index(0)
-    return cff_info { false, e, e, e, false, e, -1 }
 }
 
 struct nf_face_state {

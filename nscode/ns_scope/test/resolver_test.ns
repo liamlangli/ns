@@ -1,0 +1,103 @@
+use std
+use os
+use scope
+
+fn make_tmp_root(tag: str) str {
+    let dir = `/tmp/ns_scope_resolver_{tag}_{os_time_ms()}`
+    os_remove_tree(dir)
+    os_make_dirs(dir)
+    return dir
+}
+
+fn main() {
+    let root = make_tmp_root("suite")
+
+    // 1. Packaged app.nsc wins over ns.mod and main.ns.
+    let d1 = sc_path_join(root, "pkg_first")
+    os_make_dirs(d1)
+    let ok = scope_compile_source_to_nsc("use std\nfn main() { print(\"pkg\") }\n", "app.ns", sc_path_join(d1, "app.nsc"))
+    assert ok
+    os_write_file_atomic(sc_path_join(d1, "ns.mod"), "schema = \"ns.mod/v2\"\nname = \"x\"\nsource = \".\"\nentry = \"main.ns\"\n")
+    os_write_file_atomic(sc_path_join(d1, "main.ns"), "fn main() {}\n")
+    let r1 = scope_resolve_dir(d1, "")
+    assert r1.ok
+    assert r1.kind == SCOPE_KIND_NSC
+    assert sc_ends_with(r1.entry_path, "app.nsc")
+
+    // 2. ns.mod bundle = "dist/custom.nsc" wins over default app.nsc.
+    let d2 = sc_path_join(root, "custom_bundle")
+    os_make_dirs(sc_path_join(d2, "dist"))
+    assert scope_compile_source_to_nsc("fn main() {}\n", "c.ns", sc_path_join(d2, "dist/custom.nsc"))
+    assert scope_compile_source_to_nsc("fn main() {}\n", "a.ns", sc_path_join(d2, "app.nsc"))
+    os_write_file_atomic(sc_path_join(d2, "ns.mod"), "schema = \"ns.mod/v2\"\nname = \"cust\"\nbundle = \"dist/custom.nsc\"\n")
+    let r2 = scope_resolve_dir(d2, "")
+    assert r2.ok
+    assert r2.kind == SCOPE_KIND_NSC
+    assert sc_ends_with(r2.entry_path, "dist/custom.nsc")
+
+    // 3. bin/<name>.nsc (from `ns build --cpu`) is picked automatically.
+    let d3 = sc_path_join(root, "bin_nsc")
+    os_make_dirs(sc_path_join(d3, "bin"))
+    assert scope_compile_source_to_nsc("fn main() {}\n", "b.ns", sc_path_join(d3, "bin/mytool.nsc"))
+    os_write_file_atomic(sc_path_join(d3, "ns.mod"), "schema = \"ns.mod/v2\"\nname = \"mytool\"\nsource = \".\"\nentry = \"main.ns\"\n")
+    os_write_file_atomic(sc_path_join(d3, "main.ns"), "fn main() {}\n")
+    let r3 = scope_resolve_dir(d3, "")
+    assert r3.ok
+    assert r3.kind == SCOPE_KIND_NSC
+    assert sc_ends_with(r3.entry_path, "bin/mytool.nsc")
+
+    // 4. Packaged single-file bundle.ns runs when no .nsc exists.
+    let d4 = sc_path_join(root, "single_ns")
+    os_make_dirs(d4)
+    os_write_file_atomic(sc_path_join(d4, "bundle.ns"), "use std\nfn main() { print(\"bundle_ns\") }\n")
+    os_write_file_atomic(sc_path_join(d4, "ns.mod"), "schema = \"ns.mod/v2\"\nname = \"s\"\nsource = \".\"\nentry = \"main.ns\"\n")
+    let r4 = scope_resolve_dir(d4, "")
+    assert r4.ok
+    assert r4.kind == SCOPE_KIND_SCRIPT
+    assert sc_ends_with(r4.entry_path, "bundle.ns")
+
+    // 5. Fallback to ns.mod merges src/ files, skips test/, *_test.ns, and excluded paths.
+    let d5 = sc_path_join(root, "mod_fallback")
+    os_make_dirs(sc_path_join(d5, "src/test"))
+    os_make_dirs(sc_path_join(d5, "src/gen"))
+    os_write_file_atomic(sc_path_join(d5, "ns.mod"), "schema = \"ns.mod/v2\"\nname = \"fb\"\nsource = \"src\"\nentry = \"main.ns\"\nexclude = [\"gen/\"]\n")
+    os_write_file_atomic(sc_path_join(d5, "src/helper.ns"), "use std\nfn answer() i32 { return 42 }\n")
+    os_write_file_atomic(sc_path_join(d5, "src/main.ns"), "use std\nuse helper\nfn main() { print(`ans={answer()}`) }\n")
+    os_write_file_atomic(sc_path_join(d5, "src/foo_test.ns"), "fn bad_test() {}\n")
+    os_write_file_atomic(sc_path_join(d5, "src/test/inner.ns"), "fn bad_inner() {}\n")
+    os_write_file_atomic(sc_path_join(d5, "src/gen/skip.ns"), "fn bad_gen() {}\n")
+    let r5 = scope_resolve_dir(d5, "")
+    assert r5.ok
+    assert r5.kind == SCOPE_KIND_MOD
+    assert sc_contains(r5.merged_source, "fn answer()")
+    assert sc_contains(r5.merged_source, "fn main()")
+    assert !sc_contains(r5.merged_source, "bad_test")
+    assert !sc_contains(r5.merged_source, "bad_inner")
+    assert !sc_contains(r5.merged_source, "bad_gen")
+    assert scope_compile_source_to_nsc(r5.merged_source, r5.entry_path, sc_path_join(root, "fb.nsc"))
+
+    // 6. Final fallback to plain main.ns without ns.mod.
+    let d6 = sc_path_join(root, "plain_main")
+    os_make_dirs(d6)
+    os_write_file_atomic(sc_path_join(d6, "main.ns"), "use std\nfn main() { print(\"plain\") }\n")
+    let r6 = scope_resolve_dir(d6, "")
+    assert r6.ok
+    assert r6.kind == SCOPE_KIND_SCRIPT
+    assert sc_ends_with(r6.entry_path, "main.ns")
+
+    // 7. Local demo directory resolves demo/index.ns and compiles cleanly to .nsc.
+    let cwd = os_cwd()
+    let demo_dir = sc_path_join(cwd, "demo")
+    if os_path_kind(demo_dir) != 2 {
+        demo_dir = sc_path_join(cwd, "nscode/ns_scope/demo")
+    }
+    assert os_path_kind(demo_dir) == 2
+    let r7 = scope_resolve_dir(demo_dir, "")
+    assert r7.ok
+    assert r7.kind == SCOPE_KIND_SCRIPT
+    assert sc_ends_with(r7.entry_path, "demo/index.ns")
+    assert scope_compile_source_to_nsc(r7.merged_source, r7.entry_path, sc_path_join(root, "demo.nsc"))
+
+    os_remove_tree(root)
+    print("resolver_test: ok\n")
+}

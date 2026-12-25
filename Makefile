@@ -467,6 +467,8 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_lens
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_font
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_cook
+	$(CURDIR)/$(TARGET)$(NS_SUFFIX) lint nscode/ns_scope
+	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_scope
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_vision
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) lint nsc
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nsc
@@ -591,7 +593,7 @@ install: all
 	$(Q)$(NS_CP) include/. "$(NS_INSTALL_ROOT)"/share/ns-runtime/include/
 	$(Q)cp lib/std.ns lib/nn.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns lib/os.ns lib/gpu.ns lib/io.ns \
 		lib/net.ns lib/compress.ns lib/audio.ns \
-		lib/json.ns lib/archive.ns lib/nsfont.ns \
+		lib/json.ns lib/archive.ns lib/nsfont.ns lib/font.ns \
 		lib/safetensors.ns \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/ref/
 	$(Q)cp lib/src/io.c lib/src/io.image.apple.c lib/src/net.c lib/src/os.c lib/src/os.git.c lib/src/os.ssh.c lib/src/os.git.build.sh lib/src/os.osx.m lib/src/os.ios.m lib/src/os.haptic.apple.m lib/src/os.motion.apple.m \

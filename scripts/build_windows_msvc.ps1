@@ -75,7 +75,9 @@ $coreSrcs = @(
 Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + $coreInc + @("/Fo$objDir\core\") + $coreSrcs)
 Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + $coreInc + @('/DNS_HOST_TOOL', "/Fo$objDir\core\ns_native_rt.obj", 'src\ns_native_rt.c'))
 
-Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + $coreInc + @('/Fobin\ns_native_rt.o', 'src\ns_native_rt.c'))
+# Reuse the NS_HOST_TOOL object: Windows `ns build` links `libos.a` statically
+# (which provides `ns_os.obj`), avoiding duplicate `ns_os_*` symbols.
+Copy-Item "$objDir\core\ns_native_rt.obj" 'bin\ns_native_rt.o'
 Invoke-Checked 'cl.exe' @('/c', '/nologo', '/TC', '/std:c11', '/O2', '/MD', '/GS-', '/GL-', '/Oi-', '/EHs-c-', '/DNS_WIN', '/D_CRT_SECURE_NO_WARNINGS', "/Fo$objDir\crt\ns_win_crt.obj", 'src\ns_win_crt.c')
 Invoke-Checked 'ml64.exe' @('/nologo', '/c', "/Fo$objDir\crt\ns_win_chkstk.obj", 'src\ns_win_chkstk.asm')
 Invoke-Checked 'lib.exe' @('/nologo', '/OUT:bin\win64\ns_win_crt.lib', "$objDir\crt\ns_win_crt.obj", "$objDir\crt\ns_win_chkstk.obj")
@@ -90,7 +92,7 @@ $modSrcs = @(
     'lib\src\io.c', 'lib\src\io.image.win.c', 'lib\src\os.c', 'lib\src\os.win.c',
     'lib\src\net.c', 'lib\src\http.c', 'lib\src\wasm_dev.c',
     'lib\src\view.c', 'lib\src\view.win.c', 'lib\src\gpu.c', 'lib\src\gpu.dx12.c',
-    'lib\src\ui.c', 'lib\src\audio.stub.c', 'lib\src\desktop.stub.c'
+    'lib\src\ui.c', 'lib\src\audio.stub.c', 'lib\src\desktop.stub.c', 'lib\src\scope.c'
 )
 Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + $libInc + @("/Fo$objDir\lib\") + $modSrcs)
 Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + $libInc + $zlibDefs + @("/Fo$objDir\lib\compress.obj", 'lib\src\compress.c'))
@@ -121,6 +123,23 @@ Build-Mod 'compress' @("$objDir\lib\compress.obj") $zlibObjs @() @('z_')
 Build-Mod 'ui' @("$objDir\lib\ui.obj") @("$objDir\io.imp.lib", "$objDir\gpu.imp.lib", "$objDir\view.imp.lib", "$objDir\compress.imp.lib") @('user32.lib', 'gdi32.lib')
 Build-Mod 'audio' @("$objDir\lib\audio.stub.obj") @() @()
 Build-Mod 'desktop' @("$objDir\lib\desktop.stub.obj") @("$objDir\view.imp.lib") @()
+
+$scopeRtObjs = @(
+    "$objDir\core\ns_cpu.obj", "$objDir\core\ns_cpu_gen.obj", "$objDir\core\ns_ssa.obj",
+    "$objDir\core\ns_ast.obj", "$objDir\core\ns_ast_stmt.obj", "$objDir\core\ns_ast_expr.obj", "$objDir\core\ns_ast_print.obj",
+    "$objDir\core\ns_token.obj", "$objDir\core\ns_shader.obj", "$objDir\core\ns_wgsl.obj",
+    "$objDir\core\ns_vm_parse.obj", "$objDir\core\ns_vm_eval.obj", "$objDir\core\ns_vm_lib.obj", "$objDir\core\ns_vm_print.obj",
+    "$objDir\core\ns_task.obj", "$objDir\core\ns_type.obj", "$objDir\core\ns_os.obj", "$objDir\core\ns_profile.obj", "$objDir\core\ns_fmt.obj", "$objDir\core\ns_win_ffi.obj"
+)
+$scopeDef = "$objDir\scope.def"
+Invoke-Checked $python @('scripts\win_coff_tools.py', 'gen-def', $scopeDef, "$objDir\lib\scope.obj")
+Invoke-Checked 'link.exe' (@('/nologo', '/DLL', '/OUT:bin\scope.dll', "/IMPLIB:$objDir\scope.imp.lib", "/DEF:$scopeDef",
+    '/NODEFAULTLIB:vcruntime.lib', '/NODEFAULTLIB:vcruntime_1.lib', "$objDir\lib\scope.obj") +
+    $scopeRtObjs +
+    @("$objDir\core\ns_native_rt.obj", "$objDir\view.imp.lib", "$objDir\gpu.imp.lib", "$objDir\ui.imp.lib", "$objDir\os.imp.lib",
+      'msvcrt.lib', 'libvcruntime.lib', 'ucrt.lib', 'ws2_32.lib', 'advapi32.lib', 'kernel32.lib', 'user32.lib', 'shell32.lib'))
+$scopeStaticRtObjs = $scopeRtObjs | Where-Object { $_ -notlike '*\ns_type.obj' -and $_ -notlike '*\ns_os.obj' }
+Invoke-Checked 'lib.exe' (@('/nologo', '/OUT:bin\libscope.a', "$objDir\lib\scope.obj") + $scopeStaticRtObjs)
 
 $impArgs = @('scripts\win_coff_tools.py', 'gen-imports', 'bin\win64\imports.txt')
 foreach ($d in $sdkLibDirs) { $impArgs += @('--sdk-lib-dir', $d) }

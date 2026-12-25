@@ -1,0 +1,257 @@
+// Minimal TOML reader for ns.mod manifests (v2 and v1 compatibility).
+use std
+
+lit MANIFEST_MAX_LIST = 64
+lit MANIFEST_MAX_TARGETS = 16
+
+struct scope_target_def {
+    name: str,
+    entry: str,
+    kind: str,
+    run_mode: str,
+    is_default: bool,
+    exclude_start: i32,
+    exclude_count: i32
+}
+
+struct scope_manifest {
+    valid: bool,
+    name: str,
+    display_name: str,
+    description: str,
+    source: str,
+    entry: str,
+    run_mode: str,
+    bundle: str,
+    selected_name: str,
+    selected_entry: str,
+    excludes: [str],
+    exclude_count: i32,
+    other_entries: [str],
+    other_entry_count: i32
+}
+
+fn manifest_empty() scope_manifest {
+    return scope_manifest {
+        false, "", "", "", ".", "", "", "", "", "",
+        [str](MANIFEST_MAX_LIST), 0,
+        [str](MANIFEST_MAX_TARGETS), 0
+    }
+}
+
+fn manifest_strip_comment(line: str) str {
+    let in_q = false
+    let q_ch = 0
+    for i in 0 to line.len {
+        let c = sc_byte(line, i)
+        if in_q {
+            if c == 92 {
+            } else if c == q_ch {
+                in_q = false
+            }
+        } else {
+            if c == 34 || c == 39 {
+                in_q = true
+                q_ch = c
+            } else if c == 35 {
+                return sc_trim(substr(line, 0, i))
+            }
+        }
+    }
+    return sc_trim(line)
+}
+
+fn manifest_unquote(raw: str) str {
+    let s = sc_trim(raw)
+    if s.len >= 2 {
+        let a = sc_byte(s, 0)
+        let b = sc_byte(s, s.len - 1)
+        if (a == 34 && b == 34) || (a == 39 && b == 39) {
+            return substr(s, 1, s.len - 2)
+        }
+    }
+    return s
+}
+
+fn manifest_parse_array(raw: str, out: [str], start_count: i32, limit: i32) i32 {
+    let s = sc_trim(raw)
+    if s.len < 2 || sc_byte(s, 0) != 91 || sc_byte(s, s.len - 1) != 93 {
+        return start_count
+    }
+    let body = substr(s, 1, s.len - 2)
+    let count = start_count
+    let item_start = 0
+    let in_q = false
+    let q_ch = 0
+    for i in 0 to body.len + 1 {
+        let at_end = i == body.len
+        let c = 0
+        if !at_end { c = sc_byte(body, i) }
+        if !at_end && in_q {
+            if c == q_ch { in_q = false }
+        } else {
+            if !at_end && (c == 34 || c == 39) {
+                in_q = true
+                q_ch = c
+            } else if at_end || c == 44 {
+                let item = manifest_unquote(substr(body, item_start, i - item_start))
+                if item != "" && count < limit {
+                    out[count] = item
+                    count = count + 1
+                }
+                item_start = i + 1
+            }
+        }
+    }
+    return count
+}
+
+fn manifest_target_new() scope_target_def {
+    return scope_target_def { "", "", "", "", false, 0, 0 }
+}
+
+fn manifest_pick_target(targets: [scope_target_def], count: i32, want: str) i32 {
+    if count <= 0 { return -1 }
+    if want != "" {
+        for i in 0 to count {
+            if targets[i].name == want { return i }
+        }
+    }
+    for i in 0 to count {
+        if targets[i].is_default && targets[i].entry != "" { return i }
+    }
+    for i in 0 to count {
+        if targets[i].run_mode == "emu" && targets[i].entry != "" { return i }
+    }
+    for i in 0 to count {
+        if targets[i].kind == "app" && targets[i].run_mode != "wasm" && targets[i].entry != "" {
+            return i
+        }
+    }
+    for i in 0 to count {
+        if targets[i].entry != "" { return i }
+    }
+    return -1
+}
+
+fn manifest_add_unique(arr: [str], count: i32, limit: i32, item: str) i32 {
+    if item == "" || count >= limit { return count }
+    for i in 0 to count {
+        if arr[i] == item { return count }
+    }
+    arr[count] = item
+    return count + 1
+}
+
+fn manifest_parse(text: str, want_target: str) scope_manifest {
+    let m = manifest_empty()
+    if text == "" { return m }
+    m.valid = true
+
+    let targets = [scope_target_def](MANIFEST_MAX_TARGETS)
+    let t_count = 0
+    let t_excl = [str](MANIFEST_MAX_LIST)
+    let t_excl_count = 0
+    let section = ""
+    let top_entries = [str](MANIFEST_MAX_TARGETS)
+    let top_entry_count = 0
+
+    let pos = 0
+    loop pos < text.len {
+        let end = sc_line_end(text, pos)
+        let line = manifest_strip_comment(sc_strip_cr(substr(text, pos, end - pos)))
+        pos = end + 1
+        if line == "" { continue }
+
+        if sc_starts_with(line, "[[") && sc_ends_with(line, "]]") {
+            section = sc_trim(substr(line, 2, line.len - 4))
+            if section == "targets" && t_count < MANIFEST_MAX_TARGETS {
+                let td = manifest_target_new()
+                td.exclude_start = t_excl_count
+                targets[t_count] = td
+                t_count = t_count + 1
+            }
+            continue
+        }
+        if sc_starts_with(line, "[") && sc_ends_with(line, "]") {
+            section = sc_trim(substr(line, 1, line.len - 2))
+            continue
+        }
+
+        let eq = sc_find(line, "=")
+        if eq <= 0 { continue }
+        let key = sc_trim(substr(line, 0, eq))
+        let val = sc_trim(substr(line, eq + 1, line.len - eq - 1))
+
+        if section == "" {
+            if key == "name" {
+                m.name = manifest_unquote(val)
+            } else if key == "display_name" {
+                m.display_name = manifest_unquote(val)
+            } else if key == "description" {
+                m.description = manifest_unquote(val)
+            } else if key == "source" {
+                let src = manifest_unquote(val)
+                if src != "" { m.source = src }
+            } else if key == "entry" {
+                m.entry = manifest_unquote(val)
+            } else if key == "entries" {
+                top_entry_count = manifest_parse_array(val, top_entries, top_entry_count, MANIFEST_MAX_TARGETS)
+                if m.entry == "" && top_entry_count > 0 { m.entry = top_entries[0] }
+            } else if key == "target" {
+                m.run_mode = manifest_unquote(val)
+            } else if key == "bundle" || key == "image" || key == "scope_entry" {
+                m.bundle = manifest_unquote(val)
+            } else if key == "exclude" {
+                m.exclude_count = manifest_parse_array(val, m.excludes, m.exclude_count, MANIFEST_MAX_LIST)
+            }
+        } else if section == "targets" && t_count > 0 {
+            let idx = t_count - 1
+            let td = targets[idx]
+            if key == "name" {
+                td.name = manifest_unquote(val)
+            } else if key == "entry" {
+                td.entry = manifest_unquote(val)
+            } else if key == "type" {
+                td.kind = manifest_unquote(val)
+            } else if key == "target" {
+                td.run_mode = manifest_unquote(val)
+            } else if key == "default" {
+                td.is_default = manifest_unquote(val) == "true"
+            } else if key == "exclude" {
+                let next_c = manifest_parse_array(val, t_excl, t_excl_count, MANIFEST_MAX_LIST)
+                td.exclude_count = td.exclude_count + (next_c - t_excl_count)
+                t_excl_count = next_c
+            }
+            targets[idx] = td
+        }
+    }
+
+    let picked = manifest_pick_target(targets, t_count, want_target)
+    if picked >= 0 {
+        let sel = targets[picked]
+        m.selected_name = sel.name
+        m.selected_entry = sel.entry
+        if sel.run_mode != "" { m.run_mode = sel.run_mode }
+        for i in 0 to sel.exclude_count {
+            let ex = t_excl[sel.exclude_start + i]
+            m.exclude_count = manifest_add_unique(m.excludes, m.exclude_count, MANIFEST_MAX_LIST, ex)
+        }
+        for i in 0 to t_count {
+            if i != picked && targets[i].entry != "" && targets[i].entry != sel.entry {
+                m.other_entry_count = manifest_add_unique(m.other_entries, m.other_entry_count, MANIFEST_MAX_TARGETS, targets[i].entry)
+            }
+        }
+        if m.entry != "" && m.entry != sel.entry {
+            m.other_entry_count = manifest_add_unique(m.other_entries, m.other_entry_count, MANIFEST_MAX_TARGETS, m.entry)
+        }
+    } else {
+        m.selected_entry = m.entry
+        for i in 0 to top_entry_count {
+            if top_entries[i] != m.selected_entry {
+                m.other_entry_count = manifest_add_unique(m.other_entries, m.other_entry_count, MANIFEST_MAX_TARGETS, top_entries[i])
+            }
+        }
+    }
+    return m
+}

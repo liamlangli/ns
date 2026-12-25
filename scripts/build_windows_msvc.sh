@@ -93,8 +93,10 @@ $CL /c $COMMON_CFLAGS $CORE_INC /Fo"$obj_dir/core/" $CORE_SRCS
 $CL /c $COMMON_CFLAGS $CORE_INC /DNS_HOST_TOOL /Fo"$obj_dir/core/ns_native_rt.obj" src/ns_native_rt.c
 
 # Standalone runtime shipped for `ns build` output executables.
+# Reuse the NS_HOST_TOOL object: Windows `ns build` links `libos.a` statically
+# (which provides `ns_os.obj`), avoiding duplicate `ns_os_*` symbols.
 echo "[MSVC] compiling ns_native_rt.o and ns_win_crt.lib"
-$CL /c $COMMON_CFLAGS $CORE_INC /Fo"bin/ns_native_rt.o" src/ns_native_rt.c
+cp "$obj_dir/core/ns_native_rt.obj" bin/ns_native_rt.o
 $CL /c /nologo /TC /std:c11 /O2 /MD /GS- /GL- /Oi- /EHs-c- /DNS_WIN /D_CRT_SECURE_NO_WARNINGS /Fo"$obj_dir/crt/ns_win_crt.obj" src/ns_win_crt.c
 $ML64 /nologo /c /Fo"$obj_dir/crt/ns_win_chkstk.obj" src/ns_win_chkstk.asm
 $LIBTOOL /nologo /OUT:bin/win64/ns_win_crt.lib "$obj_dir/crt/ns_win_crt.obj" "$obj_dir/crt/ns_win_chkstk.obj"
@@ -114,7 +116,7 @@ $CL /c $COMMON_CFLAGS $LIB_INC /Fo"$obj_dir/lib/" \
     lib/src/net.c lib/src/http.c lib/src/wasm_dev.c \
     lib/src/view.c lib/src/view.win.c \
     lib/src/gpu.c lib/src/gpu.dx12.c lib/src/ui.c \
-    lib/src/audio.stub.c lib/src/desktop.win.c
+    lib/src/audio.stub.c lib/src/desktop.win.c lib/src/scope.c
 
 $CL /c $COMMON_CFLAGS $LIB_INC $ZLIB_DEFS /Fo"$obj_dir/lib/compress.obj" lib/src/compress.c
 
@@ -162,6 +164,27 @@ build_mod audio "$obj_dir/lib/audio.stub.obj" "" ""
 build_mod desktop "$obj_dir/lib/desktop.win.obj" "$obj_dir/gpu.imp.lib $obj_dir/view.imp.lib" \
     "user32.lib gdi32.lib shell32.lib ole32.lib comdlg32.lib advapi32.lib uuid.lib"
 
+SCOPE_RT_OBJS="$obj_dir/core/ns_cpu.obj $obj_dir/core/ns_cpu_gen.obj $obj_dir/core/ns_ssa.obj \
+$obj_dir/core/ns_ast.obj $obj_dir/core/ns_ast_stmt.obj $obj_dir/core/ns_ast_expr.obj $obj_dir/core/ns_ast_print.obj \
+$obj_dir/core/ns_token.obj $obj_dir/core/ns_shader.obj $obj_dir/core/ns_wgsl.obj \
+$obj_dir/core/ns_vm_parse.obj $obj_dir/core/ns_vm_eval.obj $obj_dir/core/ns_vm_lib.obj $obj_dir/core/ns_vm_print.obj \
+$obj_dir/core/ns_task.obj $obj_dir/core/ns_type.obj $obj_dir/core/ns_os.obj $obj_dir/core/ns_profile.obj $obj_dir/core/ns_fmt.obj $obj_dir/core/ns_win_ffi.obj"
+$PYTHON scripts/win_coff_tools.py gen-def "$obj_dir/scope.def" "$obj_dir/lib/scope.obj"
+echo "[MSVC] linking bin/scope.dll and bin/libscope.a"
+$LINK /nologo /DLL /OUT:"bin/scope.dll" /IMPLIB:"$obj_dir/scope.imp.lib" /DEF:"$obj_dir/scope.def" \
+    /NODEFAULTLIB:vcruntime.lib /NODEFAULTLIB:vcruntime_1.lib \
+    "$obj_dir/lib/scope.obj" $SCOPE_RT_OBJS "$obj_dir/core/ns_native_rt.obj" \
+    "$obj_dir/view.imp.lib" "$obj_dir/gpu.imp.lib" "$obj_dir/ui.imp.lib" "$obj_dir/os.imp.lib" \
+    msvcrt.lib libvcruntime.lib ucrt.lib ws2_32.lib advapi32.lib kernel32.lib user32.lib shell32.lib
+SCOPE_STATIC_RT_OBJS=""
+for o in $SCOPE_RT_OBJS; do
+    case "$o" in
+    */ns_type.obj|*/ns_os.obj) ;;
+    *) SCOPE_STATIC_RT_OBJS="$SCOPE_STATIC_RT_OBJS $o" ;;
+    esac
+done
+$LIBTOOL /nologo /OUT:"bin/libscope.a" "$obj_dir/lib/scope.obj" $SCOPE_STATIC_RT_OBJS
+
 # Generate plain-text Windows import manifest (zero Microsoft binary redistribution).
 echo "[MSVC] generating bin/win64/imports.txt"
 $PYTHON scripts/win_coff_tools.py gen-imports bin/win64/imports.txt $sdk_lib_dirs -- \
@@ -199,7 +222,7 @@ cp src/ns_fmt.c src/ns_type.c src/ns_profile.c src/ns_os.c \
 
 cp lib/std.ns lib/nn.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns \
    lib/os.ns lib/gpu.ns lib/io.ns lib/net.ns lib/compress.ns \
-   lib/audio.ns lib/json.ns lib/archive.ns lib/nsfont.ns \
+   lib/audio.ns lib/json.ns lib/archive.ns lib/nsfont.ns lib/font.ns \
    "$install_root/share/ns-runtime/ref/"
 
 cp lib/src/io.c lib/src/io.image.win.c lib/src/net.c lib/src/os.c lib/src/os.win.c \

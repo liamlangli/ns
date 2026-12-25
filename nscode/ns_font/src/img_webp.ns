@@ -1,3 +1,5 @@
+use font
+
 // Pure-ns lossless WebP (RIFF / WEBP / VP8L, RFC 9649 Section 3) encoder.
 // Uses SubtractGreen transform + LZ77 hash-chain + canonical Huffman coding.
 

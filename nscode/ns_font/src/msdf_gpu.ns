@@ -1,173 +1,20 @@
-use gpu
-use shader
-use os
-use std
+use font
 
-// GPU compute runtime for parallel MSDF / SDF / PSDF / MTSDF generation.
-// Calls shader_transpile_stage directly so native AOT builds fold both kernels.
+// CLI wrapper around lib/font.ns's stateless font_gpu_ctx.
 
-let mgpu_ready = false
-let mgpu_cs_eval = 0u
-let mgpu_cs_correct = 0u
-
+let mgpu_ctx = font_gpu_ctx_new()
 let mgpu_last_upload_ms = 0.0d
 let mgpu_last_kernel_ms = 0.0d
 let mgpu_last_readback_ms = 0.0d
 
-fn mgpu_init() bool {
-    if mgpu_ready { return true }
-    if !gpu_request_default_device() { return false }
-    if gpu_caps() == 0u {
-        gpu_destroy_device()
-        return false
-    }
-    let target = gpu_shader_target()
-    let eval_src = shader_transpile_stage(cs_msdf_eval, target, "compute")
-    let eval_ent = shader_entry(cs_msdf_eval, target)
-    let corr_src = shader_transpile_stage(cs_msdf_correct, target, "compute")
-    let corr_ent = shader_entry(cs_msdf_correct, target)
-    mgpu_cs_eval = gpu_shader_compute_create(eval_src, eval_ent)
-    mgpu_cs_correct = gpu_shader_compute_create(corr_src, corr_ent)
-    if mgpu_cs_eval == 0u || mgpu_cs_correct == 0u {
-        if mgpu_cs_eval != 0u { gpu_shader_destroy(mgpu_cs_eval) }
-        if mgpu_cs_correct != 0u { gpu_shader_destroy(mgpu_cs_correct) }
-        mgpu_cs_eval = 0u
-        mgpu_cs_correct = 0u
-        gpu_destroy_device()
-        return false
-    }
-    mgpu_ready = true
-    return true
+fn mgpu_eval_batch(meta: [i32], glyph_count: i32, edges: [f32], edge_len: i32, px_range: f64, field_mode: i32, err_corr: bool, out_rgba: [u8]) bool {
+    let ok = font_gpu_eval_batch(mgpu_ctx, meta, glyph_count, edges, edge_len, px_range, field_mode, err_corr, out_rgba)
+    mgpu_last_upload_ms = mgpu_ctx.upload_ms
+    mgpu_last_kernel_ms = mgpu_ctx.kernel_ms
+    mgpu_last_readback_ms = mgpu_ctx.readback_ms
+    return ok
 }
 
 fn mgpu_shutdown() {
-    if !mgpu_ready { return }
-    if mgpu_cs_eval != 0u {
-        gpu_shader_destroy(mgpu_cs_eval)
-        mgpu_cs_eval = 0u
-    }
-    if mgpu_cs_correct != 0u {
-        gpu_shader_destroy(mgpu_cs_correct)
-        mgpu_cs_correct = 0u
-    }
-    gpu_destroy_device()
-    mgpu_ready = false
-}
-
-fn mgpu_eval_chunk(meta: [i32], glyph_count: i32, edges: [f32], edge_len: i32, total_pixels: i32, px_range: f64, field_mode: i32, err_corr: bool, out_rgba: [u8], out_pixel_base: i32) bool {
-    if total_pixels <= 0 || glyph_count <= 0 { return true }
-    if !mgpu_init() { return false }
-
-    let meta_bytes = (glyph_count * GLYPH_META_STRIDE * 4) as u64
-    let edge_bytes = (edge_len * 4) as u64
-    if edge_bytes < 48ul { edge_bytes = 48ul }
-    let raw_bytes = (total_pixels * 16) as u64
-    let out_bytes = (total_pixels * 4) as u64
-
-    let buf_meta = gpu_malloc(meta_bytes, GPU_MEM_SHARED, "msdf glyph meta")
-    let buf_edge = gpu_malloc(edge_bytes, GPU_MEM_SHARED, "msdf edge data")
-    let buf_raw = gpu_malloc(raw_bytes, GPU_MEM_SHARED, "msdf raw rgba")
-    let buf_out = gpu_malloc(out_bytes, GPU_MEM_SHARED, "msdf out rgba8")
-    if buf_meta == 0ul || buf_edge == 0ul || buf_raw == 0ul || buf_out == 0ul {
-        if buf_meta != 0ul { gpu_free(buf_meta) }
-        if buf_edge != 0ul { gpu_free(buf_edge) }
-        if buf_raw != 0ul { gpu_free(buf_raw) }
-        if buf_out != 0ul { gpu_free(buf_out) }
-        return false
-    }
-
-    let t0 = os_time_us()
-    gpu_write(buf_meta, meta, meta_bytes)
-    gpu_write(buf_edge, edges, (edge_len * 4) as u64)
-    let t1 = os_time_us()
-
-    let grid_w = 256
-    if total_pixels < grid_w { grid_w = ((total_pixels + 7) / 8) * 8 }
-    if grid_w < 8 { grid_w = 8 }
-    let grid_h = ((total_pixels + grid_w - 1) / grid_w)
-    grid_h = ((grid_h + 7) / 8) * 8
-
-    let root = [f32](6)
-    root[0] = total_pixels as f32
-    root[1] = glyph_count as f32
-    root[2] = grid_w as f32
-    root[3] = field_mode as f32
-    root[4] = px_range as f32
-    if err_corr { root[5] = 1.0 } else { root[5] = 0.0 }
-
-    gpu_set_shader(mgpu_cs_eval)
-    gpu_set_storage_at(0, buf_meta)
-    gpu_set_storage_at(1, buf_edge)
-    gpu_set_storage_at(2, buf_raw)
-    gpu_set_root_data(root, 24ul)
-    gpu_dispatch("msdf eval distance", grid_w, grid_h, 1)
-
-    gpu_set_shader(mgpu_cs_correct)
-    gpu_set_storage_at(0, buf_meta)
-    gpu_set_storage_at(1, buf_raw)
-    gpu_set_storage_at(2, buf_out)
-    gpu_set_root_data(root, 24ul)
-    gpu_dispatch("msdf error correct", grid_w, grid_h, 1)
-    gpu_wait_idle()
-    let t2 = os_time_us()
-
-    let packed = [i32](total_pixels)
-    let ok = gpu_read(buf_out, packed, out_bytes)
-    let t3 = os_time_us()
-
-    gpu_free(buf_meta)
-    gpu_free(buf_edge)
-    gpu_free(buf_raw)
-    gpu_free(buf_out)
-
-    mgpu_last_upload_ms += ((t1 - t0) as f64) / 1000.0d
-    mgpu_last_kernel_ms += ((t2 - t1) as f64) / 1000.0d
-    mgpu_last_readback_ms += ((t3 - t2) as f64) / 1000.0d
-
-    if !ok { return false }
-    for i in 0 to total_pixels {
-        let w = packed[i]
-        let dst = (out_pixel_base + i) * 4
-        out_rgba[dst] = (w & 255) as u8
-        out_rgba[dst + 1] = ((w >> 8) & 255) as u8
-        out_rgba[dst + 2] = ((w >> 16) & 255) as u8
-        out_rgba[dst + 3] = ((w >> 24) & 255) as u8
-    }
-    return true
-}
-
-fn mgpu_eval_batch(meta: [i32], glyph_count: i32, edges: [f32], edge_len: i32, px_range: f64, field_mode: i32, err_corr: bool, out_rgba: [u8]) bool {
-    mgpu_last_upload_ms = 0.0d
-    mgpu_last_kernel_ms = 0.0d
-    mgpu_last_readback_ms = 0.0d
-    if glyph_count <= 0 { return true }
-    if !mgpu_init() { return false }
-
-    lit MAX_CHUNK_PIXELS = 4000000
-    let start_g = 0
-    loop start_g < glyph_count {
-        let base_pix = meta[start_g * GLYPH_META_STRIDE]
-        let end_g = start_g
-        let chunk_pix = 0
-        loop end_g < glyph_count {
-            let mb = end_g * GLYPH_META_STRIDE
-            let gp = meta[mb + 1] * meta[mb + 2]
-            if end_g > start_g && chunk_pix + gp > MAX_CHUNK_PIXELS { break }
-            chunk_pix += gp
-            end_g += 1
-        }
-        let cg = end_g - start_g
-        let cmeta = [i32](cg * GLYPH_META_STRIDE)
-        for i in 0 to cg {
-            let src = (start_g + i) * GLYPH_META_STRIDE
-            let dst = i * GLYPH_META_STRIDE
-            cmeta[dst] = meta[src] - base_pix
-            for k in 1 to GLYPH_META_STRIDE { cmeta[dst + k] = meta[src + k] }
-        }
-        if !mgpu_eval_chunk(cmeta, cg, edges, edge_len, chunk_pix, px_range, field_mode, err_corr, out_rgba, base_pix) {
-            return false
-        }
-        start_g = end_g
-    }
-    return true
+    font_gpu_shutdown(mgpu_ctx)
 }

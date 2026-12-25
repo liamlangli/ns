@@ -1255,6 +1255,84 @@ int main() {
         if (!ns_return_is_error(r)) ns_array_free(r.r.data);
     }
 
+    // --- MSL reserved-word escaping across locals, params, structs, loops, and helpers ---
+    {
+        const char *msl_kw_src =
+            "use std\n"
+            "use simd\n"
+            "use shader\n"
+            "struct msl_out { position: float4, uv: float2 }\n"
+            "struct device { kernel: f32, fragment: f32 }\n"
+            "fn thread(half: f32) f32 {\n"
+            "    return half + 1.0\n"
+            "}\n"
+            "fn vs_msl_kw() msl_out {\n"
+            "    let vertex = shader_vertex_id()\n"
+            "    let x = -1.0\n"
+            "    let y = -1.0\n"
+            "    if vertex == 1 { x = 3.0 }\n"
+            "    if vertex == 2 { y = 3.0 }\n"
+            "    return msl_out {\n"
+            "        position: float4 { x: x, y: y, z: 0.0, w: 1.0 },\n"
+            "        uv: float2 { x: (x + 1.0) * 0.5, y: (y + 1.0) * 0.5 },\n"
+            "    }\n"
+            "}\n"
+            "fn vs_msl_collision() msl_out {\n"
+            "    let vertex = shader_vertex_id()\n"
+            "    let ns_msl_vertex = vertex\n"
+            "    return msl_out {\n"
+            "        position: float4 { x: ns_msl_vertex as f32, y: 0.0, z: 0.0, w: 1.0 },\n"
+            "        uv: float2 { x: vertex as f32, y: 0.0 },\n"
+            "    }\n"
+            "}\n"
+            "fn fs_msl_keywords(inp: msl_out) float4 {\n"
+            "    let d = device { kernel: thread(inp.uv.x), fragment: inp.uv.y }\n"
+            "    let acc = d.kernel + d.fragment\n"
+            "    for vertex in 0 to 2 {\n"
+            "        acc += (vertex as f32)\n"
+            "    }\n"
+            "    return float4 { acc, inp.uv.x, inp.uv.y, 1.0 }\n"
+            "}\n";
+        ns_ast_ctx mkw_ctx = {0};
+        ns_return_bool mkw_parsed = ns_ast_parse(&mkw_ctx, ns_str_cstr((i8 *)msl_kw_src), ns_str_cstr("<msl_kw_test>"));
+        ns_expect(!ns_return_is_error(mkw_parsed) && mkw_parsed.r, "msl keyword test source parses.");
+        ns_vm mkw_vm = {0};
+        ns_return_bool mkw_sem = ns_vm_parse(&mkw_vm, &mkw_ctx);
+        ns_expect(!ns_return_is_error(mkw_sem) && mkw_sem.r, "msl keyword test source type-checks.");
+
+        i32 vs_mkw = ns_shader_test_fn(&mkw_vm, "vs_msl_kw");
+        i32 vs_mcol = ns_shader_test_fn(&mkw_vm, "vs_msl_collision");
+        i32 fs_mkw = ns_shader_test_fn(&mkw_vm, "fs_msl_keywords");
+        ns_expect(vs_mkw >= 0 && vs_mcol >= 0 && fs_mkw >= 0, "msl keyword test fns exist.");
+
+        ns_return_str r = ns_shader_transpile(&mkw_vm, &mkw_ctx, vs_mkw, NS_SHADER_MSL, NS_SHADER_STAGE_VERTEX);
+        ns_expect(!ns_return_is_error(r) &&
+                      ns_shader_test_has(r.r, "vertex msl_out vs_msl_kw(") &&
+                      ns_shader_test_has(r.r, "int ns_msl_vertex = int(ns_vertex_id);") &&
+                      ns_shader_test_has(r.r, "if (ns_msl_vertex == 1)") &&
+                      !ns_shader_test_has(r.r, "int vertex ="),
+                  "msl escapes `vertex` local declaration and references while keeping stage qualifier intact.");
+        if (!ns_return_is_error(r)) ns_array_free(r.r.data);
+
+        r = ns_shader_transpile(&mkw_vm, &mkw_ctx, vs_mcol, NS_SHADER_MSL, NS_SHADER_STAGE_VERTEX);
+        ns_expect(!ns_return_is_error(r) &&
+                      ns_shader_test_has(r.r, "int ns_msl_vertex = int(ns_vertex_id);") &&
+                      ns_shader_test_has(r.r, "int ns_msl_ns_msl_vertex = ns_msl_vertex;"),
+                  "msl escaping is injective and avoids collision with ns_msl_* user names.");
+        if (!ns_return_is_error(r)) ns_array_free(r.r.data);
+
+        r = ns_shader_transpile(&mkw_vm, &mkw_ctx, fs_mkw, NS_SHADER_MSL, NS_SHADER_STAGE_FRAGMENT);
+        ns_expect(!ns_return_is_error(r) &&
+                      ns_shader_test_has(r.r, "struct ns_msl_device {") &&
+                      ns_shader_test_has(r.r, "float ns_msl_kernel;") &&
+                      ns_shader_test_has(r.r, "float ns_msl_fragment;") &&
+                      ns_shader_test_has(r.r, "float ns_msl_thread(float ns_msl_half)") &&
+                      ns_shader_test_has(r.r, "d.ns_msl_kernel + d.ns_msl_fragment") &&
+                      ns_shader_test_has(r.r, "for (int ns_msl_vertex = 0; ns_msl_vertex < 2; ++ns_msl_vertex)"),
+                  "msl escapes reserved structs, fields, params, loops, and helpers while keeping MSL syntax intact.");
+        if (!ns_return_is_error(r)) ns_array_free(r.r.data);
+    }
+
     // Native compute atomic add, read-texture dims, log2, and exp2 across all 4 targets + host.
     {
         const char *ext_src =

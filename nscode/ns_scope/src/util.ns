@@ -1,0 +1,369 @@
+// Small pure string, UTF-8, path, and input helpers for ns_scope.
+use std
+
+fn sc_byte(s: str, i: i32) i32 {
+    if i < 0 || i >= s.len { return -1 }
+    return (s[i] as i32) & 255
+}
+
+fn sc_is_space(c: i32) bool {
+    return c == 32 || c == 9 || c == 13 || c == 10
+}
+
+fn sc_is_alpha(c: i32) bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+fn sc_is_digit(c: i32) bool {
+    return c >= 48 && c <= 57
+}
+
+fn sc_is_ident(c: i32) bool {
+    return sc_is_alpha(c) || sc_is_digit(c) || c == 95
+}
+
+fn sc_is_path_sep(c: i32) bool {
+    return c == 47 || c == 92
+}
+
+fn sc_lower_byte(c: i32) i32 {
+    if c >= 65 && c <= 90 { return c + 32 }
+    return c
+}
+
+fn sc_trim(s: str) str {
+    let a = 0
+    let b = s.len
+    loop a < b && sc_is_space(sc_byte(s, a)) {
+        a = a + 1
+    }
+    loop b > a && sc_is_space(sc_byte(s, b - 1)) {
+        b = b - 1
+    }
+    return substr(s, a, b - a)
+}
+
+fn sc_trim_slashes_end(s: str) str {
+    let b = s.len
+    loop b > 1 && sc_is_path_sep(sc_byte(s, b - 1)) {
+        b = b - 1
+    }
+    return substr(s, 0, b)
+}
+
+fn sc_to_lower(s: str) str {
+    let out = ""
+    let run_start = 0
+    for i in 0 to s.len {
+        let c = sc_byte(s, i)
+        if c >= 65 && c <= 90 {
+            if i > run_start { out = out + substr(s, run_start, i - run_start) }
+            out = out + substr("abcdefghijklmnopqrstuvwxyz", c - 65, 1)
+            run_start = i + 1
+        }
+    }
+    if run_start == 0 { return s }
+    if run_start < s.len { out = out + substr(s, run_start, s.len - run_start) }
+    return out
+}
+
+fn sc_starts_with(s: str, prefix: str) bool {
+    if prefix.len > s.len { return false }
+    for i in 0 to prefix.len {
+        if sc_byte(s, i) != sc_byte(prefix, i) { return false }
+    }
+    return true
+}
+
+fn sc_ends_with(s: str, suffix: str) bool {
+    if suffix.len > s.len { return false }
+    let off = s.len - suffix.len
+    for i in 0 to suffix.len {
+        if sc_byte(s, off + i) != sc_byte(suffix, i) { return false }
+    }
+    return true
+}
+
+fn sc_ends_with_ci(s: str, suffix: str) bool {
+    if suffix.len > s.len { return false }
+    let off = s.len - suffix.len
+    for i in 0 to suffix.len {
+        if sc_lower_byte(sc_byte(s, off + i)) != sc_lower_byte(sc_byte(suffix, i)) {
+            return false
+        }
+    }
+    return true
+}
+
+fn sc_find_from(s: str, needle: str, from: i32) i32 {
+    if needle.len == 0 { return from }
+    if from < 0 { from = 0 }
+    if needle.len > s.len || from > s.len - needle.len { return -1 }
+    let first = sc_byte(needle, 0)
+    for i in from to s.len - needle.len + 1 {
+        if sc_byte(s, i) == first {
+            let j = 1
+            loop j < needle.len {
+                if sc_byte(s, i + j) != sc_byte(needle, j) { break }
+                j = j + 1
+            }
+            if j == needle.len { return i }
+        }
+    }
+    return -1
+}
+
+fn sc_find(s: str, needle: str) i32 {
+    return sc_find_from(s, needle, 0)
+}
+
+fn sc_last_find(s: str, needle: str) i32 {
+    let last = -1
+    let from = 0
+    loop from <= s.len - needle.len {
+        let hit = sc_find_from(s, needle, from)
+        if hit < 0 { break }
+        last = hit
+        from = hit + 1
+    }
+    return last
+}
+
+fn sc_contains(s: str, needle: str) bool {
+    return sc_find(s, needle) >= 0
+}
+
+fn sc_one_line(s: str) str {
+    let out = ""
+    let start = 0
+    for i in 0 to s.len {
+        let c = sc_byte(s, i)
+        if c == 10 || c == 13 || c == 9 {
+            if i > start { out = out + substr(s, start, i - start) }
+            start = i + 1
+        }
+    }
+    if start == 0 { return s }
+    if start < s.len { out = out + substr(s, start, s.len - start) }
+    return out
+}
+
+fn sc_replace_char(s: str, from_ch: i32, to_str: str) str {
+    let out = ""
+    let start = 0
+    for i in 0 to s.len {
+        if sc_byte(s, i) == from_ch {
+            if i > start { out = out + substr(s, start, i - start) }
+            out = out + to_str
+            start = i + 1
+        }
+    }
+    if start == 0 { return s }
+    if start < s.len { out = out + substr(s, start, s.len - start) }
+    return out
+}
+
+fn sc_line_end(s: str, start: i32) i32 {
+    let i = start
+    loop i < s.len {
+        let c = sc_byte(s, i)
+        if c == 10 { break }
+        i = i + 1
+    }
+    return i
+}
+
+fn sc_strip_cr(s: str) str {
+    if s.len > 0 && sc_byte(s, s.len - 1) == 13 {
+        return substr(s, 0, s.len - 1)
+    }
+    return s
+}
+
+fn sc_utf8_prev(s: str, idx: i32) i32 {
+    if idx <= 0 { return 0 }
+    let p = idx - 1
+    if p > s.len { p = s.len }
+    loop p > 0 && (sc_byte(s, p) & 192) == 128 {
+        p = p - 1
+    }
+    return p
+}
+
+fn sc_utf8_next(s: str, idx: i32) i32 {
+    if idx >= s.len { return s.len }
+    let p = idx + 1
+    loop p < s.len && (sc_byte(s, p) & 192) == 128 {
+        p = p + 1
+    }
+    return p
+}
+
+fn sc_is_abs_path(p: str) bool {
+    if p.len == 0 { return false }
+    if sc_byte(p, 0) == 47 { return true }
+    if p.len >= 3 && sc_is_alpha(sc_byte(p, 0)) && sc_byte(p, 1) == 58 && sc_is_path_sep(sc_byte(p, 2)) {
+        return true
+    }
+    return false
+}
+
+fn sc_path_join(a: str, b: str) str {
+    if a == "" { return b }
+    if b == "" { return a }
+    if sc_is_abs_path(b) { return b }
+    let left = sc_trim_slashes_end(a)
+    let right = b
+    loop right.len > 0 && sc_is_path_sep(sc_byte(right, 0)) {
+        right = substr(right, 1, right.len - 1)
+    }
+    if left == "/" { return "/" + right }
+    return left + "/" + right
+}
+
+fn sc_path_norm(p: str) str {
+    let s = sc_replace_char(p, 92, "/")
+    s = sc_trim_slashes_end(s)
+    let abs = sc_starts_with(s, "/")
+    let parts = [str](64)
+    let count = 0
+    let start = 0
+    for i in 0 to s.len + 1 {
+        let sep = i == s.len
+        if !sep { sep = sc_byte(s, i) == 47 }
+        if sep {
+            if i > start {
+                let seg = substr(s, start, i - start)
+                if seg == "." {
+                } else if seg == ".." {
+                    if count > 0 && parts[count - 1] != ".." {
+                        count = count - 1
+                    } else if !abs && count < 64 {
+                        parts[count] = seg
+                        count = count + 1
+                    }
+                } else if count < 64 {
+                    parts[count] = seg
+                    count = count + 1
+                }
+            }
+            start = i + 1
+        }
+    }
+    if count == 0 {
+        if abs { return "/" }
+        return "."
+    }
+    let out = ""
+    if abs { out = "/" }
+    for i in 0 to count {
+        if i > 0 { out = out + "/" }
+        out = out + parts[i]
+    }
+    return out
+}
+
+fn sc_path_basename(p: str) str {
+    let s = sc_trim_slashes_end(sc_replace_char(p, 92, "/"))
+    let slash = sc_last_find(s, "/")
+    if slash < 0 { return s }
+    return substr(s, slash + 1, s.len - slash - 1)
+}
+
+fn sc_path_dirname(p: str) str {
+    let s = sc_trim_slashes_end(sc_replace_char(p, 92, "/"))
+    let slash = sc_last_find(s, "/")
+    if slash < 0 { return "." }
+    if slash == 0 { return "/" }
+    return substr(s, 0, slash)
+}
+
+fn sc_strip_ext(name: str, ext: str) str {
+    if sc_ends_with_ci(name, ext) {
+        return substr(name, 0, name.len - ext.len)
+    }
+    return name
+}
+
+fn sc_sanitize_slug(s: str) str {
+    let out = ""
+    let last_dash = false
+    for i in 0 to s.len {
+        let c = sc_lower_byte(sc_byte(s, i))
+        if sc_is_alpha(c) || sc_is_digit(c) || c == 95 || c == 45 {
+            out = out + substr(s, i, 1)
+            last_dash = false
+        } else if !last_dash && out.len > 0 {
+            out = out + "-"
+            last_dash = true
+        }
+        if out.len >= 40 { break }
+    }
+    if out == "" { return "app" }
+    return out
+}
+
+fn sc_clamp_f64(v: f64, lo: f64, hi: f64) f64 {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    return v
+}
+
+fn sc_clamp_i32(v: i32, lo: i32, hi: i32) i32 {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    return v
+}
+
+fn sc_fmt_ms(ms: f64) str {
+    let tenths = (ms * 10.0 + 0.5) as i64
+    if tenths < 0 { tenths = 0 }
+    let whole = tenths / 10
+    let frac = tenths % 10
+    return `{whole}.{frac} ms`
+}
+
+fn sc_fmt_bytes(bytes: i64) str {
+    if bytes <= 0 { return "0 B" }
+    if bytes < 1024 { return `{bytes} B` }
+    if bytes < 1048576 {
+        let tenths = (bytes * 10 + 512) / 1024
+        let whole = tenths / 10
+        let frac = tenths % 10
+        return `{whole}.{frac} KB`
+    }
+    if bytes < 1073741824 {
+        let tenths = (bytes * 10 + 524288) / 1048576
+        let whole = tenths / 10
+        let frac = tenths % 10
+        return `{whole}.{frac} MB`
+    }
+    let tenths = (bytes * 10 + 536870912) / 1073741824
+    let whole = tenths / 10
+    let frac = tenths % 10
+    return `{whole}.{frac} GB`
+}
+
+fn sc_key_char(key: i32, shift: bool) str {
+    if key >= 65 && key <= 90 {
+        if shift { return substr("ABCDEFGHIJKLMNOPQRSTUVWXYZ", key - 65, 1) }
+        return substr("abcdefghijklmnopqrstuvwxyz", key - 65, 1)
+    }
+    if key >= 48 && key <= 57 {
+        if shift { return substr(")!@#$%^&*(", key - 48, 1) }
+        return substr("0123456789", key - 48, 1)
+    }
+    if key == 32 { return " " }
+    if key == 39 { if shift { return "\"" } return "'" }
+    if key == 44 { if shift { return "<" } return "," }
+    if key == 45 { if shift { return "_" } return "-" }
+    if key == 46 { if shift { return ">" } return "." }
+    if key == 47 { if shift { return "?" } return "/" }
+    if key == 59 { if shift { return ":" } return ";" }
+    if key == 61 { if shift { return "+" } return "=" }
+    if key == 91 { if shift { return "{" } return "[" }
+    if key == 92 { if shift { return "|" } return "\\" }
+    if key == 93 { if shift { return "}" } return "]" }
+    if key == 96 { if shift { return "~" } return "`" }
+    return ""
+}

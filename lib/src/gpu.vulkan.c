@@ -1347,7 +1347,10 @@ static ns_bool gpu_vk_create_dummies(void) {
 }
 
 ns_bool gpu_request_device(view *v) {
-    if (_vk.valid && _vk.owner == v) return true;
+    if (_vk.valid &&
+        (_vk.owner == v ||
+         (v && _vk.owner && v->native_window &&
+          v->native_window == _vk.owner->native_window))) return true;
     if (_vk.valid) gpu_destroy_device();
     memset(&_vk, 0, sizeof(_vk));
     _vk.owner = v;

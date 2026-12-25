@@ -1,0 +1,477 @@
+// Background loader for remote repos, HTTP(S) bundles, and local projects.
+// State is keyed by runtime tab slot (rt_id: 0..SCOPE_MAX_TABS-1) so closing
+// another tab never shifts the slot of an in-flight worker.
+use std
+use os
+use task
+use scope
+
+lit LOAD_STAGE_IDLE = 0
+lit LOAD_STAGE_FETCHING = 1
+lit LOAD_STAGE_RESOLVING = 2
+lit LOAD_STAGE_COMPILING = 3
+lit LOAD_STAGE_READY = 4
+lit LOAD_STAGE_ERROR = 5
+
+struct scope_load_result {
+    ok: bool,
+    nsc_path: str,
+    work_dir: str,
+    entry_path: str,
+    entry_kind: i32,
+    title: str,
+    error: str
+}
+
+let g_loader_cache_override = ""
+let g_loader_lock: ref os_lock = nil
+let g_loader_lock_ready = false
+
+// Shared worker state indexed by rt_id:
+//   g_worker_state[slot*4 + 0] live gen
+//   g_worker_state[slot*4 + 1] stage
+//   g_worker_state[slot*4 + 2] entry_kind
+//   g_worker_state[slot*4 + 3] progress (0..100 or -1)
+let g_worker_state = [i32](SCOPE_MAX_TABS * 4)
+//   g_worker_text[slot*6 + 0] status message
+//   g_worker_text[slot*6 + 1] nsc_path
+//   g_worker_text[slot*6 + 2] work_dir
+//   g_worker_text[slot*6 + 3] entry_path
+//   g_worker_text[slot*6 + 4] title
+//   g_worker_text[slot*6 + 5] error
+let g_worker_text = [str](SCOPE_MAX_TABS * 6)
+
+// UI-thread snapshot state indexed by rt_id.
+let g_slot_gen = [i32](SCOPE_MAX_TABS)
+let g_slot_active = [bool](SCOPE_MAX_TABS)
+let g_slot_stage = [i32](SCOPE_MAX_TABS)
+let g_slot_status = [str](SCOPE_MAX_TABS)
+let g_slot_error = [str](SCOPE_MAX_TABS)
+let g_slot_progress = [i32](SCOPE_MAX_TABS)
+let g_slot_entry_path = [str](SCOPE_MAX_TABS)
+let g_slot_title = [str](SCOPE_MAX_TABS)
+
+fn loader_ensure_lock() {
+    if !g_loader_lock_ready {
+        g_loader_lock = os_lock_create()
+        g_loader_lock_ready = true
+    }
+}
+
+fn loader_valid_slot(slot: i32) bool {
+    return slot >= 0 && slot < SCOPE_MAX_TABS
+}
+
+fn loader_is_active(slot: i32) bool {
+    if !loader_valid_slot(slot) { return false }
+    return g_slot_active[slot]
+}
+
+fn loader_error(slot: i32) str {
+    if !loader_valid_slot(slot) { return "" }
+    return g_slot_error[slot]
+}
+
+fn loader_status(slot: i32) str {
+    if !loader_valid_slot(slot) { return "" }
+    return g_slot_status[slot]
+}
+
+fn loader_progress(slot: i32) i32 {
+    if !loader_valid_slot(slot) { return -1 }
+    return g_slot_progress[slot]
+}
+
+fn loader_title(slot: i32) str {
+    if !loader_valid_slot(slot) { return "" }
+    return g_slot_title[slot]
+}
+
+fn loader_clear_error(slot: i32) {
+    if !loader_valid_slot(slot) { return }
+    g_slot_error[slot] = ""
+    g_slot_stage[slot] = LOAD_STAGE_IDLE
+}
+
+fn loader_any_active() bool {
+    for i in 0 to SCOPE_MAX_TABS {
+        if g_slot_active[i] { return true }
+    }
+    return false
+}
+
+fn loader_reset_slot(slot: i32) {
+    if !loader_valid_slot(slot) { return }
+    g_slot_active[slot] = false
+    g_slot_stage[slot] = LOAD_STAGE_IDLE
+    g_slot_status[slot] = ""
+    g_slot_error[slot] = ""
+    g_slot_progress[slot] = -1
+    g_slot_entry_path[slot] = ""
+    g_slot_title[slot] = ""
+}
+
+fn loader_cache_root() str {
+    if g_loader_cache_override != "" { return g_loader_cache_override }
+    let base = os_app_data_dir("ns_scope")
+    if base == "" { return "/tmp/ns_scope_cache" }
+    return sc_path_join(base, "cache")
+}
+
+fn loader_result_err(msg: str) scope_load_result {
+    return scope_load_result { false, "", "", "", SCOPE_KIND_NONE, "", msg }
+}
+
+fn loader_report(slot: i32, gen: i32, stage: i32, status: str, pct: i32) {
+    if !loader_valid_slot(slot) || gen <= 0 || !g_loader_lock_ready { return }
+    let sb = slot * 4
+    let tb = slot * 6
+    os_lock_acquire(g_loader_lock)
+    if g_worker_state[sb] == gen {
+        g_worker_state[sb + 1] = stage
+        g_worker_state[sb + 3] = pct
+        g_worker_text[tb] = status
+    }
+    os_lock_release(g_loader_lock)
+}
+
+fn loader_compile_cached(source: str, filename: str, label: str, cache_dir: str, slot: i32, gen: i32) scope_load_result {
+    if source == "" { return loader_result_err("Source script is empty: " + filename) }
+    let hash = os_text_hash(source + "\n//ns_cpu_v2")
+    if hash.len > 16 { hash = substr(hash, 0, 16) }
+    if hash == "" { hash = scope_cache_key_for(filename, label) }
+    let compiled_dir = sc_path_join(cache_dir, "compiled")
+    os_make_dirs(compiled_dir)
+    let out_nsc = sc_path_join(compiled_dir, hash + ".nsc")
+    if scope_is_file(out_nsc) && scope_is_nsc_file(out_nsc) {
+        return scope_load_result { true, out_nsc, "", filename, SCOPE_KIND_SCRIPT, label, "" }
+    }
+    loader_report(slot, gen, LOAD_STAGE_COMPILING, "Compiling to ns_cpu bytecode...", -1)
+    if !scope_compile_source_to_nsc(source, filename, out_nsc) {
+        let err = scope_compile_error()
+        if err == "" { err = "Failed to compile " + filename }
+        return loader_result_err(err)
+    }
+    return scope_load_result { true, out_nsc, "", filename, SCOPE_KIND_SCRIPT, label, "" }
+}
+
+fn loader_try_static_http(url: str, cache_dir: str, label: str, slot: i32, gen: i32) scope_load_result {
+    let dl_dir = sc_path_join(cache_dir, "downloads")
+    os_make_dirs(dl_dir)
+    let base = sc_trim_slashes_end(url)
+    let nsc_cands = ["app.nsc", "index.nsc", "main.nsc", "scope.nsc", "bundle.nsc"]
+    for cand in nsc_cands {
+        let full_url = base + "/" + cand
+        loader_report(slot, gen, LOAD_STAGE_FETCHING, "Probing " + cand + "...", -1)
+        let key = scope_cache_key_for(full_url, cand)
+        let dest = sc_path_join(dl_dir, key + ".nsc")
+        let code = scope_download_file(full_url, dest, 10000)
+        if code >= 200 && code < 300 && scope_is_nsc_file(dest) {
+            return scope_load_result { true, dest, dl_dir, full_url, SCOPE_KIND_NSC, label, "" }
+        }
+    }
+    let ns_cands = ["bundle.ns", "app.ns", "index.ns", "main.ns"]
+    for cand in ns_cands {
+        let full_url = base + "/" + cand
+        loader_report(slot, gen, LOAD_STAGE_FETCHING, "Probing " + cand + "...", -1)
+        let key = scope_cache_key_for(full_url, cand)
+        let dest = sc_path_join(dl_dir, key + ".ns")
+        let code = scope_download_file(full_url, dest, 10000)
+        if code >= 200 && code < 300 {
+            let src = os_read_file(dest)
+            let cr = loader_compile_cached(src, full_url, label, cache_dir, slot, gen)
+            if cr.ok {
+                cr.work_dir = dl_dir
+                cr.entry_kind = SCOPE_KIND_SCRIPT
+                return cr
+            }
+            return cr
+        }
+    }
+    return loader_result_err("")
+}
+
+fn loader_clone_or_update(repo_url: str, branch: str, dest: str, force: bool, slot: i32, gen: i32) str {
+    let git_dir = sc_path_join(dest, ".git")
+    if os_path_kind(git_dir) == 2 {
+        loader_report(slot, gen, LOAD_STAGE_FETCHING, "Updating repository...", -1)
+        let fetch_args = "fetch\n--depth\n1\n--progress\norigin"
+        if branch != "" { fetch_args = fetch_args + "\n" + branch }
+        let out = os_git_run(dest, fetch_args)
+        let st = os_git_status()
+        if st == 0 {
+            os_git_run(dest, "reset\n--hard\nFETCH_HEAD")
+            return ""
+        }
+        if !force {
+            // Keep cached copy when offline.
+            return ""
+        }
+        if out == "" { out = "git fetch failed" }
+        return out
+    }
+    let parent = sc_path_dirname(dest)
+    os_make_dirs(parent)
+    if os_path_kind(dest) != 0 {
+        os_remove_tree(dest)
+    }
+    loader_report(slot, gen, LOAD_STAGE_FETCHING, "Cloning " + repo_url + "...", -1)
+    let args = "clone\n--depth\n1\n--progress"
+    if branch != "" { args = args + "\n--branch\n" + branch }
+    args = args + "\n" + repo_url + "\n" + dest
+    let out = os_git_run(parent, args)
+    if os_git_status() != 0 {
+        if out == "" { out = "git clone failed for " + repo_url }
+        return out
+    }
+    return ""
+}
+
+fn loader_run_dir(dir: str, label: str, cache_dir: str, force: bool, slot: i32, gen: i32) scope_load_result {
+    loader_report(slot, gen, LOAD_STAGE_RESOLVING, "Resolving entry script...", -1)
+    let res = scope_resolve_dir(dir, "")
+    if !res.ok { return loader_result_err(res.error) }
+    let title = res.title
+    if title == "" { title = label }
+    if res.kind == SCOPE_KIND_NSC {
+        return scope_load_result { true, res.entry_path, res.work_dir, res.entry_path, SCOPE_KIND_NSC, title, "" }
+    }
+    let source = res.merged_source
+    if source == "" { source = os_read_file(res.entry_path) }
+    if force {
+        let compiled_dir = sc_path_join(cache_dir, "compiled")
+        os_make_dirs(compiled_dir)
+        let nsc_path = sc_path_join(compiled_dir, scope_cache_key_for(res.entry_path, title) + ".nsc")
+        loader_report(slot, gen, LOAD_STAGE_COMPILING, "Compiling to ns_cpu bytecode...", -1)
+        if !scope_compile_source_to_nsc(source, res.entry_path, nsc_path) {
+            return loader_result_err(scope_compile_error())
+        }
+        return scope_load_result { true, nsc_path, res.work_dir, res.entry_path, res.kind, title, "" }
+    }
+    let cr = loader_compile_cached(source, res.entry_path, title, cache_dir, slot, gen)
+    if cr.ok {
+        cr.work_dir = res.work_dir
+        cr.entry_path = res.entry_path
+        cr.entry_kind = res.kind
+        cr.title = title
+    }
+    return cr
+}
+
+fn loader_exec_target(t: scope_target, cache_dir: str, force: bool, slot: i32, gen: i32) scope_load_result {
+    if t.kind == ADDR_REMOTE_NSC {
+        let dl_dir = sc_path_join(cache_dir, "downloads")
+        os_make_dirs(dl_dir)
+        let dest = sc_path_join(dl_dir, t.cache_key + ".nsc")
+        if force || !scope_is_file(dest) {
+            loader_report(slot, gen, LOAD_STAGE_FETCHING, "Downloading " + t.label + ".nsc...", -1)
+            let code = scope_download_file(t.repo_url, dest, 20000)
+            if code < 200 || code >= 300 {
+                return loader_result_err(`HTTP {code} downloading {t.repo_url}`)
+            }
+        }
+        if !scope_is_nsc_file(dest) {
+            return loader_result_err("Downloaded file is not a valid ns_cpu (.nsc) image")
+        }
+        return scope_load_result { true, dest, dl_dir, t.repo_url, SCOPE_KIND_NSC, t.label, "" }
+    }
+
+    if t.kind == ADDR_REMOTE_NS {
+        let dl_dir = sc_path_join(cache_dir, "downloads")
+        os_make_dirs(dl_dir)
+        let dest = sc_path_join(dl_dir, t.cache_key + ".ns")
+        if force || !scope_is_file(dest) {
+            loader_report(slot, gen, LOAD_STAGE_FETCHING, "Downloading " + t.label + ".ns...", -1)
+            let code = scope_download_file(t.repo_url, dest, 20000)
+            if code < 200 || code >= 300 {
+                return loader_result_err(`HTTP {code} downloading {t.repo_url}`)
+            }
+        }
+        let src = os_read_file(dest)
+        let cr = loader_compile_cached(src, t.repo_url, t.label, cache_dir, slot, gen)
+        if cr.ok { cr.work_dir = dl_dir }
+        return cr
+    }
+
+    if t.kind == ADDR_GIT_REPO {
+        let repos_dir = sc_path_join(cache_dir, "repos")
+        let dest = sc_path_join(repos_dir, t.cache_key)
+        let git_err = loader_clone_or_update(t.repo_url, t.branch, dest, force, slot, gen)
+        if git_err != "" {
+            let lo = sc_to_lower(t.repo_url)
+            if (sc_starts_with(lo, "http://") || sc_starts_with(lo, "https://")) && !sc_ends_with(lo, ".git") {
+                let st_res = loader_try_static_http(t.repo_url, cache_dir, t.label, slot, gen)
+                if st_res.ok || st_res.error != "" { return st_res }
+            }
+            return loader_result_err(git_err)
+        }
+        let work = dest
+        if t.subpath != "" { work = sc_path_norm(sc_path_join(dest, t.subpath)) }
+        return loader_run_dir(work, t.label, cache_dir, force, slot, gen)
+    }
+
+    if t.kind == ADDR_LOCAL_NSC {
+        if !scope_is_file(t.local_path) {
+            return loader_result_err("File not found: " + t.local_path)
+        }
+        if !scope_is_nsc_file(t.local_path) {
+            return loader_result_err("Not a valid ns_cpu (.nsc) image: " + t.local_path)
+        }
+        let work = sc_path_dirname(t.local_path)
+        return scope_load_result { true, t.local_path, work, t.local_path, SCOPE_KIND_NSC, t.label, "" }
+    }
+
+    if t.kind == ADDR_LOCAL_NS {
+        if !scope_is_file(t.local_path) {
+            return loader_result_err("File not found: " + t.local_path)
+        }
+        let src = scope_merge_single_file(t.local_path)
+        let work = sc_path_dirname(t.local_path)
+        let cr = loader_compile_cached(src, t.local_path, t.label, cache_dir, slot, gen)
+        if cr.ok { cr.work_dir = work }
+        return cr
+    }
+
+    if t.kind == ADDR_LOCAL_DIR {
+        let work = t.local_path
+        if t.subpath != "" { work = sc_path_norm(sc_path_join(work, t.subpath)) }
+        return loader_run_dir(work, t.label, cache_dir, force, slot, gen)
+    }
+
+    return loader_result_err("Empty address")
+}
+
+fn loader_load_sync(t: scope_target, force: bool) scope_load_result {
+    return loader_exec_target(t, loader_cache_root(), force, -1, 0)
+}
+
+fn loader_cancel_for(slot: i32) {
+    if !loader_valid_slot(slot) { return }
+    let gen = g_slot_gen[slot] + 1
+    g_slot_gen[slot] = gen
+    g_slot_active[slot] = false
+    g_slot_stage[slot] = LOAD_STAGE_IDLE
+    g_slot_status[slot] = ""
+    g_slot_progress[slot] = -1
+    if g_loader_lock_ready {
+        let sb = slot * 4
+        os_lock_acquire(g_loader_lock)
+        g_worker_state[sb] = gen
+        g_worker_state[sb + 1] = LOAD_STAGE_IDLE
+        os_lock_release(g_loader_lock)
+    }
+}
+
+fn loader_start_for(slot: i32, t: scope_target, force: bool) {
+    if !loader_valid_slot(slot) { return }
+    loader_ensure_lock()
+    let gen = g_slot_gen[slot] + 1
+    g_slot_gen[slot] = gen
+    let cache = loader_cache_root()
+    let lock = g_loader_lock
+    let ws = g_worker_state
+    let wt = g_worker_text
+    let sb = slot * 4
+    let tb = slot * 6
+
+    g_slot_active[slot] = true
+    g_slot_stage[slot] = LOAD_STAGE_FETCHING
+    g_slot_status[slot] = "Preparing " + t.label + "..."
+    g_slot_error[slot] = ""
+    g_slot_progress[slot] = -1
+    g_slot_title[slot] = t.label
+
+    os_lock_acquire(lock)
+    ws[sb] = gen
+    ws[sb + 1] = LOAD_STAGE_FETCHING
+    ws[sb + 2] = SCOPE_KIND_NONE
+    ws[sb + 3] = -1
+    wt[tb] = g_slot_status[slot]
+    wt[tb + 1] = ""
+    wt[tb + 2] = ""
+    wt[tb + 3] = ""
+    wt[tb + 4] = t.label
+    wt[tb + 5] = ""
+    os_lock_release(lock)
+
+    let job = dispatch(queue_worker) { in
+        let res = loader_exec_target(t, cache, force, slot, gen)
+        os_lock_acquire(lock)
+        if ws[sb] == gen {
+            if res.ok {
+                ws[sb + 1] = LOAD_STAGE_READY
+                ws[sb + 2] = res.entry_kind
+                ws[sb + 3] = 100
+                wt[tb] = "Starting ns_cpu..."
+                wt[tb + 1] = res.nsc_path
+                wt[tb + 2] = res.work_dir
+                wt[tb + 3] = res.entry_path
+                wt[tb + 4] = res.title
+                wt[tb + 5] = ""
+            } else {
+                ws[sb + 1] = LOAD_STAGE_ERROR
+                ws[sb + 2] = SCOPE_KIND_NONE
+                ws[sb + 3] = -1
+                wt[tb] = "Load failed"
+                wt[tb + 5] = res.error
+            }
+        }
+        os_lock_release(lock)
+    }
+    let _ignore = job
+}
+
+fn loader_poll_slot(slot: i32) bool {
+    if !g_slot_active[slot] || !g_loader_lock_ready { return false }
+    let sb = slot * 4
+    let tb = slot * 6
+    os_lock_acquire(g_loader_lock)
+    let live = g_worker_state[sb] == g_slot_gen[slot]
+    let stage = g_worker_state[sb + 1]
+    let kind = g_worker_state[sb + 2]
+    let pct = g_worker_state[sb + 3]
+    let msg = g_worker_text[tb]
+    let nsc = g_worker_text[tb + 1]
+    let work = g_worker_text[tb + 2]
+    let entry = g_worker_text[tb + 3]
+    let title = g_worker_text[tb + 4]
+    let err = g_worker_text[tb + 5]
+    os_lock_release(g_loader_lock)
+
+    if !live { return false }
+    g_slot_stage[slot] = stage
+    g_slot_status[slot] = msg
+    let git_pct = os_git_progress()
+    if stage == LOAD_STAGE_FETCHING && git_pct >= 0 {
+        g_slot_progress[slot] = git_pct
+    } else {
+        g_slot_progress[slot] = pct
+    }
+
+    if stage == LOAD_STAGE_READY {
+        g_slot_active[slot] = false
+        g_slot_entry_path[slot] = entry
+        g_slot_title[slot] = title
+        g_slot_error[slot] = ""
+        g_slot_stage[slot] = LOAD_STAGE_IDLE
+        scope_tab_load_nsc(slot, nsc, work, kind)
+        return true
+    }
+    if stage == LOAD_STAGE_ERROR {
+        g_slot_active[slot] = false
+        g_slot_error[slot] = err
+        return true
+    }
+    return false
+}
+
+// Polls all active tab loader slots; returns true if any slot transitioned.
+fn loader_poll_all() bool {
+    let changed = false
+    for i in 0 to SCOPE_MAX_TABS {
+        if g_slot_active[i] {
+            if loader_poll_slot(i) { changed = true }
+        }
+    }
+    return changed
+}

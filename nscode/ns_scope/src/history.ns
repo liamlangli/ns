@@ -1,0 +1,162 @@
+// Navigation stack, persistent recent URLs, and bookmarks for ns_scope.
+use std
+use os
+
+lit HISTORY_STACK_MAX = 128
+lit HISTORY_RECENT_MAX = 32
+lit BOOKMARKS_MAX = 32
+
+let g_nav_stack = [str](HISTORY_STACK_MAX)
+let g_nav_count = 0
+let g_nav_index = -1
+
+let g_recent_urls = [str](HISTORY_RECENT_MAX)
+let g_recent_count = 0
+
+let g_bookmarks = [str](BOOKMARKS_MAX)
+let g_bookmark_count = 0
+
+let g_data_dir_override = ""
+
+fn history_data_dir() str {
+    if g_data_dir_override != "" { return g_data_dir_override }
+    return os_app_data_dir("ns_scope")
+}
+
+fn history_read_list(path: str, out: [str], limit: i32) i32 {
+    let text = os_read_file(path)
+    if text == "" { return 0 }
+    let count = 0
+    let pos = 0
+    loop pos < text.len && count < limit {
+        let end = sc_line_end(text, pos)
+        let line = sc_trim(sc_strip_cr(substr(text, pos, end - pos)))
+        pos = end + 1
+        if line != "" {
+            out[count] = line
+            count = count + 1
+        }
+    }
+    return count
+}
+
+fn history_write_list(path: str, arr: [str], count: i32) {
+    let dir = sc_path_dirname(path)
+    os_make_dirs(dir)
+    let buf = ""
+    for i in 0 to count {
+        buf = buf + arr[i] + "\n"
+    }
+    os_write_file_atomic(path, buf)
+}
+
+fn history_load() {
+    let dir = history_data_dir()
+    if dir == "" { return }
+    g_recent_count = history_read_list(sc_path_join(dir, "history.txt"), g_recent_urls, HISTORY_RECENT_MAX)
+    g_bookmark_count = history_read_list(sc_path_join(dir, "bookmarks.txt"), g_bookmarks, BOOKMARKS_MAX)
+}
+
+fn history_save() {
+    let dir = history_data_dir()
+    if dir == "" { return }
+    history_write_list(sc_path_join(dir, "history.txt"), g_recent_urls, g_recent_count)
+    history_write_list(sc_path_join(dir, "bookmarks.txt"), g_bookmarks, g_bookmark_count)
+}
+
+fn history_add_recent(url: str) {
+    let u = sc_trim(url)
+    if u == "" { return }
+    let next = [str](HISTORY_RECENT_MAX)
+    next[0] = u
+    let n = 1
+    for i in 0 to g_recent_count {
+        if g_recent_urls[i] != u && n < HISTORY_RECENT_MAX {
+            next[n] = g_recent_urls[i]
+            n = n + 1
+        }
+    }
+    for i in 0 to n {
+        g_recent_urls[i] = next[i]
+    }
+    g_recent_count = n
+    history_save()
+}
+
+fn history_push(url: str) {
+    let u = sc_trim(url)
+    if u == "" { return }
+    if g_nav_index >= 0 && g_nav_index < g_nav_count && g_nav_stack[g_nav_index] == u {
+        history_add_recent(u)
+        return
+    }
+    let next_idx = g_nav_index + 1
+    if next_idx >= HISTORY_STACK_MAX {
+        for i in 1 to HISTORY_STACK_MAX {
+            g_nav_stack[i - 1] = g_nav_stack[i]
+        }
+        next_idx = HISTORY_STACK_MAX - 1
+    }
+    g_nav_stack[next_idx] = u
+    g_nav_index = next_idx
+    g_nav_count = next_idx + 1
+    history_add_recent(u)
+}
+
+fn history_can_back() bool {
+    return g_nav_index > 0
+}
+
+fn history_can_forward() bool {
+    return g_nav_index >= 0 && g_nav_index + 1 < g_nav_count
+}
+
+fn history_back() str {
+    if !history_can_back() { return "" }
+    g_nav_index = g_nav_index - 1
+    return g_nav_stack[g_nav_index]
+}
+
+fn history_forward() str {
+    if !history_can_forward() { return "" }
+    g_nav_index = g_nav_index + 1
+    return g_nav_stack[g_nav_index]
+}
+
+fn history_current() str {
+    if g_nav_index >= 0 && g_nav_index < g_nav_count {
+        return g_nav_stack[g_nav_index]
+    }
+    return ""
+}
+
+fn bookmark_find(url: str) i32 {
+    for i in 0 to g_bookmark_count {
+        if g_bookmarks[i] == url { return i }
+    }
+    return -1
+}
+
+fn bookmark_has(url: str) bool {
+    return url != "" && bookmark_find(url) >= 0
+}
+
+fn bookmark_toggle(url: str) bool {
+    let u = sc_trim(url)
+    if u == "" { return false }
+    let idx = bookmark_find(u)
+    if idx >= 0 {
+        for i in idx to g_bookmark_count - 1 {
+            g_bookmarks[i] = g_bookmarks[i + 1]
+        }
+        g_bookmark_count = g_bookmark_count - 1
+        history_save()
+        return false
+    }
+    if g_bookmark_count < BOOKMARKS_MAX {
+        g_bookmarks[g_bookmark_count] = u
+        g_bookmark_count = g_bookmark_count + 1
+        history_save()
+    }
+    return true
+}

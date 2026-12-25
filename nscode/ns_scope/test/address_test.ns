@@ -1,0 +1,74 @@
+use std
+
+fn main() {
+    let t_empty = scope_parse_address("   ", "/work")
+    assert t_empty.kind == ADDR_EMPTY
+
+    let t_nsc = scope_parse_address("https://example.com/dist/demo.nsc?v=1", "/work")
+    assert t_nsc.kind == ADDR_REMOTE_NSC
+    assert t_nsc.repo_url == "https://example.com/dist/demo.nsc"
+    assert t_nsc.label == "demo"
+
+    let t_ns = scope_parse_address("http://127.0.0.1:8080/app/bundle.ns", "/work")
+    assert t_ns.kind == ADDR_REMOTE_NS
+    assert t_ns.repo_url == "http://127.0.0.1:8080/app/bundle.ns"
+    assert t_ns.label == "bundle"
+
+    let t_gh = scope_parse_address("https://github.com/acme/hello", "/work")
+    assert t_gh.kind == ADDR_GIT_REPO
+    assert t_gh.repo_url == "https://github.com/acme/hello"
+    assert t_gh.branch == ""
+    assert t_gh.subpath == ""
+    assert t_gh.label == "hello"
+
+    let t_short = scope_parse_address("github.com/acme/hello.git", "/work")
+    assert t_short.kind == ADDR_GIT_REPO
+    assert t_short.repo_url == "https://github.com/acme/hello.git"
+    assert t_short.label == "hello"
+
+    let t_tree = scope_parse_address("https://github.com/acme/mono/tree/main/apps/calc", "/work")
+    assert t_tree.kind == ADDR_GIT_REPO
+    assert t_tree.repo_url == "https://github.com/acme/mono"
+    assert t_tree.branch == "main"
+    assert t_tree.subpath == "apps/calc"
+    assert t_tree.label == "calc"
+
+    let t_frag = scope_parse_address("https://github.com/acme/mono.git#sub/app", "/work")
+    assert t_frag.kind == ADDR_GIT_REPO
+    assert t_frag.repo_url == "https://github.com/acme/mono.git"
+    assert t_frag.subpath == "sub/app"
+    assert t_frag.label == "app"
+
+    let t_ssh = scope_parse_address("git@github.com:acme/secret.git", "/work")
+    assert t_ssh.kind == ADDR_GIT_REPO
+    assert t_ssh.label == "secret"
+
+    let t_file_git = scope_parse_address("file:///tmp/my_repo.git", "/work")
+    assert t_file_git.kind == ADDR_GIT_REPO
+    assert t_file_git.repo_url == "file:///tmp/my_repo.git"
+    assert t_file_git.label == "my_repo"
+
+    let t_local_nsc = scope_parse_address("file:///tmp/out/app.nsc", "/work")
+    assert t_local_nsc.kind == ADDR_LOCAL_NSC
+    assert t_local_nsc.local_path == "/tmp/out/app.nsc"
+
+    let t_rel_ns = scope_parse_address("sample/fib.ns", "/work")
+    assert t_rel_ns.kind == ADDR_LOCAL_NS
+    assert t_rel_ns.local_path == "/work/sample/fib.ns"
+
+    let t_rel_dir = scope_parse_address("my_app#client", "/work")
+    assert t_rel_dir.kind == ADDR_LOCAL_DIR
+    assert t_rel_dir.local_path == "/work/my_app"
+    assert t_rel_dir.subpath == "client"
+    assert t_rel_dir.label == "client"
+
+    // Cache keys must be deterministic and non-empty.
+    let k1 = scope_parse_address("https://github.com/acme/hello", "/work").cache_key
+    let k2 = scope_parse_address("https://github.com/acme/hello", "/work").cache_key
+    let k3 = scope_parse_address("https://github.com/acme/other", "/work").cache_key
+    assert k1 != ""
+    assert k1 == k2
+    assert k1 != k3
+
+    print("address_test: ok\n")
+}

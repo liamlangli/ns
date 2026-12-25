@@ -1,6 +1,7 @@
 use std
 use os
 use json
+use font
 
 lit NS_FONT_VERSION = "0.1.0"
 lit DEFAULT_ASCII = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"

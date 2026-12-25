@@ -2,6 +2,7 @@ use std
 use os
 use io
 use nsfont
+use font
 
 // Pack existing .glyphs or BMFont .json metadata together with its atlas image
 // into a single compressed .nsfont file.

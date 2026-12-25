@@ -1,0 +1,81 @@
+use std
+use os
+use scope
+
+fn git_ok(cwd: str, args: str) {
+    let out = os_git_run(cwd, args)
+    if os_git_status() != 0 {
+        print(`git failed in {cwd}: {args}\n{out}\n`)
+        assert false
+    }
+}
+
+fn setup_bare_repo(bare: str, work: str) {
+    os_make_dirs(bare)
+    os_make_dirs(work)
+    git_ok(bare, "init\n--bare")
+    git_ok(work, "init")
+    git_ok(work, "config\nuser.email\ntest@example.com")
+    git_ok(work, "config\nuser.name\nScope Test")
+}
+
+fn commit_and_push(work: str, bare: str, msg: str) {
+    git_ok(work, "add\n.")
+    git_ok(work, "commit\n-m\n" + msg)
+    git_ok(work, "remote\nadd\norigin\n" + bare)
+    git_ok(work, "push\norigin\nHEAD")
+}
+
+fn main() {
+    let root = `/tmp/ns_scope_remote_{os_time_ms()}`
+    os_remove_tree(root)
+    os_make_dirs(root)
+    let cache = sc_path_join(root, "cache")
+    g_loader_cache_override = cache
+
+    // Repo A: ships a packaged app.nsc alongside an ns.mod fallback.
+    // ns_scope must load app.nsc directly (SCOPE_KIND_NSC).
+    let bare_a = sc_path_join(root, "repo_a.git")
+    let work_a = sc_path_join(root, "work_a")
+    setup_bare_repo(bare_a, work_a)
+    let nsc_a = sc_path_join(work_a, "app.nsc")
+    assert scope_compile_source_to_nsc("use std\nfn main() { print(\"FROM_PACKAGED_NSC\\n\") }\n", "app.ns", nsc_a)
+    os_write_file_atomic(sc_path_join(work_a, "ns.mod"), "schema = \"ns.mod/v2\"\nname = \"repo_a\"\nsource = \"src\"\nentry = \"main.ns\"\n")
+    os_make_dirs(sc_path_join(work_a, "src"))
+    os_write_file_atomic(sc_path_join(work_a, "src/main.ns"), "use std\nfn main() { print(\"FROM_MOD_FALLBACK\\n\") }\n")
+    commit_and_push(work_a, bare_a, "initial packaged repo")
+
+    let ta = scope_parse_address("file://" + bare_a, root)
+    assert ta.kind == ADDR_GIT_REPO
+    let ra = loader_load_sync(ta, false)
+    assert ra.ok
+    assert ra.entry_kind == SCOPE_KIND_NSC
+    assert scope_guest_load_nsc(ra.nsc_path, ra.work_dir, ra.entry_kind)
+    assert scope_guest_state() == SCOPE_STATE_EXITED
+    assert sc_contains(scope_console_text(), "FROM_PACKAGED_NSC")
+    assert !sc_contains(scope_console_text(), "FROM_MOD_FALLBACK")
+
+    // Repo B: no packaged script; must fall back to ns.mod, merge src/, compile, and run.
+    let bare_b = sc_path_join(root, "repo_b.git")
+    let work_b = sc_path_join(root, "work_b")
+    setup_bare_repo(bare_b, work_b)
+    os_write_file_atomic(sc_path_join(work_b, "ns.mod"), "schema = \"ns.mod/v2\"\nname = \"repo_b\"\ndisplay_name = \"Repo B\"\nsource = \"src\"\nentry = \"main.ns\"\n")
+    os_make_dirs(sc_path_join(work_b, "src"))
+    os_write_file_atomic(sc_path_join(work_b, "src/math_h.ns"), "use std\nfn mul_add(a: i32, b: i32) i32 { return a * b + 1 }\n")
+    os_write_file_atomic(sc_path_join(work_b, "src/main.ns"), "use std\nuse math_h\nfn main() { print(`MOD_RESULT={mul_add(6, 7)}\\n`) }\n")
+    commit_and_push(work_b, bare_b, "initial ns.mod repo")
+
+    let tb = scope_parse_address("file://" + bare_b, root)
+    assert tb.kind == ADDR_GIT_REPO
+    let rb = loader_load_sync(tb, false)
+    assert rb.ok
+    assert rb.entry_kind == SCOPE_KIND_MOD
+    assert rb.title == "Repo B"
+    assert scope_guest_load_nsc(rb.nsc_path, rb.work_dir, rb.entry_kind)
+    assert scope_guest_state() == SCOPE_STATE_EXITED
+    assert sc_contains(scope_console_text(), "MOD_RESULT=43")
+
+    g_loader_cache_override = ""
+    os_remove_tree(root)
+    print("remote_repo_test: ok\n")
+}

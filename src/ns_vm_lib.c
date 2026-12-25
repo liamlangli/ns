@@ -115,8 +115,7 @@ ns_return_bool ns_vm_call_std(ns_vm *vm) {
         if (f) fclose(f);
         call->ret = ns_nil;
     } else if (ns_str_equals_STR(call->callee->name, "sqrt")) {
-        ns_value x = vm->symbol_stack[call->arg_offset].val;
-        call->ret = (ns_value){.t = ns_type_f64, .f64 = sqrt(x.f64)};
+        call->ret = (ns_value){.t = ns_type_f64, .f64 = sqrt(ns_eval_number_f64(vm, vm->symbol_stack[call->arg_offset].val))};
     } else if (ns_str_equals_STR(call->callee->name, "sin")) {
         call->ret = (ns_value){.t = ns_type_f64, .f64 = sin(ns_eval_number_f64(vm, vm->symbol_stack[call->arg_offset].val))};
     } else if (ns_str_equals_STR(call->callee->name, "cos")) {

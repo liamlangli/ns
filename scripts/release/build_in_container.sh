@@ -91,7 +91,7 @@ NS
 
     # Build and stage Windows executables and resources for ns_lens and ns_vision.
     cd /work/src
-    for app in ns_lens ns_vision; do
+    for app in ns_lens ns_vision ns_scope; do
         echo "[WIN] building nscode/$app"
         wine "$ns" build --force "nscode/$app"
         artifact=""

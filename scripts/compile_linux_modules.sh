@@ -10,7 +10,7 @@ cd "$root"
 gcc="${NS_LINUX_GCC:-${HOME}/.ns/toolchain/bin/gcc}"
 out="${root}/bin/linux-x86_64"
 obj="${out}/obj"
-mkdir -p "$obj" "$obj/zlib"
+mkdir -p "$obj" "$obj/zlib" "$obj/scope_rt"
 
 cflags="-fPIC -g -O2 -Wall -Wextra -Werror -DNS_LINUX -I${root}/include -I${root}/include/os -I${root}/include/asm -I${root}/lib/include -I${root}/lib/src"
 soflags="-shared -fPIC -Wl,-rpath,\$ORIGIN -Wl,--export-dynamic -pthread -ldl -lm"
@@ -25,8 +25,13 @@ cc() {
     -o "$obj/compress.o" "${root}/lib/src/compress.c"
 
 # Keep this list in step with the Linux modules lib/Makefile builds natively.
-for src in io io.image.linux os os.linux net http wasm_dev view view.linux xdg-shell-protocol gpu gpu.vulkan ui audio.stub desktop.stub; do
+for src in io io.image.linux os os.linux net http wasm_dev view view.linux xdg-shell-protocol gpu gpu.vulkan ui audio.stub desktop.stub scope; do
     cc "$obj/${src}.o" "" "${root}/lib/src/${src}.c"
+done
+
+for src in ns_cpu ns_cpu_gen ns_ssa ns_ast ns_ast_stmt ns_ast_expr ns_ast_print ns_token ns_shader ns_wgsl \
+           ns_vm_parse ns_vm_eval ns_vm_lib ns_vm_print ns_task ns_type ns_os ns_profile ns_fmt; do
+    cc "$obj/scope_rt/${src}.o" "-fvisibility=hidden" "${root}/src/${src}.c"
 done
 
 for src in "${root}/third_party/zlib"/*.c; do
@@ -60,5 +65,6 @@ link compress "$obj/compress.o" "$obj/zlib"/*.o
 link ui "$obj/ui.o" "$out/io.so" "$out/gpu.so" "$out/view.so" "$out/compress.so"
 link audio "$obj/audio.stub.o"
 link desktop "$obj/desktop.stub.o"
+link scope "$obj/scope.o" "$obj/scope_rt"/*.o "$out/view.so" "$out/gpu.so" "$out/ui.so" "$out/os.so" -Wl,--allow-shlib-undefined
 
 echo "modules ${out}"

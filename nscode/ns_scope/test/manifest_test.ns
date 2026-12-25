@@ -1,0 +1,57 @@
+use std
+
+fn main() {
+    let basic = "schema = \"ns.mod/v2\"\n" +
+        "name = \"demo_app\"\n" +
+        "display_name = \"Demo App\"\n" +
+        "source = \"src\"\n" +
+        "entry = \"main.ns\"\n" +
+        "bundle = \"dist/custom.nsc\"\n" +
+        "exclude = [\"generated/**\", \"legacy.ns\"]\n"
+    let m1 = manifest_parse(basic, "")
+    assert m1.valid
+    assert m1.name == "demo_app"
+    assert m1.display_name == "Demo App"
+    assert m1.source == "src"
+    assert m1.selected_entry == "main.ns"
+    assert m1.bundle == "dist/custom.nsc"
+    assert m1.exclude_count == 2
+    assert m1.excludes[0] == "generated/**"
+    assert m1.excludes[1] == "legacy.ns"
+
+    let multi = "schema = \"ns.mod/v2\"\n" +
+        "name = \"suite\"\n" +
+        "source = \"src\"\n" +
+        "[[targets]]\n" +
+        "name = \"cli\"\n" +
+        "entry = \"cli.ns\"\n" +
+        "type = \"cli\"\n" +
+        "[[targets]]\n" +
+        "name = \"viewer\"\n" +
+        "entry = \"viewer.ns\"\n" +
+        "type = \"app\"\n" +
+        "target = \"emu\"\n" +
+        "default = true\n" +
+        "exclude = [\"desktop/\"]\n" +
+        "[[targets]]\n" +
+        "name = \"web\"\n" +
+        "entry = \"web.ns\"\n" +
+        "type = \"app\"\n" +
+        "target = \"wasm\"\n"
+    let m2 = manifest_parse(multi, "")
+    assert m2.selected_name == "viewer"
+    assert m2.selected_entry == "viewer.ns"
+    assert m2.run_mode == "emu"
+    assert m2.exclude_count == 1
+    assert m2.excludes[0] == "desktop/"
+    assert m2.other_entry_count == 2
+    assert m2.other_entries[0] == "cli.ns"
+    assert m2.other_entries[1] == "web.ns"
+
+    let m3 = manifest_parse(multi, "web")
+    assert m3.selected_name == "web"
+    assert m3.selected_entry == "web.ns"
+    assert m3.other_entry_count == 2
+
+    print("manifest_test: ok\n")
+}

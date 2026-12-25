@@ -73,6 +73,16 @@ ns_return_bool ns_cpu_run_init(ns_cpu_module *m);
 // bit pattern). Returns an error when the function is missing or faults.
 ns_return_bool ns_cpu_call(ns_cpu_module *m, const char *name, const i64 *args, i32 nargs, i64 *result);
 
+// Invoke a callback thunk registered through ns_rt_callback inside a setjmp
+// fault barrier so faults return an error instead of aborting the host process.
+ns_return_bool ns_cpu_invoke_callback(void (*cb)(void *), void *arg);
+
+// Most recent ns_cpu load or runtime fault message on the calling thread.
+const char *ns_cpu_last_error(void);
+
+// True when `m` defines function `name`; writes its parameter count when non-NULL.
+ns_bool ns_cpu_has_fn(ns_cpu_module *m, const char *name, i32 *out_nparams);
+
 // Print the instructions of every function.
 void ns_cpu_disasm(ns_cpu_module *m);
 

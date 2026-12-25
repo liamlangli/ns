@@ -1,0 +1,373 @@
+// Built-in browser pages and console drawer styled after nscode/ns_lens.
+use std
+use os
+use view
+use ui
+use scope
+
+lit PAGE_ACT_NONE = 0
+lit PAGE_ACT_NAV = 1
+lit PAGE_ACT_RETRY = 2
+lit PAGE_ACT_HOME = 3
+lit PAGE_ACT_CANCEL = 4
+lit PAGE_ACT_CLEAR_CONSOLE = 5
+lit PAGE_ACT_CLOSE_CONSOLE = 6
+
+lit DRAWER_DEFAULT_H: f64 = 220.0
+lit DRAWER_TITLE_H: f64 = 30.0
+
+struct page_event {
+    kind: i32,
+    url: str
+}
+
+fn page_event_none() page_event {
+    return page_event { PAGE_ACT_NONE, "" }
+}
+
+fn page_draw_section_head(r: ref ui_renderer, x: f64, y: f64, w: f64, label: str) {
+    let ty = ui_text_v_center_y(r, y, SCOPE_ROW_H, SCOPE_FONT_PX, UI_FONT_MAIN)
+    sc_draw_text_clipped(r, x + 10.0, ty, w - 20.0, SCOPE_ROW_H, label, SCOPE_FONT_PX, sc_col_muted())
+    ui_fill_rect(r, x, y + SCOPE_ROW_H - 1.0, w, 1.0, sc_col_panel_hi(), 0.0)
+}
+
+fn page_draw_list_row(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, left: str, right: str) bool {
+    let mx = ui_content_x(r, v.mouse_x)
+    let my = ui_content_y(r, v.mouse_y)
+    let hot = mx >= x && mx < x + w && my >= y && my < y + SCOPE_ROW_H
+    let name_col = sc_col_text()
+    if hot {
+        ui_fill_round_rect(r, x, y, w, SCOPE_ROW_H, SCOPE_RADIUS, sc_col_panel_hi(), 0.0)
+        name_col = sc_col_accent()
+    }
+    let ty = ui_text_v_center_y(r, y, SCOPE_ROW_H, SCOPE_FONT_PX, UI_FONT_MAIN)
+    let nw = sc_clamp_f64(ui_text_width(r, left, SCOPE_FONT_PX, UI_FONT_MAIN), 0.0, w - 20.0)
+    sc_draw_text_clipped(r, x + 10.0, ty, nw, SCOPE_ROW_H, left, SCOPE_FONT_PX, name_col)
+    if right != "" {
+        let rx = x + 10.0 + nw + 16.0
+        let rw = x + w - 10.0 - rx
+        if rw > 12.0 {
+            sc_draw_text_clipped(r, rx, ty, rw, SCOPE_ROW_H, right, SCOPE_FONT_PX, sc_col_muted())
+        }
+    }
+    return hot && v.mouse_pressed
+}
+
+fn page_find_local_demo(startup_cwd: str) str {
+    let cands = [
+        sc_path_join(startup_cwd, "demo/index.ns"),
+        sc_path_join(startup_cwd, "nscode/ns_scope/demo/index.ns"),
+        sc_path_join(sc_path_dirname(startup_cwd), "ns_scope/demo/index.ns"),
+    ]
+    for p in cands {
+        if scope_is_file(p) { return sc_path_norm(p) }
+    }
+    let home = os_env("HOME")
+    if home != "" {
+        let installed = sc_path_join(home, ".ns/share/nscode/ns_scope/demo/index.ns")
+        if scope_is_file(installed) { return sc_path_norm(installed) }
+    }
+    return ""
+}
+
+fn page_find_repo_root(startup_cwd: str) str {
+    let cur = sc_path_norm(startup_cwd)
+    for _step in 0 to 4 {
+        if cur == "" { return "" }
+        if scope_is_file(sc_path_join(cur, "sample/ns/shader.ns")) {
+            return cur
+        }
+        let parent = sc_path_dirname(cur)
+        if parent == cur { return "" }
+        cur = parent
+    }
+    return ""
+}
+
+fn page_draw_home(r: ref ui_renderer, v: ref view, startup_cwd: str) page_event {
+    let cw = ui_canvas_width(r) as f64
+    let ch = ui_canvas_height(r) as f64
+    let list_w: f64 = 560.0
+    if list_w > cw - 32.0 { list_w = cw - 32.0 }
+    if list_w < 200.0 { list_w = cw }
+    let x0 = (cw - list_w) * 0.5
+    let y = SCOPE_TOP_BAR_H + 56.0
+
+    sc_draw_text_clipped(r, x0 + 10.0, y, list_w - 20.0, 26.0, "ns_scope", 18.0, sc_col_accent())
+    y = y + 26.0
+    sc_draw_text_clipped(r, x0 + 10.0, y, list_w - 20.0, 20.0, "app.nsc -> ns.mod -> main.ns  |  ns_cpu", SCOPE_FONT_PX, sc_col_muted())
+    y = y + 20.0
+    sc_draw_text_clipped(r, x0 + 10.0, y, list_w - 20.0, 18.0, "Cmd/Ctrl+T new tab   Cmd/Ctrl+W close   Cmd/Ctrl+L address   Cmd/Ctrl+R reload   F12 console", SCOPE_MONO_PX, sc_col_sel())
+    y = y + 34.0
+
+    let demo_paths = [str](4)
+    let demo_names = [str](4)
+    let demo_hints = [str](4)
+    let demo_count = 0
+
+    let local_demo = page_find_local_demo(startup_cwd)
+    if local_demo != "" {
+        demo_names[demo_count] = "local demo page"
+        demo_paths[demo_count] = local_demo
+        demo_hints[demo_count] = local_demo
+        demo_count = demo_count + 1
+    }
+
+    let repo_root = page_find_repo_root(startup_cwd)
+    if repo_root != "" {
+        let demo_labels = ["hilbert shader", "mis path tracer", "fibonacci"]
+        let demo_rels = ["sample/ns/shader.ns", "sample/wasm/main.ns", "sample/ns/fib.ns"]
+        for i in 0 to 3 {
+            let p = sc_path_join(repo_root, demo_rels[i])
+            if scope_is_file(p) && demo_count < 4 {
+                demo_names[demo_count] = demo_labels[i]
+                demo_paths[demo_count] = p
+                demo_hints[demo_count] = demo_rels[i]
+                demo_count = demo_count + 1
+            }
+        }
+    }
+
+    if demo_count > 0 && y + SCOPE_ROW_H * 2.0 < ch {
+        page_draw_section_head(r, x0, y, list_w, "Demos")
+        y = y + SCOPE_ROW_H
+        for i in 0 to demo_count {
+            if page_draw_list_row(r, v, x0, y, list_w, demo_names[i], demo_hints[i]) {
+                return page_event { PAGE_ACT_NAV, demo_paths[i] }
+            }
+            y = y + SCOPE_ROW_H
+        }
+        y = y + 18.0
+    }
+
+    if g_bookmark_count > 0 && y + SCOPE_ROW_H * 2.0 < ch {
+        page_draw_section_head(r, x0, y, list_w, "Bookmarks")
+        y = y + SCOPE_ROW_H
+        let limit = g_bookmark_count
+        if limit > 6 { limit = 6 }
+        for i in 0 to limit {
+            if y + SCOPE_ROW_H > ch - 16.0 { break }
+            let url = g_bookmarks[i]
+            if page_draw_list_row(r, v, x0, y, list_w, sc_path_basename(url), url) {
+                return page_event { PAGE_ACT_NAV, url }
+            }
+            y = y + SCOPE_ROW_H
+        }
+        y = y + 18.0
+    }
+
+    if g_recent_count > 0 && y + SCOPE_ROW_H * 2.0 < ch {
+        page_draw_section_head(r, x0, y, list_w, "Recent")
+        y = y + SCOPE_ROW_H
+        let limit = g_recent_count
+        if limit > 8 { limit = 8 }
+        for i in 0 to limit {
+            if y + SCOPE_ROW_H > ch - 16.0 { break }
+            let url = g_recent_urls[i]
+            if page_draw_list_row(r, v, x0, y, list_w, sc_path_basename(url), url) {
+                return page_event { PAGE_ACT_NAV, url }
+            }
+            y = y + SCOPE_ROW_H
+        }
+    }
+    return page_event_none()
+}
+
+fn page_draw_loading(r: ref ui_renderer, v: ref view, rt_id: i32, url: str, now: f64) page_event {
+    let cw = ui_canvas_width(r) as f64
+    let ch = ui_canvas_height(r) as f64
+    let box_w: f64 = 480.0
+    if box_w > cw - 32.0 { box_w = cw - 32.0 }
+    let box_h: f64 = 132.0
+    let x = (cw - box_w) * 0.5
+    let y = SCOPE_TOP_BAR_H + (ch - SCOPE_TOP_BAR_H - box_h) * 0.42
+
+    ui_fill_round_rect(r, x, y, box_w, box_h, SCOPE_PANEL_RADIUS, sc_col_popup_bg(), 0.0)
+    ui_stroke_round_rect(r, x, y, box_w, box_h, SCOPE_PANEL_RADIUS, 1.0, sc_col_muted(), 0.0)
+
+    sc_draw_text_clipped(r, x + 14.0, y + 14.0, box_w - 28.0, 20.0, loader_status(rt_id), SCOPE_FONT_PX, sc_col_text())
+    sc_draw_text_clipped(r, x + 14.0, y + 36.0, box_w - 28.0, 18.0, url, SCOPE_FONT_PX, sc_col_muted())
+
+    let meter_x = x + 14.0
+    let meter_y = y + 66.0
+    let meter_w = box_w - 28.0
+    let pct = loader_progress(rt_id)
+    if pct >= 0 && pct <= 100 {
+        sc_draw_meter(r, meter_x, meter_y, meter_w, pct as f64 / 100.0)
+        sc_draw_text_clipped(r, meter_x, meter_y + 18.0, 80.0, 18.0, `{pct}%`, SCOPE_FONT_PX, sc_col_muted())
+    } else {
+        let raw = now / 1.4
+        let pos = raw - ((raw as i64) as f64)
+        sc_draw_meter_seg(r, meter_x, meter_y, meter_w, pos, 0.28)
+    }
+
+    if sc_draw_button(r, v, x + box_w - 94.0, y + box_h - 38.0, 80.0, SCOPE_ROW_H, "Cancel", true, false, sc_col_panel_hi()) {
+        return page_event { PAGE_ACT_CANCEL, "" }
+    }
+    return page_event_none()
+}
+
+fn page_draw_console_lines(r: ref ui_renderer, v: ref view, tab_idx: i32, rt_id: i32, x: f64, y: f64, w: f64, h: f64, text: str, col: u32) {
+    let gen = scope_tab_console_generation(rt_id)
+    let line_h = ui_text_line_height(r, SCOPE_MONO_PX, UI_FONT_MONO)
+    if line_h < 16.0 { line_h = 16.0 }
+
+    let total_lines = 1
+    for i in 0 to text.len {
+        if sc_byte(text, i) == 10 { total_lines = total_lines + 1 }
+    }
+    let content_h = (total_lines as f64) * line_h + 12.0
+    let max_scroll = content_h - h
+    if max_scroll < 0.0 { max_scroll = 0.0 }
+
+    let tab = g_tabs[tab_idx]
+    let scroll = tab.console_scroll
+    let stick = tab.console_stick_bottom
+    let last_gen = tab.console_last_gen
+
+    let mx = ui_content_x(r, v.mouse_x)
+    let my = ui_content_y(r, v.mouse_y)
+    if mx >= x && mx < x + w && my >= y && my < y + h && v.scroll_y != 0.0 {
+        scroll = scroll - v.scroll_y
+        stick = scroll >= max_scroll - 2.0
+    }
+    if gen != last_gen {
+        last_gen = gen
+        if stick { scroll = max_scroll }
+    }
+    scroll = sc_clamp_f64(scroll, 0.0, max_scroll)
+    tab.console_scroll = scroll
+    tab.console_stick_bottom = stick
+    tab.console_last_gen = last_gen
+    g_tabs[tab_idx] = tab
+
+    ui_push_clip(r, x, y, w, h)
+    let py = y + 6.0 - scroll
+    let pos = 0
+    let drawn = 0
+    loop pos <= text.len {
+        let end = sc_line_end(text, pos)
+        if py + line_h >= y && py <= y + h {
+            let line = sc_strip_cr(substr(text, pos, end - pos))
+            ui_draw_text(r, x + 12.0, py, line, SCOPE_MONO_PX, col, UI_FONT_MONO)
+        }
+        py = py + line_h
+        pos = end + 1
+        drawn = drawn + 1
+        if pos > text.len || drawn > 10000 { break }
+    }
+    ui_pop_clip(r)
+    sc_draw_scrollbar(r, x + w - 5.0, y + 2.0, h - 4.0, scroll, max_scroll, content_h)
+}
+
+fn page_draw_exited(r: ref ui_renderer, v: ref view, tab_idx: i32, rt_id: i32, url: str) page_event {
+    let cw = ui_canvas_width(r) as f64
+    let ch = ui_canvas_height(r) as f64
+    let top = SCOPE_TOP_BAR_H
+    let header_h: f64 = 30.0
+
+    ui_fill_rect(r, 0.0, top + header_h - 1.0, cw, 1.0, sc_col_panel_hi(), 0.0)
+
+    let kind_s = ".ns"
+    let kind = scope_tab_entry_kind(rt_id)
+    if kind == SCOPE_KIND_NSC { kind_s = ".nsc" } else if kind == SCOPE_KIND_MOD { kind_s = "ns.mod" }
+    let status = scope_tab_exit_status(rt_id)
+    let load_s = sc_fmt_ms(scope_tab_load_ms(rt_id))
+    let meta = `exited ({status})  |  {kind_s}  |  ns_cpu {load_s}  |  {url}`
+    let ty = ui_text_v_center_y(r, top, header_h, SCOPE_FONT_PX, UI_FONT_MAIN)
+    sc_draw_text_clipped(r, 12.0, ty, cw - 172.0, header_h, meta, SCOPE_FONT_PX, sc_col_muted())
+
+    let by = top + (header_h - SCOPE_CTRL_H) * 0.5
+    if sc_draw_button(r, v, cw - 148.0, by, 68.0, SCOPE_CTRL_H, "re-run", true, false, sc_col_panel_hi()) {
+        return page_event { PAGE_ACT_RETRY, "" }
+    }
+    if sc_draw_button(r, v, cw - 74.0, by, 62.0, SCOPE_CTRL_H, "home", true, false, sc_col_panel_hi()) {
+        return page_event { PAGE_ACT_HOME, "" }
+    }
+
+    let text = scope_tab_console_text(rt_id)
+    let col = sc_col_text()
+    if text == "" {
+        text = "(no stdout output)"
+        col = sc_col_muted()
+    }
+    page_draw_console_lines(r, v, tab_idx, rt_id, 0.0, top + header_h, cw, ch - top - header_h, text, col)
+    return page_event_none()
+}
+
+fn page_draw_error(r: ref ui_renderer, v: ref view, url: str, err: str, is_fault: bool) page_event {
+    let cw = ui_canvas_width(r) as f64
+    let ch = ui_canvas_height(r) as f64
+    let box_w: f64 = 640.0
+    if box_w > cw - 32.0 { box_w = cw - 32.0 }
+    let box_h: f64 = 240.0
+    if box_h > ch - SCOPE_TOP_BAR_H - 32.0 { box_h = ch - SCOPE_TOP_BAR_H - 32.0 }
+    if box_h < 160.0 { box_h = 160.0 }
+    let x = (cw - box_w) * 0.5
+    let y = SCOPE_TOP_BAR_H + (ch - SCOPE_TOP_BAR_H - box_h) * 0.35
+
+    ui_fill_round_rect(r, x, y, box_w, box_h, SCOPE_PANEL_RADIUS, sc_col_popup_bg(), 0.0)
+    ui_stroke_round_rect(r, x, y, box_w, box_h, SCOPE_PANEL_RADIUS, 1.0, sc_col_danger(), 0.0)
+
+    let heading = "Failed to load"
+    if is_fault { heading = "ns_cpu fault" }
+    sc_draw_text_clipped(r, x + 14.0, y + 12.0, box_w - 28.0, 20.0, heading, SCOPE_FONT_PX, sc_col_danger())
+    sc_draw_text_clipped(r, x + 14.0, y + 32.0, box_w - 28.0, 18.0, url, SCOPE_FONT_PX, sc_col_muted())
+    ui_fill_rect(r, x + 1.0, y + 54.0, box_w - 2.0, 1.0, sc_col_sel(), 0.0)
+
+    let msg = err
+    if msg == "" { msg = "Unknown error" }
+    let msg_y = y + 64.0
+    let msg_h = box_h - 114.0
+    ui_fill_round_rect(r, x + 14.0, msg_y, box_w - 28.0, msg_h, SCOPE_RADIUS, sc_col_bg(), 0.0)
+    ui_stroke_round_rect(r, x + 14.0, msg_y, box_w - 28.0, msg_h, SCOPE_RADIUS, 1.0, sc_col_sel(), 0.0)
+    ui_push_clip(r, x + 22.0, msg_y + 6.0, box_w - 44.0, msg_h - 12.0)
+    ui_draw_text_wrapped(r, x + 24.0, msg_y + 8.0, box_w - 48.0, msg, SCOPE_MONO_PX, sc_col_danger(), UI_FONT_MONO)
+    ui_pop_clip(r)
+
+    let btn_y = y + box_h - 38.0
+    if sc_draw_button(r, v, x + box_w - 182.0, btn_y, 80.0, SCOPE_ROW_H, "Retry", true, true, sc_col_panel_hi()) {
+        return page_event { PAGE_ACT_RETRY, "" }
+    }
+    if sc_draw_button(r, v, x + box_w - 94.0, btn_y, 80.0, SCOPE_ROW_H, "Home", true, false, sc_col_panel_hi()) {
+        return page_event { PAGE_ACT_HOME, "" }
+    }
+    return page_event_none()
+}
+
+fn page_draw_console_drawer(r: ref ui_renderer, v: ref view, tab_idx: i32, rt_id: i32, drawer_h: f64) page_event {
+    let cw = ui_canvas_width(r) as f64
+    let ch = ui_canvas_height(r) as f64
+    let top = ch - drawer_h
+
+    ui_fill_rect(r, 0.0, top, cw, drawer_h, sc_col_popup_bg(), 0.0)
+    ui_fill_rect(r, 0.0, top, cw, 1.0, sc_col_muted(), 0.0)
+    ui_fill_rect(r, 0.0, top + DRAWER_TITLE_H - 1.0, cw, 1.0, sc_col_sel(), 0.0)
+
+    let frames = scope_tab_frame_count(rt_id)
+    let load_s = sc_fmt_ms(scope_tab_load_ms(rt_id))
+    let fms_s = sc_fmt_ms(scope_tab_frame_ms(rt_id))
+    let used_s = sc_fmt_bytes(scope_tab_mem_used(rt_id))
+    let res_s = sc_fmt_bytes(scope_tab_mem_reserved(rt_id))
+    let tab_num = tab_idx + 1
+    let info = `Tab #{tab_num}  load {load_s}  frame #{frames} ({fms_s})  mem {used_s} / {res_s}`
+    let ty = ui_text_v_center_y(r, top, DRAWER_TITLE_H, SCOPE_FONT_PX, UI_FONT_MAIN)
+    sc_draw_text_clipped(r, 12.0, ty, cw - 110.0, DRAWER_TITLE_H, info, SCOPE_FONT_PX, sc_col_text())
+
+    let act = page_event_none()
+    if sc_draw_button(r, v, cw - 88.0, top + 5.0, 54.0, 20.0, "clear", true, false, sc_col_panel_hi()) {
+        act = page_event { PAGE_ACT_CLEAR_CONSOLE, "" }
+    }
+    if sc_draw_button(r, v, cw - 28.0, top + 5.0, 22.0, 20.0, "x", true, false, sc_col_panel_hi()) {
+        act = page_event { PAGE_ACT_CLOSE_CONSOLE, "" }
+    }
+
+    let text = scope_tab_console_text(rt_id)
+    let col = sc_col_text()
+    if text == "" {
+        text = "(console empty)"
+        col = sc_col_muted()
+    }
+    page_draw_console_lines(r, v, tab_idx, rt_id, 0.0, top + DRAWER_TITLE_H, cw, drawer_h - DRAWER_TITLE_H, text, col)
+    return act
+}

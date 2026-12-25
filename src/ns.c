@@ -4431,7 +4431,7 @@ static void ns_win_link(ns_ssa_module *ssa, ns_str output) {
         "libgpu.a", "libview.a", "libio.a", "libos.a", "libnet.a",
         "libcompress.a",
         "libaudio.a", "libhttp.a", "libui.a", "libdesktop.a",
-        "libwasm_dev.a",
+        "libwasm_dev.a", "libscope.a",
     };
     for (size_t i = 0; i < sizeof(providers) / sizeof(*providers); ++i) {
         ns_str provider = ns_path_join(lib, ns_str_cstr(providers[i]));
@@ -5388,6 +5388,7 @@ static ns_bool ns_project_module_embeddable(ns_str module) {
            ns_str_equals(module, ns_str_cstr("io")) ||
            ns_str_equals(module, ns_str_cstr("compress")) ||
            ns_str_equals(module, ns_str_cstr("audio")) ||
+           ns_str_equals(module, ns_str_cstr("font")) ||
            ns_str_equals(module, ns_str_cstr("safetensors"));
 }
 

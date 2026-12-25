@@ -1,0 +1,193 @@
+// URL, remote Git repository, and local path normalization for ns_scope.
+use std
+use os
+
+lit ADDR_EMPTY = 0
+lit ADDR_REMOTE_NSC = 1
+lit ADDR_REMOTE_NS = 2
+lit ADDR_GIT_REPO = 3
+lit ADDR_LOCAL_NSC = 4
+lit ADDR_LOCAL_NS = 5
+lit ADDR_LOCAL_DIR = 6
+
+struct scope_target {
+    raw: str,
+    display: str,
+    kind: i32,
+    repo_url: str,
+    branch: str,
+    subpath: str,
+    local_path: str,
+    cache_key: str,
+    label: str
+}
+
+fn scope_target_empty() scope_target {
+    return scope_target { "", "", ADDR_EMPTY, "", "", "", "", "", "" }
+}
+
+fn scope_url_strip_query_frag(url: str) str {
+    let q = sc_find(url, "?")
+    let h = sc_find(url, "#")
+    let cut = url.len
+    if q >= 0 && q < cut { cut = q }
+    if h >= 0 && h < cut { cut = h }
+    return substr(url, 0, cut)
+}
+
+fn scope_url_fragment(url: str) str {
+    let h = sc_find(url, "#")
+    if h < 0 || h + 1 >= url.len { return "" }
+    return sc_trim(substr(url, h + 1, url.len - h - 1))
+}
+
+fn scope_cache_key_for(text: str, name_hint: str) str {
+    let h = os_text_hash(text)
+    let short_h = h
+    if h.len > 12 { short_h = substr(h, 0, 12) }
+    if short_h == "" { short_h = "000000000000" }
+    let slug = sc_sanitize_slug(sc_strip_ext(name_hint, ".git"))
+    return slug + "-" + short_h
+}
+
+fn scope_expand_local(path: str, base_cwd: str) str {
+    let p = sc_trim(path)
+    if p == "~" {
+        let home = os_env("HOME")
+        if home != "" { return sc_path_norm(home) }
+    } else if sc_starts_with(p, "~/") {
+        let home = os_env("HOME")
+        if home != "" { return sc_path_norm(sc_path_join(home, substr(p, 2, p.len - 2))) }
+    }
+    if sc_is_abs_path(p) { return sc_path_norm(p) }
+    if base_cwd != "" { return sc_path_norm(sc_path_join(base_cwd, p)) }
+    return sc_path_norm(p)
+}
+
+fn scope_is_git_host_shorthand(s: str) bool {
+    let lo = sc_to_lower(s)
+    return sc_starts_with(lo, "github.com/") ||
+           sc_starts_with(lo, "gitlab.com/") ||
+           sc_starts_with(lo, "codeberg.org/") ||
+           sc_starts_with(lo, "bitbucket.org/") ||
+           sc_starts_with(lo, "gitee.com/")
+}
+
+fn scope_parse_github_tree(url: str, base_url_out: [str], branch_out: [str], sub_out: [str]) bool {
+    let marker = "/tree/"
+    let idx = sc_find(url, marker)
+    if idx <= 0 { return false }
+    let lo = sc_to_lower(url)
+    if !sc_contains(lo, "github.com/") && !sc_contains(lo, "gitlab.com/") && !sc_contains(lo, "gitee.com/") {
+        return false
+    }
+    let repo_part = substr(url, 0, idx)
+    let rest = substr(url, idx + marker.len, url.len - idx - marker.len)
+    if rest == "" { return false }
+    let slash = sc_find(rest, "/")
+    if slash < 0 {
+        base_url_out[0] = repo_part
+        branch_out[0] = rest
+        sub_out[0] = ""
+        return true
+    }
+    base_url_out[0] = repo_part
+    branch_out[0] = substr(rest, 0, slash)
+    sub_out[0] = sc_trim_slashes_end(substr(rest, slash + 1, rest.len - slash - 1))
+    return true
+}
+
+fn scope_parse_remote_url(raw: str, url_in: str, frag: str) scope_target {
+    let url = url_in
+    if scope_is_git_host_shorthand(url) {
+        url = "https://" + url
+    }
+    let clean = scope_url_strip_query_frag(url)
+    let lo = sc_to_lower(clean)
+    let base_name = sc_path_basename(clean)
+    let display = url
+    if frag != "" { display = url + "#" + frag }
+
+    if sc_starts_with(lo, "http://") || sc_starts_with(lo, "https://") {
+        if sc_ends_with(lo, ".nsc") {
+            let label = sc_strip_ext(base_name, ".nsc")
+            let key = scope_cache_key_for(clean, base_name)
+            return scope_target { raw, display, ADDR_REMOTE_NSC, clean, "", "", "", key, label }
+        }
+        if sc_ends_with(lo, ".ns") {
+            let label = sc_strip_ext(base_name, ".ns")
+            let key = scope_cache_key_for(clean, base_name)
+            return scope_target { raw, display, ADDR_REMOTE_NS, clean, "", "", "", key, label }
+        }
+    }
+
+    let repo_url = clean
+    let branch = ""
+    let sub = frag
+    let out_repo = [str](1)
+    let out_br = [str](1)
+    let out_sub = [str](1)
+    if scope_parse_github_tree(clean, out_repo, out_br, out_sub) {
+        repo_url = out_repo[0]
+        branch = out_br[0]
+        if out_sub[0] != "" { sub = out_sub[0] }
+    }
+    repo_url = sc_trim_slashes_end(repo_url)
+    let label = sc_strip_ext(sc_path_basename(repo_url), ".git")
+    if sub != "" { label = sc_path_basename(sub) }
+    let key = scope_cache_key_for(repo_url, sc_path_basename(repo_url))
+    return scope_target { raw, display, ADDR_GIT_REPO, repo_url, branch, sub, "", key, label }
+}
+
+fn scope_parse_local_target(raw: str, path_in: str, frag: str, base_cwd: str) scope_target {
+    let full = scope_expand_local(path_in, base_cwd)
+    let lo = sc_to_lower(full)
+    let base_name = sc_path_basename(full)
+    let key = scope_cache_key_for(full, base_name)
+    if sc_ends_with(lo, ".nsc") {
+        let label = sc_strip_ext(base_name, ".nsc")
+        return scope_target { raw, full, ADDR_LOCAL_NSC, "", "", "", full, key, label }
+    }
+    if sc_ends_with(lo, ".ns") {
+        let label = sc_strip_ext(base_name, ".ns")
+        return scope_target { raw, full, ADDR_LOCAL_NS, "", "", "", full, key, label }
+    }
+    let display = full
+    if frag != "" { display = full + "#" + frag }
+    let label = base_name
+    if frag != "" { label = sc_path_basename(frag) }
+    return scope_target { raw, display, ADDR_LOCAL_DIR, "", "", frag, full, key, label }
+}
+
+fn scope_parse_address(raw_in: str, base_cwd: str) scope_target {
+    let raw = sc_trim(raw_in)
+    if raw == "" { return scope_target_empty() }
+
+    let frag = scope_url_fragment(raw)
+    let no_frag = raw
+    let hash = sc_find(raw, "#")
+    if hash >= 0 { no_frag = sc_trim(substr(raw, 0, hash)) }
+    let lo = sc_to_lower(no_frag)
+
+    if sc_starts_with(lo, "file://") {
+        let p = substr(no_frag, 7, no_frag.len - 7)
+        if sc_ends_with(lo, ".git") {
+            let clean = sc_trim_slashes_end(no_frag)
+            let name = sc_path_basename(clean)
+            let label = sc_strip_ext(name, ".git")
+            let key = scope_cache_key_for(clean, name)
+            let disp = clean
+            if frag != "" { disp = clean + "#" + frag }
+            return scope_target { raw, disp, ADDR_GIT_REPO, clean, "", frag, "", key, label }
+        }
+        return scope_parse_local_target(raw, p, frag, base_cwd)
+    }
+
+    if sc_starts_with(lo, "http://") || sc_starts_with(lo, "https://") ||
+       sc_starts_with(lo, "ssh://") || sc_starts_with(lo, "git://") ||
+       sc_starts_with(lo, "git@") || scope_is_git_host_shorthand(no_frag) {
+        return scope_parse_remote_url(raw, no_frag, frag)
+    }
+
+    return scope_parse_local_target(raw, no_frag, frag, base_cwd)
+}

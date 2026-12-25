@@ -769,7 +769,7 @@ static const char *const ns_xcode_feature_headers[] = {
 static const char *const ns_xcode_resource_modules[] = {
     "std.ns", "shader.ns", "simd.ns", "task.ns", "view.ns", "ui.ns", "os.ns", "gpu.ns", "io.ns", "net.ns",
     "compress.ns", "audio.ns",
-    "nn.ns", "nsfont.ns",
+    "nn.ns", "nsfont.ns", "font.ns",
     "safetensors.ns",
 };
 
@@ -960,6 +960,7 @@ static ns_bool ns_xcode_validate_modules(const char *linked_source) {
             (len == 3 && strncmp(start, "net", len) == 0) ||
             (len == 8 && strncmp(start, "compress", len) == 0) || (len == 5 && strncmp(start, "audio", len) == 0) ||
             (len == 6 && strncmp(start, "nsfont", len) == 0) ||
+            (len == 4 && strncmp(start, "font", len) == 0) ||
             (len == 11 && strncmp(start, "safetensors", len) == 0)) {
             line = *end ? end + 1 : end;
             continue;

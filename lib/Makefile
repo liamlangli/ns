@@ -73,6 +73,7 @@ NS_OS_DYLIB = $(NS_BINDIR)/os$(NS_DYLIB_SUFFIX)
 NS_NET_DYLIB = $(NS_BINDIR)/net$(NS_DYLIB_SUFFIX)
 NS_HTTP_DYLIB = $(NS_BINDIR)/http$(NS_DYLIB_SUFFIX)
 NS_WASM_DEV_DYLIB = $(NS_BINDIR)/wasm_dev$(NS_DYLIB_SUFFIX)
+NS_SCOPE_DYLIB = $(NS_BINDIR)/scope$(NS_DYLIB_SUFFIX)
 NS_VIEW_DYLIB = $(NS_BINDIR)/view$(NS_DYLIB_SUFFIX)
 NS_GPU_DYLIB = $(NS_BINDIR)/gpu$(NS_DYLIB_SUFFIX)
 NS_UI_DYLIB = $(NS_BINDIR)/ui$(NS_DYLIB_SUFFIX)
@@ -84,6 +85,7 @@ NS_OS_STATIC = $(NS_BINDIR)/libos.a
 NS_NET_STATIC = $(NS_BINDIR)/libnet.a
 NS_HTTP_STATIC = $(NS_BINDIR)/libhttp.a
 NS_WASM_DEV_STATIC = $(NS_BINDIR)/libwasm_dev.a
+NS_SCOPE_STATIC = $(NS_BINDIR)/libscope.a
 NS_VIEW_STATIC = $(NS_BINDIR)/libview.a
 NS_GPU_STATIC = $(NS_BINDIR)/libgpu.a
 NS_UI_STATIC = $(NS_BINDIR)/libui.a
@@ -95,6 +97,29 @@ NS_OS_OBJS = $(NS_BINDIR)/lib/os.o
 NS_NET_OBJS = $(NS_BINDIR)/lib/net.o
 NS_HTTP_OBJS = $(NS_BINDIR)/lib/http.o
 NS_WASM_DEV_OBJS = $(NS_BINDIR)/lib/wasm_dev.o
+NS_SCOPE_OBJS = $(NS_BINDIR)/lib/scope.o
+NS_SCOPE_RT_DIR = $(NS_BINDIR)/scope_rt
+NS_SCOPE_RT_SRCS = \
+	src/ns_cpu.c \
+	src/ns_cpu_gen.c \
+	src/ns_ssa.c \
+	src/ns_ast.c \
+	src/ns_ast_stmt.c \
+	src/ns_ast_expr.c \
+	src/ns_ast_print.c \
+	src/ns_token.c \
+	src/ns_shader.c \
+	src/ns_wgsl.c \
+	src/ns_vm_parse.c \
+	src/ns_vm_eval.c \
+	src/ns_vm_lib.c \
+	src/ns_vm_print.c \
+	src/ns_task.c \
+	src/ns_type.c \
+	src/ns_os.c \
+	src/ns_profile.c \
+	src/ns_fmt.c
+NS_SCOPE_RT_OBJS = $(patsubst src/%.c,$(NS_SCOPE_RT_DIR)/%.o,$(NS_SCOPE_RT_SRCS))
 NS_VIEW_OBJS = $(NS_BINDIR)/lib/view.o
 NS_GPU_OBJS = $(NS_BINDIR)/lib/gpu.o
 NS_UI_OBJS = $(NS_BINDIR)/lib/ui.o
@@ -111,6 +136,7 @@ ifeq ($(NS_OS), $(NS_LINUX))
 else ifeq ($(NS_OS), $(NS_DARWIN))
 	NS_IO_OBJS += $(NS_BINDIR)/lib/io.image.apple.o
 	NS_HTTP_OBJS += $(NS_BINDIR)/lib/http.apple.o
+	NS_SCOPE_OBJS += $(NS_BINDIR)/lib/scope.apple.o
 	NS_OS_OBJS += $(NS_BINDIR)/lib/os.osx.o $(NS_BINDIR)/lib/os.haptic.apple.o $(NS_BINDIR)/lib/os.motion.apple.o
 	NS_VIEW_OBJS += $(NS_BINDIR)/lib/view.osx.o $(NS_BINDIR)/lib/view.gamepad.apple.o
 	NS_GPU_OBJS += $(NS_BINDIR)/lib/gpu.metal.o
@@ -140,6 +166,7 @@ NS_STD_SHARED = \
 	$(NS_GPU_DYLIB) \
 	$(NS_VIEW_DYLIB) \
 	$(NS_UI_DYLIB) \
+	$(NS_SCOPE_DYLIB) \
 	$(NS_COMPRESS_DYLIB)
 
 NS_STD_STATIC = \
@@ -151,6 +178,7 @@ NS_STD_STATIC = \
 	$(NS_GPU_STATIC) \
 	$(NS_VIEW_STATIC) \
 	$(NS_UI_STATIC) \
+	$(NS_SCOPE_STATIC) \
 	$(NS_COMPRESS_STATIC)
 
 ifeq ($(NS_OS), $(NS_DARWIN))
@@ -200,6 +228,26 @@ $(NS_HTTP_DYLIB): $(NS_HTTP_OBJS) $(NS_NET_DYLIB) | $(NS_BINDIR)
 
 $(NS_WASM_DEV_DYLIB): $(NS_WASM_DEV_OBJS) | $(NS_BINDIR)
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $^ -o $@ $(NS_DYLIB_DEPS)
+
+$(NS_SCOPE_RT_DIR):
+	$(Q)$(NS_MKDIR) $@
+
+$(NS_SCOPE_RT_DIR)/%.o: src/%.c $(NS_HEADERS) | $(NS_SCOPE_RT_DIR)
+	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -fvisibility=hidden -g $< -o $@ $(NS_INC) $(NS_CFLAGS)
+
+$(NS_BINDIR)/lib/scope.apple.o: lib/src/scope.apple.m $(NS_HEADERS) $(NS_LIB_HEADERS) | $(NS_DIRS)
+	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -fobjc-arc -g $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS)
+
+NS_SCOPE_DYLIB_DEPS = $(NS_HTTP_DYLIB_DEPS)
+ifeq ($(NS_OS), $(NS_LINUX))
+	NS_SCOPE_DYLIB_DEPS += -Wl,--allow-shlib-undefined
+endif
+
+$(NS_SCOPE_DYLIB): $(NS_SCOPE_OBJS) $(NS_SCOPE_RT_OBJS) $(NS_VIEW_DYLIB) $(NS_GPU_DYLIB) $(NS_UI_DYLIB) $(NS_OS_DYLIB) | $(NS_BINDIR)
+	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $(NS_SCOPE_OBJS) $(NS_SCOPE_RT_OBJS) $(NS_VIEW_DYLIB) $(NS_GPU_DYLIB) $(NS_UI_DYLIB) $(NS_OS_DYLIB) -o $@ $(NS_SCOPE_DYLIB_DEPS)
+
+$(NS_SCOPE_STATIC): $(NS_SCOPE_OBJS) $(NS_SCOPE_RT_OBJS) | $(NS_BINDIR)
+	$(Q)$(call ns_step,AR,$@,hide) $(NS_AR) rcs $@ $^
 
 $(NS_GPU_DYLIB): $(NS_GPU_OBJS) $(if $(filter $(NS_WIN),$(NS_OS)),$(NS_VIEW_DYLIB),) | $(NS_BINDIR)
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $(NS_GPU_OBJS) $(if $(filter $(NS_WIN),$(NS_OS)),$(NS_VIEW_DYLIB),) -o $@ $(NS_GPU_DYLIB_DEPS)

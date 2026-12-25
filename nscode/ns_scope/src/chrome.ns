@@ -1,0 +1,238 @@
+// Top tab strip and navigation bar matching nscode/ns_lens translucent monochrome chrome.
+use std
+use view
+use ui
+use scope
+
+lit SCOPE_NAV_BTN_W: f64 = 24.0
+lit SCOPE_NAV_BTN_GAP: f64 = 4.0
+lit SCOPE_TAB_MAX_W: f64 = 220.0
+lit SCOPE_TAB_MIN_W: f64 = 64.0
+lit SCOPE_TAB_GAP: f64 = 4.0
+lit SCOPE_TAB_PLUS_W: f64 = 24.0
+
+lit CHROME_ACT_NONE = 0
+lit CHROME_ACT_BACK = 1
+lit CHROME_ACT_FORWARD = 2
+lit CHROME_ACT_RELOAD = 3
+lit CHROME_ACT_STOP = 4
+lit CHROME_ACT_HOME = 5
+lit CHROME_ACT_BOOKMARK = 6
+lit CHROME_ACT_CONSOLE = 7
+lit CHROME_ACT_TAB_SELECT = 8
+lit CHROME_ACT_TAB_NEW = 9
+lit CHROME_ACT_TAB_CLOSE = 10
+
+struct chrome_event {
+    kind: i32,
+    tab_idx: i32
+}
+
+fn chrome_event_none() chrome_event {
+    return chrome_event { CHROME_ACT_NONE, -1 }
+}
+
+fn chrome_badge_text(rt_id: i32) str {
+    if loader_is_active(rt_id) { return "loading" }
+    let st = scope_tab_state(rt_id)
+    if st == SCOPE_STATE_FAULT || loader_error(rt_id) != "" { return "fault" }
+    if st == SCOPE_STATE_RUNNING {
+        let used = scope_tab_mem_used(rt_id)
+        if used > 0 { return "ns_cpu · " + sc_fmt_bytes(used) }
+        return "ns_cpu"
+    }
+    let kind = scope_tab_entry_kind(rt_id)
+    if kind == SCOPE_KIND_NSC { return "ns_cpu .nsc" }
+    if kind == SCOPE_KIND_MOD { return "ns_cpu ns.mod" }
+    if kind == SCOPE_KIND_SCRIPT { return "ns_cpu .ns" }
+    return "ns_cpu"
+}
+
+fn chrome_badge_color(rt_id: i32) u32 {
+    if loader_is_active(rt_id) { return sc_col_text() }
+    let st = scope_tab_state(rt_id)
+    if st == SCOPE_STATE_FAULT || loader_error(rt_id) != "" { return sc_col_danger() }
+    if st == SCOPE_STATE_RUNNING { return sc_col_accent() }
+    if st == SCOPE_STATE_EXITED { return sc_col_text() }
+    return sc_col_muted()
+}
+
+fn chrome_tab_dot_color(rt_id: i32) u32 {
+    if loader_is_active(rt_id) { return sc_col_accent() }
+    let st = scope_tab_state(rt_id)
+    if st == SCOPE_STATE_FAULT || loader_error(rt_id) != "" { return sc_col_danger() }
+    if st == SCOPE_STATE_RUNNING { return sc_col_live() }
+    return sc_col_sel()
+}
+
+fn chrome_draw_tab_bar(r: ref ui_renderer, v: ref view, cw: f64, over_guest: bool) chrome_event {
+    let bar_bg = sc_col_tab_bar()
+    if over_guest { bar_bg = sc_col_tab_bar_float() }
+    ui_fill_rect(r, 0.0, 0.0, cw, SCOPE_TAB_BAR_H, bar_bg, 0.0)
+    ui_fill_rect(r, 0.0, SCOPE_TAB_BAR_H - 1.0, cw, 1.0, sc_col_panel_hi(), 0.0)
+
+    let count = g_tab_count
+    if count < 1 { count = 1 }
+    let avail = cw - 16.0 - SCOPE_TAB_PLUS_W - SCOPE_TAB_GAP - (SCOPE_TAB_GAP * ((count - 1) as f64))
+    let tw = avail / (count as f64)
+    if tw > SCOPE_TAB_MAX_W { tw = SCOPE_TAB_MAX_W }
+    if tw < SCOPE_TAB_MIN_W { tw = SCOPE_TAB_MIN_W }
+
+    let ty: f64 = 3.0
+    let th: f64 = SCOPE_TAB_BAR_H - 6.0
+    let x: f64 = 8.0
+    let mx = ui_content_x(r, v.mouse_x)
+    let my = ui_content_y(r, v.mouse_y)
+    let ev = chrome_event_none()
+    let tab_px: f64 = SCOPE_FONT_PX - 1.0
+
+    for i in 0 to g_tab_count {
+        let rt_id = g_tabs[i].rt_id
+        let active = i == g_active_tab
+        let hov = mx >= x && mx < x + tw && my >= ty && my < ty + th
+
+        if active {
+            ui_fill_round_rect(r, x, ty, tw, th, SCOPE_RADIUS, sc_col_panel(), 0.0)
+            ui_stroke_round_rect(r, x, ty, tw, th, SCOPE_RADIUS, 1.0, sc_col_sel(), 0.0)
+        } else if hov {
+            ui_fill_round_rect(r, x, ty, tw, th, SCOPE_RADIUS, sc_col_panel_hi(), 0.0)
+        }
+
+        let dot_c = chrome_tab_dot_color(rt_id)
+        ui_fill_round_rect(r, x + 8.0, ty + (th - 6.0) * 0.5, 6.0, 6.0, 3.0, dot_c, 0.0)
+
+        let show_close = active || hov
+        let close_w: f64 = 16.0
+        let close_x = x + tw - close_w - 4.0
+        let close_y = ty + (th - close_w) * 0.5
+        let text_x = x + 20.0
+        let text_w = tw - 26.0
+        if show_close { text_w = close_x - text_x - 2.0 }
+
+        let title = tabs_display_title(i)
+        let fg = sc_col_muted()
+        if active { fg = sc_col_accent() } else if hov { fg = sc_col_text() }
+        let tty = ui_text_v_center_y(r, ty, th, tab_px, UI_FONT_MAIN)
+        sc_draw_text_clipped(r, text_x, tty, text_w, th, title, tab_px, fg)
+
+        let close_hov = false
+        if show_close {
+            close_hov = mx >= close_x && mx < close_x + close_w && my >= close_y && my < close_y + close_w
+            let x_col = sc_col_muted()
+            if close_hov {
+                ui_fill_round_rect(r, close_x, close_y, close_w, close_w, SCOPE_RADIUS, sc_col_sel(), 0.0)
+                x_col = sc_col_accent()
+            }
+            sc_draw_centered(r, close_x, close_y, close_w, close_w, "x", 11.0, x_col)
+        }
+
+        if v.mouse_middle_pressed && hov {
+            ev = chrome_event { CHROME_ACT_TAB_CLOSE, i }
+        } else if v.mouse_pressed && close_hov {
+            ev = chrome_event { CHROME_ACT_TAB_CLOSE, i }
+        } else if v.mouse_pressed && hov && ev.kind == CHROME_ACT_NONE {
+            ev = chrome_event { CHROME_ACT_TAB_SELECT, i }
+        }
+
+        x = x + tw + SCOPE_TAB_GAP
+    }
+
+    let plus_fill = sc_col_tab_bar()
+    if over_guest { plus_fill = sc_col_tab_bar_float() }
+    if sc_draw_button(r, v, x, ty, SCOPE_TAB_PLUS_W, th, "+", g_tab_count < SCOPE_UI_MAX_TABS, false, plus_fill) {
+        ev = chrome_event { CHROME_ACT_TAB_NEW, -1 }
+    }
+    return ev
+}
+
+fn chrome_draw_progress(r: ref ui_renderer, cw: f64, rt_id: i32, now: f64) {
+    if !loader_is_active(rt_id) { return }
+    let y = SCOPE_TOP_BAR_H - 1.5
+    let pct = loader_progress(rt_id)
+    if pct >= 0 && pct <= 100 {
+        let pw = cw * (pct as f64 / 100.0)
+        ui_fill_rect(r, 0.0, y, pw, 1.5, sc_col_accent(), 0.0)
+        return
+    }
+    let seg_w = cw * 0.22
+    let raw = now / 1.4
+    let frac = raw - ((raw as i64) as f64)
+    let px = -seg_w + (cw + seg_w) * frac
+    ui_push_clip(r, 0.0, y, cw, 1.5)
+    ui_fill_rect(r, px, y, seg_w, 1.5, sc_col_muted(), 0.0)
+    ui_pop_clip(r)
+}
+
+fn chrome_frame(r: ref ui_renderer, v: ref view, now: f64, tab_idx: i32, rt_id: i32, console_open: bool, over_guest: bool) chrome_event {
+    let cw = ui_canvas_width(r) as f64
+    let ev = chrome_draw_tab_bar(r, v, cw, over_guest)
+
+    let nav_y = SCOPE_TAB_BAR_H
+    let bar_bg = sc_col_panel()
+    if over_guest { bar_bg = sc_col_bar() }
+    ui_fill_rect(r, 0.0, nav_y, cw, SCOPE_NAV_BAR_H, bar_bg, 0.0)
+    ui_fill_rect(r, 0.0, SCOPE_TOP_BAR_H - 1.0, cw, 1.0, sc_col_panel_hi(), 0.0)
+
+    let by = nav_y + (SCOPE_NAV_BAR_H - SCOPE_CTRL_H) * 0.5
+    let x: f64 = 8.0
+    let fill = sc_col_panel()
+
+    if sc_draw_button(r, v, x, by, SCOPE_NAV_BTN_W, SCOPE_CTRL_H, "<", tab_hist_can_back(tab_idx), false, fill) {
+        ev = chrome_event { CHROME_ACT_BACK, tab_idx }
+    }
+    x = x + SCOPE_NAV_BTN_W + SCOPE_NAV_BTN_GAP
+
+    if sc_draw_button(r, v, x, by, SCOPE_NAV_BTN_W, SCOPE_CTRL_H, ">", tab_hist_can_forward(tab_idx), false, fill) {
+        ev = chrome_event { CHROME_ACT_FORWARD, tab_idx }
+    }
+    x = x + SCOPE_NAV_BTN_W + SCOPE_NAV_BTN_GAP
+
+    let cur_url = tab_hist_current(tab_idx)
+    if loader_is_active(rt_id) {
+        if sc_draw_button(r, v, x, by, SCOPE_NAV_BTN_W, SCOPE_CTRL_H, "x", true, false, fill) {
+            ev = chrome_event { CHROME_ACT_STOP, tab_idx }
+        }
+    } else {
+        if sc_draw_button(r, v, x, by, SCOPE_NAV_BTN_W, SCOPE_CTRL_H, "r", cur_url != "", false, fill) {
+            ev = chrome_event { CHROME_ACT_RELOAD, tab_idx }
+        }
+    }
+    x = x + SCOPE_NAV_BTN_W + SCOPE_NAV_BTN_GAP
+
+    if sc_draw_button(r, v, x, by, SCOPE_NAV_BTN_W, SCOPE_CTRL_H, "~", true, false, fill) {
+        ev = chrome_event { CHROME_ACT_HOME, tab_idx }
+    }
+    x = x + SCOPE_NAV_BTN_W + 8.0
+
+    let rx = cw - 8.0
+    let con_w: f64 = 30.0
+    rx = rx - con_w
+    if sc_draw_button(r, v, rx, by, con_w, SCOPE_CTRL_H, ">_", true, console_open, fill) {
+        ev = chrome_event { CHROME_ACT_CONSOLE, tab_idx }
+    }
+    rx = rx - 8.0
+
+    let badge = chrome_badge_text(rt_id)
+    let bcol = chrome_badge_color(rt_id)
+    let bw = ui_text_width(r, badge, SCOPE_MONO_PX, UI_FONT_MAIN)
+    if bw <= 0.0 { bw = (badge.len as f64) * 6.8 }
+    rx = rx - bw
+    let bty = ui_text_v_center_y(r, by, SCOPE_CTRL_H, SCOPE_MONO_PX, UI_FONT_MAIN)
+    sc_draw_text_clipped(r, rx, bty, bw + 1.0, SCOPE_CTRL_H, badge, SCOPE_MONO_PX, bcol)
+    rx = rx - 8.0
+
+    let starred = bookmark_has(cur_url)
+    rx = rx - SCOPE_NAV_BTN_W
+    if sc_draw_button(r, v, rx, by, SCOPE_NAV_BTN_W, SCOPE_CTRL_H, "*", cur_url != "", starred, fill) {
+        ev = chrome_event { CHROME_ACT_BOOKMARK, tab_idx }
+    }
+    rx = rx - 8.0
+
+    let url_w = rx - x
+    if url_w < 80.0 { url_w = 80.0 }
+    url_bar_update_mouse(r, v, x, by, url_w, SCOPE_CTRL_H)
+    url_bar_draw(r, x, by, url_w, SCOPE_CTRL_H, now)
+
+    chrome_draw_progress(r, cw, rt_id, now)
+    return ev
+}

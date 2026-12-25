@@ -519,6 +519,7 @@ ns_return_define(ptr, void *);
 
 void ns_return_print_error(ns_return_state s, ns_return e);
 void ns_return_set_error_handler(void (*handler)(ns_return_state, ns_return));
+void ns_return_set_recover(ns_bool enabled);
 
 #ifdef NS_DEBUG
     #define ns_return_error(t, l, err, m) (ns_return_print_error(err, (ns_return){.msg = ns_str_cstr(m), .loc = l}), (ns_return_##t){.s = err, .e = {.msg = ns_str_cstr(m), .loc = l}})

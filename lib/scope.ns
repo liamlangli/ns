@@ -1,0 +1,69 @@
+mod scope
+
+use view
+
+lit SCOPE_MAX_TABS = 32
+
+lit SCOPE_STATE_IDLE = 0
+lit SCOPE_STATE_RUNNING = 1
+lit SCOPE_STATE_EXITED = 2
+lit SCOPE_STATE_FAULT = 3
+
+lit SCOPE_KIND_NONE = 0
+lit SCOPE_KIND_NSC = 1
+lit SCOPE_KIND_SCRIPT = 2
+lit SCOPE_KIND_MOD = 3
+
+ref fn scope_host_attach(v: ref view, top_inset: f64)
+ref fn scope_host_set_chrome(top_inset: f64, bottom_inset: f64, guest_has_keyboard: bool, guest_has_pointer: bool)
+ref fn scope_host_set_default_font(nsfont_path: str)
+
+ref fn scope_is_nsc_file(path: str) bool
+ref fn scope_compile_source_to_nsc(source: str, filename: str, out_nsc_path: str) bool
+ref fn scope_compile_error() str
+
+ref fn scope_tab_create() i32
+ref fn scope_tab_destroy(tab_id: i32)
+ref fn scope_tab_load_nsc(tab_id: i32, nsc_path: str, work_dir: str, entry_kind: i32) bool
+ref fn scope_tab_frame(tab_id: i32, now_seconds: f64) bool
+ref fn scope_tab_unload(tab_id: i32)
+
+ref fn scope_tab_state(tab_id: i32) i32
+ref fn scope_tab_entry_kind(tab_id: i32) i32
+ref fn scope_tab_title(tab_id: i32) str
+ref fn scope_tab_error(tab_id: i32) str
+ref fn scope_tab_exit_status(tab_id: i32) i64
+ref fn scope_tab_close_requested(tab_id: i32) bool
+ref fn scope_tab_has_view(tab_id: i32) bool
+ref fn scope_tab_frame_count(tab_id: i32) i64
+ref fn scope_tab_load_ms(tab_id: i32) f64
+ref fn scope_tab_frame_ms(tab_id: i32) f64
+
+ref fn scope_tab_console_text(tab_id: i32) str
+ref fn scope_tab_console_generation(tab_id: i32) i32
+ref fn scope_tab_console_clear(tab_id: i32)
+
+ref fn scope_tab_mem_used(tab_id: i32) i64
+ref fn scope_tab_mem_committed(tab_id: i32) i64
+ref fn scope_tab_mem_reserved(tab_id: i32) i64
+
+ref fn scope_guest_load_nsc(nsc_path: str, work_dir: str, entry_kind: i32) bool
+ref fn scope_guest_frame(now_seconds: f64) bool
+ref fn scope_guest_unload()
+
+ref fn scope_guest_state() i32
+ref fn scope_guest_entry_kind() i32
+ref fn scope_guest_title() str
+ref fn scope_guest_error() str
+ref fn scope_guest_exit_status() i64
+ref fn scope_guest_close_requested() bool
+ref fn scope_guest_has_view() bool
+ref fn scope_guest_frame_count() i64
+ref fn scope_guest_load_ms() f64
+ref fn scope_guest_frame_ms() f64
+
+ref fn scope_console_text() str
+ref fn scope_console_generation() i32
+ref fn scope_console_clear()
+
+ref fn scope_download_file(url: str, dest_path: str, timeout_ms: i32) i32

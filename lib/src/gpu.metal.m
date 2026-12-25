@@ -664,7 +664,10 @@ static void gpu_mtl_capture_end_if_started(void) {
 }
 
 ns_bool gpu_request_device(view* v) {
-    if (_state.valid && _state.device.device != nil && _state.owner_view == v) return true;
+    if (_state.valid && _state.device.device != nil &&
+        (_state.owner_view == v ||
+         (v && _state.owner_view && v->native_window &&
+          v->native_window == _state.owner_view->native_window))) return true;
     _state.owner_view = v;
     _state.semaphore = dispatch_semaphore_create(GPU_SWAP_BUFFER_COUNT);
     if (v != NULL && v->gpu_device != NULL) {

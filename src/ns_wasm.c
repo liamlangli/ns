@@ -2713,6 +2713,7 @@ static ns_bool ns_wasm_portable_use(ns_str module) {
     // middleware.
     return ns_wasm_supported_module(module) || ns_str_equals(module, ns_str_cstr("simd")) ||
            ns_str_equals(module, ns_str_cstr("nn")) ||
+           ns_str_equals(module, ns_str_cstr("font")) ||
            ns_str_equals(module, ns_str_cstr("nsfont"));
 }
 

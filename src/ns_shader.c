@@ -397,13 +397,76 @@ static ns_bool ns_shader_hlsl_reserved(ns_str token) {
     return false;
 }
 
-// Emit a user-defined identifier, escaping HLSL reserved words and colliding
-// `ns_hlsl_*` names injectively at emission time so target HLSL syntax emitted
+#define NS_SHADER_MSL_ESCAPE_PREFIX "ns_msl_"
+
+static ns_bool ns_shader_msl_is_vec_or_mat(ns_str token) {
+    static const char *vec_bases[] = {
+        "bool", "char", "uchar", "short", "ushort", "int", "uint",
+        "long", "ulong", "half", "float",
+    };
+    ns_str body = token;
+    if (ns_str_starts_with(body, ns_str_cstr("packed_"))) {
+        body = ns_str_range(body.data + 7, body.len - 7);
+    }
+    for (szt i = 0; i < sizeof(vec_bases) / sizeof(vec_bases[0]); ++i) {
+        i32 blen = (i32)strlen(vec_bases[i]);
+        if (body.len != blen + 1 && body.len != blen + 3) continue;
+        ns_str prefix = ns_str_range(body.data, blen);
+        if (!ns_str_equals(prefix, ns_str_cstr(vec_bases[i]))) continue;
+        i8 d0 = body.data[blen];
+        if (d0 < '2' || d0 > '4') continue;
+        if (body.len == blen + 1) return true;
+        if (body.len == blen + 3 && body.data[blen + 1] == 'x' &&
+            body.data[blen + 2] >= '2' && body.data[blen + 2] <= '4' &&
+            (ns_str_equals(prefix, ns_str_cstr("half")) || ns_str_equals(prefix, ns_str_cstr("float")))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static ns_bool ns_shader_msl_reserved(ns_str token) {
+    if (ns_shader_msl_is_vec_or_mat(token)) return true;
+
+    static const char *words[] = {
+        /* MSL stage, address-space, scalar, and built-in object keywords */
+        "vertex", "fragment", "kernel", "device", "constant", "thread",
+        "threadgroup", "threadgroup_imageblock", "ray_data", "object_data",
+        "half", "bfloat", "uchar", "ushort", "uint", "ulong",
+        "size_t", "ptrdiff_t", "intptr_t", "uintptr_t",
+        "sampler", "texture1d", "texture2d", "texture3d", "texturecube",
+        "depth2d", "metal",
+        /* C++14 reserved keywords inherited by MSL */
+        "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor",
+        "bool", "break", "case", "catch", "char", "char16_t", "char32_t",
+        "class", "compl", "const", "constexpr", "const_cast", "continue",
+        "decltype", "default", "delete", "do", "double", "dynamic_cast", "else",
+        "enum", "explicit", "export", "extern", "false", "float", "for",
+        "friend", "goto", "if", "inline", "int", "long", "mutable", "namespace",
+        "new", "noexcept", "not", "not_eq", "nullptr", "operator", "or",
+        "or_eq", "private", "protected", "public", "register",
+        "reinterpret_cast", "return", "short", "signed", "sizeof", "static",
+        "static_assert", "static_cast", "struct", "switch", "template", "this",
+        "thread_local", "throw", "true", "try", "typedef", "typeid", "typename",
+        "union", "unsigned", "using", "virtual", "void", "volatile", "wchar_t",
+        "while", "xor", "xor_eq",
+    };
+    for (szt i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+        if (ns_str_equals(token, ns_str_cstr(words[i]))) return true;
+    }
+    return false;
+}
+
+// Emit a user-defined identifier, escaping HLSL and MSL reserved words and
+// colliding prefix names injectively at emission time so target syntax emitted
 // by ns_shader.c is never rewritten.
 static void ns_shader_emit_ident(ns_shader_emit *e, ns_str *dst, ns_str name) {
     if (e->target == NS_SHADER_HLSL &&
         (ns_shader_hlsl_reserved(name) || ns_str_starts_with(name, ns_str_cstr(NS_SHADER_HLSL_ESCAPE_PREFIX)))) {
         ns_shader_cstr(dst, NS_SHADER_HLSL_ESCAPE_PREFIX);
+    } else if (e->target == NS_SHADER_MSL &&
+               (ns_shader_msl_reserved(name) || ns_str_starts_with(name, ns_str_cstr(NS_SHADER_MSL_ESCAPE_PREFIX)))) {
+        ns_shader_cstr(dst, NS_SHADER_MSL_ESCAPE_PREFIX);
     }
     ns_shader_str(dst, name);
 }

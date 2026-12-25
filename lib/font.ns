@@ -1,0 +1,5726 @@
+mod font
+
+use std
+use os
+use compress
+use gpu
+use shader
+use nsfont
+
+// Pure Nanoscript SFNT/TrueType/TTC/CFF/WOFF1 font parser, kerning extractor,
+// ShelfPacker layout, and GPU/CPU MSDF atlas builder for runtime & CLI use.
+
+
+// ---- util -----------------------------------------------------------------
+
+// ---- binary readers & writers on [u8] -------------------------------------
+
+fn u_get_u8(buf: [u8], pos: i32) i32 {
+    if pos < 0 || pos >= buf.len { return 0 }
+    return (buf[pos] as i32) & 255
+}
+
+fn u_read_u16_be(buf: [u8], pos: i32) i32 {
+    return (u_get_u8(buf, pos) << 8) | u_get_u8(buf, pos + 1)
+}
+
+fn u_read_i16_be(buf: [u8], pos: i32) i32 {
+    let v = u_read_u16_be(buf, pos)
+    if v >= 32768 { return v - 65536 }
+    return v
+}
+
+fn u_read_u32_be(buf: [u8], pos: i32) u32 {
+    let b0 = (u_get_u8(buf, pos) as u32) << 24u
+    let b1 = (u_get_u8(buf, pos + 1) as u32) << 16u
+    let b2 = (u_get_u8(buf, pos + 2) as u32) << 8u
+    let b3 = u_get_u8(buf, pos + 3) as u32
+    return b0 | b1 | b2 | b3
+}
+
+fn u_read_i32_be(buf: [u8], pos: i32) i32 {
+    return u_read_u32_be(buf, pos) as i32
+}
+
+fn u_write_u16_be(buf: [u8], pos: i32, val: i32) {
+    buf[pos] = ((val >> 8) & 255) as u8
+    buf[pos + 1] = (val & 255) as u8
+}
+
+fn u_write_u32_be(buf: [u8], pos: i32, val: u32) {
+    buf[pos] = ((val >> 24u) & 255u) as u8
+    buf[pos + 1] = ((val >> 16u) & 255u) as u8
+    buf[pos + 2] = ((val >> 8u) & 255u) as u8
+    buf[pos + 3] = (val & 255u) as u8
+}
+
+fn u_write_u32_le(buf: [u8], pos: i32, val: u32) {
+    buf[pos] = (val & 255u) as u8
+    buf[pos + 1] = ((val >> 8u) & 255u) as u8
+    buf[pos + 2] = ((val >> 16u) & 255u) as u8
+    buf[pos + 3] = ((val >> 24u) & 255u) as u8
+}
+
+fn u_copy_bytes(dst: [u8], dst_off: i32, src: [u8], src_off: i32, count: i32) {
+    for i in 0 to count {
+        dst[dst_off + i] = src[src_off + i]
+    }
+}
+
+fn u_tag(a: i32, b: i32, c: i32, d: i32) u32 {
+    return ((a as u32) << 24u) | ((b as u32) << 16u) | ((c as u32) << 8u) | (d as u32)
+}
+
+// ---- growable typed buffers -----------------------------------------------
+
+struct u_bytes {
+    data: [u8],
+    len: i32
+}
+
+fn u_bytes_new(cap: i32) u_bytes {
+    let c = cap
+    if c < 16 { c = 16 }
+    return u_bytes { [u8](c), 0 }
+}
+
+fn u_bytes_grow(b: ref u_bytes, need: i32) {
+    if need <= b.data.len { return }
+    let ncap = b.data.len
+    loop ncap < need { ncap = ncap * 2 }
+    let nd = [u8](ncap)
+    for i in 0 to b.len { nd[i] = b.data[i] }
+    b.data = nd
+}
+
+fn u_bytes_push(b: ref u_bytes, v: u8) {
+    if b.len >= b.data.len { u_bytes_grow(b, b.len + 1) }
+    b.data[b.len] = v
+    b.len += 1
+}
+
+fn u_bytes_push_u32_be(b: ref u_bytes, v: u32) {
+    u_bytes_grow(b, b.len + 4)
+    u_write_u32_be(b.data, b.len, v)
+    b.len += 4
+}
+
+fn u_bytes_push_u32_le(b: ref u_bytes, v: u32) {
+    u_bytes_grow(b, b.len + 4)
+    u_write_u32_le(b.data, b.len, v)
+    b.len += 4
+}
+
+fn u_bytes_push_slice(b: ref u_bytes, src: [u8], off: i32, count: i32) {
+    u_bytes_grow(b, b.len + count)
+    for i in 0 to count { b.data[b.len + i] = src[off + i] }
+    b.len += count
+}
+
+fn u_bytes_trim(b: u_bytes) [u8] {
+    if b.len == b.data.len { return b.data }
+    let out = [u8](b.len)
+    for i in 0 to b.len { out[i] = b.data[i] }
+    return out
+}
+
+struct u_i32s {
+    data: [i32],
+    len: i32
+}
+
+fn u_i32s_new(cap: i32) u_i32s {
+    let c = cap
+    if c < 16 { c = 16 }
+    return u_i32s { [i32](c), 0 }
+}
+
+fn u_i32s_grow(b: ref u_i32s, need: i32) {
+    if need <= b.data.len { return }
+    let ncap = b.data.len
+    loop ncap < need { ncap = ncap * 2 }
+    let nd = [i32](ncap)
+    for i in 0 to b.len { nd[i] = b.data[i] }
+    b.data = nd
+}
+
+fn u_i32s_push(b: ref u_i32s, v: i32) {
+    if b.len >= b.data.len { u_i32s_grow(b, b.len + 1) }
+    b.data[b.len] = v
+    b.len += 1
+}
+
+struct u_f32s {
+    data: [f32],
+    len: i32
+}
+
+fn u_f32s_new(cap: i32) u_f32s {
+    let c = cap
+    if c < 16 { c = 16 }
+    return u_f32s { [f32](c), 0 }
+}
+
+fn u_f32s_grow(b: ref u_f32s, need: i32) {
+    if need <= b.data.len { return }
+    let ncap = b.data.len
+    loop ncap < need { ncap = ncap * 2 }
+    let nd = [f32](ncap)
+    for i in 0 to b.len { nd[i] = b.data[i] }
+    b.data = nd
+}
+
+fn u_f32s_push(b: ref u_f32s, v: f32) {
+    if b.len >= b.data.len { u_f32s_grow(b, b.len + 1) }
+    b.data[b.len] = v
+    b.len += 1
+}
+
+// ---- fast string builder --------------------------------------------------
+
+struct u_strbuf {
+    chunks: [str],
+    len: i32
+}
+
+fn u_sb_new() u_strbuf {
+    return u_strbuf { [str](64), 0 }
+}
+
+fn u_sb_push(sb: ref u_strbuf, s: str) {
+    if s.len == 0 { return }
+    if sb.len >= sb.chunks.len {
+        let nd = [str](sb.chunks.len * 2)
+        for i in 0 to sb.len { nd[i] = sb.chunks[i] }
+        sb.chunks = nd
+    }
+    sb.chunks[sb.len] = s
+    sb.len += 1
+}
+
+fn u_sb_join_range(chunks: [str], lo: i32, hi: i32) str {
+    let n = hi - lo
+    if n <= 0 { return "" }
+    if n == 1 { return chunks[lo] }
+    if n == 2 { return chunks[lo] + chunks[lo + 1] }
+    let mid = lo + (n / 2)
+    return u_sb_join_range(chunks, lo, mid) + u_sb_join_range(chunks, mid, hi)
+}
+
+fn u_sb_build(sb: u_strbuf) str {
+    return u_sb_join_range(sb.chunks, 0, sb.len)
+}
+
+// ---- math & formatting ----------------------------------------------------
+
+fn u_abs_f64(x: f64) f64 {
+    if x < 0.0d { return -x }
+    return x
+}
+
+fn u_min_f64(a: f64, b: f64) f64 {
+    if a < b { return a }
+    return b
+}
+
+fn u_max_f64(a: f64, b: f64) f64 {
+    if a > b { return a }
+    return b
+}
+
+fn u_clamp_f64(x: f64, lo: f64, hi: f64) f64 {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
+
+fn u_min_i32(a: i32, b: i32) i32 {
+    if a < b { return a }
+    return b
+}
+
+fn u_max_i32(a: i32, b: i32) i32 {
+    if a > b { return a }
+    return b
+}
+
+fn u_clamp_i32(x: i32, lo: i32, hi: i32) i32 {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
+
+// Matches JavaScript Math.round(x): floor(x + 0.5), normalizing -0 to 0.
+fn u_js_round(x: f64) f64 {
+    let r = floor(x + 0.5d)
+    if r == 0.0d { return 0.0d }
+    return r
+}
+
+fn u_pow10(digits: i32) f64 {
+    let s = 1.0d
+    for i in 0 to digits { s = s * 10.0d }
+    return s
+}
+
+fn u_round_decimal(x: f64, digits: i32) f64 {
+    if digits < 0 { return x }
+    if digits == 0 { return u_js_round(x) }
+    let s = u_pow10(digits)
+    let r = u_js_round(x * s) / s
+    if r == 0.0d { return 0.0d }
+    return r
+}
+
+fn u_i64_to_str(n: i64) str {
+    if n == 0l { return "0" }
+    let neg = n < 0l
+    let v = n
+    if neg { v = -v }
+    let rev = ""
+    loop v > 0l {
+        let d = (v % 10l) as i32
+        rev = rev + substr("0123456789", d, 1)
+        v = v / 10l
+    }
+    let out = ""
+    if neg { out = "-" }
+    let i = rev.len - 1
+    loop i >= 0 {
+        out = out + substr(rev, i, 1)
+        i -= 1
+    }
+    return out
+}
+
+fn u_i32_to_str(n: i32) str {
+    return u_i64_to_str(n as i64)
+}
+
+fn u_trim_decimal(s: str) str {
+    let dot = -1
+    for i in 0 to s.len {
+        if s[i] == 46 { dot = i }
+    }
+    if dot < 0 { return s }
+    let end = s.len
+    loop end > dot + 1 && s[end - 1] == 48 { end -= 1 }
+    if end == dot + 1 { end = dot }
+    return substr(s, 0, end)
+}
+
+fn u_format_fixed(x: f64, digits: i32) str {
+    if digits <= 0 {
+        return u_i64_to_str(u_js_round(x) as i64)
+    }
+    let scale = u_pow10(digits)
+    let scaled = u_js_round(x * scale) as i64
+    if scaled == 0l { return "0" }
+    let neg = scaled < 0l
+    if neg { scaled = -scaled }
+    let sc_int = scale as i64
+    let whole = scaled / sc_int
+    let frac = scaled % sc_int
+    let prefix = ""
+    if neg { prefix = "-" }
+    if frac == 0l { return prefix + u_i64_to_str(whole) }
+    let frac_str = u_i64_to_str(frac)
+    loop frac_str.len < digits { frac_str = "0" + frac_str }
+    let trimmed = u_trim_decimal(prefix + u_i64_to_str(whole) + "." + frac_str)
+    if trimmed == "-0" { return "0" }
+    return trimmed
+}
+
+fn u_format_num(x: f64, digits: i32) str {
+    if digits >= 0 {
+        return u_format_fixed(x, digits)
+    }
+    let rounded = u_js_round(x)
+    if u_abs_f64(x - rounded) < 0.000000000001d {
+        return u_i64_to_str(rounded as i64)
+    }
+    let s = u_trim_decimal(ftos(x))
+    if s == "-0" { return "0" }
+    return s
+}
+
+// ---- UTF-8 decode/encode & charset normalization --------------------------
+
+fn u_utf8_decode(text: str) u_i32s {
+    let out = u_i32s_new(text.len + 4)
+    let i = 0
+    loop i < text.len {
+        let b0 = text[i] & 255
+        if b0 < 128 {
+            u_i32s_push(out, b0)
+            i += 1
+        } else if (b0 & 224) == 192 && i + 1 < text.len {
+            let b1 = text[i + 1] & 255
+            u_i32s_push(out, ((b0 & 31) << 6) | (b1 & 63))
+            i += 2
+        } else if (b0 & 240) == 224 && i + 2 < text.len {
+            let b1 = text[i + 1] & 255
+            let b2 = text[i + 2] & 255
+            u_i32s_push(out, ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63))
+            i += 3
+        } else if (b0 & 248) == 240 && i + 3 < text.len {
+            let b1 = text[i + 1] & 255
+            let b2 = text[i + 2] & 255
+            let b3 = text[i + 3] & 255
+            u_i32s_push(out, ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63))
+            i += 4
+        } else {
+            u_i32s_push(out, b0)
+            i += 1
+        }
+    }
+    return out
+}
+
+fn u_hex_digit(v: i32) str {
+    return substr("0123456789abcdef", v & 15, 1)
+}
+
+fn u_codepoint_to_utf8(cp: i32) str {
+    if cp >= 32 && cp < 127 {
+        let ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+        return substr(ascii, cp - 32, 1)
+    }
+    let hex = ""
+    let v = cp
+    if v <= 0 { return "" }
+    loop v > 0 {
+        hex = u_hex_digit(v & 15) + hex
+        v = v >> 4
+    }
+    return unescape("\\u{" + hex + "}")
+}
+
+fn u_dedupe_charset(text: str) [i32] {
+    let raw = u_utf8_decode(text)
+    let out = u_i32s_new(raw.len)
+    let seen = set[i32](raw.len * 2 + 16)
+    let start = 0
+    if raw.len > 0 && raw.data[0] == 0xfeff { start = 1 }
+    for i in start to raw.len {
+        let cp = raw.data[i]
+        if cp == 10 || cp == 13 || cp == 9 { continue }
+        if insert(seen, cp) {
+            u_i32s_push(out, cp)
+        }
+    }
+    let res = [i32](out.len)
+    for i in 0 to out.len { res[i] = out.data[i] }
+    return res
+}
+
+// ---- string & path helpers ------------------------------------------------
+
+fn u_trim(s: str) str {
+    let lo = 0
+    let hi = s.len
+    loop lo < hi && s[lo] <= 32 { lo += 1 }
+    loop hi > lo && s[hi - 1] <= 32 { hi -= 1 }
+    return substr(s, lo, hi - lo)
+}
+
+fn u_str_to_i32(s: str) i32 {
+    let t = u_trim(s)
+    if t.len == 0 { return 0 }
+    return u_js_round(stof(t)) as i32
+}
+
+fn u_is_numeric_str(s: str) bool {
+    let t = u_trim(s)
+    if t.len == 0 { return false }
+    let i = 0
+    if t[i] == 45 || t[i] == 43 { i += 1 }
+    let has_digit = false
+    loop i < t.len {
+        let c = t[i]
+        if c >= 48 && c <= 57 {
+            has_digit = true
+            i += 1
+        } else if c == 46 || c == 101 || c == 69 || c == 45 || c == 43 {
+            i += 1
+        } else {
+            return false
+        }
+    }
+    return has_digit
+}
+
+fn u_find_last_slash(path: str) i32 {
+    let last = -1
+    for i in 0 to path.len {
+        if path[i] == 47 || path[i] == 92 { last = i }
+    }
+    return last
+}
+
+fn u_path_dirname(path: str) str {
+    let idx = u_find_last_slash(path)
+    if idx < 0 { return "." }
+    if idx == 0 { return "/" }
+    return substr(path, 0, idx)
+}
+
+fn u_path_basename(path: str) str {
+    let idx = u_find_last_slash(path)
+    if idx < 0 { return path }
+    return substr(path, idx + 1, path.len - idx - 1)
+}
+
+fn u_path_basename_no_ext(path: str) str {
+    let base = u_path_basename(path)
+    let dot = -1
+    for i in 0 to base.len {
+        if base[i] == 46 { dot = i }
+    }
+    if dot <= 0 { return base }
+    return substr(base, 0, dot)
+}
+
+fn u_path_join(dir: str, name: str) str {
+    if dir == "" || dir == "." { return name }
+    if name.len > 0 && name[0] == 47 { return name }
+    let last = dir[dir.len - 1]
+    if last == 47 || last == 92 { return dir + name }
+    return dir + "/" + name
+}
+
+fn u_pad_right(s: str, width: i32) str {
+    let out = s
+    loop out.len < width { out = out + " " }
+    return out
+}
+
+fn u_read_file_all_bytes(path: str) [u8] {
+    let sz = os_file_size(path)
+    if sz <= 0l { return [u8](0) }
+    let cap = sz as i32
+    let data = [u8](cap)
+    let got = os_read_file_bytes(path, data, cap)
+    if got <= 0l { return [u8](0) }
+    if got == sz { return data }
+    let out = [u8](got as i32)
+    for i in 0 to (got as i32) { out[i] = data[i] }
+    return out
+}
+
+fn u_f64_ln(x: f64) f64 {
+    return log2(x) * 0.6931471805599453d
+}
+
+fn u_xml_escape(s: str) str {
+    let sb = u_sb_new()
+    for i in 0 to s.len {
+        let c = s[i]
+        if c == 38 { u_sb_push(sb, "&amp;") } else if c == 60 { u_sb_push(sb, "&lt;") } else if c == 62 { u_sb_push(sb, "&gt;") } else if c == 34 { u_sb_push(sb, "&quot;") } else { u_sb_push(sb, substr(s, i, 1)) }
+    }
+    return u_sb_build(sb)
+}
+
+// ---- path -----------------------------------------------------------------
+
+// Path bounding box, rounding, contour filtering, and SVG debug export.
+
+struct path_bbox {
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    empty: bool
+}
+
+fn path_bbox_add(b: ref path_bbox, x: f64, y: f64) {
+    if b.empty {
+        b.x1 = x
+        b.y1 = y
+        b.x2 = x
+        b.y2 = y
+        b.empty = false
+        return
+    }
+    if x < b.x1 { b.x1 = x }
+    if x > b.x2 { b.x2 = x }
+    if y < b.y1 { b.y1 = y }
+    if y > b.y2 { b.y2 = y }
+}
+
+fn path_eval_quad(p0: f64, p1: f64, p2: f64, t: f64) f64 {
+    let mt = 1.0d - t
+    return mt * mt * p0 + 2.0d * mt * t * p1 + t * t * p2
+}
+
+fn path_eval_cubic(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) f64 {
+    let mt = 1.0d - t
+    return mt * mt * mt * p0 + 3.0d * mt * mt * t * p1 + 3.0d * mt * t * t * p2 + t * t * t * p3
+}
+
+fn path_bbox_quad(b: ref path_bbox, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64) {
+    path_bbox_add(b, x0, y0)
+    path_bbox_add(b, x2, y2)
+    let dx = x0 - 2.0d * x1 + x2
+    if u_abs_f64(dx) > 0.000000000001d {
+        let tx = (x0 - x1) / dx
+        if tx > 0.0d && tx < 1.0d {
+            path_bbox_add(b, path_eval_quad(x0, x1, x2, tx), path_eval_quad(y0, y1, y2, tx))
+        }
+    }
+    let dy = y0 - 2.0d * y1 + y2
+    if u_abs_f64(dy) > 0.000000000001d {
+        let ty = (y0 - y1) / dy
+        if ty > 0.0d && ty < 1.0d {
+            path_bbox_add(b, path_eval_quad(x0, x1, x2, ty), path_eval_quad(y0, y1, y2, ty))
+        }
+    }
+}
+
+fn path_cubic_extrema_1d(b: ref path_bbox, p0: f64, p1: f64, p2: f64, p3: f64, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64) {
+    let a = -p0 + 3.0d * p1 - 3.0d * p2 + p3
+    let bb = 2.0d * (p0 - 2.0d * p1 + p2)
+    let c = -p0 + p1
+    if u_abs_f64(a) < 0.000000000001d {
+        if u_abs_f64(bb) > 0.000000000001d {
+            let t = -c / bb
+            if t > 0.0d && t < 1.0d {
+                path_bbox_add(b, path_eval_cubic(x0, x1, x2, x3, t), path_eval_cubic(y0, y1, y2, y3, t))
+            }
+        }
+        return
+    }
+    let disc = bb * bb - 4.0d * a * c
+    if disc < 0.0d { return }
+    let sd = sqrt(disc)
+    let t1 = (-bb + sd) / (2.0d * a)
+    if t1 > 0.0d && t1 < 1.0d {
+        path_bbox_add(b, path_eval_cubic(x0, x1, x2, x3, t1), path_eval_cubic(y0, y1, y2, y3, t1))
+    }
+    let t2 = (-bb - sd) / (2.0d * a)
+    if t2 > 0.0d && t2 < 1.0d {
+        path_bbox_add(b, path_eval_cubic(x0, x1, x2, x3, t2), path_eval_cubic(y0, y1, y2, y3, t2))
+    }
+}
+
+fn path_bbox_cubic(b: ref path_bbox, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64) {
+    path_bbox_add(b, x0, y0)
+    path_bbox_add(b, x3, y3)
+    path_cubic_extrema_1d(b, x0, x1, x2, x3, x0, y0, x1, y1, x2, y2, x3, y3)
+    path_cubic_extrema_1d(b, y0, y1, y2, y3, x0, y0, x1, y1, x2, y2, x3, y3)
+}
+
+fn path_get_bbox(p: path_list) path_bbox {
+    let b = path_bbox { 0.0d, 0.0d, 0.0d, 0.0d, true }
+    let sx = 0.0d
+    let sy = 0.0d
+    let px = 0.0d
+    let py = 0.0d
+    for i in 0 to p.len {
+        let cmd = p.items[i]
+        if cmd.kind == CMD_M {
+            path_bbox_add(b, cmd.x, cmd.y)
+            sx = cmd.x
+            sy = cmd.y
+            px = cmd.x
+            py = cmd.y
+        } else if cmd.kind == CMD_L {
+            path_bbox_add(b, cmd.x, cmd.y)
+            px = cmd.x
+            py = cmd.y
+        } else if cmd.kind == CMD_Q {
+            path_bbox_quad(b, px, py, cmd.x1, cmd.y1, cmd.x, cmd.y)
+            px = cmd.x
+            py = cmd.y
+        } else if cmd.kind == CMD_C {
+            path_bbox_cubic(b, px, py, cmd.x1, cmd.y1, cmd.x2, cmd.y2, cmd.x, cmd.y)
+            px = cmd.x
+            py = cmd.y
+        } else if cmd.kind == CMD_Z {
+            px = sx
+            py = sy
+        }
+    }
+    if b.empty {
+        return path_bbox { 0.0d, 0.0d, 0.0d, 0.0d, false }
+    }
+    return b
+}
+
+// Rounds command coordinates to 3 decimals, matching utils.stringifyContours.
+fn path_round3(p: path_list) path_list {
+    let out = path_list_new(p.len + 4)
+    for i in 0 to p.len {
+        let c = p.items[i]
+        path_push(out, path_cmd {
+            c.kind,
+            u_round_decimal(c.x, 3),
+            u_round_decimal(c.y, 3),
+            u_round_decimal(c.x1, 3),
+            u_round_decimal(c.y1, 3),
+            u_round_decimal(c.x2, 3),
+            u_round_decimal(c.y2, 3)
+        })
+    }
+    return out
+}
+
+fn path_filter_contours(p: path_list, tolerance: f64) path_list {
+    if tolerance == 0.0d || p.len == 0 { return p }
+    let pt_tol = tolerance
+    let area_tol = tolerance * 10.0d
+    let out = path_list_new(p.len + 4)
+    let i = 0
+    loop i < p.len {
+        let start = i
+        let end = i + 1
+        loop end < p.len && p.items[end].kind != CMD_M { end += 1 }
+        let len = end - start
+        if len >= 3 {
+            let b = path_bbox { p.items[start].x, p.items[start].y, p.items[start].x, p.items[start].y, false }
+            for k in start to end {
+                let c = p.items[k]
+                if c.kind != CMD_Z { path_bbox_add(b, c.x, c.y) }
+            }
+            let area = (b.x2 - b.x1) * (b.y2 - b.y1)
+            if area >= area_tol {
+                let prev_x = p.items[start].x
+                let prev_y = p.items[start].y
+                path_push(out, p.items[start])
+                for k in (start + 1) to end {
+                    let c = p.items[k]
+                    if c.kind == CMD_Z {
+                        path_push(out, c)
+                    } else {
+                        let dx = u_abs_f64(c.x - prev_x)
+                        let dy = u_abs_f64(c.y - prev_y)
+                        if c.kind == CMD_L && dx < pt_tol && dy < pt_tol {
+                            continue
+                        }
+                        path_push(out, c)
+                        prev_x = c.x
+                        prev_y = c.y
+                    }
+                }
+            }
+        }
+        i = end
+    }
+    return out
+}
+
+fn path_to_svg(p: path_list, ox: f64, oy: f64) str {
+    if p.len == 0 { return "<path d=\"\"/>" }
+    let sb = u_sb_new()
+    u_sb_push(sb, "<path d=\"")
+    for i in 0 to p.len {
+        let c = p.items[i]
+        if c.kind == CMD_M {
+            u_sb_push(sb, "M" + u_format_fixed(c.x + ox, 2) + " " + u_format_fixed(c.y + oy, 2))
+        } else if c.kind == CMD_L {
+            u_sb_push(sb, "L" + u_format_fixed(c.x + ox, 2) + " " + u_format_fixed(c.y + oy, 2))
+        } else if c.kind == CMD_Q {
+            u_sb_push(sb, "Q" + u_format_fixed(c.x1 + ox, 2) + " " + u_format_fixed(c.y1 + oy, 2) + " " + u_format_fixed(c.x + ox, 2) + " " + u_format_fixed(c.y + oy, 2))
+        } else if c.kind == CMD_C {
+            u_sb_push(sb, "C" + u_format_fixed(c.x1 + ox, 2) + " " + u_format_fixed(c.y1 + oy, 2) + " " + u_format_fixed(c.x2 + ox, 2) + " " + u_format_fixed(c.y2 + oy, 2) + " " + u_format_fixed(c.x + ox, 2) + " " + u_format_fixed(c.y + oy, 2))
+        } else if c.kind == CMD_Z {
+            u_sb_push(sb, "Z")
+        }
+    }
+    u_sb_push(sb, "\"/>")
+    return u_sb_build(sb)
+}
+
+// ---- sfnt -----------------------------------------------------------------
+
+// OpenType / TrueType / WOFF1 container loader and core table parser.
+
+lit SFNT_OUTLINE_NONE = 0
+lit SFNT_OUTLINE_TRUETYPE = 1
+lit SFNT_OUTLINE_CFF = 2
+
+struct sfnt_table {
+    tag: u32,
+    offset: i32,
+    length: i32
+}
+
+struct sfnt_font {
+    data: [u8],
+    ok: bool,
+    err: str,
+    outlines_format: i32,
+    tables: [sfnt_table],
+    table_count: i32,
+    units_per_em: i32,
+    index_to_loc_format: i32,
+    num_glyphs: i32,
+    num_h_metrics: i32,
+    ascender: i32,
+    descender: i32,
+    line_gap: i32,
+    advance_widths: [i32],
+    cmap_offset: i32,
+    cmap_format: i32,
+    glyf_offset: i32,
+    glyf_length: i32,
+    loca_offset: i32,
+    loca_length: i32,
+    cff_offset: i32,
+    cff_length: i32,
+    gpos_offset: i32,
+    gpos_length: i32,
+    kern_offset: i32,
+    kern_length: i32
+}
+
+fn sfnt_empty(err: str) sfnt_font {
+    return sfnt_font {
+        [u8](0), false, err, SFNT_OUTLINE_NONE,
+        [sfnt_table](0), 0,
+        1000, 0, 0, 0,
+        800, -200, 0,
+        [i32](0),
+        -1, 0,
+        -1, 0, -1, 0,
+        -1, 0,
+        -1, 0, -1, 0
+    }
+}
+
+fn sfnt_unpack_woff1(raw: [u8]) [u8] {
+    if raw.len < 44 { return [u8](0) }
+    let flavor = u_read_u32_be(raw, 4)
+    let num_tables = u_read_u16_be(raw, 12)
+    let total_sfnt = u_read_u32_be(raw, 16) as i32
+    if num_tables <= 0 || raw.len < 44 + num_tables * 20 || total_sfnt < 12 + num_tables * 16 {
+        return [u8](0)
+    }
+    let out = [u8](total_sfnt + 64)
+    u_write_u32_be(out, 0, flavor)
+    u_write_u16_be(out, 4, num_tables)
+    let max_pow = 1
+    let entry_sel = 0
+    loop max_pow * 2 <= num_tables {
+        max_pow = max_pow * 2
+        entry_sel += 1
+    }
+    let search_range = max_pow * 16
+    u_write_u16_be(out, 6, search_range)
+    u_write_u16_be(out, 8, entry_sel)
+    u_write_u16_be(out, 10, num_tables * 16 - search_range)
+
+    let cursor = 12 + num_tables * 16
+    for i in 0 to num_tables {
+        let e = 44 + i * 20
+        let tag = u_read_u32_be(raw, e)
+        let off = u_read_u32_be(raw, e + 4) as i32
+        let comp_len = u_read_u32_be(raw, e + 8) as i32
+        let orig_len = u_read_u32_be(raw, e + 12) as i32
+        let csum = u_read_u32_be(raw, e + 16)
+        if off < 0 || comp_len < 0 || orig_len < 0 || off + comp_len > raw.len {
+            return [u8](0)
+        }
+        if cursor + orig_len > out.len {
+            let grown = [u8](cursor + orig_len + 1024)
+            u_copy_bytes(grown, 0, out, 0, cursor)
+            out = grown
+        }
+        if comp_len < orig_len {
+            let src = [u8](comp_len)
+            u_copy_bytes(src, 0, raw, off, comp_len)
+            let dst = [u8](orig_len)
+            let got = compress_zlib_inflate(src, comp_len, dst, orig_len)
+            if got != orig_len { return [u8](0) }
+            u_copy_bytes(out, cursor, dst, 0, orig_len)
+        } else {
+            u_copy_bytes(out, cursor, raw, off, orig_len)
+        }
+        let rec = 12 + i * 16
+        u_write_u32_be(out, rec, tag)
+        u_write_u32_be(out, rec + 4, csum)
+        u_write_u32_be(out, rec + 8, cursor as u32)
+        u_write_u32_be(out, rec + 12, orig_len as u32)
+        cursor += orig_len
+        loop (cursor & 3) != 0 {
+            if cursor >= out.len { break }
+            out[cursor] = 0ub
+            cursor += 1
+        }
+    }
+    return out
+}
+
+fn sfnt_find_table(font: sfnt_font, tag: u32) i32 {
+    for i in 0 to font.table_count {
+        if font.tables[i].tag == tag { return i }
+    }
+    return -1
+}
+
+fn sfnt_parse_cmap(font: ref sfnt_font) bool {
+    let idx = sfnt_find_table(font, u_tag(99, 109, 97, 112)) // 'cmap'
+    if idx < 0 { return false }
+    let base = font.tables[idx].offset
+    if base + 4 > font.data.len { return false }
+    let num_sub = u_read_u16_be(font.data, base + 2)
+    let best_prio = -1
+    let best_off = -1
+    let best_fmt = 0
+    for i in 0 to num_sub {
+        let rec = base + 4 + i * 8
+        let plat = u_read_u16_be(font.data, rec)
+        let enc = u_read_u16_be(font.data, rec + 2)
+        let sub_off = base + u_read_i32_be(font.data, rec + 4)
+        if sub_off < 0 || sub_off + 2 > font.data.len { continue }
+        let fmt = u_read_u16_be(font.data, sub_off)
+        let prio = -1
+        if fmt == 12 && ((plat == 3 && enc == 10) || (plat == 0 && enc == 4)) { prio = 100 } else if fmt == 12 { prio = 80 } else if fmt == 4 && ((plat == 3 && enc == 1) || (plat == 0 && enc == 3)) { prio = 70 } else if fmt == 4 && plat == 0 { prio = 60 } else if fmt == 4 { prio = 50 } else if fmt == 6 { prio = 30 } else if fmt == 0 { prio = 10 }
+        if prio > best_prio {
+            best_prio = prio
+            best_off = sub_off
+            best_fmt = fmt
+        }
+    }
+    if best_off < 0 { return false }
+    font.cmap_offset = best_off
+    font.cmap_format = best_fmt
+    return true
+}
+
+fn sfnt_cmap_lookup_fmt4(data: [u8], base: i32, cp: i32) i32 {
+    if cp < 0 || cp > 0xffff { return 0 }
+    let seg_count_x2 = u_read_u16_be(data, base + 6)
+    let seg_count = seg_count_x2 / 2
+    let end_arr = base + 14
+    let start_arr = end_arr + seg_count_x2 + 2
+    let delta_arr = start_arr + seg_count_x2
+    let range_arr = delta_arr + seg_count_x2
+    let lo = 0
+    let hi = seg_count - 1
+    loop lo <= hi {
+        let mid = (lo + hi) / 2
+        let end_code = u_read_u16_be(data, end_arr + mid * 2)
+        if cp > end_code {
+            lo = mid + 1
+        } else {
+            let start_code = u_read_u16_be(data, start_arr + mid * 2)
+            if cp < start_code {
+                hi = mid - 1
+            } else {
+                let id_delta = u_read_i16_be(data, delta_arr + mid * 2)
+                let id_range_pos = range_arr + mid * 2
+                let id_range = u_read_u16_be(data, id_range_pos)
+                if id_range == 0 {
+                    return (cp + id_delta) & 0xffff
+                }
+                let glyph_pos = id_range_pos + id_range + (cp - start_code) * 2
+                let gid = u_read_u16_be(data, glyph_pos)
+                if gid == 0 { return 0 }
+                return (gid + id_delta) & 0xffff
+            }
+        }
+    }
+    return 0
+}
+
+fn sfnt_cmap_lookup_fmt12(data: [u8], base: i32, cp: i32) i32 {
+    let num_groups = u_read_i32_be(data, base + 12)
+    let lo = 0
+    let hi = num_groups - 1
+    loop lo <= hi {
+        let mid = (lo + hi) / 2
+        let g = base + 16 + mid * 12
+        let start_c = u_read_i32_be(data, g)
+        let end_c = u_read_i32_be(data, g + 4)
+        if cp < start_c {
+            hi = mid - 1
+        } else if cp > end_c {
+            lo = mid + 1
+        } else {
+            let start_gid = u_read_i32_be(data, g + 8)
+            return start_gid + (cp - start_c)
+        }
+    }
+    return 0
+}
+
+fn sfnt_char_to_glyph(font: sfnt_font, cp: i32) i32 {
+    if font.cmap_offset < 0 { return 0 }
+    if font.cmap_format == 12 { return sfnt_cmap_lookup_fmt12(font.data, font.cmap_offset, cp) }
+    if font.cmap_format == 4 { return sfnt_cmap_lookup_fmt4(font.data, font.cmap_offset, cp) }
+    if font.cmap_format == 6 {
+        let first = u_read_u16_be(font.data, font.cmap_offset + 6)
+        let count = u_read_u16_be(font.data, font.cmap_offset + 8)
+        if cp >= first && cp < first + count {
+            return u_read_u16_be(font.data, font.cmap_offset + 10 + (cp - first) * 2)
+        }
+        return 0
+    }
+    if font.cmap_format == 0 && cp >= 0 && cp < 256 {
+        return u_get_u8(font.data, font.cmap_offset + 6 + cp)
+    }
+    return 0
+}
+
+fn sfnt_parse_tables_at(font: ref sfnt_font, dir_off: i32) bool {
+    let data = font.data
+    if dir_off < 0 || dir_off + 12 > data.len { return false }
+    let num_tables = u_read_u16_be(data, dir_off + 4)
+    if num_tables <= 0 || data.len < dir_off + 12 + num_tables * 16 { return false }
+    font.tables = [sfnt_table](num_tables)
+    font.table_count = num_tables
+    for i in 0 to num_tables {
+        let rec = dir_off + 12 + i * 16
+        let tag = u_read_u32_be(data, rec)
+        let off = u_read_u32_be(data, rec + 8) as i32
+        let len = u_read_u32_be(data, rec + 12) as i32
+        font.tables[i] = sfnt_table { tag, off, len }
+        if tag == u_tag(103, 108, 121, 102) { // 'glyf'
+            font.glyf_offset = off
+            font.glyf_length = len
+        } else if tag == u_tag(108, 111, 99, 97) { // 'loca'
+            font.loca_offset = off
+            font.loca_length = len
+        } else if tag == u_tag(67, 70, 70, 32) { // 'CFF '
+            font.cff_offset = off
+            font.cff_length = len
+        } else if tag == u_tag(71, 80, 79, 83) { // 'GPOS'
+            font.gpos_offset = off
+            font.gpos_length = len
+        } else if tag == u_tag(107, 101, 114, 110) { // 'kern'
+            font.kern_offset = off
+            font.kern_length = len
+        }
+    }
+    return true
+}
+
+fn sfnt_parse_metrics(font: ref sfnt_font) bool {
+    let head_i = sfnt_find_table(font, u_tag(104, 101, 97, 100)) // 'head'
+    let maxp_i = sfnt_find_table(font, u_tag(109, 97, 120, 112)) // 'maxp'
+    let hhea_i = sfnt_find_table(font, u_tag(104, 104, 101, 97)) // 'hhea'
+    let hmtx_i = sfnt_find_table(font, u_tag(104, 109, 116, 120)) // 'hmtx'
+    if head_i < 0 || maxp_i < 0 || hhea_i < 0 || hmtx_i < 0 { return false }
+
+    let head = font.tables[head_i].offset
+    font.units_per_em = u_read_u16_be(font.data, head + 18)
+    font.index_to_loc_format = u_read_i16_be(font.data, head + 50)
+    if font.units_per_em <= 0 { return false }
+
+    let maxp = font.tables[maxp_i].offset
+    font.num_glyphs = u_read_u16_be(font.data, maxp + 4)
+
+    let hhea = font.tables[hhea_i].offset
+    font.ascender = u_read_i16_be(font.data, hhea + 4)
+    font.descender = u_read_i16_be(font.data, hhea + 6)
+    font.line_gap = u_read_i16_be(font.data, hhea + 8)
+    font.num_h_metrics = u_read_u16_be(font.data, hhea + 34)
+
+    let os2_i = sfnt_find_table(font, u_tag(79, 83, 47, 50)) // 'OS/2'
+    if os2_i >= 0 && font.tables[os2_i].length >= 74 {
+        let os2 = font.tables[os2_i].offset
+        font.ascender = u_read_i16_be(font.data, os2 + 68)
+        font.descender = u_read_i16_be(font.data, os2 + 70)
+        font.line_gap = u_read_i16_be(font.data, os2 + 72)
+    }
+
+    let hmtx = font.tables[hmtx_i].offset
+    let adv = [i32](font.num_glyphs)
+    let last_aw = 0
+    for i in 0 to font.num_glyphs {
+        if i < font.num_h_metrics {
+            last_aw = u_read_u16_be(font.data, hmtx + i * 4)
+        }
+        adv[i] = last_aw
+    }
+    font.advance_widths = adv
+    return true
+}
+
+fn sfnt_parse_tables(font: ref sfnt_font) bool {
+    return sfnt_parse_tables_at(font, 0)
+}
+
+fn sfnt_load_bytes_face(raw: [u8], face_index: i32) sfnt_font {
+    if raw.len < 12 { return sfnt_empty("font file too small") }
+    let magic = u_read_u32_be(raw, 0)
+    let data = raw
+    let dir_off = 0
+    if magic == u_tag(119, 79, 70, 70) { // 'wOFF'
+        data = sfnt_unpack_woff1(raw)
+        if data.len < 12 { return sfnt_empty("failed to unpack WOFF1 font") }
+        magic = u_read_u32_be(data, 0)
+    } else if magic == u_tag(116, 116, 99, 102) { // 'ttcf'
+        let num_fonts = u_read_u32_be(raw, 8) as i32
+        if num_fonts <= 0 || raw.len < 12 + num_fonts * 4 {
+            return sfnt_empty("invalid TrueType collection header")
+        }
+        let idx = u_clamp_i32(face_index, 0, num_fonts - 1)
+        dir_off = u_read_u32_be(raw, 12 + idx * 4) as i32
+        if dir_off < 0 || dir_off + 12 > raw.len {
+            return sfnt_empty("invalid TrueType collection face offset")
+        }
+        magic = u_read_u32_be(raw, dir_off)
+    }
+    let is_tt = magic == 0x00010000u || magic == u_tag(116, 114, 117, 101)
+    let is_otf = magic == u_tag(79, 84, 84, 79) // 'OTTO'
+    if !is_tt && !is_otf {
+        return sfnt_empty("unsupported font format (expected ttf, ttc, otf, or woff)")
+    }
+    let font = sfnt_empty("")
+    font.data = data
+    if !sfnt_parse_tables_at(font, dir_off) { return sfnt_empty("invalid SFNT table directory") }
+    if font.glyf_offset >= 0 && font.loca_offset >= 0 {
+        font.outlines_format = SFNT_OUTLINE_TRUETYPE
+    } else if font.cff_offset >= 0 {
+        font.outlines_format = SFNT_OUTLINE_CFF
+    } else {
+        return sfnt_empty("must specify a truetype or CFF font (ttf, ttc, otf, woff)")
+    }
+    if !sfnt_parse_metrics(font) { return sfnt_empty("missing required font metrics tables") }
+    if !sfnt_parse_cmap(font) { return sfnt_empty("missing supported cmap subtable") }
+    font.ok = true
+    return font
+}
+
+fn sfnt_load_bytes(raw: [u8]) sfnt_font {
+    return sfnt_load_bytes_face(raw, 0)
+}
+
+fn sfnt_load_file_face(path: str, face_index: i32) sfnt_font {
+    let raw = u_read_file_all_bytes(path)
+    if raw.len == 0 { return sfnt_empty(`cannot read font file: {path}`) }
+    return sfnt_load_bytes_face(raw, face_index)
+}
+
+fn sfnt_load_file(path: str) sfnt_font {
+    return sfnt_load_file_face(path, 0)
+}
+
+fn sfnt_advance_width(font: sfnt_font, glyph_id: i32) i32 {
+    if glyph_id < 0 || glyph_id >= font.num_glyphs { return 0 }
+    return font.advance_widths[glyph_id]
+}
+
+// ---- glyf -----------------------------------------------------------------
+
+// TrueType 'glyf' / 'loca' outline decoder (simple + composite glyphs).
+// Matches opentype.js glyf.js contour-to-path behavior exactly.
+
+lit CMD_M = 1
+lit CMD_L = 2
+lit CMD_Q = 3
+lit CMD_C = 4
+lit CMD_Z = 5
+
+struct path_cmd {
+    kind: i32,
+    x: f64,
+    y: f64,
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64
+}
+
+struct path_list {
+    items: [path_cmd],
+    len: i32
+}
+
+fn path_list_new(cap: i32) path_list {
+    let c = cap
+    if c < 16 { c = 16 }
+    return path_list { [path_cmd](c), 0 }
+}
+
+fn path_push(p: ref path_list, cmd: path_cmd) {
+    if p.len >= p.items.len {
+        let nd = [path_cmd](p.items.len * 2)
+        for i in 0 to p.len { nd[i] = p.items[i] }
+        p.items = nd
+    }
+    p.items[p.len] = cmd
+    p.len += 1
+}
+
+struct glyf_point {
+    x: f64,
+    y: f64,
+    on_curve: bool
+}
+
+fn glyf_offset_for(font: sfnt_font, glyph_id: i32) i32 {
+    if glyph_id < 0 || glyph_id >= font.num_glyphs { return -1 }
+    if font.index_to_loc_format == 0 {
+        let o0 = u_read_u16_be(font.data, font.loca_offset + glyph_id * 2) * 2
+        let o1 = u_read_u16_be(font.data, font.loca_offset + (glyph_id + 1) * 2) * 2
+        if o1 <= o0 { return -1 }
+        return font.glyf_offset + o0
+    }
+    let o0 = u_read_i32_be(font.data, font.loca_offset + glyph_id * 4)
+    let o1 = u_read_i32_be(font.data, font.loca_offset + (glyph_id + 1) * 4)
+    if o1 <= o0 { return -1 }
+    return font.glyf_offset + o0
+}
+
+fn glyf_decode_contour(pts: [glyf_point], start: i32, end: i32, out: ref path_list) {
+    let n = end - start + 1
+    if n <= 0 { return }
+    let first = pts[start]
+    let last = pts[end]
+    let cur_x = first.x
+    let cur_y = first.y
+    let start_idx = 0
+    if first.on_curve {
+        path_push(out, path_cmd { CMD_M, cur_x, cur_y, 0.0d, 0.0d, 0.0d, 0.0d })
+        start_idx = 1
+    } else if last.on_curve {
+        cur_x = last.x
+        cur_y = last.y
+        path_push(out, path_cmd { CMD_M, cur_x, cur_y, 0.0d, 0.0d, 0.0d, 0.0d })
+        start_idx = 0
+    } else {
+        cur_x = (first.x + last.x) * 0.5d
+        cur_y = (first.y + last.y) * 0.5d
+        path_push(out, path_cmd { CMD_M, cur_x, cur_y, 0.0d, 0.0d, 0.0d, 0.0d })
+        start_idx = 0
+    }
+
+    let prev_x = cur_x
+    let prev_y = cur_y
+    let have_ctrl = false
+    let i = start_idx
+    loop i < n {
+        let pt = pts[start + i]
+        if have_ctrl {
+            if pt.on_curve {
+                path_push(out, path_cmd { CMD_Q, pt.x, pt.y, prev_x, prev_y, 0.0d, 0.0d })
+                have_ctrl = false
+            } else {
+                let mx = (prev_x + pt.x) * 0.5d
+                let my = (prev_y + pt.y) * 0.5d
+                path_push(out, path_cmd { CMD_Q, mx, my, prev_x, prev_y, 0.0d, 0.0d })
+                prev_x = pt.x
+                prev_y = pt.y
+            }
+        } else {
+            if pt.on_curve {
+                path_push(out, path_cmd { CMD_L, pt.x, pt.y, 0.0d, 0.0d, 0.0d, 0.0d })
+            } else {
+                prev_x = pt.x
+                prev_y = pt.y
+                have_ctrl = true
+            }
+        }
+        i += 1
+    }
+    if have_ctrl {
+        path_push(out, path_cmd { CMD_Q, cur_x, cur_y, prev_x, prev_y, 0.0d, 0.0d })
+    }
+    path_push(out, path_cmd { CMD_Z, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d })
+}
+
+fn glyf_read_simple(data: [u8], off: i32, num_contours: i32, m0: f64, m1: f64, m2: f64, m3: f64, tx: f64, ty: f64, scale: f64, out: ref path_list) {
+    if num_contours <= 0 { return }
+    let end_pts = [i32](num_contours)
+    let pos = off + 10
+    for i in 0 to num_contours {
+        end_pts[i] = u_read_u16_be(data, pos)
+        pos += 2
+    }
+    let num_pts = end_pts[num_contours - 1] + 1
+    let ins_len = u_read_u16_be(data, pos)
+    pos += 2 + ins_len
+    let flags = [i32](num_pts)
+    let fi = 0
+    loop fi < num_pts {
+        let f = u_get_u8(data, pos)
+        pos += 1
+        flags[fi] = f
+        fi += 1
+        if (f & 8) != 0 {
+            let rep = u_get_u8(data, pos)
+            pos += 1
+            for r in 0 to rep {
+                if fi < num_pts {
+                    flags[fi] = f
+                    fi += 1
+                }
+            }
+        }
+    }
+    let xs = [i32](num_pts)
+    let x = 0
+    for i in 0 to num_pts {
+        let f = flags[i]
+        if (f & 2) != 0 {
+            let dx = u_get_u8(data, pos)
+            pos += 1
+            if (f & 16) != 0 { x += dx } else { x -= dx }
+        } else if (f & 16) == 0 {
+            x += u_read_i16_be(data, pos)
+            pos += 2
+        }
+        xs[i] = x
+    }
+    let ys = [i32](num_pts)
+    let y = 0
+    for i in 0 to num_pts {
+        let f = flags[i]
+        if (f & 4) != 0 {
+            let dy = u_get_u8(data, pos)
+            pos += 1
+            if (f & 32) != 0 { y += dy } else { y -= dy }
+        } else if (f & 32) == 0 {
+            y += u_read_i16_be(data, pos)
+            pos += 2
+        }
+        ys[i] = y
+    }
+    let pts = [glyf_point](num_pts)
+    for i in 0 to num_pts {
+        let px = xs[i] as f64
+        let py = ys[i] as f64
+        let sx = (m0 * px + m2 * py + tx) * scale
+        let sy = -(m1 * px + m3 * py + ty) * scale
+        pts[i] = glyf_point { sx, sy, (flags[i] & 1) != 0 }
+    }
+    let start = 0
+    for c in 0 to num_contours {
+        let end = end_pts[c]
+        glyf_decode_contour(pts, start, end, out)
+        start = end + 1
+    }
+}
+
+fn glyf_read_f2dot14(data: [u8], pos: i32) f64 {
+    return (u_read_i16_be(data, pos) as f64) / 16384.0d
+}
+
+fn glyf_decode_rec(font: sfnt_font, glyph_id: i32, m0: f64, m1: f64, m2: f64, m3: f64, tx: f64, ty: f64, scale: f64, depth: i32, out: ref path_list) {
+    if depth > 8 { return }
+    let off = glyf_offset_for(font, glyph_id)
+    if off < 0 || off + 10 > font.data.len { return }
+    let data = font.data
+    let num_contours = u_read_i16_be(data, off)
+    if num_contours >= 0 {
+        glyf_read_simple(data, off, num_contours, m0, m1, m2, m3, tx, ty, scale, out)
+        return
+    }
+    let pos = off + 10
+    let more = true
+    loop more {
+        if pos + 4 > data.len { break }
+        let flags = u_read_u16_be(data, pos)
+        let comp_gid = u_read_u16_be(data, pos + 2)
+        pos += 4
+        let dx = 0.0d
+        let dy = 0.0d
+        if (flags & 1) != 0 { // ARG_1_AND_2_ARE_WORDS
+            if (flags & 2) != 0 {
+                dx = u_read_i16_be(data, pos) as f64
+                dy = u_read_i16_be(data, pos + 2) as f64
+            }
+            pos += 4
+        } else {
+            if (flags & 2) != 0 {
+                let bx = u_get_u8(data, pos)
+                if bx >= 128 { bx -= 256 }
+                let by = u_get_u8(data, pos + 1)
+                if by >= 128 { by -= 256 }
+                dx = bx as f64
+                dy = by as f64
+            }
+            pos += 2
+        }
+        let a = 1.0d
+        let b = 0.0d
+        let c = 0.0d
+        let d = 1.0d
+        if (flags & 8) != 0 { // WE_HAVE_A_SCALE
+            a = glyf_read_f2dot14(data, pos)
+            d = a
+            pos += 2
+        } else if (flags & 64) != 0 { // WE_HAVE_AN_X_AND_Y_SCALE
+            a = glyf_read_f2dot14(data, pos)
+            d = glyf_read_f2dot14(data, pos + 2)
+            pos += 4
+        } else if (flags & 128) != 0 { // WE_HAVE_A_TWO_BY_TWO
+            a = glyf_read_f2dot14(data, pos)
+            b = glyf_read_f2dot14(data, pos + 2)
+            c = glyf_read_f2dot14(data, pos + 4)
+            d = glyf_read_f2dot14(data, pos + 6)
+            pos += 8
+        }
+        let nm0 = m0 * a + m2 * b
+        let nm1 = m1 * a + m3 * b
+        let nm2 = m0 * c + m2 * d
+        let nm3 = m1 * c + m3 * d
+        let ntx = m0 * dx + m2 * dy + tx
+        let nty = m1 * dx + m3 * dy + ty
+        glyf_decode_rec(font, comp_gid, nm0, nm1, nm2, nm3, ntx, nty, scale, depth + 1, out)
+        more = (flags & 32) != 0
+    }
+}
+
+fn glyf_get_path(font: sfnt_font, glyph_id: i32, font_size: f64) path_list {
+    let out = path_list_new(32)
+    let scale = font_size / (font.units_per_em as f64)
+    glyf_decode_rec(font, glyph_id, 1.0d, 0.0d, 0.0d, 1.0d, 0.0d, 0.0d, scale, 0, out)
+    return out
+}
+
+// ---- cff ------------------------------------------------------------------
+
+// CFF (Compact Font Format) Type 2 CharString outline decoder for .otf fonts.
+
+struct cff_index {
+    count: i32,
+    off_size: i32,
+    offset_base: i32,
+    data_base: i32,
+    end_pos: i32
+}
+
+struct cff_info {
+    ok: bool,
+    charstrings: cff_index,
+    global_subrs: cff_index,
+    local_subrs: cff_index,
+    is_cid: bool,
+    fd_array: cff_index,
+    fd_select_off: i32
+}
+
+fn cff_read_offset(data: [u8], pos: i32, size: i32) i32 {
+    let v = 0
+    for i in 0 to size {
+        v = (v << 8) | u_get_u8(data, pos + i)
+    }
+    return v
+}
+
+fn cff_empty_index(pos: i32) cff_index {
+    return cff_index { 0, 0, pos, pos, pos }
+}
+
+fn cff_empty_info() cff_info {
+    let e = cff_empty_index(0)
+    return cff_info { false, e, e, e, false, e, -1 }
+}
+
+fn cff_parse_index(data: [u8], pos: i32) cff_index {
+    if pos < 0 || pos + 2 > data.len { return cff_empty_index(pos) }
+    let count = u_read_u16_be(data, pos)
+    if count == 0 { return cff_empty_index(pos + 2) }
+    let off_size = u_get_u8(data, pos + 2)
+    let off_base = pos + 3
+    let data_base = off_base + (count + 1) * off_size - 1
+    let last_off = cff_read_offset(data, off_base + count * off_size, off_size)
+    return cff_index { count, off_size, off_base, data_base, data_base + last_off }
+}
+
+fn cff_index_start(data: [u8], idx: cff_index, i: i32) i32 {
+    return idx.data_base + cff_read_offset(data, idx.offset_base + i * idx.off_size, idx.off_size)
+}
+
+fn cff_index_end(data: [u8], idx: cff_index, i: i32) i32 {
+    return idx.data_base + cff_read_offset(data, idx.offset_base + (i + 1) * idx.off_size, idx.off_size)
+}
+
+struct cff_num {
+    val: f64,
+    next_pos: i32
+}
+
+fn cff_read_dict_number(data: [u8], start_pos: i32, b0: i32) cff_num {
+    let pos = start_pos
+    if b0 >= 32 && b0 <= 246 {
+        return cff_num { (b0 - 139) as f64, pos }
+    }
+    if b0 >= 247 && b0 <= 250 {
+        let b1 = u_get_u8(data, pos)
+        pos += 1
+        return cff_num { ((b0 - 247) * 256 + b1 + 108) as f64, pos }
+    }
+    if b0 >= 251 && b0 <= 254 {
+        let b1 = u_get_u8(data, pos)
+        pos += 1
+        return cff_num { (-(b0 - 251) * 256 - b1 - 108) as f64, pos }
+    }
+    if b0 == 28 {
+        let v = u_read_i16_be(data, pos)
+        pos += 2
+        return cff_num { v as f64, pos }
+    }
+    if b0 == 29 {
+        let v = u_read_i32_be(data, pos)
+        pos += 4
+        return cff_num { v as f64, pos }
+    }
+    if b0 == 30 {
+        // Real number nibble stream
+        let s = ""
+        let done = false
+        loop !done && pos < data.len {
+            let b = u_get_u8(data, pos)
+            pos += 1
+            for half in 0 to 2 {
+                let nib = (b >> ((1 - half) * 4)) & 15
+                if nib <= 9 { s = s + substr("0123456789", nib, 1) } else if nib == 10 { s = s + "." } else if nib == 11 { s = s + "E" } else if nib == 12 { s = s + "E-" } else if nib == 14 { s = s + "-" } else if nib == 15 { done = true }
+            }
+        }
+        return cff_num { stof(s), pos }
+    }
+    return cff_num { 0.0d, pos }
+}
+
+struct cff_dict_vals {
+    charstrings_off: i32,
+    private_size: i32,
+    private_off: i32,
+    subrs_off: i32,
+    is_cid: bool,
+    fd_array_off: i32,
+    fd_select_off: i32
+}
+
+fn cff_parse_dict(data: [u8], start: i32, end: i32) cff_dict_vals {
+    let vals = cff_dict_vals { -1, 0, -1, -1, false, -1, -1 }
+    let operands = [f64](64)
+    let olen = 0
+    let p = start
+    loop p < end {
+        let b0 = u_get_u8(data, p)
+        p += 1
+        if b0 <= 21 {
+            let op = b0
+            if b0 == 12 && p < end {
+                op = 1200 + u_get_u8(data, p)
+                p += 1
+            }
+            if op == 17 && olen >= 1 {
+                vals.charstrings_off = operands[0] as i32
+            } else if op == 18 && olen >= 2 {
+                vals.private_size = operands[0] as i32
+                vals.private_off = operands[1] as i32
+            } else if op == 19 && olen >= 1 {
+                vals.subrs_off = operands[0] as i32
+            } else if op == 1230 {
+                vals.is_cid = true
+            } else if op == 1236 && olen >= 1 {
+                vals.fd_array_off = operands[0] as i32
+            } else if op == 1237 && olen >= 1 {
+                vals.fd_select_off = operands[0] as i32
+            }
+            olen = 0
+        } else {
+            let num = cff_read_dict_number(data, p, b0)
+            p = num.next_pos
+            if olen < 64 {
+                operands[olen] = num.val
+                olen += 1
+            }
+        }
+    }
+    return vals
+}
+
+fn cff_parse_info(font: sfnt_font) cff_info {
+    let empty_idx = cff_empty_index(0)
+    let info = cff_info { false, empty_idx, empty_idx, empty_idx, false, empty_idx, -1 }
+    let base = font.cff_offset
+    if base < 0 || base + 4 > font.data.len { return info }
+    let hdr_size = u_get_u8(font.data, base + 2)
+    let name_idx = cff_parse_index(font.data, base + hdr_size)
+    let top_idx = cff_parse_index(font.data, name_idx.end_pos)
+    let str_idx = cff_parse_index(font.data, top_idx.end_pos)
+    info.global_subrs = cff_parse_index(font.data, str_idx.end_pos)
+    if top_idx.count <= 0 { return info }
+    let td = cff_parse_dict(font.data, cff_index_start(font.data, top_idx, 0), cff_index_end(font.data, top_idx, 0))
+    if td.charstrings_off < 0 { return info }
+    info.charstrings = cff_parse_index(font.data, base + td.charstrings_off)
+    info.is_cid = td.is_cid
+    if td.fd_array_off >= 0 { info.fd_array = cff_parse_index(font.data, base + td.fd_array_off) }
+    if td.fd_select_off >= 0 { info.fd_select_off = base + td.fd_select_off }
+    if td.private_off >= 0 && td.private_size > 0 {
+        let pv = cff_parse_dict(font.data, base + td.private_off, base + td.private_off + td.private_size)
+        if pv.subrs_off >= 0 {
+            info.local_subrs = cff_parse_index(font.data, base + td.private_off + pv.subrs_off)
+        }
+    }
+    info.ok = true
+    return info
+}
+
+fn cff_fd_for_glyph(data: [u8], fd_select_off: i32, gid: i32) i32 {
+    if fd_select_off < 0 || fd_select_off >= data.len { return 0 }
+    let fmt = u_get_u8(data, fd_select_off)
+    if fmt == 0 {
+        return u_get_u8(data, fd_select_off + 1 + gid)
+    }
+    if fmt == 3 {
+        let n_ranges = u_read_u16_be(data, fd_select_off + 1)
+        for i in 0 to n_ranges {
+            let p = fd_select_off + 3 + i * 3
+            let first = u_read_u16_be(data, p)
+            let fd = u_get_u8(data, p + 2)
+            let next = u_read_u16_be(data, p + 3)
+            if gid >= first && gid < next { return fd }
+        }
+    }
+    return 0
+}
+
+fn cff_local_subrs_for_glyph(font: sfnt_font, info: cff_info, gid: i32) cff_index {
+    if !info.is_cid || info.fd_array.count <= 0 || info.fd_select_off < 0 {
+        return info.local_subrs
+    }
+    let fd = cff_fd_for_glyph(font.data, info.fd_select_off, gid)
+    if fd < 0 || fd >= info.fd_array.count { return cff_empty_index(0) }
+    let d = cff_parse_dict(font.data, cff_index_start(font.data, info.fd_array, fd), cff_index_end(font.data, info.fd_array, fd))
+    if d.private_off < 0 || d.private_size <= 0 { return cff_empty_index(0) }
+    let pv = cff_parse_dict(font.data, font.cff_offset + d.private_off, font.cff_offset + d.private_off + d.private_size)
+    if pv.subrs_off < 0 { return cff_empty_index(0) }
+    return cff_parse_index(font.data, font.cff_offset + d.private_off + pv.subrs_off)
+}
+
+fn cff_subr_bias(count: i32) i32 {
+    if count < 1240 { return 107 }
+    if count < 33900 { return 1131 }
+    return 32768
+}
+
+struct cff_vm {
+    stack: [f64],
+    sp: i32,
+    x: f64,
+    y: f64,
+    scale: f64,
+    n_stems: i32,
+    open: bool,
+    have_width: bool,
+    out: path_list
+}
+
+fn cff_emit_move(vm: ref cff_vm, dx: f64, dy: f64) {
+    if vm.open {
+        path_push(vm.out, path_cmd { CMD_Z, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d })
+    }
+    vm.x = vm.x + dx
+    vm.y = vm.y + dy
+    path_push(vm.out, path_cmd { CMD_M, vm.x * vm.scale, -vm.y * vm.scale, 0.0d, 0.0d, 0.0d, 0.0d })
+    vm.open = true
+}
+
+fn cff_emit_line(vm: ref cff_vm, dx: f64, dy: f64) {
+    vm.x = vm.x + dx
+    vm.y = vm.y + dy
+    path_push(vm.out, path_cmd { CMD_L, vm.x * vm.scale, -vm.y * vm.scale, 0.0d, 0.0d, 0.0d, 0.0d })
+}
+
+fn cff_emit_curve(vm: ref cff_vm, dx1: f64, dy1: f64, dx2: f64, dy2: f64, dx3: f64, dy3: f64) {
+    let x1 = vm.x + dx1
+    let y1 = vm.y + dy1
+    let x2 = x1 + dx2
+    let y2 = y1 + dy2
+    let x3 = x2 + dx3
+    let y3 = y2 + dy3
+    vm.x = x3
+    vm.y = y3
+    path_push(vm.out, path_cmd { CMD_C, x3 * vm.scale, -y3 * vm.scale, x1 * vm.scale, -y1 * vm.scale, x2 * vm.scale, -y2 * vm.scale })
+}
+
+fn cff_exec_escape(vm: ref cff_vm, esc: i32) {
+    let s = vm.stack
+    if esc == 34 && vm.sp >= 7 { // hflex
+        cff_emit_curve(vm, s[0], 0.0d, s[1], s[2], s[3], 0.0d)
+        cff_emit_curve(vm, s[4], 0.0d, s[5], -s[2], s[6], 0.0d)
+    } else if esc == 35 && vm.sp >= 12 { // flex
+        cff_emit_curve(vm, s[0], s[1], s[2], s[3], s[4], s[5])
+        cff_emit_curve(vm, s[6], s[7], s[8], s[9], s[10], s[11])
+    } else if esc == 36 && vm.sp >= 9 { // hflex1
+        let dy_end = -(s[1] + s[3] + s[7])
+        cff_emit_curve(vm, s[0], s[1], s[2], s[3], s[4], 0.0d)
+        cff_emit_curve(vm, s[5], 0.0d, s[6], s[7], s[8], dy_end)
+    } else if esc == 37 && vm.sp >= 11 { // flex1
+        let dx = s[0] + s[2] + s[4] + s[6] + s[8]
+        let dy = s[1] + s[3] + s[5] + s[7] + s[9]
+        let ax = dx
+        if ax < 0.0d { ax = -ax }
+        let ay = dy
+        if ay < 0.0d { ay = -ay }
+        let dx6 = -dx
+        let dy6 = s[10]
+        if ax > ay {
+            dx6 = s[10]
+            dy6 = -dy
+        }
+        cff_emit_curve(vm, s[0], s[1], s[2], s[3], s[4], s[5])
+        cff_emit_curve(vm, s[6], s[7], s[8], s[9], dx6, dy6)
+    }
+    vm.sp = 0
+}
+
+fn cff_exec(data: [u8], start: i32, end: i32, lsubrs: cff_index, gsubrs: cff_index, vm: ref cff_vm, depth: i32) {
+    if depth > 10 { return }
+    let p = start
+    loop p < end {
+        let v = u_get_u8(data, p)
+        p += 1
+        if v == 1 || v == 3 || v == 18 || v == 23 { // stems
+            vm.n_stems += vm.sp / 2
+            vm.have_width = true
+            vm.sp = 0
+        } else if v == 19 || v == 20 { // hintmask / cntrmask
+            vm.n_stems += vm.sp / 2
+            vm.have_width = true
+            vm.sp = 0
+            p += (vm.n_stems + 7) / 8
+        } else if v == 4 { // vmoveto
+            let i = 0
+            if vm.sp > 1 { i = 1 }
+            vm.have_width = true
+            if i < vm.sp { cff_emit_move(vm, 0.0d, vm.stack[i]) }
+            vm.sp = 0
+        } else if v == 21 { // rmoveto
+            let i = 0
+            if vm.sp > 2 { i = 1 }
+            vm.have_width = true
+            if i + 1 < vm.sp { cff_emit_move(vm, vm.stack[i], vm.stack[i + 1]) }
+            vm.sp = 0
+        } else if v == 22 { // hmoveto
+            let i = 0
+            if vm.sp > 1 { i = 1 }
+            vm.have_width = true
+            if i < vm.sp { cff_emit_move(vm, vm.stack[i], 0.0d) }
+            vm.sp = 0
+        } else if v == 5 { // rlineto
+            let i = 0
+            loop i + 1 < vm.sp {
+                cff_emit_line(vm, vm.stack[i], vm.stack[i + 1])
+                i += 2
+            }
+            vm.sp = 0
+        } else if v == 6 { // hlineto
+            let horiz = true
+            for i in 0 to vm.sp {
+                if horiz { cff_emit_line(vm, vm.stack[i], 0.0d) } else { cff_emit_line(vm, 0.0d, vm.stack[i]) }
+                horiz = !horiz
+            }
+            vm.sp = 0
+        } else if v == 7 { // vlineto
+            let horiz = false
+            for i in 0 to vm.sp {
+                if horiz { cff_emit_line(vm, vm.stack[i], 0.0d) } else { cff_emit_line(vm, 0.0d, vm.stack[i]) }
+                horiz = !horiz
+            }
+            vm.sp = 0
+        } else if v == 8 { // rrcurveto
+            let i = 0
+            loop i + 5 < vm.sp {
+                cff_emit_curve(vm, vm.stack[i], vm.stack[i + 1], vm.stack[i + 2], vm.stack[i + 3], vm.stack[i + 4], vm.stack[i + 5])
+                i += 6
+            }
+            vm.sp = 0
+        } else if v == 24 { // rcurveline
+            let i = 0
+            loop i + 5 < vm.sp - 2 {
+                cff_emit_curve(vm, vm.stack[i], vm.stack[i + 1], vm.stack[i + 2], vm.stack[i + 3], vm.stack[i + 4], vm.stack[i + 5])
+                i += 6
+            }
+            if i + 1 < vm.sp { cff_emit_line(vm, vm.stack[i], vm.stack[i + 1]) }
+            vm.sp = 0
+        } else if v == 25 { // rlinecurve
+            let i = 0
+            loop i + 1 < vm.sp - 6 {
+                cff_emit_line(vm, vm.stack[i], vm.stack[i + 1])
+                i += 2
+            }
+            if i + 5 < vm.sp {
+                cff_emit_curve(vm, vm.stack[i], vm.stack[i + 1], vm.stack[i + 2], vm.stack[i + 3], vm.stack[i + 4], vm.stack[i + 5])
+            }
+            vm.sp = 0
+        } else if v == 26 { // vvcurveto
+            let i = 0
+            let dx1 = 0.0d
+            if (vm.sp & 1) != 0 {
+                dx1 = vm.stack[0]
+                i = 1
+            }
+            loop i + 3 < vm.sp {
+                cff_emit_curve(vm, dx1, vm.stack[i], vm.stack[i + 1], vm.stack[i + 2], 0.0d, vm.stack[i + 3])
+                dx1 = 0.0d
+                i += 4
+            }
+            vm.sp = 0
+        } else if v == 27 { // hhcurveto
+            let i = 0
+            let dy1 = 0.0d
+            if (vm.sp & 1) != 0 {
+                dy1 = vm.stack[0]
+                i = 1
+            }
+            loop i + 3 < vm.sp {
+                cff_emit_curve(vm, vm.stack[i], dy1, vm.stack[i + 1], vm.stack[i + 2], vm.stack[i + 3], 0.0d)
+                dy1 = 0.0d
+                i += 4
+            }
+            vm.sp = 0
+        } else if v == 30 || v == 31 { // vhcurveto / hvcurveto
+            let horiz = v == 31
+            let i = 0
+            loop i + 3 < vm.sp {
+                let rem = vm.sp - i
+                let last_extra = 0.0d
+                if rem == 5 { last_extra = vm.stack[i + 4] }
+                if horiz {
+                    cff_emit_curve(vm, vm.stack[i], 0.0d, vm.stack[i + 1], vm.stack[i + 2], last_extra, vm.stack[i + 3])
+                } else {
+                    cff_emit_curve(vm, 0.0d, vm.stack[i], vm.stack[i + 1], vm.stack[i + 2], vm.stack[i + 3], last_extra)
+                }
+                horiz = !horiz
+                i += 4
+            }
+            vm.sp = 0
+        } else if v == 10 { // callsubr
+            if vm.sp > 0 {
+                vm.sp -= 1
+                let idx = (vm.stack[vm.sp] as i32) + cff_subr_bias(lsubrs.count)
+                if idx >= 0 && idx < lsubrs.count {
+                    cff_exec(data, cff_index_start(data, lsubrs, idx), cff_index_end(data, lsubrs, idx), lsubrs, gsubrs, vm, depth + 1)
+                }
+            }
+        } else if v == 29 { // callgsubr
+            if vm.sp > 0 {
+                vm.sp -= 1
+                let idx = (vm.stack[vm.sp] as i32) + cff_subr_bias(gsubrs.count)
+                if idx >= 0 && idx < gsubrs.count {
+                    cff_exec(data, cff_index_start(data, gsubrs, idx), cff_index_end(data, gsubrs, idx), lsubrs, gsubrs, vm, depth + 1)
+                }
+            }
+        } else if v == 11 { // return
+            return
+        } else if v == 14 { // endchar
+            if vm.open {
+                path_push(vm.out, path_cmd { CMD_Z, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d })
+                vm.open = false
+            }
+            return
+        } else if v == 12 && p < end {
+            let esc = u_get_u8(data, p)
+            p += 1
+            cff_exec_escape(vm, esc)
+        } else if v == 28 {
+            if vm.sp < vm.stack.len {
+                vm.stack[vm.sp] = u_read_i16_be(data, p) as f64
+                vm.sp += 1
+            }
+            p += 2
+        } else if v >= 32 && v <= 246 {
+            if vm.sp < vm.stack.len {
+                vm.stack[vm.sp] = (v - 139) as f64
+                vm.sp += 1
+            }
+        } else if v >= 247 && v <= 250 {
+            let b1 = u_get_u8(data, p)
+            p += 1
+            if vm.sp < vm.stack.len {
+                vm.stack[vm.sp] = ((v - 247) * 256 + b1 + 108) as f64
+                vm.sp += 1
+            }
+        } else if v >= 251 && v <= 254 {
+            let b1 = u_get_u8(data, p)
+            p += 1
+            if vm.sp < vm.stack.len {
+                vm.stack[vm.sp] = (-(v - 251) * 256 - b1 - 108) as f64
+                vm.sp += 1
+            }
+        } else if v == 255 {
+            let fixed = u_read_i32_be(data, p)
+            p += 4
+            if vm.sp < vm.stack.len {
+                vm.stack[vm.sp] = (fixed as f64) / 65536.0d
+                vm.sp += 1
+            }
+        }
+    }
+}
+
+fn cff_get_path(font: sfnt_font, info: cff_info, glyph_id: i32, font_size: f64) path_list {
+    let out = path_list_new(32)
+    if !info.ok || glyph_id < 0 || glyph_id >= info.charstrings.count { return out }
+    let start = cff_index_start(font.data, info.charstrings, glyph_id)
+    let end = cff_index_end(font.data, info.charstrings, glyph_id)
+    let lsubrs = cff_local_subrs_for_glyph(font, info, glyph_id)
+    let scale = font_size / (font.units_per_em as f64)
+    let vm = cff_vm { [f64](64), 0, 0.0d, 0.0d, scale, 0, false, false, out }
+    cff_exec(font.data, start, end, lsubrs, info.global_subrs, vm, 0)
+    if vm.open {
+        path_push(vm.out, path_cmd { CMD_Z, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d })
+    }
+    return vm.out
+}
+
+// ---- kern -----------------------------------------------------------------
+
+struct kern_entry {
+    first: i32,
+    second: i32,
+    amount: f64
+}
+
+// OpenType GPOS (PairPos LookupType 2 / Extension LookupType 9) and TrueType
+// 'kern' (Format 0) kerning lookup matching opentype.js getKerningValue.
+
+struct kern_data {
+    use_gpos: bool,
+    lookup_offsets: [i32],
+    lookup_count: i32,
+    pair_keys: [u32],
+    pair_vals: [i32],
+    pair_count: i32
+}
+
+fn kern_value_record_size(fmt: i32) i32 {
+    let count = 0
+    for b in 0 to 8 {
+        if (fmt & (1 << b)) != 0 { count += 1 }
+    }
+    return count * 2
+}
+
+fn kern_value_x_advance(data: [u8], pos: i32, fmt: i32) i32 {
+    if (fmt & 4) == 0 { return 0 }
+    let off = 0
+    if (fmt & 1) != 0 { off += 2 }
+    if (fmt & 2) != 0 { off += 2 }
+    return u_read_i16_be(data, pos + off)
+}
+
+fn kern_coverage_index(data: [u8], cov_off: i32, gid: i32) i32 {
+    if cov_off < 0 || cov_off + 4 > data.len { return -1 }
+    let fmt = u_read_u16_be(data, cov_off)
+    let count = u_read_u16_be(data, cov_off + 2)
+    if fmt == 1 {
+        let lo = 0
+        let hi = count - 1
+        loop lo <= hi {
+            let mid = (lo + hi) / 2
+            let g = u_read_u16_be(data, cov_off + 4 + mid * 2)
+            if gid < g { hi = mid - 1 } else if gid > g { lo = mid + 1 } else { return mid }
+        }
+        return -1
+    }
+    if fmt == 2 {
+        let lo = 0
+        let hi = count - 1
+        loop lo <= hi {
+            let mid = (lo + hi) / 2
+            let p = cov_off + 4 + mid * 6
+            let start_g = u_read_u16_be(data, p)
+            let end_g = u_read_u16_be(data, p + 2)
+            if gid < start_g { hi = mid - 1 } else if gid > end_g { lo = mid + 1 } else { return u_read_u16_be(data, p + 4) + (gid - start_g) }
+        }
+    }
+    return -1
+}
+
+fn kern_class_def(data: [u8], cd_off: i32, gid: i32) i32 {
+    if cd_off < 0 || cd_off + 4 > data.len { return 0 }
+    let fmt = u_read_u16_be(data, cd_off)
+    if fmt == 1 {
+        let start_g = u_read_u16_be(data, cd_off + 2)
+        let count = u_read_u16_be(data, cd_off + 4)
+        if gid >= start_g && gid < start_g + count {
+            return u_read_u16_be(data, cd_off + 6 + (gid - start_g) * 2)
+        }
+        return 0
+    }
+    if fmt == 2 {
+        let count = u_read_u16_be(data, cd_off + 2)
+        let lo = 0
+        let hi = count - 1
+        loop lo <= hi {
+            let mid = (lo + hi) / 2
+            let p = cd_off + 4 + mid * 6
+            let start_g = u_read_u16_be(data, p)
+            let end_g = u_read_u16_be(data, p + 2)
+            if gid < start_g { hi = mid - 1 } else if gid > end_g { lo = mid + 1 } else { return u_read_u16_be(data, p + 4) }
+        }
+    }
+    return 0
+}
+
+fn kern_find_script_langsys(data: [u8], script_list: i32) i32 {
+    let count = u_read_u16_be(data, script_list)
+    let chosen = -1
+    let prio = -1
+    let dflt_tag = u_tag(68, 70, 76, 84) // 'DFLT'
+    let latn_tag = u_tag(108, 97, 116, 110) // 'latn'
+    for i in 0 to count {
+        let rec = script_list + 2 + i * 6
+        let tag = u_read_u32_be(data, rec)
+        let p = 1
+        if tag == dflt_tag { p = 3 } else if tag == latn_tag { p = 2 }
+        if p > prio {
+            prio = p
+            chosen = script_list + u_read_u16_be(data, rec + 4)
+        }
+    }
+    if chosen < 0 { return -1 }
+    let dflt_lang = u_read_u16_be(data, chosen)
+    if dflt_lang != 0 { return chosen + dflt_lang }
+    let lang_cnt = u_read_u16_be(data, chosen + 2)
+    if lang_cnt > 0 { return chosen + u_read_u16_be(data, chosen + 8) }
+    return -1
+}
+
+fn kern_init_gpos(data: [u8], base: i32, out: ref kern_data) bool {
+    if base < 0 || base + 10 > data.len { return false }
+    let script_list = base + u_read_u16_be(data, base + 4)
+    let feature_list = base + u_read_u16_be(data, base + 6)
+    let lookup_list = base + u_read_u16_be(data, base + 8)
+    let lang = kern_find_script_langsys(data, script_list)
+    if lang < 0 { return false }
+    let feat_cnt = u_read_u16_be(data, lang + 4)
+    let kern_tag = u_tag(107, 101, 114, 110) // 'kern'
+    let lookup_total = u_read_u16_be(data, lookup_list)
+    let offsets = u_i32s_new(16)
+    let seen = set[i32](32)
+    for i in 0 to feat_cnt {
+        let fi = u_read_u16_be(data, lang + 6 + i * 2)
+        let frec = feature_list + 2 + fi * 6
+        if u_read_u32_be(data, frec) != kern_tag { continue }
+        let ftbl = feature_list + u_read_u16_be(data, frec + 4)
+        let lcnt = u_read_u16_be(data, ftbl + 2)
+        for j in 0 to lcnt {
+            let li = u_read_u16_be(data, ftbl + 4 + j * 2)
+            if li >= lookup_total || !insert(seen, li) { continue }
+            let loff = lookup_list + u_read_u16_be(data, lookup_list + 2 + li * 2)
+            let ltype = u_read_u16_be(data, loff)
+            if ltype == 2 || ltype == 9 {
+                u_i32s_push(offsets, loff)
+            }
+        }
+    }
+    if offsets.len == 0 { return false }
+    out.use_gpos = true
+    out.lookup_offsets = [i32](offsets.len)
+    for i in 0 to offsets.len { out.lookup_offsets[i] = offsets.data[i] }
+    out.lookup_count = offsets.len
+    return true
+}
+
+fn kern_init_legacy(data: [u8], base: i32, length: i32, out: ref kern_data) {
+    if base < 0 || length < 4 { return }
+    let num_tables = u_read_u16_be(data, base + 2)
+    let pos = base + 4
+    let end = base + length
+    for t in 0 to num_tables {
+        if pos + 6 > end { break }
+        let sub_len = u_read_u16_be(data, pos + 2)
+        let coverage = u_read_u16_be(data, pos + 4)
+        let fmt = coverage >> 8
+        let horiz = (coverage & 1) != 0
+        if fmt == 0 && horiz && pos + 14 <= end {
+            let n_pairs = u_read_u16_be(data, pos + 6)
+            if n_pairs > 0 {
+                let keys = [u32](n_pairs)
+                let vals = [i32](n_pairs)
+                let cnt = 0
+                for i in 0 to n_pairs {
+                    let pp = pos + 14 + i * 6
+                    if pp + 6 > end { break }
+                    let left = u_read_u16_be(data, pp) as u32
+                    let right = u_read_u16_be(data, pp + 2) as u32
+                    let val = u_read_i16_be(data, pp + 4)
+                    keys[cnt] = (left << 16u) | right
+                    vals[cnt] = val
+                    cnt += 1
+                }
+                out.pair_keys = keys
+                out.pair_vals = vals
+                out.pair_count = cnt
+            }
+        }
+        pos += sub_len
+    }
+}
+
+fn kern_init(font: sfnt_font) kern_data {
+    let out = kern_data { false, [i32](0), 0, [u32](0), [i32](0), 0 }
+    if font.gpos_offset >= 0 && kern_init_gpos(font.data, font.gpos_offset, out) {
+        return out
+    }
+    if font.kern_offset >= 0 {
+        kern_init_legacy(font.data, font.kern_offset, font.kern_length, out)
+    }
+    return out
+}
+
+fn kern_subtable_lookup(data: [u8], st: i32, left: i32, right: i32) i32 {
+    let fmt = u_read_u16_be(data, st)
+    let cov_off = st + u_read_u16_be(data, st + 2)
+    let cov_idx = kern_coverage_index(data, cov_off, left)
+    if cov_idx < 0 { return 0 }
+    let vf1 = u_read_u16_be(data, st + 4)
+    let vf2 = u_read_u16_be(data, st + 6)
+    let sz1 = kern_value_record_size(vf1)
+    let sz2 = kern_value_record_size(vf2)
+    if fmt == 1 {
+        let ps_cnt = u_read_u16_be(data, st + 8)
+        if cov_idx >= ps_cnt { return 0 }
+        let ps_off = st + u_read_u16_be(data, st + 10 + cov_idx * 2)
+        let pv_cnt = u_read_u16_be(data, ps_off)
+        let rec_sz = 2 + sz1 + sz2
+        for k in 0 to pv_cnt {
+            let p = ps_off + 2 + k * rec_sz
+            let g2 = u_read_u16_be(data, p)
+            if g2 == right {
+                return kern_value_x_advance(data, p + 2, vf1)
+            }
+        }
+        return 0
+    }
+    if fmt == 2 {
+        let cd1 = st + u_read_u16_be(data, st + 8)
+        let cd2 = st + u_read_u16_be(data, st + 10)
+        let c1_cnt = u_read_u16_be(data, st + 12)
+        let c2_cnt = u_read_u16_be(data, st + 14)
+        let c1 = kern_class_def(data, cd1, left)
+        let c2 = kern_class_def(data, cd2, right)
+        if c1 < 0 || c1 >= c1_cnt || c2 < 0 || c2 >= c2_cnt { return 0 }
+        let rec_sz = sz1 + sz2
+        let p = st + 16 + (c1 * c2_cnt + c2) * rec_sz
+        return kern_value_x_advance(data, p, vf1)
+    }
+    return 0
+}
+
+fn kern_get_value(font: sfnt_font, kd: kern_data, left: i32, right: i32) i32 {
+    if !kd.use_gpos {
+        if kd.pair_count <= 0 { return 0 }
+        let key = ((left as u32) << 16u) | (right as u32)
+        let lo = 0
+        let hi = kd.pair_count - 1
+        loop lo <= hi {
+            let mid = (lo + hi) / 2
+            let mk = kd.pair_keys[mid]
+            if key < mk { hi = mid - 1 } else if key > mk { lo = mid + 1 } else { return kd.pair_vals[mid] }
+        }
+        return 0
+    }
+    let data = font.data
+    for i in 0 to kd.lookup_count {
+        let loff = kd.lookup_offsets[i]
+        let ltype = u_read_u16_be(data, loff)
+        let scnt = u_read_u16_be(data, loff + 4)
+        for j in 0 to scnt {
+            let st = loff + u_read_u16_be(data, loff + 6 + j * 2)
+            if ltype == 9 {
+                let ext_type = u_read_u16_be(data, st + 2)
+                if ext_type != 2 { continue }
+                st = st + u_read_i32_be(data, st + 4)
+            }
+            let cov_off = st + u_read_u16_be(data, st + 2)
+            if kern_coverage_index(data, cov_off, left) < 0 { continue }
+            let fmt = u_read_u16_be(data, st)
+            let val = kern_subtable_lookup(data, st, left, right)
+            if fmt == 2 { return val }
+            if val != 0 { return val }
+        }
+    }
+    return 0
+}
+
+fn nf_build_kernings(font: sfnt_font, kd: kern_data, cps: [i32], gids: [i32], scale: f64) [kern_entry] {
+    let n = cps.len
+    let cap = 64
+    let out = [kern_entry](cap)
+    let count = 0
+    for i in 0 to n {
+        let gi = gids[i]
+        for j in 0 to n {
+            let amt = kern_get_value(font, kd, gi, gids[j])
+            if amt != 0 {
+                if count >= out.len {
+                    let nd = [kern_entry](out.len * 2)
+                    for k in 0 to count { nd[k] = out[k] }
+                    out = nd
+                }
+                out[count] = kern_entry { cps[i], cps[j], (amt as f64) * scale }
+                count += 1
+            }
+        }
+    }
+    let res = [kern_entry](count)
+    for k in 0 to count { res[k] = out[k] }
+    return res
+}
+
+// ---- msdf prep ------------------------------------------------------------
+
+// Shape extraction, normalization (msdfgen Shape::normalize), edge coloring
+// (msdfgen edgeColoringSimple), and flat buffer packing for GPU/CPU kernels.
+
+lit FIELD_MSDF = 0
+lit FIELD_SDF = 1
+lit FIELD_PSDF = 2
+lit FIELD_MTSDF = 3
+
+lit EDGE_LINEAR = 1
+lit EDGE_QUAD = 2
+lit EDGE_CUBIC = 3
+
+lit COLOR_BLACK = 0
+lit COLOR_RED = 1
+lit COLOR_GREEN = 2
+lit COLOR_YELLOW = 3
+lit COLOR_BLUE = 4
+lit COLOR_MAGENTA = 5
+lit COLOR_CYAN = 6
+lit COLOR_WHITE = 7
+
+lit GLYPH_META_STRIDE = 10
+lit EDGE_STRIDE = 12
+
+struct msdf_edge {
+    kind: i32,
+    color: i32,
+    contour_id: i32,
+    p0x: f64,
+    p0y: f64,
+    p1x: f64,
+    p1y: f64,
+    p2x: f64,
+    p2y: f64,
+    p3x: f64,
+    p3y: f64
+}
+
+struct msdf_contour {
+    edges: [msdf_edge],
+    len: i32,
+    winding: i32
+}
+
+struct msdf_shape {
+    contours: [msdf_contour],
+    len: i32
+}
+
+fn mp_contour_new(cap: i32) msdf_contour {
+    let c = cap
+    if c < 8 { c = 8 }
+    return msdf_contour { [msdf_edge](c), 0, 1 }
+}
+
+fn mp_contour_push(ct: ref msdf_contour, e: msdf_edge) {
+    if ct.len >= ct.edges.len {
+        let nd = [msdf_edge](ct.edges.len * 2)
+        for i in 0 to ct.len { nd[i] = ct.edges[i] }
+        ct.edges = nd
+    }
+    ct.edges[ct.len] = e
+    ct.len += 1
+}
+
+fn mp_shape_new(cap: i32) msdf_shape {
+    let c = cap
+    if c < 4 { c = 4 }
+    return msdf_shape { [msdf_contour](c), 0 }
+}
+
+fn mp_shape_push(sh: ref msdf_shape, ct: msdf_contour) {
+    if sh.len >= sh.contours.len {
+        let nd = [msdf_contour](sh.contours.len * 2)
+        for i in 0 to sh.len { nd[i] = sh.contours[i] }
+        sh.contours = nd
+    }
+    sh.contours[sh.len] = ct
+    sh.len += 1
+}
+
+fn mp_edge_linear(x0: f64, y0: f64, x1: f64, y1: f64, cid: i32) msdf_edge {
+    return msdf_edge { EDGE_LINEAR, COLOR_WHITE, cid, x0, y0, x1, y1, 0.0d, 0.0d, 0.0d, 0.0d }
+}
+
+fn mp_edge_quad(x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, cid: i32) msdf_edge {
+    return msdf_edge { EDGE_QUAD, COLOR_WHITE, cid, x0, y0, x1, y1, x2, y2, 0.0d, 0.0d }
+}
+
+fn mp_edge_cubic(x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64, cid: i32) msdf_edge {
+    return msdf_edge { EDGE_CUBIC, COLOR_WHITE, cid, x0, y0, x1, y1, x2, y2, x3, y3 }
+}
+
+fn mp_same_pt(x0: f64, y0: f64, x1: f64, y1: f64) bool {
+    return u_abs_f64(x0 - x1) < 0.000000001d && u_abs_f64(y0 - y1) < 0.000000001d
+}
+
+fn mp_lerp(a: f64, b: f64, t: f64) f64 {
+    return (1.0d - t) * a + t * b
+}
+
+fn mp_edge_point(e: msdf_edge, t: f64, is_y: bool) f64 {
+    let mt = 1.0d - t
+    if e.kind == EDGE_LINEAR {
+        if is_y { return mp_lerp(e.p0y, e.p1y, t) }
+        return mp_lerp(e.p0x, e.p1x, t)
+    }
+    if e.kind == EDGE_QUAD {
+        let a = e.p0x
+        let b = e.p1x
+        let c = e.p2x
+        if is_y {
+            a = e.p0y
+            b = e.p1y
+            c = e.p2y
+        }
+        return mt * mt * a + 2.0d * mt * t * b + t * t * c
+    }
+    let a = e.p0x
+    let b = e.p1x
+    let c = e.p2x
+    let d = e.p3x
+    if is_y {
+        a = e.p0y
+        b = e.p1y
+        c = e.p2y
+        d = e.p3y
+    }
+    return mt * mt * mt * a + 3.0d * mt * mt * t * b + 3.0d * mt * t * t * c + t * t * t * d
+}
+
+struct mp_vec2 {
+    x: f64,
+    y: f64
+}
+
+struct mp_color_state {
+    color: i32,
+    seed: u64
+}
+
+fn mp_edge_dir_start(e: msdf_edge) mp_vec2 {
+    if e.kind == EDGE_LINEAR {
+        return mp_vec2 { e.p1x - e.p0x, e.p1y - e.p0y }
+    }
+    if e.kind == EDGE_QUAD {
+        let dx = e.p1x - e.p0x
+        let dy = e.p1y - e.p0y
+        if mp_same_pt(dx, dy, 0.0d, 0.0d) {
+            dx = e.p2x - e.p0x
+            dy = e.p2y - e.p0y
+        }
+        return mp_vec2 { dx, dy }
+    }
+    let dx = e.p1x - e.p0x
+    let dy = e.p1y - e.p0y
+    if mp_same_pt(dx, dy, 0.0d, 0.0d) {
+        dx = e.p2x - e.p0x
+        dy = e.p2y - e.p0y
+        if mp_same_pt(dx, dy, 0.0d, 0.0d) {
+            dx = e.p3x - e.p0x
+            dy = e.p3y - e.p0y
+        }
+    }
+    return mp_vec2 { dx, dy }
+}
+
+fn mp_edge_dir_end(e: msdf_edge) mp_vec2 {
+    if e.kind == EDGE_LINEAR {
+        return mp_vec2 { e.p1x - e.p0x, e.p1y - e.p0y }
+    }
+    if e.kind == EDGE_QUAD {
+        let dx = e.p2x - e.p1x
+        let dy = e.p2y - e.p1y
+        if mp_same_pt(dx, dy, 0.0d, 0.0d) {
+            dx = e.p2x - e.p0x
+            dy = e.p2y - e.p0y
+        }
+        return mp_vec2 { dx, dy }
+    }
+    let dx = e.p3x - e.p2x
+    let dy = e.p3y - e.p2y
+    if mp_same_pt(dx, dy, 0.0d, 0.0d) {
+        dx = e.p3x - e.p1x
+        dy = e.p3y - e.p1y
+        if mp_same_pt(dx, dy, 0.0d, 0.0d) {
+            dx = e.p3x - e.p0x
+            dy = e.p3y - e.p0y
+        }
+    }
+    return mp_vec2 { dx, dy }
+}
+
+fn mp_split_in_thirds(e: msdf_edge, p0: ref msdf_edge, p1: ref msdf_edge, p2: ref msdf_edge) {
+    let cid = e.contour_id
+    let col = e.color
+    let ax = mp_edge_point(e, 1.0d / 3.0d, false)
+    let ay = mp_edge_point(e, 1.0d / 3.0d, true)
+    let bx = mp_edge_point(e, 2.0d / 3.0d, false)
+    let by = mp_edge_point(e, 2.0d / 3.0d, true)
+    if e.kind == EDGE_LINEAR {
+        p0 = mp_edge_linear(e.p0x, e.p0y, ax, ay, cid)
+        p1 = mp_edge_linear(ax, ay, bx, by, cid)
+        p2 = mp_edge_linear(bx, by, e.p1x, e.p1y, cid)
+    } else if e.kind == EDGE_QUAD {
+        p0 = mp_edge_quad(e.p0x, e.p0y, mp_lerp(e.p0x, e.p1x, 1.0d / 3.0d), mp_lerp(e.p0y, e.p1y, 1.0d / 3.0d), ax, ay, cid)
+        p1 = mp_edge_quad(ax, ay, mp_lerp(mp_lerp(e.p0x, e.p1x, 5.0d / 9.0d), mp_lerp(e.p1x, e.p2x, 4.0d / 9.0d), 0.5d), mp_lerp(mp_lerp(e.p0y, e.p1y, 5.0d / 9.0d), mp_lerp(e.p1y, e.p2y, 4.0d / 9.0d), 0.5d), bx, by, cid)
+        p2 = mp_edge_quad(bx, by, mp_lerp(e.p1x, e.p2x, 2.0d / 3.0d), mp_lerp(e.p1y, e.p2y, 2.0d / 3.0d), e.p2x, e.p2y, cid)
+    } else {
+        let p01x = mp_lerp(e.p0x, e.p1x, 1.0d / 3.0d)
+        let p01y = mp_lerp(e.p0y, e.p1y, 1.0d / 3.0d)
+        let p12x = mp_lerp(e.p1x, e.p2x, 1.0d / 3.0d)
+        let p12y = mp_lerp(e.p1y, e.p2y, 1.0d / 3.0d)
+        let p012x = mp_lerp(p01x, p12x, 1.0d / 3.0d)
+        let p012y = mp_lerp(p01y, p12y, 1.0d / 3.0d)
+        let q1x = mp_lerp(e.p0x, e.p1x, 2.0d / 3.0d)
+        let q1y = mp_lerp(e.p0y, e.p1y, 2.0d / 3.0d)
+        let q2x = mp_lerp(e.p1x, e.p2x, 2.0d / 3.0d)
+        let q2y = mp_lerp(e.p1y, e.p2y, 2.0d / 3.0d)
+        let q3x = mp_lerp(e.p2x, e.p3x, 2.0d / 3.0d)
+        let q3y = mp_lerp(e.p2y, e.p3y, 2.0d / 3.0d)
+        let r1x = mp_lerp(mp_lerp(e.p0x, e.p1x, 1.0d / 3.0d), mp_lerp(e.p1x, e.p2x, 1.0d / 3.0d), 2.0d / 3.0d)
+        let r1y = mp_lerp(mp_lerp(e.p0y, e.p1y, 1.0d / 3.0d), mp_lerp(e.p1y, e.p2y, 1.0d / 3.0d), 2.0d / 3.0d)
+        let r2x = mp_lerp(mp_lerp(q1x, q2x, 1.0d / 3.0d), mp_lerp(q2x, q3x, 1.0d / 3.0d), 1.0d / 3.0d)
+        let r2y = mp_lerp(mp_lerp(q1y, q2y, 1.0d / 3.0d), mp_lerp(q2y, q3y, 1.0d / 3.0d), 1.0d / 3.0d)
+        let s1x = mp_lerp(q2x, q3x, 2.0d / 3.0d)
+        let s1y = mp_lerp(q2y, q3y, 2.0d / 3.0d)
+        p0 = mp_edge_cubic(e.p0x, e.p0y, p01x, p01y, p012x, p012y, ax, ay, cid)
+        p1 = mp_edge_cubic(ax, ay, r1x, r1y, r2x, r2y, bx, by, cid)
+        p2 = mp_edge_cubic(bx, by, s1x, s1y, q3x, q3y, e.p3x, e.p3y, cid)
+    }
+    p0.color = col
+    p1.color = col
+    p2.color = col
+}
+
+fn mp_is_corner(ax: f64, ay: f64, bx: f64, by: f64, cross_thresh: f64) bool {
+    let al = sqrt(ax * ax + ay * ay)
+    let bl = sqrt(bx * bx + by * by)
+    if al < 0.000000000001d || bl < 0.000000000001d { return false }
+    let nax = ax / al
+    let nay = ay / al
+    let nbx = bx / bl
+    let nby = by / bl
+    let d = nax * nbx + nay * nby
+    let c = u_abs_f64(nax * nby - nay * nbx)
+    return d <= 0.0d || c > cross_thresh
+}
+
+fn mp_switch_color(st: ref mp_color_state, banned: i32) {
+    let combined = st.color & banned
+    if combined == COLOR_RED || combined == COLOR_GREEN || combined == COLOR_BLUE {
+        st.color = combined ^ COLOR_WHITE
+        return
+    }
+    if st.color == COLOR_BLACK || st.color == COLOR_WHITE {
+        let start = (st.seed % 3ul) as i32
+        st.seed = st.seed / 3ul
+        if start == 0 { st.color = COLOR_CYAN } else if start == 1 { st.color = COLOR_MAGENTA } else { st.color = COLOR_YELLOW }
+        return
+    }
+    let shifted = st.color << (1 + ((st.seed & 1ul) as i32))
+    st.color = (shifted | (shifted >> 3)) & COLOR_WHITE
+    st.seed = st.seed >> 1ul
+}
+
+fn mp_cross2(ax: f64, ay: f64, bx: f64, by: f64) f64 {
+    return ax * by - ay * bx
+}
+
+fn mp_contour_winding(ct: msdf_contour) i32 {
+    let total = 0.0d
+    for i in 0 to ct.len {
+        let e = ct.edges[i]
+        if e.kind == EDGE_LINEAR {
+            total += mp_cross2(e.p0x, e.p0y, e.p1x, e.p1y)
+        } else if e.kind == EDGE_QUAD {
+            let c01 = mp_cross2(e.p0x, e.p0y, e.p1x, e.p1y)
+            let c12 = mp_cross2(e.p1x, e.p1y, e.p2x, e.p2y)
+            let c02 = mp_cross2(e.p0x, e.p0y, e.p2x, e.p2y)
+            total += (2.0d * (c01 + c12) + c02) / 3.0d
+        } else {
+            let c01 = mp_cross2(e.p0x, e.p0y, e.p1x, e.p1y)
+            let c02 = mp_cross2(e.p0x, e.p0y, e.p2x, e.p2y)
+            let c03 = mp_cross2(e.p0x, e.p0y, e.p3x, e.p3y)
+            let c12 = mp_cross2(e.p1x, e.p1y, e.p2x, e.p2y)
+            let c13 = mp_cross2(e.p1x, e.p1y, e.p3x, e.p3y)
+            let c23 = mp_cross2(e.p2x, e.p2y, e.p3x, e.p3y)
+            total += (6.0d * c01 + 3.0d * c02 + c03 + 3.0d * c12 + 3.0d * c13 + 6.0d * c23) / 10.0d
+        }
+    }
+    if total >= 0.0d { return 1 }
+    return -1
+}
+
+fn mp_normalize_contour(ct: ref msdf_contour) {
+    if ct.len == 1 {
+        let e0 = ct.edges[0]
+        let p0 = e0
+        let p1 = e0
+        let p2 = e0
+        mp_split_in_thirds(e0, p0, p1, p2)
+        ct.edges = [msdf_edge](4)
+        ct.edges[0] = p0
+        ct.edges[1] = p1
+        ct.edges[2] = p2
+        ct.len = 3
+    }
+    ct.winding = mp_contour_winding(ct)
+}
+
+fn mp_color_contour(ct: ref msdf_contour, cross_thresh: f64, cstate: ref mp_color_state) {
+    if ct.len == 0 { return }
+    let corners = u_i32s_new(ct.len + 2)
+    let prev = ct.edges[ct.len - 1]
+    let pdir = mp_edge_dir_end(prev)
+    for i in 0 to ct.len {
+        let cur = ct.edges[i]
+        let cdir = mp_edge_dir_start(cur)
+        if mp_is_corner(pdir.x, pdir.y, cdir.x, cdir.y, cross_thresh) {
+            u_i32s_push(corners, i)
+        }
+        pdir = mp_edge_dir_end(cur)
+    }
+    if corners.len == 0 {
+        for i in 0 to ct.len { ct.edges[i].color = COLOR_WHITE }
+        return
+    }
+    if corners.len == 1 {
+        let colors = [i32](3)
+        cstate.color = COLOR_WHITE
+        mp_switch_color(cstate, COLOR_BLACK)
+        colors[0] = cstate.color
+        colors[1] = COLOR_WHITE
+        mp_switch_color(cstate, COLOR_BLACK)
+        colors[2] = cstate.color
+        let corner = corners.data[0]
+        if ct.len >= 3 {
+            let m = ct.len
+            for i in 0 to m {
+                let ci = (corner + i) % m
+                let idx = 1 + ((i * 2) / m)
+                if i == 0 { idx = 0 } else if i == m - 1 { idx = 2 }
+                ct.edges[ci].color = colors[idx]
+            }
+        } else if ct.len == 2 {
+            let e0 = ct.edges[corner]
+            let e1 = ct.edges[(corner + 1) % 2]
+            let a0 = e0
+            let a1 = e0
+            let a2 = e0
+            let b0 = e1
+            let b1 = e1
+            let b2 = e1
+            mp_split_in_thirds(e0, a0, a1, a2)
+            mp_split_in_thirds(e1, b0, b1, b2)
+            a0.color = colors[0]
+            a1.color = colors[0]
+            a2.color = colors[1]
+            b0.color = colors[1]
+            b1.color = colors[2]
+            b2.color = colors[2]
+            ct.edges = [msdf_edge](6)
+            ct.edges[0] = a0
+            ct.edges[1] = a1
+            ct.edges[2] = a2
+            ct.edges[3] = b0
+            ct.edges[4] = b1
+            ct.edges[5] = b2
+            ct.len = 6
+        }
+        return
+    }
+    let spline = 0
+    let start = corners.data[0]
+    let m = ct.len
+    cstate.color = COLOR_WHITE
+    mp_switch_color(cstate, COLOR_BLACK)
+    let init_color = cstate.color
+    for i in 0 to m {
+        let idx = (start + i) % m
+        if spline + 1 < corners.len && corners.data[spline + 1] == idx {
+            spline += 1
+            let banned = COLOR_BLACK
+            if spline == corners.len - 1 { banned = init_color }
+            mp_switch_color(cstate, banned)
+        }
+        ct.edges[idx].color = cstate.color
+    }
+}
+
+struct mp_f64s {
+    data: [f64],
+    len: i32
+}
+
+struct mp_bbox {
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64
+}
+
+struct mp_edge_buf {
+    data: [msdf_edge],
+    len: i32
+}
+
+fn mp_f64s_new(cap: i32) mp_f64s {
+    let c = cap
+    if c < 4 { c = 4 }
+    return mp_f64s { [f64](c), 0 }
+}
+
+fn mp_f64s_push(b: ref mp_f64s, v: f64) {
+    if b.len >= b.data.len {
+        let nd = [f64](b.data.len * 2)
+        for i in 0 to b.len { nd[i] = b.data[i] }
+        b.data = nd
+    }
+    b.data[b.len] = v
+    b.len += 1
+}
+
+fn mp_f64s_sort(b: ref mp_f64s) {
+    let n = b.len
+    for i in 1 to n {
+        let key = b.data[i]
+        let j = i - 1
+        loop j >= 0 && b.data[j] > key {
+            b.data[j + 1] = b.data[j]
+            j -= 1
+        }
+        b.data[j + 1] = key
+    }
+}
+
+fn mp_edge_buf_new(cap: i32) mp_edge_buf {
+    let c = cap
+    if c < 8 { c = 8 }
+    return mp_edge_buf { [msdf_edge](c), 0 }
+}
+
+fn mp_edge_buf_push(b: ref mp_edge_buf, e: msdf_edge) {
+    if b.len >= b.data.len {
+        let nd = [msdf_edge](b.data.len * 2)
+        for i in 0 to b.len { nd[i] = b.data[i] }
+        b.data = nd
+    }
+    b.data[b.len] = e
+    b.len += 1
+}
+
+fn mp_edge_end_x(e: msdf_edge) f64 {
+    if e.kind == EDGE_LINEAR { return e.p1x }
+    if e.kind == EDGE_QUAD { return e.p2x }
+    return e.p3x
+}
+
+fn mp_edge_end_y(e: msdf_edge) f64 {
+    if e.kind == EDGE_LINEAR { return e.p1y }
+    if e.kind == EDGE_QUAD { return e.p2y }
+    return e.p3y
+}
+
+fn mp_edge_set_start(e: msdf_edge, x: f64, y: f64) msdf_edge {
+    e.p0x = x
+    e.p0y = y
+    return e
+}
+
+fn mp_edge_set_end(e: msdf_edge, x: f64, y: f64) msdf_edge {
+    if e.kind == EDGE_LINEAR {
+        e.p1x = x
+        e.p1y = y
+    } else if e.kind == EDGE_QUAD {
+        e.p2x = x
+        e.p2y = y
+    } else {
+        e.p3x = x
+        e.p3y = y
+    }
+    return e
+}
+
+fn mp_edge_deriv(e: msdf_edge, t: f64) mp_vec2 {
+    if e.kind == EDGE_LINEAR {
+        return mp_vec2 { e.p1x - e.p0x, e.p1y - e.p0y }
+    }
+    let mt = 1.0d - t
+    if e.kind == EDGE_QUAD {
+        let dx = 2.0d * (mt * (e.p1x - e.p0x) + t * (e.p2x - e.p1x))
+        let dy = 2.0d * (mt * (e.p1y - e.p0y) + t * (e.p2y - e.p1y))
+        return mp_vec2 { dx, dy }
+    }
+    let dx = 3.0d * (mt * mt * (e.p1x - e.p0x) + 2.0d * mt * t * (e.p2x - e.p1x) + t * t * (e.p3x - e.p2x))
+    let dy = 3.0d * (mt * mt * (e.p1y - e.p0y) + 2.0d * mt * t * (e.p2y - e.p1y) + t * t * (e.p3y - e.p2y))
+    return mp_vec2 { dx, dy }
+}
+
+fn mp_edge_bbox(e: msdf_edge) mp_bbox {
+    let x0 = u_min_f64(e.p0x, e.p1x)
+    let y0 = u_min_f64(e.p0y, e.p1y)
+    let x1 = u_max_f64(e.p0x, e.p1x)
+    let y1 = u_max_f64(e.p0y, e.p1y)
+    if e.kind == EDGE_QUAD || e.kind == EDGE_CUBIC {
+        x0 = u_min_f64(x0, e.p2x)
+        y0 = u_min_f64(y0, e.p2y)
+        x1 = u_max_f64(x1, e.p2x)
+        y1 = u_max_f64(y1, e.p2y)
+    }
+    if e.kind == EDGE_CUBIC {
+        x0 = u_min_f64(x0, e.p3x)
+        y0 = u_min_f64(y0, e.p3y)
+        x1 = u_max_f64(x1, e.p3x)
+        y1 = u_max_f64(y1, e.p3y)
+    }
+    return mp_bbox { x0, y0, x1, y1 }
+}
+
+fn mp_bbox_overlap(a: mp_bbox, b: mp_bbox, eps: f64) bool {
+    if a.x1 + eps < b.x0 || b.x1 + eps < a.x0 { return false }
+    if a.y1 + eps < b.y0 || b.y1 + eps < a.y0 { return false }
+    return true
+}
+
+fn mp_dist2(ax: f64, ay: f64, bx: f64, by: f64) f64 {
+    let dx = ax - bx
+    let dy = ay - by
+    return dx * dx + dy * dy
+}
+
+fn mp_edge_flatness(e: msdf_edge) f64 {
+    if e.kind == EDGE_LINEAR { return 0.0d }
+    if e.kind == EDGE_QUAD {
+        let mx = (e.p0x + e.p2x) * 0.5d
+        let my = (e.p0y + e.p2y) * 0.5d
+        let d2 = mp_dist2(e.p1x, e.p1y, mx, my)
+        return sqrt(d2)
+    }
+    let ax = mp_lerp(e.p0x, e.p3x, 1.0d / 3.0d)
+    let ay = mp_lerp(e.p0y, e.p3y, 1.0d / 3.0d)
+    let bx = mp_lerp(e.p0x, e.p3x, 2.0d / 3.0d)
+    let by = mp_lerp(e.p0y, e.p3y, 2.0d / 3.0d)
+    let d1 = mp_dist2(e.p1x, e.p1y, ax, ay)
+    let d2 = mp_dist2(e.p2x, e.p2y, bx, by)
+    let mx_d2 = u_max_f64(d1, d2)
+    return sqrt(mx_d2)
+}
+
+fn mp_edge_split_at(e: msdf_edge, t: f64, left: ref msdf_edge, right: ref msdf_edge) {
+    let cid = e.contour_id
+    if e.kind == EDGE_LINEAR {
+        let mx = mp_lerp(e.p0x, e.p1x, t)
+        let my = mp_lerp(e.p0y, e.p1y, t)
+        left = mp_edge_linear(e.p0x, e.p0y, mx, my, cid)
+        right = mp_edge_linear(mx, my, e.p1x, e.p1y, cid)
+        return
+    }
+    if e.kind == EDGE_QUAD {
+        let x01 = mp_lerp(e.p0x, e.p1x, t)
+        let y01 = mp_lerp(e.p0y, e.p1y, t)
+        let x12 = mp_lerp(e.p1x, e.p2x, t)
+        let y12 = mp_lerp(e.p1y, e.p2y, t)
+        let mx = mp_lerp(x01, x12, t)
+        let my = mp_lerp(y01, y12, t)
+        left = mp_edge_quad(e.p0x, e.p0y, x01, y01, mx, my, cid)
+        right = mp_edge_quad(mx, my, x12, y12, e.p2x, e.p2y, cid)
+        return
+    }
+    let x01 = mp_lerp(e.p0x, e.p1x, t)
+    let y01 = mp_lerp(e.p0y, e.p1y, t)
+    let x12 = mp_lerp(e.p1x, e.p2x, t)
+    let y12 = mp_lerp(e.p1y, e.p2y, t)
+    let x23 = mp_lerp(e.p2x, e.p3x, t)
+    let y23 = mp_lerp(e.p2y, e.p3y, t)
+    let x012 = mp_lerp(x01, x12, t)
+    let y012 = mp_lerp(y01, y12, t)
+    let x123 = mp_lerp(x12, x23, t)
+    let y123 = mp_lerp(y12, y23, t)
+    let mx = mp_lerp(x012, x123, t)
+    let my = mp_lerp(y012, y123, t)
+    left = mp_edge_cubic(e.p0x, e.p0y, x01, y01, x012, y012, mx, my, cid)
+    right = mp_edge_cubic(mx, my, x123, y123, x23, y23, e.p3x, e.p3y, cid)
+}
+
+fn mp_edge_sub(e: msdf_edge, t0: f64, t1: f64) msdf_edge {
+    let cur = e
+    let rem = t1
+    if t0 > 0.000000001d {
+        let dummy = cur
+        let right = cur
+        mp_edge_split_at(cur, t0, dummy, right)
+        cur = right
+        rem = (t1 - t0) / (1.0d - t0)
+    }
+    if rem < 1.0d - 0.000000001d {
+        let left = cur
+        let dummy = cur
+        mp_edge_split_at(cur, rem, left, dummy)
+        cur = left
+    }
+    return cur
+}
+
+fn mp_edge_reverse(e: msdf_edge) msdf_edge {
+    if e.kind == EDGE_LINEAR {
+        return mp_edge_linear(e.p1x, e.p1y, e.p0x, e.p0y, e.contour_id)
+    }
+    if e.kind == EDGE_QUAD {
+        return mp_edge_quad(e.p2x, e.p2y, e.p1x, e.p1y, e.p0x, e.p0y, e.contour_id)
+    }
+    return mp_edge_cubic(e.p3x, e.p3y, e.p2x, e.p2y, e.p1x, e.p1y, e.p0x, e.p0y, e.contour_id)
+}
+
+fn mp_seg_wind(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64) i32 {
+    if y0 <= py && y1 > py {
+        let xc = x0 + (py - y0) * (x1 - x0) / (y1 - y0)
+        if xc > px { return 1 }
+    } else if y1 <= py && y0 > py {
+        let xc = x0 + (py - y0) * (x1 - x0) / (y1 - y0)
+        if xc > px { return -1 }
+    }
+    return 0
+}
+
+fn mp_mono_quad_wind(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64) i32 {
+    let up = y0 <= py && y2 > py
+    let dn = y2 <= py && y0 > py
+    if !up && !dn { return 0 }
+    let sgn = -1
+    if up { sgn = 1 }
+    if u_max_f64(u_max_f64(x0, x1), x2) <= px { return 0 }
+    if u_min_f64(u_min_f64(x0, x1), x2) > px { return sgn }
+    let a = y0 - 2.0d * y1 + y2
+    let b = 2.0d * (y1 - y0)
+    let c = y0 - py
+    let t = -1.0d
+    if u_abs_f64(a) < 0.000000000001d {
+        if u_abs_f64(b) > 0.000000000001d { t = -c / b }
+    } else {
+        let disc = u_max_f64(0.0d, b * b - 4.0d * a * c)
+        let sd = sqrt(disc)
+        let r1 = (-b - sd) / (2.0d * a)
+        let r2 = (-b + sd) / (2.0d * a)
+        if r1 >= -0.000000001d && r1 <= 1.0d + 0.000000001d {
+            t = u_clamp_f64(r1, 0.0d, 1.0d)
+        } else if r2 >= -0.000000001d && r2 <= 1.0d + 0.000000001d {
+            t = u_clamp_f64(r2, 0.0d, 1.0d)
+        }
+    }
+    if t < 0.0d { return 0 }
+    let mt = 1.0d - t
+    let x = mt * mt * x0 + 2.0d * mt * t * x1 + t * t * x2
+    if x > px { return sgn }
+    return 0
+}
+
+fn mp_mono_cubic_wind(px: f64, py: f64, e: msdf_edge) i32 {
+    let up = e.p0y <= py && e.p3y > py
+    let dn = e.p3y <= py && e.p0y > py
+    if !up && !dn { return 0 }
+    let sgn = -1
+    if up { sgn = 1 }
+    let bb = mp_edge_bbox(e)
+    if bb.x1 <= px { return 0 }
+    if bb.x0 > px { return sgn }
+    let lo = 0.0d
+    let hi = 1.0d
+    for _step in 0 to 32 {
+        let mid = (lo + hi) * 0.5d
+        let ym = mp_edge_point(e, mid, true)
+        if up {
+            if ym <= py { lo = mid } else { hi = mid }
+        } else {
+            if ym > py { lo = mid } else { hi = mid }
+        }
+    }
+    let xm = mp_edge_point(e, (lo + hi) * 0.5d, false)
+    if xm > px { return sgn }
+    return 0
+}
+
+fn mp_cubic_wind_exact(e: msdf_edge, px: f64, py: f64) i32 {
+    let a = -e.p0y + 3.0d * e.p1y - 3.0d * e.p2y + e.p3y
+    let b = 2.0d * (e.p0y - 2.0d * e.p1y + e.p2y)
+    let c = e.p1y - e.p0y
+    let ts = mp_f64s_new(4)
+    if u_abs_f64(a) < 0.000000000001d {
+        if u_abs_f64(b) > 0.000000000001d {
+            let r = -c / b
+            if r > 0.000000001d && r < 1.0d - 0.000000001d { mp_f64s_push(ts, r) }
+        }
+    } else {
+        let disc = b * b - 4.0d * a * c
+        if disc >= 0.0d {
+            let sd = sqrt(disc)
+            let r1 = (-b - sd) / (2.0d * a)
+            let r2 = (-b + sd) / (2.0d * a)
+            if r1 > 0.000000001d && r1 < 1.0d - 0.000000001d { mp_f64s_push(ts, r1) }
+            if r2 > 0.000000001d && r2 < 1.0d - 0.000000001d { mp_f64s_push(ts, r2) }
+        }
+    }
+    if ts.len == 0 { return mp_mono_cubic_wind(px, py, e) }
+    mp_f64s_sort(ts)
+    let total = 0
+    let prev = 0.0d
+    for i in 0 to ts.len {
+        let t = ts.data[i]
+        if t - prev > 0.000000001d {
+            total += mp_mono_cubic_wind(px, py, mp_edge_sub(e, prev, t))
+            prev = t
+        }
+    }
+    if 1.0d - prev > 0.000000001d {
+        total += mp_mono_cubic_wind(px, py, mp_edge_sub(e, prev, 1.0d))
+    }
+    return total
+}
+
+fn mp_edge_wind_exact(e: msdf_edge, px: f64, py: f64) i32 {
+    if e.kind == EDGE_LINEAR {
+        return mp_seg_wind(px, py, e.p0x, e.p0y, e.p1x, e.p1y)
+    }
+    if e.kind == EDGE_QUAD {
+        let den = e.p0y - 2.0d * e.p1y + e.p2y
+        if u_abs_f64(den) > 0.000000000001d {
+            let tm = (e.p0y - e.p1y) / den
+            if tm > 0.000000001d && tm < 1.0d - 0.000000001d {
+                let q1 = e
+                let q2 = e
+                mp_edge_split_at(e, tm, q1, q2)
+                return mp_mono_quad_wind(px, py, q1.p0x, q1.p0y, q1.p1x, q1.p1y, q1.p2x, q1.p2y) + mp_mono_quad_wind(px, py, q2.p0x, q2.p0y, q2.p1x, q2.p1y, q2.p2x, q2.p2y)
+            }
+        }
+        return mp_mono_quad_wind(px, py, e.p0x, e.p0y, e.p1x, e.p1y, e.p2x, e.p2y)
+    }
+    return mp_cubic_wind_exact(e, px, py)
+}
+
+fn mp_edges_winding(edges: [msdf_edge], count: i32, px: f64, py: f64) i32 {
+    let w = 0
+    for i in 0 to count {
+        w += mp_edge_wind_exact(edges[i], px, py)
+    }
+    return w
+}
+
+fn mp_seg_seg_hit(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dx: f64, dy: f64, t1s: ref mp_f64s, t2s: ref mp_f64s) {
+    let dx1 = bx - ax
+    let dy1 = by - ay
+    let dx2 = dx - cx
+    let dy2 = dy - cy
+    let den = dx1 * dy2 - dy1 * dx2
+    if u_abs_f64(den) < 0.0000000001d {
+        let l1 = dx1 * dx1 + dy1 * dy1
+        let l2 = dx2 * dx2 + dy2 * dy2
+        if l1 < 0.000000000001d || l2 < 0.000000000001d { return }
+        let cross = (cx - ax) * dy1 - (cy - ay) * dx1
+        if u_abs_f64(cross) > 0.0001d * sqrt(l1) { return }
+        let uc = ((cx - ax) * dx1 + (cy - ay) * dy1) / l1
+        let ud = ((dx - ax) * dx1 + (dy - ay) * dy1) / l1
+        if uc > 0.0001d && uc < 1.0d - 0.0001d { mp_f64s_push(t1s, uc) }
+        if ud > 0.0001d && ud < 1.0d - 0.0001d { mp_f64s_push(t1s, ud) }
+        let va = ((ax - cx) * dx2 + (ay - cy) * dy2) / l2
+        let vb = ((bx - cx) * dx2 + (by - cy) * dy2) / l2
+        if va > 0.0001d && va < 1.0d - 0.0001d { mp_f64s_push(t2s, va) }
+        if vb > 0.0001d && vb < 1.0d - 0.0001d { mp_f64s_push(t2s, vb) }
+        return
+    }
+    let rx = cx - ax
+    let ry = cy - ay
+    let u = (rx * dy2 - ry * dx2) / den
+    let v = (rx * dy1 - ry * dx1) / den
+    if u >= -0.00001d && u <= 1.0d + 0.00001d && v >= -0.00001d && v <= 1.0d + 0.00001d {
+        mp_f64s_push(t1s, u_clamp_f64(u, 0.0d, 1.0d))
+        mp_f64s_push(t2s, u_clamp_f64(v, 0.0d, 1.0d))
+    }
+}
+
+fn mp_line_quad_hit(l: msdf_edge, q: msdf_edge, swapped: bool, t1s: ref mp_f64s, t2s: ref mp_f64s) {
+    let dx = l.p1x - l.p0x
+    let dy = l.p1y - l.p0y
+    let l2 = dx * dx + dy * dy
+    if l2 < 0.000000000001d { return }
+    let nx = -dy
+    let ny = dx
+    let f0 = (q.p0x - l.p0x) * nx + (q.p0y - l.p0y) * ny
+    let f1 = (q.p1x - l.p0x) * nx + (q.p1y - l.p0y) * ny
+    let f2 = (q.p2x - l.p0x) * nx + (q.p2y - l.p0y) * ny
+    let a = f0 - 2.0d * f1 + f2
+    let b = 2.0d * (f1 - f0)
+    let c = f0
+    let roots = mp_f64s_new(2)
+    if u_abs_f64(a) < 0.0000000001d {
+        if u_abs_f64(b) > 0.0000000001d { mp_f64s_push(roots, -c / b) }
+    } else {
+        let disc = b * b - 4.0d * a * c
+        if disc >= -0.0000000001d {
+            let clamped = u_max_f64(0.0d, disc)
+            let sd = sqrt(clamped)
+            mp_f64s_push(roots, (-b - sd) / (2.0d * a))
+            mp_f64s_push(roots, (-b + sd) / (2.0d * a))
+        }
+    }
+    for i in 0 to roots.len {
+        let t = roots.data[i]
+        if t >= -0.00001d && t <= 1.0d + 0.00001d {
+            let tc = u_clamp_f64(t, 0.0d, 1.0d)
+            let qx = mp_edge_point(q, tc, false)
+            let qy = mp_edge_point(q, tc, true)
+            let u = ((qx - l.p0x) * dx + (qy - l.p0y) * dy) / l2
+            if u >= -0.00001d && u <= 1.0d + 0.00001d {
+                let uc = u_clamp_f64(u, 0.0d, 1.0d)
+                if swapped {
+                    mp_f64s_push(t1s, tc)
+                    mp_f64s_push(t2s, uc)
+                } else {
+                    mp_f64s_push(t1s, uc)
+                    mp_f64s_push(t2s, tc)
+                }
+            }
+        }
+    }
+}
+
+fn mp_subdiv_hit(e1: msdf_edge, t1a: f64, t1b: f64, e2: msdf_edge, t2a: f64, t2b: f64, depth: i32, t1s: ref mp_f64s, t2s: ref mp_f64s) {
+    if !mp_bbox_overlap(mp_edge_bbox(e1), mp_edge_bbox(e2), 0.00001d) { return }
+    let f1 = mp_edge_flatness(e1)
+    let f2 = mp_edge_flatness(e2)
+    if (f1 < 0.001d && f2 < 0.001d) || depth >= 10 {
+        let u_tmp = mp_f64s_new(4)
+        let v_tmp = mp_f64s_new(4)
+        mp_seg_seg_hit(e1.p0x, e1.p0y, mp_edge_end_x(e1), mp_edge_end_y(e1), e2.p0x, e2.p0y, mp_edge_end_x(e2), mp_edge_end_y(e2), u_tmp, v_tmp)
+        for i in 0 to u_tmp.len {
+            mp_f64s_push(t1s, t1a + u_tmp.data[i] * (t1b - t1a))
+        }
+        for i in 0 to v_tmp.len {
+            mp_f64s_push(t2s, t2a + v_tmp.data[i] * (t2b - t2a))
+        }
+        return
+    }
+    if f1 >= f2 {
+        let left = e1
+        let right = e1
+        mp_edge_split_at(e1, 0.5d, left, right)
+        let tm = (t1a + t1b) * 0.5d
+        mp_subdiv_hit(left, t1a, tm, e2, t2a, t2b, depth + 1, t1s, t2s)
+        mp_subdiv_hit(right, tm, t1b, e2, t2a, t2b, depth + 1, t1s, t2s)
+    } else {
+        let left = e2
+        let right = e2
+        mp_edge_split_at(e2, 0.5d, left, right)
+        let tm = (t2a + t2b) * 0.5d
+        mp_subdiv_hit(e1, t1a, t1b, left, t2a, tm, depth + 1, t1s, t2s)
+        mp_subdiv_hit(e1, t1a, t1b, right, tm, t2b, depth + 1, t1s, t2s)
+    }
+}
+
+fn mp_intersect_pair(e1: msdf_edge, e2: msdf_edge, t1s: ref mp_f64s, t2s: ref mp_f64s) {
+    if e1.kind == EDGE_LINEAR && e2.kind == EDGE_LINEAR {
+        mp_seg_seg_hit(e1.p0x, e1.p0y, e1.p1x, e1.p1y, e2.p0x, e2.p0y, e2.p1x, e2.p1y, t1s, t2s)
+        return
+    }
+    if e1.kind == EDGE_LINEAR && e2.kind == EDGE_QUAD {
+        mp_line_quad_hit(e1, e2, false, t1s, t2s)
+        return
+    }
+    if e1.kind == EDGE_QUAD && e2.kind == EDGE_LINEAR {
+        mp_line_quad_hit(e2, e1, true, t1s, t2s)
+        return
+    }
+    mp_subdiv_hit(e1, 0.0d, 1.0d, e2, 0.0d, 1.0d, 0, t1s, t2s)
+}
+
+fn mp_edge_is_boundary(raw: [msdf_edge], raw_n: i32, se: msdf_edge, out_edge: ref msdf_edge) bool {
+    let mx = mp_edge_point(se, 0.5d, false)
+    let my = mp_edge_point(se, 0.5d, true)
+    let dv = mp_edge_deriv(se, 0.5d)
+    let dl = sqrt(dv.x * dv.x + dv.y * dv.y)
+    if dl < 0.0000001d { return false }
+    let nx = -dv.y / dl
+    let ny = dv.x / dl
+    let d2 = mp_dist2(se.p0x, se.p0y, mp_edge_end_x(se), mp_edge_end_y(se))
+    let chord = sqrt(d2)
+    let eps = u_clamp_f64(chord * 0.05d, 0.00001d, 0.001d)
+    let in_l = mp_edges_winding(raw, raw_n, mx + nx * eps, my + ny * eps) != 0
+    let in_r = mp_edges_winding(raw, raw_n, mx - nx * eps, my - ny * eps) != 0
+    if in_l == in_r { return false }
+    if in_l {
+        out_edge = se
+    } else {
+        out_edge = mp_edge_reverse(se)
+    }
+    return true
+}
+
+fn mp_edge_is_dup(kept: mp_edge_buf, e: msdf_edge) bool {
+    let ex = mp_edge_end_x(e)
+    let ey = mp_edge_end_y(e)
+    let mx = mp_edge_point(e, 0.5d, false)
+    let my = mp_edge_point(e, 0.5d, true)
+    let thresh2 = 0.0001d
+    for i in 0 to kept.len {
+        let k = kept.data[i]
+        if mp_dist2(e.p0x, e.p0y, k.p0x, k.p0y) < thresh2 {
+            let kex = mp_edge_end_x(k)
+            let key = mp_edge_end_y(k)
+            if mp_dist2(ex, ey, kex, key) < thresh2 {
+                let kmx = mp_edge_point(k, 0.5d, false)
+                let kmy = mp_edge_point(k, 0.5d, true)
+                if mp_dist2(mx, my, kmx, kmy) < thresh2 {
+                    return true
+                }
+            }
+        }
+    }
+    return false
+}
+
+fn mp_contours_all_boundary(sh: msdf_shape, raw: [msdf_edge], raw_n: i32) bool {
+    if sh.len <= 1 { return true }
+    let tmp = raw[0]
+    for c in 0 to sh.len {
+        let ct = sh.contours[c]
+        let checked = false
+        for i in 0 to ct.len {
+            let e = ct.edges[i]
+            let d2 = mp_dist2(e.p0x, e.p0y, mp_edge_end_x(e), mp_edge_end_y(e))
+            let chord = sqrt(d2)
+            if chord > 0.001d {
+                if !mp_edge_is_boundary(raw, raw_n, e, tmp) { return false }
+                checked = true
+                break
+            }
+        }
+        if !checked && ct.len > 0 {
+            if !mp_edge_is_boundary(raw, raw_n, ct.edges[0], tmp) { return false }
+        }
+    }
+    return true
+}
+
+fn mp_pick_next_edge(kept: mp_edge_buf, used: [bool], ex: f64, ey: f64, in_dx: f64, in_dy: f64) i32 {
+    let best = -1
+    let best_d2 = 0.0025d
+    let best_turn = -100.0d
+    let in_len = sqrt(in_dx * in_dx + in_dy * in_dy)
+    for i in 0 to kept.len {
+        if used[i] { continue }
+        let e = kept.data[i]
+        let d2 = mp_dist2(ex, ey, e.p0x, e.p0y)
+        if d2 > 0.0025d { continue }
+        let dv = mp_edge_deriv(e, 0.0d)
+        let dl = sqrt(dv.x * dv.x + dv.y * dv.y)
+        let turn = 0.0d
+        if in_len > 0.0000001d && dl > 0.0000001d {
+            let dot = (in_dx * dv.x + in_dy * dv.y) / (in_len * dl)
+            let cr = (in_dx * dv.y - in_dy * dv.x) / (in_len * dl)
+            turn = atan2(-cr, dot)
+        }
+        if best < 0 || d2 + 0.0001d < best_d2 {
+            best = i
+            best_d2 = d2
+            best_turn = turn
+        } else if u_abs_f64(d2 - best_d2) <= 0.0001d && turn > best_turn {
+            best = i
+            best_d2 = d2
+            best_turn = turn
+        }
+    }
+    return best
+}
+
+fn mp_stitch_kept_edges(kept: mp_edge_buf, fallback: msdf_shape) msdf_shape {
+    if kept.len == 0 { return fallback }
+    let used = [bool](kept.len)
+    let out_sh = mp_shape_new(4)
+    let cid = 0
+    for si in 0 to kept.len {
+        if used[si] { continue }
+        let ct = mp_contour_new(16)
+        let start_e = kept.data[si]
+        let open_x = start_e.p0x
+        let open_y = start_e.p0y
+        let cur_idx = si
+        let steps = 0
+        let closed = false
+        loop steps < kept.len {
+            used[cur_idx] = true
+            let cur = kept.data[cur_idx]
+            cur.contour_id = cid
+            if ct.len > 0 {
+                let prev = ct.edges[ct.len - 1]
+                cur = mp_edge_set_start(cur, mp_edge_end_x(prev), mp_edge_end_y(prev))
+            }
+            let ex = mp_edge_end_x(cur)
+            let ey = mp_edge_end_y(cur)
+            if mp_dist2(ex, ey, open_x, open_y) <= 0.0025d {
+                cur = mp_edge_set_end(cur, open_x, open_y)
+                mp_contour_push(ct, cur)
+                closed = true
+                break
+            }
+            mp_contour_push(ct, cur)
+            let dv = mp_edge_deriv(cur, 1.0d)
+            let nxt = mp_pick_next_edge(kept, used, ex, ey, dv.x, dv.y)
+            if nxt < 0 { break }
+            cur_idx = nxt
+            steps += 1
+        }
+        if !closed || ct.len == 0 { return fallback }
+        mp_normalize_contour(ct)
+        mp_shape_push(out_sh, ct)
+        cid += 1
+    }
+    if out_sh.len == 0 { return fallback }
+    return out_sh
+}
+
+fn mp_resolve_shape_overlaps(sh: msdf_shape) msdf_shape {
+    let n = mp_shape_edge_count(sh)
+    if n == 0 { return sh }
+    let raw = [msdf_edge](n)
+    let bbs = [mp_bbox](n)
+    let ri = 0
+    for c in 0 to sh.len {
+        let ct = sh.contours[c]
+        for i in 0 to ct.len {
+            raw[ri] = ct.edges[i]
+            bbs[ri] = mp_edge_bbox(raw[ri])
+            ri += 1
+        }
+    }
+
+    let splits = [mp_f64s](n)
+    for i in 0 to n { splits[i] = mp_f64s_new(4) }
+    let any_split = false
+    let t1_tmp = mp_f64s_new(4)
+    let t2_tmp = mp_f64s_new(4)
+    for i in 0 to n {
+        for j in (i + 1) to n {
+            if !mp_bbox_overlap(bbs[i], bbs[j], 0.0001d) { continue }
+            t1_tmp.len = 0
+            t2_tmp.len = 0
+            mp_intersect_pair(raw[i], raw[j], t1_tmp, t2_tmp)
+            for k in 0 to t1_tmp.len {
+                let t = t1_tmp.data[k]
+                if t > 0.0001d && t < 1.0d - 0.0001d {
+                    let sp = splits[i]
+                    mp_f64s_push(sp, t)
+                    splits[i] = sp
+                    any_split = true
+                }
+            }
+            for k in 0 to t2_tmp.len {
+                let t = t2_tmp.data[k]
+                if t > 0.0001d && t < 1.0d - 0.0001d {
+                    let sp = splits[j]
+                    mp_f64s_push(sp, t)
+                    splits[j] = sp
+                    any_split = true
+                }
+            }
+        }
+    }
+
+    if !any_split && mp_contours_all_boundary(sh, raw, n) {
+        return sh
+    }
+
+    let kept = mp_edge_buf_new(n + 8)
+    for i in 0 to n {
+        let e = raw[i]
+        let sp = splits[i]
+        mp_f64s_sort(sp)
+        let prev = 0.0d
+        for k in 0 to (sp.len + 1) {
+            let cur_t = 1.0d
+            if k < sp.len { cur_t = sp.data[k] }
+            if cur_t - prev <= 0.0001d { continue }
+            if k < sp.len && 1.0d - cur_t <= 0.0001d { continue }
+            let se = mp_edge_sub(e, prev, cur_t)
+            prev = cur_t
+            let d2 = mp_dist2(se.p0x, se.p0y, mp_edge_end_x(se), mp_edge_end_y(se))
+    let chord = sqrt(d2)
+            if chord <= 0.0001d && mp_edge_flatness(se) <= 0.0001d { continue }
+            let oriented = se
+            if mp_edge_is_boundary(raw, n, se, oriented) {
+                if !mp_edge_is_dup(kept, oriented) {
+                    mp_edge_buf_push(kept, oriented)
+                }
+            }
+        }
+    }
+    return mp_stitch_kept_edges(kept, sh)
+}
+
+fn mp_path_to_shape(p: path_list, angle_threshold: f64, seed_in: u64) msdf_shape {
+    let sh = mp_shape_new(4)
+    let ct = mp_contour_new(16)
+    let sx = 0.0d
+    let sy = 0.0d
+    let px = 0.0d
+    let py = 0.0d
+    let cid = 0
+    for i in 0 to p.len {
+        let cmd = p.items[i]
+        if cmd.kind == CMD_M {
+            if ct.len > 0 {
+                if !mp_same_pt(px, py, sx, sy) {
+                    mp_contour_push(ct, mp_edge_linear(px, py, sx, sy, cid))
+                }
+                mp_normalize_contour(ct)
+                mp_shape_push(sh, ct)
+                cid += 1
+                ct = mp_contour_new(16)
+            }
+            sx = cmd.x
+            sy = cmd.y
+            px = cmd.x
+            py = cmd.y
+        } else if cmd.kind == CMD_L {
+            if !mp_same_pt(px, py, cmd.x, cmd.y) {
+                mp_contour_push(ct, mp_edge_linear(px, py, cmd.x, cmd.y, cid))
+            }
+            px = cmd.x
+            py = cmd.y
+        } else if cmd.kind == CMD_Q {
+            if !mp_same_pt(px, py, cmd.x, cmd.y) || !mp_same_pt(px, py, cmd.x1, cmd.y1) {
+                mp_contour_push(ct, mp_edge_quad(px, py, cmd.x1, cmd.y1, cmd.x, cmd.y, cid))
+            }
+            px = cmd.x
+            py = cmd.y
+        } else if cmd.kind == CMD_C {
+            if !mp_same_pt(px, py, cmd.x, cmd.y) || !mp_same_pt(px, py, cmd.x1, cmd.y1) || !mp_same_pt(px, py, cmd.x2, cmd.y2) {
+                mp_contour_push(ct, mp_edge_cubic(px, py, cmd.x1, cmd.y1, cmd.x2, cmd.y2, cmd.x, cmd.y, cid))
+            }
+            px = cmd.x
+            py = cmd.y
+        } else if cmd.kind == CMD_Z {
+            if !mp_same_pt(px, py, sx, sy) {
+                mp_contour_push(ct, mp_edge_linear(px, py, sx, sy, cid))
+            }
+            px = sx
+            py = sy
+        }
+    }
+    if ct.len > 0 {
+        if !mp_same_pt(px, py, sx, sy) {
+            mp_contour_push(ct, mp_edge_linear(px, py, sx, sy, cid))
+        }
+        mp_normalize_contour(ct)
+        mp_shape_push(sh, ct)
+    }
+    sh = mp_resolve_shape_overlaps(sh)
+    let cross_thresh = sin(angle_threshold)
+    let cstate = mp_color_state { COLOR_WHITE, seed_in }
+    for c in 0 to sh.len {
+        let cur = sh.contours[c]
+        mp_color_contour(cur, cross_thresh, cstate)
+        sh.contours[c] = cur
+    }
+    return sh
+}
+
+fn mp_shape_edge_count(sh: msdf_shape) i32 {
+    let total = 0
+    for c in 0 to sh.len { total += sh.contours[c].len }
+    return total
+}
+
+fn mp_pack_edge(buf: ref u_f32s, e: msdf_edge, winding: i32) {
+    u_f32s_push(buf, e.kind as f32)
+    u_f32s_push(buf, e.color as f32)
+    u_f32s_push(buf, e.contour_id as f32)
+    u_f32s_push(buf, winding as f32)
+    u_f32s_push(buf, e.p0x as f32)
+    u_f32s_push(buf, e.p0y as f32)
+    u_f32s_push(buf, e.p1x as f32)
+    u_f32s_push(buf, e.p1y as f32)
+    u_f32s_push(buf, e.p2x as f32)
+    u_f32s_push(buf, e.p2y as f32)
+    u_f32s_push(buf, e.p3x as f32)
+    u_f32s_push(buf, e.p3y as f32)
+}
+
+fn mp_pack_shape(buf: ref u_f32s, sh: msdf_shape) i32 {
+    let count = 0
+    for c in 0 to sh.len {
+        let ct = sh.contours[c]
+        for i in 0 to ct.len {
+            mp_pack_edge(buf, ct.edges[i], ct.winding)
+            count += 1
+        }
+    }
+    return count
+}
+
+fn mp_field_mode(name: str) i32 {
+    if name == "sdf" { return FIELD_SDF }
+    if name == "psdf" { return FIELD_PSDF }
+    if name == "mtsdf" { return FIELD_MTSDF }
+    return FIELD_MSDF
+}
+
+// ---- msdf kernel ----------------------------------------------------------
+
+// GPU compute shaders for parallel MSDF / SDF / PSDF / MTSDF generation.
+// One GPU invocation computes one glyph pixel across an entire font atlas batch.
+//
+// Pass 1 (cs_msdf_eval):
+//   Slot 0 (read i32):  glyph_meta (10 words per glyph)
+//   Slot 1 (read f32):  edge_data  (12 floats per edge)
+//   Slot 2 (write f32): raw_rgba   (4 floats per pixel)
+//   Root: [total_pixels, glyph_count, grid_w, field_mode, px_range, 0.0]
+//
+// Pass 2 (cs_msdf_correct):
+//   Slot 0 (read i32):  glyph_meta (10 words per glyph)
+//   Slot 1 (read f32):  raw_rgba   (4 floats per pixel)
+//   Slot 2 (write i32): out_rgba8  (1 packed RGBA8 word per pixel)
+//   Root: [total_pixels, glyph_count, grid_w, field_mode, px_range, err_corr]
+
+lit MK_META_STRIDE = 10
+lit MK_EDGE_STRIDE = 12
+lit MK_BIG_DIST = 1000000000000000.0
+
+fn mk_nonzero_sign(x: f32) f32 {
+    if x < 0.0 { return -1.0 }
+    return 1.0
+}
+
+fn mk_cross(ax: f32, ay: f32, bx: f32, by: f32) f32 {
+    return ax * by - ay * bx
+}
+
+fn mk_dot(ax: f32, ay: f32, bx: f32, by: f32) f32 {
+    return ax * bx + ay * by
+}
+
+fn mk_median3(a: f32, b: f32, c: f32) f32 {
+    return max(min(a, b), min(max(a, b), c))
+}
+
+fn mk_cbrt(x: f32) f32 {
+    if x == 0.0 { return 0.0 }
+    let mag = pow(abs(x), 0.33333334)
+    if x < 0.0 { return -mag }
+    return mag
+}
+
+fn mk_acos_approx(x: f32) f32 {
+    let cx = clamp(x, -1.0, 1.0)
+    return atan2(sqrt(max(0.0, 1.0 - cx * cx)), cx)
+}
+
+fn mk_better(d1: f32, dot1: f32, d2: f32, dot2: f32) bool {
+    let a1 = abs(d1)
+    let a2 = abs(d2)
+    if a1 < a2 { return true }
+    if a1 == a2 { return dot1 < dot2 }
+    return false
+}
+
+fn mk_ortho(dx: f32, dy: f32, ex: f32, ey: f32) f32 {
+    let dl = sqrt(dx * dx + dy * dy)
+    let el = sqrt(ex * ex + ey * ey)
+    if dl < 0.00000001 || el < 0.00000001 { return 0.0 }
+    return abs(mk_dot(dx / dl, dy / dl, ex / el, ey / el))
+}
+
+// Compute signed distance to linear segment, writing result to out_buf[base]
+// via return value; param/ortho queried via dedicated small helpers.
+fn mk_lin_eval_d(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) f32 {
+    let aqx = px - x0
+    let aqy = py - y0
+    let abx = x1 - x0
+    let aby = y1 - y0
+    let ab2 = abx * abx + aby * aby
+    if ab2 < 0.000000000001 { return MK_BIG_DIST }
+    let param = (aqx * abx + aqy * aby) / ab2
+    let eqx = x0 - px
+    let eqy = y0 - py
+    if param > 0.5 {
+        eqx = x1 - px
+        eqy = y1 - py
+    }
+    let ep_d = sqrt(eqx * eqx + eqy * eqy)
+    let mag = ep_d
+    if param > 0.0 && param < 1.0 {
+        let ortho_d = abs(mk_cross(abx, aby, aqx, aqy)) / sqrt(ab2)
+        if ortho_d < mag { mag = ortho_d }
+    }
+    return mk_nonzero_sign(mk_cross(abx, aby, aqx, aqy)) * mag
+}
+
+fn mk_lin_eval_o(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) f32 {
+    let aqx = px - x0
+    let aqy = py - y0
+    let abx = x1 - x0
+    let aby = y1 - y0
+    let ab2 = abx * abx + aby * aby
+    if ab2 < 0.000000000001 { return 1.0 }
+    let param = (aqx * abx + aqy * aby) / ab2
+    if param > 0.0 && param < 1.0 {
+        return 0.0
+    }
+    let eqx = x0 - px
+    let eqy = y0 - py
+    if param > 0.5 {
+        eqx = x1 - px
+        eqy = y1 - py
+    }
+    return mk_ortho(abx, aby, eqx, eqy)
+}
+
+fn mk_lin_pseudo(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, dist: f32) f32 {
+    let aqx = px - x0
+    let aqy = py - y0
+    let abx = x1 - x0
+    let aby = y1 - y0
+    let ab2 = abx * abx + aby * aby
+    if ab2 < 0.000000000001 { return dist }
+    let param = (aqx * abx + aqy * aby) / ab2
+    let ab_len = sqrt(ab2)
+    let dirx = abx / ab_len
+    let diry = aby / ab_len
+    if param < 0.0 {
+        let ts = mk_dot(aqx, aqy, dirx, diry)
+        if ts < 0.0 {
+            let pd = mk_cross(dirx, diry, aqx, aqy)
+            if abs(pd) <= abs(dist) { return pd }
+        }
+    } else if param > 1.0 {
+        let bqx = px - x1
+        let bqy = py - y1
+        let ts = mk_dot(bqx, bqy, dirx, diry)
+        if ts > 0.0 {
+            let pd = mk_cross(dirx, diry, bqx, bqy)
+            if abs(pd) <= abs(dist) { return pd }
+        }
+    }
+    return dist
+}
+
+fn mk_quad_px(x0: f32, x1: f32, x2: f32, t: f32) f32 {
+    let mt = 1.0 - t
+    return mt * mt * x0 + 2.0 * mt * t * x1 + t * t * x2
+}
+
+fn mk_quad_dx(x0: f32, x1: f32, x2: f32, t: f32) f32 {
+    return 2.0 * ((1.0 - t) * (x1 - x0) + t * (x2 - x1))
+}
+
+fn mk_quad_pseudo(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, dist: f32, param: f32) f32 {
+    if param < 0.0 {
+        let dx = x1 - x0
+        let dy = y1 - y0
+        if dx * dx + dy * dy < 0.000000000001 {
+            dx = x2 - x0
+            dy = y2 - y0
+        }
+        let dl = sqrt(dx * dx + dy * dy)
+        if dl < 0.00000001 { return dist }
+        let dirx = dx / dl
+        let diry = dy / dl
+        let aqx = px - x0
+        let aqy = py - y0
+        if mk_dot(aqx, aqy, dirx, diry) < 0.0 {
+            let pd = mk_cross(dirx, diry, aqx, aqy)
+            if abs(pd) <= abs(dist) { return pd }
+        }
+    } else if param > 1.0 {
+        let dx = x2 - x1
+        let dy = y2 - y1
+        if dx * dx + dy * dy < 0.000000000001 {
+            dx = x2 - x0
+            dy = y2 - y0
+        }
+        let dl = sqrt(dx * dx + dy * dy)
+        if dl < 0.00000001 { return dist }
+        let dirx = dx / dl
+        let diry = dy / dl
+        let bqx = px - x2
+        let bqy = py - y2
+        if mk_dot(bqx, bqy, dirx, diry) > 0.0 {
+            let pd = mk_cross(dirx, diry, bqx, bqy)
+            if abs(pd) <= abs(dist) { return pd }
+        }
+    }
+    return dist
+}
+
+fn mk_quad_cand(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, t: f32) f32 {
+    let qx = mk_quad_px(x0, x1, x2, t) - px
+    let qy = mk_quad_px(y0, y1, y2, t) - py
+    let dx = mk_quad_dx(x0, x1, x2, t)
+    let dy = mk_quad_dx(y0, y1, y2, t)
+    return mk_nonzero_sign(mk_cross(dx, dy, -qx, -qy)) * sqrt(qx * qx + qy * qy)
+}
+
+fn mk_quad_find_best_t(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32) f32 {
+    let qax = x0 - px
+    let qay = y0 - py
+    let abx = x1 - x0
+    let aby = y1 - y0
+    let brx = (x2 - x1) - abx
+    let bry = (y2 - y1) - aby
+    let a = mk_dot(brx, bry, brx, bry)
+    let b = 3.0 * mk_dot(abx, aby, brx, bry)
+    let c = 2.0 * mk_dot(abx, aby, abx, aby) + mk_dot(qax, qay, brx, bry)
+    let d = mk_dot(qax, qay, abx, aby)
+
+    let best_d = sqrt(qax * qax + qay * qay)
+    let best_t = -1.0
+    let e2x = x2 - px
+    let e2y = y2 - py
+    let d1 = sqrt(e2x * e2x + e2y * e2y)
+    if d1 < best_d {
+        best_d = d1
+        best_t = 2.0
+    }
+
+    if abs(a) < 0.00000001 {
+        // Quadratic fallback
+        let disc = c * c - 4.0 * b * d
+        if abs(b) > 0.00000001 && disc >= 0.0 {
+            let sd = sqrt(disc)
+            let t0 = (-c + sd) / (2.0 * b)
+            if t0 > 0.0 && t0 < 1.0 {
+                let cx = mk_quad_px(x0, x1, x2, t0) - px
+                let cy = mk_quad_px(y0, y1, y2, t0) - py
+                let cd = sqrt(cx * cx + cy * cy)
+                if cd < best_d {
+                    best_d = cd
+                    best_t = t0
+                }
+            }
+            let t1 = (-c - sd) / (2.0 * b)
+            if t1 > 0.0 && t1 < 1.0 {
+                let cx = mk_quad_px(x0, x1, x2, t1) - px
+                let cy = mk_quad_px(y0, y1, y2, t1) - py
+                let cd = sqrt(cx * cx + cy * cy)
+                if cd < best_d {
+                    best_d = cd
+                    best_t = t1
+                }
+            }
+        } else if abs(c) > 0.00000001 {
+            let t0 = -d / c
+            if t0 > 0.0 && t0 < 1.0 {
+                let cx = mk_quad_px(x0, x1, x2, t0) - px
+                let cy = mk_quad_px(y0, y1, y2, t0) - py
+                let cd = sqrt(cx * cx + cy * cy)
+                if cd < best_d {
+                    best_d = cd
+                    best_t = t0
+                }
+            }
+        }
+        return best_t
+    }
+
+    let bn = b / a
+    let cn = c / a
+    let dn = d / a
+    let p = (bn * bn - 3.0 * cn) / 9.0
+    let q = (2.0 * bn * bn * bn - 9.0 * bn * cn + 27.0 * dn) / 54.0
+    let r2 = q * q
+    let p3 = p * p * p
+    let shift = bn / 3.0
+    if r2 < p3 && p > 0.0 {
+        let ang = mk_acos_approx(q / sqrt(p3))
+        let amp = -2.0 * sqrt(p)
+        let t0 = amp * cos(ang / 3.0) - shift
+        let t1 = amp * cos((ang + 6.2831853) / 3.0) - shift
+        let t2 = amp * cos((ang - 6.2831853) / 3.0) - shift
+        if t0 > 0.0 && t0 < 1.0 {
+            let cx = mk_quad_px(x0, x1, x2, t0) - px
+            let cy = mk_quad_px(y0, y1, y2, t0) - py
+            let cd = sqrt(cx * cx + cy * cy)
+            if cd < best_d {
+                best_d = cd
+                best_t = t0
+            }
+        }
+        if t1 > 0.0 && t1 < 1.0 {
+            let cx = mk_quad_px(x0, x1, x2, t1) - px
+            let cy = mk_quad_px(y0, y1, y2, t1) - py
+            let cd = sqrt(cx * cx + cy * cy)
+            if cd < best_d {
+                best_d = cd
+                best_t = t1
+            }
+        }
+        if t2 > 0.0 && t2 < 1.0 {
+            let cx = mk_quad_px(x0, x1, x2, t2) - px
+            let cy = mk_quad_px(y0, y1, y2, t2) - py
+            let cd = sqrt(cx * cx + cy * cy)
+            if cd < best_d {
+                best_d = cd
+                best_t = t2
+            }
+        }
+    } else {
+        let u = -mk_cbrt(abs(q) + sqrt(max(0.0, r2 - p3)))
+        if q < 0.0 { u = -u }
+        let v = 0.0
+        if abs(u) > 0.000000000001 { v = p / u }
+        let t0 = (u + v) - shift
+        if t0 > 0.0 && t0 < 1.0 {
+            let cx = mk_quad_px(x0, x1, x2, t0) - px
+            let cy = mk_quad_px(y0, y1, y2, t0) - py
+            let cd = sqrt(cx * cx + cy * cy)
+            if cd < best_d {
+                best_d = cd
+                best_t = t0
+            }
+        }
+    }
+    return best_t
+}
+
+fn mk_cubic_px(x0: f32, x1: f32, x2: f32, x3: f32, t: f32) f32 {
+    let mt = 1.0 - t
+    return mt * mt * mt * x0 + 3.0 * mt * mt * t * x1 + 3.0 * mt * t * t * x2 + t * t * t * x3
+}
+
+fn mk_cubic_dx(x0: f32, x1: f32, x2: f32, x3: f32, t: f32) f32 {
+    let mt = 1.0 - t
+    return 3.0 * (mt * mt * (x1 - x0) + 2.0 * mt * t * (x2 - x1) + t * t * (x3 - x2))
+}
+
+fn mk_cubic_d2x(x0: f32, x1: f32, x2: f32, x3: f32, t: f32) f32 {
+    let mt = 1.0 - t
+    return 6.0 * (mt * (x2 - 2.0 * x1 + x0) + t * (x3 - 2.0 * x2 + x1))
+}
+
+fn mk_cubic_find_best_t(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32) f32 {
+    let e0x = x0 - px
+    let e0y = y0 - py
+    let best_d = sqrt(e0x * e0x + e0y * e0y)
+    let best_t = -1.0
+    let e3x = x3 - px
+    let e3y = y3 - py
+    let d3 = sqrt(e3x * e3x + e3y * e3y)
+    if d3 < best_d {
+        best_d = d3
+        best_t = 2.0
+    }
+    for s in 0 to 4 {
+        let t = (s as f32) / 4.0 + 0.125
+        for it in 0 to 4 {
+            let qx = mk_cubic_px(x0, x1, x2, x3, t) - px
+            let qy = mk_cubic_px(y0, y1, y2, y3, t) - py
+            let d1x = mk_cubic_dx(x0, x1, x2, x3, t)
+            let d1y = mk_cubic_dx(y0, y1, y2, y3, t)
+            let d2x = mk_cubic_d2x(x0, x1, x2, x3, t)
+            let d2y = mk_cubic_d2x(y0, y1, y2, y3, t)
+            let num = mk_dot(qx, qy, d1x, d1y)
+            let den = mk_dot(d1x, d1y, d1x, d1y) + mk_dot(qx, qy, d2x, d2y)
+            if abs(den) < 0.00000001 { break }
+            let nt = t - num / den
+            if nt < 0.0 || nt > 1.0 { break }
+            t = nt
+        }
+        if t > 0.0 && t < 1.0 {
+            let qx = mk_cubic_px(x0, x1, x2, x3, t) - px
+            let qy = mk_cubic_px(y0, y1, y2, y3, t) - py
+            let cd = sqrt(qx * qx + qy * qy)
+            if cd < best_d {
+                best_d = cd
+                best_t = t
+            }
+        }
+    }
+    return best_t
+}
+
+fn mk_cubic_cand(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32, t: f32) f32 {
+    let qx = mk_cubic_px(x0, x1, x2, x3, t) - px
+    let qy = mk_cubic_px(y0, y1, y2, y3, t) - py
+    let dx = mk_cubic_dx(x0, x1, x2, x3, t)
+    let dy = mk_cubic_dx(y0, y1, y2, y3, t)
+    return mk_nonzero_sign(mk_cross(dx, dy, -qx, -qy)) * sqrt(qx * qx + qy * qy)
+}
+
+fn mk_edge_eval_d(base: i32, px: f32, py: f32, kind: i32) f32 {
+    let x0 = shader_buffer_f32(1, base + 4)
+    let y0 = shader_buffer_f32(1, base + 5)
+    let x1 = shader_buffer_f32(1, base + 6)
+    let y1 = shader_buffer_f32(1, base + 7)
+    if kind == 1 {
+        return mk_lin_eval_d(px, py, x0, y0, x1, y1)
+    }
+    let x2 = shader_buffer_f32(1, base + 8)
+    let y2 = shader_buffer_f32(1, base + 9)
+    if kind == 2 {
+        let bt = mk_quad_find_best_t(px, py, x0, y0, x1, y1, x2, y2)
+        if bt < 0.0 {
+            let dx = x1 - x0
+            let dy = y1 - y0
+            if dx * dx + dy * dy < 0.000000000001 {
+                dx = x2 - x0
+                dy = y2 - y0
+            }
+            let ex = x0 - px
+            let ey = y0 - py
+            return mk_nonzero_sign(mk_cross(dx, dy, -ex, -ey)) * sqrt(ex * ex + ey * ey)
+        }
+        if bt > 1.0 {
+            let dx = x2 - x1
+            let dy = y2 - y1
+            if dx * dx + dy * dy < 0.000000000001 {
+                dx = x2 - x0
+                dy = y2 - y0
+            }
+            let ex = x2 - px
+            let ey = y2 - py
+            return mk_nonzero_sign(mk_cross(dx, dy, -ex, -ey)) * sqrt(ex * ex + ey * ey)
+        }
+        return mk_quad_cand(px, py, x0, y0, x1, y1, x2, y2, bt)
+    }
+    let x3 = shader_buffer_f32(1, base + 10)
+    let y3 = shader_buffer_f32(1, base + 11)
+    let bt = mk_cubic_find_best_t(px, py, x0, y0, x1, y1, x2, y2, x3, y3)
+    if bt < 0.0 {
+        let dx = x1 - x0
+        let dy = y1 - y0
+        if dx * dx + dy * dy < 0.000000000001 {
+            dx = x2 - x0
+            dy = y2 - y0
+        }
+        let ex = x0 - px
+        let ey = y0 - py
+        return mk_nonzero_sign(mk_cross(dx, dy, -ex, -ey)) * sqrt(ex * ex + ey * ey)
+    }
+    if bt > 1.0 {
+        let dx = x3 - x2
+        let dy = y3 - y2
+        if dx * dx + dy * dy < 0.000000000001 {
+            dx = x3 - x1
+            dy = y3 - y1
+        }
+        let ex = x3 - px
+        let ey = y3 - py
+        return mk_nonzero_sign(mk_cross(dx, dy, -ex, -ey)) * sqrt(ex * ex + ey * ey)
+    }
+    return mk_cubic_cand(px, py, x0, y0, x1, y1, x2, y2, x3, y3, bt)
+}
+
+fn mk_edge_eval_o(base: i32, px: f32, py: f32, kind: i32) f32 {
+    let x0 = shader_buffer_f32(1, base + 4)
+    let y0 = shader_buffer_f32(1, base + 5)
+    let x1 = shader_buffer_f32(1, base + 6)
+    let y1 = shader_buffer_f32(1, base + 7)
+    if kind == 1 {
+        return mk_lin_eval_o(px, py, x0, y0, x1, y1)
+    }
+    let x2 = shader_buffer_f32(1, base + 8)
+    let y2 = shader_buffer_f32(1, base + 9)
+    if kind == 2 {
+        let bt = mk_quad_find_best_t(px, py, x0, y0, x1, y1, x2, y2)
+        if bt < 0.0 {
+            let dx = x1 - x0
+            let dy = y1 - y0
+            if dx * dx + dy * dy < 0.000000000001 {
+                dx = x2 - x0
+                dy = y2 - y0
+            }
+            return mk_ortho(dx, dy, x0 - px, y0 - py)
+        }
+        if bt > 1.0 {
+            let dx = x2 - x1
+            let dy = y2 - y1
+            if dx * dx + dy * dy < 0.000000000001 {
+                dx = x2 - x0
+                dy = y2 - y0
+            }
+            return mk_ortho(dx, dy, x2 - px, y2 - py)
+        }
+        return 0.0
+    }
+    let x3 = shader_buffer_f32(1, base + 10)
+    let y3 = shader_buffer_f32(1, base + 11)
+    let bt = mk_cubic_find_best_t(px, py, x0, y0, x1, y1, x2, y2, x3, y3)
+    if bt < 0.0 {
+        let dx = x1 - x0
+        let dy = y1 - y0
+        if dx * dx + dy * dy < 0.000000000001 {
+            dx = x2 - x0
+            dy = y2 - y0
+        }
+        return mk_ortho(dx, dy, x0 - px, y0 - py)
+    }
+    if bt > 1.0 {
+        let dx = x3 - x2
+        let dy = y3 - y2
+        if dx * dx + dy * dy < 0.000000000001 {
+            dx = x3 - x1
+            dy = y3 - y1
+        }
+        return mk_ortho(dx, dy, x3 - px, y3 - py)
+    }
+    return 0.0
+}
+
+fn mk_edge_pseudo(base: i32, px: f32, py: f32, kind: i32, dist: f32) f32 {
+    let x0 = shader_buffer_f32(1, base + 4)
+    let y0 = shader_buffer_f32(1, base + 5)
+    let x1 = shader_buffer_f32(1, base + 6)
+    let y1 = shader_buffer_f32(1, base + 7)
+    if kind == 1 {
+        return mk_lin_pseudo(px, py, x0, y0, x1, y1, dist)
+    }
+    let x2 = shader_buffer_f32(1, base + 8)
+    let y2 = shader_buffer_f32(1, base + 9)
+    if kind == 2 {
+        let bt = mk_quad_find_best_t(px, py, x0, y0, x1, y1, x2, y2)
+        if bt >= 0.0 && bt <= 1.0 { return dist }
+        return mk_quad_pseudo(px, py, x0, y0, x1, y1, x2, y2, dist, bt)
+    }
+    let x3 = shader_buffer_f32(1, base + 10)
+    let y3 = shader_buffer_f32(1, base + 11)
+    let bt = mk_cubic_find_best_t(px, py, x0, y0, x1, y1, x2, y2, x3, y3)
+    if bt < 0.0 {
+        let dx = x1 - x0
+        let dy = y1 - y0
+        if dx * dx + dy * dy < 0.000000000001 {
+            dx = x2 - x0
+            dy = y2 - y0
+        }
+        let dl = sqrt(dx * dx + dy * dy)
+        if dl < 0.00000001 { return dist }
+        let dirx = dx / dl
+        let diry = dy / dl
+        let aqx = px - x0
+        let aqy = py - y0
+        if mk_dot(aqx, aqy, dirx, diry) < 0.0 {
+            let pd = mk_cross(dirx, diry, aqx, aqy)
+            if abs(pd) <= abs(dist) { return pd }
+        }
+    } else if bt > 1.0 {
+        let dx = x3 - x2
+        let dy = y3 - y2
+        if dx * dx + dy * dy < 0.000000000001 {
+            dx = x3 - x1
+            dy = y3 - y1
+        }
+        let dl = sqrt(dx * dx + dy * dy)
+        if dl < 0.00000001 { return dist }
+        let dirx = dx / dl
+        let diry = dy / dl
+        let bqx = px - x3
+        let bqy = py - y3
+        if mk_dot(bqx, bqy, dirx, diry) > 0.0 {
+            let pd = mk_cross(dirx, diry, bqx, bqy)
+            if abs(pd) <= abs(dist) { return pd }
+        }
+    }
+    return dist
+}
+
+// Ray winding contribution of linear sub-segment (x0, y0) -> (x1, y1) at y = py, x' > px.
+fn mk_seg_winding(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) i32 {
+    if (y0 <= py && y1 > py) {
+        let t = (py - y0) / (y1 - y0)
+        if x0 + t * (x1 - x0) > px { return 1 }
+    } else if (y1 <= py && y0 > py) {
+        let t = (py - y0) / (y1 - y0)
+        if x0 + t * (x1 - x0) > px { return -1 }
+    }
+    return 0
+}
+
+fn mk_edge_winding(base: i32, px: f32, py: f32, kind: i32) i32 {
+    let x0 = shader_buffer_f32(1, base + 4)
+    let y0 = shader_buffer_f32(1, base + 5)
+    let x1 = shader_buffer_f32(1, base + 6)
+    let y1 = shader_buffer_f32(1, base + 7)
+    if kind == 1 {
+        return mk_seg_winding(px, py, x0, y0, x1, y1)
+    }
+    let x2 = shader_buffer_f32(1, base + 8)
+    let y2 = shader_buffer_f32(1, base + 9)
+    let w = 0
+    if kind == 2 {
+        let min_y = min(y0, min(y1, y2))
+        let max_y = max(y0, max(y1, y2))
+        if py < min_y || py > max_y { return 0 }
+        let px0 = x0
+        let py0 = y0
+        for s in 1 to 17 {
+            let t = (s as f32) / 16.0
+            let qx = mk_quad_px(x0, x1, x2, t)
+            let qy = mk_quad_px(y0, y1, y2, t)
+            w = w + mk_seg_winding(px, py, px0, py0, qx, qy)
+            px0 = qx
+            py0 = qy
+        }
+        return w
+    }
+    let x3 = shader_buffer_f32(1, base + 10)
+    let y3 = shader_buffer_f32(1, base + 11)
+    let min_y = min(min(y0, y1), min(y2, y3))
+    let max_y = max(max(y0, y1), max(y2, y3))
+    if py < min_y || py > max_y { return 0 }
+    let px0 = x0
+    let py0 = y0
+    for s in 1 to 21 {
+        let t = (s as f32) / 20.0
+        let qx = mk_cubic_px(x0, x1, x2, x3, t)
+        let qy = mk_cubic_px(y0, y1, y2, y3, t)
+        w = w + mk_seg_winding(px, py, px0, py0, qx, qy)
+        px0 = qx
+        py0 = qy
+    }
+    return w
+}
+
+fn mk_find_glyph(pid: i32, glyph_count: i32) i32 {
+    let lo = 0
+    let hi = glyph_count - 1
+    loop lo <= hi {
+        let mid = (lo + hi) / 2
+        let mbase = mid * MK_META_STRIDE
+        let pbase = shader_buffer_i32(0, mbase)
+        let gw = shader_buffer_i32(0, mbase + 1)
+        let gh = shader_buffer_i32(0, mbase + 2)
+        let pend = pbase + gw * gh
+        if pid < pbase {
+            hi = mid - 1
+        } else if pid >= pend {
+            lo = mid + 1
+        } else {
+            return mid
+        }
+    }
+    return -1
+}
+
+fn cs_msdf_eval() void {
+    let total_pixels = shader_root_f32(0) as i32
+    let glyph_count = shader_root_f32(1) as i32
+    let grid_w = shader_root_f32(2) as i32
+    let field_mode = shader_root_f32(3) as i32
+    let px_range = shader_root_f32(4)
+
+    let pid = shader_global_id_y() * grid_w + shader_global_id_x()
+    if pid >= total_pixels || glyph_count <= 0 { return }
+
+    let gi = mk_find_glyph(pid, glyph_count)
+    if gi < 0 { return }
+
+    let mbase = gi * MK_META_STRIDE
+    let pbase = shader_buffer_i32(0, mbase)
+    let gw = shader_buffer_i32(0, mbase + 1)
+    let edge_start = shader_buffer_i32(0, mbase + 3)
+    let edge_count = shader_buffer_i32(0, mbase + 4)
+    let x_off = f32_from_bits(shader_buffer_i32(0, mbase + 5) as u32)
+    let y_off = f32_from_bits(shader_buffer_i32(0, mbase + 6) as u32)
+
+    let local = pid - pbase
+    let lx = local % gw
+    let ly = local / gw
+    let px = (lx as f32) + 0.5 - x_off
+    let py = (ly as f32) + 0.5 - y_off
+
+    let r_d = -MK_BIG_DIST
+    let r_o = 1.0
+    let r_e = -1
+    let g_d = -MK_BIG_DIST
+    let g_o = 1.0
+    let g_e = -1
+    let b_d = -MK_BIG_DIST
+    let b_o = 1.0
+    let b_e = -1
+    let t_d = -MK_BIG_DIST
+    let t_o = 1.0
+    let t_e = -1
+    let winding = 0
+
+    for ei in 0 to edge_count {
+        let eidx = edge_start + ei
+        let ebase = eidx * MK_EDGE_STRIDE
+        let kind = shader_buffer_f32(1, ebase) as i32
+        let color = shader_buffer_f32(1, ebase + 1) as i32
+        let d = mk_edge_eval_d(ebase, px, py, kind)
+        let o = mk_edge_eval_o(ebase, px, py, kind)
+        if mk_better(d, o, t_d, t_o) {
+            t_d = d
+            t_o = o
+            t_e = eidx
+        }
+        if field_mode == 0 || field_mode == 3 {
+            if (color & 1) != 0 && mk_better(d, o, r_d, r_o) {
+                r_d = d
+                r_o = o
+                r_e = eidx
+            }
+            if (color & 2) != 0 && mk_better(d, o, g_d, g_o) {
+                g_d = d
+                g_o = o
+                g_e = eidx
+            }
+            if (color & 4) != 0 && mk_better(d, o, b_d, b_o) {
+                b_d = d
+                b_o = o
+                b_e = eidx
+            }
+        }
+        winding = winding + mk_edge_winding(ebase, px, py, kind)
+    }
+
+    let inv_range = 1.0 / max(px_range, 0.0001)
+    let inside = winding != 0
+    let out_r = 0.0
+    let out_g = 0.0
+    let out_b = 0.0
+    let out_a = 0.0
+
+    if field_mode == 1 {
+        let v = t_d * inv_range + 0.5
+        if inside != (v > 0.5) { v = 1.0 - v }
+        if v == 0.5 { if inside { v = 0.5001 } else { v = 0.4999 } }
+        out_r = v
+        out_g = v
+        out_b = v
+        out_a = v
+    } else if field_mode == 2 {
+        let pd = t_d
+        if t_e >= 0 {
+            let ebase = t_e * MK_EDGE_STRIDE
+            pd = mk_edge_pseudo(ebase, px, py, shader_buffer_f32(1, ebase) as i32, t_d)
+        }
+        let v = pd * inv_range + 0.5
+        if inside != (v > 0.5) { v = 1.0 - v }
+        out_r = v
+        out_g = v
+        out_b = v
+        out_a = v
+    } else {
+        if r_e >= 0 {
+            let ebase = r_e * MK_EDGE_STRIDE
+            r_d = mk_edge_pseudo(ebase, px, py, shader_buffer_f32(1, ebase) as i32, r_d)
+        }
+        if g_e >= 0 {
+            let ebase = g_e * MK_EDGE_STRIDE
+            g_d = mk_edge_pseudo(ebase, px, py, shader_buffer_f32(1, ebase) as i32, g_d)
+        }
+        if b_e >= 0 {
+            let ebase = b_e * MK_EDGE_STRIDE
+            b_d = mk_edge_pseudo(ebase, px, py, shader_buffer_f32(1, ebase) as i32, b_d)
+        }
+        out_r = r_d * inv_range + 0.5
+        out_g = g_d * inv_range + 0.5
+        out_b = b_d * inv_range + 0.5
+        let med = mk_median3(out_r, out_g, out_b)
+        if inside != (med > 0.5) {
+            out_r = 1.0 - out_r
+            out_g = 1.0 - out_g
+            out_b = 1.0 - out_b
+        }
+        if field_mode == 3 {
+            let tv = t_d * inv_range + 0.5
+            if inside != (tv > 0.5) { tv = 1.0 - tv }
+            out_a = tv
+        } else {
+            out_a = 1.0
+        }
+    }
+
+    let obase = pid * 4
+    shader_buffer_store_f32(2, obase, out_r)
+    shader_buffer_store_f32(2, obase + 1, out_g)
+    shader_buffer_store_f32(2, obase + 2, out_b)
+    shader_buffer_store_f32(2, obase + 3, out_a)
+}
+
+fn mk_has_clash(a: f32, b: f32, thresh: f32) bool {
+    let sa = (a > 0.5) != (b > 0.5)
+    return sa && abs(a - b) >= thresh
+}
+
+fn mk_same_sign_false_cross(r: f32, g: f32, b: f32, nr: f32, ng: f32, nb: f32, inside: bool) bool {
+    let t0 = 2.0
+    let t1 = 2.0
+    let cnt = 0
+    if (r - 0.5) * (nr - 0.5) < 0.0 && abs(nr - r) > 0.0001 {
+        t0 = (0.5 - r) / (nr - r)
+        cnt = cnt + 1
+    }
+    if (g - 0.5) * (ng - 0.5) < 0.0 && abs(ng - g) > 0.0001 {
+        let t = (0.5 - g) / (ng - g)
+        if t < t0 {
+            t1 = t0
+            t0 = t
+        } else if t < t1 {
+            t1 = t
+        }
+        cnt = cnt + 1
+    }
+    if (b - 0.5) * (nb - 0.5) < 0.0 && abs(nb - b) > 0.0001 {
+        let t = (0.5 - b) / (nb - b)
+        if t < t0 {
+            t1 = t0
+            t0 = t
+        } else if t < t1 {
+            t1 = t
+        }
+        cnt = cnt + 1
+    }
+    if cnt < 2 { return false }
+    let tm = 0.5 * (t0 + t1)
+    let mr = r + tm * (nr - r)
+    let mg = g + tm * (ng - g)
+    let mb = b + tm * (nb - b)
+    return (mk_median3(mr, mg, mb) > 0.5) != inside
+}
+
+fn mk_pair_artifact(r: f32, g: f32, b: f32, nr: f32, ng: f32, nb: f32, thresh: f32, is_diag: bool) bool {
+    let r_clash = mk_has_clash(r, nr, thresh)
+    let g_clash = mk_has_clash(g, ng, thresh)
+    let b_clash = mk_has_clash(b, nb, thresh)
+    let cnt = 0
+    if r_clash { cnt = cnt + 1 }
+    if g_clash { cnt = cnt + 1 }
+    if b_clash { cnt = cnt + 1 }
+    if cnt >= 2 { return true }
+    if !is_diag {
+        let in_a = mk_median3(r, g, b) > 0.5
+        let in_b = mk_median3(nr, ng, nb) > 0.5
+        if in_a == in_b && mk_same_sign_false_cross(r, g, b, nr, ng, nb, in_a) {
+            return true
+        }
+    }
+    return false
+}
+
+fn mk_check_neighbor(r: f32, g: f32, b: f32, npid: i32, thresh: f32, is_diag: bool) bool {
+    let nb = npid * 4
+    return mk_pair_artifact(r, g, b, shader_buffer_f32(1, nb), shader_buffer_f32(1, nb + 1), shader_buffer_f32(1, nb + 2), thresh, is_diag)
+}
+
+fn mk_to_byte(v: f32) i32 {
+    let c = clamp(v, 0.0, 1.0)
+    return clamp(floor(256.0 * c) as i32, 0, 255)
+}
+
+fn cs_msdf_correct() void {
+    let total_pixels = shader_root_f32(0) as i32
+    let glyph_count = shader_root_f32(1) as i32
+    let grid_w = shader_root_f32(2) as i32
+    let field_mode = shader_root_f32(3) as i32
+    let px_range = shader_root_f32(4)
+    let err_corr = shader_root_f32(5)
+
+    let pid = shader_global_id_y() * grid_w + shader_global_id_x()
+    if pid >= total_pixels || glyph_count <= 0 { return }
+
+    let ibase = pid * 4
+    let r = shader_buffer_f32(1, ibase)
+    let g = shader_buffer_f32(1, ibase + 1)
+    let b = shader_buffer_f32(1, ibase + 2)
+    let a = shader_buffer_f32(1, ibase + 3)
+
+    if (field_mode == 0 || field_mode == 3) && err_corr > 0.5 {
+        let gi = mk_find_glyph(pid, glyph_count)
+        if gi >= 0 {
+            let mbase = gi * MK_META_STRIDE
+            let pbase = shader_buffer_i32(0, mbase)
+            let gw = shader_buffer_i32(0, mbase + 1)
+            let gh = shader_buffer_i32(0, mbase + 2)
+            let local = pid - pbase
+            let lx = local % gw
+            let ly = local / gw
+            let inv_r = 1.0 / max(px_range, 0.0001)
+            let thresh = 1.1111111 * inv_r
+            let thresh_d = 1.5713484 * inv_r
+            let clash = false
+            if lx > 0 && mk_check_neighbor(r, g, b, pid - 1, thresh, false) { clash = true }
+            if !clash && lx + 1 < gw && mk_check_neighbor(r, g, b, pid + 1, thresh, false) { clash = true }
+            if !clash && ly > 0 && mk_check_neighbor(r, g, b, pid - gw, thresh, false) { clash = true }
+            if !clash && ly + 1 < gh && mk_check_neighbor(r, g, b, pid + gw, thresh, false) { clash = true }
+            if !clash && lx > 0 && ly > 0 && mk_check_neighbor(r, g, b, pid - gw - 1, thresh_d, true) { clash = true }
+            if !clash && lx + 1 < gw && ly > 0 && mk_check_neighbor(r, g, b, pid - gw + 1, thresh_d, true) { clash = true }
+            if !clash && lx > 0 && ly + 1 < gh && mk_check_neighbor(r, g, b, pid + gw - 1, thresh_d, true) { clash = true }
+            if !clash && lx + 1 < gw && ly + 1 < gh && mk_check_neighbor(r, g, b, pid + gw + 1, thresh_d, true) { clash = true }
+            if clash {
+                let med = mk_median3(r, g, b)
+                r = med
+                g = med
+                b = med
+            }
+        }
+    }
+
+    let br = mk_to_byte(r)
+    let bg = mk_to_byte(g)
+    let bb = mk_to_byte(b)
+    let ba = 255
+    if field_mode == 1 || field_mode == 2 {
+        bg = br
+        bb = br
+        ba = br
+    } else if field_mode == 3 {
+        ba = mk_to_byte(a)
+    }
+    let packed = (br & 255) | ((bg & 255) << 8) | ((bb & 255) << 16) | ((ba & 255) << 24)
+    shader_buffer_store_i32(2, pid, packed)
+}
+
+// ---- msdf cpu -------------------------------------------------------------
+
+// Pure-CPU MSDF / SDF / PSDF / MTSDF evaluator matching msdf_kernel.ns exactly.
+// Used when --cpu is passed or when no GPU device is available.
+
+lit MCPU_BIG = 1000000000000000.0d
+
+fn mcpu_nonzero_sign(x: f64) f64 {
+    if x < 0.0d { return -1.0d }
+    return 1.0d
+}
+
+fn mcpu_cross(ax: f64, ay: f64, bx: f64, by: f64) f64 {
+    return ax * by - ay * bx
+}
+
+fn mcpu_dot(ax: f64, ay: f64, bx: f64, by: f64) f64 {
+    return ax * bx + ay * by
+}
+
+fn mcpu_median3(a: f64, b: f64, c: f64) f64 {
+    return u_max_f64(u_min_f64(a, b), u_min_f64(u_max_f64(a, b), c))
+}
+
+fn mcpu_cbrt(x: f64) f64 {
+    if x == 0.0d { return 0.0d }
+    let mag = pow(u_abs_f64(x), 1.0d / 3.0d)
+    if x < 0.0d { return -mag }
+    return mag
+}
+
+fn mcpu_better(d1: f64, o1: f64, d2: f64, o2: f64) bool {
+    let a1 = u_abs_f64(d1)
+    let a2 = u_abs_f64(d2)
+    if a1 < a2 { return true }
+    if a1 == a2 { return o1 < o2 }
+    return false
+}
+
+fn mcpu_ortho(dx: f64, dy: f64, ex: f64, ey: f64) f64 {
+    let dl = sqrt(dx * dx + dy * dy)
+    let el = sqrt(ex * ex + ey * ey)
+    if dl < 0.000000000001d || el < 0.000000000001d { return 0.0d }
+    return u_abs_f64(mcpu_dot(dx / dl, dy / dl, ex / el, ey / el))
+}
+
+struct mcpu_dist {
+    d: f64,
+    o: f64,
+    t: f64
+}
+
+fn mcpu_lin_dist(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64) mcpu_dist {
+    let aqx = px - x0
+    let aqy = py - y0
+    let abx = x1 - x0
+    let aby = y1 - y0
+    let ab2 = abx * abx + aby * aby
+    if ab2 < 0.000000000000000001d { return mcpu_dist { MCPU_BIG, 1.0d, 0.0d } }
+    let param = (aqx * abx + aqy * aby) / ab2
+    let eqx = x0 - px
+    let eqy = y0 - py
+    if param > 0.5d {
+        eqx = x1 - px
+        eqy = y1 - py
+    }
+    let ep_d = sqrt(eqx * eqx + eqy * eqy)
+    let mag = ep_d
+    let ortho = mcpu_ortho(abx, aby, eqx, eqy)
+    if param > 0.0d && param < 1.0d {
+        let od = u_abs_f64(mcpu_cross(abx, aby, aqx, aqy)) / sqrt(ab2)
+        if od < mag {
+            mag = od
+            ortho = 0.0d
+        }
+    }
+    return mcpu_dist { mcpu_nonzero_sign(mcpu_cross(abx, aby, aqx, aqy)) * mag, ortho, param }
+}
+
+fn mcpu_quad_pt(x0: f64, x1: f64, x2: f64, t: f64) f64 {
+    let mt = 1.0d - t
+    return mt * mt * x0 + 2.0d * mt * t * x1 + t * t * x2
+}
+
+fn mcpu_quad_dt(x0: f64, x1: f64, x2: f64, t: f64) f64 {
+    return 2.0d * ((1.0d - t) * (x1 - x0) + t * (x2 - x1))
+}
+
+struct mcpu_quad_best {
+    d: f64,
+    t: f64
+}
+
+fn mcpu_quad_try_t(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, t: f64, best: ref mcpu_quad_best) {
+    if t <= 0.0d || t >= 1.0d { return }
+    let qx = mcpu_quad_pt(x0, x1, x2, t) - px
+    let qy = mcpu_quad_pt(y0, y1, y2, t) - py
+    let cd = sqrt(qx * qx + qy * qy)
+    if cd < best.d {
+        best.d = cd
+        best.t = t
+    }
+}
+
+fn mcpu_quad_dist(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64) mcpu_dist {
+    let qax = x0 - px
+    let qay = y0 - py
+    let abx = x1 - x0
+    let aby = y1 - y0
+    let brx = (x2 - x1) - abx
+    let bry = (y2 - y1) - aby
+    let a = mcpu_dot(brx, bry, brx, bry)
+    let b = 3.0d * mcpu_dot(abx, aby, brx, bry)
+    let c = 2.0d * mcpu_dot(abx, aby, abx, aby) + mcpu_dot(qax, qay, brx, bry)
+    let d = mcpu_dot(qax, qay, abx, aby)
+    let best = mcpu_quad_best { sqrt(qax * qax + qay * qay), -1.0d }
+    let e2x = x2 - px
+    let e2y = y2 - py
+    let d1 = sqrt(e2x * e2x + e2y * e2y)
+    if d1 < best.d {
+        best.d = d1
+        best.t = 2.0d
+    }
+
+    if u_abs_f64(a) < 0.000000000001d {
+        let disc = c * c - 4.0d * b * d
+        if u_abs_f64(b) > 0.000000000001d && disc >= 0.0d {
+            let sd = sqrt(disc)
+            mcpu_quad_try_t(px, py, x0, y0, x1, y1, x2, y2, (-c + sd) / (2.0d * b), best)
+            mcpu_quad_try_t(px, py, x0, y0, x1, y1, x2, y2, (-c - sd) / (2.0d * b), best)
+        } else if u_abs_f64(c) > 0.000000000001d {
+            mcpu_quad_try_t(px, py, x0, y0, x1, y1, x2, y2, -d / c, best)
+        }
+    } else {
+        let bn = b / a
+        let cn = c / a
+        let dn = d / a
+        let p = (bn * bn - 3.0d * cn) / 9.0d
+        let q = (2.0d * bn * bn * bn - 9.0d * bn * cn + 27.0d * dn) / 54.0d
+        let r2 = q * q
+        let p3 = p * p * p
+        let shift = bn / 3.0d
+        if r2 < p3 && p > 0.0d {
+            let ang = acos(u_clamp_f64(q / sqrt(p3), -1.0d, 1.0d))
+            let amp = -2.0d * sqrt(p)
+            mcpu_quad_try_t(px, py, x0, y0, x1, y1, x2, y2, amp * cos(ang / 3.0d) - shift, best)
+            mcpu_quad_try_t(px, py, x0, y0, x1, y1, x2, y2, amp * cos((ang + 6.283185307179586d) / 3.0d) - shift, best)
+            mcpu_quad_try_t(px, py, x0, y0, x1, y1, x2, y2, amp * cos((ang - 6.283185307179586d) / 3.0d) - shift, best)
+        } else {
+            let u = -mcpu_cbrt(u_abs_f64(q) + sqrt(u_max_f64(0.0d, r2 - p3)))
+            if q < 0.0d { u = -u }
+            let v = 0.0d
+            if u_abs_f64(u) > 0.000000000000000001d { v = p / u }
+            mcpu_quad_try_t(px, py, x0, y0, x1, y1, x2, y2, (u + v) - shift, best)
+        }
+    }
+
+    if best.t < 0.0d {
+        let dx = abx
+        let dy = aby
+        if dx * dx + dy * dy < 0.000000000000000001d {
+            dx = x2 - x0
+            dy = y2 - y0
+        }
+        let ex = x0 - px
+        let ey = y0 - py
+        return mcpu_dist { mcpu_nonzero_sign(mcpu_cross(dx, dy, -ex, -ey)) * best.d, mcpu_ortho(dx, dy, ex, ey), -1.0d }
+    }
+    if best.t > 1.0d {
+        let dx = x2 - x1
+        let dy = y2 - y1
+        if dx * dx + dy * dy < 0.000000000000000001d {
+            dx = x2 - x0
+            dy = y2 - y0
+        }
+        let ex = x2 - px
+        let ey = y2 - py
+        return mcpu_dist { mcpu_nonzero_sign(mcpu_cross(dx, dy, -ex, -ey)) * best.d, mcpu_ortho(dx, dy, ex, ey), 2.0d }
+    }
+    let qx = mcpu_quad_pt(x0, x1, x2, best.t) - px
+    let qy = mcpu_quad_pt(y0, y1, y2, best.t) - py
+    let dx = mcpu_quad_dt(x0, x1, x2, best.t)
+    let dy = mcpu_quad_dt(y0, y1, y2, best.t)
+    return mcpu_dist { mcpu_nonzero_sign(mcpu_cross(dx, dy, -qx, -qy)) * best.d, 0.0d, best.t }
+}
+
+fn mcpu_cubic_pt(x0: f64, x1: f64, x2: f64, x3: f64, t: f64) f64 {
+    let mt = 1.0d - t
+    return mt * mt * mt * x0 + 3.0d * mt * mt * t * x1 + 3.0d * mt * t * t * x2 + t * t * t * x3
+}
+
+fn mcpu_cubic_dt(x0: f64, x1: f64, x2: f64, x3: f64, t: f64) f64 {
+    let mt = 1.0d - t
+    return 3.0d * (mt * mt * (x1 - x0) + 2.0d * mt * t * (x2 - x1) + t * t * (x3 - x2))
+}
+
+fn mcpu_cubic_d2t(x0: f64, x1: f64, x2: f64, x3: f64, t: f64) f64 {
+    let mt = 1.0d - t
+    return 6.0d * (mt * (x2 - 2.0d * x1 + x0) + t * (x3 - 2.0d * x2 + x1))
+}
+
+fn mcpu_cubic_dist(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64) mcpu_dist {
+    let e0x = x0 - px
+    let e0y = y0 - py
+    let best_d = sqrt(e0x * e0x + e0y * e0y)
+    let best_t = -1.0d
+    let e3x = x3 - px
+    let e3y = y3 - py
+    let d3 = sqrt(e3x * e3x + e3y * e3y)
+    if d3 < best_d {
+        best_d = d3
+        best_t = 2.0d
+    }
+    for s in 0 to 4 {
+        let t = (s as f64) / 4.0d + 0.125d
+        for it in 0 to 4 {
+            let qx = mcpu_cubic_pt(x0, x1, x2, x3, t) - px
+            let qy = mcpu_cubic_pt(y0, y1, y2, y3, t) - py
+            let d1x = mcpu_cubic_dt(x0, x1, x2, x3, t)
+            let d1y = mcpu_cubic_dt(y0, y1, y2, y3, t)
+            let d2x = mcpu_cubic_d2t(x0, x1, x2, x3, t)
+            let d2y = mcpu_cubic_d2t(y0, y1, y2, y3, t)
+            let num = mcpu_dot(qx, qy, d1x, d1y)
+            let den = mcpu_dot(d1x, d1y, d1x, d1y) + mcpu_dot(qx, qy, d2x, d2y)
+            if u_abs_f64(den) < 0.000000000001d { break }
+            let nt = t - num / den
+            if nt < 0.0d || nt > 1.0d { break }
+            t = nt
+        }
+        if t > 0.0d && t < 1.0d {
+            let qx = mcpu_cubic_pt(x0, x1, x2, x3, t) - px
+            let qy = mcpu_cubic_pt(y0, y1, y2, y3, t) - py
+            let cd = sqrt(qx * qx + qy * qy)
+            if cd < best_d {
+                best_d = cd
+                best_t = t
+            }
+        }
+    }
+    if best_t < 0.0d {
+        let dx = x1 - x0
+        let dy = y1 - y0
+        if dx * dx + dy * dy < 0.000000000000000001d {
+            dx = x2 - x0
+            dy = y2 - y0
+        }
+        let ex = x0 - px
+        let ey = y0 - py
+        return mcpu_dist { mcpu_nonzero_sign(mcpu_cross(dx, dy, -ex, -ey)) * best_d, mcpu_ortho(dx, dy, ex, ey), -1.0d }
+    }
+    if best_t > 1.0d {
+        let dx = x3 - x2
+        let dy = y3 - y2
+        if dx * dx + dy * dy < 0.000000000000000001d {
+            dx = x3 - x1
+            dy = y3 - y1
+        }
+        let ex = x3 - px
+        let ey = y3 - py
+        return mcpu_dist { mcpu_nonzero_sign(mcpu_cross(dx, dy, -ex, -ey)) * best_d, mcpu_ortho(dx, dy, ex, ey), 2.0d }
+    }
+    let qx = mcpu_cubic_pt(x0, x1, x2, x3, best_t) - px
+    let qy = mcpu_cubic_pt(y0, y1, y2, y3, best_t) - py
+    let dx = mcpu_cubic_dt(x0, x1, x2, x3, best_t)
+    let dy = mcpu_cubic_dt(y0, y1, y2, y3, best_t)
+    return mcpu_dist { mcpu_nonzero_sign(mcpu_cross(dx, dy, -qx, -qy)) * best_d, 0.0d, best_t }
+}
+
+fn mcpu_pseudo_edge(edges: [f32], eidx: i32, px: f64, py: f64, dist: f64, param: f64) f64 {
+    if param >= 0.0d && param <= 1.0d { return dist }
+    let eb = eidx * EDGE_STRIDE
+    let kind = edges[eb] as i32
+    let x0 = edges[eb + 4] as f64
+    let y0 = edges[eb + 5] as f64
+    let x1 = edges[eb + 6] as f64
+    let y1 = edges[eb + 7] as f64
+    let x2 = edges[eb + 8] as f64
+    let y2 = edges[eb + 9] as f64
+    let x3 = edges[eb + 10] as f64
+    let y3 = edges[eb + 11] as f64
+    let ex = x0
+    let ey = y0
+    let dx = x1 - x0
+    let dy = y1 - y0
+    if param < 0.0d {
+        if kind >= 2 && dx * dx + dy * dy < 0.000000000000000001d {
+            dx = x2 - x0
+            dy = y2 - y0
+        }
+    } else {
+        if kind == 1 {
+            ex = x1
+            ey = y1
+        } else if kind == 2 {
+            ex = x2
+            ey = y2
+            dx = x2 - x1
+            dy = y2 - y1
+            if dx * dx + dy * dy < 0.000000000000000001d {
+                dx = x2 - x0
+                dy = y2 - y0
+            }
+        } else {
+            ex = x3
+            ey = y3
+            dx = x3 - x2
+            dy = y3 - y2
+            if dx * dx + dy * dy < 0.000000000000000001d {
+                dx = x3 - x1
+                dy = y3 - y1
+            }
+        }
+    }
+    let dl = sqrt(dx * dx + dy * dy)
+    if dl < 0.000000000001d { return dist }
+    let dirx = dx / dl
+    let diry = dy / dl
+    let qx = px - ex
+    let qy = py - ey
+    let ts = mcpu_dot(qx, qy, dirx, diry)
+    if (param < 0.0d && ts < 0.0d) || (param > 1.0d && ts > 0.0d) {
+        let pd = mcpu_cross(dirx, diry, qx, qy)
+        if u_abs_f64(pd) <= u_abs_f64(dist) { return pd }
+    }
+    return dist
+}
+
+fn mcpu_seg_winding(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64) i32 {
+    if y0 <= py && y1 > py {
+        let t = (py - y0) / (y1 - y0)
+        if x0 + t * (x1 - x0) > px { return 1 }
+    } else if y1 <= py && y0 > py {
+        let t = (py - y0) / (y1 - y0)
+        if x0 + t * (x1 - x0) > px { return -1 }
+    }
+    return 0
+}
+
+fn mcpu_edge_winding(edges: [f32], eb: i32, px: f64, py: f64) i32 {
+    let kind = edges[eb] as i32
+    let x0 = edges[eb + 4] as f64
+    let y0 = edges[eb + 5] as f64
+    let x1 = edges[eb + 6] as f64
+    let y1 = edges[eb + 7] as f64
+    if kind == EDGE_LINEAR { return mcpu_seg_winding(px, py, x0, y0, x1, y1) }
+    let x2 = edges[eb + 8] as f64
+    let y2 = edges[eb + 9] as f64
+    let w = 0
+    if kind == EDGE_QUAD {
+        let min_y = u_min_f64(y0, u_min_f64(y1, y2))
+        let max_y = u_max_f64(y0, u_max_f64(y1, y2))
+        if py < min_y || py > max_y { return 0 }
+        let px0 = x0
+        let py0 = y0
+        for s in 1 to 17 {
+            let t = (s as f64) / 16.0d
+            let qx = mcpu_quad_pt(x0, x1, x2, t)
+            let qy = mcpu_quad_pt(y0, y1, y2, t)
+            w += mcpu_seg_winding(px, py, px0, py0, qx, qy)
+            px0 = qx
+            py0 = qy
+        }
+        return w
+    }
+    let x3 = edges[eb + 10] as f64
+    let y3 = edges[eb + 11] as f64
+    let min_y = u_min_f64(u_min_f64(y0, y1), u_min_f64(y2, y3))
+    let max_y = u_max_f64(u_max_f64(y0, y1), u_max_f64(y2, y3))
+    if py < min_y || py > max_y { return 0 }
+    let px0 = x0
+    let py0 = y0
+    for s in 1 to 21 {
+        let t = (s as f64) / 20.0d
+        let qx = mcpu_cubic_pt(x0, x1, x2, x3, t)
+        let qy = mcpu_cubic_pt(y0, y1, y2, y3, t)
+        w += mcpu_seg_winding(px, py, px0, py0, qx, qy)
+        px0 = qx
+        py0 = qy
+    }
+    return w
+}
+
+fn mcpu_has_clash(a: f64, b: f64, thresh: f64) bool {
+    return ((a > 0.5d) != (b > 0.5d)) && u_abs_f64(a - b) >= thresh
+}
+
+fn mcpu_same_sign_false_cross(r: f64, g: f64, b: f64, nr: f64, ng: f64, nb: f64, inside: bool) bool {
+    let t0 = 2.0d
+    let t1 = 2.0d
+    let cnt = 0
+    if (r - 0.5d) * (nr - 0.5d) < 0.0d && u_abs_f64(nr - r) > 0.0001d {
+        t0 = (0.5d - r) / (nr - r)
+        cnt += 1
+    }
+    if (g - 0.5d) * (ng - 0.5d) < 0.0d && u_abs_f64(ng - g) > 0.0001d {
+        let t = (0.5d - g) / (ng - g)
+        if t < t0 {
+            t1 = t0
+            t0 = t
+        } else if t < t1 {
+            t1 = t
+        }
+        cnt += 1
+    }
+    if (b - 0.5d) * (nb - 0.5d) < 0.0d && u_abs_f64(nb - b) > 0.0001d {
+        let t = (0.5d - b) / (nb - b)
+        if t < t0 {
+            t1 = t0
+            t0 = t
+        } else if t < t1 {
+            t1 = t
+        }
+        cnt += 1
+    }
+    if cnt < 2 { return false }
+    let tm = 0.5d * (t0 + t1)
+    let mr = r + tm * (nr - r)
+    let mg = g + tm * (ng - g)
+    let mb = b + tm * (nb - b)
+    return (mcpu_median3(mr, mg, mb) > 0.5d) != inside
+}
+
+fn mcpu_pair_artifact(raw: [f32], p0: i32, p1: i32, thresh: f64, is_diag: bool) bool {
+    let r = raw[p0] as f64
+    let g = raw[p0 + 1] as f64
+    let b = raw[p0 + 2] as f64
+    let nr = raw[p1] as f64
+    let ng = raw[p1 + 1] as f64
+    let nb = raw[p1 + 2] as f64
+    let cnt = 0
+    if mcpu_has_clash(r, nr, thresh) { cnt += 1 }
+    if mcpu_has_clash(g, ng, thresh) { cnt += 1 }
+    if mcpu_has_clash(b, nb, thresh) { cnt += 1 }
+    if cnt >= 2 { return true }
+    if !is_diag {
+        let in_a = mcpu_median3(r, g, b) > 0.5d
+        let in_b = mcpu_median3(nr, ng, nb) > 0.5d
+        if in_a == in_b && mcpu_same_sign_false_cross(r, g, b, nr, ng, nb, in_a) {
+            return true
+        }
+    }
+    return false
+}
+
+fn mcpu_to_byte(v: f64) u8 {
+    let c = u_clamp_f64(v, 0.0d, 1.0d)
+    return u_clamp_i32(floor(256.0d * c) as i32, 0, 255) as u8
+}
+
+fn mcpu_eval_glyph(edges: [f32], edge_start: i32, edge_count: i32, w: i32, h: i32, x_off: f64, y_off: f64, px_range: f64, field_mode: i32, err_corr: bool, out_rgba: [u8], out_base: i32) {
+    let npix = w * h
+    let raw = [f32](npix * 4)
+    let inv_range = 1.0d / u_max_f64(px_range, 0.0001d)
+    for ly in 0 to h {
+        let py = (ly as f64) + 0.5d - y_off
+        for lx in 0 to w {
+            let px = (lx as f64) + 0.5d - x_off
+            let r_d = -MCPU_BIG
+            let r_o = 1.0d
+            let r_t = 0.0d
+            let r_e = -1
+            let g_d = -MCPU_BIG
+            let g_o = 1.0d
+            let g_t = 0.0d
+            let g_e = -1
+            let b_d = -MCPU_BIG
+            let b_o = 1.0d
+            let b_t = 0.0d
+            let b_e = -1
+            let t_d = -MCPU_BIG
+            let t_o = 1.0d
+            let t_t = 0.0d
+            let t_e = -1
+            let winding = 0
+            for ei in 0 to edge_count {
+                let eidx = edge_start + ei
+                let eb = eidx * EDGE_STRIDE
+                let kind = edges[eb] as i32
+                let color = edges[eb + 1] as i32
+                let res = mcpu_dist { MCPU_BIG, 1.0d, 0.0d }
+                if kind == EDGE_LINEAR {
+                    res = mcpu_lin_dist(px, py, edges[eb + 4] as f64, edges[eb + 5] as f64, edges[eb + 6] as f64, edges[eb + 7] as f64)
+                } else if kind == EDGE_QUAD {
+                    res = mcpu_quad_dist(px, py, edges[eb + 4] as f64, edges[eb + 5] as f64, edges[eb + 6] as f64, edges[eb + 7] as f64, edges[eb + 8] as f64, edges[eb + 9] as f64)
+                } else {
+                    res = mcpu_cubic_dist(px, py, edges[eb + 4] as f64, edges[eb + 5] as f64, edges[eb + 6] as f64, edges[eb + 7] as f64, edges[eb + 8] as f64, edges[eb + 9] as f64, edges[eb + 10] as f64, edges[eb + 11] as f64)
+                }
+                if mcpu_better(res.d, res.o, t_d, t_o) {
+                    t_d = res.d
+                    t_o = res.o
+                    t_t = res.t
+                    t_e = eidx
+                }
+                if field_mode == FIELD_MSDF || field_mode == FIELD_MTSDF {
+                    if (color & 1) != 0 && mcpu_better(res.d, res.o, r_d, r_o) {
+                        r_d = res.d
+                        r_o = res.o
+                        r_t = res.t
+                        r_e = eidx
+                    }
+                    if (color & 2) != 0 && mcpu_better(res.d, res.o, g_d, g_o) {
+                        g_d = res.d
+                        g_o = res.o
+                        g_t = res.t
+                        g_e = eidx
+                    }
+                    if (color & 4) != 0 && mcpu_better(res.d, res.o, b_d, b_o) {
+                        b_d = res.d
+                        b_o = res.o
+                        b_t = res.t
+                        b_e = eidx
+                    }
+                }
+                winding += mcpu_edge_winding(edges, eb, px, py)
+            }
+            let inside = winding != 0
+            let ob = (ly * w + lx) * 4
+            if field_mode == FIELD_SDF {
+                let v = t_d * inv_range + 0.5d
+                if inside != (v > 0.5d) { v = 1.0d - v }
+                if v == 0.5d { if inside { v = 0.5001d } else { v = 0.4999d } }
+                raw[ob] = v as f32
+                raw[ob + 1] = v as f32
+                raw[ob + 2] = v as f32
+                raw[ob + 3] = v as f32
+            } else if field_mode == FIELD_PSDF {
+                let pd = t_d
+                if t_e >= 0 { pd = mcpu_pseudo_edge(edges, t_e, px, py, t_d, t_t) }
+                let v = pd * inv_range + 0.5d
+                if inside != (v > 0.5d) { v = 1.0d - v }
+                raw[ob] = v as f32
+                raw[ob + 1] = v as f32
+                raw[ob + 2] = v as f32
+                raw[ob + 3] = v as f32
+            } else {
+                if r_e >= 0 { r_d = mcpu_pseudo_edge(edges, r_e, px, py, r_d, r_t) }
+                if g_e >= 0 { g_d = mcpu_pseudo_edge(edges, g_e, px, py, g_d, g_t) }
+                if b_e >= 0 { b_d = mcpu_pseudo_edge(edges, b_e, px, py, b_d, b_t) }
+                let rv = r_d * inv_range + 0.5d
+                let gv = g_d * inv_range + 0.5d
+                let bv = b_d * inv_range + 0.5d
+                if inside != (mcpu_median3(rv, gv, bv) > 0.5d) {
+                    rv = 1.0d - rv
+                    gv = 1.0d - gv
+                    bv = 1.0d - bv
+                }
+                raw[ob] = rv as f32
+                raw[ob + 1] = gv as f32
+                raw[ob + 2] = bv as f32
+                if field_mode == FIELD_MTSDF {
+                    let tv = t_d * inv_range + 0.5d
+                    if inside != (tv > 0.5d) { tv = 1.0d - tv }
+                    raw[ob + 3] = tv as f32
+                } else {
+                    raw[ob + 3] = 1.0
+                }
+            }
+        }
+    }
+    let inv_r = 1.0d / u_max_f64(px_range, 0.0001d)
+    let thresh = 1.1111111d * inv_r
+    let thresh_d = 1.5713484d * inv_r
+    for ly in 0 to h {
+        for lx in 0 to w {
+            let pid = ly * w + lx
+            let ob = pid * 4
+            let rv = raw[ob] as f64
+            let gv = raw[ob + 1] as f64
+            let bv = raw[ob + 2] as f64
+            let av = raw[ob + 3] as f64
+            if (field_mode == FIELD_MSDF || field_mode == FIELD_MTSDF) && err_corr {
+                let clash = false
+                if lx > 0 && mcpu_pair_artifact(raw, ob, ob - 4, thresh, false) { clash = true }
+                if !clash && lx + 1 < w && mcpu_pair_artifact(raw, ob, ob + 4, thresh, false) { clash = true }
+                if !clash && ly > 0 && mcpu_pair_artifact(raw, ob, ob - w * 4, thresh, false) { clash = true }
+                if !clash && ly + 1 < h && mcpu_pair_artifact(raw, ob, ob + w * 4, thresh, false) { clash = true }
+                if !clash && lx > 0 && ly > 0 && mcpu_pair_artifact(raw, ob, ob - w * 4 - 4, thresh_d, true) { clash = true }
+                if !clash && lx + 1 < w && ly > 0 && mcpu_pair_artifact(raw, ob, ob - w * 4 + 4, thresh_d, true) { clash = true }
+                if !clash && lx > 0 && ly + 1 < h && mcpu_pair_artifact(raw, ob, ob + w * 4 - 4, thresh_d, true) { clash = true }
+                if !clash && lx + 1 < w && ly + 1 < h && mcpu_pair_artifact(raw, ob, ob + w * 4 + 4, thresh_d, true) { clash = true }
+                if clash {
+                    let med = mcpu_median3(rv, gv, bv)
+                    rv = med
+                    gv = med
+                    bv = med
+                }
+            }
+            let dst = out_base + pid * 4
+            if field_mode == FIELD_SDF || field_mode == FIELD_PSDF {
+                let b = mcpu_to_byte(rv)
+                out_rgba[dst] = b
+                out_rgba[dst + 1] = b
+                out_rgba[dst + 2] = b
+                out_rgba[dst + 3] = b
+            } else {
+                out_rgba[dst] = mcpu_to_byte(rv)
+                out_rgba[dst + 1] = mcpu_to_byte(gv)
+                out_rgba[dst + 2] = mcpu_to_byte(bv)
+                if field_mode == FIELD_MTSDF { out_rgba[dst + 3] = mcpu_to_byte(av) } else { out_rgba[dst + 3] = 255ub }
+            }
+        }
+    }
+}
+
+fn mcpu_eval_batch(meta: [i32], glyph_count: i32, edges: [f32], px_range: f64, field_mode: i32, err_corr: bool, out_rgba: [u8]) {
+    for gi in 0 to glyph_count {
+        let mb = gi * GLYPH_META_STRIDE
+        let pbase = meta[mb]
+        let gw = meta[mb + 1]
+        let gh = meta[mb + 2]
+        let estart = meta[mb + 3]
+        let ecount = meta[mb + 4]
+        let x_off = f32_from_bits(meta[mb + 5] as u32) as f64
+        let y_off = f32_from_bits(meta[mb + 6] as u32) as f64
+        if gw > 0 && gh > 0 && ecount > 0 {
+            mcpu_eval_glyph(edges, estart, ecount, gw, gh, x_off, y_off, px_range, field_mode, err_corr, out_rgba, pbase * 4)
+        }
+    }
+}
+
+// ---- packer ---------------------------------------------------------------
+
+// Exact ShelfPacker port matching ~/os/font/index.js plus RGBA image helpers.
+
+struct pack_item {
+    index: i32,
+    codepoint: i32,
+    width: i32,
+    height: i32,
+    xoffset: f64,
+    yoffset: f64,
+    xadvance: f64,
+    x: i32,
+    y: i32,
+    rot: bool
+}
+
+struct pack_bin {
+    width: i32,
+    height: i32,
+    padding: i32,
+    border: i32,
+    x: i32,
+    y: i32,
+    row_height: i32,
+    items: [pack_item],
+    item_count: i32
+}
+
+struct pack_opts {
+    pref_width: i32,
+    pref_height: i32,
+    padding: i32,
+    border: i32,
+    smart: bool,
+    pot: bool,
+    square: bool,
+    allow_rot: bool
+}
+
+struct pack_image {
+    width: i32,
+    height: i32,
+    data: [u8]
+}
+
+fn pack_next_pot(val: i32) i32 {
+    let r = 1
+    loop r < val { r = r * 2 }
+    return r
+}
+
+fn pack_cmp(a: pack_item, b: pack_item) i32 {
+    let area_a = a.width * a.height
+    let area_b = b.width * b.height
+    if area_a != area_b { return area_b - area_a }
+    if a.height != b.height { return b.height - a.height }
+    return b.width - a.width
+}
+
+fn pack_merge(src: [pack_item], tmp: [pack_item], lo: i32, mid: i32, hi: i32) {
+    let i = lo
+    let j = mid
+    let k = lo
+    loop i < mid && j < hi {
+        if pack_cmp(src[i], src[j]) <= 0 {
+            tmp[k] = src[i]
+            i += 1
+        } else {
+            tmp[k] = src[j]
+            j += 1
+        }
+        k += 1
+    }
+    loop i < mid {
+        tmp[k] = src[i]
+        i += 1
+        k += 1
+    }
+    loop j < hi {
+        tmp[k] = src[j]
+        j += 1
+        k += 1
+    }
+    for p in lo to hi { src[p] = tmp[p] }
+}
+
+fn pack_merge_sort(items: [pack_item], tmp: [pack_item], lo: i32, hi: i32) {
+    if hi - lo <= 1 { return }
+    let mid = lo + (hi - lo) / 2
+    pack_merge_sort(items, tmp, lo, mid)
+    pack_merge_sort(items, tmp, mid, hi)
+    pack_merge(items, tmp, lo, mid, hi)
+}
+
+fn pack_score_bin(w: i32, h: i32) f64 {
+    let fw = w as f64
+    let fh = h as f64
+    let area = fw * fh
+    let aspect = fw / fh
+    if fh / fw > aspect { aspect = fh / fw }
+    let lna = u_f64_ln(aspect)
+    return area * (1.0d + lna * lna * 0.9d)
+}
+
+fn pack_try_width(sorted: [pack_item], count: i32, width: i32, opts: pack_opts) pack_bin {
+    let border = opts.border
+    let pad = opts.padding
+    let placed = [pack_item](count)
+    let cx = border
+    let cy = border
+    let row_h = 0
+    let used_w = 1
+    let used_h = 1
+    for i in 0 to count {
+        let it = sorted[i]
+        let iw = it.width
+        let ih = it.height
+        let rot = false
+        if iw == 0 || ih == 0 {
+            it.x = border
+            it.y = border
+            it.rot = false
+            placed[i] = it
+            continue
+        }
+        if opts.allow_rot && ih > iw && ih + border * 2 <= width {
+            let tw = iw
+            iw = ih
+            ih = tw
+            rot = true
+        }
+        if iw + border * 2 > width {
+            return pack_bin { 0, 0, pad, border, 0, 0, 0, [pack_item](0), 0 }
+        }
+        if cx + iw + border > width {
+            cx = border
+            cy += row_h + pad
+            row_h = 0
+        }
+        it.x = cx
+        it.y = cy
+        it.rot = rot
+        placed[i] = it
+        if cx + iw + border > used_w { used_w = cx + iw + border }
+        if cy + ih + border > used_h { used_h = cy + ih + border }
+        cx += iw + pad
+        if ih > row_h { row_h = ih }
+    }
+    let bw = u_max_i32(opts.pref_width, used_w)
+    let bh = u_max_i32(opts.pref_height, used_h)
+    if opts.smart {
+        bw = used_w
+        bh = used_h
+    }
+    if opts.pot {
+        bw = pack_next_pot(bw)
+        bh = pack_next_pot(bh)
+    }
+    if opts.square {
+        let sz = u_max_i32(bw, bh)
+        bw = sz
+        bh = sz
+    }
+    return pack_bin { bw, bh, pad, border, cx, cy, row_h, placed, count }
+}
+
+fn pack_find_best(items: [pack_item], count: i32, opts: pack_opts) pack_bin {
+    let sorted = [pack_item](count)
+    let tmp = [pack_item](count)
+    for i in 0 to count { sorted[i] = items[i] }
+    pack_merge_sort(sorted, tmp, 0, count)
+
+    let border = opts.border
+    let vis_count = 0
+    let max_iw = 0
+    let max_ih = 0
+    let padded_area = (border * border * 4) as f64
+    for i in 0 to count {
+        let it = sorted[i]
+        if it.width > 0 && it.height > 0 {
+            vis_count += 1
+            let w = it.width
+            let h = it.height
+            if opts.allow_rot && h > w {
+                let tw = w
+                w = h
+                h = tw
+            }
+            if w > max_iw { max_iw = w }
+            if h > max_ih { max_ih = h }
+            padded_area += ((w + opts.padding) * (h + opts.padding)) as f64
+        }
+    }
+    if vis_count == 0 {
+        let sz = u_max_i32(1, border * 2 + 1)
+        let placed = [pack_item](count)
+        for i in 0 to count {
+            let it = sorted[i]
+            it.x = border
+            it.y = border
+            it.rot = false
+            placed[i] = it
+        }
+        return pack_bin { sz, sz, opts.padding, border, border, border, 0, placed, count }
+    }
+
+    max_iw += border * 2
+    max_ih += border * 2
+    let raw_aspect = 1.0d
+    if opts.pref_height > 0 { raw_aspect = (opts.pref_width as f64) / (opts.pref_height as f64) }
+    let target_aspect = u_clamp_f64(raw_aspect, 0.8d, 1.25d)
+    let target_w = u_max_i32(max_iw, ceil(sqrt(padded_area * target_aspect)) as i32)
+    let min_w = u_max_i32(max_iw, floor((target_w as f64) * 0.7d) as i32)
+    let max_w = u_max_i32(u_max_i32(min_w, ceil((target_w as f64) * 1.45d) as i32), opts.pref_width)
+    let step = u_max_i32(1, ceil((target_w as f64) / 96.0d) as i32)
+
+    let est_cands = ((max_w - min_w) / step) + 32
+    let cands = u_i32s_new(est_cands)
+    let seen = set[i32](est_cands * 2 + 64)
+    let seeds = [i32](5)
+    seeds[0] = max_iw
+    seeds[1] = opts.pref_width
+    seeds[2] = target_w
+    seeds[3] = min_w
+    seeds[4] = max_w
+    for i in 0 to 5 {
+        let cw = u_max_i32(max_iw, seeds[i])
+        if insert(seen, cw) { u_i32s_push(cands, cw) }
+    }
+    let w = min_w
+    loop w <= max_w {
+        let cw = u_max_i32(max_iw, w)
+        if insert(seen, cw) { u_i32s_push(cands, cw) }
+        w += step
+    }
+
+    let best = pack_bin { 0, 0, opts.padding, border, 0, 0, 0, [pack_item](0), 0 }
+    let best_score = 1000000000000000000000000000000.0d
+    for i in 0 to cands.len {
+        let bin = pack_try_width(sorted, count, cands.data[i], opts)
+        if bin.item_count == 0 || bin.height < max_ih { continue }
+        let sc = pack_score_bin(bin.width, bin.height)
+        if sc < best_score {
+            best_score = sc
+            best = bin
+        }
+    }
+    return best
+}
+
+fn pack_img_create(w: i32, h: i32, r: u8, g: u8, b: u8, a: u8) pack_image {
+    let data = [u8](w * h * 4)
+    if r != 0ub || g != 0ub || b != 0ub || a != 0ub {
+        let npix = w * h
+        for i in 0 to npix {
+            let p = i * 4
+            data[p] = r
+            data[p + 1] = g
+            data[p + 2] = b
+            data[p + 3] = a
+        }
+    }
+    return pack_image { w, h, data }
+}
+
+fn pack_img_blit(dst: pack_image, src: [u8], src_base: i32, sw: i32, sh: i32, dx: i32, dy: i32, rot: bool) {
+    for row in 0 to sh {
+        for col in 0 to sw {
+            let tx = dx + col
+            let ty = dy + row
+            if rot {
+                tx = dx + (sh - row - 1)
+                ty = dy + col
+            }
+            if tx < 0 || tx >= dst.width || ty < 0 || ty >= dst.height { continue }
+            let sp = src_base + (row * sw + col) * 4
+            let dp = (ty * dst.width + tx) * 4
+            dst.data[dp] = src[sp]
+            dst.data[dp + 1] = src[sp + 1]
+            dst.data[dp + 2] = src[sp + 2]
+            dst.data[dp + 3] = src[sp + 3]
+        }
+    }
+}
+
+
+// ---- stateless GPU MSDF context (reuses active host device when present) --
+
+struct font_gpu_ctx {
+    ready: bool,
+    owns_device: bool,
+    cs_eval: u32,
+    cs_correct: u32,
+    upload_ms: f64,
+    kernel_ms: f64,
+    readback_ms: f64
+}
+
+fn font_gpu_ctx_new() font_gpu_ctx {
+    return font_gpu_ctx { false, false, 0u, 0u, 0.0d, 0.0d, 0.0d }
+}
+
+fn font_gpu_init(ctx: ref font_gpu_ctx) bool {
+    if ctx.ready { return true }
+    let owns = false
+    if gpu_caps() == 0u {
+        if !gpu_request_default_device() { return false }
+        if gpu_caps() == 0u {
+            gpu_destroy_device()
+            return false
+        }
+        owns = true
+    }
+    let target = gpu_shader_target()
+    let eval_src = shader_transpile_stage(cs_msdf_eval, target, "compute")
+    let eval_ent = shader_entry(cs_msdf_eval, target)
+    let corr_src = shader_transpile_stage(cs_msdf_correct, target, "compute")
+    let corr_ent = shader_entry(cs_msdf_correct, target)
+    let cs_eval = gpu_shader_compute_create(eval_src, eval_ent)
+    let cs_corr = gpu_shader_compute_create(corr_src, corr_ent)
+    if cs_eval == 0u || cs_corr == 0u {
+        if cs_eval != 0u { gpu_shader_destroy(cs_eval) }
+        if cs_corr != 0u { gpu_shader_destroy(cs_corr) }
+        if owns { gpu_destroy_device() }
+        return false
+    }
+    ctx.ready = true
+    ctx.owns_device = owns
+    ctx.cs_eval = cs_eval
+    ctx.cs_correct = cs_corr
+    return true
+}
+
+fn font_gpu_shutdown(ctx: ref font_gpu_ctx) {
+    if !ctx.ready { return }
+    if ctx.cs_eval != 0u {
+        gpu_shader_destroy(ctx.cs_eval)
+        ctx.cs_eval = 0u
+    }
+    if ctx.cs_correct != 0u {
+        gpu_shader_destroy(ctx.cs_correct)
+        ctx.cs_correct = 0u
+    }
+    if ctx.owns_device {
+        gpu_destroy_device()
+        ctx.owns_device = false
+    }
+    ctx.ready = false
+}
+
+fn font_gpu_eval_chunk(ctx: ref font_gpu_ctx, meta: [i32], glyph_count: i32, edges: [f32], edge_len: i32, total_pixels: i32, px_range: f64, field_mode: i32, err_corr: bool, out_rgba: [u8], out_pixel_base: i32) bool {
+    if total_pixels <= 0 || glyph_count <= 0 { return true }
+    if !font_gpu_init(ctx) { return false }
+
+    let meta_bytes = (glyph_count * GLYPH_META_STRIDE * 4) as u64
+    let edge_bytes = (edge_len * 4) as u64
+    if edge_bytes < 48ul { edge_bytes = 48ul }
+    let raw_bytes = (total_pixels * 16) as u64
+    let out_bytes = (total_pixels * 4) as u64
+
+    let buf_meta = gpu_malloc(meta_bytes, GPU_MEM_SHARED, "msdf glyph meta")
+    let buf_edge = gpu_malloc(edge_bytes, GPU_MEM_SHARED, "msdf edge data")
+    let buf_raw = gpu_malloc(raw_bytes, GPU_MEM_SHARED, "msdf raw rgba")
+    let buf_out = gpu_malloc(out_bytes, GPU_MEM_SHARED, "msdf out rgba8")
+    if buf_meta == 0ul || buf_edge == 0ul || buf_raw == 0ul || buf_out == 0ul {
+        if buf_meta != 0ul { gpu_free(buf_meta) }
+        if buf_edge != 0ul { gpu_free(buf_edge) }
+        if buf_raw != 0ul { gpu_free(buf_raw) }
+        if buf_out != 0ul { gpu_free(buf_out) }
+        return false
+    }
+
+    let t0 = os_time_us()
+    gpu_write(buf_meta, meta, meta_bytes)
+    gpu_write(buf_edge, edges, (edge_len * 4) as u64)
+    let t1 = os_time_us()
+
+    let grid_w = 256
+    if total_pixels < grid_w { grid_w = ((total_pixels + 7) / 8) * 8 }
+    if grid_w < 8 { grid_w = 8 }
+    let grid_h = (total_pixels + grid_w - 1) / grid_w
+    grid_h = ((grid_h + 7) / 8) * 8
+
+    let root = [f32](6)
+    root[0] = total_pixels as f32
+    root[1] = glyph_count as f32
+    root[2] = grid_w as f32
+    root[3] = field_mode as f32
+    root[4] = px_range as f32
+    if err_corr { root[5] = 1.0 } else { root[5] = 0.0 }
+
+    gpu_set_shader(ctx.cs_eval)
+    gpu_set_storage_at(0, buf_meta)
+    gpu_set_storage_at(1, buf_edge)
+    gpu_set_storage_at(2, buf_raw)
+    gpu_set_root_data(root, 24ul)
+    gpu_dispatch("msdf eval distance", grid_w, grid_h, 1)
+
+    gpu_set_shader(ctx.cs_correct)
+    gpu_set_storage_at(0, buf_meta)
+    gpu_set_storage_at(1, buf_raw)
+    gpu_set_storage_at(2, buf_out)
+    gpu_set_root_data(root, 24ul)
+    gpu_dispatch("msdf error correct", grid_w, grid_h, 1)
+    gpu_wait_idle()
+    let t2 = os_time_us()
+
+    let packed = [i32](total_pixels)
+    let ok = gpu_read(buf_out, packed, out_bytes)
+    let t3 = os_time_us()
+
+    gpu_free(buf_meta)
+    gpu_free(buf_edge)
+    gpu_free(buf_raw)
+    gpu_free(buf_out)
+
+    ctx.upload_ms = ctx.upload_ms + ((t1 - t0) as f64) / 1000.0d
+    ctx.kernel_ms = ctx.kernel_ms + ((t2 - t1) as f64) / 1000.0d
+    ctx.readback_ms = ctx.readback_ms + ((t3 - t2) as f64) / 1000.0d
+
+    if !ok { return false }
+    for i in 0 to total_pixels {
+        let w = packed[i]
+        let dst = (out_pixel_base + i) * 4
+        out_rgba[dst] = (w & 255) as u8
+        out_rgba[dst + 1] = ((w >> 8) & 255) as u8
+        out_rgba[dst + 2] = ((w >> 16) & 255) as u8
+        out_rgba[dst + 3] = ((w >> 24) & 255) as u8
+    }
+    return true
+}
+
+fn font_gpu_eval_batch(ctx: ref font_gpu_ctx, meta: [i32], glyph_count: i32, edges: [f32], edge_len: i32, px_range: f64, field_mode: i32, err_corr: bool, out_rgba: [u8]) bool {
+    ctx.upload_ms = 0.0d
+    ctx.kernel_ms = 0.0d
+    ctx.readback_ms = 0.0d
+    if glyph_count <= 0 { return true }
+    if !font_gpu_init(ctx) { return false }
+
+    lit MAX_CHUNK_PIXELS = 4000000
+    let start_g = 0
+    loop start_g < glyph_count {
+        let base_pix = meta[start_g * GLYPH_META_STRIDE]
+        let end_g = start_g
+        let chunk_pix = 0
+        loop end_g < glyph_count {
+            let mb = end_g * GLYPH_META_STRIDE
+            let gp = meta[mb + 1] * meta[mb + 2]
+            if end_g > start_g && chunk_pix + gp > MAX_CHUNK_PIXELS { break }
+            chunk_pix += gp
+            end_g += 1
+        }
+        let cg = end_g - start_g
+        let cmeta = [i32](cg * GLYPH_META_STRIDE)
+        for i in 0 to cg {
+            let src = (start_g + i) * GLYPH_META_STRIDE
+            let dst = i * GLYPH_META_STRIDE
+            cmeta[dst] = meta[src] - base_pix
+            for k in 1 to GLYPH_META_STRIDE { cmeta[dst + k] = meta[src + k] }
+        }
+        if !font_gpu_eval_chunk(ctx, cmeta, cg, edges, edge_len, chunk_pix, px_range, field_mode, err_corr, out_rgba, base_pix) {
+            return false
+        }
+        start_g = end_g
+    }
+    return true
+}
+
+// ---- high-level runtime font discovery, parsing & caching -----------------
+
+lit FONT_DEFAULT_ASCII = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+lit FONT_WEB_EXTRA = "–—·•…‘’“”×÷±°©®™→←↑↓✓"
+
+struct font_rt_prep {
+    codepoint: i32,
+    face_idx: i32,
+    width: i32,
+    height: i32,
+    xoffset: f64,
+    yoffset: f64,
+    xadvance: f64,
+    pixel_base: i32
+}
+
+struct font_rt_face {
+    ok: bool,
+    key: str,
+    source: str,
+    sf: sfnt_font,
+    cff: cff_info,
+    cps: [i32],
+    gids: [i32],
+    scale: f64,
+    baseline: f64,
+    line_height: f64
+}
+
+struct font_rt_batch {
+    preps: [font_rt_prep],
+    count: i32,
+    edge_buf: u_f32s,
+    meta_buf: u_i32s,
+    total_pixels: i32,
+    active_glyphs: i32
+}
+
+fn font_pick_first_file(paths: [str]) str {
+    for p in paths {
+        if p != "" && os_path_kind(p) == 1 { return p }
+    }
+    return ""
+}
+
+fn font_system_main_path() str {
+    let plat = os_platform()
+    if plat == OS_PLATFORM_MACOS {
+        return font_pick_first_file([
+            "/System/Library/Fonts/SFNS.ttf",
+            "/System/Library/Fonts/HelveticaNeue.ttc",
+            "/System/Library/Fonts/Helvetica.ttc",
+        ])
+    }
+    if plat == OS_PLATFORM_WINDOWS {
+        return font_pick_first_file([
+            "C:/Windows/Fonts/segoeui.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+        ])
+    }
+    return font_pick_first_file([
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+    ])
+}
+
+fn font_system_mono_path() str {
+    let plat = os_platform()
+    if plat == OS_PLATFORM_MACOS {
+        return font_pick_first_file([
+            "/System/Library/Fonts/Menlo.ttc",
+            "/System/Library/Fonts/SFNSMono.ttf",
+            "/System/Library/Fonts/Courier.ttc",
+        ])
+    }
+    if plat == OS_PLATFORM_WINDOWS {
+        return font_pick_first_file([
+            "C:/Windows/Fonts/consola.ttf",
+        ])
+    }
+    return font_pick_first_file([
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+    ])
+}
+
+fn font_system_serif_path() str {
+    let plat = os_platform()
+    if plat == OS_PLATFORM_MACOS {
+        return font_pick_first_file([
+            "/System/Library/Fonts/Times.ttc",
+            "/System/Library/Fonts/NewYork.ttf",
+        ])
+    }
+    if plat == OS_PLATFORM_WINDOWS {
+        return font_pick_first_file([
+            "C:/Windows/Fonts/times.ttf",
+        ])
+    }
+    return font_pick_first_file([
+        "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
+    ])
+}
+
+fn font_default_codepoints(sf: sfnt_font, charset: str) [i32] {
+    if charset != "" { return u_dedupe_charset(charset) }
+    let base = u_dedupe_charset(FONT_DEFAULT_ASCII)
+    let extra = u_dedupe_charset(FONT_WEB_EXTRA)
+    let keep = u_i32s_new(base.len + extra.len)
+    for cp in base { u_i32s_push(keep, cp) }
+    for cp in extra {
+        if sfnt_char_to_glyph(sf, cp) != 0 {
+            u_i32s_push(keep, cp)
+        }
+    }
+    let out = [i32](keep.len)
+    for i in 0 to keep.len { out[i] = keep.data[i] }
+    return out
+}
+
+fn font_rt_outline(sf: sfnt_font, cff: cff_info, gid: i32, font_size: f64) path_list {
+    if sf.outlines_format == SFNT_OUTLINE_TRUETYPE {
+        return glyf_get_path(sf, gid, font_size)
+    }
+    return cff_get_path(sf, cff, gid, font_size)
+}
+
+fn font_rt_load_face(key: str, path: str, face_index: i32, charset: str, font_size: f64) font_rt_face {
+    let sf = sfnt_load_file_face(path, face_index)
+    let cff = cff_empty_info()
+    let empty_i = [i32](0)
+    if !sf.ok {
+        return font_rt_face { false, key, "", sf, cff, empty_i, empty_i, 0.0d, 0.0d, 0.0d }
+    }
+    if sf.outlines_format == SFNT_OUTLINE_CFF {
+        cff = cff_parse_info(sf)
+        if !cff.ok {
+            return font_rt_face { false, key, "", sf, cff, empty_i, empty_i, 0.0d, 0.0d, 0.0d }
+        }
+    }
+    let cps = font_default_codepoints(sf, charset)
+    let gids = [i32](cps.len)
+    for i in 0 to cps.len { gids[i] = sfnt_char_to_glyph(sf, cps[i]) }
+    let scale = font_size / (sf.units_per_em as f64)
+    let baseline = (sf.ascender as f64) * scale
+    let line_height = ((sf.ascender - sf.descender + sf.line_gap) as f64) * scale
+    let source = u_path_basename_no_ext(path)
+    return font_rt_face { true, key, source, sf, cff, cps, gids, scale, baseline, line_height }
+}
+
+fn font_rt_is_blank(rgba: [u8], pixel_base: i32, npix: i32) bool {
+    let start = pixel_base * 4
+    let end = start + npix * 4
+    for i in start to end {
+        if rgba[i] != 0ub { return false }
+    }
+    return true
+}
+
+fn font_rt_prep_face(f: font_rt_face, face_idx: i32, font_size: f64, px_range: f64, batch: ref font_rt_batch) {
+    let pad = (px_range as i32) >> 1
+    let angle_rad = 3.0d
+    for i in 0 to f.cps.len {
+        let cp = f.cps[i]
+        let gid = f.gids[i]
+        let path = font_rt_outline(f.sf, f.cff, gid, font_size)
+        let bbox = path_get_bbox(path)
+        let rounded = path_round3(path_filter_contours(path, 0.0d))
+        let gw = (u_js_round(bbox.x2 - bbox.x1) as i32) + pad + pad
+        let gh = (u_js_round(bbox.y2 - bbox.y1) as i32) + pad + pad
+        let x_tr = u_js_round(-bbox.x1) + (pad as f64)
+        let y_tr = u_js_round(-bbox.y1) + (pad as f64)
+        let xoff = u_js_round(bbox.x1) - (pad as f64)
+        let yoff = u_js_round(bbox.y1) + (pad as f64) + f.baseline
+        let xadv = (sfnt_advance_width(f.sf, gid) as f64) * f.scale
+        let estart = batch.edge_buf.len / EDGE_STRIDE
+        let pbase = batch.total_pixels
+        let sh = mp_path_to_shape(rounded, angle_rad, 0ul)
+        let ecount = mp_pack_shape(batch.edge_buf, sh)
+        if ecount > 0 && gw > 0 && gh > 0 {
+            u_i32s_push(batch.meta_buf, pbase)
+            u_i32s_push(batch.meta_buf, gw)
+            u_i32s_push(batch.meta_buf, gh)
+            u_i32s_push(batch.meta_buf, estart)
+            u_i32s_push(batch.meta_buf, ecount)
+            u_i32s_push(batch.meta_buf, f32_bits(x_tr as f32) as i32)
+            u_i32s_push(batch.meta_buf, f32_bits(y_tr as f32) as i32)
+            u_i32s_push(batch.meta_buf, f32_bits(px_range as f32) as i32)
+            u_i32s_push(batch.meta_buf, FIELD_MSDF)
+            u_i32s_push(batch.meta_buf, 0)
+            batch.total_pixels += gw * gh
+            batch.active_glyphs += 1
+        } else {
+            gw = 0
+            gh = 0
+        }
+        let idx = batch.count
+        batch.preps[idx] = font_rt_prep { cp, face_idx, gw, gh, xoff, yoff, xadv, pbase }
+        batch.count = idx + 1
+    }
+}
+
+fn font_rt_build_faces(faces: [font_rt_face], fc: i32, batch: font_rt_batch, bin: pack_bin, font_size: f64) [nsfont_face] {
+    let counts = [i32](fc)
+    for i in 0 to bin.item_count {
+        counts[batch.preps[bin.items[i].index].face_idx] += 1
+    }
+    let out = [nsfont_face](fc)
+    let widx = [i32](fc)
+    for fi in 0 to fc {
+        let f = faces[fi]
+        let kd = kern_init(f.sf)
+        let kes = nf_build_kernings(f.sf, kd, f.cps, f.gids, f.scale)
+        let nkerns = [nsfont_kerning](kes.len)
+        for ki in 0 to kes.len {
+            let k = kes[ki]
+            nkerns[ki] = nsfont_kerning { k.first, k.second, k.amount as f32 }
+        }
+        out[fi] = nsfont_face {
+            f.key, f.source,
+            font_size as f32, f.line_height as f32, f.baseline as f32,
+            [nsfont_glyph](counts[fi]), nkerns
+        }
+    }
+    for i in 0 to bin.item_count {
+        let it = bin.items[i]
+        let fi = batch.preps[it.index].face_idx
+        let wi = widx[fi]
+        out[fi].glyphs[wi] = nsfont_glyph {
+            it.codepoint, it.width, it.height,
+            it.xoffset as f32, it.yoffset as f32, it.xadvance as f32,
+            it.x, it.y
+        }
+        widx[fi] = wi + 1
+    }
+    return out
+}
+
+fn font_rt_eval_msdf(batch: font_rt_batch, px_range: f64, rgba: [u8]) {
+    if batch.active_glyphs <= 0 { return }
+    let gctx = font_gpu_ctx_new()
+    let used_gpu = font_gpu_eval_batch(gctx, batch.meta_buf.data, batch.active_glyphs, batch.edge_buf.data, batch.edge_buf.len, px_range, FIELD_MSDF, true, rgba)
+    font_gpu_shutdown(gctx)
+    if !used_gpu {
+        mcpu_eval_batch(batch.meta_buf.data, batch.active_glyphs, batch.edge_buf.data, px_range, FIELD_MSDF, true, rgba)
+    }
+}
+
+fn font_build_nsfont_pair(main_path: str, main_face: i32, mono_path: str, mono_face: i32, out_path: str, charset: str, font_size: f64, px_range: f64) bool {
+    if main_path == "" || out_path == "" { return false }
+    let has_mono = mono_path != ""
+    let fc = 1
+    if has_mono { fc = 2 }
+    let faces = [font_rt_face](fc)
+    let main_key = ""
+    if has_mono { main_key = "FONT_MAIN" }
+    faces[0] = font_rt_load_face(main_key, main_path, main_face, charset, font_size)
+    if !faces[0].ok { return false }
+    let total_glyphs = faces[0].cps.len
+    if has_mono {
+        faces[1] = font_rt_load_face("FONT_MONO", mono_path, mono_face, charset, font_size)
+        if !faces[1].ok { return false }
+        total_glyphs += faces[1].cps.len
+    }
+
+    let batch = font_rt_batch {
+        [font_rt_prep](total_glyphs), 0,
+        u_f32s_new(total_glyphs * 128),
+        u_i32s_new(total_glyphs * GLYPH_META_STRIDE),
+        0, 0
+    }
+    for fi in 0 to fc {
+        font_rt_prep_face(faces[fi], fi, font_size, px_range, batch)
+    }
+
+    let rgba = [u8](batch.total_pixels * 4)
+    font_rt_eval_msdf(batch, px_range, rgba)
+
+    let pitems = [pack_item](batch.count)
+    for i in 0 to batch.count {
+        let gp = batch.preps[i]
+        let gw = gp.width
+        let gh = gp.height
+        if gw == 0 || gh == 0 || font_rt_is_blank(rgba, gp.pixel_base, gw * gh) {
+            gw = 0
+            gh = 0
+        }
+        pitems[i] = pack_item { i, gp.codepoint, gw, gh, gp.xoffset, gp.yoffset, gp.xadvance, 0, 0, false }
+    }
+
+    let popts = pack_opts { 512, 512, 2, 2, true, true, true, false }
+    let bin = pack_find_best(pitems, batch.count, popts)
+    if bin.item_count == 0 { return false }
+
+    let atlas = pack_img_create(bin.width, bin.height, 0ub, 0ub, 0ub, 0ub)
+    for i in 0 to bin.item_count {
+        let it = bin.items[i]
+        if it.width > 0 && it.height > 0 {
+            let gp = batch.preps[it.index]
+            pack_img_blit(atlas, rgba, gp.pixel_base * 4, it.width, it.height, it.x, it.y, it.rot)
+        }
+    }
+
+    let nfaces = font_rt_build_faces(faces, fc, batch, bin, font_size)
+    let nf = nsfont_file {
+        true, NSFONT_VERSION, 0,
+        bin.width, bin.height,
+        NSFONT_FIELD_MSDF, NSFONT_IMAGE_NONE,
+        px_range as f32, nfaces, [u8](0)
+    }
+    if !nsfont_pack_msdf_rgba(nf, atlas.data, false, false) { return false }
+    let out_dir = u_path_dirname(out_path)
+    if out_dir != "" && out_dir != "." { os_make_dirs(out_dir) }
+    return nsfont_write(out_path, nf, true)
+}
+
+fn font_build_nsfont(font_path: str, out_path: str, charset: str, font_size: f64, px_range: f64) bool {
+    return font_build_nsfont_pair(font_path, 0, "", 0, out_path, charset, font_size, px_range)
+}
+
+fn font_is_nsfont_path(path: str) bool {
+    let sz = os_file_size(path)
+    if sz < (NSFONT_HEADER_SIZE as i64) { return false }
+    let hdr = [u8](4)
+    if os_read_file_bytes(path, hdr, 4) != 4l { return false }
+    return hdr[0] == 78ub && hdr[1] == 83ub && hdr[2] == 70ub && hdr[3] == 84ub
+}
+
+fn font_resolve_cached(main_path: str, mono_path: str, cache_dir: str) str {
+    if main_path == "" || os_path_kind(main_path) != 1 { return "" }
+    if font_is_nsfont_path(main_path) { return main_path }
+    let main_sz = u_i64_to_str(os_file_size(main_path))
+    let mono_sz = "0"
+    if mono_path != "" && os_path_kind(mono_path) == 1 {
+        mono_sz = u_i64_to_str(os_file_size(mono_path))
+    }
+    let key_src = "nsfont_rt_v2|" + main_path + "|" + main_sz + "|" + mono_path + "|" + mono_sz
+    let hash = os_text_hash(key_src)
+    if hash.len > 16 { hash = substr(hash, 0, 16) }
+    if hash == "" { return "" }
+    let cached = u_path_join(cache_dir, "font_" + hash + ".nsfont")
+    if os_path_kind(cached) == 1 && os_file_size(cached) > (NSFONT_HEADER_SIZE as i64) {
+        return cached
+    }
+    os_make_dirs(cache_dir)
+    let use_mono = ""
+    if mono_path != "" && os_path_kind(mono_path) == 1 { use_mono = mono_path }
+    if !font_build_nsfont_pair(main_path, 0, use_mono, 0, cached, "", 42.0d, 4.0d) {
+        return ""
+    }
+    return cached
+}
+
+fn font_resolve_system_cached(cache_dir: str) str {
+    let main_p = font_system_main_path()
+    if main_p == "" { return "" }
+    return font_resolve_cached(main_p, font_system_mono_path(), cache_dir)
+}

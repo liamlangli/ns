@@ -1,4 +1,5 @@
 use compress
+use font
 
 // Pure-ns RGBA8 PNG encoder backed by lib/compress (zlib deflate + CRC32).
 

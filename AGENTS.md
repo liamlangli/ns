@@ -35,3 +35,8 @@
   long or multi-responsibility functions into smaller cohesive helpers.
 - Run `ns lint` on changed Nanoscript sources. Use `ns lint_fix` for
   mechanical fixes.
+
+## UI style
+
+- Read [doc/ns_style.md](doc/ns_style.md) only when designing or styling GUI
+  applications; skip it for non-UI work.

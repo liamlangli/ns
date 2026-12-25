@@ -13,13 +13,40 @@
 
 void ns_rt_init(void);
 
-// Heap base and committed VA upper bound. The base is fixed once ns_rt_init
-// has run and ns_rt_cap only grows, so an address below ns_rt_cap is
-// ns_rt_mem + addr. Every other address above 0x10000 is a host pointer.
+// Heap base and committed VA upper bound of the default heap. The base is
+// fixed once ns_rt_init has run and ns_rt_cap only grows, so an address below
+// ns_rt_cap is ns_rt_mem + addr. Every other address above 0x10000 is a host
+// pointer.
 extern uint8_t *ns_rt_mem;
 extern uint32_t ns_rt_cap;
 void ns_rt_reset(void);
 void ns_rt_set_strtab(const char **tab, const int32_t *lens, int n);
+
+// Isolated linear-memory heap block (used by multi-tab hosts such as ns_scope).
+// Each non-default heap reserves its own OS virtual address range, owns its own
+// granule/slab metadata and arenas, and is released via munmap/VirtualFree once
+// destroyed and all referencing tasks finish.
+typedef struct ns_rt_heap ns_rt_heap;
+
+typedef struct ns_rt_heap_guard {
+    ns_rt_heap *prev_heap;
+    void *prev_arena;
+} ns_rt_heap_guard;
+
+typedef struct ns_rt_heap_stats {
+    size_t reserved_bytes;
+    size_t committed_bytes;
+    size_t va_used_bytes;
+    size_t live_used_bytes;
+    uint32_t slab_count;
+} ns_rt_heap_stats;
+
+ns_rt_heap *ns_rt_heap_create(size_t reserve_bytes);
+void ns_rt_heap_destroy(ns_rt_heap *h);
+ns_rt_heap_guard ns_rt_heap_enter(ns_rt_heap *h);
+void ns_rt_heap_leave(ns_rt_heap_guard guard);
+void ns_rt_heap_get_stats(ns_rt_heap *h, ns_rt_heap_stats *out);
+void ns_rt_current_bounds(uint8_t **mem_out, uint32_t *cap_out);
 
 int64_t ns_rt_alloc(int64_t size);
 int64_t ns_rt_alloc_persist(int64_t size);
@@ -73,6 +100,8 @@ void ns_rt_gset(int64_t idx, int64_t val);
 int64_t ns_rt_intern(int64_t id);
 int64_t ns_rt_from_bytes(const char *s, int32_t len);
 int64_t ns_rt_from_bytes_persist(const char *s, int32_t len);
+typedef void (*ns_rt_print_hook_fn)(const char *data, int32_t len, void *user);
+void ns_rt_set_print_hook(ns_rt_print_hook_fn hook, void *user);
 int64_t ns_rt_print(int64_t str);
 // A failed `assert`: flush what the program printed, report the string-table
 // entry `loc` ("file:line", or -1 when unknown) on stderr, then abort.
@@ -136,6 +165,7 @@ int64_t ns_rt_from_cstr(int64_t ptr);
 int64_t ns_rt_native_ptr(int64_t addr);
 int64_t ns_rt_array_ptr(int64_t arr);
 int64_t ns_rt_callback(int64_t fnval);
+void ns_rt_callback_release(int64_t trampoline);
 
 // Shader stage intrinsics for a shader fn a program calls on the CPU.
 int64_t ns_rt_shader_host_buffer(int64_t slot, int64_t array);

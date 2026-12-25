@@ -1,14 +1,9 @@
 use json
 use nsfont
+use font
 
 // Output serializers for JSON, BMFont XML (.fnt), BMFont text (.fnt), SVG debug,
 // and reusable .cfg configuration files.
-
-struct kern_entry {
-    first: i32,
-    second: i32,
-    amount: f64
-}
 
 struct font_output_data {
     page_name: str,

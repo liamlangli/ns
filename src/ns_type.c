@@ -118,8 +118,14 @@ static void ns_return_print_source_context(ns_code_loc loc) {
     fclose(file);
 }
 
+static ns_bool ns_return_recover = false;
+
+void ns_return_set_recover(ns_bool enabled) {
+    ns_return_recover = enabled;
+}
+
 static void ns_return_exit_or_recover(void) {
-    if (getenv("NS_REPL_RECOVER") == NULL) {
+    if (!ns_return_recover && getenv("NS_REPL_RECOVER") == NULL) {
         exit(1);
     }
 }

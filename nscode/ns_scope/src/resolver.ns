@@ -1,0 +1,320 @@
+// Entry resolution and source merging for ns_scope.
+// Priority:
+//   1. Packaged ns_cpu image (.nsc)
+//   2. Packaged single-file script (bundle.ns / app.ns / index.ns / scope.ns)
+//   3. Fallback to ns.mod project (recursive merge respecting excludes & targets)
+//   4. Final fallback to main.ns / src/main.ns
+use std
+use os
+use scope
+
+struct scope_resolved {
+    ok: bool,
+    kind: i32,
+    entry_path: str,
+    work_dir: str,
+    title: str,
+    merged_source: str,
+    error: str
+}
+
+struct scope_merger {
+    ext_names: [str],
+    ext_count: i32,
+    local_names: [str],
+    local_count: i32,
+    seen_files: [str],
+    seen_count: i32,
+    ext_buf: str,
+    body_buf: str
+}
+
+fn scope_resolved_err(msg: str) scope_resolved {
+    return scope_resolved { false, SCOPE_KIND_NONE, "", "", "", "", msg }
+}
+
+fn scope_merger_new() scope_merger {
+    return scope_merger {
+        [str](64), 0,
+        [str](512), 0,
+        [str](512), 0,
+        "", ""
+    }
+}
+
+fn scope_has_str(arr: [str], count: i32, item: str) bool {
+    for i in 0 to count {
+        if arr[i] == item { return true }
+    }
+    return false
+}
+
+fn scope_is_file(path: str) bool {
+    return path != "" && os_path_kind(path) == 1
+}
+
+fn scope_is_dir(path: str) bool {
+    return path != "" && os_path_kind(path) == 2
+}
+
+fn scope_rel_path(root: str, full: str) str {
+    let nr = sc_path_norm(root)
+    let nf = sc_path_norm(full)
+    if sc_starts_with(nf, nr) {
+        let off = nr.len
+        if off < nf.len && sc_byte(nf, off) == 47 { off = off + 1 }
+        return substr(nf, off, nf.len - off)
+    }
+    return nf
+}
+
+fn scope_has_test_segment(rel: str) bool {
+    let start = 0
+    for i in 0 to rel.len + 1 {
+        let sep = i == rel.len
+        if !sep { sep = sc_byte(rel, i) == 47 }
+        if sep {
+            if i > start {
+                let seg = substr(rel, start, i - start)
+                if seg == "test" || seg == "bin" || seg == ".git" { return true }
+            }
+            start = i + 1
+        }
+    }
+    return false
+}
+
+fn scope_glob_match(pat: str, text: str) bool {
+    if pat == text { return true }
+    if sc_ends_with(pat, "/") {
+        let pre = substr(pat, 0, pat.len - 1)
+        return text == pre || sc_starts_with(text, pat)
+    }
+    if sc_ends_with(pat, "/**") {
+        let pre = substr(pat, 0, pat.len - 3)
+        return text == pre || sc_starts_with(text, pre + "/")
+    }
+    if sc_ends_with(pat, "/*") {
+        let pre = substr(pat, 0, pat.len - 2)
+        return sc_starts_with(text, pre + "/")
+    }
+    if sc_starts_with(pat, "*.") {
+        return sc_ends_with(text, substr(pat, 1, pat.len - 1))
+    }
+    return false
+}
+
+fn scope_is_excluded(rel_proj: str, rel_src: str, m: scope_manifest) bool {
+    if scope_has_test_segment(rel_proj) || scope_has_test_segment(rel_src) { return true }
+    if sc_ends_with(rel_proj, "_test.ns") { return true }
+    for i in 0 to m.exclude_count {
+        let pat = sc_replace_char(m.excludes[i], 92, "/")
+        if scope_glob_match(pat, rel_proj) || scope_glob_match(pat, rel_src) {
+            return true
+        }
+    }
+    for i in 0 to m.other_entry_count {
+        let oe = sc_path_norm(m.other_entries[i])
+        if rel_src == oe || rel_proj == oe { return true }
+    }
+    return false
+}
+
+fn scope_parse_use_name(line: str) str {
+    let t = sc_trim(line)
+    if !sc_starts_with(t, "use ") { return "" }
+    let i = 4
+    loop i < t.len && (sc_byte(t, i) == 32 || sc_byte(t, i) == 9) {
+        i = i + 1
+    }
+    let start = i
+    loop i < t.len && sc_is_ident(sc_byte(t, i)) {
+        i = i + 1
+    }
+    if i <= start { return "" }
+    return substr(t, start, i - start)
+}
+
+fn scope_is_mod_line(line: str) bool {
+    let t = sc_trim(line)
+    return sc_starts_with(t, "mod ")
+}
+
+fn scope_merge_text(mg: ref scope_merger, text: str, sib_dir: str, follow_siblings: bool) {
+    let pos = 0
+    loop pos < text.len {
+        let end = sc_line_end(text, pos)
+        let line = sc_strip_cr(substr(text, pos, end - pos))
+        pos = end + 1
+
+        let uname = scope_parse_use_name(line)
+        if uname != "" {
+            if scope_has_str(mg.local_names, mg.local_count, uname) {
+                continue
+            }
+            if follow_siblings && sib_dir != "" {
+                let sib = sc_path_join(sib_dir, uname + ".ns")
+                if scope_is_file(sib) {
+                    if !scope_has_str(mg.seen_files, mg.seen_count, sib) && mg.seen_count < 512 {
+                        mg.seen_files[mg.seen_count] = sib
+                        mg.seen_count = mg.seen_count + 1
+                        let ssrc = os_read_file(sib)
+                        scope_merge_text(mg, ssrc, sib_dir, true)
+                    }
+                    continue
+                }
+            }
+            if !scope_has_str(mg.ext_names, mg.ext_count, uname) && mg.ext_count < 64 {
+                mg.ext_names[mg.ext_count] = uname
+                mg.ext_count = mg.ext_count + 1
+                mg.ext_buf = mg.ext_buf + "use " + uname + "\n"
+            }
+            continue
+        }
+        if scope_is_mod_line(line) { continue }
+        mg.body_buf = mg.body_buf + line + "\n"
+    }
+}
+
+fn scope_merge_single_file(file_path: str) str {
+    let full = sc_path_norm(file_path)
+    let dir = sc_path_dirname(full)
+    let text = os_read_file(full)
+    if text == "" { return "" }
+    let mg = scope_merger_new()
+    mg.seen_files[0] = full
+    mg.seen_count = 1
+    scope_merge_text(ref mg, text, dir, true)
+    return mg.ext_buf + mg.body_buf
+}
+
+fn scope_try_nsc(dir: str, rel: str, title: str) scope_resolved {
+    let full = sc_path_join(dir, rel)
+    if scope_is_file(full) && scope_is_nsc_file(full) {
+        return scope_resolved { true, SCOPE_KIND_NSC, full, dir, title, "", "" }
+    }
+    return scope_resolved_err("")
+}
+
+fn scope_try_script(dir: str, rel: str, title: str) scope_resolved {
+    let full = sc_path_join(dir, rel)
+    if scope_is_file(full) {
+        let merged = scope_merge_single_file(full)
+        return scope_resolved { true, SCOPE_KIND_SCRIPT, full, dir, title, merged, "" }
+    }
+    return scope_resolved_err("")
+}
+
+fn scope_resolve_manifest_project(dir: str, m: scope_manifest, title: str) scope_resolved {
+    let src_dir = sc_path_norm(sc_path_join(dir, m.source))
+    if !scope_is_dir(src_dir) {
+        return scope_resolved_err("ns.mod source directory not found: " + m.source)
+    }
+    let entry_rel = m.selected_entry
+    if entry_rel == "" { entry_rel = "main.ns" }
+    let entry_full = sc_path_norm(sc_path_join(src_dir, entry_rel))
+    if !scope_is_file(entry_full) {
+        return scope_resolved_err("ns.mod entry not found: " + entry_rel)
+    }
+
+    let count = os_dir_scan(src_dir)
+    let files = [str](512)
+    let file_count = 0
+    let mg = scope_merger_new()
+
+    for i in 0 to count {
+        if os_entry_is_dir(i) != 0 { continue }
+        let path = sc_path_norm(os_entry_path(i))
+        if !sc_ends_with(path, ".ns") { continue }
+        let rel_proj = scope_rel_path(dir, path)
+        let rel_src = scope_rel_path(src_dir, path)
+        if scope_is_excluded(rel_proj, rel_src, m) { continue }
+        if file_count < 512 {
+            files[file_count] = path
+            file_count = file_count + 1
+        }
+        let stem = sc_strip_ext(sc_path_basename(path), ".ns")
+        if !scope_has_str(mg.local_names, mg.local_count, stem) && mg.local_count < 512 {
+            mg.local_names[mg.local_count] = stem
+            mg.local_count = mg.local_count + 1
+        }
+    }
+
+    for i in 0 to file_count {
+        if files[i] != entry_full {
+            scope_merge_text(ref mg, os_read_file(files[i]), "", false)
+        }
+    }
+    scope_merge_text(ref mg, os_read_file(entry_full), "", false)
+    let merged = mg.ext_buf + mg.body_buf
+    return scope_resolved { true, SCOPE_KIND_MOD, entry_full, dir, title, merged, "" }
+}
+
+fn scope_resolve_dir(dir_in: str, want_target: str) scope_resolved {
+    let dir = sc_path_norm(dir_in)
+    if !scope_is_dir(dir) {
+        return scope_resolved_err("Directory not found: " + dir)
+    }
+    let dir_name = sc_path_basename(dir)
+    let mod_path = sc_path_join(dir, "ns.mod")
+    let has_mod = scope_is_file(mod_path)
+    let m = manifest_empty()
+    if has_mod {
+        m = manifest_parse(os_read_file(mod_path), want_target)
+    }
+    let title = dir_name
+    if m.display_name != "" { title = m.display_name } else if m.name != "" { title = m.name }
+
+    // Tier 1: packaged ns_cpu bytecode image (.nsc)
+    if m.bundle != "" && sc_ends_with_ci(m.bundle, ".nsc") {
+        let r = scope_try_nsc(dir, m.bundle, title)
+        if r.ok { return r }
+    }
+    let nsc_cands = [
+        "app.nsc", "index.nsc", "main.nsc", "scope.nsc", "bundle.nsc",
+        "dist/app.nsc", "dist/index.nsc", "bin/app.nsc", "bin/a.nsc",
+    ]
+    for cand in nsc_cands {
+        let r = scope_try_nsc(dir, cand, title)
+        if r.ok { return r }
+    }
+    if m.name != "" {
+        let r1 = scope_try_nsc(dir, m.name + ".nsc", title)
+        if r1.ok { return r1 }
+        let r2 = scope_try_nsc(dir, "dist/" + m.name + ".nsc", title)
+        if r2.ok { return r2 }
+        let r3 = scope_try_nsc(dir, "bin/" + m.name + ".nsc", title)
+        if r3.ok { return r3 }
+        if m.selected_name != "" {
+            let r4 = scope_try_nsc(dir, "bin/" + m.selected_name + "/" + m.selected_name + ".nsc", title)
+            if r4.ok { return r4 }
+        }
+    }
+    let r_dir = scope_try_nsc(dir, dir_name + ".nsc", title)
+    if r_dir.ok { return r_dir }
+
+    // Tier 2: packaged single-file .ns bundle
+    if m.bundle != "" && sc_ends_with_ci(m.bundle, ".ns") {
+        let r = scope_try_script(dir, m.bundle, title)
+        if r.ok { return r }
+    }
+    let ns_cands = ["bundle.ns", "app.ns", "index.ns", "scope.ns"]
+    for cand in ns_cands {
+        let r = scope_try_script(dir, cand, title)
+        if r.ok { return r }
+    }
+
+    // Tier 3: fallback to ns.mod project
+    if has_mod {
+        return scope_resolve_manifest_project(dir, m, title)
+    }
+
+    // Tier 4: final fallback to main.ns / src/main.ns
+    let fb_cands = ["main.ns", "src/main.ns"]
+    for cand in fb_cands {
+        let r = scope_try_script(dir, cand, title)
+        if r.ok { return r }
+    }
+
+    return scope_resolved_err("No runnable .nsc image, bundle script, ns.mod, or main.ns found in " + dir)
+}

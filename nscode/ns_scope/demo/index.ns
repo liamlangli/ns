@@ -1,0 +1,587 @@
+// Local interactive demo page for ns_scope, styled after doc/ns_style.md.
+// Demonstrates Safari-matching proportional typography and live runtime font
+// parsing powered by lib/font.ns (SF Pro / Helvetica Neue / Times / New York / Menlo).
+use std
+use os
+use view
+use gpu
+use ui
+use font
+
+lit TAB_OVERVIEW = 0
+lit TAB_CANVAS = 1
+lit TAB_NOTES = 2
+
+lit RADIUS: f64 = 3.0
+lit PANEL_RADIUS: f64 = 4.0
+lit ROW_H: f64 = 28.0
+lit BTN_H: f64 = 26.0
+lit FONT_PX: f64 = 13.5
+lit BTN_FONT_PX: f64 = 13.0
+lit MONO_PX: f64 = 12.0
+lit TITLE_PX: f64 = 20.0
+lit METER_H: f64 = 10.0
+lit METER_INSET: f64 = 2.0
+lit COUNTER_MAX = 10
+lit MAX_RIPPLES = 8
+lit MAX_NOTES = 12
+lit WAVE_SAMPLES = 96
+lit MAX_FONT_CHOICES = 5
+
+let g_tab = TAB_OVERVIEW
+let g_frame = 0
+let g_last_time: f64 = 0.0
+let g_sim_time: f64 = 0.0
+let g_counter = 4
+let g_paused = false
+let g_speed = 1
+
+let g_font_names = [str](MAX_FONT_CHOICES)
+let g_font_paths = [str](MAX_FONT_CHOICES)
+let g_font_count = 0
+let g_active_font_idx = 0
+let g_pending_font_idx = -1
+
+let g_checks = [true, false, false, false]
+let g_check_labels = [
+    "Render local .ns via ns_cpu with proportional system font",
+    "Verify F12 console stdout capture",
+    "Switch fonts above to test runtime TTF/TTC parsing",
+    "Type a note with CJK / UTF-8 input in Notes",
+]
+
+let g_rip_x = [f64](MAX_RIPPLES)
+let g_rip_y = [f64](MAX_RIPPLES)
+let g_rip_age = [f64](MAX_RIPPLES)
+let g_rip_active = [bool](MAX_RIPPLES)
+let g_rip_next = 0
+let g_wave_pts = [f64](WAVE_SAMPLES * 2)
+
+let g_input_text = ""
+let g_input_focused = false
+let g_blink_start: f64 = 0.0
+let g_notes = [str](MAX_NOTES)
+let g_note_count = 0
+
+fn col_surface() u32 { return ui_pack_color("#080808") }
+fn col_bg() u32 { return ui_pack_color("#121212") }
+fn col_panel() u32 { return ui_pack_color("#191919") }
+fn col_panel_hi() u32 { return ui_pack_color("#202020") }
+fn col_sel() u32 { return ui_pack_color("#444444") }
+fn col_muted() u32 { return ui_pack_color("#909090") }
+fn col_text() u32 { return ui_pack_color("#dddddd") }
+fn col_accent() u32 { return ui_pack_color("#eeeeee") }
+fn col_live() u32 { return ui_pack_color("#61d394") }
+
+fn clamp_f64(v: f64, lo: f64, hi: f64) f64 {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    return v
+}
+
+fn utf8_prev(s: str, pos: i32) i32 {
+    if pos <= 0 { return 0 }
+    let i = pos - 1
+    loop i > 0 {
+        let b = (s[i] as i32) & 255
+        if b < 128 || b >= 192 { break }
+        i = i - 1
+    }
+    return i
+}
+
+fn strip_newlines(s: str) str {
+    let out = ""
+    for i in 0 to s.len {
+        let b = (s[i] as i32) & 255
+        if b != 10 && b != 13 {
+            out = out + substr(s, i, 1)
+        }
+    }
+    return out
+}
+
+fn demo_cache_dir() str {
+    let base = os_app_data_dir("ns_scope")
+    if base == "" { return "/tmp/ns_scope_cache/fonts" }
+    return base + "/cache/fonts"
+}
+
+fn demo_add_font_choice(label: str, path: str) {
+    if path == "" || os_path_kind(path) != 1 || g_font_count >= MAX_FONT_CHOICES { return }
+    g_font_names[g_font_count] = label
+    g_font_paths[g_font_count] = path
+    g_font_count = g_font_count + 1
+}
+
+fn demo_init_fonts() {
+    g_font_count = 0
+    if os_platform() == OS_PLATFORM_MACOS {
+        demo_add_font_choice("SF Pro", "/System/Library/Fonts/SFNS.ttf")
+        demo_add_font_choice("Helvetica Neue", "/System/Library/Fonts/HelveticaNeue.ttc")
+        demo_add_font_choice("Times", "/System/Library/Fonts/Times.ttc")
+        demo_add_font_choice("New York", "/System/Library/Fonts/NewYork.ttf")
+        demo_add_font_choice("Menlo", "/System/Library/Fonts/Menlo.ttc")
+    } else {
+        demo_add_font_choice("System", font_system_main_path())
+        demo_add_font_choice("Serif", font_system_serif_path())
+        demo_add_font_choice("Mono", font_system_mono_path())
+    }
+}
+
+fn demo_apply_pending_font(r: ref ui_renderer) {
+    if g_pending_font_idx < 0 || g_pending_font_idx >= g_font_count { return }
+    let idx = g_pending_font_idx
+    g_pending_font_idx = -1
+    let label = g_font_names[idx]
+    let path = g_font_paths[idx]
+    let t0 = os_time_us()
+    let cached = font_resolve_cached(path, font_system_mono_path(), demo_cache_dir())
+    let dt_ms = ((os_time_us() - t0) as f64) / 1000.0d
+    if cached != "" && ui_load_font(r, cached, cached) {
+        g_active_font_idx = idx
+        print(`[demo] font switched to {label} ({path}) in {dt_ms} ms\n`)
+    } else {
+        print(`[demo] failed to parse font {label} ({path})\n`)
+    }
+}
+
+fn draw_text_face(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64, text: str, px: f64, col: u32, face: i32) {
+    if w <= 0.0 || h <= 0.0 { return }
+    ui_push_clip(r, x, y, w, h)
+    ui_draw_text(r, x, y, text, px, col, face)
+    ui_pop_clip(r)
+}
+
+fn draw_text_clipped(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64, text: str, px: f64, col: u32) {
+    draw_text_face(r, x, y, w, h, text, px, col, UI_FONT_MAIN)
+}
+
+fn draw_centered(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64, text: str, px: f64, col: u32) {
+    if w <= 0.0 || h <= 0.0 { return }
+    let tw = ui_text_width(r, text, px, UI_FONT_MAIN)
+    if tw <= 0.0 { tw = (text.len as f64) * px * 0.55 }
+    let tx = x + (w - tw) * 0.5
+    let ty = ui_text_v_center_y(r, y, h, px, UI_FONT_MAIN)
+    ui_push_clip(r, x, y, w, h)
+    ui_draw_text(r, tx, ty, text, px, col, UI_FONT_MAIN)
+    ui_pop_clip(r)
+}
+
+fn draw_button(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, h: f64, label: str, active: bool) bool {
+    let mx = ui_content_x(r, v.mouse_x)
+    let my = ui_content_y(r, v.mouse_y)
+    let hov = mx >= x && mx < x + w && my >= y && my < y + h
+    let border = col_muted()
+    let fg = col_text()
+    if active || hov {
+        border = col_accent()
+        fg = col_accent()
+    }
+    let fill = col_panel()
+    if hov { fill = col_panel_hi() }
+    ui_fill_round_rect(r, x, y, w, h, RADIUS, fill, 0.0)
+    ui_stroke_round_rect(r, x, y, w, h, RADIUS, 1.0, border, 0.0)
+    draw_centered(r, x, y, w, h, label, BTN_FONT_PX, fg)
+    return hov && v.mouse_pressed
+}
+
+fn draw_section_head(r: ref ui_renderer, x: f64, y: f64, w: f64, label: str) {
+    let ty = ui_text_v_center_y(r, y, ROW_H, FONT_PX, UI_FONT_MAIN)
+    draw_text_clipped(r, x, ty, w, ROW_H, label, FONT_PX, col_muted())
+    ui_fill_rect(r, x, y + ROW_H - 1.0, w, 1.0, col_panel_hi(), 0.0)
+}
+
+fn draw_meter(r: ref ui_renderer, x: f64, y: f64, w: f64, frac: f64) {
+    ui_fill_round_rect(r, x, y, w, METER_H, RADIUS, col_bg(), 0.0)
+    let fill = (w - METER_INSET * 2.0) * clamp_f64(frac, 0.0, 1.0)
+    if fill > 0.0 {
+        ui_fill_round_rect(r, x + METER_INSET, y + METER_INSET, fill, METER_H - METER_INSET * 2.0, RADIUS - 1.0, col_muted(), 0.0)
+    }
+    ui_stroke_round_rect(r, x + 0.5, y + 0.5, w - 1.0, METER_H - 1.0, RADIUS, 1.0, col_muted(), 0.0)
+}
+
+fn demo_init_notes() {
+    g_notes[0] = "Welcome to ns_scope local demo (中文与英文混排测试)"
+    g_notes[1] = "Switch fonts above — parsed in-process via lib/font.ns"
+    g_note_count = 2
+}
+
+fn demo_add_note(text: str) {
+    if text == "" { return }
+    if g_note_count < MAX_NOTES {
+        g_notes[g_note_count] = text
+        g_note_count = g_note_count + 1
+    } else {
+        for i in 0 to MAX_NOTES - 1 {
+            g_notes[i] = g_notes[i + 1]
+        }
+        g_notes[MAX_NOTES - 1] = text
+    }
+    print(`[demo] note added: {text}\n`)
+}
+
+fn demo_spawn_ripple(x: f64, y: f64) {
+    let idx = g_rip_next % MAX_RIPPLES
+    g_rip_x[idx] = x
+    g_rip_y[idx] = y
+    g_rip_age[idx] = 0.0
+    g_rip_active[idx] = true
+    g_rip_next = g_rip_next + 1
+}
+
+fn demo_step_sim(dt: f64) {
+    if !g_paused {
+        g_sim_time = g_sim_time + dt * (g_speed as f64)
+    }
+    for i in 0 to MAX_RIPPLES {
+        if g_rip_active[i] {
+            g_rip_age[i] = g_rip_age[i] + dt
+            if g_rip_age[i] > 1.8 {
+                g_rip_active[i] = false
+            }
+        }
+    }
+}
+
+fn draw_font_switcher(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64) {
+    if g_font_count == 0 { return }
+    let label_ty = ui_text_v_center_y(r, y, BTN_H, MONO_PX, UI_FONT_MAIN)
+    draw_text_clipped(r, x, label_ty, 44.0, BTN_H, "Font:", MONO_PX, col_muted())
+    let cx = x + 42.0
+    let gap: f64 = 6.0
+    for i in 0 to g_font_count {
+        let name = g_font_names[i]
+        let bw = ui_text_width(r, name, BTN_FONT_PX, UI_FONT_MAIN) + 20.0
+        if bw < 64.0 { bw = 64.0 }
+        if cx + bw > x + w { break }
+        if draw_button(r, v, cx, y, bw, BTN_H, name, g_active_font_idx == i) && g_active_font_idx != i {
+            g_pending_font_idx = i
+        }
+        cx = cx + bw + gap
+    }
+}
+
+fn draw_header(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, cw: i32, ch: i32) {
+    ui_fill_circle(r, x + 5.0, y + 14.0, 4.0, col_live(), 0.0)
+    let ty = ui_text_v_center_y(r, y, 28.0, TITLE_PX, UI_FONT_MAIN)
+    draw_text_clipped(r, x + 16.0, ty, w - 16.0, 28.0, "ns_scope local demo", TITLE_PX, col_accent())
+
+    let mx = ui_content_x(r, v.mouse_x) as i32
+    let my = ui_content_y(r, v.mouse_y) as i32
+    let active_font = "default"
+    if g_active_font_idx >= 0 && g_active_font_idx < g_font_count {
+        active_font = g_font_names[g_active_font_idx]
+    }
+    let meta = `ns_cpu  |  {active_font}  |  frame #{g_frame}  |  canvas {cw}x{ch}  |  ptr ({mx}, {my})`
+    draw_text_face(r, x, y + 32.0, w, 18.0, meta, MONO_PX, col_muted(), UI_FONT_MONO)
+
+    draw_font_switcher(r, v, x, y + 58.0, w)
+
+    let tab_y = y + 94.0
+    let tw: f64 = 96.0
+    let gap: f64 = 8.0
+    if draw_button(r, v, x, tab_y, tw, BTN_H, "Overview", g_tab == TAB_OVERVIEW) {
+        g_tab = TAB_OVERVIEW
+        g_input_focused = false
+    }
+    if draw_button(r, v, x + tw + gap, tab_y, tw, BTN_H, "Canvas", g_tab == TAB_CANVAS) {
+        g_tab = TAB_CANVAS
+        g_input_focused = false
+    }
+    if draw_button(r, v, x + (tw + gap) * 2.0, tab_y, tw, BTN_H, "Notes", g_tab == TAB_NOTES) {
+        g_tab = TAB_NOTES
+    }
+    ui_fill_rect(r, x, tab_y + BTN_H + 12.0, w, 1.0, col_panel_hi(), 0.0)
+}
+
+fn draw_overview_tab(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64) {
+    draw_section_head(r, x, y, w, "State & Meter")
+    let ry = y + ROW_H + 14.0
+
+    let label = `Counter: {g_counter} / {COUNTER_MAX}`
+    let lty = ui_text_v_center_y(r, ry, BTN_H, FONT_PX, UI_FONT_MAIN)
+    draw_text_clipped(r, x, lty, 140.0, BTN_H, label, FONT_PX, col_text())
+
+    if draw_button(r, v, x + 146.0, ry, 34.0, BTN_H, "-", false) {
+        if g_counter > 0 { g_counter = g_counter - 1 }
+    }
+    if draw_button(r, v, x + 186.0, ry, 34.0, BTN_H, "+", false) {
+        if g_counter < COUNTER_MAX { g_counter = g_counter + 1 }
+    }
+    if draw_button(r, v, x + 226.0, ry, 64.0, BTN_H, "Reset", false) {
+        g_counter = 0
+        print("[demo] counter reset\n")
+    }
+    if draw_button(r, v, x + 302.0, ry, 138.0, BTN_H, "Log to Console", false) {
+        print(`[demo] frame={g_frame} counter={g_counter} tab=overview\n`)
+    }
+
+    let meter_y = ry + BTN_H + 14.0
+    draw_meter(r, x, meter_y, w, (g_counter as f64) / (COUNTER_MAX as f64))
+
+    let cy = meter_y + METER_H + 28.0
+    draw_section_head(r, x, cy, w, "Checklist")
+    cy = cy + ROW_H + 4.0
+
+    let mx = ui_content_x(r, v.mouse_x)
+    let my = ui_content_y(r, v.mouse_y)
+    for i in 0 to 4 {
+        let hot = mx >= x && mx < x + w && my >= cy && my < cy + ROW_H
+        let fg = col_text()
+        if hot {
+            ui_fill_round_rect(r, x, cy, w, ROW_H, RADIUS, col_panel_hi(), 0.0)
+            fg = col_accent()
+        }
+        let mark = "○"
+        if g_checks[i] { mark = "✓" }
+        let row_text = `{mark}   {g_check_labels[i]}`
+        let ty = ui_text_v_center_y(r, cy, ROW_H, FONT_PX, UI_FONT_MAIN)
+        draw_text_clipped(r, x + 8.0, ty, w - 16.0, ROW_H, row_text, FONT_PX, fg)
+        if hot && v.mouse_pressed {
+            g_checks[i] = !g_checks[i]
+            print(`[demo] check[{i}] = {g_checks[i]}\n`)
+        }
+        cy = cy + ROW_H
+    }
+}
+
+fn draw_canvas_tab(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, ch: f64) {
+    let box_h = ch - y - 56.0
+    if box_h < 160.0 { box_h = 160.0 }
+
+    ui_fill_round_rect(r, x, y, w, box_h, PANEL_RADIUS, col_surface(), 0.0)
+    ui_stroke_round_rect(r, x, y, w, box_h, PANEL_RADIUS, 1.0, col_sel(), 0.0)
+
+    let mx = ui_content_x(r, v.mouse_x)
+    let my = ui_content_y(r, v.mouse_y)
+    let hov = mx >= x && mx < x + w && my >= y && my < y + box_h
+    if hov && v.mouse_pressed {
+        demo_spawn_ripple(mx, my)
+    }
+
+    ui_push_clip(r, x + 1.0, y + 1.0, w - 2.0, box_h - 2.0)
+
+    let mid_y = y + box_h * 0.5
+    ui_stroke_line(r, x, mid_y, x + w, mid_y, 1.0, col_panel_hi(), 0.0)
+
+    let amp = box_h * 0.24
+    for i in 0 to WAVE_SAMPLES {
+        let u = (i as f64) / ((WAVE_SAMPLES - 1) as f64)
+        let px = x + 12.0 + (w - 24.0) * u
+        let w1 = sin(u * 12.566 + g_sim_time * 2.2)
+        let w2 = cos(u * 25.132 - g_sim_time * 1.4) * 0.35
+        g_wave_pts[i * 2] = px
+        g_wave_pts[i * 2 + 1] = mid_y + (w1 + w2) * amp
+    }
+    ui_stroke_polyline(r, g_wave_pts, WAVE_SAMPLES, 1.5, col_accent(), 0.0)
+
+    let ox = x + w * 0.5
+    let oy = mid_y
+    if hov {
+        ox = x + (mx - x) * 0.35 + w * 0.325
+        oy = y + (my - y) * 0.35 + box_h * 0.325
+        ui_stroke_line(r, mx, y, mx, y + box_h, 1.0, col_panel_hi(), 0.0)
+        ui_stroke_line(r, x, my, x + w, my, 1.0, col_panel_hi(), 0.0)
+    }
+    ui_stroke_circle(r, ox, oy, 26.0, 1.0, col_muted(), 0.0)
+    let dot_x = ox + cos(g_sim_time * 1.8) * 26.0
+    let dot_y = oy + sin(g_sim_time * 1.8) * 26.0
+    ui_fill_circle(r, dot_x, dot_y, 3.0, col_accent(), 0.0)
+
+    for i in 0 to MAX_RIPPLES {
+        if g_rip_active[i] {
+            let t = g_rip_age[i] / 1.8
+            let rad = 8.0 + t * 92.0
+            let alpha = ((1.0 - t) * 220.0) as u32
+            let rcol = (col_accent() & 0x00ffffffu) | (alpha << 24)
+            ui_stroke_circle(r, g_rip_x[i], g_rip_y[i], rad, 1.0, rcol, 0.0)
+        }
+    }
+
+    let hint_ty = ui_text_v_center_y(r, y + 6.0, 20.0, FONT_PX, UI_FONT_MAIN)
+    draw_text_clipped(r, x + 10.0, hint_ty, w - 20.0, 20.0, "Click inside canvas to spawn ripples", FONT_PX, col_muted())
+    ui_pop_clip(r)
+
+    let by = y + box_h + 12.0
+    let pause_label = "Pause"
+    if g_paused { pause_label = "Resume" }
+    if draw_button(r, v, x, by, 76.0, BTN_H, pause_label, g_paused) {
+        g_paused = !g_paused
+    }
+    let speed_label = `Speed {g_speed}x`
+    if draw_button(r, v, x + 84.0, by, 84.0, BTN_H, speed_label, false) {
+        if g_speed == 1 {
+            g_speed = 2
+        } else if g_speed == 2 {
+            g_speed = 4
+        } else {
+            g_speed = 1
+        }
+    }
+    if draw_button(r, v, x + 176.0, by, 68.0, BTN_H, "Clear", false) {
+        for i in 0 to MAX_RIPPLES {
+            g_rip_active[i] = false
+        }
+    }
+}
+
+fn draw_notes_input(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, now: f64) {
+    let mx = ui_content_x(r, v.mouse_x)
+    let my = ui_content_y(r, v.mouse_y)
+    let hov = mx >= x && mx < x + w && my >= y && my < y + BTN_H
+    if v.mouse_pressed {
+        if hov {
+            g_input_focused = true
+            g_blink_start = now
+        } else {
+            g_input_focused = false
+        }
+    }
+
+    if g_input_focused {
+        let typed = strip_newlines(view_take_text(v))
+        if typed != "" {
+            g_input_text = g_input_text + typed
+            g_blink_start = now
+        }
+        if view_take_key_press(v, 259) >= 0 && g_input_text.len > 0 {
+            let prev = utf8_prev(g_input_text, g_input_text.len)
+            g_input_text = substr(g_input_text, 0, prev)
+            g_blink_start = now
+        }
+        if view_take_key_press(v, 257) >= 0 || view_take_key_press(v, 335) >= 0 {
+            demo_add_note(g_input_text)
+            g_input_text = ""
+            g_blink_start = now
+        }
+    }
+
+    let border = col_muted()
+    if g_input_focused { border = col_accent() }
+    ui_fill_round_rect(r, x, y, w, BTN_H, RADIUS, col_bg(), 0.0)
+    ui_stroke_round_rect(r, x, y, w, BTN_H, RADIUS, 1.0, border, 0.0)
+
+    let inner_x = x + 10.0
+    let inner_w = w - 20.0
+    let ty = ui_text_v_center_y(r, y, BTN_H, FONT_PX, UI_FONT_MAIN)
+    ui_push_clip(r, inner_x, y, inner_w, BTN_H)
+    if g_input_text == "" && !g_input_focused {
+        draw_text_clipped(r, inner_x, ty, inner_w, BTN_H, "Type a note (English / 中文) and press Enter...", FONT_PX, col_muted())
+    } else {
+        ui_draw_text(r, inner_x, ty, g_input_text, FONT_PX, col_text(), UI_FONT_MAIN)
+        if g_input_focused {
+            let elapsed = now - g_blink_start
+            let phase = (elapsed * 2.0) - ((elapsed * 2.0) as i64 as f64)
+            if phase < 0.6 {
+                let tw = ui_text_width(r, g_input_text, FONT_PX, UI_FONT_MAIN)
+                let cx = inner_x + tw
+                if cx > inner_x + inner_w - 2.0 { cx = inner_x + inner_w - 2.0 }
+                ui_fill_rect(r, cx, y + 5.0, 1.5, BTN_H - 10.0, col_accent(), 0.0)
+            }
+        }
+    }
+    ui_pop_clip(r)
+}
+
+fn draw_notes_tab(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, now: f64) {
+    let add_w: f64 = 58.0
+    let clr_w: f64 = 64.0
+    let gap: f64 = 6.0
+    let input_w = w - add_w - clr_w - gap * 2.0
+    if input_w < 100.0 { input_w = 100.0 }
+
+    draw_notes_input(r, v, x, y, input_w, now)
+    if draw_button(r, v, x + input_w + gap, y, add_w, BTN_H, "Add", false) {
+        demo_add_note(g_input_text)
+        g_input_text = ""
+        g_blink_start = now
+    }
+    if draw_button(r, v, x + input_w + gap * 2.0 + add_w, y, clr_w, BTN_H, "Clear", false) {
+        g_note_count = 0
+        print("[demo] notes cleared\n")
+    }
+
+    let ly = y + BTN_H + 18.0
+    draw_section_head(r, x, ly, w, `Notes ({g_note_count})`)
+    ly = ly + ROW_H + 4.0
+
+    if g_note_count == 0 {
+        let ty = ui_text_v_center_y(r, ly, ROW_H, FONT_PX, UI_FONT_MAIN)
+        draw_text_clipped(r, x + 8.0, ty, w - 16.0, ROW_H, "(no notes yet)", FONT_PX, col_muted())
+        return
+    }
+    for i in 0 to g_note_count {
+        let ty = ui_text_v_center_y(r, ly, ROW_H, FONT_PX, UI_FONT_MAIN)
+        let line = `{i + 1}.  {g_notes[i]}`
+        draw_text_clipped(r, x + 8.0, ty, w - 16.0, ROW_H, line, FONT_PX, col_text())
+        ly = ly + ROW_H
+    }
+}
+
+fn demo_frame(r: ref ui_renderer, v: ref view) {
+    let now = os_time()
+    let dt: f64 = 0.016
+    if g_last_time > 0.0 {
+        dt = clamp_f64(now - g_last_time, 0.0, 0.05)
+    }
+    g_last_time = now
+    g_frame = g_frame + 1
+    demo_step_sim(dt)
+    demo_apply_pending_font(r)
+
+    view_set_text_input(v, g_tab == TAB_NOTES && g_input_focused)
+    ui_resize(r)
+
+    let cw = ui_canvas_width(r)
+    let ch = ui_canvas_height(r)
+    let cw_f = cw as f64
+    let ch_f = ch as f64
+    let content_w: f64 = 720.0
+    if content_w > cw_f - 48.0 { content_w = cw_f - 48.0 }
+    if content_w < 240.0 { content_w = cw_f - 16.0 }
+    let x0 = (cw_f - content_w) * 0.5
+    let y0: f64 = 24.0
+
+    ui_begin_frame(r)
+    draw_header(r, v, x0, y0, content_w, cw, ch)
+
+    let body_y = y0 + 148.0
+    if g_tab == TAB_OVERVIEW {
+        draw_overview_tab(r, v, x0, body_y, content_w)
+    } else if g_tab == TAB_CANVAS {
+        draw_canvas_tab(r, v, x0, body_y, content_w, ch_f)
+    } else {
+        draw_notes_tab(r, v, x0, body_y, content_w, now)
+    }
+
+    ui_flush(r, ui_color_rgba { 0.071, 0.071, 0.071, 1.0 })
+    view_input_reset(v)
+    view_request_frame_after(v, 16)
+}
+
+fn main() {
+    demo_init_fonts()
+    demo_init_notes()
+    let v = view_create("ns_scope demo", 1100, 720)
+    if !gpu_request_device(v) {
+        print("ns_scope demo: GPU backend unavailable\n")
+        return
+    }
+    let r = ui_renderer_create(v)
+    ui_load_builtin_chinese_font(r)
+
+    v.on_launch({ fv in
+        let _f = fv
+        print("[demo] launched ns_scope local demo\n")
+    })
+    v.on_frame({ fv in
+        demo_frame(r, fv)
+    })
+    v.on_terminate({ dead in
+        let _d = dead
+        print("[demo] terminated\n")
+        ui_renderer_destroy(r)
+    })
+    view_run(v)
+}

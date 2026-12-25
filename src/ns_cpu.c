@@ -318,14 +318,31 @@ typedef struct ns_cpu_thread {
     i32 depth;
     u64 debug_id, next_activation;
     jmp_buf *jmp; // set by the outermost API call; faults unwind to it
+    ns_bool allow_callback_jmp;
+    u8 *heap_mem;
+    u32 heap_cap;
     char msg[512];
 } ns_cpu_thread;
 
 #if defined(_MSC_VER)
 static __declspec(thread) ns_cpu_thread *ns_cpu_tls = ns_null;
+static __declspec(thread) char ns_cpu_last_err[512];
 #else
 static __thread ns_cpu_thread *ns_cpu_tls = ns_null;
+static __thread char ns_cpu_last_err[512];
 #endif
+
+static void ns_cpu_set_last_error(const char *msg) {
+    if (!msg) {
+        ns_cpu_last_err[0] = '\0';
+        return;
+    }
+    snprintf(ns_cpu_last_err, sizeof(ns_cpu_last_err), "%s", msg);
+}
+
+const char *ns_cpu_last_error(void) {
+    return ns_cpu_last_err;
+}
 
 static ns_cpu_thread *ns_cpu_thread_new(void) {
     ns_cpu_thread *t = calloc(1, sizeof(ns_cpu_thread));
@@ -370,17 +387,17 @@ NS_CPU_NORETURN static void ns_cpu_fault(ns_cpu_fn *fn, const char *fmt, ...) {
 }
 
 /* ── memory ───────────────────────────────────────────────────────────────── */
-static u8 *ns_cpu_addr_slow(ns_cpu_fn *fn, i64 addr) {
-    if (!ns_rt_mem) ns_rt_init();
-    if (addr >= 0 && (u64)addr < (u64)ns_rt_cap) return ns_rt_mem + addr;
+static u8 *ns_cpu_addr_slow(ns_cpu_thread *t, ns_cpu_fn *fn, i64 addr) {
+    ns_rt_current_bounds(&t->heap_mem, &t->heap_cap);
+    if (addr >= 0 && (u64)addr < (u64)t->heap_cap) return t->heap_mem + addr;
     // A `ref T` from a native module is a host pointer.
     if (addr > 0x10000) return (u8 *)(uintptr_t)addr;
     ns_cpu_fault(fn, "bad address %lld", (long long)addr);
 }
 
-static inline u8 *ns_cpu_addr(ns_cpu_fn *fn, i64 addr) {
-    if ((u64)addr < (u64)ns_rt_cap) return ns_rt_mem + addr;
-    return ns_cpu_addr_slow(fn, addr);
+static inline u8 *ns_cpu_addr(ns_cpu_thread *t, ns_cpu_fn *fn, i64 addr) {
+    if ((u64)addr < (u64)t->heap_cap) return t->heap_mem + addr;
+    return ns_cpu_addr_slow(t, fn, addr);
 }
 
 #define NS_CPU_RD(T, p) (*(const T *)(const void *)(p))
@@ -395,18 +412,18 @@ static inline void ns_cpu_wr64(u8 *p, u64 v) { memcpy(p, &v, 8); }
 
 // The address of element `idx` of the array handle `arr`, bounds checked the
 // way ns_rt_array_index does.
-static inline u8 *ns_cpu_elem(ns_cpu_fn *fn, i64 arr, i64 idx, i64 step) {
-    u8 *h = ns_cpu_addr(fn, arr);
+static inline u8 *ns_cpu_elem(ns_cpu_thread *t, ns_cpu_fn *fn, i64 arr, i64 idx, i64 step) {
+    u8 *h = ns_cpu_addr(t, fn, arr);
     u32 data = ns_cpu_rd_u32(h);
     i32 len = ns_cpu_rd_i32(h + 4);
     if (NS_CPU_UNLIKELY(idx < 0 || idx >= (i64)len)) {
         ns_cpu_fault(fn, "array index out of bounds %lld / %d", (long long)idx, len);
     }
-    return ns_cpu_addr(fn, (i64)data + idx * step);
+    return ns_cpu_addr(t, fn, (i64)data + idx * step);
 }
 
-static inline i64 ns_cpu_elem_at(ns_cpu_fn *fn, i64 arr, i64 idx, i64 step) {
-    u8 *h = ns_cpu_addr(fn, arr);
+static inline i64 ns_cpu_elem_at(ns_cpu_thread *t, ns_cpu_fn *fn, i64 arr, i64 idx, i64 step) {
+    u8 *h = ns_cpu_addr(t, fn, arr);
     u32 data = ns_cpu_rd_u32(h);
     i32 len = ns_cpu_rd_i32(h + 4);
     if (NS_CPU_UNLIKELY(idx < 0 || idx >= (i64)len)) {
@@ -520,7 +537,7 @@ static i64 ns_cpu_thunk_enter(i32 index, const i64 *args) {
         ns_cpu_tls = t;
     }
     jmp_buf *saved = t->jmp;
-    t->jmp = ns_null;
+    if (!t->allow_callback_jmp) t->jmp = ns_null;
     u64 r = ns_cpu_exec(t, fn, (const u64 *)args, 8);
     t->jmp = saved;
     if (own) {
@@ -667,6 +684,7 @@ static inline void ns_cpu_enter_frame(ns_cpu_fn *fn, u64 *r, const u64 *args, i3
 }
 
 static u64 ns_cpu_exec(ns_cpu_thread *t, ns_cpu_fn *entry, const u64 *args, i32 nargs) {
+    ns_rt_current_bounds(&t->heap_mem, &t->heap_cap);
     u64 *saved_top = t->top;
     i32 base_depth = t->depth;
     u64 debug_activation = ++t->next_activation;
@@ -706,13 +724,13 @@ dispatch:
         u64 a = r[pc[1]], b = r[pc[2]]; (void)a; (void)b; \
         pc = code + ((cond) ? NS_CPU_U32(pc + 3) : NS_CPU_U32(pc + 5)); NS_CPU_NEXT(); }
 #define NS_CPU_LOAD(name, expr) NS_CPU_CASE(name) { \
-        const u8 *p = ns_cpu_addr(fn, (i64)A + (i32)NS_CPU_U32(pc + 3)); D = (u64)(expr); pc += 5; NS_CPU_NEXT(); }
+        const u8 *p = ns_cpu_addr(t, fn, (i64)A + (i32)NS_CPU_U32(pc + 3)); D = (u64)(expr); pc += 5; NS_CPU_NEXT(); }
 #define NS_CPU_STORE(name, stmt) NS_CPU_CASE(name) { \
-        u8 *p = ns_cpu_addr(fn, (i64)r[pc[1]] + (i32)NS_CPU_U32(pc + 2)); u64 v = r[pc[4]]; stmt; pc += 5; NS_CPU_NEXT(); }
+        u8 *p = ns_cpu_addr(t, fn, (i64)r[pc[1]] + (i32)NS_CPU_U32(pc + 2)); u64 v = r[pc[4]]; stmt; pc += 5; NS_CPU_NEXT(); }
 #define NS_CPU_AIDX(name, step, expr) NS_CPU_CASE(name) { \
-        const u8 *p = ns_cpu_elem(fn, (i64)A, (i64)B, step); D = (u64)(expr); pc += 4; NS_CPU_NEXT(); }
+        const u8 *p = ns_cpu_elem(t, fn, (i64)A, (i64)B, step); D = (u64)(expr); pc += 4; NS_CPU_NEXT(); }
 #define NS_CPU_ASTORE(name, step, stmt) NS_CPU_CASE(name) { \
-        u8 *p = ns_cpu_elem(fn, (i64)r[pc[1]], (i64)r[pc[2]], step); u64 v = r[pc[3]]; stmt; pc += 4; NS_CPU_NEXT(); }
+        u8 *p = ns_cpu_elem(t, fn, (i64)r[pc[1]], (i64)r[pc[2]], step); u64 v = r[pc[3]]; stmt; pc += 4; NS_CPU_NEXT(); }
 
     NS_CPU_CASE(DEBUG) {
         const u32 *loc = &m->locs[NS_CPU_U32(pc + 1) * 2];
@@ -886,7 +904,7 @@ dispatch:
     NS_CPU_LOAD(LD32, (i64)ns_cpu_rd_i32(p))
     NS_CPU_LOAD(LD32U, (u64)ns_cpu_rd_u32(p))
     NS_CPU_LOAD(LD64, ns_cpu_rd_i64(p))
-    NS_CPU_CASE(LDX64) { D = (u64)ns_cpu_rd_i64(ns_cpu_addr(fn, (i64)(A + B))); pc += 4; NS_CPU_NEXT(); }
+    NS_CPU_CASE(LDX64) { D = (u64)ns_cpu_rd_i64(ns_cpu_addr(t, fn, (i64)(A + B))); pc += 4; NS_CPU_NEXT(); }
     NS_CPU_STORE(ST8, p[0] = (u8)v)
     NS_CPU_STORE(ST16, ns_cpu_wr16(p, (u16)v))
     NS_CPU_STORE(ST32, ns_cpu_wr32(p, (u32)v))
@@ -894,8 +912,8 @@ dispatch:
     NS_CPU_CASE(STCOPY) {
         u32 size = NS_CPU_U32(pc + 5);
         if (size > 0) {
-            u8 *dst = ns_cpu_addr(fn, (i64)r[pc[1]] + (i32)NS_CPU_U32(pc + 2));
-            const u8 *src = ns_cpu_addr(fn, (i64)r[pc[4]]);
+            u8 *dst = ns_cpu_addr(t, fn, (i64)r[pc[1]] + (i32)NS_CPU_U32(pc + 2));
+            const u8 *src = ns_cpu_addr(t, fn, (i64)r[pc[4]]);
             memcpy(dst, src, size);
         }
         pc += 7;
@@ -909,7 +927,7 @@ dispatch:
     NS_CPU_AIDX(AIDX32U, 4, (u64)ns_cpu_rd_u32(p))
     NS_CPU_AIDX(AIDX64, 8, ns_cpu_rd_i64(p))
     NS_CPU_CASE(ASLOT) {
-        D = (u64)ns_cpu_elem_at(fn, (i64)A, (i64)B, (i64)NS_CPU_U32(pc + 4));
+        D = (u64)ns_cpu_elem_at(t, fn, (i64)A, (i64)B, (i64)NS_CPU_U32(pc + 4));
         pc += 6;
         NS_CPU_NEXT();
     }
@@ -919,8 +937,8 @@ dispatch:
     NS_CPU_ASTORE(AST64, 8, ns_cpu_wr64(p, v))
     NS_CPU_CASE(ASTCOPY) {
         u32 stride = NS_CPU_U32(pc + 4);
-        u8 *dst = ns_cpu_elem(fn, (i64)r[pc[1]], (i64)r[pc[2]], (i64)stride);
-        memcpy(dst, ns_cpu_addr(fn, (i64)r[pc[3]]), stride);
+        u8 *dst = ns_cpu_elem(t, fn, (i64)r[pc[1]], (i64)r[pc[2]], (i64)stride);
+        memcpy(dst, ns_cpu_addr(t, fn, (i64)r[pc[3]]), stride);
         pc += 6;
         NS_CPU_NEXT();
     }
@@ -955,7 +973,7 @@ dispatch:
     NS_CPU_CASE(CALLI) {
         u32 n = pc[4];
         i64 fnval = (i64)A;
-        u64 target = fnval > 0 ? (u64)ns_cpu_rd_i64(ns_cpu_addr(fn, fnval)) : 0;
+        u64 target = fnval > 0 ? (u64)ns_cpu_rd_i64(ns_cpu_addr(t, fn, fnval)) : 0;
         ns_cpu_cache *cache = &m->cache[pc[3]];
         ns_cpu_fn *callee = cache->fn;
         if (!callee || (u64)(uintptr_t)ns_cpu_thunks[callee->thunk] != target) {
@@ -969,6 +987,7 @@ dispatch:
             for (u32 i = 0; i < n && i < 8; ++i) a[i] = (i64)r[pc[5 + i]];
             t->top = r + fn->frame;
             D = (u64)((ns_cpu_thunk_ptr)(uintptr_t)target)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+            ns_rt_current_bounds(&t->heap_mem, &t->heap_cap);
             pc += 5 + n;
             NS_CPU_NEXT();
         }
@@ -1015,6 +1034,7 @@ dispatch:
         } else {
             D = ns_cpu_ffi_invoke(fn, site, r, pc + 4, (i32)n);
         }
+        ns_rt_current_bounds(&t->heap_mem, &t->heap_cap);
         pc += 4 + n;
         NS_CPU_NEXT();
     }
@@ -1515,6 +1535,7 @@ ns_return_ptr ns_cpu_load(const u8 *data, szt size, const ns_cpu_host *host, ns_
 fail:
 #undef NS_CPU_LOAD_FAIL
 #undef NS_CPU_COUNT
+    ns_cpu_set_last_error(err);
     fprintf(stderr, "ns_cpu: %s\n", err);
     ns_cpu_unload(m);
     return NS_CPU_ERROR(ptr, ns_code_loc_nil, NS_ERR_BITCODE, "invalid ns_cpu image");
@@ -1537,6 +1558,7 @@ static ns_return_bool ns_cpu_invoke(ns_cpu_fn *fn, const i64 *args, i32 nargs, i
         t->jmp = saved_jmp;
         t->top = saved_top;
         t->depth = saved_depth;
+        ns_cpu_set_last_error(t->msg);
         fflush(stdout);
         fprintf(stderr, "ns_cpu: %s\n", t->msg);
         return NS_CPU_ERROR(bool, ns_code_loc_nil, NS_ERR_RUNTIME, "ns_cpu fault");
@@ -1545,6 +1567,47 @@ static ns_return_bool ns_cpu_invoke(ns_cpu_fn *fn, const i64 *args, i32 nargs, i
     t->jmp = saved_jmp;
     if (result) *result = (i64)r;
     return ns_return_ok(bool, true);
+}
+
+ns_return_bool ns_cpu_invoke_callback(void (*cb)(void *), void *arg) {
+    if (!cb) return ns_return_ok(bool, true);
+    ns_cpu_thread *volatile t = ns_cpu_tls;
+    if (!t) {
+        t = ns_cpu_thread_new();
+        ns_cpu_tls = t;
+    }
+    jmp_buf buf;
+    jmp_buf *saved_jmp = t->jmp;
+    ns_bool saved_allow = t->allow_callback_jmp;
+    u64 *saved_top = t->top;
+    i32 saved_depth = t->depth;
+    t->jmp = &buf;
+    t->allow_callback_jmp = true;
+    if (setjmp(buf) != 0) {
+        t->jmp = saved_jmp;
+        t->allow_callback_jmp = saved_allow;
+        t->top = saved_top;
+        t->depth = saved_depth;
+        ns_cpu_set_last_error(t->msg);
+        fflush(stdout);
+        fprintf(stderr, "ns_cpu: %s\n", t->msg);
+        return NS_CPU_ERROR(bool, ns_code_loc_nil, NS_ERR_RUNTIME, "ns_cpu fault");
+    }
+    cb(arg);
+    t->jmp = saved_jmp;
+    t->allow_callback_jmp = saved_allow;
+    return ns_return_ok(bool, true);
+}
+
+ns_bool ns_cpu_has_fn(ns_cpu_module *m, const char *name, i32 *out_nparams) {
+    if (!m || !name) return false;
+    for (u32 i = 0; i < m->nfn; ++i) {
+        if (ns_str_equals_STR(m->fns[i].name, name)) {
+            if (out_nparams) *out_nparams = (i32)m->fns[i].nparams;
+            return true;
+        }
+    }
+    return false;
 }
 
 ns_return_bool ns_cpu_run_init(ns_cpu_module *m) {

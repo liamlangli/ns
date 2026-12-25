@@ -1,0 +1,159 @@
+use std
+use os
+use scope
+
+fn main() {
+    let dir = `/tmp/ns_scope_rt_{os_time_ms()}`
+    os_remove_tree(dir)
+    os_make_dirs(dir)
+
+    // 1. Compile and execute a console program on built-in ns_cpu.
+    let nsc1 = sc_path_join(dir, "hello.nsc")
+    let src1 = "use std\nfn main() i32 { print(\"hello from ns_cpu\\n\")\n return 7 }\n"
+    assert scope_compile_source_to_nsc(src1, "hello.ns", nsc1)
+    assert scope_is_nsc_file(nsc1)
+    assert scope_guest_load_nsc(nsc1, dir, SCOPE_KIND_NSC)
+    assert scope_guest_state() == SCOPE_STATE_EXITED
+    assert scope_guest_exit_status() == 7
+    assert sc_contains(scope_console_text(), "hello from ns_cpu")
+
+    // 2. Compile error must recover without exiting the host process.
+    let bad_nsc = sc_path_join(dir, "bad.nsc")
+    let ok_bad = scope_compile_source_to_nsc("fn broken( { syntax error", "bad.ns", bad_nsc)
+    assert !ok_bad
+    assert scope_compile_error() != ""
+
+    // 3. Runtime fault in main() must be caught and reported cleanly.
+    let fault_nsc = sc_path_join(dir, "fault.nsc")
+    let fault_src = "fn boom(a: i32, b: i32) i32 { return a / b }\nfn main() { let x = boom(1, 0)\n let y = x }\n"
+    assert scope_compile_source_to_nsc(fault_src, "fault.ns", fault_nsc)
+    assert !scope_guest_load_nsc(fault_nsc, dir, SCOPE_KIND_SCRIPT)
+    assert scope_guest_state() == SCOPE_STATE_FAULT
+    assert scope_guest_error() != ""
+
+    // 4. Virtualized view lifecycle (on_launch, on_frame, on_terminate) + fault in on_frame.
+    let view_nsc = sc_path_join(dir, "view_app.nsc")
+    let view_src = "use std\nuse view\n" +
+        "let g_ticks = 0\n" +
+        "fn main() {\n" +
+        "    let v = view_create(\"Demo\", 640, 480)\n" +
+        "    v.on_launch({ fv in\n        print(\"launched\\n\")\n    })\n" +
+        "    v.on_frame({ fv in\n" +
+        "        g_ticks = g_ticks + 1\n" +
+        "        print(`tick={g_ticks}\\n`)\n" +
+        "    })\n" +
+        "    v.on_terminate({ fv in\n        print(\"terminated\\n\")\n    })\n" +
+        "    view_run(v)\n" +
+        "}\n"
+    assert scope_compile_source_to_nsc(view_src, "view_app.ns", view_nsc)
+    assert scope_guest_load_nsc(view_nsc, dir, SCOPE_KIND_MOD)
+    assert scope_guest_state() == SCOPE_STATE_RUNNING
+    assert scope_guest_title() == "Demo"
+    scope_guest_frame(1.0)
+    scope_guest_frame(2.0)
+    assert scope_guest_frame_count() == 2
+    assert sc_contains(scope_console_text(), "launched")
+    assert sc_contains(scope_console_text(), "tick=2")
+    scope_guest_unload()
+    assert scope_guest_state() == SCOPE_STATE_IDLE
+    assert sc_contains(scope_console_text(), "terminated")
+
+    // 5. Fault inside on_frame() must be caught cleanly.
+    let fframe_nsc = sc_path_join(dir, "fframe.nsc")
+    let fframe_src = "use view\n" +
+        "fn div_zero(a: i32, b: i32) i32 { return a / b }\n" +
+        "fn main() {\n" +
+        "    let v = view_create(\"FaultFrame\", 320, 240)\n" +
+        "    v.on_frame({ fv in\n        let z = div_zero(5, 0)\n        let w = z\n    })\n" +
+        "    view_run(v)\n" +
+        "}\n"
+    assert scope_compile_source_to_nsc(fframe_src, "fframe.ns", fframe_nsc)
+    assert scope_guest_load_nsc(fframe_nsc, dir, SCOPE_KIND_SCRIPT)
+    scope_guest_frame(1.0)
+    assert scope_guest_state() == SCOPE_STATE_FAULT
+    assert scope_guest_error() != ""
+
+    // 6. Wasm-style exported fn frame(time_ms, w, h) runs cleanly.
+    let wasm_nsc = sc_path_join(dir, "wasm_style.nsc")
+    let wasm_src = "use std\n" +
+        "let g_n = 0\n" +
+        "fn frame(t: f64, w: i32, h: i32) {\n" +
+        "    g_n = g_n + 1\n" +
+        "    print(`wf={g_n} {w}x{h}\\n`)\n" +
+        "}\n" +
+        "fn main() { print(\"wasm_init\\n\") }\n"
+    assert scope_compile_source_to_nsc(wasm_src, "wasm_style.ns", wasm_nsc)
+    assert scope_guest_load_nsc(wasm_nsc, dir, SCOPE_KIND_SCRIPT)
+    assert scope_guest_state() == SCOPE_STATE_RUNNING
+    scope_guest_frame(1.0)
+    scope_guest_frame(1.016)
+    assert scope_guest_frame_count() == 2
+    assert sc_contains(scope_console_text(), "wf=2")
+    scope_guest_unload()
+
+    // 7. Callback slot recycling: 25 consecutive load/frame/unload cycles (exceeds old limit of 16).
+    for i in 0 to 25 {
+        assert scope_guest_load_nsc(view_nsc, dir, SCOPE_KIND_NSC)
+        scope_guest_frame(i as f64)
+        assert scope_guest_state() == SCOPE_STATE_RUNNING
+        scope_guest_unload()
+    }
+
+    // 8. Multi-tab isolation: two concurrent tabs running the same image keep
+    // independent globals, frame counters, and console buffers.
+    let ta = scope_tab_create()
+    let tb = scope_tab_create()
+    assert ta >= 0 && tb >= 0 && ta != tb
+    assert scope_tab_load_nsc(ta, view_nsc, dir, SCOPE_KIND_MOD)
+    assert scope_tab_load_nsc(tb, view_nsc, dir, SCOPE_KIND_MOD)
+    assert scope_tab_state(ta) == SCOPE_STATE_RUNNING
+    assert scope_tab_state(tb) == SCOPE_STATE_RUNNING
+    scope_tab_frame(ta, 1.0)
+    scope_tab_frame(ta, 2.0)
+    scope_tab_frame(ta, 3.0)
+    scope_tab_frame(tb, 1.0)
+    assert scope_tab_frame_count(ta) == 3
+    assert scope_tab_frame_count(tb) == 1
+    assert sc_contains(scope_tab_console_text(ta), "tick=3")
+    assert !sc_contains(scope_tab_console_text(ta), "tick=4")
+    assert sc_contains(scope_tab_console_text(tb), "tick=1")
+    assert !sc_contains(scope_tab_console_text(tb), "tick=2")
+
+    // 9. Per-tab memory block accounting & immediate reclamation on destroy.
+    let mem_nsc = sc_path_join(dir, "mem_app.nsc")
+    let mem_src = "use std\nuse view\n" +
+        "let g_big = [i64](524288)\n" +
+        "fn main() {\n" +
+        "    g_big[0] = 42\n" +
+        "    g_big[524287] = 99\n" +
+        "    let v = view_create(\"Mem\", 320, 240)\n" +
+        "    v.on_frame({ fv in\n        let _x = g_big[0]\n    })\n" +
+        "    view_run(v)\n" +
+        "}\n"
+    assert scope_compile_source_to_nsc(mem_src, "mem_app.ns", mem_nsc)
+    let tm = scope_tab_create()
+    assert tm >= 0
+    assert scope_tab_load_nsc(tm, mem_nsc, dir, SCOPE_KIND_SCRIPT)
+    assert scope_tab_state(tm) == SCOPE_STATE_RUNNING
+    assert scope_tab_mem_used(tm) >= 4194304
+    assert scope_tab_mem_reserved(tm) >= 268435456
+    assert scope_tab_mem_used(ta) < 4194304
+    scope_tab_destroy(tm)
+    assert scope_tab_mem_used(tm) == 0
+    assert scope_tab_mem_committed(tm) == 0
+    assert scope_tab_mem_reserved(tm) == 0
+
+    // 10. Single-tab fault isolation: faulting in tb does not affect ta.
+    assert !scope_tab_load_nsc(tb, fault_nsc, dir, SCOPE_KIND_SCRIPT)
+    assert scope_tab_state(tb) == SCOPE_STATE_FAULT
+    assert scope_tab_mem_used(tb) == 0
+    assert scope_tab_state(ta) == SCOPE_STATE_RUNNING
+    scope_tab_frame(ta, 4.0)
+    assert scope_tab_frame_count(ta) == 4
+    assert sc_contains(scope_tab_console_text(ta), "tick=4")
+    scope_tab_destroy(tb)
+    scope_tab_destroy(ta)
+
+    os_remove_tree(dir)
+    print("runtime_test: ok\n")
+}
