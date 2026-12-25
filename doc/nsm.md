@@ -27,10 +27,6 @@ exclude = ["generated/**"]
 assets = ["res"]
 # Mobile orientations a generated project enables; omit to enable them all.
 orientation = ["portrait", "landscape_left", "landscape_right"]
-# eval / emu only: where `ns patch` output is published (doc/patch.md).
-patch = "http://192.168.1.20:8080/example/example.nsapp"
-# Optional: pin the next patch version instead of counting on from bin/.
-# patch_version = 12
 ```
 
 Project source is recursive: every `.ns` file below `source` is compiled and
@@ -41,8 +37,8 @@ accepted for compatibility but is redundant; `use` is needed for built-in and
 external modules.
 
 The built-in runtime modules — `std`, `view`, `gpu`, `ui`, `os`, `io`,
-`storage`, `compress`, `audio`, `camera`, `sono`, `net`, `http`, `secure`,
-`task`, `term`, `simd`, `shader`, `nn`, `trace`, `json`, `archive`, `desktop`,
+`compress`, `audio`, `net`, `http`,
+`task`, `simd`, `shader`, `nn`, `json`, `archive`, `desktop`,
 `wasm_dev` — ship with the toolchain and resolve from the installed SDK. A
 source file reaches them with `use <name>` alone; the manifest does not
 declare them, and a `[[dependencies.runtime]]` table listing one is ignored.
@@ -169,8 +165,6 @@ declared. A manifest that declares no `[[targets]]` keeps using its top-level
 | `default`     | `true` marks the target `ns run` picks with no name            |
 | `exclude`     | Sources removed for this target only, added to the project `exclude` |
 | `orientation` | Mobile orientations this target enables; defaults to the top-level `orientation` |
-| `patch`       | URL of the target's published `.nsapp` patch index (eval / emu, doc/patch.md); defaults to the top-level `patch` |
-| `patch_version` | Pins the version `ns patch` writes; defaults to the top-level `patch_version`, else one past the last |
 
 Every target compiles the whole project source set minus the entries owned by
 the other targets, so each target declares its own `main` and shares every
@@ -229,10 +223,8 @@ small text report, while the timeline is a compact binary blob beside it
 `0.05 ms` stay in the fn/flame tables but are omitted from the timeline so a
 hot leaf helper cannot inflate the report into gigabytes. Every retained sample
 carries a thread name (`main`, or `callee#id` for async/dispatch tasks); the
-open stack is parked per task across VM-lock handoffs; and `ns profiler` shows
-a progress bar while it decompresses the blob and builds the Time-view lanes /
-overview `ui_rect_batch`. `ns profile` opens the viewer automatically when the
-report is written. Older `ns-profile-v1`…`v5` files still open.
+open stack is parked per task across VM-lock handoffs. Older
+`ns-profile-v1`…`v5` files remain readable by the same text schema.
 
 Running `ns build` with no file argument compiles the current module into
 artifacts under `<module>/bin`: one per declared target, or a single artifact
@@ -271,10 +263,7 @@ stay serial so their nested compiler timeline remains complete.
 Add `--profile` to a build to write the same `bin/ns.profile` and print a
 hot-path summary for input resolution, cache validation, source linking,
 parsing, SSA lowering, artifact emission, system linking, and packaging. The
-phases use the `compiler::` prefix in the existing profile tables and timeline,
-so `ns profiler` opens build profiles as well as runtime
-profiles. With no file argument, the viewer prefers `bin/ns.profile` and falls
-back to a legacy `ns.profile`. Use
+phases use the `compiler::` prefix in the existing profile tables and timeline. Use
 `ns build --profile --force` to measure a full compilation; without `--force`,
 an up-to-date build intentionally profiles only target resolution and cache
 validation. SSA lowering expands into `compiler.ssa::` semantic, literal,
@@ -350,14 +339,11 @@ interprets the bundled `LinkedProject.ns`, an `exec` app gets a "Compile NS
 Program" build phase that compiles it to an arm64 Mach-O object linked into the
 app, and an `emu` app gets a "Build NS Image" phase that writes its ns_cpu
 image, `LinkedProject.nsc`, into the bundle, where the embedded ns_cpu
-interpreter loads and runs it (doc/cpu.md). When `ns patch` has written a
-patch, that phase copies `Generated/ShippedPatch.nsc`, and an `eval` app
-copies `Generated/ShippedPatch.ns` over `LinkedProject.ns`, so the packaged
-app runs that patch and only downloads a higher version (doc/patch.md). No code is generated at run time in
+interpreter loads and runs it (doc/cpu.md). No code is generated at run time in
 any mode, so all three run on iOS. Status appears in the app, while `print`
-output and diagnostics appear in the Xcode console. Generated Apple apps embed the official `std`, `nn`, `trace`, `task`,
-`shader`, `simd`, `view`, `ui`, `os`, `gpu`, `io`, `net`, `secure`, `storage`,
-`compress`, `audio`, `camera`, and `sono` modules. Other external or
+output and diagnostics appear in the Xcode console. Generated Apple apps embed the official `std`, `nn`, `task`,
+`shader`, `simd`, `view`, `ui`, `os`, `gpu`, `io`, `net`,
+`compress`, and `audio` modules. Other external or
 dynamically loaded FFI modules
 are not available; generation falls back to host build/test targets instead of
 silently producing a broken app.

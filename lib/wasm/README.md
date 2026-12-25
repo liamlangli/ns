@@ -9,7 +9,7 @@ needed files below (in this exact order) into `<bundle>/ns-wasm.js`.
 | `view.js` | ~567 | `view`, `gpu`, `ui` | Canvas sizing/DPR, safe-area insets, pointer/key/wheel/pinch/gamepad events, clipboard, `viewImport()` |
 | `xr.js` | ~370 | `view_immersive_*`, `view_hand*` | WebXR `immersive-vr` session (`XRGPUBinding` + `XRWebGLLayer` fallback), stereo eye loop, spatial ray pointer, `XRHand` tracking |
 | `assets.js` | ~226 | `os`, `io`, `ui`, `audio`, `compress` | Virtual FS, `preloadFiles()`, gzip inflate, GLB parsing, image predecode |
-| `host.js` | ~328 | `std`, `wasm`, `os`, `io`, `net`, `storage`, `compress` | `wasm`, `net`, `storage`, `compress`, `io`, `std`, `os` imports |
+| `host.js` | ~244 | `std`, `wasm`, `os`, `io`, `net`, `compress` | `wasm`, `net`, `compress`, `io`, `std`, `os` imports |
 | `audio.js` | ~104 | `audio` | Web Audio unlock, decode, playback (`audio()`) |
 | `gpu_wgsl.js` | ~98 | `gpu`, `shader` | `specializeComputeSource()`, pixel-format math, GPU constants, WGSL workgroup parser |
 | `gpu_pipeline.js` | ~398 | `gpu`, `shader` | `shader()`, buffers, textures, frame ring, pipelines, bind-group caches, `bindShaderResources()` |

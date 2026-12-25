@@ -35,13 +35,10 @@ if ($sdkLibDirs.Count -eq 0) {
 if (-not (Test-Path 'third_party\zlib\zlib.h')) {
     throw 'third_party\zlib missing. Download zlib into third_party\zlib (see scripts/download_zlib.sh).'
 }
-if (-not (Test-Path 'third_party\sqlite\sqlite3.c')) {
-    throw 'third_party\sqlite missing. Download sqlite3 amalgamation into third_party\sqlite (see scripts/download_sqlite.sh).'
-}
 
 $objDir = 'bin\msvc-obj'
 if (Test-Path $objDir) { Remove-Item -Recurse -Force $objDir }
-New-Item -ItemType Directory -Force -Path 'bin\win64', "$objDir\core", "$objDir\lib", "$objDir\zlib", "$objDir\sqlite", "$objDir\crt" | Out-Null
+New-Item -ItemType Directory -Force -Path 'bin\win64', "$objDir\core", "$objDir\lib", "$objDir\zlib", "$objDir\crt" | Out-Null
 
 Set-Content -Path 'bin\ns_version.h' -Value "#define NS_VERSION_STRING `"$version`"" -Encoding Ascii
 $agentsLines = Get-Content -Path 'AGENTS.md' | ForEach-Object {
@@ -54,7 +51,6 @@ $commonCflags = @('/nologo', '/TC', '/std:c11', '/experimental:c11atomics', '/O2
 $coreInc = @('/Iinclude', '/Iinclude\asm', '/Iinclude\os', '/Ibin')
 $libInc = $coreInc + @('/Ilib\include')
 $zlibDefs = @('/DZ_PREFIX=1', '/Ithird_party\zlib')
-$sqliteDefs = @('/DSQLITE_THREADSAFE=1', '/DSQLITE_OMIT_LOAD_EXTENSION=1', '/Ithird_party\sqlite')
 
 function Invoke-Checked {
     param([string]$Exe, [string[]]$Args)
@@ -67,14 +63,14 @@ Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + $zlibDefs + @("/Fo$objDir\zli
 $zlibObjs = Get-ChildItem "$objDir\zlib\*.obj" | ForEach-Object { $_.FullName }
 
 $coreSrcs = @(
-    'src\ns_fmt.c', 'src\ns_type.c', 'src\ns_profile.c', 'src\ns_profile_live.c', 'src\ns_profile_device.c',
+    'src\ns_fmt.c', 'src\ns_type.c', 'src\ns_profile.c',
     'src\ns_os.c', 'src\ns_token.c', 'src\ns_ast.c', 'src\ns_ast_stmt.c', 'src\ns_ast_expr.c', 'src\ns_ast_print.c',
-    'src\ns_ssa.c', 'src\ns_cpu.c', 'src\ns_cpu_gen.c', 'src\ns_compile_gpu.c', 'src\ns_aarch.c', 'src\ns_macho.c',
+    'src\ns_ssa.c', 'src\ns_cpu.c', 'src\ns_cpu_gen.c', 'src\ns_aarch.c', 'src\ns_macho.c',
     'src\ns_wasm.c', 'src\ns_amd64.c', 'src\ns_elf.c', 'src\ns_pe.c', 'src\ns_pe_link.c', 'src\ns_coff.c',
     'src\ns_win_ffi.c', 'src\ns_vm_parse.c', 'src\ns_vm_eval.c', 'src\ns_task.c', 'src\ns_vm_lib.c',
     'src\ns_vm_print.c', 'src\ns_shader.c', 'src\ns_wgsl.c', 'src\ns_lint.c', 'src\ns_project.c',
     'src\ns_build_cache.c', 'src\ns_project_xcode.c', 'src\ns_project_vs.c', 'src\ns_repl.c',
-    'src\ns_def.c', 'src\ns_asm.c', 'src\ns_patch.c', 'src\ns.c'
+    'src\ns_def.c', 'src\ns_asm.c', 'src\ns.c'
 )
 Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + $coreInc + @("/Fo$objDir\core\") + $coreSrcs)
 Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + $coreInc + @('/DNS_HOST_TOOL', "/Fo$objDir\core\ns_native_rt.obj", 'src\ns_native_rt.c'))
@@ -93,15 +89,12 @@ Invoke-Checked 'link.exe' (@('/nologo', '/OUT:bin\ns.exe', '/SUBSYSTEM:CONSOLE',
 
 $modSrcs = @(
     'lib\src\io.c', 'lib\src\io.image.win.c', 'lib\src\os.c', 'lib\src\os.win.c',
-    'lib\src\net.c', 'lib\src\http.c', 'lib\src\wasm_dev.c', 'lib\src\term.win.c',
+    'lib\src\net.c', 'lib\src\http.c', 'lib\src\wasm_dev.c',
     'lib\src\view.c', 'lib\src\view.win.c', 'lib\src\gpu.c', 'lib\src\gpu.dx12.c',
-    'lib\src\ui.c', 'lib\src\audio.stub.c', 'lib\src\desktop.stub.c',
-    'lib\src\storage.cache.c', 'lib\src\storage.json.c', 'lib\src\sono.c', 'lib\src\secure.c'
+    'lib\src\ui.c', 'lib\src\audio.stub.c', 'lib\src\desktop.stub.c'
 )
 Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + $libInc + @("/Fo$objDir\lib\") + $modSrcs)
 Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + $libInc + $zlibDefs + @("/Fo$objDir\lib\compress.obj", 'lib\src\compress.c'))
-Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + $libInc + $sqliteDefs + @("/Fo$objDir\lib\storage.db.obj", 'lib\src\storage.db.c'))
-Invoke-Checked 'cl.exe' (@('/c', '/nologo', '/TC', '/O2', '/MD', '/GS-', '/GL-', '/EHs-c-', '/DNS_WIN', '/D_CRT_SECURE_NO_WARNINGS', '/w') + $sqliteDefs + @("/Fo$objDir\sqlite\sqlite3.obj", 'third_party\sqlite\sqlite3.c'))
 
 function Build-Mod {
     param([string]$Name, [string[]]$ExpObjs, [string[]]$ExtraObjs, [string[]]$Libs, [string[]]$Excludes = @())
@@ -123,16 +116,12 @@ Build-Mod 'os' @("$objDir\lib\os.obj", "$objDir\lib\os.win.obj") @("$objDir\core
 Build-Mod 'net' @("$objDir\lib\net.obj") @() @('ws2_32.lib')
 Build-Mod 'http' @("$objDir\lib\http.obj") @("$objDir\net.imp.lib") @('ws2_32.lib')
 Build-Mod 'wasm_dev' @("$objDir\lib\wasm_dev.obj") @() @('ws2_32.lib')
-Build-Mod 'term' @("$objDir\lib\term.win.obj") @() @('kernel32.lib')
 Build-Mod 'view' @("$objDir\lib\view.obj", "$objDir\lib\view.win.obj") @() @('user32.lib', 'gdi32.lib', 'xinput.lib')
 Build-Mod 'gpu' @("$objDir\lib\gpu.obj", "$objDir\lib\gpu.dx12.obj") @("$objDir\view.imp.lib") @('d3d12.lib', 'dxgi.lib', 'd3dcompiler.lib', 'gdi32.lib', 'user32.lib')
 Build-Mod 'compress' @("$objDir\lib\compress.obj") $zlibObjs @() @('z_')
 Build-Mod 'ui' @("$objDir\lib\ui.obj") @("$objDir\io.imp.lib", "$objDir\gpu.imp.lib", "$objDir\view.imp.lib", "$objDir\compress.imp.lib") @('user32.lib', 'gdi32.lib')
 Build-Mod 'audio' @("$objDir\lib\audio.stub.obj") @() @()
 Build-Mod 'desktop' @("$objDir\lib\desktop.stub.obj") @("$objDir\view.imp.lib") @()
-Build-Mod 'storage' @("$objDir\lib\storage.db.obj", "$objDir\lib\storage.cache.obj", "$objDir\lib\storage.json.obj") @("$objDir\sqlite\sqlite3.obj") @('shell32.lib', 'ole32.lib', 'advapi32.lib') @('sqlite3_')
-Build-Mod 'sono' @("$objDir\lib\sono.obj") @() @()
-Build-Mod 'secure' @("$objDir\lib\secure.obj") @() @('secur32.lib', 'crypt32.lib', 'bcrypt.lib', 'advapi32.lib', 'ws2_32.lib')
 
 $impArgs = @('scripts\win_coff_tools.py', 'gen-imports', 'bin\win64\imports.txt')
 foreach ($d in $sdkLibDirs) { $impArgs += @('--sdk-lib-dir', $d) }

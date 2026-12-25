@@ -13,7 +13,6 @@
 #include "ns_shader.h"
 #include "ns_wgsl.h"
 #include "ns_profile.h"
-#include "ns_profile_live.h"
 #include "ns_project.h"
 #include "ns_build_cache.h"
 #include "ns_lint.h"
@@ -23,7 +22,7 @@
 #include "ns_appimage.h"
 #include "ns_agents_md.h"
 #include "ns_version.h"
-#include "ns_patch.h"
+#include "ns_sha256_core.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -95,7 +94,6 @@ typedef struct ns_compile_option_t {
     ns_bool show_help: 2;
     ns_bool profile: 2; // write a profile and print a colored hot-path summary
     ns_bool profile_cmd: 2; // `ns profile [path]` - CLI run with profiling
-    ns_bool profile_view: 2; // `ns profiler [file]` - open the GUI viewer
     ns_bool run: 2;     // `ns run <file>`  - compile project scope and execute
     ns_bool test: 2;    // `ns test <path>` - compile and run test entries
     ns_bool check: 2;   // `ns check [path|target]`
@@ -113,8 +111,6 @@ typedef struct ns_compile_option_t {
     ns_bool lint_fix: 2; // `ns lint_fix [path]` - rewrite the fixable findings
     ns_bool shader_only: 2; // `ns --shader <target> <file>` - transpile shader fns
     ns_bool shader_bin: 2;  // also compile the emitted source with the platform toolchain
-    ns_bool patch_cmd: 2;   // `ns patch [path]` - write the target's over-the-air patch
-    ns_bool patch: 2;       // `ns run --patch` - apply the published patch first
     u8 build_kind;      // 0 auto, 1 executable, 2 library, 3 app, 4 ns_cpu image
     i32 positional_count;
     i32 program_argc;
@@ -131,17 +127,6 @@ typedef struct ns_compile_option_t {
     ns_str upgrade_version;
     i32 port;
     ns_bool port_set;
-    // Live profiling: `--live-port` streams frames to a listening viewer,
-    // `ns profiler --live` starts that viewer with the project to run.
-    i32 live_port;
-    ns_str live_host;
-    ns_bool live_view;
-    // `ns profiler --device [selector]` / `--devices`: profile a device app.
-    ns_bool device_view;
-    ns_bool device_list;
-    const char *cook_platform; // platform for an OTA resource snapshot
-    const char *patch_label; // `ns patch --label <text>`
-    ns_bool patch_release;   // `ns patch --release`: the default label ends in release
 } ns_compile_option_t;
 
 ns_compile_option_t parse_options(i32 argc, i8** argv) {
@@ -175,15 +160,9 @@ ns_compile_option_t parse_options(i32 argc, i8** argv) {
             option.upgrade_version = ns_str_cstr(argv[i]);
         } else if (option.upgrade && strcmp(argv[i], "--full") == 0) {
             option.upgrade_full = true;
-        } else if (i == 1 && strcmp(argv[i], "patch") == 0) {
-            option.patch_cmd = true;
-        } else if (strcmp(argv[i], "--patch") == 0) {
-            option.patch = true;
         } else if (i == 1 && strcmp(argv[i], "profile") == 0) {
             option.profile_cmd = true;
             option.profile = true;
-        } else if (i == 1 && strcmp(argv[i], "profiler") == 0) {
-            option.profile_view = true;
         } else if (i == 1 && strcmp(argv[i], "lint") == 0) {
             option.lint = true;
         } else if (i == 1 && (strcmp(argv[i], "lint_fix") == 0 || strcmp(argv[i], "lint-fix") == 0)) {
@@ -259,32 +238,6 @@ ns_compile_option_t parse_options(i32 argc, i8** argv) {
             if (i + 1 >= argc) ns_exit(1, "usage", "%s needs a path.\n", argv[i]);
             option.output = ns_str_cstr(argv[i + 1]);
             i++;
-        } else if (strcmp(argv[i], "--live") == 0) {
-            option.live_view = true;
-        } else if (strcmp(argv[i], "--device") == 0) {
-            option.device_view = true;
-        } else if (strcmp(argv[i], "--devices") == 0) {
-            option.device_list = true;
-        } else if (strcmp(argv[i], "--live-port") == 0) {
-            if (i + 1 >= argc) ns_exit(1, "usage", "--live-port needs a number.\n");
-            char *live_end = ns_null;
-            long live_port = strtol(argv[++i], &live_end, 10);
-            if (!live_end || *live_end || live_port <= 0 || live_port > 65535) {
-                ns_exit(1, "usage", "invalid live port %s.\n", argv[i]);
-            }
-            option.live_port = (i32)live_port;
-        } else if (strcmp(argv[i], "--live-host") == 0) {
-            if (i + 1 >= argc) ns_exit(1, "usage", "--live-host needs an address.\n");
-            option.live_host = ns_str_cstr(argv[i + 1]);
-            i++;
-        } else if (strcmp(argv[i], "--cook-platform") == 0 && option.patch_cmd) {
-            if (i + 1 >= argc) ns_exit(1, "usage", "--cook-platform needs a name.\n");
-            option.cook_platform = argv[++i];
-        } else if (strcmp(argv[i], "--label") == 0 && option.patch_cmd) {
-            if (i + 1 >= argc) ns_exit(1, "usage", "--label needs the text to publish with the patch.\n");
-            option.patch_label = argv[++i];
-        } else if (strcmp(argv[i], "--release") == 0 && option.patch_cmd) {
-            option.patch_release = true;
         } else if (strcmp(argv[i], "--port") == 0) {
             if (i + 1 >= argc) ns_exit(1, "usage", "--port needs a number.\n");
             char *end = ns_null;
@@ -352,8 +305,6 @@ void ns_help() {
     printf("  -h --help         show this help\n");
     printf("  --profile         profile execution or build phases; writes bin/ns.profile\n");
     printf("                    and print a hot-path summary\n");
-    printf("  --live-port <n>   with `ns profile`: stream live frames to a viewer on that port\n");
-    printf("  --live-host <a>   live streaming address (default 127.0.0.1)\n");
     printf("  -o --output       output path\n");
     printf("\ncommands:\n");
     printf("  init [path]       scaffold an ns project in place (default: cwd)\n");
@@ -363,7 +314,7 @@ void ns_help() {
     printf("  upgrade           upgrade the installed ns SDK to the latest release\n");
     printf("       --version <v>  install a specific release version\n");
     printf("       --force        reinstall even when already on that version\n");
-    printf("       --full         also install the ns-tool apps (lens, profiler, trace, vision, tex)\n");
+    printf("       --full         also install the ns-tool apps (lens, vision, cook)\n");
     printf("  run  [file|target] [args...] run source directly, or a target's mode\n");
     printf("                    target = \"exec\" builds and launches a native binary;\n");
     printf("                    a .nsc image runs on the ns_cpu interpreter; so does\n");
@@ -373,18 +324,10 @@ void ns_help() {
     printf("                    arguments after the file or target become NS_ARG0...\n");
     printf("       --require-native  require a host exec target and launch its binary (before target)\n");
     printf("       --port <n>    wasm server port (default 9001; 0 chooses an available port)\n");
-    printf("       --patch       eval/emu: install the patch ns.mod `patch` publishes, run it\n");
     printf("  profile [path]    run like `ns run` with profiling; print a CLI hot-path summary\n");
-    printf("                    the report is written to bin/ns.profile; the viewer opens\n");
-    printf("                    afterwards unless NS_PROFILE_NO_VIEW=1 is set\n");
-    printf("  profiler [file]   open the GUI viewer for bin/ns.profile (or file)\n");
-    printf("                    --live [path|target] instead runs the project and streams\n");
-    printf("                    live frames to the viewer over loopback tcp\n");
-    printf("                    --device [name|usb|wifi|host:port] profiles a Debug app\n");
-    printf("                    running on a device, over USB or the local network\n");
-    printf("                    --devices lists the devices that can be reached\n");
+    printf("                    the report is written to bin/ns.profile\n");
     printf("  <app> [args...]   any other word that names no file opens the installed\n");
-    printf("                    nscode app ns_<app> or <app> beside ns (`ns lens`, `ns tex`)\n");
+    printf("                    nscode app ns_<app> or <app> beside ns (`ns lens`, `ns cook`)\n");
     printf("  test [path]       run <project>/test/*_test.ns, a test file, or a test dir\n");
     printf("                    --cpu runs each entry on the ns_cpu interpreter\n");
     printf("  check [path|target] check a file or the selected project entry without running it\n");
@@ -401,10 +344,6 @@ void ns_help() {
     printf("  cook [path]       cook an app's textures into --output <dir>\n");
     printf("                    --platform <ios|macos|windows|linux|android|visionos>\n");
     printf("                    uses ns_cook beside ns (Xcode textureconverter for Apple ASTC)\n");
-    printf("  patch [path|target] write the eval/emu target's over-the-air patch to\n");
-    printf("                    bin/<name>_patch: <name>.nsapp and its .nsbundle files;\n");
-    printf("                    --label <text> publishes free text with the version, else\n");
-    printf("                    <version>.<YYYYMMDDHHMMSS>.debug (--release: .release)\n");
     printf("  clean [path]      remove bin/ and the profiles a build generates\n");
     printf("                    keeps bin/ns_lens, the open project's ns_lens state\n");
     printf("  project [path]    generate a native IDE project from ns.mod\n");
@@ -433,11 +372,7 @@ static i32 ns_profile_argc = 0;
 static i8 **ns_profile_argv = ns_null;
 static ns_bool ns_profile_registered = false;
 static ns_bool ns_profile_written = false;
-static ns_bool ns_profile_auto_view = false;
 static ns_str ns_profile_output_path = {0};
-
-static void ns_exec_profile_view(ns_str filename);
-static void ns_exec_profile_live(ns_str filename);
 
 static void ns_mkdir_p(ns_str dir);
 static ns_str ns_path_dirname_safe(ns_str path);
@@ -453,10 +388,6 @@ static void ns_profile_ensure_output_dir(const char *path) {
 static void ns_profile_emit(f64 start_ms, i32 argc, i8 **argv) {
     if (ns_profile_written) return;
     ns_profile_written = true;
-
-    // Publish the last open frame and say goodbye before the report work runs,
-    // so the viewer's timeline ends where the program did.
-    ns_profile_live_close(NS_PROFILE_LIVE_BYE_EXIT);
 
     f64 elapsed_ms = ns_profile_now_ms() - start_ms;
     // Without a resolved project scope the report still goes to `bin/`, taken
@@ -477,13 +408,6 @@ static void ns_profile_emit(f64 start_ms, i32 argc, i8 **argv) {
             path, elapsed_ms, (unsigned long long)ns_profile.scope_calls,
             (unsigned long long)ns_profile.ffi_calls, ffi_ms, ffi_pct);
     ns_profile_print_summary(stdout, elapsed_ms);
-
-    // `ns profile` always opens the GUI after the report lands. `--profile` on
-    // other commands still writes the file but leaves the viewer to `ns profiler`.
-    // Tests set NS_PROFILE_NO_VIEW=1 to keep the CLI path headless.
-    if (ns_profile_auto_view && getenv("NS_PROFILE_NO_VIEW") == ns_null) {
-        ns_exec_profile_view(ns_str_cstr((char *)path));
-    }
 }
 
 static void ns_profile_emit_at_exit(void) {
@@ -1217,8 +1141,6 @@ typedef struct ns_manifest_target {
     ns_bool is_default; // `default = true`
     ns_bool link;       // `ns run` builds and launches the native artifact
     ns_bool has_link;   // distinguishes an inherited value from `link = false`
-    ns_str patch;       // URL of the published `.nsapp` index; inherits `patch`
-    i32 patch_version;  // pinned `ns patch` version, 0 counts on from the last
 } ns_manifest_target;
 
 // Offset just past `key =` on `line`, or -1 when the line assigns another key.
@@ -1260,35 +1182,6 @@ static ns_bool ns_manifest_line_strs(ns_str line, const char *key, ns_str **out)
         p++;
     }
     return true;
-}
-
-// A non-negative integer assigned to `key` on `line`.
-static ns_bool ns_manifest_line_int(ns_str line, const char *key, i32 *out) {
-    i32 p = ns_manifest_line_assign(line, key);
-    if (p < 0) return false;
-    while (p < line.len && (line.data[p] == ' ' || line.data[p] == '\t')) p++;
-    i64 value = 0;
-    i32 digits = 0;
-    while (p < line.len && line.data[p] >= '0' && line.data[p] <= '9' && value < 0x7fffffff) {
-        value = value * 10 + (line.data[p++] - '0');
-        digits++;
-    }
-    *out = digits > 0 && value <= 0x7fffffff ? (i32)value : 0;
-    return true;
-}
-
-// The same for the top-level table.
-static i32 ns_manifest_int(ns_str src, const char *key) {
-    src = ns_manifest_head(src);
-    i32 value = 0;
-    for (i32 i = 0; i < src.len;) {
-        i32 ls = i;
-        while (i < src.len && src.data[i] != '\n') i++;
-        ns_str line = (ns_str){.data = src.data + ls, .len = i - ls};
-        if (i < src.len) i++;
-        if (ns_manifest_line_int(line, key, &value)) return value;
-    }
-    return 0;
 }
 
 static ns_bool ns_manifest_line_bool(ns_str line, const char *key, ns_bool *out) {
@@ -1362,8 +1255,6 @@ static ns_manifest_target *ns_manifest_targets(ns_str src) {
         if ((value = ns_manifest_line_str(line, "icon")).data != ns_null) { target->icon = value; continue; }
         if ((value = ns_manifest_line_str(line, "shell")).data != ns_null) { target->shell = value; continue; }
         if ((value = ns_manifest_line_str(line, "output")).data != ns_null) { target->output = value; continue; }
-        if ((value = ns_manifest_line_str(line, "patch")).data != ns_null) { target->patch = value; continue; }
-        if (ns_manifest_line_int(line, "patch_version", &target->patch_version)) continue;
         if (ns_manifest_line_bool(line, "default", &target->is_default)) continue;
         if (ns_manifest_line_bool(line, "link", &target->link)) { target->has_link = true; continue; }
         if (ns_manifest_line_strs(line, "exclude", &target->exclude)) continue;
@@ -1384,7 +1275,6 @@ static void ns_manifest_targets_free(ns_manifest_target *targets) {
         ns_str_free(targets[i].icon);
         ns_str_free(targets[i].shell);
         ns_str_free(targets[i].output);
-        ns_str_free(targets[i].patch);
         for (i32 e = 0, l = ns_array_length(targets[i].exclude); e < l; e++) ns_str_free(targets[i].exclude[e]);
         ns_array_free(targets[i].exclude);
         for (i32 o = 0, l = ns_array_length(targets[i].orientation); o < l; o++) ns_str_free(targets[i].orientation[o]);
@@ -1830,8 +1720,6 @@ typedef struct ns_manifest_selection {
     u32 orientations;   // mobile orientations enabled; none declared keeps all
     ns_run_mode mode;   // eval | exec | emu | wasm
     ns_bool link;       // exec: `ns run` builds and launches instead of evaluating
-    ns_str patch_url;   // `patch`: where the published `.nsapp` index lives
-    u32 patch_version;  // `patch_version`, 0 when `ns patch` counts on by itself
 } ns_manifest_selection;
 
 static ns_bool ns_run_mode_parse(ns_str s, ns_run_mode *out) {
@@ -2004,8 +1892,6 @@ static ns_manifest_selection ns_manifest_select(ns_str root, ns_str target_name)
         ns_manifest_mode_resolve(keys, &top, top_os, top_arch, target->name, &sel.mode, &sel.platform);
         sel.icon = ns_path_resolve(root, target->icon);
         sel.shell = ns_path_resolve(root, target->shell);
-        if (target->patch.len > 0) sel.patch_url = ns_str_dup(target->patch);
-        sel.patch_version = (u32)target->patch_version;
         if (target->has_orientation) sel.orientations = ns_manifest_orientation_mask(target->orientation, root);
         if (entry.data == ns_null || entry.len == 0) {
             ns_exit(1, "ns", "target `%.*s` of ns.mod at %.*s declares no `entry`.\n",
@@ -2034,8 +1920,6 @@ static ns_manifest_selection ns_manifest_select(ns_str root, ns_str target_name)
     if (sel.icon.data == ns_null) sel.icon = ns_path_resolve(root, ns_manifest_value(mod, "icon"));
     if (sel.shell.data == ns_null) sel.shell = ns_path_resolve(root, ns_manifest_value(mod, "shell"));
     if (sel.orientations == NS_PROJECT_ORIENTATION_NONE) sel.orientations = ns_manifest_orientations(mod, root);
-    if (sel.patch_url.len == 0) sel.patch_url = ns_manifest_value(mod, "patch");
-    if (sel.patch_version == 0) sel.patch_version = (u32)ns_manifest_int(mod, "patch_version");
 
     if (entry.data != ns_null) {
         ns_str base = ns_manifest_source_base(root, mod);
@@ -2159,7 +2043,6 @@ typedef struct ns_build_input {
     // then packages a launcher that runs it through `ns run` instead of asking
     // a native code generator for machine code it may not have.
     ns_bool link;
-    ns_str patch_url;   // the target's `patch` URL, empty without one
 } ns_build_input;
 
 static ns_bool ns_find_project_root(ns_str path, ns_str *out) {
@@ -2675,7 +2558,6 @@ static ns_build_input ns_build_input_resolve(ns_str path, ns_str target_name) {
         in.target_name = sel.target_name;
         in.link = sel.link;
         in.mode = sel.mode;
-        in.patch_url = sel.patch_url;
     }
 
     in.source = ns_os_read_file(in.filename);
@@ -2858,7 +2740,6 @@ enum {
     NS_WASM_MOD_OS       = 1u << 6,
     NS_WASM_MOD_IO       = 1u << 7,
     NS_WASM_MOD_NET      = 1u << 8,
-    NS_WASM_MOD_STORAGE  = 1u << 9,
     NS_WASM_MOD_COMPRESS = 1u << 10,
     NS_WASM_MOD_AUDIO    = 1u << 11,
     NS_WASM_MOD_XR       = 1u << 12,
@@ -2928,7 +2809,6 @@ static u32 ns_wasm_module_bit(ns_str module) {
     if (ns_str_equals_STR(module, "os")) return NS_WASM_MOD_OS;
     if (ns_str_equals_STR(module, "io")) return NS_WASM_MOD_IO;
     if (ns_str_equals_STR(module, "net")) return NS_WASM_MOD_NET;
-    if (ns_str_equals_STR(module, "storage")) return NS_WASM_MOD_STORAGE;
     if (ns_str_equals_STR(module, "compress")) return NS_WASM_MOD_COMPRESS;
     if (ns_str_equals_STR(module, "audio")) return NS_WASM_MOD_AUDIO;
     return NS_WASM_MOD_ALL;
@@ -3050,7 +2930,7 @@ static void ns_wasm_assemble_runtime(ns_str runtime_dir, u32 imports, ns_str dst
         {"view.js", NS_WASM_MOD_VIEW | NS_WASM_MOD_GPU | NS_WASM_MOD_UI},
         {"xr.js", NS_WASM_MOD_XR},
         {"assets.js", NS_WASM_MOD_OS | NS_WASM_MOD_IO | NS_WASM_MOD_UI | NS_WASM_MOD_AUDIO | NS_WASM_MOD_COMPRESS},
-        {"host.js", NS_WASM_MOD_STD | NS_WASM_MOD_WASM | NS_WASM_MOD_OS | NS_WASM_MOD_IO | NS_WASM_MOD_NET | NS_WASM_MOD_STORAGE | NS_WASM_MOD_COMPRESS},
+        {"host.js", NS_WASM_MOD_STD | NS_WASM_MOD_WASM | NS_WASM_MOD_OS | NS_WASM_MOD_IO | NS_WASM_MOD_NET | NS_WASM_MOD_COMPRESS},
         {"audio.js", NS_WASM_MOD_AUDIO},
         {"gpu_wgsl.js", NS_WASM_MOD_GPU | NS_WASM_MOD_SHADER},
         {"gpu_pipeline.js", NS_WASM_MOD_GPU | NS_WASM_MOD_SHADER},
@@ -4555,8 +4435,8 @@ static void ns_win_link(ns_ssa_module *ssa, ns_str output) {
     }
     const char *providers[] = {
         "libgpu.a", "libview.a", "libio.a", "libos.a", "libnet.a",
-        "libcompress.a", "libstorage.a", "libsecure.a", "libsono.a",
-        "libaudio.a", "libhttp.a", "libui.a", "libterm.a", "libdesktop.a",
+        "libcompress.a",
+        "libaudio.a", "libhttp.a", "libui.a", "libdesktop.a",
         "libwasm_dev.a",
     };
     for (size_t i = 0; i < sizeof(providers) / sizeof(*providers); ++i) {
@@ -4607,7 +4487,7 @@ static void ns_build_write_launcher(ns_build_input *in, ns_str output) {
     ns_cmd_quote_path(&script, in->scope);
     ns_str_append_cstr(&script, "\r\nif errorlevel 1 exit /b 1\r\n");
     ns_cmd_quote_path(&script, exe);
-    ns_str_append_cstr(&script, in->patch_url.len ? " run --patch " : " run ");
+    ns_str_append_cstr(&script, " run ");
     ns_cmd_quote_path(&script, in->filename);
     ns_str_append_cstr(&script, " %*\r\nset rc=%errorlevel%\r\npopd\r\nexit /b %rc%\r\n");
     ns_str_free(exe);
@@ -4631,8 +4511,7 @@ static void ns_build_write_launcher(ns_build_input *in, ns_str output) {
     // The entry path is absolute, so `ns run` finds the project and the target
     // that owns it from any working directory, including one the build placed
     // the launcher in with `-o`.
-    // A target that publishes patches installs the newest one before it runs.
-    ns_str_append_cstr(&script, in->patch_url.len > 0 ? "exec ns run --patch \"" : "exec ns run \"");
+    ns_str_append_cstr(&script, "exec ns run \"");
     for (i32 i = 0; i < in->filename.len; ++i) {
         i8 ch = in->filename.data[i];
         if (ch == '"' || ch == '\\' || ch == '$' || ch == '`') ns_str_append_len(&script, "\\", 1);
@@ -5359,7 +5238,6 @@ static void ns_manifest_selection_free_build(ns_manifest_selection sel) {
     ns_str_free(sel.platform);
     ns_str_free(sel.icon);
     ns_str_free(sel.shell);
-    ns_str_free(sel.patch_url);
 }
 
 // `ns build` with no name skips a target whose platform is a machine other
@@ -5636,60 +5514,20 @@ static ns_bool ns_project_module_embeddable(ns_str module) {
            ns_str_equals(module, ns_str_cstr("shader")) ||
            ns_str_equals(module, ns_str_cstr("nn")) ||
            ns_str_equals(module, ns_str_cstr("simd")) ||
-           ns_str_equals(module, ns_str_cstr("trace")) ||
            ns_str_equals(module, ns_str_cstr("view")) ||
            ns_str_equals(module, ns_str_cstr("ui")) ||
            ns_str_equals(module, ns_str_cstr("os")) ||
            ns_str_equals(module, ns_str_cstr("gpu")) ||
            ns_str_equals(module, ns_str_cstr("net")) ||
            ns_str_equals(module, ns_str_cstr("io")) ||
-            ns_str_equals(module, ns_str_cstr("storage")) ||
            ns_str_equals(module, ns_str_cstr("compress")) ||
            ns_str_equals(module, ns_str_cstr("audio")) ||
-           ns_str_equals(module, ns_str_cstr("camera")) ||
-           ns_str_equals(module, ns_str_cstr("sono")) ||
            ns_str_equals(module, ns_str_cstr("safetensors")) ||
            ns_str_equals(module, ns_str_cstr("whisper_ops")) ||
            ns_str_equals(module, ns_str_cstr("whisper_encoder")) ||
            ns_str_equals(module, ns_str_cstr("whisper_decoder")) ||
            ns_str_equals(module, ns_str_cstr("whisper_tokenizer")) ||
            ns_str_equals(module, ns_str_cstr("whisper"));
-}
-
-static u32 ns_patch_written_version(ns_str scope, ns_str name);
-static ns_str ns_patch_written_label(ns_str scope, ns_str name);
-
-// Drop both shipped program files. A later mode (eval source, emu image) writes
-// the one it runs, and a failed export must not leave the previous program behind.
-static void ns_project_clear_shipped(ns_str root, ns_str safe) {
-    static const char *files[] = {"ShippedPatch.nsc", "ShippedPatch.ns"};
-    for (i32 i = 0; i < 2; i++) {
-        char path[4096];
-        int n = snprintf(path, sizeof(path), "%.*s/bin/%.*s.nsproject/Generated/%s",
-                         root.len, root.data ? (char *)root.data : "", safe.len, safe.data ? (char *)safe.data : "",
-                         files[i]);
-        if (n > 0 && n < (int)sizeof(path)) remove(path);
-    }
-}
-
-// Copy the program out of `bin/<name>_patch` into the generated project. The
-// Xcode build runs this file, so the packaged app is that patch.
-static ns_bool ns_project_ship_patch(ns_str root, ns_str safe, ns_str patch_name, ns_bool emu) {
-    char patch_dir[4096], dest[4096], name[256];
-    if (!root.data || !safe.data || !patch_name.data) return false;
-    if (patch_name.len <= 0 || patch_name.len >= (i32)sizeof(name)) return false;
-    memcpy(name, patch_name.data, (size_t)patch_name.len);
-    name[patch_name.len] = 0;
-    int dir_n = snprintf(patch_dir, sizeof(patch_dir), "%.*s/bin/%.*s_patch",
-                         root.len, (char *)root.data, patch_name.len, (char *)patch_name.data);
-    int dest_n = snprintf(dest, sizeof(dest), "%.*s/bin/%.*s.nsproject/Generated/ShippedPatch.%s",
-                          root.len, (char *)root.data, safe.len, (char *)safe.data, emu ? "nsc" : "ns");
-    if (dir_n < 0 || dest_n < 0 || dir_n >= (int)sizeof(patch_dir) || dest_n >= (int)sizeof(dest)) return false;
-    if (!ns_patch_export_program(patch_dir, name, dest)) {
-        remove(dest);
-        return false;
-    }
-    return true;
 }
 
 static ns_bool ns_project_has_generated_artifacts(ns_str root, ns_str safe_name) {
@@ -5820,24 +5658,6 @@ static ns_bool ns_project_generate_for_root(ns_str root, ns_bool only_if_existin
 #endif
 
     ns_str safe_name = ns_project_safe_name(name);
-    // Stamp the patch version only after its program is in the project. A
-    // missing or unreadable patch leaves the base at 0, so launch downloads
-    // one instead of reporting a patch the binary does not carry.
-    ns_bool ships_patch = kind == NS_PROJECT_APP && !host_build &&
-                          (link_emu || selection.mode == NS_RUN_EVAL);
-    u32 patch_base_version = 0;
-    ns_str patch_base_label = ns_str_cstr("");
-    if (ships_patch) {
-        ns_project_clear_shipped(root, safe_name);
-        if (selection.patch_url.len > 0) {
-            u32 written = ns_patch_written_version(root, selection.name);
-            if (written > 0 && ns_project_ship_patch(root, safe_name, selection.name, link_emu)) {
-                patch_base_version = written;
-                patch_base_label = ns_patch_written_label(root, selection.name);
-                if (!patch_base_label.data) patch_base_label = ns_str_cstr("");
-            }
-        }
-    }
 
     i32 dep_changed = 0;
     ns_project_spec spec = {
@@ -5863,12 +5683,6 @@ static ns_bool ns_project_generate_for_root(ns_str root, ns_bool only_if_existin
         // A manifest that declares no `orientation` keeps every mobile
         // orientation; any declared set disables the ones it leaves out.
         .orientations = selection.orientations,
-        // An interpreted app checks the target's `patch` URL at launch and
-        // fetches only a version above the program it shipped.
-        .patch_url = selection.patch_url,
-        .patch_name = selection.name,
-        .patch_base_version = patch_base_version,
-        .patch_base_label = patch_base_label,
         .changed_files = &dep_changed,
     };
 
@@ -5910,194 +5724,6 @@ void ns_exec_project(ns_str path) {
     ns_str root = ns_project_root(start);
     root = ns_project_absolute_path(root);
     ns_project_generate_for_root(root, false, ns_null, ns_null);
-}
-
-// ---------------------------------------------------------------------------
-// `ns patch [path | target]`
-// ---------------------------------------------------------------------------
-// Writes everything a server hosts for the target's over-the-air patches into
-// `bin/<name>_patch/`: the `<name>.nsapp` index and the `<hash>.nsbundle`
-// files it names (doc/patch.md). Only interpreted targets take patches: an
-// `eval` patch carries the linked source, an `emu` patch the ns_cpu image.
-
-// The directory `ns patch` writes for `name`.
-static ns_str ns_patch_output_dir(ns_str scope, ns_str name) {
-    ns_str bin = ns_path_join(scope, ns_str_cstr("bin"));
-    ns_str dir_name = ns_str_concat(name, ns_str_cstr("_patch"));
-    ns_str dir = ns_path_join(bin, dir_name);
-    ns_str_free(bin);
-    ns_str_free(dir_name);
-    return dir;
-}
-
-// The version of the patch last written for `name`, 0 when there is none. A
-// generated app starts out as this patch, so it does not fetch it again.
-static u32 ns_patch_written_version(ns_str scope, ns_str name) {
-    ns_str dir = ns_patch_output_dir(scope, name);
-    ns_str file_name = ns_str_concat(name, ns_str_cstr(".nsapp"));
-    ns_str path = ns_path_join(dir, file_name);
-    ns_str data = ns_os_read_file_part(path, 0, NS_PATCH_HEADER_SIZE);
-    ns_patch_header header;
-    u32 version = ns_patch_header_decode((const u8 *)data.data, (szt)data.len, &header) ? header.version : 0;
-    ns_str_free(data);
-    ns_str_free(path);
-    ns_str_free(file_name);
-    ns_str_free(dir);
-    return version;
-}
-
-// The label of the patch last written for `name`, empty when there is none or
-// it has no label. The generated app publishes it while it runs that patch.
-static ns_str ns_patch_written_label(ns_str scope, ns_str name) {
-    ns_str dir = ns_patch_output_dir(scope, name);
-    ns_str file_name = ns_str_concat(name, ns_str_cstr(".nsapp"));
-    ns_str path = ns_path_join(dir, file_name);
-    ns_str data = ns_os_read_file(path);
-    ns_patch_index index = {0};
-    ns_str label = ns_str_null;
-    if (data.data && ns_patch_index_decode((const u8 *)data.data, (szt)data.len, &index, ns_null, 0)) {
-        label = ns_str_cstr(index.label);
-        label = ns_str_slice(label, 0, label.len); // own a copy past the index
-        ns_patch_index_free(&index);
-    }
-    ns_str_free(data);
-    ns_str_free(path);
-    ns_str_free(file_name);
-    ns_str_free(dir);
-    return label;
-}
-
-void ns_exec_patch(ns_str argument, const char *label, ns_bool release, const char *cook_platform) {
-    ns_str scope = ns_str_null, target_name = ns_str_null;
-    ns_str path = argument;
-    if (ns_target_arg_select(argument, &scope, &target_name)) path = scope;
-    ns_build_input in = ns_build_input_resolve(path, target_name);
-    if (!in.has_manifest) ns_exit(1, "patch", "`ns patch` needs a project with an ns.mod.\n");
-    ns_manifest_selection sel = ns_manifest_select(in.scope, in.target_name);
-    if (sel.mode != NS_RUN_EVAL && sel.mode != NS_RUN_EMU) {
-        ns_exit(1, "patch", "target `%.*s` runs as `%s`; patches carry interpreted code, so set "
-                "target = \"eval\" or \"emu\" for it.\n", sel.name.len, sel.name.data, ns_run_mode_name(sel.mode));
-    }
-    ns_bool emu = sel.mode == NS_RUN_EMU;
-
-    // The program exactly as the host runs it: the linked source the
-    // interpreter evaluates, or the ns_cpu image lowered from it.
-    ns_line_loc *map = ns_null;
-    ns_str linked = ns_project_link_all(in.scope, in.source, in.filename, false, &map, ns_null);
-    u8 *image = emu ? ns_cpu_image_from_source(linked, in.filename, map) : ns_null;
-    const u8 *code = emu ? image : (const u8 *)linked.data;
-    szt code_size = emu ? (szt)ns_array_length(image) : (szt)linked.len;
-
-    ns_str *assets = ns_project_asset_paths(in.scope);
-    const char **asset_names = ns_null;
-    for (i32 i = 0, count = ns_array_length(assets); i < count; i++) ns_array_push(asset_names, (const char *)assets[i].data);
-    ns_str out_dir = ns_patch_output_dir(in.scope, sel.name);
-    ns_str patch_root = ns_str_concat(in.scope, ns_str_cstr(""));
-    ns_str cook_manifest = ns_path_join(in.scope, ns_str_cstr("ns.mod"));
-    ns_str cook_text = ns_os_read_file(cook_manifest);
-    ns_bool has_cook = cook_text.data && strstr(cook_text.data, "[cook.") != ns_null;
-    ns_str_free(cook_text);
-    ns_str_free(cook_manifest);
-    if (has_cook && !cook_platform) {
-        ns_exit(1, "patch", "texture rules require --cook-platform <ios|macos|windows|linux|android|visionos> for this OTA snapshot.\n");
-    }
-    if (has_cook) {
-        ns_str_free(patch_root);
-        patch_root = ns_path_join(out_dir, ns_str_cstr("cook-staging"));
-        ns_remove_tree(patch_root);
-        ns_mkdir_p(patch_root);
-        for (i32 i = 0, count = ns_array_length(assets); i < count; i++) {
-            ns_str source = ns_path_join(in.scope, assets[i]);
-            ns_str destination = ns_path_join(patch_root, assets[i]);
-            if (ns_is_dir(source)) ns_copy_tree(source, destination);
-            else if (ns_file_exists(source)) ns_copy_file_contents(source, destination);
-            ns_str_free(source);
-            ns_str_free(destination);
-        }
-        ns_cook_assets(in.scope, patch_root, cook_platform);
-        // A standalone asset file is renamed by cooking; directories retain
-        // their name and naturally include all generated sidecars.
-        for (i32 i = 0, count = ns_array_length(assets); i < count; i++) {
-            ns_str original = ns_path_join(patch_root, assets[i]);
-            ns_str cooked = ns_str_concat(original, ns_str_cstr(".nstex"));
-            if (!ns_file_exists(original) && !ns_is_dir(original) && ns_file_exists(cooked)) {
-                ns_str renamed = ns_str_concat(assets[i], ns_str_cstr(".nstex"));
-                ns_str_free(assets[i]);
-                assets[i] = renamed;
-                asset_names[i] = renamed.data;
-            }
-            ns_str_free(original);
-            ns_str_free(cooked);
-        }
-
-    }
-
-    ns_str version = ns_build_manifest_value(in.scope, "version");
-    // Without --label the patch is labelled `<version>.<YYYYMMDDHHMMSS>.debug`,
-    // or `.release` with --release, from the manifest version and the local time.
-    // The same files written again keep that stamp, so a later second alone
-    // does not publish a new patch.
-    char default_label[NS_PATCH_LABEL_MAX + 1];
-    ns_bool auto_label = label == ns_null;
-    if (auto_label) {
-        time_t now = time(ns_null);
-        struct tm local;
-#if defined(_WIN32)
-        localtime_s(&local, &now);
-#else
-        localtime_r(&now, &local);
-#endif
-        char date[32];
-        strftime(date, sizeof(date), "%Y%m%d%H%M%S", &local);
-        snprintf(default_label, sizeof(default_label), "%s.%s.%s", version.data && version.len ? (char *)version.data : "0.0.0",
-                 date, release ? "release" : "debug");
-        label = default_label;
-    }
-    ns_patch_input input = {
-        .name = sel.name.data,
-        .app_version = version.data ? version.data : "",
-        .label = label,
-        .auto_label = auto_label,
-        .mode = emu ? NS_PATCH_MODE_EMU : NS_PATCH_MODE_EVAL,
-        .code = code,
-        .code_size = code_size,
-        .root = patch_root.data,
-        .assets = asset_names,
-        .asset_count = ns_array_length(asset_names),
-        .out_dir = out_dir.data,
-        .version = sel.patch_version,
-    };
-    ns_patch_summary summary;
-    if (!ns_patch_write(&input, &summary)) ns_exit(1, "patch", "%s.\n", summary.error);
-    if (has_cook) ns_remove_tree(patch_root);
-    ns_str_free(patch_root);
-
-    if (summary.unchanged) {
-        ns_info("patch", "%.*s is unchanged; still patch %u at %s\n", sel.name.len, sel.name.data,
-                summary.version, summary.index_path);
-    } else {
-        ns_info("patch", "%.*s patch %u (%s) %s\n", sel.name.len, sel.name.data, summary.version,
-                emu ? "emu" : "eval", summary.index_path);
-        printf("  %u bundle(s), %u file(s), %.1f MB\n", summary.bundle_count, summary.file_count,
-               (double)summary.bytes / (1024.0 * 1024.0));
-        if (sel.patch_version > 0 && summary.previous > 0 && summary.version <= summary.previous) {
-            ns_warn("patch", "patch_version %u is not above the previous patch %u; clients that installed "
-                    "that one keep it.\n", summary.version, summary.previous);
-        }
-    }
-    if (sel.patch_url.len > 0) {
-        printf("  publish every file in %.*s next to %.*s\n", out_dir.len, out_dir.data,
-               sel.patch_url.len, sel.patch_url.data);
-    } else {
-        ns_warn("patch", "ns.mod sets no `patch` URL for `%.*s`, so no client looks for this patch.\n",
-                sel.name.len, sel.name.data);
-    }
-
-    ns_array_free(asset_names);
-    ns_project_asset_paths_free(assets);
-    if (image) ns_array_free(image);
-    ns_str_free(out_dir);
-    ns_str_free(version);
 }
 
 // ---------------------------------------------------------------------------
@@ -6780,27 +6406,27 @@ static ns_bool ns_upgrade_verify_sha256(const char *archive_path, const char *sh
     }
     expected[ei] = '\0';
     ns_str_free(sha_text);
-    if (ei != NS_PATCH_HASH_SIZE * 2) return false;
+    if (ei != 32 * 2) return false;
 
     FILE *f = fopen(archive_path, "rb");
     if (!f) return false;
-    ns_sha256_ctx ctx;
-    ns_sha256_init(&ctx);
+    ns_sha256_core_ctx ctx;
+    ns_sha256_core_init(&ctx);
     u8 buf[65536];
     szt n = 0;
     while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
-        ns_sha256_update(&ctx, buf, n);
+        ns_sha256_core_update(&ctx, buf, n);
     }
     ns_bool io_err = ferror(f) != 0;
     fclose(f);
     if (io_err) return false;
 
-    u8 digest[NS_PATCH_HASH_SIZE];
-    char actual[NS_PATCH_HASH_SIZE * 2 + 1];
-    ns_sha256_final(&ctx, digest);
-    ns_sha256_hex(digest, actual);
+    u8 digest[32];
+    char actual[32 * 2 + 1];
+    ns_sha256_core_final(&ctx, digest);
+    ns_sha256_core_hex(digest, actual);
 
-    for (size_t i = 0; i < NS_PATCH_HASH_SIZE * 2; i++) {
+    for (size_t i = 0; i < 32 * 2; i++) {
         char a = expected[i];
         char b = actual[i];
         if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
@@ -7706,281 +7332,6 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
     ns_str_free(root);
 }
 
-// A bundled nscode tool: its app name (`ns_profiler`), its source project
-// below the repository or install root (`nscode/ns_profiler`), and the entry its
-// ns.mod names there. The compiled app is preferred over the source.
-typedef struct ns_tool_app {
-    const char *name;
-    const char *source;
-    const char *entry;
-} ns_tool_app;
-
-static const ns_tool_app ns_tool_profiler = {"ns_profiler", "nscode/ns_profiler", "src/main.ns"};
-
-// The executable inside a built app: the Darwin bundle's binary, or the
-// artifact itself (a Linux AppImage).
-static ns_str ns_tool_app_executable(const ns_tool_app *tool, ns_str bundle) {
-    if (bundle.data == ns_null || bundle.len == 0) return ns_str_null;
-#if defined(NS_DARWIN)
-    ns_str inner = ns_str_concat(ns_str_cstr("Contents/MacOS/"), ns_str_cstr((char *)tool->name));
-    ns_str macos = ns_path_join(bundle, inner);
-    ns_str_free(inner);
-    if (ns_file_exists(macos)) return macos;
-    ns_str_free(macos);
-#else
-    ns_unused(tool);
-#endif
-    if (ns_file_exists(bundle) && !ns_is_dir(bundle)) {
-        return ns_str_concat(bundle, ns_str_cstr(""));
-    }
-    return ns_str_null;
-}
-
-static ns_bool ns_tool_compiled_at(const ns_tool_app *tool, ns_str bundle) {
-    ns_str exe = ns_tool_app_executable(tool, bundle);
-    ns_bool ok = exe.data != ns_null;
-    ns_str_free(exe);
-    return ok;
-}
-
-// Where `make` and `make install` leave a tool's app, beside this `ns`
-// executable, in its source project, or under the install share directory.
-static ns_str ns_tool_find_compiled(const ns_tool_app *tool) {
-#if defined(NS_DARWIN)
-    const char *suffix = ".app";
-#else
-    const char *suffix = ".AppImage";
-#endif
-    ns_str artifact = ns_str_concat(ns_str_cstr((char *)tool->name), ns_str_cstr((char *)suffix));
-    ns_str source_bin = ns_path_join(ns_str_cstr((char *)tool->source), ns_str_cstr("bin"));
-    ns_str source_artifact = ns_path_join(source_bin, artifact);
-    ns_str share = ns_path_join(ns_str_cstr("share"), ns_str_cstr((char *)tool->source));
-    ns_str share_artifact = ns_path_join(share, artifact);
-    ns_str executable = ns_project_current_executable();
-    ns_str home = ns_path_home();
-    ns_str candidates[10];
-    i32 n = 0;
-    if (executable.data != ns_null) {
-        ns_str bin = ns_path_dirname_safe(executable);
-        ns_str root = ns_path_parent(bin);
-        candidates[n++] = ns_path_join(bin, artifact);
-        candidates[n++] = ns_path_join(root, source_artifact);
-        candidates[n++] = ns_path_join(root, share_artifact);
-        ns_str_free(bin);
-        ns_str_free(root);
-    }
-#if defined(NS_DARWIN)
-    const char *app_dir = getenv("NS_APP_INSTALL_DIR");
-    if (app_dir != ns_null && app_dir[0] != '\0') {
-        candidates[n++] = ns_path_join(ns_str_cstr((char *)app_dir), artifact);
-    }
-    candidates[n++] = ns_path_join(ns_str_cstr("/Applications"), artifact);
-    if (home.data != ns_null) {
-        ns_str user_apps = ns_path_join(home, ns_str_cstr("Applications"));
-        candidates[n++] = ns_path_join(user_apps, artifact);
-        ns_str_free(user_apps);
-    }
-#endif
-    if (home.data != ns_null) {
-        ns_str ns_home = ns_path_join(home, ns_str_cstr("ns"));
-        candidates[n++] = ns_path_join(ns_home, share_artifact);
-        ns_str ns_bin = ns_path_join(ns_home, ns_str_cstr("bin"));
-        candidates[n++] = ns_path_join(ns_bin, artifact);
-        ns_str_free(ns_bin);
-        ns_str_free(ns_home);
-    }
-    ns_str found = ns_str_null;
-    for (i32 i = 0; i < n; i++) {
-        if (found.data == ns_null && ns_tool_compiled_at(tool, candidates[i])) {
-            found = candidates[i];
-        } else {
-            ns_str_free(candidates[i]);
-        }
-    }
-    ns_str_free(executable);
-    ns_str_free(home);
-    ns_str_free(share_artifact);
-    ns_str_free(share);
-    ns_str_free(source_artifact);
-    ns_str_free(source_bin);
-    ns_str_free(artifact);
-    return found;
-}
-
-// The tool's source project, to run when no compiled app is installed.
-static ns_str ns_tool_find_source(const ns_tool_app *tool) {
-    ns_str share = ns_path_join(ns_str_cstr("share"), ns_str_cstr((char *)tool->source));
-    ns_str executable = ns_project_current_executable();
-    ns_str home = ns_path_home();
-    ns_str candidates[4];
-    i32 n = 0;
-    if (executable.data != ns_null) {
-        ns_str bin = ns_path_dirname_safe(executable);
-        ns_str root = ns_path_parent(bin);
-        // Source tree: <repo>/<source>; `make install`: <prefix>/share/<source>
-        candidates[n++] = ns_path_join(root, ns_str_cstr((char *)tool->source));
-        candidates[n++] = ns_path_join(root, share);
-        ns_str_free(bin);
-        ns_str_free(root);
-    }
-    if (home.data != ns_null) {
-        ns_str ns_home = ns_path_join(home, ns_str_cstr("ns"));
-        candidates[n++] = ns_path_join(ns_home, share);
-        candidates[n++] = ns_path_join(ns_home, ns_str_cstr((char *)tool->source));
-        ns_str_free(ns_home);
-    }
-    ns_str found = ns_str_null;
-    for (i32 i = 0; i < n; i++) {
-        ns_str mod = ns_path_join(candidates[i], ns_str_cstr("ns.mod"));
-        ns_str entry = ns_path_join(candidates[i], ns_str_cstr((char *)tool->entry));
-        ns_bool ok = ns_file_exists(mod) && ns_file_exists(entry);
-        ns_str_free(entry);
-        ns_str_free(mod);
-        if (found.data == ns_null && ok) {
-            found = candidates[i];
-        } else {
-            ns_str_free(candidates[i]);
-        }
-    }
-    ns_str_free(executable);
-    ns_str_free(home);
-    ns_str_free(share);
-    return found;
-}
-
-static ns_str ns_profile_find_compiled(void) {
-    return ns_tool_find_compiled(&ns_tool_profiler);
-}
-
-static ns_str ns_profile_find_viewer(void) {
-    return ns_tool_find_source(&ns_tool_profiler);
-}
-
-static ns_bool ns_tool_launch_compiled(const ns_tool_app *tool, ns_str bundle) {
-    ns_str exe = ns_tool_app_executable(tool, bundle);
-    if (exe.data == ns_null) return false;
-#if defined(_WIN32)
-    ns_str_free(exe);
-    return false;
-#else
-    pid_t pid = fork();
-    if (pid == 0) {
-        // Detach from the parent so `ns` can exit immediately.
-        if (fork() > 0) _exit(0);
-        setsid();
-        execl(exe.data, exe.data, (char *)0);
-        _exit(127);
-    }
-    ns_str_free(exe);
-    if (pid < 0) return false;
-    int status = 0;
-    waitpid(pid, &status, 0);
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
-#endif
-}
-
-// Start the GUI viewer, preferring the compiled bundle over interpreting
-// nscode/ns_profiler. Environment set by the caller (NS_PROFILE_FILE for a report,
-// NS_PROFILE_LIVE* for a live session) is what the viewer reads on startup.
-static ns_bool ns_profile_launch_viewer(const char *what) {
-    ns_str compiled = ns_profile_find_compiled();
-    if (compiled.data != ns_null) {
-        ns_info("profile", "opening compiled viewer for %s\n", what);
-        ns_bool ok = ns_tool_launch_compiled(&ns_tool_profiler, compiled);
-        if (!ok) ns_warn("profile", "failed to launch compiled viewer %.*s\n", compiled.len, compiled.data);
-        ns_str_free(compiled);
-        return ok;
-    }
-    ns_str app = ns_profile_find_viewer();
-    if (app.data == ns_null) {
-        ns_warn("profile", "native viewer not found; build it with `ns build nscode/ns_profiler`\n");
-        return false;
-    }
-    ns_info("profile", "opening interpreted viewer for %s\n", what);
-    ns_exec_run(app, 0, false, false);
-    ns_str_free(app);
-    return true;
-}
-
-// `ns profiler --live [path|target]`: open the viewer in live mode and hand it
-// the project to run. The viewer owns the TCP listener and spawns the profiled
-// process itself, so Run / Restart stay inside the viewer window.
-static void ns_exec_profile_live(ns_str filename) {
-    ns_str cwd = ns_getcwd();
-    ns_str project = ns_str_null;
-    ns_str entry = ns_str_null;
-    if (filename.len > 0) {
-        ns_str resolved = ns_path_resolve(cwd, filename);
-        if (ns_is_dir(resolved)) {
-            project = resolved;
-        } else if (ns_file_exists(resolved)) {
-            entry = resolved;
-        } else {
-            // Not a path: `ns profile <target>` names a [[targets]] table.
-            ns_str_free(resolved);
-            entry = ns_str_concat(filename, ns_str_cstr(""));
-        }
-    }
-    const char *project_dir = project.data != ns_null ? project.data : (cwd.data != ns_null ? cwd.data : ".");
-    const char *entry_name = entry.data != ns_null ? entry.data : "";
-    ns_str executable = ns_project_current_executable();
-    const char *exe = executable.data != ns_null ? executable.data : "ns";
-
-#if defined(_WIN32)
-    _putenv_s("NS_PROFILE_LIVE", "1");
-    _putenv_s("NS_PROFILE_PROJECT", project_dir);
-    _putenv_s("NS_PROFILE_ENTRY", entry_name);
-    _putenv_s("NS_PROFILE_NS", exe);
-#else
-    setenv("NS_PROFILE_LIVE", "1", 1);
-    setenv("NS_PROFILE_PROJECT", project_dir, 1);
-    setenv("NS_PROFILE_ENTRY", entry_name, 1);
-    setenv("NS_PROFILE_NS", exe, 1);
-#endif
-    ns_profile_launch_viewer(entry_name[0] ? entry_name : project_dir);
-    ns_str_free(executable);
-    ns_str_free(entry);
-    ns_str_free(project);
-    ns_str_free(cwd);
-}
-
-static void ns_setenv(const char *name, const char *value);
-
-static void ns_exec_profile_view(ns_str filename) {
-    // Resolve against the caller's cwd before launch. The compiled .app may
-    // start with a different working directory, so a relative bin/ns.profile
-    // would miss the report that `ns profile` just wrote.
-    ns_str cwd = ns_getcwd();
-    ns_str resolved = ns_str_null;
-    if (filename.len > 0) {
-        resolved = ns_path_resolve(cwd, filename);
-    } else {
-        ns_str binned = ns_path_join(cwd, ns_str_cstr("bin/ns.profile"));
-        if (ns_file_exists(binned)) {
-            resolved = binned;
-        } else {
-            ns_str_free(binned);
-            resolved = ns_path_join(cwd, ns_str_cstr("ns.profile"));
-        }
-    }
-    const char *path = resolved.data != ns_null ? resolved.data : "bin/ns.profile";
-#if defined(_WIN32)
-    _putenv_s("NS_PROFILE_FILE", path);
-#else
-    setenv("NS_PROFILE_FILE", path, 1);
-#endif
-
-    // A file session must not inherit a live session's environment.
-#if defined(_WIN32)
-    _putenv_s("NS_PROFILE_LIVE", "");
-#else
-    unsetenv("NS_PROFILE_LIVE");
-#endif
-    ns_profile_launch_viewer(path);
-    ns_str_free(resolved);
-    ns_str_free(cwd);
-}
-
 // Build a directly runnable native artifact, then return its executable path.
 // Linux app builds normally produce an AppImage, but `ns run` uses the native
 // executable so it does not require the AppImage runtime at launch.
@@ -8068,79 +7419,6 @@ static void ns_exec_linked(ns_str executable) {
 // nearest project runs that target; otherwise the argument is a path, and no
 // argument at all runs the default target of the current directory.
 static ns_bool ns_cli_cpu = false; // `ns run --cpu`
-static ns_bool ns_cli_patch = false; // `ns run --patch`
-
-// `ns run --patch`: bring the target up to the patch its `patch` URL publishes
-// (doc/patch.md), then run that patch's code from its snapshot directory.
-// Returns false when no patch applies, and the project's own source runs. The
-// project root is the base: files an update has not changed are copied from
-// it instead of downloaded.
-static ns_bool ns_run_patched(ns_str scope, ns_manifest_selection *selection) {
-    const char *env_url = getenv("NS_PATCH_URL");
-    ns_str url = env_url && env_url[0] ? ns_str_cstr((char *)env_url) : selection->patch_url;
-    if (selection->mode != NS_RUN_EVAL && selection->mode != NS_RUN_EMU) {
-        ns_warn("patch", "target `%.*s` runs as `%s`; only eval and emu targets take patches.\n",
-                selection->name.len, selection->name.data, ns_run_mode_name(selection->mode));
-        return false;
-    }
-    if (url.len == 0) {
-        ns_warn("patch", "ns.mod sets no `patch` URL for `%.*s`; running the project source.\n",
-                selection->name.len, selection->name.data);
-        ns_patch_publish_version(0);
-        ns_patch_publish_label("");
-        return false;
-    }
-    ns_patch_config cfg = {
-        .url = url.data,
-        .name = selection->name.data,
-        .mode = selection->mode == NS_RUN_EMU ? NS_PATCH_MODE_EMU : NS_PATCH_MODE_EVAL,
-        .base_dir = scope.data,
-    };
-    ns_patch_state state;
-    ns_patch_update(&cfg, &state);
-    ns_patch_publish_version(state.version);
-    ns_patch_publish_label(state.label);
-    if (!state.patched) {
-        ns_info("patch", "%s; running the project source.\n", state.message);
-        return false;
-    }
-    if (!state.updated) ns_info("patch", "%s; running patch %u.\n", state.message, state.version);
-    ns_str code = ns_os_read_file(ns_str_cstr(state.code));
-    if (code.data == ns_null || code.len == 0) {
-        ns_warn("patch", "cannot read %s; running the project source.\n", state.code);
-        ns_patch_discard(ns_null, cfg.name, state.version);
-        ns_patch_publish_version(0);
-        ns_patch_publish_label("");
-        return false;
-    }
-    if (chdir(state.root) != 0) {
-        ns_warn("patch", "cannot enter %s; running the project source.\n", state.root);
-        ns_patch_publish_version(0);
-        ns_patch_publish_label("");
-        return false;
-    }
-    if (cfg.mode == NS_PATCH_MODE_EMU) {
-        // An image this host cannot load is dropped, so the next start does not
-        // try it again; the project source runs instead.
-        ns_cpu_module *m = ns_cpu_try_load_for_cli((const u8 *)code.data, (szt)code.len);
-        if (!m) {
-            ns_warn("patch", "patch %u does not load here; discarding it.\n", state.version);
-            ns_patch_discard(ns_null, cfg.name, state.version);
-            ns_patch_publish_version(0);
-            ns_patch_publish_label("");
-            if (chdir(scope.data) != 0) ns_exit(1, "patch", "cannot return to %.*s.\n", scope.len, scope.data);
-            return false;
-        }
-        i64 status = 0;
-        ns_return_bool ran = ns_cpu_run_main(m, &status);
-        ns_cpu_unload(m);
-        if (ns_return_is_error(ran)) exit(1);
-        return true;
-    }
-    ns_return_value ret_v = ns_eval(&vm, code, ns_str_cstr(state.code));
-    if (ns_return_is_error(ret_v)) ns_return_assert(ret_v);
-    return true;
-}
 
 void ns_exec_run(ns_str argument, i32 port, ns_bool port_set, ns_bool honor_link) {
     ns_str filename = argument;
@@ -8288,10 +7566,6 @@ void ns_exec_run(ns_str argument, i32 port, ns_bool port_set, ns_bool honor_link
     // interprets it on the host; `ns build` still produces that machine's code.
     ns_bool foreign = target.len > 0 && !ns_str_equals(target, ns_str_cstr("wasm")) &&
                       ns_build_platform_is_foreign(target);
-    if (ns_cli_patch && selection.mode == NS_RUN_EXEC) {
-        ns_warn("patch", "target `%.*s` runs as `exec`; only eval and emu targets take patches.\n",
-                selection.name.len, selection.name.data);
-    }
     if (honor_link && selection.link && !ns_cli_cpu && !foreign) {
         // A host that cannot link the runtime into an executable interprets the
         // target instead, the same way `ns build` packages a launcher for one.
@@ -8303,7 +7577,6 @@ void ns_exec_run(ns_str argument, i32 port, ns_bool port_set, ns_bool honor_link
         }
         ns_warn("run", "native executable linking is not yet supported on this host; running the target interpreted.\n");
     }
-    if (ns_cli_patch && ns_run_patched(scope, &selection)) return;
     ns_line_loc *map = ns_null;
     ns_str merged = ns_project_link_all(scope, source, filename, false, &map, ns_null);
 
@@ -8976,7 +8249,7 @@ static void ns_publish_program_args(i32 argc, i8 **argv) {
 // names no file is looked up as an installed app before it fails as a script.
 static const char *ns_command_words[] = {
     "run", "test", "check", "build", "clean", "project", "init", "create", "update",
-    "upgrade", "patch", "profile", "profiler", "lint", "lint_fix", "lint-fix", "cook",
+    "upgrade", "profile", "lint", "lint_fix", "lint-fix", "cook",
 };
 
 #if !defined(_WIN32)
@@ -9426,26 +8699,8 @@ i32 main(i32 argc, i8** argv) {
         ns_publish_program_args(option.program_argc, option.program_argv);
     }
 
-    // The viewer starts `ns profile --live-port` for every session; in a device
-    // session that process relays the device's stream instead of running code.
-    const char *device = getenv("NS_PROFILE_DEVICE");
-    if (option.profile_cmd && option.live_port > 0 && device && device[0]) {
-        return ns_profile_device_relay(device, option.live_host.data, option.live_port);
-    }
-
     if (option.profile) {
-        // A live run streams to a viewer that is already open; opening a second
-        // one over the finished report would fight it for the screen.
-        ns_profile_auto_view = option.profile_cmd && option.live_port == 0;
         ns_profile_begin(argc, argv);
-        if (option.live_port > 0) {
-            const char *host = option.live_host.data;
-            const char *title = option.filename.len > 0 ? option.filename.data : "ns";
-            if (ns_profile_live_connect(host, option.live_port, title)) {
-                ns_info("profile", "live capture streaming to %s:%d (%d frame ring)\n",
-                        host && host[0] ? host : "127.0.0.1", option.live_port, NS_PROFILE_LIVE_FRAMES);
-            }
-        }
     }
 
     if (option.debug_session.len > 0) {
@@ -9455,23 +8710,10 @@ i32 main(i32 argc, i8** argv) {
     ns_setenv("NS_LENS_NS", ns_project_current_executable().data);
     ns_configure_vm_runtime_paths(&vm);
 
-    if (option.profile_view) {
-        if (option.device_list) {
-            return ns_profile_device_list();
-        } else if (option.device_view) {
-            ns_setenv("NS_PROFILE_DEVICE", option.filename.len > 0 ? option.filename.data : "any");
-            ns_exec_profile_live(ns_str_null);
-        } else if (option.live_view) {
-            ns_setenv("NS_PROFILE_DEVICE", "");
-            ns_exec_profile_live(option.filename);
-        } else {
-            ns_exec_profile_view(option.filename);
-        }
-    } else if (option.profile_cmd) {
+    if (option.profile_cmd) {
         ns_exec_run(option.filename, option.port, option.port_set, false);
     } else if (option.run) {
         ns_cli_cpu = option.cpu;
-        ns_cli_patch = option.patch;
         ns_exec_run(option.filename, option.port, option.port_set, true);
     } else if (option.test) {
         ns_cli_cpu = option.cpu;
@@ -9502,8 +8744,6 @@ i32 main(i32 argc, i8** argv) {
             ns_exit(1, "usage", "upgrade takes no path; use --version or --force.\n");
         }
         ns_exec_upgrade(option.upgrade_version, option.force, option.upgrade_full);
-    } else if (option.patch_cmd) {
-        ns_exec_patch(option.filename, option.patch_label, option.patch_release, option.cook_platform);
     } else if (option.lint) {
         ns_exec_lint(option.filename, option.lint_fix);
     } else if (option.tokenize_only) {

@@ -672,21 +672,6 @@ const char *os_env(const char *name) {
     return value ? value : "";
 }
 
-i32 os_patch_version(void) {
-    const char *text = getenv("NS_PATCH_VERSION");
-    if (!text || !text[0]) return 0;
-    i64 value = 0;
-    for (const char *p = text; *p; p++) {
-        if (*p < '0' || *p > '9' || value > 0x7fffffff / 10) return 0;
-        value = value * 10 + (*p - '0');
-    }
-    return value <= 0x7fffffff ? (i32)value : 0;
-}
-
-const char *os_patch_label(void) {
-    return os_env("NS_PATCH_LABEL");
-}
-
 i32 os_make_dirs(const char *path) {
     if (!path || !path[0]) return 0;
     char buf[OS_MAX_PATH];
@@ -1512,11 +1497,7 @@ i32 os_entry_is_dir(i32 index) {
 }
 
 // ---------------------------------------------------------------------------
-// Profiled child processes.
-//
-// The live profiler viewer owns its TCP listener and starts the program it
-// measures itself, so Run / Restart / Stop stay inside the viewer window. The
-// child is `<exe> profile --live-port <port> [entry]` running in `folder`.
+// Child processes launched by Lens.
 
 #ifdef NS_WIN
 #define OS_CHILD_CAP 8
@@ -1575,46 +1556,6 @@ i32 os_launch_ns_debug(const char *exe, const char *folder, const char *entry, c
         _exit(127);
     }
     close(fd);
-    return (i32)pid;
-#endif
-}
-
-i32 os_launch_ns_profile(const char *exe, const char *folder, const char *entry, i32 port) {
-    if (!exe || !exe[0] || port <= 0 || port > 65535) return 0;
-    char port_text[16];
-    snprintf(port_text, sizeof(port_text), "%d", port);
-    const char *dir = (folder && folder[0]) ? folder : ".";
-#ifdef NS_WIN
-    char command[8192];
-    if (entry && entry[0]) {
-        snprintf(command, sizeof(command), "\"%s\" profile --live-port %s \"%s\"", exe, port_text, entry);
-    } else {
-        snprintf(command, sizeof(command), "\"%s\" profile --live-port %s", exe, port_text);
-    }
-    STARTUPINFOA startup;
-    PROCESS_INFORMATION process;
-    ZeroMemory(&startup, sizeof(startup));
-    ZeroMemory(&process, sizeof(process));
-    startup.cb = sizeof(startup);
-    if (!CreateProcessA(exe, command, NULL, NULL, FALSE, 0, NULL, dir, &startup, &process)) return 0;
-    CloseHandle(process.hThread);
-    os_child_remember((i32)process.dwProcessId, process.hProcess);
-    return (i32)process.dwProcessId;
-#else
-    pid_t pid = fork();
-    if (pid < 0) return 0;
-    if (pid == 0) {
-        // The viewer's listening socket must not survive into the target: an
-        // inherited listener keeps the port bound after the viewer is gone.
-        for (int fd = 3; fd < 256; fd++) close(fd);
-        if (chdir(dir) != 0) _exit(127);
-        if (entry && entry[0]) {
-            execl(exe, exe, "profile", "--live-port", port_text, entry, (char *)NULL);
-        } else {
-            execl(exe, exe, "profile", "--live-port", port_text, (char *)NULL);
-        }
-        _exit(127);
-    }
     return (i32)pid;
 #endif
 }

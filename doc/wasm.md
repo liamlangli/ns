@@ -191,16 +191,16 @@ deployed static bundles do not reconnect to a nonexistent endpoint.
 The browser ABI supports typed scalar and enum computation, mutable globals,
 functions/control flow, UTF-8 strings including runtime concatenation and
 lexicographic comparison, checked arrays, plain structs, `ref` (lowered to
-`i32`), portable `std`, `simd`, `nn`, `trace`, `shader` (WGSL metadata),
+`i32`), portable `std`, `simd`, `nn`, `shader` (WGSL metadata),
 browser `gpu`, canvas-backed `view` (including WebXR `view_immersive_*` and
 `view_hand*`), `ui`, and browser subsets of `os` (portable subset), `io`
 (preloaded images and GLB), `audio` (Web Audio), `compress` (gzip/zlib),
-`storage` (`localStorage` KV and in-memory blob cache), and `net` (see
+and `net` (see
 `lib/wasm/README.md`). Arrays use a wasm32 descriptor containing data, length,
 and capacity; plain structs use compiler-resolved field offsets in linear
 memory. Unsupported dynamic or host-only operations produce source-located
 build diagnostics; in particular arbitrary `any`, unions, task/async, closures,
-dicts/sets, and the `http`, `sono`, `camera`, `desktop`, `secure`, `term`,
+dicts/sets, and the `http`, `desktop`,
 `archive`, and `json` modules are not browser features. The browser event loop
 remains owned by the generated shell, so `view_run` is nonblocking and the
 exported `frame` function is the frame callback.

@@ -56,25 +56,9 @@ windows)
     cat >test/modules_test.ns <<'NS'
 use std
 use io
-use secure
-use storage
 use gpu
 
 fn main() {
-    secure_close(-1)
-    let rnd = secure_random_hex(16)
-    assert rnd.len == 32
-    let h = secure_password_hash("correct-horse-battery")
-    assert h.len == 100
-    assert secure_password_verify("correct-horse-battery", h)
-    assert !secure_password_verify("wrong-password-123", h)
-    let db = storage_db_open(":memory:")
-    assert storage_db_exec(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO t (name) VALUES ('ns');")
-    let st = storage_db_prepare(db, "SELECT name FROM t;")
-    assert storage_stmt_step(st) == STORAGE_STEP_ROW
-    assert storage_stmt_column_str(st, 0) == "ns"
-    storage_stmt_finalize(st)
-    storage_db_close(db)
     let src_pixels = [u8](16)
     for i in 0 to 16 { src_pixels[i] = (i * 17) as u8 }
     let src_image = io_image { 2, 2, 4, src_pixels }

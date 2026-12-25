@@ -150,7 +150,7 @@ int main(void) {
               "project test creates additional service declarations.");
     ns_project_spec app = app_spec(
         app_root, runtime,
-        "use std\nuse task\nuse net\nuse storage\nuse compress\nuse audio\nfn main() { print(`generated`) }\n",
+        "use std\nuse task\nuse net\nuse compress\nuse audio\nfn main() { print(`generated`) }\n",
         asset_paths("assets"));
 #if defined(__APPLE__)
     char app_icon_source[PATH_MAX];
@@ -164,7 +164,6 @@ int main(void) {
     char pbx[PATH_MAX], linked[PATH_MAX], xlocal[PATH_MAX], xgenerated[PATH_MAX], bridge_header[PATH_MAX];
     char view_osx[PATH_MAX], view_ios[PATH_MAX], view_gamepad[PATH_MAX], os_ios[PATH_MAX];
     char gpu_metal[PATH_MAX], ui_native[PATH_MAX], net_native[PATH_MAX], io_apple[PATH_MAX], io_header[PATH_MAX];
-    char storage_db[PATH_MAX], storage_apple[PATH_MAX], storage_module[PATH_MAX];
     char compress_native[PATH_MAX], compress_header[PATH_MAX], compress_module[PATH_MAX];
     char audio_native[PATH_MAX], audio_header[PATH_MAX], audio_module[PATH_MAX];
     char task_module[PATH_MAX], net_module[PATH_MAX], ui_asset[PATH_MAX], ios_plist[PATH_MAX];
@@ -186,9 +185,6 @@ int main(void) {
     path(net_native, app_root, "bin/demo-app.nsproject/Native/src/net.c");
     path(io_apple, app_root, "bin/demo-app.nsproject/Native/src/io.image.apple.c");
     path(io_header, app_root, "bin/demo-app.nsproject/Native/include/io.internal.h");
-    path(storage_db, app_root, "bin/demo-app.nsproject/Native/src/storage.db.c");
-    path(storage_apple, app_root, "bin/demo-app.nsproject/Native/src/storage.apple.m");
-    path(storage_module, app_root, "bin/demo-app.nsproject/Resources/storage.ns");
     path(compress_native, app_root, "bin/demo-app.nsproject/Native/src/compress.c");
     path(compress_header, app_root, "bin/demo-app.nsproject/Native/include/compress.h");
     path(compress_module, app_root, "bin/demo-app.nsproject/Resources/compress.ns");
@@ -249,9 +245,6 @@ int main(void) {
               "iOS application views accept simultaneous touch contacts.");
     ns_expect(text_has(view_ios, "delaysTouchesEnded = NO"),
               "iOS gesture recognizers deliver each touch end without waiting for the whole gesture.");
-    ns_expect(access(storage_db, R_OK) == 0 && access(storage_apple, R_OK) == 0 && access(storage_module, R_OK) == 0 &&
-                  text_has(pbx, "storage.ns in Resources") && text_has(pbx, "-lsqlite3"),
-              "Xcode app targets embed UserDefaults KV storage and platform SQLite.");
     ns_expect(access(compress_native, R_OK) == 0 && access(compress_header, R_OK) == 0 &&
                   access(compress_module, R_OK) == 0 && text_has(pbx, "compress.ns in Resources") &&
                   !text_has(pbx, "zstd") && text_has(pbx, "-lz"),
@@ -340,9 +333,9 @@ int main(void) {
 #endif
     ns_expect(text_has(ios_plist, "<string>_example._tcp</string>") &&
                   text_has(ios_plist, "<string>_example._udp</string>") &&
-                  text_has(ios_plist, "<string>_nsprofile._tcp</string>") &&
+                  !text_has(ios_plist, "_nsprofile._tcp") &&
                   !text_has(vision_plist, "_example._tcp"),
-              "iOS app Bonjour services preserve profiler discovery and stay platform scoped.");
+              "iOS app Bonjour services stay platform scoped.");
     ns_expect(text_has(ios_plist, "UIInterfaceOrientationPortraitUpsideDown") &&
                   text_has(ios_plist, "UISupportedInterfaceOrientations~ipad"),
               "Xcode iOS app declares every supported phone and tablet orientation.");
@@ -386,7 +379,7 @@ int main(void) {
               "Xcode configuration escapes executable paths without embedding shell-breaking quotes.");
     ns_expect(text_has(xgenerated, "-Wno-shorten-64-to-32") && !text_has(xgenerated, "ZSTD") &&
                   !text_has(pbx, "\"-framework\", AppIntents") &&
-                  text_has(pbx, "NSProjectGeneratorVersion = 24") &&
+                  text_has(pbx, "NSProjectGeneratorVersion = 25") &&
                   text_has(pbx, "XROS_DEPLOYMENT_TARGET = 26.0"),
               "Xcode configuration keeps intentional embedded ABI narrowing quiet without linking unused AppIntents services.");
     ns_expect(text_has(pbx, "Cook Textures") && text_has(pbx, "--platform") &&
@@ -427,7 +420,7 @@ int main(void) {
                                  "DEVELOPMENT_TEAM = IOSDEBUG1;") &&
                   replace_text_after(pbx, "4E5350520000004800000016 /* Release */", "DEVELOPMENT_TEAM = \"\";",
                                      "DEVELOPMENT_TEAM = IOSRELSE2;") &&
-                  replace_text_after(pbx, "NSProjectGeneratorVersion = 24;", "NSProjectGeneratorVersion = 24;",
+                  replace_text_after(pbx, "NSProjectGeneratorVersion = 25;", "NSProjectGeneratorVersion = 25;",
                                      "NSProjectGeneratorVersion = 18;"),
               "project test simulates iOS signing choices before a structural refresh.");
     ns_expect(ns_project_generate_xcode(&app), "Xcode structural project refresh succeeds.");
@@ -533,7 +526,7 @@ int main(void) {
     path(emu_bridge, emu_root, "bin/demo-app.nsproject/Sources/NSBridge.c");
     path(emu_cpu, emu_root, "bin/demo-app.nsproject/Runtime/src/ns_cpu.c");
     ns_expect(text_has(emu_pbx, "Build NS Image") && text_has(emu_pbx, "--cpu -o") &&
-                  text_has(emu_pbx, "LinkedProject.nsc") && text_has(emu_pbx, "ShippedPatch.nsc") &&
+                  text_has(emu_pbx, "LinkedProject.nsc") &&
                   !text_has(emu_pbx, "Compile NS Program") && !text_has(emu_pbx, "ns_program.o"),
               "Xcode emu app switches to a build phase that writes the ns_cpu image into the bundle.");
     ns_expect(text_has(emu_bridge, "ns_cpu_load") && text_has(emu_bridge, "ns_embedded_cpu_resolve") &&
@@ -549,37 +542,7 @@ int main(void) {
     ns_expect(access(emu_fp4_hdr, R_OK) == 0 && access(emu_wg_hdr, R_OK) == 0 &&
                   access(emu_wgsl_hdr, R_OK) == 0 && access(emu_dl_hdr, R_OK) == 0,
               "Xcode project runtime copies ns_fp4.h, ns_workgroup.h, ns_wgsl.h and ns_dl.h.");
-    ns_expect(!text_has(emu_bridge, "ns_patch_update"), "Xcode app without a patch URL never checks for patches.");
-    char emu_patch[PATH_MAX];
-    path(emu_patch, emu_root, "bin/demo-app.nsproject/Runtime/src/ns_patch.c");
-    emu_app.patch_url = ns_str_cstr("http://10.0.0.2:8080/games/demo \"app\".nsapp");
-    emu_app.patch_name = ns_str_cstr("demo-app");
-    emu_app.patch_base_version = 7;
-    ns_expect(ns_project_generate_xcode(&emu_app), "Xcode emu app with a patch URL generates.");
-    ns_expect(text_has(emu_bridge, "ns_patch_update(&config, &state)") &&
-                  text_has(emu_bridge, "http://10.0.0.2:8080/games/demo \\\"app\\\".nsapp") &&
-                  text_has(emu_bridge, "ns_app_patch_base = 7u") && text_has(emu_bridge, "NS_PATCH_MODE_EMU") &&
-                  text_has(emu_bridge, "ns_app_fallback(resource_root, \"LinkedProject.nsc\"") &&
-                  access(emu_patch, R_OK) == 0,
-              "Xcode emu app installs the newest patch before it loads its image, and falls back when it does not load.");
     emu_app.link_emu = false;
-    ns_expect(ns_project_generate_xcode(&emu_app) && text_has(emu_bridge, "NS_PATCH_MODE_EVAL") &&
-                  text_has(emu_bridge, "ns_app_enter(resource_root, \"LinkedProject.ns\""),
-              "Xcode eval app checks the same patch URL for its linked source.");
-    char emu_linked[PATH_MAX], emu_shipped[PATH_MAX];
-    path(emu_linked, emu_root, "bin/demo-app.nsproject/Generated/LinkedProject.ns");
-    path(emu_shipped, emu_root, "bin/demo-app.nsproject/Generated/ShippedPatch.ns");
-    {
-        const char *shipped_program = "fn main() { print(`shipped-patch`) }\n";
-        FILE *shipped_file = fopen(emu_shipped, "wb");
-        ns_expect(shipped_file &&
-                      fwrite(shipped_program, 1, strlen(shipped_program), shipped_file) == strlen(shipped_program) &&
-                      fclose(shipped_file) == 0 && ns_project_generate_xcode(&emu_app) &&
-                      text_has(emu_linked, "shipped-patch") && !text_has(emu_linked, "use view"),
-                  "Xcode eval app runs the shipped patch program.");
-        remove(emu_shipped);
-    }
-    emu_app.patch_url = ns_str_null;
     ns_expect(ns_project_generate_xcode(&emu_app) && !text_has(emu_pbx, "Build NS Image") &&
                   text_has(emu_bridge, "ns_eval("),
               "Xcode app switches from emu back to the interpreter.");

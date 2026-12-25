@@ -267,8 +267,7 @@ ns_lib* ns_lib_import(ns_vm *vm, ns_str lib_name) {
 
     // These modules are VM-internal (interpreted ns, no dylib).
     if (ns_str_equals(lib_name, ns_str_cstr("std")) || ns_str_equals(lib_name, ns_str_cstr("simd")) ||
-        ns_str_equals(lib_name, ns_str_cstr("shader")) || ns_str_equals(lib_name, ns_str_cstr("task")) ||
-        ns_str_equals(lib_name, ns_str_cstr("trace"))) {
+        ns_str_equals(lib_name, ns_str_cstr("shader")) || ns_str_equals(lib_name, ns_str_cstr("task"))) {
         vm->libs[lib_index].path = ns_str_null;
         vm->libs[lib_index].lib = ns_null;
         return &vm->libs[lib_index];

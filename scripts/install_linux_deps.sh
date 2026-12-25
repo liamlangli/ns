@@ -3,7 +3,7 @@
 set -eu
 
 # Install the Linux/WSL packages `make` needs to compile ns:
-#   build-essential libreadline-dev libffi-dev libsqlite3-dev libssl-dev
+#   build-essential libreadline-dev libffi-dev
 # and the ones its feature modules need: Wayland for `view`, Vulkan plus
 # shaderc for `gpu`.
 # curl is used by the third_party download scripts; pkg-config is optional.
@@ -13,10 +13,10 @@ set -eu
 # downloaded and extracted into $HOME/.local/ns-deps (override with
 # NS_LINUX_DEPS). The Makefile searches that prefix automatically.
 
-pkgs="build-essential libreadline-dev libffi-dev libsqlite3-dev libssl-dev libpng-dev libjpeg-dev pkg-config curl"
+pkgs="build-essential libreadline-dev libffi-dev libpng-dev libjpeg-dev pkg-config curl"
 feature_pkgs="libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev libshaderc-dev"
 optional_pkgs="nodejs"
-dev_pkgs="libreadline-dev libffi-dev libsqlite3-dev"
+dev_pkgs="libreadline-dev libffi-dev"
 prefix="${NS_LINUX_DEPS:-${HOME}/.local/ns-deps}"
 multiarch=$(gcc -print-multiarch 2>/dev/null || true)
 if test -z "$multiarch"; then
@@ -30,21 +30,19 @@ syslib="/usr/lib/${multiarch}"
 
 have_system_headers() {
     test -f /usr/include/readline/readline.h &&
-        test -f /usr/include/sqlite3.h &&
         {
             test -f /usr/include/ffi.h ||
                 test -f /usr/include/${multiarch}/ffi.h
         }
 }
 
-# The view, gpu and secure modules link against these. bin/ns itself does not,
+# The io, view and gpu modules link against these. bin/ns itself does not,
 # so a host without them still builds the interpreter and every test that does
 # not load a native module.
 have_feature_headers() {
     test -f /usr/include/wayland-client.h &&
         test -f /usr/include/vulkan/vulkan.h &&
         test -f /usr/include/shaderc/shaderc.h &&
-        test -f /usr/include/openssl/ssl.h &&
         test -f /usr/include/png.h &&
         test -f /usr/include/jpeglib.h
 }
@@ -53,14 +51,13 @@ warn_missing_feature_headers() {
     if have_feature_headers; then
         return 0
     fi
-    printf 'warning: Wayland, Vulkan, shaderc, OpenSSL, libpng or libjpeg headers are missing;\n' >&2
-    printf '         the io, view, gpu and secure modules will not build.\n' >&2
-    printf '         install: sudo apt-get install -y %s libssl-dev libpng-dev libjpeg-dev\n' "$feature_pkgs" >&2
+    printf 'warning: Wayland, Vulkan, shaderc, libpng or libjpeg headers are missing;\n' >&2
+    printf '         the io, view and gpu modules will not build.\n' >&2
+    printf '         install: sudo apt-get install -y %s libpng-dev libjpeg-dev\n' "$feature_pkgs" >&2
 }
 
 have_prefix_headers() {
     test -f "${prefix}/usr/include/readline/readline.h" &&
-        test -f "${prefix}/usr/include/sqlite3.h" &&
         {
             test -f "${prefix}/usr/include/ffi.h" ||
                 test -f "${prefix}/usr/include/${multiarch}/ffi.h"
@@ -88,7 +85,6 @@ link_system_shared() {
 fix_prefix_linker_stubs() {
     link_system_shared libreadline.so libreadline.so.8
     link_system_shared libffi.so libffi.so.8
-    link_system_shared libsqlite3.so libsqlite3.so.0
 }
 
 if have_system_headers && have_feature_headers; then
@@ -107,7 +103,7 @@ if command -v apt-get >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
         printf 'Installed Linux build packages with apt-get.\n'
         exit 0
     fi
-    printf 'error: apt-get finished but readline/ffi/sqlite headers are still missing\n' >&2
+    printf 'error: apt-get finished but readline/ffi headers are still missing\n' >&2
     exit 1
 fi
 
@@ -154,7 +150,7 @@ mkdir -p "$temporary_dir" "$prefix"
 )
 
 if ! have_prefix_headers; then
-    printf 'error: failed to extract readline/ffi/sqlite headers into %s\n' "$prefix" >&2
+    printf 'error: failed to extract readline/ffi headers into %s\n' "$prefix" >&2
     exit 1
 fi
 fix_prefix_linker_stubs

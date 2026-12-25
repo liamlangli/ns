@@ -12,7 +12,7 @@ make deps
 ```
 
 This runs `scripts/install_linux_deps.sh`, which installs `build-essential`,
-`libreadline-dev`, `libffi-dev`, `libsqlite3-dev`, `libssl-dev`, `libpng-dev`,
+`libreadline-dev`, `libffi-dev`, `libpng-dev`,
 `libjpeg-dev`, and the Wayland/Vulkan/shaderc headers needed by the `view` and
 `gpu` modules. With passwordless `sudo` it uses `apt-get`; otherwise it extracts
 the `-dev` packages into `~/.local/ns-deps` (override with `NS_LINUX_DEPS`).
@@ -21,7 +21,6 @@ Optional third-party sources can be fetched with:
 
 ```sh
 sh scripts/download_zlib.sh    # or: make zlib
-sh scripts/download_sqlite.sh
 ```
 
 Common `make` targets and options:
@@ -42,8 +41,8 @@ make cross-linux         # Linux x86_64 feature modules for cross-compilation
 ## Windows (MSVC)
 
 From a Visual Studio x64 Native Tools / Developer PowerShell (with Python 3
-available and `third_party/zlib` and `third_party/sqlite` downloaded via
-`scripts/download_zlib.sh` and `scripts/download_sqlite.sh`), run:
+available and `third_party/zlib` downloaded via
+`scripts/download_zlib.sh`), run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build_windows_msvc.ps1

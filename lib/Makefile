@@ -27,7 +27,6 @@ ifeq ($(NS_OS), $(NS_DARWIN))
 	NS_VIEW_DYLIB_DEPS = $(NS_LDFLAGS) $(NS_COCOA_LDFLAGS) $(NS_METAL_LDFLAGS) -framework GameController
 	NS_GPU_DYLIB_DEPS = $(NS_LDFLAGS) $(NS_METAL_LDFLAGS) -framework CoreVideo
 	NS_AUDIO_DYLIB_DEPS = $(NS_LDFLAGS) -framework AVFAudio -framework Foundation
-	NS_STORAGE_DYLIB_DEPS = $(NS_LDFLAGS) -framework Foundation -lsqlite3
 else ifeq ($(NS_OS), $(NS_LINUX))
 	NS_DYLIB_CREATE = -shared
 	NS_DYLIB_COMMON = -fPIC -g -Wl,-soname,$(@F) -Wl,-rpath,'$$ORIGIN'
@@ -61,7 +60,6 @@ NS_VIEW_DYLIB_DEPS ?= $(NS_DYLIB_DEPS)
 NS_GPU_DYLIB_DEPS ?= $(NS_DYLIB_DEPS)
 NS_UI_DYLIB_DEPS ?= $(NS_GPU_DYLIB_DEPS)
 NS_AUDIO_DYLIB_DEPS ?= $(NS_DYLIB_DEPS)
-NS_STORAGE_DYLIB_DEPS ?= $(NS_DYLIB_DEPS) -lsqlite3
 
 # Position-independent compile rules for the C and Objective-C feature sources.
 $(NS_BINDIR)/lib/%.o: lib/src/%.c $(NS_HEADERS) $(NS_LIB_HEADERS)
@@ -75,28 +73,22 @@ NS_OS_DYLIB = $(NS_BINDIR)/os$(NS_DYLIB_SUFFIX)
 NS_NET_DYLIB = $(NS_BINDIR)/net$(NS_DYLIB_SUFFIX)
 NS_HTTP_DYLIB = $(NS_BINDIR)/http$(NS_DYLIB_SUFFIX)
 NS_WASM_DEV_DYLIB = $(NS_BINDIR)/wasm_dev$(NS_DYLIB_SUFFIX)
-NS_TERM_DYLIB = $(NS_BINDIR)/term$(NS_DYLIB_SUFFIX)
 NS_VIEW_DYLIB = $(NS_BINDIR)/view$(NS_DYLIB_SUFFIX)
 NS_GPU_DYLIB = $(NS_BINDIR)/gpu$(NS_DYLIB_SUFFIX)
 NS_UI_DYLIB = $(NS_BINDIR)/ui$(NS_DYLIB_SUFFIX)
 NS_AUDIO_DYLIB = $(NS_BINDIR)/audio$(NS_DYLIB_SUFFIX)
 NS_COMPRESS_DYLIB = $(NS_BINDIR)/compress$(NS_DYLIB_SUFFIX)
-NS_STORAGE_DYLIB = $(NS_BINDIR)/storage$(NS_DYLIB_SUFFIX)
-NS_SONO_DYLIB = $(NS_BINDIR)/sono$(NS_DYLIB_SUFFIX)
 
 NS_IO_STATIC = $(NS_BINDIR)/libio.a
 NS_OS_STATIC = $(NS_BINDIR)/libos.a
 NS_NET_STATIC = $(NS_BINDIR)/libnet.a
 NS_HTTP_STATIC = $(NS_BINDIR)/libhttp.a
 NS_WASM_DEV_STATIC = $(NS_BINDIR)/libwasm_dev.a
-NS_TERM_STATIC = $(NS_BINDIR)/libterm.a
 NS_VIEW_STATIC = $(NS_BINDIR)/libview.a
 NS_GPU_STATIC = $(NS_BINDIR)/libgpu.a
 NS_UI_STATIC = $(NS_BINDIR)/libui.a
 NS_AUDIO_STATIC = $(NS_BINDIR)/libaudio.a
 NS_COMPRESS_STATIC = $(NS_BINDIR)/libcompress.a
-NS_STORAGE_STATIC = $(NS_BINDIR)/libstorage.a
-NS_SONO_STATIC = $(NS_BINDIR)/libsono.a
 
 NS_IO_OBJS = $(NS_BINDIR)/lib/io.o
 NS_OS_OBJS = $(NS_BINDIR)/lib/os.o
@@ -110,34 +102,26 @@ NS_AUDIO_OBJS =
 NS_ZLIB_SRCS = $(wildcard $(NS_ZLIB_DIR)/*.c)
 NS_ZLIB_OBJS = $(NS_ZLIB_SRCS:$(NS_ZLIB_DIR)/%.c=$(NS_ZLIB_OBJDIR)/%.o)
 NS_COMPRESS_OBJS = $(NS_BINDIR)/lib/compress.o $(NS_ZLIB_OBJS)
-NS_STORAGE_OBJS = $(NS_BINDIR)/lib/storage.db.o $(NS_BINDIR)/lib/storage.cache.o
-NS_SONO_OBJS = $(NS_BINDIR)/lib/sono.o
 
 ifeq ($(NS_OS), $(NS_LINUX))
 	NS_IO_OBJS += $(NS_BINDIR)/lib/io.image.linux.o
 	NS_OS_OBJS += $(NS_BINDIR)/lib/os.linux.o
-	NS_TERM_OBJS = $(NS_BINDIR)/lib/term.posix.o
 	NS_VIEW_OBJS += $(NS_BINDIR)/lib/view.linux.o $(NS_BINDIR)/lib/xdg-shell-protocol.o
 	NS_GPU_OBJS += $(NS_BINDIR)/lib/gpu.vulkan.o
-	NS_STORAGE_OBJS += $(NS_BINDIR)/lib/storage.json.o
 else ifeq ($(NS_OS), $(NS_DARWIN))
 	NS_IO_OBJS += $(NS_BINDIR)/lib/io.image.apple.o
 	NS_HTTP_OBJS += $(NS_BINDIR)/lib/http.apple.o
 	NS_OS_OBJS += $(NS_BINDIR)/lib/os.osx.o $(NS_BINDIR)/lib/os.haptic.apple.o $(NS_BINDIR)/lib/os.motion.apple.o
-	NS_TERM_OBJS = $(NS_BINDIR)/lib/term.posix.o
 	NS_VIEW_OBJS += $(NS_BINDIR)/lib/view.osx.o $(NS_BINDIR)/lib/view.gamepad.apple.o
 	NS_GPU_OBJS += $(NS_BINDIR)/lib/gpu.metal.o
 	NS_AUDIO_OBJS = $(NS_BINDIR)/lib/audio.apple.o
-	NS_STORAGE_OBJS += $(NS_BINDIR)/lib/storage.apple.o
 else ifeq ($(NS_OS), $(NS_WIN))
 	NS_IO_OBJS += $(NS_BINDIR)/lib/io.image.win.o
 	# A DLL cannot import from the ns executable, so the file helpers os.c
 	# shares with the host are linked into the module itself.
 	NS_OS_OBJS += $(NS_BINDIR)/lib/os.win.o $(NS_BINDIR)/src/ns_os.o $(NS_BINDIR)/src/ns_type.o
-	NS_TERM_OBJS = $(NS_BINDIR)/lib/term.win.o
 	NS_VIEW_OBJS += $(NS_BINDIR)/lib/view.win.o
 	NS_GPU_OBJS += $(NS_BINDIR)/lib/gpu.dx12.o
-	NS_STORAGE_OBJS += $(NS_BINDIR)/lib/storage.json.o
 endif
 
 $(NS_IO_OBJS): lib/include/io.internal.h
@@ -153,13 +137,10 @@ NS_STD_SHARED = \
 	$(NS_NET_DYLIB) \
 	$(NS_HTTP_DYLIB) \
 	$(NS_WASM_DEV_DYLIB) \
-	$(NS_TERM_DYLIB) \
 	$(NS_GPU_DYLIB) \
 	$(NS_VIEW_DYLIB) \
 	$(NS_UI_DYLIB) \
-	$(NS_COMPRESS_DYLIB) \
-	$(NS_STORAGE_DYLIB) \
-	$(NS_SONO_DYLIB)
+	$(NS_COMPRESS_DYLIB)
 
 NS_STD_STATIC = \
 	$(NS_IO_STATIC) \
@@ -167,13 +148,10 @@ NS_STD_STATIC = \
 	$(NS_NET_STATIC) \
 	$(NS_HTTP_STATIC) \
 	$(NS_WASM_DEV_STATIC) \
-	$(NS_TERM_STATIC) \
 	$(NS_GPU_STATIC) \
 	$(NS_VIEW_STATIC) \
 	$(NS_UI_STATIC) \
-	$(NS_COMPRESS_STATIC) \
-	$(NS_STORAGE_STATIC) \
-	$(NS_SONO_STATIC)
+	$(NS_COMPRESS_STATIC)
 
 ifeq ($(NS_OS), $(NS_DARWIN))
 	NS_STD_SHARED += $(NS_AUDIO_DYLIB)
@@ -223,9 +201,6 @@ $(NS_HTTP_DYLIB): $(NS_HTTP_OBJS) $(NS_NET_DYLIB) | $(NS_BINDIR)
 $(NS_WASM_DEV_DYLIB): $(NS_WASM_DEV_OBJS) | $(NS_BINDIR)
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $^ -o $@ $(NS_DYLIB_DEPS)
 
-$(NS_TERM_DYLIB): $(NS_TERM_OBJS) | $(NS_BINDIR)
-	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $^ -o $@ $(NS_DYLIB_DEPS)
-
 $(NS_GPU_DYLIB): $(NS_GPU_OBJS) $(if $(filter $(NS_WIN),$(NS_OS)),$(NS_VIEW_DYLIB),) | $(NS_BINDIR)
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $(NS_GPU_OBJS) $(if $(filter $(NS_WIN),$(NS_OS)),$(NS_VIEW_DYLIB),) -o $@ $(NS_GPU_DYLIB_DEPS)
 
@@ -238,9 +213,6 @@ $(NS_UI_DYLIB): $(NS_UI_OBJS) $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(
 $(NS_AUDIO_DYLIB): $(NS_AUDIO_OBJS) | $(NS_BINDIR)
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $^ -o $@ $(NS_AUDIO_DYLIB_DEPS)
 
-$(NS_STORAGE_DYLIB): $(NS_STORAGE_OBJS) | $(NS_BINDIR)
-	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $^ -o $@ $(NS_STORAGE_DYLIB_DEPS)
-
 $(NS_IO_STATIC): $(NS_IO_OBJS) | $(NS_BINDIR)
 	$(Q)$(call ns_step,AR,$@,hide) $(NS_AR) rcs $@ $^
 $(NS_OS_STATIC): $(NS_OS_OBJS) | $(NS_BINDIR)
@@ -251,8 +223,6 @@ $(NS_HTTP_STATIC): $(NS_HTTP_OBJS) | $(NS_BINDIR)
 	$(Q)$(call ns_step,AR,$@,hide) $(NS_AR) rcs $@ $^
 $(NS_WASM_DEV_STATIC): $(NS_WASM_DEV_OBJS) | $(NS_BINDIR)
 	$(Q)$(call ns_step,AR,$@,hide) $(NS_AR) rcs $@ $^
-$(NS_TERM_STATIC): $(NS_TERM_OBJS) | $(NS_BINDIR)
-	$(Q)$(call ns_step,AR,$@,hide) $(NS_AR) rcs $@ $^
 $(NS_GPU_STATIC): $(NS_GPU_OBJS) | $(NS_BINDIR)
 	$(Q)$(call ns_step,AR,$@,hide) $(NS_AR) rcs $@ $^
 $(NS_VIEW_STATIC): $(NS_VIEW_OBJS) | $(NS_BINDIR)
@@ -260,19 +230,6 @@ $(NS_VIEW_STATIC): $(NS_VIEW_OBJS) | $(NS_BINDIR)
 $(NS_UI_STATIC): $(NS_UI_OBJS) | $(NS_BINDIR)
 	$(Q)$(call ns_step,AR,$@,hide) $(NS_AR) rcs $@ $^
 $(NS_AUDIO_STATIC): $(NS_AUDIO_OBJS) | $(NS_BINDIR)
-	$(Q)$(call ns_step,AR,$@,hide) $(NS_AR) rcs $@ $^
-$(NS_STORAGE_STATIC): $(NS_STORAGE_OBJS) | $(NS_BINDIR)
-	$(Q)$(call ns_step,AR,$@,hide) $(NS_AR) rcs $@ $^
-
-# The synthesizer is portable C with no platform dependency beyond libm. It
-# renders every sample on the CPU, so it stays optimized in debug builds too.
-$(NS_BINDIR)/lib/sono.o: lib/src/sono.c $(NS_HEADERS) $(NS_LIB_HEADERS) | $(NS_DIRS)
-	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -g $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS) -O2
-
-$(NS_SONO_DYLIB): $(NS_SONO_OBJS) | $(NS_BINDIR)
-	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $(NS_SONO_OBJS) -o $@ $(NS_DYLIB_DEPS)
-
-$(NS_SONO_STATIC): $(NS_SONO_OBJS) | $(NS_BINDIR)
 	$(Q)$(call ns_step,AR,$@,hide) $(NS_AR) rcs $@ $^
 
 # The source wildcards above are expanded before the download runs, so the first
@@ -292,41 +249,6 @@ else
 $(NS_COMPRESS_STATIC): $(NS_COMPRESS_OBJS) | $(NS_BINDIR)
 	$(Q)$(call ns_step,AR,$@,hide) $(NS_AR) rcs $@ $^
 endif
-
-# Camera remains a feature library; never link AVFoundation into the interpreter.
-ifeq ($(NS_OS), $(NS_DARWIN))
-NS_STD_SHARED += $(NS_BINDIR)/camera$(NS_DYLIB_SUFFIX)
-NS_STD_STATIC += $(NS_BINDIR)/libcamera.a
-std: $(NS_BINDIR)/camera$(NS_DYLIB_SUFFIX) $(NS_BINDIR)/libcamera.a
-shared: $(NS_BINDIR)/camera$(NS_DYLIB_SUFFIX)
-static: $(NS_BINDIR)/libcamera.a
-$(NS_BINDIR)/lib/camera.apple.o: lib/src/camera.apple.m $(NS_HEADERS) $(NS_LIB_HEADERS) | $(NS_DIRS)
-	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -fobjc-arc -g $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS)
-$(NS_BINDIR)/camera$(NS_DYLIB_SUFFIX): $(NS_BINDIR)/lib/camera.apple.o
-	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $^ -o $@ -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework Foundation
-$(NS_BINDIR)/libcamera.a: $(NS_BINDIR)/lib/camera.apple.o
-	$(Q)$(call ns_step,AR,$@,hide) $(NS_AR) rcs $@ $^
-endif
-
-# TLS and credentials remain an FFI feature, never part of the interpreter.
-NS_SECURE_DYLIB = $(NS_BINDIR)/secure$(NS_DYLIB_SUFFIX)
-NS_SECURE_STATIC = $(NS_BINDIR)/libsecure.a
-NS_STD_SHARED += $(NS_SECURE_DYLIB)
-NS_STD_STATIC += $(NS_SECURE_STATIC)
-ifeq ($(NS_OS), $(NS_DARWIN))
-NS_SECURE_DEPS = -framework Security -framework CoreFoundation
-else ifeq ($(NS_OS), $(NS_WIN))
-NS_SECURE_DEPS = -lssl -lcrypto -lws2_32 -ladvapi32
-else
-NS_SECURE_DEPS = -lssl -lcrypto -ldl
-endif
-$(NS_SECURE_DYLIB): $(NS_BINDIR)/lib/secure.o | $(NS_BINDIR)
-	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $^ -o $@ $(NS_SECURE_DEPS)
-$(NS_SECURE_STATIC): $(NS_BINDIR)/lib/secure.o | $(NS_BINDIR)
-	$(Q)$(call ns_step,AR,$@,hide) $(NS_AR) rcs $@ $^
-
-std: $(NS_SECURE_DYLIB) $(NS_SECURE_STATIC)
-shared: $(NS_SECURE_DYLIB)
 
 # Desktop capture/window services stay out of the language runtime.
 NS_DESKTOP_DYLIB = $(NS_BINDIR)/desktop$(NS_DYLIB_SUFFIX)

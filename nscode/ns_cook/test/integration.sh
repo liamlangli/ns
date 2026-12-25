@@ -71,12 +71,6 @@ cmp "$temporary/bin/mac-output/res/tex/icon's name.png.nstex" "$temporary/bin/dr
 NS_ASTCENC=/missing/astcenc \
     "$NS_EXECUTABLE" run "$temporary" > "$temporary/run.log" 2>&1
 grep -q 'ns_cook native run passed' "$temporary/run.log"
-sed 's/target = "exec"/target = "eval"/' "$temporary/ns.mod" > "$temporary/patch.mod"
-mv "$temporary/patch.mod" "$temporary/ns.mod"
-NS_ASTCENC=/missing/astcenc \
-    "$NS_EXECUTABLE" patch --cook-platform ios "$temporary" > "$temporary/patch.log" 2>&1
-test -s "$temporary/bin/ns-cook-run-test_patch/ns-cook-run-test.nsapp"
-test ! -e "$temporary/bin/ns-cook-run-test_patch/cook-staging"
 mkdir -p "$temporary/bin/linked-output"
 ln -s "$temporary/res" "$temporary/bin/linked-output/res"
 if "$launcher" "$temporary" ios "$temporary/bin/linked-output" > "$temporary/symlink.log" 2>&1; then

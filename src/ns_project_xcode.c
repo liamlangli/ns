@@ -121,7 +121,7 @@ static ns_bool ns_xcode_file_exists(const char *path) {
 // `expects_assets` is the project-attribute line the packaged paths of this
 // manifest produce, so a project generated for a different set of them, or for
 // none, is regenerated rather than left carrying the wrong resources.
-#define NS_XCODE_GENERATOR_VERSION "24"
+#define NS_XCODE_GENERATOR_VERSION "25"
 
 static ns_bool ns_xcode_generated_project_needs_upgrade(const char *path, const char *expects_assets,
                                                         ns_bool expects_app_icon, ns_bool expects_link_native,
@@ -714,7 +714,6 @@ static const char *const ns_xcode_runtime_sources[] = {
     "ns_fmt.c",
     "ns_type.c",
     "ns_profile.c",
-    "ns_profile_live.c",
     "ns_os.c",
     "ns_token.c",
     "ns_ast.c",
@@ -731,14 +730,12 @@ static const char *const ns_xcode_runtime_sources[] = {
     "ns_wgsl.c",
     "ns_native_rt.c",
     "ns_cpu.c",
-    "ns_patch.c",
 };
 
 static const char *const ns_xcode_feature_sources[] = {
     "io.c",
     "io.image.apple.c",
     "net.c",
-    "secure.c",
     "os.c",
     "os.git.c",
     "os.ssh.c",
@@ -754,35 +751,25 @@ static const char *const ns_xcode_feature_sources[] = {
     "gpu.c",
     "gpu.metal.m",
     "ui.c",
-    "storage.db.c",
-    "storage.cache.c",
-    "storage.apple.m",
     "compress.c",
     "audio.apple.m",
-    "camera.apple.m",
-    "sono.c",
 };
 
 static const char *const ns_xcode_feature_headers[] = {
     "io.internal.h",
     "net.h",
-    "secure.h",
     "os.h",
     "view.h",
     "gpu.h",
     "gpu_const.h",
-    "storage.h",
-    "storage.internal.h",
     "compress.h",
     "audio.h",
-    "camera.h",
-    "sono.h",
 };
 
 static const char *const ns_xcode_resource_modules[] = {
     "std.ns", "shader.ns", "simd.ns", "task.ns", "view.ns", "ui.ns", "os.ns", "gpu.ns", "io.ns", "net.ns",
-    "secure.ns", "storage.ns", "compress.ns", "audio.ns", "camera.ns",
-    "sono.ns", "nn.ns", "trace.ns", "nsfont.ns",
+    "compress.ns", "audio.ns",
+    "nn.ns", "nsfont.ns",
     "safetensors.ns", "whisper_ops.ns", "whisper_encoder.ns", "whisper_decoder.ns",
     "whisper_tokenizer.ns", "whisper.ns",
 };
@@ -802,14 +789,12 @@ static const char *const ns_xcode_runtime_headers[] = {
     "ns_wgsl.h",
     "ns_workgroup.h",
     "ns_profile.h",
-    "ns_profile_live.h",
     "ns_native_rt.h",
     "ns_fp4.h",
     "ns_cpu.h",
     "ns_cpu_isa.h",
     "os/ns_os.h",
     "ns_dl.h",
-    "ns_patch.h",
     "ns_sha256_core.h",
 };
 
@@ -969,13 +954,12 @@ static ns_bool ns_xcode_validate_modules(const char *linked_source) {
         while (p < end && ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) ++p;
         size_t len = (size_t)(p - start);
         if ((len == 3 && strncmp(start, "std", len) == 0) || (len == 4 && strncmp(start, "task", len) == 0) ||
-            (len == 6 && strncmp(start, "shader", len) == 0) || (len == 5 && strncmp(start, "trace", len) == 0) ||
+            (len == 6 && strncmp(start, "shader", len) == 0) ||
             (len == 4 && strncmp(start, "simd", len) == 0) || (len == 4 && strncmp(start, "view", len) == 0) ||
             (len == 2 && strncmp(start, "nn", len) == 0) || (len == 2 && strncmp(start, "ui", len) == 0) || (len == 2 && strncmp(start, "os", len) == 0) ||
             (len == 3 && strncmp(start, "gpu", len) == 0) || (len == 2 && strncmp(start, "io", len) == 0) ||
-            (len == 6 && strncmp(start, "secure", len) == 0) || (len == 3 && strncmp(start, "net", len) == 0) || (len == 7 && strncmp(start, "storage", len) == 0) ||
-            (len == 8 && strncmp(start, "compress", len) == 0) || (len == 5 && strncmp(start, "audio", len) == 0) || (len == 6 && strncmp(start, "camera", len) == 0) ||
-            (len == 4 && strncmp(start, "sono", len) == 0) ||
+            (len == 3 && strncmp(start, "net", len) == 0) ||
+            (len == 8 && strncmp(start, "compress", len) == 0) || (len == 5 && strncmp(start, "audio", len) == 0) ||
             (len == 6 && strncmp(start, "nsfont", len) == 0) ||
             (len == 11 && strncmp(start, "safetensors", len) == 0) ||
             (len == 11 && strncmp(start, "whisper_ops", len) == 0) ||
@@ -988,102 +972,29 @@ static ns_bool ns_xcode_validate_modules(const char *linked_source) {
         }
         fprintf(stderr,
                 "project: module '%.*s' requires external FFI, which generated Apple apps do not support; "
-                "use only embedded Apple modules std, nn, task, shader, simd, trace, view, ui, os, gpu, io, net, secure, storage, compress, audio, camera, and sono\n",
+                "use only embedded Apple modules std, nn, task, shader, simd, view, ui, os, gpu, io, net, compress, and audio\n",
                 (int)len, start);
         return false;
     }
     return true;
 }
 
-// `s` as the body of a C string literal.
-static ns_bool ns_xcode_append_c_string(ns_xcode_buffer *buffer, ns_str s) {
-    for (i32 i = 0; i < s.len; i++) {
-        unsigned char c = (unsigned char)s.data[i];
-        ns_bool ok = c == '"' || c == '\\' ? ns_xcode_buffer_appendf(buffer, "\\%c", c)
-                     : c < 0x20 || c >= 0x7f ? ns_xcode_buffer_appendf(buffer, "\\%03o", c)
-                                             : ns_xcode_buffer_appendf(buffer, "%c", c);
-        if (!ok) return false;
-    }
-    return true;
-}
-
 // How an interpreted app enters its resource directory and finds the program
-// file. With a manifest `patch` URL it first brings itself up to the newest
-// published patch (doc/patch.md) and runs from that snapshot; NS_PATCH_URL in
-// the environment overrides the URL for testing. `ns_app_fallback` sends a
-// patched app back to the files it shipped with when the patch cannot load.
-static ns_bool ns_xcode_append_app_enter(ns_xcode_buffer *out, const ns_project_spec *spec) {
-    if (spec->patch_url.len == 0) {
-        return ns_xcode_buffer_appendf(out,
-            "static char ns_app_status[1024];\n"
-            "\n"
-            "static int ns_app_enter(const char *resource_root, const char *code, char *program, size_t size) {\n"
-            "    if (chdir(resource_root) != 0) {\n"
-            "        snprintf(ns_app_status, sizeof(ns_app_status), \"Could not enter resource directory: %%s\", resource_root);\n"
-            "        fprintf(stderr, \"ns: %%s\\n\", ns_app_status);\n"
-            "        return 0;\n"
-            "    }\n"
-            "    snprintf(program, size, \"%%s/%%s\", resource_root, code);\n"
-            "    return 1;\n"
-            "}\n"
-            "\n"
-            "__attribute__((unused)) static int ns_app_fallback(const char *resource_root, const char *code, char *program, size_t size) {\n"
-            "    (void)resource_root; (void)code; (void)program; (void)size;\n"
-            "    return 0;\n"
-            "}\n"
-            "\n");
-    }
-    ns_bool ok = ns_xcode_buffer_appendf(out, "#include \"ns_patch.h\"\n\nstatic const char ns_app_patch_url[] = \"") &&
-                 ns_xcode_append_c_string(out, spec->patch_url) &&
-                 ns_xcode_buffer_appendf(out, "\";\nstatic const char ns_app_patch_name[] = \"") &&
-                 ns_xcode_append_c_string(out, spec->patch_name) &&
-                 ns_xcode_buffer_appendf(out, "\";\nstatic const char ns_app_patch_base_label[] = \"") &&
-                 ns_xcode_append_c_string(out, spec->patch_base_label) &&
-                 ns_xcode_buffer_appendf(out, "\";\nstatic const unsigned ns_app_patch_base = %uu;\n", spec->patch_base_version);
-    return ok && ns_xcode_buffer_appendf(out,
-        "static const int ns_app_patch_mode = %s;\n"
-        "static unsigned ns_app_patch_version;\n"
+// file.
+static ns_bool ns_xcode_append_app_enter(ns_xcode_buffer *out) {
+    return ns_xcode_buffer_appendf(out,
         "static char ns_app_status[1024];\n"
         "\n"
         "static int ns_app_enter(const char *resource_root, const char *code, char *program, size_t size) {\n"
-        "    const char *url = getenv(\"NS_PATCH_URL\");\n"
-        "    ns_patch_config config = {0};\n"
-        "    config.url = url && url[0] ? url : ns_app_patch_url;\n"
-        "    config.name = ns_app_patch_name;\n"
-        "    config.mode = (ns_patch_mode)ns_app_patch_mode;\n"
-        "    config.base_dir = resource_root;\n"
-        "    config.base_version = ns_app_patch_base;\n"
-        "    config.base_label = ns_app_patch_base_label;\n"
-        "    ns_patch_state state;\n"
-        "    ns_patch_update(&config, &state);\n"
-        "    fprintf(stdout, \"ns: %%s\\n\", state.message);\n"
-        "    ns_app_patch_version = state.patched ? state.version : 0;\n"
-        "    ns_patch_publish_version(state.version);\n"
-        "    ns_patch_publish_label(state.label);\n"
-        "    const char *root = state.patched ? state.root : resource_root;\n"
-        "    if (chdir(root) != 0) {\n"
-        "        snprintf(ns_app_status, sizeof(ns_app_status), \"Could not enter resource directory: %%s\", root);\n"
+        "    if (chdir(resource_root) != 0) {\n"
+        "        snprintf(ns_app_status, sizeof(ns_app_status), \"Could not enter resource directory: %%s\", resource_root);\n"
         "        fprintf(stderr, \"ns: %%s\\n\", ns_app_status);\n"
         "        return 0;\n"
         "    }\n"
-        "    if (state.patched) snprintf(program, size, \"%%s\", state.code);\n"
-        "    else snprintf(program, size, \"%%s/%%s\", resource_root, code);\n"
-        "    return 1;\n"
-        "}\n"
-        "\n"
-        "// The installed patch does not load: forget it and run the shipped files.\n"
-        "__attribute__((unused)) static int ns_app_fallback(const char *resource_root, const char *code, char *program, size_t size) {\n"
-        "    if (ns_app_patch_version == 0) return 0;\n"
-        "    fprintf(stderr, \"ns: patch %%u does not load; running the shipped program\\n\", ns_app_patch_version);\n"
-        "    ns_patch_discard(NULL, ns_app_patch_name, ns_app_patch_version);\n"
-        "    ns_app_patch_version = 0;\n"
-        "    ns_patch_publish_version(ns_app_patch_base);\n"
-        "    ns_patch_publish_label(ns_app_patch_base_label);\n"
-        "    if (chdir(resource_root) != 0) return 0;\n"
         "    snprintf(program, size, \"%%s/%%s\", resource_root, code);\n"
         "    return 1;\n"
         "}\n"
-        "\n", spec->link_emu ? "NS_PATCH_MODE_EMU" : "NS_PATCH_MODE_EVAL");
+        "\n");
 }
 
 static ns_bool ns_xcode_append_file(ns_xcode_buffer *out, const char *path) {
@@ -1150,8 +1061,6 @@ static ns_bool ns_xcode_write_app_sources(const ns_project_spec *spec, const cha
         "void view_overlay_register(void (* _Nullable sink)(int, const char * _Nonnull, const char * _Nonnull, double));\n"
         "void view_overlay_send_action(int action);\n"
         "void view_overlay_send_value(int action, const char * _Nonnull value);\n"
-        "int camera_tracking_room_views(void);\n"
-        "int camera_tracking_room_view(void);\n"
         "#endif\n"
         "int gpu_metal_import_pixel_plane(unsigned int slot, void * _Nonnull pixel, int plane, const char * _Nullable name);\n"
         "#endif\n"
@@ -1175,42 +1084,26 @@ static ns_bool ns_xcode_write_app_sources(const ns_project_spec *spec, const cha
         "#endif\n"
         "\n"
         "#endif\n";
-    // The eval and emu bridges start with the includes below, then the
-    // ns_app_enter / ns_app_fallback pair ns_xcode_append_app_enter writes.
+    // The eval and emu bridges start with the includes below, then
+    // ns_app_enter written by ns_xcode_append_app_enter.
     static const char bridge_prelude[] =
         "#include \"NSBridge.h\"\n"
         "#include \"ns_vm.h\"\n"
         "#include \"ns_os.h\"\n"
         "#include \"ns_cpu.h\"\n"
-        "#include \"ns_profile_live.h\"\n"
         "\n"
         "#include <stdio.h>\n"
         "#include <stdlib.h>\n"
         "#include <unistd.h>\n"
         "\n";
-    // Debug builds wait for `ns profiler --device` (NS_PROFILE_LIVE_SERVER is
-    // set for the Debug configuration in NS.Generated.xcconfig). Until a viewer
-    // connects the program runs unprofiled.
-    static const char bridge_profile_serve[] =
-        "static void ns_app_profile_serve(void) {\n"
-        "#if defined(NS_PROFILE_LIVE_SERVER)\n"
-        "    ns_profile_live_serve(NS_PROFILE_LIVE_DEVICE_PORT, getprogname());\n"
-        "#endif\n"
-        "}\n"
-        "\n";
     static const char bridge_source_eval[] =
         "const char *ns_run_linked_project(const char *resource_root) {\n"
-        "    ns_app_profile_serve();\n"
         "    char program[1024];\n"
         "    if (!ns_app_enter(resource_root, \"LinkedProject.ns\", program, sizeof(program))) return ns_app_status;\n"
         "    ns_vm vm = {0};\n"
         "    ns_vm_set_ref_path(&vm, ns_str_cstr((char *)resource_root));\n"
         "    ns_str filename = ns_str_cstr(program);\n"
         "    ns_str source = ns_os_read_file(filename);\n"
-        "    if (!source.data && ns_app_fallback(resource_root, \"LinkedProject.ns\", program, sizeof(program))) {\n"
-        "        filename = ns_str_cstr(program);\n"
-        "        source = ns_os_read_file(filename);\n"
-        "    }\n"
         "    if (!source.data) {\n"
         "        snprintf(ns_app_status, sizeof(ns_app_status), \"Could not read %s\", filename.data);\n"
         "        fprintf(stderr, \"ns: %s\\n\", ns_app_status);\n"
@@ -1279,13 +1172,9 @@ static ns_bool ns_xcode_write_app_sources(const ns_project_spec *spec, const cha
         "}\n"
         "\n"
         "const char *ns_run_linked_project(const char *resource_root) {\n"
-        "    ns_app_profile_serve();\n"
         "    char program[1024];\n"
         "    if (!ns_app_enter(resource_root, \"LinkedProject.nsc\", program, sizeof(program))) return ns_app_status;\n"
         "    ns_return_ptr loaded = ns_app_load(resource_root, program);\n"
-        "    if (ns_return_is_error(loaded) && ns_app_fallback(resource_root, \"LinkedProject.nsc\", program, sizeof(program))) {\n"
-        "        loaded = ns_app_load(resource_root, program);\n"
-        "    }\n"
         "    if (ns_return_is_error(loaded)) return ns_app_error(loaded.s, loaded.e);\n"
         "    ns_app_module = loaded.r;\n"
         "    i64 status = 0;\n"
@@ -1298,8 +1187,8 @@ static ns_bool ns_xcode_write_app_sources(const ns_project_spec *spec, const cha
     ns_xcode_buffer bridge_text = {0};
     if (link_native) {
         if (!ns_xcode_buffer_appendf(&bridge_text, "%s", bridge_source_native)) return false;
-    } else if (!ns_xcode_buffer_appendf(&bridge_text, "%s%s", bridge_prelude, bridge_profile_serve) ||
-               !ns_xcode_append_app_enter(&bridge_text, spec) ||
+    } else if (!ns_xcode_buffer_appendf(&bridge_text, "%s", bridge_prelude) ||
+               !ns_xcode_append_app_enter(&bridge_text) ||
                !ns_xcode_buffer_appendf(&bridge_text, "%s", link_emu ? bridge_source_emu : bridge_source_eval)) {
         free(bridge_text.data);
         return false;
@@ -1410,12 +1299,16 @@ static ns_bool ns_xcode_write_plist(const ns_project_spec *spec, const char *man
             "  <key>NSCameraUsageDescription</key><string>Capture video for on-device processing.</string>\n"
             "  <key>NSMicrophoneUsageDescription</key><string>Record voice messages for on-device speech recognition.</string>\n"
             "  <key>NSPhotoLibraryAddUsageDescription</key><string>Save exported room photos to your library.</string>\n"
-            "  <key>NSLocalNetworkUsageDescription</key><string>Connect to devices and services on the local network.</string>\n"
-            // The service a Debug build advertises for `ns profiler --device`.
-            "  <key>NSBonjourServices</key><array><string>_nsprofile._tcp</string>") ||
-        (strcmp(platform, "iOS") == 0 && !ns_xcode_bonjour_services(spec, &plist)) ||
-        !ns_xcode_buffer_append(&plist, "</array>\n")) {
+            "  <key>NSLocalNetworkUsageDescription</key><string>Connect to devices and services on the local network.</string>\n")) {
         free(escaped_name); free(escaped_version); ns_xcode_buffer_free(&plist); return false;
+    }
+    if (strcmp(platform, "iOS") == 0) {
+        ns_xcode_buffer bonjour = {0};
+        if (!ns_xcode_bonjour_services(spec, &bonjour) ||
+            (bonjour.len > 0 && !ns_xcode_buffer_appendf(&plist, "  <key>NSBonjourServices</key><array>%s</array>\n", bonjour.data))) {
+            ns_xcode_buffer_free(&bonjour); free(escaped_name); free(escaped_version); ns_xcode_buffer_free(&plist); return false;
+        }
+        ns_xcode_buffer_free(&bonjour);
     }
     // A program that keeps its documents in os_documents_dir() publishes that
     // folder to the Files app (On My iPhone > the app), editable in place.
@@ -1502,9 +1395,7 @@ static ns_bool ns_xcode_write_config(const ns_project_spec *spec, const char *ma
                                          "SWIFT_VERSION = 5.0\n"
                                          "CLANG_C_LANGUAGE_STANDARD = gnu17\n"
                                          "WARNING_CFLAGS = $(inherited) -Wno-shorten-64-to-32\n"
-                                         // Debug builds wait for `ns profiler --device`.
-                                         "NS_PROFILE_DEFINES[config=Debug] = NS_PROFILE_LIVE_SERVER=1\n"
-                                         "GCC_PREPROCESSOR_DEFINITIONS = $(inherited) NS_XCLIB=1 NS_DARWIN=1 $(NS_PROFILE_DEFINES)\n"
+                                         "GCC_PREPROCESSOR_DEFINITIONS = $(inherited) NS_XCLIB=1 NS_DARWIN=1\n"
                                          "HEADER_SEARCH_PATHS = $(inherited) \"$(SRCROOT)/%s.nsproject/Runtime/include\" "
                                          "\"$(SRCROOT)/%s.nsproject/Runtime/include/os\" "
                                          "\"$(SRCROOT)/%s.nsproject/Native/include\"\n"
@@ -1516,7 +1407,7 @@ static ns_bool ns_xcode_write_config(const ns_project_spec *spec, const char *ma
         ok = ns_xcode_buffer_appendf(&git_config,
             "\n// In-process Git on iOS; dependencies are built before Compile Sources.\n"
             "NS_GIT_ROOT = $(SRCROOT)/%s.nsproject/Dependencies/Git/$(PLATFORM_NAME)-arm64\n"
-            "GCC_PREPROCESSOR_DEFINITIONS[sdk=iphone*] = $(inherited) NS_XCLIB=1 NS_DARWIN=1 $(NS_PROFILE_DEFINES) NS_GIT_EMBEDDED=1\n"
+            "GCC_PREPROCESSOR_DEFINITIONS[sdk=iphone*] = $(inherited) NS_XCLIB=1 NS_DARWIN=1 NS_GIT_EMBEDDED=1\n"
             "HEADER_SEARCH_PATHS[sdk=iphone*] = $(inherited) \"$(NS_GIT_ROOT)/include\"\n"
             "OTHER_LDFLAGS[sdk=iphone*] = $(inherited) \"$(NS_GIT_ROOT)/libns_git.a\" -framework CoreFoundation\n"
             "ARCHS[sdk=iphone*] = arm64\n"
@@ -1577,13 +1468,6 @@ static ns_bool ns_xcode_refresh_app(const ns_project_spec *spec, const char *man
                  ns_xcode_write_plist(spec, managed_root, "iOS", shown, version, spec->orientations, share_files) &&
                  ns_xcode_write_plist(spec, managed_root, "visionOS", shown, version, spec->orientations, share_files);
     free(display_name);
-    // An eval app with a shipped patch runs those bytes. The file is absent
-    // when no patch was written, and generation still succeeds.
-    if (ok && !spec->link_native && !spec->link_emu && spec->patch_base_version > 0 && generated) {
-        char *shipped = ns_xcode_path_join(generated, "ShippedPatch.ns");
-        if (shipped && ns_xcode_file_exists(shipped)) ok = ns_xcode_copy(shipped, linked);
-        free(shipped);
-    }
     free(generated);
     free(linked);
     ns_unused(spec);
@@ -1670,17 +1554,15 @@ static ns_bool ns_xcode_append_app_target_config(ns_xcode_buffer *pbx, unsigned 
         ok_ld = ns_xcode_buffer_append(&ldflags,
                                        ", \"$(DERIVED_FILE_DIR)/ns_program.o\", \"$(DERIVED_FILE_DIR)/ns_strtab.o\"");
     }
-    if (ok_ld && strcmp(platform, "iOS") == 0)
-        ok_ld = ns_xcode_buffer_append(&ldflags, ", \"-framework\", ARKit");
     if (ok_ld) {
         ok_ld = macos ? ns_xcode_buffer_append(&ldflags,
-                                               ", \"-framework\", AVFAudio, \"-framework\", Security, \"-framework\", AVFoundation, \"-framework\", CoreMedia, \"-framework\", CoreVideo, \"-framework\", AppKit, \"-framework\", CoreGraphics, \"-framework\", CoreHaptics, "
+                                               ", \"-framework\", AVFAudio, \"-framework\", Security, \"-framework\", CoreVideo, \"-framework\", AppKit, \"-framework\", CoreGraphics, \"-framework\", CoreHaptics, "
                                                "\"-framework\", CoreServices, \"-framework\", Foundation, \"-framework\", GameController, \"-framework\", ImageIO, \"-framework\", Metal, "
-                                               "\"-framework\", MetalKit, \"-framework\", QuartzCore, \"-lsqlite3\", \"-lz\")")
+                                               "\"-framework\", MetalKit, \"-framework\", QuartzCore, \"-lz\")")
                       : ns_xcode_buffer_append(&ldflags,
-                                               ", \"-framework\", AVFAudio, \"-framework\", Security, \"-framework\", AVFoundation, \"-framework\", CoreMedia, \"-framework\", CoreVideo, \"-framework\", CoreGraphics, \"-framework\", CoreHaptics, \"-framework\", CoreMotion, \"-framework\", Foundation, \"-framework\", GameController, "
+                                               ", \"-framework\", AVFAudio, \"-framework\", Security, \"-framework\", CoreVideo, \"-framework\", CoreGraphics, \"-framework\", CoreHaptics, \"-framework\", CoreMotion, \"-framework\", Foundation, \"-framework\", GameController, "
                                                "\"-framework\", ImageIO, \"-framework\", Metal, \"-framework\", MetalKit, \"-framework\", QuartzCore, "
-                                               "\"-framework\", UIKit, \"-framework\", UniformTypeIdentifiers, \"-lsqlite3\", \"-lz\")");
+                                               "\"-framework\", UIKit, \"-framework\", UniformTypeIdentifiers, \"-lz\")");
     }
     ns_xcode_buffer plist_path = {0};
     ns_xcode_buffer bridge_path = {0};
@@ -2045,18 +1927,15 @@ static ns_bool ns_xcode_generate_app_pbx(const ns_project_spec *spec, const char
         if (!escaped_compile) goto fail;
     } else if (spec->link_emu) {
         // The image goes straight into the bundle's resources; NSBridge.c
-        // loads it from there. A patch already written is that image; otherwise
-        // the phase compiles the linked source.
+        // loads it from there.
         if (!ns_xcode_buffer_appendf(
                 &compile_script,
                 "set -e\n"
                 "LINKED=\"$SRCROOT/%s.nsproject/Generated/LinkedProject.ns\"\n"
-                "SHIPPED=\"$SRCROOT/%s.nsproject/Generated/ShippedPatch.nsc\"\n"
                 "OUT_DIR=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\n"
                 "mkdir -p \"$OUT_DIR\"\n"
-                "if [ -f \"$SHIPPED\" ]; then cp \"$SHIPPED\" \"$OUT_DIR/LinkedProject.nsc\"; "
-                "else \"$NS_EXECUTABLE\" --cpu -o \"$OUT_DIR/LinkedProject.nsc\" \"$LINKED\"; fi\n",
-                safe_name, safe_name)) {
+                "\"$NS_EXECUTABLE\" --cpu -o \"$OUT_DIR/LinkedProject.nsc\" \"$LINKED\"\n",
+                safe_name)) {
             goto fail;
         }
         escaped_compile = ns_xcode_escape(compile_script.data);

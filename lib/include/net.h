@@ -3,7 +3,7 @@
 // Native TCP / UDP socket primitives exposed to ns programs via `ref fn`
 // declarations in lib/net.ns and the static symbol table in src/ns_vm_lib.c.
 //
-// Like the terminal primitives in term.h, the interface is deliberately kept to
+// The interface is deliberately kept to
 // the FFI subset that marshals reliably from inside an ns function body:
 //   * scalar `i32` arguments and return values,
 //   * `str` arguments (passed to C as a `const char*`), and

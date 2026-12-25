@@ -206,15 +206,6 @@ ref fn os_save_to_photos(path: str) i32
 ref fn os_open_folder_dialog(title: str) str
 ref fn os_cwd() str
 ref fn os_env(name: str) str
-
-// The over-the-air patch the host installed before this program started
-// (doc/patch.md), which the host publishes as NS_PATCH_VERSION. 0 when the
-// program runs the files it shipped with, or its host takes no patches.
-ref fn os_patch_version() i32
-// The running patch's label (`ns patch --label`), published as NS_PATCH_LABEL:
-// free text such as a build date for telling builds apart. "" when the patch
-// has none, or no patch runs.
-ref fn os_patch_label() str
 ref fn os_make_dirs(path: str) i32
 // Rename or move a file or directory. Returns 1 on success and 0 on failure;
 // an existing target is never replaced.
@@ -282,13 +273,6 @@ ref fn os_ssh_write(handle: i32, data: str) i32
 ref fn os_ssh_resize(handle: i32, cols: i32, rows: i32) i32
 ref fn os_ssh_close(handle: i32)
 
-// Live profiling: start `<exe> profile --live-port <port> [entry]` with
-// `folder` as the child working directory, so a viewer that owns the TCP
-// listener can run, restart, and stop the program it measures. `exe` is the
-// `ns` executable (NS_PROFILE_NS names it for a viewer the CLI launched), and
-// an empty `entry` lets the child resolve its own project entry. Returns the
-// child process id, or 0 when the process could not be started.
-ref fn os_launch_ns_profile(exe: str, folder: str, entry: str, port: i32) i32
 // Start a local debug run without a shell; stdout/stderr go to
 // <session>/output.log. `session` is an existing private absolute directory.
 // An empty entry selects the project default. Returns a child pid, or 0 on

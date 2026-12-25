@@ -147,7 +147,7 @@ int main() {
             "fn wrapper() i32 { return fail() }\n"
             "fn main() i32 { return wrapper() }\n";
         ns_return_value r = ns_eval(&vm, ns_str_cstr((i8 *)src), ns_str_cstr("<nested-call-error>"));
-        ns_expect(ns_return_is_error(r) && ns_str_equals_STR(r.e.msg, "array index out of bounds."),
+        ns_expect(ns_return_is_error(r) && ns_str_equals_STR(r.e.msg, "array index out of bounds. index=2 length=1\n  at fail\n  at wrapper\n  at main"),
                   "nested calls preserve the concrete inner error message.");
         ns_expect(r.e.loc.l == 1,
                   "nested calls preserve the inner error source location.");

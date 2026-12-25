@@ -111,7 +111,7 @@ else
 # -pthread: the task runtime (src/ns_task.c) runs tasks on worker threads.
 NS_LDFLAGS = -L/usr/lib -lm -lreadline -lffi -ldl -rdynamic -pthread
 # Headers and linker stubs from `make deps` (no sudo) or a conda env. System
-# /usr packages still win when libreadline-dev, libffi-dev, and libsqlite3-dev
+# /usr packages still win when libreadline-dev and libffi-dev
 # are installed.
 NS_LINUX_DEPS ?= $(HOME)/.local/ns-deps
 NS_LINUX_MULTIARCH := $(shell gcc -print-multiarch 2>/dev/null)
@@ -157,8 +157,6 @@ NS_INC += -I$(NS_BINDIR)
 NS_LIB_SRCS = src/ns_fmt.c \
 	src/ns_type.c \
 	src/ns_profile.c \
-	src/ns_profile_live.c \
-	src/ns_profile_device.c \
 	src/ns_os.c \
 	src/ns_token.c \
 	src/ns_ast.c \
@@ -169,7 +167,6 @@ NS_LIB_SRCS = src/ns_fmt.c \
 	src/ns_native_rt.c \
 	src/ns_cpu.c \
 	src/ns_cpu_gen.c \
-	src/ns_compile_gpu.c \
 	src/ns_aarch.c \
 	src/ns_macho.c \
 	src/ns_wasm.c \
@@ -194,8 +191,7 @@ NS_LIB_SRCS = src/ns_fmt.c \
 	src/ns_repl.c \
 	src/ns_def.c \
 	src/ns_asm.c \
-	src/ns_appimage.c \
-	src/ns_patch.c
+	src/ns_appimage.c
 
 # Language-only runtime copied into generated Apple IDE projects. Keep native
 # UI, terminal, view, GPU, network/HTTP modules, the REPL, and object emitters
@@ -203,7 +199,6 @@ NS_LIB_SRCS = src/ns_fmt.c \
 NS_EMBED_RUNTIME_SRCS = src/ns_fmt.c \
 	src/ns_type.c \
 	src/ns_profile.c \
-	src/ns_profile_live.c \
 	src/ns_os.c \
 	src/ns_token.c \
 	src/ns_ast.c \
@@ -219,20 +214,19 @@ NS_EMBED_RUNTIME_SRCS = src/ns_fmt.c \
 	src/ns_shader.c \
 	src/ns_wgsl.c \
 	src/ns_native_rt.c \
-	src/ns_cpu.c \
-	src/ns_patch.c
+	src/ns_cpu.c
 
 # The generator is Nanoscript (tools/gen_embedded_ffi.ns); the embedded
 # module and native-source lists live in its main(). It needs the interpreter
-# plus the os/term feature dylibs it reads and writes files through.
+# plus the os feature dylib it reads and writes files through.
 .PHONY: regen-embedded-ffi
-regen-embedded-ffi: $(TARGET)$(NS_SUFFIX) $(NS_BINDIR)/os$(NS_DYLIB_SUFFIX) $(NS_BINDIR)/term$(NS_DYLIB_SUFFIX)
+regen-embedded-ffi: $(TARGET)$(NS_SUFFIX) $(NS_BINDIR)/os$(NS_DYLIB_SUFFIX)
 	$(TARGET)$(NS_SUFFIX) run tools/gen_embedded_ffi.ns
 
 # Fail when src/ns_embedded_ffi.c is stale against lib/*.ns or the native
 # sources: regenerate it, compare with the checked-in file, then restore it.
 .PHONY: check-embedded-ffi
-check-embedded-ffi: $(TARGET)$(NS_SUFFIX) $(NS_BINDIR)/os$(NS_DYLIB_SUFFIX) $(NS_BINDIR)/term$(NS_DYLIB_SUFFIX)
+check-embedded-ffi: $(TARGET)$(NS_SUFFIX) $(NS_BINDIR)/os$(NS_DYLIB_SUFFIX)
 	$(Q)cp src/ns_embedded_ffi.c $(NS_BINDIR)/ns_embedded_ffi.c.checked
 	$(Q)$(TARGET)$(NS_SUFFIX) run tools/gen_embedded_ffi.ns > /dev/null
 	$(Q)if cmp -s $(NS_BINDIR)/ns_embedded_ffi.c.checked src/ns_embedded_ffi.c; then \
@@ -249,7 +243,6 @@ check-embedded-ffi: $(TARGET)$(NS_SUFFIX) $(NS_BINDIR)/os$(NS_DYLIB_SUFFIX) $(NS
 NS_IOS_LIB_SRCS = src/ns_fmt.c \
 	src/ns_type.c \
 	src/ns_profile.c \
-	src/ns_profile_live.c \
 	src/ns_os.c \
 	src/ns_token.c \
 	src/ns_ast.c \
@@ -271,8 +264,7 @@ NS_IOS_LIB_SRCS = src/ns_fmt.c \
 	src/ns_wgsl.c \
 	src/ns_native_rt.c \
 	src/ns_def.c \
-	src/ns_asm.c \
-	src/ns_patch.c
+	src/ns_asm.c
 
 NS_LIB_OBJS = $(NS_LIB_SRCS:%.c=$(NS_BINDIR)/%.o)
 
@@ -297,7 +289,7 @@ $(NS_BINDIR)/src/ns_appimage.o: NS_CFLAGS += $(NS_HOST_ZLIB_CFLAGS)
 # which is shipped for executables produced by `ns build`.
 $(NS_BINDIR)/src/ns_native_rt.o: NS_CFLAGS += -DNS_HOST_TOOL
 
-NS_TEST_SRCS = test/ns_coff_test.c test/ns_pe_link_test.c test/ns_debug_test.c test/ns_json_test.c test/ns_expr_test.c test/ns_compile_test.c test/ns_shader_test.c test/ns_wgsl_test.c test/ns_ssa_test.c test/ns_cpu_test.c test/ns_compile_gpu_test.c test/ns_ast_cache_test.c test/ns_token_test.c test/ns_buffer_test.c test/ns_os_test.c test/ns_project_test.c test/ns_build_cache_test.c test/ns_lint_test.c test/ns_profile_test.c test/ns_patch_test.c
+NS_TEST_SRCS = test/ns_coff_test.c test/ns_pe_link_test.c test/ns_debug_test.c test/ns_json_test.c test/ns_expr_test.c test/ns_compile_test.c test/ns_shader_test.c test/ns_wgsl_test.c test/ns_ssa_test.c test/ns_cpu_test.c test/ns_ast_cache_test.c test/ns_token_test.c test/ns_buffer_test.c test/ns_os_test.c test/ns_project_test.c test/ns_build_cache_test.c test/ns_lint_test.c test/ns_profile_test.c
 NS_TEST_TARGETS = $(NS_TEST_SRCS:test/%.c=$(NS_BINDIR)/%)
 
 NS_ENTRY = src/ns.c 
@@ -316,13 +308,6 @@ endif
 
 ifeq ($(NS_OS), $(NS_DARWIN))
 all: $(NS_DIRS) $(TARGET)$(NS_SUFFIX) $(NS_LIB) std nsc $(NS_ALL_APPS)
-# Only the profiler viewer is needed by the test suite; other apps stay on
-# `make apps` / `make install`.
-test: test-viewer
-
-.PHONY: test-viewer
-test-viewer: $(TARGET)$(NS_SUFFIX) std
-	$(Q)$(TARGET)$(NS_SUFFIX) build nscode/ns_profiler
 
 # Embedded libgit2/libssh2 checks: builds the pinned dependencies into
 # bin/git-deps (slow on first run) and starts a throwaway loopback sshd, so it
@@ -458,7 +443,6 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	sh test/ns_wgsl_derivative_check_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	$(NS_BINDIR)/ns_ssa_test
 	$(NS_BINDIR)/ns_cpu_test
-	$(NS_BINDIR)/ns_compile_gpu_test
 	$(NS_BINDIR)/ns_ast_cache_test
 	sh test/ns_ast_cache_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	$(NS_BINDIR)/ns_token_test
@@ -468,7 +452,6 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	$(NS_BINDIR)/ns_build_cache_test
 	$(NS_BINDIR)/ns_lint_test
 	$(NS_BINDIR)/ns_profile_test
-	$(NS_BINDIR)/ns_patch_test
 	$(NS_BINDIR)/ui_triangle_test
 	$(NS_BINDIR)/ui_batch_perf_test
 	$(NS_BINDIR)/gpu_cooked_test
@@ -494,7 +477,6 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	sh test/ns_run_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_debug_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_app_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/ns_patch_cli_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_upgrade_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_build_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_bundle_safety_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
@@ -514,9 +496,7 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	sh test/ns_install_test.sh
 	sh test/ns_wasm_project_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_cross_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/storage_apple_compile.sh
 	sh test/io_apple_compile.sh
-	sh test/camera_apple_compile.sh
 	sh test/view_hands_apple_compile.sh
 	node test/ns_wasm_runtime_test.mjs
 	node test/ns_wasm_xr_test.mjs
@@ -634,21 +614,20 @@ install: all
 		mv -f "$(NS_INSTALL_ROOT)"/lib/ns-appimage-runtime.new "$(NS_INSTALL_ROOT)"/lib/ns-appimage-runtime; \
 	fi
 	$(Q)$(NS_CP) include/. "$(NS_INSTALL_ROOT)"/share/ns-runtime/include/
-	$(Q)cp lib/std.ns lib/nn.ns lib/trace.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns lib/os.ns lib/gpu.ns lib/io.ns \
-		lib/net.ns lib/secure.ns lib/compress.ns lib/storage.ns lib/audio.ns lib/camera.ns lib/sono.ns \
+	$(Q)cp lib/std.ns lib/nn.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns lib/os.ns lib/gpu.ns lib/io.ns \
+		lib/net.ns lib/compress.ns lib/audio.ns \
 		lib/json.ns lib/archive.ns lib/nsfont.ns \
 		lib/safetensors.ns lib/whisper_ops.ns lib/whisper_encoder.ns lib/whisper_decoder.ns \
 		lib/whisper_tokenizer.ns lib/whisper.ns \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/ref/
-	$(Q)cp lib/src/io.c lib/src/io.image.apple.c lib/src/secure.c lib/src/net.c lib/src/os.c lib/src/os.git.c lib/src/os.ssh.c lib/src/os.git.build.sh lib/src/os.osx.m lib/src/os.ios.m lib/src/os.haptic.apple.m lib/src/os.motion.apple.m \
+	$(Q)cp lib/src/io.c lib/src/io.image.apple.c lib/src/net.c lib/src/os.c lib/src/os.git.c lib/src/os.ssh.c lib/src/os.git.build.sh lib/src/os.osx.m lib/src/os.ios.m lib/src/os.haptic.apple.m lib/src/os.motion.apple.m \
 		lib/src/view.c lib/src/view.osx.m lib/src/view.ios.m lib/src/view.gamepad.apple.m \
 		lib/src/gpu.c lib/src/gpu.metal.m lib/src/NSApp.swift lib/src/view.hands.vision.swift \
-		lib/src/ui.c lib/src/storage.db.c lib/src/storage.cache.c lib/src/storage.apple.m lib/src/compress.c \
-		lib/src/audio.apple.m lib/src/camera.apple.m lib/src/sono.c \
+		lib/src/ui.c lib/src/compress.c \
+		lib/src/audio.apple.m \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/src/
-	$(Q)cp lib/include/io.internal.h lib/include/secure.h lib/include/net.h lib/include/os.h lib/include/view.h lib/include/gpu.h lib/include/gpu_const.h \
-		lib/include/storage.h lib/include/storage.internal.h lib/include/compress.h lib/include/audio.h lib/include/camera.h \
-		lib/include/sono.h \
+	$(Q)cp lib/include/io.internal.h lib/include/net.h lib/include/os.h lib/include/view.h lib/include/gpu.h lib/include/gpu_const.h \
+		lib/include/compress.h lib/include/audio.h \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/include/
 	$(Q)cp third_party/zlib/LICENSE "$(NS_INSTALL_ROOT)"/share/licenses/zlib/LICENSE
 	$(Q)find $(NS_BINDIR) -maxdepth 1 -type f \( -name '*.a' -o -name '*.so' -o -name '*.dylib' -o -name '*.dll' \) -exec sh -c '\
@@ -724,20 +703,16 @@ IOS_OS_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/os.o $(IOS_FEATURE_OBJDIR)/lib/src/
 IOS_NET_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/net.o
 IOS_HTTP_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/http.o
 IOS_WASM_DEV_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/wasm_dev.o
-IOS_TERM_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/term.posix.o
 IOS_VIEW_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/view.o $(IOS_FEATURE_OBJDIR)/lib/src/view.ios.o \
 	$(IOS_FEATURE_OBJDIR)/lib/src/view.gamepad.apple.o
 IOS_GPU_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/gpu.o $(IOS_FEATURE_OBJDIR)/lib/src/gpu.metal.o
 IOS_UI_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/ui.o
 IOS_AUDIO_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/audio.apple.o
-IOS_STORAGE_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/storage.db.o $(IOS_FEATURE_OBJDIR)/lib/src/storage.cache.o \
-	$(IOS_FEATURE_OBJDIR)/lib/src/storage.apple.o
 IOS_ZLIB_OBJS := $(patsubst third_party/zlib/%.c,$(IOS_FEATURE_OBJDIR)/third_party/zlib/%.o,$(NS_ZLIB_SRCS))
 IOS_COMPRESS_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/compress.o $(IOS_ZLIB_OBJS)
-IOS_SONO_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/sono.o
 
-IOS_FEATURE_LIBS := $(addprefix $(IOS_FEATURE_LIBDIR)/lib,io.a os.a net.a http.a wasm_dev.a term.a view.a gpu.a ui.a \
-	audio.a camera.a storage.a compress.a sono.a)
+IOS_FEATURE_LIBS := $(addprefix $(IOS_FEATURE_LIBDIR)/lib,io.a os.a net.a http.a wasm_dev.a view.a gpu.a ui.a \
+	audio.a compress.a)
 
 .PHONY: ns_xcframework ns_apple_dirs ns_apple_clean macos_arm64 ios_arm64 ios_static xcframework apple-xcframework
 
@@ -812,8 +787,6 @@ $(IOS_FEATURE_LIBDIR)/libhttp.a: $(IOS_HTTP_OBJS)
 	$(APPLE_LIBTOOL) -static -o $@ $^
 $(IOS_FEATURE_LIBDIR)/libwasm_dev.a: $(IOS_WASM_DEV_OBJS)
 	$(APPLE_LIBTOOL) -static -o $@ $^
-$(IOS_FEATURE_LIBDIR)/libterm.a: $(IOS_TERM_OBJS)
-	$(APPLE_LIBTOOL) -static -o $@ $^
 $(IOS_FEATURE_LIBDIR)/libview.a: $(IOS_VIEW_OBJS)
 	$(APPLE_LIBTOOL) -static -o $@ $^
 $(IOS_FEATURE_LIBDIR)/libgpu.a: $(IOS_GPU_OBJS)
@@ -821,10 +794,6 @@ $(IOS_FEATURE_LIBDIR)/libgpu.a: $(IOS_GPU_OBJS)
 $(IOS_FEATURE_LIBDIR)/libui.a: $(IOS_UI_OBJS)
 	$(APPLE_LIBTOOL) -static -o $@ $^
 $(IOS_FEATURE_LIBDIR)/libaudio.a: $(IOS_AUDIO_OBJS)
-	$(APPLE_LIBTOOL) -static -o $@ $^
-$(IOS_FEATURE_LIBDIR)/libstorage.a: $(IOS_STORAGE_OBJS)
-	$(APPLE_LIBTOOL) -static -o $@ $^
-$(IOS_FEATURE_LIBDIR)/libsono.a: $(IOS_SONO_OBJS)
 	$(APPLE_LIBTOOL) -static -o $@ $^
 ifeq ($(NS_COMPRESS_PRESENT),)
 $(IOS_FEATURE_LIBDIR)/libcompress.a: compress_deps
@@ -840,27 +809,3 @@ ns_apple_clean:
 
 endif
 # ===== end Apple (Darwin) XCFramework block =====
-
-$(IOS_FEATURE_OBJDIR)/lib/src/camera.apple.o: lib/src/camera.apple.m lib/include/camera.h
-	@mkdir -p $(dir $@)
-	$(NS_CC) -c -fobjc-arc $< -o $@ $(NS_LIB_INC) $(IOS_FEATURE_CFLAGS)
-$(IOS_FEATURE_LIBDIR)/libcamera.a: $(IOS_FEATURE_OBJDIR)/lib/src/camera.apple.o
-	@mkdir -p $(dir $@)
-	$(NS_AR) rcs $@ $^
-
-# Optional compiler accelerator. The language-only host loads this service on
-# demand; it never links Metal or the application GPU runtime into bin/ns.
-ifeq ($(NS_OS), $(NS_DARWIN))
-NS_COMPILE_GPU = $(NS_BINDIR)/ns_compile_gpu.dylib
-all test: $(NS_COMPILE_GPU)
-$(NS_COMPILE_GPU): src/ns_compile_gpu.m include/ns_compile_gpu_abi.h | $(NS_BINDIR)
-	$(Q)$(call ns_step,LINK,$@,quiet) $(NS_CC) -shared -fobjc-arc -O2 -Wall -Wextra -Werror -Iinclude $< -o $@ -framework Foundation -framework Metal
-install: install-compiler-gpu
-.PHONY: install-compiler-gpu
-install-compiler-gpu: $(NS_COMPILE_GPU)
-	$(Q)mkdir -p "$(NS_INSTALL_ROOT)"/bin
-	$(Q)cp $(NS_COMPILE_GPU) "$(NS_INSTALL_ROOT)"/bin/
-endif
-
-$(NS_BINDIR)/ns_compiler_bench: bench/compiler/compare.c $(NS_HEADERS) $(NS_LIB)
-	$(Q)$(call ns_step,LINK,$@,quiet) $(NS_CC) -o $@ $< $(NS_INC) $(NS_CFLAGS) -L$(NS_BINDIR) -lns $(NS_LDFLAGS)

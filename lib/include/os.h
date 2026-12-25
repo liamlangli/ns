@@ -94,10 +94,6 @@ const char *os_save_file_dialog(const char *title, const char *suggested_name);
 const char *os_open_folder_dialog(const char *title);
 const char *os_cwd(void);
 const char *os_env(const char *name);
-// NS_PATCH_VERSION as published by the host (doc/patch.md), 0 when unset.
-i32 os_patch_version(void);
-// NS_PATCH_LABEL as published by the host, "" when unset.
-const char *os_patch_label(void);
 i32 os_make_dirs(const char *path);
 // Rename or move a file or directory without replacing an existing target.
 // Returns 1 on success, 0 on failure.
@@ -131,9 +127,6 @@ void os_pty_close(i32 handle);
 // Start a debug child, logging stdout/stderr to <session>/output.log.
 // Returns a pid, or 0 on failure/unsupported hosts (Windows/iOS).
 i32 os_launch_ns_debug(const char *exe, const char *folder, const char *entry, const char *session);
-// Start `<exe> profile --live-port <port> [entry]` in `folder`. Returns the
-// child process id, or 0 when the process could not be started.
-i32 os_launch_ns_profile(const char *exe, const char *folder, const char *entry, i32 port);
 // 1 while the child started above is still running; 0 once it has exited.
 i32 os_process_alive(i32 pid);
 // Ask that child to terminate. Returns 1 when the request was delivered.

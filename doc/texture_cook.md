@@ -123,16 +123,6 @@ This command writes selected compressed textures and removes matching copied
 originals. It does not copy unrelated assets. Keep its output in `bin/` or an
 external generated directory.
 
-OTA patches need an explicit platform when the manifest has cook rules:
-
-```sh
-ns patch --cook-platform ios
-```
-
-The patch writer cooks a separate staging snapshot before hashing and bundling,
-then removes the staging copy. Use separate patch targets/URLs for incompatible
-platform formats. The patch's assets retain the same relative paths as the app.
-
 ## NSTX v1
 
 The runtime sidecar is a fixed 32-byte little-endian header followed by one

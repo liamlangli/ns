@@ -25,7 +25,7 @@ cc() {
     -o "$obj/compress.o" "${root}/lib/src/compress.c"
 
 # Keep this list in step with the Linux modules lib/Makefile builds natively.
-for src in io io.image.linux os os.linux net http wasm_dev term.posix view view.linux xdg-shell-protocol gpu gpu.vulkan ui audio.stub storage.db storage.cache storage.json sono secure desktop.stub; do
+for src in io io.image.linux os os.linux net http wasm_dev view view.linux xdg-shell-protocol gpu gpu.vulkan ui audio.stub desktop.stub; do
     cc "$obj/${src}.o" "" "${root}/lib/src/${src}.c"
 done
 
@@ -48,7 +48,6 @@ link os "$obj/os.o" "$obj/os.linux.o"
 link net "$obj/net.o"
 link http "$obj/http.o" "$out/net.so"
 link wasm_dev "$obj/wasm_dev.o"
-link term "$obj/term.posix.o"
 link view "$obj/view.o" "$obj/view.linux.o" "$obj/xdg-shell-protocol.o" -lwayland-client -lwayland-cursor
 # The LunarG SDK names the shaderc runtime libshaderc_shared.so, distro
 # packages libshaderc.so; link whichever this gcc finds (as lib/Makefile does).
@@ -60,9 +59,6 @@ link gpu "$obj/gpu.o" "$obj/gpu.vulkan.o" -lvulkan "$shaderc"
 link compress "$obj/compress.o" "$obj/zlib"/*.o
 link ui "$obj/ui.o" "$out/io.so" "$out/gpu.so" "$out/view.so" "$out/compress.so"
 link audio "$obj/audio.stub.o"
-link storage "$obj/storage.db.o" "$obj/storage.cache.o" "$obj/storage.json.o" -lsqlite3
-link sono "$obj/sono.o"
-link secure "$obj/secure.o" -lssl -lcrypto -ldl
 link desktop "$obj/desktop.stub.o"
 
 # The launcher `ns build` puts in front of every Linux AppImage.

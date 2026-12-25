@@ -14,7 +14,7 @@ The ns bindings live in `lib/net.ns` and `lib/http.ns`.
 
 ## FFI shape
 
-Like the terminal primitives in `term`, the interface is restricted to the FFI
+The interface is restricted to the FFI
 subset that marshals reliably from inside an ns function body:
 
 - scalar `i32` arguments and return values, and
@@ -30,8 +30,7 @@ that contain NUL bytes. Blocking `net_*` socket calls yield the VM lock while
 waiting so servers and clients can run concurrently in worker tasks (`use task`).
 A server calls `net_tcp_listen()` once and then loops over `net_tcp_accept()`.
 A program with its own frame loop instead sets `net_set_nonblocking()` and polls
-with `net_recv_try()`, which separates "nothing ready" from a closed peer; the
-live profiler viewer (`nscode/ns_profiler/src/live.ns`) is built that way.
+with `net_recv_try()`, which separates "nothing ready" from a closed peer.
 
 ## Static file server
 

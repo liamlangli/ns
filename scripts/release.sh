@@ -14,8 +14,8 @@
 # Each build compiles an incremental source-synced copy of the working tree
 # (tracked and untracked, non-ignored files) with NS_DEBUG=0, installs it into a
 # clean staging root and splits that root into two archives. ns-core is the
-# ns compiler, runtime, and nsc GPU compiler. ns-tool is the optional apps (lens, profiler, trace,
-# vision, tex) and their share/nscode sources. Linux apps in that archive are
+# ns compiler, runtime, and nsc GPU compiler. ns-tool is the optional apps (lens, vision,
+# cook) and their share/nscode sources. Linux apps in that archive are
 # thin ELFs plus a wrapper; identical files of at least 1 MiB (a Darwin app
 # bundle and share/nscode carrying the same texture) become a symlink so the
 # tar stores one copy. macOS and Linux use tar zstd
@@ -257,9 +257,6 @@ build() {
         for entry in "$core/bin"/ns_* "$core/bin"/.ns_*; do
             [ -e "$entry" ] || continue
             base=$(basename "$entry")
-            case "$base" in
-            ns_compile_gpu.dylib | ns_compile_gpu.so | ns_compile_gpu.dll) continue ;;
-            esac
             mv "$entry" "$tool/bin/$base"
         done
         find "$tool/bin" -mindepth 1 -print -quit | grep -q . || rmdir "$tool/bin"

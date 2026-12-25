@@ -11,7 +11,7 @@
 #   NS_ROOT            SDK destination (default: ~/.ns)
 #   NS_VERSION         release to install (default: the one named by latest)
 #   NS_RELEASE_URL     where releases live (default: https://liamlangli.com/ns)
-#   NS_FULL=1          also install the ns-tool apps (lens, profiler, trace, vision, tex)
+#   NS_FULL=1          also install the ns-tool apps (lens, vision, cook)
 #   NS_FROM_SOURCE=1   build from source even where a prebuilt release exists
 #   NS_GIT_REF         branch or tag a source build checks out (default: main)
 #   NS_NO_MODIFY_PATH=1  leave the shell rc file alone
@@ -284,7 +284,7 @@ check_linux_libraries() {
     done | sort -u | tr '\n' ' ')
     [ -n "$missing" ] || return 0
     warn "missing shared libraries: $missing"
-    warn "on Debian/Ubuntu: sudo apt-get install libreadline8 libffi8 libsqlite3-0 libssl3 libvulkan1 libwayland-client0 libwayland-cursor0"
+    warn "on Debian/Ubuntu: sudo apt-get install libreadline8 libffi8 libvulkan1 libwayland-client0 libwayland-cursor0"
     warn "ns build also needs a C toolchain: sudo apt-get install gcc"
 }
 

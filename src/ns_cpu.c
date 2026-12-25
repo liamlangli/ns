@@ -436,10 +436,8 @@ static inline i64 ns_cpu_ftoi(f64 v) {
 // callbacks arrive, or elsewhere the thread that ran main.
 #if defined(_MSC_VER)
 static __declspec(thread) ns_bool ns_cpu_main_runner = false;
-static __declspec(thread) i32 ns_cpu_callback_depth = 0;
 #else
 static __thread ns_bool ns_cpu_main_runner = false;
-static __thread i32 ns_cpu_callback_depth = 0;
 #endif
 
 static ns_bool ns_cpu_profiled_thread(void) {
@@ -523,10 +521,7 @@ static i64 ns_cpu_thunk_enter(i32 index, const i64 *args) {
     }
     jmp_buf *saved = t->jmp;
     t->jmp = ns_null;
-    ns_cpu_callback_depth++;
     u64 r = ns_cpu_exec(t, fn, (const u64 *)args, 8);
-    // The outermost callback returning ends a frame (view on_frame, ui events).
-    if (--ns_cpu_callback_depth == 0 && ns_cpu_profiled_thread()) ns_profile_callback_return();
     t->jmp = saved;
     if (own) {
         ns_cpu_tls = ns_null;

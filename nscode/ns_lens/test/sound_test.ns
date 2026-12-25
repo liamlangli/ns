@@ -4,7 +4,54 @@ use std
 use os
 use view
 use audio
-use sono
+
+fn put_u16_le(buf: [u8], off: i32, val: i32) {
+    buf[off] = (val & 255) as u8
+    buf[off + 1] = ((val >> 8) & 255) as u8
+}
+
+fn put_u32_le(buf: [u8], off: i32, val: i32) {
+    buf[off] = (val & 255) as u8
+    buf[off + 1] = ((val >> 8) & 255) as u8
+    buf[off + 2] = ((val >> 16) & 255) as u8
+    buf[off + 3] = ((val >> 24) & 255) as u8
+}
+
+fn write_test_wav(path: str, seconds: i32) bool {
+    let rate = 44100
+    let frames = rate * seconds
+    let data_bytes = frames * 2
+    let buf = [u8](44 + data_bytes)
+    // RIFF header
+    buf[0] = 82ub
+    buf[1] = 73ub
+    buf[2] = 70ub
+    buf[3] = 70ub
+    put_u32_le(buf, 4, 36 + data_bytes)
+    // WAVEfmt 
+    buf[8] = 87ub
+    buf[9] = 65ub
+    buf[10] = 86ub
+    buf[11] = 69ub
+    buf[12] = 102ub
+    buf[13] = 109ub
+    buf[14] = 116ub
+    buf[15] = 32ub
+    put_u32_le(buf, 16, 16)
+    put_u16_le(buf, 20, 1)
+    put_u16_le(buf, 22, 1)
+    put_u32_le(buf, 24, rate)
+    put_u32_le(buf, 28, rate * 2)
+    put_u16_le(buf, 32, 2)
+    put_u16_le(buf, 34, 16)
+    // data chunk
+    buf[36] = 100ub
+    buf[37] = 97ub
+    buf[38] = 116ub
+    buf[39] = 97ub
+    put_u32_le(buf, 40, data_bytes)
+    return os_write_file_bytes_atomic(path, buf, buf.len) != 0
+}
 
 fn press(v: ref view, x: f64, y: f64) {
     g_mouse_x = x
@@ -50,11 +97,7 @@ fn main() i32 {
     let root = "/tmp/ns_lens_sound_" + itos((os_time_us() % 1000000000) as i32)
     assert os_make_dirs(root) != 0
     let path = root + "/tone.wav"
-    let song = sono_new(44100, 120.0)
-    let track = sono_track(song, SONO_SINE)
-    assert sono_note(song, track, 0.0, 8.0, 60.0, 0.5)
-    assert sono_save_wav(song, path)
-    sono_free(song)
+    assert write_test_wav(path, 4)
 
     // A file that does not decode shows as failed and is not loaded again.
     assert os_write_file_atomic(root + "/bad.wav", "not audio") != 0

@@ -58,5 +58,5 @@ sh nscode/ns_cook/test/integration.sh
 ```
 
 The integration test uses Xcode's real `textureconverter` and skips when it is
-unavailable. `ns cook`, `ns run`, `ns build`, and `ns patch --cook-platform`
+unavailable. `ns cook`, `ns run`, and `ns build`
 all delegate to this tool.

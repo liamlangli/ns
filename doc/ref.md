@@ -31,10 +31,10 @@ what a handle a native module hands back looks like before that module has been
 created:
 
 ```ns
-let db: ref storage_db = nil
+let lock: ref os_lock = nil
 
-fn open_world() {
-    db = storage_db_open("world")   // rebinds: db now aliases that handle
+fn init_lock() {
+    lock = os_lock_create()         // rebinds: lock now aliases that handle
 }
 ```
 
@@ -46,7 +46,7 @@ What an assignment to a `ref` means depends on what is on the right:
   scalar case at the top of this file: `b = 2.0` sets `a`, it does not point
   `b` somewhere else.
 
-The distinction matters most for an opaque handle. A `ref storage_db` returned
+The distinction matters most for an opaque handle. A `ref os_lock` returned
 by a native module is the pointer itself; there is nothing meaningful to write
 through into, and copying its contents over the binding would leave reads
 looking plausible while the pointer was gone.

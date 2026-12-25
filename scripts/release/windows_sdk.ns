@@ -380,7 +380,7 @@ fn verify(path: str) {
         if cook_find(name, "mingw") || cook_find(name, "llvm") || cook_find(name, "clang") ||
             cook_find(name, "vcruntime") || cook_find(name, "msvcp") || cook_find(name, "libffi") ||
             cook_find(name, "readline") || cook_find(name, "dlfcn") || cook_find(name, "libssl") ||
-            cook_find(name, "libcrypto") || (ends_with(name, ".dll") && cook_find(name, "sqlite")) {
+            cook_find(name, "libcrypto") {
             fail("forbidden third-party or toolchain artifact " + name)
         }
         if !ends_with(name, ".exe") && !ends_with(name, ".dll") { continue }

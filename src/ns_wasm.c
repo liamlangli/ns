@@ -2543,7 +2543,6 @@ static ns_bool ns_wasm_supported_module(ns_str module) {
            ns_str_equals(module, ns_str_cstr("net")) ||
            ns_str_equals(module, ns_str_cstr("os")) ||
            ns_str_equals(module, ns_str_cstr("shader")) ||
-           ns_str_equals(module, ns_str_cstr("storage")) ||
            ns_str_equals(module, ns_str_cstr("ui")) ||
            ns_str_equals(module, ns_str_cstr("wasm")) ||
            ns_str_equals(module, ns_str_cstr("view"));
@@ -2582,7 +2581,7 @@ static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
             "os_write_file_atomic|os_write_file_bytes_atomic|os_dir_scan|"
             "os_entry_name|os_entry_path|os_entry_depth|os_entry_parent|os_entry_is_dir|"
             "os_watch_start|os_watch_poll|os_watch_stop|os_open_folder_dialog|os_cwd|"
-            "os_env|os_patch_version|os_patch_label|os_make_dirs|os_launch_ns_project");
+            "os_env|os_make_dirs|os_launch_ns_project");
     }
     if (ns_str_equals(module, ns_str_cstr("net"))) {
         return ns_wasm_name_in(name,
@@ -2590,18 +2589,6 @@ static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
             "net_udp_socket|net_udp_set_broadcast|net_recv_try|net_udp_recv|net_buf_read|"
             "net_udp_sender_address_byte|net_udp_sender_port|net_send_str|net_udp_reply_bytes|"
             "net_udp_send_bytes|net_close");
-    }
-    if (ns_str_equals(module, ns_str_cstr("storage"))) {
-        return ns_wasm_name_in(name,
-            "storage_init|storage_last_error|storage_kv_set_str|storage_kv_set_i64|storage_kv_set_f64|"
-            "storage_kv_set_bool|storage_kv_get_str|storage_kv_get_i64|storage_kv_get_f64|"
-            "storage_kv_get_bool|storage_kv_remove|storage_kv_sync|storage_cache_hash_str|"
-            "storage_cache_path|storage_cache_has|storage_cache_size|storage_cache_read|"
-            "storage_cache_write|storage_cache_adopt|storage_cache_remove|storage_db_open|"
-            "storage_db_close|storage_db_exec|storage_db_prepare|storage_stmt_bind_i64|"
-            "storage_stmt_bind_blob|storage_stmt_step|storage_stmt_reset|storage_stmt_clear_bindings|"
-            "storage_stmt_finalize|storage_stmt_column_i64|storage_stmt_column_blob_size|"
-            "storage_stmt_column_blob");
     }
     if (ns_str_equals(module, ns_str_cstr("compress"))) {
         return ns_wasm_name_in(name,
@@ -2721,12 +2708,11 @@ static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
 }
 
 static ns_bool ns_wasm_portable_use(ns_str module) {
-    // simd, nn, and trace are pure Nanoscript and carry no native imports of their own;
+    // simd and nn are pure Nanoscript and carry no native imports of their own;
     // browser-safe services are implemented by the generated JavaScript
     // middleware.
     return ns_wasm_supported_module(module) || ns_str_equals(module, ns_str_cstr("simd")) ||
            ns_str_equals(module, ns_str_cstr("nn")) ||
-           ns_str_equals(module, ns_str_cstr("trace")) ||
            ns_str_equals(module, ns_str_cstr("nsfont"));
 }
 

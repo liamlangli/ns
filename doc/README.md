@@ -18,8 +18,7 @@ designed to unlock full GPU performance:
   WebAssembly, the `ns_cpu` register bytecode interpreter (`ns run --cpu`,
   `.nsc` images for platforms without JIT and for hot updates; see
   [cpu.md](cpu.md)), and GPU-parallel compilation (`nsc` function-block
-  compiler and Metal-assisted SSA analysis; see [nsc](../nsc/README.md) and
-  [compiler_gpu.md](compiler_gpu.md)).
+  compiler; see [nsc](../nsc/README.md)).
 - **Small, direct syntax.** Minimal keywords and short, cohesive function
   blocks that compile cleanly and in parallel on both CPU and GPU.
 
@@ -30,8 +29,7 @@ designed to unlock full GPU performance:
 - [build.md](build.md) — Building from source (macOS, Linux, Windows MSVC) and publishing releases
 - [nsm.md](nsm.md) — `ns.mod` project manifest and CLI build/run/project workflows
 - [lint.md](lint.md) — `ns lint` and `ns lint_fix` rules and configuration
-- [profile.md](profile.md) — Whole-run, live, and device profiling
-- [patch.md](patch.md) — OTA patching (`ns patch`, `.nsapp`, `.nsbundle`)
+- [profile.md](profile.md) — Whole-run CLI profiling
 - [texture_cook.md](texture_cook.md) — Platform-specific GPU texture compression and size limits in `ns.mod`
 
 ### Language
@@ -53,7 +51,6 @@ designed to unlock full GPU performance:
 - [cpu.md](cpu.md) — `ns_cpu` register bytecode interpreter and `.nsc` format
 - [wasm.md](wasm.md) — WebAssembly browser target and `ns-wasm.js` runtime
 - [native_string_table.md](native_string_table.md) — Native object string table invariants
-- [compiler_gpu.md](compiler_gpu.md) — Optional Metal GPU-assisted SSA last-use analysis
 - [nsc](../nsc/README.md) — Self-hosted GPU-accelerated function-block compiler (`nsc`)
 
 ### Standard Modules
@@ -61,7 +58,5 @@ designed to unlock full GPU performance:
 - [gpu.md](gpu.md) — GPU rendering and compute module
 - [hands.md](hands.md) — Hand skeleton input (`use view`)
 - [audio.md](audio.md) — Audio playback module
-- [sono.md](sono.md) — Offline music and SFX synthesizer
 - [net.md](net.md) — Networking (`net` and `http`)
-- [storage.md](storage.md) — KV store, blob cache, and SQLite
 - [compress.md](compress.md) — Compression module (`zlib`)

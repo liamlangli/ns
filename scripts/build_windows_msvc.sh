@@ -47,12 +47,9 @@ fi
 if [ ! -f third_party/zlib/zlib.h ]; then
     sh scripts/download_zlib.sh
 fi
-if [ ! -f third_party/sqlite/sqlite3.c ]; then
-    sh scripts/download_sqlite.sh
-fi
 
 rm -rf "$obj_dir"
-mkdir -p bin/win64 "$obj_dir/core" "$obj_dir/lib" "$obj_dir/zlib" "$obj_dir/sqlite" "$obj_dir/crt" "$obj_dir/rt"
+mkdir -p bin/win64 "$obj_dir/core" "$obj_dir/lib" "$obj_dir/zlib" "$obj_dir/crt" "$obj_dir/rt"
 
 # Generate bin/ns_version.h and bin/ns_agents_md.h
 printf '#define NS_VERSION_STRING "%s"\n' "$version" > bin/ns_version.h
@@ -66,7 +63,6 @@ COMMON_CFLAGS="/nologo /TC /std:c11 /experimental:c11atomics /O2 /MD /GS- /GL- /
 CORE_INC="/Iinclude /Iinclude/asm /Iinclude/os /Ibin"
 LIB_INC="$CORE_INC /Ilib/include"
 ZLIB_DEFS="/DZ_PREFIX=1 /Ithird_party/zlib"
-SQLITE_DEFS="/DSQLITE_THREADSAFE=1 /DSQLITE_OMIT_LOAD_EXTENSION=1 /Ithird_party/sqlite"
 
 # Optional zlib support in src/ns_appimage.c
 ZLIB_OBJS=""
@@ -86,14 +82,14 @@ if [ -f third_party/zlib/zlib.h ]; then
 fi
 
 echo "[MSVC] compiling core runtime"
-CORE_SRCS="src/ns_fmt.c src/ns_type.c src/ns_profile.c src/ns_profile_live.c src/ns_profile_device.c \
+CORE_SRCS="src/ns_fmt.c src/ns_type.c src/ns_profile.c \
 src/ns_os.c src/ns_token.c src/ns_ast.c src/ns_ast_stmt.c src/ns_ast_expr.c src/ns_ast_print.c \
-src/ns_ssa.c src/ns_cpu.c src/ns_cpu_gen.c src/ns_compile_gpu.c src/ns_aarch.c src/ns_macho.c \
+src/ns_ssa.c src/ns_cpu.c src/ns_cpu_gen.c src/ns_aarch.c src/ns_macho.c \
 src/ns_wasm.c src/ns_amd64.c src/ns_elf.c src/ns_pe.c src/ns_pe_link.c src/ns_coff.c \
 src/ns_win_ffi.c src/ns_vm_parse.c src/ns_vm_eval.c src/ns_task.c src/ns_vm_lib.c \
 src/ns_vm_print.c src/ns_shader.c src/ns_wgsl.c src/ns_lint.c src/ns_project.c \
 src/ns_build_cache.c src/ns_project_xcode.c src/ns_project_vs.c src/ns_repl.c \
-src/ns_def.c src/ns_asm.c src/ns_patch.c src/ns.c"
+src/ns_def.c src/ns_asm.c src/ns.c"
 
 $CL /c $COMMON_CFLAGS $CORE_INC /Fo"$obj_dir/core/" $CORE_SRCS
 $CL /c $COMMON_CFLAGS $CORE_INC /DNS_HOST_TOOL /Fo"$obj_dir/core/ns_native_rt.obj" src/ns_native_rt.c
@@ -119,17 +115,11 @@ $CL /c $COMMON_CFLAGS $LIB_INC /Fo"$obj_dir/lib/" \
     lib/src/io.c lib/src/io.image.win.c \
     lib/src/os.c lib/src/os.win.c \
     lib/src/net.c lib/src/http.c lib/src/wasm_dev.c \
-    lib/src/term.win.c lib/src/view.c lib/src/view.win.c \
+    lib/src/view.c lib/src/view.win.c \
     lib/src/gpu.c lib/src/gpu.dx12.c lib/src/ui.c \
-    lib/src/audio.stub.c lib/src/desktop.win.c \
-    lib/src/storage.cache.c lib/src/storage.json.c \
-    lib/src/sono.c lib/src/secure.c
+    lib/src/audio.stub.c lib/src/desktop.win.c
 
 $CL /c $COMMON_CFLAGS $LIB_INC $ZLIB_DEFS /Fo"$obj_dir/lib/compress.obj" lib/src/compress.c
-$CL /c $COMMON_CFLAGS $LIB_INC $SQLITE_DEFS /Fo"$obj_dir/lib/storage.db.obj" lib/src/storage.db.c
-echo "[MSVC] compiling sqlite3 amalgamation"
-$CL /c /nologo /TC /O2 /MD /GS- /GL- /EHs-c- /DNS_WIN /D_CRT_SECURE_NO_WARNINGS /w $SQLITE_DEFS \
-    /Fo"$obj_dir/sqlite/sqlite3.obj" third_party/sqlite/sqlite3.c
 
 # Helper: build both bin/<name>.dll (with generated .def) and bin/lib<name>.a (static archive).
 # Usage: build_mod <name> "<export_objs>" "<extra_static_objs>" "<link_libs>" "<exclude_prefixes...>"
@@ -167,7 +157,6 @@ build_mod os "$obj_dir/lib/os.obj $obj_dir/lib/os.win.obj" "$obj_dir/core/ns_os.
 build_mod net "$obj_dir/lib/net.obj" "" "ws2_32.lib"
 build_mod http "$obj_dir/lib/http.obj" "$obj_dir/net.imp.lib" "ws2_32.lib"
 build_mod wasm_dev "$obj_dir/lib/wasm_dev.obj" "" "ws2_32.lib"
-build_mod term "$obj_dir/lib/term.win.obj" "" "kernel32.lib"
 build_mod view "$obj_dir/lib/view.obj $obj_dir/lib/view.win.obj" "" "user32.lib gdi32.lib xinput.lib"
 build_mod gpu "$obj_dir/lib/gpu.obj $obj_dir/lib/gpu.dx12.obj" "$obj_dir/view.imp.lib" "d3d12.lib dxgi.lib d3dcompiler.lib gdi32.lib user32.lib"
 build_mod compress "$obj_dir/lib/compress.obj" "$ZLIB_OBJS" "" "z_"
@@ -175,10 +164,6 @@ build_mod ui "$obj_dir/lib/ui.obj" "$obj_dir/io.imp.lib $obj_dir/gpu.imp.lib $ob
 build_mod audio "$obj_dir/lib/audio.stub.obj" "" ""
 build_mod desktop "$obj_dir/lib/desktop.win.obj" "$obj_dir/gpu.imp.lib $obj_dir/view.imp.lib" \
     "user32.lib gdi32.lib shell32.lib ole32.lib comdlg32.lib advapi32.lib uuid.lib"
-build_mod storage "$obj_dir/lib/storage.db.obj $obj_dir/lib/storage.cache.obj $obj_dir/lib/storage.json.obj" \
-    "$obj_dir/sqlite/sqlite3.obj" "shell32.lib ole32.lib advapi32.lib" "sqlite3_"
-build_mod sono "$obj_dir/lib/sono.obj" "" ""
-build_mod secure "$obj_dir/lib/secure.obj" "" "secur32.lib crypt32.lib bcrypt.lib advapi32.lib ws2_32.lib"
 
 # Generate plain-text Windows import manifest (zero Microsoft binary redistribution).
 echo "[MSVC] generating bin/win64/imports.txt"
@@ -209,27 +194,26 @@ cp bin/*.dll bin/lib*.a "$install_root/lib/"
 cp -r include/. "$install_root/share/ns-runtime/include/"
 cp third_party/zlib/LICENSE "$install_root/share/licenses/zlib/LICENSE"
 
-cp src/ns_fmt.c src/ns_type.c src/ns_profile.c src/ns_profile_live.c src/ns_os.c \
+cp src/ns_fmt.c src/ns_type.c src/ns_profile.c src/ns_os.c \
    src/ns_token.c src/ns_ast.c src/ns_ast_stmt.c src/ns_ast_expr.c src/ns_ast_print.c \
    src/ns_vm_parse.c src/ns_vm_eval.c src/ns_task.c src/ns_vm_lib.c src/ns_embedded_ffi.c \
-   src/ns_vm_print.c src/ns_shader.c src/ns_wgsl.c src/ns_native_rt.c src/ns_cpu.c src/ns_patch.c \
+   src/ns_vm_print.c src/ns_shader.c src/ns_wgsl.c src/ns_native_rt.c src/ns_cpu.c \
    "$install_root/share/ns-runtime/src/"
 
-cp lib/std.ns lib/nn.ns lib/trace.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns \
-   lib/os.ns lib/gpu.ns lib/io.ns lib/net.ns lib/secure.ns lib/compress.ns lib/storage.ns \
-   lib/audio.ns lib/camera.ns lib/sono.ns lib/json.ns lib/archive.ns lib/nsfont.ns \
+cp lib/std.ns lib/nn.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns \
+   lib/os.ns lib/gpu.ns lib/io.ns lib/net.ns lib/compress.ns \
+   lib/audio.ns lib/json.ns lib/archive.ns lib/nsfont.ns \
    "$install_root/share/ns-runtime/ref/"
 
-cp lib/src/io.c lib/src/io.image.win.c lib/src/secure.c lib/src/net.c lib/src/os.c lib/src/os.win.c \
+cp lib/src/io.c lib/src/io.image.win.c lib/src/net.c lib/src/os.c lib/src/os.win.c \
    lib/src/view.c lib/src/view.win.c lib/src/gpu.c lib/src/gpu.dx12.c lib/src/ui.c \
-   lib/src/storage.db.c lib/src/storage.cache.c lib/src/storage.json.c lib/src/compress.c \
-   lib/src/audio.stub.c lib/src/desktop.win.c lib/src/sono.c lib/src/term.win.c \
+   lib/src/compress.c \
+   lib/src/audio.stub.c lib/src/desktop.win.c \
    "$install_root/share/ns-runtime/feature/src/"
 
-cp lib/include/io.internal.h lib/include/secure.h lib/include/net.h lib/include/os.h \
-   lib/include/view.h lib/include/gpu.h lib/include/gpu_const.h lib/include/storage.h \
-   lib/include/storage.internal.h lib/include/compress.h lib/include/audio.h \
-   lib/include/camera.h lib/include/sono.h \
+cp lib/include/io.internal.h lib/include/net.h lib/include/os.h \
+   lib/include/view.h lib/include/gpu.h lib/include/gpu_const.h \
+   lib/include/compress.h lib/include/audio.h \
    "$install_root/share/ns-runtime/feature/include/"
 
 echo "[MSVC] done -> $install_root"
