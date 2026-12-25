@@ -16,11 +16,10 @@ rsync -a --delete "${root}/include/" "${host}:${remote}/include/"
 rsync -a --delete "${root}/lib/include/" "${host}:${remote}/lib/include/"
 rsync -a --delete "${root}/lib/src/" "${host}:${remote}/lib/src/"
 rsync -a --delete "${root}/third_party/zlib/" "${host}:${remote}/third_party/zlib/"
-rsync -a "${root}/src/ns_appimage_runtime.c" "${host}:${remote}/src/ns_appimage_runtime.c"
 rsync -a "${root}/scripts/compile_linux_modules.sh" "${host}:${remote}/scripts/compile_linux_modules.sh"
 
 ssh "$host" "sh ${remote}/scripts/compile_linux_modules.sh"
 mkdir -p "${root}/bin/linux-x86_64"
-rsync -a "${host}:${remote}/bin/linux-x86_64/"*.so "${host}:${remote}/bin/linux-x86_64/ns-appimage-runtime" \
+rsync -a "${host}:${remote}/bin/linux-x86_64/"*.so \
     "${root}/bin/linux-x86_64/"
 echo "linux modules ${root}/bin/linux-x86_64"

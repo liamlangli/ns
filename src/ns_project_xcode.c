@@ -770,8 +770,7 @@ static const char *const ns_xcode_resource_modules[] = {
     "std.ns", "shader.ns", "simd.ns", "task.ns", "view.ns", "ui.ns", "os.ns", "gpu.ns", "io.ns", "net.ns",
     "compress.ns", "audio.ns",
     "nn.ns", "nsfont.ns",
-    "safetensors.ns", "whisper_ops.ns", "whisper_encoder.ns", "whisper_decoder.ns",
-    "whisper_tokenizer.ns", "whisper.ns",
+    "safetensors.ns",
 };
 
 static const char *const ns_xcode_ui_assets[] = {
@@ -961,12 +960,7 @@ static ns_bool ns_xcode_validate_modules(const char *linked_source) {
             (len == 3 && strncmp(start, "net", len) == 0) ||
             (len == 8 && strncmp(start, "compress", len) == 0) || (len == 5 && strncmp(start, "audio", len) == 0) ||
             (len == 6 && strncmp(start, "nsfont", len) == 0) ||
-            (len == 11 && strncmp(start, "safetensors", len) == 0) ||
-            (len == 11 && strncmp(start, "whisper_ops", len) == 0) ||
-            (len == 15 && strncmp(start, "whisper_encoder", len) == 0) ||
-            (len == 15 && strncmp(start, "whisper_decoder", len) == 0) ||
-            (len == 17 && strncmp(start, "whisper_tokenizer", len) == 0) ||
-            (len == 7 && strncmp(start, "whisper", len) == 0)) {
+            (len == 11 && strncmp(start, "safetensors", len) == 0)) {
             line = *end ? end + 1 : end;
             continue;
         }

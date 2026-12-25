@@ -229,27 +229,15 @@ open stack is parked per task across VM-lock handoffs. Older
 Running `ns build` with no file argument compiles the current module into
 artifacts under `<module>/bin`: one per declared target, or a single artifact
 from the top-level `type` when the manifest declares no targets. `type = "app"`
-produces a `.app` bundle on Darwin or a `.AppImage` on Linux, `type = "cli"` a
-plain executable, and
+produces a `.app` bundle on Darwin and a plain ELF executable packaged beside
+its imported `.so` modules, project assets, and `.ns-resources` on Linux;
+`type = "cli"` produces a plain executable, and
 `type = "library"` a static library. Any build input inside a manifest
 project uses that project's recursive source set. A file outside a project is
 built as a standalone script and may link local sibling modules it imports. Use
 `-o <path>` to set the output path, or `--exe` / `--lib` to force the artifact
 kind. Native code generation covers Darwin arm64, Linux x86_64, and Windows x86_64
-(in-process COFF emitter and PE linker; see `doc/build.md`). A Linux app
-build packs its AppDir into a type 2 AppImage without external tools: `ns`
-writes the squashfs image itself (zlib-compressed when the toolchain was built
-with `third_party/zlib`) behind `ns-appimage-runtime`, the launcher `make`
-builds beside `bin/ns` and `make install` puts in `lib/`. Instead of mounting
-the image through FUSE, that launcher extracts it once into
-`$XDG_CACHE_HOME/ns-appimage/<name>-<hash>` (or `~/.cache/ns-appimage/`) and
-runs its `AppRun`; a rebuilt app extracts afresh and replaces the older copy.
-`--appimage-extract` unpacks it into `./squashfs-root`, and
-`--appimage-offset` prints where the image starts for `unsquashfs -o`. The
-manifest `icon` must name a PNG or SVG image; without one, the bundled
-Nanoscript icon is used. A cross-build from another host uses the Linux launcher
-`make cross-linux` fetches. The AppImage contains the program, imported
-Nanoscript shared modules, and project assets.
+(in-process COFF emitter and PE linker; see `doc/build.md`).
 `ns run` of an `exec` target builds a direct executable for interactive runs. An
 `eval` target runs interpreted, so on a host whose native code generator
 cannot emit an executable `ns build` still builds it: it writes a launcher that

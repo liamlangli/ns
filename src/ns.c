@@ -19,7 +19,6 @@
 #include "ns_ssa.h"
 #include "ns_cpu.h"
 #include "ns_native_rt.h"
-#include "ns_appimage.h"
 #include "ns_agents_md.h"
 #include "ns_version.h"
 #include "ns_sha256_core.h"
@@ -336,7 +335,6 @@ void ns_help() {
     printf("  build [path|target] compile and link a script/module to an executable or static lib\n");
     printf("                    uses ns.mod type when path is omitted or a module dir\n");
     printf("                    type app | cli | library picks app | executable | .a\n");
-    printf("                    Linux app builds produce a self-extracting .AppImage\n");
     printf("                    builds every [[targets]] table; a bare name builds one\n");
     printf("                    --exe/--app or --lib/--library can force artifact type\n");
     printf("                    --cpu writes an ns_cpu image bin/<name>.nsc instead\n");
@@ -2115,9 +2113,8 @@ static ns_str ns_build_target_dir_name(ns_str target_name) {
     return dir;
 }
 
-// The Linux release sets this so an SDK app is one ELF that uses lib/,
-// instead of an AppImage that carries its own gpu.so and UI atlases.
-// A user's `ns build` leaves it unset and still writes an AppImage.
+// The Linux release sets this so an SDK app loads ../lib/*.so instead of
+// copying feature modules and assets beside the executable.
 static ns_bool ns_linux_shared_sdk_app(void) {
     const char *value = getenv("NS_LINUX_SHARED_APP");
     return value != ns_null && value[0] == '1' && value[1] == '\0';
@@ -2155,8 +2152,6 @@ static ns_str ns_build_default_output(ns_build_input *in, ns_build_kind kind) {
         ns_asm_get_current_target(&app_target);
         if (app_target.os == NS_OS_DARWIN) {
             artifact = ns_str_concat(name, ns_str_cstr(".app"));
-        } else if (app_target.os == NS_OS_LINUX && !ns_linux_shared_sdk_app()) {
-            artifact = ns_str_concat(name, ns_str_cstr(".AppImage"));
         } else {
             artifact = ns_str_concat(name, ns_str_cstr(""));
 #if defined(_WIN32)
@@ -2578,9 +2573,8 @@ static ns_str ns_build_artifact_path(ns_build_kind kind, ns_str output) {
     if (kind == NS_BUILD_APP) {
         ns_asm_target target;
         ns_asm_get_current_target(&target);
-        if (!(target.os == NS_OS_LINUX && ns_linux_shared_sdk_app())) {
-            const char *suffix = target.os == NS_OS_LINUX ? ".AppImage" : ".app";
-            if (!ns_str_has_suffix(output, suffix)) return ns_str_concat(output, ns_str_cstr(suffix));
+        if (target.os == NS_OS_DARWIN) {
+            if (!ns_str_has_suffix(output, ".app")) return ns_str_concat(output, ns_str_cstr(".app"));
         }
     }
     return ns_str_concat(output, ns_str_cstr(""));
@@ -4585,12 +4579,11 @@ static void ns_build_copy_ui_assets(ns_str package_dir) {
 // and a marker the runtime uses to enter that directory, the way a Darwin
 // bundle enters Contents/Resources. A command-line program has no marker, so
 // it keeps the working directory it was started from.
-static void ns_build_linux_package_app(ns_build_input *in, ns_str executable_path, ns_bool appimage) {
+static void ns_build_linux_package_app(ns_build_input *in, ns_str executable_path) {
     if (!in->has_manifest) return;
     ns_str dir = ns_path_dirname_safe(executable_path);
     ns_str *assets = ns_project_asset_paths(in->scope);
     ns_bundle_guard(in->scope, dir, assets);
-    if (appimage) ns_build_copy_ui_assets(dir);
     for (i32 i = 0, count = ns_array_length(assets); i < count; i++) {
         ns_str source = ns_path_join(in->scope, assets[i]);
         ns_str destination = ns_path_join(dir, assets[i]);
@@ -4600,7 +4593,7 @@ static void ns_build_linux_package_app(ns_build_input *in, ns_str executable_pat
             continue;
         }
         if (ns_is_dir(source)) {
-            if (!appimage) ns_remove_tree(destination);
+            ns_remove_tree(destination);
             ns_copy_tree(source, destination);
         } else if (ns_file_exists(source)) {
             ns_copy_file_contents(source, destination);
@@ -4610,145 +4603,31 @@ static void ns_build_linux_package_app(ns_build_input *in, ns_str executable_pat
     }
     ns_project_asset_paths_free(assets);
     ns_cook_assets(in->scope, dir, "linux");
-    if (!appimage) ns_build_copy_ui_assets(dir);
+    ns_build_copy_ui_assets(dir);
     ns_str marker = ns_path_join(dir, ns_str_cstr(".ns-resources"));
     ns_write_text_file(marker, ns_str_cstr(""));
     ns_str_free(marker);
     ns_str_free(dir);
 }
-#endif
 
-// The launcher ns_appimage_write puts in front of the image. A Linux toolchain
-// builds it beside bin/ns and installs it into lib/; a cross build uses the
-// x86_64 Linux copy `make cross-linux` fetches into linux-x86_64/.
-static ns_str ns_build_appimage_runtime_source(ns_bool cross) {
-    ns_str exe = ns_project_current_executable();
-    ns_str bin = ns_path_dirname_safe(exe);
-    ns_str root = ns_path_parent(bin);
-    ns_str lib = ns_path_join(root, ns_str_cstr("lib"));
-    ns_str dirs[2];
-    dirs[0] = cross ? ns_path_join(bin, ns_str_cstr("linux-x86_64")) : ns_str_concat(bin, ns_str_cstr(""));
-    dirs[1] = cross ? ns_path_join(lib, ns_str_cstr("linux-x86_64")) : ns_str_concat(lib, ns_str_cstr(""));
-    ns_str source = ns_str_null;
-    for (i32 i = 0; i < 2; ++i) {
-        ns_str candidate = ns_path_join(dirs[i], ns_str_cstr("ns-appimage-runtime"));
-        if (source.data == ns_null && ns_file_exists(candidate)) source = candidate;
-        else ns_str_free(candidate);
-        ns_str_free(dirs[i]);
-    }
-    ns_str_free(exe);
-    ns_str_free(bin);
-    ns_str_free(root);
-    ns_str_free(lib);
-    if (source.data == ns_null && cross) {
-        ns_exit(1, "build", "the Linux AppImage runtime ns-appimage-runtime was not found. "
-                "Run `make cross-linux` in the ns toolchain.\n");
-    }
-    if (source.data == ns_null) {
-        ns_exit(1, "build", "the AppImage runtime ns-appimage-runtime was not found. "
-                "Rebuild and install the ns toolchain.\n");
-    }
-    return source;
-}
-
-#if !defined(_WIN32)
-// Release SDK app: a plain ELF. nscode_apps.sh hides it as bin/.<name> and
-// execs it from share/nscode/<project>, so project assets stay in that tree
-// and UI atlases resolve from lib/../ref/assets. No .ns-resources beside the
-// ELF, or the runtime would chdir away from the project.
-static void ns_build_linux_shared_app(ns_str output, ns_ssa_module *ssa) {
+// Release SDK apps (NS_LINUX_SHARED_APP=1) link against ../lib and stay bare:
+// nscode_apps.sh hides them as bin/.<name> and execs them from
+// share/nscode/<project>, with no .ns-resources marker beside the ELF.
+static void ns_build_linux_app(ns_build_input *in, ns_str output, ns_ssa_module *ssa) {
     ns_asm_target host;
     ns_asm_get_host_target(&host);
     ns_asm_target target;
     ns_asm_get_current_target(&target);
     ns_bool cross = host.os != target.os || host.arch != target.arch;
+    ns_bool sdk_lib = !cross && ns_linux_shared_sdk_app();
     ns_str artifact = ns_build_artifact_path(NS_BUILD_APP, output);
-    ns_build_linux_link_executable(ssa, artifact, cross, false, true);
-    ns_str stale = ns_str_concat(artifact, ns_str_cstr(".AppImage"));
-    remove(stale.data);
-    ns_str_free(stale);
+    ns_build_linux_link_executable(ssa, artifact, cross, !sdk_lib, sdk_lib);
+    if (!sdk_lib) ns_build_linux_package_app(in, artifact);
     if (chmod(artifact.data, 0755) != 0) {
         ns_exit(1, "build", "failed to make %.*s executable.\n", artifact.len, artifact.data);
     }
     ns_info("build", "app %.*s\n", artifact.len, artifact.data);
     ns_str_free(artifact);
-}
-
-static void ns_build_linux_appimage(ns_build_input *in, ns_str output, ns_ssa_module *ssa) {
-    ns_asm_target host;
-    ns_asm_get_host_target(&host);
-    ns_asm_target target;
-    ns_asm_get_current_target(&target);
-    ns_bool cross = host.os != target.os || host.arch != target.arch;
-    ns_str runtime = ns_build_appimage_runtime_source(cross);
-
-    ns_str artifact = ns_build_artifact_path(NS_BUILD_APP, output);
-    ns_str app_dir = ns_str_concat(artifact, ns_str_cstr(".AppDir"));
-    ns_remove_tree(app_dir);
-    ns_str bin_dir = ns_path_join(app_dir, ns_str_cstr("usr/bin"));
-    ns_mkdir_p(bin_dir);
-    ns_str executable = ns_path_join(bin_dir, ns_str_cstr("app"));
-    ns_build_linux_link_executable(ssa, executable, cross, true, false);
-    ns_build_linux_package_app(in, executable, true);
-
-    ns_str icon = in->icon;
-    ns_bool default_icon = icon.data == ns_null || icon.len == 0;
-    if (default_icon) icon = ns_build_default_icon_source();
-    const char *extension = ns_str_has_suffix(icon, ".png") ? ".png" :
-                            ns_str_has_suffix(icon, ".svg") ? ".svg" : ns_null;
-    if (extension == ns_null || !ns_file_exists(icon)) {
-        ns_exit(1, "build", "Linux app icon must be an existing PNG or SVG file: %.*s.\n",
-                icon.len, icon.data);
-    }
-    ns_str icon_name = ns_str_concat(ns_str_cstr("app"), ns_str_cstr(extension));
-    ns_str icon_dest = ns_path_join(app_dir, icon_name);
-    ns_copy_file_contents(icon, icon_dest);
-    ns_str dir_icon = ns_path_join(app_dir, ns_str_cstr(".DirIcon"));
-    if (symlink(icon_name.data, dir_icon.data) != 0) {
-        ns_exit(1, "build", "failed to link AppImage icon %.*s.\n", dir_icon.len, dir_icon.data);
-    }
-
-    ns_str app_run = ns_path_join(app_dir, ns_str_cstr("AppRun"));
-    ns_write_text_file(app_run, ns_str_cstr(
-        "#!/bin/sh\n"
-        "here=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\n"
-        "cd \"$here/usr/bin\" || exit 1\n"
-        "exec ./app \"$@\"\n"));
-    if (chmod(app_run.data, 0755) != 0) ns_exit(1, "build", "failed to make AppRun executable.\n");
-    ns_str desktop = ns_str_null;
-    ns_str_append_cstr(&desktop, "[Desktop Entry]\nType=Application\nName=");
-    ns_str_append(&desktop, in->name);
-    ns_str_append_cstr(&desktop, "\nExec=app\nIcon=app\nCategories=Utility;\nTerminal=false\n");
-    ns_str desktop_path = ns_path_join(app_dir, ns_str_cstr("app.desktop"));
-    ns_write_text_file(desktop_path, desktop);
-
-    ns_str temporary = ns_str_concat(artifact, ns_str_cstr(".tmp.AppImage"));
-    remove(temporary.data);
-    ns_str name = ns_str_concat(in->name.len > 0 ? in->name : ns_str_cstr("app"), ns_str_cstr(""));
-    char error[512];
-    if (!ns_appimage_write(runtime.data, app_dir.data, name.data, temporary.data, error, sizeof(error))) {
-        remove(temporary.data);
-        ns_exit(1, "build", "failed to create %.*s: %s.\n", artifact.len, artifact.data, error);
-    }
-    if (rename(temporary.data, artifact.data) != 0) {
-        ns_exit(1, "build", "failed to install AppImage %.*s.\n", artifact.len, artifact.data);
-    }
-    ns_remove_tree(app_dir);
-    ns_info("build", "appimage %.*s\n", artifact.len, artifact.data);
-    ns_str_free(runtime);
-    ns_str_free(name);
-    ns_str_free(artifact);
-    ns_str_free(app_dir);
-    ns_str_free(bin_dir);
-    ns_str_free(executable);
-    ns_str_free(icon_name);
-    ns_str_free(icon_dest);
-    ns_str_free(dir_icon);
-    ns_str_free(app_run);
-    ns_str_free(desktop);
-    ns_str_free(desktop_path);
-    ns_str_free(temporary);
-    if (default_icon) ns_str_free(icon);
 }
 #endif
 
@@ -4796,8 +4675,7 @@ static void ns_build_emit(ns_build_input *in, ns_build_kind kind, ns_str output,
         ns_asm_get_current_target(&target);
         if (target.os == NS_OS_LINUX) {
 #if !defined(_WIN32)
-            if (ns_linux_shared_sdk_app()) ns_build_linux_shared_app(output, ssa);
-            else ns_build_linux_appimage(in, output, ssa);
+            ns_build_linux_app(in, output, ssa);
             ns_ssa_module_free(ssa);
             return;
 #endif
@@ -4857,7 +4735,7 @@ static void ns_build_emit(ns_build_input *in, ns_build_kind kind, ns_str output,
         ns_bool cross = host_target.os != target.os || host_target.arch != target.arch;
         ns_build_linux_link_executable(ssa, output, cross, cross, !cross && ns_linux_shared_sdk_app());
         ns_ssa_module_free(ssa);
-        if (cross && ns_build_type_is_app(in->module_type)) ns_build_linux_package_app(in, output, false);
+        if (cross && ns_build_type_is_app(in->module_type)) ns_build_linux_package_app(in, output);
         ns_info("build", "executable %.*s\n", output.len, output.data);
         return;
 #else
@@ -5078,18 +4956,6 @@ void ns_exec_build_target(ns_str path, ns_str output, u8 requested_kind, ns_bool
     ns_build_cache_open(&cache, artifact, config);
     ns_array_free(config.data);
     ns_build_cache_collect(&cache, &in);
-    if (kind == NS_BUILD_APP && target.os == NS_OS_LINUX && !ns_linux_shared_sdk_app()) {
-        if (in.icon.data == ns_null || in.icon.len == 0) {
-            ns_str icon = ns_build_default_icon_source();
-            ns_build_cache_add_package(&cache, icon);
-            ns_str_free(icon);
-        }
-        ns_asm_target host;
-        ns_asm_get_host_target(&host);
-        ns_str runtime = ns_build_appimage_runtime_source(host.os != target.os || host.arch != target.arch);
-        ns_build_cache_add_package(&cache, runtime);
-        ns_str_free(runtime);
-    }
     ns_bool fresh = !force && ns_build_cache_fresh(&cache);
     ns_build_profile_end("check_cache", cache_start);
     if (fresh) {
@@ -5522,12 +5388,7 @@ static ns_bool ns_project_module_embeddable(ns_str module) {
            ns_str_equals(module, ns_str_cstr("io")) ||
            ns_str_equals(module, ns_str_cstr("compress")) ||
            ns_str_equals(module, ns_str_cstr("audio")) ||
-           ns_str_equals(module, ns_str_cstr("safetensors")) ||
-           ns_str_equals(module, ns_str_cstr("whisper_ops")) ||
-           ns_str_equals(module, ns_str_cstr("whisper_encoder")) ||
-           ns_str_equals(module, ns_str_cstr("whisper_decoder")) ||
-           ns_str_equals(module, ns_str_cstr("whisper_tokenizer")) ||
-           ns_str_equals(module, ns_str_cstr("whisper"));
+           ns_str_equals(module, ns_str_cstr("safetensors"));
 }
 
 static ns_bool ns_project_has_generated_artifacts(ns_str root, ns_str safe_name) {
@@ -6913,7 +6774,7 @@ static void ns_upgrade_write_version_file(ns_str root, const char *version) {
 }
 
 // Copy a tool archive onto a core stage. Modes come from the archive, so an
-// AppImage or .app binary stays executable. A symlink stays a symlink: the
+// executable or .app binary stays executable. A symlink stays a symlink: the
 // Darwin tool archive points bundle assets at the one copy in share/nscode.
 static void ns_upgrade_overlay(ns_str src, ns_str dst) {
 #if defined(_WIN32)
@@ -7333,8 +7194,6 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
 }
 
 // Build a directly runnable native artifact, then return its executable path.
-// Linux app builds normally produce an AppImage, but `ns run` uses the native
-// executable so it does not require the AppImage runtime at launch.
 static ns_str ns_linked_run_executable(ns_str filename, ns_str target_name) {
     ns_build_input in = ns_build_input_resolve(filename, target_name);
     ns_build_kind kind = ns_build_resolve_kind(&in, NS_BUILD_AUTO);
@@ -8316,9 +8175,7 @@ static ns_bool ns_app_find(const char *word, ns_app_hit *hit) {
         }
 #endif
         // A path too long for the buffer names nothing that can be found.
-        if (snprintf(path, sizeof(path), "%.*s/%s.AppImage", bin.len, bin.data, names[i]) >= (i32)sizeof(path)) continue;
-        if (!ns_app_executable_file(path) &&
-            snprintf(path, sizeof(path), "%.*s/%s", bin.len, bin.data, names[i]) >= (i32)sizeof(path)) continue;
+        if (snprintf(path, sizeof(path), "%.*s/%s", bin.len, bin.data, names[i]) >= (i32)sizeof(path)) continue;
         // `ns ns` must not start this executable again.
         if (ns_app_executable_file(path) && strcmp(path, self.data) != 0) {
             snprintf(hit->exe, sizeof(hit->exe), "%s", path);

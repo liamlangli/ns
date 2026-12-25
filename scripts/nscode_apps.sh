@@ -8,7 +8,7 @@
 #                                             source under ROOT/share/nscode/<project>
 #
 # An app is what `ns build` writes for its manifest: bin/<name>.app on Darwin,
-# bin/<name>.AppImage or bin/<name> elsewhere. NS_LINUX_SHARED_APP=1 (the Linux
+# or bin/<name> elsewhere. NS_LINUX_SHARED_APP=1 (the Linux
 # release) writes a plain ELF; install then hides it as bin/.<name> and puts a
 # wrapper at bin/<name> that runs it from share/nscode/<project>, so the app
 # uses the SDK's lib/ and the project's own assets. A project that keeps an
@@ -56,7 +56,7 @@ hash_tool() {
 ns_bindir=$(dirname "$ns")
 runtime_stamp=$(
     {
-        for f in "$ns_bindir"/ns_native_rt.o "$ns_bindir"/ns-appimage-runtime \
+        for f in "$ns_bindir"/ns_native_rt.o \
                  "$ns_bindir"/*.dylib "$ns_bindir"/*.so "$ns_bindir"/lib*.a; do
             [ -f "$f" ] && hash_tool "$f"
         done
@@ -95,8 +95,8 @@ build_one() {
     printf '%s\n' "$runtime_stamp" > "$stamp_file"
     found=0
     # A named manifest target owns bin/<target>/.
-    for artifact in "$project/bin/$name/$name.app" "$project/bin/$name/$name.AppImage" "$project/bin/$name/$name" \
-                    "$project/bin/$name.app" "$project/bin/$name.AppImage" "$project/bin/$name"; do
+    for artifact in "$project/bin/$name/$name.app" "$project/bin/$name/$name" \
+                    "$project/bin/$name.app" "$project/bin/$name"; do
         # bin/<name> may instead be a directory the app keeps state in.
         if [ -d "$artifact" ] && [ "${artifact%.app}" = "$artifact" ]; then
             continue
@@ -115,19 +115,14 @@ build_one() {
                 *)
                     replace "$artifact" "$bindir/$base"
                     if [ "$mode" = install ] && [ "${NS_LINUX_SHARED_APP:-}" = 1 ]; then
-                        case "$base" in
-                        *.AppImage) ;;
-                        *)
-                            mv "$bindir/$base" "$bindir/.$base"
-                            printf '%s\n' \
-                                '#!/bin/sh' \
-                                'here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)' \
-                                "cd \"\$here/../share/nscode/$dir\" || exit 1" \
-                                "exec \"\$here/.$base\" \"\$@\"" \
-                                >"$bindir/$base"
-                            chmod 0755 "$bindir/$base"
-                            ;;
-                        esac
+                        mv "$bindir/$base" "$bindir/.$base"
+                        printf '%s\n' \
+                            '#!/bin/sh' \
+                            'here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)' \
+                            "cd \"\$here/../share/nscode/$dir\" || exit 1" \
+                            "exec \"\$here/.$base\" \"\$@\"" \
+                            >"$bindir/$base"
+                        chmod 0755 "$bindir/$base"
                     fi
                     ;;
                 esac

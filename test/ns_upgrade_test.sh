@@ -150,7 +150,7 @@ const seedOldRoot = rootDir => {
   fs.writeFileSync(path.join(rootDir, 'share', 'stale_old.txt'), 'stale');
   fs.mkdirSync(path.join(rootDir, 'share', 'nscode', 'ns_lens'), { recursive: true });
   fs.writeFileSync(path.join(rootDir, 'share', 'nscode', 'ns_lens', 'ns.mod'), 'old');
-  fs.writeFileSync(path.join(rootDir, 'bin', 'ns_lens.AppImage'), 'old-app');
+  fs.writeFileSync(path.join(rootDir, 'bin', 'ns_lens'), 'old-app');
   fs.writeFileSync(path.join(rootDir, 'user_note.txt'), 'keep me');
   fs.writeFileSync(path.join(rootDir, 'VERSION'), 'v0.1-old-100\n');
 };
@@ -171,7 +171,7 @@ const assertCleanUpgradedRoot = (rootDir, full) => {
     assert.strictEqual(fs.readFileSync(atlas, 'utf8'), 'atlas-bytes');
   } else {
     assert.strictEqual(fs.existsSync(path.join(rootDir, 'bin', 'ns_lens.app')), false);
-    assert.strictEqual(fs.existsSync(path.join(rootDir, 'bin', 'ns_lens.AppImage')), false);
+    assert.strictEqual(fs.existsSync(path.join(rootDir, 'bin', 'ns_lens')), false);
     assert.strictEqual(fs.existsSync(path.join(rootDir, 'share', 'nscode')), false);
   }
 

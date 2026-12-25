@@ -32,7 +32,7 @@ ns_bool audio_seek(i32 handle, f64 seconds);
 const char *audio_last_error(void);
 void audio_speak(const char *text, const char *lang, f64 rate);
 
-// Microphone recording into a mono float32 ring/capture buffer (default 16 kHz for Whisper).
+// Microphone recording into a mono float32 ring/capture buffer (e.g. 16 kHz).
 ns_bool audio_rec_start(i32 sample_rate, i32 max_seconds);
 i32 audio_rec_stop(void);
 ns_bool audio_rec_is_recording(void);

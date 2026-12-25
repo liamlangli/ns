@@ -64,9 +64,8 @@ CORE_INC="/Iinclude /Iinclude/asm /Iinclude/os /Ibin"
 LIB_INC="$CORE_INC /Ilib/include"
 ZLIB_DEFS="/DZ_PREFIX=1 /Ithird_party/zlib"
 
-# Optional zlib support in src/ns_appimage.c
+# Compile bundled zlib for compress.dll
 ZLIB_OBJS=""
-APPIMAGE_CFLAGS=""
 if [ -f third_party/zlib/zlib.h ]; then
     echo "[MSVC] compiling zlib"
     ZLIB_SRCS=""
@@ -78,7 +77,6 @@ if [ -f third_party/zlib/zlib.h ]; then
     done
     $CL /c $COMMON_CFLAGS $ZLIB_DEFS /Fo"$obj_dir/zlib/" $ZLIB_SRCS
     ZLIB_OBJS=$(echo "$obj_dir/zlib/"*.obj)
-    APPIMAGE_CFLAGS="$ZLIB_DEFS /DNS_ZLIB"
 fi
 
 echo "[MSVC] compiling core runtime"
@@ -93,7 +91,6 @@ src/ns_def.c src/ns_asm.c src/ns.c"
 
 $CL /c $COMMON_CFLAGS $CORE_INC /Fo"$obj_dir/core/" $CORE_SRCS
 $CL /c $COMMON_CFLAGS $CORE_INC /DNS_HOST_TOOL /Fo"$obj_dir/core/ns_native_rt.obj" src/ns_native_rt.c
-$CL /c $COMMON_CFLAGS $CORE_INC $APPIMAGE_CFLAGS /Fo"$obj_dir/core/ns_appimage.obj" src/ns_appimage.c
 
 # Standalone runtime shipped for `ns build` output executables.
 echo "[MSVC] compiling ns_native_rt.o and ns_win_crt.lib"
@@ -106,7 +103,7 @@ $LIBTOOL /nologo /OUT:bin/win64/ns_win_crt.lib "$obj_dir/crt/ns_win_crt.obj" "$o
 echo "[MSVC] linking bin/ns.exe"
 $LINK /nologo /OUT:bin/ns.exe /SUBSYSTEM:CONSOLE /STACK:67108864 \
     /NODEFAULTLIB:vcruntime.lib /NODEFAULTLIB:vcruntime_1.lib \
-    "$obj_dir/core/"*.obj $ZLIB_OBJS \
+    "$obj_dir/core/"*.obj \
     msvcrt.lib libvcruntime.lib ucrt.lib ws2_32.lib advapi32.lib kernel32.lib user32.lib shell32.lib
 
 # Compile feature module sources.

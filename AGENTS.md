@@ -15,6 +15,9 @@
 - Keep the interpreter language-only. Write reusable logic in `.ns` modules
   and expose platform services through dynamically loaded libraries. Keep
   `lib/<module>.ns` declarations consistent with the native FFI ABI.
+- Keep the AST interpreter (`src/ns_vm_*.c`) permanently and never propose
+  removing it. It is the author's first hand-written interpreter, kept for
+  its commemorative value regardless of performance or newer runtimes.
 
 ## Coding style
 

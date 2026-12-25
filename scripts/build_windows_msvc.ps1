@@ -74,7 +74,6 @@ $coreSrcs = @(
 )
 Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + $coreInc + @("/Fo$objDir\core\") + $coreSrcs)
 Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + $coreInc + @('/DNS_HOST_TOOL', "/Fo$objDir\core\ns_native_rt.obj", 'src\ns_native_rt.c'))
-Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + $coreInc + $zlibDefs + @('/DNS_ZLIB', "/Fo$objDir\core\ns_appimage.obj", 'src\ns_appimage.c'))
 
 Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + $coreInc + @('/Fobin\ns_native_rt.o', 'src\ns_native_rt.c'))
 Invoke-Checked 'cl.exe' @('/c', '/nologo', '/TC', '/std:c11', '/O2', '/MD', '/GS-', '/GL-', '/Oi-', '/EHs-c-', '/DNS_WIN', '/D_CRT_SECURE_NO_WARNINGS', "/Fo$objDir\crt\ns_win_crt.obj", 'src\ns_win_crt.c')
@@ -84,7 +83,7 @@ Invoke-Checked 'lib.exe' @('/nologo', '/OUT:bin\win64\ns_win_crt.lib', "$objDir\
 $coreObjs = Get-ChildItem "$objDir\core\*.obj" | ForEach-Object { $_.FullName }
 Invoke-Checked 'link.exe' (@('/nologo', '/OUT:bin\ns.exe', '/SUBSYSTEM:CONSOLE', '/STACK:67108864',
     '/NODEFAULTLIB:vcruntime.lib', '/NODEFAULTLIB:vcruntime_1.lib') +
-    $coreObjs + $zlibObjs +
+    $coreObjs +
     @('msvcrt.lib', 'libvcruntime.lib', 'ucrt.lib', 'ws2_32.lib', 'advapi32.lib', 'kernel32.lib', 'user32.lib', 'shell32.lib'))
 
 $modSrcs = @(

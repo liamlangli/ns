@@ -61,9 +61,4 @@ link ui "$obj/ui.o" "$out/io.so" "$out/gpu.so" "$out/view.so" "$out/compress.so"
 link audio "$obj/audio.stub.o"
 link desktop "$obj/desktop.stub.o"
 
-# The launcher `ns build` puts in front of every Linux AppImage.
-echo "cc ns-appimage-runtime"
-"$gcc" -O2 -Wall -Wextra -Werror -I"${root}/third_party/zlib" -DZ_PREFIX=1 -DZ_HAVE_UNISTD_H -DNS_ZLIB \
-    -o "$out/ns-appimage-runtime" "${root}/src/ns_appimage_runtime.c" "$obj/zlib"/*.o
-
 echo "modules ${out}"

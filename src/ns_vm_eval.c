@@ -1,3 +1,6 @@
+// Permanent keep: the author's first hand-written AST interpreter.
+// Do not remove or deprecate it regardless of performance or newer runtimes.
+
 #include "ns_fp4.h"
 #include "ns_vm.h"
 #include "ns_fmt.h"

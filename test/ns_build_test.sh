@@ -366,42 +366,25 @@ EOF
             printf '%s\n' 'FAIL: ns build failed for a Linux app.' >&2
             exit 1
         }
-        appimage="$native_app/bin/native-app.AppImage"
-        if [ ! -x "$appimage" ] ||
-           ! grep -q 'appimage ' "$tmp/native-app.log" ||
-           [ "$(od -An -c -j 8 -N 3 "$appimage" | tr -d ' ')" != 'AI002' ]; then
+        app_bin="$native_app/bin/native-app"
+        if [ ! -x "$app_bin" ] ||
+           ! grep -q 'app ' "$tmp/native-app.log"; then
             cat "$tmp/native-app.log" >&2
-            printf '%s\n' 'FAIL: a Linux app must package a type 2 AppImage.' >&2
+            printf '%s\n' 'FAIL: a Linux app must build a plain executable.' >&2
             exit 1
         fi
-        XDG_CACHE_HOME="$tmp/appimage-cache" "$appimage" || {
-            printf '%s\n' 'FAIL: the packaged AppImage must extract and run.' >&2
+        "$app_bin" || {
+            printf '%s\n' 'FAIL: the packaged Linux app must run.' >&2
             exit 1
         }
-        extract_dir="$tmp/appimage-extract"
-        mkdir -p "$extract_dir"
-        (cd "$extract_dir" && "$appimage" --appimage-extract > /dev/null)
-        root="$extract_dir/squashfs-root"
-        if [ ! -x "$root/AppRun" ] || [ ! -x "$root/usr/bin/app" ] ||
-           [ ! -f "$root/usr/bin/os.so" ] || [ ! -f "$root/usr/bin/.ns-resources" ] ||
-           ! cmp -s "$root/usr/bin/assets/message.txt" "$native_app/assets/message.txt" ||
-           ! cmp -s "$root/app.png" "$native_app/icon.png" ||
-           [ "$(readlink "$root/.DirIcon")" != app.png ] ||
-           ! grep -q '^Name=native-app$' "$root/app.desktop" ||
-           ! grep -q '^Icon=app$' "$root/app.desktop"; then
-            printf '%s\n' 'FAIL: the AppImage must hold the program, modules, assets and icon.' >&2
+        if [ ! -f "$native_app/bin/os.so" ] ||
+           [ ! -f "$native_app/bin/.ns-resources" ] ||
+           ! cmp -s "$native_app/bin/assets/message.txt" "$native_app/assets/message.txt"; then
+            printf '%s\n' 'FAIL: the Linux app must stage modules, assets, and .ns-resources beside the executable.' >&2
             exit 1
         fi
-        if command -v unsquashfs > /dev/null 2>&1; then
-            offset=$("$appimage" --appimage-offset)
-            unsquashfs -q -o "$offset" -d "$tmp/appimage-unsquashfs" "$appimage" > /dev/null &&
-                diff -r "$root" "$tmp/appimage-unsquashfs" > /dev/null || {
-                printf '%s\n' 'FAIL: unsquashfs must read the AppImage image identically.' >&2
-                exit 1
-            }
-        fi
         "$ns" build "$native_app" > "$tmp/native-app.log" 2>&1
-        expect_up_to_date 'an unchanged Linux AppImage must not be rebuilt.'
+        expect_up_to_date 'an unchanged Linux app must not be rebuilt.'
     fi
 
     interpreted="$tmp/interpreted"
