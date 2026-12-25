@@ -15,6 +15,12 @@ if [ -z "$ns_tool" ]; then
   fi
 fi
 "$ns_tool" build wasm
+demo_tmp="$(mktemp -d)"
+trap 'rm -rf "$demo_tmp"' EXIT
+cp demo/index.ns "$demo_tmp/index.ns"
+"$ns_tool" build --cpu "$demo_tmp/index.ns" -o bin/wasm/demo.nsc
+rm -rf "$demo_tmp"
+trap - EXIT
 "$ns_tool" lint
 "$ns_tool" lint scripts/deploy.ns
 "$ns_tool" test test/wasm_test.ns

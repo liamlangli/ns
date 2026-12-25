@@ -438,7 +438,7 @@ fn validate_dist() {
     if wasm_br_size >= wasm_gz_size {
         fail("expected dist/liamlangli.wasm.br to be smaller than dist/liamlangli.wasm.gz")
     }
-    let required = split_lines_raw("north-of-home.mp3\nmeadow.mp3\noxanium.nsfont\nroboto.nsfont\npingfang_sc.nsfont\nicon_settings.webp\nicon_avp.webp\napp.js\napp.js.gz")
+    let required = split_lines_raw("demo.nsc\nnorth-of-home.mp3\nmeadow.mp3\noxanium.nsfont\nroboto.nsfont\npingfang_sc.nsfont\nicon_settings.webp\nicon_avp.webp\napp.js\napp.js.gz")
     for i in 0 to required.len {
         let p = "dist/assets/" + required[i]
         if os_file_size(p) <= 0 {

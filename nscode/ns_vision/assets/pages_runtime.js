@@ -2,6 +2,7 @@ import {
   deletePageRecord,
   insertPageRecord,
   loadAllPages,
+  markDemoNscSeeded,
   saveLayoutBatch,
   savePageFavicon,
   savePageDetails,
@@ -13,6 +14,8 @@ const KIND_WEB = 1;
 const KIND_HTML = 2;
 const KIND_NSC = 3;
 const isNscUrl = url => /\.nsc(?:[?#].*)?$/i.test(String(url || ''));
+const isRelativeUrl = url => Boolean(url) && !/^https?:\/\//i.test(url);
+const resolvePageUrl = url => new URL(url, document.baseURI).href;
 const URL_MAX_LENGTH = 4096;
 const TITLE_MAX_LENGTH = 80;
 
@@ -60,6 +63,9 @@ function isLocalHostname(hostname) {
 export function parsePageUrl(raw) {
   const trimmed = raw.trim();
   if (!trimmed || /[\s\\\x00-\x1f\x7f]/u.test(trimmed)) return null;
+  if (/^\/?(?:assets\/)?demo\.nsc$/i.test(trimmed)) {
+    return { url: 'assets/demo.nsc', httpFallback: false };
+  }
   const scheme = trimmed.match(/^https?:\/\//i)?.[0];
   const address = scheme ? trimmed.slice(scheme.length) : trimmed.replace(/^\/\//, '');
   const authority = address.split(/[/?#]/, 1)[0];
@@ -94,7 +100,7 @@ function externalPageLink(url, text, title = text) {
 
 function deriveTitle(url) {
   try {
-    const parsed = new URL(url);
+    const parsed = new URL(url, document.baseURI);
     if (isNscUrl(url)) {
       const seg = parsed.pathname.split('/').pop() || 'App';
       return seg.replace(/\.nsc$/i, '').slice(0, 22) || 'NS App';
@@ -252,7 +258,7 @@ export function createPagesRuntime({ api, runtime, canvas, isMobile }) {
   urlInput.autocorrect = 'off';
   urlInput.spellcheck = false;
   urlInput.maxLength = URL_MAX_LENGTH;
-  urlInput.placeholder = 'example.com or app.nsc';
+  urlInput.placeholder = 'example.com or demo.nsc';
   urlInput.ariaLabel = 'Page URL';
   urlInput.hidden = true;
   const formMessage = document.createElement('div');
@@ -365,7 +371,7 @@ export function createPagesRuntime({ api, runtime, canvas, isMobile }) {
     const mono = renderMonogram64(rec.title);
     if (records.get(rec.id) !== rec) return;
     uploadIconRgba(rec.id, mono);
-    if (!rec.url || isLocalHostname(new URL(rec.url).hostname)) return;
+    if (!rec.url || isRelativeUrl(rec.url) || isLocalHostname(new URL(rec.url).hostname)) return;
 
     let fetched = null;
     const ctrl = new AbortController();
@@ -438,7 +444,7 @@ export function createPagesRuntime({ api, runtime, canvas, isMobile }) {
 
     actions.appendChild(reloadBtn);
     if (rec.url) {
-      actions.appendChild(externalPageLink(rec.url, '↗', 'Open in new tab'));
+      actions.appendChild(externalPageLink(resolvePageUrl(rec.url), '↗', 'Open in new tab'));
       if (rec.httpFallback && rec.url.startsWith('https:')) {
         const fallback = new URL(rec.url);
         fallback.protocol = 'http:';
@@ -486,7 +492,7 @@ export function createPagesRuntime({ api, runtime, canvas, isMobile }) {
         const tok = ++runToken;
         setLog(`Fetching ${rec.url}...`);
         try {
-          const res = await fetch(rec.url);
+          const res = await fetch(resolvePageUrl(rec.url));
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const buf = new Uint8Array(await res.arrayBuffer());
           if (!alive || tok !== runToken) return;
@@ -760,6 +766,29 @@ export function createPagesRuntime({ api, runtime, canvas, isMobile }) {
         width: Math.min(1280, Math.max(360, Number(rec.width) || 820)),
         height: Math.min(960, Math.max(300, Number(rec.height) || 560)),
       }, false)) break;
+    }
+    const hasNscPage = [...records.values()].some(r => r.kind === KIND_NSC || isNscUrl(r.url));
+    if (!loaded.demoNscSeeded && !hasNscPage) {
+      const now = Date.now();
+      const baseDemo = {
+        kind: KIND_NSC,
+        title: 'NS Demo',
+        url: 'assets/demo.nsc',
+        httpFallback: false,
+        width: 820,
+        height: 600,
+        open: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      let seeded = null;
+      try {
+        seeded = await insertPageRecord(baseDemo, api.saved_page_capacity());
+        await markDemoNscSeeded();
+      } catch {
+        seeded = { ...baseDemo, id: 1 };
+      }
+      if (seeded) registerPage(seeded, false);
     }
     applyPageOrder(loaded.pageOrder);
     lastRevision = api.layout_revision();

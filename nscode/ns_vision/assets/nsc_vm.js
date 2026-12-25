@@ -117,7 +117,16 @@ function parseNsc(raw) {
 
 function cssColor(rgba) {
   const v = Number(rgba) >>> 0;
-  return `rgba(${(v >>> 24) & 255},${(v >>> 16) & 255},${(v >>> 8) & 255},${((v & 255) / 255).toFixed(3)})`;
+  return `rgba(${v & 255},${(v >>> 8) & 255},${(v >>> 16) & 255},${(((v >>> 24) & 255) / 255).toFixed(3)})`;
+}
+
+function packHexColor(s) {
+  if (!s || s[0] !== '#') return 0xff000000n;
+  const r = parseInt(s.slice(1, 3), 16) || 0;
+  const g = parseInt(s.slice(3, 5), 16) || 0;
+  const b = parseInt(s.slice(5, 7), 16) || 0;
+  const a = s.length >= 9 ? (parseInt(s.slice(7, 9), 16) & 255) : 255;
+  return BigInt(((a << 24) | (b << 16) | (g << 8) | r) >>> 0);
 }
 
 export function createNscRunner(bytes, opts = {}) {
@@ -160,6 +169,7 @@ export function createNscRunner(bytes, opts = {}) {
   let mrDown = false, mrPress = false, mrRel = false;
   let uiFontBase = 'system-ui,-apple-system,sans-serif';
   let uiFontMono = 'ui-monospace,SFMono-Regular,Menlo,monospace';
+  let clearCss = '#121212';
 
   const ensureMem = need => {
     if (need <= memBuf.byteLength) return;
@@ -563,10 +573,11 @@ export function createNscRunner(bytes, opts = {}) {
     const n = site.name;
     // os
     if (n === 'os_time') return b64(performance.now() * 0.001);
+    if (n === 'os_time_us') return BigInt(Math.floor(performance.now() * 1000));
     if (n === 'os_time_ms') return BigInt(Math.floor(Date.now()));
     if (n === 'os_date_now') return BigInt(Math.floor(Date.now()));
-    if (n === 'os_platform') return 0n;
-    if (n === 'os_env') return ffiRetStr(site, '');
+    if (n === 'os_platform' || n === 'os_path_kind') return 0n;
+    if (n === 'os_env' || n === 'os_app_data_dir') return ffiRetStr(site, '');
     if (n === 'os_cwd') return ffiRetStr(site, '/');
     if (n === 'os_time_string') return ffiRetStr(site, new Date().toTimeString().slice(0, 8));
     if (n === 'os_locale_date_string') return ffiRetStr(site, new Date().toDateString());
@@ -641,11 +652,24 @@ export function createNscRunner(bytes, opts = {}) {
     if (n === 'ui_renderer_destroy' || n === 'ui_resize' || n === 'ui_resize_to' || n === 'ui_begin_overlay' ||
         n === 'ui_set_safe_area_enabled' || n === 'ui_set_safe_area_insets' || n === 'ui_reset_safe_area_insets') return 0n;
     if (n === 'ui_load_font' || n === 'ui_load_builtin_chinese_font') return 1n;
+    if (n === 'ui_canvas_width') return BigInt(width);
+    if (n === 'ui_canvas_height') return BigInt(height);
+    if (n === 'ui_content_x' || n === 'ui_surface_x' || n === 'ui_content_y' || n === 'ui_surface_y') return a[1];
+    if (n === 'ui_pack_color') return packHexColor(ffiStr(site, a, 0));
+    if (n === 'ui_pack_rgba_floats') {
+      const ch = v => Math.round(Math.max(0, Math.min(1, f64(v))) * 255);
+      return BigInt(((ch(a[3]) << 24) | (ch(a[2]) << 16) | (ch(a[1]) << 8) | ch(a[0])) >>> 0);
+    }
     if (n === 'ui_begin_frame') {
-      if (ctx) { ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); }
+      if (ctx) { ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = clearCss; ctx.fillRect(0, 0, width, height); }
       return 0n;
     }
     if (n === 'ui_flush' || n === 'ui_flush_overlay') {
+      if (a[1] > 0n) {
+        const cp = Number(a[1]);
+        const c = o => Math.round(Math.max(0, Math.min(1, dv.getFloat32(cp + o, true))) * 255);
+        clearCss = `rgba(${c(0)},${c(4)},${c(8)},${Math.max(0, Math.min(1, dv.getFloat32(cp + 12, true))).toFixed(3)})`;
+      }
       if (ctx) ctx.restore();
       return 0n;
     }
@@ -680,6 +704,39 @@ export function createNscRunner(bytes, opts = {}) {
       ctx.fill();
       return 0n;
     }
+    if (n === 'ui_stroke_circle' && ctx) {
+      ctx.strokeStyle = cssColor(a[5]);
+      ctx.lineWidth = Math.max(0.5, f64(a[4]));
+      ctx.beginPath();
+      ctx.arc(f64(a[1]), f64(a[2]), Math.max(0, f64(a[3])), 0, Math.PI * 2);
+      ctx.stroke();
+      return 0n;
+    }
+    if (n === 'ui_stroke_line' && ctx) {
+      ctx.strokeStyle = cssColor(a[6]);
+      ctx.lineWidth = Math.max(0.5, f64(a[5]));
+      ctx.beginPath();
+      ctx.moveTo(f64(a[1]), f64(a[2]));
+      ctx.lineTo(f64(a[3]), f64(a[4]));
+      ctx.stroke();
+      return 0n;
+    }
+    if (n === 'ui_stroke_polyline' && ctx) {
+      const cnt = s32(a[2]);
+      if (cnt > 1 && a[1] > 0n) {
+        const ptr = Number(a[1]);
+        const data = site.params[1] === 12 ? dv.getUint32(ptr, true) : ptr;
+        ctx.strokeStyle = cssColor(a[4]);
+        ctx.lineWidth = Math.max(0.5, f64(a[3]));
+        ctx.beginPath();
+        ctx.moveTo(dv.getFloat64(data, true), dv.getFloat64(data + 8, true));
+        for (let i = 1; i < cnt; i++) {
+          ctx.lineTo(dv.getFloat64(data + i * 16, true), dv.getFloat64(data + i * 16 + 8, true));
+        }
+        ctx.stroke();
+      }
+      return 0n;
+    }
     if (n === 'ui_push_clip' && ctx) {
       ctx.save();
       ctx.beginPath();
@@ -706,6 +763,12 @@ export function createNscRunner(bytes, opts = {}) {
       const y = f64(a[1]), h = f64(a[2]), px = f64(a[3]);
       return b64(y + (h - px) * 0.5);
     }
+    if (n === 'ui_text_width') {
+      const text = ffiStr(site, a, 1), px = f64(a[2]);
+      let w = text.length * px * 0.6;
+      if (ctx) { setFont(px, s32(a[3])); w = ctx.measureText(text).width; }
+      return b64(w);
+    }
     if (n === 'ui_measure_text') {
       const text = ffiStr(site, a, 1), px = f64(a[2]);
       let w = text.length * px * 0.6;
@@ -715,7 +778,10 @@ export function createNscRunner(bytes, opts = {}) {
       dv.setFloat64(p + 8, px * 1.2, true);
       return BigInt(p);
     }
-    if (n === 'font_resolve_system_cached') return ffiRetStr(site, '');
+    if (n === 'font_resolve_system_cached' || n === 'font_resolve_cached' ||
+        n === 'font_system_main_path' || n === 'font_system_serif_path' || n === 'font_system_mono_path') {
+      return ffiRetStr(site, '');
+    }
     return 0n;
   };
 
@@ -769,7 +835,7 @@ export function createNscRunner(bytes, opts = {}) {
         case OP.SHRS: r[base + code[pc + 1]] = u64(s64(r[base + code[pc + 2]]) >> (r[base + code[pc + 3]] & 63n)); pc += 4; break;
         case OP.SHRU: r[base + code[pc + 1]] = r[base + code[pc + 2]] >> (r[base + code[pc + 3]] & 63n); pc += 4; break;
         case OP.NEG: r[base + code[pc + 1]] = u64(-r[base + code[pc + 2]]); pc += 3; break;
-        case OP.NOT: r[base + code[pc + 1]] = u64(~r[base + code[pc + 2]]); pc += 3; break;
+        case OP.NOT: r[base + code[pc + 1]] = r[base + code[pc + 2]] === 0n ? 1n : 0n; pc += 3; break;
         case OP.ADDW: r[base + code[pc + 1]] = BigInt((u32(r[base + code[pc + 2]]) + u32(r[base + code[pc + 3]])) >>> 0); pc += 4; break;
         case OP.SUBW: r[base + code[pc + 1]] = BigInt((u32(r[base + code[pc + 2]]) - u32(r[base + code[pc + 3]])) >>> 0); pc += 4; break;
         case OP.MULW: r[base + code[pc + 1]] = BigInt(Math.imul(u32(r[base + code[pc + 2]]), u32(r[base + code[pc + 3]])) >>> 0); pc += 4; break;

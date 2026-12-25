@@ -202,7 +202,7 @@ fn draw_meter(r: ref ui_renderer, x: f64, y: f64, w: f64, frac: f64) {
 }
 
 fn demo_init_notes() {
-    g_notes[0] = "Welcome to ns_scope local demo (中文与英文混排测试)"
+    g_notes[0] = "Welcome to ns_vision .nsc demo (中文与英文混排测试)"
     g_notes[1] = "Switch fonts above — parsed in-process via lib/font.ns"
     g_note_count = 2
 }
@@ -265,7 +265,7 @@ fn draw_font_switcher(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64) {
 fn draw_header(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, cw: i32, ch: i32) {
     ui_fill_circle(r, x + 5.0, y + 14.0, 4.0, col_live(), 0.0)
     let ty = ui_text_v_center_y(r, y, 28.0, TITLE_PX, UI_FONT_MAIN)
-    draw_text_clipped(r, x + 16.0, ty, w - 16.0, 28.0, "ns_scope local demo", TITLE_PX, col_accent())
+    draw_text_clipped(r, x + 16.0, ty, w - 16.0, 28.0, "ns_vision .nsc demo", TITLE_PX, col_accent())
 
     let mx = ui_content_x(r, v.mouse_x) as i32
     let my = ui_content_y(r, v.mouse_y) as i32
@@ -565,9 +565,9 @@ fn demo_frame(r: ref ui_renderer, v: ref view) {
 fn main() {
     demo_init_fonts()
     demo_init_notes()
-    let v = view_create("ns_scope demo", 1100, 720)
+    let v = view_create("ns_vision demo", 1100, 720)
     if !gpu_request_device(v) {
-        print("ns_scope demo: GPU backend unavailable\n")
+        print("ns_vision demo: GPU backend unavailable\n")
         return
     }
     let r = ui_renderer_create(v)
@@ -575,7 +575,7 @@ fn main() {
 
     v.on_launch({ fv in
         let _f = fv
-        print("[demo] launched ns_scope local demo\n")
+        print("[demo] launched ns_vision .nsc demo\n")
     })
     v.on_frame({ fv in
         demo_frame(r, fv)

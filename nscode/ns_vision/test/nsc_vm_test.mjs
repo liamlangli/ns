@@ -69,8 +69,8 @@ fn main() {
     v.on_frame({ fv in
         if fv.mouse_pressed { g_clicks = g_clicks + 1 }
         ui_begin_frame(r)
-        ui_fill_round_rect(r, 10.0, 10.0, 120.0, 40.0, 4.0, 0x202020ff, 0.0)
-        ui_draw_text(r, 20.0, 20.0, \`clicks={g_clicks}\`, 14.0, 0xeeeeeeff, UI_FONT_MAIN)
+        ui_fill_round_rect(r, 10.0, 10.0, 120.0, 40.0, 4.0, 0xff202020, 0.0)
+        ui_draw_text(r, 20.0, 20.0, \`clicks={g_clicks}\`, 14.0, 0xffeeeeee, UI_FONT_MAIN)
         ui_flush(r, ui_color_rgba { 0.071, 0.071, 0.071, 1.0 })
         view_input_reset(fv)
     })
@@ -99,7 +99,35 @@ fn main() {
   assert.equal(fault.start(), 'fault');
   assert.match(fault.error, /assertion failed/);
 
-  console.log('PASS: nsc_vm core execution, interactive view+ui Canvas2D, and fault handling.');
+  // 4. Real bundled demo/index.ns compiled to demo.nsc: overview + Canvas tab + ripple.
+  const demoSrcCopy = join(dir, 'demo_index.ns');
+  writeFileSync(demoSrcCopy, readFileSync(resolve('demo/index.ns')));
+  const demoNscPath = join(dir, 'demo.nsc');
+  execFileSync(nsBin, ['build', '--cpu', demoSrcCopy, '-o', demoNscPath], { stdio: 'pipe' });
+  const demoBytes = new Uint8Array(readFileSync(demoNscPath));
+  assert.ok(isNscBytes(demoBytes), 'demo.nsc should have valid NSCPU header');
+  const demoCanvas = { width: 820, height: 600, getContext: () => mockCtx };
+  const demo = createNscRunner(demoBytes, { canvas: demoCanvas, width: 820, height: 600 });
+  ops.length = 0;
+  assert.equal(demo.start(), 'running', demo.error);
+  assert.equal(demo.title, 'ns_vision demo');
+  assert.equal(demo.stepFrame(1.0), true, demo.error);
+  assert.ok(ops.some(o => o[0] === 'text' && o[1] === 'ns_vision .nsc demo'), 'Expected demo header text.');
+  // Click "Canvas" tab button: x0 = (820 - 720)/2 = 50, tab_y = 24 + 94 = 118, Canvas btn x = 50 + 96 + 8 = 154..250.
+  ops.length = 0;
+  demo.setPointer(190, 130, true, true, false);
+  assert.equal(demo.stepFrame(1.016), true, demo.error);
+  demo.setPointer(190, 130, false, false, true);
+  assert.equal(demo.stepFrame(1.032), true, demo.error);
+  // Click inside Canvas tab to spawn a ripple.
+  ops.length = 0;
+  demo.setPointer(400, 320, true, true, false);
+  assert.equal(demo.stepFrame(1.048), true, demo.error);
+  assert.ok(ops.some(o => o[0] === 'stroke'), 'Expected Canvas tab polyline/circle strokes.');
+  demo.dispose();
+  assert.equal(demo.state, 'idle');
+
+  console.log('PASS: nsc_vm core execution, interactive view+ui Canvas2D, real demo.nsc, and fault handling.');
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

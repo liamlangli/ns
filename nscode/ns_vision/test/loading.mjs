@@ -10,6 +10,7 @@ assert.ok(!html.includes('id="status"'), 'No visible textual loading/error panel
 assert.ok(html.includes('assets/app.js') && html.includes('rel="preload"'));
 
 const expectedAssets = [
+  'demo.nsc',
   'meadow.mp3',
   'north-of-home.mp3',
   'app.js',
@@ -21,6 +22,9 @@ const expectedAssets = [
   'roboto.nsfont',
 ];
 assert.deepEqual((await readdir('dist/assets')).sort(), expectedAssets.sort());
+
+const demoNsc = await readFile('dist/assets/demo.nsc');
+assert.deepEqual([...demoNsc.subarray(0, 6)], [0x4e, 0x53, 0x43, 0x50, 0x55, 0x00], 'dist/assets/demo.nsc must be a valid NSCPU image.');
 
 for (const file of ['index.html', 'liamlangli.wasm', 'assets/app.js']) {
   assert.deepEqual(gunzipSync(await readFile('dist/' + file + '.gz')), await readFile('dist/' + file));

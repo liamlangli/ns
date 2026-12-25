@@ -72,19 +72,28 @@ function orderedPageIds(pages, savedOrder) {
 
 export async function loadAllPages() {
   const db = await openPagesDB();
-  if (!db) return { aboutLayout: null, pages: [], pageOrder: [] };
+  if (!db) return { aboutLayout: null, pages: [], pageOrder: [], demoNscSeeded: false };
   const tx = db.transaction([STORE_PAGES, STORE_META], 'readonly');
   const meta = tx.objectStore(STORE_META);
-  const [pages, aboutMeta, orderMeta] = await Promise.all([
+  const [pages, aboutMeta, orderMeta, seedMeta] = await Promise.all([
     idbReq(tx.objectStore(STORE_PAGES).getAll()),
     idbReq(meta.get('aboutLayout')),
     idbReq(meta.get(PAGE_ORDER)),
+    idbReq(meta.get('demoNscSeeded')),
   ]);
   return {
     aboutLayout: aboutMeta?.value || null,
     pages: validPagesByCreation(pages),
     pageOrder: Array.isArray(orderMeta?.value) ? orderMeta.value : [],
+    demoNscSeeded: Boolean(seedMeta?.value),
   };
+}
+
+export async function markDemoNscSeeded() {
+  const db = await writableDB();
+  const tx = db.transaction(STORE_META, 'readwrite');
+  tx.objectStore(STORE_META).put({ key: 'demoNscSeeded', value: true });
+  await transactionDone(tx);
 }
 
 function transactionDone(tx) {

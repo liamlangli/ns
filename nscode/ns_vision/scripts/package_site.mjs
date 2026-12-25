@@ -27,6 +27,7 @@ await build({
 });
 
 await copyFile('bin/wasm/liamlangli.wasm',resolve(out,'liamlangli.wasm'));
+await copyFile('bin/wasm/demo.nsc',resolve(assets,'demo.nsc'));
 const assetFiles=['meadow.mp3','north-of-home.mp3','oxanium.nsfont','roboto.nsfont','icon_settings.webp','icon_avp.webp'];
 for(const name of assetFiles){
   await copyFile(resolve('assets',name),resolve(assets,name));
