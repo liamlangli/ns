@@ -1,7 +1,7 @@
 use gpu
 use io
-let g_root = [f32](48)
-lit ROOT_BYTES = 192
+let g_root = [f32](52)
+lit ROOT_BYTES = 208
 let g_quad_shader: u32 = 0
 let g_env_preview_shader: u32 = 0
 // Warehouse floor normal (RGB) and roughness (A); baked lazily on the GPU.
@@ -257,13 +257,24 @@ fn ensure_storm_resources() bool {
 }
 
 fn root_camera() {
+    let tangent = tan(g_fov * 0.5) as f32
+    let aspect = g_frame_w / maxf(g_frame_h, 1.0)
     g_root[16] = g_yaw
     g_root[17] = g_pitch
-    g_root[18] = tan(g_fov * 0.5) as f32
-    g_root[19] = g_frame_w / g_frame_h
+    g_root[18] = tangent
+    g_root[19] = aspect
     g_root[32] = g_frame_w
     g_root[33] = g_frame_h
     g_root[35] = g_elapsed
+    g_root[49] = 0.0
+    g_root[50] = 0.0
+    g_root[51] = 0.0
+    if g_environment == 2 || g_environment_previous == 2 {
+        let sf = wh_sun_flare_params(g_yaw, g_pitch, tangent, aspect, 0.0, g_elapsed)
+        g_root[49] = sf.x
+        g_root[50] = sf.y
+        g_root[51] = sf.z
+    }
 }
 
 fn draw_space(width: f32, height: f32, a: f32, e: f32, radius: f32, wpp: f32, bend: f32, screen: bool, nearest: bool) {

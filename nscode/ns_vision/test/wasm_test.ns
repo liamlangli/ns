@@ -879,12 +879,13 @@ fn main() {
     assert g_cjk_needed && (deferred_assets_mask() & 8) == 8
     g_cjk_needed = false
 
-    // 15. Procedural Warehouse concrete textures and hardware mip LOD
+    // 15. Procedural Warehouse sky, concrete textures and hardware mip LOD
     let wh_targets = split_lines("msl\nglsl\nhlsl\nwgsl")
     for target in wh_targets {
         let wall_src = shader_transpile_stage(fs_wh_wall_bake, target, "fragment")
         let floor_src = shader_transpile_stage(fs_wh_floor_bake, target, "fragment")
-        assert wall_src.len > 100 && floor_src.len > 100
+        let sky_src = shader_transpile_stage(fs_wh_sky_bake, target, "fragment")
+        assert wall_src.len > 100 && floor_src.len > 100 && sky_src.len > 100
     }
     let sum_wr: f32 = 0.0
     let sum_wr2: f32 = 0.0
