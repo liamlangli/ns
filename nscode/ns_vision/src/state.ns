@@ -54,15 +54,8 @@ let g_target_yaw: f32 = 0.0
 let g_target_pitch: f32 = 0.0
 let g_yaw_velocity: f32 = 0.0
 let g_pitch_velocity: f32 = 0.0
-lit FOV_MIN: f32 = 0.50
-lit FOV_MAX: f32 = 2.10
-lit FOV_OVER_MIN: f32 = 0.38
-lit FOV_OVER_MAX: f32 = 2.30
-lit CAMERA_PERSPECTIVE = 0
-lit CAMERA_PANINI = 1
 let g_fov: f32 = 0.85
 let g_target_fov: f32 = 0.85
-let g_camera_mode = CAMERA_PANINI
 let g_scale: f32 = 1.5
 let g_dof = 2
 let g_focus_radius: f32 = 0.46
@@ -141,15 +134,8 @@ fn set_audio_volume(channel: i32, value: f32) {
     }
 }
 
-fn active_camera_d(tangent: f32, aspect: f32) f32 {
-    if g_camera_mode == CAMERA_PANINI {
-        return camera_panini_d(tangent, aspect)
-    }
-    return 0.0
-}
-
 fn settings_text() str {
-    let saved_fov = clampf(g_target_fov, FOV_MIN, FOV_MAX)
+    let saved_fov = clampf(g_target_fov, FOV_MIN, camera_fov_max())
     return `master_volume {ftos(g_master_volume)}\nmusic_volume {ftos(g_music_volume)}\neffects_level {ftos(g_effects_volume)}\nscale {ftos(g_scale)}\nfov {ftos(saved_fov)}\ncamera {g_camera_mode}\ndof {g_dof}\nfocus {ftos(g_focus_radius)}\nca {g_ca as i32}\ncurve {ftos(g_curve)}\nlast_curve {ftos(g_last_curve)}\nfont {g_font_choice}\nhud_guide {g_hud_guide as i32}\nhud_clock {g_hud_clock as i32}\nenvironment {g_environment}\nlauncher_view {g_launcher_view}\nyaw {ftos(wrap_angle(g_target_yaw))}\npitch {ftos(g_target_pitch)}\n`
 }
 
@@ -178,7 +164,7 @@ fn load_settings() {
             g_scale = clampf(value, 1.0, 2.0)
         }
         if key == "fov" {
-            g_target_fov = clampf(value, FOV_MIN, FOV_MAX)
+            g_target_fov = value
         }
         if key == "camera" {
             g_camera_mode = clampf(value, 0.0, 1.0) as i32
@@ -230,6 +216,8 @@ fn load_settings() {
         }
     }
     // The camera starts where the last session left it.
+    // Read both keys before applying the mode-specific limit.
+    g_target_fov = clampf(g_target_fov, FOV_MIN, camera_fov_max())
     g_fov = g_target_fov
     g_yaw = g_target_yaw
     g_pitch = g_target_pitch

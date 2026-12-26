@@ -108,7 +108,8 @@ fn camera_space(p: float3, yaw: f32, pitch: f32) float3 {
 }
 
 fn camera_panini_d(tangent: f32, aspect: f32) f32 {
-    let t = clampf((tangent * aspect - 0.55) / 0.80, 0.0, 1.0)
+    // Blend in from about 50 degrees of horizontal coverage to 100 degrees.
+    let t = clampf((tangent * aspect - 0.46) / 0.74, 0.0, 1.0)
     return t * t * (3.0 - 2.0 * t)
 }
 

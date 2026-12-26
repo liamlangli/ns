@@ -312,7 +312,7 @@ fn main() {
     g_touch_dolly_dirty = false
 
     // 7. Two-finger pinch zoom rubber-band overscroll & spring-back
-    assert FOV_MAX >= 2.0 && FOV_OVER_MAX > FOV_MAX
+    assert PANINI_FOV_MAX >= 2.0 && PANINI_FOV_OVER_MAX > PANINI_FOV_MAX
     g_touch_count = 2
     g_target_fov = FOV_MIN
     apply_pinch_zoom(1.30)
@@ -325,15 +325,15 @@ fn main() {
     assert absf(g_target_fov - FOV_MIN) < 0.001
 
     g_touch_count = 2
-    g_target_fov = FOV_MAX
+    g_target_fov = PANINI_FOV_MAX
     apply_pinch_zoom(0.75)
-    assert g_target_fov > FOV_MAX && g_target_fov <= FOV_OVER_MAX
+    assert g_target_fov > PANINI_FOV_MAX && g_target_fov <= PANINI_FOV_OVER_MAX
     g_touch_count = 0
     g_pinch_zoom_timer = 0.0
     for s in 0 to 40 {
         update_camera(0.03)
     }
-    assert absf(g_target_fov - FOV_MAX) < 0.001
+    assert absf(g_target_fov - PANINI_FOV_MAX) < 0.001
 
     g_target_fov = 2.0
     let saved_fov = -1.0 as f32
@@ -723,9 +723,9 @@ fn main() {
     let m0 = hud_corner_margins(hud_ui)
     g_fov = 1.50
     let m1 = hud_corner_margins(hud_ui)
-    g_fov = FOV_MAX
+    g_fov = PANINI_FOV_MAX
     let m2 = hud_corner_margins(hud_ui)
-    g_fov = FOV_OVER_MAX
+    g_fov = PANINI_FOV_OVER_MAX
     let m3 = hud_corner_margins(hud_ui)
     assert m1.x > m0.x && m2.x > m1.x && m3.x > m2.x
     assert m1.y > m0.y && m2.y > m1.y && m3.y > m2.y
@@ -733,8 +733,8 @@ fn main() {
     let fovs = [f32](4)
     fovs[0] = 0.90
     fovs[1] = 1.50
-    fovs[2] = FOV_MAX
-    fovs[3] = FOV_OVER_MAX
+    fovs[2] = PANINI_FOV_MAX
+    fovs[3] = PANINI_FOV_OVER_MAX
     for fi in 0 to 4 {
         g_fov = fovs[fi]
         let tan_f = tan(g_fov * 0.5) as f32
@@ -769,7 +769,7 @@ fn main() {
         }
     }
 
-    // Ultrawide desktop 2560x1080 at FOV_MAX and FOV_OVER_MAX.
+    // Ultrawide desktop 2560x1080 at PANINI_FOV_MAX and PANINI_FOV_OVER_MAX.
     g_frame_w = 2560.0
     g_frame_h = 1080.0
     let uw_ui = hud_ui_scale()
@@ -789,7 +789,7 @@ fn main() {
         assert rpt.x >= 10.0 * uw_ui && rpt.x <= g_frame_w - 10.0 * uw_ui && rpt.y <= g_frame_h - 8.0 * uw_ui
     }
 
-    // Mobile landscape 844x390 and portrait 390x844 at FOV_MAX and FOV_OVER_MAX stay on-screen without overlapping.
+    // Mobile landscape 844x390 and portrait 390x844 at PANINI_FOV_MAX and PANINI_FOV_OVER_MAX stay on-screen without overlapping.
     g_mobile = true
     for mi in 0 to 2 {
         if mi == 0 {

@@ -540,7 +540,7 @@ fn parse_args() {
                 consumed = true
             }
             if arg == "--fov" {
-                g_target_fov = clampf(stof(next) as f32, FOV_MIN, FOV_MAX)
+                g_target_fov = clampf(stof(next) as f32, FOV_MIN, camera_fov_max())
                 g_fov = g_target_fov
                 i = i + 1
                 consumed = true

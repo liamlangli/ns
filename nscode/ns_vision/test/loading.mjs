@@ -214,6 +214,13 @@ try {
   rt.virtualFiles.set(settingsPath, perspective);
   instance.exports.load_settings();
   assert.equal(menu_value_index(cameraRow), 0, 'Reload the saved camera mode.');
+  rt.virtualFiles.set(settingsPath, 'fov 2.8\ncamera 1\n');
+  instance.exports.load_settings();
+  assert.ok(Math.abs(instance.exports.camera_fov() - 145 * Math.PI / 180) < 0.0001);
+  menu_apply(cameraRow, 0);
+  assert.equal(instance.exports.camera_fov(), Math.fround(2.1));
+  rt.virtualFiles.set(settingsPath, 'camera 1\nfov 0.9\n');
+  instance.exports.load_settings();
   menu_apply(cameraRow, 1);
   rt.virtualFiles.set(settingsPath, 'effects_volume 1.0\n');
   instance.exports.load_settings();

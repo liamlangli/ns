@@ -1,0 +1,76 @@
+lit CAMERA_PERSPECTIVE = 0
+lit CAMERA_PANINI = 1
+lit FOV_MIN: f32 = 0.50
+lit FOV_OVER_MIN: f32 = 0.38
+lit PERSPECTIVE_FOV_MAX: f32 = 2.10
+lit PANINI_FOV_MAX: f32 = 145.0 * DEG
+lit PANINI_FOV_OVER_MAX: f32 = 155.0 * DEG
+
+let g_camera_mode = CAMERA_PANINI
+let g_pinch_zoom_timer: f32 = 0.0
+
+fn camera_fov_max() f32 {
+    if g_camera_mode == CAMERA_PANINI {
+        return PANINI_FOV_MAX
+    }
+    return PERSPECTIVE_FOV_MAX
+}
+
+fn camera_fov_over_max() f32 {
+    if g_camera_mode == CAMERA_PANINI {
+        return PANINI_FOV_OVER_MAX
+    }
+    return 2.30
+}
+
+fn set_camera_mode(mode: i32) {
+    g_camera_mode = clampf(mode as f32, 0.0, 1.0) as i32
+    let limit = camera_fov_max()
+    g_target_fov = minf(g_target_fov, limit)
+    g_fov = minf(g_fov, limit)
+}
+
+fn active_camera_d(tangent: f32, aspect: f32) f32 {
+    if g_camera_mode == CAMERA_PANINI {
+        return camera_panini_d(tangent, aspect)
+    }
+    return 0.0
+}
+
+fn apply_pinch_zoom(zoom_factor: f32) {
+    if zoom_factor <= 0.0 || zoom_factor == 1.0 {
+        return
+    }
+    let limit = camera_fov_max()
+    let over_limit = camera_fov_over_max()
+    let next_fov = g_target_fov / clampf(zoom_factor, 0.5, 2.0)
+    if next_fov < FOV_MIN && next_fov < g_target_fov {
+        let base = minf(g_target_fov, FOV_MIN)
+        let over = clampf((FOV_MIN - g_target_fov) / (FOV_MIN - FOV_OVER_MIN), 0.0, 1.0)
+        let resist = 0.35 * (1.0 - over) * (1.0 - over)
+        g_target_fov = maxf(FOV_OVER_MIN, base + (next_fov - base) * resist)
+    } else if next_fov > limit && next_fov > g_target_fov {
+        let base = maxf(g_target_fov, limit)
+        let over = clampf((g_target_fov - limit) / (over_limit - limit), 0.0, 1.0)
+        let resist = 0.35 * (1.0 - over) * (1.0 - over)
+        g_target_fov = minf(over_limit, base + (next_fov - base) * resist)
+    } else {
+        g_target_fov = clampf(next_fov, FOV_OVER_MIN, over_limit)
+    }
+    g_pinch_zoom_timer = 0.10
+    g_settings_dirty = true
+}
+
+fn step_camera_zoom(dt: f32) {
+    g_pinch_zoom_timer = maxf(0.0, g_pinch_zoom_timer - dt)
+    if g_touch_count >= 2 || g_pinch_zoom_timer > 0.0 {
+        return
+    }
+    let target = clampf(g_target_fov, FOV_MIN, camera_fov_max())
+    if target != g_target_fov {
+        g_target_fov = mixf(g_target_fov, target, minf(1.0, dt * 14.0))
+        if absf(g_target_fov - target) < 0.001 {
+            g_target_fov = target
+        }
+    }
+}
