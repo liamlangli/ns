@@ -33,13 +33,27 @@ struct storm_band {
     width: f32
 }
 
-fn storm_grass_band(lod: i32) storm_band {
+// Keep the same near spacing and blade motion on iOS. Shorter strips and
+// earlier distance transitions reduce vertex work at wide fields of view.
+fn storm_grass_band_for(lod: i32, mobile: bool) storm_band {
+    if mobile {
+        if lod == 0 { return storm_band { 1, 10, 1, 4.8, 1.4, 1.00 } }
+        if lod == 1 { return storm_band { 2, 7, 1, 10.0, 2.4, 1.38 } }
+        if lod == 2 { return storm_band { 3, 5, 1, 17.5, 4.0, 1.78 } }
+        if lod == 3 { return storm_band { 6, 4, 1, 33.0, 8.0, 2.95 } }
+        if lod == 4 { return storm_band { 12, 3, 2, 64.0, 16.0, 4.60 } }
+        return storm_band { 24, 3, 4, 120.0, 0.0, 6.60 }
+    }
     if lod == 0 { return storm_band { 1, 15, 1, 7.0, 1.8, 1.00 } }
     if lod == 1 { return storm_band { 2, 10, 1, 14.5, 3.2, 1.38 } }
     if lod == 2 { return storm_band { 3, 7, 1, 24.5, 5.5, 1.78 } }
     if lod == 3 { return storm_band { 6, 5, 1, 46.0, 11.0, 2.95 } }
     if lod == 4 { return storm_band { 12, 4, 2, 88.0, 22.0, 4.60 } }
     return storm_band { 24, 3, 4, STORM_GRASS_RANGE, 0.0, 6.60 }
+}
+
+fn storm_grass_band(lod: i32) storm_band {
+    return storm_grass_band_for(lod, os_platform() == OS_PLATFORM_IOS)
 }
 
 fn storm_blade_row_t(row: i32, max_row: f32) f32 {
@@ -352,6 +366,9 @@ fn storm_bake_seeds() {
     for i in 0 to STORM_BANDS - 1 {
         g_root[8 + i] = g_storm_patch_ends[i] as f32
     }
+    // Match the seed shader's radii and transitions to the CPU patch layout.
+    g_root[14] = 0.0
+    if os_platform() == OS_PLATFORM_IOS { g_root[14] = 1.0 }
     gpu_set_shader(g_storm_seed_cs)
     gpu_set_storage_at(0, coords)
     gpu_set_storage_at(1, g_storm_seeds)
@@ -690,7 +707,8 @@ fn storm_store_empty_seed(out_base: i32) void {
 
 fn storm_bake_one_seed(lod: i32, patch_id: i32, lid: i32) void {
     let out_base = (patch_id * STORM_PATCH_CELLS + lid) * STORM_SEED_WORDS
-    let band = storm_grass_band(lod)
+    let mobile = shader_root_f32(14) > 0.5
+    let band = storm_grass_band_for(lod, mobile)
     let cell_x = lid % STORM_PATCH_SIDE
     let cell_z = lid / STORM_PATCH_SIDE
     let step_f = band.step as f32
@@ -714,7 +732,7 @@ fn storm_bake_one_seed(lod: i32, patch_id: i32, lid: i32) void {
         coverage = 1.0 - storm_grass_lod_transition(radius, band, x, z, seed)
     }
     if lod > 0 {
-        coverage = coverage * storm_grass_lod_transition(radius, storm_grass_band(lod - 1), x, z, seed)
+        coverage = coverage * storm_grass_lod_transition(radius, storm_grass_band_for(lod - 1, mobile), x, z, seed)
     }
     if lod == STORM_BANDS - 1 {
         let fade_start = band.outer * 0.62
@@ -752,7 +770,7 @@ fn storm_bake_one_seed(lod: i32, patch_id: i32, lid: i32) void {
     let width_scale = band.width
     if lod < STORM_BANDS - 1 {
         let thinning = env_smooth(band.outer - band.transition, band.outer, radius)
-        width_scale = mixf(band.width, storm_grass_band(lod + 1).width, thinning)
+        width_scale = mixf(band.width, storm_grass_band_for(lod + 1, mobile).width, thinning)
     }
     let width = (0.0064 + traits.w * 0.0055 + clump.core * 0.0020) * width_scale * coverage
     let head: f32 = 0.0

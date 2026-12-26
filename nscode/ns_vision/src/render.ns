@@ -676,12 +676,6 @@ fn step_pipeline_prewarm() {
 
 fn render_begin() {
     root_camera()
-    render_targets((g_frame_w * g_scale) as i32, (g_frame_h * g_scale) as i32)
-    step_pipeline_prewarm()
-    let need_warehouse = g_environment == 2 || g_environment_previous == 2
-    if need_warehouse {
-        warehouse_step_textures()
-    }
     let blend = ease(g_environment_blend)
     let grass: f32 = 0.0
     if g_environment == ENVIRONMENT_STORM_MEADOW {
@@ -689,6 +683,17 @@ fn render_begin() {
     }
     if g_environment_previous == ENVIRONMENT_STORM_MEADOW {
         grass = grass + 1.0 - blend
+    }
+    // At 120 Hz use the native drawable for the meadow, including crossfades.
+    let scale = g_scale
+    if grass > 0.0 && os_platform() == OS_PLATFORM_IOS {
+        scale = 1.0
+    }
+    render_targets((g_frame_w * scale) as i32, (g_frame_h * scale) as i32)
+    step_pipeline_prewarm()
+    let need_warehouse = g_environment == 2 || g_environment_previous == 2
+    if need_warehouse {
+        warehouse_step_textures()
     }
     let storm_ok = false
     if grass > 0.0 {
