@@ -170,8 +170,7 @@ function projectPanelQuad(panel, cam, viewW, viewH, field) {
   const ux = -sinA * sinE, uy = cosE, uz = -cosA * sinE;
   const sinY = Math.sin(cam.yaw), cosY = Math.cos(cam.yaw);
   const sinP = Math.sin(cam.pitch), cosP = Math.cos(cam.pitch);
-  const tangent = Math.tan(cam.fov * 0.5);
-  const aspect = viewW / Math.max(viewH, 1);
+  const {panini, scaleY, aspect} = cam;
 
   const curvePt = s => {
     if (bend <= 1) return [s, 0];
@@ -199,8 +198,12 @@ function projectPanelQuad(panel, cam, viewW, viewH, field) {
     const camZ = sinP * wy + cosP * camZ0;
     if (camZ <= 25) return null;
     sumZ += camZ;
-    const ndcX = camX / (tangent * aspect * camZ);
-    const ndcY = camY / (tangent * camZ);
+    // Match camera_clip at the four DOM corners, including wide off-axis panels.
+    const clipW = panini > 0.0001
+      ? (panini * Math.hypot(camX, camZ) + camZ) / (panini + 1)
+      : camZ;
+    const ndcX = camX / (scaleY * aspect * clipW);
+    const ndcY = camY / (scaleY * clipW);
     screenPts.push([(ndcX * 0.5 + 0.5) * viewW, (0.5 - ndcY * 0.5) * viewH]);
   }
   const matrix = quadToMatrix3d(w, h, screenPts);
@@ -864,15 +867,20 @@ export function createPagesRuntime({ api, runtime, canvas, isMobile }) {
   }
 
   function syncFrame() {
-    const cam = {
-      yaw: api.camera_yaw(),
-      pitch: api.camera_pitch(),
-      fov: api.camera_fov(),
-      curve: api.curve_arc(),
-    };
     const rect = canvas.getBoundingClientRect();
     const viewW = Math.max(rect.width, 1);
     const viewH = Math.max(rect.height, 1);
+    const aspect = viewW / viewH;
+    const tangent = Math.tan(api.camera_fov() * 0.5);
+    const panini = api.active_camera_d(tangent, aspect);
+    const cam = {
+      yaw: api.camera_yaw(),
+      pitch: api.camera_pitch(),
+      aspect,
+      panini,
+      scaleY: api.camera_panini_scale(tangent, aspect, panini),
+      curve: api.curve_arc(),
+    };
     const addOpen = api.add_window_open() === 1;
 
     if (addOpen) {

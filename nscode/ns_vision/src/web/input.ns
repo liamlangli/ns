@@ -22,11 +22,6 @@ let g_hover_hit = float4 {
 let g_hover_close = false
 let g_hud_hover = -1
 let g_touch_dolly_dirty = false
-lit FOV_MIN: f32 = 0.50
-lit FOV_MAX: f32 = 2.10
-lit FOV_OVER_MIN: f32 = 0.38
-lit FOV_OVER_MAX: f32 = 2.30
-let g_pinch_zoom_timer: f32 = 0.0
 
 fn hud_ui_scale() f32 {
     if g_frame_w < g_frame_h {
@@ -201,28 +196,6 @@ fn set_touch_count(count: i32) {
     }
 }
 
-fn apply_pinch_zoom(zoom_factor: f32) {
-    let next_fov = g_target_fov / zoom_factor
-    let delta = next_fov - g_target_fov
-    if next_fov < FOV_MIN && delta < 0.0 {
-        let base = minf(g_target_fov, FOV_MIN)
-        let excess = next_fov - base
-        let over = clampf((FOV_MIN - g_target_fov) / (FOV_MIN - FOV_OVER_MIN), 0.0, 1.0)
-        let resist = 0.35 * (1.0 - over) * (1.0 - over)
-        g_target_fov = maxf(FOV_OVER_MIN, base + excess * resist)
-    } else if next_fov > FOV_MAX && delta > 0.0 {
-        let base = maxf(g_target_fov, FOV_MAX)
-        let excess = next_fov - base
-        let over = clampf((g_target_fov - FOV_MAX) / (FOV_OVER_MAX - FOV_MAX), 0.0, 1.0)
-        let resist = 0.35 * (1.0 - over) * (1.0 - over)
-        g_target_fov = minf(FOV_OVER_MAX, base + excess * resist)
-    } else {
-        g_target_fov = clampf(next_fov, FOV_OVER_MIN, FOV_OVER_MAX)
-    }
-    g_pinch_zoom_timer = 0.10
-    g_settings_dirty = true
-}
-
 fn touch_dolly(dy: f32) {
     if g_launcher_mode > 0 {
         return
@@ -290,7 +263,7 @@ fn pointer_input(v: ref view, ray: float3, dt: f32) {
         apply_pinch_zoom(gesture.zoom_factor as f32)
     }
     if v.scroll_y != 0.0 {
-        g_target_fov = clampf(g_target_fov - clampf(v.scroll_y as f32, -20.0, 20.0) * 0.006, FOV_MIN, FOV_MAX)
+        g_target_fov = clampf(g_target_fov - clampf(v.scroll_y as f32, -20.0, 20.0) * 0.006, FOV_MIN, camera_fov_max())
         g_settings_dirty = true
     }
     if g_touch_count >= 2 || (gesture.zoom_factor != 1.0 && gesture.zoom_factor > 0.0) {
@@ -444,21 +417,7 @@ fn update_camera(dt: f32) {
         g_yaw_velocity = g_yaw_velocity * maxf(0.0, 1.0 - dt * 5.0)
         g_pitch_velocity = g_pitch_velocity * maxf(0.0, 1.0 - dt * 5.0)
     }
-    g_pinch_zoom_timer = maxf(0.0, g_pinch_zoom_timer - dt)
-    if g_touch_count < 2 && g_pinch_zoom_timer <= 0.0 {
-        let spring = minf(1.0, dt * 14.0)
-        if g_target_fov < FOV_MIN {
-            g_target_fov = mixf(g_target_fov, FOV_MIN, spring)
-            if absf(FOV_MIN - g_target_fov) < 0.001 {
-                g_target_fov = FOV_MIN
-            }
-        } else if g_target_fov > FOV_MAX {
-            g_target_fov = mixf(g_target_fov, FOV_MAX, spring)
-            if absf(g_target_fov - FOV_MAX) < 0.001 {
-                g_target_fov = FOV_MAX
-            }
-        }
-    }
+    step_camera_zoom(dt)
     let t = minf(1.0, dt * 16.0)
     g_yaw = mixf(g_yaw, g_target_yaw, t)
     g_pitch = mixf(g_pitch, g_target_pitch, t)

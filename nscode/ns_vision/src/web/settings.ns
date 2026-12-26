@@ -141,7 +141,7 @@ fn menu_apply(row: i32, index: i32) {
         }
     }
     if row == 2 {
-        g_camera_mode = clampf(index as f32, 0.0, 1.0) as i32
+        set_camera_mode(index)
     }
     if row == 3 {
         g_dof = index
@@ -243,7 +243,7 @@ fn menu_input(v: ref view) bool {
                 set_audio_volume(g_slider - MENU_AUDIO_FIRST, t)
             }
             if g_slider == 1 {
-                g_target_fov = mixf(FOV_MIN, FOV_MAX, t)
+                g_target_fov = mixf(FOV_MIN, camera_fov_max(), t)
                 g_fov = g_target_fov
             }
             if g_slider == 5 {
@@ -459,7 +459,7 @@ fn draw_settings_rows() {
             hot = 1.0
         }
         if row == 1 || row == 5 {
-            let t = clampf((g_target_fov - FOV_MIN) / (FOV_MAX - FOV_MIN), 0.0, 1.0)
+            let t = clampf((g_target_fov - FOV_MIN) / (camera_fov_max() - FOV_MIN), 0.0, 1.0)
             if row == 5 {
                 t = g_curve / (60.0 * DEG)
             }

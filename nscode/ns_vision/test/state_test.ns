@@ -50,9 +50,17 @@ fn main() {
     menu_apply(2, CAMERA_PANINI)
     assert g_camera_mode == CAMERA_PANINI
     assert active_camera_d(wide_tan, 16.0 / 9.0) > 0.0
+    g_target_fov = PANINI_FOV_OVER_MAX
+    save_settings()
     g_camera_mode = CAMERA_PERSPECTIVE
     load_settings()
     assert g_camera_mode == CAMERA_PANINI
+    assert absf(g_fov - PANINI_FOV_MAX) < 0.001
+    menu_apply(2, CAMERA_PERSPECTIVE)
+    assert g_fov == PERSPECTIVE_FOV_MAX && g_target_fov == PERSPECTIVE_FOV_MAX
+    g_target_fov = 1.1
+    g_fov = 1.1
+    menu_apply(2, CAMERA_PANINI)
     assert absf(g_curve - 23.0 * DEG) < 0.001 && !g_hud_clock
     assert absf(g_yaw - 0.7) < 0.001 && absf(g_pitch + 0.2) < 0.001 && g_target_yaw == g_yaw
     g_yaw = 0.0
