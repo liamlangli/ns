@@ -1043,8 +1043,11 @@ fn storm_eval_blade_vertex(point: i32, instance: i32) storm_vertex {
     let yaw = shader_root_f32(16)
     let pitch = shader_root_f32(17)
     let tan_fov = shader_root_f32(18)
+    let aspect = shader_root_f32(19)
+    let pd = shader_root_f32(48)
+    let sy = camera_panini_scale(tan_fov, aspect, pd)
     let cam_c = camera_space(world_center, yaw, pitch)
-    let pixel_world = 2.0 * maxf(cam_c.z, 0.1) * tan_fov / maxf(shader_root_f32(2), 256.0)
+    let pixel_world = 2.0 * maxf(cam_c.z, 0.1) * sy / maxf(shader_root_f32(2), 256.0)
     let min_w = pixel_world * 0.42 * (1.0 - t * 0.65)
     let width = maxf(base_w, min_w)
     let aa_rough = clampf((width - base_w) / maxf(min_w, 0.0001) * 0.18, 0.0, 0.24)
@@ -1056,8 +1059,7 @@ fn storm_eval_blade_vertex(point: i32, instance: i32) storm_vertex {
     let vd2 = view_dot * view_dot
     let thicken = (1.0 - vd2 * vd2) * env_smooth(0.0, 0.28, view_dot)
     camera.x = camera.x + side * thicken * width * 0.85
-    let clip = reverse_z_clip(camera.x / (tan_fov * shader_root_f32(19)), camera.y / tan_fov, 1.0, STORM_GRASS_NEAR)
-    clip.w = camera.z
+    let clip = camera_clip(camera, tan_fov, aspect, pd, STORM_GRASS_NEAR)
 
     if dot3(base_normal, observer) < 0.0 {
         base_normal = env_scale3(base_normal, -1.0)
@@ -1262,8 +1264,7 @@ fn vs_storm_terrain() storm_terrain_vertex {
     let world = float3 { x, -STORM_EYE_HEIGHT + storm_terrain_height(x, z) - 0.002, z }
     let cam = camera_space(world, shader_root_f32(16), shader_root_f32(17))
     let tan_fov = shader_root_f32(18)
-    let clip = reverse_z_clip(cam.x / (tan_fov * shader_root_f32(19)), cam.y / tan_fov, 1.0, STORM_GRASS_NEAR)
-    clip.w = cam.z
+    let clip = camera_clip(cam, tan_fov, shader_root_f32(19), shader_root_f32(48), STORM_GRASS_NEAR)
     return storm_terrain_vertex { clip, float2 { x, z }, storm_terrain_normal(x, z), float4 { world.x, world.y, world.z, sqrt(dot3(world, world)) as f32 } }
 }
 

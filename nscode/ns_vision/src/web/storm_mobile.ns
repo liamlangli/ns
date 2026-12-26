@@ -429,7 +429,11 @@ fn eval_blade_vertex(point: u32, instance: u32) -> BladeEval {
     if (storm_root_f32(56) > 0.5) {
         pixel_world = 2.0 * max(cam_center.z, 0.1) / (storm_root_f32(70) * target_h);
     } else {
-        pixel_world = 2.0 * max(cam_center.z, 0.1) * storm_root_f32(18) / target_h;
+        let tan_fov = storm_root_f32(18);
+        let h = tan_fov * storm_root_f32(19);
+        let pd = storm_root_f32(55);
+        let sy = select(tan_fov, (pd + 1.0) * tan_fov / (pd * sqrt(h * h + 1.0) + 1.0), pd > 0.0001);
+        pixel_world = 2.0 * max(cam_center.z, 0.1) * sy / target_h;
     }
     let min_w = pixel_world * 0.42 * (1.0 - t * 0.65);
     let width = max(base_width, min_w);
@@ -458,8 +462,11 @@ fn eval_blade_vertex(point: u32, instance: u32) -> BladeEval {
     } else {
         let tan_fov = storm_root_f32(18);
         let aspect = storm_root_f32(19);
-        clip = reverse_z_clip(camera.x / (tan_fov * aspect), camera.y / tan_fov, 1.0, 0.000015);
-        clip.w = camera.z;
+        let h = tan_fov * aspect;
+        let pd = storm_root_f32(55);
+        let sy = select(tan_fov, (pd + 1.0) * tan_fov / (pd * sqrt(h * h + 1.0) + 1.0), pd > 0.0001);
+        let pw = select(camera.z, (pd * sqrt(camera.x * camera.x + camera.z * camera.z) + camera.z) / (pd + 1.0), pd > 0.0001 && camera.z > 0.0);
+        clip = vec4f(camera.x / (sy * aspect), camera.y / sy, 0.000015, pw);
     }
 
     var tangent_sign = 1.0;
@@ -813,7 +820,11 @@ struct TerrainOut {
         cam = vec3f(cx, cp * world.y - sp * cz0, sp * world.y + cp * cz0);
         let tan_fov = r_f(18u);
         let aspect = r_f(19u);
-        clip = vec4f(cam.x / (tan_fov * aspect), cam.y / tan_fov, 0.000015, cam.z);
+        let h = tan_fov * aspect;
+        let pd = r_f(55u);
+        let sy = select(tan_fov, (pd + 1.0) * tan_fov / (pd * sqrt(h * h + 1.0) + 1.0), pd > 0.0001);
+        let pw = select(cam.z, (pd * sqrt(cam.x * cam.x + cam.z * cam.z) + cam.z) / (pd + 1.0), pd > 0.0001 && cam.z > 0.0);
+        clip = vec4f(cam.x / (sy * aspect), cam.y / sy, 0.000015, pw);
     }
     return TerrainOut(clip, vec2f(x, z), n, vec4f(ray, length(ray)));
 }

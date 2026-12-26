@@ -1,5 +1,5 @@
 lit MENU_WIDTH: f32 = 600.0
-lit MENU_HEIGHT: f32 = 520.0
+lit MENU_HEIGHT: f32 = 564.0
 lit MENU_WPP: f32 = 1.8
 let g_menu_hit = float4 {
     0, 0, 0, 0
@@ -38,7 +38,7 @@ fn menu_row_at(x: f32, y: f32) i32 {
     if x < 232.0 || x > 564.0 {
         return -1
     }
-    for row in 0 to 8 {
+    for row in 0 to 9 {
         let top = 92.0 + row as f32 * 44.0
         if y >= top && y < top + 38.0 {
             return row
@@ -48,7 +48,7 @@ fn menu_row_at(x: f32, y: f32) i32 {
 }
 
 fn menu_option_count(row: i32) i32 {
-    if row == 0 || row == 2 {
+    if row == 0 || row == 3 {
         return 4
     }
     return 2
@@ -57,7 +57,7 @@ fn menu_option_count(row: i32) i32 {
 fn menu_popup_y(row: i32) f32 {
     let y = 92.0 + row as f32 * 44.0 + 40.0
     let height = menu_option_count(row) as f32 * 32.0 + 8.0
-    if y + height > 450.0 {
+    if y + height > 494.0 {
         y = 92.0 + row as f32 * 44.0 - height
     }
     return y
@@ -77,9 +77,12 @@ fn menu_value_index(row: i32) i32 {
         return 0
     }
     if row == 2 {
-        return g_dof
+        return g_camera_mode
     }
     if row == 3 {
+        return g_dof
+    }
+    if row == 4 {
         if g_ca {
             return 1
         }
@@ -103,6 +106,12 @@ fn menu_option(row: i32, index: i32) str {
     }
     if row == 2 {
         if index == 0 {
+            return "Perspective"
+        }
+        return "Panini"
+    }
+    if row == 3 {
+        if index == 0 {
             return "Off"
         }
         if index == 1 {
@@ -113,7 +122,7 @@ fn menu_option(row: i32, index: i32) str {
         }
         return "Strong"
     }
-    if row == 3 {
+    if row == 4 {
         if index == 0 {
             return "Off"
         }
@@ -133,12 +142,15 @@ fn menu_apply(row: i32, index: i32) {
         }
     }
     if row == 2 {
-        g_dof = index
+        g_camera_mode = clampf(index as f32, 0.0, 1.0) as i32
     }
     if row == 3 {
+        g_dof = index
+    }
+    if row == 4 {
         g_ca = index == 1
     }
-    if row == 5 {
+    if row == 6 {
         g_font_choice = index
     }
     save_settings()
@@ -194,7 +206,7 @@ fn menu_pick(ray: float3) {
     if g_menu_tab == 0 {
         g_menu_hover = menu_row_at(x, y)
     }
-    if y >= 460.0 && y <= 495.0 {
+    if y >= 504.0 && y <= 539.0 {
         if x >= 36.0 && x <= 215.0 {
             g_menu_hover = 10
         }
@@ -209,10 +221,10 @@ fn menu_input(v: ref view) bool {
         if v.mouse_down {
             let t = clampf(g_slider_start_value + (g_mouse_x - g_slider_start_x) * g_slider_mapping / 268.0, 0.0, 1.0)
             if g_slider == 1 {
-                g_target_fov = mixf(0.50, 1.45, t)
+                g_target_fov = mixf(FOV_MIN, FOV_MAX, t)
                 g_fov = g_target_fov
             }
-            if g_slider == 4 {
+            if g_slider == 5 {
                 g_curve = t * 60.0 * DEG
                 if g_curve < 0.5 * DEG {
                     g_curve = 0.0
@@ -274,29 +286,32 @@ fn menu_input(v: ref view) bool {
         }
         return true
     }
-    if g_menu_hover == 6 {
+    if g_menu_hover == 7 {
         g_hud_guide = !g_hud_guide
         save_settings()
         return true
     }
-    if g_menu_hover == 7 {
+    if g_menu_hover == 8 {
         g_hud_clock = !g_hud_clock
         save_settings()
         return true
     }
-    if g_menu_hover == 1 || g_menu_hover == 4 || (g_menu_hover >= MENU_AUDIO_FIRST && g_menu_hover < MENU_AUDIO_FIRST + 3) {
+    if g_menu_hover == 1 || g_menu_hover == 5 || (g_menu_hover >= MENU_AUDIO_FIRST && g_menu_hover < MENU_AUDIO_FIRST + 3) {
         g_slider = g_menu_hover
         g_slider_start_x = g_mouse_x
         // Freeze the screen-space mapping at press; changing FOV cannot feed
         // back into the value while the menu changes size beneath the cursor.
-        g_slider_mapping = 2.0 * g_menu_radius * tan(g_fov * 0.5) as f32 / g_frame_h / MENU_WPP
+        let tangent = tan(g_fov * 0.5) as f32
+        let aspect = g_frame_w / maxf(g_frame_h, 1.0)
+        let sy = camera_panini_scale(tangent, aspect, active_camera_d(tangent, aspect))
+        g_slider_mapping = 2.0 * g_menu_radius * sy / g_frame_h / MENU_WPP
         g_slider_start_value = clampf((g_menu_hit.x - 232.0) / 268.0, 0.0, 1.0)
         if g_slider >= MENU_AUDIO_FIRST {
             set_audio_volume(g_slider - MENU_AUDIO_FIRST, g_slider_start_value)
         }
         return true
     }
-    if g_menu_hover >= 0 && g_menu_hover < 6 {
+    if g_menu_hover >= 0 && g_menu_hover < 7 {
         g_menu_dropdown = g_menu_hover
         return true
     }
@@ -307,7 +322,7 @@ fn draw_settings() {
     draw_space(MENU_WIDTH, MENU_HEIGHT, g_menu_a, g_menu_e, g_menu_radius, MENU_WPP, curve_radius(g_curve), false, true)
     plate(0.0, 0.0, MENU_WIDTH, MENU_HEIGHT, 18.0, panel_ink(0.074, 0.7))
     if g_menu_hit.w > 0.5 {
-        ring(-5.0, -5.0, 610.0, 530.0, 23.0, ink(1.0, 0.65), 3.0)
+        ring(-5.0, -5.0, MENU_WIDTH + 10.0, MENU_HEIGHT + 10.0, 23.0, ink(1.0, 0.65), 3.0)
     }
     label("Settings", 36.0, 31.0, 24.0, panel_ink(1.0, 1.0))
     let tabs = split_lines("General\nAudio\nAbout")
@@ -329,14 +344,14 @@ fn draw_settings() {
     } else {
         draw_settings_rows()
     }
-    plate(36.0, 452.0, 528.0, 1.0, 0.0, panel_ink(1.0, 0.12))
-    label("Reset layout", 36.0, 466.0, 16.0, panel_ink(0.887, 1.0))
+    plate(36.0, 496.0, 528.0, 1.0, 0.0, panel_ink(1.0, 0.12))
+    label("Reset layout", 36.0, 510.0, 16.0, panel_ink(0.887, 1.0))
     if desktop_supported() {
-        label("Quit", 530.0, 466.0, 16.0, panel_ink(0.887, 1.0))
+        label("Quit", 530.0, 510.0, 16.0, panel_ink(0.887, 1.0))
     } else {
-        label("Close", 516.0, 466.0, 16.0, panel_ink(0.887, 1.0))
+        label("Close", 516.0, 510.0, 16.0, panel_ink(0.887, 1.0))
     }
-    centered_label("Drag to move  |  Right-drag to dolly  |  Esc to close", 300.0, 501.0, 11.0, panel_ink(0.493, 1.0))
+    centered_label("Drag to move  |  Right-drag to dolly  |  Esc to close", 300.0, 545.0, 11.0, panel_ink(0.493, 1.0))
     if g_menu_hit.w > 0.5 {
         let alpha: f32 = 0.35
         if g_menu_hover == 9 {
@@ -398,8 +413,8 @@ fn draw_audio_settings() {
 }
 
 fn draw_settings_rows() {
-    let names = split_lines("Render scale\nField of view\nDepth of field\nChromatic aberration\nScreen curve\nFont\nShortcut guide\nClock")
-    for row in 0 to 8 {
+    let names = split_lines("Render scale\nField of view\nCamera\nDepth of field\nChromatic aberration\nScreen curve\nFont\nShortcut guide\nClock")
+    for row in 0 to 9 {
         let y = 92.0 + row as f32 * 44.0
         // The open popup is translucent: rows it covers leave their value
         // column empty instead of showing through it.
@@ -416,15 +431,15 @@ fn draw_settings_rows() {
         if g_menu_hover == row || g_menu_dropdown == row {
             hot = 1.0
         }
-        if row == 1 || row == 4 {
-            let t = (g_target_fov - 0.50) / 0.95
-            if row == 4 {
+        if row == 1 || row == 5 {
+            let t = clampf((g_target_fov - FOV_MIN) / (FOV_MAX - FOV_MIN), 0.0, 1.0)
+            if row == 5 {
                 t = g_curve / (60.0 * DEG)
             }
             ring(232.0, y + 6.0, 268.0, 26.0, 5.0, panel_ink(0.7, 0.45 + hot * 0.3), 1.0)
             plate(236.0, y + 10.0, maxf(0.0, 260.0 * t), 18.0, 2.0, panel_ink(0.66, 0.65))
             let value = `{(g_target_fov / DEG) as i32}°`
-            if row == 4 {
+            if row == 5 {
                 value = `{(g_curve / DEG) as i32}°`
                 if g_curve < 0.001 {
                     value = "Off"
@@ -432,9 +447,9 @@ fn draw_settings_rows() {
             }
             label(value, 564.0 - text_width(value, 15.0), y + 9.0, 15.0, panel_ink(1.0, 1.0))
         } else {
-            if row >= 6 {
+            if row >= 7 {
                 let checked = g_hud_guide
-                if row == 7 {
+                if row == 8 {
                     checked = g_hud_clock
                 }
                 ring(232.0, y + 9.0, 20.0, 20.0, 4.0, panel_ink(0.8, 0.6 + hot * 0.4), 1.2)

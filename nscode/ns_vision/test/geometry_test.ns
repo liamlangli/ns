@@ -57,5 +57,107 @@ fn main() {
     assert values.len == 3 && values[0] == -1.5 && values[2] == 3.0
     let utf = codepoint("中文", 0)
     assert utf.x == 20013.0 && utf.y == 3.0
+
+    // Adaptive Panini camera projection: narrow rectilinear compatibility.
+    let narrow_tan = tan(0.25) as f32
+    assert camera_panini_d(narrow_tan, 16.0 / 9.0) == 0.0
+    assert absf(camera_panini_scale(narrow_tan, 16.0 / 9.0, 0.0) - narrow_tan) < 0.0001
+
+    // Forward/inverse roundtrip across modes, FOVs, aspects, angles, and screen edges.
+    let test_fovs = [f32](5)
+    test_fovs[0] = 0.50
+    test_fovs[1] = 0.85
+    test_fovs[2] = 1.30
+    test_fovs[3] = 2.10
+    test_fovs[4] = 2.30
+    let test_aspects = [f32](3)
+    test_aspects[0] = 16.0 / 9.0
+    test_aspects[1] = 2560.0 / 1080.0
+    test_aspects[2] = 390.0 / 844.0
+    let test_uvs = [f32](4)
+    test_uvs[0] = 0.05
+    test_uvs[1] = 0.25
+    test_uvs[2] = 0.75
+    test_uvs[3] = 0.95
+    for mi in 0 to 2 {
+        for fi in 0 to 5 {
+            let t = tan(test_fovs[fi] * 0.5) as f32
+            for ai in 0 to 3 {
+                let asp = test_aspects[ai]
+                let d: f32 = 0.0
+                if mi == 1 {
+                    d = camera_panini_d(t, asp)
+                }
+                for yi in 0 to 2 {
+                    let yaw: f32 = 0.0
+                    let pitch: f32 = 0.0
+                    if yi == 1 {
+                        yaw = 0.8
+                        pitch = -0.35
+                    }
+                    for ui in 0 to 4 {
+                        for vi in 0 to 4 {
+                            let u = test_uvs[ui]
+                            let v = test_uvs[vi]
+                            let ray = camera_ray(u, v, yaw, pitch, t, asp, d)
+                            let cam = camera_space(ray, yaw, pitch)
+                            let proj = camera_project(cam, t, asp, d)
+                            assert proj.z > 0.0
+                            assert absf(proj.x - (2.0 * u - 1.0)) < 0.001
+                            assert absf(proj.y - (1.0 - 2.0 * v)) < 0.001
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Vertical lines stay strictly straight at wide FOV in Panini mode.
+    let wide_t = tan(2.10 * 0.5) as f32
+    let wide_asp: f32 = 16.0 / 9.0
+    let wide_d = camera_panini_d(wide_t, wide_asp)
+    let vp1 = camera_project(float3 { 1800.0, -500.0, 1200.0 }, wide_t, wide_asp, wide_d)
+    let vp2 = camera_project(float3 { 1800.0, 500.0, 1200.0 }, wide_t, wide_asp, wide_d)
+    assert absf(vp1.x - vp2.x) < 0.0001
+
+    // Points behind the camera stay clipped (negative w) in Panini mode so
+    // looking up in Storm Meadow never lets a rear terrain triangle cover the sky.
+    assert camera_clip(float3 { 10.0, 5.0, -6.0 }, wide_t, wide_asp, 1.0, 0.000015).w < 0.0
+    assert camera_clip(float3 { 0.0, -1.88, -1.63 }, wide_t, wide_asp, 1.0, 0.000015).w < 0.0
+
+    // Conformal edge aspect ratio & reduced horizontal stretching at wide FOV.
+    let c_left = camera_project(float3 { -100.0, 0.0, 2400.0 }, wide_t, wide_asp, wide_d)
+    let c_right = camera_project(float3 { 100.0, 0.0, 2400.0 }, wide_t, wide_asp, wide_d)
+    let center_w = absf(c_right.x - c_left.x) * wide_asp
+    let edge_a: f32 = 60.0 * DEG
+    let en = dome_normal(edge_a, 0.0)
+    let er = dome_right(edge_a)
+    let e_left = camera_project(float3 { en.x * 2400.0 - er.x * 100.0, 0.0, en.z * 2400.0 - er.z * 100.0 }, wide_t, wide_asp, wide_d)
+    let e_right = camera_project(float3 { en.x * 2400.0 + er.x * 100.0, 0.0, en.z * 2400.0 + er.z * 100.0 }, wide_t, wide_asp, wide_d)
+    let e_bot = camera_project(float3 { en.x * 2400.0, -100.0, en.z * 2400.0 }, wide_t, wide_asp, wide_d)
+    let e_top = camera_project(float3 { en.x * 2400.0, 100.0, en.z * 2400.0 }, wide_t, wide_asp, wide_d)
+    let edge_w = absf(e_right.x - e_left.x) * wide_asp
+    let edge_h = absf(e_top.y - e_bot.y)
+    let aspect_ratio = edge_w / edge_h
+    assert aspect_ratio >= 0.98 && aspect_ratio <= 1.02
+    assert edge_w / center_w < 1.45
+
+    // Strict monotonicity of camera_panini_scale across [0.38, 2.30].
+    for ai in 0 to 2 {
+        let asp = test_aspects[ai]
+        let prev_sy: f32 = 0.0
+        for step in 0 to 49 {
+            let fov = 0.38 + (2.30 - 0.38) * (step as f32 / 48.0)
+            let t = tan(fov * 0.5) as f32
+            let sy = camera_panini_scale(t, asp, camera_panini_d(t, asp))
+            assert sy > prev_sy
+            prev_sy = sy
+        }
+    }
+
+    // Horizontal subdivision for flat panels under Panini without splitting tiny glyphs.
+    assert panel_segments(12.0, 2400.0, 0.0, 1.0) == 1
+    assert panel_segments(1010.0, 2400.0, 0.0, 1.0) >= 6
+
     print("vision: curved picking sweep, reverse-Z, honeycomb, parsing passed\n")
 }

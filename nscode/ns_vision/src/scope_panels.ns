@@ -163,7 +163,7 @@ fn scope_panels_tick(v: ref view, now: f64) {
             g_panels[i].title = loader_title(tab)
         }
         let overlay_open = g_menu || g_launcher_mode > 0 || g_scope_bar_open
-        let over_content = g_hovered == i && !overlay_open && !g_hover_close && g_drag_mode != 2 && g_hover_hit.y >= 40.0
+        let over_content = g_hovered == i && !overlay_open && !g_pinch_locked && g_touch_count < 2 && !g_hover_close && g_drag_mode != 2 && g_hover_hit.y >= 40.0
         let focused = g_selected == i && !overlay_open
         let mx: f64 = -1.0
         let my: f64 = -1.0

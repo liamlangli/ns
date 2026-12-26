@@ -430,12 +430,14 @@ fn root_camera() {
     if g_hdr_output && !g_xr_active { g_root[54] = 1.0 }
     g_root[16] = g_yaw
     g_root[17] = g_pitch
+    g_root[55] = 0.0
     if g_xr_active {
         g_root[18] = xr_cull_tangent()
         g_root[19] = xr_cull_aspect()
     } else {
         g_root[18] = tan(g_fov * 0.5) as f32
         g_root[19] = g_frame_w / maxf(g_frame_h, 1.0)
+        g_root[55] = active_camera_d(g_root[18], g_root[19])
     }
     g_root[32] = g_frame_w
     g_root[33] = g_frame_h
@@ -471,7 +473,7 @@ fn root_camera() {
     g_root[74] = 0.0
     g_root[75] = 0.0
     if !g_xr_active && (g_environment == 2 || g_environment_previous == 2) {
-        let sf = wh_sun_flare_params(g_yaw, g_pitch, g_root[18], g_root[19], 0.0, 0.0)
+        let sf = wh_sun_flare_params(g_yaw, g_pitch, g_root[18], g_root[19], g_root[55], 0.0)
         g_root[73] = sf.x
         g_root[74] = sf.y
         g_root[75] = sf.z
@@ -550,7 +552,11 @@ fn draw_quad(mode: i32, texture: u32, x: f32, y: f32, width: f32, height: f32, r
     if g_draw_screen {
         g_root[30] = 1.0
     }
-    let segments = curve_segments(width * g_draw_wpp, g_draw_curve)
+    let panini: f32 = 0.0
+    if !g_draw_screen && !g_draw_lean && !g_xr_active {
+        panini = g_root[55]
+    }
+    let segments = panel_segments(width * g_draw_wpp, g_draw_r, g_draw_curve, panini)
     g_root[31] = segments as f32
     g_root[36] = 0.0
     if g_draw_lean {
@@ -847,12 +853,13 @@ fn ensure_wh_sky_ready() {
 }
 
 fn prewarm_launcher_pipelines() {
+    // Outside XR the launcher draws in screen space, including its previews.
     if g_quad_shader != 0u {
-        gpu_pipeline_prewarm_screen(g_quad_shader, g_scene_state, true, GPU_PIPELINE_PRIORITY_HIGH)
+        gpu_pipeline_prewarm_screen(g_quad_shader, g_flat_state, true, GPU_PIPELINE_PRIORITY_HIGH)
     }
     let preview = ensure_env_preview_shader()
     if preview != 0u {
-        gpu_pipeline_prewarm_screen(preview, g_scene_state, true, GPU_PIPELINE_PRIORITY_HIGH)
+        gpu_pipeline_prewarm_screen(preview, g_flat_state, true, GPU_PIPELINE_PRIORITY_HIGH)
     }
     if ensure_blur_shaders() {
         if g_blur_half_a != 0u && g_blur_down_shader != 0u {

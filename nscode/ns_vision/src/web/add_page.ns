@@ -40,8 +40,9 @@ fn open_page_form(kind: i32) {
     g_add_a = g_yaw
     g_add_e = g_pitch
     g_add_radius = 1600.0
-    let half_fov = tan(minf(g_fov, g_target_fov) * 0.5) as f32
+    let tangent = tan(minf(g_fov, g_target_fov) * 0.5) as f32
     let aspect = maxf(g_frame_w / maxf(g_frame_h, 1.0), 0.1)
+    let half_fov = maxf(camera_panini_scale(tangent, aspect, active_camera_d(tangent, aspect)), 0.05)
     let fit = ADD_WPP * maxf(ADD_WIDTH / aspect, page_form_height()) / (1.66 * half_fov)
     g_add_radius = maxf(g_add_radius, fit + 70.0)
     g_target_yaw = g_yaw

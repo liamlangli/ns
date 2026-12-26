@@ -100,6 +100,10 @@ fn upload_panel_shapes() {
     for i in 0 to g_panel_count {
         let p = g_panels[i]
         let base = i * SHAPE_STRIDE
+        if !panel_ready(i) {
+            g_shapes[base + 5] = 0.0
+            continue
+        }
         let width = p.width + 20.0
         let height = p.height + 60.0
         g_shapes[base] = p.a
@@ -111,6 +115,9 @@ fn upload_panel_shapes() {
         let reach = 0.5 * sqrt(width * width + height * height) as f32
         let count = 0
         for j in 0 to i {
+            if !panel_ready(j) {
+                continue
+            }
             if count >= SHAPE_NEIGHBORS {
                 break
             }
@@ -138,6 +145,7 @@ fn upload_panel_shapes() {
 }
 
 fn update_panel_captures() {
+    let need_refresh = false
     for i in 0 to g_panel_count {
         let cap = g_panels[i].capture
         if cap != 0 {
@@ -145,7 +153,14 @@ fn update_panel_captures() {
             if texture != 0u {
                 g_panels[i].texture = texture
             }
+            if g_panels[i].texture != 0u && desktop_capture_status(cap) == DESKTOP_FAILED {
+                need_refresh = true
+            }
         }
+    }
+    if need_refresh && !g_demo && g_elapsed - g_refresh_time > 0.25 {
+        g_refresh_time = g_elapsed
+        desktop_refresh()
     }
 }
 
@@ -157,6 +172,9 @@ fn draw_panels() {
         hovered = -1
     }
     for i in 0 to g_panel_count {
+        if !panel_ready(i) {
+            continue
+        }
         let p = g_panels[i]
         let center = camera_space(dome_normal(p.a, p.e), g_yaw, g_pitch)
         if center.z < -0.5 {
@@ -404,7 +422,7 @@ fn draw_hud(v: ref view) {
         if tb_h > 0.0 {
             label_y = (tb_h - label_size) * 0.5
         }
-        label(`NS VISION   /   {g_panel_count} windows`, label_x, label_y, label_size, ink(0.64, 0.65))
+        label(`NS VISION   /   {panel_ready_count()} windows`, label_x, label_y, label_size, ink(0.64, 0.65))
         if right_inset > 0.0 && tb_h > 0.0 {
             draw_caption_buttons(v, right_inset, tb_h, scale)
         }
@@ -422,7 +440,7 @@ fn draw_hud(v: ref view) {
 }
 
 fn handle_ios_home_tap(v: ref view) bool {
-    if os_platform() != OS_PLATFORM_IOS || !v.mouse_pressed || g_menu || g_scope_bar_open {
+    if os_platform() != OS_PLATFORM_IOS || !v.mouse_pressed || g_menu || g_scope_bar_open || g_pinch_locked || g_touch_count >= 2 {
         return false
     }
     let pad = 12.0 * hud_ui_scale()
@@ -438,7 +456,7 @@ fn handle_ios_home_tap(v: ref view) bool {
 }
 
 fn draw_empty() {
-    if g_panel_count > 0 || g_launcher_mode > 0 || !desktop_supported() {
+    if panel_ready_count() > 0 || g_launcher_mode > 0 || !desktop_supported() {
         return
     }
     draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
@@ -522,7 +540,7 @@ fn parse_args() {
                 consumed = true
             }
             if arg == "--fov" {
-                g_target_fov = clampf(stof(next) as f32, 0.50, 1.45)
+                g_target_fov = clampf(stof(next) as f32, FOV_MIN, FOV_MAX)
                 g_fov = g_target_fov
                 i = i + 1
                 consumed = true
@@ -619,9 +637,12 @@ fn vision_frame(v: ref view) {
     if previous_generation != g_generation && g_launcher_mode == 2 {
         background_sync()
     }
-    let ray = camera_ray(g_mouse_x / g_frame_w, g_mouse_y / g_frame_h, g_yaw, g_pitch, tan(g_fov * 0.5) as f32, g_frame_w / g_frame_h)
+    touch_sync(v)
+    let tangent = tan(g_fov * 0.5) as f32
+    let aspect = g_frame_w / maxf(g_frame_h, 1.0)
+    let ray = camera_ray(g_mouse_x / g_frame_w, g_mouse_y / g_frame_h, g_yaw, g_pitch, tangent, aspect, active_camera_d(tangent, aspect))
     let permission_click = handle_ios_home_tap(v)
-    if !permission_click && !g_demo && desktop_supported() && !desktop_permission() && g_panel_count == 0 && v.mouse_pressed && g_launcher_mode == 0 && !g_menu {
+    if !permission_click && !g_demo && desktop_supported() && !desktop_permission() && panel_ready_count() == 0 && v.mouse_pressed && g_launcher_mode == 0 && !g_menu {
         let x = g_frame_w * 0.5 - 132.0
         let y = g_frame_h * 0.36 + 111.0
         if g_mouse_x >= x && g_mouse_x <= x + 264.0 && g_mouse_y >= y && g_mouse_y <= y + 44.0 {
@@ -679,6 +700,7 @@ fn vision_frame(v: ref view) {
         vision_perf_record((t_end - t_frame) * 1000.0, (t_after_scene - t_frame) * 1000.0, (t_end - t_after_scene) * 1000.0, interval_ms)
     }
     g_frames = g_frames + 1
+    touch_end_frame(v)
     view_input_reset(v)
 }
 

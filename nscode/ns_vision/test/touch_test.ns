@@ -1,0 +1,95 @@
+use std
+use view
+
+fn main() {
+    g_demo = true
+    g_frame_w = 1200.0
+    g_frame_h = 2400.0
+    g_fov = 1.0
+    g_target_fov = 1.0
+    g_yaw = 0.2
+    g_target_yaw = 0.2
+    g_pitch = 0.1
+    g_target_pitch = 0.1
+    g_elapsed = 1.0
+
+    // Simulate a brief accidental 1-finger drag just before the second finger lands.
+    g_drag_mode = 1
+    g_drag_press_time = 0.95
+    g_drag_a = 0.2
+    g_drag_e = 0.1
+    g_yaw = 0.35
+    g_target_yaw = 0.35
+    g_pitch = 0.18
+    g_target_pitch = 0.18
+    g_yaw_velocity = 2.0
+    g_pitch_velocity = 1.0
+
+    touch_apply(VIEW_INPUT_PHASE_BEGAN, 1, 150.0, 400.0)
+    touch_apply(VIEW_INPUT_PHASE_BEGAN, 2, 250.0, 400.0)
+    touch_sync_lock(g_touch_count >= 2, 1.0)
+    assert g_pinch_locked && g_pinch_from_touch && g_touch_count == 2 && g_drag_mode == 0
+    assert absf(g_yaw - 0.2) < 0.001 && absf(g_pitch - 0.1) < 0.001
+    assert g_yaw_velocity == 0.0 && g_pitch_velocity == 0.0
+    assert absf(touch_centroid_x() - 200.0) < 0.001 && absf(touch_centroid_y() - 400.0) < 0.001
+
+    // First two-finger frame anchors the pair without jumping FOV.
+    touch_step_two_finger(1.0)
+    assert absf(g_target_fov - 1.0) < 0.001
+
+    // Spreading fingers apart narrows FOV (zoom in) while camera angles remain unchanged.
+    touch_apply(VIEW_INPUT_PHASE_MOVED, 1, 100.0, 400.0)
+    touch_apply(VIEW_INPUT_PHASE_MOVED, 2, 300.0, 400.0)
+    touch_step_two_finger(1.0)
+    assert absf(g_target_fov - 0.5) < 0.001
+    assert absf(g_yaw - 0.2) < 0.001 && absf(g_pitch - 0.1) < 0.001
+
+    // Pinching fingers together widens FOV (zoom out).
+    touch_apply(VIEW_INPUT_PHASE_MOVED, 1, 150.0, 400.0)
+    touch_apply(VIEW_INPUT_PHASE_MOVED, 2, 250.0, 400.0)
+    touch_step_two_finger(1.0)
+    assert absf(g_target_fov - 1.0) < 0.001
+
+    // Parallel vertical drag dollies the active panel without changing yaw/pitch or FOV.
+    g_panel_count = 1
+    g_selected = 0
+    g_panels[0] = vision_panel { 1u, 0, "Panel", "p0", "", 1000.0, 600.0, 0.2, 0.1, 1600.0, 0u, 0u, true, -1, "", 0, 0 }
+    touch_apply(VIEW_INPUT_PHASE_MOVED, 1, 150.0, 340.0)
+    touch_apply(VIEW_INPUT_PHASE_MOVED, 2, 250.0, 340.0)
+    touch_step_two_finger(1.0)
+    assert g_panels[0].radius > 1700.0
+    assert absf(g_target_fov - 1.0) < 0.001
+    assert absf(g_yaw - 0.2) < 0.001 && absf(g_pitch - 0.1) < 0.001
+
+    // Lifting one finger keeps pinch lock engaged so the remaining finger never jumps the view.
+    touch_apply(VIEW_INPUT_PHASE_ENDED, 2, 250.0, 340.0)
+    touch_step_two_finger(1.0)
+    touch_end_step(true)
+    assert g_pinch_locked && g_touch_count == 1 && !g_two_finger_active
+
+    // Lifting the last finger clears pinch lock at end of frame.
+    touch_apply(VIEW_INPUT_PHASE_ENDED, 1, 150.0, 340.0)
+    touch_step_two_finger(1.0)
+    touch_end_step(false)
+    assert !g_pinch_locked && !g_pinch_from_touch && g_touch_count == 0
+
+    // Overscroll resistance and spring-back return FOV to [FOV_MIN, FOV_MAX].
+    g_target_fov = FOV_MIN
+    g_fov = FOV_MIN
+    apply_pinch_zoom(2.0)
+    assert g_target_fov < FOV_MIN && g_target_fov >= FOV_OVER_MIN
+    for step in 0 to 40 {
+        update_camera(0.05)
+    }
+    assert absf(g_target_fov - FOV_MIN) < 0.01
+
+    // Desktop trackpad pinch (no touches) adjusts FOV and unlocks at end of frame.
+    g_target_fov = 1.0
+    g_fov = 1.0
+    touch_sync_lock(false, 1.25)
+    touch_step_two_finger(1.25)
+    assert absf(g_target_fov - 0.8) < 0.001
+    touch_end_step(false)
+    assert !g_pinch_locked
+    print("vision: multi-touch pinch FOV, two-finger dolly, and pinch lock passed\n")
+}

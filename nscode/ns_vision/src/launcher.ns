@@ -645,9 +645,7 @@ fn draw_launcher_icon(index: i32, cell: float4) {
 
 fn draw_launcher() {
     g_icon_loads_this_frame = 0
-    let fit = launcher_fit()
-    let wpp = 2.0 * 1500.0 * tan(g_fov * 0.5) as f32 * fit / 700.0
-    draw_space(760.0, 700.0, g_yaw, g_pitch, 1500.0, wpp, 0.0, false, true)
+    draw_space(760.0, 700.0, 0.0, 0.0, 1.0, launcher_scale(), 0.0, true, true)
     let title = "Programs"
     let hint = "Click to open  |  Drag to reorder or remove  |  + Add application  |  Cmd+L Open NS page"
     if !desktop_supported() {
