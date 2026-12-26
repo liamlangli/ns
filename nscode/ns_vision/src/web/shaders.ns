@@ -52,18 +52,16 @@ fn view_camera_space(world: float3, pos_scale: f32) float3 {
     return camera_space(world, shader_root_f32(16), shader_root_f32(17))
 }
 
-fn view_project_xy(camera: float3) float2 {
+fn view_camera_clip(camera: float3, near: f32) float4 {
     if shader_root_f32(56) > 0.5 {
-        return float2 {
-            camera.x * shader_root_f32(69) / camera.z - shader_root_f32(71),
-            camera.y * shader_root_f32(70) / camera.z - shader_root_f32(72)
+        return float4 {
+            camera.x * shader_root_f32(69) - camera.z * shader_root_f32(71),
+            camera.y * shader_root_f32(70) - camera.z * shader_root_f32(72),
+            near,
+            camera.z
         }
     }
-    let tangent = shader_root_f32(18)
-    return float2 {
-        camera.x / (tangent * shader_root_f32(19) * camera.z),
-        camera.y / (tangent * camera.z)
-    }
+    return camera_clip(camera, shader_root_f32(18), shader_root_f32(19), shader_root_f32(55), near)
 }
 
 fn view_camera_ray(u: f32, v: f32) float3 {
@@ -78,7 +76,7 @@ fn view_camera_ray(u: f32, v: f32) float3 {
         let len = sqrt(dot3(p, p)) as f32
         return float3 { p.x / len, p.y / len, p.z / len }
     }
-    return camera_ray(u, v, shader_root_f32(16), shader_root_f32(17), shader_root_f32(18), shader_root_f32(19))
+    return camera_ray(u, v, shader_root_f32(16), shader_root_f32(17), shader_root_f32(18), shader_root_f32(19), shader_root_f32(55))
 }
 
 // Camera-space point of authored pixel (px, py) on the current panel's flat or
@@ -160,8 +158,10 @@ fn vs_vision() vision_vertex {
         }
     }
     if shader_root_f32(30) > 0.5 {
+        let sx = shader_root_f32(32) * 0.5 + (px - shader_root_f32(8) * 0.5) * shader_root_f32(10)
+        let sy = shader_root_f32(33) * 0.5 + (py - shader_root_f32(9) * 0.5) * shader_root_f32(10)
         return vision_vertex {
-            reverse_z_clip(px / shader_root_f32(32) * 2.0 - 1.0, 1.0 - py / shader_root_f32(33) * 2.0, 1.0, NEAR), float2 {
+            reverse_z_clip(sx / shader_root_f32(32) * 2.0 - 1.0, 1.0 - sy / shader_root_f32(33) * 2.0, 1.0, NEAR), float2 {
                 u, v
             }, 1.0, float3 {
                 0, 0, 1
@@ -170,11 +170,11 @@ fn vs_vision() vision_vertex {
     }
     let world = panel_world(px, py)
     let camera = view_camera_space(world, XR_DOME_SCALE)
-    let ndc = view_project_xy(camera)
+    let clip = view_camera_clip(camera, NEAR)
     return vision_vertex {
-        reverse_z_clip(ndc.x, ndc.y, camera.z, NEAR), float2 {
+        clip, float2 {
             u, v
-        }, camera.z, world
+        }, clip.w, world
     }
 }
 
@@ -318,7 +318,7 @@ fn fs_env_preview(input: vision_vertex) vision_pixel {
     let aa = maxf(absf(ddx(d)) + absf(ddy(d)), 0.7)
     let alpha = clampf(0.5 - d / aa, 0.0, 1.0)
     let index = shader_root_f32(28) as i32
-    let scene = environment_sample(index, camera_ray(input.uv.x, input.uv.y, 0.0, 0.0, 0.62, 1.0), input.uv)
+    let scene = environment_sample(index, preview_camera_ray(input.uv), input.uv)
     let gx = fract_dot(input.uv.x * 9.0)
     let gy = fract_dot(input.uv.y * 9.0)
     let dot = clampf(1.0 - (gx * gx + gy * gy) / 0.02, 0.0, 1.0) * 0.62
@@ -544,15 +544,16 @@ fn vs_dots() dot_vertex {
         n.x * DOT_RADIUS + t1.x * sx + t2.x * sy, n.y * DOT_RADIUS + t1.y * sx + t2.y * sy, n.z * DOT_RADIUS + t1.z * sx + t2.z * sy
     }
     let camera = view_camera_space(world, 0.0)
-    let ndc = view_project_xy(camera)
-    let px = ndc.x
-    let py = ndc.y
+    let clip = view_camera_clip(camera, NEAR)
+    let inv_w = 1.0 / maxf(clip.w, NEAR)
+    let px = clip.x * inv_w
+    let py = clip.y * inv_w
     let vig = 1.0 - clampf((px * px + py * py) * 0.25 * 1.15, 0.0, 1.0)
-    if camera.z <= NEAR {
+    if clip.w <= NEAR {
         vig = 0.0
     }
     return dot_vertex {
-        reverse_z_clip(px, py, camera.z, NEAR), corner, camera.z, vig
+        clip, corner, clip.w, vig
     }
 }
 

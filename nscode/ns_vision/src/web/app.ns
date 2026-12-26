@@ -369,7 +369,9 @@ fn vision_frame(v: ref view, fb_width: i32, fb_height: i32) {
         g_elapsed = (now - g_start_time) as f32
         launcher_update_removals(false)
         handle_keys(v)
-        let ray = camera_ray(g_mouse_x / g_frame_w, g_mouse_y / g_frame_h, g_yaw, g_pitch, tan(g_fov * 0.5) as f32, g_frame_w / g_frame_h)
+        let tangent = tan(g_fov * 0.5) as f32
+        let aspect = g_frame_w / maxf(g_frame_h, 1.0)
+        let ray = camera_ray(g_mouse_x / g_frame_w, g_mouse_y / g_frame_h, g_yaw, g_pitch, tangent, aspect, active_camera_d(tangent, aspect))
         if g_xr_active {
             ray = xr_eye_ray(g_mouse_x / g_frame_w, g_mouse_y / g_frame_h)
         }

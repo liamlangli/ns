@@ -431,7 +431,7 @@ fn storm_ground_gpu(d: float3, distance: f32, time: f32) float3 {
 }
 
 fn fs_storm_bg(input: vision_vertex) float4 {
-    let dir = camera_ray(input.uv.x, input.uv.y, shader_root_f32(16), shader_root_f32(17), shader_root_f32(18), shader_root_f32(19))
+    let dir = camera_ray(input.uv.x, input.uv.y, shader_root_f32(16), shader_root_f32(17), shader_root_f32(18), shader_root_f32(19), shader_root_f32(48))
     let time = shader_root_f32(35)
     let hit = storm_ground_ray(dir)
     let c = storm_sky_gpu(dir, time)
@@ -443,7 +443,7 @@ fn fs_storm_bg(input: vision_vertex) float4 {
 }
 
 fn fs_storm_sky(input: vision_vertex) float4 {
-    let dir = camera_ray(input.uv.x, input.uv.y, shader_root_f32(16), shader_root_f32(17), shader_root_f32(18), shader_root_f32(19))
+    let dir = camera_ray(input.uv.x, input.uv.y, shader_root_f32(16), shader_root_f32(17), shader_root_f32(18), shader_root_f32(19), shader_root_f32(48))
     let c = storm_grade(storm_sky_gpu(dir, shader_root_f32(35)))
     let n = environment_dither(input.uv.x * shader_root_f32(32) * shader_root_f32(2) / shader_root_f32(33), input.uv.y * shader_root_f32(2)) * 0.006
     return float4 { clampf(c.x + n, 0.0, 1.0), clampf(c.y + n, 0.0, 1.0), clampf(c.z + n, 0.0, 1.0), 1.0 }

@@ -107,6 +107,11 @@ fn camera_space(p: float3, yaw: f32, pitch: f32) float3 {
     }
 }
 
+fn camera_panini_d(tangent: f32, aspect: f32) f32 {
+    let t = clampf((tangent * aspect - 0.55) / 0.80, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+}
+
 fn camera_panini_scale(tangent: f32, aspect: f32, d: f32) f32 {
     if d <= 0.0001 {
         return tangent
@@ -139,13 +144,33 @@ fn camera_project(c: float3, tangent: f32, aspect: f32, d: f32) float3 {
     }
 }
 
-fn camera_ray(u: f32, v: f32, yaw: f32, pitch: f32, tangent: f32, aspect: f32) float3 {
-    let x = (2.0 * u - 1.0) * tangent * aspect
-    let y = (1.0 - 2.0 * v) * tangent
-    let py = (cos(pitch) * y + sin(pitch)) as f32
-    let pz = (cos(pitch) - sin(pitch) * y) as f32
+// Launcher thumbnails have a fixed square view with no rotation or lens warp.
+fn preview_camera_ray(uv: float2) float3 {
+    return normalize(float3 {
+        (2.0 * uv.x - 1.0) * 0.62, (1.0 - 2.0 * uv.y) * 0.62, 1.0
+    })
+}
+
+fn camera_ray(u: f32, v: f32, yaw: f32, pitch: f32, tangent: f32, aspect: f32, d: f32) float3 {
+    let sy = camera_panini_scale(tangent, aspect, d)
+    let px = (2.0 * u - 1.0) * sy * aspect
+    let py = (1.0 - 2.0 * v) * sy
+    let x = px
+    let y = py
+    let z: f32 = 1.0
+    if d > 0.0001 {
+        let k = px / (d + 1.0)
+        let k2 = k * k
+        let cos_phi = (0.0 - d * k2 + sqrt(1.0 + k2 * (1.0 - d * d)) as f32) / (1.0 + k2)
+        let s = (d + cos_phi) / (d + 1.0)
+        x = px * s
+        y = py * s
+        z = cos_phi
+    }
+    let ry = (cos(pitch) * y + sin(pitch) * z) as f32
+    let rz = (cos(pitch) * z - sin(pitch) * y) as f32
     let p = float3 {
-        (cos(yaw) * x + sin(yaw) * pz) as f32, py, (cos(yaw) * pz - sin(yaw) * x) as f32
+        (cos(yaw) * x + sin(yaw) * rz) as f32, ry, (cos(yaw) * rz - sin(yaw) * x) as f32
     }
     let length = sqrt(dot3(p, p)) as f32
     return float3 {
@@ -176,6 +201,20 @@ fn curve_segments(width: f32, radius: f32) i32 {
         return 1
     }
     return clampf(width / radius / (2.5 * DEG) + 1.0, 2.0, 24.0) as i32
+}
+
+fn panel_segments(width: f32, radius: f32, bend: f32, panini: f32) i32 {
+    let segs = curve_segments(width, bend)
+    if panini > 0.01 && radius > 1.0 {
+        let span = width / radius
+        if span > 0.08 {
+            let p_segs = clampf(span / (4.0 * DEG) + 1.0, 2.0, 24.0) as i32
+            if p_segs > segs {
+                segs = p_segs
+            }
+        }
+    }
+    return segs
 }
 // Returns authored x/y, ray distance, and 1 for a hit. The cylinder equation
 // exactly inverts curve_point, including dolly distances inside the cylinder.

@@ -11,11 +11,265 @@ let g_drag_r: f32 = 0.0
 let g_drag_ray_a: f32 = 0.0
 let g_drag_ray_e: f32 = 0.0
 let g_drag_distance: f32 = 0.0
+let g_drag_press_time: f32 = 0.0
+lit TOUCH_MAX = 10
+let g_touch_ids = [i32](TOUCH_MAX)
+let g_touch_x = [f32](TOUCH_MAX)
+let g_touch_y = [f32](TOUCH_MAX)
+let g_touch_count = 0
+let g_pinch_locked = false
+let g_pinch_from_touch = false
+let g_touch_dolly_dirty = false
+let g_two_finger_active = false
+let g_two_finger_id0 = 0
+let g_two_finger_id1 = 0
+let g_two_finger_mid_y: f32 = 0.0
+let g_two_finger_span: f32 = 0.0
+let g_pinch_zoom_timer: f32 = 0.0
 let g_hover_hit = float4 {
     0, 0, 0, 0
 }
 let g_hover_close = false
 let g_last_dt: f32 = 0.016
+
+fn touch_find(id: i32) i32 {
+    for i in 0 to g_touch_count {
+        if g_touch_ids[i] == id {
+            return i
+        }
+    }
+    return -1
+}
+
+fn touch_apply(phase: i32, id: i32, x: f32, y: f32) {
+    let at = touch_find(id)
+    if phase == VIEW_INPUT_PHASE_BEGAN || phase == VIEW_INPUT_PHASE_MOVED {
+        if at < 0 {
+            if g_touch_count >= TOUCH_MAX {
+                return
+            }
+            at = g_touch_count
+            g_touch_count = g_touch_count + 1
+            g_touch_ids[at] = id
+        }
+        g_touch_x[at] = x
+        g_touch_y[at] = y
+        return
+    }
+    if (phase == VIEW_INPUT_PHASE_ENDED || phase == VIEW_INPUT_PHASE_CANCELLED) && at >= 0 {
+        let last = g_touch_count - 1
+        g_touch_ids[at] = g_touch_ids[last]
+        g_touch_x[at] = g_touch_x[last]
+        g_touch_y[at] = g_touch_y[last]
+        g_touch_count = last
+    }
+}
+
+fn enter_pinch_lock(from_touch: bool) {
+    if !g_pinch_locked && g_drag_mode > 0 && g_elapsed - g_drag_press_time < 0.22 {
+        if g_drag_mode == 1 {
+            g_target_yaw = g_drag_a
+            g_target_pitch = g_drag_e
+            g_yaw = g_drag_a
+            g_pitch = g_drag_e
+        } else if g_drag_mode == 2 && g_drag_index >= 0 && g_drag_index < g_panel_count {
+            g_panels[g_drag_index].a = g_drag_a
+            g_panels[g_drag_index].e = g_drag_e
+            g_panels[g_drag_index].radius = g_drag_r
+        } else if g_drag_mode == 3 {
+            g_menu_a = g_drag_a
+            g_menu_e = g_drag_e
+            g_menu_radius = g_drag_r
+        } else if g_drag_mode == 4 {
+            g_scope_bar_a = g_drag_a
+            g_scope_bar_e = g_drag_e
+            g_scope_bar_radius = g_drag_r
+        }
+    }
+    g_pinch_locked = true
+    if from_touch {
+        g_pinch_from_touch = true
+    }
+    g_drag_mode = 0
+    g_slider = -1
+    g_launcher_pressed = -1
+    g_launcher_drag = -1
+    g_tab_pressed = -1
+    g_scope_bar_pressed = 0
+    g_yaw_velocity = 0.0
+    g_pitch_velocity = 0.0
+}
+
+fn touch_centroid_x() f32 {
+    if g_touch_count <= 0 {
+        return 0.0
+    }
+    let sx: f32 = 0.0
+    for i in 0 to g_touch_count {
+        sx = sx + g_touch_x[i]
+    }
+    return sx / g_touch_count as f32
+}
+
+fn touch_centroid_y() f32 {
+    if g_touch_count <= 0 {
+        return 0.0
+    }
+    let sy: f32 = 0.0
+    for i in 0 to g_touch_count {
+        sy = sy + g_touch_y[i]
+    }
+    return sy / g_touch_count as f32
+}
+
+fn touch_sync(v: ref view) {
+    let saw_multi = g_touch_count >= 2
+    let n = view_input_count(v)
+    for i in 0 to n {
+        let e = view_input_at(v, i)
+        if e.device == VIEW_INPUT_DEVICE_TOUCH {
+            touch_apply(e.phase, e.pointer_id, e.x as f32, e.y as f32)
+            if g_touch_count >= 2 {
+                saw_multi = true
+            }
+        }
+    }
+    if !v.mouse_down && g_touch_count > 0 {
+        g_touch_count = 0
+    }
+    let gesture = view_gesture(v)
+    touch_sync_lock(saw_multi, gesture.zoom_factor as f32)
+    if g_touch_count >= 2 {
+        g_mouse_x = touch_centroid_x() * g_frame_w / maxf(v.width as f32, 1.0)
+        g_mouse_y = touch_centroid_y() * g_frame_h / maxf(v.height as f32, 1.0)
+    }
+}
+
+fn touch_sync_lock(saw_multi: bool, zoom_factor: f32) {
+    if saw_multi {
+        enter_pinch_lock(true)
+    } else if !g_pinch_from_touch && g_touch_count == 0 {
+        if zoom_factor != 1.0 && zoom_factor > 0.0 {
+            enter_pinch_lock(false)
+        }
+    }
+}
+
+fn touch_end_step(mouse_down: bool) {
+    if g_pinch_locked && g_touch_count == 0 && !mouse_down {
+        let from_touch = g_pinch_from_touch
+        g_pinch_locked = false
+        g_pinch_from_touch = false
+        g_two_finger_active = false
+        if g_touch_dolly_dirty {
+            g_touch_dolly_dirty = false
+            save_layout()
+        }
+        if from_touch && g_settings_dirty {
+            save_settings()
+        }
+    }
+}
+
+fn touch_end_frame(v: ref view) {
+    touch_end_step(v.mouse_down)
+}
+
+fn apply_pinch_zoom(zoom_factor: f32) {
+    if zoom_factor <= 0.0 || zoom_factor == 1.0 {
+        return
+    }
+    let factor = clampf(zoom_factor, 0.5, 2.0)
+    let next_fov = g_target_fov / factor
+    let delta = next_fov - g_target_fov
+    if next_fov < FOV_MIN && delta < 0.0 {
+        let base = minf(g_target_fov, FOV_MIN)
+        let excess = next_fov - base
+        let over = clampf((FOV_MIN - g_target_fov) / (FOV_MIN - FOV_OVER_MIN), 0.0, 1.0)
+        let resist = 0.35 * (1.0 - over) * (1.0 - over)
+        g_target_fov = maxf(FOV_OVER_MIN, base + excess * resist)
+    } else if next_fov > FOV_MAX && delta > 0.0 {
+        let base = maxf(g_target_fov, FOV_MAX)
+        let excess = next_fov - base
+        let over = clampf((g_target_fov - FOV_MAX) / (FOV_OVER_MAX - FOV_MAX), 0.0, 1.0)
+        let resist = 0.35 * (1.0 - over) * (1.0 - over)
+        g_target_fov = minf(FOV_OVER_MAX, base + excess * resist)
+    } else {
+        g_target_fov = clampf(next_fov, FOV_OVER_MIN, FOV_OVER_MAX)
+    }
+    g_pinch_zoom_timer = 0.10
+    g_settings_dirty = true
+}
+
+fn touch_dolly(dy: f32) {
+    if g_launcher_mode > 0 {
+        return
+    }
+    if g_scope_bar_open {
+        g_scope_bar_radius = clampf(g_scope_bar_radius * (1.0 - dy / 450.0), 900.0, 4800.0)
+        return
+    }
+    if g_menu {
+        g_menu_radius = clampf(g_menu_radius * (1.0 - dy / 450.0), 900.0, 4800.0)
+        return
+    }
+    let idx = g_selected
+    if !panel_ready(idx) {
+        idx = g_hovered
+    }
+    if !panel_ready(idx) {
+        idx = -1
+        for i in 0 to g_panel_count {
+            if panel_ready(i) {
+                idx = i
+                break
+            }
+        }
+    }
+    if panel_ready(idx) {
+        g_panels[idx].radius = clampf(g_panels[idx].radius * (1.0 - dy / 450.0), 300.0, 7200.0)
+        g_touch_dolly_dirty = true
+    }
+}
+
+fn touch_step_two_finger(gesture_zoom: f32) {
+    if g_touch_count == 2 {
+        let id0 = g_touch_ids[0]
+        let id1 = g_touch_ids[1]
+        let mid_y = (g_touch_y[0] + g_touch_y[1]) * 0.5
+        let dx = g_touch_x[1] - g_touch_x[0]
+        let dy_span = g_touch_y[1] - g_touch_y[0]
+        let span = sqrt(dx * dx + dy_span * dy_span) as f32
+        let same_pair = g_two_finger_active && ((g_two_finger_id0 == id0 && g_two_finger_id1 == id1) || (g_two_finger_id0 == id1 && g_two_finger_id1 == id0))
+        if same_pair {
+            let dy = mid_y - g_two_finger_mid_y
+            let d_span = span - g_two_finger_span
+            if absf(dy) > 0.5 && absf(dy) > absf(d_span) * 0.75 {
+                touch_dolly(dy)
+            }
+            if g_two_finger_span >= 16.0 && span >= 16.0 && absf(d_span) > 0.25 {
+                apply_pinch_zoom(span / g_two_finger_span)
+            }
+        }
+        g_two_finger_active = true
+        g_two_finger_id0 = id0
+        g_two_finger_id1 = id1
+        g_two_finger_mid_y = mid_y
+        g_two_finger_span = span
+        return
+    }
+    g_two_finger_active = false
+    if !g_pinch_from_touch && g_touch_count == 0 {
+        if gesture_zoom != 1.0 && gesture_zoom > 0.0 {
+            apply_pinch_zoom(gesture_zoom)
+        }
+    }
+}
+
+fn handle_two_finger_gestures(v: ref view) {
+    let gesture = view_gesture(v)
+    touch_step_two_finger(gesture.zoom_factor as f32)
+}
 
 fn set_hidden(v: ref view, hidden: bool) {
     g_hidden = hidden
@@ -24,6 +278,10 @@ fn set_hidden(v: ref view, hidden: bool) {
         g_scope_bar_open = false
         g_launcher_mode = 0
         g_drag_mode = 0
+        g_touch_count = 0
+        g_pinch_locked = false
+        g_pinch_from_touch = false
+        g_two_finger_active = false
         save_layout()
         // Always: the camera view is a setting no change marks dirty.
         save_settings()
@@ -176,10 +434,21 @@ fn handle_keys(v: ref view) {
     if focused_key(v, 263) {
         direction = -1
     }
-    if direction != 0 && g_panel_count > 0 {
-        g_selected = (g_selected + direction + g_panel_count) % g_panel_count
-        g_target_yaw = g_yaw + wrap_angle(g_panels[g_selected].a - g_yaw)
-        g_target_pitch = g_panels[g_selected].e
+    if direction != 0 && panel_ready_count() > 0 {
+        let start = g_selected
+        if start < 0 || start >= g_panel_count {
+            start = 0
+        }
+        let next = start
+        for step in 0 to g_panel_count {
+            next = (next + direction + g_panel_count) % g_panel_count
+            if panel_ready(next) {
+                g_selected = next
+                g_target_yaw = g_yaw + wrap_angle(g_panels[g_selected].a - g_yaw)
+                g_target_pitch = g_panels[g_selected].e
+                break
+            }
+        }
     }
     // OS registrations consume Alt shortcuts. Focused fallback is only needed
     // on a host where another program already owns a registration.
@@ -204,6 +473,9 @@ fn pick_panels(ray: float3) {
     g_hover_close = false
     let nearest: f32 = 10000000.0
     for i in 0 to g_panel_count {
+        if !panel_ready(i) {
+            continue
+        }
         let p = g_panels[i]
         let hit = panel_hit(ray, p.a, p.e, p.radius, p.width + 20.0, p.height + 60.0, curve_radius(g_curve))
         if hit.w > 0.5 && hit.z < nearest {
@@ -227,15 +499,21 @@ fn pointer_input(v: ref view, ray: float3, dt: f32) {
     }
     if g_scope_bar_open {
         scope_bar_pick(ray)
-        if scope_bar_input(v) {
-            return
-        }
     } else {
         g_scope_bar_hit.w = 0.0
     }
     if g_launcher_mode > 0 {
         launcher_update(dt)
-        launcher_input(v)
+        if !g_pinch_locked {
+            launcher_input(v)
+        }
+        return
+    }
+    handle_two_finger_gestures(v)
+    if g_pinch_locked {
+        return
+    }
+    if g_scope_bar_open && scope_bar_input(v) {
         return
     }
     if g_menu && menu_input(v) {
@@ -244,7 +522,7 @@ fn pointer_input(v: ref view, ray: float3, dt: f32) {
     let cam_mod = view_is_key_pressed(v, 343) || view_is_key_pressed(v, 347) || view_is_key_pressed(v, 341) || view_is_key_pressed(v, 345)
     let over_scope_content = scope_is_panel(g_hovered) && !g_hover_close && g_hover_hit.y >= 40.0 && !g_scope_bar_open && !cam_mod
     if v.scroll_y != 0.0 && !over_scope_content {
-        g_target_fov = clampf(g_target_fov - clampf(v.scroll_y as f32, -20.0, 20.0) * 0.006, 0.50, 1.45)
+        g_target_fov = clampf(g_target_fov - clampf(v.scroll_y as f32, -20.0, 20.0) * 0.006, FOV_MIN, FOV_MAX)
         g_settings_dirty = true
     }
     let ray_a = atan2(ray.x, ray.z) as f32
@@ -267,6 +545,7 @@ fn pointer_input(v: ref view, ray: float3, dt: f32) {
         g_drag_start_x = g_mouse_x
         g_drag_start_y = g_mouse_y
         g_drag_distance = 0.0
+        g_drag_press_time = g_elapsed
         g_drag_a = g_target_yaw
         g_drag_e = g_target_pitch
         g_drag_ray_a = ray_a
@@ -326,11 +605,14 @@ fn pointer_input(v: ref view, ray: float3, dt: f32) {
             if g_drag_mode == 1 {
                 let old_yaw = g_target_yaw
                 let old_pitch = g_target_pitch
-                let mapping = 2.0 * tan(g_fov * 0.5) as f32 / g_frame_h
+                let tangent = tan(g_fov * 0.5) as f32
+                let aspect = g_frame_w / maxf(g_frame_h, 1.0)
+                let sy = camera_panini_scale(tangent, aspect, active_camera_d(tangent, aspect))
+                let mapping = 2.0 * sy / g_frame_h
                 g_target_yaw = g_drag_a - dx * mapping
                 g_target_pitch = clampf(g_drag_e + dy * mapping, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
-                g_yaw_velocity = (g_target_yaw - old_yaw) / maxf(dt, 0.001)
-                g_pitch_velocity = (g_target_pitch - old_pitch) / maxf(dt, 0.001)
+                g_yaw_velocity = clampf((g_target_yaw - old_yaw) / maxf(dt, 0.001), -6.0, 6.0)
+                g_pitch_velocity = clampf((g_target_pitch - old_pitch) / maxf(dt, 0.001), -6.0, 6.0)
                 g_yaw = g_target_yaw
                 g_pitch = g_target_pitch
             } else {
@@ -391,6 +673,21 @@ fn update_camera(dt: f32) {
         g_yaw_velocity = g_yaw_velocity * maxf(0.0, 1.0 - dt * 5.0)
         g_pitch_velocity = g_pitch_velocity * maxf(0.0, 1.0 - dt * 5.0)
     }
+    g_pinch_zoom_timer = maxf(0.0, g_pinch_zoom_timer - dt)
+    if g_touch_count < 2 && g_pinch_zoom_timer <= 0.0 {
+        let spring = minf(1.0, dt * 14.0)
+        if g_target_fov < FOV_MIN {
+            g_target_fov = mixf(g_target_fov, FOV_MIN, spring)
+            if absf(FOV_MIN - g_target_fov) < 0.001 {
+                g_target_fov = FOV_MIN
+            }
+        } else if g_target_fov > FOV_MAX {
+            g_target_fov = mixf(g_target_fov, FOV_MAX, spring)
+            if absf(g_target_fov - FOV_MAX) < 0.001 {
+                g_target_fov = FOV_MAX
+            }
+        }
+    }
     let t = minf(1.0, dt * 16.0)
     g_yaw = mixf(g_yaw, g_target_yaw, t)
     g_pitch = mixf(g_pitch, g_target_pitch, t)
@@ -399,8 +696,11 @@ fn update_camera(dt: f32) {
     let v: f32 = 0.5
     let inner: f32 = 0.0
     let focus = g_selected
-    if focus < 0 {
+    if focus < 0 || !panel_ready(focus) {
         focus = g_hovered
+    }
+    if focus >= 0 && !panel_ready(focus) {
+        focus = -1
     }
     if focus >= 0 && focus < g_panel_count {
         let p = g_panels[focus]
@@ -408,10 +708,15 @@ fn update_camera(dt: f32) {
         let center = camera_space(float3 {
             n.x * p.radius, n.y * p.radius, n.z * p.radius
         }, g_yaw, g_pitch)
-        if center.z > NEAR {
-            u = center.x / (center.z * tan(g_fov * 0.5) as f32 * g_frame_w / g_frame_h) * 0.5 + 0.5
-            v = 0.5 - center.y / (center.z * tan(g_fov * 0.5) as f32) * 0.5
-            inner = sqrt(p.width * p.width + p.height * p.height) as f32 / (center.z * tan(g_fov * 0.5) as f32) * 0.30
+        let tangent = tan(g_fov * 0.5) as f32
+        let aspect = g_frame_w / maxf(g_frame_h, 1.0)
+        let d = active_camera_d(tangent, aspect)
+        let sy = camera_panini_scale(tangent, aspect, d)
+        let proj = camera_project(center, tangent, aspect, d)
+        if proj.z > NEAR {
+            u = proj.x * 0.5 + 0.5
+            v = 0.5 - proj.y * 0.5
+            inner = sqrt(p.width * p.width + p.height * p.height) as f32 / (proj.z * sy) * 0.30
         }
     }
     if g_menu {

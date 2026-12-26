@@ -266,11 +266,12 @@ fn root_camera() {
     g_root[32] = g_frame_w
     g_root[33] = g_frame_h
     g_root[35] = g_elapsed
+    g_root[48] = active_camera_d(tangent, aspect)
     g_root[49] = 0.0
     g_root[50] = 0.0
     g_root[51] = 0.0
     if g_environment == 2 || g_environment_previous == 2 {
-        let sf = wh_sun_flare_params(g_yaw, g_pitch, tangent, aspect, 0.0, g_elapsed)
+        let sf = wh_sun_flare_params(g_yaw, g_pitch, tangent, aspect, g_root[48], g_elapsed)
         g_root[49] = sf.x
         g_root[50] = sf.y
         g_root[51] = sf.z
@@ -338,7 +339,11 @@ fn draw_quad(mode: i32, texture: u32, x: f32, y: f32, width: f32, height: f32, r
     if g_draw_screen {
         g_root[30] = 1.0
     }
-    let segments = curve_segments(width * g_draw_wpp, g_draw_curve)
+    let panini: f32 = 0.0
+    if !g_draw_screen && !g_draw_lean {
+        panini = g_root[48]
+    }
+    let segments = panel_segments(width * g_draw_wpp, g_draw_r, g_draw_curve, panini)
     g_root[31] = segments as f32
     g_root[36] = 0.0
     if g_draw_lean {

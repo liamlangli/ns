@@ -352,7 +352,10 @@ fn pointer_input(v: ref view, ray: float3, dt: f32) {
                 if !g_xr_active {
                     let old_yaw = g_target_yaw
                     let old_pitch = g_target_pitch
-                    let mapping = 2.0 * tan(g_fov * 0.5) as f32 / g_frame_h
+                    let tangent = tan(g_fov * 0.5) as f32
+                    let aspect = g_frame_w / maxf(g_frame_h, 1.0)
+                    let sy = camera_panini_scale(tangent, aspect, active_camera_d(tangent, aspect))
+                    let mapping = 2.0 * sy / g_frame_h
                     g_target_yaw = g_drag_a - dx * mapping
                     g_target_pitch = clampf(g_drag_e + dy * mapping, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
                     g_yaw_velocity = clampf((g_target_yaw - old_yaw) / maxf(dt, 0.001), -6.0, 6.0)
@@ -473,10 +476,15 @@ fn update_camera(dt: f32) {
         let center = camera_space(float3 {
             n.x * p.radius, n.y * p.radius, n.z * p.radius
         }, g_yaw, g_pitch)
-        if center.z > NEAR {
-            u = center.x / (center.z * tan(g_fov * 0.5) as f32 * g_frame_w / g_frame_h) * 0.5 + 0.5
-            v = 0.5 - center.y / (center.z * tan(g_fov * 0.5) as f32) * 0.5
-            inner = sqrt(p.width * p.width + p.height * p.height) as f32 / (center.z * tan(g_fov * 0.5) as f32) * 0.30
+        let tangent = tan(g_fov * 0.5) as f32
+        let aspect = g_frame_w / maxf(g_frame_h, 1.0)
+        let d = active_camera_d(tangent, aspect)
+        let sy = camera_panini_scale(tangent, aspect, d)
+        let proj = camera_project(center, tangent, aspect, d)
+        if proj.z > NEAR {
+            u = proj.x * 0.5 + 0.5
+            v = 0.5 - proj.y * 0.5
+            inner = sqrt(p.width * p.width + p.height * p.height) as f32 / (proj.z * sy) * 0.30
         }
     }
     if g_menu || g_add_window {

@@ -805,8 +805,15 @@ fn draw_launcher_pages(dragged: i32, swap_target: i32, moving: bool) {
 }
 
 fn draw_launcher() {
-    let wpp = 2.0 * 1500.0 * tan(g_fov * 0.5) as f32 * launcher_fit() / 700.0
-    draw_space(760.0, 700.0, g_yaw, g_pitch, 1500.0, wpp, 0.0, false, true)
+    if g_xr_active {
+        let tangent = tan(g_fov * 0.5) as f32
+        let aspect = g_frame_w / maxf(g_frame_h, 1.0)
+        let sy = camera_panini_scale(tangent, aspect, active_camera_d(tangent, aspect))
+        let wpp = 2.0 * 1500.0 * sy * launcher_fit() / 700.0
+        draw_space(760.0, 700.0, g_yaw, g_pitch, 1500.0, wpp, 0.0, false, true)
+    } else {
+        draw_space(760.0, 700.0, 0.0, 0.0, 1.0, launcher_scale(), 0.0, true, true)
+    }
     let title = "App"
     let subtitle = `{g_panel_count} open`
     let action = "Click to open"

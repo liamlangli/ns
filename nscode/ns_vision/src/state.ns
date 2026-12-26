@@ -54,8 +54,15 @@ let g_target_yaw: f32 = 0.0
 let g_target_pitch: f32 = 0.0
 let g_yaw_velocity: f32 = 0.0
 let g_pitch_velocity: f32 = 0.0
+lit FOV_MIN: f32 = 0.50
+lit FOV_MAX: f32 = 2.10
+lit FOV_OVER_MIN: f32 = 0.38
+lit FOV_OVER_MAX: f32 = 2.30
+lit CAMERA_PERSPECTIVE = 0
+lit CAMERA_PANINI = 1
 let g_fov: f32 = 0.85
 let g_target_fov: f32 = 0.85
+let g_camera_mode = CAMERA_PANINI
 let g_scale: f32 = 1.5
 let g_dof = 2
 let g_focus_radius: f32 = 0.46
@@ -134,8 +141,16 @@ fn set_audio_volume(channel: i32, value: f32) {
     }
 }
 
+fn active_camera_d(tangent: f32, aspect: f32) f32 {
+    if g_camera_mode == CAMERA_PANINI {
+        return camera_panini_d(tangent, aspect)
+    }
+    return 0.0
+}
+
 fn settings_text() str {
-    return `master_volume {ftos(g_master_volume)}\nmusic_volume {ftos(g_music_volume)}\neffects_level {ftos(g_effects_volume)}\nscale {ftos(g_scale)}\nfov {ftos(g_target_fov)}\ndof {g_dof}\nfocus {ftos(g_focus_radius)}\nca {g_ca as i32}\ncurve {ftos(g_curve)}\nlast_curve {ftos(g_last_curve)}\nfont {g_font_choice}\nhud_guide {g_hud_guide as i32}\nhud_clock {g_hud_clock as i32}\nenvironment {g_environment}\nlauncher_view {g_launcher_view}\nyaw {ftos(wrap_angle(g_target_yaw))}\npitch {ftos(g_target_pitch)}\n`
+    let saved_fov = clampf(g_target_fov, FOV_MIN, FOV_MAX)
+    return `master_volume {ftos(g_master_volume)}\nmusic_volume {ftos(g_music_volume)}\neffects_level {ftos(g_effects_volume)}\nscale {ftos(g_scale)}\nfov {ftos(saved_fov)}\ncamera {g_camera_mode}\ndof {g_dof}\nfocus {ftos(g_focus_radius)}\nca {g_ca as i32}\ncurve {ftos(g_curve)}\nlast_curve {ftos(g_last_curve)}\nfont {g_font_choice}\nhud_guide {g_hud_guide as i32}\nhud_clock {g_hud_clock as i32}\nenvironment {g_environment}\nlauncher_view {g_launcher_view}\nyaw {ftos(wrap_angle(g_target_yaw))}\npitch {ftos(g_target_pitch)}\n`
 }
 
 fn save_settings() {
@@ -163,7 +178,10 @@ fn load_settings() {
             g_scale = clampf(value, 1.0, 2.0)
         }
         if key == "fov" {
-            g_target_fov = clampf(value, 0.50, 1.45)
+            g_target_fov = clampf(value, FOV_MIN, FOV_MAX)
+        }
+        if key == "camera" {
+            g_camera_mode = clampf(value, 0.0, 1.0) as i32
         }
         if key == "dof" {
             g_dof = clampf(value, 0.0, 3.0) as i32
@@ -266,8 +284,9 @@ fn load_layout() {
 // Minimum dome distance so a (possibly curved) panel fits comfortably inside
 // the current viewport without clipping off the screen edges.
 fn panel_fit_radius(world_w: f32, world_h: f32, base_radius: f32) f32 {
-    let half_fov = maxf(tan(minf(g_fov, g_target_fov) * 0.5) as f32, 0.05)
+    let tangent = maxf(tan(minf(g_fov, g_target_fov) * 0.5) as f32, 0.05)
     let aspect = maxf(g_frame_w / maxf(g_frame_h, 1.0), 0.1)
+    let half_fov = maxf(camera_panini_scale(tangent, aspect, active_camera_d(tangent, aspect)), 0.05)
     let edge = curve_point(world_w * 0.5, curve_radius(g_curve))
     let sag = maxf(0.0 - edge.y, 0.0)
     let fit_w = edge.x / (0.88 * half_fov * aspect) + sag
@@ -408,6 +427,26 @@ fn app_icon(path: str) u32 {
     g_icon_paths[g_icon_count] = path
     g_icon_count = g_icon_count + 1
     return texture
+}
+
+fn panel_ready(index: i32) bool {
+    if index < 0 || index >= g_panel_count {
+        return false
+    }
+    if g_demo || g_panels[index].scope_tab >= 0 {
+        return true
+    }
+    return g_panels[index].texture != 0u
+}
+
+fn panel_ready_count() i32 {
+    let count = 0
+    for i in 0 to g_panel_count {
+        if panel_ready(i) {
+            count = count + 1
+        }
+    }
+    return count
 }
 
 fn panels_sync() {

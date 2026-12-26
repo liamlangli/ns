@@ -93,7 +93,9 @@ fn xr_button_at_screen(sx: f64, sy: f64) i32 {
     if g_menu {
         let u = clampf(sx as f32 / vw, 0.0, 1.0)
         let v = clampf(sy as f32 / vh, 0.0, 1.0)
-        let ray = camera_ray(u, v, g_yaw, g_pitch, tan(g_fov * 0.5) as f32, g_frame_w / maxf(g_frame_h, 1.0))
+        let tangent = tan(g_fov * 0.5) as f32
+        let aspect = g_frame_w / maxf(g_frame_h, 1.0)
+        let ray = camera_ray(u, v, g_yaw, g_pitch, tangent, aspect, active_camera_d(tangent, aspect))
         if g_xr_active {
             ray = xr_eye_ray(u, v)
         }
@@ -112,7 +114,9 @@ fn link_at_screen(sx: f64, sy: f64) i32 {
     let vh = maxf(canvas_view.height as f32, 1.0)
     let u = clampf(sx as f32 / vw, 0.0, 1.0)
     let v = clampf(sy as f32 / vh, 0.0, 1.0)
-    let ray = camera_ray(u, v, g_yaw, g_pitch, tan(g_fov * 0.5) as f32, g_frame_w / maxf(g_frame_h, 1.0))
+    let tangent = tan(g_fov * 0.5) as f32
+    let aspect = g_frame_w / maxf(g_frame_h, 1.0)
+    let ray = camera_ray(u, v, g_yaw, g_pitch, tangent, aspect, active_camera_d(tangent, aspect))
     if g_xr_active {
         ray = xr_eye_ray(u, v)
     }
