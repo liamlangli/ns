@@ -4,6 +4,8 @@
 
 ## 运行
 
+在仓库根目录执行 `make install` 后，使用 `ns gen` 启动原生应用。macOS 默认安装到 `/Applications/ns_gen.app`。在项目目录执行 `ns run` 仍默认启动 WASM 版。
+
 使用带 [ui_icons](../../doc/ui_icons.md) 的 NS SDK。从仓库根目录执行 `cd nscode/ns_gen`。如果本机 SDK 较旧，在仓库根目录执行 `make bin/ns std`，然后在本目录用 `../../bin/ns` 代替 `ns`。
 
 | 命令 | 用途 |

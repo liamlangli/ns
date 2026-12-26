@@ -7,8 +7,8 @@
 #                                             any legacy .app in ROOT/bin), and
 #                                             source under ROOT/share/nscode/<project>
 #
-# An app is what `ns build` writes for its manifest: bin/<name>.app on Darwin,
-# or bin/<name> elsewhere. NS_LINUX_SHARED_APP=1 (the Linux
+# A named target adds its own directory under bin/ before the app bundle
+# on Darwin or executable elsewhere. NS_LINUX_SHARED_APP=1 (the Linux
 # release) writes a plain ELF; install then hides it as bin/.<name> and puts a
 # wrapper at bin/<name> that runs it from share/nscode/<project>, so the app
 # uses the SDK's lib/ and the project's own assets. A project that keeps an
@@ -94,8 +94,10 @@ build_one() {
     mkdir -p "$project/bin"
     printf '%s\n' "$runtime_stamp" > "$stamp_file"
     found=0
-    # A named manifest target owns bin/<target>/.
+    # A desktop target can use the project name (ns_vision) or "native"
+    # (ns_gen) while keeping the project name as its output.
     for artifact in "$project/bin/$name/$name.app" "$project/bin/$name/$name" \
+                    "$project/bin/native/$name.app" "$project/bin/native/$name" \
                     "$project/bin/$name.app" "$project/bin/$name"; do
         # bin/<name> may instead be a directory the app keeps state in.
         if [ -d "$artifact" ] && [ "${artifact%.app}" = "$artifact" ]; then
