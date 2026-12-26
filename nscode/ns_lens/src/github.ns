@@ -1,0 +1,497 @@
+// GitHub public repository search and one-tap clone/open dialog for desktop
+// and mobile.
+use std
+use os
+use view
+use ui
+use http
+
+lit LENS_GH_W = 640.0
+lit LENS_GH_DRAG_SLOP = 8.0
+lit LENS_GH_PAD = 10.0
+lit LENS_GH_GAP = 6.0
+lit LENS_GH_ACTION_W = 58.0
+lit LENS_GH_GO_W = 52.0
+lit LENS_GH_INPUT_ROW_H = 36.0
+lit LENS_GH_STATUS_H = 22.0
+
+let g_gh_open = false
+let g_gh_block = false
+let g_gh_focus = false
+let g_gh_scroll: f64 = 0.0
+let g_gh_search_query = ""
+
+// Touch scroll state for mobile drag-to-scroll without triggering a tap.
+let g_gh_touch_down = false
+let g_gh_touch_drag = false
+let g_gh_touch_start_x: f64 = 0.0
+let g_gh_touch_start_y: f64 = 0.0
+let g_gh_touch_last_y: f64 = 0.0
+
+fn col_gh_success() u32 { return ui_pack_color("#61d394") }
+
+fn lens_github_typing() bool {
+    return g_gh_open && g_gh_focus
+}
+
+fn lens_github_animating() bool {
+    return g_gh_loading
+}
+
+fn lens_github_show() {
+    g_lens_file_open = false
+    g_lens_recent_open = false
+    g_lens_view_open = false
+    g_lens_mode_open = false
+    g_lens_edit_menu_open = false
+    lens_repo_menu_close()
+    lens_help_menu_close()
+    lens_repos_close()
+    g_lens_search_open = false
+    g_lens_commit_open = false
+    g_lens_ignore_open = false
+    lens_branch_hide()
+
+    g_gh_open = true
+    g_gh_block = true
+    g_gh_scroll = 0.0
+    g_gh_error = ""
+    g_gh_touch_down = false
+    g_gh_touch_drag = false
+    g_gh_focus = !gh_is_mobile()
+    gh_refresh_local_matches()
+    g_lens_input_dirty = true
+}
+
+fn lens_github_close() {
+    g_gh_open = false
+    g_gh_block = false
+    g_gh_focus = false
+    g_gh_touch_down = false
+    g_gh_touch_drag = false
+    g_lens_input_dirty = true
+}
+
+// ---- async search completion ------------------------------------------------
+
+fn lens_github_finish_search(status: i32, body: str) {
+    if status != 200 {
+        let msg = gh_parse_error_message(body)
+        if msg == "" {
+            if status < 0 {
+                msg = "Network error contacting GitHub"
+            } else {
+                msg = "GitHub API error (HTTP " + itos(status) + ")"
+            }
+        }
+        g_gh_error = msg
+        g_gh_status = ""
+        return
+    }
+    if gh_parse_search_response(body) == false {
+        g_gh_error = "Could not parse GitHub response"
+        g_gh_status = ""
+        return
+    }
+    gh_refresh_local_matches()
+    g_gh_scroll = 0.0
+    g_gh_error = ""
+    g_gh_status = itos(g_gh_count) + " results"
+}
+
+fn lens_github_tick(v: ref view) {
+    if g_gh_http_handle <= 0 { return }
+    let st = http_fetch_status(g_gh_http_handle)
+    if st == 0 { return }
+    let body = http_fetch_body(g_gh_http_handle)
+    http_fetch_release(g_gh_http_handle)
+    g_gh_http_handle = 0
+    g_gh_loading = false
+    lens_github_finish_search(st, body)
+    g_lens_input_dirty = true
+}
+
+// ---- cloning or opening a selected repository -------------------------------
+
+fn lens_github_clone_begin(url: str, full_name: str, destination: str) {
+    if lens_mobile_busy() || lens_open_blocked() { return }
+    let parent = gh_docs_dir()
+    if parent == "" || os_make_dirs(parent) == 0 {
+        g_gh_error = "Cannot create repository directory"
+        return
+    }
+    let steps = [str](1)
+    let places = [str](1)
+    steps[0] = "clone\n--progress\n--\n" + url + "\n" + destination
+    places[0] = parent
+    lens_github_close()
+    lens_mobile_git_begin(LENS_MOBILE_GIT_CLONE, destination, steps, places, 1, "Cloning " + full_name + "...")
+}
+
+fn lens_github_activate_row(index: i32) {
+    if index < 0 || index >= g_gh_count { return }
+    let local = g_gh_local_path[index]
+    if local != "" && os_path_kind(local) == 2 {
+        lens_github_close()
+        if recent_normalize(g_workspace_root) != local {
+            lens_open_root(local)
+        }
+        return
+    }
+    let docs = gh_docs_dir()
+    if docs == "" || os_make_dirs(docs) == 0 {
+        g_gh_error = "Cannot create repository directory"
+        g_lens_input_dirty = true
+        return
+    }
+    let folder = gh_clone_folder_name(g_gh_owner[index], g_gh_name[index], docs)
+    lens_github_clone_begin(g_gh_clone_url[index], g_gh_full_name[index], docs + "/" + folder)
+}
+
+// ---- responsive layout metrics ----------------------------------------------
+
+fn lens_gh_width(w: f64) f64 {
+    if gh_is_mobile() { return clamp(w - 16.0, 260.0, 560.0) }
+    return clamp(w - 32.0, 360.0, LENS_GH_W)
+}
+
+fn lens_gh_header_h() f64 {
+    if gh_is_mobile() { return 32.0 }
+    return 30.0
+}
+
+fn lens_gh_row_h() f64 {
+    if gh_is_mobile() { return 54.0 }
+    return 50.0
+}
+
+fn lens_gh_btn_h() f64 {
+    if gh_is_mobile() { return 26.0 }
+    return 24.0
+}
+
+fn lens_gh_footer_h() f64 { return lens_gh_btn_h() + 16.0 }
+
+fn lens_gh_status_h() f64 {
+    if g_gh_error != "" || g_gh_status != "" { return LENS_GH_STATUS_H }
+    return 0.0
+}
+
+fn lens_gh_height(h: f64) f64 {
+    let top = main_menu_h() + LENS_TOP_BAR_H
+    let max_h = clamp(h - top - STATUS_BAR_H - 16.0, 200.0, 10000.0)
+    let rows = clamp_i(g_gh_count, 3, 8)
+    let want = lens_gh_header_h() + LENS_GH_INPUT_ROW_H +
+        (rows as f64) * lens_gh_row_h() + lens_gh_status_h() + lens_gh_footer_h()
+    return clamp(want, 200.0, max_h)
+}
+
+fn lens_gh_x(w: f64) f64 { return (w - lens_gh_width(w)) * 0.5 }
+
+fn lens_gh_y(h: f64) f64 {
+    let top = main_menu_h() + LENS_TOP_BAR_H
+    let avail = h - top - STATUS_BAR_H
+    return top + clamp((avail - lens_gh_height(h)) * 0.5, 8.0, 10000.0)
+}
+
+fn lens_gh_input_y(h: f64) f64 { return lens_gh_y(h) + lens_gh_header_h() }
+fn lens_gh_list_y(h: f64) f64 { return lens_gh_input_y(h) + LENS_GH_INPUT_ROW_H }
+
+fn lens_gh_list_h(h: f64) f64 {
+    let used = lens_gh_header_h() + LENS_GH_INPUT_ROW_H + lens_gh_status_h() + lens_gh_footer_h()
+    return clamp(lens_gh_height(h) - used, lens_gh_row_h(), 10000.0)
+}
+
+fn lens_gh_scroll_max(h: f64) f64 {
+    let total = (g_gh_count as f64) * lens_gh_row_h()
+    return clamp(total - lens_gh_list_h(h), 0.0, 1000000.0)
+}
+
+fn lens_gh_scroll_by(delta: f64, h: f64) {
+    g_gh_scroll = clamp(g_gh_scroll + delta, 0.0, lens_gh_scroll_max(h))
+}
+
+// ---- keyboard input ---------------------------------------------------------
+
+fn lens_github_keys(v: ref view) {
+    if key_edge(v, 256) {
+        lens_github_close()
+        return
+    }
+    if key_edge(v, 257) || key_edge(v, 335) {
+        if gh_is_mobile() { g_gh_focus = false }
+        gh_start_search(g_gh_search_query)
+        g_lens_input_dirty = true
+        return
+    }
+    if g_gh_focus {
+        let next = lens_field_edit(v, g_gh_search_query, LENS_REPEAT_GITHUB)
+        if next != g_gh_search_query {
+            g_gh_search_query = next
+            g_lens_input_dirty = true
+        }
+    }
+}
+
+// ---- mouse & touch input ----------------------------------------------------
+
+fn lens_github_mouse(v: ref view, w: f64, h: f64) {
+    g_gh_block = g_gh_open
+    if g_gh_open == false { return }
+    let pw = lens_gh_width(w)
+    let ph = lens_gh_height(h)
+    let x = lens_gh_x(w)
+    let y = lens_gh_y(h)
+    let header_h = lens_gh_header_h()
+    let input_y = lens_gh_input_y(h)
+    let list_y = lens_gh_list_y(h)
+    let list_h = lens_gh_list_h(h)
+    let row_h = lens_gh_row_h()
+    let footer_h = lens_gh_footer_h()
+    let footer_y = y + ph - footer_h
+
+    g_gh_scroll = clamp(g_gh_scroll, 0.0, lens_gh_scroll_max(h))
+    if v.scroll_y != 0.0 && raw_hit(v, x, list_y, pw, list_h) {
+        lens_gh_scroll_by(-v.scroll_y * 28.0, h)
+        g_lens_input_dirty = true
+    }
+
+    // Touch drag scrolling inside the repository list on mobile.
+    if gh_is_mobile() && g_gh_touch_down {
+        let dy = g_mouse_y - g_gh_touch_last_y
+        let total = abs(g_mouse_y - g_gh_touch_start_y) + abs(g_mouse_x - g_gh_touch_start_x)
+        if total > LENS_GH_DRAG_SLOP {
+            g_gh_touch_drag = true
+            g_gh_focus = false
+        }
+        if g_gh_touch_drag && dy != 0.0 {
+            lens_gh_scroll_by(-dy, h)
+            g_lens_input_dirty = true
+        }
+        g_gh_touch_last_y = g_mouse_y
+        if v.mouse_released || !v.mouse_down {
+            let dragged = g_gh_touch_drag
+            g_gh_touch_down = false
+            g_gh_touch_drag = false
+            if !dragged && raw_hit(v, x, list_y, pw, list_h) {
+                let row = ((g_mouse_y - list_y + g_gh_scroll) / row_h) as i32
+                lens_github_activate_row(row)
+            }
+        }
+        v.mouse_pressed = false
+        v.mouse_right_pressed = false
+        v.scroll_y = 0.0
+        return
+    }
+
+    if v.mouse_pressed {
+        if raw_hit(v, x, y, pw, ph) == false {
+            lens_github_close()
+        } else if g_mouse_y < input_y {
+            if g_mouse_x >= x + pw - header_h {
+                lens_github_close()
+            }
+        } else if g_mouse_y >= footer_y {
+            let fbx = x + LENS_GH_PAD
+            let fbw = pw - LENS_GH_PAD * 2.0
+            let half_w = (fbw - LENS_GH_GAP) * 0.5
+            let fby = footer_y + 8.0
+            let fbh = lens_gh_btn_h()
+            if g_mouse_y >= fby && g_mouse_y < fby + fbh {
+                if g_mouse_x >= fbx && g_mouse_x < fbx + half_w {
+                    lens_github_close()
+                    lens_repos_show()
+                } else if g_mouse_x >= fbx + half_w + LENS_GH_GAP && g_mouse_x < fbx + fbw {
+                    lens_github_close()
+                }
+            }
+        } else if g_mouse_y < list_y {
+            let go_x = x + pw - LENS_GH_PAD - LENS_GH_GO_W
+            if g_mouse_x >= go_x && g_mouse_x < x + pw - LENS_GH_PAD {
+                g_gh_focus = false
+                gh_start_search(g_gh_search_query)
+            } else {
+                g_gh_focus = true
+            }
+            g_lens_input_dirty = true
+        } else if g_mouse_y >= list_y && g_mouse_y < list_y + list_h {
+            g_gh_focus = false
+            if gh_is_mobile() {
+                g_gh_touch_down = true
+                g_gh_touch_drag = false
+                g_gh_touch_start_x = g_mouse_x
+                g_gh_touch_start_y = g_mouse_y
+                g_gh_touch_last_y = g_mouse_y
+            } else {
+                let row = ((g_mouse_y - list_y + g_gh_scroll) / row_h) as i32
+                lens_github_activate_row(row)
+            }
+        }
+    }
+    v.mouse_pressed = false
+    v.mouse_right_pressed = false
+    v.scroll_y = 0.0
+}
+
+// ---- rendering --------------------------------------------------------------
+
+fn lens_draw_gh_field(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64, text: str, placeholder: str, focused: bool) {
+    let border = col_muted()
+    if focused { border = col_accent() }
+    ui_fill_round_rect(r, x, y, w, h, 3.0, col_editor_bg(), 0.0)
+    ui_stroke_round_rect(r, x, y, w, h, 3.0, 1.0, border, 0.0)
+    let ty = ui_text_v_center_y(r, y, h, small_px(), FONT_MONO())
+    let tw = ui_text_width(r, text, small_px(), FONT_MONO())
+    let room = w - 20.0
+    let tx = x + 10.0 - clamp(tw - room, 0.0, 1000000.0)
+    ui_push_clip(r, x + 4.0, y, w - 8.0, h)
+    if text == "" {
+        ui_draw_text(r, x + 10.0, ty, placeholder, small_px(), col_muted(), FONT_MONO())
+    } else {
+        ui_draw_text(r, tx, ty, text, small_px(), col_text(), FONT_MONO())
+    }
+    if focused {
+        let blink = os_time() * 2.0
+        if blink - ((blink as i64) as f64) < 0.6 {
+            ui_fill_rect(r, tx + tw + 1.0, y + 6.0, 1.5, h - 12.0, col_editor_cursor(), 0.0)
+        }
+    }
+    ui_pop_clip(r)
+}
+
+fn lens_draw_gh_row(r: ref ui_renderer, v: ref view, x: f64, pw: f64, ry: f64, row_h: f64, index: i32) {
+    let hot = !gh_is_mobile() && raw_hit(v, x + 2.0, ry, pw - 4.0, row_h)
+    if hot {
+        ui_fill_rect(r, x + 1.0, ry, pw - 2.0, row_h, col_popup_hi(), 0.0)
+    }
+    ui_fill_rect(r, x + LENS_GH_PAD, ry + row_h - 1.0, pw - LENS_GH_PAD * 2.0, 1.0, col_editor_panel_hi(), 0.0)
+
+    let cloned = g_gh_local_path[index] != ""
+    let abh = 22.0
+    let abx = x + pw - LENS_GH_PAD - LENS_GH_ACTION_W
+    let aby = ry + (row_h - abh) * 0.5
+    let action_label = "Clone"
+    if cloned { action_label = "Open" }
+    lens_draw_button(r, v, abx, aby, LENS_GH_ACTION_W, abh, action_label, cloned)
+
+    let left = x + LENS_GH_PAD
+    let text_w = clamp(abx - LENS_GH_GAP - left, 20.0, 10000.0)
+    let line_h = row_h * 0.5
+    let top_ty = ui_text_v_center_y(r, ry + 2.0, line_h, small_px(), FONT_MONO())
+    let sub_ty = ui_text_v_center_y(r, ry + line_h - 2.0, line_h, small_px(), FONT_MONO())
+
+    let name = g_gh_full_name[index]
+    let name_col = col_text()
+    if hot { name_col = col_accent() }
+    let nw = clamp(ui_text_width(r, name, small_px(), FONT_MONO()), 0.0, text_w)
+    draw_text_clipped(r, left, top_ty, nw, line_h, name, small_px(), name_col)
+    let tx = left + nw + 8.0
+
+    if cloned && tx < left + text_w {
+        let cw = ui_text_width(r, "cloned", small_px(), FONT_MONO())
+        draw_text_clipped(r, tx, top_ty, left + text_w - tx, line_h, "cloned", small_px(), col_gh_success())
+        tx = tx + cw + 8.0
+    }
+    let stars = gh_format_stars(g_gh_stars[index])
+    if stars != "" && tx < left + text_w {
+        let sw = ui_text_width(r, stars, small_px(), FONT_MONO())
+        draw_text_clipped(r, tx, top_ty, left + text_w - tx, line_h, stars, small_px(), col_muted())
+        tx = tx + sw + 8.0
+    }
+    if g_gh_lang[index] != "" && tx < left + text_w {
+        draw_text_clipped(r, tx, top_ty, left + text_w - tx, line_h, g_gh_lang[index], small_px(), col_muted())
+    }
+
+    let sub = g_gh_desc[index]
+    if sub == "" { sub = g_gh_clone_url[index] }
+    draw_text_clipped(r, left, sub_ty, text_w, line_h, sub, small_px(), col_muted())
+}
+
+fn lens_draw_github(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
+    if g_gh_open == false { return }
+    let pw = lens_gh_width(w)
+    let ph = lens_gh_height(h)
+    let x = lens_gh_x(w)
+    let y = lens_gh_y(h)
+    let header_h = lens_gh_header_h()
+    let input_y = lens_gh_input_y(h)
+    let list_y = lens_gh_list_y(h)
+    let list_h = lens_gh_list_h(h)
+    let row_h = lens_gh_row_h()
+    let footer_h = lens_gh_footer_h()
+    let status_h = lens_gh_status_h()
+    let footer_y = y + ph - footer_h
+    let status_y = footer_y - status_h
+
+    ui_fill_round_rect(r, x, y, pw, ph, 4.0, col_popup_bg(), 0.0)
+    ui_stroke_round_rect(r, x, y, pw, ph, 4.0, 1.0, col_muted(), 0.0)
+
+    // Header
+    let title = "GitHub Search"
+    if g_gh_count > 0 { title = "GitHub Search (" + itos(g_gh_count) + ")" }
+    let close_x = x + pw - header_h
+    let title_ty = ui_text_v_center_y(r, y, header_h, small_px(), FONT_MONO())
+    draw_text_clipped(r, x + LENS_GH_PAD, title_ty, pw - header_h - LENS_GH_PAD * 2.0, header_h, title, small_px(), col_text())
+    let close_col = col_muted()
+    if raw_hit(v, close_x, y, header_h, header_h) { close_col = col_accent() }
+    draw_centered_text(r, close_x, y, header_h, header_h, "x", small_px(), close_col)
+    ui_fill_rect(r, x + 1.0, input_y - 1.0, pw - 2.0, 1.0, col_editor_panel_hi(), 0.0)
+
+    // Search bar
+    let go_x = x + pw - LENS_GH_PAD - LENS_GH_GO_W
+    let field_x = x + LENS_GH_PAD
+    let field_w = clamp(go_x - LENS_GH_GAP - field_x, 60.0, 10000.0)
+    let field_y = input_y + 5.0
+    let field_h = LENS_GH_INPUT_ROW_H - 10.0
+    lens_draw_gh_field(r, field_x, field_y, field_w, field_h, g_gh_search_query, "Search GitHub (owner/repo, user:name, keywords)", g_gh_focus)
+    lens_draw_button(r, v, go_x, field_y, LENS_GH_GO_W, field_h, "Go", true)
+    ui_fill_rect(r, x + 1.0, list_y - 1.0, pw - 2.0, 1.0, col_editor_panel_hi(), 0.0)
+
+    // Scrollable repository rows
+    ui_push_clip(r, x + 1.0, list_y, pw - 2.0, list_h)
+    if g_gh_count == 0 {
+        let empty_msg = "No matching repositories"
+        if g_gh_loading {
+            empty_msg = "Searching GitHub..."
+        } else if g_gh_search_query == "" {
+            empty_msg = "Type keywords, owner/repo, or user:name"
+        }
+        draw_centered_text(r, x, list_y, pw, list_h, empty_msg, small_px(), col_muted())
+    } else {
+        for i in 0 to g_gh_count {
+            let ry = list_y + (i as f64) * row_h - g_gh_scroll
+            if ry + row_h > list_y && ry < list_y + list_h {
+                lens_draw_gh_row(r, v, x, pw, ry, row_h, i)
+            }
+        }
+    }
+    ui_pop_clip(r)
+
+    let max_scroll = lens_gh_scroll_max(h)
+    if max_scroll > 0.0 {
+        let total = (g_gh_count as f64) * row_h
+        let thumb_h = clamp(list_h * list_h / total, 20.0, list_h)
+        let frac = clamp(g_gh_scroll / max_scroll, 0.0, 1.0)
+        ui_fill_rect(r, x + pw - 5.0, list_y + (list_h - thumb_h) * frac, 2.0, thumb_h, col_muted(), 0.0)
+    }
+
+    // Inline status or error bar
+    if status_h > 0.0 {
+        let sty = ui_text_v_center_y(r, status_y, status_h, small_px(), FONT_MONO())
+        if g_gh_error != "" {
+            draw_text_clipped(r, x + LENS_GH_PAD, sty, pw - LENS_GH_PAD * 2.0, status_h, g_gh_error, small_px(), col_repos_danger())
+        } else {
+            draw_text_clipped(r, x + LENS_GH_PAD, sty, pw - LENS_GH_PAD * 2.0, status_h, g_gh_status, small_px(), col_muted())
+        }
+    }
+
+    // Footer bar
+    ui_fill_rect(r, x + 1.0, footer_y, pw - 2.0, 1.0, col_editor_panel_hi(), 0.0)
+    let fbh = lens_gh_btn_h()
+    let fbx = x + LENS_GH_PAD
+    let fbw = pw - LENS_GH_PAD * 2.0
+    let half_w = (fbw - LENS_GH_GAP) * 0.5
+    let fby = footer_y + 8.0
+    lens_draw_button(r, v, fbx, fby, half_w, fbh, "Repositories...", false)
+    lens_draw_button(r, v, fbx + half_w + LENS_GH_GAP, fby, half_w, fbh, "Done", true)
+}

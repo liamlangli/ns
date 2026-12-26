@@ -592,17 +592,17 @@ install: all
 	$(Q)cp $(NS_NATIVE_RT_OBJ) "$(NS_INSTALL_ROOT)"/lib/ns_native_rt.o
 	$(Q)$(NS_CP) include/. "$(NS_INSTALL_ROOT)"/share/ns-runtime/include/
 	$(Q)cp lib/std.ns lib/nn.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns lib/os.ns lib/gpu.ns lib/io.ns \
-		lib/net.ns lib/compress.ns lib/audio.ns lib/desktop.ns lib/scope.ns \
+		lib/net.ns lib/http.ns lib/compress.ns lib/audio.ns lib/desktop.ns lib/scope.ns \
 		lib/json.ns lib/archive.ns lib/nsfont.ns lib/font.ns \
 		lib/safetensors.ns \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/ref/
-	$(Q)cp lib/src/io.c lib/src/io.image.apple.c lib/src/net.c lib/src/os.c lib/src/os.git.c lib/src/os.ssh.c lib/src/os.git.build.sh lib/src/os.osx.m lib/src/os.ios.m lib/src/os.haptic.apple.m lib/src/os.motion.apple.m \
+	$(Q)cp lib/src/io.c lib/src/io.image.apple.c lib/src/net.c lib/src/http.c lib/src/http.apple.m lib/src/os.c lib/src/os.git.c lib/src/os.ssh.c lib/src/os.git.build.sh lib/src/os.osx.m lib/src/os.ios.m lib/src/os.haptic.apple.m lib/src/os.motion.apple.m \
 		lib/src/view.c lib/src/view.osx.m lib/src/view.ios.m lib/src/view.gamepad.apple.m \
 		lib/src/gpu.c lib/src/gpu.metal.m lib/src/NSApp.swift lib/src/view.hands.vision.swift \
 		lib/src/ui.c lib/src/compress.c \
 		lib/src/audio.apple.m lib/src/desktop.stub.c lib/src/scope.c lib/src/scope.apple.m \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/src/
-	$(Q)cp lib/include/io.internal.h lib/include/net.h lib/include/os.h lib/include/view.h lib/include/gpu.h lib/include/gpu_const.h \
+	$(Q)cp lib/include/io.internal.h lib/include/net.h lib/include/http.h lib/include/os.h lib/include/view.h lib/include/gpu.h lib/include/gpu_const.h \
 		lib/include/compress.h lib/include/audio.h lib/include/desktop.h lib/include/scope.h \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/include/
 	$(Q)cp third_party/zlib/LICENSE "$(NS_INSTALL_ROOT)"/share/licenses/zlib/LICENSE
@@ -677,7 +677,7 @@ IOS_IO_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/io.o $(IOS_FEATURE_OBJDIR)/lib/src/
 IOS_OS_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/os.o $(IOS_FEATURE_OBJDIR)/lib/src/os.ios.o \
 	$(IOS_FEATURE_OBJDIR)/lib/src/os.haptic.apple.o $(IOS_FEATURE_OBJDIR)/lib/src/os.motion.apple.o
 IOS_NET_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/net.o
-IOS_HTTP_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/http.o
+IOS_HTTP_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/http.o $(IOS_FEATURE_OBJDIR)/lib/src/http.apple.o
 IOS_WASM_DEV_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/wasm_dev.o
 IOS_VIEW_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/view.o $(IOS_FEATURE_OBJDIR)/lib/src/view.ios.o \
 	$(IOS_FEATURE_OBJDIR)/lib/src/view.gamepad.apple.o

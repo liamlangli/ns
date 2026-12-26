@@ -2,13 +2,19 @@
 #include "http.h"
 #include <string.h>
 
-enum { NS_HTTP_FETCH_CAP = 16, NS_HTTP_BODY_LIMIT = 262144 };
+enum { NS_HTTP_FETCH_CAP = 16, NS_HTTP_BODY_LIMIT = 524288 };
 
 @interface NSHttpFetchSlot : NSObject
-@property int status;
-@property NSString *body;
+@property (nonatomic) int status;
+@property (nonatomic, copy) NSString *body;
 @end
 @implementation NSHttpFetchSlot
+#if !__has_feature(objc_arc)
+- (void)dealloc {
+    [_body release];
+    [super dealloc];
+}
+#endif
 @end
 
 static NSHttpFetchSlot *fetch_slots[NS_HTTP_FETCH_CAP];
@@ -72,23 +78,46 @@ int http_fetch_start(const char *method, const char *url, const char *headers,
                 }
             }
         }
-        if (!handle) return 0;
+        if (!handle) {
+#if !__has_feature(objc_arc)
+            [slot release];
+#endif
+            return 0;
+        }
+#if !__has_feature(objc_arc)
+        [slot retain];
+#endif
         [[NSURLSession.sharedSession dataTaskWithRequest:req
                                        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-            int code = -1;
-            NSString *text = @"";
-            if (!error && [response isKindOfClass:NSHTTPURLResponse.class]) {
-                code = (int)((NSHTTPURLResponse *)response).statusCode;
-                if (code <= 0) code = -1;
-            }
-            if (data && data.length > 0) {
-                NSUInteger len = MIN(data.length, (NSUInteger)NS_HTTP_BODY_LIMIT);
-                NSData *slice = (len == data.length) ? data : [data subdataWithRange:NSMakeRange(0, len)];
-                text = [[NSString alloc] initWithData:slice encoding:NSUTF8StringEncoding] ?: @"";
-            }
-            @synchronized(fetch_lock()) {
-                slot.body = text;
-                slot.status = code;
+            @autoreleasepool {
+                int code = -1;
+                NSString *text = @"";
+                if (!error && [response isKindOfClass:NSHTTPURLResponse.class]) {
+                    code = (int)((NSHTTPURLResponse *)response).statusCode;
+                    if (code <= 0) code = -1;
+                }
+                if (data && data.length > 0) {
+                    NSUInteger len = MIN(data.length, (NSUInteger)NS_HTTP_BODY_LIMIT);
+                    if (len < data.length) {
+                        const unsigned char *bytes = (const unsigned char *)data.bytes;
+                        while (len > 0 && (bytes[len] & 0xC0) == 0x80) len--;
+                    }
+                    NSData *slice = (len == data.length) ? data : [data subdataWithRange:NSMakeRange(0, len)];
+                    NSString *decoded = [[NSString alloc] initWithData:slice encoding:NSUTF8StringEncoding];
+                    if (decoded) {
+                        text = decoded;
+#if !__has_feature(objc_arc)
+                        [decoded autorelease];
+#endif
+                    }
+                }
+                @synchronized(fetch_lock()) {
+                    slot.body = text;
+                    slot.status = code;
+                }
+#if !__has_feature(objc_arc)
+                [slot release];
+#endif
             }
         }] resume];
         return handle;
@@ -121,6 +150,9 @@ void http_fetch_release(int handle) {
     @synchronized(fetch_lock()) {
         int idx = find_slot_index(handle);
         if (idx >= 0) {
+#if !__has_feature(objc_arc)
+            [fetch_slots[idx] release];
+#endif
             fetch_slots[idx] = nil;
             fetch_ids[idx] = 0;
         }

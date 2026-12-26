@@ -286,6 +286,7 @@ fn lens_ui_toggle() {
     lens_repo_menu_close()
     lens_help_menu_close()
     lens_repos_close()
+    lens_github_close()
     g_lens_branch_open = false
     g_terminal_focus = false
     g_render_drag = -1
@@ -307,7 +308,7 @@ fn lens_ui_keys(v: ref view) {
 // A menu, dialog or prompt opened by a shortcut while the controls are hidden
 // shows them again, so it is never invisible.
 fn lens_ui_reveal() {
-    if g_lens_ui_hidden && (lens_typing() || g_lens_repos_open || g_lens_search_open || g_lens_commit_open || g_lens_branch_open || g_lens_remote_open) {
+    if g_lens_ui_hidden && (lens_typing() || g_lens_repos_open || g_gh_open || g_lens_search_open || g_lens_commit_open || g_lens_branch_open || g_lens_remote_open) {
         g_lens_ui_hidden = false
     }
 }

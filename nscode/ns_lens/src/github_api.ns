@@ -1,0 +1,445 @@
+// GitHub public repository search client, selective JSON parser, and local
+// clone matching for ns_lens.
+use std
+use os
+use http
+
+lit LENS_GH_MAX = 64
+
+// Test overrides: inactive at their defaults.
+let g_gh_docs_override = ""
+let g_gh_mobile_override: i32 = -1
+
+// Repository entries returned by the last search.
+let g_gh_full_name = [str](LENS_GH_MAX)
+let g_gh_name = [str](LENS_GH_MAX)
+let g_gh_owner = [str](LENS_GH_MAX)
+let g_gh_desc = [str](LENS_GH_MAX)
+let g_gh_clone_url = [str](LENS_GH_MAX)
+let g_gh_lang = [str](LENS_GH_MAX)
+let g_gh_stars = [i32](LENS_GH_MAX)
+let g_gh_local_path = [str](LENS_GH_MAX)
+let g_gh_count: i32 = 0
+
+// Active async HTTP request state.
+let g_gh_http_handle: i32 = 0
+let g_gh_loading = false
+let g_gh_status = ""
+let g_gh_error = ""
+
+fn gh_is_mobile() bool {
+    if g_gh_mobile_override >= 0 { return g_gh_mobile_override != 0 }
+    return lens_mobile()
+}
+
+fn gh_docs_dir() str {
+    if g_gh_docs_override != "" { return recent_normalize(g_gh_docs_override) }
+    return recent_normalize(os_documents_dir("ns_lens"))
+}
+
+fn gh_trim(text: str) str {
+    let b: i32 = 0
+    let e = text.len
+    loop b < e {
+        let c = (text[b] as i32) & 255
+        if c != 32 && c != 9 && c != 10 && c != 13 { break }
+        b = b + 1
+    }
+    loop e > b {
+        let c = (text[e - 1] as i32) & 255
+        if c != 32 && c != 9 && c != 10 && c != 13 { break }
+        e = e - 1
+    }
+    return substr(text, b, e - b)
+}
+
+fn gh_hex_digit(n: i32) str {
+    lit digits = "0123456789ABCDEF"
+    return substr(digits, n & 15, 1)
+}
+
+fn gh_url_encode(text: str) str {
+    let out = ""
+    let run_start: i32 = 0
+    for i in 0 to text.len {
+        let c = (text[i] as i32) & 255
+        let safe = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+            c == 45 || c == 95 || c == 46 || c == 126
+        if !safe {
+            if i > run_start { out = out + substr(text, run_start, i - run_start) }
+            out = out + "%" + gh_hex_digit((c >> 4) & 15) + gh_hex_digit(c & 15)
+            run_start = i + 1
+        }
+    }
+    if run_start < text.len { out = out + substr(text, run_start, text.len - run_start) }
+    return out
+}
+
+fn gh_format_stars(count: i32) str {
+    if count <= 0 { return "" }
+    if count < 1000 { return "*" + itos(count) }
+    if count < 10000 {
+        let tenths = count / 100
+        return "*" + itos(tenths / 10) + "." + itos(tenths % 10) + "k"
+    }
+    return "*" + itos(count / 1000) + "k"
+}
+
+// ---- selective JSON scanner (zero AST allocation, chunked string slices) ----
+
+fn gh_json_skip_ws(text: str, pos: i32) i32 {
+    let i = pos
+    loop i < text.len {
+        let c = (text[i] as i32) & 255
+        if c != 32 && c != 9 && c != 10 && c != 13 { break }
+        i = i + 1
+    }
+    return i
+}
+
+fn gh_json_string_end(text: str, pos: i32) i32 {
+    if pos >= text.len || ((text[pos] as i32) & 255) != 34 { return -1 }
+    let i = pos + 1
+    loop i < text.len {
+        let c = (text[i] as i32) & 255
+        if c == 34 { return i + 1 }
+        if c == 92 { i = i + 2 } else { i = i + 1 }
+    }
+    return -1
+}
+
+fn gh_hex_val(c: i32) i32 {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    return -1
+}
+
+fn gh_hex4(s: str) i32 {
+    if s.len != 4 { return -1 }
+    let val: i32 = 0
+    for i in 0 to 4 {
+        let d = gh_hex_val((s[i] as i32) & 255)
+        if d < 0 { return -1 }
+        val = (val << 4) | d
+    }
+    return val
+}
+
+fn gh_json_read_string(text: str, pos: i32) str {
+    if pos >= text.len || ((text[pos] as i32) & 255) != 34 { return "" }
+    let i = pos + 1
+    let run = i
+    let out = ""
+    loop i < text.len {
+        let c = (text[i] as i32) & 255
+        if c == 34 {
+            if i > run { out = out + substr(text, run, i - run) }
+            return out
+        }
+        if c == 92 {
+            if i > run { out = out + substr(text, run, i - run) }
+            i = i + 1
+            if i >= text.len { return out }
+            let esc = (text[i] as i32) & 255
+            if esc == 34 || esc == 92 || esc == 47 {
+                out = out + substr(text, i, 1)
+            } else if esc == 110 {
+                out = out + " "
+            } else if esc == 114 {
+                out = out + ""
+            } else if esc == 116 {
+                out = out + " "
+            } else if esc == 117 && i + 4 < text.len {
+                let hex = substr(text, i + 1, 4)
+                let code = gh_hex4(hex)
+                if code >= 32 && code < 127 {
+                    out = out + unescape("\\u{" + hex + "}")
+                } else if code >= 128 && (code < 55296 || code > 57343) {
+                    out = out + unescape("\\u{" + hex + "}")
+                }
+                i = i + 4
+            }
+            i = i + 1
+            run = i
+        } else {
+            i = i + 1
+        }
+    }
+    return out
+}
+
+fn gh_json_value_end(text: str, pos: i32) i32 {
+    let i = gh_json_skip_ws(text, pos)
+    if i >= text.len { return i }
+    let c = (text[i] as i32) & 255
+    if c == 34 {
+        let end = gh_json_string_end(text, i)
+        if end < 0 { return text.len }
+        return end
+    }
+    if c == 123 || c == 91 {
+        let close = 125
+        if c == 91 { close = 93 }
+        let depth: i32 = 0
+        loop i < text.len {
+            let ch = (text[i] as i32) & 255
+            if ch == 34 {
+                let end = gh_json_string_end(text, i)
+                if end < 0 { return text.len }
+                i = end
+            } else {
+                if ch == c {
+                    depth = depth + 1
+                } else if ch == close {
+                    depth = depth - 1
+                    if depth == 0 { return i + 1 }
+                }
+                i = i + 1
+            }
+        }
+        return text.len
+    }
+    loop i < text.len {
+        let ch = (text[i] as i32) & 255
+        if ch == 44 || ch == 125 || ch == 93 || ch == 32 || ch == 9 || ch == 10 || ch == 13 { break }
+        i = i + 1
+    }
+    return i
+}
+
+// Find value byte offset for top-level `target_key` inside JSON object at `obj_pos`.
+fn gh_json_find_field(text: str, obj_pos: i32, target_key: str) i32 {
+    let i = gh_json_skip_ws(text, obj_pos)
+    if i >= text.len || ((text[i] as i32) & 255) != 123 { return -1 }
+    i = gh_json_skip_ws(text, i + 1)
+    if i < text.len && ((text[i] as i32) & 255) == 125 { return -1 }
+    loop i < text.len {
+        i = gh_json_skip_ws(text, i)
+        if i >= text.len || ((text[i] as i32) & 255) != 34 { return -1 }
+        let key_end = gh_json_string_end(text, i)
+        if key_end < 0 { return -1 }
+        let key = gh_json_read_string(text, i)
+        i = gh_json_skip_ws(text, key_end)
+        if i >= text.len || ((text[i] as i32) & 255) != 58 { return -1 }
+        let val_pos = gh_json_skip_ws(text, i + 1)
+        if key == target_key { return val_pos }
+        i = gh_json_skip_ws(text, gh_json_value_end(text, val_pos))
+        if i < text.len && ((text[i] as i32) & 255) == 44 {
+            i = i + 1
+        } else {
+            return -1
+        }
+    }
+    return -1
+}
+
+fn gh_json_field_str(text: str, obj_pos: i32, key: str) str {
+    let pos = gh_json_find_field(text, obj_pos, key)
+    if pos < 0 || pos >= text.len || ((text[pos] as i32) & 255) != 34 { return "" }
+    return gh_json_read_string(text, pos)
+}
+
+fn gh_json_field_int(text: str, obj_pos: i32, key: str) i32 {
+    let pos = gh_json_find_field(text, obj_pos, key)
+    if pos < 0 || pos >= text.len { return 0 }
+    let end = gh_json_value_end(text, pos)
+    let raw = substr(text, pos, end - pos)
+    let val: i32 = 0
+    for i in 0 to raw.len {
+        let c = (raw[i] as i32) & 255
+        if c < 48 || c > 57 { break }
+        val = val * 10 + (c - 48)
+    }
+    return val
+}
+
+fn gh_parse_repo_object(text: str, obj_pos: i32) bool {
+    if g_gh_count >= LENS_GH_MAX { return false }
+    let full = gh_json_field_str(text, obj_pos, "full_name")
+    let clone_url = gh_json_field_str(text, obj_pos, "clone_url")
+    if full == "" || clone_url == "" { return false }
+    let name = gh_json_field_str(text, obj_pos, "name")
+    let owner = ""
+    let owner_pos = gh_json_find_field(text, obj_pos, "owner")
+    if owner_pos >= 0 { owner = gh_json_field_str(text, owner_pos, "login") }
+    if owner == "" || name == "" {
+        let slash = lens_search_find(full, 0, full.len, "/", false)
+        if slash > 0 {
+            if owner == "" { owner = substr(full, 0, slash) }
+            if name == "" { name = substr(full, slash + 1, full.len - slash - 1) }
+        }
+    }
+    let at = g_gh_count
+    g_gh_full_name[at] = full
+    g_gh_name[at] = name
+    g_gh_owner[at] = owner
+    g_gh_desc[at] = gh_json_field_str(text, obj_pos, "description")
+    g_gh_clone_url[at] = clone_url
+    g_gh_lang[at] = gh_json_field_str(text, obj_pos, "language")
+    g_gh_stars[at] = gh_json_field_int(text, obj_pos, "stargazers_count")
+    g_gh_local_path[at] = ""
+    g_gh_count = at + 1
+    return true
+}
+
+fn gh_parse_search_response(body: str) bool {
+    let start = gh_json_skip_ws(body, 0)
+    let items_pos = gh_json_find_field(body, start, "items")
+    if items_pos < 0 { return false }
+    let i = gh_json_skip_ws(body, items_pos)
+    if i >= body.len || ((body[i] as i32) & 255) != 91 { return false }
+    g_gh_count = 0
+    i = gh_json_skip_ws(body, i + 1)
+    if i < body.len && ((body[i] as i32) & 255) == 93 { return true }
+    loop i < body.len && g_gh_count < LENS_GH_MAX {
+        i = gh_json_skip_ws(body, i)
+        if i >= body.len { break }
+        if ((body[i] as i32) & 255) == 123 {
+            gh_parse_repo_object(body, i)
+        }
+        i = gh_json_skip_ws(body, gh_json_value_end(body, i))
+        if i < body.len && ((body[i] as i32) & 255) == 44 {
+            i = i + 1
+        } else {
+            break
+        }
+    }
+    return true
+}
+
+fn gh_parse_error_message(body: str) str {
+    let start = gh_json_skip_ws(body, 0)
+    return gh_json_field_str(body, start, "message")
+}
+
+// ---- local repository matching & clone destination naming -------------------
+
+fn gh_lower(text: str) str {
+    lit letters = "abcdefghijklmnopqrstuvwxyz"
+    let out = ""
+    let run: i32 = 0
+    for i in 0 to text.len {
+        let c = (text[i] as i32) & 255
+        if c >= 65 && c <= 90 {
+            if i > run { out = out + substr(text, run, i - run) }
+            out = out + substr(letters, c - 65, 1)
+            run = i + 1
+        }
+    }
+    if run < text.len { out = out + substr(text, run, text.len - run) }
+    return out
+}
+
+fn gh_config_matches_repo(config: str, full_name: str) bool {
+    if config == "" || full_name == "" { return false }
+    let low = gh_lower(full_name)
+    let pat1 = "github.com/" + low
+    let pat2 = "github.com:" + low
+    let hit = lens_search_find(config, 0, config.len, pat1, true)
+    let pat_len = pat1.len
+    if hit < 0 {
+        hit = lens_search_find(config, 0, config.len, pat2, true)
+        pat_len = pat2.len
+    }
+    if hit < 0 { return false }
+    let after = hit + pat_len
+    if after >= config.len { return true }
+    let c = (config[after] as i32) & 255
+    if c == 10 || c == 13 || c == 32 || c == 9 || c == 47 { return true }
+    if after + 4 <= config.len && substr(config, after, 4) == ".git" { return true }
+    return false
+}
+
+fn gh_dir_matches_repo(dir: str, full_name: str) bool {
+    if dir == "" || os_path_kind(dir) != 2 { return false }
+    let cfg = os_read_file(dir + "/.git/config")
+    return gh_config_matches_repo(cfg, full_name)
+}
+
+fn gh_find_local_repo(full_name: str) str {
+    if g_workspace_root != "" && gh_dir_matches_repo(g_workspace_root, full_name) {
+        return recent_normalize(g_workspace_root)
+    }
+    for i in 0 to g_recent_count {
+        if gh_dir_matches_repo(g_recent[i], full_name) {
+            return recent_normalize(g_recent[i])
+        }
+    }
+    let docs = gh_docs_dir()
+    if docs == "" { return "" }
+    let listing = os_dir_list(docs)
+    let start: i32 = 0
+    for i in 0 to listing.len + 1 {
+        let eol = i == listing.len
+        if !eol { eol = ((listing[i] as i32) & 255) == 10 }
+        if eol {
+            if i > start {
+                let entry = substr(listing, start, i - start)
+                if entry.len > 0 && ((entry[0] as i32) & 255) != 46 {
+                    let full = docs + "/" + entry
+                    if gh_dir_matches_repo(full, full_name) {
+                        return recent_normalize(full)
+                    }
+                }
+            }
+            start = i + 1
+        }
+    }
+    return ""
+}
+
+fn gh_refresh_local_matches() {
+    recent_load()
+    for i in 0 to g_gh_count {
+        g_gh_local_path[i] = gh_find_local_repo(g_gh_full_name[i])
+    }
+}
+
+fn gh_clone_folder_name(owner: str, name: str, docs: str) str {
+    if lens_mobile_folder(name) && os_path_kind(docs + "/" + name) == 0 {
+        return name
+    }
+    let prefixed = owner + "-" + name
+    if lens_mobile_folder(prefixed) && os_path_kind(docs + "/" + prefixed) == 0 {
+        return prefixed
+    }
+    for n in 2 to 100 {
+        let candidate = name + "-" + itos(n)
+        if lens_mobile_folder(candidate) && os_path_kind(docs + "/" + candidate) == 0 {
+            return candidate
+        }
+    }
+    return name
+}
+
+// ---- async GitHub Search API request ----------------------------------------
+
+fn gh_http_cancel() {
+    if g_gh_http_handle > 0 {
+        http_fetch_release(g_gh_http_handle)
+        g_gh_http_handle = 0
+    }
+    g_gh_loading = false
+}
+
+fn gh_start_search(query: str) {
+    let q = gh_trim(query)
+    if q == "" {
+        g_gh_error = "Enter keywords, owner/repo, or user:name"
+        g_gh_status = ""
+        return
+    }
+    gh_http_cancel()
+    let headers = "User-Agent: ns_lens\nAccept: application/vnd.github+json\nX-GitHub-Api-Version: 2022-11-28"
+    let url = "https://api.github.com/search/repositories?q=" + gh_url_encode(q) + "&per_page=25"
+    let handle = http_fetch_start("GET", url, headers, "", 15000)
+    if handle <= 0 {
+        g_gh_error = "HTTPS requests are unavailable on this platform"
+        return
+    }
+    g_gh_http_handle = handle
+    g_gh_loading = true
+    g_gh_error = ""
+    g_gh_status = "Searching GitHub..."
+}

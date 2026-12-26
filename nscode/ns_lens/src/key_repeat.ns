@@ -8,8 +8,9 @@ lit LENS_REPEAT_BRANCH = 4
 lit LENS_REPEAT_REMOTE = 5
 lit LENS_REPEAT_DEBUG = 6
 lit LENS_REPEAT_IGNORE = 7
+lit LENS_REPEAT_GITHUB = 8
 // Reserve the remaining IDs for individual editor tabs.
-lit LENS_REPEAT_EDITOR_BASE = 8
+lit LENS_REPEAT_EDITOR_BASE = 9
 let g_lens_repeat = view_key_repeat_new()
 
 fn lens_repeat_at(v: ref view, k: i32, owner: i32, now: f64) bool {

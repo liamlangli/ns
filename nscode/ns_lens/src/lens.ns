@@ -1155,7 +1155,11 @@ fn lens_render_empty(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     g_render_settings_block = false
     g_lens_view_w = w
     g_lens_canvas_h = h
-    if g_lens_repos_open { lens_repos_keys(v) }
+    if g_gh_open {
+        lens_github_keys(v)
+    } else if g_lens_repos_open {
+        lens_repos_keys(v)
+    }
     lens_menu_mouse(v, w, h)
     let top = main_menu_h()
     view_set_titlebar_height(v, LENS_TOP_BAR_H)
@@ -1175,8 +1179,8 @@ fn lens_render_empty(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     let btn_w: f64 = clamp(w - 32.0, 140.0, 190.0)
     let btn_gap: f64 = 6.0
     let row_h: f64 = LENS_EMPTY_RECENT_ROW
-    let btn_count: i32 = 2
-    if mobile { btn_count = 3 }
+    let btn_count: i32 = 3
+    if mobile { btn_count = 4 }
     let buttons_h: f64 = (btn_count as f64) * btn_h + ((btn_count - 1) as f64) * btn_gap
     let message_h: f64 = 0.0
     if g_lens_message != "" {
@@ -1198,12 +1202,21 @@ fn lens_render_empty(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     let block_h = buttons_h + message_h + list_h
     let by = top + clamp((h - top - block_h) * 0.5, 16.0, 10000.0)
     let bx: f64 = (w - btn_w) * 0.5
+    let gh_by: f64 = by
     let open_by: f64 = by
-    let clone_by: f64 = by + btn_h + btn_gap
-    let repos_by: f64 = by + btn_h + btn_gap
+    let clone_by: f64 = by + (btn_h + btn_gap) * 2.0
+    let repos_by: f64 = by + (btn_h + btn_gap) * 2.0
     if mobile {
+        gh_by = by
+        open_by = by + btn_h + btn_gap
+        clone_by = by + (btn_h + btn_gap) * 2.0
+        repos_by = by + (btn_h + btn_gap) * 3.0
+    } else {
+        open_by = by
+        gh_by = by + btn_h + btn_gap
         repos_by = by + (btn_h + btn_gap) * 2.0
     }
+    lens_draw_button(r, v, bx, gh_by, btn_w, btn_h, "GitHub...", mobile)
     lens_draw_button(r, v, bx, open_by, btn_w, btn_h, "Open Folder...", false)
     if mobile {
         lens_draw_button(r, v, bx, clone_by, btn_w, btn_h, "Clone...", false)
@@ -1212,7 +1225,8 @@ fn lens_render_empty(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     if g_lens_message != "" {
         draw_centered_text(r, 0.0, by + buttons_h + 12.0, w, 20.0, g_lens_message, small_px(), col_muted())
     }
-    let modal_active = g_lens_repos_open
+    let modal_active = g_lens_repos_open || g_gh_open
+    let pressed_gh = !modal_active && v.mouse_pressed && raw_hit(v, bx, gh_by, btn_w, btn_h)
     let pressed_open = !modal_active && v.mouse_pressed && raw_hit(v, bx, open_by, btn_w, btn_h)
     let pressed_clone = mobile && !modal_active && v.mouse_pressed && raw_hit(v, bx, clone_by, btn_w, btn_h)
     let pressed_repos = !modal_active && v.mouse_pressed && raw_hit(v, bx, repos_by, btn_w, btn_h)
@@ -1254,7 +1268,9 @@ fn lens_render_empty(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
         }
     }
     v.mouse_pressed = false
-    if pressed_open || (!modal_active && cmd_down(v) && key_edge(v, 79)) {
+    if pressed_gh {
+        lens_github_show()
+    } else if pressed_open || (!modal_active && cmd_down(v) && key_edge(v, 79)) {
         lens_open_project()
     } else if pressed_clone {
         lens_mobile_clone()
@@ -1269,6 +1285,7 @@ fn lens_render_empty(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     lens_draw_repo_menu(r, v)
     lens_draw_help_menu(r, v)
     lens_draw_repos(r, v, w, h)
+    lens_draw_github(r, v, w, h)
     if g_mobile_git_running { lens_draw_activity(r, h - STATUS_BAR_H - LENS_ACTIVITY_H, w) }
     if lens_animating() {
         g_lens_frame_delay = 0

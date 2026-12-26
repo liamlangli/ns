@@ -143,6 +143,7 @@ fn lens_repos_show() {
     g_lens_edit_menu_open = false
     lens_repo_menu_close()
     lens_help_menu_close()
+    lens_github_close()
     g_lens_search_open = false
     g_lens_commit_open = false
     g_lens_ignore_open = false
@@ -342,8 +343,8 @@ fn lens_repos_btn_w() f64 {
 
 fn lens_repos_footer_h() f64 {
     let bh = lens_repos_btn_h()
-    if lens_repos_mobile() { return bh * 3.0 + LENS_REPOS_GAP * 2.0 + 16.0 }
-    return bh * 2.0 + LENS_REPOS_GAP + 16.0
+    if lens_repos_mobile() { return bh * 4.0 + LENS_REPOS_GAP * 3.0 + 16.0 }
+    return bh * 3.0 + LENS_REPOS_GAP * 2.0 + 16.0
 }
 
 fn lens_repos_error_h() f64 {
@@ -467,6 +468,12 @@ fn lens_repos_footer_click(px: f64, py: f64, x: f64, pw: f64, footer_y: f64) boo
         return true
     }
     let next_y = open_y + bh + LENS_REPOS_GAP
+    if py >= next_y && py < next_y + bh {
+        lens_repos_close()
+        lens_github_show()
+        return true
+    }
+    next_y = next_y + bh + LENS_REPOS_GAP
     if mobile {
         if py >= next_y && py < next_y + bh {
             lens_repos_close()
@@ -746,6 +753,8 @@ fn lens_draw_repos(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     let fbw = pw - LENS_REPOS_PAD * 2.0
     let fby = footer_y + 8.0
     lens_draw_button(r, v, fbx, fby, fbw, fbh, "Open Folder...", false)
+    fby = fby + fbh + LENS_REPOS_GAP
+    lens_draw_button(r, v, fbx, fby, fbw, fbh, "GitHub...", false)
     fby = fby + fbh + LENS_REPOS_GAP
     if mobile {
         lens_draw_button(r, v, fbx, fby, fbw, fbh, "Clone...", false)

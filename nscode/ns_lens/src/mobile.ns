@@ -336,8 +336,8 @@ fn lens_mobile_clone_begin(url: str, folder: str) {
 }
 
 fn lens_mobile_tick(v: ref view) {
-    if lens_mobile() == false { return }
-    if g_mobile_dialog != 0 {
+    let mobile = lens_mobile()
+    if mobile && g_mobile_dialog != 0 {
         let status = os_dialog_poll()
         if status != 0 {
             let kind = g_mobile_dialog
@@ -383,14 +383,16 @@ fn lens_mobile_tick(v: ref view) {
             } else if status == 0 {
                 recent_add(g_mobile_git_path)
                 lens_repos_close()
+                lens_github_close()
                 if lens_open_root(g_mobile_git_path) {
                     g_lens_message = "Repository cloned"
-                    if unnamed { g_lens_message = "Repository cloned; set Repo > Commit Identity before committing" }
+                    if mobile && unnamed { g_lens_message = "Repository cloned; set Repo > Commit Identity before committing" }
                 }
             } else { g_lens_message = "Clone failed: " + lens_git_error(error) }
             g_lens_input_dirty = true
         }
     }
+    if mobile == false { return }
     let keyboard = lens_mobile_keyboard_wanted() && g_mobile_dialog == 0 && !g_lens_repos_open && !g_lens_file_open && !g_lens_view_open && !g_lens_edit_menu_open && !g_lens_repo_menu_open && !g_lens_help_menu_open
     if keyboard != g_mobile_keyboard_on {
         view_set_text_input(v, keyboard)

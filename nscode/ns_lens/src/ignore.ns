@@ -41,6 +41,7 @@ fn lens_ignore_show() {
     g_lens_search_open = false
     lens_branch_hide()
     lens_repos_close()
+    lens_github_close()
     g_lens_file_open = false
 }
 

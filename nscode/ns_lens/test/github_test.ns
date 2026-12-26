@@ -1,0 +1,110 @@
+// GitHub search tests: URL encoding, star formatting, JSON parsing, local
+// clone detection, folder name collision avoidance, and mobile touch drag.
+use std
+use os
+use view
+
+fn gh_check(name: str, ok: bool) {
+    if ok {
+        print("ok   " + name + "\n")
+    } else {
+        print("FAIL " + name + "\n")
+        assert false
+    }
+}
+
+fn gh_make_git_dir(path: str, remote_url: str) {
+    assert os_make_dirs(path + "/.git") != 0
+    let cfg = "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = " + remote_url + "\n"
+    assert os_write_file_atomic(path + "/.git/config", cfg) != 0
+}
+
+fn main() {
+    // URL encoding and formatting helpers
+    gh_check("url encodes spaces and slash", gh_url_encode("torvalds/linux kernel") == "torvalds%2Flinux%20kernel")
+    gh_check("url keeps safe characters", gh_url_encode("ns_lens-1.0~a") == "ns_lens-1.0~a")
+    gh_check("formats star counts", gh_format_stars(0) == "" && gh_format_stars(42) == "*42" && gh_format_stars(1250) == "*1.2k" && gh_format_stars(15400) == "*15k")
+
+    // Selective JSON parsing for GitHub Search API response
+    let search_json = "{\"total_count\": 2, \"items\": [" +
+        "{\"id\": 1, \"name\": \"ns\", \"full_name\": \"demi/ns\", " +
+        "\"owner\": {\"login\": \"demi\", \"id\": 9}, \"description\": \"GPU \\\"fast\\\" lang\\nline2\", " +
+        "\"clone_url\": \"https://github.com/demi/ns.git\", \"language\": \"C\", \"stargazers_count\": 1280}," +
+        "{\"id\": 2, \"name\": \"tool\", \"full_name\": \"team/tool\", " +
+        "\"owner\": {\"login\": \"team\"}, \"description\": null, " +
+        "\"clone_url\": \"https://github.com/team/tool.git\", \"language\": \"Rust\", \"stargazers_count\": 4}" +
+        "]}"
+    gh_check("parses wrapped search items", gh_parse_search_response(search_json))
+    gh_check("parsed two search repos", g_gh_count == 2)
+    gh_check("first repo fields match", g_gh_full_name[0] == "demi/ns" && g_gh_owner[0] == "demi" && g_gh_name[0] == "ns" && g_gh_stars[0] == 1280 && g_gh_lang[0] == "C")
+    gh_check("first repo unescapes quotes and newline", g_gh_desc[0] == "GPU \"fast\" lang line2")
+    gh_check("second repo handles null description", g_gh_full_name[1] == "team/tool" && g_gh_desc[1] == "" && g_gh_lang[1] == "Rust")
+    gh_check("extracts API error message", gh_parse_error_message("{\"message\": \"API rate limit exceeded\"}") == "API rate limit exceeded")
+
+    // Local clone matching and collision-safe destination naming
+    let stamp = os_time_us() % 1000000000
+    let base = "/tmp/ns_lens_gh_" + itos(stamp as i32)
+    let docs = base + "/Documents"
+    assert os_make_dirs(docs) != 0
+
+    g_recent_file = base + "/recent"
+    g_gh_docs_override = docs
+    g_gh_mobile_override = 1
+    g_workspace_root = ""
+    recent_clear()
+
+    gh_make_git_dir(docs + "/lens", "https://github.com/alice/lens.git")
+    gh_make_git_dir(docs + "/ssh_repo", "git@github.com:bob/ssh_repo.git")
+    gh_make_git_dir(docs + "/ns", "https://github.com/other/ns.git")
+
+    gh_check("matches HTTPS remote in Documents", gh_find_local_repo("alice/lens") == recent_normalize(docs + "/lens"))
+    gh_check("matches SSH remote case-insensitively", gh_find_local_repo("Bob/SSH_Repo") == recent_normalize(docs + "/ssh_repo"))
+    gh_check("does not match different owner with same name", gh_find_local_repo("demi/ns") == "")
+    gh_check("avoids collision by prefixing owner", gh_clone_folder_name("demi", "ns", docs) == "demi-ns")
+    gh_check("uses plain name when free", gh_clone_folder_name("demi", "fresh", docs) == "fresh")
+
+    // Responsive mobile layout and touch drag scrolling
+    let phone_w = 375.0
+    let phone_h = 812.0
+    gh_check("mobile dialog fits phone viewport", lens_gh_width(phone_w) <= phone_w - 16.0 && lens_gh_height(phone_h) <= phone_h - STATUS_BAR_H)
+
+    g_gh_count = 10
+    for i in 0 to 10 {
+        g_gh_full_name[i] = "org/repo-" + itos(i)
+        g_gh_name[i] = "repo-" + itos(i)
+        g_gh_owner[i] = "org"
+        g_gh_desc[i] = "Description " + itos(i)
+        g_gh_clone_url[i] = "https://github.com/org/repo-" + itos(i) + ".git"
+        g_gh_lang[i] = "C"
+        g_gh_stars[i] = i * 10
+        g_gh_local_path[i] = ""
+    }
+    g_gh_open = true
+    g_gh_focus = true
+    g_gh_scroll = 0.0
+    gh_check("10 repos make list scrollable on compact height", lens_gh_scroll_max(460.0) > 0.0)
+
+    let v = view_create("github touch test", 375, 460)
+    let px = lens_gh_x(375.0)
+    let list_y = lens_gh_list_y(460.0)
+    g_mouse_x = px + 80.0
+    g_mouse_y = list_y + 40.0
+    v.mouse_pressed = true
+    v.mouse_down = true
+    v.mouse_released = false
+    lens_github_mouse(v, 375.0, 460.0)
+    g_mouse_y = list_y + 40.0 - 45.0
+    v.mouse_pressed = false
+    v.mouse_down = true
+    v.mouse_released = false
+    lens_github_mouse(v, 375.0, 460.0)
+    gh_check("touch drag scrolls github list and blurs keyboard", g_gh_scroll > 0.0 && !g_gh_focus)
+    v.mouse_down = false
+    v.mouse_released = true
+    lens_github_mouse(v, 375.0, 460.0)
+    gh_check("touch drag keeps dialog open without triggering clone", g_gh_open)
+    view_close(v)
+
+    os_remove_tree(base)
+    print("github_test: passed\n")
+}
