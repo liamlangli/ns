@@ -31,10 +31,77 @@ fn check_transpile_target(target: str) {
     assert shader_transpile_stage(fs_storm_grass_far, target, "fragment").len > 0
     assert shader_transpile_stage(vs_storm_terrain, target, "vertex").len > 0
     assert shader_transpile_stage(fs_storm_terrain, target, "fragment").len > 0
+    assert shader_transpile_stage(fs_storm_noise_bake, target, "fragment").len > 0
     assert shader_transpile_stage(fs_storm_sky, target, "fragment").len > 0
 }
 
+fn test_storm_sky_projection() {
+    // Equal angular steps should stay equally long in the two tangent directions.
+    for i in 0 to 17 {
+        let el = i as f32 * (PI / 32.0)
+        let y = sin(el) as f32
+        let z = cos(el) as f32
+        let center = storm_sky_plane(float3 { 0.0, y, z })
+        let right = storm_sky_plane(normalize(float3 { 0.001, y, z }))
+        let up = storm_sky_plane(normalize(float3 { 0.0, y + z * 0.001, z - y * 0.001 }))
+        let dx = length(right - center)
+        let dy = length(up - center)
+        assert dx > 0.001 && dx < 0.004 && absf(dx - dy) < dx * 0.003
+    }
+    let horizon = float3 { 0.0, 0.0, 1.0 }
+    assert length(storm_sky(horizon, 15.0) - storm_fog_color(horizon)) < 0.00001
+    for i in 0 to 32 {
+        let u = i as f32 / 32.0
+        assert absf(storm_billow_tile(u, 0.0, 16.0) - storm_billow_tile(u, 1.0, 16.0)) < 0.00001
+        assert absf(storm_billow_tile(0.0, u, 32.0) - storm_billow_tile(1.0, u, 32.0)) < 0.00001
+    }
+}
+
+fn test_storm_overcast() {
+    // Even the thinnest part of the deck must obscure the sun.
+    let sun = storm_light_dir()
+    let thin = storm_deck_light(0.0, 0.0, 0.0, 1.0, sun.y)
+    let thick = storm_deck_light(0.85, 0.85, 0.85, 1.0, sun.y)
+    assert thin.y < 0.4 && thin.y > thick.y && thick.y > 0.10
+    let zenith = float3 { 0.0, 1.0, 0.0 }
+    assert storm_sky_layers(zenith, sun.y, thick, 1.0, 0.0).y > 0.10
+    for i in 0 to 12 {
+        let t = i as f32 * 17.0
+        let c = storm_sky(sun, t)
+        assert c.x > 0.0 && c.y < 0.5 && absf(c.z - c.x) < 0.10
+        assert storm_sky_fast(sun, t).y < 0.5
+    }
+    // Distant cloud structure reaches the horizon and fades at the upper cutoff.
+    let low = normalize(float3 { 0.0, 0.05, 1.0 })
+    let a = storm_sky_layers(low, 0.8, thin, 0.45, 0.25)
+    let b = storm_sky_layers(low, 0.8, thin, 0.45, 0.75)
+    assert a.y > b.y + 0.05
+    let y = STORM_DISTANT_TOP - 0.001
+    let d = float3 { 0.0, y, sqrt(1.0 - y * y) as f32 }
+    let light = storm_sky_layers(d, 0.8, thin, 0.0, 0.0)
+    let dark = storm_sky_layers(d, 0.8, thin, 0.0, 1.0)
+    assert length(light - dark) < 0.00002
+}
+
+fn test_storm_mobile_bands() {
+    let inner: f32 = 0.0
+    for lod in 0 to STORM_BANDS {
+        let mobile = storm_grass_band_for(lod, true)
+        let desktop = storm_grass_band_for(lod, false)
+        assert mobile.step == desktop.step && mobile.width == desktop.width
+        assert mobile.rows >= 3 && mobile.rows <= desktop.rows
+        assert mobile.outer < desktop.outer && mobile.outer - mobile.transition > inner
+        if lod < STORM_BANDS - 1 {
+            assert mobile.transition > 0.0
+        }
+        inner = mobile.outer
+    }
+}
+
 fn main() {
+    test_storm_sky_projection()
+    test_storm_overcast()
+    test_storm_mobile_bands()
     // 6-band Desktop GPU-driven patch pipeline & radial front-to-back sort.
     assert STORM_BANDS == 6 && STORM_NEAR_BANDS == 3 && STORM_PATCH_CELLS == 64
     assert STORM_SEED_WORDS == 9 && STORM_MOTION_WORDS == 17
