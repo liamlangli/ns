@@ -812,11 +812,11 @@ struct TerrainOut {
         let yaw = r_f(16u);
         let pitch = r_f(17u);
         let cy = cos(yaw);
-        let sy = sin(yaw);
+        let sin_yaw = sin(yaw);
         let cp = cos(pitch);
         let sp = sin(pitch);
-        let cx = cy * world.x - sy * world.z;
-        let cz0 = sy * world.x + cy * world.z;
+        let cx = cy * world.x - sin_yaw * world.z;
+        let cz0 = sin_yaw * world.x + cy * world.z;
         cam = vec3f(cx, cp * world.y - sp * cz0, sp * world.y + cp * cz0);
         let tan_fov = r_f(18u);
         let aspect = r_f(19u);
