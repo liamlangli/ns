@@ -1,0 +1,65 @@
+// Keep the model and its editing context in parallel, fixed-size arrays.
+// The inactive base is the only extra shape needed to restore a base switch.
+struct edit_context {
+    inactive: body_shape,
+    inactive_id: i32,
+    selected: i32,
+    arm: i32,
+    elbow: i32,
+    knee: i32,
+    mode: i32
+}
+
+let edits = [character](65)
+let contexts = [edit_context](65)
+let cursor = 0
+let end_edit = 0
+let history_jump = false
+
+fn snapshot() edit_context {
+    let other = female_body
+    let id = female_preset
+    if person.body.female {
+        other = male_body
+        id = male_preset
+    }
+    return edit_context { other, id, preset, arm_angle, elbow_angle, knee_angle, display_mode }
+}
+
+fn remember(model: character, before: edit_context) {
+    if cursor == edits.len - 1 {
+        for i in 1 to edits.len {
+            edits[i - 1] = edits[i]
+            contexts[i - 1] = contexts[i]
+        }
+        cursor -= 1
+    }
+    edits[cursor] = model
+    contexts[cursor] = before
+    cursor += 1
+    end_edit = cursor
+}
+
+fn restore(step: i32) {
+    let next = cursor + step
+    if next < 0 || next > end_edit { return }
+    edits[cursor] = person
+    contexts[cursor] = snapshot()
+    cursor = next
+    let e = contexts[cursor]
+    person = edits[cursor]
+    if person.body.female {
+        male_body = e.inactive
+        male_preset = e.inactive_id
+    } else {
+        female_body = e.inactive
+        female_preset = e.inactive_id
+    }
+    preset = e.selected
+    arm_angle = e.arm
+    elbow_angle = e.elbow
+    knee_angle = e.knee
+    display_mode = e.mode
+    history_jump = true
+    dirty = true
+}

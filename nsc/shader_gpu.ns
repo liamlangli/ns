@@ -1,0 +1,216 @@
+// nsc/shader_gpu.ns
+// GPU compute runtime for nsc's parallel rendering & compute shader compiler.
+// Shares device, source/const buffers, and parallel prefix-sum kernels with
+// nsc/block_gpu.ns so block + shader compilation run back-to-back on GPU with
+// zero duplicate source upload.
+
+use std
+use gpu
+use shader
+use os
+use block_ir
+use block_gpu
+use shader_ir
+use shader_index
+use shader_kernel
+
+let sgpu_ready = false
+let sgpu_cs_analyze = 0u
+let sgpu_cs_count_msl = 0u
+let sgpu_cs_emit_msl = 0u
+
+let sgpu_buf_items = 0ul
+let sgpu_buf_fns = 0ul
+let sgpu_buf_ana = 0ul
+
+let sgpu_cap_items = 0ul
+let sgpu_cap_fns = 0ul
+let sgpu_cap_ana = 0ul
+
+let sgpu_last_analyze_ms = 0.0d
+let sgpu_last_emit_ms = 0.0d
+let sgpu_last_readback_ms = 0.0d
+let sgpu_last_total_ms = 0.0d
+
+fn sgpu_destroy_pipelines() void {
+    if sgpu_cs_analyze != 0u { gpu_shader_destroy(sgpu_cs_analyze) }
+    if sgpu_cs_count_msl != 0u { gpu_shader_destroy(sgpu_cs_count_msl) }
+    if sgpu_cs_emit_msl != 0u { gpu_shader_destroy(sgpu_cs_emit_msl) }
+    sgpu_cs_analyze = 0u
+    sgpu_cs_count_msl = 0u
+    sgpu_cs_emit_msl = 0u
+}
+
+fn sgpu_free_bufs() void {
+    sgpu_buf_items = bgpu_free_one(sgpu_buf_items)
+    sgpu_cap_items = 0ul
+    sgpu_buf_fns = bgpu_free_one(sgpu_buf_fns)
+    sgpu_cap_fns = 0ul
+    sgpu_buf_ana = bgpu_free_one(sgpu_buf_ana)
+    sgpu_cap_ana = 0ul
+}
+
+fn sgpu_init() bool {
+    if !bgpu_ready {
+        sgpu_ready = false
+        if !bgpu_init() { return false }
+    }
+    if sgpu_ready { return true }
+    let target = gpu_shader_target()
+    let a_src = shader_transpile_stage(cs_shader_analyze, target, "compute")
+    let a_ent = shader_entry(cs_shader_analyze, target)
+    let c_src = shader_transpile_stage(cs_shader_count_msl, target, "compute")
+    let c_ent = shader_entry(cs_shader_count_msl, target)
+    let e_src = shader_transpile_stage(cs_shader_emit_msl, target, "compute")
+    let e_ent = shader_entry(cs_shader_emit_msl, target)
+
+    sgpu_cs_analyze = gpu_shader_compute_create(a_src, a_ent)
+    sgpu_cs_count_msl = gpu_shader_compute_create(c_src, c_ent)
+    sgpu_cs_emit_msl = gpu_shader_compute_create(e_src, e_ent)
+    if sgpu_cs_analyze == 0u || sgpu_cs_count_msl == 0u || sgpu_cs_emit_msl == 0u {
+        sgpu_destroy_pipelines()
+        return false
+    }
+    sgpu_ready = true
+    return true
+}
+
+fn sgpu_ensure_ana_bufs(src_bytes: u64, const_bytes: u64, fn_bytes: u64, ana_bytes: u64, item_hdr_bytes: u64) bool {
+    bgpu_buf_src = bgpu_grow(bgpu_buf_src, bgpu_cap_src, src_bytes, "nsc block src")
+    if src_bytes > bgpu_cap_src { bgpu_cap_src = src_bytes }
+    bgpu_buf_consts = bgpu_grow(bgpu_buf_consts, bgpu_cap_consts, const_bytes, "nsc block consts")
+    if const_bytes > bgpu_cap_consts { bgpu_cap_consts = const_bytes }
+    sgpu_buf_fns = bgpu_grow(sgpu_buf_fns, sgpu_cap_fns, fn_bytes, "nsc shader fns")
+    if fn_bytes > sgpu_cap_fns { sgpu_cap_fns = fn_bytes }
+    sgpu_buf_ana = bgpu_grow(sgpu_buf_ana, sgpu_cap_ana, ana_bytes, "nsc shader ana")
+    if ana_bytes > sgpu_cap_ana { sgpu_cap_ana = ana_bytes }
+    sgpu_buf_items = bgpu_grow(sgpu_buf_items, sgpu_cap_items, item_hdr_bytes, "nsc shader items")
+    if item_hdr_bytes > sgpu_cap_items { sgpu_cap_items = item_hdr_bytes }
+    return bgpu_buf_src != 0ul && bgpu_buf_consts != 0ul && sgpu_buf_fns != 0ul && sgpu_buf_ana != 0ul && sgpu_buf_items != 0ul
+}
+
+// Pass 1 on GPU: analyze all statement-boundary function slices in parallel.
+// Set `src_already_on_gpu` when bgpu just uploaded the same src_words/const_table.
+fn sgpu_analyze(sm: shader_module, out_slice_ana: [i32], src_already_on_gpu: bool) bool {
+    if !sgpu_init() { return false }
+    if sm.fn_count <= 0 || sm.chunk_count <= 0 {
+        sgpu_last_analyze_ms = 0.0d
+        return true
+    }
+    let src_b = (sm.src_words.len * 4) as u64
+    let const_b = (sm.const_table.len * 4) as u64
+    let fn_b = (sm.fn_buf.len * 4) as u64
+    let ana_b = ((sm.chunk_count * SH_ANA_STRIDE) * 4) as u64
+    let slice_words = SH_ITEM_HDR + sm.chunk_count * 4
+    let slice_b = (slice_words * 4) as u64
+    if !sgpu_ensure_ana_bufs(src_b, const_b, fn_b, ana_b, slice_b) { return false }
+
+    let t0 = os_time_us()
+    if !src_already_on_gpu {
+        gpu_write(bgpu_buf_src, sm.src_words, src_b)
+    }
+    gpu_write(bgpu_buf_consts, sm.const_table, const_b)
+    gpu_write(sgpu_buf_fns, sm.fn_buf, fn_b)
+    gpu_write(sgpu_buf_items, sm.ana_slices_buf, slice_b)
+
+    let gx = bgpu_pad64(sm.chunk_count)
+    gpu_set_storage_at(SH_BUF_SRC, bgpu_buf_src)
+    gpu_set_storage_at(SH_BUF_ITEMS, sgpu_buf_items)
+    gpu_set_storage_at(SH_BUF_FNS, sgpu_buf_fns)
+    gpu_set_storage_at(SH_BUF_ANALYZE, sgpu_buf_ana)
+    gpu_set_storage_at(SH_BUF_CONSTS, bgpu_buf_consts)
+    gpu_set_shader(sgpu_cs_analyze)
+    gpu_dispatch("nsc shader analyze", gx, 1, 1)
+    gpu_wait_idle()
+
+    let ok = gpu_read(sgpu_buf_ana, out_slice_ana, ana_b)
+    let t1 = os_time_us()
+    sgpu_last_analyze_ms = ((t1 - t0) as f64) / 1000.0d
+    return ok
+}
+
+// Pass 2 on GPU: parallel MSL count -> parallel scan -> parallel MSL emit.
+fn sgpu_count_and_emit_msl(sm: shader_module, items_buf: [i32], out_offsets: [i32], out_cg: [i32]) [i32] {
+    if !sgpu_init() { return [i32](0) }
+    let item_n = items_buf[0]
+    if item_n <= 0 {
+        out_offsets[0] = 0
+        sgpu_last_emit_ms = 0.0d
+        sgpu_last_readback_ms = 0.0d
+        return [i32](1)
+    }
+    let item_b = (items_buf.len * 4) as u64
+    let fn_b = (sm.fn_buf.len * 4) as u64
+    sgpu_buf_items = bgpu_grow(sgpu_buf_items, sgpu_cap_items, item_b, "nsc shader items")
+    if item_b > sgpu_cap_items { sgpu_cap_items = item_b }
+    sgpu_buf_fns = bgpu_grow(sgpu_buf_fns, sgpu_cap_fns, fn_b, "nsc shader fns")
+    if fn_b > sgpu_cap_fns { sgpu_cap_fns = fn_b }
+    if sgpu_buf_items == 0ul || sgpu_buf_fns == 0ul { return [i32](0) }
+    if !bgpu_ensure_cg_bufs(item_n) { return [i32](0) }
+
+    let t0 = os_time_us()
+    // Update fn_buf header+fn_records (with transitive tuse/tsread populated; dict unchanged)
+    let fn_head_b = ((SH_FN_HDR + sm.fn_count * SH_FN_STRIDE) * 4) as u64
+    gpu_write(sgpu_buf_fns, sm.fn_buf, fn_head_b)
+    gpu_write(sgpu_buf_items, items_buf, item_b)
+
+    let gx = bgpu_pad64(item_n)
+    let nchunks = (item_n + BIR_SCAN_CHUNK - 1) / BIR_SCAN_CHUNK
+    let cgx = bgpu_pad64(nchunks)
+
+    gpu_set_storage_at(SH_BUF_SRC, bgpu_buf_src)
+    gpu_set_storage_at(SH_BUF_ITEMS, sgpu_buf_items)
+    gpu_set_storage_at(SH_BUF_FNS, sgpu_buf_fns)
+    gpu_set_storage_at(SH_BUF_CONSTS, bgpu_buf_consts)
+    bgpu_bind_cg_slots()
+
+    gpu_set_shader(sgpu_cs_count_msl)
+    gpu_dispatch("nsc shader count msl", gx, 1, 1)
+    gpu_set_shader(bgpu_cs_scan_local)
+    gpu_dispatch("nsc shader scan local", cgx, 1, 1)
+    gpu_set_shader(bgpu_cs_scan_chunks)
+    gpu_dispatch("nsc shader scan chunks", 64, 1, 1)
+    gpu_set_shader(bgpu_cs_scan_add)
+    gpu_dispatch("nsc shader scan add", gx, 1, 1)
+    gpu_wait_idle()
+
+    let off_b = ((item_n + 1) * 4) as u64
+    let cg_b = (item_n * BIR_CG_STRIDE * 4) as u64
+    if !gpu_read(bgpu_buf_offsets, out_offsets, off_b) { return [i32](0) }
+    if !gpu_read(bgpu_buf_cg_meta, out_cg, cg_b) { return [i32](0) }
+
+    let total_words = out_offsets[item_n]
+    if total_words < 0 { return [i32](0) }
+    if !bgpu_ensure_code_buf(total_words) { return [i32](0) }
+    let alloc_n = total_words
+    if alloc_n < 1 { alloc_n = 1 }
+    let out_code = [i32](alloc_n)
+
+    if total_words > 0 {
+        gpu_set_storage_at(SH_BUF_SRC, bgpu_buf_src)
+        gpu_set_storage_at(SH_BUF_ITEMS, sgpu_buf_items)
+        gpu_set_storage_at(SH_BUF_FNS, sgpu_buf_fns)
+        gpu_set_storage_at(SH_BUF_CONSTS, bgpu_buf_consts)
+        bgpu_bind_cg_slots()
+        gpu_set_storage_at(SH_BUF_OUT_CODE, bgpu_buf_out_code)
+        gpu_set_shader(sgpu_cs_emit_msl)
+        gpu_dispatch("nsc shader emit msl", gx, 1, 1)
+        gpu_wait_idle()
+    }
+    let t1 = os_time_us()
+    if total_words > 0 {
+        if !gpu_read(bgpu_buf_out_code, out_code, (total_words * 4) as u64) { return [i32](0) }
+    }
+    let t2 = os_time_us()
+
+    sgpu_last_emit_ms = ((t1 - t0) as f64) / 1000.0d
+    sgpu_last_readback_ms = ((t2 - t1) as f64) / 1000.0d
+    sgpu_last_total_ms = sgpu_last_analyze_ms + sgpu_last_emit_ms + sgpu_last_readback_ms
+    return out_code
+}
+
+fn sgpu_shutdown() void {
+    sgpu_free_bufs()
+    sgpu_destroy_pipelines()
+    sgpu_ready = false
+}

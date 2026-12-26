@@ -38,5 +38,13 @@
 
 ## UI style
 
-- Read [doc/ns_style.md](doc/ns_style.md) only when designing or styling GUI
-  applications; skip it for non-UI work.
+- For GUI work, read the guide matching the application. Use
+  [ns_style_dark](doc/ns_style_dark.md) for compact parameter panels and
+  [ns_style_high_contrast](doc/ns_style_high_contrast.md) for high-contrast
+  monochrome interfaces. Skip both guides for non-UI work.
+
+## Performance
+
+- `ns_vision` requires a baseline frame rate of at least 90 FPS across all
+  scenes and view angles; see [nscode/ns_vision/AGENTS.md](nscode/ns_vision/AGENTS.md)
+  for shader and rendering budgets.

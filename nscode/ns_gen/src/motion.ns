@@ -1,0 +1,123 @@
+use std
+use os
+use simd
+
+// Each key contains a normalized pelvis displacement, 20 world rotations
+// in XYZW order, then two foot targets. Adjacent clips share no keys.
+lit TRACK_STRIDE = 89
+lit IDLE = 0
+lit T_POSE = 1
+lit A_POSE = 2
+let tracks = [f32](TRACK_WORDS)
+let motion_mode = IDLE
+let motion_time: f64 = 0.0
+let playing = true
+let speed_index = 2
+let speeds = [0.25, 0.5, 1.0, 1.5]
+let speed_names = ["0.25x", "0.5x", "1x", "1.5x"]
+let group_index = 0
+let world_q = [float4](BONE_COUNT)
+let bind_q = [float4](20)
+let neutral = float4 { 0.0, 0.0, 0.0, 1.0 }
+let axis_x = float3 { 1.0, 0.0, 0.0 }
+let axis_y = float3 { 0.0, 1.0, 0.0 }
+let axis_z = float3 { 0.0, 0.0, 1.0 }
+
+fn load_motion() bool {
+    let file = "assets/motions.bin"
+    if os_path_kind(file) != 1 { file = "nscode/ns_gen/assets/motions.bin" }
+    let size = TRACK_WORDS * 4
+    if os_file_size(file) != (size as i64) { return false }
+    let bytes = [u8](size)
+    if os_read_file_bytes(file, bytes, size) != (size as i64) { return false }
+    for i in 0 to TRACK_WORDS { tracks[i] = f32_from_bits(asset_word(bytes, i * 4)) }
+    return true
+}
+
+fn duration() f64 {
+    return motion_periods[motion_mode] as f64
+}
+
+fn select_motion(index: i32) {
+    motion_mode = bounded(index, 0, motion_labels.len - 1)
+    for i in 0 to motion_groups.len {
+        if motion_mode >= motion_starts[i] { group_index = i }
+    }
+    motion_time = 0.0
+    playing = duration() > 0.0
+    arm_angle = 0
+    elbow_angle = 0
+    knee_angle = 0
+    pose_dirty = true
+}
+
+fn advance_motion(dt: f64) {
+    let seconds = duration()
+    if !playing || seconds <= 0.0 || dt <= 0.0 { return }
+    motion_time += dt * (speeds[speed_index] as f64)
+    if motion_time >= seconds {
+        if motion_loops[motion_mode] {
+            motion_time -= floor(motion_time / seconds) * seconds
+        } else {
+            motion_time = seconds
+            playing = false
+        }
+    }
+    pose_dirty = true
+}
+
+fn qmul(a: float4, b: float4) float4 {
+    return float4 {
+        a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    }
+}
+
+fn qinv(q: float4) float4 {
+    return float4 { 0.0 - q.x, 0.0 - q.y, 0.0 - q.z, q.w }
+}
+
+fn qaxis(axis: float3, angle: f32) float4 {
+    let half = (angle as f64) * 0.5
+    let s = sin(half) as f32
+    return float4 { axis.x * s, axis.y * s, axis.z * s, cos(half) as f32 }
+}
+
+fn qslerp(a: float4, to_q: float4, t: f32) float4 {
+    let b = to_q
+    let d = dot(a, b)
+    if d < 0.0 {
+        b = b * -1.0
+        d = 0.0 - d
+    }
+    if d > 0.9995 { return normalize(a + (b - a) * t) }
+    let theta = acos(d as f64)
+    let arc = theta * (t as f64)
+    let s = sin(theta)
+    return a * ((sin(theta - arc) / s) as f32) + b * ((sin(arc) / s) as f32)
+}
+
+fn track_rotation(k: i32) float4 {
+    return normalize(float4 { tracks[k], tracks[k + 1], tracks[k + 2], tracks[k + 3] })
+}
+
+fn sample_track(k: i32, alpha: f32) float3 {
+    return mix(xyz(tracks, k), xyz(tracks, k + TRACK_STRIDE), alpha) * leg_length
+}
+
+fn sample_motion() float3 {
+    let frame = (motion_time / duration()) * (motion_steps[motion_mode] as f64)
+    let index = bounded(frame as i32, 0, motion_steps[motion_mode] - 1)
+    let alpha = (frame - (index as f64)) as f32
+    let at = motion_offsets[motion_mode] + index * TRACK_STRIDE
+    for i in 0 to 20 {
+        let k = at + 3 + i * 4
+        let q = qslerp(track_rotation(k), track_rotation(k + TRACK_STRIDE), alpha)
+        world_q[i] = qmul(q, bind_q[i])
+    }
+    world_q[5] = qmul(world_q[5], qaxis(axis_x, -0.108))
+    let root = mesh.joints[0] + hip_mid - turn(world_q[0], hip_mid) + sample_track(at, alpha)
+    return align_feet(root, at + 83, alpha)
+}

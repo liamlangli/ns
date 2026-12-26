@@ -24,6 +24,7 @@ entry = "main.ns"
 `);
 fs.writeFileSync(path.join(root, 'main.ns'), `use view
 use ui
+use ui_icons
 
 let v = view_create("Wasm ui", 480, 270)
 let r = ui_renderer_create(v)
@@ -32,6 +33,20 @@ let selection = ui_text_sel_create()
 let slider_value: f64 = 0.25
 let clicks = 0
 let more_clicks = 0
+
+fn icon_frame() i32 {
+    let atlas = ui_icon_atlas_create(r)
+    ui_begin_frame(r)
+    ui_icon_draw(r, atlas, ui_icon_id("FolderOpen"), 20.0, 30.0, 18.0, 0xff123456)
+    ui_icon_draw(r, atlas, UI_ICON_PLUS, 60.0, 30.0, 18.0, 0xff123456)
+    ui_icon_draw(r, atlas, -1, 80.0, 30.0, 18.0, 0xffffffff)
+    ui_flush(r, ui_clear_color())
+    return atlas
+}
+
+fn invalid_mask() i32 {
+    return ui_atlas_mask(r, [u8](3), 2, 2)
+}
 
 fn canvas_width() i32 { return ui_canvas_width(r) }
 fn surface_height() i32 { return ui_surface_height(r) }
@@ -461,6 +476,25 @@ assert.equal(overlay.style.width, '320px');
 assert.equal(overlay.width, 320, 'one overlay point is one application-canvas point');
 assert.equal(overlay.height, 200);
 
+// Coverage uploads are synchronous and a repeated tint reuses the canvas.
+let uploadedMask;
+globalThis.ImageData = class {
+  constructor(data, width, height) { Object.assign(this, { data, width, height }); }
+};
+context.putImageData = image => { uploadedMask = image; };
+images.length = 0;
+assert.equal(instance.exports.invalid_mask(), 0);
+const atlasId = instance.exports.icon_frame();
+assert(atlasId >= 3);
+assert.equal(uploadedMask.width, 384);
+assert(uploadedMask.data.some((v, i) => i % 4 === 3 && v > 0 && v < 255));
+const tintCanvas = runtime.uiAtlases.get(atlasId).tints.get(0x123456);
+assert(tintCanvas);
+assert.equal(images.filter(draw => draw.args[0] === tintCanvas).length, 2);
+assert.deepEqual(images.at(-2).args.slice(1), [0, 48, 48, 48, 20, 30, 18, 18]);
+runtime.ui('ui_atlas_destroy', [0, atlasId]);
+assert(!runtime.uiAtlases.has(atlasId));
+
 // WebGPU UI keeps the same ui imports and records all flat geometry in one pass.
 globalThis.GPUTextureUsage = { TEXTURE_BINDING: 1, COPY_DST: 2, RENDER_ATTACHMENT: 4 };
 globalThis.GPUBufferUsage = { UNIFORM: 1, STORAGE: 2, COPY_DST: 4 };
@@ -506,6 +540,11 @@ gpuRuntime.ui('ui_flush_overlay', [gpuUI, 0]);
 assert.equal(gpuPasses.length, 1);
 assert.equal(gpuPasses[0].descriptor.colorAttachments[0].clearValue.a, 0);
 assert.deepEqual(gpuPasses[0].draws, [[6, 3, 0, 0]], 'solid UI commands are batched together');
+
+gpuInstance.exports.__ns_init();
+const gpuAtlas = gpuInstance.exports.icon_frame();
+assert(gpuRuntime.uiAtlases.get(gpuAtlas).image.rgba.length > 0);
+assert.deepEqual(gpuPasses.at(-1).draws, [[6, 2, 0, 0]], 'icons share one WebGPU texture and draw');
 
 // Real .nsfont loading: both FONT_MAIN and FONT_MONO come from one fetch and one MSDF-RC decode.
 const nsfontPath = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../lib/assets/latin_mono.nsfont');

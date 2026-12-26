@@ -1,0 +1,320 @@
+use gpu
+use shader
+use simd
+use std
+
+fn positive(x: f32) f32 {
+    if x < 0.0 { return 0.0 }
+    return x
+}
+
+struct stage_pixel {
+    position: float4,
+    plane: float2
+}
+
+// Root: texture, orbit cos/sin pairs, projection scale and offset, mode,
+// world-space orbit target. Reconstruct the horizontal receiver per pixel.
+lit SHADOW_SIZE = 2048
+lit LIGHT_SPAN = 7.0
+lit LAMP_RADIUS = 0.225
+lit EYE_DISTANCE = 3.8
+lit TILE_SIZE = 0.45
+
+fn vs_stage() stage_pixel {
+    let id = shader_vertex_id()
+    let x: f32 = -1.0
+    let y: f32 = -1.0
+    if id == 1 { x = 3.0 }
+    if id == 2 { y = 3.0 }
+    let u = (x - shader_root_f32(7)) / shader_root_f32(5)
+    let v = (y - shader_root_f32(8)) / shader_root_f32(6)
+    return stage_pixel { float4 { x, y, 0.01, 1.0 }, float2 { u, v } }
+}
+
+// Reconstruct the ray through a point on the orbit target plane.
+fn view_axis() float3 {
+    let cp = shader_root_f32(3)
+    return float3 { shader_root_f32(2) * cp, shader_root_f32(4), shader_root_f32(1) * cp }
+}
+
+fn camera_eye() float3 {
+    let target = float3 { shader_root_f32(10), shader_root_f32(11), shader_root_f32(12) }
+    return target + view_axis() * EYE_DISTANCE
+}
+
+fn view_ray(plane: float2) float3 {
+    let co = shader_root_f32(1)
+    let si = shader_root_f32(2)
+    let sp = shader_root_f32(4)
+    let right = float3 { co, 0.0, 0.0 - si }
+    let up = float3 { 0.0 - si * sp, shader_root_f32(3), 0.0 - co * sp }
+    return normalize(right * plane.x + up * plane.y - view_axis() * EYE_DISTANCE)
+}
+
+// One fixed, soft-edged spotlight aimed at the world origin.
+fn lamp() float3 {
+    return float3 { -0.70, 6.4, 1.50 }
+}
+
+fn spot_cone(p: float3) f32 {
+    let cosine = dot(normalize(lamp() - p), normalize(lamp()))
+    return smooth_mask((cosine - 0.920) / 0.055)
+}
+
+fn blocker_ratio(at: float2) f32 {
+    return shader_fetch_texture_mip(at.x as i32, at.y as i32, 0).x
+}
+
+fn vogel_step(d: float2) float2 {
+    return float2 { -0.73736888 * d.x - 0.67549029 * d.y, 0.67549029 * d.x - 0.73736888 * d.y }
+}
+
+fn pcss(center: float2, start: float2) f32 {
+    let sum = blocker_ratio(center)
+    let count: f32 = 0.0
+    if sum > 0.0 { count = 1.0 }
+    let dir = start
+    let search = LAMP_RADIUS * 0.75 * (SHADOW_SIZE as f32) / LIGHT_SPAN
+    for i in 0 to 32 {
+        let r = sqrt(((i as f64) + 0.5) / 32.0) as f32
+        let ratio = blocker_ratio(center + dir * (r * search))
+        if ratio > 0.0 {
+            sum += ratio
+            count += 1.0
+        }
+        dir = vogel_step(dir)
+    }
+    if count == 0.0 { return 0.0 }
+    let radius = (sum / count) * LAMP_RADIUS * (SHADOW_SIZE as f32) / LIGHT_SPAN
+    if radius < 1.5 { radius = 1.5 }
+    dir = start
+    let occlusion: f32 = 0.0
+    for i in 0 to 64 {
+        let r = sqrt(((i as f64) + 0.5) / 64.0) as f32
+        if blocker_ratio(center + dir * (r * radius)) > 0.0 { occlusion += 1.0 }
+        dir = vogel_step(dir)
+    }
+    return occlusion / 64.0
+}
+
+fn floor_shadow(pixel: stage_pixel, p: float3) f32 {
+    let uv = float2 { 0.5 + p.x / LIGHT_SPAN, 0.5 + p.z / LIGHT_SPAN }
+    if uv.x < 0.04 || uv.x > 0.96 || uv.y < 0.04 || uv.y > 0.96 { return 0.0 }
+    let seed = pixel.position.x * 0.06711056 + pixel.position.y * 0.00583715
+    let phi = (seed - (floor(seed as f64) as f32)) * 52.982
+    let angle = (phi - (floor(phi as f64) as f32)) * 6.2831853
+    let dir = float2 { cos(angle as f64) as f32, sin(angle as f64) as f32 }
+    return pcss(uv * (SHADOW_SIZE as f32), dir)
+}
+
+// Integrate a square wave across the pixel footprint. Distant checks
+// converge to the mean instead of flickering as the camera moves.
+fn check_integral(x: f32) f32 {
+    return absolute(x - 2.0 * (floor((x * 0.5) as f64) as f32) - 1.0)
+}
+
+fn filtered_check(x: f32) f32 {
+    let width = absolute(ddx(x)) + absolute(ddy(x)) + 0.00001
+    let a = check_integral(x - width * 0.5)
+    let b = check_integral(x + width * 0.5)
+    return (b - a) / width * (1.0 - smooth_mask(width - 0.5))
+}
+
+// Approximate light scattered in the beam at the closest point between
+// the eye ray and lamp axis. Stop at the floor when looking down.
+fn beam(eye: float3, ray: float3, travel: f32) f32 {
+    let axis = normalize(lamp())
+    let across = ray - axis * dot(ray, axis)
+    let alignment = dot(across, across)
+    let d = positive(0.0 - dot(eye, across)) / (alignment + 0.0001)
+    if d > travel { d = travel }
+    let p = eye + ray * d
+    let h = dot(p, axis)
+    let radial = p - axis * h
+    let width = positive(length(lamp()) - h) * 0.315 + 0.01
+    let profile = positive(1.0 - dot(radial, radial) / (width * width))
+    let fade = smooth_mask(h / 1.3) * smooth_mask((length(lamp()) - h) / 0.65)
+    let density = (0.38 + 0.62 * profile) * smooth_mask(profile * 1.85)
+    return density * smooth_mask(alignment * 3.0) * fade * (0.042 + 0.078 * h)
+}
+
+fn studio_light(pixel: stage_pixel, eye: float3, ray: float3) f32 {
+    // Clamp rays along or above the horizon before taking derivatives.
+    let travel: f32 = 30.0
+    if eye.y > 0.0 && ray.y * travel < 0.0 - eye.y { travel = (0.0 - eye.y) / ray.y }
+    let p = eye + ray * travel
+    let check = filtered_check(p.x / TILE_SIZE) * filtered_check(p.z / TILE_SIZE)
+    let haze = beam(eye, ray, travel)
+    let background = 0.043 + 0.046 / (1.0 + 12.0 * ray.y * ray.y)
+    if travel >= 13.5 { return background + haze }
+    let r2 = p.x * p.x + p.z * p.z
+    let fade = 1.0 / (1.0 + 0.054 * r2 * r2)
+    let pool = spot_cone(p) / (1.0 + 0.215 * r2)
+    let illumination = pool
+    if pool > 0.0 { illumination *= 1.0 - 0.81 * floor_shadow(pixel, p) }
+    let ambient = 0.072 + 0.055 * fade
+    let tile = (ambient + 0.31 * illumination) * (1.0 + 0.135 * check)
+    let visibility = smooth_mask(eye.y / 0.12) * (1.0 - smooth_mask((travel - 5.5) / 8.0))
+    return background + (tile - background) * visibility + haze
+}
+
+fn fs_stage(pixel: stage_pixel) float4 {
+    let gray = studio_light(pixel, camera_eye(), view_ray(pixel.plane))
+    return float4 { gray, gray, gray, 1.0 }
+}
+
+struct model_pixel {
+    position: float4,
+    tint: float3,
+    bary: float3,
+    world: float3
+}
+
+fn skin_row(k: i32) float4 {
+    return float4 { shader_buffer_f32(2, k), shader_buffer_f32(2, k + 1),
+        shader_buffer_f32(2, k + 2), shader_buffer_f32(2, k + 3) }
+}
+
+fn blended_row(base: i32, row: i32) float4 {
+    let result = float4 { 0.0, 0.0, 0.0, 0.0 }
+    for j in 0 to 4 {
+        let w = shader_buffer_f32(0, base + 15 + j)
+        let bone = shader_buffer_f32(0, base + 11 + j) as i32
+        result = result + skin_row(bone * 12 + row) * w
+    }
+    return result
+}
+
+// Project the skinned mesh toward the floor along the key light.
+fn vs_shadow() stage_pixel {
+    let base = shader_buffer_i32(1, shader_vertex_id()) * VERTEX_WORDS
+    let p = float4 { shader_buffer_f32(0, base), shader_buffer_f32(0, base + 1), shader_buffer_f32(0, base + 2), 1.0 }
+    let x = dot(blended_row(base, 0), p)
+    let y = dot(blended_row(base, 4), p)
+    let z = dot(blended_row(base, 8), p)
+    return project_shadow(x, y, z)
+}
+
+// Project from the lamp so texels are evenly spaced on the floor.
+fn project_shadow(x: f32, y: f32, z: f32) stage_pixel {
+    let light = lamp()
+    let t = y / light.y
+    let w = 1.0 - t
+    let u = (x - t * light.x) * (2.0 / LIGHT_SPAN)
+    let v = (t * light.z - z) * (2.0 / LIGHT_SPAN)
+    return stage_pixel { float4 { u, v, 0.05 * w + 0.45 * t, w }, float2 { t, 0.0 } }
+}
+
+fn fs_shadow(pixel: stage_pixel) float4 {
+    // PCSS penumbra ratio = blocker height / distance below the lamp.
+    let t = positive(pixel.plane.x)
+    return float4 { t / (1.0 - t), 0.0, 0.0, 1.0 }
+}
+
+fn spot_diffuse(p: float3, n: float3) f32 {
+    let to_light = lamp() - p
+    let attenuation = 39.0 / (12.0 + dot(to_light, to_light))
+    return spot_cone(p) * attenuation * positive(dot(n, normalize(to_light)))
+}
+
+fn shade_model(base: i32, normal: float3, p: float3) float3 {
+    let ny = normal.y
+    let right = normal.x
+    let front = normal.z
+    let key = spot_diffuse(p, normal)
+    let rim = positive(0.75 * right + 0.42 * ny - 0.51 * front)
+    let fill = positive(0.82 * front - 0.52 * right + 0.22 * ny)
+    let light = 0.32 + 0.09 * ny + key * 0.89 + rim * 0.43 + fill * 0.36
+    let shine = 0.064 * rim * rim * rim
+    if shader_root_f32(9) == 1.0 {
+        let gray = sqrt((0.225 * light + shine) as f64) as f32
+        return float3 { gray, gray, gray }
+    }
+    let red = shader_buffer_f32(0, base + 6)
+    let green = shader_buffer_f32(0, base + 7)
+    let blue = shader_buffer_f32(0, base + 8)
+    if shader_root_f32(9) > 1.5 {
+        red = 0.69
+        green = 0.69
+        blue = 0.69
+    }
+    return float3 {
+        sqrt((red * light + shine) as f64) as f32,
+        sqrt((green * light + shine) as f64) as f32,
+        sqrt((blue * light + shine) as f64) as f32
+    }
+}
+
+// Project relative to the orbit target. Keep the inspector offset outside
+// the perspective divide by multiplying it by clip w. Depth is reversed.
+fn project_world(world: float3) float4 {
+    let x = world.x - shader_root_f32(10)
+    let y = world.y - shader_root_f32(11)
+    let z = world.z - shader_root_f32(12)
+    let co = shader_root_f32(1)
+    let si = shader_root_f32(2)
+    let cp = shader_root_f32(3)
+    let sp = shader_root_f32(4)
+    let depth = z * co + x * si
+    let w = 1.0 - (depth * cp + y * sp) / EYE_DISTANCE
+    let sx = (x * co - z * si) * shader_root_f32(5) + shader_root_f32(7) * w
+    let sy = (y * cp - depth * sp) * shader_root_f32(6) + shader_root_f32(8) * w
+    return float4 { sx, sy, 0.05, w }
+}
+
+fn vs_model() model_pixel {
+    let id = shader_vertex_id()
+    let base = shader_buffer_i32(1, id) * VERTEX_WORDS
+    let p = float4 { shader_buffer_f32(0, base), shader_buffer_f32(0, base + 1), shader_buffer_f32(0, base + 2), 1.0 }
+    let n = float4 { shader_buffer_f32(0, base + 3), shader_buffer_f32(0, base + 4), shader_buffer_f32(0, base + 5), 0.0 }
+    let r0 = blended_row(base, 0)
+    let r1 = blended_row(base, 4)
+    let r2 = blended_row(base, 8)
+    let world = float3 { dot(r0, p), dot(r1, p), dot(r2, p) }
+    let normal = normalize(float3 { dot(r0, n), dot(r1, n), dot(r2, n) })
+    let pos = project_world(world)
+    if shader_root_f32(9) == 4.0 {
+        let uv_ao = float3 { shader_buffer_f32(0, base + 9), shader_buffer_f32(0, base + 10), shader_buffer_f32(0, base + 6) }
+        return model_pixel { pos, normal, uv_ao, world }
+    }
+    let color = shade_model(base, normal, world)
+    // The transparent skin needs a smooth normal instead of wire coordinates.
+    if shader_root_f32(9) == 1.0 { return model_pixel { pos, color, normal, world } }
+    let bary = float3 { 1.0, 0.0, 0.0 }
+    if id % 3 == 1 { bary = float3 { 0.0, 1.0, 0.0 } }
+    if id % 3 == 2 { bary = float3 { 0.0, 0.0, 1.0 } }
+    return model_pixel { pos, color, bary, world }
+}
+
+fn edge_factor(x: f32) f32 {
+    let w = absolute(ddx(x)) + absolute(ddy(x))
+    return positive(1.0 - x / (w + 0.000001))
+}
+
+fn anatomy_skin(gray: f32, normal: float3, eye: float3) float4 {
+    let grazing = positive(1.0 - absolute(dot(normalize(normal), normalize(eye))))
+    let fresnel = grazing * grazing
+    let value = gray + (0.87 - gray) * (0.75 * fresnel)
+    return float4 { value, value, value, 0.22 + 0.30 * fresnel }
+}
+
+fn fs_model(pixel: model_pixel) float4 {
+    if shader_root_f32(9) == 1.0 { return anatomy_skin(pixel.tint.x, pixel.bary, camera_eye() - pixel.world) }
+    let lines = edge_factor(pixel.bary.x) + edge_factor(pixel.bary.y) + edge_factor(pixel.bary.z)
+    let gain: f32 = 1.0
+    if shader_root_f32(9) == 2.0 { gain = 0.08 + positive(0.92 - lines) }
+    return float4 { pixel.tint.x * gain, pixel.tint.y * gain, pixel.tint.z * gain, 1.0 }
+}
+
+// Bone pass reuses the skinned vertex projection with normal and UV/AO varyings.
+fn fs_bones(pixel: model_pixel) float4 {
+    let texel = shader_sample_texture(float2 { pixel.bary.x, pixel.bary.y })
+    let n = normalize(pixel.tint)
+    let key = spot_diffuse(pixel.world, n)
+    let fill = positive((n.x + n.y - n.z) * 0.57735)
+    let relief = (ddx(texel.w) + ddy(texel.w)) * 0.32
+    let light = 0.46 + 0.12 * n.y + key * 0.92 + fill * 0.64
+    let gain = sqrt((pixel.bary.z * light) as f64) as f32 + relief
+    return float4 { texel.x * gain, texel.y * gain, texel.z * gain, 1.0 }
+}

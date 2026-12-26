@@ -1,0 +1,96 @@
+use ui
+use ui_icons
+use view
+
+// Only one list can be open. Route its press before other controls, then
+// paint it after the inspector clip has been popped.
+let menu_id = -1
+let menu_x: f64 = 0.0
+let menu_y: f64 = 0.0
+let menu_w: f64 = 0.0
+let menu_items = [str](0)
+let menu_first = 0
+let menu_count = 0
+let menu_value = -1
+let menu_cursor = -1
+let picked_id = -1
+let picked_value = -1
+
+fn menu_input(v: ref view) {
+    let down = view_take_key_press(v, 264) >= 0
+    let up = view_take_key_press(v, 265) >= 0
+    let accept = view_take_key_press(v, 257) >= 0
+    picked_id = -1
+    if menu_id < 0 { return }
+    blocked = true
+    if mx != last_x || my != last_y { menu_cursor = -1 }
+    if down || up {
+        if menu_cursor < 0 { menu_cursor = menu_value }
+        if down { menu_cursor += 1 } else { menu_cursor -= 1 }
+        if menu_cursor < menu_first { menu_cursor = menu_first + menu_count - 1 }
+        if menu_cursor >= menu_first + menu_count { menu_cursor = menu_first }
+    }
+    if accept {
+        if menu_cursor >= 0 {
+            picked_id = menu_id
+            picked_value = menu_cursor
+        }
+        menu_id = -1
+        pressed = false
+        return
+    }
+    if !pressed { return }
+    let height = MENU_ROW * (menu_count as f64)
+    if over(menu_x, menu_y, menu_w, height) {
+        picked_id = menu_id
+        picked_value = menu_first + (((my - menu_y) / MENU_ROW) as i32)
+    }
+    pressed = false
+    menu_id = -1
+}
+
+fn open_menu(id: i32, x: f64, cy: f64, w: f64, items: [str], first: i32, count: i32, value: i32) {
+    menu_id = id
+    menu_items = items
+    menu_first = first
+    menu_count = count
+    menu_value = value
+    menu_cursor = -1
+    menu_x = x
+    menu_w = w
+    let h = MENU_ROW * (count as f64)
+    menu_y = cy + row_h * 0.5 + 2.0
+    if menu_y + h > canvas_h - 8.0 { menu_y = cy - row_h * 0.5 - h - 2.0 }
+    menu_y = limit(menu_y, 8.0, canvas_h - h - 8.0)
+    pressed = false
+}
+
+fn draw_menu() {
+    if menu_id < 0 { return }
+    rounded(menu_x - 3.0, menu_y - 3.0, menu_w + 6.0, MENU_ROW * (menu_count as f64) + 6.0, 5.0, FIELD)
+    for i in 0 to menu_count {
+        let k = menu_first + i
+        let y = menu_y + (i as f64) * MENU_ROW
+        let color = MUTED
+        if menu_cursor == k || (menu_cursor < 0 && over(menu_x, y, menu_w, MENU_ROW)) {
+            rounded(menu_x, y, menu_w, MENU_ROW, 3.0, HOVER)
+            color = BRIGHT
+        }
+        if k == menu_value {
+            icon(UI_ICON_CHECK, menu_x + menu_w - 13.0, y + MENU_ROW * 0.5, 14.0, BRIGHT)
+            color = BRIGHT
+        }
+        caption(menu_x + 8.0, y + MENU_ROW * 0.5, menu_items[k], 12.0, color, UI_FONT_MAIN)
+    }
+}
+
+fn dropdown(id: i32, x: f64, cy: f64, w: f64, items: [str], first: i32, count: i32, value: i32) i32 {
+    let next = value
+    if picked_id == id { next = picked_value }
+    let text = "自定义"
+    if next >= first && next < first + count { text = items[next] }
+    let hover = hit(x, cy - row_h * 0.5, w, row_h)
+    if hover && pressed { open_menu(id, x, cy, w, items, first, count, next) }
+    dark_select(x, cy, w, text, hover || menu_id == id)
+    return next
+}

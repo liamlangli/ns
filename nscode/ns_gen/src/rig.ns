@@ -1,0 +1,83 @@
+use simd
+use std
+
+fn aim(source: float3, target: float3) float4 {
+    let a = normalize(source)
+    let b = normalize(target)
+    let axis = cross(a, b)
+    return normalize(float4 { axis.x, axis.y, axis.z, 1.0 + dot(a, b) })
+}
+
+fn turn(q: float4, v: float3) float3 {
+    let axis = float3 { q.x, q.y, q.z }
+    let t = cross(axis, v) * 2.0
+    return v + t * q.w + cross(axis, t)
+}
+
+fn arm_weight(data: [f32], at: i32, side: i32) f32 {
+    let elbow = 8 + side * 7
+    let first = 24 + side * 15
+    let weight: f32 = 0.0
+    for k in 0 to 4 {
+        let id = data[at + 11 + k] as i32
+        if id == elbow || id == elbow + 1 || (id >= first && id < first + 15) {
+            weight += data[at + 15 + k]
+        }
+    }
+    return weight
+}
+
+// The source has bent forearms. Rotate the weighted surface, normals,
+// wrist, finger chains and tips into FORMA's common A bind pose together.
+fn bind_arm(m: ref gen_mesh, side: i32, sign: f32) {
+    let upper = 7 + side * 7
+    let shoulder = m.joints[upper]
+    let width = absolute(shoulder.x)
+    let collar = m.joints[upper - 1]
+    collar.z = shoulder.z + 0.27 * width
+    m.joints[upper - 1] = collar
+    m.joints[20 + side] = shoulder + float3 { -0.065 * sign, 0.177, -0.087 } * width
+    let elbow = m.joints[upper + 1]
+    m.joints[22 + side] = mix(shoulder, elbow, 0.37)
+    let wrist = m.joints[upper + 2]
+    let q = aim(wrist - elbow, float3 { 0.68 * sign, -0.73, 0.09 })
+    for i in 0 to m.count {
+        let at = i * VERTEX_WORDS
+        let w = arm_weight(m.data, at, side)
+        if w <= 0.0 { continue }
+        let p = xyz(m.data, at)
+        let n = xyz(m.data, at + 3)
+        set_xyz(m.data, at, mix(p, elbow + turn(q, p - elbow), w))
+        set_xyz(m.data, at + 3, normalize(mix(n, turn(q, n), w)))
+    }
+    m.joints[upper + 2] = elbow + turn(q, wrist - elbow)
+    for i in 0 to 15 {
+        let id = 24 + side * 15 + i
+        m.joints[id] = elbow + turn(q, m.joints[id] - elbow)
+    }
+    for i in 0 to 5 {
+        let id = side * 5 + i
+        m.tips[id] = elbow + turn(q, m.tips[id] - elbow)
+    }
+}
+
+fn bind_skeleton(m: ref gen_mesh, asset: forma_asset, q: morph_params) {
+    m.names = asset.names
+    for i in 0 to BONE_COUNT {
+        m.parents[i] = asset.words[i * 16] as i32
+        m.joints[i] = to_metres(m, morph(asset.words, i * 16 + 1, q))
+    }
+    for i in 0 to 10 {
+        m.tips[i] = to_metres(m, morph(asset.words, TIP_BASE + i * 15, q))
+    }
+    bind_arm(m, 0, 1.0)
+    bind_arm(m, 1, -1.0)
+    // FORMA uses the original rounded weights for bind correction, then
+    // normalizes them once for both the GPU palette and GLB skin.
+    for i in 0 to m.count {
+        let at = i * VERTEX_WORDS + 15
+        let sum: f32 = 0.0
+        for j in 0 to 4 { sum += m.data[at + j] }
+        for j in 0 to 4 { m.data[at + j] = m.data[at + j] / sum }
+    }
+}

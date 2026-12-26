@@ -65,12 +65,28 @@ fn bhet_as_module(res: bhet_result) block_module {
 }
 
 // ---- pre-classifier -------------------------------------------------------
-fn bhet_should_preempt_cpu(src: str, start: i32, len: i32, max_insts: i32) bool {
+// Returns 0 = GPU lane, 1 = oversized scalar (extended CPU), 2 = hard fallback.
+fn bhet_is_shader_entry_src(src: str, start: i32, end: i32) bool {
+    let p = bidx_skip_ws_comments(src, start)
+    if p + 2 >= end { return false }
+    if (src[p] as i32) != 102 || (src[p + 1] as i32) != 110 { return false }
+    let ns = bidx_skip_ws_comments(src, p + 2)
+    let q = ns
+    loop q < end && bidx_is_alnum(src[q] as i32) { q = q + 1 }
+    let nl = q - ns
+    if nl <= 3 { return false }
+    let b0 = src[ns] as i32
+    let b1 = src[ns + 1] as i32
+    let b2 = src[ns + 2] as i32
+    return b1 == 115 && b2 == 95 && (b0 == 118 || b0 == 102 || b0 == 112 || b0 == 99)
+}
+
+fn bhet_classify_block(src: str, start: i32, len: i32, max_insts: i32) i32 {
     let limit = max_insts
     if limit <= 0 { limit = BIR_MAX_INSTS }
-    if len > limit * BHET_PREEMPT_BYTES_PER_INST { return true }
     let end = start + len
     if end > src.len { end = src.len }
+    if bhet_is_shader_entry_src(src, start, end) { return 2 }
     let p = start
     if p < 0 { p = 0 }
     loop p < end {
@@ -95,10 +111,15 @@ fn bhet_should_preempt_cpu(src: str, start: i32, len: i32, max_insts: i32) bool 
             }
         }
         // Double quote, backtick, or bracket indexing outside comments.
-        if c == 34 || c == 96 || c == 91 { return true }
+        if c == 34 || c == 96 || c == 91 { return 2 }
         p = p + 1
     }
-    return false
+    if len > limit * BHET_PREEMPT_BYTES_PER_INST { return 1 }
+    return 0
+}
+
+fn bhet_should_preempt_cpu(src: str, start: i32, len: i32, max_insts: i32) bool {
+    return bhet_classify_block(src, start, len, max_insts) != 0
 }
 
 fn bhet_copy_hdr(dst: [i32], src: [i32], bid: i32) void {
@@ -592,30 +613,35 @@ fn bhet_parse_number(src_words: [i32], p_in: i32, end: i32, out_meta: [i32], st:
         if p < end && bcpu_byte(src_words, p, end) == 46 {
             p = p + 1
             let frac = 0
-            let denom = 1.0
+            let den = 1
             let fd = 0
+            let st_tail = 0
             loop p < end && bcpu_is_digit(bcpu_byte(src_words, p, end)) {
-                if fd < 7 {
-                    frac = frac * 10 + (bcpu_byte(src_words, p, end) - 48)
-                    denom = denom * 10.0
+                let dg = bcpu_byte(src_words, p, end) - 48
+                if fd < 9 {
+                    frac = frac * 10 + dg
+                    den = den * 10
                     fd = fd + 1
+                } else if dg != 0 {
+                    st_tail = 1
                 }
                 p = p + 1
             }
-            if p < end && (bcpu_byte(src_words, p, end) == 100 || bcpu_byte(src_words, p, end) == 68) {
+            if p < end && (bcpu_byte(src_words, p, end) == 100 || bcpu_byte(src_words, p, end) == 68 || bcpu_byte(src_words, p, end) == 101 || bcpu_byte(src_words, p, end) == 69) {
                 bhet_set_err(st, BST_FALLBACK, BERR_UNSUPPORTED, p)
                 return -1
             }
             if p < end && (bcpu_byte(src_words, p, end) == 102 || bcpu_byte(src_words, p, end) == 70) { p = p + 1 }
-            let fv: f32 = (val as f32) + (frac as f32) / denom
-            val = f32_bits(fv) as i32
+            val = bir_dec_f32_bits(val, frac, den, st_tail)
             lit_ty = BTY_F32
+        } else if p < end && (bcpu_byte(src_words, p, end) == 101 || bcpu_byte(src_words, p, end) == 69) {
+            bhet_set_err(st, BST_FALLBACK, BERR_UNSUPPORTED, p)
+            return -1
         } else if p < end && (bcpu_byte(src_words, p, end) == 102 || bcpu_byte(src_words, p, end) == 70) {
             p = p + 1
-            let fv: f32 = val as f32
-            val = f32_bits(fv) as i32
+            val = bir_dec_f32_bits(val, 0, 1, 0)
             lit_ty = BTY_F32
-        } else if p < end && (bcpu_byte(src_words, p, end) == 105 || bcpu_byte(src_words, p, end) == 117) {
+        } else if p < end && (bcpu_byte(src_words, p, end) == 105 || bcpu_byte(src_words, p, end) == 117 || bcpu_byte(src_words, p, end) == 108 || bcpu_byte(src_words, p, end) == 76) {
             loop p < end && bcpu_is_alnum(bcpu_byte(src_words, p, end)) { p = p + 1 }
         }
     }
@@ -649,7 +675,12 @@ fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_ca
         return
     }
     p = bcpu_skip_ws(src_words, p + 2, end)
+    let fn_name_start = p
     loop p < end && bcpu_is_alnum(bcpu_byte(src_words, p, end)) { p = p + 1 }
+    if bcpu_is_shader_entry(src_words, fn_name_start, p - fn_name_start, end) {
+        bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_UNSUPPORTED, fn_name_start, 0, 0, 0, 0, 0)
+        return
+    }
     p = bcpu_skip_ws(src_words, p, end)
     if bcpu_byte(src_words, p, end) != 40 {
         bcpu_write_hdr(out_hdrs, bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, 0, 0, 0)
@@ -887,7 +918,7 @@ fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_ca
                         if loc_key[li] == key { found = li }
                     }
                     if found < 0 {
-                        bcpu_write_hdr(out_hdrs, bid, BST_ERROR, BERR_UNKNOWN_IDENT, ws, 0, 0, param_count, 0, 0)
+                        bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_UNKNOWN_IDENT, ws, 0, 0, param_count, 0, 0)
                         return
                     }
                     s_kind = 7
@@ -1480,7 +1511,11 @@ fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_ca
             st[BSTK_LAST_OP] = BOP_RET
         } else if s_kind == 4 || s_kind == 5 {
             p = bcpu_skip_ws(src_words, p, end)
-            if bcpu_byte(src_words, p, end) != 123 || cf_sp >= 32 {
+            if cf_sp >= 32 {
+                bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                return
+            }
+            if bcpu_byte(src_words, p, end) != 123 {
                 bcpu_write_hdr(out_hdrs, bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
                 return
             }
@@ -1518,7 +1553,11 @@ fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_ca
             cf_sp = cf_sp + 1
         } else if s_kind == 6 {
             p = bcpu_skip_ws(src_words, p, end)
-            if bcpu_byte(src_words, p, end) != 123 || cf_sp >= 32 || st[BSTK_IC] + 2 >= out_cap || st[BSTK_TEMP_TOP] >= BHET_MAX_REGS {
+            if cf_sp >= 32 || st[BSTK_IC] + 2 >= out_cap || st[BSTK_TEMP_TOP] >= BHET_MAX_REGS {
+                bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                return
+            }
+            if bcpu_byte(src_words, p, end) != 123 {
                 bcpu_write_hdr(out_hdrs, bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
                 return
             }
@@ -1554,9 +1593,9 @@ fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_ca
 }
 
 // ---- heterogeneous overlapped module compilation ------------------------
-fn bhet_compile_module(src: str, use_gpu: bool) bhet_result {
+fn bhet_compile_indexed(src: str, bm_in: block_module, use_gpu: bool) bhet_result {
     let t_start = os_time_us()
-    let bm = bidx_index_source(src, BIR_MAX_INSTS)
+    let bm = bm_in
     let insts = bidx_alloc_insts(bm)
     let hdrs = bidx_alloc_headers(bm)
     let bc = bm.block_count
@@ -1568,20 +1607,27 @@ fn bhet_compile_module(src: str, use_gpu: bool) bhet_result {
 
     let gpu_order = [i32](meta_n)
     let preempt_bids = [i32](meta_n)
+    let preempt_kinds = [i32](meta_n)
     let gpu_count = 0
     let preempt_count = 0
 
+    let saved_order = [i32](meta_n)
     let order_off = bm.block_meta[3]
     for lane in 0 to bc {
         let bid = lane
-        if order_off > 0 { bid = bm.block_meta[order_off + lane] }
+        if order_off > 0 {
+            bid = bm.block_meta[order_off + lane]
+            saved_order[lane] = bid
+        }
         let mb = BIR_META_HDR + bid * BIR_META_STRIDE
         let bstart = bm.block_meta[mb]
         let blen = bm.block_meta[mb + 1]
         inst_bases[bid] = bm.block_meta[mb + 2]
         inst_caps[bid] = bm.block_meta[mb + 3]
-        if bhet_should_preempt_cpu(src, bstart, blen, bm.max_insts) {
+        let cls = bhet_classify_block(src, bstart, blen, bm.max_insts)
+        if cls != 0 {
             preempt_bids[preempt_count] = bid
+            preempt_kinds[preempt_count] = cls
             preempt_count = preempt_count + 1
         } else {
             gpu_order[gpu_count] = bid
@@ -1598,7 +1644,8 @@ fn bhet_compile_module(src: str, use_gpu: bool) bhet_result {
         }
     }
 
-    let overflow_cap = preempt_count + 4
+    let overflow_cap = 16
+    if preempt_count + 4 > overflow_cap { overflow_cap = preempt_count + 4 }
     let overflow_insts = [i32](overflow_cap * BHET_MAX_INSTS * BIR_INST_STRIDE)
     let overflow_used = 0
     let cpu_hdrs = bidx_alloc_headers(bm)
@@ -1610,10 +1657,15 @@ fn bhet_compile_module(src: str, use_gpu: bool) bhet_result {
     }
     let t_sub1 = os_time_us()
 
-    // Overlap: compile preempted blocks on CPU while GPU runs in hardware.
+    // Overlap: compile preempted oversized scalar blocks on CPU while GPU runs.
     let t_cpu0 = os_time_us()
     for i in 0 to preempt_count {
         let bid = preempt_bids[i]
+        if preempt_kinds[i] == 2 {
+            let pcnt = bm.fn_table[bid * BIR_FN_STRIDE + 2]
+            bcpu_write_hdr(cpu_hdrs, bid, BST_FALLBACK, BERR_UNSUPPORTED, 0, 0, 0, pcnt, 0, 0)
+            continue
+        }
         if overflow_used >= overflow_cap {
             overflow_cap = overflow_cap * 2
             overflow_insts = bhet_grow_overflow(overflow_insts, overflow_used, overflow_cap)
@@ -1643,16 +1695,24 @@ fn bhet_compile_module(src: str, use_gpu: bool) bhet_result {
     }
     let t_wait1 = os_time_us()
 
+    if order_off > 0 {
+        for lane in 0 to bc {
+            bm.block_meta[order_off + lane] = saved_order[lane]
+        }
+    }
+
     // Merge CPU-preempted headers after GPU readback so readback never clobbers them.
     for i in 0 to preempt_count {
         bhet_copy_hdr(hdrs, cpu_hdrs, preempt_bids[i])
     }
 
-    // Post-GPU rescue pass: recompile unexpected BST_FALLBACK blocks with extended capacity.
+    // Post-GPU rescue pass: recompile unexpected capacity-overflow blocks.
     let rescue_count = 0
     for i in 0 to gpu_count {
         let bid = gpu_order[i]
-        if hdrs[bid * BIR_HDR_STRIDE + BH_STATUS] != BST_FALLBACK { continue }
+        let hb = bid * BIR_HDR_STRIDE
+        if hdrs[hb + BH_STATUS] != BST_FALLBACK { continue }
+        if hdrs[hb + BH_ERR_CODE] != BERR_OVERFLOW { continue }
         if overflow_used >= overflow_cap {
             overflow_cap = overflow_cap * 2
             overflow_insts = bhet_grow_overflow(overflow_insts, overflow_used, overflow_cap)
@@ -1696,6 +1756,15 @@ fn bhet_compile_module(src: str, use_gpu: bool) bhet_result {
         overflow_insts,
         is_overflow
     }
+}
+
+fn bhet_compile_module(src: str, use_gpu: bool) bhet_result {
+    let t0 = os_time_us()
+    let bm = bidx_index_source(src, BIR_MAX_INSTS)
+    let res = bhet_compile_indexed(src, bm, use_gpu)
+    let t1 = os_time_us()
+    bhet_last_total_ms = ((t1 - t0) as f64) / 1000.0d
+    return res
 }
 
 // ---- unified VM execution across GPU + overflow CPU blocks ----------------

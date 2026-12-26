@@ -1,0 +1,950 @@
+// nsc/ncpu_splice.ns
+// Full-language NSCPU v1 (.nsc) table parser, `NS_NCPU_SKIP` reachability
+// builder, CPU/GPU parity driver, and binary bytecode image splicer.
+
+use std
+use os
+use block_ir
+use block_gpu
+use ncpu_ir
+use ncpu_index
+use ncpu_cpu
+use ncpu_gpu
+
+struct nspl_result {
+    ok: bool,
+    host_fns: i32,
+    ncpu_ok_fns: i32,
+    spliced_fns: i32,
+    bytes: [u8]
+}
+
+// ---- Little-endian binary readers & writers -------------------------------
+fn nspl_r8(b: [u8], p: i32) u32 {
+    return b[p] as u32
+}
+
+fn nspl_r16(b: [u8], p: i32) u32 {
+    return (b[p] as u32) | ((b[p + 1] as u32) << 8u)
+}
+
+fn nspl_r32(b: [u8], p: i32) u32 {
+    return nspl_r16(b, p) | (nspl_r16(b, p + 2) << 16u)
+}
+
+fn nspl_w8(b: [u8], p: i32, v: u32) i32 {
+    b[p] = (v & 255u) as u8
+    return p + 1
+}
+
+fn nspl_w16(b: [u8], p: i32, v: u32) i32 {
+    let q = nspl_w8(b, p, v)
+    return nspl_w8(b, q, v >> 8u)
+}
+
+fn nspl_w32(b: [u8], p: i32, v: u32) i32 {
+    let q = nspl_w16(b, p, v)
+    return nspl_w16(b, q, v >> 16u)
+}
+
+fn nspl_w64(b: [u8], p: i32, lo: u32, hi: u32) i32 {
+    let q = nspl_w32(b, p, lo)
+    return nspl_w32(b, q, hi)
+}
+
+// ---- Instruction width helper (exact match to include/ns_cpu_isa.h) -------
+fn nspl_inst_width(op: i32, code: [i32], base: i32, pc: i32, ncode: i32) i32 {
+    if op == N_OP_NOP { return 1 }
+    if op == N_OP_ZERO || op == N_OP_RET { return 2 }
+    if op == N_OP_JMP || op == N_OP_TRAP || op == N_OP_DEBUG { return 3 }
+    if op == N_OP_GGET || op == N_OP_GSET || op == N_OP_FNADDR { return 3 }
+    if op == N_OP_MOV || op == N_OP_NEG || op == N_OP_NOT || op == N_OP_NEGW { return 3 }
+    if op == N_OP_FNEG64 || op == N_OP_FNEG32 || (op >= N_OP_SEXT8 && op <= N_OP_F64TO32) { return 3 }
+    if op == N_OP_ASSERT { return 4 }
+    if (op >= N_OP_ADD && op <= N_OP_SHRU) || (op >= N_OP_ADDW && op <= N_OP_SHLW) { return 4 }
+    if (op >= N_OP_FADD64 && op <= N_OP_FDIV32) || (op >= N_OP_EQ && op <= N_OP_FLE32) { return 4 }
+    if op == N_OP_LDX64 || (op >= N_OP_AIDX8S && op <= N_OP_AIDX64) || (op >= N_OP_AST8 && op <= N_OP_AST64) { return 4 }
+    if op == N_OP_ADDI || (op >= N_OP_LD8S && op <= N_OP_LD64) || (op >= N_OP_ST8 && op <= N_OP_ST64) { return 5 }
+    if op == N_OP_BNZ || op == N_OP_ASLOT || op == N_OP_ASTCOPY { return 6 }
+    if (op >= N_OP_BEQ && op <= N_OP_BFLE32) || op == N_OP_STCOPY { return 7 }
+    if op == N_OP_CALL || op == N_OP_RT || op == N_OP_FFI {
+        if pc + 4 > ncode { return -1 }
+        let nargs = code[base + pc + 3]
+        if nargs < 0 || pc + 4 + nargs > ncode { return -1 }
+        return 4 + nargs
+    }
+    if op == N_OP_CALLI {
+        if pc + 5 > ncode { return -1 }
+        let nargs = code[base + pc + 4]
+        if nargs < 0 || pc + 5 + nargs > ncode { return -1 }
+        return 5 + nargs
+    }
+    return -1
+}
+
+// ---- CPU / GPU / Verify execution driver ----------------------------------
+fn nspl_compile_module(nm: ncpu_module, mode: str, out_meta: [i32], out_consts: [i32], out_code: [i32], timings_ms: [f64], src_already_on_gpu: bool) bool {
+    if nm.job_count <= 0 {
+        timings_ms[0] = 0.0d
+        timings_ms[1] = 0.0d
+        timings_ms[2] = 0.0d
+        return true
+    }
+    let meta_words = nm.job_count * NMETA_STRIDE
+    let use_cpu = mode == "cpu" || mode == "verify"
+    let use_gpu = mode == "gpu" || mode == "verify"
+
+    let cpu_meta = [i32](0)
+    let cpu_consts = [i32](0)
+    let cpu_code = [i32](0)
+    if use_cpu {
+        cpu_meta = [i32](meta_words)
+        cpu_consts = [i32](nm.total_const_words)
+        cpu_code = [i32](nm.total_code_words)
+        let tc0 = os_time_us()
+        ncpu_compile_all_cpu(nm, cpu_meta, cpu_consts, cpu_code)
+        let tc1 = os_time_us()
+        timings_ms[0] = ((tc1 - tc0) as f64) / 1000.0d
+    }
+
+    let ran_gpu = false
+    if use_gpu && ngpu_init() {
+        let tg0 = os_time_us()
+        if ngpu_compile(nm, out_meta, out_consts, out_code, src_already_on_gpu) {
+            let tg1 = os_time_us()
+            ran_gpu = true
+            timings_ms[1] = ngpu_last_kernel_ms
+            timings_ms[2] = ((tg1 - tg0) as f64) / 1000.0d
+        }
+    }
+
+    if !ran_gpu {
+        if !use_cpu {
+            let tc0 = os_time_us()
+            ncpu_compile_all_cpu(nm, out_meta, out_consts, out_code)
+            let tc1 = os_time_us()
+            timings_ms[0] = ((tc1 - tc0) as f64) / 1000.0d
+            return true
+        }
+        for i in 0 to meta_words { out_meta[i] = cpu_meta[i] }
+        for i in 0 to nm.total_const_words { out_consts[i] = cpu_consts[i] }
+        for i in 0 to nm.total_code_words { out_code[i] = cpu_code[i] }
+        return true
+    }
+
+    if mode == "verify" && use_cpu {
+        for lane in 0 to nm.job_count {
+            let mb = lane * NMETA_STRIDE
+            let mw = 2
+            if cpu_meta[mb + 0] == BST_OK || out_meta[mb + 0] == BST_OK { mw = NMETA_STRIDE }
+            for w in 0 to mw {
+                if cpu_meta[mb + w] != out_meta[mb + w] {
+                    let cid = cpu_meta[mb + 1]
+                    print(`ncpu parity mismatch in meta lane={lane} fn={nm.callable_names[cid]} word={w}: cpu={cpu_meta[mb + w]} gpu={out_meta[mb + w]}\n`)
+                    return false
+                }
+            }
+            if cpu_meta[mb + 0] == BST_OK {
+                let nconst = cpu_meta[mb + 4]
+                let ncode = cpu_meta[mb + 5]
+                let code_b = cpu_meta[mb + 6]
+                let const_b = cpu_meta[mb + 7]
+                for c in 0 to nconst * NCONST_STRIDE {
+                    if cpu_consts[const_b + c] != out_consts[const_b + c] {
+                        let cid = cpu_meta[mb + 1]
+                        print(`ncpu parity mismatch in consts fn={nm.callable_names[cid]} idx={c}\n`)
+                        return false
+                    }
+                }
+                for u in 0 to ncode {
+                    if cpu_code[code_b + u] != out_code[code_b + u] {
+                        let cid = cpu_meta[mb + 1]
+                        print(`ncpu parity mismatch in code fn={nm.callable_names[cid]} pc={u}: cpu={cpu_code[code_b + u]} gpu={out_code[code_b + u]}\n`)
+                        return false
+                    }
+                }
+            }
+        }
+    }
+    return true
+}
+
+// ---- Build `NS_NCPU_SKIP` content (`S <fn>` + `R <sdk_fn>`) ---------------
+fn nspl_build_skip_text(nm: ncpu_module, meta: [i32], code: [i32]) str {
+    if nm.job_count <= 0 || nm.callable_count <= 0 { return "" }
+    let ccnt = nm.callable_count
+    let cidx_lane = [i32](ccnt)
+    for i in 0 to ccnt { cidx_lane[i] = -1 }
+
+    for lane in 0 to nm.job_count {
+        let mb = lane * NMETA_STRIDE
+        if meta[mb + 0] != BST_OK { continue }
+        let cidx = meta[mb + 1]
+        if cidx < 0 || cidx >= ccnt { continue }
+        let nm_s = nm.callable_names[cidx]
+        if nm_s.len == 0 || nm_s == "__module_init" {
+            meta[mb + 0] = BST_FALLBACK
+            continue
+        }
+        // Validate every N_OP_CALL instruction target upfront before skipping host body!
+        let ncode = meta[mb + 5]
+        let cb = meta[mb + 6]
+        let pc = 0
+        let valid = ncode > 0
+        loop valid && pc < ncode {
+            let op = code[cb + pc]
+            let w = nspl_inst_width(op, code, cb, pc, ncode)
+            if w <= 0 {
+                valid = false
+                break
+            }
+            if op == N_OP_CALL {
+                let cal = code[cb + pc + 2]
+                let nargs = code[cb + pc + 3]
+                if cal < 0 || cal >= ccnt || nm.callable_kinds[cal] != NCALL_FN || nm.callable_pcnt[cal] != nargs {
+                    valid = false
+                    break
+                }
+            }
+            pc = pc + w
+        }
+        if !valid || pc != ncode {
+            meta[mb + 0] = BST_FALLBACK
+            continue
+        }
+        cidx_lane[cidx] = lane
+    }
+
+    // BFS transitive reachability of SDK functions called from GPU-compiled functions
+    let reached_sdk = [i32](ccnt)
+    let queue = [i32](ccnt + 1)
+    let qh = 0
+    let qt = 0
+    for cidx in 0 to ccnt {
+        if cidx_lane[cidx] >= 0 && nm.callable_is_sdk[cidx] == 0 {
+            queue[qt] = cidx
+            qt = qt + 1
+        }
+    }
+    loop qh < qt {
+        let u = queue[qh]
+        qh = qh + 1
+        let lane = cidx_lane[u]
+        if lane < 0 { continue }
+        let mb = lane * NMETA_STRIDE
+        let ncode = meta[mb + 5]
+        let cb = meta[mb + 6]
+        let pc = 0
+        loop pc < ncode {
+            let op = code[cb + pc]
+            let w = nspl_inst_width(op, code, cb, pc, ncode)
+            if w <= 0 { break }
+            if op == N_OP_CALL {
+                let cal = code[cb + pc + 2]
+                if cal >= 0 && cal < ccnt && nm.callable_is_sdk[cal] != 0 && reached_sdk[cal] == 0 {
+                    reached_sdk[cal] = 1
+                    if cidx_lane[cal] >= 0 {
+                        queue[qt] = cal
+                        qt = qt + 1
+                    }
+                }
+            }
+            pc = pc + w
+        }
+    }
+
+    let out = ""
+    let chunk = ""
+    let chunk_n = 0
+    for cidx in 0 to ccnt {
+        if cidx_lane[cidx] >= 0 && (nm.callable_is_sdk[cidx] == 0 || reached_sdk[cidx] != 0) {
+            chunk = chunk + "S " + nm.callable_names[cidx] + "\n"
+            chunk_n = chunk_n + 1
+            if chunk_n >= 64 {
+                out = out + chunk
+                chunk = ""
+                chunk_n = 0
+            }
+        }
+        if reached_sdk[cidx] != 0 {
+            chunk = chunk + "R " + nm.callable_names[cidx] + "\n"
+            chunk_n = chunk_n + 1
+            if chunk_n >= 64 {
+                out = out + chunk
+                chunk = ""
+                chunk_n = 0
+            }
+        }
+    }
+    if chunk.len > 0 { out = out + chunk }
+    return out
+}
+
+// ---- Byte-slice string comparison & FNV-1a hashing ------------------------
+fn nspl_hash_host_slice(b: [u8], off: i32, slen: i32) i32 {
+    let h = 2166136261u
+    for i in 0 to slen {
+        h = (h ^ (b[off + i] as u32)) * 16777619u
+    }
+    return (h & 0x7fffffffu) as i32
+}
+
+fn nspl_hash_str(s: str) i32 {
+    let h = 2166136261u
+    for i in 0 to s.len {
+        h = (h ^ ((s[i] as u32) & 255u)) * 16777619u
+    }
+    return (h & 0x7fffffffu) as i32
+}
+
+fn nspl_host_slice_eq_str(b: [u8], off: i32, slen: i32, s: str) bool {
+    if slen != s.len { return false }
+    for i in 0 to slen {
+        if (b[off + i] as i32) != ((s[i] as i32) & 255) { return false }
+    }
+    return true
+}
+
+fn nspl_intern_str(s: str, host_img: [u8], nstrings: i32, h_str_off: [i32], h_str_len: [i32], extra_strs: [str], extra_cnt: [i32], str_htab: [i32], str_hmask: i32) i32 {
+    let h = nspl_hash_str(s)
+    let slot = h & str_hmask
+    for _st in 0 to str_hmask + 1 {
+        let sid = str_htab[slot]
+        if sid < 0 {
+            let new_id = nstrings + extra_cnt[0]
+            if extra_cnt[0] >= extra_strs.len { return 0 }
+            extra_strs[extra_cnt[0]] = s
+            extra_cnt[0] = extra_cnt[0] + 1
+            str_htab[slot] = new_id
+            return new_id
+        }
+        if sid < nstrings {
+            if nspl_host_slice_eq_str(host_img, h_str_off[sid], h_str_len[sid], s) {
+                return sid
+            }
+        } else {
+            if extra_strs[sid - nstrings] == s { return sid }
+        }
+        slot = (slot + 1) & str_hmask
+    }
+    return 0
+}
+
+// Checks whether a host global type string `"type:array:ref:index"` has `ref != 0`
+fn nspl_host_global_is_ref(b: [u8], off: i32, slen: i32) bool {
+    let colons = 0
+    for i in 0 to slen {
+        let c = b[off + i] as i32
+        if c == 58 {
+            colons = colons + 1
+            if colons == 2 && i + 1 < slen {
+                return (b[off + i + 1] as i32) != 48
+            }
+        }
+    }
+    return false
+}
+
+// ---- Full-table `.nsc` v1 image splicer -----------------------------------
+fn nspl_splice_image(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], consts: [i32], code: [i32]) nspl_result {
+    let fail = nspl_result { false, 0, 0, 0, [u8](0) }
+    let sz = host_img.len
+    if sz < 40 { return fail }
+    if nspl_r8(host_img, 0) != 78u || nspl_r8(host_img, 1) != 83u || nspl_r8(host_img, 2) != 67u ||
+       nspl_r8(host_img, 3) != 80u || nspl_r8(host_img, 4) != 85u || nspl_r8(host_img, 5) != 0u {
+        return fail
+    }
+    if nspl_r16(host_img, 6) != 1u { return fail }
+
+    // 1. Parse host string pool as zero-copy `[u8]` slices
+    let p = 8
+    let nstrings = nspl_r32(host_img, p) as i32
+    p = p + 4
+    if nstrings < 0 || nstrings > sz { return fail }
+    let h_str_off = [i32](nstrings + 1)
+    let h_str_len = [i32](nstrings + 1)
+    let orig_str_bytes = 0
+    for i in 0 to nstrings {
+        if p + 4 > sz { return fail }
+        let slen = nspl_r32(host_img, p) as i32
+        p = p + 4
+        if slen < 0 || p + slen > sz { return fail }
+        h_str_off[i] = p
+        h_str_len[i] = slen
+        orig_str_bytes = orig_str_bytes + 4 + slen
+        p = p + slen
+    }
+
+    // 2. Parse host globals table
+    if p + 4 > sz { return fail }
+    let nglobals = nspl_r32(host_img, p) as i32
+    let globals_bytes_start = p
+    p = p + 4
+    if nglobals < 0 || p + nglobals * 8 > sz { return fail }
+    let h_glob_name_sid = [i32](nglobals + 1)
+    let h_glob_type_sid = [i32](nglobals + 1)
+    for i in 0 to nglobals {
+        h_glob_name_sid[i] = nspl_r32(host_img, p) as i32
+        h_glob_type_sid[i] = nspl_r32(host_img, p + 4) as i32
+        p = p + 8
+    }
+    let globals_bytes_end = p
+
+    // 3. Parse host runtime helpers table (`rt_names`)
+    if p + 4 > sz { return fail }
+    let nrt_orig = nspl_r32(host_img, p) as i32
+    p = p + 4
+    if nrt_orig < 0 || p + nrt_orig * 4 > sz { return fail }
+    let rt_cap = nrt_orig + NRT_COUNT + 8
+    let rt_sids = [i32](rt_cap)
+    for i in 0 to nrt_orig {
+        rt_sids[i] = nspl_r32(host_img, p) as i32
+        p = p + 4
+    }
+    let rt_cnt = nrt_orig
+
+    // 4. Parse host FFI sites table
+    if p + 4 > sz { return fail }
+    let nffi_orig = nspl_r32(host_img, p) as i32
+    p = p + 4
+    if nffi_orig < 0 { return fail }
+    let ffi_cap = nffi_orig + nm.callable_count + 8
+    let ffi_mod_sid = [i32](ffi_cap)
+    let ffi_name_sid = [i32](ffi_cap)
+    let ffi_ret_k = [i32](ffi_cap)
+    let ffi_np = [i32](ffi_cap)
+    let ffi_poff = [i32](ffi_cap)
+    let ffi_pbuf = [i32](ffi_cap * 16 + 64)
+    let ffi_ptop = 0
+    for i in 0 to nffi_orig {
+        if p + 10 > sz { return fail }
+        ffi_mod_sid[i] = nspl_r32(host_img, p) as i32
+        ffi_name_sid[i] = nspl_r32(host_img, p + 4) as i32
+        ffi_ret_k[i] = nspl_r8(host_img, p + 8) as i32
+        let fnp = nspl_r8(host_img, p + 9) as i32
+        p = p + 10
+        if p + fnp > sz || ffi_ptop + fnp > ffi_pbuf.len { return fail }
+        ffi_np[i] = fnp
+        ffi_poff[i] = ffi_ptop
+        for k in 0 to fnp {
+            ffi_pbuf[ffi_ptop + k] = nspl_r8(host_img, p + k) as i32
+        }
+        ffi_ptop = ffi_ptop + fnp
+        p = p + fnp
+    }
+    let ffi_cnt = nffi_orig
+
+    // 5. Parse ncache & source locations (`locs`)
+    if p + 8 > sz { return fail }
+    let ncache_val = nspl_r32(host_img, p)
+    p = p + 4
+    let nlocs_orig = nspl_r32(host_img, p) as i32
+    p = p + 4
+    if nlocs_orig < 0 || p + nlocs_orig * 8 > sz { return fail }
+    let loc_cap = nlocs_orig + nm.job_count * 4 + 64
+    let loc_file = [i32](loc_cap)
+    let loc_line = [i32](loc_cap)
+    for i in 0 to nlocs_orig {
+        loc_file[i] = nspl_r32(host_img, p) as i32
+        loc_line[i] = nspl_r32(host_img, p + 4) as i32
+        p = p + 8
+    }
+    let loc_cnt = nlocs_orig
+
+    // 6. Parse host function records & trailer (`main_fn`, `init_fn`)
+    if p + 4 > sz { return fail }
+    let nfn = nspl_r32(host_img, p) as i32
+    p = p + 4
+    if nfn < 0 { return fail }
+    let h_name_sid = [i32](nfn + 1)
+    let h_nparams = [i32](nfn + 1)
+    let h_rec_start = [i32](nfn + 1)
+    let h_rec_end = [i32](nfn + 1)
+    for fi in 0 to nfn {
+        if p + 14 > sz { return fail }
+        h_rec_start[fi] = p
+        h_name_sid[fi] = nspl_r32(host_img, p) as i32
+        h_nparams[fi] = nspl_r16(host_img, p + 4) as i32
+        let f_nconst = nspl_r16(host_img, p + 8) as i32
+        let f_ncode = nspl_r32(host_img, p + 10) as i32
+        let rend = p + 14 + f_nconst * 9 + f_ncode * 2
+        if rend > sz { return fail }
+        h_rec_end[fi] = rend
+        p = rend
+    }
+    if p + 8 != sz { return fail }
+    let trailer_pos = p
+
+    // 7. Build string pool hash table over host strings + extra appended strings
+    let max_extra_strs = nm.str_count + NRT_COUNT + nm.callable_count * 2 + 16
+    let extra_strs = [str](max_extra_strs)
+    let extra_cnt = [i32](1)
+    extra_cnt[0] = 0
+    let str_hcap = bidx_hash_cap_for(nstrings + max_extra_strs)
+    let str_hmask = str_hcap - 1
+    let str_htab = [i32](str_hcap)
+    for i in 0 to str_hcap { str_htab[i] = -1 }
+    for i in 0 to nstrings {
+        let sh = nspl_hash_host_slice(host_img, h_str_off[i], h_str_len[i])
+        let slot = sh & str_hmask
+        for _st in 0 to str_hcap {
+            if str_htab[slot] < 0 {
+                str_htab[slot] = i
+                break
+            }
+            slot = (slot + 1) & str_hmask
+        }
+    }
+
+    // 8. Map callables (`cidx` -> host `fi`) and `BST_OK` lanes
+    let fn_sid_hcap = bidx_hash_cap_for(nfn + 16)
+    let fn_sid_hmask = fn_sid_hcap - 1
+    let fn_sid_htab = [i32](fn_sid_hcap)
+    for i in 0 to fn_sid_hcap { fn_sid_htab[i] = -1 }
+    for fi in 0 to nfn {
+        let nsid = h_name_sid[fi]
+        let slot = (((nsid as u32) * 2654435761u) & 0x7fffffffu) as i32 & fn_sid_hmask
+        for _st in 0 to fn_sid_hcap {
+            if fn_sid_htab[slot] < 0 {
+                fn_sid_htab[slot] = fi
+                break
+            }
+            slot = (slot + 1) & fn_sid_hmask
+        }
+    }
+
+    let ccnt = nm.callable_count
+    let cidx_to_host = [i32](ccnt + 1)
+    let cidx_to_lane = [i32](ccnt + 1)
+    let host_to_lane = [i32](nfn + 1)
+    for i in 0 to ccnt + 1 {
+        cidx_to_host[i] = -1
+        cidx_to_lane[i] = -1
+    }
+    for fi in 0 to nfn + 1 { host_to_lane[fi] = -1 }
+
+    let ncpu_ok = 0
+    for lane in 0 to nm.job_count {
+        let mb = lane * NMETA_STRIDE
+        if meta[mb + 0] == BST_OK {
+            let cid = meta[mb + 1]
+            if cid >= 0 && cid < ccnt && nm.callable_names[cid] != "__module_init" {
+                cidx_to_lane[cid] = lane
+                ncpu_ok = ncpu_ok + 1
+            }
+        }
+    }
+
+    for cid in 0 to ccnt {
+        if nm.callable_kinds[cid] != NCALL_FN { continue }
+        let fnm = nm.callable_names[cid]
+        if fnm.len == 0 { continue }
+        // Look up fnm in host string pool WITHOUT inserting if absent
+        let fh = nspl_hash_str(fnm)
+        let fslot = fh & str_hmask
+        let found_sid = -1
+        for _st in 0 to str_hcap {
+            let sid = str_htab[fslot]
+            if sid < 0 { break }
+            if sid < nstrings && nspl_host_slice_eq_str(host_img, h_str_off[sid], h_str_len[sid], fnm) {
+                found_sid = sid
+                break
+            }
+            fslot = (fslot + 1) & str_hmask
+        }
+        if found_sid >= 0 {
+            let hslot = (((found_sid as u32) * 2654435761u) & 0x7fffffffu) as i32 & fn_sid_hmask
+            for _st in 0 to fn_sid_hcap {
+                let hfi = fn_sid_htab[hslot]
+                if hfi < 0 { break }
+                if h_name_sid[hfi] == found_sid {
+                    cidx_to_host[cid] = hfi
+                    if cidx_to_lane[cid] >= 0 && h_nparams[hfi] == nm.callable_pcnt[cid] {
+                        host_to_lane[hfi] = cidx_to_lane[cid]
+                    }
+                    break
+                }
+                hslot = (hslot + 1) & fn_sid_hmask
+            }
+        }
+    }
+
+    // 9. Map `nm.global_names[0..nm.global_count]` -> host global index `0..nglobals-1` in O(1)
+    let glob_sid_hcap = bidx_hash_cap_for(nglobals + 16)
+    let glob_sid_hmask = glob_sid_hcap - 1
+    let glob_sid_htab = [i32](glob_sid_hcap)
+    for i in 0 to glob_sid_hcap { glob_sid_htab[i] = -1 }
+    for hg in 0 to nglobals {
+        let gsid = h_glob_name_sid[hg]
+        let _gts = h_glob_type_sid[hg]
+        if gsid >= 0 {
+            let slot = (((gsid as u32) * 2654435761u) & 0x7fffffffu) as i32 & glob_sid_hmask
+            for _st in 0 to glob_sid_hcap {
+                if glob_sid_htab[slot] < 0 {
+                    glob_sid_htab[slot] = hg
+                    break
+                }
+                slot = (slot + 1) & glob_sid_hmask
+            }
+        }
+    }
+    let glob_map = [i32](nm.global_count + 1)
+    for gi in 0 to nm.global_count {
+        glob_map[gi] = -1
+        let gnm = nm.global_names[gi]
+        if gnm.len == 0 { continue }
+        let gh = nspl_hash_str(gnm)
+        let gslot = gh & str_hmask
+        let found_gsid = -1
+        for _st in 0 to str_hcap {
+            let sid = str_htab[gslot]
+            if sid < 0 { break }
+            if sid < nstrings && nspl_host_slice_eq_str(host_img, h_str_off[sid], h_str_len[sid], gnm) {
+                found_gsid = sid
+                break
+            }
+            gslot = (gslot + 1) & str_hmask
+        }
+        if found_gsid >= 0 {
+            let hslot = (((found_gsid as u32) * 2654435761u) & 0x7fffffffu) as i32 & glob_sid_hmask
+            for _st in 0 to glob_sid_hcap {
+                let hg = glob_sid_htab[hslot]
+                if hg < 0 { break }
+                if h_glob_name_sid[hg] == found_gsid {
+                    glob_map[gi] = hg
+                    break
+                }
+                hslot = (hslot + 1) & glob_sid_hmask
+            }
+        }
+    }
+
+    // Lazy remapping caches for nm strings, RT helpers, and FFI call sites
+    let nm_str_map = [i32](nm.str_count + 1)
+    for i in 0 to nm.str_count + 1 { nm_str_map[i] = -1 }
+    let rt_map = [i32](NRT_COUNT + 1)
+    for i in 0 to NRT_COUNT + 1 { rt_map[i] = -1 }
+    let ffi_map = [i32](ccnt + 1)
+    for i in 0 to ccnt + 1 { ffi_map[i] = -1 }
+    let stage_file_sid = -1
+
+    // 10. Patch code & constants of every eligible spliced function!
+    let splice_lane = [i32](nfn + 1)
+    let patched_code = [i32](nm.total_code_words + 16)
+    let patched_off = [i32](nfn + 1)
+    let patched_top = 0
+    let spliced_n = 0
+    let new_fns_bytes = 0
+
+    for fi in 0 to nfn {
+        splice_lane[fi] = -1
+        let orig_len = h_rec_end[fi] - h_rec_start[fi]
+        let lane = host_to_lane[fi]
+        if lane < 0 {
+            new_fns_bytes = new_fns_bytes + orig_len
+            continue
+        }
+        let mb = lane * NMETA_STRIDE
+        let nparams = meta[mb + 2]
+        let nconst = meta[mb + 4]
+        let ncode = meta[mb + 5]
+        let cb = meta[mb + 6]
+        let const_b = meta[mb + 7]
+        if nparams != h_nparams[fi] || ncode <= 0 || patched_top + ncode > patched_code.len {
+            new_fns_bytes = new_fns_bytes + orig_len
+            continue
+        }
+
+        // First validate & copy instructions into `patched_code[patched_top .. patched_top + ncode)`
+        let poff = patched_top
+        for u in 0 to ncode { patched_code[poff + u] = code[cb + u] }
+        let pc = 0
+        let ok_fn = true
+        loop ok_fn && pc < ncode {
+            let op = patched_code[poff + pc]
+            let w = nspl_inst_width(op, patched_code, poff, pc, ncode)
+            if w <= 0 {
+                ok_fn = false
+                break
+            }
+            if op == N_OP_GGET {
+                let gid = patched_code[poff + pc + 2]
+                if gid < 0 || gid >= nm.global_count || glob_map[gid] < 0 {
+                ok_fn = false
+                break
+            }
+                patched_code[poff + pc + 2] = glob_map[gid]
+            } else if op == N_OP_GSET {
+                let gid = patched_code[poff + pc + 1]
+                if gid < 0 || gid >= nm.global_count || glob_map[gid] < 0 {
+                ok_fn = false
+                break
+            }
+                patched_code[poff + pc + 1] = glob_map[gid]
+            } else if op == N_OP_CALL {
+                let cal = patched_code[poff + pc + 2]
+                let nargs = patched_code[poff + pc + 3]
+                if cal < 0 || cal >= ccnt {
+                ok_fn = false
+                break
+            }
+                let hcal = cidx_to_host[cal]
+                if hcal < 0 || h_nparams[hcal] != nargs {
+                ok_fn = false
+                break
+            }
+                patched_code[poff + pc + 2] = hcal
+            } else if op == N_OP_RT {
+                let rtid = patched_code[poff + pc + 2]
+                if rtid < 0 || rtid >= NRT_COUNT {
+                ok_fn = false
+                break
+            }
+                let hrt = rt_map[rtid]
+                if hrt < 0 {
+                    let rname = nidx_rt_name(rtid)
+                    if rname.len == 0 {
+                ok_fn = false
+                break
+            }
+                    let rsid = nspl_intern_str(rname, host_img, nstrings, h_str_off, h_str_len, extra_strs, extra_cnt, str_htab, str_hmask)
+                    for ri in 0 to rt_cnt {
+                        if rt_sids[ri] == rsid {
+                hrt = ri
+                break
+            }
+                    }
+                    if hrt < 0 {
+                        if rt_cnt >= rt_cap {
+                ok_fn = false
+                break
+            }
+                        rt_sids[rt_cnt] = rsid
+                        hrt = rt_cnt
+                        rt_cnt = rt_cnt + 1
+                    }
+                    rt_map[rtid] = hrt
+                }
+                patched_code[poff + pc + 2] = hrt
+            } else if op == N_OP_FFI {
+                let fcid = patched_code[poff + pc + 2]
+                let nargs = patched_code[poff + pc + 3]
+                if fcid < 0 || fcid >= ccnt || nm.callable_pcnt[fcid] != nargs {
+                ok_fn = false
+                break
+            }
+                let hffi = ffi_map[fcid]
+                if hffi < 0 {
+                    let msid = nspl_intern_str(nm.callable_mods[fcid], host_img, nstrings, h_str_off, h_str_len, extra_strs, extra_cnt, str_htab, str_hmask)
+                    let nsid = nspl_intern_str(nm.callable_names[fcid], host_img, nstrings, h_str_off, h_str_len, extra_strs, extra_cnt, str_htab, str_hmask)
+                    let rk = nir_ffi_kind(nm.callable_ret[fcid], true)
+                    let pstart = nm.callable_poff[fcid]
+                    for xfi in 0 to ffi_cnt {
+                        if ffi_mod_sid[xfi] == msid && ffi_name_sid[xfi] == nsid && ffi_ret_k[xfi] == rk && ffi_np[xfi] == nargs {
+                            let pmatch = true
+                            for k in 0 to nargs {
+                                if ffi_pbuf[ffi_poff[xfi] + k] != nir_ffi_kind(nm.param_ntys[pstart + k], false) {
+                                    pmatch = false
+                                    break
+                                }
+                            }
+                            if pmatch {
+                hffi = xfi
+                break
+            }
+                        }
+                    }
+                    if hffi < 0 {
+                        if ffi_cnt >= ffi_cap || ffi_ptop + nargs > ffi_pbuf.len {
+                ok_fn = false
+                break
+            }
+                        ffi_mod_sid[ffi_cnt] = msid
+                        ffi_name_sid[ffi_cnt] = nsid
+                        ffi_ret_k[ffi_cnt] = rk
+                        ffi_np[ffi_cnt] = nargs
+                        ffi_poff[ffi_cnt] = ffi_ptop
+                        for k in 0 to nargs {
+                            ffi_pbuf[ffi_ptop + k] = nir_ffi_kind(nm.param_ntys[pstart + k], false)
+                        }
+                        ffi_ptop = ffi_ptop + nargs
+                        hffi = ffi_cnt
+                        ffi_cnt = ffi_cnt + 1
+                    }
+                    ffi_map[fcid] = hffi
+                }
+                patched_code[poff + pc + 2] = hffi
+            } else if op == N_OP_ASSERT {
+                let lno = (patched_code[poff + pc + 2] & 65535) | ((patched_code[poff + pc + 3] & 65535) << 16)
+                if stage_file_sid < 0 {
+                    stage_file_sid = nspl_intern_str(stage_file, host_img, nstrings, h_str_off, h_str_len, extra_strs, extra_cnt, str_htab, str_hmask)
+                }
+                let lidx = -1
+                for li in 0 to loc_cnt {
+                    if loc_file[li] == stage_file_sid && loc_line[li] == lno {
+                        lidx = li
+                        break
+                    }
+                }
+                if lidx < 0 && loc_cnt < loc_cap {
+                    loc_file[loc_cnt] = stage_file_sid
+                    loc_line[loc_cnt] = lno
+                    lidx = loc_cnt
+                    loc_cnt = loc_cnt + 1
+                }
+                if lidx < 0 { lidx = 0 }
+                patched_code[poff + pc + 2] = lidx & 65535
+                patched_code[poff + pc + 3] = (lidx >> 16) & 65535
+            }
+            pc = pc + w
+        }
+        if !ok_fn || pc != ncode {
+            new_fns_bytes = new_fns_bytes + orig_len
+            continue
+        }
+
+        // Intern any NCONST_STRING literals used by this function
+        for ci in 0 to nconst {
+            let ck = consts[const_b + ci * NCONST_STRIDE]
+            if ck == NCONST_STRING {
+                let nms = consts[const_b + ci * NCONST_STRIDE + 1]
+                if nms < 0 || nms >= nm.str_count {
+                    ok_fn = false
+                    break
+                }
+                if nm_str_map[nms] < 0 {
+                    nm_str_map[nms] = nspl_intern_str(nm.strings[nms], host_img, nstrings, h_str_off, h_str_len, extra_strs, extra_cnt, str_htab, str_hmask)
+                }
+            }
+        }
+        if !ok_fn {
+            new_fns_bytes = new_fns_bytes + orig_len
+            continue
+        }
+
+        splice_lane[fi] = lane
+        patched_off[fi] = poff
+        patched_top = patched_top + ncode
+        spliced_n = spliced_n + 1
+        new_fns_bytes = new_fns_bytes + 14 + nconst * 9 + ncode * 2
+    }
+
+    // 11. Compute exact output image byte size & serialize!
+    let extra_str_bytes = 0
+    for i in 0 to extra_cnt[0] {
+        extra_str_bytes = extra_str_bytes + 4 + extra_strs[i].len
+    }
+    let globals_sec_bytes = globals_bytes_end - globals_bytes_start
+    let rt_sec_bytes = 4 + rt_cnt * 4
+    let ffi_sec_bytes = 4 + ffi_cnt * 10 + ffi_ptop
+    let loc_sec_bytes = 4 + 4 + loc_cnt * 8
+    let fns_sec_bytes = 4 + new_fns_bytes
+    let out_sz = 8 + 4 + orig_str_bytes + extra_str_bytes + globals_sec_bytes +
+                 rt_sec_bytes + ffi_sec_bytes + loc_sec_bytes + fns_sec_bytes + 8
+
+    let out = [u8](out_sz)
+    for k in 0 to 8 { out[k] = host_img[k] }
+    let wp = 8
+
+    // Strings table (copy original host strings raw `[u8]` + append extra_strs)
+    let total_strs = nstrings + extra_cnt[0]
+    wp = nspl_w32(out, wp, total_strs as u32)
+    if orig_str_bytes > 0 {
+        for k in 0 to orig_str_bytes {
+            out[wp + k] = host_img[12 + k]
+        }
+        wp = wp + orig_str_bytes
+    }
+    for i in 0 to extra_cnt[0] {
+        let es = extra_strs[i]
+        wp = nspl_w32(out, wp, es.len as u32)
+        for k in 0 to es.len {
+            out[wp + k] = (es[k] as i32 & 255) as u8
+        }
+        wp = wp + es.len
+    }
+
+    // Globals table (raw copy)
+    for k in 0 to globals_sec_bytes {
+        out[wp + k] = host_img[globals_bytes_start + k]
+    }
+    wp = wp + globals_sec_bytes
+
+    // RT helpers table
+    wp = nspl_w32(out, wp, rt_cnt as u32)
+    for i in 0 to rt_cnt {
+        wp = nspl_w32(out, wp, rt_sids[i] as u32)
+    }
+
+    // FFI sites table
+    wp = nspl_w32(out, wp, ffi_cnt as u32)
+    for i in 0 to ffi_cnt {
+        wp = nspl_w32(out, wp, ffi_mod_sid[i] as u32)
+        wp = nspl_w32(out, wp, ffi_name_sid[i] as u32)
+        wp = nspl_w8(out, wp, ffi_ret_k[i] as u32)
+        let fnp = ffi_np[i]
+        wp = nspl_w8(out, wp, fnp as u32)
+        let fpo = ffi_poff[i]
+        for k in 0 to fnp {
+            wp = nspl_w8(out, wp, ffi_pbuf[fpo + k] as u32)
+        }
+    }
+
+    // ncache + locs table
+    wp = nspl_w32(out, wp, ncache_val)
+    wp = nspl_w32(out, wp, loc_cnt as u32)
+    for i in 0 to loc_cnt {
+        wp = nspl_w32(out, wp, loc_file[i] as u32)
+        wp = nspl_w32(out, wp, loc_line[i] as u32)
+    }
+
+    // Functions table
+    wp = nspl_w32(out, wp, nfn as u32)
+    for fi in 0 to nfn {
+        let lane = splice_lane[fi]
+        if lane < 0 {
+            let rs = h_rec_start[fi]
+            let re = h_rec_end[fi]
+            for k in rs to re {
+                out[wp] = host_img[k]
+                wp = wp + 1
+            }
+        } else {
+            let mb = lane * NMETA_STRIDE
+            let nparams = meta[mb + 2]
+            let nregs = meta[mb + 3]
+            let nconst = meta[mb + 4]
+            let ncode = meta[mb + 5]
+            let const_b = meta[mb + 7]
+            let poff = patched_off[fi]
+
+            wp = nspl_w32(out, wp, h_name_sid[fi] as u32)
+            wp = nspl_w16(out, wp, nparams as u32)
+            wp = nspl_w16(out, wp, nregs as u32)
+            wp = nspl_w16(out, wp, nconst as u32)
+            wp = nspl_w32(out, wp, ncode as u32)
+            for ci in 0 to nconst {
+                let ck = consts[const_b + ci * NCONST_STRIDE]
+                if ck == NCONST_STRING {
+                    let nms = consts[const_b + ci * NCONST_STRIDE + 1]
+                    wp = nspl_w8(out, wp, NCONST_STRING as u32)
+                    wp = nspl_w64(out, wp, nm_str_map[nms] as u32, 0u)
+                } else {
+                    let lo = consts[const_b + ci * NCONST_STRIDE + 1] as u32
+                    let hi = consts[const_b + ci * NCONST_STRIDE + 2] as u32
+                    wp = nspl_w8(out, wp, NCONST_BITS as u32)
+                    wp = nspl_w64(out, wp, lo, hi)
+                }
+            }
+            for u in 0 to ncode {
+                wp = nspl_w16(out, wp, patched_code[poff + u] as u32)
+            }
+        }
+    }
+
+    // Trailer (`main_fn`, `init_fn`)
+    for k in 0 to 8 {
+        out[wp + k] = host_img[trailer_pos + k]
+    }
+    return nspl_result { true, nfn, ncpu_ok, spliced_n, out }
+}

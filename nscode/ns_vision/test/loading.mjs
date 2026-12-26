@@ -3,6 +3,8 @@ import { readFile, readdir } from 'node:fs/promises';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 
 const html = await readFile('dist/index.html', 'utf8');
+assert.match(html, /<link rel="icon" href="favicon\.png">/);
+assert.deepEqual(await readFile('dist/favicon.png'), await readFile('assets/ns_vision.png'));
 assert.match(html, /<div id="loading"[^>]*><\/div>/, 'Loading overlay must contain no visible text.');
 assert.match(html, /#loading::after\{[^}]*background:#fff/);
 assert.match(html, /#loading\[hidden\]\{display:none\}/);

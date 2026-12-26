@@ -1,0 +1,72 @@
+use gpu
+use view
+use shader
+use simd
+
+// Resolve the studio before the UI overlay so thin bones receive MSAA
+// coverage while text and icons stay at their native pixel resolution.
+let ms_color = 0u
+let ms_depth = 0u
+let resolved = 0u
+let resolve_shader = 0u
+let resolve_state = 0u
+let frame_width = 0
+let frame_height = 0
+
+fn vs_present() stage_pixel {
+    let id = shader_vertex_id()
+    let x: f32 = -1.0
+    let y: f32 = -1.0
+    if id == 1 { x = 3.0 }
+    if id == 2 { y = 3.0 }
+    return stage_pixel { float4 { x, y, 0.0, 1.0 }, float2 { x * 0.5 + 0.5, 0.5 - y * 0.5 } }
+}
+
+fn fs_present(pixel: stage_pixel) float4 {
+    return shader_sample_texture(pixel.plane)
+}
+
+fn release_targets() {
+    if ms_color != 0u { gpu_texture_destroy(ms_color) }
+    if ms_depth != 0u { gpu_texture_destroy(ms_depth) }
+    if resolved != 0u { gpu_texture_destroy(resolved) }
+    ms_color = 0u
+    ms_depth = 0u
+    resolved = 0u
+}
+
+fn resize_targets(w: i32, h: i32) {
+    if frame_width == w && frame_height == h { return }
+    release_targets()
+    frame_width = w
+    frame_height = h
+    if w < 1 || h < 1 { return }
+    if resolve_shader == 0u {
+        resolve_shader = gpu_shader_graphics(vs_present, fs_present).resource_id
+        resolve_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_ALWAYS, false, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
+    }
+    if resolve_shader == 0u { return }
+    ms_color = gpu_texture_create_msaa(w, h, GPU_PIXELFORMAT_RGBA8, 4, "Studio samples")
+    ms_depth = gpu_texture_create_msaa(w, h, GPU_PIXELFORMAT_DEPTH, 4, "Studio depth")
+    resolved = gpu_texture_create(w, h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "Studio")
+    if ms_color == 0u || ms_depth == 0u || resolved == 0u { release_targets() }
+}
+
+fn begin_studio() {
+    if resolved == 0u {
+        gpu_screen_pass_begin_depth("Character studio", 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
+        return
+    }
+    gpu_pass_begin_msaa("Character studio", ms_color, resolved, ms_depth, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
+}
+
+fn present_studio() {
+    if resolved == 0u { return }
+    gpu_screen_pass_begin("Present studio", 0.0, 0.0, 0.0, 1.0)
+    gpu_set_shader(resolve_shader)
+    gpu_set_state(resolve_state)
+    camera[0] = resolved as f32
+    gpu_set_root_data(camera, 4)
+    gpu_draw_vertices(0, 3, 1)
+    gpu_pass_end()
+}

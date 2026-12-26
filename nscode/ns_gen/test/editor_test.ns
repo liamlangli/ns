@@ -1,0 +1,48 @@
+use std
+
+fn main() {
+    let initial_params = encode_params()
+    remember(person, snapshot())
+    change_preset(2)
+    person.skin = 0x1458bbu
+    person.ink = 2
+    person.side = 0
+    person.eye_spacing = 29
+    arm_angle = -15
+    elbow_angle = 114
+    knee_angle = 77
+    let custom = encode_params()
+    assert custom != initial_params
+    restore(-1)
+    assert encode_params() == initial_params
+    restore(1)
+    assert encode_params() == custom
+    assert !import_params("{\"base\":2}")
+    assert !import_params(custom + " extra")
+    assert encode_params() == custom
+    assert import_params(initial_params)
+    assert encode_params() == initial_params
+    assert import_params(custom)
+    assert encode_params() == custom
+    // The website exports only the original FORMA fields.
+    let forma = "{\"base\":1,\"type\":3,\"height\":48,\"width\":60,\"muscle\":82,\"build\":53,\"legs\":52,\"skin\":\"#c6c5c2\",\"jaw\":50,\"nose\":50,\"eyes\":\"#84888e\",\"hairStyle\":0,\"hairLength\":50,\"hair\":\"#282529\",\"ink\":0,\"side\":1,\"inkY\":50,\"inkSize\":50,\"inkColor\":\"#45484d\",\"bend\":0,\"knee\":0,\"lod\":2,\"view\":0}"
+    assert import_params(forma)
+    assert person.body.female && person.body.height == 48
+    assert person.eye_spacing == 50 && elbow_angle == 0 && knee_angle == 0
+    assert import_params(custom)
+    assert load_models()
+    let m = new_mesh()
+    generate_human(ref m, person)
+    person.ink = 0
+    let plain = new_mesh()
+    generate_human(ref plain, person)
+    let diff = 0
+    for i in 0 to m.count {
+        let at = i * VERTEX_WORDS
+        if m.data[at + 6] != plain.data[at + 6] {
+            assert m.data[at] < 0.0
+            diff += 1
+        }
+    }
+    assert diff > 0
+}

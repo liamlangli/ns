@@ -1,0 +1,178 @@
+use ui
+use ui_icons
+
+let base_names = ["男性", "女性"]
+
+fn choice(id: i32, x: f64, cy: f64, w: f64, title: str, items: [str], selected: i32) i32 {
+    label(x, cy, title)
+    let next = dropdown(id, x + LABEL_W, cy, w - LABEL_W, items, 0, items.len, selected)
+    if next != selected { dirty = true }
+    return next
+}
+
+fn body_panel(x: f64, y: f64, w: f64) {
+    let base = 0
+    if person.body.female { base = 1 }
+    let sex = choice(0, x, y, w, "基础模型", base_names, base)
+    if sex != base { select_base(sex == 1) }
+    y += row_h
+    label(x, y, "体型预设")
+    let next = dropdown(1, x + LABEL_W, y, w - LABEL_W, presets, sex * 3, 3, preset)
+    if next != preset { change_preset(next) }
+    let b = person.body
+    b.height = slider(x, y + row_h, w, 0, "身高", b.height)
+    b.width = slider(x, y + row_h * 2.0, w, 1, "肩宽", b.width)
+    b.muscle = slider(x, y + row_h * 3.0, w, 2, "肌肉量", b.muscle)
+    b.build = slider(x, y + row_h * 4.0, w, 3, "脂肪量", b.build)
+    b.legs = slider(x, y + row_h * 5.0, w, 4, "腿长", b.legs)
+    person.body = b
+    y += row_h * 6.0
+    person.skin = palette(0, x, y, w, "肤色", skin_colors, person.skin)
+}
+
+fn face_panel(x: f64, y: f64, w: f64) {
+    person.jaw = slider(x, y, w, 6, "下颌宽度", person.jaw)
+    person.nose = slider(x, y + row_h, w, 7, "鼻部高度", person.nose)
+    person.eye_spacing = slider(x, y + row_h * 2.0, w, 8, "眼距", person.eye_spacing)
+    person.iris = palette(1, x, y + row_h * 3.0, w, "虹膜", iris_colors, person.iris)
+}
+
+fn hair_panel(x: f64, y: f64, w: f64) {
+    person.hair_style = choice(2, x, y, w, "贴图发型", hairstyles, person.hair_style)
+    person.hair_length = slider(x, y + row_h, w, 9, "发际线", person.hair_length)
+    person.hair = palette(2, x, y + row_h * 2.0, w, "发色", hair_colors, person.hair)
+}
+
+fn ink_panel(x: f64, y: f64, w: f64) {
+    person.ink = choice(3, x, y, w, "前臂图案", inks, person.ink)
+    person.side = choice(4, x, y + row_h, w, "位置", sides, person.side)
+    person.ink_y = slider(x, y + row_h * 2.0, w, 12, "高度", person.ink_y)
+    person.ink_size = slider(x, y + row_h * 3.0, w, 13, "大小", person.ink_size)
+    person.ink_color = palette(3, x, y + row_h * 4.0, w, "颜色", iris_colors, person.ink_color)
+}
+
+fn model_panel(x: f64, y: f64, w: f64) {
+    person.lod = choice(5, x, y, w, "三角面预算", levels, person.lod)
+    display_mode = choice(6, x, y + row_h, w, "预览模式", modes, display_mode)
+}
+
+let panel_rows = [8, 4, 3, 5, 5, 2]
+let pane_scroll: f64 = 0.0
+let reveal_folder = -1
+
+fn panel_content(index: i32, x: f64, y: f64, w: f64) {
+    if index == 0 { body_panel(x, y, w) }
+    if index == 1 { face_panel(x, y, w) }
+    if index == 2 { hair_panel(x, y, w) }
+    if index == 3 { ink_panel(x, y, w) }
+    if index == 4 { motion_panel(x, y, w) }
+    if index == 5 { model_panel(x, y, w) }
+}
+
+fn folder_height(index: i32) f64 {
+    if !expanded[index] { return FOLDER_H }
+    let rows = panel_rows[index]
+    if color_folder == index { rows += 4 }
+    return FOLDER_H + (rows as f64) * row_h + FOLDER_PAD * 2.0
+}
+
+fn folder(x: f64, y: f64, w: f64, index: i32) {
+    let open = expanded[index]
+    let top = y
+    let radius: f64 = 0.0
+    if index == 0 && pane_scroll == 0.0 {
+        top = tab_y
+        radius = 6.0
+    }
+    let height = y + FOLDER_H - top
+    let cy = top + height * 0.5
+    let hover = hit(tab_x, top, pane_w, height)
+    dark_heading(tab_x, top, pane_w, height, hover, radius)
+    let color = MUTED
+    let arrow = UI_ICON_CHEVRON_RIGHT
+    if open { arrow = UI_ICON_CHEVRON_DOWN }
+    if open || hover { color = BRIGHT }
+    icon(arrow, x + 6.0, cy, 13.0, color)
+    caption(x + 21.0, cy, pages[index], 13.0, color, UI_FONT_MAIN)
+    if open && hover && tool(x + w - 10.0, cy, UI_ICON_ROTATE_CCW, MUTED, true, false) {
+        reset_page(index)
+        pressed = false
+    }
+    if !hover || !pressed { return }
+    if open {
+        expanded[index] = false
+        if index == color_folder { color_folder = -1 }
+        if index == page { select_tab(-1) }
+    } else { select_tab(index) }
+    pressed = false
+}
+
+fn compact_panel() {
+    panel(tab_x, tab_y, pane_w, canvas_h - tab_y - pad)
+    tab_strip()
+    let x = tab_x + 12.0
+    let w = pane_w - 24.0
+    let top = tab_y + 44.0
+    dark_heading(tab_x, top, pane_w, row_h, false, 0.0)
+    caption(x, top + row_h * 0.5, pages[page], 12.0, BRIGHT, UI_FONT_MAIN)
+    if tool(x + w - 10.0, top + row_h * 0.5, UI_ICON_ROTATE_CCW, MUTED, true, false) { reset_page(page) }
+    let y = top + row_h * 1.5 + FOLDER_PAD
+    if color_folder == page {
+        if page == 0 { person.skin = palette(0, x, y, w, "肤色", skin_colors, person.skin) }
+        if page == 1 { person.iris = palette(1, x, y, w, "虹膜", iris_colors, person.iris) }
+        if page == 2 { person.hair = palette(2, x, y, w, "发色", hair_colors, person.hair) }
+        if page == 3 { person.ink_color = palette(3, x, y, w, "颜色", iris_colors, person.ink_color) }
+    } else { panel_content(page, x, y, w) }
+    transport(tab_x, canvas_h - pad - 40.0, pane_w)
+}
+
+fn scroll_folders(top: f64, visible: f64, total: f64, wheel: f64) {
+    if reveal_folder >= 0 {
+        let start: f64 = 0.0
+        for i in 0 to reveal_folder { start += folder_height(i) }
+        let bottom = start + folder_height(reveal_folder)
+        if start < pane_scroll { pane_scroll = start }
+        if bottom > pane_scroll + visible { pane_scroll = bottom - visible }
+        reveal_folder = -1
+    }
+    if menu_id < 0 && !exporting && active_slider < 0 && over(tab_x, top, pane_w, visible) {
+        pane_scroll -= wheel
+    }
+    pane_scroll = limit(pane_scroll, 0.0, total - visible)
+}
+
+fn controls_panel(wheel: f64) {
+    if compact {
+        compact_panel()
+        return
+    }
+    let total: f64 = 0.0
+    for i in 0 to pages.len { total += folder_height(i) }
+    let visible = limit(total, 0.0, canvas_h - tab_y - PLAYER_H - 49.0)
+    let top = tab_y + 7.0
+    panel(tab_x, tab_y, pane_w, visible + PLAYER_H + 15.0)
+    scroll_folders(top, visible, total, wheel)
+    let y = top - pane_scroll
+    clip_top = top
+    if pane_scroll == 0.0 { clip_top = tab_y }
+    clip_bottom = top + visible
+    ui_push_clip(renderer, tab_x, clip_top, pane_w, clip_bottom - clip_top)
+    let x = tab_x + PANE_PAD
+    let w = pane_w - PANE_PAD * 2.0
+    for i in 0 to pages.len {
+        let h = folder_height(i)
+        folder(x, y, w, i)
+        if expanded[i] && h > FOLDER_H {
+            if pressed && hit(x, y + FOLDER_H, w, h - FOLDER_H) { focus_folder(i) }
+            panel_content(i, x + 21.0, y + FOLDER_H + FOLDER_PAD + row_h * 0.5, w - 21.0)
+        }
+        y += h
+    }
+    ui_pop_clip(renderer)
+    clip_bottom = 0.0
+    if total > visible && over(tab_x, top, pane_w, visible) {
+        let knob = visible * visible / total
+        rounded(tab_x + pane_w - 5.0, top + pane_scroll * visible / total, 2.0, knob, 1.0, TRACK)
+    }
+    transport(tab_x, top + visible + 4.0, pane_w)
+}

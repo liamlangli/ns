@@ -67,7 +67,7 @@ static void desktop_init(void) {
     NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0);
     if ([info[SCStreamFrameInfoStatus] integerValue] != SCFrameStatusComplete) return;
     CVPixelBufferRef pixel = CMSampleBufferGetImageBuffer(sample);
-    if (!pixel) return;
+    if (!pixel || CVPixelBufferGetWidth(pixel) == 0 || CVPixelBufferGetHeight(pixel) == 0) return;
     @synchronized(self) {
         if (self.stopped) return;
         CVPixelBufferRetain(pixel);
@@ -370,6 +370,54 @@ static bool desktop_capture_policy(NSApplicationActivationPolicy policy) {
     return policy == NSApplicationActivationPolicyRegular ||
            policy == NSApplicationActivationPolicyAccessory;
 }
+static bool desktop_rect_intersects_any(CGRect frame, const CGRect *rects, size_t count) {
+    if (count == 0) return true;
+    for (size_t i = 0; i < count; ++i) {
+        if (CGRectIntersectsRect(frame, rects[i])) return true;
+    }
+    return false;
+}
+static bool desktop_window_intersects_displays(CGRect frame, NSArray<SCDisplay *> *displays) {
+    if (!displays || displays.count == 0) return true;
+    CGRect stack_rects[8];
+    CGRect *rects = stack_rects;
+    size_t count = displays.count;
+    if (count > 8) {
+        rects = (CGRect *)malloc(sizeof(CGRect) * count);
+        if (!rects) return true;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        rects[i] = displays[i].frame;
+    }
+    bool hit = desktop_rect_intersects_any(frame, rects, count);
+    if (rects != stack_rects) free(rects);
+    return hit;
+}
+static NSSet<NSNumber *> *desktop_on_screen_window_ids(void) {
+    CFArrayRef raw = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+    if (!raw) return nil;
+    NSArray<NSDictionary *> *list = CFBridgingRelease(raw);
+    NSMutableSet<NSNumber *> *ids = [NSMutableSet setWithCapacity:list.count];
+    for (NSDictionary *entry in list) {
+        NSNumber *num = entry[(__bridge NSString *)kCGWindowNumber];
+        if (!num) continue;
+        NSNumber *alpha = entry[(__bridge NSString *)kCGWindowAlpha];
+        if (alpha && alpha.doubleValue <= 0.01) continue;
+        NSNumber *sharing = entry[(__bridge NSString *)kCGWindowSharingState];
+        if (sharing && sharing.intValue == kCGWindowSharingNone) continue;
+        [ids addObject:num];
+    }
+    return ids;
+}
+static i32 desktop_classify_window(BOOL sc_on_screen, BOOL in_cg_on_screen, BOOL intersects_display, BOOL app_hidden, NSApplicationActivationPolicy policy, BOOL has_title) {
+    if (sc_on_screen && in_cg_on_screen && intersects_display && !app_hidden && desktop_capture_policy(policy)) {
+        return 1;
+    }
+    if (policy == NSApplicationActivationPolicyRegular && has_title) {
+        return 2;
+    }
+    return 0;
+}
 void desktop_refresh(void) {
     desktop_init();
     if (refreshing) return;
@@ -380,6 +428,7 @@ void desktop_refresh(void) {
         dispatch_async(dispatch_get_main_queue(), ^{
             refreshing = NO;
             if (!content) { refresh_state = -2; last_error = error.localizedDescription ?: @"Cannot enumerate desktop windows"; return; }
+            NSSet<NSNumber *> *on_screen_ids = desktop_on_screen_window_ids();
             NSMutableArray *result = [NSMutableArray array];
             NSMutableSet *visible_pids = [NSMutableSet set];
             for (SCWindow *win in content.windows) {
@@ -387,13 +436,19 @@ void desktop_refresh(void) {
                 if (!owner || owner.processID == getpid() || win.windowLayer < 0 || win.windowLayer >= kCGDockWindowLevel || win.frame.size.width < 160 || win.frame.size.height < 44) continue;
                 NSRunningApplication *running = [NSRunningApplication runningApplicationWithProcessIdentifier:owner.processID];
                 if (!running || !desktop_capture_policy(running.activationPolicy) || desktop_system_app(owner.bundleIdentifier)) continue;
-                BOOL on_screen = win.isOnScreen;
                 BOOL has_title = win.title.length > 0;
-                if (!on_screen && !has_title) continue;
+                BOOL in_cg_on_screen = !on_screen_ids || [on_screen_ids containsObject:@(win.windowID)];
+                BOOL intersects = desktop_window_intersects_displays(win.frame, content.displays);
+                i32 flags = desktop_classify_window(win.isOnScreen, in_cg_on_screen, intersects, running.hidden, running.activationPolicy, has_title);
+                if (flags == 0) continue;
                 NSString *path = running.bundleURL.path ?: @"";
                 NSString *title = has_title ? win.title : owner.applicationName;
-                [visible_pids addObject:@(owner.processID)];
-                [result addObject:@{@"id": @(win.windowID), @"pid": @(owner.processID), @"width": @((int)win.frame.size.width), @"height": @((int)win.frame.size.height), @"flags": @1, @"title": title ?: @"Window", @"path": path, @"key": [NSString stringWithFormat:@"%@\t%@", owner.bundleIdentifier ?: path, title ?: @""], @"window": win}];
+                if (flags == 1) {
+                    [visible_pids addObject:@(owner.processID)];
+                    [result addObject:@{@"id": @(win.windowID), @"pid": @(owner.processID), @"width": @((int)win.frame.size.width), @"height": @((int)win.frame.size.height), @"flags": @1, @"title": title ?: @"Window", @"path": path, @"key": [NSString stringWithFormat:@"%@\t%@", owner.bundleIdentifier ?: path, title ?: @""], @"window": win}];
+                } else {
+                    [result addObject:@{@"id": @(win.windowID), @"pid": @(owner.processID), @"width": @((int)win.frame.size.width), @"height": @((int)win.frame.size.height), @"flags": @2, @"title": title ?: @"Window", @"path": path, @"key": [NSString stringWithFormat:@"%@\t%@", owner.bundleIdentifier ?: path, title ?: @""]}];
+                }
             }
             // Apps with no remaining window can still be activated without
             // launching a second instance (the macOS equivalent of tray apps).
@@ -432,7 +487,7 @@ u64 desktop_capture_open(u64 window, i32 max_width, i32 fps) {
     desktop_init();
     if (!desktop_permission() || captures.count >= 64) return 0;
     SCWindow *target = nil;
-    for (NSDictionary *w in windows) if ([w[@"id"] unsignedLongLongValue] == window) { target = w[@"window"]; break; }
+    for (NSDictionary *w in windows) if ([w[@"flags"] intValue] == 1 && [w[@"id"] unsignedLongLongValue] == window) { target = w[@"window"]; break; }
     if (!target) return 0;
     NSDesktopCapture *cap = [NSDesktopCapture new];
     SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:target];

@@ -1,0 +1,186 @@
+// nsc/ncpu_gpu.ns
+// GPU compute runtime for nsc's full-language Nanoscript -> NSCPU v1 compiler.
+// Shares GPU device and packed source buffer (`bgpu_buf_src`) with block_gpu.ns
+// and shader_gpu.ns so shader + full-function compilation share one device.
+
+use std
+use gpu
+use shader
+use os
+use block_ir
+use block_gpu
+use ncpu_ir
+use ncpu_index
+use ncpu_kernel
+
+let ngpu_ready = false
+let ngpu_cs_compile = 0u
+
+let ngpu_buf_tables = 0ul
+let ngpu_buf_work = 0ul
+let ngpu_buf_meta = 0ul
+let ngpu_buf_consts = 0ul
+let ngpu_buf_code = 0ul
+
+let ngpu_cap_tables = 0ul
+let ngpu_cap_work = 0ul
+let ngpu_cap_meta = 0ul
+let ngpu_cap_consts = 0ul
+let ngpu_cap_code = 0ul
+
+let ngpu_last_upload_ms = 0.0d
+let ngpu_last_kernel_ms = 0.0d
+let ngpu_last_readback_ms = 0.0d
+let ngpu_last_total_ms = 0.0d
+
+fn ngpu_destroy_pipelines() void {
+    if ngpu_cs_compile != 0u { gpu_shader_destroy(ngpu_cs_compile) }
+    ngpu_cs_compile = 0u
+}
+
+fn ngpu_free_bufs() void {
+    ngpu_buf_tables = bgpu_free_one(ngpu_buf_tables)
+    ngpu_cap_tables = 0ul
+    ngpu_buf_work = bgpu_free_one(ngpu_buf_work)
+    ngpu_cap_work = 0ul
+    ngpu_buf_meta = bgpu_free_one(ngpu_buf_meta)
+    ngpu_cap_meta = 0ul
+    ngpu_buf_consts = bgpu_free_one(ngpu_buf_consts)
+    ngpu_cap_consts = 0ul
+    ngpu_buf_code = bgpu_free_one(ngpu_buf_code)
+    ngpu_cap_code = 0ul
+}
+
+fn ngpu_init() bool {
+    if !bgpu_ready {
+        ngpu_ready = false
+        if !bgpu_init() { return false }
+    }
+    if ngpu_ready { return true }
+    let target = gpu_shader_target()
+    let c_src = shader_transpile_stage(cs_ncpu_compile, target, "compute")
+    let c_ent = shader_entry(cs_ncpu_compile, target)
+    ngpu_cs_compile = gpu_shader_compute_create(c_src, c_ent)
+    if ngpu_cs_compile == 0u {
+        ngpu_destroy_pipelines()
+        return false
+    }
+    ngpu_ready = true
+    return true
+}
+
+fn ngpu_ensure_bufs(src_b: u64, tab_b: u64, work_b: u64, meta_b: u64, const_b: u64, code_b: u64) bool {
+    bgpu_buf_src = bgpu_grow(bgpu_buf_src, bgpu_cap_src, src_b, "nsc block src")
+    if src_b > bgpu_cap_src { bgpu_cap_src = src_b }
+    ngpu_buf_tables = bgpu_grow(ngpu_buf_tables, ngpu_cap_tables, tab_b, "nsc ncpu tables")
+    if tab_b > ngpu_cap_tables { ngpu_cap_tables = tab_b }
+    ngpu_buf_work = bgpu_grow(ngpu_buf_work, ngpu_cap_work, work_b, "nsc ncpu work")
+    if work_b > ngpu_cap_work { ngpu_cap_work = work_b }
+    ngpu_buf_meta = bgpu_grow(ngpu_buf_meta, ngpu_cap_meta, meta_b, "nsc ncpu meta")
+    if meta_b > ngpu_cap_meta { ngpu_cap_meta = meta_b }
+    ngpu_buf_consts = bgpu_grow(ngpu_buf_consts, ngpu_cap_consts, const_b, "nsc ncpu consts")
+    if const_b > ngpu_cap_consts { ngpu_cap_consts = const_b }
+    ngpu_buf_code = bgpu_grow(ngpu_buf_code, ngpu_cap_code, code_b, "nsc ncpu code")
+    if code_b > ngpu_cap_code { ngpu_cap_code = code_b }
+    return bgpu_buf_src != 0ul && ngpu_buf_tables != 0ul && ngpu_buf_work != 0ul &&
+           ngpu_buf_meta != 0ul && ngpu_buf_consts != 0ul && ngpu_buf_code != 0ul
+}
+
+fn ngpu_bind_slots() void {
+    gpu_set_storage_at(NCPU_BUF_SRC, bgpu_buf_src)
+    gpu_set_storage_at(NCPU_BUF_TABLES, ngpu_buf_tables)
+    gpu_set_storage_at(NCPU_BUF_WORK, ngpu_buf_work)
+    gpu_set_storage_at(NCPU_BUF_META, ngpu_buf_meta)
+    gpu_set_storage_at(NCPU_BUF_CONSTS, ngpu_buf_consts)
+    gpu_set_storage_at(NCPU_BUF_CODE, ngpu_buf_code)
+}
+
+fn ngpu_compile(nm: ncpu_module, out_meta: [i32], out_consts: [i32], out_code: [i32], src_already_on_gpu: bool) bool {
+    if !ngpu_init() { return false }
+    if nm.job_count <= 0 {
+        ngpu_last_upload_ms = 0.0d
+        ngpu_last_kernel_ms = 0.0d
+        ngpu_last_readback_ms = 0.0d
+        ngpu_last_total_ms = 0.0d
+        return true
+    }
+
+    let src_b = (nm.src_words.len * 4) as u64
+    let tab_b = (nm.tables.len * 4) as u64
+    let work_hdr_b = (nm.work_init.len * 4) as u64
+    let work_b = (nm.total_work_words * 4) as u64
+    let meta_words = nm.job_count * NMETA_STRIDE
+    let meta_b = (meta_words * 4) as u64
+    let const_b = (nm.total_const_words * 4) as u64
+    let code_b = (nm.total_code_words * 4) as u64
+    if !ngpu_ensure_bufs(src_b, tab_b, work_b, meta_b, const_b, code_b) {
+        return false
+    }
+
+    let t0 = os_time_us()
+    if !src_already_on_gpu {
+        gpu_write(bgpu_buf_src, nm.src_words, src_b)
+    }
+    gpu_write(ngpu_buf_tables, nm.tables, tab_b)
+    gpu_write(ngpu_buf_work, nm.work_init, work_hdr_b)
+    let t1 = os_time_us()
+
+    let gx = bgpu_pad64(nm.job_count)
+    ngpu_bind_slots()
+    gpu_set_shader(ngpu_cs_compile)
+    gpu_dispatch("nsc ncpu compile", gx, 1, 1)
+    gpu_wait_idle()
+    let t2 = os_time_us()
+
+    if !gpu_read(ngpu_buf_meta, out_meta, meta_b) { return false }
+    let max_const_end = 0
+    let max_code_end = 0
+    for lane in 0 to nm.job_count {
+        let mb = lane * NMETA_STRIDE
+        if out_meta[mb + 0] == BST_OK {
+            let nconst = out_meta[mb + 4]
+            let ncode = out_meta[mb + 5]
+            let code_base = out_meta[mb + 6]
+            let const_base = out_meta[mb + 7]
+            if nconst > 0 {
+                let ce = const_base + nconst * NCONST_STRIDE
+                if ce > max_const_end { max_const_end = ce }
+            }
+            if ncode > 0 {
+                let de = code_base + ncode
+                if de > max_code_end { max_code_end = de }
+            }
+        }
+    }
+    if max_const_end > 0 {
+        if !gpu_read(ngpu_buf_consts, out_consts, (max_const_end * 4) as u64) { return false }
+    }
+    if max_code_end > 0 {
+        if !gpu_read(ngpu_buf_code, out_code, (max_code_end * 4) as u64) { return false }
+    }
+    let t3 = os_time_us()
+
+    ngpu_last_upload_ms = ((t1 - t0) as f64) / 1000.0d
+    ngpu_last_kernel_ms = ((t2 - t1) as f64) / 1000.0d
+    ngpu_last_readback_ms = ((t3 - t2) as f64) / 1000.0d
+    ngpu_last_total_ms = ((t3 - t0) as f64) / 1000.0d
+    return true
+}
+
+fn ngpu_warm_kernel_only(job_count: i32) f64 {
+    if !ngpu_ready || job_count <= 0 { return 0.0d }
+    let gx = bgpu_pad64(job_count)
+    let t0 = os_time_us()
+    ngpu_bind_slots()
+    gpu_set_shader(ngpu_cs_compile)
+    gpu_dispatch("nsc ncpu compile warm", gx, 1, 1)
+    gpu_wait_idle()
+    let t1 = os_time_us()
+    return ((t1 - t0) as f64) / 1000.0d
+}
+
+fn ngpu_shutdown() void {
+    ngpu_free_bufs()
+    ngpu_destroy_pipelines()
+    ngpu_ready = false
+}

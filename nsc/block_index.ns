@@ -204,6 +204,43 @@ fn bidx_key_dot(src: str, s1: i32, l1: i32, s2: i32, l2: i32) i32 {
     return bir_make_key(h, l1 + 1 + l2)
 }
 
+fn bidx_hash_cap_for(const_cap: i32) i32 {
+    let hcap = 64
+    let want = const_cap * 2 + 16
+    loop hcap < want && hcap < 1048576 {
+        hcap = hcap * 2
+    }
+    return hcap
+}
+
+fn bidx_hash_insert(htab: [i32], hmask: i32, key: i32, idx: i32) void {
+    let slot = (key & 0x7fffffff) & hmask
+    for _step in 0 to hmask + 1 {
+        if htab[slot] < 0 {
+            htab[slot] = idx
+            return
+        }
+        slot = (slot + 1) & hmask
+    }
+}
+
+fn bidx_find_const_h(consts: [i32], count: i32, key: i32, htab: [i32], hmask: i32) i32 {
+    if hmask <= 0 {
+        return bidx_find_const(consts, count, key)
+    }
+    let slot = (key & 0x7fffffff) & hmask
+    let found = -1
+    for _step in 0 to hmask + 1 {
+        let idx = htab[slot]
+        if idx < 0 { return found }
+        if idx < count && consts[idx * BIR_CONST_STRIDE] == key {
+            found = idx
+        }
+        slot = (slot + 1) & hmask
+    }
+    return found
+}
+
 fn bidx_find_const(consts: [i32], count: i32, key: i32) i32 {
     for i in 0 to count {
         if consts[i * BIR_CONST_STRIDE] == key { return i }
@@ -213,7 +250,7 @@ fn bidx_find_const(consts: [i32], count: i32, key: i32) i32 {
 
 // Parse a simple constant atom from src[pos..end].
 // Writes [ok, val_bits, type_tag, next_pos] into out.
-fn bidx_parse_const_atom(src: str, pos: i32, end: i32, consts: [i32], const_n: i32, out: [i32]) void {
+fn bidx_parse_const_atom_h(src: str, pos: i32, end: i32, consts: [i32], const_n: i32, htab: [i32], hmask: i32, out: [i32]) void {
     out[0] = 0
     let p = bidx_skip_ws_comments(src, pos)
     if p >= end { return }
@@ -251,32 +288,37 @@ fn bidx_parse_const_atom(src: str, pos: i32, end: i32, consts: [i32], const_n: i
         if p < end && bidx_byte(src, p) == 46 {
             p = p + 1
             let frac = 0
-            let denom = 1.0
+            let den = 1
             let fd = 0
+            let st_tail = 0
             loop p < end && bidx_is_digit(bidx_byte(src, p)) {
-                if fd < 7 {
-                    frac = frac * 10 + (bidx_byte(src, p) - 48)
-                    denom = denom * 10.0
+                let dg = bidx_byte(src, p) - 48
+                if fd < 9 {
+                    frac = frac * 10 + dg
+                    den = den * 10
                     fd = fd + 1
+                } else if dg != 0 {
+                    st_tail = 1
                 }
                 p = p + 1
             }
-            if p < end && (bidx_byte(src, p) == 100 || bidx_byte(src, p) == 68) { return }
+            if p < end && (bidx_byte(src, p) == 100 || bidx_byte(src, p) == 68 || bidx_byte(src, p) == 101 || bidx_byte(src, p) == 69) { return }
             if p < end && (bidx_byte(src, p) == 102 || bidx_byte(src, p) == 70) { p = p + 1 }
-            let fv: f32 = (whole as f32) + (frac as f32) / denom
-            if neg { fv = 0.0 - fv }
+            let fbits = bir_dec_f32_bits(whole, frac, den, st_tail)
+            if neg && fbits != 0 { fbits = bir_eval_fneg(fbits) }
             out[0] = 1
-            out[1] = f32_bits(fv) as i32
+            out[1] = fbits
             out[2] = BTY_F32
             out[3] = p
             return
         }
+        if p < end && (bidx_byte(src, p) == 101 || bidx_byte(src, p) == 69) { return }
         if p < end && (bidx_byte(src, p) == 102 || bidx_byte(src, p) == 70) {
             p = p + 1
-            let fv: f32 = whole as f32
-            if neg { fv = 0.0 - fv }
+            let fbits = bir_dec_f32_bits(whole, 0, 1, 0)
+            if neg && fbits != 0 { fbits = bir_eval_fneg(fbits) }
             out[0] = 1
-            out[1] = f32_bits(fv) as i32
+            out[1] = fbits
             out[2] = BTY_F32
             out[3] = p
             return
@@ -319,7 +361,7 @@ fn bidx_parse_const_atom(src: str, pos: i32, end: i32, consts: [i32], const_n: i
                 p = p2
             }
         }
-        let idx = bidx_find_const(consts, const_n, key)
+        let idx = bidx_find_const_h(consts, const_n, key, htab, hmask)
         if idx >= 0 {
             let v = consts[idx * BIR_CONST_STRIDE + 1]
             let ty = consts[idx * BIR_CONST_STRIDE + 2]
@@ -334,8 +376,13 @@ fn bidx_parse_const_atom(src: str, pos: i32, end: i32, consts: [i32], const_n: i
     }
 }
 
-fn bidx_parse_const_expr(src: str, pos: i32, end: i32, consts: [i32], const_n: i32, out: [i32]) void {
-    bidx_parse_const_atom(src, pos, end, consts, const_n, out)
+fn bidx_parse_const_atom(src: str, pos: i32, end: i32, consts: [i32], const_n: i32, out: [i32]) void {
+    let empty_h = [i32](1)
+    bidx_parse_const_atom_h(src, pos, end, consts, const_n, empty_h, 0, out)
+}
+
+fn bidx_parse_const_expr_h(src: str, pos: i32, end: i32, consts: [i32], const_n: i32, htab: [i32], hmask: i32, out: [i32]) void {
+    bidx_parse_const_atom_h(src, pos, end, consts, const_n, htab, hmask, out)
     if out[0] == 0 { return }
     let lhs = out[1]
     let ty = out[2]
@@ -353,7 +400,7 @@ fn bidx_parse_const_expr(src: str, pos: i32, end: i32, consts: [i32], const_n: i
         if ch == 47 { bop = BOP_DIV }
         if bop == 0 { break }
         if ch == 47 && q + 1 < end && (bidx_byte(src, q + 1) == 47 || bidx_byte(src, q + 1) == 42) { break }
-        bidx_parse_const_atom(src, q + 1, end, consts, const_n, rhs_buf)
+        bidx_parse_const_atom_h(src, q + 1, end, consts, const_n, htab, hmask, rhs_buf)
         if rhs_buf[0] == 0 || rhs_buf[2] != ty { break }
         if ty == BTY_F32 {
             let fop = BOP_FADD
@@ -370,6 +417,11 @@ fn bidx_parse_const_expr(src: str, pos: i32, end: i32, consts: [i32], const_n: i
     out[1] = lhs
     out[2] = ty
     out[3] = p
+}
+
+fn bidx_parse_const_expr(src: str, pos: i32, end: i32, consts: [i32], const_n: i32, out: [i32]) void {
+    let empty_h = [i32](1)
+    bidx_parse_const_expr_h(src, pos, end, consts, const_n, empty_h, 0, out)
 }
 
 fn bidx_parse_fn_sig(src: str, lparen: i32, rparen: i32, body_open: i32, structs: [i32]) i32 {
@@ -514,17 +566,7 @@ fn bidx_find_matching_paren(src: str, open_pos: i32) i32 {
 }
 
 fn bidx_estimate_fn_cap(src: str) i32 {
-    let n = src.len
-    let rough = 0
-    let p = 0
-    loop p + 2 <= n {
-        if bidx_byte(src, p) == 102 && bidx_byte(src, p + 1) == 110 {
-            rough = rough + 1
-            p = p + 2
-        } else {
-            p = p + 1
-        }
-    }
+    let rough = src.len / 8 + 16
     if rough < 4 { return 4 }
     return rough
 }
@@ -561,27 +603,11 @@ fn bidx_build_size_order(raw_meta: [i32], count: i32) [i32] {
 }
 
 fn bidx_estimate_const_cap(src: str) i32 {
-    let n = src.len
-    let rough = 16
-    for i in 0 to n {
-        let c = bidx_byte(src, i)
-        if c == 44 || c == 61 { rough = rough + 1 }
-    }
-    return rough
+    return src.len / 32 + 64
 }
 
 fn bidx_estimate_struct_cap(src: str) i32 {
-    let n = src.len
-    let rough = 0
-    let p = 0
-    loop p + 6 <= n {
-        if bidx_byte(src, p) == 115 && bidx_byte(src, p + 1) == 116 && bidx_byte(src, p + 2) == 114 {
-            rough = rough + 1
-            p = p + 3
-        } else {
-            p = p + 1
-        }
-    }
+    let rough = src.len / 14 + 16
     if rough < 4 { return 4 }
     return rough
 }
@@ -659,6 +685,13 @@ fn bidx_collect_structs(src: str) [i32] {
         }
         let c = bidx_byte(src, p)
         if c == 123 {
+            if depth == 0 {
+                let bc = bidx_find_matching_brace(src, p)
+                if bc > p {
+                    p = bc + 1
+                    continue
+                }
+            }
             depth = depth + 1
             p = p + 1
             continue
@@ -668,7 +701,7 @@ fn bidx_collect_structs(src: str) [i32] {
             p = p + 1
             continue
         }
-        if depth == 0 && bidx_match_kw6(src, p, 115, 116, 114, 117, 99, 116) {
+        if c == 115 && depth == 0 && bidx_match_kw6(src, p, 115, 116, 114, 117, 99, 116) {
             let q = bidx_skip_ws_comments(src, p + 6)
             let ns = q
             loop q < n && bidx_is_alnum(bidx_byte(src, q)) { q = q + 1 }
@@ -706,7 +739,12 @@ fn bidx_index_source_ex(src: str, max_insts: i32, bucket_sort: bool) block_modul
     let raw_names = [str](cap)
     let const_cap = bidx_estimate_const_cap(src)
     let raw_consts = [i32](const_cap * BIR_CONST_STRIDE)
+    let hcap = bidx_hash_cap_for(const_cap)
+    let hmask = hcap - 1
+    let const_htab = [i32](hcap)
+    for hi in 0 to hcap { const_htab[hi] = -1 }
     let const_n = 0
+    let enum_n = 0
     let stable = bidx_collect_structs(src)
     let atom_out = [i32](4)
     let count = 0
@@ -721,6 +759,13 @@ fn bidx_index_source_ex(src: str, max_insts: i32, bucket_sort: bool) block_modul
         }
         let c = bidx_byte(src, p)
         if c == 123 {
+            if depth == 0 {
+                let bc = bidx_find_matching_brace(src, p)
+                if bc > p {
+                    p = bc + 1
+                    continue
+                }
+            }
             depth = depth + 1
             p = p + 1
             continue
@@ -730,7 +775,7 @@ fn bidx_index_source_ex(src: str, max_insts: i32, bucket_sort: bool) block_modul
             p = p + 1
             continue
         }
-        if depth == 0 && bidx_match_kw3(src, p, 108, 105, 116) {
+        if c == 108 && depth == 0 && bidx_match_kw3(src, p, 108, 105, 116) {
             let q = bidx_skip_ws_comments(src, p + 3)
             let ns = q
             loop q < n && bidx_is_alnum(bidx_byte(src, q)) { q = q + 1 }
@@ -747,28 +792,35 @@ fn bidx_index_source_ex(src: str, max_insts: i32, bucket_sort: bool) block_modul
             if nl > 0 && r < n && bidx_byte(src, r) == 61 && const_n < const_cap {
                 let line_end = r + 1
                 loop line_end < n && bidx_byte(src, line_end) != 10 && bidx_byte(src, line_end) != 59 {
-                    line_end = line_end + 1
+                    let sk = bidx_skip_comment_or_str(src, line_end)
+                    if sk > line_end {
+                        line_end = sk
+                    } else {
+                        line_end = line_end + 1
+                    }
                 }
-                bidx_parse_const_expr(src, r + 1, line_end, raw_consts, const_n, atom_out)
+                bidx_parse_const_expr_h(src, r + 1, line_end, raw_consts, const_n, const_htab, hmask, atom_out)
                 if atom_out[0] != 0 {
                     let val_b = atom_out[1]
                     let ty = atom_out[2]
                     if force_ty == BTY_F32 && ty == BTY_INT {
-                        val_b = f32_bits(val_b as f32) as i32
+                        val_b = bir_dec_f32_bits(val_b, 0, 1, 0)
                         ty = BTY_F32
                     }
+                    let ckey = bidx_key_span(src, ns, nl)
                     let cb = const_n * BIR_CONST_STRIDE
-                    raw_consts[cb] = bidx_key_span(src, ns, nl)
+                    raw_consts[cb] = ckey
                     raw_consts[cb + 1] = val_b
                     raw_consts[cb + 2] = ty
                     raw_consts[cb + 3] = 0
+                    bidx_hash_insert(const_htab, hmask, ckey, const_n)
                     const_n = const_n + 1
                 }
                 p = line_end
                 continue
             }
         }
-        if depth == 0 && bidx_match_kw4(src, p, 101, 110, 117, 109) {
+        if c == 101 && depth == 0 && bidx_match_kw4(src, p, 101, 110, 117, 109) {
             let q = bidx_skip_ws_comments(src, p + 4)
             let es = q
             loop q < n && bidx_is_alnum(bidx_byte(src, q)) { q = q + 1 }
@@ -799,19 +851,22 @@ fn bidx_index_source_ex(src: str, max_insts: i32, bucket_sort: bool) block_modul
                         mp = bidx_skip_ws_comments(src, mp)
                         let val = next_val
                         if mp < bclose && bidx_byte(src, mp) == 61 {
-                            bidx_parse_const_atom(src, mp + 1, bclose, raw_consts, const_n, atom_out)
+                            bidx_parse_const_atom_h(src, mp + 1, bclose, raw_consts, const_n, const_htab, hmask, atom_out)
                             if atom_out[0] != 0 && atom_out[2] == BTY_INT {
                                 val = atom_out[1]
                                 mp = atom_out[3]
                             }
                         }
                         if const_n < const_cap {
+                            let ekey = bidx_key_dot(src, es, el, ms, ml)
                             let cb = const_n * BIR_CONST_STRIDE
-                            raw_consts[cb] = bidx_key_dot(src, es, el, ms, ml)
+                            raw_consts[cb] = ekey
                             raw_consts[cb + 1] = val
                             raw_consts[cb + 2] = BTY_INT
                             raw_consts[cb + 3] = 0
+                            bidx_hash_insert(const_htab, hmask, ekey, const_n)
                             const_n = const_n + 1
+                            enum_n = enum_n + 1
                         }
                         next_val = val + 1
                         loop mp < bclose && bidx_byte(src, mp) != 44 && bidx_byte(src, mp) != 10 && bidx_byte(src, mp) != 59 {
@@ -824,7 +879,7 @@ fn bidx_index_source_ex(src: str, max_insts: i32, bucket_sort: bool) block_modul
                 }
             }
         }
-        if depth == 0 && bidx_match_fn_kw(src, p) {
+        if c == 102 && depth == 0 && bidx_match_fn_kw(src, p) {
             let fn_start = p
             let q = bidx_skip_ws_comments(src, p + 2)
             let name_start = q
@@ -909,11 +964,31 @@ fn bidx_index_source_ex(src: str, max_insts: i32, bucket_sort: bool) block_modul
     for i in 0 to count {
         names[i] = raw_names[i]
     }
-    let ct_n = BIR_CONST_HDR + const_n * BIR_CONST_STRIDE
+    let final_hcap = bidx_hash_cap_for(const_n)
+    let final_hmask = final_hcap - 1
+    let htab_off = BIR_CONST_HDR + const_n * BIR_CONST_STRIDE
+    let ct_n = htab_off + final_hcap
     let ctable = [i32](ct_n)
     ctable[0] = const_n
+    ctable[1] = htab_off
+    ctable[2] = final_hmask
+    ctable[3] = enum_n
     for i in 0 to const_n * BIR_CONST_STRIDE {
         ctable[BIR_CONST_HDR + i] = raw_consts[i]
+    }
+    for i in 0 to final_hcap {
+        ctable[htab_off + i] = -1
+    }
+    for i in 0 to const_n {
+        let ckey = raw_consts[i * BIR_CONST_STRIDE]
+        let slot = (ckey & 0x7fffffff) & final_hmask
+        for _step in 0 to final_hcap {
+            if ctable[htab_off + slot] < 0 {
+                ctable[htab_off + slot] = i
+                break
+            }
+            slot = (slot + 1) & final_hmask
+        }
     }
     let words = bidx_pack_source(src)
     return block_module { count, count, max_insts, words, meta, fns, names, ctable, stable }

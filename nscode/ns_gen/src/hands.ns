@@ -1,0 +1,50 @@
+use simd
+use std
+
+// Two cached absolute swings per phalanx, relative to the wrist.
+let hand_q = [float4](60)
+let curl_angles = [0.34, 0.85, 1.12, 1.18, 2.53, 3.45]
+
+fn finger_target(forward: float3, inward: float3, across: float3, digit: i32, link: i32, grip: i32) float3 {
+    if digit == 0 {
+        if grip == 0 { return forward + inward * 0.46 + across * 0.23 }
+        if link == 2 { return forward * 0.38 - across }
+        return forward + inward * 0.74 - across * 0.48
+    }
+    let angle = curl_angles[grip * 3 + link] + ((digit - 2) as f32) * 0.06
+    return forward * (cos(angle) as f32) + inward * (sin(angle) as f32) + across * ((2.5 - (digit as f32)) * 0.029)
+}
+
+fn prepare_hand(side: i32) {
+    let first = 24 + side * 15
+    let forward = normalize(mesh.joints[first + 6] - mesh.joints[9 + side * 7])
+    let across = normalize(project_plane(mesh.joints[first + 3] - mesh.joints[first + 12], forward))
+    let inward = cross(forward, across) * side_sign(side)
+    for digit in 0 to 5 {
+        for grip in 0 to 2 {
+            let previous = neutral
+            for link in 0 to 3 {
+                let id = first + digit * 3 + link
+                let tip = mesh.tips[side * 5 + digit]
+                if link < 2 { tip = mesh.joints[id + 1] }
+                let target = finger_target(forward, inward, across, digit, link, grip)
+                let from = turn(previous, tip - mesh.joints[id])
+                previous = qmul(aim(from, target), previous)
+                hand_q[grip * 30 + id - 24] = previous
+            }
+        }
+    }
+}
+
+fn pose_hand(side: i32) {
+    let wrist = world_q[9 + side * 7]
+    let grip = motion_grips[motion_mode]
+    for i in 0 to 15 {
+        let k = side * 15 + i
+        let hand = wrist
+        if duration() > 0.0 {
+            hand = qmul(wrist, qslerp(hand_q[k], hand_q[30 + k], grip))
+        }
+        world_q[24 + k] = hand
+    }
+}

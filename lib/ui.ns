@@ -373,6 +373,11 @@ ref fn ui_panel_touch_update(r: ref ui_renderer, touch: i32, tracked: bool, x: f
 // Fill the whole drawable, insets included, ignoring the current clip.
 ref fn ui_fill_surface(r: ref ui_renderer, rgba: u32)
 
+// Upload an 8-bit coverage mask once. Draw it with ui_atlas_draw_region's tint.
+fn ui_atlas_mask(r: ref ui_renderer, alpha: [u8], width: i32, height: i32) i32 {
+    return ui_atlas_mask_raw(r, alpha, alpha.len, width, height)
+}
+
 // Load an image file into a renderer-owned atlas texture. PNG/JPEG channel
 // layouts are normalized to RGBA by the native UI library.
 ref fn ui_atlas_load(r: ref ui_renderer, path: str) i32
@@ -637,3 +642,6 @@ ref fn ui_pack_rgba_floats(r: f64, g: f64, b: f64, a: f64) u32
 // Normalise a `#rrggbb(aa)` string into 0..1 float channels.
 
 // Interpolate colours / whole themes by `t` in 0..1.
+
+// Internal FFI for ui_atlas_mask. Pass the full array length.
+ref fn ui_atlas_mask_raw(r: ref ui_renderer, alpha: [u8], count: i32, width: i32, height: i32) i32

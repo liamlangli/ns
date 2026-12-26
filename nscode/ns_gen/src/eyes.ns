@@ -1,0 +1,62 @@
+use std
+use simd
+
+fn eye_vertex(m: ref gen_mesh, center: float3, normal: float3, iris: u32) {
+    let at = m.count * VERTEX_WORDS
+    set_xyz(m.data, at, center + normal * (m.scale * 0.14))
+    set_xyz(m.data, at + 3, normal)
+    let tint = 0xe8e4dfu
+    if normal.z > 0.87 { tint = iris }
+    if normal.z > 0.98 { tint = 0x121417u }
+    set_xyz(m.data, at + 6, rgb(tint) * 0.56)
+    m.data[at + 9] = 0.5 + normal.x * 14.0 / 1024.0
+    m.data[at + 10] = 1.0 - (16.0 + normal.y * 14.0) / 1024.0
+    for j in 11 to 19 { m.data[at + j] = 0.0 }
+    m.data[at + 11] = 5.0
+    m.data[at + 15] = 1.0
+    m.count += 1
+}
+
+fn eye_triangle(m: ref gen_mesh, a: i32, b: i32, c: i32) {
+    m.indices[m.index_count] = a
+    m.indices[m.index_count + 1] = b
+    m.indices[m.index_count + 2] = c
+    m.index_count += 3
+}
+
+fn eye_sphere(m: ref gen_mesh, center: float3, w: i32, h: i32, iris: u32) {
+    let first = m.count
+    for y in 0 to (h + 1) {
+        let theta = 3.141592653589793 * (y as f64) / (h as f64)
+        for x in 0 to (w + 1) {
+            let phi = 6.283185307179586 * (x as f64) / (w as f64)
+            let n = float3 {
+                (0.0 - cos(phi) * sin(theta)) as f32,
+                cos(theta) as f32, (sin(phi) * sin(theta)) as f32
+            }
+            eye_vertex(m, center, n, iris)
+        }
+    }
+    for y in 0 to h {
+        for x in 0 to w {
+            let b = first + y * (w + 1) + x
+            let d = b + w + 1
+            if y > 0 { eye_triangle(m, b + 1, b, d + 1) }
+            if y < h - 1 { eye_triangle(m, b, d, d + 1) }
+        }
+    }
+}
+
+fn append_eyes(m: ref gen_mesh, src: [f32], q: morph_params, c: character) {
+    for i in 0 to 2 {
+        let center = morph(src, EYE_BASE + i * 15, q)
+        if i == 0 { m.eye_center = to_metres(m, center) }
+        if c.lod >= 2 {
+            center.z += 0.001
+            eye_sphere(m, to_metres(m, center), 12, 11, c.iris)
+        } else {
+            center.z += 0.009
+            eye_sphere(m, to_metres(m, center), 8, 6, c.iris)
+        }
+    }
+}

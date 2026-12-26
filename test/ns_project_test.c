@@ -379,7 +379,7 @@ int main(void) {
               "Xcode configuration escapes executable paths without embedding shell-breaking quotes.");
     ns_expect(text_has(xgenerated, "-Wno-shorten-64-to-32") && !text_has(xgenerated, "ZSTD") &&
                   !text_has(pbx, "\"-framework\", AppIntents") &&
-                  text_has(pbx, "NSProjectGeneratorVersion = 25") &&
+                  text_has(pbx, "NSProjectGeneratorVersion = 26") &&
                   text_has(pbx, "XROS_DEPLOYMENT_TARGET = 26.0"),
               "Xcode configuration keeps intentional embedded ABI narrowing quiet without linking unused AppIntents services.");
     ns_expect(text_has(pbx, "Cook Textures") && text_has(pbx, "--platform") &&
@@ -420,7 +420,7 @@ int main(void) {
                                  "DEVELOPMENT_TEAM = IOSDEBUG1;") &&
                   replace_text_after(pbx, "4E5350520000004800000016 /* Release */", "DEVELOPMENT_TEAM = \"\";",
                                      "DEVELOPMENT_TEAM = IOSRELSE2;") &&
-                  replace_text_after(pbx, "NSProjectGeneratorVersion = 25;", "NSProjectGeneratorVersion = 25;",
+                  replace_text_after(pbx, "NSProjectGeneratorVersion = 26;", "NSProjectGeneratorVersion = 26;",
                                      "NSProjectGeneratorVersion = 18;"),
               "project test simulates iOS signing choices before a structural refresh.");
     ns_expect(ns_project_generate_xcode(&app), "Xcode structural project refresh succeeds.");
@@ -442,7 +442,7 @@ int main(void) {
 
     char native_only_root[] = "/tmp/ns-project-native-only-app-XXXXXX";
     ns_expect(mkdtemp(native_only_root) != ns_null, "project test creates native-only app fixture directory.");
-    ns_project_spec native_only = app_spec(native_only_root, runtime, "use http\nfn main() {}\n", ns_null);
+    ns_project_spec native_only = app_spec(native_only_root, runtime, "use external_ffi\nfn main() {}\n", ns_null);
     ns_expect(!ns_project_generate_xcode(&native_only),
               "generated portable Apple apps reject an external FFI module.");
 
@@ -507,6 +507,12 @@ int main(void) {
                   text_has(linked_ios_plist, "$(PRODUCT_BUNDLE_IDENTIFIER)"),
               "display_name labels the app, escaped, without changing its identifier.");
     linked_app.display_name = ns_str_null;
+    ns_expect(!text_has(linked_ios_plist, "CADisableMinimumFrameDurationOnPhone"), "default timing does not opt into high refresh.");
+    linked_app.linked_source = ns_str_cstr((i8*)"use view\nfn main() { view_set_frame_per_second(v, 120) }\n");
+    ns_expect(ns_project_generate_xcode(&linked_app) &&
+                  text_has(linked_ios_plist, "<key>CADisableMinimumFrameDurationOnPhone</key><true/>") &&
+                  !text_has(linked_mac_plist, "CADisableMinimumFrameDurationOnPhone"),
+              "explicit frame rates opt into ProMotion on iPhone.");
     ns_expect(!text_has(linked_ios_plist, "UIFileSharingEnabled"),
               "apps that keep no documents do not appear in the Files app.");
     linked_app.linked_source = ns_str_cstr((i8*)"use os\nfn main() { os_documents_dir(\"demo\") }\n");

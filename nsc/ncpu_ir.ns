@@ -1,0 +1,514 @@
+// nsc/ncpu_ir.ns
+// Shared ISA opcodes (matching include/ns_cpu_isa.h), type descriptors,
+// runtime helper IDs, FFI ABI kinds, buffer slot bindings, and flat table
+// strides for nsc's full-language GPU NSCPU bytecode compiler.
+
+use std
+
+// ---- GPU storage buffer slots (0..5) --------------------------------------
+lit NCPU_BUF_SRC = 0
+lit NCPU_BUF_TABLES = 1
+lit NCPU_BUF_WORK = 2
+lit NCPU_BUF_META = 3
+lit NCPU_BUF_CONSTS = 4
+lit NCPU_BUF_CODE = 5
+
+// ---- Type encoding (single 32-bit i32: base | flags) ----------------------
+lit NTY_UNKNOWN = 0
+lit NTY_VOID = 1
+lit NTY_BOOL = 2
+lit NTY_I8 = 3
+lit NTY_U8 = 4
+lit NTY_I16 = 5
+lit NTY_U16 = 6
+lit NTY_I32 = 7
+lit NTY_U32 = 8
+lit NTY_I64 = 9
+lit NTY_U64 = 10
+lit NTY_F32 = 11
+lit NTY_F64 = 12
+lit NTY_STR = 13
+lit NTY_FP4 = 14
+lit NTY_ANY = 15
+lit NTY_STRUCT_BASE = 64
+lit NTY_BASE_MASK = 65535
+lit NTY_ARR = 65536
+lit NTY_REF = 131072
+
+// ---- NSCPU v1 ISA opcodes (exact match to include/ns_cpu_isa.h) -----------
+lit N_OP_NOP = 0
+lit N_OP_MOV = 1
+lit N_OP_ZERO = 2
+lit N_OP_ADD = 3
+lit N_OP_SUB = 4
+lit N_OP_MUL = 5
+lit N_OP_DIVS = 6
+lit N_OP_DIVU = 7
+lit N_OP_MODS = 8
+lit N_OP_MODU = 9
+lit N_OP_AND = 10
+lit N_OP_OR = 11
+lit N_OP_XOR = 12
+lit N_OP_SHL = 13
+lit N_OP_SHRS = 14
+lit N_OP_SHRU = 15
+lit N_OP_NEG = 16
+lit N_OP_NOT = 17
+lit N_OP_ADDW = 18
+lit N_OP_SUBW = 19
+lit N_OP_MULW = 20
+lit N_OP_SHLW = 21
+lit N_OP_NEGW = 22
+lit N_OP_ADDI = 23
+lit N_OP_FADD64 = 24
+lit N_OP_FSUB64 = 25
+lit N_OP_FMUL64 = 26
+lit N_OP_FDIV64 = 27
+lit N_OP_FADD32 = 28
+lit N_OP_FSUB32 = 29
+lit N_OP_FMUL32 = 30
+lit N_OP_FDIV32 = 31
+lit N_OP_FNEG64 = 32
+lit N_OP_FNEG32 = 33
+lit N_OP_EQ = 34
+lit N_OP_NE = 35
+lit N_OP_LTS = 36
+lit N_OP_LES = 37
+lit N_OP_LTU = 38
+lit N_OP_LEU = 39
+lit N_OP_FEQ64 = 40
+lit N_OP_FNE64 = 41
+lit N_OP_FLT64 = 42
+lit N_OP_FLE64 = 43
+lit N_OP_FEQ32 = 44
+lit N_OP_FNE32 = 45
+lit N_OP_FLT32 = 46
+lit N_OP_FLE32 = 47
+lit N_OP_JMP = 48
+lit N_OP_BNZ = 49
+lit N_OP_BEQ = 50
+lit N_OP_BNE = 51
+lit N_OP_BLTS = 52
+lit N_OP_BLES = 53
+lit N_OP_BLTU = 54
+lit N_OP_BLEU = 55
+lit N_OP_BFEQ64 = 56
+lit N_OP_BFNE64 = 57
+lit N_OP_BFLT64 = 58
+lit N_OP_BFLE64 = 59
+lit N_OP_BFEQ32 = 60
+lit N_OP_BFNE32 = 61
+lit N_OP_BFLT32 = 62
+lit N_OP_BFLE32 = 63
+lit N_OP_SEXT8 = 64
+lit N_OP_ZEXT8 = 65
+lit N_OP_SEXT16 = 66
+lit N_OP_ZEXT16 = 67
+lit N_OP_SEXT32 = 68
+lit N_OP_ZEXT32 = 69
+lit N_OP_I2F64 = 70
+lit N_OP_I2F32 = 71
+lit N_OP_F64TOI = 72
+lit N_OP_F32TOI = 73
+lit N_OP_F32TO64 = 74
+lit N_OP_F64TO32 = 75
+lit N_OP_LD8S = 76
+lit N_OP_LD8U = 77
+lit N_OP_LD16S = 78
+lit N_OP_LD16U = 79
+lit N_OP_LD32 = 80
+lit N_OP_LD32U = 81
+lit N_OP_LD64 = 82
+lit N_OP_LDX64 = 83
+lit N_OP_ST8 = 84
+lit N_OP_ST16 = 85
+lit N_OP_ST32 = 86
+lit N_OP_ST64 = 87
+lit N_OP_STCOPY = 88
+lit N_OP_AIDX8S = 89
+lit N_OP_AIDX8U = 90
+lit N_OP_AIDX16S = 91
+lit N_OP_AIDX16U = 92
+lit N_OP_AIDX32 = 93
+lit N_OP_AIDX32U = 94
+lit N_OP_AIDX64 = 95
+lit N_OP_ASLOT = 96
+lit N_OP_AST8 = 97
+lit N_OP_AST16 = 98
+lit N_OP_AST32 = 99
+lit N_OP_AST64 = 100
+lit N_OP_ASTCOPY = 101
+lit N_OP_GGET = 102
+lit N_OP_GSET = 103
+lit N_OP_CALL = 104
+lit N_OP_CALLI = 105
+lit N_OP_RT = 106
+lit N_OP_FFI = 107
+lit N_OP_FNADDR = 108
+lit N_OP_RET = 109
+lit N_OP_ASSERT = 110
+lit N_OP_TRAP = 111
+lit N_OP_DEBUG = 112
+
+// ---- NSCPU constant kinds & FFI ABI kinds (include/ns_cpu_isa.h) ----------
+lit NCONST_BITS = 0
+lit NCONST_STRING = 1
+
+lit NFFI_VOID = 0
+lit NFFI_I8 = 1
+lit NFFI_U8 = 2
+lit NFFI_I16 = 3
+lit NFFI_U16 = 4
+lit NFFI_I32 = 5
+lit NFFI_U32 = 6
+lit NFFI_I64 = 7
+lit NFFI_F32 = 8
+lit NFFI_F64 = 9
+lit NFFI_STR = 10
+lit NFFI_REF = 11
+lit NFFI_ARRAY = 12
+
+// ---- Canonical runtime helper IDs (NS_CPU_RT) -----------------------------
+lit NRT_ALLOC = 0
+lit NRT_CLONE = 1
+lit NRT_ARRAY_NEW = 2
+lit NRT_STRCAT = 3
+lit NRT_STRCMP = 4
+lit NRT_FMODF = 5
+lit NRT_FMOD = 6
+lit NRT_ITOS = 7
+lit NRT_UTOS = 8
+lit NRT_BTOS = 9
+lit NRT_FMTF = 10
+lit NRT_FP4_ENCODE = 11
+lit NRT_FP4_DECODE = 12
+lit NRT_SCOPE_ENTER = 13
+lit NRT_SCOPE_LEAVE = 14
+lit NRT_PROMOTE_STR = 15
+lit NRT_PROMOTE_BLOCK = 16
+lit NRT_PIN = 17
+lit NRT_PIN_STR = 18
+lit NRT_PIN_ARRAY = 19
+lit NRT_PIN_REF = 20
+lit NRT_PIN_ALL = 21
+lit NRT_PRINT = 22
+lit NRT_OPEN = 23
+lit NRT_READ = 24
+lit NRT_WRITE = 25
+lit NRT_CLOSE = 26
+lit NRT_SQRT = 27
+lit NRT_SIN = 28
+lit NRT_COS = 29
+lit NRT_TAN = 30
+lit NRT_ASIN = 31
+lit NRT_ACOS = 32
+lit NRT_ATAN2 = 33
+lit NRT_FLOOR = 34
+lit NRT_CEIL = 35
+lit NRT_EXP = 36
+lit NRT_EXP2 = 37
+lit NRT_LOG2 = 38
+lit NRT_POW = 39
+lit NRT_FTOS = 40
+lit NRT_STOF = 41
+lit NRT_SUBSTR = 42
+lit NRT_UNESCAPE = 43
+lit NRT_UTF8_LEN = 44
+lit NRT_F32_BITS = 45
+lit NRT_F32_FROM_BITS = 46
+lit NRT_FP4_BITS = 47
+lit NRT_SH_HOST_BIND = 48
+lit NRT_SH_HOST_BIND2 = 49
+lit NRT_SH_HOST_BUF = 50
+lit NRT_SH_HOST_BUF_U32 = 51
+lit NRT_SH_HOST_ROOT = 52
+lit NRT_SH_HOST_INV = 53
+lit NRT_SH_HOST_SWAP = 54
+lit NRT_SH_HOST_REL = 55
+lit NRT_SH_SRC_HASH = 56
+lit NRT_COUNT = 57
+
+// ---- Callable, Symbol, and Literal kinds ----------------------------------
+lit NCALL_FN = 1
+lit NCALL_RT = 2
+lit NCALL_FFI = 3
+lit NCALL_UNSUPPORTED = 4
+
+lit NSYM_LIT_BITS = 1
+lit NSYM_LIT_STR = 2
+lit NSYM_GLOBAL = 3
+lit NSYM_UNSUPPORTED = 4
+lit NSYM_TYPE_ALIAS = 5
+
+lit NLIT_INT = 1
+lit NLIT_FLT = 2
+lit NLIT_STR = 3
+
+// ---- NCPU_BUF_TABLES header & record strides ------------------------------
+lit NTAB_HDR = 16
+lit NTAB_FN_STRIDE = 12
+lit NTAB_ST_STRIDE = 6
+lit NTAB_FLD_STRIDE = 5
+lit NTAB_SYM_STRIDE = 7
+lit NTAB_LIT_STRIDE = 5
+
+// fn_tab word offsets
+lit NFN_KEY = 0
+lit NFN_NOFF = 1
+lit NFN_NLEN = 2
+lit NFN_KIND = 3
+lit NFN_TARGET = 4
+lit NFN_POFF = 5
+lit NFN_PCNT = 6
+lit NFN_RET = 7
+lit NFN_LPAREN = 8
+lit NFN_RPAREN = 9
+lit NFN_BOPEN = 10
+lit NFN_BCLOSE = 11
+
+// st_tab word offsets
+lit NST_KEY = 0
+lit NST_NOFF = 1
+lit NST_NLEN = 2
+lit NST_BYTES = 3
+lit NST_FOFF = 4
+lit NST_FCNT_FLAGS = 5
+
+// field_tab word offsets
+lit NFLD_KEY = 0
+lit NFLD_NOFF = 1
+lit NFLD_NLEN = 2
+lit NFLD_OFF = 3
+lit NFLD_NTY_SZ = 4
+
+// sym_tab word offsets
+lit NSYM_KEY = 0
+lit NSYM_NOFF = 1
+lit NSYM_NLEN = 2
+lit NSYM_KIND = 3
+lit NSYM_NTY = 4
+lit NSYM_VAL0 = 5
+lit NSYM_VAL1 = 6
+
+// lit_tab word offsets
+lit NLIT_POS = 0
+lit NLIT_KFLAGS = 1
+lit NLIT_LO = 2
+lit NLIT_HI = 3
+lit NLIT_F32 = 4
+
+// NCPU_BUF_WORK job header & NCPU_BUF_META strides
+lit NJOB_HDR = 4
+lit NJOB_STRIDE = 8
+lit NMETA_STRIDE = 8
+lit NCONST_STRIDE = 3
+
+// Temporary constant register tag during single-pass code emission
+lit NREG_CONST_TAG = 32768
+
+// ---- Token & operator tags for GPU/CPU byte compiler ----------------------
+lit NTOK_EOF = 0
+lit NTOK_IDENT = 1
+lit NTOK_NUM = 2
+lit NTOK_STR = 3
+lit NTOK_FMT = 4
+lit NTOK_PUNC = 5
+lit NTOK_OP = 6
+
+lit NBOP_NONE = 0
+lit NBOP_LAND = 1
+lit NBOP_LOR = 2
+lit NBOP_EQ = 3
+lit NBOP_NE = 4
+lit NBOP_LT = 5
+lit NBOP_LE = 6
+lit NBOP_GT = 7
+lit NBOP_GE = 8
+lit NBOP_SHL = 9
+lit NBOP_SHR = 10
+lit NBOP_ADD = 11
+lit NBOP_SUB = 12
+lit NBOP_MUL = 13
+lit NBOP_DIV = 14
+lit NBOP_MOD = 15
+lit NBOP_AND = 16
+lit NBOP_OR = 17
+lit NBOP_XOR = 18
+
+lit NUOP_NEG = 101
+lit NUOP_NOT = 102
+lit NUOP_BNOT = 103
+lit NUOP_REF = 104
+
+// ---- Precomputed 31-bit bir_make_key constants ----------------------------
+lit NKEY_LET = 50945130
+lit NKEY_LIT = 50945254
+lit NKEY_IF = 33574126
+lit NKEY_ELSE = 69147850
+lit NKEY_LOOP = 69359157
+lit NKEY_FOR = 50939672
+lit NKEY_IN = 33574134
+lit NKEY_TO = 33574476
+lit NKEY_RETURN = 110636161
+lit NKEY_BREAK = 94157710
+lit NKEY_CONTINUE = 146574264
+lit NKEY_ASSERT = 106586775
+lit NKEY_TRUE = 69600543
+lit NKEY_FALSE = 97352626
+lit NKEY_NIL = 50947168
+lit NKEY_AS = 33573891
+lit NKEY_REF = 50950882
+lit NKEY_FN = 33574041
+lit NKEY_OPS = 50948353
+lit NKEY_DO = 33573980
+lit NKEY_MATCH = 87047252
+lit NKEY_ASYNC = 93283595
+lit NKEY_AWAIT = 93379557
+lit NKEY_USE = 50954198
+lit NKEY_MOD = 50946385
+
+lit NKEY_VOID = 69656869
+lit NKEY_BOOL = 69061243
+lit NKEY_I8 = 33574080
+lit NKEY_U8 = 33574452
+lit NKEY_I16 = 50940573
+lit NKEY_U16 = 50952105
+lit NKEY_I32 = 50940631
+lit NKEY_U32 = 50952163
+lit NKEY_I64 = 50940726
+lit NKEY_U64 = 50952258
+lit NKEY_F32 = 50937748
+lit NKEY_F64 = 50937843
+lit NKEY_STR = 50952320
+lit NKEY_FP4 = 50939641
+lit NKEY_ANY = 50934843
+lit NKEY_TYPE = 69607115
+
+lit NKEY_LEN = 50945124
+lit NKEY_SIZE = 69562258
+lit NKEY_CAP = 50936353
+
+// ---- Pure scalar type query helpers (valid in GPU compute shaders) --------
+fn nir_base(nty: i32) i32 {
+    return nty & NTY_BASE_MASK
+}
+
+fn nir_is_arr(nty: i32) bool {
+    return (nty & NTY_ARR) != 0
+}
+
+fn nir_is_ref(nty: i32) bool {
+    return (nty & NTY_REF) != 0
+}
+
+fn nir_is_struct_val(nty: i32) bool {
+    return (nty & (NTY_ARR | NTY_REF)) == 0 && (nty & NTY_BASE_MASK) >= NTY_STRUCT_BASE
+}
+
+fn nir_is_struct_any(nty: i32) bool {
+    return (nty & NTY_ARR) == 0 && (nty & NTY_BASE_MASK) >= NTY_STRUCT_BASE
+}
+
+fn nir_is_float(nty: i32) bool {
+    if (nty & (NTY_ARR | NTY_REF)) != 0 { return false }
+    let b = nty & NTY_BASE_MASK
+    return b == NTY_F32 || b == NTY_F64
+}
+
+fn nir_is_int(nty: i32) bool {
+    if (nty & (NTY_ARR | NTY_REF)) != 0 { return false }
+    let b = nty & NTY_BASE_MASK
+    return b >= NTY_I8 && b <= NTY_U64
+}
+
+fn nir_is_num(nty: i32) bool {
+    if (nty & (NTY_ARR | NTY_REF)) != 0 { return false }
+    let b = nty & NTY_BASE_MASK
+    return b >= NTY_BOOL && b <= NTY_F64
+}
+
+fn nir_is_unsigned(nty: i32) bool {
+    if (nty & (NTY_ARR | NTY_REF)) != 0 { return false }
+    let b = nty & NTY_BASE_MASK
+    return b == NTY_U8 || b == NTY_U16 || b == NTY_U32 || b == NTY_U64 || b == NTY_FP4
+}
+
+fn nir_is_heap(nty: i32) bool {
+    if (nty & (NTY_ARR | NTY_REF)) != 0 { return true }
+    let b = nty & NTY_BASE_MASK
+    return b == NTY_STR || b >= NTY_STRUCT_BASE
+}
+
+fn nir_prim_type_from_key(key: i32) i32 {
+    if key == NKEY_VOID { return NTY_VOID }
+    if key == NKEY_BOOL { return NTY_BOOL }
+    if key == NKEY_I8 { return NTY_I8 }
+    if key == NKEY_U8 { return NTY_U8 }
+    if key == NKEY_I16 { return NTY_I16 }
+    if key == NKEY_U16 { return NTY_U16 }
+    if key == NKEY_I32 || key == NKEY_TYPE { return NTY_I32 }
+    if key == NKEY_U32 { return NTY_U32 }
+    if key == NKEY_I64 { return NTY_I64 }
+    if key == NKEY_U64 { return NTY_U64 }
+    if key == NKEY_F32 { return NTY_F32 }
+    if key == NKEY_F64 { return NTY_F64 }
+    if key == NKEY_STR { return NTY_STR }
+    if key == NKEY_FP4 { return NTY_FP4 }
+    if key == NKEY_ANY { return NTY_ANY }
+    return NTY_UNKNOWN
+}
+
+fn nir_op_prec(bop: i32) i32 {
+    if bop == NBOP_LAND || bop == NBOP_LOR { return 2 }
+    if bop == NBOP_EQ || bop == NBOP_NE { return 3 }
+    if bop == NBOP_LT || bop == NBOP_LE || bop == NBOP_GT || bop == NBOP_GE { return 4 }
+    if bop == NBOP_SHL || bop == NBOP_SHR { return 5 }
+    if bop == NBOP_ADD || bop == NBOP_SUB { return 6 }
+    if bop == NBOP_MUL || bop == NBOP_DIV || bop == NBOP_MOD { return 7 }
+    if bop == NBOP_AND || bop == NBOP_OR || bop == NBOP_XOR { return 8 }
+    return 0
+}
+
+fn nir_ffi_kind(nty: i32, is_ret: bool) i32 {
+    if nir_is_arr(nty) {
+        if is_ret { return NFFI_I64 }
+        return NFFI_ARRAY
+    }
+    if nir_is_ref(nty) {
+        if is_ret { return NFFI_I64 }
+        return NFFI_REF
+    }
+    let b = nty & NTY_BASE_MASK
+    if b == NTY_STR { return NFFI_STR }
+    if b >= NTY_STRUCT_BASE {
+        if is_ret { return NFFI_I64 }
+        return NFFI_REF
+    }
+    if b == NTY_VOID {
+        if is_ret { return NFFI_VOID }
+        return NFFI_I64
+    }
+    if b == NTY_I8 { return NFFI_I8 }
+    if b == NTY_U8 || b == NTY_FP4 { return NFFI_U8 }
+    if b == NTY_I16 { return NFFI_I16 }
+    if b == NTY_U16 { return NFFI_U16 }
+    if b == NTY_BOOL || b == NTY_I32 { return NFFI_I32 }
+    if b == NTY_U32 { return NFFI_U32 }
+    if b == NTY_F32 { return NFFI_F32 }
+    if b == NTY_F64 { return NFFI_F64 }
+    return NFFI_I64
+}
+
+// Signed/unsigned scalar byte size in compact NSCPU layout (< 0 means unsigned load)
+fn nir_load_size(nty: i32) i32 {
+    if nir_is_ref(nty) { return 8 }
+    if nir_is_arr(nty) { return -4 }
+    let b = nty & NTY_BASE_MASK
+    if b == NTY_I8 { return 1 }
+    if b == NTY_U8 || b == NTY_FP4 { return -1 }
+    if b == NTY_I16 { return 2 }
+    if b == NTY_U16 { return -2 }
+    if b == NTY_BOOL || b == NTY_U32 || b == NTY_STR { return -4 }
+    if b == NTY_I64 || b == NTY_U64 || b == NTY_F64 || b == NTY_ANY { return 8 }
+    return 4
+}

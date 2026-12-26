@@ -1,0 +1,53 @@
+use std
+use json
+
+fn check_payload(m: ref gen_mesh, data: [u8], start: i32) {
+    for i in 0 to m.count {
+        let at = start + i * GLB_STRIDE
+        let row = i * VERTEX_WORDS
+        for k in 0 to 11 {
+            assert asset_word(data, at + k * 4) == f32_bits(m.data[row + k])
+        }
+        for j in 0 to 4 {
+            assert data[at + 44 + j] == (m.data[row + 11 + j] as u8)
+            assert asset_word(data, at + 48 + j * 4) == f32_bits(m.data[row + 15 + j])
+        }
+    }
+    let indices = start + m.count * GLB_STRIDE
+    for i in 0 to m.index_count {
+        let at = indices + 2 * i
+        assert (data[at] as i32) + 256 * (data[at + 1] as i32) == m.indices[i]
+    }
+    let matrices = indices + m.index_count * 2
+    for i in 0 to BONE_COUNT {
+        let at = matrices + i * 64
+        for k in 0 to 4 { assert asset_word(data, at + 20 * k) == f32_bits(1.0) }
+        let p = m.joints[i]
+        assert f32_from_bits(asset_word(data, at + 48)) + p.x == 0.0
+        assert f32_from_bits(asset_word(data, at + 52)) + p.y == 0.0
+        assert f32_from_bits(asset_word(data, at + 56)) + p.z == 0.0
+    }
+}
+
+fn main() {
+    assert load_models()
+    let m = new_mesh()
+    generate_human(ref m, default_character())
+    let data = encode_glb(ref m)
+    assert asset_word(data, 0) == 0x46546c67u
+    assert asset_word(data, 4) == 2u
+    assert asset_word(data, 8) == (data.len as u32)
+    assert asset_word(data, 16) == 0x4e4f534au
+    let size = m.count * GLB_STRIDE + m.index_count * 2 + BONE_COUNT * 64
+    let padded = asset_word(data, 12) as i32
+    assert padded % 4 == 0 && data.len == padded + 28 + size
+    assert asset_word(data, padded + 20) == (size as u32)
+    assert asset_word(data, padded + 24) == 0x004e4942u
+    let schema = glb_schema(ref m)
+    for j in 0 to schema.len { assert data[20 + j] == (schema[j] as u8) }
+    let doc = json_parse(schema)
+    assert doc.ok
+    check_payload(ref m, data, 28 + padded)
+    let small: f32 = -0.000043326734
+    assert (stof(bound_number(small)) as f32) == small
+}

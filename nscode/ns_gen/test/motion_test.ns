@@ -1,0 +1,75 @@
+use std
+use simd
+
+// Positions in metres sampled from FORMA-Code-Assets' makePlayer at the
+// original 10k presets. Check interpolation, the feet and a curled finger.
+fn check_sample(mode: i32, phase: f64, joint: i32, expected: float3) {
+    select_motion(mode)
+    motion_time = phase * duration()
+    update_pose()
+    assert distance(posed_joints[joint], expected) < 0.00002
+}
+
+fn check_clips() {
+    let end = 0
+    let count = 0
+    let rest = mesh.joints[9]
+    for i in 0 to motion_labels.len {
+        select_motion(i)
+        if duration() > 0.0 {
+            assert end == motion_offsets[i]
+            end += (motion_steps[i] + 1) * TRACK_STRIDE
+            count += 1
+        }
+        advance_motion(duration() * 0.397)
+        update_pose()
+        for k in 1 to BONE_COUNT {
+            let size = distance(posed_joints[k], posed_joints[mesh.parents[k]])
+            assert absolute(size - length(rest_offset(k))) < 0.00002
+            assert distance(preview_transform(k, mesh.joints[k]), posed_joints[k]) < 0.00002
+        }
+        advance_motion(duration())
+        assert playing == motion_loops[i]
+        if !playing { assert motion_time == duration() }
+        update_pose()
+    }
+    assert count == 34 && end == TRACK_WORDS
+    assert distance(rest, mesh.joints[9]) < 0.000001
+}
+
+fn check_timing() {
+    assert motion_mode == IDLE && playing
+    assert duration() == 2.5
+    advance_motion(2.75)
+    assert motion_time == 0.25
+    playing = false
+    advance_motion(1.0)
+    assert motion_time == 0.25
+    speed_index = 0
+    playing = true
+    advance_motion(1.0)
+    assert motion_time == 0.5
+    speed_index = 2
+    elbow_angle = 60
+    select_motion(A_POSE)
+    assert elbow_angle == 0 && !playing
+}
+
+fn main() {
+    assert load_models() && load_motion()
+    check_timing()
+    let c = default_character()
+    generate_human(ref mesh, c)
+    prepare_motion()
+    check_clips()
+    check_sample(IDLE, 0.0, 9, float3 { 0.330639, 0.886745, 0.063602 })
+    check_sample(IDLE, 0.0, 12, float3 { 0.212638, 0.075401, 0.138360 })
+    check_sample(T_POSE, 0.0, 9, float3 { 0.751329, 1.485606, 0.022257 })
+    check_sample(5, 0.397, 19, float3 { -0.096909, 0.344948, 0.492517 })
+    check_sample(16, 1.0, 26, float3 { 0.284878, 0.736777, 0.406082 })
+    c.body = body_preset(3)
+    generate_human(ref mesh, c)
+    prepare_motion()
+    check_sample(28, 0.397, 5, float3 { -0.077042, 1.558165, 0.044428 })
+    check_sample(7, 0.0, 9, float3 { 0.423684, 0.409096, -0.142209 })
+}

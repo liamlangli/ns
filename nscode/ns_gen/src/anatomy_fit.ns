@@ -1,0 +1,403 @@
+use simd
+use std
+
+// Fit in A pose, then let the same 54 GPU skinning matrices drive both meshes.
+struct body_envelope {
+    hip: float3,
+    breadth: f32,
+    scale: f32,
+    head: f32,
+    pelvis: f32,
+    heel: f32,
+    toe: f32,
+    low: f32,
+    step: f32
+}
+
+let profile_back = [f32](65)
+let profile_front = [f32](65)
+
+fn measure_body() body_envelope {
+    let hip = mix(mesh.joints[10], mesh.joints[17], 0.5)
+    let scale = (mesh.joints[5].y - hip.y) / 0.69
+    let heel: f32 = 1.0
+    let toe: f32 = -1.0
+    let top: f32 = 0.0
+    for i in 0 to mesh.count {
+        let p = xyz(mesh.data, i * VERTEX_WORDS)
+        if p.y > top { top = p.y }
+        if p.y >= mesh.joints[12].y + 0.01 || p.x <= 0.0 { continue }
+        if p.z < heel { heel = p.z }
+        if p.z > toe { toe = p.z }
+    }
+    let low = hip.y - 0.13 * scale
+    return body_envelope { hip, (mesh.joints[7].x - mesh.joints[14].x) / 0.38,
+        scale, (top - mesh.joints[5].y) / 0.149, (mesh.joints[10].x - mesh.joints[17].x) / 0.212,
+        heel, toe, low, (top - low) / 64.0 }
+}
+
+// Scatter each skin sample into nearby slices of the torso profile.
+fn measure_trunk(e: body_envelope) {
+    for k in 0 to 65 {
+        profile_back[k] = 1.0
+        profile_front[k] = -1.0
+    }
+    let radius = e.scale * 0.025
+    for i in 0 to mesh.count {
+        let p = xyz(mesh.data, i * VERTEX_WORDS)
+        if absolute(p.x) >= e.scale * 0.105 || p.y < e.low - radius { continue }
+        let a = bounded(((p.y - e.low - radius) / e.step) as i32, 0, 64)
+        let b = bounded(((p.y - e.low + radius) / e.step) as i32, 0, 64)
+        for k in a to (b + 1) {
+            if absolute(p.y - e.low - (k as f32) * e.step) >= radius { continue }
+            if p.z < profile_back[k] { profile_back[k] = p.z }
+            if p.z > profile_front[k] { profile_front[k] = p.z }
+        }
+    }
+    let back = e.hip.z - 0.07
+    let front = e.hip.z + 0.09
+    for k in 0 to 65 {
+        if profile_back[k] <= profile_front[k] {
+            back = profile_back[k]
+            front = profile_front[k]
+        }
+        profile_back[k] = back
+        profile_front[k] = front
+    }
+}
+
+fn trunk_z(e: body_envelope, y: f32, ratio: f32) f32 {
+    let t = limit((y - e.low) / e.step, 0.0, 63.999) as f32
+    let k = t as i32
+    let f = t - (k as f32)
+    let back = profile_back[k] + (profile_back[k + 1] - profile_back[k]) * f
+    let front = profile_front[k] + (profile_front[k + 1] - profile_front[k]) * f
+    return back + (front - back) * ratio
+}
+
+fn rib_point(e: body_envelope, p: float3) float3 {
+    let height = (mesh.joints[5].y - e.hip.y) / 0.62
+    let y = e.hip.y + (0.114 + p.y * 0.916) * height
+    let chest = smooth_mask((p.y - 0.24) / 0.16) * smooth_mask((p.z + 0.05) / 0.08)
+    let ratio = 0.47 + p.z * 3.25 + 0.115 * chest
+    return float3 { p.x * e.breadth * 0.92, y, trunk_z(e, y, ratio) }
+}
+
+fn spine_point(e: body_envelope, p: float3) float3 {
+    let height = (mesh.joints[5].y - e.hip.y) / 0.62
+    let y = e.hip.y + (0.115 + p.y) * height
+    let ratio = 0.315 + (p.z + 0.036) * 2.8 - 0.09 * smooth_mask((p.y - 0.39) / 0.10)
+    return float3 { p.x * e.scale, y, trunk_z(e, y, ratio) }
+}
+
+fn fit_trunk(e: body_envelope, id: i32) {
+    let part = parts[id]
+    for i in 0 to part.count {
+        let p = surface_point(part, i)
+        let v = p
+        if id == RIBS { v = rib_point(e, p) } else { v = spine_point(e, p) }
+        let j = 0
+        loop j < 4 && v.y >= mesh.joints[j + 1].y { j += 1 }
+        let w = smooth_mask((v.y - mesh.joints[j].y) / (mesh.joints[j + 1].y - mesh.joints[j].y))
+        // The upper chest follows the thorax, including the clavicle sockets.
+        if id == RIBS && j >= 3 {
+            j = 3
+            w = 0.0
+        }
+        bone_vertex(part.base + i, v, j, j + 1, w)
+    }
+}
+
+fn fit_axial(e: body_envelope) {
+    measure_trunk(e)
+    fit_trunk(e, SPINE)
+    fit_trunk(e, RIBS)
+    // Register the sockets to the morphed eye line, keeping jaw and skull together.
+    let eyes = mesh.eye_center
+    let face = float3 { 0.0, eyes.y, eyes.z }
+    let orbit = float3 { 0.0, 0.562, 0.070 }
+    let width = limit(absolute(eyes.x) / (0.033 * e.head), 0.90, 0.96) as f32
+    for id in SKULL to (JAW + 1) {
+        let part = parts[id]
+        for i in 0 to part.count {
+            let p = surface_point(part, i) - orbit
+            let v = face + float3 { p.x * width, p.y, p.z } * e.head
+            bone_vertex(part.base + i, v, 5, 0, 0.0)
+        }
+    }
+    let sacrum = parts[SACRUM]
+    for i in 0 to sacrum.count {
+        let p = surface_point(sacrum, i)
+        // Seat the lateral wings against the ilia without moving the spine base.
+        let wing = p.x / 0.047
+        let z = p.z * 0.66 + 0.084 - 0.030 * wing * wing
+        let v = e.hip + float3 { p.x * 1.21, p.y + 0.04, z } * e.pelvis
+        bone_vertex(sacrum.base + i, v, 0, 0, 0.0)
+    }
+}
+
+fn mirrored(p: float3, side: i32) float3 {
+    return float3 { p.x * side_sign(side), p.y, p.z }
+}
+
+// Preserve transverse dimensions while fitting the original longitudinal
+// axis between two measured pivots. The clavicle blends into the thorax.
+fn fit_segment(side: i32, id: i32, joint: i32, a: float3, b: float3, width: f32) {
+    let part = parts[id + side * PART_COUNT]
+    let source = mirrored(part.end - part.origin, side)
+    let axis = normalize(source)
+    let size = length(b - a) / length(source)
+    let rot = aim(source, b - a)
+    for i in 0 to part.count {
+        let p = mirrored(surface_point(part, i) - part.origin, side)
+        let v = a + turn(rot, p * width + axis * (dot(p, axis) * (size - width)))
+        if id >= FEMUR && id <= FIBULA {
+            leg_vertex(part.base + i, v, joint, side, id)
+            continue
+        }
+        let w: f32 = 0.0
+        if id == CLAVICLE {
+            let breadth = (mesh.joints[7].x - mesh.joints[14].x) / 0.38
+            w = 1.0 - smooth_mask((absolute(v.x) / breadth - 0.028) / 0.136)
+        }
+        bone_vertex(part.base + i, v, joint, 3, w)
+    }
+}
+
+fn fit_arm(e: body_envelope, side: i32) {
+    let arm = 7 + 7 * side
+    let top = mesh.joints[20 + side]
+    let blade = parts[SCAPULA + side * PART_COUNT]
+    for i in 0 to blade.count {
+        let p = surface_point(blade, i)
+        let v = top + float3 { (p.x * 1.12 + 0.003) * side_sign(side) * e.breadth,
+            (p.y - 0.003) * e.scale, (p.z * 0.62 + 0.020) * e.scale }
+        let d = absolute(top.x) - absolute(v.x)
+        if top.y - v.y > d { d = top.y - v.y }
+        let w = 0.84 * smooth_mask((d / e.scale - 0.012) / 0.114)
+        bone_vertex(blade.base + i, v, 20 + side, 3, w)
+    }
+    // Medial attachment on the top edge of the OpenSim sternum.
+    let notch = rib_point(e, float3 { 0.014, 0.377, 0.021 })
+    let collar = mirrored(notch + float3 { 0.005, -0.002, 0.012 } * e.scale, side)
+    fit_segment(side, CLAVICLE, arm - 1, collar, top, e.scale * 0.83)
+    fit_segment(side, HUMERUS, 22 + side, mesh.joints[arm], mesh.joints[arm + 1], e.scale * 0.98)
+    for id in RADIUS to (ULNA + 1) {
+        fit_segment(side, id, arm + 1, mesh.joints[arm + 1], mesh.joints[arm + 2], e.scale * 0.8)
+    }
+}
+
+let first_part = [16, 1, 5, 9, 13]
+let palm_offsets = [0.0, 0.315, 0.1, -0.115, -0.34]
+
+fn fit_digit(side: i32, digit: i32, base: float3, scale: f32) {
+    let joint = 24 + side * 15 + digit * 3
+    let id = FINGERS + first_part[digit]
+    let size = scale * 0.69
+    if digit == 0 {
+        size = scale * 0.72
+    } else {
+        let d = mesh.joints[joint] - base
+        fit_segment(side, id - 1, 9 + side * 7, base + d * 0.012, base + d * 0.988, scale * 0.68)
+    }
+    for link in 0 to 3 {
+        let a = mesh.joints[joint + link]
+        let end = mesh.tips[side * 5 + digit]
+        let fraction: f32 = 0.732
+        if link < 2 {
+            end = mesh.joints[joint + link + 1]
+            fraction = 0.988
+        }
+        fit_segment(side, id + link, joint + link, a + (end - a) * 0.012, a + (end - a) * fraction, size)
+    }
+}
+
+fn fit_hand(side: i32) {
+    let first = 24 + side * 15
+    let wrist = 9 + side * 7
+    let origin = mesh.joints[wrist]
+    let forward = normalize(mesh.joints[first + 6] - origin)
+    let span = mesh.joints[first + 3] - mesh.joints[first + 12]
+    let radial = normalize(project_plane(span, forward))
+    let inward = cross(forward, radial) * side_sign(side)
+    let palm = length(mesh.joints[first + 6] - origin)
+    let scale = palm / 0.104
+    let carpus = origin + forward * (palm * 0.155)
+    let part = parts[CARPUS + side * PART_COUNT]
+    for i in 0 to part.count {
+        let p = surface_point(part, i)
+        let v = carpus + radial * ((p.x + 0.005) * length(span) / 0.069) +
+            forward * ((-0.217 - p.y) * scale) + inward * ((p.z + 0.231) * scale * 0.8)
+        bone_vertex(part.base + i, v, wrist, 0, 0.0)
+    }
+    for digit in 0 to 5 {
+        let base = carpus + radial * (palm_offsets[digit] * length(span)) + forward * (0.008 * scale)
+        fit_digit(side, digit, base, scale)
+    }
+}
+
+// Intersect upward edges with a horizontal plane. This also samples rings
+// between sparse rows of the low-poly mesh, independent of vertex density.
+fn leg_center(origin: float3, side: i32) float3 {
+    let left: f32 = 1.0
+    let right: f32 = -1.0
+    let back: f32 = 1.0
+    let front: f32 = -1.0
+    let sign = side_sign(side)
+    for i in 0 to mesh.surface_indices {
+        let at = mesh.indices[i] * VERTEX_WORDS
+        if mesh.data[at + 1] > origin.y || mesh.data[at] * sign <= 0.0 { continue }
+        let next = i + 1
+        if i % 3 == 2 { next = i - 2 }
+        let dst = mesh.indices[next] * VERTEX_WORDS
+        if mesh.data[dst + 1] <= origin.y { continue }
+        let a = xyz(mesh.data, at)
+        let b = xyz(mesh.data, dst)
+        let p = mix(a, b, (origin.y - a.y) / (b.y - a.y))
+        if p.x < left { left = p.x }
+        if p.x > right { right = p.x }
+        if p.z < back { back = p.z }
+        if p.z > front { front = p.z }
+    }
+    if left > right { return origin }
+    return float3 { (left + right) * 0.5, origin.y, (back + front) * 0.5 }
+}
+
+// The lower pelvis follows the leg creases during flexion. Blend both
+// thighs at the pubic symphysis so the two halves cannot pull apart.
+fn pelvis_vertex(index: i32, v: float3, local: float3, side: i32) {
+    let follow = 0.435 * smooth_mask((0.005 - local.y) / 0.074)
+    let across = 0.5 * (1.0 - smooth_mask(absolute(local.x) / 0.036))
+    bone_vertex(index, v, 0, 10 + side * 7, follow)
+    let at = index * VERTEX_WORDS
+    anatomy.data[at + 13] = (17 - side * 7) as f32
+    anatomy.data[at + 16] = follow * (1.0 - across)
+    anatomy.data[at + 17] = follow * across
+}
+
+fn fit_pelvis(e: body_envelope, side: i32) {
+    let pelvis = parts[PELVIS + side * PART_COUNT]
+    for i in 0 to pelvis.count {
+        let p = mirrored(surface_point(pelvis, i), side)
+        let local = float3 { p.x * 0.97, p.y * 0.92 + 0.035, p.z * 0.87 + 0.074 }
+        // Leave clearance for the skin fold over the anterior iliac crest.
+        let crest = smooth_mask(local.y / 0.042) * smooth_mask((absolute(local.x) - 0.079) / 0.028)
+        local.x -= side_sign(side) * 0.006 * crest
+        local.z = local.z * 0.96 - 0.007 * crest
+        pelvis_vertex(pelvis.base + i, e.hip + local * e.pelvis, local, side)
+    }
+}
+
+// Share motion across the joint surfaces, with a smooth falloff to the
+// rigid shafts. Coarse knees need more clearance around the condyles.
+fn leg_vertex(index: i32, v: float3, joint: i32, side: i32, id: i32) {
+    let height = mesh.joints[joint].y - mesh.joints[joint + 1].y
+    if id == FEMUR {
+        let knee = mesh.joints[joint + 1]
+        let end = smooth_mask((knee.y - v.y) / (0.18 * height) + 1.0)
+        let roll: f32 = 0.35
+        if mesh.lod < 2 { roll = 0.45 }
+        bone_vertex(index, v, joint, joint + 1, roll * end)
+        return
+    }
+    let p = fit_shin(v, joint, side, id)
+    let top: f32 = 0.0
+    if id == TIBIA {
+        top = unit(1.0 - (mesh.joints[joint].y - v.y) / (0.25 * height))
+        // Keep the posterior lip of the plateau clear of the knee fold.
+        p.z += height * 0.002 * top * top
+    }
+    bone_vertex(index, p, joint, joint - 1, 0.18 * top * top)
+}
+
+// Fit the narrower lower shin around the line between the actual joints.
+fn fit_shin(v: float3, joint: i32, side: i32, id: i32) float3 {
+    let knee = mesh.joints[joint]
+    let ankle = mesh.joints[joint + 1]
+    let height = knee.y - ankle.y
+    let t = unit((knee.y - v.y) / height)
+    let lower = smooth_mask((t - 0.45) / 0.35)
+    let axis = mix(knee, ankle, t)
+    let p = v
+    p.x += (axis.x - v.x) * (0.15 * lower)
+    if id == TIBIA { p.x += side_sign(side) * height * 0.0055 * lower }
+    p.z -= height * 0.008 * smooth_mask(t / 0.38)
+    return p
+}
+
+fn fit_leg(e: body_envelope, side: i32) {
+    let leg = 10 + 7 * side
+    let hip = mesh.joints[leg]
+    let knee = mesh.joints[leg + 1]
+    let ankle = mesh.joints[leg + 2]
+    let thigh = mix(hip, knee, 0.5)
+    let calf = mix(knee, ankle, 0.36)
+    let shin = mix(knee, ankle, 0.85)
+    let center = leg_center(knee, side)
+    let socket = hip + (leg_center(thigh, side) - thigh) * 0.72
+    let lower = leg_center(shin, side) - shin
+    let offset = leg_center(calf, side) - calf
+    // OpenSim's condyles sit medial to the femur axis and lateral to
+    // the tibia axis. Align their articular surfaces on the knee section.
+    let outward = side_sign(side)
+    let distal = center + float3 { 0.004 * outward, 0.003, -0.003 } * e.scale
+    let plateau = center + float3 { -0.005 * outward, -0.006, 0.004 } * e.scale
+    let base = ankle + lower * 0.22 + axis_y * (0.006 * e.scale)
+    fit_segment(side, FEMUR, leg, socket, distal, e.scale * 0.73)
+    let shin_width: f32 = 0.68
+    if mesh.lod == 0 { shin_width = 0.63 }
+    for id in TIBIA to (FIBULA + 1) {
+        fit_segment(side, id, leg + 1, plateau + offset * 0.28, base, e.scale * shin_width)
+    }
+    fit_patella(e, side, leg, center)
+}
+
+fn fit_patella(e: body_envelope, side: i32, leg: i32, center: float3) {
+    let cap = parts[PATELLA + side * PART_COUNT]
+    for i in 0 to cap.count {
+        let p = surface_point(cap, i)
+        let v = center + float3 { p.x * side_sign(side), p.y - 0.025, p.z + 0.029 } * (0.93 * e.scale)
+        bone_vertex(cap.base + i, v, leg, leg + 1, 0.46)
+    }
+}
+
+fn fit_foot(e: body_envelope, side: i32) {
+    let joint = 12 + side * 7
+    let ankle = mesh.joints[joint]
+    let foot_scale = (e.toe - e.heel) / 0.266
+    let talus = parts[TALUS + side * PART_COUNT]
+    for i in 0 to talus.count {
+        let p = mirrored(surface_point(talus, i), side)
+        let v = ankle + p * foot_scale + float3 { 0.003 * side_sign(side), -0.011, -0.006 } * e.scale
+        bone_vertex(talus.base + i, v, joint, 0, 0.0)
+    }
+    for id in FOOT to (TOES + 1) {
+        let part = parts[id + side * PART_COUNT]
+        let offset: f32 = 0.01
+        if id == TOES { offset = 0.189 }
+        for i in 0 to part.count {
+            let p = surface_point(part, i)
+            let t = (p.z + offset) / 0.266
+            let arch = 1.0 - smooth_mask((t - 0.20) / 0.31)
+            let spread = smooth_mask((t - 0.45) / 0.24)
+            let width = 0.55 + 0.14 * spread
+            let x = ankle.x + side_sign(side) * (p.x * width + 0.005 - 0.012 * spread) * foot_scale
+            let z = e.heel + (e.toe - e.heel) * (0.09 + 0.82 * t)
+            let y = ankle.y * (0.26 + p.y * 9.5 + arch * (0.06 + p.y * 2.8))
+            bone_vertex(part.base + i, float3 { x, y, z }, joint, 0, 0.0)
+        }
+    }
+}
+
+fn fit_anatomy() {
+    let e = measure_body()
+    fit_axial(e)
+    for side in 0 to 2 {
+        fit_arm(e, side)
+        fit_hand(side)
+        fit_pelvis(e, side)
+        fit_leg(e, side)
+        fit_foot(e, side)
+    }
+    anatomy_normals()
+}

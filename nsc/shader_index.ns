@@ -1,0 +1,929 @@
+// nsc/shader_index.ns
+// Single-pass top-level indexer for nsc's GPU shader compiler.
+// Collects shader entries (vs_*, fs_*, ps_*, cs_*), candidate helper fns,
+// full shader struct definitions (up to 64 fields), and compile-time numeric
+// `lit` declarations, packing an O(1) hash-indexed fn_buf for GPU upload.
+
+use std
+use block_ir
+use block_index
+use shader_ir
+
+lit SIDX_MAX_STRUCTS = 128
+lit SIDX_MAX_FIELDS = 64
+
+struct sh_struct_def {
+    name: str,
+    name_key: i32,
+    field_count: i32,
+    field_off: i32,
+    is_mrt: bool,
+    has_pos: bool
+}
+
+struct sh_lit_def {
+    name: str,
+    name_key: i32,
+    name_off: i32,
+    name_len: i32,
+    ty_off: i32,
+    ty_len: i32,
+    ex_off: i32,
+    ex_len: i32
+}
+
+struct shader_module {
+    src: str,
+    src_len: i32,
+    src_words: [i32],
+    const_table: [i32],
+    fn_count: i32,
+    entry_count: i32,
+    entry_fn_ids: [i32],
+    fn_names: [str],
+    fn_ret_keys: [i32],
+    fn_arg0_keys: [i32],
+    fn_buf: [i32],
+    struct_count: i32,
+    structs: [sh_struct_def],
+    field_names: [str],
+    field_types: [str],
+    lit_count: i32,
+    lits: [sh_lit_def],
+    lit_order: [i32],
+    chunk_count: i32,
+    fn_chunk_off: [i32],
+    fn_chunk_cnt: [i32],
+    chunk_starts: [i32],
+    chunk_ends: [i32],
+    ana_slices_buf: [i32],
+    ana_chunk_to_lane: [i32]
+}
+
+fn sidx_entry_stage(src: str, ns: i32, nl: i32) i32 {
+    if nl <= 3 { return SH_STAGE_HELPER }
+    let b0 = bidx_byte(src, ns)
+    let b1 = bidx_byte(src, ns + 1)
+    let b2 = bidx_byte(src, ns + 2)
+    if b1 != 115 || b2 != 95 { return SH_STAGE_HELPER }
+    if b0 == 118 { return SH_STAGE_VERTEX }
+    if b0 == 102 || b0 == 112 { return SH_STAGE_FRAGMENT }
+    if b0 == 99 { return SH_STAGE_COMPUTE }
+    return SH_STAGE_HELPER
+}
+
+fn sidx_map_msl_type(t: str) str {
+    if t == "f32" || t == "f64" { return "float" }
+    if t == "i32" || t == "i16" || t == "i8" || t == "i64" { return "int" }
+    if t == "u32" || t == "u16" || t == "u8" || t == "u64" || t == "fp4" { return "uint" }
+    if t == "mat4" { return "float4x4" }
+    if t.len == 0 { return "void" }
+    return t
+}
+
+fn sidx_find_brace_end(src: str, bopen: i32) i32 {
+    let n = src.len
+    let p = bopen + 1
+    let d = 1
+    loop p < n && d > 0 {
+        let sk = bidx_skip_comment_or_str(src, p)
+        if sk > p {
+            p = sk
+            continue
+        }
+        let c = bidx_byte(src, p)
+        if c == 123 { d = d + 1 }
+        if c == 125 { d = d - 1 }
+        if d == 0 { return p }
+        p = p + 1
+    }
+    return -1
+}
+
+fn sidx_find_fn_brace_end(src: str, bopen: i32, out_has_str: [i32]) i32 {
+    out_has_str[0] = 0
+    let n = src.len
+    let p = bopen + 1
+    let d = 1
+    loop p < n && d > 0 {
+        let c0 = bidx_byte(src, p)
+        if c0 == 34 || c0 == 96 || c0 == 39 {
+            out_has_str[0] = 1
+        }
+        let sk = bidx_skip_comment_or_str(src, p)
+        if sk > p {
+            p = sk
+            continue
+        }
+        if c0 == 123 { d = d + 1 }
+        if c0 == 125 { d = d - 1 }
+        if d == 0 { return p }
+        p = p + 1
+    }
+    return -1
+}
+
+fn sidx_sig_has_non_shader_type(src: str, lparen: i32, bopen: i32) bool {
+    let p = lparen + 1
+    loop p < bopen {
+        let sk = bidx_skip_comment_or_str(src, p)
+        if sk > p {
+            p = sk
+            continue
+        }
+        let c = bidx_byte(src, p)
+        if c == 91 { return true }
+        if bidx_match_kw3(src, p, 115, 116, 114) || bidx_match_kw3(src, p, 97, 110, 121) || bidx_match_kw3(src, p, 114, 101, 102) {
+            return true
+        }
+        p = p + 1
+    }
+    return false
+}
+
+fn sidx_find_paren_end(src: str, lparen: i32) i32 {
+    let n = src.len
+    let p = lparen + 1
+    let d = 1
+    loop p < n && d > 0 {
+        let sk = bidx_skip_comment_or_str(src, p)
+        if sk > p {
+            p = sk
+            continue
+        }
+        let c = bidx_byte(src, p)
+        if c == 40 { d = d + 1 }
+        if c == 41 { d = d - 1 }
+        if d == 0 { return p }
+        p = p + 1
+    }
+    return -1
+}
+
+fn sidx_is_mrt_fields(fnames: [str], ftypes: [str], foff: i32, fcnt: i32) bool {
+    if fcnt < 1 || fcnt > 5 { return false }
+    let cc = fcnt
+    if fnames[foff + fcnt - 1] == "depth" && ftypes[foff + fcnt - 1] == "f32" {
+        cc = cc - 1
+    }
+    if cc < 1 || cc > 4 { return false }
+    for i in 0 to cc {
+        let fnm = fnames[foff + i]
+        let fty = ftypes[foff + i]
+        if fty != "float4" || fnm.len != 6 { return false }
+        if substr(fnm, 0, 5) != "color" { return false }
+        if (fnm[5] as i32) != 48 + i { return false }
+    }
+    return true
+}
+
+fn sidx_parse_struct_fields(src: str, bopen: i32, bclose: i32, fnames: [str], ftypes: [str], base_off: i32, cap: i32) i32 {
+    let fc = 0
+    let p = bidx_skip_ws_comments(src, bopen + 1)
+    loop p < bclose {
+        let c = bidx_byte(src, p)
+        if c == 44 || c == 59 {
+            p = bidx_skip_ws_comments(src, p + 1)
+            continue
+        }
+        if !bidx_is_alpha(c) {
+            p = p + 1
+            continue
+        }
+        let fs = p
+        loop p < bclose && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
+        let fl = p - fs
+        p = bidx_skip_ws_comments(src, p)
+        if p >= bclose || bidx_byte(src, p) != 58 { return -1 }
+        p = bidx_skip_ws_comments(src, p + 1)
+        if p < bclose && bidx_byte(src, p) == 91 { return -1 }
+        let ts = p
+        loop p < bclose && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
+        let tl = p - ts
+        if fl <= 0 || tl <= 0 || base_off + fc >= cap || fc >= SIDX_MAX_FIELDS { return -1 }
+        fnames[base_off + fc] = substr(src, fs, fl)
+        ftypes[base_off + fc] = substr(src, ts, tl)
+        fc = fc + 1
+        p = bidx_skip_ws_comments(src, p)
+    }
+    return fc
+}
+
+fn sidx_parse_arg0_type_key(src: str, lparen: i32, rparen: i32) i32 {
+    let p = bidx_skip_ws_comments(src, lparen + 1)
+    if p >= rparen { return 0 }
+    loop p < rparen && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
+    p = bidx_skip_ws_comments(src, p)
+    if p >= rparen || bidx_byte(src, p) != 58 { return 0 }
+    p = bidx_skip_ws_comments(src, p + 1)
+    let ts = p
+    loop p < rparen && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
+    if p <= ts { return 0 }
+    return bidx_key_span(src, ts, p - ts)
+}
+
+fn sidx_lit_expr_clean(src: str, start: i32, end: i32) i32 {
+    let p = bidx_skip_ws_comments(src, start)
+    let last_valid = p
+    loop p < end {
+        let c = bidx_byte(src, p)
+        if c == 34 || c == 96 || c == 39 || c == 91 || c == 123 { return -1 }
+        if c == 47 && p + 1 < end {
+            let nx = bidx_byte(src, p + 1)
+            if nx == 47 { break }
+            if nx == 42 {
+                let sk = bidx_skip_comment_or_str(src, p)
+                p = sk
+                continue
+            }
+        }
+        if !bidx_is_space(c) { last_valid = p + 1 }
+        p = p + 1
+    }
+    if last_valid <= start { return -1 }
+    return last_valid
+}
+
+fn sidx_lit_find_by_key(lits: [sh_lit_def], lit_n: i32, htab: [i32], hmask: i32, src: str, s: i32, l: i32, key: i32) i32 {
+    let slot = (key & 0x7fffffff) & hmask
+    for _step in 0 to hmask + 1 {
+        let idx = htab[slot]
+        if idx < 0 { return -1 }
+        if idx < lit_n && lits[idx].name_key == key && lits[idx].name_len == l {
+            if substr(src, s, l) == lits[idx].name { return idx }
+        }
+        slot = (slot + 1) & hmask
+    }
+    return -1
+}
+
+fn sidx_is_lit_kw_ok(w: str) bool {
+    if w == "true" || w == "false" || w == "as" { return true }
+    if w == "f32" || w == "f64" || w == "i32" || w == "u32" || w == "fp4" { return true }
+    if w == "i16" || w == "u16" || w == "i8" || w == "u8" || w == "i64" || w == "u64" { return true }
+    return false
+}
+
+// Topologically sort valid pure-constant lits referenced by shader candidates.
+fn sidx_order_lits(src: str, lits: [sh_lit_def], lit_n: i32, raw_fns: [i32], fn_n: i32, out_order: [i32]) i32 {
+    if lit_n <= 0 || fn_n <= 0 { return 0 }
+    let hcap = bidx_hash_cap_for(lit_n)
+    let hmask = hcap - 1
+    let htab = [i32](hcap)
+    for i in 0 to hcap { htab[i] = -1 }
+    for i in 0 to lit_n {
+        bidx_hash_insert(htab, hmask, lits[i].name_key, i)
+    }
+
+    // Mark lits referenced inside any indexed shader/helper candidate body
+    let used = [i32](lit_n)
+    let uq = [i32](lit_n + 4)
+    let uqh = 0
+    let uqt = 0
+    for fid in 0 to fn_n {
+        let fb = fid * SH_FN_STRIDE
+        let p = raw_fns[fb + SH_FN_BOPEN] + 1
+        let stop = raw_fns[fb + SH_FN_BCLOSE]
+        loop p < stop {
+            let sk = bidx_skip_comment_or_str(src, p)
+            if sk > p {
+                p = sk
+                continue
+            }
+            let c = bidx_byte(src, p)
+            if bidx_is_alpha(c) {
+                let ws = p
+                loop p < stop && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
+                let wl = p - ws
+                let k = bidx_key_span(src, ws, wl)
+                let lid = sidx_lit_find_by_key(lits, lit_n, htab, hmask, src, ws, wl, k)
+                if lid >= 0 && used[lid] == 0 {
+                    used[lid] = 1
+                    uq[uqt] = lid
+                    uqt = uqt + 1
+                }
+                continue
+            }
+            p = p + 1
+        }
+    }
+    if uqt == 0 { return 0 }
+
+    let valid = [i32](lit_n)
+    let dep_off = [i32](lit_n)
+    let dep_cnt = [i32](lit_n)
+    let deps = [i32](lit_n * 8 + 8)
+    let dep_top = 0
+
+    // Transitively close used lits over lit -> lit references
+    loop uqh < uqt {
+        let i = uq[uqh]
+        uqh = uqh + 1
+        dep_off[i] = dep_top
+        let p = lits[i].ex_off
+        let end = p + lits[i].ex_len
+        let ok = 1
+        let dc = 0
+        loop p < end {
+            let c = bidx_byte(src, p)
+            if bidx_is_digit(c) {
+                if c == 48 && p + 1 < end && (bidx_byte(src, p + 1) == 120 || bidx_byte(src, p + 1) == 88) {
+                    p = p + 2
+                    loop p < end && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
+                    continue
+                }
+                loop p < end && (bidx_is_alnum(bidx_byte(src, p)) || bidx_byte(src, p) == 46) { p = p + 1 }
+                continue
+            }
+            if bidx_is_alpha(c) {
+                let ws = p
+                loop p < end && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
+                let wl = p - ws
+                let after = bidx_skip_ws_comments(src, p)
+                if after < end && bidx_byte(src, after) == 40 {
+                    ok = 0
+                    break
+                }
+                let word = substr(src, ws, wl)
+                if !sidx_is_lit_kw_ok(word) {
+                    let k = bidx_key_span(src, ws, wl)
+                    let dep_id = sidx_lit_find_by_key(lits, lit_n, htab, hmask, src, ws, wl, k)
+                    if dep_id < 0 || dep_id == i {
+                        ok = 0
+                        break
+                    }
+                    if used[dep_id] == 0 {
+                        used[dep_id] = 1
+                        uq[uqt] = dep_id
+                        uqt = uqt + 1
+                    }
+                    if dc < 8 && dep_top < deps.len {
+                        deps[dep_top] = dep_id
+                        dep_top = dep_top + 1
+                        dc = dc + 1
+                    }
+                }
+                continue
+            }
+            p = p + 1
+        }
+        valid[i] = ok
+        dep_cnt[i] = dc
+    }
+
+    let state = [i32](lit_n)
+    let stk = [i32](lit_n * 2 + 4)
+    let out_n = 0
+    for root in 0 to lit_n {
+        if used[root] == 0 || valid[root] == 0 || state[root] == 2 { continue }
+        let sp = 0
+        stk[sp] = root
+        sp = sp + 1
+        loop sp > 0 {
+            let cur = stk[sp - 1]
+            if valid[cur] == 0 || state[cur] == 2 {
+                sp = sp - 1
+                continue
+            }
+            let pushed = false
+            let base = dep_off[cur]
+            for d in 0 to dep_cnt[cur] {
+                let nb = deps[base + d]
+                if valid[nb] == 0 || state[nb] == 1 {
+                    valid[cur] = 0
+                    break
+                }
+                if state[nb] == 0 {
+                    state[cur] = 1
+                    stk[sp] = nb
+                    sp = sp + 1
+                    pushed = true
+                    break
+                }
+            }
+            if !pushed {
+                sp = sp - 1
+                if valid[cur] != 0 && state[cur] != 2 {
+                    state[cur] = 2
+                    out_order[out_n] = cur
+                    out_n = out_n + 1
+                }
+            }
+        }
+    }
+    return out_n
+}
+
+fn sidx_empty_struct() sh_struct_def {
+    return sh_struct_def { "", 0, 0, 0, false, false }
+}
+
+fn sidx_empty_lit() sh_lit_def {
+    return sh_lit_def { "", 0, 0, 0, 0, 0, 0, 0 }
+}
+
+fn sidx_is_stmt_split_kw(src: str, pos: i32, stop: i32) bool {
+    let rem = stop - pos
+    if rem < 3 { return false }
+    let c0 = bidx_byte(src, pos)
+    if !bidx_is_alpha(c0) { return false }
+    let c1 = bidx_byte(src, pos + 1)
+    if c0 == 105 && c1 == 102 && !bidx_is_alnum(bidx_byte(src, pos + 2)) {
+        return true
+    }
+    let c2 = bidx_byte(src, pos + 2)
+    if rem >= 4 && !bidx_is_alnum(bidx_byte(src, pos + 3)) {
+        if c0 == 108 && (c1 == 101 || c1 == 105) && c2 == 116 { return true }
+        if c0 == 102 && c1 == 111 && c2 == 114 { return true }
+    }
+    if rem >= 5 && c0 == 108 && c1 == 111 && c2 == 111 && bidx_byte(src, pos + 3) == 112 &&
+       !bidx_is_alnum(bidx_byte(src, pos + 4)) {
+        return true
+    }
+    if rem >= 7 && c0 == 114 && c1 == 101 && c2 == 116 && bidx_byte(src, pos + 3) == 117 &&
+       bidx_byte(src, pos + 4) == 114 && bidx_byte(src, pos + 5) == 110 &&
+       !bidx_is_alnum(bidx_byte(src, pos + 6)) {
+        return true
+    }
+    // Plain variable or field assignment statement at start of line: `ident [.field] = ...` (not `==`)
+    let p = pos + 1
+    loop p < stop && (bidx_is_alnum(bidx_byte(src, p)) || bidx_byte(src, p) == 46) {
+        p = p + 1
+    }
+    loop p < stop && (bidx_byte(src, p) == 32 || bidx_byte(src, p) == 9) {
+        p = p + 1
+    }
+    if p + 1 < stop && bidx_byte(src, p) == 61 && bidx_byte(src, p + 1) != 61 {
+        return true
+    }
+    return false
+}
+
+fn sidx_split_body_chunks(src: str, body_start: i32, body_end: i32, min_chunk: i32, out_starts: [i32], out_ends: [i32], base_top: i32, cap: i32) i32 {
+    let top = base_top
+    if body_end - body_start < min_chunk * 2 || top + 1 >= cap {
+        out_starts[top] = body_start
+        out_ends[top] = body_end
+        return top + 1
+    }
+    let cur_start = body_start
+    let pd = 0
+    let kd = 0
+    let p = body_start
+    loop p < body_end {
+        let sk = bidx_skip_comment_or_str(src, p)
+        if sk > p {
+            p = sk
+            continue
+        }
+        let c = bidx_byte(src, p)
+        if c == 40 {
+            pd = pd + 1
+            p = p + 1
+            continue
+        }
+        if c == 41 {
+            if pd > 0 { pd = pd - 1 }
+            p = p + 1
+            continue
+        }
+        if c == 91 {
+            kd = kd + 1
+            p = p + 1
+            continue
+        }
+        if c == 93 {
+            if kd > 0 { kd = kd - 1 }
+            p = p + 1
+            continue
+        }
+        if c == 10 && pd == 0 && kd == 0 {
+            let q = p + 1
+            loop q < body_end {
+                let ws = bidx_byte(src, q)
+                if ws == 32 || ws == 9 || ws == 13 {
+                    q = q + 1
+                } else {
+                    break
+                }
+            }
+            if q - cur_start >= min_chunk && body_end - q >= 48 && top + 2 < cap &&
+               sidx_is_stmt_split_kw(src, q, body_end) {
+                out_starts[top] = cur_start
+                out_ends[top] = q
+                top = top + 1
+                cur_start = q
+                p = q
+                continue
+            }
+        }
+        p = p + 1
+    }
+    out_starts[top] = cur_start
+    out_ends[top] = body_end
+    return top + 1
+}
+
+fn sidx_ana_bucket(w: i32) i32 {
+    if w >= 4096 { return 0 }
+    if w >= 2048 { return 1 }
+    if w >= 1536 { return 2 }
+    if w >= 1024 { return 3 }
+    if w >= 768 { return 4 }
+    if w >= 640 { return 5 }
+    if w >= 512 { return 6 }
+    if w >= 448 { return 7 }
+    if w >= 384 { return 8 }
+    if w >= 320 { return 9 }
+    if w >= 256 { return 10 }
+    if w >= 192 { return 11 }
+    if w >= 128 { return 12 }
+    if w >= 64 { return 13 }
+    if w >= 32 { return 14 }
+    return 15
+}
+
+fn sidx_build_ana_slices(fn_n: i32, src_len: i32, chunk_n: i32, fn_coff: [i32], fn_ccnt: [i32], cstarts: [i32], cends: [i32], out_to_lane: [i32]) [i32] {
+    let sbuf = [i32](SH_ITEM_HDR + chunk_n * 4 + 4)
+    sbuf[0] = chunk_n
+    sbuf[1] = fn_n
+    sbuf[2] = src_len
+    sbuf[3] = 0
+    if chunk_n <= 0 { return sbuf }
+    let bcnts = [i32](16)
+    let cbkt = [i32](chunk_n)
+    for fid in 0 to fn_n {
+        let bo = fn_coff[fid]
+        let cnt = fn_ccnt[fid]
+        for ci in 0 to cnt {
+            let cid = bo + ci
+            let w = cends[cid] - cstarts[cid]
+            if ci == 0 { w = w + 64 }
+            let b = sidx_ana_bucket(w)
+            cbkt[cid] = b
+            bcnts[b] = bcnts[b] + 1
+        }
+    }
+    let boffs = [i32](16)
+    let acc = 0
+    for b in 0 to 16 {
+        boffs[b] = acc
+        acc = acc + bcnts[b]
+    }
+    for fid in 0 to fn_n {
+        let bo = fn_coff[fid]
+        let cnt = fn_ccnt[fid]
+        for ci in 0 to cnt {
+            let cid = bo + ci
+            let b = cbkt[cid]
+            let lane = boffs[b]
+            boffs[b] = lane + 1
+            out_to_lane[cid] = lane
+            let sb = SH_ITEM_HDR + lane * 4
+            let is_head = 0
+            if ci == 0 { is_head = 1 }
+            sbuf[sb + 0] = fid
+            sbuf[sb + 1] = cstarts[cid]
+            sbuf[sb + 2] = cends[cid]
+            sbuf[sb + 3] = is_head
+        }
+    }
+    return sbuf
+}
+
+fn sidx_index_source_ex(src: str, src_words: [i32], const_table: [i32], sdk_prefix_len: i32) shader_module {
+    let fn_cap = src.len / 24 + 64
+    let lit_cap = src.len / 24 + 64
+    let raw_fns = [i32](fn_cap * SH_FN_STRIDE)
+    let raw_names = [str](fn_cap)
+    let raw_ret_keys = [i32](fn_cap)
+    let raw_arg0_keys = [i32](fn_cap)
+    let raw_entries = [i32](fn_cap)
+    let raw_structs = [sh_struct_def](SIDX_MAX_STRUCTS)
+    for i in 0 to SIDX_MAX_STRUCTS { raw_structs[i] = sidx_empty_struct() }
+    let field_cap = SIDX_MAX_STRUCTS * SIDX_MAX_FIELDS
+    let fnames = [str](field_cap)
+    let ftypes = [str](field_cap)
+    let field_top = 0
+    let raw_lits = [sh_lit_def](lit_cap)
+    let has_str_box = [i32](1)
+
+    let fn_n = 0
+    let entry_n = 0
+    let st_n = 0
+    let lit_n = 0
+    let n = src.len
+    let p = 0
+    let depth = 0
+
+    loop p < n {
+        let sk = bidx_skip_comment_or_str(src, p)
+        if sk > p {
+            p = sk
+            continue
+        }
+        let c = bidx_byte(src, p)
+        if c == 123 {
+            if depth == 0 {
+                let bc = sidx_find_brace_end(src, p)
+                if bc > p {
+                    p = bc + 1
+                    continue
+                }
+            }
+            depth = depth + 1
+            p = p + 1
+            continue
+        }
+        if c == 125 {
+            if depth > 0 { depth = depth - 1 }
+            p = p + 1
+            continue
+        }
+        if c == 115 && depth == 0 && bidx_match_kw6(src, p, 115, 116, 114, 117, 99, 116) {
+            let q = bidx_skip_ws_comments(src, p + 6)
+            let ns = q
+            loop q < n && bidx_is_alnum(bidx_byte(src, q)) { q = q + 1 }
+            let nl = q - ns
+            let bopen = bidx_skip_ws_comments(src, q)
+            if nl > 0 && bopen < n && bidx_byte(src, bopen) == 123 {
+                let bclose = sidx_find_brace_end(src, bopen)
+                if bclose > bopen {
+                    if p >= sdk_prefix_len && st_n < SIDX_MAX_STRUCTS {
+                        let sname = substr(src, ns, nl)
+                        let is_builtin_vec = sname == "float2" || sname == "float3" || sname == "float4" || sname == "mat4"
+                        if !is_builtin_vec {
+                            let fc = sidx_parse_struct_fields(src, bopen, bclose, fnames, ftypes, field_top, field_cap)
+                            if fc > 0 {
+                                let skey = bidx_key_span(src, ns, nl)
+                                let mrt = sidx_is_mrt_fields(fnames, ftypes, field_top, fc)
+                                let hpos = false
+                                for fi in 0 to fc {
+                                    if fnames[field_top + fi] == "position" && ftypes[field_top + fi] == "float4" {
+                                        hpos = true
+                                    }
+                                }
+                                raw_structs[st_n] = sh_struct_def { sname, skey, fc, field_top, mrt, hpos }
+                                field_top = field_top + fc
+                                st_n = st_n + 1
+                            }
+                        }
+                    }
+                    p = bclose + 1
+                    continue
+                }
+            }
+        }
+        if c == 108 && depth == 0 && bidx_match_kw3(src, p, 108, 105, 116) {
+            let q = bidx_skip_ws_comments(src, p + 3)
+            let ns = q
+            loop q < n && bidx_is_alnum(bidx_byte(src, q)) { q = q + 1 }
+            let nl = q - ns
+            let r = bidx_skip_ws_comments(src, q)
+            let ty_s = 0
+            let ty_l = 0
+            if r < n && bidx_byte(src, r) == 58 {
+                ty_s = bidx_skip_ws_comments(src, r + 1)
+                let te = ty_s
+                loop te < n && bidx_is_alnum(bidx_byte(src, te)) { te = te + 1 }
+                ty_l = te - ty_s
+                r = bidx_skip_ws_comments(src, te)
+            }
+            if nl > 0 && r < n && bidx_byte(src, r) == 61 {
+                let line_end = r + 1
+                loop line_end < n && bidx_byte(src, line_end) != 10 && bidx_byte(src, line_end) != 59 {
+                    let sk2 = bidx_skip_comment_or_str(src, line_end)
+                    if sk2 > line_end { line_end = sk2 } else { line_end = line_end + 1 }
+                }
+                let ex_s = bidx_skip_ws_comments(src, r + 1)
+                let ex_end = sidx_lit_expr_clean(src, ex_s, line_end)
+                if ex_end > ex_s && lit_n < lit_cap {
+                    raw_lits[lit_n] = sh_lit_def {
+                        substr(src, ns, nl),
+                        bidx_key_span(src, ns, nl),
+                        ns,
+                        nl,
+                        ty_s,
+                        ty_l,
+                        ex_s,
+                        ex_end - ex_s
+                    }
+                    lit_n = lit_n + 1
+                }
+                p = line_end
+                continue
+            }
+        }
+        if c == 102 && depth == 0 && p + 2 < n && bidx_byte(src, p) == 102 && bidx_byte(src, p + 1) == 110 && !bidx_is_alnum(bidx_byte(src, p + 2)) && (p == 0 || !bidx_is_alnum(bidx_byte(src, p - 1))) {
+            let q = bidx_skip_ws_comments(src, p + 2)
+            let ns = q
+            loop q < n && bidx_is_alnum(bidx_byte(src, q)) { q = q + 1 }
+            let nl = q - ns
+            let lparen = bidx_skip_ws_comments(src, q)
+            if nl > 0 && lparen < n && bidx_byte(src, lparen) == 40 {
+                let rparen = sidx_find_paren_end(src, lparen)
+                if rparen > lparen {
+                    let after_p = bidx_skip_ws_comments(src, rparen + 1)
+                    if after_p < n && bidx_byte(src, after_p) == 58 {
+                        after_p = bidx_skip_ws_comments(src, after_p + 1)
+                    }
+                    let rs = 0
+                    let rl = 0
+                    let rkey = 0
+                    if after_p < n && bidx_is_alpha(bidx_byte(src, after_p)) {
+                        rs = after_p
+                        let re = rs
+                        loop re < n && bidx_is_alnum(bidx_byte(src, re)) { re = re + 1 }
+                        rl = re - rs
+                        rkey = bidx_key_span(src, rs, rl)
+                        after_p = bidx_skip_ws_comments(src, re)
+                    }
+                    if after_p < n && bidx_byte(src, after_p) == 123 {
+                        let bclose = sidx_find_fn_brace_end(src, after_p, has_str_box)
+                        if bclose > after_p {
+                            if p >= sdk_prefix_len && fn_n < fn_cap {
+                                let stg = sidx_entry_stage(src, ns, nl)
+                                let eligible = true
+                                if stg == SH_STAGE_HELPER && (has_str_box[0] != 0 || sidx_sig_has_non_shader_type(src, lparen, after_p)) {
+                                    eligible = false
+                                }
+                                if eligible {
+                                    let fkey = bidx_key_span(src, ns, nl)
+                                    let fb = fn_n * SH_FN_STRIDE
+                                    raw_fns[fb + SH_FN_KEY] = fkey
+                                    raw_fns[fb + SH_FN_NOFF] = ns
+                                    raw_fns[fb + SH_FN_NLEN] = nl
+                                    raw_fns[fb + SH_FN_LPAREN] = lparen
+                                    raw_fns[fb + SH_FN_RPAREN] = rparen
+                                    raw_fns[fb + SH_FN_ROFF] = rs
+                                    raw_fns[fb + SH_FN_RLEN] = rl
+                                    raw_fns[fb + SH_FN_BOPEN] = after_p
+                                    raw_fns[fb + SH_FN_BCLOSE] = bclose
+                                    raw_fns[fb + SH_FN_TUSE] = 0
+                                    raw_fns[fb + SH_FN_TSREAD] = 0
+                                    raw_fns[fb + SH_FN_STAGE] = stg
+                                    raw_names[fn_n] = substr(src, ns, nl)
+                                    raw_ret_keys[fn_n] = rkey
+                                    raw_arg0_keys[fn_n] = sidx_parse_arg0_type_key(src, lparen, rparen)
+                                    if stg != SH_STAGE_HELPER {
+                                        raw_entries[entry_n] = fn_n
+                                        entry_n = entry_n + 1
+                                    }
+                                    fn_n = fn_n + 1
+                                }
+                            }
+                            p = bclose + 1
+                            continue
+                        }
+                    }
+                }
+            }
+        }
+        p = p + 1
+    }
+
+    // Pack SH_BUF_FNS: [hdr(5) | fn_records(fn_n * 12) | fn_htab(hcap) | st_htab(1 + 2 * st_hcap) | dict_words]
+    let dict_words = bidx_pack_source(SH_MSL_DICT)
+    let hcap = bidx_hash_cap_for(fn_n)
+    let hmask = hcap - 1
+    let st_hcap = bidx_hash_cap_for(st_n)
+    let st_hmask = st_hcap - 1
+    let hash_off = SH_FN_HDR + fn_n * SH_FN_STRIDE
+    let struct_off = hash_off + hcap
+    let dict_off = struct_off + 1 + st_hcap * 2
+    let fbuf = [i32](dict_off + dict_words.len)
+    fbuf[0] = fn_n
+    fbuf[1] = hmask
+    fbuf[2] = hash_off
+    fbuf[3] = struct_off
+    fbuf[4] = dict_off
+    for i in 0 to fn_n * SH_FN_STRIDE {
+        fbuf[SH_FN_HDR + i] = raw_fns[i]
+    }
+    for i in 0 to hcap {
+        fbuf[hash_off + i] = -1
+    }
+    for i in 0 to fn_n {
+        let fkey = raw_fns[i * SH_FN_STRIDE + SH_FN_KEY]
+        let slot = (fkey & 0x7fffffff) & hmask
+        for _step in 0 to hcap {
+            if fbuf[hash_off + slot] < 0 {
+                fbuf[hash_off + slot] = i
+                break
+            }
+            slot = (slot + 1) & hmask
+        }
+    }
+    fbuf[struct_off] = st_hmask
+    let st_kbase = struct_off + 1
+    let st_ibase = st_kbase + st_hcap
+    for i in 0 to st_hcap {
+        fbuf[st_kbase + i] = 0
+        fbuf[st_ibase + i] = -1
+    }
+    for i in 0 to st_n {
+        let skey = raw_structs[i].name_key
+        let slot = (skey & 0x7fffffff) & st_hmask
+        for _step in 0 to st_hcap {
+            if fbuf[st_ibase + slot] < 0 {
+                fbuf[st_kbase + slot] = skey
+                fbuf[st_ibase + slot] = i
+                break
+            }
+            slot = (slot + 1) & st_hmask
+        }
+    }
+    for i in 0 to dict_words.len {
+        fbuf[dict_off + i] = dict_words[i]
+    }
+
+    let entries = [i32](entry_n + 1)
+    for i in 0 to entry_n { entries[i] = raw_entries[i] }
+    let names = [str](fn_n + 1)
+    let rkeys = [i32](fn_n + 1)
+    let akeys = [i32](fn_n + 1)
+    for i in 0 to fn_n {
+        names[i] = raw_names[i]
+        rkeys[i] = raw_ret_keys[i]
+        akeys[i] = raw_arg0_keys[i]
+    }
+    let structs = [sh_struct_def](st_n + 1)
+    for i in 0 to st_n { structs[i] = raw_structs[i] }
+    structs[st_n] = sidx_empty_struct()
+
+    let lits = [sh_lit_def](lit_n + 1)
+    for i in 0 to lit_n { lits[i] = raw_lits[i] }
+    lits[lit_n] = sidx_empty_lit()
+    let raw_order = [i32](lit_n + 1)
+    let valid_lits = sidx_order_lits(src, lits, lit_n, raw_fns, fn_n, raw_order)
+    let lit_ord = [i32](valid_lits + 1)
+    for i in 0 to valid_lits { lit_ord[i] = raw_order[i] }
+
+    let chunk_cap = src.len / 64 + fn_n * 2 + 32
+    let raw_cstarts = [i32](chunk_cap)
+    let raw_cends = [i32](chunk_cap)
+    let fn_coff = [i32](fn_n + 1)
+    let fn_ccnt = [i32](fn_n + 1)
+    let chunk_top = 0
+    for fid in 0 to fn_n {
+        let fb = fid * SH_FN_STRIDE
+        let bs = raw_fns[fb + SH_FN_BOPEN] + 1
+        let be = raw_fns[fb + SH_FN_BCLOSE]
+        if chunk_top + 64 >= chunk_cap {
+            let ncap = chunk_cap * 2 + 64
+            let gs = [i32](ncap)
+            let ge = [i32](ncap)
+            for k in 0 to chunk_top {
+                gs[k] = raw_cstarts[k]
+                ge[k] = raw_cends[k]
+            }
+            raw_cstarts = gs
+            raw_cends = ge
+            chunk_cap = ncap
+        }
+        fn_coff[fid] = chunk_top
+        let next_top = sidx_split_body_chunks(src, bs, be, 96, raw_cstarts, raw_cends, chunk_top, chunk_cap)
+        fn_ccnt[fid] = next_top - chunk_top
+        chunk_top = next_top
+    }
+    let cstarts = [i32](chunk_top + 1)
+    let cends = [i32](chunk_top + 1)
+    for i in 0 to chunk_top {
+        cstarts[i] = raw_cstarts[i]
+        cends[i] = raw_cends[i]
+    }
+    let chunk_to_lane = [i32](chunk_top + 1)
+    let ana_slices = sidx_build_ana_slices(fn_n, src.len, chunk_top, fn_coff, fn_ccnt, cstarts, cends, chunk_to_lane)
+
+    return shader_module {
+        src,
+        src.len,
+        src_words,
+        const_table,
+        fn_n,
+        entry_n,
+        entries,
+        names,
+        rkeys,
+        akeys,
+        fbuf,
+        st_n,
+        structs,
+        fnames,
+        ftypes,
+        valid_lits,
+        lits,
+        lit_ord,
+        chunk_top,
+        fn_coff,
+        fn_ccnt,
+        cstarts,
+        cends,
+        ana_slices,
+        chunk_to_lane
+    }
+}
+
+fn sidx_index_source(src: str, src_words: [i32], const_table: [i32]) shader_module {
+    return sidx_index_source_ex(src, src_words, const_table, 0)
+}

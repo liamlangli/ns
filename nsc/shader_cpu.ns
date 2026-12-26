@@ -1,0 +1,1490 @@
+// nsc/shader_cpu.ns
+// Exact CPU reference mirror of nsc/shader_kernel.ns (cs_shader_analyze,
+// cs_shader_count_msl, cs_shader_emit_msl). Used for `--cpu` builds and
+// `--verify` byte-for-byte CPU == GPU parity validation.
+
+use std
+use block_ir
+use shader_ir
+
+struct scpu_writer {
+    mode: i32,
+    word_base: i32,
+    byte_len: i32,
+    acc: i32
+}
+
+struct scpu_tok {
+    kind: i32,
+    start: i32,
+    len: i32,
+    next: i32,
+    has_nl: i32
+}
+
+fn scpu_byte(src_words: [i32], pos: i32, total: i32) i32 {
+    if pos < 0 || pos >= total { return 0 }
+    let w = src_words[pos >> 2]
+    return (w >> ((pos & 3) * 8)) & 255
+}
+
+fn scpu_is_digit(c: i32) bool {
+    return c >= 48 && c <= 57
+}
+
+fn scpu_is_hex(c: i32) bool {
+    return scpu_is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+fn scpu_is_alpha(c: i32) bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn scpu_is_alnum(c: i32) bool {
+    return scpu_is_alpha(c) || scpu_is_digit(c)
+}
+
+fn scpu_key_span(src_words: [i32], start: i32, len: i32, total: i32) i32 {
+    let h = 17
+    for i in 0 to len {
+        h = ((h & 16777215) * 31 + scpu_byte(src_words, start + i, total)) & 1073741823
+    }
+    return (h & 16777215) | ((len & 127) << 24)
+}
+
+fn scpu_key_dot(src_words: [i32], s1: i32, l1: i32, s2: i32, l2: i32, total: i32) i32 {
+    let h = 17
+    for i in 0 to l1 {
+        h = ((h & 16777215) * 31 + scpu_byte(src_words, s1 + i, total)) & 1073741823
+    }
+    h = ((h & 16777215) * 31 + 46) & 1073741823
+    for i in 0 to l2 {
+        h = ((h & 16777215) * 31 + scpu_byte(src_words, s2 + i, total)) & 1073741823
+    }
+    return (h & 16777215) | (((l1 + 1 + l2) & 127) << 24)
+}
+
+fn scpu_spans_eq(src_words: [i32], s1: i32, l1: i32, s2: i32, l2: i32, total: i32) bool {
+    if l1 != l2 { return false }
+    for i in 0 to l1 {
+        if scpu_byte(src_words, s1 + i, total) != scpu_byte(src_words, s2 + i, total) { return false }
+    }
+    return true
+}
+
+fn scpu_kw2(src_words: [i32], s: i32, l: i32, total: i32, a: i32, b: i32) bool {
+    return l == 2 && scpu_byte(src_words, s, total) == a && scpu_byte(src_words, s + 1, total) == b
+}
+
+fn scpu_kw3(src_words: [i32], s: i32, l: i32, total: i32, a: i32, b: i32, c: i32) bool {
+    return l == 3 && scpu_byte(src_words, s, total) == a && scpu_byte(src_words, s + 1, total) == b && scpu_byte(src_words, s + 2, total) == c
+}
+
+fn scpu_kw4(src_words: [i32], s: i32, l: i32, total: i32, a: i32, b: i32, c: i32, d: i32) bool {
+    return l == 4 && scpu_byte(src_words, s, total) == a && scpu_byte(src_words, s + 1, total) == b && scpu_byte(src_words, s + 2, total) == c && scpu_byte(src_words, s + 3, total) == d
+}
+
+fn scpu_find_fn(src_words: [i32], fn_buf: [i32], start: i32, len: i32, key: i32, total: i32) i32 {
+    let fn_n = fn_buf[0]
+    let hmask = fn_buf[1]
+    let hoff = fn_buf[2]
+    if fn_n <= 0 || hmask <= 0 { return -1 }
+    let slot = (key & 0x7fffffff) & hmask
+    for _step in 0 to hmask + 1 {
+        let fid = fn_buf[hoff + slot]
+        if fid < 0 { return -1 }
+        if fid < fn_n {
+            let fb = SH_FN_HDR + fid * SH_FN_STRIDE
+            if fn_buf[fb + SH_FN_KEY] == key {
+                if scpu_spans_eq(src_words, start, len, fn_buf[fb + SH_FN_NOFF], fn_buf[fb + SH_FN_NLEN], total) {
+                    return fid
+                }
+            }
+        }
+        slot = (slot + 1) & hmask
+    }
+    return -1
+}
+
+fn scpu_find_struct_idx(fn_buf: [i32], key: i32) i32 {
+    let soff = fn_buf[3]
+    let smask = fn_buf[soff]
+    if smask <= 0 { return -1 }
+    let kbase = soff + 1
+    let ibase = kbase + smask + 1
+    let slot = (key & 0x7fffffff) & smask
+    for _step in 0 to smask + 1 {
+        let sid = fn_buf[ibase + slot]
+        if sid < 0 { return -1 }
+        if fn_buf[kbase + slot] == key { return sid }
+        slot = (slot + 1) & smask
+    }
+    return -1
+}
+
+fn scpu_is_vec_key(src_words: [i32], key: i32, s: i32, l: i32, total: i32) bool {
+    if l != 6 { return false }
+    if key != SH_KEY_TY_FLOAT2 && key != SH_KEY_TY_FLOAT3 && key != SH_KEY_TY_FLOAT4 { return false }
+    return scpu_byte(src_words, s, total) == 102 && scpu_byte(src_words, s + 1, total) == 108 && scpu_byte(src_words, s + 4, total) == 116
+}
+
+fn scpu_is_ctor_ident(src_words: [i32], fn_buf: [i32], s: i32, l: i32, key: i32, total: i32) bool {
+    if scpu_is_vec_key(src_words, key, s, l, total) { return true }
+    return scpu_find_struct_idx(fn_buf, key) >= 0
+}
+
+fn scpu_find_const_idx(const_table: [i32], key: i32) i32 {
+    let cnt = const_table[0]
+    let hoff = const_table[1]
+    let hmask = const_table[2]
+    if hoff > 0 && hmask > 0 && hoff + hmask < const_table.len {
+        let slot = (key & 0x7fffffff) & hmask
+        let found = -1
+        for _step in 0 to hmask + 1 {
+            let idx = const_table[hoff + slot]
+            if idx < 0 { return found }
+            if idx < cnt && const_table[BIR_CONST_HDR + idx * BIR_CONST_STRIDE] == key {
+                found = idx
+            }
+            slot = (slot + 1) & hmask
+        }
+        return found
+    }
+    for i in 0 to cnt {
+        if const_table[BIR_CONST_HDR + i * BIR_CONST_STRIDE] == key { return i }
+    }
+    return -1
+}
+
+fn scpu_next_tok(src_words: [i32], pos: i32, stop: i32, total: i32) scpu_tok {
+    let p = pos
+    let nl = 0
+    loop p < stop {
+        let c = scpu_byte(src_words, p, total)
+        if c == 10 {
+            nl = 1
+            p = p + 1
+            continue
+        }
+        if c == 32 || c == 9 || c == 13 {
+            p = p + 1
+            continue
+        }
+        if c == 47 && p + 1 < stop {
+            let nx = scpu_byte(src_words, p + 1, total)
+            if nx == 47 {
+                p = p + 2
+                loop p < stop && scpu_byte(src_words, p, total) != 10 { p = p + 1 }
+                continue
+            }
+            if nx == 42 {
+                p = p + 2
+                loop p + 1 < stop {
+                    if scpu_byte(src_words, p, total) == 10 { nl = 1 }
+                    if scpu_byte(src_words, p, total) == 42 && scpu_byte(src_words, p + 1, total) == 47 {
+                        p = p + 2
+                        break
+                    }
+                    p = p + 1
+                }
+                continue
+            }
+        }
+        break
+    }
+    if p >= stop { return scpu_tok { SK_TOK_EOF, stop, 0, stop, nl } }
+    let c0 = scpu_byte(src_words, p, total)
+    if scpu_is_alpha(c0) {
+        let q = p + 1
+        loop q < stop && scpu_is_alnum(scpu_byte(src_words, q, total)) { q = q + 1 }
+        return scpu_tok { SK_TOK_IDENT, p, q - p, q, nl }
+    }
+    if scpu_is_digit(c0) {
+        let q = p
+        if c0 == 48 && p + 1 < stop && (scpu_byte(src_words, p + 1, total) == 120 || scpu_byte(src_words, p + 1, total) == 88) {
+            q = p + 2
+            loop q < stop && scpu_is_hex(scpu_byte(src_words, q, total)) { q = q + 1 }
+            loop q < stop && scpu_is_alnum(scpu_byte(src_words, q, total)) { q = q + 1 }
+            return scpu_tok { SK_TOK_NUM, p, q - p, q, nl }
+        }
+        loop q < stop && scpu_is_digit(scpu_byte(src_words, q, total)) { q = q + 1 }
+        if q < stop && scpu_byte(src_words, q, total) == 46 {
+            q = q + 1
+            loop q < stop && scpu_is_digit(scpu_byte(src_words, q, total)) { q = q + 1 }
+        }
+        if q < stop && (scpu_byte(src_words, q, total) == 101 || scpu_byte(src_words, q, total) == 69) {
+            q = q + 1
+            if q < stop && (scpu_byte(src_words, q, total) == 43 || scpu_byte(src_words, q, total) == 45) { q = q + 1 }
+            loop q < stop && scpu_is_digit(scpu_byte(src_words, q, total)) { q = q + 1 }
+        }
+        loop q < stop && scpu_is_alnum(scpu_byte(src_words, q, total)) { q = q + 1 }
+        return scpu_tok { SK_TOK_NUM, p, q - p, q, nl }
+    }
+    if c0 == 40 || c0 == 41 || c0 == 123 || c0 == 125 || c0 == 91 || c0 == 93 || c0 == 44 || c0 == 46 || c0 == 58 || c0 == 59 {
+        return scpu_tok { SK_TOK_PUNC, p, 1, p + 1, nl }
+    }
+    if p + 2 < stop {
+        let c1 = scpu_byte(src_words, p + 1, total)
+        let c2 = scpu_byte(src_words, p + 2, total)
+        if (c0 == 61 || c0 == 33) && c1 == 61 && c2 == 61 {
+            return scpu_tok { SK_TOK_OP, p, 3, p + 3, nl }
+        }
+        if (c0 == 60 && c1 == 60 && c2 == 61) || (c0 == 62 && c1 == 62 && c2 == 61) {
+            return scpu_tok { SK_TOK_OP, p, 3, p + 3, nl }
+        }
+    }
+    if p + 1 < stop {
+        let c1 = scpu_byte(src_words, p + 1, total)
+        if c1 == 61 && (c0 == 60 || c0 == 62 || c0 == 61 || c0 == 33 || c0 == 43 || c0 == 45 || c0 == 42 || c0 == 47 || c0 == 37 || c0 == 38 || c0 == 124 || c0 == 94) {
+            return scpu_tok { SK_TOK_OP, p, 2, p + 2, nl }
+        }
+        if (c0 == 38 && c1 == 38) || (c0 == 124 && c1 == 124) || (c0 == 60 && c1 == 60) || (c0 == 62 && c1 == 62) {
+            return scpu_tok { SK_TOK_OP, p, 2, p + 2, nl }
+        }
+    }
+    return scpu_tok { SK_TOK_OP, p, 1, p + 1, nl }
+}
+
+fn scpu_intrinsic_use_bit(key: i32) i32 {
+    if key == SH_KEY_GLOBAL_ID_X || key == SH_KEY_GLOBAL_ID_Y || key == SH_KEY_GLOBAL_ID_Z { return SH_USE_GLOBAL_ID }
+    if key == SH_KEY_LOCAL_ID_X || key == SH_KEY_LOCAL_ID_Y || key == SH_KEY_LOCAL_ID_Z { return SH_USE_LOCAL_ID }
+    if key == SH_KEY_WORKGROUP_ID_X || key == SH_KEY_WORKGROUP_ID_Y || key == SH_KEY_WORKGROUP_ID_Z { return SH_USE_WORKGROUP_ID }
+    if key == SH_KEY_SHARED_F32 || key == SH_KEY_SHARED_STORE_F32 { return SH_USE_SHARED }
+    if key == SH_KEY_WORKGROUP_BARRIER { return SH_USE_BARRIER }
+    if key == SH_KEY_VERTEX_ID { return SH_USE_VERTEX_ID }
+    if key == SH_KEY_INSTANCE_ID { return SH_USE_INSTANCE_ID }
+    if key == SH_KEY_WRITE_TEX { return SH_USE_WRITE_TEX }
+    if key == SH_KEY_WRITE_TEX2 { return SH_USE_WRITE_TEX2 }
+    if key == SH_KEY_READ_TEX || key == SH_KEY_READ_TEX_W || key == SH_KEY_READ_TEX_H { return SH_USE_READ_TEX }
+    if key == SH_KEY_ROOT_F32 { return SH_USE_ROOT }
+    if key == SH_KEY_SAMPLE_SHADOW { return SH_USE_SHADOW }
+    if key == SH_KEY_SAMPLE_SHADOW_ARR { return SH_USE_SHADOW_ARR }
+    if key == SH_KEY_SAMPLE_TEX || key == SH_KEY_SAMPLE_TEX_LOD || key == SH_KEY_SAMPLE_TEX_NEAR || key == SH_KEY_FETCH_TEX_MIP { return SH_USE_TEX_MAP }
+    if key == SH_KEY_SAMPLE_TEX_ARR { return SH_USE_TEX_MAP_ARR }
+    if key == SH_KEY_SAMPLE_MASK || key == SH_KEY_SAMPLE_MASK_LOD { return SH_USE_MASK_MAP }
+    if key == SH_KEY_XFORM_POS || key == SH_KEY_XFORM_NRM || key == SH_KEY_SHADOW_CLIP || key == SH_KEY_SCENE_SEL || key == SH_KEY_SCENE_TEX || key == SH_KEY_SCENE_SHAD { return SH_USE_UNIFORMS }
+    if key == SH_KEY_FP4_BITS || key == SH_KEY_FP4_FROM_BITS { return SH_USE_PACKED }
+    return 0
+}
+
+fn scpu_buffer_op_kind(key: i32) i32 {
+    if key == SH_KEY_BUF_F32 { return 1 }
+    if key == SH_KEY_BUF_I32 { return 2 }
+    if key == SH_KEY_BUF_ST_F32 { return 3 }
+    if key == SH_KEY_BUF_ST_I32 { return 4 }
+    if key == SH_KEY_BUF_ATOMIC_ADD { return 5 }
+    if key == SH_KEY_BUF_F16 { return 6 }
+    if key == SH_KEY_BUF_BF16 { return 7 }
+    if key == SH_KEY_BUF_FP4 { return 8 }
+    return 0
+}
+
+fn scpu_parse_slot_arg(src_words: [i32], const_table: [i32], lparen_after: i32, stop: i32, total: i32) scpu_tok {
+    let t0 = scpu_next_tok(src_words, lparen_after, stop, total)
+    let slot = -1
+    if t0.kind == SK_TOK_NUM {
+        let v = 0
+        for i in 0 to t0.len {
+            let c = scpu_byte(src_words, t0.start + i, total)
+            if scpu_is_digit(c) { v = v * 10 + (c - 48) }
+        }
+        slot = v
+    } else if t0.kind == SK_TOK_IDENT {
+        let k = scpu_key_span(src_words, t0.start, t0.len, total)
+        let ci = scpu_find_const_idx(const_table, k)
+        if ci >= 0 {
+            slot = const_table[BIR_CONST_HDR + ci * BIR_CONST_STRIDE + 1]
+        }
+    }
+    let cur = t0.next
+    loop cur < stop {
+        let tc = scpu_next_tok(src_words, cur, stop, total)
+        if tc.kind == SK_TOK_EOF { break }
+        if tc.kind == SK_TOK_PUNC && scpu_byte(src_words, tc.start, total) == 44 {
+            return scpu_tok { 1, slot, 0, tc.next, 0 }
+        }
+        cur = tc.next
+    }
+    return scpu_tok { 0, slot, 0, cur, 0 }
+}
+
+// ---- Pass 1 CPU Mirror: Analyze one or all functions ----------------------
+fn scpu_analyze_one(fid: i32, src_words: [i32], fn_buf: [i32], const_table: [i32], total: i32, out_ana: [i32]) void {
+    let fb = SH_FN_HDR + fid * SH_FN_STRIDE
+    let lparen = fn_buf[fb + SH_FN_LPAREN]
+    let bopen = fn_buf[fb + SH_FN_BOPEN]
+    let bclose = fn_buf[fb + SH_FN_BCLOSE]
+
+    let use_mask = 0
+    let sread = 0
+    let swrite = 0
+    let satomic = 0
+    let st_lo = 0
+    let st_hi = 0
+    let st_m2 = 0
+    let st_m3 = 0
+    let callees = [i32](SH_MAX_CALLEES)
+    let callee_n = 0
+
+    let roff = fn_buf[fb + SH_FN_ROFF]
+    let rlen = fn_buf[fb + SH_FN_RLEN]
+    if rlen > 0 {
+        let rsid = scpu_find_struct_idx(fn_buf, scpu_key_span(src_words, roff, rlen, total))
+        if rsid >= 0 && rsid < 31 { st_lo = st_lo | (1 << rsid) }
+        if rsid >= 31 && rsid < 62 { st_hi = st_hi | (1 << (rsid - 31)) }
+        if rsid >= 62 && rsid < 93 { st_m2 = st_m2 | (1 << (rsid - 62)) }
+        if rsid >= 93 && rsid < 124 { st_m3 = st_m3 | (1 << (rsid - 93)) }
+    }
+    let rparen = fn_buf[fb + SH_FN_RPAREN]
+    let sp = lparen + 1
+    let after_colon = 0
+    loop sp < rparen {
+        let st = scpu_next_tok(src_words, sp, rparen, total)
+        if st.kind == SK_TOK_EOF { break }
+        if st.kind == SK_TOK_PUNC && scpu_byte(src_words, st.start, total) == 58 {
+            after_colon = 1
+        } else if after_colon != 0 && st.kind == SK_TOK_IDENT {
+            let sidx = scpu_find_struct_idx(fn_buf, scpu_key_span(src_words, st.start, st.len, total))
+            if sidx >= 0 && sidx < 31 { st_lo = st_lo | (1 << sidx) }
+            if sidx >= 31 && sidx < 62 { st_hi = st_hi | (1 << (sidx - 31)) }
+            if sidx >= 62 && sidx < 93 { st_m2 = st_m2 | (1 << (sidx - 62)) }
+            if sidx >= 93 && sidx < 124 { st_m3 = st_m3 | (1 << (sidx - 93)) }
+            after_colon = 0
+        } else {
+            after_colon = 0
+        }
+        sp = st.next
+    }
+
+    let cur = bopen + 1
+    let prev_colon = 0
+    let have_tok = 0
+    let tok = scpu_tok { SK_TOK_EOF, cur, 0, cur, 0 }
+    loop cur < bclose || have_tok != 0 {
+        if have_tok == 0 {
+            tok = scpu_next_tok(src_words, cur, bclose, total)
+        }
+        have_tok = 0
+        if tok.kind == SK_TOK_EOF { break }
+        if tok.kind == SK_TOK_PUNC && scpu_byte(src_words, tok.start, total) == 58 {
+            prev_colon = 1
+            cur = tok.next
+            continue
+        }
+        if tok.kind == SK_TOK_IDENT {
+            if prev_colon != 0 {
+                let sidx = scpu_find_struct_idx(fn_buf, scpu_key_span(src_words, tok.start, tok.len, total))
+                if sidx >= 0 && sidx < 31 { st_lo = st_lo | (1 << sidx) }
+                if sidx >= 31 && sidx < 62 { st_hi = st_hi | (1 << (sidx - 31)) }
+                if sidx >= 62 && sidx < 93 { st_m2 = st_m2 | (1 << (sidx - 62)) }
+                if sidx >= 93 && sidx < 124 { st_m3 = st_m3 | (1 << (sidx - 93)) }
+                prev_colon = 0
+            }
+            let nx = scpu_next_tok(src_words, tok.next, bclose, total)
+            if nx.kind == SK_TOK_PUNC {
+                let nch = scpu_byte(src_words, nx.start, total)
+                if nch == 123 {
+                    let sidx2 = scpu_find_struct_idx(fn_buf, scpu_key_span(src_words, tok.start, tok.len, total))
+                    if sidx2 >= 0 && sidx2 < 31 { st_lo = st_lo | (1 << sidx2) }
+                    if sidx2 >= 31 && sidx2 < 62 { st_hi = st_hi | (1 << (sidx2 - 31)) }
+                    if sidx2 >= 62 && sidx2 < 93 { st_m2 = st_m2 | (1 << (sidx2 - 62)) }
+                    if sidx2 >= 93 && sidx2 < 124 { st_m3 = st_m3 | (1 << (sidx2 - 93)) }
+                    cur = nx.next
+                    continue
+                }
+                if nch == 40 {
+                    let key = scpu_key_span(src_words, tok.start, tok.len, total)
+                    let ubit = scpu_intrinsic_use_bit(key)
+                    if ubit != 0 {
+                        use_mask = use_mask | ubit
+                    } else {
+                        let bop = scpu_buffer_op_kind(key)
+                        if bop != 0 {
+                            if bop >= 6 { use_mask = use_mask | SH_USE_PACKED }
+                            let sres = scpu_parse_slot_arg(src_words, const_table, nx.next, bclose, total)
+                            let sl = sres.start
+                            if sl >= 0 && sl < 31 {
+                                let bit = 1 << sl
+                                sread = sread | bit
+                                if bop >= 3 && bop <= 5 { swrite = swrite | bit }
+                                if bop == 5 { satomic = satomic | bit }
+                            }
+                        } else {
+                            let cid = scpu_find_fn(src_words, fn_buf, tok.start, tok.len, key, total)
+                            if cid >= 0 && cid != fid && callee_n < SH_MAX_CALLEES {
+                                let dup = false
+                                for k in 0 to callee_n {
+                                    if callees[k] == cid { dup = true }
+                                }
+                                if !dup {
+                                    callees[callee_n] = cid
+                                    callee_n = callee_n + 1
+                                }
+                            }
+                        }
+                    }
+                    cur = nx.next
+                    continue
+                }
+            }
+            tok = nx
+            cur = nx.start
+            have_tok = 1
+            continue
+        }
+        prev_colon = 0
+        cur = tok.next
+    }
+
+    let ab = fid * SH_ANA_STRIDE
+    out_ana[ab + SH_ANA_USE] = use_mask
+    out_ana[ab + SH_ANA_SREAD] = sread
+    out_ana[ab + SH_ANA_SWRITE] = swrite
+    out_ana[ab + SH_ANA_SATOMIC] = satomic
+    out_ana[ab + SH_ANA_ST_LO] = st_lo
+    out_ana[ab + SH_ANA_ST_HI] = st_hi
+    out_ana[ab + SH_ANA_ST_M2] = st_m2
+    out_ana[ab + SH_ANA_ST_M3] = st_m3
+    out_ana[ab + SH_ANA_CALLEE_N] = callee_n
+    out_ana[ab + SH_ANA_STATUS] = 1
+    for k in 0 to callee_n {
+        out_ana[ab + SH_ANA_CALLEES + k] = callees[k]
+    }
+}
+
+// Analyze only functions reachable from entries on CPU (or all if requested)
+fn scpu_analyze_reachable(src_words: [i32], fn_buf: [i32], const_table: [i32], total: i32, entries: [i32], entry_n: i32, out_ana: [i32]) void {
+    let fn_n = fn_buf[0]
+    let seen = [i32](fn_n + 1)
+    let queue = [i32](fn_n + 1)
+    let qh = 0
+    let qt = 0
+    for i in 0 to entry_n {
+        let eid = entries[i]
+        if eid >= 0 && eid < fn_n && seen[eid] == 0 {
+            seen[eid] = 1
+            queue[qt] = eid
+            qt = qt + 1
+        }
+    }
+    loop qh < qt {
+        let fid = queue[qh]
+        qh = qh + 1
+        scpu_analyze_one(fid, src_words, fn_buf, const_table, total, out_ana)
+        let ab = fid * SH_ANA_STRIDE
+        let cn = out_ana[ab + SH_ANA_CALLEE_N]
+        for k in 0 to cn {
+            let cid = out_ana[ab + SH_ANA_CALLEES + k]
+            if cid >= 0 && cid < fn_n && seen[cid] == 0 {
+                seen[cid] = 1
+                queue[qt] = cid
+                qt = qt + 1
+            }
+        }
+    }
+}
+
+// ---- CPU Writer & Emitter Mirror ------------------------------------------
+fn scpu_put_b(w_in: scpu_writer, out_code: [i32], b: i32) scpu_writer {
+    let w = w_in
+    if w.mode != 0 {
+        let lane_b = w.byte_len & 3
+        let sh = (lane_b * 8) as u32
+        let cur = w.acc as u32
+        if lane_b == 0 { cur = 0u }
+        cur = cur | (((b & 255) as u32) << sh)
+        if lane_b == 3 {
+            out_code[w.word_base + (w.byte_len >> 2)] = cur as i32
+            cur = 0u
+        }
+        w.acc = cur as i32
+    }
+    w.byte_len = w.byte_len + 1
+    return w
+}
+
+fn scpu_flush(w_in: scpu_writer, out_code: [i32]) scpu_writer {
+    let w = w_in
+    if w.mode != 0 && (w.byte_len & 3) != 0 {
+        out_code[w.word_base + (w.byte_len >> 2)] = w.acc
+        w.acc = 0
+    }
+    return w
+}
+
+fn scpu_put_dict(w_in: scpu_writer, fn_buf: [i32], out_code: [i32], desc: i32) scpu_writer {
+    let w = w_in
+    let len = desc & 1023
+    if w.mode == 0 {
+        w.byte_len = w.byte_len + len
+        return w
+    }
+    let off = desc >> 10
+    let dict_base = fn_buf[4]
+    for i in 0 to len {
+        let p = off + i
+        let word = fn_buf[dict_base + (p >> 2)]
+        w = scpu_put_b(w, out_code, (word >> ((p & 3) * 8)) & 255)
+    }
+    return w
+}
+
+fn scpu_put_span(w_in: scpu_writer, src_words: [i32], out_code: [i32], start: i32, len: i32, total: i32) scpu_writer {
+    let w = w_in
+    if len <= 0 { return w }
+    if w.mode == 0 {
+        w.byte_len = w.byte_len + len
+        return w
+    }
+    for i in 0 to len {
+        w = scpu_put_b(w, out_code, scpu_byte(src_words, start + i, total))
+    }
+    return w
+}
+
+fn scpu_put_int(w_in: scpu_writer, out_code: [i32], val_in: i32) scpu_writer {
+    let w = w_in
+    let v = val_in
+    if v < 0 {
+        w = scpu_put_b(w, out_code, 45)
+        v = 0 - v
+    }
+    if v == 0 { return scpu_put_b(w, out_code, 48) }
+    let digs = [i32](12)
+    let dn = 0
+    loop v > 0 && dn < 12 {
+        digs[dn] = 48 + (v % 10)
+        v = v / 10
+        dn = dn + 1
+    }
+    for k in 0 to dn {
+        w = scpu_put_b(w, out_code, digs[dn - 1 - k])
+    }
+    return w
+}
+
+fn scpu_put_type(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], out_code: [i32], s: i32, l: i32, total: i32) scpu_writer {
+    if l <= 0 { return scpu_put_dict(w_in, fn_buf, out_code, SH_D_TY_VOID) }
+    let c0 = scpu_byte(src_words, s, total)
+    let c1 = scpu_byte(src_words, s + 1, total)
+    if l == 3 && c0 == 102 {
+        if (c1 == 51 && scpu_byte(src_words, s + 2, total) == 50) || (c1 == 54 && scpu_byte(src_words, s + 2, total) == 52) {
+            return scpu_put_dict(w_in, fn_buf, out_code, SH_D_TY_FLOAT)
+        }
+        if c1 == 112 && scpu_byte(src_words, s + 2, total) == 52 {
+            return scpu_put_dict(w_in, fn_buf, out_code, SH_D_TY_UINT)
+        }
+    }
+    if c0 == 105 && ((l == 2 && c1 == 56) || (l == 3 && ((c1 == 49 && scpu_byte(src_words, s + 2, total) == 54) || (c1 == 51 && scpu_byte(src_words, s + 2, total) == 50) || (c1 == 54 && scpu_byte(src_words, s + 2, total) == 52)))) {
+        return scpu_put_dict(w_in, fn_buf, out_code, SH_D_TY_INT)
+    }
+    if c0 == 117 && ((l == 2 && c1 == 56) || (l == 3 && ((c1 == 49 && scpu_byte(src_words, s + 2, total) == 54) || (c1 == 51 && scpu_byte(src_words, s + 2, total) == 50) || (c1 == 54 && scpu_byte(src_words, s + 2, total) == 52)))) {
+        return scpu_put_dict(w_in, fn_buf, out_code, SH_D_TY_UINT)
+    }
+    if scpu_kw4(src_words, s, l, total, 109, 97, 116, 52) {
+        return scpu_put_dict(w_in, fn_buf, out_code, SH_D_TY_MAT4)
+    }
+    return scpu_put_span(w_in, src_words, out_code, s, l, total)
+}
+
+fn scpu_res_param_desc(idx: i32) i32 {
+    if idx == 0 { return SH_D_P_GID }
+    if idx == 1 { return SH_D_P_LID }
+    if idx == 2 { return SH_D_P_WID }
+    if idx == 3 { return SH_D_P_SHD }
+    if idx == 5 { return SH_D_P_VID }
+    if idx == 6 { return SH_D_P_IID }
+    if idx == 7 { return SH_D_P_WTEX }
+    if idx == 8 { return SH_D_P_WTEX2 }
+    if idx == 9 { return SH_D_P_RTEX }
+    if idx == 10 { return SH_D_P_ROOT }
+    if idx == 11 { return SH_D_P_SMAP }
+    if idx == 12 { return SH_D_P_SMAPA }
+    if idx == 13 { return SH_D_P_TMAP }
+    if idx == 14 { return SH_D_P_TMAPA }
+    if idx == 15 { return SH_D_P_MMAP }
+    return SH_D_P_UNIF
+}
+
+fn scpu_res_name_desc(idx: i32) i32 {
+    if idx == 0 { return SH_D_N_GID }
+    if idx == 1 { return SH_D_N_LID }
+    if idx == 2 { return SH_D_N_WID }
+    if idx == 3 { return SH_D_N_SHD }
+    if idx == 5 { return SH_D_N_VID }
+    if idx == 6 { return SH_D_N_IID }
+    if idx == 7 { return SH_D_N_WTEX }
+    if idx == 8 { return SH_D_N_WTEX2 }
+    if idx == 9 { return SH_D_N_RTEX }
+    if idx == 10 { return SH_D_N_ROOT }
+    if idx == 11 || idx == 12 { return SH_D_N_SMAP }
+    if idx == 13 || idx == 14 { return SH_D_N_TMAP }
+    if idx == 15 { return SH_D_N_MMAP }
+    return SH_D_N_UNIF
+}
+
+fn scpu_put_forwarded_args(w_in: scpu_writer, fn_buf: [i32], out_code: [i32], tuse: i32, tsread: i32, has_prior: i32) scpu_writer {
+    let w = w_in
+    let first = 1
+    if has_prior != 0 { first = 0 }
+    for idx in 0 to 17 {
+        if idx != 4 && (tuse & (1 << idx)) != 0 {
+            if first == 0 { w = scpu_put_dict(w, fn_buf, out_code, SH_D_COMMA_SP) }
+            w = scpu_put_dict(w, fn_buf, out_code, scpu_res_name_desc(idx))
+            first = 0
+        }
+    }
+    for sl in 0 to 31 {
+        if (tsread & (1 << sl)) != 0 {
+            if first == 0 { w = scpu_put_dict(w, fn_buf, out_code, SH_D_COMMA_SP) }
+            w = scpu_put_dict(w, fn_buf, out_code, SH_D_SBUF_NM)
+            w = scpu_put_int(w, out_code, sl)
+            first = 0
+        }
+    }
+    return w
+}
+
+fn scpu_skip_balanced(src_words: [i32], open_after: i32, stop: i32, open_ch: i32, close_ch: i32, total: i32) i32 {
+    let p = open_after
+    let d = 1
+    loop p < stop && d > 0 {
+        let c = scpu_byte(src_words, p, total)
+        if c == 47 && p + 1 < stop {
+            let nx = scpu_byte(src_words, p + 1, total)
+            if nx == 47 {
+                p = p + 2
+                loop p < stop && scpu_byte(src_words, p, total) != 10 { p = p + 1 }
+                continue
+            }
+            if nx == 42 {
+                p = p + 2
+                loop p + 1 < stop {
+                    if scpu_byte(src_words, p, total) == 42 && scpu_byte(src_words, p + 1, total) == 47 {
+                        p = p + 2
+                        break
+                    }
+                    p = p + 1
+                }
+                continue
+            }
+        }
+        if c == open_ch { d = d + 1 }
+        if c == close_ch { d = d - 1 }
+        p = p + 1
+    }
+    return p
+}
+
+fn scpu_scan_operand_end(src_words: [i32], fn_buf: [i32], start_pos: i32, stop: i32, total: i32) i32 {
+    let t0 = scpu_next_tok(src_words, start_pos, stop, total)
+    if t0.kind == SK_TOK_EOF { return start_pos }
+    let cur = t0.next
+    if t0.kind == SK_TOK_PUNC && scpu_byte(src_words, t0.start, total) == 40 {
+        cur = scpu_skip_balanced(src_words, t0.next, stop, 40, 41, total)
+    } else if t0.kind == SK_TOK_IDENT {
+        let t1 = scpu_next_tok(src_words, cur, stop, total)
+        if t1.kind == SK_TOK_PUNC && scpu_byte(src_words, t1.start, total) == 123 {
+            let key0 = scpu_key_span(src_words, t0.start, t0.len, total)
+            if scpu_is_ctor_ident(src_words, fn_buf, t0.start, t0.len, key0, total) {
+                cur = scpu_skip_balanced(src_words, t1.next, stop, 123, 125, total)
+            }
+        }
+    } else if t0.kind != SK_TOK_NUM {
+        return start_pos
+    }
+
+    loop cur < stop {
+        let tp = scpu_next_tok(src_words, cur, stop, total)
+        if tp.kind != SK_TOK_PUNC { break }
+        let ch = scpu_byte(src_words, tp.start, total)
+        if ch == 40 {
+            cur = scpu_skip_balanced(src_words, tp.next, stop, 40, 41, total)
+            continue
+        }
+        if ch == 91 {
+            cur = scpu_skip_balanced(src_words, tp.next, stop, 91, 93, total)
+            continue
+        }
+        if ch == 46 {
+            let tf = scpu_next_tok(src_words, tp.next, stop, total)
+            if tf.kind == SK_TOK_IDENT {
+                cur = tf.next
+                continue
+            }
+        }
+        break
+    }
+    return cur
+}
+
+fn scpu_classify_intrinsic(key: i32) i32 {
+    if key == SH_KEY_GLOBAL_ID_X { return SH_D_C_GIDX }
+    if key == SH_KEY_GLOBAL_ID_Y { return SH_D_C_GIDY }
+    if key == SH_KEY_GLOBAL_ID_Z { return SH_D_C_GIDZ }
+    if key == SH_KEY_LOCAL_ID_X { return SH_D_C_LIDX }
+    if key == SH_KEY_LOCAL_ID_Y { return SH_D_C_LIDY }
+    if key == SH_KEY_LOCAL_ID_Z { return SH_D_C_LIDZ }
+    if key == SH_KEY_WORKGROUP_ID_X { return SH_D_C_WIDX }
+    if key == SH_KEY_WORKGROUP_ID_Y { return SH_D_C_WIDY }
+    if key == SH_KEY_WORKGROUP_ID_Z { return SH_D_C_WIDZ }
+    if key == SH_KEY_VERTEX_ID { return SH_D_C_VID }
+    if key == SH_KEY_INSTANCE_ID { return SH_D_C_IID }
+    if key == SH_KEY_WORKGROUP_BARRIER { return SH_D_C_BARRIER }
+    if key == SH_KEY_DISCARD { return SH_D_C_DISCARD }
+    if key == SH_KEY_READ_TEX_W { return SH_D_C_RTEXW }
+    if key == SH_KEY_READ_TEX_H { return SH_D_C_RTEXH }
+    if key == SH_KEY_SCENE_SEL { return SH_D_C_SSEL }
+    if key == SH_KEY_SCENE_TEX { return SH_D_C_STEX }
+    if key == SH_KEY_SCENE_SHAD { return SH_D_C_SSHAD }
+    if key == SH_KEY_DDX { return 0 - SH_D_C_DFDX }
+    if key == SH_KEY_DDY { return 0 - SH_D_C_DFDY }
+    if key == SH_KEY_F32_BITS { return 0 - SH_D_C_AS_UINT }
+    if key == SH_KEY_F32_FROM_BITS { return 0 - SH_D_C_AS_FLT }
+    if key == SH_KEY_FP4_BITS || key == SH_KEY_FP4_FROM_BITS { return 0 - SH_D_C_FP4B }
+    if key == SH_KEY_ROOT_F32 { return 0 - SH_D_C_ROOT }
+    if key == SH_KEY_SHARED_F32 { return 0 - SH_D_C_SHLD }
+    if key == SH_KEY_SHARED_STORE_F32 { return 0 - SH_D_C_SHST }
+    if key == SH_KEY_READ_TEX { return 0 - SH_D_C_TRD }
+    if key == SH_KEY_WRITE_TEX { return 0 - SH_D_C_TWR }
+    if key == SH_KEY_WRITE_TEX2 { return 0 - SH_D_C_TWR2 }
+    if key == SH_KEY_SAMPLE_TEX { return 0 - SH_D_C_TSMP }
+    if key == SH_KEY_SAMPLE_TEX_LOD { return 0 - SH_D_C_TLOD }
+    if key == SH_KEY_SAMPLE_TEX_NEAR { return 0 - SH_D_C_TNEAR }
+    if key == SH_KEY_FETCH_TEX_MIP { return 0 - SH_D_C_TMIP }
+    if key == SH_KEY_SAMPLE_TEX_ARR { return 0 - SH_D_C_TARR }
+    if key == SH_KEY_SAMPLE_MASK { return 0 - SH_D_C_MSMP }
+    if key == SH_KEY_SAMPLE_MASK_LOD { return 0 - SH_D_C_MLOD }
+    if key == SH_KEY_SAMPLE_SHADOW { return 0 - SH_D_C_SSMP }
+    if key == SH_KEY_SAMPLE_SHADOW_ARR { return 0 - SH_D_C_SARR }
+    if key == SH_KEY_XFORM_POS { return 0 - SH_D_C_XPOS }
+    if key == SH_KEY_XFORM_NRM { return 0 - SH_D_C_XNRM }
+    if key == SH_KEY_SHADOW_CLIP { return 0 - SH_D_C_SCLIP }
+    return 0
+}
+
+fn scpu_emit_expr_range(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], const_table: [i32], out_code: [i32], start_pos: i32, stop_pos: i32, has_as: i32, total: i32) scpu_writer {
+    let w = w_in
+    let cast_end = [i32](16)
+    let cast_skip = [i32](16)
+    let cast_cnt = [i32](16)
+    let call_pd = [i32](16)
+    let call_fid = [i32](16)
+    let call_has_arg = [i32](16)
+    let brace_bd = [i32](16)
+    let brace_vec = [i32](16)
+    let ct_s = [i32](8)
+    let ct_l = [i32](8)
+    let cast_sp = 0
+    let call_sp = 0
+    let brace_sp = 0
+    let pdepth = 0
+    let bdepth = 0
+    let checked_at = -1
+    let after_dot = 0
+    let enum_cnt = 0
+    if const_table.len > 3 { enum_cnt = const_table[3] }
+    let cur = start_pos
+    let have_tok = 0
+    let tok = scpu_tok { SK_TOK_EOF, start_pos, 0, start_pos, 0 }
+
+    loop cur < stop_pos || have_tok != 0 {
+        loop cast_sp > 0 && cur == cast_end[cast_sp - 1] {
+            cast_sp = cast_sp - 1
+            let cn = cast_cnt[cast_sp]
+            for _ci in 0 to cn { w = scpu_put_b(w, out_code, 41) }
+            cur = cast_skip[cast_sp]
+            have_tok = 0
+            after_dot = 0
+            checked_at = -1
+        }
+        if cur >= stop_pos && have_tok == 0 { break }
+        if have_tok == 0 {
+            tok = scpu_next_tok(src_words, cur, stop_pos, total)
+        }
+        have_tok = 0
+        if tok.kind == SK_TOK_EOF { break }
+        let skip_as = after_dot
+        after_dot = 0
+
+        if has_as != 0 && skip_as == 0 && tok.start != checked_at && (tok.kind == SK_TOK_IDENT || tok.kind == SK_TOK_NUM || (tok.kind == SK_TOK_PUNC && scpu_byte(src_words, tok.start, total) == 40)) {
+            checked_at = tok.start
+            let op_end = scpu_scan_operand_end(src_words, fn_buf, tok.start, stop_pos, total)
+            if op_end > tok.start && op_end <= stop_pos {
+                let cn = 0
+                let kpos = op_end
+                loop cn < 8 && kpos < stop_pos {
+                    let tas = scpu_next_tok(src_words, kpos, stop_pos, total)
+                    if tas.kind != SK_TOK_IDENT || !scpu_kw2(src_words, tas.start, tas.len, total, 97, 115) { break }
+                    let tty = scpu_next_tok(src_words, tas.next, stop_pos, total)
+                    if tty.kind != SK_TOK_IDENT { break }
+                    ct_s[cn] = tty.start
+                    ct_l[cn] = tty.len
+                    cn = cn + 1
+                    kpos = tty.next
+                }
+                if cn > 0 && cast_sp < 16 {
+                    for ci in 0 to cn {
+                        let r = cn - 1 - ci
+                        w = scpu_put_type(w, src_words, fn_buf, out_code, ct_s[r], ct_l[r], total)
+                        w = scpu_put_b(w, out_code, 40)
+                    }
+                    cast_end[cast_sp] = op_end
+                    cast_skip[cast_sp] = kpos
+                    cast_cnt[cast_sp] = cn
+                    cast_sp = cast_sp + 1
+                }
+            }
+        }
+
+        if tok.kind == SK_TOK_NUM {
+            let nlen = tok.len
+            let is_hex = nlen > 2 && scpu_byte(src_words, tok.start, total) == 48 && (scpu_byte(src_words, tok.start + 1, total) == 120 || scpu_byte(src_words, tok.start + 1, total) == 88)
+            if !is_hex && nlen > 1 {
+                let last_c = scpu_byte(src_words, tok.start + nlen - 1, total)
+                if last_c == 100 || last_c == 68 || last_c == 102 || last_c == 70 {
+                    nlen = nlen - 1
+                }
+            }
+            w = scpu_put_span(w, src_words, out_code, tok.start, nlen, total)
+            cur = tok.next
+            continue
+        }
+
+        if tok.kind == SK_TOK_OP {
+            if tok.len == 3 && scpu_byte(src_words, tok.start + 1, total) == 61 && scpu_byte(src_words, tok.start + 2, total) == 61 {
+                w = scpu_put_span(w, src_words, out_code, tok.start, 2, total)
+            } else if tok.len == 1 && scpu_byte(src_words, tok.start, total) == 45 {
+                w = scpu_put_b(w, out_code, 32)
+                w = scpu_put_b(w, out_code, 45)
+            } else {
+                w = scpu_put_span(w, src_words, out_code, tok.start, tok.len, total)
+            }
+            cur = tok.next
+            continue
+        }
+
+        if tok.kind == SK_TOK_IDENT {
+            let nx = scpu_next_tok(src_words, tok.next, stop_pos, total)
+
+            if nx.kind == SK_TOK_PUNC {
+                let nch = scpu_byte(src_words, nx.start, total)
+                if enum_cnt > 0 && nch == 46 {
+                    let nm = scpu_next_tok(src_words, nx.next, stop_pos, total)
+                    if nm.kind == SK_TOK_IDENT {
+                        let ekey = scpu_key_dot(src_words, tok.start, tok.len, nm.start, nm.len, total)
+                        let ci = scpu_find_const_idx(const_table, ekey)
+                        if ci >= 0 && const_table[BIR_CONST_HDR + ci * BIR_CONST_STRIDE + 2] == BTY_INT {
+                            let ev = const_table[BIR_CONST_HDR + ci * BIR_CONST_STRIDE + 1]
+                            w = scpu_put_int(w, out_code, ev)
+                            cur = nm.next
+                            continue
+                        }
+                    }
+                }
+
+                if nch == 123 {
+                    let key = scpu_key_span(src_words, tok.start, tok.len, total)
+                    if scpu_is_ctor_ident(src_words, fn_buf, tok.start, tok.len, key, total) {
+                        let is_v = 0
+                        if scpu_is_vec_key(src_words, key, tok.start, tok.len, total) { is_v = 1 }
+                        w = scpu_put_span(w, src_words, out_code, tok.start, tok.len, total)
+                        if is_v != 0 { w = scpu_put_b(w, out_code, 40) } else { w = scpu_put_b(w, out_code, 123) }
+                        bdepth = bdepth + 1
+                        if brace_sp < 16 {
+                            brace_bd[brace_sp] = bdepth
+                            brace_vec[brace_sp] = is_v
+                            brace_sp = brace_sp + 1
+                        }
+                        cur = nx.next
+                        continue
+                    }
+                }
+
+                if nch == 40 {
+                    let key = scpu_key_span(src_words, tok.start, tok.len, total)
+                    let icls = scpu_classify_intrinsic(key)
+                    if icls > 0 {
+                        let trp = scpu_next_tok(src_words, nx.next, stop_pos, total)
+                        w = scpu_put_dict(w, fn_buf, out_code, icls)
+                        cur = trp.next
+                        continue
+                    }
+                    if icls < 0 {
+                        w = scpu_put_dict(w, fn_buf, out_code, 0 - icls)
+                        pdepth = pdepth + 1
+                        cur = nx.next
+                        continue
+                    }
+                    let bop = scpu_buffer_op_kind(key)
+                    if bop != 0 {
+                        let sres = scpu_parse_slot_arg(src_words, const_table, nx.next, stop_pos, total)
+                        let bdesc = SH_D_C_BLDF
+                        if bop == 2 { bdesc = SH_D_C_BLDI }
+                        if bop == 3 { bdesc = SH_D_C_BSTF }
+                        if bop == 4 { bdesc = SH_D_C_BSTI }
+                        if bop == 5 { bdesc = SH_D_C_BATM }
+                        if bop == 6 { bdesc = SH_D_C_BF16 }
+                        if bop == 7 { bdesc = SH_D_C_BBF16 }
+                        if bop == 8 { bdesc = SH_D_C_BFP4 }
+                        w = scpu_put_dict(w, fn_buf, out_code, bdesc)
+                        w = scpu_put_int(w, out_code, sres.start)
+                        w = scpu_put_dict(w, fn_buf, out_code, SH_D_COMMA_SP)
+                        pdepth = pdepth + 1
+                        cur = sres.next
+                        continue
+                    }
+                    let cid = scpu_find_fn(src_words, fn_buf, tok.start, tok.len, key, total)
+                    if cid >= 0 {
+                        let cfb = SH_FN_HDR + cid * SH_FN_STRIDE
+                        let cuse = fn_buf[cfb + SH_FN_TUSE]
+                        let csrd = fn_buf[cfb + SH_FN_TSREAD]
+                        if (cuse != 0 || csrd != 0) && call_sp < 16 {
+                            let t_first = scpu_next_tok(src_words, nx.next, stop_pos, total)
+                            let has_arg = 1
+                            if t_first.kind == SK_TOK_PUNC && scpu_byte(src_words, t_first.start, total) == 41 {
+                                has_arg = 0
+                            }
+                            pdepth = pdepth + 1
+                            call_pd[call_sp] = pdepth
+                            call_fid[call_sp] = cid
+                            call_has_arg[call_sp] = has_arg
+                            call_sp = call_sp + 1
+                            w = scpu_put_span(w, src_words, out_code, tok.start, tok.len, total)
+                            w = scpu_put_b(w, out_code, 40)
+                            cur = nx.next
+                            continue
+                        }
+                    }
+                    pdepth = pdepth + 1
+                    w = scpu_put_span(w, src_words, out_code, tok.start, tok.len, total)
+                    w = scpu_put_b(w, out_code, 40)
+                    cur = nx.next
+                    continue
+                }
+            }
+
+            w = scpu_put_span(w, src_words, out_code, tok.start, tok.len, total)
+            cur = tok.next
+            tok = nx
+            have_tok = 1
+            continue
+        }
+
+        let pch = scpu_byte(src_words, tok.start, total)
+        if pch == 40 {
+            pdepth = pdepth + 1
+            w = scpu_put_b(w, out_code, 40)
+        } else if pch == 41 {
+            if call_sp > 0 && call_pd[call_sp - 1] == pdepth {
+                call_sp = call_sp - 1
+                let cid = call_fid[call_sp]
+                let cfb = SH_FN_HDR + cid * SH_FN_STRIDE
+                w = scpu_put_forwarded_args(w, fn_buf, out_code, fn_buf[cfb + SH_FN_TUSE], fn_buf[cfb + SH_FN_TSREAD], call_has_arg[call_sp])
+            }
+            pdepth = pdepth - 1
+            w = scpu_put_b(w, out_code, 41)
+        } else if pch == 123 {
+            bdepth = bdepth + 1
+            w = scpu_put_b(w, out_code, 123)
+        } else if pch == 125 {
+            if brace_sp > 0 && brace_bd[brace_sp - 1] == bdepth {
+                brace_sp = brace_sp - 1
+                bdepth = bdepth - 1
+                if brace_vec[brace_sp] != 0 { w = scpu_put_b(w, out_code, 41) } else { w = scpu_put_b(w, out_code, 125) }
+            } else {
+                bdepth = bdepth - 1
+                w = scpu_put_b(w, out_code, 125)
+            }
+        } else if pch == 44 {
+            let tac = scpu_next_tok(src_words, tok.next, stop_pos, total)
+            let trailing_c = tac.kind == SK_TOK_PUNC && (scpu_byte(src_words, tac.start, total) == 125 || scpu_byte(src_words, tac.start, total) == 41)
+            if !trailing_c {
+                w = scpu_put_b(w, out_code, 44)
+            }
+        } else {
+            if pch == 46 { after_dot = 1 }
+            w = scpu_put_b(w, out_code, pch)
+        }
+        cur = tok.next
+    }
+
+    loop cast_sp > 0 {
+        cast_sp = cast_sp - 1
+        let cn = cast_cnt[cast_sp]
+        for _ci in 0 to cn { w = scpu_put_b(w, out_code, 41) }
+    }
+    return w
+}
+
+fn scpu_find_stmt_end(src_words: [i32], fn_buf: [i32], start_pos: i32, stop_pos: i32, total: i32) i32 {
+    let pd = 0
+    let bd = 0
+    let kd = 0
+    let prev_cont = 1
+    let prev_id_s = 0
+    let prev_id_l = 0
+    let has_as = 0
+    let cur = start_pos
+
+    loop cur < stop_pos {
+        let tok = scpu_next_tok(src_words, cur, stop_pos, total)
+        if pd == 0 && bd == 0 && kd == 0 && tok.has_nl != 0 && prev_cont == 0 {
+            return (cur << 1) | has_as
+        }
+        if tok.kind == SK_TOK_EOF { return (stop_pos << 1) | has_as }
+        if tok.kind == SK_TOK_PUNC {
+            let ch = scpu_byte(src_words, tok.start, total)
+            if ch == 40 {
+                pd = pd + 1
+                prev_cont = 1
+            } else if ch == 41 {
+                if pd > 0 { pd = pd - 1 }
+                prev_cont = 0
+            } else if ch == 91 {
+                kd = kd + 1
+                prev_cont = 1
+            } else if ch == 93 {
+                if kd > 0 { kd = kd - 1 }
+                prev_cont = 0
+            } else if ch == 123 {
+                let is_ctor = false
+                if prev_id_l > 0 {
+                    is_ctor = scpu_is_ctor_ident(src_words, fn_buf, prev_id_s, prev_id_l, scpu_key_span(src_words, prev_id_s, prev_id_l, total), total)
+                }
+                if is_ctor {
+                    bd = bd + 1
+                    prev_cont = 1
+                } else if pd == 0 && bd == 0 && kd == 0 {
+                    return (cur << 1) | has_as
+                } else {
+                    bd = bd + 1
+                    prev_cont = 1
+                }
+            } else if ch == 125 {
+                if bd > 0 {
+                    bd = bd - 1
+                    prev_cont = 0
+                } else if pd == 0 && kd == 0 {
+                    return (cur << 1) | has_as
+                }
+            } else if pd == 0 && bd == 0 && kd == 0 && ch == 59 {
+                return (cur << 1) | has_as
+            } else if ch == 44 {
+                prev_cont = 1
+            } else {
+                prev_cont = 0
+            }
+            prev_id_l = 0
+        } else if tok.kind == SK_TOK_OP {
+            prev_cont = 1
+            prev_id_l = 0
+        } else if tok.kind == SK_TOK_IDENT {
+            if tok.len == 2 && scpu_byte(src_words, tok.start, total) == 97 && scpu_byte(src_words, tok.start + 1, total) == 115 {
+                has_as = 1
+            }
+            prev_cont = 0
+            prev_id_s = tok.start
+            prev_id_l = tok.len
+        } else {
+            prev_cont = 0
+            prev_id_l = 0
+        }
+        cur = tok.next
+    }
+    return (stop_pos << 1) | has_as
+}
+
+fn scpu_find_for_to(src_words: [i32], start_pos: i32, stop_pos: i32, total: i32) scpu_tok {
+    let pd = 0
+    let bd = 0
+    let kd = 0
+    let cur = start_pos
+    loop cur < stop_pos {
+        let tok = scpu_next_tok(src_words, cur, stop_pos, total)
+        if tok.kind == SK_TOK_EOF { break }
+        if tok.kind == SK_TOK_PUNC {
+            let ch = scpu_byte(src_words, tok.start, total)
+            if ch == 40 { pd = pd + 1 }
+            if ch == 41 && pd > 0 { pd = pd - 1 }
+            if ch == 123 { bd = bd + 1 }
+            if ch == 125 && bd > 0 { bd = bd - 1 }
+            if ch == 91 { kd = kd + 1 }
+            if ch == 93 && kd > 0 { kd = kd - 1 }
+        } else if pd == 0 && bd == 0 && kd == 0 && tok.kind == SK_TOK_IDENT && scpu_kw2(src_words, tok.start, tok.len, total, 116, 111) {
+            return tok
+        }
+        cur = tok.next
+    }
+    return scpu_tok { SK_TOK_EOF, stop_pos, 0, stop_pos, 0 }
+}
+
+fn scpu_emit_body_stmts(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], const_table: [i32], out_code: [i32], c_start: i32, bclose: i32, total: i32) scpu_writer {
+    let w = w_in
+    let cur = c_start
+    loop cur < bclose {
+        let tok = scpu_next_tok(src_words, cur, bclose, total)
+        if tok.kind == SK_TOK_EOF { break }
+        if tok.kind == SK_TOK_PUNC {
+            let ch = scpu_byte(src_words, tok.start, total)
+            if ch == 59 {
+                cur = tok.next
+                continue
+            }
+            if ch == 123 || ch == 125 {
+                w = scpu_put_b(w, out_code, ch)
+                w = scpu_put_b(w, out_code, 10)
+                cur = tok.next
+                continue
+            }
+        }
+        if tok.kind == SK_TOK_IDENT {
+            let s = tok.start
+            let l = tok.len
+            if scpu_kw4(src_words, s, l, total, 101, 108, 115, 101) {
+                w = scpu_put_dict(w, fn_buf, out_code, SH_D_ELSE_SP)
+                cur = tok.next
+                continue
+            }
+            if scpu_kw2(src_words, s, l, total, 105, 102) {
+                let jr = scpu_find_stmt_end(src_words, fn_buf, tok.next, bclose, total)
+                let j = jr >> 1
+                w = scpu_put_dict(w, fn_buf, out_code, SH_D_IF_OPEN)
+                w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, tok.next, j, jr & 1, total)
+                w = scpu_put_dict(w, fn_buf, out_code, SH_D_BLK_OPEN)
+                let tb = scpu_next_tok(src_words, j, bclose, total)
+                cur = tb.next
+                continue
+            }
+            if scpu_kw4(src_words, s, l, total, 108, 111, 111, 112) {
+                let jr = scpu_find_stmt_end(src_words, fn_buf, tok.next, bclose, total)
+                let j = jr >> 1
+                let tb = scpu_next_tok(src_words, j, bclose, total)
+                let t_cond = scpu_next_tok(src_words, tok.next, j, total)
+                if t_cond.kind == SK_TOK_EOF {
+                    w = scpu_put_dict(w, fn_buf, out_code, SH_D_WHILE_TRUE)
+                } else {
+                    w = scpu_put_dict(w, fn_buf, out_code, SH_D_WHILE_OPEN)
+                    w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, tok.next, j, jr & 1, total)
+                    w = scpu_put_dict(w, fn_buf, out_code, SH_D_BLK_OPEN)
+                }
+                cur = tb.next
+                continue
+            }
+            if scpu_kw3(src_words, s, l, total, 102, 111, 114) {
+                let tv = scpu_next_tok(src_words, tok.next, bclose, total)
+                let tin = scpu_next_tok(src_words, tv.next, bclose, total)
+                let jr = scpu_find_stmt_end(src_words, fn_buf, tin.next, bclose, total)
+                let j = jr >> 1
+                let ha = jr & 1
+                let tto = scpu_find_for_to(src_words, tin.next, j, total)
+                let tb = scpu_next_tok(src_words, j, bclose, total)
+                w = scpu_put_dict(w, fn_buf, out_code, SH_D_FOR_OPEN)
+                w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
+                w = scpu_put_dict(w, fn_buf, out_code, SH_D_EQ_SP)
+                w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, tin.next, tto.start, ha, total)
+                w = scpu_put_dict(w, fn_buf, out_code, SH_D_SEMI_SP)
+                w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
+                w = scpu_put_dict(w, fn_buf, out_code, SH_D_LT_SP)
+                w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, tto.next, j, ha, total)
+                w = scpu_put_dict(w, fn_buf, out_code, SH_D_SEMI_INC)
+                w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
+                w = scpu_put_dict(w, fn_buf, out_code, SH_D_BLK_OPEN)
+                cur = tb.next
+                continue
+            }
+            let is_let = scpu_kw3(src_words, s, l, total, 108, 101, 116)
+            let is_lit = scpu_kw3(src_words, s, l, total, 108, 105, 116)
+            if is_let || is_lit {
+                let tv = scpu_next_tok(src_words, tok.next, bclose, total)
+                let t_after = scpu_next_tok(src_words, tv.next, bclose, total)
+                let ty_s = 0
+                let ty_l = 0
+                if t_after.kind == SK_TOK_PUNC && scpu_byte(src_words, t_after.start, total) == 58 {
+                    let tty = scpu_next_tok(src_words, t_after.next, bclose, total)
+                    ty_s = tty.start
+                    ty_l = tty.len
+                    t_after = scpu_next_tok(src_words, tty.next, bclose, total)
+                }
+                let jr = scpu_find_stmt_end(src_words, fn_buf, t_after.next, bclose, total)
+                let j = jr >> 1
+                let ha = jr & 1
+                let ta0 = scpu_next_tok(src_words, t_after.next, j, total)
+                if ta0.kind == SK_TOK_PUNC && scpu_byte(src_words, ta0.start, total) == 91 {
+                    let ta_ty = scpu_next_tok(src_words, ta0.next, j, total)
+                    let ta_rb = scpu_next_tok(src_words, ta_ty.next, j, total)
+                    let ta_lp = scpu_next_tok(src_words, ta_rb.next, j, total)
+                    w = scpu_put_type(w, src_words, fn_buf, out_code, ta_ty.start, ta_ty.len, total)
+                    w = scpu_put_b(w, out_code, 32)
+                    w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
+                    w = scpu_put_b(w, out_code, 91)
+                    let cnt_end = j
+                    let last_p = j - 1
+                    loop last_p > ta_lp.next && scpu_byte(src_words, last_p, total) != 41 { last_p = last_p - 1 }
+                    if scpu_byte(src_words, last_p, total) == 41 { cnt_end = last_p }
+                    w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, ta_lp.next, cnt_end, ha, total)
+                    w = scpu_put_b(w, out_code, 93)
+                    w = scpu_put_b(w, out_code, 59)
+                    w = scpu_put_b(w, out_code, 10)
+                    cur = j
+                    continue
+                }
+                if is_lit { w = scpu_put_dict(w, fn_buf, out_code, SH_D_CONST_SP) }
+                if ty_l > 0 {
+                    w = scpu_put_type(w, src_words, fn_buf, out_code, ty_s, ty_l, total)
+                } else {
+                    w = scpu_put_dict(w, fn_buf, out_code, SH_D_AUTO)
+                }
+                w = scpu_put_b(w, out_code, 32)
+                w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
+                w = scpu_put_dict(w, fn_buf, out_code, SH_D_EQ_SP)
+                w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, t_after.next, j, ha, total)
+                w = scpu_put_b(w, out_code, 59)
+                w = scpu_put_b(w, out_code, 10)
+                cur = j
+                continue
+            }
+            let is_ret = l == 6 && scpu_byte(src_words, s, total) == 114 && scpu_byte(src_words, s + 1, total) == 101 && scpu_byte(src_words, s + 5, total) == 110
+            let is_brk = l == 5 && scpu_byte(src_words, s, total) == 98 && scpu_byte(src_words, s + 1, total) == 114 && scpu_byte(src_words, s + 4, total) == 107
+            let is_cnt = l == 8 && scpu_byte(src_words, s, total) == 99 && scpu_byte(src_words, s + 1, total) == 111 && scpu_byte(src_words, s + 7, total) == 101
+            if is_ret || is_brk || is_cnt {
+                let jr = scpu_find_stmt_end(src_words, fn_buf, tok.start, bclose, total)
+                let j = jr >> 1
+                w = scpu_put_span(w, src_words, out_code, s, l, total)
+                let t_arg = scpu_next_tok(src_words, tok.next, j, total)
+                if t_arg.kind != SK_TOK_EOF {
+                    w = scpu_put_b(w, out_code, 32)
+                    w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, tok.next, j, jr & 1, total)
+                }
+                w = scpu_put_b(w, out_code, 59)
+                w = scpu_put_b(w, out_code, 10)
+                cur = j
+                continue
+            }
+        }
+        let jr = scpu_find_stmt_end(src_words, fn_buf, tok.start, bclose, total)
+        let j = jr >> 1
+        if j <= tok.start {
+            cur = tok.next
+            continue
+        }
+        w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, tok.start, j, jr & 1, total)
+        w = scpu_put_b(w, out_code, 59)
+        w = scpu_put_b(w, out_code, 10)
+        cur = j
+    }
+    return w
+}
+
+fn scpu_put_sbuf_decl(w_in: scpu_writer, fn_buf: [i32], out_code: [i32], sl: i32, swrite: i32, satomic: i32, is_entry: i32) scpu_writer {
+    let w = w_in
+    let bit = 1 << sl
+    if (satomic & bit) != 0 {
+        w = scpu_put_dict(w, fn_buf, out_code, SH_D_SBUF_AT)
+    } else if (swrite & bit) != 0 {
+        w = scpu_put_dict(w, fn_buf, out_code, SH_D_SBUF_RW)
+    } else {
+        w = scpu_put_dict(w, fn_buf, out_code, SH_D_SBUF_RO)
+    }
+    w = scpu_put_int(w, out_code, sl)
+    if is_entry != 0 {
+        w = scpu_put_dict(w, fn_buf, out_code, SH_D_BUF_OPEN)
+        w = scpu_put_int(w, out_code, 3 + sl)
+        w = scpu_put_dict(w, fn_buf, out_code, SH_D_BUF_CLOSE)
+    }
+    return w
+}
+
+fn scpu_put_eparam(w_in: scpu_writer, fn_buf: [i32], out_code: [i32], first: i32, desc: i32) scpu_writer {
+    let w = w_in
+    if first == 0 { w = scpu_put_dict(w, fn_buf, out_code, SH_D_COMMA_SP) }
+    return scpu_put_dict(w, fn_buf, out_code, desc)
+}
+
+fn scpu_emit_fn_sig(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], out_code: [i32], fid: i32, stage: i32, tuse: i32, sread: i32, swrite: i32, satomic: i32, total: i32) scpu_writer {
+    let w = w_in
+    let fb = SH_FN_HDR + fid * SH_FN_STRIDE
+    let noff = fn_buf[fb + SH_FN_NOFF]
+    let nlen = fn_buf[fb + SH_FN_NLEN]
+    let lparen = fn_buf[fb + SH_FN_LPAREN]
+    let rparen = fn_buf[fb + SH_FN_RPAREN]
+    let roff = fn_buf[fb + SH_FN_ROFF]
+    let rlen = fn_buf[fb + SH_FN_RLEN]
+
+    if stage == SH_STAGE_VERTEX { w = scpu_put_dict(w, fn_buf, out_code, SH_D_VERTEX) }
+    if stage == SH_STAGE_FRAGMENT { w = scpu_put_dict(w, fn_buf, out_code, SH_D_FRAGMENT) }
+    if stage == SH_STAGE_COMPUTE { w = scpu_put_dict(w, fn_buf, out_code, SH_D_KERNEL) }
+
+    w = scpu_put_type(w, src_words, fn_buf, out_code, roff, rlen, total)
+    w = scpu_put_b(w, out_code, 32)
+    w = scpu_put_span(w, src_words, out_code, noff, nlen, total)
+    w = scpu_put_b(w, out_code, 40)
+
+    let first = 1
+    let pcur = lparen + 1
+    loop pcur < rparen {
+        let tn = scpu_next_tok(src_words, pcur, rparen, total)
+        if tn.kind == SK_TOK_EOF { break }
+        if tn.kind == SK_TOK_PUNC && scpu_byte(src_words, tn.start, total) == 44 {
+            pcur = tn.next
+            continue
+        }
+        let tc = scpu_next_tok(src_words, tn.next, rparen, total)
+        let tt = scpu_next_tok(src_words, tc.next, rparen, total)
+        if first == 0 { w = scpu_put_dict(w, fn_buf, out_code, SH_D_COMMA_SP) }
+        w = scpu_put_type(w, src_words, fn_buf, out_code, tt.start, tt.len, total)
+        w = scpu_put_b(w, out_code, 32)
+        w = scpu_put_span(w, src_words, out_code, tn.start, tn.len, total)
+        if stage != SH_STAGE_HELPER { w = scpu_put_dict(w, fn_buf, out_code, SH_D_STAGE_IN) }
+        first = 0
+        pcur = tt.next
+    }
+
+    if stage == SH_STAGE_HELPER {
+        for idx in 0 to 17 {
+            if idx != 4 && (tuse & (1 << idx)) != 0 {
+                w = scpu_put_eparam(w, fn_buf, out_code, first, scpu_res_param_desc(idx))
+                first = 0
+            }
+        }
+        for sl in 0 to 31 {
+            if (sread & (1 << sl)) != 0 {
+                if first == 0 { w = scpu_put_dict(w, fn_buf, out_code, SH_D_COMMA_SP) }
+                w = scpu_put_sbuf_decl(w, fn_buf, out_code, sl, swrite, satomic, 0)
+                first = 0
+            }
+        }
+    } else {
+        if stage == SH_STAGE_COMPUTE {
+            if (tuse & SH_USE_GLOBAL_ID) != 0 { w = scpu_put_eparam(w, fn_buf, out_code, first, SH_D_GID_ATTR); first = 0 }
+            if (tuse & SH_USE_LOCAL_ID) != 0 { w = scpu_put_eparam(w, fn_buf, out_code, first, SH_D_LID_ATTR); first = 0 }
+            if (tuse & SH_USE_WORKGROUP_ID) != 0 { w = scpu_put_eparam(w, fn_buf, out_code, first, SH_D_WID_ATTR); first = 0 }
+        }
+        if stage == SH_STAGE_VERTEX && (tuse & SH_USE_VERTEX_ID) != 0 { w = scpu_put_eparam(w, fn_buf, out_code, first, SH_D_VID_ATTR); first = 0 }
+        if stage == SH_STAGE_VERTEX && (tuse & SH_USE_INSTANCE_ID) != 0 { w = scpu_put_eparam(w, fn_buf, out_code, first, SH_D_IID_ATTR); first = 0 }
+        if stage == SH_STAGE_COMPUTE && (tuse & SH_USE_WRITE_TEX) != 0 { w = scpu_put_eparam(w, fn_buf, out_code, first, SH_D_WTEX_ATTR); first = 0 }
+        if stage == SH_STAGE_COMPUTE && (tuse & SH_USE_WRITE_TEX2) != 0 { w = scpu_put_eparam(w, fn_buf, out_code, first, SH_D_WTEX2_ATTR); first = 0 }
+        if stage == SH_STAGE_COMPUTE && (tuse & SH_USE_READ_TEX) != 0 { w = scpu_put_eparam(w, fn_buf, out_code, first, SH_D_RTEX_ATTR); first = 0 }
+        if stage == SH_STAGE_COMPUTE && (tuse & SH_USE_TEX_MAP) != 0 { w = scpu_put_eparam(w, fn_buf, out_code, first, SH_D_CTEX_ATTR); first = 0 }
+        if (tuse & SH_USE_ROOT) != 0 { w = scpu_put_eparam(w, fn_buf, out_code, first, SH_D_ROOT_ATTR); first = 0 }
+        for sl in 0 to 31 {
+            if (sread & (1 << sl)) != 0 {
+                if first == 0 { w = scpu_put_dict(w, fn_buf, out_code, SH_D_COMMA_SP) }
+                w = scpu_put_sbuf_decl(w, fn_buf, out_code, sl, swrite, satomic, 1)
+                first = 0
+            }
+        }
+        if stage == SH_STAGE_FRAGMENT && (tuse & SH_USE_SHADOW) != 0 { w = scpu_put_eparam(w, fn_buf, out_code, first, SH_D_SMAP_ATTR); first = 0 }
+        if stage == SH_STAGE_FRAGMENT && (tuse & SH_USE_SHADOW_ARR) != 0 { w = scpu_put_eparam(w, fn_buf, out_code, first, SH_D_SMAPA_ATTR); first = 0 }
+        if stage == SH_STAGE_FRAGMENT && (tuse & SH_USE_TEX_MAP) != 0 { w = scpu_put_eparam(w, fn_buf, out_code, first, SH_D_TMAP_ATTR); first = 0 }
+        if stage == SH_STAGE_FRAGMENT && (tuse & SH_USE_TEX_MAP_ARR) != 0 { w = scpu_put_eparam(w, fn_buf, out_code, first, SH_D_TMAPA_ATTR); first = 0 }
+        if stage == SH_STAGE_FRAGMENT && (tuse & SH_USE_MASK_MAP) != 0 { w = scpu_put_eparam(w, fn_buf, out_code, first, SH_D_MMAP_ATTR); first = 0 }
+        if stage == SH_STAGE_VERTEX && (tuse & SH_USE_UNIFORMS) != 0 { w = scpu_put_eparam(w, fn_buf, out_code, first, SH_D_UNIF_ATTR); first = 0 }
+    }
+
+    w = scpu_put_b(w, out_code, 41)
+    w = scpu_put_b(w, out_code, 32)
+    return w
+}
+
+fn scpu_run_work_item(item_id: i32, mode: i32, word_base: i32, src_words: [i32], items_buf: [i32], fn_buf: [i32], const_table: [i32], out_code: [i32]) i32 {
+    let total = items_buf[2]
+    let ib = SH_ITEM_HDR + item_id * SH_ITEM_STRIDE
+    let stage = items_buf[ib + SH_IT_STAGE]
+    let w = scpu_writer { mode, word_base, 0, 0 }
+
+    if stage == SH_STAGE_LIT {
+        let noff = items_buf[ib + SH_IT_ID]
+        let nlen = items_buf[ib + SH_IT_USE]
+        let ty_off = items_buf[ib + SH_IT_SREAD]
+        let ty_len = items_buf[ib + SH_IT_SWRITE]
+        let ex_off = items_buf[ib + SH_IT_SATOMIC]
+        let ex_len = items_buf[ib + SH_IT_EX0]
+        w = scpu_put_dict(w, fn_buf, out_code, SH_D_CONSTEXPR)
+        if ty_len > 0 {
+            w = scpu_put_type(w, src_words, fn_buf, out_code, ty_off, ty_len, total)
+        } else {
+            w = scpu_put_dict(w, fn_buf, out_code, SH_D_AUTO)
+        }
+        w = scpu_put_b(w, out_code, 32)
+        w = scpu_put_span(w, src_words, out_code, noff, nlen, total)
+        w = scpu_put_dict(w, fn_buf, out_code, SH_D_EQ_SP)
+        w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, ex_off, ex_off + ex_len, 1, total)
+        w = scpu_put_b(w, out_code, 59)
+        w = scpu_put_b(w, out_code, 10)
+        w = scpu_flush(w, out_code)
+        return w.byte_len
+    }
+
+    if stage == SH_STAGE_BODY_MID || stage == SH_STAGE_BODY_END {
+        let c_start = items_buf[ib + SH_IT_EX0]
+        let c_end = items_buf[ib + SH_IT_EX1]
+        w = scpu_emit_body_stmts(w, src_words, fn_buf, const_table, out_code, c_start, c_end, total)
+        if stage == SH_STAGE_BODY_END {
+            w = scpu_put_b(w, out_code, 125)
+            w = scpu_put_b(w, out_code, 10)
+            w = scpu_put_b(w, out_code, 10)
+        }
+        w = scpu_flush(w, out_code)
+        return w.byte_len
+    }
+
+    let fid = items_buf[ib + SH_IT_ID]
+    let tuse = items_buf[ib + SH_IT_USE]
+    let sread = items_buf[ib + SH_IT_SREAD]
+    let swrite = items_buf[ib + SH_IT_SWRITE]
+    let satomic = items_buf[ib + SH_IT_SATOMIC]
+    let c_start = items_buf[ib + SH_IT_EX0]
+    let ex1 = items_buf[ib + SH_IT_EX1]
+    let c_end = ex1 >> 1
+    let is_last = ex1 & 1
+    if c_end <= 0 {
+        let fb = SH_FN_HDR + fid * SH_FN_STRIDE
+        c_start = fn_buf[fb + SH_FN_BOPEN] + 1
+        c_end = fn_buf[fb + SH_FN_BCLOSE]
+        is_last = 1
+    }
+    let emit_shared = 0
+    if stage == SH_STAGE_COMPUTE && (tuse & SH_USE_SHARED) != 0 { emit_shared = 1 }
+
+    w = scpu_emit_fn_sig(w, src_words, fn_buf, out_code, fid, stage, tuse, sread, swrite, satomic, total)
+    w = scpu_put_b(w, out_code, 123)
+    w = scpu_put_b(w, out_code, 10)
+    if emit_shared != 0 {
+        w = scpu_put_dict(w, fn_buf, out_code, SH_D_SHARED_DECL)
+    }
+    w = scpu_emit_body_stmts(w, src_words, fn_buf, const_table, out_code, c_start, c_end, total)
+    if is_last != 0 {
+        w = scpu_put_b(w, out_code, 125)
+        w = scpu_put_b(w, out_code, 10)
+        w = scpu_put_b(w, out_code, 10)
+    }
+    w = scpu_flush(w, out_code)
+    return w.byte_len
+}
+
+fn scpu_count_and_emit_msl(src_words: [i32], items_buf: [i32], fn_buf: [i32], const_table: [i32], out_sizes: [i32], out_offsets: [i32], out_cg: [i32]) [i32] {
+    let item_n = items_buf[0]
+    let dummy = [i32](1)
+    let acc = 0
+    for i in 0 to item_n {
+        let bytes = scpu_run_work_item(i, 0, 0, src_words, items_buf, fn_buf, const_table, dummy)
+        let words = (bytes + 3) >> 2
+        out_sizes[i] = words
+        out_offsets[i] = acc
+        acc = acc + words
+        let cb = i * BIR_CG_STRIDE
+        out_cg[cb + 0] = bytes
+        out_cg[cb + 1] = words
+        out_cg[cb + 2] = 0
+        out_cg[cb + 3] = BST_OK
+    }
+    out_offsets[item_n] = acc
+    let code_n = acc
+    if code_n < 1 { code_n = 1 }
+    let out_code = [i32](code_n)
+    for i in 0 to item_n {
+        scpu_run_work_item(i, 1, out_offsets[i], src_words, items_buf, fn_buf, const_table, out_code)
+    }
+    return out_code
+}

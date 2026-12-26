@@ -27,6 +27,9 @@ typedef struct audio_asset {
     i32 generation;
     u32 serial;
     f64 volume;
+#if AUDIO_SESSION
+    bool volume_pending;
+#endif
 } audio_asset;
 
 // A voice is reclaimed once it has started and is no longer playing. A
@@ -467,6 +470,9 @@ i32 audio_load(const char *path, i32 kind) {
             asset->data = data;
             asset->kind = kind;
             asset->volume = 1.0;
+#if AUDIO_SESSION
+            asset->volume_pending = false;
+#endif
             if (kind == AUDIO_MUSIC) {
                 asset->player = probe;
                 [asset->player setVolume:(float)audio_master_volume];
@@ -641,13 +647,37 @@ void audio_stop_all(void) {
     }
 }
 
+// Called under audio_lock. AVAudioPlayer can block while refilling its
+// decoder. Coalesce gain changes on the playback queue and release our
+// lock before calling the player so a fade never stalls the render loop.
+static void audio_update_music_volume(audio_asset *asset) {
+    AVAudioPlayer *player = asset->player;
+    if (!player) return;
+#if AUDIO_SESSION
+    if (asset->volume_pending) return;
+    asset->volume_pending = true;
+    dispatch_async(audio_session_queue(), ^{
+        float level;
+        @synchronized(audio_lock()) {
+            // Slots can be unloaded and reused while an update is queued.
+            if (asset->player != player) return;
+            asset->volume_pending = false;
+            level = (float)(asset->volume * audio_master_volume);
+        }
+        [player setVolume:level];
+    });
+#else
+    [player setVolume:(float)(asset->volume * audio_master_volume)];
+#endif
+}
+
 void audio_set_volume(i32 handle, f64 volume) {
     @autoreleasepool {
         @synchronized(audio_lock()) {
             audio_asset *asset = audio_asset_for_handle(handle);
             if (!asset) return;
             asset->volume = audio_clamp_volume(volume);
-            [asset->player setVolume:(float)(asset->volume * audio_master_volume)];
+            audio_update_music_volume(asset);
             for (i32 i = 0; i < AUDIO_MAX_VOICES; ++i) {
                 if (audio_voices[i].player && audio_voices[i].handle == handle) {
                     [audio_voices[i].player setVolume:(float)(asset->volume * audio_master_volume)];
@@ -664,7 +694,7 @@ void audio_set_master_volume(f64 volume) {
             audio_master_volume = audio_clamp_volume(volume);
             for (i32 i = 0; i < AUDIO_MAX_ASSETS; ++i) {
                 audio_asset *asset = &audio_assets[i];
-                if (asset->player) [asset->player setVolume:(float)(asset->volume * audio_master_volume)];
+                audio_update_music_volume(asset);
             }
             for (i32 i = 0; i < AUDIO_MAX_VOICES; ++i) {
                 audio_asset *asset = audio_asset_for_handle(audio_voices[i].handle);

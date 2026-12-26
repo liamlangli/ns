@@ -1,0 +1,123 @@
+use simd
+use std
+
+// Preserve the original FORMA samples for unaffected parts.
+fn check_part(part: i32, expected: float3) {
+    assert distance(xyz(anatomy.data, parts[part].base * VERTEX_WORDS), expected) < 0.00002
+}
+
+fn check_weights() {
+    for i in 0 to anatomy.count {
+        let at = i * VERTEX_WORDS
+        let sum: f32 = 0.0
+        for j in 0 to 4 {
+            let joint = anatomy.data[at + 11 + j] as i32
+            let w = anatomy.data[at + 15 + j]
+            assert joint >= 0 && joint < BONE_COUNT
+            assert w >= 0.0 && w <= 1.0
+            sum += w
+        }
+        assert absolute(sum - 1.0) < 0.000001
+    }
+}
+
+fn part_center(id: i32) float3 {
+    let part = parts[id]
+    let sum = float3 { 0.0, 0.0, 0.0 }
+    for i in 0 to part.count { sum = sum + xyz(anatomy.data, (part.base + i) * VERTEX_WORDS) }
+    return sum / (part.count as f32)
+}
+
+fn nearest_part(id: i32, point: float3) f32 {
+    let part = parts[id]
+    let closest: f32 = 1.0
+    for i in 0 to part.count {
+        let d = distance(point, xyz(anatomy.data, (part.base + i) * VERTEX_WORDS))
+        if d < closest { closest = d }
+    }
+    return closest
+}
+
+fn check_alignment() {
+    let e = measure_body()
+    let notch = rib_point(e, float3 { 0.014, 0.377, 0.021 })
+    for side in 0 to 2 {
+        let offset = side * PART_COUNT
+        let knee = mesh.joints[11 + side * 7]
+        let center = leg_center(knee, side)
+        let cap = part_center(PATELLA + offset)
+        assert absolute(cap.x - center.x) < 0.003
+        assert absolute(cap.y - center.y) < 0.003
+        assert cap.z > center.z + 0.02 && cap.z < center.z + 0.045
+        assert nearest_part(FEMUR + offset, center) < 0.025
+        assert nearest_part(TIBIA + offset, center) < 0.032
+        assert nearest_part(CLAVICLE + offset, mirrored(notch, side)) < 0.014
+        let ankle = part_center(TALUS + offset)
+        assert nearest_part(FOOT + offset, ankle) < 0.018
+    }
+    let skull = parts[SKULL]
+    let front: f32 = -1.0
+    for i in 0 to skull.count {
+        let z = anatomy.data[(skull.base + i) * VERTEX_WORDS + 2]
+        if z > front { front = z }
+    }
+    assert front > mesh.eye_center.z + 0.012 && front < mesh.eye_center.z + 0.023
+}
+
+fn check_knee_pose() {
+    let cap = parts[PATELLA]
+    let sum = float3 { 0.0, 0.0, 0.0 }
+    for i in 0 to cap.count {
+        let at = (cap.base + i) * VERTEX_WORDS
+        let p = xyz(anatomy.data, at)
+        let a = anatomy.data[at + 11] as i32
+        let b = anatomy.data[at + 12] as i32
+        sum = sum + mix(preview_transform(a, p), preview_transform(b, p), anatomy.data[at + 16])
+    }
+    let center = sum / (cap.count as f32)
+    let ahead = normalize(turn(world_q[10], axis_z) + turn(world_q[11], axis_z))
+    let from_knee = center - posed_joints[11]
+    assert dot(from_knee, ahead) > 0.010
+    assert length(from_knee) < 0.045
+}
+
+fn main() {
+    assert load_models() && load_anatomy() && load_motion()
+    assert anatomy.count == 47467 && anatomy.index_count == 155499
+    let c = default_character()
+    generate_human(ref mesh, c)
+    fit_anatomy()
+    check_weights()
+    check_alignment()
+    check_part(FINGERS + 18, float3 { 0.576673, 0.959673, 0.136297 })
+    prepare_motion()
+    select_motion(IDLE)
+    update_pose()
+    for side in 0 to 2 {
+        let at = parts[FINGERS + 18 + side * PART_COUNT].base * VERTEX_WORDS
+        let joint = anatomy.data[at + 11] as i32
+        assert joint == 26 + side * 15
+        let p = xyz(anatomy.data, at)
+        let moved = preview_transform(joint, p)
+        assert absolute(distance(moved, posed_joints[joint]) - distance(p, mesh.joints[joint])) < 0.00001
+    }
+    check_knee_pose()
+    knee_angle = 75
+    update_pose()
+    check_knee_pose()
+    knee_angle = 0
+    c.body = body_preset(3)
+    generate_human(ref mesh, c)
+    fit_anatomy()
+    check_alignment()
+    check_part(SPINE, float3 { 0.0, 1.593775, 0.007909 })
+    check_part(SCAPULA, float3 { 0.153797, 1.350468, 0.005841 })
+    check_part(FINGERS + 1, float3 { 0.559489, 0.936165, 0.095115 })
+    for lod in 0 to 2 {
+        c.lod = lod
+        c.body = body_preset(2 + 3 * lod)
+        generate_human(ref mesh, c)
+        fit_anatomy()
+        check_alignment()
+    }
+}

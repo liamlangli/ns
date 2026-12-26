@@ -1,4 +1,4 @@
-// Local interactive demo page for ns_scope, styled after doc/ns_style.md.
+// Local interactive demo page for ns_scope, styled after doc/ns_style_high_contrast.md.
 // Demonstrates Safari-matching proportional typography and live runtime font
 // parsing powered by lib/font.ns (SF Pro / Helvetica Neue / Times / New York / Menlo).
 use std

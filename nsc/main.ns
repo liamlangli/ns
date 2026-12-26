@@ -19,6 +19,7 @@ use block_emit
 use block_emit_x64
 use block_hetero
 use bench
+use project
 
 fn demo_sample() str {
     let s = "enum mode: u8 { fast = 1, safe = 2 }\n"
@@ -320,6 +321,12 @@ fn cmd_compile_hetero(path: str, mode: str) i32 {
 }
 
 fn cmd_compile(path: str, mode: str, nsc_out: str, aot_out: str, obj_out: str, wasm_out: str, x64_out: str, elf_out: str, hetero: bool) i32 {
+    if os_path_kind(path) == 2 && os_path_kind(prj_join(path, "ns.mod")) == 1 {
+        if nsc_out.len > 0 {
+            return prj_cmd_build(path, nsc_out, mode)
+        }
+        return prj_cmd_compile(path, mode, hetero)
+    }
     if nsc_out.len > 0 {
         return cmd_build_target(path, BIR_TARGET_NSC, nsc_out, false, mode)
     }
@@ -434,8 +441,10 @@ fn print_usage() void {
     print("nsc — GPU-accelerated Nanoscript compiler (written in Nanoscript)\n")
     print("usage:\n")
     print("  nsc demo                           run 4-stage + GPU block compiler demo\n")
-    print("  nsc bench [--quick] [--repeats N]  benchmark GPU vs CPU block compilation + codegen\n")
-    print("  nsc compile <file> [--cpu|--gpu|--verify] [--hetero] [--nsc <out.nsc>] [--wasm <out.wasm>] [--aot <out>] [--obj <out.o>] [--x64 <out>] [--elf <out.o>]\n")
+    print("  nsc bench [project] [--quick] [--repeats N]  benchmark GPU vs CPU block compilation + codegen\n")
+    print("  nsc build [project|target] [-o <out.nsc>] [--cpu|--gpu|--verify]  compile project to hybrid .nsc\n")
+    print("  nsc test [project|dir|file] [--cpu|--gpu|--verify]  compile & run project test suites via nsc\n")
+    print("  nsc compile <project|file> [--cpu|--gpu|--verify] [--hetero] [--nsc <out.nsc>] [--wasm <out.wasm>] [--aot <out>] [--obj <out.o>] [--x64 <out>] [--elf <out.o>]\n")
     print("  nsc build-nsc <file> [-o <out.nsc>] [--cpu|--gpu|--verify]\n")
     print("  nsc build-wasm <file> [-o <out.wasm>] [--cpu|--gpu|--verify]\n")
     print("  nsc build-aot <file> [-o <out>] [--obj] [--cpu|--gpu|--verify]\n")
@@ -474,6 +483,7 @@ fn main() i32 {
     if cmd == "bench" {
         let quick = false
         let repeats = 5
+        let proj_path = ""
         let i = 1
         loop i < argc {
             let a = arg_at(i)
@@ -483,11 +493,69 @@ fn main() i32 {
             } else if a == "--repeats" && i + 1 < argc {
                 repeats = parse_int_arg(arg_at(i + 1), 5)
                 i = i + 2
+            } else if !prj_starts_with(a, "-") && proj_path.len == 0 {
+                proj_path = a
+                i = i + 1
             } else {
                 i = i + 1
             }
         }
+        if proj_path.len > 0 {
+            return prj_cmd_bench(proj_path, repeats)
+        }
         return bbench_run(quick, repeats)
+    }
+    if cmd == "build" {
+        let mode = "gpu"
+        let out_path = ""
+        let target_arg = ""
+        let i = 1
+        loop i < argc {
+            let a = arg_at(i)
+            if a == "--cpu" {
+                mode = "cpu"
+                i = i + 1
+            } else if a == "--gpu" {
+                mode = "gpu"
+                i = i + 1
+            } else if a == "--verify" {
+                mode = "verify"
+                i = i + 1
+            } else if a == "-o" && i + 1 < argc {
+                out_path = arg_at(i + 1)
+                i = i + 2
+            } else if !prj_starts_with(a, "-") && target_arg.len == 0 {
+                target_arg = a
+                i = i + 1
+            } else {
+                i = i + 1
+            }
+        }
+        return prj_cmd_build(target_arg, out_path, mode)
+    }
+    if cmd == "test" {
+        let mode = "gpu"
+        let target_arg = ""
+        let i = 1
+        loop i < argc {
+            let a = arg_at(i)
+            if a == "--cpu" {
+                mode = "cpu"
+                i = i + 1
+            } else if a == "--gpu" {
+                mode = "gpu"
+                i = i + 1
+            } else if a == "--verify" {
+                mode = "verify"
+                i = i + 1
+            } else if !prj_starts_with(a, "-") && target_arg.len == 0 {
+                target_arg = a
+                i = i + 1
+            } else {
+                i = i + 1
+            }
+        }
+        return prj_cmd_test(target_arg, mode)
     }
     if cmd == "compile" && argc >= 2 {
         let mode = "verify"

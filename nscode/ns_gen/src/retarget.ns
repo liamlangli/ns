@@ -1,0 +1,120 @@
+use std
+use simd
+
+let hip_mid = float3 { 0.0, 0.0, 0.0 }
+let leg_length: f32 = 0.0
+let sole_points = [float3](MAX_VERTICES)
+let sole_counts = [i32](2)
+let foot_delta = [float3](2)
+
+fn side_sign(side: i32) f32 {
+    if side == 0 { return 1.0 }
+    return -1.0
+}
+
+fn rest_offset(id: i32) float3 {
+    return mesh.joints[id] - mesh.joints[mesh.parents[id]]
+}
+
+fn upper_arm(arm: i32) float3 {
+    return mesh.joints[arm + 1] - mesh.joints[arm]
+}
+
+// Recompute the T-rest corrections and contact geometry after a morph.
+fn prepare_motion() {
+    hip_mid = mix(rest_offset(10), rest_offset(17), 0.5)
+    leg_length = length(rest_offset(11)) + length(rest_offset(12))
+    for i in 0 to 20 { bind_q[i] = neutral }
+    for side in 0 to 2 {
+        let arm = 7 + side * 7
+        let leg = arm + 3
+        let sign = side_sign(side)
+        bind_q[arm] = aim(upper_arm(arm), axis_x * sign)
+        bind_q[arm + 1] = aim(rest_offset(arm + 2), axis_x * sign)
+        bind_q[arm + 2] = qmul(bind_q[arm + 1], qaxis(axis_z, sign * 0.27))
+        bind_q[leg] = aim(rest_offset(leg + 1), axis_y * -1.0)
+        bind_q[leg + 1] = aim(rest_offset(leg + 2), axis_y * -1.0)
+        prepare_hand(side)
+        sole_counts[side] = 0
+        for i in 0 to mesh.count {
+            let at = i * VERTEX_WORDS
+            if (mesh.data[at + 11] as i32) != leg + 2 { continue }
+            let start = side * sole_counts[0]
+            sole_points[start + sole_counts[side]] = xyz(mesh.data, at) - mesh.joints[leg + 2]
+            sole_counts[side] += 1
+        }
+    }
+}
+
+fn shoulder_pose(side: i32) {
+    let arm = 7 + side * 7
+    let sign = side_sign(side)
+    let inv = qinv(world_q[3])
+    let bone = upper_arm(arm)
+    let reach = normalize(turn(inv, turn(world_q[arm], bone)))
+    let raised = limit(acos(limit(0.0 - (reach.y as f64), -1.0, 1.0)) - 0.53, 0.0, 2.25) as f32
+    let lateral = turn(qmul(inv, world_q[arm - 1]), axis_x * sign)
+    let lift = limit(0.47 * lateral.y + 0.17 * raised - 0.042, -0.12, 0.43) as f32
+    let protract = limit(0.62 * lateral.z + 0.16 * reach.z, -0.26, 0.42) as f32
+    let collar = qmul(qmul(world_q[3], qaxis(axis_y, 0.0 - sign * protract)), qaxis(axis_z, sign * lift))
+    world_q[arm - 1] = collar
+    let scap = qmul(qmul(collar, qaxis(axis_z, sign * (raised * 0.22 - 0.08))), qaxis(axis_y, 0.0 - sign * reach.z * 0.17))
+    world_q[20 + side] = scap
+    world_q[22 + side] = world_q[arm]
+    let local = qmul(qinv(scap), world_q[arm])
+    let swing = aim(bone, turn(local, bone))
+    world_q[arm] = qmul(scap, qslerp(swing, local, 0.26))
+}
+
+fn project_plane(v: float3, axis: float3) float3 {
+    return v - axis * dot(v, axis)
+}
+
+fn nonnegative_sqrt(v: f32) f32 {
+    if v <= 0.0 { return 0.0 }
+    return sqrt(v as f64) as f32
+}
+
+// Two-link IK retains the recorded bend plane and prevents backward knees.
+fn solve_leg(leg: i32, delta: float3) {
+    let u = rest_offset(leg + 1)
+    let v = rest_offset(leg + 2)
+    let a = length(u)
+    let b = length(v)
+    let d = limit(length(delta), absolute(a - b) + 0.001, a + b - 0.00001) as f32
+    let axis = normalize(delta)
+    let k = (d * d + a * a - b * b) / (2.0 * d)
+    let pole = project_plane(turn(world_q[leg], u), axis)
+    let forward = normalize(project_plane(turn(world_q[leg], axis_z), axis))
+    if dot(pole, forward) < 0.0 { pole = forward } else { pole = pole + forward * 0.045 }
+    let thigh = axis * k + normalize(pole) * nonnegative_sqrt(a * a - k * k)
+    let shin = axis * d - thigh
+    world_q[leg] = qmul(aim(turn(world_q[leg], u), thigh), world_q[leg])
+    world_q[leg + 1] = qmul(aim(turn(world_q[leg + 1], v), shin), world_q[leg + 1])
+}
+
+fn sole_height(side: i32, foot: float4) f32 {
+    let low: f32 = 10.0
+    let start = side * sole_counts[0]
+    for i in 0 to sole_counts[side] {
+        let h = turn(foot, sole_points[start + i]).y
+        if h < low { low = h }
+    }
+    return low
+}
+
+fn align_feet(root: float3, at: i32, alpha: f32) float3 {
+    let reach = leg_length * 0.9997
+    let lower: f32 = 0.0
+    for side in 0 to 2 {
+        let leg = 10 + side * 7
+        let d = sample_track(at + 3 * side, alpha) - root - turn(world_q[0], rest_offset(leg))
+        d.y -= sole_height(side, world_q[leg + 2])
+        foot_delta[side] = d
+        let drop = 0.0 - d.y - nonnegative_sqrt(reach * reach - d.x * d.x - d.z * d.z)
+        if drop > lower { lower = drop }
+    }
+    if lower > 0.095 * leg_length { lower = 0.095 * leg_length }
+    for side in 0 to 2 { solve_leg(10 + side * 7, foot_delta[side] + axis_y * lower) }
+    return root - axis_y * lower
+}

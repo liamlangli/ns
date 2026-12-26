@@ -1,0 +1,76 @@
+use simd
+use std
+
+// World-space rigid transforms from bind to preview. The vertex shader
+// blends the same transforms for skin and bone geometry.
+let transforms = [f32](BONE_COUNT * 12)
+let posed_joints = [float3](BONE_COUNT)
+
+fn preview_transform(id: i32, p: float3) float3 {
+    let k = id * 12
+    return float3 {
+        dot(xyz(transforms, k), p) + transforms[k + 3],
+        dot(xyz(transforms, k + 4), p) + transforms[k + 7],
+        dot(xyz(transforms, k + 8), p) + transforms[k + 11]
+    }
+}
+
+fn set_transform(id: i32, x: float3, y: float3, z: float3, pivot: float3, moved: float3) {
+    let k = id * 12
+    set_xyz(transforms, k, x)
+    set_xyz(transforms, k + 4, y)
+    set_xyz(transforms, k + 8, z)
+    transforms[k + 3] = moved.x - dot(x, pivot)
+    transforms[k + 7] = moved.y - dot(y, pivot)
+    transforms[k + 11] = moved.z - dot(z, pivot)
+}
+
+// The shoulder and twist helpers follow their children in the asset.
+let bone_order = [
+    0, 1, 2, 3, 4, 5, 6, 20, 7, 22, 8, 9, 10, 11, 12, 13, 21, 14, 23, 15, 16, 17, 18, 19
+]
+
+fn pose_arm(side: i32) {
+    let arm = 7 + side * 7
+    let sign = side_sign(side)
+    if motion_mode == T_POSE {
+        for i in 0 to 3 { world_q[arm + i] = bind_q[arm + i] }
+    }
+    if motion_mode != A_POSE { shoulder_pose(side) }
+    if arm_angle != 0 {
+        let delta = qaxis(axis_z, sign * (arm_angle as f32) * 0.017453293)
+        for i in 0 to 3 { world_q[arm + i] = qmul(delta, world_q[arm + i]) }
+        world_q[22 + side] = qmul(delta, world_q[22 + side])
+    }
+    if elbow_angle != 0 {
+        let before = world_q[arm + 1]
+        let local = qaxis(axis_y, (0.0 - sign) * (elbow_angle as f32) * 0.017453293)
+        let after = qmul(before, local)
+        world_q[arm + 1] = after
+        world_q[arm + 2] = qmul(qmul(after, qinv(before)), world_q[arm + 2])
+    }
+    pose_hand(side)
+}
+
+fn write_pose(id: i32) {
+    let q = world_q[id]
+    let parent = mesh.parents[id]
+    if parent >= 0 { posed_joints[id] = posed_joints[parent] + turn(world_q[parent], rest_offset(id)) }
+    let inv = qinv(q)
+    set_transform(id, turn(inv, axis_x), turn(inv, axis_y), turn(inv, axis_z), mesh.joints[id], posed_joints[id])
+}
+
+fn update_pose() {
+    for i in 0 to 24 { world_q[i] = neutral }
+    posed_joints[0] = mesh.joints[0]
+    if duration() > 0.0 { posed_joints[0] = sample_motion() }
+    pose_arm(0)
+    pose_arm(1)
+    if knee_angle != 0 {
+        let before = world_q[11]
+        world_q[11] = qmul(before, qaxis(axis_x, (knee_angle as f32) * 0.017453293))
+        world_q[12] = qmul(qmul(world_q[11], qinv(before)), world_q[12])
+    }
+    for i in 0 to bone_order.len { write_pose(bone_order[i]) }
+    for i in 24 to BONE_COUNT { write_pose(i) }
+}

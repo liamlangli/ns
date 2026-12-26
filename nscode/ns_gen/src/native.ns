@@ -1,0 +1,32 @@
+use std
+use view
+use gpu
+use ui
+
+fn main() {
+    let v = view_create("NS Gen", 1200, 800)
+    if !init_editor(v) {
+        print("NS Gen needs a GPU-backed view\n")
+        view_close(v)
+        return
+    }
+    v.on_frame({ window in
+        editor_frame(window)
+    })
+    v.on_terminate({ window in
+        ui_renderer_destroy(renderer)
+        release_targets()
+        if resolve_shader != 0u { gpu_shader_destroy(resolve_shader) }
+        release_anatomy()
+        gpu_free(vertex_buffer)
+        gpu_free(index_buffer)
+        gpu_free(pose_buffer)
+        gpu_shader_destroy(stage_shader)
+        gpu_shader_destroy(shadow_shader)
+        gpu_texture_destroy(shadow_map)
+        gpu_texture_destroy(light_depth)
+        gpu_shader_destroy(model_shader)
+    })
+    view_set_frame_per_second(v, 60)
+    view_run(v)
+}

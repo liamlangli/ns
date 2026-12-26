@@ -1,0 +1,72 @@
+use simd
+use std
+
+// Mirror the GPU's four-weight skinning for a few high-flexion poses.
+let surface = [float3](MAX_VERTICES)
+
+fn skinned(data: [f32], index: i32) float3 {
+    let at = index * VERTEX_WORDS
+    let p = xyz(data, at)
+    let result = float3 { 0.0, 0.0, 0.0 }
+    for i in 0 to 4 {
+        let w = data[at + 15 + i]
+        if w == 0.0 { continue }
+        let joint = data[at + 11 + i] as i32
+        result = result + preview_transform(joint, p) * w
+    }
+    return result
+}
+
+// Count oriented crossings along +X. The skin can overlap itself in a
+// deep crouch, so an even number of hits need not mean outside.
+fn inside_skin(p: float3) bool {
+    let winding = 0
+    for i in 0 to (envelope_count / 3) {
+        let at = envelope_first + 3 * i
+        let a = surface[mesh.indices[at]]
+        let b = surface[mesh.indices[at + 1]]
+        let c = surface[mesh.indices[at + 2]]
+        if a.y > p.y && b.y > p.y && c.y > p.y { continue }
+        if a.y < p.y && b.y < p.y && c.y < p.y { continue }
+        let normal = cross(b - a, c - a)
+        if normal.x == 0.0 || dot(p - a, normal) * normal.x > 0.0 { continue }
+        let u = cross(p - a, c - a).x / normal.x
+        let v = cross(b - a, p - a).x / normal.x
+        if u < 0.0 || v < 0.0 || u + v > 1.0 { continue }
+        if normal.x > 0.0 { winding += 1 } else { winding -= 1 }
+    }
+    return winding != 0
+}
+
+fn check_flexion(mode: i32, frame: i32, side: i32) {
+    select_motion(mode)
+    motion_time = duration() * (frame as f64) / (motion_steps[mode] as f64)
+    update_pose()
+    for i in 0 to envelope_vertices { surface[i] = skinned(mesh.data, i) }
+    // OpenSim landmarks at the inferior pelvis and distal femoral condyle.
+    let hip = parts[PELVIS + side * PART_COUNT]
+    let thigh = parts[FEMUR + (1 - side) * PART_COUNT]
+    assert inside_skin(skinned(anatomy.data, hip.base + 119))
+    assert inside_skin(skinned(anatomy.data, thigh.base + 106))
+}
+
+fn main() {
+    assert load_models() && load_anatomy() && load_motion()
+    let c = default_character()
+    for lod in 0 to 3 {
+        c.lod = lod
+        generate_human(ref mesh, c)
+        prepare_motion()
+        fit_anatomy()
+        prepare_envelope()
+        if lod == 0 {
+            assert envelope_first == mesh.index_count
+            assert envelope_vertices > mesh.count && envelope_count > mesh.surface_indices
+        } else {
+            assert envelope_first == 0 && envelope_count == mesh.surface_indices
+        }
+        check_flexion(7, 0, 0)
+        check_flexion(5, 6, 0)
+        check_flexion(5, 28, 1)
+    }
+}

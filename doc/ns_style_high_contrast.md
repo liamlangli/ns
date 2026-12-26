@@ -1,6 +1,6 @@
-# Nanoscript Default UI Style
+# Nanoscript High Contrast UI Style
 
-Default GUI style guide for Nanoscript applications, modeled on `nscode/ns_lens`.
+High-contrast GUI style guide for Nanoscript applications, modeled on `nscode/ns_lens`.
 
 ## Design Principles
 

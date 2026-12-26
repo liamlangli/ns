@@ -1,0 +1,18 @@
+use std
+use view
+use gpu
+
+let canvas = view_create("NS Gen", 1200, 800)
+let ready = false
+
+fn main() {
+    view_run(canvas)
+    ready = init_editor(canvas)
+    if !ready { print("NS Gen needs WebGPU\n") }
+}
+
+fn frame(time_ms: f64, width: i32, height: i32) {
+    if !ready { return }
+    editor_frame(canvas)
+    gpu_commit()
+}

@@ -1,0 +1,36 @@
+use std
+
+fn main() {
+    canvas_w = 1200.0
+    canvas_h = 600.0
+    stage_w = canvas_w
+    stage_h = canvas_h
+    layout_editor()
+    assert !compact
+    assert expanded[0] && !expanded[4]
+    let initial = folder_height(0)
+    color_folder = 0
+    assert folder_height(0) == initial + row_h * 4.0
+    select_tab(4)
+    assert expanded[0] && expanded[4]
+    let total: f64 = 0.0
+    for i in 0 to pages.len { total += folder_height(i) }
+    let visible = canvas_h - tab_y - PLAYER_H - 49.0
+    scroll_folders(tab_y, visible, total, 0.0)
+    assert pane_scroll > 0.0
+    assert pane_scroll + visible >= total - folder_height(5)
+    assert pane_scroll + visible <= total
+    open_menu(8, 920.0, 510.0, 180.0, motion_labels, 3, 9, 5)
+    assert menu_y + 9.0 * MENU_ROW < 510.0
+    assert menu_y >= 8.0
+    mx = 950.0
+    my = 120.0
+    assert !hit(900.0, 100.0, 200.0, 50.0)
+    canvas_w = 390.0
+    canvas_h = 844.0
+    stage_w = canvas_w
+    stage_h = canvas_h
+    layout_editor()
+    assert compact && menu_id == -1
+    assert tab_y > stage_h && tab_x + pane_w <= canvas_w
+}

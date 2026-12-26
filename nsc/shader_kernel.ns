@@ -1,0 +1,1515 @@
+// nsc/shader_kernel.ns
+// GPU compute kernels for nsc's parallel rendering & compute shader compiler.
+//   1. cs_shader_analyze: 1 GPU lane per top-level fn -> extracts direct stage
+//      resource bitmask, storage slot r/w/atomic bitmasks, struct refs, and callees.
+//   2. cs_shader_count_msl: 1 GPU lane per (fn/lit) work item -> exact MSL byte/word size.
+//   3. cs_shader_emit_msl:  1 GPU lane per (fn/lit) work item -> emits packed UTF-8 MSL.
+//
+// Strictly adheres to Nanoscript's portable 4-target shader subset (MSL, GLSL,
+// HLSL, WGSL): flat structs, scalar math, initialized fixed local arrays <= 16,
+// zero recursion, and zero strings.
+
+use std
+use shader
+use block_ir
+use shader_ir
+
+struct sk_writer {
+    mode: i32,
+    word_base: i32,
+    byte_len: i32,
+    acc: i32
+}
+
+struct sk_tok {
+    kind: i32,
+    start: i32,
+    tlen: i32,
+    next: i32,
+    has_nl: i32
+}
+
+// ---- byte & identifier helpers over SH_BUF_SRC / SH_BUF_FNS ---------------
+fn sk_byte(pos: i32, total_bytes: i32) i32 {
+    if pos < 0 || pos >= total_bytes { return 0 }
+    let w = shader_buffer_i32(SH_BUF_SRC, pos >> 2)
+    return (w >> ((pos & 3) * 8)) & 255
+}
+
+fn sk_is_digit(c: i32) bool {
+    return c >= 48 && c <= 57
+}
+
+fn sk_is_hex(c: i32) bool {
+    return sk_is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+fn sk_is_alpha(c: i32) bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn sk_is_alnum(c: i32) bool {
+    return sk_is_alpha(c) || sk_is_digit(c)
+}
+
+fn sk_key_span(start: i32, len: i32, total: i32) i32 {
+    let h = 17
+    for i in 0 to len {
+        h = ((h & 16777215) * 31 + sk_byte(start + i, total)) & 1073741823
+    }
+    return (h & 16777215) | ((len & 127) << 24)
+}
+
+fn sk_key_dot(s1: i32, l1: i32, s2: i32, l2: i32, total: i32) i32 {
+    let h = 17
+    for i in 0 to l1 {
+        h = ((h & 16777215) * 31 + sk_byte(s1 + i, total)) & 1073741823
+    }
+    h = ((h & 16777215) * 31 + 46) & 1073741823
+    for i in 0 to l2 {
+        h = ((h & 16777215) * 31 + sk_byte(s2 + i, total)) & 1073741823
+    }
+    return (h & 16777215) | (((l1 + 1 + l2) & 127) << 24)
+}
+
+fn sk_spans_eq(s1: i32, l1: i32, s2: i32, l2: i32, total: i32) bool {
+    if l1 != l2 { return false }
+    for i in 0 to l1 {
+        if sk_byte(s1 + i, total) != sk_byte(s2 + i, total) { return false }
+    }
+    return true
+}
+
+fn sk_kw2(s: i32, l: i32, total: i32, a: i32, b: i32) bool {
+    return l == 2 && sk_byte(s, total) == a && sk_byte(s + 1, total) == b
+}
+
+fn sk_kw3(s: i32, l: i32, total: i32, a: i32, b: i32, c: i32) bool {
+    return l == 3 && sk_byte(s, total) == a && sk_byte(s + 1, total) == b && sk_byte(s + 2, total) == c
+}
+
+fn sk_kw4(s: i32, l: i32, total: i32, a: i32, b: i32, c: i32, d: i32) bool {
+    return l == 4 && sk_byte(s, total) == a && sk_byte(s + 1, total) == b && sk_byte(s + 2, total) == c && sk_byte(s + 3, total) == d
+}
+
+// ---- O(1) hash & table lookups --------------------------------------------
+fn sk_find_fn(start: i32, len: i32, key: i32, total: i32) i32 {
+    let fn_n = shader_buffer_i32(SH_BUF_FNS, 0)
+    let hmask = shader_buffer_i32(SH_BUF_FNS, 1)
+    let hoff = shader_buffer_i32(SH_BUF_FNS, 2)
+    if fn_n <= 0 || hmask <= 0 { return -1 }
+    let slot = (key & 0x7fffffff) & hmask
+    for _step in 0 to hmask + 1 {
+        let fid = shader_buffer_i32(SH_BUF_FNS, hoff + slot)
+        if fid < 0 { return -1 }
+        if fid < fn_n {
+            let fb = SH_FN_HDR + fid * SH_FN_STRIDE
+            if shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_KEY) == key {
+                let noff = shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_NOFF)
+                let nlen = shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_NLEN)
+                if sk_spans_eq(start, len, noff, nlen, total) { return fid }
+            }
+        }
+        slot = (slot + 1) & hmask
+    }
+    return -1
+}
+
+fn sk_find_struct_idx(key: i32) i32 {
+    let soff = shader_buffer_i32(SH_BUF_FNS, 3)
+    let smask = shader_buffer_i32(SH_BUF_FNS, soff)
+    if smask <= 0 { return -1 }
+    let kbase = soff + 1
+    let ibase = kbase + smask + 1
+    let slot = (key & 0x7fffffff) & smask
+    for _step in 0 to smask + 1 {
+        let sid = shader_buffer_i32(SH_BUF_FNS, ibase + slot)
+        if sid < 0 { return -1 }
+        if shader_buffer_i32(SH_BUF_FNS, kbase + slot) == key { return sid }
+        slot = (slot + 1) & smask
+    }
+    return -1
+}
+
+fn sk_is_vec_key(key: i32, s: i32, l: i32, total: i32) bool {
+    if l != 6 { return false }
+    if key != SH_KEY_TY_FLOAT2 && key != SH_KEY_TY_FLOAT3 && key != SH_KEY_TY_FLOAT4 { return false }
+    return sk_byte(s, total) == 102 && sk_byte(s + 1, total) == 108 && sk_byte(s + 4, total) == 116
+}
+
+fn sk_is_ctor_ident(s: i32, l: i32, key: i32, total: i32) bool {
+    if sk_is_vec_key(key, s, l, total) { return true }
+    return sk_find_struct_idx(key) >= 0
+}
+
+fn sk_find_const_idx(key: i32) i32 {
+    let cnt = shader_buffer_i32(SH_BUF_CONSTS, 0)
+    let hoff = shader_buffer_i32(SH_BUF_CONSTS, 1)
+    let hmask = shader_buffer_i32(SH_BUF_CONSTS, 2)
+    if hoff > 0 && hmask > 0 {
+        let slot = (key & 0x7fffffff) & hmask
+        let found = -1
+        for _step in 0 to hmask + 1 {
+            let idx = shader_buffer_i32(SH_BUF_CONSTS, hoff + slot)
+            if idx < 0 { return found }
+            if idx < cnt && shader_buffer_i32(SH_BUF_CONSTS, BIR_CONST_HDR + idx * BIR_CONST_STRIDE) == key {
+                found = idx
+            }
+            slot = (slot + 1) & hmask
+        }
+        return found
+    }
+    for i in 0 to cnt {
+        if shader_buffer_i32(SH_BUF_CONSTS, BIR_CONST_HDR + i * BIR_CONST_STRIDE) == key { return i }
+    }
+    return -1
+}
+
+// ---- non-recursive single-token scanner -----------------------------------
+fn sk_next_tok(pos: i32, stop: i32, total: i32) sk_tok {
+    let p = pos
+    let nl = 0
+    loop p < stop {
+        let c = sk_byte(p, total)
+        if c == 10 {
+            nl = 1
+            p = p + 1
+            continue
+        }
+        if c == 32 || c == 9 || c == 13 {
+            p = p + 1
+            continue
+        }
+        if c == 47 && p + 1 < stop {
+            let nx = sk_byte(p + 1, total)
+            if nx == 47 {
+                p = p + 2
+                loop p < stop && sk_byte(p, total) != 10 { p = p + 1 }
+                continue
+            }
+            if nx == 42 {
+                p = p + 2
+                loop p + 1 < stop {
+                    if sk_byte(p, total) == 10 { nl = 1 }
+                    if sk_byte(p, total) == 42 && sk_byte(p + 1, total) == 47 {
+                        p = p + 2
+                        break
+                    }
+                    p = p + 1
+                }
+                continue
+            }
+        }
+        break
+    }
+    if p >= stop {
+        return sk_tok { SK_TOK_EOF, stop, 0, stop, nl }
+    }
+    let c0 = sk_byte(p, total)
+    if sk_is_alpha(c0) {
+        let q = p + 1
+        loop q < stop && sk_is_alnum(sk_byte(q, total)) { q = q + 1 }
+        return sk_tok { SK_TOK_IDENT, p, q - p, q, nl }
+    }
+    if sk_is_digit(c0) {
+        let q = p
+        if c0 == 48 && p + 1 < stop && (sk_byte(p + 1, total) == 120 || sk_byte(p + 1, total) == 88) {
+            q = p + 2
+            loop q < stop && sk_is_hex(sk_byte(q, total)) { q = q + 1 }
+            loop q < stop && sk_is_alnum(sk_byte(q, total)) { q = q + 1 }
+            return sk_tok { SK_TOK_NUM, p, q - p, q, nl }
+        }
+        loop q < stop && sk_is_digit(sk_byte(q, total)) { q = q + 1 }
+        if q < stop && sk_byte(q, total) == 46 {
+            q = q + 1
+            loop q < stop && sk_is_digit(sk_byte(q, total)) { q = q + 1 }
+        }
+        if q < stop && (sk_byte(q, total) == 101 || sk_byte(q, total) == 69) {
+            q = q + 1
+            if q < stop && (sk_byte(q, total) == 43 || sk_byte(q, total) == 45) { q = q + 1 }
+            loop q < stop && sk_is_digit(sk_byte(q, total)) { q = q + 1 }
+        }
+        loop q < stop && sk_is_alnum(sk_byte(q, total)) { q = q + 1 }
+        return sk_tok { SK_TOK_NUM, p, q - p, q, nl }
+    }
+    if c0 == 40 || c0 == 41 || c0 == 123 || c0 == 125 || c0 == 91 || c0 == 93 || c0 == 44 || c0 == 46 || c0 == 58 || c0 == 59 {
+        return sk_tok { SK_TOK_PUNC, p, 1, p + 1, nl }
+    }
+    // 3-char operators: ===, !==, <<=, >>=
+    if p + 2 < stop {
+        let c1 = sk_byte(p + 1, total)
+        let c2 = sk_byte(p + 2, total)
+        if (c0 == 61 || c0 == 33) && c1 == 61 && c2 == 61 {
+            return sk_tok { SK_TOK_OP, p, 3, p + 3, nl }
+        }
+        if (c0 == 60 && c1 == 60 && c2 == 61) || (c0 == 62 && c1 == 62 && c2 == 61) {
+            return sk_tok { SK_TOK_OP, p, 3, p + 3, nl }
+        }
+    }
+    // 2-char operators
+    if p + 1 < stop {
+        let c1 = sk_byte(p + 1, total)
+        if c1 == 61 && (c0 == 60 || c0 == 62 || c0 == 61 || c0 == 33 || c0 == 43 || c0 == 45 || c0 == 42 || c0 == 47 || c0 == 37 || c0 == 38 || c0 == 124 || c0 == 94) {
+            return sk_tok { SK_TOK_OP, p, 2, p + 2, nl }
+        }
+        if (c0 == 38 && c1 == 38) || (c0 == 124 && c1 == 124) || (c0 == 60 && c1 == 60) || (c0 == 62 && c1 == 62) {
+            return sk_tok { SK_TOK_OP, p, 2, p + 2, nl }
+        }
+    }
+    return sk_tok { SK_TOK_OP, p, 1, p + 1, nl }
+}
+
+// ---- intrinsic resource bit & buffer slot resolution ----------------------
+fn sk_intrinsic_use_bit(key: i32) i32 {
+    if key == SH_KEY_GLOBAL_ID_X || key == SH_KEY_GLOBAL_ID_Y || key == SH_KEY_GLOBAL_ID_Z { return SH_USE_GLOBAL_ID }
+    if key == SH_KEY_LOCAL_ID_X || key == SH_KEY_LOCAL_ID_Y || key == SH_KEY_LOCAL_ID_Z { return SH_USE_LOCAL_ID }
+    if key == SH_KEY_WORKGROUP_ID_X || key == SH_KEY_WORKGROUP_ID_Y || key == SH_KEY_WORKGROUP_ID_Z { return SH_USE_WORKGROUP_ID }
+    if key == SH_KEY_SHARED_F32 || key == SH_KEY_SHARED_STORE_F32 { return SH_USE_SHARED }
+    if key == SH_KEY_WORKGROUP_BARRIER { return SH_USE_BARRIER }
+    if key == SH_KEY_VERTEX_ID { return SH_USE_VERTEX_ID }
+    if key == SH_KEY_INSTANCE_ID { return SH_USE_INSTANCE_ID }
+    if key == SH_KEY_WRITE_TEX { return SH_USE_WRITE_TEX }
+    if key == SH_KEY_WRITE_TEX2 { return SH_USE_WRITE_TEX2 }
+    if key == SH_KEY_READ_TEX || key == SH_KEY_READ_TEX_W || key == SH_KEY_READ_TEX_H { return SH_USE_READ_TEX }
+    if key == SH_KEY_ROOT_F32 { return SH_USE_ROOT }
+    if key == SH_KEY_SAMPLE_SHADOW { return SH_USE_SHADOW }
+    if key == SH_KEY_SAMPLE_SHADOW_ARR { return SH_USE_SHADOW_ARR }
+    if key == SH_KEY_SAMPLE_TEX || key == SH_KEY_SAMPLE_TEX_LOD || key == SH_KEY_SAMPLE_TEX_NEAR || key == SH_KEY_FETCH_TEX_MIP { return SH_USE_TEX_MAP }
+    if key == SH_KEY_SAMPLE_TEX_ARR { return SH_USE_TEX_MAP_ARR }
+    if key == SH_KEY_SAMPLE_MASK || key == SH_KEY_SAMPLE_MASK_LOD { return SH_USE_MASK_MAP }
+    if key == SH_KEY_XFORM_POS || key == SH_KEY_XFORM_NRM || key == SH_KEY_SHADOW_CLIP || key == SH_KEY_SCENE_SEL || key == SH_KEY_SCENE_TEX || key == SH_KEY_SCENE_SHAD { return SH_USE_UNIFORMS }
+    if key == SH_KEY_FP4_BITS || key == SH_KEY_FP4_FROM_BITS { return SH_USE_PACKED }
+    return 0
+}
+
+fn sk_buffer_op_kind(key: i32) i32 {
+    // 1=ld_f32, 2=ld_i32, 3=st_f32, 4=st_i32, 5=atomic_add, 6=ld_f16, 7=ld_bf16, 8=ld_fp4
+    if key == SH_KEY_BUF_F32 { return 1 }
+    if key == SH_KEY_BUF_I32 { return 2 }
+    if key == SH_KEY_BUF_ST_F32 { return 3 }
+    if key == SH_KEY_BUF_ST_I32 { return 4 }
+    if key == SH_KEY_BUF_ATOMIC_ADD { return 5 }
+    if key == SH_KEY_BUF_F16 { return 6 }
+    if key == SH_KEY_BUF_BF16 { return 7 }
+    if key == SH_KEY_BUF_FP4 { return 8 }
+    return 0
+}
+
+fn sk_parse_slot_arg(lparen_after: i32, stop: i32, total: i32) sk_tok {
+    // Returns sk_tok where start = resolved slot (0..30 or -1), next = byte pos right after comma!
+    let t0 = sk_next_tok(lparen_after, stop, total)
+    let slot = -1
+    if t0.kind == SK_TOK_NUM {
+        let v = 0
+        for i in 0 to t0.tlen {
+            let c = sk_byte(t0.start + i, total)
+            if sk_is_digit(c) { v = v * 10 + (c - 48) }
+        }
+        slot = v
+    } else if t0.kind == SK_TOK_IDENT {
+        let k = sk_key_span(t0.start, t0.tlen, total)
+        let ci = sk_find_const_idx(k)
+        if ci >= 0 {
+            slot = shader_buffer_i32(SH_BUF_CONSTS, BIR_CONST_HDR + ci * BIR_CONST_STRIDE + 1)
+        }
+    }
+    let cur = t0.next
+    loop cur < stop {
+        let tc = sk_next_tok(cur, stop, total)
+        if tc.kind == SK_TOK_EOF { break }
+        if tc.kind == SK_TOK_PUNC && sk_byte(tc.start, total) == 44 {
+            return sk_tok { 1, slot, 0, tc.next, 0 }
+        }
+        cur = tc.next
+    }
+    return sk_tok { 0, slot, 0, cur, 0 }
+}
+
+// ---- Pass 1 Kernel: Parallel Sub-Function Slice Dependency & Resource Analyzer
+fn cs_shader_analyze() void {
+    let sid = shader_global_id_x()
+    let slice_n = shader_buffer_i32(SH_BUF_ITEMS, 0)
+    if sid >= slice_n { return }
+    let total = shader_buffer_i32(SH_BUF_ITEMS, 2)
+    let sb = SH_ITEM_HDR + sid * 4
+    let fid = shader_buffer_i32(SH_BUF_ITEMS, sb + 0)
+    let c_start = shader_buffer_i32(SH_BUF_ITEMS, sb + 1)
+    let c_end = shader_buffer_i32(SH_BUF_ITEMS, sb + 2)
+    let is_head = shader_buffer_i32(SH_BUF_ITEMS, sb + 3)
+
+    let use_mask = 0
+    let sread = 0
+    let swrite = 0
+    let satomic = 0
+    let st_lo = 0
+    let st_hi = 0
+    let st_m2 = 0
+    let st_m3 = 0
+    let ab = sid * SH_ANA_STRIDE
+    let callee_n = 0
+
+    if is_head != 0 {
+        let fb = SH_FN_HDR + fid * SH_FN_STRIDE
+        let lparen = shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_LPAREN)
+        let roff = shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_ROFF)
+        let rlen = shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_RLEN)
+        if rlen > 0 {
+            let rsid = sk_find_struct_idx(sk_key_span(roff, rlen, total))
+            if rsid >= 0 && rsid < 31 { st_lo = st_lo | (1 << rsid) }
+            if rsid >= 31 && rsid < 62 { st_hi = st_hi | (1 << (rsid - 31)) }
+            if rsid >= 62 && rsid < 93 { st_m2 = st_m2 | (1 << (rsid - 62)) }
+            if rsid >= 93 && rsid < 124 { st_m3 = st_m3 | (1 << (rsid - 93)) }
+        }
+        let rparen = shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_RPAREN)
+        let sp = lparen + 1
+        let after_colon = 0
+        loop sp < rparen {
+            let st = sk_next_tok(sp, rparen, total)
+            if st.kind == SK_TOK_EOF { break }
+            if st.kind == SK_TOK_PUNC && sk_byte(st.start, total) == 58 {
+                after_colon = 1
+            } else if after_colon != 0 && st.kind == SK_TOK_IDENT {
+                let sidx = sk_find_struct_idx(sk_key_span(st.start, st.tlen, total))
+                if sidx >= 0 && sidx < 31 { st_lo = st_lo | (1 << sidx) }
+                if sidx >= 31 && sidx < 62 { st_hi = st_hi | (1 << (sidx - 31)) }
+                if sidx >= 62 && sidx < 93 { st_m2 = st_m2 | (1 << (sidx - 62)) }
+                if sidx >= 93 && sidx < 124 { st_m3 = st_m3 | (1 << (sidx - 93)) }
+                after_colon = 0
+            } else {
+                after_colon = 0
+            }
+            sp = st.next
+        }
+    }
+
+    // Scan slice [c_start, c_end) with 1-token lookahead
+    let cur = c_start
+    let prev_colon = 0
+    let have_tok = 0
+    let tok = sk_tok { SK_TOK_EOF, c_start, 0, c_start, 0 }
+    loop cur < c_end || have_tok != 0 {
+        if have_tok == 0 {
+            tok = sk_next_tok(cur, c_end, total)
+        }
+        have_tok = 0
+        if tok.kind == SK_TOK_EOF { break }
+        if tok.kind == SK_TOK_PUNC && sk_byte(tok.start, total) == 58 {
+            prev_colon = 1
+            cur = tok.next
+            continue
+        }
+        if tok.kind == SK_TOK_IDENT {
+            if prev_colon != 0 {
+                let sidx = sk_find_struct_idx(sk_key_span(tok.start, tok.tlen, total))
+                if sidx >= 0 && sidx < 31 { st_lo = st_lo | (1 << sidx) }
+                if sidx >= 31 && sidx < 62 { st_hi = st_hi | (1 << (sidx - 31)) }
+                if sidx >= 62 && sidx < 93 { st_m2 = st_m2 | (1 << (sidx - 62)) }
+                if sidx >= 93 && sidx < 124 { st_m3 = st_m3 | (1 << (sidx - 93)) }
+                prev_colon = 0
+            }
+            let nx = sk_next_tok(tok.next, c_end, total)
+            if nx.kind == SK_TOK_PUNC {
+                let nch = sk_byte(nx.start, total)
+                if nch == 123 {
+                    let sidx2 = sk_find_struct_idx(sk_key_span(tok.start, tok.tlen, total))
+                    if sidx2 >= 0 && sidx2 < 31 { st_lo = st_lo | (1 << sidx2) }
+                    if sidx2 >= 31 && sidx2 < 62 { st_hi = st_hi | (1 << (sidx2 - 31)) }
+                    if sidx2 >= 62 && sidx2 < 93 { st_m2 = st_m2 | (1 << (sidx2 - 62)) }
+                    if sidx2 >= 93 && sidx2 < 124 { st_m3 = st_m3 | (1 << (sidx2 - 93)) }
+                    cur = nx.next
+                    continue
+                }
+                if nch == 40 {
+                    let key = sk_key_span(tok.start, tok.tlen, total)
+                    let ubit = sk_intrinsic_use_bit(key)
+                    if ubit != 0 {
+                        use_mask = use_mask | ubit
+                    } else {
+                        let bop = sk_buffer_op_kind(key)
+                        if bop != 0 {
+                            if bop >= 6 { use_mask = use_mask | SH_USE_PACKED }
+                            let sres = sk_parse_slot_arg(nx.next, c_end, total)
+                            let sl = sres.start
+                            if sl >= 0 && sl < 31 {
+                                let bit = 1 << sl
+                                sread = sread | bit
+                                if bop >= 3 && bop <= 5 { swrite = swrite | bit }
+                                if bop == 5 { satomic = satomic | bit }
+                            }
+                        } else {
+                            let cid = sk_find_fn(tok.start, tok.tlen, key, total)
+                            if cid >= 0 && cid != fid && callee_n < SH_MAX_CALLEES {
+                                let dup = false
+                                for k in 0 to callee_n {
+                                    if shader_buffer_i32(SH_BUF_ANALYZE, ab + SH_ANA_CALLEES + k) == cid { dup = true }
+                                }
+                                if !dup {
+                                    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_CALLEES + callee_n, cid)
+                                    callee_n = callee_n + 1
+                                }
+                            }
+                        }
+                    }
+                    cur = nx.next
+                    continue
+                }
+            }
+            tok = nx
+            cur = nx.start
+            have_tok = 1
+            continue
+        }
+        prev_colon = 0
+        cur = tok.next
+    }
+
+    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_USE, use_mask)
+    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_SREAD, sread)
+    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_SWRITE, swrite)
+    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_SATOMIC, satomic)
+    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_ST_LO, st_lo)
+    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_ST_HI, st_hi)
+    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_ST_M2, st_m2)
+    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_ST_M3, st_m3)
+    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_CALLEE_N, callee_n)
+    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_STATUS, 1)
+}
+
+// ---- Word-aligned packed UTF-8 writer helpers -----------------------------
+fn sk_put_b(w_in: sk_writer, b: i32) sk_writer {
+    let w = w_in
+    if w.mode != 0 {
+        let lane_b = w.byte_len & 3
+        let sh = (lane_b * 8) as u32
+        let cur = w.acc as u32
+        if lane_b == 0 { cur = 0u }
+        cur = cur | (((b & 255) as u32) << sh)
+        if lane_b == 3 {
+            shader_buffer_store_i32(SH_BUF_OUT_CODE, w.word_base + (w.byte_len >> 2), cur as i32)
+            cur = 0u
+        }
+        w.acc = cur as i32
+    }
+    w.byte_len = w.byte_len + 1
+    return w
+}
+
+fn sk_flush(w_in: sk_writer) sk_writer {
+    let w = w_in
+    if w.mode != 0 && (w.byte_len & 3) != 0 {
+        shader_buffer_store_i32(SH_BUF_OUT_CODE, w.word_base + (w.byte_len >> 2), w.acc)
+        w.acc = 0
+    }
+    return w
+}
+
+fn sk_put_dict(w_in: sk_writer, desc: i32) sk_writer {
+    let w = w_in
+    let len = desc & 1023
+    if w.mode == 0 {
+        w.byte_len = w.byte_len + len
+        return w
+    }
+    let off = desc >> 10
+    let dict_base = shader_buffer_i32(SH_BUF_FNS, 4)
+    for i in 0 to len {
+        let p = off + i
+        let word = shader_buffer_i32(SH_BUF_FNS, dict_base + (p >> 2))
+        w = sk_put_b(w, (word >> ((p & 3) * 8)) & 255)
+    }
+    return w
+}
+
+fn sk_put_span(w_in: sk_writer, start: i32, len: i32, total: i32) sk_writer {
+    let w = w_in
+    if len <= 0 { return w }
+    if w.mode == 0 {
+        w.byte_len = w.byte_len + len
+        return w
+    }
+    for i in 0 to len {
+        w = sk_put_b(w, sk_byte(start + i, total))
+    }
+    return w
+}
+
+fn sk_put_int(w_in: sk_writer, val_in: i32) sk_writer {
+    let w = w_in
+    let v = val_in
+    if v < 0 {
+        w = sk_put_b(w, 45)
+        v = 0 - v
+    }
+    if v == 0 {
+        return sk_put_b(w, 48)
+    }
+    let digs = [i32](12)
+    for k in 0 to 12 { digs[k] = 0 }
+    let dn = 0
+    loop v > 0 && dn < 12 {
+        digs[dn] = 48 + (v % 10)
+        v = v / 10
+        dn = dn + 1
+    }
+    for k in 0 to dn {
+        w = sk_put_b(w, digs[dn - 1 - k])
+    }
+    return w
+}
+
+fn sk_put_type(w_in: sk_writer, s: i32, l: i32, total: i32) sk_writer {
+    if l <= 0 { return sk_put_dict(w_in, SH_D_TY_VOID) }
+    let c0 = sk_byte(s, total)
+    let c1 = sk_byte(s + 1, total)
+    if l == 3 && c0 == 102 {
+        if (c1 == 51 && sk_byte(s + 2, total) == 50) || (c1 == 54 && sk_byte(s + 2, total) == 52) {
+            return sk_put_dict(w_in, SH_D_TY_FLOAT)
+        }
+        if c1 == 112 && sk_byte(s + 2, total) == 52 {
+            return sk_put_dict(w_in, SH_D_TY_UINT)
+        }
+    }
+    if c0 == 105 && ((l == 2 && c1 == 56) || (l == 3 && ((c1 == 49 && sk_byte(s + 2, total) == 54) || (c1 == 51 && sk_byte(s + 2, total) == 50) || (c1 == 54 && sk_byte(s + 2, total) == 52)))) {
+        return sk_put_dict(w_in, SH_D_TY_INT)
+    }
+    if c0 == 117 && ((l == 2 && c1 == 56) || (l == 3 && ((c1 == 49 && sk_byte(s + 2, total) == 54) || (c1 == 51 && sk_byte(s + 2, total) == 50) || (c1 == 54 && sk_byte(s + 2, total) == 52)))) {
+        return sk_put_dict(w_in, SH_D_TY_UINT)
+    }
+    if sk_kw4(s, l, total, 109, 97, 116, 52) {
+        return sk_put_dict(w_in, SH_D_TY_MAT4)
+    }
+    return sk_put_span(w_in, s, l, total)
+}
+
+fn sk_res_param_desc(idx: i32) i32 {
+    if idx == 0 { return SH_D_P_GID }
+    if idx == 1 { return SH_D_P_LID }
+    if idx == 2 { return SH_D_P_WID }
+    if idx == 3 { return SH_D_P_SHD }
+    if idx == 5 { return SH_D_P_VID }
+    if idx == 6 { return SH_D_P_IID }
+    if idx == 7 { return SH_D_P_WTEX }
+    if idx == 8 { return SH_D_P_WTEX2 }
+    if idx == 9 { return SH_D_P_RTEX }
+    if idx == 10 { return SH_D_P_ROOT }
+    if idx == 11 { return SH_D_P_SMAP }
+    if idx == 12 { return SH_D_P_SMAPA }
+    if idx == 13 { return SH_D_P_TMAP }
+    if idx == 14 { return SH_D_P_TMAPA }
+    if idx == 15 { return SH_D_P_MMAP }
+    return SH_D_P_UNIF
+}
+
+fn sk_res_name_desc(idx: i32) i32 {
+    if idx == 0 { return SH_D_N_GID }
+    if idx == 1 { return SH_D_N_LID }
+    if idx == 2 { return SH_D_N_WID }
+    if idx == 3 { return SH_D_N_SHD }
+    if idx == 5 { return SH_D_N_VID }
+    if idx == 6 { return SH_D_N_IID }
+    if idx == 7 { return SH_D_N_WTEX }
+    if idx == 8 { return SH_D_N_WTEX2 }
+    if idx == 9 { return SH_D_N_RTEX }
+    if idx == 10 { return SH_D_N_ROOT }
+    if idx == 11 || idx == 12 { return SH_D_N_SMAP }
+    if idx == 13 || idx == 14 { return SH_D_N_TMAP }
+    if idx == 15 { return SH_D_N_MMAP }
+    return SH_D_N_UNIF
+}
+
+fn sk_put_forwarded_args(w_in: sk_writer, tuse: i32, tsread: i32, has_prior: i32) sk_writer {
+    let w = w_in
+    let first = 1
+    if has_prior != 0 { first = 0 }
+    for idx in 0 to 17 {
+        if idx != 4 && (tuse & (1 << idx)) != 0 {
+            if first == 0 { w = sk_put_dict(w, SH_D_COMMA_SP) }
+            w = sk_put_dict(w, sk_res_name_desc(idx))
+            first = 0
+        }
+    }
+    for sl in 0 to 31 {
+        if (tsread & (1 << sl)) != 0 {
+            if first == 0 { w = sk_put_dict(w, SH_D_COMMA_SP) }
+            w = sk_put_dict(w, SH_D_SBUF_NM)
+            w = sk_put_int(w, sl)
+            first = 0
+        }
+    }
+    return w
+}
+
+// ---- Raw-byte balanced delimiter skip & operand lookahead for `as <Type>` --
+fn sk_skip_balanced(open_after: i32, stop: i32, open_ch: i32, close_ch: i32, total: i32) i32 {
+    let p = open_after
+    let d = 1
+    loop p < stop && d > 0 {
+        let c = sk_byte(p, total)
+        if c == 47 && p + 1 < stop {
+            let nx = sk_byte(p + 1, total)
+            if nx == 47 {
+                p = p + 2
+                loop p < stop && sk_byte(p, total) != 10 { p = p + 1 }
+                continue
+            }
+            if nx == 42 {
+                p = p + 2
+                loop p + 1 < stop {
+                    if sk_byte(p, total) == 42 && sk_byte(p + 1, total) == 47 {
+                        p = p + 2
+                        break
+                    }
+                    p = p + 1
+                }
+                continue
+            }
+        }
+        if c == open_ch { d = d + 1 }
+        if c == close_ch { d = d - 1 }
+        p = p + 1
+    }
+    return p
+}
+
+fn sk_scan_operand_end(start_pos: i32, stop: i32, total: i32) i32 {
+    let t0 = sk_next_tok(start_pos, stop, total)
+    if t0.kind == SK_TOK_EOF { return start_pos }
+    let cur = t0.next
+    if t0.kind == SK_TOK_PUNC && sk_byte(t0.start, total) == 40 {
+        cur = sk_skip_balanced(t0.next, stop, 40, 41, total)
+    } else if t0.kind == SK_TOK_IDENT {
+        let t1 = sk_next_tok(cur, stop, total)
+        if t1.kind == SK_TOK_PUNC && sk_byte(t1.start, total) == 123 {
+            let key0 = sk_key_span(t0.start, t0.tlen, total)
+            if sk_is_ctor_ident(t0.start, t0.tlen, key0, total) {
+                cur = sk_skip_balanced(t1.next, stop, 123, 125, total)
+            }
+        }
+    } else if t0.kind != SK_TOK_NUM {
+        return start_pos
+    }
+
+    loop cur < stop {
+        let tp = sk_next_tok(cur, stop, total)
+        if tp.kind != SK_TOK_PUNC { break }
+        let ch = sk_byte(tp.start, total)
+        if ch == 40 {
+            cur = sk_skip_balanced(tp.next, stop, 40, 41, total)
+            continue
+        }
+        if ch == 91 {
+            cur = sk_skip_balanced(tp.next, stop, 91, 93, total)
+            continue
+        }
+        if ch == 46 {
+            let tf = sk_next_tok(tp.next, stop, total)
+            if tf.kind == SK_TOK_IDENT {
+                cur = tf.next
+                continue
+            }
+        }
+        break
+    }
+    return cur
+}
+
+// Returns 0=not intrinsic, >0 = 0-arg intrinsic dict desc, <0 = prefix-open dict desc (-desc)
+fn sk_classify_intrinsic(key: i32) i32 {
+    if key == SH_KEY_GLOBAL_ID_X { return SH_D_C_GIDX }
+    if key == SH_KEY_GLOBAL_ID_Y { return SH_D_C_GIDY }
+    if key == SH_KEY_GLOBAL_ID_Z { return SH_D_C_GIDZ }
+    if key == SH_KEY_LOCAL_ID_X { return SH_D_C_LIDX }
+    if key == SH_KEY_LOCAL_ID_Y { return SH_D_C_LIDY }
+    if key == SH_KEY_LOCAL_ID_Z { return SH_D_C_LIDZ }
+    if key == SH_KEY_WORKGROUP_ID_X { return SH_D_C_WIDX }
+    if key == SH_KEY_WORKGROUP_ID_Y { return SH_D_C_WIDY }
+    if key == SH_KEY_WORKGROUP_ID_Z { return SH_D_C_WIDZ }
+    if key == SH_KEY_VERTEX_ID { return SH_D_C_VID }
+    if key == SH_KEY_INSTANCE_ID { return SH_D_C_IID }
+    if key == SH_KEY_WORKGROUP_BARRIER { return SH_D_C_BARRIER }
+    if key == SH_KEY_DISCARD { return SH_D_C_DISCARD }
+    if key == SH_KEY_READ_TEX_W { return SH_D_C_RTEXW }
+    if key == SH_KEY_READ_TEX_H { return SH_D_C_RTEXH }
+    if key == SH_KEY_SCENE_SEL { return SH_D_C_SSEL }
+    if key == SH_KEY_SCENE_TEX { return SH_D_C_STEX }
+    if key == SH_KEY_SCENE_SHAD { return SH_D_C_SSHAD }
+    if key == SH_KEY_DDX { return 0 - SH_D_C_DFDX }
+    if key == SH_KEY_DDY { return 0 - SH_D_C_DFDY }
+    if key == SH_KEY_F32_BITS { return 0 - SH_D_C_AS_UINT }
+    if key == SH_KEY_F32_FROM_BITS { return 0 - SH_D_C_AS_FLT }
+    if key == SH_KEY_FP4_BITS || key == SH_KEY_FP4_FROM_BITS { return 0 - SH_D_C_FP4B }
+    if key == SH_KEY_ROOT_F32 { return 0 - SH_D_C_ROOT }
+    if key == SH_KEY_SHARED_F32 { return 0 - SH_D_C_SHLD }
+    if key == SH_KEY_SHARED_STORE_F32 { return 0 - SH_D_C_SHST }
+    if key == SH_KEY_READ_TEX { return 0 - SH_D_C_TRD }
+    if key == SH_KEY_WRITE_TEX { return 0 - SH_D_C_TWR }
+    if key == SH_KEY_WRITE_TEX2 { return 0 - SH_D_C_TWR2 }
+    if key == SH_KEY_SAMPLE_TEX { return 0 - SH_D_C_TSMP }
+    if key == SH_KEY_SAMPLE_TEX_LOD { return 0 - SH_D_C_TLOD }
+    if key == SH_KEY_SAMPLE_TEX_NEAR { return 0 - SH_D_C_TNEAR }
+    if key == SH_KEY_FETCH_TEX_MIP { return 0 - SH_D_C_TMIP }
+    if key == SH_KEY_SAMPLE_TEX_ARR { return 0 - SH_D_C_TARR }
+    if key == SH_KEY_SAMPLE_MASK { return 0 - SH_D_C_MSMP }
+    if key == SH_KEY_SAMPLE_MASK_LOD { return 0 - SH_D_C_MLOD }
+    if key == SH_KEY_SAMPLE_SHADOW { return 0 - SH_D_C_SSMP }
+    if key == SH_KEY_SAMPLE_SHADOW_ARR { return 0 - SH_D_C_SARR }
+    if key == SH_KEY_XFORM_POS { return 0 - SH_D_C_XPOS }
+    if key == SH_KEY_XFORM_NRM { return 0 - SH_D_C_XNRM }
+    if key == SH_KEY_SHADOW_CLIP { return 0 - SH_D_C_SCLIP }
+    return 0
+}
+
+// ---- Non-recursive flat expression emitter --------------------------------
+fn sk_emit_expr_range(w_in: sk_writer, start_pos: i32, stop_pos: i32, has_as: i32, total: i32) sk_writer {
+    let w = w_in
+    let cast_end = [i32](16)
+    let cast_skip = [i32](16)
+    let cast_cnt = [i32](16)
+    let call_pd = [i32](16)
+    let call_fid = [i32](16)
+    let call_has_arg = [i32](16)
+    let brace_bd = [i32](16)
+    let brace_vec = [i32](16)
+    let ct_s = [i32](8)
+    let ct_l = [i32](8)
+    for k in 0 to 16 {
+        cast_end[k] = -1
+        cast_skip[k] = 0
+        cast_cnt[k] = 0
+        call_pd[k] = -1
+        call_fid[k] = -1
+        call_has_arg[k] = 0
+        brace_bd[k] = -1
+        brace_vec[k] = 0
+    }
+    for k in 0 to 8 {
+        ct_s[k] = 0
+        ct_l[k] = 0
+    }
+    let cast_sp = 0
+    let call_sp = 0
+    let brace_sp = 0
+    let pdepth = 0
+    let bdepth = 0
+    let checked_at = -1
+    let after_dot = 0
+    let enum_cnt = shader_buffer_i32(SH_BUF_CONSTS, 3)
+    let cur = start_pos
+    let have_tok = 0
+    let tok = sk_tok { SK_TOK_EOF, start_pos, 0, start_pos, 0 }
+
+    loop cur < stop_pos || have_tok != 0 {
+        loop cast_sp > 0 && cur == cast_end[cast_sp - 1] {
+            cast_sp = cast_sp - 1
+            let cn = cast_cnt[cast_sp]
+            for _ci in 0 to cn { w = sk_put_b(w, 41) }
+            cur = cast_skip[cast_sp]
+            have_tok = 0
+            after_dot = 0
+            checked_at = -1
+        }
+        if cur >= stop_pos && have_tok == 0 { break }
+        if have_tok == 0 {
+            tok = sk_next_tok(cur, stop_pos, total)
+        }
+        have_tok = 0
+        if tok.kind == SK_TOK_EOF { break }
+        let skip_as = after_dot
+        after_dot = 0
+
+        // Check for trailing `as <Type>` cast chain ONLY if this statement contains `as`!
+        if has_as != 0 && skip_as == 0 && tok.start != checked_at && (tok.kind == SK_TOK_IDENT || tok.kind == SK_TOK_NUM || (tok.kind == SK_TOK_PUNC && sk_byte(tok.start, total) == 40)) {
+            checked_at = tok.start
+            let op_end = sk_scan_operand_end(tok.start, stop_pos, total)
+            if op_end > tok.start && op_end <= stop_pos {
+                let cn = 0
+                let kpos = op_end
+                loop cn < 8 && kpos < stop_pos {
+                    let tas = sk_next_tok(kpos, stop_pos, total)
+                    if tas.kind != SK_TOK_IDENT || !sk_kw2(tas.start, tas.tlen, total, 97, 115) { break }
+                    let tty = sk_next_tok(tas.next, stop_pos, total)
+                    if tty.kind != SK_TOK_IDENT { break }
+                    ct_s[cn] = tty.start
+                    ct_l[cn] = tty.tlen
+                    cn = cn + 1
+                    kpos = tty.next
+                }
+                if cn > 0 && cast_sp < 16 {
+                    for ci in 0 to cn {
+                        let r = cn - 1 - ci
+                        w = sk_put_type(w, ct_s[r], ct_l[r], total)
+                        w = sk_put_b(w, 40)
+                    }
+                    cast_end[cast_sp] = op_end
+                    cast_skip[cast_sp] = kpos
+                    cast_cnt[cast_sp] = cn
+                    cast_sp = cast_sp + 1
+                }
+            }
+        }
+
+        if tok.kind == SK_TOK_NUM {
+            let nlen = tok.tlen
+            let is_hex = nlen > 2 && sk_byte(tok.start, total) == 48 && (sk_byte(tok.start + 1, total) == 120 || sk_byte(tok.start + 1, total) == 88)
+            if !is_hex && nlen > 1 {
+                let last_c = sk_byte(tok.start + nlen - 1, total)
+                if last_c == 100 || last_c == 68 || last_c == 102 || last_c == 70 {
+                    nlen = nlen - 1
+                }
+            }
+            w = sk_put_span(w, tok.start, nlen, total)
+            cur = tok.next
+            continue
+        }
+
+        if tok.kind == SK_TOK_OP {
+            if tok.tlen == 3 && sk_byte(tok.start + 1, total) == 61 && sk_byte(tok.start + 2, total) == 61 {
+                w = sk_put_span(w, tok.start, 2, total)
+            } else if tok.tlen == 1 && sk_byte(tok.start, total) == 45 {
+                w = sk_put_b(w, 32)
+                w = sk_put_b(w, 45)
+            } else {
+                w = sk_put_span(w, tok.start, tok.tlen, total)
+            }
+            cur = tok.next
+            continue
+        }
+
+        if tok.kind == SK_TOK_IDENT {
+            let nx = sk_next_tok(tok.next, stop_pos, total)
+
+            if nx.kind == SK_TOK_PUNC {
+                let nch = sk_byte(nx.start, total)
+                // Enum member access: Enum.Member -> integer constant literal
+                if enum_cnt > 0 && nch == 46 {
+                    let nm = sk_next_tok(nx.next, stop_pos, total)
+                    if nm.kind == SK_TOK_IDENT {
+                        let ekey = sk_key_dot(tok.start, tok.tlen, nm.start, nm.tlen, total)
+                        let ci = sk_find_const_idx(ekey)
+                        if ci >= 0 && shader_buffer_i32(SH_BUF_CONSTS, BIR_CONST_HDR + ci * BIR_CONST_STRIDE + 2) == BTY_INT {
+                            let ev = shader_buffer_i32(SH_BUF_CONSTS, BIR_CONST_HDR + ci * BIR_CONST_STRIDE + 1)
+                            w = sk_put_int(w, ev)
+                            cur = nm.next
+                            continue
+                        }
+                    }
+                }
+
+                // Struct / floatN constructor: Name { ... }
+                if nch == 123 {
+                    let key = sk_key_span(tok.start, tok.tlen, total)
+                    if sk_is_ctor_ident(tok.start, tok.tlen, key, total) {
+                        let is_v = 0
+                        if sk_is_vec_key(key, tok.start, tok.tlen, total) { is_v = 1 }
+                        w = sk_put_span(w, tok.start, tok.tlen, total)
+                        if is_v != 0 { w = sk_put_b(w, 40) } else { w = sk_put_b(w, 123) }
+                        bdepth = bdepth + 1
+                        if brace_sp < 16 {
+                            brace_bd[brace_sp] = bdepth
+                            brace_vec[brace_sp] = is_v
+                            brace_sp = brace_sp + 1
+                        }
+                        cur = nx.next
+                        continue
+                    }
+                }
+
+                // Function / intrinsic call: Name(...)
+                if nch == 40 {
+                    let key = sk_key_span(tok.start, tok.tlen, total)
+                    let icls = sk_classify_intrinsic(key)
+                    if icls > 0 {
+                        let trp = sk_next_tok(nx.next, stop_pos, total)
+                        w = sk_put_dict(w, icls)
+                        cur = trp.next
+                        continue
+                    }
+                    if icls < 0 {
+                        w = sk_put_dict(w, 0 - icls)
+                        pdepth = pdepth + 1
+                        cur = nx.next
+                        continue
+                    }
+                    let bop = sk_buffer_op_kind(key)
+                    if bop != 0 {
+                        let sres = sk_parse_slot_arg(nx.next, stop_pos, total)
+                        let bdesc = SH_D_C_BLDF
+                        if bop == 2 { bdesc = SH_D_C_BLDI }
+                        if bop == 3 { bdesc = SH_D_C_BSTF }
+                        if bop == 4 { bdesc = SH_D_C_BSTI }
+                        if bop == 5 { bdesc = SH_D_C_BATM }
+                        if bop == 6 { bdesc = SH_D_C_BF16 }
+                        if bop == 7 { bdesc = SH_D_C_BBF16 }
+                        if bop == 8 { bdesc = SH_D_C_BFP4 }
+                        w = sk_put_dict(w, bdesc)
+                        w = sk_put_int(w, sres.start)
+                        w = sk_put_dict(w, SH_D_COMMA_SP)
+                        pdepth = pdepth + 1
+                        cur = sres.next
+                        continue
+                    }
+                    let cid = sk_find_fn(tok.start, tok.tlen, key, total)
+                    if cid >= 0 {
+                        let cfb = SH_FN_HDR + cid * SH_FN_STRIDE
+                        let cuse = shader_buffer_i32(SH_BUF_FNS, cfb + SH_FN_TUSE)
+                        let csrd = shader_buffer_i32(SH_BUF_FNS, cfb + SH_FN_TSREAD)
+                        if (cuse != 0 || csrd != 0) && call_sp < 16 {
+                            let t_first = sk_next_tok(nx.next, stop_pos, total)
+                            let has_arg = 1
+                            if t_first.kind == SK_TOK_PUNC && sk_byte(t_first.start, total) == 41 {
+                                has_arg = 0
+                            }
+                            pdepth = pdepth + 1
+                            call_pd[call_sp] = pdepth
+                            call_fid[call_sp] = cid
+                            call_has_arg[call_sp] = has_arg
+                            call_sp = call_sp + 1
+                            w = sk_put_span(w, tok.start, tok.tlen, total)
+                            w = sk_put_b(w, 40)
+                            cur = nx.next
+                            continue
+                        }
+                    }
+                    pdepth = pdepth + 1
+                    w = sk_put_span(w, tok.start, tok.tlen, total)
+                    w = sk_put_b(w, 40)
+                    cur = nx.next
+                    continue
+                }
+            }
+
+            w = sk_put_span(w, tok.start, tok.tlen, total)
+            cur = tok.next
+            tok = nx
+            have_tok = 1
+            continue
+        }
+
+        // Punctuation
+        let pch = sk_byte(tok.start, total)
+        if pch == 40 {
+            pdepth = pdepth + 1
+            w = sk_put_b(w, 40)
+        } else if pch == 41 {
+            if call_sp > 0 && call_pd[call_sp - 1] == pdepth {
+                call_sp = call_sp - 1
+                let cid = call_fid[call_sp]
+                let cfb = SH_FN_HDR + cid * SH_FN_STRIDE
+                let cuse = shader_buffer_i32(SH_BUF_FNS, cfb + SH_FN_TUSE)
+                let csrd = shader_buffer_i32(SH_BUF_FNS, cfb + SH_FN_TSREAD)
+                w = sk_put_forwarded_args(w, cuse, csrd, call_has_arg[call_sp])
+            }
+            pdepth = pdepth - 1
+            w = sk_put_b(w, 41)
+        } else if pch == 123 {
+            bdepth = bdepth + 1
+            w = sk_put_b(w, 123)
+        } else if pch == 125 {
+            if brace_sp > 0 && brace_bd[brace_sp - 1] == bdepth {
+                brace_sp = brace_sp - 1
+                bdepth = bdepth - 1
+                if brace_vec[brace_sp] != 0 { w = sk_put_b(w, 41) } else { w = sk_put_b(w, 125) }
+            } else {
+                bdepth = bdepth - 1
+                w = sk_put_b(w, 125)
+            }
+        } else if pch == 44 {
+            let tac = sk_next_tok(tok.next, stop_pos, total)
+            let trailing_c = tac.kind == SK_TOK_PUNC && (sk_byte(tac.start, total) == 125 || sk_byte(tac.start, total) == 41)
+            if !trailing_c {
+                w = sk_put_b(w, 44)
+            }
+        } else {
+            if pch == 46 { after_dot = 1 }
+            w = sk_put_b(w, pch)
+        }
+        cur = tok.next
+    }
+
+    loop cast_sp > 0 {
+        cast_sp = cast_sp - 1
+        let cn = cast_cnt[cast_sp]
+        for _ci in 0 to cn { w = sk_put_b(w, 41) }
+    }
+    return w
+}
+
+// ---- Statement boundary scanner (returns (end_pos << 1) | has_as) ---------
+fn sk_find_stmt_end(start_pos: i32, stop_pos: i32, total: i32) i32 {
+    let pd = 0
+    let bd = 0
+    let kd = 0
+    let prev_cont = 1
+    let prev_id_s = 0
+    let prev_id_l = 0
+    let has_as = 0
+    let cur = start_pos
+
+    loop cur < stop_pos {
+        let tok = sk_next_tok(cur, stop_pos, total)
+        if pd == 0 && bd == 0 && kd == 0 && tok.has_nl != 0 && prev_cont == 0 {
+            return (cur << 1) | has_as
+        }
+        if tok.kind == SK_TOK_EOF { return (stop_pos << 1) | has_as }
+        if tok.kind == SK_TOK_PUNC {
+            let ch = sk_byte(tok.start, total)
+            if ch == 40 {
+                pd = pd + 1
+                prev_cont = 1
+            } else if ch == 41 {
+                if pd > 0 { pd = pd - 1 }
+                prev_cont = 0
+            } else if ch == 91 {
+                kd = kd + 1
+                prev_cont = 1
+            } else if ch == 93 {
+                if kd > 0 { kd = kd - 1 }
+                prev_cont = 0
+            } else if ch == 123 {
+                let is_ctor = false
+                if prev_id_l > 0 {
+                    is_ctor = sk_is_ctor_ident(prev_id_s, prev_id_l, sk_key_span(prev_id_s, prev_id_l, total), total)
+                }
+                if is_ctor {
+                    bd = bd + 1
+                    prev_cont = 1
+                } else if pd == 0 && bd == 0 && kd == 0 {
+                    return (cur << 1) | has_as
+                } else {
+                    bd = bd + 1
+                    prev_cont = 1
+                }
+            } else if ch == 125 {
+                if bd > 0 {
+                    bd = bd - 1
+                    prev_cont = 0
+                } else if pd == 0 && kd == 0 {
+                    return (cur << 1) | has_as
+                }
+            } else if pd == 0 && bd == 0 && kd == 0 && ch == 59 {
+                return (cur << 1) | has_as
+            } else if ch == 44 {
+                prev_cont = 1
+            } else {
+                prev_cont = 0
+            }
+            prev_id_l = 0
+        } else if tok.kind == SK_TOK_OP {
+            prev_cont = 1
+            prev_id_l = 0
+        } else if tok.kind == SK_TOK_IDENT {
+            if tok.tlen == 2 && sk_byte(tok.start, total) == 97 && sk_byte(tok.start + 1, total) == 115 {
+                has_as = 1
+            }
+            prev_cont = 0
+            prev_id_s = tok.start
+            prev_id_l = tok.tlen
+        } else {
+            prev_cont = 0
+            prev_id_l = 0
+        }
+        cur = tok.next
+    }
+    return (stop_pos << 1) | has_as
+}
+
+fn sk_find_for_to(start_pos: i32, stop_pos: i32, total: i32) sk_tok {
+    let pd = 0
+    let bd = 0
+    let kd = 0
+    let cur = start_pos
+    loop cur < stop_pos {
+        let tok = sk_next_tok(cur, stop_pos, total)
+        if tok.kind == SK_TOK_EOF { break }
+        if tok.kind == SK_TOK_PUNC {
+            let ch = sk_byte(tok.start, total)
+            if ch == 40 { pd = pd + 1 }
+            if ch == 41 && pd > 0 { pd = pd - 1 }
+            if ch == 123 { bd = bd + 1 }
+            if ch == 125 && bd > 0 { bd = bd - 1 }
+            if ch == 91 { kd = kd + 1 }
+            if ch == 93 && kd > 0 { kd = kd - 1 }
+        } else if pd == 0 && bd == 0 && kd == 0 && tok.kind == SK_TOK_IDENT && sk_kw2(tok.start, tok.tlen, total, 116, 111) {
+            return tok
+        }
+        cur = tok.next
+    }
+    return sk_tok { SK_TOK_EOF, stop_pos, 0, stop_pos, 0 }
+}
+
+fn sk_emit_body_stmts(w_in: sk_writer, c_start: i32, bclose: i32, total: i32) sk_writer {
+    let w = w_in
+    let cur = c_start
+    loop cur < bclose {
+        let tok = sk_next_tok(cur, bclose, total)
+        if tok.kind == SK_TOK_EOF { break }
+        if tok.kind == SK_TOK_PUNC {
+            let ch = sk_byte(tok.start, total)
+            if ch == 59 {
+                cur = tok.next
+                continue
+            }
+            if ch == 123 || ch == 125 {
+                w = sk_put_b(w, ch)
+                w = sk_put_b(w, 10)
+                cur = tok.next
+                continue
+            }
+        }
+        if tok.kind == SK_TOK_IDENT {
+            let s = tok.start
+            let l = tok.tlen
+            // `else`
+            if sk_kw4(s, l, total, 101, 108, 115, 101) {
+                w = sk_put_dict(w, SH_D_ELSE_SP)
+                cur = tok.next
+                continue
+            }
+            // `if <cond> {`
+            if sk_kw2(s, l, total, 105, 102) {
+                let jr = sk_find_stmt_end(tok.next, bclose, total)
+                let j = jr >> 1
+                w = sk_put_dict(w, SH_D_IF_OPEN)
+                w = sk_emit_expr_range(w, tok.next, j, jr & 1, total)
+                w = sk_put_dict(w, SH_D_BLK_OPEN)
+                let tb = sk_next_tok(j, bclose, total)
+                cur = tb.next
+                continue
+            }
+            // `loop [<cond>] {`
+            if sk_kw4(s, l, total, 108, 111, 111, 112) {
+                let jr = sk_find_stmt_end(tok.next, bclose, total)
+                let j = jr >> 1
+                let tb = sk_next_tok(j, bclose, total)
+                let t_cond = sk_next_tok(tok.next, j, total)
+                if t_cond.kind == SK_TOK_EOF {
+                    w = sk_put_dict(w, SH_D_WHILE_TRUE)
+                } else {
+                    w = sk_put_dict(w, SH_D_WHILE_OPEN)
+                    w = sk_emit_expr_range(w, tok.next, j, jr & 1, total)
+                    w = sk_put_dict(w, SH_D_BLK_OPEN)
+                }
+                cur = tb.next
+                continue
+            }
+            // `for <var> in <from> to <to> {`
+            if sk_kw3(s, l, total, 102, 111, 114) {
+                let tv = sk_next_tok(tok.next, bclose, total)
+                let tin = sk_next_tok(tv.next, bclose, total)
+                let jr = sk_find_stmt_end(tin.next, bclose, total)
+                let j = jr >> 1
+                let ha = jr & 1
+                let tto = sk_find_for_to(tin.next, j, total)
+                let tb = sk_next_tok(j, bclose, total)
+                w = sk_put_dict(w, SH_D_FOR_OPEN)
+                w = sk_put_span(w, tv.start, tv.tlen, total)
+                w = sk_put_dict(w, SH_D_EQ_SP)
+                w = sk_emit_expr_range(w, tin.next, tto.start, ha, total)
+                w = sk_put_dict(w, SH_D_SEMI_SP)
+                w = sk_put_span(w, tv.start, tv.tlen, total)
+                w = sk_put_dict(w, SH_D_LT_SP)
+                w = sk_emit_expr_range(w, tto.next, j, ha, total)
+                w = sk_put_dict(w, SH_D_SEMI_INC)
+                w = sk_put_span(w, tv.start, tv.tlen, total)
+                w = sk_put_dict(w, SH_D_BLK_OPEN)
+                cur = tb.next
+                continue
+            }
+            // `let` / `lit`
+            let is_let = sk_kw3(s, l, total, 108, 101, 116)
+            let is_lit = sk_kw3(s, l, total, 108, 105, 116)
+            if is_let || is_lit {
+                let tv = sk_next_tok(tok.next, bclose, total)
+                let t_after = sk_next_tok(tv.next, bclose, total)
+                let ty_s = 0
+                let ty_l = 0
+                if t_after.kind == SK_TOK_PUNC && sk_byte(t_after.start, total) == 58 {
+                    let tty = sk_next_tok(t_after.next, bclose, total)
+                    ty_s = tty.start
+                    ty_l = tty.tlen
+                    t_after = sk_next_tok(tty.next, bclose, total)
+                }
+                let jr = sk_find_stmt_end(t_after.next, bclose, total)
+                let j = jr >> 1
+                let ha = jr & 1
+                let ta0 = sk_next_tok(t_after.next, j, total)
+                if ta0.kind == SK_TOK_PUNC && sk_byte(ta0.start, total) == 91 {
+                    let ta_ty = sk_next_tok(ta0.next, j, total)
+                    let ta_rb = sk_next_tok(ta_ty.next, j, total)
+                    let ta_lp = sk_next_tok(ta_rb.next, j, total)
+                    w = sk_put_type(w, ta_ty.start, ta_ty.tlen, total)
+                    w = sk_put_b(w, 32)
+                    w = sk_put_span(w, tv.start, tv.tlen, total)
+                    w = sk_put_b(w, 91)
+                    let cnt_end = j
+                    let last_p = j - 1
+                    loop last_p > ta_lp.next && sk_byte(last_p, total) != 41 { last_p = last_p - 1 }
+                    if sk_byte(last_p, total) == 41 { cnt_end = last_p }
+                    w = sk_emit_expr_range(w, ta_lp.next, cnt_end, ha, total)
+                    w = sk_put_b(w, 93)
+                    w = sk_put_b(w, 59)
+                    w = sk_put_b(w, 10)
+                    cur = j
+                    continue
+                }
+                if is_lit { w = sk_put_dict(w, SH_D_CONST_SP) }
+                if ty_l > 0 {
+                    w = sk_put_type(w, ty_s, ty_l, total)
+                } else {
+                    w = sk_put_dict(w, SH_D_AUTO)
+                }
+                w = sk_put_b(w, 32)
+                w = sk_put_span(w, tv.start, tv.tlen, total)
+                w = sk_put_dict(w, SH_D_EQ_SP)
+                w = sk_emit_expr_range(w, t_after.next, j, ha, total)
+                w = sk_put_b(w, 59)
+                w = sk_put_b(w, 10)
+                cur = j
+                continue
+            }
+            // `return`, `break`, `continue`
+            let is_ret = l == 6 && sk_byte(s, total) == 114 && sk_byte(s + 1, total) == 101 && sk_byte(s + 5, total) == 110
+            let is_brk = l == 5 && sk_byte(s, total) == 98 && sk_byte(s + 1, total) == 114 && sk_byte(s + 4, total) == 107
+            let is_cnt = l == 8 && sk_byte(s, total) == 99 && sk_byte(s + 1, total) == 111 && sk_byte(s + 7, total) == 101
+            if is_ret || is_brk || is_cnt {
+                let jr = sk_find_stmt_end(tok.start, bclose, total)
+                let j = jr >> 1
+                w = sk_put_span(w, s, l, total)
+                let t_arg = sk_next_tok(tok.next, j, total)
+                if t_arg.kind != SK_TOK_EOF {
+                    w = sk_put_b(w, 32)
+                    w = sk_emit_expr_range(w, tok.next, j, jr & 1, total)
+                }
+                w = sk_put_b(w, 59)
+                w = sk_put_b(w, 10)
+                cur = j
+                continue
+            }
+        }
+        // Expression statement
+        let jr = sk_find_stmt_end(tok.start, bclose, total)
+        let j = jr >> 1
+        if j <= tok.start {
+            cur = tok.next
+            continue
+        }
+        w = sk_emit_expr_range(w, tok.start, j, jr & 1, total)
+        w = sk_put_b(w, 59)
+        w = sk_put_b(w, 10)
+        cur = j
+    }
+    return w
+}
+
+// ---- Function signature & top-level `lit` item emitter --------------------
+fn sk_put_sbuf_decl(w_in: sk_writer, sl: i32, swrite: i32, satomic: i32, is_entry: i32) sk_writer {
+    let w = w_in
+    let bit = 1 << sl
+    if (satomic & bit) != 0 {
+        w = sk_put_dict(w, SH_D_SBUF_AT)
+    } else if (swrite & bit) != 0 {
+        w = sk_put_dict(w, SH_D_SBUF_RW)
+    } else {
+        w = sk_put_dict(w, SH_D_SBUF_RO)
+    }
+    w = sk_put_int(w, sl)
+    if is_entry != 0 {
+        w = sk_put_dict(w, SH_D_BUF_OPEN)
+        w = sk_put_int(w, 3 + sl)
+        w = sk_put_dict(w, SH_D_BUF_CLOSE)
+    }
+    return w
+}
+
+fn sk_put_eparam(w_in: sk_writer, first: i32, desc: i32) sk_writer {
+    let w = w_in
+    if first == 0 { w = sk_put_dict(w, SH_D_COMMA_SP) }
+    return sk_put_dict(w, desc)
+}
+
+fn sk_emit_fn_sig(w_in: sk_writer, fid: i32, stage: i32, tuse: i32, sread: i32, swrite: i32, satomic: i32, total: i32) sk_writer {
+    let w = w_in
+    let fb = SH_FN_HDR + fid * SH_FN_STRIDE
+    let noff = shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_NOFF)
+    let nlen = shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_NLEN)
+    let lparen = shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_LPAREN)
+    let rparen = shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_RPAREN)
+    let roff = shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_ROFF)
+    let rlen = shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_RLEN)
+
+    if stage == SH_STAGE_VERTEX { w = sk_put_dict(w, SH_D_VERTEX) }
+    if stage == SH_STAGE_FRAGMENT { w = sk_put_dict(w, SH_D_FRAGMENT) }
+    if stage == SH_STAGE_COMPUTE { w = sk_put_dict(w, SH_D_KERNEL) }
+
+    w = sk_put_type(w, roff, rlen, total)
+    w = sk_put_b(w, 32)
+    w = sk_put_span(w, noff, nlen, total)
+    w = sk_put_b(w, 40)
+
+    // User parameters from (a: T1, b: T2)
+    let first = 1
+    let pcur = lparen + 1
+    loop pcur < rparen {
+        let tn = sk_next_tok(pcur, rparen, total)
+        if tn.kind == SK_TOK_EOF { break }
+        if tn.kind == SK_TOK_PUNC && sk_byte(tn.start, total) == 44 {
+            pcur = tn.next
+            continue
+        }
+        let tc = sk_next_tok(tn.next, rparen, total)
+        let tt = sk_next_tok(tc.next, rparen, total)
+        if first == 0 { w = sk_put_dict(w, SH_D_COMMA_SP) }
+        w = sk_put_type(w, tt.start, tt.tlen, total)
+        w = sk_put_b(w, 32)
+        w = sk_put_span(w, tn.start, tn.tlen, total)
+        if stage != SH_STAGE_HELPER { w = sk_put_dict(w, SH_D_STAGE_IN) }
+        first = 0
+        pcur = tt.next
+    }
+
+    if stage == SH_STAGE_HELPER {
+        for idx in 0 to 17 {
+            if idx != 4 && (tuse & (1 << idx)) != 0 {
+                w = sk_put_eparam(w, first, sk_res_param_desc(idx))
+                first = 0
+            }
+        }
+        for sl in 0 to 31 {
+            if (sread & (1 << sl)) != 0 {
+                if first == 0 { w = sk_put_dict(w, SH_D_COMMA_SP) }
+                w = sk_put_sbuf_decl(w, sl, swrite, satomic, 0)
+                first = 0
+            }
+        }
+    } else {
+        if stage == SH_STAGE_COMPUTE {
+            if (tuse & SH_USE_GLOBAL_ID) != 0 { w = sk_put_eparam(w, first, SH_D_GID_ATTR); first = 0 }
+            if (tuse & SH_USE_LOCAL_ID) != 0 { w = sk_put_eparam(w, first, SH_D_LID_ATTR); first = 0 }
+            if (tuse & SH_USE_WORKGROUP_ID) != 0 { w = sk_put_eparam(w, first, SH_D_WID_ATTR); first = 0 }
+        }
+        if stage == SH_STAGE_VERTEX && (tuse & SH_USE_VERTEX_ID) != 0 { w = sk_put_eparam(w, first, SH_D_VID_ATTR); first = 0 }
+        if stage == SH_STAGE_VERTEX && (tuse & SH_USE_INSTANCE_ID) != 0 { w = sk_put_eparam(w, first, SH_D_IID_ATTR); first = 0 }
+        if stage == SH_STAGE_COMPUTE && (tuse & SH_USE_WRITE_TEX) != 0 { w = sk_put_eparam(w, first, SH_D_WTEX_ATTR); first = 0 }
+        if stage == SH_STAGE_COMPUTE && (tuse & SH_USE_WRITE_TEX2) != 0 { w = sk_put_eparam(w, first, SH_D_WTEX2_ATTR); first = 0 }
+        if stage == SH_STAGE_COMPUTE && (tuse & SH_USE_READ_TEX) != 0 { w = sk_put_eparam(w, first, SH_D_RTEX_ATTR); first = 0 }
+        if stage == SH_STAGE_COMPUTE && (tuse & SH_USE_TEX_MAP) != 0 { w = sk_put_eparam(w, first, SH_D_CTEX_ATTR); first = 0 }
+        if (tuse & SH_USE_ROOT) != 0 { w = sk_put_eparam(w, first, SH_D_ROOT_ATTR); first = 0 }
+        for sl in 0 to 31 {
+            if (sread & (1 << sl)) != 0 {
+                if first == 0 { w = sk_put_dict(w, SH_D_COMMA_SP) }
+                w = sk_put_sbuf_decl(w, sl, swrite, satomic, 1)
+                first = 0
+            }
+        }
+        if stage == SH_STAGE_FRAGMENT && (tuse & SH_USE_SHADOW) != 0 { w = sk_put_eparam(w, first, SH_D_SMAP_ATTR); first = 0 }
+        if stage == SH_STAGE_FRAGMENT && (tuse & SH_USE_SHADOW_ARR) != 0 { w = sk_put_eparam(w, first, SH_D_SMAPA_ATTR); first = 0 }
+        if stage == SH_STAGE_FRAGMENT && (tuse & SH_USE_TEX_MAP) != 0 { w = sk_put_eparam(w, first, SH_D_TMAP_ATTR); first = 0 }
+        if stage == SH_STAGE_FRAGMENT && (tuse & SH_USE_TEX_MAP_ARR) != 0 { w = sk_put_eparam(w, first, SH_D_TMAPA_ATTR); first = 0 }
+        if stage == SH_STAGE_FRAGMENT && (tuse & SH_USE_MASK_MAP) != 0 { w = sk_put_eparam(w, first, SH_D_MMAP_ATTR); first = 0 }
+        if stage == SH_STAGE_VERTEX && (tuse & SH_USE_UNIFORMS) != 0 { w = sk_put_eparam(w, first, SH_D_UNIF_ATTR); first = 0 }
+    }
+
+    w = sk_put_b(w, 41)
+    w = sk_put_b(w, 32)
+    return w
+}
+
+fn sk_run_work_item(item_id: i32, mode: i32, word_base: i32) i32 {
+    let total = shader_buffer_i32(SH_BUF_ITEMS, 2)
+    let ib = SH_ITEM_HDR + item_id * SH_ITEM_STRIDE
+    let stage = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_STAGE)
+    let w = sk_writer { mode, word_base, 0, 0 }
+
+    if stage == SH_STAGE_LIT {
+        let noff = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_ID)
+        let nlen = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_USE)
+        let ty_off = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_SREAD)
+        let ty_len = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_SWRITE)
+        let ex_off = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_SATOMIC)
+        let ex_len = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_EX0)
+        w = sk_put_dict(w, SH_D_CONSTEXPR)
+        if ty_len > 0 {
+            w = sk_put_type(w, ty_off, ty_len, total)
+        } else {
+            w = sk_put_dict(w, SH_D_AUTO)
+        }
+        w = sk_put_b(w, 32)
+        w = sk_put_span(w, noff, nlen, total)
+        w = sk_put_dict(w, SH_D_EQ_SP)
+        w = sk_emit_expr_range(w, ex_off, ex_off + ex_len, 1, total)
+        w = sk_put_b(w, 59)
+        w = sk_put_b(w, 10)
+        w = sk_flush(w)
+        return w.byte_len
+    }
+
+    if stage == SH_STAGE_BODY_MID || stage == SH_STAGE_BODY_END {
+        let c_start = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_EX0)
+        let c_end = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_EX1)
+        w = sk_emit_body_stmts(w, c_start, c_end, total)
+        if stage == SH_STAGE_BODY_END {
+            w = sk_put_b(w, 125)
+            w = sk_put_b(w, 10)
+            w = sk_put_b(w, 10)
+        }
+        w = sk_flush(w)
+        return w.byte_len
+    }
+
+    let fid = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_ID)
+    let tuse = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_USE)
+    let sread = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_SREAD)
+    let swrite = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_SWRITE)
+    let satomic = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_SATOMIC)
+    let c_start = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_EX0)
+    let ex1 = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_EX1)
+    let c_end = ex1 >> 1
+    let is_last = ex1 & 1
+    if c_end <= 0 {
+        let fb = SH_FN_HDR + fid * SH_FN_STRIDE
+        c_start = shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_BOPEN) + 1
+        c_end = shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_BCLOSE)
+        is_last = 1
+    }
+    let emit_shared = 0
+    if stage == SH_STAGE_COMPUTE && (tuse & SH_USE_SHARED) != 0 { emit_shared = 1 }
+
+    w = sk_emit_fn_sig(w, fid, stage, tuse, sread, swrite, satomic, total)
+    w = sk_put_b(w, 123)
+    w = sk_put_b(w, 10)
+    if emit_shared != 0 {
+        w = sk_put_dict(w, SH_D_SHARED_DECL)
+    }
+    w = sk_emit_body_stmts(w, c_start, c_end, total)
+    if is_last != 0 {
+        w = sk_put_b(w, 125)
+        w = sk_put_b(w, 10)
+        w = sk_put_b(w, 10)
+    }
+    w = sk_flush(w)
+    return w.byte_len
+}
+
+// ---- Pass 2a Kernel: Parallel Exact Byte/Word Counter ---------------------
+fn cs_shader_count_msl() void {
+    let item_id = shader_global_id_x()
+    let item_n = shader_buffer_i32(SH_BUF_ITEMS, 0)
+    if item_id >= item_n { return }
+    let bytes = sk_run_work_item(item_id, 0, 0)
+    let words = (bytes + 3) >> 2
+    shader_buffer_store_i32(SH_BUF_SIZES, item_id, words)
+    let cb = item_id * BIR_CG_STRIDE
+    shader_buffer_store_i32(SH_BUF_CG_META, cb + 0, bytes)
+    shader_buffer_store_i32(SH_BUF_CG_META, cb + 1, words)
+    shader_buffer_store_i32(SH_BUF_CG_META, cb + 2, 0)
+    shader_buffer_store_i32(SH_BUF_CG_META, cb + 3, BST_OK)
+}
+
+// ---- Pass 2b Kernel: Parallel Packed UTF-8 MSL Emitter --------------------
+fn cs_shader_emit_msl() void {
+    let item_id = shader_global_id_x()
+    let item_n = shader_buffer_i32(SH_BUF_ITEMS, 0)
+    if item_id >= item_n { return }
+    let word_base = shader_buffer_i32(SH_BUF_OFFSETS, item_id)
+    sk_run_work_item(item_id, 1, word_base)
+}

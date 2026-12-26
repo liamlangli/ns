@@ -3,14 +3,9 @@
 //
 // Translates SSA IR into a .wasm binary (MVP / WebAssembly 1.0).
 //
-// Control-flow strategy
-// ─────────────────────
-// SSA basic-blocks are lowered to WASM using the "block-wrapping" scheme:
-//   • Forward edges  → nested `block` instructions; depth formula: br(j−k−1)
-//   • Backward edges → `block $exit` + `loop $head` pairs; br 0 = back-edge,
-//                      br 1 = exit the loop.
-// A label stack tracks every open block/loop.  br_depth(target) linearly
-// searches the stack from the top (depth 0 = innermost open label).
+// Straight-line functions emit directly. General CFGs use a pc dispatcher
+// with edge copies for PHIs. Local operands stay symbolic until we can see
+// the entire function's access order, including compiler-generated uses.
 
 #include "ns_wasm.h"
 #include "ns_os.h"
@@ -324,7 +319,19 @@ static u8 ns_wasm_type_valtype(ns_type t) {
 // Function context
 // ──────────────────────────────────────────────────────────────────────────
 
-// An entry on the label stack.  depth 0 = top (innermost open label).
+typedef struct {
+    u32 offset;
+    i32 value;
+} ns_wasm_local_access;
+
+typedef struct ns_wasm_local {
+    i32 block;
+    i32 last; // One-based index in accesses, zero if unseen.
+    i32 slot;
+    ns_bool reusable;
+    struct ns_wasm_local *next_free;
+} ns_wasm_local;
+
 typedef struct {
     u32 offset;
     i32 ast;
@@ -336,6 +343,9 @@ typedef struct {
     u8            *code;        // instruction bytes being built
     i32            n_params;    // number of function parameters
     i32            n_values;    // total SSA value slots (params + locals)
+    i32            block;
+    ns_wasm_local *locals;
+    ns_wasm_local_access *accesses;
     i32            pc_local;    // dispatcher local used for structured CFG lowering
     u8            *vtypes;      // WASM valtype for each SSA value index
     u8            *unsigneds;   // integer signedness for each SSA value index
@@ -384,6 +394,14 @@ static i32 ns_wasm_infer_types(ns_ssa_fn *fn, ns_ssa_global *globals, i32 n_glob
             if (inst->dst > max_val) max_val = inst->dst;
             if (inst->a   > max_val) max_val = inst->a;
             if (inst->b   > max_val) max_val = inst->b;
+            if (inst->op == NS_SSA_OP_ARRAY_STORE && inst->target0 > max_val)
+                max_val = inst->target0;
+            if (inst->op == NS_SSA_OP_PHI) {
+                for (szt e = 0; e < ns_array_length(inst->phi_edges); ++e) {
+                    i32 incoming = inst->phi_edges[e].value;
+                    if (incoming > max_val) max_val = incoming;
+                }
+            }
         }
     }
     i32 n = max_val + 1;
@@ -512,14 +530,30 @@ static ns_type ns_wasm_value_ns_type(ns_ssa_fn *fn, i32 value) {
 // Emit helpers
 // ──────────────────────────────────────────────────────────────────────────
 
+// Record a one-byte placeholder, never scan raw Wasm for opcodes: an
+// immediate, a constant or a branch depth can contain the very same byte.
+static void ns_wasm_access(ns_wasm_fn_ctx *ctx, i32 idx, u8 op) {
+    ns_wasm_local *local = &ctx->locals[idx];
+    if (!local->last) {
+        local->block = ctx->block;
+        local->reusable = idx >= ctx->n_params && idx != ctx->pc_local &&
+                          op == NS_WASM_LOCAL_SET && ctx->block >= 0;
+    } else if (local->block != ctx->block || op == NS_WASM_LOCAL_SET) {
+        local->reusable = false;
+    }
+    ns_array_push(ctx->accesses, ((ns_wasm_local_access){
+        .offset = (u32)ns_array_length(ctx->code), .value = idx,
+    }));
+    local->last = (i32)ns_array_length(ctx->accesses);
+    ns_wasm_u8(&ctx->code, op);
+}
+
 static void ns_wasm_local_get(ns_wasm_fn_ctx *ctx, i32 idx) {
-    ns_wasm_u8(&ctx->code, NS_WASM_LOCAL_GET);
-    ns_wasm_u32leb(&ctx->code, (u32)idx);
+    ns_wasm_access(ctx, idx, NS_WASM_LOCAL_GET);
 }
 
 static void ns_wasm_local_set(ns_wasm_fn_ctx *ctx, i32 idx) {
-    ns_wasm_u8(&ctx->code, NS_WASM_LOCAL_SET);
-    ns_wasm_u32leb(&ctx->code, (u32)idx);
+    ns_wasm_access(ctx, idx, NS_WASM_LOCAL_SET);
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -775,7 +809,7 @@ static void ns_wasm_fp4_decode(ns_wasm_fn_ctx *ctx, i32 source) {
     ns_wasm_u8(&ctx->code, NS_WASM_F32_REINTERPRET_I32);
 }
 
-static void ns_wasm_emit_inst(ns_wasm_fn_ctx *ctx, ns_ssa_inst *inst) {
+static void ns_wasm_emit_inst(ns_wasm_fn_ctx *ctx, ns_ssa_inst *inst, ns_bool lhs_on_stack) {
     u32 instruction_offset = (u32)ns_array_length(ctx->code);
     switch (inst->op) {
 
@@ -1211,10 +1245,10 @@ static void ns_wasm_emit_inst(ns_wasm_fn_ctx *ctx, ns_ssa_inst *inst) {
                                   inst->op == NS_SSA_OP_LT || inst->op == NS_SSA_OP_LE ||
                                   inst->op == NS_SSA_OP_GT || inst->op == NS_SSA_OP_GE) &&
                                  ns_type_is(operand_type, NS_TYPE_STRING);
+        if (!lhs_on_stack) ns_wasm_local_get(ctx, inst->a);
         if (string_add) {
             // A string is { data:u32, length:u32 }. Allocate a fresh descriptor
             // and payload, then copy both UTF-8 byte ranges into it.
-            ns_wasm_local_get(ctx, inst->a);
             ns_wasm_u8(&ctx->code, NS_WASM_I32_LOAD); ns_wasm_memarg(ctx, 4);
             ns_wasm_local_get(ctx, inst->b);
             ns_wasm_u8(&ctx->code, NS_WASM_I32_LOAD); ns_wasm_memarg(ctx, 4);
@@ -1264,7 +1298,6 @@ static void ns_wasm_emit_inst(ns_wasm_fn_ctx *ctx, ns_ssa_inst *inst) {
             break;
         }
         if (string_compare) {
-            ns_wasm_local_get(ctx, inst->a);
             ns_wasm_local_get(ctx, inst->b);
             ns_wasm_u8(&ctx->code, NS_WASM_CALL);
             ns_wasm_u32leb(&ctx->code, (u32)(ctx->n_imports + ctx->n_fns + 2));
@@ -1275,7 +1308,6 @@ static void ns_wasm_emit_inst(ns_wasm_fn_ctx *ctx, ns_ssa_inst *inst) {
         }
         u8 op_vt = (inst->a < ctx->n_values) ? ctx->vtypes[inst->a] : NS_WASM_I32;
         ns_bool is_unsigned = inst->a < ctx->n_values && ctx->unsigneds[inst->a];
-        ns_wasm_local_get(ctx, inst->a);
         ns_wasm_local_get(ctx, inst->b);
         u8 rhs_vt = inst->b < ctx->n_values ? ctx->vtypes[inst->b] : NS_WASM_I32;
         ns_wasm_convert(ctx, rhs_vt, op_vt,
@@ -1331,59 +1363,92 @@ static void ns_wasm_emit_phi_moves(ns_wasm_fn_ctx *ctx, i32 predecessor, i32 tar
         if (source >= 0 && source != phi->dst) {
             ns_wasm_local_get(ctx, source);
             ns_wasm_local_set(ctx, phi->dst);
+            // A back edge may preserve this value without an explicit copy.
+            ctx->locals[phi->dst].reusable = false;
         }
     }
 }
 
-// Lower arbitrary reducible SSA control flow through a compact pc dispatcher.
-// This is intentionally less clever than shape-specific block nesting, but it
-// gives every CFG edge a concrete place to materialize PHIs and remains valid
-// for nested conditionals, loops, break, and continue.
-static void ns_wasm_emit_dispatch(ns_wasm_fn_ctx *ctx) {
-    ns_wasm_u8(&ctx->code, NS_WASM_I32_CONST);
-    ns_wasm_i64leb(&ctx->code, ctx->fn->entry);
-    ns_wasm_local_set(ctx, ctx->pc_local);
+static void ns_wasm_emit_exit(ns_wasm_fn_ctx *ctx, ns_ssa_inst *term) {
+    // A typed function may have an unreachable implicit void return.
+    if (term->op == NS_SSA_OP_TRAP ||
+        (term->a < 0 && !ns_type_is(ctx->fn->ret, NS_TYPE_VOID))) {
+        ns_wasm_u8(&ctx->code, NS_WASM_UNREACHABLE);
+        return;
+    }
+    if (term->a >= 0) ns_wasm_local_get(ctx, term->a);
+    ns_wasm_u8(&ctx->code, NS_WASM_RETURN);
+}
 
-    ns_wasm_u8(&ctx->code, NS_WASM_LOOP);
-    ns_wasm_u8(&ctx->code, NS_WASM_BTVOID);
+// In a + b * c, push a before computing the product so that both
+// operands are already in stack order. Only move a local.get across one
+// self-contained producer. Calls consume previously pushed arguments.
+static void ns_wasm_emit_insts(ns_wasm_fn_ctx *ctx, ns_ssa_block *bb, i32 count) {
+    for (i32 ii = 0; ii < count; ++ii) {
+        ns_ssa_inst *inst = &ctx->fn->insts[bb->insts[ii]];
+        ns_ssa_inst *next = ii + 1 < count ? &ctx->fn->insts[bb->insts[ii + 1]] : ns_null;
+        ns_bool producer = inst->op == NS_SSA_OP_CONST || inst->op == NS_SSA_OP_COPY ||
+                           inst->op == NS_SSA_OP_CAST || inst->op == NS_SSA_OP_LOAD ||
+                           (inst->op >= NS_SSA_OP_NEG && inst->op <= NS_SSA_OP_GE);
+        if (producer && next && next->op >= NS_SSA_OP_ADD && next->op <= NS_SSA_OP_GE &&
+            next->dst >= 0 && next->a >= 0 && next->a != inst->dst &&
+            inst->dst >= 0 && next->b == inst->dst) {
+            ns_wasm_mark_source(ctx, next->ast);
+            ns_wasm_local_get(ctx, next->a);
+            ns_wasm_emit_inst(ctx, inst, false);
+            ns_wasm_emit_inst(ctx, next, true);
+            ++ii;
+        } else {
+            ns_wasm_emit_inst(ctx, inst, false);
+        }
+    }
+}
+
+static ns_bool ns_wasm_needs_dispatch(ns_ssa_fn *fn) {
+    if (ns_array_length(fn->blocks) != 1) return true;
+    ns_ssa_block *bb = &fn->blocks[0];
+    if (!ns_array_length(bb->insts)) return true;
+    // Even a single block can have a self edge.
+    ns_ssa_op op = fn->insts[*ns_array_last(bb->insts)].op;
+    return op != NS_SSA_OP_RET && op != NS_SSA_OP_TRAP;
+}
+
+// Use a pc dispatcher only for general CFGs with branches and PHI edges.
+static void ns_wasm_emit_body(ns_wasm_fn_ctx *ctx) {
+    ns_bool dispatch = ns_wasm_needs_dispatch(ctx->fn);
+    if (dispatch) {
+        ctx->block = -1;
+        ns_wasm_i32_const(ctx, ctx->fn->entry);
+        ns_wasm_local_set(ctx, ctx->pc_local);
+        ns_wasm_u8(&ctx->code, NS_WASM_LOOP);
+        ns_wasm_u8(&ctx->code, NS_WASM_BTVOID);
+    }
 
     for (i32 bi = 0, bl = (i32)ns_array_length(ctx->fn->blocks); bi < bl; ++bi) {
+        ctx->block = bi;
         ns_ssa_block *bb = &ctx->fn->blocks[bi];
-        ns_wasm_local_get(ctx, ctx->pc_local);
-        ns_wasm_u8(&ctx->code, NS_WASM_I32_CONST);
-        ns_wasm_i64leb(&ctx->code, bi);
-        ns_wasm_u8(&ctx->code, NS_WASM_I32_EQ);
-        ns_wasm_u8(&ctx->code, NS_WASM_IF);
-        ns_wasm_u8(&ctx->code, NS_WASM_BTVOID);
+        if (dispatch) {
+            ns_wasm_local_get(ctx, ctx->pc_local);
+            ns_wasm_i32_const(ctx, bi);
+            ns_wasm_u8(&ctx->code, NS_WASM_I32_EQ);
+            ns_wasm_u8(&ctx->code, NS_WASM_IF);
+            ns_wasm_u8(&ctx->code, NS_WASM_BTVOID);
+        }
 
         i32 count = (i32)ns_array_length(bb->insts);
         ns_ssa_inst *term = count > 0 ? &ctx->fn->insts[bb->insts[count - 1]] : ns_null;
         i32 body_count = term && (term->op == NS_SSA_OP_RET || term->op == NS_SSA_OP_JMP ||
                                   term->op == NS_SSA_OP_BR || term->op == NS_SSA_OP_TRAP)
             ? count - 1 : count;
-        for (i32 ii = 0; ii < body_count; ++ii) {
-            ns_wasm_emit_inst(ctx, &ctx->fn->insts[bb->insts[ii]]);
-        }
+        ns_wasm_emit_insts(ctx, bb, body_count);
 
         if (term && body_count < count) ns_wasm_mark_source(ctx, term->ast);
 
         if (!term || body_count == count) {
             ns_wasm_u8(&ctx->code, NS_WASM_UNREACHABLE);
-        } else if (term->op == NS_SSA_OP_RET) {
-            if (term->a >= 0) {
-                ns_wasm_local_get(ctx, term->a);
-                ns_wasm_u8(&ctx->code, NS_WASM_RETURN);
-            } else if (ns_type_is(ctx->fn->ret, NS_TYPE_VOID)) {
-                ns_wasm_u8(&ctx->code, NS_WASM_RETURN);
-            } else {
-                // Semantic lowering retains an unreachable implicit return
-                // after loops whose body returns on every exit. A typed Wasm
-                // return cannot be emitted without a value, while unreachable
-                // has the polymorphic stack type the dead edge requires.
-                ns_wasm_u8(&ctx->code, NS_WASM_UNREACHABLE);
-            }
-        } else if (term->op == NS_SSA_OP_TRAP) {
-            ns_wasm_u8(&ctx->code, NS_WASM_UNREACHABLE);
+        } else if (term->op == NS_SSA_OP_RET || term->op == NS_SSA_OP_TRAP) {
+            ns_wasm_emit_exit(ctx, term);
+            if (!dispatch) return;
         } else if (term->op == NS_SSA_OP_JMP) {
             ns_wasm_emit_phi_moves(ctx, bi, term->target0);
             ns_wasm_u8(&ctx->code, NS_WASM_I32_CONST);
@@ -1405,8 +1470,10 @@ static void ns_wasm_emit_dispatch(ns_wasm_fn_ctx *ctx) {
             ns_wasm_u8(&ctx->code, NS_WASM_END);
         }
 
-        ns_wasm_u8(&ctx->code, NS_WASM_BR);
-        ns_wasm_u32leb(&ctx->code, 1); // leave the block test and continue the dispatcher loop
+        if (term && (term->op == NS_SSA_OP_BR || term->op == NS_SSA_OP_JMP)) {
+            ns_wasm_u8(&ctx->code, NS_WASM_BR);
+            ns_wasm_u32leb(&ctx->code, 1); // continue the dispatcher loop
+        }
         ns_wasm_u8(&ctx->code, NS_WASM_END);
     }
 
@@ -1691,6 +1758,108 @@ static void ns_wasm_build_element_section(u8 **out) {
     ns_array_free(sec);
 }
 
+// Forward the value on top of the stack. Only the single-definition,
+// single-use case can lose the store as well. Preserve all other stores
+// with local.tee, including when the value is live on a later CFG edge.
+static void ns_wasm_stackify(ns_wasm_fn_ctx *ctx) {
+    for (i32 i = 0, n = (i32)ns_array_length(ctx->accesses); i < n; ++i) {
+        ns_wasm_local_access set = ctx->accesses[i];
+        if (ctx->code[set.offset] != NS_WASM_LOCAL_SET) continue;
+        ns_wasm_local *local = &ctx->locals[set.value];
+        if (local->reusable && local->last == i + 1) {
+            ctx->code[set.offset] = NS_WASM_DROP;
+            continue;
+        }
+        if (i + 1 == n) break;
+        ns_wasm_local_access get = ctx->accesses[i + 1];
+        if (get.value != set.value || get.offset != set.offset + 1 ||
+            ctx->code[get.offset] != NS_WASM_LOCAL_GET) continue;
+        ctx->code[set.offset] = local->reusable && local->last == i + 2 ? 0 : NS_WASM_LOCAL_TEE;
+        ctx->code[get.offset] = 0;
+    }
+}
+
+// Slots become available immediately after their last read. A local with
+// multiple writes, a read before its definition, or a cross-block lifetime
+// keeps a private slot. Parameters retain their ABI indices.
+static u8 *ns_wasm_assign_slots(ns_wasm_fn_ctx *ctx) {
+    ns_wasm_local *free_slots[NS_WASM_I32 - NS_WASM_F64 + 1] = {0};
+    u8 *types = ns_null;
+    for (i32 i = 0; i < ctx->n_params; ++i) ctx->locals[i].slot = i;
+    for (i32 i = ctx->n_params; i <= ctx->n_values; ++i) ctx->locals[i].slot = -1;
+    for (i32 i = 0, n = (i32)ns_array_length(ctx->accesses); i < n; ++i) {
+        ns_wasm_local_access access = ctx->accesses[i];
+        u8 op = ctx->code[access.offset];
+        if (!op || op == NS_WASM_DROP || access.value < ctx->n_params) continue;
+        ns_wasm_local *local = &ctx->locals[access.value];
+        u8 type = access.value == ctx->pc_local ? NS_WASM_I32 : ctx->vtypes[access.value];
+        ns_wasm_local **head = &free_slots[NS_WASM_I32 - type];
+        if (local->slot < 0) {
+            if (local->reusable && *head) {
+                local->slot = (*head)->slot;
+                *head = (*head)->next_free;
+            } else {
+                local->slot = ctx->n_params + (i32)ns_array_length(types);
+                ns_array_push(types, type);
+            }
+        }
+        if (local->reusable && local->last == i + 1) {
+            local->next_free = *head;
+            *head = local;
+        }
+    }
+    return types;
+}
+
+static u8 *ns_wasm_local_declarations(u8 *types) {
+    u8 *decls = ns_null;
+    u32 groups = 0, n = (u32)ns_array_length(types);
+    for (u32 i = 0; i < n; ++i)
+        if (!i || types[i] != types[i - 1]) ++groups;
+    ns_wasm_u32leb(&decls, groups);
+    for (u32 i = 0, end; i < n; i = end) {
+        end = i + 1;
+        while (end < n && types[end] == types[i]) ++end;
+        ns_wasm_u32leb(&decls, end - i);
+        ns_wasm_u8(&decls, types[i]);
+    }
+    return decls;
+}
+
+// Substitute final LEB indices and relocate debug positions in the same
+// pass, before the function and section sizes are computed.
+static u8 *ns_wasm_encode_locals(ns_wasm_fn_ctx *ctx) {
+    ns_wasm_stackify(ctx);
+    u8 *types = ns_wasm_assign_slots(ctx);
+    u8 *decls = ns_wasm_local_declarations(types);
+    ns_array_free(types);
+
+    u8 *out = ns_null;
+    szt ai = 0, mi = 0, kept = 0;
+    for (u32 pos = 0; pos < ns_array_length(ctx->code); ++pos) {
+        while (mi < ns_array_length(ctx->mappings) && ctx->mappings[mi].offset == pos) {
+            // A removed copy can share its final offset with the following
+            // instruction. Keep the location of the instruction that runs.
+            if (kept && ctx->mappings[kept - 1].offset == ns_array_length(out)) --kept;
+            ctx->mappings[kept] = ctx->mappings[mi++];
+            ctx->mappings[kept++].offset = (u32)ns_array_length(out);
+        }
+        u8 op = ctx->code[pos];
+        if (ai == ns_array_length(ctx->accesses) || ctx->accesses[ai].offset != pos) {
+            ns_wasm_u8(&out, op);
+            continue;
+        }
+        i32 value = ctx->accesses[ai++].value;
+        if (!op) continue;
+        ns_wasm_u8(&out, op);
+        if (op != NS_WASM_DROP) ns_wasm_u32leb(&out, (u32)ctx->locals[value].slot);
+    }
+    if (kept < ns_array_length(ctx->mappings)) ns_array_set_length(ctx->mappings, kept);
+    ns_array_free(ctx->code);
+    ctx->code = out;
+    return decls;
+}
+
 // Emit the code section
 static void ns_wasm_build_code_section(u8 **out, ns_ssa_module *ssa,
                                        u8 **all_vtypes, u8 **all_unsigneds, i32 *all_nvals,
@@ -1721,49 +1890,13 @@ static void ns_wasm_build_code_section(u8 **out, ns_ssa_module *ssa,
         ctx.globals  = ssa->globals;
         ctx.n_globals = (i32)ns_array_length(ssa->globals);
 
-        // Local declarations:
-        // WASM params are locals 0..np-1 (already bound, not declared).
-        // Additional locals np..nv-1 need to be declared. WASM assigns local
-        // indices in declaration order, so only coalesce adjacent equal types;
-        // grouping every i32 before every i64 would detach SSA value ids from
-        // their local indices when a function mixes widths.
-        u8 *locals_sec = ns_null;
-        i32 n_extra = nv - np;
-        if (n_extra > 0) {
-            u32 n_groups = 1;
-            for (i32 vi = np + 1; vi < nv; vi++) {
-                if (vt[vi] != vt[vi - 1]) n_groups++;
-            }
-            // One additional i32 group stores the CFG dispatcher pc unless the
-            // final SSA local group is already i32, in which case extend it.
-            ns_bool merge_pc = vt[nv - 1] == NS_WASM_I32;
-            ns_wasm_u32leb(&locals_sec, n_groups + (merge_pc ? 0 : 1));
-            i32 run_start = np;
-            for (i32 vi = np + 1; vi <= nv; vi++) {
-                if (vi == nv || vt[vi] != vt[run_start]) {
-                    u32 run_count = (u32)(vi - run_start);
-                    if (vi == nv && vt[run_start] == NS_WASM_I32) run_count++;
-                    ns_wasm_u32leb(&locals_sec, run_count);
-                    ns_wasm_u8(&locals_sec, vt[run_start]);
-                    run_start = vi;
-                }
-            }
-            if (!merge_pc) {
-                ns_wasm_u32leb(&locals_sec, 1);
-                ns_wasm_u8(&locals_sec, NS_WASM_I32);
-            }
-        } else {
-            ns_wasm_u32leb(&locals_sec, 1);
-            ns_wasm_u32leb(&locals_sec, 1);
-            ns_wasm_u8(&locals_sec, NS_WASM_I32);
-        }
-
-        // Emit function body instructions
-        i32 n_blocks = (i32)ns_array_length(fn->blocks);
-        if (n_blocks > 0) ns_wasm_emit_dispatch(&ctx);
-
-        // WASM functions must end with END opcode
+        ctx.locals = ns_malloc(((szt)nv + 1) * sizeof(*ctx.locals));
+        memset(ctx.locals, 0, ((szt)nv + 1) * sizeof(*ctx.locals));
+        if (ns_array_length(fn->blocks)) ns_wasm_emit_body(&ctx);
         ns_wasm_u8(&ctx.code, NS_WASM_END);
+        u8 *locals_sec = ns_wasm_encode_locals(&ctx);
+        ns_free(ctx.locals);
+        ns_array_free(ctx.accesses);
 
         // Assemble function body: locals_sec + ctx.code, prefixed by body size
         u32 body_size = (u32)(ns_array_length(locals_sec) + ns_array_length(ctx.code));
@@ -2325,8 +2458,9 @@ static u8 *ns_wasm_prepare_data(ns_ssa_module *ssa, u32 *heap_start) {
             ns_ssa_inst *inst = &fn->insts[ii];
             if (inst->op != NS_SSA_OP_CONST || !ns_type_is(inst->type, NS_TYPE_STRING)) continue;
             ns_str value = ns_str_unescape(inst->name);
-            u32 descriptor = (u32)((ns_array_length(data) + 7u) & ~7u);
-            ns_array_set_length(data, descriptor);
+            // Alignment bytes are part of the shipped module, too.
+            while (ns_array_length(data) & 7u) ns_wasm_u8(&data, 0);
+            u32 descriptor = (u32)ns_array_length(data);
             u32 bytes = descriptor + 8;
             ns_wasm_u32bytes(&data, bytes);
             ns_wasm_u32bytes(&data, (u32)value.len);
@@ -2672,7 +2806,7 @@ static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
             // 3D panel: a canvas has no perspective, so it maps affinely
             "ui_set_panel|ui_clear_panel|ui_panel_touch_update|"
             // image atlases
-            "ui_atlas_load|ui_atlas_adopt|ui_atlas_destroy|ui_atlas_width|ui_atlas_height|"
+            "ui_atlas_load|ui_atlas_mask|ui_atlas_mask_raw|ui_atlas_adopt|ui_atlas_destroy|ui_atlas_width|ui_atlas_height|"
             "ui_atlas_draw|ui_atlas_draw_region|"
             "ui_preview_load|ui_preview_release|ui_preview_width|ui_preview_height|ui_preview_draw|"
             // shapes
@@ -2716,6 +2850,7 @@ static ns_bool ns_wasm_portable_use(ns_str module) {
     // browser-safe services are implemented by the generated JavaScript
     // middleware.
     return ns_wasm_supported_module(module) || ns_str_equals(module, ns_str_cstr("simd")) ||
+           ns_str_equals(module, ns_str_cstr("ui_icons")) ||
            ns_str_equals(module, ns_str_cstr("nn")) ||
            ns_str_equals(module, ns_str_cstr("font")) ||
            ns_str_equals(module, ns_str_cstr("nsfont"));

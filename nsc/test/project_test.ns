@@ -1,0 +1,91 @@
+// nsc/test/project_test.ns
+// End-to-end tests for project-level `nsc build`, `nsc test`, and hybrid
+// NSCPU v1 (.nsc) bytecode splicing across CPU and GPU modes.
+
+use std
+use os
+use block_ir
+use project
+use harness
+
+fn make_temp_project_dir() str {
+    let dir = `/Users/demi/os/ns/nsc/bin/test_proj_{os_time_us()}`
+    let _rm = os_remove_tree(dir)
+    let _mk1 = os_make_dirs(dir + "/src")
+    let _mk2 = os_make_dirs(dir + "/test")
+
+    let mod_txt = "schema = \"ns.mod/v2\"\n"
+    mod_txt = mod_txt + "name = \"mini_proj\"\n"
+    mod_txt = mod_txt + "version = \"0.1.0\"\n"
+    mod_txt = mod_txt + "type = \"cli\"\n"
+    mod_txt = mod_txt + "source = \"src\"\n"
+    mod_txt = mod_txt + "entry = \"main.ns\"\n"
+    let _w0 = os_write_file_atomic(dir + "/ns.mod", mod_txt)
+
+    // Mix GPU-eligible i32/f32 functions and host-fallback string/f64 functions
+    let math_txt = "use std\nuse shader\n"
+    math_txt = math_txt + "lit SCALE_K = 4\n"
+    math_txt = math_txt + "fn gpu_i32_mix(a: i32, b: i32) i32 {\n"
+    math_txt = math_txt + "    return a * SCALE_K + b - 1\n"
+    math_txt = math_txt + "}\n"
+    math_txt = math_txt + "fn gpu_f32_lerp(a: f32, b: f32, t: f32) f32 {\n"
+    math_txt = math_txt + "    return a + (b - a) * t + 0.1031 - 0.1031\n"
+    math_txt = math_txt + "}\n"
+    math_txt = math_txt + "fn cs_scale_buf() void {\n"
+    math_txt = math_txt + "    let gid = shader_global_id_x()\n"
+    math_txt = math_txt + "    shader_buffer_store_f32(0, gid, shader_buffer_f32(0, gid) * (SCALE_K as f32))\n"
+    math_txt = math_txt + "}\n"
+    math_txt = math_txt + "fn host_fallback_label(v: i32) str {\n"
+    math_txt = math_txt + "    let sh = shader_transpile(cs_scale_buf, \"msl\")\n"
+    math_txt = math_txt + "    assert sh.len > 64\n"
+    math_txt = math_txt + "    return `val={v}`\n"
+    math_txt = math_txt + "}\n"
+    let _w1 = os_write_file_atomic(dir + "/src/math_mod.ns", math_txt)
+
+    let main_txt = "use std\n"
+    main_txt = main_txt + "fn main() i32 {\n"
+    main_txt = main_txt + "    let r = gpu_i32_mix(5, 3)\n"
+    main_txt = main_txt + "    let f = gpu_f32_lerp(2.0, 10.0, 0.25)\n"
+    main_txt = main_txt + "    assert r == 22\n"
+    main_txt = main_txt + "    assert f > 3.99 && f < 4.01\n"
+    main_txt = main_txt + "    assert host_fallback_label(r) == \"val=22\"\n"
+    main_txt = main_txt + "    return 0\n"
+    main_txt = main_txt + "}\n"
+    let _w2 = os_write_file_atomic(dir + "/src/main.ns", main_txt)
+
+    let test_txt = "use std\n"
+    test_txt = test_txt + "fn main() {\n"
+    test_txt = test_txt + "    assert gpu_i32_mix(7, 2) == 29\n"
+    test_txt = test_txt + "    let y = gpu_f32_lerp(1.0, 5.0, 0.5)\n"
+    test_txt = test_txt + "    assert y > 2.99 && y < 3.01\n"
+    test_txt = test_txt + "    assert host_fallback_label(29) == \"val=29\"\n"
+    test_txt = test_txt + "}\n"
+    let _w3 = os_write_file_atomic(dir + "/test/math_mod_test.ns", test_txt)
+    return dir
+}
+
+fn test_project_build_and_test() void {
+    print("test_project_build_and_test\n")
+    let dir = make_temp_project_dir()
+    let ns_bin = prj_find_ns_bin()
+
+    let out_cpu = dir + "/bin/mini_cpu.nsc"
+    expect_eq(prj_cmd_build(dir, out_cpu, "cpu"), 0, "nsc build --cpu succeeds")
+    expect(os_path_kind(out_cpu) == 1, "cpu .nsc artifact exists")
+    expect_eq(os_run(ns_bin + "\nrun\n" + out_cpu, dir, 30000), 0, "spliced cpu .nsc runs and passes assertions")
+
+    let out_ver = dir + "/bin/mini_verify.nsc"
+    expect_eq(prj_cmd_build(dir, out_ver, "verify"), 0, "nsc build --verify succeeds")
+    expect_eq(os_run(ns_bin + "\nrun\n" + out_ver, dir, 30000), 0, "spliced verify .nsc runs and passes assertions")
+
+    expect_eq(prj_cmd_test(dir, "cpu"), 0, "nsc test --cpu passes")
+    expect_eq(prj_cmd_test(dir, "gpu"), 0, "nsc test --gpu passes")
+
+    let _clean = os_remove_tree(dir)
+}
+
+fn main() i32 {
+    print("== nsc project build/test/splice tests ==\n")
+    test_project_build_and_test()
+    return test_summary()
+}

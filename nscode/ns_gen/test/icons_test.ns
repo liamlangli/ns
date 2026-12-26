@@ -1,0 +1,22 @@
+use ui_icons
+
+fn main() {
+    let mask = ui_icon_mask()
+    let stride = UI_ICON_COLUMNS * UI_ICON_CELL
+    assert ui_icon_id("folder-open") == UI_ICON_FOLDER_OPEN
+    assert ui_icon_id("missing") == -1
+    for i in 0 to UI_ICON_COUNT {
+        assert ui_icon_id(ui_icon_names[i]) == i
+        assert ui_icon_id(ui_icon_components[i]) == i
+        let start = (i / UI_ICON_COLUMNS * stride + i % UI_ICON_COLUMNS) * UI_ICON_CELL
+        let total = 0
+        for y in 0 to UI_ICON_CELL {
+            for x in 0 to UI_ICON_CELL {
+                let a = mask[start + y * stride + x] as i32
+                if x == 0 || y == 0 || x == UI_ICON_CELL - 1 || y == UI_ICON_CELL - 1 { assert a == 0 }
+                total += a
+            }
+        }
+        assert total > 10000
+    }
+}

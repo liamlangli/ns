@@ -1,0 +1,230 @@
+mod ui_icons
+
+use std
+use ui
+
+// Stable icon codes. Paths use a 24-unit square. Pairs draw connected
+// strokes, -1 lifts the pen, -2 followed by (x,y,r) draws a ring.
+lit UI_ICON_PERSON_STANDING = 0
+lit UI_ICON_SMILE = 1
+lit UI_ICON_SCISSORS = 2
+lit UI_ICON_PEN_TOOL = 3
+lit UI_ICON_ACTIVITY = 4
+lit UI_ICON_BOX = 5
+lit UI_ICON_UNDO = 6
+lit UI_ICON_REDO = 7
+lit UI_ICON_FOLDER_OPEN = 8
+lit UI_ICON_DOWNLOAD = 9
+lit UI_ICON_ROTATE_CCW = 10
+lit UI_ICON_SCAN = 11
+lit UI_ICON_ORBIT = 12
+lit UI_ICON_BONE = 13
+lit UI_ICON_GRID = 14
+lit UI_ICON_MINUS = 15
+lit UI_ICON_PLUS = 16
+lit UI_ICON_SHUFFLE = 17
+lit UI_ICON_MARS = 18
+lit UI_ICON_VENUS = 19
+lit UI_ICON_CHECK = 20
+lit UI_ICON_X = 21
+lit UI_ICON_CHEVRON_DOWN = 22
+lit UI_ICON_SEARCH = 23
+lit UI_ICON_PLAY = 24
+lit UI_ICON_PAUSE = 25
+lit UI_ICON_SETTINGS = 26
+lit UI_ICON_TRASH = 27
+lit UI_ICON_HOME = 28
+lit UI_ICON_HEART = 29
+lit UI_ICON_EYE = 30
+lit UI_ICON_SAVE = 31
+lit UI_ICON_UPLOAD = 32
+lit UI_ICON_COPY = 33
+lit UI_ICON_MENU = 34
+lit UI_ICON_LOCK = 35
+lit UI_ICON_CHEVRON_LEFT = 36
+lit UI_ICON_CHEVRON_RIGHT = 37
+lit UI_ICON_CHEVRON_UP = 38
+lit UI_ICON_INFO = 39
+lit UI_ICON_SKIP_BACK = 40
+lit UI_ICON_COUNT = 41
+lit UI_ICON_CELL = 48
+lit UI_ICON_COLUMNS = 8
+
+let ui_icon_names = [
+    "person-standing", "smile", "scissors", "pen-tool", "activity", "box", "undo", "redo",
+    "folder-open", "download", "rotate-ccw", "scan", "orbit", "bone", "grid", "minus",
+    "plus", "shuffle", "mars", "venus", "check", "x", "chevron-down", "search",
+    "play", "pause", "settings", "trash", "home", "heart", "eye", "save",
+    "upload", "copy", "menu", "lock", "chevron-left", "chevron-right", "chevron-up", "info",
+    "skip-back"
+]
+
+// Accept both HTML data-icon names and case-sensitive component imports.
+let ui_icon_components = [
+    "PersonStanding", "Smile", "Scissors", "PenTool", "Activity", "Box", "Undo2", "Redo2",
+    "FolderOpen", "Download", "RotateCcw", "Scan", "Orbit", "Bone", "Grid3X3", "Minus",
+    "Plus", "Shuffle", "Mars", "Venus", "Check", "X", "ChevronDown", "Search",
+    "Play", "Pause", "Settings", "Trash", "Home", "Heart", "Eye", "Save",
+    "Upload", "Copy", "Menu", "Lock", "ChevronLeft", "ChevronRight", "ChevronUp", "Info",
+    "SkipBack"
+]
+
+fn ui_icon_id(name: str) i32 {
+    if name == "undo-2" { return UI_ICON_UNDO }
+    if name == "redo-2" { return UI_ICON_REDO }
+    if name == "grid-3x3" { return UI_ICON_GRID }
+    for i in 0 to ui_icon_names.len {
+        if ui_icon_names[i] == name || ui_icon_components[i] == name { return i }
+    }
+    return -1
+}
+
+fn ui_icon_path(code: i32) [i32] {
+    if code == UI_ICON_PERSON_STANDING { return [-2, 12, 4, 1, -1, 4, 7, 12, 9, 20, 7, -1, 12, 8, 12, 14, 7, 22, -1, 12, 14, 17, 22] }
+    if code == UI_ICON_SMILE { return [-2, 12, 12, 10, -2, 9, 10, 0, -2, 15, 10, 0, 8, 15, 10, 17, 14, 17, 16, 15] }
+    if code == UI_ICON_SCISSORS { return [-2, 6, 6, 3, -2, 6, 18, 3, 8, 8, 20, 21, -1, 8, 16, 20, 3] }
+    if code == UI_ICON_PEN_TOOL { return [2, 2, 15, 6, 18, 13, 13, 18, 6, 15, 2, 2, 10, 10, -2, 11, 11, 2, 12, 19, 19, 12, 22, 15, 15, 22, 12, 19] }
+    if code == UI_ICON_ACTIVITY { return [2, 12, 6, 12, 10, 2, 15, 22, 18, 12, 22, 12] }
+    if code == UI_ICON_BOX { return [3, 7, 12, 2, 21, 7, 21, 17, 12, 22, 3, 17, 3, 7, 12, 12, 21, 7, -1, 12, 12, 12, 22] }
+    if code == UI_ICON_UNDO { return [7, 5, 2, 10, 7, 15, -1, 2, 10, 15, 10, 18, 11, 20, 14, 20, 16, 18, 19, 15, 20, 11, 20] }
+    if code == UI_ICON_REDO { return [17, 5, 22, 10, 17, 15, -1, 22, 10, 9, 10, 6, 11, 4, 14, 4, 16, 6, 19, 9, 20, 13, 20] }
+    if code == UI_ICON_FOLDER_OPEN { return [2, 19, 2, 4, 9, 4, 12, 7, 20, 7, 20, 10, -1, 5, 15, 8, 10, 22, 10, 19, 20, 3, 20, 2, 19] }
+    if code == UI_ICON_DOWNLOAD { return [12, 3, 12, 15, -1, 7, 10, 12, 15, 17, 10, -1, 3, 15, 3, 20, 21, 20, 21, 15] }
+    if code == UI_ICON_ROTATE_CCW { return [3, 4, 3, 9, 8, 9, -1, 3, 9, 6, 5, 10, 3, 14, 3, 18, 5, 21, 10, 21, 14, 18, 19, 14, 21, 10, 21, 6, 19, 3, 15] }
+    if code == UI_ICON_SCAN { return [8, 3, 3, 3, 3, 8, -1, 16, 3, 21, 3, 21, 8, -1, 3, 16, 3, 21, 8, 21, -1, 21, 16, 21, 21, 16, 21] }
+    if code == UI_ICON_ORBIT { return [-2, 12, 12, 3, -2, 5, 19, 2, -2, 19, 5, 2, 3, 15, 2, 11, 4, 6, 8, 3, 14, 2, -1, 21, 9, 22, 13, 20, 18, 16, 21, 10, 22] }
+    if code == UI_ICON_BONE { return [3, 14, 7, 14, 14, 7, 14, 3, 16, 2, 18, 3, 19, 5, 21, 6, 22, 8, 21, 10, 17, 10, 10, 17, 10, 21, 8, 22, 6, 21, 5, 19, 3, 18, 2, 16, 3, 14] }
+    if code == UI_ICON_GRID { return [3, 3, 21, 3, 21, 21, 3, 21, 3, 3, -1, 9, 3, 9, 21, -1, 15, 3, 15, 21, -1, 3, 9, 21, 9, -1, 3, 15, 21, 15] }
+    if code == UI_ICON_MINUS { return [4, 12, 20, 12] }
+    if code == UI_ICON_PLUS { return [4, 12, 20, 12, -1, 12, 4, 12, 20] }
+    if code == UI_ICON_SHUFFLE { return [2, 6, 6, 6, 9, 9, -1, 15, 15, 18, 18, 22, 18, -1, 19, 15, 22, 18, 19, 21, -1, 2, 18, 6, 18, 16, 6, 22, 6, -1, 19, 3, 22, 6, 19, 9] }
+    if code == UI_ICON_MARS { return [-2, 9, 15, 6, 13, 11, 21, 3, 15, 3, -1, 21, 3, 21, 9] }
+    if code == UI_ICON_VENUS { return [-2, 12, 8, 6, 12, 14, 12, 22, -1, 8, 18, 16, 18] }
+    return ui_icon_action_path(code)
+}
+
+fn ui_icon_action_path(code: i32) [i32] {
+    if code == UI_ICON_CHECK { return [3, 12, 9, 18, 21, 5] }
+    if code == UI_ICON_X { return [5, 5, 19, 19, -1, 19, 5, 5, 19] }
+    if code == UI_ICON_CHEVRON_DOWN { return [5, 9, 12, 16, 19, 9] }
+    if code == UI_ICON_SEARCH { return [-2, 10, 10, 7, 15, 15, 21, 21] }
+    if code == UI_ICON_PLAY { return [6, 3, 20, 12, 6, 21, 6, 3] }
+    if code == UI_ICON_PAUSE { return [6, 4, 9, 4, 9, 20, 6, 20, 6, 4, -1, 15, 4, 18, 4, 18, 20, 15, 20, 15, 4] }
+    if code == UI_ICON_SETTINGS { return [-2, 12, 12, 4, 10, 2, 14, 2, 15, 5, 19, 5, 21, 9, 19, 12, 21, 15, 19, 19, 15, 19, 14, 22, 10, 22, 9, 19, 5, 19, 3, 15, 5, 12, 3, 9, 5, 5, 9, 5, 10, 2] }
+    if code == UI_ICON_TRASH { return [3, 6, 21, 6, -1, 9, 6, 9, 3, 15, 3, 15, 6, -1, 5, 6, 6, 21, 18, 21, 19, 6, -1, 10, 10, 10, 17, -1, 14, 10, 14, 17] }
+    if code == UI_ICON_HOME { return [3, 10, 12, 2, 21, 10, 21, 21, 15, 21, 15, 14, 9, 14, 9, 21, 3, 21, 3, 10] }
+    if code == UI_ICON_HEART { return [12, 21, 3, 12, 2, 8, 4, 5, 7, 4, 10, 5, 12, 7, 14, 5, 17, 4, 20, 5, 22, 8, 21, 12, 12, 21] }
+    if code == UI_ICON_EYE { return [-2, 12, 12, 3, 2, 12, 6, 7, 12, 5, 18, 7, 22, 12, 18, 17, 12, 19, 6, 17, 2, 12] }
+    if code == UI_ICON_SAVE { return [3, 3, 17, 3, 21, 7, 21, 21, 3, 21, 3, 3, -1, 8, 3, 8, 9, 16, 9, 16, 3, -1, 7, 21, 7, 14, 17, 14, 17, 21] }
+    if code == UI_ICON_UPLOAD { return [12, 15, 12, 3, -1, 7, 8, 12, 3, 17, 8, -1, 3, 15, 3, 20, 21, 20, 21, 15] }
+    if code == UI_ICON_COPY { return [9, 9, 21, 9, 21, 21, 9, 21, 9, 9, -1, 5, 15, 3, 15, 3, 3, 15, 3, 15, 5] }
+    if code == UI_ICON_MENU { return [3, 6, 21, 6, -1, 3, 12, 21, 12, -1, 3, 18, 21, 18] }
+    if code == UI_ICON_LOCK { return [5, 10, 19, 10, 19, 21, 5, 21, 5, 10, -1, 8, 10, 8, 5, 10, 3, 14, 3, 16, 5, 16, 10, -2, 12, 15, 1] }
+    if code == UI_ICON_CHEVRON_LEFT { return [15, 5, 8, 12, 15, 19] }
+    if code == UI_ICON_CHEVRON_RIGHT { return [9, 5, 16, 12, 9, 19] }
+    if code == UI_ICON_CHEVRON_UP { return [5, 15, 12, 8, 19, 15] }
+    if code == UI_ICON_INFO { return [-2, 12, 12, 10, -2, 12, 7, 0, 11, 11, 12, 11, 12, 17, 14, 17] }
+    if code == UI_ICON_SKIP_BACK { return [4, 4, 4, 20, -1, 20, 4, 8, 12, 20, 20, 20, 4] }
+    return [i32](0)
+}
+
+// Work in atlas pixels. A zero-length segment with radius > 0 is a ring.
+fn ui_icon_stroke(mask: [u8], origin: i32, x: i32, y: i32, ex: i32, ey: i32, radius: i32) {
+    let dx = (ex - x) as f64
+    let dy = (ey - y) as f64
+    let length_sq = dx * dx + dy * dy
+    let pad = radius + 3
+    let left = x - pad
+    let top = y - pad
+    let right = ex + pad
+    let bottom = ey + pad
+    if ex < x {
+        left = ex - pad
+        right = x + pad
+    }
+    if ey < y {
+        top = ey - pad
+        bottom = y + pad
+    }
+    if left < 0 { left = 0 }
+    if top < 0 { top = 0 }
+    if right > UI_ICON_CELL { right = UI_ICON_CELL }
+    if bottom > UI_ICON_CELL { bottom = UI_ICON_CELL }
+    for j in top to bottom {
+        let py = ((j - y) as f64) + 0.5
+        for i in left to right {
+            let px = ((i - x) as f64) + 0.5
+            let t: f64 = 0.0
+            if length_sq > 0.0 { t = (px * dx + py * dy) / length_sq }
+            if t < 0.0 { t = 0.0 }
+            if t > 1.0 { t = 1.0 }
+            let u = px - dx * t
+            let v = py - dy * t
+            let d = sqrt(u * u + v * v) - (radius as f64)
+            if d < 0.0 { d = 0.0 - d }
+            let alpha = ((2.22 - d) * 255.0) as i32
+            let at = origin + j * UI_ICON_COLUMNS * UI_ICON_CELL + i
+            if alpha > 255 { alpha = 255 }
+            if alpha > (mask[at] as i32) { mask[at] = alpha as u8 }
+        }
+    }
+}
+
+fn ui_icon_raster(mask: [u8], code: i32, path: [i32]) {
+    if code < 0 || code >= UI_ICON_COUNT { return }
+    let row = code / UI_ICON_COLUMNS
+    let origin = (row * UI_ICON_CELL * UI_ICON_COLUMNS + code % UI_ICON_COLUMNS) * UI_ICON_CELL
+    let end = origin + (UI_ICON_CELL - 1) * UI_ICON_CELL * UI_ICON_COLUMNS + UI_ICON_CELL
+    if mask.len < end { return }
+    let x = -1
+    let y = 0
+    let i = 0
+    loop i < path.len {
+        let op = path[i]
+        i += 1
+        if op == -1 {
+            x = -1
+            continue
+        }
+        if op == -2 {
+            if i + 3 > path.len { return }
+            for k in 0 to 3 {
+                if path[i + k] < 0 || path[i + k] > 24 { return }
+            }
+            let cx = path[i] * 2
+            let cy = path[i + 1] * 2
+            ui_icon_stroke(mask, origin, cx, cy, cx, cy, path[i + 2] * 2)
+            i += 3
+            x = -1
+            continue
+        }
+        if i >= path.len || op < 0 || op > 24 || path[i] < 0 || path[i] > 24 { return }
+        let nx = op * 2
+        let ny = path[i] * 2
+        if x >= 0 { ui_icon_stroke(mask, origin, x, y, nx, ny, 0) }
+        x = nx
+        y = ny
+        i += 1
+    }
+}
+
+fn ui_icon_mask() [u8] {
+    let rows = (UI_ICON_COUNT + UI_ICON_COLUMNS - 1) / UI_ICON_COLUMNS
+    let mask = [u8](rows * UI_ICON_COLUMNS * UI_ICON_CELL * UI_ICON_CELL)
+    for code in 0 to UI_ICON_COUNT { ui_icon_raster(mask, code, ui_icon_path(code)) }
+    return mask
+}
+
+// Create once per renderer. Release with ui_atlas_destroy or the renderer.
+fn ui_icon_atlas_create(r: ref ui_renderer) i32 {
+    let mask = ui_icon_mask()
+    let width = UI_ICON_COLUMNS * UI_ICON_CELL
+    return ui_atlas_mask(r, mask, width, mask.len / width)
+}
+
+fn ui_icon_draw(r: ref ui_renderer, atlas: i32, code: i32, x: f64, y: f64, size: f64, rgba: u32) {
+    if atlas <= 0 || code < 0 || code >= UI_ICON_COUNT || size <= 0.0 { return }
+    let sx = (code % UI_ICON_COLUMNS) * UI_ICON_CELL
+    let sy = (code / UI_ICON_COLUMNS) * UI_ICON_CELL
+    ui_atlas_draw_region(r, atlas, x, y, size, size, sx, sy, UI_ICON_CELL, UI_ICON_CELL, rgba)
+}

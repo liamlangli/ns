@@ -1,0 +1,96 @@
+use std
+use ui
+use ui_icons
+
+let seeking = false
+let playback_input = false
+
+fn motion_panel(x: f64, y: f64, w: f64) {
+    let left = x + LABEL_W
+    let width = w - LABEL_W
+    label(x, y, "分类")
+    let group = dropdown(7, left, y, width, motion_groups, 0, motion_groups.len, group_index)
+    if group != group_index {
+        select_motion(motion_starts[group])
+        playback_input = true
+    }
+    let first = motion_starts[group_index]
+    let count = motion_starts[group_index + 1] - first
+    label(x, y + row_h, "动作")
+    let mode = dropdown(8, left, y + row_h, width, motion_labels, first, count, motion_mode)
+    if mode != motion_mode {
+        select_motion(mode)
+        playback_input = true
+    }
+    y += row_h * 2.0
+    arm_angle = slider(x, y, w, 5, "展臂", arm_angle)
+    elbow_angle = slider(x, y + row_h, w, 10, "屈肘", elbow_angle)
+    knee_angle = slider(x, y + row_h * 2.0, w, 11, "屈膝", knee_angle)
+}
+
+fn time_label(t: f64) str {
+    let cs = ((t * 100.0 + 0.5) as i32)
+    let sec = cs / 100
+    let fraction = cs % 100
+    if fraction < 10 { return `{sec}.0{fraction}` }
+    return `{sec}.{fraction}`
+}
+
+fn timeline(x: f64, cy: f64, w: f64) {
+    let seconds = duration()
+    let pos: f64 = 0.0
+    let hover = hit(x - 3.0, cy - 11.0, w + 6.0, 22.0)
+    if seconds > 0.0 {
+        if hover && pressed { seeking = true }
+        if seeking {
+            motion_time = limit((mx - x) / w, 0.0, 1.0) * seconds
+            playing = false
+            pose_dirty = true
+            playback_input = true
+        }
+        pos = motion_time / seconds
+    }
+    rounded(x, cy - 1.0, w, 2.0, 1.0, TRACK)
+    if seconds <= 0.0 { return }
+    if pos > 0.0 { rounded(x, cy - 1.0, w * pos, 2.0, 1.0, MUTED) }
+    rounded(x + w * pos - 2.5, cy - 7.0, 5.0, 14.0, 1.0, BRIGHT)
+}
+
+fn play_buttons(x: f64, y: f64) {
+    let enabled = duration() > 0.0
+    if tool(x + 12.0, y, UI_ICON_SKIP_BACK, MUTED, enabled, false) {
+        motion_time = 0.0
+        pose_dirty = true
+        playback_input = true
+    }
+    let code = UI_ICON_PLAY
+    if playing { code = UI_ICON_PAUSE }
+    if tool(x + 43.0, y, code, BRIGHT, enabled, false) {
+        if motion_time >= duration() { motion_time = 0.0 }
+        playing = !playing
+        playback_input = true
+    }
+}
+
+fn transport(x: f64, y: f64, w: f64) {
+    let name = motion_labels[motion_mode]
+    if compact {
+        play_buttons(x + 5.0, y + 18.0)
+        center(x + 99.0, y + 18.0, name, 12.0, BRIGHT)
+        if hit(x + 64.0, y, 72.0, 36.0) && pressed { select_tab(4) }
+        timeline(x + 140.0, y + 18.0, w - 212.0)
+        speed_index = dropdown(9, x + w - 64.0, y + 18.0, 58.0, speed_names, 0, speeds.len, speed_index)
+        return
+    }
+    icon(UI_ICON_ACTIVITY, x + 21.0, y + 16.0, 15.0, MUTED)
+    caption(x + 36.0, y + 16.0, name, 12.0, BRIGHT, UI_FONT_MAIN)
+    if hit(x, y, w - 80.0, 30.0) && pressed {
+        select_tab(4)
+    }
+    let text = "静态姿势"
+    if duration() > 0.0 { text = time_label(motion_time) + " / " + time_label(duration()) + " s" }
+    caption(x + w - 87.0 - ui_text_width(renderer, text, 11.0, UI_FONT_MONO), y + 16.0, text, 11.0, MUTED, UI_FONT_MONO)
+    speed_index = dropdown(9, x + w - 75.0, y + 16.0, 60.0, speed_names, 0, speeds.len, speed_index)
+    play_buttons(x + 10.0, y + 47.0)
+    timeline(x + 78.0, y + 47.0, w - 96.0)
+}

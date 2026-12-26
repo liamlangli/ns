@@ -347,3 +347,77 @@ fn bir_eval_fbin(op: i32, a_bits: i32, b_bits: i32) i32 {
     }
     return 0
 }
+
+// Pure-integer IEEE-754 round-to-nearest-even decimal -> f32 bit converter.
+// Avoids GPU shader fast-math reciprocal-multiply 1-ULP drift on `frac / den`.
+fn bir_dec_f32_bits(whole: i32, frac: i32, den_in: i32, sticky_tail: i32) i32 {
+    if whole <= 0 && frac <= 0 && sticky_tail == 0 { return 0 }
+    let w = whole as u32
+    let rem = frac as u32
+    let den = 1u
+    if den_in > 0 { den = den_in as u32 }
+    let exp2 = 0
+    let m = 0u
+    let sticky = sticky_tail
+    if w > 0u {
+        let bw = 0
+        let tmp = w
+        loop tmp > 0u {
+            bw = bw + 1
+            tmp = tmp >> 1u
+        }
+        exp2 = bw - 1
+        if bw >= 25 {
+            let sh = (bw - 25) as u32
+            m = w >> sh
+            if sh > 0u && (w & ((1u << sh) - 1u)) != 0u { sticky = 1 }
+            if rem != 0u { sticky = 1 }
+        } else {
+            m = w
+            let need = 25 - bw
+            for _k in 0 to need {
+                rem = rem * 2u
+                let bit = 0u
+                if rem >= den {
+                    bit = 1u
+                    rem = rem - den
+                }
+                m = (m << 1u) | bit
+            }
+            if rem != 0u { sticky = 1 }
+        }
+    } else {
+        if rem == 0u { return 0 }
+        loop rem < den && exp2 > -126 {
+            rem = rem * 2u
+            exp2 = exp2 - 1
+        }
+        if rem >= den {
+            m = 1u
+            rem = rem - den
+        }
+        for _k in 0 to 24 {
+            rem = rem * 2u
+            let bit = 0u
+            if rem >= den {
+                bit = 1u
+                rem = rem - den
+            }
+            m = (m << 1u) | bit
+        }
+        if rem != 0u { sticky = 1 }
+    }
+    let round_bit = m & 1u
+    let sig = m >> 1u
+    if round_bit != 0u && (sticky != 0 || (sig & 1u) != 0u) {
+        sig = sig + 1u
+    }
+    if sig >= 0x1000000u {
+        sig = sig >> 1u
+        exp2 = exp2 + 1
+    }
+    if sig == 0u { return 0 }
+    let biased = exp2 + 127
+    if biased <= 0 { return (sig >> 1u) as i32 }
+    return (((biased as u32) << 23u) | (sig & 0x7fffffu)) as i32
+}

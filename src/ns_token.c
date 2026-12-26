@@ -206,6 +206,14 @@ i32 ns_token_float_literal(ns_token_t *t, char *s, i32 i) {
             j++;
         }
     }
+    if (s[j] == 'e' || s[j] == 'E') {
+        i32 k = j + 1;
+        if (s[k] == '+' || s[k] == '-') k++;
+        if (s[k] >= '0' && s[k] <= '9') {
+            j = k + 1;
+            while (s[j] >= '0' && s[j] <= '9') j++;
+        }
+    }
     j = ns_token_float_suffix(t, s, j);
     i32 len = j - i;
     t->val = ns_str_range(s + i, len);
@@ -243,10 +251,10 @@ i32 ns_next_token(ns_token_t *t, ns_str src, ns_str filename, i32 f) {
 
     case '0': case '1': case '2': case '3': case '4':
     case '5': case '6': case '7': case '8': case '9': {
-        if (s[i + 1] == 'x') {
+        if (s[i + 1] == 'x' || s[i + 1] == 'X') {
             // parse hex literal
             i += 2;
-            while ((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f')) {
+            while ((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f') || (s[i] >= 'A' && s[i] <= 'F')) {
                 i++;
             }
             i = ns_token_number_suffix(t, s, i);
@@ -279,7 +287,9 @@ i32 ns_next_token(ns_token_t *t, ns_str src, ns_str filename, i32 f) {
             while (s[i] >= '0' && s[i] <= '9') {
                 i++;
             }
-            if (s[i] == '.') {
+            if (s[i] == '.' || ((s[i] == 'e' || s[i] == 'E') &&
+                ((s[i + 1] >= '0' && s[i + 1] <= '9') ||
+                 ((s[i + 1] == '+' || s[i + 1] == '-') && s[i + 2] >= '0' && s[i + 2] <= '9')))) {
                 // parse float literal
                 i = ns_token_float_literal(t, s, f);
                 to = i;

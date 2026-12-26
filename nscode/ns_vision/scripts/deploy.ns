@@ -2,6 +2,10 @@ use std
 use os
 use compress
 
+lit FAVICON_LINK = "<link rel=\"icon\" href=\"favicon.png\">"
+lit HTTP_TIMEOUT_S = 30
+lit WASM_TIMEOUT_S = 180
+
 fn fail(msg: str) {
     print("ERROR: " + msg + "\n")
     assert false
@@ -423,6 +427,10 @@ fn build_release_tar_gz(release_html: [u8], release_html_gz: [u8], mtime: i64, o
 }
 
 fn validate_dist() {
+    let favicon = read_bytes("dist/favicon.png")
+    if favicon.len == 0 || !bytes_equal(favicon, read_bytes("assets/ns_vision.png")) {
+        fail("dist/favicon.png must match assets/ns_vision.png")
+    }
     let wasm = read_bytes("dist/liamlangli.wasm")
     if wasm.len < 4 || (wasm[0] as i32) != 0 || (wasm[1] as i32) != 97 || (wasm[2] as i32) != 115 || (wasm[3] as i32) != 109 {
         fail("dist/liamlangli.wasm has invalid WASM magic header")
@@ -455,6 +463,9 @@ fn prepare_release_html(release_id: str) str {
     if str_find(html, "liamlangli.wasm") < 0 {
         fail("dist/index.html missing liamlangli.wasm reference")
     }
+    if str_find(html, FAVICON_LINK) < 0 {
+        fail("dist/index.html missing favicon.png link")
+    }
     let head_pos = str_find(html, "<head>")
     if head_pos < 0 {
         fail("dist/index.html missing <head> tag")
@@ -485,9 +496,12 @@ struct http_reply {
     body: [u8]
 }
 
-fn http_fetch(url: str, accept_encoding: str, hdr_path: str, body_path: str) http_reply {
-    let argv = "curl\n-sS\n--max-time\n30\n-D\n" + hdr_path + "\n-o\n" + body_path + "\n-H\nAccept-Encoding: " + accept_encoding + "\n" + url
-    let code = os_run(argv, "", 45000)
+fn http_fetch(url: str, accept_encoding: str, timeout_s: i32) http_reply {
+    lit hdr_path = "bin/.deploy-hdr"
+    lit body_path = "bin/.deploy-body"
+    let argv = "curl\n-sS\n--connect-timeout\n15\n--max-time\n" + itos_i64(timeout_s as i64) +
+        "\n-D\n" + hdr_path + "\n-o\n" + body_path + "\n-H\nAccept-Encoding: " + accept_encoding + "\n" + url
+    let code = os_run(argv, "", (timeout_s + 15) * 1000)
     if code != 0 {
         let out = os_run_output()
         os_remove_path(hdr_path)
@@ -534,11 +548,29 @@ fn http_fetch(url: str, accept_encoding: str, hdr_path: str, body_path: str) htt
     }
 }
 
-fn verify_live_asset(origin: str, release_id: str, file: str, is_js: bool, hdr_path: str, body_path: str) {
+fn verify_identity(url: str, expected: [u8], timeout_s: i32) str {
+    let plain_reply = http_fetch(url, "identity", timeout_s)
+    if plain_reply.status != "200" {
+        fail("identity status " + plain_reply.status + " for " + url)
+    }
+    if plain_reply.content_encoding.len > 0 && plain_reply.content_encoding != "identity" {
+        fail("identity fallback returned encoding '" + plain_reply.content_encoding + "' for " + url)
+    }
+    if !bytes_equal(plain_reply.body, expected) {
+        fail("Identity fallback differs: " + url)
+    }
+    return plain_reply.content_type
+}
+
+fn verify_live_asset(origin: str, release_id: str, file: str, is_js: bool) {
+    let timeout_s = HTTP_TIMEOUT_S
+    if !is_js {
+        timeout_s = WASM_TIMEOUT_S
+    }
     let path = "/personal-space/releases/" + release_id + "/" + file
     let url = origin + path
     let expected = read_bytes("dist/" + file)
-    let gz_reply = http_fetch(url, "gzip", hdr_path, body_path)
+    let gz_reply = http_fetch(url, "gzip", timeout_s)
     if gz_reply.status != "200" {
         fail("live status " + gz_reply.status + " for " + path)
     }
@@ -564,7 +596,7 @@ fn verify_live_asset(origin: str, release_id: str, file: str, is_js: bool, hdr_p
     let br_len: i64 = 0
     if !is_js {
         let expected_br = read_bytes("dist/" + file + ".br")
-        let br_reply = http_fetch(url, "gzip, deflate, br", hdr_path, body_path)
+        let br_reply = http_fetch(url, "gzip, deflate, br", timeout_s)
         if br_reply.status != "200" {
             fail("br status " + br_reply.status + " for " + path)
         }
@@ -581,21 +613,12 @@ fn verify_live_asset(origin: str, release_id: str, file: str, is_js: bool, hdr_p
             fail("Brotli response differs from dist/" + file + ".br: " + path)
         }
         br_len = br_reply.body.len as i64
-        let direct_br = http_fetch(url + ".br", "identity", hdr_path, body_path)
+        let direct_br = http_fetch(url + ".br", "identity", HTTP_TIMEOUT_S)
         if direct_br.status != "404" {
             fail("expected 404 for direct internal .br request " + path + ".br (got " + direct_br.status + ")")
         }
     }
-    let plain_reply = http_fetch(url, "identity", hdr_path, body_path)
-    if plain_reply.status != "200" {
-        fail("identity status " + plain_reply.status + " for " + path)
-    }
-    if plain_reply.content_encoding.len > 0 && plain_reply.content_encoding != "identity" {
-        fail("identity fallback returned encoding '" + plain_reply.content_encoding + "' for " + path)
-    }
-    if !bytes_equal(plain_reply.body, expected) {
-        fail("Identity fallback differs: " + path)
-    }
+    verify_identity(url, expected, timeout_s)
     if is_js {
         print("PASS: live " + file + ": gzip " + itos_i64(gz_reply.body.len as i64) + " / original " + itos_i64(expected.len as i64) + " bytes; MIME and identity fallback verified.\n")
     } else {
@@ -611,11 +634,14 @@ fn verify_deployment(release_id: str) {
     loop origin.len > 0 && origin[origin.len - 1] == 47 {
         origin = substr(origin, 0, origin.len - 1)
     }
-    let hdr_path = "bin/.deploy-hdr"
-    let body_path = "bin/.deploy-body"
-    verify_live_asset(origin, release_id, "assets/app.js", true, hdr_path, body_path)
-    verify_live_asset(origin, release_id, "liamlangli.wasm", false, hdr_path, body_path)
-    let home = http_fetch(origin + "/", "gzip", hdr_path, body_path)
+    verify_homepage(origin, release_id)
+    verify_live_favicon(origin, release_id)
+    verify_live_asset(origin, release_id, "assets/app.js", true)
+    verify_live_asset(origin, release_id, "liamlangli.wasm", false)
+}
+
+fn verify_homepage(origin: str, release_id: str) {
+    let home = http_fetch(origin + "/", "gzip", HTTP_TIMEOUT_S)
     if home.status != "200" {
         fail("Homepage must be available (status " + home.status + ")")
     }
@@ -627,10 +653,30 @@ fn verify_deployment(release_id: str) {
     if !bytes_contains_str(html_bytes, marker) {
         fail("Homepage must point at the new release: " + release_id)
     }
-    print("PASS: homepage points at release " + release_id + ".\n")
+    if !bytes_contains_str(html_bytes, FAVICON_LINK) {
+        fail("Homepage missing favicon.png link")
+    }
+    print("PASS: homepage points at release " + release_id + " and links favicon.png.\n")
+}
+
+fn verify_live_favicon(origin: str, release_id: str) {
+    let url = origin + "/personal-space/releases/" + release_id + "/favicon.png"
+    let ctype = verify_identity(url, read_bytes("dist/favicon.png"), HTTP_TIMEOUT_S)
+    if ctype != "image/png" && str_find(ctype, "image/png;") != 0 {
+        fail("unexpected content-type for " + url + ": " + ctype)
+    }
+    print("PASS: live favicon.png served as image/png and matches dist/favicon.png.\n")
 }
 
 fn main() str {
+    // Recheck a published release against the existing dist without uploading it again.
+    let verify_release = os_env("DEPLOY_VERIFY_RELEASE")
+    if verify_release.len > 0 {
+        validate_dist()
+        os_make_dirs("bin")
+        verify_deployment(verify_release)
+        return "Verified release: " + verify_release
+    }
     let built = os_env("DEPLOY_BUILT") == "1"
     let host = os_env("DEPLOY_HOST")
     if host.len == 0 {
@@ -687,7 +733,7 @@ fn main() str {
     }
     let release_path = "/var/www/personal-space/releases/" + release_id
     let backup_path = "/var/backups/liamlangli/" + release_id
-    let remote_cmd = "set -eu; release='" + release_path + "'; archive='" + remote_archive + "'; backup='" + backup_path + "'; mkdir -p \"$release\" \"$backup\"; tar -xzf \"$archive\" -C \"$release\"; rm -f \"$archive\"; test -s \"$release/index.html\" -a -s \"$release/index.html.gz\" -a -s \"$release/liamlangli.wasm\" -a -s \"$release/liamlangli.wasm.gz\" -a -s \"$release/liamlangli.wasm.br\" -a -s \"$release/assets/app.js\" -a -s \"$release/assets/app.js.gz\"; if [ -e /var/www/index.html ] || [ -L /var/www/index.html ]; then cp -pL /var/www/index.html \"$backup/index.html\"; readlink -f /var/www/index.html > \"$backup/previous-target.txt\"; fi; pending=/var/www/.personal-space-index-next; rm -f \"$pending\"; ln -s \"$release/index.html\" \"$pending\"; mv -Tf \"$pending\" /var/www/index.html; for old in /var/www/personal-space/releases/????????T??????Z; do if [ -d \"$old\" ] && [ \"$old\" != \"$release\" ]; then rm -rf -- \"$old\"; fi; done; for old in /var/backups/liamlangli/????????T??????Z; do if [ -d \"$old\" ] && [ \"$old\" != \"$backup\" ]; then rm -rf -- \"$old\"; fi; done"
+    let remote_cmd = "set -eu; release='" + release_path + "'; archive='" + remote_archive + "'; backup='" + backup_path + "'; mkdir -p \"$release\" \"$backup\"; tar -xzf \"$archive\" -C \"$release\"; rm -f \"$archive\"; test -s \"$release/favicon.png\" -a -s \"$release/index.html\" -a -s \"$release/index.html.gz\" -a -s \"$release/liamlangli.wasm\" -a -s \"$release/liamlangli.wasm.gz\" -a -s \"$release/liamlangli.wasm.br\" -a -s \"$release/assets/app.js\" -a -s \"$release/assets/app.js.gz\"; if [ -e /var/www/index.html ] || [ -L /var/www/index.html ]; then cp -pL /var/www/index.html \"$backup/index.html\"; readlink -f /var/www/index.html > \"$backup/previous-target.txt\"; fi; pending=/var/www/.personal-space-index-next; rm -f \"$pending\"; ln -s \"$release/index.html\" \"$pending\"; mv -Tf \"$pending\" /var/www/index.html; for old in /var/www/personal-space/releases/????????T??????Z; do if [ -d \"$old\" ] && [ \"$old\" != \"$release\" ]; then rm -rf -- \"$old\"; fi; done; for old in /var/backups/liamlangli/????????T??????Z; do if [ -d \"$old\" ] && [ \"$old\" != \"$backup\" ]; then rm -rf -- \"$old\"; fi; done"
     let ssh_code = os_run("ssh\n-o\nBatchMode=yes\n" + host + "\n" + remote_cmd, "", 60000)
     let ssh_out = os_run_output()
     if ssh_out.len > 0 {

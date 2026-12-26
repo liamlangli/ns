@@ -1,0 +1,176 @@
+// nsc/test/shader_compiler_test.ns
+// Verifies 4-target portability of nsc's GPU shader compiler kernels,
+// byte-for-byte CPU == GPU MSL parity, and Apple `xcrun metal` compilation.
+
+use std
+use os
+use shader
+use block_ir
+use block_index
+use shader_ir
+use shader_index
+use shader_kernel
+use shader_cpu
+use shader_gpu
+use shader_bundle
+
+fn sct_contains(hay: str, needle: str) bool {
+    if needle.len == 0 { return true }
+    if hay.len < needle.len { return false }
+    let lim = hay.len - needle.len + 1
+    for i in 0 to lim {
+        if substr(hay, i, needle.len) == needle { return true }
+    }
+    return false
+}
+
+// 1. Verify all 3 GPU shader-compiler compute kernels transpile cleanly to MSL, GLSL, HLSL, WGSL
+assert shader_transpile_stage(cs_shader_analyze, "msl", "compute").len > 100
+assert shader_transpile_stage(cs_shader_analyze, "glsl", "compute").len > 100
+assert shader_transpile_stage(cs_shader_analyze, "hlsl", "compute").len > 100
+assert shader_transpile_stage(cs_shader_analyze, "wgsl", "compute").len > 100
+
+assert shader_transpile_stage(cs_shader_count_msl, "msl", "compute").len > 100
+assert shader_transpile_stage(cs_shader_count_msl, "glsl", "compute").len > 100
+assert shader_transpile_stage(cs_shader_count_msl, "hlsl", "compute").len > 100
+assert shader_transpile_stage(cs_shader_count_msl, "wgsl", "compute").len > 100
+
+assert shader_transpile_stage(cs_shader_emit_msl, "msl", "compute").len > 100
+assert shader_transpile_stage(cs_shader_emit_msl, "glsl", "compute").len > 100
+assert shader_transpile_stage(cs_shader_emit_msl, "hlsl", "compute").len > 100
+assert shader_transpile_stage(cs_shader_emit_msl, "wgsl", "compute").len > 100
+
+// 2. Test full vs/fs/cs + helper + struct + lit + atomic/storage/root/texture pipeline
+let sample_src = "
+lit SLOT_VTX = 0
+lit SLOT_OUT = 1
+lit GAIN_D = 1.25d
+
+struct fwd_vs_out {
+    position: float4,
+    uv: float2,
+    world_n: float3
+}
+
+struct mrt_out {
+    color0: float4,
+    color1: float4
+}
+
+fn shade_helper(uv: float2, scale: f32) float4 {
+    let r = shader_root_f32(4) * (GAIN_D as f32) * scale
+    let v = shader_buffer_f32(SLOT_VTX, (uv.x * 16.0) as i32)
+    let tex = shader_sample_texture_lod(uv, 0.0)
+    return float4 { tex.x + r + v, tex.y, tex.z, 1.0 }
+}
+
+fn vs_quad() fwd_vs_out {
+    let vid = shader_vertex_id()
+    let u = (((vid << 1) & 2) as f32)
+    let v = ((vid & 2) as f32)
+    let base = shader_buffer_f32(SLOT_VTX, vid)
+    return fwd_vs_out {
+        float4 { u * 2.0 - 1.0, 1.0 - v * 2.0, base * 0.0, 1.0 },
+        float2 { u, v },
+        float3 { 0.0, 1.0, 0.0 }
+    }
+}
+
+fn fs_quad_mrt(inp: fwd_vs_out) mrt_out {
+    let c = shade_helper(inp.uv, 0.5)
+    let dx = ddx(c.x) + (floor(inp.uv.x as f64) as f32) * 0.0
+    return mrt_out {
+        float4 { c.x + dx, c.y, c.z, 1.0 },
+        float4 { inp.world_n.x, inp.world_n.y, inp.world_n.z, 1.0 }
+    }
+}
+
+fn cs_reduce_tiles() void {
+    let gid = shader_global_id_x()
+    let lid = shader_local_id_x()
+    let corners = [float3](4)
+    for i in 0 to 4 {
+        corners[i] = float3 { i as f32, 0.0, 1.0 }
+    }
+    let acc0 = corners[0].x + shader_root_f32(0)
+    let acc1 = corners[1].x + acc0 * 0.5
+    let acc2 = corners[2].x + acc1 * 0.25
+    let acc3 = corners[3].x + acc2 * 0.125
+    if gid >= 0 {
+        let wave = acc3 + (gid as f32) * 0.01
+        let damp = wave * 0.75 + acc1 * 0.25
+        let bias = damp - acc0 * 0.1 + 1.0
+        corners[lid & 3] = float3 { bias, damp, wave }
+    }
+    let merged = corners[lid & 3].x + corners[lid & 3].y * 0.5
+    let qv = shader_buffer_f16(2, gid) + shader_buffer_bf16(3, gid) + shader_buffer_fp4(4, gid) + (fp4_bits(3 as fp4) as f32)
+    shader_shared_store_f32(lid, merged + qv + shader_root_f32(0))
+    shader_workgroup_barrier()
+    if lid == 0 {
+        let sum = shader_shared_f32(0)
+        let prev = shader_buffer_atomic_add_i32(SLOT_OUT, 0, 1)
+        shader_buffer_store_f32(SLOT_VTX, prev + gid, sum)
+    }
+}
+"
+
+let bm = bidx_index_source(sample_src, BIR_MAX_INSTS)
+let cpu_res = sbnd_compile_source(sample_src, bm.src_words, bm.const_table, false, false, false)
+assert cpu_res.ok
+assert cpu_res.entry_count == 3
+assert cpu_res.reachable_fns == 4
+assert sbnd_bundle_count(cpu_res.bundle) == 3
+
+let vs_msl = sbnd_bundle_entry_msl(cpu_res.bundle, 0)
+let fs_msl = sbnd_bundle_entry_msl(cpu_res.bundle, 1)
+let cs_msl = sbnd_bundle_entry_msl(cpu_res.bundle, 2)
+assert sct_contains(vs_msl, "vertex fwd_vs_out vs_quad(")
+assert sct_contains(vs_msl, "[[position]]")
+assert sct_contains(fs_msl, "fragment mrt_out fs_quad_mrt(fwd_vs_out inp [[stage_in]]")
+assert sct_contains(fs_msl, "[[color(0)]]")
+assert sct_contains(fs_msl, "[[color(1)]]")
+assert sct_contains(cs_msl, "kernel void cs_reduce_tiles(")
+assert sct_contains(cs_msl, "threadgroup float ns_shared_f32[256];")
+assert sct_contains(cs_msl, "device atomic_int* ns_storage_buffer_1 [[buffer(4)]]")
+assert sct_contains(cs_msl, "ns_read_f16(ns_storage_buffer_2, ")
+assert sct_contains(cs_msl, "ns_read_bf16(ns_storage_buffer_3, ")
+assert sct_contains(cs_msl, "ns_read_fp4(ns_storage_buffer_4, ")
+
+// Verify > 62 shader structs (124-struct 4-mask tracking)
+let many_st_src = ""
+for k in 0 to 75 {
+    many_st_src = many_st_src + `struct st_pad_{k} \{\n    v: f32\n\}\n`
+}
+many_st_src = many_st_src + "fn cs_many_st() void {\n    let s = st_pad_72 { 1.5 }\n    shader_buffer_store_f32(0, 0, s.v)\n}\n"
+let bm_many = bidx_index_source(many_st_src, BIR_MAX_INSTS)
+let cpu_many = sbnd_compile_source(many_st_src, bm_many.src_words, bm_many.const_table, false, false, false)
+assert cpu_many.ok && sct_contains(sbnd_bundle_entry_msl(cpu_many.bundle, 0), "struct st_pad_72 {")
+
+// 3. GPU execution + byte-for-byte CPU == GPU parity check + xcrun metal check
+if sgpu_init() {
+    let gpu_res = sbnd_compile_source(sample_src, bm.src_words, bm.const_table, true, true, false)
+    assert gpu_res.ok
+    assert gpu_res.parity_ok
+    assert gpu_res.bundle.len == cpu_res.bundle.len
+    for i in 0 to gpu_res.bundle.len {
+        assert gpu_res.bundle[i] == cpu_res.bundle[i]
+    }
+    if os_platform() == 1 {
+        let tmp_dir = "/tmp/nsc_shader_test_" + `{os_time_us()}`
+        os_make_dirs(tmp_dir)
+        for idx in 0 to 3 {
+            let mpath = tmp_dir + `/s_{idx}.metal`
+            let apath = tmp_dir + `/s_{idx}.air`
+            os_write_file_atomic(mpath, sbnd_bundle_entry_msl(gpu_res.bundle, idx))
+            let argv = "/usr/bin/xcrun\n-sdk\nmacosx\nmetal\n-Wno-unused-variable\n-c\n" + mpath + "\n-o\n" + apath
+            let rc = os_run(argv, "", 15000)
+            if rc != 0 {
+                print(`METAL FAIL idx={idx} rc={rc}:\n{os_run_output()}\n--- MSL ---\n{sbnd_bundle_entry_msl(gpu_res.bundle, idx)}\n`)
+            }
+            assert rc == 0
+        }
+        os_remove_tree(tmp_dir)
+    }
+    sgpu_shutdown()
+    bgpu_shutdown()
+}

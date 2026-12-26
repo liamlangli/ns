@@ -1,0 +1,164 @@
+use std
+use os
+
+fn put_word(data: [u8], at: i32, word: u32) {
+    data[at] = (word & 255u) as u8
+    data[at + 1] = ((word >> 8u) & 255u) as u8
+    data[at + 2] = ((word >> 16u) & 255u) as u8
+    data[at + 3] = (word >> 24u) as u8
+}
+
+// Emit nine significant digits even for sub-millimetre LOD bounds.
+// The normal NS interpolation of a float is limited to two decimals.
+fn bound_number(x: f32) str {
+    if x == 0.0 { return "0" }
+    let value = x as f64
+    let exponent = 0
+    loop value > -100000000.0 && value < 100000000.0 {
+        value *= 10.0
+        exponent += 1
+    }
+    let mantissa = value as i32
+    return `{mantissa}e-{exponent}`
+}
+
+fn mesh_bounds(m: ref gen_mesh) str {
+    let low = [f32](3)
+    let high = [f32](3)
+    for j in 0 to 3 {
+        low[j] = m.data[j]
+        high[j] = m.data[j]
+        for i in 1 to m.count {
+            let x = m.data[i * VERTEX_WORDS + j]
+            if x < low[j] { low[j] = x }
+            if x > high[j] { high[j] = x }
+        }
+    }
+    let min_xyz = bound_number(low[0]) + "," + bound_number(low[1]) + "," + bound_number(low[2])
+    let max_xyz = bound_number(high[0]) + "," + bound_number(high[1]) + "," + bound_number(high[2])
+    return ",\"min\":[" + min_xyz + "],\"max\":[" + max_xyz + "]"
+}
+
+lit GLB_STRIDE = 64
+
+fn joint_node(m: ref gen_mesh, i: i32) str {
+    let p = m.joints[i]
+    let parent = m.parents[i]
+    if parent >= 0 { p = p - m.joints[parent] }
+    let node = "{\"name\":\"" + m.names[i] + "\",\"translation\":[" +
+        bound_number(p.x) + "," + bound_number(p.y) + "," + bound_number(p.z) + "]"
+    let children = ""
+    for j in 0 to BONE_COUNT {
+        if m.parents[j] == i {
+            if children.len > 0 { children += "," }
+            children += `{j}`
+        }
+    }
+    if children.len > 0 { node += ",\"children\":[" + children + "]" }
+    return node + "}"
+}
+
+fn glb_nodes(m: ref gen_mesh) str {
+    let nodes = ""
+    let joints = ""
+    for i in 0 to BONE_COUNT {
+        nodes += joint_node(m, i) + ","
+        if i > 0 { joints += "," }
+        joints += `{i}`
+    }
+    let body = BONE_COUNT
+    return "\"scene\":0,\"scenes\":[{\"nodes\":[0," + `{body}` + "]}]," +
+        "\"nodes\":[" + nodes + "{\"name\":\"Body\",\"mesh\":0,\"skin\":0}]," +
+        "\"skins\":[{\"skeleton\":0,\"joints\":[" + joints + "],\"inverseBindMatrices\":7}],"
+}
+
+fn glb_views(m: ref gen_mesh) str {
+    let stride = GLB_STRIDE
+    let vertices = m.count * stride
+    let indices = m.index_count * 2
+    let matrices = BONE_COUNT * 64
+    let offset = vertices + indices
+    let size = offset + matrices
+    return "\"buffers\":[{\"byteLength\":" + `{size}` + "}]," +
+        "\"bufferViews\":[{\"buffer\":0,\"target\":34962,\"byteStride\":" + `{stride}` + ",\"byteLength\":" + `{vertices}` + "}," +
+        "{\"buffer\":0,\"target\":34963,\"byteOffset\":" + `{vertices}` + ",\"byteLength\":" + `{indices}` + "}," +
+        "{\"buffer\":0,\"byteOffset\":" + `{offset}` + ",\"byteLength\":" + `{matrices}` + "}],"
+}
+
+fn glb_accessors(m: ref gen_mesh) str {
+    let count = m.count
+    let indices = m.index_count
+    let bones = BONE_COUNT
+    let attr = "{\"bufferView\":0,\"count\":" + `{count}` + ",\"componentType\":"
+    let vec = attr + "5126,\"type\":\"VEC3\",\"byteOffset\":"
+    return "\"accessors\":[" + vec + "0" + mesh_bounds(m) + "}," + vec + "12}," + vec + "24}," +
+        attr + "5126,\"type\":\"VEC2\",\"byteOffset\":36}," +
+        attr + "5121,\"type\":\"VEC4\",\"byteOffset\":44}," +
+        attr + "5126,\"type\":\"VEC4\",\"byteOffset\":48}," +
+        "{\"bufferView\":1,\"componentType\":5123,\"type\":\"SCALAR\",\"count\":" + `{indices}` + "}," +
+        "{\"bufferView\":2,\"componentType\":5126,\"type\":\"MAT4\",\"count\":" + `{bones}` + "}]"
+}
+
+fn glb_schema(m: ref gen_mesh) str {
+    return "{\"asset\":{\"version\":\"2.0\",\"generator\":\"ns_gen\"}," + glb_nodes(m) +
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"COLOR_0\":2," +
+        "\"TEXCOORD_0\":3,\"JOINTS_0\":4,\"WEIGHTS_0\":5},\"indices\":6,\"material\":0}]}]," +
+        "\"materials\":[{\"pbrMetallicRoughness\":{\"metallicFactor\":0}}]," +
+        glb_views(m) + glb_accessors(m) + "}"
+}
+
+fn write_vertices(m: ref gen_mesh, data: [u8], start: i32) {
+    for i in 0 to m.count {
+        let at = start + i * GLB_STRIDE
+        let row = i * VERTEX_WORDS
+        for k in 0 to 11 { put_word(data, at + k * 4, f32_bits(m.data[row + k])) }
+        for k in 0 to 4 {
+            data[at + 44 + k] = m.data[row + 11 + k] as u8
+            put_word(data, at + 48 + k * 4, f32_bits(m.data[row + 15 + k]))
+        }
+    }
+    let offset = start + m.count * GLB_STRIDE
+    for i in 0 to m.index_count {
+        let index = m.indices[i]
+        data[offset + i * 2] = (index & 255) as u8
+        data[offset + i * 2 + 1] = (index >> 8) as u8
+    }
+}
+
+// Bind-space joint orientations are identity. The inverse of each global
+// bind matrix is just the negative world translation, in column-major order.
+fn write_inverse_bind(m: ref gen_mesh, data: [u8], start: i32) {
+    for i in 0 to BONE_COUNT {
+        let at = start + i * 64
+        for k in 0 to 4 { put_word(data, at + k * 20, f32_bits(1.0)) }
+        let p = m.joints[i]
+        put_word(data, at + 48, f32_bits(0.0 - p.x))
+        put_word(data, at + 52, f32_bits(0.0 - p.y))
+        put_word(data, at + 56, f32_bits(0.0 - p.z))
+    }
+}
+
+fn encode_glb(m: ref gen_mesh) [u8] {
+    let schema = glb_schema(m)
+    let padded = ((schema.len + 3) / 4) * 4
+    let geometry = m.count * GLB_STRIDE + m.index_count * 2
+    let size = geometry + BONE_COUNT * 64
+    let data = [u8](28 + padded + size)
+    put_word(data, 0, 0x46546c67u)
+    put_word(data, 4, 2u)
+    put_word(data, 8, data.len as u32)
+    put_word(data, 12, padded as u32)
+    put_word(data, 16, 0x4e4f534au)
+    for i in 0 to schema.len { data[20 + i] = schema[i] as u8 }
+    for i in schema.len to padded { data[20 + i] = 32ub }
+    put_word(data, 20 + padded, size as u32)
+    put_word(data, 24 + padded, 0x004e4942u)
+    write_vertices(m, data, 28 + padded)
+    write_inverse_bind(m, data, 28 + padded + geometry)
+    return data
+}
+
+fn save_model(path: str, m: ref gen_mesh) bool {
+    let bytes = encode_glb(m)
+    return os_write_file_bytes_atomic(path, bytes, bytes.len) == 1
+}

@@ -1,0 +1,105 @@
+use std
+use simd
+
+fn check_geometry(m: ref gen_mesh, c: character) {
+    let bottom: f32 = 10.0
+    let top: f32 = -1.0
+    for i in 0 to m.index_count {
+        assert m.indices[i] >= 0 && m.indices[i] < m.count
+    }
+    for i in 0 to m.count {
+        let k = i * VERTEX_WORDS
+        let y = m.data[k + 1]
+        if y < bottom { bottom = y }
+        if y > top { top = y }
+        assert absolute(length(xyz(m.data, k + 3)) - 1.0) < 0.0001
+        let total: f32 = 0.0
+        for j in 0 to 4 {
+            let id = m.data[k + 11 + j] as i32
+            let w = m.data[k + 15 + j]
+            assert id >= 0 && id < BONE_COUNT
+            assert w >= 0.0 && w <= 1.0
+            total += w
+        }
+        assert absolute(total - 1.0) < 0.00001
+    }
+    // Lower levels retain the 10k reference scale even when a sole
+    // vertex or the highest point on the head has been simplified away.
+    let tolerance: f32 = 0.006
+    if c.lod == 2 { tolerance = 0.00001 }
+    assert absolute(bottom) < tolerance
+    assert absolute(top - height_cm(c.body) * 0.01) < tolerance
+}
+
+fn check_skeleton(m: ref gen_mesh) {
+    assert m.names.len == 54 && m.names[0] == "root" && m.parents[0] == -1
+    assert m.names[20] == "scapula_L" && m.parents[20] == 6
+    assert m.names[23] == "upperarm_twist_R" && m.parents[23] == 14
+    assert m.names[53] == "finger5-3_R" && m.parents[53] == 52
+    for i in 1 to BONE_COUNT {
+        let index = i
+        for step in 0 to BONE_COUNT {
+            if index == 0 { break }
+            index = m.parents[index]
+            assert index >= 0 && index < BONE_COUNT
+        }
+        assert index == 0
+    }
+}
+
+fn check_levels(m: ref gen_mesh, base: i32) {
+    let counts = [1824, 2905, 5598, 1819, 2903, 5599]
+    let budgets = [3000, 5000, 10000]
+    let c = default_character()
+    c.body = body_preset(base)
+    let rest = [float3](BONE_COUNT)
+    for level in 0 to 3 {
+        c.lod = level
+        generate_human(m, c)
+        assert m.count == counts[base + level]
+        assert m.index_count == budgets[level] * 3
+        check_geometry(m, c)
+        check_skeleton(m)
+        for i in 0 to BONE_COUNT {
+            if level == 0 { rest[i] = m.joints[i] }
+            assert distance(rest[i], m.joints[i]) < 0.000001
+        }
+    }
+}
+
+fn check_pose() {
+    generate_human(ref mesh, default_character())
+    prepare_motion()
+    select_motion(A_POSE)
+    let wrist = mesh.joints[9]
+    update_pose()
+    assert distance(posed_joints[9], wrist) < 0.000001
+    elbow_angle = 85
+    knee_angle = 60
+    update_pose()
+    assert distance(posed_joints[9], wrist) > 0.15
+    assert distance(posed_joints[8], mesh.joints[8]) < 0.000001
+    assert distance(posed_joints[12], mesh.joints[12]) > 0.2
+    assert distance(posed_joints[19], mesh.joints[19]) < 0.000001
+    assert distance(mesh.joints[9], wrist) < 0.000001
+}
+
+fn main() {
+    assert load_models()
+    let m = new_mesh()
+    check_levels(ref m, 0)
+    check_levels(ref m, 3)
+    let c = default_character()
+    for i in 0 to 6 {
+        c.body = body_preset(i)
+        generate_human(ref m, c)
+        check_geometry(ref m, c)
+    }
+    c.body = body_shape { true, 0, 0, 0, 0, 0 }
+    generate_human(ref m, c)
+    check_geometry(ref m, c)
+    c.body = body_shape { false, 100, 100, 100, 100, 100 }
+    generate_human(ref m, c)
+    check_geometry(ref m, c)
+    check_pose()
+}

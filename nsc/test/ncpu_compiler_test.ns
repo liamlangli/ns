@@ -1,0 +1,240 @@
+// nsc/test/ncpu_compiler_test.ns
+// Verifies 4-target portability of `cs_ncpu_compile`, Apple `xcrun metal -c`
+// compilation, and byte-for-byte CPU == GPU parity across full Nanoscript
+// language constructs (f64, i8..u64, str, format strings, arrays, structs,
+// ref parameters, simd overloads, fn ops, enums, globals, FFI, control flow).
+
+use std
+use os
+use shader
+use block_ir
+use block_gpu
+use ncpu_ir
+use ncpu_index
+use ncpu_kernel
+use ncpu_cpu
+use ncpu_gpu
+use ncpu_splice
+use project
+
+fn test_ncpu_kernel_4_targets_and_metal() void {
+    let msl = shader_transpile_stage(cs_ncpu_compile, "msl", "compute")
+    let glsl = shader_transpile_stage(cs_ncpu_compile, "glsl", "compute")
+    let hlsl = shader_transpile_stage(cs_ncpu_compile, "hlsl", "compute")
+    let wgsl = shader_transpile_stage(cs_ncpu_compile, "wgsl", "compute")
+    assert msl.len > 1000
+    assert glsl.len > 1000
+    assert hlsl.len > 1000
+    assert wgsl.len > 1000
+
+    if os_platform() == 1 {
+        let tmp_dir = "/tmp/nsc_ncpu_kernel_test_" + `{os_time_us()}`
+        os_make_dirs(tmp_dir)
+        let mpath = tmp_dir + "/ncpu_kernel.metal"
+        let apath = tmp_dir + "/ncpu_kernel.air"
+        os_write_file_atomic(mpath, msl)
+        let argv = "/usr/bin/xcrun\n-sdk\nmacosx\nmetal\n-Wno-unused-variable\n-c\n" + mpath + "\n-o\n" + apath
+        let rc = os_run(argv, "", 15000)
+        if rc != 0 {
+            print(`METAL FAIL rc={rc}:\n{os_run_output()}`)
+        }
+        os_remove_tree(tmp_dir)
+        assert rc == 0
+    }
+}
+
+fn test_ncpu_cpu_gpu_parity_full_language() void {
+    let sdk_src = "mod simd\n" +
+        "struct float3 { x: f32, y: f32, z: f32 }\n" +
+        "fn min(a: f32, b: f32) f32 { if a < b { return a }\n return b }\n" +
+        "fn min(a: i32, b: i32) i32 { if a < b { return a }\n return b }\n" +
+        "fn ops(+)(a: float3, b: float3) float3 { return float3 { a.x + b.x, a.y + b.y, a.z + b.z } }\n" +
+        "mod os\n" +
+        "ref fn os_time_us() u64\n"
+
+    let usr_src = "mod main\n" +
+        "use std\n" +
+        "use simd\n" +
+        "use os\n" +
+        "enum Mode : i32 { Idle = 0, Active = 3, Done }\n" +
+        "type Score = f64\n" +
+        "lit BASE_SCALE: f64 = 2.5d\n" +
+        "lit TAG_PREFIX = \"score=\"\n" +
+        "struct Particle { pos: float3, mass: f64, tag: i32 }\n" +
+        "let g_counter = 10\n" +
+        "fn bump_ref(v: ref i32, delta: i32) void {\n" +
+        "    v += delta\n" +
+        "}\n" +
+        "fn step_particle(p_in: Particle, dt: f64) Particle {\n" +
+        "    let p = p_in\n" +
+        "    let step_v = float3 { dt as f32, 1.0, 0.5 }\n" +
+        "    p.pos = p.pos + step_v\n" +
+        "    p.mass = p.mass * BASE_SCALE + 0.125d\n" +
+        "    return p\n" +
+        "}\n" +
+        "fn compute_summary(n: i32) str {\n" +
+        "    let arr = [i32](n)\n" +
+        "    for i in 0 to n {\n" +
+        "        if i == 1 { continue }\n" +
+        "        arr[i] = min(i * 3, 99)\n" +
+        "    }\n" +
+        "    let acc = 0\n" +
+        "    for x in arr {\n" +
+        "        if x > 50 { break }\n" +
+        "        acc += x\n" +
+        "    }\n" +
+        "    bump_ref(ref acc, Mode.Done)\n" +
+        "    g_counter = g_counter + acc\n" +
+        "    let p0 = Particle { pos: float3 { 1.0, 2.0, 3.0 }, mass: 4.0d, tag: 7 }\n" +
+        "    let p1 = step_particle(p0, 0.5d)\n" +
+        "    assert p0.pos.x == 1.0 && p1.pos.x == 1.5\n" +
+        "    let t_now = os_time_us()\n" +
+        "    let sc: Score = p1.mass + ((t_now & 0ul) as f64)\n" +
+        "    return `{TAG_PREFIX}{g_counter}:{sc}`\n" +
+        "}\n"
+
+    let full_src = sdk_src + usr_src
+    let nm = nidx_index_module(full_src, [i32](0), sdk_src.len)
+    assert nm.job_count == 6
+
+    let meta_cpu = [i32](nm.job_count * NMETA_STRIDE)
+    let consts_cpu = [i32](nm.total_const_words)
+    let code_cpu = [i32](nm.total_code_words)
+    ncpu_compile_all_cpu(nm, meta_cpu, consts_cpu, code_cpu)
+
+    for lane in 0 to nm.job_count {
+        let mb = lane * NMETA_STRIDE
+        assert meta_cpu[mb + 0] == BST_OK
+        assert meta_cpu[mb + 5] > 0
+    }
+
+    if ngpu_init() {
+        let meta_gpu = [i32](nm.job_count * NMETA_STRIDE)
+        let consts_gpu = [i32](nm.total_const_words)
+        let code_gpu = [i32](nm.total_code_words)
+        assert ngpu_compile(nm, meta_gpu, consts_gpu, code_gpu, false)
+
+        for lane in 0 to nm.job_count {
+            let mb = lane * NMETA_STRIDE
+            for w in 0 to NMETA_STRIDE {
+                assert meta_cpu[mb + w] == meta_gpu[mb + w]
+            }
+            let nconst = meta_cpu[mb + 4]
+            let ncode = meta_cpu[mb + 5]
+            let code_base = meta_cpu[mb + 6]
+            let const_base = meta_cpu[mb + 7]
+            for c in 0 to nconst * NCONST_STRIDE {
+                assert consts_cpu[const_base + c] == consts_gpu[const_base + c]
+            }
+            for u in 0 to ncode {
+                assert code_cpu[code_base + u] == code_gpu[code_base + u]
+            }
+        }
+        ngpu_shutdown()
+        bgpu_shutdown()
+    }
+}
+
+fn test_ncpu_end_to_end_splice_and_run() void {
+    let ns_bin = prj_find_ns_bin()
+    let lib_dir = prj_find_sdk_lib_dir(ns_bin)
+    let host_src = "use std\n" +
+        "use simd\n" +
+        "use os\n" +
+        "enum Phase : i32 { Warm = 2, Run = 5 }\n" +
+        "type Weight = f64\n" +
+        "lit HALF_STEP = 0.5d\n" +
+        "lit SCALE_D: f64 = 3.0d * HALF_STEP\n" +
+        "struct Body { pos: float3, w: Weight, id: i32 }\n" +
+        "let g_accum = 100\n" +
+        "fn add_ref(x: ref i32, d: i32) void {\n" +
+        "    x += d\n" +
+        "}\n" +
+        "fn move_body(b_in: Body, dx: f32) Body {\n" +
+        "    let b = b_in\n" +
+        "    b.pos = b.pos + float3 { dx, 2.0, -1.0 }\n" +
+        "    b.w = b.w * SCALE_D + 0.5d\n" +
+        "    return b\n" +
+        "}\n" +
+        "fn churn_scope_once(iter: i32) i32 {\n" +
+        "    let tmp = [i32](16)\n" +
+        "    tmp[0] = iter\n" +
+        "    tmp[15] = iter + 1\n" +
+        "    let s = `k={tmp[0]}:{tmp[15]}`\n" +
+        "    return s.len + tmp[0]\n" +
+        "}\n" +
+        "fn verify_all() void {\n" +
+        "    let b0 = Body { pos: float3 { 1.0, 3.0, 5.0 }, w: 4.0d, id: 9 }\n" +
+        "    let b1 = move_body(b0, 2.5)\n" +
+        "    assert b0.pos.x == 1.0\n" +
+        "    assert b1.pos.x == 3.5 && b1.pos.y == 5.0 && b1.pos.z == 4.0\n" +
+        "    assert b1.w == 6.5d\n" +
+        "    let v = 7\n" +
+        "    add_ref(ref v, Phase.Run)\n" +
+        "    assert v == 12\n" +
+        "    g_accum += min(v, 99)\n" +
+        "    assert g_accum == 112\n" +
+        "    let total = 0\n" +
+        "    for i in 0 to 4000 {\n" +
+        "        total += churn_scope_once(i) & 1\n" +
+        "    }\n" +
+        "    assert total > 0\n" +
+        "    let msg = `DONE:{g_accum}:{b1.w}`\n" +
+        "    assert msg == \"DONE:112:6.50\"\n" +
+        "    print(msg + \"\\n\")\n" +
+        "}\n" +
+        "verify_all()\n"
+
+    let sdk_src = "mod simd\n" + os_read_file(lib_dir + "/simd.ns") + "\n" +
+        "mod os\n" + os_read_file(lib_dir + "/os.ns") + "\n" +
+        "mod __app\n"
+    let full_src = sdk_src + host_src
+    let nm = nidx_index_module(full_src, [i32](0), sdk_src.len)
+    let meta = [i32](nm.job_count * NMETA_STRIDE + 8)
+    let consts = [i32](nm.total_const_words)
+    let code = [i32](nm.total_code_words)
+    let tms = [f64](3)
+    assert nspl_compile_module(nm, "verify", meta, consts, code, tms, false)
+
+    let tmp_dir = "/tmp/nsc_ncpu_e2e_" + `{os_time_us()}`
+    os_make_dirs(tmp_dir)
+    let src_p = tmp_dir + "/app.ns"
+    let skip_p = tmp_dir + "/app.ncpuskip"
+    let raw_p = tmp_dir + "/raw.nsc"
+    let out_p = tmp_dir + "/spliced.nsc"
+    os_write_file_atomic(src_p, host_src)
+    let skip_txt = nspl_build_skip_text(nm, meta, code)
+    os_write_file_atomic(skip_p, skip_txt)
+
+    let rc_build = os_run("/usr/bin/env\nNS_NCPU_SKIP=" + skip_p + "\n" + ns_bin + "\n--cpu\n" + src_p + "\n-o\n" + raw_p, os_cwd(), 30000)
+    if rc_build != 0 {
+        print(`HOST BUILD FAIL:\n{os_run_output()}`)
+    }
+    assert rc_build == 0
+
+    let hsz = os_file_size(raw_p) as i32
+    let hbytes = [u8](hsz)
+    assert os_read_file_bytes(raw_p, hbytes, hsz) == (hsz as i64)
+
+    let sp = nspl_splice_image(hbytes, src_p, nm, meta, consts, code)
+    assert sp.ok
+    // All 4 user fns + reached simd fns spliced (only __module_init stays on host!)
+    assert sp.spliced_fns >= 4
+    assert os_write_file_bytes_atomic(out_p, sp.bytes, sp.bytes.len) == 1
+
+    let rc_run = os_run(ns_bin + "\nrun\n" + out_p, os_cwd(), 30000)
+    let run_out = os_run_output()
+    os_remove_tree(tmp_dir)
+    if rc_run != 0 {
+        print(`SPLICED RUN FAIL rc={rc_run}:\n{run_out}`)
+    }
+    assert rc_run == 0
+    assert substr(run_out, 0, 13) == "DONE:112:6.50"
+    ngpu_shutdown()
+    bgpu_shutdown()
+}
+
+test_ncpu_kernel_4_targets_and_metal()
+test_ncpu_cpu_gpu_parity_full_language()
+test_ncpu_end_to_end_splice_and_run()
+print("ncpu_compiler_test: ALL PASSED")

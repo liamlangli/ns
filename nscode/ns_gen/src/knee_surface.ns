@@ -1,0 +1,87 @@
+use simd
+use std
+
+// A coarse triangle spanning the knee can fold through the patella when
+// its endpoints rotate apart. Split it on the joint plane before skinning.
+// Only the transparent pass reads the extra rows after the original mesh.
+let envelope_first = 0
+let envelope_count = 0
+let envelope_vertices = 0
+
+fn envelope_triangle(a: i32, b: i32, c: i32) {
+    let index = envelope_first + envelope_count
+    mesh.indices[index] = a
+    mesh.indices[index + 1] = b
+    mesh.indices[index + 2] = c
+    envelope_count += 3
+}
+
+fn knee_edge(a: i32, b: i32, joint: i32) i32 {
+    // Keep shared edge intersections identical across both triangle windings.
+    let x = a * VERTEX_WORDS
+    let y = b * VERTEX_WORDS
+    if a > b {
+        x = b * VERTEX_WORDS
+        y = a * VERTEX_WORDS
+    }
+    let t = (mesh.joints[joint].y - mesh.data[x + 1]) / (mesh.data[y + 1] - mesh.data[x + 1])
+    let at = envelope_vertices * VERTEX_WORDS
+    for i in 0 to 11 {
+        mesh.data[at + i] = mesh.data[x + i] + t * (mesh.data[y + i] - mesh.data[x + i])
+    }
+    mesh.data[at + 11] = (joint - 1) as f32
+    mesh.data[at + 12] = joint as f32
+    mesh.data[at + 13] = 0.0
+    mesh.data[at + 14] = 0.0
+    mesh.data[at + 15] = 0.5
+    mesh.data[at + 16] = 0.5
+    mesh.data[at + 17] = 0.0
+    mesh.data[at + 18] = 0.0
+    envelope_vertices += 1
+    return envelope_vertices - 1
+}
+
+fn split_knee(a: i32, b: i32, c: i32, joint: i32) {
+    // A lies on one side of the plane, B and C on the other.
+    let ab = knee_edge(a, b, joint)
+    let ac = knee_edge(a, c, joint)
+    envelope_triangle(a, ab, ac)
+    envelope_triangle(ab, b, c)
+    envelope_triangle(ab, c, ac)
+}
+
+fn prepare_envelope() {
+    envelope_vertices = mesh.count
+    envelope_first = 0
+    envelope_count = mesh.surface_indices
+    if mesh.lod != 0 { return }
+    let first = mesh.index_count
+    envelope_first = first
+    envelope_count = 0
+    for i in 0 to (mesh.surface_indices / 3) {
+        if envelope_vertices + 2 > MAX_VERTICES || first + envelope_count + 9 > MAX_INDICES {
+            envelope_vertices = mesh.count
+            envelope_first = 0
+            envelope_count = mesh.surface_indices
+            return
+        }
+        let a = mesh.indices[i * 3]
+        let b = mesh.indices[i * 3 + 1]
+        let c = mesh.indices[i * 3 + 2]
+        let joint = 11
+        if mesh.data[a * VERTEX_WORDS] < 0.0 { joint = 18 }
+        let y = mesh.joints[joint].y
+        let high_a = mesh.data[a * VERTEX_WORDS + 1] > y
+        let high_b = mesh.data[b * VERTEX_WORDS + 1] > y
+        let high_c = mesh.data[c * VERTEX_WORDS + 1] > y
+        if high_a == high_b && high_b == high_c {
+            envelope_triangle(a, b, c)
+        } else if high_b == high_c {
+            split_knee(a, b, c, joint)
+        } else if high_a == high_c {
+            split_knee(b, c, a, joint)
+        } else {
+            split_knee(c, a, b, joint)
+        }
+    }
+}

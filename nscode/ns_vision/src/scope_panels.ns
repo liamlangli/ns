@@ -231,7 +231,7 @@ fn draw_scope_panel_fallback(p: vision_panel) {
     let y: f32 = 40.0
     let w = p.width
     let h = p.height
-    // Neutral monochrome dark surface per doc/ns_style.md (#121212 / #191919).
+    // Neutral monochrome dark surface per doc/ns_style_high_contrast.md (#121212 / #191919).
     plate(x, y, w, h, 4.0, float4 { 0.071, 0.071, 0.071, 0.96 })
     ring(x, y, w, h, 4.0, float4 { 0.267, 0.267, 0.267, 0.9 }, 1.5)
 

@@ -1,0 +1,174 @@
+use os
+use std
+use simd
+
+lit BONE_COUNT = 54
+lit SOURCE_WORDS = 30
+lit VERTEX_WORDS = 19
+lit MAX_VERTICES = 5600
+lit MAX_INDICES = 30000
+lit EYE_BASE = BONE_COUNT * 16
+lit TIP_BASE = EYE_BASE + 30
+lit LOD_BASE = TIP_BASE + 150
+lit HEADER_BYTES = 4 + BONE_COUNT * 24
+
+// Each source row contains base XYZ, three XYZ morph deltas and canonical
+// XYZ. Surface rows also carry UV, four joint IDs, four weights, seam ID,
+// transferred normal and ambient occlusion.
+struct forma_asset {
+    words: [f32],
+    names: [str],
+    levels: [i32]
+}
+
+fn asset_word(bytes: [u8], i: i32) u32 {
+    return (bytes[i] as u32) | ((bytes[i + 1] as u32) << 8u) |
+        ((bytes[i + 2] as u32) << 16u) | ((bytes[i + 3] as u32) << 24u)
+}
+
+fn bone_name(bytes: [u8], index: i32) str {
+    let alphabet = "-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz"
+    let name = ""
+    for i in 0 to 24 {
+        let ch = bytes[4 + index * 24 + i] as i32
+        if ch == 0 { break }
+        if ch < 45 || ch > 122 { return "" }
+        name += substr(alphabet, ch - 45, 1)
+    }
+    return name
+}
+
+fn load_forma(file: str) forma_asset {
+    let path = "assets/" + file
+    if os_path_kind(path) != 1 { path = "nscode/ns_gen/assets/" + file }
+    let size = os_file_size(path) as i32
+    let empty = forma_asset { [f32](0), [str](0), [i32](0) }
+    if size < HEADER_BYTES + LOD_BASE * 4 || size > 1500000 { return empty }
+    let bytes = [u8](size)
+    if os_read_file_bytes(path, bytes, size) != (size as i64) { return empty }
+    if asset_word(bytes, 0) != 0x3147534eu { return empty }
+    let names = [str](BONE_COUNT)
+    for i in 0 to BONE_COUNT { names[i] = bone_name(bytes, i) }
+    let data = [f32]((size - HEADER_BYTES) / 4)
+    for i in 0 to data.len {
+        data[i] = f32_from_bits(asset_word(bytes, HEADER_BYTES + i * 4))
+    }
+    let levels = [i32](3)
+    let cursor = LOD_BASE
+    for i in 0 to 3 {
+        if cursor + 2 > data.len { return empty }
+        let count = data[cursor] as i32
+        let indices = data[cursor + 1] as i32
+        if count < 1 || count > 5288 || indices < 3 || indices > 28560 { return empty }
+        levels[i] = cursor
+        cursor += 2 + count * SOURCE_WORDS + indices
+    }
+    if cursor != data.len { return empty }
+    return forma_asset { data, names, levels }
+}
+
+let bases = [forma_asset](2)
+
+fn load_models() bool {
+    bases[0] = load_forma("male.bin")
+    bases[1] = load_forma("female.bin")
+    return bases[0].levels.len == 3 && bases[1].levels.len == 3
+}
+
+// Indexed bind mesh. Each output row holds XYZ, normal, linear RGB, UV,
+// four joint IDs and four normalized weights. Poses never mutate these rows.
+struct gen_mesh {
+    data: [f32],
+    count: i32,
+    indices: [i32],
+    index_count: i32,
+    surface_indices: i32,
+    lod: i32,
+    joints: [float3],
+    tips: [float3],
+    eye_center: float3,
+    names: [str],
+    parents: [i32],
+    sums: [float3],
+    normals: [float3],
+    scale: f32,
+    ground: f32
+}
+
+fn new_mesh() gen_mesh {
+    return gen_mesh {
+        data: [f32](MAX_VERTICES * VERTEX_WORDS), indices: [i32](MAX_INDICES),
+        joints: [float3](BONE_COUNT), tips: [float3](10), parents: [i32](BONE_COUNT),
+        sums: [float3](13380), normals: [float3](MAX_VERTICES)
+    }
+}
+
+fn xyz(data: [f32], at: i32) float3 {
+    return float3 { data[at], data[at + 1], data[at + 2] }
+}
+
+fn set_xyz(data: [f32], at: i32, p: float3) {
+    data[at] = p.x
+    data[at + 1] = p.y
+    data[at + 2] = p.z
+}
+
+fn absolute(x: f32) f32 {
+    if x < 0.0 { return 0.0 - x }
+    return x
+}
+
+fn rgb(hex: u32) float3 {
+    let r = ((hex >> 16u) & 255u) as f32 / 255.0
+    let g = ((hex >> 8u) & 255u) as f32 / 255.0
+    let b = (hex & 255u) as f32 / 255.0
+    return float3 { r * r, g * g, b * b }
+}
+
+fn copy_skin(data: [f32], row: i32, out: [f32], at: i32) {
+    for j in 0 to 4 {
+        out[at + 11 + j] = data[row + 17 + j]
+        out[at + 15 + j] = data[row + 21 + j]
+    }
+}
+
+// Face areas are measured in square metres. Small triangles on eyelids
+// and fingers fall below the generic SIMD unit-vector cutoff.
+fn face_direction(n: float3) float3 {
+    let magnitude = length(n)
+    if magnitude == 0.0 { return n }
+    return n * (1.0 / magnitude)
+}
+
+fn accumulate_normals(m: ref gen_mesh) {
+    for i in 0 to (m.index_count / 3) {
+        let a = m.indices[i * 3]
+        let b = m.indices[i * 3 + 1]
+        let c = m.indices[i * 3 + 2]
+        let p = xyz(m.data, a * VERTEX_WORDS)
+        let n = cross(xyz(m.data, b * VERTEX_WORDS) - p, xyz(m.data, c * VERTEX_WORDS) - p)
+        m.normals[a] = m.normals[a] + n
+        m.normals[b] = m.normals[b] + n
+        m.normals[c] = m.normals[c] + n
+    }
+}
+
+// Average across UV seams only, then mix back the original dense normals.
+fn finish_normals(m: ref gen_mesh, src: [f32], first: i32) {
+    let zero = float3 { 0.0, 0.0, 0.0 }
+    for i in 0 to m.count {
+        m.normals[i] = zero
+        m.sums[src[first + i * SOURCE_WORDS + 25] as i32] = zero
+    }
+    accumulate_normals(m)
+    for i in 0 to m.count {
+        let id = src[first + i * SOURCE_WORDS + 25] as i32
+        m.sums[id] = m.sums[id] + face_direction(m.normals[i])
+    }
+    for i in 0 to m.count {
+        let id = src[first + i * SOURCE_WORDS + 25] as i32
+        let at = i * VERTEX_WORDS + 3
+        let n = face_direction(m.sums[id]) * 0.26 + xyz(m.data, at) * 0.74
+        set_xyz(m.data, at, normalize(n))
+    }
+}

@@ -1,0 +1,67 @@
+// Run from the repository root with ns run tools/export_ui_icons.ns.
+// A site can use <svg><use href="ui-icons.svg#folder-open"/></svg>.
+// Opening the same file directly shows all supported names.
+use ui_icons
+use std
+use os
+
+fn svg_strokes(path: [i32]) str {
+    let result = ""
+    let command = "M"
+    let i = 0
+    loop i < path.len {
+        let x = path[i]
+        i += 1
+        if x == -1 {
+            command = "M"
+            continue
+        }
+        if x == -2 {
+            let cx = path[i]
+            let cy = path[i + 1]
+            let r = path[i + 2]
+            if r == 0 {
+                result += `<circle cx="{cx}" cy="{cy}" r=".86" fill="currentColor" stroke="none"/>`
+            } else {
+                result += `<circle cx="{cx}" cy="{cy}" r="{r}"/>`
+            }
+            i += 3
+            command = "M"
+            continue
+        }
+        let y = path[i]
+        i += 1
+        if command == "M" {
+            result += `<path d="M{x} {y}`
+            command = "L"
+        } else { result += `L{x} {y}` }
+        if i == path.len || path[i] < 0 {
+            result += "\"/>"
+            command = "M"
+        }
+    }
+    return result
+}
+
+fn svg_symbol(code: i32) str {
+    let name = ui_icon_names[code]
+    let strokes = svg_strokes(ui_icon_path(code))
+    return `<symbol id="{name}" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.72" stroke-linecap="round" stroke-linejoin="round">{strokes}</g></symbol>` + "\n"
+}
+
+fn svg_preview(code: i32) str {
+    let name = ui_icon_names[code]
+    let x = code % 6 * 144 + 84
+    let y = code / 6 * 88 + 36
+    return `<g transform="translate({x} {y})"><use href="#{name}" x="-14" width="28" height="28"/><text y="50">{name}</text></g>` + "\n"
+}
+
+fn main() {
+    let height = ((UI_ICON_COUNT + 5) / 6) * 88 + 28
+    let svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 888 {height}">` + "\n"
+    for i in 0 to UI_ICON_COUNT { svg += svg_symbol(i) }
+    svg += `<rect width="100%" height="100%" fill="#f1f2f3"/><g font-family="monospace" font-size="12" text-anchor="middle" color="#212224" fill="#393b40">`
+    for i in 0 to UI_ICON_COUNT { svg += svg_preview(i) }
+    svg += "</g></svg>\n"
+    assert os_write_file_atomic("bin/ui-icons.svg", svg) == 1
+}

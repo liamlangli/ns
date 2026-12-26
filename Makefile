@@ -440,6 +440,7 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	$(NS_BINDIR)/gpu_frame_write_test
 	$(NS_METAL_PSO_TEST)
 	$(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_BINDIR)/desktop_metal_test,)
+	$(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_BINDIR)/desktop_osx_window_test,)
 	$(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_BINDIR)/view_osx_terminate_test,)
 	$(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_BINDIR)/view_osx_scroll_test,)
 	$(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_BINDIR)/view_osx_titlebar_test,)
@@ -477,6 +478,7 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	sh nscode/ns_cook/test/integration.sh
 	sh test/ns_check_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_install_test.sh
+	node test/ns_wasm_codegen_test.mjs "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_wasm_project_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_cross_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/io_apple_compile.sh
@@ -525,6 +527,10 @@ ifeq ($(NS_OS), $(NS_DARWIN))
 test: $(NS_BINDIR)/desktop_metal_test
 $(NS_BINDIR)/desktop_metal_test: test/desktop_metal_test.m lib/src/gpu.metal.m lib/src/gpu.c lib/include/gpu.h $(NS_HEADERS) $(NS_LIB)
 	$(Q)$(call ns_step,LINK,$@,quiet) $(NS_CC) -o $@ $< lib/src/gpu.c $(NS_LIB_INC) $(NS_CFLAGS) -L$(NS_BINDIR) -lns -framework Foundation -framework Metal -framework MetalKit -framework QuartzCore -framework CoreVideo $(NS_LDFLAGS) -undefined dynamic_lookup $(NS_UI_TEST_LDFLAGS)
+
+test: $(NS_BINDIR)/desktop_osx_window_test
+$(NS_BINDIR)/desktop_osx_window_test: test/desktop_osx_window_test.m lib/src/desktop.osx.m lib/include/desktop.h $(NS_HEADERS) $(NS_LIB_HEADERS) $(NS_LIB)
+	$(Q)$(call ns_step,LINK,$@,quiet) $(NS_CC) -fobjc-arc -Wno-deprecated-declarations -o $@ $< $(NS_LIB_INC) $(NS_CFLAGS) -framework Cocoa -framework ScreenCaptureKit -framework ApplicationServices -framework Carbon -framework CoreMedia -framework CoreVideo -framework MetalKit -framework QuartzCore $(NS_LDFLAGS) -undefined dynamic_lookup $(NS_UI_TEST_LDFLAGS)
 
 NS_VIEW_TEST_OBJS = $(filter-out $(NS_BINDIR)/lib/view.osx.o,$(NS_VIEW_OBJS))
 test: $(NS_BINDIR)/view_osx_terminate_test
@@ -591,7 +597,7 @@ install: all
 	$(Q)cp $(NS_EMBED_RUNTIME_SRCS) "$(NS_INSTALL_ROOT)"/share/ns-runtime/src/
 	$(Q)cp $(NS_NATIVE_RT_OBJ) "$(NS_INSTALL_ROOT)"/lib/ns_native_rt.o
 	$(Q)$(NS_CP) include/. "$(NS_INSTALL_ROOT)"/share/ns-runtime/include/
-	$(Q)cp lib/std.ns lib/nn.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns lib/os.ns lib/gpu.ns lib/io.ns \
+	$(Q)cp lib/std.ns lib/nn.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns lib/ui_icons.ns lib/os.ns lib/gpu.ns lib/io.ns \
 		lib/net.ns lib/http.ns lib/compress.ns lib/audio.ns lib/desktop.ns lib/scope.ns \
 		lib/json.ns lib/archive.ns lib/nsfont.ns lib/font.ns \
 		lib/safetensors.ns \

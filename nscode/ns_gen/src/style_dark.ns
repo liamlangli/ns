@@ -1,0 +1,94 @@
+use ui
+use ui_icons
+
+// ns_style_dark. All sizes are logical points and colors are 0xAABBGGRR.
+lit INK = 0xff272727u
+lit BRIGHT = 0xffedededu
+lit MUTED = 0xffb7b7b7u
+lit DIM = 0xffa9a9a9u
+lit PANEL = 0xff2d2d2du
+lit FOLDER_BG = 0xff383838u
+lit FIELD = 0xff222222u
+lit HOVER = 0xff444444u
+lit SELECTED = 0xffcfcfcfu
+lit TRACK = 0xff5d5d5du
+lit LABEL_W = 84.0
+lit FOLDER_H = 30.0
+lit FOLDER_PAD = 4.5
+lit MENU_ROW = 26.0
+lit PANE_PAD = 15.0
+lit PLAYER_H = 68.0
+
+fn rounded(x: f64, y: f64, w: f64, h: f64, radius: f64, fill: u32) {
+    ui_fill_round_rect(renderer, x, y, w, h, radius, fill, 0.65)
+}
+
+// Round only the outer silhouette. Inside it, folder titles use flat bands.
+fn panel(x: f64, y: f64, w: f64, h: f64) {
+    if over(x, y, w, h) { blocked = true }
+    rounded(x, y, w, h, 6.0, PANEL)
+}
+
+fn dark_heading(x: f64, y: f64, w: f64, h: f64, hover: bool, top_radius: f64) {
+    let fill = FOLDER_BG
+    if hover { fill = HOVER }
+    ui_fill_round_rect_per_corner(renderer, x, y, w, h, top_radius, top_radius, 0.0, 0.0, fill, 0.0)
+}
+
+fn caption(x: f64, cy: f64, text: str, px: f64, color: u32, font: i32) {
+    let top = ui_text_v_center_y(renderer, cy - 12.0, 24.0, px, font)
+    ui_draw_text(renderer, x, top, text, px, color, font)
+}
+
+fn center(cx: f64, cy: f64, text: str, px: f64, color: u32) {
+    let width = ui_text_width(renderer, text, px, UI_FONT_MAIN)
+    caption(cx - width * 0.5, cy, text, px, color, UI_FONT_MAIN)
+}
+
+fn label(x: f64, cy: f64, text: str) {
+    caption(x, cy, text, 12.0, MUTED, UI_FONT_MAIN)
+}
+
+fn icon(code: i32, cx: f64, cy: f64, size: f64, tint: u32) {
+    ui_icon_draw(renderer, icons, code, cx - size * 0.5, cy - size * 0.5, size, tint)
+}
+
+fn tool(cx: f64, cy: f64, code: i32, tint: u32, enabled: bool, selected: bool) bool {
+    let hover = hit(cx - 15.0, cy - 14.0, 30.0, 28.0)
+    let color = tint
+    if !enabled { color = 0x48ffffffu }
+    if enabled && hover {
+        rounded(cx - 13.0, cy - 12.0, 26.0, 24.0, 3.0, HOVER)
+        color = BRIGHT
+    }
+    icon(code, cx, cy, 16.0, color)
+    if selected { rounded(cx - 5.0, cy + 11.0, 10.0, 2.0, 1.0, BRIGHT) }
+    return enabled && hover && pressed
+}
+
+// A single neutral track and a flat thumb. Reserve the entire row for input.
+fn dark_rail(x: f64, cy: f64, w: f64, fraction: f64, active: bool) {
+    let color = SELECTED
+    if active { color = BRIGHT }
+    rounded(x, cy - 1.0, w, 2.0, 1.0, TRACK)
+    rounded(x + (w - 6.0) * fraction, cy - 7.0, 6.0, 14.0, 1.0, color)
+}
+
+fn dark_readout(right: f64, cy: f64, text: str, active: bool) {
+    let color = SELECTED
+    if active {
+        rounded(right - 64.0, cy - 10.0, 64.0, 20.0, 3.0, FIELD)
+        color = BRIGHT
+    }
+    let width = ui_text_width(renderer, text, 11.0, UI_FONT_MONO)
+    caption(right - 5.0 - width, cy, text, 11.0, color, UI_FONT_MONO)
+}
+
+fn dark_select(x: f64, cy: f64, w: f64, text: str, active: bool) {
+    let fill = FIELD
+    if active { fill = HOVER }
+    let h = row_h - 5.0
+    rounded(x, cy - h * 0.5, w, h, 3.0, fill)
+    caption(x + 8.0, cy, text, 12.0, BRIGHT, UI_FONT_MAIN)
+    icon(UI_ICON_CHEVRON_DOWN, x + w - 12.0, cy, 12.0, MUTED)
+}

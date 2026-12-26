@@ -1,0 +1,134 @@
+use os
+use std
+use simd
+
+// OpenSim preview geometry. The five axial parts are unique. Other parts
+// share one source between sides but have separate vertices and skinning.
+lit ANATOMY_VERTICES = 47467
+lit ANATOMY_INDICES = 155499
+lit PART_WORDS = 7
+lit SPINE = 0
+lit RIBS = 1
+lit SKULL = 2
+lit JAW = 3
+lit SACRUM = 4
+lit PELVIS = 5
+lit CLAVICLE = 6
+lit SCAPULA = 7
+lit HUMERUS = 8
+lit RADIUS = 9
+lit ULNA = 10
+lit FEMUR = 11
+lit TIBIA = 12
+lit FIBULA = 13
+lit PATELLA = 14
+lit TALUS = 15
+lit FOOT = 16
+lit TOES = 17
+lit FINGERS = 18
+lit CARPUS = 37
+lit PART_COUNT = 38
+
+struct bone_part {
+    first: i32,
+    count: i32,
+    base: i32,
+    origin: float3,
+    end: float3
+}
+
+let parts = [bone_part](PART_COUNT * 2)
+let source_bones = [f32](0)
+let anatomy = gen_mesh {}
+let seam = [i32](0)
+
+fn load_part(id: i32, side: i32, at: i32, n: i32, indices: i32) bool {
+    let base = anatomy.count
+    if base + n > ANATOMY_VERTICES || anatomy.index_count + indices > ANATOMY_INDICES { return false }
+    parts[id + side * PART_COUNT] = bone_part { at + 8, n, base, xyz(source_bones, at + 2), xyz(source_bones, at + 5) }
+    for i in 0 to n {
+        let row = at + 8 + i * PART_WORDS
+        let shared = source_bones[row + 6] as i32
+        if shared < 0 || shared >= n { return false }
+        seam[base + i] = base + shared
+        let dst = (base + i) * VERTEX_WORDS
+        let ao = source_bones[row + 3]
+        set_xyz(anatomy.data, dst + 6, float3 { ao, ao, ao })
+        anatomy.data[dst + 9] = source_bones[row + 4]
+        anatomy.data[dst + 10] = source_bones[row + 5]
+    }
+    let start = at + 8 + n * PART_WORDS
+    for i in 0 to indices {
+        let k = source_bones[start + i] as i32
+        if k < 0 || k >= n { return false }
+        let dst = anatomy.index_count + i
+        if side == 1 && i % 3 == 1 { dst += 1 }
+        if side == 1 && i % 3 == 2 { dst -= 1 }
+        anatomy.indices[dst] = base + k
+    }
+    anatomy.count += n
+    anatomy.index_count += indices
+    return true
+}
+
+fn read_anatomy() bool {
+    let file = "assets/anatomy.bin"
+    if os_path_kind(file) != 1 { file = "nscode/ns_gen/assets/anatomy.bin" }
+    let size = os_file_size(file) as i32
+    if size < 4 || size > 1600000 || size % 4 != 0 { return false }
+    let bytes = [u8](size)
+    if os_read_file_bytes(file, bytes, size) != (size as i64) || asset_word(bytes, 0) != 0x3141534eu { return false }
+    source_bones = [f32](size / 4 - 1)
+    for i in 0 to source_bones.len { source_bones[i] = f32_from_bits(asset_word(bytes, 4 + i * 4)) }
+    return true
+}
+
+fn load_anatomy() bool {
+    if !read_anatomy() { return false }
+    anatomy = gen_mesh {
+        data: [f32](ANATOMY_VERTICES * VERTEX_WORDS), indices: [i32](ANATOMY_INDICES),
+        sums: [float3](ANATOMY_VERTICES), normals: [float3](ANATOMY_VERTICES)
+    }
+    seam = [i32](ANATOMY_VERTICES)
+    let at = 0
+    for id in 0 to PART_COUNT {
+        if at + 8 > source_bones.len { return false }
+        let n = source_bones[at] as i32
+        let indices = source_bones[at + 1] as i32
+        if n < 1 || n > ANATOMY_VERTICES || indices < 3 || indices > ANATOMY_INDICES || indices % 3 != 0 { return false }
+        let next = at + 8 + n * PART_WORDS + indices
+        if next > source_bones.len || !load_part(id, 0, at, n, indices) { return false }
+        if id >= PELVIS && !load_part(id, 1, at, n, indices) { return false }
+        at = next
+    }
+    return at == source_bones.len && anatomy.count == ANATOMY_VERTICES && anatomy.index_count == ANATOMY_INDICES
+}
+
+fn surface_point(part: bone_part, i: i32) float3 {
+    return xyz(source_bones, part.first + i * PART_WORDS)
+}
+
+fn bone_vertex(index: i32, p: float3, a: i32, b: i32, weight: f32) {
+    let at = index * VERTEX_WORDS
+    set_xyz(anatomy.data, at, p)
+    anatomy.data[at + 11] = a as f32
+    anatomy.data[at + 12] = b as f32
+    anatomy.data[at + 15] = 1.0 - weight
+    anatomy.data[at + 16] = weight
+}
+
+fn anatomy_normals() {
+    let zero = float3 { 0.0, 0.0, 0.0 }
+    for i in 0 to anatomy.count {
+        anatomy.sums[i] = zero
+        anatomy.normals[i] = zero
+    }
+    accumulate_normals(ref anatomy)
+    for i in 0 to anatomy.count {
+        let id = seam[i]
+        anatomy.sums[id] = anatomy.sums[id] + face_direction(anatomy.normals[i])
+    }
+    for i in 0 to anatomy.count {
+        set_xyz(anatomy.data, i * VERTEX_WORDS + 3, face_direction(anatomy.sums[seam[i]]))
+    }
+}

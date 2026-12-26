@@ -220,7 +220,7 @@ cp src/ns_fmt.c src/ns_type.c src/ns_profile.c src/ns_os.c \
    src/ns_vm_print.c src/ns_shader.c src/ns_wgsl.c src/ns_native_rt.c src/ns_cpu.c \
    "$install_root/share/ns-runtime/src/"
 
-cp lib/std.ns lib/nn.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns \
+cp lib/std.ns lib/nn.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns lib/ui_icons.ns \
    lib/os.ns lib/gpu.ns lib/io.ns lib/net.ns lib/compress.ns \
    lib/audio.ns lib/json.ns lib/archive.ns lib/nsfont.ns lib/font.ns \
    "$install_root/share/ns-runtime/ref/"

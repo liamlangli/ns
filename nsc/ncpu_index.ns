@@ -1,0 +1,2481 @@
+// nsc/ncpu_index.ns
+// Whole-module symbol, struct, enum, lit, global, FFI, overload, and literal
+// indexer for nsc's full-language GPU NSCPU compiler. Packs flat O(1) hash
+// tables and size-sorted per-function scratch budgets for GPU execution.
+
+use std
+use block_ir
+use block_index
+use shader_ir
+use shader_index
+use ncpu_ir
+
+struct ncpu_module {
+    src: str,
+    src_len: i32,
+    sdk_len: i32,
+    src_words: [i32],
+    tables: [i32],
+    work_init: [i32],
+    job_count: i32,
+    total_work_words: i32,
+    total_const_words: i32,
+    total_code_words: i32,
+    callable_count: i32,
+    callable_names: [str],
+    callable_mods: [str],
+    callable_kinds: [i32],
+    callable_targets: [i32],
+    callable_poff: [i32],
+    callable_pcnt: [i32],
+    callable_ret: [i32],
+    callable_is_sdk: [i32],
+    param_ntys: [i32],
+    job_callables: [i32],
+    global_count: i32,
+    global_names: [str],
+    str_count: i32,
+    strings: [str]
+}
+
+struct nidx_num {
+    ok: bool,
+    is_flt: bool,
+    suf_nty: i32,
+    lo: i32,
+    hi: i32,
+    f32b: i32,
+    fv64: f64
+}
+
+fn nidx_rt_name(rt_id: i32) str {
+    if rt_id == NRT_ALLOC { return "ns_rt_alloc" }
+    if rt_id == NRT_CLONE { return "ns_rt_clone" }
+    if rt_id == NRT_ARRAY_NEW { return "ns_rt_array_new" }
+    if rt_id == NRT_STRCAT { return "ns_rt_strcat" }
+    if rt_id == NRT_STRCMP { return "ns_rt_strcmp" }
+    if rt_id == NRT_FMODF { return "ns_rt_fmodf" }
+    if rt_id == NRT_FMOD { return "ns_rt_fmod" }
+    if rt_id == NRT_ITOS { return "ns_rt_itos" }
+    if rt_id == NRT_UTOS { return "ns_rt_utos" }
+    if rt_id == NRT_BTOS { return "ns_rt_btos" }
+    if rt_id == NRT_FMTF { return "ns_rt_fmtf" }
+    if rt_id == NRT_FP4_ENCODE { return "ns_rt_fp4_encode" }
+    if rt_id == NRT_FP4_DECODE { return "ns_rt_fp4_decode" }
+    if rt_id == NRT_SCOPE_ENTER { return "ns_rt_scope_enter" }
+    if rt_id == NRT_SCOPE_LEAVE { return "ns_rt_scope_leave" }
+    if rt_id == NRT_PROMOTE_STR { return "ns_rt_promote_str" }
+    if rt_id == NRT_PROMOTE_BLOCK { return "ns_rt_promote_block" }
+    if rt_id == NRT_PIN { return "ns_rt_pin" }
+    if rt_id == NRT_PIN_STR { return "ns_rt_pin_str" }
+    if rt_id == NRT_PIN_ARRAY { return "ns_rt_pin_array" }
+    if rt_id == NRT_PIN_REF { return "ns_rt_pin_ref" }
+    if rt_id == NRT_PIN_ALL { return "ns_rt_pin_all" }
+    if rt_id == NRT_PRINT { return "ns_rt_print" }
+    if rt_id == NRT_OPEN { return "ns_rt_open" }
+    if rt_id == NRT_READ { return "ns_rt_read" }
+    if rt_id == NRT_WRITE { return "ns_rt_write" }
+    if rt_id == NRT_CLOSE { return "ns_rt_close" }
+    if rt_id == NRT_SQRT { return "ns_rt_sqrt" }
+    if rt_id == NRT_SIN { return "ns_rt_sin" }
+    if rt_id == NRT_COS { return "ns_rt_cos" }
+    if rt_id == NRT_TAN { return "ns_rt_tan" }
+    if rt_id == NRT_ASIN { return "ns_rt_asin" }
+    if rt_id == NRT_ACOS { return "ns_rt_acos" }
+    if rt_id == NRT_ATAN2 { return "ns_rt_atan2" }
+    if rt_id == NRT_FLOOR { return "ns_rt_math_floor" }
+    if rt_id == NRT_CEIL { return "ns_rt_ceil" }
+    if rt_id == NRT_EXP { return "ns_rt_exp" }
+    if rt_id == NRT_EXP2 { return "ns_rt_exp2" }
+    if rt_id == NRT_LOG2 { return "ns_rt_log2" }
+    if rt_id == NRT_POW { return "ns_rt_pow" }
+    if rt_id == NRT_FTOS { return "ns_rt_ftos" }
+    if rt_id == NRT_STOF { return "ns_rt_stof" }
+    if rt_id == NRT_SUBSTR { return "ns_rt_substr" }
+    if rt_id == NRT_UNESCAPE { return "ns_rt_unescape" }
+    if rt_id == NRT_UTF8_LEN { return "ns_rt_utf8_len" }
+    if rt_id == NRT_F32_BITS { return "ns_rt_f32_bits" }
+    if rt_id == NRT_F32_FROM_BITS { return "ns_rt_f32_from_bits" }
+    if rt_id == NRT_FP4_BITS { return "ns_rt_fp4_bits" }
+    if rt_id == NRT_SH_HOST_BIND { return "ns_rt_shader_host_bind" }
+    if rt_id == NRT_SH_HOST_BIND2 { return "ns_rt_shader_host_bind_secondary" }
+    if rt_id == NRT_SH_HOST_BUF { return "ns_rt_shader_host_buffer" }
+    if rt_id == NRT_SH_HOST_BUF_U32 { return "ns_rt_shader_host_buffer_u32" }
+    if rt_id == NRT_SH_HOST_ROOT { return "ns_rt_shader_host_root" }
+    if rt_id == NRT_SH_HOST_INV { return "ns_rt_shader_host_invocation" }
+    if rt_id == NRT_SH_HOST_SWAP { return "ns_rt_shader_host_swap" }
+    if rt_id == NRT_SH_HOST_REL { return "ns_rt_shader_host_release" }
+    if rt_id == NRT_SH_SRC_HASH { return "ns_rt_shader_source_hash" }
+    return ""
+}
+
+// ---- Exact IEEE-754 binary64 (f64) bit extraction in pure Nanoscript ------
+fn nidx_f64_to_u64_bits(v_in: f64) u64 {
+    if v_in == 0.0d {
+        if 1.0d / v_in < 0.0d { return 0x8000000000000000ul }
+        return 0ul
+    }
+    let sign = 0ul
+    let d = v_in
+    if d < 0.0d {
+        sign = 0x8000000000000000ul
+        d = 0.0d - d
+    }
+    let e = floor(log2(d)) as i32
+    if e > 1023 { return sign | 0x7ff0000000000000ul }
+    if e < -1022 {
+        let sub = d * exp2(600.0d) * exp2(474.0d)
+        let smant = (sub + 0.5d) as u64
+        return sign | (smant & 0x000ffffffffffffful)
+    }
+    let p2 = exp2(e as f64)
+    if d >= p2 * 2.0d && e < 1023 {
+        e = e + 1
+    } else if d < p2 && e > -1022 {
+        e = e - 1
+    }
+    let shift = 52 - e
+    let scaled = d
+    if shift > 600 {
+        scaled = d * exp2(600.0d) * exp2((shift - 600) as f64)
+    } else {
+        scaled = d * exp2(shift as f64)
+    }
+    let mant = (scaled as u64) & 0x000ffffffffffffful
+    let bexp = ((e + 1023) as u64) << 52ul
+    return sign | bexp | mant
+}
+
+fn nidx_u64_bits_to_f64(bits: u64) f64 {
+    let sign = bits >> 63ul
+    let bexp = ((bits >> 52ul) & 2047ul) as i32
+    let mant = bits & 0x000ffffffffffffful
+    let val = 0.0d
+    if bexp == 0 {
+        if mant != 0ul {
+            val = (mant as f64) * exp2(-600.0d) * exp2(-474.0d)
+        }
+    } else if bexp == 2047 {
+        val = exp2(1000.0d) * exp2(100.0d)
+    } else {
+        let sig = ((1ul << 52ul) | mant) as f64
+        let shift = bexp - 1075
+        if shift < -600 {
+            val = (sig * exp2(-600.0d)) * exp2((shift + 600) as f64)
+        } else {
+            val = sig * exp2(shift as f64)
+        }
+    }
+    if sign != 0ul { val = 0.0d - val }
+    return val
+}
+
+fn nidx_lit_bits_to_f64(bits: u64, nty: i32) f64 {
+    if nty == NTY_F32 {
+        return f32_from_bits((bits & 0xfffffffful) as u32) as f64
+    }
+    return nidx_u64_bits_to_f64(bits)
+}
+
+// ---- Exact numeric token scanner + parser matching src/ns_token.c ---------
+fn nidx_scan_num_end(src: str, pos: i32, stop: i32) i32 {
+    let p = pos
+    let c0 = bidx_byte(src, p)
+    if c0 == 48 && p + 1 < stop {
+        let c1 = bidx_byte(src, p + 1)
+        if c1 == 120 || c1 == 88 {
+            p = p + 2
+            loop p < stop && bidx_is_hex(bidx_byte(src, p)) { p = p + 1 }
+            loop p < stop && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
+            return p
+        }
+        if c1 == 98 && p + 2 < stop && (bidx_byte(src, p + 2) == 48 || bidx_byte(src, p + 2) == 49) {
+            p = p + 2
+            loop p < stop && (bidx_byte(src, p) == 48 || bidx_byte(src, p) == 49) { p = p + 1 }
+            loop p < stop && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
+            return p
+        }
+        if c1 == 111 && p + 2 < stop && bidx_byte(src, p + 2) >= 48 && bidx_byte(src, p + 2) <= 55 {
+            p = p + 2
+            loop p < stop && bidx_byte(src, p) >= 48 && bidx_byte(src, p) <= 55 { p = p + 1 }
+            loop p < stop && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
+            return p
+        }
+    }
+    loop p < stop && bidx_is_digit(bidx_byte(src, p)) { p = p + 1 }
+    if p < stop && bidx_byte(src, p) == 46 {
+        p = p + 1
+        loop p < stop && bidx_is_digit(bidx_byte(src, p)) { p = p + 1 }
+    }
+    if p < stop && (bidx_byte(src, p) == 101 || bidx_byte(src, p) == 69) {
+        let k = p + 1
+        if k < stop && (bidx_byte(src, k) == 43 || bidx_byte(src, k) == 45) { k = k + 1 }
+        if k < stop && bidx_is_digit(bidx_byte(src, k)) {
+            p = k + 1
+            loop p < stop && bidx_is_digit(bidx_byte(src, p)) { p = p + 1 }
+        }
+    }
+    loop p < stop && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
+    return p
+}
+
+fn nidx_parse_suffix(src: str, s: i32, e: i32) i32 {
+    let l = e - s
+    if l <= 0 { return 0 }
+    let c0 = bidx_byte(src, s)
+    if l == 1 {
+        if c0 == 117 { return NTY_U32 }
+        if c0 == 108 { return NTY_I64 }
+        if c0 == 100 { return NTY_F64 }
+        if c0 == 98 { return NTY_I8 }
+        if c0 == 115 { return NTY_I16 }
+        if c0 == 104 { return NTY_F32 }
+    } else if l == 2 && c0 == 117 {
+        let c1 = bidx_byte(src, s + 1)
+        if c1 == 108 { return NTY_U64 }
+        if c1 == 98 { return NTY_U8 }
+        if c1 == 115 { return NTY_U16 }
+    } else if l == 2 && c0 == 104 && bidx_byte(src, s + 1) == 98 {
+        return NTY_F32
+    }
+    return -1
+}
+
+fn nidx_narrow_u64(v: u64, nty: i32) u64 {
+    if nty == NTY_I8 { return (((v & 255ul) as i8) as i64) as u64 }
+    if nty == NTY_U8 || nty == NTY_FP4 { return v & 255ul }
+    if nty == NTY_I16 { return (((v & 65535ul) as i16) as i64) as u64 }
+    if nty == NTY_U16 { return v & 65535ul }
+    if nty == NTY_I32 { return (((v & 0xfffffffful) as i32) as i64) as u64 }
+    if nty == NTY_U32 { return v & 0xfffffffful }
+    return v
+}
+
+fn nidx_parse_num(src: str, pos: i32, end_pos: i32) nidx_num {
+    let fail = nidx_num { false, false, 0, 0, 0, 0, 0.0d }
+    if end_pos <= pos { return fail }
+    let c0 = bidx_byte(src, pos)
+    if c0 == 48 && pos + 1 < end_pos {
+        let c1 = bidx_byte(src, pos + 1)
+        if c1 == 120 || c1 == 88 {
+            let p = pos + 2
+            let acc = 0ul
+            loop p < end_pos && bidx_is_hex(bidx_byte(src, p)) {
+                acc = (acc << 4ul) | (bidx_hex_val(bidx_byte(src, p)) as u64)
+                p = p + 1
+            }
+            let suf = nidx_parse_suffix(src, p, end_pos)
+            if suf < 0 { return fail }
+            let bits = nidx_narrow_u64(acc, suf)
+            return nidx_num { true, false, suf, (bits & 0xfffffffful) as i32, (bits >> 32ul) as i32, 0, 0.0d }
+        }
+        if c1 == 98 && pos + 2 < end_pos && (bidx_byte(src, pos + 2) == 48 || bidx_byte(src, pos + 2) == 49) {
+            let p = pos + 2
+            let acc = 0ul
+            loop p < end_pos && (bidx_byte(src, p) == 48 || bidx_byte(src, p) == 49) {
+                acc = (acc << 1ul) | ((bidx_byte(src, p) - 48) as u64)
+                p = p + 1
+            }
+            let suf = nidx_parse_suffix(src, p, end_pos)
+            if suf < 0 { return fail }
+            let bits = nidx_narrow_u64(acc, suf)
+            return nidx_num { true, false, suf, (bits & 0xfffffffful) as i32, (bits >> 32ul) as i32, 0, 0.0d }
+        }
+        if c1 == 111 && pos + 2 < end_pos && bidx_byte(src, pos + 2) >= 48 && bidx_byte(src, pos + 2) <= 55 {
+            let p = pos + 2
+            let acc = 0ul
+            loop p < end_pos && bidx_byte(src, p) >= 48 && bidx_byte(src, p) <= 55 {
+                acc = (acc << 3ul) | ((bidx_byte(src, p) - 48) as u64)
+                p = p + 1
+            }
+            let suf = nidx_parse_suffix(src, p, end_pos)
+            if suf < 0 { return fail }
+            let bits = nidx_narrow_u64(acc, suf)
+            return nidx_num { true, false, suf, (bits & 0xfffffffful) as i32, (bits >> 32ul) as i32, 0, 0.0d }
+        }
+    }
+
+    let p = pos
+    let has_dot_exp = false
+    loop p < end_pos && bidx_is_digit(bidx_byte(src, p)) { p = p + 1 }
+    if p < end_pos && bidx_byte(src, p) == 46 {
+        has_dot_exp = true
+        p = p + 1
+        loop p < end_pos && bidx_is_digit(bidx_byte(src, p)) { p = p + 1 }
+    }
+    if p < end_pos && (bidx_byte(src, p) == 101 || bidx_byte(src, p) == 69) {
+        let k = p + 1
+        if k < end_pos && (bidx_byte(src, k) == 43 || bidx_byte(src, k) == 45) { k = k + 1 }
+        if k < end_pos && bidx_is_digit(bidx_byte(src, k)) {
+            has_dot_exp = true
+            p = k + 1
+            loop p < end_pos && bidx_is_digit(bidx_byte(src, p)) { p = p + 1 }
+        }
+    }
+    let suf = nidx_parse_suffix(src, p, end_pos)
+    if suf < 0 { return fail }
+    if has_dot_exp || suf == NTY_F64 || suf == NTY_F32 {
+        let num_str = substr(src, pos, p - pos)
+        let fv64 = stof(num_str)
+        let b64 = nidx_f64_to_u64_bits(fv64)
+        let b32 = f32_bits(fv64 as f32) as i32
+        return nidx_num { true, true, suf, (b64 & 0xfffffffful) as i32, (b64 >> 32ul) as i32, b32, fv64 }
+    }
+    let acc = 0ul
+    for i in pos to p {
+        acc = acc * 10ul + ((bidx_byte(src, i) - 48) as u64)
+    }
+    let bits = nidx_narrow_u64(acc, suf)
+    return nidx_num { true, false, suf, (bits & 0xfffffffful) as i32, (bits >> 32ul) as i32, 0, acc as f64 }
+}
+
+// ---- Hash & lookup helpers ------------------------------------------------
+fn nidx_intern_str(s: str, pool: [str], cnt_box: [i32], htab: [i32], hmask: i32) i32 {
+    let key = bir_key_str(s)
+    let slot = (key & 0x7fffffff) & hmask
+    for _step in 0 to hmask + 1 {
+        let cur = htab[slot]
+        if cur < 0 {
+            let id = cnt_box[0]
+            if id >= pool.len { return 0 }
+            pool[id] = s
+            cnt_box[0] = id + 1
+            htab[slot] = id
+            return id
+        }
+        if pool[cur] == s { return cur }
+        slot = (slot + 1) & hmask
+    }
+    return 0
+}
+
+fn nidx_type_name(nty: i32, st_names: [str], st_n: i32) str {
+    let b = nty & NTY_BASE_MASK
+    let core = ""
+    if b == NTY_VOID { core = "void" }
+    if b == NTY_BOOL { core = "bool" }
+    if b == NTY_I8 { core = "i8" }
+    if b == NTY_U8 { core = "u8" }
+    if b == NTY_I16 { core = "i16" }
+    if b == NTY_U16 { core = "u16" }
+    if b == NTY_I32 { core = "i32" }
+    if b == NTY_U32 { core = "u32" }
+    if b == NTY_I64 { core = "i64" }
+    if b == NTY_U64 { core = "u64" }
+    if b == NTY_F32 { core = "f32" }
+    if b == NTY_F64 { core = "f64" }
+    if b == NTY_STR { core = "str" }
+    if b == NTY_FP4 { core = "fp4" }
+    if b >= NTY_STRUCT_BASE && b - NTY_STRUCT_BASE < st_n {
+        core = st_names[b - NTY_STRUCT_BASE]
+    }
+    if nir_is_arr(nty) { core = "[" + core + "]" }
+    if nir_is_ref(nty) { return "ref " + core }
+    return core
+}
+
+fn nidx_find_named(names: [str], htab: [i32], hmask: i32, nm: str) i32 {
+    let key = bir_key_str(nm)
+    let slot = (key & 0x7fffffff) & hmask
+    for _step in 0 to hmask + 1 {
+        let idx = htab[slot]
+        if idx < 0 { return -1 }
+        if names[idx] == nm { return idx }
+        slot = (slot + 1) & hmask
+    }
+    return -1
+}
+
+fn nidx_insert_named(htab: [i32], hmask: i32, nm: str, idx: i32) void {
+    let key = bir_key_str(nm)
+    let slot = (key & 0x7fffffff) & hmask
+    for _step in 0 to hmask + 1 {
+        if htab[slot] < 0 {
+            htab[slot] = idx
+            return
+        }
+        slot = (slot + 1) & hmask
+    }
+}
+
+fn nidx_resolve_base_type(name: str, st_names: [str], st_htab: [i32], st_hmask: i32, en_names: [str], en_ntys: [i32], en_htab: [i32], en_hmask: i32, al_names: [str], al_ntys: [i32], al_n: i32) i32 {
+    let pk = nir_prim_type_from_key(bir_key_str(name))
+    if pk != NTY_UNKNOWN { return pk }
+    for a in 0 to al_n {
+        if al_names[a] == name { return al_ntys[a] }
+    }
+    let ei = nidx_find_named(en_names, en_htab, en_hmask, name)
+    if ei >= 0 { return en_ntys[ei] }
+    let si = nidx_find_named(st_names, st_htab, st_hmask, name)
+    if si >= 0 { return NTY_STRUCT_BASE + si }
+    return NTY_UNKNOWN
+}
+
+fn nidx_parse_type_at(src: str, pos: i32, stop: i32, out_next: [i32], st_names: [str], st_htab: [i32], st_hmask: i32, en_names: [str], en_ntys: [i32], en_htab: [i32], en_hmask: i32, al_names: [str], al_ntys: [i32], al_n: i32) i32 {
+    let p = bidx_skip_ws_comments(src, pos)
+    let flags = 0
+    if p + 3 < stop && bidx_match_kw3(src, p, 114, 101, 102) {
+        flags = NTY_REF
+        p = bidx_skip_ws_comments(src, p + 3)
+    }
+    if p < stop && bidx_byte(src, p) == 91 {
+        let q = bidx_skip_ws_comments(src, p + 1)
+        if q < stop && bidx_byte(src, q) == 91 {
+            loop q < stop && bidx_byte(src, q) != 93 { q = q + 1 }
+            loop q < stop && bidx_byte(src, q) == 93 { q = q + 1 }
+            out_next[0] = q
+            return NTY_UNKNOWN
+        }
+        let ts = q
+        loop q < stop && bidx_is_alnum(bidx_byte(src, q)) { q = q + 1 }
+        let tname = substr(src, ts, q - ts)
+        q = bidx_skip_ws_comments(src, q)
+        if q >= stop || bidx_byte(src, q) != 93 {
+            loop q < stop && bidx_byte(src, q) != 93 { q = q + 1 }
+            if q < stop { q = q + 1 }
+            out_next[0] = q
+            return NTY_UNKNOWN
+        }
+        out_next[0] = q + 1
+        let base = nidx_resolve_base_type(tname, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n)
+        if base == NTY_UNKNOWN || base == NTY_ANY { return NTY_UNKNOWN }
+        return base | flags | NTY_ARR
+    }
+    if p < stop && bidx_is_alpha(bidx_byte(src, p)) {
+        let ts = p
+        loop p < stop && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
+        let tname = substr(src, ts, p - ts)
+        if p < stop && bidx_byte(src, p) == 91 {
+            loop p < stop && bidx_byte(src, p) != 93 { p = p + 1 }
+            if p < stop { p = p + 1 }
+            out_next[0] = p
+            return NTY_UNKNOWN
+        }
+        out_next[0] = p
+        if tname == "fn" { return NTY_UNKNOWN }
+        let base = nidx_resolve_base_type(tname, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n)
+        if base == NTY_UNKNOWN || base == NTY_ANY { return NTY_UNKNOWN }
+        return base | flags
+    }
+    out_next[0] = p
+    return NTY_UNKNOWN
+}
+
+fn nidx_align_compact(off: i32, sz: i32) i32 {
+    let a = sz
+    if a > 4 { a = 4 }
+    if a <= 1 { return off }
+    return (off + (a - 1)) & (0 - a)
+}
+
+fn nidx_align_native(off: i32, sz: i32) i32 {
+    let a = sz
+    if a > 8 { a = 8 }
+    if a <= 1 { return off }
+    return (off + (a - 1)) & (0 - a)
+}
+
+fn nidx_ops_token_name(op_s: str) str {
+    if op_s == "+" { return "add" }
+    if op_s == "-" { return "sub" }
+    if op_s == "*" { return "mul" }
+    if op_s == "/" { return "div" }
+    if op_s == "%" { return "mod" }
+    if op_s == "==" { return "eq" }
+    if op_s == "!=" { return "ne" }
+    if op_s == "<" { return "lt" }
+    if op_s == "<=" { return "le" }
+    if op_s == ">" { return "gt" }
+    if op_s == ">=" { return "ge" }
+    return ""
+}
+
+fn nidx_line_end(src: str, pos: i32) i32 {
+    let n = src.len
+    let p = pos
+    loop p < n && bidx_byte(src, p) != 10 && bidx_byte(src, p) != 59 {
+        let sk = bidx_skip_comment_or_str(src, p)
+        if sk > p { p = sk } else { p = p + 1 }
+    }
+    return p
+}
+
+fn nidx_apply_lit_bop(op: i32, au: u64, af: f64, aflt: bool, anty: i32, bu: u64, bf: f64, bflt: bool, out_f: [f64]) u64 {
+    if aflt || bflt {
+        let lf = af
+        if !aflt { lf = (au as i64) as f64 }
+        let rf = bf
+        if !bflt { rf = (bu as i64) as f64 }
+        let res = 0.0d
+        if op == NBOP_ADD { res = lf + rf }
+        if op == NBOP_SUB { res = lf - rf }
+        if op == NBOP_MUL { res = lf * rf }
+        if op == NBOP_DIV && rf != 0.0d { res = lf / rf }
+        out_f[0] = res
+        return nidx_f64_to_u64_bits(res)
+    }
+    let uns = nir_is_unsigned(anty)
+    let ru = 0ul
+    if op == NBOP_ADD {
+        ru = au + bu
+    } else if op == NBOP_SUB {
+        ru = au - bu
+    } else if op == NBOP_MUL {
+        ru = au * bu
+    } else if op == NBOP_DIV && bu != 0ul {
+        if uns { ru = au / bu } else { ru = ((au as i64) / (bu as i64)) as u64 }
+    } else if op == NBOP_MOD && bu != 0ul {
+        if uns { ru = au % bu } else { ru = ((au as i64) % (bu as i64)) as u64 }
+    } else if op == NBOP_AND {
+        ru = au & bu
+    } else if op == NBOP_OR {
+        ru = au | bu
+    } else if op == NBOP_XOR {
+        ru = au ^ bu
+    } else if op == NBOP_SHL {
+        ru = au << (bu & 63ul)
+    } else if op == NBOP_SHR {
+        if uns { ru = au >> (bu & 63ul) } else { ru = ((au as i64) >> ((bu & 63ul) as i64)) as u64 }
+    }
+    return nidx_narrow_u64(ru, anty)
+}
+
+// Evaluates compile-time `lit` expressions (numbers, strings, bools, -x, ~x, !x, binary ops, as T, lit/Enum refs)
+fn nidx_eval_lit_expr(src: str, start: i32, stop: i32, decl_nty: i32, sym_names: [str], sym_tab: [i32], sym_htab: [i32], sym_hmask: i32, str_pool: [str], str_cnt: [i32], str_htab: [i32], str_hmask: i32, st_names: [str], st_htab: [i32], st_hmask: i32, en_names: [str], en_ntys: [i32], en_htab: [i32], en_hmask: i32, al_names: [str], al_ntys: [i32], al_n: i32, out_res: [i32]) bool {
+    let p = bidx_skip_ws_comments(src, start)
+    let e = stop
+    loop e > p && bidx_is_space(bidx_byte(src, e - 1)) { e = e - 1 }
+    if p >= e { return false }
+    let c0 = bidx_byte(src, p)
+    if c0 == 34 {
+        let q = bidx_skip_comment_or_str(src, p)
+        if q != e || q < p + 2 { return false }
+        let unesc = unescape(substr(src, p + 1, q - p - 2))
+        let sid = nidx_intern_str(unesc, str_pool, str_cnt, str_htab, str_hmask)
+        out_res[0] = NSYM_LIT_STR
+        out_res[1] = NTY_STR
+        out_res[2] = sid
+        out_res[3] = 0
+        return true
+    }
+
+    let vu = [u64](16)
+    let vf = [f64](16)
+    let vflt = [bool](16)
+    let vnty = [i32](16)
+    let op_stk = [i32](16)
+    let vsp = 0
+    let osp = 0
+    let expect_val = true
+    let next_box = [i32](1)
+    let fbox = [f64](1)
+
+    loop p < e {
+        p = bidx_skip_ws_comments(src, p)
+        if p >= e { break }
+        let ch = bidx_byte(src, p)
+        if expect_val {
+            if ch == 40 {
+                if osp >= 16 { return false }
+                op_stk[osp] = 200
+                osp = osp + 1
+                p = p + 1
+                continue
+            }
+            let neg = false
+            let bnot = false
+            let lnot = false
+            loop p < e {
+                let uc = bidx_byte(src, p)
+                if uc == 45 {
+                    neg = !neg
+                    p = bidx_skip_ws_comments(src, p + 1)
+                } else if uc == 126 {
+                    bnot = !bnot
+                    p = bidx_skip_ws_comments(src, p + 1)
+                } else if uc == 33 {
+                    lnot = !lnot
+                    p = bidx_skip_ws_comments(src, p + 1)
+                } else {
+                    break
+                }
+            }
+            if p >= e { return false }
+            ch = bidx_byte(src, p)
+            if ch == 40 {
+                // Unary applied to parenthesized sub-expression: evaluate recursively up to matching `)`
+                let pe = sidx_find_paren_end(src, p)
+                if pe <= p || pe > e { return false }
+                let sub_res = [i32](4)
+                if !nidx_eval_lit_expr(src, p + 1, pe, decl_nty, sym_names, sym_tab, sym_htab, sym_hmask, str_pool, str_cnt, str_htab, str_hmask, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n, sub_res) {
+                    return false
+                }
+                if sub_res[0] != NSYM_LIT_BITS || vsp >= 16 { return false }
+                let su = ((sub_res[2] as u32) as u64) | (((sub_res[3] as u32) as u64) << 32ul)
+                let snty = sub_res[1]
+                let sflt = nir_is_float(snty)
+                let sf = 0.0d
+                if sflt {
+                    if neg {
+                        if snty == NTY_F64 { su = su ^ 0x8000000000000000ul } else { su = su ^ 0x80000000ul }
+                    }
+                    sf = nidx_lit_bits_to_f64(su, snty)
+                    vu[vsp] = su
+                    vf[vsp] = sf
+                    vflt[vsp] = true
+                    vnty[vsp] = snty
+                } else {
+                    if neg { su = nidx_narrow_u64(0ul - su, snty) }
+                    if bnot { su = nidx_narrow_u64(su ^ 0xfffffffffffffffful, snty) }
+                    if lnot {
+                        if su == 0ul { su = 1ul } else { su = 0ul }
+                        snty = NTY_BOOL
+                    }
+                    vu[vsp] = su
+                    vf[vsp] = (su as i64) as f64
+                    vflt[vsp] = false
+                    vnty[vsp] = snty
+                }
+                vsp = vsp + 1
+                p = pe + 1
+                expect_val = false
+                continue
+            }
+
+            let tu = 0ul
+            let tf = 0.0d
+            let tflt = false
+            let tnty = NTY_I32
+            if bidx_is_digit(ch) {
+                let ne = nidx_scan_num_end(src, p, e)
+                let pn = nidx_parse_num(src, p, ne)
+                if !pn.ok { return false }
+                p = ne
+                if pn.is_flt {
+                    tflt = true
+                    tf = pn.fv64
+                    tnty = NTY_F32
+                    if pn.suf_nty == NTY_F64 { tnty = NTY_F64 }
+                    if pn.suf_nty == 0 && decl_nty == NTY_F64 { tnty = NTY_F64 }
+                    if neg { tf = 0.0d - tf }
+                    if tnty == NTY_F64 {
+                        tu = nidx_f64_to_u64_bits(tf)
+                    } else {
+                        tu = (f32_bits(tf as f32) as u64)
+                    }
+                } else {
+                    tu = ((pn.lo as u32) as u64) | (((pn.hi as u32) as u64) << 32ul)
+                    tnty = NTY_I32
+                    if pn.suf_nty != 0 { tnty = pn.suf_nty }
+                    if pn.suf_nty == 0 && nir_is_int(decl_nty) { tnty = decl_nty }
+                    tu = nidx_narrow_u64(tu, tnty)
+                    if neg { tu = nidx_narrow_u64(0ul - tu, tnty) }
+                    if bnot { tu = nidx_narrow_u64(tu ^ 0xfffffffffffffffful, tnty) }
+                    if lnot {
+                        if tu == 0ul { tu = 1ul } else { tu = 0ul }
+                        tnty = NTY_BOOL
+                    }
+                    tf = (tu as i64) as f64
+                }
+            } else if bidx_is_alpha(ch) {
+                let ws = p
+                loop p < e && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
+                let id_s = substr(src, ws, p - ws)
+                if id_s == "true" || id_s == "false" {
+                    tu = 0ul
+                    if id_s == "true" { tu = 1ul }
+                    if lnot {
+                        if tu == 0ul { tu = 1ul } else { tu = 0ul }
+                    }
+                    tnty = NTY_BOOL
+                } else {
+                    let qdot = bidx_skip_ws_comments(src, p)
+                    let lookup = id_s
+                    if qdot < e && bidx_byte(src, qdot) == 46 {
+                        let ms = bidx_skip_ws_comments(src, qdot + 1)
+                        let me = ms
+                        loop me < e && bidx_is_alnum(bidx_byte(src, me)) { me = me + 1 }
+                        lookup = id_s + "." + substr(src, ms, me - ms)
+                        p = me
+                    } else if qdot < e && bidx_byte(src, qdot) == 40 {
+                        return false
+                    }
+                    let si = nidx_find_named(sym_names, sym_htab, sym_hmask, lookup)
+                    if si < 0 { return false }
+                    let sb = si * NTAB_SYM_STRIDE
+                    if sym_tab[sb + NSYM_KIND] != NSYM_LIT_BITS { return false }
+                    tnty = sym_tab[sb + NSYM_NTY]
+                    tu = ((sym_tab[sb + NSYM_VAL0] as u32) as u64) | (((sym_tab[sb + NSYM_VAL1] as u32) as u64) << 32ul)
+                    if nir_is_float(tnty) {
+                        if neg {
+                            if tnty == NTY_F64 { tu = tu ^ 0x8000000000000000ul } else { tu = tu ^ 0x80000000ul }
+                        }
+                        tflt = true
+                        tf = nidx_lit_bits_to_f64(tu, tnty)
+                    } else {
+                        if neg { tu = nidx_narrow_u64(0ul - tu, tnty) }
+                        if bnot { tu = nidx_narrow_u64(tu ^ 0xfffffffffffffffful, tnty) }
+                        if lnot {
+                            if tu == 0ul { tu = 1ul } else { tu = 0ul }
+                            tnty = NTY_BOOL
+                        }
+                        tf = (tu as i64) as f64
+                    }
+                }
+            } else {
+                return false
+            }
+
+            // Optional trailing `as <Type>`
+            loop p < e {
+                let qas = bidx_skip_ws_comments(src, p)
+                if qas + 2 < e && bidx_byte(src, qas) == 97 && bidx_byte(src, qas + 1) == 115 && !bidx_is_alnum(bidx_byte(src, qas + 2)) {
+                    let cty = nidx_parse_type_at(src, qas + 2, e, next_box, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n)
+                    if cty == NTY_UNKNOWN { return false }
+                    p = next_box[0]
+                    if nir_is_float(cty) {
+                        let fv = tf
+                        if !tflt { fv = (tu as i64) as f64 }
+                        tf = fv
+                        tflt = true
+                        tnty = cty
+                        if cty == NTY_F64 {
+                            tu = nidx_f64_to_u64_bits(fv)
+                        } else {
+                            tu = f32_bits(fv as f32) as u64
+                        }
+                    } else if nir_is_int(cty) {
+                        let iv = tu
+                        if tflt { iv = (tf as i64) as u64 }
+                        tu = nidx_narrow_u64(iv, cty)
+                        tf = (tu as i64) as f64
+                        tflt = false
+                        tnty = cty
+                    }
+                } else {
+                    break
+                }
+            }
+            if vsp >= 16 { return false }
+            vu[vsp] = tu
+            vf[vsp] = tf
+            vflt[vsp] = tflt
+            vnty[vsp] = tnty
+            vsp = vsp + 1
+            expect_val = false
+            continue
+        }
+
+        // Expect binary op or `)`
+        if ch == 41 {
+            loop osp > 0 && op_stk[osp - 1] != 200 {
+                if vsp < 2 { return false }
+                osp = osp - 1
+                vsp = vsp - 1
+                let ru = nidx_apply_lit_bop(op_stk[osp], vu[vsp - 1], vf[vsp - 1], vflt[vsp - 1], vnty[vsp - 1], vu[vsp], vf[vsp], vflt[vsp], fbox)
+                if vflt[vsp - 1] || vflt[vsp] {
+                    vflt[vsp - 1] = true
+                    vf[vsp - 1] = fbox[0]
+                    if vnty[vsp - 1] != NTY_F64 && vnty[vsp] != NTY_F64 {
+                        vu[vsp - 1] = f32_bits(fbox[0] as f32) as u64
+                        vnty[vsp - 1] = NTY_F32
+                    } else {
+                        vu[vsp - 1] = ru
+                        vnty[vsp - 1] = NTY_F64
+                    }
+                } else {
+                    vu[vsp - 1] = ru
+                    vf[vsp - 1] = (ru as i64) as f64
+                }
+            }
+            if osp <= 0 { return false }
+            osp = osp - 1
+            p = p + 1
+            continue
+        }
+
+        let bop = NBOP_NONE
+        let oplen = 1
+        let c1 = 0
+        if p + 1 < e { c1 = bidx_byte(src, p + 1) }
+        if ch == 60 && c1 == 60 {
+            bop = NBOP_SHL
+            oplen = 2
+        } else if ch == 62 && c1 == 62 {
+            bop = NBOP_SHR
+            oplen = 2
+        } else if ch == 43 {
+            bop = NBOP_ADD
+        } else if ch == 45 {
+            bop = NBOP_SUB
+        } else if ch == 42 {
+            bop = NBOP_MUL
+        } else if ch == 47 {
+            bop = NBOP_DIV
+        } else if ch == 37 {
+            bop = NBOP_MOD
+        } else if ch == 38 && c1 != 38 {
+            bop = NBOP_AND
+        } else if ch == 124 && c1 != 124 {
+            bop = NBOP_OR
+        } else if ch == 94 {
+            bop = NBOP_XOR
+        }
+        if bop == NBOP_NONE { return false }
+        let prec = nir_op_prec(bop)
+        loop osp > 0 && op_stk[osp - 1] != 200 && nir_op_prec(op_stk[osp - 1]) >= prec {
+            if vsp < 2 { return false }
+            osp = osp - 1
+            vsp = vsp - 1
+            let ru = nidx_apply_lit_bop(op_stk[osp], vu[vsp - 1], vf[vsp - 1], vflt[vsp - 1], vnty[vsp - 1], vu[vsp], vf[vsp], vflt[vsp], fbox)
+            if vflt[vsp - 1] || vflt[vsp] {
+                vflt[vsp - 1] = true
+                vf[vsp - 1] = fbox[0]
+                if vnty[vsp - 1] != NTY_F64 && vnty[vsp] != NTY_F64 {
+                    vu[vsp - 1] = f32_bits(fbox[0] as f32) as u64
+                    vnty[vsp - 1] = NTY_F32
+                } else {
+                    vu[vsp - 1] = ru
+                    vnty[vsp - 1] = NTY_F64
+                }
+            } else {
+                vu[vsp - 1] = ru
+                vf[vsp - 1] = (ru as i64) as f64
+            }
+        }
+        if osp >= 16 { return false }
+        op_stk[osp] = bop
+        osp = osp + 1
+        p = p + oplen
+        expect_val = true
+    }
+
+    loop osp > 0 {
+        if op_stk[osp - 1] == 200 || vsp < 2 { return false }
+        osp = osp - 1
+        vsp = vsp - 1
+        let ru = nidx_apply_lit_bop(op_stk[osp], vu[vsp - 1], vf[vsp - 1], vflt[vsp - 1], vnty[vsp - 1], vu[vsp], vf[vsp], vflt[vsp], fbox)
+        if vflt[vsp - 1] || vflt[vsp] {
+            vflt[vsp - 1] = true
+            vf[vsp - 1] = fbox[0]
+            if vnty[vsp - 1] != NTY_F64 && vnty[vsp] != NTY_F64 {
+                vu[vsp - 1] = f32_bits(fbox[0] as f32) as u64
+                vnty[vsp - 1] = NTY_F32
+            } else {
+                vu[vsp - 1] = ru
+                vnty[vsp - 1] = NTY_F64
+            }
+        } else {
+            vu[vsp - 1] = ru
+            vf[vsp - 1] = (ru as i64) as f64
+        }
+    }
+    if vsp != 1 { return false }
+    let out_u = vu[0]
+    let out_nty = vnty[0]
+    if decl_nty != NTY_UNKNOWN {
+        if nir_is_float(decl_nty) {
+            let fv = vf[0]
+            if !vflt[0] { fv = (out_u as i64) as f64 }
+            if decl_nty == NTY_F64 {
+                out_u = nidx_f64_to_u64_bits(fv)
+            } else {
+                out_u = f32_bits(fv as f32) as u64
+            }
+            out_nty = decl_nty
+        } else if nir_is_int(decl_nty) || decl_nty == NTY_BOOL {
+            out_u = nidx_narrow_u64(out_u, decl_nty)
+            out_nty = decl_nty
+        }
+    } else if vflt[0] {
+        if out_nty == NTY_F64 {
+            out_u = nidx_f64_to_u64_bits(vf[0])
+        } else {
+            out_u = f32_bits(vf[0] as f32) as u64
+        }
+    }
+    out_res[0] = NSYM_LIT_BITS
+    out_res[1] = out_nty
+    out_res[2] = (out_u & 0xfffffffful) as i32
+    out_res[3] = (out_u >> 32ul) as i32
+    return true
+}
+
+// ---- Register built-in RT and shader-folded callables ---------------------
+fn nidx_add_callable(name: str, mod_nm: str, noff: i32, nlen: i32, kind: i32, target: i32, p0: i32, p1: i32, p2: i32, p3: i32, pcnt: i32, ret_nty: i32, lp: i32, rp: i32, bo: i32, bc: i32, is_sdk: i32, fn_tab: [i32], fn_names: [str], fn_mods: [str], fn_sdk: [i32], fn_htab: [i32], fn_hmask: i32, fn_cnt: [i32], param_tab: [i32], param_top: [i32]) i32 {
+    let idx = fn_cnt[0]
+    let fb = idx * NTAB_FN_STRIDE
+    if fb + NTAB_FN_STRIDE >= fn_tab.len || param_top[0] + pcnt >= param_tab.len { return -1 }
+    let poff = param_top[0]
+    if pcnt > 0 { param_tab[poff] = p0 }
+    if pcnt > 1 { param_tab[poff + 1] = p1 }
+    if pcnt > 2 { param_tab[poff + 2] = p2 }
+    if pcnt > 3 { param_tab[poff + 3] = p3 }
+    param_top[0] = poff + pcnt
+
+    fn_tab[fb + NFN_KEY] = bir_key_str(name)
+    fn_tab[fb + NFN_NOFF] = noff
+    fn_tab[fb + NFN_NLEN] = nlen
+    fn_tab[fb + NFN_KIND] = kind
+    fn_tab[fb + NFN_TARGET] = target
+    fn_tab[fb + NFN_POFF] = poff
+    fn_tab[fb + NFN_PCNT] = pcnt
+    fn_tab[fb + NFN_RET] = ret_nty
+    fn_tab[fb + NFN_LPAREN] = lp
+    fn_tab[fb + NFN_RPAREN] = rp
+    fn_tab[fb + NFN_BOPEN] = bo
+    fn_tab[fb + NFN_BCLOSE] = bc
+    fn_names[idx] = name
+    fn_mods[idx] = mod_nm
+    fn_sdk[idx] = is_sdk
+    fn_cnt[0] = idx + 1
+    nidx_insert_named(fn_htab, fn_hmask, name, idx)
+    return idx
+}
+
+fn nidx_register_builtins(fn_tab: [i32], fn_names: [str], fn_mods: [str], fn_sdk: [i32], fn_htab: [i32], fn_hmask: i32, fn_cnt: [i32], param_tab: [i32], param_top: [i32]) void {
+    // std module runtime helpers
+    let _b0 = nidx_add_callable("print", "std", -1, 5, NCALL_RT, NRT_PRINT, NTY_STR, 0, 0, 0, 1, NTY_VOID, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b1 = nidx_add_callable("open", "std", -1, 4, NCALL_RT, NRT_OPEN, NTY_STR, NTY_STR, 0, 0, 2, NTY_U64, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b2 = nidx_add_callable("read", "std", -1, 4, NCALL_RT, NRT_READ, NTY_U64, 0, 0, 0, 1, NTY_STR, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b3 = nidx_add_callable("write", "std", -1, 5, NCALL_RT, NRT_WRITE, NTY_U64, NTY_STR, 0, 0, 2, NTY_U64, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b4 = nidx_add_callable("close", "std", -1, 5, NCALL_RT, NRT_CLOSE, NTY_U64, 0, 0, 0, 1, NTY_VOID, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b5 = nidx_add_callable("sqrt", "std", -1, 4, NCALL_RT, NRT_SQRT, NTY_F64, 0, 0, 0, 1, NTY_F64, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b6 = nidx_add_callable("sin", "std", -1, 3, NCALL_RT, NRT_SIN, NTY_F64, 0, 0, 0, 1, NTY_F64, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b7 = nidx_add_callable("cos", "std", -1, 3, NCALL_RT, NRT_COS, NTY_F64, 0, 0, 0, 1, NTY_F64, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b8 = nidx_add_callable("tan", "std", -1, 3, NCALL_RT, NRT_TAN, NTY_F64, 0, 0, 0, 1, NTY_F64, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b9 = nidx_add_callable("asin", "std", -1, 4, NCALL_RT, NRT_ASIN, NTY_F64, 0, 0, 0, 1, NTY_F64, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b10 = nidx_add_callable("acos", "std", -1, 4, NCALL_RT, NRT_ACOS, NTY_F64, 0, 0, 0, 1, NTY_F64, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b11 = nidx_add_callable("atan2", "std", -1, 5, NCALL_RT, NRT_ATAN2, NTY_F64, NTY_F64, 0, 0, 2, NTY_F64, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b12 = nidx_add_callable("floor", "std", -1, 5, NCALL_RT, NRT_FLOOR, NTY_F64, 0, 0, 0, 1, NTY_F64, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b13 = nidx_add_callable("ceil", "std", -1, 4, NCALL_RT, NRT_CEIL, NTY_F64, 0, 0, 0, 1, NTY_F64, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b14 = nidx_add_callable("exp", "std", -1, 3, NCALL_RT, NRT_EXP, NTY_F64, 0, 0, 0, 1, NTY_F64, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b15 = nidx_add_callable("exp2", "std", -1, 4, NCALL_RT, NRT_EXP2, NTY_F64, 0, 0, 0, 1, NTY_F64, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b16 = nidx_add_callable("log2", "std", -1, 4, NCALL_RT, NRT_LOG2, NTY_F64, 0, 0, 0, 1, NTY_F64, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b17 = nidx_add_callable("pow", "std", -1, 3, NCALL_RT, NRT_POW, NTY_F64, NTY_F64, 0, 0, 2, NTY_F64, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b18 = nidx_add_callable("ftos", "std", -1, 4, NCALL_RT, NRT_FTOS, NTY_F64, 0, 0, 0, 1, NTY_STR, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b19 = nidx_add_callable("stof", "std", -1, 4, NCALL_RT, NRT_STOF, NTY_STR, 0, 0, 0, 1, NTY_F64, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b20 = nidx_add_callable("substr", "std", -1, 6, NCALL_RT, NRT_SUBSTR, NTY_STR, NTY_I32, NTY_I32, 0, 3, NTY_STR, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b21 = nidx_add_callable("unescape", "std", -1, 8, NCALL_RT, NRT_UNESCAPE, NTY_STR, 0, 0, 0, 1, NTY_STR, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b22 = nidx_add_callable("utf8_len", "std", -1, 8, NCALL_RT, NRT_UTF8_LEN, NTY_STR, 0, 0, 0, 1, NTY_I32, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b23 = nidx_add_callable("f32_bits", "std", -1, 8, NCALL_RT, NRT_F32_BITS, NTY_F32, 0, 0, 0, 1, NTY_U32, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b24 = nidx_add_callable("f32_from_bits", "std", -1, 13, NCALL_RT, NRT_F32_FROM_BITS, NTY_U32, 0, 0, 0, 1, NTY_F32, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b25 = nidx_add_callable("fp4_bits", "std", -1, 8, NCALL_RT, NRT_FP4_BITS, NTY_FP4, 0, 0, 0, 1, NTY_U8, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _b26 = nidx_add_callable("fp4_from_bits", "std", -1, 13, NCALL_RT, NRT_FP4_BITS, NTY_U8, 0, 0, 0, 1, NTY_FP4, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+
+    // shader host helpers usable on CPU
+    let _s0 = nidx_add_callable("shader_host_bind", "shader", -1, 16, NCALL_RT, NRT_SH_HOST_BIND, NTY_F32 | NTY_ARR, NTY_F32 | NTY_ARR, NTY_I32, NTY_I32, 4, NTY_BOOL, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _s1 = nidx_add_callable("shader_host_bind_secondary", "shader", -1, 26, NCALL_RT, NRT_SH_HOST_BIND2, NTY_F32 | NTY_ARR, 0, 0, 0, 1, NTY_BOOL, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _s2 = nidx_add_callable("shader_host_buffer", "shader", -1, 18, NCALL_RT, NRT_SH_HOST_BUF, NTY_I32, NTY_F32 | NTY_ARR, 0, 0, 2, NTY_BOOL, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _s3 = nidx_add_callable("shader_host_buffer_u32", "shader", -1, 22, NCALL_RT, NRT_SH_HOST_BUF_U32, NTY_I32, NTY_U32 | NTY_ARR, 0, 0, 2, NTY_BOOL, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _s4 = nidx_add_callable("shader_host_root", "shader", -1, 16, NCALL_RT, NRT_SH_HOST_ROOT, NTY_F32 | NTY_ARR, 0, 0, 0, 1, NTY_BOOL, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _s5 = nidx_add_callable("shader_host_invocation", "shader", -1, 22, NCALL_RT, NRT_SH_HOST_INV, NTY_I32, NTY_I32, NTY_I32, 0, 3, NTY_VOID, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _s6 = nidx_add_callable("shader_host_swap", "shader", -1, 16, NCALL_RT, NRT_SH_HOST_SWAP, 0, 0, 0, 0, 0, NTY_VOID, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _s7 = nidx_add_callable("shader_host_release", "shader", -1, 19, NCALL_RT, NRT_SH_HOST_REL, 0, 0, 0, 0, 0, NTY_VOID, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _s8 = nidx_add_callable("shader_source_hash", "shader", -1, 18, NCALL_RT, NRT_SH_SRC_HASH, NTY_STR, 0, 0, 0, 1, NTY_U64, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+
+    // Compile-time shader/map/task intrinsics that cleanly fall back to host ns_ssa
+    let _u0 = nidx_add_callable("gpu_shader_graphics", "gpu", -1, 19, NCALL_UNSUPPORTED, 0, 0, 0, 0, 0, 0, NTY_UNKNOWN, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _u1 = nidx_add_callable("gpu_shader_compute", "gpu", -1, 18, NCALL_UNSUPPORTED, 0, 0, 0, 0, 0, 0, NTY_UNKNOWN, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _u2 = nidx_add_callable("insert", "", -1, 6, NCALL_UNSUPPORTED, 0, 0, 0, 0, 0, 0, NTY_UNKNOWN, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _u3 = nidx_add_callable("has", "", -1, 3, NCALL_UNSUPPORTED, 0, 0, 0, 0, 0, 0, NTY_UNKNOWN, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _u4 = nidx_add_callable("remove", "", -1, 6, NCALL_UNSUPPORTED, 0, 0, 0, 0, 0, 0, NTY_UNKNOWN, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+}
+
+fn nidx_parse_fn_params(src: str, lparen: i32, rparen: i32, param_tab: [i32], base_off: i32, st_names: [str], st_htab: [i32], st_hmask: i32, en_names: [str], en_ntys: [i32], en_htab: [i32], en_hmask: i32, al_names: [str], al_ntys: [i32], al_n: i32) i32 {
+    let p = bidx_skip_ws_comments(src, lparen + 1)
+    let cnt = 0
+    let next_box = [i32](1)
+    loop p < rparen {
+        let c = bidx_byte(src, p)
+        if c == 44 {
+            p = bidx_skip_ws_comments(src, p + 1)
+            continue
+        }
+        if !bidx_is_alpha(c) { return -1 }
+        loop p < rparen && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
+        p = bidx_skip_ws_comments(src, p)
+        if p >= rparen || bidx_byte(src, p) != 58 { return -1 }
+        let pty = nidx_parse_type_at(src, p + 1, rparen, next_box, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n)
+        if pty == NTY_UNKNOWN || base_off + cnt >= param_tab.len { return -1 }
+        param_tab[base_off + cnt] = pty
+        cnt = cnt + 1
+        p = bidx_skip_ws_comments(src, next_box[0])
+    }
+    return cnt
+}
+
+fn nidx_infer_global_nty(src: str, start: i32, stop: i32, sym_names: [str], sym_tab: [i32], sym_htab: [i32], sym_hmask: i32, st_names: [str], st_htab: [i32], st_hmask: i32, en_names: [str], en_ntys: [i32], en_htab: [i32], en_hmask: i32, al_names: [str], al_ntys: [i32], al_n: i32, fn_names: [str], fn_tab: [i32], fn_htab: [i32], fn_hmask: i32) i32 {
+    let p = bidx_skip_ws_comments(src, start)
+    let e = stop
+    loop e > p && bidx_is_space(bidx_byte(src, e - 1)) { e = e - 1 }
+    if p >= e { return NTY_UNKNOWN }
+    let next_box = [i32](1)
+
+    // Check top-level trailing `as <Type>`
+    let scan = p
+    let pd = 0
+    let bd = 0
+    let kd = 0
+    let last_as = -1
+    loop scan < e {
+        let sk = bidx_skip_comment_or_str(src, scan)
+        if sk > scan { scan = sk; continue }
+        let sc = bidx_byte(src, scan)
+        if sc == 40 {
+            pd = pd + 1
+        } else if sc == 41 && pd > 0 {
+            pd = pd - 1
+        } else if sc == 123 {
+            bd = bd + 1
+        } else if sc == 125 && bd > 0 {
+            bd = bd - 1
+        } else if sc == 91 {
+            kd = kd + 1
+        } else if sc == 93 && kd > 0 {
+            kd = kd - 1
+        } else if pd == 0 && bd == 0 && kd == 0 && bidx_is_alpha(sc) {
+            let ws = scan
+            loop scan < e && bidx_is_alnum(bidx_byte(src, scan)) { scan = scan + 1 }
+            if scan - ws == 2 && bidx_byte(src, ws) == 97 && bidx_byte(src, ws + 1) == 115 {
+                last_as = scan
+            }
+            continue
+        }
+        scan = scan + 1
+    }
+    if last_as > 0 {
+        let aty = nidx_parse_type_at(src, last_as, e, next_box, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n)
+        if aty != NTY_UNKNOWN && bidx_skip_ws_comments(src, next_box[0]) >= e {
+            return aty
+        }
+    }
+
+    let c0 = bidx_byte(src, p)
+    loop p < e && bidx_byte(src, p) == 40 {
+        p = bidx_skip_ws_comments(src, p + 1)
+    }
+    if p >= e { return NTY_UNKNOWN }
+    c0 = bidx_byte(src, p)
+    if c0 == 33 { return NTY_BOOL }
+    if c0 == 45 || c0 == 126 {
+        p = bidx_skip_ws_comments(src, p + 1)
+        if p >= e { return NTY_UNKNOWN }
+        c0 = bidx_byte(src, p)
+    }
+    if c0 == 34 || c0 == 96 { return NTY_STR }
+    if c0 == 91 {
+        // `[Type](count)` or `[e0, ...]`
+        let aty = nidx_parse_type_at(src, p, e, next_box, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n)
+        let after = bidx_skip_ws_comments(src, next_box[0])
+        if aty != NTY_UNKNOWN && after < e && bidx_byte(src, after) == 40 {
+            return aty
+        }
+        let comma = p + 1
+        loop comma < e && bidx_byte(src, comma) != 44 && bidx_byte(src, comma) != 93 {
+            let sk2 = bidx_skip_comment_or_str(src, comma)
+            if sk2 > comma { comma = sk2 } else { comma = comma + 1 }
+        }
+        if comma > p + 1 {
+            let ety = nidx_infer_global_nty(src, p + 1, comma, sym_names, sym_tab, sym_htab, sym_hmask, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n, fn_names, fn_tab, fn_htab, fn_hmask)
+            if ety != NTY_UNKNOWN && !nir_is_arr(ety) { return ety | NTY_ARR }
+        }
+        return NTY_UNKNOWN
+    }
+    if bidx_is_digit(c0) {
+        let ne = nidx_scan_num_end(src, p, e)
+        let pn = nidx_parse_num(src, p, ne)
+        if !pn.ok { return NTY_UNKNOWN }
+        if pn.is_flt {
+            if pn.suf_nty == NTY_F64 { return NTY_F64 }
+            return NTY_F32
+        }
+        if pn.suf_nty != 0 { return pn.suf_nty }
+        return NTY_I32
+    }
+    if bidx_is_alpha(c0) {
+        let ws = p
+        loop p < e && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
+        let id_s = substr(src, ws, p - ws)
+        if id_s == "true" || id_s == "false" { return NTY_BOOL }
+        let nx = bidx_skip_ws_comments(src, p)
+        if nx < e && bidx_byte(src, nx) == 123 {
+            let sid = nidx_find_named(st_names, st_htab, st_hmask, id_s)
+            if sid >= 0 { return NTY_STRUCT_BASE + sid }
+        }
+        if nx < e && bidx_byte(src, nx) == 40 {
+            let sid2 = nidx_find_named(st_names, st_htab, st_hmask, id_s)
+            if sid2 >= 0 { return NTY_STRUCT_BASE + sid2 }
+            let cid = nidx_find_named(fn_names, fn_htab, fn_hmask, id_s)
+            if cid >= 0 {
+                let rty = fn_tab[cid * NTAB_FN_STRIDE + NFN_RET]
+                if rty != NTY_VOID { return rty }
+            }
+        }
+        if nx < e && bidx_byte(src, nx) == 46 {
+            let ms = bidx_skip_ws_comments(src, nx + 1)
+            let me = ms
+            loop me < e && bidx_is_alnum(bidx_byte(src, me)) { me = me + 1 }
+            let dsi = nidx_find_named(sym_names, sym_htab, sym_hmask, id_s + "." + substr(src, ms, me - ms))
+            if dsi >= 0 { return sym_tab[dsi * NTAB_SYM_STRIDE + NSYM_NTY] }
+        }
+        let si = nidx_find_named(sym_names, sym_htab, sym_hmask, id_s)
+        if si >= 0 { return sym_tab[si * NTAB_SYM_STRIDE + NSYM_NTY] }
+    }
+    return NTY_UNKNOWN
+}
+
+fn nidx_insert_lit_pos(lit_tab: [i32], lit_htab: [i32], lit_hmask: i32, lit_cnt: [i32], bpos: i32, kflags: i32, lo: i32, hi: i32, f32b: i32) void {
+    let h = (((bpos as u32) * 2654435761u) & 0x7fffffffu) as i32
+    let slot = h & lit_hmask
+    for _step in 0 to lit_hmask + 1 {
+        let cur = lit_htab[slot]
+        if cur < 0 {
+            let idx = lit_cnt[0]
+            let lb = idx * NTAB_LIT_STRIDE
+            if lb + NTAB_LIT_STRIDE >= lit_tab.len { return }
+            lit_tab[lb + NLIT_POS] = bpos
+            lit_tab[lb + NLIT_KFLAGS] = kflags
+            lit_tab[lb + NLIT_LO] = lo
+            lit_tab[lb + NLIT_HI] = hi
+            lit_tab[lb + NLIT_F32] = f32b
+            lit_cnt[0] = idx + 1
+            lit_htab[slot] = idx
+            return
+        }
+        if lit_tab[cur * NTAB_LIT_STRIDE + NLIT_POS] == bpos { return }
+        slot = (slot + 1) & lit_hmask
+    }
+}
+
+fn nidx_scan_range_literals(src: str, start: i32, stop: i32, lit_tab: [i32], lit_htab: [i32], lit_hmask: i32, lit_cnt: [i32], str_pool: [str], str_cnt: [i32], str_htab: [i32], str_hmask: i32) void {
+    let p = start
+    loop p < stop {
+        let c = bidx_byte(src, p)
+        if c == 47 && p + 1 < stop {
+            let nx = bidx_byte(src, p + 1)
+            if nx == 47 || nx == 42 {
+                p = bidx_skip_comment_or_str(src, p)
+                continue
+            }
+        }
+        if bidx_is_alpha(c) {
+            p = p + 1
+            loop p < stop && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
+            continue
+        }
+        if bidx_is_digit(c) {
+            let ne = nidx_scan_num_end(src, p, stop)
+            let pn = nidx_parse_num(src, p, ne)
+            if pn.ok {
+                let kbase = NLIT_INT
+                if pn.is_flt { kbase = NLIT_FLT }
+                let kf = kbase | (pn.suf_nty << 8)
+                nidx_insert_lit_pos(lit_tab, lit_htab, lit_hmask, lit_cnt, p, kf, pn.lo, pn.hi, pn.f32b)
+            }
+            p = ne
+            continue
+        }
+        if c == 34 {
+            let q = bidx_skip_comment_or_str(src, p)
+            if q >= p + 2 {
+                let unesc = unescape(substr(src, p + 1, q - p - 2))
+                let sid = nidx_intern_str(unesc, str_pool, str_cnt, str_htab, str_hmask)
+                nidx_insert_lit_pos(lit_tab, lit_htab, lit_hmask, lit_cnt, p, NLIT_STR, sid, 0, 0)
+            }
+            p = q
+            continue
+        }
+        if c == 96 {
+            let q = p + 1
+            let chunk_start = q
+            loop q < stop {
+                let fc = bidx_byte(src, q)
+                if fc == 92 && q + 1 < stop {
+                    q = q + 2
+                    continue
+                }
+                if fc == 96 {
+                    let clen = q - chunk_start
+                    let cstr = ""
+                    if clen > 0 { cstr = unescape(substr(src, chunk_start, clen)) }
+                    let csid = nidx_intern_str(cstr, str_pool, str_cnt, str_htab, str_hmask)
+                    nidx_insert_lit_pos(lit_tab, lit_htab, lit_hmask, lit_cnt, chunk_start, NLIT_STR, csid, 0, 0)
+                    q = q + 1
+                    break
+                }
+                if fc == 123 {
+                    let clen2 = q - chunk_start
+                    if clen2 > 0 {
+                        let cstr2 = unescape(substr(src, chunk_start, clen2))
+                        let csid2 = nidx_intern_str(cstr2, str_pool, str_cnt, str_htab, str_hmask)
+                        nidx_insert_lit_pos(lit_tab, lit_htab, lit_hmask, lit_cnt, chunk_start, NLIT_STR, csid2, 0, 0)
+                    }
+                    let hstart = q + 1
+                    let hend = hstart
+                    let hdepth = 1
+                    loop hend < stop && hdepth > 0 {
+                        let hc = bidx_byte(src, hend)
+                        if hc == 34 {
+                            hend = bidx_skip_comment_or_str(src, hend)
+                            continue
+                        }
+                        if hc == 123 { hdepth = hdepth + 1 }
+                        if hc == 125 {
+                            hdepth = hdepth - 1
+                            if hdepth == 0 { break }
+                        }
+                        hend = hend + 1
+                    }
+                    nidx_scan_range_literals(src, hstart, hend, lit_tab, lit_htab, lit_hmask, lit_cnt, str_pool, str_cnt, str_htab, str_hmask)
+                    if hend < stop { q = hend + 1 } else { q = hend }
+                    chunk_start = q
+                    continue
+                }
+                q = q + 1
+            }
+            p = q
+            continue
+        }
+        p = p + 1
+    }
+}
+
+fn nidx_hash_insert_at(buf: [i32], base: i32, hmask: i32, key: i32, idx: i32) void {
+    let slot = (key & 0x7fffffff) & hmask
+    for _st in 0 to hmask + 1 {
+        if buf[base + slot] < 0 {
+            buf[base + slot] = idx
+            return
+        }
+        slot = (slot + 1) & hmask
+    }
+}
+
+fn nidx_size_bucket(blen: i32) i32 {
+    if blen >= 8192 { return 0 }
+    if blen >= 4096 { return 1 }
+    if blen >= 2048 { return 2 }
+    if blen >= 1536 { return 3 }
+    if blen >= 1024 { return 4 }
+    if blen >= 768 { return 5 }
+    if blen >= 512 { return 6 }
+    if blen >= 384 { return 7 }
+    if blen >= 256 { return 8 }
+    if blen >= 192 { return 9 }
+    if blen >= 128 { return 10 }
+    if blen >= 96 { return 11 }
+    if blen >= 64 { return 12 }
+    if blen >= 48 { return 13 }
+    if blen >= 32 { return 14 }
+    return 15
+}
+
+// ---- Recursive-free struct size & field offset solver ---------------------
+fn nidx_compute_struct_size(sid: i32, st_tab: [i32], st_sdk: [i32], fld_tab: [i32], state: [i32], depth: i32) i32 {
+    if depth > 16 { return -1 }
+    let sb = sid * NTAB_ST_STRIDE
+    if state[sid] == 2 { return st_tab[sb + NST_BYTES] }
+    if state[sid] == 1 { return -1 }
+    state[sid] = 1
+    let is_sdk = st_sdk[sid] != 0
+    let foff = st_tab[sb + NST_FOFF]
+    let fcnt = st_tab[sb + NST_FCNT_FLAGS] & 65535
+    let cur_off = 0
+    let is_flat = 1
+    let ok = true
+
+    for f in 0 to fcnt {
+        let fb = (foff + f) * NTAB_FLD_STRIDE
+        let fnty = fld_tab[fb + NFLD_NTY_SZ] & 1048575
+        if fnty == NTY_UNKNOWN || fnty == NTY_ANY {
+            ok = false
+            break
+        }
+        if is_sdk && (nir_is_arr(fnty) || fnty == NTY_STR) {
+            // Native C-layout struct with array/ns_str requires host C-header layout/boxing
+            ok = false
+            break
+        }
+        if nir_is_heap(fnty) && !nir_is_struct_val(fnty) {
+            is_flat = 0
+        }
+        let fsz = 4
+        if nir_is_ref(fnty) {
+            fsz = 8
+        } else if nir_is_arr(fnty) || fnty == NTY_STR {
+            fsz = 4
+        } else if nir_is_struct_val(fnty) {
+            let sub_sid = (fnty & NTY_BASE_MASK) - NTY_STRUCT_BASE
+            fsz = nidx_compute_struct_size(sub_sid, st_tab, st_sdk, fld_tab, state, depth + 1)
+            if fsz < 0 {
+                ok = false
+                break
+            }
+            if ((st_tab[sub_sid * NTAB_ST_STRIDE + NST_FCNT_FLAGS] >> 16) & 1) == 0 {
+                is_flat = 0
+            }
+        } else {
+            let ls = nir_load_size(fnty)
+            fsz = ls
+            if ls < 0 { fsz = 0 - ls }
+        }
+        if is_sdk {
+            cur_off = nidx_align_native(cur_off, fsz)
+        } else {
+            cur_off = nidx_align_compact(cur_off, fsz)
+        }
+        fld_tab[fb + NFLD_OFF] = cur_off
+        fld_tab[fb + NFLD_NTY_SZ] = (fnty & 1048575) | (fsz << 20)
+        cur_off = cur_off + fsz
+    }
+
+    state[sid] = 2
+    if !ok {
+        st_tab[sb + NST_BYTES] = -1
+        return -1
+    }
+    st_tab[sb + NST_BYTES] = cur_off
+    st_tab[sb + NST_FCNT_FLAGS] = fcnt | (is_flat << 16)
+    return cur_off
+}
+
+// ---- Main whole-module indexer --------------------------------------------
+fn nidx_index_module(src: str, src_words_in: [i32], sdk_len: i32) ncpu_module {
+    let n = src.len
+    let src_words = src_words_in
+    if src_words.len == 0 { src_words = bidx_pack_source(src) }
+
+    let st_cap = n / 48 + 128
+    let fld_cap = st_cap * 16
+    let en_cap = n / 128 + 64
+    let sym_cap = n / 24 + 256
+    let fn_cap = n / 24 + 256
+    let param_cap = fn_cap * 6
+    let str_cap = n / 24 + 256
+    let lit_cap = n / 12 + 512
+
+    let st_hcap = bidx_hash_cap_for(st_cap)
+    let st_hmask = st_hcap - 1
+    let st_htab = [i32](st_hcap)
+    for i in 0 to st_hcap { st_htab[i] = -1 }
+    let st_names = [str](st_cap)
+    let st_bo = [i32](st_cap)
+    let st_bc = [i32](st_cap)
+    let st_sdk = [i32](st_cap)
+    let st_tab = [i32](st_cap * NTAB_ST_STRIDE)
+    let st_n = 0
+
+    let en_hcap = bidx_hash_cap_for(en_cap)
+    let en_hmask = en_hcap - 1
+    let en_htab = [i32](en_hcap)
+    for i in 0 to en_hcap { en_htab[i] = -1 }
+    let en_names = [str](en_cap)
+    let en_ntys = [i32](en_cap)
+    let en_bo = [i32](en_cap)
+    let en_bc = [i32](en_cap)
+    let en_n = 0
+
+    let al_names = [str](128)
+    let al_targets = [str](128)
+    let al_ntys = [i32](128)
+    let al_n = 0
+
+    let sym_hcap = bidx_hash_cap_for(sym_cap)
+    let sym_hmask = sym_hcap - 1
+    let sym_htab = [i32](sym_hcap)
+    for i in 0 to sym_hcap { sym_htab[i] = -1 }
+    let sym_names = [str](sym_cap)
+    let sym_tab = [i32](sym_cap * NTAB_SYM_STRIDE)
+    let sym_n = 0
+
+    let str_hcap = bidx_hash_cap_for(str_cap)
+    let str_hmask = str_hcap - 1
+    let str_htab = [i32](str_hcap)
+    for i in 0 to str_hcap { str_htab[i] = -1 }
+    let str_pool = [str](str_cap)
+    let str_cnt = [i32](1)
+    str_cnt[0] = 0
+    let _empty_s = nidx_intern_str("", str_pool, str_cnt, str_htab, str_hmask)
+    let _nil_s = nidx_intern_str("nil", str_pool, str_cnt, str_htab, str_hmask)
+
+    let lit_starts = [i32](sym_cap)
+    let lit_ends = [i32](sym_cap)
+    let lit_n_raw = 0
+
+    let let_pos = [i32](sym_cap)
+    let let_n_raw = 0
+
+    let fn_pos = [i32](fn_cap)
+    let fn_mod_idx = [i32](fn_cap)
+    let fn_is_ref = [i32](fn_cap)
+    let fn_line_arr = [i32](fn_cap)
+    let fn_n_raw = 0
+
+    let mod_list = [str](128)
+    mod_list[0] = ""
+    let mod_n = 1
+    let cur_mod_id = 0
+
+    // Single fast top-level skeleton scan!
+    let sdk_lines = 0
+    for k in 0 to sdk_len {
+        if bidx_byte(src, k) == 10 { sdk_lines = sdk_lines + 1 }
+    }
+    let p = 0
+    let cur_line = 1
+    let last_line_pos = 0
+    loop p < n {
+        if p >= sdk_len && cur_mod_id != 0 { cur_mod_id = 0 }
+        let sk = bidx_skip_comment_or_str(src, p)
+        if sk > p {
+            for k in p to sk {
+                if bidx_byte(src, k) == 10 { cur_line = cur_line + 1 }
+            }
+            last_line_pos = sk
+            p = sk
+            continue
+        }
+        let c = bidx_byte(src, p)
+        if c == 10 {
+            cur_line = cur_line + 1
+            p = p + 1
+            last_line_pos = p
+            continue
+        }
+        if bidx_is_space(c) || c == 59 {
+            p = p + 1
+            continue
+        }
+        if c == 123 {
+            let bc = sidx_find_brace_end(src, p)
+            if bc > p {
+                for k in p to bc + 1 {
+                    if bidx_byte(src, k) == 10 { cur_line = cur_line + 1 }
+                }
+                p = bc + 1
+                last_line_pos = p
+                continue
+            }
+            p = p + 1
+            continue
+        }
+        // `mod <name>`
+        if c == 109 && bidx_match_kw3(src, p, 109, 111, 100) && (p == 0 || !bidx_is_alnum(bidx_byte(src, p - 1))) {
+            let q = bidx_skip_ws_comments(src, p + 3)
+            let ms = q
+            loop q < n && bidx_is_alnum(bidx_byte(src, q)) { q = q + 1 }
+            if p < sdk_len && q > ms && mod_n < 128 {
+                mod_list[mod_n] = substr(src, ms, q - ms)
+                cur_mod_id = mod_n
+                mod_n = mod_n + 1
+            }
+            p = nidx_line_end(src, q)
+            continue
+        }
+        // `use <name>`
+        if c == 117 && bidx_match_kw3(src, p, 117, 115, 101) && (p == 0 || !bidx_is_alnum(bidx_byte(src, p - 1))) {
+            p = nidx_line_end(src, p + 3)
+            continue
+        }
+        // `type <Alias> = <Target>`
+        if c == 116 && bidx_match_kw4(src, p, 116, 121, 112, 101) && (p == 0 || !bidx_is_alnum(bidx_byte(src, p - 1))) {
+            let q = bidx_skip_ws_comments(src, p + 4)
+            let as_s = q
+            loop q < n && bidx_is_alnum(bidx_byte(src, q)) { q = q + 1 }
+            let eq = bidx_skip_ws_comments(src, q)
+            let le = nidx_line_end(src, eq)
+            if q > as_s && eq < le && bidx_byte(src, eq) == 61 && al_n < 128 {
+                let ts = bidx_skip_ws_comments(src, eq + 1)
+                let te = ts
+                loop te < le && bidx_is_alnum(bidx_byte(src, te)) { te = te + 1 }
+                if te > ts {
+                    al_names[al_n] = substr(src, as_s, q - as_s)
+                    al_targets[al_n] = substr(src, ts, te - ts)
+                    al_n = al_n + 1
+                }
+            }
+            p = le
+            continue
+        }
+        // `enum <Name> [: <IntType>] { ... }`
+        if c == 101 && bidx_match_kw4(src, p, 101, 110, 117, 109) && (p == 0 || !bidx_is_alnum(bidx_byte(src, p - 1))) {
+            let q = bidx_skip_ws_comments(src, p + 4)
+            let ns = q
+            loop q < n && bidx_is_alnum(bidx_byte(src, q)) { q = q + 1 }
+            let r = bidx_skip_ws_comments(src, q)
+            let enty = NTY_I32
+            if r < n && bidx_byte(src, r) == 58 {
+                let ts = bidx_skip_ws_comments(src, r + 1)
+                let te = ts
+                loop te < n && bidx_is_alnum(bidx_byte(src, te)) { te = te + 1 }
+                let pk = nir_prim_type_from_key(bir_key_str(substr(src, ts, te - ts)))
+                if nir_is_int(pk) { enty = pk }
+                r = bidx_skip_ws_comments(src, te)
+            }
+            if q > ns && r < n && bidx_byte(src, r) == 123 {
+                let bc = sidx_find_brace_end(src, r)
+                if bc > r && en_n < en_cap {
+                    let enm = substr(src, ns, q - ns)
+                    if nidx_find_named(en_names, en_htab, en_hmask, enm) < 0 {
+                        en_names[en_n] = enm
+                        en_ntys[en_n] = enty
+                        en_bo[en_n] = r
+                        en_bc[en_n] = bc
+                        nidx_insert_named(en_htab, en_hmask, enm, en_n)
+                        en_n = en_n + 1
+                    }
+                    for k in p to bc + 1 {
+                        if bidx_byte(src, k) == 10 { cur_line = cur_line + 1 }
+                    }
+                    p = bc + 1
+                    last_line_pos = p
+                    continue
+                }
+            }
+        }
+        // `struct <Name> { ... }`
+        if c == 115 && bidx_match_kw6(src, p, 115, 116, 114, 117, 99, 116) && (p == 0 || !bidx_is_alnum(bidx_byte(src, p - 1))) {
+            let q = bidx_skip_ws_comments(src, p + 6)
+            let ns = q
+            loop q < n && bidx_is_alnum(bidx_byte(src, q)) { q = q + 1 }
+            let bo = bidx_skip_ws_comments(src, q)
+            if q > ns && bo < n && bidx_byte(src, bo) == 123 {
+                let bc = sidx_find_brace_end(src, bo)
+                if bc > bo && st_n < st_cap {
+                    let snm = substr(src, ns, q - ns)
+                    if nidx_find_named(st_names, st_htab, st_hmask, snm) < 0 {
+                        st_names[st_n] = snm
+                        st_bo[st_n] = bo
+                        st_bc[st_n] = bc
+                        let sflag = 0
+                        if p < sdk_len && mod_list[cur_mod_id] != "simd" { sflag = 1 }
+                        st_sdk[st_n] = sflag
+                        let sb = st_n * NTAB_ST_STRIDE
+                        st_tab[sb + NST_KEY] = bir_key_str(snm)
+                        st_tab[sb + NST_NOFF] = ns
+                        st_tab[sb + NST_NLEN] = q - ns
+                        st_tab[sb + NST_BYTES] = 0
+                        nidx_insert_named(st_htab, st_hmask, snm, st_n)
+                        st_n = st_n + 1
+                    }
+                    for k in p to bc + 1 {
+                        if bidx_byte(src, k) == 10 { cur_line = cur_line + 1 }
+                    }
+                    p = bc + 1
+                    last_line_pos = p
+                    continue
+                }
+            }
+        }
+        // `lit <name> ...`
+        if c == 108 && bidx_match_kw3(src, p, 108, 105, 116) && (p == 0 || !bidx_is_alnum(bidx_byte(src, p - 1))) {
+            let le = nidx_line_end(src, p + 3)
+            if lit_n_raw < sym_cap {
+                lit_starts[lit_n_raw] = p
+                lit_ends[lit_n_raw] = le
+                lit_n_raw = lit_n_raw + 1
+            }
+            p = le
+            continue
+        }
+        // `let <name> ...`
+        if c == 108 && bidx_match_kw3(src, p, 108, 101, 116) && (p == 0 || !bidx_is_alnum(bidx_byte(src, p - 1))) {
+            if let_n_raw < sym_cap {
+                let_pos[let_n_raw] = p
+                let_n_raw = let_n_raw + 1
+            }
+            // Advance past initialization expression (respecting `{...}`, `[...]`, `(...)`)
+            let q = p + 3
+            let pd = 0
+            let bd = 0
+            let kd = 0
+            loop q < n {
+                let sk2 = bidx_skip_comment_or_str(src, q)
+                if sk2 > q {
+                    for k in q to sk2 {
+                        if bidx_byte(src, k) == 10 { cur_line = cur_line + 1 }
+                    }
+                    q = sk2
+                    continue
+                }
+                let qc = bidx_byte(src, q)
+                if qc == 40 {
+                    pd = pd + 1
+                } else if qc == 41 && pd > 0 {
+                    pd = pd - 1
+                } else if qc == 123 {
+                    bd = bd + 1
+                } else if qc == 125 && bd > 0 {
+                    bd = bd - 1
+                } else if qc == 91 {
+                    kd = kd + 1
+                } else if qc == 93 && kd > 0 {
+                    kd = kd - 1
+                } else if pd == 0 && bd == 0 && kd == 0 && (qc == 10 || qc == 59) {
+                    break
+                }
+                if qc == 10 { cur_line = cur_line + 1 }
+                q = q + 1
+            }
+            p = q
+            last_line_pos = p
+            continue
+        }
+        // `ref fn ...`
+        if c == 114 && bidx_match_kw3(src, p, 114, 101, 102) && (p == 0 || !bidx_is_alnum(bidx_byte(src, p - 1))) {
+            let q = bidx_skip_ws_comments(src, p + 3)
+            if q + 2 < n && bidx_byte(src, q) == 102 && bidx_byte(src, q + 1) == 110 && !bidx_is_alnum(bidx_byte(src, q + 2)) {
+                if fn_n_raw < fn_cap {
+                    fn_pos[fn_n_raw] = q
+                    fn_mod_idx[fn_n_raw] = cur_mod_id
+                    fn_is_ref[fn_n_raw] = 1
+                    fn_line_arr[fn_n_raw] = cur_line
+                    fn_n_raw = fn_n_raw + 1
+                }
+                p = nidx_line_end(src, q + 2)
+                continue
+            }
+        }
+        // `fn ...`
+        if c == 102 && p + 2 < n && bidx_byte(src, p + 1) == 110 && !bidx_is_alnum(bidx_byte(src, p + 2)) && (p == 0 || !bidx_is_alnum(bidx_byte(src, p - 1))) {
+            if fn_n_raw < fn_cap {
+                fn_pos[fn_n_raw] = p
+                fn_mod_idx[fn_n_raw] = cur_mod_id
+                fn_is_ref[fn_n_raw] = 0
+                fn_line_arr[fn_n_raw] = cur_line
+                fn_n_raw = fn_n_raw + 1
+            }
+            // Jump past function body `{ ... }`
+            let q = p + 2
+            loop q < n && bidx_byte(src, q) != 123 && bidx_byte(src, q) != 10 {
+                let sk3 = bidx_skip_comment_or_str(src, q)
+                if sk3 > q { q = sk3 } else { q = q + 1 }
+            }
+            if q < n && bidx_byte(src, q) == 10 {
+                let q2 = bidx_skip_ws_comments(src, q)
+                if q2 < n && bidx_byte(src, q2) == 123 { q = q2 }
+            }
+            if q < n && bidx_byte(src, q) == 123 {
+                let bc = sidx_find_brace_end(src, q)
+                if bc > q {
+                    for k in p to bc + 1 {
+                        if bidx_byte(src, k) == 10 { cur_line = cur_line + 1 }
+                    }
+                    p = bc + 1
+                    last_line_pos = p
+                    continue
+                }
+            }
+            p = q + 1
+            continue
+        }
+        p = nidx_line_end(src, p + 1)
+    }
+
+    // Resolve `type` aliases now that all struct & enum names are registered!
+    for a in 0 to al_n {
+        al_ntys[a] = nidx_resolve_base_type(al_targets[a], st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, a)
+    }
+
+    // Register enum names and type aliases in sym_tab so body type annotations/casts resolve in O(1)
+    for ei in 0 to en_n {
+        let enm = en_names[ei]
+        if sym_n < sym_cap && nidx_find_named(sym_names, sym_htab, sym_hmask, enm) < 0 {
+            let sb = sym_n * NTAB_SYM_STRIDE
+            sym_tab[sb + NSYM_KEY] = bir_key_str(enm)
+            sym_tab[sb + NSYM_NOFF] = -1
+            sym_tab[sb + NSYM_NLEN] = enm.len
+            sym_tab[sb + NSYM_KIND] = NSYM_TYPE_ALIAS
+            sym_tab[sb + NSYM_NTY] = en_ntys[ei]
+            sym_tab[sb + NSYM_VAL0] = 0
+            sym_tab[sb + NSYM_VAL1] = 0
+            sym_names[sym_n] = enm
+            nidx_insert_named(sym_htab, sym_hmask, enm, sym_n)
+            sym_n = sym_n + 1
+        }
+    }
+    for ai in 0 to al_n {
+        let anm = al_names[ai]
+        if al_ntys[ai] != NTY_UNKNOWN && sym_n < sym_cap && nidx_find_named(sym_names, sym_htab, sym_hmask, anm) < 0 {
+            let sb = sym_n * NTAB_SYM_STRIDE
+            sym_tab[sb + NSYM_KEY] = bir_key_str(anm)
+            sym_tab[sb + NSYM_NOFF] = -1
+            sym_tab[sb + NSYM_NLEN] = anm.len
+            sym_tab[sb + NSYM_KIND] = NSYM_TYPE_ALIAS
+            sym_tab[sb + NSYM_NTY] = al_ntys[ai]
+            sym_tab[sb + NSYM_VAL0] = 0
+            sym_tab[sb + NSYM_VAL1] = 0
+            sym_names[sym_n] = anm
+            nidx_insert_named(sym_htab, sym_hmask, anm, sym_n)
+            sym_n = sym_n + 1
+        }
+    }
+
+    // Parse enum members into sym_tab (`Enum.Member`)
+    let eval_res = [i32](4)
+    for ei in 0 to en_n {
+        let enm = en_names[ei]
+        let enty = en_ntys[ei]
+        let ep = bidx_skip_ws_comments(src, en_bo[ei] + 1)
+        let stop = en_bc[ei]
+        let next_val = 0ul
+        loop ep < stop {
+            let ec = bidx_byte(src, ep)
+            if ec == 44 || ec == 59 {
+                ep = bidx_skip_ws_comments(src, ep + 1)
+                continue
+            }
+            if !bidx_is_alpha(ec) {
+                ep = ep + 1
+                continue
+            }
+            let ms = ep
+            loop ep < stop && bidx_is_alnum(bidx_byte(src, ep)) { ep = ep + 1 }
+            let mname = substr(src, ms, ep - ms)
+            ep = bidx_skip_ws_comments(src, ep)
+            if ep < stop && bidx_byte(src, ep) == 61 {
+                let vs = bidx_skip_ws_comments(src, ep + 1)
+                let ve = vs
+                loop ve < stop && bidx_byte(src, ve) != 44 && bidx_byte(src, ve) != 10 && bidx_byte(src, ve) != 125 {
+                    let sk4 = bidx_skip_comment_or_str(src, ve)
+                    if sk4 > ve { ve = sk4 } else { ve = ve + 1 }
+                }
+                if nidx_eval_lit_expr(src, vs, ve, enty, sym_names, sym_tab, sym_htab, sym_hmask, str_pool, str_cnt, str_htab, str_hmask, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n, eval_res) {
+                    next_val = ((eval_res[2] as u32) as u64) | (((eval_res[3] as u32) as u64) << 32ul)
+                }
+                ep = bidx_skip_ws_comments(src, ve)
+            }
+            let full_en = enm + "." + mname
+            if sym_n < sym_cap && nidx_find_named(sym_names, sym_htab, sym_hmask, full_en) < 0 {
+                let bits = nidx_narrow_u64(next_val, enty)
+                let sb = sym_n * NTAB_SYM_STRIDE
+                sym_tab[sb + NSYM_KEY] = bir_key_str(full_en)
+                sym_tab[sb + NSYM_NOFF] = -1
+                sym_tab[sb + NSYM_NLEN] = full_en.len
+                sym_tab[sb + NSYM_KIND] = NSYM_LIT_BITS
+                sym_tab[sb + NSYM_NTY] = enty
+                sym_tab[sb + NSYM_VAL0] = (bits & 0xfffffffful) as i32
+                sym_tab[sb + NSYM_VAL1] = (bits >> 32ul) as i32
+                sym_names[sym_n] = full_en
+                nidx_insert_named(sym_htab, sym_hmask, full_en, sym_n)
+                sym_n = sym_n + 1
+            }
+            next_val = next_val + 1ul
+        }
+    }
+
+    // Parse all struct fields and compute compact / native struct layouts
+    let fld_tab = [i32](fld_cap * NTAB_FLD_STRIDE)
+    let fld_top = 0
+    let next_box = [i32](1)
+    for sid in 0 to st_n {
+        let sb = sid * NTAB_ST_STRIDE
+        st_tab[sb + NST_FOFF] = fld_top
+        let fp = bidx_skip_ws_comments(src, st_bo[sid] + 1)
+        let fstop = st_bc[sid]
+        let fcnt = 0
+        let ok_st = true
+        loop fp < fstop {
+            let fc = bidx_byte(src, fp)
+            if fc == 44 || fc == 59 {
+                fp = bidx_skip_ws_comments(src, fp + 1)
+                continue
+            }
+            if !bidx_is_alpha(fc) {
+                fp = fp + 1
+                continue
+            }
+            let fs = fp
+            loop fp < fstop && bidx_is_alnum(bidx_byte(src, fp)) { fp = fp + 1 }
+            let fl = fp - fs
+            fp = bidx_skip_ws_comments(src, fp)
+            if fp >= fstop || bidx_byte(src, fp) != 58 || fld_top + fcnt >= fld_cap {
+                ok_st = false
+                break
+            }
+            let fnty = nidx_parse_type_at(src, fp + 1, fstop, next_box, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n)
+            let fb = (fld_top + fcnt) * NTAB_FLD_STRIDE
+            fld_tab[fb + NFLD_KEY] = bidx_key_span(src, fs, fl)
+            fld_tab[fb + NFLD_NOFF] = fs
+            fld_tab[fb + NFLD_NLEN] = fl
+            fld_tab[fb + NFLD_OFF] = 0
+            fld_tab[fb + NFLD_NTY_SZ] = fnty & 1048575
+            fcnt = fcnt + 1
+            fp = bidx_skip_ws_comments(src, next_box[0])
+        }
+        if !ok_st { fcnt = 0; st_tab[sb + NST_BYTES] = -1 }
+        st_tab[sb + NST_FCNT_FLAGS] = fcnt
+        fld_top = fld_top + fcnt
+    }
+    let st_state = [i32](st_n + 1)
+    for sid in 0 to st_n {
+        if st_tab[sid * NTAB_ST_STRIDE + NST_BYTES] < 0 {
+            st_state[sid] = 2
+        } else {
+            let _sz = nidx_compute_struct_size(sid, st_tab, st_sdk, fld_tab, st_state, 0)
+        }
+    }
+
+    // Evaluate top-level `lit` constants (2 passes to handle forward `lit` -> `lit` references!)
+    let lit_done = [i32](lit_n_raw + 1)
+    for _pass in 0 to 2 {
+        for li in 0 to lit_n_raw {
+            if lit_done[li] != 0 { continue }
+            let lp = bidx_skip_ws_comments(src, lit_starts[li] + 3)
+            let le = lit_ends[li]
+            let ns = lp
+            loop lp < le && bidx_is_alnum(bidx_byte(src, lp)) { lp = lp + 1 }
+            let nl = lp - ns
+            if nl <= 0 { lit_done[li] = 1; continue }
+            let lnm = substr(src, ns, nl)
+            let r = bidx_skip_ws_comments(src, lp)
+            let dnty = NTY_UNKNOWN
+            if r < le && bidx_byte(src, r) == 58 {
+                dnty = nidx_parse_type_at(src, r + 1, le, next_box, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n)
+                r = bidx_skip_ws_comments(src, next_box[0])
+            }
+            if r >= le || bidx_byte(src, r) != 61 { lit_done[li] = 1; continue }
+            if nidx_eval_lit_expr(src, r + 1, le, dnty, sym_names, sym_tab, sym_htab, sym_hmask, str_pool, str_cnt, str_htab, str_hmask, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n, eval_res) {
+                lit_done[li] = 1
+                let exist = nidx_find_named(sym_names, sym_htab, sym_hmask, lnm)
+                let si = sym_n
+                if exist >= 0 { si = exist }
+                if si < sym_cap {
+                    let sb = si * NTAB_SYM_STRIDE
+                    sym_tab[sb + NSYM_KEY] = bir_key_str(lnm)
+                    sym_tab[sb + NSYM_NOFF] = ns
+                    sym_tab[sb + NSYM_NLEN] = nl
+                    sym_tab[sb + NSYM_KIND] = eval_res[0]
+                    sym_tab[sb + NSYM_NTY] = eval_res[1]
+                    sym_tab[sb + NSYM_VAL0] = eval_res[2]
+                    sym_tab[sb + NSYM_VAL1] = eval_res[3]
+                    if exist < 0 {
+                        sym_names[sym_n] = lnm
+                        nidx_insert_named(sym_htab, sym_hmask, lnm, sym_n)
+                        sym_n = sym_n + 1
+                    }
+                }
+            } else if _pass == 1 {
+                if sym_n < sym_cap && nidx_find_named(sym_names, sym_htab, sym_hmask, lnm) < 0 {
+                    let sb = sym_n * NTAB_SYM_STRIDE
+                    sym_tab[sb + NSYM_KEY] = bir_key_str(lnm)
+                    sym_tab[sb + NSYM_NOFF] = ns
+                    sym_tab[sb + NSYM_NLEN] = nl
+                    sym_tab[sb + NSYM_KIND] = NSYM_UNSUPPORTED
+                    sym_tab[sb + NSYM_NTY] = dnty
+                    sym_names[sym_n] = lnm
+                    nidx_insert_named(sym_htab, sym_hmask, lnm, sym_n)
+                    sym_n = sym_n + 1
+                }
+            }
+        }
+    }
+
+    // Index callables: builtins, `ref fn` FFIs, `fn ops(...)`, and `.ns` `fn` definitions!
+    let fn_hcap = bidx_hash_cap_for(fn_cap + 64)
+    let fn_hmask = fn_hcap - 1
+    let fn_htab = [i32](fn_hcap)
+    for i in 0 to fn_hcap { fn_htab[i] = -1 }
+    let fn_tab = [i32]((fn_cap + 64) * NTAB_FN_STRIDE)
+    let fn_names = [str](fn_cap + 64)
+    let fn_mods = [str](fn_cap + 64)
+    let fn_sdk = [i32](fn_cap + 64)
+    let fn_cnt = [i32](1)
+    fn_cnt[0] = 0
+    let param_tab = [i32](param_cap)
+    let param_top = [i32](1)
+    param_top[0] = 0
+
+    nidx_register_builtins(fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+
+    let raw_job_cidx = [i32](fn_cap)
+    let raw_job_line = [i32](fn_cap)
+    let raw_job_n = 0
+
+    for fi in 0 to fn_n_raw {
+        let fp = fn_pos[fi]
+        let is_ref = fn_is_ref[fi] != 0
+        let is_sdk = 0
+        if fp < sdk_len { is_sdk = 1 }
+        let mname = mod_list[fn_mod_idx[fi]]
+        let q = bidx_skip_ws_comments(src, fp + 2)
+
+        // Check `fn ops(<op>)(a: T0, b: T1) Ret { ... }`
+        let is_ops = false
+        let op_tok = ""
+        if !is_ref && bidx_match_kw3(src, q, 111, 112, 115) {
+            let op_lp = bidx_skip_ws_comments(src, q + 3)
+            if op_lp < n && bidx_byte(src, op_lp) == 40 {
+                let op_rp = sidx_find_paren_end(src, op_lp)
+                if op_rp > op_lp + 1 {
+                    let os = bidx_skip_ws_comments(src, op_lp + 1)
+                    let oe = op_rp
+                    loop oe > os && bidx_is_space(bidx_byte(src, oe - 1)) { oe = oe - 1 }
+                    op_tok = nidx_ops_token_name(substr(src, os, oe - os))
+                    if op_tok.len > 0 {
+                        is_ops = true
+                        q = bidx_skip_ws_comments(src, op_rp + 1)
+                    }
+                }
+            }
+        }
+
+        let ns = q
+        let raw_name = ""
+        if !is_ops {
+            loop q < n && bidx_is_alnum(bidx_byte(src, q)) { q = q + 1 }
+            if q <= ns { continue }
+            raw_name = substr(src, ns, q - ns)
+        }
+        let lp = q
+        if !is_ops { lp = bidx_skip_ws_comments(src, q) }
+        if lp >= n || bidx_byte(src, lp) != 40 { continue }
+        let rp = sidx_find_paren_end(src, lp)
+        if rp <= lp { continue }
+
+        let after_p = bidx_skip_ws_comments(src, rp + 1)
+        if after_p < n && bidx_byte(src, after_p) == 58 {
+            after_p = bidx_skip_ws_comments(src, after_p + 1)
+        } else if after_p + 1 < n && bidx_byte(src, after_p) == 45 && bidx_byte(src, after_p + 1) == 62 {
+            after_p = bidx_skip_ws_comments(src, after_p + 2)
+        }
+        let ret_nty = NTY_VOID
+        if is_ref {
+            let le = nidx_line_end(src, rp + 1)
+            if after_p < le {
+                ret_nty = nidx_parse_type_at(src, after_p, le, next_box, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n)
+            }
+        } else if after_p < n && bidx_byte(src, after_p) != 123 {
+            let bo_scan = after_p
+            loop bo_scan < n && bidx_byte(src, bo_scan) != 123 && bidx_byte(src, bo_scan) != 10 { bo_scan = bo_scan + 1 }
+            ret_nty = nidx_parse_type_at(src, after_p, bo_scan, next_box, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n)
+            after_p = bidx_skip_ws_comments(src, next_box[0])
+        }
+
+        let poff = param_top[0]
+        let pcnt = nidx_parse_fn_params(src, lp, rp, param_tab, poff, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n)
+        let sig_ok = pcnt >= 0 && ret_nty != NTY_UNKNOWN
+        if pcnt < 0 { pcnt = 0 }
+
+        if is_ref {
+            // Skip std / shader stage intrinsics already handled above (or mark unsupported if shader/task)
+            let prev = nidx_find_named(fn_names, fn_htab, fn_hmask, raw_name)
+            if prev >= 0 { continue }
+            if mname == "shader" || mname == "task" || mname == "std" || mname == "simd" || mname.len == 0 || !sig_ok {
+                param_top[0] = poff
+                let _u = nidx_add_callable(raw_name, mname, ns, raw_name.len, NCALL_UNSUPPORTED, 0, 0, 0, 0, 0, 0, NTY_UNKNOWN, 0, 0, 0, 0, is_sdk, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+                continue
+            }
+            param_top[0] = poff + pcnt
+            let cidx = fn_cnt[0]
+            let fb = cidx * NTAB_FN_STRIDE
+            if fb + NTAB_FN_STRIDE < fn_tab.len {
+                fn_tab[fb + NFN_KEY] = bir_key_str(raw_name)
+                fn_tab[fb + NFN_NOFF] = ns
+                fn_tab[fb + NFN_NLEN] = raw_name.len
+                fn_tab[fb + NFN_KIND] = NCALL_FFI
+                fn_tab[fb + NFN_TARGET] = cidx
+                fn_tab[fb + NFN_POFF] = poff
+                fn_tab[fb + NFN_PCNT] = pcnt
+                fn_tab[fb + NFN_RET] = ret_nty
+                fn_names[cidx] = raw_name
+                fn_mods[cidx] = mname
+                fn_sdk[cidx] = is_sdk
+                fn_cnt[0] = cidx + 1
+                nidx_insert_named(fn_htab, fn_hmask, raw_name, cidx)
+            }
+            continue
+        }
+
+        if after_p >= n || bidx_byte(src, after_p) != 123 { continue }
+        let bc = sidx_find_brace_end(src, after_p)
+        if bc <= after_p { continue }
+
+        // Skip vs_* / fs_* / ps_* rendering shaders (handled by shader_bundle.ns)
+        let stg = SH_STAGE_HELPER
+        if !is_ops { stg = sidx_entry_stage(src, ns, raw_name.len) }
+        if stg == SH_STAGE_VERTEX || stg == SH_STAGE_FRAGMENT { continue }
+
+        let sym_name = raw_name
+        let noff_store = ns
+        let nlen_store = raw_name.len
+        if is_ops {
+            if !sig_ok || pcnt != 2 { continue }
+            sym_name = nidx_type_name(param_tab[poff], st_names, st_n) + "_" + op_tok + "_" + nidx_type_name(param_tab[poff + 1], st_names, st_n)
+            noff_store = -1
+            nlen_store = sym_name.len
+        } else {
+            let prev = nidx_find_named(fn_names, fn_htab, fn_hmask, sym_name)
+            if prev >= 0 {
+                // Builtin shadow or overload: mangle as `<name>_<T0>`!
+                if fn_tab[prev * NTAB_FN_STRIDE + NFN_KIND] != NCALL_FN { continue }
+                if sig_ok && pcnt > 0 {
+                    sym_name = raw_name + "_" + nidx_type_name(param_tab[poff], st_names, st_n)
+                    noff_store = -1
+                    nlen_store = sym_name.len
+                    let prev_m = nidx_find_named(fn_names, fn_htab, fn_hmask, sym_name)
+                    if prev_m >= 0 {
+                        fn_tab[prev_m * NTAB_FN_STRIDE + NFN_KIND] = NCALL_UNSUPPORTED
+                        continue
+                    }
+                } else {
+                    fn_tab[prev * NTAB_FN_STRIDE + NFN_KIND] = NCALL_UNSUPPORTED
+                    continue
+                }
+            }
+        }
+
+        if !sig_ok {
+            let _uf = nidx_add_callable(sym_name, mname, noff_store, nlen_store, NCALL_UNSUPPORTED, 0, 0, 0, 0, 0, 0, NTY_UNKNOWN, lp, rp, after_p, bc, is_sdk, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+            continue
+        }
+
+        param_top[0] = poff + pcnt
+        let cidx = fn_cnt[0]
+        let fb = cidx * NTAB_FN_STRIDE
+        if fb + NTAB_FN_STRIDE < fn_tab.len {
+            fn_tab[fb + NFN_KEY] = bir_key_str(sym_name)
+            fn_tab[fb + NFN_NOFF] = noff_store
+            fn_tab[fb + NFN_NLEN] = nlen_store
+            fn_tab[fb + NFN_KIND] = NCALL_FN
+            fn_tab[fb + NFN_TARGET] = cidx
+            fn_tab[fb + NFN_POFF] = poff
+            fn_tab[fb + NFN_PCNT] = pcnt
+            fn_tab[fb + NFN_RET] = ret_nty
+            fn_tab[fb + NFN_LPAREN] = lp
+            fn_tab[fb + NFN_RPAREN] = rp
+            fn_tab[fb + NFN_BOPEN] = after_p
+            fn_tab[fb + NFN_BCLOSE] = bc
+            fn_names[cidx] = sym_name
+            fn_mods[cidx] = mname
+            fn_sdk[cidx] = is_sdk
+            fn_cnt[0] = cidx + 1
+            nidx_insert_named(fn_htab, fn_hmask, sym_name, cidx)
+            raw_job_cidx[raw_job_n] = cidx
+            let fln = fn_line_arr[fi]
+            if fp >= sdk_len && fln > sdk_lines { fln = fln - sdk_lines }
+            raw_job_line[raw_job_n] = fln
+            raw_job_n = raw_job_n + 1
+        }
+    }
+
+    // Index top-level `let` globals now that all structs, enums, lits, and fn return types are known!
+    let glob_names = [str](let_n_raw + 1)
+    let glob_n = 0
+    for gi in 0 to let_n_raw {
+        let gp = bidx_skip_ws_comments(src, let_pos[gi] + 3)
+        let ns = gp
+        loop gp < n && bidx_is_alnum(bidx_byte(src, gp)) { gp = gp + 1 }
+        let nl = gp - ns
+        if nl <= 0 { continue }
+        let gnm = substr(src, ns, nl)
+        if nidx_find_named(sym_names, sym_htab, sym_hmask, gnm) >= 0 { continue }
+
+        // Find end of top-level `let` declaration
+        let ge = gp
+        let pd = 0
+        let bd = 0
+        let kd = 0
+        loop ge < n {
+            let sk5 = bidx_skip_comment_or_str(src, ge)
+            if sk5 > ge { ge = sk5; continue }
+            let gc = bidx_byte(src, ge)
+            if gc == 40 {
+                pd = pd + 1
+            } else if gc == 41 && pd > 0 {
+                pd = pd - 1
+            } else if gc == 123 {
+                bd = bd + 1
+            } else if gc == 125 && bd > 0 {
+                bd = bd - 1
+            } else if gc == 91 {
+                kd = kd + 1
+            } else if gc == 93 && kd > 0 {
+                kd = kd - 1
+            } else if pd == 0 && bd == 0 && kd == 0 && (gc == 10 || gc == 59) {
+                break
+            }
+            ge = ge + 1
+        }
+
+        let r = bidx_skip_ws_comments(src, gp)
+        let gnty = NTY_UNKNOWN
+        if r < ge && bidx_byte(src, r) == 58 {
+            gnty = nidx_parse_type_at(src, r + 1, ge, next_box, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n)
+            r = bidx_skip_ws_comments(src, next_box[0])
+        }
+        if gnty == NTY_UNKNOWN && r < ge && bidx_byte(src, r) == 61 {
+            gnty = nidx_infer_global_nty(src, r + 1, ge, sym_names, sym_tab, sym_htab, sym_hmask, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n, fn_names, fn_tab, fn_htab, fn_hmask)
+        }
+        if sym_n < sym_cap {
+            let gid = glob_n
+            glob_names[glob_n] = gnm
+            glob_n = glob_n + 1
+            let sb = sym_n * NTAB_SYM_STRIDE
+            sym_tab[sb + NSYM_KEY] = bir_key_str(gnm)
+            sym_tab[sb + NSYM_NOFF] = ns
+            sym_tab[sb + NSYM_NLEN] = nl
+            let gk = NSYM_UNSUPPORTED
+            if gnty != NTY_UNKNOWN { gk = NSYM_GLOBAL }
+            sym_tab[sb + NSYM_KIND] = gk
+            sym_tab[sb + NSYM_NTY] = gnty
+            sym_tab[sb + NSYM_VAL0] = gid
+            sym_tab[sb + NSYM_VAL1] = 0
+            sym_names[sym_n] = gnm
+            nidx_insert_named(sym_htab, sym_hmask, gnm, sym_n)
+            sym_n = sym_n + 1
+        }
+    }
+
+    // Mark any non-heap scalar global referenced via `ref <g>` as NSYM_UNSUPPORTED
+    // so ns_ssa's heap-boxed scalar globals remain 100% consistent across functions.
+    if glob_n > 0 {
+        let rp = sdk_len
+        loop rp + 4 < n {
+            let rsk = bidx_skip_comment_or_str(src, rp)
+            if rsk > rp { rp = rsk; continue }
+            let rc = bidx_byte(src, rp)
+            if rc == 114 && bidx_match_kw3(src, rp, 114, 101, 102) && (rp == 0 || !bidx_is_alnum(bidx_byte(src, rp - 1))) {
+                let rq = bidx_skip_ws_comments(src, rp + 3)
+                if rq < n && bidx_is_alpha(bidx_byte(src, rq)) {
+                    let rns = rq
+                    loop rq < n && bidx_is_alnum(bidx_byte(src, rq)) { rq = rq + 1 }
+                    let rnm = substr(src, rns, rq - rns)
+                    if rnm != "fn" {
+                        let gsi = nidx_find_named(sym_names, sym_htab, sym_hmask, rnm)
+                        if gsi >= 0 {
+                            let gsb = gsi * NTAB_SYM_STRIDE
+                            let gty = sym_tab[gsb + NSYM_NTY]
+                            if sym_tab[gsb + NSYM_KIND] == NSYM_GLOBAL && !nir_is_ref(gty) && !nir_is_heap(gty) {
+                                sym_tab[gsb + NSYM_KIND] = NSYM_UNSUPPORTED
+                            }
+                        }
+                    }
+                    rp = rq
+                    continue
+                }
+            }
+            rp = rp + 1
+        }
+    }
+
+    // Pre-scan all compilable function bodies for numeric, string, and format-string literals!
+    let lit_hcap = bidx_hash_cap_for(lit_cap)
+    let lit_hmask = lit_hcap - 1
+    let lit_htab = [i32](lit_hcap)
+    for i in 0 to lit_hcap { lit_htab[i] = -1 }
+    let lit_tab = [i32](lit_cap * NTAB_LIT_STRIDE)
+    let lit_cnt = [i32](1)
+    lit_cnt[0] = 0
+
+    for j in 0 to raw_job_n {
+        let fb = raw_job_cidx[j] * NTAB_FN_STRIDE
+        let bo = fn_tab[fb + NFN_BOPEN]
+        let bc = fn_tab[fb + NFN_BCLOSE]
+        nidx_scan_range_literals(src, bo + 1, bc, lit_tab, lit_htab, lit_hmask, lit_cnt, str_pool, str_cnt, str_htab, str_hmask)
+    }
+
+    // Pack NCPU_BUF_TABLES!
+    let c_cnt = fn_cnt[0]
+    let p_cnt = param_top[0]
+    let l_cnt = lit_cnt[0]
+
+    let c_hcap = bidx_hash_cap_for(c_cnt)
+    let c_hmask = c_hcap - 1
+    let s_hcap = bidx_hash_cap_for(st_n)
+    let s_hmask = s_hcap - 1
+    let y_hcap = bidx_hash_cap_for(sym_n)
+    let y_hmask = y_hcap - 1
+    let t_hcap = bidx_hash_cap_for(l_cnt)
+    let t_hmask = t_hcap - 1
+
+    let fn_tab_off = NTAB_HDR
+    let fn_htab_off = fn_tab_off + c_cnt * NTAB_FN_STRIDE
+    let st_tab_off = fn_htab_off + c_hcap
+    let st_htab_off = st_tab_off + st_n * NTAB_ST_STRIDE
+    let field_tab_off = st_htab_off + s_hcap
+    let sym_tab_off = field_tab_off + fld_top * NTAB_FLD_STRIDE
+    let sym_htab_off = sym_tab_off + sym_n * NTAB_SYM_STRIDE
+    let lit_tab_off = sym_htab_off + y_hcap
+    let lit_htab_off = lit_tab_off + l_cnt * NTAB_LIT_STRIDE
+    let param_tab_off = lit_htab_off + t_hcap
+    let total_tab_words = param_tab_off + p_cnt + 4
+
+    let tables = [i32](total_tab_words)
+    tables[0] = n
+    tables[1] = raw_job_n
+    tables[2] = fn_tab_off
+    tables[3] = c_hmask
+    tables[4] = fn_htab_off
+    tables[5] = st_tab_off
+    tables[6] = s_hmask
+    tables[7] = st_htab_off
+    tables[8] = field_tab_off
+    tables[9] = sym_tab_off
+    tables[10] = y_hmask
+    tables[11] = sym_htab_off
+    tables[12] = lit_tab_off
+    tables[13] = t_hmask
+    tables[14] = lit_htab_off
+    tables[15] = param_tab_off
+
+    for i in 0 to c_cnt * NTAB_FN_STRIDE { tables[fn_tab_off + i] = fn_tab[i] }
+    for i in 0 to c_hcap { tables[fn_htab_off + i] = -1 }
+    for i in 0 to c_cnt {
+        nidx_hash_insert_at(tables, fn_htab_off, c_hmask, fn_tab[i * NTAB_FN_STRIDE + NFN_KEY], i)
+    }
+
+    for i in 0 to st_n * NTAB_ST_STRIDE { tables[st_tab_off + i] = st_tab[i] }
+    for i in 0 to s_hcap { tables[st_htab_off + i] = -1 }
+    for i in 0 to st_n {
+        nidx_hash_insert_at(tables, st_htab_off, s_hmask, st_tab[i * NTAB_ST_STRIDE + NST_KEY], i)
+    }
+    for i in 0 to fld_top * NTAB_FLD_STRIDE { tables[field_tab_off + i] = fld_tab[i] }
+
+    for i in 0 to sym_n * NTAB_SYM_STRIDE { tables[sym_tab_off + i] = sym_tab[i] }
+    for i in 0 to y_hcap { tables[sym_htab_off + i] = -1 }
+    for i in 0 to sym_n {
+        nidx_hash_insert_at(tables, sym_htab_off, y_hmask, sym_tab[i * NTAB_SYM_STRIDE + NSYM_KEY], i)
+    }
+
+    for i in 0 to l_cnt * NTAB_LIT_STRIDE { tables[lit_tab_off + i] = lit_tab[i] }
+    for i in 0 to t_hcap { tables[lit_htab_off + i] = -1 }
+    for i in 0 to l_cnt {
+        let bp = lit_tab[i * NTAB_LIT_STRIDE + NLIT_POS]
+        let lh = (((bp as u32) * 2654435761u) & 0x7fffffffu) as i32
+        let slot = lh & t_hmask
+        for _st in 0 to t_hcap {
+            if tables[lit_htab_off + slot] < 0 {
+                tables[lit_htab_off + slot] = i
+                break
+            }
+            slot = (slot + 1) & t_hmask
+        }
+    }
+    for i in 0 to p_cnt { tables[param_tab_off + i] = param_tab[i] }
+
+    // Size-bucket sort jobs (16 buckets descending) for GPU warp coherence + proportional arena slicing!
+    let bcnts = [i32](16)
+    let jbkt = [i32](raw_job_n + 1)
+    for j in 0 to raw_job_n {
+        let fb = raw_job_cidx[j] * NTAB_FN_STRIDE
+        let blen = fn_tab[fb + NFN_BCLOSE] - fn_tab[fb + NFN_BOPEN]
+        let b = nidx_size_bucket(blen)
+        jbkt[j] = b
+        bcnts[b] = bcnts[b] + 1
+    }
+    let boffs = [i32](16)
+    let bacc = 0
+    for b in 0 to 16 {
+        boffs[b] = bacc
+        bacc = bacc + bcnts[b]
+    }
+    let rank_cidx = [i32](raw_job_n + 1)
+    let rank_line = [i32](raw_job_n + 1)
+    for j in 0 to raw_job_n {
+        let b = jbkt[j]
+        let r = boffs[b]
+        boffs[b] = r + 1
+        rank_cidx[r] = raw_job_cidx[j]
+        rank_line[r] = raw_job_line[j]
+    }
+
+    // Distribute size-sorted jobs round-robin across 32-lane GPU warps (visiting
+    // even warps 0,2,4,... across distinct 64-lane threadgroups first, then odd
+    // warps 1,3,5,...) so all GPU cores execute heavy functions concurrently
+    // while smaller lanes in each warp retire early and eliminate SIMT tail divergence!
+    let sorted_cidx = [i32](raw_job_n + 1)
+    let sorted_line = [i32](raw_job_n + 1)
+    if raw_job_n > 0 {
+        let num_warps = (raw_job_n + 31) / 32
+        let w_order = [i32](num_warps + 1)
+        let wo_n = 0
+        let w_ev = 0
+        loop w_ev < num_warps {
+            w_order[wo_n] = w_ev
+            wo_n = wo_n + 1
+            w_ev = w_ev + 2
+        }
+        let w_od = 1
+        loop w_od < num_warps {
+            w_order[wo_n] = w_od
+            wo_n = wo_n + 1
+            w_od = w_od + 2
+        }
+        let w_fill = [i32](num_warps + 1)
+        let wo_cur = 0
+        for rank in 0 to raw_job_n {
+            let guard = 0
+            loop guard < num_warps {
+                let w = w_order[wo_cur]
+                wo_cur = wo_cur + 1
+                if wo_cur >= num_warps { wo_cur = 0 }
+                let lane_try = w * 32 + w_fill[w]
+                if w_fill[w] < 32 && lane_try < raw_job_n {
+                    w_fill[w] = w_fill[w] + 1
+                    sorted_cidx[lane_try] = rank_cidx[rank]
+                    sorted_line[lane_try] = rank_line[rank]
+                    break
+                }
+                guard = guard + 1
+            }
+        }
+    }
+
+    let work_hdr_words = NJOB_HDR + raw_job_n * NJOB_STRIDE
+    let work_init = [i32](work_hdr_words + 4)
+    work_init[0] = raw_job_n
+    let work_cur = work_hdr_words
+    let const_cur = 0
+    let code_cur = 0
+
+    // Per-lane WORK arena layout:
+    //   LOCALS:  256 * 5 = 1280 words
+    //   VAL_STK: 128 * 3 =  384 words
+    //   OP_STK:  128 * 6 =  768 words
+    //   CF_STK:   64 * 8 =  512 words
+    //   FIXUPS:  256 * 2 =  512 words
+    //   REFS:     16 * 1 =   16 words
+    //   ARGS:     64 * 1 =   64 words
+    //   => 3536 words per active lane!
+    let lane_work_cap = 3536
+    for lane in 0 to raw_job_n {
+        let cidx = sorted_cidx[lane]
+        let fb = cidx * NTAB_FN_STRIDE
+        let blen = fn_tab[fb + NFN_BCLOSE] - fn_tab[fb + NFN_BOPEN]
+        let c_cap = blen / 3 + 64
+        if c_cap < 64 { c_cap = 64 }
+        let u16_cap = blen * 6 + 512
+        if u16_cap < 512 { u16_cap = 512 }
+
+        let jb = NJOB_HDR + lane * NJOB_STRIDE
+        work_init[jb + 0] = cidx
+        work_init[jb + 1] = work_cur
+        work_init[jb + 2] = lane_work_cap
+        work_init[jb + 3] = code_cur
+        work_init[jb + 4] = u16_cap
+        work_init[jb + 5] = const_cur
+        work_init[jb + 6] = c_cap
+        work_init[jb + 7] = sorted_line[lane]
+
+        work_cur = work_cur + lane_work_cap
+        const_cur = const_cur + c_cap * NCONST_STRIDE
+        code_cur = code_cur + u16_cap
+    }
+
+    let c_names = [str](c_cnt + 1)
+    let c_mods = [str](c_cnt + 1)
+    let c_kinds = [i32](c_cnt + 1)
+    let c_targets = [i32](c_cnt + 1)
+    let c_poff = [i32](c_cnt + 1)
+    let c_pcnt = [i32](c_cnt + 1)
+    let c_ret = [i32](c_cnt + 1)
+    let c_sdk = [i32](c_cnt + 1)
+    for i in 0 to c_cnt {
+        let fb = i * NTAB_FN_STRIDE
+        c_names[i] = fn_names[i]
+        c_mods[i] = fn_mods[i]
+        c_kinds[i] = fn_tab[fb + NFN_KIND]
+        c_targets[i] = fn_tab[fb + NFN_TARGET]
+        c_poff[i] = fn_tab[fb + NFN_POFF]
+        c_pcnt[i] = fn_tab[fb + NFN_PCNT]
+        c_ret[i] = fn_tab[fb + NFN_RET]
+        c_sdk[i] = fn_sdk[i]
+    }
+    let p_out = [i32](p_cnt + 1)
+    for i in 0 to p_cnt { p_out[i] = param_tab[i] }
+    let s_out = [str](str_cnt[0] + 1)
+    for i in 0 to str_cnt[0] { s_out[i] = str_pool[i] }
+    let g_out = [str](glob_n + 1)
+    for i in 0 to glob_n { g_out[i] = glob_names[i] }
+
+    return ncpu_module {
+        src,
+        n,
+        sdk_len,
+        src_words,
+        tables,
+        work_init,
+        raw_job_n,
+        work_cur + 16,
+        const_cur + 16,
+        code_cur + 16,
+        c_cnt,
+        c_names,
+        c_mods,
+        c_kinds,
+        c_targets,
+        c_poff,
+        c_pcnt,
+        c_ret,
+        c_sdk,
+        p_out,
+        sorted_cidx,
+        glob_n,
+        g_out,
+        str_cnt[0],
+        s_out
+    }
+}
+
+fn nidx_rt_name(rt_id: i32) str {
+    if rt_id == NRT_ALLOC { return "ns_rt_alloc" }
+    if rt_id == NRT_CLONE { return "ns_rt_clone" }
+    if rt_id == NRT_ARRAY_NEW { return "ns_rt_array_new" }
+    if rt_id == NRT_STRCAT { return "ns_rt_strcat" }
+    if rt_id == NRT_STRCMP { return "ns_rt_strcmp" }
+    if rt_id == NRT_FMODF { return "ns_rt_fmodf" }
+    if rt_id == NRT_FMOD { return "ns_rt_fmod" }
+    if rt_id == NRT_ITOS { return "ns_rt_itos" }
+    if rt_id == NRT_UTOS { return "ns_rt_utos" }
+    if rt_id == NRT_BTOS { return "ns_rt_btos" }
+    if rt_id == NRT_FMTF { return "ns_rt_fmtf" }
+    if rt_id == NRT_FP4_ENCODE { return "ns_rt_fp4_encode" }
+    if rt_id == NRT_FP4_DECODE { return "ns_rt_fp4_decode" }
+    if rt_id == NRT_SCOPE_ENTER { return "ns_rt_scope_enter" }
+    if rt_id == NRT_SCOPE_LEAVE { return "ns_rt_scope_leave" }
+    if rt_id == NRT_PROMOTE_STR { return "ns_rt_promote_str" }
+    if rt_id == NRT_PROMOTE_BLOCK { return "ns_rt_promote_block" }
+    if rt_id == NRT_PIN { return "ns_rt_pin" }
+    if rt_id == NRT_PIN_STR { return "ns_rt_pin_str" }
+    if rt_id == NRT_PIN_ARRAY { return "ns_rt_pin_array" }
+    if rt_id == NRT_PIN_REF { return "ns_rt_pin_ref" }
+    if rt_id == NRT_PIN_ALL { return "ns_rt_pin_all" }
+    if rt_id == NRT_PRINT { return "ns_rt_print" }
+    if rt_id == NRT_OPEN { return "ns_rt_open" }
+    if rt_id == NRT_READ { return "ns_rt_read" }
+    if rt_id == NRT_WRITE { return "ns_rt_write" }
+    if rt_id == NRT_CLOSE { return "ns_rt_close" }
+    if rt_id == NRT_SQRT { return "ns_rt_sqrt" }
+    if rt_id == NRT_SIN { return "ns_rt_sin" }
+    if rt_id == NRT_COS { return "ns_rt_cos" }
+    if rt_id == NRT_TAN { return "ns_rt_tan" }
+    if rt_id == NRT_ASIN { return "ns_rt_asin" }
+    if rt_id == NRT_ACOS { return "ns_rt_acos" }
+    if rt_id == NRT_ATAN2 { return "ns_rt_atan2" }
+    if rt_id == NRT_FLOOR { return "ns_rt_math_floor" }
+    if rt_id == NRT_CEIL { return "ns_rt_ceil" }
+    if rt_id == NRT_EXP { return "ns_rt_exp" }
+    if rt_id == NRT_EXP2 { return "ns_rt_exp2" }
+    if rt_id == NRT_LOG2 { return "ns_rt_log2" }
+    if rt_id == NRT_POW { return "ns_rt_pow" }
+    if rt_id == NRT_FTOS { return "ns_rt_ftos" }
+    if rt_id == NRT_STOF { return "ns_rt_stof" }
+    if rt_id == NRT_SUBSTR { return "ns_rt_substr" }
+    if rt_id == NRT_UNESCAPE { return "ns_rt_unescape" }
+    if rt_id == NRT_UTF8_LEN { return "ns_rt_utf8_len" }
+    if rt_id == NRT_F32_BITS { return "ns_rt_f32_bits" }
+    if rt_id == NRT_F32_FROM_BITS { return "ns_rt_f32_from_bits" }
+    if rt_id == NRT_FP4_BITS { return "ns_rt_fp4_bits" }
+    if rt_id == NRT_SH_HOST_BIND { return "ns_rt_shader_host_bind" }
+    if rt_id == NRT_SH_HOST_BIND2 { return "ns_rt_shader_host_bind_secondary" }
+    if rt_id == NRT_SH_HOST_BUF { return "ns_rt_shader_host_buffer" }
+    if rt_id == NRT_SH_HOST_BUF_U32 { return "ns_rt_shader_host_buffer_u32" }
+    if rt_id == NRT_SH_HOST_ROOT { return "ns_rt_shader_host_root" }
+    if rt_id == NRT_SH_HOST_INV { return "ns_rt_shader_host_invocation" }
+    if rt_id == NRT_SH_HOST_SWAP { return "ns_rt_shader_host_swap" }
+    if rt_id == NRT_SH_HOST_REL { return "ns_rt_shader_host_release" }
+    if rt_id == NRT_SH_SRC_HASH { return "ns_rt_shader_source_hash" }
+    return ""
+}

@@ -3364,6 +3364,18 @@ static i32 ui_register_rgba_texture(ui_renderer *r, const u8 *data, i32 width, i
     return 0;
 }
 
+i32 ui_atlas_mask_raw(ui_renderer *r, const u8 *alpha, i32 count, i32 width, i32 height) {
+    if (!r || !alpha || width <= 0 || height <= 0 || count <= 0 ||
+        (u64)width * height != (u64)count || (u64)count > SIZE_MAX / 4) return 0;
+    u8 *rgba = (u8 *)malloc((size_t)count * 4);
+    if (!rgba) return 0;
+    memset(rgba, 255, (size_t)count * 4);
+    for (i32 i = 0; i < count; ++i) rgba[(size_t)i * 4 + 3] = alpha[i];
+    i32 id = ui_register_rgba_texture(r, rgba, width, height, "ui mask");
+    free(rgba);
+    return id;
+}
+
 i32 ui_atlas_adopt(ui_renderer *r, u32 texture, i32 width, i32 height) {
     if (!r || !texture || width <= 0 || height <= 0) return 0;
     for (i32 slot = 0; slot < UI_MAX_TEXTURES; slot++) {

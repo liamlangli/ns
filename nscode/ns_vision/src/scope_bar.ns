@@ -1,5 +1,5 @@
 // Floating 3D address bar for opening ns_scope-compatible pages in ns_vision.
-// Styled in neutral monochrome dark per doc/ns_style.md.
+// Styled in neutral monochrome dark per doc/ns_style_high_contrast.md.
 use std
 use view
 

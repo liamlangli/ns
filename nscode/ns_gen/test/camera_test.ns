@@ -1,0 +1,30 @@
+use std
+use simd
+
+fn main() {
+    canvas_w = 1200.0
+    canvas_h = 800.0
+    stage_w = 850.0
+    stage_h = 800.0
+    reset_view(false)
+    update_camera()
+    let center = xyz(camera, 10)
+    let params = encode_params()
+    let scale = pixels_per_metre() as f32
+    pan_camera(80.0, -32.0)
+    update_camera()
+    let offset = xyz(camera, 10) - center
+    let right = float3 { camera[1], 0.0, 0.0 - camera[2] }
+    let up = float3 { 0.0 - camera[2] * camera[4], camera[3], 0.0 - camera[1] * camera[4] }
+    assert absolute(dot(offset, right) * scale + 80.0) < 0.0001
+    assert absolute(dot(offset, up) * scale + 32.0) < 0.0001
+    yaw += 1.0
+    pitch += 0.4
+    zoom = 2.0
+    update_camera()
+    assert distance(xyz(camera, 10), center + offset) < 0.000001
+    assert encode_params() == params
+    reset_view(false)
+    update_camera()
+    assert distance(center, xyz(camera, 10)) < 0.000001
+}

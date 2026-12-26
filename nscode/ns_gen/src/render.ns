@@ -1,0 +1,221 @@
+use view
+use ui
+use ui_icons
+use gpu
+use os
+use std
+use simd
+
+let person = default_character()
+let mesh = new_mesh()
+let dirty = true
+let renderer: ref ui_renderer = nil
+let stage_shader = 0u
+let model_shader = 0u
+let bone_shader = 0u
+let bone_texture = 0u
+let skin_state = 0u
+let bone_vertices: u64 = 0
+let bone_indices: u64 = 0
+let bones_dirty = true
+let shadow_shader = 0u
+let shadow_map = 0u
+let light_depth = 0u
+let depth_state = 0u
+let vertex_buffer: u64 = 0
+let index_buffer: u64 = 0
+let pose_buffer: u64 = 0
+lit HOME_YAW = 0.171379
+lit HOME_PITCH = 0.255
+let camera = [f32](13)
+let yaw: f64 = HOME_YAW
+let pitch: f64 = HOME_PITCH
+let zoom: f64 = 1.0
+let portrait = false
+let display_mode = 0
+let canvas_w: f64 = 0.0
+let canvas_h: f64 = 0.0
+let stage_w: f64 = 0.0
+let stage_h: f64 = 0.0
+
+fn init_editor(v: ref view) bool {
+    if !load_models() || !load_motion() {
+        print("ns_gen: missing or invalid FORMA assets\n")
+        return false
+    }
+    if !gpu_request_device(v) { return false }
+    stage_shader = gpu_shader_graphics(vs_stage, fs_stage).resource_id
+    model_shader = gpu_shader_graphics(vs_model, fs_model).resource_id
+    shadow_shader = gpu_shader_graphics(vs_shadow, fs_shadow).resource_id
+    shadow_map = gpu_texture_create(SHADOW_SIZE, SHADOW_SIZE, 1, GPU_PIXELFORMAT_R16F, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "Ground penumbra ratio")
+    light_depth = gpu_texture_create(SHADOW_SIZE, SHADOW_SIZE, 1, GPU_PIXELFORMAT_DEPTH, GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "Light depth")
+    depth_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_NEARER, true, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
+    vertex_buffer = gpu_malloc((mesh.data.len * 4) as u64, GPU_MEM_DEVICE, "ns_gen mesh")
+    index_buffer = gpu_malloc((mesh.indices.len * 4) as u64, GPU_MEM_DEVICE, "ns_gen indices")
+    pose_buffer = gpu_malloc((transforms.len * 4) as u64, GPU_MEM_DEVICE, "ns_gen skin")
+    renderer = ui_renderer_create(v)
+    ui_load_builtin_chinese_font(renderer)
+    icons = ui_icon_atlas_create(renderer)
+    app_icon = ui_atlas_load(renderer, "icon.png")
+    return shadow_shader != 0u && shadow_map != 0u && light_depth != 0u && icons > 0 && stage_shader != 0u && model_shader != 0u && vertex_buffer != 0 && index_buffer != 0 && pose_buffer != 0
+}
+
+fn release_anatomy() {
+    if bone_vertices != 0 { gpu_free(bone_vertices) }
+    if bone_indices != 0 { gpu_free(bone_indices) }
+    if bone_texture != 0u { gpu_texture_destroy(bone_texture) }
+    if bone_shader != 0u { gpu_shader_destroy(bone_shader) }
+    bone_vertices = 0
+    bone_indices = 0
+    bone_texture = 0u
+    bone_shader = 0u
+    bones_dirty = true
+}
+
+fn init_anatomy() bool {
+    if !load_anatomy() { return false }
+    let file = "assets/bone.rgba"
+    if os_path_kind(file) != 1 { file = "nscode/ns_gen/assets/bone.rgba" }
+    let pixels = [u8](1024 * 1024 * 4)
+    if os_read_file_bytes(file, pixels, pixels.len) != (pixels.len as i64) { return false }
+    bone_shader = gpu_shader_graphics(vs_model, fs_bones).resource_id
+    skin_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_BACK, GPU_FACE_WINDING_CCW, GPU_COMPARE_NEARER, false, GPU_BLEND_ALPHA, GPU_COLOR_MASK_ALL)
+    bone_texture = gpu_texture_create(1024, 1024, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, "OpenSim ivory")
+    bone_vertices = gpu_malloc((anatomy.data.len * 4) as u64, GPU_MEM_DEVICE, "Anatomical vertices")
+    bone_indices = gpu_malloc((anatomy.index_count * 4) as u64, GPU_MEM_DEVICE, "Anatomical indices")
+    if bone_shader == 0u || bone_texture == 0u || bone_vertices == 0 || bone_indices == 0 { return false }
+    gpu_texture_upload(bone_texture, 0, 0, pixels, pixels.len as u64)
+    gpu_write(bone_indices, anatomy.indices, (anatomy.index_count * 4) as u64)
+    return true
+}
+
+fn sync_anatomy() {
+    if display_mode != 1 || !bones_dirty { return }
+    if bone_shader == 0u && !init_anatomy() {
+        release_anatomy()
+        status("无法加载解剖骨架")
+        display_mode = 0
+        return
+    }
+    fit_anatomy()
+    gpu_write(bone_vertices, anatomy.data, (anatomy.data.len * 4) as u64)
+    bones_dirty = false
+}
+
+fn pixels_per_metre() f64 {
+    let scale = (stage_h - 188.0) / 2.04
+    if compact { scale = (stage_h - 130.0) / 2.04 }
+    if scale > stage_w / 2.15 { scale = stage_w / 2.15 }
+    if scale < 1.0 { scale = 1.0 }
+    // Leave room for perspective foreshortening and the light pool.
+    if !portrait { scale = scale * 0.87 / (motion_framing[motion_mode] as f64) }
+    return scale * zoom
+}
+
+// Move both eye and orbit target along the camera's right/up axes.
+// Retain the offset in world metres when the user orbits or zooms again.
+fn pan_camera(dx: f64, dy: f64) {
+    let scale = pixels_per_metre()
+    let right = float3 { cos(yaw) as f32, 0.0, (0.0 - sin(yaw)) as f32 }
+    let up = float3 { (0.0 - sin(yaw) * sin(pitch)) as f32, cos(pitch) as f32, (0.0 - cos(yaw) * sin(pitch)) as f32 }
+    target_offset = target_offset + up * ((dy / scale) as f32) - right * ((dx / scale) as f32)
+}
+
+fn update_camera() {
+    let scale = pixels_per_metre()
+    let target = axis_y * ((height_cm(person.body) as f32) * 0.0049)
+    if portrait { target = posed_joints[5] + axis_y * 0.014 }
+    camera[0] = shadow_map as f32
+    camera[1] = cos(yaw) as f32
+    camera[2] = sin(yaw) as f32
+    camera[3] = cos(pitch) as f32
+    camera[4] = sin(pitch) as f32
+    camera[5] = (scale * 2.0 / canvas_w) as f32
+    camera[6] = (scale * 2.0 / canvas_h) as f32
+    camera[7] = (stage_w / canvas_w - 1.0) as f32
+    camera[8] = (1.0 - stage_h / canvas_h) as f32
+    camera[9] = display_mode as f32
+    set_xyz(camera, 10, target + target_offset)
+}
+
+fn sync_mesh() {
+    if !dirty { return }
+    generate_human(ref mesh, person)
+    bones_dirty = true
+    prepare_motion()
+    prepare_envelope()
+    let indices = mesh.index_count
+    if envelope_first > 0 { indices = envelope_first + envelope_count }
+    gpu_write(vertex_buffer, mesh.data, (envelope_vertices * VERTEX_WORDS * 4) as u64)
+    gpu_write(index_buffer, mesh.indices, (indices * 4) as u64)
+    pose_dirty = true
+    dirty = false
+}
+
+fn draw_mesh(program: u32, vertices: u64, indices: u64, first: i32, count: i32) {
+    gpu_set_shader(program)
+    gpu_set_root_data(camera, 52)
+    gpu_set_storage(vertices)
+    gpu_set_storage_at(1, indices)
+    gpu_set_storage_at(2, pose_buffer)
+    gpu_draw_vertices(first, count, 1)
+}
+
+// The light and caster are in world space. A camera change only resamples
+// the floor and never invalidates a paused character's shadow map.
+fn sync_pose() {
+    if !pose_dirty { return }
+    update_pose()
+    gpu_write(pose_buffer, transforms, (transforms.len * 4) as u64)
+    gpu_pass_begin("Cast shadow", shadow_map, 0u, 0u, 0u, light_depth, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
+    gpu_set_state(depth_state)
+    draw_mesh(shadow_shader, vertex_buffer, index_buffer, 0, mesh.index_count)
+    gpu_pass_end()
+    pose_dirty = false
+}
+
+fn draw_scene() {
+    sync_pose()
+    update_camera()
+    begin_studio()
+    gpu_set_shader(stage_shader)
+    gpu_set_state(depth_state)
+    gpu_set_root_data(camera, 52)
+    gpu_draw_vertices(0, 3, 1)
+    let first = 0
+    let count = mesh.index_count
+    if display_mode == 1 {
+        camera[0] = bone_texture as f32
+        camera[9] = 4.0
+        draw_mesh(bone_shader, bone_vertices, bone_indices, 0, anatomy.index_count)
+        camera[9] = 1.0
+        gpu_set_state(skin_state)
+        // The transparent envelope excludes the two appended eye spheres.
+        first = envelope_first
+        count = envelope_count
+    }
+    draw_mesh(model_shader, vertex_buffer, index_buffer, first, count)
+    gpu_pass_end()
+}
+
+fn editor_frame(v: ref view) {
+    ui_resize(renderer)
+    ui_begin_frame(renderer)
+    canvas_w = ui_canvas_width(renderer) as f64
+    canvas_h = ui_canvas_height(renderer) as f64
+    if canvas_w < 1.0 || canvas_h < 1.0 { return }
+    stage_w = canvas_w
+    stage_h = canvas_h
+    editor_controls(v)
+    sync_mesh()
+    sync_anatomy()
+    resize_targets(v.framebuffer_width, v.framebuffer_height)
+    draw_scene()
+    present_studio()
+    ruler()
+    metrics()
+    export_menu(v)
+    draw_menu()
+    ui_flush_overlay(renderer, ui_color_rgba { 0.0, 0.0, 0.0, 0.0 })
+    view_input_reset(v)
+}

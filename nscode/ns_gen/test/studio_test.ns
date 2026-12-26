@@ -1,0 +1,39 @@
+use simd
+use std
+
+fn check_lamp() {
+    let floor_point = float3 { 0.42, 0.0, -0.58 }
+    let caster = mix(floor_point, lamp(), 0.25)
+    let projected = project_shadow(caster.x, caster.y, caster.z)
+    let clip = projected.position
+    let half = LIGHT_SPAN * 0.5
+    assert absolute(clip.x / clip.w * half - floor_point.x) < 0.00001
+    assert absolute(clip.y / clip.w * half + floor_point.z) < 0.00001
+    let gap = fs_shadow(projected)
+    assert absolute(gap.x - 1.0 / 3.0) < 0.00001
+    let contact = fs_shadow(project_shadow(0.0, 0.0, 0.0))
+    assert contact.x == 0.0
+    assert spot_cone(float3 { 0.0, 0.0, 0.0 }) == 1.0
+    assert lamp().y > 6.0
+    assert spot_cone(float3 { 2.0, 0.0, 0.0 }) > 0.5
+    assert spot_cone(float3 { -2.0, 0.0, 0.0 }) > 0.5
+    assert spot_cone(float3 { 4.0, 0.0, 0.0 }) == 0.0
+}
+
+fn check_fresnel() {
+    let front = anatomy_skin(0.4, axis_z, axis_z)
+    let rim = anatomy_skin(0.4, axis_z, axis_x)
+    assert front.x == front.y && front.y == front.z
+    assert rim.x == rim.y && rim.y == rim.z
+    assert rim.x > front.x
+    assert absolute(front.w - 0.22) < 0.00001
+    assert absolute(rim.w - 0.52) < 0.00001
+}
+
+fn main() {
+    check_lamp()
+    check_fresnel()
+    assert check_integral(0.0) == check_integral(2.0)
+    assert check_integral(1.0) == check_integral(-1.0)
+    assert check_integral(0.0) != check_integral(1.0)
+}

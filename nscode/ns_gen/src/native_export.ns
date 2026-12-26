@@ -1,0 +1,17 @@
+use os
+
+fn export_path() str {
+    return os_save_file_dialog("导出人物模型", "character.glb")
+}
+
+fn backend_name() str { return "Native" }
+
+fn request_import() {
+    import_file(os_open_file_dialog("读取 FORMA 角色参数"))
+}
+
+fn poll_import() {}
+
+fn params_path() str {
+    return os_save_file_dialog("导出角色参数", "character.json")
+}

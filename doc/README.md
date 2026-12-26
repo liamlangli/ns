@@ -29,7 +29,8 @@ designed to unlock full GPU performance:
 - [build.md](build.md) — Building from source (macOS, Linux, Windows MSVC) and publishing releases
 - [nsm.md](nsm.md) — `ns.mod` project manifest and CLI build/run/project workflows
 - [lint.md](lint.md) — `ns lint` and `ns lint_fix` rules and configuration
-- [ns_style.md](ns_style.md) — Default monochrome dark GUI style for Nanoscript apps
+- [ns_style_dark.md](ns_style_dark.md) — Compact dark parameter panels and controls
+- [ns_style_high_contrast.md](ns_style_high_contrast.md) — High-contrast monochrome GUI style
 - [profile.md](profile.md) — Whole-run CLI profiling
 - [texture_cook.md](texture_cook.md) — Platform-specific GPU texture compression and size limits in `ns.mod`
 

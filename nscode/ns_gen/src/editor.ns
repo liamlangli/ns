@@ -1,0 +1,222 @@
+use std
+use os
+use ui
+use ui_icons
+use view
+use simd
+
+let skin_colors = [0xc6c5c2u, 0xf3d0aeu, 0xc78c69u, 0xae7153u, 0x804c36u, 0x52372du]
+let hair_colors = [0x282529u, 0x614637u, 0xc59772u, 0xb4ac9au, 0xd3d3d3u, 0x635461u]
+let iris_colors = [0x45484du, 0x84888eu, 0xbebdbbu, 0x23252bu, 0x526277u, 0xa44a44u]
+let hairstyles = ["光头", "短发", "寸头"]
+let arm_angle = 0
+let elbow_angle = 0
+let knee_angle = 0
+let pose_dirty = true
+let presets = ["健壮", "厚实", "清瘦", "运动", "丰盈", "纤细"]
+let modes = ["材质", "骨架", "线框", "白模"]
+let levels = ["3k", "5k", "10k"]
+let preset = 0
+let male_body = body_preset(0)
+let female_body = body_preset(3)
+let male_preset = 0
+let female_preset = 3
+let page = 0
+let expanded = [true, false, false, false, false, false]
+let spinning = false
+let last_x: f64 = 0.0
+let last_y: f64 = 0.0
+let random_seed: u32 = 0u
+let export_status = ""
+let status_until: f64 = 0.0
+
+fn select_base(female: bool) {
+    if person.body.female == female { return }
+    if female {
+        male_body = person.body
+        male_preset = preset
+        person.body = female_body
+        preset = female_preset
+    } else {
+        female_body = person.body
+        female_preset = preset
+        person.body = male_body
+        preset = male_preset
+    }
+    dirty = true
+}
+
+fn roll(limit: i32) i32 {
+    if random_seed == 0u { random_seed = os_time_ms() as u32 }
+    random_seed = random_seed * 1664525u + 1013904223u
+    return ((random_seed >> 8u) % (limit as u32)) as i32
+}
+
+fn shuffle_shape() {
+    if page == 1 {
+        person.jaw = roll(101)
+        person.nose = roll(101)
+        person.eye_spacing = roll(101)
+        person.iris = iris_colors[roll(iris_colors.len)]
+        dirty = true
+        return
+    }
+    person.body = body_shape { person.body.female, roll(101), roll(101), roll(101), roll(101), roll(101) }
+    preset = -1
+    dirty = true
+}
+
+fn change_preset(index: i32) {
+    person.body = body_preset(index)
+    preset = index
+    dirty = true
+}
+
+let pages = ["身体", "面部", "发型", "纹身", "动作测试", "模型"]
+let page_icons = [UI_ICON_PERSON_STANDING, UI_ICON_SMILE, UI_ICON_SCISSORS, UI_ICON_PEN_TOOL, UI_ICON_ACTIVITY, UI_ICON_BOX]
+let inks = ["无", "环带", "波纹"]
+let sides = ["右臂", "双臂", "左臂"]
+let auto_spin = false
+let panning = false
+let target_offset = float3 { 0.0, 0.0, 0.0 }
+let last_frame: f64 = 0.0
+let exporting = false
+
+fn reset_view(closeup: bool) {
+    portrait = closeup
+    target_offset = float3 { 0.0, 0.0, 0.0 }
+    pitch = HOME_PITCH
+    yaw = HOME_YAW
+    zoom = 1.0
+    if closeup {
+        pitch = 0.00758
+        zoom = 5.2
+    }
+    auto_spin = false
+}
+
+fn focus_folder(index: i32) {
+    if index == page { return }
+    let closeup = index == 1 || index == 2
+    if portrait != closeup { reset_view(closeup) }
+    page = index
+}
+
+fn select_tab(index: i32) {
+    focus_folder(index)
+    if compact { color_folder = -1 }
+    if index < 0 { return }
+    expanded[index] = true
+    reveal_folder = index
+}
+
+fn reset_page(index: i32) {
+    let c = default_character()
+    if index == 0 {
+        if person.body.female { change_preset(3) } else { change_preset(0) }
+        person.skin = c.skin
+    }
+    if index == 1 {
+        person.jaw = c.jaw
+        person.nose = c.nose
+        person.eye_spacing = c.eye_spacing
+        person.iris = c.iris
+    }
+    if index == 2 {
+        person.hair_style = c.hair_style
+        person.hair_length = c.hair_length
+        person.hair = c.hair
+    }
+    if index == 3 {
+        person.ink = 0
+        person.side = c.side
+        person.ink_y = c.ink_y
+        person.ink_size = c.ink_size
+        person.ink_color = c.ink_color
+    }
+    if index == 4 {
+        select_motion(IDLE)
+        speed_index = 2
+        playback_input = true
+        return
+    }
+    if index == 5 {
+        person.lod = c.lod
+        display_mode = 0
+    }
+    dirty = true
+}
+
+let drag_recorded = false
+
+fn editor_controls(v: ref view) {
+    mx = ui_content_x(renderer, v.mouse_x)
+    my = ui_content_y(renderer, v.mouse_y)
+    pressed = v.mouse_pressed
+    blocked = false
+    playback_input = false
+    if !v.mouse_down {
+        active_slider = -1
+        seeking = false
+    }
+    layout_editor()
+    let model = person
+    let before = snapshot()
+    if active_slider < 0 { drag_recorded = false }
+    let initial = dirty || pose_dirty
+    history_jump = false
+    if view_take_key_press(v, 256) >= 0 {
+        menu_id = -1
+        exporting = false
+    }
+    menu_input(v)
+    toolbar(v)
+    controls_panel(v.scroll_y)
+    view_bar()
+    orbit(v)
+    if !initial && !playback_input && !drag_recorded && !history_jump && (dirty || pose_dirty) {
+        remember(model, before)
+        drag_recorded = active_slider >= 0
+    }
+    let now = os_time()
+    if !playback_input && last_frame > 0.0 { advance_motion(limit(now - last_frame, 0.0, 0.1)) }
+    last_frame = now
+}
+
+fn orbit(v: ref view) {
+    let inside = !blocked && over(0.0, 54.0, canvas_w, stage_h - 60.0)
+    if pressed { spinning = inside && active_slider < 0 }
+    if v.mouse_right_pressed { panning = inside }
+    if !v.mouse_down { spinning = false }
+    if !v.mouse_right_down { panning = false }
+    if spinning && !pressed {
+        let speed = 6.283185307 / stage_h
+        yaw -= (mx - last_x) * speed
+        pitch = limit(pitch + (my - last_y) * speed, -1.029204, 1.220796)
+    }
+    if panning && !v.mouse_right_pressed {
+        pan_camera(mx - last_x, my - last_y)
+    }
+    last_x = mx
+    last_y = my
+    if inside {
+        let gesture = view_gesture(v)
+        if gesture.zoom_factor > 0.0 { zoom *= gesture.zoom_factor }
+        zoom *= exp(v.scroll_y * 0.0018)
+    }
+    zoom = limit(zoom, 0.45, 10.0)
+    let now = os_time()
+    if auto_spin && !spinning && !panning { yaw -= limit(now - last_frame, 0.0, 0.1) * 0.167552 }
+}
+
+fn status(text: str) {
+    export_status = text
+    status_until = os_time() + 2.5
+}
+
+fn export_character() {
+    let path = export_path()
+    if path.len == 0 { return }
+    sync_mesh()
+    if save_model(path, ref mesh) { status("已导出 GLB") } else { status("导出失败") }
+}

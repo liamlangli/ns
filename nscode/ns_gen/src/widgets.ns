@@ -1,0 +1,139 @@
+use ui
+use ui_icons
+use std
+
+let icons = 0
+let mx: f64 = 0.0
+let my: f64 = 0.0
+let pressed = false
+let active_slider = -1
+let compact = false
+let blocked = false
+let row_h: f64 = 29.0
+let pad: f64 = 32.0
+let color_folder = -1
+let clip_top: f64 = 0.0
+let clip_bottom: f64 = 0.0
+let number_start = 0
+let number_x: f64 = 0.0
+let drag_number = false
+
+fn limit(x: f64, low: f64, high: f64) f64 {
+    if x < low { return low }
+    if x > high { return high }
+    return x
+}
+
+fn over(x: f64, y: f64, w: f64, h: f64) bool {
+    return mx >= x && mx < x + w && my >= y && my < y + h
+}
+
+fn hit(x: f64, y: f64, w: f64, h: f64) bool {
+    if menu_id >= 0 { return false }
+    if clip_bottom > 0.0 && (my < clip_top || my >= clip_bottom) { return false }
+    if !over(x, y, w, h) { return false }
+    blocked = true
+    return true
+}
+
+fn value_label(id: i32, value: i32) str {
+    if id == 0 {
+        let cm = 150 + value / 2
+        if value % 2 == 1 { return `{cm}.5 cm` }
+        return `{cm} cm`
+    }
+    if id == 5 || id == 10 || id == 11 { return `{value}°` }
+    return `{value}`
+}
+
+// The rail sets an absolute value. Dragging the readout adjusts it from
+// its original value, giving precise control even with a short rail.
+fn slider(x: f64, cy: f64, w: f64, id: i32, name: str, value: i32) i32 {
+    let left = x + LABEL_W
+    let width = w - LABEL_W - 70.0
+    let low = 0
+    let high = 100
+    if id == 5 {
+        low = -25
+        high = 48
+    }
+    let angle = id == 5 || id == 10 || id == 11
+    if id == 10 || id == 11 { high = 115 }
+    if id >= 14 { high = 255 }
+    let hover = hit(left, cy - row_h * 0.5, w - LABEL_W, row_h)
+    if pressed && hover {
+        active_slider = id
+        drag_number = mx >= left + width + 4.0
+        number_x = mx
+        number_start = value
+    }
+    let next = value
+    if active_slider == id {
+        let pos = (mx - left - 3.0) / (width - 6.0) * ((high - low) as f64)
+        next = low + ((pos + 0.5) as i32)
+        if drag_number { next = number_start + ((mx - number_x) as i32) }
+        next = bounded(next, low, high)
+        if next != value {
+            if angle { pose_dirty = true } else { dirty = true }
+            if id < 5 { preset = -1 }
+        }
+    }
+    let fraction = ((next - low) as f64) / ((high - low) as f64)
+    label(x, cy, name)
+    dark_rail(left, cy, width, fraction, hover || active_slider == id)
+    dark_readout(x + w, cy, value_label(id, next), hover || active_slider == id)
+    return next
+}
+
+fn abgr(c: u32) u32 {
+    return 0xff000000u | (c >> 16u) | (c & 0xff00u) | ((c & 255u) << 16u)
+}
+
+fn swatches(x: f64, cy: f64, w: f64, colors: [u32], value: u32) u32 {
+    let next = value
+    let step = (w + 4.0) / (colors.len as f64)
+    for i in 0 to colors.len {
+        let bx = x + step * (i as f64)
+        let c = colors[i]
+        rounded(bx, cy - 8.0, step - 4.0, 16.0, 2.0, abgr(c))
+        if hit(bx, cy - 10.0, step - 4.0, 20.0) && pressed {
+            next = c
+            dirty = true
+        }
+        if next == c {
+            let tint = BRIGHT
+            if ((c >> 8u) & 255u) > 130u { tint = INK }
+            icon(UI_ICON_CHECK, bx + step * 0.5 - 2.0, cy, 13.0, tint)
+        }
+    }
+    return next
+}
+
+fn palette(index: i32, x: f64, cy: f64, w: f64, title: str, colors: [u32], current: u32) u32 {
+    let left = x + LABEL_W
+    let width = w - LABEL_W
+    label(x, cy, title)
+    let hover = hit(left, cy - row_h * 0.5, width, row_h)
+    let open = color_folder == index
+    if hover && pressed {
+        if open {
+            color_folder = -1
+        } else {
+            color_folder = index
+            reveal_folder = index
+        }
+        pressed = false
+    }
+    let arrow = UI_ICON_CHEVRON_DOWN
+    if open { arrow = UI_ICON_CHEVRON_UP }
+    rounded(left, cy - 8.0, width - 94.0, 16.0, 3.0, abgr(current))
+    let hex = substr(encode_tint(current as i32), 1, 7)
+    caption(x + w - 82.0, cy, hex, 11.0, SELECTED, UI_FONT_MONO)
+    icon(arrow, x + w - 12.0, cy, 12.0, MUTED)
+    if !open { return current }
+    let c = swatches(left, cy + row_h, width, colors, current)
+    let r = slider(x, cy + row_h * 2.0, w, 14, "红", (c >> 16u) as i32)
+    let g = slider(x, cy + row_h * 3.0, w, 15, "绿", ((c >> 8u) & 255u) as i32)
+    let b = slider(x, cy + row_h * 4.0, w, 16, "蓝", (c & 255u) as i32)
+    return ((r as u32) << 16u) | ((g as u32) << 8u) | (b as u32)
+}

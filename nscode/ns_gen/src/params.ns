@@ -1,0 +1,190 @@
+use std
+use os
+
+// FORMA's flat JSON uses integer sliders and #rrggbb colours. The final
+// five fields are NS extensions. FORMA ignores them on import.
+let fields = [
+    "base", "type", "height", "width", "muscle", "build", "legs", "skin",
+    "jaw", "nose", "eyes", "hairStyle", "hairLength", "hair", "ink", "side",
+    "inkY", "inkSize", "inkColor", "bend", "knee", "lod", "view", "eyeSpacing", "arm", "white", "elbowDegrees", "kneeDegrees"
+]
+let maxima = [
+    1, 5, 100, 100, 100, 100, 100, 0xffffff,
+    100, 100, 0xffffff, 2, 100, 0xffffff, 2, 2,
+    100, 100, 0xffffff, 100, 100, 2, 3, 100, 48, 1, 115, 115
+]
+
+fn encode_tint(value: i32) str {
+    let digits = "0123456789abcdef"
+    let s = "\"#"
+    for j in 0 to 6 {
+        let shift = (5 - j) * 4
+        s += substr(digits, (value >> shift) & 15, 1)
+    }
+    return s + "\""
+}
+
+fn param_values() [i32] {
+    let b = person.body
+    let base = 0
+    if b.female { base = 1 }
+    let mode = 0
+    let white = 0
+    if display_mode == 1 { mode = 2 }
+    if display_mode == 2 { mode = 1 }
+    if display_mode == 3 { white = 1 }
+    return [
+        base, preset, b.height, b.width, b.muscle, b.build, b.legs, person.skin as i32,
+        person.jaw, person.nose, person.iris as i32, person.hair_style, person.hair_length, person.hair as i32,
+        person.ink, person.side, person.ink_y, person.ink_size, person.ink_color as i32,
+        (elbow_angle * 100 + 57) / 115, (knee_angle * 100 + 57) / 115, person.lod, mode, person.eye_spacing, arm_angle, white, elbow_angle, knee_angle
+    ]
+}
+
+fn encode_params() str {
+    let values = param_values()
+    let text = "{"
+    for i in 0 to fields.len {
+        if i > 0 { text += "," }
+        let value = values[i]
+        text += "\"" + fields[i] + "\":"
+        if maxima[i] == 0xffffff { text += encode_tint(value) } else { text += `{value}` }
+    }
+    return text + "}"
+}
+
+fn skip_space(s: str, at: i32) i32 {
+    let pos = at
+    loop pos < s.len {
+        let c = s[pos]
+        if c != 32 && c != 9 && c != 10 && c != 13 { break }
+        pos += 1
+    }
+    return pos
+}
+
+fn read_tint(s: str, start: i32) i32 {
+    if start + 9 > s.len || s[start] != 34 || s[start + 1] != 35 || s[start + 8] != 34 { return -1000 }
+    let color = 0
+    for i in 0 to 6 {
+        let ch = s[start + 2 + i] as i32
+        if ch >= 65 && ch <= 70 { ch += 32 }
+        if ch >= 97 && ch <= 102 { ch -= 87 } else if ch >= 48 && ch <= 57 { ch -= 48 } else { return -1000 }
+        color = color * 16 + ch
+    }
+    return color
+}
+
+fn read_param(s: str, start: i32, index: i32, values: [i32]) i32 {
+    let pos = start
+    if maxima[index] == 0xffffff {
+        let c = read_tint(s, pos)
+        if c < 0 { return -1 }
+        values[index] = c
+        return pos + 9
+    }
+    let sign = 1
+    if pos < s.len && s[pos] == 45 {
+        sign = -1
+        pos += 1
+    }
+    let first = pos
+    let n = 0
+    loop pos < s.len && s[pos] >= 48 && s[pos] <= 57 {
+        n = n * 10 + (s[pos] as i32) - 48
+        if n > 115 { return -1 }
+        pos += 1
+    }
+    if pos == first || (pos > first + 1 && s[first] == 48) { return -1 }
+    n *= sign
+    let low = 0
+    if index == 1 { low = -1 }
+    if index == 24 { low = -25 }
+    if n < low || n > maxima[index] { return -1 }
+    values[index] = n
+    return pos
+}
+
+fn parse_params(s: str, values: [i32]) bool {
+    if values.len != fields.len || s.len > 65536 { return false }
+    for i in 0 to values.len { values[i] = -1000 }
+    let pos = skip_space(s, 0)
+    if pos >= s.len || s[pos] != 123 { return false }
+    loop pos < s.len {
+        pos = skip_space(s, pos + 1)
+        if pos >= s.len || s[pos] != 34 { return false }
+        let start = pos + 1
+        pos = start
+        loop pos < s.len && s[pos] != 34 { pos += 1 }
+        if pos >= s.len { return false }
+        let name = substr(s, start, pos - start)
+        let index = -1
+        for i in 0 to fields.len {
+            if fields[i] == name { index = i }
+        }
+        if index < 0 || values[index] != -1000 { return false }
+        pos = skip_space(s, pos + 1)
+        if pos >= s.len || s[pos] != 58 { return false }
+        pos = read_param(s, skip_space(s, pos + 1), index, values)
+        if pos < 0 { return false }
+        pos = skip_space(s, pos)
+        if pos >= s.len { return false }
+        if s[pos] == 125 { break }
+        if s[pos] != 44 { return false }
+    }
+    if skip_space(s, pos + 1) != s.len { return false }
+    for i in 0 to 23 {
+        if values[i] == -1000 { return false }
+    }
+    if values[23] == -1000 { values[23] = 50 }
+    if values[24] == -1000 { values[24] = 0 }
+    if values[25] == -1000 { values[25] = 0 }
+    if values[26] == -1000 { values[26] = (values[19] * 115 + 50) / 100 }
+    if values[27] == -1000 { values[27] = (values[20] * 115 + 50) / 100 }
+    return values[1] == -1 || values[1] / 3 == values[0]
+}
+
+fn import_params(s: str) bool {
+    let a = [i32](fields.len)
+    if !parse_params(s, a) { return false }
+    select_base(a[0] == 1)
+    preset = a[1]
+    person.body = body_shape { a[0] == 1, a[2], a[3], a[4], a[5], a[6] }
+    person.skin = a[7] as u32
+    person.jaw = a[8]
+    person.nose = a[9]
+    person.iris = a[10] as u32
+    person.hair_style = a[11]
+    person.hair_length = a[12]
+    person.hair = a[13] as u32
+    person.ink = a[14]
+    person.side = a[15]
+    person.ink_y = a[16]
+    person.ink_size = a[17]
+    person.ink_color = a[18] as u32
+    elbow_angle = a[26]
+    knee_angle = a[27]
+    person.lod = a[21]
+    display_mode = 0
+    if a[22] == 1 || a[22] == 3 { display_mode = 2 }
+    if a[22] == 2 { display_mode = 1 }
+    person.eye_spacing = a[23]
+    arm_angle = a[24]
+    if a[25] == 1 { display_mode = 3 }
+    dirty = true
+    return true
+}
+
+fn import_file(path: str) {
+    if path.len == 0 { return }
+    let size = os_file_size(path)
+    if size > 0 && size <= 65536 && import_params(os_read_file(path)) {
+        status("已读取角色参数")
+    } else { status("无法读取角色参数") }
+}
+
+fn export_params() {
+    let path = params_path()
+    if path.len == 0 { return }
+    if os_write_file_atomic(path, encode_params()) == 1 { status("已导出 JSON") } else { status("导出失败") }
+}

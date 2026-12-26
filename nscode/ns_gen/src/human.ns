@@ -1,0 +1,186 @@
+use simd
+use std
+
+// Body parameters use FORMA's 0..100 scale, including half-centimetre
+// increments for height. Keep colour and pose independent of body presets.
+struct body_shape {
+    female: bool,
+    height: i32,
+    width: i32,
+    muscle: i32,
+    build: i32,
+    legs: i32
+}
+
+struct character {
+    body: body_shape,
+    skin: u32,
+    hair: u32,
+    hair_style: i32,
+    hair_length: i32,
+    lod: i32,
+    jaw: i32,
+    nose: i32,
+    eye_spacing: i32,
+    iris: u32,
+    ink: i32,
+    side: i32,
+    ink_y: i32,
+    ink_size: i32,
+    ink_color: u32
+}
+
+fn body_preset(index: i32) body_shape {
+    if index == 1 { return body_shape { false, 78, 58, 55, 74, 51 } }
+    if index == 2 { return body_shape { false, 55, 45, 29, 26, 57 } }
+    if index == 3 { return body_shape { true, 48, 60, 82, 53, 52 } }
+    if index == 4 { return body_shape { true, 35, 46, 32, 72, 51 } }
+    if index == 5 { return body_shape { true, 30, 36, 26, 30, 57 } }
+    return body_shape { false, 64, 70, 86, 44, 52 }
+}
+
+fn default_character() character {
+    return character { body_preset(0), 0xc6c5c2u, 0x282529u, 0, 50, 2, 50, 50, 50, 0x84888eu, 0, 1, 50, 50, 0x45484du }
+}
+
+fn bounded(value: i32, low: i32, high: i32) i32 {
+    if value < low { return low }
+    if value > high { return high }
+    return value
+}
+
+fn height_cm(body: body_shape) f32 {
+    return 150.0 + (bounded(body.height, 0, 100) as f32) * 0.5
+}
+
+struct morph_params {
+    muscle: f32, mass: f32, delta: i32, width: f32, legs: f32,
+    jaw: f32, nose: f32, spacing: f32
+}
+
+fn bias(value: i32) f32 {
+    return (bounded(value, 0, 100) - 50) as f32
+}
+
+fn morph_params_for(c: character) morph_params {
+    let mass = bias(c.body.build)
+    let delta = 6
+    if mass < 0.0 {
+        mass = 0.0 - mass
+        delta = 9
+    }
+    return morph_params {
+        (bounded(c.body.muscle, 0, 100) as f32) * 0.01, mass * 0.0156, delta,
+        bias(c.body.width) * 0.0055, bias(c.body.legs) * 0.016,
+        bias(c.jaw) * 0.003, bias(c.nose) * 0.0018, bias(c.eye_spacing) * 0.001
+    }
+}
+
+fn unit(x: f32) f32 {
+    if x < 0.0 { return 0.0 }
+    if x > 1.0 { return 1.0 }
+    return x
+}
+
+fn smooth_mask(x: f32) f32 {
+    let v = unit(x)
+    return v * v * (3.0 - 2.0 * v)
+}
+
+fn morph(src: [f32], row: i32, q: morph_params) float3 {
+    let p = xyz(src, row) + xyz(src, row + 3) * q.muscle + xyz(src, row + q.delta) * q.mass
+    let x = absolute(src[row + 12])
+    let h = src[row + 13]
+    let z = src[row + 14]
+    let arm = smooth_mask((x - 1.5) / 0.9) * smooth_mask((h - 0.3) / 1.5)
+    let width = smooth_mask((h - 2.2) / 3.0) * (1.0 - smooth_mask((h - 6.1) / 1.1)) * unit(x / 1.85)
+    if arm > width { width = arm }
+    let side: f32 = 1.0
+    if p.x < 0.0 { side = -1.0 }
+    p.x += side * q.width * width
+    p.x *= 1.0 + q.jaw * smooth_mask((h - 6.95) / 0.42) * (1.0 - smooth_mask((h - 7.63) / 0.55))
+    p.z += q.nose * smooth_mask((z - 1.41) / 0.18) * smooth_mask((h - 7.66) / 0.32) *
+        (1.0 - smooth_mask((h - 8.05) / 0.31)) * (1.0 - smooth_mask(x / 0.23))
+    p.x += side * q.spacing * smooth_mask(x / 0.23) * smooth_mask((z - 0.85) / 0.4) *
+        (1.0 - smooth_mask(absolute(h - 8.2) / 0.42))
+    p.y += q.legs * unit((h + 8.1) / 9.0)
+    return p
+}
+
+// All three budgets use the same reference height and joint locations.
+fn fit_height(m: ref gen_mesh, src: [f32], level: i32, q: morph_params, cm: f32) {
+    let low: f32 = 100.0
+    let high: f32 = -100.0
+    for i in 0 to (src[level] as i32) {
+        let row = level + 2 + i * SOURCE_WORDS
+        let y = src[row + 1] + src[row + 4] * q.muscle + src[row + q.delta + 1] * q.mass +
+            q.legs * unit((src[row + 13] + 8.1) / 9.0)
+        if y < low { low = y }
+        if y > high { high = y }
+    }
+    m.ground = low
+    m.scale = cm * 0.01 / (high - low)
+}
+
+fn to_metres(m: ref gen_mesh, p: float3) float3 {
+    return float3 { p.x * m.scale, (p.y - m.ground) * m.scale, p.z * m.scale }
+}
+
+// Use canonical arm coordinates so the ink moves with morphs and skinning.
+fn has_ink(src: [f32], row: i32, c: character) bool {
+    let x = src[row + 12]
+    let h = src[row + 13]
+    if h < 0.0 || absolute(x) < 2.08 + unit((h - 4.2) / 1.6) * 0.45 { return false }
+    if (c.side == 0 && x > 0.0) || (c.side == 2 && x < 0.0) { return false }
+    let z = src[row + 14]
+    let d = (absolute(x) - h * 0.96 + z * 1.34) * 0.49 - 1.53 + (c.ink_y as f32) * 0.016
+    let width = 0.05 + (c.ink_size as f32) * 0.002
+    if c.ink == 2 {
+        let wave = cos(((absolute(x) + h) * 13.0) as f64) as f32
+        return absolute(d - width * wave) < 0.047
+    }
+    return absolute(d) < width || absolute(d - width * 1.85) < 0.032
+}
+
+fn vertex_color(src: [f32], row: i32, c: character) float3 {
+    let tint = c.skin
+    let h = src[row + 13]
+    let line = 7.72 + src[row + 14] * 0.74 - (c.hair_length as f32) * 0.003
+    if c.hair_style == 2 { line += 0.22 }
+    if c.hair_style > 0 && h > 7.35 && h > line { tint = c.hair }
+    if c.ink > 0 && has_ink(src, row, c) { tint = c.ink_color }
+    return rgb(tint) * src[row + 29]
+}
+
+fn build_surface(m: ref gen_mesh, src: [f32], level: i32, q: morph_params, c: character) {
+    m.count = src[level] as i32
+    m.index_count = src[level + 1] as i32
+    let first = level + 2
+    for i in 0 to m.count {
+        let row = first + i * SOURCE_WORDS
+        let at = i * VERTEX_WORDS
+        set_xyz(m.data, at, to_metres(m, morph(src, row, q)))
+        set_xyz(m.data, at + 3, normalize(xyz(src, row + 26)))
+        set_xyz(m.data, at + 6, vertex_color(src, row, c))
+        m.data[at + 9] = src[row + 15]
+        m.data[at + 10] = (1.0 - src[row + 16]) * 0.96875
+        copy_skin(src, row, m.data, at)
+    }
+    let start = first + m.count * SOURCE_WORDS
+    for i in 0 to m.index_count { m.indices[i] = src[start + i] as i32 }
+}
+
+fn generate_human(m: ref gen_mesh, c: character) {
+    let sex = 0
+    if c.body.female { sex = 1 }
+    let asset = bases[sex]
+    m.lod = bounded(c.lod, 0, 2)
+    let level = asset.levels[m.lod]
+    let q = morph_params_for(c)
+    fit_height(m, asset.words, asset.levels[2], q, height_cm(c.body))
+    build_surface(m, asset.words, level, q, c)
+    bind_skeleton(m, asset, q)
+    finish_normals(m, asset.words, level + 2)
+    m.surface_indices = m.index_count
+    append_eyes(m, asset.words, q, c)
+}

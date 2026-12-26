@@ -1821,6 +1821,7 @@ static ns_return_bool ns_ssa_collect_shaders(ns_ssa_builder *b) {
 // imports, because nothing else compiles their bodies in.
 static ns_bool ns_ssa_embed_module(ns_str lib) {
     return ns_str_equals(lib, ns_str_cstr("simd")) ||
+           ns_str_equals(lib, ns_str_cstr("ui_icons")) ||
            ns_str_equals(lib, ns_str_cstr("font")) ||
            ns_str_equals(lib, ns_str_cstr("nsfont")) ||
            ns_str_equals(lib, ns_str_cstr("view")) ||
@@ -1995,6 +1996,148 @@ static i32 ns_ssa_fold_shader_call(ns_ssa_builder *b, ns_ast_t *n, i32 ast,
     return ns_ssa_shader_source_const(b, fn_sym, target, stage, ast);
 }
 
+static u32 ns_ssa_read_le_u32(const u8 *p) {
+    return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+}
+
+// Look up a pre-transpiled shader source produced by nsc's GPU shader compiler
+// (NS_SHADER_BUNDLE="path/to/bundle.nsshdr", formats "NSSHDR\0\x02" and "NSSHDR\0\x01").
+static ns_bool ns_ssa_alloc_shader_from_bundle(ns_str fn_name, ns_shader_target target,
+                                               ns_shader_stage stage, ns_str *out_owned) {
+    const char *bundle_path = getenv("NS_SHADER_BUNDLE");
+    if (!bundle_path || !bundle_path[0]) return false;
+
+    static char *loaded_path = ns_null;
+    static u8 *loaded_data = ns_null;
+    static u32 loaded_size = 0;
+    static u32 loaded_count = 0;
+    static u32 loaded_slices = 0;
+    static u32 loaded_poff = 0;
+    static u32 loaded_ver = 0;
+
+    if (!loaded_path || strcmp(loaded_path, bundle_path) != 0) {
+        if (loaded_path) { free(loaded_path); loaded_path = ns_null; }
+        if (loaded_data) { free(loaded_data); loaded_data = ns_null; }
+        loaded_size = 0;
+        loaded_count = 0;
+        loaded_slices = 0;
+        loaded_poff = 0;
+        loaded_ver = 0;
+
+        szt path_len = strlen(bundle_path);
+        loaded_path = (char *)malloc(path_len + 1);
+        if (!loaded_path) return false;
+        memcpy(loaded_path, bundle_path, path_len + 1);
+
+        FILE *fp = fopen(bundle_path, "rb");
+        if (!fp) return false;
+        if (fseek(fp, 0, SEEK_END) == 0) {
+            long fsz = ftell(fp);
+            if (fsz >= 16 && fsz <= 268435456L && fseek(fp, 0, SEEK_SET) == 0) {
+                u8 *buf = (u8 *)malloc((szt)fsz);
+                if (buf && fread(buf, 1, (szt)fsz, fp) == (szt)fsz) {
+                    if (fsz >= 24 && memcmp(buf, "NSSHDR\0\x02", 8) == 0) {
+                        u32 cnt = ns_ssa_read_le_u32(buf + 8);
+                        u32 scnt = ns_ssa_read_le_u32(buf + 12);
+                        u32 poff = ns_ssa_read_le_u32(buf + 16);
+                        u32 tot = ns_ssa_read_le_u32(buf + 20);
+                        if (tot <= (u32)fsz && (u64)poff <= (u64)tot &&
+                            24ULL + (u64)cnt * 28ULL + (u64)scnt * 8ULL <= (u64)poff) {
+                            loaded_data = buf;
+                            loaded_size = tot;
+                            loaded_count = cnt;
+                            loaded_slices = scnt;
+                            loaded_poff = poff;
+                            loaded_ver = 2;
+                            buf = ns_null;
+                        }
+                    } else if (memcmp(buf, "NSSHDR\0\x01", 8) == 0) {
+                        u32 cnt = ns_ssa_read_le_u32(buf + 8);
+                        u32 tot = ns_ssa_read_le_u32(buf + 12);
+                        if (tot <= (u32)fsz && 16ULL + (u64)cnt * 24ULL <= (u64)fsz) {
+                            loaded_data = buf;
+                            loaded_size = tot;
+                            loaded_count = cnt;
+                            loaded_ver = 1;
+                            buf = ns_null;
+                        }
+                    }
+                }
+                if (buf) free(buf);
+            }
+        }
+        fclose(fp);
+    }
+
+    if (!loaded_data || loaded_count == 0) return false;
+
+    if (loaded_ver == 2) {
+        const u8 *recipe_base = loaded_data + 24 + (szt)loaded_count * 28;
+        for (u32 i = 0; i < loaded_count; ++i) {
+            const u8 *rec = loaded_data + 24 + (szt)i * 28;
+            u32 rec_target = ns_ssa_read_le_u32(rec + 0);
+            u32 rec_stage = ns_ssa_read_le_u32(rec + 4);
+            u32 name_poff = ns_ssa_read_le_u32(rec + 8);
+            u32 name_len = ns_ssa_read_le_u32(rec + 12);
+            u32 first_slice = ns_ssa_read_le_u32(rec + 16);
+            u32 num_slices = ns_ssa_read_le_u32(rec + 20);
+            u32 total_slen = ns_ssa_read_le_u32(rec + 24);
+            if (rec_target != (u32)target || rec_stage != (u32)stage) continue;
+            if (name_len != (u32)fn_name.len) continue;
+            if ((u64)loaded_poff + (u64)name_poff + (u64)name_len > (u64)loaded_size) continue;
+            if (memcmp(loaded_data + loaded_poff + name_poff, fn_name.data, (szt)name_len) != 0) continue;
+            if ((u64)first_slice + (u64)num_slices > (u64)loaded_slices) return false;
+
+            u64 sum_len = 0;
+            for (u32 s = 0; s < num_slices; ++s) {
+                const u8 *sp = recipe_base + (szt)(first_slice + s) * 8;
+                u32 spoff = ns_ssa_read_le_u32(sp + 0);
+                u32 slen = ns_ssa_read_le_u32(sp + 4);
+                if ((u64)loaded_poff + (u64)spoff + (u64)slen > (u64)loaded_size) return false;
+                sum_len += (u64)slen;
+            }
+            if (sum_len != (u64)total_slen) return false;
+
+            i8 *dst = (i8 *)ns_malloc((szt)total_slen + 1);
+            szt pos = 0;
+            for (u32 s = 0; s < num_slices; ++s) {
+                const u8 *sp = recipe_base + (szt)(first_slice + s) * 8;
+                u32 spoff = ns_ssa_read_le_u32(sp + 0);
+                u32 slen = ns_ssa_read_le_u32(sp + 4);
+                if (slen > 0) {
+                    memcpy(dst + pos, loaded_data + loaded_poff + spoff, (szt)slen);
+                    pos += (szt)slen;
+                }
+            }
+            dst[total_slen] = 0;
+            *out_owned = ns_str_range(dst, (i32)total_slen);
+            return true;
+        }
+        return false;
+    }
+
+    for (u32 i = 0; i < loaded_count; ++i) {
+        const u8 *rec = loaded_data + 16 + (szt)i * 24;
+        u32 rec_target = ns_ssa_read_le_u32(rec + 0);
+        u32 rec_stage = ns_ssa_read_le_u32(rec + 4);
+        u32 name_off = ns_ssa_read_le_u32(rec + 8);
+        u32 name_len = ns_ssa_read_le_u32(rec + 12);
+        u32 src_off = ns_ssa_read_le_u32(rec + 16);
+        u32 src_len = ns_ssa_read_le_u32(rec + 20);
+        if (rec_target != (u32)target || rec_stage != (u32)stage) continue;
+        if (name_len != (u32)fn_name.len) continue;
+        if ((u64)name_off + (u64)name_len > (u64)loaded_size) continue;
+        if ((u64)src_off + (u64)src_len > (u64)loaded_size) continue;
+        if (memcmp(loaded_data + name_off, fn_name.data, (szt)name_len) != 0) continue;
+        i8 *dst = (i8 *)ns_malloc((szt)src_len + 1);
+        if (src_len > 0) memcpy(dst, loaded_data + src_off, (szt)src_len);
+        dst[src_len] = 0;
+        *out_owned = ns_str_range(dst, (i32)src_len);
+        return true;
+    }
+    return false;
+}
+
 // The transpiled source of a shader fn, as a string constant, transpiled once
 // per (fn, target, stage).
 static i32 ns_ssa_shader_source_const(ns_ssa_builder *b, ns_symbol *fn_sym, ns_shader_target target,
@@ -2010,6 +2153,18 @@ static i32 ns_ssa_shader_source_const(ns_ssa_builder *b, ns_symbol *fn_sym, ns_s
         if (cached->fn_index == fn_index && cached->target == target && cached->stage == stage) {
             return ns_ssa_emit_str_const_value(b, cached->source, ast);
         }
+    }
+
+    ns_str bundled_owned = ns_str_null;
+    if (ns_ssa_alloc_shader_from_bundle(fn_sym->name, target, stage, &bundled_owned)) {
+        ns_array_push(b->m->owned_strings, bundled_owned);
+        ns_array_push(b->shader_cache, ((ns_ssa_shader_cache){
+            .fn_index = fn_index,
+            .target = target,
+            .stage = stage,
+            .source = bundled_owned,
+        }));
+        return ns_ssa_emit_str_const_value(b, bundled_owned, ast);
     }
 
     ns_str profile_lib = ns_str_cstr("compiler.ssa.shader");
@@ -3845,6 +4000,118 @@ static i32 ns_ssa_named_fn_value(ns_ssa_builder *b, ns_symbol *sym, i32 ast) {
     return ns_ssa_emit_callable(b, wrap, ns_null, ns_type_set_ref(sym->fn.fn.t, false), ast);
 }
 
+// Look up whether `fn_name` is listed in `NS_NCPU_SKIP` (produced by `nsc`):
+//   bit 1 ('S'): GPU-compiled function whose body lowering & scope pass host ns_ssa skips
+//   bit 2 ('R'): imported SDK function transitively reached by GPU-compiled functions
+static u8 ns_ssa_ncpu_skip_lookup(ns_str fn_name) {
+    const char *skip_path = getenv("NS_NCPU_SKIP");
+    if (!skip_path || !skip_path[0] || fn_name.len <= 0) return 0;
+
+    typedef struct {
+        u32 off;
+        u32 len;
+        u32 hash;
+        u8 flags;
+    } ns_ncpu_skip_slot;
+
+    static char *loaded_path = ns_null;
+    static char *loaded_text = ns_null;
+    static ns_ncpu_skip_slot *htab = ns_null;
+    static u32 hmask = 0;
+
+    if (!loaded_path || strcmp(loaded_path, skip_path) != 0) {
+        if (loaded_path) { free(loaded_path); loaded_path = ns_null; }
+        if (loaded_text) { free(loaded_text); loaded_text = ns_null; }
+        if (htab) { free(htab); htab = ns_null; }
+        hmask = 0;
+
+        szt plen = strlen(skip_path);
+        loaded_path = (char *)malloc(plen + 1);
+        if (!loaded_path) return 0;
+        memcpy(loaded_path, skip_path, plen + 1);
+
+        FILE *fp = fopen(skip_path, "rb");
+        if (!fp) return 0;
+        if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return 0; }
+        long fsz = ftell(fp);
+        if (fsz <= 0 || fsz > 16 * 1024 * 1024 || fseek(fp, 0, SEEK_SET) != 0) {
+            fclose(fp);
+            return 0;
+        }
+        loaded_text = (char *)malloc((szt)fsz + 1);
+        if (!loaded_text) { fclose(fp); return 0; }
+        if (fread(loaded_text, 1, (szt)fsz, fp) != (szt)fsz) {
+            fclose(fp);
+            free(loaded_text);
+            loaded_text = ns_null;
+            return 0;
+        }
+        fclose(fp);
+        loaded_text[fsz] = '\0';
+
+        u32 lines = 1;
+        for (long k = 0; k < fsz; ++k) {
+            if (loaded_text[k] == '\n') lines++;
+        }
+        u32 cap = 64;
+        while (cap < lines * 4) cap <<= 1;
+        htab = (ns_ncpu_skip_slot *)calloc(cap, sizeof(ns_ncpu_skip_slot));
+        if (!htab) return 0;
+        hmask = cap - 1;
+
+        long p = 0;
+        while (p < fsz) {
+            long le = p;
+            while (le < fsz && loaded_text[le] != '\n' && loaded_text[le] != '\r') le++;
+            if (le - p >= 3 && (loaded_text[p] == 'S' || loaded_text[p] == 'R') && loaded_text[p + 1] == ' ') {
+                u8 bit = loaded_text[p] == 'S' ? 1 : 2;
+                u32 noff = (u32)(p + 2);
+                u32 nlen = (u32)(le - (p + 2));
+                u32 h = 2166136261u;
+                for (u32 k = 0; k < nlen; ++k) {
+                    h = (h ^ (u8)loaded_text[noff + k]) * 16777619u;
+                }
+                if (h == 0) h = 1;
+                u32 slot = h & hmask;
+                for (u32 st = 0; st <= hmask; ++st) {
+                    if (htab[slot].flags == 0) {
+                        htab[slot].off = noff;
+                        htab[slot].len = nlen;
+                        htab[slot].hash = h;
+                        htab[slot].flags = bit;
+                        break;
+                    }
+                    if (htab[slot].hash == h && htab[slot].len == nlen &&
+                        memcmp(loaded_text + htab[slot].off, loaded_text + noff, nlen) == 0) {
+                        htab[slot].flags |= bit;
+                        break;
+                    }
+                    slot = (slot + 1) & hmask;
+                }
+            }
+            p = le + 1;
+            while (p < fsz && (loaded_text[p] == '\n' || loaded_text[p] == '\r')) p++;
+        }
+    }
+
+    if (!htab || !loaded_text) return 0;
+    u32 h = 2166136261u;
+    for (i32 k = 0; k < fn_name.len; ++k) {
+        h = (h ^ (u8)fn_name.data[k]) * 16777619u;
+    }
+    if (h == 0) h = 1;
+    u32 slot = h & hmask;
+    for (u32 st = 0; st <= hmask; ++st) {
+        if (htab[slot].flags == 0) return 0;
+        if (htab[slot].hash == h && htab[slot].len == (u32)fn_name.len &&
+            memcmp(loaded_text + htab[slot].off, fn_name.data, (szt)fn_name.len) == 0) {
+            return htab[slot].flags;
+        }
+        slot = (slot + 1) & hmask;
+    }
+    return 0;
+}
+
 static void ns_ssa_lower_fn(ns_ssa_builder *b, ns_symbol *fn_symbol, i32 ast, ns_str name, i32 body, i32 arg_head, i32 arg_count) {
     ns_str profile_lib = ns_str_cstr("compiler.ssa.fn");
     f64 profile_start = ns_ssa_profile_begin(name, profile_lib);
@@ -3871,13 +4138,19 @@ static void ns_ssa_lower_fn(ns_ssa_builder *b, ns_symbol *fn_symbol, i32 ast, ns
     b->loops = NULL;
     b->captures = NULL;
     b->capture_env = -1;
+    ns_bool skip_body = !ns_str_equals_STR(name, "__module_init") &&
+                        (ns_ssa_ncpu_skip_lookup(name) & 1) != 0;
     // Only references in this function can require boxing its locals.
     // Globals still need the union of references across the module.
-    ns_str *module_refs = b->ref_names;
-    b->ref_names = NULL;
-    ns_ssa_collect_ref_in(b, body);
-    b->local_ref_names = b->ref_names;
-    b->ref_names = module_refs;
+    if (!skip_body) {
+        ns_str *module_refs = b->ref_names;
+        b->ref_names = NULL;
+        ns_ssa_collect_ref_in(b, body);
+        b->local_ref_names = b->ref_names;
+        b->ref_names = module_refs;
+    } else {
+        b->local_ref_names = NULL;
+    }
     i32 arg = arg_head;
     ns_ssa_param_box *boxes = NULL;
     for (i32 ai = 0; ai < arg_count && arg > 0; ++ai) {
@@ -3895,10 +4168,17 @@ static void ns_ssa_lower_fn(ns_ssa_builder *b, ns_symbol *fn_symbol, i32 ast, ns
         }
         ns_array_push(b->fn->params, arg_type);
         i32 v = ns_ssa_emit_value(b, NS_SSA_OP_PARAM, -1, ai, arg_type, an->arg.name.val, an->arg.name, arg);
-        ns_ssa_param_box box = {.name = an->arg.name.val, .value = v, .type = arg_type, .ast = arg};
-        ns_array_push(boxes, box);
+        if (!skip_body) {
+            ns_ssa_param_box box = {.name = an->arg.name.val, .value = v, .type = arg_type, .ast = arg};
+            ns_array_push(boxes, box);
+        }
         if (definition->type == NS_AST_OP_FN_DEF && ai == 0) arg = definition->ops_fn_def.right;
         else arg = an->next;
+    }
+    if (skip_body) {
+        ns_ssa_emit_ret(b, -1, ast);
+        ns_ssa_profile_end(name, profile_lib, profile_start);
+        return;
     }
     // Every argument is still in the register the caller left it in until its
     // PARAM has stored it, and boxing one allocates. Binding the names only
@@ -3961,13 +4241,14 @@ static void ns_ssa_lower_imported_fns(ns_ssa_builder *b) {
             if (ns_ssa_shader_name(sym->name)) continue;
             if (ns_ssa_skip_imported_fn(sym->name)) continue;
             if (ns_ssa_fn_exists(b, sym->name)) continue;
-            if (!ns_ssa_fn_referenced(b, sym->name)) continue;
+            u8 skip_flags = ns_ssa_ncpu_skip_lookup(sym->name);
+            if (!ns_ssa_fn_referenced(b, sym->name) && (skip_flags & 2) == 0) continue;
 
             ns_ast_ctx *fn_ctx = sym->fn.ctx ? sym->fn.ctx : saved;
             if (!fn_ctx || sym->fn.ast >= (i32)ns_array_length(fn_ctx->nodes)) continue;
             ns_ast_t *n = &fn_ctx->nodes[sym->fn.ast];
             b->ctx = fn_ctx;
-            ns_ssa_collect_ref_in(b, sym->fn.body);
+            if ((skip_flags & 1) == 0) ns_ssa_collect_ref_in(b, sym->fn.body);
             if (n->type == NS_AST_FN_DEF) {
                 ns_ssa_lower_fn(b, NULL, sym->fn.ast, sym->name, n->fn_def.body, n->next, n->fn_def.arg_count);
                 lowered = true;
@@ -4705,6 +4986,7 @@ static void ns_ssa_scope_pass(ns_ssa_builder *b, ns_ssa_module *m) {
     while (changed) {
         changed = false;
         for (i32 i = 0; i < count; ++i) {
+            if (ns_ssa_ncpu_skip_lookup(m->fns[i].name) & 1) continue;
             if (!allocation_free[i] && !ns_ssa_scope_allocates(m, &m->fns[i], allocation_free)) {
                 allocation_free[i] = true;
                 changed = true;
@@ -4712,6 +4994,7 @@ static void ns_ssa_scope_pass(ns_ssa_builder *b, ns_ssa_module *m) {
         }
     }
     for (i32 i = 0; i < count; ++i) {
+        if (ns_ssa_ncpu_skip_lookup(m->fns[i].name) & 1) continue;
         ns_ssa_scope_rewrite(b, m, &m->fns[i], !allocation_free[i]);
     }
     ns_free(allocation_free);

@@ -1,0 +1,22 @@
+use os
+
+fn export_path() str {
+    return "character.glb"
+}
+
+fn backend_name() str { return "WebGPU" }
+
+let waiting_file = false
+
+fn request_import() {
+    waiting_file = true
+    os_write_file_atomic("picker.open", "")
+}
+
+fn poll_import() {
+    if !waiting_file || os_file_size("picker.json") < 0 { return }
+    waiting_file = false
+    if os_file_size("picker.json") > 0 { import_file("picker.json") }
+}
+
+fn params_path() str { return "character.json" }
