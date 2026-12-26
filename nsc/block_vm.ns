@@ -1,6 +1,7 @@
 // nsc/block_vm.ns
 // Compact register bytecode VM for executing blocks compiled by nsc.
 
+use std
 use block_ir
 use block_index
 
@@ -56,8 +57,26 @@ fn bvm_call(fn_id: i32, args: [i32], argc: i32, bm: block_module, insts: [i32], 
         call_pc[depth] = pc + 1
 
         if op == BOP_NOP { continue }
-        if op == BOP_CONST {
+        if op == BOP_CONST || op == BOP_FCONST {
             if dst >= 0 && dst < reg_stride { regs[rbase + dst] = a }
+            continue
+        }
+        if op == BOP_FNEG {
+            let va = 0
+            if a >= 0 && a < reg_stride { va = regs[rbase + a] }
+            if dst >= 0 && dst < reg_stride { regs[rbase + dst] = bir_eval_fneg(va) }
+            continue
+        }
+        if op == BOP_I2F {
+            let va = 0
+            if a >= 0 && a < reg_stride { va = regs[rbase + a] }
+            if dst >= 0 && dst < reg_stride { regs[rbase + dst] = f32_bits(va as f32) as i32 }
+            continue
+        }
+        if op == BOP_F2I {
+            let va = 0
+            if a >= 0 && a < reg_stride { va = regs[rbase + a] }
+            if dst >= 0 && dst < reg_stride { regs[rbase + dst] = f32_from_bits(va as u32) as i32 }
             continue
         }
         if op == BOP_MOV {
@@ -129,6 +148,14 @@ fn bvm_call(fn_id: i32, args: [i32], argc: i32, bm: block_module, insts: [i32], 
             if out_dst >= 0 && out_dst < reg_stride {
                 regs[depth * reg_stride + out_dst] = ret_val
             }
+            continue
+        }
+        if op >= BOP_FADD && op <= BOP_FGE && op != BOP_FNEG {
+            let va = 0
+            let vb = 0
+            if a >= 0 && a < reg_stride { va = regs[rbase + a] }
+            if b >= 0 && b < reg_stride { vb = regs[rbase + b] }
+            if dst >= 0 && dst < reg_stride { regs[rbase + dst] = bir_eval_fbin(op, va, vb) }
             continue
         }
         let va = 0

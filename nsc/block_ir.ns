@@ -2,6 +2,8 @@
 // Shared bytecode ISA, buffer layouts, status/error codes, and overflow-free
 // identifier hashing for nsc's GPU function-block compiler.
 
+use std
+
 // ---- register bytecode opcodes ([op, dst, a, b]) --------------------------
 lit BOP_NOP = 0
 lit BOP_CONST = 1
@@ -33,6 +35,24 @@ lit BOP_CALL = 26
 lit BOP_RET = 27
 lit BOP_LAND = 28
 lit BOP_LOR = 29
+lit BOP_FCONST = 30
+lit BOP_FADD = 31
+lit BOP_FSUB = 32
+lit BOP_FMUL = 33
+lit BOP_FDIV = 34
+lit BOP_FNEG = 35
+lit BOP_FEQ = 36
+lit BOP_FNE = 37
+lit BOP_FLT = 38
+lit BOP_FLE = 39
+lit BOP_FGT = 40
+lit BOP_FGE = 41
+lit BOP_I2F = 42
+lit BOP_F2I = 43
+
+// ---- value type tags ------------------------------------------------------
+lit BTY_INT = 0
+lit BTY_F32 = 1
 
 // ---- block compilation status codes ---------------------------------------
 lit BST_NONE = 0
@@ -66,6 +86,81 @@ lit BIR_BUF_META = 1
 lit BIR_BUF_FNS = 2
 lit BIR_BUF_INSTS = 3
 lit BIR_BUF_HDRS = 4
+lit BIR_BUF_SIZES = 5
+lit BIR_BUF_OFFSETS = 6
+lit BIR_BUF_SCAN_TMP = 7
+lit BIR_BUF_CG_META = 8
+lit BIR_BUF_OUT_CODE = 9
+lit BIR_BUF_CONSTS = 10
+lit BIR_BUF_STRUCTS = 11
+
+// ---- top-level const table layout (in i32 words) --------------------------
+lit BIR_CONST_HDR = 4
+lit BIR_CONST_STRIDE = 4
+
+// ---- top-level flat struct table layout (in i32 words) --------------------
+lit BIR_STRUCT_HDR = 4
+lit BIR_STRUCT_STRIDE = 20
+lit BIR_MAX_STRUCT_FIELDS = 8
+
+// ---- scan and codegen metadata layout (in i32 words) ----------------------
+lit BIR_SCAN_CHUNK = 64
+lit BIR_CG_STRIDE = 4
+lit BCG_COUNT = 0
+lit BCG_REGS = 1
+lit BCG_EXTRA = 2
+lit BCG_STATUS = 3
+
+// ---- codegen target ids ---------------------------------------------------
+lit BIR_TARGET_VM = 0
+lit BIR_TARGET_NSC = 1
+lit BIR_TARGET_AARCH64 = 2
+lit BIR_TARGET_WASM = 3
+lit BIR_TARGET_X86_64 = 4
+
+// ---- ns_cpu v1 opcode subset (matches include/ns_cpu_isa.h) ---------------
+lit NCPU_NOP = 0
+lit NCPU_MOV = 1
+lit NCPU_ZERO = 2
+lit NCPU_ADD = 3
+lit NCPU_SUB = 4
+lit NCPU_MUL = 5
+lit NCPU_DIVS = 6
+lit NCPU_MODS = 8
+lit NCPU_AND = 10
+lit NCPU_OR = 11
+lit NCPU_XOR = 12
+lit NCPU_SHL = 13
+lit NCPU_SHRS = 14
+lit NCPU_NEG = 16
+lit NCPU_NOT = 17
+lit NCPU_ADDW = 18
+lit NCPU_SUBW = 19
+lit NCPU_MULW = 20
+lit NCPU_SHLW = 21
+lit NCPU_NEGW = 22
+lit NCPU_ADDI = 23
+lit NCPU_FADD32 = 28
+lit NCPU_FSUB32 = 29
+lit NCPU_FMUL32 = 30
+lit NCPU_FDIV32 = 31
+lit NCPU_FNEG32 = 33
+lit NCPU_EQ = 34
+lit NCPU_NE = 35
+lit NCPU_LTS = 36
+lit NCPU_LES = 37
+lit NCPU_FEQ32 = 44
+lit NCPU_FNE32 = 45
+lit NCPU_FLT32 = 46
+lit NCPU_FLE32 = 47
+lit NCPU_JMP = 48
+lit NCPU_BNZ = 49
+lit NCPU_SEXT32 = 68
+lit NCPU_ZEXT32 = 69
+lit NCPU_I2F32 = 71
+lit NCPU_F32TOI = 73
+lit NCPU_CALL = 104
+lit NCPU_RET = 109
 
 // ---- block header word offsets --------------------------------------------
 lit BH_STATUS = 0
@@ -129,6 +224,20 @@ fn bir_op_name(op: i32) str {
     if op == BOP_RET { return "ret" }
     if op == BOP_LAND { return "land" }
     if op == BOP_LOR { return "lor" }
+    if op == BOP_FCONST { return "fconst" }
+    if op == BOP_FADD { return "fadd" }
+    if op == BOP_FSUB { return "fsub" }
+    if op == BOP_FMUL { return "fmul" }
+    if op == BOP_FDIV { return "fdiv" }
+    if op == BOP_FNEG { return "fneg" }
+    if op == BOP_FEQ { return "feq" }
+    if op == BOP_FNE { return "fne" }
+    if op == BOP_FLT { return "flt" }
+    if op == BOP_FLE { return "fle" }
+    if op == BOP_FGT { return "fgt" }
+    if op == BOP_FGE { return "fge" }
+    if op == BOP_I2F { return "i2f" }
+    if op == BOP_F2I { return "f2i" }
     return "?"
 }
 
@@ -199,4 +308,42 @@ fn bir_eval_un(op: i32, a: i32) i32 {
     }
     if op == BOP_BNOT { return ~a }
     return a
+}
+
+fn bir_eval_fneg(a_bits: i32) i32 {
+    return ((a_bits as u32) ^ 0x80000000u) as i32
+}
+
+fn bir_eval_fbin(op: i32, a_bits: i32, b_bits: i32) i32 {
+    let fa = f32_from_bits(a_bits as u32)
+    let fb = f32_from_bits(b_bits as u32)
+    if op == BOP_FADD { return f32_bits(fa + fb) as i32 }
+    if op == BOP_FSUB { return f32_bits(fa - fb) as i32 }
+    if op == BOP_FMUL { return f32_bits(fa * fb) as i32 }
+    if op == BOP_FDIV { return f32_bits(fa / fb) as i32 }
+    if op == BOP_FEQ {
+        if fa == fb { return 1 }
+        return 0
+    }
+    if op == BOP_FNE {
+        if fa != fb { return 1 }
+        return 0
+    }
+    if op == BOP_FLT {
+        if fa < fb { return 1 }
+        return 0
+    }
+    if op == BOP_FLE {
+        if fa <= fb { return 1 }
+        return 0
+    }
+    if op == BOP_FGT {
+        if fa > fb { return 1 }
+        return 0
+    }
+    if op == BOP_FGE {
+        if fa >= fb { return 1 }
+        return 0
+    }
+    return 0
 }

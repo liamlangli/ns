@@ -8,6 +8,10 @@ use os
 use block_ir
 use block_index
 use block_cpu
+use block_codegen_cpu
+use block_wasm_cpu
+use block_x64_cpu
+use block_hetero
 use block_gpu
 use block_vm
 
@@ -201,6 +205,235 @@ fn bbench_run_case(label: str, blocks: i32, stmts: i32, mixed: bool, repeats: i3
     return ok_parity
 }
 
+fn bbench_verify_code_parity(label: str, cpu_off: [i32], cpu_cg: [i32], cpu_code: [i32], gpu_off: [i32], gpu_cg: [i32], gpu_code: [i32], block_count: i32) bool {
+    for i in 0 to block_count + 1 {
+        if cpu_off[i] != gpu_off[i] {
+            print(`CODEGEN PARITY {label} offset[{i}]: cpu={cpu_off[i]} gpu={gpu_off[i]}\n`)
+            return false
+        }
+    }
+    for i in 0 to block_count * BIR_CG_STRIDE {
+        if cpu_cg[i] != gpu_cg[i] {
+            print(`CODEGEN PARITY {label} cg_meta[{i}]: cpu={cpu_cg[i]} gpu={gpu_cg[i]}\n`)
+            return false
+        }
+    }
+    let total = cpu_off[block_count]
+    for i in 0 to total {
+        if cpu_code[i] != gpu_code[i] {
+            print(`CODEGEN PARITY {label} code[{i}]: cpu={cpu_code[i]} gpu={gpu_code[i]}\n`)
+            return false
+        }
+    }
+    return true
+}
+
+fn bbench_run_bucket_case(label: str, src: str, bucketed: bool, repeats: i32, has_gpu: bool) bool {
+    let bm = bidx_index_source_unsorted(src, BIR_MAX_INSTS)
+    if bucketed { bm = bidx_index_source(src, BIR_MAX_INSTS) }
+    let cpu_i = bidx_alloc_insts(bm)
+    let cpu_h = bidx_alloc_headers(bm)
+    let gpu_i = bidx_alloc_insts(bm)
+    let gpu_h = bidx_alloc_headers(bm)
+    bcpu_compile_all(bm, cpu_i, cpu_h)
+    let ok = true
+    if has_gpu {
+        if !bgpu_compile(bm, gpu_i, gpu_h) { return false }
+        ok = bbench_verify_parity(bm, cpu_i, cpu_h, gpu_i, gpu_h)
+    }
+    let gpu_k_times = [f64](repeats)
+    let gpu_e_times = [f64](repeats)
+    for r in 0 to repeats {
+        if has_gpu {
+            let _ok = bgpu_compile(bm, gpu_i, gpu_h)
+            gpu_e_times[r] = bgpu_last_total_ms
+            gpu_k_times[r] = bgpu_compile_warm_kernel_only(bm.block_count)
+        }
+    }
+    let gk_ms = 0.0d
+    let ge_ms = 0.0d
+    let k_tput = 0.0d
+    if has_gpu {
+        gk_ms = bbench_median(gpu_k_times, repeats)
+        ge_ms = bbench_median(gpu_e_times, repeats)
+        if gk_ms > 0.0001d { k_tput = (bm.block_count as f64) / gk_ms }
+    }
+    let p_str = "SKIP"
+    if has_gpu {
+        if ok { p_str = "PASS" } else { p_str = "FAIL" }
+    }
+    print(`| {label} | {bm.block_count} | {bbench_fmt2(gk_ms)} | {bbench_fmt2(ge_ms)} | {bbench_fmt2(k_tput)} | {p_str} |\n`)
+    return ok
+}
+
+fn bbench_gen_f32_workload(blocks: i32) str {
+    let out = "lit FSCALE: f32 = 1.5\n"
+    let chunk = ""
+    let n = 0
+    for i in 0 to blocks {
+        chunk = chunk + `fn f_{i}(a: f32, b: f32) f32 \{\n    let t = (a * FSCALE + b) / 2.0\n    return t - a\n\}\n`
+        n = n + 1
+        if n >= 64 {
+            out = out + chunk
+            chunk = ""
+            n = 0
+        }
+    }
+    if n > 0 { out = out + chunk }
+    return out
+}
+
+fn bbench_gen_sroa_workload(blocks: i32) str {
+    let out = "struct vec2 \{ x: f32, y: f32 \}\n"
+    out = out + "lit GAIN: f32 = 2.0\n"
+    let chunk = ""
+    let n = 0
+    for i in 0 to blocks {
+        chunk = chunk + `fn v_{i}(a: vec2, b: vec2) f32 \{\n    let c = a\n    c.x += b.x\n    c.y += b.y\n    let unused = c.x * 9.0\n    return (c.x * b.x + c.y * b.y) * GAIN\n\}\n`
+        n = n + 1
+        if n >= 64 {
+            out = out + chunk
+            chunk = ""
+            n = 0
+        }
+    }
+    if n > 0 { out = out + chunk }
+    return out
+}
+
+fn bbench_gen_hetero_workload(blocks: i32) str {
+    let out = ""
+    let chunk = ""
+    let n = 0
+    for i in 0 to blocks {
+        if i % 64 == 0 {
+            let s = `fn big_{i}(x: i32) i32 \{\n    let acc = x\n`
+            for k in 0 to 40 {
+                s = s + `    acc = (acc * 3 + {k + 1}) ^ (acc >> 1)\n`
+            }
+            s = s + `    return acc\n\}\n`
+            chunk = chunk + s
+        } else {
+            chunk = chunk + bbench_gen_block(i, 8)
+        }
+        n = n + 1
+        if n >= 64 {
+            out = out + chunk
+            chunk = ""
+            n = 0
+        }
+    }
+    if n > 0 { out = out + chunk }
+    return out
+}
+
+fn bbench_run_hetero_case(label: str, blocks: i32, has_gpu: bool) bool {
+    let src = bbench_gen_hetero_workload(blocks)
+    let cpu_res = bhet_compile_module(src, false)
+    let cpu_ms = bhet_last_total_ms
+    let res = cpu_res
+    let gpu_ok = 0
+    let ok_all = 0
+    if has_gpu {
+        res = bhet_compile_module(src, true)
+    }
+    for bid in 0 to res.block_count {
+        if res.hdrs[bid * BIR_HDR_STRIDE + BH_STATUS] == BST_OK { ok_all = ok_all + 1 }
+    }
+    gpu_ok = bhet_last_gpu_blocks
+    let spd = 0.0d
+    if has_gpu && bhet_last_total_ms > 0.0001d { spd = cpu_ms / bhet_last_total_ms }
+    let ok = ok_all == res.block_count
+    let p_str = "PASS"
+    if !ok { p_str = "FAIL" }
+    print(`| {label} | {res.block_count} | {ok_all} | {gpu_ok} | {bhet_last_cpu_preempt_blocks} | {bhet_last_cpu_rescue_blocks} | {bbench_fmt2(cpu_ms)} | {bbench_fmt2(bhet_last_gpu_submit_ms)} | {bbench_fmt2(bhet_last_cpu_overlap_ms)} | {bbench_fmt2(bhet_last_gpu_wait_ms)} | {bbench_fmt2(bhet_last_total_ms)} | {bbench_fmt2(spd)}x | {p_str} |\n`)
+    return ok
+}
+
+fn bbench_run_codegen_src(label: str, src: str, target: i32, repeats: i32, has_gpu: bool) bool {
+    let bm = bidx_index_source(src, BIR_MAX_INSTS)
+    let cpu_i = bidx_alloc_insts(bm)
+    let cpu_h = bidx_alloc_headers(bm)
+    let cpu_sz = bidx_alloc_sizes(bm)
+    let cpu_off = bidx_alloc_offsets(bm)
+    let cpu_cg = bidx_alloc_cg_meta(bm)
+    let cpu_code = [i32](0)
+    bcpu_compile_all(bm, cpu_i, cpu_h)
+    if target == BIR_TARGET_AARCH64 {
+        cpu_code = bcg_cpu_emit_aarch64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
+    } else if target == BIR_TARGET_WASM {
+        cpu_code = bcg_cpu_emit_wasm(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
+    } else if target == BIR_TARGET_X86_64 {
+        cpu_code = bcg_cpu_emit_x86_64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
+    } else {
+        cpu_code = bcg_cpu_emit_nsc(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
+    }
+
+    let gpu_i = bidx_alloc_insts(bm)
+    let gpu_h = bidx_alloc_headers(bm)
+    let gpu_off = bidx_alloc_offsets(bm)
+    let gpu_cg = bidx_alloc_cg_meta(bm)
+    let gpu_code = [i32](0)
+    let ok = true
+    if has_gpu {
+        gpu_code = bgpu_compile_and_emit(bm, target, gpu_i, gpu_h, gpu_off, gpu_cg)
+        if gpu_code.len == 0 { return false }
+        ok = bbench_verify_parity(bm, cpu_i, cpu_h, gpu_i, gpu_h)
+        if ok {
+            ok = bbench_verify_code_parity(label, cpu_off, cpu_cg, cpu_code, gpu_off, gpu_cg, gpu_code, bm.block_count)
+        }
+    }
+
+    let cpu_times = [f64](repeats)
+    let gpu_k_times = [f64](repeats)
+    let gpu_e_times = [f64](repeats)
+    for r in 0 to repeats {
+        let t0 = os_time_us()
+        bcpu_compile_all(bm, cpu_i, cpu_h)
+        if target == BIR_TARGET_AARCH64 {
+            let _c = bcg_cpu_emit_aarch64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
+        } else if target == BIR_TARGET_WASM {
+            let _c = bcg_cpu_emit_wasm(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
+        } else if target == BIR_TARGET_X86_64 {
+            let _c = bcg_cpu_emit_x86_64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
+        } else {
+            let _c = bcg_cpu_emit_nsc(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
+        }
+        let t1 = os_time_us()
+        cpu_times[r] = ((t1 - t0) as f64) / 1000.0d
+        if has_gpu {
+            let _g = bgpu_compile_and_emit(bm, target, gpu_i, gpu_h, gpu_off, gpu_cg)
+            gpu_e_times[r] = bgpu_last_total_ms
+            gpu_k_times[r] = bgpu_codegen_warm_kernel_only(bm.block_count, target)
+        }
+    }
+    let cpu_ms = bbench_median(cpu_times, repeats)
+    let gk_ms = 0.0d
+    let ge_ms = 0.0d
+    let k_spd = 0.0d
+    let e_spd = 0.0d
+    let k_tput = 0.0d
+    if has_gpu {
+        gk_ms = bbench_median(gpu_k_times, repeats)
+        ge_ms = bbench_median(gpu_e_times, repeats)
+        if gk_ms > 0.0001d {
+            k_spd = cpu_ms / gk_ms
+            k_tput = (bm.block_count as f64) / gk_ms
+        }
+        if ge_ms > 0.0001d { e_spd = cpu_ms / ge_ms }
+    }
+    let p_str = "SKIP"
+    if has_gpu {
+        if ok { p_str = "PASS" } else { p_str = "FAIL" }
+    }
+    print(`| {label} | {bm.block_count} | {bbench_fmt2(cpu_ms)} | {bbench_fmt2(gk_ms)} | {bbench_fmt2(ge_ms)} | {bbench_fmt2(k_spd)}x | {bbench_fmt2(e_spd)}x | {bbench_fmt2(k_tput)} | {cpu_off[bm.block_count]} | {p_str} |\n`)
+    return ok
+}
+
+fn bbench_run_codegen_case(label: str, blocks: i32, stmts: i32, target: i32, repeats: i32, has_gpu: bool) bool {
+    return bbench_run_codegen_src(label, bbench_gen_workload(blocks, stmts, false), target, repeats, has_gpu)
+}
+
 fn bbench_run(quick: bool, repeats: i32) i32 {
     let has_gpu = bgpu_init()
     print(`== nsc GPU vs CPU function-block compiler benchmark ==\n`)
@@ -222,6 +455,63 @@ fn bbench_run(quick: bool, repeats: i32) i32 {
         if !bbench_run_case("shape-4096x8", 4096, 8, false, repeats, has_gpu) { all_ok = false }
         if !bbench_run_case("shape-512x64", 512, 64, false, repeats, has_gpu) { all_ok = false }
         if !bbench_run_case("mixed-2048", 2048, 8, true, repeats, has_gpu) { all_ok = false }
+    }
+
+    print("\n== Size-bucketing divergence comparison (mixed-2048) ==\n")
+    print("| mode | blocks | gpu kernel ms | gpu e2e ms | gpu K blocks/s | parity |\n")
+    print("| --- | ---: | ---: | ---: | ---: | :---: |\n")
+    let mixed_src = bbench_gen_workload(2048, 8, true)
+    if !bbench_run_bucket_case("mixed-unsorted", mixed_src, false, repeats, has_gpu) { all_ok = false }
+    if !bbench_run_bucket_case("mixed-bucketed", mixed_src, true, repeats, has_gpu) { all_ok = false }
+
+    print("\n== End-to-end GPU codegen (compile + opt + count + scan + emit) ==\n")
+    print("| target-workload | blocks | cpu ms | gpu kernel ms | gpu e2e ms | kernel speedup | e2e speedup | gpu K blocks/s | total words | parity |\n")
+    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |\n")
+    if quick {
+        if !bbench_run_codegen_case("nsc-512", 512, 8, BIR_TARGET_NSC, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_case("nsc-2048", 2048, 8, BIR_TARGET_NSC, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_case("a64-512", 512, 8, BIR_TARGET_AARCH64, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_case("a64-2048", 2048, 8, BIR_TARGET_AARCH64, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_case("wasm-512", 512, 8, BIR_TARGET_WASM, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_case("wasm-2048", 2048, 8, BIR_TARGET_WASM, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_case("x64-512", 512, 8, BIR_TARGET_X86_64, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_case("x64-2048", 2048, 8, BIR_TARGET_X86_64, repeats, has_gpu) { all_ok = false }
+        let fsrc = bbench_gen_f32_workload(512)
+        if !bbench_run_codegen_src("f32-nsc-512", fsrc, BIR_TARGET_NSC, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_src("f32-a64-512", fsrc, BIR_TARGET_AARCH64, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_src("f32-wasm-512", fsrc, BIR_TARGET_WASM, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_src("f32-x64-512", fsrc, BIR_TARGET_X86_64, repeats, has_gpu) { all_ok = false }
+        let ssrc = bbench_gen_sroa_workload(512)
+        if !bbench_run_codegen_src("sroa-a64-512", ssrc, BIR_TARGET_AARCH64, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_src("sroa-wasm-512", ssrc, BIR_TARGET_WASM, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_src("sroa-x64-512", ssrc, BIR_TARGET_X86_64, repeats, has_gpu) { all_ok = false }
+    } else {
+        if !bbench_run_codegen_case("nsc-512", 512, 8, BIR_TARGET_NSC, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_case("nsc-16384", 16384, 8, BIR_TARGET_NSC, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_case("a64-512", 512, 8, BIR_TARGET_AARCH64, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_case("a64-16384", 16384, 8, BIR_TARGET_AARCH64, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_case("wasm-512", 512, 8, BIR_TARGET_WASM, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_case("wasm-16384", 16384, 8, BIR_TARGET_WASM, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_case("x64-512", 512, 8, BIR_TARGET_X86_64, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_case("x64-16384", 16384, 8, BIR_TARGET_X86_64, repeats, has_gpu) { all_ok = false }
+        let fsrc = bbench_gen_f32_workload(2048)
+        if !bbench_run_codegen_src("f32-nsc-2048", fsrc, BIR_TARGET_NSC, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_src("f32-a64-2048", fsrc, BIR_TARGET_AARCH64, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_src("f32-wasm-2048", fsrc, BIR_TARGET_WASM, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_src("f32-x64-2048", fsrc, BIR_TARGET_X86_64, repeats, has_gpu) { all_ok = false }
+        let ssrc = bbench_gen_sroa_workload(1024)
+        if !bbench_run_codegen_src("sroa-a64-1024", ssrc, BIR_TARGET_AARCH64, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_src("sroa-wasm-1024", ssrc, BIR_TARGET_WASM, repeats, has_gpu) { all_ok = false }
+        if !bbench_run_codegen_src("sroa-x64-1024", ssrc, BIR_TARGET_X86_64, repeats, has_gpu) { all_ok = false }
+    }
+
+    print("\n== Heterogeneous CPU+GPU overlapped fallback ==\n")
+    print("| workload | blocks | ok | gpu | preempt | rescue | cpu-only ms | submit ms | overlap ms | wait ms | total ms | speedup | status |\n")
+    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |\n")
+    if quick {
+        if !bbench_run_hetero_case("hetero-512", 512, has_gpu) { all_ok = false }
+    } else {
+        if !bbench_run_hetero_case("hetero-1024", 1024, has_gpu) { all_ok = false }
     }
 
     if has_gpu { bgpu_shutdown() }

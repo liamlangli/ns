@@ -1,7 +1,7 @@
 // nsc/block_gpu.ns
-// GPU compute runtime for nsc's function-block compiler.
-// Calls shader_transpile_stage directly so native AOT builds fold both compute
-// kernels into embedded shader source constants.
+// GPU compute runtime for nsc's function-block compiler and codegen pipeline.
+// Calls shader_transpile_stage directly with literal fn identifiers so native
+// AOT builds fold all 13 compute kernels into embedded shader source constants.
 
 use std
 use gpu
@@ -10,54 +10,121 @@ use os
 use block_ir
 use block_index
 use block_kernel
+use block_codegen_kernel
+use block_wasm_kernel
+use block_x64_kernel
 
 let bgpu_ready = false
 let bgpu_cs_compile = 0u
 let bgpu_cs_optimize = 0u
+let bgpu_cs_scan_local = 0u
+let bgpu_cs_scan_chunks = 0u
+let bgpu_cs_scan_add = 0u
+let bgpu_cs_count_nsc = 0u
+let bgpu_cs_emit_nsc = 0u
+let bgpu_cs_count_a64 = 0u
+let bgpu_cs_emit_a64 = 0u
+let bgpu_cs_count_wasm = 0u
+let bgpu_cs_emit_wasm = 0u
+let bgpu_cs_count_x64 = 0u
+let bgpu_cs_emit_x64 = 0u
 
 let bgpu_buf_src = 0ul
 let bgpu_buf_meta = 0ul
 let bgpu_buf_fns = 0ul
 let bgpu_buf_insts = 0ul
 let bgpu_buf_hdrs = 0ul
+let bgpu_buf_sizes = 0ul
+let bgpu_buf_offsets = 0ul
+let bgpu_buf_scan_tmp = 0ul
+let bgpu_buf_cg_meta = 0ul
+let bgpu_buf_out_code = 0ul
+let bgpu_buf_consts = 0ul
+let bgpu_buf_structs = 0ul
 
 let bgpu_cap_src = 0ul
 let bgpu_cap_meta = 0ul
 let bgpu_cap_fns = 0ul
 let bgpu_cap_insts = 0ul
 let bgpu_cap_hdrs = 0ul
+let bgpu_cap_sizes = 0ul
+let bgpu_cap_offsets = 0ul
+let bgpu_cap_scan_tmp = 0ul
+let bgpu_cap_cg_meta = 0ul
+let bgpu_cap_out_code = 0ul
+let bgpu_cap_consts = 0ul
+let bgpu_cap_structs = 0ul
 
 let bgpu_last_upload_ms = 0.0d
 let bgpu_last_kernel_ms = 0.0d
 let bgpu_last_readback_ms = 0.0d
 let bgpu_last_total_ms = 0.0d
+let bgpu_last_scan_ms = 0.0d
+let bgpu_last_codegen_ms = 0.0d
+let bgpu_async_t0 = 0ul
+let bgpu_async_t1 = 0ul
+let bgpu_async_active = false
+let bgpu_async_gpu_count = 0
+
+fn bgpu_free_one(addr: u64) u64 {
+    if addr != 0ul { gpu_free(addr) }
+    return 0ul
+}
 
 fn bgpu_free_bufs() void {
-    if bgpu_buf_src != 0ul {
-        gpu_free(bgpu_buf_src)
-        bgpu_buf_src = 0ul
-        bgpu_cap_src = 0ul
-    }
-    if bgpu_buf_meta != 0ul {
-        gpu_free(bgpu_buf_meta)
-        bgpu_buf_meta = 0ul
-        bgpu_cap_meta = 0ul
-    }
-    if bgpu_buf_fns != 0ul {
-        gpu_free(bgpu_buf_fns)
-        bgpu_buf_fns = 0ul
-        bgpu_cap_fns = 0ul
-    }
-    if bgpu_buf_insts != 0ul {
-        gpu_free(bgpu_buf_insts)
-        bgpu_buf_insts = 0ul
-        bgpu_cap_insts = 0ul
-    }
-    if bgpu_buf_hdrs != 0ul {
-        gpu_free(bgpu_buf_hdrs)
-        bgpu_buf_hdrs = 0ul
-        bgpu_cap_hdrs = 0ul
-    }
+    bgpu_buf_src = bgpu_free_one(bgpu_buf_src)
+    bgpu_cap_src = 0ul
+    bgpu_buf_meta = bgpu_free_one(bgpu_buf_meta)
+    bgpu_cap_meta = 0ul
+    bgpu_buf_fns = bgpu_free_one(bgpu_buf_fns)
+    bgpu_cap_fns = 0ul
+    bgpu_buf_insts = bgpu_free_one(bgpu_buf_insts)
+    bgpu_cap_insts = 0ul
+    bgpu_buf_hdrs = bgpu_free_one(bgpu_buf_hdrs)
+    bgpu_cap_hdrs = 0ul
+    bgpu_buf_sizes = bgpu_free_one(bgpu_buf_sizes)
+    bgpu_cap_sizes = 0ul
+    bgpu_buf_offsets = bgpu_free_one(bgpu_buf_offsets)
+    bgpu_cap_offsets = 0ul
+    bgpu_buf_scan_tmp = bgpu_free_one(bgpu_buf_scan_tmp)
+    bgpu_cap_scan_tmp = 0ul
+    bgpu_buf_cg_meta = bgpu_free_one(bgpu_buf_cg_meta)
+    bgpu_cap_cg_meta = 0ul
+    bgpu_buf_out_code = bgpu_free_one(bgpu_buf_out_code)
+    bgpu_cap_out_code = 0ul
+    bgpu_buf_consts = bgpu_free_one(bgpu_buf_consts)
+    bgpu_cap_consts = 0ul
+    bgpu_buf_structs = bgpu_free_one(bgpu_buf_structs)
+    bgpu_cap_structs = 0ul
+}
+
+fn bgpu_destroy_shaders() void {
+    if bgpu_cs_compile != 0u { gpu_shader_destroy(bgpu_cs_compile) }
+    if bgpu_cs_optimize != 0u { gpu_shader_destroy(bgpu_cs_optimize) }
+    if bgpu_cs_scan_local != 0u { gpu_shader_destroy(bgpu_cs_scan_local) }
+    if bgpu_cs_scan_chunks != 0u { gpu_shader_destroy(bgpu_cs_scan_chunks) }
+    if bgpu_cs_scan_add != 0u { gpu_shader_destroy(bgpu_cs_scan_add) }
+    if bgpu_cs_count_nsc != 0u { gpu_shader_destroy(bgpu_cs_count_nsc) }
+    if bgpu_cs_emit_nsc != 0u { gpu_shader_destroy(bgpu_cs_emit_nsc) }
+    if bgpu_cs_count_a64 != 0u { gpu_shader_destroy(bgpu_cs_count_a64) }
+    if bgpu_cs_emit_a64 != 0u { gpu_shader_destroy(bgpu_cs_emit_a64) }
+    if bgpu_cs_count_wasm != 0u { gpu_shader_destroy(bgpu_cs_count_wasm) }
+    if bgpu_cs_emit_wasm != 0u { gpu_shader_destroy(bgpu_cs_emit_wasm) }
+    if bgpu_cs_count_x64 != 0u { gpu_shader_destroy(bgpu_cs_count_x64) }
+    if bgpu_cs_emit_x64 != 0u { gpu_shader_destroy(bgpu_cs_emit_x64) }
+    bgpu_cs_compile = 0u
+    bgpu_cs_optimize = 0u
+    bgpu_cs_scan_local = 0u
+    bgpu_cs_scan_chunks = 0u
+    bgpu_cs_scan_add = 0u
+    bgpu_cs_count_nsc = 0u
+    bgpu_cs_emit_nsc = 0u
+    bgpu_cs_count_a64 = 0u
+    bgpu_cs_emit_a64 = 0u
+    bgpu_cs_count_wasm = 0u
+    bgpu_cs_emit_wasm = 0u
+    bgpu_cs_count_x64 = 0u
+    bgpu_cs_emit_x64 = 0u
 }
 
 fn bgpu_init() bool {
@@ -72,13 +139,45 @@ fn bgpu_init() bool {
     let c_ent = shader_entry(cs_compile_block, target)
     let o_src = shader_transpile_stage(cs_optimize_block, target, "compute")
     let o_ent = shader_entry(cs_optimize_block, target)
+    let sl_src = shader_transpile_stage(cs_scan_local, target, "compute")
+    let sl_ent = shader_entry(cs_scan_local, target)
+    let sc_src = shader_transpile_stage(cs_scan_chunks, target, "compute")
+    let sc_ent = shader_entry(cs_scan_chunks, target)
+    let sa_src = shader_transpile_stage(cs_scan_add, target, "compute")
+    let sa_ent = shader_entry(cs_scan_add, target)
+    let cn_src = shader_transpile_stage(cs_count_nsc, target, "compute")
+    let cn_ent = shader_entry(cs_count_nsc, target)
+    let en_src = shader_transpile_stage(cs_emit_nsc, target, "compute")
+    let en_ent = shader_entry(cs_emit_nsc, target)
+    let ca_src = shader_transpile_stage(cs_count_aarch64, target, "compute")
+    let ca_ent = shader_entry(cs_count_aarch64, target)
+    let ea_src = shader_transpile_stage(cs_emit_aarch64, target, "compute")
+    let ea_ent = shader_entry(cs_emit_aarch64, target)
+    let cw_src = shader_transpile_stage(cs_count_wasm, target, "compute")
+    let cw_ent = shader_entry(cs_count_wasm, target)
+    let ew_src = shader_transpile_stage(cs_emit_wasm, target, "compute")
+    let ew_ent = shader_entry(cs_emit_wasm, target)
+    let cx_src = shader_transpile_stage(cs_count_x86_64, target, "compute")
+    let cx_ent = shader_entry(cs_count_x86_64, target)
+    let ex_src = shader_transpile_stage(cs_emit_x86_64, target, "compute")
+    let ex_ent = shader_entry(cs_emit_x86_64, target)
+
     bgpu_cs_compile = gpu_shader_compute_create(c_src, c_ent)
     bgpu_cs_optimize = gpu_shader_compute_create(o_src, o_ent)
-    if bgpu_cs_compile == 0u || bgpu_cs_optimize == 0u {
-        if bgpu_cs_compile != 0u { gpu_shader_destroy(bgpu_cs_compile) }
-        if bgpu_cs_optimize != 0u { gpu_shader_destroy(bgpu_cs_optimize) }
-        bgpu_cs_compile = 0u
-        bgpu_cs_optimize = 0u
+    bgpu_cs_scan_local = gpu_shader_compute_create(sl_src, sl_ent)
+    bgpu_cs_scan_chunks = gpu_shader_compute_create(sc_src, sc_ent)
+    bgpu_cs_scan_add = gpu_shader_compute_create(sa_src, sa_ent)
+    bgpu_cs_count_nsc = gpu_shader_compute_create(cn_src, cn_ent)
+    bgpu_cs_emit_nsc = gpu_shader_compute_create(en_src, en_ent)
+    bgpu_cs_count_a64 = gpu_shader_compute_create(ca_src, ca_ent)
+    bgpu_cs_emit_a64 = gpu_shader_compute_create(ea_src, ea_ent)
+    bgpu_cs_count_wasm = gpu_shader_compute_create(cw_src, cw_ent)
+    bgpu_cs_emit_wasm = gpu_shader_compute_create(ew_src, ew_ent)
+    bgpu_cs_count_x64 = gpu_shader_compute_create(cx_src, cx_ent)
+    bgpu_cs_emit_x64 = gpu_shader_compute_create(ex_src, ex_ent)
+
+    if bgpu_cs_compile == 0u || bgpu_cs_optimize == 0u || bgpu_cs_scan_local == 0u || bgpu_cs_scan_chunks == 0u || bgpu_cs_scan_add == 0u || bgpu_cs_count_nsc == 0u || bgpu_cs_emit_nsc == 0u || bgpu_cs_count_a64 == 0u || bgpu_cs_emit_a64 == 0u || bgpu_cs_count_wasm == 0u || bgpu_cs_emit_wasm == 0u || bgpu_cs_count_x64 == 0u || bgpu_cs_emit_x64 == 0u {
+        bgpu_destroy_shaders()
         gpu_destroy_device()
         return false
     }
@@ -86,49 +185,139 @@ fn bgpu_init() bool {
     return true
 }
 
-fn bgpu_ensure_bufs(src_bytes: u64, meta_bytes: u64, fn_bytes: u64, inst_bytes: u64, hdr_bytes: u64) bool {
-    if src_bytes > bgpu_cap_src {
-        if bgpu_buf_src != 0ul { gpu_free(bgpu_buf_src) }
-        bgpu_buf_src = gpu_malloc(src_bytes, GPU_MEM_SHARED, "nsc block src")
-        bgpu_cap_src = src_bytes
-    }
-    if meta_bytes > bgpu_cap_meta {
-        if bgpu_buf_meta != 0ul { gpu_free(bgpu_buf_meta) }
-        bgpu_buf_meta = gpu_malloc(meta_bytes, GPU_MEM_SHARED, "nsc block meta")
-        bgpu_cap_meta = meta_bytes
-    }
-    if fn_bytes > bgpu_cap_fns {
-        if bgpu_buf_fns != 0ul { gpu_free(bgpu_buf_fns) }
-        bgpu_buf_fns = gpu_malloc(fn_bytes, GPU_MEM_SHARED, "nsc block fns")
-        bgpu_cap_fns = fn_bytes
-    }
-    if inst_bytes > bgpu_cap_insts {
-        if bgpu_buf_insts != 0ul { gpu_free(bgpu_buf_insts) }
-        bgpu_buf_insts = gpu_malloc(inst_bytes, GPU_MEM_SHARED, "nsc block insts")
-        bgpu_cap_insts = inst_bytes
-    }
-    if hdr_bytes > bgpu_cap_hdrs {
-        if bgpu_buf_hdrs != 0ul { gpu_free(bgpu_buf_hdrs) }
-        bgpu_buf_hdrs = gpu_malloc(hdr_bytes, GPU_MEM_SHARED, "nsc block hdrs")
-        bgpu_cap_hdrs = hdr_bytes
-    }
-    return bgpu_buf_src != 0ul && bgpu_buf_meta != 0ul && bgpu_buf_fns != 0ul && bgpu_buf_insts != 0ul && bgpu_buf_hdrs != 0ul
+fn bgpu_grow(addr: u64, cap: u64, need: u64, label: str) u64 {
+    if need <= cap && addr != 0ul { return addr }
+    if addr != 0ul { gpu_free(addr) }
+    return gpu_malloc(need, GPU_MEM_SHARED, label)
 }
 
-fn bgpu_dispatch_both(block_count: i32) void {
-    // Pad 1D dispatch extent to a multiple of 64 so Metal chooses full 64-lane
-    // threadgroups instead of tiny divisors of block_count.
-    let gx = ((block_count + 63) / 64) * 64
+fn bgpu_ensure_bufs(src_bytes: u64, meta_bytes: u64, fn_bytes: u64, const_bytes: u64, struct_bytes: u64, inst_bytes: u64, hdr_bytes: u64) bool {
+    bgpu_buf_src = bgpu_grow(bgpu_buf_src, bgpu_cap_src, src_bytes, "nsc block src")
+    if src_bytes > bgpu_cap_src { bgpu_cap_src = src_bytes }
+    bgpu_buf_meta = bgpu_grow(bgpu_buf_meta, bgpu_cap_meta, meta_bytes, "nsc block meta")
+    if meta_bytes > bgpu_cap_meta { bgpu_cap_meta = meta_bytes }
+    bgpu_buf_fns = bgpu_grow(bgpu_buf_fns, bgpu_cap_fns, fn_bytes, "nsc block fns")
+    if fn_bytes > bgpu_cap_fns { bgpu_cap_fns = fn_bytes }
+    bgpu_buf_consts = bgpu_grow(bgpu_buf_consts, bgpu_cap_consts, const_bytes, "nsc block consts")
+    if const_bytes > bgpu_cap_consts { bgpu_cap_consts = const_bytes }
+    bgpu_buf_structs = bgpu_grow(bgpu_buf_structs, bgpu_cap_structs, struct_bytes, "nsc block structs")
+    if struct_bytes > bgpu_cap_structs { bgpu_cap_structs = struct_bytes }
+    bgpu_buf_insts = bgpu_grow(bgpu_buf_insts, bgpu_cap_insts, inst_bytes, "nsc block insts")
+    if inst_bytes > bgpu_cap_insts { bgpu_cap_insts = inst_bytes }
+    bgpu_buf_hdrs = bgpu_grow(bgpu_buf_hdrs, bgpu_cap_hdrs, hdr_bytes, "nsc block hdrs")
+    if hdr_bytes > bgpu_cap_hdrs { bgpu_cap_hdrs = hdr_bytes }
+    return bgpu_buf_src != 0ul && bgpu_buf_meta != 0ul && bgpu_buf_fns != 0ul && bgpu_buf_consts != 0ul && bgpu_buf_structs != 0ul && bgpu_buf_insts != 0ul && bgpu_buf_hdrs != 0ul
+}
+
+fn bgpu_ensure_cg_bufs(block_count: i32) bool {
+    let n = block_count
+    if n < 1 { n = 1 }
+    let nchunks = (n + BIR_SCAN_CHUNK - 1) / BIR_SCAN_CHUNK
+    let sizes_b = (n * 4) as u64
+    let offsets_b = ((n + 1) * 4) as u64
+    let tmp_b = (nchunks * 2 * 4) as u64
+    let cg_b = (n * BIR_CG_STRIDE * 4) as u64
+    bgpu_buf_sizes = bgpu_grow(bgpu_buf_sizes, bgpu_cap_sizes, sizes_b, "nsc cg sizes")
+    if sizes_b > bgpu_cap_sizes { bgpu_cap_sizes = sizes_b }
+    bgpu_buf_offsets = bgpu_grow(bgpu_buf_offsets, bgpu_cap_offsets, offsets_b, "nsc cg offsets")
+    if offsets_b > bgpu_cap_offsets { bgpu_cap_offsets = offsets_b }
+    bgpu_buf_scan_tmp = bgpu_grow(bgpu_buf_scan_tmp, bgpu_cap_scan_tmp, tmp_b, "nsc scan tmp")
+    if tmp_b > bgpu_cap_scan_tmp { bgpu_cap_scan_tmp = tmp_b }
+    bgpu_buf_cg_meta = bgpu_grow(bgpu_buf_cg_meta, bgpu_cap_cg_meta, cg_b, "nsc cg meta")
+    if cg_b > bgpu_cap_cg_meta { bgpu_cap_cg_meta = cg_b }
+    return bgpu_buf_sizes != 0ul && bgpu_buf_offsets != 0ul && bgpu_buf_scan_tmp != 0ul && bgpu_buf_cg_meta != 0ul
+}
+
+fn bgpu_ensure_code_buf(words: i32) bool {
+    let w = words
+    if w < 1 { w = 1 }
+    let code_b = (w * 4) as u64
+    bgpu_buf_out_code = bgpu_grow(bgpu_buf_out_code, bgpu_cap_out_code, code_b, "nsc out code")
+    if code_b > bgpu_cap_out_code { bgpu_cap_out_code = code_b }
+    return bgpu_buf_out_code != 0ul
+}
+
+fn bgpu_pad64(n: i32) i32 {
+    if n <= 0 { return 64 }
+    return ((n + 63) / 64) * 64
+}
+
+fn bgpu_bind_core_slots() void {
     gpu_set_storage_at(BIR_BUF_SRC, bgpu_buf_src)
     gpu_set_storage_at(BIR_BUF_META, bgpu_buf_meta)
     gpu_set_storage_at(BIR_BUF_FNS, bgpu_buf_fns)
     gpu_set_storage_at(BIR_BUF_INSTS, bgpu_buf_insts)
     gpu_set_storage_at(BIR_BUF_HDRS, bgpu_buf_hdrs)
+    gpu_set_storage_at(BIR_BUF_CONSTS, bgpu_buf_consts)
+    gpu_set_storage_at(BIR_BUF_STRUCTS, bgpu_buf_structs)
+}
+
+fn bgpu_bind_cg_slots() void {
+    gpu_set_storage_at(BIR_BUF_SIZES, bgpu_buf_sizes)
+    gpu_set_storage_at(BIR_BUF_OFFSETS, bgpu_buf_offsets)
+    gpu_set_storage_at(BIR_BUF_SCAN_TMP, bgpu_buf_scan_tmp)
+    gpu_set_storage_at(BIR_BUF_CG_META, bgpu_buf_cg_meta)
+}
+
+fn bgpu_dispatch_both(block_count: i32) void {
+    let gx = bgpu_pad64(block_count)
+    bgpu_bind_core_slots()
     gpu_set_shader(bgpu_cs_compile)
     gpu_dispatch("nsc compile blocks", gx, 1, 1)
     gpu_set_shader(bgpu_cs_optimize)
     gpu_dispatch("nsc optimize blocks", gx, 1, 1)
     gpu_wait_idle()
+}
+
+fn bgpu_dispatch_count_and_scan(block_count: i32, target: i32) void {
+    let gx = bgpu_pad64(block_count)
+    let nchunks = (block_count + BIR_SCAN_CHUNK - 1) / BIR_SCAN_CHUNK
+    let cgx = bgpu_pad64(nchunks)
+    bgpu_bind_core_slots()
+    bgpu_bind_cg_slots()
+    gpu_set_shader(bgpu_cs_compile)
+    gpu_dispatch("nsc compile blocks", gx, 1, 1)
+    gpu_set_shader(bgpu_cs_optimize)
+    gpu_dispatch("nsc optimize blocks", gx, 1, 1)
+    if target == BIR_TARGET_AARCH64 {
+        gpu_set_shader(bgpu_cs_count_a64)
+        gpu_dispatch("nsc count aarch64", gx, 1, 1)
+    } else if target == BIR_TARGET_WASM {
+        gpu_set_shader(bgpu_cs_count_wasm)
+        gpu_dispatch("nsc count wasm", gx, 1, 1)
+    } else if target == BIR_TARGET_X86_64 {
+        gpu_set_shader(bgpu_cs_count_x64)
+        gpu_dispatch("nsc count x86_64", gx, 1, 1)
+    } else {
+        gpu_set_shader(bgpu_cs_count_nsc)
+        gpu_dispatch("nsc count nsc", gx, 1, 1)
+    }
+    gpu_set_shader(bgpu_cs_scan_local)
+    gpu_dispatch("nsc scan local", cgx, 1, 1)
+    gpu_set_shader(bgpu_cs_scan_chunks)
+    gpu_dispatch("nsc scan chunks", 64, 1, 1)
+    gpu_set_shader(bgpu_cs_scan_add)
+    gpu_dispatch("nsc scan add", gx, 1, 1)
+}
+
+fn bgpu_dispatch_emit(block_count: i32, target: i32) void {
+    let gx = bgpu_pad64(block_count)
+    bgpu_bind_core_slots()
+    bgpu_bind_cg_slots()
+    gpu_set_storage_at(BIR_BUF_OUT_CODE, bgpu_buf_out_code)
+    if target == BIR_TARGET_AARCH64 {
+        gpu_set_shader(bgpu_cs_emit_a64)
+        gpu_dispatch("nsc emit aarch64", gx, 1, 1)
+    } else if target == BIR_TARGET_WASM {
+        gpu_set_shader(bgpu_cs_emit_wasm)
+        gpu_dispatch("nsc emit wasm", gx, 1, 1)
+    } else if target == BIR_TARGET_X86_64 {
+        gpu_set_shader(bgpu_cs_emit_x64)
+        gpu_dispatch("nsc emit x86_64", gx, 1, 1)
+    } else {
+        gpu_set_shader(bgpu_cs_emit_nsc)
+        gpu_dispatch("nsc emit nsc", gx, 1, 1)
+    }
 }
 
 fn bgpu_compile(bm: block_module, out_insts: [i32], out_hdrs: [i32]) bool {
@@ -145,9 +334,11 @@ fn bgpu_compile(bm: block_module, out_insts: [i32], out_hdrs: [i32]) bool {
     let src_bytes = (bm.src_words.len * 4) as u64
     let meta_bytes = (bm.block_meta.len * 4) as u64
     let fn_bytes = (bm.fn_table.len * 4) as u64
+    let const_bytes = (bm.const_table.len * 4) as u64
+    let struct_bytes = (bm.struct_table.len * 4) as u64
     let inst_bytes = (out_insts.len * 4) as u64
     let hdr_bytes = (out_hdrs.len * 4) as u64
-    if !bgpu_ensure_bufs(src_bytes, meta_bytes, fn_bytes, inst_bytes, hdr_bytes) {
+    if !bgpu_ensure_bufs(src_bytes, meta_bytes, fn_bytes, const_bytes, struct_bytes, inst_bytes, hdr_bytes) {
         return false
     }
 
@@ -155,6 +346,8 @@ fn bgpu_compile(bm: block_module, out_insts: [i32], out_hdrs: [i32]) bool {
     gpu_write(bgpu_buf_src, bm.src_words, src_bytes)
     gpu_write(bgpu_buf_meta, bm.block_meta, meta_bytes)
     gpu_write(bgpu_buf_fns, bm.fn_table, fn_bytes)
+    gpu_write(bgpu_buf_consts, bm.const_table, const_bytes)
+    gpu_write(bgpu_buf_structs, bm.struct_table, struct_bytes)
     let t1 = os_time_us()
 
     bgpu_dispatch_both(bm.block_count)
@@ -171,6 +364,151 @@ fn bgpu_compile(bm: block_module, out_insts: [i32], out_hdrs: [i32]) bool {
     return ok_i && ok_h
 }
 
+fn bgpu_submit_compile_async_n(bm: block_module, gpu_count: i32, out_insts: [i32], out_hdrs: [i32]) bool {
+    if !bgpu_ready {
+        if !bgpu_init() { return false }
+    }
+    bgpu_async_active = false
+    bgpu_async_gpu_count = 0
+    if bm.block_count <= 0 || gpu_count <= 0 {
+        let now = os_time_us()
+        bgpu_async_t0 = now
+        bgpu_async_t1 = now
+        bgpu_last_upload_ms = 0.0d
+        return true
+    }
+    let src_bytes = (bm.src_words.len * 4) as u64
+    let meta_bytes = (bm.block_meta.len * 4) as u64
+    let fn_bytes = (bm.fn_table.len * 4) as u64
+    let const_bytes = (bm.const_table.len * 4) as u64
+    let struct_bytes = (bm.struct_table.len * 4) as u64
+    let inst_bytes = (out_insts.len * 4) as u64
+    let hdr_bytes = (out_hdrs.len * 4) as u64
+    if !bgpu_ensure_bufs(src_bytes, meta_bytes, fn_bytes, const_bytes, struct_bytes, inst_bytes, hdr_bytes) {
+        return false
+    }
+
+    let t0 = os_time_us()
+    gpu_write(bgpu_buf_src, bm.src_words, src_bytes)
+    gpu_write(bgpu_buf_meta, bm.block_meta, meta_bytes)
+    gpu_write(bgpu_buf_fns, bm.fn_table, fn_bytes)
+    gpu_write(bgpu_buf_consts, bm.const_table, const_bytes)
+    gpu_write(bgpu_buf_structs, bm.struct_table, struct_bytes)
+    let t1 = os_time_us()
+
+    let gx = bgpu_pad64(gpu_count)
+    bgpu_bind_core_slots()
+    gpu_set_shader(bgpu_cs_compile)
+    gpu_dispatch("nsc compile blocks", gx, 1, 1)
+    gpu_set_shader(bgpu_cs_optimize)
+    gpu_dispatch("nsc optimize blocks", gx, 1, 1)
+    gpu_commit()
+
+    bgpu_async_t0 = t0
+    bgpu_async_t1 = t1
+    bgpu_async_active = true
+    bgpu_async_gpu_count = gpu_count
+    bgpu_last_upload_ms = ((t1 - t0) as f64) / 1000.0d
+    return true
+}
+
+fn bgpu_submit_compile_async(bm: block_module, out_insts: [i32], out_hdrs: [i32]) bool {
+    return bgpu_submit_compile_async_n(bm, bm.block_count, out_insts, out_hdrs)
+}
+
+fn bgpu_finish_compile_async(bm: block_module, out_insts: [i32], out_hdrs: [i32]) bool {
+    if !bgpu_async_active {
+        bgpu_last_kernel_ms = 0.0d
+        bgpu_last_readback_ms = 0.0d
+        bgpu_last_total_ms = bgpu_last_upload_ms
+        return true
+    }
+    gpu_wait_idle()
+    bgpu_async_active = false
+    bgpu_async_gpu_count = 0
+    let t2 = os_time_us()
+
+    let inst_bytes = (out_insts.len * 4) as u64
+    let hdr_bytes = (out_hdrs.len * 4) as u64
+    let ok_i = gpu_read(bgpu_buf_insts, out_insts, inst_bytes)
+    let ok_h = gpu_read(bgpu_buf_hdrs, out_hdrs, hdr_bytes)
+    let t3 = os_time_us()
+
+    bgpu_last_kernel_ms = ((t2 - bgpu_async_t1) as f64) / 1000.0d
+    bgpu_last_readback_ms = ((t3 - t2) as f64) / 1000.0d
+    bgpu_last_total_ms = ((t3 - bgpu_async_t0) as f64) / 1000.0d
+    return ok_i && ok_h
+}
+
+fn bgpu_compile_and_emit(bm: block_module, target: i32, out_insts: [i32], out_hdrs: [i32], out_offsets: [i32], out_cg_meta: [i32]) [i32] {
+    if !bgpu_ready {
+        if !bgpu_init() { return [i32](0) }
+    }
+    if bm.block_count <= 0 {
+        out_offsets[0] = 0
+        return [i32](1)
+    }
+    let src_bytes = (bm.src_words.len * 4) as u64
+    let meta_bytes = (bm.block_meta.len * 4) as u64
+    let fn_bytes = (bm.fn_table.len * 4) as u64
+    let const_bytes = (bm.const_table.len * 4) as u64
+    let struct_bytes = (bm.struct_table.len * 4) as u64
+    let inst_bytes = (out_insts.len * 4) as u64
+    let hdr_bytes = (out_hdrs.len * 4) as u64
+    if !bgpu_ensure_bufs(src_bytes, meta_bytes, fn_bytes, const_bytes, struct_bytes, inst_bytes, hdr_bytes) {
+        return [i32](0)
+    }
+    if !bgpu_ensure_cg_bufs(bm.block_count) {
+        return [i32](0)
+    }
+
+    let t0 = os_time_us()
+    gpu_write(bgpu_buf_src, bm.src_words, src_bytes)
+    gpu_write(bgpu_buf_meta, bm.block_meta, meta_bytes)
+    gpu_write(bgpu_buf_fns, bm.fn_table, fn_bytes)
+    gpu_write(bgpu_buf_consts, bm.const_table, const_bytes)
+    gpu_write(bgpu_buf_structs, bm.struct_table, struct_bytes)
+    let t1 = os_time_us()
+
+    bgpu_dispatch_count_and_scan(bm.block_count, target)
+    gpu_wait_idle()
+    let t2 = os_time_us()
+
+    let offsets_b = ((bm.block_count + 1) * 4) as u64
+    let cg_b = (bm.block_count * BIR_CG_STRIDE * 4) as u64
+    if !gpu_read(bgpu_buf_offsets, out_offsets, offsets_b) { return [i32](0) }
+    if !gpu_read(bgpu_buf_cg_meta, out_cg_meta, cg_b) { return [i32](0) }
+    let total_words = out_offsets[bm.block_count]
+    if total_words < 0 { return [i32](0) }
+    if !bgpu_ensure_code_buf(total_words) { return [i32](0) }
+
+    let alloc_n = total_words
+    if alloc_n < 1 { alloc_n = 1 }
+    let out_code = [i32](alloc_n)
+
+    let t3 = os_time_us()
+    if total_words > 0 {
+        bgpu_dispatch_emit(bm.block_count, target)
+        gpu_wait_idle()
+    }
+    let t4 = os_time_us()
+
+    if total_words > 0 {
+        if !gpu_read(bgpu_buf_out_code, out_code, (total_words * 4) as u64) { return [i32](0) }
+    }
+    if !gpu_read(bgpu_buf_insts, out_insts, inst_bytes) { return [i32](0) }
+    if !gpu_read(bgpu_buf_hdrs, out_hdrs, hdr_bytes) { return [i32](0) }
+    let t5 = os_time_us()
+
+    bgpu_last_upload_ms = ((t1 - t0) as f64) / 1000.0d
+    bgpu_last_scan_ms = ((t2 - t1) as f64) / 1000.0d
+    bgpu_last_codegen_ms = ((t4 - t3) as f64) / 1000.0d
+    bgpu_last_kernel_ms = bgpu_last_scan_ms + bgpu_last_codegen_ms
+    bgpu_last_readback_ms = ((t5 - t4) as f64) / 1000.0d
+    bgpu_last_total_ms = ((t5 - t0) as f64) / 1000.0d
+    return out_code
+}
+
 fn bgpu_compile_warm_kernel_only(block_count: i32) f64 {
     if !bgpu_ready || block_count <= 0 { return 0.0d }
     let t0 = os_time_us()
@@ -179,17 +517,20 @@ fn bgpu_compile_warm_kernel_only(block_count: i32) f64 {
     return ((t1 - t0) as f64) / 1000.0d
 }
 
+fn bgpu_codegen_warm_kernel_only(block_count: i32, target: i32) f64 {
+    if !bgpu_ready || block_count <= 0 || bgpu_buf_out_code == 0ul { return 0.0d }
+    let t0 = os_time_us()
+    bgpu_dispatch_count_and_scan(block_count, target)
+    bgpu_dispatch_emit(block_count, target)
+    gpu_wait_idle()
+    let t1 = os_time_us()
+    return ((t1 - t0) as f64) / 1000.0d
+}
+
 fn bgpu_shutdown() void {
     if !bgpu_ready { return }
     bgpu_free_bufs()
-    if bgpu_cs_compile != 0u {
-        gpu_shader_destroy(bgpu_cs_compile)
-        bgpu_cs_compile = 0u
-    }
-    if bgpu_cs_optimize != 0u {
-        gpu_shader_destroy(bgpu_cs_optimize)
-        bgpu_cs_optimize = 0u
-    }
+    bgpu_destroy_shaders()
     gpu_destroy_device()
     bgpu_ready = false
 }

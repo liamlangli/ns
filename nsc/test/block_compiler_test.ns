@@ -3,6 +3,7 @@
 // function-block compiler.
 
 use std
+use os
 use shader
 use lexer
 use parser
@@ -11,8 +12,16 @@ use interp
 use block_ir
 use block_index
 use block_kernel
+use block_codegen_kernel
+use block_wasm_kernel
+use block_x64_kernel
 use block_cpu
+use block_codegen_cpu
+use block_wasm_cpu
+use block_x64_cpu
 use block_gpu
+use block_emit
+use block_emit_x64
 use block_vm
 use harness
 
@@ -166,16 +175,370 @@ fn test_shader_targets() void {
     print("test_shader_targets\n")
     let targets = ["msl", "glsl", "hlsl", "wgsl"]
     for t in targets {
-        let c_src = shader_transpile_stage(cs_compile_block, t, "compute")
-        let o_src = shader_transpile_stage(cs_optimize_block, t, "compute")
-        expect(c_src.len > 0, `cs_compile_block transpiles to {t}`)
-        expect(o_src.len > 0, `cs_optimize_block transpiles to {t}`)
+        expect(shader_transpile_stage(cs_compile_block, t, "compute").len > 0, `cs_compile_block transpiles to {t}`)
+        expect(shader_transpile_stage(cs_optimize_block, t, "compute").len > 0, `cs_optimize_block transpiles to {t}`)
+        expect(shader_transpile_stage(cs_scan_local, t, "compute").len > 0, `cs_scan_local transpiles to {t}`)
+        expect(shader_transpile_stage(cs_scan_chunks, t, "compute").len > 0, `cs_scan_chunks transpiles to {t}`)
+        expect(shader_transpile_stage(cs_scan_add, t, "compute").len > 0, `cs_scan_add transpiles to {t}`)
+        expect(shader_transpile_stage(cs_count_nsc, t, "compute").len > 0, `cs_count_nsc transpiles to {t}`)
+        expect(shader_transpile_stage(cs_emit_nsc, t, "compute").len > 0, `cs_emit_nsc transpiles to {t}`)
+        expect(shader_transpile_stage(cs_count_aarch64, t, "compute").len > 0, `cs_count_aarch64 transpiles to {t}`)
+        expect(shader_transpile_stage(cs_emit_aarch64, t, "compute").len > 0, `cs_emit_aarch64 transpiles to {t}`)
+        expect(shader_transpile_stage(cs_count_wasm, t, "compute").len > 0, `cs_count_wasm transpiles to {t}`)
+        expect(shader_transpile_stage(cs_emit_wasm, t, "compute").len > 0, `cs_emit_wasm transpiles to {t}`)
+        expect(shader_transpile_stage(cs_count_x86_64, t, "compute").len > 0, `cs_count_x86_64 transpiles to {t}`)
+        expect(shader_transpile_stage(cs_emit_x86_64, t, "compute").len > 0, `cs_emit_x86_64 transpiles to {t}`)
     }
 }
 
-fn test_gpu_parity() void {
+fn test_size_bucketing(has_gpu: bool) void {
+    print("test_size_bucketing\n")
+    let src = "fn tiny() i32 { return 1 }\n"
+    src = src + "fn big(a: i32, b: i32) i32 {\n"
+    src = src + "    let x = a + b\n"
+    src = src + "    x = x * 3 + 5\n"
+    src = src + "    x = x ^ (a << 1)\n"
+    src = src + "    if x > 10 { x = x - 2 }\n"
+    src = src + "    return x\n"
+    src = src + "}\n"
+    src = src + "fn mid(n: i32) i32 {\n"
+    src = src + "    let s = 0\n"
+    src = src + "    for i in 0 to n { s += i }\n"
+    src = src + "    return s\n"
+    src = src + "}\n"
+    let bm_u = bidx_index_source_unsorted(src, BIR_MAX_INSTS)
+    let bm_b = bidx_index_source(src, BIR_MAX_INSTS)
+    expect_eq(bm_u.block_count, bm_b.block_count, "same block count")
+    expect(bm_b.block_meta[3] > 0, "bucket order table present")
+    let order_off = bm_b.block_meta[3]
+    let len0 = bm_b.block_meta[BIR_META_HDR + bm_b.block_meta[order_off] * BIR_META_STRIDE + 1]
+    let len1 = bm_b.block_meta[BIR_META_HDR + bm_b.block_meta[order_off + 1] * BIR_META_STRIDE + 1]
+    let len2 = bm_b.block_meta[BIR_META_HDR + bm_b.block_meta[order_off + 2] * BIR_META_STRIDE + 1]
+    expect(len0 <= len1 && len1 <= len2, "order table sorted by ascending source length")
+    expect_str(bm_b.fn_names[1], "big", "original fn_id order preserved")
+    if has_gpu {
+        let iu = bidx_alloc_insts(bm_u)
+        let hu = bidx_alloc_headers(bm_u)
+        let ib = bidx_alloc_insts(bm_b)
+        let hb = bidx_alloc_headers(bm_b)
+        expect(bgpu_compile(bm_u, iu, hu), "unsorted gpu compile")
+        expect(bgpu_compile(bm_b, ib, hb), "bucketed gpu compile")
+        let same = true
+        for k in 0 to hu.len {
+            if hu[k] != hb[k] { same = false }
+        }
+        for k in 0 to iu.len {
+            if iu[k] != ib[k] { same = false }
+        }
+        expect(same, "bucketed GPU output matches unsorted bit-for-bit")
+    }
+}
+
+fn e2e_program_source(include_self_check: bool) str {
+    let s = "fn arith_bits(a: i32, b: i32) i32 {\n"
+    s = s + "    let x = (a * 3 + b) - (a / 2)\n"
+    s = s + "    let y = (x % 7) + ((b << 2) ^ (a >> 1))\n"
+    s = s + "    let z = (~y) & 15\n"
+    s = s + "    return x + z\n"
+    s = s + "}\n"
+    s = s + "fn logic_br(a: i32, b: i32) i32 {\n"
+    s = s + "    if a > 0 && b > 0 {\n"
+    s = s + "        if a >= b || b == 3 { return a + b }\n"
+    s = s + "        return b - a\n"
+    s = s + "    }\n"
+    s = s + "    return 0\n"
+    s = s + "}\n"
+    s = s + "fn sum_for(n: i32) i32 {\n"
+    s = s + "    let acc = 0\n"
+    s = s + "    for i in 1 to n + 1 { acc += i }\n"
+    s = s + "    return acc\n"
+    s = s + "}\n"
+    s = s + "fn pow2_loop(n: i32) i32 {\n"
+    s = s + "    let i = 0\n"
+    s = s + "    let acc = 1\n"
+    s = s + "    loop i < n {\n"
+    s = s + "        acc = acc * 2\n"
+    s = s + "        i += 1\n"
+    s = s + "    }\n"
+    s = s + "    return acc\n"
+    s = s + "}\n"
+    s = s + "fn fib(n: i32) i32 {\n"
+    s = s + "    if n <= 1 { return n }\n"
+    s = s + "    return fib(n - 1) + fib(n - 2)\n"
+    s = s + "}\n"
+    s = s + "fn compute() i32 {\n"
+    s = s + "    return arith_bits(10, 4) + logic_br(5, 3) + sum_for(10) + pow2_loop(4) + fib(10) - 21\n"
+    s = s + "}\n"
+    if include_self_check {
+        s = s + "fn main() i32 {\n"
+        s = s + "    let r = compute()\n"
+        s = s + "    if r != 151 { return 1 / (r - r) }\n"
+        s = s + "    return 0\n"
+        s = s + "}\n"
+    } else {
+        s = s + "fn main() i32 {\n"
+        s = s + "    return compute()\n"
+        s = s + "}\n"
+    }
+    return s
+}
+
+fn find_ns_exe() str {
+    let env_ns = os_env("NS_EXECUTABLE")
+    if env_ns.len > 0 && os_path_kind(env_ns) == 1 { return env_ns }
+    if os_path_kind("bin/ns") == 1 { return "bin/ns" }
+    return "ns"
+}
+
+fn test_gpu_scan_and_codegen_parity(has_gpu: bool) void {
+    print("test_gpu_scan_and_codegen_parity\n")
+    if !has_gpu {
+        print("  skip live GPU scan+codegen parity (no device)\n")
+        return
+    }
+    // 150 functions spans 3 scan chunks (BIR_SCAN_CHUNK = 64).
+    let src = ""
+    let chunk = ""
+    let n_chunk = 0
+    for i in 0 to 150 {
+        chunk = chunk + `fn f_{i}(x: i32) i32 \{ return (x + {i + 1}) ^ (x >> 1) \}\n`
+        n_chunk = n_chunk + 1
+        if n_chunk >= 30 {
+            src = src + chunk
+            chunk = ""
+            n_chunk = 0
+        }
+    }
+    if n_chunk > 0 { src = src + chunk }
+    let bm = bidx_index_source(src, BIR_MAX_INSTS)
+    expect_eq(bm.block_count, 150, "150 functions indexed")
+
+    let ci = bidx_alloc_insts(bm)
+    let ch = bidx_alloc_headers(bm)
+    let csz = bidx_alloc_sizes(bm)
+    let coff = bidx_alloc_offsets(bm)
+    let ccg = bidx_alloc_cg_meta(bm)
+    bcpu_compile_all(bm, ci, ch)
+    let c_nsc = bcg_cpu_emit_nsc(bm, ci, ch, csz, coff, ccg)
+
+    let gi = bidx_alloc_insts(bm)
+    let gh = bidx_alloc_headers(bm)
+    let goff = bidx_alloc_offsets(bm)
+    let gcg = bidx_alloc_cg_meta(bm)
+    let g_nsc = bgpu_compile_and_emit(bm, BIR_TARGET_NSC, gi, gh, goff, gcg)
+    let ok_nsc = g_nsc.len > 0 && coff[150] == goff[150]
+    if ok_nsc {
+        for i in 0 to 151 {
+            if coff[i] != goff[i] { ok_nsc = false }
+        }
+        for i in 0 to 150 * BIR_CG_STRIDE {
+            if ccg[i] != gcg[i] { ok_nsc = false }
+        }
+        for i in 0 to coff[150] {
+            if c_nsc[i] != g_nsc[i] { ok_nsc = false }
+        }
+    }
+    expect(ok_nsc, "multi-chunk GPU .nsc scan+emit matches CPU bit-for-bit")
+
+    let c_a64 = bcg_cpu_emit_aarch64(bm, ci, ch, csz, coff, ccg)
+    let g_a64 = bgpu_compile_and_emit(bm, BIR_TARGET_AARCH64, gi, gh, goff, gcg)
+    let ok_a64 = g_a64.len > 0 && coff[150] == goff[150]
+    if ok_a64 {
+        for i in 0 to 151 {
+            if coff[i] != goff[i] { ok_a64 = false }
+        }
+        for i in 0 to 150 * BIR_CG_STRIDE {
+            if ccg[i] != gcg[i] { ok_a64 = false }
+        }
+        for i in 0 to coff[150] {
+            if c_a64[i] != g_a64[i] { ok_a64 = false }
+        }
+    }
+    expect(ok_a64, "multi-chunk GPU aarch64 scan+emit matches CPU bit-for-bit")
+
+    let c_wasm = bcg_cpu_emit_wasm(bm, ci, ch, csz, coff, ccg)
+    let g_wasm = bgpu_compile_and_emit(bm, BIR_TARGET_WASM, gi, gh, goff, gcg)
+    let ok_wasm = g_wasm.len > 0 && coff[150] == goff[150]
+    if ok_wasm {
+        for i in 0 to 151 {
+            if coff[i] != goff[i] { ok_wasm = false }
+        }
+        for i in 0 to 150 * BIR_CG_STRIDE {
+            if ccg[i] != gcg[i] { ok_wasm = false }
+        }
+        for i in 0 to coff[150] {
+            if c_wasm[i] != g_wasm[i] { ok_wasm = false }
+        }
+    }
+    expect(ok_wasm, "multi-chunk GPU wasm scan+emit matches CPU bit-for-bit")
+}
+
+fn f32_e2e_source(include_self_check: bool) str {
+    let s = "enum mode { add = 1, scale = 3 }\n"
+    s = s + "lit BASE_I = 10\n"
+    s = s + "lit GAIN: f32 = 2.5\n"
+    s = s + "fn lerp_f(a: f32, b: f32, t: f32) f32 {\n"
+    s = s + "    return a + (b - a) * t\n"
+    s = s + "}\n"
+    s = s + "fn mix_abi(n: i32, x: f32, m: i32) f32 {\n"
+    s = s + "    let y = lerp_f(n as f32, x * GAIN, 0.5)\n"
+    s = s + "    if y > 5.0 { return y + (m as f32) }\n"
+    s = s + "    return -y\n"
+    s = s + "}\n"
+    s = s + "fn calc() i32 {\n"
+    s = s + "    let v = mix_abi(BASE_I, 8.0, mode.scale)\n"
+    s = s + "    return (v * 2.0) as i32\n"
+    s = s + "}\n"
+    if include_self_check {
+        s = s + "fn main() i32 {\n"
+        s = s + "    let r = calc()\n"
+        s = s + "    if r != 36 { return 1 / (r - r) }\n"
+        s = s + "    return 0\n"
+        s = s + "}\n"
+    } else {
+        s = s + "fn main() i32 { return calc() }\n"
+    }
+    return s
+}
+
+fn test_f32_lit_enum_and_wasm(has_gpu: bool) void {
+    print("test_f32_lit_enum_and_wasm\n")
+    let src_val = f32_e2e_source(false)
+    let bm = bidx_index_source(src_val, BIR_MAX_INSTS)
+    let ci = bidx_alloc_insts(bm)
+    let ch = bidx_alloc_headers(bm)
+    bcpu_compile_all(bm, ci, ch)
+    for bid in 0 to bm.block_count {
+        expect_eq(ch[bid * BIR_HDR_STRIDE + BH_STATUS], BST_OK, `f32 fn {bid} ok`)
+    }
+    let no_args = [i32](0)
+    // lerp_f(10.0, 20.0, 0.5) = 15.0; 15.0 > 5.0 -> 15.0 + 3.0 = 18.0; 18.0 * 2.0 = 36
+    expect_eq(bvm_call(bvm_find_fn(bm, "main"), no_args, 0, bm, ci, ch), 36, "block_vm f32+lit+enum main() == 36")
+
+    if !has_gpu {
+        print("  skip live GPU f32+wasm checks (no device)\n")
+        return
+    }
+    let ns_exe = find_ns_exe()
+    let gi = bidx_alloc_insts(bm)
+    let gh = bidx_alloc_headers(bm)
+    expect(bgpu_compile(bm, gi, gh), "GPU compiled f32+lit+enum module")
+    let ir_same = true
+    for k in 0 to ch.len {
+        if ch[k] != gh[k] { ir_same = false }
+    }
+    for k in 0 to bm.block_count {
+        let ic = ch[k * BIR_HDR_STRIDE + BH_INST_COUNT]
+        let base_i = bm.block_meta[BIR_META_HDR + k * BIR_META_STRIDE + 2]
+        for pc in 0 to ic {
+            for w in 0 to BIR_INST_STRIDE {
+                let idx = (base_i + pc) * BIR_INST_STRIDE + w
+                if ci[idx] != gi[idx] { ir_same = false }
+            }
+        }
+    }
+    expect(ir_same, "GPU f32+lit+enum IR matches CPU bit-for-bit")
+
+    // .nsc execution (self-check r == 36)
+    let bm_n = bidx_index_source(f32_e2e_source(true), BIR_MAX_INSTS)
+    let ni = bidx_alloc_insts(bm_n)
+    let nh = bidx_alloc_headers(bm_n)
+    let noff = bidx_alloc_offsets(bm_n)
+    let ncg = bidx_alloc_cg_meta(bm_n)
+    let ncode = bgpu_compile_and_emit(bm_n, BIR_TARGET_NSC, ni, nh, noff, ncg)
+    expect(ncode.len > 0, "GPU emitted f32 .nsc")
+    let nsc_path = "/tmp/nsc_test_f32.nsc"
+    expect(bemit_write_nsc(nsc_path, bm_n, noff, ncg, ncode), "wrote /tmp/nsc_test_f32.nsc")
+    expect_eq(os_run(`{ns_exe}\nrun\n{nsc_path}`, "", 0), 0, "ns run succeeded on GPU f32 .nsc")
+    let _rm_n = os_remove_path(nsc_path)
+
+    // AArch64 native execution (AAPCS64 w0/s0/w1 mixed args + f32 return!)
+    if os_platform() == OS_PLATFORM_MACOS {
+        let aoff = bidx_alloc_offsets(bm)
+        let acg = bidx_alloc_cg_meta(bm)
+        let acode = bgpu_compile_and_emit(bm, BIR_TARGET_AARCH64, gi, gh, aoff, acg)
+        let obj_p = "/tmp/nsc_test_f32.o"
+        let exe_p = "/tmp/nsc_test_f32_exe"
+        expect(bemit_write_macho_arm64(obj_p, bm, aoff, acode), "wrote /tmp/nsc_test_f32.o")
+        expect(bemit_link_macos_arm64(obj_p, exe_p), "clang linked f32 Mach-O arm64 .o")
+        expect_eq(os_run(exe_p, "", 0), 36, "native arm64 f32+lit+enum returned 36")
+        let _rm_o = os_remove_path(obj_p)
+        let _rm_e = os_remove_path(exe_p)
+    }
+
+    // WebAssembly 1.0 execution via Node.js V8
+    let woff = bidx_alloc_offsets(bm)
+    let wcg = bidx_alloc_cg_meta(bm)
+    let wcode = bgpu_compile_and_emit(bm, BIR_TARGET_WASM, gi, gh, woff, wcg)
+    expect(wcode.len > 0, "GPU emitted f32 .wasm")
+    let wasm_path = "/tmp/nsc_test_f32.wasm"
+    expect(bemit_write_wasm(wasm_path, bm, woff, wcg, wcode), "wrote /tmp/nsc_test_f32.wasm")
+    if os_run("node\n--version", "", 0) == 0 {
+        let js = "const fs=require('fs');const m=new WebAssembly.Module(fs.readFileSync('/tmp/nsc_test_f32.wasm'));const e=new WebAssembly.Instance(m).exports;const r=e.main();const f=e.lerp_f(10.0,20.0,0.5);if(r!==36||f!==15.0){console.error({r,f});process.exit(1);}"
+        expect_eq(os_run(`node\n-e\n{js}`, "", 0), 0, "Node.js V8 ran GPU .wasm (main==36, lerp_f==15.0)")
+    } else {
+        print("  skip Node.js V8 wasm run (node not found)\n")
+    }
+    let _rm_w = os_remove_path(wasm_path)
+}
+
+fn test_e2e_nsc_and_aot_execution(has_gpu: bool) void {
+    print("test_e2e_nsc_and_aot_execution\n")
+    // Verify expected return value 151 against block_vm first.
+    let src_aot = e2e_program_source(false)
+    let bm_v = bidx_index_source(src_aot, BIR_MAX_INSTS)
+    let vi = bidx_alloc_insts(bm_v)
+    let vh = bidx_alloc_headers(bm_v)
+    bcpu_compile_all(bm_v, vi, vh)
+    let no_args = [i32](0)
+    expect_eq(bvm_call(bvm_find_fn(bm_v, "main"), no_args, 0, bm_v, vi, vh), 151, "block_vm main() == 151")
+
+    if !has_gpu {
+        print("  skip live GPU e2e execution (no device)\n")
+        return
+    }
+    let ns_exe = find_ns_exe()
+
+    // 1. GPU -> .nsc -> ns --cpu-dis & ns run
+    let src_nsc = e2e_program_source(true)
+    let bm_n = bidx_index_source(src_nsc, BIR_MAX_INSTS)
+    let ni = bidx_alloc_insts(bm_n)
+    let nh = bidx_alloc_headers(bm_n)
+    let noff = bidx_alloc_offsets(bm_n)
+    let ncg = bidx_alloc_cg_meta(bm_n)
+    let ncode = bgpu_compile_and_emit(bm_n, BIR_TARGET_NSC, ni, nh, noff, ncg)
+    expect(ncode.len > 0, "GPU emitted .nsc code words")
+    let nsc_path = "/tmp/nsc_test_gpu.nsc"
+    expect(bemit_write_nsc(nsc_path, bm_n, noff, ncg, ncode), "wrote /tmp/nsc_test_gpu.nsc")
+    let dis_rc = os_run(`{ns_exe}\n--cpu-dis\n{nsc_path}`, "", 0)
+    expect_eq(dis_rc, 0, "ns --cpu-dis succeeded on GPU .nsc")
+    let run_rc = os_run(`{ns_exe}\nrun\n{nsc_path}`, "", 0)
+    expect_eq(run_rc, 0, "ns run succeeded on GPU .nsc (self-check r == 151)")
+    let _rm_n = os_remove_path(nsc_path)
+
+    // 2. GPU -> Mach-O arm64 .o -> clang link -> native execution == 151
+    if os_platform() == OS_PLATFORM_MACOS {
+        let bm_a = bidx_index_source(src_aot, BIR_MAX_INSTS)
+        let ai = bidx_alloc_insts(bm_a)
+        let ah = bidx_alloc_headers(bm_a)
+        let aoff = bidx_alloc_offsets(bm_a)
+        let acg = bidx_alloc_cg_meta(bm_a)
+        let acode = bgpu_compile_and_emit(bm_a, BIR_TARGET_AARCH64, ai, ah, aoff, acg)
+        expect(acode.len > 0, "GPU emitted AArch64 code words")
+        let obj_path = "/tmp/nsc_test_gpu.o"
+        let exe_path = "/tmp/nsc_test_gpu_exe"
+        expect(bemit_write_macho_arm64(obj_path, bm_a, aoff, acode), "wrote /tmp/nsc_test_gpu.o")
+        expect(bemit_link_macos_arm64(obj_path, exe_path), "clang linked GPU Mach-O arm64 .o")
+        let aot_rc = os_run(exe_path, "", 0)
+        expect_eq(aot_rc, 151, "GPU-compiled native arm64 executable returned 151")
+        let _rm_o = os_remove_path(obj_path)
+        let _rm_e = os_remove_path(exe_path)
+    }
+}
+
+fn test_gpu_parity(has_gpu: bool) void {
     print("test_gpu_parity\n")
-    if !bgpu_init() {
+    if !has_gpu {
         print("  skip live GPU parity (no device)\n")
         return
     }
@@ -224,7 +587,48 @@ fn test_gpu_parity() void {
     let args = [i32](1)
     args[0] = 4
     expect_eq(bvm_call(bvm_find_fn(bm, "caller"), args, 1, bm, gpu_i, gpu_h), 31, "GPU-compiled caller(4) == 31")
-    bgpu_shutdown()
+}
+
+fn test_sroa_x64_rosetta(has_gpu: bool) void {
+    print("test_sroa_x64_rosetta\n")
+    if !has_gpu || os_platform() != OS_PLATFORM_MACOS {
+        print("  skip sroa+x64 rosetta test\n")
+        return
+    }
+    let src = "struct vec2 { x: f32, y: f32 }\n"
+    src = src + "enum scale: i32 { unit = 1, twice = 2 }\n"
+    src = src + "lit BIAS: f32 = 1.5\n"
+    src = src + "fn dot_bias(a: vec2, b: vec2) f32 {\n"
+    src = src + "    let c = a\n"
+    src = src + "    c.x += BIAS\n"
+    src = src + "    return c.x * b.x + c.y * b.y\n"
+    src = src + "}\n"
+    src = src + "fn main() i32 {\n"
+    src = src + "    let u = vec2 { 2.0, 3.0 }\n"
+    src = src + "    let v = vec2(4.0, 5.0)\n"
+    src = src + "    let d = dot_bias(u, v)\n"
+    src = src + "    return (d as i32) * scale.twice\n"
+    src = src + "}\n"
+    // dot_bias: (2.0 + 1.5)*4.0 + 3.0*5.0 = 14.0 + 15.0 = 29.0 -> 29 * 2 = 58
+    let bm = bidx_index_source(src, BIR_MAX_INSTS)
+    let gi = bidx_alloc_insts(bm)
+    let gh = bidx_alloc_headers(bm)
+    let goff = bidx_alloc_offsets(bm)
+    let gcg = bidx_alloc_cg_meta(bm)
+    let gcode = bgpu_compile_and_emit(bm, BIR_TARGET_X86_64, gi, gh, goff, gcg)
+    expect(gcode.len > 0, "GPU emitted SROA x86_64 code words")
+    let obj_path = "/tmp/nsc_sroa_x64.o"
+    let exe_path = "/tmp/nsc_sroa_x64_exe"
+    expect(bemit_write_macho_x86_64(obj_path, bm, goff, gcode), "wrote /tmp/nsc_sroa_x64.o")
+    let linked = bemit_link_macos_x86_64(obj_path, exe_path)
+    if linked {
+        let rc = os_run(exe_path, "", 0)
+        expect_eq(rc, 58, "GPU SROA + x86_64 Rosetta executable returned 58")
+        let _rm_e = os_remove_path(exe_path)
+    } else {
+        print("  skip Rosetta exec (clang -arch x86_64 unavailable)\n")
+    }
+    let _rm_o = os_remove_path(obj_path)
 }
 
 fn main() i32 {
@@ -234,6 +638,13 @@ fn main() i32 {
     test_optimization_and_fallback()
     test_interp_parity()
     test_shader_targets()
-    test_gpu_parity()
+    let has_gpu = bgpu_init()
+    test_size_bucketing(has_gpu)
+    test_gpu_parity(has_gpu)
+    test_gpu_scan_and_codegen_parity(has_gpu)
+    test_e2e_nsc_and_aot_execution(has_gpu)
+    test_f32_lit_enum_and_wasm(has_gpu)
+    test_sroa_x64_rosetta(has_gpu)
+    if has_gpu { bgpu_shutdown() }
     return test_summary()
 }

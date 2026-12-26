@@ -1,0 +1,243 @@
+// nsc/block_emit_x64.ns
+// Thin binary packagers turning GPU-emitted x86_64 code buffers into:
+//   1. Linux ELF64 relocatable .o (ET_REL = 1, EM_X86_64 = 62)
+//   2. macOS Mach-O x86_64 relocatable .o (+ optional clang -arch x86_64 link)
+
+use std
+use os
+use block_ir
+use block_index
+use block_emit
+
+fn bemit_elf_shdr(buf: [u8], pos: i32, sh_name: u32, sh_type: u32, sh_flags: u32, sh_off: u32, sh_size: u32, sh_link: u32, sh_info: u32, sh_align: u32, sh_entsz: u32) i32 {
+    let p = bemit_w32(buf, pos, sh_name)
+    p = bemit_w32(buf, p, sh_type)
+    p = bemit_w64(buf, p, sh_flags, 0u)
+    p = bemit_w64(buf, p, 0u, 0u)
+    p = bemit_w64(buf, p, sh_off, 0u)
+    p = bemit_w64(buf, p, sh_size, 0u)
+    p = bemit_w32(buf, p, sh_link)
+    p = bemit_w32(buf, p, sh_info)
+    p = bemit_w64(buf, p, sh_align, 0u)
+    return bemit_w64(buf, p, sh_entsz, 0u)
+}
+
+// ---- Linux ELF64 x86_64 relocatable object (.o) packager ------------------
+fn bemit_pack_elf64_x86_64(bm: block_module, offsets: [i32], cg_meta: [i32], code_words: [i32]) [u8] {
+    let nfn = bm.block_count
+    let total_words = offsets[nfn]
+    let code_bytes = total_words * 4
+    let text_off = 64
+    let sym_off = bemit_align8(text_off + code_bytes)
+    let total_syms = 1 + nfn
+    let sym_size = total_syms * 24
+    let str_off = sym_off + sym_size
+
+    // .strtab: "\0<fn0>\0<fn1>\0..."
+    let str_size = 1
+    for bid in 0 to nfn {
+        str_size = str_size + bm.fn_names[bid].len + 1
+    }
+    let shstr_off = str_off + str_size
+    // .shstrtab: "\0.text\0.symtab\0.strtab\0.shstrtab\0" = 33 bytes
+    let shstr_size = 33
+    let sh_off = bemit_align8(shstr_off + shstr_size)
+    let file_size = sh_off + 5 * 64
+    let buf = [u8](file_size)
+
+    // Elf64_Ehdr (64 bytes)
+    let p = bemit_w8(buf, 0, 0x7fu)
+    p = bemit_w8(buf, p, 0x45u)
+    p = bemit_w8(buf, p, 0x4cu)
+    p = bemit_w8(buf, p, 0x46u)
+    p = bemit_w8(buf, p, 2u) // ELFCLASS64
+    p = bemit_w8(buf, p, 1u) // ELFDATA2LSB
+    p = bemit_w8(buf, p, 1u) // EV_CURRENT
+    p = bemit_w8(buf, p, 0u) // ELFOSABI_NONE
+    p = bemit_w64(buf, p, 0u, 0u)
+    p = bemit_w16(buf, p, 1u)  // ET_REL
+    p = bemit_w16(buf, p, 62u) // EM_X86_64
+    p = bemit_w32(buf, p, 1u)  // EV_CURRENT
+    p = bemit_w64(buf, p, 0u, 0u) // e_entry
+    p = bemit_w64(buf, p, 0u, 0u) // e_phoff
+    p = bemit_w64(buf, p, sh_off as u32, 0u)
+    p = bemit_w32(buf, p, 0u)  // e_flags
+    p = bemit_w16(buf, p, 64u) // e_ehsize
+    p = bemit_w16(buf, p, 0u)  // e_phentsize
+    p = bemit_w16(buf, p, 0u)  // e_phnum
+    p = bemit_w16(buf, p, 64u) // e_shentsize
+    p = bemit_w16(buf, p, 5u)  // e_shnum
+    p = bemit_w16(buf, p, 4u)  // e_shstrndx
+
+    // .text payload (GPU-emitted x86_64 bytes)
+    let tp = text_off
+    for i in 0 to total_words {
+        tp = bemit_w32(buf, tp, code_words[i] as u32)
+    }
+
+    // .symtab + .strtab (symbol 0 is STN_UNDEF, already zeroed)
+    let sp = sym_off + 24
+    let strp = str_off + 1
+    for bid in 0 to nfn {
+        let strx = (strp - str_off) as u32
+        let fn_sz = cg_meta[bid * BIR_CG_STRIDE + BCG_COUNT] as u32
+        sp = bemit_w32(buf, sp, strx)
+        sp = bemit_w8(buf, sp, 0x12u) // STB_GLOBAL | STT_FUNC
+        sp = bemit_w8(buf, sp, 0u)
+        sp = bemit_w16(buf, sp, 1u) // .text section index
+        sp = bemit_w64(buf, sp, (offsets[bid] * 4) as u32, 0u)
+        sp = bemit_w64(buf, sp, fn_sz, 0u)
+        strp = bemit_wstr_raw(buf, strp, bm.fn_names[bid])
+        strp = bemit_w8(buf, strp, 0u)
+    }
+
+    // .shstrtab
+    let shp = shstr_off + 1
+    shp = bemit_wstr_raw(buf, shp, ".text")
+    shp = bemit_w8(buf, shp, 0u)
+    shp = bemit_wstr_raw(buf, shp, ".symtab")
+    shp = bemit_w8(buf, shp, 0u)
+    shp = bemit_wstr_raw(buf, shp, ".strtab")
+    shp = bemit_w8(buf, shp, 0u)
+    shp = bemit_wstr_raw(buf, shp, ".shstrtab")
+    let _sh_end = bemit_w8(buf, shp, 0u)
+
+    // Section headers: NULL, .text, .symtab, .strtab, .shstrtab
+    let hp = sh_off + 64
+    hp = bemit_elf_shdr(buf, hp, 1u, 1u, 6u, text_off as u32, code_bytes as u32, 0u, 0u, 16u, 0u)
+    hp = bemit_elf_shdr(buf, hp, 7u, 2u, 0u, sym_off as u32, sym_size as u32, 3u, 1u, 8u, 24u)
+    hp = bemit_elf_shdr(buf, hp, 15u, 3u, 0u, str_off as u32, str_size as u32, 0u, 0u, 1u, 0u)
+    let _h_end = bemit_elf_shdr(buf, hp, 23u, 3u, 0u, shstr_off as u32, shstr_size as u32, 0u, 0u, 1u, 0u)
+    return buf
+}
+
+fn bemit_write_elf64_x86_64(path: str, bm: block_module, offsets: [i32], cg_meta: [i32], code_words: [i32]) bool {
+    let bytes = bemit_pack_elf64_x86_64(bm, offsets, cg_meta, code_words)
+    return os_write_file_bytes_atomic(path, bytes, bytes.len) == 1
+}
+
+// ---- macOS Mach-O x86_64 relocatable object (.o) packager -----------------
+fn bemit_pack_macho_x86_64(bm: block_module, offsets: [i32], code_words: [i32]) [u8] {
+    let nfn = bm.block_count
+    let total_words = offsets[nfn]
+    let code_bytes = total_words * 4
+    let text_off = 320
+    let sym_off = bemit_align8(text_off + code_bytes)
+    let total_syms = 1 + nfn
+    let str_off = sym_off + total_syms * 16
+
+    // String table: "\0ltmp0\0_<fn0>\0..."
+    let str_size = 1 + 6
+    for bid in 0 to nfn {
+        str_size = str_size + 1 + bm.fn_names[bid].len + 1
+    }
+    let file_size = str_off + str_size
+    let buf = [u8](file_size)
+
+    // mach_header_64 (32 bytes): CPU_TYPE_X86_64 = 0x01000007, CPU_SUBTYPE_X86_64_ALL = 3
+    let p = 0
+    p = bemit_w32(buf, p, 0xfeedfacfu)
+    p = bemit_w32(buf, p, 0x01000007u)
+    p = bemit_w32(buf, p, 3u)
+    p = bemit_w32(buf, p, 1u)
+    p = bemit_w32(buf, p, 4u)
+    p = bemit_w32(buf, p, 280u)
+    p = bemit_w32(buf, p, 0u)
+    p = bemit_w32(buf, p, 0u)
+
+    // LC_SEGMENT_64 (72 bytes) + section_64 (80 bytes) = 152 bytes
+    p = bemit_w32(buf, p, 0x19u)
+    p = bemit_w32(buf, p, 152u)
+    p = bemit_wstr_fixed(buf, p, "", 16)
+    p = bemit_w64(buf, p, 0u, 0u)
+    p = bemit_w64(buf, p, code_bytes as u32, 0u)
+    p = bemit_w64(buf, p, text_off as u32, 0u)
+    p = bemit_w64(buf, p, code_bytes as u32, 0u)
+    p = bemit_w32(buf, p, 7u)
+    p = bemit_w32(buf, p, 7u)
+    p = bemit_w32(buf, p, 1u)
+    p = bemit_w32(buf, p, 0u)
+
+    p = bemit_wstr_fixed(buf, p, "__text", 16)
+    p = bemit_wstr_fixed(buf, p, "__TEXT", 16)
+    p = bemit_w64(buf, p, 0u, 0u)
+    p = bemit_w64(buf, p, code_bytes as u32, 0u)
+    p = bemit_w32(buf, p, text_off as u32)
+    p = bemit_w32(buf, p, 4u) // 16-byte aligned (text_off = 320)
+    p = bemit_w32(buf, p, 0u)
+    p = bemit_w32(buf, p, 0u)
+    p = bemit_w32(buf, p, 0x80000400u)
+    p = bemit_w32(buf, p, 0u)
+    p = bemit_w32(buf, p, 0u)
+    p = bemit_w32(buf, p, 0u)
+
+    // LC_BUILD_VERSION (24 bytes): macOS 14.0
+    p = bemit_w32(buf, p, 0x32u)
+    p = bemit_w32(buf, p, 24u)
+    p = bemit_w32(buf, p, 1u)
+    p = bemit_w32(buf, p, 14u << 16u)
+    p = bemit_w32(buf, p, 0u)
+    p = bemit_w32(buf, p, 0u)
+
+    // LC_SYMTAB (24 bytes)
+    p = bemit_w32(buf, p, 0x2u)
+    p = bemit_w32(buf, p, 24u)
+    p = bemit_w32(buf, p, sym_off as u32)
+    p = bemit_w32(buf, p, total_syms as u32)
+    p = bemit_w32(buf, p, str_off as u32)
+    p = bemit_w32(buf, p, str_size as u32)
+
+    // LC_DYSYMTAB (80 bytes)
+    p = bemit_w32(buf, p, 0xbu)
+    p = bemit_w32(buf, p, 80u)
+    p = bemit_w32(buf, p, 0u)
+    p = bemit_w32(buf, p, 1u)
+    p = bemit_w32(buf, p, 1u)
+    p = bemit_w32(buf, p, nfn as u32)
+    p = bemit_w32(buf, p, (1 + nfn) as u32)
+    p = bemit_w32(buf, p, 0u)
+    for _z in 0 to 12 {
+        p = bemit_w32(buf, p, 0u)
+    }
+
+    // __text payload (GPU-emitted x86_64 bytes)
+    let tp = text_off
+    for i in 0 to total_words {
+        tp = bemit_w32(buf, tp, code_words[i] as u32)
+    }
+
+    // nlist_64 entries + string table
+    let sp = sym_off
+    let strp = str_off + 1
+    sp = bemit_w32(buf, sp, 1u)
+    sp = bemit_w8(buf, sp, 0x0eu)
+    sp = bemit_w8(buf, sp, 1u)
+    sp = bemit_w16(buf, sp, 0u)
+    sp = bemit_w64(buf, sp, 0u, 0u)
+    strp = bemit_wstr_raw(buf, strp, "ltmp0")
+    strp = bemit_w8(buf, strp, 0u)
+
+    for bid in 0 to nfn {
+        let strx = (strp - str_off) as u32
+        sp = bemit_w32(buf, sp, strx)
+        sp = bemit_w8(buf, sp, 0x0fu)
+        sp = bemit_w8(buf, sp, 1u)
+        sp = bemit_w16(buf, sp, 0u)
+        sp = bemit_w64(buf, sp, (offsets[bid] * 4) as u32, 0u)
+        strp = bemit_w8(buf, strp, 95u)
+        strp = bemit_wstr_raw(buf, strp, bm.fn_names[bid])
+        strp = bemit_w8(buf, strp, 0u)
+    }
+
+    return buf
+}
+
+fn bemit_write_macho_x86_64(path: str, bm: block_module, offsets: [i32], code_words: [i32]) bool {
+    let bytes = bemit_pack_macho_x86_64(bm, offsets, code_words)
+    return os_write_file_bytes_atomic(path, bytes, bytes.len) == 1
+}
+
+fn bemit_link_macos_x86_64(obj_path: str, exe_path: str) bool {
+    let argv = `/usr/bin/clang\n-arch\nx86_64\n{obj_path}\n-o\n{exe_path}`
+    return os_run(argv, "", 0) == 0
+}

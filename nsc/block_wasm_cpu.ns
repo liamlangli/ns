@@ -1,0 +1,652 @@
+// nsc/block_wasm_cpu.ns
+// Exact CPU reference mirror of nsc/block_wasm_kernel.ns for nsc's Count -> Scan -> Emit pipeline.
+// Packs 4 emitted bytes little-endian per i32 word in BIR_BUF_OUT_CODE.
+// Straight-line functions emit direct Wasm; functions with branches use a
+// structured $pc dispatcher loop matching src/ns_wasm.c.
+
+use block_ir
+use block_index
+use block_codegen_cpu
+
+
+fn bwc_sra7(v: i32) i32 {
+    let u = v as u32
+    let s = u >> 7u
+    if (u & 0x80000000u) != 0u {
+        s = s | 0xfe000000u
+    }
+    return s as i32
+}
+
+fn bwc_uleb_len(v: i32) i32 {
+    let u = v as u32
+    let n = 1
+    loop u >= 128u {
+        u = u >> 7u
+        n = n + 1
+    }
+    return n
+}
+
+fn bwc_sleb_len(v: i32) i32 {
+    let val = v
+    let n = 0
+    let done = false
+    loop !done {
+        let b = val & 127
+        val = bwc_sra7(val)
+        n = n + 1
+        if (val == 0 && (b & 64) == 0) || (val == -1 && (b & 64) != 0) {
+            done = true
+        }
+    }
+    return n
+}
+
+fn bwc_put_u8(out: [i32], wb: i32, bp: i32, byte_val: u32) i32 {
+    let wi = wb + (bp >> 2)
+    let sh = ((bp & 3) * 8) as u32
+    let v = byte_val & 255u
+    if sh == 0u {
+        out[wi] = v as i32
+    } else {
+        let prev = out[wi] as u32
+        let mask = ~(255u << sh)
+        out[wi] = ((prev & mask) | (v << sh)) as i32
+    }
+    return bp + 1
+}
+
+fn bwc_put_uleb(out: [i32], wb: i32, bp: i32, v: i32) i32 {
+    let u = v as u32
+    let p = bp
+    let done = false
+    loop !done {
+        let b = u & 127u
+        u = u >> 7u
+        if u != 0u { b = b | 128u } else { done = true }
+        p = bwc_put_u8(out, wb, p, b)
+    }
+    return p
+}
+
+fn bwc_put_sleb(out: [i32], wb: i32, bp: i32, v: i32) i32 {
+    let val = v
+    let p = bp
+    let done = false
+    loop !done {
+        let b = (val & 127) as u32
+        val = bwc_sra7(val)
+        if (val == 0 && (b & 64u) == 0u) || (val == -1 && (b & 64u) != 0u) {
+            done = true
+        } else {
+            b = b | 128u
+        }
+        p = bwc_put_u8(out, wb, p, b)
+    }
+    return p
+}
+
+fn bwc_put_get(out: [i32], wb: i32, bp: i32, loc: i32) i32 {
+    let p = bwc_put_u8(out, wb, bp, 0x20u)
+    return bwc_put_uleb(out, wb, p, loc)
+}
+
+fn bwc_put_set(out: [i32], wb: i32, bp: i32, loc: i32) i32 {
+    let p = bwc_put_u8(out, wb, bp, 0x21u)
+    return bwc_put_uleb(out, wb, p, loc)
+}
+
+fn bwc_put_i32(out: [i32], wb: i32, bp: i32, v: i32) i32 {
+    let p = bwc_put_u8(out, wb, bp, 0x41u)
+    return bwc_put_sleb(out, wb, p, v)
+}
+
+fn bwc_i32_bin_op(op: i32) u32 {
+    if op == BOP_ADD { return 0x6au }
+    if op == BOP_SUB { return 0x6bu }
+    if op == BOP_MUL { return 0x6cu }
+    if op == BOP_DIV { return 0x6du }
+    if op == BOP_MOD { return 0x6fu }
+    if op == BOP_AND { return 0x71u }
+    if op == BOP_OR { return 0x72u }
+    if op == BOP_XOR { return 0x73u }
+    if op == BOP_SHL { return 0x74u }
+    if op == BOP_SHR { return 0x75u }
+    if op == BOP_EQ { return 0x46u }
+    if op == BOP_NE { return 0x47u }
+    if op == BOP_LT { return 0x48u }
+    if op == BOP_LE { return 0x4cu }
+    if op == BOP_GT { return 0x4au }
+    if op == BOP_GE { return 0x4eu }
+    return 0u
+}
+
+fn bwc_f32_bin_op(op: i32) u32 {
+    if op == BOP_FADD { return 0x92u }
+    if op == BOP_FSUB { return 0x93u }
+    if op == BOP_FMUL { return 0x94u }
+    if op == BOP_FDIV { return 0x95u }
+    if op == BOP_FEQ { return 0x5bu }
+    if op == BOP_FNE { return 0x5cu }
+    if op == BOP_FLT { return 0x5du }
+    if op == BOP_FLE { return 0x5fu }
+    if op == BOP_FGT { return 0x5eu }
+    if op == BOP_FGE { return 0x60u }
+    return 0u
+}
+
+fn bwc_is_f32_arith(op: i32) bool {
+    return op >= BOP_FADD && op <= BOP_FDIV
+}
+
+fn bwc_is_f32_cmp(op: i32) bool {
+    return op >= BOP_FEQ && op <= BOP_FGE
+}
+
+fn bwc_get_len(loc: i32) i32 { return 1 + bwc_uleb_len(loc) }
+fn bwc_set_len(loc: i32) i32 { return 1 + bwc_uleb_len(loc) }
+fn bwc_i32_len(v: i32) i32 { return 1 + bwc_sleb_len(v) }
+
+fn bwc_ret_val_len(a: i32, pc_off_base: i32, ret_f32: i32) i32 {
+    let n = 0
+    if a >= 0 { n = bwc_get_len(pc_off_base + a) } else { n = bwc_i32_len(0) }
+    if ret_f32 != 0 { n = n + 1 }
+    return n + 1
+}
+
+fn bwc_put_ret_val(out: [i32], wb: i32, bp: i32, a: i32, pc_off_base: i32, ret_f32: i32) i32 {
+    let p = bp
+    if a >= 0 { p = bwc_put_get(out, wb, p, pc_off_base + a) } else { p = bwc_put_i32(out, wb, p, 0) }
+    if ret_f32 != 0 { p = bwc_put_u8(out, wb, p, 0xbeu) }
+    return bwc_put_u8(out, wb, p, 0x0fu)
+}
+
+fn bwc_inst_bytes(op: i32, dst: i32, a: i32, b: i32, pcount: i32, ret_f32: i32) i32 {
+    if op == BOP_NOP || op == BOP_ARG { return 0 }
+    if op == BOP_CONST || op == BOP_FCONST {
+        return bwc_i32_len(a) + bwc_set_len(pcount + dst)
+    }
+    if op == BOP_MOV { return bwc_get_len(pcount + a) + bwc_set_len(pcount + dst) }
+    if op == BOP_NEG { return bwc_i32_len(0) + bwc_get_len(pcount + a) + 1 + bwc_set_len(pcount + dst) }
+    if op == BOP_NOT { return bwc_get_len(pcount + a) + 1 + bwc_set_len(pcount + dst) }
+    if op == BOP_BNOT { return bwc_get_len(pcount + a) + bwc_i32_len(-1) + 1 + bwc_set_len(pcount + dst) }
+    if op == BOP_FNEG { return bwc_get_len(pcount + a) + 3 + bwc_set_len(pcount + dst) }
+    if op == BOP_I2F || op == BOP_F2I { return bwc_get_len(pcount + a) + 2 + bwc_set_len(pcount + dst) }
+    if op == BOP_LAND {
+        return bwc_get_len(pcount + a) + bwc_i32_len(0) + 1 + bwc_get_len(pcount + b) + bwc_i32_len(0) + 2 + bwc_set_len(pcount + dst)
+    }
+    if op == BOP_LOR {
+        return bwc_get_len(pcount + a) + bwc_get_len(pcount + b) + 1 + bwc_i32_len(0) + 1 + bwc_set_len(pcount + dst)
+    }
+    if bwc_is_f32_arith(op) {
+        return bwc_get_len(pcount + a) + 1 + bwc_get_len(pcount + b) + 3 + bwc_set_len(pcount + dst)
+    }
+    if bwc_is_f32_cmp(op) {
+        return bwc_get_len(pcount + a) + 1 + bwc_get_len(pcount + b) + 2 + bwc_set_len(pcount + dst)
+    }
+    if op == BOP_RET {
+        return bwc_ret_val_len(a, pcount, ret_f32)
+    }
+    return bwc_get_len(pcount + a) + bwc_get_len(pcount + b) + 1 + bwc_set_len(pcount + dst)
+}
+
+fn bwc_emit_expr(out: [i32], wb: i32, bp: i32, op: i32, dst: i32, a: i32, b: i32, pcount: i32) i32 {
+    let ld = pcount + dst
+    let la = pcount + a
+    let lb = pcount + b
+    let p = bp
+    if op == BOP_CONST || op == BOP_FCONST {
+        p = bwc_put_i32(out, wb, p, a)
+        return bwc_put_set(out, wb, p, ld)
+    }
+    if op == BOP_MOV {
+        p = bwc_put_get(out, wb, p, la)
+        return bwc_put_set(out, wb, p, ld)
+    }
+    if op == BOP_NEG {
+        p = bwc_put_i32(out, wb, p, 0)
+        p = bwc_put_get(out, wb, p, la)
+        p = bwc_put_u8(out, wb, p, 0x6bu)
+        return bwc_put_set(out, wb, p, ld)
+    }
+    if op == BOP_NOT {
+        p = bwc_put_get(out, wb, p, la)
+        p = bwc_put_u8(out, wb, p, 0x45u)
+        return bwc_put_set(out, wb, p, ld)
+    }
+    if op == BOP_BNOT {
+        p = bwc_put_get(out, wb, p, la)
+        p = bwc_put_i32(out, wb, p, -1)
+        p = bwc_put_u8(out, wb, p, 0x73u)
+        return bwc_put_set(out, wb, p, ld)
+    }
+    if op == BOP_FNEG {
+        p = bwc_put_get(out, wb, p, la)
+        p = bwc_put_u8(out, wb, p, 0xbeu)
+        p = bwc_put_u8(out, wb, p, 0x8cu)
+        p = bwc_put_u8(out, wb, p, 0xbcu)
+        return bwc_put_set(out, wb, p, ld)
+    }
+    if op == BOP_I2F {
+        p = bwc_put_get(out, wb, p, la)
+        p = bwc_put_u8(out, wb, p, 0xb2u)
+        p = bwc_put_u8(out, wb, p, 0xbcu)
+        return bwc_put_set(out, wb, p, ld)
+    }
+    if op == BOP_F2I {
+        p = bwc_put_get(out, wb, p, la)
+        p = bwc_put_u8(out, wb, p, 0xbeu)
+        p = bwc_put_u8(out, wb, p, 0xa8u)
+        return bwc_put_set(out, wb, p, ld)
+    }
+    if op == BOP_LAND {
+        p = bwc_put_get(out, wb, p, la)
+        p = bwc_put_i32(out, wb, p, 0)
+        p = bwc_put_u8(out, wb, p, 0x47u)
+        p = bwc_put_get(out, wb, p, lb)
+        p = bwc_put_i32(out, wb, p, 0)
+        p = bwc_put_u8(out, wb, p, 0x47u)
+        p = bwc_put_u8(out, wb, p, 0x71u)
+        return bwc_put_set(out, wb, p, ld)
+    }
+    if op == BOP_LOR {
+        p = bwc_put_get(out, wb, p, la)
+        p = bwc_put_get(out, wb, p, lb)
+        p = bwc_put_u8(out, wb, p, 0x72u)
+        p = bwc_put_i32(out, wb, p, 0)
+        p = bwc_put_u8(out, wb, p, 0x47u)
+        return bwc_put_set(out, wb, p, ld)
+    }
+    if bwc_is_f32_arith(op) {
+        p = bwc_put_get(out, wb, p, la)
+        p = bwc_put_u8(out, wb, p, 0xbeu)
+        p = bwc_put_get(out, wb, p, lb)
+        p = bwc_put_u8(out, wb, p, 0xbeu)
+        p = bwc_put_u8(out, wb, p, bwc_f32_bin_op(op))
+        p = bwc_put_u8(out, wb, p, 0xbcu)
+        return bwc_put_set(out, wb, p, ld)
+    }
+    if bwc_is_f32_cmp(op) {
+        p = bwc_put_get(out, wb, p, la)
+        p = bwc_put_u8(out, wb, p, 0xbeu)
+        p = bwc_put_get(out, wb, p, lb)
+        p = bwc_put_u8(out, wb, p, 0xbeu)
+        p = bwc_put_u8(out, wb, p, bwc_f32_bin_op(op))
+        return bwc_put_set(out, wb, p, ld)
+    }
+    let iop = bwc_i32_bin_op(op)
+    p = bwc_put_get(out, wb, p, la)
+    p = bwc_put_get(out, wb, p, lb)
+    p = bwc_put_u8(out, wb, p, iop)
+    return bwc_put_set(out, wb, p, ld)
+}
+
+fn bwc_store_cg(cg_meta: [i32], bid: i32, count: i32, regs: i32, extra: i32, st: i32) void {
+    let cb = bid * BIR_CG_STRIDE
+    cg_meta[cb + BCG_COUNT] = count
+    cg_meta[cb + BCG_REGS] = regs
+    cg_meta[cb + BCG_EXTRA] = extra
+    cg_meta[cb + BCG_STATUS] = st
+}
+
+fn bwc_edge_len(tgt_bb: i32, pc_loc: i32, pcount: i32, ret_f32: i32) i32 {
+    if tgt_bb < 0 { return bwc_ret_val_len(-1, pcount, ret_f32) }
+    return bwc_i32_len(tgt_bb) + bwc_set_len(pc_loc)
+}
+
+fn bwc_put_edge(out: [i32], wb: i32, bp: i32, tgt_bb: i32, pc_loc: i32, pcount: i32, ret_f32: i32) i32 {
+    if tgt_bb < 0 { return bwc_put_ret_val(out, wb, bp, -1, pcount, ret_f32) }
+    let p = bwc_put_i32(out, wb, bp, tgt_bb)
+    return bwc_put_set(out, wb, p, pc_loc)
+}
+
+// ---- Pass 3c: count packed i32 words per function for Wasm ----------------
+fn bwc_count_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdrs: [i32], sizes: [i32], cg_meta: [i32]) void {
+    let block_count = block_meta[0]
+    if bid >= block_count { return }
+    let hb = bid * BIR_HDR_STRIDE
+    let st = hdrs[hb + BH_STATUS]
+    if st != BST_OK {
+        sizes[bid] = 0
+        bwc_store_cg(cg_meta, bid, 0, 0, 0, st)
+        return
+    }
+    let ic = hdrs[hb + BH_INST_COUNT]
+    let reg_count = hdrs[hb + BH_REG_COUNT]
+    let pcount = hdrs[hb + BH_PARAM_COUNT]
+    let my_sig = fn_table[bid * BIR_FN_STRIDE + 3]
+    let ret_f32 = my_sig & 1
+    let mb = BIR_META_HDR + bid * BIR_META_STRIDE
+    let out_base = block_meta[mb + 2]
+
+    let bb_start = [i32](129)
+    let bb_id = [i32](129)
+    let arg_regs = [i32](16)
+    for i in 0 to 129 {
+        bb_start[i] = 0
+        bb_id[i] = -1
+    }
+    for i in 0 to 16 { arg_regs[i] = 0 }
+    if ic > 0 { bb_start[0] = 1 }
+    let has_ctrl = false
+    for pc in 0 to ic {
+        let ip = (out_base + pc) * BIR_INST_STRIDE
+        let op = insts[ip]
+        let a = insts[ip + 2]
+        let b = insts[ip + 3]
+        if op == BOP_CALL {
+            if a < 0 || a >= block_count || b < 0 || b > 16 {
+                sizes[bid] = 0
+                bwc_store_cg(cg_meta, bid, 0, 0, 0, BST_FALLBACK)
+                return
+            }
+        }
+        if op == BOP_JMP {
+            has_ctrl = true
+            if a >= 0 && a < ic { bb_start[a] = 1 }
+            if pc + 1 < ic { bb_start[pc + 1] = 1 }
+        } else if op == BOP_JZ || op == BOP_JNZ {
+            has_ctrl = true
+            if b >= 0 && b < ic { bb_start[b] = 1 }
+            if pc + 1 < ic { bb_start[pc + 1] = 1 }
+        } else if op == BOP_RET && pc + 1 < ic {
+            bb_start[pc + 1] = 1
+        }
+    }
+
+    let bb_count = 0
+    for pc in 0 to ic {
+        if bb_start[pc] != 0 {
+            bb_id[pc] = bb_count
+            bb_count = bb_count + 1
+        }
+    }
+    if bb_count == 0 { bb_count = 1 }
+    let use_dispatch = has_ctrl && bb_count > 1
+
+    let base_regs = reg_count
+    if pcount > base_regs { base_regs = pcount }
+    if base_regs < 1 { base_regs = 1 }
+    let extra_locals = base_regs + 1
+    let pc_loc = pcount + base_regs
+
+    // Local declaration header: 0x01, uleb(extra_locals), 0x7f
+    let nbytes = 2 + bwc_uleb_len(extra_locals)
+    for k in 0 to pcount {
+        nbytes = nbytes + bwc_get_len(k) + bwc_set_len(pcount + k)
+        if (my_sig & (1 << (1 + k))) != 0 { nbytes = nbytes + 1 }
+    }
+    if use_dispatch {
+        // i32.const 0; local.set $pc; loop 0x40
+        nbytes = nbytes + bwc_i32_len(0) + bwc_set_len(pc_loc) + 2
+    }
+
+    let cur_bb = 0
+    let pending = 0
+    let block_term = false
+    for pc in 0 to ic {
+        if use_dispatch && bb_start[pc] != 0 {
+            if pc > 0 {
+                if !block_term {
+                    let next_bb = cur_bb + 1
+                    if next_bb >= bb_count { next_bb = -1 }
+                    nbytes = nbytes + bwc_edge_len(next_bb, pc_loc, pcount, ret_f32)
+                }
+                nbytes = nbytes + 3 // br 1; end
+            }
+            cur_bb = bb_id[pc]
+            block_term = false
+            nbytes = nbytes + bwc_get_len(pc_loc) + bwc_i32_len(cur_bb) + 3 // eq; if 0x40
+        }
+        let ip = (out_base + pc) * BIR_INST_STRIDE
+        let op = insts[ip]
+        let dst = insts[ip + 1]
+        let a = insts[ip + 2]
+        let b = insts[ip + 3]
+        if op == BOP_NOP { continue }
+        if op == BOP_ARG {
+            if pending < 16 {
+                arg_regs[pending] = a
+                pending = pending + 1
+            }
+            continue
+        }
+        if op == BOP_CALL {
+            let csig = fn_table[a * BIR_FN_STRIDE + 3]
+            let abase = pending - b
+            if abase < 0 { abase = 0 }
+            for k in 0 to b {
+                let ar = 0
+                if abase + k < pending { ar = arg_regs[abase + k] }
+                nbytes = nbytes + bwc_get_len(pcount + ar)
+                if (csig & (1 << (1 + k))) != 0 { nbytes = nbytes + 1 }
+            }
+            pending = 0
+            nbytes = nbytes + 1 + bwc_uleb_len(a)
+            if (csig & 1) != 0 { nbytes = nbytes + 1 }
+            if dst >= 0 { nbytes = nbytes + bwc_set_len(pcount + dst) } else { nbytes = nbytes + 1 }
+            continue
+        }
+        if use_dispatch && op == BOP_JMP {
+            let tgt = -1
+            if a >= 0 && a < ic { tgt = bb_id[a] }
+            nbytes = nbytes + bwc_edge_len(tgt, pc_loc, pcount, ret_f32)
+            block_term = true
+            continue
+        }
+        if use_dispatch && (op == BOP_JZ || op == BOP_JNZ) {
+            let tgt = -1
+            if b >= 0 && b < ic { tgt = bb_id[b] }
+            let fall = -1
+            if pc + 1 < ic { fall = bb_id[pc + 1] }
+            nbytes = nbytes + bwc_get_len(pcount + a) + 3 // eqz(or ne); if 0x40
+            if op == BOP_JNZ { nbytes = nbytes + bwc_i32_len(0) }
+            nbytes = nbytes + bwc_edge_len(tgt, pc_loc, pcount, ret_f32) + 1 // else
+            nbytes = nbytes + bwc_edge_len(fall, pc_loc, pcount, ret_f32) + 1 // end
+            block_term = true
+            continue
+        }
+        if op == BOP_RET {
+            nbytes = nbytes + bwc_ret_val_len(a, pcount, ret_f32)
+            block_term = true
+            continue
+        }
+        nbytes = nbytes + bwc_inst_bytes(op, dst, a, b, pcount, ret_f32)
+    }
+    if use_dispatch {
+        if !block_term {
+            nbytes = nbytes + bwc_ret_val_len(-1, pcount, ret_f32)
+        }
+        nbytes = nbytes + 4 // br 1; end (if); end (loop)
+    }
+    // Fallback return value + closing 0x0b
+    nbytes = nbytes + bwc_i32_len(0) + 1
+    if ret_f32 != 0 { nbytes = nbytes + 1 }
+    let dflag = 0
+    if use_dispatch { dflag = bb_count }
+    sizes[bid] = (nbytes + 3) / 4
+    bwc_store_cg(cg_meta, bid, nbytes, extra_locals, dflag, BST_OK)
+}
+
+// ---- Pass 4c: emit WebAssembly 1.0 function body bytes --------------------
+fn bwc_emit_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdrs: [i32], offsets: [i32], cg_meta: [i32], out: [i32]) void {
+    let block_count = block_meta[0]
+    if bid >= block_count { return }
+    let cb = bid * BIR_CG_STRIDE
+    if cg_meta[cb + BCG_STATUS] != BST_OK { return }
+    let hb = bid * BIR_HDR_STRIDE
+    let ic = hdrs[hb + BH_INST_COUNT]
+    let pcount = hdrs[hb + BH_PARAM_COUNT]
+    let extra_locals = cg_meta[cb + BCG_REGS]
+    let use_dispatch = cg_meta[cb + BCG_EXTRA] > 1
+    let my_sig = fn_table[bid * BIR_FN_STRIDE + 3]
+    let ret_f32 = my_sig & 1
+    let mb = BIR_META_HDR + bid * BIR_META_STRIDE
+    let out_base = block_meta[mb + 2]
+    let wb = offsets[bid]
+    let pc_loc = pcount + extra_locals - 1
+
+    let bb_start = [i32](129)
+    let bb_id = [i32](129)
+    let arg_regs = [i32](16)
+    for i in 0 to 129 {
+        bb_start[i] = 0
+        bb_id[i] = -1
+    }
+    for i in 0 to 16 { arg_regs[i] = 0 }
+    if ic > 0 { bb_start[0] = 1 }
+    for pc in 0 to ic {
+        let ip = (out_base + pc) * BIR_INST_STRIDE
+        let op = insts[ip]
+        let a = insts[ip + 2]
+        let b = insts[ip + 3]
+        if op == BOP_JMP {
+            if a >= 0 && a < ic { bb_start[a] = 1 }
+            if pc + 1 < ic { bb_start[pc + 1] = 1 }
+        } else if op == BOP_JZ || op == BOP_JNZ {
+            if b >= 0 && b < ic { bb_start[b] = 1 }
+            if pc + 1 < ic { bb_start[pc + 1] = 1 }
+        } else if op == BOP_RET && pc + 1 < ic {
+            bb_start[pc + 1] = 1
+        }
+    }
+    let bb_count = 0
+    for pc in 0 to ic {
+        if bb_start[pc] != 0 {
+            bb_id[pc] = bb_count
+            bb_count = bb_count + 1
+        }
+    }
+    if bb_count == 0 { bb_count = 1 }
+
+    let bp = bwc_put_u8(out, wb, 0, 1u)
+    bp = bwc_put_uleb(out, wb, bp, extra_locals)
+    bp = bwc_put_u8(out, wb, bp, 0x7fu)
+    for k in 0 to pcount {
+        bp = bwc_put_get(out, wb, bp, k)
+        if (my_sig & (1 << (1 + k))) != 0 { bp = bwc_put_u8(out, wb, bp, 0xbcu) }
+        bp = bwc_put_set(out, wb, bp, pcount + k)
+    }
+    if use_dispatch {
+        bp = bwc_put_i32(out, wb, bp, 0)
+        bp = bwc_put_set(out, wb, bp, pc_loc)
+        bp = bwc_put_u8(out, wb, bp, 0x03u)
+        bp = bwc_put_u8(out, wb, bp, 0x40u)
+    }
+
+    let cur_bb = 0
+    let pending = 0
+    let block_term = false
+    for pc in 0 to ic {
+        if use_dispatch && bb_start[pc] != 0 {
+            if pc > 0 {
+                if !block_term {
+                    let next_bb = cur_bb + 1
+                    if next_bb >= bb_count { next_bb = -1 }
+                    bp = bwc_put_edge(out, wb, bp, next_bb, pc_loc, pcount, ret_f32)
+                }
+                bp = bwc_put_u8(out, wb, bp, 0x0cu)
+                bp = bwc_put_u8(out, wb, bp, 1u)
+                bp = bwc_put_u8(out, wb, bp, 0x0bu)
+            }
+            cur_bb = bb_id[pc]
+            block_term = false
+            bp = bwc_put_get(out, wb, bp, pc_loc)
+            bp = bwc_put_i32(out, wb, bp, cur_bb)
+            bp = bwc_put_u8(out, wb, bp, 0x46u)
+            bp = bwc_put_u8(out, wb, bp, 0x04u)
+            bp = bwc_put_u8(out, wb, bp, 0x40u)
+        }
+        let ip = (out_base + pc) * BIR_INST_STRIDE
+        let op = insts[ip]
+        let dst = insts[ip + 1]
+        let a = insts[ip + 2]
+        let b = insts[ip + 3]
+        if op == BOP_NOP { continue }
+        if op == BOP_ARG {
+            if pending < 16 {
+                arg_regs[pending] = a
+                pending = pending + 1
+            }
+            continue
+        }
+        if op == BOP_CALL {
+            let csig = fn_table[a * BIR_FN_STRIDE + 3]
+            let abase = pending - b
+            if abase < 0 { abase = 0 }
+            for k in 0 to b {
+                let ar = 0
+                if abase + k < pending { ar = arg_regs[abase + k] }
+                bp = bwc_put_get(out, wb, bp, pcount + ar)
+                if (csig & (1 << (1 + k))) != 0 { bp = bwc_put_u8(out, wb, bp, 0xbeu) }
+            }
+            pending = 0
+            bp = bwc_put_u8(out, wb, bp, 0x10u)
+            bp = bwc_put_uleb(out, wb, bp, a)
+            if (csig & 1) != 0 { bp = bwc_put_u8(out, wb, bp, 0xbcu) }
+            if dst >= 0 { bp = bwc_put_set(out, wb, bp, pcount + dst) } else { bp = bwc_put_u8(out, wb, bp, 0x1au) }
+            continue
+        }
+        if use_dispatch && op == BOP_JMP {
+            let tgt = -1
+            if a >= 0 && a < ic { tgt = bb_id[a] }
+            bp = bwc_put_edge(out, wb, bp, tgt, pc_loc, pcount, ret_f32)
+            block_term = true
+            continue
+        }
+        if use_dispatch && (op == BOP_JZ || op == BOP_JNZ) {
+            let tgt = -1
+            if b >= 0 && b < ic { tgt = bb_id[b] }
+            let fall = -1
+            if pc + 1 < ic { fall = bb_id[pc + 1] }
+            bp = bwc_put_get(out, wb, bp, pcount + a)
+            if op == BOP_JZ {
+                bp = bwc_put_u8(out, wb, bp, 0x45u)
+            } else {
+                bp = bwc_put_i32(out, wb, bp, 0)
+                bp = bwc_put_u8(out, wb, bp, 0x47u)
+            }
+            bp = bwc_put_u8(out, wb, bp, 0x04u)
+            bp = bwc_put_u8(out, wb, bp, 0x40u)
+            bp = bwc_put_edge(out, wb, bp, tgt, pc_loc, pcount, ret_f32)
+            bp = bwc_put_u8(out, wb, bp, 0x05u)
+            bp = bwc_put_edge(out, wb, bp, fall, pc_loc, pcount, ret_f32)
+            bp = bwc_put_u8(out, wb, bp, 0x0bu)
+            block_term = true
+            continue
+        }
+        if op == BOP_RET {
+            bp = bwc_put_ret_val(out, wb, bp, a, pcount, ret_f32)
+            block_term = true
+            continue
+        }
+        bp = bwc_emit_expr(out, wb, bp, op, dst, a, b, pcount)
+    }
+    if use_dispatch {
+        if !block_term {
+            bp = bwc_put_ret_val(out, wb, bp, -1, pcount, ret_f32)
+        }
+        bp = bwc_put_u8(out, wb, bp, 0x0cu)
+        bp = bwc_put_u8(out, wb, bp, 1u)
+        bp = bwc_put_u8(out, wb, bp, 0x0bu)
+        bp = bwc_put_u8(out, wb, bp, 0x0bu)
+    }
+    bp = bwc_put_i32(out, wb, bp, 0)
+    if ret_f32 != 0 { bp = bwc_put_u8(out, wb, bp, 0xbeu) }
+    let _end = bwc_put_u8(out, wb, bp, 0x0bu)
+}
+
+fn bcg_cpu_emit_wasm(bm: block_module, insts: [i32], hdrs: [i32], sizes: [i32], offsets: [i32], cg_meta: [i32]) [i32] {
+    for bid in 0 to bm.block_count {
+        bwc_count_one(bid, bm.block_meta, bm.fn_table, insts, hdrs, sizes, cg_meta)
+    }
+    let total = bcg_cpu_scan(sizes, offsets, bm.block_count)
+    let alloc_n = total
+    if alloc_n < 1 { alloc_n = 1 }
+    let out = [i32](alloc_n)
+    for bid in 0 to bm.block_count {
+        bwc_emit_one(bid, bm.block_meta, bm.fn_table, insts, hdrs, offsets, cg_meta, out)
+    }
+    return out
+}

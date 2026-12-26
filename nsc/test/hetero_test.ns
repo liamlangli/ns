@@ -1,0 +1,232 @@
+// nsc/test/hetero_test.ns
+// Tests heterogeneous CPU+GPU overlapped compilation, pre-classification,
+// extended-capacity CPU compilation, post-GPU rescue, cross-calls, and
+// bit-for-bit GPU/CPU parity on non-overflow blocks.
+
+use std
+use os
+use block_ir
+use block_index
+use block_cpu
+use block_gpu
+use block_vm
+use block_hetero
+use harness
+
+fn build_big_accum_src() str {
+    let s = "fn big_accum(x: i32) i32 {\n"
+    s = s + "    let acc = x\n"
+    for i in 1 to 105 {
+        s = s + `    acc = acc + x + {i}\n`
+    }
+    s = s + "    return acc\n"
+    s = s + "}\n"
+    return s
+}
+
+fn build_rescue_locals_src() str {
+    let s = "fn rescue_locals(x: i32) i32 {\n"
+    for i in 0 to 36 {
+        s = s + `let v{i}=x+{i}\n`
+    }
+    s = s + "return v35+v0\n"
+    s = s + "}\n"
+    return s
+}
+
+fn build_rescue_insts_src() str {
+    let s = "fn rescue_insts(x: i32) i32 {\n"
+    s = s + "let a=x\n"
+    for i in 0 to 48 {
+        s = s + `a+=x+{i % 7}\n`
+    }
+    s = s + "return a\n"
+    s = s + "}\n"
+    return s
+}
+
+fn build_mixed_src() str {
+    let s = "fn add_pair(a: i32, b: i32) i32 { return a + b }\n"
+    s = s + "fn scale_inc(x: i32) i32 { return x * 3 + 1 }\n"
+    s = s + "fn fmadd_f32(a: f32, b: f32, c: f32) f32 { return a * b + c }\n"
+    s = s + "fn comment_only_ok(x: i32) i32 {\n"
+    s = s + "    // \"quote\" `backtick` arr[0]\n"
+    s = s + "    /* \"block\" `tick` [123] */\n"
+    s = s + "    return x + 7\n"
+    s = s + "}\n"
+    s = s + build_big_accum_src()
+    s = s + build_rescue_locals_src()
+    s = s + build_rescue_insts_src()
+    s = s + "fn gpu_calls_big(x: i32) i32 { return big_accum(x) + scale_inc(x) }\n"
+    s = s + "fn big_calls_gpu(x: i32) i32 {\n"
+    s = s + "    let acc = add_pair(x, 2)\n"
+    for i in 1 to 75 {
+        s = s + `    acc = acc + scale_inc(x) + {i}\n`
+    }
+    s = s + "    return acc\n"
+    s = s + "}\n"
+    s = s + "fn str_param_fb(s: str) i32 { return 1 }\n"
+    s = s + "fn str_lit_fb() i32 {\n"
+    s = s + "    let m = \"hello\"\n"
+    s = s + "    return 1\n"
+    s = s + "}\n"
+    return s
+}
+
+fn test_preclassifier() void {
+    print("test_preclassifier\n")
+    let simple = "fn ok(a: i32) i32 { return a + 1 }"
+    expect(!bhet_should_preempt_cpu(simple, 0, simple.len, BIR_MAX_INSTS), "simple fn stays on GPU")
+
+    let commented = "fn ok(a: i32) i32 {\n // \"str\" `bt` x[0]\n /* \"b\" [1] */\n return a\n}"
+    expect(!bhet_should_preempt_cpu(commented, 0, commented.len, BIR_MAX_INSTS), "comments ignored by preclassifier")
+
+    let str_fn = "fn s() i32 { let m = \"hi\"; return 1 }"
+    expect(bhet_should_preempt_cpu(str_fn, 0, str_fn.len, BIR_MAX_INSTS), "string literal preempted")
+
+    let bt_fn = "fn s() i32 { let m = `hi`; return 1 }"
+    expect(bhet_should_preempt_cpu(bt_fn, 0, bt_fn.len, BIR_MAX_INSTS), "backtick preempted")
+
+    let arr_fn = "fn s(a: i32) i32 { return a[0] }"
+    expect(bhet_should_preempt_cpu(arr_fn, 0, arr_fn.len, BIR_MAX_INSTS), "bracket indexing preempted")
+
+    let big = build_big_accum_src()
+    expect(big.len > BIR_MAX_INSTS * BHET_PREEMPT_BYTES_PER_INST, "big_accum exceeds byte threshold")
+    expect(bhet_should_preempt_cpu(big, 0, big.len, BIR_MAX_INSTS), "oversized fn preempted")
+
+    let rl = build_rescue_locals_src()
+    expect(!bhet_should_preempt_cpu(rl, 0, rl.len, BIR_MAX_INSTS), "rescue_locals short enough for GPU attempt")
+
+    let ri = build_rescue_insts_src()
+    expect(!bhet_should_preempt_cpu(ri, 0, ri.len, BIR_MAX_INSTS), "rescue_insts short enough for GPU attempt")
+}
+
+fn check_mixed_results(res: bhet_result, label: str) void {
+    let ok_names = ["add_pair", "scale_inc", "fmadd_f32", "comment_only_ok", "big_accum", "rescue_locals", "rescue_insts", "gpu_calls_big", "big_calls_gpu"]
+    for i in 0 to ok_names.len {
+        let bid = bhet_find_fn(res, ok_names[i])
+        expect(bid >= 0, `{label}: found {ok_names[i]}`)
+        expect_eq(res.hdrs[bid * BIR_HDR_STRIDE + BH_STATUS], BST_OK, `{label}: {ok_names[i]} BST_OK`)
+    }
+
+    let fb_names = ["str_param_fb", "str_lit_fb"]
+    for i in 0 to fb_names.len {
+        let bid = bhet_find_fn(res, fb_names[i])
+        expect(bid >= 0, `{label}: found {fb_names[i]}`)
+        expect_eq(res.hdrs[bid * BIR_HDR_STRIDE + BH_STATUS], BST_FALLBACK, `{label}: {fb_names[i]} stays BST_FALLBACK`)
+    }
+
+    expect_eq(res.is_overflow[bhet_find_fn(res, "comment_only_ok")], 0, `{label}: comment_only_ok on GPU path`)
+    expect_eq(res.is_overflow[bhet_find_fn(res, "big_accum")], 1, `{label}: big_accum on overflow path`)
+    expect_eq(res.is_overflow[bhet_find_fn(res, "big_calls_gpu")], 1, `{label}: big_calls_gpu on overflow path`)
+    expect_eq(res.is_overflow[bhet_find_fn(res, "rescue_locals")], 1, `{label}: rescue_locals rescued`)
+    expect_eq(res.is_overflow[bhet_find_fn(res, "rescue_insts")], 1, `{label}: rescue_insts rescued`)
+
+    let big_id = bhet_find_fn(res, "big_accum")
+    let big_ic = res.hdrs[big_id * BIR_HDR_STRIDE + BH_INST_COUNT]
+    expect(big_ic > BIR_MAX_INSTS, `{label}: big_accum exceeds 128 insts ({big_ic})`)
+
+    let args = [i32](3)
+    args[0] = 9
+    args[1] = 14
+    expect_eq(bhet_vm_call(bhet_find_fn(res, "add_pair"), args, 2, res), 23, `{label}: add_pair(9,14)`)
+    args[0] = 5
+    expect_eq(bhet_vm_call(bhet_find_fn(res, "scale_inc"), args, 1, res), 16, `{label}: scale_inc(5)`)
+    args[0] = f32_bits(2.5) as i32
+    args[1] = f32_bits(4.0) as i32
+    args[2] = f32_bits(1.25) as i32
+    expect_eq(bhet_vm_call(bhet_find_fn(res, "fmadd_f32"), args, 3, res), f32_bits(11.25) as i32, `{label}: fmadd_f32`)
+    args[0] = 11
+    expect_eq(bhet_vm_call(bhet_find_fn(res, "comment_only_ok"), args, 1, res), 18, `{label}: comment_only_ok(11)`)
+
+    // sum(1..104) = 104 * 105 / 2 = 5460
+    let x = 2
+    let exp_big = x + 104 * x + 5460
+    args[0] = x
+    expect_eq(bhet_vm_call(bhet_find_fn(res, "big_accum"), args, 1, res), exp_big, `{label}: big_accum(2)`)
+
+    // v0 = x + 0, v35 = x + 35 => 2*x + 35
+    args[0] = 10
+    expect_eq(bhet_vm_call(bhet_find_fn(res, "rescue_locals"), args, 1, res), 55, `{label}: rescue_locals(10)`)
+
+    // a = x + 48*x + sum_{i=0..47}(i % 7)
+    let rem_sum = 0
+    for i in 0 to 48 { rem_sum = rem_sum + (i % 7) }
+    args[0] = 3
+    expect_eq(bhet_vm_call(bhet_find_fn(res, "rescue_insts"), args, 1, res), 3 * 49 + rem_sum, `{label}: rescue_insts(3)`)
+
+    args[0] = x
+    expect_eq(bhet_vm_call(bhet_find_fn(res, "gpu_calls_big"), args, 1, res), exp_big + (x * 3 + 1), `{label}: gpu_calls_big(2)`)
+
+    // sum(1..74) = 74 * 75 / 2 = 2775
+    let exp_bcg = (x + 2) + 74 * (x * 3 + 1) + 2775
+    args[0] = x
+    expect_eq(bhet_vm_call(bhet_find_fn(res, "big_calls_gpu"), args, 1, res), exp_bcg, `{label}: big_calls_gpu(2)`)
+}
+
+fn check_gpu_cpu_parity(res_gpu: bhet_result) void {
+    let bm = bhet_as_module(res_gpu)
+    let cpu_insts = bidx_alloc_insts(bm)
+    let cpu_hdrs = bidx_alloc_headers(bm)
+    bcpu_compile_all(bm, cpu_insts, cpu_hdrs)
+
+    let gpu_names = ["add_pair", "scale_inc", "fmadd_f32", "comment_only_ok", "gpu_calls_big"]
+    for i in 0 to gpu_names.len {
+        let bid = bhet_find_fn(res_gpu, gpu_names[i])
+        expect(bid >= 0, `parity: found {gpu_names[i]}`)
+        expect_eq(res_gpu.is_overflow[bid], 0, `parity: {gpu_names[i]} compiled on GPU`)
+        let hb = bid * BIR_HDR_STRIDE
+        for h in 0 to BIR_HDR_STRIDE {
+            expect_eq(res_gpu.hdrs[hb + h], cpu_hdrs[hb + h], `parity: {gpu_names[i]} hdr[{h}]`)
+        }
+        let ic = res_gpu.hdrs[hb + BH_INST_COUNT]
+        let base = res_gpu.inst_bases[bid]
+        for pc in 0 to ic {
+            let ip = (base + pc) * BIR_INST_STRIDE
+            for w in 0 to BIR_INST_STRIDE {
+                expect_eq(res_gpu.insts[ip + w], cpu_insts[ip + w], `parity: {gpu_names[i]} inst[{pc}][{w}]`)
+            }
+        }
+    }
+}
+
+fn test_hetero_cpu_only() void {
+    print("test_hetero_cpu_only\n")
+    let src = build_mixed_src()
+    let res = bhet_compile_module(src, false)
+    check_mixed_results(res, "cpu")
+    expect(bhet_last_gpu_blocks > 0, "cpu: gpu candidate count > 0")
+    expect(bhet_last_cpu_preempt_blocks >= 3, "cpu: preempted >= 3 (big_accum, big_calls_gpu, str_lit_fb)")
+    expect(bhet_last_cpu_rescue_blocks >= 2, "cpu: rescued >= 2 (rescue_locals, rescue_insts)")
+    expect(bhet_last_total_ms >= 0.0d, "cpu: total ms recorded")
+}
+
+fn test_hetero_live_gpu() void {
+    print("test_hetero_live_gpu\n")
+    if !bgpu_init() {
+        print("  (skipped: no GPU device)\n")
+        return
+    }
+    let src = build_mixed_src()
+    let res = bhet_compile_module(src, true)
+    check_mixed_results(res, "gpu")
+    check_gpu_cpu_parity(res)
+    expect(bhet_last_gpu_blocks > 0, "gpu: gpu block count > 0")
+    expect(bhet_last_cpu_preempt_blocks >= 3, "gpu: preempted >= 3")
+    expect(bhet_last_cpu_rescue_blocks >= 2, "gpu: rescued >= 2")
+    expect(bhet_last_gpu_submit_ms >= 0.0d, "gpu: submit ms recorded")
+    expect(bhet_last_cpu_overlap_ms >= 0.0d, "gpu: cpu overlap ms recorded")
+    expect(bhet_last_gpu_wait_ms >= 0.0d, "gpu: wait ms recorded")
+    expect(bhet_last_total_ms >= 0.0d, "gpu: total ms recorded")
+    expect(bgpu_last_total_ms >= 0.0d, "bgpu: total ms recorded")
+    print(`  telemetry: gpu={bhet_last_gpu_blocks} preempt={bhet_last_cpu_preempt_blocks} rescue={bhet_last_cpu_rescue_blocks} submit={bhet_last_gpu_submit_ms}ms overlap={bhet_last_cpu_overlap_ms}ms wait={bhet_last_gpu_wait_ms}ms total={bhet_last_total_ms}ms\n`)
+    bgpu_shutdown()
+}
+
+fn main() i32 {
+    print("== nsc hetero overlap tests ==\n")
+    test_preclassifier()
+    test_hetero_cpu_only()
+    test_hetero_live_gpu()
+    return test_summary()
+}

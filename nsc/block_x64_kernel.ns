@@ -1,0 +1,659 @@
+// nsc/block_x64_kernel.ns
+// GPU-parallel x86_64 System V AMD64 backend for nsc's Count -> Scan -> Emit
+// pipeline. Packs 4 emitted bytes little-endian per i32 word in
+// BIR_BUF_OUT_CODE, pads each function to a 4-byte multiple with NOP (0x90),
+// and patches intra-module CALL rel32 offsets in parallel on the GPU.
+//
+// Shader-subset rules: scalars (i32/u32/bool), lit constants, fixed local
+// arrays (<= 129), explicitly initialized before read, no strings/recursion.
+
+use shader
+use block_ir
+
+fn bx64_lane_bid(lane: i32) i32 {
+    let order_off = shader_buffer_i32(BIR_BUF_META, 3)
+    if order_off > 0 {
+        return shader_buffer_i32(BIR_BUF_META, order_off + lane)
+    }
+    return lane
+}
+
+fn bx64_store_cg(bid: i32, count: i32, regs: i32, extra: i32, st: i32) void {
+    let cb = bid * BIR_CG_STRIDE
+    shader_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_COUNT, count)
+    shader_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_REGS, regs)
+    shader_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_EXTRA, extra)
+    shader_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_STATUS, st)
+}
+
+fn bx64_slot_disp(r: i32) i32 {
+    return 0 - 8 * (r + 1)
+}
+
+fn bx64_param_int_reg(idx: i32) i32 {
+    if idx == 0 { return 7 } // edi
+    if idx == 1 { return 6 } // esi
+    if idx == 2 { return 2 } // edx
+    if idx == 3 { return 1 } // ecx
+    if idx == 4 { return 8 } // r8d
+    return 9                 // r9d
+}
+
+fn bx64_param_spill_bytes(idx: i32, is_f32: bool) i32 {
+    if is_f32 { return 8 }
+    if idx >= 4 { return 7 }
+    return 6
+}
+
+fn bx64_put_u8(wb: i32, bp: i32, byte_val: u32) i32 {
+    let wi = wb + (bp >> 2)
+    let sh = ((bp & 3) * 8) as u32
+    let v = byte_val & 255u
+    if sh == 0u {
+        shader_buffer_store_i32(BIR_BUF_OUT_CODE, wi, v as i32)
+    } else {
+        let prev = shader_buffer_i32(BIR_BUF_OUT_CODE, wi) as u32
+        let mask = ~(255u << sh)
+        shader_buffer_store_i32(BIR_BUF_OUT_CODE, wi, ((prev & mask) | (v << sh)) as i32)
+    }
+    return bp + 1
+}
+
+fn bx64_put_i32(wb: i32, bp: i32, v: i32) i32 {
+    let u = v as u32
+    let p = bx64_put_u8(wb, bp, u & 255u)
+    p = bx64_put_u8(wb, p, (u >> 8u) & 255u)
+    p = bx64_put_u8(wb, p, (u >> 16u) & 255u)
+    return bx64_put_u8(wb, p, (u >> 24u) & 255u)
+}
+
+fn bx64_modrm_rbp_d32(reg: i32) u32 {
+    return (0x85u | (((reg & 7) as u32) << 3u))
+}
+
+fn bx64_put_ld_reg(wb: i32, bp: i32, reg: i32, slot: i32) i32 {
+    let p = bp
+    if reg >= 8 { p = bx64_put_u8(wb, p, 0x44u) }
+    p = bx64_put_u8(wb, p, 0x8bu)
+    p = bx64_put_u8(wb, p, bx64_modrm_rbp_d32(reg))
+    return bx64_put_i32(wb, p, bx64_slot_disp(slot))
+}
+
+fn bx64_put_st_reg(wb: i32, bp: i32, reg: i32, slot: i32) i32 {
+    let p = bp
+    if reg >= 8 { p = bx64_put_u8(wb, p, 0x44u) }
+    p = bx64_put_u8(wb, p, 0x89u)
+    p = bx64_put_u8(wb, p, bx64_modrm_rbp_d32(reg))
+    return bx64_put_i32(wb, p, bx64_slot_disp(slot))
+}
+
+fn bx64_put_ld_xmm(wb: i32, bp: i32, xreg: i32, slot: i32) i32 {
+    let p = bx64_put_u8(wb, bp, 0xf3u)
+    p = bx64_put_u8(wb, p, 0x0fu)
+    p = bx64_put_u8(wb, p, 0x10u)
+    p = bx64_put_u8(wb, p, bx64_modrm_rbp_d32(xreg))
+    return bx64_put_i32(wb, p, bx64_slot_disp(slot))
+}
+
+fn bx64_put_st_xmm(wb: i32, bp: i32, xreg: i32, slot: i32) i32 {
+    let p = bx64_put_u8(wb, bp, 0xf3u)
+    p = bx64_put_u8(wb, p, 0x0fu)
+    p = bx64_put_u8(wb, p, 0x11u)
+    p = bx64_put_u8(wb, p, bx64_modrm_rbp_d32(xreg))
+    return bx64_put_i32(wb, p, bx64_slot_disp(slot))
+}
+
+fn bx64_put_epilogue(wb: i32, bp: i32) i32 {
+    let p = bx64_put_u8(wb, bp, 0x48u)
+    p = bx64_put_u8(wb, p, 0x89u)
+    p = bx64_put_u8(wb, p, 0xecu)
+    p = bx64_put_u8(wb, p, 0x5du)
+    return bx64_put_u8(wb, p, 0xc3u)
+}
+
+fn bx64_put_ret_val(wb: i32, bp: i32, a: i32, ret_f32: i32) i32 {
+    let p = bp
+    if ret_f32 != 0 {
+        if a >= 0 {
+            p = bx64_put_ld_xmm(wb, p, 0, a)
+        } else {
+            // xorps xmm0, xmm0
+            p = bx64_put_u8(wb, p, 0x0fu)
+            p = bx64_put_u8(wb, p, 0x57u)
+            p = bx64_put_u8(wb, p, 0xc0u)
+        }
+    } else {
+        if a >= 0 {
+            p = bx64_put_ld_reg(wb, p, 0, a)
+        } else {
+            // xor eax, eax
+            p = bx64_put_u8(wb, p, 0x31u)
+            p = bx64_put_u8(wb, p, 0xc0u)
+        }
+    }
+    return bx64_put_epilogue(wb, p)
+}
+
+fn bx64_icmp_cc(op: i32) u32 {
+    if op == BOP_EQ { return 0x94u }
+    if op == BOP_NE { return 0x95u }
+    if op == BOP_LT { return 0x9cu }
+    if op == BOP_LE { return 0x9eu }
+    if op == BOP_GT { return 0x9fu }
+    if op == BOP_GE { return 0x9du }
+    return 0u
+}
+
+fn bx64_alu_op(op: i32) u32 {
+    if op == BOP_ADD { return 0x03u }
+    if op == BOP_SUB { return 0x2bu }
+    if op == BOP_AND { return 0x23u }
+    if op == BOP_OR { return 0x0bu }
+    if op == BOP_XOR { return 0x33u }
+    return 0u
+}
+
+fn bx64_sse_op(op: i32) u32 {
+    if op == BOP_FADD { return 0x58u }
+    if op == BOP_FSUB { return 0x5cu }
+    if op == BOP_FMUL { return 0x59u }
+    if op == BOP_FDIV { return 0x5eu }
+    return 0u
+}
+
+fn bx64_inst_bytes(op: i32, a: i32, ret_f32: i32) i32 {
+    if op == BOP_NOP || op == BOP_ARG { return 0 }
+    if op == BOP_CONST || op == BOP_FCONST { return 10 }
+    if op == BOP_MOV { return 12 }
+    if op == BOP_NEG || op == BOP_BNOT { return 14 }
+    if op == BOP_NOT { return 20 }
+    if op == BOP_FNEG { return 17 }
+    if op == BOP_I2F { return 16 }
+    if op == BOP_F2I { return 14 }
+    if op == BOP_ADD || op == BOP_SUB || op == BOP_AND || op == BOP_OR || op == BOP_XOR { return 18 }
+    if op == BOP_MUL { return 19 }
+    if op == BOP_DIV { return 29 }
+    if op == BOP_MOD { return 31 }
+    if op == BOP_SHL || op == BOP_SHR { return 20 }
+    if op >= BOP_EQ && op <= BOP_GE { return 24 }
+    if op == BOP_LAND { return 33 }
+    if op == BOP_LOR { return 24 }
+    if op >= BOP_FADD && op <= BOP_FDIV { return 24 }
+    if op == BOP_FEQ || op == BOP_FNE { return 32 }
+    if op >= BOP_FLT && op <= BOP_FGE { return 27 }
+    if op == BOP_JMP { return 5 }
+    if op == BOP_JZ || op == BOP_JNZ { return 14 }
+    if op == BOP_RET {
+        if ret_f32 != 0 {
+            if a >= 0 { return 13 }
+            return 8
+        }
+        if a >= 0 { return 11 }
+        return 7
+    }
+    return 0
+}
+
+fn bx64_call_bytes(csig: i32, dst: i32, nargs: i32) i32 {
+    let n = 0
+    let ci = 0
+    let cf = 0
+    for k in 0 to nargs {
+        if (csig & (1 << (1 + k))) != 0 {
+            n = n + bx64_param_spill_bytes(cf, true)
+            cf = cf + 1
+        } else {
+            n = n + bx64_param_spill_bytes(ci, false)
+            ci = ci + 1
+        }
+    }
+    n = n + 5 // call rel32
+    if dst >= 0 {
+        if (csig & 1) != 0 { n = n + 8 } else { n = n + 6 }
+    }
+    return n
+}
+
+fn bx64_emit_div_mod(wb: i32, bp: i32, dst: i32, a: i32, b: i32, is_mod: bool) i32 {
+    let p = bx64_put_ld_reg(wb, bp, 0, a)
+    p = bx64_put_ld_reg(wb, p, 1, b)
+    // test ecx, ecx; jnz +4
+    p = bx64_put_u8(wb, p, 0x85u)
+    p = bx64_put_u8(wb, p, 0xc9u)
+    p = bx64_put_u8(wb, p, 0x75u)
+    p = bx64_put_u8(wb, p, 0x04u)
+    // xor eax, eax; jmp done
+    p = bx64_put_u8(wb, p, 0x31u)
+    p = bx64_put_u8(wb, p, 0xc0u)
+    p = bx64_put_u8(wb, p, 0xebu)
+    if is_mod { p = bx64_put_u8(wb, p, 0x05u) } else { p = bx64_put_u8(wb, p, 0x03u) }
+    // cdq; idiv ecx
+    p = bx64_put_u8(wb, p, 0x99u)
+    p = bx64_put_u8(wb, p, 0xf7u)
+    p = bx64_put_u8(wb, p, 0xf9u)
+    if is_mod {
+        // mov eax, edx
+        p = bx64_put_u8(wb, p, 0x89u)
+        p = bx64_put_u8(wb, p, 0xd0u)
+    }
+    return bx64_put_st_reg(wb, p, 0, dst)
+}
+
+fn bx64_emit_fcmp(wb: i32, bp: i32, op: i32, dst: i32, a: i32, b: i32) i32 {
+    let lhs = a
+    let rhs = b
+    if op == BOP_FLT || op == BOP_FLE {
+        lhs = b
+        rhs = a
+    }
+    let p = bx64_put_ld_xmm(wb, bp, 0, lhs)
+    // ucomiss xmm0, [rbp + disp(rhs)]
+    p = bx64_put_u8(wb, p, 0x0fu)
+    p = bx64_put_u8(wb, p, 0x2eu)
+    p = bx64_put_u8(wb, p, bx64_modrm_rbp_d32(0))
+    p = bx64_put_i32(wb, p, bx64_slot_disp(rhs))
+    if op == BOP_FEQ {
+        // sete al; setnp cl; and al, cl
+        p = bx64_put_u8(wb, p, 0x0fu)
+        p = bx64_put_u8(wb, p, 0x94u)
+        p = bx64_put_u8(wb, p, 0xc0u)
+        p = bx64_put_u8(wb, p, 0x0fu)
+        p = bx64_put_u8(wb, p, 0x9bu)
+        p = bx64_put_u8(wb, p, 0xc1u)
+        p = bx64_put_u8(wb, p, 0x20u)
+        p = bx64_put_u8(wb, p, 0xc8u)
+    } else if op == BOP_FNE {
+        // setne al; setp cl; or al, cl
+        p = bx64_put_u8(wb, p, 0x0fu)
+        p = bx64_put_u8(wb, p, 0x95u)
+        p = bx64_put_u8(wb, p, 0xc0u)
+        p = bx64_put_u8(wb, p, 0x0fu)
+        p = bx64_put_u8(wb, p, 0x9au)
+        p = bx64_put_u8(wb, p, 0xc1u)
+        p = bx64_put_u8(wb, p, 0x08u)
+        p = bx64_put_u8(wb, p, 0xc8u)
+    } else {
+        // seta al (FGT/FLT) or setae al (FGE/FLE)
+        p = bx64_put_u8(wb, p, 0x0fu)
+        if op == BOP_FGT || op == BOP_FLT {
+            p = bx64_put_u8(wb, p, 0x97u)
+        } else {
+            p = bx64_put_u8(wb, p, 0x93u)
+        }
+        p = bx64_put_u8(wb, p, 0xc0u)
+    }
+    // movzx eax, al
+    p = bx64_put_u8(wb, p, 0x0fu)
+    p = bx64_put_u8(wb, p, 0xb6u)
+    p = bx64_put_u8(wb, p, 0xc0u)
+    return bx64_put_st_reg(wb, p, 0, dst)
+}
+
+fn bx64_emit_expr(wb: i32, bp: i32, op: i32, dst: i32, a: i32, b: i32) i32 {
+    if op == BOP_CONST || op == BOP_FCONST {
+        // mov dword ptr [rbp + disp(dst)], imm32
+        let p = bx64_put_u8(wb, bp, 0xc7u)
+        p = bx64_put_u8(wb, p, bx64_modrm_rbp_d32(0))
+        p = bx64_put_i32(wb, p, bx64_slot_disp(dst))
+        return bx64_put_i32(wb, p, a)
+    }
+    if op == BOP_MOV {
+        let p = bx64_put_ld_reg(wb, bp, 0, a)
+        return bx64_put_st_reg(wb, p, 0, dst)
+    }
+    if op == BOP_NEG || op == BOP_BNOT {
+        let p = bx64_put_ld_reg(wb, bp, 0, a)
+        p = bx64_put_u8(wb, p, 0xf7u)
+        if op == BOP_NEG { p = bx64_put_u8(wb, p, 0xd8u) } else { p = bx64_put_u8(wb, p, 0xd0u) }
+        return bx64_put_st_reg(wb, p, 0, dst)
+    }
+    if op == BOP_NOT {
+        let p = bx64_put_ld_reg(wb, bp, 0, a)
+        p = bx64_put_u8(wb, p, 0x85u)
+        p = bx64_put_u8(wb, p, 0xc0u)
+        p = bx64_put_u8(wb, p, 0x0fu)
+        p = bx64_put_u8(wb, p, 0x94u)
+        p = bx64_put_u8(wb, p, 0xc0u)
+        p = bx64_put_u8(wb, p, 0x0fu)
+        p = bx64_put_u8(wb, p, 0xb6u)
+        p = bx64_put_u8(wb, p, 0xc0u)
+        return bx64_put_st_reg(wb, p, 0, dst)
+    }
+    if op == BOP_FNEG {
+        let p = bx64_put_ld_reg(wb, bp, 0, a)
+        p = bx64_put_u8(wb, p, 0x35u)
+        p = bx64_put_i32(wb, p, 0x80000000u as i32)
+        return bx64_put_st_reg(wb, p, 0, dst)
+    }
+    if op == BOP_I2F {
+        // cvtsi2ss xmm0, dword ptr [rbp + disp(a)]
+        let p = bx64_put_u8(wb, bp, 0xf3u)
+        p = bx64_put_u8(wb, p, 0x0fu)
+        p = bx64_put_u8(wb, p, 0x2au)
+        p = bx64_put_u8(wb, p, bx64_modrm_rbp_d32(0))
+        p = bx64_put_i32(wb, p, bx64_slot_disp(a))
+        return bx64_put_st_xmm(wb, p, 0, dst)
+    }
+    if op == BOP_F2I {
+        // cvttss2si eax, dword ptr [rbp + disp(a)]
+        let p = bx64_put_u8(wb, bp, 0xf3u)
+        p = bx64_put_u8(wb, p, 0x0fu)
+        p = bx64_put_u8(wb, p, 0x2cu)
+        p = bx64_put_u8(wb, p, bx64_modrm_rbp_d32(0))
+        p = bx64_put_i32(wb, p, bx64_slot_disp(a))
+        return bx64_put_st_reg(wb, p, 0, dst)
+    }
+    if op == BOP_MUL {
+        let p = bx64_put_ld_reg(wb, bp, 0, a)
+        p = bx64_put_u8(wb, p, 0x0fu)
+        p = bx64_put_u8(wb, p, 0xafu)
+        p = bx64_put_u8(wb, p, bx64_modrm_rbp_d32(0))
+        p = bx64_put_i32(wb, p, bx64_slot_disp(b))
+        return bx64_put_st_reg(wb, p, 0, dst)
+    }
+    if op == BOP_DIV { return bx64_emit_div_mod(wb, bp, dst, a, b, false) }
+    if op == BOP_MOD { return bx64_emit_div_mod(wb, bp, dst, a, b, true) }
+    if op == BOP_SHL || op == BOP_SHR {
+        let p = bx64_put_ld_reg(wb, bp, 0, a)
+        p = bx64_put_ld_reg(wb, p, 1, b)
+        p = bx64_put_u8(wb, p, 0xd3u)
+        if op == BOP_SHL { p = bx64_put_u8(wb, p, 0xe0u) } else { p = bx64_put_u8(wb, p, 0xf8u) }
+        return bx64_put_st_reg(wb, p, 0, dst)
+    }
+    if op == BOP_LAND {
+        let p = bx64_put_ld_reg(wb, bp, 0, a)
+        p = bx64_put_u8(wb, p, 0x85u)
+        p = bx64_put_u8(wb, p, 0xc0u)
+        p = bx64_put_u8(wb, p, 0x0fu)
+        p = bx64_put_u8(wb, p, 0x95u)
+        p = bx64_put_u8(wb, p, 0xc0u)
+        p = bx64_put_ld_reg(wb, p, 1, b)
+        p = bx64_put_u8(wb, p, 0x85u)
+        p = bx64_put_u8(wb, p, 0xc9u)
+        p = bx64_put_u8(wb, p, 0x0fu)
+        p = bx64_put_u8(wb, p, 0x95u)
+        p = bx64_put_u8(wb, p, 0xc1u)
+        p = bx64_put_u8(wb, p, 0x20u)
+        p = bx64_put_u8(wb, p, 0xc8u)
+        p = bx64_put_u8(wb, p, 0x0fu)
+        p = bx64_put_u8(wb, p, 0xb6u)
+        p = bx64_put_u8(wb, p, 0xc0u)
+        return bx64_put_st_reg(wb, p, 0, dst)
+    }
+    if op == BOP_LOR {
+        let p = bx64_put_ld_reg(wb, bp, 0, a)
+        p = bx64_put_u8(wb, p, 0x0bu)
+        p = bx64_put_u8(wb, p, bx64_modrm_rbp_d32(0))
+        p = bx64_put_i32(wb, p, bx64_slot_disp(b))
+        p = bx64_put_u8(wb, p, 0x0fu)
+        p = bx64_put_u8(wb, p, 0x95u)
+        p = bx64_put_u8(wb, p, 0xc0u)
+        p = bx64_put_u8(wb, p, 0x0fu)
+        p = bx64_put_u8(wb, p, 0xb6u)
+        p = bx64_put_u8(wb, p, 0xc0u)
+        return bx64_put_st_reg(wb, p, 0, dst)
+    }
+    if op >= BOP_FEQ && op <= BOP_FGE { return bx64_emit_fcmp(wb, bp, op, dst, a, b) }
+    let sse = bx64_sse_op(op)
+    if sse != 0u {
+        let p = bx64_put_ld_xmm(wb, bp, 0, a)
+        p = bx64_put_u8(wb, p, 0xf3u)
+        p = bx64_put_u8(wb, p, 0x0fu)
+        p = bx64_put_u8(wb, p, sse)
+        p = bx64_put_u8(wb, p, bx64_modrm_rbp_d32(0))
+        p = bx64_put_i32(wb, p, bx64_slot_disp(b))
+        return bx64_put_st_xmm(wb, p, 0, dst)
+    }
+    let cc = bx64_icmp_cc(op)
+    if cc != 0u {
+        let p = bx64_put_ld_reg(wb, bp, 0, a)
+        p = bx64_put_u8(wb, p, 0x3bu)
+        p = bx64_put_u8(wb, p, bx64_modrm_rbp_d32(0))
+        p = bx64_put_i32(wb, p, bx64_slot_disp(b))
+        p = bx64_put_u8(wb, p, 0x0fu)
+        p = bx64_put_u8(wb, p, cc)
+        p = bx64_put_u8(wb, p, 0xc0u)
+        p = bx64_put_u8(wb, p, 0x0fu)
+        p = bx64_put_u8(wb, p, 0xb6u)
+        p = bx64_put_u8(wb, p, 0xc0u)
+        return bx64_put_st_reg(wb, p, 0, dst)
+    }
+    let alu = bx64_alu_op(op)
+    if alu != 0u {
+        let p = bx64_put_ld_reg(wb, bp, 0, a)
+        p = bx64_put_u8(wb, p, alu)
+        p = bx64_put_u8(wb, p, bx64_modrm_rbp_d32(0))
+        p = bx64_put_i32(wb, p, bx64_slot_disp(b))
+        return bx64_put_st_reg(wb, p, 0, dst)
+    }
+    return bp
+}
+
+// ---- Pass 3d: count packed i32 words per function for x86_64 --------------
+fn cs_count_x86_64() void {
+    let lane = shader_global_id_x()
+    let block_count = shader_buffer_i32(BIR_BUF_META, 0)
+    if lane >= block_count { return }
+    let bid = bx64_lane_bid(lane)
+    let hb = bid * BIR_HDR_STRIDE
+    let st = shader_buffer_i32(BIR_BUF_HDRS, hb + BH_STATUS)
+    if st != BST_OK {
+        shader_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
+        bx64_store_cg(bid, 0, 0, 0, st)
+        return
+    }
+    let ic = shader_buffer_i32(BIR_BUF_HDRS, hb + BH_INST_COUNT)
+    let reg_count = shader_buffer_i32(BIR_BUF_HDRS, hb + BH_REG_COUNT)
+    let param_count = shader_buffer_i32(BIR_BUF_HDRS, hb + BH_PARAM_COUNT)
+    let my_sig = shader_buffer_i32(BIR_BUF_FNS, bid * BIR_FN_STRIDE + 3)
+    let ret_f32 = my_sig & 1
+    let p_ints = 0
+    let p_flts = 0
+    let nbytes = 11 // push rbp; mov rbp, rsp; sub rsp, imm32
+    for k in 0 to param_count {
+        if (my_sig & (1 << (1 + k))) != 0 {
+            nbytes = nbytes + bx64_param_spill_bytes(p_flts, true)
+            p_flts = p_flts + 1
+        } else {
+            nbytes = nbytes + bx64_param_spill_bytes(p_ints, false)
+            p_ints = p_ints + 1
+        }
+    }
+    if param_count > 14 || p_ints > 6 || p_flts > 8 {
+        shader_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
+        bx64_store_cg(bid, 0, 0, 0, BST_FALLBACK)
+        return
+    }
+    let mb = BIR_META_HDR + bid * BIR_META_STRIDE
+    let out_base = shader_buffer_i32(BIR_BUF_META, mb + 2)
+    for pc in 0 to ic {
+        let ip = (out_base + pc) * BIR_INST_STRIDE
+        let op = shader_buffer_i32(BIR_BUF_INSTS, ip)
+        let dst = shader_buffer_i32(BIR_BUF_INSTS, ip + 1)
+        let a = shader_buffer_i32(BIR_BUF_INSTS, ip + 2)
+        let b = shader_buffer_i32(BIR_BUF_INSTS, ip + 3)
+        if op == BOP_CALL {
+            if a < 0 || a >= block_count || b < 0 || b > 14 {
+                shader_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
+                bx64_store_cg(bid, 0, 0, 0, BST_FALLBACK)
+                return
+            }
+            let csig = shader_buffer_i32(BIR_BUF_FNS, a * BIR_FN_STRIDE + 3)
+            let ci = 0
+            let cf = 0
+            for k in 0 to b {
+                if (csig & (1 << (1 + k))) != 0 { cf = cf + 1 } else { ci = ci + 1 }
+            }
+            if ci > 6 || cf > 8 {
+                shader_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
+                bx64_store_cg(bid, 0, 0, 0, BST_FALLBACK)
+                return
+            }
+            nbytes = nbytes + bx64_call_bytes(csig, dst, b)
+        } else {
+            nbytes = nbytes + bx64_inst_bytes(op, a, ret_f32)
+        }
+    }
+    if ret_f32 != 0 { nbytes = nbytes + 8 } else { nbytes = nbytes + 7 }
+    let base_regs = reg_count
+    if param_count > base_regs { base_regs = param_count }
+    if base_regs < 1 { base_regs = 1 }
+    let frame_bytes = ((base_regs * 8 + 15) / 16) * 16
+    shader_buffer_store_i32(BIR_BUF_SIZES, bid, (nbytes + 3) / 4)
+    bx64_store_cg(bid, nbytes, frame_bytes, param_count, BST_OK)
+}
+
+// ---- Pass 4d: emit x86_64 machine bytes + GPU-parallel CALL rel32 patch ---
+fn cs_emit_x86_64() void {
+    let lane = shader_global_id_x()
+    let block_count = shader_buffer_i32(BIR_BUF_META, 0)
+    if lane >= block_count { return }
+    let bid = bx64_lane_bid(lane)
+    let cb = bid * BIR_CG_STRIDE
+    if shader_buffer_i32(BIR_BUF_CG_META, cb + BCG_STATUS) != BST_OK { return }
+    let hb = bid * BIR_HDR_STRIDE
+    let ic = shader_buffer_i32(BIR_BUF_HDRS, hb + BH_INST_COUNT)
+    let frame_bytes = shader_buffer_i32(BIR_BUF_CG_META, cb + BCG_REGS)
+    let param_count = shader_buffer_i32(BIR_BUF_CG_META, cb + BCG_EXTRA)
+    let my_sig = shader_buffer_i32(BIR_BUF_FNS, bid * BIR_FN_STRIDE + 3)
+    let ret_f32 = my_sig & 1
+    let mb = BIR_META_HDR + bid * BIR_META_STRIDE
+    let out_base = shader_buffer_i32(BIR_BUF_META, mb + 2)
+    let wb = shader_buffer_i32(BIR_BUF_OFFSETS, bid)
+    let fb_bytes = wb * 4
+
+    let pc_off = [i32](129)
+    let arg_regs = [i32](16)
+    for i in 0 to 129 { pc_off[i] = 0 }
+    for i in 0 to 16 { arg_regs[i] = 0 }
+
+    let acc = 11
+    let pi = 0
+    let pf = 0
+    for k in 0 to param_count {
+        if (my_sig & (1 << (1 + k))) != 0 {
+            acc = acc + bx64_param_spill_bytes(pf, true)
+            pf = pf + 1
+        } else {
+            acc = acc + bx64_param_spill_bytes(pi, false)
+            pi = pi + 1
+        }
+    }
+    for pc in 0 to ic {
+        pc_off[pc] = acc
+        let ip = (out_base + pc) * BIR_INST_STRIDE
+        let op = shader_buffer_i32(BIR_BUF_INSTS, ip)
+        let dst = shader_buffer_i32(BIR_BUF_INSTS, ip + 1)
+        let a = shader_buffer_i32(BIR_BUF_INSTS, ip + 2)
+        let b = shader_buffer_i32(BIR_BUF_INSTS, ip + 3)
+        if op == BOP_CALL {
+            let csig = shader_buffer_i32(BIR_BUF_FNS, a * BIR_FN_STRIDE + 3)
+            acc = acc + bx64_call_bytes(csig, dst, b)
+        } else {
+            acc = acc + bx64_inst_bytes(op, a, ret_f32)
+        }
+    }
+    pc_off[ic] = acc
+
+    // Prologue: push rbp; mov rbp, rsp; sub rsp, frame_bytes
+    let bp = bx64_put_u8(wb, 0, 0x55u)
+    bp = bx64_put_u8(wb, bp, 0x48u)
+    bp = bx64_put_u8(wb, bp, 0x89u)
+    bp = bx64_put_u8(wb, bp, 0xe5u)
+    bp = bx64_put_u8(wb, bp, 0x48u)
+    bp = bx64_put_u8(wb, bp, 0x81u)
+    bp = bx64_put_u8(wb, bp, 0xecu)
+    bp = bx64_put_i32(wb, bp, frame_bytes)
+
+    pi = 0
+    pf = 0
+    for k in 0 to param_count {
+        if (my_sig & (1 << (1 + k))) != 0 {
+            bp = bx64_put_st_xmm(wb, bp, pf, k)
+            pf = pf + 1
+        } else {
+            bp = bx64_put_st_reg(wb, bp, bx64_param_int_reg(pi), k)
+            pi = pi + 1
+        }
+    }
+
+    let pending = 0
+    for pc in 0 to ic {
+        let ip = (out_base + pc) * BIR_INST_STRIDE
+        let op = shader_buffer_i32(BIR_BUF_INSTS, ip)
+        let dst = shader_buffer_i32(BIR_BUF_INSTS, ip + 1)
+        let a = shader_buffer_i32(BIR_BUF_INSTS, ip + 2)
+        let b = shader_buffer_i32(BIR_BUF_INSTS, ip + 3)
+        if op == BOP_NOP { continue }
+        if op == BOP_ARG {
+            if pending < 16 {
+                arg_regs[pending] = a
+                pending = pending + 1
+            }
+            continue
+        }
+        if op == BOP_CALL {
+            let csig = shader_buffer_i32(BIR_BUF_FNS, a * BIR_FN_STRIDE + 3)
+            let abase = pending - b
+            if abase < 0 { abase = 0 }
+            let ci = 0
+            let cf = 0
+            for k in 0 to b {
+                let ar = 0
+                if abase + k < pending { ar = arg_regs[abase + k] }
+                if (csig & (1 << (1 + k))) != 0 {
+                    bp = bx64_put_ld_xmm(wb, bp, cf, ar)
+                    cf = cf + 1
+                } else {
+                    bp = bx64_put_ld_reg(wb, bp, bx64_param_int_reg(ci), ar)
+                    ci = ci + 1
+                }
+            }
+            pending = 0
+            let callee_bytes = shader_buffer_i32(BIR_BUF_OFFSETS, a) * 4
+            let rel32 = callee_bytes - (fb_bytes + bp + 5)
+            bp = bx64_put_u8(wb, bp, 0xe8u)
+            bp = bx64_put_i32(wb, bp, rel32)
+            if dst >= 0 {
+                if (csig & 1) != 0 {
+                    bp = bx64_put_st_xmm(wb, bp, 0, dst)
+                } else {
+                    bp = bx64_put_st_reg(wb, bp, 0, dst)
+                }
+            }
+            continue
+        }
+        if op == BOP_JMP {
+            let tgt = pc_off[ic]
+            if a >= 0 && a <= ic { tgt = pc_off[a] }
+            bp = bx64_put_u8(wb, bp, 0xe9u)
+            bp = bx64_put_i32(wb, bp, tgt - (bp + 4))
+            continue
+        }
+        if op == BOP_JZ || op == BOP_JNZ {
+            let tgt = pc_off[ic]
+            if b >= 0 && b <= ic { tgt = pc_off[b] }
+            bp = bx64_put_ld_reg(wb, bp, 0, a)
+            bp = bx64_put_u8(wb, bp, 0x85u)
+            bp = bx64_put_u8(wb, bp, 0xc0u)
+            bp = bx64_put_u8(wb, bp, 0x0fu)
+            if op == BOP_JZ {
+                bp = bx64_put_u8(wb, bp, 0x84u)
+            } else {
+                bp = bx64_put_u8(wb, bp, 0x85u)
+            }
+            bp = bx64_put_i32(wb, bp, tgt - (bp + 4))
+            continue
+        }
+        if op == BOP_RET {
+            bp = bx64_put_ret_val(wb, bp, a, ret_f32)
+            continue
+        }
+        bp = bx64_emit_expr(wb, bp, op, dst, a, b)
+    }
+
+    bp = bx64_put_ret_val(wb, bp, -1, ret_f32)
+    loop (bp & 3) != 0 {
+        bp = bx64_put_u8(wb, bp, 0x90u)
+    }
+}

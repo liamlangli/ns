@@ -10,8 +10,14 @@ use interp
 use block_ir
 use block_index
 use block_cpu
+use block_codegen_cpu
+use block_wasm_cpu
+use block_x64_cpu
 use block_gpu
 use block_vm
+use block_emit
+use block_emit_x64
+use block_hetero
 use bench
 
 fn demo_sample() str {
@@ -109,7 +115,232 @@ fn run_demo() i32 {
     return 0
 }
 
-fn cmd_compile(path: str, mode: str) i32 {
+fn cmd_build_target_ex(path: str, target: i32, out_path: str, obj_only: bool, elf_only: bool, mode: str) i32 {
+    let src = os_read_file(path)
+    if src.len == 0 {
+        print(`nsc: could not read {path}\n`)
+        return 1
+    }
+    let bm = bidx_index_source(src, BIR_MAX_INSTS)
+    let cpu_i = bidx_alloc_insts(bm)
+    let cpu_h = bidx_alloc_headers(bm)
+    let cpu_sz = bidx_alloc_sizes(bm)
+    let cpu_off = bidx_alloc_offsets(bm)
+    let cpu_cg = bidx_alloc_cg_meta(bm)
+    let cpu_code = [i32](0)
+
+    let gpu_i = bidx_alloc_insts(bm)
+    let gpu_h = bidx_alloc_headers(bm)
+    let gpu_off = bidx_alloc_offsets(bm)
+    let gpu_cg = bidx_alloc_cg_meta(bm)
+    let gpu_code = [i32](0)
+
+    let use_cpu = mode == "cpu" || mode == "verify"
+    let use_gpu = mode == "gpu" || mode == "verify"
+    if use_cpu {
+        bcpu_compile_all(bm, cpu_i, cpu_h)
+        if target == BIR_TARGET_AARCH64 {
+            cpu_code = bcg_cpu_emit_aarch64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
+        } else if target == BIR_TARGET_WASM {
+            cpu_code = bcg_cpu_emit_wasm(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
+        } else if target == BIR_TARGET_X86_64 {
+            cpu_code = bcg_cpu_emit_x86_64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
+        } else {
+            cpu_code = bcg_cpu_emit_nsc(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
+        }
+    }
+    let ran_gpu = false
+    if use_gpu {
+        if bgpu_init() {
+            gpu_code = bgpu_compile_and_emit(bm, target, gpu_i, gpu_h, gpu_off, gpu_cg)
+            if gpu_code.len > 0 { ran_gpu = true }
+            bgpu_shutdown()
+        } else {
+            print("nsc: GPU unavailable, falling back to CPU\n")
+            if !use_cpu {
+                bcpu_compile_all(bm, cpu_i, cpu_h)
+                if target == BIR_TARGET_AARCH64 {
+                    cpu_code = bcg_cpu_emit_aarch64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
+                } else if target == BIR_TARGET_WASM {
+                    cpu_code = bcg_cpu_emit_wasm(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
+                } else if target == BIR_TARGET_X86_64 {
+                    cpu_code = bcg_cpu_emit_x86_64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
+                } else {
+                    cpu_code = bcg_cpu_emit_nsc(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
+                }
+                use_cpu = true
+            }
+        }
+    }
+    if use_gpu && !ran_gpu && !use_cpu {
+        print("nsc: GPU codegen failed\n")
+        return 1
+    }
+    if mode == "verify" && ran_gpu && use_cpu {
+        let ir_ok = bbench_verify_parity(bm, cpu_i, cpu_h, gpu_i, gpu_h)
+        let cg_ok = bbench_verify_code_parity("cli", cpu_off, cpu_cg, cpu_code, gpu_off, gpu_cg, gpu_code, bm.block_count)
+        if !ir_ok || !cg_ok { return 1 }
+    }
+
+    let hdrs = cpu_h
+    let offsets = cpu_off
+    let cg_meta = cpu_cg
+    let code = cpu_code
+    if ran_gpu && mode != "cpu" {
+        hdrs = gpu_h
+        offsets = gpu_off
+        cg_meta = gpu_cg
+        code = gpu_code
+    }
+
+    let n_ok = 0
+    let n_fb = 0
+    let n_err = 0
+    for bid in 0 to bm.block_count {
+        let st = cg_meta[bid * BIR_CG_STRIDE + BCG_STATUS]
+        if st == BST_OK {
+            n_ok = n_ok + 1
+        } else if st == BST_FALLBACK {
+            print(`nsc: fallback fn {bm.fn_names[bid]} (status={bir_status_name(hdrs[bid * BIR_HDR_STRIDE + BH_STATUS])})\n`)
+            n_fb = n_fb + 1
+        } else {
+            print(`nsc: error fn {bm.fn_names[bid]}\n`)
+            n_err = n_err + 1
+        }
+    }
+    if n_fb > 0 || n_err > 0 {
+        print(`nsc: cannot emit {out_path} (ok={n_ok} fallback={n_fb} error={n_err})\n`)
+        return 1
+    }
+
+    if target == BIR_TARGET_NSC {
+        if !bemit_write_nsc(out_path, bm, offsets, cg_meta, code) {
+            print(`nsc: failed to write {out_path}\n`)
+            return 1
+        }
+        print(`nsc build-nsc {path} -> {out_path}: blocks={n_ok} words={offsets[bm.block_count]} gpu={ran_gpu}\n`)
+        return 0
+    }
+    if target == BIR_TARGET_WASM {
+        if !bemit_write_wasm(out_path, bm, offsets, cg_meta, code) {
+            print(`nsc: failed to write {out_path}\n`)
+            return 1
+        }
+        print(`nsc build-wasm {path} -> {out_path}: blocks={n_ok} words={offsets[bm.block_count]} gpu={ran_gpu}\n`)
+        return 0
+    }
+    if target == BIR_TARGET_X86_64 {
+        if elf_only {
+            if !bemit_write_elf64_x86_64(out_path, bm, offsets, cg_meta, code) {
+                print(`nsc: failed to write {out_path}\n`)
+                return 1
+            }
+            print(`nsc build-elf {path} -> {out_path}: blocks={n_ok} words={offsets[bm.block_count]} gpu={ran_gpu}\n`)
+            return 0
+        }
+        if obj_only {
+            if !bemit_write_macho_x86_64(out_path, bm, offsets, code) {
+                print(`nsc: failed to write {out_path}\n`)
+                return 1
+            }
+            print(`nsc build-x64 {path} -> {out_path}: blocks={n_ok} words={offsets[bm.block_count]} gpu={ran_gpu}\n`)
+            return 0
+        }
+        let xobj_path = `{out_path}.o`
+        if !bemit_write_macho_x86_64(xobj_path, bm, offsets, code) {
+            print(`nsc: failed to write {xobj_path}\n`)
+            return 1
+        }
+        let xlinked = bemit_link_macos_x86_64(xobj_path, out_path)
+        let _xrm = os_remove_path(xobj_path)
+        if !xlinked {
+            print(`nsc: failed to link {out_path}\n`)
+            return 1
+        }
+        print(`nsc build-x64 {path} -> {out_path}: blocks={n_ok} words={offsets[bm.block_count]} gpu={ran_gpu}\n`)
+        return 0
+    }
+
+    if obj_only {
+        if !bemit_write_macho_arm64(out_path, bm, offsets, code) {
+            print(`nsc: failed to write {out_path}\n`)
+            return 1
+        }
+        print(`nsc build-aot {path} -> {out_path}: blocks={n_ok} words={offsets[bm.block_count]} gpu={ran_gpu}\n`)
+        return 0
+    }
+
+    let obj_path = `{out_path}.o`
+    if !bemit_write_macho_arm64(obj_path, bm, offsets, code) {
+        print(`nsc: failed to write {obj_path}\n`)
+        return 1
+    }
+    let linked = bemit_link_macos_arm64(obj_path, out_path)
+    let _rm = os_remove_path(obj_path)
+    if !linked {
+        print(`nsc: failed to link {out_path}\n`)
+        return 1
+    }
+    print(`nsc build-aot {path} -> {out_path}: blocks={n_ok} words={offsets[bm.block_count]} gpu={ran_gpu}\n`)
+    return 0
+}
+
+fn cmd_build_target(path: str, target: i32, out_path: str, obj_only: bool, mode: str) i32 {
+    return cmd_build_target_ex(path, target, out_path, obj_only, false, mode)
+}
+
+fn cmd_compile_hetero(path: str, mode: str) i32 {
+    let src = os_read_file(path)
+    if src.len == 0 {
+        print(`nsc: could not read {path}\n`)
+        return 1
+    }
+    let use_gpu = mode != "cpu"
+    let has_gpu = false
+    if use_gpu { has_gpu = bgpu_init() }
+    let res = bhet_compile_module(src, has_gpu)
+    if has_gpu { bgpu_shutdown() }
+    let n_ok = 0
+    let n_fb = 0
+    let n_err = 0
+    let folded = 0
+    let dce = 0
+    for bid in 0 to res.block_count {
+        let hb = bid * BIR_HDR_STRIDE
+        let st = res.hdrs[hb + BH_STATUS]
+        if st == BST_OK { n_ok = n_ok + 1 }
+        if st == BST_FALLBACK { n_fb = n_fb + 1 }
+        if st == BST_ERROR { n_err = n_err + 1 }
+        folded = folded + res.hdrs[hb + BH_FOLDED]
+        dce = dce + res.hdrs[hb + BH_DCE]
+    }
+    print(`nsc compile --hetero {path}: blocks={res.block_count} ok={n_ok} fallback={n_fb} error={n_err} gpu={bhet_last_gpu_blocks} preempt={bhet_last_cpu_preempt_blocks} rescue={bhet_last_cpu_rescue_blocks} submit={bbench_fmt2(bhet_last_gpu_submit_ms)}ms overlap={bbench_fmt2(bhet_last_cpu_overlap_ms)}ms wait={bbench_fmt2(bhet_last_gpu_wait_ms)}ms total={bbench_fmt2(bhet_last_total_ms)}ms folded={folded} dce={dce}\n`)
+    if n_err == 0 { return 0 }
+    return 1
+}
+
+fn cmd_compile(path: str, mode: str, nsc_out: str, aot_out: str, obj_out: str, wasm_out: str, x64_out: str, elf_out: str, hetero: bool) i32 {
+    if nsc_out.len > 0 {
+        return cmd_build_target(path, BIR_TARGET_NSC, nsc_out, false, mode)
+    }
+    if wasm_out.len > 0 {
+        return cmd_build_target(path, BIR_TARGET_WASM, wasm_out, false, mode)
+    }
+    if elf_out.len > 0 {
+        return cmd_build_target_ex(path, BIR_TARGET_X86_64, elf_out, false, true, mode)
+    }
+    if x64_out.len > 0 {
+        return cmd_build_target_ex(path, BIR_TARGET_X86_64, x64_out, false, false, mode)
+    }
+    if obj_out.len > 0 {
+        return cmd_build_target(path, BIR_TARGET_AARCH64, obj_out, true, mode)
+    }
+    if aot_out.len > 0 {
+        return cmd_build_target(path, BIR_TARGET_AARCH64, aot_out, false, mode)
+    }
+    if hetero {
+        return cmd_compile_hetero(path, mode)
+    }
     let src = os_read_file(path)
     if src.len == 0 {
         print(`nsc: could not read {path}\n`)
@@ -203,8 +434,13 @@ fn print_usage() void {
     print("nsc — GPU-accelerated Nanoscript compiler (written in Nanoscript)\n")
     print("usage:\n")
     print("  nsc demo                           run 4-stage + GPU block compiler demo\n")
-    print("  nsc bench [--quick] [--repeats N]  benchmark GPU vs CPU block compilation\n")
-    print("  nsc compile <file> [--cpu|--gpu|--verify]\n")
+    print("  nsc bench [--quick] [--repeats N]  benchmark GPU vs CPU block compilation + codegen\n")
+    print("  nsc compile <file> [--cpu|--gpu|--verify] [--hetero] [--nsc <out.nsc>] [--wasm <out.wasm>] [--aot <out>] [--obj <out.o>] [--x64 <out>] [--elf <out.o>]\n")
+    print("  nsc build-nsc <file> [-o <out.nsc>] [--cpu|--gpu|--verify]\n")
+    print("  nsc build-wasm <file> [-o <out.wasm>] [--cpu|--gpu|--verify]\n")
+    print("  nsc build-aot <file> [-o <out>] [--obj] [--cpu|--gpu|--verify]\n")
+    print("  nsc build-x64 <file> [-o <out>] [--obj] [--elf] [--cpu|--gpu|--verify]\n")
+    print("  nsc build-elf <file> [-o <out.o>] [--cpu|--gpu|--verify]\n")
     print("  nsc check <file>                   run front-end check (lex/parse/check)\n")
     print("  nsc run <file>                     run via self-hosted interpreter\n")
     print("  nsc --help                         show this help\n")
@@ -255,13 +491,98 @@ fn main() i32 {
     }
     if cmd == "compile" && argc >= 2 {
         let mode = "verify"
-        if argc >= 3 {
-            let flag = arg_at(2)
-            if flag == "--cpu" { mode = "cpu" }
-            if flag == "--gpu" { mode = "gpu" }
-            if flag == "--verify" { mode = "verify" }
+        let hetero = false
+        let nsc_out = ""
+        let aot_out = ""
+        let obj_out = ""
+        let wasm_out = ""
+        let x64_out = ""
+        let elf_out = ""
+        let i = 2
+        loop i < argc {
+            let a = arg_at(i)
+            if a == "--cpu" {
+                mode = "cpu"
+                i = i + 1
+            } else if a == "--gpu" {
+                mode = "gpu"
+                i = i + 1
+            } else if a == "--verify" {
+                mode = "verify"
+                i = i + 1
+            } else if a == "--hetero" {
+                hetero = true
+                i = i + 1
+            } else if a == "--nsc" && i + 1 < argc {
+                nsc_out = arg_at(i + 1)
+                i = i + 2
+            } else if a == "--wasm" && i + 1 < argc {
+                wasm_out = arg_at(i + 1)
+                i = i + 2
+            } else if a == "--aot" && i + 1 < argc {
+                aot_out = arg_at(i + 1)
+                i = i + 2
+            } else if a == "--obj" && i + 1 < argc {
+                obj_out = arg_at(i + 1)
+                i = i + 2
+            } else if a == "--x64" && i + 1 < argc {
+                x64_out = arg_at(i + 1)
+                i = i + 2
+            } else if a == "--elf" && i + 1 < argc {
+                elf_out = arg_at(i + 1)
+                i = i + 2
+            } else {
+                i = i + 1
+            }
         }
-        return cmd_compile(arg_at(1), mode)
+        return cmd_compile(arg_at(1), mode, nsc_out, aot_out, obj_out, wasm_out, x64_out, elf_out, hetero)
+    }
+    if (cmd == "build-nsc" || cmd == "build-aot" || cmd == "build-wasm" || cmd == "build-x64" || cmd == "build-elf") && argc >= 2 {
+        let target = BIR_TARGET_NSC
+        let out_path = "bin/a.nsc"
+        let obj_only = false
+        let elf_only = false
+        let mode = "gpu"
+        if cmd == "build-aot" {
+            target = BIR_TARGET_AARCH64
+            out_path = "bin/a.out"
+        } else if cmd == "build-wasm" {
+            target = BIR_TARGET_WASM
+            out_path = "bin/a.wasm"
+        } else if cmd == "build-x64" {
+            target = BIR_TARGET_X86_64
+            out_path = "bin/a.x64"
+        } else if cmd == "build-elf" {
+            target = BIR_TARGET_X86_64
+            out_path = "bin/a.o"
+            elf_only = true
+        }
+        let i = 2
+        loop i < argc {
+            let a = arg_at(i)
+            if a == "-o" && i + 1 < argc {
+                out_path = arg_at(i + 1)
+                i = i + 2
+            } else if a == "--obj" {
+                obj_only = true
+                i = i + 1
+            } else if a == "--elf" {
+                elf_only = true
+                i = i + 1
+            } else if a == "--cpu" {
+                mode = "cpu"
+                i = i + 1
+            } else if a == "--gpu" {
+                mode = "gpu"
+                i = i + 1
+            } else if a == "--verify" {
+                mode = "verify"
+                i = i + 1
+            } else {
+                i = i + 1
+            }
+        }
+        return cmd_build_target_ex(arg_at(1), target, out_path, obj_only, elf_only, mode)
     }
     if cmd == "check" && argc >= 2 {
         return cmd_check_or_run(arg_at(1), false)

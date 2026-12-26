@@ -1,0 +1,352 @@
+// nsc/test/sroa_test.ns
+// Unit, parity, cross-target shader, DCE, VM, GPU, and E2E tests for flat
+// struct GPU SROA (Scalar Replacement of Aggregates) in nsc.
+
+use std
+use os
+use shader
+use block_ir
+use block_index
+use block_kernel
+use block_cpu
+use block_gpu
+use block_emit
+use block_vm
+use harness
+
+fn find_ns_exe() str {
+    let env_ns = os_env("NS_EXECUTABLE")
+    if env_ns.len > 0 && os_path_kind(env_ns) == 1 { return env_ns }
+    if os_path_kind("bin/ns") == 1 { return "bin/ns" }
+    return "ns"
+}
+
+fn sroa_program_source(include_self_check: bool) str {
+    let s = "struct vec2 {\n"
+    s = s + "    x: f32,\n"
+    s = s + "    y: f32\n"
+    s = s + "}\n"
+    s = s + "struct point_i {\n"
+    s = s + "    x: i32,\n"
+    s = s + "    y: i32\n"
+    s = s + "}\n"
+    s = s + "struct particle {\n"
+    s = s + "    x: f32,\n"
+    s = s + "    y: f32,\n"
+    s = s + "    id: i32,\n"
+    s = s + "    active: bool\n"
+    s = s + "}\n"
+    s = s + "fn dot(a: vec2, b: vec2) f32 {\n"
+    s = s + "    return a.x * b.x + a.y * b.y\n"
+    s = s + "}\n"
+    s = s + "fn dot_via_helper(u: vec2, v: vec2) f32 {\n"
+    s = s + "    return dot(u, v)\n"
+    s = s + "}\n"
+    s = s + "fn test_inits() f32 {\n"
+    s = s + "    let a = vec2 { 3.0, 4.0 }\n"
+    s = s + "    let b: vec2 = vec2 { y: 2.0, x: 1.0 }\n"
+    s = s + "    let c = vec2(5.0, 6.0)\n"
+    s = s + "    let d = vec2 {\n"
+    s = s + "        x: 1.5,\n"
+    s = s + "        y: 2.5,\n"
+    s = s + "    }\n"
+    s = s + "    return dot(a, b) + dot(c, d)\n"
+    s = s + "}\n"
+    s = s + "fn test_int_struct_and_copy(ax: i32, ay: i32) i32 {\n"
+    s = s + "    let p = point_i { ax, ay }\n"
+    s = s + "    let q = p\n"
+    s = s + "    q.x = 100\n"
+    s = s + "    q.y += 5\n"
+    s = s + "    let r = point_i(1, 2)\n"
+    s = s + "    r = p\n"
+    s = s + "    r.x += 10\n"
+    s = s + "    return p.x * 1000 + p.y * 100 + (q.x - r.x) + (q.y - r.y)\n"
+    s = s + "}\n"
+    s = s + "fn test_f32_mutate(vx: f32, vy: f32) f32 {\n"
+    s = s + "    let p: vec2 = vec2 { x: vx, y: vy }\n"
+    s = s + "    let q = p\n"
+    s = s + "    q.x *= 2.0\n"
+    s = s + "    q.y -= 1.0\n"
+    s = s + "    p.x += 3.0\n"
+    s = s + "    return p.x + p.y + q.x + q.y\n"
+    s = s + "}\n"
+    s = s + "fn mix_particle(p: particle, bias: f32) f32 {\n"
+    s = s + "    if p.active {\n"
+    s = s + "        return p.x + p.y + (p.id as f32) + bias\n"
+    s = s + "    }\n"
+    s = s + "    return 0.0\n"
+    s = s + "}\n"
+    s = s + "fn run_particle() f32 {\n"
+    s = s + "    let pt = particle { x: 1.5, y: 2.5, id: 4, active: true }\n"
+    s = s + "    return mix_particle(pt, 2.0)\n"
+    s = s + "}\n"
+    s = s + "fn calc() i32 {\n"
+    s = s + "    let s1 = test_inits() as i32\n"
+    s = s + "    let s2 = test_int_struct_and_copy(3, 4)\n"
+    s = s + "    let s3 = test_f32_mutate(2.0, 5.0) as i32\n"
+    s = s + "    let s4 = run_particle() as i32\n"
+    s = s + "    let u = vec2(2.0, 3.0)\n"
+    s = s + "    let v = vec2(4.0, 5.0)\n"
+    s = s + "    let s5 = dot_via_helper(u, v) as i32\n"
+    s = s + "    return s1 + (s2 - 3400) + s3 + s4 + s5\n"
+    s = s + "}\n"
+    if include_self_check {
+        s = s + "fn main() i32 {\n"
+        s = s + "    let r = calc()\n"
+        s = s + "    if r != 176 { return 1 / (r - r) }\n"
+        s = s + "    return 0\n"
+        s = s + "}\n"
+    } else {
+        s = s + "fn main() i32 { return calc() }\n"
+    }
+    return s
+}
+
+fn test_shader_targets() void {
+    print("test_shader_targets\n")
+    let targets = ["msl", "glsl", "hlsl", "wgsl"]
+    for t in targets {
+        expect(shader_transpile_stage(cs_compile_block, t, "compute").len > 0, `cs_compile_block transpiles to {t}`)
+        expect(shader_transpile_stage(cs_optimize_block, t, "compute").len > 0, `cs_optimize_block transpiles to {t}`)
+    }
+}
+
+fn test_struct_indexing_and_fallbacks() void {
+    print("test_struct_indexing_and_fallbacks\n")
+    let src = "fn fwd(a: pair) i32 { return a.lo + a.hi }\n"
+    src = src + "struct pair { lo: i32, hi: i32 }\n"
+    src = src + "struct mixed { a: f32, b: i32, c: u8, d: u16, e: u32, f: u64, g: i64, h: bool }\n"
+    src = src + "struct bad_str { s: str, n: i32 }\n"
+    src = src + "struct bad_nested { p: pair }\n"
+    src = src + "struct bad_arr { a: [i32] }\n"
+    src = src + "struct bad_empty { }\n"
+    src = src + "struct bad_nine { f0: i32, f1: i32, f2: i32, f3: i32, f4: i32, f5: i32, f6: i32, f7: i32, f8: i32 }\n"
+    src = src + "fn use_mixed(m: mixed) f32 { return m.a + (m.b as f32) }\n"
+    src = src + "fn ret_pair(x: i32) pair { return pair { x, x } }\n"
+    src = src + "fn use_bad_str(b: bad_str) i32 { return b.n }\n"
+    src = src + "fn use_bad_nested(b: bad_nested) i32 { return 0 }\n"
+    src = src + "fn use_bad_arr(b: bad_arr) i32 { return 0 }\n"
+    src = src + "fn use_bad_empty(b: bad_empty) i32 { return 0 }\n"
+    src = src + "fn use_bad_nine(b: bad_nine) i32 { return b.f0 }\n"
+
+    let bm = bidx_index_source(src, BIR_MAX_INSTS)
+    expect_eq(bm.struct_table[0], 2, "only 2 valid flat structs indexed")
+
+    let fwd_id = bvm_find_fn(bm, "fwd")
+    let mix_id = bvm_find_fn(bm, "use_mixed")
+    expect_eq(bm.fn_table[fwd_id * BIR_FN_STRIDE + 2], 2, "fwd flattened param count == 2")
+    expect_eq(bm.fn_table[fwd_id * BIR_FN_STRIDE + 3], 0, "fwd sig mask == 0 (all int)")
+    // mixed has return f32 (bit 0) and field a: f32 (param slot 0 -> bit 1)
+    expect_eq(bm.fn_table[mix_id * BIR_FN_STRIDE + 2], 8, "use_mixed flattened param count == 8")
+    expect_eq(bm.fn_table[mix_id * BIR_FN_STRIDE + 3], 3, "use_mixed sig mask == 3 (ret + f0)")
+
+    let insts = bidx_alloc_insts(bm)
+    let hdrs = bidx_alloc_headers(bm)
+    bcpu_compile_all(bm, insts, hdrs)
+
+    expect_eq(hdrs[fwd_id * BIR_HDR_STRIDE + BH_STATUS], BST_OK, "forward-ref struct param ok")
+    expect_eq(hdrs[mix_id * BIR_HDR_STRIDE + BH_STATUS], BST_OK, "8-field mixed scalar struct param ok")
+    expect_eq(hdrs[bvm_find_fn(bm, "ret_pair") * BIR_HDR_STRIDE + BH_STATUS], BST_FALLBACK, "struct return falls back")
+    expect_eq(hdrs[bvm_find_fn(bm, "use_bad_str") * BIR_HDR_STRIDE + BH_STATUS], BST_FALLBACK, "str field struct falls back")
+    expect_eq(hdrs[bvm_find_fn(bm, "use_bad_nested") * BIR_HDR_STRIDE + BH_STATUS], BST_FALLBACK, "nested struct falls back")
+    expect_eq(hdrs[bvm_find_fn(bm, "use_bad_arr") * BIR_HDR_STRIDE + BH_STATUS], BST_FALLBACK, "array field struct falls back")
+    expect_eq(hdrs[bvm_find_fn(bm, "use_bad_empty") * BIR_HDR_STRIDE + BH_STATUS], BST_FALLBACK, "empty struct falls back")
+    expect_eq(hdrs[bvm_find_fn(bm, "use_bad_nine") * BIR_HDR_STRIDE + BH_STATUS], BST_FALLBACK, ">8 field struct falls back")
+
+    let args = [i32](2)
+    args[0] = 19
+    args[1] = 23
+    expect_eq(bvm_call(fwd_id, args, 2, bm, insts, hdrs), 42, "fwd(19, 23) == 42")
+}
+
+fn test_enum_shadow_and_dce(has_gpu: bool) void {
+    print("test_enum_shadow_and_dce\n")
+    let src = "enum p { x = 999 }\n"
+    src = src + "struct pair { x: i32, y: i32 }\n"
+    src = src + "fn shadow_enum(a: i32, b: i32) i32 {\n"
+    src = src + "    let p = pair { x: a, y: b }\n"
+    src = src + "    return p.x + p.y\n"
+    src = src + "}\n"
+    src = src + "fn dce_unused_field(a: i32, b: i32) i32 {\n"
+    src = src + "    let v = pair { x: a, y: b * 7 + 13 }\n"
+    src = src + "    return v.x\n"
+    src = src + "}\n"
+    src = src + "fn fold_const_field() i32 {\n"
+    src = src + "    let v = pair { x: 3 + 4 * 5, y: 99 }\n"
+    src = src + "    let w = pair(1 + 2, 3 * 4)\n"
+    src = src + "    return v.x + w.x + w.y\n"
+    src = src + "}\n"
+    src = src + "fn still_enum() i32 { return p.x }\n"
+
+    let bm = bidx_index_source(src, BIR_MAX_INSTS)
+    let ci = bidx_alloc_insts(bm)
+    let ch = bidx_alloc_headers(bm)
+    bcpu_compile_all(bm, ci, ch)
+
+    let sh_id = bvm_find_fn(bm, "shadow_enum")
+    let dce_id = bvm_find_fn(bm, "dce_unused_field")
+    let fold_id = bvm_find_fn(bm, "fold_const_field")
+    let en_id = bvm_find_fn(bm, "still_enum")
+
+    expect_eq(ch[sh_id * BIR_HDR_STRIDE + BH_STATUS], BST_OK, "shadow_enum ok")
+    expect_eq(ch[dce_id * BIR_HDR_STRIDE + BH_STATUS], BST_OK, "dce_unused_field ok")
+    expect_eq(ch[fold_id * BIR_HDR_STRIDE + BH_STATUS], BST_OK, "fold_const_field ok")
+    expect_eq(ch[en_id * BIR_HDR_STRIDE + BH_STATUS], BST_OK, "still_enum ok")
+
+    expect(ch[dce_id * BIR_HDR_STRIDE + BH_DCE] > 0, "unused struct field eliminated by DCE")
+    expect(ch[dce_id * BIR_HDR_STRIDE + BH_INST_COUNT] <= 2, "dce_unused_field compacted to <= 2 insts")
+    expect(ch[fold_id * BIR_HDR_STRIDE + BH_FOLDED] > 0, "const struct field folded")
+    expect(ch[fold_id * BIR_HDR_STRIDE + BH_DCE] > 0, "unused const struct field eliminated by DCE")
+
+    let args = [i32](2)
+    args[0] = 7
+    args[1] = 11
+    expect_eq(bvm_call(sh_id, args, 2, bm, ci, ch), 18, "struct p.x shadows enum p.x")
+    expect_eq(bvm_call(dce_id, args, 2, bm, ci, ch), 7, "dce_unused_field(7, 11) == 7")
+    let no_args = [i32](0)
+    expect_eq(bvm_call(fold_id, no_args, 0, bm, ci, ch), 38, "fold_const_field() == 38")
+    expect_eq(bvm_call(en_id, no_args, 0, bm, ci, ch), 999, "still_enum() == 999")
+
+    if has_gpu {
+        let gi = bidx_alloc_insts(bm)
+        let gh = bidx_alloc_headers(bm)
+        expect(bgpu_compile(bm, gi, gh), "GPU compiled shadow/dce/fold module")
+        let same = true
+        for bid in 0 to bm.block_count {
+            let hb = bid * BIR_HDR_STRIDE
+            for w in 0 to BIR_HDR_STRIDE {
+                if ch[hb + w] != gh[hb + w] { same = false }
+            }
+            let ic = ch[hb + BH_INST_COUNT]
+            let base_i = bm.block_meta[BIR_META_HDR + bid * BIR_META_STRIDE + 2]
+            for pc in 0 to ic {
+                for w in 0 to BIR_INST_STRIDE {
+                    let idx = (base_i + pc) * BIR_INST_STRIDE + w
+                    if ci[idx] != gi[idx] { same = false }
+                }
+            }
+        }
+        expect(same, "GPU shadow/dce/fold matches CPU bit-for-bit")
+    }
+}
+
+fn test_sroa_vm_gpu_parity_and_e2e(has_gpu: bool) void {
+    print("test_sroa_vm_gpu_parity_and_e2e\n")
+    // Expected values:
+    // test_inits: (3*1 + 4*2) + (5*1.5 + 6*2.5) = 11 + 22.5 = 33.5 -> 33
+    // test_int_struct_and_copy(3, 4): p=(3,4), q=(100,9), r=(13,4) -> 3400 + 87 + 5 = 3492 (s2 - 3400 = 92)
+    // test_f32_mutate(2.0, 5.0): p=(5.0,5.0), q=(4.0,4.0) -> 18.0 -> 18
+    // run_particle: 1.5 + 2.5 + 4.0 + 2.0 = 10.0 -> 10
+    // dot_via_helper((2,3),(4,5)): 8 + 15 = 23 -> 23
+    // sum: 33 + 92 + 18 + 10 + 23 = 176? WAIT let's verify:
+    // 33 + 92 = 125; 125 + 18 = 143; 143 + 10 = 153; 153 + 23 = 176.
+    let src_val = sroa_program_source(false)
+    let bm = bidx_index_source(src_val, BIR_MAX_INSTS)
+    let ci = bidx_alloc_insts(bm)
+    let ch = bidx_alloc_headers(bm)
+    bcpu_compile_all(bm, ci, ch)
+    for bid in 0 to bm.block_count {
+        expect_eq(ch[bid * BIR_HDR_STRIDE + BH_STATUS], BST_OK, `sroa fn {bm.fn_names[bid]} ok`)
+    }
+
+    let no_args = [i32](0)
+    let s1 = f32_from_bits(bvm_call(bvm_find_fn(bm, "test_inits"), no_args, 0, bm, ci, ch) as u32) as i32
+    expect_eq(s1, 33, "test_inits() == 33.5 (trunc 33)")
+
+    let iargs = [i32](2)
+    iargs[0] = 3
+    iargs[1] = 4
+    expect_eq(bvm_call(bvm_find_fn(bm, "test_int_struct_and_copy"), iargs, 2, bm, ci, ch), 3492, "test_int_struct_and_copy(3, 4) == 3492")
+
+    let fargs = [i32](2)
+    fargs[0] = f32_bits(2.0) as i32
+    fargs[1] = f32_bits(5.0) as i32
+    let s3 = f32_from_bits(bvm_call(bvm_find_fn(bm, "test_f32_mutate"), fargs, 2, bm, ci, ch) as u32) as i32
+    expect_eq(s3, 18, "test_f32_mutate(2.0, 5.0) == 18")
+
+    let s4 = f32_from_bits(bvm_call(bvm_find_fn(bm, "run_particle"), no_args, 0, bm, ci, ch) as u32) as i32
+    expect_eq(s4, 10, "run_particle() == 10")
+
+    expect_eq(bvm_call(bvm_find_fn(bm, "main"), no_args, 0, bm, ci, ch), 176, "block_vm main() == 176")
+
+    if !has_gpu {
+        print("  skip live GPU SROA parity + e2e (no device)\n")
+        return
+    }
+
+    let gi = bidx_alloc_insts(bm)
+    let gh = bidx_alloc_headers(bm)
+    expect(bgpu_compile(bm, gi, gh), "GPU compiled SROA module")
+    let ir_same = true
+    for bid in 0 to bm.block_count {
+        let hb = bid * BIR_HDR_STRIDE
+        for w in 0 to BIR_HDR_STRIDE {
+            if ch[hb + w] != gh[hb + w] { ir_same = false }
+        }
+        let ic = ch[hb + BH_INST_COUNT]
+        let base_i = bm.block_meta[BIR_META_HDR + bid * BIR_META_STRIDE + 2]
+        for pc in 0 to ic {
+            for w in 0 to BIR_INST_STRIDE {
+                let idx = (base_i + pc) * BIR_INST_STRIDE + w
+                if ci[idx] != gi[idx] { ir_same = false }
+            }
+        }
+    }
+    expect(ir_same, "GPU SROA IR matches CPU bit-for-bit")
+    expect_eq(bvm_call(bvm_find_fn(bm, "main"), no_args, 0, bm, gi, gh), 176, "GPU-compiled block_vm main() == 176")
+
+    // Verify self-contained .nsc execution (uses 176)
+    let ns_exe = find_ns_exe()
+    let bm_n = bidx_index_source(sroa_program_source(true), BIR_MAX_INSTS)
+    let ni = bidx_alloc_insts(bm_n)
+    let nh = bidx_alloc_headers(bm_n)
+    let noff = bidx_alloc_offsets(bm_n)
+    let ncg = bidx_alloc_cg_meta(bm_n)
+    let ncode = bgpu_compile_and_emit(bm_n, BIR_TARGET_NSC, ni, nh, noff, ncg)
+    expect(ncode.len > 0, "GPU emitted SROA .nsc")
+    let nsc_path = "/tmp/nsc_test_sroa.nsc"
+    expect(bemit_write_nsc(nsc_path, bm_n, noff, ncg, ncode), "wrote /tmp/nsc_test_sroa.nsc")
+    expect_eq(os_run(`{ns_exe}\nrun\n{nsc_path}`, "", 0), 0, "ns run succeeded on GPU SROA .nsc")
+    let _rm_n = os_remove_path(nsc_path)
+
+    // Native arm64 Mach-O execution
+    if os_platform() == OS_PLATFORM_MACOS {
+        let aoff = bidx_alloc_offsets(bm)
+        let acg = bidx_alloc_cg_meta(bm)
+        let acode = bgpu_compile_and_emit(bm, BIR_TARGET_AARCH64, gi, gh, aoff, acg)
+        expect(acode.len > 0, "GPU emitted SROA AArch64")
+        let obj_p = "/tmp/nsc_test_sroa.o"
+        let exe_p = "/tmp/nsc_test_sroa_exe"
+        expect(bemit_write_macho_arm64(obj_p, bm, aoff, acode), "wrote /tmp/nsc_test_sroa.o")
+        expect(bemit_link_macos_arm64(obj_p, exe_p), "clang linked SROA Mach-O arm64 .o")
+        expect_eq(os_run(exe_p, "", 0), 176, "native arm64 SROA returned 176")
+        let _rm_o = os_remove_path(obj_p)
+        let _rm_e = os_remove_path(exe_p)
+    }
+
+    // WebAssembly 1.0 execution via Node.js V8
+    let woff = bidx_alloc_offsets(bm)
+    let wcg = bidx_alloc_cg_meta(bm)
+    let wcode = bgpu_compile_and_emit(bm, BIR_TARGET_WASM, gi, gh, woff, wcg)
+    expect(wcode.len > 0, "GPU emitted SROA .wasm")
+    let wasm_path = "/tmp/nsc_test_sroa.wasm"
+    expect(bemit_write_wasm(wasm_path, bm, woff, wcg, wcode), "wrote /tmp/nsc_test_sroa.wasm")
+    if os_run("node\n--version", "", 0) == 0 {
+        let js = "const fs=require('fs');const m=new WebAssembly.Module(fs.readFileSync('/tmp/nsc_test_sroa.wasm'));const e=new WebAssembly.Instance(m).exports;const r=e.main();const d=e.dot(3.0,4.0,1.0,2.0);if(r!==176||d!==11.0){console.error({r,d});process.exit(1);}"
+        expect_eq(os_run(`node\n-e\n{js}`, "", 0), 0, "Node.js V8 ran GPU SROA .wasm (main==176, dot==11.0)")
+    } else {
+        print("  skip Node.js V8 wasm run (node not found)\n")
+    }
+    let _rm_w = os_remove_path(wasm_path)
+}
+
+fn main() i32 {
+    print("== nsc SROA tests ==\n")
+    test_shader_targets()
+    test_struct_indexing_and_fallbacks()
+    let has_gpu = bgpu_init()
+    test_enum_shadow_and_dce(has_gpu)
+    test_sroa_vm_gpu_parity_and_e2e(has_gpu)
+    if has_gpu { bgpu_shutdown() }
+    return test_summary()
+}

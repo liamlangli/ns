@@ -7,6 +7,7 @@
 // (<= 129), no strings, no recursion, no ref types. Every local array element
 // is explicitly initialized before reading.
 
+use std
 use shader
 use block_ir
 
@@ -113,6 +114,143 @@ fn bk_span_is_int_type(start: i32, len: i32, end: i32) bool {
     }
     if len == 4 {
         return c0 == 98 && c1 == 111 && bk_byte(start + 2, end) == 111 && bk_byte(start + 3, end) == 108
+    }
+    return false
+}
+
+fn bk_span_is_f32(start: i32, len: i32, end: i32) bool {
+    if len != 3 { return false }
+    return bk_byte(start, end) == 102 && bk_byte(start + 1, end) == 51 && bk_byte(start + 2, end) == 50
+}
+
+fn bk_span_is_scalar_type(start: i32, len: i32, end: i32) bool {
+    return bk_span_is_int_type(start, len, end) || bk_span_is_f32(start, len, end)
+}
+
+fn bk_key_dot(s1: i32, l1: i32, s2: i32, l2: i32, end: i32) i32 {
+    let h = 17
+    for i in 0 to l1 {
+        h = ((h & 16777215) * 31 + bk_byte(s1 + i, end)) & 1073741823
+    }
+    h = ((h & 16777215) * 31 + 46) & 1073741823
+    for i in 0 to l2 {
+        h = ((h & 16777215) * 31 + bk_byte(s2 + i, end)) & 1073741823
+    }
+    return (h & 16777215) | (((l1 + 1 + l2) & 127) << 24)
+}
+
+fn bk_is_fbin_op(op: i32) bool {
+    return op >= BOP_FADD && op <= BOP_FGE && op != BOP_FNEG
+}
+
+fn bk_to_fop(op: i32) i32 {
+    if op == BOP_ADD { return BOP_FADD }
+    if op == BOP_SUB { return BOP_FSUB }
+    if op == BOP_MUL { return BOP_FMUL }
+    if op == BOP_DIV { return BOP_FDIV }
+    if op == BOP_EQ { return BOP_FEQ }
+    if op == BOP_NE { return BOP_FNE }
+    if op == BOP_LT { return BOP_FLT }
+    if op == BOP_LE { return BOP_FLE }
+    if op == BOP_GT { return BOP_FGT }
+    if op == BOP_GE { return BOP_FGE }
+    return 0
+}
+
+fn bk_const_op(ty: i32) i32 {
+    if ty == BTY_F32 { return BOP_FCONST }
+    return BOP_CONST
+}
+
+fn bk_fres_type(op: i32) i32 {
+    if op >= BOP_FADD && op <= BOP_FDIV { return BTY_F32 }
+    return BTY_INT
+}
+
+fn bk_eval_fneg(a_bits: i32) i32 {
+    return ((a_bits as u32) ^ 0x80000000u) as i32
+}
+
+fn bk_eval_fbin(op: i32, a_bits: i32, b_bits: i32) i32 {
+    let fa = f32_from_bits(a_bits as u32)
+    let fb = f32_from_bits(b_bits as u32)
+    if op == BOP_FADD { return f32_bits(fa + fb) as i32 }
+    if op == BOP_FSUB { return f32_bits(fa - fb) as i32 }
+    if op == BOP_FMUL { return f32_bits(fa * fb) as i32 }
+    if op == BOP_FDIV { return f32_bits(fa / fb) as i32 }
+    if op == BOP_FEQ {
+        if fa == fb { return 1 }
+        return 0
+    }
+    if op == BOP_FNE {
+        if fa != fb { return 1 }
+        return 0
+    }
+    if op == BOP_FLT {
+        if fa < fb { return 1 }
+        return 0
+    }
+    if op == BOP_FLE {
+        if fa <= fb { return 1 }
+        return 0
+    }
+    if op == BOP_FGT {
+        if fa > fb { return 1 }
+        return 0
+    }
+    if op == BOP_FGE {
+        if fa >= fb { return 1 }
+        return 0
+    }
+    return 0
+}
+
+fn bk_find_const(key: i32) i32 {
+    let cnt = shader_buffer_i32(BIR_BUF_CONSTS, 0)
+    for i in 0 to cnt {
+        if shader_buffer_i32(BIR_BUF_CONSTS, BIR_CONST_HDR + i * BIR_CONST_STRIDE) == key {
+            return i
+        }
+    }
+    return -1
+}
+
+fn bk_find_struct(key: i32) i32 {
+    let cnt = shader_buffer_i32(BIR_BUF_STRUCTS, 0)
+    for i in 0 to cnt {
+        if shader_buffer_i32(BIR_BUF_STRUCTS, BIR_STRUCT_HDR + i * BIR_STRUCT_STRIDE) == key {
+            return i
+        }
+    }
+    return -1
+}
+
+fn bk_struct_field_count(sid: i32) i32 {
+    return shader_buffer_i32(BIR_BUF_STRUCTS, BIR_STRUCT_HDR + sid * BIR_STRUCT_STRIDE + 1)
+}
+
+fn bk_struct_find_field(sid: i32, fkey: i32) i32 {
+    let sb = BIR_STRUCT_HDR + sid * BIR_STRUCT_STRIDE
+    let fc = shader_buffer_i32(BIR_BUF_STRUCTS, sb + 1)
+    for i in 0 to fc {
+        if shader_buffer_i32(BIR_BUF_STRUCTS, sb + 4 + i) == fkey {
+            return i
+        }
+    }
+    return -1
+}
+
+fn bk_struct_field_type(sid: i32, fi: i32) i32 {
+    return shader_buffer_i32(BIR_BUF_STRUCTS, BIR_STRUCT_HDR + sid * BIR_STRUCT_STRIDE + 12 + fi)
+}
+
+fn bk_is_stmt_end(pos: i32, end: i32) bool {
+    if pos >= end { return true }
+    let c = bk_byte(pos, end)
+    if c == 10 || c == 59 || c == 125 { return true }
+    if c == 47 && pos + 1 < end {
+        let nx = bk_byte(pos + 1, end)
+        if nx == 47 || nx == 42 { return true }
     }
     return false
 }
@@ -299,11 +437,21 @@ fn bk_bin_op_len(op: i32) i32 {
     return 1
 }
 
+fn bk_lane_bid(lane: i32) i32 {
+    let order_off = shader_buffer_i32(BIR_BUF_META, 3)
+    if order_off > 0 {
+        return shader_buffer_i32(BIR_BUF_META, order_off + lane)
+    }
+    return lane
+}
+
 // ---- Pass 1: compile one function block directly from source bytes --------
 fn cs_compile_block() void {
-    let bid = shader_global_id_x()
+    let lane = shader_global_id_x()
     let block_count = shader_buffer_i32(BIR_BUF_META, 0)
-    if bid >= block_count { return }
+    if lane >= block_count { return }
+    let bid = bk_lane_bid(lane)
+    if bid < 0 { return }
     let fn_count = shader_buffer_i32(BIR_BUF_META, 1)
     let mb = BIR_META_HDR + bid * BIR_META_STRIDE
     let bstart = shader_buffer_i32(BIR_BUF_META, mb)
@@ -316,11 +464,13 @@ fn cs_compile_block() void {
     let loc_reg = [i32](32)
     let loc_is_lit = [i32](32)
     let loc_lit_val = [i32](32)
+    let loc_type = [i32](32)
     for i in 0 to 32 {
         loc_key[i] = 0
         loc_reg[i] = 0
         loc_is_lit[i] = 0
         loc_lit_val[i] = 0
+        loc_type[i] = 0
     }
     let loc_n = 0
 
@@ -352,11 +502,20 @@ fn cs_compile_block() void {
         let pt_start = p
         loop p < end && bk_is_alnum(bk_byte(p, end)) { p = p + 1 }
         let pt_len = p - pt_start
-        if !bk_span_is_int_type(pt_start, pt_len, end) {
-            bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, pt_start, 0, 0, 0, 0, 0)
-            return
+        let pt_ty = BTY_INT
+        let pt_nregs = 1
+        if bk_span_is_f32(pt_start, pt_len, end) {
+            pt_ty = BTY_F32
+        } else if !bk_span_is_int_type(pt_start, pt_len, end) {
+            let sid = bk_find_struct(bk_key_span(pt_start, pt_len, end))
+            if sid < 0 {
+                bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, pt_start, 0, 0, 0, 0, 0)
+                return
+            }
+            pt_ty = 2 + sid
+            pt_nregs = bk_struct_field_count(sid)
         }
-        if loc_n >= BIR_MAX_LOCALS {
+        if loc_n >= BIR_MAX_LOCALS || param_count + pt_nregs > BIR_MAX_LOCALS {
             bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, pn_start, 0, 0, 0, 0, 0)
             return
         }
@@ -364,8 +523,9 @@ fn cs_compile_block() void {
         loc_reg[loc_n] = param_count
         loc_is_lit[loc_n] = 0
         loc_lit_val[loc_n] = 0
+        loc_type[loc_n] = pt_ty
         loc_n = loc_n + 1
-        param_count = param_count + 1
+        param_count = param_count + pt_nregs
         p = bk_skip_ws(p, end)
         if bk_byte(p, end) == 44 {
             p = bk_skip_ws(p + 1, end)
@@ -385,7 +545,7 @@ fn cs_compile_block() void {
         let rt_start = p
         loop p < end && bk_is_alnum(bk_byte(p, end)) { p = p + 1 }
         let rt_len = p - rt_start
-        if !bk_span_is_int_type(rt_start, rt_len, end) && !bk_span_is_void(rt_start, rt_len, end) {
+        if !bk_span_is_scalar_type(rt_start, rt_len, end) && !bk_span_is_void(rt_start, rt_len, end) {
             bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, rt_start, 0, 0, 0, 0, 0)
             return
         }
@@ -409,6 +569,7 @@ fn cs_compile_block() void {
     let vreg = [i32](32)
     let vis_c = [i32](32)
     let vcval = [i32](32)
+    let vtype = [i32](32)
     let op_stk = [i32](32)
     let call_fn = [i32](16)
     let call_base = [i32](16)
@@ -418,6 +579,7 @@ fn cs_compile_block() void {
         vreg[i] = -1
         vis_c[i] = 0
         vcval[i] = 0
+        vtype[i] = 0
         op_stk[i] = 0
         arg_regs[i] = 0
     }
@@ -569,7 +731,9 @@ fn cs_compile_block() void {
         // Identify statement kind
         let s_kind = 0 // 0=expr, 1=let, 2=lit, 3=return, 4=if, 5=loop, 6=for, 7=assign
         let target_loc = -1
+        let target_field = -1
         let target_is_lit = 0
+        let decl_struct_id = -1
         let assign_op = -1
         let for_end_pos = -1
 
@@ -597,29 +761,68 @@ fn cs_compile_block() void {
                 s_kind = 6
                 p = bk_skip_ws(q, end)
             } else {
-                // Check for assignment: `<ident> = / += / ...`
+                // Check for assignment: `<ident>[.<field>] = / += / ...`
                 let aq = bk_skip_ws_no_nl(q, end)
-                let aop = bk_parse_compound_op(aq, end)
-                if aop != 0 {
-                    let key = bk_key_span(ws, wl, end)
-                    let found = -1
-                    for li in 0 to loc_n {
-                        if loc_key[li] == key { found = li }
+                if bk_byte(aq, end) == 46 {
+                    let fs = aq + 1
+                    let fq = fs
+                    loop fq < end && bk_is_alnum(bk_byte(fq, end)) { fq = fq + 1 }
+                    let fl = fq - fs
+                    if fl > 0 {
+                        let faq = bk_skip_ws_no_nl(fq, end)
+                        let faop = bk_parse_compound_op(faq, end)
+                        if faop != 0 {
+                            let key = bk_key_span(ws, wl, end)
+                            let found = -1
+                            for li in 0 to loc_n {
+                                if loc_key[li] == key { found = li }
+                            }
+                            if found < 0 || loc_type[found] < 2 {
+                                bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, ws, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            let sid = loc_type[found] - 2
+                            let fi = bk_struct_find_field(sid, bk_key_span(fs, fl, end))
+                            if fi < 0 {
+                                bk_write_hdr(bid, BST_FALLBACK, BERR_UNKNOWN_IDENT, fs, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            s_kind = 7
+                            target_loc = found
+                            target_field = fi
+                            assign_op = faop
+                            let op_len = 1
+                            if faop == BOP_SHL || faop == BOP_SHR {
+                                op_len = 3
+                            } else if faop > 0 {
+                                op_len = 2
+                            }
+                            p = bk_skip_ws(faq + op_len, end)
+                        }
                     }
-                    if found < 0 {
-                        bk_write_hdr(bid, BST_ERROR, BERR_UNKNOWN_IDENT, ws, 0, 0, param_count, 0, 0)
-                        return
+                } else {
+                    let aop = bk_parse_compound_op(aq, end)
+                    if aop != 0 {
+                        let key = bk_key_span(ws, wl, end)
+                        let found = -1
+                        for li in 0 to loc_n {
+                            if loc_key[li] == key { found = li }
+                        }
+                        if found < 0 {
+                            bk_write_hdr(bid, BST_ERROR, BERR_UNKNOWN_IDENT, ws, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        s_kind = 7
+                        target_loc = found
+                        assign_op = aop
+                        let op_len = 1
+                        if aop == BOP_SHL || aop == BOP_SHR {
+                            op_len = 3
+                        } else if aop > 0 {
+                            op_len = 2
+                        }
+                        p = bk_skip_ws(aq + op_len, end)
                     }
-                    s_kind = 7
-                    target_loc = found
-                    assign_op = aop
-                    let op_len = 1
-                    if aop == BOP_SHL || aop == BOP_SHR {
-                        op_len = 3
-                    } else if aop > 0 {
-                        op_len = 2
-                    }
-                    p = bk_skip_ws(aq + op_len, end)
                 }
             }
         }
@@ -642,9 +845,13 @@ fn cs_compile_block() void {
                 let ts = p
                 loop p < end && bk_is_alnum(bk_byte(p, end)) { p = p + 1 }
                 let tl = p - ts
-                if !bk_span_is_int_type(ts, tl, end) {
-                    bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, ts, 0, 0, param_count, 0, 0)
-                    return
+                if !bk_span_is_scalar_type(ts, tl, end) {
+                    let ann_sid = bk_find_struct(bk_key_span(ts, tl, end))
+                    if ann_sid < 0 || s_kind != 1 {
+                        bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, ts, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                    decl_struct_id = ann_sid
                 }
                 p = bk_skip_ws(p, end)
             }
@@ -653,7 +860,7 @@ fn cs_compile_block() void {
                 return
             }
             p = bk_skip_ws(p + 1, end)
-            if loc_n >= BIR_MAX_LOCALS || local_top >= BIR_MAX_LOCALS {
+            if loc_n >= BIR_MAX_LOCALS {
                 bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, ns, 0, 0, param_count, 0, 0)
                 return
             }
@@ -664,9 +871,6 @@ fn cs_compile_block() void {
             loc_lit_val[loc_n] = 0
             if s_kind == 2 {
                 target_is_lit = 1
-            } else {
-                local_top = local_top + 1
-                if local_top > max_reg { max_reg = local_top }
             }
             loc_n = loc_n + 1
             temp_top = BIR_MAX_LOCALS
@@ -716,15 +920,160 @@ fn cs_compile_block() void {
         // Loop condition start (for CF_LOOP)
         let loop_cond_pc = ic
 
-        // Compile one expression (or two for `for start to end`)
+        // Compile one expression (or two for `for start to end`, or fc for flat struct init)
         let expr_passes = 1
         if for_end_pos == 1 { expr_passes = 2 }
+        let struct_init_sid = -1
+        let struct_init_close = 0
+        let struct_init_base = 0
+        let struct_fc = 0
+        let struct_seen_mask = 0
+        let struct_cur_field = 0
+        let struct_copied = false
+
+        if s_kind == 1 || (s_kind == 7 && target_field < 0) {
+            if bk_is_alpha(bk_byte(p, end)) {
+                let rs = p
+                let re = p
+                loop re < end && bk_is_alnum(bk_byte(re, end)) { re = re + 1 }
+                let rl = re - rs
+                let rkey = bk_key_span(rs, rl, end)
+                let after_r = bk_skip_ws_no_nl(re, end)
+                let ac = bk_byte(after_r, end)
+                if ac == 123 || ac == 40 {
+                    let sid = bk_find_struct(rkey)
+                    if ac == 123 && sid < 0 {
+                        bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, rs, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                    if sid >= 0 {
+                        if decl_struct_id >= 0 && decl_struct_id != sid {
+                            bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, rs, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        let fc = bk_struct_field_count(sid)
+                        if s_kind == 7 {
+                            if assign_op >= 0 || loc_type[target_loc] != 2 + sid {
+                                bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, rs, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                        } else {
+                            if local_top + fc > BIR_MAX_LOCALS {
+                                bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, rs, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            loc_reg[target_loc] = local_top
+                            loc_type[target_loc] = 2 + sid
+                            local_top = local_top + fc
+                            if local_top > max_reg { max_reg = local_top }
+                        }
+                        struct_init_sid = sid
+                        struct_init_base = loc_reg[target_loc]
+                        struct_fc = fc
+                        struct_init_close = 125
+                        if ac == 40 { struct_init_close = 41 }
+                        expr_passes = fc
+                        p = bk_skip_ws(after_r + 1, end)
+                    }
+                } else if bk_is_stmt_end(after_r, end) {
+                    let search_n = loc_n
+                    if s_kind == 1 { search_n = target_loc }
+                    let src_loc = -1
+                    for li in 0 to search_n {
+                        if loc_key[li] == rkey { src_loc = li }
+                    }
+                    if src_loc >= 0 && loc_type[src_loc] >= 2 {
+                        let sid = loc_type[src_loc] - 2
+                        if decl_struct_id >= 0 && decl_struct_id != sid {
+                            bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, rs, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        let fc = bk_struct_field_count(sid)
+                        let src_base = loc_reg[src_loc]
+                        if s_kind == 7 {
+                            if assign_op >= 0 || loc_type[target_loc] != 2 + sid {
+                                bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, rs, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                        } else {
+                            if local_top + fc > BIR_MAX_LOCALS {
+                                bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, rs, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            loc_reg[target_loc] = local_top
+                            loc_type[target_loc] = 2 + sid
+                            local_top = local_top + fc
+                            if local_top > max_reg { max_reg = local_top }
+                        }
+                        if ic + fc > out_cap {
+                            bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, rs, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        let dst_base = loc_reg[target_loc]
+                        for fi in 0 to fc {
+                            bk_emit(out_base, ic, BOP_MOV, dst_base + fi, src_base + fi, 0)
+                            ic = ic + 1
+                            last_op = BOP_MOV
+                        }
+                        p = after_r
+                        struct_copied = true
+                    }
+                }
+            }
+            if struct_copied { continue }
+            if struct_init_sid < 0 {
+                if decl_struct_id >= 0 {
+                    bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                if s_kind == 7 && loc_type[target_loc] >= 2 {
+                    bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                if s_kind == 1 {
+                    if local_top >= BIR_MAX_LOCALS {
+                        bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                    loc_reg[target_loc] = local_top
+                    local_top = local_top + 1
+                    if local_top > max_reg { max_reg = local_top }
+                }
+            }
+        }
+
         let res_reg = -1
         let res_is_c = 0
         let res_cval = 0
+        let res_type = 0
         let for_end_reg = -1
 
         for pass in 0 to expr_passes {
+            if struct_init_sid >= 0 {
+                p = bk_skip_ws(p, end)
+                temp_top = BIR_MAX_LOCALS
+                struct_cur_field = pass
+                if struct_init_close == 125 && bk_is_alpha(bk_byte(p, end)) {
+                    let fns = p
+                    let fne = p
+                    loop fne < end && bk_is_alnum(bk_byte(fne, end)) { fne = fne + 1 }
+                    let col = bk_skip_ws_no_nl(fne, end)
+                    if fne > fns && bk_byte(col, end) == 58 {
+                        let fi = bk_struct_find_field(struct_init_sid, bk_key_span(fns, fne - fns, end))
+                        if fi < 0 {
+                            bk_write_hdr(bid, BST_FALLBACK, BERR_UNKNOWN_IDENT, fns, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        struct_cur_field = fi
+                        p = bk_skip_ws(col + 1, end)
+                    }
+                }
+                if ((struct_seen_mask >> struct_cur_field) & 1) != 0 {
+                    bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                struct_seen_mask = struct_seen_mask | (1 << struct_cur_field)
+            }
             let vsp = 0
             let osp = 0
             let csp = 0
@@ -739,7 +1088,19 @@ fn cs_compile_block() void {
                     break
                 }
                 let ec = bk_byte(p, end)
-                if ec == 10 || ec == 59 || ec == 125 || ec == 123 {
+                if ec == 10 {
+                    if struct_init_sid >= 0 && expect_val {
+                        p = p + 1
+                        continue
+                    }
+                    expr_done = true
+                    break
+                }
+                if ec == 59 || ec == 125 || ec == 123 {
+                    expr_done = true
+                    break
+                }
+                if struct_init_sid >= 0 && osp == 0 && (ec == 44 || ec == struct_init_close) {
                     expr_done = true
                     break
                 }
@@ -782,6 +1143,7 @@ fn cs_compile_block() void {
                             let fid = call_fn[csp]
                             let base_a = call_base[csp]
                             let argc = call_argc[csp]
+                            let fsig = shader_buffer_i32(BIR_BUF_FNS, fid * BIR_FN_STRIDE + 3)
                             if ic + argc + 1 >= out_cap || temp_top >= BIR_MAX_REGS {
                                 bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
                                 return
@@ -796,6 +1158,7 @@ fn cs_compile_block() void {
                             vreg[vsp] = dst
                             vis_c[vsp] = 0
                             vcval[vsp] = 0
+                            vtype[vsp] = fsig & 1
                             vsp = vsp + 1
                             expect_val = false
                             p = p + 1
@@ -806,26 +1169,50 @@ fn cs_compile_block() void {
                     }
                     if bk_is_digit(ec) {
                         let val = 0
+                        let lit_ty = BTY_INT
                         if ec == 48 && p + 1 < end && (bk_byte(p + 1, end) == 120 || bk_byte(p + 1, end) == 88) {
                             p = p + 2
                             loop p < end && bk_is_hex(bk_byte(p, end)) {
                                 val = val * 16 + bk_hex_val(bk_byte(p, end))
                                 p = p + 1
                             }
+                            if p < end && (bk_byte(p, end) == 105 || bk_byte(p, end) == 117) {
+                                loop p < end && bk_is_alnum(bk_byte(p, end)) { p = p + 1 }
+                            }
                         } else {
                             loop p < end && bk_is_digit(bk_byte(p, end)) {
                                 val = val * 10 + (bk_byte(p, end) - 48)
                                 p = p + 1
                             }
-                            // Float literal -> fallback
                             if p < end && bk_byte(p, end) == 46 {
-                                bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
-                                return
+                                p = p + 1
+                                let frac = 0
+                                let denom = 1.0
+                                let fd = 0
+                                loop p < end && bk_is_digit(bk_byte(p, end)) {
+                                    if fd < 7 {
+                                        frac = frac * 10 + (bk_byte(p, end) - 48)
+                                        denom = denom * 10.0
+                                        fd = fd + 1
+                                    }
+                                    p = p + 1
+                                }
+                                if p < end && (bk_byte(p, end) == 100 || bk_byte(p, end) == 68) {
+                                    bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                                    return
+                                }
+                                if p < end && (bk_byte(p, end) == 102 || bk_byte(p, end) == 70) { p = p + 1 }
+                                let fv: f32 = (val as f32) + (frac as f32) / denom
+                                val = f32_bits(fv) as i32
+                                lit_ty = BTY_F32
+                            } else if p < end && (bk_byte(p, end) == 102 || bk_byte(p, end) == 70) {
+                                p = p + 1
+                                let fv: f32 = val as f32
+                                val = f32_bits(fv) as i32
+                                lit_ty = BTY_F32
+                            } else if p < end && (bk_byte(p, end) == 105 || bk_byte(p, end) == 117) {
+                                loop p < end && bk_is_alnum(bk_byte(p, end)) { p = p + 1 }
                             }
-                        }
-                        // Skip optional int suffix (i8/i16/i32/i64/u8/u16/u32/u64)
-                        if p < end && (bk_byte(p, end) == 105 || bk_byte(p, end) == 117) {
-                            loop p < end && bk_is_alnum(bk_byte(p, end)) { p = p + 1 }
                         }
                         if vsp >= 32 {
                             bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
@@ -834,6 +1221,7 @@ fn cs_compile_block() void {
                         vreg[vsp] = -1
                         vis_c[vsp] = 1
                         vcval[vsp] = val
+                        vtype[vsp] = lit_ty
                         vsp = vsp + 1
                         expect_val = false
                         continue
@@ -846,6 +1234,7 @@ fn cs_compile_block() void {
                             vreg[vsp] = -1
                             vis_c[vsp] = 1
                             vcval[vsp] = 1
+                            vtype[vsp] = BTY_INT
                             vsp = vsp + 1
                             expect_val = false
                             continue
@@ -854,6 +1243,7 @@ fn cs_compile_block() void {
                             vreg[vsp] = -1
                             vis_c[vsp] = 1
                             vcval[vsp] = 0
+                            vtype[vsp] = BTY_INT
                             vsp = vsp + 1
                             expect_val = false
                             continue
@@ -881,7 +1271,55 @@ fn cs_compile_block() void {
                             expect_val = true
                             continue
                         }
-                        if bk_byte(peek, end) == 46 || bk_byte(peek, end) == 91 {
+                        if bk_byte(peek, end) == 46 {
+                            let ms = peek + 1
+                            let mp = ms
+                            loop mp < end && bk_is_alnum(bk_byte(mp, end)) { mp = mp + 1 }
+                            let ml = mp - ms
+                            if ml > 0 {
+                                // Struct field read checked BEFORE Enum.member lookup.
+                                let sfound = -1
+                                for li in 0 to loc_n {
+                                    if loc_key[li] == key { sfound = li }
+                                }
+                                if sfound >= 0 && loc_type[sfound] >= 2 {
+                                    let sid = loc_type[sfound] - 2
+                                    let fi = bk_struct_find_field(sid, bk_key_span(ms, ml, end))
+                                    if fi < 0 {
+                                        bk_write_hdr(bid, BST_FALLBACK, BERR_UNKNOWN_IDENT, ms, 0, 0, param_count, 0, 0)
+                                        return
+                                    }
+                                    if vsp >= 32 {
+                                        bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, ms, 0, 0, param_count, 0, 0)
+                                        return
+                                    }
+                                    vreg[vsp] = loc_reg[sfound] + fi
+                                    vis_c[vsp] = 0
+                                    vcval[vsp] = 0
+                                    vtype[vsp] = bk_struct_field_type(sid, fi)
+                                    vsp = vsp + 1
+                                    p = mp
+                                    expect_val = false
+                                    continue
+                                }
+                                let dkey = bk_key_dot(is_s, il, ms, ml, end)
+                                let ci = bk_find_const(dkey)
+                                if ci >= 0 && vsp < 32 {
+                                    let cb = BIR_CONST_HDR + ci * BIR_CONST_STRIDE
+                                    vreg[vsp] = -1
+                                    vis_c[vsp] = 1
+                                    vcval[vsp] = shader_buffer_i32(BIR_BUF_CONSTS, cb + 1)
+                                    vtype[vsp] = shader_buffer_i32(BIR_BUF_CONSTS, cb + 2)
+                                    vsp = vsp + 1
+                                    p = mp
+                                    expect_val = false
+                                    continue
+                                }
+                            }
+                            bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, peek, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        if bk_byte(peek, end) == 91 {
                             bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, peek, 0, 0, param_count, 0, 0)
                             return
                         }
@@ -890,6 +1328,17 @@ fn cs_compile_block() void {
                             if loc_key[li] == key { found = li }
                         }
                         if found < 0 {
+                            let ci = bk_find_const(key)
+                            if ci >= 0 && vsp < 32 {
+                                let cb = BIR_CONST_HDR + ci * BIR_CONST_STRIDE
+                                vreg[vsp] = -1
+                                vis_c[vsp] = 1
+                                vcval[vsp] = shader_buffer_i32(BIR_BUF_CONSTS, cb + 1)
+                                vtype[vsp] = shader_buffer_i32(BIR_BUF_CONSTS, cb + 2)
+                                vsp = vsp + 1
+                                expect_val = false
+                                continue
+                            }
                             bk_write_hdr(bid, BST_FALLBACK, BERR_UNKNOWN_IDENT, is_s, 0, 0, param_count, 0, 0)
                             return
                         }
@@ -897,14 +1346,42 @@ fn cs_compile_block() void {
                             bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, is_s, 0, 0, param_count, 0, 0)
                             return
                         }
+                        if loc_type[found] >= 2 {
+                            let pk_c = bk_byte(peek, end)
+                            if osp > 0 && op_stk[osp - 1] == 201 && csp > 0 && (pk_c == 44 || pk_c == 41) {
+                                let sid = loc_type[found] - 2
+                                let fc = bk_struct_field_count(sid)
+                                let base_r = loc_reg[found]
+                                if arg_sp + fc > 32 {
+                                    bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, is_s, 0, 0, param_count, 0, 0)
+                                    return
+                                }
+                                for fi in 0 to fc - 1 {
+                                    arg_regs[arg_sp] = base_r + fi
+                                    arg_sp = arg_sp + 1
+                                }
+                                call_argc[csp - 1] = call_argc[csp - 1] + (fc - 1)
+                                vreg[vsp] = base_r + (fc - 1)
+                                vis_c[vsp] = 0
+                                vcval[vsp] = 0
+                                vtype[vsp] = bk_struct_field_type(sid, fc - 1)
+                                vsp = vsp + 1
+                                expect_val = false
+                                continue
+                            }
+                            bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, is_s, 0, 0, param_count, 0, 0)
+                            return
+                        }
                         if loc_is_lit[found] != 0 {
                             vreg[vsp] = -1
                             vis_c[vsp] = 1
                             vcval[vsp] = loc_lit_val[found]
+                            vtype[vsp] = loc_type[found]
                         } else {
                             vreg[vsp] = loc_reg[found]
                             vis_c[vsp] = 0
                             vcval[vsp] = 0
+                            vtype[vsp] = loc_type[found]
                         }
                         vsp = vsp + 1
                         expect_val = false
@@ -914,7 +1391,50 @@ fn cs_compile_block() void {
                     bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
                     return
                 } else {
-                    // After a value: handle `,`, `)`, `as`, or binary operator
+                    // Postfix `as <type>` cast
+                    if ec == 97 && bk_byte(p + 1, end) == 115 && !bk_is_alnum(bk_byte(p + 2, end)) && vsp > 0 {
+                        let tp = bk_skip_ws_no_nl(p + 2, end)
+                        let ts = tp
+                        loop tp < end && bk_is_alnum(bk_byte(tp, end)) { tp = tp + 1 }
+                        let tl = tp - ts
+                        let to_ty = BTY_INT
+                        if bk_span_is_f32(ts, tl, end) {
+                            to_ty = BTY_F32
+                        } else if !bk_span_is_int_type(ts, tl, end) {
+                            bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, ts, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        let vi = vsp - 1
+                        if vtype[vi] != to_ty {
+                            if vis_c[vi] != 0 {
+                                if to_ty == BTY_F32 {
+                                    vcval[vi] = f32_bits(vcval[vi] as f32) as i32
+                                } else {
+                                    vcval[vi] = f32_from_bits(vcval[vi] as u32) as i32
+                                }
+                                folded = folded + 1
+                            } else {
+                                if ic >= out_cap || temp_top >= BIR_MAX_REGS {
+                                    bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                    return
+                                }
+                                let dst = temp_top
+                                temp_top = temp_top + 1
+                                if temp_top > max_reg { max_reg = temp_top }
+                                let cop = BOP_F2I
+                                if to_ty == BTY_F32 { cop = BOP_I2F }
+                                bk_emit(out_base, ic, cop, dst, vreg[vi], 0)
+                                ic = ic + 1
+                                last_op = cop
+                                vreg[vi] = dst
+                            }
+                            vtype[vi] = to_ty
+                        }
+                        p = tp
+                        continue
+                    }
+
+                    // After a value: handle `,`, `)`, or binary operator
                     if ec == 44 || ec == 41 {
                         // Reduce pending ops down to 200 or 201
                         loop osp > 0 && op_stk[osp - 1] < 200 {
@@ -926,10 +1446,16 @@ fn cs_compile_block() void {
                                 let ra = vreg[vsp]
                                 let ca = vis_c[vsp]
                                 let va = vcval[vsp]
+                                let ta = vtype[vsp]
+                                if ta == BTY_F32 && uop != BOP_NEG {
+                                    bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                                    return
+                                }
                                 if ca != 0 {
                                     vreg[vsp] = -1
                                     vis_c[vsp] = 1
-                                    vcval[vsp] = bk_eval_un(uop, va)
+                                    if ta == BTY_F32 { vcval[vsp] = bk_eval_fneg(va) } else { vcval[vsp] = bk_eval_un(uop, va) }
+                                    vtype[vsp] = ta
                                     folded = folded + 1
                                 } else {
                                     if ic >= out_cap || temp_top >= BIR_MAX_REGS {
@@ -939,27 +1465,47 @@ fn cs_compile_block() void {
                                     let dst = temp_top
                                     temp_top = temp_top + 1
                                     if temp_top > max_reg { max_reg = temp_top }
-                                    bk_emit(out_base, ic, uop, dst, ra, 0)
+                                    let eop = uop
+                                    if ta == BTY_F32 { eop = BOP_FNEG }
+                                    bk_emit(out_base, ic, eop, dst, ra, 0)
                                     ic = ic + 1
-                                    last_op = uop
+                                    last_op = eop
                                     vreg[vsp] = dst
                                     vis_c[vsp] = 0
                                     vcval[vsp] = 0
+                                    vtype[vsp] = ta
                                 }
                                 vsp = vsp + 1
                             } else {
                                 let rb = vreg[vsp - 1]
                                 let cb = vis_c[vsp - 1]
                                 let vb = vcval[vsp - 1]
+                                let tb = vtype[vsp - 1]
                                 let ra = vreg[vsp - 2]
                                 let ca = vis_c[vsp - 2]
                                 let va = vcval[vsp - 2]
+                                let ta = vtype[vsp - 2]
                                 vsp = vsp - 2
-                                let can_fold = ca != 0 && cb != 0 && !((top == BOP_DIV || top == BOP_MOD) && vb == 0)
+                                if ta != tb {
+                                    bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                                    return
+                                }
+                                let eop = top
+                                let rty = BTY_INT
+                                if ta == BTY_F32 {
+                                    eop = bk_to_fop(top)
+                                    if eop == 0 {
+                                        bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                                        return
+                                    }
+                                    rty = bk_fres_type(eop)
+                                }
+                                let can_fold = ca != 0 && cb != 0 && !((eop == BOP_DIV || eop == BOP_MOD) && vb == 0) && !(eop == BOP_FDIV && ((vb as u32) & 0x7fffffffu) == 0u)
                                 if can_fold {
                                     vreg[vsp] = -1
                                     vis_c[vsp] = 1
-                                    vcval[vsp] = bk_eval_bin(top, va, vb)
+                                    if ta == BTY_F32 { vcval[vsp] = bk_eval_fbin(eop, va, vb) } else { vcval[vsp] = bk_eval_bin(eop, va, vb) }
+                                    vtype[vsp] = rty
                                     folded = folded + 1
                                 } else {
                                     if ca != 0 {
@@ -970,7 +1516,7 @@ fn cs_compile_block() void {
                                         ra = temp_top
                                         temp_top = temp_top + 1
                                         if temp_top > max_reg { max_reg = temp_top }
-                                        bk_emit(out_base, ic, BOP_CONST, ra, va, 0)
+                                        bk_emit(out_base, ic, bk_const_op(ta), ra, va, 0)
                                         ic = ic + 1
                                     }
                                     if cb != 0 {
@@ -981,7 +1527,7 @@ fn cs_compile_block() void {
                                         rb = temp_top
                                         temp_top = temp_top + 1
                                         if temp_top > max_reg { max_reg = temp_top }
-                                        bk_emit(out_base, ic, BOP_CONST, rb, vb, 0)
+                                        bk_emit(out_base, ic, bk_const_op(tb), rb, vb, 0)
                                         ic = ic + 1
                                     }
                                     if ic >= out_cap || temp_top >= BIR_MAX_REGS {
@@ -991,17 +1537,22 @@ fn cs_compile_block() void {
                                     let dst = temp_top
                                     temp_top = temp_top + 1
                                     if temp_top > max_reg { max_reg = temp_top }
-                                    bk_emit(out_base, ic, top, dst, ra, rb)
+                                    bk_emit(out_base, ic, eop, dst, ra, rb)
                                     ic = ic + 1
-                                    last_op = top
+                                    last_op = eop
                                     vreg[vsp] = dst
                                     vis_c[vsp] = 0
                                     vcval[vsp] = 0
+                                    vtype[vsp] = rty
                                 }
                                 vsp = vsp + 1
                             }
                         }
                         if ec == 44 {
+                            if struct_init_sid >= 0 && osp == 0 {
+                                expr_done = true
+                                break
+                            }
                             if osp == 0 || op_stk[osp - 1] != 201 || csp == 0 || arg_sp >= 32 {
                                 bk_write_hdr(bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
                                 return
@@ -1016,7 +1567,7 @@ fn cs_compile_block() void {
                                 ar = temp_top
                                 temp_top = temp_top + 1
                                 if temp_top > max_reg { max_reg = temp_top }
-                                bk_emit(out_base, ic, BOP_CONST, ar, vcval[vsp], 0)
+                                bk_emit(out_base, ic, bk_const_op(vtype[vsp]), ar, vcval[vsp], 0)
                                 ic = ic + 1
                             }
                             arg_regs[arg_sp] = ar
@@ -1045,7 +1596,7 @@ fn cs_compile_block() void {
                                 ar = temp_top
                                 temp_top = temp_top + 1
                                 if temp_top > max_reg { max_reg = temp_top }
-                                bk_emit(out_base, ic, BOP_CONST, ar, vcval[vsp], 0)
+                                bk_emit(out_base, ic, bk_const_op(vtype[vsp]), ar, vcval[vsp], 0)
                                 ic = ic + 1
                             }
                             if arg_sp >= 32 {
@@ -1057,6 +1608,7 @@ fn cs_compile_block() void {
                             let argc = call_argc[csp] + 1
                             let fid = call_fn[csp]
                             let base_a = call_base[csp]
+                            let fsig = shader_buffer_i32(BIR_BUF_FNS, fid * BIR_FN_STRIDE + 3)
                             if ic + argc + 1 >= out_cap || temp_top >= BIR_MAX_REGS {
                                 bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
                                 return
@@ -1075,6 +1627,7 @@ fn cs_compile_block() void {
                             vreg[vsp] = dst
                             vis_c[vsp] = 0
                             vcval[vsp] = 0
+                            vtype[vsp] = fsig & 1
                             vsp = vsp + 1
                         }
                         p = p + 1
@@ -1099,10 +1652,16 @@ fn cs_compile_block() void {
                             let ra = vreg[vsp]
                             let ca = vis_c[vsp]
                             let va = vcval[vsp]
+                            let ta = vtype[vsp]
+                            if ta == BTY_F32 && uop != BOP_NEG {
+                                bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                                return
+                            }
                             if ca != 0 {
                                 vreg[vsp] = -1
                                 vis_c[vsp] = 1
-                                vcval[vsp] = bk_eval_un(uop, va)
+                                if ta == BTY_F32 { vcval[vsp] = bk_eval_fneg(va) } else { vcval[vsp] = bk_eval_un(uop, va) }
+                                vtype[vsp] = ta
                                 folded = folded + 1
                             } else {
                                 if ic >= out_cap || temp_top >= BIR_MAX_REGS {
@@ -1112,27 +1671,47 @@ fn cs_compile_block() void {
                                 let dst = temp_top
                                 temp_top = temp_top + 1
                                 if temp_top > max_reg { max_reg = temp_top }
-                                bk_emit(out_base, ic, uop, dst, ra, 0)
+                                let eop = uop
+                                if ta == BTY_F32 { eop = BOP_FNEG }
+                                bk_emit(out_base, ic, eop, dst, ra, 0)
                                 ic = ic + 1
-                                last_op = uop
+                                last_op = eop
                                 vreg[vsp] = dst
                                 vis_c[vsp] = 0
                                 vcval[vsp] = 0
+                                vtype[vsp] = ta
                             }
                             vsp = vsp + 1
                         } else {
                             let rb = vreg[vsp - 1]
                             let cb = vis_c[vsp - 1]
                             let vb = vcval[vsp - 1]
+                            let tb = vtype[vsp - 1]
                             let ra = vreg[vsp - 2]
                             let ca = vis_c[vsp - 2]
                             let va = vcval[vsp - 2]
+                            let ta = vtype[vsp - 2]
                             vsp = vsp - 2
-                            let can_fold = ca != 0 && cb != 0 && !((top == BOP_DIV || top == BOP_MOD) && vb == 0)
+                            if ta != tb {
+                                bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            let eop = top
+                            let rty = BTY_INT
+                            if ta == BTY_F32 {
+                                eop = bk_to_fop(top)
+                                if eop == 0 {
+                                    bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                                    return
+                                }
+                                rty = bk_fres_type(eop)
+                            }
+                            let can_fold = ca != 0 && cb != 0 && !((eop == BOP_DIV || eop == BOP_MOD) && vb == 0) && !(eop == BOP_FDIV && ((vb as u32) & 0x7fffffffu) == 0u)
                             if can_fold {
                                 vreg[vsp] = -1
                                 vis_c[vsp] = 1
-                                vcval[vsp] = bk_eval_bin(top, va, vb)
+                                if ta == BTY_F32 { vcval[vsp] = bk_eval_fbin(eop, va, vb) } else { vcval[vsp] = bk_eval_bin(eop, va, vb) }
+                                vtype[vsp] = rty
                                 folded = folded + 1
                             } else {
                                 if ca != 0 {
@@ -1143,7 +1722,7 @@ fn cs_compile_block() void {
                                     ra = temp_top
                                     temp_top = temp_top + 1
                                     if temp_top > max_reg { max_reg = temp_top }
-                                    bk_emit(out_base, ic, BOP_CONST, ra, va, 0)
+                                    bk_emit(out_base, ic, bk_const_op(ta), ra, va, 0)
                                     ic = ic + 1
                                 }
                                 if cb != 0 {
@@ -1154,7 +1733,7 @@ fn cs_compile_block() void {
                                     rb = temp_top
                                     temp_top = temp_top + 1
                                     if temp_top > max_reg { max_reg = temp_top }
-                                    bk_emit(out_base, ic, BOP_CONST, rb, vb, 0)
+                                    bk_emit(out_base, ic, bk_const_op(tb), rb, vb, 0)
                                     ic = ic + 1
                                 }
                                 if ic >= out_cap || temp_top >= BIR_MAX_REGS {
@@ -1164,12 +1743,13 @@ fn cs_compile_block() void {
                                 let dst = temp_top
                                 temp_top = temp_top + 1
                                 if temp_top > max_reg { max_reg = temp_top }
-                                bk_emit(out_base, ic, top, dst, ra, rb)
+                                bk_emit(out_base, ic, eop, dst, ra, rb)
                                 ic = ic + 1
-                                last_op = top
+                                last_op = eop
                                 vreg[vsp] = dst
                                 vis_c[vsp] = 0
                                 vcval[vsp] = 0
+                                vtype[vsp] = rty
                             }
                             vsp = vsp + 1
                         }
@@ -1199,10 +1779,16 @@ fn cs_compile_block() void {
                     let ra = vreg[vsp]
                     let ca = vis_c[vsp]
                     let va = vcval[vsp]
+                    let ta = vtype[vsp]
+                    if ta == BTY_F32 && uop != BOP_NEG {
+                        bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                        return
+                    }
                     if ca != 0 {
                         vreg[vsp] = -1
                         vis_c[vsp] = 1
-                        vcval[vsp] = bk_eval_un(uop, va)
+                        if ta == BTY_F32 { vcval[vsp] = bk_eval_fneg(va) } else { vcval[vsp] = bk_eval_un(uop, va) }
+                        vtype[vsp] = ta
                         folded = folded + 1
                     } else {
                         if ic >= out_cap || temp_top >= BIR_MAX_REGS {
@@ -1212,27 +1798,47 @@ fn cs_compile_block() void {
                         let dst = temp_top
                         temp_top = temp_top + 1
                         if temp_top > max_reg { max_reg = temp_top }
-                        bk_emit(out_base, ic, uop, dst, ra, 0)
+                        let eop = uop
+                        if ta == BTY_F32 { eop = BOP_FNEG }
+                        bk_emit(out_base, ic, eop, dst, ra, 0)
                         ic = ic + 1
-                        last_op = uop
+                        last_op = eop
                         vreg[vsp] = dst
                         vis_c[vsp] = 0
                         vcval[vsp] = 0
+                        vtype[vsp] = ta
                     }
                     vsp = vsp + 1
                 } else {
                     let rb = vreg[vsp - 1]
                     let cb = vis_c[vsp - 1]
                     let vb = vcval[vsp - 1]
+                    let tb = vtype[vsp - 1]
                     let ra = vreg[vsp - 2]
                     let ca = vis_c[vsp - 2]
                     let va = vcval[vsp - 2]
+                    let ta = vtype[vsp - 2]
                     vsp = vsp - 2
-                    let can_fold = ca != 0 && cb != 0 && !((top == BOP_DIV || top == BOP_MOD) && vb == 0)
+                    if ta != tb {
+                        bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                    let eop = top
+                    let rty = BTY_INT
+                    if ta == BTY_F32 {
+                        eop = bk_to_fop(top)
+                        if eop == 0 {
+                            bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                            return
+                        }
+                        rty = bk_fres_type(eop)
+                    }
+                    let can_fold = ca != 0 && cb != 0 && !((eop == BOP_DIV || eop == BOP_MOD) && vb == 0) && !(eop == BOP_FDIV && ((vb as u32) & 0x7fffffffu) == 0u)
                     if can_fold {
                         vreg[vsp] = -1
                         vis_c[vsp] = 1
-                        vcval[vsp] = bk_eval_bin(top, va, vb)
+                        if ta == BTY_F32 { vcval[vsp] = bk_eval_fbin(eop, va, vb) } else { vcval[vsp] = bk_eval_bin(eop, va, vb) }
+                        vtype[vsp] = rty
                         folded = folded + 1
                     } else {
                         if ca != 0 {
@@ -1243,7 +1849,7 @@ fn cs_compile_block() void {
                             ra = temp_top
                             temp_top = temp_top + 1
                             if temp_top > max_reg { max_reg = temp_top }
-                            bk_emit(out_base, ic, BOP_CONST, ra, va, 0)
+                            bk_emit(out_base, ic, bk_const_op(ta), ra, va, 0)
                             ic = ic + 1
                         }
                         if cb != 0 {
@@ -1254,7 +1860,7 @@ fn cs_compile_block() void {
                             rb = temp_top
                             temp_top = temp_top + 1
                             if temp_top > max_reg { max_reg = temp_top }
-                            bk_emit(out_base, ic, BOP_CONST, rb, vb, 0)
+                            bk_emit(out_base, ic, bk_const_op(tb), rb, vb, 0)
                             ic = ic + 1
                         }
                         if ic >= out_cap || temp_top >= BIR_MAX_REGS {
@@ -1264,12 +1870,13 @@ fn cs_compile_block() void {
                         let dst = temp_top
                         temp_top = temp_top + 1
                         if temp_top > max_reg { max_reg = temp_top }
-                        bk_emit(out_base, ic, top, dst, ra, rb)
+                        bk_emit(out_base, ic, eop, dst, ra, rb)
                         ic = ic + 1
-                        last_op = top
+                        last_op = eop
                         vreg[vsp] = dst
                         vis_c[vsp] = 0
                         vcval[vsp] = 0
+                        vtype[vsp] = rty
                     }
                     vsp = vsp + 1
                 }
@@ -1279,7 +1886,40 @@ fn cs_compile_block() void {
                 bk_write_hdr(bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
                 return
             }
-            if for_end_pos == 1 && pass == 0 {
+            if struct_init_sid >= 0 {
+                let want_ty = bk_struct_field_type(struct_init_sid, struct_cur_field)
+                if vtype[0] != want_ty {
+                    bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                if ic >= out_cap {
+                    bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                let fdst = struct_init_base + struct_cur_field
+                if vis_c[0] != 0 {
+                    bk_emit(out_base, ic, bk_const_op(want_ty), fdst, vcval[0], 0)
+                } else {
+                    bk_emit(out_base, ic, BOP_MOV, fdst, vreg[0], 0)
+                }
+                ic = ic + 1
+                last_op = BOP_MOV
+                p = bk_skip_ws(p, end)
+                if pass + 1 < struct_fc {
+                    if bk_byte(p, end) != 44 {
+                        bk_write_hdr(bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                    p = bk_skip_ws(p + 1, end)
+                } else {
+                    if bk_byte(p, end) == 44 { p = bk_skip_ws(p + 1, end) }
+                    if bk_byte(p, end) != struct_init_close {
+                        bk_write_hdr(bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                    p = p + 1
+                }
+            } else if for_end_pos == 1 && pass == 0 {
                 // Initialize for loop variable
                 if ic >= out_cap {
                     bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
@@ -1295,6 +1935,7 @@ fn cs_compile_block() void {
                 res_reg = vreg[0]
                 res_is_c = vis_c[0]
                 res_cval = vcval[0]
+                res_type = vtype[0]
                 if for_end_pos == 1 && pass == 1 {
                     for_end_reg = local_top
                     local_top = local_top + 1
@@ -1315,12 +1956,21 @@ fn cs_compile_block() void {
             }
         }
 
+        if struct_init_sid >= 0 {
+            if struct_seen_mask != ((1 << struct_fc) - 1) {
+                bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                return
+            }
+            continue
+        }
+
         // Finish statement emission
         if s_kind == 1 || s_kind == 2 {
             if target_is_lit != 0 && res_is_c == 0 {
                 bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
                 return
             }
+            loc_type[target_loc] = res_type
             if target_is_lit != 0 {
                 loc_is_lit[target_loc] = 1
                 loc_lit_val[target_loc] = res_cval
@@ -1331,7 +1981,7 @@ fn cs_compile_block() void {
                     return
                 }
                 if res_is_c != 0 {
-                    bk_emit(out_base, ic, BOP_CONST, dst, res_cval, 0)
+                    bk_emit(out_base, ic, bk_const_op(res_type), dst, res_cval, 0)
                 } else {
                     bk_emit(out_base, ic, BOP_MOV, dst, res_reg, 0)
                 }
@@ -1340,17 +1990,43 @@ fn cs_compile_block() void {
             }
         } else if s_kind == 7 {
             let dst = loc_reg[target_loc]
+            let l_ty = loc_type[target_loc]
+            if target_field >= 0 {
+                let sid = l_ty - 2
+                dst = dst + target_field
+                l_ty = bk_struct_field_type(sid, target_field)
+            }
             if ic >= out_cap {
                 bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
                 return
             }
             if assign_op < 0 {
+                if target_field >= 0 {
+                    if l_ty != res_type {
+                        bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                } else {
+                    loc_type[target_loc] = res_type
+                }
                 if res_is_c != 0 {
-                    bk_emit(out_base, ic, BOP_CONST, dst, res_cval, 0)
+                    bk_emit(out_base, ic, bk_const_op(res_type), dst, res_cval, 0)
                 } else {
                     bk_emit(out_base, ic, BOP_MOV, dst, res_reg, 0)
                 }
             } else {
+                if l_ty != res_type {
+                    bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                    return
+                }
+                let eop = assign_op
+                if l_ty == BTY_F32 {
+                    eop = bk_to_fop(assign_op)
+                    if eop == 0 {
+                        bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)
+                        return
+                    }
+                }
                 let rhs = res_reg
                 if res_is_c != 0 {
                     if ic + 1 >= out_cap || temp_top >= BIR_MAX_REGS {
@@ -1360,10 +2036,10 @@ fn cs_compile_block() void {
                     rhs = temp_top
                     temp_top = temp_top + 1
                     if temp_top > max_reg { max_reg = temp_top }
-                    bk_emit(out_base, ic, BOP_CONST, rhs, res_cval, 0)
+                    bk_emit(out_base, ic, bk_const_op(res_type), rhs, res_cval, 0)
                     ic = ic + 1
                 }
-                bk_emit(out_base, ic, assign_op, dst, dst, rhs)
+                bk_emit(out_base, ic, eop, dst, dst, rhs)
             }
             ic = ic + 1
             last_op = BOP_MOV
@@ -1377,7 +2053,7 @@ fn cs_compile_block() void {
                 ret_r = temp_top
                 temp_top = temp_top + 1
                 if temp_top > max_reg { max_reg = temp_top }
-                bk_emit(out_base, ic, BOP_CONST, ret_r, res_cval, 0)
+                bk_emit(out_base, ic, bk_const_op(res_type), ret_r, res_cval, 0)
                 ic = ic + 1
             }
             if ic >= out_cap {
@@ -1467,9 +2143,11 @@ fn cs_compile_block() void {
 // Performs algebraic simplification, conservative liveness DCE, and NOP
 // compaction with jump target remapping.
 fn cs_optimize_block() void {
-    let bid = shader_global_id_x()
+    let lane = shader_global_id_x()
     let block_count = shader_buffer_i32(BIR_BUF_META, 0)
-    if bid >= block_count { return }
+    if lane >= block_count { return }
+    let bid = bk_lane_bid(lane)
+    if bid < 0 { return }
     let hb = bid * BIR_HDR_STRIDE
     let st = shader_buffer_i32(BIR_BUF_HDRS, hb + BH_STATUS)
     if st != BST_OK { return }
@@ -1527,16 +2205,26 @@ fn cs_optimize_block() void {
             }
             continue
         }
+        if op == BOP_FCONST {
+            if dst >= 0 && dst < 128 {
+                reg_is_c[dst] = 2
+                reg_cval[dst] = a
+            }
+            continue
+        }
         if op == BOP_MOV {
             if dst == a {
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_NOP)
                 dce = dce + 1
             } else if a >= 0 && a < 128 && reg_is_c[a] != 0 && dst >= 0 && dst < 128 {
+                let ck = reg_is_c[a]
                 let cv = reg_cval[a]
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
+                let cop = BOP_CONST
+                if ck == 2 { cop = BOP_FCONST }
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip, cop)
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
-                reg_is_c[dst] = 1
+                reg_is_c[dst] = ck
                 reg_cval[dst] = cv
                 folded = folded + 1
             } else if dst >= 0 && dst < 128 {
@@ -1549,7 +2237,7 @@ fn cs_optimize_block() void {
             continue
         }
         if op == BOP_NEG || op == BOP_NOT || op == BOP_BNOT {
-            if a >= 0 && a < 128 && reg_is_c[a] != 0 && dst >= 0 && dst < 128 {
+            if a >= 0 && a < 128 && reg_is_c[a] == 1 && dst >= 0 && dst < 128 {
                 let cv = bk_eval_un(op, reg_cval[a])
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
@@ -1560,6 +2248,77 @@ fn cs_optimize_block() void {
             } else if dst >= 0 && dst < 128 {
                 reg_is_c[dst] = 0
             }
+            continue
+        }
+        if op == BOP_FNEG {
+            if a >= 0 && a < 128 && reg_is_c[a] == 2 && dst >= 0 && dst < 128 {
+                let cv = bk_eval_fneg(reg_cval[a])
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_FCONST)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                reg_is_c[dst] = 2
+                reg_cval[dst] = cv
+                folded = folded + 1
+            } else if dst >= 0 && dst < 128 {
+                reg_is_c[dst] = 0
+            }
+            continue
+        }
+        if op == BOP_I2F {
+            if a >= 0 && a < 128 && reg_is_c[a] == 1 && dst >= 0 && dst < 128 {
+                let cv = f32_bits(reg_cval[a] as f32) as i32
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_FCONST)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                reg_is_c[dst] = 2
+                reg_cval[dst] = cv
+                folded = folded + 1
+            } else if dst >= 0 && dst < 128 {
+                reg_is_c[dst] = 0
+            }
+            continue
+        }
+        if op == BOP_F2I {
+            if a >= 0 && a < 128 && reg_is_c[a] == 2 && dst >= 0 && dst < 128 {
+                let cv = f32_from_bits(reg_cval[a] as u32) as i32
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                reg_is_c[dst] = 1
+                reg_cval[dst] = cv
+                folded = folded + 1
+            } else if dst >= 0 && dst < 128 {
+                reg_is_c[dst] = 0
+            }
+            continue
+        }
+        if bk_is_fbin_op(op) && dst >= 0 && dst < 128 {
+            let ca = 0
+            let va = 0
+            let cb = 0
+            let vb = 0
+            if a >= 0 && a < 128 {
+                ca = reg_is_c[a]
+                va = reg_cval[a]
+            }
+            if b >= 0 && b < 128 {
+                cb = reg_is_c[b]
+                vb = reg_cval[b]
+            }
+            if ca == 2 && cb == 2 && !(op == BOP_FDIV && ((vb as u32) & 0x7fffffffu) == 0u) {
+                let cv = bk_eval_fbin(op, va, vb)
+                let rty = bk_fres_type(op)
+                let ck = 1
+                if rty == BTY_F32 { ck = 2 }
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip, bk_const_op(rty))
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
+                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                reg_is_c[dst] = ck
+                reg_cval[dst] = cv
+                folded = folded + 1
+                continue
+            }
+            reg_is_c[dst] = 0
             continue
         }
         if bk_is_bin_op(op) && dst >= 0 && dst < 128 {
@@ -1575,7 +2334,7 @@ fn cs_optimize_block() void {
                 cb = reg_is_c[b]
                 vb = reg_cval[b]
             }
-            if ca != 0 && cb != 0 && !((op == BOP_DIV || op == BOP_MOD) && vb == 0) {
+            if ca == 1 && cb == 1 && !((op == BOP_DIV || op == BOP_MOD) && vb == 0) {
                 let cv = bk_eval_bin(op, va, vb)
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
@@ -1585,21 +2344,21 @@ fn cs_optimize_block() void {
                 folded = folded + 1
                 continue
             }
-            if (cb != 0 && vb == 0) && (op == BOP_ADD || op == BOP_SUB || op == BOP_OR || op == BOP_XOR || op == BOP_SHL || op == BOP_SHR) {
+            if (cb == 1 && vb == 0) && (op == BOP_ADD || op == BOP_SUB || op == BOP_OR || op == BOP_XOR || op == BOP_SHL || op == BOP_SHR) {
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_MOV)
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
                 reg_is_c[dst] = 0
                 folded = folded + 1
                 continue
             }
-            if (cb != 0 && vb == 1) && (op == BOP_MUL || op == BOP_DIV) {
+            if (cb == 1 && vb == 1) && (op == BOP_MUL || op == BOP_DIV) {
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_MOV)
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
                 reg_is_c[dst] = 0
                 folded = folded + 1
                 continue
             }
-            if (cb != 0 && vb == 0) && (op == BOP_MUL || op == BOP_AND) {
+            if (cb == 1 && vb == 0) && (op == BOP_MUL || op == BOP_AND) {
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, 0)
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
@@ -1608,7 +2367,7 @@ fn cs_optimize_block() void {
                 folded = folded + 1
                 continue
             }
-            if (ca != 0 && va == 0) && (op == BOP_ADD || op == BOP_OR || op == BOP_XOR) {
+            if (ca == 1 && va == 0) && (op == BOP_ADD || op == BOP_OR || op == BOP_XOR) {
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_MOV)
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, b)
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
@@ -1616,7 +2375,7 @@ fn cs_optimize_block() void {
                 folded = folded + 1
                 continue
             }
-            if (ca != 0 && va == 1) && op == BOP_MUL {
+            if (ca == 1 && va == 1) && op == BOP_MUL {
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_MOV)
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, b)
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
@@ -1624,7 +2383,7 @@ fn cs_optimize_block() void {
                 folded = folded + 1
                 continue
             }
-            if (ca != 0 && va == 0) && (op == BOP_MUL || op == BOP_AND) {
+            if (ca == 1 && va == 0) && (op == BOP_MUL || op == BOP_AND) {
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, 0)
                 shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
@@ -1662,9 +2421,9 @@ fn cs_optimize_block() void {
                 if b >= 0 && b < 128 { live_reg[b] = 1 }
             } else if op != BOP_NOP && op != BOP_JMP && op != BOP_CALL && dst >= 0 && dst < 128 {
                 if live_reg[dst] != 0 {
-                    if op != BOP_CONST {
+                    if op != BOP_CONST && op != BOP_FCONST {
                         if a >= 0 && a < 128 { live_reg[a] = 1 }
-                        if bk_is_bin_op(op) && b >= 0 && b < 128 { live_reg[b] = 1 }
+                        if (bk_is_bin_op(op) || bk_is_fbin_op(op)) && b >= 0 && b < 128 { live_reg[b] = 1 }
                     }
                 }
             }
