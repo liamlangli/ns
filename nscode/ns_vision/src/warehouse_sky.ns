@@ -1,0 +1,86 @@
+// Both the live background and the WebGPU bake use this cloud field.
+// A curved projection keeps distant clouds smaller without a horizon singularity.
+lit WH_CLOUD_CURVE: f32 = 0.45
+
+struct wh_cloud_sample {
+    position: float2,
+    mass: f32,
+    detail: f32,
+    cover: f32
+}
+
+fn wh_cloud_warp(x: f32, z: f32) float2 {
+    let wx = storm_noise(x * 8.3 + 5.2, z * 8.3) - 0.5
+    let wz = storm_noise(x * 8.3, z * 8.3 - 3.7) - 0.5
+    return float2 { x + wx * 0.049, z + wz * 0.049 }
+}
+
+fn wh_cloud_field(d: float3, time: f32) wh_cloud_sample {
+    let dist = 2.94 / (maxf(d.y, 0.0) + WH_CLOUD_CURVE)
+    let x = d.x * dist + 3.1 - time * 0.005
+    let z = d.z * dist - 1.7 + time * 0.003
+    let p = wh_cloud_warp(x, z)
+    let mass = storm_cloud_fbm4(p.x, p.y)
+    // Even the largest positive detail cannot reach the cloud base here.
+    if mass <= 0.42 {
+        return wh_cloud_sample { p, mass, 0.0, 0.0 }
+    }
+    // Drift the unwarped fine structure slightly faster than the billows.
+    // Fade distant detail where the projection compresses it into a few pixels.
+    let fine = storm_cloud_micro3(x * 1.62 - time * 0.00045, z * 1.62) - 0.5
+    let detail = fine * (0.085 + 0.05 * env_smooth(0.18, 0.54, d.y))
+    let depth = maxf(mass + detail - 0.495, 0.0)
+    let trans = exp2(-depth * depth * 840.0) as f32
+    let cover = (1.0 - trans) * env_smooth(0.05, 0.28, d.y)
+    return wh_cloud_sample { p, mass, detail, cover }
+}
+
+// Sample toward the sun on the same curved deck. Nearby density shapes
+// the lit faces, while one coarse tap estimates shadow from larger banks.
+fn wh_cloud_light(c: wh_cloud_sample, d: float3, sun: float3, forward: f32) float3 {
+    let k = (sun.y + WH_CLOUD_CURVE) / (d.y + WH_CLOUD_CURVE)
+    let sx = sun.x - d.x * k
+    let sz = sun.z - d.z * k
+    let p = c.position
+    let near_mass = storm_cloud_fbm4(p.x + sx * 0.084, p.y + sz * 0.084)
+    let far_mass = storm_noise(p.x + sx * 0.26, p.y + sz * 0.26)
+    let slope = (c.mass - near_mass) * 3.2 + c.detail * 3.5
+    let shadow = maxf(near_mass - 0.50, 0.0) * 8.0 + maxf(far_mass - 0.46, 0.0) * 3.8
+    let direct = exp2(-shadow) as f32
+    let rim = forward * (1.0 - env_smooth(0.50, 0.66, c.mass + c.detail))
+    let light = clampf(direct * 0.87 + 0.06 + slope * (0.59 + 0.57 * direct) + rim * 0.70, 0.0, 1.0)
+    let base = env_mix(env_rgb(0.485, 0.55, 0.67), env_rgb(0.72, 0.79, 0.87), direct)
+    return env_mix(base, env_rgb(1.0, 0.99, 0.965), light)
+}
+
+// RGB is sky radiance before the sun disc. Alpha stores transmittance.
+fn wh_sky_eval(d: float3, time: f32) float4 {
+    let h = maxf(d.y, 0.0)
+    let k = 1.0 - h
+    let sun = normalize(wh_sun())
+    let mu = maxf(dot3(d, sun), 0.0)
+    let m2 = mu * mu
+    let m8 = m2 * m2 * m2 * m2
+    let horizon = env_rgb(0.70, 0.83, 0.94)
+    let sky = env_mix(env_rgb(0.105, 0.34, 0.66), horizon, k * k)
+    let glow = m8 * 0.22 + m8 * m8 * m8 * 0.45
+    sky = env_mix(sky, env_rgb(1.0, 0.95, 0.86), glow)
+    let c = wh_cloud_field(d, time)
+    if c.cover > 0.0 {
+        let cloud = wh_cloud_light(c, d, sun, m8 * m8)
+        cloud = env_mix(horizon, cloud, env_smooth(0.08, 0.51, h))
+        sky = env_mix(sky, cloud, c.cover)
+    }
+    return float4 { sky.x, sky.y, sky.z, 1.0 - c.cover }
+}
+
+// Evaluate only the cloud coverage on the CPU once per frame.
+fn wh_sun_flare_params(yaw: f32, pitch: f32, tangent: f32, aspect: f32, panini_d: f32, time: f32) float3 {
+    let sun_cam = camera_space(wh_sun_world(), yaw, pitch)
+    let proj = camera_project(sun_cam, tangent, aspect, panini_d)
+    if proj.z <= 0.05 || maxf(absf(proj.x), absf(proj.y)) >= 1.45 {
+        return float3 { 0.0, 0.0, 0.0 }
+    }
+    let c = wh_cloud_field(normalize(wh_sun()), time)
+    return float3 { proj.x, proj.y, 1.0 - c.cover }
+}

@@ -467,6 +467,15 @@ fn root_camera() {
         g_root[71] = g_xr_proj_zx
         g_root[72] = g_xr_proj_zy
     }
+    g_root[73] = 0.0
+    g_root[74] = 0.0
+    g_root[75] = 0.0
+    if !g_xr_active && (g_environment == 2 || g_environment_previous == 2) {
+        let sf = wh_sun_flare_params(g_yaw, g_pitch, g_root[18], g_root[19], 0.0, 0.0)
+        g_root[73] = sf.x
+        g_root[74] = sf.y
+        g_root[75] = sf.z
+    }
 }
 
 fn draw_space(width: f32, height: f32, a: f32, e: f32, radius: f32, wpp: f32, bend: f32, screen: bool, nearest: bool) {

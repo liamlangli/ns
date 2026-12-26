@@ -176,79 +176,172 @@ fn wh_sun() float3 {
     }
 }
 
-// Value noise with quintic fades: C2-continuous, so its slopes carry no
-// creases at the lattice cells.
-fn env_noise_c2(x: f32, y: f32, z: f32) f32 {
-    let ix = x - env_fract(x)
-    let iy = y - env_fract(y)
-    let iz = z - env_fract(z)
-    let fx = x - ix
-    let fy = y - iy
-    let fz = z - iz
-    let ux = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0)
-    let uy = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0)
-    let uz = fz * fz * fz * (fz * (fz * 6.0 - 15.0) + 10.0)
-    let a = mixf(env_hash(ix, iy, iz), env_hash(ix + 1.0, iy, iz), ux)
-    let b = mixf(env_hash(ix, iy + 1.0, iz), env_hash(ix + 1.0, iy + 1.0, iz), ux)
-    let c = mixf(env_hash(ix, iy, iz + 1.0), env_hash(ix + 1.0, iy, iz + 1.0), ux)
-    let e = mixf(env_hash(ix, iy + 1.0, iz + 1.0), env_hash(ix + 1.0, iy + 1.0, iz + 1.0), ux)
-    return mixf(mixf(a, b, uy), mixf(c, e, uy), uz)
+fn wh_exp_neg(x: f32) f32 {
+    let v = maxf(x, 0.0)
+    return 1.0 / (1.0 + v + 0.5 * v * v + 0.1667 * v * v * v)
 }
 
-// Four octaves of env_noise_c2, each rotated against the last (an
-// orthonormal matrix scaled by 2.02) so no octave's lattice lines up with
-// another's or with the axes.
-fn wh_cloud_fbm(p: float3) f32 {
-    let q = p
-    let sum: f32 = 0.0
-    let amplitude: f32 = 0.5
-    for i in 0 to 4 {
-        sum = sum + amplitude * env_noise_c2(q.x, q.y, q.z)
-        q = float3 {
-            (0.00 * q.x + 0.80 * q.y + 0.60 * q.z) * 2.02, (-0.80 * q.x + 0.36 * q.y - 0.48 * q.z) * 2.02, (-0.60 * q.x - 0.48 * q.y + 0.64 * q.z) * 2.02
-        }
-        amplitude = amplitude * 0.5
-    }
-    return sum / 0.9375
+fn wh_sun_soft_glow(mu: f32) f32 {
+    let d = maxf(1.0 - minf(mu, 1.0), 0.0)
+    let ang = sqrt(d + d) as f32
+    let c = d * 2400.0
+    let c2 = 0.5 * c * c
+    let core = 1.0 / (1.0 + c + c2)
+    let b = ang * 18.0
+    let b2 = 0.5 * b * b
+    let bloom = 0.55 / (1.0 + b + b2)
+    let w = ang * 5.5
+    let w2 = 0.5 * w * w
+    let corona = 0.22 / (1.0 + w + w2)
+    return minf(core * 0.68 + bloom * 0.44 + corona * 0.32, 1.0)
 }
 
 // The clear sky, a smooth function of the view direction alone: a blue
 // gradient whitening toward the horizon, a broad forward glow around the sun
-// and its disc.
+// and a soft solar bloom.
 fn wh_sky_plain(d: float3) float3 {
     let h = maxf(d.y, 0.0)
     let k = 1.0 - h
     let sky = env_mix(env_rgb(0.18, 0.38, 0.73), env_rgb(0.62, 0.73, 0.85), k * k * k)
-    let mu = maxf(dot3(d, wh_sun()), 0.0)
+    let mu = clampf(dot3(d, wh_sun()), 0.0, 1.0)
     let m2 = mu * mu
     let m8 = m2 * m2 * m2 * m2
     // Blended toward the sun's warm white, not added: added to the blue it
     // clips blue first and leaves a green cast.
     let glow = minf(m8 * 0.22 + m8 * m8 * m8 * 0.45, 1.0)
     sky = env_mix(sky, env_rgb(1.0, 0.95, 0.86), glow)
-    return env_mix(sky, env_rgb(1.0, 0.97, 0.90), env_smooth(0.99955, 0.99975, mu))
+    let dd = maxf(1.0 - mu, 0.0)
+    let ang = sqrt(dd + dd) as f32
+    let s_core = 0.68 / (1.0 + dd * 2400.0)
+    let s_bloom = 0.30 / (1.0 + ang * 18.0)
+    return env_mix(sky, env_rgb(1.0, 0.97, 0.89), minf(s_core + s_bloom, 1.0))
 }
 
-// Soft cumulus sampled on the view sphere with cloud transmittance in .w so a
-// baked sky texture preserves analytic sun-disc sharpness behind drifting clouds.
+// Keep transmittance in alpha for the full-resolution solar glow.
 fn wh_sky_baked(d: float3) float4 {
-    let h = maxf(d.y, 0.0)
-    let k = 1.0 - h
-    let sun = wh_sun()
-    let mu = maxf(dot3(d, sun), 0.0)
-    let m2 = mu * mu
-    let m8 = m2 * m2 * m2 * m2
-    let glow = minf(m8 * 0.22 + m8 * m8 * m8 * 0.45, 1.0)
-    let plain = env_mix(env_mix(env_rgb(0.18, 0.38, 0.73), env_rgb(0.62, 0.73, 0.85), k * k * k), env_rgb(1.0, 0.95, 0.86), glow)
-    let field = wh_cloud_fbm(float3 {
-        d.x * 2.6 + 3.1, d.y * 2.6, d.z * 2.6 - 1.7
-    })
-    let cover = env_smooth(0.52, 0.80, field) * env_smooth(0.06, 0.38, h)
-    let sunward = 0.5 + 0.5 * dot3(d, sun)
-    let cloud = env_mix(env_rgb(0.72, 0.76, 0.82), env_rgb(0.97, 0.97, 0.96), sunward)
-    let cloud_mix = cover * 0.75
-    let c = env_mix(plain, cloud, cloud_mix)
-    return float4 { c.x, c.y, c.z, 1.0 - cloud_mix }
+    return wh_sky_eval(d, 0.0)
+}
+
+fn wh_sun_world() float3 {
+    let s = wh_sun()
+    let cs = cos(WH_TURN) as f32
+    let sn = sin(WH_TURN) as f32
+    let wx = cs * s.x + sn * s.z
+    let wz = 0.0 - sn * s.x + cs * s.z
+    let len = sqrt(wx * wx + s.y * s.y + wz * wz) as f32
+    return float3 {
+        wx / len, s.y / len, wz / len
+    }
+}
+
+fn wh_hex_sdf(p: float2, radius: f32) f32 {
+    let ax = absf(p.x)
+    let ay = absf(p.y)
+    return maxf(ax * 0.8660254 + ay * 0.5, ay) - radius
+}
+
+fn wh_hex_shape(p: float2, radius: f32, blur: f32, rim_weight: f32) f32 {
+    let dist = wh_hex_sdf(p, radius)
+    let fill = 1.0 - env_smooth(0.0 - blur, blur, dist)
+    let rim = (1.0 - env_smooth(0.0, maxf(blur * 1.4, 0.008), absf(dist + blur * 0.25))) * rim_weight
+    return clampf(fill + rim, 0.0, 1.4)
+}
+
+fn wh_hex_ghost(p_ndc: float2, sun_ndc: float2, aspect: f32, t: f32, radius: f32, blur: f32, rim_weight: f32, tint: float3, chroma: f32) float3 {
+    let cx = sun_ndc.x * t
+    let cy = sun_ndc.y * t
+    let bound = radius * 1.20 + blur * 2.5 + (absf(cx) * aspect + absf(cy)) * chroma
+    if absf((p_ndc.x - cx) * aspect) > bound || absf(p_ndc.y - cy) > bound {
+        return env_rgb(0.0, 0.0, 0.0)
+    }
+    let pr = float2 { (p_ndc.x - cx * (1.0 - chroma)) * aspect, p_ndc.y - cy * (1.0 - chroma) }
+    let pg = float2 { (p_ndc.x - cx) * aspect, p_ndc.y - cy }
+    let pb = float2 { (p_ndc.x - cx * (1.0 + chroma)) * aspect, p_ndc.y - cy * (1.0 + chroma) }
+    return float3 {
+        wh_hex_shape(pr, radius, blur, rim_weight) * tint.x,
+        wh_hex_shape(pg, radius, blur, rim_weight) * tint.y,
+        wh_hex_shape(pb, radius, blur, rim_weight) * tint.z
+    }
+}
+
+fn wh_sun_starburst(q: float2) float3 {
+    let r2 = q.x * q.x + q.y * q.y
+    if r2 >= 0.7225 {
+        return env_rgb(0.0, 0.0, 0.0)
+    }
+    let r = sqrt(maxf(r2, 0.000001)) as f32
+    let win = 1.0 - env_smooth(0.14, 0.85, r)
+    let fade = win * win
+    let ux = q.x / r
+    let uy = q.y / r
+    let c2 = 2.0 * ux * ux - 1.0
+    let s2 = 2.0 * ux * uy
+    let c3 = ux * c2 - uy * s2
+    let s3 = uy * c2 + ux * s2
+    let c5 = c2 * c3 - s2 * s3
+    let s5 = s2 * c3 + c2 * s3
+    let c6 = 2.0 * c3 * c3 - 1.0
+    let s6 = 2.0 * s3 * c3
+    let c7 = c2 * c5 - s2 * s5
+    let s7 = s2 * c5 + c2 * s5
+    let c11 = c5 * c6 - s5 * s6
+    let s11 = s5 * c6 + c5 * s6
+    let c13 = c6 * c7 - s6 * s7
+    let c17 = c6 * c11 - s6 * s11
+    let s17 = s6 * c11 + c6 * s11
+    let c23 = c6 * c17 - s6 * s17
+    let broad = 0.5 + 0.5 * (c5 * 0.42 + s7 * 0.36 + c3 * 0.22)
+    let med = 0.5 + 0.5 * (c11 * 0.45 + s11 * 0.20 + c13 * 0.35)
+    let fine = 0.5 + 0.5 * (c17 * 0.55 + c23 * 0.45)
+    let raw = broad * 0.42 + med * 0.34 + fine * 0.24
+    let rt = clampf((raw - 0.16) * 1.42, 0.0, 1.0)
+    let reach = 3.2 + (1.0 - broad) * 2.8
+    let beams = rt * rt * wh_exp_neg(r * reach) * 0.34
+    let h1 = 1.0 - absf(s3)
+    let h2 = h1 * h1
+    let hex_ray = h2 * h2 * h2 * wh_exp_neg(r * 4.0) * 0.12
+    let core = wh_exp_neg(r2 * 80.0) * 0.24
+    let halo = wh_exp_neg(r * 5.5) * 0.16 + wh_exp_neg(r * 2.4) * 0.05
+    let tint = env_mix(env_rgb(1.0, 0.97, 0.89), env_rgb(1.0, 0.88, 0.70), clampf(r * 1.8, 0.0, 1.0))
+    return env_scale3(tint, (core + halo + beams + hex_ray) * fade)
+}
+
+fn wh_sun_lens_flare_eval(p_ndc: float2, sun_ndc: float2, sun_w: f32, aspect: f32, sun_vis: f32) float3 {
+    let zero = env_rgb(0.0, 0.0, 0.0)
+    if sun_w <= 0.05 || sun_vis <= 0.005 {
+        return zero
+    }
+    let edge = maxf(absf(sun_ndc.x), absf(sun_ndc.y))
+    let frame_fade = 1.0 - env_smooth(0.95, 1.45, edge)
+    if frame_fade <= 0.001 {
+        return zero
+    }
+    let q = float2 { (p_ndc.x - sun_ndc.x) * aspect, p_ndc.y - sun_ndc.y }
+    let flare = wh_sun_starburst(q)
+    flare = env_add(flare, wh_hex_ghost(p_ndc, sun_ndc, aspect, 0.52, 0.052, 0.014, 0.35, env_rgb(0.11, 0.09, 0.05), 0.04))
+    flare = env_add(flare, wh_hex_ghost(p_ndc, sun_ndc, aspect, -0.22, 0.048, 0.012, 0.40, env_rgb(0.10, 0.08, 0.05), 0.05))
+    flare = env_add(flare, wh_hex_ghost(p_ndc, sun_ndc, aspect, -0.68, 0.135, 0.024, 0.55, env_rgb(0.06, 0.09, 0.12), 0.05))
+    flare = env_add(flare, wh_hex_ghost(p_ndc, sun_ndc, aspect, -1.02, 0.074, 0.016, 0.42, env_rgb(0.11, 0.08, 0.04), 0.05))
+    flare = env_add(flare, wh_hex_ghost(p_ndc, sun_ndc, aspect, -1.32, 0.185, 0.032, 0.45, env_rgb(0.07, 0.05, 0.04), 0.06))
+    return env_scale3(flare, sun_vis * frame_fade)
+}
+
+fn wh_sun_lens_flare(uv: float2) float3 {
+    let sun_vis = shader_root_f32(75)
+    if sun_vis <= 0.005 {
+        return env_rgb(0.0, 0.0, 0.0)
+    }
+    let sun_ndc = float2 { shader_root_f32(73), shader_root_f32(74) }
+    let aspect = shader_root_f32(19)
+    let p_ndc = float2 { uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0 }
+    return wh_sun_lens_flare_eval(p_ndc, sun_ndc, 1.0, aspect, sun_vis)
+}
+
+fn wh_apply_flare(col: float3, flare: float3) float3 {
+    let r = minf(col.x + flare.x * (1.0 - col.x * 0.28), 1.0)
+    let g = minf(col.y + flare.y * (1.0 - col.y * 0.28), 1.0)
+    let b = minf(col.z + flare.z * (1.0 - col.z * 0.28), 1.0)
+    return env_rgb(r, g, b)
 }
 
 // Lightweight analytical cumulus preview for the launcher thumbnail and tab icon.

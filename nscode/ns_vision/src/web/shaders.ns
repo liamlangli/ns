@@ -429,9 +429,15 @@ fn fs_wh_sky_bg(input: vision_vertex) float4 {
         shader_discard()
     }
     let s = shader_sample_texture(wh_sky_uv(d))
-    let mu = maxf(dot3(d, wh_sun()), 0.0)
-    let disc = env_smooth(0.99955, 0.99975, mu) * s.w
-    let c = env_mix(env_rgb(s.x, s.y, s.z), env_rgb(1.0, 0.97, 0.90), disc)
+    let raw_sun = wh_sun()
+    let sl = sqrt(dot3(raw_sun, raw_sun)) as f32
+    let sun = float3 { raw_sun.x / sl, raw_sun.y / sl, raw_sun.z / sl }
+    let mu = maxf(dot3(d, sun), 0.0)
+    let glow = wh_sun_soft_glow(mu) * s.w
+    let c = env_mix(env_rgb(s.x, s.y, s.z), env_rgb(1.0, 0.97, 0.89), glow)
+    if shader_root_f32(56) < 0.5 {
+        c = wh_apply_flare(c, wh_sun_lens_flare(input.uv))
+    }
     let n = environment_dither(input.uv.x * shader_root_f32(32) * shader_root_f32(2) / shader_root_f32(33), input.uv.y * shader_root_f32(2)) * 0.006
     return float4 {
         c.x + n, c.y + n, c.z + n, shader_root_f32(46)
@@ -468,6 +474,9 @@ fn fs_wh_room_bg(input: vision_vertex) float4 {
         col = wh_wall(float3 {
             d.x * tw, y, d.z * tw
         }, d, tx < tz, tw)
+    }
+    if shader_root_f32(56) < 0.5 {
+        col = wh_apply_flare(col, wh_sun_lens_flare(input.uv))
     }
     let n = environment_dither(input.uv.x * shader_root_f32(32) * shader_root_f32(2) / shader_root_f32(33), input.uv.y * shader_root_f32(2)) * 0.006
     return float4 {

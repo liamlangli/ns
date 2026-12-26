@@ -55,13 +55,119 @@ fn check_baked_texture(tex: u32, cs: u32) {
 }
 
 fn main() {
-    // 1. Transpile procedural bake shaders to all 4 GPU targets.
+    // 1. Transpile procedural bake & warehouse background shaders to all 4 GPU targets.
     let targets = split_lines("msl\nglsl\nhlsl\nwgsl")
     for target in targets {
         let wall = shader_transpile_stage(fs_wh_wall_bake, target, "fragment")
         let floor = shader_transpile_stage(fs_wh_floor_bake, target, "fragment")
-        assert wall.len > 100 && floor.len > 100
+        let wh_bg = shader_transpile_stage(fs_background_warehouse, target, "fragment")
+        assert wall.len > 100 && floor.len > 100 && wh_bg.len > 100
     }
+
+    // 1b. Verify realistic noisy warehouse clouds: clear sun, varied coverage, crisp edges, and fine noise.
+    let raw_sun = wh_sun()
+    let raw_sun_len = sqrt(dot3(raw_sun, raw_sun)) as f32
+    let sun_dir = float3 { raw_sun.x / raw_sun_len, raw_sun.y / raw_sun_len, raw_sun.z / raw_sun_len }
+    assert wh_sky_eval(sun_dir, 0.0).w > 0.85
+    let clear_hits = 0
+    let cloud_hits = 0
+    let brightest: f32 = 0.0
+    let darkest: f32 = 1.0
+    let max_step_delta: f32 = 0.0
+    let max_fine_delta: f32 = 0.0
+    for ai in 0 to 16 {
+        let az = ai as f32 * (2.0 * PI / 16.0)
+        let prev_t: f32 = -1.0
+        for ei in 0 to 6 {
+            let el = 0.30 + ei as f32 * 0.18
+            let d = float3 { cos(az) as f32 * cos(el) as f32, sin(el) as f32, sin(az) as f32 * cos(el) as f32 }
+            let s = wh_sky_eval(d, 0.0)
+            assert s.w >= 0.0 && s.w <= 1.0
+            if s.w > 0.9 { clear_hits = clear_hits + 1 }
+            if s.w < 0.4 { cloud_hits = cloud_hits + 1 }
+            if s.w < 0.1 {
+                brightest = maxf(brightest, s.x)
+                darkest = minf(darkest, s.x)
+            }
+            if prev_t >= 0.0 {
+                max_step_delta = maxf(max_step_delta, absf(s.w - prev_t))
+            }
+            prev_t = s.w
+            if s.w > 0.15 && s.w < 0.85 {
+                let el2 = el + 0.015
+                let d2 = float3 { cos(az) as f32 * cos(el2) as f32, sin(el2) as f32, sin(az) as f32 * cos(el2) as f32 }
+                let s2 = wh_sky_eval(d2, 0.0)
+                max_fine_delta = maxf(max_fine_delta, absf(s2.w - s.w))
+            }
+        }
+    }
+    assert clear_hits > 10 && cloud_hits > 10
+    // Thick clouds should have both sunlit faces and shaded undersides.
+    assert brightest > 0.90 && darkest < 0.78
+    assert max_step_delta > 0.25
+    assert max_fine_delta > 0.06
+
+    // 1c. Verify soft blurry sun boundary, 360-degree radial halo variation, and regular hexagonal lens flare.
+    let g0 = wh_sun_soft_glow(cos(0.0) as f32)
+    let g1 = wh_sun_soft_glow(cos(1.0 * PI / 180.0) as f32)
+    let g2 = wh_sun_soft_glow(cos(2.0 * PI / 180.0) as f32)
+    let g5 = wh_sun_soft_glow(cos(5.0 * PI / 180.0) as f32)
+    assert g0 > 0.95 && g1 > 0.55 && g1 < 0.90
+    assert g2 > 0.25 && g2 < 0.50 && g5 > 0.08 && g5 < 0.20
+    assert g0 > g1 && g1 > g2 && g2 > g5
+
+    let min_halo: f32 = 100.0
+    let max_halo: f32 = 0.0
+    for hi in 0 to 24 {
+        let ang = hi as f32 * (2.0 * PI / 24.0)
+        let hv_sample = wh_sun_starburst(float2 { cos(ang) as f32 * 0.14, sin(ang) as f32 * 0.14 })
+        min_halo = minf(min_halo, hv_sample.x)
+        max_halo = maxf(max_halo, hv_sample.x)
+    }
+    assert min_halo > 0.12 && max_halo > min_halo * 1.35
+    assert wh_sun_starburst(float2 { 0.84, 0.0 }).x < 0.001
+    assert wh_sun_starburst(float2 { 0.86, 0.0 }).x == 0.0
+
+    let hr: f32 = 0.2
+    let hv = hr / 0.8660254
+    for k in 0 to 6 {
+        let va = k as f32 * (PI / 3.0)
+        let ea = va + PI / 6.0
+        assert absf(wh_hex_sdf(float2 { cos(va) as f32 * hv, sin(va) as f32 * hv }, hr)) < 0.0005
+        assert absf(wh_hex_sdf(float2 { cos(ea) as f32 * hr, sin(ea) as f32 * hr }, hr)) < 0.0005
+    }
+    let sn = float2 { 0.35, 0.42 }
+    assert wh_sun_lens_flare_eval(sn, sn, 0.0, 16.0 / 9.0, 1.0).x == 0.0
+    assert wh_sun_lens_flare_eval(sn, sn, 1.0, 16.0 / 9.0, 0.0).x == 0.0
+    assert wh_sun_lens_flare_eval(float2 { 0.0, 0.0 }, float2 { 2.0, 2.0 }, 1.0, 16.0 / 9.0, 1.0).x == 0.0
+    assert wh_sun_lens_flare_eval(sn, sn, 1.0, 16.0 / 9.0, 1.0).x > 0.20
+    let ghost_pos = float2 { sn.x * -0.68, sn.y * -0.68 }
+    assert wh_sun_lens_flare_eval(ghost_pos, sn, 1.0, 16.0 / 9.0, 1.0).z > 0.05
+    assert wh_sun_starburst(float2 { 1.2, 0.0 }).x == 0.0
+    assert wh_hex_ghost(float2 { 0.9, 0.9 }, sn, 16.0 / 9.0, -0.68, 0.135, 0.024, 0.55, env_rgb(1.0, 1.0, 1.0), 0.05).y == 0.0
+    let sun_w = wh_sun_world()
+    let sun_yaw = atan2(sun_w.x, sun_w.z) as f32
+    let sun_horiz = sqrt(maxf(sun_w.x * sun_w.x + sun_w.z * sun_w.z, 0.0001)) as f32
+    let sun_pitch = atan2(sun_w.y, sun_horiz) as f32
+    let sf_on = wh_sun_flare_params(sun_yaw, sun_pitch, 0.7, 16.0 / 9.0, 0.0, 0.0)
+    assert sf_on.z > 0.85 && absf(sf_on.x) < 0.2 && absf(sf_on.y) < 0.2
+    // The CPU flare should follow the sky as a cloud crosses the sun.
+    let min_vis: f32 = 1.0
+    for i in 0 to 31 {
+        let t = i as f32 * 10.0
+        let flare = wh_sun_flare_params(sun_yaw, sun_pitch, 0.7, 16.0 / 9.0, 0.0, t)
+        assert absf(flare.z - wh_sky_eval(sun_dir, t).w) < 0.001
+        min_vis = minf(min_vis, flare.z)
+    }
+    assert min_vis < 0.4
+    let sf_off = wh_sun_flare_params(sun_yaw + PI, sun_pitch, 0.7, 16.0 / 9.0, 0.0, 0.0)
+    assert sf_off.z == 0.0
+    // Regular hexagon boundary is symmetric in aspect-corrected space on 16:9 and 21:9.
+    let gh_169 = wh_hex_shape(float2 { 0.165 / 0.8660254, 0.0 }, 0.165, 0.02, 0.5)
+    let gv_169 = wh_hex_shape(float2 { 0.0, 0.165 }, 0.165, 0.02, 0.5)
+    let g_right = wh_hex_ghost(float2 { ghost_pos.x + 0.10 / (2560.0 / 1080.0), ghost_pos.y }, sn, 2560.0 / 1080.0, -0.68, 0.165, 0.02, 0.5, env_rgb(1.0, 1.0, 1.0), 0.0)
+    let g_up = wh_hex_ghost(float2 { ghost_pos.x, ghost_pos.y + 0.10 }, sn, 2560.0 / 1080.0, -0.68, 0.165, 0.02, 0.5, env_rgb(1.0, 1.0, 1.0), 0.0)
+    assert gh_169 > 0.5 && gv_169 > 0.5 && g_right.y > 0.8 && g_up.y > 0.8
 
     // 2. Verify seamlessness and fitted statistics on CPU.
     let sum_wr: f32 = 0.0
