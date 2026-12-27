@@ -47,6 +47,25 @@ fn test_ncpu_kernel_4_targets_and_metal() void {
     }
 }
 
+fn check_lane_output(count: i32, meta_cpu: [i32], consts_cpu: [i32], code_cpu: [i32], meta_other: [i32], consts_other: [i32], code_other: [i32]) void {
+    for lane in 0 to count {
+        let mb = lane * NMETA_STRIDE
+        for w in 0 to NMETA_STRIDE {
+            assert meta_cpu[mb + w] == meta_other[mb + w]
+        }
+        let nconst = meta_cpu[mb + 4]
+        let ncode = meta_cpu[mb + 5]
+        let code_base = meta_cpu[mb + 6]
+        let const_base = meta_cpu[mb + 7]
+        for c in 0 to nconst * NCONST_STRIDE {
+            assert consts_cpu[const_base + c] == consts_other[const_base + c]
+        }
+        for u in 0 to ncode {
+            assert code_cpu[code_base + u] == code_other[code_base + u]
+        }
+    }
+}
+
 fn test_ncpu_cpu_gpu_parity_full_language() void {
     let sdk_src = "mod simd\n" +
         "struct float3 { x: f32, y: f32, z: f32 }\n" +
@@ -105,8 +124,11 @@ fn test_ncpu_cpu_gpu_parity_full_language() void {
         long_name = long_name + long_name
         lines = lines + lines
     }
-    let boundary = "fn edge_tokens(a: i32) i32 {\n    let " + long_name + " = a + 1\n" +
-        "    /* fake(a) " + long_name + " */\n    let text = \"" + long_name + "\"\n" +
+    let head = "fn edge_tokens(a: i32) i32 {"
+    let comment = long_name + long_name + long_name
+    let large = comment + comment + comment + comment + comment + comment
+    let boundary = head + "\n    let " + long_name + " = a + 1\n" +
+        "    /* fake(a) " + comment + " */\n    let text = \"" + large + "\"\n" +
         lines + "    return " + long_name + " + text.len\n}\n"
     let full_src = sdk_src + usr_src + boundary
     let nm = nidx_index_module(full_src, [i32](0), sdk_src.len)
@@ -123,28 +145,31 @@ fn test_ncpu_cpu_gpu_parity_full_language() void {
         assert meta_cpu[mb + 5] > 0
     }
 
+    let meta_cached = [i32](nm.job_count * NMETA_STRIDE)
+    let consts_cached = [i32](nm.total_const_words)
+    let code_cached = [i32](nm.total_code_words)
+    assert nc_compile_lanes(nm, meta_cached, consts_cached, code_cached, 0)
+    check_lane_output(nm.job_count, meta_cpu, consts_cpu, code_cpu, meta_cached, consts_cached, code_cached)
+
+    // A slice may end in the middle of a cached identifier. An offset
+    // after whitespace may have a different end and line count as well.
+    let first = sdk_src.len + usr_src.len + head.len
+    let word = nc_next_tok(first, full_src.len, full_src.len)
+    assert word.tlen == 3 && word.nl_cnt == 1 && word.has_nl == 1
+    let clip = nc_next_tok(word.next, word.next + 4, full_src.len)
+    assert clip.kind == NTOK_IDENT && clip.tlen == 3 && clip.next == word.next + 4
+    let ident = nc_next_tok(word.next, full_src.len, full_src.len)
+    assert ident.tlen == long_name.len
+    let gap = nc_next_tok(first, first + 2, full_src.len)
+    assert gap.kind == NTOK_EOF && gap.nl_cnt == 1
+
     if ngpu_init() {
         let meta_gpu = [i32](nm.job_count * NMETA_STRIDE)
         let consts_gpu = [i32](nm.total_const_words)
         let code_gpu = [i32](nm.total_code_words)
         assert ngpu_compile(nm, meta_gpu, consts_gpu, code_gpu, false)
 
-        for lane in 0 to nm.job_count {
-            let mb = lane * NMETA_STRIDE
-            for w in 0 to NMETA_STRIDE {
-                assert meta_cpu[mb + w] == meta_gpu[mb + w]
-            }
-            let nconst = meta_cpu[mb + 4]
-            let ncode = meta_cpu[mb + 5]
-            let code_base = meta_cpu[mb + 6]
-            let const_base = meta_cpu[mb + 7]
-            for c in 0 to nconst * NCONST_STRIDE {
-                assert consts_cpu[const_base + c] == consts_gpu[const_base + c]
-            }
-            for u in 0 to ncode {
-                assert code_cpu[code_base + u] == code_gpu[code_base + u]
-            }
-        }
+        check_lane_output(nm.job_count, meta_cpu, consts_cpu, code_cpu, meta_gpu, consts_gpu, code_gpu)
         ngpu_shutdown()
         bgpu_shutdown()
     }

@@ -8,7 +8,8 @@ use block_ir
 use ncpu_ir
 use ncpu_index
 
-let ncpu_b_src = [i32](0)
+let ncpu_b_src = ""
+let ncpu_b_tokens = [i32](0)
 let ncpu_b_tab = [i32](0)
 let ncpu_b_work_hdr = [i32](0)
 let ncpu_b_scratch = [i32](0)
@@ -119,8 +120,7 @@ struct nc_ctx {
 // ---- Low-level storage buffer accessors -----------------------------------
 fn nc_byte(pos: i32, total: i32) i32 {
     if pos < 0 || pos >= total { return 0 }
-    let w = ncpu_b_src[pos >> 2]
-    return (w >> ((pos & 3) * 8)) & 255
+    return (ncpu_b_src[pos] as i32) & 255
 }
 
 fn nc_tab(idx: i32) i32 {
@@ -311,10 +311,6 @@ fn nc_is_digit(c: i32) bool {
     return c >= 48 && c <= 57
 }
 
-fn nc_is_hex(c: i32) bool {
-    return nc_is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
-}
-
 fn nc_is_alpha(c: i32) bool {
     return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 36 || c >= 128
 }
@@ -328,25 +324,31 @@ fn nc_hash_step(h: i32, b: i32) i32 {
 }
 
 fn nc_key_span(start: i32, len: i32, total: i32) i32 {
+    if start < 0 || len > total - start { return 0 }
+    let src = ncpu_b_src
     let h = 17
     for i in 0 to len {
-        h = nc_hash_step(h, nc_byte(start + i, total))
+        h = nc_hash_step(h, src[start + i] as i32)
     }
     return (h & 16777215) | ((len & 127) << 24)
 }
 
 fn nc_key_dot(s1: i32, l1: i32, s2: i32, l2: i32, total: i32) i32 {
+    if s1 < 0 || s2 < 0 || l1 > total - s1 || l2 > total - s2 { return 0 }
+    let src = ncpu_b_src
     let h = 17
-    for i in 0 to l1 { h = nc_hash_step(h, nc_byte(s1 + i, total)) }
+    for i in 0 to l1 { h = nc_hash_step(h, src[s1 + i] as i32) }
     h = nc_hash_step(h, 46)
-    for i in 0 to l2 { h = nc_hash_step(h, nc_byte(s2 + i, total)) }
+    for i in 0 to l2 { h = nc_hash_step(h, src[s2 + i] as i32) }
     return (h & 16777215) | (((l1 + 1 + l2) & 127) << 24)
 }
 
 fn nc_spans_eq(s1: i32, l1: i32, s2: i32, l2: i32, total: i32) bool {
+    if s1 < 0 || s2 < 0 || l1 > total - s1 || l2 > total - s2 { return false }
+    let src = ncpu_b_src
     if l1 != l2 { return false }
     for i in 0 to l1 {
-        if nc_byte(s1 + i, total) != nc_byte(s2 + i, total) { return false }
+        if (src[s1 + i] as i32) != (src[s2 + i] as i32) { return false }
     }
     return true
 }
@@ -371,12 +373,64 @@ fn nc_is_two_op(c0: i32, c1: i32) bool {
     return c0 == 45 && c1 == 62
 }
 
+fn nc_number_end(src: str, p: i32, stop: i32, c0: i32) i32 {
+    let q = p
+    if c0 == 48 && p + 1 < stop {
+        let c1 = src[p + 1] as i32
+        // Non-decimal digits and type suffixes are all alphanumeric.
+        if c1 == 120 || c1 == 88 ||
+           (c1 == 98 && p + 2 < stop && ((src[p + 2] as i32) == 48 || (src[p + 2] as i32) == 49)) ||
+           (c1 == 111 && p + 2 < stop && (src[p + 2] as i32) >= 48 && (src[p + 2] as i32) <= 55) {
+            q = p + 2
+            loop q < stop && nc_is_alnum(src[q] as i32) { q = q + 1 }
+            return q
+        }
+    }
+    loop q < stop && nc_is_digit(src[q] as i32) { q = q + 1 }
+    if q < stop && (src[q] as i32) == 46 {
+        q = q + 1
+        loop q < stop && nc_is_digit(src[q] as i32) { q = q + 1 }
+    }
+    if q < stop && ((src[q] as i32) == 101 || (src[q] as i32) == 69) {
+        let k = q + 1
+        if k < stop && ((src[k] as i32) == 43 || (src[k] as i32) == 45) { k = k + 1 }
+        if k < stop && nc_is_digit(src[k] as i32) {
+            q = k + 1
+            loop q < stop && nc_is_digit(src[q] as i32) { q = q + 1 }
+        }
+    }
+    loop q < stop && nc_is_alnum(src[q] as i32) { q = q + 1 }
+    return q
+}
+
+// Reuse the exact token boundaries visited by the allocation/ref pass.
+// A narrower expression may split an operator or a suffix. Scan those
+// and uncached offsets with the caller's original end position.
 fn nc_next_tok(pos: i32, stop: i32, total: i32) nc_tok {
+    let tokens = ncpu_b_tokens
+    if pos >= 0 && pos < stop && pos < tokens.len {
+        let v = tokens[pos]
+        let len = v & 4095
+        let p = pos + ((v >> 12) & 511)
+        if v != 0 && p + len <= stop {
+            return nc_tok { (v >> 28) & 7, p, len, p + len, (v >> 27) & 1, (v >> 21) & 63 }
+        }
+    }
+    return nc_scan_tok(pos, stop, total)
+}
+
+// The CPU already owns the original UTF-8 bytes. Bound the scan once,
+// then read the local source without unpacking the GPU buffer per byte.
+fn nc_scan_tok(pos: i32, end: i32, total: i32) nc_tok {
+    let src = ncpu_b_src
+    let stop = end
+    if stop > total { stop = total }
+    if pos < 0 { return nc_tok { NTOK_EOF, stop, 0, stop, 0, 0 } }
     let p = pos
     let nl = 0
     let nlc = 0
     loop p < stop {
-        let c = nc_byte(p, total)
+        let c = src[p] as i32
         if c == 10 {
             nl = 1
             nlc = nlc + 1
@@ -388,20 +442,20 @@ fn nc_next_tok(pos: i32, stop: i32, total: i32) nc_tok {
             continue
         }
         if c == 47 && p + 1 < stop {
-            let nx = nc_byte(p + 1, total)
+            let nx = src[p + 1] as i32
             if nx == 47 {
                 p = p + 2
-                loop p < stop && nc_byte(p, total) != 10 { p = p + 1 }
+                loop p < stop && (src[p] as i32) != 10 { p = p + 1 }
                 continue
             }
             if nx == 42 {
                 p = p + 2
                 loop p + 1 < stop {
-                    if nc_byte(p, total) == 10 {
+                    if (src[p] as i32) == 10 {
                         nl = 1
                         nlc = nlc + 1
                     }
-                    if nc_byte(p, total) == 42 && nc_byte(p + 1, total) == 47 {
+                    if (src[p] as i32) == 42 && (src[p + 1] as i32) == 47 {
                         p = p + 2
                         break
                     }
@@ -415,55 +469,20 @@ fn nc_next_tok(pos: i32, stop: i32, total: i32) nc_tok {
     if p >= stop {
         return nc_tok { NTOK_EOF, stop, 0, stop, nl, nlc }
     }
-    let c0 = nc_byte(p, total)
+    let c0 = src[p] as i32
     if nc_is_alpha(c0) {
         let q = p + 1
-        loop q < stop && nc_is_alnum(nc_byte(q, total)) { q = q + 1 }
+        loop q < stop && nc_is_alnum(src[q] as i32) { q = q + 1 }
         return nc_tok { NTOK_IDENT, p, q - p, q, nl, nlc }
     }
     if nc_is_digit(c0) {
-        let q = p
-        if c0 == 48 && p + 1 < stop {
-            let c1 = nc_byte(p + 1, total)
-            if c1 == 120 || c1 == 88 {
-                q = p + 2
-                loop q < stop && nc_is_hex(nc_byte(q, total)) { q = q + 1 }
-                loop q < stop && nc_is_alnum(nc_byte(q, total)) { q = q + 1 }
-                return nc_tok { NTOK_NUM, p, q - p, q, nl, nlc }
-            }
-            if c1 == 98 && p + 2 < stop && (nc_byte(p + 2, total) == 48 || nc_byte(p + 2, total) == 49) {
-                q = p + 2
-                loop q < stop && (nc_byte(q, total) == 48 || nc_byte(q, total) == 49) { q = q + 1 }
-                loop q < stop && nc_is_alnum(nc_byte(q, total)) { q = q + 1 }
-                return nc_tok { NTOK_NUM, p, q - p, q, nl, nlc }
-            }
-            if c1 == 111 && p + 2 < stop && nc_byte(p + 2, total) >= 48 && nc_byte(p + 2, total) <= 55 {
-                q = p + 2
-                loop q < stop && nc_byte(q, total) >= 48 && nc_byte(q, total) <= 55 { q = q + 1 }
-                loop q < stop && nc_is_alnum(nc_byte(q, total)) { q = q + 1 }
-                return nc_tok { NTOK_NUM, p, q - p, q, nl, nlc }
-            }
-        }
-        loop q < stop && nc_is_digit(nc_byte(q, total)) { q = q + 1 }
-        if q < stop && nc_byte(q, total) == 46 {
-            q = q + 1
-            loop q < stop && nc_is_digit(nc_byte(q, total)) { q = q + 1 }
-        }
-        if q < stop && (nc_byte(q, total) == 101 || nc_byte(q, total) == 69) {
-            let k = q + 1
-            if k < stop && (nc_byte(k, total) == 43 || nc_byte(k, total) == 45) { k = k + 1 }
-            if k < stop && nc_is_digit(nc_byte(k, total)) {
-                q = k + 1
-                loop q < stop && nc_is_digit(nc_byte(q, total)) { q = q + 1 }
-            }
-        }
-        loop q < stop && nc_is_alnum(nc_byte(q, total)) { q = q + 1 }
+        let q = nc_number_end(src, p, stop, c0)
         return nc_tok { NTOK_NUM, p, q - p, q, nl, nlc }
     }
-    if c0 == 34 || c0 == 39 {
+    if c0 == 34 || c0 == 39 || c0 == 96 {
         let q = p + 1
         loop q < stop {
-            let sc = nc_byte(q, total)
+            let sc = src[q] as i32
             if sc == 10 { nlc = nlc + 1 }
             if sc == 92 && q + 1 < stop {
                 q = q + 2
@@ -475,31 +494,16 @@ fn nc_next_tok(pos: i32, stop: i32, total: i32) nc_tok {
             }
             q = q + 1
         }
-        return nc_tok { NTOK_STR, p, q - p, q, nl, nlc }
-    }
-    if c0 == 96 {
-        let q = p + 1
-        loop q < stop {
-            let sc = nc_byte(q, total)
-            if sc == 10 { nlc = nlc + 1 }
-            if sc == 92 && q + 1 < stop {
-                q = q + 2
-                continue
-            }
-            if sc == 96 {
-                q = q + 1
-                break
-            }
-            q = q + 1
-        }
-        return nc_tok { NTOK_FMT, p, q - p, q, nl, nlc }
+        let kind = NTOK_STR
+        if c0 == 96 { kind = NTOK_FMT }
+        return nc_tok { kind, p, q - p, q, nl, nlc }
     }
     if nc_is_punc_ch(c0) {
         return nc_tok { NTOK_PUNC, p, 1, p + 1, nl, nlc }
     }
     if p + 2 < stop {
-        let c1 = nc_byte(p + 1, total)
-        let c2 = nc_byte(p + 2, total)
+        let c1 = src[p + 1] as i32
+        let c2 = src[p + 2] as i32
         if (c0 == 61 || c0 == 33) && c1 == 61 && c2 == 61 {
             return nc_tok { NTOK_OP, p, 3, p + 3, nl, nlc }
         }
@@ -508,7 +512,7 @@ fn nc_next_tok(pos: i32, stop: i32, total: i32) nc_tok {
         }
     }
     if p + 1 < stop {
-        let c1 = nc_byte(p + 1, total)
+        let c1 = src[p + 1] as i32
         if c1 == 61 && nc_is_comp_assign_ch(c0) {
             return nc_tok { NTOK_OP, p, 2, p + 2, nl, nlc }
         }
@@ -3267,10 +3271,17 @@ fn nc_prescan_body(ctx: ref nc_ctx, bopen: i32, bclose: i32) void {
     let ref_n = 0
     let cur = bopen + 1
     let prev_punc_or_op = 1
+    let tokens = ncpu_b_tokens
 
     loop cur < bclose {
-        let tok = nc_next_tok(cur, bclose, total)
+        let tok = nc_scan_tok(cur, bclose, total)
         if tok.kind == NTOK_EOF { break }
+        // nidx assigns each top-level body to a single lane. The sparse
+        // table is indexed by source byte so workers write disjoint slots.
+        if cur < tokens.len && tok.tlen < 4096 && tok.start - cur < 512 && tok.nl_cnt < 64 {
+            tokens[cur] = tok.tlen | ((tok.start - cur) << 12) | (tok.nl_cnt << 21) |
+                (tok.has_nl << 27) | (tok.kind << 28)
+        }
         if tok.kind == NTOK_STR || tok.kind == NTOK_FMT {
             allocates = 1
             prev_punc_or_op = 0
@@ -4283,7 +4294,11 @@ lit NC_STRIPES = 4
 
 fn nc_bind_outputs(nm: ncpu_module, out_meta: [i32], out_consts: [i32], out_code: [i32], workers: i32) void {
     if nm.job_count <= 0 { return }
-    ncpu_b_src = nm.src_words
+    ncpu_b_src = nm.src
+    // The serial verification pass always uses the raw scanner.
+    let slots = 0
+    if workers > 1 { slots = nm.src_len }
+    ncpu_b_tokens = [i32](slots)
     ncpu_b_tab = nm.tables
     ncpu_b_work_hdr = nm.work_init
     if ncpu_b_scratch.len < NC_LANE_WORDS * workers {
