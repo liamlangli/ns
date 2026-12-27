@@ -4,6 +4,17 @@ set -eu
 ns=$1
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ns-check.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+cat > "$tmp/cycle.ns" <<'NS'
+struct first_node { child: second_node }
+struct second_node { parent: first_node }
+fn main() {}
+NS
+if "$ns" check "$tmp/cycle.ns" >"$tmp/cycle.log" 2>&1; then
+    echo "FAIL: recursive value layout was accepted." >&2
+    exit 1
+fi
+grep -q "recursive struct value layout" "$tmp/cycle.log"
+
 mkdir -p "$tmp/project/src"
 cd "$tmp/project"
 

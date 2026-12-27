@@ -1,0 +1,27 @@
+// Defining the outer record first must leave room for both nested values.
+// Plain fields are independent copies. The nested array shares storage.
+struct outer_page {
+    inner: page_info,
+    tag: i32
+}
+
+struct page_info {
+    payload: page_bytes,
+    size: i32
+}
+
+struct page_bytes {
+    count: i32,
+    data: [i32]
+}
+
+fn main() {
+    let payload = page_bytes { 2, [i32](2) }
+    let page = outer_page { page_info { payload, 3 }, 99 }
+    assert page.inner.payload.count == 2 && page.inner.size == 3 && page.tag == 99
+    let copy = page
+    copy.inner.payload.count = 1
+    copy.inner.payload.data[0] = 17
+    assert page.inner.payload.count == 2 && copy.inner.payload.count == 1
+    assert page.inner.payload.data[0] == 17 && payload.data[0] == 17
+}

@@ -271,7 +271,9 @@ i32 ns_type_size(ns_vm *vm, ns_type t) {
         u64 ti = ns_type_index(t);
         ns_symbol *s = &vm->symbols[ti];
         if (ns_null == s) return -1;
-        return s->st.stride;
+        // Field layouts for forward value references can still be pending.
+        if (s->st.stride > INT32_MAX) return -1;
+        return (i32)s->st.stride;
     }
     case NS_TYPE_UNION: {
         // A union slot must fit its largest member.
@@ -1238,48 +1240,72 @@ ns_return_void ns_vm_parse_type_def(ns_vm *vm, ns_ast_ctx *ctx) {
     return ns_return_ok_void;
 }
 
+// Resolve all field types before computing offsets. A by-value child can
+// follow its parent in the linked source. Arrays and references always
+// occupy a handle, even if the referenced record is still pending.
 ns_return_void ns_vm_parse_struct_def(ns_vm *vm, ns_ast_ctx *ctx) {
-    i32 size;
-    for (i32 sid = 0, l = ns_array_length(vm->symbols); sid < l; ++sid) {
+    i32 end = (i32)ns_array_length(vm->symbols);
+    i32 pending = 0;
+    for (i32 sid = 0; sid < end; ++sid) {
         ns_symbol *st = &vm->symbols[sid];
-        if (st->type != NS_SYMBOL_STRUCT || st->parsed)
-            continue;
+        if (st->type != NS_SYMBOL_STRUCT || st->parsed) continue;
         ns_ast_t *n = &ctx->nodes[st->st.ast];
         ns_array_set_length(st->st.fields, n->struct_def.count);
-        i32 offset = 0;
+        st->st.stride = UINT64_MAX;
+        ++pending;
         ns_ast_t *field = n;
-        for (i32 i = 0; i < n->struct_def.count; i++) {
+        for (i32 i = 0; i < n->struct_def.count; ++i) {
             field = &ctx->nodes[field->next];
             ns_ast_t *type = &ctx->nodes[field->arg.type];
-            ns_type t;
+            ns_return_type ret = ns_vm_parse_type(vm, ctx, type);
+            if (ns_return_is_error(ret)) return ns_return_change_type(void, ret);
+            ns_type t = ret.r;
             if (type->type_label.is_array) {
-                size = ns_ptr_size;
-                ns_return_type ret_item_type = ns_vm_parse_type(vm, ctx, type);
-                if (ns_return_is_error(ret_item_type)) return ns_return_change_type(void, ret_item_type);
-
-                ns_type item_type = ret_item_type.r;
-                t = item_type;
                 t.array = true;
                 t.stack = true;
-            } else {
-                ns_return_type ret_t = ns_vm_parse_type(vm, ctx, type);
-                if (ns_return_is_error(ret_t)) return ns_return_change_type(void, ret_t);
-                t = ret_t.r;
-
-                size = ns_type_size(vm, t);
-                if (size == -1) {
-                    return ns_return_error(void, ns_ast_state_loc(ctx, type->state), NS_ERR_SYNTAX, "unknown type.");
-                }
             }
-            
             // Interning a field type can grow and relocate vm->symbols.
             st = &vm->symbols[sid];
-            offset = ns_align(offset, size);
-            ns_struct_field f = (ns_struct_field){.name = field->arg.name.val, .t = t, .o = offset, .s = size};
-            offset += size;
-            st->st.fields[i] = f;
+            st->st.fields[i] = (ns_struct_field){.name = field->arg.name.val, .t = t};
         }
-        st->st.stride = offset; // 4 bytes align
+    }
+
+    // Source-ordered definitions finish on the first pass. A zero-sized
+    // record is complete, so only the sentinel denotes missing layout.
+    while (pending > 0) {
+        i32 before = pending;
+        ns_ast_t *blocked = ns_null;
+        for (i32 sid = 0; sid < end; ++sid) {
+            ns_symbol *st = &vm->symbols[sid];
+            if (st->type != NS_SYMBOL_STRUCT || st->st.stride != UINT64_MAX) continue;
+            ns_ast_t *n = &ctx->nodes[st->st.ast];
+            u64 offset = 0;
+            i32 i = 0;
+            for (; i < n->struct_def.count; ++i) {
+                ns_struct_field *f = &st->st.fields[i];
+                i32 size = ns_type_size(vm, f->t);
+                if (size < 0) {
+                    if (!ns_type_is(f->t, NS_TYPE_STRUCT) && !ns_type_is(f->t, NS_TYPE_UNION)) {
+                        return ns_return_error(void, ns_ast_state_loc(ctx, n->state), NS_ERR_SYNTAX, "unknown field type.");
+                    }
+                    blocked = n;
+                    break;
+                }
+                offset = ns_align(offset, (u64)size);
+                if (offset + (u64)size > INT32_MAX) {
+                    return ns_return_error(void, ns_ast_state_loc(ctx, n->state), NS_ERR_SYNTAX, "struct size exceeds the runtime limit.");
+                }
+                f->o = offset;
+                f->s = (u64)size;
+                offset += f->s;
+            }
+            if (i != n->struct_def.count) continue;
+            st->st.stride = offset;
+            --pending;
+        }
+        if (pending == before) {
+            return ns_return_error(void, ns_ast_state_loc(ctx, blocked->state), NS_ERR_SYNTAX, "recursive struct value layout.");
+        }
     }
     return ns_return_ok_void;
 }
