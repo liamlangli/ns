@@ -1,5 +1,5 @@
 // nsc/ncpu_cpu.ns
-// Exact 1:1 CPU reference mirror of nsc/ncpu_kernel.ns.
+// CPU reference for the NSCPU kernel in nsc/ncpu_kernel.ns.
 // Used for `nsc --cpu` builds and `nsc --verify` byte-for-byte CPU == GPU parity.
 
 use std
@@ -135,57 +135,81 @@ fn nc_wst(base: i32, off: i32, val: i32) void {
     ncpu_b_scratch[base + off] = val
 }
 
-fn nc_fail(ctx_in: nc_ctx) nc_ctx {
-    let ctx = ctx_in
+// The CPU lane owns one context throughout the function. Pass it by
+// reference, including through nested emitters, so a single instruction
+// does not copy the entire expression and register state on every word.
+fn nc_fail(ctx: ref nc_ctx) void {
     ctx.ok = 0
-    return ctx
 }
 
-fn nc_new_reg(ctx_in: nc_ctx) nc_ctx {
-    let ctx = ctx_in
+fn nc_new_reg(ctx: ref nc_ctx) void {
     if ctx.next_reg >= 32760 {
         ctx.ok = 0
         ctx.res_reg = 0
-        return ctx
+        return
     }
     ctx.res_reg = ctx.next_reg
     ctx.next_reg = ctx.next_reg + 1
-    return ctx
 }
 
 // ---- Code & per-function constant pool emitters ---------------------------
-fn nc_emit1(ctx_in: nc_ctx, u0: i32) nc_ctx {
-    let ctx = ctx_in
-    if ctx.ok == 0 { return ctx }
+fn nc_emit1(ctx: ref nc_ctx, u0: i32) void {
+    if ctx.ok == 0 { return }
     if ctx.ncode + 1 > ctx.code_cap {
         ctx.ok = 0
-        return ctx
+        return
     }
     ncpu_b_code[ctx.code_base + ctx.ncode] = u0
     ctx.ncode = ctx.ncode + 1
-    return ctx
 }
 
-fn nc_emit2(ctx_in: nc_ctx, u0: i32, u1: i32) nc_ctx {
-    let ctx = nc_emit1(ctx_in, u0)
-    return nc_emit1(ctx, u1)
+fn nc_emit2(ctx: ref nc_ctx, u0: i32, u1: i32) void {
+    if ctx.ok == 0 { return }
+    if ctx.ncode + 2 > ctx.code_cap {
+        nc_emit1(ctx, u0)
+        nc_emit1(ctx, u1)
+        return
+    }
+    let start = ctx.code_base + ctx.ncode
+    ncpu_b_code[start + 0] = u0
+    ncpu_b_code[start + 1] = u1
+    ctx.ncode = ctx.ncode + 2
 }
 
-fn nc_emit3(ctx_in: nc_ctx, u0: i32, u1: i32, u2: i32) nc_ctx {
-    let ctx = nc_emit2(ctx_in, u0, u1)
-    return nc_emit1(ctx, u2)
+fn nc_emit3(ctx: ref nc_ctx, u0: i32, u1: i32, u2: i32) void {
+    if ctx.ok == 0 { return }
+    if ctx.ncode + 3 > ctx.code_cap {
+        nc_emit2(ctx, u0, u1)
+        nc_emit1(ctx, u2)
+        return
+    }
+    let start = ctx.code_base + ctx.ncode
+    ncpu_b_code[start + 0] = u0
+    ncpu_b_code[start + 1] = u1
+    ncpu_b_code[start + 2] = u2
+    ctx.ncode = ctx.ncode + 3
 }
 
-fn nc_emit4(ctx_in: nc_ctx, u0: i32, u1: i32, u2: i32, u3: i32) nc_ctx {
-    let ctx = nc_emit2(ctx_in, u0, u1)
-    return nc_emit2(ctx, u2, u3)
+fn nc_emit4(ctx: ref nc_ctx, u0: i32, u1: i32, u2: i32, u3: i32) void {
+    if ctx.ok == 0 { return }
+    if ctx.ncode + 4 > ctx.code_cap {
+        nc_emit2(ctx, u0, u1)
+        nc_emit2(ctx, u2, u3)
+        return
+    }
+    let start = ctx.code_base + ctx.ncode
+    ncpu_b_code[start + 0] = u0
+    ncpu_b_code[start + 1] = u1
+    ncpu_b_code[start + 2] = u2
+    ncpu_b_code[start + 3] = u3
+    ctx.ncode = ctx.ncode + 4
 }
 
-fn nc_emit_u32(ctx_in: nc_ctx, val: i32) nc_ctx {
+fn nc_emit_u32(ctx: ref nc_ctx, val: i32) void {
     let u = val as u32
     let lo = (u & 65535u) as i32
     let hi = ((u >> 16u) & 65535u) as i32
-    return nc_emit2(ctx_in, lo, hi)
+    nc_emit2(ctx, lo, hi)
 }
 
 fn nc_patch_u32(ctx: nc_ctx, at: i32, val: i32) void {
@@ -206,17 +230,16 @@ fn nc_patch_chain(ctx: nc_ctx, head_in: i32, target: i32) void {
     }
 }
 
-fn nc_const_reg(ctx_in: nc_ctx, kind: i32, lo: i32, hi: i32) nc_ctx {
-    let ctx = ctx_in
-    if ctx.ok == 0 { return ctx }
+fn nc_const_reg(ctx: ref nc_ctx, kind: i32, lo: i32, hi: i32) void {
+    if ctx.ok == 0 { return }
     if kind == NCONST_BITS && hi == 0 {
         if lo == 0 && ctx.imm0_reg >= 0 {
             ctx.res_reg = ctx.imm0_reg
-            return ctx
+            return
         }
         if lo == 1 && ctx.imm1_reg >= 0 {
             ctx.res_reg = ctx.imm1_reg
-            return ctx
+            return
         }
     }
     let scan_from = 0
@@ -232,13 +255,13 @@ fn nc_const_reg(ctx_in: nc_ctx, kind: i32, lo: i32, hi: i32) nc_ctx {
                 if lo == 1 { ctx.imm1_reg = creg }
             }
             ctx.res_reg = creg
-            return ctx
+            return
         }
     }
     if ctx.nconst >= ctx.const_cap || ctx.nconst >= 32760 {
         ctx.ok = 0
         ctx.res_reg = 0
-        return ctx
+        return
     }
     let idx = ctx.nconst
     let cb = ctx.const_base + idx * NCONST_STRIDE
@@ -252,36 +275,35 @@ fn nc_const_reg(ctx_in: nc_ctx, kind: i32, lo: i32, hi: i32) nc_ctx {
         if lo == 1 { ctx.imm1_reg = creg2 }
     }
     ctx.res_reg = creg2
-    return ctx
 }
 
-fn nc_imm_i32(ctx_in: nc_ctx, val: i32) nc_ctx {
+fn nc_imm_i32(ctx: ref nc_ctx, val: i32) void {
     let hi = 0
     if val < 0 { hi = -1 }
-    return nc_const_reg(ctx_in, NCONST_BITS, val, hi)
+    nc_const_reg(ctx, NCONST_BITS, val, hi)
 }
 
-fn nc_imm_u32(ctx_in: nc_ctx, val: i32) nc_ctx {
-    return nc_const_reg(ctx_in, NCONST_BITS, val, 0)
+fn nc_imm_u32(ctx: ref nc_ctx, val: i32) void {
+    nc_const_reg(ctx, NCONST_BITS, val, 0)
 }
 
-fn nc_emit_rt0(ctx_in: nc_ctx, dst: i32, rt_id: i32) nc_ctx {
-    return nc_emit4(ctx_in, N_OP_RT, dst, rt_id, 0)
+fn nc_emit_rt0(ctx: ref nc_ctx, dst: i32, rt_id: i32) void {
+    nc_emit4(ctx, N_OP_RT, dst, rt_id, 0)
 }
 
-fn nc_emit_rt1(ctx_in: nc_ctx, dst: i32, rt_id: i32, a0: i32) nc_ctx {
-    let ctx = nc_emit4(ctx_in, N_OP_RT, dst, rt_id, 1)
-    return nc_emit1(ctx, a0)
+fn nc_emit_rt1(ctx: ref nc_ctx, dst: i32, rt_id: i32, a0: i32) void {
+    nc_emit4(ctx, N_OP_RT, dst, rt_id, 1)
+    nc_emit1(ctx, a0)
 }
 
-fn nc_emit_rt2(ctx_in: nc_ctx, dst: i32, rt_id: i32, a0: i32, a1: i32) nc_ctx {
-    let ctx = nc_emit4(ctx_in, N_OP_RT, dst, rt_id, 2)
-    return nc_emit2(ctx, a0, a1)
+fn nc_emit_rt2(ctx: ref nc_ctx, dst: i32, rt_id: i32, a0: i32, a1: i32) void {
+    nc_emit4(ctx, N_OP_RT, dst, rt_id, 2)
+    nc_emit2(ctx, a0, a1)
 }
 
-fn nc_emit_rt3(ctx_in: nc_ctx, dst: i32, rt_id: i32, a0: i32, a1: i32, a2: i32) nc_ctx {
-    let ctx = nc_emit4(ctx_in, N_OP_RT, dst, rt_id, 3)
-    return nc_emit3(ctx, a0, a1, a2)
+fn nc_emit_rt3(ctx: ref nc_ctx, dst: i32, rt_id: i32, a0: i32, a1: i32, a2: i32) void {
+    nc_emit4(ctx, N_OP_RT, dst, rt_id, 3)
+    nc_emit3(ctx, a0, a1, a2)
 }
 
 // ---- Character classification, hashing & non-recursive token scanner ------
@@ -759,8 +781,7 @@ fn nc_resolve_type_ident(s: i32, l: i32, key: i32, total: i32) i32 {
     return NTY_UNKNOWN
 }
 
-fn nc_parse_type(ctx_in: nc_ctx, pos: i32, stop: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_parse_type(ctx: ref nc_ctx, pos: i32, stop: i32) void {
     let total = ctx.total_src
     let t0 = nc_next_tok(pos, stop, total)
     let flags = 0
@@ -784,28 +805,38 @@ fn nc_parse_type(ctx_in: nc_ctx, pos: i32, stop: i32) nc_ctx {
             }
             ctx.res_nty = nir_map_type(kt, vt)
             ctx.res_pos = trb.next
-            if ctx.res_nty == NTY_UNKNOWN || nc_byte(trb.start, total) != 93 { return nc_fail(ctx) }
-            return ctx
+            if ctx.res_nty == NTY_UNKNOWN || nc_byte(trb.start, total) != 93 {
+                nc_fail(ctx)
+                return
+            }
+            return
         }
         if ti.kind != NTOK_IDENT || trb.kind != NTOK_PUNC || nc_byte(trb.start, total) != 93 {
-            return nc_fail(ctx)
+            nc_fail(ctx)
+            return
         }
         let key = nc_key_span(ti.start, ti.tlen, total)
         let bty = nc_resolve_type_ident(ti.start, ti.tlen, key, total)
         if key == NKEY_ANY { bty = NTY_ANY }
-        if bty == NTY_UNKNOWN { return nc_fail(ctx) }
+        if bty == NTY_UNKNOWN {
+            nc_fail(ctx)
+            return
+        }
         ctx.res_nty = bty | flags | NTY_ARR
         ctx.res_pos = trb.next
-        return ctx
+        return
     }
     if t0.kind == NTOK_IDENT {
         let bty = nc_resolve_type_ident(t0.start, t0.tlen, nc_key_span(t0.start, t0.tlen, total), total)
-        if bty == NTY_UNKNOWN { return nc_fail(ctx) }
+        if bty == NTY_UNKNOWN {
+            nc_fail(ctx)
+            return
+        }
         ctx.res_nty = bty | flags
         ctx.res_pos = t0.next
-        return ctx
+        return
     }
-    return nc_fail(ctx)
+    nc_fail(ctx)
 }
 
 fn nc_find_local(ctx: nc_ctx, s: i32, l: i32, key: i32) i32 {
@@ -824,9 +855,11 @@ fn nc_find_local(ctx: nc_ctx, s: i32, l: i32, key: i32) i32 {
     return -1
 }
 
-fn nc_push_local(ctx_in: nc_ctx, s: i32, l: i32, key: i32, reg: i32, nty: i32, flags: i32) nc_ctx {
-    let ctx = ctx_in
-    if ctx.loc_cnt >= NC_MAX_LOC { return nc_fail(ctx) }
+fn nc_push_local(ctx: ref nc_ctx, s: i32, l: i32, key: i32, reg: i32, nty: i32, flags: i32) void {
+    if ctx.loc_cnt >= NC_MAX_LOC {
+        nc_fail(ctx)
+        return
+    }
     let lb = NC_OFF_LOC + ctx.loc_cnt * NC_LOC_STRIDE
     nc_wst(ctx.work_base, lb + 0, key)
     nc_wst(ctx.work_base, lb + 1, s)
@@ -834,18 +867,15 @@ fn nc_push_local(ctx_in: nc_ctx, s: i32, l: i32, key: i32, reg: i32, nty: i32, f
     nc_wst(ctx.work_base, lb + 3, (reg & 65535) | (flags << 16))
     nc_wst(ctx.work_base, lb + 4, nty)
     ctx.loc_cnt = ctx.loc_cnt + 1
-    return ctx
 }
 
-fn nc_pop_scope_locals(ctx_in: nc_ctx, target_d: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_pop_scope_locals(ctx: ref nc_ctx, target_d: i32) void {
     loop ctx.loc_cnt > 0 {
         let lb = NC_OFF_LOC + (ctx.loc_cnt - 1) * NC_LOC_STRIDE
         let d = (nc_wld(ctx.work_base, lb + 2) >> 16) & 65535
         if d <= target_d { break }
         ctx.loc_cnt = ctx.loc_cnt - 1
     }
-    return ctx
 }
 
 // ---- Heap scope reclamation, promotion, pinning & struct cloning ----------
@@ -855,157 +885,156 @@ fn nc_is_pure_rt(rt_id: i32) bool {
     return false
 }
 
-fn nc_emit_pin(ctx_in: nc_ctx, reg: i32, nty: i32) nc_ctx {
-    let ctx = ctx_in
-    if !nir_is_heap(nty) { return ctx }
+fn nc_emit_pin(ctx: ref nc_ctx, reg: i32, nty: i32) void {
+    if !nir_is_heap(nty) { return }
     if nir_is_arr(nty) {
         if !nir_is_ref(nty) {
             let elem = nty & (NTY_BASE_MASK | NTY_STRUCT_BASE | 65535)
             if nc_type_is_flat(elem) {
                 let ebytes = nc_type_bytes(elem)
                 if ebytes > 0 {
-                    ctx = nc_imm_u32(ctx, ebytes)
-                    return nc_emit_rt2(ctx, ctx.sinc_reg, NRT_PIN_ARRAY, reg, ctx.res_reg)
+                    nc_imm_u32(ctx, ebytes)
+                    nc_emit_rt2(ctx, ctx.sinc_reg, NRT_PIN_ARRAY, reg, ctx.res_reg)
+                    return
                 }
             }
         }
-        return nc_emit_rt0(ctx, ctx.sinc_reg, NRT_PIN_ALL)
+        nc_emit_rt0(ctx, ctx.sinc_reg, NRT_PIN_ALL)
+        return
     }
     if nir_is_ref(nty) {
         let pt = nty & NTY_BASE_MASK
         if nc_type_is_flat(pt) {
             let pbytes = nc_type_bytes(pt)
             if pbytes < 8 { pbytes = 8 }
-            ctx = nc_imm_u32(ctx, pbytes)
-            return nc_emit_rt2(ctx, ctx.sinc_reg, NRT_PIN, reg, ctx.res_reg)
+            nc_imm_u32(ctx, pbytes)
+            nc_emit_rt2(ctx, ctx.sinc_reg, NRT_PIN, reg, ctx.res_reg)
+            return
         }
-        return nc_emit_rt1(ctx, ctx.sinc_reg, NRT_PIN_REF, reg)
+        nc_emit_rt1(ctx, ctx.sinc_reg, NRT_PIN_REF, reg)
+        return
     }
     if nty == NTY_STR {
-        return nc_emit_rt1(ctx, ctx.sinc_reg, NRT_PIN_STR, reg)
+        nc_emit_rt1(ctx, ctx.sinc_reg, NRT_PIN_STR, reg)
+        return
     }
     if nir_is_struct_val(nty) {
         let sid = (nty & NTY_BASE_MASK) - NTY_STRUCT_BASE
         if nc_struct_is_flat(sid) {
             let sbytes = nc_struct_bytes(sid)
-            ctx = nc_imm_u32(ctx, sbytes)
-            return nc_emit_rt2(ctx, ctx.sinc_reg, NRT_PIN, reg, ctx.res_reg)
+            nc_imm_u32(ctx, sbytes)
+            nc_emit_rt2(ctx, ctx.sinc_reg, NRT_PIN, reg, ctx.res_reg)
+            return
         }
     }
-    return nc_emit_rt0(ctx, ctx.sinc_reg, NRT_PIN_ALL)
+    nc_emit_rt0(ctx, ctx.sinc_reg, NRT_PIN_ALL)
 }
 
-fn nc_promote_global_val(ctx_in: nc_ctx, reg: i32, nty: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_promote_global_val(ctx: ref nc_ctx, reg: i32, nty: i32) void {
     ctx.res_reg = reg
-    if !nir_is_heap(nty) { return ctx }
+    if !nir_is_heap(nty) { return }
     if nty == NTY_STR {
-        ctx = nc_new_reg(ctx)
+        nc_new_reg(ctx)
         let pr = ctx.res_reg
-        ctx = nc_emit_rt1(ctx, pr, NRT_PROMOTE_STR, reg)
+        nc_emit_rt1(ctx, pr, NRT_PROMOTE_STR, reg)
         ctx.res_reg = pr
-        return ctx
+        return
     }
     if nir_is_struct_val(nty) {
         let sid = (nty & NTY_BASE_MASK) - NTY_STRUCT_BASE
         if nc_struct_is_flat(sid) {
             let sbytes = nc_struct_bytes(sid)
-            ctx = nc_imm_u32(ctx, sbytes)
+            nc_imm_u32(ctx, sbytes)
             let sz_r = ctx.res_reg
-            ctx = nc_new_reg(ctx)
+            nc_new_reg(ctx)
             let pr = ctx.res_reg
-            ctx = nc_emit_rt2(ctx, pr, NRT_PROMOTE_BLOCK, reg, sz_r)
+            nc_emit_rt2(ctx, pr, NRT_PROMOTE_BLOCK, reg, sz_r)
             ctx.res_reg = pr
-            return ctx
+            return
         }
     }
-    ctx = nc_emit_pin(ctx, reg, nty)
+    nc_emit_pin(ctx, reg, nty)
     ctx.res_reg = reg
-    return ctx
 }
 
-fn nc_promote_store_val(ctx_in: nc_ctx, reg: i32, nty: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_promote_store_val(ctx: ref nc_ctx, reg: i32, nty: i32) void {
     ctx.res_reg = reg
-    if !nir_is_heap(nty) { return ctx }
+    if !nir_is_heap(nty) { return }
     if nir_is_struct_val(nty) && nc_struct_is_flat((nty & NTY_BASE_MASK) - NTY_STRUCT_BASE) {
-        return ctx
+        return
     }
     if nty == NTY_STR {
-        ctx = nc_new_reg(ctx)
+        nc_new_reg(ctx)
         let pr = ctx.res_reg
-        ctx = nc_emit_rt1(ctx, pr, NRT_PROMOTE_STR, reg)
+        nc_emit_rt1(ctx, pr, NRT_PROMOTE_STR, reg)
         ctx.res_reg = pr
-        return ctx
+        return
     }
-    ctx = nc_emit_pin(ctx, reg, nty)
+    nc_emit_pin(ctx, reg, nty)
     ctx.res_reg = reg
-    return ctx
 }
 
-fn nc_pin_ffi_arg(ctx_in: nc_ctx, reg: i32, arg_nty: i32, param_nty: i32) nc_ctx {
-    if !nir_is_heap(arg_nty) { return ctx_in }
-    if param_nty == NTY_STR { return ctx_in }
+fn nc_pin_ffi_arg(ctx: ref nc_ctx, reg: i32, arg_nty: i32, param_nty: i32) void {
+    if !nir_is_heap(arg_nty) { return }
+    if param_nty == NTY_STR { return }
     if nir_is_struct_val(param_nty) && nc_struct_is_flat((param_nty & NTY_BASE_MASK) - NTY_STRUCT_BASE) {
-        return ctx_in
+        return
     }
-    return nc_emit_pin(ctx_in, reg, arg_nty)
+    nc_emit_pin(ctx, reg, arg_nty)
 }
 
-fn nc_clone_struct_if_needed(ctx_in: nc_ctx, reg: i32, nty: i32, lit_tag: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_clone_struct_if_needed(ctx: ref nc_ctx, reg: i32, nty: i32, lit_tag: i32) void {
     ctx.res_reg = reg
-    if !nir_is_struct_val(nty) || lit_tag == NC_TAG_FRESH_STRUCT { return ctx }
+    if !nir_is_struct_val(nty) || lit_tag == NC_TAG_FRESH_STRUCT { return }
     let sid = (nty & NTY_BASE_MASK) - NTY_STRUCT_BASE
     let sbytes = nc_struct_bytes(sid)
-    if sbytes <= 0 { return nc_fail(ctx) }
-    ctx = nc_imm_u32(ctx, sbytes)
+    if sbytes <= 0 {
+        nc_fail(ctx)
+        return
+    }
+    nc_imm_u32(ctx, sbytes)
     let sz_r = ctx.res_reg
-    ctx = nc_new_reg(ctx)
+    nc_new_reg(ctx)
     let cr = ctx.res_reg
-    ctx = nc_emit_rt2(ctx, cr, NRT_CLONE, reg, sz_r)
+    nc_emit_rt2(ctx, cr, NRT_CLONE, reg, sz_r)
     ctx.res_reg = cr
-    return ctx
 }
 
-fn nc_make_ref(ctx_in: nc_ctx, reg: i32, nty: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_make_ref(ctx: ref nc_ctx, reg: i32, nty: i32) void {
     if nir_is_ref(nty) {
         ctx.res_reg = reg
         ctx.res_nty = nty
-        return ctx
+        return
     }
     if nir_is_heap(nty) {
         ctx.res_reg = reg
         ctx.res_nty = nty | NTY_REF
-        return ctx
+        return
     }
     let sz = nc_type_bytes(nty)
     if sz < 1 { sz = 8 }
-    ctx = nc_imm_u32(ctx, sz)
+    nc_imm_u32(ctx, sz)
     let sz_r = ctx.res_reg
-    ctx = nc_new_reg(ctx)
+    nc_new_reg(ctx)
     let box_r = ctx.res_reg
-    ctx = nc_emit_rt1(ctx, box_r, NRT_ALLOC, sz_r)
+    nc_emit_rt1(ctx, box_r, NRT_ALLOC, sz_r)
     let st_op = N_OP_ST32
     if sz == 1 { st_op = N_OP_ST8 }
     if sz == 2 { st_op = N_OP_ST16 }
     if sz == 8 { st_op = N_OP_ST64 }
-    ctx = nc_emit2(ctx, st_op, box_r)
-    ctx = nc_emit_u32(ctx, 0)
-    ctx = nc_emit1(ctx, reg)
+    nc_emit2(ctx, st_op, box_r)
+    nc_emit_u32(ctx, 0)
+    nc_emit1(ctx, reg)
     ctx.res_reg = box_r
     ctx.res_nty = nty | NTY_REF
-    return ctx
 }
 
-fn nc_load_ref(ctx_in: nc_ctx, box_r: i32, ref_nty: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_load_ref(ctx: ref nc_ctx, box_r: i32, ref_nty: i32) void {
     let inner = ref_nty & (NTY_BASE_MASK | NTY_ARR)
     if nir_is_heap(inner) {
         ctx.res_reg = box_r
         ctx.res_nty = inner
-        return ctx
+        return
     }
     let ls = nir_load_size(inner)
     let ld_op = N_OP_LD32
@@ -1015,13 +1044,12 @@ fn nc_load_ref(ctx_in: nc_ctx, box_r: i32, ref_nty: i32) nc_ctx {
     if ls == -2 { ld_op = N_OP_LD16U }
     if ls == -4 { ld_op = N_OP_LD32U }
     if ls == 8 { ld_op = N_OP_LD64 }
-    ctx = nc_new_reg(ctx)
+    nc_new_reg(ctx)
     let dst = ctx.res_reg
-    ctx = nc_emit3(ctx, ld_op, dst, box_r)
-    ctx = nc_emit_u32(ctx, 0)
+    nc_emit3(ctx, ld_op, dst, box_r)
+    nc_emit_u32(ctx, 0)
     ctx.res_reg = dst
     ctx.res_nty = inner
-    return ctx
 }
 
 // ---- Narrowing, coercion, memory/array loads/stores & arithmetic ----------
@@ -1037,8 +1065,7 @@ fn nc_narrow_op(nty: i32) i32 {
     return N_OP_MOV
 }
 
-fn nc_coerce_scalar(ctx_in: nc_ctx, reg_in: i32, from_nty: i32, to_nty: i32, lit_tag: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_coerce_scalar(ctx: ref nc_ctx, reg_in: i32, from_nty: i32, to_nty: i32, lit_tag: i32) void {
     let reg = reg_in
     // 0-ULP unsuffixed float literal upgrade to f64!
     if from_nty == NTY_F32 && to_nty == NTY_F64 && lit_tag >= 0 {
@@ -1050,9 +1077,9 @@ fn nc_coerce_scalar(ctx_in: nc_ctx, reg_in: i32, from_nty: i32, to_nty: i32, lit
             if (lit_tag & NC_TAG_NEG_BIT) != 0 {
                 hi = ((hi as u32) ^ 0x80000000u) as i32
             }
-            ctx = nc_const_reg(ctx, NCONST_BITS, lo, hi)
+            nc_const_reg(ctx, NCONST_BITS, lo, hi)
             ctx.res_nty = NTY_F64
-            return ctx
+            return
         }
     }
     // Full 64-bit unsigned magnitude adoption for unsuffixed integer literals (e.g. `0xfc000000` with `i64`/`u64`/`u32`)
@@ -1071,122 +1098,121 @@ fn nc_coerce_scalar(ctx_in: nc_ctx, reg_in: i32, from_nty: i32, to_nty: i32, lit
                 hi2 = uhi as i32
             }
             if to_nty == NTY_I64 || to_nty == NTY_U64 {
-                ctx = nc_const_reg(ctx, NCONST_BITS, lo2, hi2)
+                nc_const_reg(ctx, NCONST_BITS, lo2, hi2)
                 ctx.res_nty = to_nty
-                return ctx
+                return
             }
             if to_nty == NTY_U32 {
-                ctx = nc_const_reg(ctx, NCONST_BITS, lo2, 0)
+                nc_const_reg(ctx, NCONST_BITS, lo2, 0)
                 ctx.res_nty = NTY_U32
-                return ctx
+                return
             }
-            ctx = nc_const_reg(ctx, NCONST_BITS, lo2, hi2)
+            nc_const_reg(ctx, NCONST_BITS, lo2, hi2)
             reg = ctx.res_reg
         }
     }
     if to_nty == NTY_FP4 && from_nty == NTY_F32 {
-        ctx = nc_new_reg(ctx)
+        nc_new_reg(ctx)
         let dr = ctx.res_reg
-        ctx = nc_emit_rt1(ctx, dr, NRT_FP4_ENCODE, reg)
+        nc_emit_rt1(ctx, dr, NRT_FP4_ENCODE, reg)
         ctx.res_reg = dr
         ctx.res_nty = NTY_FP4
-        return ctx
+        return
     }
     if from_nty == NTY_FP4 && to_nty == NTY_F32 {
-        ctx = nc_new_reg(ctx)
+        nc_new_reg(ctx)
         let dr = ctx.res_reg
-        ctx = nc_emit_rt1(ctx, dr, NRT_FP4_DECODE, reg)
+        nc_emit_rt1(ctx, dr, NRT_FP4_DECODE, reg)
         ctx.res_reg = dr
         ctx.res_nty = NTY_F32
-        return ctx
+        return
     }
     let sf = nir_is_float(from_nty)
     let df = nir_is_float(to_nty)
     let sn = nir_is_num(from_nty) || from_nty == NTY_FP4
     let dn = nir_is_num(to_nty) || to_nty == NTY_FP4
     if !sn || !dn {
-        return nc_fail(ctx)
+        nc_fail(ctx)
+        return
     }
-    ctx = nc_new_reg(ctx)
+    nc_new_reg(ctx)
     let dst = ctx.res_reg
     if sf && df {
         let fop = N_OP_F32TO64
         if from_nty == NTY_F64 { fop = N_OP_F64TO32 }
-        ctx = nc_emit3(ctx, fop, dst, reg)
+        nc_emit3(ctx, fop, dst, reg)
     } else if df {
         let iop = N_OP_I2F32
         if to_nty == NTY_F64 { iop = N_OP_I2F64 }
-        ctx = nc_emit3(ctx, iop, dst, reg)
+        nc_emit3(ctx, iop, dst, reg)
     } else if sf {
         let top = N_OP_F32TOI
         if from_nty == NTY_F64 { top = N_OP_F64TOI }
-        ctx = nc_emit3(ctx, top, dst, reg)
+        nc_emit3(ctx, top, dst, reg)
         let nop = nc_narrow_op(to_nty)
-        if nop != N_OP_MOV { ctx = nc_emit3(ctx, nop, dst, dst) }
+        if nop != N_OP_MOV { nc_emit3(ctx, nop, dst, dst) }
     } else if to_nty == NTY_BOOL {
-        ctx = nc_imm_i32(ctx, 0)
-        ctx = nc_emit4(ctx, N_OP_NE, dst, reg, ctx.res_reg)
+        nc_imm_i32(ctx, 0)
+        nc_emit4(ctx, N_OP_NE, dst, reg, ctx.res_reg)
     } else {
         let nop2 = nc_narrow_op(to_nty)
-        ctx = nc_emit3(ctx, nop2, dst, reg)
+        nc_emit3(ctx, nop2, dst, reg)
     }
     ctx.res_reg = dst
     ctx.res_nty = to_nty
-    return ctx
 }
 
-fn nc_coerce(ctx_in: nc_ctx, reg_in: i32, from_in: i32, to_nty: i32, lit_tag: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_coerce(ctx: ref nc_ctx, reg_in: i32, from_in: i32, to_nty: i32, lit_tag: i32) void {
     let reg = reg_in
     let from_nty = from_in
     ctx.res_reg = reg
     ctx.res_nty = to_nty
     if from_nty == to_nty || to_nty == NTY_UNKNOWN {
         ctx.res_nty = from_nty
-        return ctx
+        return
     }
     if lit_tag == -3 && (nir_is_arr(to_nty) || to_nty == NTY_STR || nir_is_ref(to_nty) || nir_is_int(to_nty)) {
         ctx.res_reg = reg
         ctx.res_nty = to_nty
-        return ctx
+        return
     }
     if nir_is_ref(from_nty) && !nir_is_ref(to_nty) {
         let inner = from_nty & (NTY_BASE_MASK | NTY_ARR)
         if inner == to_nty || (nir_is_num(inner) && nir_is_num(to_nty)) {
-            ctx = nc_load_ref(ctx, reg, from_nty)
+            nc_load_ref(ctx, reg, from_nty)
             reg = ctx.res_reg
             from_nty = ctx.res_nty
-            if from_nty == to_nty { return ctx }
+            if from_nty == to_nty { return }
         }
     }
     if !nir_is_ref(from_nty) && nir_is_ref(to_nty) {
         let pt = to_nty & (NTY_BASE_MASK | NTY_ARR)
         if from_nty != pt && nir_is_num(from_nty) && nir_is_num(pt) {
-            ctx = nc_coerce_scalar(ctx, reg, from_nty, pt, lit_tag)
+            nc_coerce_scalar(ctx, reg, from_nty, pt, lit_tag)
             reg = ctx.res_reg
             from_nty = pt
         }
-        return nc_make_ref(ctx, reg, from_nty)
+        nc_make_ref(ctx, reg, from_nty)
+        return
     }
-    return nc_coerce_scalar(ctx, reg, from_nty, to_nty, lit_tag)
+    nc_coerce_scalar(ctx, reg, from_nty, to_nty, lit_tag)
 }
 
-fn nc_emit_load_field(ctx_in: nc_ctx, obj_reg: i32, fld_abs: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_emit_load_field(ctx: ref nc_ctx, obj_reg: i32, fld_abs: i32) void {
     let fb = nc_tab(8) + fld_abs * NTAB_FLD_STRIDE
     let boff = nc_tab(fb + NFLD_OFF)
     let nty_sz = nc_tab(fb + NFLD_NTY_SZ)
     let fnty = nty_sz & 1048575
     let fsz = (nty_sz >> 20) & 4095
-    ctx = nc_new_reg(ctx)
+    nc_new_reg(ctx)
     let dst = ctx.res_reg
     if nir_is_struct_val(fnty) {
-        ctx = nc_emit3(ctx, N_OP_ADDI, dst, obj_reg)
-        ctx = nc_emit_u32(ctx, boff)
+        nc_emit3(ctx, N_OP_ADDI, dst, obj_reg)
+        nc_emit_u32(ctx, boff)
         ctx.res_reg = dst
         ctx.res_nty = fnty
         ctx.res_tag = NC_TAG_NONE
-        return ctx
+        return
     }
     let ls = nir_load_size(fnty)
     let op = N_OP_LD32
@@ -1205,72 +1231,76 @@ fn nc_emit_load_field(ctx_in: nc_ctx, obj_reg: i32, fld_abs: i32) nc_ctx {
     } else if ls == 8 {
         op = N_OP_LD64
     }
-    ctx = nc_emit3(ctx, op, dst, obj_reg)
-    ctx = nc_emit_u32(ctx, boff)
+    nc_emit3(ctx, op, dst, obj_reg)
+    nc_emit_u32(ctx, boff)
     ctx.res_reg = dst
     ctx.res_nty = fnty
     ctx.res_tag = NC_TAG_NONE
-    return ctx
 }
 
-fn nc_emit_store_field(ctx_in: nc_ctx, obj_reg: i32, fld_abs: i32, val_reg: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_emit_store_field(ctx: ref nc_ctx, obj_reg: i32, fld_abs: i32, val_reg: i32) void {
     let fb = nc_tab(8) + fld_abs * NTAB_FLD_STRIDE
     let boff = nc_tab(fb + NFLD_OFF)
     let nty_sz = nc_tab(fb + NFLD_NTY_SZ)
     let fnty = nty_sz & 1048575
     let fsz = (nty_sz >> 20) & 4095
-    ctx = nc_promote_store_val(ctx, val_reg, fnty)
+    nc_promote_store_val(ctx, val_reg, fnty)
     let pval = ctx.res_reg
     if nir_is_struct_val(fnty) {
-        if fsz <= 0 { return ctx }
-        ctx = nc_emit2(ctx, N_OP_STCOPY, obj_reg)
-        ctx = nc_emit_u32(ctx, boff)
-        ctx = nc_emit1(ctx, pval)
-        return nc_emit_u32(ctx, fsz)
+        if fsz <= 0 { return }
+        nc_emit2(ctx, N_OP_STCOPY, obj_reg)
+        nc_emit_u32(ctx, boff)
+        nc_emit1(ctx, pval)
+        nc_emit_u32(ctx, fsz)
+        return
     }
     let op = N_OP_ST32
     if fsz == 1 { op = N_OP_ST8 }
     if fsz == 2 { op = N_OP_ST16 }
     if fsz == 8 { op = N_OP_ST64 }
-    ctx = nc_emit2(ctx, op, obj_reg)
-    ctx = nc_emit_u32(ctx, boff)
-    return nc_emit1(ctx, pval)
+    nc_emit2(ctx, op, obj_reg)
+    nc_emit_u32(ctx, boff)
+    nc_emit1(ctx, pval)
 }
 
-fn nc_emit_array_load(ctx_in: nc_ctx, arr_reg: i32, idx_reg: i32, arr_nty: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_emit_array_load(ctx: ref nc_ctx, arr_reg: i32, idx_reg: i32, arr_nty: i32) void {
     if nir_is_map(arr_nty) {
-        ctx = nc_new_reg(ctx)
+        nc_new_reg(ctx)
         let dst = ctx.res_reg
-        ctx = nc_emit_rt2(ctx, dst, NRT_MAP_GET, arr_reg, idx_reg)
+        nc_emit_rt2(ctx, dst, NRT_MAP_GET, arr_reg, idx_reg)
         ctx.res_reg = dst
         ctx.res_nty = arr_nty & NTY_VALUE_MASK
         ctx.res_tag = NC_TAG_NONE
-        return ctx
+        return
     }
     if arr_nty == NTY_STR {
-        ctx = nc_new_reg(ctx)
+        nc_new_reg(ctx)
         let dst = ctx.res_reg
-        ctx = nc_emit4(ctx, N_OP_AIDX8U, dst, arr_reg, idx_reg)
+        nc_emit4(ctx, N_OP_AIDX8U, dst, arr_reg, idx_reg)
         ctx.res_reg = dst
         ctx.res_nty = NTY_I32
         ctx.res_tag = NC_TAG_NONE
-        return ctx
+        return
     }
-    if !nir_is_arr(arr_nty) { return nc_fail(ctx) }
+    if !nir_is_arr(arr_nty) {
+        nc_fail(ctx)
+        return
+    }
     let elem = arr_nty & (NTY_BASE_MASK | NTY_REF)
     let stride = nc_type_bytes(elem)
-    if stride <= 0 { return nc_fail(ctx) }
-    ctx = nc_new_reg(ctx)
+    if stride <= 0 {
+        nc_fail(ctx)
+        return
+    }
+    nc_new_reg(ctx)
     let dst = ctx.res_reg
     if nir_is_struct_val(elem) {
-        ctx = nc_emit4(ctx, N_OP_ASLOT, dst, arr_reg, idx_reg)
-        ctx = nc_emit_u32(ctx, stride)
+        nc_emit4(ctx, N_OP_ASLOT, dst, arr_reg, idx_reg)
+        nc_emit_u32(ctx, stride)
         ctx.res_reg = dst
         ctx.res_nty = elem
         ctx.res_tag = NC_TAG_NONE
-        return ctx
+        return
     }
     let ls = nir_load_size(elem)
     let op = N_OP_AIDX32
@@ -1280,99 +1310,106 @@ fn nc_emit_array_load(ctx_in: nc_ctx, arr_reg: i32, idx_reg: i32, arr_nty: i32) 
     if ls == -2 { op = N_OP_AIDX16U }
     if ls == -4 { op = N_OP_AIDX32U }
     if ls == 8 { op = N_OP_AIDX64 }
-    ctx = nc_emit4(ctx, op, dst, arr_reg, idx_reg)
+    nc_emit4(ctx, op, dst, arr_reg, idx_reg)
     if elem == NTY_U32 {
-        ctx = nc_emit3(ctx, N_OP_ZEXT32, dst, dst)
+        nc_emit3(ctx, N_OP_ZEXT32, dst, dst)
     }
     ctx.res_reg = dst
     ctx.res_nty = elem
     ctx.res_tag = NC_TAG_NONE
-    return ctx
 }
 
-fn nc_emit_array_store(ctx_in: nc_ctx, arr_reg: i32, idx_reg: i32, val_reg: i32, elem_nty: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_emit_array_store(ctx: ref nc_ctx, arr_reg: i32, idx_reg: i32, val_reg: i32, elem_nty: i32) void {
     let stride = nc_type_bytes(elem_nty)
-    if stride <= 0 { return nc_fail(ctx) }
-    ctx = nc_promote_store_val(ctx, val_reg, elem_nty)
+    if stride <= 0 {
+        nc_fail(ctx)
+        return
+    }
+    nc_promote_store_val(ctx, val_reg, elem_nty)
     let pval = ctx.res_reg
     if nir_is_struct_val(elem_nty) || stride > 8 {
-        ctx = nc_emit4(ctx, N_OP_ASTCOPY, arr_reg, idx_reg, pval)
-        return nc_emit_u32(ctx, stride)
+        nc_emit4(ctx, N_OP_ASTCOPY, arr_reg, idx_reg, pval)
+        nc_emit_u32(ctx, stride)
+        return
     }
     let op = N_OP_AST32
     if stride == 1 { op = N_OP_AST8 }
     if stride == 2 { op = N_OP_AST16 }
     if stride == 8 { op = N_OP_AST64 }
-    return nc_emit4(ctx, op, arr_reg, idx_reg, pval)
+    nc_emit4(ctx, op, arr_reg, idx_reg, pval)
 }
 
-fn nc_emit_unary(ctx_in: nc_ctx, uop: i32, reg: i32, nty: i32, lit_tag: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_emit_unary(ctx: ref nc_ctx, uop: i32, reg: i32, nty: i32, lit_tag: i32) void {
     if nir_is_ref(nty) && uop != NUOP_REF {
-        ctx = nc_load_ref(ctx, reg, nty)
+        nc_load_ref(ctx, reg, nty)
         reg = ctx.res_reg
         nty = ctx.res_nty
     }
     if uop == NUOP_REF {
-        ctx = nc_make_ref(ctx, reg, nty)
+        nc_make_ref(ctx, reg, nty)
         ctx.res_tag = NC_TAG_NONE
-        return ctx
+        return
     }
     if uop == NUOP_NOT {
-        ctx = nc_new_reg(ctx)
+        nc_new_reg(ctx)
         let dst = ctx.res_reg
-        ctx = nc_emit3(ctx, N_OP_NOT, dst, reg)
+        nc_emit3(ctx, N_OP_NOT, dst, reg)
         ctx.res_reg = dst
         ctx.res_nty = NTY_BOOL
         ctx.res_tag = NC_TAG_NONE
-        return ctx
+        return
     }
     if uop == NUOP_BNOT {
-        if !nir_is_int(nty) { return nc_fail(ctx) }
-        ctx = nc_imm_i32(ctx, -1)
+        if !nir_is_int(nty) {
+            nc_fail(ctx)
+            return
+        }
+        nc_imm_i32(ctx, -1)
         let ones = ctx.res_reg
-        ctx = nc_new_reg(ctx)
+        nc_new_reg(ctx)
         let dst = ctx.res_reg
-        ctx = nc_emit4(ctx, N_OP_XOR, dst, reg, ones)
+        nc_emit4(ctx, N_OP_XOR, dst, reg, ones)
         let nop = nc_narrow_op(nty)
-        if nop != N_OP_MOV { ctx = nc_emit3(ctx, nop, dst, dst) }
+        if nop != N_OP_MOV { nc_emit3(ctx, nop, dst, dst) }
         ctx.res_reg = dst
         ctx.res_nty = nty
         ctx.res_tag = NC_TAG_NONE
-        return ctx
+        return
     }
     if uop == NUOP_NEG {
-        ctx = nc_new_reg(ctx)
+        nc_new_reg(ctx)
         let dst = ctx.res_reg
         if nty == NTY_F32 {
-            ctx = nc_emit3(ctx, N_OP_FNEG32, dst, reg)
+            nc_emit3(ctx, N_OP_FNEG32, dst, reg)
             ctx.res_reg = dst
             ctx.res_nty = NTY_F32
             if lit_tag >= 0 { ctx.res_tag = lit_tag ^ NC_TAG_NEG_BIT } else { ctx.res_tag = NC_TAG_NONE }
-            return ctx
+            return
         }
         if nty == NTY_F64 {
-            ctx = nc_emit3(ctx, N_OP_FNEG64, dst, reg)
+            nc_emit3(ctx, N_OP_FNEG64, dst, reg)
             ctx.res_reg = dst
             ctx.res_nty = NTY_F64
             ctx.res_tag = NC_TAG_NONE
-            return ctx
+            return
         }
-        if !nir_is_int(nty) { return nc_fail(ctx) }
+        if !nir_is_int(nty) {
+            nc_fail(ctx)
+            return
+        }
         if nty == NTY_I32 {
-            ctx = nc_emit3(ctx, N_OP_NEGW, dst, reg)
+            nc_emit3(ctx, N_OP_NEGW, dst, reg)
         } else {
-            ctx = nc_emit3(ctx, N_OP_NEG, dst, reg)
+            nc_emit3(ctx, N_OP_NEG, dst, reg)
             let nop2 = nc_narrow_op(nty)
-            if nop2 != N_OP_MOV { ctx = nc_emit3(ctx, nop2, dst, dst) }
+            if nop2 != N_OP_MOV { nc_emit3(ctx, nop2, dst, dst) }
         }
         ctx.res_reg = dst
         ctx.res_nty = nty
         if nty == NTY_I32 && lit_tag >= 0 { ctx.res_tag = lit_tag ^ NC_TAG_NEG_BIT } else { ctx.res_tag = NC_TAG_NONE }
-        return ctx
+        return
     }
-    return nc_fail(ctx)
+    nc_fail(ctx)
 }
 
 fn nc_upgrade_num_pair(l_nty: i32, l_tag: i32, r_nty: i32, r_tag: i32) i32 {
@@ -1398,19 +1435,18 @@ fn nc_upgrade_num_pair(l_nty: i32, l_tag: i32, r_nty: i32, r_tag: i32) i32 {
     return NTY_UNKNOWN
 }
 
-fn nc_emit_binary(ctx_in: nc_ctx, bop: i32, lr_in: i32, lt_in: i32, ltag: i32, rr_in: i32, rt_in: i32, rtag: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_emit_binary(ctx: ref nc_ctx, bop: i32, lr_in: i32, lt_in: i32, ltag: i32, rr_in: i32, rt_in: i32, rtag: i32) void {
     let lr = lr_in
     let lt = lt_in
     let rr = rr_in
     let rt = rt_in
     if nir_is_ref(lt) {
-        ctx = nc_load_ref(ctx, lr, lt)
+        nc_load_ref(ctx, lr, lt)
         lr = ctx.res_reg
         lt = ctx.res_nty
     }
     if nir_is_ref(rt) {
-        ctx = nc_load_ref(ctx, rr, rt)
+        nc_load_ref(ctx, rr, rt)
         rr = ctx.res_reg
         rt = ctx.res_nty
     }
@@ -1422,34 +1458,34 @@ fn nc_emit_binary(ctx_in: nc_ctx, bop: i32, lr_in: i32, lt_in: i32, ltag: i32, r
         let arr_cmp = nir_is_arr(lt) && lt == rt
         let bool_cmp = lt == NTY_BOOL && rt == NTY_BOOL
         if nil_cmp || arr_cmp || bool_cmp {
-            ctx = nc_new_reg(ctx)
+            nc_new_reg(ctx)
             let dst = ctx.res_reg
             let bop_code = N_OP_EQ
             if bop == NBOP_NE { bop_code = N_OP_NE }
-            ctx = nc_emit4(ctx, bop_code, dst, lr, rr)
+            nc_emit4(ctx, bop_code, dst, lr, rr)
             ctx.res_reg = dst
             ctx.res_nty = NTY_BOOL
             ctx.res_tag = NC_TAG_NONE
-            return ctx
+            return
         }
     }
 
     // String concatenation & comparisons
     if lt == NTY_STR && rt == NTY_STR {
         if bop == NBOP_ADD {
-            ctx = nc_new_reg(ctx)
+            nc_new_reg(ctx)
             let dst = ctx.res_reg
-            ctx = nc_emit_rt2(ctx, dst, NRT_STRCAT, lr, rr)
+            nc_emit_rt2(ctx, dst, NRT_STRCAT, lr, rr)
             ctx.res_reg = dst
             ctx.res_nty = NTY_STR
             ctx.res_tag = NC_TAG_NONE
-            return ctx
+            return
         }
         if bop >= NBOP_EQ && bop <= NBOP_GE {
-            ctx = nc_emit_rt2(ctx, ctx.tmp_reg, NRT_STRCMP, lr, rr)
-            ctx = nc_imm_i32(ctx, 0)
+            nc_emit_rt2(ctx, ctx.tmp_reg, NRT_STRCMP, lr, rr)
+            nc_imm_i32(ctx, 0)
             let zr = ctx.res_reg
-            ctx = nc_new_reg(ctx)
+            nc_new_reg(ctx)
             let dst = ctx.res_reg
             let cop = N_OP_EQ
             let ca = ctx.tmp_reg
@@ -1459,13 +1495,14 @@ fn nc_emit_binary(ctx_in: nc_ctx, bop: i32, lr_in: i32, lt_in: i32, ltag: i32, r
             if bop == NBOP_LE { cop = N_OP_LES }
             if bop == NBOP_GT { cop = N_OP_LTS; ca = zr; cb = ctx.tmp_reg }
             if bop == NBOP_GE { cop = N_OP_LES; ca = zr; cb = ctx.tmp_reg }
-            ctx = nc_emit4(ctx, cop, dst, ca, cb)
+            nc_emit4(ctx, cop, dst, ca, cb)
             ctx.res_reg = dst
             ctx.res_nty = NTY_BOOL
             ctx.res_tag = NC_TAG_NONE
-            return ctx
+            return
         }
-        return nc_fail(ctx)
+        nc_fail(ctx)
+        return
     }
 
     // Struct operator overloading (`float3 + float3`, `float3 * f32`, etc.)
@@ -1475,36 +1512,45 @@ fn nc_emit_binary(ctx_in: nc_ctx, bop: i32, lr_in: i32, lt_in: i32, ltag: i32, r
             rt = NTY_F32
         }
         let ocid = nc_find_ops_fn(lt, bop, rt, ctx.total_src)
-        if ocid < 0 { return nc_fail(ctx) }
+        if ocid < 0 {
+            nc_fail(ctx)
+            return
+        }
         let fb = nc_tab(2) + ocid * NTAB_FN_STRIDE
-        if nc_tab(fb + NFN_KIND) != NCALL_FN { return nc_fail(ctx) }
+        if nc_tab(fb + NFN_KIND) != NCALL_FN {
+            nc_fail(ctx)
+            return
+        }
         let ret_ty = nc_tab(fb + NFN_RET)
-        ctx = nc_clone_struct_if_needed(ctx, lr, lt, ltag)
+        nc_clone_struct_if_needed(ctx, lr, lt, ltag)
         let a0 = ctx.res_reg
-        ctx = nc_clone_struct_if_needed(ctx, rr, rt, rtag)
+        nc_clone_struct_if_needed(ctx, rr, rt, rtag)
         let a1 = ctx.res_reg
-        ctx = nc_new_reg(ctx)
+        nc_new_reg(ctx)
         let dst = ctx.res_reg
-        ctx = nc_emit4(ctx, N_OP_CALL, dst, ocid, 2)
-        ctx = nc_emit2(ctx, a0, a1)
+        nc_emit4(ctx, N_OP_CALL, dst, ocid, 2)
+        nc_emit2(ctx, a0, a1)
         ctx.res_reg = dst
         ctx.res_nty = ret_ty
         if nir_is_struct_val(ret_ty) { ctx.res_tag = NC_TAG_FRESH_STRUCT } else { ctx.res_tag = NC_TAG_NONE }
-        return ctx
+        return
     }
 
     let uty = nc_upgrade_num_pair(lt, ltag, rt, rtag)
-    if uty == NTY_UNKNOWN { return nc_fail(ctx) }
+    if uty == NTY_UNKNOWN {
+        nc_fail(ctx)
+        return
+    }
     if lt != uty {
-        ctx = nc_coerce(ctx, lr, lt, uty, ltag)
+        nc_coerce(ctx, lr, lt, uty, ltag)
         lr = ctx.res_reg
     }
     if rt != uty {
-        ctx = nc_coerce(ctx, rr, rt, uty, rtag)
+        nc_coerce(ctx, rr, rt, uty, rtag)
         rr = ctx.res_reg
     }
 
-    ctx = nc_new_reg(ctx)
+    nc_new_reg(ctx)
     let dst = ctx.res_reg
 
     // Comparisons
@@ -1540,11 +1586,11 @@ fn nc_emit_binary(ctx_in: nc_ctx, bop: i32, lr_in: i32, lt_in: i32, ltag: i32, r
                 if uns { cop = N_OP_LTU } else { cop = N_OP_LTS }
             }
         }
-        ctx = nc_emit4(ctx, cop, dst, ca, cb)
+        nc_emit4(ctx, cop, dst, ca, cb)
         ctx.res_reg = dst
         ctx.res_nty = NTY_BOOL
         ctx.res_tag = NC_TAG_NONE
-        return ctx
+        return
     }
 
     // Floating-point arithmetic
@@ -1553,28 +1599,34 @@ fn nc_emit_binary(ctx_in: nc_ctx, bop: i32, lr_in: i32, lt_in: i32, ltag: i32, r
         if bop == NBOP_MOD {
             let mrt = NRT_FMODF
             if is64 { mrt = NRT_FMOD }
-            ctx = nc_emit_rt2(ctx, dst, mrt, lr, rr)
+            nc_emit_rt2(ctx, dst, mrt, lr, rr)
             ctx.res_reg = dst
             ctx.res_nty = uty
             ctx.res_tag = NC_TAG_NONE
-            return ctx
+            return
         }
         let fop = -1
         if bop == NBOP_ADD { fop = N_OP_FADD32 }
         if bop == NBOP_SUB { fop = N_OP_FSUB32 }
         if bop == NBOP_MUL { fop = N_OP_FMUL32 }
         if bop == NBOP_DIV { fop = N_OP_FDIV32 }
-        if fop < 0 { return nc_fail(ctx) }
+        if fop < 0 {
+            nc_fail(ctx)
+            return
+        }
         if is64 { fop = fop - (N_OP_FADD32 - N_OP_FADD64) }
-        ctx = nc_emit4(ctx, fop, dst, lr, rr)
+        nc_emit4(ctx, fop, dst, lr, rr)
         ctx.res_reg = dst
         ctx.res_nty = uty
         ctx.res_tag = NC_TAG_NONE
-        return ctx
+        return
     }
 
     // Integer arithmetic & bitwise ops
-    if !nir_is_int(uty) { return nc_fail(ctx) }
+    if !nir_is_int(uty) {
+        nc_fail(ctx)
+        return
+    }
     let uns = nir_is_unsigned(uty)
     let is_i32 = uty == NTY_I32
     let iop = -1
@@ -1604,32 +1656,37 @@ fn nc_emit_binary(ctx_in: nc_ctx, bop: i32, lr_in: i32, lt_in: i32, ltag: i32, r
     if bop == NBOP_SHR {
         if uns { iop = N_OP_SHRU } else { iop = N_OP_SHRS }
     }
-    if iop < 0 { return nc_fail(ctx) }
-    ctx = nc_emit4(ctx, iop, dst, lr, rr)
+    if iop < 0 {
+        nc_fail(ctx)
+        return
+    }
+    nc_emit4(ctx, iop, dst, lr, rr)
     if wraps != 0 {
         let nop = nc_narrow_op(uty)
-        if nop != N_OP_MOV { ctx = nc_emit3(ctx, nop, dst, dst) }
+        if nop != N_OP_MOV { nc_emit3(ctx, nop, dst, dst) }
     }
     ctx.res_reg = dst
     ctx.res_nty = uty
     ctx.res_tag = NC_TAG_NONE
-    return ctx
 }
 
 // ---- VAL_STK and OP_STK manipulation helpers ------------------------------
-fn nc_vpush(ctx_in: nc_ctx, vsp: i32, reg: i32, nty: i32, tag: i32) nc_ctx {
-    let ctx = ctx_in
-    if vsp >= NC_MAX_VAL { return nc_fail(ctx) }
+fn nc_vpush(ctx: ref nc_ctx, vsp: i32, reg: i32, nty: i32, tag: i32) void {
+    if vsp >= NC_MAX_VAL {
+        nc_fail(ctx)
+        return
+    }
     let vb = NC_OFF_VAL + vsp * NC_VAL_STRIDE
     nc_wst(ctx.work_base, vb + 0, reg)
     nc_wst(ctx.work_base, vb + 1, nty)
     nc_wst(ctx.work_base, vb + 2, tag)
-    return ctx
 }
 
-fn nc_op_push(ctx_in: nc_ctx, osp: i32, k: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i32) nc_ctx {
-    let ctx = ctx_in
-    if osp >= NC_MAX_OP { return nc_fail(ctx) }
+fn nc_op_push(ctx: ref nc_ctx, osp: i32, k: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i32) void {
+    if osp >= NC_MAX_OP {
+        nc_fail(ctx)
+        return
+    }
     let ob = NC_OFF_OP + osp * NC_OP_STRIDE
     nc_wst(ctx.work_base, ob + 0, k)
     nc_wst(ctx.work_base, ob + 1, a1)
@@ -1637,7 +1694,6 @@ fn nc_op_push(ctx_in: nc_ctx, osp: i32, k: i32, a1: i32, a2: i32, a3: i32, a4: i
     nc_wst(ctx.work_base, ob + 3, a3)
     nc_wst(ctx.work_base, ob + 4, a4)
     nc_wst(ctx.work_base, ob + 5, a5)
-    return ctx
 }
 
 fn nc_parse_bop_tok(tok: nc_tok, total: i32) i32 {
@@ -1678,8 +1734,7 @@ fn nc_parse_bop_tok(tok: nc_tok, total: i32) i32 {
 
 // Reduces operators on OP_STK down to `min_prec` (stops at frames >= 200).
 // Returns updated ctx with `ctx.res_pos = (new_vsp << 16) | new_osp`.
-fn nc_reduce_ops(ctx_in: nc_ctx, vsp_in: i32, osp_in: i32, min_prec: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_reduce_ops(ctx: ref nc_ctx, vsp_in: i32, osp_in: i32, min_prec: i32) void {
     let vsp = vsp_in
     let osp = osp_in
     loop ctx.ok != 0 && osp > 0 {
@@ -1688,15 +1743,18 @@ fn nc_reduce_ops(ctx_in: nc_ctx, vsp_in: i32, osp_in: i32, min_prec: i32) nc_ctx
         if top_k >= 200 { break }
         if top_k >= 100 {
             if min_prec > 10 { break }
-            if vsp < 1 { return nc_fail(ctx) }
+            if vsp < 1 {
+                nc_fail(ctx)
+                return
+            }
             osp = osp - 1
             vsp = vsp - 1
             let vb = NC_OFF_VAL + vsp * NC_VAL_STRIDE
             let vr = nc_wld(ctx.work_base, vb + 0)
             let vt = nc_wld(ctx.work_base, vb + 1)
             let vtag = nc_wld(ctx.work_base, vb + 2)
-            ctx = nc_emit_unary(ctx, top_k, vr, vt, vtag)
-            ctx = nc_vpush(ctx, vsp, ctx.res_reg, ctx.res_nty, ctx.res_tag)
+            nc_emit_unary(ctx, top_k, vr, vt, vtag)
+            nc_vpush(ctx, vsp, ctx.res_reg, ctx.res_nty, ctx.res_tag)
             vsp = vsp + 1
             continue
         }
@@ -1704,26 +1762,35 @@ fn nc_reduce_ops(ctx_in: nc_ctx, vsp_in: i32, osp_in: i32, min_prec: i32) nc_ctx
         if prec < min_prec { break }
         osp = osp - 1
         if top_k == NBOP_LAND || top_k == NBOP_LOR {
-            if vsp < 1 { return nc_fail(ctx) }
+            if vsp < 1 {
+                nc_fail(ctx)
+                return
+            }
             vsp = vsp - 1
             let vb = NC_OFF_VAL + vsp * NC_VAL_STRIDE
             let rr = nc_wld(ctx.work_base, vb + 0)
             let rt = nc_wld(ctx.work_base, vb + 1)
             if nir_is_ref(rt) {
-                ctx = nc_load_ref(ctx, rr, rt)
+                nc_load_ref(ctx, rr, rt)
                 rr = ctx.res_reg
                 rt = ctx.res_nty
             }
-            if rt != NTY_BOOL { return nc_fail(ctx) }
+            if rt != NTY_BOOL {
+                nc_fail(ctx)
+                return
+            }
             let res_r = nc_wld(ctx.work_base, ob + 1)
             let fix_at = nc_wld(ctx.work_base, ob + 2)
-            ctx = nc_emit3(ctx, N_OP_MOV, res_r, rr)
+            nc_emit3(ctx, N_OP_MOV, res_r, rr)
             nc_patch_u32(ctx, fix_at, ctx.ncode)
-            ctx = nc_vpush(ctx, vsp, res_r, NTY_BOOL, NC_TAG_NONE)
+            nc_vpush(ctx, vsp, res_r, NTY_BOOL, NC_TAG_NONE)
             vsp = vsp + 1
             continue
         }
-        if vsp < 2 { return nc_fail(ctx) }
+        if vsp < 2 {
+            nc_fail(ctx)
+            return
+        }
         vsp = vsp - 1
         let rvb = NC_OFF_VAL + vsp * NC_VAL_STRIDE
         let lvb = NC_OFF_VAL + (vsp - 1) * NC_VAL_STRIDE
@@ -1733,20 +1800,21 @@ fn nc_reduce_ops(ctx_in: nc_ctx, vsp_in: i32, osp_in: i32, min_prec: i32) nc_ctx
         let rr2 = nc_wld(ctx.work_base, rvb + 0)
         let rt2 = nc_wld(ctx.work_base, rvb + 1)
         let rtag = nc_wld(ctx.work_base, rvb + 2)
-        ctx = nc_emit_binary(ctx, top_k, lr, lt, ltag, rr2, rt2, rtag)
+        nc_emit_binary(ctx, top_k, lr, lt, ltag, rr2, rt2, rtag)
         vsp = vsp - 1
-        ctx = nc_vpush(ctx, vsp, ctx.res_reg, ctx.res_nty, ctx.res_tag)
+        nc_vpush(ctx, vsp, ctx.res_reg, ctx.res_nty, ctx.res_tag)
         vsp = vsp + 1
     }
     ctx.res_pos = (vsp << 16) | (osp & 65535)
-    return ctx
 }
 
 // Emits a function/RT/FFI call once all arguments are sitting at VAL_STK[vsp_base .. vsp-1]
-fn nc_finish_call_frame(ctx_in: nc_ctx, cidx_in: i32, noff: i32, nlen: i32, vsp_base: i32, vsp: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_finish_call_frame(ctx: ref nc_ctx, cidx_in: i32, noff: i32, nlen: i32, vsp_base: i32, vsp: i32) void {
     let nargs = vsp - vsp_base
-    if nargs < 0 || nargs > NC_MAX_ARGS { return nc_fail(ctx) }
+    if nargs < 0 || nargs > NC_MAX_ARGS {
+        nc_fail(ctx)
+        return
+    }
     let cidx = cidx_in
     let fn_off = nc_tab(2)
     let ptab_off = nc_tab(15)
@@ -1782,7 +1850,10 @@ fn nc_finish_call_frame(ctx_in: nc_ctx, cidx_in: i32, noff: i32, nlen: i32, vsp_
             }
         }
     }
-    if cidx < 0 { return nc_fail(ctx) }
+    if cidx < 0 {
+        nc_fail(ctx)
+        return
+    }
     let fb = fn_off + cidx * NTAB_FN_STRIDE
     let ckind = nc_tab(fb + NFN_KIND)
     let target = nc_tab(fb + NFN_TARGET)
@@ -1790,7 +1861,8 @@ fn nc_finish_call_frame(ctx_in: nc_ctx, cidx_in: i32, noff: i32, nlen: i32, vsp_
     let pcnt = nc_tab(fb + NFN_PCNT)
     let ret_ty = nc_tab(fb + NFN_RET)
     if ckind == NCALL_UNSUPPORTED || pcnt != nargs || ret_ty == NTY_UNKNOWN {
-        return nc_fail(ctx)
+        nc_fail(ctx)
+        return
     }
 
     for ai in 0 to nargs {
@@ -1802,94 +1874,101 @@ fn nc_finish_call_frame(ctx_in: nc_ctx, cidx_in: i32, noff: i32, nlen: i32, vsp_
         if ckind == NCALL_RT && pt == NTY_ANY {
             if target == NRT_CALLBACK || target == NRT_TASK_DISPATCH ||
                (target == NRT_MAP_INSERT && ai == 1 && at == NTY_STR) {
-                ctx = nc_emit_pin(ctx, ar, at)
+                nc_emit_pin(ctx, ar, at)
             }
             nc_wst(ctx.work_base, NC_OFF_ARGS + ai, ar)
             continue
         }
         let by_ref = nir_is_ref(pt)
         if !by_ref && nir_is_ref(at) {
-            ctx = nc_load_ref(ctx, ar, at)
+            nc_load_ref(ctx, ar, at)
             ar = ctx.res_reg
             at = ctx.res_nty
         }
         if !by_ref && nir_is_struct_val(at) {
-            ctx = nc_clone_struct_if_needed(ctx, ar, at, atag)
+            nc_clone_struct_if_needed(ctx, ar, at, atag)
             ar = ctx.res_reg
         }
         let ffi_array = pt == (NTY_ARR | NTY_ANY) && nir_is_arr(at)
         if at != pt && !ffi_array {
             if by_ref {
                 if (at & (NTY_BASE_MASK | NTY_ARR)) != (pt & (NTY_BASE_MASK | NTY_ARR)) {
-                    ctx = nc_coerce(ctx, ar, at, pt, atag)
+                    nc_coerce(ctx, ar, at, pt, atag)
                     ar = ctx.res_reg
                     at = ctx.res_nty
                 } else if !nir_is_ref(at) {
-                    ctx = nc_make_ref(ctx, ar, at)
+                    nc_make_ref(ctx, ar, at)
                     ar = ctx.res_reg
                     at = ctx.res_nty
                 }
             } else {
-                ctx = nc_coerce(ctx, ar, at, pt, atag)
+                nc_coerce(ctx, ar, at, pt, atag)
                 ar = ctx.res_reg
                 at = ctx.res_nty
             }
         }
         if ckind == NCALL_FFI {
-            ctx = nc_pin_ffi_arg(ctx, ar, at, pt)
+            nc_pin_ffi_arg(ctx, ar, at, pt)
         }
         nc_wst(ctx.work_base, NC_OFF_ARGS + ai, ar)
     }
 
     let dst = ctx.sinc_reg
     if ret_ty != NTY_VOID {
-        ctx = nc_new_reg(ctx)
+        nc_new_reg(ctx)
         dst = ctx.res_reg
+    }
+    if ckind == NCALL_DEVICE_ONLY {
+        nc_const_reg(ctx, NCONST_STRING, target, 0)
+        nc_emit_rt1(ctx, dst, NRT_SH_UNSUPPORTED, ctx.res_reg)
+        ctx.res_reg = dst
+        ctx.res_nty = ret_ty
+        ctx.res_tag = -1
+        return
     }
     let op_code = N_OP_CALL
     if ckind == NCALL_RT { op_code = N_OP_RT }
     if ckind == NCALL_FFI { op_code = N_OP_FFI }
-    ctx = nc_emit4(ctx, op_code, dst, target, nargs)
+    nc_emit4(ctx, op_code, dst, target, nargs)
     for ai in 0 to nargs {
-        ctx = nc_emit1(ctx, nc_wld(ctx.work_base, NC_OFF_ARGS + ai))
+        nc_emit1(ctx, nc_wld(ctx.work_base, NC_OFF_ARGS + ai))
     }
     ctx.res_reg = dst
     ctx.res_nty = ret_ty
     if nir_is_struct_val(ret_ty) { ctx.res_tag = NC_TAG_FRESH_STRUCT } else { ctx.res_tag = NC_TAG_NONE }
-    return ctx
 }
 
-fn nc_val_to_fmt_str(ctx_in: nc_ctx, vreg: i32, vnty_in: i32, vtag: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_val_to_fmt_str(ctx: ref nc_ctx, vreg: i32, vnty_in: i32, vtag: i32) void {
     let vr = vreg
     let vt = vnty_in
     if nir_is_ref(vt) {
-        ctx = nc_load_ref(ctx, vr, vt)
+        nc_load_ref(ctx, vr, vt)
         vr = ctx.res_reg
         vt = ctx.res_nty
     }
     if vt == NTY_STR {
         ctx.res_reg = vr
-        return ctx
+        return
     }
     if nir_is_struct_val(vt) {
-        return nc_const_reg(ctx, NCONST_STRING, 1, 0)
+        nc_const_reg(ctx, NCONST_STRING, 1, 0)
+        return
     }
     if vt == NTY_FP4 {
-        ctx = nc_coerce(ctx, vr, NTY_FP4, NTY_F32, vtag)
+        nc_coerce(ctx, vr, NTY_FP4, NTY_F32, vtag)
         vr = ctx.res_reg
         vt = NTY_F32
     }
     if nir_is_float(vt) {
         if vt == NTY_F32 {
-            ctx = nc_coerce(ctx, vr, NTY_F32, NTY_F64, vtag)
+            nc_coerce(ctx, vr, NTY_F32, NTY_F64, vtag)
             vr = ctx.res_reg
         }
-        ctx = nc_new_reg(ctx)
+        nc_new_reg(ctx)
         let dr = ctx.res_reg
-        ctx = nc_emit_rt1(ctx, dr, NRT_FMTF, vr)
+        nc_emit_rt1(ctx, dr, NRT_FMTF, vr)
         ctx.res_reg = dr
-        return ctx
+        return
     }
     let hrt = NRT_ITOS
     if vt == NTY_BOOL {
@@ -1897,13 +1976,13 @@ fn nc_val_to_fmt_str(ctx_in: nc_ctx, vreg: i32, vnty_in: i32, vtag: i32) nc_ctx 
     } else if nir_is_unsigned(vt) {
         hrt = NRT_UTOS
     } else if !nir_is_int(vt) {
-        return nc_fail(ctx)
+        nc_fail(ctx)
+        return
     }
-    ctx = nc_new_reg(ctx)
+    nc_new_reg(ctx)
     let dr2 = ctx.res_reg
-    ctx = nc_emit_rt1(ctx, dr2, hrt, vr)
+    nc_emit_rt1(ctx, dr2, hrt, vr)
     ctx.res_reg = dr2
-    return ctx
 }
 
 fn nc_scan_fmt_hole(pos: i32, tick_close: i32, total: i32) i32 {
@@ -1918,6 +1997,22 @@ fn nc_scan_fmt_hole(pos: i32, tick_close: i32, total: i32) i32 {
         q = q + 1
     }
     return tick_close
+}
+
+// Match the AST and NSCPU formatters. A trailing :.Nf is outside
+// the expression. Runtime float display uses the standard two decimals.
+fn nc_fmt_stop(start: i32, close: i32, total: i32) i32 {
+    if close - start < 5 || nc_byte(close - 1, total) != 102 { return close }
+    let q = close - 2
+    loop q > start {
+        let ch = nc_byte(q, total)
+        if ch < 48 || ch > 57 { break }
+        q = q - 1
+    }
+    if q < close - 2 && q > start + 1 && nc_byte(q, total) == 46 && nc_byte(q - 1, total) == 58 {
+        return q - 1
+    }
+    return close
 }
 
 fn nc_find_fmt_hole_end(hstart: i32, tick_close: i32, total: i32) i32 {
@@ -1968,8 +2063,7 @@ fn nc_is_ctor_open_brace(sid: i32, brace_after: i32, stop: i32, total: i32) bool
 }
 
 // Resolves next struct constructor field at `pos`: updates `out_pos` (`ctx.res_pos`) and returns `fld_abs` (`ctx.res_reg`)
-fn nc_resolve_ctor_field(ctx_in: nc_ctx, sid: i32, pos_idx: i32, close_ch: i32, pos: i32, stop: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_resolve_ctor_field(ctx: ref nc_ctx, sid: i32, pos_idx: i32, close_ch: i32, pos: i32, stop: i32) void {
     let total = ctx.total_src
     let sb = nc_tab(5) + sid * NTAB_ST_STRIDE
     let foff = nc_tab(sb + NST_FOFF)
@@ -1980,185 +2074,207 @@ fn nc_resolve_ctor_field(ctx_in: nc_ctx, sid: i32, pos_idx: i32, close_ch: i32, 
             let t1 = nc_next_tok(t0.next, stop, total)
             if t1.kind == NTOK_PUNC && nc_byte(t1.start, total) == 58 {
                 let fa = nc_find_field(sid, t0.start, t0.tlen, nc_key_span(t0.start, t0.tlen, total), total)
-                if fa < 0 { return nc_fail(ctx) }
+                if fa < 0 {
+                    nc_fail(ctx)
+                    return
+                }
                 ctx.res_reg = fa
                 ctx.res_pos = t1.next
-                return ctx
+                return
             }
         }
     }
-    if pos_idx < 0 || pos_idx >= fcnt { return nc_fail(ctx) }
+    if pos_idx < 0 || pos_idx >= fcnt {
+        nc_fail(ctx)
+        return
+    }
     ctx.res_reg = foff + pos_idx
     ctx.res_pos = pos
-    return ctx
 }
 
 // ---- Full non-recursive expression evaluator (split into cohesive helpers) -
-fn nc_eval_fmt_step(ctx_in: nc_ctx) nc_ctx {
-    let ctx = ctx_in
+fn nc_eval_fmt_step(ctx: ref nc_ctx) void {
     let total = ctx.total_src
-    ctx = nc_reduce_ops(ctx, ctx.e_vsp, ctx.e_osp, 1)
-    if ctx.ok == 0 { return ctx }
+    nc_reduce_ops(ctx, ctx.e_vsp, ctx.e_osp, 1)
+    if ctx.ok == 0 { return }
     ctx.e_vsp = (ctx.res_pos >> 16) & 65535
     ctx.e_osp = ctx.res_pos & 65535
     if ctx.e_osp <= 0 {
         ctx.res_tag = 0
-        return ctx
+        return
     }
     let fob = NC_OFF_OP + (ctx.e_osp - 1) * NC_OP_STRIDE
     if nc_wld(ctx.work_base, fob + 0) != NC_FRM_FMT {
         ctx.res_tag = 0
-        return ctx
+        return
     }
-    if ctx.e_vsp < 1 { return nc_fail(ctx) }
+    if ctx.e_vsp < 1 {
+        nc_fail(ctx)
+        return
+    }
     ctx.e_vsp = ctx.e_vsp - 1
     let fvb = NC_OFF_VAL + ctx.e_vsp * NC_VAL_STRIDE
     let hreg = nc_wld(ctx.work_base, fvb + 0)
     let hnty = nc_wld(ctx.work_base, fvb + 1)
     let htag = nc_wld(ctx.work_base, fvb + 2)
-    ctx = nc_val_to_fmt_str(ctx, hreg, hnty, htag)
+    nc_val_to_fmt_str(ctx, hreg, hnty, htag)
     let piece_r = ctx.res_reg
     let acc_r = nc_wld(ctx.work_base, fob + 1)
     let hole_close = nc_wld(ctx.work_base, fob + 2)
     let tick_close = nc_wld(ctx.work_base, fob + 3)
     let saved_stop = nc_wld(ctx.work_base, fob + 4)
     if acc_r < 0 {
-        ctx = nc_new_reg(ctx)
+        nc_new_reg(ctx)
         acc_r = ctx.res_reg
-        ctx = nc_emit3(ctx, N_OP_MOV, acc_r, piece_r)
+        nc_emit3(ctx, N_OP_MOV, acc_r, piece_r)
     } else {
-        ctx = nc_emit_rt2(ctx, acc_r, NRT_STRCAT, acc_r, piece_r)
+        nc_emit_rt2(ctx, acc_r, NRT_STRCAT, acc_r, piece_r)
     }
     let next_cs = hole_close + 1
     let next_hole = nc_scan_fmt_hole(next_cs, tick_close, total)
     if next_hole > next_cs {
         let clid = nc_find_lit(next_cs)
-        if clid < 0 { return nc_fail(ctx) }
+        if clid < 0 {
+            nc_fail(ctx)
+            return
+        }
         let csid = nc_tab(nc_tab(12) + clid * NTAB_LIT_STRIDE + NLIT_LO)
-        ctx = nc_const_reg(ctx, NCONST_STRING, csid, 0)
-        ctx = nc_emit_rt2(ctx, acc_r, NRT_STRCAT, acc_r, ctx.res_reg)
+        nc_const_reg(ctx, NCONST_STRING, csid, 0)
+        nc_emit_rt2(ctx, acc_r, NRT_STRCAT, acc_r, ctx.res_reg)
     }
     if next_hole < tick_close {
         let nh_end = nc_find_fmt_hole_end(next_hole + 1, tick_close, total)
-        if nh_end >= tick_close { return nc_fail(ctx) }
+        if nh_end >= tick_close {
+            nc_fail(ctx)
+            return
+        }
         nc_wst(ctx.work_base, fob + 1, acc_r)
         nc_wst(ctx.work_base, fob + 2, nh_end)
         ctx.e_cur = next_hole + 1
-        ctx.e_stop = nh_end
+        ctx.e_stop = nc_fmt_stop(ctx.e_cur, nh_end, total)
         ctx.e_exp = 1
         ctx.res_tag = 1
-        return ctx
+        return
     }
     ctx.e_osp = ctx.e_osp - 1
     ctx.e_stop = saved_stop
     ctx.e_cur = tick_close + 1
-    ctx = nc_vpush(ctx, ctx.e_vsp, acc_r, NTY_STR, NC_TAG_NONE)
+    nc_vpush(ctx, ctx.e_vsp, acc_r, NTY_STR, NC_TAG_NONE)
     ctx.e_vsp = ctx.e_vsp + 1
     ctx.e_exp = 0
     ctx.res_tag = 1
-    return ctx
 }
 
-fn nc_eval_ident_ctor_or_call(ctx_in: nc_ctx, tok: nc_tok, tnx: nc_tok, ikey: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_eval_ident_ctor_or_call(ctx: ref nc_ctx, tok: nc_tok, tnx: nc_tok, ikey: i32) void {
     let total = ctx.total_src
     let nch = nc_byte(tnx.start, total)
     let loc_chk = nc_find_local(ctx, tok.start, tok.tlen, ikey)
     if loc_chk >= 0 {
-        if nch == 40 { return nc_fail(ctx) }
+        if nch == 40 {
+            nc_fail(ctx)
+            return
+        }
         ctx.res_tag = 0
-        return ctx
+        return
     }
     let csid = nc_find_struct(tok.start, tok.tlen, ikey, total)
     if csid >= 0 && (nch == 40 || nc_is_ctor_open_brace(csid, tnx.next, ctx.e_stop, total)) {
         let st_sz = nc_struct_bytes(csid)
-        if st_sz < 0 { return nc_fail(ctx) }
+        if st_sz < 0 {
+            nc_fail(ctx)
+            return
+        }
         let close_c = 125
         if nch == 40 { close_c = 41 }
-        ctx = nc_imm_u32(ctx, st_sz)
+        nc_imm_u32(ctx, st_sz)
         let sz_r = ctx.res_reg
-        ctx = nc_new_reg(ctx)
+        nc_new_reg(ctx)
         let obj_r = ctx.res_reg
-        ctx = nc_emit_rt1(ctx, obj_r, NRT_ALLOC, sz_r)
+        nc_emit_rt1(ctx, obj_r, NRT_ALLOC, sz_r)
         let tfirst = nc_next_tok(tnx.next, ctx.e_stop, total)
         if tfirst.kind == NTOK_PUNC && nc_byte(tfirst.start, total) == close_c {
-            ctx = nc_vpush(ctx, ctx.e_vsp, obj_r, NTY_STRUCT_BASE + csid, NC_TAG_FRESH_STRUCT)
+            nc_vpush(ctx, ctx.e_vsp, obj_r, NTY_STRUCT_BASE + csid, NC_TAG_FRESH_STRUCT)
             ctx.e_vsp = ctx.e_vsp + 1
             ctx.e_cur = tfirst.next
             ctx.e_exp = 0
             ctx.res_tag = 1
-            return ctx
+            return
         }
-        ctx = nc_resolve_ctor_field(ctx, csid, 0, close_c, tnx.next, ctx.e_stop)
+        nc_resolve_ctor_field(ctx, csid, 0, close_c, tnx.next, ctx.e_stop)
         let fa0 = ctx.res_reg
         let next_p = ctx.res_pos
-        ctx = nc_op_push(ctx, ctx.e_osp, NC_FRM_CTOR, csid, obj_r, fa0, close_c, 0)
+        nc_op_push(ctx, ctx.e_osp, NC_FRM_CTOR, csid, obj_r, fa0, close_c, 0)
         ctx.e_osp = ctx.e_osp + 1
         ctx.e_cur = next_p
         ctx.e_exp = 1
         ctx.res_tag = 1
-        return ctx
+        return
     }
     if nch == 40 {
         let cid = nc_find_callable(tok.start, tok.tlen, ikey, total)
-        if cid < 0 { return nc_fail(ctx) }
+        if cid < 0 {
+            nc_fail(ctx)
+            return
+        }
         let tfirst_arg = nc_next_tok(tnx.next, ctx.e_stop, total)
         if tfirst_arg.kind == NTOK_PUNC && nc_byte(tfirst_arg.start, total) == 41 {
-            ctx = nc_finish_call_frame(ctx, cid, tok.start, tok.tlen, ctx.e_vsp, ctx.e_vsp)
-            ctx = nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, ctx.res_nty, ctx.res_tag)
+            nc_finish_call_frame(ctx, cid, tok.start, tok.tlen, ctx.e_vsp, ctx.e_vsp)
+            nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, ctx.res_nty, ctx.res_tag)
             ctx.e_vsp = ctx.e_vsp + 1
             ctx.e_cur = tfirst_arg.next
             ctx.e_exp = 0
             ctx.res_tag = 1
-            return ctx
+            return
         }
-        ctx = nc_op_push(ctx, ctx.e_osp, NC_FRM_CALL, cid, ctx.e_vsp, tok.start, tok.tlen, 0)
+        nc_op_push(ctx, ctx.e_osp, NC_FRM_CALL, cid, ctx.e_vsp, tok.start, tok.tlen, 0)
         ctx.e_osp = ctx.e_osp + 1
         ctx.e_cur = tnx.next
         ctx.e_exp = 1
         ctx.res_tag = 1
-        return ctx
+        return
     }
     ctx.res_tag = 0
-    return ctx
 }
 
-fn nc_eval_ident_prefix(ctx_in: nc_ctx, tok: nc_tok, expect_nty: i32, keep_top_ref: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_eval_ident_prefix(ctx: ref nc_ctx, tok: nc_tok, expect_nty: i32, keep_top_ref: i32) void {
     let total = ctx.total_src
     let ikey = nc_key_span(tok.start, tok.tlen, total)
     if tok.tlen == 3 && nc_byte(tok.start, total) == 115 && nc_byte(tok.start + 1, total) == 101 &&
        nc_byte(tok.start + 2, total) == 116 && nc_byte(tok.next, total) == 91 {
-        ctx = nc_parse_type(ctx, tok.start, ctx.e_stop)
+        nc_parse_type(ctx, tok.start, ctx.e_stop)
         let open = nc_next_tok(ctx.res_pos, ctx.e_stop, total)
-        if nc_byte(open.start, total) != 40 { return nc_fail(ctx) }
-        ctx = nc_op_push(ctx, ctx.e_osp, NC_FRM_ARR_NEW, ctx.res_nty, 0, 0, 0, 0)
+        if nc_byte(open.start, total) != 40 {
+            nc_fail(ctx)
+            return
+        }
+        nc_op_push(ctx, ctx.e_osp, NC_FRM_ARR_NEW, ctx.res_nty, 0, 0, 0, 0)
         ctx.e_osp = ctx.e_osp + 1
         ctx.e_cur = open.next
-        return ctx
+        return
     }
     if ikey == NKEY_ASYNC || ikey == NKEY_AWAIT || ikey == NKEY_MATCH {
-        return nc_fail(ctx)
+        nc_fail(ctx)
+        return
     }
     if ikey == NKEY_TRUE || ikey == NKEY_FALSE {
         let bv = 0
         if ikey == NKEY_TRUE { bv = 1 }
-        ctx = nc_imm_i32(ctx, bv)
-        ctx = nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, NTY_BOOL, NC_TAG_NONE)
+        nc_imm_i32(ctx, bv)
+        nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, NTY_BOOL, NC_TAG_NONE)
         ctx.e_vsp = ctx.e_vsp + 1
         ctx.e_cur = tok.next
         ctx.e_exp = 0
-        return ctx
+        return
     }
     if ikey == NKEY_NIL {
-        ctx = nc_imm_i32(ctx, 0)
+        nc_imm_i32(ctx, 0)
         let nty_nil = NTY_I64
         if expect_nty != NTY_UNKNOWN && ctx.e_osp == 0 { nty_nil = expect_nty }
-        ctx = nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, nty_nil, -3)
+        nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, nty_nil, -3)
         ctx.e_vsp = ctx.e_vsp + 1
         ctx.e_cur = tok.next
         ctx.e_exp = 0
-        return ctx
+        return
     }
     if ikey == NKEY_REF {
         let trf = nc_next_tok(tok.next, ctx.e_stop, total)
@@ -2176,17 +2292,17 @@ fn nc_eval_ident_prefix(ctx_in: nc_ctx, tok: nc_tok, expect_nty: i32, keep_top_r
                 let lreg = nc_wld(ctx.work_base, rlb + 3) & 65535
                 let lnty = nc_wld(ctx.work_base, rlb + 4)
                 if !nir_is_ref(lnty) {
-                    ctx = nc_make_ref(ctx, lreg, lnty)
+                    nc_make_ref(ctx, lreg, lnty)
                     lreg = ctx.res_reg
                     lnty = ctx.res_nty
                     nc_wst(ctx.work_base, rlb + 3, (lreg & 65535) | (1 << 16))
                     nc_wst(ctx.work_base, rlb + 4, lnty)
                 }
-                ctx = nc_vpush(ctx, ctx.e_vsp, lreg, lnty, NC_TAG_NONE)
+                nc_vpush(ctx, ctx.e_vsp, lreg, lnty, NC_TAG_NONE)
                 ctx.e_vsp = ctx.e_vsp + 1
                 ctx.e_cur = trf.next
                 ctx.e_exp = 0
-                return ctx
+                return
             }
             if plain_id {
                 let ryid = nc_find_sym(trf.start, trf.tlen, rkey, total)
@@ -2196,32 +2312,33 @@ fn nc_eval_ident_prefix(ctx_in: nc_ctx, tok: nc_tok, expect_nty: i32, keep_top_r
                         let gnty = nc_tab(ryb + NSYM_NTY)
                         let gid = nc_tab(ryb + NSYM_VAL0)
                         if !nir_is_ref(gnty) && !nir_is_heap(gnty) {
-                            return nc_fail(ctx)
+                            nc_fail(ctx)
+                            return
                         }
-                        ctx = nc_new_reg(ctx)
+                        nc_new_reg(ctx)
                         let gr = ctx.res_reg
-                        ctx = nc_emit3(ctx, N_OP_GGET, gr, gid)
-                        ctx = nc_vpush(ctx, ctx.e_vsp, gr, gnty | NTY_REF, NC_TAG_NONE)
+                        nc_emit3(ctx, N_OP_GGET, gr, gid)
+                        nc_vpush(ctx, ctx.e_vsp, gr, gnty | NTY_REF, NC_TAG_NONE)
                         ctx.e_vsp = ctx.e_vsp + 1
                         ctx.e_cur = trf.next
                         ctx.e_exp = 0
-                        return ctx
+                        return
                     }
                 }
             }
         }
-        ctx = nc_op_push(ctx, ctx.e_osp, NUOP_REF, 0, 0, 0, 0, 0)
+        nc_op_push(ctx, ctx.e_osp, NUOP_REF, 0, 0, 0, 0, 0)
         ctx.e_osp = ctx.e_osp + 1
         ctx.e_cur = tok.next
-        return ctx
+        return
     }
 
     let tnx = nc_next_tok(tok.next, ctx.e_stop, total)
     if tnx.kind == NTOK_PUNC {
         let nch = nc_byte(tnx.start, total)
         if nch == 123 || nch == 40 {
-            ctx = nc_eval_ident_ctor_or_call(ctx, tok, tnx, ikey)
-            if ctx.ok == 0 || ctx.res_tag != 0 { return ctx }
+            nc_eval_ident_ctor_or_call(ctx, tok, tnx, ikey)
+            if ctx.ok == 0 || ctx.res_tag != 0 { return }
         }
         if nch == 46 {
             let eyid = nc_find_sym(tok.start, tok.tlen, ikey, total)
@@ -2239,12 +2356,12 @@ fn nc_eval_ident_prefix(ctx_in: nc_ctx, tok: nc_tok, expect_nty: i32, keep_top_r
                     if dyid >= 0 {
                         let dyb = nc_tab(9) + dyid * NTAB_SYM_STRIDE
                         if nc_tab(dyb + NSYM_KIND) == NSYM_LIT_BITS {
-                            ctx = nc_const_reg(ctx, NCONST_BITS, nc_tab(dyb + NSYM_VAL0), nc_tab(dyb + NSYM_VAL1))
-                            ctx = nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, nc_tab(dyb + NSYM_NTY), NC_TAG_NONE)
+                            nc_const_reg(ctx, NCONST_BITS, nc_tab(dyb + NSYM_VAL0), nc_tab(dyb + NSYM_VAL1))
+                            nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, nc_tab(dyb + NSYM_NTY), NC_TAG_NONE)
                             ctx.e_vsp = ctx.e_vsp + 1
                             ctx.e_cur = tm.next
                             ctx.e_exp = 0
-                            return ctx
+                            return
                         }
                     }
                 }
@@ -2260,18 +2377,18 @@ fn nc_eval_ident_prefix(ctx_in: nc_ctx, tok: nc_tok, expect_nty: i32, keep_top_r
         if nir_is_ref(lnty) && !(keep_top_ref != 0 && ctx.e_osp == 0 && tnx.kind == NTOK_EOF) {
             let inner = lnty & (NTY_BASE_MASK | NTY_ARR)
             if !nir_is_heap(inner) {
-                ctx = nc_load_ref(ctx, lreg, lnty)
+                nc_load_ref(ctx, lreg, lnty)
                 lreg = ctx.res_reg
                 lnty = ctx.res_nty
             } else {
                 lnty = inner
             }
         }
-        ctx = nc_vpush(ctx, ctx.e_vsp, lreg, lnty, NC_TAG_NONE)
+        nc_vpush(ctx, ctx.e_vsp, lreg, lnty, NC_TAG_NONE)
         ctx.e_vsp = ctx.e_vsp + 1
         ctx.e_cur = tok.next
         ctx.e_exp = 0
-        return ctx
+        return
     }
 
     let yid = nc_find_sym(tok.start, tok.tlen, ikey, total)
@@ -2280,57 +2397,65 @@ fn nc_eval_ident_prefix(ctx_in: nc_ctx, tok: nc_tok, expect_nty: i32, keep_top_r
         let yk = nc_tab(yb + NSYM_KIND)
         let yty = nc_tab(yb + NSYM_NTY)
         if yk == NSYM_LIT_BITS {
-            ctx = nc_const_reg(ctx, NCONST_BITS, nc_tab(yb + NSYM_VAL0), nc_tab(yb + NSYM_VAL1))
-            ctx = nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, yty, NC_TAG_NONE)
+            nc_const_reg(ctx, NCONST_BITS, nc_tab(yb + NSYM_VAL0), nc_tab(yb + NSYM_VAL1))
+            nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, yty, NC_TAG_NONE)
             ctx.e_vsp = ctx.e_vsp + 1
             ctx.e_cur = tok.next
             ctx.e_exp = 0
-            return ctx
+            return
         }
         if yk == NSYM_LIT_STR {
-            ctx = nc_const_reg(ctx, NCONST_STRING, nc_tab(yb + NSYM_VAL0), 0)
-            ctx = nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, NTY_STR, NC_TAG_NONE)
+            nc_const_reg(ctx, NCONST_STRING, nc_tab(yb + NSYM_VAL0), 0)
+            nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, NTY_STR, NC_TAG_NONE)
             ctx.e_vsp = ctx.e_vsp + 1
             ctx.e_cur = tok.next
             ctx.e_exp = 0
-            return ctx
+            return
         }
         if yk == NSYM_GLOBAL && yty != NTY_UNKNOWN {
-            ctx = nc_new_reg(ctx)
+            nc_new_reg(ctx)
             let gr = ctx.res_reg
-            ctx = nc_emit3(ctx, N_OP_GGET, gr, nc_tab(yb + NSYM_VAL0))
-            ctx = nc_vpush(ctx, ctx.e_vsp, gr, yty, NC_TAG_NONE)
+            nc_emit3(ctx, N_OP_GGET, gr, nc_tab(yb + NSYM_VAL0))
+            nc_vpush(ctx, ctx.e_vsp, gr, yty, NC_TAG_NONE)
             ctx.e_vsp = ctx.e_vsp + 1
             ctx.e_cur = tok.next
             ctx.e_exp = 0
-            return ctx
+            return
         }
     }
     // The linker maps this module-local function ID to an NSCPU thunk.
-    if tok.tlen <= 11 || nc_key_span(tok.start, 11, total) != NKEY_LAMBDA_PREFIX { return nc_fail(ctx) }
+    if tok.tlen <= 11 || nc_key_span(tok.start, 11, total) != NKEY_LAMBDA_PREFIX {
+        nc_fail(ctx)
+        return
+    }
     let addr = nc_find_callable(tok.start, tok.tlen, ikey, total)
     if addr >= 0 && nc_tab(nc_tab(2) + addr * NTAB_FN_STRIDE + NFN_KIND) == NCALL_FN {
-        ctx = nc_new_reg(ctx)
+        nc_new_reg(ctx)
         let reg = ctx.res_reg
-        ctx = nc_emit3(ctx, N_OP_FNADDR, reg, addr)
-        ctx = nc_vpush(ctx, ctx.e_vsp, reg, NTY_U64, NC_TAG_NONE)
+        nc_emit3(ctx, N_OP_FNADDR, reg, addr)
+        nc_vpush(ctx, ctx.e_vsp, reg, NTY_U64, NC_TAG_NONE)
         ctx.e_vsp = ctx.e_vsp + 1
         ctx.e_cur = tok.next
         ctx.e_exp = 0
-        return ctx
+        return
     }
-    return nc_fail(ctx)
+    nc_fail(ctx)
 }
 
-fn nc_eval_postfix_punc(ctx_in: nc_ctx, tok: nc_tok) nc_ctx {
-    let ctx = ctx_in
+fn nc_eval_postfix_punc(ctx: ref nc_ctx, tok: nc_tok) void {
     let total = ctx.total_src
     let pch = nc_byte(tok.start, total)
 
     if pch == 46 {
-        if ctx.e_vsp < 1 { return nc_fail(ctx) }
+        if ctx.e_vsp < 1 {
+            nc_fail(ctx)
+            return
+        }
         let tf = nc_next_tok(tok.next, ctx.e_stop, total)
-        if tf.kind != NTOK_IDENT { return nc_fail(ctx) }
+        if tf.kind != NTOK_IDENT {
+            nc_fail(ctx)
+            return
+        }
         let fkey = nc_key_span(tf.start, tf.tlen, total)
         let vb = NC_OFF_VAL + (ctx.e_vsp - 1) * NC_VAL_STRIDE
         let oreg = nc_wld(ctx.work_base, vb + 0)
@@ -2339,115 +2464,141 @@ fn nc_eval_postfix_punc(ctx_in: nc_ctx, tok: nc_tok) nc_ctx {
         if (nir_is_arr(clean_ty) || nir_is_map(clean_ty) || clean_ty == NTY_STR) && (fkey == NKEY_LEN || fkey == NKEY_SIZE || fkey == NKEY_CAP) {
             let loff = 4
             if fkey == NKEY_CAP { loff = 8 }
-            ctx = nc_new_reg(ctx)
+            nc_new_reg(ctx)
             let dr = ctx.res_reg
-            ctx = nc_emit3(ctx, N_OP_LD32, dr, oreg)
-            ctx = nc_emit_u32(ctx, loff)
+            nc_emit3(ctx, N_OP_LD32, dr, oreg)
+            nc_emit_u32(ctx, loff)
             nc_wst(ctx.work_base, vb + 0, dr)
             nc_wst(ctx.work_base, vb + 1, NTY_I32)
             nc_wst(ctx.work_base, vb + 2, NC_TAG_NONE)
             ctx.e_cur = tf.next
-            return ctx
+            return
         }
         if nir_is_struct_any(onty) {
             let sid = (onty & NTY_BASE_MASK) - NTY_STRUCT_BASE
             let fa = nc_find_field(sid, tf.start, tf.tlen, fkey, total)
-            if fa < 0 { return nc_fail(ctx) }
-            ctx = nc_emit_load_field(ctx, oreg, fa)
+            if fa < 0 {
+                nc_fail(ctx)
+                return
+            }
+            nc_emit_load_field(ctx, oreg, fa)
             nc_wst(ctx.work_base, vb + 0, ctx.res_reg)
             nc_wst(ctx.work_base, vb + 1, ctx.res_nty)
             nc_wst(ctx.work_base, vb + 2, ctx.res_tag)
             ctx.e_cur = tf.next
-            return ctx
+            return
         }
-        return nc_fail(ctx)
+        nc_fail(ctx)
+        return
     }
 
     if pch == 91 {
-        if ctx.e_vsp < 1 { return nc_fail(ctx) }
+        if ctx.e_vsp < 1 {
+            nc_fail(ctx)
+            return
+        }
         ctx.e_vsp = ctx.e_vsp - 1
         let vb = NC_OFF_VAL + ctx.e_vsp * NC_VAL_STRIDE
         let breg = nc_wld(ctx.work_base, vb + 0)
         let bnty = nc_wld(ctx.work_base, vb + 1) & (NTY_BASE_MASK | NTY_ARR)
-        ctx = nc_op_push(ctx, ctx.e_osp, NC_FRM_INDEX, breg, bnty, 0, 0, 0)
+        nc_op_push(ctx, ctx.e_osp, NC_FRM_INDEX, breg, bnty, 0, 0, 0)
         ctx.e_osp = ctx.e_osp + 1
         ctx.e_cur = tok.next
         ctx.e_exp = 1
-        return ctx
+        return
     }
 
     if pch == 93 {
-        ctx = nc_reduce_ops(ctx, ctx.e_vsp, ctx.e_osp, 1)
-        if ctx.ok == 0 { return ctx }
+        nc_reduce_ops(ctx, ctx.e_vsp, ctx.e_osp, 1)
+        if ctx.ok == 0 { return }
         ctx.e_vsp = (ctx.res_pos >> 16) & 65535
         ctx.e_osp = ctx.res_pos & 65535
-        if ctx.e_osp <= 0 { return nc_fail(ctx) }
+        if ctx.e_osp <= 0 {
+            nc_fail(ctx)
+            return
+        }
         let ob = NC_OFF_OP + (ctx.e_osp - 1) * NC_OP_STRIDE
         let fk = nc_wld(ctx.work_base, ob + 0)
         if fk == NC_FRM_INDEX {
-            if ctx.e_vsp < 1 { return nc_fail(ctx) }
+            if ctx.e_vsp < 1 {
+                nc_fail(ctx)
+                return
+            }
             ctx.e_osp = ctx.e_osp - 1
             ctx.e_vsp = ctx.e_vsp - 1
             let ivb = NC_OFF_VAL + ctx.e_vsp * NC_VAL_STRIDE
             let ireg = nc_wld(ctx.work_base, ivb + 0)
             let inty = nc_wld(ctx.work_base, ivb + 1)
             if nir_is_ref(inty) {
-                ctx = nc_load_ref(ctx, ireg, inty)
+                nc_load_ref(ctx, ireg, inty)
                 ireg = ctx.res_reg
                 inty = ctx.res_nty
             }
-            if !nir_is_int(inty) && inty != NTY_STR { return nc_fail(ctx) }
-            ctx = nc_emit_array_load(ctx, nc_wld(ctx.work_base, ob + 1), ireg, nc_wld(ctx.work_base, ob + 2))
-            ctx = nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, ctx.res_nty, ctx.res_tag)
+            if !nir_is_int(inty) && inty != NTY_STR {
+                nc_fail(ctx)
+                return
+            }
+            nc_emit_array_load(ctx, nc_wld(ctx.work_base, ob + 1), ireg, nc_wld(ctx.work_base, ob + 2))
+            nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, ctx.res_nty, ctx.res_tag)
             ctx.e_vsp = ctx.e_vsp + 1
             ctx.e_cur = tok.next
-            return ctx
+            return
         }
         if fk == NC_FRM_ARR_LIT {
             ctx.e_osp = ctx.e_osp - 1
             let vbase = nc_wld(ctx.work_base, ob + 1)
             let hint = nc_wld(ctx.work_base, ob + 2)
             let ecnt = ctx.e_vsp - vbase
-            if ecnt <= 0 { return nc_fail(ctx) }
+            if ecnt <= 0 {
+                nc_fail(ctx)
+                return
+            }
             let ety = nc_wld(ctx.work_base, NC_OFF_VAL + vbase * NC_VAL_STRIDE + 1) & (NTY_BASE_MASK | NTY_REF)
             if hint != NTY_UNKNOWN { ety = hint }
             let estride = nc_type_bytes(ety)
-            if estride <= 0 { return nc_fail(ctx) }
-            ctx = nc_imm_i32(ctx, ecnt)
+            if estride <= 0 {
+                nc_fail(ctx)
+                return
+            }
+            nc_imm_i32(ctx, ecnt)
             let creg = ctx.res_reg
-            ctx = nc_imm_u32(ctx, estride)
+            nc_imm_u32(ctx, estride)
             let sreg = ctx.res_reg
-            ctx = nc_new_reg(ctx)
+            nc_new_reg(ctx)
             let areg = ctx.res_reg
-            ctx = nc_emit_rt2(ctx, areg, NRT_ARRAY_NEW, creg, sreg)
+            nc_emit_rt2(ctx, areg, NRT_ARRAY_NEW, creg, sreg)
             for ei in 0 to ecnt {
                 let evb = NC_OFF_VAL + (vbase + ei) * NC_VAL_STRIDE
                 let er = nc_wld(ctx.work_base, evb + 0)
                 let et = nc_wld(ctx.work_base, evb + 1)
                 let etag = nc_wld(ctx.work_base, evb + 2)
                 if et != ety {
-                    ctx = nc_coerce(ctx, er, et, ety, etag)
+                    nc_coerce(ctx, er, et, ety, etag)
                     er = ctx.res_reg
                 }
-                ctx = nc_imm_i32(ctx, ei)
+                nc_imm_i32(ctx, ei)
                 let idx_r = ctx.res_reg
-                ctx = nc_emit_array_store(ctx, areg, idx_r, er, ety)
+                nc_emit_array_store(ctx, areg, idx_r, er, ety)
             }
             ctx.e_vsp = vbase
-            ctx = nc_vpush(ctx, ctx.e_vsp, areg, ety | NTY_ARR, NC_TAG_NONE)
+            nc_vpush(ctx, ctx.e_vsp, areg, ety | NTY_ARR, NC_TAG_NONE)
             ctx.e_vsp = ctx.e_vsp + 1
             ctx.e_cur = tok.next
-            return ctx
+            return
         }
-        return nc_fail(ctx)
+        nc_fail(ctx)
+        return
     }
 
     if pch == 44 {
-        ctx = nc_reduce_ops(ctx, ctx.e_vsp, ctx.e_osp, 1)
-        if ctx.ok == 0 { return ctx }
+        nc_reduce_ops(ctx, ctx.e_vsp, ctx.e_osp, 1)
+        if ctx.ok == 0 { return }
         ctx.e_vsp = (ctx.res_pos >> 16) & 65535
         ctx.e_osp = ctx.res_pos & 65535
-        if ctx.e_osp <= 0 { return nc_fail(ctx) }
+        if ctx.e_osp <= 0 {
+            nc_fail(ctx)
+            return
+        }
         let ob = NC_OFF_OP + (ctx.e_osp - 1) * NC_OP_STRIDE
         let fk = nc_wld(ctx.work_base, ob + 0)
         if fk == NC_FRM_CALL || fk == NC_FRM_ARR_LIT {
@@ -2455,14 +2606,17 @@ fn nc_eval_postfix_punc(ctx_in: nc_ctx, tok: nc_tok) nc_ctx {
             if fk == NC_FRM_ARR_LIT && tafter_c.kind == NTOK_PUNC && nc_byte(tafter_c.start, total) == 93 {
                 ctx.e_cur = tok.next
                 ctx.e_exp = 0
-                return ctx
+                return
             }
             ctx.e_cur = tok.next
             ctx.e_exp = 1
-            return ctx
+            return
         }
         if fk == NC_FRM_CTOR {
-            if ctx.e_vsp < 1 { return nc_fail(ctx) }
+            if ctx.e_vsp < 1 {
+                nc_fail(ctx)
+                return
+            }
             ctx.e_vsp = ctx.e_vsp - 1
             let cvb = NC_OFF_VAL + ctx.e_vsp * NC_VAL_STRIDE
             let fvr = nc_wld(ctx.work_base, cvb + 0)
@@ -2475,71 +2629,84 @@ fn nc_eval_postfix_punc(ctx_in: nc_ctx, tok: nc_tok) nc_ctx {
             let pos_i = nc_wld(ctx.work_base, ob + 5)
             let fnty = nc_tab(nc_tab(8) + fa * NTAB_FLD_STRIDE + NFLD_NTY_SZ) & 1048575
             if fvt != fnty {
-                ctx = nc_coerce(ctx, fvr, fvt, fnty, fvtag)
+                nc_coerce(ctx, fvr, fvt, fnty, fvtag)
                 fvr = ctx.res_reg
             }
-            ctx = nc_emit_store_field(ctx, obj_r, fa, fvr)
+            nc_emit_store_field(ctx, obj_r, fa, fvr)
             let tnext = nc_next_tok(tok.next, ctx.e_stop, total)
             if tnext.kind == NTOK_PUNC && nc_byte(tnext.start, total) == close_c {
                 ctx.e_osp = ctx.e_osp - 1
-                ctx = nc_vpush(ctx, ctx.e_vsp, obj_r, NTY_STRUCT_BASE + csid, NC_TAG_FRESH_STRUCT)
+                nc_vpush(ctx, ctx.e_vsp, obj_r, NTY_STRUCT_BASE + csid, NC_TAG_FRESH_STRUCT)
                 ctx.e_vsp = ctx.e_vsp + 1
                 ctx.e_cur = tnext.next
                 ctx.e_exp = 0
-                return ctx
+                return
             }
-            ctx = nc_resolve_ctor_field(ctx, csid, pos_i + 1, close_c, tok.next, ctx.e_stop)
+            nc_resolve_ctor_field(ctx, csid, pos_i + 1, close_c, tok.next, ctx.e_stop)
             nc_wst(ctx.work_base, ob + 3, ctx.res_reg)
             nc_wst(ctx.work_base, ob + 5, pos_i + 1)
             ctx.e_cur = ctx.res_pos
             ctx.e_exp = 1
-            return ctx
+            return
         }
-        return nc_fail(ctx)
+        nc_fail(ctx)
+        return
     }
 
     if pch == 41 || pch == 125 {
-        ctx = nc_reduce_ops(ctx, ctx.e_vsp, ctx.e_osp, 1)
-        if ctx.ok == 0 { return ctx }
+        nc_reduce_ops(ctx, ctx.e_vsp, ctx.e_osp, 1)
+        if ctx.ok == 0 { return }
         ctx.e_vsp = (ctx.res_pos >> 16) & 65535
         ctx.e_osp = ctx.res_pos & 65535
-        if ctx.e_osp <= 0 { return nc_fail(ctx) }
+        if ctx.e_osp <= 0 {
+            nc_fail(ctx)
+            return
+        }
         let ob = NC_OFF_OP + (ctx.e_osp - 1) * NC_OP_STRIDE
         let fk = nc_wld(ctx.work_base, ob + 0)
         if pch == 41 && fk == NC_FRM_PAREN {
             ctx.e_osp = ctx.e_osp - 1
             ctx.e_cur = tok.next
-            return ctx
+            return
         }
         if pch == 41 && fk == NC_FRM_ARR_NEW {
-            if ctx.e_vsp < 1 { return nc_fail(ctx) }
+            if ctx.e_vsp < 1 {
+                nc_fail(ctx)
+                return
+            }
             ctx.e_osp = ctx.e_osp - 1
             ctx.e_vsp = ctx.e_vsp - 1
             let nvb = NC_OFF_VAL + ctx.e_vsp * NC_VAL_STRIDE
             let cnt_r = nc_wld(ctx.work_base, nvb + 0)
             let cnt_t = nc_wld(ctx.work_base, nvb + 1)
             if nir_is_ref(cnt_t) {
-                ctx = nc_load_ref(ctx, cnt_r, cnt_t)
+                nc_load_ref(ctx, cnt_r, cnt_t)
                 cnt_r = ctx.res_reg
                 cnt_t = ctx.res_nty
             }
-            if !nir_is_int(cnt_t) { return nc_fail(ctx) }
+            if !nir_is_int(cnt_t) {
+                nc_fail(ctx)
+                return
+            }
             let arr_ty = nc_wld(ctx.work_base, ob + 1)
             let estride = nc_type_bytes(arr_ty & (NTY_BASE_MASK | NTY_REF))
             let helper = NRT_ARRAY_NEW
             if nir_is_map(arr_ty) {
                 estride = nir_map_flags(arr_ty)
                 helper = NRT_MAP_NEW
-            } else if estride <= 0 { return nc_fail(ctx) }
-            ctx = nc_imm_u32(ctx, estride)
+            } else if estride <= 0 {
+                nc_fail(ctx)
+                return
+            }
+            nc_imm_u32(ctx, estride)
             let str_r = ctx.res_reg
-            ctx = nc_new_reg(ctx)
+            nc_new_reg(ctx)
             let dst_a = ctx.res_reg
-            ctx = nc_emit_rt2(ctx, dst_a, helper, cnt_r, str_r)
-            ctx = nc_vpush(ctx, ctx.e_vsp, dst_a, arr_ty, NC_TAG_NONE)
+            nc_emit_rt2(ctx, dst_a, helper, cnt_r, str_r)
+            nc_vpush(ctx, ctx.e_vsp, dst_a, arr_ty, NC_TAG_NONE)
             ctx.e_vsp = ctx.e_vsp + 1
             ctx.e_cur = tok.next
-            return ctx
+            return
         }
         if pch == 41 && fk == NC_FRM_CALL {
             ctx.e_osp = ctx.e_osp - 1
@@ -2547,15 +2714,18 @@ fn nc_eval_postfix_punc(ctx_in: nc_ctx, tok: nc_tok) nc_ctx {
             let vbase = nc_wld(ctx.work_base, ob + 2)
             let cnoff = nc_wld(ctx.work_base, ob + 3)
             let cnlen = nc_wld(ctx.work_base, ob + 4)
-            ctx = nc_finish_call_frame(ctx, cid, cnoff, cnlen, vbase, ctx.e_vsp)
+            nc_finish_call_frame(ctx, cid, cnoff, cnlen, vbase, ctx.e_vsp)
             ctx.e_vsp = vbase
-            ctx = nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, ctx.res_nty, ctx.res_tag)
+            nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, ctx.res_nty, ctx.res_tag)
             ctx.e_vsp = ctx.e_vsp + 1
             ctx.e_cur = tok.next
-            return ctx
+            return
         }
         if fk == NC_FRM_CTOR && nc_wld(ctx.work_base, ob + 4) == pch {
-            if ctx.e_vsp < 1 { return nc_fail(ctx) }
+            if ctx.e_vsp < 1 {
+                nc_fail(ctx)
+                return
+            }
             ctx.e_osp = ctx.e_osp - 1
             ctx.e_vsp = ctx.e_vsp - 1
             let cvb2 = NC_OFF_VAL + ctx.e_vsp * NC_VAL_STRIDE
@@ -2567,23 +2737,23 @@ fn nc_eval_postfix_punc(ctx_in: nc_ctx, tok: nc_tok) nc_ctx {
             let fa2 = nc_wld(ctx.work_base, ob + 3)
             let fnty2 = nc_tab(nc_tab(8) + fa2 * NTAB_FLD_STRIDE + NFLD_NTY_SZ) & 1048575
             if fvt2 != fnty2 {
-                ctx = nc_coerce(ctx, fvr2, fvt2, fnty2, fvtag2)
+                nc_coerce(ctx, fvr2, fvt2, fnty2, fvtag2)
                 fvr2 = ctx.res_reg
             }
-            ctx = nc_emit_store_field(ctx, obj_r2, fa2, fvr2)
-            ctx = nc_vpush(ctx, ctx.e_vsp, obj_r2, NTY_STRUCT_BASE + csid2, NC_TAG_FRESH_STRUCT)
+            nc_emit_store_field(ctx, obj_r2, fa2, fvr2)
+            nc_vpush(ctx, ctx.e_vsp, obj_r2, NTY_STRUCT_BASE + csid2, NC_TAG_FRESH_STRUCT)
             ctx.e_vsp = ctx.e_vsp + 1
             ctx.e_cur = tok.next
-            return ctx
+            return
         }
-        return nc_fail(ctx)
+        nc_fail(ctx)
+        return
     }
-    return nc_fail(ctx)
+    nc_fail(ctx)
 }
 
-fn nc_eval_expr(ctx_in: nc_ctx, start_pos: i32, stop_pos: i32, expect_nty: i32, keep_top_ref: i32) nc_ctx {
-    let ctx = ctx_in
-    if ctx.ok == 0 { return ctx }
+fn nc_eval_expr(ctx: ref nc_ctx, start_pos: i32, stop_pos: i32, expect_nty: i32, keep_top_ref: i32) void {
+    if ctx.ok == 0 { return }
     let total = ctx.total_src
     ctx.e_vsp = 0
     ctx.e_osp = 0
@@ -2593,8 +2763,8 @@ fn nc_eval_expr(ctx_in: nc_ctx, start_pos: i32, stop_pos: i32, expect_nty: i32, 
 
     loop ctx.ok != 0 {
         if ctx.e_cur >= ctx.e_stop {
-            ctx = nc_eval_fmt_step(ctx)
-            if ctx.ok == 0 { return ctx }
+            nc_eval_fmt_step(ctx)
+            if ctx.ok == 0 { return }
             if ctx.res_tag != 0 { continue }
             break
         }
@@ -2613,8 +2783,11 @@ fn nc_eval_expr(ctx_in: nc_ctx, start_pos: i32, stop_pos: i32, expect_nty: i32, 
                 if uc == 45 { uop = NUOP_NEG }
                 if uc == 33 { uop = NUOP_NOT }
                 if uc == 126 { uop = NUOP_BNOT }
-                if uop == 0 { return nc_fail(ctx) }
-                ctx = nc_op_push(ctx, ctx.e_osp, uop, 0, 0, 0, 0, 0)
+                if uop == 0 {
+                    nc_fail(ctx)
+                    return
+                }
+                nc_op_push(ctx, ctx.e_osp, uop, 0, 0, 0, 0, 0)
                 ctx.e_osp = ctx.e_osp + 1
                 ctx.e_cur = tok.next
                 continue
@@ -2622,19 +2795,23 @@ fn nc_eval_expr(ctx_in: nc_ctx, start_pos: i32, stop_pos: i32, expect_nty: i32, 
             if tok.kind == NTOK_PUNC {
                 let pc = nc_byte(tok.start, total)
                 if pc == 40 {
-                    ctx = nc_op_push(ctx, ctx.e_osp, NC_FRM_PAREN, 0, 0, 0, 0, 0)
+                    nc_op_push(ctx, ctx.e_osp, NC_FRM_PAREN, 0, 0, 0, 0, 0)
                     ctx.e_osp = ctx.e_osp + 1
                     ctx.e_cur = tok.next
                     continue
                 }
                 if pc == 91 {
                     let saved_ok = ctx.ok
-                    let try_ty = nc_parse_type(ctx, tok.start, ctx.e_stop)
+                    let try_ty = nc_ctx {}
+                    try_ty.ok = saved_ok
+                    try_ty.total_src = total
+                    nc_parse_type(try_ty, tok.start, ctx.e_stop)
                     if try_ty.ok != 0 && (nir_is_arr(try_ty.res_nty) || nir_is_map(try_ty.res_nty)) {
                         let tlp = nc_next_tok(try_ty.res_pos, ctx.e_stop, total)
                         if tlp.kind == NTOK_PUNC && nc_byte(tlp.start, total) == 40 {
-                            ctx = try_ty
-                            ctx = nc_op_push(ctx, ctx.e_osp, NC_FRM_ARR_NEW, ctx.res_nty, 0, 0, 0, 0)
+                            ctx.res_nty = try_ty.res_nty
+                            ctx.res_pos = try_ty.res_pos
+                            nc_op_push(ctx, ctx.e_osp, NC_FRM_ARR_NEW, ctx.res_nty, 0, 0, 0, 0)
                             ctx.e_osp = ctx.e_osp + 1
                             ctx.e_cur = tlp.next
                             continue
@@ -2645,52 +2822,59 @@ fn nc_eval_expr(ctx_in: nc_ctx, start_pos: i32, stop_pos: i32, expect_nty: i32, 
                     let elem_hint = NTY_UNKNOWN
                     if nir_is_arr(expect_nty) && ctx.e_osp == 0 { elem_hint = expect_nty & (NTY_BASE_MASK | NTY_REF) }
                     if tclose.kind == NTOK_PUNC && nc_byte(tclose.start, total) == 93 {
-                        if elem_hint == NTY_UNKNOWN { return nc_fail(ctx) }
+                        if elem_hint == NTY_UNKNOWN {
+                            nc_fail(ctx)
+                            return
+                        }
                         let estride = nc_type_bytes(elem_hint)
-                        ctx = nc_imm_i32(ctx, 0)
+                        nc_imm_i32(ctx, 0)
                         let zreg = ctx.res_reg
-                        ctx = nc_imm_u32(ctx, estride)
+                        nc_imm_u32(ctx, estride)
                         let sreg = ctx.res_reg
-                        ctx = nc_new_reg(ctx)
+                        nc_new_reg(ctx)
                         let areg = ctx.res_reg
-                        ctx = nc_emit_rt2(ctx, areg, NRT_ARRAY_NEW, zreg, sreg)
-                        ctx = nc_vpush(ctx, ctx.e_vsp, areg, elem_hint | NTY_ARR, NC_TAG_NONE)
+                        nc_emit_rt2(ctx, areg, NRT_ARRAY_NEW, zreg, sreg)
+                        nc_vpush(ctx, ctx.e_vsp, areg, elem_hint | NTY_ARR, NC_TAG_NONE)
                         ctx.e_vsp = ctx.e_vsp + 1
                         ctx.e_cur = tclose.next
                         ctx.e_exp = 0
                         continue
                     }
-                    ctx = nc_op_push(ctx, ctx.e_osp, NC_FRM_ARR_LIT, ctx.e_vsp, elem_hint, 0, 0, 0)
+                    nc_op_push(ctx, ctx.e_osp, NC_FRM_ARR_LIT, ctx.e_vsp, elem_hint, 0, 0, 0)
                     ctx.e_osp = ctx.e_osp + 1
                     ctx.e_cur = tok.next
                     continue
                 }
-                return nc_fail(ctx)
+                nc_fail(ctx)
+                return
             }
             if tok.kind == NTOK_NUM {
                 let lid = nc_find_lit(tok.start)
-                if lid < 0 { return nc_fail(ctx) }
+                if lid < 0 {
+                    nc_fail(ctx)
+                    return
+                }
                 let lb = nc_tab(12) + lid * NTAB_LIT_STRIDE
                 let kf = nc_tab(lb + NLIT_KFLAGS)
                 let lkind = kf & 255
                 let suf = (kf >> 8) & 65535
                 if lkind == NLIT_FLT {
                     if suf == NTY_F64 {
-                        ctx = nc_const_reg(ctx, NCONST_BITS, nc_tab(lb + NLIT_LO), nc_tab(lb + NLIT_HI))
-                        ctx = nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, NTY_F64, NC_TAG_NONE)
+                        nc_const_reg(ctx, NCONST_BITS, nc_tab(lb + NLIT_LO), nc_tab(lb + NLIT_HI))
+                        nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, NTY_F64, NC_TAG_NONE)
                     } else {
-                        ctx = nc_const_reg(ctx, NCONST_BITS, nc_tab(lb + NLIT_F32), 0)
+                        nc_const_reg(ctx, NCONST_BITS, nc_tab(lb + NLIT_F32), 0)
                         let ftag = lid
                         if suf != 0 { ftag = NC_TAG_NONE }
-                        ctx = nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, NTY_F32, ftag)
+                        nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, NTY_F32, ftag)
                     }
                 } else {
                     if suf != 0 {
-                        ctx = nc_const_reg(ctx, NCONST_BITS, nc_tab(lb + NLIT_LO), nc_tab(lb + NLIT_HI))
-                        ctx = nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, suf, NC_TAG_NONE)
+                        nc_const_reg(ctx, NCONST_BITS, nc_tab(lb + NLIT_LO), nc_tab(lb + NLIT_HI))
+                        nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, suf, NC_TAG_NONE)
                     } else {
-                        ctx = nc_imm_i32(ctx, nc_tab(lb + NLIT_LO))
-                        ctx = nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, NTY_I32, lid)
+                        nc_imm_i32(ctx, nc_tab(lb + NLIT_LO))
+                        nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, NTY_I32, lid)
                     }
                 }
                 ctx.e_vsp = ctx.e_vsp + 1
@@ -2700,10 +2884,13 @@ fn nc_eval_expr(ctx_in: nc_ctx, start_pos: i32, stop_pos: i32, expect_nty: i32, 
             }
             if tok.kind == NTOK_STR {
                 let slid = nc_find_lit(tok.start)
-                if slid < 0 { return nc_fail(ctx) }
+                if slid < 0 {
+                    nc_fail(ctx)
+                    return
+                }
                 let ssid = nc_tab(nc_tab(12) + slid * NTAB_LIT_STRIDE + NLIT_LO)
-                ctx = nc_const_reg(ctx, NCONST_STRING, ssid, 0)
-                ctx = nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, NTY_STR, NC_TAG_NONE)
+                nc_const_reg(ctx, NCONST_STRING, ssid, 0)
+                nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, NTY_STR, NC_TAG_NONE)
                 ctx.e_vsp = ctx.e_vsp + 1
                 ctx.e_cur = tok.next
                 ctx.e_exp = 0
@@ -2715,10 +2902,13 @@ fn nc_eval_expr(ctx_in: nc_ctx, start_pos: i32, stop_pos: i32, expect_nty: i32, 
                 let hole0 = nc_scan_fmt_hole(cs0, tick_close, total)
                 if hole0 >= tick_close {
                     let flid = nc_find_lit(cs0)
-                    if flid < 0 { return nc_fail(ctx) }
+                    if flid < 0 {
+                        nc_fail(ctx)
+                        return
+                    }
                     let fsid = nc_tab(nc_tab(12) + flid * NTAB_LIT_STRIDE + NLIT_LO)
-                    ctx = nc_const_reg(ctx, NCONST_STRING, fsid, 0)
-                    ctx = nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, NTY_STR, NC_TAG_NONE)
+                    nc_const_reg(ctx, NCONST_STRING, fsid, 0)
+                    nc_vpush(ctx, ctx.e_vsp, ctx.res_reg, NTY_STR, NC_TAG_NONE)
                     ctx.e_vsp = ctx.e_vsp + 1
                     ctx.e_cur = tok.next
                     ctx.e_exp = 0
@@ -2727,46 +2917,56 @@ fn nc_eval_expr(ctx_in: nc_ctx, start_pos: i32, stop_pos: i32, expect_nty: i32, 
                 let acc_init = -1
                 if hole0 > cs0 {
                     let flid0 = nc_find_lit(cs0)
-                    if flid0 < 0 { return nc_fail(ctx) }
+                    if flid0 < 0 {
+                        nc_fail(ctx)
+                        return
+                    }
                     let fsid0 = nc_tab(nc_tab(12) + flid0 * NTAB_LIT_STRIDE + NLIT_LO)
-                    ctx = nc_const_reg(ctx, NCONST_STRING, fsid0, 0)
+                    nc_const_reg(ctx, NCONST_STRING, fsid0, 0)
                     let cr0 = ctx.res_reg
-                    ctx = nc_new_reg(ctx)
+                    nc_new_reg(ctx)
                     acc_init = ctx.res_reg
-                    ctx = nc_emit3(ctx, N_OP_MOV, acc_init, cr0)
+                    nc_emit3(ctx, N_OP_MOV, acc_init, cr0)
                 }
                 let hc0 = nc_find_fmt_hole_end(hole0 + 1, tick_close, total)
-                if hc0 >= tick_close { return nc_fail(ctx) }
-                ctx = nc_op_push(ctx, ctx.e_osp, NC_FRM_FMT, acc_init, hc0, tick_close, ctx.e_stop, 0)
+                if hc0 >= tick_close {
+                    nc_fail(ctx)
+                    return
+                }
+                nc_op_push(ctx, ctx.e_osp, NC_FRM_FMT, acc_init, hc0, tick_close, ctx.e_stop, 0)
                 ctx.e_osp = ctx.e_osp + 1
                 ctx.e_cur = hole0 + 1
-                ctx.e_stop = hc0
+                ctx.e_stop = nc_fmt_stop(ctx.e_cur, hc0, total)
                 ctx.e_exp = 1
                 continue
             }
             if tok.kind == NTOK_IDENT {
-                ctx = nc_eval_ident_prefix(ctx, tok, expect_nty, keep_top_ref)
+                nc_eval_ident_prefix(ctx, tok, expect_nty, keep_top_ref)
                 continue
             }
-            return nc_fail(ctx)
+            nc_fail(ctx)
+            return
         }
 
         if tok.kind == NTOK_PUNC {
-            ctx = nc_eval_postfix_punc(ctx, tok)
+            nc_eval_postfix_punc(ctx, tok)
             continue
         }
         if tok.kind == NTOK_IDENT && nc_key_span(tok.start, tok.tlen, total) == NKEY_AS {
-            ctx = nc_reduce_ops(ctx, ctx.e_vsp, ctx.e_osp, 10)
-            if ctx.ok == 0 { return ctx }
+            nc_reduce_ops(ctx, ctx.e_vsp, ctx.e_osp, 10)
+            if ctx.ok == 0 { return }
             ctx.e_vsp = (ctx.res_pos >> 16) & 65535
             ctx.e_osp = ctx.res_pos & 65535
-            if ctx.e_vsp < 1 { return nc_fail(ctx) }
-            ctx = nc_parse_type(ctx, tok.next, ctx.e_stop)
-            if ctx.ok == 0 { return ctx }
+            if ctx.e_vsp < 1 {
+                nc_fail(ctx)
+                return
+            }
+            nc_parse_type(ctx, tok.next, ctx.e_stop)
+            if ctx.ok == 0 { return }
             let dst_ty = ctx.res_nty
             let next_after_ty = ctx.res_pos
             let vb = NC_OFF_VAL + (ctx.e_vsp - 1) * NC_VAL_STRIDE
-            ctx = nc_coerce(ctx, nc_wld(ctx.work_base, vb + 0), nc_wld(ctx.work_base, vb + 1), dst_ty, nc_wld(ctx.work_base, vb + 2))
+            nc_coerce(ctx, nc_wld(ctx.work_base, vb + 0), nc_wld(ctx.work_base, vb + 1), dst_ty, nc_wld(ctx.work_base, vb + 2))
             nc_wst(ctx.work_base, vb + 0, ctx.res_reg)
             nc_wst(ctx.work_base, vb + 1, ctx.res_nty)
             nc_wst(ctx.work_base, vb + 2, NC_TAG_NONE)
@@ -2775,75 +2975,86 @@ fn nc_eval_expr(ctx_in: nc_ctx, start_pos: i32, stop_pos: i32, expect_nty: i32, 
         }
 
         let bop = nc_parse_bop_tok(tok, total)
-        if bop == NBOP_NONE { return nc_fail(ctx) }
+        if bop == NBOP_NONE {
+            nc_fail(ctx)
+            return
+        }
         let bprec = nir_op_prec(bop)
-        ctx = nc_reduce_ops(ctx, ctx.e_vsp, ctx.e_osp, bprec)
-        if ctx.ok == 0 { return ctx }
+        nc_reduce_ops(ctx, ctx.e_vsp, ctx.e_osp, bprec)
+        if ctx.ok == 0 { return }
         ctx.e_vsp = (ctx.res_pos >> 16) & 65535
         ctx.e_osp = ctx.res_pos & 65535
 
         if bop == NBOP_LAND || bop == NBOP_LOR {
-            if ctx.e_vsp < 1 { return nc_fail(ctx) }
+            if ctx.e_vsp < 1 {
+                nc_fail(ctx)
+                return
+            }
             ctx.e_vsp = ctx.e_vsp - 1
             let lvb = NC_OFF_VAL + ctx.e_vsp * NC_VAL_STRIDE
             let lr = nc_wld(ctx.work_base, lvb + 0)
             let lt = nc_wld(ctx.work_base, lvb + 1)
             if nir_is_ref(lt) {
-                ctx = nc_load_ref(ctx, lr, lt)
+                nc_load_ref(ctx, lr, lt)
                 lr = ctx.res_reg
                 lt = ctx.res_nty
             }
-            if lt != NTY_BOOL { return nc_fail(ctx) }
-            ctx = nc_new_reg(ctx)
+            if lt != NTY_BOOL {
+                nc_fail(ctx)
+                return
+            }
+            nc_new_reg(ctx)
             let res_r = ctx.res_reg
-            ctx = nc_emit3(ctx, N_OP_MOV, res_r, lr)
-            ctx = nc_emit2(ctx, N_OP_BNZ, res_r)
+            nc_emit3(ctx, N_OP_MOV, res_r, lr)
+            nc_emit2(ctx, N_OP_BNZ, res_r)
             let fix_at = ctx.ncode
             if bop == NBOP_LAND {
-                ctx = nc_emit_u32(ctx, ctx.ncode + 4)
+                nc_emit_u32(ctx, ctx.ncode + 4)
                 fix_at = ctx.ncode
-                ctx = nc_emit_u32(ctx, 0)
+                nc_emit_u32(ctx, 0)
             } else {
                 fix_at = ctx.ncode
-                ctx = nc_emit_u32(ctx, 0)
-                ctx = nc_emit_u32(ctx, ctx.ncode + 2)
+                nc_emit_u32(ctx, 0)
+                nc_emit_u32(ctx, ctx.ncode + 2)
             }
-            ctx = nc_op_push(ctx, ctx.e_osp, bop, res_r, fix_at, 0, 0, 0)
+            nc_op_push(ctx, ctx.e_osp, bop, res_r, fix_at, 0, 0, 0)
             ctx.e_osp = ctx.e_osp + 1
             ctx.e_cur = tok.next
             ctx.e_exp = 1
             continue
         }
 
-        ctx = nc_op_push(ctx, ctx.e_osp, bop, 0, 0, 0, 0, 0)
+        nc_op_push(ctx, ctx.e_osp, bop, 0, 0, 0, 0, 0)
         ctx.e_osp = ctx.e_osp + 1
         ctx.e_cur = tok.next
         ctx.e_exp = 1
     }
 
     if ctx.ok == 0 || ctx.e_osp != 0 || ctx.e_vsp != 1 {
-        return nc_fail(ctx)
+        nc_fail(ctx)
+        return
     }
     let fvb0 = NC_OFF_VAL
     ctx.res_reg = nc_wld(ctx.work_base, fvb0 + 0)
     ctx.res_nty = nc_wld(ctx.work_base, fvb0 + 1)
     ctx.res_tag = nc_wld(ctx.work_base, fvb0 + 2)
-    return ctx
 }
 
-fn nc_eval_cond(ctx_in: nc_ctx, start_pos: i32, stop_pos: i32) nc_ctx {
-    let ctx = nc_eval_expr(ctx_in, start_pos, stop_pos, NTY_BOOL, 0)
+fn nc_eval_cond(ctx: ref nc_ctx, start_pos: i32, stop_pos: i32) void {
+    nc_eval_expr(ctx, start_pos, stop_pos, NTY_BOOL, 0)
     let cr = ctx.res_reg
     let ct = ctx.res_nty
     if nir_is_ref(ct) {
-        ctx = nc_load_ref(ctx, cr, ct)
+        nc_load_ref(ctx, cr, ct)
         cr = ctx.res_reg
         ct = ctx.res_nty
     }
-    if ct != NTY_BOOL { return nc_fail(ctx) }
+    if ct != NTY_BOOL {
+        nc_fail(ctx)
+        return
+    }
     ctx.res_reg = cr
     ctx.res_nty = NTY_BOOL
-    return ctx
 }
 
 // ---- Statement boundary & assignment splitters ----------------------------
@@ -3050,8 +3261,7 @@ fn nc_find_for_to(start_pos: i32, stop_pos: i32, total: i32) nc_tok {
 }
 
 // ---- Function body pre-scan (`ref` capture + heap scope decision + closure bailout)
-fn nc_prescan_body(ctx_in: nc_ctx, bopen: i32, bclose: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_prescan_body(ctx: ref nc_ctx, bopen: i32, bclose: i32) void {
     let total = ctx.total_src
     let allocates = 0
     let ref_n = 0
@@ -3072,7 +3282,8 @@ fn nc_prescan_body(ctx_in: nc_ctx, bopen: i32, bclose: i32) nc_ctx {
             if ch == 91 { allocates = 1 }
             // Check closure block `{ ... in ... }` or `{ ... }` in expression position (`( {` or `, {` or `= {`)
             if ch == 123 && prev_punc_or_op == 2 {
-                return nc_fail(ctx)
+                nc_fail(ctx)
+                return
             }
             if ch == 40 || ch == 44 { prev_punc_or_op = 2 } else { prev_punc_or_op = 1 }
             cur = tok.next
@@ -3097,7 +3308,8 @@ fn nc_prescan_body(ctx_in: nc_ctx, bopen: i32, bclose: i32) nc_ctx {
             }
             let k = nc_key_span(tok.start, tok.tlen, total)
             if (k == NKEY_DO && nc_byte(tok.start, total) == 100) || k == NKEY_MATCH || k == NKEY_ASYNC || k == NKEY_AWAIT {
-                return nc_fail(ctx)
+                nc_fail(ctx)
+                return
             }
             if k == NKEY_REF {
                 allocates = 1
@@ -3136,35 +3348,32 @@ fn nc_prescan_body(ctx_in: nc_ctx, bopen: i32, bclose: i32) nc_ctx {
     }
     ctx.res_reg = allocates
     ctx.res_pos = ref_n
-    return ctx
 }
 
-fn nc_emit_return(ctx_in: nc_ctx, val_reg: i32, has_val: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_emit_return(ctx: ref nc_ctx, val_reg: i32, has_val: i32) void {
     let r = val_reg
     if has_val == 0 {
-        ctx = nc_imm_i32(ctx, 0)
+        nc_imm_i32(ctx, 0)
         r = ctx.res_reg
     }
     if ctx.scoped != 0 {
         if ctx.res_size != 0 && has_val != 0 {
-            ctx = nc_imm_i32(ctx, ctx.res_size)
+            nc_imm_i32(ctx, ctx.res_size)
             let sz_r = ctx.res_reg
-            ctx = nc_new_reg(ctx)
+            nc_new_reg(ctx)
             let moved = ctx.res_reg
-            ctx = nc_emit_rt3(ctx, moved, NRT_SCOPE_LEAVE, ctx.mark_reg, r, sz_r)
+            nc_emit_rt3(ctx, moved, NRT_SCOPE_LEAVE, ctx.mark_reg, r, sz_r)
             r = moved
         } else {
-            ctx = nc_imm_i32(ctx, 0)
+            nc_imm_i32(ctx, 0)
             let zr = ctx.res_reg
-            ctx = nc_emit_rt3(ctx, ctx.sinc_reg, NRT_SCOPE_LEAVE, ctx.mark_reg, zr, zr)
+            nc_emit_rt3(ctx, ctx.sinc_reg, NRT_SCOPE_LEAVE, ctx.mark_reg, zr, zr)
         }
     }
-    return nc_emit2(ctx, N_OP_RET, r)
+    nc_emit2(ctx, N_OP_RET, r)
 }
 
-fn nc_foreach_writeback_if_match(ctx_in: nc_ctx, target_reg: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_foreach_writeback_if_match(ctx: ref nc_ctx, target_reg: i32) void {
     let sp = ctx.cf_sp - 1
     loop sp >= 0 {
         let cb = NC_OFF_CF + sp * NC_CF_STRIDE
@@ -3173,14 +3382,13 @@ fn nc_foreach_writeback_if_match(ctx_in: nc_ctx, target_reg: i32) nc_ctx {
                 let subj_nty = nc_wld(ctx.work_base, cb + 7)
                 if nir_is_arr(subj_nty) {
                     let elem_nty = subj_nty & (NTY_BASE_MASK | NTY_REF)
-                    ctx = nc_emit_array_store(ctx, nc_wld(ctx.work_base, cb + 5), nc_wld(ctx.work_base, cb + 4), target_reg, elem_nty)
+                    nc_emit_array_store(ctx, nc_wld(ctx.work_base, cb + 5), nc_wld(ctx.work_base, cb + 4), target_reg, elem_nty)
                 }
-                return ctx
+                return
             }
         }
         sp = sp - 1
     }
-    return ctx
 }
 
 // ---- Single-pass instruction format walker to finalize constant registers -
@@ -3294,9 +3502,11 @@ fn nc_finalize_const_regs(ctx: nc_ctx) bool {
 }
 
 // ---- Structured statement & control-flow compiler per function ------------
-fn nc_cf_push(ctx_in: nc_ctx, k: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i32, a6: i32, a7: i32) nc_ctx {
-    let ctx = ctx_in
-    if ctx.cf_sp >= NC_MAX_CF { return nc_fail(ctx) }
+fn nc_cf_push(ctx: ref nc_ctx, k: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i32, a6: i32, a7: i32) void {
+    if ctx.cf_sp >= NC_MAX_CF {
+        nc_fail(ctx)
+        return
+    }
     let cb = NC_OFF_CF + ctx.cf_sp * NC_CF_STRIDE
     nc_wst(ctx.work_base, cb + 0, k)
     nc_wst(ctx.work_base, cb + 1, a1)
@@ -3308,7 +3518,6 @@ fn nc_cf_push(ctx_in: nc_ctx, k: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i3
     nc_wst(ctx.work_base, cb + 7, a7)
     ctx.cf_sp = ctx.cf_sp + 1
     ctx.scope_d = ctx.scope_d + 1
-    return ctx
 }
 
 fn nc_find_enclosing_loop(ctx: nc_ctx) i32 {
@@ -3323,8 +3532,7 @@ fn nc_find_enclosing_loop(ctx: nc_ctx) i32 {
     return -1
 }
 
-fn nc_patch_loop_fixups(ctx_in: nc_ctx, fix_base: i32, cont_pos: i32, break_pos: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_patch_loop_fixups(ctx: ref nc_ctx, fix_base: i32, cont_pos: i32, break_pos: i32) void {
     for f in fix_base to ctx.fix_cnt {
         let fb = NC_OFF_FIX + f * NC_FIX_STRIDE
         let fk = nc_wld(ctx.work_base, fb + 0)
@@ -3336,27 +3544,28 @@ fn nc_patch_loop_fixups(ctx_in: nc_ctx, fix_base: i32, cont_pos: i32, break_pos:
         }
     }
     ctx.fix_cnt = fix_base
-    return ctx
 }
 
-fn nc_stmt_close_brace(ctx_in: nc_ctx, after_brace: i32, bclose: i32) nc_ctx {
-    let ctx = ctx_in
+fn nc_stmt_close_brace(ctx: ref nc_ctx, after_brace: i32, bclose: i32) void {
     let total = ctx.total_src
-    if ctx.cf_sp <= 0 { return nc_fail(ctx) }
+    if ctx.cf_sp <= 0 {
+        nc_fail(ctx)
+        return
+    }
     ctx.cf_sp = ctx.cf_sp - 1
     ctx.scope_d = ctx.scope_d - 1
-    ctx = nc_pop_scope_locals(ctx, ctx.scope_d)
+    nc_pop_scope_locals(ctx, ctx.scope_d)
     let cb = NC_OFF_CF + ctx.cf_sp * NC_CF_STRIDE
     let cfk = nc_wld(ctx.work_base, cb + 0)
 
     if cfk == NC_CF_BLOCK {
         ctx.res_pos = after_brace
-        return ctx
+        return
     }
     if cfk == NC_CF_ELSE {
         nc_patch_chain(ctx, nc_wld(ctx.work_base, cb + 1), ctx.ncode)
         ctx.res_pos = after_brace
-        return ctx
+        return
     }
     if cfk == NC_CF_IF {
         let false_at = nc_wld(ctx.work_base, cb + 1)
@@ -3364,53 +3573,55 @@ fn nc_stmt_close_brace(ctx_in: nc_ctx, after_brace: i32, bclose: i32) nc_ctx {
         let tnx = nc_next_tok(after_brace, bclose, total)
         if tnx.kind == NTOK_IDENT && nc_key_span(tnx.start, tnx.tlen, total) == NKEY_ELSE {
             ctx.cur_line = ctx.cur_line + tnx.nl_cnt
-            ctx = nc_emit1(ctx, N_OP_JMP)
+            nc_emit1(ctx, N_OP_JMP)
             let jmp_at = ctx.ncode
-            ctx = nc_emit2(ctx, end_head, 0)
+            nc_emit2(ctx, end_head, 0)
             end_head = jmp_at
             nc_patch_u32(ctx, false_at, ctx.ncode)
 
             let tafter = nc_next_tok(tnx.next, bclose, total)
             ctx.cur_line = ctx.cur_line + tafter.nl_cnt
             if tafter.kind == NTOK_PUNC && nc_byte(tafter.start, total) == 123 {
-                ctx = nc_cf_push(ctx, NC_CF_ELSE, end_head, 0, 0, 0, 0, 0, 0)
+                nc_cf_push(ctx, NC_CF_ELSE, end_head, 0, 0, 0, 0, 0, 0)
                 ctx.res_pos = tafter.next
-                return ctx
+                return
             }
             if tafter.kind == NTOK_IDENT && nc_key_span(tafter.start, tafter.tlen, total) == NKEY_IF {
                 let cend = nc_find_stmt_end(tafter.next, bclose, 1, total)
                 let tb = nc_next_tok(cend, bclose, total)
                 if tb.kind != NTOK_PUNC || nc_byte(tb.start, total) != 123 {
-                    return nc_fail(ctx)
+                    nc_fail(ctx)
+                    return
                 }
-                ctx = nc_eval_cond(ctx, tafter.next, cend)
-                if ctx.ok == 0 { return ctx }
-                ctx = nc_emit2(ctx, N_OP_BNZ, ctx.res_reg)
-                ctx = nc_emit_u32(ctx, ctx.ncode + 4)
+                nc_eval_cond(ctx, tafter.next, cend)
+                if ctx.ok == 0 { return }
+                nc_emit2(ctx, N_OP_BNZ, ctx.res_reg)
+                nc_emit_u32(ctx, ctx.ncode + 4)
                 let new_false = ctx.ncode
-                ctx = nc_emit_u32(ctx, 0)
-                ctx = nc_cf_push(ctx, NC_CF_IF, new_false, end_head, 0, 0, 0, 0, 0)
+                nc_emit_u32(ctx, 0)
+                nc_cf_push(ctx, NC_CF_IF, new_false, end_head, 0, 0, 0, 0, 0)
                 ctx.res_pos = tb.next
-                return ctx
+                return
             }
-            return nc_fail(ctx)
+            nc_fail(ctx)
+            return
         }
         nc_patch_u32(ctx, false_at, ctx.ncode)
         nc_patch_chain(ctx, end_head, ctx.ncode)
         ctx.res_pos = after_brace
-        return ctx
+        return
     }
     if cfk == NC_CF_LOOP {
         let cond_pos = nc_wld(ctx.work_base, cb + 1)
         let exit_at = nc_wld(ctx.work_base, cb + 2)
         let fix_base = nc_wld(ctx.work_base, cb + 3)
-        ctx = nc_emit1(ctx, N_OP_JMP)
-        ctx = nc_emit_u32(ctx, cond_pos)
+        nc_emit1(ctx, N_OP_JMP)
+        nc_emit_u32(ctx, cond_pos)
         let exit_pos = ctx.ncode
         if exit_at >= 0 { nc_patch_u32(ctx, exit_at, exit_pos) }
-        ctx = nc_patch_loop_fixups(ctx, fix_base, cond_pos, exit_pos)
+        nc_patch_loop_fixups(ctx, fix_base, cond_pos, exit_pos)
         ctx.res_pos = after_brace
-        return ctx
+        return
     }
     if cfk == NC_CF_FOR_RANGE || cfk == NC_CF_FOREACH {
         let cond_pos = nc_wld(ctx.work_base, cb + 1)
@@ -3418,38 +3629,37 @@ fn nc_stmt_close_brace(ctx_in: nc_ctx, after_brace: i32, bclose: i32) nc_ctx {
         let fix_base = nc_wld(ctx.work_base, cb + 3)
         let iter_r = nc_wld(ctx.work_base, cb + 4)
         let step_pos = ctx.ncode
-        ctx = nc_imm_i32(ctx, 1)
-        ctx = nc_emit4(ctx, N_OP_ADDW, iter_r, iter_r, ctx.res_reg)
-        ctx = nc_emit1(ctx, N_OP_JMP)
-        ctx = nc_emit_u32(ctx, cond_pos)
+        nc_imm_i32(ctx, 1)
+        nc_emit4(ctx, N_OP_ADDW, iter_r, iter_r, ctx.res_reg)
+        nc_emit1(ctx, N_OP_JMP)
+        nc_emit_u32(ctx, cond_pos)
         let exit_pos = ctx.ncode
         nc_patch_u32(ctx, exit_at, exit_pos)
-        ctx = nc_patch_loop_fixups(ctx, fix_base, step_pos, exit_pos)
+        nc_patch_loop_fixups(ctx, fix_base, step_pos, exit_pos)
         ctx.res_pos = after_brace
-        return ctx
+        return
     }
-    return nc_fail(ctx)
+    nc_fail(ctx)
 }
 
 // Iterate occupied slots only. Empty slots and tombstones go directly
 // to the next index. A user continue still uses the normal loop step.
-fn nc_map_next(ctx_in: nc_ctx, map_reg: i32, idx: i32, ty: i32, cond: i32) nc_ctx {
-    let ctx = nc_new_reg(ctx_in)
+fn nc_map_next(ctx: ref nc_ctx, map_reg: i32, idx: i32, ty: i32, cond: i32) void {
+    nc_new_reg(ctx)
     let reg = ctx.res_reg
-    ctx = nc_emit_rt2(ctx, reg, NRT_MAP_SLOT_LIVE, map_reg, idx)
-    ctx = nc_emit2(ctx, N_OP_BNZ, reg)
+    nc_emit_rt2(ctx, reg, NRT_MAP_SLOT_LIVE, map_reg, idx)
+    nc_emit2(ctx, N_OP_BNZ, reg)
     let live = ctx.ncode
-    ctx = nc_emit_u32(ctx, 0)
-    ctx = nc_emit_u32(ctx, ctx.ncode + 2)
-    ctx = nc_emit3(ctx, N_OP_ADDI, idx, idx)
-    ctx = nc_emit_u32(ctx, 1)
-    ctx = nc_emit1(ctx, N_OP_JMP)
-    ctx = nc_emit_u32(ctx, cond)
+    nc_emit_u32(ctx, 0)
+    nc_emit_u32(ctx, ctx.ncode + 2)
+    nc_emit3(ctx, N_OP_ADDI, idx, idx)
+    nc_emit_u32(ctx, 1)
+    nc_emit1(ctx, N_OP_JMP)
+    nc_emit_u32(ctx, cond)
     nc_patch_u32(ctx, live, ctx.ncode)
-    ctx = nc_emit_rt2(ctx, reg, NRT_MAP_SLOT_KEY, map_reg, idx)
+    nc_emit_rt2(ctx, reg, NRT_MAP_SLOT_KEY, map_reg, idx)
     ctx.res_reg = reg
     ctx.res_nty = nir_map_key(ty)
-    return ctx
 }
 
 fn nc_compile_fn(lane: i32, work_base: i32) void {
@@ -3479,7 +3689,7 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
     }
     ctx.next_reg = pcnt + 2
 
-    ctx = nc_prescan_body(ctx, bopen, bclose)
+    nc_prescan_body(ctx, bopen, bclose)
     if ctx.ok == 0 {
         ncpu_b_meta[mb + 0] = BST_FALLBACK
         ncpu_b_meta[mb + 1] = cidx
@@ -3500,7 +3710,7 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
             continue
         }
         let tc = nc_next_tok(tn.next, rparen, total)
-        ctx = nc_parse_type(ctx, tc.next, rparen)
+        nc_parse_type(ctx, tc.next, rparen)
         pcur = ctx.res_pos
         let pty = nc_tab(ptab_off + poff + pi)
         let pkey = nc_key_span(tn.start, tn.tlen, total)
@@ -3512,11 +3722,11 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
             }
         }
         if need_box {
-            ctx = nc_make_ref(ctx, preg, pty)
+            nc_make_ref(ctx, preg, pty)
             preg = ctx.res_reg
             pty = ctx.res_nty
         }
-        ctx = nc_push_local(ctx, tn.start, tn.tlen, pkey, preg, pty, 0)
+        nc_push_local(ctx, tn.start, tn.tlen, pkey, preg, pty, 0)
         pi = pi + 1
     }
 
@@ -3525,7 +3735,7 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
         let str_res = ret_nty == NTY_STR
         let flat_st_res = nir_is_struct_val(ret_nty) && nc_struct_is_flat((ret_nty & NTY_BASE_MASK) - NTY_STRUCT_BASE)
         if !nir_is_heap(ret_nty) || str_res || flat_st_res {
-            ctx = nc_new_reg(ctx)
+            nc_new_reg(ctx)
             ctx.mark_reg = ctx.res_reg
             ctx.scoped = 1
             if flat_st_res {
@@ -3535,7 +3745,7 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
             } else {
                 ctx.res_size = 0
             }
-            ctx = nc_emit_rt0(ctx, ctx.mark_reg, NRT_SCOPE_ENTER)
+            nc_emit_rt0(ctx, ctx.mark_reg, NRT_SCOPE_ENTER)
         }
     }
 
@@ -3554,16 +3764,16 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
                 let cend = nc_find_stmt_end(tok.next, bclose, 1, total)
                 let tb = nc_next_tok(cend, bclose, total)
                 if tb.kind != NTOK_PUNC || nc_byte(tb.start, total) != 123 {
-                    ctx = nc_fail(ctx)
+                    nc_fail(ctx)
                     break
                 }
-                ctx = nc_eval_cond(ctx, tok.next, cend)
+                nc_eval_cond(ctx, tok.next, cend)
                 if ctx.ok == 0 { break }
-                ctx = nc_emit2(ctx, N_OP_BNZ, ctx.res_reg)
-                ctx = nc_emit_u32(ctx, ctx.ncode + 4)
+                nc_emit2(ctx, N_OP_BNZ, ctx.res_reg)
+                nc_emit_u32(ctx, ctx.ncode + 4)
                 let false_at = ctx.ncode
-                ctx = nc_emit_u32(ctx, 0)
-                ctx = nc_cf_push(ctx, NC_CF_IF, false_at, -1, 0, 0, 0, 0, 0)
+                nc_emit_u32(ctx, 0)
+                nc_cf_push(ctx, NC_CF_IF, false_at, -1, 0, 0, 0, 0, 0)
                 cur = tb.next
                 continue
             }
@@ -3573,21 +3783,21 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
                 let cend = nc_find_stmt_end(tok.next, bclose, 1, total)
                 let tb = nc_next_tok(cend, bclose, total)
                 if tb.kind != NTOK_PUNC || nc_byte(tb.start, total) != 123 {
-                    ctx = nc_fail(ctx)
+                    nc_fail(ctx)
                     break
                 }
                 let cond_pos = ctx.ncode
                 let exit_at = -1
                 let tfirst = nc_next_tok(tok.next, cend, total)
                 if tfirst.kind != NTOK_EOF {
-                    ctx = nc_eval_cond(ctx, tok.next, cend)
+                    nc_eval_cond(ctx, tok.next, cend)
                     if ctx.ok == 0 { break }
-                    ctx = nc_emit2(ctx, N_OP_BNZ, ctx.res_reg)
-                    ctx = nc_emit_u32(ctx, ctx.ncode + 4)
+                    nc_emit2(ctx, N_OP_BNZ, ctx.res_reg)
+                    nc_emit_u32(ctx, ctx.ncode + 4)
                     exit_at = ctx.ncode
-                    ctx = nc_emit_u32(ctx, 0)
+                    nc_emit_u32(ctx, 0)
                 }
-                ctx = nc_cf_push(ctx, NC_CF_LOOP, cond_pos, exit_at, ctx.fix_cnt, 0, 0, 0, 0)
+                nc_cf_push(ctx, NC_CF_LOOP, cond_pos, exit_at, ctx.fix_cnt, 0, 0, 0, 0)
                 cur = tb.next
                 continue
             }
@@ -3597,13 +3807,13 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
                 let tv = nc_next_tok(tok.next, bclose, total)
                 let tin = nc_next_tok(tv.next, bclose, total)
                 if tv.kind != NTOK_IDENT || tin.kind != NTOK_IDENT || nc_key_span(tin.start, tin.tlen, total) != NKEY_IN {
-                    ctx = nc_fail(ctx)
+                    nc_fail(ctx)
                     break
                 }
                 let hend = nc_find_stmt_end(tin.next, bclose, 1, total)
                 let tb = nc_next_tok(hend, bclose, total)
                 if tb.kind != NTOK_PUNC || nc_byte(tb.start, total) != 123 {
-                    ctx = nc_fail(ctx)
+                    nc_fail(ctx)
                     break
                 }
                 let tto = nc_find_for_to(tin.next, hend, total)
@@ -3611,65 +3821,65 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
 
                 if tto.kind == NTOK_IDENT {
                     // Range loop: `for v in from_expr to to_expr {`
-                    ctx = nc_eval_expr(ctx, tin.next, tto.start, NTY_I32, 0)
-                    ctx = nc_coerce(ctx, ctx.res_reg, ctx.res_nty, NTY_I32, ctx.res_tag)
+                    nc_eval_expr(ctx, tin.next, tto.start, NTY_I32, 0)
+                    nc_coerce(ctx, ctx.res_reg, ctx.res_nty, NTY_I32, ctx.res_tag)
                     let from_r = ctx.res_reg
-                    ctx = nc_new_reg(ctx)
+                    nc_new_reg(ctx)
                     let iter_r = ctx.res_reg
-                    ctx = nc_emit3(ctx, N_OP_MOV, iter_r, from_r)
+                    nc_emit3(ctx, N_OP_MOV, iter_r, from_r)
 
                     let cond_pos = ctx.ncode
-                    ctx = nc_eval_expr(ctx, tto.next, hend, NTY_I32, 0)
-                    ctx = nc_coerce(ctx, ctx.res_reg, ctx.res_nty, NTY_I32, ctx.res_tag)
+                    nc_eval_expr(ctx, tto.next, hend, NTY_I32, 0)
+                    nc_coerce(ctx, ctx.res_reg, ctx.res_nty, NTY_I32, ctx.res_tag)
                     let to_r = ctx.res_reg
-                    ctx = nc_emit3(ctx, N_OP_BLTS, iter_r, to_r)
-                    ctx = nc_emit_u32(ctx, ctx.ncode + 4)
+                    nc_emit3(ctx, N_OP_BLTS, iter_r, to_r)
+                    nc_emit_u32(ctx, ctx.ncode + 4)
                     let exit_at = ctx.ncode
-                    ctx = nc_emit_u32(ctx, 0)
+                    nc_emit_u32(ctx, 0)
 
-                    ctx = nc_cf_push(ctx, NC_CF_FOR_RANGE, cond_pos, exit_at, ctx.fix_cnt, iter_r, 0, 0, 0)
-                    ctx = nc_push_local(ctx, tv.start, tv.tlen, vkey, iter_r, NTY_I32, 0)
+                    nc_cf_push(ctx, NC_CF_FOR_RANGE, cond_pos, exit_at, ctx.fix_cnt, iter_r, 0, 0, 0)
+                    nc_push_local(ctx, tv.start, tv.tlen, vkey, iter_r, NTY_I32, 0)
                     cur = tb.next
                     continue
                 }
 
                 // Foreach loop: `for elem in arr_or_str {`
-                ctx = nc_eval_expr(ctx, tin.next, hend, NTY_UNKNOWN, 0)
+                nc_eval_expr(ctx, tin.next, hend, NTY_UNKNOWN, 0)
                 let subj_r = ctx.res_reg
                 let subj_ty = ctx.res_nty & (NTY_BASE_MASK | NTY_ARR)
                 if !nir_is_arr(subj_ty) && !nir_is_map(subj_ty) && subj_ty != NTY_STR {
-                    ctx = nc_fail(ctx)
+                    nc_fail(ctx)
                     break
                 }
-                ctx = nc_new_reg(ctx)
+                nc_new_reg(ctx)
                 let idx_r = ctx.res_reg
-                ctx = nc_emit2(ctx, N_OP_ZERO, idx_r)
+                nc_emit2(ctx, N_OP_ZERO, idx_r)
 
                 let cond_pos = ctx.ncode
-                ctx = nc_new_reg(ctx)
+                nc_new_reg(ctx)
                 let len_r = ctx.res_reg
-                ctx = nc_emit3(ctx, N_OP_LD32, len_r, subj_r)
+                nc_emit3(ctx, N_OP_LD32, len_r, subj_r)
                 let size_off = 4
                 if nir_is_map(subj_ty) { size_off = 8 }
-                ctx = nc_emit_u32(ctx, size_off)
-                ctx = nc_emit3(ctx, N_OP_BLTS, idx_r, len_r)
-                ctx = nc_emit_u32(ctx, ctx.ncode + 4)
+                nc_emit_u32(ctx, size_off)
+                nc_emit3(ctx, N_OP_BLTS, idx_r, len_r)
+                nc_emit_u32(ctx, ctx.ncode + 4)
                 let exit_at = ctx.ncode
-                ctx = nc_emit_u32(ctx, 0)
+                nc_emit_u32(ctx, 0)
 
                 if nir_is_map(subj_ty) {
-                    ctx = nc_map_next(ctx, subj_r, idx_r, subj_ty, cond_pos)
+                    nc_map_next(ctx, subj_r, idx_r, subj_ty, cond_pos)
                 } else {
-                    ctx = nc_emit_array_load(ctx, subj_r, idx_r, subj_ty)
+                    nc_emit_array_load(ctx, subj_r, idx_r, subj_ty)
                 }
                 let ld_r = ctx.res_reg
                 let elem_ty = ctx.res_nty
-                ctx = nc_new_reg(ctx)
+                nc_new_reg(ctx)
                 let elem_r = ctx.res_reg
-                ctx = nc_emit3(ctx, N_OP_MOV, elem_r, ld_r)
+                nc_emit3(ctx, N_OP_MOV, elem_r, ld_r)
 
-                ctx = nc_cf_push(ctx, NC_CF_FOREACH, cond_pos, exit_at, ctx.fix_cnt, idx_r, subj_r, elem_r, subj_ty)
-                ctx = nc_push_local(ctx, tv.start, tv.tlen, vkey, elem_r, elem_ty, 0)
+                nc_cf_push(ctx, NC_CF_FOREACH, cond_pos, exit_at, ctx.fix_cnt, idx_r, subj_r, elem_r, subj_ty)
+                nc_push_local(ctx, tv.start, tv.tlen, vkey, elem_r, elem_ty, 0)
                 cur = tb.next
                 continue
             }
@@ -3677,12 +3887,12 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
             // `let <var> [: <Type>] [= <expr>]` or local `lit <var> [: <Type>] = <expr>`
             if skey == NKEY_LET || skey == NKEY_LIT {
                 let tv = nc_next_tok(tok.next, bclose, total)
-                if tv.kind != NTOK_IDENT { ctx = nc_fail(ctx); break }
+                if tv.kind != NTOK_IDENT { nc_fail(ctx); break }
                 let vkey = nc_key_span(tv.start, tv.tlen, total)
                 let tafter = nc_next_tok(tv.next, bclose, total)
                 let decl_ty = NTY_UNKNOWN
                 if tafter.kind == NTOK_PUNC && nc_byte(tafter.start, total) == 58 {
-                    ctx = nc_parse_type(ctx, tafter.next, bclose)
+                    nc_parse_type(ctx, tafter.next, bclose)
                     if ctx.ok == 0 { break }
                     decl_ty = ctx.res_nty
                     tafter = nc_next_tok(ctx.res_pos, bclose, total)
@@ -3693,30 +3903,30 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
                 if tafter.kind == NTOK_OP && tafter.tlen == 1 && nc_byte(tafter.start, total) == 61 {
                     let keep_rf = 0
                     if nir_is_ref(decl_ty) { keep_rf = 1 }
-                    ctx = nc_eval_expr(ctx, tafter.next, send, decl_ty, keep_rf)
+                    nc_eval_expr(ctx, tafter.next, send, decl_ty, keep_rf)
                     let er = ctx.res_reg
                     let et = ctx.res_nty
                     let etag = ctx.res_tag
                     if decl_ty != NTY_UNKNOWN && et != decl_ty {
-                        ctx = nc_coerce(ctx, er, et, decl_ty, etag)
+                        nc_coerce(ctx, er, et, decl_ty, etag)
                         er = ctx.res_reg
                         et = ctx.res_nty
                     } else if decl_ty == NTY_UNKNOWN {
-                        if etag == -3 { ctx = nc_fail(ctx); break }
+                        if etag == -3 { nc_fail(ctx); break }
                         vty = et
                     }
                     if !nir_is_ref(vty) && nir_is_struct_val(vty) {
-                        ctx = nc_clone_struct_if_needed(ctx, er, vty, etag)
+                        nc_clone_struct_if_needed(ctx, er, vty, etag)
                         er = ctx.res_reg
                     }
-                    ctx = nc_new_reg(ctx)
+                    nc_new_reg(ctx)
                     vreg = ctx.res_reg
-                    ctx = nc_emit3(ctx, N_OP_MOV, vreg, er)
+                    nc_emit3(ctx, N_OP_MOV, vreg, er)
                 } else {
-                    if decl_ty == NTY_UNKNOWN { ctx = nc_fail(ctx); break }
-                    ctx = nc_new_reg(ctx)
+                    if decl_ty == NTY_UNKNOWN { nc_fail(ctx); break }
+                    nc_new_reg(ctx)
                     vreg = ctx.res_reg
-                    ctx = nc_emit2(ctx, N_OP_ZERO, vreg)
+                    nc_emit2(ctx, N_OP_ZERO, vreg)
                 }
                 let need_box_l = false
                 if !nir_is_ref(vty) && !nir_is_heap(vty) {
@@ -3725,11 +3935,11 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
                     }
                 }
                 if need_box_l {
-                    ctx = nc_make_ref(ctx, vreg, vty)
+                    nc_make_ref(ctx, vreg, vty)
                     vreg = ctx.res_reg
                     vty = ctx.res_nty
                 }
-                ctx = nc_push_local(ctx, tv.start, tv.tlen, vkey, vreg, vty, 0)
+                nc_push_local(ctx, tv.start, tv.tlen, vkey, vreg, vty, 0)
                 cur = send
                 continue
             }
@@ -3739,23 +3949,23 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
                 let send = nc_find_stmt_end(tok.start, bclose, 0, total)
                 let targ = nc_next_tok(tok.next, send, total)
                 if targ.kind == NTOK_EOF || ret_nty == NTY_VOID {
-                    ctx = nc_emit_return(ctx, 0, 0)
+                    nc_emit_return(ctx, 0, 0)
                 } else {
                     let keep_rf = 0
                     if nir_is_ref(ret_nty) { keep_rf = 1 }
-                    ctx = nc_eval_expr(ctx, tok.next, send, ret_nty, keep_rf)
+                    nc_eval_expr(ctx, tok.next, send, ret_nty, keep_rf)
                     let rr = ctx.res_reg
                     let rt = ctx.res_nty
                     let rtag = ctx.res_tag
                     if !nir_is_ref(ret_nty) && nir_is_struct_val(rt) {
-                        ctx = nc_clone_struct_if_needed(ctx, rr, rt, rtag)
+                        nc_clone_struct_if_needed(ctx, rr, rt, rtag)
                         rr = ctx.res_reg
                     }
                     if rt != ret_nty {
-                        ctx = nc_coerce(ctx, rr, rt, ret_nty, rtag)
+                        nc_coerce(ctx, rr, rt, ret_nty, rtag)
                         rr = ctx.res_reg
                     }
-                    ctx = nc_emit_return(ctx, rr, 1)
+                    nc_emit_return(ctx, rr, 1)
                 }
                 cur = send
                 continue
@@ -3766,12 +3976,12 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
                 let send = nc_find_stmt_end(tok.start, bclose, 0, total)
                 let lsp = nc_find_enclosing_loop(ctx)
                 if lsp < 0 || ctx.fix_cnt >= NC_MAX_FIX {
-                    ctx = nc_fail(ctx)
+                    nc_fail(ctx)
                     break
                 }
-                ctx = nc_emit1(ctx, N_OP_JMP)
+                nc_emit1(ctx, N_OP_JMP)
                 let fat = ctx.ncode
-                ctx = nc_emit_u32(ctx, 0)
+                nc_emit_u32(ctx, 0)
                 let fxb = NC_OFF_FIX + ctx.fix_cnt * NC_FIX_STRIDE
                 let fk = 1
                 if skey == NKEY_CONTINUE { fk = 2 }
@@ -3785,20 +3995,20 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
             // `assert <cond>`
             if skey == NKEY_ASSERT {
                 let send = nc_find_stmt_end(tok.start, bclose, 0, total)
-                ctx = nc_eval_expr(ctx, tok.next, send, NTY_BOOL, 0)
+                nc_eval_expr(ctx, tok.next, send, NTY_BOOL, 0)
                 let ar = ctx.res_reg
                 let at = ctx.res_nty
                 if nir_is_ref(at) {
-                    ctx = nc_load_ref(ctx, ar, at)
+                    nc_load_ref(ctx, ar, at)
                     ar = ctx.res_reg
                     at = ctx.res_nty
                 }
                 if at != NTY_BOOL {
-                    ctx = nc_coerce(ctx, ar, at, NTY_BOOL, ctx.res_tag)
+                    nc_coerce(ctx, ar, at, NTY_BOOL, ctx.res_tag)
                     ar = ctx.res_reg
                 }
-                ctx = nc_emit2(ctx, N_OP_ASSERT, ar)
-                ctx = nc_emit_u32(ctx, ctx.cur_line)
+                nc_emit2(ctx, N_OP_ASSERT, ar)
+                nc_emit_u32(ctx, ctx.cur_line)
                 cur = send
                 continue
             }
@@ -3811,12 +4021,12 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
                 continue
             }
             if ch == 123 {
-                ctx = nc_cf_push(ctx, NC_CF_BLOCK, 0, 0, 0, 0, 0, 0, 0)
+                nc_cf_push(ctx, NC_CF_BLOCK, 0, 0, 0, 0, 0, 0, 0)
                 cur = tok.next
                 continue
             }
             if ch == 125 {
-                ctx = nc_stmt_close_brace(ctx, tok.next, bclose)
+                nc_stmt_close_brace(ctx, tok.next, bclose)
                 cur = ctx.res_pos
                 continue
             }
@@ -3830,7 +4040,7 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
         }
         let asg = nc_find_top_assign(tok.start, send, total)
         if asg.kind < 0 {
-            ctx = nc_eval_expr(ctx, tok.start, send, NTY_UNKNOWN, 0)
+            nc_eval_expr(ctx, tok.start, send, NTY_UNKNOWN, 0)
             cur = send
             continue
         }
@@ -3841,7 +4051,7 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
         let cop = asg.kind
         let tail = nc_split_lvalue_tail(lhs_s, lhs_e, total)
         if tail.kind < 0 {
-            ctx = nc_fail(ctx)
+            nc_fail(ctx)
             break
         }
 
@@ -3850,7 +4060,7 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
             let tid = nc_next_tok(lhs_s, lhs_e, total)
             let tafter_id = nc_next_tok(tid.next, lhs_e, total)
             if tid.kind != NTOK_IDENT || tafter_id.kind != NTOK_EOF {
-                ctx = nc_fail(ctx)
+                nc_fail(ctx)
                 break
             }
             let ikey = nc_key_span(tid.start, tid.tlen, total)
@@ -3862,7 +4072,7 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
                 let base_ty = lnty & (NTY_BASE_MASK | NTY_ARR)
                 let keep_rf = 0
                 if cop == 0 && nir_is_ref(lnty) { keep_rf = 1 }
-                ctx = nc_eval_expr(ctx, rhs_s, send, base_ty, keep_rf)
+                nc_eval_expr(ctx, rhs_s, send, base_ty, keep_rf)
                 let rr = ctx.res_reg
                 let rt = ctx.res_nty
                 let rtag = ctx.res_tag
@@ -3870,10 +4080,10 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
                 if cop != 0 {
                     let cur_v = lreg
                     if nir_is_ref(lnty) {
-                        ctx = nc_load_ref(ctx, lreg, lnty)
+                        nc_load_ref(ctx, lreg, lnty)
                         cur_v = ctx.res_reg
                     }
-                    ctx = nc_emit_binary(ctx, cop, cur_v, base_ty, NC_TAG_NONE, rr, rt, rtag)
+                    nc_emit_binary(ctx, cop, cur_v, base_ty, NC_TAG_NONE, rr, rt, rtag)
                     rr = ctx.res_reg
                     rt = ctx.res_nty
                     rtag = NC_TAG_NONE
@@ -3881,45 +4091,45 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
 
                 if nir_is_ref(lnty) {
                     if cop == 0 && nir_is_ref(rt) {
-                        ctx = nc_emit3(ctx, N_OP_MOV, lreg, rr)
+                        nc_emit3(ctx, N_OP_MOV, lreg, rr)
                         cur = send
                         continue
                     }
                     if rt != base_ty {
-                        ctx = nc_coerce(ctx, rr, rt, base_ty, rtag)
+                        nc_coerce(ctx, rr, rt, base_ty, rtag)
                         rr = ctx.res_reg
                     }
-                    ctx = nc_promote_store_val(ctx, rr, base_ty)
+                    nc_promote_store_val(ctx, rr, base_ty)
                     rr = ctx.res_reg
                     let sz = nc_type_bytes(base_ty)
                     if nir_is_struct_val(base_ty) {
-                        ctx = nc_emit2(ctx, N_OP_STCOPY, lreg)
-                        ctx = nc_emit_u32(ctx, 0)
-                        ctx = nc_emit1(ctx, rr)
-                        ctx = nc_emit_u32(ctx, sz)
+                        nc_emit2(ctx, N_OP_STCOPY, lreg)
+                        nc_emit_u32(ctx, 0)
+                        nc_emit1(ctx, rr)
+                        nc_emit_u32(ctx, sz)
                     } else {
                         let sop = N_OP_ST32
                         if sz == 1 { sop = N_OP_ST8 }
                         if sz == 2 { sop = N_OP_ST16 }
                         if sz == 8 { sop = N_OP_ST64 }
-                        ctx = nc_emit2(ctx, sop, lreg)
-                        ctx = nc_emit_u32(ctx, 0)
-                        ctx = nc_emit1(ctx, rr)
+                        nc_emit2(ctx, sop, lreg)
+                        nc_emit_u32(ctx, 0)
+                        nc_emit1(ctx, rr)
                     }
                     cur = send
                     continue
                 }
 
                 if nir_is_struct_val(lnty) {
-                    ctx = nc_clone_struct_if_needed(ctx, rr, rt, rtag)
+                    nc_clone_struct_if_needed(ctx, rr, rt, rtag)
                     rr = ctx.res_reg
                 }
                 if rt != lnty {
-                    ctx = nc_coerce(ctx, rr, rt, lnty, rtag)
+                    nc_coerce(ctx, rr, rt, lnty, rtag)
                     rr = ctx.res_reg
                 }
-                ctx = nc_emit3(ctx, N_OP_MOV, lreg, rr)
-                ctx = nc_foreach_writeback_if_match(ctx, lreg)
+                nc_emit3(ctx, N_OP_MOV, lreg, rr)
+                nc_foreach_writeback_if_match(ctx, lreg)
                 cur = send
                 continue
             }
@@ -3931,80 +4141,80 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
                 if nc_tab(yb + NSYM_KIND) == NSYM_GLOBAL {
                     let gid = nc_tab(yb + NSYM_VAL0)
                     let gnty = nc_tab(yb + NSYM_NTY)
-                    if gnty == NTY_UNKNOWN { ctx = nc_fail(ctx); break }
-                    ctx = nc_eval_expr(ctx, rhs_s, send, gnty, 0)
+                    if gnty == NTY_UNKNOWN { nc_fail(ctx); break }
+                    nc_eval_expr(ctx, rhs_s, send, gnty, 0)
                     let rr = ctx.res_reg
                     let rt = ctx.res_nty
                     let rtag = ctx.res_tag
                     if cop != 0 {
-                        ctx = nc_new_reg(ctx)
+                        nc_new_reg(ctx)
                         let gcur = ctx.res_reg
-                        ctx = nc_emit3(ctx, N_OP_GGET, gcur, gid)
-                        ctx = nc_emit_binary(ctx, cop, gcur, gnty, NC_TAG_NONE, rr, rt, rtag)
+                        nc_emit3(ctx, N_OP_GGET, gcur, gid)
+                        nc_emit_binary(ctx, cop, gcur, gnty, NC_TAG_NONE, rr, rt, rtag)
                         rr = ctx.res_reg
                         rt = ctx.res_nty
                         rtag = NC_TAG_NONE
                     }
                     if nir_is_struct_val(gnty) {
-                        ctx = nc_clone_struct_if_needed(ctx, rr, rt, rtag)
+                        nc_clone_struct_if_needed(ctx, rr, rt, rtag)
                         rr = ctx.res_reg
                     }
                     if rt != gnty {
-                        ctx = nc_coerce(ctx, rr, rt, gnty, rtag)
+                        nc_coerce(ctx, rr, rt, gnty, rtag)
                         rr = ctx.res_reg
                     }
-                    ctx = nc_promote_global_val(ctx, rr, gnty)
-                    ctx = nc_emit3(ctx, N_OP_GSET, gid, ctx.res_reg)
+                    nc_promote_global_val(ctx, rr, gnty)
+                    nc_emit3(ctx, N_OP_GSET, gid, ctx.res_reg)
                     cur = send
                     continue
                 }
             }
-            ctx = nc_fail(ctx)
+            nc_fail(ctx)
             break
         }
 
         // Case 2: Array element assignment (`base[idx] = rhs` or `base[idx] op= rhs`)
         if tail.kind == 91 {
-            ctx = nc_eval_expr(ctx, lhs_s, tail.start, NTY_UNKNOWN, 0)
+            nc_eval_expr(ctx, lhs_s, tail.start, NTY_UNKNOWN, 0)
             let arr_r = ctx.res_reg
             let arr_ty = ctx.res_nty & (NTY_BASE_MASK | NTY_ARR)
-            if !nir_is_arr(arr_ty) && !nir_is_map(arr_ty) { ctx = nc_fail(ctx); break }
+            if !nir_is_arr(arr_ty) && !nir_is_map(arr_ty) { nc_fail(ctx); break }
             let elem_ty = arr_ty & NTY_VALUE_MASK
             let key_ty = NTY_I32
             if nir_is_map(arr_ty) { key_ty = nir_map_key(arr_ty) }
-            ctx = nc_eval_expr(ctx, tail.start + 1, tail.next, key_ty, 0)
+            nc_eval_expr(ctx, tail.start + 1, tail.next, key_ty, 0)
             let idx_r = ctx.res_reg
             let idx_ty = ctx.res_nty
             if nir_is_ref(idx_ty) {
-                ctx = nc_load_ref(ctx, idx_r, idx_ty)
+                nc_load_ref(ctx, idx_r, idx_ty)
                 idx_r = ctx.res_reg
                 idx_ty = ctx.res_nty
             }
-            if !nir_is_int(idx_ty) && idx_ty != NTY_STR { ctx = nc_fail(ctx); break }
-            ctx = nc_eval_expr(ctx, rhs_s, send, elem_ty, 0)
+            if !nir_is_int(idx_ty) && idx_ty != NTY_STR { nc_fail(ctx); break }
+            nc_eval_expr(ctx, rhs_s, send, elem_ty, 0)
             let rr = ctx.res_reg
             let rt = ctx.res_nty
             let rtag = ctx.res_tag
             if cop != 0 {
-                ctx = nc_emit_array_load(ctx, arr_r, idx_r, arr_ty)
+                nc_emit_array_load(ctx, arr_r, idx_r, arr_ty)
                 let cur_el = ctx.res_reg
-                ctx = nc_emit_binary(ctx, cop, cur_el, elem_ty, NC_TAG_NONE, rr, rt, rtag)
+                nc_emit_binary(ctx, cop, cur_el, elem_ty, NC_TAG_NONE, rr, rt, rtag)
                 rr = ctx.res_reg
                 rt = ctx.res_nty
                 rtag = NC_TAG_NONE
             }
             if rt != elem_ty {
-                ctx = nc_coerce(ctx, rr, rt, elem_ty, rtag)
+                nc_coerce(ctx, rr, rt, elem_ty, rtag)
                 rr = ctx.res_reg
             }
             if nir_is_map(arr_ty) {
-                if key_ty == NTY_STR { ctx = nc_emit_pin(ctx, idx_r, key_ty) }
-                ctx = nc_clone_struct_if_needed(ctx, rr, elem_ty, rtag)
+                if key_ty == NTY_STR { nc_emit_pin(ctx, idx_r, key_ty) }
+                nc_clone_struct_if_needed(ctx, rr, elem_ty, rtag)
                 rr = ctx.res_reg
-                if nir_is_heap(elem_ty) { ctx = nc_emit_pin(ctx, rr, elem_ty) }
-                ctx = nc_emit_rt3(ctx, ctx.sinc_reg, NRT_MAP_SET, arr_r, idx_r, rr)
+                if nir_is_heap(elem_ty) { nc_emit_pin(ctx, rr, elem_ty) }
+                nc_emit_rt3(ctx, ctx.sinc_reg, NRT_MAP_SET, arr_r, idx_r, rr)
             } else {
-                ctx = nc_emit_array_store(ctx, arr_r, idx_r, rr, elem_ty)
+                nc_emit_array_store(ctx, arr_r, idx_r, rr, elem_ty)
             }
             cur = send
             continue
@@ -4012,36 +4222,36 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
 
         // Case 3: Struct field assignment (`base.field = rhs` or `base.field op= rhs`)
         if tail.kind == 46 {
-            ctx = nc_eval_expr(ctx, lhs_s, tail.start, NTY_UNKNOWN, 0)
+            nc_eval_expr(ctx, lhs_s, tail.start, NTY_UNKNOWN, 0)
             let obj_r = ctx.res_reg
             let obj_ty = ctx.res_nty
-            if !nir_is_struct_any(obj_ty) { ctx = nc_fail(ctx); break }
+            if !nir_is_struct_any(obj_ty) { nc_fail(ctx); break }
             let sid = (obj_ty & NTY_BASE_MASK) - NTY_STRUCT_BASE
             let tf = nc_next_tok(tail.next, lhs_e, total)
             let fa = nc_find_field(sid, tf.start, tf.tlen, nc_key_span(tf.start, tf.tlen, total), total)
-            if fa < 0 { ctx = nc_fail(ctx); break }
+            if fa < 0 { nc_fail(ctx); break }
             let fnty = nc_tab(nc_tab(8) + fa * NTAB_FLD_STRIDE + NFLD_NTY_SZ) & 1048575
-            ctx = nc_eval_expr(ctx, rhs_s, send, fnty, 0)
+            nc_eval_expr(ctx, rhs_s, send, fnty, 0)
             let rr = ctx.res_reg
             let rt = ctx.res_nty
             let rtag = ctx.res_tag
             if cop != 0 {
-                ctx = nc_emit_load_field(ctx, obj_r, fa)
+                nc_emit_load_field(ctx, obj_r, fa)
                 let cur_f = ctx.res_reg
-                ctx = nc_emit_binary(ctx, cop, cur_f, fnty, NC_TAG_NONE, rr, rt, rtag)
+                nc_emit_binary(ctx, cop, cur_f, fnty, NC_TAG_NONE, rr, rt, rtag)
                 rr = ctx.res_reg
                 rt = ctx.res_nty
                 rtag = NC_TAG_NONE
             }
             if rt != fnty {
-                ctx = nc_coerce(ctx, rr, rt, fnty, rtag)
+                nc_coerce(ctx, rr, rt, fnty, rtag)
                 rr = ctx.res_reg
             }
-            ctx = nc_emit_store_field(ctx, obj_r, fa, rr)
+            nc_emit_store_field(ctx, obj_r, fa, rr)
             cur = send
             continue
         }
-        ctx = nc_fail(ctx)
+        nc_fail(ctx)
         break
     }
 
@@ -4052,7 +4262,7 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
     }
 
     // Ensure function terminates cleanly with a RET instruction
-    ctx = nc_emit_return(ctx, 0, 0)
+    nc_emit_return(ctx, 0, 0)
     if ctx.ok == 0 || !nc_finalize_const_regs(ctx) {
         ncpu_b_meta[mb + 0] = BST_FALLBACK
         ncpu_b_meta[mb + 1] = cidx
@@ -4069,7 +4279,7 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
     ncpu_b_meta[mb + 7] = const_base
 }
 
-lit NC_STRIPES = 3
+lit NC_STRIPES = 4
 
 fn nc_bind_outputs(nm: ncpu_module, out_meta: [i32], out_consts: [i32], out_code: [i32], workers: i32) void {
     if nm.job_count <= 0 { return }
@@ -4099,13 +4309,18 @@ fn nc_compile_stripe(start: i32, stop: i32, stripe: i32) void {
 
 fn ncpu_compile_tail(nm: ncpu_module, meta: [i32], consts: [i32], code: [i32]) bool {
     nidx_prepare_hashes(nm.tables, false)
+    return nc_compile_lanes(nm, meta, consts, code, nm.gpu_jobs)
+}
+
+fn nc_compile_lanes(nm: ncpu_module, meta: [i32], consts: [i32], code: [i32], start: i32) bool {
     nc_bind_outputs(nm, meta, consts, code, NC_STRIPES)
-    let start = nm.gpu_jobs
     let stop = nm.job_count
     let a = dispatch(queue_worker) { in nc_compile_stripe(start, stop, 0) }
     let b = dispatch(queue_worker) { in nc_compile_stripe(start, stop, 1) }
-    nc_compile_stripe(start, stop, 2)
+    let c = dispatch(queue_worker) { in nc_compile_stripe(start, stop, 2) }
+    nc_compile_stripe(start, stop, 3)
+    wait(c)
     wait(a)
     wait(b)
-    return !cancelled(a) && !cancelled(b)
+    return !cancelled(a) && !cancelled(b) && !cancelled(c)
 }

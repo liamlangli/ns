@@ -44,7 +44,14 @@ fn bidx_pack_source(src: str) [i32] {
 }
 
 fn bidx_pack_into(src: str, out: [i32]) void {
-    for w in 0 to out.len {
+    let full = src.len / 4
+    if full > out.len { full = out.len }
+    for w in 0 to full {
+        let p = w * 4
+        out[w] = (src[p] as i32) | ((src[p + 1] as i32) << 8) |
+            ((src[p + 2] as i32) << 16) | (((src[p + 3] as u32) << 24u) as i32)
+    }
+    for w in full to out.len {
         let base = w * 4
         let b0 = bidx_byte(src, base)
         let b1 = bidx_byte(src, base + 1)

@@ -1,6 +1,7 @@
 // One active target per process. Never persist device addresses or trust
 // timestamps. A failed build invalidates the entire resident generation.
 use std
+use task
 use os
 use gpu
 use ncpu_gpu
@@ -191,13 +192,22 @@ fn inc_align(old: ncpu_module, nm: ncpu_module) ncpu_module {
     return result
 }
 
-fn inc_index(src: str, sdk_len: i32, resident: bool, patched: bool, session: bool, device: bool) ncpu_module {
+fn inc_index(src: str, sdk_len: i32, resident: bool, patched: bool, session: bool, device: bool, ranges: nidx_ranges) ncpu_module {
     if patched {
         let old = inc_previous.nm
         old.src = src
         return old
     }
-    let nm = nidx_pack_module(src, [i32](0), sdk_len, device)
+    let nm = ncpu_module {}
+    if (device || ranges.size > 0) && src.len >= 65536 {
+        let words = [i32]((src.len + 3) / 4)
+        let pack = dispatch(queue_worker) { in bidx_pack_into(src, words) }
+        nm = nidx_pack_ranges(src, words, sdk_len, device, ranges)
+        wait(pack)
+        if cancelled(pack) { bidx_pack_into(src, words) }
+    } else {
+        nm = nidx_pack_ranges(src, [i32](0), sdk_len, device, ranges)
+    }
     if resident { return inc_align(inc_previous.nm, nm) }
     if session { return inc_reserve(nm) }
     return nm

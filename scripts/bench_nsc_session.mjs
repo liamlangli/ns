@@ -3,13 +3,13 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { performance } from 'node:perf_hooks'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const ns = join(root, 'bin/ns')
+const ns = process.env.NSC_BENCH_C ? resolve(process.env.NSC_BENCH_C) : join(root, 'bin/ns')
 const nsc = join(root, 'bin/nsc')
 const env = { ...process.env, NS_EXECUTABLE: ns }
 delete env.NS_SHADER_BUNDLE

@@ -1,0 +1,79 @@
+// Shared input for text shader backends. Build a private syntax tree
+// for one entry and just its reachable constants, functions and slots.
+use std
+use lexer
+use parser
+use shader_ir
+use shader_index
+use shader_bundle
+use shader_cpu
+use shader_gpu
+
+struct sh_tree {
+    src: str,
+    toks: [tok],
+    nodes: [node],
+    resources: [i32],
+    constants: [i32],
+    errors: [i32],
+    roots: [i32],
+    count: i32,
+    stage: i32
+}
+
+fn sh_live_source(sm: shader_module, chain: [i32], count: i32) str {
+    let live = [i32](sm.fn_count)
+    for i in 0 to count { live[chain[i]] = 1 }
+    let order = [i32](sm.lit_count + 1)
+    let n = sidx_order_lits(sm, live, [i32](sm.lit_count + 1), 1, order)
+    let src = ""
+    for i in 0 to n {
+        let d = sm.lits[order[i]]
+        let ty = ""
+        if d.ty_len > 0 { ty = ": " + substr(sm.src, d.ty_off, d.ty_len) }
+        src = src + "lit " + d.name + ty + " = " + substr(sm.src, d.ex_off, d.ex_len) + "\n"
+    }
+    for i in 0 to count {
+        let fb = SH_FN_HDR + chain[i] * SH_FN_STRIDE
+        let start = sm.fn_buf[fb + SH_FN_NOFF]
+        let end = sm.fn_buf[fb + SH_FN_BCLOSE] + 1
+        src = src + "fn " + substr(sm.src, start, end - start) + "\n"
+    }
+    return src
+}
+
+fn sh_live_tree(sm: shader_module, root: i32, ana: [i32]) sh_tree {
+    let n = sm.fn_count + 1
+    let chain = [i32](n)
+    let count = sbnd_collect_chain(root, ana, sm.fn_count, [i32](n), 1, [i32](n), [i32](n), chain, 0)
+    let r = [i32](SH_ANA_STRIDE)
+    for i in 0 to count {
+        let ab = chain[i] * SH_ANA_STRIDE
+        for k in 0 to SH_ANA_CALLEE_N { r[k] = r[k] | ana[ab + k] }
+    }
+    let stage = sm.fn_buf[SH_FN_HDR + root * SH_FN_STRIDE + SH_FN_STAGE]
+    let src = sh_live_source(sm, chain, count)
+    let toks = [tok](src.len + 64)
+    let nt = tokenize(src, toks, toks.len)
+    let roots = [i32](nt + 1)
+    let nodes = [node](nt + 128)
+    let cursor = parse_cursor { 0, 0, nt, nt + 1, toks.len, nodes.len, 0, "", 0 }
+    let rc = p_range(cursor, src, toks, nodes, roots, [i32](0), 0)
+    if cursor.err_count != 0 {
+        print(`nsc shaders: {sm.fn_names[root]} line {cursor.err_line}: {cursor.err_msg}\n`)
+        return sh_tree {}
+    }
+    return sh_tree { src, toks, nodes, r, sm.const_table, [i32](1), roots, rc, stage }
+}
+
+fn sh_analyze(sm: shader_module, device: bool) [i32] {
+    let ana = [i32](sm.fn_count * SH_ANA_STRIDE)
+    if device {
+        let slices = [i32](sm.chunk_count * SH_ANA_STRIDE)
+        if !sgpu_analyze(sm, slices, false) { return [i32](0) }
+        sbnd_merge_slice_ana(sm, slices, ana)
+    } else {
+        scpu_analyze_reachable(sm.src_words, sm.fn_buf, sm.const_table, sm.src_len, sm.entry_fn_ids, sm.entry_count, ana)
+    }
+    return ana
+}

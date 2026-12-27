@@ -1,0 +1,46 @@
+// Each declaration is either ready, waiting for one named predecessor,
+// or complete. A name's waiters rejoin the ready queue together in FIFO
+// order. Links are one-based, with zero denoting an empty circular list.
+struct literal_queue {
+    next: [i32],
+    waiting: [str: i32],
+    tail: i32
+}
+
+fn literal_queue_new(n: i32) literal_queue {
+    let links = [i32](n + 1)
+    for i in 1 to n { links[i] = i + 1 }
+    if n > 0 { links[n] = 1 }
+    return literal_queue { links, [str: i32](n * 2 + 1), n }
+}
+
+fn literal_take(q: ref literal_queue) i32 {
+    let tail = q.tail
+    if tail == 0 { return -1 }
+    let head = q.next[tail]
+    if head == tail { q.tail = 0 } else { q.next[tail] = q.next[head] }
+    return head - 1
+}
+
+fn literal_wait(q: ref literal_queue, id: i32, name: str) void {
+    let slot = id + 1
+    q.next[slot] = slot
+    if has(q.waiting, name) {
+        let old = q.waiting[name]
+        q.next[slot] = q.next[old]
+        q.next[old] = slot
+    }
+    q.waiting[name] = slot
+}
+
+fn literal_release(q: ref literal_queue, name: str) void {
+    if q.waiting.len == 0 || !has(q.waiting, name) { return }
+    let last = q.waiting[name]
+    remove(q.waiting, name)
+    if q.tail != 0 {
+        let first = q.next[last]
+        q.next[last] = q.next[q.tail]
+        q.next[q.tail] = first
+    }
+    q.tail = last
+}

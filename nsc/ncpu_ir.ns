@@ -5,13 +5,14 @@
 
 use std
 
-// ---- GPU storage buffer slots (0..5) --------------------------------------
+// ---- GPU storage buffer slots (0..6) --------------------------------------
 lit NCPU_BUF_SRC = 0
 lit NCPU_BUF_TABLES = 1
 lit NCPU_BUF_WORK = 2
 lit NCPU_BUF_META = 3
 lit NCPU_BUF_CONSTS = 4
 lit NCPU_BUF_CODE = 5
+lit NCPU_BUF_LEX = 6
 
 // ---- Type encoding (single 32-bit i32: base | flags) ----------------------
 lit NTY_UNKNOWN = 0
@@ -243,13 +244,28 @@ lit NRT_MAP_REMOVE = 65
 lit NRT_MAP_SLOT_LIVE = 66
 lit NRT_MAP_SLOT_KEY = 67
 lit NRT_TASK_CANCELLED = 68
-lit NRT_COUNT = 69
+lit NRT_TASK_SLEEP = 69
+lit NRT_TASK_CANCEL = 70
+lit NRT_TASK_DONE = 71
+lit NRT_SH_ROOT_F32 = 72
+lit NRT_SH_READ_TEXTURE = 73
+lit NRT_SH_READ_TEXTURE_WIDTH = 74
+lit NRT_SH_READ_TEXTURE_HEIGHT = 75
+lit NRT_SH_BUFFER_F16 = 76
+lit NRT_SH_BUFFER_BF16 = 77
+lit NRT_SH_BUFFER_FP4 = 78
+lit NRT_SH_BUFFER_F32 = 79
+lit NRT_SH_BUFFER_STORE_F32 = 80
+lit NRT_SH_BUFFER_ATOMIC_ADD_I32 = 81
+lit NRT_SH_UNSUPPORTED = 82
+lit NRT_COUNT = 83
 
 // ---- Callable, Symbol, and Literal kinds ----------------------------------
 lit NCALL_FN = 1
 lit NCALL_RT = 2
 lit NCALL_FFI = 3
 lit NCALL_UNSUPPORTED = 4
+lit NCALL_DEVICE_ONLY = 5
 
 lit NSYM_LIT_BITS = 1
 lit NSYM_LIT_STR = 2

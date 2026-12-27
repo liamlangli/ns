@@ -1,0 +1,179 @@
+// Cross the project frontend's parallel thresholds without SDK or file I/O.
+use std
+use lexer
+use parser
+use semantic
+use shader_link
+use checker
+use ncpu_index
+use ncpu_ir
+use harness
+
+fn same_tokens(source: str) bool {
+    let serial = [tok](source.len + 64)
+    let parallel = [tok](serial.len)
+    let n = tokenize(source, serial, serial.len)
+    if sem_lex(source, parallel, true) != n { return false }
+    for i in 0 to n + 1 {
+        let a = serial[i]
+        let b = parallel[i]
+        if a.start != b.start || a.len != b.len || a.line != b.line || a.kind != b.kind { return false }
+    }
+    return true
+}
+
+fn test_boundaries() void {
+    let lines = "text\n"
+    for i in 0 to 14 { lines = lines + lines }
+    expect(same_tokens("/*\n" + lines + "*/\nlet n = 3\n"), "multiline comment crosses a split")
+    expect(same_tokens("let t = \"" + lines + "\"\nlet n = 3\n"), "multiline string crosses a split")
+    expect(same_tokens("let t = `" + lines + "{3}`\n"), "format token crosses a split")
+    expect(same_tokens(lines + "last;other\n"), "parallel token offsets and final line")
+}
+
+// The first batch requests a new array type and references an SDK body.
+// The deliberately invalid, unreachable SDK body must stay unchecked.
+fn project_text() str {
+    let text = ""
+    for i in 0 to 512 {
+        let name = `fn case_{i}(x: i32) i32 `
+        if i >= 8 {
+            text = text + name + "{\n    let value = x + 1\n    let s = `item {value}`\n" +
+                "    if x == 0 { let x = 3; return used(x) }\n    return value + s.len\n}\n"
+            continue
+        }
+        text = text + name + "{\n    let values = [i32](2)\n" +
+            "    values[0] = x + 1\n    let s = `item {values[0]}`\n" +
+            "    if x == 0 { let x = 3; return used(x) }\n    return values[0] + s.len\n}\n"
+    }
+    return text
+}
+
+fn diagnostic(src: str, sdk: i32, parallel: bool) str {
+    let ts = [tok](src.len + 64)
+    let n = sem_lex(src, ts, parallel)
+    let nodes = [node](n + 128)
+    let roots = [i32](n + 1)
+    let ends = [i32](n + 1)
+    let rc = sem_parse(src, ts, n, nodes, roots, ends, parallel)
+    if parse_error_count() > 0 { return `parse {parse_error_line()} {parse_error_msg()}` }
+    let errors = tc_program(src, ts, nodes, roots, rc, sdk, parallel)
+    let result = ""
+    for i in 0 to errors { result = result + `line {tc_error_line(i)} {tc_error_msg(i)}\n` }
+    return result
+}
+
+fn same_words(a: [i32], b: [i32]) bool {
+    if a.len != b.len { return false }
+    for i in 0 to a.len {
+        if a[i] != b[i] { return false }
+    }
+    return true
+}
+
+fn test_function_index(a: sem_unit, b: sem_unit) void {
+    let full = nidx_pack_module(a.source, [i32](0), a.sdk_len, false)
+    let indexed = nidx_pack_ranges(b.source, [i32](0), b.sdk_len, false, b.ranges)
+    expect_eq(indexed.job_count, full.job_count, "body job count")
+    expect(same_words(full.tables, indexed.tables), "unchanged literal and symbol tables")
+    expect(same_words(full.work_init, indexed.work_init), "identical lane metadata and lines")
+    expect_eq(indexed.str_count, full.str_count, "literal pool size")
+    for i in 0 to full.str_count { assert full.strings[i] == indexed.strings[i] }
+}
+
+fn test_large_scope() void {
+    let src = "lit item_0 = 42\nfn biggest() i32 {\n"
+    for i in 0 to 384 {
+        src = src + `    let item_{i} = {i}\n`
+    }
+    src = src + "    return item_383 + item_0\n}\nfn again() i32 { return item_0 }\n"
+    expect(diagnostic(src, 0, false) == "", "symbol growth preserves shadowing and scope exit")
+    src = src + project_text() + "fn used(x: i32) i32 { return x }\n"
+    expect(diagnostic(src, 0, true) == "", "worker grows its own local symbol table")
+}
+
+fn test_frontend() void {
+    let sdk = "mod sdk\nfn used(x: i32) i32 { return x }\nfn dead() i32 { return missing }\nmod __app\n"
+    let text = project_text()
+    let src = sdk + text + "fn main() i32 { return case_0(0) - 3 }\n"
+    let serial = sem_prepare(src, sdk.len, true, false)
+    sl_tracking = true
+    let fast = sem_prepare(src, sdk.len, true, true)
+    sl_tracking = false
+    expect(serial.ok && fast.ok, "parallel parser, new type interning and SDK reachability")
+    if serial.ok && fast.ok {
+        expect(fast.ranges.size >= 512, "parsed body spans survive SDK pruning")
+        expect(serial.source == fast.source && serial.sdk_len == fast.sdk_len, "same linked source and SDK boundary")
+        test_function_index(serial, fast)
+    }
+    let bad = sdk + "fn first() i32 { return missing_first }\n" + text +
+        "fn last() i32 { return missing_last }\n"
+    let error = diagnostic(bad, sdk.len, false)
+    expect(error.len > 0 && error == diagnostic(bad, sdk.len, true), "diagnostics keep source order")
+    let broken = src + "fn broken() i32 { return 2\n"
+    let syntax = diagnostic(broken, sdk.len, false)
+    expect(syntax.len > 0 && syntax == diagnostic(broken, sdk.len, true), "parse fallback preserves diagnostics")
+}
+
+fn test_dense_literals() void {
+    let src = "fn sample() void {\n"
+    for i in 0 to 512 { src = src + `print("{i}");` }
+    src = src + "\n}\n"
+    let nm = nidx_index_module(src, [i32](0), 0)
+    expect_eq(nm.str_count, 514, "string pool grows without aliasing the empty string")
+    if nm.str_count >= 514 { expect(nm.strings[513] == "511", "last string retains its contents") }
+    let line = "1+1+1+1+1+1+1+1+"
+    for i in 0 to 7 { line = line + line }
+    src = "fn dense() i32 { return " + line + "2 }\n"
+    let packed = nidx_index_module(src, [i32](0), 0)
+    expect_eq((packed.tables[14] - packed.tables[12]) / NTAB_LIT_STRIDE, 1025, "dense numeric literals all have position records")
+}
+
+fn test_job_distribution(n: i32, heavy: i32) void {
+    let ranked = nidx_jobs { [i32](n), [i32](n), 0 }
+    for i in 0 to n {
+        ranked.ids[i] = i
+        ranked.lines[i] = i * 3 + 7
+    }
+    let work = nidx_distribute(ranked, n, heavy)
+    let seen = [i32](n)
+    assert work.gpu == n - heavy
+    for i in 0 to n {
+        let id = work.ids[i]
+        assert id >= 0 && id < n && seen[id] == 0
+        assert work.lines[i] == id * 3 + 7
+        if i < work.gpu { assert id >= heavy } else { assert id == i - work.gpu }
+        seen[id] = 1
+    }
+}
+
+fn test_schedule() void {
+    for i in 0 to 6 {
+        let n = i * 32
+        test_job_distribution(n, 0)
+        test_job_distribution(n + 1, 0)
+        if n > 0 { test_job_distribution(n + 6, 7) }
+    }
+    let ends = [i32](16)
+    let bytes = [i32](16)
+    for i in 0 to 16 { ends[i] = 101 }
+    ends[0] = 10
+    ends[1] = 100
+    bytes[0] = 40
+    bytes[1] = 35
+    expect_eq(nidx_worker_count(ends, bytes, 255, 100), 0, "small projects stay together")
+    expect_eq(nidx_worker_count(ends, bytes, 300, 100), 100, "job count cap")
+    bytes[1] = 36
+    expect_eq(nidx_worker_count(ends, bytes, 300, 100), 10, "body byte cap")
+    expect_eq(nidx_size_bucket(512), 6, "last worker bucket")
+    expect_eq(nidx_size_bucket(511), 7, "first regular bucket")
+}
+
+fn main() i32 {
+    test_schedule()
+    test_large_scope()
+    test_dense_literals()
+    test_boundaries()
+    test_frontend()
+    return test_summary()
+}

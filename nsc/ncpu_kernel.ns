@@ -301,7 +301,7 @@ fn nk_hash_step(h: i32, b: i32) i32 {
     return ((h & 16777215) * 31 + b) & 1073741823
 }
 
-fn nk_key_span(start: i32, len: i32, total: i32) i32 {
+fn nk_raw_key_span(start: i32, len: i32, total: i32) i32 {
     let h = 17
     for i in 0 to len {
         h = nk_hash_step(h, nk_byte(start + i, total))
@@ -345,7 +345,91 @@ fn nk_is_two_op(c0: i32, c1: i32) bool {
     return c0 == 45 && c1 == 62
 }
 
+// Materialize independent lexical probes. Only a cursor reached by the
+// parser can consume one. Thus quotes and comments keep their usual
+// semantics even when they contain another plausible token start.
+// Three words per source byte. Word 0 stores length (12 bits),
+// leading bytes (9), newline count (6), newline flag (1) and kind (3).
+// Word 1 holds the full lookup key. Word 2 stores two 1-based IDs,
+// with 0xffff reserved for a wider lookup. A zero probe means rescan.
+fn nk_lex_word(p: i32) i32 {
+    return shader_buffer_i32(NCPU_BUF_LEX, p * 3)
+}
+
+fn nk_lex_key(p: i32, size: i32, total: i32) i32 {
+    if size <= 0 || size >= 128 || p < 0 || p >= total || shader_buffer_i32(NCPU_BUF_WORK, 1) != 0 { return 0 }
+    let key = shader_buffer_i32(NCPU_BUF_LEX, p * 3 + 1)
+    if key >> 24 != size { return 0 }
+    return key
+}
+
+fn nk_key_span(start: i32, len: i32, total: i32) i32 {
+    let key = nk_lex_key(start, len, total)
+    if key != 0 { return key }
+    return nk_raw_key_span(start, len, total)
+}
+
+fn nk_find_sym(s: i32, l: i32, key: i32, total: i32) i32 {
+    if key != 0 && nk_lex_key(s, l, total) == key {
+        let id = shader_buffer_i32(NCPU_BUF_LEX, s * 3 + 2) & 65535
+        if id < 65535 { return id - 1 }
+    }
+    return nk_raw_find_sym(s, l, key, total)
+}
+
+fn nk_find_callable(s: i32, l: i32, key: i32, total: i32) i32 {
+    if key != 0 && nk_lex_key(s, l, total) == key {
+        let id = (shader_buffer_i32(NCPU_BUF_LEX, s * 3 + 2) >> 16) & 65535
+        if id < 65535 { return id - 1 }
+    }
+    return nk_raw_find_callable(s, l, key, total)
+}
+
 fn nk_next_tok(pos: i32, stop: i32, total: i32) nk_tok {
+    if pos >= 0 && pos < stop && pos < total && shader_buffer_i32(NCPU_BUF_WORK, 1) == 0 {
+        let v = nk_lex_word(pos)
+        let len = v & 4095
+        let p = pos + ((v >> 12) & 511)
+        if v != 0 && p + len <= stop {
+            return nk_tok { (v >> 28) & 7, p, len, p + len, (v >> 27) & 1, (v >> 21) & 63 }
+        }
+    }
+    return nk_raw_next_tok(pos, stop, total)
+}
+
+fn nk_lex_ids(p: i32, size: i32, key: i32, total: i32) i32 {
+    let sym = nk_raw_find_sym(p, size, key, total) + 1
+    let cid = nk_raw_find_callable(p, size, key, total) + 1
+    if sym > 65535 { sym = 65535 }
+    if cid > 65535 { cid = 65535 }
+    return sym | (cid << 16)
+}
+
+fn cs_ncpu_lex() void {
+    let p = shader_global_id_x()
+    let total = nk_tab(0)
+    if p >= total { return }
+    let off = p * 3
+    shader_buffer_store_i32(NCPU_BUF_LEX, off, 0)
+    shader_buffer_store_i32(NCPU_BUF_LEX, off + 1, 0)
+    let c = nk_byte(p, total)
+    let prev = nk_byte(p - 1, total)
+    if nk_is_alnum(c) && nk_is_alnum(prev) { return }
+    if (c == 32 || c == 9) && (prev == 32 || prev == 9 || prev == 10) { return }
+    let limit = total
+    if total - p > 192 { limit = p + 192 }
+    let t = nk_raw_next_tok(p, limit, total)
+    if t.next > limit - 3 || t.tlen <= 0 || t.nl_cnt >= 64 { return }
+    let packed = t.tlen | ((t.start - p) << 12) | (t.nl_cnt << 21) | (t.has_nl << 27) | (t.kind << 28)
+    shader_buffer_store_i32(NCPU_BUF_LEX, off, packed)
+    if t.start == p && t.kind == NTOK_IDENT && t.tlen < 128 {
+        let key = nk_raw_key_span(p, t.tlen, total)
+        shader_buffer_store_i32(NCPU_BUF_LEX, off + 1, key)
+        shader_buffer_store_i32(NCPU_BUF_LEX, off + 2, nk_lex_ids(p, t.tlen, key, total))
+    }
+}
+
+fn nk_raw_next_tok(pos: i32, stop: i32, total: i32) nk_tok {
     let p = pos
     let nl = 0
     let nlc = 0
@@ -531,7 +615,7 @@ fn nk_find_field(sid: i32, s: i32, l: i32, key: i32, total: i32) i32 {
     return -1
 }
 
-fn nk_find_sym(s: i32, l: i32, key: i32, total: i32) i32 {
+fn nk_raw_find_sym(s: i32, l: i32, key: i32, total: i32) i32 {
     let sym_off = nk_tab(9)
     let ymask = nk_tab(10)
     let yh_off = nk_tab(11)
@@ -571,7 +655,7 @@ fn nk_find_callable_by_key_only(key: i32, want_len: i32) i32 {
     return -1
 }
 
-fn nk_find_callable(s: i32, l: i32, key: i32, total: i32) i32 {
+fn nk_raw_find_callable(s: i32, l: i32, key: i32, total: i32) i32 {
     let fn_off = nk_tab(2)
     let fmask = nk_tab(3)
     let fh_off = nk_tab(4)
@@ -1842,6 +1926,14 @@ fn nk_finish_call_frame(ctx_in: nk_ctx, cidx_in: i32, noff: i32, nlen: i32, vsp_
         ctx = nk_new_reg(ctx)
         dst = ctx.res_reg
     }
+    if ckind == NCALL_DEVICE_ONLY {
+        ctx = nk_const_reg(ctx, NCONST_STRING, target, 0)
+        ctx = nk_emit_rt1(ctx, dst, NRT_SH_UNSUPPORTED, ctx.res_reg)
+        ctx.res_reg = dst
+        ctx.res_nty = ret_ty
+        ctx.res_tag = -1
+        return ctx
+    }
     let op_code = N_OP_CALL
     if ckind == NCALL_RT { op_code = N_OP_RT }
     if ckind == NCALL_FFI { op_code = N_OP_FFI }
@@ -1914,6 +2006,22 @@ fn nk_scan_fmt_hole(pos: i32, tick_close: i32, total: i32) i32 {
         q = q + 1
     }
     return tick_close
+}
+
+// Match the AST and NSCPU formatters. A trailing :.Nf is outside
+// the expression. Runtime float display uses the standard two decimals.
+fn nk_fmt_stop(start: i32, close: i32, total: i32) i32 {
+    if close - start < 5 || nk_byte(close - 1, total) != 102 { return close }
+    let q = close - 2
+    loop q > start {
+        let ch = nk_byte(q, total)
+        if ch < 48 || ch > 57 { break }
+        q = q - 1
+    }
+    if q < close - 2 && q > start + 1 && nk_byte(q, total) == 46 && nk_byte(q - 1, total) == 58 {
+        return q - 1
+    }
+    return close
 }
 
 fn nk_find_fmt_hole_end(hstart: i32, tick_close: i32, total: i32) i32 {
@@ -2040,7 +2148,7 @@ fn nk_eval_fmt_step(ctx_in: nk_ctx) nk_ctx {
         nk_wst(ctx.work_base, fob + 1, acc_r)
         nk_wst(ctx.work_base, fob + 2, nh_end)
         ctx.e_cur = next_hole + 1
-        ctx.e_stop = nh_end
+        ctx.e_stop = nk_fmt_stop(ctx.e_cur, nh_end, total)
         ctx.e_exp = 1
         ctx.res_tag = 1
         return ctx
@@ -2736,7 +2844,7 @@ fn nk_eval_expr(ctx_in: nk_ctx, start_pos: i32, stop_pos: i32, expect_nty: i32, 
                 ctx = nk_op_push(ctx, ctx.e_osp, NK_FRM_FMT, acc_init, hc0, tick_close, ctx.e_stop, 0)
                 ctx.e_osp = ctx.e_osp + 1
                 ctx.e_cur = hole0 + 1
-                ctx.e_stop = hc0
+                ctx.e_stop = nk_fmt_stop(ctx.e_cur, hc0, total)
                 ctx.e_exp = 1
                 continue
             }

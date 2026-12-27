@@ -13,8 +13,8 @@ struct cl_block {
 fn cl_end(ts: [tok], open: i32, n: i32) i32 {
     let depth = 0
     for i in open to n {
-        if ts[i].kind == TK_LBRACE() { depth = depth + 1 }
-        if ts[i].kind == TK_RBRACE() {
+        if ts[i].kind == TK_LBRACE { depth = depth + 1 }
+        if ts[i].kind == TK_RBRACE {
             depth = depth - 1
             if depth == 0 { return i }
         }
@@ -67,8 +67,8 @@ fn cl_lift(src: str, ts: [tok], start: i32, end: i32, params: str, ret: str, loc
 
 fn cl_lower(src: str, ts: [tok], i: i32, n: i32) cl_block {
     let name = tok_text(src, ts[i])
-    if name == "dispatch" && ts[i + 2].kind == TK_IDENT() && ts[i + 3].kind == TK_RPAREN() &&
-       ts[i + 4].kind == TK_LBRACE() && ts[i + 5].kind == TK_IN() {
+    if name == "dispatch" && ts[i + 2].kind == TK_IDENT && ts[i + 3].kind == TK_RPAREN &&
+       ts[i + 4].kind == TK_LBRACE && ts[i + 5].kind == TK_IN {
         let end = cl_end(ts, i + 4, n)
         if end < 0 { return cl_block {} }
         let result = cl_lift(src, ts, i + 6, end, "", "void", 0)
@@ -76,9 +76,9 @@ fn cl_lower(src: str, ts: [tok], i: i32, n: i32) cl_block {
         return result
     }
     if name != "on_frame" && name != "on_launch" && name != "on_terminate" { return cl_block {} }
-    if ts[i + 3].kind != TK_IDENT() || ts[i + 4].kind != TK_IN() { return cl_block {} }
+    if ts[i + 3].kind != TK_IDENT || ts[i + 4].kind != TK_IN { return cl_block {} }
     let end = cl_end(ts, i + 2, n)
-    if end < 0 || ts[end + 1].kind != TK_RPAREN() { return cl_block {} }
+    if end < 0 || ts[end + 1].kind != TK_RPAREN { return cl_block {} }
     let block = cl_lift(src, ts, i + 5, end, ", " + tok_text(src, ts[i + 3]) + ": ref view", "void", 0)
     block.value = name + " = nsc_bind_callback(" + block.value + ")"
     block.end = ts[end + 1].start + ts[end + 1].len
@@ -98,7 +98,7 @@ fn cl_local(src: str, ts: [tok], i: i32, n: i32) cl_block {
     let name = tok_text(src, ts[i])
     let ty = tc_closures[i]
     if ty < 0 {
-        if ts[i + 1].kind != TK_LPAREN() { return cl_block {} }
+        if ts[i + 1].kind != TK_LPAREN { return cl_block {} }
         let id = -ty
         let call = `nsc_lambda_{id}(ref ` + name
         if tc_types[tc_closures[id]].b > 0 { call = call + ", " }
@@ -106,19 +106,19 @@ fn cl_local(src: str, ts: [tok], i: i32, n: i32) cl_block {
     }
     let ft = tc_types[ty]
     let open = i + 1
-    loop open < n && ts[open].kind != TK_LBRACE() { open = open + 1 }
+    loop open < n && ts[open].kind != TK_LBRACE { open = open + 1 }
     let end = cl_end(ts, open, n)
     if end < 0 { return cl_block {} }
     let j = open + 1
     let params = ""
     for k in 0 to ft.b {
-        loop j < end && ts[j].kind == TK_EOL() { j = j + 1 }
-        if ts[j].kind != TK_IDENT() { return cl_block {} }
+        loop j < end && ts[j].kind == TK_EOL { j = j + 1 }
+        if ts[j].kind != TK_IDENT { return cl_block {} }
         params = params + ", " + tok_text(src, ts[j]) + ": " + tc_type_name(tc_fn_type_params[ft.a + k])
-        loop j < end && ts[j].kind != TK_COMMA() && ts[j].kind != TK_IN() { j = j + 1 }
-        if ts[j].kind == TK_COMMA() { j = j + 1 }
+        loop j < end && ts[j].kind != TK_COMMA && ts[j].kind != TK_IN { j = j + 1 }
+        if ts[j].kind == TK_COMMA { j = j + 1 }
     }
-    loop j < end && ts[j].kind != TK_IN() { j = j + 1 }
+    loop j < end && ts[j].kind != TK_IN { j = j + 1 }
     if j >= end { return cl_block {} }
     let block = cl_lift(src, ts, j + 1, end, params, tc_type_name(ft.c), i)
     block.value = name + " = " + block.value

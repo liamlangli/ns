@@ -10,9 +10,11 @@
 // without aborting, and the resolved type ID of every AST node is recorded in
 // `tc_node_types` for use by the Stage 4 interpreter (nsc/interp.ns).
 
+use task
 use std
 use lexer
 use parser
+use literal_queue
 
 // ---- pre-interned primitive type IDs --------------------------------------
 lit TY_ERR = 0
@@ -143,9 +145,44 @@ struct tc_error {
     msg: str
 }
 
+// Each body checker has a private stack and overlay for lexical bindings.
+// Interned types are immutable until all workers have joined.
+struct tc_frame {
+    syms: [tc_sym],
+    sym_next: [i32],
+    sym_heads: [i32],
+    sym_count: i32,
+    scope_depth: i32,
+    capture_base: i32,
+    cur_ret_ty: i32,
+    loop_depth: i32,
+    in_fn: bool,
+    parallel: bool,
+    retry: bool,
+    deps: [i32],
+    used: i32,
+    dep_end: i32
+}
+
+fn tc_frame_new(cap: i32) tc_frame {
+    return tc_frame { [tc_sym](cap), [i32](cap), [i32](4096), 0, 0, 0, TY_VOID, 0, false, false, false, [i32](0), 0, 0 }
+}
+
+fn tc_intern_ref(ty: i32) i32 {
+    let env = tc_frame {}
+    return tc_intern_ref_in(env, ty)
+}
+
+fn tc_fn_type_from_info(fid: i32) i32 {
+    let env = tc_frame {}
+    return tc_fn_type_from_info_in(env, fid)
+}
+
 // ---- checker tables (module globals) --------------------------------------
 let tc_types = [tc_type](1024)
 let tc_type_count = 0
+let tc_type_heads = [i32](4096)
+let tc_type_next = [i32](1024)
 let tc_fn_type_params = [i32](1024)
 let tc_fn_type_param_count = 0
 let tc_unions = [i32](512)
@@ -169,18 +206,11 @@ let tc_fn_count = 0
 let tc_fn_params = [tc_param_info](2048)
 let tc_fn_param_count = 0
 
-let tc_syms = [tc_sym](2048)
-let tc_sym_count = 0
-let tc_scope_depth = 0
 
 let tc_node_types = [i32](16384)
 let tc_errors = [tc_error](512)
 let tc_err_count = 0
 
-let tc_in_fn = false
-let tc_cur_ret_ty = TY_VOID
-let tc_loop_depth = 0
-let tc_in_const_eval = false
 
 // ---- error helpers --------------------------------------------------------
 fn tc_add_error(line: i32, msg: str) void {
@@ -201,7 +231,11 @@ fn tc_node_line(toks: [tok], nodes: [node], idx: i32) i32 {
     return 1
 }
 
-fn tc_err_node(toks: [tok], nodes: [node], idx: i32, msg: str) void {
+fn tc_err_node(env: ref tc_frame, toks: [tok], nodes: [node], idx: i32, msg: str) void {
+    if env.parallel {
+        env.retry = true
+        return
+    }
     tc_add_error(tc_node_line(toks, nodes, idx), msg)
 }
 
@@ -387,66 +421,92 @@ fn tc_prim_by_name(name: str) i32 {
 }
 
 // ---- type interning -------------------------------------------------------
+// Key constructed types by their arguments. Function parameter lists
+// live in a separate arena, so compare those after matching arity/result.
+fn tc_type_slot(kind: i32, a: i32, b: i32) i32 {
+    return (kind * 131 + a * 31 + b) & 4095
+}
+
 fn tc_alloc_type(kind: i32, a: i32, b: i32, c: i32, name: str) i32 {
     if tc_type_count >= tc_types.len {
         return TY_ERR
     }
     let id = tc_type_count
     tc_types[id] = tc_type { kind, a, b, c, name }
+    let slot = tc_type_slot(kind, a, b)
+    if kind == TKND_FN { slot = tc_type_slot(kind, b, c) }
+    tc_type_next[id] = tc_type_heads[slot]
+    tc_type_heads[slot] = id + 1
     tc_type_count = tc_type_count + 1
     return id
 }
 
-fn tc_intern_array(elem_ty: i32) i32 {
-    let i = 17
-    loop i < tc_type_count {
+fn tc_intern_array(env: ref tc_frame, elem_ty: i32) i32 {
+    let i = tc_type_heads[tc_type_slot(TKND_ARRAY, elem_ty, 0)] - 1
+    loop i >= 0 {
         if tc_types[i].kind == TKND_ARRAY && tc_types[i].a == elem_ty {
             return i
         }
-        i = i + 1
+        i = tc_type_next[i] - 1
+    }
+    if env.parallel {
+        env.retry = true
+        return TY_ERR
     }
     return tc_alloc_type(TKND_ARRAY, elem_ty, 0, 0, `[` + tc_type_name(elem_ty) + `]`)
 }
 
-fn tc_intern_dict(key_ty: i32, val_ty: i32) i32 {
-    let i = 17
-    loop i < tc_type_count {
+fn tc_intern_dict(env: ref tc_frame, key_ty: i32, val_ty: i32) i32 {
+    let i = tc_type_heads[tc_type_slot(TKND_DICT, key_ty, val_ty)] - 1
+    loop i >= 0 {
         if tc_types[i].kind == TKND_DICT && tc_types[i].a == key_ty && tc_types[i].b == val_ty {
             return i
         }
-        i = i + 1
+        i = tc_type_next[i] - 1
+    }
+    if env.parallel {
+        env.retry = true
+        return TY_ERR
     }
     return tc_alloc_type(TKND_DICT, key_ty, val_ty, 0, `[` + tc_type_name(key_ty) + `: ` + tc_type_name(val_ty) + `]`)
 }
 
-fn tc_intern_set(elem_ty: i32) i32 {
-    let i = 17
-    loop i < tc_type_count {
+fn tc_intern_set(env: ref tc_frame, elem_ty: i32) i32 {
+    let i = tc_type_heads[tc_type_slot(TKND_SET, elem_ty, 0)] - 1
+    loop i >= 0 {
         if tc_types[i].kind == TKND_SET && tc_types[i].a == elem_ty {
             return i
         }
-        i = i + 1
+        i = tc_type_next[i] - 1
+    }
+    if env.parallel {
+        env.retry = true
+        return TY_ERR
     }
     return tc_alloc_type(TKND_SET, elem_ty, 0, 0, `set[` + tc_type_name(elem_ty) + `]`)
 }
 
-fn tc_intern_ref(inner_ty: i32) i32 {
+fn tc_intern_ref_in(env: ref tc_frame, inner_ty: i32) i32 {
     if tc_type_kind(inner_ty) == TKND_REF {
         return inner_ty
     }
-    let i = 17
-    loop i < tc_type_count {
+    let i = tc_type_heads[tc_type_slot(TKND_REF, inner_ty, 0)] - 1
+    loop i >= 0 {
         if tc_types[i].kind == TKND_REF && tc_types[i].a == inner_ty {
             return i
         }
-        i = i + 1
+        i = tc_type_next[i] - 1
+    }
+    if env.parallel {
+        env.retry = true
+        return TY_ERR
     }
     return tc_alloc_type(TKND_REF, inner_ty, 0, 0, `ref ` + tc_type_name(inner_ty))
 }
 
-fn tc_intern_fn(params: [i32], count: i32, ret_ty: i32) i32 {
-    let i = 17
-    loop i < tc_type_count {
+fn tc_intern_fn(env: ref tc_frame, params: [i32], count: i32, ret_ty: i32) i32 {
+    let i = tc_type_heads[tc_type_slot(TKND_FN, count, ret_ty)] - 1
+    loop i >= 0 {
         let t = tc_types[i]
         if t.kind == TKND_FN && t.b == count && t.c == ret_ty {
             let match_all = true
@@ -462,7 +522,11 @@ fn tc_intern_fn(params: [i32], count: i32, ret_ty: i32) i32 {
                 return i
             }
         }
-        i = i + 1
+        i = tc_type_next[i] - 1
+    }
+    if env.parallel {
+        env.retry = true
+        return TY_ERR
     }
     if tc_fn_type_param_count + count > tc_fn_type_params.len {
         return TY_ERR
@@ -549,20 +613,23 @@ fn tc_type_assignable(dst: i32, src: i32) bool {
 
 // ---- numeric literal parsing (shared with interp.ns) ----------------------
 fn tc_lit_int_type(text: str) i32 {
-    let n = text.len
+    return tc_lit_int_type_at(text, 0, text.len)
+}
+
+fn tc_lit_int_type_at(text: str, start: i32, n: i32) i32 {
     if n >= 2 {
-        let c1 = lx_at(text, n - 2)
-        let c2 = lx_at(text, n - 1)
+        let c1 = lx_at(text, start + n - 2)
+        let c2 = lx_at(text, start + n - 1)
         if c1 == 117 && c2 == 115 { return TY_U16 } // us
         if c1 == 117 && c2 == 98 { return TY_U8 }   // ub
         if c1 == 117 && c2 == 108 { return TY_U64 } // ul
     }
     if n >= 1 {
-        let last = lx_at(text, n - 1)
+        let last = lx_at(text, start + n - 1)
         if last == 115 { return TY_I16 } // s
         if last == 98 {
             // Careful: hex literal ending in 'b' like 0xffb vs 0xab!
-            if n >= 2 && lx_at(text, 0) == 48 && (lx_at(text, 1) == 120 || lx_at(text, 1) == 88) {
+            if n >= 2 && lx_at(text, start) == 48 && (lx_at(text, start + 1) == 120 || lx_at(text, start + 1) == 88) {
                 return -1
             }
             return TY_I8
@@ -574,12 +641,15 @@ fn tc_lit_int_type(text: str) i32 {
 }
 
 fn tc_lit_float_type(text: str) i32 {
-    let n = text.len
-    if n >= 2 && lx_at(text, n - 2) == 104 && lx_at(text, n - 1) == 98 {
+    return tc_lit_float_type_at(text, 0, text.len)
+}
+
+fn tc_lit_float_type_at(text: str, start: i32, n: i32) i32 {
+    if n >= 2 && lx_at(text, start + n - 2) == 104 && lx_at(text, start + n - 1) == 98 {
         return TY_F32 // hb -> CPU f32
     }
     if n >= 1 {
-        let last = lx_at(text, n - 1)
+        let last = lx_at(text, start + n - 1)
         if last == 100 { return TY_F64 } // d
         if last == 104 { return TY_F32 } // h -> CPU f32
     }
@@ -661,7 +731,11 @@ let tc_struct_heads = [i32](4096)
 let tc_struct_next = [i32](0)
 
 fn tc_find_struct(name: str) i32 {
-    let i = tc_struct_heads[tc_bucket(name)] - 1
+    return tc_find_struct_at(name, tc_bucket(name))
+}
+
+fn tc_find_struct_at(name: str, bucket: i32) i32 {
+    let i = tc_struct_heads[bucket] - 1
     loop i >= 0 {
         if tc_structs[i].name == name { return i }
         i = tc_struct_next[i] - 1
@@ -720,15 +794,12 @@ fn tc_find_alias(name: str) i32 {
 }
 
 // One-based chains preserve shadowing and overload declaration order.
-let tc_sym_heads = [i32](4096)
 let tc_fn_heads = [i32](4096)
 // Captures are marked while names still refer to their lexical binding.
-let tc_capture_base = 0
 let tc_capture_types = [i32](0)
 // Positive entries describe local closure declarations, negative ones
 // resolve calls to the declaration token while lexical scope is known.
 let tc_closures = [i32](0)
-let tc_sym_next = [i32](2048)
 let tc_fn_next = [i32](512)
 
 fn tc_bucket(name: str) i32 {
@@ -737,34 +808,52 @@ fn tc_bucket(name: str) i32 {
     return key
 }
 
-fn tc_find_sym(name: str) i32 {
-    let i = tc_sym_heads[tc_bucket(name)] - 1
+fn tc_find_sym(env: ref tc_frame, name: str) i32 {
+    return tc_find_sym_at(env, name, tc_bucket(name))
+}
+
+fn tc_find_sym_at(env: ref tc_frame, name: str, bucket: i32) i32 {
+    let i = env.sym_heads[bucket] - 1
     loop i >= 0 {
-        if tc_syms[i].name == name { return i }
-        i = tc_sym_next[i] - 1
+        if env.syms[i].name == name { return i }
+        i = env.sym_next[i] - 1
     }
     return -1
 }
 
-fn tc_push_sym(name: str, ty: i32, is_lit: i32, is_ref: i32) i32 {
-    if tc_sym_count >= tc_syms.len {
-        return tc_syms.len - 1
+// A worker needs the globals plus the deepest live local scope, not
+// room for every declaration in every other body.
+lit TC_LOCAL_RESERVE = 128
+
+fn tc_grow_symbols(env: ref tc_frame) void {
+    let cap = env.sym_count * 2 + TC_LOCAL_RESERVE
+    let syms = [tc_sym](cap)
+    let links = [i32](cap)
+    for i in 0 to env.sym_count {
+        syms[i] = env.syms[i]
+        links[i] = env.sym_next[i]
     }
-    let id = tc_sym_count
+    env.syms = syms
+    env.sym_next = links
+}
+
+fn tc_push_sym(env: ref tc_frame, name: str, ty: i32, is_lit: i32, is_ref: i32) i32 {
+    if env.sym_count >= env.syms.len { tc_grow_symbols(env) }
+    let id = env.sym_count
     let key = tc_bucket(name)
-    tc_sym_next[id] = tc_sym_heads[key]
-    tc_sym_heads[key] = id + 1
-    tc_syms[id] = tc_sym { name, ty, tc_scope_depth, is_lit, is_ref, CK_NONE, 0l, 0.0d, "", false, 0 }
-    tc_sym_count = tc_sym_count + 1
+    env.sym_next[id] = env.sym_heads[key]
+    env.sym_heads[key] = id + 1
+    env.syms[id] = tc_sym { name, ty, env.scope_depth, is_lit, is_ref, CK_NONE, 0l, 0.0d, "", false, 0 }
+    env.sym_count = env.sym_count + 1
     return id
 }
 
-fn tc_pop_scope(saved_sym_count: i32) void {
-    loop tc_sym_count > saved_sym_count {
-        tc_sym_count = tc_sym_count - 1
-        tc_sym_heads[tc_bucket(tc_syms[tc_sym_count].name)] = tc_sym_next[tc_sym_count]
+fn tc_pop_scope(env: ref tc_frame, saved_sym_count: i32) void {
+    loop env.sym_count > saved_sym_count {
+        env.sym_count = env.sym_count - 1
+        env.sym_heads[tc_bucket(env.syms[env.sym_count].name)] = env.sym_next[env.sym_count]
     }
-    tc_scope_depth = tc_scope_depth - 1
+    env.scope_depth = env.scope_depth - 1
 }
 
 fn tc_index_fns() void {
@@ -778,9 +867,13 @@ fn tc_index_fns() void {
 }
 
 fn tc_find_fn_overload(name: str, arg_count: i32, first_ty: i32, have_first: bool) i32 {
+    return tc_find_fn_overload_at(name, arg_count, first_ty, have_first, tc_bucket(name))
+}
+
+fn tc_find_fn_overload_at(name: str, arg_count: i32, first_ty: i32, have_first: bool, bucket: i32) i32 {
     let candidate = -1
     let best = 0
-    let i = tc_fn_heads[tc_bucket(name)] - 1
+    let i = tc_fn_heads[bucket] - 1
     loop i >= 0 {
         let f = tc_fns[i]
         if f.name == name && f.op_text == "" {
@@ -828,7 +921,7 @@ fn tc_find_op_fn(op_text: str, lty: i32, rty: i32) i32 {
     return -1
 }
 
-fn tc_fn_type_from_info(fid: i32) i32 {
+fn tc_fn_type_from_info_in(env: ref tc_frame, fid: i32) i32 {
     let f = tc_fns[fid]
     let pts = [i32](f.param_count + 1)
     let i = 0
@@ -836,7 +929,7 @@ fn tc_fn_type_from_info(fid: i32) i32 {
         pts[i] = tc_fn_params[f.param_start + i].ty
         i = i + 1
     }
-    return tc_intern_fn(pts, f.param_count, f.ret_ty)
+    return tc_intern_fn(env, pts, f.param_count, f.ret_ty)
 }
 
 // ---- builtin registration -------------------------------------------------
@@ -878,13 +971,14 @@ fn tc_reg_builtin3(name: str, p0: i32, p1: i32, p2: i32, ret_ty: i32) void {
 
 // ---- reset ----------------------------------------------------------------
 fn tc_reset() void {
-    for i in 0 to tc_sym_heads.len {
-        tc_sym_heads[i] = 0
+    for i in 0 to tc_fn_heads.len {
+        tc_type_heads[i] = 0
         tc_alias_heads[i] = 0
         tc_enum_heads[i] = 0
         tc_struct_heads[i] = 0
         tc_fn_heads[i] = 0
     }
+    if tc_type_next.len < tc_types.len { tc_type_next = [i32](tc_types.len) }
     tc_type_count = 0
     tc_fn_type_param_count = 0
     tc_union_count = 0
@@ -895,13 +989,7 @@ fn tc_reset() void {
     tc_alias_count = 0
     tc_fn_count = 0
     tc_fn_param_count = 0
-    tc_sym_count = 0
-    tc_scope_depth = 0
     tc_err_count = 0
-    tc_in_fn = false
-    tc_cur_ret_ty = TY_VOID
-    tc_loop_depth = 0
-    tc_in_const_eval = false
 
     tc_alloc_type(TKND_PRIM, 0, 0, 0, "err")   // 0
     tc_alloc_type(TKND_PRIM, 0, 0, 0, "void")  // 1
@@ -948,13 +1036,13 @@ fn tc_reset() void {
 }
 
 // ---- type label resolution ------------------------------------------------
-fn tc_resolve_type_label(src: str, toks: [tok], nodes: [node], idx: i32) i32 {
+fn tc_resolve_type_label(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32) i32 {
     if idx < 0 || idx >= nodes.len { return TY_ERR }
     let nd = nodes[idx]
-    if nd.kind != NK_TYPE_LABEL() { return TY_ERR }
+    if nd.kind != NK_TYPE_LABEL { return TY_ERR }
     let sub = nd.a
     let base = TY_ERR
-    if sub == TL_NAME() {
+    if sub == TL_NAME {
         let name = node_token_text(src, toks, nodes, idx)
         let p = tc_prim_by_name(name)
         if p >= 0 {
@@ -972,23 +1060,23 @@ fn tc_resolve_type_label(src: str, toks: [tok], nodes: [node], idx: i32) i32 {
                     if aid >= 0 {
                         base = tc_aliases[aid].ty
                     } else {
-                        tc_err_node(toks, nodes, idx, "unknown type: " + name)
+                        tc_err_node(env, toks, nodes, idx, "unknown type: " + name)
                         base = TY_ERR
                     }
                 }
             }
         }
-    } else if sub == TL_ARRAY() {
-        let et = tc_resolve_type_label(src, toks, nodes, nd.b)
-        base = tc_intern_array(et)
-    } else if sub == TL_DICT() {
-        let kt = tc_resolve_type_label(src, toks, nodes, nd.b)
-        let vt = tc_resolve_type_label(src, toks, nodes, nd.c)
-        base = tc_intern_dict(kt, vt)
-    } else if sub == TL_SET() {
-        let et = tc_resolve_type_label(src, toks, nodes, nd.b)
-        base = tc_intern_set(et)
-    } else if sub == TL_FN() {
+    } else if sub == TL_ARRAY {
+        let et = tc_resolve_type_label(env, src, toks, nodes, nd.b)
+        base = tc_intern_array(env, et)
+    } else if sub == TL_DICT {
+        let kt = tc_resolve_type_label(env, src, toks, nodes, nd.b)
+        let vt = tc_resolve_type_label(env, src, toks, nodes, nd.c)
+        base = tc_intern_dict(env, kt, vt)
+    } else if sub == TL_SET {
+        let et = tc_resolve_type_label(env, src, toks, nodes, nd.b)
+        base = tc_intern_set(env, et)
+    } else if sub == TL_FN {
         let count = 0
         let cur = nd.b
         loop cur >= 0 {
@@ -999,18 +1087,18 @@ fn tc_resolve_type_label(src: str, toks: [tok], nodes: [node], idx: i32) i32 {
         let pi = 0
         cur = nd.b
         loop cur >= 0 {
-            pts[pi] = tc_resolve_type_label(src, toks, nodes, cur)
+            pts[pi] = tc_resolve_type_label(env, src, toks, nodes, cur)
             pi = pi + 1
             cur = nodes[cur].next
         }
         let rt = TY_VOID
         if nd.c >= 0 {
-            rt = tc_resolve_type_label(src, toks, nodes, nd.c)
+            rt = tc_resolve_type_label(env, src, toks, nodes, nd.c)
         }
-        base = tc_intern_fn(pts, count, rt)
+        base = tc_intern_fn(env, pts, count, rt)
     }
     if nd.d == 1 && base != TY_ERR {
-        return tc_intern_ref(base)
+        return tc_intern_ref_in(env, base)
     }
     return base
 }
@@ -1031,14 +1119,14 @@ fn tc_const_fail() tc_const_val {
     return tc_const_val { false, CK_NONE, TY_ERR, 0l, 0.0d, "", false }
 }
 
-fn tc_eval_enum_expr(src: str, toks: [tok], nodes: [node], idx: i32, eid: i32, mem_limit: i32) tc_const_val {
+fn tc_eval_enum_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32, eid: i32, mem_limit: i32) tc_const_val {
     if idx < 0 { return tc_const_fail() }
     let nd = nodes[idx]
-    if nd.kind == NK_INT() {
+    if nd.kind == NK_INT {
         let v = tc_parse_int(node_token_text(src, toks, nodes, idx))
         return tc_const_val { true, CK_INT, TY_I32, v, 0.0d, "", false }
     }
-    if nd.kind == NK_IDENT() {
+    if nd.kind == NK_IDENT {
         let name = node_token_text(src, toks, nodes, idx)
         let e = tc_enums[eid]
         let i = 0
@@ -1048,36 +1136,36 @@ fn tc_eval_enum_expr(src: str, toks: [tok], nodes: [node], idx: i32, eid: i32, m
             }
             i = i + 1
         }
-        tc_err_node(toks, nodes, idx, "unknown or forward enum member: " + name)
+        tc_err_node(env, toks, nodes, idx, "unknown or forward enum member: " + name)
         return tc_const_fail()
     }
-    if nd.kind == NK_UNARY() {
+    if nd.kind == NK_UNARY {
         let op = node_token_text(src, toks, nodes, idx)
-        let inner = tc_eval_enum_expr(src, toks, nodes, nd.a, eid, mem_limit)
+        let inner = tc_eval_enum_expr(env, src, toks, nodes, nd.a, eid, mem_limit)
         if !inner.ok { return tc_const_fail() }
         if op == "-" { return tc_const_val { true, CK_INT, TY_I32, -inner.iv, 0.0d, "", false } }
         if op == "~" { return tc_const_val { true, CK_INT, TY_I32, ~inner.iv, 0.0d, "", false } }
-        tc_err_node(toks, nodes, idx, "invalid unary operator in enum value")
+        tc_err_node(env, toks, nodes, idx, "invalid unary operator in enum value")
         return tc_const_fail()
     }
-    if nd.kind == NK_BINARY() {
+    if nd.kind == NK_BINARY {
         let op = node_token_text(src, toks, nodes, idx)
-        let l = tc_eval_enum_expr(src, toks, nodes, nd.a, eid, mem_limit)
-        let r = tc_eval_enum_expr(src, toks, nodes, nd.b, eid, mem_limit)
+        let l = tc_eval_enum_expr(env, src, toks, nodes, nd.a, eid, mem_limit)
+        let r = tc_eval_enum_expr(env, src, toks, nodes, nd.b, eid, mem_limit)
         if !l.ok || !r.ok { return tc_const_fail() }
         if op == "+" { return tc_const_val { true, CK_INT, TY_I32, l.iv + r.iv, 0.0d, "", false } }
         if op == "-" { return tc_const_val { true, CK_INT, TY_I32, l.iv - r.iv, 0.0d, "", false } }
         if op == "*" { return tc_const_val { true, CK_INT, TY_I32, l.iv * r.iv, 0.0d, "", false } }
         if op == "/" {
             if r.iv == 0l {
-                tc_err_node(toks, nodes, idx, "division by zero in enum value")
+                tc_err_node(env, toks, nodes, idx, "division by zero in enum value")
                 return tc_const_fail()
             }
             return tc_const_val { true, CK_INT, TY_I32, l.iv / r.iv, 0.0d, "", false }
         }
         if op == "%" {
             if r.iv == 0l {
-                tc_err_node(toks, nodes, idx, "modulo by zero in enum value")
+                tc_err_node(env, toks, nodes, idx, "modulo by zero in enum value")
                 return tc_const_fail()
             }
             return tc_const_val { true, CK_INT, TY_I32, l.iv % r.iv, 0.0d, "", false }
@@ -1087,45 +1175,89 @@ fn tc_eval_enum_expr(src: str, toks: [tok], nodes: [node], idx: i32, eid: i32, m
         if op == "&" { return tc_const_val { true, CK_INT, TY_I32, l.iv & r.iv, 0.0d, "", false } }
         if op == "|" { return tc_const_val { true, CK_INT, TY_I32, l.iv | r.iv, 0.0d, "", false } }
         if op == "^" { return tc_const_val { true, CK_INT, TY_I32, l.iv ^ r.iv, 0.0d, "", false } }
-        tc_err_node(toks, nodes, idx, "invalid operator in enum value: " + op)
+        tc_err_node(env, toks, nodes, idx, "invalid operator in enum value: " + op)
         return tc_const_fail()
     }
-    tc_err_node(toks, nodes, idx, "enum member value must be a constant integer expression")
+    tc_err_node(env, toks, nodes, idx, "enum member value must be a constant integer expression")
     return tc_const_fail()
 }
 
 // ---- compile-time `lit` expression checking -------------------------------
-fn tc_expr_uses_pending_lit(src: str, toks: [tok], nodes: [node], idx: i32, names: [str], pending: [i32], rc: i32) bool {
-    if idx < 0 { return false }
+fn tc_pending_name(src: str, toks: [tok], nodes: [node], idx: i32, pending: [str: i32]) str {
+    if idx < 0 { return "" }
     let nd = nodes[idx]
-    if nd.kind == NK_IDENT() {
+    if nd.kind == NK_IDENT {
         let name = node_token_text(src, toks, nodes, idx)
-        let i = 0
-        loop i < rc {
-            if pending[i] == 1 && names[i] == name {
-                return true
-            }
-            i = i + 1
-        }
-        return false
+        if has(pending, name) { return name }
+    } else if nd.kind == NK_UNARY || nd.kind == NK_CAST || nd.kind == NK_MEMBER {
+        return tc_pending_name(src, toks, nodes, nd.a, pending)
+    } else if nd.kind == NK_BINARY {
+        let left = tc_pending_name(src, toks, nodes, nd.a, pending)
+        if left != "" { return left }
+        return tc_pending_name(src, toks, nodes, nd.b, pending)
     }
-    if nd.kind == NK_UNARY() || nd.kind == NK_CAST() {
-        return tc_expr_uses_pending_lit(src, toks, nodes, nd.a, names, pending, rc)
-    }
-    if nd.kind == NK_BINARY() {
-        return tc_expr_uses_pending_lit(src, toks, nodes, nd.a, names, pending, rc) ||
-            tc_expr_uses_pending_lit(src, toks, nodes, nd.b, names, pending, rc)
-    }
-    if nd.kind == NK_MEMBER() {
-        return tc_expr_uses_pending_lit(src, toks, nodes, nd.a, names, pending, rc)
-    }
-    return false
+    return ""
 }
 
-fn tc_eval_const_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i32) tc_const_val {
+struct tc_lit_plan {
+    order: [i32],
+    ready: i32,
+    count: i32
+}
+
+// Share the dependency order with the interpreter. Cyclic declarations
+// are appended in source order for diagnostics and never executed.
+fn tc_literal_order(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) tc_lit_plan {
+    let lits = [i32](rc)
+    let count = 0
+    for i in 0 to rc {
+        if nodes[roots[i]].kind != NK_LIT { continue }
+        lits[count] = roots[i]
+        count = count + 1
+    }
+    if count == 0 { return tc_lit_plan { lits, 0, 0 } }
+    let names = [str](count)
+    let pending = [str: i32](count * 2 + 1)
+    for i in 0 to count {
+        let name = tok_text(src, toks[nodes[lits[i]].a])
+        names[i] = name
+        if has(pending, name) { pending[name] = pending[name] + 1 } else { pending[name] = 1 }
+    }
+    let order = [i32](count)
+    let queue = literal_queue_new(count)
+    let done_count = 0
+    loop queue.tail > 0 {
+        let i = literal_take(queue)
+        let r = lits[i]
+        let dependency = tc_pending_name(src, toks, nodes, nodes[r].b, pending)
+        if dependency != "" {
+            literal_wait(queue, i, dependency)
+            continue
+        }
+        order[done_count] = r
+        done_count = done_count + 1
+        lits[i] = -1
+        let name = names[i]
+        if pending[name] == 1 {
+            remove(pending, name)
+            literal_release(queue, name)
+        } else {
+            pending[name] = pending[name] - 1
+        }
+    }
+    let pos = done_count
+    if pos < count {
+        for i in 0 to count {
+            if lits[i] >= 0 { order[pos] = lits[i]; pos = pos + 1 }
+        }
+    }
+    return tc_lit_plan { order, done_count, count }
+}
+
+fn tc_eval_const_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i32) tc_const_val {
     if idx < 0 { return tc_const_fail() }
     let nd = nodes[idx]
-    if nd.kind == NK_INT() {
+    if nd.kind == NK_INT {
         let text = node_token_text(src, toks, nodes, idx)
         let sfx = tc_lit_int_type(text)
         let ty = sfx
@@ -1145,7 +1277,7 @@ fn tc_eval_const_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_t
         }
         return tc_const_val { true, CK_INT, ty, iv, 0.0d, "", false }
     }
-    if nd.kind == NK_FLOAT() {
+    if nd.kind == NK_FLOAT {
         let text = node_token_text(src, toks, nodes, idx)
         let sfx = tc_lit_float_type(text)
         let ty = sfx
@@ -1160,7 +1292,7 @@ fn tc_eval_const_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_t
         tc_set_node_type(idx, ty)
         return tc_const_val { true, CK_FLOAT, ty, 0l, fv, "", false }
     }
-    if nd.kind == NK_STR() {
+    if nd.kind == NK_STR {
         let raw = node_token_text(src, toks, nodes, idx)
         let inner = raw
         if raw.len >= 2 {
@@ -1169,33 +1301,33 @@ fn tc_eval_const_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_t
         tc_set_node_type(idx, TY_STR)
         return tc_const_val { true, CK_STR, TY_STR, 0l, 0.0d, inner, false }
     }
-    if nd.kind == NK_BOOL() {
+    if nd.kind == NK_BOOL {
         tc_set_node_type(idx, TY_BOOL)
         return tc_const_val { true, CK_BOOL, TY_BOOL, 0l, 0.0d, "", nd.a != 0 }
     }
-    if nd.kind == NK_IDENT() {
+    if nd.kind == NK_IDENT {
         let name = node_token_text(src, toks, nodes, idx)
-        let sid = tc_find_sym(name)
+        let sid = tc_find_sym(env, name)
         if sid < 0 {
-            tc_err_node(toks, nodes, idx, "undefined constant: " + name)
+            tc_err_node(env, toks, nodes, idx, "undefined constant: " + name)
             return tc_const_fail()
         }
-        let sym = tc_syms[sid]
+        let sym = env.syms[sid]
         if sym.is_lit == 0 {
-            tc_err_node(toks, nodes, idx, "lit initializer cannot reference runtime variable: " + name)
+            tc_err_node(env, toks, nodes, idx, "lit initializer cannot reference runtime variable: " + name)
             return tc_const_fail()
         }
         tc_set_node_type(idx, sym.ty)
         return tc_const_val { true, sym.const_kind, sym.ty, sym.const_i64, sym.const_f64, sym.const_str, sym.const_bool }
     }
-    if nd.kind == NK_MEMBER() && nodes[nd.a].kind == NK_IDENT() {
+    if nd.kind == NK_MEMBER && nodes[nd.a].kind == NK_IDENT {
         let ename = node_token_text(src, toks, nodes, nd.a)
         let eid = tc_find_enum(ename)
         if eid >= 0 {
             let mname = tok_text(src, toks[nd.b])
             let mid = tc_find_enum_mem(eid, mname)
             if mid < 0 {
-                tc_err_node(toks, nodes, idx, "unknown enum member: " + ename + "." + mname)
+                tc_err_node(env, toks, nodes, idx, "unknown enum member: " + ename + "." + mname)
                 return tc_const_fail()
             }
             let ety = tc_enums[eid].ty
@@ -1204,9 +1336,9 @@ fn tc_eval_const_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_t
             return tc_const_val { true, CK_ENUM, ety, mv, 0.0d, "", false }
         }
     }
-    if nd.kind == NK_CAST() {
-        let dst = tc_resolve_type_label(src, toks, nodes, nd.b)
-        let inner = tc_eval_const_expr(src, toks, nodes, nd.a, -1)
+    if nd.kind == NK_CAST {
+        let dst = tc_resolve_type_label(env, src, toks, nodes, nd.b)
+        let inner = tc_eval_const_expr(env, src, toks, nodes, nd.a, -1)
         if !inner.ok { return tc_const_fail() }
         tc_set_node_type(idx, dst)
         if tc_is_float(dst) {
@@ -1226,12 +1358,12 @@ fn tc_eval_const_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_t
         if tc_is_enum(dst) && (inner.kind == CK_INT || inner.kind == CK_ENUM) {
             return tc_const_val { true, CK_ENUM, dst, inner.iv, 0.0d, "", false }
         }
-        tc_err_node(toks, nodes, idx, "invalid cast in lit initializer")
+        tc_err_node(env, toks, nodes, idx, "invalid cast in lit initializer")
         return tc_const_fail()
     }
-    if nd.kind == NK_UNARY() {
+    if nd.kind == NK_UNARY {
         let op = node_token_text(src, toks, nodes, idx)
-        let inner = tc_eval_const_expr(src, toks, nodes, nd.a, expected_ty)
+        let inner = tc_eval_const_expr(env, src, toks, nodes, nd.a, expected_ty)
         if !inner.ok { return tc_const_fail() }
         if op == "-" {
             if inner.kind == CK_INT {
@@ -1249,13 +1381,13 @@ fn tc_eval_const_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_t
             tc_set_node_type(idx, inner.ty)
             return tc_const_val { true, CK_INT, inner.ty, ~inner.iv, 0.0d, "", false }
         }
-        tc_err_node(toks, nodes, idx, "invalid unary operator in lit initializer")
+        tc_err_node(env, toks, nodes, idx, "invalid unary operator in lit initializer")
         return tc_const_fail()
     }
-    if nd.kind == NK_BINARY() {
+    if nd.kind == NK_BINARY {
         let op = node_token_text(src, toks, nodes, idx)
-        let l = tc_eval_const_expr(src, toks, nodes, nd.a, -1)
-        let r = tc_eval_const_expr(src, toks, nodes, nd.b, -1)
+        let l = tc_eval_const_expr(env, src, toks, nodes, nd.a, -1)
+        let r = tc_eval_const_expr(env, src, toks, nodes, nd.b, -1)
         if !l.ok || !r.ok { return tc_const_fail() }
         if op == "&&" && l.kind == CK_BOOL && r.kind == CK_BOOL {
             tc_set_node_type(idx, TY_BOOL)
@@ -1275,12 +1407,12 @@ fn tc_eval_const_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_t
             if op == "-" { tc_set_node_type(idx, ty); return tc_const_val { true, CK_INT, ty, l.iv - r.iv, 0.0d, "", false } }
             if op == "*" { tc_set_node_type(idx, ty); return tc_const_val { true, CK_INT, ty, l.iv * r.iv, 0.0d, "", false } }
             if op == "/" {
-                if r.iv == 0l { tc_err_node(toks, nodes, idx, "division by zero in lit"); return tc_const_fail() }
+                if r.iv == 0l { tc_err_node(env, toks, nodes, idx, "division by zero in lit"); return tc_const_fail() }
                 tc_set_node_type(idx, ty)
                 return tc_const_val { true, CK_INT, ty, l.iv / r.iv, 0.0d, "", false }
             }
             if op == "%" {
-                if r.iv == 0l { tc_err_node(toks, nodes, idx, "modulo by zero in lit"); return tc_const_fail() }
+                if r.iv == 0l { tc_err_node(env, toks, nodes, idx, "modulo by zero in lit"); return tc_const_fail() }
                 tc_set_node_type(idx, ty)
                 return tc_const_val { true, CK_INT, ty, l.iv % r.iv, 0.0d, "", false }
             }
@@ -1321,47 +1453,47 @@ fn tc_eval_const_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_t
             if op == "==" || op == "===" { tc_set_node_type(idx, TY_BOOL); return tc_const_val { true, CK_BOOL, TY_BOOL, 0l, 0.0d, "", l.sv == r.sv } }
             if op == "!=" || op == "!==" { tc_set_node_type(idx, TY_BOOL); return tc_const_val { true, CK_BOOL, TY_BOOL, 0l, 0.0d, "", l.sv != r.sv } }
         }
-        tc_err_node(toks, nodes, idx, "invalid binary expression in lit initializer")
+        tc_err_node(env, toks, nodes, idx, "invalid binary expression in lit initializer")
         return tc_const_fail()
     }
-    tc_err_node(toks, nodes, idx, "lit initializer must be a compile-time constant")
+    tc_err_node(env, toks, nodes, idx, "lit initializer must be a compile-time constant")
     return tc_const_fail()
 }
 
 // ---- lvalue check ---------------------------------------------------------
-fn tc_check_lvalue(src: str, toks: [tok], nodes: [node], idx: i32) bool {
+fn tc_check_lvalue(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32) bool {
     if idx < 0 { return false }
     let nd = nodes[idx]
-    if nd.kind == NK_IDENT() {
+    if nd.kind == NK_IDENT {
         let name = node_token_text(src, toks, nodes, idx)
-        let sid = tc_find_sym(name)
+        let sid = tc_find_sym(env, name)
         if sid < 0 {
-            tc_err_node(toks, nodes, idx, "undefined variable: " + name)
+            tc_err_node(env, toks, nodes, idx, "undefined variable: " + name)
             return false
         }
-        if tc_syms[sid].is_lit != 0 {
-            tc_err_node(toks, nodes, idx, "cannot assign to lit constant: " + name)
+        if env.syms[sid].is_lit != 0 {
+            tc_err_node(env, toks, nodes, idx, "cannot assign to lit constant: " + name)
             return false
         }
         return true
     }
-    if nd.kind == NK_INDEX() {
+    if nd.kind == NK_INDEX {
         let tbl_ty = tc_strip_ref(tc_node_type(nd.a))
         if tbl_ty == TY_STR {
-            tc_err_node(toks, nodes, idx, "cannot mutate string byte by index")
+            tc_err_node(env, toks, nodes, idx, "cannot mutate string byte by index")
             return false
         }
         return tc_is_array(tbl_ty) || tc_is_dict(tbl_ty)
     }
-    if nd.kind == NK_MEMBER() {
+    if nd.kind == NK_MEMBER {
         let obj_ty = tc_strip_ref(tc_node_type(nd.a))
         if tc_is_struct(obj_ty) {
             return true
         }
-        tc_err_node(toks, nodes, idx, "member is not assignable")
+        tc_err_node(env, toks, nodes, idx, "member is not assignable")
         return false
     }
-    tc_err_node(toks, nodes, idx, "expression is not assignable")
+    tc_err_node(env, toks, nodes, idx, "expression is not assignable")
     return false
 }
 
@@ -1369,13 +1501,15 @@ fn tc_check_lvalue(src: str, toks: [tok], nodes: [node], idx: i32) bool {
 fn tc_is_unsuffixed_num(src: str, toks: [tok], nodes: [node], idx: i32) bool {
     if idx < 0 { return false }
     let nd = nodes[idx]
-    if nd.kind == NK_INT() {
-        return tc_lit_int_type(node_token_text(src, toks, nodes, idx)) < 0
+    if nd.kind == NK_INT {
+        let t = toks[nd.tok]
+        return tc_lit_int_type_at(src, t.start, t.len) < 0
     }
-    if nd.kind == NK_FLOAT() {
-        return tc_lit_float_type(node_token_text(src, toks, nodes, idx)) < 0
+    if nd.kind == NK_FLOAT {
+        let t = toks[nd.tok]
+        return tc_lit_float_type_at(src, t.start, t.len) < 0
     }
-    if nd.kind == NK_UNARY() {
+    if nd.kind == NK_UNARY {
         let op = node_token_text(src, toks, nodes, idx)
         if op == "-" || op == "~" {
             return tc_is_unsuffixed_num(src, toks, nodes, nd.a)
@@ -1384,22 +1518,22 @@ fn tc_is_unsuffixed_num(src: str, toks: [tok], nodes: [node], idx: i32) bool {
     return false
 }
 
-fn tc_check_binary(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i32) i32 {
+fn tc_check_binary(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i32) i32 {
     let nd = nodes[idx]
     let op = node_token_text(src, toks, nodes, idx)
-    let lty = tc_check_expr(src, toks, nodes, nd.a, -1)
-    let rty = tc_check_expr(src, toks, nodes, nd.b, -1)
+    let lty = tc_check_expr(env, src, toks, nodes, nd.a, -1)
+    let rty = tc_check_expr(env, src, toks, nodes, nd.b, -1)
 
     // Bidirectional numeric literal adoption across binary operands.
     let ul = tc_strip_ref(lty)
     let ur = tc_strip_ref(rty)
     if tc_is_unsuffixed_num(src, toks, nodes, nd.b) && tc_is_numeric(tc_lower_enum(ul)) &&
         !(tc_is_float(ur) && tc_is_int(tc_lower_enum(ul))) {
-        rty = tc_check_expr(src, toks, nodes, nd.b, tc_lower_enum(ul))
+        rty = tc_check_expr(env, src, toks, nodes, nd.b, tc_lower_enum(ul))
         ur = tc_strip_ref(rty)
     } else if tc_is_unsuffixed_num(src, toks, nodes, nd.a) && tc_is_numeric(tc_lower_enum(ur)) &&
         !(tc_is_float(ul) && tc_is_int(tc_lower_enum(ur))) {
-        lty = tc_check_expr(src, toks, nodes, nd.a, tc_lower_enum(ur))
+        lty = tc_check_expr(env, src, toks, nodes, nd.a, tc_lower_enum(ur))
         ul = tc_strip_ref(lty)
     }
 
@@ -1415,7 +1549,7 @@ fn tc_check_binary(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: 
 
     if op == "&&" || op == "||" {
         if ul != TY_BOOL || ur != TY_BOOL {
-            tc_err_node(toks, nodes, idx, "logical operator '" + op + "' requires bool operands")
+            tc_err_node(env, toks, nodes, idx, "logical operator '" + op + "' requires bool operands")
             return tc_set_node_type(idx, TY_ERR)
         }
         return tc_set_node_type(idx, TY_BOOL)
@@ -1429,7 +1563,7 @@ fn tc_check_binary(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: 
             ul == TY_NIL || ur == TY_NIL {
             return tc_set_node_type(idx, TY_BOOL)
         }
-        tc_err_node(toks, nodes, idx, "cannot compare " + tc_type_name(ul) + " and " + tc_type_name(ur))
+        tc_err_node(env, toks, nodes, idx, "cannot compare " + tc_type_name(ul) + " and " + tc_type_name(ur))
         return tc_set_node_type(idx, TY_ERR)
     }
 
@@ -1440,7 +1574,7 @@ fn tc_check_binary(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: 
         if (tc_is_numeric(nl) && tc_is_numeric(nr)) || (ul == TY_STR && ur == TY_STR) {
             return tc_set_node_type(idx, TY_BOOL)
         }
-        tc_err_node(toks, nodes, idx, "relational operator '" + op + "' incompatible with " + tc_type_name(ul) + " and " + tc_type_name(ur))
+        tc_err_node(env, toks, nodes, idx, "relational operator '" + op + "' incompatible with " + tc_type_name(ul) + " and " + tc_type_name(ur))
         return tc_set_node_type(idx, TY_ERR)
     }
 
@@ -1452,7 +1586,7 @@ fn tc_check_binary(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: 
         if tc_is_numeric(nl) && tc_is_numeric(nr) {
             return tc_set_node_type(idx, tc_num_upgrade(nl, nr))
         }
-        tc_err_node(toks, nodes, idx, "arithmetic operator '" + op + "' incompatible with " + tc_type_name(ul) + " and " + tc_type_name(ur))
+        tc_err_node(env, toks, nodes, idx, "arithmetic operator '" + op + "' incompatible with " + tc_type_name(ul) + " and " + tc_type_name(ur))
         return tc_set_node_type(idx, TY_ERR)
     }
 
@@ -1463,94 +1597,97 @@ fn tc_check_binary(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: 
             }
             return tc_set_node_type(idx, tc_num_upgrade(nl, nr))
         }
-        tc_err_node(toks, nodes, idx, "bitwise/shift operator '" + op + "' requires integer operands")
+        tc_err_node(env, toks, nodes, idx, "bitwise/shift operator '" + op + "' requires integer operands")
         return tc_set_node_type(idx, TY_ERR)
     }
 
-    tc_err_node(toks, nodes, idx, "unsupported binary operator: " + op)
+    tc_err_node(env, toks, nodes, idx, "unsupported binary operator: " + op)
     return tc_set_node_type(idx, TY_ERR)
 }
 
-fn tc_check_call(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i32) i32 {
+fn tc_check_call(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i32) i32 {
     let nd = nodes[idx]
     let callee_nd = nd.a
     let first_arg = nd.b
     let argc = nd.c
 
-    if nodes[callee_nd].kind == NK_IDENT() {
+    if nodes[callee_nd].kind == NK_IDENT {
         let name = node_token_text(src, toks, nodes, callee_nd)
 
         // Polymorphic container builtins (shadowed by user fn of same name).
-        if !tc_has_user_fn(name) {
+        let builtin = name == "has" || name == "remove" || name == "insert" ||
+            name == "abs" || name == "min" || name == "max" || name == "clamp"
+        if builtin && !tc_has_user_fn(name) {
             if name == "has" || name == "remove" {
                 if argc != 2 {
-                    tc_err_node(toks, nodes, idx, name + " expects 2 arguments")
+                    tc_err_node(env, toks, nodes, idx, name + " expects 2 arguments")
                     return tc_set_node_type(idx, TY_ERR)
                 }
                 let a0 = first_arg
                 let a1 = nodes[a0].next
-                let ct = tc_strip_ref(tc_check_expr(src, toks, nodes, a0, -1))
+                let ct = tc_strip_ref(tc_check_expr(env, src, toks, nodes, a0, -1))
                 if tc_is_dict(ct) || tc_is_set(ct) {
                     let kt = tc_types[ct].a
-                    let kv = tc_check_expr(src, toks, nodes, a1, kt)
+                    let kv = tc_check_expr(env, src, toks, nodes, a1, kt)
                     if !tc_type_assignable(kt, kv) {
-                        tc_err_node(toks, nodes, a1, name + " key type mismatch")
+                        tc_err_node(env, toks, nodes, a1, name + " key type mismatch")
                     }
                     return tc_set_node_type(idx, TY_BOOL)
                 }
-                tc_err_node(toks, nodes, a0, name + " requires dict or set")
+                tc_err_node(env, toks, nodes, a0, name + " requires dict or set")
                 return tc_set_node_type(idx, TY_ERR)
             }
             if name == "insert" {
                 if argc != 2 {
-                    tc_err_node(toks, nodes, idx, "insert expects 2 arguments")
+                    tc_err_node(env, toks, nodes, idx, "insert expects 2 arguments")
                     return tc_set_node_type(idx, TY_ERR)
                 }
                 let a0 = first_arg
                 let a1 = nodes[a0].next
-                let ct = tc_strip_ref(tc_check_expr(src, toks, nodes, a0, -1))
+                let ct = tc_strip_ref(tc_check_expr(env, src, toks, nodes, a0, -1))
                 if tc_is_set(ct) {
                     let et = tc_types[ct].a
-                    let ev = tc_check_expr(src, toks, nodes, a1, et)
+                    let ev = tc_check_expr(env, src, toks, nodes, a1, et)
                     if !tc_type_assignable(et, ev) {
-                        tc_err_node(toks, nodes, a1, "insert element type mismatch")
+                        tc_err_node(env, toks, nodes, a1, "insert element type mismatch")
                     }
                     return tc_set_node_type(idx, TY_BOOL)
                 }
-                tc_err_node(toks, nodes, a0, "insert requires set")
+                tc_err_node(env, toks, nodes, a0, "insert requires set")
                 return tc_set_node_type(idx, TY_ERR)
             }
             if name == "abs" && argc == 1 {
-                let at = tc_check_expr(src, toks, nodes, first_arg, expected_ty)
+                let at = tc_check_expr(env, src, toks, nodes, first_arg, expected_ty)
                 return tc_set_node_type(idx, at)
             }
             if (name == "min" || name == "max") && argc == 2 {
                 let a0 = first_arg
                 let a1 = nodes[a0].next
-                let t0 = tc_check_expr(src, toks, nodes, a0, expected_ty)
-                let t1 = tc_check_expr(src, toks, nodes, a1, t0)
+                let t0 = tc_check_expr(env, src, toks, nodes, a0, expected_ty)
+                let t1 = tc_check_expr(env, src, toks, nodes, a1, t0)
                 return tc_set_node_type(idx, tc_num_upgrade(t0, t1))
             }
             if name == "clamp" && argc == 3 {
                 let a0 = first_arg
                 let a1 = nodes[a0].next
                 let a2 = nodes[a1].next
-                let t0 = tc_check_expr(src, toks, nodes, a0, expected_ty)
-                let t1 = tc_check_expr(src, toks, nodes, a1, t0)
-                let t2 = tc_check_expr(src, toks, nodes, a2, t0)
+                let t0 = tc_check_expr(env, src, toks, nodes, a0, expected_ty)
+                let t1 = tc_check_expr(env, src, toks, nodes, a1, t0)
+                let t2 = tc_check_expr(env, src, toks, nodes, a2, t0)
                 return tc_set_node_type(idx, tc_num_upgrade(tc_num_upgrade(t0, t1), t2))
             }
         }
 
         // First-class variable holding a function/closure value.
-        let sym_i = tc_find_sym(name)
-        if sym_i >= 0 && tc_is_fn(tc_syms[sym_i].ty) {
-            tc_closures[nodes[callee_nd].tok] = -tc_syms[sym_i].closure_token
-            let fn_ty = tc_strip_ref(tc_syms[sym_i].ty)
+        let bucket = tc_bucket(name)
+        let sym_i = tc_find_sym_at(env, name, bucket)
+        if sym_i >= 0 && tc_is_fn(env.syms[sym_i].ty) {
+            tc_closures[nodes[callee_nd].tok] = -env.syms[sym_i].closure_token
+            let fn_ty = tc_strip_ref(env.syms[sym_i].ty)
             tc_set_node_type(callee_nd, fn_ty)
             let ft = tc_types[fn_ty]
             if argc != ft.b {
-                tc_err_node(toks, nodes, idx, "argument count mismatch calling " + name)
+                tc_err_node(env, toks, nodes, idx, "argument count mismatch calling " + name)
             }
             let cur = first_arg
             let ai = 0
@@ -1559,9 +1696,9 @@ fn tc_check_call(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
                 if ai < ft.b {
                     exp = tc_fn_type_params[ft.a + ai]
                 }
-                let at = tc_check_expr(src, toks, nodes, cur, exp)
+                let at = tc_check_expr(env, src, toks, nodes, cur, exp)
                 if exp >= 0 && !tc_type_assignable(exp, at) {
-                    tc_err_node(toks, nodes, cur, "argument type mismatch: want " + tc_type_name(exp) + " got " + tc_type_name(at))
+                    tc_err_node(env, toks, nodes, cur, "argument type mismatch: want " + tc_type_name(exp) + " got " + tc_type_name(at))
                 }
                 cur = nodes[cur].next
                 ai = ai + 1
@@ -1570,11 +1707,11 @@ fn tc_check_call(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
         }
 
         // Struct positional constructor: point(x, y)
-        let st_id = tc_find_struct(name)
-        if st_id >= 0 && tc_find_fn_overload(name, argc, -1, false) < 0 {
+        let st_id = tc_find_struct_at(name, bucket)
+        if st_id >= 0 && tc_find_fn_overload_at(name, argc, -1, false, bucket) < 0 {
             let st = tc_structs[st_id]
             if argc != st.field_count {
-                tc_err_node(toks, nodes, idx, "struct constructor argument count mismatch for " + name)
+                tc_err_node(env, toks, nodes, idx, "struct constructor argument count mismatch for " + name)
             }
             let cur = first_arg
             let fi = 0
@@ -1583,9 +1720,9 @@ fn tc_check_call(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
                 if fi < st.field_count {
                     exp = tc_fields[st.field_start + fi].ty
                 }
-                let at = tc_check_expr(src, toks, nodes, cur, exp)
+                let at = tc_check_expr(env, src, toks, nodes, cur, exp)
                 if exp >= 0 && !tc_type_assignable(exp, at) {
-                    tc_err_node(toks, nodes, cur, "struct constructor field type mismatch for " + name)
+                    tc_err_node(env, toks, nodes, cur, "struct constructor field type mismatch for " + name)
                 }
                 cur = nodes[cur].next
                 fi = fi + 1
@@ -1597,25 +1734,25 @@ fn tc_check_call(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
         let first_ty = -1
         let have_first = false
         if argc > 0 {
-            first_ty = tc_check_expr(src, toks, nodes, first_arg, -1)
+            first_ty = tc_check_expr(env, src, toks, nodes, first_arg, -1)
             have_first = true
         }
-        let fid = tc_find_fn_overload(name, argc, first_ty, have_first)
+        let fid = tc_find_fn_overload_at(name, argc, first_ty, have_first, bucket)
         if fid < 0 {
             // Check remaining args to catch secondary errors cleanly.
             let cur = first_arg
             if have_first { cur = nodes[cur].next }
             loop cur >= 0 {
-                tc_check_expr(src, toks, nodes, cur, -1)
+                tc_check_expr(env, src, toks, nodes, cur, -1)
                 cur = nodes[cur].next
             }
-            tc_err_node(toks, nodes, idx, "undefined function: " + name)
+            tc_err_node(env, toks, nodes, idx, "undefined function: " + name)
             return tc_set_node_type(idx, TY_ERR)
         }
-        tc_require(fid)
+        tc_require(env, fid)
         let fi = tc_fns[fid]
         if argc < fi.req_count || argc > fi.param_count {
-            tc_err_node(toks, nodes, idx, "argument count mismatch calling " + name)
+            tc_err_node(env, toks, nodes, idx, "argument count mismatch calling " + name)
         }
         let cur = first_arg
         let ai = 0
@@ -1625,13 +1762,13 @@ fn tc_check_call(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
                 exp = tc_fn_params[fi.param_start + ai].ty
             }
             let at = TY_ERR
-            if ai == 0 && have_first && !tc_is_unsuffixed_num(src, toks, nodes, cur) && nodes[cur].kind != NK_BLOCK_EXPR() && nodes[cur].kind != NK_ARRAY_LIT() {
+            if ai == 0 && have_first && !tc_is_unsuffixed_num(src, toks, nodes, cur) && nodes[cur].kind != NK_BLOCK_EXPR && nodes[cur].kind != NK_ARRAY_LIT {
                 at = first_ty
             } else {
-                at = tc_check_expr(src, toks, nodes, cur, exp)
+                at = tc_check_expr(env, src, toks, nodes, cur, exp)
             }
             if exp >= 0 && !tc_type_assignable(exp, at) {
-                tc_err_node(toks, nodes, cur, "argument type mismatch calling " + name + ": want " + tc_type_name(exp) + " got " + tc_type_name(at))
+                tc_err_node(env, toks, nodes, cur, "argument type mismatch calling " + name + ": want " + tc_type_name(exp) + " got " + tc_type_name(at))
             }
             cur = nodes[cur].next
             ai = ai + 1
@@ -1640,24 +1777,24 @@ fn tc_check_call(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
     }
 
     // Indirect call on arbitrary expression returning fn type.
-    let cty = tc_strip_ref(tc_check_expr(src, toks, nodes, callee_nd, -1))
+    let cty = tc_strip_ref(tc_check_expr(env, src, toks, nodes, callee_nd, -1))
     if cty == TY_ERR {
         return tc_set_node_type(idx, TY_ERR)
     }
     if !tc_is_fn(cty) {
-        tc_err_node(toks, nodes, callee_nd, "expression is not callable")
+        tc_err_node(env, toks, nodes, callee_nd, "expression is not callable")
         return tc_set_node_type(idx, TY_ERR)
     }
     // A block passed to a callback field installs the callback. Its
     // argument types come from the field's entire function signature.
-    if nodes[callee_nd].kind == NK_MEMBER() && argc == 1 && nodes[first_arg].kind == NK_BLOCK_EXPR() {
-        let cb = tc_check_expr(src, toks, nodes, first_arg, cty)
-        if !tc_type_assignable(cty, cb) { tc_err_node(toks, nodes, first_arg, "callback signature mismatch") }
+    if nodes[callee_nd].kind == NK_MEMBER && argc == 1 && nodes[first_arg].kind == NK_BLOCK_EXPR {
+        let cb = tc_check_expr(env, src, toks, nodes, first_arg, cty)
+        if !tc_type_assignable(cty, cb) { tc_err_node(env, toks, nodes, first_arg, "callback signature mismatch") }
         return tc_set_node_type(idx, TY_VOID)
     }
     let ft = tc_types[cty]
     if argc != ft.b {
-        tc_err_node(toks, nodes, idx, "argument count mismatch")
+        tc_err_node(env, toks, nodes, idx, "argument count mismatch")
     }
     let cur = first_arg
     let ai = 0
@@ -1666,9 +1803,9 @@ fn tc_check_call(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
         if ai < ft.b {
             exp = tc_fn_type_params[ft.a + ai]
         }
-        let at = tc_check_expr(src, toks, nodes, cur, exp)
+        let at = tc_check_expr(env, src, toks, nodes, cur, exp)
         if exp >= 0 && !tc_type_assignable(exp, at) {
-            tc_err_node(toks, nodes, cur, "argument type mismatch")
+            tc_err_node(env, toks, nodes, cur, "argument type mismatch")
         }
         cur = nodes[cur].next
         ai = ai + 1
@@ -1676,14 +1813,14 @@ fn tc_check_call(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
     return tc_set_node_type(idx, ft.c)
 }
 
-fn tc_check_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i32) i32 {
+fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i32) i32 {
     if idx < 0 || idx >= nodes.len { return TY_ERR }
     let nd = nodes[idx]
     let k = nd.kind
 
-    if k == NK_INT() {
-        let text = node_token_text(src, toks, nodes, idx)
-        let sfx = tc_lit_int_type(text)
+    if k == NK_INT {
+        let t = toks[nd.tok]
+        let sfx = tc_lit_int_type_at(src, t.start, t.len)
         if sfx >= 0 {
             return tc_set_node_type(idx, sfx)
         }
@@ -1693,9 +1830,9 @@ fn tc_check_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
         return tc_set_node_type(idx, TY_I32)
     }
 
-    if k == NK_FLOAT() {
-        let text = node_token_text(src, toks, nodes, idx)
-        let sfx = tc_lit_float_type(text)
+    if k == NK_FLOAT {
+        let t = toks[nd.tok]
+        let sfx = tc_lit_float_type_at(src, t.start, t.len)
         if sfx >= 0 {
             return tc_set_node_type(idx, sfx)
         }
@@ -1705,113 +1842,113 @@ fn tc_check_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
         return tc_set_node_type(idx, TY_F32)
     }
 
-    if k == NK_STR() {
+    if k == NK_STR {
         return tc_set_node_type(idx, TY_STR)
     }
 
-    if k == NK_STR_FMT() {
+    if k == NK_STR_FMT {
         let cur = nd.a
         loop cur >= 0 {
-            tc_check_expr(src, toks, nodes, cur, -1)
+            tc_check_expr(env, src, toks, nodes, cur, -1)
             cur = nodes[cur].next
         }
         return tc_set_node_type(idx, TY_STR)
     }
 
-    if k == NK_BOOL() {
+    if k == NK_BOOL {
         return tc_set_node_type(idx, TY_BOOL)
     }
 
-    if k == NK_NIL() {
+    if k == NK_NIL {
         return tc_set_node_type(idx, TY_NIL)
     }
 
-    if k == NK_IDENT() {
+    if k == NK_IDENT {
         let name = node_token_text(src, toks, nodes, idx)
-        let sid = tc_find_sym(name)
+        let sid = tc_find_sym(env, name)
         if sid >= 0 {
-            if sid < tc_capture_base && tc_syms[sid].depth > 0 {
-                tc_capture_types[nd.tok] = tc_syms[sid].ty
+            if sid < env.capture_base && env.syms[sid].depth > 0 {
+                tc_capture_types[nd.tok] = env.syms[sid].ty
             }
-            return tc_set_node_type(idx, tc_syms[sid].ty)
+            return tc_set_node_type(idx, env.syms[sid].ty)
         }
         let fid = tc_find_fn_overload(name, -1, -1, false)
         if fid >= 0 {
-            tc_require(fid)
-            return tc_set_node_type(idx, tc_fn_type_from_info(fid))
+            tc_require(env, fid)
+            return tc_set_node_type(idx, tc_fn_type_from_info_in(env, fid))
         }
         // Bare enum type name is allowed as LHS of `Enum.member`.
         let eid = tc_find_enum(name)
         if eid >= 0 {
             return tc_set_node_type(idx, tc_enums[eid].ty)
         }
-        tc_err_node(toks, nodes, idx, "undefined identifier: " + name)
+        tc_err_node(env, toks, nodes, idx, "undefined identifier: " + name)
         return tc_set_node_type(idx, TY_ERR)
     }
 
-    if k == NK_UNARY() {
+    if k == NK_UNARY {
         let op = node_token_text(src, toks, nodes, idx)
         if op == "!" {
-            let ot = tc_strip_ref(tc_check_expr(src, toks, nodes, nd.a, TY_BOOL))
+            let ot = tc_strip_ref(tc_check_expr(env, src, toks, nodes, nd.a, TY_BOOL))
             if ot != TY_ERR && ot != TY_BOOL {
-                tc_err_node(toks, nodes, idx, "logical '!' requires bool operand")
+                tc_err_node(env, toks, nodes, idx, "logical '!' requires bool operand")
                 return tc_set_node_type(idx, TY_ERR)
             }
             return tc_set_node_type(idx, TY_BOOL)
         }
         if op == "~" {
-            let ot = tc_lower_enum(tc_check_expr(src, toks, nodes, nd.a, expected_ty))
+            let ot = tc_lower_enum(tc_check_expr(env, src, toks, nodes, nd.a, expected_ty))
             if ot != TY_ERR && !tc_is_int(ot) {
-                tc_err_node(toks, nodes, idx, "bitwise '~' requires integer operand")
+                tc_err_node(env, toks, nodes, idx, "bitwise '~' requires integer operand")
                 return tc_set_node_type(idx, TY_ERR)
             }
             return tc_set_node_type(idx, ot)
         }
         if op == "-" {
-            let ot = tc_lower_enum(tc_check_expr(src, toks, nodes, nd.a, expected_ty))
+            let ot = tc_lower_enum(tc_check_expr(env, src, toks, nodes, nd.a, expected_ty))
             if ot != TY_ERR && !tc_is_numeric(ot) {
-                tc_err_node(toks, nodes, idx, "unary '-' requires numeric operand")
+                tc_err_node(env, toks, nodes, idx, "unary '-' requires numeric operand")
                 return tc_set_node_type(idx, TY_ERR)
             }
             return tc_set_node_type(idx, ot)
         }
         if op == "ref" {
-            let ot = tc_check_expr(src, toks, nodes, nd.a, -1)
-            if nodes[nd.a].kind == NK_IDENT() {
+            let ot = tc_check_expr(env, src, toks, nodes, nd.a, -1)
+            if nodes[nd.a].kind == NK_IDENT {
                 let name = node_token_text(src, toks, nodes, nd.a)
-                let sid = tc_find_sym(name)
-                if sid >= 0 && tc_syms[sid].is_lit != 0 {
-                    tc_err_node(toks, nodes, idx, "cannot take ref of lit constant")
+                let sid = tc_find_sym(env, name)
+                if sid >= 0 && env.syms[sid].is_lit != 0 {
+                    tc_err_node(env, toks, nodes, idx, "cannot take ref of lit constant")
                 }
             }
-            return tc_set_node_type(idx, tc_intern_ref(ot))
+            return tc_set_node_type(idx, tc_intern_ref_in(env, ot))
         }
         if op == "await" {
-            let ot = tc_check_expr(src, toks, nodes, nd.a, -1)
+            let ot = tc_check_expr(env, src, toks, nodes, nd.a, -1)
             return tc_set_node_type(idx, ot)
         }
         return tc_set_node_type(idx, TY_ERR)
     }
 
-    if k == NK_BINARY() {
-        return tc_check_binary(src, toks, nodes, idx, expected_ty)
+    if k == NK_BINARY {
+        return tc_check_binary(env, src, toks, nodes, idx, expected_ty)
     }
 
-    if k == NK_ASSIGN() {
+    if k == NK_ASSIGN {
         let op = node_token_text(src, toks, nodes, idx)
-        let lty = tc_check_expr(src, toks, nodes, nd.a, -1)
-        let ok_lv = tc_check_lvalue(src, toks, nodes, nd.a)
+        let lty = tc_check_expr(env, src, toks, nodes, nd.a, -1)
+        let ok_lv = tc_check_lvalue(env, src, toks, nodes, nd.a)
         let exp_r = lty
         if op != "=" {
             exp_r = tc_strip_ref(lty)
         }
-        let rty = tc_check_expr(src, toks, nodes, nd.b, exp_r)
+        let rty = tc_check_expr(env, src, toks, nodes, nd.b, exp_r)
         if !ok_lv || lty == TY_ERR || rty == TY_ERR {
             return tc_set_node_type(idx, TY_ERR)
         }
         if op == "=" {
             if !tc_type_assignable(lty, rty) {
-                tc_err_node(toks, nodes, idx, "assignment type mismatch: want " + tc_type_name(lty) + " got " + tc_type_name(rty))
+                tc_err_node(env, toks, nodes, idx, "assignment type mismatch: want " + tc_type_name(lty) + " got " + tc_type_name(rty))
                 return tc_set_node_type(idx, TY_ERR)
             }
             return tc_set_node_type(idx, lty)
@@ -1823,14 +1960,14 @@ fn tc_check_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
         }
         if op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" {
             if !tc_is_numeric(ul) || !tc_is_numeric(ur) {
-                tc_err_node(toks, nodes, idx, "compound assignment '" + op + "' requires numeric operands")
+                tc_err_node(env, toks, nodes, idx, "compound assignment '" + op + "' requires numeric operands")
                 return tc_set_node_type(idx, TY_ERR)
             }
             return tc_set_node_type(idx, ul)
         }
         if op == "&=" || op == "|=" || op == "^=" || op == "<<=" || op == ">>=" {
             if !tc_is_int(ul) || !tc_is_int(ur) {
-                tc_err_node(toks, nodes, idx, "compound assignment '" + op + "' requires integer operands")
+                tc_err_node(env, toks, nodes, idx, "compound assignment '" + op + "' requires integer operands")
                 return tc_set_node_type(idx, TY_ERR)
             }
             return tc_set_node_type(idx, ul)
@@ -1838,9 +1975,9 @@ fn tc_check_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
         return tc_set_node_type(idx, TY_ERR)
     }
 
-    if k == NK_CAST() {
-        let dst = tc_resolve_type_label(src, toks, nodes, nd.b)
-        let st = tc_strip_ref(tc_check_expr(src, toks, nodes, nd.a, -1))
+    if k == NK_CAST {
+        let dst = tc_resolve_type_label(env, src, toks, nodes, nd.b)
+        let st = tc_strip_ref(tc_check_expr(env, src, toks, nodes, nd.a, -1))
         if st == TY_ERR || dst == TY_ERR {
             return tc_set_node_type(idx, dst)
         }
@@ -1850,27 +1987,27 @@ fn tc_check_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
             (tc_is_numeric(tc_lower_enum(st)) && tc_is_numeric(dst)) ||
             (tc_is_enum(dst) && tc_is_int(tc_lower_enum(st)))
         if !ok_cast {
-            tc_err_node(toks, nodes, idx, "invalid cast from " + tc_type_name(st) + " to " + tc_type_name(dst))
+            tc_err_node(env, toks, nodes, idx, "invalid cast from " + tc_type_name(st) + " to " + tc_type_name(dst))
         }
         return tc_set_node_type(idx, dst)
     }
 
-    if k == NK_MEMBER() {
+    if k == NK_MEMBER {
         let fname = tok_text(src, toks[nd.b])
-        if nodes[nd.a].kind == NK_IDENT() {
+        if nodes[nd.a].kind == NK_IDENT {
             let obj_name = node_token_text(src, toks, nodes, nd.a)
             let eid = tc_find_enum(obj_name)
-            if eid >= 0 && tc_find_sym(obj_name) < 0 {
+            if eid >= 0 && tc_find_sym(env, obj_name) < 0 {
                 let mid = tc_find_enum_mem(eid, fname)
                 if mid < 0 {
-                    tc_err_node(toks, nodes, idx, "unknown enum member: " + obj_name + "." + fname)
+                    tc_err_node(env, toks, nodes, idx, "unknown enum member: " + obj_name + "." + fname)
                     return tc_set_node_type(idx, TY_ERR)
                 }
                 tc_set_node_type(nd.a, tc_enums[eid].ty)
                 return tc_set_node_type(idx, tc_enums[eid].ty)
             }
         }
-        let obj_ty = tc_strip_ref(tc_check_expr(src, toks, nodes, nd.a, -1))
+        let obj_ty = tc_strip_ref(tc_check_expr(env, src, toks, nodes, nd.a, -1))
         if obj_ty == TY_ERR {
             return tc_set_node_type(idx, TY_ERR)
         }
@@ -1884,58 +2021,58 @@ fn tc_check_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
             let sid = tc_struct_id(obj_ty)
             let fid = tc_find_field(sid, fname)
             if fid < 0 {
-                tc_err_node(toks, nodes, idx, "unknown field '" + fname + "' on struct " + tc_structs[sid].name)
+                tc_err_node(env, toks, nodes, idx, "unknown field '" + fname + "' on struct " + tc_structs[sid].name)
                 return tc_set_node_type(idx, TY_ERR)
             }
             return tc_set_node_type(idx, tc_fields[tc_structs[sid].field_start + fid].ty)
         }
-        tc_err_node(toks, nodes, idx, "type " + tc_type_name(obj_ty) + " has no member '" + fname + "'")
+        tc_err_node(env, toks, nodes, idx, "type " + tc_type_name(obj_ty) + " has no member '" + fname + "'")
         return tc_set_node_type(idx, TY_ERR)
     }
 
-    if k == NK_INDEX() {
-        let tbl_ty = tc_strip_ref(tc_check_expr(src, toks, nodes, nd.a, -1))
+    if k == NK_INDEX {
+        let tbl_ty = tc_strip_ref(tc_check_expr(env, src, toks, nodes, nd.a, -1))
         if tbl_ty == TY_ERR {
-            tc_check_expr(src, toks, nodes, nd.b, -1)
+            tc_check_expr(env, src, toks, nodes, nd.b, -1)
             return tc_set_node_type(idx, TY_ERR)
         }
         if tc_is_array(tbl_ty) {
-            let it = tc_lower_enum(tc_check_expr(src, toks, nodes, nd.b, TY_I32))
+            let it = tc_lower_enum(tc_check_expr(env, src, toks, nodes, nd.b, TY_I32))
             if it != TY_ERR && !tc_is_int(it) {
-                tc_err_node(toks, nodes, nd.b, "array index must be integer")
+                tc_err_node(env, toks, nodes, nd.b, "array index must be integer")
             }
             return tc_set_node_type(idx, tc_types[tbl_ty].a)
         }
         if tbl_ty == TY_STR {
-            let it = tc_lower_enum(tc_check_expr(src, toks, nodes, nd.b, TY_I32))
+            let it = tc_lower_enum(tc_check_expr(env, src, toks, nodes, nd.b, TY_I32))
             if it != TY_ERR && !tc_is_int(it) {
-                tc_err_node(toks, nodes, nd.b, "string index must be integer")
+                tc_err_node(env, toks, nodes, nd.b, "string index must be integer")
             }
             return tc_set_node_type(idx, TY_I32)
         }
         if tc_is_dict(tbl_ty) {
             let kt = tc_types[tbl_ty].a
             let vt = tc_types[tbl_ty].b
-            let it = tc_check_expr(src, toks, nodes, nd.b, kt)
+            let it = tc_check_expr(env, src, toks, nodes, nd.b, kt)
             if !tc_type_assignable(kt, it) {
-                tc_err_node(toks, nodes, nd.b, "dict key type mismatch: want " + tc_type_name(kt) + " got " + tc_type_name(it))
+                tc_err_node(env, toks, nodes, nd.b, "dict key type mismatch: want " + tc_type_name(kt) + " got " + tc_type_name(it))
             }
             return tc_set_node_type(idx, vt)
         }
-        tc_check_expr(src, toks, nodes, nd.b, -1)
-        tc_err_node(toks, nodes, nd.a, "cannot index type " + tc_type_name(tbl_ty))
+        tc_check_expr(env, src, toks, nodes, nd.b, -1)
+        tc_err_node(env, toks, nodes, nd.a, "cannot index type " + tc_type_name(tbl_ty))
         return tc_set_node_type(idx, TY_ERR)
     }
 
-    if k == NK_CALL() {
-        return tc_check_call(src, toks, nodes, idx, expected_ty)
+    if k == NK_CALL {
+        return tc_check_call(env, src, toks, nodes, idx, expected_ty)
     }
 
-    if k == NK_DESIG() {
+    if k == NK_DESIG {
         let sname = tok_text(src, toks[nd.a])
         let sid = tc_find_struct(sname)
         if sid < 0 {
-            tc_err_node(toks, nodes, idx, "unknown struct: " + sname)
+            tc_err_node(env, toks, nodes, idx, "unknown struct: " + sname)
             return tc_set_node_type(idx, TY_ERR)
         }
         let st = tc_structs[sid]
@@ -1946,13 +2083,13 @@ fn tc_check_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
             if nd.d == 1 {
                 // positional
                 if fi >= st.field_count {
-                    tc_err_node(toks, nodes, cur, "too many positional fields for struct " + sname)
-                    tc_check_expr(src, toks, nodes, fn_nd.b, -1)
+                    tc_err_node(env, toks, nodes, cur, "too many positional fields for struct " + sname)
+                    tc_check_expr(env, src, toks, nodes, fn_nd.b, -1)
                 } else {
                     let fty = tc_fields[st.field_start + fi].ty
-                    let vt = tc_check_expr(src, toks, nodes, fn_nd.b, fty)
+                    let vt = tc_check_expr(env, src, toks, nodes, fn_nd.b, fty)
                     if !tc_type_assignable(fty, vt) {
-                        tc_err_node(toks, nodes, cur, "struct field type mismatch for " + sname)
+                        tc_err_node(env, toks, nodes, cur, "struct field type mismatch for " + sname)
                     }
                 }
             } else {
@@ -1960,13 +2097,13 @@ fn tc_check_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
                 let fname = tok_text(src, toks[fn_nd.a])
                 let idx_f = tc_find_field(sid, fname)
                 if idx_f < 0 {
-                    tc_err_node(toks, nodes, cur, "unknown field '" + fname + "' in struct " + sname)
-                    tc_check_expr(src, toks, nodes, fn_nd.b, -1)
+                    tc_err_node(env, toks, nodes, cur, "unknown field '" + fname + "' in struct " + sname)
+                    tc_check_expr(env, src, toks, nodes, fn_nd.b, -1)
                 } else {
                     let fty = tc_fields[st.field_start + idx_f].ty
-                    let vt = tc_check_expr(src, toks, nodes, fn_nd.b, fty)
+                    let vt = tc_check_expr(env, src, toks, nodes, fn_nd.b, fty)
                     if !tc_type_assignable(fty, vt) {
-                        tc_err_node(toks, nodes, cur, "field '" + fname + "' type mismatch: want " + tc_type_name(fty) + " got " + tc_type_name(vt))
+                        tc_err_node(env, toks, nodes, cur, "field '" + fname + "' type mismatch: want " + tc_type_name(fty) + " got " + tc_type_name(vt))
                     }
                 }
             }
@@ -1976,7 +2113,7 @@ fn tc_check_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
         return tc_set_node_type(idx, st.ty)
     }
 
-    if k == NK_ARRAY_LIT() {
+    if k == NK_ARRAY_LIT {
         let count = nd.b
         let exp_elem = -1
         if expected_ty >= 0 && tc_is_array(expected_ty) {
@@ -1984,49 +2121,49 @@ fn tc_check_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
         }
         if count == 0 {
             if exp_elem >= 0 {
-                return tc_set_node_type(idx, tc_intern_array(exp_elem))
+                return tc_set_node_type(idx, tc_intern_array(env, exp_elem))
             }
-            tc_err_node(toks, nodes, idx, "empty array literal requires a target array type")
-            return tc_set_node_type(idx, tc_intern_array(TY_ANY))
+            tc_err_node(env, toks, nodes, idx, "empty array literal requires a target array type")
+            return tc_set_node_type(idx, tc_intern_array(env, TY_ANY))
         }
         let elem_ty = exp_elem
         let cur = nd.a
         let first = true
         loop cur >= 0 {
-            let et = tc_check_expr(src, toks, nodes, cur, elem_ty)
+            let et = tc_check_expr(env, src, toks, nodes, cur, elem_ty)
             if first {
                 first = false
                 if elem_ty < 0 {
                     elem_ty = et
                 } else if !tc_type_assignable(elem_ty, et) {
-                    tc_err_node(toks, nodes, cur, "array element type mismatch: want " + tc_type_name(elem_ty) + " got " + tc_type_name(et))
+                    tc_err_node(env, toks, nodes, cur, "array element type mismatch: want " + tc_type_name(elem_ty) + " got " + tc_type_name(et))
                 }
             } else if elem_ty >= 0 && !tc_type_assignable(elem_ty, et) {
-                tc_err_node(toks, nodes, cur, "array element type mismatch: want " + tc_type_name(elem_ty) + " got " + tc_type_name(et))
+                tc_err_node(env, toks, nodes, cur, "array element type mismatch: want " + tc_type_name(elem_ty) + " got " + tc_type_name(et))
             }
             cur = nodes[cur].next
         }
-        return tc_set_node_type(idx, tc_intern_array(elem_ty))
+        return tc_set_node_type(idx, tc_intern_array(env, elem_ty))
     }
 
-    if k == NK_CONTAINER_CTOR() {
-        let cty = tc_resolve_type_label(src, toks, nodes, nd.a)
-        let nt = tc_lower_enum(tc_check_expr(src, toks, nodes, nd.b, TY_I32))
+    if k == NK_CONTAINER_CTOR {
+        let cty = tc_resolve_type_label(env, src, toks, nodes, nd.a)
+        let nt = tc_lower_enum(tc_check_expr(env, src, toks, nodes, nd.b, TY_I32))
         if nt != TY_ERR && !tc_is_int(nt) {
-            tc_err_node(toks, nodes, nd.b, "container size must be an integer")
+            tc_err_node(env, toks, nodes, nd.b, "container size must be an integer")
         }
         return tc_set_node_type(idx, cty)
     }
 
-    if k == NK_BLOCK_EXPR() {
+    if k == NK_BLOCK_EXPR {
         let exp_fn = -1
         if expected_ty >= 0 && tc_is_fn(expected_ty) {
             exp_fn = tc_strip_ref(expected_ty)
         }
         let pcount = nd.b
         let pts = [i32](pcount + 1)
-        let saved_syms = tc_sym_count
-        tc_scope_depth = tc_scope_depth + 1
+        let saved_syms = env.sym_count
+        env.scope_depth = env.scope_depth + 1
         let cur_p = nd.a
         let pi = 0
         loop cur_p >= 0 {
@@ -2034,217 +2171,217 @@ fn tc_check_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
             let pname = tok_text(src, toks[pn.a])
             let pty = TY_ANY
             if pn.b >= 0 {
-                pty = tc_resolve_type_label(src, toks, nodes, pn.b)
+                pty = tc_resolve_type_label(env, src, toks, nodes, pn.b)
             } else if exp_fn >= 0 && pi < tc_types[exp_fn].b {
                 pty = tc_fn_type_params[tc_types[exp_fn].a + pi]
             }
             pts[pi] = pty
-            tc_push_sym(pname, pty, 0, tc_is_ref(pty) as i32)
+            tc_push_sym(env, pname, pty, 0, tc_is_ref(pty) as i32)
             cur_p = pn.next
             pi = pi + 1
         }
         let ret_ty = TY_VOID
         if nd.c >= 0 {
-            ret_ty = tc_resolve_type_label(src, toks, nodes, nd.c)
+            ret_ty = tc_resolve_type_label(env, src, toks, nodes, nd.c)
         } else if exp_fn >= 0 {
             ret_ty = tc_types[exp_fn].c
         }
-        let saved_in_fn = tc_in_fn
-        let saved_ret = tc_cur_ret_ty
-        let saved_loop = tc_loop_depth
-        tc_in_fn = true
-        tc_cur_ret_ty = ret_ty
-        tc_loop_depth = 0
-        let outer = tc_capture_base
-        tc_capture_base = saved_syms
-        tc_check_block(src, toks, nodes, nd.d)
-        tc_capture_base = outer
-        tc_in_fn = saved_in_fn
-        tc_cur_ret_ty = saved_ret
-        tc_loop_depth = saved_loop
-        tc_pop_scope(saved_syms)
-        return tc_set_node_type(idx, tc_intern_fn(pts, pcount, ret_ty))
+        let saved_in_fn = env.in_fn
+        let saved_ret = env.cur_ret_ty
+        let saved_loop = env.loop_depth
+        env.in_fn = true
+        env.cur_ret_ty = ret_ty
+        env.loop_depth = 0
+        let outer = env.capture_base
+        env.capture_base = saved_syms
+        tc_check_block(env, src, toks, nodes, nd.d)
+        env.capture_base = outer
+        env.in_fn = saved_in_fn
+        env.cur_ret_ty = saved_ret
+        env.loop_depth = saved_loop
+        tc_pop_scope(env, saved_syms)
+        return tc_set_node_type(idx, tc_intern_fn(env, pts, pcount, ret_ty))
     }
 
     return tc_set_node_type(idx, TY_ERR)
 }
 
 // ---- statement checking ---------------------------------------------------
-fn tc_check_block(src: str, toks: [tok], nodes: [node], blk_idx: i32) void {
-    if blk_idx < 0 || nodes[blk_idx].kind != NK_BLOCK() { return }
-    let saved_syms = tc_sym_count
-    tc_scope_depth = tc_scope_depth + 1
+fn tc_check_block(env: ref tc_frame, src: str, toks: [tok], nodes: [node], blk_idx: i32) void {
+    if blk_idx < 0 || nodes[blk_idx].kind != NK_BLOCK { return }
+    let saved_syms = env.sym_count
+    env.scope_depth = env.scope_depth + 1
     let cur = nodes[blk_idx].a
     loop cur >= 0 {
-        tc_check_stmt(src, toks, nodes, cur)
+        tc_check_stmt(env, src, toks, nodes, cur)
         cur = nodes[cur].next
     }
-    tc_pop_scope(saved_syms)
+    tc_pop_scope(env, saved_syms)
 }
 
-fn tc_check_var_stmt(src: str, toks: [tok], nodes: [node], idx: i32) void {
+fn tc_check_var_stmt(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32) void {
     let nd = nodes[idx]
     let name = tok_text(src, toks[nd.a])
     let is_lit = 0
-    if nd.kind == NK_LIT() { is_lit = 1 }
+    if nd.kind == NK_LIT { is_lit = 1 }
     let is_ref = nd.d
 
     let ann_ty = -1
     if nd.c >= 0 {
-        ann_ty = tc_resolve_type_label(src, toks, nodes, nd.c)
+        ann_ty = tc_resolve_type_label(env, src, toks, nodes, nd.c)
     }
 
     if is_lit == 1 {
         if nd.b < 0 {
-            tc_err_node(toks, nodes, idx, "lit requires an initializer: " + name)
-            tc_push_sym(name, TY_ERR, 1, 0)
+            tc_err_node(env, toks, nodes, idx, "lit requires an initializer: " + name)
+            tc_push_sym(env, name, TY_ERR, 1, 0)
             return
         }
-        let cv = tc_eval_const_expr(src, toks, nodes, nd.b, ann_ty)
+        let cv = tc_eval_const_expr(env, src, toks, nodes, nd.b, ann_ty)
         let final_ty = cv.ty
         if ann_ty >= 0 {
             if cv.ok && !tc_type_assignable(ann_ty, cv.ty) {
-                tc_err_node(toks, nodes, idx, "lit type mismatch for " + name + ": want " + tc_type_name(ann_ty) + " got " + tc_type_name(cv.ty))
+                tc_err_node(env, toks, nodes, idx, "lit type mismatch for " + name + ": want " + tc_type_name(ann_ty) + " got " + tc_type_name(cv.ty))
             }
             final_ty = ann_ty
         }
-        let sym_i = tc_push_sym(name, final_ty, 1, 0)
-        tc_syms[sym_i].const_kind = cv.kind
-        tc_syms[sym_i].const_i64 = cv.iv
-        tc_syms[sym_i].const_f64 = cv.fv
-        tc_syms[sym_i].const_str = cv.sv
-        tc_syms[sym_i].const_bool = cv.bv
+        let sym_i = tc_push_sym(env, name, final_ty, 1, 0)
+        env.syms[sym_i].const_kind = cv.kind
+        env.syms[sym_i].const_i64 = cv.iv
+        env.syms[sym_i].const_f64 = cv.fv
+        env.syms[sym_i].const_str = cv.sv
+        env.syms[sym_i].const_bool = cv.bv
         tc_set_node_type(idx, final_ty)
         return
     }
 
     if nd.b < 0 {
         if ann_ty < 0 {
-            tc_err_node(toks, nodes, idx, "variable requires a type or initializer: " + name)
+            tc_err_node(env, toks, nodes, idx, "variable requires a type or initializer: " + name)
             ann_ty = TY_ERR
         }
         let vt = ann_ty
-        if is_ref == 1 { vt = tc_intern_ref(vt) }
-        tc_push_sym(name, vt, 0, is_ref)
+        if is_ref == 1 { vt = tc_intern_ref_in(env, vt) }
+        tc_push_sym(env, name, vt, 0, is_ref)
         tc_set_node_type(idx, vt)
         return
     }
 
-    let vt = tc_check_expr(src, toks, nodes, nd.b, ann_ty)
+    let vt = tc_check_expr(env, src, toks, nodes, nd.b, ann_ty)
     let final_ty = vt
     if ann_ty >= 0 {
         if !tc_type_assignable(ann_ty, vt) {
-            tc_err_node(toks, nodes, idx, "variable type mismatch for " + name + ": want " + tc_type_name(ann_ty) + " got " + tc_type_name(vt))
+            tc_err_node(env, toks, nodes, idx, "variable type mismatch for " + name + ": want " + tc_type_name(ann_ty) + " got " + tc_type_name(vt))
         }
         final_ty = ann_ty
     }
     if is_ref == 1 {
-        final_ty = tc_intern_ref(final_ty)
+        final_ty = tc_intern_ref_in(env, final_ty)
     }
-    let binding = tc_push_sym(name, final_ty, 0, is_ref)
-    if nodes[nd.b].kind == NK_BLOCK_EXPR() && tc_is_fn(vt) {
-        tc_syms[binding].closure_token = nd.a
+    let binding = tc_push_sym(env, name, final_ty, 0, is_ref)
+    if nodes[nd.b].kind == NK_BLOCK_EXPR && tc_is_fn(vt) {
+        env.syms[binding].closure_token = nd.a
         tc_closures[nd.a] = vt
     }
     tc_set_node_type(idx, final_ty)
 }
 
-fn tc_check_stmt(src: str, toks: [tok], nodes: [node], idx: i32) void {
+fn tc_check_stmt(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32) void {
     if idx < 0 || idx >= nodes.len { return }
     let nd = nodes[idx]
     let k = nd.kind
 
-    if k == NK_BLOCK() {
-        tc_check_block(src, toks, nodes, idx)
+    if k == NK_BLOCK {
+        tc_check_block(env, src, toks, nodes, idx)
         return
     }
 
-    if k == NK_LET() || k == NK_LIT() {
-        tc_check_var_stmt(src, toks, nodes, idx)
+    if k == NK_LET || k == NK_LIT {
+        tc_check_var_stmt(env, src, toks, nodes, idx)
         return
     }
 
-    if k == NK_EXPR() {
-        tc_check_expr(src, toks, nodes, nd.a, -1)
+    if k == NK_EXPR {
+        tc_check_expr(env, src, toks, nodes, nd.a, -1)
         return
     }
 
-    if k == NK_RETURN() {
-        if !tc_in_fn {
-            tc_err_node(toks, nodes, idx, "return statement outside function")
+    if k == NK_RETURN {
+        if !env.in_fn {
+            tc_err_node(env, toks, nodes, idx, "return statement outside function")
             return
         }
         if nd.a < 0 {
-            if tc_cur_ret_ty != TY_VOID && tc_cur_ret_ty != TY_ERR {
-                tc_err_node(toks, nodes, idx, "non-void function must return a value of type " + tc_type_name(tc_cur_ret_ty))
+            if env.cur_ret_ty != TY_VOID && env.cur_ret_ty != TY_ERR {
+                tc_err_node(env, toks, nodes, idx, "non-void function must return a value of type " + tc_type_name(env.cur_ret_ty))
             }
             return
         }
-        if tc_cur_ret_ty == TY_VOID {
-            tc_check_expr(src, toks, nodes, nd.a, -1)
-            tc_err_node(toks, nodes, idx, "void function cannot return a value")
+        if env.cur_ret_ty == TY_VOID {
+            tc_check_expr(env, src, toks, nodes, nd.a, -1)
+            tc_err_node(env, toks, nodes, idx, "void function cannot return a value")
             return
         }
-        let vt = tc_check_expr(src, toks, nodes, nd.a, tc_cur_ret_ty)
-        if !tc_type_assignable(tc_cur_ret_ty, vt) {
-            tc_err_node(toks, nodes, idx, "return type mismatch: want " + tc_type_name(tc_cur_ret_ty) + " got " + tc_type_name(vt))
+        let vt = tc_check_expr(env, src, toks, nodes, nd.a, env.cur_ret_ty)
+        if !tc_type_assignable(env.cur_ret_ty, vt) {
+            tc_err_node(env, toks, nodes, idx, "return type mismatch: want " + tc_type_name(env.cur_ret_ty) + " got " + tc_type_name(vt))
         }
         return
     }
 
-    if k == NK_IF() {
+    if k == NK_IF {
         // Iterative walk over `else if` chains to keep host recursion shallow.
         let cur = idx
         loop cur >= 0 {
             let inf = nodes[cur]
-            if inf.kind == NK_IF() {
-                let ct = tc_strip_ref(tc_check_expr(src, toks, nodes, inf.a, TY_BOOL))
+            if inf.kind == NK_IF {
+                let ct = tc_strip_ref(tc_check_expr(env, src, toks, nodes, inf.a, TY_BOOL))
                 if ct != TY_ERR && ct != TY_BOOL {
-                    tc_err_node(toks, nodes, inf.a, "if condition must be bool")
+                    tc_err_node(env, toks, nodes, inf.a, "if condition must be bool")
                 }
-                tc_check_block(src, toks, nodes, inf.b)
+                tc_check_block(env, src, toks, nodes, inf.b)
                 cur = inf.c
             } else {
-                tc_check_block(src, toks, nodes, cur)
+                tc_check_block(env, src, toks, nodes, cur)
                 cur = -1
             }
         }
         return
     }
 
-    if k == NK_LOOP() {
+    if k == NK_LOOP {
         if nd.c == 0 {
-            let ct = tc_strip_ref(tc_check_expr(src, toks, nodes, nd.a, TY_BOOL))
+            let ct = tc_strip_ref(tc_check_expr(env, src, toks, nodes, nd.a, TY_BOOL))
             if ct != TY_ERR && ct != TY_BOOL {
-                tc_err_node(toks, nodes, nd.a, "loop condition must be bool")
+                tc_err_node(env, toks, nodes, nd.a, "loop condition must be bool")
             }
-            tc_loop_depth = tc_loop_depth + 1
-            tc_check_block(src, toks, nodes, nd.b)
-            tc_loop_depth = tc_loop_depth - 1
+            env.loop_depth = env.loop_depth + 1
+            tc_check_block(env, src, toks, nodes, nd.b)
+            env.loop_depth = env.loop_depth - 1
         } else {
-            tc_loop_depth = tc_loop_depth + 1
-            tc_check_block(src, toks, nodes, nd.b)
-            tc_loop_depth = tc_loop_depth - 1
-            let ct = tc_strip_ref(tc_check_expr(src, toks, nodes, nd.a, TY_BOOL))
+            env.loop_depth = env.loop_depth + 1
+            tc_check_block(env, src, toks, nodes, nd.b)
+            env.loop_depth = env.loop_depth - 1
+            let ct = tc_strip_ref(tc_check_expr(env, src, toks, nodes, nd.a, TY_BOOL))
             if ct != TY_ERR && ct != TY_BOOL {
-                tc_err_node(toks, nodes, nd.a, "do..loop condition must be bool")
+                tc_err_node(env, toks, nodes, nd.a, "do..loop condition must be bool")
             }
         }
         return
     }
 
-    if k == NK_FOR() {
+    if k == NK_FOR {
         let vname = tok_text(src, toks[nd.a])
         let elem_ty = TY_I32
         if nd.c >= 0 {
             // range: for i in from to to_expr
-            let ft = tc_lower_enum(tc_check_expr(src, toks, nodes, nd.b, TY_I32))
-            let tt = tc_lower_enum(tc_check_expr(src, toks, nodes, nd.c, ft))
+            let ft = tc_lower_enum(tc_check_expr(env, src, toks, nodes, nd.b, TY_I32))
+            let tt = tc_lower_enum(tc_check_expr(env, src, toks, nodes, nd.c, ft))
             if ft != TY_ERR && !tc_is_int(ft) {
-                tc_err_node(toks, nodes, nd.b, "for range start must be integer")
+                tc_err_node(env, toks, nodes, nd.b, "for range start must be integer")
             }
             if tt != TY_ERR && !tc_is_int(tt) {
-                tc_err_node(toks, nodes, nd.c, "for range end must be integer")
+                tc_err_node(env, toks, nodes, nd.c, "for range end must be integer")
             }
             elem_ty = tc_num_upgrade(ft, tt)
             if !tc_is_int(elem_ty) {
@@ -2252,7 +2389,7 @@ fn tc_check_stmt(src: str, toks: [tok], nodes: [node], idx: i32) void {
             }
         } else {
             // iterable: array, str, dict, set, or iterator struct with next(it): bool + value
-            let it = tc_strip_ref(tc_check_expr(src, toks, nodes, nd.b, -1))
+            let it = tc_strip_ref(tc_check_expr(env, src, toks, nodes, nd.b, -1))
             if it == TY_STR {
                 elem_ty = TY_I32
             } else if tc_is_array(it) || tc_is_set(it) || tc_is_dict(it) {
@@ -2261,44 +2398,44 @@ fn tc_check_stmt(src: str, toks: [tok], nodes: [node], idx: i32) void {
                 let sid = tc_struct_id(it)
                 let nf = tc_find_fn_overload("next", 1, it, true)
                 let vf = tc_find_field(sid, "value")
-                tc_require(nf)
+                tc_require(env, nf)
                 if nf < 0 || tc_fns[nf].ret_ty != TY_BOOL {
-                    tc_err_node(toks, nodes, nd.b, "iterator struct requires fn next(it) bool")
+                    tc_err_node(env, toks, nodes, nd.b, "iterator struct requires fn next(it) bool")
                     elem_ty = TY_ERR
                 } else if vf < 0 {
-                    tc_err_node(toks, nodes, nd.b, "iterator struct requires a 'value' field")
+                    tc_err_node(env, toks, nodes, nd.b, "iterator struct requires a 'value' field")
                     elem_ty = TY_ERR
                 } else {
                     elem_ty = tc_fields[tc_structs[sid].field_start + vf].ty
                 }
             } else if it != TY_ERR {
-                tc_err_node(toks, nodes, nd.b, "type " + tc_type_name(it) + " is not iterable")
+                tc_err_node(env, toks, nodes, nd.b, "type " + tc_type_name(it) + " is not iterable")
                 elem_ty = TY_ERR
             } else {
                 elem_ty = TY_ERR
             }
         }
-        let saved_syms = tc_sym_count
-        tc_scope_depth = tc_scope_depth + 1
-        tc_push_sym(vname, elem_ty, 0, 0)
-        tc_loop_depth = tc_loop_depth + 1
-        tc_check_block(src, toks, nodes, nd.d)
-        tc_loop_depth = tc_loop_depth - 1
-        tc_pop_scope(saved_syms)
+        let saved_syms = env.sym_count
+        env.scope_depth = env.scope_depth + 1
+        tc_push_sym(env, vname, elem_ty, 0, 0)
+        env.loop_depth = env.loop_depth + 1
+        tc_check_block(env, src, toks, nodes, nd.d)
+        env.loop_depth = env.loop_depth - 1
+        tc_pop_scope(env, saved_syms)
         return
     }
 
-    if k == NK_BREAK() || k == NK_CONTINUE() {
-        if tc_loop_depth <= 0 {
-            tc_err_node(toks, nodes, idx, "break/continue outside loop")
+    if k == NK_BREAK || k == NK_CONTINUE {
+        if env.loop_depth <= 0 {
+            tc_err_node(env, toks, nodes, idx, "break/continue outside loop")
         }
         return
     }
 
-    if k == NK_ASSERT() {
-        let ct = tc_strip_ref(tc_check_expr(src, toks, nodes, nd.a, TY_BOOL))
+    if k == NK_ASSERT {
+        let ct = tc_strip_ref(tc_check_expr(env, src, toks, nodes, nd.a, TY_BOOL))
         if ct != TY_ERR && ct != TY_BOOL {
-            tc_err_node(toks, nodes, nd.a, "assert condition must be bool")
+            tc_err_node(env, toks, nodes, nd.a, "assert condition must be bool")
         }
         return
     }
@@ -2311,18 +2448,27 @@ let tc_queued = [i32](0)
 let tc_queue = [i32](0)
 let tc_pending = 0
 
-fn tc_require(fid: i32) void {
+fn tc_require(env: ref tc_frame, fid: i32) void {
     if fid < 0 || fid >= tc_queued.len || tc_queued[fid] != 0 { return }
+    if env.parallel {
+        if env.used >= env.dep_end {
+            env.retry = true
+        } else {
+            env.deps[env.used] = fid
+            env.used = env.used + 1
+        }
+        return
+    }
     tc_queued[fid] = 1
     tc_queue[tc_pending] = fid
     tc_pending = tc_pending + 1
 }
 
 fn check_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) i32 {
-    return tc_program(src, toks, nodes, roots, rc, 0)
+    return tc_program(src, toks, nodes, roots, rc, 0, false)
 }
 
-fn tc_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: i32) i32 {
+fn tc_prepare_tables(rc: i32) i32 {
     tc_capture_types = [i32](parse_tok_count() + 8)
     tc_closures = [i32](parse_tok_count() + 8)
     let type_cap = rc * 2 + 128
@@ -2331,36 +2477,33 @@ fn tc_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: 
     tc_reset()
     // Size declaration and node storage from this translation unit. Avoid
     // silently dropping declarations when the SDK and project are linked.
-    if p_nc > tc_node_types.len { tc_node_types = [i32](p_nc) }
+    tc_node_types = [i32](p_nc)
     if rc + 64 > tc_fns.len { tc_fns = [tc_fn_info](rc + 64) }
     if rc + 64 > tc_structs.len { tc_structs = [tc_struct_info](rc + 64) }
     if rc + 64 > tc_enums.len { tc_enums = [tc_enum_info](rc + 64) }
     if rc + 64 > tc_aliases.len { tc_aliases = [tc_alias_info](rc + 64) }
     let cap = rc * 12 + 512
+    if cap < 2048 { cap = 2048 }
     if cap > tc_fn_params.len { tc_fn_params = [tc_param_info](cap) }
     if cap > tc_fields.len { tc_fields = [tc_field_info](cap) }
     if cap > tc_enum_mems.len { tc_enum_mems = [tc_enum_mem](cap) }
-    if cap > tc_syms.len { tc_syms = [tc_sym](cap) }
     if tc_fn_next.len < tc_fns.len { tc_fn_next = [i32](tc_fns.len) }
-    if tc_sym_next.len < tc_syms.len { tc_sym_next = [i32](tc_syms.len) }
-    let ni = 0
-    loop ni < tc_node_types.len && ni < p_nc {
-        tc_node_types[ni] = TY_ERR
-        ni = ni + 1
-    }
-
     tc_struct_next = [i32](rc + 1)
     tc_enum_next = [i32](rc + 1)
     tc_alias_next = [i32](rc + 1)
+    return rc + TC_LOCAL_RESERVE
+}
+
+fn tc_declare_types(env: ref tc_frame, src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) void {
     // Pass 1: register top-level struct, enum, and type alias names.
     let i = 0
     loop i < rc {
         let r = roots[i]
         let nd = nodes[r]
-        if nd.kind == NK_STRUCT() {
+        if nd.kind == NK_STRUCT {
             let name = tok_text(src, toks[nd.a])
             if tc_find_struct(name) >= 0 || tc_find_enum(name) >= 0 || tc_find_alias(name) >= 0 {
-                tc_err_node(toks, nodes, r, "duplicate type name: " + name)
+                tc_err_node(env, toks, nodes, r, "duplicate type name: " + name)
             } else if tc_struct_count < tc_structs.len {
                 let sid = tc_struct_count
                 let ty = tc_alloc_type(TKND_STRUCT, sid, 0, 0, name)
@@ -2370,10 +2513,10 @@ fn tc_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: 
                 tc_struct_heads[bucket] = sid + 1
                 tc_struct_count = sid + 1
             }
-        } else if nd.kind == NK_ENUM() {
+        } else if nd.kind == NK_ENUM {
             let name = tok_text(src, toks[nd.a])
             if tc_find_struct(name) >= 0 || tc_find_enum(name) >= 0 || tc_find_alias(name) >= 0 {
-                tc_err_node(toks, nodes, r, "duplicate type name: " + name)
+                tc_err_node(env, toks, nodes, r, "duplicate type name: " + name)
             } else if tc_enum_count < tc_enums.len {
                 let eid = tc_enum_count
                 let ty = tc_alloc_type(TKND_ENUM, eid, 0, 0, name)
@@ -2383,10 +2526,10 @@ fn tc_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: 
                 tc_enum_heads[bucket] = eid + 1
                 tc_enum_count = eid + 1
             }
-        } else if nd.kind == NK_TYPE_DEF() {
+        } else if nd.kind == NK_TYPE_DEF {
             let name = tok_text(src, toks[nd.a])
             if tc_find_struct(name) >= 0 || tc_find_enum(name) >= 0 || tc_find_alias(name) >= 0 {
-                tc_err_node(toks, nodes, r, "duplicate type name: " + name)
+                tc_err_node(env, toks, nodes, r, "duplicate type name: " + name)
             } else if tc_alias_count < tc_aliases.len {
                 let aid = tc_alias_count
                 tc_aliases[aid] = tc_alias_info { name, TY_ERR, r }
@@ -2398,9 +2541,11 @@ fn tc_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: 
         }
         i = i + 1
     }
+}
 
+fn tc_resolve_enums(env: ref tc_frame, src: str, toks: [tok], nodes: [node]) void {
     // Pass 2: resolve enum underlying types and member values.
-    i = 0
+    let i = 0
     loop i < tc_enum_count {
         let e = tc_enums[i]
         let nd = nodes[e.ast_node]
@@ -2409,7 +2554,7 @@ fn tc_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: 
             let un = tok_text(src, toks[nd.b])
             let p = tc_prim_by_name(un)
             if p < 0 || !tc_is_int(p) {
-                tc_err_node(toks, nodes, e.ast_node, "enum underlying type must be an integer type: " + un)
+                tc_err_node(env, toks, nodes, e.ast_node, "enum underlying type must be an integer type: " + un)
             } else {
                 under_ty = p
             }
@@ -2432,17 +2577,17 @@ fn tc_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: 
                 j = j + 1
             }
             if dup_name {
-                tc_err_node(toks, nodes, cur, "duplicate enum member name: " + mname)
+                tc_err_node(env, toks, nodes, cur, "duplicate enum member name: " + mname)
             }
             let mval = next_val
             if mn.b >= 0 {
-                let cv = tc_eval_enum_expr(src, toks, nodes, mn.b, i, mcount)
+                let cv = tc_eval_enum_expr(env, src, toks, nodes, mn.b, i, mcount)
                 if cv.ok {
                     mval = cv.iv
                 }
             }
             if !tc_int_in_range(mval, under_ty) {
-                tc_err_node(toks, nodes, cur, "enum member value out of range for " + tc_type_name(under_ty))
+                tc_err_node(env, toks, nodes, cur, "enum member value out of range for " + tc_type_name(under_ty))
             }
             // Check duplicate member value.
             let dup_val = false
@@ -2455,7 +2600,7 @@ fn tc_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: 
                 j = j + 1
             }
             if dup_val {
-                tc_err_node(toks, nodes, cur, "duplicate enum member value for " + mname)
+                tc_err_node(env, toks, nodes, cur, "duplicate enum member value for " + mname)
             }
             if tc_enum_mem_count < tc_enum_mems.len {
                 tc_enum_mems[tc_enum_mem_count] = tc_enum_mem { mname, mval }
@@ -2466,26 +2611,28 @@ fn tc_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: 
             cur = mn.next
         }
         if mcount == 0 {
-            tc_err_node(toks, nodes, e.ast_node, "enum must define at least one member")
+            tc_err_node(env, toks, nodes, e.ast_node, "enum must define at least one member")
         }
         tc_enums[i] = tc_enum_info { e.name, e.ty, under_ty, mstart, mcount, e.ast_node }
         i = i + 1
     }
+}
 
+fn tc_resolve_aliases(env: ref tc_frame, src: str, toks: [tok], nodes: [node]) void {
     // Pass 3: resolve type aliases and union types.
-    i = 0
+    let i = 0
     loop i < tc_alias_count {
         let a = tc_aliases[i]
         let nd = nodes[a.ast_node]
         let ty = TY_ERR
         if nd.c == 1 {
-            ty = tc_resolve_type_label(src, toks, nodes, nd.b)
+            ty = tc_resolve_type_label(env, src, toks, nodes, nd.b)
         } else {
             let mems = [i32](nd.c + 1)
             let mi = 0
             let cur = nd.b
             loop cur >= 0 {
-                mems[mi] = tc_resolve_type_label(src, toks, nodes, cur)
+                mems[mi] = tc_resolve_type_label(env, src, toks, nodes, cur)
                 mi = mi + 1
                 cur = nodes[cur].next
             }
@@ -2494,9 +2641,11 @@ fn tc_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: 
         tc_aliases[i] = tc_alias_info { a.name, ty, a.ast_node }
         i = i + 1
     }
+}
 
+fn tc_resolve_fields(env: ref tc_frame, src: str, toks: [tok], nodes: [node]) void {
     // Pass 4a: resolve struct fields.
-    i = 0
+    let i = 0
     loop i < tc_struct_count {
         let s = tc_structs[i]
         let nd = nodes[s.ast_node]
@@ -2506,7 +2655,7 @@ fn tc_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: 
         loop cur >= 0 {
             let fn_nd = nodes[cur]
             let fname = tok_text(src, toks[fn_nd.a])
-            let fty = tc_resolve_type_label(src, toks, nodes, fn_nd.b)
+            let fty = tc_resolve_type_label(env, src, toks, nodes, fn_nd.b)
             let dup = false
             let j = 0
             loop j < fcount {
@@ -2517,28 +2666,74 @@ fn tc_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: 
                 j = j + 1
             }
             if dup {
-                tc_err_node(toks, nodes, cur, "duplicate struct field: " + fname)
+                tc_err_node(env, toks, nodes, cur, "duplicate struct field: " + fname)
             }
-            if tc_field_count < tc_fields.len {
-                tc_fields[tc_field_count] = tc_field_info { fname, fty }
-                tc_field_count = tc_field_count + 1
+            if tc_field_count == tc_fields.len {
+                let more = [tc_field_info](tc_fields.len * 2)
+                for k in 0 to tc_field_count { more[k] = tc_fields[k] }
+                tc_fields = more
             }
+            tc_fields[tc_field_count] = tc_field_info { fname, fty }
+            tc_field_count = tc_field_count + 1
             fcount = fcount + 1
             cur = fn_nd.next
         }
         tc_structs[i] = tc_struct_info { s.name, s.ty, fstart, fcount, s.ast_node }
         i = i + 1
     }
+}
 
+// A container or ref has a fixed handle size. Only plain values and
+// the members of a union need a complete layout before the parent.
+fn tc_field_ready(ty: i32, ready: [bool]) bool {
+    let k = tc_type_kind(ty)
+    if k == TKND_STRUCT { return ready[tc_types[ty].a] }
+    if k != TKND_UNION { return true }
+    let u = tc_types[ty]
+    for i in 0 to u.b {
+        if !tc_field_ready(tc_unions[u.a + i], ready) { return false }
+    }
+    return true
+}
+
+fn tc_value_layouts(env: ref tc_frame, toks: [tok], nodes: [node]) bool {
+    let ready = [bool](tc_struct_count)
+    let pending = tc_struct_count
+    loop pending > 0 {
+        let before = pending
+        let blocked = -1
+        for i in 0 to tc_struct_count {
+            if ready[i] { continue }
+            let s = tc_structs[i]
+            let j = 0
+            loop j < s.field_count && tc_field_ready(tc_fields[s.field_start + j].ty, ready) {
+                j = j + 1
+            }
+            if j < s.field_count {
+                blocked = s.ast_node
+                continue
+            }
+            ready[i] = true
+            pending = pending - 1
+        }
+        if pending == before {
+            tc_err_node(env, toks, nodes, blocked, "recursive struct value layout")
+            return false
+        }
+    }
+    return true
+}
+
+fn tc_declare_functions(env: ref tc_frame, src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: i32) void {
     // Pass 4b: register fn and fn ops signatures.
-    i = 0
+    let i = 0
     loop i < rc {
         let r = roots[i]
         let nd = nodes[r]
-        if nd.kind == NK_FN() || nd.kind == NK_OP_FN() {
+        if nd.kind == NK_FN || nd.kind == NK_OP_FN {
             let name = ""
             let op_text = ""
-            if nd.kind == NK_FN() {
+            if nd.kind == NK_FN {
                 name = tok_text(src, toks[nd.a])
             } else {
                 op_text = tok_text(src, toks[nd.a])
@@ -2551,7 +2746,7 @@ fn tc_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: 
             loop cur >= 0 {
                 let pn = nodes[cur]
                 let pname = tok_text(src, toks[pn.a])
-                let pty = tc_resolve_type_label(src, toks, nodes, pn.b)
+                let pty = tc_resolve_type_label(env, src, toks, nodes, pn.b)
                 let has_def = 0
                 if pn.c >= 0 { has_def = 1 } else { req = req + 1 }
                 if tc_fn_param_count < tc_fn_params.len {
@@ -2563,7 +2758,7 @@ fn tc_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: 
             }
             let ret_ty = TY_VOID
             if nd.c >= 0 {
-                ret_ty = tc_resolve_type_label(src, toks, nodes, nd.c)
+                ret_ty = tc_resolve_type_label(env, src, toks, nodes, nd.c)
             }
             let is_ref = 0
             if nd.d < 0 { is_ref = 1 }
@@ -2582,91 +2777,40 @@ fn tc_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: 
     for fid in 0 to tc_fn_count {
         let f = tc_fns[fid]
         if f.body_node < 0 { continue }
-        if f.op_text.len > 0 || toks[nodes[f.ast_node].tok].start >= sdk { tc_require(fid) }
+        if f.op_text.len > 0 || toks[nodes[f.ast_node].tok].start >= sdk { tc_require(env, fid) }
     }
+}
 
-    // Pass 5: topologically resolve top-level `lit` declarations.
-    let lit_names = [str](rc + 1)
-    let lit_pending = [i32](rc + 1)
-    let lit_total = 0
-    i = 0
-    loop i < rc {
-        let nd = nodes[roots[i]]
-        if nd.kind == NK_LIT() {
-            lit_names[i] = tok_text(src, toks[nd.a])
-            lit_pending[i] = 1
-            lit_total = lit_total + 1
-        } else {
-            lit_names[i] = ""
-            lit_pending[i] = 0
-        }
-        i = i + 1
-    }
-    if lit_total > 0 {
-        let progress = true
-        loop progress {
-            progress = false
-            i = 0
-            loop i < rc {
-                if lit_pending[i] == 1 {
-                    let r = roots[i]
-                    if !tc_expr_uses_pending_lit(src, toks, nodes, nodes[r].b, lit_names, lit_pending, rc) {
-                        tc_check_var_stmt(src, toks, nodes, r)
-                        lit_pending[i] = 0
-                        progress = true
-                    }
-                }
-                i = i + 1
-            }
-        }
-        // Any remaining lit (cycle or unresolved ref) gets checked for diagnostics.
-        i = 0
-        loop i < rc {
-            if lit_pending[i] == 1 {
-                tc_check_var_stmt(src, toks, nodes, roots[i])
-                lit_pending[i] = 0
-            }
-            i = i + 1
-        }
-    }
+fn tc_check_literals(env: ref tc_frame, src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) void {
+    let plan = tc_literal_order(src, toks, nodes, roots, rc)
+    for i in 0 to plan.count { tc_check_var_stmt(env, src, toks, nodes, plan.order[i]) }
+}
 
+fn tc_check_globals(env: ref tc_frame, src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) void {
     // Pass 6a: check top-level let/ref declarations and statements.
-    i = 0
+    let i = 0
     loop i < rc {
         let r = roots[i]
         let k = nodes[r].kind
-        if k != NK_USE() && k != NK_MOD() && k != NK_STRUCT() && k != NK_ENUM() &&
-            k != NK_TYPE_DEF() && k != NK_FN() && k != NK_OP_FN() && k != NK_LIT() {
-            tc_check_stmt(src, toks, nodes, r)
+        if k != NK_USE && k != NK_MOD && k != NK_STRUCT && k != NK_ENUM &&
+            k != NK_TYPE_DEF && k != NK_FN && k != NK_OP_FN && k != NK_LIT {
+            tc_check_stmt(env, src, toks, nodes, r)
         }
         i = i + 1
     }
+}
 
-    // Pass 6b: check user fn and fn ops bodies.
-    i = 0
-    loop i < tc_pending {
-        let f = tc_fns[tc_queue[i]]
-        if f.is_builtin == 0 && f.body_node >= 0 {
-            let saved_syms = tc_sym_count
-            tc_scope_depth = tc_scope_depth + 1
-            let pi = 0
-            loop pi < f.param_count {
-                let p = tc_fn_params[f.param_start + pi]
-                tc_push_sym(p.name, p.ty, 0, tc_is_ref(p.ty) as i32)
-                pi = pi + 1
-            }
-            tc_in_fn = true
-            tc_cur_ret_ty = f.ret_ty
-            tc_loop_depth = 0
-            tc_check_block(src, toks, nodes, f.body_node)
-            tc_in_fn = false
-            tc_cur_ret_ty = TY_VOID
-            tc_loop_depth = 0
-            tc_pop_scope(saved_syms)
-        }
-        i = i + 1
-    }
-
+fn tc_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: i32, parallel: bool) i32 {
+    let env = tc_frame_new(tc_prepare_tables(rc))
+    tc_declare_types(env, src, toks, nodes, roots, rc)
+    tc_resolve_enums(env, src, toks, nodes)
+    tc_resolve_aliases(env, src, toks, nodes)
+    tc_resolve_fields(env, src, toks, nodes)
+    if !tc_value_layouts(env, toks, nodes) { return tc_err_count }
+    tc_declare_functions(env, src, toks, nodes, roots, rc, sdk)
+    tc_check_literals(env, src, toks, nodes, roots, rc)
+    tc_check_globals(env, src, toks, nodes, roots, rc)
+    tc_bodies(env, src, toks, nodes, parallel)
     return tc_err_count
 }
 
@@ -2685,4 +2829,110 @@ fn check_source(src: str) i32 {
         return tc_err_count
     }
     return check_program(src, toks, nodes, roots, rc)
+}
+
+fn tc_body(env: ref tc_frame, src: str, toks: [tok], nodes: [node], fid: i32) void {
+    let f = tc_fns[fid]
+    if f.is_builtin != 0 || f.body_node < 0 { return }
+    let saved = env.sym_count
+    env.scope_depth = env.scope_depth + 1
+    for pi in 0 to f.param_count {
+        let p = tc_fn_params[f.param_start + pi]
+        tc_push_sym(env, p.name, p.ty, 0, tc_is_ref(p.ty) as i32)
+    }
+    env.in_fn = true
+    env.cur_ret_ty = f.ret_ty
+    env.loop_depth = 0
+    tc_check_block(env, src, toks, nodes, f.body_node)
+    env.in_fn = false
+    env.cur_ret_ty = TY_VOID
+    env.loop_depth = 0
+    tc_pop_scope(env, saved)
+}
+
+struct tc_batch {
+    src: str,
+    toks: [tok],
+    nodes: [node],
+    globals: tc_frame,
+    start: i32,
+    limit: i32,
+    deps: [i32],
+    spans: [i32]
+}
+
+fn tc_lane(batch: tc_batch, lane: i32) void {
+    let base = batch.globals
+    let env = tc_frame_new(base.sym_count + TC_LOCAL_RESERVE)
+    for i in 0 to base.sym_count {
+        env.syms[i] = base.syms[i]
+        env.sym_next[i] = base.sym_next[i]
+    }
+    for i in 0 to env.sym_heads.len { env.sym_heads[i] = base.sym_heads[i] }
+    env.sym_count = base.sym_count
+    env.parallel = true
+    env.deps = batch.deps
+    let stride = batch.deps.len / 4
+    env.used = stride * lane
+    env.dep_end = env.used + stride
+    let i = batch.start + lane
+    loop i < batch.limit {
+        env.retry = false
+        let begin = env.used
+        tc_body(env, batch.src, batch.toks, batch.nodes, tc_queue[i])
+        if !env.retry {
+            batch.spans[i * 2] = begin
+            batch.spans[i * 2 + 1] = env.used + 1
+        }
+        i = i + 4
+    }
+}
+
+fn tc_fork(batch: tc_batch) bool {
+    let a = dispatch(queue_worker) { in tc_lane(batch, 0) }
+    let b = dispatch(queue_worker) { in tc_lane(batch, 1) }
+    let c = dispatch(queue_worker) { in tc_lane(batch, 2) }
+    tc_lane(batch, 3)
+    wait(a)
+    wait(b)
+    wait(c)
+    return !cancelled(a) && !cancelled(b) && !cancelled(c)
+}
+
+// Replay new reachability edges in source order. Functions needing a
+// new interned type or a diagnostic use the ordinary serial checker.
+fn tc_bodies(env: ref tc_frame, src: str, toks: [tok], nodes: [node], parallel: bool) void {
+    let i = 0
+    let initial = tc_pending
+    if parallel && initial >= 128 {
+        let spans = [i32](tc_fn_count * 2)
+        let deps = [i32](initial * 64)
+        // Newly reached SDK functions form the next read-only batch.
+        // Resolve new types and merge dependencies only after all joins.
+        // A small wave can discover a much wider SDK fan-out. Check
+        // short queues here, then reconsider the size after each body.
+        loop i < tc_pending {
+            if tc_pending - i < 16 {
+                tc_body(env, src, toks, nodes, tc_queue[i])
+                i = i + 1
+                continue
+            }
+            let limit = tc_pending
+            let batch = tc_batch { src, toks, nodes, env, i, limit, deps, spans }
+            if !tc_fork(batch) { break }
+            loop i < limit {
+                if spans[i * 2 + 1] > 0 {
+                    let stop = spans[i * 2 + 1] - 1
+                    for j in spans[i * 2] to stop { tc_require(env, deps[j]) }
+                } else {
+                    tc_body(env, src, toks, nodes, tc_queue[i])
+                }
+                i = i + 1
+            }
+        }
+    }
+    loop i < tc_pending {
+        tc_body(env, src, toks, nodes, tc_queue[i])
+        i = i + 1
+    }
 }

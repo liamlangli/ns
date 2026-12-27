@@ -1,6 +1,7 @@
 // Project WGSL frontend. Reuse the shader slice analyzer and dependency
 // graph. Parse only live declarations for each independent WebGPU module.
 use std
+use task
 use os
 use lexer
 use parser
@@ -13,34 +14,36 @@ use shader_gpu
 use shader_bundle
 use wgsl_gpu
 
-struct wg_tree {
-    src: str,
-    toks: [tok],
-    nodes: [node],
-    resources: [i32],
-    constants: [i32],
-    errors: [i32]
-}
+use shader_tree
+use shader_portable
 
+// Protect identifiers that share the generated namespace or collide
+// with emitted syntax. Other reserved words go through the same lookup
+// as shader intrinsics in wgsl_gpu, after resource and slot resolution.
 fn wg_name(s: str) str {
-    if s == "target" || s == "input" || s == "output" || s == "filter" || s == "active" ||
-       s == "smooth" || s == "sample" || s == "pass" || s == "ref" || s == "common" ||
-       s == "precision" || s == "from" || s == "shared" || s == "layout" || s == "patch" ||
-       s == "mod" || s == "attribute" || s == "varying" || s == "handle" { return "ns_" + s }
+    if (s.len >= 3 && s[0] == 110 && s[1] == 115 && s[2] == 95) ||
+       (s.len >= 1 && s[0] == 95 && (s.len == 1 || s[1] == 95)) { return "ns_id_" + s }
+    if s == "alias" || s == "case" || s == "const" || s == "const_assert" ||
+       s == "continuing" || s == "default" || s == "diagnostic" || s == "discard" ||
+       s == "enable" || s == "override" || s == "requires" || s == "switch" ||
+       s == "var" || s == "while" { return "ns_" + s }
     return s
 }
 
-fn wg_tok(tree: wg_tree, ti: i32) str {
-    return wg_name(tok_text(tree.src, tree.toks[ti]))
+fn wg_tok(tree: sh_tree, ti: i32) str {
+    let t = tree.toks[ti]
+    let s = tok_text(tree.src, t)
+    if t.kind == TK_IDENT { return wg_name(s) }
+    return s
 }
 
-fn wg_error(tree: wg_tree, text: str) str {
+fn wg_error(tree: sh_tree, text: str) str {
     if tree.errors[0] == 0 { print(`nsc WGSL: unsupported {text}\n`) }
     tree.errors[0] = 1
     return ""
 }
 
-fn wg_args(tree: wg_tree, head: i32) str {
+fn wg_args(tree: sh_tree, head: i32) str {
     let p = head
     let args = ""
     loop p >= 0 {
@@ -51,15 +54,16 @@ fn wg_args(tree: wg_tree, head: i32) str {
     return args
 }
 
-fn wg_buffer(tree: wg_tree, name: str, first: i32) str {
+fn wg_buffer(tree: sh_tree, name: str, first: i32) str {
     if first < 0 { return wg_error(tree, name) }
     let slot = wg_expr(tree, first)
-    if tree.nodes[first].kind == NK_IDENT() {
-        let ci = scpu_find_const_idx(tree.constants, bir_key_str(slot))
+    if tree.nodes[first].kind == NK_IDENT {
+        let raw = tok_text(tree.src, tree.toks[tree.nodes[first].tok])
+        let ci = scpu_find_const_idx(tree.constants, bir_key_str(raw))
         if ci < 0 { return wg_error(tree, "storage slot " + slot) }
         let value = tree.constants[BIR_CONST_HDR + ci * BIR_CONST_STRIDE + 1]
         slot = `{value}`
-    } else if tree.nodes[first].kind != NK_INT() { return wg_error(tree, "dynamic storage slot") }
+    } else if tree.nodes[first].kind != NK_INT { return wg_error(tree, "dynamic storage slot") }
     let idx = tree.nodes[first].next
     if idx < 0 { return wg_error(tree, name) }
     let at = "ns_buf_" + slot + "[" + wg_expr(tree, idx) + "]"
@@ -83,7 +87,7 @@ fn wg_buffer(tree: wg_tree, name: str, first: i32) str {
     return at + " = " + rhs
 }
 
-fn wg_call(tree: wg_tree, nd: node) str {
+fn wg_call(tree: sh_tree, nd: node) str {
     let name = wg_expr(tree, nd.a)
     if name.len >= 14 && substr(name, 0, 14) == "shader_buffer_" { return wg_buffer(tree, name, nd.b) }
     if name.len > 7 && substr(name, 0, 7) == "shader_" {
@@ -98,41 +102,41 @@ fn wg_call(tree: wg_tree, nd: node) str {
     return name + "(" + wg_args(tree, nd.b) + ")"
 }
 
-fn wg_expr(tree: wg_tree, id: i32) str {
+fn wg_expr(tree: sh_tree, id: i32) str {
     if id < 0 { return "" }
     let nd = tree.nodes[id]
     let k = nd.kind
     let word = wg_tok(tree, nd.tok)
-    if k == NK_FLOAT() && word[word.len - 1] == 100 { return substr(word, 0, word.len - 1) }
-    if k == NK_IDENT() || k == NK_INT() || k == NK_FLOAT() || k == NK_BOOL() || k == NK_TYPE_LABEL() { return word }
-    if k == NK_CONTAINER_CTOR() && tree.nodes[nd.a].a == TL_ARRAY() {
+    if k == NK_FLOAT && word[word.len - 1] == 100 { return substr(word, 0, word.len - 1) }
+    if k == NK_IDENT || k == NK_INT || k == NK_FLOAT || k == NK_BOOL || k == NK_TYPE_LABEL { return word }
+    if k == NK_CONTAINER_CTOR && tree.nodes[nd.a].a == TL_ARRAY {
         return "array<" + wg_expr(tree, tree.nodes[nd.a].b) + ", " + wg_expr(tree, nd.b) + ">()"
     }
-    if k == NK_CALL() { return wg_call(tree, nd) }
-    if k == NK_DESIG() { return word + "(" + wg_args(tree, nd.b) + ")" }
-    if k == NK_FIELD_INIT() {
+    if k == NK_CALL { return wg_call(tree, nd) }
+    if k == NK_DESIG { return word + "(" + wg_args(tree, nd.b) + ")" }
+    if k == NK_FIELD_INIT {
         if nd.a >= 0 { return wg_error(tree, "named constructor field " + word) }
         return wg_expr(tree, nd.b)
     }
-    if k == NK_UNARY() { return "(" + word + wg_expr(tree, nd.a) + ")" }
-    if k == NK_CAST() { return wg_expr(tree, nd.b) + "(" + wg_expr(tree, nd.a) + ")" }
-    if k == NK_MEMBER() { return wg_expr(tree, nd.a) + "." + word }
-    if k == NK_INDEX() { return wg_expr(tree, nd.a) + "[" + wg_expr(tree, nd.b) + "]" }
-    if k == NK_ASSIGN() || k == NK_BINARY() {
+    if k == NK_UNARY { return "(" + word + wg_expr(tree, nd.a) + ")" }
+    if k == NK_CAST { return wg_expr(tree, nd.b) + "(" + wg_expr(tree, nd.a) + ")" }
+    if k == NK_MEMBER { return wg_expr(tree, nd.a) + "." + word }
+    if k == NK_INDEX { return wg_expr(tree, nd.a) + "[" + wg_expr(tree, nd.b) + "]" }
+    if k == NK_ASSIGN || k == NK_BINARY {
         let a = wg_expr(tree, nd.a)
         let b = wg_expr(tree, nd.b)
         if word == "<<" || word == ">>" { b = "u32(" + b + ")" }
         let text = a + " " + word + " " + b
-        if k == NK_ASSIGN() { return text }
+        if k == NK_ASSIGN { return text }
         return "(" + text + ")"
     }
     return wg_error(tree, "expression " + word)
 }
 
-fn wg_stmt(tree: wg_tree, id: i32) str {
+fn wg_stmt(tree: sh_tree, id: i32) str {
     let nd = tree.nodes[id]
     let k = nd.kind
-    if k == NK_BLOCK() {
+    if k == NK_BLOCK {
         let s = "{\n"
         let p = nd.a
         loop p >= 0 {
@@ -141,23 +145,23 @@ fn wg_stmt(tree: wg_tree, id: i32) str {
         }
         return s + "}\n"
     }
-    if k == NK_IF() {
+    if k == NK_IF {
         let s = "if (" + wg_expr(tree, nd.a) + ") " + wg_stmt(tree, nd.b)
         if nd.c >= 0 { s = s + "else " + wg_stmt(tree, nd.c) }
         return s
     }
-    if k == NK_FOR() {
+    if k == NK_FOR {
         let v = wg_tok(tree, nd.a)
         return "for (let " + v + " = " + wg_expr(tree, nd.b) + "; " + v + " < " +
             wg_expr(tree, nd.c) + "; " + v + "++) " + wg_stmt(tree, nd.d)
     }
-    if k == NK_LOOP() && nd.c == 0 { return "loop (" + wg_expr(tree, nd.a) + ") " + wg_stmt(tree, nd.b) }
-    if k == NK_RETURN() { return "return " + wg_expr(tree, nd.a) + ";\n" }
-    if k == NK_BREAK() || k == NK_CONTINUE() { return wg_tok(tree, nd.tok) + ";\n" }
-    if k == NK_EXPR() { return wg_expr(tree, nd.a) + ";\n" }
-    if k == NK_LET() || k == NK_LIT() {
+    if k == NK_LOOP && nd.c == 0 { return "loop (" + wg_expr(tree, nd.a) + ") " + wg_stmt(tree, nd.b) }
+    if k == NK_RETURN { return "return " + wg_expr(tree, nd.a) + ";\n" }
+    if k == NK_BREAK || k == NK_CONTINUE { return wg_tok(tree, nd.tok) + ";\n" }
+    if k == NK_EXPR { return wg_expr(tree, nd.a) + ";\n" }
+    if k == NK_LET || k == NK_LIT {
         let prefix = "let "
-        if k == NK_LIT() { prefix = "lit " }
+        if k == NK_LIT { prefix = "lit " }
         let name = wg_tok(tree, nd.a)
         if nd.c >= 0 { name = name + ": " + wg_expr(tree, nd.c) }
         if nd.b >= 0 { name = name + " = " + wg_expr(tree, nd.b) }
@@ -166,7 +170,24 @@ fn wg_stmt(tree: wg_tree, id: i32) str {
     return wg_error(tree, `statement kind {k}`)
 }
 
-fn wg_function(tree: wg_tree, nd: node, stage: i32) str {
+// WGSL arguments are immutable. Copy only those that the source assigns
+// to, including a field or element reached through an argument.
+fn wg_mutable(tree: sh_tree, param: i32, body: i32) bool {
+    let key = tree.toks[tree.nodes[param].a]
+    for i in param + 1 to body {
+        if tree.nodes[i].kind != NK_ASSIGN { continue }
+        let dst = tree.nodes[i].a
+        loop dst >= 0 && (tree.nodes[dst].kind == NK_MEMBER || tree.nodes[dst].kind == NK_INDEX) {
+            dst = tree.nodes[dst].a
+        }
+        if dst < 0 || tree.nodes[dst].kind != NK_IDENT { continue }
+        let t = tree.toks[tree.nodes[dst].tok]
+        if t.len == key.len && tok_text(tree.src, t) == tok_text(tree.src, key) { return true }
+    }
+    return false
+}
+
+fn wg_function(tree: sh_tree, nd: node, stage: i32) str {
     let prefix = ""
     let params = ""
     let setup = ""
@@ -185,10 +206,13 @@ fn wg_function(tree: wg_tree, nd: node, stage: i32) str {
     loop p >= 0 {
         let param = tree.nodes[p]
         if params.len > 0 { params = params + ", " }
-        // WGSL parameters are immutable. NS parameters are local values.
         let name = wg_tok(tree, param.a)
-        params = params + "ns_arg_" + name + ": " + wg_expr(tree, param.b)
-        setup = setup + "let " + name + " = ns_arg_" + name + ";\n"
+        let arg = name
+        if wg_mutable(tree, p, nd.d) {
+            arg = "ns_arg_" + name
+            setup = setup + "let " + name + " = " + arg + ";\n"
+        }
+        params = params + arg + ": " + wg_expr(tree, param.b)
         p = param.next
     }
     let ret = wg_expr(tree, nd.c)
@@ -272,58 +296,26 @@ fn wg_structs(sm: shader_module, r: [i32], root: i32, stage: i32) str {
                 loc = loc + 1
                 if sid == sio && (ty == "i32" || ty == "u32") { attr = attr + "@interpolate(flat) " }
             }
-            s = s + attr + wg_name(name) + ": " + ty + ",\n"
+            s = s + attr + wg_name(name) + ": " + wg_name(ty) + ",\n"
         }
         out = out + s + "}\n"
     }
     return out
 }
 
-fn wg_live_source(sm: shader_module, chain: [i32], count: i32) str {
-    let live = [i32](sm.fn_count)
-    for i in 0 to count { live[chain[i]] = 1 }
-    let order = [i32](sm.lit_count + 1)
-    let n = sidx_order_lits(sm, live, [i32](sm.lit_count + 1), 1, order)
-    let src = ""
-    for i in 0 to n {
-        let d = sm.lits[order[i]]
-        let ty = ""
-        if d.ty_len > 0 { ty = ": " + substr(sm.src, d.ty_off, d.ty_len) }
-        src = src + "lit " + d.name + ty + " = " + substr(sm.src, d.ex_off, d.ex_len) + "\n"
-    }
-    for i in 0 to count {
-        let fb = SH_FN_HDR + chain[i] * SH_FN_STRIDE
-        let start = sm.fn_buf[fb + SH_FN_NOFF]
-        let end = sm.fn_buf[fb + SH_FN_BCLOSE] + 1
-        src = src + "fn " + substr(sm.src, start, end - start) + "\n"
-    }
-    return src
-}
-
 fn wg_entry(sm: shader_module, root: i32, ana: [i32]) str {
-    let n = sm.fn_count + 1
-    let chain = [i32](n)
-    let count = sbnd_collect_chain(root, ana, sm.fn_count, [i32](n), 1, [i32](n), [i32](n), chain, 0)
-    let r = [i32](SH_ANA_STRIDE)
-    for i in 0 to count {
-        let ab = chain[i] * SH_ANA_STRIDE
-        for k in 0 to SH_ANA_CALLEE_N { r[k] = r[k] | ana[ab + k] }
-    }
-    let stage = sm.fn_buf[SH_FN_HDR + root * SH_FN_STRIDE + SH_FN_STAGE]
-    let src = wg_live_source(sm, chain, count)
-    let tree = wg_tree { src, [tok](src.len + 64), [node](src.len + 128), r, sm.const_table, [i32](1) }
-    let roots = [i32](src.len + 32)
-    let rc = parse_source(src, tree.toks, tree.nodes, roots)
-    if parse_error_count() != 0 {
-        print(`nsc WGSL: {sm.fn_names[root]} line {parse_error_line()}: {parse_error_msg()}\n`)
-        return ""
-    }
+    let tree = sh_live_tree(sm, root, ana)
+    let rc = tree.count
+    if rc <= 0 { return "" }
+    let stage = tree.stage
+    let roots = tree.roots
+    let r = tree.resources
     let out = wg_resources(r, stage) + wg_structs(sm, r, root, stage)
     for i in 0 to rc {
         let nd = tree.nodes[roots[i]]
-        if nd.kind == NK_LIT() {
+        if nd.kind == NK_LIT {
             out = out + wg_stmt(tree, roots[i])
-        } else if nd.kind == NK_FN() {
+        } else if nd.kind == NK_FN {
             let role = SH_STAGE_HELPER
             if i == rc - 1 { role = stage }
             out = out + wg_function(tree, nd, role)
@@ -333,50 +325,89 @@ fn wg_entry(sm: shader_module, root: i32, ana: [i32]) str {
     return out
 }
 
-fn wg_analyze(sm: shader_module, device: bool) [i32] {
-    let ana = [i32](sm.fn_count * SH_ANA_STRIDE)
-    if device {
-        let slices = [i32](sm.chunk_count * SH_ANA_STRIDE)
-        if !sgpu_analyze(sm, slices, false) { return [i32](0) }
-        sbnd_merge_slice_ana(sm, slices, ana)
-    } else {
-        scpu_analyze_reachable(sm.src_words, sm.fn_buf, sm.const_table, sm.src_len, sm.entry_fn_ids, sm.entry_count, ana)
+// Each entry owns its parser cursor and arenas. Only the dependency
+// graph and the analysis masks are shared across workers.
+fn wg_prepare(sm: shader_module, ana: [i32], raw: [str], lane: i32, stride: i32, device: bool) void {
+    let i = lane
+    loop i < sm.entry_count {
+        let entry = wg_entry(sm, sm.entry_fn_ids[i], ana)
+        if !device { entry = wg_host(entry) }
+        raw[i] = entry
+        i = i + stride
     }
-    return ana
 }
 
-fn wg_emit(sm: shader_module, mode: str, device: bool, texts: [str]) bool {
-    if sm.entry_count == 0 { return false }
+fn wg_prepare_all(sm: shader_module, ana: [i32], raw: [str], device: bool) void {
+    if sm.entry_count >= 4 {
+        let a = dispatch(queue_worker) { in wg_prepare(sm, ana, raw, 0, 4, device) }
+        let b = dispatch(queue_worker) { in wg_prepare(sm, ana, raw, 1, 4, device) }
+        let c = dispatch(queue_worker) { in wg_prepare(sm, ana, raw, 2, 4, device) }
+        wg_prepare(sm, ana, raw, 3, 4, device)
+        wait(a)
+        wait(b)
+        wait(c)
+        if !cancelled(a) && !cancelled(b) && !cancelled(c) { return }
+    }
+    wg_prepare(sm, ana, raw, 0, 1, device)
+}
+
+fn wg_emit(sm: shader_module, graph: shader_analysis, mode: str, texts: [str]) bool {
     let verify = mode == "verify"
-    if verify && !device { return false }
-    let ana = wg_analyze(sm, device)
-    if ana.len == 0 { return false }
-    let ref_ana = [i32](0)
-    if verify { ref_ana = wg_analyze(sm, false) }
+    let device = graph.device
+    let raw = [str](sm.entry_count)
+    wg_prepare_all(sm, graph.rows, raw, device)
+    for i in 0 to sm.entry_count {
+        if raw[i].len == 0 { return false }
+        if !device { texts[i] = raw[i] }
+    }
+    if device && !wg_device(raw, texts) { return false }
+    if !verify { return true }
+    // Use independent CPU dependency rows and emit without batching.
+    let ref_ana = graph.reference
     for i in 0 to sm.entry_count {
         let fid = sm.entry_fn_ids[i]
-        let raw = wg_entry(sm, fid, ana)
-        if verify && raw != wg_entry(sm, fid, ref_ana) { return false }
-        texts[i] = wg_lower(raw, device, verify)
-        if texts[i].len == 0 {
-            print(`nsc WGSL: failed to emit {sm.fn_names[fid]}\n`)
+        let reference = wg_entry(sm, fid, ref_ana)
+        if reference != raw[i] || wg_host(reference) != texts[i] {
+            print(`nsc WGSL: CPU and GPU differ for {sm.fn_names[fid]}\n`)
             return false
         }
     }
     return true
 }
 
-fn wg_project(pair: [str], out: str, mode: str) bool {
+fn sh_emit_text(sm: shader_module, graph: shader_analysis, mode: str, dialect: str, texts: [str]) bool {
+    if sm.entry_count == 0 || graph.rows.len == 0 { return false }
+    if mode == "verify" && (!graph.device || graph.reference.len == 0) { return false }
+    if dialect == "wgsl" { return wg_emit(sm, graph, mode, texts) }
+    let dx = dialect == "hlsl"
+    if !sp_emit(sm, graph.rows, dx, texts) { return false }
+    if mode != "verify" { return true }
+    let reference = [str](sm.entry_count)
+    sp_batch(sm, graph.reference, dx, reference, sbnd_order_structs(sm), 0, 1)
+    for i in 0 to sm.entry_count {
+        if texts[i] != reference[i] { return false }
+    }
+    return true
+}
+
+fn sh_text_project(pair: [str], out: str, mode: str, dialect: str) bool {
     let src = pair[1]
+    let start = mode != "cpu" && src.len >= 65536
+    let setup = dispatch(queue_worker) { in
+        if start { sgpu_init_analysis() }
+    }
     let sm = sidx_index_source_ex(src, bidx_pack_source(src), bidx_shader_constants(src), src.len - pair[0].len)
-    let device = mode != "cpu" && sgpu_init()
+    wait(setup)
+    let device = mode != "cpu" && sgpu_init_analysis()
     let texts = [str](sm.entry_count)
-    if !wg_emit(sm, mode, device, texts) { return false }
+    let graph = shader_analysis { sm, device, sh_analyze(sm, device), [i32](0) }
+    if mode == "verify" { graph.reference = sh_analyze(sm, false) }
+    if !sh_emit_text(sm, graph, mode, dialect, texts) { return false }
     if os_make_dirs(out) != 1 { return false }
     for i in 0 to sm.entry_count {
-        let file = out + "/" + sm.fn_names[sm.entry_fn_ids[i]] + ".wgsl"
+        let file = out + "/" + sm.fn_names[sm.entry_fn_ids[i]] + "." + dialect
         if os_write_file_atomic(file, texts[i]) != 1 { return false }
     }
-    print(`nsc shaders: WGSL entries={sm.entry_count} gpu={device} -> {out}\n`)
+    print(`nsc shaders: {dialect} entries={sm.entry_count} gpu={device} -> {out}\n`)
     return true
 }

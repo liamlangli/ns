@@ -41,6 +41,11 @@ fn test_short_circuit_and_lits() void {
     let lit_src = "lit total = base + extra\nlit base = 40\nlit extra: i32 = 2\nfn main() i32 { return total }\n"
     let lv = run_ok(lit_src, "out-of-order lit constants")
     expect_eq(val_as_i64(lv) as i32, 42, "lit total == 42")
+    let chain = "lit result = x + y\nlit x = a + b\nlit y = a + c\n" +
+        "lit a = d + 1\nlit b = e + 1\nlit c = 10\nlit d = 9\nlit e = 11\n" +
+        "fn main() i32 { return result }\n"
+    let answer = run_ok(chain, "multiple waiters and repeated forward references")
+    expect_eq(val_as_i64(answer) as i32, 42, "chained constants evaluate once ready")
 }
 
 fn test_compound_assign_and_control_flow() void {

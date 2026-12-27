@@ -1,12 +1,16 @@
 // Independent project frontend. Keep source byte offsets through parsing so
 // global initializers can use the regular NSCPU function compiler.
+use task
+use os
 use std
 use lexer
 use parser
 use checker
 use shader_link
+use ncpu_index
 
 lit SEM_INIT = "nsc_bootstrap_globals"
+lit SEM_GUARD = "nsc_link_metal"
 
 struct sem_unit {
     ok: bool,
@@ -14,35 +18,45 @@ struct sem_unit {
     link_count: i32,
     offsets: [i32],
     names: [str],
-    web: [bool],
+    dialects: [i32],
     sdk_len: i32,
     shader_start: i32,
     globals: i32,
     functions: i32,
-    has_init: bool
+    initializer: str,
+    ranges: nidx_ranges
 }
 
-fn sem_check(sdk: i32, src: str, toks: [tok], count: i32, nodes: [node], roots: [i32], ends: [i32]) i32 {
-    let rc = parse_declarations(src, toks, count, nodes, roots, ends)
+fn sem_check(sdk: i32, src: str, toks: [tok], count: i32, nodes: [node], roots: [i32], ends: [i32], index: [nidx_ranges], parallel: bool, rc: i32) bool {
     if parse_error_count() != 0 {
         print(`nsc parse error at linked line {parse_error_line()}: {parse_error_msg()}\n`)
-        return -1
+        return false
     }
-    let errors = tc_program(src, toks, nodes, roots, rc, sdk)
+    let errors = 0
+    if parallel && sdk > 0 && count > 16384 {
+        let scan = dispatch(queue_worker) { in
+            index[0] = sem_function_ranges(toks, count, nodes, roots, ends, rc)
+        }
+        errors = tc_program(src, toks, nodes, roots, rc, sdk, true)
+        wait(scan)
+        if cancelled(scan) { index[0] = nidx_ranges {} }
+    } else {
+        errors = tc_program(src, toks, nodes, roots, rc, sdk, parallel)
+    }
     if errors != 0 {
         for i in 0 to errors {
             if i == 6 { break }
             print(`nsc type error at linked line {tc_error_line(i)}: {tc_error_msg(i)}\n`)
         }
-        return -1
+        return false
     }
-    return rc
+    return true
 }
 
 fn sem_global_assignment(src: str, toks: [tok], decl: node, end: i32) str {
     let p = decl.a + 1
     loop p < toks.len && toks[p].start < end {
-        if toks[p].kind == TK_ASSIGN() {
+        if toks[p].kind == TK_ASSIGN {
             let start = toks[p].start
             return tok_text(src, toks[decl.a]) + " " + substr(src, start, end - start) + "\n"
         }
@@ -51,33 +65,83 @@ fn sem_global_assignment(src: str, toks: [tok], decl: node, end: i32) str {
     return ""
 }
 
-fn sem_prepare(src: str, sdk_len: i32, link: bool) sem_unit {
+// Bound the work per synthetic function too. The entry calls the
+// pieces in source order, so later initializers can read earlier ones.
+struct sem_initializers {
+    body: str,
+    count: i32,
+    parts: [str],
+    calls: str,
+    groups: i32
+}
+
+// Include declarations that appear after the first initializer group.
+// Names outside this prefix cannot collide with a generated function.
+fn sem_generated_names(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) [str: i32] {
+    let names = [str: i32](rc * 2 + 8)
+    for i in 0 to rc {
+        let decl = nodes[roots[i]]
+        let k = decl.kind
+        if k != NK_FN && k != NK_LET && k != NK_LIT && k != NK_STRUCT && k != NK_ENUM && k != NK_TYPE_DEF { continue }
+        let t = toks[decl.a]
+        if t.len >= SEM_GUARD.len && src[t.start] == 110 && substr(src, t.start, 4) == "nsc_" {
+            names[tok_text(src, t)] = 1
+        }
+    }
+    return names
+}
+
+fn sem_generated_name(names: [str: i32], base: str) str {
+    let name = base
+    loop has(names, name) { name = name + "_" }
+    return name
+}
+
+// The runtime selector and the narrow host guard share a prefix.
+fn sem_shader_guard(names: [str: i32]) str {
+    let name = SEM_GUARD
+    loop has(names, name) || has(names, name + "_select") { name = name + "_" }
+    return name
+}
+
+fn sem_flush_init(init: ref sem_initializers, names: [str: i32]) void {
+    let name = sem_generated_name(names, `nsc_init_group_{init.groups}`)
+    init.parts[init.groups] = "\nfn " + name + "() void {\n" + init.body + "}\n"
+    init.calls = init.calls + name + "()\n"
+    init.groups = init.groups + 1
+    init.body = ""
+    init.count = 0
+}
+
+fn sem_prepare(src: str, sdk_len: i32, link: bool, parallel: bool) sem_unit {
+    let start = os_time_us()
     let toks = [tok](src.len + 64)
-    let count = tokenize(src, toks, toks.len)
+    let count = sem_lex(src, toks, parallel)
+    let lexed = os_time_us()
     let nodes = [node](count + 128)
     let roots = [i32](count + 1)
     let ends = [i32](roots.len)
     let boundary = 0
     if link { boundary = sdk_len }
-    let rc = sem_check(boundary, src, toks, count, nodes, roots, ends)
-    if rc < 0 { return sem_unit {} }
-    let init = ""
+    let index = [nidx_ranges](1)
+    let rc = sem_parse(src, toks, count, nodes, roots, ends, parallel)
+    let parsed = os_time_us()
+    if !sem_check(boundary, src, toks, count, nodes, roots, ends, index, parallel, rc) { return sem_unit {} }
+    let checked = os_time_us()
+    let names = sem_generated_names(src, toks, nodes, roots, rc)
+    let init = sem_initializers { "", 0, [str](rc + 1), "", 0 }
     let globals = 0
     let functions = 0
     for i in 0 to rc {
         let decl = nodes[roots[i]]
         let k = decl.kind
-        if k == NK_USE() || k == NK_MOD() || k == NK_STRUCT() || k == NK_ENUM() ||
-           k == NK_TYPE_DEF() || k == NK_LIT() { continue }
-        if k == NK_FN() || k == NK_OP_FN() {
-            if tok_text(src, toks[decl.a]) == SEM_INIT || tok_text(src, toks[decl.a]) == "nsc_link_metal" {
-                print("nsc standalone: reserved initializer name\n")
-                return sem_unit {}
-            }
+        if k == NK_USE || k == NK_MOD || k == NK_STRUCT || k == NK_ENUM ||
+           k == NK_TYPE_DEF || k == NK_LIT { continue }
+        if k == NK_FN || k == NK_OP_FN {
             if decl.d >= 0 && toks[decl.a].start >= sdk_len { functions = functions + 1 }
             continue
         }
-        if k != NK_LET() || decl.d != 0 {
+        if k != NK_LET || decl.d != 0 {
             print(`nsc standalone: unsupported top-level declaration at {toks[decl.tok].line}\n`)
             return sem_unit {}
         }
@@ -85,18 +149,34 @@ fn sem_prepare(src: str, sdk_len: i32, link: bool) sem_unit {
         if decl.b < 0 { continue }
         let assignment = sem_global_assignment(src, toks, decl, ends[i])
         if assignment.len == 0 { return sem_unit {} }
-        init = init + assignment
+        if init.count >= 32 || (init.count > 0 && init.body.len + assignment.len > 1024) {
+            sem_flush_init(init, names)
+        }
+        init.body = init.body + assignment
+        init.count = init.count + 1
     }
     let links = shader_links {}
     if link {
         let skip = sem_dead_sdk(toks, nodes, roots, ends, count, rc)
-        links = sl_lower(src, sdk_len, toks, count, skip)
+        links = sl_lower(src, sdk_len, toks, count, skip, sem_shader_guard(names))
+        index[0] = sem_translate(index[0])
     }
-    if init.len > 0 && link {
-        links.src = links.src + "\nfn " + SEM_INIT + "() void {\n" + init + "}\n"
-        functions = functions + 1
+    let initializer = ""
+    if init.count > 0 && link {
+        initializer = sem_generated_name(names, SEM_INIT)
+        if init.groups > 0 {
+            sem_flush_init(init, names)
+            init.body = init.calls
+        }
+        init.parts[init.groups] = "\nfn " + initializer + "() void {\n" + init.body + "}\n"
+        links.src = links.src + sl_join(init.parts, init.groups + 1)
+        functions = functions + init.groups + 1
     }
-    return sem_unit { true, links.src, links.count, links.offsets, links.names, links.web, links.sdk_len, links.shader_start, globals, functions, init.len > 0 }
+    if os_env("NSC_TIMINGS") == "1" {
+        let lowered = os_time_us()
+        print(`nsc frontend lex={lexed - start}us parse={parsed - lexed}us check={checked - parsed}us lower={lowered - checked}us\n`)
+    }
+    return sem_unit { true, links.src, links.count, links.offsets, links.names, links.dialects, links.sdk_len, links.shader_start, globals, functions, initializer, index[0] }
 }
 
 // Keep overloaded sets together so the bytecode indexer assigns stable
@@ -109,7 +189,7 @@ fn sem_dead_sdk(ts: [tok], nodes: [node], roots: [i32], ends: [i32], n: i32, rc:
         let f = tc_fns[fid]
         if f.body_node < 0 || tc_queued[fid] != 0 { continue }
         let tok_id = nodes[f.ast_node].tok
-        if tok_id <= 0 || ts[tok_id - 1].kind != TK_FN() { continue }
+        if tok_id <= 0 || ts[tok_id - 1].kind != TK_FN { continue }
         let cursor = tc_fn_heads[tc_bucket(f.name)] - 1
         let keep = false
         loop cursor >= 0 {
@@ -119,4 +199,238 @@ fn sem_dead_sdk(ts: [tok], nodes: [node], roots: [i32], ends: [i32], n: i32, rc:
         if !keep { skip[tok_id - 1] = stop[f.ast_node] }
     }
     return skip
+}
+
+// Each parser owns [bounds[i], bounds[i+1]) in the shared node,
+// root and declaration-end arrays. Format holes have a separate slice
+// after EOF. A failed split is discarded before serial parsing.
+struct sem_stream {
+    source: str,
+    toks: [tok],
+    nodes: [node],
+    roots: [i32],
+    ends: [i32],
+    count: i32,
+    bounds: [i32],
+    sizes: [i32]
+}
+
+fn sem_parse_lane(s: sem_stream, lane: i32) void {
+    let lo = s.bounds[lane]
+    let hi = s.bounds[lane + 1]
+    let hole = s.count + 1
+    // Token indices also size the closure tables. Reserve a compact
+    // slice per lane, then fall back to serial parsing for dense holes.
+    let room = (s.toks.len - hole) / 4
+    let slice = s.count / 32 + 64
+    if room > slice { room = slice }
+    let c = parse_cursor { lo, lo, hi, hole + room * lane, hole + room * (lane + 1), hi, 0, "", 0 }
+    let end = p_range(c, s.source, s.toks, s.nodes, s.roots, s.ends, lo)
+    if c.err_count != 0 || c.pos != hi { return }
+    s.sizes[lane * 3] = end - lo
+    s.sizes[lane * 3 + 1] = c.nc
+    if c.tok_end > hole + room * lane { s.sizes[lane * 3 + 2] = c.tok_end }
+}
+
+fn sem_parse_join(s: sem_stream) i32 {
+    let a = dispatch(queue_worker) { in sem_parse_lane(s, 0) }
+    let b = dispatch(queue_worker) { in sem_parse_lane(s, 1) }
+    let c = dispatch(queue_worker) { in sem_parse_lane(s, 2) }
+    sem_parse_lane(s, 3)
+    wait(a)
+    wait(b)
+    wait(c)
+    if cancelled(a) || cancelled(b) || cancelled(c) { return -1 }
+    let rc = 0
+    for i in 0 to 4 {
+        let start = s.bounds[i]
+        let n = s.sizes[i * 3]
+        if n <= 0 { return -1 }
+        if start != rc {
+            for k in 0 to n {
+                s.roots[rc + k] = s.roots[start + k]
+                s.ends[rc + k] = s.ends[start + k]
+            }
+        }
+        rc = rc + n
+    }
+    parse_reset()
+    p_nc = s.sizes[10]
+    p_tok_end = s.count + 1
+    for i in 0 to 4 {
+        let end = s.sizes[i * 3 + 2]
+        if end > p_tok_end { p_tok_end = end }
+    }
+    return rc
+}
+
+fn sem_parse(src: str, toks: [tok], count: i32, nodes: [node], roots: [i32], ends: [i32], parallel: bool) i32 {
+    if parallel && count >= 16384 {
+        let bounds = [i32](5)
+        for i in 1 to 4 {
+            let j = (count / 4) * i
+            loop j < count {
+                if toks[j].kind == TK_FN && toks[j - 1].kind == TK_EOL { break }
+                j = j + 1
+            }
+            bounds[i] = j
+        }
+        bounds[4] = count
+        if bounds[1] < bounds[2] && bounds[2] < bounds[3] && bounds[3] < count {
+            let stream = sem_stream { src, toks, nodes, roots, ends, count, bounds, [i32](12) }
+            let n = sem_parse_join(stream)
+            if n >= 0 { return n }
+        }
+    }
+    return parse_declarations(src, toks, count, nodes, roots, ends)
+}
+
+fn sem_lex_lane(src: str, raw: [tok], bounds: [i32], sizes: [i32], lane: i32) void {
+    let start = bounds[lane]
+    let stop = bounds[lane + 1]
+    let base = start + lane
+    let end = lx_range(src, raw, base, stop + lane, start, stop)
+    if raw[end].start != stop { return }
+    sizes[lane] = end - base
+    sizes[lane + 4] = raw[end].line
+}
+
+fn sem_lex_copy(raw: [tok], toks: [tok], bounds: [i32], sizes: [i32], lane: i32) void {
+    let offset = bounds[lane] + lane
+    let first = 0
+    let lines = 0
+    for j in 0 to lane {
+        first = first + sizes[j]
+        lines = lines + sizes[j + 4] - 1
+    }
+    for i in 0 to sizes[lane] {
+        toks[first + i] = raw[offset + i]
+        toks[first + i].line = toks[first + i].line + lines
+    }
+}
+
+fn sem_lex(src: str, toks: [tok], parallel: bool) i32 {
+    if !parallel || src.len < 65536 { return tokenize(src, toks, toks.len) }
+    let raw = [tok](src.len + 4)
+    let sizes = [i32](8)
+    let bounds = [i32](5)
+    for i in 1 to 4 {
+        let j = (src.len / 4) * i
+        loop j < src.len && src[j - 1] != 10 { j = j + 1 }
+        bounds[i] = j
+    }
+    bounds[4] = src.len
+    let a = dispatch(queue_worker) { in sem_lex_lane(src, raw, bounds, sizes, 0) }
+    let b = dispatch(queue_worker) { in sem_lex_lane(src, raw, bounds, sizes, 1) }
+    let c = dispatch(queue_worker) { in sem_lex_lane(src, raw, bounds, sizes, 2) }
+    sem_lex_lane(src, raw, bounds, sizes, 3)
+    wait(a)
+    wait(b)
+    wait(c)
+    if cancelled(a) || cancelled(b) || cancelled(c) { return tokenize(src, toks, toks.len) }
+    let count = 0
+    let line = 1
+    for i in 0 to 4 {
+        if sizes[i + 4] == 0 { return tokenize(src, toks, toks.len) }
+        count = count + sizes[i]
+        line = line + sizes[i + 4] - 1
+    }
+    if count >= toks.len { return tokenize(src, toks, toks.len) }
+    let x = dispatch(queue_worker) { in sem_lex_copy(raw, toks, bounds, sizes, 0) }
+    let y = dispatch(queue_worker) { in sem_lex_copy(raw, toks, bounds, sizes, 1) }
+    let z = dispatch(queue_worker) { in sem_lex_copy(raw, toks, bounds, sizes, 2) }
+    sem_lex_copy(raw, toks, bounds, sizes, 3)
+    wait(x)
+    wait(y)
+    wait(z)
+    if cancelled(x) || cancelled(y) || cancelled(z) { return tokenize(src, toks, toks.len) }
+    toks[count] = tok { TK_EOF, src.len, 0, line }
+    return count
+}
+
+// Read-only pass over the AST in parallel with the body checker. The
+// closing token supplies an exact line delta including multiline strings.
+fn sem_function_ranges(ts: [tok], count: i32, nodes: [node], roots: [i32], ends: [i32], rc: i32) nidx_ranges {
+    let bodies = [nidx_body](rc)
+    let literals = [i32](count * 2)
+    let used = 0
+    let size = 0
+    for j in 0 to rc {
+        let f = nodes[roots[j]]
+        if f.kind != NK_FN || f.d < 0 || f.tok <= 0 || ts[f.tok - 1].kind != TK_FN { continue }
+        let first = ts[f.tok - 1]
+        let open = nodes[f.d].tok
+        let i = open + 1
+        let begin = used
+        let refs = false
+        loop i < count && ts[i].start < ends[j] - 1 {
+            let k = ts[i].kind
+            if k >= TK_INT && k <= TK_STR_FMT {
+                literals[used] = ts[i].start
+                literals[used + 1] = ts[i].len
+                used = used + 2
+            }
+            if k == TK_REF { refs = true }
+            i = i + 1
+        }
+        if i >= count || ts[i].kind != TK_RBRACE || ts[i].start != ends[j] - 1 { continue }
+        bodies[size] = nidx_body { first.start, ts[open].start, ts[i].start, ts[i].line - first.line, 0, begin, used, refs }
+        size = size + 1
+    }
+    return nidx_ranges { bodies, literals, size }
+}
+
+fn sem_translate(index: nidx_ranges) nidx_ranges {
+    let next = 0
+    let span = 0
+    for i in 0 to index.size {
+        let body = index.bodies[i]
+        loop span < sl_size && sl_spans[span + 1] <= body.start { span = span + 3 }
+        if span >= sl_size { break }
+        if sl_spans[span] > body.start || sl_spans[span + 1] <= body.close { continue }
+        let shift = sl_spans[span + 2] - sl_spans[span]
+        body.start = body.start + shift
+        body.open = body.open + shift
+        body.close = body.close + shift
+        body.shift = shift
+        index.bodies[next] = body
+        next = next + 1
+    }
+    return nidx_ranges { index.bodies, index.literals, next }
+}
+
+// A script-style test has no explicit main. Keep imports, types and
+// helpers at module scope and execute the remaining statements in order.
+fn sem_test_main(src: str) str {
+    let toks = [tok](src.len + 64)
+    let n = tokenize(src, toks, toks.len)
+    let nodes = [node](n + 128)
+    let roots = [i32](n + 1)
+    let ends = [i32](n + 1)
+    let rc = parse_declarations(src, toks, n, nodes, roots, ends)
+    if parse_error_count() != 0 { return src }
+    for i in 0 to rc {
+        let d = nodes[roots[i]]
+        if d.kind == NK_FN && tok_text(src, toks[d.a]) == "main" { return src }
+    }
+    let defs = [str](rc + 1)
+    let body = [str](rc + 1)
+    let dc = 0
+    let bc = 0
+    let at = 0
+    for i in 0 to rc {
+        let k = nodes[roots[i]].kind
+        let piece = substr(src, at, ends[i] - at)
+        if k == NK_USE || k == NK_MOD || k == NK_STRUCT || k == NK_ENUM ||
+           k == NK_TYPE_DEF || k == NK_FN || k == NK_OP_FN || k == NK_LIT {
+            defs[dc] = piece
+            dc = dc + 1
+        } else {
+            body[bc] = piece
+            bc = bc + 1
+        }
+        at = ends[i]
+    }
+    if bc == 0 { return src }
+    return sl_join(defs, dc) + "\nfn main() void {\n" + sl_join(body, bc) + "\n}\n"
 }

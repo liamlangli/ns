@@ -765,7 +765,7 @@ fn ev_resolve_loc(src: str, toks: [tok], nodes: [node], idx: i32, is_plain_assig
     let bad = ev_loc { false, LOC_NONE, -1, -1, ev_nil(), TY_ERR }
     let nd = nodes[idx]
 
-    if nd.kind == NK_IDENT() {
+    if nd.kind == NK_IDENT {
         let name = node_token_text(src, toks, nodes, idx)
         let bi = ev_find_binding(name)
         if bi < 0 {
@@ -780,7 +780,7 @@ fn ev_resolve_loc(src: str, toks: [tok], nodes: [node], idx: i32, is_plain_assig
         return ev_loc { true, LOC_CELL, b.cell, bi, ev_nil(), ev_cells[b.cell].ty }
     }
 
-    if nd.kind == NK_MEMBER() {
+    if nd.kind == NK_MEMBER {
         let obj = ev_eval_expr(src, toks, nodes, nd.a)
         if ev_flow == FLOW_ERROR { return bad }
         let dobj = ev_deref(obj)
@@ -800,7 +800,7 @@ fn ev_resolve_loc(src: str, toks: [tok], nodes: [node], idx: i32, is_plain_assig
         return ev_loc { true, LOC_FIELD, inst_id, fi, ev_nil(), fty }
     }
 
-    if nd.kind == NK_INDEX() {
+    if nd.kind == NK_INDEX {
         let tbl = ev_deref(ev_eval_expr(src, toks, nodes, nd.a))
         if ev_flow == FLOW_ERROR { return bad }
         let key = ev_deref(ev_eval_expr(src, toks, nodes, nd.b))
@@ -1210,7 +1210,7 @@ fn ev_eval_call(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         ai = ai + 1
     }
 
-    if nodes[callee_nd].kind == NK_IDENT() {
+    if nodes[callee_nd].kind == NK_IDENT {
         let name = node_token_text(src, toks, nodes, callee_nd)
 
         // Variable holding a fn/closure value takes precedence.
@@ -1278,7 +1278,7 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
     let nd = nodes[idx]
     let k = nd.kind
 
-    if k == NK_INT() {
+    if k == NK_INT {
         let ty = tc_node_type(idx)
         if !tc_is_int(ty) && !tc_is_float(ty) { ty = TY_I32 }
         let iv = tc_parse_int(node_token_text(src, toks, nodes, idx))
@@ -1288,13 +1288,13 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return ev_int(iv, ty)
     }
 
-    if k == NK_FLOAT() {
+    if k == NK_FLOAT {
         let ty = tc_node_type(idx)
         if !tc_is_float(ty) { ty = TY_F32 }
         return ev_float(tc_parse_float(node_token_text(src, toks, nodes, idx)), ty)
     }
 
-    if k == NK_STR() {
+    if k == NK_STR {
         let raw = node_token_text(src, toks, nodes, idx)
         if raw.len >= 2 {
             return ev_str(unescape(substr(raw, 1, raw.len - 2)))
@@ -1302,19 +1302,19 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return ev_str(raw)
     }
 
-    if k == NK_STR_FMT() {
+    if k == NK_STR_FMT {
         return ev_eval_str_fmt(src, toks, nodes, idx)
     }
 
-    if k == NK_BOOL() {
+    if k == NK_BOOL {
         return ev_bool(nd.a != 0)
     }
 
-    if k == NK_NIL() {
+    if k == NK_NIL {
         return ev_nil()
     }
 
-    if k == NK_IDENT() {
+    if k == NK_IDENT {
         let name = node_token_text(src, toks, nodes, idx)
         let bi = ev_find_binding(name)
         if bi >= 0 {
@@ -1331,7 +1331,7 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return ev_fail_node(toks, nodes, idx, "undefined identifier: " + name)
     }
 
-    if k == NK_UNARY() {
+    if k == NK_UNARY {
         let op = node_token_text(src, toks, nodes, idx)
         if op == "ref" {
             let loc = ev_resolve_loc(src, toks, nodes, nd.a, true)
@@ -1357,7 +1357,7 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return ev_fail_node(toks, nodes, idx, "unknown unary operator: " + op)
     }
 
-    if k == NK_BINARY() {
+    if k == NK_BINARY {
         let op = node_token_text(src, toks, nodes, idx)
         // Short-circuit && and ||
         if op == "&&" {
@@ -1383,7 +1383,7 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return ev_apply_binary_vals(src, toks, nodes, op, lv, rv, idx)
     }
 
-    if k == NK_ASSIGN() {
+    if k == NK_ASSIGN {
         let op = node_token_text(src, toks, nodes, idx)
         let is_plain = op == "="
         let loc = ev_resolve_loc(src, toks, nodes, nd.a, is_plain)
@@ -1403,16 +1403,16 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return res
     }
 
-    if k == NK_CAST() {
+    if k == NK_CAST {
         let v = ev_eval_expr(src, toks, nodes, nd.a)
         if ev_flow == FLOW_ERROR { return ev_void() }
         let dst = tc_node_type(idx)
         return ev_cast(v, dst)
     }
 
-    if k == NK_MEMBER() {
+    if k == NK_MEMBER {
         let fname = tok_text(src, toks[nd.b])
-        if nodes[nd.a].kind == NK_IDENT() {
+        if nodes[nd.a].kind == NK_IDENT {
             let obj_name = node_token_text(src, toks, nodes, nd.a)
             let eid = tc_find_enum(obj_name)
             if eid >= 0 && ev_find_binding(obj_name) < 0 {
@@ -1449,7 +1449,7 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return ev_fail_node(toks, nodes, idx, "cannot read member: " + fname)
     }
 
-    if k == NK_INDEX() {
+    if k == NK_INDEX {
         let tbl = ev_deref(ev_eval_expr(src, toks, nodes, nd.a))
         if ev_flow == FLOW_ERROR { return ev_void() }
         let key = ev_deref(ev_eval_expr(src, toks, nodes, nd.b))
@@ -1480,11 +1480,11 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return ev_fail_node(toks, nodes, idx, "value is not indexable")
     }
 
-    if k == NK_CALL() {
+    if k == NK_CALL {
         return ev_eval_call(src, toks, nodes, idx)
     }
 
-    if k == NK_DESIG() {
+    if k == NK_DESIG {
         let sname = tok_text(src, toks[nd.a])
         let sid = tc_find_struct(sname)
         if sid < 0 {
@@ -1518,7 +1518,7 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return rt_val { VK_STRUCT, st.ty, inst as i64, 0.0d, "" }
     }
 
-    if k == NK_ARRAY_LIT() {
+    if k == NK_ARRAY_LIT {
         let arr_ty = tc_node_type(idx)
         let elem_ty = TY_I32
         if tc_is_array(arr_ty) { elem_ty = tc_types[tc_strip_ref(arr_ty)].a }
@@ -1536,7 +1536,7 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return rt_val { VK_ARRAY, arr_ty, aid as i64, 0.0d, "" }
     }
 
-    if k == NK_CONTAINER_CTOR() {
+    if k == NK_CONTAINER_CTOR {
         let cty = tc_node_type(idx)
         let count_v = ev_deref(ev_eval_expr(src, toks, nodes, nd.b))
         if ev_flow == FLOW_ERROR { return ev_void() }
@@ -1559,7 +1559,7 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return ev_fail_node(toks, nodes, idx, "invalid container constructor")
     }
 
-    if k == NK_BLOCK_EXPR() {
+    if k == NK_BLOCK_EXPR {
         if ev_closure_count >= ev_closures.len {
             return ev_fail_node(toks, nodes, idx, "out of closure slots")
         }
@@ -1587,7 +1587,7 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
 
 // ---- statement execution --------------------------------------------------
 fn ev_exec_block_body(src: str, toks: [tok], nodes: [node], blk_idx: i32) void {
-    if blk_idx < 0 || nodes[blk_idx].kind != NK_BLOCK() { return }
+    if blk_idx < 0 || nodes[blk_idx].kind != NK_BLOCK { return }
     let cur = nodes[blk_idx].a
     loop cur >= 0 && ev_flow == FLOW_NONE {
         ev_exec_stmt(src, toks, nodes, cur)
@@ -1613,15 +1613,15 @@ fn ev_exec_stmt(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
     let nd = nodes[idx]
     let k = nd.kind
 
-    if k == NK_BLOCK() {
+    if k == NK_BLOCK {
         ev_exec_block(src, toks, nodes, idx)
         return ev_void()
     }
 
-    if k == NK_LET() || k == NK_LIT() {
+    if k == NK_LET || k == NK_LIT {
         let name = tok_text(src, toks[nd.a])
         let is_lit = 0
-        if k == NK_LIT() { is_lit = 1 }
+        if k == NK_LIT { is_lit = 1 }
         let is_ref = nd.d
         let ty = tc_node_type(idx)
         if tc_is_ref(ty) { is_ref = 1 }
@@ -1649,11 +1649,11 @@ fn ev_exec_stmt(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return ev_void()
     }
 
-    if k == NK_EXPR() {
+    if k == NK_EXPR {
         return ev_eval_expr(src, toks, nodes, nd.a)
     }
 
-    if k == NK_RETURN() {
+    if k == NK_RETURN {
         if nd.a >= 0 {
             let rv = ev_eval_expr(src, toks, nodes, nd.a)
             if ev_flow == FLOW_ERROR { return ev_void() }
@@ -1665,17 +1665,17 @@ fn ev_exec_stmt(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return ev_void()
     }
 
-    if k == NK_BREAK() {
+    if k == NK_BREAK {
         ev_flow = FLOW_BREAK
         return ev_void()
     }
 
-    if k == NK_CONTINUE() {
+    if k == NK_CONTINUE {
         ev_flow = FLOW_CONTINUE
         return ev_void()
     }
 
-    if k == NK_ASSERT() {
+    if k == NK_ASSERT {
         let cv = ev_deref(ev_eval_expr(src, toks, nodes, nd.a))
         if ev_flow == FLOW_ERROR { return ev_void() }
         if cv.iv == 0l {
@@ -1684,12 +1684,12 @@ fn ev_exec_stmt(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return ev_void()
     }
 
-    if k == NK_IF() {
+    if k == NK_IF {
         // Walk `else if` chains iteratively.
         let cur = idx
         loop cur >= 0 {
             let inf = nodes[cur]
-            if inf.kind == NK_IF() {
+            if inf.kind == NK_IF {
                 let cv = ev_deref(ev_eval_expr(src, toks, nodes, inf.a))
                 if ev_flow == FLOW_ERROR { return ev_void() }
                 if cv.iv != 0l {
@@ -1705,7 +1705,7 @@ fn ev_exec_stmt(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return ev_void()
     }
 
-    if k == NK_LOOP() {
+    if k == NK_LOOP {
         if nd.c == 0 {
             loop ev_flow == FLOW_NONE {
                 let cv = ev_deref(ev_eval_expr(src, toks, nodes, nd.a))
@@ -1738,7 +1738,7 @@ fn ev_exec_stmt(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return ev_void()
     }
 
-    if k == NK_FOR() {
+    if k == NK_FOR {
         let vname = tok_text(src, toks[nd.a])
         let from_v = ev_deref(ev_eval_expr(src, toks, nodes, nd.b))
         if ev_flow == FLOW_ERROR { return ev_void() }
@@ -1932,35 +1932,11 @@ fn eval_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) rt_
     ev_reset()
 
     // 1. Evaluate top-level `lit` declarations in dependency order.
-    let lit_names = [str](rc + 1)
-    let lit_pending = [i32](rc + 1)
+    let plan = tc_literal_order(src, toks, nodes, roots, rc)
     let i = 0
-    loop i < rc {
-        let nd = nodes[roots[i]]
-        if nd.kind == NK_LIT() {
-            lit_names[i] = tok_text(src, toks[nd.a])
-            lit_pending[i] = 1
-        } else {
-            lit_names[i] = ""
-            lit_pending[i] = 0
-        }
+    loop i < plan.ready && ev_flow == FLOW_NONE {
+        ev_exec_stmt(src, toks, nodes, plan.order[i])
         i = i + 1
-    }
-    let progress = true
-    loop progress && ev_flow == FLOW_NONE {
-        progress = false
-        i = 0
-        loop i < rc && ev_flow == FLOW_NONE {
-            if lit_pending[i] == 1 {
-                let r = roots[i]
-                if !tc_expr_uses_pending_lit(src, toks, nodes, nodes[r].b, lit_names, lit_pending, rc) {
-                    ev_exec_stmt(src, toks, nodes, r)
-                    lit_pending[i] = 0
-                    progress = true
-                }
-            }
-            i = i + 1
-        }
     }
     if ev_flow == FLOW_ERROR { return ev_void() }
 
@@ -1970,8 +1946,8 @@ fn eval_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) rt_
     loop i < rc && ev_flow == FLOW_NONE {
         let r = roots[i]
         let k = nodes[r].kind
-        if k != NK_USE() && k != NK_MOD() && k != NK_STRUCT() && k != NK_ENUM() &&
-            k != NK_TYPE_DEF() && k != NK_FN() && k != NK_OP_FN() && k != NK_LIT() {
+        if k != NK_USE && k != NK_MOD && k != NK_STRUCT && k != NK_ENUM &&
+            k != NK_TYPE_DEF && k != NK_FN && k != NK_OP_FN && k != NK_LIT {
             last_val = ev_exec_stmt(src, toks, nodes, r)
         }
         i = i + 1

@@ -14,6 +14,9 @@ use ncpu_index
 use ncpu_kernel
 
 let ngpu_ready = false
+let ngpu_cs_lex = 0u
+let ngpu_buf_lex = 0ul
+let ngpu_cap_lex = 0ul
 let ngpu_cs_index = 0u
 let ngpu_claims = 0ul
 let ngpu_cap_claims = 0ul
@@ -37,6 +40,8 @@ let ngpu_last_readback_ms = 0.0d
 let ngpu_last_total_ms = 0.0d
 
 fn ngpu_destroy_pipelines() void {
+    if ngpu_cs_lex != 0u { gpu_shader_destroy(ngpu_cs_lex) }
+    ngpu_cs_lex = 0u
     if ngpu_cs_index != 0u { gpu_shader_destroy(ngpu_cs_index) }
     ngpu_cs_index = 0u
     if ngpu_cs_compile != 0u { gpu_shader_destroy(ngpu_cs_compile) }
@@ -44,6 +49,8 @@ fn ngpu_destroy_pipelines() void {
 }
 
 fn ngpu_free_bufs() void {
+    ngpu_buf_lex = bgpu_free_one(ngpu_buf_lex)
+    ngpu_cap_lex = 0ul
     ngpu_claims = bgpu_free_one(ngpu_claims)
     ngpu_cap_claims = 0ul
     ngpu_buf_tables = bgpu_free_one(ngpu_buf_tables)
@@ -70,7 +77,9 @@ fn ngpu_init() bool {
     ngpu_cs_compile = gpu_shader_compute_create(c_src, c_ent)
     let idx_src = shader_transpile_stage(cs_ncpu_index, target, "compute")
     ngpu_cs_index = gpu_shader_compute_create(idx_src, shader_entry(cs_ncpu_index, target))
-    if ngpu_cs_compile == 0u || ngpu_cs_index == 0u {
+    let lex_src = shader_transpile_stage(cs_ncpu_lex, target, "compute")
+    ngpu_cs_lex = gpu_shader_compute_create(lex_src, shader_entry(cs_ncpu_lex, target))
+    if ngpu_cs_compile == 0u || ngpu_cs_index == 0u || ngpu_cs_lex == 0u {
         ngpu_destroy_pipelines()
         return false
     }
@@ -79,6 +88,10 @@ fn ngpu_init() bool {
 }
 
 fn ngpu_ensure_bufs(src_b: u64, tab_b: u64, work_b: u64, meta_b: u64, const_b: u64, code_b: u64) bool {
+    let lex_b = src_b * 12ul
+    ngpu_buf_lex = bgpu_grow(ngpu_buf_lex, ngpu_cap_lex, lex_b, "nsc token index")
+    if ngpu_buf_lex == 0ul { return false }
+    if lex_b > ngpu_cap_lex { ngpu_cap_lex = lex_b }
     bgpu_buf_src = bgpu_grow(bgpu_buf_src, bgpu_cap_src, src_b, "nsc block src")
     if src_b > bgpu_cap_src { bgpu_cap_src = src_b }
     ngpu_buf_tables = bgpu_grow(ngpu_buf_tables, ngpu_cap_tables, tab_b, "nsc ncpu tables")
@@ -115,6 +128,7 @@ fn ngpu_index(t: [i32]) bool {
 }
 
 fn ngpu_bind_slots() void {
+    gpu_set_storage_at(NCPU_BUF_LEX, ngpu_buf_lex)
     gpu_set_storage_at(NCPU_BUF_SRC, bgpu_buf_src)
     gpu_set_storage_at(NCPU_BUF_TABLES, ngpu_buf_tables)
     gpu_set_storage_at(NCPU_BUF_WORK, ngpu_buf_work)
@@ -183,6 +197,10 @@ fn ngpu_submit(nm: ncpu_module, src_already_on_gpu: bool) bool {
     if nm.work_init[1] > 0 { jobs = nm.work_init[1] }
     let gx = bgpu_pad64(jobs)
     ngpu_bind_slots()
+    if nm.work_init[1] == 0 {
+        gpu_set_shader(ngpu_cs_lex)
+        gpu_dispatch("nsc token lookup", bgpu_pad64(nm.src_len), 1, 1)
+    }
     gpu_set_shader(ngpu_cs_compile)
     gpu_dispatch("nsc ncpu compile", gx, 1, 1)
     gpu_commit()

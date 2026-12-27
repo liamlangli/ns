@@ -1,7 +1,11 @@
 #!/bin/sh
 # Launcher for nsc (the GPU-accelerated Nanoscript compiler in ns-core).
 set -eu
-here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+case $0 in
+    */*) here=${0%/*} ;;
+    *) here=. ;;
+esac
+here=$(CDPATH= cd -- "${here:-/}" && pwd -P)
 NS_ARGC=$#
 export NS_ARGC
 session=0
@@ -13,6 +17,7 @@ for arg in "$@"; do
     i=$((i + 1))
 done
 if [ -x "$here/.nsc" ]; then
+    export NS_NSC_LAUNCHER="$here/nsc"
     if [ "$session" = 1 ]; then
         # The compiler requests a fresh arena only between build requests.
         export NS_NSC_SUPERVISED=1

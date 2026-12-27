@@ -39,6 +39,9 @@ fn test_structs_enums_unions() void {
 
 fn test_lits_out_of_order() void {
     print("test_lits_out_of_order\n")
+    expect_err("lit x = y + 1\nlit y = x + 1\n", "cyclic constants cannot be evaluated")
+    expect_err("lit self = self + 1\n", "self reference cannot initialize a constant")
+    expect_err("let live = 3\nlit copy = live\n", "runtime input cannot initialize a constant")
     expect_ok("lit c = a + b\nlit a = 40\nlit b: i32 = 2\nlet r: i32 = c\n", "out-of-order lit constants")
     expect_ok("enum mode: u8 { off = 0, on = 1 }\nlit m = mode.on\nlit n: i64 = (40 + 2) as i64\nlit s = \"a\" + \"b\"\n", "enum/cast/str lits")
 }
@@ -75,6 +78,14 @@ fn test_node_type_resolution() void {
     expect_eq(errs, 0, "node type check ok")
     expect_eq(tc_node_type(nodes[roots[0]].b), TY_I64, "unsuffixed 42 adopts i64")
     expect_eq(tc_node_type(nodes[roots[1]].b), TY_I64, "x + 1 is i64")
+}
+
+fn test_layouts() void {
+    expect_ok("struct outer { child: inner, tail: i32 }\nstruct inner { count: i32 }\n", "forward value layout")
+    expect_ok("struct branch { children: [branch] }\n", "array breaks the layout cycle")
+    expect_ok("struct link { later: ref link }\n", "reference breaks the layout cycle")
+    expect_err("struct item { value: item }\n", "direct recursive value")
+    expect_err("struct left { x: right }\nstruct right { y: left }\n", "mutually recursive values")
 }
 
 fn test_negative_errors() void {
@@ -122,6 +133,7 @@ fn main() i32 {
     test_fns_overloads_ops_blocks()
     test_control_flow_and_iterators()
     test_node_type_resolution()
+    test_layouts()
     test_negative_errors()
     return test_summary()
 }

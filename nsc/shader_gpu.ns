@@ -50,21 +50,28 @@ fn sgpu_free_bufs() void {
     sgpu_cap_ana = 0ul
 }
 
-fn sgpu_init() bool {
-    if !bgpu_device_ready {
-        sgpu_ready = false
-    }
-    if sgpu_ready { return true }
-    if !bgpu_init_scan() { return false }
+// WGSL analysis uses the shared device. Prefix scans and both MSL
+// pipelines are needed only when an MSL bundle is requested.
+fn sgpu_init_analysis() bool {
+    if bgpu_device_ready && sgpu_cs_analyze != 0u { return true }
+    if !bgpu_init_device() { return false }
     let target = gpu_shader_target()
-    let a_src = shader_transpile_stage(cs_shader_analyze, target, "compute")
-    let a_ent = shader_entry(cs_shader_analyze, target)
+    let src = shader_transpile_stage(cs_shader_analyze, target, "compute")
+    let entry = shader_entry(cs_shader_analyze, target)
+    sgpu_cs_analyze = gpu_shader_compute_create(src, entry)
+    return sgpu_cs_analyze != 0u
+}
+
+fn sgpu_init() bool {
+    if !bgpu_device_ready { sgpu_ready = false }
+    if sgpu_ready { return true }
+    if !sgpu_init_analysis() || !bgpu_init_scan() { return false }
+    let target = gpu_shader_target()
     let c_src = shader_transpile_stage(cs_shader_count_msl, target, "compute")
     let c_ent = shader_entry(cs_shader_count_msl, target)
     let e_src = shader_transpile_stage(cs_shader_emit_msl, target, "compute")
     let e_ent = shader_entry(cs_shader_emit_msl, target)
 
-    sgpu_cs_analyze = gpu_shader_compute_create(a_src, a_ent)
     sgpu_cs_count_msl = gpu_shader_compute_create(c_src, c_ent)
     sgpu_cs_emit_msl = gpu_shader_compute_create(e_src, e_ent)
     if sgpu_cs_analyze == 0u || sgpu_cs_count_msl == 0u || sgpu_cs_emit_msl == 0u {
@@ -92,7 +99,7 @@ fn sgpu_ensure_ana_bufs(src_bytes: u64, const_bytes: u64, fn_bytes: u64, ana_byt
 // Pass 1 on GPU: analyze all statement-boundary function slices in parallel.
 // Set `src_already_on_gpu` when bgpu just uploaded the same src_words/const_table.
 fn sgpu_analyze(sm: shader_module, out_slice_ana: [i32], src_already_on_gpu: bool) bool {
-    if !sgpu_init() { return false }
+    if !sgpu_init_analysis() { return false }
     if sm.fn_count <= 0 || sm.chunk_count <= 0 {
         sgpu_last_analyze_ms = 0.0d
         return true

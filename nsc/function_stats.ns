@@ -1,0 +1,42 @@
+// Optional per-function diagnostics. They run before relocation, so
+// unreferenced host functions are visible and the code is still intact.
+use std
+use block_ir
+use ncpu_ir
+use ncpu_splice
+
+fn fn_stats(nm: ncpu_module, meta: [i32], code: [i32], selected: [i32]) void {
+    print("nsc fn\tname\tbytes\tinsts\tregs\treads\twrites\tlive\n")
+    for lane in 0 to nm.job_count {
+        let cid = nm.job_callables[lane]
+        if nm.callable_is_sdk[cid] != 0 { continue }
+        let fb = nm.tables[2] + cid * NTAB_FN_STRIDE
+        let size = nm.tables[fb + NFN_BCLOSE] - nm.tables[fb + NFN_BOPEN]
+        let mb = lane * NMETA_STRIDE
+        let insts = -1
+        let regs = 0
+        let reads = 0
+        let writes = 0
+        if meta[mb] == BST_OK {
+            regs = meta[mb + 3]
+            let n = meta[mb + 5]
+            let base = meta[mb + 6]
+            let pc = 0
+            insts = 0
+            loop pc < n {
+                let op = code[base + pc]
+                let width = nspl_inst_width(op, code, base, pc, n)
+                if width <= 0 || width > n - pc {
+                    insts = -1
+                    break
+                }
+                if op == N_OP_GGET { reads = reads + 1 }
+                if op == N_OP_GSET { writes = writes + 1 }
+                insts = insts + 1
+                pc = pc + width
+            }
+        }
+        let name = nm.callable_names[cid]
+        print(`nsc fn\t{name}\t{size}\t{insts}\t{regs}\t{reads}\t{writes}\t{selected[cid]}\n`)
+    }
+}

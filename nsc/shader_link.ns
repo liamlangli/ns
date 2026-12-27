@@ -1,6 +1,7 @@
 // Reserve literal slots by source position before GPU codegen. Bind the
 // generated shader text afterwards so it never goes through the NS lexer.
 use std
+use task
 use lexer
 use checker
 use closure
@@ -9,8 +10,6 @@ use ncpu_ir
 use shader_bundle
 use shader_index
 use shader_ir
-use shader_gpu
-use block_index
 use wgsl
 use wgsl_gpu
 
@@ -19,19 +18,60 @@ struct shader_links {
     count: i32,
     offsets: [i32],
     names: [str],
-    web: [bool],
+    dialects: [i32],
     sdk_len: i32,
     shader_start: i32
 }
 
+fn sl_dialect(target: str) i32 {
+    if target == "\"msl\"" { return SH_TARGET_MSL }
+    if target == "\"glsl\"" { return SH_TARGET_GLSL }
+    if target == "\"hlsl\"" { return SH_TARGET_HLSL }
+    if target == "\"wgsl\"" { return SH_TARGET_WGSL }
+    return SH_TARGET_UNKNOWN
+}
+
+// A local read directly from gpu_shader_target() only needs host code.
+// Any shadowing, assignment (including later loop iterations), or escape
+// keeps all dialects. Never specialize an argument just by its spelling.
+fn sl_device_target(src: str, ts: [tok], n: i32, call: i32, name: str) bool {
+    let pos = call
+    loop pos > 0 {
+        pos = pos - 1
+        let t = ts[pos]
+        if t.kind == TK_FN { return false }
+        if t.kind != TK_IDENT || t.len != name.len || tok_text(src, t) != name { continue }
+        if pos == 0 || ts[pos - 1].kind == TK_FOR || ts[pos + 1].kind == TK_IN { return false }
+        if ts[pos - 1].kind != TK_LET { continue }
+        if pos + 5 >= call || ts[pos + 1].kind != TK_ASSIGN || ts[pos + 2].kind != TK_IDENT ||
+           tok_text(src, ts[pos + 2]) != "gpu_shader_target" || ts[pos + 3].kind != TK_LPAREN ||
+           ts[pos + 4].kind != TK_RPAREN || ts[pos + 5].kind != TK_EOL { return false }
+        let depth = 0
+        for j in pos + 6 to n {
+            if ts[j].kind == TK_LBRACE { depth = depth + 1 }
+            if ts[j].kind == TK_RBRACE {
+                if depth == 0 { return j > call }
+                depth = depth - 1
+            }
+            if ts[j].kind != TK_IDENT || ts[j].len != name.len || tok_text(src, ts[j]) != name { continue }
+            let next = ts[j + 1].kind
+            let prev = ts[j - 1].kind
+            if next == TK_ASSIGN || next == TK_ASSIGN_OP || next == TK_IN || next == TK_COLON ||
+               prev == TK_REF || prev == TK_FOR || prev == TK_LET { return false }
+        }
+        return false
+    }
+    return false
+}
+
 fn sl_call_end(src: str, ts: [tok], i: i32, short_call: bool) i32 {
-    if ts[i + 1].kind != TK_LPAREN() || ts[i + 2].kind != TK_IDENT() || ts[i + 3].kind != TK_COMMA() { return -1 }
+    if ts[i + 1].kind != TK_LPAREN || ts[i + 2].kind != TK_IDENT || ts[i + 3].kind != TK_COMMA { return -1 }
     let target = tok_text(src, ts[i + 4])
-    if ts[i + 4].kind != TK_IDENT() && target != "\"msl\"" && target != "\"wgsl\"" { return -1 }
+    if ts[i + 4].kind != TK_IDENT && sl_dialect(target) == SH_TARGET_UNKNOWN { return -1 }
     let role = sidx_entry_stage(src, ts[i + 2].start, ts[i + 2].len)
     if role == SH_STAGE_HELPER { return -1 }
-    if short_call && ts[i + 5].kind == TK_RPAREN() { return i + 5 }
-    if short_call || ts[i + 5].kind != TK_COMMA() || ts[i + 7].kind != TK_RPAREN() { return -1 }
+    if short_call && ts[i + 5].kind == TK_RPAREN { return i + 5 }
+    if short_call || ts[i + 5].kind != TK_COMMA || ts[i + 7].kind != TK_RPAREN { return -1 }
     let stage = tok_text(src, ts[i + 6])
     if (role == SH_STAGE_COMPUTE && stage == "\"compute\"") ||
        (role == SH_STAGE_VERTEX && stage == "\"vertex\"") ||
@@ -65,8 +105,47 @@ fn sl_join(parts: [str], count: i32) str {
     return parts[0]
 }
 
-fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32]) shader_links {
-    let links = shader_links { src, 0, [i32](n / 3 + 1), [str](n / 3 + 1), [bool](n / 3 + 1), sdk, sdk }
+fn sl_slot(links: ref shader_links, offset: i32, name: str, dialect: i32) void {
+    let i = links.count
+    if i == links.offsets.len {
+        let size = i * 2 + 32
+        let offsets = [i32](size)
+        let names = [str](size)
+        let dialects = [i32](size)
+        for k in 0 to i {
+            offsets[k] = links.offsets[k]
+            names[k] = links.names[k]
+            dialects[k] = links.dialects[k]
+        }
+        links.offsets = offsets
+        links.names = names
+        links.dialects = dialects
+    }
+    links.offsets[i] = offset
+    links.names[i] = name
+    links.dialects[i] = dialect
+    links.count = i + 1
+}
+
+fn sl_value(links: ref shader_links, offset: i32, key: str, dialect: i32, entry: bool) str {
+    if entry {
+        if dialect == SH_TARGET_GLSL { return "\"main\"" }
+        return "\"" + key + "\""
+    }
+    sl_slot(links, offset, key, dialect)
+    return "\"\""
+}
+
+fn sl_select(name: str) str {
+    return "\nfn " + name + "_select(t: str, m: str, g: str, h: str, w: str) str {\n" +
+        "    if t == \"msl\" { return m }\n" +
+        "    if t == \"glsl\" { return g }\n" +
+        "    if t == \"hlsl\" { return h }\n" +
+        "    assert t == \"wgsl\"\n    return w\n}\n"
+}
+
+fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str) shader_links {
+    let links = shader_links { src, 0, [i32](0), [str](0), [i32](0), sdk, sdk }
     sl_size = 0
     if sl_tracking { sl_spans = [i32](3 * (n + 1)) }
     let pieces = [str](n + 1)
@@ -76,8 +155,11 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32]) shader_links {
     let out = ""
     let extra = ""
     let guard = false
+    let selector = false
     let module_start = 0
     for i in 0 to n {
+        let tk = ts[i].kind
+        if tk != TK_IDENT && tk != TK_FN && tk != TK_MOD { continue }
         if out.len > 0 {
             pieces[size] = out
             size = size + 1
@@ -92,12 +174,12 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32]) shader_links {
             links.sdk_len = sdk + base + out.len - last
             continue
         }
-        if library && ts[i].kind == TK_MOD() { module_start = base + out.len + ts[i].start - last }
-        if ts[i].start < last || ts[i].kind != TK_IDENT() { continue }
+        if library && tk == TK_MOD { module_start = base + out.len + ts[i].start - last }
+        if tk != TK_IDENT || ts[i].start < last { continue }
         let len = ts[i].len
         if library && len != 22 && len != 12 && len != 16 && len != 18 && len != 19 { continue }
-        if tc_closures[i] != 0 || (len == 8 && ts[i + 1].kind == TK_LPAREN()) ||
-           (i > 0 && ts[i - 1].kind == TK_DOT() && ts[i + 2].kind == TK_LBRACE()) {
+        if tc_closures[i] != 0 || (len == 8 && ts[i + 1].kind == TK_LPAREN) ||
+           (i > 0 && ts[i - 1].kind == TK_DOT && ts[i + 2].kind == TK_LBRACE) {
             let block = cl_block {}
             if tc_closures[i] != 0 { block = cl_local(src, ts, i, n) } else { block = cl_lower(src, ts, i, n) }
             if block.end > 0 {
@@ -108,13 +190,12 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32]) shader_links {
                 continue
             }
         }
-        if (len == 19 || len == 18) && ts[i + 1].kind == TK_LPAREN() {
+        if (len == 19 || len == 18) && ts[i + 1].kind == TK_LPAREN {
             let stop = sl_gpu_call(src, ts, i)
             if stop > 0 {
                 sl_span(last, ts[i].start, base + out.len)
                 out = out + substr(src, last, ts[i].start - last)
                 out = sl_gpu_create(src, ts, i, stop, out, base, links)
-                if stop == i + 5 { links.count = links.count + 2 } else { links.count = links.count + 1 }
                 last = ts[stop].start + ts[stop].len
                 if library {
                     if module_start < links.shader_start { links.shader_start = module_start }
@@ -132,23 +213,24 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32]) shader_links {
         if end < 0 { continue }
         let key = tok_text(src, ts[i + 2])
         let target = tok_text(src, ts[i + 4])
-        let dynamic = ts[i + 4].kind == TK_IDENT()
+        let dialect = sl_dialect(target)
         sl_span(last, ts[i].start, base + out.len)
         out = out + substr(src, last, ts[i].start - last)
-        if dynamic {
+        if dialect != SH_TARGET_UNKNOWN {
+            out = out + sl_value(links, base + out.len, key, dialect, entry)
+        } else if sl_device_target(src, ts, n, i, target) {
             guard = true
-            out = out + "nsc_link_metal(" + target + ", "
-        }
-        if entry {
-            out = out + "\"" + key + "\""
+            out = out + guard_name + "(" + target + ", "
+            out = out + sl_value(links, base + out.len, key, SH_TARGET_MSL, entry) + ")"
         } else {
-            links.offsets[links.count] = base + out.len
-            links.names[links.count] = key
-            links.web[links.count] = target == "\"wgsl\""
-            links.count = links.count + 1
-            out = out + "\"\""
+            selector = true
+            out = out + guard_name + "_select(" + target
+            for d in SH_TARGET_MSL to SH_TARGET_WGSL + 1 {
+                out = out + ", "
+                out = out + sl_value(links, base + out.len, key, d, entry)
+            }
+            out = out + ")"
         }
-        if dynamic { out = out + ")" }
         last = ts[end].start + ts[end].len
         if library {
             if module_start < links.shader_start { links.shader_start = module_start }
@@ -160,9 +242,24 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32]) shader_links {
     if last != 0 {
         pieces[size] = out + substr(src, last, src.len - last) + extra
         links.src = sl_join(pieces, size + 1)
-        if guard { links.src = links.src + "\nfn nsc_link_metal(t: str, value: str) str { assert t == \"msl\"; return value }\n" }
+        if selector { links.src = links.src + sl_select(guard_name) }
+        if guard { links.src = links.src + "\nfn " + guard_name + "(t: str, value: str) str { assert t == \"msl\"; return value }\n" }
     }
     return links
+}
+
+// Offsets follow source order even when the literal table was produced
+// in a different order. The GPU has not built its lookup slots yet.
+fn sl_find_slot(links: shader_links, pos: i32) i32 {
+    let lo = 0
+    let hi = links.count
+    loop lo < hi {
+        let m = (lo + hi) / 2
+        let here = links.offsets[m]
+        if pos == here { return m }
+        if pos < here { hi = m } else { lo = m + 1 }
+    }
+    return -1
 }
 
 fn sl_reserve(nm: ncpu_module, links: shader_links) ncpu_module {
@@ -173,11 +270,10 @@ fn sl_reserve(nm: ncpu_module, links: shader_links) ncpu_module {
     let off = nm.tables[12]
     loop off < nm.tables[14] {
         if nm.tables[off + NLIT_KFLAGS] == NLIT_STR {
-            for i in 0 to links.count {
-                if nm.tables[off + NLIT_POS] == links.offsets[i] {
-                    nm.tables[off + NLIT_LO] = nm.str_count + i
-                    break
-                }
+            let pos = nm.tables[off + NLIT_POS]
+            if pos >= links.offsets[0] && pos <= links.offsets[links.count - 1] {
+                let i = sl_find_slot(links, pos)
+                if i >= 0 { nm.tables[off + NLIT_LO] = nm.str_count + i }
             }
         }
         off = off + NTAB_LIT_STRIDE
@@ -186,28 +282,148 @@ fn sl_reserve(nm: ncpu_module, links: shader_links) ncpu_module {
     return result
 }
 
-fn sl_bind(nm: ncpu_module, links: shader_links, bundle: [u8], mode: str) bool {
-    let texts = [str](0)
-    let sm = shader_module {}
+// Bundle records share preamble, type and helper slices. Decode each
+// distinct (offset, length) once, even if many entries refer to it.
+struct sl_pool {
+    bundle: [u8],
+    offsets: [i32],
+    lengths: [i32],
+    parts: [str],
+    size: i32
+}
+
+fn sl_decode(pool: sl_pool, first: i32, stride: i32) void {
+    let i = first
+    loop i < pool.size {
+        pool.parts[i] = sbnd_bytes_to_str(pool.bundle, pool.offsets[i], pool.lengths[i])
+        i = i + stride
+    }
+}
+
+fn sl_decode_pool(pool: sl_pool) void {
+    if pool.size < 16 || pool.bundle.len < 32768 {
+        sl_decode(pool, 0, 1)
+        return
+    }
+    let a = dispatch(queue_worker) { in sl_decode(pool, 0, 4) }
+    let b = dispatch(queue_worker) { in sl_decode(pool, 1, 4) }
+    let c = dispatch(queue_worker) { in sl_decode(pool, 2, 4) }
+    sl_decode(pool, 3, 4)
+    wait(a)
+    wait(b)
+    wait(c)
+    if cancelled(a) || cancelled(b) || cancelled(c) { sl_decode(pool, 0, 1) }
+}
+
+fn sl_slices(bundle: [u8], entries: i32, indices: [i32]) sl_pool {
+    let base = SBND_HDR_BYTES + entries * SBND_DIR_STRIDE
+    let start = sbnd_get_u32(bundle, 16)
+    let count = indices.len
+    let pool = sl_pool { bundle, [i32](count), [i32](count), [str](count), 0 }
+    let capacity = 32
+    loop capacity < count * 2 { capacity = capacity * 2 }
+    let slots = [i32](capacity)
+    let mask = slots.len - 1
+    for r in 0 to count {
+        let rel = sbnd_get_u32(bundle, base + r * 8)
+        let size = sbnd_get_u32(bundle, base + r * 8 + 4)
+        if rel < 0 || size < 0 || rel > bundle.len - start - size { return sl_pool {} }
+        let off = start + rel
+        let h = (off * 31 + size) & mask
+        let id = slots[h] - 1
+        loop id >= 0 && (pool.offsets[id] != off || pool.lengths[id] != size) {
+            h = (h + 1) & mask
+            id = slots[h] - 1
+        }
+        if id < 0 {
+            id = pool.size
+            pool.offsets[id] = off
+            pool.lengths[id] = size
+            slots[h] = id + 1
+            pool.size = id + 1
+        }
+        indices[r] = id
+    }
+    return pool
+}
+
+fn sl_bind_msl(nm: ncpu_module, links: shader_links, bundle: [u8]) bool {
+    let entries = sbnd_bundle_count(bundle)
+    if entries <= 0 || entries > (bundle.len - SBND_HDR_BYTES) / SBND_DIR_STRIDE { return false }
+    let base = SBND_HDR_BYTES + entries * SBND_DIR_STRIDE
+    let count = sbnd_get_u32(bundle, 12)
+    let start = sbnd_get_u32(bundle, 16)
+    if start < base || start > bundle.len || count <= 0 || count > (start - base) / 8 { return false }
+    let indices = [i32](count)
+    let pool = sl_slices(bundle, entries, indices)
+    if pool.size <= 0 { return false }
+    sl_decode_pool(pool)
+    let names = [str](entries)
+    for i in 0 to entries {
+        let db = SBND_HDR_BYTES + i * SBND_DIR_STRIDE
+        let rel = sbnd_get_u32(bundle, db + 8)
+        let size = sbnd_get_u32(bundle, db + 12)
+        if rel < 0 || size <= 0 || rel > bundle.len - start - size { return false }
+        names[i] = sbnd_bytes_to_str(bundle, start + rel, size)
+    }
+    let parts = [str](count)
     for i in 0 to links.count {
-        if links.web[i] && texts.len == 0 {
-            sm = sidx_index_source_ex(nm.src, nm.src_words, bidx_shader_constants(nm.src), nm.sdk_len)
-            texts = [str](sm.entry_count)
-            let ok = wg_emit(sm, mode, mode != "cpu" && sgpu_init(), texts)
-            wg_pipeline_close()
-            if !ok { return false }
-        }
-        let slot = nm.str_count - links.count + i
-        if links.web[i] {
-            for j in 0 to sm.entry_count {
-                if sm.fn_names[sm.entry_fn_ids[j]] == links.names[i] { nm.strings[slot] = texts[j] }
+        if links.dialects[i] != SH_TARGET_MSL { continue }
+        let j = 0
+        loop j < entries && names[j] != links.names[i] { j = j + 1 }
+        if j == entries { return false }
+        let db = SBND_HDR_BYTES + j * SBND_DIR_STRIDE
+        let first = sbnd_get_u32(bundle, db + 16)
+        let n = sbnd_get_u32(bundle, db + 20)
+        if first < 0 || n <= 0 || first > count - n { return false }
+        for k in 0 to n { parts[k] = pool.parts[indices[first + k]] }
+        nm.strings[nm.str_count - links.count + i] = sl_join(parts, n)
+    }
+    return true
+}
+
+// Limit expansion to the requested entry set. A literal WGSL expression
+// must not transpile every other shader pulled in by the project.
+fn sl_entries(sm: shader_module, links: shader_links, dialect: i32) shader_module {
+    let sub = sm
+    sub.entry_count = 0
+    sub.entry_fn_ids = [i32](sm.entry_count)
+    for j in 0 to sm.entry_count {
+        let fid = sm.entry_fn_ids[j]
+        for i in 0 to links.count {
+            if links.dialects[i] == dialect && sm.fn_names[fid] == links.names[i] {
+                sub.entry_fn_ids[sub.entry_count] = fid
+                sub.entry_count = sub.entry_count + 1
+                break
             }
-            if nm.strings[slot].len == 0 { return false }
-            continue
         }
-        for j in 0 to sbnd_bundle_count(bundle) {
-            if sbnd_bundle_entry_name(bundle, j) == links.names[i] {
-                nm.strings[slot] = sbnd_bundle_entry_msl(bundle, j)
+    }
+    return sub
+}
+
+// A Metal-only build can drop the analysis after the bundle is ready.
+fn sl_analysis_slot(links: shader_links) [shader_analysis] {
+    for i in 0 to links.count {
+        if links.dialects[i] != SH_TARGET_MSL { return [shader_analysis](1) }
+    }
+    return [shader_analysis](0)
+}
+
+fn sl_bind_text(nm: ncpu_module, links: shader_links, graph: shader_analysis, mode: str, dialect: i32) bool {
+    let sub = sl_entries(graph.module, links, dialect)
+    let kind = "wgsl"
+    if dialect == SH_TARGET_GLSL { kind = "glsl" }
+    if dialect == SH_TARGET_HLSL { kind = "hlsl" }
+    let texts = [str](sub.entry_count)
+    let ok = sh_emit_text(sub, graph, mode, kind, texts)
+    if dialect == SH_TARGET_WGSL { wg_pipeline_close() }
+    if !ok { return false }
+    for i in 0 to links.count {
+        if links.dialects[i] != dialect { continue }
+        let slot = nm.str_count - links.count + i
+        for j in 0 to sub.entry_count {
+            if sub.fn_names[sub.entry_fn_ids[j]] == links.names[i] {
+                nm.strings[slot] = texts[j]
                 break
             }
         }
@@ -216,31 +432,39 @@ fn sl_bind(nm: ncpu_module, links: shader_links, bundle: [u8], mode: str) bool {
     return true
 }
 
+fn sl_bind(nm: ncpu_module, links: shader_links, bundle: [u8], mode: str, saved: [shader_analysis]) bool {
+    let required = [bool](SH_TARGET_WGSL + 1)
+    for i in 0 to links.count { required[links.dialects[i]] = true }
+    if required[SH_TARGET_MSL] && !sl_bind_msl(nm, links, bundle) { return false }
+    for d in SH_TARGET_GLSL to SH_TARGET_WGSL + 1 {
+        if !required[d] { continue }
+        if saved.len == 0 || !sl_bind_text(nm, links, saved[0], mode, d) { return false }
+    }
+    return true
+}
+
 // Specialize the SDK convenience wrappers at the named shader call site.
 fn sl_gpu_call(src: str, ts: [tok], i: i32) i32 {
-    if ts[i + 2].kind != TK_IDENT() { return -1 }
+    if ts[i + 2].kind != TK_IDENT { return -1 }
     let name = tok_text(src, ts[i])
-    if name == "gpu_shader_compute" && ts[i + 3].kind == TK_RPAREN() { return i + 3 }
-    if name == "gpu_shader_graphics" && ts[i + 3].kind == TK_COMMA() &&
-       ts[i + 4].kind == TK_IDENT() && ts[i + 5].kind == TK_RPAREN() { return i + 5 }
+    if name == "gpu_shader_compute" && ts[i + 3].kind == TK_RPAREN { return i + 3 }
+    if name == "gpu_shader_graphics" && ts[i + 3].kind == TK_COMMA &&
+       ts[i + 4].kind == TK_IDENT && ts[i + 5].kind == TK_RPAREN { return i + 5 }
     return -1
 }
 
-fn sl_gpu_create(src: str, ts: [tok], i: i32, stop: i32, prefix: str, base: i32, links: shader_links) str {
-    let k = links.count
+fn sl_gpu_create(src: str, ts: [tok], i: i32, stop: i32, prefix: str, base: i32, links: ref shader_links) str {
     let entry = tok_text(src, ts[i + 2])
     let name = "\"" + entry + "\""
     let out = prefix + "gpu_shader { " + tok_text(src, ts[i]) + "_create("
-    links.offsets[k] = base + out.len
-    links.names[k] = entry
+    sl_slot(links, base + out.len, entry, SH_TARGET_MSL)
     out = out + "\"\", "
     if stop == i + 3 {
         return out + name + "), true, \"msl\", " + name + ", \"\" }"
     }
     let frag = tok_text(src, ts[i + 4])
     let names = name + ", \"" + frag + "\""
-    links.offsets[k + 1] = base + out.len
-    links.names[k + 1] = frag
+    sl_slot(links, base + out.len, frag, SH_TARGET_MSL)
     return out + "\"\", " + names + "), false, \"msl\", " + names + " }"
 }
 
@@ -249,9 +473,7 @@ let sl_previous = shader_links {}
 fn sl_same_slots(a: shader_links, b: shader_links) bool {
     if a.count != b.count || a.shader_start != b.shader_start { return false }
     for i in 0 to a.count {
-        if a.offsets[i] != b.offsets[i] || a.names[i] != b.names[i] || a.web[i] != b.web[i] { return false }
-        // WGSL emission reuses the device source buffer.
-        if a.web[i] { return false }
+        if a.offsets[i] != b.offsets[i] || a.names[i] != b.names[i] || a.dialects[i] != b.dialects[i] { return false }
     }
     return true
 }

@@ -18,6 +18,10 @@ use ncpu_splice
 use project
 
 fn test_ncpu_kernel_4_targets_and_metal() void {
+    assert shader_transpile_stage(cs_ncpu_lex, "msl", "compute").len > 1000
+    assert shader_transpile_stage(cs_ncpu_lex, "glsl", "compute").len > 1000
+    assert shader_transpile_stage(cs_ncpu_lex, "hlsl", "compute").len > 1000
+    assert shader_transpile_stage(cs_ncpu_lex, "wgsl", "compute").len > 1000
     let msl = shader_transpile_stage(cs_ncpu_compile, "msl", "compute")
     let glsl = shader_transpile_stage(cs_ncpu_compile, "glsl", "compute")
     let hlsl = shader_transpile_stage(cs_ncpu_compile, "hlsl", "compute")
@@ -93,9 +97,20 @@ fn test_ncpu_cpu_gpu_parity_full_language() void {
         "    return `{TAG_PREFIX}{g_counter}:{sc}`\n" +
         "}\n"
 
-    let full_src = sdk_src + usr_src
+    // Cross the device probe bounds for identifiers, comments, strings
+    // and newline counts. Only the raw cursor can decide what is code.
+    let long_name = "name"
+    let lines = "\n"
+    for i in 0 to 6 {
+        long_name = long_name + long_name
+        lines = lines + lines
+    }
+    let boundary = "fn edge_tokens(a: i32) i32 {\n    let " + long_name + " = a + 1\n" +
+        "    /* fake(a) " + long_name + " */\n    let text = \"" + long_name + "\"\n" +
+        lines + "    return " + long_name + " + text.len\n}\n"
+    let full_src = sdk_src + usr_src + boundary
     let nm = nidx_index_module(full_src, [i32](0), sdk_src.len)
-    assert nm.job_count == 6
+    assert nm.job_count == 7
 
     let meta_cpu = [i32](nm.job_count * NMETA_STRIDE)
     let consts_cpu = [i32](nm.total_const_words)

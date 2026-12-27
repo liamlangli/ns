@@ -443,10 +443,10 @@ fn print_usage() void {
     print("  nsc demo                           run 4-stage + GPU block compiler demo\n")
     print("  nsc bench [project] [--quick] [--repeats N]  benchmark GPU vs CPU block compilation + codegen\n")
     print("  nsc check project [--target name]\n")
-    print("  nsc shaders [project] [--target name] --wgsl -o directory [--cpu|--gpu|--verify]\n")
+    print("  nsc shaders [project] [--target name] [--wgsl|--glsl|--hlsl] -o directory [--cpu|--gpu|--verify]\n")
     print("  nsc shaders [project] [--target name] -o path.nsshdr [--cpu|--gpu|--verify]\n")
-    print("  nsc build [project|target] [--target name] [-o path] [--cpu|--gpu|--verify] [--manifest|--standalone|--hybrid] [--session]\n    default: standalone .nsc. --hybrid: use the C frontend. --manifest: host packaging\n")
-    print("  nsc test [project|dir|file] [--cpu|--gpu|--verify]  compile & run project test suites via nsc\n")
+    print("  nsc build [project|target|file_test.ns] [--target name] [-o path] [--cpu|--gpu|--verify] [--manifest|--standalone|--hybrid] [--session]\n    default: standalone .nsc. --hybrid: use the C frontend. --manifest: host packaging\n")
+    print("  nsc test [project|dir|file] [--cpu|--gpu|--verify] [--standalone|--hybrid]  compile & run test images\n")
     print("  nsc compile <project|file> [--cpu|--gpu|--verify] [--hetero] [--nsc <out.nsc>] [--wasm <out.wasm>] [--aot <out>] [--obj <out.o>] [--x64 <out>] [--elf <out.o>]\n")
     print("  nsc build-nsc <file> [-o <out.nsc>] [--cpu|--gpu|--verify]\n")
     print("  nsc build-wasm <file> [-o <out.wasm>] [--cpu|--gpu|--verify]\n")
@@ -462,20 +462,8 @@ fn arg_at(idx: i32) str {
     return os_env(`NS_ARG{idx}`)
 }
 
-fn parse_int_arg(s: str, fallback: i32) i32 {
-    if s.len == 0 { return fallback }
-    let val = 0
-    for i in 0 to s.len {
-        let c = s[i] as i32
-        if c < 48 || c > 57 { return fallback }
-        val = val * 10 + (c - 48)
-    }
-    if val <= 0 { return fallback }
-    return val
-}
-
 fn main() i32 {
-    let argc = parse_int_arg(os_env("NS_ARGC"), 0)
+    let argc = prj_positive_int(os_env("NS_ARGC"), 0)
     if argc == 0 { return run_demo() }
     let cmd = arg_at(0)
     if cmd == "--help" || cmd == "-h" || cmd == "help" {
@@ -494,7 +482,7 @@ fn main() i32 {
                 quick = true
                 i = i + 1
             } else if a == "--repeats" && i + 1 < argc {
-                repeats = parse_int_arg(arg_at(i + 1), 5)
+                repeats = prj_positive_int(arg_at(i + 1), 5)
                 i = i + 2
             } else if !prj_starts_with(a, "-") && proj_path.len == 0 {
                 proj_path = a
@@ -509,11 +497,11 @@ fn main() i32 {
         return bbench_run(quick, repeats)
     }
     if cmd == "build" || cmd == "shaders" {
-        let mode = "gpu"
+        let mode = ""
         let out_path = ""
         let target_arg = ""
         let selected = ""
-        let web = false
+        let dialect = ""
         let manifest = false
         let standalone = false
         let hybrid = false
@@ -536,8 +524,9 @@ fn main() i32 {
             } else if a == "--target" && i + 1 < argc {
                 selected = arg_at(i + 1)
                 i = i + 2
-            } else if a == "--wgsl" && cmd == "shaders" {
-                web = true
+            } else if cmd == "shaders" && (a == "--wgsl" || a == "--glsl" || a == "--hlsl") {
+                if dialect.len > 0 { return 1 }
+                dialect = substr(a, 2, 4)
                 i = i + 1
             } else if a == "--session" {
                 session = true
@@ -559,9 +548,13 @@ fn main() i32 {
                 return 1
             }
         }
+        if mode.len == 0 {
+            mode = "gpu"
+            if cmd == "build" && !session && !manifest && !hybrid { mode = "auto" }
+        }
         if cmd == "shaders" {
             if session || standalone || manifest { return 1 }
-            return prj_source_command(target_arg, selected, out_path, mode, false, web)
+            return prj_source_dialect(target_arg, selected, out_path, mode, false, dialect)
         }
         if hybrid && (standalone || manifest) { return 1 }
         return prj_build_loop(target_arg, selected, out_path, mode, manifest, standalone || (!manifest && !hybrid), session)
@@ -569,6 +562,8 @@ fn main() i32 {
     if cmd == "test" {
         let mode = "gpu"
         let target_arg = ""
+        let hybrid = false
+        let standalone = false
         let i = 1
         loop i < argc {
             let a = arg_at(i)
@@ -581,14 +576,22 @@ fn main() i32 {
             } else if a == "--verify" {
                 mode = "verify"
                 i = i + 1
+            } else if a == "--standalone" {
+                standalone = true
+                i = i + 1
+            } else if a == "--hybrid" {
+                hybrid = true
+                i = i + 1
             } else if !prj_starts_with(a, "-") && target_arg.len == 0 {
                 target_arg = a
                 i = i + 1
             } else {
-                i = i + 1
+                print(`nsc test: unexpected argument {a}\n`)
+                return 1
             }
         }
-        return prj_cmd_test(target_arg, mode)
+        if hybrid && standalone { return 1 }
+        return prj_test_project(target_arg, mode, !hybrid)
     }
     if cmd == "compile" && argc >= 2 {
         let mode = "verify"

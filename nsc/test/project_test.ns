@@ -6,7 +6,10 @@ use std
 use os
 use block_ir
 use ncpu_gpu
+use incremental
 use project
+use wgsl
+use wgsl_gpu
 use harness
 
 fn make_temp_project_dir() str {
@@ -116,6 +119,28 @@ fn test_target_selection() void {
     os_remove_tree(dir)
 }
 
+fn test_automatic_build_mode() void {
+    expect(prj_build_mode("auto", 1024, false) == "cpu", "small cold build avoids GPU setup")
+    expect(prj_build_mode("auto", 1048576, false) == "gpu", "large build overlaps device setup")
+    expect(prj_build_mode("auto", PRJ_GPU_MIN_BYTES, false) == "auto", "inspect medium builds")
+    let shape = [i32](PRJ_SHAPE_STRIDE * 2)
+    shape[6] = 150
+    shape[7] = 150
+    shape[8] = 150
+    expect(prj_scheduled_mode(shape, 600000) == "cpu", "mixed host work avoids cold setup")
+    shape[PRJ_SHAPE_STRIDE + 6] = 151
+    expect(prj_scheduled_mode(shape, 600000) == "gpu", "regular jobs span files")
+    let text = "/*\nfn cs_skip() {}\n*/\nfn ordinary() {}\n"
+    prj_scan_file(text, [str](0), 0, [str](1), [i32](1), shape, 1)
+    expect(prj_scheduled_mode(shape, 600000) == "cpu", "ignore commented shader declarations")
+    prj_scan_file("fn   cs_run() {}\n", [str](0), 0, [str](1), [i32](1), shape, 1)
+    expect(prj_scheduled_mode(shape, 600000) == "gpu", "shader work favors device")
+    expect(prj_build_mode("auto", 1024, true) == "gpu", "reuse initialized pipelines")
+    expect(prj_build_mode("gpu", 1, false) == "gpu", "explicit GPU on small build")
+    expect(prj_build_mode("cpu", PRJ_GPU_MIN_BYTES, true) == "cpu", "explicit CPU on large build")
+    expect(prj_build_mode("verify", 1, true) == "verify", "explicit parity")
+}
+
 fn test_standalone_project() void {
     let dir = make_temp_project_dir()
     let mod_path = dir + "/src/math_mod.ns"
@@ -128,6 +153,14 @@ fn test_standalone_project() void {
     assert os_write_file_atomic(mod_path, "let value = 2\nfn twice(x: i32) i32 { return x * value }\n") == 1
     expect_eq(prj_build_loop(dir, "", out, "cpu", false, true, false), 0, "standalone emits global initializer")
     expect_eq(os_run(prj_find_ns_bin() + "\nrun\n" + out, dir, 30000), 0, "standalone initializes globals")
+    let many = "fn nsc_init_group_0() i32 { return 1 }\nlet v_0: i32 = nsc_init_group_0()\n"
+    for i in 1 to 70 { many = many + `let v_{i}: i32 = v_{i - 1} + 1\n` }
+    many = many + "let nsc_init_group_0_: i32 = v_69\nlet nsc_init_group_1: i32 = 2\n"
+    many = many + "let nsc_bootstrap_globals: i32 = nsc_init_group_0_ - 70 + nsc_init_group_1\n"
+    many = many + "fn twice(x: i32) i32 { return x * nsc_bootstrap_globals }\n"
+    assert os_write_file_atomic(mod_path, many) == 1
+    expect_eq(prj_build_loop(dir, "", out, "auto", false, true, false), 0, "group large global initializers")
+    expect_eq(os_run(prj_find_ns_bin() + "\nrun\n" + out, dir, 30000), 0, "global groups keep order and avoid name collisions")
     hash = os_file_hash(out)
     assert os_write_file_atomic(mod_path, "lit bad = twice(2)\nfn twice(x: i32) i32 { return x * 2 }\n") == 1
     expect_eq(prj_build_loop(dir, "", out, "cpu", false, true, false), 1, "reject runtime lit")
@@ -137,15 +170,88 @@ fn test_standalone_project() void {
     os_remove_tree(dir)
 }
 
+fn test_wgsl_batches() void {
+    let escaped = wg_name("ns_trait")
+    let source = "let trait = 7;\nlet " + escaped + " = trait + portrait;\n"
+    let result = "var ns_trait = 7;\nvar ns_id_ns_trait = ns_trait + portrait;\n"
+    expect_str(wg_host(source), result, "reserved words and user names do not collide")
+    expect_str(wg_host("let target = f64(shader_global_id_x);\n"), "var ns_target = f32(i32(ns_gid.x));\n", "shader rules stay distinct")
+    expect(wg_name("while") != "while" && wg_name("__key") != "__key", "protect emitted WGSL syntax")
+    if !ngpu_init() { return }
+    let raw = [str](35)
+    let out = [str](35)
+    for i in 0 to raw.len {
+        raw[i] = source + `let tail_{i} = {i};\n`
+        if i % 2 == 0 { raw[i] = raw[i] + "let done = 1;\n" }
+    }
+    expect(wg_device(raw, out), "WGSL dispatch across module batches")
+    let equal = true
+    for i in 0 to raw.len {
+        if out[i] != wg_host(raw[i]) { equal = false }
+    }
+    expect(equal, "WGSL module boundaries and escaped sizes")
+    wg_pipeline_close()
+}
+
+fn shader_edit_source(host: str, value: str) str {
+    return "use std\nuse shader\n" +
+        "fn adjusted(x: f32) f32 { return x + " + value + ".0 }\n" +
+        "fn cs_tint() void { shader_buffer_store_f32(0, 0, adjusted(2.0)) }\n" +
+        "fn lower(t: str) str { return shader_transpile(cs_tint, t) }\n" +
+        "fn cost() i32 { return " + host + " + 3 }\n" +
+        "fn main() {\n    assert cost() > 0\n" +
+        "    assert lower(\"wgsl\").len > 64 && lower(\"glsl\").len > 64\n}\n"
+}
+
+fn test_shader_edits() void {
+    if !ngpu_init() { return }
+    let dir = make_temp_project_dir()
+    let file = dir + "/src/main.ns"
+    let hot = dir + "/bin/hot.nsc"
+    let cold = dir + "/bin/cold.nsc"
+    assert os_write_file_atomic(file, shader_edit_source("4", "5")) == 1
+    expect_eq(prj_build_once(dir, "", hot, "gpu", false, true, true), 0, "resident shader variants")
+    let before = os_file_hash(hot)
+    assert os_write_file_atomic(file, shader_edit_source("3", "5")) == 1
+    expect_eq(prj_build_once(dir, "", hot, "gpu", false, true, true), 0, "host edit with one fewer distinct constant")
+    expect(inc_active && inc_shader_hit(inc_previous.nm), "host lane reuses all four shader variants")
+    let changed = os_file_hash(hot)
+    expect(before != changed, "host literal changed the image")
+    assert os_write_file_atomic(file, shader_edit_source("3", "6")) == 1
+    expect_eq(prj_build_once(dir, "", hot, "gpu", false, true, true), 0, "edit a reachable shader helper")
+    expect(inc_active && !inc_shader_hit(inc_previous.nm), "invalidate translations for edited shader dependencies")
+    expect(os_file_hash(hot) != changed, "embedded variants changed")
+    expect_eq(prj_build_loop(dir, "", cold, "verify", false, true, false), 0, "rebuild shader variants")
+    expect(os_file_hash(hot) == os_file_hash(cold), "incremental shader image matches clean rebuild")
+    os_remove_tree(dir)
+}
+
 fn test_shader_image() void {
     let dir = make_temp_project_dir()
     let out = dir + "/bin/shader.nsc"
     let wg = dir + "/bin/wgsl"
     let file = dir + "/src/main.ns"
-    let main = "use std\nuse shader\nfn main() {\n" +
+    let main = "use std\nuse shader\n" +
+        "fn nsc_link_metal_select() str { return \"kept\" }\n" +
+        "fn compile_for(t: str) str { return shader_transpile_stage(cs_scale_buf, t, \"compute\") }\n" +
+        "fn entry_for(t: str) str { return shader_entry(cs_scale_buf, t) }\n" +
+        "fn main() {\n" +
         "    assert host_fallback_label(3) == \"val=3\"\n" +
-        "    let code = shader_transpile(cs_scale_buf, \"wgsl\")\n" +
-        "    assert code.len > 64\n    assert shader_entry(cs_scale_buf, \"wgsl\") == \"cs_scale_buf\"\n}\n"
+        "    assert nsc_link_metal_select() == \"kept\"\n" +
+        "    assert entry_for(\"glsl\") == \"main\"\n" +
+        "    assert shader_entry(cs_scale_buf, \"glsl\") == \"main\"\n" +
+        "    assert entry_for(\"wgsl\") == \"cs_scale_buf\"\n" +
+        "    assert entry_for(\"hlsl\") == \"cs_scale_buf\"\n" +
+        "    assert entry_for(\"msl\") == \"cs_scale_buf\"\n"
+    let targets = ["msl", "glsl", "hlsl", "wgsl"]
+    for i in 0 to targets.len {
+        let target = targets[i]
+        main = main + `    let s_{i} = compile_for("{target}")\n` +
+            `    assert s_{i}.len > 64\n` +
+            `    assert s_{i} == shader_transpile(cs_scale_buf, "{target}")\n`
+        if i > 0 { main = main + `    assert s_{i} != s_{i - 1}\n` }
+    }
+    main = main + "}\n"
     assert os_write_file_atomic(file, main) == 1
     expect_eq(prj_build_loop(dir, "", out, "cpu", false, true, false), 0, "standalone shader image")
     expect_eq(os_run(prj_find_ns_bin() + "\nrun\n" + out, dir, 30000), 0, "linked shader source runs")
@@ -154,11 +260,27 @@ fn test_shader_image() void {
     expect(text.len > 64, "compute shader present")
     if ngpu_init() {
         let check = dir + "/bin/verified.nsc"
-        expect_eq(prj_build_loop(dir, "", check, "verify", false, true, false), 0, "link both shader languages on device")
+        expect_eq(prj_build_loop(dir, "", check, "verify", false, true, false), 0, "link all four shader languages on device")
         expect(os_file_hash(check) == os_file_hash(out), "same standalone shader image")
         expect_eq(prj_source_command(dir, "", wg, "verify", false, true), 0, "WebGPU device parity")
         expect(text == os_read_file(wg + "/cs_scale_buf.wgsl"), "same WebGPU output")
     }
+    os_remove_tree(dir)
+}
+
+fn test_standalone_literals() void {
+    let dir = make_temp_project_dir()
+    let out = dir + "/bin/literals.nsc"
+    let main = "lit total = step_0 + extra\nlit extra = step_0 - 24\n"
+    for i in 0 to 32 { main = main + `lit step_{i} = step_{i+1} + 1\n` }
+    main = main + "lit step_32 = 1\nlit text = label\nlit label = \"ready\"\n" +
+        "fn main() { assert total == 42\n    assert text == \"ready\"\n}\n"
+    assert os_write_file_atomic(dir + "/src/main.ns", main) == 1
+    assert os_write_file_atomic(dir + "/src/math_mod.ns", "\n") == 1
+    let mode = "cpu"
+    if ngpu_init() { mode = "verify" }
+    expect_eq(prj_build_loop(dir, "", out, mode, false, true, false), 0, "standalone forward constants")
+    expect_eq(os_run(prj_find_ns_bin() + "\nrun\n" + out, dir, 30000), 0, "numeric chains and string aliases")
     os_remove_tree(dir)
 }
 
@@ -253,8 +375,12 @@ fn main() i32 {
     print("== nsc project build/test/splice tests ==\n")
     test_project_build_and_test()
     test_target_selection()
+    test_automatic_build_mode()
     test_standalone_project()
     test_shader_image()
+    test_shader_edits()
+    test_wgsl_batches()
+    test_standalone_literals()
     test_standalone_tasks()
     test_resident_project()
     return test_summary()

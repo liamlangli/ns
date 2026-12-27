@@ -2,6 +2,7 @@
 // Each lane resolves source identifiers and emits one independent line.
 // Both paths compare complete spellings, including on hash collisions.
 use std
+use task
 use gpu
 use shader
 use block_ir
@@ -12,37 +13,77 @@ use shader_kernel
 use shader_bundle
 
 lit WG_RULES = "ddx dpdx\nddy dpdy\nlet var\nlit const\nloop while\nf64 f32\nfloat2 vec2f\nfloat3 vec3f\nfloat4 vec4f\nmat4 mat4x4f\nshader_workgroup_barrier workgroupBarrier\nshader_global_id_x i32(ns_gid.x)\nshader_global_id_y i32(ns_gid.y)\nshader_global_id_z i32(ns_gid.z)\nshader_local_id_x i32(ns_lid.x)\nshader_local_id_y i32(ns_lid.y)\nshader_local_id_z i32(ns_lid.z)\nshader_workgroup_id_x i32(ns_wid.x)\nshader_workgroup_id_y i32(ns_wid.y)\nshader_workgroup_id_z i32(ns_wid.z)\nshader_vertex_id i32(ns_vid)\nshader_instance_id i32(ns_iid)\nshader_discard discard\nf32_bits bitcast<u32>\nf32_from_bits bitcast<f32>\nshader_root_f32 ns_root_f32\nshader_shared_f32 ns_shared_read\nshader_shared_store_f32 ns_shared_write\nshader_sample_texture ns_sample\nshader_sample_texture_lod ns_sample_lod\nshader_sample_texture_nearest ns_nearest\nshader_fetch_texture_mip ns_fetch\nshader_sample_mask ns_mask_sample\nshader_sample_mask_lod ns_mask_lod\nshader_read_texture ns_read\n"
-lit WG_BUCKETS = 128
+lit WG_BUCKETS = 512
 lit WG_HEADER = 2 + WG_BUCKETS * 4
 
-fn wg_table(text: str) [i32] {
+// Mirror ns_shader_wgsl_reserved. Each spelling contains both the
+// replacement and its unprefixed key. f64 already lowers to f32.
+// Also keep the existing aliases for input, output and sample.
+fn wg_escapes() str {
+    return "ns_NULL ns_Self ns_abstract ns_active ns_alignas ns_alignof ns_asm ns_asm_fragment ns_async " +
+        "ns_attribute ns_auto ns_await ns_become ns_bf16 ns_binding_array ns_cast ns_catch ns_class " +
+        "ns_co_await ns_co_return ns_co_yield ns_coherent ns_column_major ns_common ns_compile ns_compile_fragment ns_concept " +
+        "ns_const_cast ns_consteval ns_constexpr ns_constinit ns_crate ns_debug ns_decltype ns_delete ns_demote " +
+        "ns_demote_to_helper ns_do ns_dynamic_cast ns_enum ns_explicit ns_export ns_extends ns_extern ns_external " +
+        "ns_f16 ns_fallthrough ns_filter ns_final ns_finally ns_friend ns_from ns_fxgroup ns_get " +
+        "ns_goto ns_groupshared ns_handle ns_highp ns_i16 ns_i64 ns_i8 ns_impl ns_implements " +
+        "ns_import ns_inline ns_input ns_instanceof ns_interface ns_layout ns_lowp ns_macro ns_macro_rules " +
+        "ns_mat ns_match ns_mediump ns_meta ns_mod ns_module ns_move ns_mut ns_mutable " +
+        "ns_namespace ns_new ns_nil ns_noexcept ns_noexport ns_noinline ns_nointerpolation ns_noperspective ns_null " +
+        "ns_nullptr ns_of ns_operator ns_output ns_package ns_packoffset ns_partition ns_pass ns_patch " +
+        "ns_pixelfragment ns_precise ns_precision ns_premerge ns_priv ns_protected ns_pub ns_public ns_readonly " +
+        "ns_ref ns_regardless ns_register ns_reinterpret_cast ns_require ns_resource ns_restrict ns_sample ns_self " +
+        "ns_set ns_shared ns_sizeof ns_smooth ns_snorm ns_static ns_static_assert ns_static_cast ns_std " +
+        "ns_subroutine ns_super ns_target ns_template ns_this ns_thread_local ns_throw ns_trait ns_try " +
+        "ns_type ns_typedef ns_typeid ns_typename ns_typeof ns_u16 ns_u64 ns_u8 ns_union " +
+        "ns_unless ns_unorm ns_unsafe ns_unsized ns_use ns_using ns_varying ns_vec ns_virtual " +
+        "ns_void ns_volatile ns_wgsl ns_where ns_with ns_writeonly ns_yield "
+}
+
+fn wg_add_rule(t: [i32], src: str, a: i32, size: i32, b: i32, len: i32) bool {
+    // Each line reserves one word of device output per input byte.
+    if size <= 0 || len > size * 4 { return false }
+    let slot = bidx_key_span(src, a, size) & (WG_BUCKETS - 1)
+    for probe in 0 to WG_BUCKETS {
+        let p = 2 + slot * 4
+        if t[p] == 0 {
+            t[p] = a
+            t[p + 1] = size
+            t[p + 2] = b
+            t[p + 3] = len
+            return true
+        }
+        slot = (slot + 1) & (WG_BUCKETS - 1)
+    }
+    return false
+}
+
+fn wg_table(src: str, stop: i32) [i32] {
     let lines = 1
-    for i in 0 to text.len {
-        if text[i] == 10 { lines = lines + 1 }
+    for i in 0 to stop {
+        if src[i] == 10 { lines = lines + 1 }
     }
     let t = [i32](WG_HEADER + lines + 1)
-    t[1] = text.len + WG_RULES.len
-    let pos = 0
-    loop pos < WG_RULES.len {
+    t[1] = src.len
+    let pos = stop
+    let end = stop + WG_RULES.len
+    loop pos < end {
         let a = pos
-        loop pos < WG_RULES.len && WG_RULES[pos] != 32 { pos = pos + 1 }
+        loop pos < end && src[pos] != 32 { pos = pos + 1 }
         let b = pos + 1
-        loop pos < WG_RULES.len && WG_RULES[pos] != 10 { pos = pos + 1 }
-        let key = bir_key_str(substr(WG_RULES, a, b - a - 1))
-        let slot = key & (WG_BUCKETS - 1)
-        loop t[2 + slot * 4] != 0 { slot = (slot + 1) & (WG_BUCKETS - 1) }
-        let p = 2 + slot * 4
-        t[p] = text.len + a
-        t[p + 1] = b - a - 1
-        t[p + 2] = text.len + b
-        t[p + 3] = pos - b
-        // A lane reserves one word of output per input byte.
-        if pos - b > (b - a - 1) * 4 { return [i32](0) }
+        loop pos < end && src[pos] != 10 { pos = pos + 1 }
+        if !wg_add_rule(t, src, a, b - a - 1, b, pos - b) { return [i32](0) }
+        pos = pos + 1
+    }
+    loop pos < src.len {
+        let b = pos
+        loop pos < src.len && src[pos] != 32 { pos = pos + 1 }
+        if !wg_add_rule(t, src, b + 3, pos - b - 3, b, pos - b) { return [i32](0) }
         pos = pos + 1
     }
     let n = 0
-    for i in 0 to text.len {
-        if text[i] == 10 || i + 1 == text.len {
+    for i in 0 to stop {
+        if src[i] == 10 || i + 1 == stop {
             n = n + 1
             t[WG_HEADER + n] = i + 1
         }
@@ -53,6 +94,7 @@ fn wg_table(text: str) [i32] {
 
 fn wg_lower_cpu(src: str, t: [i32]) str {
     let text = ""
+    let part = ""
     let stop = t[WG_HEADER + t[0]]
     let keep = 0
     let i = 0
@@ -60,19 +102,23 @@ fn wg_lower_cpu(src: str, t: [i32]) str {
         if !bidx_is_alpha(src[i] as i32) { i = i + 1; continue }
         let a = i
         loop i < stop && bidx_is_alnum(src[i] as i32) { i = i + 1 }
-        let word = substr(src, a, i - a)
-        let slot = bir_key_str(word) & (WG_BUCKETS - 1)
-        loop t[2 + slot * 4] != 0 {
+        let slot = bidx_key_span(src, a, i - a) & (WG_BUCKETS - 1)
+        for probe in 0 to WG_BUCKETS {
             let p = 2 + slot * 4
-            if word == substr(src, t[p], t[p + 1]) {
-                text = text + substr(src, keep, a - keep) + substr(src, t[p + 2], t[p + 3])
+            if t[p] == 0 { break }
+            if i - a == t[p + 1] && substr(src, a, i - a) == substr(src, t[p], t[p + 1]) {
+                part = part + substr(src, keep, a - keep) + substr(src, t[p + 2], t[p + 3])
+                if part.len >= 2048 {
+                    text = text + part
+                    part = ""
+                }
                 keep = i
                 break
             }
             slot = (slot + 1) & (WG_BUCKETS - 1)
         }
     }
-    return text + substr(src, keep, stop - keep)
+    return text + part + substr(src, keep, stop - keep)
 }
 
 fn wg_rule(start: i32, size: i32, total: i32) i32 {
@@ -116,34 +162,104 @@ fn cs_wgsl_emit() void {
     shader_buffer_store_i32(SH_BUF_SIZES, lane, w.byte_len)
 }
 
+// Text lowering must not overwrite the linked program used by a resident
+// NSCPU session. This scratch buffer is shared across one set of batches.
+let wg_buf_src = 0ul
+let wg_cap_src = 0ul
 let wg_pipeline = 0u
 
 fn wg_pipeline_close() void {
     if wg_pipeline != 0u { gpu_shader_destroy(wg_pipeline) }
     wg_pipeline = 0u
+    wg_buf_src = bgpu_free_one(wg_buf_src)
+    wg_cap_src = 0ul
 }
 
-fn wg_lower_gpu(src: str, t: [i32]) str {
+fn wg_host(text: str) str {
+    if text.len == 0 { return "" }
+    let src = text + WG_RULES + wg_escapes()
+    let t = wg_table(src, text.len)
+    if t.len == 0 { return "" }
+    return wg_lower_cpu(src, t)
+}
+
+// A work item owns one line. Keep module boundaries in input bytes,
+// independent of changes to identifier lengths on the device.
+struct wg_batch {
+    first: i32,
+    count: i32,
+    bounds: [i32],
+    texts: [str],
+    table: [i32],
+    lengths: [i32],
+    words: [i32]
+}
+
+fn wg_decode(batch: wg_batch, lane: i32, stride: i32) void {
+    let i = lane
+    let t = batch.table
+    loop i < batch.count {
+        let lo = batch.bounds[i]
+        let hi = batch.bounds[i + 1]
+        let bytes = [u8]((t[WG_HEADER + hi] - t[WG_HEADER + lo]) * 4)
+        let pos = 0
+        for line in lo to hi {
+            let base = t[WG_HEADER + line]
+            let len = batch.lengths[line]
+            if len < 0 || len > 4 * (t[WG_HEADER + line + 1] - base) { return }
+            for j in 0 to len {
+                bytes[pos] = ((batch.words[base + j / 4] >> ((j & 3) * 8)) & 255) as u8
+                pos = pos + 1
+            }
+        }
+        batch.texts[batch.first + i] = sbnd_bytes_to_str(bytes, 0, pos)
+        i = i + stride
+    }
+}
+
+fn wg_read_batch(batch: wg_batch) bool {
+    if batch.count < 4 || batch.words.len < 32768 {
+        wg_decode(batch, 0, 1)
+    } else {
+        let a = dispatch(queue_worker) { in wg_decode(batch, 0, 4) }
+        let b = dispatch(queue_worker) { in wg_decode(batch, 1, 4) }
+        let c = dispatch(queue_worker) { in wg_decode(batch, 2, 4) }
+        wg_decode(batch, 3, 4)
+        wait(a)
+        wait(b)
+        wait(c)
+        if cancelled(a) || cancelled(b) || cancelled(c) { wg_decode(batch, 0, 1) }
+    }
+    for i in 0 to batch.count {
+        if batch.texts[batch.first + i].len == 0 { return false }
+    }
+    return true
+}
+
+fn wg_lower_gpu(src: str, t: [i32], first: i32, count: i32, bounds: [i32], texts: [str]) bool {
     if wg_pipeline == 0u {
         let target = gpu_shader_target()
         let code = shader_transpile_stage(cs_wgsl_emit, target, "compute")
         wg_pipeline = gpu_shader_compute_create(code, shader_entry(cs_wgsl_emit, target))
-        if wg_pipeline == 0u { return "" }
+        if wg_pipeline == 0u { return false }
     }
     let words = bidx_pack_source(src)
     let size = (words.len * 4) as u64
     let table_size = (t.len * 4) as u64
     let n = t[0]
     let capacity = t[WG_HEADER + n]
-    if !bgpu_ensure_cg_bufs(n) || !bgpu_ensure_code_buf(capacity) { return "" }
-    bgpu_buf_src = bgpu_grow(bgpu_buf_src, bgpu_cap_src, size, "WGSL source")
-    if size > bgpu_cap_src { bgpu_cap_src = size }
+    let sizes = (n * 4) as u64
+    bgpu_buf_sizes = bgpu_grow(bgpu_buf_sizes, bgpu_cap_sizes, sizes, "WGSL line lengths")
+    if sizes > bgpu_cap_sizes { bgpu_cap_sizes = sizes }
+    if bgpu_buf_sizes == 0ul || !bgpu_ensure_code_buf(capacity) { return false }
+    wg_buf_src = bgpu_grow(wg_buf_src, wg_cap_src, size, "WGSL source")
+    if size > wg_cap_src { wg_cap_src = size }
     bgpu_buf_meta = bgpu_grow(bgpu_buf_meta, bgpu_cap_meta, table_size, "WGSL rules")
     if table_size > bgpu_cap_meta { bgpu_cap_meta = table_size }
-    if bgpu_buf_src == 0ul || bgpu_buf_meta == 0ul { return "" }
-    gpu_write(bgpu_buf_src, words, size)
+    if wg_buf_src == 0ul || bgpu_buf_meta == 0ul { return false }
+    gpu_write(wg_buf_src, words, size)
     gpu_write(bgpu_buf_meta, t, table_size)
-    gpu_set_storage_at(SH_BUF_SRC, bgpu_buf_src)
+    gpu_set_storage_at(SH_BUF_SRC, wg_buf_src)
     gpu_set_storage_at(SH_BUF_ITEMS, bgpu_buf_meta)
     gpu_set_storage_at(SH_BUF_SIZES, bgpu_buf_sizes)
     gpu_set_storage_at(SH_BUF_OUT_CODE, bgpu_buf_out_code)
@@ -152,31 +268,39 @@ fn wg_lower_gpu(src: str, t: [i32]) str {
     gpu_wait_idle()
     let lengths = [i32](n)
     let out = [i32](capacity)
-    if !gpu_read(bgpu_buf_sizes, lengths, (n * 4) as u64) { return "" }
-    if !gpu_read(bgpu_buf_out_code, out, (capacity * 4) as u64) { return "" }
-    let bytes = [u8](capacity * 4)
-    let pos = 0
-    for i in 0 to n {
-        let base = t[WG_HEADER + i]
-        if lengths[i] < 0 || lengths[i] > 4 * (t[WG_HEADER + i + 1] - base) { return "" }
-        for j in 0 to lengths[i] {
-            bytes[pos] = ((out[base + j / 4] >> ((j & 3) * 8)) & 255) as u8
-            pos = pos + 1
-        }
-    }
-    return sbnd_bytes_to_str(bytes, 0, pos)
+    if !gpu_read(bgpu_buf_sizes, lengths, (n * 4) as u64) { return false }
+    if !gpu_read(bgpu_buf_out_code, out, (capacity * 4) as u64) { return false }
+    return wg_read_batch(wg_batch { first, count, bounds, texts, t, lengths, out })
 }
 
-fn wg_lower(text: str, device: bool, verify: bool) str {
-    if text.len == 0 { return "" }
-    let t = wg_table(text)
-    if t.len == 0 { return "" }
-    let src = text + WG_RULES
-    if !device { return wg_lower_cpu(src, t) }
-    let out = wg_lower_gpu(src, t)
-    if verify && out != wg_lower_cpu(src, t) {
-        print("nsc WGSL: CPU and GPU output differ\n")
-        return ""
+// Batch independent modules into one transfer, dispatch and readback.
+// Limit transient storage and always allow one oversized entry.
+fn wg_device(raw: [str], texts: [str]) bool {
+    let first = 0
+    let rules = WG_RULES + wg_escapes()
+    loop first < raw.len {
+        let text = ""
+        let bounds = [i32](33)
+        let count = 0
+        loop first + count < raw.len && count < 32 {
+            let piece = raw[first + count]
+            if piece.len == 0 || piece[piece.len - 1] != 10 { return false }
+            if count > 0 && text.len + piece.len > 524288 { break }
+            text = text + piece
+            count = count + 1
+            bounds[count] = text.len
+        }
+        let src = text + rules
+        let t = wg_table(src, text.len)
+        if t.len == 0 { return false }
+        let line = 0
+        for i in 1 to count + 1 {
+            loop line < t[0] && t[WG_HEADER + line] < bounds[i] { line = line + 1 }
+            if t[WG_HEADER + line] != bounds[i] { return false }
+            bounds[i] = line
+        }
+        if !wg_lower_gpu(src, t, first, count, bounds, texts) { return false }
+        first = first + count
     }
-    return out
+    return true
 }

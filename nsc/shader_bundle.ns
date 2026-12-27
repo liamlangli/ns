@@ -42,6 +42,15 @@ lit SBND_PRE_TMAPA = "inline float4 ns_texture_array_sample(texture2d_array<floa
 lit SBND_PRE_MMAP = "inline float4 ns_mask_sample(texture2d<float> map, float2 coord) {\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::nearest);\n    return map.sample(s, coord);\n}\ninline float4 ns_mask_sample_lod(texture2d<float> map, float2 coord, float lod) {\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);\n    return map.sample(s, coord, level(lod));\n}\n"
 lit SBND_PRE_PACKED = "inline uint ns_fp4_bits(uint v) { return v & 15u; }\ninline float ns_decode_f16(uint word, int lane) {\n    uint bits = word >> (lane * 16);\n    if ((bits & 31744u) == 0u) {\n        float magnitude = float(bits & 1023u) * 0.000000059604644775390625;\n        return as_type<float>(as_type<uint>(magnitude) | ((bits & 32768u) << 16));\n    }\n    return float(as_type<half2>(word)[lane]);\n}\ninline float ns_decode_bf16(uint word, int lane) { return as_type<float>((word >> (lane * 16)) << 16); }\ninline float ns_fp4_decode(uint code) {\n    uint units = (0xc8643210u >> ((code & 7u) * 4u)) & 15u;\n    float magnitude = float(units) * 0.5;\n    return as_type<float>(as_type<uint>(magnitude) | ((code & 8u) << 28u));\n}\ninline float ns_read_f16(device const int* data, int i) { return ns_decode_f16(uint(data[i / 2]), i & 1); }\ninline float ns_read_f16(device atomic_int* data, int i) { return ns_decode_f16(uint(atomic_load_explicit(&data[i / 2], memory_order_relaxed)), i & 1); }\ninline float ns_read_bf16(device const int* data, int i) { return ns_decode_bf16(uint(data[i / 2]), i & 1); }\ninline float ns_read_bf16(device atomic_int* data, int i) { return ns_decode_bf16(uint(atomic_load_explicit(&data[i / 2], memory_order_relaxed)), i & 1); }\ninline float ns_read_fp4(device const int* data, int i) { return ns_fp4_decode((uint(data[i / 8]) >> uint((i & 7) * 4)) & 15u); }\ninline float ns_read_fp4(device atomic_int* data, int i) { return ns_fp4_decode((uint(atomic_load_explicit(&data[i / 8], memory_order_relaxed)) >> uint((i & 7) * 4)) & 15u); }\n"
 
+// Immutable dependency rows shared by all the languages in one image.
+// The CPU rows are only needed for independent verification.
+struct shader_analysis {
+    module: shader_module,
+    device: bool,
+    rows: [i32],
+    reference: [i32]
+}
+
 struct shader_compile_result {
     ok: bool,
     parity_ok: bool,
@@ -335,6 +344,10 @@ fn sbnd_unpack_words_into(dst: [u8], dst_base: i32, words: [i32], word_count: i3
 // Main shader compilation driver: runs GPU (or CPU, or GPU+CPU parity verify)
 // and produces the self-contained "NSSHDR\0\x02" deduplicated slice-pool bundle.
 fn sbnd_compile_indexed(sm: shader_module, use_gpu: bool, verify: bool, src_already_on_gpu: bool) shader_compile_result {
+    return sbnd_compile_graph(sm, use_gpu, verify, src_already_on_gpu, [shader_analysis](0))
+}
+
+fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_already_on_gpu: bool, saved: [shader_analysis]) shader_compile_result {
     let t_start = os_time_us()
     if sm.entry_count <= 0 {
         let empty = [u8](SBND_HDR_BYTES)
@@ -358,6 +371,7 @@ fn sbnd_compile_indexed(sm: shader_module, use_gpu: bool, verify: bool, src_alre
     let ana_words = sm.fn_count * SH_ANA_STRIDE
     if ana_words < SH_ANA_STRIDE { ana_words = SH_ANA_STRIDE }
     let ana_buf = [i32](ana_words)
+    let cpu_ana = [i32](0)
     let parity_ok = true
 
     if use_gpu {
@@ -369,7 +383,7 @@ fn sbnd_compile_indexed(sm: shader_module, use_gpu: bool, verify: bool, src_alre
         }
         sbnd_merge_slice_ana(sm, slice_ana, ana_buf)
         if verify {
-            let cpu_ana = [i32](ana_words)
+            cpu_ana = [i32](ana_words)
             scpu_analyze_reachable(sm.src_words, sm.fn_buf, sm.const_table, sm.src_len, sm.entry_fn_ids, sm.entry_count, cpu_ana)
             for fid in 0 to sm.fn_count {
                 let cb = fid * SH_ANA_STRIDE
@@ -389,6 +403,7 @@ fn sbnd_compile_indexed(sm: shader_module, use_gpu: bool, verify: bool, src_alre
     } else {
         scpu_analyze_reachable(sm.src_words, sm.fn_buf, sm.const_table, sm.src_len, sm.entry_fn_ids, sm.entry_count, ana_buf)
     }
+    if saved.len > 0 { saved[0] = shader_analysis { sm, use_gpu, ana_buf, cpu_ana } }
     let t_ana1 = os_time_us()
 
     // DAG transitive closure + work-item deduplication

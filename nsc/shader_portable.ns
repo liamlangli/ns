@@ -1,0 +1,697 @@
+// Typed lowering for Vulkan GLSL and Direct3D HLSL. Each worker owns
+// one entry tree. The target-independent dependency masks and struct
+// declarations come from the same analysis used for Metal and WGSL.
+use std
+use task
+use os
+use lexer
+use parser
+use block_index
+use block_ir
+use shader_tree
+use shader_ir
+use shader_index
+use shader_bundle
+use shader_cpu
+use shader_gpu
+
+struct sp_value {
+    text: str,
+    ty: str
+}
+
+struct sp_scope {
+    tree: sh_tree,
+    module: shader_module,
+    dx: bool,
+    names: [str: i32],
+    keys: [str],
+    prev: [i32],
+    values: [sp_value],
+    top: i32,
+    returns: [str: i32],
+    result: str
+}
+
+fn sp_word(s: ref sp_scope, index: i32) str {
+    return tok_text(s.tree.src, s.tree.toks[index])
+}
+
+fn sp_fail(s: ref sp_scope, name: str) sp_value {
+    if s.tree.errors[0] == 0 { print(`nsc shaders: unsupported expression {name}\n`) }
+    s.tree.errors[0] = 1
+    return sp_value { "", "" }
+}
+
+fn sp_push(s: ref sp_scope, key: str, ty: str) str {
+    let slot = s.top + 1
+    if slot >= s.keys.len { return sp_fail(s, "scope capacity").text }
+    s.top = slot
+    s.keys[slot] = key
+    if has(s.names, key) { s.prev[slot] = s.names[key] } else { s.prev[slot] = 0 }
+    let text = `v{slot}`
+    s.values[slot] = sp_value { text, ty }
+    s.names[key] = slot
+    return text
+}
+
+fn sp_pop(s: ref sp_scope, top: i32) void {
+    loop s.top > top {
+        let key = s.keys[s.top]
+        s.names[key] = s.prev[s.top]
+        s.top = s.top - 1
+    }
+}
+
+fn sp_type(ty: str, dx: bool) str {
+    if ty == "i32" { return "int" }
+    if ty == "u32" { return "uint" }
+    if ty == "f32" || ty == "f64" { return "float" }
+    if ty == "bool" || ty == "void" { return ty }
+    if ty == "float2" || ty == "float3" || ty == "float4" {
+        if dx { return ty }
+        return "vec" + substr(ty, 5, 1)
+    }
+    if ty == "mat4" {
+        if dx { return "float4x4" }
+        return "mat4"
+    }
+    return "S_" + ty
+}
+
+fn sp_type_at(s: ref sp_scope, id: i32) str {
+    if id < 0 { return "void" }
+    let name = sp_word(s, s.tree.nodes[id].tok)
+    if name == "f64" { return "f32" }
+    return name
+}
+
+fn sp_cast(v: sp_value, dest: str, dx: bool) str {
+    if v.ty == dest || dest.len == 0 { return v.text }
+    return sp_type(dest, dx) + "(" + v.text + ")"
+}
+
+fn sp_vector(ty: str) bool {
+    return ty == "float2" || ty == "float3" || ty == "float4"
+}
+
+fn sp_member(s: ref sp_scope, obj: sp_value, name: str) sp_value {
+    if sp_vector(obj.ty) {
+        let ty = "f32"
+        if name.len > 1 { ty = `float{name.len}` }
+        return sp_value { obj.text + "." + name, ty }
+    }
+    let sid = sbnd_find_struct_by_name(s.module, obj.ty)
+    if sid >= 0 {
+        let st = s.module.structs[sid]
+        for i in 0 to st.field_count {
+            let fi = st.field_off + i
+            if s.module.field_names[fi] == name {
+                return sp_value { obj.text + ".m_" + name, s.module.field_types[fi] }
+            }
+        }
+    }
+    return sp_fail(s, obj.ty + "." + name)
+}
+
+fn sp_binary(s: ref sp_scope, nd: node, op: str) sp_value {
+    let x = sp_expr(s, nd.a)
+    let y = sp_expr(s, nd.b)
+    if nd.kind == NK_ASSIGN {
+        return sp_value { x.text + " " + op + " " + sp_cast(y, x.ty, s.dx), x.ty }
+    }
+    let ty = x.ty
+    if op != "<<" && op != ">>" && x.ty != y.ty {
+        if sp_vector(y.ty) || (y.ty == "f32" && !sp_vector(x.ty)) || (y.ty == "u32" && x.ty == "i32") { ty = y.ty }
+        x.text = sp_cast(x, ty, s.dx)
+        y.text = sp_cast(y, ty, s.dx)
+    }
+    if op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" ||
+       op == ">=" || op == "&&" || op == "||" { ty = "bool" }
+    return sp_value { "(" + x.text + " " + op + " " + y.text + ")", ty }
+}
+
+fn sp_builtin(name: str, dx: bool) str {
+    if dx {
+        if name == "f32_bits" { return "asuint" }
+        if name == "f32_from_bits" { return "asfloat" }
+        if name == "fract" { return "frac" }
+        if name == "mix" { return "lerp" }
+    } else {
+        if name == "f32_bits" { return "floatBitsToUint" }
+        if name == "f32_from_bits" { return "uintBitsToFloat" }
+        if name == "atan2" { return "atan" }
+        if name == "lerp" { return "mix" }
+        if name == "ddx" { return "dFdx" }
+        if name == "ddy" { return "dFdy" }
+    }
+    return name
+}
+
+fn sp_call(s: ref sp_scope, nd: node, name: str) sp_value {
+    let constructor = nd.kind == NK_DESIG
+    let param = -1
+    let sid = -1
+    let ty = ""
+    let fn_name = name
+    if constructor {
+        ty = name
+        fn_name = sp_type(name, s.dx)
+        if !sp_vector(name) && name != "mat4" {
+            sid = sbnd_find_struct_by_name(s.module, name)
+            if sid < 0 { return sp_fail(s, name) }
+            if s.dx { fn_name = "make_" + name }
+        }
+    } else if has(s.returns, name) {
+        let fn_node = s.tree.nodes[s.returns[name]]
+        param = fn_node.b
+        ty = sp_type_at(s, fn_node.c)
+        fn_name = "f_" + name
+    } else if name.len >= 7 && substr(name, 0, 7) == "shader_" {
+        return sp_intrinsic(s, name, nd.b)
+    } else {
+        fn_name = sp_builtin(name, s.dx)
+        if name == "distance" || name == "length" || name == "dot" || name == "f32_from_bits" { ty = "f32" }
+        if name == "f32_bits" { ty = "u32" }
+    }
+    let p = nd.b
+    let args = ""
+    let i = 0
+    loop p >= 0 {
+        let v = sp_expr(s, p)
+        let dest = ""
+        if ty.len == 0 { ty = v.ty }
+        if param >= 0 {
+            dest = sp_type_at(s, s.tree.nodes[param].b)
+            param = s.tree.nodes[param].next
+        } else if sid >= 0 && i < s.module.structs[sid].field_count {
+            dest = s.module.field_types[s.module.structs[sid].field_off + i]
+        }
+        if i > 0 { args = args + ", " }
+        args = args + sp_cast(v, dest, s.dx)
+        p = s.tree.nodes[p].next
+        i = i + 1
+    }
+    return sp_value { fn_name + "(" + args + ")", ty }
+}
+
+fn sp_expr(s: ref sp_scope, id: i32) sp_value {
+    if id < 0 { return sp_value { "", "void" } }
+    let nd = s.tree.nodes[id]
+    let k = nd.kind
+    let word = sp_word(s, nd.tok)
+    if k == NK_IDENT {
+        if has(s.names, word) && s.names[word] > 0 { return s.values[s.names[word]] }
+        return sp_fail(s, word)
+    }
+    if k == NK_BOOL { return sp_value { word, "bool" } }
+    if k == NK_INT {
+        if word[word.len - 1] == 117 { return sp_value { word, "u32" } }
+        return sp_value { word, "i32" }
+    }
+    if k == NK_FLOAT {
+        if word[word.len - 1] == 100 { word = substr(word, 0, word.len - 1) }
+        return sp_value { word, "f32" }
+    }
+    if k == NK_BINARY || k == NK_ASSIGN { return sp_binary(s, nd, word) }
+    if k == NK_MEMBER { return sp_member(s, sp_expr(s, nd.a), word) }
+    if k == NK_CALL { return sp_call(s, nd, sp_word(s, s.tree.nodes[nd.a].tok)) }
+    if k == NK_DESIG { return sp_call(s, nd, word) }
+    if k == NK_FIELD_INIT && nd.a < 0 { return sp_expr(s, nd.b) }
+    if k == NK_CAST {
+        let dest = sp_type_at(s, nd.b)
+        return sp_value { sp_cast(sp_expr(s, nd.a), dest, s.dx), dest }
+    }
+    if k == NK_UNARY {
+        let arg = sp_expr(s, nd.a)
+        return sp_value { "(" + word + arg.text + ")", arg.ty }
+    }
+    if k == NK_INDEX {
+        let obj = sp_expr(s, nd.a)
+        let idx = sp_expr(s, nd.b)
+        return sp_value { obj.text + "[" + idx.text + "]", obj.ty }
+    }
+    return sp_fail(s, word)
+}
+
+// Vulkan buffers occupy a separate range after the texture descriptors.
+// Direct3D reserves t19 for the first read-only storage buffer.
+fn sp_storage(s: ref sp_scope, name: str, slot: i32) sp_value {
+    if slot < 0 { return sp_fail(s, name) }
+    let node0 = s.tree.nodes[slot]
+    let id = sp_word(s, node0.tok)
+    if node0.kind == NK_IDENT {
+        let i = scpu_find_const_idx(s.tree.constants, bir_key_str(id))
+        if i < 0 { return sp_fail(s, "buffer slot " + id) }
+        let val = s.tree.constants[BIR_CONST_HDR + i * BIR_CONST_STRIDE + 1]
+        id = `{val}`
+    } else if node0.kind != NK_INT { return sp_fail(s, "dynamic buffer slot") }
+    let b = "ns_buf_" + id
+    let index = node0.next
+    if index < 0 { return sp_fail(s, name) }
+    let address = sp_expr(s, index).text
+    let access = b + "[" + address + "]"
+    let unpack = "intBitsToFloat"
+    if s.dx {
+        address = "4 * (" + address + ")"
+        access = "asint(" + b + ".Load(" + address + "))"
+        unpack = "asfloat"
+    }
+    if name == "shader_buffer_i32" { return sp_value { access, "i32" } }
+    if name == "shader_buffer_f32" { return sp_value { unpack + "(" + access + ")", "f32" } }
+    let val = sp_expr(s, s.tree.nodes[index].next).text
+    if name == "shader_buffer_atomic_add_i32" {
+        if s.dx { return sp_value { `ns_add_{id}({address}, {val})`, "i32" } }
+        return sp_value { `atomicAdd({access}, {val})`, "i32" }
+    }
+    if name == "shader_buffer_store_f32" {
+        if !s.dx { val = "floatBitsToInt(" + val + ")" }
+    } else if name != "shader_buffer_store_i32" { return sp_fail(s, name) }
+    if s.dx { return sp_value { `ns_buf_{id}.Store({address}, asuint({val}))`, "void" } }
+    return sp_value { access + " = " + val, "void" }
+}
+
+fn sp_builtin_id(name: str, dx: bool) str {
+    if name == "shader_vertex_id" {
+        if dx { return "ns_vid" }
+        return "gl_VertexIndex"
+    }
+    if name == "shader_instance_id" {
+        if dx { return "ns_iid" }
+        return "gl_InstanceIndex"
+    }
+    if name.len < 2 { return "" }
+    let prefix = substr(name, 0, name.len - 1)
+    let axis = "." + substr(name, name.len - 1, 1)
+    if prefix == "shader_global_id_" {
+        if dx { return "ns_gid" + axis }
+        return "gl_GlobalInvocationID" + axis
+    }
+    if prefix == "shader_local_id_" {
+        if dx { return "ns_lid" + axis }
+        return "gl_LocalInvocationID" + axis
+    }
+    if prefix == "shader_workgroup_id_" {
+        if dx { return "ns_wid" + axis }
+        return "gl_WorkGroupID" + axis
+    }
+    return ""
+}
+
+fn sp_intrinsic(s: ref sp_scope, name: str, first: i32) sp_value {
+    if name.len > 14 && substr(name, 0, 14) == "shader_buffer_" { return sp_storage(s, name, first) }
+    if name == "shader_discard" { return sp_value { "discard", "void" } }
+    if name == "shader_workgroup_barrier" {
+        if s.dx { return sp_value { "GroupMemoryBarrierWithGroupSync()", "void" } }
+        return sp_value { "barrier()", "void" }
+    }
+    let id = sp_builtin_id(name, s.dx)
+    if id.len > 0 { return sp_value { "int(" + id + ")", "i32" } }
+    if first < 0 { return sp_fail(s, name) }
+    let x = sp_expr(s, first).text
+    if name == "shader_root_f32" { return sp_value { "ns_root_f32(" + x + ")", "f32" } }
+    if name == "shader_shared_f32" { return sp_value { "ns_shared[" + x + "]", "f32" } }
+    let second = s.tree.nodes[first].next
+    let y = "0.0"
+    if second >= 0 { y = sp_expr(s, second).text }
+    if name == "shader_shared_store_f32" { return sp_value { `ns_shared[{x}] = {y}`, "void" } }
+    if name == "shader_read_texture" {
+        if s.dx { return sp_value { `ns_src.Load(int3({x}, {y}, 0))`, "float4" } }
+        return sp_value { `imageLoad(ns_src, ivec2({x}, {y}))`, "float4" }
+    }
+    if name == "shader_fetch_texture_mip" && second >= 0 {
+        let z = sp_expr(s, s.tree.nodes[second].next).text
+        if s.dx { return sp_value { `ns_tex.Load(int3({x}, {y}, {z}))`, "float4" } }
+        return sp_value { `texelFetch(ns_tex, ivec2({x}, {y}), {z})`, "float4" }
+    }
+    if name == "shader_sample_texture_nearest" { return sp_value { `ns_nearest({x})`, "float4" } }
+    let tex = "ns_tex"
+    if name == "shader_sample_mask" || name == "shader_sample_mask_lod" {
+        tex = "ns_mask"
+    } else if name != "shader_sample_texture" && name != "shader_sample_texture_lod" {
+        return sp_fail(s, name)
+    }
+    if s.dx { return sp_value { `{tex}.SampleLevel({tex}_sampler, {x}, {y})`, "float4" } }
+    return sp_value { `textureLod({tex}, {x}, {y})`, "float4" }
+}
+
+fn sp_buffers(r: [i32], dx: bool) str {
+    let out = ""
+    for i in 0 to 31 {
+        let bit = 1 << i
+        if ((r[SH_ANA_SREAD] | r[SH_ANA_SWRITE] | r[SH_ANA_SATOMIC]) & bit) == 0 { continue }
+        let atomic = (r[SH_ANA_SATOMIC] & bit) != 0
+        let read = (r[SH_ANA_SWRITE] & bit) == 0 && !atomic
+        if !dx {
+            let attr = ""
+            if read { attr = "readonly " }
+            out = out + `layout(set=0,binding={i+8},std430) {attr}buffer Buf{i} ` + "{ int " + `ns_buf_{i}[];` + " };\n"
+        } else if i == 0 && read {
+            out = out + "ByteAddressBuffer ns_buf_0 : register(t19);\n"
+        } else {
+            out = out + `RWByteAddressBuffer ns_buf_{i} : register(u{i+3});\n`
+            if atomic {
+                out = out + `int ns_add_{i}(int offset, int value) ` + "{ uint old; " +
+                    `ns_buf_{i}.InterlockedAdd(offset, asuint(value), old);` + " return asint(old); }\n"
+            }
+        }
+    }
+    return out
+}
+
+fn sp_resources(r: [i32], dx: bool, stage: i32) str {
+    let mask = r[SH_ANA_USE]
+    let out = "#version 450\n"
+    if dx {
+        out = ""
+        if stage == SH_STAGE_COMPUTE { out = "static uint3 ns_gid, ns_lid, ns_wid;\n" }
+        if stage == SH_STAGE_VERTEX { out = "static uint ns_vid, ns_iid;\n" }
+    } else if stage == SH_STAGE_COMPUTE {
+        out = out + "layout(local_size_x=8,local_size_y=8,local_size_z=1) in;\n"
+    }
+    if (mask & SH_USE_ROOT) != 0 {
+        if dx { out = out + "cbuffer ns_root : register(b2) { float4 ns_data[256]; };\n" } else { out = out + "layout(set=0,binding=2,std140) uniform Root { vec4 ns_data[256]; };\n" }
+        out = out + "float ns_root_f32(int i) { return ns_data[i / 4][i % 4]; }\n"
+    }
+    if (mask & SH_USE_SHARED) != 0 {
+        if dx { out = out + "groupshared " } else { out = out + "shared " }
+        out = out + "float ns_shared[256];\n"
+    }
+    if (mask & SH_USE_READ_TEX) != 0 {
+        if dx { out = out + "Texture2D<float4> ns_src : register(t0);\n" } else { out = out + "layout(set=0,binding=0,rgba16f) uniform readonly image2D ns_src;\n" }
+    }
+    if (mask & SH_USE_MASK_MAP) != 0 {
+        if dx { out = out + "Texture2D<float4> ns_mask : register(t2);\nSamplerState ns_mask_sampler : register(s2);\n" } else { out = out + "layout(set=0,binding=4) uniform sampler2D ns_mask;\n" }
+    }
+    if (mask & SH_USE_TEX_MAP) != 0 {
+        if dx {
+            out = out + "Texture2D<float4> ns_tex : register(t1);\nSamplerState ns_tex_sampler : register(s1);\n" +
+                "float4 ns_nearest(float2 uv) { uint w,h; ns_tex.GetDimensions(w,h); int2 n=int2(w,h); return ns_tex.Load(int3(clamp(int2(uv*n),0,n-1),0)); }\n"
+        } else {
+            out = out + "layout(set=0,binding=1) uniform sampler2D ns_tex;\n" +
+                "vec4 ns_nearest(vec2 uv) { ivec2 n=textureSize(ns_tex,0); return texelFetch(ns_tex,clamp(ivec2(uv*n),ivec2(0),n-1),0); }\n"
+        }
+    }
+    return out + sp_buffers(r, dx)
+}
+
+fn sp_declare(s: ref sp_scope, nd: node) str {
+    let name = sp_word(s, nd.a)
+    if nd.b >= 0 && s.tree.nodes[nd.b].kind == NK_CONTAINER_CTOR {
+        let arr = s.tree.nodes[nd.b]
+        let ty = sp_type_at(s, s.tree.nodes[arr.a].b)
+        let len = sp_expr(s, arr.b).text
+        let dst = sp_push(s, name, ty)
+        let decl = sp_type(ty, s.dx) + " " + dst + "[" + len + "];\n"
+        let zero = "0"
+        if ty == "bool" { zero = "false" }
+        if ty == "f32" { zero = "0.0" }
+        return decl + `for (int iz=0; iz<{len}; ++iz) {dst}[iz]={zero};\n`
+    }
+    let rhs = sp_expr(s, nd.b)
+    let ty = rhs.ty
+    if nd.c >= 0 { ty = sp_type_at(s, nd.c) }
+    let decl = sp_type(ty, s.dx) + " " + sp_push(s, name, ty)
+    if nd.b >= 0 { decl = decl + " = " + sp_cast(rhs, ty, s.dx) }
+    if nd.kind == NK_LIT {
+        decl = "const " + decl
+        if s.dx { decl = "static " + decl }
+    }
+    return decl + ";\n"
+}
+
+fn sp_block(s: ref sp_scope, first: i32) str {
+    let mark = s.top
+    let p = first
+    let out = "{\n"
+    loop p >= 0 && s.tree.errors[0] == 0 {
+        out = out + sp_stmt(s, p)
+        p = s.tree.nodes[p].next
+    }
+    sp_pop(s, mark)
+    return out + "}\n"
+}
+
+fn sp_stmt(s: ref sp_scope, id: i32) str {
+    let nd = s.tree.nodes[id]
+    let k = nd.kind
+    if k == NK_LET || k == NK_LIT { return sp_declare(s, nd) }
+    if k == NK_BLOCK { return sp_block(s, nd.a) }
+    if k == NK_EXPR { return sp_expr(s, nd.a).text + ";\n" }
+    if k == NK_IF {
+        let out = "if (" + sp_expr(s, nd.a).text + ") " + sp_stmt(s, nd.b)
+        if nd.c >= 0 { out = out + "else " + sp_stmt(s, nd.c) }
+        return out
+    }
+    if k == NK_FOR {
+        let mark = s.top
+        let low = sp_expr(s, nd.b).text
+        let high = sp_expr(s, nd.c).text
+        let v = sp_push(s, sp_word(s, nd.a), "i32")
+        let body = sp_stmt(s, nd.d)
+        sp_pop(s, mark)
+        return `for (int {v}={low}; {v}<{high}; ++{v}) ` + body
+    }
+    if k == NK_LOOP && nd.c == 0 {
+        return "while (" + sp_expr(s, nd.a).text + ") " + sp_stmt(s, nd.b)
+    }
+    if k == NK_RETURN {
+        if nd.a < 0 { return "return;\n" }
+        return "return " + sp_cast(sp_expr(s, nd.a), s.result, s.dx) + ";\n"
+    }
+    if k == NK_BREAK || k == NK_CONTINUE { return sp_word(s, nd.tok) + ";\n" }
+    return sp_fail(s, `statement {k}`).text
+}
+
+fn sp_function(s: ref sp_scope, nd: node) str {
+    let mark = s.top
+    let p = nd.b
+    let args = ""
+    loop p >= 0 {
+        let param = s.tree.nodes[p]
+        let ty = sp_type_at(s, param.b)
+        let sym = sp_push(s, sp_word(s, param.a), ty)
+        if p != nd.b { args = args + ", " }
+        args = args + sp_type(ty, s.dx) + " " + sym
+        p = param.next
+    }
+    s.result = sp_type_at(s, nd.c)
+    let sig = sp_type(s.result, s.dx) + " f_" + sp_word(s, nd.a) + "(" + args + ") "
+    let body = sp_stmt(s, nd.d)
+    sp_pop(s, mark)
+    return sig + body
+}
+
+fn sp_semantic(name: str, role: i32, loc: i32) str {
+    if role == 0 { return "" }
+    if role == 1 {
+        if name == "position" { return " : POSITION" }
+        if name == "normal" { return " : NORMAL" }
+        if name == "tangent" { return " : TANGENT" }
+        if name == "color" { return " : COLOR" }
+    }
+    if role == 2 && name == "position" { return " : SV_Position" }
+    if role == 3 {
+        if name == "depth" { return " : SV_Depth" }
+        return " : SV_Target" + substr(name, 5, 1)
+    }
+    return ` : TEXCOORD{loc}`
+}
+
+fn sp_struct(sm: shader_module, sid: i32, role: i32, dx: bool) str {
+    let st = sm.structs[sid]
+    let ty = "S_" + st.name
+    let fields = ""
+    let params = ""
+    let values = ""
+    let loc = 0
+    for i in 0 to st.field_count {
+        let fi = st.field_off + i
+        let field = sm.field_names[fi]
+        let name = "m_" + field
+        let decl = sp_type(sm.field_types[fi], dx) + " " + name
+        fields = fields + decl
+        if dx {
+            let sem = sp_semantic(field, role, loc)
+            if sem.len >= 11 && substr(sem, 0, 11) == " : TEXCOORD" { loc = loc + 1 }
+            fields = fields + sem
+            if i > 0 { params = params + ", " }
+            params = params + decl
+            values = values + "o." + name + " = " + name + ";\n"
+        }
+        fields = fields + ";\n"
+    }
+    let out = "struct " + ty + " {\n" + fields + "};\n"
+    if dx {
+        out = out + ty + " make_" + st.name + "(" + params + ") {\n" + ty + " o;\n" + values + "return o;\n}\n"
+    }
+    return out
+}
+
+fn sp_structs(sm: shader_module, t: sh_tree, input: i32, output: i32, order: [i32], dx: bool) str {
+    let out = ""
+    for i in 0 to sm.struct_count {
+        let sid = order[i]
+        let used = (t.resources[SH_ANA_ST_LO + sid / 31] & (1 << (sid % 31))) != 0
+        if !used && sid != input && sid != output { continue }
+        let name = sm.structs[sid].name
+        if sp_vector(name) || name == "mat4" { continue }
+        let role = 0
+        if sid == input {
+            role = 2
+            if t.stage == SH_STAGE_VERTEX { role = 1 }
+        }
+        if sid == output {
+            role = 2
+            if t.stage == SH_STAGE_FRAGMENT { role = 3 }
+        }
+        out = out + sp_struct(sm, sid, role, dx)
+    }
+    return out
+}
+
+fn sp_dx_entry(sm: shader_module, stage: i32, name: str, input: i32, ret: str) str {
+    let fn_name = "f_" + name
+    if stage == SH_STAGE_COMPUTE {
+        return "[numthreads(8,8,1)]\nvoid " + name +
+            "(uint3 g:SV_DispatchThreadID, uint3 l:SV_GroupThreadID, uint3 w:SV_GroupID) {\n" +
+            "ns_gid=g; ns_lid=l; ns_wid=w;\n" + fn_name + "();\n}\n"
+    }
+    let params = ""
+    let body = ""
+    let arg = ""
+    if input >= 0 {
+        arg = "ns_in"
+        params = sp_type(sm.structs[input].name, true) + " ns_in"
+    }
+    let suffix = ""
+    if stage == SH_STAGE_VERTEX {
+        if params.len > 0 { params = params + ", " }
+        params = params + "uint v:SV_VertexID, uint i:SV_InstanceID"
+        body = "ns_vid=v; ns_iid=i;\n"
+    } else if ret == "float4" { suffix = " : SV_Target0" }
+    if ret != "void" { body = body + "return " }
+    return sp_type(ret, true) + " " + name + "(" + params + ")" + suffix + " {\n" +
+        body + fn_name + "(" + arg + ");\n}\n"
+}
+
+fn sp_gl_location(loc: i32, role: str, ty: str, name: str, flat: bool) str {
+    let qualifier = ""
+    if flat && (ty == "i32" || ty == "u32") { qualifier = "flat " }
+    return `layout(location={loc}) ` + qualifier + role + " " + sp_type(ty, false) + " " + name + ";\n"
+}
+
+fn sp_gl_entry(sm: shader_module, stage: i32, name: str, input: i32, output: i32, ret: str) str {
+    if stage == SH_STAGE_COMPUTE { return "void main() { f_" + name + "(); }\n" }
+    let vertex = stage == SH_STAGE_VERTEX
+    let globals = ""
+    let args = ""
+    if input >= 0 {
+        let st = sm.structs[input]
+        args = sp_type(st.name, false) + "("
+        let loc = 0
+        for i in 0 to st.field_count {
+            let f = st.field_off + i
+            let field = sm.field_names[f]
+            let value = "in_" + field
+            if !vertex && field == "position" {
+                value = "gl_FragCoord"
+            } else {
+                globals = globals + sp_gl_location(loc, "in", sm.field_types[f], value, !vertex)
+                loc = loc + 1
+            }
+            if i > 0 { args = args + ", " }
+            args = args + value
+        }
+        args = args + ")"
+    }
+    let call = "f_" + name + "(" + args + ");\n"
+    if ret == "void" { return globals + "void main() { " + call + "}\n" }
+    if ret == "float4" {
+        return globals + "layout(location=0) out vec4 ns_color;\nvoid main() { ns_color = " + call + "}\n"
+    }
+    if output < 0 { return "" }
+    let st = sm.structs[output]
+    let body = sp_type(ret, false) + " o = " + call
+    let loc = 0
+    for i in 0 to st.field_count {
+        let f = st.field_off + i
+        let field = sm.field_names[f]
+        let dst = "out_" + field
+        if vertex && field == "position" {
+            dst = "gl_Position"
+        } else if !vertex && field == "depth" {
+            dst = "gl_FragDepth"
+        } else {
+            if !vertex && field.len == 6 { loc = field[5] as i32 - 48 }
+            globals = globals + sp_gl_location(loc, "out", sm.field_types[f], dst, vertex)
+            loc = loc + 1
+        }
+        body = body + dst + " = o.m_" + field + ";\n"
+    }
+    return globals + "void main() {\n" + body + "}\n"
+}
+
+fn sp_entry(sm: shader_module, root: i32, t: sh_tree, order: [i32], dx: bool) str {
+    if t.count <= 0 { return "" }
+    let capacity = t.nodes.len + 1
+    let s = sp_scope {
+        t, sm, dx, [str: i32](capacity), [str](capacity), [i32](capacity),
+        [sp_value](capacity), 0, [str: i32](t.count + 1), ""
+    }
+    let input = sbnd_find_struct_by_key(sm, sm.fn_arg0_keys[root])
+    let output = sbnd_find_struct_by_key(sm, sm.fn_ret_keys[root])
+    let out = sp_resources(t.resources, dx, t.stage)
+    out = out + sp_structs(sm, t, input, output, order, dx)
+    for i in 0 to t.count {
+        let id = t.roots[i]
+        let decl = t.nodes[id]
+        if decl.kind == NK_LIT {
+            out = out + sp_declare(s, decl)
+        } else if decl.kind == NK_FN {
+            s.returns[sp_word(s, decl.a)] = id
+            out = out + sp_function(s, decl)
+        } else { return "" }
+        if t.errors[0] != 0 { return "" }
+    }
+    let name = sm.fn_names[root]
+    if dx { return out + sp_dx_entry(sm, t.stage, name, input, s.result) }
+    let wrapper = sp_gl_entry(sm, t.stage, name, input, output, s.result)
+    if wrapper.len == 0 { return "" }
+    return out + wrapper
+}
+
+fn sp_batch(sm: shader_module, ana: [i32], dx: bool, texts: [str], order: [i32], first: i32, stride: i32) void {
+    let i = first
+    loop i < sm.entry_count {
+        let root = sm.entry_fn_ids[i]
+        let t = sh_live_tree(sm, root, ana)
+        texts[i] = sp_entry(sm, root, t, order, dx)
+        i = i + stride
+    }
+}
+
+fn sp_emit(sm: shader_module, ana: [i32], dx: bool, texts: [str]) bool {
+    if ana.len == 0 || sm.entry_count == 0 { return false }
+    let order = sbnd_order_structs(sm)
+    if sm.entry_count >= 4 {
+        let a = dispatch(queue_worker) { in sp_batch(sm, ana, dx, texts, order, 0, 4) }
+        let b = dispatch(queue_worker) { in sp_batch(sm, ana, dx, texts, order, 1, 4) }
+        let c = dispatch(queue_worker) { in sp_batch(sm, ana, dx, texts, order, 2, 4) }
+        sp_batch(sm, ana, dx, texts, order, 3, 4)
+        wait(a)
+        wait(b)
+        wait(c)
+        if cancelled(a) || cancelled(b) || cancelled(c) { sp_batch(sm, ana, dx, texts, order, 0, 1) }
+    } else {
+        sp_batch(sm, ana, dx, texts, order, 0, 1)
+    }
+    for i in 0 to sm.entry_count {
+        if texts[i].len == 0 {
+            let root = sm.entry_fn_ids[i]
+            print(`nsc shaders: failed to emit {sm.fn_names[root]}\n`)
+            return false
+        }
+    }
+    return true
+}
