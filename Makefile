@@ -309,7 +309,7 @@ endif
 all:
 	$(call ns_say,DONE,$(TARGET)$(NS_SUFFIX) and feature modules ready)
 
-.PHONY: nsc install-nsc
+.PHONY: nsc install-nsc check-nsc-functions
 # Self-hosted GPU-accelerated Nanoscript compiler (shipped in ns-core).
 nsc: $(TARGET)$(NS_SUFFIX) std
 	$(Q)$(CURDIR)/$(TARGET)$(NS_SUFFIX) build nsc
@@ -318,6 +318,9 @@ nsc: $(TARGET)$(NS_SUFFIX) std
 	$(Q)cp scripts/nsc_launcher.sh $(NS_BINDIR)/nsc.new
 	$(Q)chmod 0755 $(NS_BINDIR)/nsc.new
 	$(Q)mv -f $(NS_BINDIR)/nsc.new $(NS_BINDIR)/nsc
+
+check-nsc-functions: nsc
+	$(Q)node scripts/nsc_function_stats.mjs --cpu --check nscode/ns_vision:ns_vision nscode/ns_vision:wasm nscode/ns_lens
 
 install-nsc: nsc
 	$(Q)$(NS_MKDIR) "$(NS_INSTALL_ROOT)"/bin "$(NS_INSTALL_ROOT)"/share/nsc
@@ -329,6 +332,8 @@ install-nsc: nsc
 	$(Q)cp nsc/ns.mod nsc/*.ns "$(NS_INSTALL_ROOT)"/share/nsc/
 
 .PHONY: apps install-apps
+# To leave a project under active development untouched, set NS_SKIP_APPS
+# to its directory name or a quoted space-separated list of names.
 # Every nscode project with an ns.mod is an app: `make` builds each one beside
 # bin/ns and `make install` installs it, so `ns <word>` (`ns lens`, `ns cook`)
 # finds it as ns_<word> or <word> (scripts/nscode_apps.sh).
@@ -481,6 +486,9 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std $(NS_BINDIR)/ns_cook
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_vision
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) lint nsc
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nsc
+ifneq ($(NS_OS), $(NS_WIN))
+	$(Q)$(MAKE) check-nsc-functions
+endif
 	sh nscode/ns_cook/test/integration.sh
 	sh test/ns_check_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_install_test.sh

@@ -28,11 +28,25 @@
   also valid for `lit` constants. Preserve external FFI symbol names and
   respect project-specific `[lint]` settings.
 - Use `lit` for compile-time constants and `let` for runtime or mutable values.
-- Keep function blocks short, focused, and cohesive. `nsc` compiles small
-  function blocks in parallel on the GPU (one GPU lane per function block);
-  short, self-contained functions minimize warp divergence, keep per-block
-  scratch within GPU limits, and maximize GPU compilation throughput. Split
-  long or multi-responsibility functions into smaller cohesive helpers.
+- Give each function one job. Keep bodies that run in the same GPU batch
+  similar in work, including branch depth, loop bounds and temporary storage.
+  A useful starting range for a substantial helper is 0.5–1.5 KiB or about
+  32–128 NSCPU instructions. Leave simple accessors small. Split at real
+  boundaries such as input, layout and emission. Avoid padding, artificial
+  call chains and extra passes just to equalize sizes.
+- Keep types and buffers close to their owner. Read shared inputs once per
+  batch. Pass scalars or small values to helpers and narrow `ref` parameters
+  to the fields they need to update. Give parallel workers disjoint output
+  ranges and private scratch. Merge in source order when order matters.
+  A local alias of an array still shares storage. Account for writes through
+  that alias during review.
+- For Lens and both Vision targets, run `make check-nsc-functions`
+  after changing app sources. Review and split functions reaching 4 KiB of
+  linked body text, 256 NSCPU instructions or 48 direct global loads and
+  stores combined.
+  Compare p95 and the largest bodies with the previous build. These are
+  project review thresholds. Shader-only code needs separate GPU timings
+  because an NSCPU instruction count cannot measure device work.
 - Run `ns lint` on changed Nanoscript sources. Use `ns lint_fix` for
   mechanical fixes.
 
@@ -45,6 +59,11 @@
 
 ## Performance
 
+- Keep small, branch-heavy work on the CPU when launch and transfer costs
+  dominate. Batch independent, regular work on the GPU, keep reusable data
+  resident and overlap unrelated host work with it. Move frame-uniform math
+  out of per-pixel loops. Measure full builds and resident edits separately,
+  check CPU/GPU output parity and time the resulting application.
 - `ns_vision` requires a baseline frame rate of at least 90 FPS across all
   scenes and view angles; see [nscode/ns_vision/AGENTS.md](nscode/ns_vision/AGENTS.md)
   for shader and rendering budgets.

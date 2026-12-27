@@ -15,6 +15,8 @@
 # executable launcher named after its manifest at its root (ns_cook) installs
 # that launcher instead of building. `ns <word>` finds either one by the name
 # ns_<word> or <word> beside ns or in APPDIR (/Applications on Darwin).
+# NS_SKIP_APPS lists space-separated project directory names. Leave both
+# build outputs and previously installed copies of those projects alone.
 set -eu
 mode=${1:?mode}
 ns=${2:?ns executable}
@@ -153,6 +155,7 @@ for manifest in "$repo"/nscode/*/ns.mod; do
     [ -f "$manifest" ] || continue
     project=$(dirname "$manifest")
     dir=$(basename "$project")
+    case " ${NS_SKIP_APPS:-} " in *" $dir "*) continue ;; esac
     name=$(manifest_name "$manifest")
     [ -n "$name" ] || name=$dir
     if [ -f "$project/$name" ] && [ -x "$project/$name" ]; then
@@ -170,6 +173,7 @@ for manifest in "$repo"/nscode/*/ns.mod; do
     [ -f "$manifest" ] || continue
     project=$(dirname "$manifest")
     dir=$(basename "$project")
+    case " ${NS_SKIP_APPS:-} " in *" $dir "*) continue ;; esac
     name=$(manifest_name "$manifest")
     [ -n "$name" ] || name=$dir
     if [ -f "$project/$name" ] && [ -x "$project/$name" ]; then
