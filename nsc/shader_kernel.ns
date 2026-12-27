@@ -354,6 +354,7 @@ fn cs_shader_analyze() void {
         let roff = shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_ROFF)
         let rlen = shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_RLEN)
         if rlen > 0 {
+            if sk_kw3(roff, rlen, total, 102, 112, 52) { use_mask = use_mask | SH_USE_PACKED }
             let rsid = sk_find_struct_idx(sk_key_span(roff, rlen, total))
             if rsid >= 0 && rsid < 31 { st_lo = st_lo | (1 << rsid) }
             if rsid >= 31 && rsid < 62 { st_hi = st_hi | (1 << (rsid - 31)) }
@@ -369,6 +370,7 @@ fn cs_shader_analyze() void {
             if st.kind == SK_TOK_PUNC && sk_byte(st.start, total) == 58 {
                 after_colon = 1
             } else if after_colon != 0 && st.kind == SK_TOK_IDENT {
+                if sk_kw3(st.start, st.tlen, total, 102, 112, 52) { use_mask = use_mask | SH_USE_PACKED }
                 let sidx = sk_find_struct_idx(sk_key_span(st.start, st.tlen, total))
                 if sidx >= 0 && sidx < 31 { st_lo = st_lo | (1 << sidx) }
                 if sidx >= 31 && sidx < 62 { st_hi = st_hi | (1 << (sidx - 31)) }
@@ -399,6 +401,7 @@ fn cs_shader_analyze() void {
             continue
         }
         if tok.kind == SK_TOK_IDENT {
+            if sk_kw3(tok.start, tok.tlen, total, 102, 112, 52) { use_mask = use_mask | SH_USE_PACKED }
             if prev_colon != 0 {
                 let sidx = sk_find_struct_idx(sk_key_span(tok.start, tok.tlen, total))
                 if sidx >= 0 && sidx < 31 { st_lo = st_lo | (1 << sidx) }
@@ -578,9 +581,6 @@ fn sk_put_type(w_in: sk_writer, s: i32, l: i32, total: i32) sk_writer {
     if l == 3 && c0 == 102 {
         if (c1 == 51 && sk_byte(s + 2, total) == 50) || (c1 == 54 && sk_byte(s + 2, total) == 52) {
             return sk_put_dict(w_in, SH_D_TY_FLOAT)
-        }
-        if c1 == 112 && sk_byte(s + 2, total) == 52 {
-            return sk_put_dict(w_in, SH_D_TY_UINT)
         }
     }
     if c0 == 105 && ((l == 2 && c1 == 56) || (l == 3 && ((c1 == 49 && sk_byte(s + 2, total) == 54) || (c1 == 51 && sk_byte(s + 2, total) == 50) || (c1 == 54 && sk_byte(s + 2, total) == 52)))) {

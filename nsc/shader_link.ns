@@ -3,6 +3,7 @@
 use std
 use task
 use lexer
+use parser
 use checker
 use closure
 use ncpu_index
@@ -144,7 +145,30 @@ fn sl_select(name: str) str {
         "    assert t == \"wgsl\"\n    return w\n}\n"
 }
 
-fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str) shader_links {
+// The parser accepts interpolation in quoted print literals too. Convert
+// only that argument to the format syntax shared by both NSCPU backends.
+fn sl_print_format(src: str, ts: [tok], i: i32) bool {
+    if ts[i + 1].kind != TK_RPAREN && ts[i + 1].kind != TK_COMMA { return false }
+    let lp = i - 1
+    loop lp >= 0 && ts[lp].kind == TK_EOL { lp = lp - 1 }
+    return lp > 0 && ts[lp].kind == TK_LPAREN && ts[lp - 1].kind == TK_IDENT &&
+        tok_text(src, ts[lp - 1]) == "print" && p_str_has_interp(src, ts[i])
+}
+
+fn sl_print_literal(src: str, t: tok) str {
+    let start = t.start + 1
+    let end = t.start + t.len - 1
+    let out = "`"
+    for i in start to end {
+        if src[i] == 96 && !p_is_escaped(src, start, i) {
+            out = out + substr(src, start, i - start) + "\\`"
+            start = i + 1
+        }
+    }
+    return out + substr(src, start, end - start) + "`"
+}
+
+fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str, inserts: [str]) shader_links {
     let links = shader_links { src, 0, [i32](0), [str](0), [i32](0), sdk, sdk }
     sl_size = 0
     if sl_tracking { sl_spans = [i32](3 * (n + 1)) }
@@ -157,8 +181,22 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str)
     let guard = false
     let selector = false
     let module_start = 0
-    for i in 0 to n {
+    for i in 0 to n + 1 {
+        if inserts.len > 0 && inserts[i].len > 0 {
+            sl_span(last, ts[i].start, base + out.len)
+            out = out + substr(src, last, ts[i].start - last) + inserts[i]
+            last = ts[i].start
+        }
+        if i == n { break }
         let tk = ts[i].kind
+        if ts[i].start < last { continue }
+        if tk == TK_STR && sl_print_format(src, ts, i) {
+            sl_span(last, ts[i].start, base + out.len)
+            out = out + substr(src, last, ts[i].start - last) + sl_print_literal(src, ts[i])
+            last = ts[i].start + ts[i].len
+            if ts[i].start < sdk { links.sdk_len = sdk + base + out.len - last }
+            continue
+        }
         if tk != TK_IDENT && tk != TK_FN && tk != TK_MOD { continue }
         if out.len > 0 {
             pieces[size] = out
@@ -175,7 +213,7 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str)
             continue
         }
         if library && tk == TK_MOD { module_start = base + out.len + ts[i].start - last }
-        if tk != TK_IDENT || ts[i].start < last { continue }
+        if tk != TK_IDENT { continue }
         let len = ts[i].len
         if library && len != 22 && len != 12 && len != 16 && len != 18 && len != 19 { continue }
         if tc_closures[i] != 0 || (len == 8 && ts[i + 1].kind == TK_LPAREN) ||

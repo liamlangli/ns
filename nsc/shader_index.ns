@@ -74,7 +74,7 @@ fn sidx_entry_stage(src: str, ns: i32, nl: i32) i32 {
 fn sidx_map_msl_type(t: str) str {
     if t == "f32" || t == "f64" { return "float" }
     if t == "i32" || t == "i16" || t == "i8" || t == "i64" { return "int" }
-    if t == "u32" || t == "u16" || t == "u8" || t == "u64" || t == "fp4" { return "uint" }
+    if t == "u32" || t == "u16" || t == "u8" || t == "u64" { return "uint" }
     if t == "mat4" { return "float4x4" }
     if t.len == 0 { return "void" }
     return t

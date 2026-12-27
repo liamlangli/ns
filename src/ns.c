@@ -334,6 +334,7 @@ void ns_help() {
     printf("                    nscode app ns_<app> or <app> beside ns (`ns lens`, `ns cook`)\n");
     printf("  test [path]       run <project>/test/*_test.ns, a test file, or a test dir\n");
     printf("                    --cpu runs each entry on the ns_cpu interpreter\n");
+    printf("                    a .nsc test image runs directly and checks main's status\n");
     printf("  check [path|target] check a file or the selected project entry without running it\n");
     printf("       --target <eval|native|cpu|wasm>  override the manifest mode\n");
     printf("       --json     print compiler diagnostics as JSON\n");
@@ -621,13 +622,14 @@ static i32 ns_cpu_test_source(ns_str source, ns_str filename, ns_line_loc *line_
 }
 
 // Load and run an image as `ns run` runs a program: module globals, then main.
-// The process exits 0 unless the program faults, which exits with status 1.
-static void ns_cpu_run_image(const u8 *image, szt size) {
+// Only tests consume main's status. Ordinary runs fail only on a fault.
+static i32 ns_cpu_run_image(const u8 *image, szt size) {
     ns_cpu_module *m = ns_cpu_load_for_cli(image, size);
     i64 status = 0;
     ns_return_bool ran = ns_cpu_run_main(m, &status);
     ns_cpu_unload(m);
     if (ns_return_is_error(ran)) exit(1);
+    return (i32)status;
 }
 
 static void ns_exec_cpu_source(ns_str source, ns_str filename, ns_line_loc *line_map) {
@@ -7570,6 +7572,7 @@ void ns_exec_run(ns_str argument, i32 port, ns_bool port_set, ns_bool honor_link
         ns_exit(1, "run", "--require-native requires a project exec target.\n");
     // A compiled ns_cpu image runs on its interpreter as it is.
     if (ns_cpu_image_is((const u8 *)source.data, (szt)source.len)) {
+        if (ns_profile.enabled && ns_find_project_root(filename, &scope)) ns_profile_set_output_scope(scope);
         ns_cpu_run_image((const u8 *)source.data, (szt)source.len);
         return;
     }
@@ -7717,6 +7720,9 @@ static i32 ns_run_test_file(ns_str filename) {
         ns_warn("test", "skip empty/unreadable file %.*s.\n", filename.len, filename.data);
         return 1;
     }
+
+    if (ns_cpu_image_is((const u8 *)source.data, (szt)source.len))
+        return ns_cpu_run_image((const u8 *)source.data, (szt)source.len);
 
     ns_str scope = ns_project_root(filename);
     ns_line_loc *map = ns_null;
@@ -8367,6 +8373,18 @@ static void ns_setenv(const char *name, const char *value) {
 // `os` has no argv, so `ns run` / `ns profile` publish program arguments as
 // NS_ARGC plus NS_ARG0, NS_ARG1, ... which a script reads through `os_env`.
 static void ns_publish_program_args(i32 argc, i8 **argv) {
+    // A nested run (e.g. from nsc) can inherit a longer argument vector.
+    // Do not expose the caller's remaining arguments to the guest.
+    for (i32 i = argc; ; ++i) {
+        char name[32];
+        snprintf(name, sizeof(name), "NS_ARG%d", i);
+        if (!getenv(name)) break;
+#if defined(_WIN32)
+        _putenv_s(name, "");
+#else
+        unsetenv(name);
+#endif
+    }
     char count_buf[16];
     snprintf(count_buf, sizeof(count_buf), "%d", argc);
     ns_setenv("NS_ARGC", count_buf);
@@ -8829,7 +8847,7 @@ i32 main(i32 argc, i8** argv) {
         ns_exit(1, "usage", "too many input paths; expected at most one. See `ns --help`.\n");
     }
 
-    if (option.run || option.profile_cmd) {
+    if (option.run || option.profile_cmd || option.test) {
         ns_publish_program_args(option.program_argc, option.program_argv);
     }
 

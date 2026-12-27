@@ -110,6 +110,7 @@ i32 os_chmod(const char *path, i32 mode);
 i32 os_chdir(const char *path);
 i32 os_run(const char *argv, const char *cwd, i32 timeout_ms);
 const char *os_run_output(void);
+i32 os_run_foreground(const char *exe, const u8 *args, i32 size);
 i32 os_launch_ns_project(const char *folder, const char *entry);
 
 // Interactive shell over a pseudo-terminal, rooted at `folder`.

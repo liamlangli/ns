@@ -4,6 +4,7 @@
 // benchmark driver for nsc.
 
 use std
+use lexer
 use task
 use os
 use block_ir
@@ -143,6 +144,7 @@ fn prj_dirname(path: str) str {
     let idx = prj_last_slash(path)
     if idx < 0 { return "." }
     if idx == 0 { return "/" }
+    if idx == 2 && path[1] == 58 { return substr(path, 0, 3) }
     return substr(path, 0, idx)
 }
 
@@ -163,22 +165,46 @@ fn prj_stem(path: str) str {
 fn prj_join(a: str, b: str) str {
     if a.len == 0 || a == "." { return b }
     if b.len == 0 || b == "." { return a }
-    if prj_starts_with(b, "/") { return b }
+    if prj_absolute(b) { return b }
     if prj_ends_with(a, "/") { return a + b }
     return a + "/" + b
 }
 
+fn prj_absolute(path: str) bool {
+    return prj_starts_with(path, "/") || (path.len >= 3 && path[1] == 58 &&
+        (path[2] == 47 || path[2] == 92))
+}
+
+// Normalize explicit entries and manifest paths the same way. Otherwise
+// ./src/../src/main.ns can be linked twice under different spellings.
 fn prj_norm_join(base: str, rel: str) str {
-    let cur_b = base
-    let cur_r = rel
-    loop prj_starts_with(cur_r, "../") {
-        cur_b = prj_dirname(cur_b)
-        cur_r = substr(cur_r, 3, cur_r.len - 3)
+    let path = prj_join(base, rel)
+    if rel.len > 0 && !prj_absolute(rel) && rel[0] != 46 && prj_last_slash(rel) < 0 { return path }
+    let result = ""
+    let start = 0
+    if prj_absolute(path) {
+        start = 1
+        result = "/"
+        if path[0] != 47 {
+            result = substr(path, 0, 2) + "/"
+            start = 3
+        }
     }
-    if prj_starts_with(cur_r, "./") {
-        cur_r = substr(cur_r, 2, cur_r.len - 2)
+    for i in start to path.len + 1 {
+        if i < path.len && path[i] != 47 && path[i] != 92 { continue }
+        let part = substr(path, start, i - start)
+        start = i + 1
+        if part == "." || part.len == 0 { continue }
+        if part == ".." && result.len > 0 && prj_basename(result) != ".." {
+            if result != "/" && !(result.len == 3 && result[1] == 58) {
+                result = prj_dirname(result)
+            }
+        } else {
+            result = prj_join(result, part)
+        }
     }
-    return prj_join(cur_b, cur_r)
+    if result.len == 0 { return "." }
+    return result
 }
 
 fn prj_shell_quote(s: str) str {
@@ -202,6 +228,8 @@ fn prj_find_ns_bin() str {
         let sibling = prj_join(prj_dirname(launcher), "ns")
         if os_path_kind(sibling) == 1 { return sibling }
     }
+    let host = os_env("NS_LENS_NS")
+    if host.len > 0 && os_path_kind(host) == 1 { return host }
     let cwd_ns = prj_join(os_cwd(), "bin/ns")
     if os_path_kind(cwd_ns) == 1 { return cwd_ns }
     let home = os_env("HOME")
@@ -310,7 +338,7 @@ fn prj_load_manifest(root_in: str) prj_manifest {
     let tgt_n = 0
     let name = prj_basename(root)
     let source_rel = "."
-    let entry = "main.ns"
+    let entry = ""
     let kind = "app"
     let tmode = "eval"
     let section = 0 // 0=top, 1=[[targets]], 2=[other]
@@ -321,9 +349,9 @@ fn prj_load_manifest(root_in: str) prj_manifest {
         let line = prj_strip_comment(substr(text, start, at - start))
         start = at + 1
         if line.len == 0 { continue }
-        if line == "[[targets]]" {
+        if line == "[[targets]]" || line == "[[target]]" {
             if tgt_n < PRJ_MAX_TARGETS {
-                targets[tgt_n] = prj_target { "", "", entry, kind, tmode, false, tex_n, 0 }
+                targets[tgt_n] = prj_target { "", "", "", kind, tmode, false, tex_n, 0 }
                 tgt_n = tgt_n + 1
                 section = 1
             } else {
@@ -344,6 +372,10 @@ fn prj_load_manifest(root_in: str) prj_manifest {
             if key == "name" { name = val }
             if key == "source" { source_rel = val }
             if key == "entry" { entry = val }
+            if key == "entries" && entry.len == 0 {
+                let first = [str](1)
+                if prj_parse_str_array(val_raw, first, 0, 1) == 1 { entry = first[0] }
+            }
             if key == "type" { kind = val }
             if key == "target" { tmode = val }
             if key == "exclude" {
@@ -373,37 +405,162 @@ fn prj_load_manifest(root_in: str) prj_manifest {
     }
     let src_dir = root
     if source_rel.len > 0 && source_rel != "." {
-        src_dir = prj_join(root, source_rel)
+        src_dir = prj_norm_join(root, source_rel)
     }
     return prj_manifest { root, name, src_dir, entry, kind, tmode, excludes, ex_n, target_excludes, targets, tgt_n }
 }
 
 fn prj_find_root(path_in: str) str {
-    let p = path_in
-    if p.len == 0 || p == "." {
-        p = os_cwd()
-    } else if !prj_starts_with(p, "/") {
-        p = prj_norm_join(os_cwd(), p)
-    }
-    if os_path_kind(prj_join(p, "ns.mod")) == 1 { return p }
-    if os_path_kind(p) == 1 {
-        let dir = prj_dirname(p)
+    let dir = prj_norm_join(os_cwd(), path_in)
+    if os_path_kind(dir) != 2 { dir = prj_dirname(dir) }
+    loop true {
         if os_path_kind(prj_join(dir, "ns.mod")) == 1 { return dir }
         let parent = prj_dirname(dir)
-        if os_path_kind(prj_join(parent, "ns.mod")) == 1 { return parent }
+        if parent == dir { break }
+        dir = parent
     }
     return ""
 }
 
-// ---- source file discovery & deterministic linking ------------------------
-fn prj_match_exclude_pat(rel: str, pat: str) bool {
-    if pat == rel { return true }
-    if prj_ends_with(pat, "/") && prj_starts_with(rel, pat) { return true }
-    if prj_ends_with(pat, "/**") {
-        let pre = substr(pat, 0, pat.len - 2)
-        if prj_starts_with(rel, pre) { return true }
+// A build may span several targets. All other commands take one entry.
+// A file keeps its own path and uses the owning target's source exclusions.
+struct prj_input {
+    mf: prj_manifest,
+    first: i32,
+    count: i32,
+    file: str,
+    test: bool
+}
+
+fn prj_input_target(input: prj_input, idx: i32) prj_target {
+    let mf = input.mf
+    let t = prj_target { "", mf.name, mf.entry, mf.kind, mf.target_mode, true, 0, 0 }
+    if mf.target_count > 0 { t = mf.targets[idx] }
+    if input.file.len != 0 {
+        t.entry = input.file
+        if input.test {
+            t.output = prj_stem(input.file)
+            t.name = t.output
+        }
     }
-    return false
+    return t
+}
+
+fn prj_loose_file(path: str) prj_input {
+    let mf = prj_manifest {}
+    mf.root = prj_dirname(path)
+    mf.name = prj_stem(path)
+    mf.entry = path
+    mf.kind = "cli"
+    return prj_input { mf, 0, 1, path, false }
+}
+
+fn prj_target_index(mf: prj_manifest, name: str) i32 {
+    for i in 0 to mf.target_count {
+        if mf.targets[i].name == name { return i }
+    }
+    return -1
+}
+
+fn prj_select(mf: prj_manifest, name: str, file: str, cmd: str) prj_input {
+    let test = prj_ends_with(file, "_test.ns")
+    let idx = prj_target_idx_for_entry(mf, file, test)
+    if name.len > 0 {
+        idx = prj_target_index(mf, name)
+        if idx < 0 {
+            let names = ""
+            for i in 0 to mf.target_count {
+                if i > 0 { names = names + ", " }
+                names = names + mf.targets[i].name
+            }
+            let quoted = "`" + name + "`"
+            print(`nsc {cmd}: unknown target {quoted} in {mf.root}/ns.mod ({names})\n`)
+            return prj_input {}
+        }
+    }
+    if idx < 0 { idx = 0 }
+    if cmd == "build" && name.len == 0 && file.len == 0 && mf.target_count > 0 {
+        return prj_input { mf, 0, mf.target_count, "", false }
+    }
+    return prj_input { mf, idx, 1, file, test }
+}
+
+fn prj_resolve(arg: str, requested: str, cmd: str) prj_input {
+    let cwd = os_cwd()
+    let path = prj_norm_join(cwd, arg)
+    let kind = os_path_kind(path)
+    // Bare run intentionally does not inherit a parent project's entry.
+    if arg.len == 0 && requested.len == 0 && (cmd == "run" || cmd == "profile") &&
+       os_path_kind(prj_join(cwd, "ns.mod")) != 1 {
+        let main = prj_join(cwd, "main.ns")
+        if os_path_kind(main) == 1 { return prj_loose_file(main) }
+        print(`nsc {cmd}: neither ns.mod nor main.ns was found in {cwd}\n`)
+        return prj_input {}
+    }
+    if arg.len > 0 && requested.len == 0 && prj_last_slash(arg) < 0 &&
+       arg != "." && arg != ".." && !prj_ends_with(arg, ".ns") {
+        let local = prj_find_root(cwd)
+        if local.len > 0 {
+            let mf = prj_load_manifest(local)
+            if kind == 0 || prj_target_index(mf, arg) >= 0 { return prj_select(mf, arg, "", cmd) }
+        }
+    }
+    if kind != 1 && kind != 2 {
+        print(`nsc {cmd}: cannot open {path}\n`)
+        return prj_input {}
+    }
+    let root = prj_find_root(path)
+    let file = ""
+    if kind == 1 {
+        if !prj_ends_with(path, ".ns") {
+            print(`nsc {cmd}: expected a .ns source file: {path}\n`)
+            return prj_input {}
+        }
+        file = path
+        if root.len == 0 && requested.len == 0 { return prj_loose_file(path) }
+        if requested.len > 0 {
+            print(`nsc {cmd}: --target requires a project, not a file\n`)
+            return prj_input {}
+        }
+    }
+    if root.len == 0 {
+        print(`nsc {cmd}: no ns.mod found at {path}\n`)
+        return prj_input {}
+    }
+    return prj_select(prj_load_manifest(root), requested, file, cmd)
+}
+
+// ---- source file discovery & deterministic linking ------------------------
+// The host prunes matching directories as it descends. Our directory
+// snapshot is flat, so a match at a component boundary also prunes children.
+fn prj_glob(path: str, at: i32, pat: str, start: i32) bool {
+    let p = start
+    let i = at
+    loop p < pat.len {
+        let c = pat[p]
+        p = p + 1
+        if c == 42 {
+            let deep = p < pat.len && pat[p] == 42
+            if deep {
+                p = p + 1
+                if p < pat.len && pat[p] == 47 { p = p + 1 }
+            }
+            loop true {
+                if prj_glob(path, i, pat, p) { return true }
+                if i == path.len || (!deep && path[i] == 47) { return false }
+                i = i + 1
+            }
+        }
+        if i == path.len || (c != 63 && path[i] != c) { return false }
+        i = i + 1
+    }
+    return i == path.len || path[i] == 47 || (p > 0 && pat[p - 1] == 47)
+}
+
+fn prj_match_exclude_pat(rel: str, pat: str) bool {
+    let start = 0
+    if prj_starts_with(pat, "./") { start = 2 }
+    return rel.len > 0 && start < pat.len && prj_glob(rel, 0, pat, start)
 }
 
 fn prj_target_idx_for_entry(mf: prj_manifest, entry_path: str, is_test: bool) i32 {
@@ -434,13 +591,25 @@ fn prj_is_excluded_for_target(rel: str, mf: prj_manifest, tidx: i32) bool {
     if prj_starts_with(rel, "bin/") || prj_starts_with(rel, "test/") { return true }
     if prj_ends_with(rel, "_test.ns") { return true }
     if !prj_ends_with(rel, ".ns") { return true }
+    let slash = prj_find_char(rel, 47, 0)
+    loop slash >= 0 {
+        if slash + 6 <= rel.len && substr(rel, slash, 6) == "/test/" { return true }
+        slash = prj_find_char(rel, 47, slash + 1)
+    }
+    let project_path = ""
+    if mf.source_dir.len > mf.root.len && prj_starts_with(mf.source_dir, mf.root + "/") {
+        let off = mf.root.len + 1
+        project_path = substr(mf.source_dir, off, mf.source_dir.len - off) + "/" + rel
+    }
     for i in 0 to mf.exclude_count {
-        if prj_match_exclude_pat(rel, mf.excludes[i]) { return true }
+        let pat = mf.excludes[i]
+        if prj_match_exclude_pat(rel, pat) || prj_match_exclude_pat(project_path, pat) { return true }
     }
     if tidx >= 0 && tidx < mf.target_count {
         let t = mf.targets[tidx]
         for i in 0 to t.ex_cnt {
-            if prj_match_exclude_pat(rel, mf.target_excludes[t.ex_off + i]) { return true }
+            let pat = mf.target_excludes[t.ex_off + i]
+            if prj_match_exclude_pat(rel, pat) || prj_match_exclude_pat(project_path, pat) { return true }
         }
     }
     return false
@@ -504,7 +673,7 @@ fn prj_collect_sources(mf: prj_manifest, out_paths: [str]) i32 {
 fn prj_is_other_entry(path: str, selected_entry: str, is_test: bool, mf: prj_manifest) bool {
     if path == selected_entry { return false }
     let top_entry = prj_norm_join(mf.source_dir, mf.entry)
-    if (is_test || mf.target_count > 0) && path == top_entry {
+    if mf.entry.len > 0 && path == top_entry && (mf.target_count > 0 || (is_test && mf.kind != "library" && mf.kind != "lib")) {
         return true
     }
     for i in 0 to mf.target_count {
@@ -642,18 +811,6 @@ fn prj_link_entry(mf: prj_manifest, entry_path: str, is_test: bool, lib_dir: str
     return prj_link_target(mf, entry_path, is_test, lib_dir, out_pair, prj_target_idx_for_entry(mf, entry_path, is_test))
 }
 
-// Resolve transitive SDK imports for independent checking. Keep the
-// application suffix unchanged so job line numbers stay relative to it.
-fn prj_semantic_source(host: str, lib_dir: str) str {
-    let mods = [str](64)
-    let used = [i32](1)
-    let stems = [str](0)
-    prj_filter_file_uses(host, stems, 0, mods, used)
-    let sdk = prj_sdk_graph(lib_dir, mods, used, [str](0))
-    if sdk.len == 0 { return "" }
-    return sdk + host
-}
-
 fn prj_sdk_graph(lib_dir: str, mods: [str], used: [i32], inputs: [str]) str {
     let stems = [str](0)
     let parts = [str](mods.len + 1)
@@ -692,7 +849,7 @@ let prj_inputs = prj_snapshot {}
 
 fn prj_unchanged(mf: prj_manifest, idx: i32, entry: str, lib_dir: str) bool {
     let prev = prj_inputs
-    if entry != prev.entry { return false }
+    if entry != prev.entry || mf.source_dir.len == 0 { return false }
     let files = [str](PRJ_MAX_FILES)
     let n = prj_collect_sources_for_target(mf, idx, files)
     if n != prev.count || os_read_file(entry) != prev.texts[n] { return false }
@@ -771,26 +928,60 @@ struct prj_sources {
     shape: [i32]
 }
 
+// A loose script imports only the siblings named by use directives. Visit
+// dependencies before their importers and break cycles before descending.
+fn prj_siblings(dir: str, text: str, files: [str], texts: [str], seen: [str: i32], offset: i32) i32 {
+    let toks = [tok](text.len + 2)
+    let n = tokenize(text, toks, toks.len)
+    let count = offset
+    for i in 0 to n - 1 {
+        if toks[i].kind != TK_USE || toks[i + 1].kind != TK_IDENT { continue }
+        let name = tok_text(text, toks[i + 1])
+        if prj_is_builtin_mod(name) || has(seen, name) { continue }
+        let path = prj_join(dir, name + ".ns")
+        if os_path_kind(path) != 1 || seen.len > files.len {
+            print(`nsc: cannot resolve module {name} in {dir}\n`)
+            return -1
+        }
+        seen[name] = 1
+        let dep = os_read_file(path)
+        count = prj_siblings(dir, dep, files, texts, seen, count)
+        if count < 0 { return -1 }
+        files[count] = path
+        texts[count] = dep
+        count = count + 1
+    }
+    return count
+}
+
 fn prj_read_sources(mf: prj_manifest, entry_path: str, is_test: bool, tidx: i32) prj_sources {
     let entry_text = os_read_file(entry_path)
     if entry_text.len == 0 { return prj_sources {} }
     let files = [str](PRJ_MAX_FILES)
-    let file_n = prj_collect_sources_for_target(mf, tidx, files)
+    let file_n = 0
+    let local_stems = [str](PRJ_MAX_FILES + 1)
+    let siblings = [str](0)
+    if mf.source_dir.len == 0 {
+        let seen = [str: i32](16)
+        seen[prj_stem(entry_path)] = 1
+        siblings = [str](PRJ_MAX_FILES)
+        file_n = prj_siblings(mf.root, entry_text, files, siblings, seen, 0)
+        if file_n < 0 { return prj_sources {} }
+    } else {
+        file_n = prj_collect_sources_for_target(mf, tidx, files)
+    }
     let texts = [str](file_n + 1)
     texts[file_n] = entry_text
-    let local_stems = [str](PRJ_MAX_FILES + 2)
-    let stem_n = 0
-    for i in 0 to file_n {
-        local_stems[stem_n] = prj_stem(files[i])
-        stem_n = stem_n + 1
-    }
-    local_stems[stem_n] = prj_stem(entry_path)
-
+    local_stems[file_n] = prj_stem(entry_path)
     let size = entry_text.len
     for i in 0 to file_n {
         let fp = files[i]
-        if fp == entry_path || prj_is_other_entry(fp, entry_path, is_test, mf) { continue }
-        texts[i] = os_read_file(fp)
+        local_stems[i] = prj_stem(fp)
+        if siblings.len > 0 {
+            texts[i] = siblings[i]
+        } else if fp != entry_path && !prj_is_other_entry(fp, entry_path, is_test, mf) {
+            texts[i] = os_read_file(fp)
+        }
         size = size + texts[i].len
     }
     return prj_sources { files, texts, local_stems, size, [i32](0) }
@@ -1555,32 +1746,33 @@ fn prj_source_command(arg_path: str, target: str, out: str, mode: str, check: bo
 }
 
 fn prj_source_dialect(arg_path: str, target: str, out: str, mode: str, check: bool, dialect: str) i32 {
-    let root = prj_find_root(arg_path)
-    if root.len == 0 || (out.len == 0 && !check) {
-        print("nsc shaders: supply a project and -o path.nsshdr\n")
+    let cmd = "shaders"
+    if check { cmd = "check" }
+    let input = prj_resolve(arg_path, target, cmd)
+    if input.count == 0 { return 1 }
+    let mf = input.mf
+    let t = prj_input_target(input, input.first)
+    let entry = prj_norm_join(mf.source_dir, t.entry)
+    if t.entry.len == 0 || os_path_kind(entry) != 1 {
+        print(`nsc {cmd}: missing entry {entry} in {mf.root}\n`)
         return 1
-    }
-    let mf = prj_load_manifest(root)
-    let idx = 0
-    let entry = mf.entry
-    if target.len > 0 || mf.target_count > 0 {
-        loop idx < mf.target_count && mf.targets[idx].name != target { idx = idx + 1 }
-        if idx == mf.target_count {
-            print("nsc shaders: select one target with --target\n")
-            return 1
-        }
-        entry = mf.targets[idx].entry
     }
     let pair = [str](2)
     let lib_dir = prj_find_sdk_lib_dir(prj_find_ns_bin())
-    if !prj_link_target(mf, prj_norm_join(mf.source_dir, entry), false, lib_dir, pair, idx) { return 1 }
+    let sources = prj_read_sources(mf, entry, input.test, input.first)
+    if !prj_link_inputs(sources, entry, lib_dir, pair, false, check, false) {
+        print(`nsc {cmd}: cannot link {entry}\n`)
+        return 1
+    }
     if check {
-        let src = prj_semantic_source(pair[0], lib_dir)
-        if src.len == 0 { return 1 }
-        let unit = sem_prepare(src, src.len - pair[0].len, false, mode != "verify")
+        let unit = sem_prepare(pair[1], pair[1].len - pair[0].len, false, mode != "verify")
         if !unit.ok { return 1 }
-        print(`nsc check {root}: ok functions={unit.functions} globals={unit.globals}\n`)
+        print(`nsc check {entry}: ok functions={unit.functions} globals={unit.globals}\n`)
         return 0
+    }
+    if out.len == 0 {
+        print("nsc shaders: supply -o path.nsshdr or an output directory\n")
+        return 1
     }
     if os_make_dirs(prj_dirname(out)) != 1 { return 1 }
     let ok = false
@@ -1602,7 +1794,11 @@ fn prj_source_dialect(arg_path: str, target: str, out: str, mode: str, check: bo
 // Supply MSL to SSA directly. WGSL and other backends use the host transpiler.
 fn prj_manifest_build(mf: prj_manifest, t: prj_target, idx: i32, out: str, mode: str, ns_bin: str, stage: str) bool {
     let args = ns_bin + "\nbuild\n--force"
-    if t.name.len > 0 { args = args + "\n" + t.name }
+    if prj_absolute(t.entry) {
+        args = args + "\n" + t.entry
+    } else if t.name.len > 0 {
+        args = args + "\n" + t.name
+    }
     if out.len > 0 { args = args + "\n-o\n" + prj_norm_join(os_cwd(), out) }
     if os_platform() == OS_PLATFORM_MACOS && t.target_mode != "wasm" {
         let pair = [str](2)
@@ -1686,7 +1882,37 @@ fn prj_scheduled_mode(shape: [i32], bytes: i32) str {
     return "cpu"
 }
 
-fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override: str, requested_mode: str, ns_bin: str, stage_dir: str, session: bool, standalone: bool, is_test: bool) bool {
+// Manifest names are single path components, as in ns build. Only an
+// explicit output argument can move an image outside the project's bin/.
+fn prj_output_name(name: str) str {
+    let part = 0
+    let result = ""
+    let dots = true
+    for i in 0 to name.len {
+        let c = name[i]
+        if c != 46 { dots = false }
+        if c == 47 || c == 92 || c == 58 {
+            result = result + substr(name, part, i - part) + "-"
+            part = i + 1
+        }
+    }
+    if dots { return "target" }
+    if part == 0 { return name }
+    return result + substr(name, part, name.len - part)
+}
+
+struct prj_build_options {
+    mode: str,
+    manifest: bool,
+    standalone: bool,
+    session: bool,
+    force: bool,
+    quiet: bool
+}
+
+fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override: str, ns_bin: str, stage_dir: str, is_test: bool, options: prj_build_options) bool {
+    let session = options.session
+    let standalone = options.standalone
     let tname = t.name
     let out_name = t.output
     let entry_rel = t.entry
@@ -1696,14 +1922,15 @@ fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override:
     let out_path = out_override
     if out_path.len == 0 {
         let out_dir = prj_join(mf.root, "bin")
-        if tname.len > 0 { out_dir = prj_join(out_dir, tname) }
-        let _mk = os_make_dirs(out_dir)
-        out_path = prj_join(out_dir, out_name + ".nsc")
-    } else {
-        let _mk = os_make_dirs(prj_dirname(out_path))
+        if tname.len > 0 { out_dir = prj_join(out_dir, prj_output_name(tname)) }
+        out_path = prj_join(out_dir, prj_output_name(out_name) + ".nsc")
+    }
+    if os_make_dirs(prj_dirname(out_path)) != 1 {
+        print(`nsc build: cannot create output directory for {out_path}\n`)
+        return false
     }
 
-    let resident = session && inc_active && ngpu_ready && standalone == prj_inputs.direct
+    let resident = session && !options.force && inc_active && ngpu_ready && standalone == prj_inputs.direct
     if resident && inc_previous.output == out_path && prj_unchanged(mf, idx, entry_path, lib_dir) {
         let image = inc_previous.image
         if os_file_matches(out_path, image, image.len) != 1 {
@@ -1713,14 +1940,7 @@ fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override:
         return true
     }
     let sources = prj_read_sources(mf, entry_path, is_test, idx)
-    if is_test && sources.size > 0 {
-        let last = sources.texts.len - 1
-        let main = sem_test_main(sources.texts[last])
-        if main.len == 0 { return false }
-        sources.size = sources.size - sources.texts[last].len + main.len
-        sources.texts[last] = main
-    }
-    let mode = prj_build_mode(requested_mode, sources.size, ngpu_ready)
+    let mode = prj_build_mode(options.mode, sources.size, ngpu_ready)
     let pair = [str](2)
     let sample = mode == "auto"
     if sample {
@@ -1857,7 +2077,10 @@ fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override:
         print(`nsc build: failed to splice .nsc image for {tag}\n`)
         return false
     }
-    if os_write_file_bytes_atomic(out_path, sp.bytes, sp.bytes.len) != 1 {
+    // Preserve the output's timestamp when a fresh compilation reproduces
+    // the same image. Keep verification independent of this write check.
+    let publish = options.force || os_file_matches(out_path, sp.bytes, sp.bytes.len) != 1
+    if publish && os_write_file_bytes_atomic(out_path, sp.bytes, sp.bytes.len) != 1 {
         print(`nsc build: failed to write {out_path}\n`)
         return false
     }
@@ -1869,6 +2092,7 @@ fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override:
         sl_previous = links
         inc_previous = inc_state { nm, sh_res, host_bytes, skip_txt, replaced, out_path, sp.bytes, n_meta, n_consts, n_code }
     }
+    if options.quiet && os_env("NSC_TIMINGS") != "1" { return true }
     let worker_fns = tms[3] as i32
     let dispatched = nm.job_count - worker_fns
     if nm.work_init[1] > 0 { dispatched = nm.work_init[1] }
@@ -1928,14 +2152,20 @@ fn prj_build_selected(arg_path: str, requested: str, out_override: str, mode: st
 }
 
 fn prj_build_loop(arg_path: str, requested: str, out_override: str, mode: str, manifest: bool, standalone: bool, session: bool) i32 {
-    if manifest && standalone || session && (manifest || mode != "gpu") {
+    let options = prj_build_options { mode, manifest, standalone, session, false, false }
+    return prj_build_requests(arg_path, requested, out_override, options)
+}
+
+fn prj_build_requests(arg_path: str, requested: str, out_override: str, options: prj_build_options) i32 {
+    if options.manifest && options.standalone || options.session && (options.manifest || options.mode != "gpu") {
         print("nsc build: --session needs GPU bytecode mode. --manifest cannot use --standalone.\n")
         return 1
     }
     let rc = 0
     loop true {
-        rc = prj_build_once(arg_path, requested, out_override, mode, manifest, standalone, session)
-        if !session { break }
+        let input = prj_resolve(arg_path, requested, "build")
+        rc = prj_build_input(input, out_override, options)
+        if !options.session { break }
         if rc != 0 { inc_active = false }
         print(`nsc ready status={rc}\n`)
         let ch = os_stdin_byte()
@@ -1948,6 +2178,11 @@ fn prj_build_loop(arg_path: str, requested: str, out_override: str, mode: str, m
             break
         }
     }
+    prj_build_close(options.mode)
+    return rc
+}
+
+fn prj_build_close(mode: str) void {
     prj_inputs = prj_snapshot {}
     inc_previous = inc_state {}
     inc_active = false
@@ -1961,62 +2196,45 @@ fn prj_build_loop(arg_path: str, requested: str, out_override: str, mode: str, m
         sgpu_shutdown()
         bgpu_shutdown()
     }
-    return rc
 }
 
 fn prj_build_once(arg_path: str, requested: str, out_override: str, mode: str, manifest: bool, standalone: bool, session: bool) i32 {
-    let ns_bin = prj_find_ns_bin()
-    let root = prj_find_root(arg_path)
-    let target_filter = requested
-    if root.len == 0 && requested.len == 0 && arg_path.len > 0 && prj_last_slash(arg_path) < 0 && !prj_ends_with(arg_path, ".ns") {
-        let cwd_root = prj_find_root(os_cwd())
-        if cwd_root.len > 0 {
-            root = cwd_root
-            target_filter = arg_path
-        }
-    }
-    if root.len == 0 {
-        print(`nsc build: no ns.mod found at {arg_path}\n`)
+    let input = prj_resolve(arg_path, requested, "build")
+    let options = prj_build_options { mode, manifest, standalone, session, false, false }
+    return prj_build_input(input, out_override, options)
+}
+
+fn prj_build_input(input: prj_input, out: str, options: prj_build_options) i32 {
+    if input.count == 0 { return 1 }
+    let standalone = options.standalone
+    let session = options.session
+    if input.test && (!standalone || session) {
+        print("nsc build: test files require a single standalone image\n")
         return 1
     }
-
-    let mf = prj_load_manifest(root)
-    if prj_ends_with(arg_path, "_test.ns") && os_path_kind(arg_path) == 1 {
-        if !standalone || session || manifest || requested.len != 0 {
-            print("nsc build: test files require a single standalone image\n")
-            return 1
-        }
-        if !prj_test_image(mf, ns_bin, prj_norm_join(os_cwd(), arg_path), out_override, mode) { return 1 }
-        return 0
-    }
-    if mf.target_count > 1 && (session || out_override.len > 0) && target_filter.len == 0 {
+    if input.count > 1 && (session || out.len > 0) {
         print("nsc build: --session or -o requires one target. Select it with --target.\n")
         return 1
     }
+    let mf = input.mf
+    let ns_bin = prj_find_ns_bin()
     let stage = ""
     if !standalone {
-        stage = prj_join(root, `bin/.nsc-stage-{os_time_ns()}`)
+        stage = prj_join(mf.root, `bin/.nsc-stage-{os_time_ns()}`)
         if os_make_dirs(stage) != 1 { return 1 }
     }
     let ok = true
-    let count = mf.target_count
-    if count == 0 { count = 1 }
-    let matched = false
-    for idx in 0 to count {
-        let t = prj_target { "", mf.name, mf.entry, mf.kind, mf.target_mode, true, 0, 0 }
-        if mf.target_count > 0 { t = mf.targets[idx] }
-        if target_filter.len > 0 && t.name != target_filter { continue }
-        matched = true
-        if manifest {
-            ok = prj_manifest_build(mf, t, idx, out_override, mode, ns_bin, stage)
+    for idx in input.first to input.first + input.count {
+        let t = prj_input_target(input, idx)
+        if t.entry.len == 0 || os_path_kind(prj_norm_join(mf.source_dir, t.entry)) != 1 {
+            print(`nsc build: missing entry '{t.entry}' in {mf.root}\n`)
+            ok = false
+        } else if options.manifest {
+            ok = prj_manifest_build(mf, t, idx, out, options.mode, ns_bin, stage)
         } else {
-            ok = prj_build_one_target(mf, t, idx, out_override, mode, ns_bin, stage, session, standalone, false)
+            ok = prj_build_one_target(mf, t, idx, out, ns_bin, stage, input.test, options)
         }
         if !ok { break }
-    }
-    if !matched {
-        print(`nsc build: unknown target '{target_filter}' in {root}/ns.mod\n`)
-        ok = false
     }
     if stage.len > 0 { os_remove_tree(stage) }
     if !ok { return 1 }
@@ -2049,23 +2267,23 @@ fn prj_test_project(arg_path: str, mode: str, standalone: bool) i32 {
     let t_total0 = os_time_us()
     let ns_bin = prj_find_ns_bin()
     let lib_dir = prj_find_sdk_lib_dir(ns_bin)
-    let p = arg_path
-    if p.len == 0 || p == "." {
-        p = os_cwd()
-    } else if !prj_starts_with(p, "/") {
-        p = prj_norm_join(os_cwd(), p)
-    }
+    let p = prj_norm_join(os_cwd(), arg_path)
     let single_file = os_path_kind(p) == 1 && prj_ends_with(p, ".ns")
+    if !single_file && os_path_kind(p) != 2 {
+        print(`nsc test: expected a source file or directory at {p}\n`)
+        return 1
+    }
     let root = prj_find_root(p)
-    if root.len == 0 && prj_basename(p) == "test" { root = prj_find_root(prj_dirname(p)) }
     if root.len == 0 {
         print(`nsc test: no ns.mod project found for {p}\n`)
         return 1
     }
     let mf = prj_load_manifest(root)
     let test_dir = prj_join(root, "test")
-    if !single_file && os_path_kind(p) == 2 && p != root {
-        test_dir = p
+    if !single_file && arg_path.len > 0 && p != root { test_dir = p }
+    if arg_path.len == 0 && os_path_kind(test_dir) != 2 {
+        print(`nsc test: no test directory at {test_dir}\n`)
+        return 0
     }
 
     let names = [str](256)
@@ -2098,7 +2316,8 @@ fn prj_test_image(mf: prj_manifest, ns_bin: str, entry: str, out: str, mode: str
     let idx = prj_target_idx_for_entry(mf, entry, true)
     let name = prj_stem(prj_basename(entry))
     let target = prj_target { name, name, entry, "cli", "", false, 0, 0 }
-    return prj_build_one_target(mf, target, idx, out, mode, ns_bin, "", false, true, true)
+    let options = prj_build_options { mode, false, true, false, true, false }
+    return prj_build_one_target(mf, target, idx, out, ns_bin, "", true, options)
 }
 
 // Native temporary arenas are process-scoped. Keep large suites bounded
@@ -2153,7 +2372,7 @@ fn prj_execute_images(ns_bin: str, images: [str], stage_dir: str, names: [str], 
     for i in 0 to count {
         let log_f = prj_join(stage_dir, bbench_itos(i) + ".log")
         let rc_f = prj_join(stage_dir, bbench_itos(i) + ".rc")
-        run_script = run_script + "; (" + prj_shell_quote(ns_bin) + " run " + prj_shell_quote(images[i]) + " >" + prj_shell_quote(log_f) + " 2>&1; printf '%s' $? >" + prj_shell_quote(rc_f) + ") &"
+        run_script = run_script + "; (" + prj_shell_quote(ns_bin) + " test " + prj_shell_quote(images[i]) + " >" + prj_shell_quote(log_f) + " 2>&1; printf '%s' $? >" + prj_shell_quote(rc_f) + ") &"
         run_script = run_script + " active=$((active + 1)); if [ $active -ge " + bbench_itos(workers) + " ]; then wait; active=0; fi"
     }
     run_script = run_script + "; wait"
@@ -2171,7 +2390,7 @@ fn prj_execute_images(ns_bin: str, images: [str], stage_dir: str, names: [str], 
         // Retry only when the shell could not start or report the child.
         // Never hide an assertion failure with a second, passing run.
         if rc_s.len == 0 {
-            let retry_rc = os_run(ns_bin + "\nrun\n" + images[i], run_dir, 180000)
+            let retry_rc = os_run(ns_bin + "\ntest\n" + images[i], run_dir, 180000)
             out_log = os_run_output()
             if retry_rc == 0 { rc_s = "0" }
         }

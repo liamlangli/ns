@@ -53,16 +53,21 @@ fn sem_check(sdk: i32, src: str, toks: [tok], count: i32, nodes: [node], roots: 
     return true
 }
 
-fn sem_global_assignment(src: str, toks: [tok], decl: node, end: i32) str {
-    let p = decl.a + 1
-    loop p < toks.len && toks[p].start < end {
-        if toks[p].kind == TK_ASSIGN {
-            let start = toks[p].start
-            return tok_text(src, toks[decl.a]) + " " + substr(src, start, end - start) + "\n"
+// Initializers that need link-time substitutions must keep their tokens
+// through sl_lower. Split the typed global declaration from the assignment.
+fn sem_linked_assignment(src: str, ts: [tok], first: i32, end: i32) bool {
+    let p = first
+    loop ts[p].start < end {
+        let t = ts[p]
+        if t.kind == TK_IDENT && ts[p + 1].kind == TK_LPAREN {
+            let key = tok_text(src, t)
+            if key == "shader_transpile_stage" || key == "shader_transpile" ||
+               key == "shader_entry" || key == "gpu_shader_compute" ||
+               key == "gpu_shader_graphics" || key == "dispatch" { return true }
         }
         p = p + 1
     }
-    return ""
+    return false
 }
 
 // Bound the work per synthetic function too. The entry calls the
@@ -113,6 +118,46 @@ fn sem_flush_init(init: ref sem_initializers, names: [str: i32]) void {
     init.count = 0
 }
 
+// Keep executable statements at their original token positions through
+// shader and closure lowering. Each run between declarations becomes a
+// function called in order alongside the global let initializers.
+struct sem_script {
+    names: [str: i32],
+    capacity: i32,
+    inserts: [str],
+    blocks: i32
+}
+
+fn sem_script_block(script: ref sem_script, ts: [tok], first: i32, end: i32, prefix: str, lhs: str) str {
+    if script.inserts.len == 0 { script.inserts = [str](script.capacity) }
+    let name = sem_generated_name(script.names, `nsc_script_body_{script.blocks}`)
+    script.blocks = script.blocks + 1
+    let after = first
+    loop ts[after].start < end { after = after + 1 }
+    script.inserts[first] = script.inserts[first] + prefix + "\nfn " + name + "() void {\n" + lhs
+    script.inserts[after] = "\n}\n"
+    return name + "()\n"
+}
+
+fn sem_global_assignment(src: str, ts: [tok], decl: node, root: i32, end: i32, script: ref sem_script) str {
+    let eq = decl.a + 1
+    loop ts[eq].start < end && ts[eq].kind != TK_ASSIGN { eq = eq + 1 }
+    if ts[eq].start >= end { return "" }
+    let lhs = tok_text(src, ts[decl.a]) + " "
+    if sem_linked_assignment(src, ts, eq + 1, end) {
+        let ty = ""
+        if decl.c < 0 { ty = ": " + tc_type_name(tc_node_types[root]) }
+        return sem_script_block(script, ts, eq, end, ty, lhs)
+    }
+    let start = ts[eq].start
+    return lhs + substr(src, start, end - start) + "\n"
+}
+
+fn sem_is_statement(k: i32) bool {
+    return k != NK_USE && k != NK_MOD && k != NK_STRUCT && k != NK_ENUM &&
+        k != NK_TYPE_DEF && k != NK_LIT && k != NK_LET && k != NK_FN && k != NK_OP_FN
+}
+
 fn sem_prepare(src: str, sdk_len: i32, link: bool, parallel: bool) sem_unit {
     let start = os_time_us()
     let toks = [tok](src.len + 64)
@@ -132,22 +177,43 @@ fn sem_prepare(src: str, sdk_len: i32, link: bool, parallel: bool) sem_unit {
     let init = sem_initializers { "", 0, [str](rc + 1), "", 0 }
     let globals = 0
     let functions = 0
+    let has_main = false
+    let script = sem_script { names, count + 1, [str](0), 0 }
+    let next = 0
     for i in 0 to rc {
+        if i < next { continue }
         let decl = nodes[roots[i]]
         let k = decl.kind
         if k == NK_USE || k == NK_MOD || k == NK_STRUCT || k == NK_ENUM ||
            k == NK_TYPE_DEF || k == NK_LIT { continue }
         if k == NK_FN || k == NK_OP_FN {
-            if decl.d >= 0 && toks[decl.a].start >= sdk_len { functions = functions + 1 }
+            if decl.d >= 0 && toks[decl.a].start >= sdk_len {
+                functions = functions + 1
+                if toks[decl.a].len == 4 && tok_text(src, toks[decl.a]) == "main" { has_main = true }
+            }
             continue
         }
-        if k != NK_LET || decl.d != 0 {
-            print(`nsc standalone: unsupported top-level declaration at {toks[decl.tok].line}\n`)
-            return sem_unit {}
+        let assignment = ""
+        if k == NK_LET {
+            if decl.d != 0 {
+                print(`nsc standalone: unsupported global reference at {toks[decl.tok].line}\n`)
+                return sem_unit {}
+            }
+            globals = globals + 1
+            if !link || decl.b < 0 { continue }
+            assignment = sem_global_assignment(src, toks, decl, roots[i], ends[i], script)
+        } else {
+            if !link { continue }
+            let previous = 0
+            if i > 0 { previous = ends[i - 1] }
+            next = i + 1
+            loop next < rc && ends[next] - previous < 1024 && next - i < 32 &&
+                sem_is_statement(nodes[roots[next]].kind) { next = next + 1 }
+            let first = decl.tok
+            loop first > 0 && toks[first - 1].start >= previous { first = first - 1 }
+            loop first < decl.tok && toks[first].kind == TK_EOL { first = first + 1 }
+            assignment = sem_script_block(script, toks, first, ends[next - 1], "", "")
         }
-        globals = globals + 1
-        if decl.b < 0 { continue }
-        let assignment = sem_global_assignment(src, toks, decl, ends[i])
         if assignment.len == 0 { return sem_unit {} }
         if init.count >= 32 || (init.count > 0 && init.body.len + assignment.len > 1024) {
             sem_flush_init(init, names)
@@ -158,17 +224,24 @@ fn sem_prepare(src: str, sdk_len: i32, link: bool, parallel: bool) sem_unit {
     let links = shader_links {}
     if link {
         let skip = sem_dead_sdk(toks, nodes, roots, ends, count, rc)
-        links = sl_lower(src, sdk_len, toks, count, skip, sem_shader_guard(names))
+        links = sl_lower(src, sdk_len, toks, count, skip, sem_shader_guard(names), script.inserts)
+        functions = functions + script.blocks
         index[0] = sem_translate(index[0])
     }
+    // A script without a main runs just the module body, which may be
+    // empty. With an explicit main, run that same body before the entry.
     let initializer = ""
-    if init.count > 0 && link {
-        initializer = sem_generated_name(names, SEM_INIT)
+    if link && (init.count > 0 || !has_main) {
+        let entry = "main"
+        if has_main {
+            initializer = sem_generated_name(names, SEM_INIT)
+            entry = initializer
+        }
         if init.groups > 0 {
             sem_flush_init(init, names)
             init.body = init.calls
         }
-        init.parts[init.groups] = "\nfn " + initializer + "() void {\n" + init.body + "}\n"
+        init.parts[init.groups] = "\nfn " + entry + "() void {\n" + init.body + "}\n"
         links.src = links.src + sl_join(init.parts, init.groups + 1)
         functions = functions + init.groups + 1
     }
@@ -397,40 +470,4 @@ fn sem_translate(index: nidx_ranges) nidx_ranges {
         next = next + 1
     }
     return nidx_ranges { index.bodies, index.literals, next }
-}
-
-// A script-style test has no explicit main. Keep imports, types and
-// helpers at module scope and execute the remaining statements in order.
-fn sem_test_main(src: str) str {
-    let toks = [tok](src.len + 64)
-    let n = tokenize(src, toks, toks.len)
-    let nodes = [node](n + 128)
-    let roots = [i32](n + 1)
-    let ends = [i32](n + 1)
-    let rc = parse_declarations(src, toks, n, nodes, roots, ends)
-    if parse_error_count() != 0 { return src }
-    for i in 0 to rc {
-        let d = nodes[roots[i]]
-        if d.kind == NK_FN && tok_text(src, toks[d.a]) == "main" { return src }
-    }
-    let defs = [str](rc + 1)
-    let body = [str](rc + 1)
-    let dc = 0
-    let bc = 0
-    let at = 0
-    for i in 0 to rc {
-        let k = nodes[roots[i]].kind
-        let piece = substr(src, at, ends[i] - at)
-        if k == NK_USE || k == NK_MOD || k == NK_STRUCT || k == NK_ENUM ||
-           k == NK_TYPE_DEF || k == NK_FN || k == NK_OP_FN || k == NK_LIT {
-            defs[dc] = piece
-            dc = dc + 1
-        } else {
-            body[bc] = piece
-            bc = bc + 1
-        }
-        at = ends[i]
-    }
-    if bc == 0 { return src }
-    return sl_join(defs, dc) + "\nfn main() void {\n" + sl_join(body, bc) + "\n}\n"
 }

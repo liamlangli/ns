@@ -38,6 +38,10 @@
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
+#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
+#include <spawn.h>
+extern char **environ;
+#endif
 #endif
 
 #define OS_MAX_ENTRIES 4096
@@ -1156,6 +1160,57 @@ i32 os_run(const char *argv, const char *cwd, i32 timeout_ms) {
 #endif
 }
 
+#ifdef NS_WIN
+static wchar_t *os_win_build_cmdline(char *const argv[]);
+#endif
+
+// Unlike os_run, interactive children keep the terminal, have no timeout
+// or capture limit, and accept arbitrary arguments (including newlines).
+i32 os_run_foreground(const char *exe, const u8 *args, i32 size) {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    return -1;
+#else
+    if (!exe || !*exe || size < 0 || (size && (!args || args[size - 1]))) return -1;
+    size_t count = 1;
+    for (i32 i = 0; i < size; ++i) if (!args[i]) ++count;
+    char **argv = calloc(count + 1, sizeof(*argv));
+    if (!argv) return -1;
+    argv[0] = (char *)exe;
+    size_t next = 1;
+    for (i32 i = 0; i < size; ++i) {
+        if (!i || !args[i - 1]) argv[next++] = (char *)args + i;
+    }
+    fflush(NULL);
+#ifdef NS_WIN
+    wchar_t *cmdline = os_win_build_cmdline(argv);
+    free(argv);
+    if (!cmdline) return -1;
+    STARTUPINFOW si = {0};
+    PROCESS_INFORMATION pi;
+    si.cb = sizeof(si);
+    BOOL ok = CreateProcessW(NULL, cmdline, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+    free(cmdline);
+    if (!ok) return -1;
+    DWORD code = (DWORD)-1;
+    if (WaitForSingleObject(pi.hProcess, INFINITE) == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (i32)code;
+#else
+    pid_t pid;
+    int error = posix_spawnp(&pid, exe, NULL, NULL, argv, environ);
+    free(argv);
+    if (error) return -1;
+    int status;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#endif
+#endif
+}
+
 static i32 os_glob_match(const char *pattern, const char *text) {
     while (*pattern) {
         if (*pattern == '*') {
@@ -1670,8 +1725,6 @@ i32 os_launch_self(const char *arg) {
     return 1;
 }
 #else
-extern char **environ;
-
 i32 os_launch_self(const char *arg) {
     static char exe[OS_MAX_PATH];
 #if defined(__APPLE__)
@@ -2111,7 +2164,6 @@ i32 os_pty_open(const char *folder, i32 cols, i32 rows) {
 
     // Build the child's environment before forking: setenv is not safe between
     // fork and exec in a host that runs search and Git workers.
-    extern char **environ;
     char *child_env[1024];
     int child_env_count = 0;
     for (char **entry = environ; entry && *entry && child_env_count < 1020; entry++) {
@@ -2390,13 +2442,6 @@ const char *os_file_hash(const char *path) {
 }
 
 #if !(defined(__APPLE__) && TARGET_OS_IPHONE)
-#if !defined(NS_WIN)
-#include <spawn.h>
-#include <fcntl.h>
-#include <signal.h>
-#include <sys/wait.h>
-extern char **environ;
-#endif
 static ns_thread_local char *os_git_output;
 static ns_thread_local size_t os_git_output_len;
 static ns_thread_local i32 os_git_last_status = -1;
@@ -2482,7 +2527,7 @@ static ns_bool os_git_win_quote_arg(wchar_t **buf, size_t *len, size_t *cap, con
     return ok;
 }
 
-static wchar_t *os_git_win_build_cmdline(char *const argv[]) {
+static wchar_t *os_win_build_cmdline(char *const argv[]) {
     wchar_t *buf = NULL;
     size_t len = 0, cap = 0;
     for (int i = 0; argv[i]; i++) {
@@ -2526,7 +2571,7 @@ static ns_bool os_git_win_spawn(char *const argv[], ns_bool merge_stderr, ns_boo
                                 HANDLE *out_read, PROCESS_INFORMATION *out_pi) {
     *out_read = NULL;
     ZeroMemory(out_pi, sizeof(*out_pi));
-    wchar_t *cmdline = os_git_win_build_cmdline(argv);
+    wchar_t *cmdline = os_win_build_cmdline(argv);
     if (!cmdline) return false;
     wchar_t *env = no_prompt_env ? os_git_win_build_env() : NULL;
     SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };

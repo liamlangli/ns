@@ -1,0 +1,175 @@
+// Shared command line for the project compiler and NSCPU runtime.
+use os
+use std
+use project
+
+fn arg_at(idx: i32) str {
+    return os_env(`NS_ARG{idx}`)
+}
+
+struct cli_options {
+    path: str,
+    target: str,
+    output: str,
+    mode: str,
+    backend: str,
+    dialect: str,
+    session: bool,
+    force: bool,
+    profile: bool,
+    first_arg: i32
+}
+
+fn cli_flag(opts: ref cli_options, cmd: str, flag: str) bool {
+    let run = cmd == "run" || cmd == "profile"
+    if flag == "--profile" && run {
+        opts.profile = true
+        return true
+    }
+    if cmd == "build" && flag == "--force" {
+        opts.force = true
+        return true
+    }
+    if cmd == "build" && flag == "--session" {
+        opts.session = true
+        return true
+    }
+    if cmd == "shaders" && (flag == "--wgsl" || flag == "--glsl" || flag == "--hlsl") {
+        if opts.dialect.len > 0 { return false }
+        opts.dialect = substr(flag, 2, 4)
+        return true
+    }
+    if cmd != "check" && (flag == "--cpu" || flag == "--gpu" || flag == "--verify") {
+        opts.mode = substr(flag, 2, flag.len - 2)
+        return true
+    }
+    if cmd == "build" || cmd == "test" || run {
+        if flag == "--standalone" || flag == "--hybrid" || (flag == "--manifest" && cmd == "build") {
+            if opts.backend.len > 0 && opts.backend != flag { return false }
+            opts.backend = flag
+            return true
+        }
+    }
+    return false
+}
+
+fn cli_parse(opts: ref cli_options, cmd: str, argc: i32) bool {
+    let run = cmd == "run" || cmd == "profile"
+    opts.profile = cmd == "profile"
+    opts.first_arg = argc
+    let i = 1
+    loop i < argc {
+        let a = arg_at(i)
+        i = i + 1
+        if run && a == "--" {
+            opts.first_arg = i
+            break
+        }
+        let output = (cmd == "build" || cmd == "shaders") && (a == "-o" || a == "--output")
+        if output || (cmd != "test" && a == "--target") {
+            if i == argc || arg_at(i).len == 0 {
+                print(`nsc {cmd}: missing value for {a}\n`)
+                return false
+            }
+            if output { opts.output = arg_at(i) } else { opts.target = arg_at(i) }
+            i = i + 1
+        } else if a.len > 0 && !prj_starts_with(a, "-") && opts.path.len == 0 {
+            opts.path = a
+            // Match ns run: after one positional argument all flags belong
+            // to the program. Consume only the optional first separator.
+            if run {
+                if i < argc && arg_at(i) == "--" { i = i + 1 }
+                opts.first_arg = i
+                break
+            }
+        } else if !cli_flag(opts, cmd, a) {
+            print(`nsc {cmd}: unexpected argument {a}\n`)
+            return false
+        }
+    }
+    if opts.backend.len == 0 { opts.backend = "--standalone" }
+    if opts.mode.len == 0 {
+        opts.mode = "gpu"
+        if (cmd == "build" || run) && !opts.session && opts.backend == "--standalone" { opts.mode = "auto" }
+    }
+    return true
+}
+
+// Use the same magic as ns_cpu_image_is. An explicit -o need not end in .nsc.
+fn cli_is_image(path: str) bool {
+    let magic = [u8](8)
+    if os_read_file_bytes(path, magic, 8) != 8 { return false }
+    return magic[0] == 78 && magic[1] == 83 && magic[2] == 67 &&
+        magic[3] == 80 && magic[4] == 85 && magic[5] == 0
+}
+
+// A NUL terminates each argument, including empty ones. Keep whitespace,
+// quotes and shell metacharacters intact when launching the runtime.
+fn cli_argv(args: [str]) [u8] {
+    let size = args.len
+    for i in 0 to args.len { size = size + args[i].len }
+    let packed = [u8](size)
+    let pos = 0
+    for i in 0 to args.len {
+        let arg = args[i]
+        for j in 0 to arg.len { packed[pos + j] = arg[j] as u8 }
+        pos = pos + arg.len + 1
+    }
+    return packed
+}
+
+fn cli_execute(ns_bin: str, cmd: str, image: str, first: i32, argc: i32) i32 {
+    let prefix = 2
+    if first < argc { prefix = 3 }
+    let args = [str](prefix + argc - first)
+    args[0] = cmd
+    args[1] = image
+    // The host consumes one optional separator. Supply it even if the
+    // program's first argument is itself a literal "--".
+    if first < argc {
+        args[2] = "--"
+        for i in 3 to args.len { args[i] = arg_at(first + i - 3) }
+    }
+    let packed = cli_argv(args)
+    let rc = os_run_foreground(ns_bin, packed, packed.len)
+    if rc >= 0 { return rc }
+    print(`nsc {cmd}: could not launch {ns_bin}\n`)
+    return 1
+}
+
+fn cli_run(opts: cli_options, cmd: str, argc: i32) i32 {
+    let ns_bin = prj_find_ns_bin()
+    if opts.profile { cmd = "profile" }
+    let path = prj_norm_join(os_cwd(), opts.path)
+    if os_path_kind(path) == 1 && cli_is_image(path) {
+        if opts.target.len > 0 {
+            print(`nsc {cmd}: --target cannot select an entry in a compiled image\n`)
+            return 1
+        }
+        return cli_execute(ns_bin, cmd, path, opts.first_arg, argc)
+    }
+    if cmd == "test" { return prj_test_project(opts.path, opts.mode, opts.backend == "--standalone") }
+    let input = prj_resolve(opts.path, opts.target, cmd)
+    if input.count == 0 { return 1 }
+    // Runs own their image. Never execute a stale build or overwrite an
+    // explicit build's output, including when two runs overlap.
+    let image = prj_join(input.mf.root, `bin/.nsc-run-{os_time_ns()}.nsc`)
+    let build = prj_build_options { opts.mode, false, opts.backend == "--standalone", false, true, true }
+    let rc = prj_build_input(input, image, build)
+    prj_build_close(opts.mode)
+    if rc == 0 { rc = cli_execute(ns_bin, cmd, image, opts.first_arg, argc) }
+    os_remove_path(image)
+    return rc
+}
+
+fn cli_project(cmd: str, argc: i32) i32 {
+    let opts = cli_options {}
+    if !cli_parse(opts, cmd, argc) { return 1 }
+    if cmd == "run" || cmd == "profile" || cmd == "test" { return cli_run(opts, cmd, argc) }
+    if cmd == "check" { return prj_source_command(opts.path, opts.target, "", "cpu", true, false) }
+    if cmd == "shaders" {
+        return prj_source_dialect(opts.path, opts.target, opts.output, opts.mode, false, opts.dialect)
+    }
+    let build = prj_build_options { opts.mode, opts.backend == "--manifest", opts.backend == "--standalone", opts.session, opts.force, false }
+    return prj_build_requests(opts.path, opts.target, opts.output, build)
+}

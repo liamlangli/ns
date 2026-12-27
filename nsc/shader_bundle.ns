@@ -40,7 +40,37 @@ lit SBND_PRE_SMAPA = "inline float ns_shadow_array_compare(depth2d_array<float> 
 lit SBND_PRE_TMAP = "inline float4 ns_texture_sample(texture2d<float> map, float2 coord) {\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);\n    return map.sample(s, coord);\n}\ninline float4 ns_texture_sample_lod(texture2d<float> map, float2 coord, float lod) {\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);\n    return map.sample(s, coord, level(lod));\n}\ninline float4 ns_texture_fetch_mip(texture2d<float> map, int x, int y, int mip) {\n    int max_mip = max(int(map.get_num_mip_levels()) - 1, 0);\n    uint m = uint(clamp(mip, 0, max_mip));\n    int max_x = max(int(map.get_width(m)) - 1, 0);\n    int max_y = max(int(map.get_height(m)) - 1, 0);\n    return map.read(uint2(uint(clamp(x, 0, max_x)), uint(clamp(y, 0, max_y))), m);\n}\ninline float4 ns_texture_sample_nearest(texture2d<float> map, float2 coord) {\n    float2 size = float2(map.get_width(), map.get_height());\n    float2 texel = clamp(coord, float2(0.0), float2(1.0)) * size;\n    uint2 pixel = uint2(min(texel, size - 1.0));\n    return map.read(pixel);\n}\n"
 lit SBND_PRE_TMAPA = "inline float4 ns_texture_array_sample(texture2d_array<float> map, float2 coord, int layer) {\n    int max_layer = max(int(map.get_array_size()) - 1, 0);\n    int idx = clamp(layer, 0, max_layer);\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);\n    return map.sample(s, coord, uint(idx));\n}\n"
 lit SBND_PRE_MMAP = "inline float4 ns_mask_sample(texture2d<float> map, float2 coord) {\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::nearest);\n    return map.sample(s, coord);\n}\ninline float4 ns_mask_sample_lod(texture2d<float> map, float2 coord, float lod) {\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);\n    return map.sample(s, coord, level(lod));\n}\n"
-lit SBND_PRE_PACKED = "inline uint ns_fp4_bits(uint v) { return v & 15u; }\ninline float ns_decode_f16(uint word, int lane) {\n    uint bits = word >> (lane * 16);\n    if ((bits & 31744u) == 0u) {\n        float magnitude = float(bits & 1023u) * 0.000000059604644775390625;\n        return as_type<float>(as_type<uint>(magnitude) | ((bits & 32768u) << 16));\n    }\n    return float(as_type<half2>(word)[lane]);\n}\ninline float ns_decode_bf16(uint word, int lane) { return as_type<float>((word >> (lane * 16)) << 16); }\ninline float ns_fp4_decode(uint code) {\n    uint units = (0xc8643210u >> ((code & 7u) * 4u)) & 15u;\n    float magnitude = float(units) * 0.5;\n    return as_type<float>(as_type<uint>(magnitude) | ((code & 8u) << 28u));\n}\ninline float ns_read_f16(device const int* data, int i) { return ns_decode_f16(uint(data[i / 2]), i & 1); }\ninline float ns_read_f16(device atomic_int* data, int i) { return ns_decode_f16(uint(atomic_load_explicit(&data[i / 2], memory_order_relaxed)), i & 1); }\ninline float ns_read_bf16(device const int* data, int i) { return ns_decode_bf16(uint(data[i / 2]), i & 1); }\ninline float ns_read_bf16(device atomic_int* data, int i) { return ns_decode_bf16(uint(atomic_load_explicit(&data[i / 2], memory_order_relaxed)), i & 1); }\ninline float ns_read_fp4(device const int* data, int i) { return ns_fp4_decode((uint(data[i / 8]) >> uint((i & 7) * 4)) & 15u); }\ninline float ns_read_fp4(device atomic_int* data, int i) { return ns_fp4_decode((uint(atomic_load_explicit(&data[i / 8], memory_order_relaxed)) >> uint((i & 7) * 4)) & 15u); }\n"
+lit SBND_PRE_PACKED = "inline float ns_decode_f16(uint word, int lane) {\n    uint bits = word >> (lane * 16);\n    if ((bits & 31744u) == 0u) {\n        float magnitude = float(bits & 1023u) * 0.000000059604644775390625;\n        return as_type<float>(as_type<uint>(magnitude) | ((bits & 32768u) << 16));\n    }\n    return float(as_type<half2>(word)[lane]);\n}\ninline float ns_decode_bf16(uint word, int lane) { return as_type<float>((word >> (lane * 16)) << 16); }\ninline float ns_fp4_decode(uint code) {\n    uint units = (0xc8643210u >> ((code & 7u) * 4u)) & 15u;\n    float magnitude = float(units) * 0.5;\n    return as_type<float>(as_type<uint>(magnitude) | ((code & 8u) << 28u));\n}\ninline float ns_read_f16(device const int* data, int i) { return ns_decode_f16(uint(data[i / 2]), i & 1); }\ninline float ns_read_f16(device atomic_int* data, int i) { return ns_decode_f16(uint(atomic_load_explicit(&data[i / 2], memory_order_relaxed)), i & 1); }\ninline float ns_read_bf16(device const int* data, int i) { return ns_decode_bf16(uint(data[i / 2]), i & 1); }\ninline float ns_read_bf16(device atomic_int* data, int i) { return ns_decode_bf16(uint(atomic_load_explicit(&data[i / 2], memory_order_relaxed)), i & 1); }\ninline float ns_read_fp4(device const int* data, int i) { return ns_fp4_decode((uint(data[i / 8]) >> uint((i & 7) * 4)) & 15u); }\ninline float ns_read_fp4(device atomic_int* data, int i) { return ns_fp4_decode((uint(atomic_load_explicit(&data[i / 8], memory_order_relaxed)) >> uint((i & 7) * 4)) & 15u); }\n"
+
+// Keep scalar E2M1 distinct from its raw nibble in Metal. The two source
+// bit conversions use the same overloaded function in generated code.
+// Compare magnitudes as IEEE bits so ties round to even and -0 survives.
+lit SBND_PRE_FP4 = "
+constexpr uint ns_fp4_encode(float x) {
+    uint b = as_type<uint>(x);
+    uint m = b & 0x7fffffffu;
+    if (m > 0x7f800000u) return 7u;
+    uint c = (b >> 28u) & 8u;
+    c += (m >  0x3e800000u);
+    c += (m >= 0x3f400000u);
+    c += (m >  0x3fa00000u);
+    c += (m >= 0x3fe00000u);
+    c += (m >  0x40200000u);
+    c += (m >= 0x40600000u);
+    c += (m >  0x40a00000u);
+    return c;
+}
+struct fp4 {
+    uint code;
+    constexpr fp4() : code(0u) {}
+    constexpr explicit fp4(float v) : code(ns_fp4_encode(v)) {}
+    constexpr fp4(uint bits, bool raw) : code(bits & 15u) {}
+    explicit operator float() const thread { return ns_fp4_decode(code); }
+};
+inline uint ns_fp4_bits(fp4 q) { return q.code; }
+inline fp4 ns_fp4_bits(uint v) { return fp4(v, true); }
+"
+
 
 // Immutable dependency rows shared by all the languages in one image.
 // The CPU rows are only needed for independent verification.
@@ -188,7 +218,7 @@ fn sbnd_pre_piece(idx: i32) str {
     if idx == 11 { return SBND_PRE_TMAP }
     if idx == 12 { return SBND_PRE_TMAPA }
     if idx == 13 { return SBND_PRE_MMAP }
-    if idx == 14 { return SBND_PRE_PACKED }
+    if idx == 14 { return SBND_PRE_PACKED + SBND_PRE_FP4 }
     return "\n"
 }
 

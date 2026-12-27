@@ -235,6 +235,10 @@ ref fn os_chdir(path: str) i32
 // last call are available from os_run_output, keeping the last 1 MiB.
 ref fn os_run(argv: str, cwd: str, timeout_ms: i32) i32
 ref fn os_run_output() str
+// Run without a shell, inheriting cwd and all three standard streams. Each
+// argument after the executable ends with a NUL byte, including empty ones.
+// Wait for exit, returning the status or -1 if the process could not run.
+ref fn os_run_foreground(exe: str, args: [u8], size: i32) i32
 ref fn os_launch_ns_project(folder: str, entry: str) i32
 
 // Interactive shell over a pseudo-terminal, rooted at `folder`. os_pty_open

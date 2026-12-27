@@ -488,6 +488,7 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std $(NS_BINDIR)/ns_cook
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nsc
 ifneq ($(NS_OS), $(NS_WIN))
 	$(Q)$(MAKE) check-nsc-functions
+	sh test/nsc_cli_test.sh
 endif
 	sh nscode/ns_cook/test/integration.sh
 	sh test/ns_check_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"

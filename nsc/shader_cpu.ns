@@ -329,6 +329,7 @@ fn scpu_analyze_one(fid: i32, src_words: [i32], fn_buf: [i32], const_table: [i32
     let roff = fn_buf[fb + SH_FN_ROFF]
     let rlen = fn_buf[fb + SH_FN_RLEN]
     if rlen > 0 {
+        if scpu_kw3(src_words, roff, rlen, total, 102, 112, 52) { use_mask = use_mask | SH_USE_PACKED }
         let rsid = scpu_find_struct_idx(fn_buf, scpu_key_span(src_words, roff, rlen, total))
         if rsid >= 0 && rsid < 31 { st_lo = st_lo | (1 << rsid) }
         if rsid >= 31 && rsid < 62 { st_hi = st_hi | (1 << (rsid - 31)) }
@@ -344,6 +345,7 @@ fn scpu_analyze_one(fid: i32, src_words: [i32], fn_buf: [i32], const_table: [i32
         if st.kind == SK_TOK_PUNC && scpu_byte(src_words, st.start, total) == 58 {
             after_colon = 1
         } else if after_colon != 0 && st.kind == SK_TOK_IDENT {
+            if scpu_kw3(src_words, st.start, st.len, total, 102, 112, 52) { use_mask = use_mask | SH_USE_PACKED }
             let sidx = scpu_find_struct_idx(fn_buf, scpu_key_span(src_words, st.start, st.len, total))
             if sidx >= 0 && sidx < 31 { st_lo = st_lo | (1 << sidx) }
             if sidx >= 31 && sidx < 62 { st_hi = st_hi | (1 << (sidx - 31)) }
@@ -372,6 +374,7 @@ fn scpu_analyze_one(fid: i32, src_words: [i32], fn_buf: [i32], const_table: [i32
             continue
         }
         if tok.kind == SK_TOK_IDENT {
+            if scpu_kw3(src_words, tok.start, tok.len, total, 102, 112, 52) { use_mask = use_mask | SH_USE_PACKED }
             if prev_colon != 0 {
                 let sidx = scpu_find_struct_idx(fn_buf, scpu_key_span(src_words, tok.start, tok.len, total))
                 if sidx >= 0 && sidx < 31 { st_lo = st_lo | (1 << sidx) }
@@ -584,9 +587,6 @@ fn scpu_put_type(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], out_code: [
     if l == 3 && c0 == 102 {
         if (c1 == 51 && scpu_byte(src_words, s + 2, total) == 50) || (c1 == 54 && scpu_byte(src_words, s + 2, total) == 52) {
             return scpu_put_dict(w_in, fn_buf, out_code, SH_D_TY_FLOAT)
-        }
-        if c1 == 112 && scpu_byte(src_words, s + 2, total) == 52 {
-            return scpu_put_dict(w_in, fn_buf, out_code, SH_D_TY_UINT)
         }
     }
     if c0 == 105 && ((l == 2 && c1 == 56) || (l == 3 && ((c1 == 49 && scpu_byte(src_words, s + 2, total) == 54) || (c1 == 51 && scpu_byte(src_words, s + 2, total) == 50) || (c1 == 54 && scpu_byte(src_words, s + 2, total) == 52)))) {

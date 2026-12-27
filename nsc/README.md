@@ -40,6 +40,49 @@
 - macOS / Linux: `bin/nsc` (launcher) + `bin/.nsc` (native AOT binary) + `share/nsc/` (source fallback)
 - Windows: `bin/nsc.cmd` + `share/nsc/`
 
+## Running scripts and projects
+
+`nsc run` compiles source with the same standalone backend as `nsc build`.
+It passes a temporary NSCPU image to the sibling `ns` runtime, inherits the
+terminal and working directory, and removes the image when the program
+exits. Passing an existing image skips compilation. Use `nsc eval file.ns`
+for the original self-hosted tree-walking interpreter.
+
+```sh
+nsc run                          # current ns.mod, otherwise ./main.ns
+nsc run -- --verbose             # arguments for the implicit entry
+nsc run --cpu script.ns a "b c"
+nsc run tool -- --size 256       # named target in the nearest project
+nsc run --target tool ./project
+nsc check ./project              # check the default entry without running it
+nsc profile ./project            # run with a report in project/bin/ns.profile
+nsc build ./project              # all targets
+nsc build ./project --target tool --output bin/tool.nsc
+nsc run bin/tool.nsc
+```
+
+Put compiler options before the input for `run` and `profile`. Arguments
+after the input belong to the program, including flags. An optional `--`
+separates the input from its arguments. The runtime publishes `NS_ARGC`
+and `NS_ARG0`, `NS_ARG1` and so on. Ordinary runs fail on a compiler or
+runtime error. Tests also fail on a nonzero `main` result.
+
+`--cpu` and `--gpu` select the device that compiles the program. With
+`--verify`, nsc checks that CPU and GPU compilation agree. Execution uses
+the NSCPU runtime in all three cases. Code that calls
+`shader_host_workgroup` requires the AST interpreter in `ns run`.
+
+Projects use the target marked `default = true` or the first declared target
+for `run` and `check`. An explicit entry file selects its owning target.
+A loose `.ns` script can import sibling modules with `use`. Its default build
+output is `bin/<stem>.nsc` beside the script. Project builds use
+`bin/<name>.nsc` or `bin/<target>/<output>.nsc` for named targets.
+One-shot builds compile the selected sources and leave an identical
+image in place. Use `--force` to replace it even when its bytes match.
+Use `--session` for incremental builds that retain compiler state.
+The default backend generates NSCPU code for every manifest mode, including
+`exec` and `wasm`. Use `nsc build --manifest` for host packaging.
+
 ## Building complete projects
 
 Run these commands from the repository root after `make nsc`.
@@ -53,21 +96,22 @@ bin/nsc build nscode/ns_vision --target wasm --manifest
 ```
 
 Each target builds a standalone NSCPU v1 image by default. Select a single
-target when passing `-o`. Run the image with `bin/ns run bin/lens.nsc`.
+target when passing `-o`. Run the image with `bin/nsc run bin/lens.nsc`.
 The native nsc executable can build Vision, Lens and itself with
 `NS_EXECUTABLE=/usr/bin/false`. The `spliced` count reports emitted functions
 over reachable functions in the image directory. Functions used only in
 shaders need no NSCPU body.
 
 `nsc test` builds each suite as an independent NSCPU image using the
-standalone compiler. The test runner invokes `ns run` to execute those
+standalone compiler. The test runner invokes `ns test` to execute those
 images. Tests can still invoke other tools explicitly. To compile one
 suite without executing it, run
 `bin/nsc build nscode/ns_lens/test/editor_test.ns -o bin/editor-test.nsc`.
+Use `bin/nsc test bin/editor-test.nsc` to run that image later.
 For more than four suites the Unix launcher runs a fresh nsc compiler per
 image to bound memory held by the native arena. Set `NS_TEST_JOBS=1`
 to execute images serially during debugging. Use `--hybrid` with
-`build` or `test` to opt into C checking and fallback bodies.
+`run`, `build` or `test` to opt into C checking and fallback bodies.
 
 On macOS, `--manifest` passes the GPU-generated Metal shader bundle to
 `ns build --force` for native targets. The host generates native code,
@@ -458,8 +502,9 @@ bin/nsc build-elf file.ns -o out.o [--verify]        # GPU-compile to Linux ELF6
 bin/ns run out.nsc                                   # execute GPU-compiled .nsc on ns_cpu
 bin/ns --cpu-dis out.nsc                             # disassemble GPU-compiled .nsc
 bin/nsc compile file.ns [--cpu|--gpu|--verify] [--hetero] [--nsc out.nsc] [--wasm out.wasm] [--aot out] [--obj out.o] [--x64 out] [--elf out.o]
-bin/nsc check file.ns                                # 3-stage front-end check
-bin/nsc run file.ns                                  # 4-stage self-hosted interpreter
+bin/nsc check file.ns                                # standalone front-end check
+bin/nsc run file.ns                                  # compile and run an NSCPU image
+bin/nsc eval file.ns                                 # 4-stage self-hosted interpreter
 
 # tests & lint
 bin/nsc test nsc/ --gpu                              # standalone test images
@@ -473,7 +518,8 @@ bin/ns check --target native nsc/                    # verify native AOT compati
 ```
 nsc/
   ns.mod                    v2 cli manifest (name = nsc, entry = main.ns)
-  main.ns                   CLI driver (demo/bench/compile/build-nsc/build-wasm/build-aot/build-x64/build-elf/check/run)
+  main.ns                   CLI driver and block compiler commands
+  cli.ns                    run, profile, build, check, shaders and test options
   project.ns                manifest loading, source linking, build scheduling and tests
   semantic.ns               parallel frontend, SDK pruning and global initializer groups
   ncpu_*.ns                 NSCPU image generation, lookup tables, CPU and GPU lanes

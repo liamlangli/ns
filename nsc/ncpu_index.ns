@@ -74,6 +74,8 @@ struct nidx_num {
 // Host execution of shader helpers uses the NSCPU runtime's shader
 // bindings. A device-only texture operation traps only if reached.
 fn nidx_shader_host(name: str) i32 {
+    if name == "shader_global_id_x" || name == "shader_global_id_y" ||
+       name == "shader_global_id_z" { return NRT_SH_GLOBAL_ID }
     if name == "shader_root_f32" { return NRT_SH_ROOT_F32 }
     if name == "shader_read_texture" { return NRT_SH_READ_TEXTURE }
     if name == "shader_read_texture_width" { return NRT_SH_READ_TEXTURE_WIDTH }
@@ -173,6 +175,7 @@ fn nidx_rt_name(rt_id: i32) str {
     if rt_id == NRT_SH_BUFFER_STORE_F32 { return "ns_rt_shader_buffer_store_f32" }
     if rt_id == NRT_SH_BUFFER_ATOMIC_ADD_I32 { return "ns_rt_shader_buffer_atomic_add_i32" }
     if rt_id == NRT_SH_UNSUPPORTED { return "ns_rt_shader_unsupported" }
+    if rt_id == NRT_SH_GLOBAL_ID { return "ns_rt_shader_global_id" }
     if rt_id == NRT_SH_SRC_HASH { return "ns_rt_shader_source_hash" }
     return ""
 }
@@ -776,7 +779,7 @@ fn nidx_eval_lit_expr(src: str, start: i32, stop: i32, decl_nty: i32, sym_names:
                     tnty = NTY_F32
                     if pn.suf_nty == NTY_F64 { tnty = NTY_F64 }
                     if pn.suf_nty == 0 && decl_nty == NTY_F64 { tnty = NTY_F64 }
-                    if neg { tf = 0.0d - tf }
+                    if neg { tf = -tf }
                     if tnty == NTY_F64 {
                         tu = nidx_f64_to_u64_bits(tf)
                     } else {
@@ -860,36 +863,6 @@ fn nidx_eval_lit_expr(src: str, start: i32, stop: i32, decl_nty: i32, sym_names:
                 return false
             }
 
-            // Optional trailing `as <Type>`
-            loop p < e {
-                let qas = bidx_skip_ws_comments(src, p)
-                if qas + 2 < e && bidx_byte(src, qas) == 97 && bidx_byte(src, qas + 1) == 115 && !bidx_is_alnum(bidx_byte(src, qas + 2)) {
-                    let cty = nidx_parse_type_at(src, qas + 2, e, next_box, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n)
-                    if cty == NTY_UNKNOWN { return false }
-                    p = next_box[0]
-                    if nir_is_float(cty) {
-                        let fv = tf
-                        if !tflt { fv = (tu as i64) as f64 }
-                        tf = fv
-                        tflt = true
-                        tnty = cty
-                        if cty == NTY_F64 {
-                            tu = nidx_f64_to_u64_bits(fv)
-                        } else {
-                            tu = f32_bits(fv as f32) as u64
-                        }
-                    } else if nir_is_int(cty) {
-                        let iv = tu
-                        if tflt { iv = (tf as i64) as u64 }
-                        tu = nidx_narrow_u64(iv, cty)
-                        tf = (tu as i64) as f64
-                        tflt = false
-                        tnty = cty
-                    }
-                } else {
-                    break
-                }
-            }
             if vsp >= 16 { return false }
             vu[vsp] = tu
             vf[vsp] = tf
@@ -897,6 +870,43 @@ fn nidx_eval_lit_expr(src: str, start: i32, stop: i32, decl_nty: i32, sym_names:
             vnty[vsp] = tnty
             vsp = vsp + 1
             expect_val = false
+            continue
+        }
+
+        // A cast binds to the value just pushed, including a closed
+        // parenthesized expression. Chained casts use the previous result.
+        if ch == 97 && p + 2 < e && bidx_byte(src, p + 1) == 115 && !bidx_is_alnum(bidx_byte(src, p + 2)) {
+            let ty = nidx_parse_type_at(src, p + 2, e, next_box, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n)
+            if ty == NTY_UNKNOWN || vsp < 1 { return false }
+            p = next_box[0]
+            let top = vsp - 1
+            if vnty[top] == NTY_FP4 {
+                // The symbol table stores E2M1 bits, including signed zero.
+                vf[top] = (fp4_from_bits(vu[top] as u8) as f32) as f64
+            }
+            if ty == NTY_FP4 {
+                let q = (vf[top] as f32) as fp4
+                vu[top] = fp4_bits(q) as u64
+                vf[top] = (q as f32) as f64
+                vflt[top] = false
+                vnty[top] = ty
+            } else if nir_is_float(ty) {
+                if ty == NTY_F64 {
+                    vu[top] = nidx_f64_to_u64_bits(vf[top])
+                } else {
+                    vu[top] = f32_bits(vf[top] as f32) as u64
+                    vf[top] = (vf[top] as f32) as f64
+                }
+                vflt[top] = true
+                vnty[top] = ty
+            } else if nir_is_int(ty) {
+                let bits = vu[top]
+                if vflt[top] { bits = (vf[top] as i64) as u64 }
+                vu[top] = nidx_narrow_u64(bits, ty)
+                vf[top] = (vu[top] as i64) as f64
+                vflt[top] = false
+                vnty[top] = ty
+            }
             continue
         }
 
@@ -2394,7 +2404,10 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, device_index: b
                 fn_tab[fb + NFN_NLEN] = raw_name.len
                 fn_tab[fb + NFN_KIND] = NCALL_FFI
                 fn_tab[fb + NFN_TARGET] = cidx
-                if intrinsic == NRT_SH_UNSUPPORTED {
+                if intrinsic == NRT_SH_GLOBAL_ID {
+                    fn_tab[fb + NFN_KIND] = NCALL_SHADER_ID
+                    fn_tab[fb + NFN_TARGET] = (raw_name[17] as i32) - 120
+                } else if intrinsic == NRT_SH_UNSUPPORTED {
                     fn_tab[fb + NFN_KIND] = NCALL_DEVICE_ONLY
                     fn_tab[fb + NFN_TARGET] = nidx_intern_str(raw_name, pool)
                 } else if intrinsic >= 0 {
@@ -2481,6 +2494,10 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, device_index: b
             fn_sdk[cidx] = is_sdk
             fn_cnt[0] = cidx + 1
             nidx_insert_named(fn_htab, fn_hmask, sym_name, cidx)
+            if raw_name == "to_str" && pcnt == 1 && ret_nty == NTY_STR && nir_is_struct_val(param_tab[poff]) {
+                let sid = (param_tab[poff] & NTY_BASE_MASK) - NTY_STRUCT_BASE
+                st_tab[sid * NTAB_ST_STRIDE + NST_TO_STR] = cidx + 1
+            }
             raw_job_cidx[raw_job_n] = cidx
             let fln = fn_line_arr[fi]
             if fp >= sdk_len && fln > sdk_lines { fln = fln - sdk_lines }

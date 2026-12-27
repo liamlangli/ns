@@ -30,6 +30,19 @@ cook). The installers
 fetch ns-core. Set `NS_FULL=1` to install the apps as well. Once installed, `ns
 upgrade` updates ns-core, and `ns upgrade --full` updates the apps too.
 
+## Run and build
+
+`ns run` and `ns build` follow the project's `ns.mod` settings.
+Use [`nsc`](nsc/README.md) for the same file and target selection with
+the self-hosted compiler and NSCPU bytecode.
+
+```sh
+nsc run main.ns
+nsc run --cpu main.ns -- --size 256
+nsc build main.ns -o bin/main.nsc
+nsc run bin/main.nsc
+```
+
 ## Syntax
 ```swift
 // this is a comment

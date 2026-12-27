@@ -29,7 +29,10 @@ ns run --cpu [file | target]     # compile to ns_cpu code in memory and run it
 ns test --cpu [path]             # run test entries on ns_cpu
 ns build --cpu [path | target]   # write bin/<name>.nsc for a project or target
 ns --cpu file.ns -o out.nsc      # write the image of one file (default bin/a.nsc)
-ns run out.nsc                   # run an image; `ns run` detects the format
+ns run out.nsc                   # run an image detected by its header
+ns test out.nsc                  # fail on a fault or a nonzero main result
+nsc run [file | target]          # compile with nsc and execute on ns_cpu
+nsc build [path | target]        # write .nsc images with the self-hosted compiler
 ns --cpu-dis file.ns|file.nsc    # print the code of every function
 ```
 

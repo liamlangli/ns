@@ -11,7 +11,7 @@ export NS_ARGC
 session=0
 i=0
 for arg in "$@"; do
-    if [ "$arg" = --session ]; then session=1; fi
+    if [ "$1" = build ] && [ "$arg" = --session ]; then session=1; fi
     eval "NS_ARG$i=\$arg"
     export "NS_ARG$i"
     i=$((i + 1))

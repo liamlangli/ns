@@ -258,7 +258,8 @@ lit NRT_SH_BUFFER_F32 = 79
 lit NRT_SH_BUFFER_STORE_F32 = 80
 lit NRT_SH_BUFFER_ATOMIC_ADD_I32 = 81
 lit NRT_SH_UNSUPPORTED = 82
-lit NRT_COUNT = 83
+lit NRT_SH_GLOBAL_ID = 83
+lit NRT_COUNT = 84
 
 // ---- Callable, Symbol, and Literal kinds ----------------------------------
 lit NCALL_FN = 1
@@ -266,6 +267,7 @@ lit NCALL_RT = 2
 lit NCALL_FFI = 3
 lit NCALL_UNSUPPORTED = 4
 lit NCALL_DEVICE_ONLY = 5
+lit NCALL_SHADER_ID = 6 // zero-argument accessor, target holds its axis
 
 lit NSYM_LIT_BITS = 1
 lit NSYM_LIT_STR = 2
@@ -280,7 +282,7 @@ lit NLIT_STR = 3
 // ---- NCPU_BUF_TABLES header & record strides ------------------------------
 lit NTAB_HDR = 16
 lit NTAB_FN_STRIDE = 12
-lit NTAB_ST_STRIDE = 6
+lit NTAB_ST_STRIDE = 7
 lit NTAB_FLD_STRIDE = 5
 lit NTAB_SYM_STRIDE = 7
 lit NTAB_LIT_STRIDE = 5
@@ -306,6 +308,7 @@ lit NST_NLEN = 2
 lit NST_BYTES = 3
 lit NST_FOFF = 4
 lit NST_FCNT_FLAGS = 5
+lit NST_TO_STR = 6 // callable index + 1, or zero when no formatter is declared
 
 // field_tab word offsets
 lit NFLD_KEY = 0

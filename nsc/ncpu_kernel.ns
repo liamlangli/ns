@@ -1926,9 +1926,14 @@ fn nk_finish_call_frame(ctx_in: nk_ctx, cidx_in: i32, noff: i32, nlen: i32, vsp_
         ctx = nk_new_reg(ctx)
         dst = ctx.res_reg
     }
-    if ckind == NCALL_DEVICE_ONLY {
-        ctx = nk_const_reg(ctx, NCONST_STRING, target, 0)
-        ctx = nk_emit_rt1(ctx, dst, NRT_SH_UNSUPPORTED, ctx.res_reg)
+    if ckind == NCALL_DEVICE_ONLY || ckind == NCALL_SHADER_ID {
+        if ckind == NCALL_SHADER_ID {
+            ctx = nk_imm_i32(ctx, target)
+            ctx = nk_emit_rt1(ctx, dst, NRT_SH_GLOBAL_ID, ctx.res_reg)
+        } else {
+            ctx = nk_const_reg(ctx, NCONST_STRING, target, 0)
+            ctx = nk_emit_rt1(ctx, dst, NRT_SH_UNSUPPORTED, ctx.res_reg)
+        }
         ctx.res_reg = dst
         ctx.res_nty = ret_ty
         ctx.res_tag = -1
@@ -1961,6 +1966,15 @@ fn nk_val_to_fmt_str(ctx_in: nk_ctx, vreg: i32, vnty_in: i32, vtag: i32) nk_ctx 
         return ctx
     }
     if nir_is_struct_val(vt) {
+        let sid = (vt & NTY_BASE_MASK) - NTY_STRUCT_BASE
+        let fmt = nk_tab(nk_tab(5) + sid * NTAB_ST_STRIDE + NST_TO_STR)
+        if fmt > 0 {
+            ctx = nk_clone_struct_if_needed(ctx, vr, vt, vtag)
+            let arg = ctx.res_reg
+            ctx = nk_new_reg(ctx)
+            ctx = nk_emit4(ctx, N_OP_CALL, ctx.res_reg, fmt - 1, 1)
+            return nk_emit1(ctx, arg)
+        }
         return nk_const_reg(ctx, NCONST_STRING, 1, 0)
     }
     if vt == NTY_FP4 {
