@@ -232,7 +232,7 @@ static const ns_cpu_rt ns_cpu_rt_table[] = {
     NS_CPU_RT(ns_rt_shader_read_texture, 2, 0),
     NS_CPU_RT(ns_rt_shader_read_texture_width, 0, 0),
     NS_CPU_RT(ns_rt_shader_read_texture_height, 0, 0),
-    NS_CPU_RT(ns_rt_shader_buffer_atomic_add_i32, 3, 1),
+    NS_CPU_RT(ns_rt_shader_buffer_atomic_add_i32, 3, 0),
     NS_CPU_RT(ns_rt_shader_write_texture, 4, 1),
     NS_CPU_RT(ns_rt_shader_source_hash, 1, 0),
     NS_CPU_RT(ns_rt_shader_unsupported, 1, 1),
