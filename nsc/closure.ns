@@ -1,0 +1,126 @@
+// Lift a task or view block into an ordinary callable. The first environment
+// word is the NSCPU thunk address used by both runtime entry points.
+use std
+use lexer
+use checker
+
+struct cl_block {
+    end: i32,
+    value: str,
+    decl: str
+}
+
+fn cl_end(ts: [tok], open: i32, n: i32) i32 {
+    let depth = 0
+    for i in open to n {
+        if ts[i].kind == TK_LBRACE() { depth = depth + 1 }
+        if ts[i].kind == TK_RBRACE() {
+            depth = depth - 1
+            if depth == 0 { return i }
+        }
+    }
+    return -1
+}
+
+fn cl_lift(src: str, ts: [tok], start: i32, end: i32, params: str, ret: str, local: i32) cl_block {
+    let id = start
+    if local > 0 { id = local }
+    let env = `nsc_environment_{id}`
+    let code = `nsc_lambda_{id}`
+    let fields = "entry: u64"
+    let values = code
+    // One-shot tasks may use local aliases for array element writes.
+    // Repeated calls read and update the environment itself.
+    let once = local == 0 && params.len == 0
+    let bindings = ""
+    let body = ""
+    let pos = ts[start].start
+    if local > 0 { values = "0ul" }
+    let names = [str](end - start + 1)
+    let count = 0
+    for k in start to end {
+        let ty = tc_capture_types[k]
+        if ty == 0 { continue }
+        let name = tok_text(src, ts[k])
+        let slot = cl_slot(names, count, name)
+        let field = `capture_{slot}`
+        if slot == count {
+            names[count] = name
+            let label = tc_type_name(ty)
+            fields = fields + ", " + field + ": " + label
+            values = values + ", " + name
+            if once {
+                bindings = bindings + "let " + name + ": " + label + " = nsc_environment." + field + "\n"
+            }
+            count = count + 1
+        }
+        if !once {
+            body = body + substr(src, pos, ts[k].start - pos) + "nsc_environment." + field
+            pos = ts[k].start + ts[k].len
+        }
+    }
+    body = body + substr(src, pos, ts[end].start - pos)
+    let decl = "\nstruct " + env + " { " + fields + " }\nfn " + code +
+        "(nsc_environment: ref " + env + params + ") " + ret + " {\n" + bindings + body + "\n}\n"
+    return cl_block { ts[end].start + ts[end].len, env + " { " + values + " }", decl }
+}
+
+fn cl_lower(src: str, ts: [tok], i: i32, n: i32) cl_block {
+    let name = tok_text(src, ts[i])
+    if name == "dispatch" && ts[i + 2].kind == TK_IDENT() && ts[i + 3].kind == TK_RPAREN() &&
+       ts[i + 4].kind == TK_LBRACE() && ts[i + 5].kind == TK_IN() {
+        let end = cl_end(ts, i + 4, n)
+        if end < 0 { return cl_block {} }
+        let result = cl_lift(src, ts, i + 6, end, "", "void", 0)
+        result.value = "nsc_dispatch(" + tok_text(src, ts[i + 2]) + "(), " + result.value + ")"
+        return result
+    }
+    if name != "on_frame" && name != "on_launch" && name != "on_terminate" { return cl_block {} }
+    if ts[i + 3].kind != TK_IDENT() || ts[i + 4].kind != TK_IN() { return cl_block {} }
+    let end = cl_end(ts, i + 2, n)
+    if end < 0 || ts[end + 1].kind != TK_RPAREN() { return cl_block {} }
+    let block = cl_lift(src, ts, i + 5, end, ", " + tok_text(src, ts[i + 3]) + ": ref view", "void", 0)
+    block.value = name + " = nsc_bind_callback(" + block.value + ")"
+    block.end = ts[end + 1].start + ts[end + 1].len
+    return block
+}
+
+fn cl_slot(names: [str], count: i32, name: str) i32 {
+    for j in 0 to count {
+        if names[j] == name { return j }
+    }
+    return count
+}
+
+// Local calls pass the lifted environment by reference. Writes persist
+// between calls while the original captured values remain independent.
+fn cl_local(src: str, ts: [tok], i: i32, n: i32) cl_block {
+    let name = tok_text(src, ts[i])
+    let ty = tc_closures[i]
+    if ty < 0 {
+        if ts[i + 1].kind != TK_LPAREN() { return cl_block {} }
+        let id = -ty
+        let call = `nsc_lambda_{id}(ref ` + name
+        if tc_types[tc_closures[id]].b > 0 { call = call + ", " }
+        return cl_block { ts[i + 1].start + 1, call, "" }
+    }
+    let ft = tc_types[ty]
+    let open = i + 1
+    loop open < n && ts[open].kind != TK_LBRACE() { open = open + 1 }
+    let end = cl_end(ts, open, n)
+    if end < 0 { return cl_block {} }
+    let j = open + 1
+    let params = ""
+    for k in 0 to ft.b {
+        loop j < end && ts[j].kind == TK_EOL() { j = j + 1 }
+        if ts[j].kind != TK_IDENT() { return cl_block {} }
+        params = params + ", " + tok_text(src, ts[j]) + ": " + tc_type_name(tc_fn_type_params[ft.a + k])
+        loop j < end && ts[j].kind != TK_COMMA() && ts[j].kind != TK_IN() { j = j + 1 }
+        if ts[j].kind == TK_COMMA() { j = j + 1 }
+    }
+    loop j < end && ts[j].kind != TK_IN() { j = j + 1 }
+    if j >= end { return cl_block {} }
+    let block = cl_lift(src, ts, j + 1, end, params, tc_type_name(ft.c), i)
+    block.value = name + " = " + block.value
+    return block
+}

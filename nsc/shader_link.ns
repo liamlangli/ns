@@ -2,6 +2,8 @@
 // generated shader text afterwards so it never goes through the NS lexer.
 use std
 use lexer
+use checker
+use closure
 use ncpu_index
 use ncpu_ir
 use shader_bundle
@@ -17,7 +19,9 @@ struct shader_links {
     count: i32,
     offsets: [i32],
     names: [str],
-    web: [bool]
+    web: [bool],
+    sdk_len: i32,
+    shader_start: i32
 }
 
 fn sl_call_end(src: str, ts: [tok], i: i32, short_call: bool) i32 {
@@ -35,12 +39,91 @@ fn sl_call_end(src: str, ts: [tok], i: i32, short_call: bool) i32 {
     return -1
 }
 
-fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32) shader_links {
-    let links = shader_links { src, 0, [i32](n / 6 + 1), [str](n / 6 + 1), [bool](n / 6 + 1) }
+// Only unmodified spans have a one-to-one mapping after closure lifting,
+// SDK pruning and shader substitution. Retain those spans for editor builds.
+let sl_tracking = false
+let sl_spans = [i32](0)
+let sl_size = 0
+
+fn sl_span(start: i32, end: i32, dest: i32) void {
+    if !sl_tracking || start >= end { return }
+    sl_spans[sl_size] = start
+    sl_spans[sl_size + 1] = end
+    sl_spans[sl_size + 2] = dest
+    sl_size = sl_size + 3
+}
+
+// Pairwise joins keep the total copied bytes bounded when many SDK
+// definitions or embedded shader expressions are removed.
+fn sl_join(parts: [str], count: i32) str {
+    let n = count
+    loop n > 1 {
+        for i in 0 to n / 2 { parts[i] = parts[2 * i] + parts[2 * i + 1] }
+        if n % 2 != 0 { parts[n / 2] = parts[n - 1] }
+        n = (n + 1) / 2
+    }
+    return parts[0]
+}
+
+fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32]) shader_links {
+    let links = shader_links { src, 0, [i32](n / 3 + 1), [str](n / 3 + 1), [bool](n / 3 + 1), sdk, sdk }
+    sl_size = 0
+    if sl_tracking { sl_spans = [i32](3 * (n + 1)) }
+    let pieces = [str](n + 1)
+    let size = 0
+    let base = 0
     let last = 0
     let out = ""
+    let extra = ""
+    let guard = false
+    let module_start = 0
     for i in 0 to n {
-        if ts[i].start < sdk || ts[i].kind != TK_IDENT() || (ts[i].len != 12 && ts[i].len != 22 && ts[i].len != 16) { continue }
+        if out.len > 0 {
+            pieces[size] = out
+            size = size + 1
+            base = base + out.len
+            out = ""
+        }
+        let library = ts[i].start < sdk
+        if library && skip[i] > 0 {
+            sl_span(last, ts[i].start, base + out.len)
+            out = out + substr(src, last, ts[i].start - last)
+            last = skip[i]
+            links.sdk_len = sdk + base + out.len - last
+            continue
+        }
+        if library && ts[i].kind == TK_MOD() { module_start = base + out.len + ts[i].start - last }
+        if ts[i].start < last || ts[i].kind != TK_IDENT() { continue }
+        let len = ts[i].len
+        if library && len != 22 && len != 12 && len != 16 && len != 18 && len != 19 { continue }
+        if tc_closures[i] != 0 || (len == 8 && ts[i + 1].kind == TK_LPAREN()) ||
+           (i > 0 && ts[i - 1].kind == TK_DOT() && ts[i + 2].kind == TK_LBRACE()) {
+            let block = cl_block {}
+            if tc_closures[i] != 0 { block = cl_local(src, ts, i, n) } else { block = cl_lower(src, ts, i, n) }
+            if block.end > 0 {
+                sl_span(last, ts[i].start, base + out.len)
+                out = out + substr(src, last, ts[i].start - last) + block.value
+                last = block.end
+                extra = extra + block.decl
+                continue
+            }
+        }
+        if (len == 19 || len == 18) && ts[i + 1].kind == TK_LPAREN() {
+            let stop = sl_gpu_call(src, ts, i)
+            if stop > 0 {
+                sl_span(last, ts[i].start, base + out.len)
+                out = out + substr(src, last, ts[i].start - last)
+                out = sl_gpu_create(src, ts, i, stop, out, base, links)
+                if stop == i + 5 { links.count = links.count + 2 } else { links.count = links.count + 1 }
+                last = ts[stop].start + ts[stop].len
+                if library {
+                    if module_start < links.shader_start { links.shader_start = module_start }
+                    links.sdk_len = sdk + base + out.len - last
+                }
+                continue
+            }
+        }
+        if (ts[i].len != 12 && ts[i].len != 22 && ts[i].len != 16) { continue }
         let name = tok_text(src, ts[i])
         let entry = name == "shader_entry"
         let simple = name == "shader_transpile"
@@ -50,12 +133,16 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32) shader_links {
         let key = tok_text(src, ts[i + 2])
         let target = tok_text(src, ts[i + 4])
         let dynamic = ts[i + 4].kind == TK_IDENT()
+        sl_span(last, ts[i].start, base + out.len)
         out = out + substr(src, last, ts[i].start - last)
-        if dynamic { out = out + "nsc_link_metal(" + target + ", " }
+        if dynamic {
+            guard = true
+            out = out + "nsc_link_metal(" + target + ", "
+        }
         if entry {
             out = out + "\"" + key + "\""
         } else {
-            links.offsets[links.count] = out.len
+            links.offsets[links.count] = base + out.len
             links.names[links.count] = key
             links.web[links.count] = target == "\"wgsl\""
             links.count = links.count + 1
@@ -63,10 +150,17 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32) shader_links {
         }
         if dynamic { out = out + ")" }
         last = ts[end].start + ts[end].len
+        if library {
+            if module_start < links.shader_start { links.shader_start = module_start }
+            links.sdk_len = sdk + base + out.len - last
+        }
     }
+    if links.shader_start > links.sdk_len { links.shader_start = links.sdk_len }
+    sl_span(last, src.len, base + out.len)
     if last != 0 {
-        links.src = out + substr(src, last, src.len - last) +
-            "\nfn nsc_link_metal(t: str, value: str) str { assert t == \"msl\"; return value }\n"
+        pieces[size] = out + substr(src, last, src.len - last) + extra
+        links.src = sl_join(pieces, size + 1)
+        if guard { links.src = links.src + "\nfn nsc_link_metal(t: str, value: str) str { assert t == \"msl\"; return value }\n" }
     }
     return links
 }
@@ -118,6 +212,46 @@ fn sl_bind(nm: ncpu_module, links: shader_links, bundle: [u8], mode: str) bool {
             }
         }
         if nm.strings[slot].len == 0 { return false }
+    }
+    return true
+}
+
+// Specialize the SDK convenience wrappers at the named shader call site.
+fn sl_gpu_call(src: str, ts: [tok], i: i32) i32 {
+    if ts[i + 2].kind != TK_IDENT() { return -1 }
+    let name = tok_text(src, ts[i])
+    if name == "gpu_shader_compute" && ts[i + 3].kind == TK_RPAREN() { return i + 3 }
+    if name == "gpu_shader_graphics" && ts[i + 3].kind == TK_COMMA() &&
+       ts[i + 4].kind == TK_IDENT() && ts[i + 5].kind == TK_RPAREN() { return i + 5 }
+    return -1
+}
+
+fn sl_gpu_create(src: str, ts: [tok], i: i32, stop: i32, prefix: str, base: i32, links: shader_links) str {
+    let k = links.count
+    let entry = tok_text(src, ts[i + 2])
+    let name = "\"" + entry + "\""
+    let out = prefix + "gpu_shader { " + tok_text(src, ts[i]) + "_create("
+    links.offsets[k] = base + out.len
+    links.names[k] = entry
+    out = out + "\"\", "
+    if stop == i + 3 {
+        return out + name + "), true, \"msl\", " + name + ", \"\" }"
+    }
+    let frag = tok_text(src, ts[i + 4])
+    let names = name + ", \"" + frag + "\""
+    links.offsets[k + 1] = base + out.len
+    links.names[k + 1] = frag
+    return out + "\"\", " + names + "), false, \"msl\", " + names + " }"
+}
+
+let sl_previous = shader_links {}
+
+fn sl_same_slots(a: shader_links, b: shader_links) bool {
+    if a.count != b.count || a.shader_start != b.shader_start { return false }
+    for i in 0 to a.count {
+        if a.offsets[i] != b.offsets[i] || a.names[i] != b.names[i] || a.web[i] != b.web[i] { return false }
+        // WGSL emission reuses the device source buffer.
+        if a.web[i] { return false }
     }
     return true
 }

@@ -201,10 +201,11 @@ fn nspl_select(nm: ncpu_module, meta: [i32], code: [i32], selected: [i32], stand
                 valid = false
                 break
             }
-            if op == N_OP_CALL {
+            if op == N_OP_CALL || op == N_OP_FNADDR {
                 let cal = code[cb + pc + 2]
-                let nargs = code[cb + pc + 3]
-                if cal < 0 || cal >= ccnt || nm.callable_kinds[cal] != NCALL_FN || nm.callable_pcnt[cal] != nargs {
+                let nargs = -1
+                if op == N_OP_CALL { nargs = code[cb + pc + 3] }
+                if cal < 0 || cal >= ccnt || nm.callable_kinds[cal] != NCALL_FN || (nargs >= 0 && nm.callable_pcnt[cal] != nargs) {
                     valid = false
                     break
                 }
@@ -254,7 +255,7 @@ fn nspl_select(nm: ncpu_module, meta: [i32], code: [i32], selected: [i32], stand
             let op = code[cb + pc]
             let w = nspl_inst_width(op, code, cb, pc, ncode)
             if w <= 0 { break }
-            if op == N_OP_CALL {
+            if op == N_OP_CALL || op == N_OP_FNADDR {
                 let cal = code[cb + pc + 2]
                 if cal >= 0 && cal < ccnt && (standalone || nm.callable_is_sdk[cal] != 0) && reached_sdk[cal] == 0 {
                     reached_sdk[cal] = 1
@@ -709,15 +710,16 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
                 break
             }
                 patched_code[poff + pc + 1] = glob_map[gid]
-            } else if op == N_OP_CALL {
+            } else if op == N_OP_CALL || op == N_OP_FNADDR {
                 let cal = patched_code[poff + pc + 2]
-                let nargs = patched_code[poff + pc + 3]
+                let nargs = -1
+                if op == N_OP_CALL { nargs = patched_code[poff + pc + 3] }
                 if cal < 0 || cal >= ccnt {
                 ok_fn = false
                 break
             }
                 let hcal = cidx_to_host[cal]
-                if hcal < 0 || h_nparams[hcal] != nargs {
+                if hcal < 0 || (nargs >= 0 && h_nparams[hcal] != nargs) {
                 ok_fn = false
                 break
             }
@@ -988,7 +990,11 @@ fn nspl_global_type(nty: i32) str {
     if b == NTY_BOOL { kind = 15 }
     if b == NTY_STR { kind = 16 }
     if b == NTY_FP4 { kind = 27 }
-    if b >= NTY_STRUCT_BASE {
+    if nir_is_map(b) {
+        kind = 23
+        if (b & NTY_VALUE_MASK) == NTY_VOID { kind = 24 }
+        idx = b
+    } else if b >= NTY_STRUCT_BASE {
         kind = 19
         idx = b - NTY_STRUCT_BASE
     }

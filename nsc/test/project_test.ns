@@ -162,6 +162,69 @@ fn test_shader_image() void {
     os_remove_tree(dir)
 }
 
+fn test_standalone_tasks() void {
+    let dir = make_temp_project_dir()
+    let out = dir + "/bin/tasks.nsc"
+    let main = "use std\n" +
+        "use task\n" +
+        "use view\n" +
+        "type unary_op = (i32) -> i32\n" +
+        "let records = [str: i32](4)\n" +
+        "let keys = set[str](8)\n" +
+        "struct pair { a: i32, b: str }\n" +
+        "fn main() {\n" +
+        "    let n = 0\n" +
+        "    let bump: unary_op = { a in\n" +
+        "        n = n + 1\n" +
+        "        return a + n\n" +
+        "    }\n" +
+        "    assert bump(10) == 11\n" +
+        "    assert bump(10) == 12\n" +
+        "    assert n == 0\n" +
+        "    let window = view {}\n" +
+        "    window.on_frame({ v in\n" +
+        "        v.width = n + 1\n" +
+        "    })\n" +
+        "    records[\"foo\"] = 5\n" +
+        "    records[\"bar\"] = 6\n" +
+        "    records[\"foo\"] += 4\n" +
+        "    assert records.len == 2\n" +
+        "    assert has(records, \"foo\")\n" +
+        "    assert records[\"foo\"] == 9\n" +
+        "    let total = 0\n" +
+        "    for key in records {\n" +
+        "        total += records[key]\n" +
+        "        insert(keys, key)\n" +
+        "    }\n" +
+        "    assert total == 15\n" +
+        "    remove(keys, \"foo\")\n" +
+        "    assert !has(keys, \"foo\") && has(keys, \"bar\")\n" +
+        "    let m = [i32: pair](4)\n" +
+        "    let p = pair { 12, \"hello\" }\n" +
+        "    m[3] = p\n" +
+        "    p.a = 100\n" +
+        "    assert m[3].a == 12 && m[3].b == \"hello\"\n" +
+        "    print(\"maps ok\\n\")\n" +
+        "    let shared = [i32](2)\n" +
+        "    let value = 41\n" +
+        "    let job = dispatch(queue_worker) { in\n" +
+        "        shared[0] = value + 1\n" +
+        "        shared[1] = total\n" +
+        "    }\n" +
+        "    wait(job)\n" +
+        "    assert !cancelled(job)\n" +
+        "    assert shared[0] == 42 && shared[1] == 15\n" +
+        "    print(\"task ok\\n\")\n" +
+        "}\n"
+    assert os_write_file_atomic(dir + "/src/main.ns", main) == 1
+    assert os_write_file_atomic(dir + "/src/math_mod.ns", "\n") == 1
+    let mode = "cpu"
+    if ngpu_init() { mode = "verify" }
+    expect_eq(prj_build_loop(dir, "", out, mode, false, true, false), 0, "standalone collections and captures")
+    expect_eq(os_run(prj_find_ns_bin() + "\nrun\n" + out, dir, 30000), 0, "task and collection semantics")
+    os_remove_tree(dir)
+}
+
 fn test_resident_project() void {
     if !ngpu_init() { return }
     let dir = make_temp_project_dir()
@@ -192,6 +255,7 @@ fn main() i32 {
     test_target_selection()
     test_standalone_project()
     test_shader_image()
+    test_standalone_tasks()
     test_resident_project()
     return test_summary()
 }

@@ -42,8 +42,9 @@ async function compare(tmp, project, target, file, search) {
     const cold = join(cwd, 'cold.nsc')
     const c = join(cwd, 'c.nsc')
     const opts = { cwd, env, timeout: 300000 }
+    const independent = { ...opts, env: { ...env, NS_EXECUTABLE: '/usr/bin/false' } }
     const args = ['build', target, '-o']
-    const server = spawn(nsc, [...args, hot, '--session'], { ...opts, stdio: ['pipe','pipe','inherit'] })
+    const server = spawn(nsc, [...args, hot, '--session'], { ...independent, stdio: ['pipe','pipe','inherit'] })
     const lines = createInterface({input: server.stdout})[Symbol.asyncIterator]()
     async function request(first = false) {
         const start = performance.now()
@@ -58,7 +59,7 @@ async function compare(tmp, project, target, file, search) {
     }
     function build(tool, output, ...flags) {
         const start = performance.now()
-        const run = spawnSync(tool, [...args, output, ...flags], opts)
+        const run = spawnSync(tool, [...args, output, ...flags], tool === nsc ? independent : opts)
         if (run.status !== 0) throw run.error ?? Error(String(run.stdout) + String(run.stderr))
         return performance.now()-start
     }
@@ -97,9 +98,15 @@ async function compare(tmp, project, target, file, search) {
     }
 }
 
+const selected = new Set(process.argv.slice(2))
+for (const name of selected) {
+    if (!cases.some(([project]) => project === name)) throw Error('Unknown session fixture ' + name)
+}
 const tmp = mkdtempSync(join(tmpdir(), 'nsc-session-'))
 try {
-    for (const spec of cases) await compare(tmp, ...spec)
+    for (const spec of cases) {
+        if (!selected.size || selected.has(spec[0])) await compare(tmp, ...spec)
+    }
 } finally {
     rmSync(tmp, {recursive:true, force:true})
 }

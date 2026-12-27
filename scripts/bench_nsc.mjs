@@ -12,9 +12,8 @@ const ns = join(root, 'bin/ns')
 const nsc = join(root, 'bin/nsc')
 const rounds = Number(process.env.REPEATS ?? 5)
 if (!Number.isInteger(rounds) || rounds < 1) throw Error('REPEATS must be a positive integer')
-const standalone = process.env.NSC_STANDALONE === '1'
+const standalone = process.env.NSC_STANDALONE !== '0'
 const projects = process.argv.slice(2)
-if (!projects.length && standalone) projects.push('nsc')
 if (!projects.length) projects.push('nscode/ns_gen:native', 'nscode/ns_vision:ns_vision', 'nscode/ns_lens', 'nsc')
 const env = { ...process.env, NS_EXECUTABLE: ns }
 delete env.NS_SHADER_BUNDLE
@@ -31,7 +30,7 @@ function build(cwd, target, name, tool, flags) {
     const output = join(tmp, name + '.nsc')
     rmSync(output, { force: true })
     const direct = standalone && tool === nsc
-    const args = ['build', ...flags, ...(direct ? ['--standalone'] : []), target, '-o', output]
+    const args = ['build', ...flags, ...(tool === nsc ? [direct ? '--standalone' : '--hybrid'] : []), target, '-o', output]
     const start = performance.now()
     const runEnv = direct ? { ...env, NS_EXECUTABLE: '/usr/bin/false' } : env
     const run = spawnSync(tool, args, { cwd, env: runEnv, encoding: 'utf8', timeout: 300000 })

@@ -31,6 +31,10 @@ lit NTY_STR = 13
 lit NTY_FP4 = 14
 lit NTY_ANY = 15
 lit NTY_STRUCT_BASE = 64
+// The low 14 bits describe a dictionary value. A void value denotes a set.
+lit NTY_INT_MAP = 16384
+lit NTY_STR_MAP = 32768
+lit NTY_VALUE_MASK = 16383
 lit NTY_BASE_MASK = 65535
 lit NTY_ARR = 65536
 lit NTY_REF = 131072
@@ -145,6 +149,7 @@ lit N_OP_CALLI = 105
 lit N_OP_RT = 106
 lit N_OP_FFI = 107
 lit N_OP_FNADDR = 108
+lit NKEY_LAMBDA_PREFIX = 199906502 // nsc_lambda_
 lit N_OP_RET = 109
 lit N_OP_ASSERT = 110
 lit N_OP_TRAP = 111
@@ -226,7 +231,19 @@ lit NRT_SH_HOST_INV = 53
 lit NRT_SH_HOST_SWAP = 54
 lit NRT_SH_HOST_REL = 55
 lit NRT_SH_SRC_HASH = 56
-lit NRT_COUNT = 57
+lit NRT_CALLBACK = 57
+lit NRT_TASK_DISPATCH = 58
+lit NRT_TASK_WAIT = 59
+lit NRT_MAP_NEW = 60
+lit NRT_MAP_GET = 61
+lit NRT_MAP_SET = 62
+lit NRT_MAP_HAS = 63
+lit NRT_MAP_INSERT = 64
+lit NRT_MAP_REMOVE = 65
+lit NRT_MAP_SLOT_LIVE = 66
+lit NRT_MAP_SLOT_KEY = 67
+lit NRT_TASK_CANCELLED = 68
+lit NRT_COUNT = 69
 
 // ---- Callable, Symbol, and Literal kinds ----------------------------------
 lit NCALL_FN = 1
@@ -401,12 +418,37 @@ fn nir_is_ref(nty: i32) bool {
     return (nty & NTY_REF) != 0
 }
 
+fn nir_map_type(key: i32, val: i32) i32 {
+    if val <= 0 || val > NTY_VALUE_MASK { return NTY_UNKNOWN }
+    if key == NTY_STR { return NTY_STR_MAP | val }
+    if key == NTY_I32 { return NTY_INT_MAP | val }
+    return NTY_UNKNOWN
+}
+
+fn nir_is_map(nty: i32) bool {
+    return (nty & NTY_BASE_MASK) >= NTY_INT_MAP
+}
+
+fn nir_map_key(nty: i32) i32 {
+    if (nty & NTY_STR_MAP) != 0 { return NTY_STR }
+    return NTY_I32
+}
+
+fn nir_map_flags(nty: i32) i32 {
+    let val = nty & NTY_VALUE_MASK
+    let flags = 0
+    if val == NTY_VOID { flags = flags | 1 }
+    if nir_map_key(nty) == NTY_STR { flags = flags | 2 }
+    if val == NTY_STR { flags = flags | 4 }
+    return flags
+}
+
 fn nir_is_struct_val(nty: i32) bool {
-    return (nty & (NTY_ARR | NTY_REF)) == 0 && (nty & NTY_BASE_MASK) >= NTY_STRUCT_BASE
+    return !nir_is_map(nty) && (nty & (NTY_ARR | NTY_REF)) == 0 && (nty & NTY_BASE_MASK) >= NTY_STRUCT_BASE
 }
 
 fn nir_is_struct_any(nty: i32) bool {
-    return (nty & NTY_ARR) == 0 && (nty & NTY_BASE_MASK) >= NTY_STRUCT_BASE
+    return !nir_is_map(nty) && (nty & NTY_ARR) == 0 && (nty & NTY_BASE_MASK) >= NTY_STRUCT_BASE
 }
 
 fn nir_is_float(nty: i32) bool {

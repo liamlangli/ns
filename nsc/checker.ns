@@ -124,7 +124,8 @@ struct tc_sym {
     const_i64: i64,
     const_f64: f64,
     const_str: str,
-    const_bool: bool
+    const_bool: bool,
+    closure_token: i32
 }
 
 struct tc_const_val {
@@ -656,11 +657,14 @@ fn tc_parse_float(text: str) f64 {
 }
 
 // ---- lookup helpers -------------------------------------------------------
+let tc_struct_heads = [i32](4096)
+let tc_struct_next = [i32](0)
+
 fn tc_find_struct(name: str) i32 {
-    let i = 0
-    loop i < tc_struct_count {
+    let i = tc_struct_heads[tc_bucket(name)] - 1
+    loop i >= 0 {
         if tc_structs[i].name == name { return i }
-        i = i + 1
+        i = tc_struct_next[i] - 1
     }
     return -1
 }
@@ -678,11 +682,14 @@ fn tc_find_field(sid: i32, name: str) i32 {
     return -1
 }
 
+let tc_enum_heads = [i32](4096)
+let tc_enum_next = [i32](0)
+
 fn tc_find_enum(name: str) i32 {
-    let i = 0
-    loop i < tc_enum_count {
+    let i = tc_enum_heads[tc_bucket(name)] - 1
+    loop i >= 0 {
         if tc_enums[i].name == name { return i }
-        i = i + 1
+        i = tc_enum_next[i] - 1
     }
     return -1
 }
@@ -700,11 +707,14 @@ fn tc_find_enum_mem(eid: i32, name: str) i32 {
     return -1
 }
 
+let tc_alias_heads = [i32](4096)
+let tc_alias_next = [i32](0)
+
 fn tc_find_alias(name: str) i32 {
-    let i = 0
-    loop i < tc_alias_count {
+    let i = tc_alias_heads[tc_bucket(name)] - 1
+    loop i >= 0 {
         if tc_aliases[i].name == name { return i }
-        i = i + 1
+        i = tc_alias_next[i] - 1
     }
     return -1
 }
@@ -712,6 +722,12 @@ fn tc_find_alias(name: str) i32 {
 // One-based chains preserve shadowing and overload declaration order.
 let tc_sym_heads = [i32](4096)
 let tc_fn_heads = [i32](4096)
+// Captures are marked while names still refer to their lexical binding.
+let tc_capture_base = 0
+let tc_capture_types = [i32](0)
+// Positive entries describe local closure declarations, negative ones
+// resolve calls to the declaration token while lexical scope is known.
+let tc_closures = [i32](0)
 let tc_sym_next = [i32](2048)
 let tc_fn_next = [i32](512)
 
@@ -738,7 +754,7 @@ fn tc_push_sym(name: str, ty: i32, is_lit: i32, is_ref: i32) i32 {
     let key = tc_bucket(name)
     tc_sym_next[id] = tc_sym_heads[key]
     tc_sym_heads[key] = id + 1
-    tc_syms[id] = tc_sym { name, ty, tc_scope_depth, is_lit, is_ref, CK_NONE, 0l, 0.0d, "", false }
+    tc_syms[id] = tc_sym { name, ty, tc_scope_depth, is_lit, is_ref, CK_NONE, 0l, 0.0d, "", false, 0 }
     tc_sym_count = tc_sym_count + 1
     return id
 }
@@ -864,6 +880,9 @@ fn tc_reg_builtin3(name: str, p0: i32, p1: i32, p2: i32, ret_ty: i32) void {
 fn tc_reset() void {
     for i in 0 to tc_sym_heads.len {
         tc_sym_heads[i] = 0
+        tc_alias_heads[i] = 0
+        tc_enum_heads[i] = 0
+        tc_struct_heads[i] = 0
         tc_fn_heads[i] = 0
     }
     tc_type_count = 0
@@ -1526,6 +1545,7 @@ fn tc_check_call(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
         // First-class variable holding a function/closure value.
         let sym_i = tc_find_sym(name)
         if sym_i >= 0 && tc_is_fn(tc_syms[sym_i].ty) {
+            tc_closures[nodes[callee_nd].tok] = -tc_syms[sym_i].closure_token
             let fn_ty = tc_strip_ref(tc_syms[sym_i].ty)
             tc_set_node_type(callee_nd, fn_ty)
             let ft = tc_types[fn_ty]
@@ -1592,6 +1612,7 @@ fn tc_check_call(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
             tc_err_node(toks, nodes, idx, "undefined function: " + name)
             return tc_set_node_type(idx, TY_ERR)
         }
+        tc_require(fid)
         let fi = tc_fns[fid]
         if argc < fi.req_count || argc > fi.param_count {
             tc_err_node(toks, nodes, idx, "argument count mismatch calling " + name)
@@ -1709,10 +1730,14 @@ fn tc_check_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
         let name = node_token_text(src, toks, nodes, idx)
         let sid = tc_find_sym(name)
         if sid >= 0 {
+            if sid < tc_capture_base && tc_syms[sid].depth > 0 {
+                tc_capture_types[nd.tok] = tc_syms[sid].ty
+            }
             return tc_set_node_type(idx, tc_syms[sid].ty)
         }
         let fid = tc_find_fn_overload(name, -1, -1, false)
         if fid >= 0 {
+            tc_require(fid)
             return tc_set_node_type(idx, tc_fn_type_from_info(fid))
         }
         // Bare enum type name is allowed as LHS of `Enum.member`.
@@ -2030,7 +2055,10 @@ fn tc_check_expr(src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i3
         tc_in_fn = true
         tc_cur_ret_ty = ret_ty
         tc_loop_depth = 0
+        let outer = tc_capture_base
+        tc_capture_base = saved_syms
         tc_check_block(src, toks, nodes, nd.d)
+        tc_capture_base = outer
         tc_in_fn = saved_in_fn
         tc_cur_ret_ty = saved_ret
         tc_loop_depth = saved_loop
@@ -2113,7 +2141,11 @@ fn tc_check_var_stmt(src: str, toks: [tok], nodes: [node], idx: i32) void {
     if is_ref == 1 {
         final_ty = tc_intern_ref(final_ty)
     }
-    tc_push_sym(name, final_ty, 0, is_ref)
+    let binding = tc_push_sym(name, final_ty, 0, is_ref)
+    if nodes[nd.b].kind == NK_BLOCK_EXPR() && tc_is_fn(vt) {
+        tc_syms[binding].closure_token = nd.a
+        tc_closures[nd.a] = vt
+    }
     tc_set_node_type(idx, final_ty)
 }
 
@@ -2229,6 +2261,7 @@ fn tc_check_stmt(src: str, toks: [tok], nodes: [node], idx: i32) void {
                 let sid = tc_struct_id(it)
                 let nf = tc_find_fn_overload("next", 1, it, true)
                 let vf = tc_find_field(sid, "value")
+                tc_require(nf)
                 if nf < 0 || tc_fns[nf].ret_ty != TY_BOOL {
                     tc_err_node(toks, nodes, nd.b, "iterator struct requires fn next(it) bool")
                     elem_ty = TY_ERR
@@ -2272,7 +2305,26 @@ fn tc_check_stmt(src: str, toks: [tok], nodes: [node], idx: i32) void {
 }
 
 // ---- multi-pass program checker -------------------------------------------
+// In a linked project every application declaration is checked. SDK
+// bodies enter the worklist on first use, even when reached transitively.
+let tc_queued = [i32](0)
+let tc_queue = [i32](0)
+let tc_pending = 0
+
+fn tc_require(fid: i32) void {
+    if fid < 0 || fid >= tc_queued.len || tc_queued[fid] != 0 { return }
+    tc_queued[fid] = 1
+    tc_queue[tc_pending] = fid
+    tc_pending = tc_pending + 1
+}
+
 fn check_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) i32 {
+    return tc_program(src, toks, nodes, roots, rc, 0)
+}
+
+fn tc_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: i32) i32 {
+    tc_capture_types = [i32](parse_tok_count() + 8)
+    tc_closures = [i32](parse_tok_count() + 8)
     let type_cap = rc * 2 + 128
     if type_cap > tc_types.len { tc_types = [tc_type](type_cap) }
     if type_cap > tc_fn_type_params.len { tc_fn_type_params = [i32](type_cap) }
@@ -2297,6 +2349,9 @@ fn check_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) i3
         ni = ni + 1
     }
 
+    tc_struct_next = [i32](rc + 1)
+    tc_enum_next = [i32](rc + 1)
+    tc_alias_next = [i32](rc + 1)
     // Pass 1: register top-level struct, enum, and type alias names.
     let i = 0
     loop i < rc {
@@ -2310,6 +2365,9 @@ fn check_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) i3
                 let sid = tc_struct_count
                 let ty = tc_alloc_type(TKND_STRUCT, sid, 0, 0, name)
                 tc_structs[sid] = tc_struct_info { name, ty, 0, 0, r }
+                let bucket = tc_bucket(name)
+                tc_struct_next[sid] = tc_struct_heads[bucket]
+                tc_struct_heads[bucket] = sid + 1
                 tc_struct_count = sid + 1
             }
         } else if nd.kind == NK_ENUM() {
@@ -2320,6 +2378,9 @@ fn check_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) i3
                 let eid = tc_enum_count
                 let ty = tc_alloc_type(TKND_ENUM, eid, 0, 0, name)
                 tc_enums[eid] = tc_enum_info { name, ty, TY_I32, 0, 0, r }
+                let bucket = tc_bucket(name)
+                tc_enum_next[eid] = tc_enum_heads[bucket]
+                tc_enum_heads[bucket] = eid + 1
                 tc_enum_count = eid + 1
             }
         } else if nd.kind == NK_TYPE_DEF() {
@@ -2329,6 +2390,9 @@ fn check_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) i3
             } else if tc_alias_count < tc_aliases.len {
                 let aid = tc_alias_count
                 tc_aliases[aid] = tc_alias_info { name, TY_ERR, r }
+                let bucket = tc_bucket(name)
+                tc_alias_next[aid] = tc_alias_heads[bucket]
+                tc_alias_heads[bucket] = aid + 1
                 tc_alias_count = aid + 1
             }
         }
@@ -2512,6 +2576,14 @@ fn check_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) i3
     }
 
     tc_index_fns()
+    tc_pending = 0
+    tc_queue = [i32](tc_fn_count)
+    tc_queued = [i32](tc_fn_count)
+    for fid in 0 to tc_fn_count {
+        let f = tc_fns[fid]
+        if f.body_node < 0 { continue }
+        if f.op_text.len > 0 || toks[nodes[f.ast_node].tok].start >= sdk { tc_require(fid) }
+    }
 
     // Pass 5: topologically resolve top-level `lit` declarations.
     let lit_names = [str](rc + 1)
@@ -2572,8 +2644,8 @@ fn check_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) i3
 
     // Pass 6b: check user fn and fn ops bodies.
     i = 0
-    loop i < tc_fn_count {
-        let f = tc_fns[i]
+    loop i < tc_pending {
+        let f = tc_fns[tc_queue[i]]
         if f.is_builtin == 0 && f.body_node >= 0 {
             let saved_syms = tc_sym_count
             tc_scope_depth = tc_scope_depth + 1

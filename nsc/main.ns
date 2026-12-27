@@ -445,7 +445,7 @@ fn print_usage() void {
     print("  nsc check project [--target name]\n")
     print("  nsc shaders [project] [--target name] --wgsl -o directory [--cpu|--gpu|--verify]\n")
     print("  nsc shaders [project] [--target name] -o path.nsshdr [--cpu|--gpu|--verify]\n")
-    print("  nsc build [project|target] [--target name] [-o path] [--cpu|--gpu|--verify] [--manifest|--standalone] [--session]\n    default: hybrid .nsc. --manifest: use ns.mod outputs with host packaging\n")
+    print("  nsc build [project|target] [--target name] [-o path] [--cpu|--gpu|--verify] [--manifest|--standalone|--hybrid] [--session]\n    default: standalone .nsc. --hybrid: use the C frontend. --manifest: host packaging\n")
     print("  nsc test [project|dir|file] [--cpu|--gpu|--verify]  compile & run project test suites via nsc\n")
     print("  nsc compile <project|file> [--cpu|--gpu|--verify] [--hetero] [--nsc <out.nsc>] [--wasm <out.wasm>] [--aot <out>] [--obj <out.o>] [--x64 <out>] [--elf <out.o>]\n")
     print("  nsc build-nsc <file> [-o <out.nsc>] [--cpu|--gpu|--verify]\n")
@@ -516,6 +516,7 @@ fn main() i32 {
         let web = false
         let manifest = false
         let standalone = false
+        let hybrid = false
         let session = false
         let i = 1
         loop i < argc {
@@ -541,6 +542,9 @@ fn main() i32 {
             } else if a == "--session" {
                 session = true
                 i = i + 1
+            } else if a == "--hybrid" && cmd == "build" {
+                hybrid = true
+                i = i + 1
             } else if a == "--standalone" {
                 standalone = true
                 i = i + 1
@@ -559,7 +563,8 @@ fn main() i32 {
             if session || standalone || manifest { return 1 }
             return prj_source_command(target_arg, selected, out_path, mode, false, web)
         }
-        return prj_build_loop(target_arg, selected, out_path, mode, manifest, standalone, session)
+        if hybrid && (standalone || manifest) { return 1 }
+        return prj_build_loop(target_arg, selected, out_path, mode, manifest, standalone || (!manifest && !hybrid), session)
     }
     if cmd == "test" {
         let mode = "gpu"

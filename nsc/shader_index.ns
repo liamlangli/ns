@@ -624,6 +624,10 @@ fn sidx_build_ana_slices(fn_n: i32, src_len: i32, chunk_n: i32, fn_coff: [i32], 
 }
 
 fn sidx_index_source_ex(src: str, src_words: [i32], const_table: [i32], sdk_prefix_len: i32) shader_module {
+    return sidx_index_linked(src, src_words, const_table, sdk_prefix_len, sdk_prefix_len)
+}
+
+fn sidx_index_linked(src: str, src_words: [i32], const_table: [i32], sdk_prefix_len: i32, app: i32) shader_module {
     let fn_cap = src.len / 24 + 64
     let lit_cap = src.len / 24 + 64
     let raw_fns = [i32](fn_cap * SH_FN_STRIDE)
@@ -647,8 +651,12 @@ fn sidx_index_source_ex(src: str, src_words: [i32], const_table: [i32], sdk_pref
     let n = src.len
     let p = 0
     let depth = 0
+    let simd = false
 
     loop p < n {
+        if p < app && (p == 0 || bidx_byte(src, p - 1) == 10) && substr(src, p, 4) == "mod " {
+            simd = substr(src, p, 8) == "mod simd"
+        }
         let sk = bidx_skip_comment_or_str(src, p)
         if sk > p {
             p = sk
@@ -776,7 +784,7 @@ fn sidx_index_source_ex(src: str, src_words: [i32], const_table: [i32], sdk_pref
                             // The SIMD module also defines native overloads like dot and min.
                             // Only index its portable projection helpers, which Metal lacks.
                             let projection = nl >= 10 && substr(src, ns, 10) == "reverse_z_"
-                            if (p >= sdk_prefix_len || projection) && fn_n < fn_cap {
+                            if (p >= app || (p >= sdk_prefix_len && !simd) || projection) && fn_n < fn_cap {
                                 let stg = sidx_entry_stage(src, ns, nl)
                                 let eligible = true
                                 if stg == SH_STAGE_HELPER && (has_str_box[0] != 0 || sidx_sig_has_non_shader_type(src, lparen, after_p)) {

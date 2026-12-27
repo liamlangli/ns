@@ -26,6 +26,8 @@ struct inc_state {
 let inc_previous = inc_state {}
 let inc_active = false
 let inc_source = ""
+let inc_original = ""
+let inc_submitted = false
 
 fn inc_fn_base(nm: ncpu_module, lane: i32) i32 {
     return nm.tables[2] + nm.job_callables[lane] * NTAB_FN_STRIDE
@@ -74,6 +76,10 @@ fn inc_patch(nm: ncpu_module, src: str) bool {
     if start < nm.sdk_len || start == src.len { return false }
     let end = src.len
     loop end > start && src[end - 1] == inc_source[end - 1] { end = end - 1 }
+    return inc_patch_range(nm, src, start, end)
+}
+
+fn inc_patch_range(nm: ncpu_module, src: str, start: i32, end: i32) bool {
     if end - start > 24 { return false }
     for p in start to end {
         if !bidx_is_digit(src[p] as i32) || !bidx_is_digit(inc_source[p] as i32) { return false }
@@ -254,7 +260,12 @@ fn inc_try_image(nm: ncpu_module, src: str, out_path: str) bool {
     let lane = nm.work_init[NJOB_HDR + nm.job_count * NJOB_STRIDE]
     if inc_previous.replaced[lane] == 0 || !ngpu_submit(nm, false) { return false }
     gpu_wait_idle()
-    if !inc_relocate_constants(lane) { return false }
+    // A different constant count needs a new image directory, but the
+    // device already holds the compiled lane and all unaffected slots.
+    if !inc_relocate_constants(lane) {
+        inc_submitted = true
+        return false
+    }
     let image = inc_previous.image
     if os_write_file_bytes_atomic(out_path, image, image.len) != 1 { return false }
     inc_source = src

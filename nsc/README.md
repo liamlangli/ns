@@ -51,13 +51,15 @@ bin/nsc build nscode/ns_gen --target native --manifest --verify
 bin/nsc build nscode/ns_gen --target wasm --manifest
 ```
 
-By default each target produces a hybrid NSCPU v1 image. Select a single
-target when passing `-o`. The project compiler indexes the linked sources,
-dispatches one full-language job per eligible function and prepares the
-shader index while the GPU works. Functions outside the supported subset stay
-on the C backend. The host also supplies type checking, runtime metadata,
-and the baseline image into which nsc splices the generated functions.
-The `spliced` count reports replacements over host functions.
+Each target builds a standalone NSCPU v1 image by default. Select a single
+target when passing `-o`. Run the image with `bin/ns run bin/gen.nsc`.
+The native nsc executable can build Gen, Vision, Lens and itself with
+`NS_EXECUTABLE=/usr/bin/false`. The `spliced` count reports emitted functions
+over reachable functions in the image directory. Functions used only in
+shaders need no NSCPU body.
+
+Use `--hybrid` to retain C checking and fallback bodies for projects that
+need them. The `nsc test` command also uses the host test harness.
 
 On macOS, `--manifest` passes the GPU-generated Metal shader bundle to
 `ns build --force` for native targets. The host generates native code,
@@ -83,21 +85,26 @@ NS_WEBGPU_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" 
     node scripts/check_nsc_wgsl.mjs bin/gen-wgsl
 ```
 
-The native nsc executable checks linked project sources and SDK declarations
-in Nanoscript. Diagnostics refer to line numbers in the linked source.
-`--standalone` runs this frontend before constructing the NSCPU v1 image.
-A parameterless `main` returning `void` or `i32` and the global initializer
-are the roots. The linker follows direct calls, emits global names and
-types, resolves constants and FFI calls, and rejects incomplete relocation
-before replacing the output. Shader-only functions need no bytecode bodies.
+The checker indexes named types, overloads and symbols. Standalone builds
+check every application function, then follow references into SDK bodies.
+The linker retains overload sets and skips unused SDK definitions before
+GPU job allocation. Diagnostics refer to line numbers in the linked source.
+The roots are a parameterless `main` returning `void` or `i32` and the global
+initializer. Relocation follows direct calls and callback addresses, emits
+globals and FFI imports, and rejects incomplete images before writing.
 
-The bootstrap check compiles nsc, uses the resulting bytecode to compile
-nsc again, compares the images byte for byte, and runs the GPU demo.
-The runtime executes the bytecode. Building the initial native executable
-and packaging applications still use the C toolchain. The independent
-frontend and backend have different coverage. Gen, Vision and Lens pass
-project checking, but their entry points still require hybrid builds.
-Examples of remaining gaps include captured GUI callbacks and set storage.
+Local closure calls pass a typed environment by reference so changes to
+captured values persist across calls. View launch, frame and termination
+callbacks and worker dispatch blocks use an environment with a runtime
+entry address. These paths support the forms used by the three applications.
+General higher-order calls, nested escaping closures and arbitrary task
+return types remain outside this subset. Dictionaries and sets use `str`
+or `i32` keys. Iteration skips empty and deleted slots.
+
+The bootstrap check builds nsc twice, compares the images byte for byte
+and runs the GPU demo. The first image is compiled by native nsc and the
+second by the first image running on NSCPU. The initial native compiler
+build and application packaging still use the C toolchain.
 
 On a full GPU build, nsc packs declarations on the CPU. A GPU dispatch
 then builds lookup tables for functions, structs, symbols and literals.
@@ -126,8 +133,10 @@ bin/nsc build nscode/ns_gen --target native --session -o bin/gen.nsc
 The first build starts immediately. Wait for `nsc ready status=0`, edit
 files and send a blank line on stdin to request a rebuild. A status of 1
 reports failure and invalidates the generation. Send EOF to close. The
-session serves one GPU bytecode target. Standalone requests recheck the
-source. Builds with embedded shaders rebuild their source slots.
+session serves one GPU bytecode target. The compiler tracks source spans
+that survive SDK filtering, closure lifting and shader linking. A same-width
+decimal edit in one such function can reuse semantic results. Changes to
+lifted code or embedded WGSL require fresh checking.
 The Unix launcher starts a fresh worker on the next request if resident
 memory exceeds 512 MiB. This bounds accumulation of pinned runtime slabs
 across builds. That request pays full startup and compilation costs.
@@ -148,46 +157,39 @@ across builds. That request pays full startup and compilation costs.
 ## Measuring complete builds
 
 ```sh
-node scripts/bench_nsc.mjs
-NSC_STANDALONE=1 node scripts/bench_nsc.mjs nsc
-node scripts/bench_nsc_session.mjs
-REPEATS=7 node scripts/bench_nsc.mjs nscode/ns_gen:native nsc
+node scripts/bench_nsc.mjs nscode/ns_vision:ns_vision nscode/ns_lens nsc
+NSC_STANDALONE=0 node scripts/bench_nsc.mjs nsc  # optional hybrid comparison
+node scripts/bench_nsc_session.mjs nscode/ns_vision nscode/ns_lens nsc
 ```
 
 The benchmark runs a separate process per build, with one warm-up per
 compiler and rotating order. It compares `ns build --cpu --force` (C)
 against `nsc build --gpu` and `nsc build --cpu` on the same project and
-target. Timings include process startup, host compilation and output writes.
+target. Timings include process startup, checking, translation and output
+writes. Both benchmarks disable the external compiler for standalone nsc.
 Each timed nsc image must match the untimed `--verify` image byte for byte.
-The host image uses different code generation and is checked for a valid
+The C image uses different code generation and is checked for a valid
 NSCPU header. Execution tests cover behavior separately. Set `OLD_NSC` to
-a previous launcher for a fourth series using the same host compiler.
+a previous launcher for an optional fourth series.
 Each JSON line includes the samples, median milliseconds and C/GPU time ratio.
 A ratio above one means the GPU path finished sooner.
 
 ### Measurements on Apple M3
 
-Medians in milliseconds across five measured runs. The previous executable
-came from `96879f1`. These are full hybrid NSCPU builds including process
-startup, C fallback and shader translation. Native linking and Wasm
-packaging are outside this measurement.
+Medians in milliseconds over five runs per target. Each build starts
+a fresh process and produces a complete NSCPU image. Native linking and
+WebAssembly packaging are outside the measurement.
 
-| Project or target | C | Previous GPU | nsc CPU | nsc GPU | Spliced |
+| Project | C | nsc CPU | nsc GPU | Functions linked | Metal entries |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Gen native | 88.89 | 273.08 | 345.76 | 278.71 | 331/368 |
-| Vision ns_vision | 562.31 | 505.51 | 649.55 | 518.19 | 575/743 |
-| Lens | 226.01 | 426.22 | 515.67 | 431.96 | 1033/1297 |
-| nsc | 956.02 | 765.22 | 1157.84 | 799.77 | 1190/1239 |
+| Vision | 458.72 | 660.07 | 469.38 | 590/590 | 37 |
+| Lens | 209.28 | 532.82 | 459.11 | 1276/1276 | 0 |
+| nsc | 837.50 | 1405.62 | 1008.03 | 972/972 | 19 |
 
-The hybrid GPU build finished sooner than C for Vision and nsc in this
-run. It took longer than the previous GPU executable on all four targets.
-The ordering for Vision varied between runs.
+GPU code generation improved on nsc CPU times in all three builds.
+The C compiler was faster on all three full builds.
 
-In a separate five-run self-build comparison, standalone GPU took 1143.60 ms,
-standalone CPU took 1610.91 ms and C took 915.09 ms. The standalone image
-contained all 949 reachable functions and 19 linked shader entries.
-
-### Earlier incremental measurements
+### Incremental measurements
 
 The session benchmark copies the projects to temporary directories,
 alternates one same-width numeric edit in an existing function, and
@@ -199,14 +201,14 @@ columns measure an immediate repeat with no changes.
 
 | Project | C edit | GPU session edit | C no-op | GPU session no-op |
 | --- | ---: | ---: | ---: | ---: |
-| Gen | 86.81 | 23.45 | 3.03 | 3.36 |
-| Vision | 452.18 | 60.71 | 3.07 | 2.74 |
-| Lens | 209.35 | 42.83 | 2.92 | 3.54 |
-| nsc | 804.01 | 73.05 | 2.98 | 2.66 |
+| Vision | 419.65 | 86.37 | 2.91 | 2.19 |
+| Lens | 208.13 | 40.75 | 2.94 | 2.95 |
+| nsc | 838.40 | 72.87 | 2.95 | 3.03 |
 
-These edit measurements exercise one dirty lane with a reusable host
-image. Changes requiring fresh type checking, MSL regeneration, or new
-function slots can cost substantially more.
+Each edit dispatches one function. Vision changes the number of
+constants and rebuilds the image directory. Lens and nsc patch the
+existing image. Changes requiring fresh type checking, shader translation
+or new function slots can cost substantially more.
 
 ## Design: GPU-friendly compilation pipeline
 

@@ -15,18 +15,20 @@ struct sem_unit {
     offsets: [i32],
     names: [str],
     web: [bool],
+    sdk_len: i32,
+    shader_start: i32,
     globals: i32,
     functions: i32,
     has_init: bool
 }
 
-fn sem_check(src: str, toks: [tok], count: i32, nodes: [node], roots: [i32], ends: [i32]) i32 {
+fn sem_check(sdk: i32, src: str, toks: [tok], count: i32, nodes: [node], roots: [i32], ends: [i32]) i32 {
     let rc = parse_declarations(src, toks, count, nodes, roots, ends)
     if parse_error_count() != 0 {
         print(`nsc parse error at linked line {parse_error_line()}: {parse_error_msg()}\n`)
         return -1
     }
-    let errors = check_program(src, toks, nodes, roots, rc)
+    let errors = tc_program(src, toks, nodes, roots, rc, sdk)
     if errors != 0 {
         for i in 0 to errors {
             if i == 6 { break }
@@ -55,7 +57,9 @@ fn sem_prepare(src: str, sdk_len: i32, link: bool) sem_unit {
     let nodes = [node](count + 128)
     let roots = [i32](count + 1)
     let ends = [i32](roots.len)
-    let rc = sem_check(src, toks, count, nodes, roots, ends)
+    let boundary = 0
+    if link { boundary = sdk_len }
+    let rc = sem_check(boundary, src, toks, count, nodes, roots, ends)
     if rc < 0 { return sem_unit {} }
     let init = ""
     let globals = 0
@@ -84,10 +88,35 @@ fn sem_prepare(src: str, sdk_len: i32, link: bool) sem_unit {
         init = init + assignment
     }
     let links = shader_links {}
-    if link { links = sl_lower(src, sdk_len, toks, count) }
+    if link {
+        let skip = sem_dead_sdk(toks, nodes, roots, ends, count, rc)
+        links = sl_lower(src, sdk_len, toks, count, skip)
+    }
     if init.len > 0 && link {
         links.src = links.src + "\nfn " + SEM_INIT + "() void {\n" + init + "}\n"
         functions = functions + 1
     }
-    return sem_unit { true, links.src, links.count, links.offsets, links.names, links.web, globals, functions, init.len > 0 }
+    return sem_unit { true, links.src, links.count, links.offsets, links.names, links.web, links.sdk_len, links.shader_start, globals, functions, init.len > 0 }
+}
+
+// Keep overloaded sets together so the bytecode indexer assigns stable
+// names. Source spans of unused library definitions need no GPU jobs.
+fn sem_dead_sdk(ts: [tok], nodes: [node], roots: [i32], ends: [i32], n: i32, rc: i32) [i32] {
+    let skip = [i32](n + 1)
+    let stop = [i32](p_nc + 1)
+    for j in 0 to rc { stop[roots[j]] = ends[j] }
+    for fid in 0 to tc_fn_count {
+        let f = tc_fns[fid]
+        if f.body_node < 0 || tc_queued[fid] != 0 { continue }
+        let tok_id = nodes[f.ast_node].tok
+        if tok_id <= 0 || ts[tok_id - 1].kind != TK_FN() { continue }
+        let cursor = tc_fn_heads[tc_bucket(f.name)] - 1
+        let keep = false
+        loop cursor >= 0 {
+            if tc_fns[cursor].name == f.name && tc_queued[cursor] != 0 { keep = true }
+            cursor = tc_fn_next[cursor] - 1
+        }
+        if !keep { skip[tok_id - 1] = stop[f.ast_node] }
+    }
+    return skip
 }
