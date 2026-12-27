@@ -12,7 +12,7 @@ use shader
 use block_ir
 use ncpu_ir
 
-// Per-lane NCPU_BUF_WORK arena layout (3456 words per active lane):
+// Per-lane NCPU_BUF_WORK arena layout (3536 words per active lane):
 //   [0    .. 1279] LOCALS  (256 * 5 words)
 //   [1280 .. 1663] VAL_STK (128 * 3 words)
 //   [1664 .. 2431] OP_STK  (128 * 6 words)
@@ -3084,6 +3084,13 @@ fn nk_prescan_body(ctx_in: nk_ctx, bopen: i32, bclose: i32) nk_ctx {
             continue
         }
         if tok.kind == NTOK_IDENT {
+            // Once allocation is known, only ref, do, match, async and
+            // await can affect the prescan. Length is part of the key.
+            if allocates != 0 && tok.tlen != 2 && tok.tlen != 3 && tok.tlen != 5 {
+                prev_punc_or_op = 0
+                cur = tok.next
+                continue
+            }
             let k = nk_key_span(tok.start, tok.tlen, total)
             if (k == NKEY_DO && nk_byte(tok.start, total) == 100) || k == NKEY_MATCH || k == NKEY_ASYNC || k == NKEY_AWAIT {
                 return nk_fail(ctx)
@@ -3095,7 +3102,7 @@ fn nk_prescan_body(ctx_in: nk_ctx, bopen: i32, bclose: i32) nk_ctx {
                     nk_wst(ctx.work_base, NK_OFF_REFS + ref_n, nk_key_span(tr.start, tr.tlen, total))
                     ref_n = ref_n + 1
                 }
-            } else {
+            } else if allocates == 0 {
                 let tnx = nk_next_tok(tok.next, bclose, total)
                 if tnx.kind == NTOK_PUNC {
                     let nch = nk_byte(tnx.start, total)

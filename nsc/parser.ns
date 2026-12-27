@@ -135,10 +135,6 @@ fn p_error(toks: [tok], msg: str) void {
     p_err_count = p_err_count + 1
 }
 
-fn mk_node(kind: i32, a: i32, b: i32, c: i32, d: i32, tok: i32, next: i32) node {
-    return node { kind, a, b, c, d, tok, next }
-}
-
 fn nd4(nodes: [node], kind: i32, a: i32, b: i32, c: i32, d: i32, tok: i32) i32 {
     if p_node_cap > 0 && p_nc >= p_node_cap {
         p_err_count = p_err_count + 1
@@ -148,7 +144,7 @@ fn nd4(nodes: [node], kind: i32, a: i32, b: i32, c: i32, d: i32, tok: i32) i32 {
         return p_node_cap - 1
     }
     let idx = p_nc
-    nodes[idx] = mk_node(kind, a, b, c, d, tok, -1)
+    nodes[idx] = node { kind, a, b, c, d, tok, -1 }
     p_nc = p_nc + 1
     return idx
 }
@@ -165,14 +161,9 @@ fn p_kind_at(toks: [tok], pos: i32) i32 {
     return TK_EOF()
 }
 
-fn p_kind(toks: [tok], n: i32) i32 {
-    let limit = p_tok_count
-    if n < limit {
-        limit = n
-    }
-    if p_pos >= 0 && p_pos < limit {
-        return toks[p_pos].kind
-    }
+fn p_kind(toks: [tok]) i32 {
+    let pos = p_pos
+    if pos >= 0 && pos < p_tok_count { return toks[pos].kind }
     return TK_EOF()
 }
 
@@ -180,14 +171,10 @@ fn p_advance() void {
     p_pos = p_pos + 1
 }
 
-fn p_skip_eol(toks: [tok], n: i32) void {
-    let limit = p_tok_count
-    if n < limit {
-        limit = n
-    }
-    loop p_pos < limit && toks[p_pos].kind == TK_EOL() {
-        p_pos = p_pos + 1
-    }
+fn p_skip_eol(toks: [tok]) void {
+    let pos = p_pos
+    loop pos < p_tok_count && toks[pos].kind == TK_EOL() { pos = pos + 1 }
+    if pos != p_pos { p_pos = pos }
 }
 
 fn p_skip_eol_from(toks: [tok], pos: i32) i32 {
@@ -199,7 +186,7 @@ fn p_skip_eol_from(toks: [tok], pos: i32) i32 {
 }
 
 fn p_expect(toks: [tok], kind: i32, msg: str) bool {
-    if p_kind(toks, p_tok_count) == kind {
+    if p_kind(toks) == kind {
         p_advance()
         return true
     }
@@ -359,7 +346,7 @@ fn p_parse_str_fmt(src: str, toks: [tok], nodes: [node], fmt_tok_idx: i32) i32 {
 // ---- lookaheads -----------------------------------------------------------
 // True if cursor is at `[` ... matching `]` immediately followed by `(`.
 fn p_bracket_ctor_ahead(toks: [tok]) bool {
-    if p_kind(toks, p_tok_count) != TK_LBRACKET() {
+    if p_kind(toks) != TK_LBRACKET() {
         return false
     }
     let i = p_pos + 1
@@ -396,7 +383,7 @@ fn p_named_desig_ahead(toks: [tok]) bool {
 
 // True if cursor is at `{ [EOL*] [ident [, ident]*] in`.
 fn p_trailing_block_ahead(toks: [tok]) bool {
-    if p_kind(toks, p_tok_count) != TK_LBRACE() {
+    if p_kind(toks) != TK_LBRACE() {
         return false
     }
     let i = p_skip_eol_from(toks, p_pos + 1)
@@ -446,12 +433,12 @@ fn p_ref_var_ahead(toks: [tok]) bool {
 fn p_type_label(src: str, toks: [tok], nodes: [node]) i32 {
     let start = p_pos
     let is_ref = 0
-    if p_kind(toks, p_tok_count) == TK_REF() {
+    if p_kind(toks) == TK_REF() {
         is_ref = 1
         p_advance()
     }
 
-    let k = p_kind(toks, p_tok_count)
+    let k = p_kind(toks)
 
     // set[T]
     if k == TK_IDENT() && p_tok_eq(src, toks, p_pos, "set") && p_kind_at(toks, p_pos + 1) == TK_LBRACKET() {
@@ -468,7 +455,7 @@ fn p_type_label(src: str, toks: [tok], nodes: [node]) i32 {
         let tok_i = p_pos
         p_advance()
         let first = p_type_label(src, toks, nodes)
-        if p_kind(toks, p_tok_count) == TK_COLON() {
+        if p_kind(toks) == TK_COLON() {
             p_advance()
             let val_ty = p_type_label(src, toks, nodes)
             p_expect(toks, TK_RBRACKET(), "expected ']' after dict type")
@@ -482,10 +469,10 @@ fn p_type_label(src: str, toks: [tok], nodes: [node]) i32 {
     if k == TK_LPAREN() {
         let tok_i = p_pos
         p_advance()
-        p_skip_eol(toks, p_tok_count)
+        p_skip_eol(toks)
         let first = -1
         let prev = -1
-        loop p_kind(toks, p_tok_count) != TK_RPAREN() && p_kind(toks, p_tok_count) != TK_EOF() {
+        loop p_kind(toks) != TK_RPAREN() && p_kind(toks) != TK_EOF() {
             let before = p_pos
             let pt = p_type_label(src, toks, nodes)
             if first < 0 {
@@ -494,10 +481,10 @@ fn p_type_label(src: str, toks: [tok], nodes: [node]) i32 {
                 nodes[prev].next = pt
             }
             prev = pt
-            p_skip_eol(toks, p_tok_count)
-            if p_kind(toks, p_tok_count) == TK_COMMA() {
+            p_skip_eol(toks)
+            if p_kind(toks) == TK_COMMA() {
                 p_advance()
-                p_skip_eol(toks, p_tok_count)
+                p_skip_eol(toks)
             } else if p_pos == before {
                 p_advance()
                 break
@@ -507,7 +494,7 @@ fn p_type_label(src: str, toks: [tok], nodes: [node]) i32 {
         }
         p_expect(toks, TK_RPAREN(), "expected ')' in function type")
         let ret = -1
-        let rk = p_kind(toks, p_tok_count)
+        let rk = p_kind(toks)
         if rk == TK_ARROW() || rk == TK_TO() {
             p_advance()
             ret = p_type_label(src, toks, nodes)
@@ -531,16 +518,16 @@ fn p_type_label(src: str, toks: [tok], nodes: [node]) i32 {
 fn p_parse_block_expr(src: str, toks: [tok], nodes: [node]) i32 {
     let tok_i = p_pos
     p_expect(toks, TK_LBRACE(), "expected '{'")
-    p_skip_eol(toks, p_tok_count)
+    p_skip_eol(toks)
 
     let first_p = -1
     let prev_p = -1
     let pcount = 0
-    loop p_kind(toks, p_tok_count) == TK_IDENT() {
+    loop p_kind(toks) == TK_IDENT() {
         let name_tok = p_pos
         p_advance()
         let ty = -1
-        if p_kind(toks, p_tok_count) == TK_COLON() {
+        if p_kind(toks) == TK_COLON() {
             p_advance()
             ty = p_type_label(src, toks, nodes)
         }
@@ -552,29 +539,29 @@ fn p_parse_block_expr(src: str, toks: [tok], nodes: [node]) i32 {
         }
         prev_p = pn
         pcount = pcount + 1
-        p_skip_eol(toks, p_tok_count)
-        if p_kind(toks, p_tok_count) == TK_COMMA() {
+        p_skip_eol(toks)
+        if p_kind(toks) == TK_COMMA() {
             p_advance()
-            p_skip_eol(toks, p_tok_count)
+            p_skip_eol(toks)
         } else {
             break
         }
     }
 
     let ret = -1
-    if p_kind(toks, p_tok_count) == TK_ARROW() {
+    if p_kind(toks) == TK_ARROW() {
         p_advance()
         ret = p_type_label(src, toks, nodes)
-        p_skip_eol(toks, p_tok_count)
+        p_skip_eol(toks)
     }
 
     p_expect(toks, TK_IN(), "expected 'in' in block expression")
-    p_skip_eol(toks, p_tok_count)
+    p_skip_eol(toks)
 
     let first_s = -1
     let prev_s = -1
     let scount = 0
-    loop p_kind(toks, p_tok_count) != TK_RBRACE() && p_kind(toks, p_tok_count) != TK_EOF() {
+    loop p_kind(toks) != TK_RBRACE() && p_kind(toks) != TK_EOF() {
         let before = p_pos
         let s = p_stmt(src, toks, p_tok_count, nodes)
         if first_s < 0 {
@@ -584,7 +571,7 @@ fn p_parse_block_expr(src: str, toks: [tok], nodes: [node]) i32 {
         }
         prev_s = s
         scount = scount + 1
-        p_skip_eol(toks, p_tok_count)
+        p_skip_eol(toks)
         if p_pos == before {
             p_advance()
         }
@@ -598,17 +585,17 @@ fn p_parse_block_expr(src: str, toks: [tok], nodes: [node]) i32 {
 fn p_desig(src: str, toks: [tok], nodes: [node], name_nd: i32) i32 {
     let name_tok = nodes[name_nd].tok
     p_advance() // consume '{'
-    p_skip_eol(toks, p_tok_count)
+    p_skip_eol(toks)
 
     let first = -1
     let prev = -1
     let count = 0
     let mode = 0 // 1 = named, 2 = positional
 
-    loop p_kind(toks, p_tok_count) != TK_RBRACE() && p_kind(toks, p_tok_count) != TK_EOF() {
+    loop p_kind(toks) != TK_RBRACE() && p_kind(toks) != TK_EOF() {
         let before = p_pos
         let fi = -1
-        if p_kind(toks, p_tok_count) == TK_IDENT() && p_kind_at(toks, p_pos + 1) == TK_COLON() {
+        if p_kind(toks) == TK_IDENT() && p_kind_at(toks, p_pos + 1) == TK_COLON() {
             if mode == 2 {
                 p_error(toks, "cannot mix positional and named fields")
             }
@@ -634,10 +621,10 @@ fn p_desig(src: str, toks: [tok], nodes: [node], name_nd: i32) i32 {
         }
         prev = fi
         count = count + 1
-        p_skip_eol(toks, p_tok_count)
-        if p_kind(toks, p_tok_count) == TK_COMMA() {
+        p_skip_eol(toks)
+        if p_kind(toks) == TK_COMMA() {
             p_advance()
-            p_skip_eol(toks, p_tok_count)
+            p_skip_eol(toks)
         } else if p_pos == before {
             p_advance()
             break
@@ -662,11 +649,11 @@ fn p_call(src: str, toks: [tok], n: i32, nodes: [node], callee: i32) i32 {
     let first = -1
     let prev = -1
     let count = 0
-    p_skip_eol(toks, p_tok_count)
-    loop p_kind(toks, p_tok_count) != TK_RPAREN() && p_kind(toks, p_tok_count) != TK_EOF() {
+    p_skip_eol(toks)
+    loop p_kind(toks) != TK_RPAREN() && p_kind(toks) != TK_EOF() {
         let before = p_pos
         let arg = -1
-        if is_print && p_kind(toks, p_tok_count) == TK_STR() {
+        if is_print && p_kind(toks) == TK_STR() {
             let next_k = p_kind_at(toks, p_pos + 1)
             if (next_k == TK_RPAREN() || next_k == TK_COMMA()) && p_str_has_interp(src, toks[p_pos]) {
                 let st_idx = p_pos
@@ -685,10 +672,10 @@ fn p_call(src: str, toks: [tok], n: i32, nodes: [node], callee: i32) i32 {
         }
         prev = arg
         count = count + 1
-        p_skip_eol(toks, p_tok_count)
-        if p_kind(toks, p_tok_count) == TK_COMMA() {
+        p_skip_eol(toks)
+        if p_kind(toks) == TK_COMMA() {
             p_advance()
-            p_skip_eol(toks, p_tok_count)
+            p_skip_eol(toks)
         } else if p_pos == before {
             p_advance()
             break
@@ -714,8 +701,8 @@ fn p_call(src: str, toks: [tok], n: i32, nodes: [node], callee: i32) i32 {
 
 // ---- expression grammar (Pratt precedence climbing) -----------------------
 fn p_primary(src: str, toks: [tok], n: i32, nodes: [node]) i32 {
-    p_skip_eol(toks, p_tok_count)
-    let k = p_kind(toks, p_tok_count)
+    p_skip_eol(toks)
+    let k = p_kind(toks)
     let pos = p_pos
 
     if k == TK_INT() { p_advance(); return nd(nodes, NK_INT(), 0, 0, 0, pos) }
@@ -728,9 +715,9 @@ fn p_primary(src: str, toks: [tok], n: i32, nodes: [node]) i32 {
 
     if k == TK_LPAREN() {
         p_advance()
-        p_skip_eol(toks, p_tok_count)
+        p_skip_eol(toks)
         let inner = p_expr_prec(src, toks, nodes, 1, true)
-        p_skip_eol(toks, p_tok_count)
+        p_skip_eol(toks)
         p_expect(toks, TK_RPAREN(), "expected ')'")
         return inner
     }
@@ -744,11 +731,11 @@ fn p_primary(src: str, toks: [tok], n: i32, nodes: [node]) i32 {
             return nd(nodes, NK_CONTAINER_CTOR(), ty, count_expr, 0, pos)
         }
         p_advance() // '['
-        p_skip_eol(toks, p_tok_count)
+        p_skip_eol(toks)
         let first = -1
         let prev = -1
         let count = 0
-        loop p_kind(toks, p_tok_count) != TK_RBRACKET() && p_kind(toks, p_tok_count) != TK_EOF() {
+        loop p_kind(toks) != TK_RBRACKET() && p_kind(toks) != TK_EOF() {
             let before = p_pos
             let elem = p_expr_prec(src, toks, nodes, 1, true)
             if first < 0 {
@@ -758,10 +745,10 @@ fn p_primary(src: str, toks: [tok], n: i32, nodes: [node]) i32 {
             }
             prev = elem
             count = count + 1
-            p_skip_eol(toks, p_tok_count)
-            if p_kind(toks, p_tok_count) == TK_COMMA() {
+            p_skip_eol(toks)
+            if p_kind(toks) == TK_COMMA() {
                 p_advance()
-                p_skip_eol(toks, p_tok_count)
+                p_skip_eol(toks)
             } else if p_pos == before {
                 p_advance()
                 break
@@ -805,7 +792,7 @@ fn p_primary(src: str, toks: [tok], n: i32, nodes: [node]) i32 {
 fn p_postfix(src: str, toks: [tok], nodes: [node], allow_struct_lit: bool) i32 {
     let left = p_primary(src, toks, p_tok_count, nodes)
     loop p_pos < p_tok_count {
-        let k = p_kind(toks, p_tok_count)
+        let k = p_kind(toks)
         if k == TK_LPAREN() {
             left = p_call(src, toks, p_tok_count, nodes, left)
             continue
@@ -821,7 +808,7 @@ fn p_postfix(src: str, toks: [tok], nodes: [node], allow_struct_lit: bool) i32 {
         if k == TK_DOT() {
             p_advance()
             let field_tok = p_pos
-            if p_kind(toks, p_tok_count) == TK_IDENT() {
+            if p_kind(toks) == TK_IDENT() {
                 p_advance()
             } else {
                 p_error(toks, "expected field name after '.'")
@@ -845,8 +832,8 @@ fn p_unary(src: str, toks: [tok], n: i32, nodes: [node]) i32 {
 }
 
 fn p_unary_mode(src: str, toks: [tok], nodes: [node], allow_struct_lit: bool) i32 {
-    p_skip_eol(toks, p_tok_count)
-    let k = p_kind(toks, p_tok_count)
+    p_skip_eol(toks)
+    let k = p_kind(toks)
     let pos = p_pos
 
     if k == TK_NOT() || k == TK_BIT_NOT() || k == TK_REF() || k == TK_AWAIT() {
@@ -866,7 +853,7 @@ fn p_unary_mode(src: str, toks: [tok], nodes: [node], allow_struct_lit: bool) i3
 
 fn p_cast(src: str, toks: [tok], nodes: [node], allow_struct_lit: bool) i32 {
     let left = p_unary_mode(src, toks, nodes, allow_struct_lit)
-    loop p_kind(toks, p_tok_count) == TK_AS() {
+    loop p_kind(toks) == TK_AS() {
         let as_tok = p_pos
         p_advance()
         let ty = p_type_label(src, toks, nodes)
@@ -901,7 +888,7 @@ fn p_expr_prec(src: str, toks: [tok], nodes: [node], min_prec: i32, allow_struct
         let op = p_pos
         p_advance()
         // Allow trailing binary operator line continuation.
-        p_skip_eol(toks, p_tok_count)
+        p_skip_eol(toks)
         let next_min = prec + 1
         if prec == 1 {
             next_min = prec
@@ -922,15 +909,15 @@ fn p_expr(src: str, toks: [tok], n: i32, nodes: [node]) i32 {
 
 // ---- statement grammar ----------------------------------------------------
 fn p_block(src: str, toks: [tok], nodes: [node]) i32 {
-    p_skip_eol(toks, p_tok_count)
+    p_skip_eol(toks)
     let lbr = p_pos
     p_expect(toks, TK_LBRACE(), "expected '{'")
-    p_skip_eol(toks, p_tok_count)
+    p_skip_eol(toks)
 
     let first = -1
     let prev = -1
     let count = 0
-    loop p_kind(toks, p_tok_count) != TK_RBRACE() && p_kind(toks, p_tok_count) != TK_EOF() {
+    loop p_kind(toks) != TK_RBRACE() && p_kind(toks) != TK_EOF() {
         let before = p_pos
         let s = p_stmt(src, toks, p_tok_count, nodes)
         if first < 0 {
@@ -940,7 +927,7 @@ fn p_block(src: str, toks: [tok], nodes: [node]) i32 {
         }
         prev = s
         count = count + 1
-        p_skip_eol(toks, p_tok_count)
+        p_skip_eol(toks)
         if p_pos == before {
             p_advance()
         }
@@ -958,8 +945,8 @@ fn p_if_stmt(src: str, toks: [tok], nodes: [node]) i32 {
     let peek_else = p_skip_eol_from(toks, p_pos)
     if p_kind_at(toks, peek_else) == TK_ELSE() {
         p_pos = peek_else + 1
-        p_skip_eol(toks, p_tok_count)
-        if p_kind(toks, p_tok_count) == TK_IF() {
+        p_skip_eol(toks)
+        if p_kind(toks) == TK_IF() {
             else_nd = p_if_stmt(src, toks, nodes)
         } else {
             else_nd = p_block(src, toks, nodes)
@@ -969,25 +956,25 @@ fn p_if_stmt(src: str, toks: [tok], nodes: [node]) i32 {
 }
 
 fn p_var_stmt(src: str, toks: [tok], nodes: [node]) i32 {
-    let kw = p_kind(toks, p_tok_count)
+    let kw = p_kind(toks)
     let is_ref = 0
     if kw == TK_REF() {
         is_ref = 1
     }
     p_advance() // let / lit / ref
     let name = p_pos
-    if p_kind(toks, p_tok_count) == TK_IDENT() {
+    if p_kind(toks) == TK_IDENT() {
         p_advance()
     } else {
         p_error(toks, "expected variable name")
     }
     let ty = -1
-    if p_kind(toks, p_tok_count) == TK_COLON() {
+    if p_kind(toks) == TK_COLON() {
         p_advance()
         ty = p_type_label(src, toks, nodes)
     }
     let val = -1
-    if p_kind(toks, p_tok_count) == TK_ASSIGN() {
+    if p_kind(toks) == TK_ASSIGN() {
         p_advance()
         val = p_expr_prec(src, toks, nodes, 1, true)
     } else if kw == TK_LIT() {
@@ -1003,8 +990,8 @@ fn p_var_stmt(src: str, toks: [tok], nodes: [node]) i32 {
 }
 
 fn p_stmt(src: str, toks: [tok], n: i32, nodes: [node]) i32 {
-    p_skip_eol(toks, p_tok_count)
-    let k = p_kind(toks, p_tok_count)
+    p_skip_eol(toks)
+    let k = p_kind(toks)
 
     if k == TK_LBRACE() {
         return p_block(src, toks, nodes)
@@ -1039,7 +1026,7 @@ fn p_stmt(src: str, toks: [tok], n: i32, nodes: [node]) i32 {
         let for_tok = p_pos
         p_advance()
         let var_tok = p_pos
-        if p_kind(toks, p_tok_count) == TK_IDENT() {
+        if p_kind(toks) == TK_IDENT() {
             p_advance()
         } else {
             p_error(toks, "expected loop variable name")
@@ -1047,7 +1034,7 @@ fn p_stmt(src: str, toks: [tok], n: i32, nodes: [node]) i32 {
         p_expect(toks, TK_IN(), "expected 'in' in for statement")
         let from_e = p_expr_prec(src, toks, nodes, 1, false)
         let to_e = -1
-        if p_kind(toks, p_tok_count) == TK_TO() {
+        if p_kind(toks) == TK_TO() {
             p_advance()
             to_e = p_expr_prec(src, toks, nodes, 1, false)
         }
@@ -1058,7 +1045,7 @@ fn p_stmt(src: str, toks: [tok], n: i32, nodes: [node]) i32 {
     if k == TK_RETURN() {
         let ret_tok = p_pos
         p_advance()
-        let nk = p_kind(toks, p_tok_count)
+        let nk = p_kind(toks)
         if nk == TK_EOL() || nk == TK_RBRACE() || nk == TK_EOF() {
             return nd(nodes, NK_RETURN(), -1, 0, 0, ret_tok)
         }
@@ -1092,20 +1079,20 @@ fn p_stmt(src: str, toks: [tok], n: i32, nodes: [node]) i32 {
 // ---- top-level declaration grammar ----------------------------------------
 fn p_param(src: str, toks: [tok], nodes: [node]) i32 {
     let name_tok = p_pos
-    if p_kind(toks, p_tok_count) == TK_IDENT() {
+    if p_kind(toks) == TK_IDENT() {
         p_advance()
     } else {
         p_error(toks, "expected parameter or field name")
     }
     let ty = -1
-    if p_kind(toks, p_tok_count) == TK_COLON() {
+    if p_kind(toks) == TK_COLON() {
         p_advance()
         ty = p_type_label(src, toks, nodes)
     } else {
         p_error(toks, "expected ':' after parameter or field name")
     }
     let def_val = -1
-    if p_kind(toks, p_tok_count) == TK_ASSIGN() {
+    if p_kind(toks) == TK_ASSIGN() {
         p_advance()
         def_val = p_expr_prec(src, toks, nodes, 1, true)
     }
@@ -1113,7 +1100,7 @@ fn p_param(src: str, toks: [tok], nodes: [node]) i32 {
 }
 
 fn p_opt_ret_type(src: str, toks: [tok], nodes: [node]) i32 {
-    if p_kind(toks, p_tok_count) == TK_COLON() {
+    if p_kind(toks) == TK_COLON() {
         p_advance()
         return p_type_label(src, toks, nodes)
     }
@@ -1125,7 +1112,7 @@ fn p_opt_ret_type(src: str, toks: [tok], nodes: [node]) i32 {
 
 fn p_fn_decl(src: str, toks: [tok], nodes: [node], is_ref: bool) i32 {
     p_advance() // 'fn'
-    if p_kind(toks, p_tok_count) == TK_OPS() {
+    if p_kind(toks) == TK_OPS() {
         p_advance() // 'ops'
         p_expect(toks, TK_LPAREN(), "expected '(' after 'ops'")
         let op_tok = p_pos
@@ -1136,13 +1123,13 @@ fn p_fn_decl(src: str, toks: [tok], nodes: [node], is_ref: bool) i32 {
         }
         p_expect(toks, TK_RPAREN(), "expected ')' after operator symbol")
         p_expect(toks, TK_LPAREN(), "expected '(' for operator parameters")
-        p_skip_eol(toks, p_tok_count)
+        p_skip_eol(toks)
         let lhs = p_param(src, toks, nodes)
         p_expect(toks, TK_COMMA(), "expected ',' between operator parameters")
-        p_skip_eol(toks, p_tok_count)
+        p_skip_eol(toks)
         let rhs = p_param(src, toks, nodes)
         nodes[lhs].next = rhs
-        p_skip_eol(toks, p_tok_count)
+        p_skip_eol(toks)
         p_expect(toks, TK_RPAREN(), "expected ')' after operator parameters")
         let ret = p_opt_ret_type(src, toks, nodes)
         let body = -1
@@ -1153,17 +1140,17 @@ fn p_fn_decl(src: str, toks: [tok], nodes: [node], is_ref: bool) i32 {
     }
 
     let name_tok = p_pos
-    if p_kind(toks, p_tok_count) == TK_IDENT() {
+    if p_kind(toks) == TK_IDENT() {
         p_advance()
     } else {
         p_error(toks, "expected function name")
     }
     p_expect(toks, TK_LPAREN(), "expected '(' after function name")
-    p_skip_eol(toks, p_tok_count)
+    p_skip_eol(toks)
 
     let first_p = -1
     let prev_p = -1
-    loop p_kind(toks, p_tok_count) != TK_RPAREN() && p_kind(toks, p_tok_count) != TK_EOF() {
+    loop p_kind(toks) != TK_RPAREN() && p_kind(toks) != TK_EOF() {
         let before = p_pos
         let pn = p_param(src, toks, nodes)
         if first_p < 0 {
@@ -1172,10 +1159,10 @@ fn p_fn_decl(src: str, toks: [tok], nodes: [node], is_ref: bool) i32 {
             nodes[prev_p].next = pn
         }
         prev_p = pn
-        p_skip_eol(toks, p_tok_count)
-        if p_kind(toks, p_tok_count) == TK_COMMA() {
+        p_skip_eol(toks)
+        if p_kind(toks) == TK_COMMA() {
             p_advance()
-            p_skip_eol(toks, p_tok_count)
+            p_skip_eol(toks)
         } else if p_pos == before {
             p_advance()
             break
@@ -1195,18 +1182,18 @@ fn p_fn_decl(src: str, toks: [tok], nodes: [node], is_ref: bool) i32 {
 fn p_struct_decl(src: str, toks: [tok], nodes: [node]) i32 {
     p_advance() // 'struct'
     let name_tok = p_pos
-    if p_kind(toks, p_tok_count) == TK_IDENT() {
+    if p_kind(toks) == TK_IDENT() {
         p_advance()
     } else {
         p_error(toks, "expected struct name")
     }
     p_expect(toks, TK_LBRACE(), "expected '{' after struct name")
-    p_skip_eol(toks, p_tok_count)
+    p_skip_eol(toks)
 
     let first = -1
     let prev = -1
     let count = 0
-    loop p_kind(toks, p_tok_count) != TK_RBRACE() && p_kind(toks, p_tok_count) != TK_EOF() {
+    loop p_kind(toks) != TK_RBRACE() && p_kind(toks) != TK_EOF() {
         let before = p_pos
         let fld = p_param(src, toks, nodes)
         if first < 0 {
@@ -1216,10 +1203,10 @@ fn p_struct_decl(src: str, toks: [tok], nodes: [node]) i32 {
         }
         prev = fld
         count = count + 1
-        p_skip_eol(toks, p_tok_count)
-        if p_kind(toks, p_tok_count) == TK_COMMA() {
+        p_skip_eol(toks)
+        if p_kind(toks) == TK_COMMA() {
             p_advance()
-            p_skip_eol(toks, p_tok_count)
+            p_skip_eol(toks)
         } else if p_pos == before {
             p_advance()
             break
@@ -1234,37 +1221,37 @@ fn p_struct_decl(src: str, toks: [tok], nodes: [node]) i32 {
 fn p_enum_decl(src: str, toks: [tok], nodes: [node]) i32 {
     p_advance() // 'enum'
     let name_tok = p_pos
-    if p_kind(toks, p_tok_count) == TK_IDENT() {
+    if p_kind(toks) == TK_IDENT() {
         p_advance()
     } else {
         p_error(toks, "expected enum name")
     }
     let under_tok = -1
-    if p_kind(toks, p_tok_count) == TK_COLON() {
+    if p_kind(toks) == TK_COLON() {
         p_advance()
         under_tok = p_pos
-        if p_kind(toks, p_tok_count) == TK_TYPE() || p_kind(toks, p_tok_count) == TK_IDENT() {
+        if p_kind(toks) == TK_TYPE() || p_kind(toks) == TK_IDENT() {
             p_advance()
         } else {
             p_error(toks, "expected underlying integer type for enum")
         }
     }
     p_expect(toks, TK_LBRACE(), "expected '{' after enum name")
-    p_skip_eol(toks, p_tok_count)
+    p_skip_eol(toks)
 
     let first = -1
     let prev = -1
     let count = 0
-    loop p_kind(toks, p_tok_count) != TK_RBRACE() && p_kind(toks, p_tok_count) != TK_EOF() {
+    loop p_kind(toks) != TK_RBRACE() && p_kind(toks) != TK_EOF() {
         let before = p_pos
         let mname = p_pos
-        if p_kind(toks, p_tok_count) == TK_IDENT() {
+        if p_kind(toks) == TK_IDENT() {
             p_advance()
         } else {
             p_error(toks, "expected enum member name")
         }
         let mval = -1
-        if p_kind(toks, p_tok_count) == TK_ASSIGN() {
+        if p_kind(toks) == TK_ASSIGN() {
             p_advance()
             mval = p_expr_prec(src, toks, nodes, 1, true)
         }
@@ -1276,10 +1263,10 @@ fn p_enum_decl(src: str, toks: [tok], nodes: [node]) i32 {
         }
         prev = mn
         count = count + 1
-        p_skip_eol(toks, p_tok_count)
-        if p_kind(toks, p_tok_count) == TK_COMMA() {
+        p_skip_eol(toks)
+        if p_kind(toks) == TK_COMMA() {
             p_advance()
-            p_skip_eol(toks, p_tok_count)
+            p_skip_eol(toks)
         } else if p_pos == before {
             p_advance()
             break
@@ -1294,7 +1281,7 @@ fn p_enum_decl(src: str, toks: [tok], nodes: [node]) i32 {
 fn p_type_def(src: str, toks: [tok], nodes: [node]) i32 {
     p_advance() // 'type'
     let name_tok = p_pos
-    if p_kind(toks, p_tok_count) == TK_IDENT() {
+    if p_kind(toks) == TK_IDENT() {
         p_advance()
     } else {
         p_error(toks, "expected type alias name")
@@ -1303,7 +1290,7 @@ fn p_type_def(src: str, toks: [tok], nodes: [node]) i32 {
     let first = p_type_label(src, toks, nodes)
     let prev = first
     let count = 1
-    loop p_kind(toks, p_tok_count) == TK_BITWISE() && p_tok_eq(src, toks, p_pos, "|") {
+    loop p_kind(toks) == TK_BITWISE() && p_tok_eq(src, toks, p_pos, "|") {
         p_advance()
         let next_ty = p_type_label(src, toks, nodes)
         nodes[prev].next = next_ty
@@ -1328,13 +1315,13 @@ fn p_fn_prefix_ahead(toks: [tok]) bool {
 }
 
 fn p_top_stmt(src: str, toks: [tok], nodes: [node]) i32 {
-    p_skip_eol(toks, p_tok_count)
-    let k = p_kind(toks, p_tok_count)
+    p_skip_eol(toks)
+    let k = p_kind(toks)
 
     if k == TK_USE() {
         p_advance()
         let name_tok = p_pos
-        if p_kind(toks, p_tok_count) == TK_IDENT() {
+        if p_kind(toks) == TK_IDENT() {
             p_advance()
         } else {
             p_error(toks, "expected module name after 'use'")
@@ -1345,7 +1332,7 @@ fn p_top_stmt(src: str, toks: [tok], nodes: [node]) i32 {
     if k == TK_MOD() {
         p_advance()
         let name_tok = p_pos
-        if p_kind(toks, p_tok_count) == TK_IDENT() {
+        if p_kind(toks) == TK_IDENT() {
             p_advance()
         } else {
             p_error(toks, "expected module name after 'mod'")
@@ -1371,11 +1358,11 @@ fn p_top_stmt(src: str, toks: [tok], nodes: [node]) i32 {
 
     if p_fn_prefix_ahead(toks) {
         let is_ref = false
-        if p_kind(toks, p_tok_count) == TK_REF() {
+        if p_kind(toks) == TK_REF() {
             is_ref = true
             p_advance()
         }
-        if p_kind(toks, p_tok_count) == TK_ASYNC() {
+        if p_kind(toks) == TK_ASYNC() {
             p_advance()
         }
         return p_fn_decl(src, toks, nodes, is_ref)
@@ -1401,8 +1388,8 @@ fn parse_declarations(src: str, toks: [tok], n: i32, nodes: [node], roots: [i32]
     }
     let rc = 0
     let rcap = roots.len
-    p_skip_eol(toks, p_tok_count)
-    loop p_kind(toks, p_tok_count) != TK_EOF() && rc < rcap {
+    p_skip_eol(toks)
+    loop p_kind(toks) != TK_EOF() && rc < rcap {
         let before = p_pos
         let s = p_top_stmt(src, toks, nodes)
         roots[rc] = s
@@ -1411,7 +1398,7 @@ fn parse_declarations(src: str, toks: [tok], n: i32, nodes: [node], roots: [i32]
             ends[rc] = last.start + last.len
         }
         rc = rc + 1
-        p_skip_eol(toks, p_tok_count)
+        p_skip_eol(toks)
         if p_pos == before {
             p_advance()
         }

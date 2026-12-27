@@ -39,7 +39,12 @@ fn bidx_pack_source(src: str) [i32] {
     let words_n = (src.len + 3) / 4
     if words_n < 1 { words_n = 1 }
     let out = [i32](words_n)
-    for w in 0 to words_n {
+    bidx_pack_into(src, out)
+    return out
+}
+
+fn bidx_pack_into(src: str, out: [i32]) void {
+    for w in 0 to out.len {
         let base = w * 4
         let b0 = bidx_byte(src, base)
         let b1 = bidx_byte(src, base + 1)
@@ -49,7 +54,6 @@ fn bidx_pack_source(src: str) [i32] {
         if hi >= 128 { hi = hi - 256 }
         out[w] = b0 + b1 * 256 + b2 * 65536 + hi * 16777216
     }
-    return out
 }
 
 fn bidx_skip_comment_or_str(src: str, pos: i32) i32 {

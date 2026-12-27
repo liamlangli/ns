@@ -4,6 +4,7 @@
 // benchmark driver for nsc.
 
 use std
+use task
 use os
 use block_ir
 use block_index
@@ -1314,11 +1315,24 @@ fn prj_cmd_compile(root: str, mode: str, hetero: bool) i32 {
 // ---- `nsc build [path|target]` --------------------------------------------
 // A submitted NSCPU job owns the shared source buffer until readback.
 // Build the shader dependency index on the host while that job executes.
-fn prj_compile_module(cg: prj_suite_cg, mode: str, need_shaders: bool, tms: [f64], shader_start: i32) shader_compile_result {
+fn prj_compile_module(cg: prj_suite_cg, mode: str, need_shaders: bool, tms: [f64], shader_start: i32, split: bool) shader_compile_result {
     let nm = cg.nm
     let reuse = inc_shader_hit(nm)
     let shaders = need_shaders && (nm.has_shaders || shader_start < nm.sdk_len) && !reuse
-    let pending = (reuse && inc_submitted) || (shaders && mode == "gpu" && ngpu_submit(nm, false))
+    let device = nm
+    let mixed = split && mode == "gpu" && nm.gpu_jobs < nm.job_count
+    if mixed {
+        // Each arena grows in lane order. The first worker owns the
+        // first word beyond the device prefix, including any unused capacity.
+        let limit = NJOB_HDR + nm.gpu_jobs * NJOB_STRIDE
+        device.total_work_words = nm.work_init[limit + 1] + 16
+        device.total_code_words = nm.work_init[limit + 3] + 16
+        device.total_const_words = nm.work_init[limit + 5] + 16
+        device.job_count = nm.gpu_jobs
+        device.work_init[0] = nm.gpu_jobs
+    }
+    let pending = (reuse && inc_submitted) || ((shaders || mixed) && mode == "gpu" && ngpu_submit(device, false))
+    if mixed { nm.work_init[0] = nm.job_count }
     inc_submitted = false
     let start = os_time_us()
     let sm = shader_module {}
@@ -1329,13 +1343,17 @@ fn prj_compile_module(cg: prj_suite_cg, mode: str, need_shaders: bool, tms: [f64
     let index_ms = ((os_time_us() - start) as f64) / 1000.0d
     let compiled = false
     if pending {
-        compiled = ngpu_finish(nm, cg.meta, cg.consts, cg.code)
+        let complete = !mixed || ncpu_compile_tail(nm, cg.meta, cg.consts, cg.code)
+        compiled = ngpu_finish(device, cg.meta, cg.consts, cg.code) && complete
         if compiled {
+            if mixed { tms[3] = (nm.job_count - nm.gpu_jobs) as f64 }
             tms[1] = ngpu_last_kernel_ms
             tms[2] = ngpu_last_total_ms
         }
     }
     if !compiled {
+        // The workers built host lookup slots after upload. Reset them for a full retry.
+        if mixed && pending { nidx_prepare_hashes(nm.tables, true) }
         compiled = nspl_compile_module(nm, mode, cg.meta, cg.consts, cg.code, tms, false)
     }
     if !compiled { return shader_compile_result {} }
@@ -1529,7 +1547,14 @@ fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override:
     }
     if standalone && !patched {
         sl_tracking = session
-        unit = sem_prepare(full_src, sdk_len, true)
+        if mode == "gpu" && !ngpu_ready {
+            // Device and pipeline setup are independent of semantic analysis.
+            let setup = dispatch(queue_worker) { in ngpu_init() }
+            unit = sem_prepare(full_src, sdk_len, true)
+            wait(setup)
+        } else {
+            unit = sem_prepare(full_src, sdk_len, true)
+        }
         sl_tracking = false
     }
     if standalone {
@@ -1550,6 +1575,7 @@ fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override:
         print(`nsc build (gpu) -> {out_path} gpu=true host=cached dispatched=1 shader_hit=true readback=lane wall={bbench_fmt2(ms)}ms\n`)
         return true
     }
+    let sem_done = os_time_us()
     let nm = inc_index(full_src, sdk_len, resident, patched, session, mode == "gpu")
     if standalone && !patched { nm = sl_reserve(nm, links) }
     let ti1 = os_time_us()
@@ -1567,11 +1593,12 @@ fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override:
         n_consts = [i32](nm.total_const_words)
         n_code = [i32](nm.total_code_words)
     }
-    let tms = [f64](3)
+    let tms = [f64](4)
     let cg = prj_suite_cg { nm, n_meta, n_consts, n_code }
     let shader_start = sdk_len
     if standalone { shader_start = links.shader_start }
-    let sh_res = prj_compile_module(cg, mode, true, tms, shader_start)
+    let sh_res = prj_compile_module(cg, mode, true, tms, shader_start, standalone && !session)
+    let image_start = os_time_us()
     if !sh_res.ok || !sh_res.parity_ok {
         print(`nsc build: nsc {mode} codegen or shader compilation failed for {tag}\n`)
         return false
@@ -1606,7 +1633,7 @@ fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override:
     if host_bytes.len == 0 { return false }
     let ts0 = os_time_us()
     let replaced = [i32](nm.job_count)
-    let sp = nspl_relocate(host_bytes, "merged.ns", nm, n_meta, n_consts, n_code, replaced)
+    let sp = nspl_relocate(host_bytes, "merged.ns", nm, n_meta, n_consts, n_code, replaced, standalone && !session)
     if !sp.ok || (standalone && sp.spliced_fns != sp.host_fns) {
         print(`nsc build: failed to splice .nsc image for {tag}\n`)
         return false
@@ -1623,15 +1650,25 @@ fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override:
         sl_previous = links
         inc_previous = inc_state { nm, sh_res, host_bytes, skip_txt, replaced, out_path, sp.bytes, n_meta, n_consts, n_code }
     }
-    let dispatched = nm.job_count
+    let worker_fns = tms[3] as i32
+    let dispatched = nm.job_count - worker_fns
     if nm.work_init[1] > 0 { dispatched = nm.work_init[1] }
+    if tms[2] <= 0.0d { dispatched = 0 }
     let ts1 = os_time_us()
     let splice_ms = ((ts1 - ts0) as f64) / 1000.0d
     let wall_ms = ((ts1 - t_wall0) as f64) / 1000.0d
 
     let c_ms = tms[0]
     if mode == "gpu" && tms[2] > 0.0d { c_ms = tms[2] }
-    print(`nsc build ({mode}) -> {out_path} ({sp.bytes.len} bytes): gpu={tms[2] > 0.0d} host={host_kind} dispatched={dispatched} shader_hit={inc_shader_hit(nm)} fns={nm.job_count} ncpu_ok={sp.ncpu_ok_fns} spliced={sp.spliced_fns}/{sp.host_fns} shaders={sh_res.entry_count} index={bbench_fmt2(idx_ms)}ms nsc_codegen={bbench_fmt2(c_ms)}ms (gpu_dispatch_to_sync={bbench_fmt2(tms[1])}ms) shader_compile={bbench_fmt2(sh_res.total_ms)}ms splice={bbench_fmt2(splice_ms)}ms wall={bbench_fmt2(wall_ms)}ms\n`)
+    if os_env("NSC_TIMINGS") == "1" {
+        let link_ms = ((ti0 - t_wall0) as f64) / 1000.0d
+        let front_ms = ((sem_done - ti0) as f64) / 1000.0d
+        let pack_ms = ((ti1 - sem_done) as f64) / 1000.0d
+        let compile_ms = ((image_start - ti1) as f64) / 1000.0d
+        let image_ms = ((ts1 - image_start) as f64) / 1000.0d
+        print(`nsc stages link={bbench_fmt2(link_ms)}ms frontend={bbench_fmt2(front_ms)}ms pack={bbench_fmt2(pack_ms)}ms compile={bbench_fmt2(compile_ms)}ms image={bbench_fmt2(image_ms)}ms\n`)
+    }
+    print(`nsc build ({mode}) -> {out_path} ({sp.bytes.len} bytes): gpu={tms[2] > 0.0d} host={host_kind} dispatched={dispatched} shader_hit={inc_shader_hit(nm)} fns={nm.job_count} ncpu_ok={sp.ncpu_ok_fns} spliced={sp.spliced_fns}/{sp.host_fns} shaders={sh_res.entry_count} worker_fns={worker_fns} index={bbench_fmt2(idx_ms)}ms nsc_codegen={bbench_fmt2(c_ms)}ms (gpu_dispatch_to_sync={bbench_fmt2(tms[1])}ms) shader_compile={bbench_fmt2(sh_res.total_ms)}ms splice={bbench_fmt2(splice_ms)}ms wall={bbench_fmt2(wall_ms)}ms\n`)
     return true
 }
 
@@ -1926,9 +1963,9 @@ fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, na
         let n_meta = [i32](nm.job_count * NMETA_STRIDE + 8)
         let n_consts = [i32](nm.total_const_words)
         let n_code = [i32](nm.total_code_words)
-        let tms = [f64](3)
+        let tms = [f64](4)
         let cg = prj_suite_cg { nm, n_meta, n_consts, n_code }
-        let sh_res = prj_compile_module(cg, mode, need_sh, tms, nm.sdk_len)
+        let sh_res = prj_compile_module(cg, mode, need_sh, tms, nm.sdk_len, false)
         if !sh_res.ok || !sh_res.parity_ok {
             if mode != "cpu" {
                 ngpu_shutdown()

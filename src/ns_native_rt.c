@@ -188,7 +188,7 @@ typedef struct ns_rt_arena {
 
 struct ns_rt_heap {
     uint8_t *mem;
-    uint32_t cap;
+    _Atomic uint32_t cap;
     uint32_t va_used;
     uint32_t va_limit;
     size_t reserve_bytes;
@@ -230,6 +230,10 @@ static ns_rt_heap ns_rt_default_heap = {
 
 static ns_rt_tls ns_rt_heap *ns_rt_tls_heap = NULL;
 static ns_rt_tls ns_rt_arena *ns_rt_tls_arena = NULL;
+
+// Most programs only ever use the default heap. After the first private
+// heap entry, all threads consult TLS, including nested scope callbacks.
+static atomic_int ns_rt_private_heaps;
 
 static inline ns_rt_heap *ns_rt_heap_current(void) {
     return ns_rt_tls_heap ? ns_rt_tls_heap : &ns_rt_default_heap;
@@ -346,6 +350,10 @@ static ns_rt_pos ns_rt_arena_effective_target(ns_rt_arena *a, ns_rt_pos target) 
     return ns_rt_arena_owned_target(a, target);
 }
 
+// Fixed slots never move while other threads access them. Keep the
+// growable tail under the heap lock.
+#define NS_RT_GLOBAL_SLOTS 512
+static _Atomic int64_t ns_rt_global_slots[NS_RT_GLOBAL_SLOTS];
 static int64_t *ns_rt_globals = NULL;
 static size_t ns_rt_global_capacity = 0;
 
@@ -686,6 +694,7 @@ ns_rt_heap *ns_rt_heap_create(size_t reserve_bytes) {
     h->reserve_bytes = reserve_bytes;
     h->va_limit = (uint32_t)(reserve_bytes > NS_RT_VA_LIMIT ? NS_RT_VA_LIMIT : reserve_bytes);
     h->ngranules = ngranules;
+    atomic_init(&h->cap, 0u);
     atomic_init(&h->epoch, 1u);
     h->persist_next_size = NS_RT_PERSIST_MIN_SLAB;
     h->refs = 1;
@@ -730,6 +739,7 @@ ns_rt_heap_guard ns_rt_heap_enter(ns_rt_heap *h) {
     g.prev_heap = ns_rt_tls_heap;
     g.prev_arena = ns_rt_tls_arena;
     if (!h) h = &ns_rt_default_heap;
+    if (h != &ns_rt_default_heap) atomic_store_explicit(&ns_rt_private_heaps, 1, memory_order_relaxed);
     ns_rt_tls_heap = h;
     if (h->is_default) {
         if (g.prev_heap && !g.prev_heap->is_default) {
@@ -816,6 +826,7 @@ void ns_rt_reset(void) {
 #ifndef _WIN32
     if (ns_rt_arena_key_ready) pthread_setspecific(ns_rt_arena_key, NULL);
 #endif
+    for (size_t i = 0; i < NS_RT_GLOBAL_SLOTS; ++i) atomic_store(&ns_rt_global_slots[i], 0);
     if (ns_rt_globals) memset(ns_rt_globals, 0, ns_rt_global_capacity * sizeof(*ns_rt_globals));
     memset(ns_rt_cb_slot, 0, sizeof(ns_rt_cb_slot));
     if (ns_rt_strcache) {
@@ -914,7 +925,10 @@ int64_t ns_rt_alloc_persist(int64_t size) {
     return (int64_t)addr;
 }
 
-static uint8_t *ns_rt_ptr(int64_t addr) {
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline, cold))
+#endif
+static uint8_t *ns_rt_ptr_slow(int64_t addr) {
     ns_rt_heap *h = ns_rt_heap_current();
     if (!h->mem) {
         ns_rt_heap_lock();
@@ -930,6 +944,15 @@ static uint8_t *ns_rt_ptr(int64_t addr) {
     fprintf(stderr, "ns_rt: bad address %lld\n", (long long)addr);
     abort();
     return NULL;
+}
+
+static inline uint8_t *ns_rt_ptr(int64_t addr) {
+    // A nonzero capacity publishes the stable base after reservation.
+    if (!atomic_load_explicit(&ns_rt_private_heaps, memory_order_relaxed) &&
+        (uint64_t)addr < atomic_load_explicit(&ns_rt_default_heap.cap, memory_order_acquire)) {
+        return ns_rt_default_heap.mem + (uint32_t)addr;
+    }
+    return ns_rt_ptr_slow(addr);
 }
 
 int64_t ns_rt_clone(int64_t src, int64_t size) {
@@ -1310,8 +1333,7 @@ int64_t ns_rt_scope_leave(int64_t mark, int64_t value, int64_t size) {
     return value;
 }
 
-int64_t ns_rt_load(int64_t addr, int64_t off, int64_t size) {
-    uint8_t *p = ns_rt_ptr(addr + off);
+static inline int64_t ns_rt_read_value(const uint8_t *p, int64_t size) {
     switch (size) {
     case 1: return (int64_t)(int8_t)p[0];
     case -1: return (int64_t)p[0];
@@ -1343,8 +1365,11 @@ int64_t ns_rt_load(int64_t addr, int64_t off, int64_t size) {
     }
 }
 
-void ns_rt_store(int64_t addr, int64_t off, int64_t val, int64_t size) {
-    uint8_t *p = ns_rt_ptr(addr + off);
+int64_t ns_rt_load(int64_t addr, int64_t off, int64_t size) {
+    return ns_rt_read_value(ns_rt_ptr(addr + off), size);
+}
+
+static inline void ns_rt_write_value(uint8_t *p, int64_t val, int64_t size) {
     switch (size) {
     case 1:
     case -1:
@@ -1363,6 +1388,10 @@ void ns_rt_store(int64_t addr, int64_t off, int64_t val, int64_t size) {
         memcpy(p, &v, 4);
     } break;
     }
+}
+
+void ns_rt_store(int64_t addr, int64_t off, int64_t val, int64_t size) {
+    ns_rt_write_value(ns_rt_ptr(addr + off), val, size);
 }
 
 void ns_rt_copy(int64_t dst, int64_t doff, int64_t src, int64_t size) {
@@ -1433,19 +1462,25 @@ int64_t ns_rt_array_new_persist(int64_t count, int64_t stride) {
     return ns_rt_array_new_impl(count, stride, 1);
 }
 
-static int32_t ns_rt_array_len(int64_t arr) {
-    return (int32_t)ns_rt_load(arr, 4, 4);
+// Strings and arrays have the same first two descriptor words. Resolve
+// the descriptor once, retaining signed bounds checks before each access.
+static inline uint32_t ns_rt_checked_data(int64_t arr, int64_t idx, const char *op) {
+    const uint8_t *desc = ns_rt_ptr(arr);
+    int32_t len;
+    memcpy(&len, desc + 4, sizeof(len));
+    if (idx < 0 || idx >= (int64_t)len) {
+        fprintf(stderr, "ns_rt: array %s oob %lld / %d\n", op, (long long)idx, len);
+        abort();
+    }
+    uint32_t data;
+    memcpy(&data, desc, sizeof(data));
+    return data;
 }
 
 void ns_rt_array_store(int64_t arr, int64_t idx, int64_t val, int64_t stride) {
-    int32_t len = ns_rt_array_len(arr);
-    if (idx < 0 || idx >= (int64_t)len) {
-        fprintf(stderr, "ns_rt: array store oob %lld / %d\n", (long long)idx, len);
-        abort();
-    }
-    uint32_t data = (uint32_t)ns_rt_load(arr, 0, -4);
+    uint32_t data = ns_rt_checked_data(arr, idx, "store");
     if (stride <= 8) {
-        ns_rt_store((int64_t)data, idx * stride, val, stride);
+        ns_rt_write_value(ns_rt_ptr((int64_t)data + idx * stride), val, stride);
     } else {
         int64_t dst = (int64_t)data + idx * stride;
         memcpy(ns_rt_ptr(dst), ns_rt_ptr(val), (size_t)stride);
@@ -1453,30 +1488,19 @@ void ns_rt_array_store(int64_t arr, int64_t idx, int64_t val, int64_t stride) {
 }
 
 int64_t ns_rt_array_slot(int64_t arr, int64_t idx, int64_t stride) {
-    int32_t len = ns_rt_array_len(arr);
-    if (idx < 0 || idx >= (int64_t)len) {
-        fprintf(stderr, "ns_rt: array slot oob %lld / %d\n", (long long)idx, len);
-        abort();
-    }
+    uint32_t data = ns_rt_checked_data(arr, idx, "slot");
     if (stride < 0) stride = -stride;
     if (stride <= 0) stride = 1;
-    uint32_t data = (uint32_t)ns_rt_load(arr, 0, -4);
     return (int64_t)data + idx * stride;
 }
 
 int64_t ns_rt_array_index(int64_t arr, int64_t idx, int64_t stride) {
-    int32_t len = ns_rt_array_len(arr);
-    if (idx < 0 || idx >= (int64_t)len) {
-        fprintf(stderr, "ns_rt: array index oob %lld / %d\n", (long long)idx, len);
-        abort();
-    }
-    uint32_t data = (uint32_t)ns_rt_load(arr, 0, -4);
+    uint32_t data = ns_rt_checked_data(arr, idx, "index");
+    // The UTF-8 lexer uses unsigned byte loads on every character.
+    if (stride == -1) return *ns_rt_ptr((int64_t)data + idx);
     int64_t step = stride;
     int64_t load_size = stride;
-    if (stride == -1) {
-        step = 1;
-        load_size = -1;
-    } else if (stride == -2) {
+    if (stride == -2) {
         step = 2;
         load_size = -2;
     } else if (stride == -4) {
@@ -1488,11 +1512,13 @@ int64_t ns_rt_array_index(int64_t arr, int64_t idx, int64_t stride) {
     }
     int64_t at = (int64_t)data + idx * step;
     if (step > 8) return at;
-    return ns_rt_load(at, 0, load_size);
+    return ns_rt_read_value(ns_rt_ptr(at), load_size);
 }
 
 int64_t ns_rt_gget(int64_t idx) {
     if (idx < 0) return 0;
+    if (idx < NS_RT_GLOBAL_SLOTS) return atomic_load(&ns_rt_global_slots[idx]);
+    idx -= NS_RT_GLOBAL_SLOTS;
     ns_rt_heap_lock();
     int64_t value = (uint64_t)idx < ns_rt_global_capacity ? ns_rt_globals[idx] : 0;
     ns_rt_heap_unlock();
@@ -1501,6 +1527,11 @@ int64_t ns_rt_gget(int64_t idx) {
 
 void ns_rt_gset(int64_t idx, int64_t val) {
     if (idx < 0) return;
+    if (idx < NS_RT_GLOBAL_SLOTS) {
+        atomic_store(&ns_rt_global_slots[idx], val);
+        return;
+    }
+    idx -= NS_RT_GLOBAL_SLOTS;
     ns_rt_heap_lock();
     if ((uint64_t)idx >= ns_rt_global_capacity) {
         if ((uint64_t)idx >= SIZE_MAX / sizeof(*ns_rt_globals)) abort();

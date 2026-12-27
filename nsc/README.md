@@ -172,22 +172,55 @@ The C image uses different code generation and is checked for a valid
 NSCPU header. Execution tests cover behavior separately. Set `OLD_NSC` to
 a previous launcher for an optional fourth series.
 Each JSON line includes the samples, median milliseconds and C/GPU time ratio.
-A ratio above one means the GPU path finished sooner.
+A ratio above one means the GPU path finished sooner. Set `NSC_TIMINGS=1`
+for per-stage medians. The five wall-clock intervals cover source linking,
+the frontend (including any wait for device setup), packing, code and shader
+generation, and image assembly through the atomic write. Process startup
+and shutdown are only in the end-to-end measurement.
+
+### Scheduling full builds
+
+Standalone `--gpu` builds start device setup during semantic analysis.
+For sources of at least 64 KiB, a worker packs input words and marks
+references to globals while the main thread indexes literals. The GPU
+builds its own symbol index. The CPU workers use separate host lookup slots.
+
+At 256 functions or more, the scheduler groups the largest bodies at
+the end of the job array. It tries thresholds of 1,024, 2,048 and 8,192
+bytes in order, accepting at most one fifth of all jobs. The GPU compiles
+the prefix (`dispatched`). Three CPU stripes, including the calling thread,
+run the same Nanoscript code generator used by `--cpu` on the suffix
+(`worker_fns`). Each has private scratch and writes disjoint code,
+constant and metadata ranges. This keeps long functions from delaying
+whole GPU workgroups. A failed split retries the complete job list.
+
+One-shot standalone builds relocate instructions in place. Sessions keep
+unmodified code for subsequent edits and retain all lanes on the device.
+Verification runs every function on both backends without splitting.
 
 ### Measurements on Apple M3
 
-Medians in milliseconds over five runs per target. Each build starts
-a fresh process and produces a complete NSCPU image. Native linking and
-WebAssembly packaging are outside the measurement.
+Medians in milliseconds over nine runs per target with `NSC_TIMINGS=1`.
+Each build starts a fresh process and produces a complete NSCPU image.
+The warm-up excludes first-time Metal pipeline compilation. Native linking
+and WebAssembly packaging are outside the measurement.
 
-| Project | C | nsc CPU | nsc GPU | Functions linked | Metal entries |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Vision | 458.72 | 660.07 | 469.38 | 590/590 | 37 |
-| Lens | 209.28 | 532.82 | 459.11 | 1276/1276 | 0 |
-| nsc | 837.50 | 1405.62 | 1008.03 | 972/972 | 19 |
+| Project | C | nsc CPU | nsc GPU | C/GPU | GPU wins | Functions linked | Metal entries |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Vision | 424.87 | 342.94 | 215.70 | 1.97× | 9/9 | 590/590 | 37 |
+| Lens | 221.37 | 277.76 | 178.34 | 1.24× | 8/9 | 1276/1276 | 0 |
+| nsc | 856.23 | 740.43 | 422.47 | 2.03× | 9/9 | 982/982 | 19 |
 
-GPU code generation improved on nsc CPU times in all three builds.
-The C compiler was faster on all three full builds.
+The frontend had the largest median duration on each target. Lens has
+no shader entries and the smallest lead. Its GPU times ranged from
+174 to 265 ms, with one run slower than C. Medians for individual stages
+below are computed independently and exclude launcher overhead.
+
+| Project | Link | Frontend | Pack | Code and shaders | Image | GPU jobs | CPU jobs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Vision | 6.38 | 75.60 | 23.92 | 71.08 | 26.77 | 697 | 157 |
+| Lens | 8.66 | 72.88 | 29.42 | 36.65 | 15.66 | 1180 | 154 |
+| nsc | 13.77 | 156.55 | 45.38 | 135.89 | 55.44 | 1170 | 152 |
 
 ### Incremental measurements
 
@@ -197,13 +230,14 @@ checks every resulting image against a fresh `--verify` build. It times
 the C CLI with its normal cache enabled and a running GPU session from
 request to completion, including IPC and output writes. The session's
 first build is excluded. Each C edit must change the output. The no-op
-columns measure an immediate repeat with no changes.
+columns measure an immediate repeat with no changes. Times are medians
+over five runs in milliseconds.
 
 | Project | C edit | GPU session edit | C no-op | GPU session no-op |
 | --- | ---: | ---: | ---: | ---: |
-| Vision | 419.65 | 86.37 | 2.91 | 2.19 |
-| Lens | 208.13 | 40.75 | 2.94 | 2.95 |
-| nsc | 838.40 | 72.87 | 2.95 | 3.03 |
+| Vision | 418.06 | 42.44 | 3.00 | 1.84 |
+| Lens | 213.48 | 17.41 | 2.89 | 2.10 |
+| nsc | 854.99 | 29.82 | 2.95 | 2.28 |
 
 Each edit dispatches one function. Vision changes the number of
 constants and rebuilds the image directory. Lens and nsc patch the

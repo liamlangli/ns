@@ -156,7 +156,8 @@ fn is_ident_start(c: i32) bool {
 }
 
 fn is_ident_follow(c: i32) bool {
-    return is_ident_start(c) || is_digit(c) || c == C_DOLLAR
+    return (c >= C_A && c <= C_Z) || (c >= C_UPPER_A && c <= C_UPPER_Z) ||
+        (c >= C_0 && c <= C_9) || c == C_UNDERSCORE || c == C_DOLLAR || c >= 128
 }
 
 fn is_space(c: i32) bool {
@@ -179,50 +180,73 @@ fn is_bin(c: i32) bool {
 // Resolve an identifier span to its keyword/type kind, or TK_IDENT otherwise.
 fn keyword_kind(src: str, start: i32, len: i32) i32 {
     if len < 2 || len > 8 { return TK_IDENT() }
-    let w = substr(src, start, len)
-    if w == "use" { return TK_USE() }
-    if w == "let" { return TK_LET() }
-    if w == "lit" { return TK_LIT() }
-    if w == "fn" { return TK_FN() }
-    if w == "struct" { return TK_STRUCT() }
-    if w == "enum" { return TK_ENUM() }
-    if w == "type" { return TK_TYPE_KW() }
-    if w == "return" { return TK_RETURN() }
-    if w == "if" { return TK_IF() }
-    if w == "else" { return TK_ELSE() }
-    if w == "for" { return TK_FOR() }
-    if w == "in" { return TK_IN() }
-    if w == "to" { return TK_TO() }
-    if w == "loop" { return TK_LOOP() }
-    if w == "do" { return TK_DO() }
-    if w == "break" { return TK_BREAK() }
-    if w == "continue" { return TK_CONTINUE() }
-    if w == "assert" { return TK_ASSERT() }
-    if w == "as" { return TK_AS() }
-    if w == "ops" { return TK_OPS() }
-    if w == "async" { return TK_ASYNC() }
-    if w == "await" { return TK_AWAIT() }
-    if w == "true" { return TK_TRUE() }
-    if w == "false" { return TK_FALSE() }
-    if w == "nil" { return TK_NIL() }
-    if w == "ref" { return TK_REF() }
-    if w == "mod" { return TK_MOD() }
-    if w == "match" { return TK_MATCH() }
-    if w == "i8" { return TK_TYPE() }
-    if w == "i16" { return TK_TYPE() }
-    if w == "i32" { return TK_TYPE() }
-    if w == "i64" { return TK_TYPE() }
-    if w == "u8" { return TK_TYPE() }
-    if w == "u16" { return TK_TYPE() }
-    if w == "u32" { return TK_TYPE() }
-    if w == "u64" { return TK_TYPE() }
-    if w == "f32" { return TK_TYPE() }
-    if w == "f64" { return TK_TYPE() }
-    if w == "fp4" { return TK_TYPE() }
-    if w == "bool" { return TK_TYPE() }
-    if w == "str" { return TK_TYPE() }
-    if w == "void" { return TK_TYPE() }
-    if w == "any" { return TK_TYPE() }
+    // Dispatch by width before comparing text. Most identifiers can be
+    // ruled out without allocating a substring.
+    let first = src[start] as i32
+    if len == 2 {
+        let key = first * 256 + (src[start + 1] as i32)
+        if key == 0x666e { return TK_FN() } // fn
+        if key == 0x6966 { return TK_IF() } // if
+        if key == 0x696e { return TK_IN() } // in
+        if key == 0x746f { return TK_TO() } // to
+        if key == 0x646f { return TK_DO() } // do
+        if key == 0x6173 { return TK_AS() } // as
+        if key == 0x6938 { return TK_TYPE() } // i8
+        if key == 0x7538 { return TK_TYPE() } // u8
+        return TK_IDENT()
+    }
+    if len == 3 {
+        let key = first * 256 + (src[start + 1] as i32)
+        key = key * 256 + (src[start + 2] as i32)
+        if key == 0x757365 { return TK_USE() } // use
+        if key == 0x6c6574 { return TK_LET() } // let
+        if key == 0x6c6974 { return TK_LIT() } // lit
+        if key == 0x666f72 { return TK_FOR() } // for
+        if key == 0x6f7073 { return TK_OPS() } // ops
+        if key == 0x6e696c { return TK_NIL() } // nil
+        if key == 0x726566 { return TK_REF() } // ref
+        if key == 0x6d6f64 { return TK_MOD() } // mod
+        if key == 0x693136 { return TK_TYPE() } // i16
+        if key == 0x693332 { return TK_TYPE() } // i32
+        if key == 0x693634 { return TK_TYPE() } // i64
+        if key == 0x753136 { return TK_TYPE() } // u16
+        if key == 0x753332 { return TK_TYPE() } // u32
+        if key == 0x753634 { return TK_TYPE() } // u64
+        if key == 0x663332 { return TK_TYPE() } // f32
+        if key == 0x663634 { return TK_TYPE() } // f64
+        if key == 0x667034 { return TK_TYPE() } // fp4
+        if key == 0x737472 { return TK_TYPE() } // str
+        if key == 0x616e79 { return TK_TYPE() } // any
+        return TK_IDENT()
+    }
+    if len == 4 {
+        if first == 101 && substr(src, start, len) == "enum" { return TK_ENUM() }
+        if first == 116 && substr(src, start, len) == "type" { return TK_TYPE_KW() }
+        if first == 101 && substr(src, start, len) == "else" { return TK_ELSE() }
+        if first == 108 && substr(src, start, len) == "loop" { return TK_LOOP() }
+        if first == 116 && substr(src, start, len) == "true" { return TK_TRUE() }
+        if first == 98 && substr(src, start, len) == "bool" { return TK_TYPE() }
+        if first == 118 && substr(src, start, len) == "void" { return TK_TYPE() }
+        return TK_IDENT()
+    }
+    if len == 5 {
+        if first == 98 && substr(src, start, len) == "break" { return TK_BREAK() }
+        if first == 97 && substr(src, start, len) == "async" { return TK_ASYNC() }
+        if first == 97 && substr(src, start, len) == "await" { return TK_AWAIT() }
+        if first == 102 && substr(src, start, len) == "false" { return TK_FALSE() }
+        if first == 109 && substr(src, start, len) == "match" { return TK_MATCH() }
+        return TK_IDENT()
+    }
+    if len == 6 {
+        if first == 115 && substr(src, start, len) == "struct" { return TK_STRUCT() }
+        if first == 114 && substr(src, start, len) == "return" { return TK_RETURN() }
+        if first == 97 && substr(src, start, len) == "assert" { return TK_ASSERT() }
+        return TK_IDENT()
+    }
+    if len == 8 {
+        if first == 99 && substr(src, start, len) == "continue" { return TK_CONTINUE() }
+        return TK_IDENT()
+    }
     return TK_IDENT()
 }
 
@@ -373,7 +397,7 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
 
         // newline -> EOL (advances line)
         if c == C_NL {
-            toks[n] = mk_tok(TK_EOL(), i, 1, line)
+            toks[n] = tok { TK_EOL(), i, 1, line }
             n = n + 1
             line = line + 1
             i = i + 1
@@ -382,7 +406,7 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
 
         // semicolon -> EOL (stays on current line)
         if c == C_SEMI {
-            toks[n] = mk_tok(TK_EOL(), i, 1, line)
+            toks[n] = tok { TK_EOL(), i, 1, line }
             n = n + 1
             i = i + 1
             continue
@@ -424,7 +448,7 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
                 i = i + 1
             }
             let k = keyword_kind(src, start, i - start)
-            toks[n] = mk_tok(k, start, i - start, line)
+            toks[n] = tok { k, start, i - start, line }
             n = n + 1
             continue
         }
@@ -446,7 +470,7 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
                 }
             }
             i = lx_scan_num_suffix(src, i, true)
-            toks[n] = mk_tok(TK_FLOAT(), start, i - start, line)
+            toks[n] = tok { TK_FLOAT(), start, i - start, line }
             n = n + 1
             continue
         }
@@ -505,7 +529,7 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
             if is_float {
                 nk = TK_FLOAT()
             }
-            toks[n] = mk_tok(nk, start, i - start, line)
+            toks[n] = tok { nk, start, i - start, line }
             n = n + 1
             continue
         }
@@ -535,7 +559,7 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
             if q == C_BACKTICK {
                 sk = TK_STR_FMT()
             }
-            toks[n] = mk_tok(sk, start, i - start, start_line)
+            toks[n] = tok { sk, start, i - start, start_line }
             n = n + 1
             continue
         }
@@ -543,12 +567,12 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
         // operators / punctuation
         let k2 = scan_punct(src, i, len)
         let plen = punct_len(src, i, len)
-        toks[n] = mk_tok(k2, i, plen, line)
+        toks[n] = tok { k2, i, plen, line }
         n = n + 1
         i = i + plen
     }
 
-    toks[n] = mk_tok(TK_EOF(), i, 0, line)
+    toks[n] = tok { TK_EOF(), i, 0, line }
     return n
 }
 

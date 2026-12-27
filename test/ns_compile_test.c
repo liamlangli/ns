@@ -264,20 +264,49 @@ static ns_bool ns_compile_returns(const char *src, i64 expected) {
     return true;
 }
 
+#if defined(__aarch64__)
+static void ns_test_native_heap_switch(void) {
+    ns_rt_reset();
+    int64_t bytes = ns_rt_array_new_persist(2, 1);
+    ns_rt_array_store(bytes, 1, 255, 1);
+    ns_expect(ns_rt_array_index(bytes, 1, 1) == -1 && ns_rt_array_index(bytes, 1, -1) == 255,
+              "native byte loads preserve signed and unsigned values.");
+    ns_rt_heap *heap = ns_rt_heap_create(32u * 1024 * 1024);
+    ns_expect(heap != NULL, "native private heap for nested access.");
+    if (!heap) return;
+    ns_rt_heap_guard outer = ns_rt_heap_enter(heap);
+    int64_t local = ns_rt_array_new_persist(2, 1);
+    ns_rt_array_store(local, 1, 42, 1);
+    ns_rt_heap_guard inner = ns_rt_heap_enter(NULL);
+    ns_expect(ns_rt_array_index(bytes, 1, -1) == 255, "nested default heap access.");
+    ns_rt_heap_leave(inner);
+    ns_expect(ns_rt_array_index(local, 1, -1) == 42, "leaving restores the private heap.");
+    ns_rt_heap_leave(outer);
+    ns_rt_heap_destroy(heap);
+    ns_expect(ns_rt_array_index(bytes, 1, -1) == 255, "leaving restores the default heap.");
+}
+#endif
+
 int main() {
 #if defined(__aarch64__)
+    ns_test_native_heap_switch();
     ns_rt_reset();
     ns_rt_gset(0, 17);
+    ns_rt_gset(511, 11);
+    ns_rt_gset(512, 12);
     ns_rt_gset(1023, 23);
     ns_rt_gset(1024, 42);
     ns_rt_gset(8192, 91);
+    ns_expect(ns_rt_gget(511) == 11 && ns_rt_gget(512) == 12,
+              "fixed and growable native globals remain distinct.");
     ns_expect(ns_rt_gget(0) == 17 && ns_rt_gget(1023) == 23 &&
               ns_rt_gget(1024) == 42 && ns_rt_gget(8192) == 91,
               "native globals grow beyond 1024 without losing earlier slots.");
     ns_expect(ns_rt_gget(4096) == 0 && ns_rt_gget(16384) == 0,
               "unwritten native globals read as zero across growth.");
     ns_rt_reset();
-    ns_expect(ns_rt_gget(0) == 0 && ns_rt_gget(8192) == 0,
+    ns_expect(ns_rt_gget(0) == 0 && ns_rt_gget(511) == 0 &&
+              ns_rt_gget(512) == 0 && ns_rt_gget(8192) == 0,
               "reset clears every allocated native global slot.");
     char globals_source[65536];
     size_t globals_length = 0;

@@ -3,6 +3,7 @@
 // Used for `nsc --cpu` builds and `nsc --verify` byte-for-byte CPU == GPU parity.
 
 use std
+use task
 use block_ir
 use ncpu_ir
 use ncpu_index
@@ -15,7 +16,7 @@ let ncpu_b_meta = [i32](0)
 let ncpu_b_consts = [i32](0)
 let ncpu_b_code = [i32](0)
 
-// Per-lane NCPU_BUF_WORK arena layout (3456 words per active lane):
+// Per-lane NCPU_BUF_WORK arena layout (3536 words per active lane):
 //   [0    .. 1279] LOCALS  (256 * 5 words)
 //   [1280 .. 1663] VAL_STK (128 * 3 words)
 //   [1664 .. 2431] OP_STK  (128 * 6 words)
@@ -127,13 +128,11 @@ fn nc_tab(idx: i32) i32 {
 }
 
 fn nc_wld(base: i32, off: i32) i32 {
-    let _unused = base
-    return ncpu_b_scratch[off]
+    return ncpu_b_scratch[base + off]
 }
 
 fn nc_wst(base: i32, off: i32, val: i32) void {
-    let _unused = base
-    ncpu_b_scratch[off] = val
+    ncpu_b_scratch[base + off] = val
 }
 
 fn nc_fail(ctx_in: nc_ctx) nc_ctx {
@@ -3089,6 +3088,13 @@ fn nc_prescan_body(ctx_in: nc_ctx, bopen: i32, bclose: i32) nc_ctx {
             continue
         }
         if tok.kind == NTOK_IDENT {
+            // Once allocation is known, only ref, do, match, async and
+            // await can affect the prescan. Length is part of the key.
+            if allocates != 0 && tok.tlen != 2 && tok.tlen != 3 && tok.tlen != 5 {
+                prev_punc_or_op = 0
+                cur = tok.next
+                continue
+            }
             let k = nc_key_span(tok.start, tok.tlen, total)
             if (k == NKEY_DO && nc_byte(tok.start, total) == 100) || k == NKEY_MATCH || k == NKEY_ASYNC || k == NKEY_AWAIT {
                 return nc_fail(ctx)
@@ -3100,7 +3106,7 @@ fn nc_prescan_body(ctx_in: nc_ctx, bopen: i32, bclose: i32) nc_ctx {
                     nc_wst(ctx.work_base, NC_OFF_REFS + ref_n, nc_key_span(tr.start, tr.tlen, total))
                     ref_n = ref_n + 1
                 }
-            } else {
+            } else if allocates == 0 {
                 let tnx = nc_next_tok(tok.next, bclose, total)
                 if tnx.kind == NTOK_PUNC {
                     let nch = nc_byte(tnx.start, total)
@@ -3446,10 +3452,9 @@ fn nc_map_next(ctx_in: nc_ctx, map_reg: i32, idx: i32, ty: i32, cond: i32) nc_ct
     return ctx
 }
 
-fn nc_compile_fn(lane: i32) void {
+fn nc_compile_fn(lane: i32, work_base: i32) void {
     let jb = NJOB_HDR + lane * NJOB_STRIDE
     let cidx = ncpu_b_work_hdr[jb + 0]
-    let work_base = ncpu_b_work_hdr[jb + 1]
     let code_base = ncpu_b_work_hdr[jb + 3]
     let code_cap = ncpu_b_work_hdr[jb + 4]
     let const_base = ncpu_b_work_hdr[jb + 5]
@@ -4064,18 +4069,43 @@ fn nc_compile_fn(lane: i32) void {
     ncpu_b_meta[mb + 7] = const_base
 }
 
-fn ncpu_compile_all_cpu(nm: ncpu_module, out_meta: [i32], out_consts: [i32], out_code: [i32]) void {
+lit NC_STRIPES = 3
+
+fn nc_bind_outputs(nm: ncpu_module, out_meta: [i32], out_consts: [i32], out_code: [i32], workers: i32) void {
     if nm.job_count <= 0 { return }
     ncpu_b_src = nm.src_words
     ncpu_b_tab = nm.tables
     ncpu_b_work_hdr = nm.work_init
-    if ncpu_b_scratch.len < 3536 {
-        ncpu_b_scratch = [i32](3536)
+    if ncpu_b_scratch.len < NC_LANE_WORDS * workers {
+        ncpu_b_scratch = [i32](NC_LANE_WORDS * workers)
     }
     ncpu_b_meta = out_meta
     ncpu_b_consts = out_consts
     ncpu_b_code = out_code
-    for lane in 0 to nm.job_count {
-        nc_compile_fn(lane)
+}
+
+fn ncpu_compile_all_cpu(nm: ncpu_module, out_meta: [i32], out_consts: [i32], out_code: [i32]) void {
+    nc_bind_outputs(nm, out_meta, out_consts, out_code, 1)
+    for lane in 0 to nm.job_count { nc_compile_fn(lane, 0) }
+}
+
+fn nc_compile_stripe(start: i32, stop: i32, stripe: i32) void {
+    let lane = start + stripe
+    loop lane < stop {
+        nc_compile_fn(lane, stripe * NC_LANE_WORDS)
+        lane = lane + NC_STRIPES
     }
+}
+
+fn ncpu_compile_tail(nm: ncpu_module, meta: [i32], consts: [i32], code: [i32]) bool {
+    nidx_prepare_hashes(nm.tables, false)
+    nc_bind_outputs(nm, meta, consts, code, NC_STRIPES)
+    let start = nm.gpu_jobs
+    let stop = nm.job_count
+    let a = dispatch(queue_worker) { in nc_compile_stripe(start, stop, 0) }
+    let b = dispatch(queue_worker) { in nc_compile_stripe(start, stop, 1) }
+    nc_compile_stripe(start, stop, 2)
+    wait(a)
+    wait(b)
+    return !cancelled(a) && !cancelled(b)
 }

@@ -4,6 +4,7 @@
 // tables and size-sorted per-function scratch budgets for GPU execution.
 
 use std
+use task
 use block_ir
 use block_index
 use shader_ir
@@ -36,7 +37,8 @@ struct ncpu_module {
     global_names: [str],
     str_count: i32,
     strings: [str],
-    has_shaders: bool
+    has_shaders: bool,
+    gpu_jobs: i32
 }
 
 struct nidx_num {
@@ -1191,7 +1193,7 @@ fn nidx_insert_lit_pos(lit_tab: [i32], lit_htab: [i32], lit_hmask: i32, lit_cnt:
 fn nidx_scan_range_literals(src: str, start: i32, stop: i32, lit_tab: [i32], lit_htab: [i32], lit_hmask: i32, lit_cnt: [i32], str_pool: [str], str_cnt: [i32], str_htab: [i32], str_hmask: i32) void {
     let p = start
     loop p < stop {
-        let c = bidx_byte(src, p)
+        let c = src[p] as i32
         if c == 47 && p + 1 < stop {
             let nx = bidx_byte(src, p + 1)
             if nx == 47 || nx == 42 {
@@ -1201,7 +1203,11 @@ fn nidx_scan_range_literals(src: str, start: i32, stop: i32, lit_tab: [i32], lit
         }
         if bidx_is_alpha(c) {
             p = p + 1
-            loop p < stop && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
+            loop p < stop {
+                let b = src[p] as i32
+                if b != 95 && (b < 48 || b > 57) && ((b | 32) < 97 || (b | 32) > 122) { break }
+                p = p + 1
+            }
             continue
         }
         if bidx_is_digit(c) {
@@ -1291,6 +1297,8 @@ fn nidx_hash_insert_at(buf: [i32], base: i32, hmask: i32, key: i32, idx: i32) vo
         slot = (slot + 1) & hmask
     }
 }
+
+lit NC_LANE_WORDS = 3536
 
 fn nidx_size_bucket(blen: i32) i32 {
     if blen >= 8192 { return 0 }
@@ -1407,10 +1415,55 @@ fn nidx_prepare_hashes(t: [i32], device: bool) void {
     }
 }
 
+fn nidx_mark_refs(src: str, sdk_len: i32, sym_names: [str], sym_htab: [i32], sym_hmask: i32, sym_tab: [i32]) void {
+    let n = src.len
+    // Mark any non-heap scalar global referenced via `ref <g>` as NSYM_UNSUPPORTED
+    // so ns_ssa's heap-boxed scalar globals remain 100% consistent across functions.
+    let rp = sdk_len
+    loop rp + 4 < n {
+        let rc = src[rp] as i32
+        if rc == 47 || rc == 34 || rc == 39 || rc == 96 {
+            let rsk = bidx_skip_comment_or_str(src, rp)
+            if rsk > rp { rp = rsk; continue }
+        }
+        if rc == 114 && bidx_match_kw3(src, rp, 114, 101, 102) && (rp == 0 || !bidx_is_alnum(bidx_byte(src, rp - 1))) {
+            let rq = bidx_skip_ws_comments(src, rp + 3)
+            if rq < n && bidx_is_alpha(bidx_byte(src, rq)) {
+                let rns = rq
+                loop rq < n && bidx_is_alnum(bidx_byte(src, rq)) { rq = rq + 1 }
+                let rnm = substr(src, rns, rq - rns)
+                if rnm != "fn" {
+                    let gsi = nidx_find_named(sym_names, sym_htab, sym_hmask, rnm)
+                    if gsi >= 0 {
+                        let gsb = gsi * NTAB_SYM_STRIDE
+                        let gty = sym_tab[gsb + NSYM_NTY]
+                        if sym_tab[gsb + NSYM_KIND] == NSYM_GLOBAL && !nir_is_ref(gty) && !nir_is_heap(gty) {
+                            sym_tab[gsb + NSYM_KIND] = NSYM_UNSUPPORTED
+                        }
+                    }
+                }
+                rp = rq
+                continue
+            }
+        }
+        rp = rp + 1
+    }
+}
+
+fn nidx_body_literals(src: str, raw_job_cidx: [i32], raw_job_n: i32, fn_tab: [i32], lit_tab: [i32], lit_htab: [i32], lit_hmask: i32, lit_cnt: [i32], str_pool: [str], str_cnt: [i32], str_htab: [i32], str_hmask: i32) void {
+    for j in 0 to raw_job_n {
+        let fb = raw_job_cidx[j] * NTAB_FN_STRIDE
+        let bo = fn_tab[fb + NFN_BOPEN]
+        let bc = fn_tab[fb + NFN_BCLOSE]
+        nidx_scan_range_literals(src, bo + 1, bc, lit_tab, lit_htab, lit_hmask, lit_cnt, str_pool, str_cnt, str_htab, str_hmask)
+    }
+}
+
 fn nidx_pack_module(src: str, src_words_in: [i32], sdk_len: i32, device_index: bool) ncpu_module {
     let n = src.len
     let src_words = src_words_in
-    if src_words.len == 0 { src_words = bidx_pack_source(src) }
+    let pack = src_words.len == 0
+    if pack { src_words = [i32]((n + 3) / 4 + ((n == 0) as i32)) }
 
     let st_cap = n / 48 + 128
     let fld_cap = st_cap * 16
@@ -1600,7 +1653,7 @@ fn nidx_pack_module(src: str, src_words_in: [i32], sdk_len: i32, device_index: b
                         en_n = en_n + 1
                     }
                     for k in p to bc + 1 {
-                        if bidx_byte(src, k) == 10 { cur_line = cur_line + 1 }
+                        if src[k] == 10 { cur_line = cur_line + 1 }
                     }
                     p = bc + 1
                     last_line_pos = p
@@ -1634,7 +1687,7 @@ fn nidx_pack_module(src: str, src_words_in: [i32], sdk_len: i32, device_index: b
                         st_n = st_n + 1
                     }
                     for k in p to bc + 1 {
-                        if bidx_byte(src, k) == 10 { cur_line = cur_line + 1 }
+                        if src[k] == 10 { cur_line = cur_line + 1 }
                     }
                     p = bc + 1
                     last_line_pos = p
@@ -1738,7 +1791,7 @@ fn nidx_pack_module(src: str, src_words_in: [i32], sdk_len: i32, device_index: b
                         fn_close[fn_n_raw - 1] = bc
                     }
                     for k in p to bc + 1 {
-                        if bidx_byte(src, k) == 10 { cur_line = cur_line + 1 }
+                        if src[k] == 10 { cur_line = cur_line + 1 }
                     }
                     p = bc + 1
                     last_line_pos = p
@@ -2214,40 +2267,6 @@ fn nidx_pack_module(src: str, src_words_in: [i32], sdk_len: i32, device_index: b
         }
     }
 
-    // Mark any non-heap scalar global referenced via `ref <g>` as NSYM_UNSUPPORTED
-    // so ns_ssa's heap-boxed scalar globals remain 100% consistent across functions.
-    if glob_n > 0 {
-        let rp = sdk_len
-        loop rp + 4 < n {
-            let rc = src[rp] as i32
-            if rc == 47 || rc == 34 || rc == 39 || rc == 96 {
-                let rsk = bidx_skip_comment_or_str(src, rp)
-                if rsk > rp { rp = rsk; continue }
-            }
-            if rc == 114 && bidx_match_kw3(src, rp, 114, 101, 102) && (rp == 0 || !bidx_is_alnum(bidx_byte(src, rp - 1))) {
-                let rq = bidx_skip_ws_comments(src, rp + 3)
-                if rq < n && bidx_is_alpha(bidx_byte(src, rq)) {
-                    let rns = rq
-                    loop rq < n && bidx_is_alnum(bidx_byte(src, rq)) { rq = rq + 1 }
-                    let rnm = substr(src, rns, rq - rns)
-                    if rnm != "fn" {
-                        let gsi = nidx_find_named(sym_names, sym_htab, sym_hmask, rnm)
-                        if gsi >= 0 {
-                            let gsb = gsi * NTAB_SYM_STRIDE
-                            let gty = sym_tab[gsb + NSYM_NTY]
-                            if sym_tab[gsb + NSYM_KIND] == NSYM_GLOBAL && !nir_is_ref(gty) && !nir_is_heap(gty) {
-                                sym_tab[gsb + NSYM_KIND] = NSYM_UNSUPPORTED
-                            }
-                        }
-                    }
-                    rp = rq
-                    continue
-                }
-            }
-            rp = rp + 1
-        }
-    }
-
     // Pre-scan all compilable function bodies for numeric, string, and format-string literals!
     let lit_hcap = bidx_hash_cap_for(lit_cap)
     let lit_hmask = lit_hcap - 1
@@ -2257,11 +2276,23 @@ fn nidx_pack_module(src: str, src_words_in: [i32], sdk_len: i32, device_index: b
     let lit_cnt = [i32](1)
     lit_cnt[0] = 0
 
-    for j in 0 to raw_job_n {
-        let fb = raw_job_cidx[j] * NTAB_FN_STRIDE
-        let bo = fn_tab[fb + NFN_BOPEN]
-        let bc = fn_tab[fb + NFN_BCLOSE]
-        nidx_scan_range_literals(src, bo + 1, bc, lit_tab, lit_htab, lit_hmask, lit_cnt, str_pool, str_cnt, str_htab, str_hmask)
+    // The reference scan writes symbol kinds only. Literal indexing uses
+    // the callable table and string pool, so the two passes can overlap.
+    if device_index && pack && n >= 65536 {
+        let prep = dispatch(queue_worker) { in
+            bidx_pack_into(src, src_words)
+            nidx_mark_refs(src, sdk_len, sym_names, sym_htab, sym_hmask, sym_tab)
+        }
+        nidx_body_literals(src, raw_job_cidx, raw_job_n, fn_tab, lit_tab, lit_htab, lit_hmask, lit_cnt, str_pool, str_cnt, str_htab, str_hmask)
+        wait(prep)
+        if cancelled(prep) {
+            bidx_pack_into(src, src_words)
+            nidx_mark_refs(src, sdk_len, sym_names, sym_htab, sym_hmask, sym_tab)
+        }
+    } else {
+        if pack { bidx_pack_into(src, src_words) }
+        if glob_n > 0 { nidx_mark_refs(src, sdk_len, sym_names, sym_htab, sym_hmask, sym_tab) }
+        nidx_body_literals(src, raw_job_cidx, raw_job_n, fn_tab, lit_tab, lit_htab, lit_hmask, lit_cnt, str_pool, str_cnt, str_htab, str_hmask)
     }
 
     // Pack NCPU_BUF_TABLES!
@@ -2348,8 +2379,19 @@ fn nidx_pack_module(src: str, src_words_in: [i32], sdk_len: i32, device_index: b
     // while smaller lanes in each warp retire early and eliminate SIMT tail divergence!
     let sorted_cidx = [i32](raw_job_n + 1)
     let sorted_line = [i32](raw_job_n + 1)
-    if raw_job_n > 0 {
-        let num_warps = (raw_job_n + 31) / 32
+    // Keep the largest outliers in a contiguous suffix. On a full build
+    // workers can compile these while the GPU runs the regular lanes.
+    let heavy = boffs[4]
+    if heavy * 5 > raw_job_n { heavy = boffs[2] }
+    if heavy * 5 > raw_job_n { heavy = boffs[0] }
+    if raw_job_n < 256 || heavy * 5 > raw_job_n { heavy = 0 }
+    let gpu_jobs = raw_job_n - heavy
+    for i in 0 to heavy {
+        sorted_cidx[gpu_jobs + i] = rank_cidx[i]
+        sorted_line[gpu_jobs + i] = rank_line[i]
+    }
+    if gpu_jobs > 0 {
+        let num_warps = (gpu_jobs + 31) / 32
         let w_order = [i32](num_warps + 1)
         let wo_n = 0
         let w_ev = 0
@@ -2366,14 +2408,14 @@ fn nidx_pack_module(src: str, src_words_in: [i32], sdk_len: i32, device_index: b
         }
         let w_fill = [i32](num_warps + 1)
         let wo_cur = 0
-        for rank in 0 to raw_job_n {
+        for rank in heavy to raw_job_n {
             let guard = 0
             loop guard < num_warps {
                 let w = w_order[wo_cur]
                 wo_cur = wo_cur + 1
                 if wo_cur >= num_warps { wo_cur = 0 }
                 let lane_try = w * 32 + w_fill[w]
-                if w_fill[w] < 32 && lane_try < raw_job_n {
+                if w_fill[w] < 32 && lane_try < gpu_jobs {
                     w_fill[w] = w_fill[w] + 1
                     sorted_cidx[lane_try] = rank_cidx[rank]
                     sorted_line[lane_try] = rank_line[rank]
@@ -2401,7 +2443,7 @@ fn nidx_pack_module(src: str, src_words_in: [i32], sdk_len: i32, device_index: b
     //   REFS:     16 * 1 =   16 words
     //   ARGS:     64 * 1 =   64 words
     //   => 3536 words per active lane!
-    let lane_work_cap = 3536
+    let lane_work_cap = NC_LANE_WORDS
     for lane in 0 to raw_job_n {
         let cidx = sorted_cidx[lane]
         let fb = cidx * NTAB_FN_STRIDE
@@ -2478,7 +2520,8 @@ fn nidx_pack_module(src: str, src_words_in: [i32], sdk_len: i32, device_index: b
         g_out,
         str_cnt[0],
         s_out,
-        has_shaders
+        has_shaders,
+        gpu_jobs
     }
 }
 

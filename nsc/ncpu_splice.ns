@@ -40,8 +40,9 @@ fn nspl_w8(b: [u8], p: i32, v: u32) i32 {
 }
 
 fn nspl_w16(b: [u8], p: i32, v: u32) i32 {
-    let q = nspl_w8(b, p, v)
-    return nspl_w8(b, q, v >> 8u)
+    b[p] = (v & 255u) as u8
+    b[p + 1] = ((v >> 8u) & 255u) as u8
+    return p + 2
 }
 
 fn nspl_w32(b: [u8], p: i32, v: u32) i32 {
@@ -372,10 +373,10 @@ fn nspl_host_global_is_ref(b: [u8], off: i32, slen: i32) bool {
 
 // ---- Full-table `.nsc` v1 image splicer -----------------------------------
 fn nspl_splice_image(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], consts: [i32], code: [i32]) nspl_result {
-    return nspl_relocate(host_img, stage_file, nm, meta, consts, code, [i32](0))
+    return nspl_relocate(host_img, stage_file, nm, meta, consts, code, [i32](0), false)
 }
 
-fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], consts: [i32], code: [i32], replaced: [i32]) nspl_result {
+fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], consts: [i32], code: [i32], replaced: [i32], consume: bool) nspl_result {
     let fail = nspl_result { false, 0, 0, 0, [u8](0) }
     let sz = host_img.len
     if sz < 40 { return fail }
@@ -659,7 +660,10 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
 
     // 10. Patch code & constants of every eligible spliced function!
     let splice_lane = [i32](nfn + 1)
-    let patched_code = [i32](nm.total_code_words + 16)
+    // Fresh standalone images own their output lanes. Resident builds
+    // need the original unrelocated code for later lane comparisons.
+    let patched_code = code
+    if !consume { patched_code = [i32](nm.total_code_words + 16) }
     let patched_off = [i32](nfn + 1)
     let patched_top = 0
     let spliced_n = 0
@@ -679,14 +683,17 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
         let ncode = meta[mb + 5]
         let cb = meta[mb + 6]
         let const_b = meta[mb + 7]
-        if nparams != h_nparams[fi] || ncode <= 0 || patched_top + ncode > patched_code.len {
+        if nparams != h_nparams[fi] || ncode <= 0 || cb < 0 || cb > code.len - ncode ||
+            patched_top > patched_code.len - ncode {
             new_fns_bytes = new_fns_bytes + orig_len
             continue
         }
 
-        // First validate & copy instructions into `patched_code[patched_top .. patched_top + ncode)`
-        let poff = patched_top
-        for u in 0 to ncode { patched_code[poff + u] = code[cb + u] }
+        let poff = cb
+        if !consume {
+            poff = patched_top
+            for u in 0 to ncode { patched_code[poff + u] = code[cb + u] }
+        }
         let pc = 0
         let ok_fn = true
         loop ok_fn && pc < ncode {

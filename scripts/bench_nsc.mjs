@@ -57,6 +57,7 @@ function compare(spec) {
     const samples = Object.fromEntries(tools.map(([name]) => [name, []]))
     const reference = build(cwd, target, 'verify', nsc, ['--verify']).image
     let stats
+    const stages = {}
     // One unmeasured warm-up per tool. Rotate the starting tool each round.
     for (let round = 0; round <= rounds; ++round) {
         for (let i = 0; i < tools.length; ++i) {
@@ -64,12 +65,25 @@ function compare(spec) {
             const result = build(cwd, target, name, tool, flags)
             if ((name === 'cpu' || name === 'gpu') && !reference.equals(result.image))
                 throw Error(spec + ' ' + name + ' differs from --verify')
-            if (name === 'gpu') stats = result.log.match(/spliced=\d+\/\d+ shaders=\d+/)?.[0]
+            if (name === 'gpu') {
+                stats = result.log.match(/spliced=\d+\/\d+ shaders=\d+ worker_fns=\d+/)?.[0]
+                const jobs = result.log.match(/dispatched=(\d+) .*?fns=(\d+) .*?worker_fns=(\d+)/)
+                if (!jobs || !stats || Number(jobs[1]) + Number(jobs[3]) !== Number(jobs[2]))
+                    throw Error('Incomplete full-build dispatch: ' + result.log)
+                if (round && env.NSC_TIMINGS === '1') {
+                    const line = result.log.match(/^nsc stages .*$/m)?.[0]
+                    if (!line) throw Error('Missing stage timings: ' + result.log)
+                    for (const [,stage,ms] of line.matchAll(/(\w+)=([\d.]+)ms/g)) {
+                        (stages[stage] ??= []).push(Number(ms))
+                    }
+                }
+            }
             if (round) samples[name].push(result.ms)
         }
     }
     const ms = Object.fromEntries(Object.entries(samples).map(([k,v]) => [k, +median(v).toFixed(2)]))
-    console.log(JSON.stringify({ project: spec, standalone, rounds, median_ms: ms, c_over_gpu: +(ms.c/ms.gpu).toFixed(3), stats, samples }))
+    const gpu_stages_ms = Object.fromEntries(Object.entries(stages).map(([k,v]) => [k, +median(v).toFixed(2)]))
+    console.log(JSON.stringify({ project: spec, standalone, rounds, median_ms: ms, c_over_gpu: +(ms.c/ms.gpu).toFixed(3), stats, gpu_stages_ms, samples }))
 }
 
 try {
