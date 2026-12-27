@@ -810,6 +810,73 @@ struct storm_seed_data {
     random_cover: float4
 }
 
+fn storm_seed_coverage(lod: i32, tier: i32, band: storm_band, x: f32, z: f32, radius: f32, pos_traits: float4) f32 {
+    let seed = pos_traits.z
+    let coverage: f32 = 1.0
+    if lod < STORM_BANDS - 1 {
+        coverage = 1.0 - storm_grass_lod_transition(radius, band, x, z, seed)
+    }
+    if lod > 0 {
+        let previous = storm_grass_band_for_tier(lod - 1, tier)
+        coverage = coverage * storm_grass_lod_transition(radius, previous, x, z, seed)
+    }
+    if coverage <= 0.005 {
+        return 0.0
+    }
+
+    if lod == STORM_BANDS - 1 {
+        let fade_start = band.outer * 0.62
+        if radius > fade_start - 10.0 {
+            let edge_warp = (storm_noise(x * 0.11 + 3.1, z * 0.11 - 5.4) - 0.5) * 13.0 + (pos_traits.w - 0.5) * 7.0
+            coverage = coverage * storm_grass_edge_coverage(radius, fade_start, band.outer, edge_warp)
+        }
+    }
+    return coverage
+}
+
+fn storm_seed_facing(direction: f32, clump: storm_clump, align: f32) float2 {
+    let blade_angle = direction * 6.2831853
+    let clump_angle = clump.seed * 6.2831853
+    let blade_dir = float2 { cos(blade_angle) as f32, sin(blade_angle) as f32 }
+    let clump_dir = float2 { cos(clump_angle) as f32, sin(clump_angle) as f32 }
+    let raw_facing = float2 { mixf(blade_dir.x, clump_dir.x, align) - clump.offset.x * 0.28, mixf(blade_dir.y, clump_dir.y, align) - clump.offset.y * 0.28 }
+    let facing_len = sqrt(raw_facing.x * raw_facing.x + raw_facing.y * raw_facing.y) as f32
+    let facing = blade_dir
+    if facing_len > 0.0001 {
+        facing = float2 { raw_facing.x / facing_len, raw_facing.y / facing_len }
+    }
+    return facing
+}
+
+fn storm_seed_width(lod: i32, tier: i32, band: storm_band, radius: f32, blade: f32, core: f32, coverage: f32) f32 {
+    let width_scale = band.width
+    if lod < STORM_BANDS - 1 {
+        let next = storm_grass_band_for_tier(lod + 1, tier)
+        let thinning = env_smooth(band.outer - band.transition, band.outer, radius)
+        width_scale = mixf(band.width, next.width, thinning)
+    }
+    return (0.0064 + blade * 0.0055 + core * 0.0020) * width_scale * coverage
+}
+
+fn storm_seed_material(clump: storm_clump, traits: float4, traits2: float4, pos_traits: float4) float4 {
+    let head = 0.0
+    if clump.kind == 0 { head = env_smooth(0.68, 0.90, pos_traits.z) }
+    let tint = mixf(0.78, 1.16, traits.z * 0.50 + clump.seed * 0.35 + clump.core * 0.15)
+    let blade_var = traits2.w * 0.65 + pos_traits.w * 0.35
+    let blade_phase = env_fract(traits.w * 0.618034 + traits2.y * 0.381966 + pos_traits.x * 0.27)
+    return float4 { tint, blade_var, blade_phase, head }
+}
+
+fn storm_seed_normal(offset: float2, terrain_n: float3, radius: f32) float3 {
+    let clump_normal = normalize(float3 { -offset.x * 1.4, 0.78, -offset.y * 1.4 })
+    return normalize(env_mix(clump_normal, terrain_n, env_smooth(22.0, 52.0, radius)))
+}
+
+fn storm_seed_height(archetype: storm_clump_archetype, seed: f32, core: f32, scale: f32, coverage: f32) f32 {
+    let blade_scale = mixf(0.56, 1.38, scale * (0.65 + 0.35 * scale))
+    return (archetype.height_base + (seed - 0.5) * archetype.height_span) * blade_scale * (0.92 + core * 0.16) * mixf(0.35, 1.0, coverage)
+}
+
 fn storm_seed_blade(lod: i32, tier: i32, side_count: i32, tile: i32, cell: i32) storm_seed_data {
     let band = storm_grass_band_for_tier(lod, tier)
     let zero = float4 { 0.0, 0.0, 0.0, 0.0 }
@@ -830,29 +897,8 @@ fn storm_seed_blade(lod: i32, tier: i32, side_count: i32, tile: i32, cell: i32) 
     if radius > band.outer {
         return empty
     }
-    let seed = pos_traits.z
-    let coverage: f32 = 1.0
-    if lod < STORM_BANDS - 1 {
-        coverage = 1.0 - storm_grass_lod_transition(radius, band, x, z, seed)
-    }
-    if lod > 0 {
-        let previous = storm_grass_band_for_tier(lod - 1, tier)
-        coverage = coverage * storm_grass_lod_transition(radius, previous, x, z, seed)
-    }
-    if coverage <= 0.005 {
-        return empty
-    }
-
-    if lod == STORM_BANDS - 1 {
-        let fade_start = band.outer * 0.62
-        if radius > fade_start - 10.0 {
-            let edge_warp = (storm_noise(x * 0.11 + 3.1, z * 0.11 - 5.4) - 0.5) * 13.0 + (pos_traits.w - 0.5) * 7.0
-            coverage = coverage * storm_grass_edge_coverage(radius, fade_start, band.outer, edge_warp)
-        }
-        if coverage <= 0.005 {
-            return empty
-        }
-    }
+    let coverage = storm_seed_coverage(lod, tier, band, x, z, radius, pos_traits)
+    if coverage <= 0.005 { return empty }
 
     let clump = storm_clump_at(x, z)
     let archetype = storm_clump_params(clump.kind)
@@ -863,43 +909,20 @@ fn storm_seed_blade(lod: i32, tier: i32, side_count: i32, tile: i32, cell: i32) 
 
     let traits = storm_blade_traits(blade_seed)
     let traits2 = storm_blade_traits(blade_seed ^ 1640531527u)
-    let blade_scale = mixf(0.56, 1.38, traits.x * (0.65 + 0.35 * traits.x))
-    let height = (archetype.height_base + (clump.seed - 0.5) * archetype.height_span) * blade_scale * (0.92 + clump.core * 0.16) * mixf(0.35, 1.0, coverage)
-    let blade_angle = traits.y * 6.2831853
-    let clump_angle = clump.seed * 6.2831853
-    let blade_dir = float2 { cos(blade_angle) as f32, sin(blade_angle) as f32 }
-    let clump_dir = float2 { cos(clump_angle) as f32, sin(clump_angle) as f32 }
-    let raw_facing = float2 { mixf(blade_dir.x, clump_dir.x, archetype.align) - clump.offset.x * 0.28, mixf(blade_dir.y, clump_dir.y, archetype.align) - clump.offset.y * 0.28 }
-    let facing_len = sqrt(raw_facing.x * raw_facing.x + raw_facing.y * raw_facing.y) as f32
-    let facing = blade_dir
-    if facing_len > 0.0001 {
-        facing = float2 { raw_facing.x / facing_len, raw_facing.y / facing_len }
-    }
-
+    let height = storm_seed_height(archetype, clump.seed, clump.core, traits.x, coverage)
+    let facing = storm_seed_facing(traits.y, clump, archetype.align)
     let bend = clampf(archetype.bend_base + (traits2.z - 0.5) * 0.26, 0.12, 0.50)
     let stiffness = mixf(0.58, 1.10, traits.z)
-    let width_scale = band.width
-    if lod < STORM_BANDS - 1 {
-        let next = storm_grass_band_for_tier(lod + 1, tier)
-        let thinning = env_smooth(band.outer - band.transition, band.outer, radius)
-        width_scale = mixf(band.width, next.width, thinning)
-    }
-    let width = (0.0064 + traits.w * 0.0055 + clump.core * 0.0020) * width_scale * coverage
-    let head = 0.0
-    if clump.kind == 0 { head = env_smooth(0.68, 0.90, seed) }
-    let clump_normal = normalize(float3 { -clump.offset.x * 1.4, 0.78, -clump.offset.y * 1.4 })
-    let distant_n = normalize(env_mix(clump_normal, terrain_n, env_smooth(22.0, 52.0, radius)))
+    let width = storm_seed_width(lod, tier, band, radius, traits.w, clump.core, coverage)
+    let distant_n = storm_seed_normal(clump.offset, terrain_n, radius)
     let dry_mask = clampf((traits.z * 0.60 + clump.seed * 0.40 - 0.35) * 1.4 + archetype.dry * 0.55, 0.0, 1.0)
-    let tint = mixf(0.78, 1.16, traits.z * 0.50 + clump.seed * 0.35 + clump.core * 0.15)
-    let blade_var = traits2.w * 0.65 + pos_traits.w * 0.35
-    let blade_phase = env_fract(traits.w * 0.618034 + traits2.y * 0.381966 + pos_traits.x * 0.27)
     let cover_weight = env_smooth(22.0, 72.0, radius) * mixf(1.0, 0.58, coverage)
     return storm_seed_data {
         float4 { bx, ground_y, bz, width },
         float4 { terrain_n.x, terrain_n.y, terrain_n.z, height },
         float4 { facing.x, facing.y, dry_mask, archetype.dry },
         float4 { distant_n.x, distant_n.y, distant_n.z, radius },
-        float4 { tint, blade_var, blade_phase, head },
+        storm_seed_material(clump, traits, traits2, pos_traits),
         float4 { bend, stiffness, traits.w, traits.z },
         float4 { mixf(0.66, 0.92, traits2.y), (traits2.x - 0.5) * 0.38, traits2.w * 255.0, cover_weight }
     }

@@ -235,31 +235,96 @@ fn menu_xr_button_at_ray(ray: float3) bool {
     return x >= 245.0 && x <= 385.0 && y >= 504.0 && y <= 539.0
 }
 
+fn menu_slider_move(v: ref view) {
+    if v.mouse_down {
+        let t = clampf(g_slider_start_value + (g_mouse_x - g_slider_start_x) * g_slider_mapping / 268.0, 0.0, 1.0)
+        if g_slider >= MENU_AUDIO_FIRST {
+            set_audio_volume(g_slider - MENU_AUDIO_FIRST, t)
+        }
+        if g_slider == 1 {
+            g_target_fov = mixf(FOV_MIN, camera_fov_max(), t)
+            g_fov = g_target_fov
+        }
+        if g_slider == 5 {
+            g_curve = t * 60.0 * DEG
+            if g_curve < 0.5 * DEG {
+                g_curve = 0.0
+            }
+            if g_curve > 0.0 {
+                g_last_curve = g_curve
+            }
+        }
+    }
+    if v.mouse_released {
+        g_slider = -1
+        save_settings()
+    }
+}
+
+fn menu_slider_start(slider: i32) {
+    g_slider = slider
+    g_slider_start_x = g_mouse_x
+    let tangent = tan(g_fov * 0.5) as f32
+    let aspect = g_frame_w / maxf(g_frame_h, 1.0)
+    let sy = camera_panini_scale(tangent, aspect, active_camera_d(tangent, aspect))
+    g_slider_mapping = 2.0 * g_menu_radius * sy / g_frame_h / MENU_WPP
+    g_slider_start_value = clampf((g_menu_hit.x - 232.0) / 268.0, 0.0, 1.0)
+    if slider >= MENU_AUDIO_FIRST {
+        set_audio_volume(slider - MENU_AUDIO_FIRST, g_slider_start_value)
+    }
+}
+
+fn menu_button(v: ref view, hover: i32) bool {
+    if hover == 9 {
+        g_menu = false
+        return true
+    }
+    if hover >= 12 && hover <= 14 {
+        g_menu_tab = hover - 12
+        g_menu_dropdown = -1
+        g_menu_copied = -1
+        return true
+    }
+    if hover == 17 || hover == 18 {
+        g_menu_copied = hover - 17
+        if g_menu_copied == 0 {
+            view_set_clipboard(v, MENU_ABOUT_X_ACCOUNT)
+        } else {
+            view_set_clipboard(v, MENU_ABOUT_GITHUB)
+        }
+        return true
+    }
+    if hover == 10 {
+        reset_layout()
+        return true
+    }
+    if hover == 16 && view_immersive_supported() {
+        if xr_can_toggle_from_frame() {
+            g_menu = false
+            xr_toggle()
+        }
+        return true
+    }
+    if hover == 11 {
+        g_menu = false
+        return true
+    }
+    if hover == 7 {
+        g_hud_guide = !g_hud_guide
+        save_settings()
+        return true
+    }
+    if hover == 8 {
+        g_hud_clock = !g_hud_clock
+        save_settings()
+        return true
+    }
+    return false
+}
+
 fn menu_input(v: ref view) bool {
     if g_slider >= 0 {
-        if v.mouse_down {
-            let t = clampf(g_slider_start_value + (g_mouse_x - g_slider_start_x) * g_slider_mapping / 268.0, 0.0, 1.0)
-            if g_slider >= MENU_AUDIO_FIRST {
-                set_audio_volume(g_slider - MENU_AUDIO_FIRST, t)
-            }
-            if g_slider == 1 {
-                g_target_fov = mixf(FOV_MIN, camera_fov_max(), t)
-                g_fov = g_target_fov
-            }
-            if g_slider == 5 {
-                g_curve = t * 60.0 * DEG
-                if g_curve < 0.5 * DEG {
-                    g_curve = 0.0
-                }
-                if g_curve > 0.0 {
-                    g_last_curve = g_curve
-                }
-            }
-        }
-        if v.mouse_released {
-            g_slider = -1
-            save_settings()
-        }
+        menu_slider_move(v)
         return true
     }
     if !v.mouse_pressed || g_menu_hit.w < 0.5 {
@@ -274,65 +339,14 @@ fn menu_input(v: ref view) bool {
         g_menu_dropdown = -1
         return true
     }
-    if g_menu_hover == 9 {
-        g_menu = false
+    let hover = g_menu_hover
+    if menu_button(v, hover) { return true }
+    if hover == 1 || hover == 5 || (hover >= MENU_AUDIO_FIRST && hover < MENU_AUDIO_FIRST + 3) {
+        menu_slider_start(hover)
         return true
     }
-    if g_menu_hover >= 12 && g_menu_hover <= 14 {
-        g_menu_tab = g_menu_hover - 12
-        g_menu_dropdown = -1
-        g_menu_copied = -1
-        return true
-    }
-    if g_menu_hover == 17 || g_menu_hover == 18 {
-        g_menu_copied = g_menu_hover - 17
-        if g_menu_copied == 0 {
-            view_set_clipboard(v, MENU_ABOUT_X_ACCOUNT)
-        } else {
-            view_set_clipboard(v, MENU_ABOUT_GITHUB)
-        }
-        return true
-    }
-    if g_menu_hover == 10 {
-        reset_layout()
-        return true
-    }
-    if g_menu_hover == 16 && view_immersive_supported() {
-        if xr_can_toggle_from_frame() {
-            g_menu = false
-            xr_toggle()
-        }
-        return true
-    }
-    if g_menu_hover == 11 {
-        g_menu = false
-        return true
-    }
-    if g_menu_hover == 7 {
-        g_hud_guide = !g_hud_guide
-        save_settings()
-        return true
-    }
-    if g_menu_hover == 8 {
-        g_hud_clock = !g_hud_clock
-        save_settings()
-        return true
-    }
-    if g_menu_hover == 1 || g_menu_hover == 5 || (g_menu_hover >= MENU_AUDIO_FIRST && g_menu_hover < MENU_AUDIO_FIRST + 3) {
-        g_slider = g_menu_hover
-        g_slider_start_x = g_mouse_x
-        let tangent = tan(g_fov * 0.5) as f32
-        let aspect = g_frame_w / maxf(g_frame_h, 1.0)
-        let sy = camera_panini_scale(tangent, aspect, active_camera_d(tangent, aspect))
-        g_slider_mapping = 2.0 * g_menu_radius * sy / g_frame_h / MENU_WPP
-        g_slider_start_value = clampf((g_menu_hit.x - 232.0) / 268.0, 0.0, 1.0)
-        if g_slider >= MENU_AUDIO_FIRST {
-            set_audio_volume(g_slider - MENU_AUDIO_FIRST, g_slider_start_value)
-        }
-        return true
-    }
-    if g_menu_hover >= 0 && g_menu_hover < 7 {
-        g_menu_dropdown = g_menu_hover
+    if hover >= 0 && hover < 7 {
+        g_menu_dropdown = hover
         return true
     }
     return false

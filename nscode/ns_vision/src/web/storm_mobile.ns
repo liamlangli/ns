@@ -185,8 +185,7 @@ fn decode_nrm(x01: f32, z01: f32) -> vec3f {
 "
 }
 
-fn storm_motion_kernel() str {
-    return storm_seed_reader() + "
+lit STORM_MOTION_WGSL = "
 @group(0) @binding(0) var ns_read_texture: texture_2d<f32>;
 @group(0) @binding(9) var<storage, read_write> ns_storage_buffer_2: array<u32>;
 @group(0) @binding(10) var<storage, read_write> ns_storage_buffer_3: array<atomic<u32>>;
@@ -333,10 +332,12 @@ fn animate_visible(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_
     }
 }
 "
+
+fn storm_motion_kernel() str {
+    return storm_seed_reader() + STORM_MOTION_WGSL
 }
 
-fn storm_blade_eval_shared() str {
-    return storm_seed_reader() + "
+lit STORM_BLADE_EVAL_WGSL = "
 fn load_motion4(at: u32) -> vec4f {
     return vec4f(unpack2x16float(u32(ns_storage_buffer_0[at])), unpack2x16float(u32(ns_storage_buffer_0[at + 1u])));
 }
@@ -509,6 +510,9 @@ fn eval_blade_vertex(point: u32, instance: u32) -> BladeEval {
     );
 }
 "
+
+fn storm_blade_eval_shared() str {
+    return storm_seed_reader() + STORM_BLADE_EVAL_WGSL
 }
 
 fn storm_near_vertex_wgsl() str {
@@ -556,31 +560,7 @@ fn storm_grade(c: vec3f) -> vec3f {
 "
 }
 
-fn storm_near_fragment_wgsl(blended: bool) str {
-    let entry = "fs_grass_near_opaque"
-    let dither = ""
-    if blended {
-        entry = "fs_grass_near_blend"
-        dither = "
-    let w = ns_root.w[1].y;
-    if (w < 0.999) {
-        let d = fract(52.9829189 * fract(0.06711056 * in.position.x + 0.00583715 * in.position.y));
-        if (d >= w) { discard; }
-    }"
-    }
-    return storm_grade_wgsl() + "
-struct ns_root_block { w: array<vec4f, 256> }
-@group(0) @binding(2) var<uniform> ns_root: ns_root_block;
-struct NearIn {
-    @builtin(position) position: vec4f,
-    @location(0) @interpolate(perspective, centroid) pigment_t: vec4f,
-    @location(1) @interpolate(perspective, centroid) normal_edge: vec4f,
-    @location(2) @interpolate(perspective, centroid) width_sign: vec4f,
-    @location(3) @interpolate(perspective, centroid) view_dir: vec3f,
-    @location(4) @interpolate(flat) flat_env: vec2u,
-    @location(5) @interpolate(flat) flat_mat: vec2u
-}
-@fragment fn " + entry + "(in: NearIn) -> @location(0) vec4f {" + dither + "
+lit STORM_NEAR_SURFACE_WGSL = "
     let edge = clamp(in.normal_edge.w, -1.0, 1.0);
     let t = clamp(in.pigment_t.w, 0.0, 1.0);
     let m0 = unpack4x8unorm(in.flat_mat.x);
@@ -677,6 +657,32 @@ struct NearIn {
     return vec4f(storm_grade(final_col), 1.0);
 }
 "
+
+fn storm_near_fragment_wgsl(blended: bool) str {
+    let entry = "fs_grass_near_opaque"
+    let dither = ""
+    if blended {
+        entry = "fs_grass_near_blend"
+        dither = "
+    let w = ns_root.w[1].y;
+    if (w < 0.999) {
+        let d = fract(52.9829189 * fract(0.06711056 * in.position.x + 0.00583715 * in.position.y));
+        if (d >= w) { discard; }
+    }"
+    }
+    return storm_grade_wgsl() + "
+struct ns_root_block { w: array<vec4f, 256> }
+@group(0) @binding(2) var<uniform> ns_root: ns_root_block;
+struct NearIn {
+    @builtin(position) position: vec4f,
+    @location(0) @interpolate(perspective, centroid) pigment_t: vec4f,
+    @location(1) @interpolate(perspective, centroid) normal_edge: vec4f,
+    @location(2) @interpolate(perspective, centroid) width_sign: vec4f,
+    @location(3) @interpolate(perspective, centroid) view_dir: vec3f,
+    @location(4) @interpolate(flat) flat_env: vec2u,
+    @location(5) @interpolate(flat) flat_mat: vec2u
+}
+@fragment fn " + entry + "(in: NearIn) -> @location(0) vec4f {" + dither + STORM_NEAR_SURFACE_WGSL
 }
 
 fn storm_far_vertex_wgsl() str {
@@ -831,8 +837,7 @@ struct TerrainOut {
 "
 }
 
-fn storm_terrain_fragment_wgsl() str {
-    return storm_grade_wgsl() + "
+lit STORM_TERRAIN_FRAGMENT_WGSL = "
 @group(0) @binding(0) var ns_read_texture: texture_2d<f32>;
 struct ns_root_block { w: array<vec4f, 256> }
 @group(0) @binding(2) var<uniform> ns_root: ns_root_block;
@@ -945,4 +950,7 @@ struct TerrainIn {
     return vec4f(out_c, 1.0);
 }
 "
+
+fn storm_terrain_fragment_wgsl() str {
+    return storm_grade_wgsl() + STORM_TERRAIN_FRAGMENT_WGSL
 }

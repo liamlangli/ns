@@ -1,4 +1,5 @@
 use std
+use os
 use shader
 use gpu
 
@@ -56,7 +57,51 @@ fn test_env_preview() {
     }
 }
 
+fn test_xr_camera_roots() {
+    let root = [f32](80)
+    root_xr_camera(root)
+    assert root[56] == 1.0
+    assert root[57] == g_xr_right.x && root[59] == g_xr_right.z
+    assert root[61] == g_xr_up.y && root[65] == g_xr_forward.z
+    assert root[66] == g_xr_eye_m.x && root[68] == g_xr_eye_m.z
+    assert root[69] == g_xr_proj_x && root[70] == g_xr_proj_y
+    assert root[71] == g_xr_proj_zx && root[72] == g_xr_proj_zy
+}
+
+fn write_storm_module(dir: str, name: str, code: str) {
+    assert os_write_file_atomic(dir + "/" + name + ".wgsl", code) == 1
+}
+
+// The mobile kernels and both vertex stages append handwritten code to
+// the translated grass vertex shader. Validate the assembled modules too.
+fn test_storm_modules() {
+    let base = shader_transpile_stage(vs_storm_grass, "wgsl", "vertex")
+    let slot = "ns_storage_buffer_0: array<i32>"
+    let bound = false
+    for i in 0 to base.len - slot.len + 1 {
+        if base[i] == 110 && substr(base, i, slot.len) == slot {
+            bound = true
+            break
+        }
+    }
+    assert bound
+    let dir = os_env("NS_VISION_WGSL_OUT")
+    if dir.len == 0 { return }
+    let _mk = os_make_dirs(dir)
+    write_storm_module(dir, "bake_seeds", base + storm_seed_kernel())
+    write_storm_module(dir, "animate_visible", base + storm_motion_kernel())
+    write_storm_module(dir, "vs_grass_near", base + storm_near_vertex_wgsl())
+    write_storm_module(dir, "vs_grass_far", base + storm_far_vertex_wgsl())
+    write_storm_module(dir, "fs_grass_near_opaque", storm_near_fragment_wgsl(false))
+    write_storm_module(dir, "fs_grass_near_blend", storm_near_fragment_wgsl(true))
+    write_storm_module(dir, "fs_grass_far_opaque", storm_far_fragment_wgsl(false))
+    write_storm_module(dir, "fs_grass_far_blend", storm_far_fragment_wgsl(true))
+    write_storm_module(dir, "vs_storm_terrain", storm_terrain_vertex_wgsl())
+    write_storm_module(dir, "fs_storm_terrain", storm_terrain_fragment_wgsl())
+}
+
 fn main() {
+    test_storm_modules()
     // 1. Curved dome geometry & picking
     for ci in 0 to 3 {
         let arc = ci as f32 * 30.0 * DEG
@@ -646,6 +691,7 @@ fn main() {
     assert xr_cull_tangent() > 0.8 && xr_cull_aspect() > 0.75
     assert overlay_hidden() == 0
     g_xr_active = true
+    test_xr_camera_roots()
     assert overlay_hidden() == 1 && overlay_blocked() == 1
     g_xr_active = false
     assert overlay_hidden() == 0

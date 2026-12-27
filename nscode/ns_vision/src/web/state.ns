@@ -497,18 +497,7 @@ fn page_update_details(page_id: i32, title: str, url: str) {
     }
 }
 
-fn page_remove(page_id: i32) {
-    if page_id == PAGE_ABOUT {
-        return
-    }
-    let slot = page_slot_for_id(page_id)
-    if slot <= 0 {
-        return
-    }
-    let pidx = panel_for_page_id(page_id)
-    if pidx >= 0 {
-        close_panel(pidx)
-    }
+fn page_release_images(page_id: i32, slot: i32) {
     if g_page_textures[slot] != 0u {
         gpu_texture_destroy(g_page_textures[slot])
         g_page_textures[slot] = 0u
@@ -518,11 +507,10 @@ fn page_remove(page_id: i32) {
         g_page_icon_textures[slot] = 0u
     }
     page_title_texture_handle(page_id, 0)
-    let launcher_index = launcher_page_index(page_id)
-    for i in launcher_index to g_page_count - 1 {
-        g_launcher_page_order[i] = g_launcher_page_order[i + 1]
-    }
-    for i in slot to g_page_count - 1 {
+}
+
+fn page_shift_slots(slot: i32, last: i32) {
+    for i in slot to last {
         g_pages[i] = g_pages[i + 1]
         g_launcher_removals[i] = g_launcher_removals[i + 1]
         g_launcher_motions[i] = g_launcher_motions[i + 1]
@@ -535,7 +523,9 @@ fn page_remove(page_id: i32) {
         g_page_slots[i] = g_page_slots[i + 1]
         g_page_slot_has[i] = g_page_slot_has[i + 1]
     }
-    let last = g_page_count - 1
+}
+
+fn page_clear_slot(last: i32) {
     g_launcher_page_order[last] = 0
     g_launcher_removals[last].active = false
     g_launcher_motions[last].kind = 0
@@ -546,6 +536,28 @@ fn page_remove(page_id: i32) {
     g_page_tex_custom[last] = false
     g_page_icon_ready[last] = false
     g_page_slot_has[last] = false
+}
+
+fn page_remove(page_id: i32) {
+    if page_id == PAGE_ABOUT {
+        return
+    }
+    let slot = page_slot_for_id(page_id)
+    if slot <= 0 {
+        return
+    }
+    let pidx = panel_for_page_id(page_id)
+    if pidx >= 0 {
+        close_panel(pidx)
+    }
+    page_release_images(page_id, slot)
+    let launcher_index = launcher_page_index(page_id)
+    for i in launcher_index to g_page_count - 1 {
+        g_launcher_page_order[i] = g_launcher_page_order[i + 1]
+    }
+    let last = g_page_count - 1
+    page_shift_slots(slot, last)
+    page_clear_slot(last)
     g_page_count = last
     for k in 0 to g_panel_count {
         g_panels[k].page_slot = page_slot_for_id(g_panels[k].page_id)

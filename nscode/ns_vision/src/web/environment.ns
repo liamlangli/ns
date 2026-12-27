@@ -660,6 +660,19 @@ fn wh_glossy(p: float3, r: float3, spin: f32, spread: f32) float3 {
     return env_scale3(sum, 1.0 / samples as f32)
 }
 
+// The sun highlight uses GGX with alpha equal to roughness squared.
+fn wh_floor_highlight(d: float3, n: float3, sun: float3, rough: f32, cv: f32) f32 {
+    let hx = sun.x - d.x
+    let hy = sun.y - d.y
+    let hz = sun.z - d.z
+    let hl = sqrt(hx * hx + hy * hy + hz * hz) as f32
+    let ndh = maxf((n.x * hx + n.y * hy + n.z * hz) / hl, 0.0)
+    let a2 = rough * rough * rough * rough
+    let q = ndh * ndh * (a2 - 1.0) + 1.0
+    let ggx = a2 / (PI * q * q)
+    return minf(ggx * wh_fresnel((sun.x * hx + sun.y * hy + sun.z * hz) / hl) * 0.25 / maxf(cv, 0.15), 3.0)
+}
+
 // Honed concrete slab: diffuse grey with saw-cut joints every 2.4 m, the textured normal
 // over the wave undulation, a GGX sun highlight and a Fresnel-weighted glossy
 // reflection, both driven by the texture's per-pixel roughness.
@@ -716,16 +729,7 @@ fn wh_floor(d: float3, t: f32, spin: f32) float3 {
     }
     // Roughness widens and dulls the reflection; so do the joints.
     col = env_add(col, env_scale3(wh_glossy(p, r, spin, WH_GLOSS_SPREAD * rough / 0.5), f * (1.0 - 0.55 * rough) * (1.0 - 0.6 * joint)))
-    // GGX highlight of the sun: alpha = roughness squared.
-    let hx = sun.x - d.x
-    let hy = sun.y - d.y
-    let hz = sun.z - d.z
-    let hl = sqrt(hx * hx + hy * hy + hz * hz) as f32
-    let ndh = maxf((n.x * hx + n.y * hy + n.z * hz) / hl, 0.0)
-    let a2 = rough * rough * rough * rough
-    let q = ndh * ndh * (a2 - 1.0) + 1.0
-    let ggx = a2 / (PI * q * q)
-    let spec = minf(ggx * wh_fresnel((sun.x * hx + sun.y * hy + sun.z * hz) / hl) * 0.25 / maxf(cv, 0.15), 3.0)
+    let spec = wh_floor_highlight(d, n, sun, rough, cv)
     return env_add(col, env_scale3(env_rgb(1.0, 0.95, 0.86), spec * sunlit * maxf(dot3(n, sun), 0.0)))
 }
 

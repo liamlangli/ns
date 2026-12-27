@@ -487,6 +487,69 @@ fn launcher_capture_press(x: f32, y: f32) {
     }
 }
 
+fn launcher_drop(page_id: i32) {
+    let slot = page_slot_for_id(page_id)
+    if g_launcher_view == 0 && slot > 0 && !g_launcher_removals[slot].active {
+        let index = launcher_cell_for_order(launcher_page_index(page_id))
+        let size = maxf(g_cells[index].z, 70.0)
+        let release_x = g_launcher_x
+        let release_y = g_launcher_y
+        if g_launcher_has_release_origin {
+            release_x = g_launcher_release_x
+            release_y = g_launcher_release_y
+        }
+        let release = float4 { release_x, release_y, size, 0.95 }
+        if g_launcher_released_over_remove {
+            g_launcher_removals[slot] = launcher_removal {
+                true, false, g_elapsed, release_x, release_y, size
+            }
+            g_pending_deleted_page_id = page_id
+        } else if g_launcher_released_over_page > 0 {
+            g_launcher_motions[slot] = launcher_motion { LAUNCHER_HOLD, g_elapsed, release }
+            g_launcher_swap_from = page_id
+            g_launcher_swap_to = g_launcher_released_over_page
+        } else {
+            g_launcher_motions[slot] = launcher_motion { LAUNCHER_RETURN, g_elapsed, release }
+        }
+    }
+}
+
+fn launcher_activate(cell: i32) {
+    if cell >= 0 && cell < launcher_count() {
+        if g_launcher_view == 1 {
+            set_environment(cell)
+            g_launcher_mode = 0
+        } else if cell == LAUNCHER_CELL_SETTINGS {
+            g_menu = false
+            menu_open()
+        } else if cell == LAUNCHER_CELL_XR {
+            if view_immersive_supported() {
+                if xr_can_toggle_from_frame() {
+                    g_launcher_mode = 0
+                    xr_toggle()
+                }
+            } else {
+                notify("WebXR unavailable")
+            }
+        } else if cell == launcher_add_cell() {
+            if g_launcher_press_page_id < 0 {
+                add_page_open()
+            }
+        } else if cell == LAUNCHER_CELL_ABOUT {
+            open_or_focus_slot(page_slot_for_id(PAGE_ABOUT))
+            g_launcher_mode = 0
+        } else {
+            let order_index = launcher_order_for_cell(cell)
+            if order_index > 0 && g_launcher_press_page_id > 0 && launcher_page_id(order_index) == g_launcher_press_page_id {
+                open_or_focus_slot(page_slot_for_id(launcher_page_id(order_index)))
+                g_launcher_mode = 0
+            }
+        }
+    } else {
+        g_launcher_mode = 0
+    }
+}
+
 fn launcher_input(v: ref view) {
     if g_launcher_pointer_cancelled {
         return
@@ -519,30 +582,7 @@ fn launcher_input(v: ref view) {
         return
     }
     if g_launcher_drag_page_id > 0 {
-        let slot = page_slot_for_id(g_launcher_drag_page_id)
-        if g_launcher_view == 0 && slot > 0 && !g_launcher_removals[slot].active {
-            let index = launcher_cell_for_order(launcher_page_index(g_launcher_drag_page_id))
-            let size = maxf(g_cells[index].z, 70.0)
-            let release_x = g_launcher_x
-            let release_y = g_launcher_y
-            if g_launcher_has_release_origin {
-                release_x = g_launcher_release_x
-                release_y = g_launcher_release_y
-            }
-            let release = float4 { release_x, release_y, size, 0.95 }
-            if g_launcher_released_over_remove {
-                g_launcher_removals[slot] = launcher_removal {
-                    true, false, g_elapsed, release_x, release_y, size
-                }
-                g_pending_deleted_page_id = g_launcher_drag_page_id
-            } else if g_launcher_released_over_page > 0 {
-                g_launcher_motions[slot] = launcher_motion { LAUNCHER_HOLD, g_elapsed, release }
-                g_launcher_swap_from = g_launcher_drag_page_id
-                g_launcher_swap_to = g_launcher_released_over_page
-            } else {
-                g_launcher_motions[slot] = launcher_motion { LAUNCHER_RETURN, g_elapsed, release }
-            }
-        }
+        launcher_drop(g_launcher_drag_page_id)
     } else if g_tab_pressed >= 0 {
         if g_tab_pressed == g_tab_hover && g_launcher_view != g_tab_hover {
             g_launcher_view = g_tab_hover
@@ -550,39 +590,7 @@ fn launcher_input(v: ref view) {
             g_launcher_time = 0.0
         }
     } else if g_launcher_pressed == g_launcher_hover {
-        if g_launcher_hover >= 0 && g_launcher_hover < launcher_count() {
-            if g_launcher_view == 1 {
-                set_environment(g_launcher_hover)
-                g_launcher_mode = 0
-            } else if g_launcher_hover == LAUNCHER_CELL_SETTINGS {
-                g_menu = false
-                menu_open()
-            } else if g_launcher_hover == LAUNCHER_CELL_XR {
-                if view_immersive_supported() {
-                    if xr_can_toggle_from_frame() {
-                        g_launcher_mode = 0
-                        xr_toggle()
-                    }
-                } else {
-                    notify("WebXR unavailable")
-                }
-            } else if g_launcher_hover == launcher_add_cell() {
-                if g_launcher_press_page_id < 0 {
-                    add_page_open()
-                }
-            } else if g_launcher_hover == LAUNCHER_CELL_ABOUT {
-                open_or_focus_slot(page_slot_for_id(PAGE_ABOUT))
-                g_launcher_mode = 0
-            } else {
-                let order_index = launcher_order_for_cell(g_launcher_hover)
-                if order_index > 0 && g_launcher_press_page_id > 0 && launcher_page_id(order_index) == g_launcher_press_page_id {
-                    open_or_focus_slot(page_slot_for_id(launcher_page_id(order_index)))
-                    g_launcher_mode = 0
-                }
-            }
-        } else {
-            g_launcher_mode = 0
-        }
+        launcher_activate(g_launcher_hover)
     }
     launcher_reset_pointer()
 }
