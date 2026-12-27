@@ -24,6 +24,10 @@ use ncpu_cpu
 use ncpu_gpu
 use ncpu_splice
 use incremental
+use semantic
+use shader_link
+use wgsl
+use wgsl_gpu
 use bench
 
 lit PRJ_MAX_TARGETS = 16
@@ -575,6 +579,29 @@ fn prj_load_sdk_decls(lib_dir: str, used_mods: [str], used_n: i32) str {
 // Writes [host_merged_src, nsc_full_src] into out_pair[0..1].
 fn prj_link_entry(mf: prj_manifest, entry_path: str, is_test: bool, lib_dir: str, out_pair: [str]) bool {
     return prj_link_target(mf, entry_path, is_test, lib_dir, out_pair, prj_target_idx_for_entry(mf, entry_path, is_test))
+}
+
+// Resolve transitive SDK imports for independent checking. Keep the
+// application suffix unchanged so job line numbers stay relative to it.
+fn prj_semantic_source(host: str, lib_dir: str) str {
+    let mods = [str](64)
+    let used = [i32](1)
+    let stems = [str](0)
+    prj_filter_file_uses(host, stems, 0, mods, used)
+    let sdk = ""
+    let i = 0
+    loop i < used[0] {
+        let name = mods[i]
+        let text = os_read_file(prj_join(lib_dir, name + ".ns"))
+        if text.len == 0 {
+            print(`nsc check: missing SDK module {name}\n`)
+            return ""
+        }
+        prj_filter_file_uses(text, stems, 0, mods, used)
+        sdk = sdk + "mod " + name + "\n" + text + "\n"
+        i = i + 1
+    }
+    return sdk + "mod __app\n" + host
 }
 
 // The session keeps a snapshot of the actual link inputs. Check membership
@@ -1326,8 +1353,12 @@ fn prj_emit_msl(pair: [str], bundle: str, mode: str) bool {
 
 // Shader-only compilation never starts the host compiler or builds bytecode.
 fn prj_cmd_shaders(arg_path: str, target: str, out: str, mode: str) i32 {
+    return prj_source_command(arg_path, target, out, mode, false, false)
+}
+
+fn prj_source_command(arg_path: str, target: str, out: str, mode: str, check: bool, web: bool) i32 {
     let root = prj_find_root(arg_path)
-    if root.len == 0 || out.len == 0 {
+    if root.len == 0 || (out.len == 0 && !check) {
         print("nsc shaders: supply a project and -o path.nsshdr\n")
         return 1
     }
@@ -1345,8 +1376,22 @@ fn prj_cmd_shaders(arg_path: str, target: str, out: str, mode: str) i32 {
     let pair = [str](2)
     let lib_dir = prj_find_sdk_lib_dir(prj_find_ns_bin())
     if !prj_link_target(mf, prj_norm_join(mf.source_dir, entry), false, lib_dir, pair, idx) { return 1 }
+    if check {
+        let src = prj_semantic_source(pair[0], lib_dir)
+        if src.len == 0 { return 1 }
+        let unit = sem_prepare(src, src.len - pair[0].len, false)
+        if !unit.ok { return 1 }
+        print(`nsc check {root}: ok functions={unit.functions} globals={unit.globals}\n`)
+        return 0
+    }
     if os_make_dirs(prj_dirname(out)) != 1 { return 1 }
-    let ok = prj_emit_msl(pair, out, mode)
+    let ok = false
+    if web {
+        ok = wg_project(pair, out, mode)
+        wg_pipeline_close()
+    } else {
+        ok = prj_emit_msl(pair, out, mode)
+    }
     if mode != "cpu" {
         sgpu_shutdown()
         bgpu_shutdown()
@@ -1430,7 +1475,7 @@ fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override:
     }
 
     let resident = session && inc_active && ngpu_ready
-    if resident && inc_previous.output == out_path && prj_unchanged(mf, idx, entry_path, lib_dir) {
+    if resident && !standalone && inc_previous.output == out_path && prj_unchanged(mf, idx, entry_path, lib_dir) {
         let image = inc_previous.image
         if os_file_matches(out_path, image, image.len) != 1 {
             if os_write_file_bytes_atomic(out_path, image, image.len) != 1 { return false }
@@ -1450,6 +1495,20 @@ fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override:
     if tname.len > 0 { tag = tname }
     let sdk_len = full_src.len - host_src.len
     let ti0 = os_time_us()
+    let unit = sem_unit {}
+    let links = shader_links {}
+    if standalone {
+        full_src = prj_semantic_source(host_src, lib_dir)
+        if full_src.len == 0 { return false }
+        sdk_len = full_src.len - host_src.len
+        unit = sem_prepare(full_src, sdk_len, true)
+        if !unit.ok { return false }
+        full_src = unit.source
+        links = shader_links { full_src, unit.link_count, unit.offsets, unit.names, unit.web }
+        // Shader source slots are allocated after indexing. A shader edit
+        // may change the strings even when host function bodies match.
+        if links.count != 0 || inc_previous.nm.has_shaders { resident = false }
+    }
     inc_active = false
     let patched = resident && inc_previous.nm.sdk_len == sdk_len && inc_source.len == full_src.len &&
         inc_patch(inc_previous.nm, full_src)
@@ -1458,7 +1517,8 @@ fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override:
         print(`nsc build (gpu) -> {out_path} gpu=true host=cached dispatched=1 shader_hit=true readback=lane wall={bbench_fmt2(ms)}ms\n`)
         return true
     }
-    let nm = inc_index(full_src, sdk_len, resident, patched, session)
+    let nm = inc_index(full_src, sdk_len, resident, patched, session, mode == "gpu")
+    if standalone { nm = sl_reserve(nm, links) }
     let ti1 = os_time_us()
     let idx_ms = ((ti1 - ti0) as f64) / 1000.0d
 
@@ -1474,14 +1534,23 @@ fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override:
     }
 
     let selected = [i32](nm.callable_count)
-    let skip_txt = nspl_select(nm, n_meta, n_code, selected)
+    let skip_txt = nspl_select(nm, n_meta, n_code, selected, standalone)
     let host_kind = "c"
     let host_bytes = [u8](0)
     if standalone {
         host_kind = "standalone"
-        host_bytes = nspl_directory(nm, selected)
+        if !sl_bind(nm, links, sh_res.bundle, mode) { return false }
+        if os_env("NSC_REPORT_FALLBACK") == "1" {
+            for lane in 0 to nm.job_count {
+                let cid = nm.job_callables[lane]
+                if nm.callable_is_sdk[cid] == 0 && n_meta[lane * NMETA_STRIDE] != BST_OK {
+                    print(`nsc fallback: {nm.callable_names[cid]}\n`)
+                }
+            }
+        }
+        host_bytes = nspl_directory(nm, selected, unit)
         if host_bytes.len == 0 {
-            print("nsc standalone: requires supported functions and main, without globals or shaders\n")
+            print("nsc standalone: incomplete NSCPU coverage or missing main\n")
             return false
         }
     } else if inc_host_hit(nm, skip_txt) {

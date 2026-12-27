@@ -1,0 +1,123 @@
+// Reserve literal slots by source position before GPU codegen. Bind the
+// generated shader text afterwards so it never goes through the NS lexer.
+use std
+use lexer
+use ncpu_index
+use ncpu_ir
+use shader_bundle
+use shader_index
+use shader_ir
+use shader_gpu
+use block_index
+use wgsl
+use wgsl_gpu
+
+struct shader_links {
+    src: str,
+    count: i32,
+    offsets: [i32],
+    names: [str],
+    web: [bool]
+}
+
+fn sl_call_end(src: str, ts: [tok], i: i32, short_call: bool) i32 {
+    if ts[i + 1].kind != TK_LPAREN() || ts[i + 2].kind != TK_IDENT() || ts[i + 3].kind != TK_COMMA() { return -1 }
+    let target = tok_text(src, ts[i + 4])
+    if ts[i + 4].kind != TK_IDENT() && target != "\"msl\"" && target != "\"wgsl\"" { return -1 }
+    let role = sidx_entry_stage(src, ts[i + 2].start, ts[i + 2].len)
+    if role == SH_STAGE_HELPER { return -1 }
+    if short_call && ts[i + 5].kind == TK_RPAREN() { return i + 5 }
+    if short_call || ts[i + 5].kind != TK_COMMA() || ts[i + 7].kind != TK_RPAREN() { return -1 }
+    let stage = tok_text(src, ts[i + 6])
+    if (role == SH_STAGE_COMPUTE && stage == "\"compute\"") ||
+       (role == SH_STAGE_VERTEX && stage == "\"vertex\"") ||
+       (role == SH_STAGE_FRAGMENT && stage == "\"fragment\"") { return i + 7 }
+    return -1
+}
+
+fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32) shader_links {
+    let links = shader_links { src, 0, [i32](n / 6 + 1), [str](n / 6 + 1), [bool](n / 6 + 1) }
+    let last = 0
+    let out = ""
+    for i in 0 to n {
+        if ts[i].start < sdk || ts[i].kind != TK_IDENT() || (ts[i].len != 12 && ts[i].len != 22 && ts[i].len != 16) { continue }
+        let name = tok_text(src, ts[i])
+        let entry = name == "shader_entry"
+        let simple = name == "shader_transpile"
+        if !entry && !simple && name != "shader_transpile_stage" { continue }
+        let end = sl_call_end(src, ts, i, entry || simple)
+        if end < 0 { continue }
+        let key = tok_text(src, ts[i + 2])
+        let target = tok_text(src, ts[i + 4])
+        let dynamic = ts[i + 4].kind == TK_IDENT()
+        out = out + substr(src, last, ts[i].start - last)
+        if dynamic { out = out + "nsc_link_metal(" + target + ", " }
+        if entry {
+            out = out + "\"" + key + "\""
+        } else {
+            links.offsets[links.count] = out.len
+            links.names[links.count] = key
+            links.web[links.count] = target == "\"wgsl\""
+            links.count = links.count + 1
+            out = out + "\"\""
+        }
+        if dynamic { out = out + ")" }
+        last = ts[end].start + ts[end].len
+    }
+    if last != 0 {
+        links.src = out + substr(src, last, src.len - last) +
+            "\nfn nsc_link_metal(t: str, value: str) str { assert t == \"msl\"; return value }\n"
+    }
+    return links
+}
+
+fn sl_reserve(nm: ncpu_module, links: shader_links) ncpu_module {
+    if links.count == 0 { return nm }
+    let result = nm
+    result.strings = [str](nm.str_count + links.count)
+    for i in 0 to nm.str_count { result.strings[i] = nm.strings[i] }
+    let off = nm.tables[12]
+    loop off < nm.tables[14] {
+        if nm.tables[off + NLIT_KFLAGS] == NLIT_STR {
+            for i in 0 to links.count {
+                if nm.tables[off + NLIT_POS] == links.offsets[i] {
+                    nm.tables[off + NLIT_LO] = nm.str_count + i
+                    break
+                }
+            }
+        }
+        off = off + NTAB_LIT_STRIDE
+    }
+    result.str_count = result.strings.len
+    return result
+}
+
+fn sl_bind(nm: ncpu_module, links: shader_links, bundle: [u8], mode: str) bool {
+    let texts = [str](0)
+    let sm = shader_module {}
+    for i in 0 to links.count {
+        if links.web[i] && texts.len == 0 {
+            sm = sidx_index_source_ex(nm.src, nm.src_words, bidx_shader_constants(nm.src), nm.sdk_len)
+            texts = [str](sm.entry_count)
+            let ok = wg_emit(sm, mode, mode != "cpu" && sgpu_init(), texts)
+            wg_pipeline_close()
+            if !ok { return false }
+        }
+        let slot = nm.str_count - links.count + i
+        if links.web[i] {
+            for j in 0 to sm.entry_count {
+                if sm.fn_names[sm.entry_fn_ids[j]] == links.names[i] { nm.strings[slot] = texts[j] }
+            }
+            if nm.strings[slot].len == 0 { return false }
+            continue
+        }
+        for j in 0 to sbnd_bundle_count(bundle) {
+            if sbnd_bundle_entry_name(bundle, j) == links.names[i] {
+                nm.strings[slot] = sbnd_bundle_entry_msl(bundle, j)
+                break
+            }
+        }
+        if nm.strings[slot].len == 0 { return false }
+    }
+    return true
+}

@@ -415,12 +415,12 @@ fn cmd_check_or_run(path: str, do_run: bool) i32 {
     let tok_n = tokenize(src, toks, tcap)
     let rc = parse_program(src, toks, tok_n, nodes, roots)
     if parse_error_count() > 0 {
-        print(`nsc parse error: {parse_error_msg()}\n`)
+        print(`nsc parse error at {parse_error_line()}: {parse_error_msg()}\n`)
         return 1
     }
     let errs = check_program(src, toks, nodes, roots, rc)
     if errs > 0 {
-        print(`nsc type error: {tc_error_msg(0)}\n`)
+        print(`nsc type error at {tc_error_line(0)}: {tc_error_msg(0)}\n`)
         return 1
     }
     if !do_run {
@@ -442,6 +442,8 @@ fn print_usage() void {
     print("usage:\n")
     print("  nsc demo                           run 4-stage + GPU block compiler demo\n")
     print("  nsc bench [project] [--quick] [--repeats N]  benchmark GPU vs CPU block compilation + codegen\n")
+    print("  nsc check project [--target name]\n")
+    print("  nsc shaders [project] [--target name] --wgsl -o directory [--cpu|--gpu|--verify]\n")
     print("  nsc shaders [project] [--target name] -o path.nsshdr [--cpu|--gpu|--verify]\n")
     print("  nsc build [project|target] [--target name] [-o path] [--cpu|--gpu|--verify] [--manifest|--standalone] [--session]\n    default: hybrid .nsc. --manifest: use ns.mod outputs with host packaging\n")
     print("  nsc test [project|dir|file] [--cpu|--gpu|--verify]  compile & run project test suites via nsc\n")
@@ -511,6 +513,7 @@ fn main() i32 {
         let out_path = ""
         let target_arg = ""
         let selected = ""
+        let web = false
         let manifest = false
         let standalone = false
         let session = false
@@ -532,6 +535,9 @@ fn main() i32 {
             } else if a == "--target" && i + 1 < argc {
                 selected = arg_at(i + 1)
                 i = i + 2
+            } else if a == "--wgsl" && cmd == "shaders" {
+                web = true
+                i = i + 1
             } else if a == "--session" {
                 session = true
                 i = i + 1
@@ -551,7 +557,7 @@ fn main() i32 {
         }
         if cmd == "shaders" {
             if session || standalone || manifest { return 1 }
-            return prj_cmd_shaders(target_arg, selected, out_path, mode)
+            return prj_source_command(target_arg, selected, out_path, mode, false, web)
         }
         return prj_build_loop(target_arg, selected, out_path, mode, manifest, standalone, session)
     }
@@ -675,6 +681,11 @@ fn main() i32 {
         return cmd_build_target_ex(arg_at(1), target, out_path, obj_only, elf_only, mode)
     }
     if cmd == "check" && argc >= 2 {
+        if os_path_kind(arg_at(1)) == 2 {
+            let target = ""
+            if argc == 4 && arg_at(2) == "--target" { target = arg_at(3) } else if argc != 2 { return 1 }
+            return prj_source_command(arg_at(1), target, "", "cpu", true, false)
+        }
         return cmd_check_or_run(arg_at(1), false)
     }
     if cmd == "run" && argc >= 2 {

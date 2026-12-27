@@ -1778,7 +1778,8 @@ fn nk_finish_call_frame(ctx_in: nk_ctx, cidx_in: i32, noff: i32, nlen: i32, vsp_
             ctx = nk_clone_struct_if_needed(ctx, ar, at, atag)
             ar = ctx.res_reg
         }
-        if at != pt {
+        let ffi_array = ckind == NCALL_FFI && pt == (NTY_ARR | NTY_ANY) && nir_is_arr(at)
+        if at != pt && !ffi_array {
             if by_ref {
                 if (at & (NTY_BASE_MASK | NTY_ARR)) != (pt & (NTY_BASE_MASK | NTY_ARR)) {
                     ctx = nk_coerce(ctx, ar, at, pt, atag)
@@ -3992,4 +3993,38 @@ fn cs_ncpu_compile() void {
     }
     if lane >= job_n { return }
     nk_compile_fn(lane)
+}
+
+// One lane per function, struct, symbol or literal. Atomic tickets reserve
+// slots, then the winning lane publishes its record ID before codegen.
+fn cs_ncpu_index() void {
+    let row = shader_global_id_x()
+    let claim = 0
+    for domain in 0 to 4 {
+        let h = 2 + domain * 3
+        if domain >= 2 { h = h + 1 }
+        let stride = NTAB_FN_STRIDE
+        if domain == 1 { stride = NTAB_ST_STRIDE }
+        if domain == 2 { stride = NTAB_SYM_STRIDE }
+        if domain == 3 { stride = NTAB_LIT_STRIDE }
+        let records = nk_tab(h)
+        let mask = nk_tab(h + 1)
+        let slots = nk_tab(h + 2)
+        let count = (slots - records) / stride
+        if row < count {
+            let key = nk_tab(records + row * stride)
+            if domain == 3 { key = ((key as u32) * 2654435761u) as i32 }
+            let slot = key & mask
+            for probe in 0 to mask + 1 {
+                if shader_buffer_atomic_add_i32(NCPU_BUF_WORK, claim + slot, 1) == 0 {
+                    shader_buffer_store_i32(NCPU_BUF_TABLES, slots + slot, row)
+                    return
+                }
+                slot = (slot + 1) & mask
+            }
+            return
+        }
+        claim = claim + mask + 1
+        row = row - count
+    }
 }

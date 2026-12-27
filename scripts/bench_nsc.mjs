@@ -12,7 +12,9 @@ const ns = join(root, 'bin/ns')
 const nsc = join(root, 'bin/nsc')
 const rounds = Number(process.env.REPEATS ?? 5)
 if (!Number.isInteger(rounds) || rounds < 1) throw Error('REPEATS must be a positive integer')
+const standalone = process.env.NSC_STANDALONE === '1'
 const projects = process.argv.slice(2)
+if (!projects.length && standalone) projects.push('nsc')
 if (!projects.length) projects.push('nscode/ns_gen:native', 'nscode/ns_vision:ns_vision', 'nscode/ns_lens', 'nsc')
 const env = { ...process.env, NS_EXECUTABLE: ns }
 delete env.NS_SHADER_BUNDLE
@@ -28,12 +30,15 @@ function median(samples) {
 function build(cwd, target, name, tool, flags) {
     const output = join(tmp, name + '.nsc')
     rmSync(output, { force: true })
-    const args = ['build', ...flags, target, '-o', output]
+    const direct = standalone && tool === nsc
+    const args = ['build', ...flags, ...(direct ? ['--standalone'] : []), target, '-o', output]
     const start = performance.now()
-    const run = spawnSync(tool, args, { cwd, env, encoding: 'utf8', timeout: 300000 })
+    const runEnv = direct ? { ...env, NS_EXECUTABLE: '/usr/bin/false' } : env
+    const run = spawnSync(tool, args, { cwd, env: runEnv, encoding: 'utf8', timeout: 300000 })
     const ms = performance.now() - start
     const log = run.stdout + run.stderr
     if (run.error || run.status !== 0) throw run.error ?? Error(tool + ' ' + args.join(' ') + '\n' + log)
+    if (direct && !log.includes('host=standalone')) throw Error('Expected standalone image: ' + log)
     const image = readFileSync(output)
     if (image.length < 40 || !image.subarray(0, 8).equals(Buffer.from('NSCPU\x00\x01\x00')))
         throw Error('Invalid NSCPU image from ' + name)
@@ -65,7 +70,7 @@ function compare(spec) {
         }
     }
     const ms = Object.fromEntries(Object.entries(samples).map(([k,v]) => [k, +median(v).toFixed(2)]))
-    console.log(JSON.stringify({ project: spec, rounds, median_ms: ms, c_over_gpu: +(ms.c/ms.gpu).toFixed(3), stats, samples }))
+    console.log(JSON.stringify({ project: spec, standalone, rounds, median_ms: ms, c_over_gpu: +(ms.c/ms.gpu).toFixed(3), stats, samples }))
 }
 
 try {

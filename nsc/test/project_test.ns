@@ -126,8 +126,39 @@ fn test_standalone_project() void {
     expect_eq(os_run(prj_find_ns_bin() + "\nrun\n" + out, dir, 30000), 0, "standalone user calls run")
     let hash = os_file_hash(out)
     assert os_write_file_atomic(mod_path, "let value = 2\nfn twice(x: i32) i32 { return x * value }\n") == 1
-    expect_eq(prj_build_loop(dir, "", out, "cpu", false, true, false), 1, "standalone rejects global initializer")
+    expect_eq(prj_build_loop(dir, "", out, "cpu", false, true, false), 0, "standalone emits global initializer")
+    expect_eq(os_run(prj_find_ns_bin() + "\nrun\n" + out, dir, 30000), 0, "standalone initializes globals")
+    hash = os_file_hash(out)
+    assert os_write_file_atomic(mod_path, "lit bad = twice(2)\nfn twice(x: i32) i32 { return x * 2 }\n") == 1
+    expect_eq(prj_build_loop(dir, "", out, "cpu", false, true, false), 1, "reject runtime lit")
+    assert os_write_file_atomic(mod_path, "fn twice(x: i32) i32 { return \"bad\" }\n") == 1
+    expect_eq(prj_build_loop(dir, "", out, "cpu", false, true, false), 1, "reject type mismatch")
     expect(hash == os_file_hash(out), "failed standalone build preserves image")
+    os_remove_tree(dir)
+}
+
+fn test_shader_image() void {
+    let dir = make_temp_project_dir()
+    let out = dir + "/bin/shader.nsc"
+    let wg = dir + "/bin/wgsl"
+    let file = dir + "/src/main.ns"
+    let main = "use std\nuse shader\nfn main() {\n" +
+        "    assert host_fallback_label(3) == \"val=3\"\n" +
+        "    let code = shader_transpile(cs_scale_buf, \"wgsl\")\n" +
+        "    assert code.len > 64\n    assert shader_entry(cs_scale_buf, \"wgsl\") == \"cs_scale_buf\"\n}\n"
+    assert os_write_file_atomic(file, main) == 1
+    expect_eq(prj_build_loop(dir, "", out, "cpu", false, true, false), 0, "standalone shader image")
+    expect_eq(os_run(prj_find_ns_bin() + "\nrun\n" + out, dir, 30000), 0, "linked shader source runs")
+    expect_eq(prj_source_command(dir, "", wg, "cpu", false, true), 0, "emit WebGPU compute")
+    let text = os_read_file(wg + "/cs_scale_buf.wgsl")
+    expect(text.len > 64, "compute shader present")
+    if ngpu_init() {
+        let check = dir + "/bin/verified.nsc"
+        expect_eq(prj_build_loop(dir, "", check, "verify", false, true, false), 0, "link both shader languages on device")
+        expect(os_file_hash(check) == os_file_hash(out), "same standalone shader image")
+        expect_eq(prj_source_command(dir, "", wg, "verify", false, true), 0, "WebGPU device parity")
+        expect(text == os_read_file(wg + "/cs_scale_buf.wgsl"), "same WebGPU output")
+    }
     os_remove_tree(dir)
 }
 
@@ -160,6 +191,7 @@ fn main() i32 {
     test_project_build_and_test()
     test_target_selection()
     test_standalone_project()
+    test_shader_image()
     test_resident_project()
     return test_summary()
 }

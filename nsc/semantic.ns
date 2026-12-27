@@ -1,0 +1,93 @@
+// Independent project frontend. Keep source byte offsets through parsing so
+// global initializers can use the regular NSCPU function compiler.
+use std
+use lexer
+use parser
+use checker
+use shader_link
+
+lit SEM_INIT = "nsc_bootstrap_globals"
+
+struct sem_unit {
+    ok: bool,
+    source: str,
+    link_count: i32,
+    offsets: [i32],
+    names: [str],
+    web: [bool],
+    globals: i32,
+    functions: i32,
+    has_init: bool
+}
+
+fn sem_check(src: str, toks: [tok], count: i32, nodes: [node], roots: [i32], ends: [i32]) i32 {
+    let rc = parse_declarations(src, toks, count, nodes, roots, ends)
+    if parse_error_count() != 0 {
+        print(`nsc parse error at linked line {parse_error_line()}: {parse_error_msg()}\n`)
+        return -1
+    }
+    let errors = check_program(src, toks, nodes, roots, rc)
+    if errors != 0 {
+        for i in 0 to errors {
+            if i == 6 { break }
+            print(`nsc type error at linked line {tc_error_line(i)}: {tc_error_msg(i)}\n`)
+        }
+        return -1
+    }
+    return rc
+}
+
+fn sem_global_assignment(src: str, toks: [tok], decl: node, end: i32) str {
+    let p = decl.a + 1
+    loop p < toks.len && toks[p].start < end {
+        if toks[p].kind == TK_ASSIGN() {
+            let start = toks[p].start
+            return tok_text(src, toks[decl.a]) + " " + substr(src, start, end - start) + "\n"
+        }
+        p = p + 1
+    }
+    return ""
+}
+
+fn sem_prepare(src: str, sdk_len: i32, link: bool) sem_unit {
+    let toks = [tok](src.len + 64)
+    let count = tokenize(src, toks, toks.len)
+    let nodes = [node](count + 128)
+    let roots = [i32](count + 1)
+    let ends = [i32](roots.len)
+    let rc = sem_check(src, toks, count, nodes, roots, ends)
+    if rc < 0 { return sem_unit {} }
+    let init = ""
+    let globals = 0
+    let functions = 0
+    for i in 0 to rc {
+        let decl = nodes[roots[i]]
+        let k = decl.kind
+        if k == NK_USE() || k == NK_MOD() || k == NK_STRUCT() || k == NK_ENUM() ||
+           k == NK_TYPE_DEF() || k == NK_LIT() { continue }
+        if k == NK_FN() || k == NK_OP_FN() {
+            if tok_text(src, toks[decl.a]) == SEM_INIT || tok_text(src, toks[decl.a]) == "nsc_link_metal" {
+                print("nsc standalone: reserved initializer name\n")
+                return sem_unit {}
+            }
+            if decl.d >= 0 && toks[decl.a].start >= sdk_len { functions = functions + 1 }
+            continue
+        }
+        if k != NK_LET() || decl.d != 0 {
+            print(`nsc standalone: unsupported top-level declaration at {toks[decl.tok].line}\n`)
+            return sem_unit {}
+        }
+        globals = globals + 1
+        if decl.b < 0 { continue }
+        let assignment = sem_global_assignment(src, toks, decl, ends[i])
+        if assignment.len == 0 { return sem_unit {} }
+        init = init + assignment
+    }
+    let links = shader_links {}
+    if link { links = sl_lower(src, sdk_len, toks, count) }
+    if init.len > 0 && link {
+        links.src = links.src + "\nfn " + SEM_INIT + "() void {\n" + init + "}\n"
+        functions = functions + 1
+    }
+    return sem_unit { true, links.src, links.count, links.offsets, links.names, links.web, globals, functions, init.len > 0 }
+}

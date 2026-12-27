@@ -1783,7 +1783,8 @@ fn nc_finish_call_frame(ctx_in: nc_ctx, cidx_in: i32, noff: i32, nlen: i32, vsp_
             ctx = nc_clone_struct_if_needed(ctx, ar, at, atag)
             ar = ctx.res_reg
         }
-        if at != pt {
+        let ffi_array = ckind == NCALL_FFI && pt == (NTY_ARR | NTY_ANY) && nir_is_arr(at)
+        if at != pt && !ffi_array {
             if by_ref {
                 if (at & (NTY_BASE_MASK | NTY_ARR)) != (pt & (NTY_BASE_MASK | NTY_ARR)) {
                     ctx = nc_coerce(ctx, ar, at, pt, atag)

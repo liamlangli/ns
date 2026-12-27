@@ -983,7 +983,7 @@ fn nidx_register_builtins(fn_tab: [i32], fn_names: [str], fn_mods: [str], fn_sdk
     let _u4 = nidx_add_callable("remove", "", -1, 6, NCALL_UNSUPPORTED, 0, 0, 0, 0, 0, 0, NTY_UNKNOWN, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
 }
 
-fn nidx_parse_fn_params(src: str, lparen: i32, rparen: i32, param_tab: [i32], base_off: i32, st_names: [str], st_htab: [i32], st_hmask: i32, en_names: [str], en_ntys: [i32], en_htab: [i32], en_hmask: i32, al_names: [str], al_ntys: [i32], al_n: i32) i32 {
+fn nidx_parse_fn_params(ffi: bool, src: str, lparen: i32, rparen: i32, param_tab: [i32], base_off: i32, st_names: [str], st_htab: [i32], st_hmask: i32, en_names: [str], en_ntys: [i32], en_htab: [i32], en_hmask: i32, al_names: [str], al_ntys: [i32], al_n: i32) i32 {
     let p = bidx_skip_ws_comments(src, lparen + 1)
     let cnt = 0
     let next_box = [i32](1)
@@ -998,6 +998,11 @@ fn nidx_parse_fn_params(src: str, lparen: i32, rparen: i32, param_tab: [i32], ba
         p = bidx_skip_ws_comments(src, p)
         if p >= rparen || bidx_byte(src, p) != 58 { return -1 }
         let pty = nidx_parse_type_at(src, p + 1, rparen, next_box, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n)
+        // Native FFI arrays carry their concrete element type at the call site.
+        let ts = bidx_skip_ws_comments(src, p + 1)
+        if ffi && pty == NTY_UNKNOWN && next_box[0] - ts == 5 && substr(src, ts, 5) == "[any]" {
+            pty = NTY_ARR | NTY_ANY
+        }
         if pty == NTY_UNKNOWN || base_off + cnt >= param_tab.len { return -1 }
         param_tab[base_off + cnt] = pty
         cnt = cnt + 1
@@ -1343,6 +1348,35 @@ fn nidx_compute_struct_size(sid: i32, st_tab: [i32], st_sdk: [i32], fld_tab: [i3
 
 // ---- Main whole-module indexer --------------------------------------------
 fn nidx_index_module(src: str, src_words_in: [i32], sdk_len: i32) ncpu_module {
+    return nidx_pack_module(src, src_words_in, sdk_len, false)
+}
+
+// The packed header records each domain as (records, mask, slots).
+// The GPU consumes empty slots. CPU fallback and parity runs build the
+// same linear-probing dictionaries independently, in declaration order.
+fn nidx_prepare_hashes(t: [i32], device: bool) void {
+    for domain in 0 to 4 {
+        let h = 2 + domain * 3
+        if domain >= 2 { h = h + 1 }
+        let base = t[h]
+        let mask = t[h + 1]
+        let slots = t[h + 2]
+        for i in 0 to mask + 1 { t[slots + i] = -1 }
+        if device { continue }
+        let stride = NTAB_FN_STRIDE
+        if domain == 1 { stride = NTAB_ST_STRIDE }
+        if domain == 2 { stride = NTAB_SYM_STRIDE }
+        if domain == 3 { stride = NTAB_LIT_STRIDE }
+        let count = (slots - base) / stride
+        for i in 0 to count {
+            let key = t[base + i * stride]
+            if domain == 3 { key = ((key as u32) * 2654435761u) as i32 }
+            nidx_hash_insert_at(t, slots, mask, key, i)
+        }
+    }
+}
+
+fn nidx_pack_module(src: str, src_words_in: [i32], sdk_len: i32, device_index: bool) ncpu_module {
     let n = src.len
     let src_words = src_words_in
     if src_words.len == 0 { src_words = bidx_pack_source(src) }
@@ -1962,7 +1996,7 @@ fn nidx_index_module(src: str, src_words_in: [i32], sdk_len: i32) ncpu_module {
         }
 
         let poff = param_top[0]
-        let pcnt = nidx_parse_fn_params(src, lp, rp, param_tab, poff, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n)
+        let pcnt = nidx_parse_fn_params(is_ref, src, lp, rp, param_tab, poff, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n)
         let sig_ok = pcnt >= 0 && ret_nty != NTY_UNKNOWN
         if pcnt < 0 { pcnt = 0 }
 
@@ -2235,38 +2269,11 @@ fn nidx_index_module(src: str, src_words_in: [i32], sdk_len: i32) ncpu_module {
     tables[15] = param_tab_off
 
     for i in 0 to c_cnt * NTAB_FN_STRIDE { tables[fn_tab_off + i] = fn_tab[i] }
-    for i in 0 to c_hcap { tables[fn_htab_off + i] = -1 }
-    for i in 0 to c_cnt {
-        nidx_hash_insert_at(tables, fn_htab_off, c_hmask, fn_tab[i * NTAB_FN_STRIDE + NFN_KEY], i)
-    }
-
     for i in 0 to st_n * NTAB_ST_STRIDE { tables[st_tab_off + i] = st_tab[i] }
-    for i in 0 to s_hcap { tables[st_htab_off + i] = -1 }
-    for i in 0 to st_n {
-        nidx_hash_insert_at(tables, st_htab_off, s_hmask, st_tab[i * NTAB_ST_STRIDE + NST_KEY], i)
-    }
     for i in 0 to fld_top * NTAB_FLD_STRIDE { tables[field_tab_off + i] = fld_tab[i] }
-
     for i in 0 to sym_n * NTAB_SYM_STRIDE { tables[sym_tab_off + i] = sym_tab[i] }
-    for i in 0 to y_hcap { tables[sym_htab_off + i] = -1 }
-    for i in 0 to sym_n {
-        nidx_hash_insert_at(tables, sym_htab_off, y_hmask, sym_tab[i * NTAB_SYM_STRIDE + NSYM_KEY], i)
-    }
-
     for i in 0 to l_cnt * NTAB_LIT_STRIDE { tables[lit_tab_off + i] = lit_tab[i] }
-    for i in 0 to t_hcap { tables[lit_htab_off + i] = -1 }
-    for i in 0 to l_cnt {
-        let bp = lit_tab[i * NTAB_LIT_STRIDE + NLIT_POS]
-        let lh = (((bp as u32) * 2654435761u) & 0x7fffffffu) as i32
-        let slot = lh & t_hmask
-        for _st in 0 to t_hcap {
-            if tables[lit_htab_off + slot] < 0 {
-                tables[lit_htab_off + slot] = i
-                break
-            }
-            slot = (slot + 1) & t_hmask
-        }
-    }
+    nidx_prepare_hashes(tables, device_index)
     for i in 0 to p_cnt { tables[param_tab_off + i] = param_tab[i] }
 
     // Size-bucket sort jobs (16 buckets descending) for GPU warp coherence + proportional arena slicing!

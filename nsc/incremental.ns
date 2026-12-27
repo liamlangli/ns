@@ -185,13 +185,13 @@ fn inc_align(old: ncpu_module, nm: ncpu_module) ncpu_module {
     return result
 }
 
-fn inc_index(src: str, sdk_len: i32, resident: bool, patched: bool, session: bool) ncpu_module {
+fn inc_index(src: str, sdk_len: i32, resident: bool, patched: bool, session: bool, device: bool) ncpu_module {
     if patched {
         let old = inc_previous.nm
         old.src = src
         return old
     }
-    let nm = nidx_index_module(src, [i32](0), sdk_len)
+    let nm = nidx_pack_module(src, [i32](0), sdk_len, device)
     if resident { return inc_align(inc_previous.nm, nm) }
     if session { return inc_reserve(nm) }
     return nm

@@ -1,0 +1,182 @@
+// WGSL lexical lowering. The frontend provides ordered statement spans.
+// Each lane resolves source identifiers and emits one independent line.
+// Both paths compare complete spellings, including on hash collisions.
+use std
+use gpu
+use shader
+use block_ir
+use block_index
+use block_gpu
+use shader_ir
+use shader_kernel
+use shader_bundle
+
+lit WG_RULES = "ddx dpdx\nddy dpdy\nlet var\nlit const\nloop while\nf64 f32\nfloat2 vec2f\nfloat3 vec3f\nfloat4 vec4f\nmat4 mat4x4f\nshader_workgroup_barrier workgroupBarrier\nshader_global_id_x i32(ns_gid.x)\nshader_global_id_y i32(ns_gid.y)\nshader_global_id_z i32(ns_gid.z)\nshader_local_id_x i32(ns_lid.x)\nshader_local_id_y i32(ns_lid.y)\nshader_local_id_z i32(ns_lid.z)\nshader_workgroup_id_x i32(ns_wid.x)\nshader_workgroup_id_y i32(ns_wid.y)\nshader_workgroup_id_z i32(ns_wid.z)\nshader_vertex_id i32(ns_vid)\nshader_instance_id i32(ns_iid)\nshader_discard discard\nf32_bits bitcast<u32>\nf32_from_bits bitcast<f32>\nshader_root_f32 ns_root_f32\nshader_shared_f32 ns_shared_read\nshader_shared_store_f32 ns_shared_write\nshader_sample_texture ns_sample\nshader_sample_texture_lod ns_sample_lod\nshader_sample_texture_nearest ns_nearest\nshader_fetch_texture_mip ns_fetch\nshader_sample_mask ns_mask_sample\nshader_sample_mask_lod ns_mask_lod\nshader_read_texture ns_read\n"
+lit WG_BUCKETS = 128
+lit WG_HEADER = 2 + WG_BUCKETS * 4
+
+fn wg_table(text: str) [i32] {
+    let lines = 1
+    for i in 0 to text.len {
+        if text[i] == 10 { lines = lines + 1 }
+    }
+    let t = [i32](WG_HEADER + lines + 1)
+    t[1] = text.len + WG_RULES.len
+    let pos = 0
+    loop pos < WG_RULES.len {
+        let a = pos
+        loop pos < WG_RULES.len && WG_RULES[pos] != 32 { pos = pos + 1 }
+        let b = pos + 1
+        loop pos < WG_RULES.len && WG_RULES[pos] != 10 { pos = pos + 1 }
+        let key = bir_key_str(substr(WG_RULES, a, b - a - 1))
+        let slot = key & (WG_BUCKETS - 1)
+        loop t[2 + slot * 4] != 0 { slot = (slot + 1) & (WG_BUCKETS - 1) }
+        let p = 2 + slot * 4
+        t[p] = text.len + a
+        t[p + 1] = b - a - 1
+        t[p + 2] = text.len + b
+        t[p + 3] = pos - b
+        // A lane reserves one word of output per input byte.
+        if pos - b > (b - a - 1) * 4 { return [i32](0) }
+        pos = pos + 1
+    }
+    let n = 0
+    for i in 0 to text.len {
+        if text[i] == 10 || i + 1 == text.len {
+            n = n + 1
+            t[WG_HEADER + n] = i + 1
+        }
+    }
+    t[0] = n
+    return t
+}
+
+fn wg_lower_cpu(src: str, t: [i32]) str {
+    let text = ""
+    let stop = t[WG_HEADER + t[0]]
+    let keep = 0
+    let i = 0
+    loop i < stop {
+        if !bidx_is_alpha(src[i] as i32) { i = i + 1; continue }
+        let a = i
+        loop i < stop && bidx_is_alnum(src[i] as i32) { i = i + 1 }
+        let word = substr(src, a, i - a)
+        let slot = bir_key_str(word) & (WG_BUCKETS - 1)
+        loop t[2 + slot * 4] != 0 {
+            let p = 2 + slot * 4
+            if word == substr(src, t[p], t[p + 1]) {
+                text = text + substr(src, keep, a - keep) + substr(src, t[p + 2], t[p + 3])
+                keep = i
+                break
+            }
+            slot = (slot + 1) & (WG_BUCKETS - 1)
+        }
+    }
+    return text + substr(src, keep, stop - keep)
+}
+
+fn wg_rule(start: i32, size: i32, total: i32) i32 {
+    let slot = sk_key_span(start, size, total) & (WG_BUCKETS - 1)
+    for probe in 0 to WG_BUCKETS {
+        let at = 2 + slot * 4
+        let off = shader_buffer_i32(SH_BUF_ITEMS, at)
+        if off == 0 { return -1 }
+        let len = shader_buffer_i32(SH_BUF_ITEMS, at + 1)
+        if sk_spans_eq(start, size, off, len, total) { return at }
+        slot = (slot + 1) & (WG_BUCKETS - 1)
+    }
+    return -1
+}
+
+fn cs_wgsl_emit() void {
+    let lane = shader_global_id_x()
+    if lane >= shader_buffer_i32(SH_BUF_ITEMS, 0) { return }
+    let total = shader_buffer_i32(SH_BUF_ITEMS, 1)
+    let i = shader_buffer_i32(SH_BUF_ITEMS, WG_HEADER + lane)
+    let end = shader_buffer_i32(SH_BUF_ITEMS, WG_HEADER + lane + 1)
+    let w = sk_writer { 1, i, 0, 0 }
+    loop i < end {
+        let c = sk_byte(i, total)
+        if !sk_is_alpha(c) {
+            w = sk_put_b(w, c)
+            i = i + 1
+            continue
+        }
+        let a = i
+        loop i < end && sk_is_alnum(sk_byte(i, total)) { i = i + 1 }
+        let len = i - a
+        let rule = wg_rule(a, len, total)
+        if rule >= 0 {
+            a = shader_buffer_i32(SH_BUF_ITEMS, rule + 2)
+            len = shader_buffer_i32(SH_BUF_ITEMS, rule + 3)
+        }
+        for j in 0 to len { w = sk_put_b(w, sk_byte(a + j, total)) }
+    }
+    w = sk_flush(w)
+    shader_buffer_store_i32(SH_BUF_SIZES, lane, w.byte_len)
+}
+
+let wg_pipeline = 0u
+
+fn wg_pipeline_close() void {
+    if wg_pipeline != 0u { gpu_shader_destroy(wg_pipeline) }
+    wg_pipeline = 0u
+}
+
+fn wg_lower_gpu(src: str, t: [i32]) str {
+    if wg_pipeline == 0u {
+        let target = gpu_shader_target()
+        let code = shader_transpile_stage(cs_wgsl_emit, target, "compute")
+        wg_pipeline = gpu_shader_compute_create(code, shader_entry(cs_wgsl_emit, target))
+        if wg_pipeline == 0u { return "" }
+    }
+    let words = bidx_pack_source(src)
+    let size = (words.len * 4) as u64
+    let table_size = (t.len * 4) as u64
+    let n = t[0]
+    let capacity = t[WG_HEADER + n]
+    if !bgpu_ensure_cg_bufs(n) || !bgpu_ensure_code_buf(capacity) { return "" }
+    bgpu_buf_src = bgpu_grow(bgpu_buf_src, bgpu_cap_src, size, "WGSL source")
+    if size > bgpu_cap_src { bgpu_cap_src = size }
+    bgpu_buf_meta = bgpu_grow(bgpu_buf_meta, bgpu_cap_meta, table_size, "WGSL rules")
+    if table_size > bgpu_cap_meta { bgpu_cap_meta = table_size }
+    if bgpu_buf_src == 0ul || bgpu_buf_meta == 0ul { return "" }
+    gpu_write(bgpu_buf_src, words, size)
+    gpu_write(bgpu_buf_meta, t, table_size)
+    gpu_set_storage_at(SH_BUF_SRC, bgpu_buf_src)
+    gpu_set_storage_at(SH_BUF_ITEMS, bgpu_buf_meta)
+    gpu_set_storage_at(SH_BUF_SIZES, bgpu_buf_sizes)
+    gpu_set_storage_at(SH_BUF_OUT_CODE, bgpu_buf_out_code)
+    gpu_set_shader(wg_pipeline)
+    gpu_dispatch("nsc WGSL emit", bgpu_pad64(n), 1, 1)
+    gpu_wait_idle()
+    let lengths = [i32](n)
+    let out = [i32](capacity)
+    if !gpu_read(bgpu_buf_sizes, lengths, (n * 4) as u64) { return "" }
+    if !gpu_read(bgpu_buf_out_code, out, (capacity * 4) as u64) { return "" }
+    let bytes = [u8](capacity * 4)
+    let pos = 0
+    for i in 0 to n {
+        let base = t[WG_HEADER + i]
+        if lengths[i] < 0 || lengths[i] > 4 * (t[WG_HEADER + i + 1] - base) { return "" }
+        for j in 0 to lengths[i] {
+            bytes[pos] = ((out[base + j / 4] >> ((j & 3) * 8)) & 255) as u8
+            pos = pos + 1
+        }
+    }
+    return sbnd_bytes_to_str(bytes, 0, pos)
+}
+
+fn wg_lower(text: str, device: bool, verify: bool) str {
+    if text.len == 0 { return "" }
+    let t = wg_table(text)
+    if t.len == 0 { return "" }
+    let src = text + WG_RULES
+    if !device { return wg_lower_cpu(src, t) }
+    let out = wg_lower_gpu(src, t)
+    if verify && out != wg_lower_cpu(src, t) {
+        print("nsc WGSL: CPU and GPU output differ\n")
+        return ""
+    }
+    return out
+}

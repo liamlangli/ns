@@ -220,7 +220,7 @@ fn p_tok_eq(src: str, toks: [tok], pos: i32, text: str) bool {
 fn p_is_escaped(src: str, start: i32, idx: i32) bool {
     let count = 0
     let j = idx - 1
-    loop j >= start && lx_at(src, j) == c_backslash() {
+    loop j >= start && lx_at(src, j) == C_BACKSLASH {
         count = count + 1
         j = j - 1
     }
@@ -237,13 +237,13 @@ fn p_str_has_interp(src: str, t: tok) bool {
     }
     let i = start
     loop i < end {
-        if lx_at(src, i) == c_lbrace() && !p_is_escaped(src, start, i) {
+        if lx_at(src, i) == C_LBRACE && !p_is_escaped(src, start, i) {
             let j = i + 1
-            loop j < end && lx_at(src, j) != c_rbrace() && lx_at(src, j) != c_nl() &&
-                !(lx_at(src, j) == c_backslash() && j + 1 < end && lx_at(src, j + 1) == 110) {
+            loop j < end && lx_at(src, j) != C_RBRACE && lx_at(src, j) != C_NL &&
+                !(lx_at(src, j) == C_BACKSLASH && j + 1 < end && lx_at(src, j + 1) == 110) {
                 j = j + 1
             }
-            if j < end && lx_at(src, j) == c_rbrace() && j > i + 1 {
+            if j < end && lx_at(src, j) == C_RBRACE && j > i + 1 {
                 return true
             }
         }
@@ -269,17 +269,17 @@ fn p_parse_str_fmt(src: str, toks: [tok], nodes: [node], fmt_tok_idx: i32) i32 {
     let i = start
 
     loop i < end {
-        if lx_at(src, i) == c_lbrace() && !p_is_escaped(src, start, i) {
+        if lx_at(src, i) == C_LBRACE && !p_is_escaped(src, start, i) {
             let expr_start = i + 1
             let j = expr_start
             let depth = 1
             loop j < end && depth > 0 {
                 let c = lx_at(src, j)
-                if c == c_dquote() || c == c_squote() || c == c_backtick() {
+                if c == C_DQUOTE || c == C_SQUOTE || c == C_BACKTICK {
                     let q = c
                     j = j + 1
                     loop j < end && lx_at(src, j) != q {
-                        if lx_at(src, j) == c_backslash() && j + 1 < end {
+                        if lx_at(src, j) == C_BACKSLASH && j + 1 < end {
                             j = j + 1
                         }
                         j = j + 1
@@ -289,9 +289,9 @@ fn p_parse_str_fmt(src: str, toks: [tok], nodes: [node], fmt_tok_idx: i32) i32 {
                     }
                     continue
                 }
-                if c == c_lbrace() {
+                if c == C_LBRACE {
                     depth = depth + 1
-                } else if c == c_rbrace() {
+                } else if c == C_RBRACE {
                     depth = depth - 1
                     if depth == 0 {
                         break
@@ -423,7 +423,7 @@ fn p_trailing_block_ahead(toks: [tok]) bool {
 // True if a token can begin a type label (used for optional fn return type).
 fn p_starts_type_label(src: str, toks: [tok], pos: i32) bool {
     let k = p_kind_at(toks, pos)
-    if k == TK_TYPE() || k == TK_IDENT() || k == TK_REF() || k == TK_LBRACKET() || k == TK_LPAREN() {
+    if k == TK_TYPE() || k == TK_TYPE_KW() || k == TK_IDENT() || k == TK_REF() || k == TK_LBRACKET() || k == TK_LPAREN() {
         return true
     }
     return false
@@ -516,7 +516,7 @@ fn p_type_label(src: str, toks: [tok], nodes: [node]) i32 {
     }
 
     // primitive type or user type identifier
-    if k == TK_TYPE() || k == TK_IDENT() {
+    if k == TK_TYPE() || k == TK_TYPE_KW() || k == TK_IDENT() {
         let tok_i = p_pos
         p_advance()
         return nd4(nodes, NK_TYPE_LABEL(), TL_NAME(), -1, -1, is_ref, tok_i)
@@ -1387,6 +1387,10 @@ fn p_top_stmt(src: str, toks: [tok], nodes: [node]) i32 {
 // Parse a token stream into top-level AST node indices written to `roots`.
 // Returns the number of top-level nodes.
 fn parse_program(src: str, toks: [tok], n: i32, nodes: [node], roots: [i32]) i32 {
+    return parse_declarations(src, toks, n, nodes, roots, [i32](0))
+}
+
+fn parse_declarations(src: str, toks: [tok], n: i32, nodes: [node], roots: [i32], ends: [i32]) i32 {
     parse_reset()
     p_tok_count = n
     p_tok_end = n + 1
@@ -1402,6 +1406,10 @@ fn parse_program(src: str, toks: [tok], n: i32, nodes: [node], roots: [i32]) i32
         let before = p_pos
         let s = p_top_stmt(src, toks, nodes)
         roots[rc] = s
+        if rc < ends.len && p_pos > 0 {
+            let last = toks[p_pos - 1]
+            ends[rc] = last.start + last.len
+        }
         rc = rc + 1
         p_skip_eol(toks, p_tok_count)
         if p_pos == before {

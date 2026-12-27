@@ -62,9 +62,8 @@ The `spliced` count reports replacements over host functions.
 On macOS, `--manifest` passes the GPU-generated Metal shader bundle to
 `ns build --force` for native targets. The host generates native code,
 links it and packages assets according to the original manifest. WebAssembly
-packaging and WGSL generation use the host compiler. The portable GPU
-compiler kernels and the output languages of the project shader compiler
-are separate concerns. The latter currently emits MSL.
+packaging still uses the host compiler and its WGSL backend. The separate
+`shaders --wgsl` command below uses nsc's WebGPU backend.
 
 Use `--cpu` for the Nanoscript CPU implementation and `--gpu` for GPU
 dispatch with CPU fallback. For the stages run by nsc, `--verify` checks
@@ -75,24 +74,48 @@ shader indexing, so adding the stage durations overstates elapsed time.
 ## Building without a host compiler
 
 ```sh
-bin/nsc build path/to/project --standalone --verify -o bin/app.nsc
+bin/nsc check nscode/ns_gen --target native
+bin/nsc build nsc --standalone --verify -o bin/self.nsc
+sh scripts/check_nsc_bootstrap.sh
 bin/nsc shaders nscode/ns_gen --target native --verify -o bin/gen.nsshdr
+bin/nsc shaders nscode/ns_gen --target wasm --wgsl --verify -o bin/gen-wgsl
+NS_WEBGPU_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+    node scripts/check_nsc_wgsl.mjs bin/gen-wgsl
 ```
 
-The native nsc executable can write a complete NSCPU v1 directory for a
-function-only project. Standalone mode accepts a parameterless `main`
-returning `void` or `i32`. It requires all application functions and their
-reachable callees to be relocatable. It rejects unsupported declarations,
-globals, shader entries and incomplete relocation before publishing output.
-This is an opt-in code generator for supported sources. It does not perform
-the full language checks of the host frontend.
+The native nsc executable checks linked project sources and SDK declarations
+in Nanoscript. Diagnostics refer to line numbers in the linked source.
+`--standalone` runs this frontend before constructing the NSCPU v1 image.
+A parameterless `main` returning `void` or `i32` and the global initializer
+are the roots. The linker follows direct calls, emits global names and
+types, resolves constants and FFI calls, and rejects incomplete relocation
+before replacing the output. Shader-only functions need no bytecode bodies.
 
-The `shaders` command reads the project and SDK declarations directly. It
-writes the MSL bundle without invoking `ns`. Dependency indexing, call graph
-traversal and bundle assembly run on the host CPU in Nanoscript. GPU kernels
-analyze slices, count output, scan offsets and emit packed MSL. The last
-three stages share a submission. If the scanned size exceeds the resident
-allocation, the emitter skips writes and retries with an exact allocation.
+The bootstrap check compiles nsc, uses the resulting bytecode to compile
+nsc again, compares the images byte for byte, and runs the GPU demo.
+The runtime executes the bytecode. Building the initial native executable
+and packaging applications still use the C toolchain. The independent
+frontend and backend have different coverage. Gen, Vision and Lens pass
+project checking, but their entry points still require hybrid builds.
+Examples of remaining gaps include captured GUI callbacks and set storage.
+
+On a full GPU build, nsc packs declarations on the CPU. A GPU dispatch
+then builds lookup tables for functions, structs, symbols and literals.
+Each lane claims a slot with an atomic operation. Function compilation
+consumes the tables on device. Same-width literal edits can keep the
+existing tables and update just the affected record.
+
+The `shaders` command emits a Metal bundle or one WGSL file per entry.
+GPU kernels analyze dependencies. Metal uses a count, scan and emit pass.
+For WebGPU, Nanoscript on the CPU walks the live declarations and lowers
+control flow and resources. GPU lanes translate identifiers and intrinsics
+and emit packed lines. `--verify` compares the result with CPU lowering.
+The Chrome check asks WebGPU to compile every generated module.
+
+Standalone images can embed Metal and WGSL strings for direct calls to
+`shader_transpile`, `shader_transpile_stage` and `shader_entry` with a named
+entry and a literal target. A variable target uses Metal and is checked
+at runtime. Use the literal `"wgsl"` for embedded WebGPU source.
 
 ## Incremental GPU sessions
 
@@ -103,7 +126,8 @@ bin/nsc build nscode/ns_gen --target native --session -o bin/gen.nsc
 The first build starts immediately. Wait for `nsc ready status=0`, edit
 files and send a blank line on stdin to request a rebuild. A status of 1
 reports failure and invalidates the generation. Send EOF to close. The
-session serves one GPU bytecode target. It also works with `--standalone`.
+session serves one GPU bytecode target. Standalone requests recheck the
+source. Builds with embedded shaders rebuild their source slots.
 The Unix launcher starts a fresh worker on the next request if resident
 memory exceeds 512 MiB. This bounds accumulation of pinned runtime slabs
 across builds. That request pays full startup and compilation costs.
@@ -125,6 +149,7 @@ across builds. That request pays full startup and compilation costs.
 
 ```sh
 node scripts/bench_nsc.mjs
+NSC_STANDALONE=1 node scripts/bench_nsc.mjs nsc
 node scripts/bench_nsc_session.mjs
 REPEATS=7 node scripts/bench_nsc.mjs nscode/ns_gen:native nsc
 ```
@@ -142,22 +167,27 @@ A ratio above one means the GPU path finished sooner.
 
 ### Measurements on Apple M3
 
-Medians in milliseconds across five measured runs. The previous GPU
-executable was saved immediately before adding resident sessions and
-combining shader scan and emission. Both executables used the same
-checkout, SDK and C host. These complete NSCPU builds include startup,
-fallback and shader translation. Native linking and Wasm packaging are
-outside this measurement.
+Medians in milliseconds across five measured runs. The previous executable
+came from `96879f1`. These are full hybrid NSCPU builds including process
+startup, C fallback and shader translation. Native linking and Wasm
+packaging are outside this measurement.
 
 | Project or target | C | Previous GPU | nsc CPU | nsc GPU | Spliced |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Gen native | 86.51 | 267.63 | 313.73 | 252.31 | 322/368 |
-| Vision ns_vision | 415.88 | 507.30 | 646.09 | 475.22 | 560/743 |
-| Lens | 210.42 | 402.59 | 499.56 | 424.84 | 1033/1297 |
-| nsc | 826.64 | 757.88 | 1125.59 | 739.90 | 1181/1239 |
+| Gen native | 88.89 | 273.08 | 345.76 | 278.71 | 331/368 |
+| Vision ns_vision | 562.31 | 505.51 | 649.55 | 518.19 | 575/743 |
+| Lens | 226.01 | 426.22 | 515.67 | 431.96 | 1033/1297 |
+| nsc | 956.02 | 765.22 | 1157.84 | 799.77 | 1190/1239 |
 
-The self-build finished 10.5% sooner than C. C led on each application.
-Lens also took 5.5% longer than the previous GPU executable in this run.
+The hybrid GPU build finished sooner than C for Vision and nsc in this
+run. It took longer than the previous GPU executable on all four targets.
+The ordering for Vision varied between runs.
+
+In a separate five-run self-build comparison, standalone GPU took 1143.60 ms,
+standalone CPU took 1610.91 ms and C took 915.09 ms. The standalone image
+contained all 949 reachable functions and 19 linked shader entries.
+
+### Earlier incremental measurements
 
 The session benchmark copies the projects to temporary directories,
 alternates one same-width numeric edit in an existing function, and

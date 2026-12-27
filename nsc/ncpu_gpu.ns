@@ -14,6 +14,9 @@ use ncpu_index
 use ncpu_kernel
 
 let ngpu_ready = false
+let ngpu_cs_index = 0u
+let ngpu_claims = 0ul
+let ngpu_cap_claims = 0ul
 let ngpu_cs_compile = 0u
 
 let ngpu_buf_tables = 0ul
@@ -34,11 +37,15 @@ let ngpu_last_readback_ms = 0.0d
 let ngpu_last_total_ms = 0.0d
 
 fn ngpu_destroy_pipelines() void {
+    if ngpu_cs_index != 0u { gpu_shader_destroy(ngpu_cs_index) }
+    ngpu_cs_index = 0u
     if ngpu_cs_compile != 0u { gpu_shader_destroy(ngpu_cs_compile) }
     ngpu_cs_compile = 0u
 }
 
 fn ngpu_free_bufs() void {
+    ngpu_claims = bgpu_free_one(ngpu_claims)
+    ngpu_cap_claims = 0ul
     ngpu_buf_tables = bgpu_free_one(ngpu_buf_tables)
     ngpu_cap_tables = 0ul
     ngpu_buf_work = bgpu_free_one(ngpu_buf_work)
@@ -61,7 +68,9 @@ fn ngpu_init() bool {
     let c_src = shader_transpile_stage(cs_ncpu_compile, target, "compute")
     let c_ent = shader_entry(cs_ncpu_compile, target)
     ngpu_cs_compile = gpu_shader_compute_create(c_src, c_ent)
-    if ngpu_cs_compile == 0u {
+    let idx_src = shader_transpile_stage(cs_ncpu_index, target, "compute")
+    ngpu_cs_index = gpu_shader_compute_create(idx_src, shader_entry(cs_ncpu_index, target))
+    if ngpu_cs_compile == 0u || ngpu_cs_index == 0u {
         ngpu_destroy_pipelines()
         return false
     }
@@ -84,6 +93,25 @@ fn ngpu_ensure_bufs(src_b: u64, tab_b: u64, work_b: u64, meta_b: u64, const_b: u
     if code_b > ngpu_cap_code { ngpu_cap_code = code_b }
     return bgpu_buf_src != 0ul && ngpu_buf_tables != 0ul && ngpu_buf_work != 0ul &&
            ngpu_buf_meta != 0ul && ngpu_buf_consts != 0ul && ngpu_buf_code != 0ul
+}
+
+// The following compile dispatch consumes the dictionaries directly.
+// Slot claims are separate from records to avoid racing non-atomic writes.
+fn ngpu_index(t: [i32]) bool {
+    let claims = t[3] + t[6] + t[10] + t[13] + 4
+    let bytes = (claims * 4) as u64
+    ngpu_claims = bgpu_grow(ngpu_claims, ngpu_cap_claims, bytes, "nsc index claims")
+    if ngpu_claims == 0ul { return false }
+    if bytes > ngpu_cap_claims { ngpu_cap_claims = bytes }
+    let clear = [i32](claims)
+    gpu_write(ngpu_claims, clear, bytes)
+    let count = (t[4] - t[2]) / NTAB_FN_STRIDE + (t[7] - t[5]) / NTAB_ST_STRIDE +
+        (t[11] - t[9]) / NTAB_SYM_STRIDE + (t[14] - t[12]) / NTAB_LIT_STRIDE
+    gpu_set_storage_at(NCPU_BUF_TABLES, ngpu_buf_tables)
+    gpu_set_storage_at(NCPU_BUF_WORK, ngpu_claims)
+    gpu_set_shader(ngpu_cs_index)
+    gpu_dispatch("nsc symbol index", bgpu_pad64(count), 1, 1)
+    return true
 }
 
 fn ngpu_bind_slots() void {
@@ -146,6 +174,7 @@ fn ngpu_submit(nm: ncpu_module, src_already_on_gpu: bool) bool {
     } else {
         if !src_already_on_gpu { gpu_write(bgpu_buf_src, nm.src_words, src_b) }
         gpu_write(ngpu_buf_tables, nm.tables, tab_b)
+        if !ngpu_index(nm.tables) { return false }
         gpu_write(ngpu_buf_work, nm.work_init, work_hdr_b)
     }
     let t1 = os_time_us()

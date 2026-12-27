@@ -9,10 +9,10 @@
 // tokenizer free of string allocation.
 //
 // Notes on the language as currently implemented:
-//   * Every source read goes through `lx_at`, which returns an unsigned byte
-//     (0..255), or 0 (a safe EOF sentinel) past the end of input.
+//   * Bounded loops read bytes directly. Lookahead uses lx_at for a
+//     safe EOF sentinel.
 //   * Characters are read as their numeric byte value; ASCII code constants
-//     are spelled out via the `c_*` helpers for readability.
+//     are spelled out via the `C_*` constants for readability.
 
 // ---- token kinds ----------------------------------------------------------
 // Token kinds remain small integer constants exposed as fns so this bootstrap
@@ -81,46 +81,46 @@ fn TK_ASSIGN_OP() i32 { return 79 }
 fn TK_EOL() i32 { return 80 }
 
 // ---- ASCII code helpers ---------------------------------------------------
-fn c_tab() i32 { return 9 }
-fn c_nl() i32 { return 10 }
-fn c_cr() i32 { return 13 }
-fn c_space() i32 { return 32 }
-fn c_bang() i32 { return 33 }
-fn c_dquote() i32 { return 34 }
-fn c_dollar() i32 { return 36 }
-fn c_percent() i32 { return 37 }
-fn c_amp() i32 { return 38 }
-fn c_squote() i32 { return 39 }
-fn c_lparen() i32 { return 40 }
-fn c_rparen() i32 { return 41 }
-fn c_star() i32 { return 42 }
-fn c_plus() i32 { return 43 }
-fn c_comma() i32 { return 44 }
-fn c_minus() i32 { return 45 }
-fn c_dot() i32 { return 46 }
-fn c_slash() i32 { return 47 }
-fn c_0() i32 { return 48 }
-fn c_9() i32 { return 57 }
-fn c_colon() i32 { return 58 }
-fn c_semi() i32 { return 59 }
-fn c_lt() i32 { return 60 }
-fn c_eq() i32 { return 61 }
-fn c_gt() i32 { return 62 }
-fn c_question() i32 { return 63 }
-fn c_upper_a() i32 { return 65 }
-fn c_upper_z() i32 { return 90 }
-fn c_lbracket() i32 { return 91 }
-fn c_backslash() i32 { return 92 }
-fn c_rbracket() i32 { return 93 }
-fn c_caret() i32 { return 94 }
-fn c_underscore() i32 { return 95 }
-fn c_backtick() i32 { return 96 }
-fn c_a() i32 { return 97 }
-fn c_z() i32 { return 122 }
-fn c_lbrace() i32 { return 123 }
-fn c_pipe() i32 { return 124 }
-fn c_rbrace() i32 { return 125 }
-fn c_tilde() i32 { return 126 }
+lit C_TAB = 9
+lit C_NL = 10
+lit C_CR = 13
+lit C_SPACE = 32
+lit C_BANG = 33
+lit C_DQUOTE = 34
+lit C_DOLLAR = 36
+lit C_PERCENT = 37
+lit C_AMP = 38
+lit C_SQUOTE = 39
+lit C_LPAREN = 40
+lit C_RPAREN = 41
+lit C_STAR = 42
+lit C_PLUS = 43
+lit C_COMMA = 44
+lit C_MINUS = 45
+lit C_DOT = 46
+lit C_SLASH = 47
+lit C_0 = 48
+lit C_9 = 57
+lit C_COLON = 58
+lit C_SEMI = 59
+lit C_LT = 60
+lit C_EQ = 61
+lit C_GT = 62
+lit C_QUESTION = 63
+lit C_UPPER_A = 65
+lit C_UPPER_Z = 90
+lit C_LBRACKET = 91
+lit C_BACKSLASH = 92
+lit C_RBRACKET = 93
+lit C_CARET = 94
+lit C_UNDERSCORE = 95
+lit C_BACKTICK = 96
+lit C_A = 97
+lit C_Z = 122
+lit C_LBRACE = 123
+lit C_PIPE = 124
+lit C_RBRACE = 125
+lit C_TILDE = 126
 
 // ---- token record ---------------------------------------------------------
 struct tok {
@@ -140,11 +140,11 @@ fn lx_at(s: str, i: i32) i32 {
 }
 
 fn is_digit(c: i32) bool {
-    return c >= c_0() && c <= c_9()
+    return c >= C_0 && c <= C_9
 }
 
 fn is_alpha(c: i32) bool {
-    return (c >= c_a() && c <= c_z()) || (c >= c_upper_a() && c <= c_upper_z()) || c == c_underscore()
+    return (c >= C_A && c <= C_Z) || (c >= C_UPPER_A && c <= C_UPPER_Z) || c == C_UNDERSCORE
 }
 
 fn is_alnum(c: i32) bool {
@@ -156,28 +156,29 @@ fn is_ident_start(c: i32) bool {
 }
 
 fn is_ident_follow(c: i32) bool {
-    return is_ident_start(c) || is_digit(c) || c == c_dollar()
+    return is_ident_start(c) || is_digit(c) || c == C_DOLLAR
 }
 
 fn is_space(c: i32) bool {
-    return c == c_space() || c == c_tab() || c == c_cr()
+    return c == C_SPACE || c == C_TAB || c == C_CR
 }
 
 fn is_hex(c: i32) bool {
-    return is_digit(c) || (c >= c_a() && c <= 102) || (c >= c_upper_a() && c <= 70)
+    return is_digit(c) || (c >= C_A && c <= 102) || (c >= C_UPPER_A && c <= 70)
 }
 
 fn is_oct(c: i32) bool {
-    return c >= c_0() && c <= 55
+    return c >= C_0 && c <= 55
 }
 
 fn is_bin(c: i32) bool {
-    return c == c_0() || c == 49
+    return c == C_0 || c == 49
 }
 
 // ---- keyword classification ----------------------------------------------
 // Resolve an identifier span to its keyword/type kind, or TK_IDENT otherwise.
 fn keyword_kind(src: str, start: i32, len: i32) i32 {
+    if len < 2 || len > 8 { return TK_IDENT() }
     let w = substr(src, start, len)
     if w == "use" { return TK_USE() }
     if w == "let" { return TK_LET() }
@@ -356,10 +357,10 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
     let limit = cap - 1
 
     loop i < len && n < limit {
-        let c = lx_at(src, i)
+        let c = (src[i] as i32) & 255
 
         // whitespace (not newline)
-        if is_space(c) {
+        if c == C_SPACE || c == C_TAB || c == C_CR {
             i = i + 1
             continue
         }
@@ -371,7 +372,7 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
         }
 
         // newline -> EOL (advances line)
-        if c == c_nl() {
+        if c == C_NL {
             toks[n] = mk_tok(TK_EOL(), i, 1, line)
             n = n + 1
             line = line + 1
@@ -380,7 +381,7 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
         }
 
         // semicolon -> EOL (stays on current line)
-        if c == c_semi() {
+        if c == C_SEMI {
             toks[n] = mk_tok(TK_EOL(), i, 1, line)
             n = n + 1
             i = i + 1
@@ -388,18 +389,18 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
         }
 
         // line comment: // .... (skip to end of line)
-        if c == c_slash() && lx_at(src, i + 1) == c_slash() {
-            loop i < len && lx_at(src, i) != c_nl() {
+        if c == C_SLASH && lx_at(src, i + 1) == C_SLASH {
+            loop i < len && lx_at(src, i) != C_NL {
                 i = i + 1
             }
             continue
         }
 
         // block comment: /* .... */
-        if c == c_slash() && lx_at(src, i + 1) == c_star() {
+        if c == C_SLASH && lx_at(src, i + 1) == C_STAR {
             i = i + 2
-            loop i < len && (lx_at(src, i) != c_star() || lx_at(src, i + 1) != c_slash()) {
-                if lx_at(src, i) == c_nl() {
+            loop i < len && (lx_at(src, i) != C_STAR || lx_at(src, i + 1) != C_SLASH) {
+                if lx_at(src, i) == C_NL {
                     line = line + 1
                 }
                 i = i + 1
@@ -416,7 +417,10 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
         if is_ident_start(c) {
             let start = i
             i = i + 1
-            loop i < len && is_ident_follow(lx_at(src, i)) {
+            loop i < len {
+                let b = (src[i] as i32) & 255
+                if b < 128 && b != C_UNDERSCORE && b != C_DOLLAR && (b < C_0 || b > C_9) &&
+                   ((b | 32) < C_A || (b | 32) > C_Z) { break }
                 i = i + 1
             }
             let k = keyword_kind(src, start, i - start)
@@ -426,7 +430,7 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
         }
 
         // leading-dot float literal: .5, .25d
-        if c == c_dot() && is_digit(lx_at(src, i + 1)) {
+        if c == C_DOT && is_digit(lx_at(src, i + 1)) {
             let start = i
             i = i + 1
             loop i < len && is_digit(lx_at(src, i)) {
@@ -434,7 +438,7 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
             }
             if lx_at(src, i) == 101 || lx_at(src, i) == 69 {
                 i = i + 1
-                if lx_at(src, i) == c_plus() || lx_at(src, i) == c_minus() {
+                if lx_at(src, i) == C_PLUS || lx_at(src, i) == C_MINUS {
                     i = i + 1
                 }
                 loop i < len && is_digit(lx_at(src, i)) {
@@ -452,19 +456,19 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
             let start = i
             let is_float = false
             let next_c = lx_at(src, i + 1)
-            if c == c_0() && (next_c == 120 || next_c == 88) {
+            if c == C_0 && (next_c == 120 || next_c == 88) {
                 // hex literal 0x...
                 i = i + 2
                 loop i < len && is_hex(lx_at(src, i)) {
                     i = i + 1
                 }
-            } else if c == c_0() && (next_c == 98 || next_c == 66) && is_bin(lx_at(src, i + 2)) {
+            } else if c == C_0 && (next_c == 98 || next_c == 66) && is_bin(lx_at(src, i + 2)) {
                 // binary literal 0b0.../0b1... (bare `0b` stays i8 suffix)
                 i = i + 2
                 loop i < len && is_bin(lx_at(src, i)) {
                     i = i + 1
                 }
-            } else if c == c_0() && (next_c == 111 || next_c == 79) {
+            } else if c == C_0 && (next_c == 111 || next_c == 79) {
                 // octal literal 0o...
                 i = i + 2
                 loop i < len && is_oct(lx_at(src, i)) {
@@ -474,7 +478,7 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
                 loop i < len && is_digit(lx_at(src, i)) {
                     i = i + 1
                 }
-                if lx_at(src, i) == c_dot() && is_digit(lx_at(src, i + 1)) {
+                if lx_at(src, i) == C_DOT && is_digit(lx_at(src, i + 1)) {
                     is_float = true
                     i = i + 1
                     loop i < len && is_digit(lx_at(src, i)) {
@@ -485,7 +489,7 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
                     // exponent e/E
                     is_float = true
                     i = i + 1
-                    if lx_at(src, i) == c_plus() || lx_at(src, i) == c_minus() {
+                    if lx_at(src, i) == C_PLUS || lx_at(src, i) == C_MINUS {
                         i = i + 1
                     }
                     loop i < len && is_digit(lx_at(src, i)) {
@@ -507,19 +511,19 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
         }
 
         // string: ' " or ` (format)
-        if c == c_squote() || c == c_dquote() || c == c_backtick() {
+        if c == C_SQUOTE || c == C_DQUOTE || c == C_BACKTICK {
             let q = c
             let start = i
             let start_line = line
             i = i + 1
             loop i < len && lx_at(src, i) != q {
                 let sc = lx_at(src, i)
-                if sc == c_backslash() && i + 1 < len {
+                if sc == C_BACKSLASH && i + 1 < len {
                     i = i + 1
-                    if lx_at(src, i) == c_nl() {
+                    if lx_at(src, i) == C_NL {
                         line = line + 1
                     }
-                } else if sc == c_nl() {
+                } else if sc == C_NL {
                     line = line + 1
                 }
                 i = i + 1
@@ -528,7 +532,7 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
                 i = i + 1
             }
             let sk = TK_STR()
-            if q == c_backtick() {
+            if q == C_BACKTICK {
                 sk = TK_STR_FMT()
             }
             toks[n] = mk_tok(sk, start, i - start, start_line)
@@ -554,27 +558,27 @@ fn punct_len(src: str, i: i32, len: i32) i32 {
     let d = lx_at(src, i + 1)
     let e = lx_at(src, i + 2)
     // three char: === !== <<= >>=
-    if (c == c_eq() && d == c_eq() && e == c_eq()) ||
-        (c == c_bang() && d == c_eq() && e == c_eq()) ||
-        (c == c_lt() && d == c_lt() && e == c_eq()) ||
-        (c == c_gt() && d == c_gt() && e == c_eq()) {
+    if (c == C_EQ && d == C_EQ && e == C_EQ) ||
+        (c == C_BANG && d == C_EQ && e == C_EQ) ||
+        (c == C_LT && d == C_LT && e == C_EQ) ||
+        (c == C_GT && d == C_GT && e == C_EQ) {
         return 3
     }
     // two char ops
-    if c == c_minus() && d == c_gt() { return 2 }      // ->
-    if (c == c_plus() || c == c_minus()) && d == c_eq() { return 2 }
-    if (c == c_star() || c == c_slash() || c == c_percent()) && d == c_eq() { return 2 }
-    if c == c_lt() && d == c_lt() { return 2 }          // <<
-    if c == c_gt() && d == c_gt() { return 2 }          // >>
-    if c == c_lt() && d == c_eq() { return 2 }          // <=
-    if c == c_gt() && d == c_eq() { return 2 }          // >=
-    if c == c_eq() && d == c_eq() { return 2 }          // ==
-    if c == c_bang() && d == c_eq() { return 2 }        // !=
-    if c == c_amp() && d == c_amp() { return 2 }        // &&
-    if c == c_pipe() && d == c_pipe() { return 2 }      // ||
-    if c == c_amp() && d == c_eq() { return 2 }         // &=
-    if c == c_pipe() && d == c_eq() { return 2 }        // |=
-    if c == c_caret() && d == c_eq() { return 2 }       // ^=
+    if c == C_MINUS && d == C_GT { return 2 }      // ->
+    if (c == C_PLUS || c == C_MINUS) && d == C_EQ { return 2 }
+    if (c == C_STAR || c == C_SLASH || c == C_PERCENT) && d == C_EQ { return 2 }
+    if c == C_LT && d == C_LT { return 2 }          // <<
+    if c == C_GT && d == C_GT { return 2 }          // >>
+    if c == C_LT && d == C_EQ { return 2 }          // <=
+    if c == C_GT && d == C_EQ { return 2 }          // >=
+    if c == C_EQ && d == C_EQ { return 2 }          // ==
+    if c == C_BANG && d == C_EQ { return 2 }        // !=
+    if c == C_AMP && d == C_AMP { return 2 }        // &&
+    if c == C_PIPE && d == C_PIPE { return 2 }      // ||
+    if c == C_AMP && d == C_EQ { return 2 }         // &=
+    if c == C_PIPE && d == C_EQ { return 2 }        // |=
+    if c == C_CARET && d == C_EQ { return 2 }       // ^=
     return 1
 }
 
@@ -584,43 +588,43 @@ fn scan_punct(src: str, i: i32, len: i32) i32 {
     let d = lx_at(src, i + 1)
     let e = lx_at(src, i + 2)
 
-    if c == c_comma() { return TK_COMMA() }
-    if c == c_dot() { return TK_DOT() }
-    if c == c_colon() { return TK_COLON() }
-    if c == c_lparen() { return TK_LPAREN() }
-    if c == c_rparen() { return TK_RPAREN() }
-    if c == c_lbrace() { return TK_LBRACE() }
-    if c == c_rbrace() { return TK_RBRACE() }
-    if c == c_lbracket() { return TK_LBRACKET() }
-    if c == c_rbracket() { return TK_RBRACKET() }
-    if c == c_tilde() { return TK_BIT_NOT() }
-    if c == c_question() { return TK_QUESTION() }
+    if c == C_COMMA { return TK_COMMA() }
+    if c == C_DOT { return TK_DOT() }
+    if c == C_COLON { return TK_COLON() }
+    if c == C_LPAREN { return TK_LPAREN() }
+    if c == C_RPAREN { return TK_RPAREN() }
+    if c == C_LBRACE { return TK_LBRACE() }
+    if c == C_RBRACE { return TK_RBRACE() }
+    if c == C_LBRACKET { return TK_LBRACKET() }
+    if c == C_RBRACKET { return TK_RBRACKET() }
+    if c == C_TILDE { return TK_BIT_NOT() }
+    if c == C_QUESTION { return TK_QUESTION() }
 
-    if c == c_minus() && d == c_gt() { return TK_ARROW() }
-    if (c == c_lt() && d == c_lt() && e == c_eq()) ||
-        (c == c_gt() && d == c_gt() && e == c_eq()) {
+    if c == C_MINUS && d == C_GT { return TK_ARROW() }
+    if (c == C_LT && d == C_LT && e == C_EQ) ||
+        (c == C_GT && d == C_GT && e == C_EQ) {
         return TK_ASSIGN_OP()
     }
-    if (c == c_plus() || c == c_minus()) && d == c_eq() { return TK_ASSIGN_OP() }
-    if (c == c_star() || c == c_slash() || c == c_percent()) && d == c_eq() { return TK_ASSIGN_OP() }
-    if c == c_amp() && d == c_eq() { return TK_ASSIGN_OP() }
-    if c == c_pipe() && d == c_eq() { return TK_ASSIGN_OP() }
-    if c == c_caret() && d == c_eq() { return TK_ASSIGN_OP() }
+    if (c == C_PLUS || c == C_MINUS) && d == C_EQ { return TK_ASSIGN_OP() }
+    if (c == C_STAR || c == C_SLASH || c == C_PERCENT) && d == C_EQ { return TK_ASSIGN_OP() }
+    if c == C_AMP && d == C_EQ { return TK_ASSIGN_OP() }
+    if c == C_PIPE && d == C_EQ { return TK_ASSIGN_OP() }
+    if c == C_CARET && d == C_EQ { return TK_ASSIGN_OP() }
 
-    if c == c_plus() || c == c_minus() { return TK_ADD() }
-    if c == c_star() || c == c_slash() || c == c_percent() { return TK_MUL() }
-    if c == c_lt() && d == c_lt() { return TK_SHIFT() }
-    if c == c_gt() && d == c_gt() { return TK_SHIFT() }
-    if c == c_lt() || c == c_gt() { return TK_REL() }
+    if c == C_PLUS || c == C_MINUS { return TK_ADD() }
+    if c == C_STAR || c == C_SLASH || c == C_PERCENT { return TK_MUL() }
+    if c == C_LT && d == C_LT { return TK_SHIFT() }
+    if c == C_GT && d == C_GT { return TK_SHIFT() }
+    if c == C_LT || c == C_GT { return TK_REL() }
 
-    if c == c_eq() && d == c_eq() { return TK_EQ() }
-    if c == c_bang() && d == c_eq() { return TK_EQ() }
-    if c == c_eq() { return TK_ASSIGN() }
-    if c == c_bang() { return TK_NOT() }
+    if c == C_EQ && d == C_EQ { return TK_EQ() }
+    if c == C_BANG && d == C_EQ { return TK_EQ() }
+    if c == C_EQ { return TK_ASSIGN() }
+    if c == C_BANG { return TK_NOT() }
 
-    if c == c_amp() && d == c_amp() { return TK_LOGIC() }
-    if c == c_pipe() && d == c_pipe() { return TK_LOGIC() }
-    if c == c_amp() || c == c_pipe() || c == c_caret() { return TK_BITWISE() }
+    if c == C_AMP && d == C_AMP { return TK_LOGIC() }
+    if c == C_PIPE && d == C_PIPE { return TK_LOGIC() }
+    if c == C_AMP || c == C_PIPE || c == C_CARET { return TK_BITWISE() }
 
     return TK_ERROR()
 }
