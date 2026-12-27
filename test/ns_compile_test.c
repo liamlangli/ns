@@ -271,6 +271,25 @@ static void ns_test_native_heap_switch(void) {
     ns_rt_array_store(bytes, 1, 255, 1);
     ns_expect(ns_rt_array_index(bytes, 1, 1) == -1 && ns_rt_array_index(bytes, 1, -1) == 255,
               "native byte loads preserve signed and unsigned values.");
+    int64_t shorts = ns_rt_array_new_persist(2, 2);
+    int64_t words = ns_rt_array_new_persist(3, 4);
+    int64_t wide = ns_rt_array_new_persist(2, 8);
+    ns_rt_array_store(shorts, 1, -2, 2);
+    ns_rt_array_store(words, 2, -3, 4);
+    ns_rt_array_store(wide, 1, 0x123456789abcdefLL, 8);
+    ns_expect(ns_rt_array_index(shorts, 1, 2) == -2 && ns_rt_array_index(shorts, 1, -2) == 65534,
+              "native halfword indices preserve signedness.");
+    ns_expect(ns_rt_array_index(words, 2, 4) == -3 && ns_rt_array_index(words, 2, -4) == 4294967293LL,
+              "native word indices preserve signedness.");
+    ns_expect(ns_rt_array_index(wide, 1, 8) == 0x123456789abcdefLL, "native doubleword index.");
+    int64_t slot = ns_rt_array_slot(words, 1, 4);
+    ns_rt_store(slot, 0, 37, 4);
+    ns_expect(ns_rt_load(slot, 0, 4) == 37 && ns_rt_array_index(words, 1, 4) == 37,
+              "slot stores alias the indexed value.");
+    int32_t host[2] = { 11, 0 };
+    ns_rt_store((int64_t)(uintptr_t)host, 4, 29, 4);
+    ns_expect(host[1] == 29 && ns_rt_load((int64_t)(uintptr_t)host, 0, 4) == 11,
+              "loads and stores accept native addresses outside the default heap.");
     ns_rt_heap *heap = ns_rt_heap_create(32u * 1024 * 1024);
     ns_expect(heap != NULL, "native private heap for nested access.");
     if (!heap) return;

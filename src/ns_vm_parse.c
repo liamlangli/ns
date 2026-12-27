@@ -1240,8 +1240,8 @@ ns_return_void ns_vm_parse_type_def(ns_vm *vm, ns_ast_ctx *ctx) {
 
 ns_return_void ns_vm_parse_struct_def(ns_vm *vm, ns_ast_ctx *ctx) {
     i32 size;
-    for (i32 i = 0, l = ns_array_length(vm->symbols); i < l; ++i) {
-        ns_symbol *st = &vm->symbols[i];
+    for (i32 sid = 0, l = ns_array_length(vm->symbols); sid < l; ++sid) {
+        ns_symbol *st = &vm->symbols[sid];
         if (st->type != NS_SYMBOL_STRUCT || st->parsed)
             continue;
         ns_ast_t *n = &ctx->nodes[st->st.ast];
@@ -1272,7 +1272,8 @@ ns_return_void ns_vm_parse_struct_def(ns_vm *vm, ns_ast_ctx *ctx) {
                 }
             }
             
-            // std layout
+            // Interning a field type can grow and relocate vm->symbols.
+            st = &vm->symbols[sid];
             offset = ns_align(offset, size);
             ns_struct_field f = (ns_struct_field){.name = field->arg.name.val, .t = t, .o = offset, .s = size};
             offset += size;
@@ -2800,6 +2801,9 @@ ns_return_void ns_vm_parse_global_as_main(ns_vm *vm, ns_ast_ctx *ctx) {
     if (ns_return_is_error(ret)) return ns_return_change_type(bool, ret);
 
 ns_return_bool ns_vm_parse(ns_vm *vm, ns_ast_ctx *ctx) {
+    // Zero-initialized string slots must refer to the empty string,
+    // regardless of the first literal in the program.
+    if (ns_array_length(vm->str_list) == 0) ns_vm_push_string(vm, ns_str_cstr(""));
     ns_vm_parse_use_stmt(vm, ctx);
     
     ns_return_void ret;

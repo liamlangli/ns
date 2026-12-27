@@ -30,6 +30,26 @@ static void test_native_pins(void) {
     ns_rt_reset();
 }
 
+// A map stored through a ref can escape before a nested call fills it.
+// Rewinding past the map must also preserve the later string key.
+static void test_owned_after_publish(int64_t padding) {
+    ns_rt_reset();
+    int64_t mark = ns_rt_scope_enter();
+    int64_t map = ns_rt_map_new(8, 2);
+    ns_rt_pin_all();
+    int64_t inner = ns_rt_scope_enter();
+    if (padding) ns_rt_alloc(padding);
+    int64_t key = ns_rt_from_bytes("Test", 4);
+    ns_rt_map_set(map, ns_rt_promote_str_in(map, key), 42);
+    ns_rt_scope_leave(inner, 0, 0);
+    ns_rt_scope_leave(mark, 0, 0);
+    ns_rt_from_bytes("other", 5);
+    int64_t lookup = ns_rt_from_bytes("Test", 4);
+    ns_expect(ns_rt_map_has(map, lookup) && ns_rt_map_get(map, lookup) == 42,
+              "a key added after its map escaped survives nested rewinds.");
+    ns_rt_reset();
+}
+
 static void test_allocation_free_scopes(void) {
     const char *source =
         "fn leaf(n: i32) i32 { return n + 1 }\n"
@@ -190,6 +210,8 @@ static void test_scratch_persist_promotion(void) {
 
 int main(void) {
     test_native_pins();
+    test_owned_after_publish(0);
+    test_owned_after_publish(2 * 1024 * 1024);
     test_scratch_persist_promotion();
     test_allocation_free_scopes();
     test_native_str_args_unpinned();

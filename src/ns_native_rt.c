@@ -328,6 +328,12 @@ static void ns_rt_arena_owned_add(ns_rt_arena *a, ns_rt_pos owner, ns_rt_pos top
 }
 
 static ns_rt_pos ns_rt_arena_owned_target(ns_rt_arena *a, ns_rt_pos target) {
+    // Both owners and tops are ordered. Inner calls usually rewind no
+    // farther than the last pin. Older pins cannot raise that target.
+    if (a->owned_n == 0) return target;
+    const ns_rt_owned *last = &a->owned_pins[a->owned_n - 1];
+    if (!ns_rt_pos_gt(last->top, target)) return target;
+    if (ns_rt_pos_lt(last->owner, target)) return last->top;
     int32_t i = 0;
     while (i < a->owned_n && ns_rt_pos_lt(a->owned_pins[i].owner, target)) {
         if (ns_rt_pos_gt(a->owned_pins[i].top, target)) target = a->owned_pins[i].top;
@@ -342,12 +348,28 @@ static void ns_rt_arena_owned_trim(ns_rt_arena *a, ns_rt_pos top) {
     }
 }
 
-static ns_rt_pos ns_rt_arena_effective_target(ns_rt_arena *a, ns_rt_pos target) {
+static ns_rt_pos ns_rt_arena_effective_target(ns_rt_arena *a, ns_rt_pos target, ns_rt_slab **slab) {
     if (atomic_load_explicit(&a->hold_count, memory_order_acquire) > 0) {
         ns_rt_pos h = ns_rt_pos_unpack(atomic_load_explicit(&a->top_hold, memory_order_acquire));
         if (ns_rt_pos_gt(h, target)) target = h;
     }
-    return ns_rt_arena_owned_target(a, target);
+    // An already published container can sit above the scope mark. Its
+    // later inserts must survive too, even if they are in a newer slab.
+    // Include pinned floors before following the chain of owned values.
+    ns_rt_slab *s = a->top;
+    while (s && s->order > target.order && s->floor == s->base) s = s->prev;
+    if (s && (s->order > target.order || s->floor > target.offset)) {
+        target = (ns_rt_pos){ .order = s->order, .offset = s->floor };
+    }
+    target = ns_rt_arena_owned_target(a, target);
+    if (slab) {
+        if (s && s->order < target.order) {
+            s = a->top;
+            while (s && s->order > target.order) s = s->prev;
+        }
+        *slab = s;
+    }
+    return target;
 }
 
 // Fixed slots never move while other threads access them. Keep the
@@ -946,10 +968,14 @@ static uint8_t *ns_rt_ptr_slow(int64_t addr) {
     return NULL;
 }
 
+static inline uint32_t ns_rt_default_limit(void) {
+    if (atomic_load_explicit(&ns_rt_private_heaps, memory_order_relaxed)) return 0;
+    return atomic_load_explicit(&ns_rt_default_heap.cap, memory_order_acquire);
+}
+
 static inline uint8_t *ns_rt_ptr(int64_t addr) {
     // A nonzero capacity publishes the stable base after reservation.
-    if (!atomic_load_explicit(&ns_rt_private_heaps, memory_order_relaxed) &&
-        (uint64_t)addr < atomic_load_explicit(&ns_rt_default_heap.cap, memory_order_acquire)) {
+    if ((uint64_t)addr < ns_rt_default_limit()) {
         return ns_rt_default_heap.mem + (uint32_t)addr;
     }
     return ns_rt_ptr_slow(addr);
@@ -1167,7 +1193,7 @@ int64_t ns_rt_promote_str_in(int64_t container, int64_t str) {
             ns_rt_pos cpos = { .order = cs->order, .offset = (uint32_t)container };
             if (!a->scope_poisoned && a->scope_depth > 0 && a->scope_depth <= NS_RT_SCOPE_DEPTH_MAX) {
                 ns_rt_pos mark = a->scopes[a->scope_depth - 1];
-                ns_rt_pos eff = ns_rt_arena_effective_target(a, mark);
+                ns_rt_pos eff = ns_rt_arena_effective_target(a, mark, NULL);
                 if (!ns_rt_pos_lt(cpos, mark) && !ns_rt_pos_lt(cpos, eff)) return str;
             }
             ns_rt_pos top = {0, 0};
@@ -1201,7 +1227,7 @@ void ns_rt_pin_in(int64_t container, int64_t value, int64_t kind, int64_t size) 
         ns_rt_pos owner = { .order = cs->order, .offset = (uint32_t)container };
         if (!a->scope_poisoned && a->scope_depth > 0 && a->scope_depth <= NS_RT_SCOPE_DEPTH_MAX) {
             ns_rt_pos mark = a->scopes[a->scope_depth - 1];
-            ns_rt_pos eff = ns_rt_arena_effective_target(a, mark);
+            ns_rt_pos eff = ns_rt_arena_effective_target(a, mark, NULL);
             if (!ns_rt_pos_lt(owner, mark) && !ns_rt_pos_lt(owner, eff)) return;
         }
         ns_rt_pos top = {0, 0};
@@ -1240,22 +1266,9 @@ int64_t ns_rt_scope_leave(int64_t mark, int64_t value, int64_t size) {
         a->scope_poisoned = 1;
     }
     if (m.offset == 0 && m.order == 0) return value;
-    ns_rt_pos target = ns_rt_arena_effective_target(a, m);
-
-    // Find the target slab, clamping upward if any slab above it has a floor.
-    ns_rt_slab *target_slab = a->top;
-    while (target_slab && target_slab->order > target.order) {
-        if (target_slab->floor > target_slab->base) {
-            target = (ns_rt_pos){ .order = target_slab->order, .offset = target_slab->floor };
-            break;
-        }
-        target_slab = target_slab->prev;
-    }
+    ns_rt_slab *target_slab = NULL;
+    ns_rt_pos target = ns_rt_arena_effective_target(a, m, &target_slab);
     if (!target_slab) return value;
-    if (target_slab->order > target.order) {
-        target = (ns_rt_pos){ .order = target_slab->order, .offset = target_slab->floor };
-    }
-    if (target.offset < target_slab->floor) target.offset = target_slab->floor;
     if (target.offset < target_slab->base) target.offset = target_slab->base;
     if (target.offset > target_slab->used) target.offset = target_slab->used;
 
@@ -1365,8 +1378,21 @@ static inline int64_t ns_rt_read_value(const uint8_t *p, int64_t size) {
     }
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+#define NS_RT_SLOW __attribute__((noinline, cold))
+#else
+#define NS_RT_SLOW
+#endif
+
+static NS_RT_SLOW int64_t ns_rt_load_slow(int64_t at, int64_t size) {
+    return ns_rt_read_value(ns_rt_ptr_slow(at), size);
+}
+
 int64_t ns_rt_load(int64_t addr, int64_t off, int64_t size) {
-    return ns_rt_read_value(ns_rt_ptr(addr + off), size);
+    int64_t at = addr + off;
+    if ((uint64_t)at >= ns_rt_default_limit()) return ns_rt_load_slow(at, size);
+    if (size == 4) return ns_rt_read_value(ns_rt_default_heap.mem + at, 4);
+    return ns_rt_read_value(ns_rt_default_heap.mem + at, size);
 }
 
 static inline void ns_rt_write_value(uint8_t *p, int64_t val, int64_t size) {
@@ -1390,8 +1416,17 @@ static inline void ns_rt_write_value(uint8_t *p, int64_t val, int64_t size) {
     }
 }
 
+static NS_RT_SLOW void ns_rt_store_slow(int64_t at, int64_t val, int64_t size) {
+    ns_rt_write_value(ns_rt_ptr_slow(at), val, size);
+}
+
 void ns_rt_store(int64_t addr, int64_t off, int64_t val, int64_t size) {
-    ns_rt_write_value(ns_rt_ptr(addr + off), val, size);
+    int64_t at = addr + off;
+    if ((uint64_t)at >= ns_rt_default_limit()) {
+        ns_rt_store_slow(at, val, size);
+        return;
+    }
+    ns_rt_write_value(ns_rt_default_heap.mem + at, val, size);
 }
 
 void ns_rt_copy(int64_t dst, int64_t doff, int64_t src, int64_t size) {
@@ -1477,7 +1512,7 @@ static inline uint32_t ns_rt_checked_data(int64_t arr, int64_t idx, const char *
     return data;
 }
 
-void ns_rt_array_store(int64_t arr, int64_t idx, int64_t val, int64_t stride) {
+static NS_RT_SLOW void ns_rt_array_store_slow(int64_t arr, int64_t idx, int64_t val, int64_t stride) {
     uint32_t data = ns_rt_checked_data(arr, idx, "store");
     if (stride <= 8) {
         ns_rt_write_value(ns_rt_ptr((int64_t)data + idx * stride), val, stride);
@@ -1494,25 +1529,61 @@ int64_t ns_rt_array_slot(int64_t arr, int64_t idx, int64_t stride) {
     return (int64_t)data + idx * stride;
 }
 
-int64_t ns_rt_array_index(int64_t arr, int64_t idx, int64_t stride) {
-    uint32_t data = ns_rt_checked_data(arr, idx, "index");
-    // The UTF-8 lexer uses unsigned byte loads on every character.
-    if (stride == -1) return *ns_rt_ptr((int64_t)data + idx);
-    int64_t step = stride;
-    int64_t load_size = stride;
-    if (stride == -2) {
-        step = 2;
-        load_size = -2;
-    } else if (stride == -4) {
-        step = 4;
-        load_size = -4;
-    } else if (stride <= 0) {
-        step = 1;
-        load_size = 1;
+// Decode a default-heap descriptor and its scalar slot under the same
+// published capacity. Fall back for host pointers, private heaps, bounds
+// errors and concurrent growth. Keeping the slow calls in tail position
+// avoids a stack frame in the byte/word indexing loop.
+static inline uint8_t *ns_rt_scalar_slot(int64_t arr, int64_t idx, int64_t step) {
+    uint32_t cap = ns_rt_default_limit();
+    if ((uint64_t)arr >= cap) return NULL;
+    const uint8_t *desc = ns_rt_default_heap.mem + arr;
+    int32_t len;
+    uint32_t data;
+    memcpy(&len, desc + 4, sizeof(len));
+    if (idx < 0 || idx >= len) return NULL;
+    memcpy(&data, desc, sizeof(data));
+    int64_t at = data + idx * step;
+    if ((uint64_t)at >= cap) return NULL;
+    return ns_rt_default_heap.mem + at;
+}
+
+void ns_rt_array_store(int64_t arr, int64_t idx, int64_t val, int64_t stride) {
+    if (stride > 0 && stride <= 8) {
+        uint8_t *p = ns_rt_scalar_slot(arr, idx, stride);
+        if (p) {
+            ns_rt_write_value(p, val, stride);
+            return;
+        }
     }
+    ns_rt_array_store_slow(arr, idx, val, stride);
+}
+
+static NS_RT_SLOW int64_t ns_rt_array_index_slow(int64_t arr, int64_t idx, int64_t step, int64_t size) {
+    uint32_t data = ns_rt_checked_data(arr, idx, "index");
     int64_t at = (int64_t)data + idx * step;
     if (step > 8) return at;
-    return ns_rt_read_value(ns_rt_ptr(at), load_size);
+    return ns_rt_read_value(ns_rt_ptr(at), size);
+}
+
+int64_t ns_rt_array_index(int64_t arr, int64_t idx, int64_t stride) {
+    if (stride == -1) {
+        const uint8_t *p = ns_rt_scalar_slot(arr, idx, 1);
+        if (p) return *p;
+        return ns_rt_array_index_slow(arr, idx, 1, -1);
+    }
+    if (stride == 4) {
+        const uint8_t *p = ns_rt_scalar_slot(arr, idx, 4);
+        if (p) return ns_rt_read_value(p, 4);
+        return ns_rt_array_index_slow(arr, idx, 4, 4);
+    }
+    int64_t step = stride;
+    if (stride == -2 || stride == -4) step = -stride;
+    else if (stride <= 0) step = stride = 1;
+    if (step <= 8) {
+        const uint8_t *p = ns_rt_scalar_slot(arr, idx, step);
+        if (p) return ns_rt_read_value(p, stride);
+    }
+    return ns_rt_array_index_slow(arr, idx, step, stride);
 }
 
 int64_t ns_rt_gget(int64_t idx) {

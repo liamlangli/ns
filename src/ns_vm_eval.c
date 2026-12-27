@@ -77,8 +77,20 @@ typedef struct ns_dict_table {
     u8 data[];
 } ns_dict_table;
 
+static ns_bool ns_eval_is_handle(ns_type t) {
+    return ns_type_is_array(t) || ns_type_is(t, NS_TYPE_STRING) || ns_type_is(t, NS_TYPE_FN) ||
+           ns_type_is(t, NS_TYPE_DICT) || ns_type_is(t, NS_TYPE_SET) || ns_type_is(t, NS_TYPE_TASK);
+}
+
+static u64 ns_eval_handle(ns_vm *vm, ns_value v) {
+    // Non-capturing functions are identified by their type index and
+    // may have no value slot at all, including in a global initializer.
+    if (ns_type_is(v.t, NS_TYPE_FN) && !ns_type_is_array(v.t)) return 0;
+    return ns_type_in_stack(v.t) ? *(u64 *)&vm->stack[v.o] : v.o;
+}
+
 static void *ns_eval_handle_ptr(ns_vm *vm, ns_value v) {
-    return ns_type_in_stack(v.t) ? (void *)(*(u64 *)&vm->stack[v.o]) : (void *)v.o;
+    return (void *)(uintptr_t)ns_eval_handle(vm, v);
 }
 
 static ns_dict_table *ns_eval_dict_table(ns_vm *vm, ns_value v) {
@@ -177,7 +189,8 @@ static u64 ns_hash_bytes(const u8 *data, i32 len) {
 }
 
 static i32 ns_eval_type_value(ns_vm *vm, ns_value v) {
-    return ns_type_in_stack(v.t) ? *(i32 *)&vm->stack[v.o] : v.i32;
+    if (ns_type_is_const(v.t)) return v.i32;
+    return ns_type_in_stack(v.t) ? *(i32 *)&vm->stack[v.o] : *(i32 *)(uintptr_t)v.o;
 }
 
 static u64 ns_eval_hash_value(ns_vm *vm, ns_value v) {
@@ -439,10 +452,8 @@ ns_return_value ns_eval_copy(ns_vm *vm, ns_value dst, ns_value src, i32 size) {
     // Arrays, dicts, sets, strings, fns and tasks are reference values stored as a single u64 handle
     // (a heap pointer or str_list index). Their value type carries mut=1, so they
     // never reach the const switch below; handle them uniformly here.
-    if (ns_type_is_array(src.t) || ns_type_is(src.t, NS_TYPE_STRING) || ns_type_is(src.t, NS_TYPE_FN) ||
-        ns_type_is(src.t, NS_TYPE_DICT) || ns_type_is(src.t, NS_TYPE_SET) || ns_type_is(src.t, NS_TYPE_TASK)) {
-        u64 handle = ns_type_in_stack(src.t) ? *(u64 *)&vm->stack[src.o] : src.o;
-        *(u64 *)dptr = handle;
+    if (ns_eval_is_handle(src.t)) {
+        *(u64 *)dptr = ns_eval_handle(vm, src);
         return ns_return_ok(value, dst);
     }
 
@@ -684,7 +695,7 @@ ns_return_value ns_eval_assign_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
     // value before the store. The node's op briefly swaps to its arithmetic
     // spelling so the shared binary-op dispatch applies, then is restored.
     if (n->binary_expr.op.type == NS_TOKEN_ASSIGN_OP && n->binary_expr.op.val.len > 1) {
-        if (ns_type_is(l.t, NS_TYPE_STRING) && !ns_type_in_stack(l.t)) {
+        if (!left_ident && ns_type_is(l.t, NS_TYPE_STRING) && !ns_type_in_stack(l.t)) {
             // a string element lvalue carries a slot address, which the
             // string reader cannot distinguish from a handle
             return ns_return_error(value, ns_ast_state_loc(ctx, n->state), NS_ERR_EVAL, "compound assignment on a string element is unsupported; assign the concatenation instead.");
@@ -707,6 +718,17 @@ ns_return_value ns_eval_assign_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
         r = ret_op.r;
     }
 
+    // A module handle lives in the shared symbol, not in the current
+    // task's value stack. Rebind the slot, leaving aliases untouched.
+    if (left_ident && !ns_type_in_stack(l.t) && !ns_type_is_ref(l.t) && ns_eval_is_handle(l.t)) {
+        ns_ast_t *ln = &ctx->nodes[left_i];
+        ns_sym_cache *cache = &ln->primary_expr.rt.cache;
+        ns_symbol *sym = ns_vm_find_symbol_cached(vm, ln->primary_expr.token.val, cache);
+        if (sym && cache->kind == NS_SYM_CACHE_GLOBAL && sym->type == NS_SYMBOL_VALUE && !sym->is_lit) {
+            sym->val.o = ns_eval_handle(vm, r);
+            return ns_return_ok(value, sym->val);
+        }
+    }
     i32 s_l = ns_type_size(vm, l.t);
     ns_eval_copy(vm, l, r, s_l);
     return ns_return_ok(value, l);
@@ -1188,7 +1210,7 @@ ns_return_value ns_eval_call_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
                     // slot stores the captured pointer itself. mut=1 keeps the
                     // non-stack value a dereferenced location, not an immediate.
                     i8 *slot = (i8 *)o + field->o;
-                    v = ns_type_is_ref(field->t)
+                    v = (ns_type_is_ref(field->t) || ns_eval_is_handle(field->t))
                         ? (ns_value){.t = ns_type_set_mut(ns_type_set_stack(field->t, false), true), .o = *(u64 *)slot}
                         : (ns_value){.t = ns_type_set_mut(ns_type_set_stack(field->t, false), true), .o = (u64)slot};
                 }
@@ -1523,9 +1545,7 @@ ns_return_void ns_eval_for_stmt(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
                 u8 *data = (u8 *)base + (u64)stride * (u64)e_i;
                 // mirror ns_eval_index_expr: reference-typed elements keep a
                 // u64 handle in the slot, so a read loads the handle
-                ns_value ev = (ns_type_is_array(elem_t) || ns_type_is(elem_t, NS_TYPE_STRING) ||
-                               ns_type_is(elem_t, NS_TYPE_DICT) || ns_type_is(elem_t, NS_TYPE_SET) ||
-                               ns_type_is(elem_t, NS_TYPE_FN) || ns_type_is(elem_t, NS_TYPE_TASK))
+                ns_value ev = ns_eval_is_handle(elem_t)
                                   ? (ns_value){.t = elem_t, .o = *(u64 *)data}
                                   : (ns_value){.t = elem_t, .o = (u64)data};
                 vm->symbol_stack[ii].val = ev;
@@ -2029,8 +2049,10 @@ static ns_return_value ns_eval_store_struct_field(ns_vm *vm, i32 o, ns_struct_fi
         val = ns_eval_enum_underlying_value(vm, val);
     }
     i8 *dst = &vm->stack[o] + field->o;
-    if (ns_type_is_array(t)) {
-        *(u64*)dst = (u64)ns_eval_array_raw(vm, val);
+    if (ns_eval_is_handle(t)) {
+        // A constructor copies the same handle as an ordinary assignment.
+        u64 handle = ns_eval_handle(vm, val);
+        memcpy(dst, &handle, sizeof(handle));
     } else if (ns_type_is_number(t)) {
         // The readers below reinterpret the value's storage as the field
         // type, so another number type is converted first: an f32 argument to
@@ -2067,10 +2089,6 @@ static ns_return_value ns_eval_store_struct_field(ns_vm *vm, i32 o, ns_struct_fi
         } else {
             memcpy(dst, (void*)val.o, (size_t)size);
         }
-    } else if (ns_type_is(t, NS_TYPE_STRING)) {
-        // A string value is a str_list handle: immediate in .o, or stored
-        // in a stack slot — the same representation assignment stores.
-        *(u64*)dst = ns_type_in_stack(val.t) ? *(u64 *)&vm->stack[val.o] : val.o;
     } else {
         return ns_return_error(value, loc, NS_ERR_EVAL, "unimplemented field type.");
     }
@@ -2384,9 +2402,7 @@ static ns_return_value ns_eval_member_expr_with_create(ns_vm *vm, ns_ast_ctx *ct
         // assignment still needs the slot address. Treating the address as a
         // string-pool index crashes for e.g. `apps[i].path == path`.
         if (!create && !ft.stack &&
-            (ns_type_is_array(ft) || ns_type_is(ft, NS_TYPE_STRING) ||
-             ns_type_is(ft, NS_TYPE_DICT) || ns_type_is(ft, NS_TYPE_SET) ||
-             ns_type_is(ft, NS_TYPE_FN) || ns_type_is(ft, NS_TYPE_TASK))) {
+            ns_eval_is_handle(ft)) {
             val.o = *(u64 *)(uintptr_t)val.o;
         }
         return ns_return_ok(value, val);
@@ -2501,7 +2517,7 @@ ns_return_value ns_eval_unary_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
         // copied the complete value into it.  Structs larger than a pointer
         // overflowed that allocation, and the temporary could be reclaimed or
         // overwritten before an FFI call used it.
-        v.t = ns_type_encode(v.t.type, v.t.index, true, true, true);
+        v.t = ns_type_set_ref(v.t, true);
         return ns_return_ok(value, v);
     default:
         return ns_return_error(value, ns_ast_state_loc(ctx, n->state), NS_ERR_EVAL, "unknown unary ops.");
@@ -2660,9 +2676,7 @@ ns_return_value ns_eval_index_expr_with_create(ns_vm *vm, ns_ast_ctx *ctx, i32 i
     // value carries the immediate representation every consumer of non-stack
     // reference values expects; only an assignment target keeps the slot
     // address for the store.
-    if (!create && (ns_type_is_array(element_type) || ns_type_is(element_type, NS_TYPE_STRING) ||
-                    ns_type_is(element_type, NS_TYPE_DICT) || ns_type_is(element_type, NS_TYPE_SET) ||
-                    ns_type_is(element_type, NS_TYPE_FN) || ns_type_is(element_type, NS_TYPE_TASK))) {
+    if (!create && ns_eval_is_handle(element_type)) {
         ns_value val = (ns_value){.t = element_type, .o = *(u64 *)data};
         return ns_return_ok(value, val);
     }
@@ -2746,7 +2760,7 @@ ns_return_value ns_eval_var_def(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
     }
 
     // Evaluate the initializer first so an inferred type (and thus its size)
-    // is known before we reserve the global's stack slot.
+    // is known before we reserve the global's storage.
     ns_return_value ret_v = ns_eval_expr(vm, ctx, n->var_def.expr);
     if (ns_return_is_error(ret_v)) return ret_v;
 
@@ -2803,18 +2817,25 @@ ns_return_value ns_eval_var_def(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
         return ns_return_ok(value, v);
     }
 
-    // Reference values (arrays, dicts, sets, strings, fns) are stored as an 8-byte handle;
-    // ns_type_size would otherwise report the element/underlying size.
-    if (ns_type_is_array(dst_t) || ns_type_is(dst_t, NS_TYPE_STRING) || ns_type_is(dst_t, NS_TYPE_FN) ||
-        ns_type_is(dst_t, NS_TYPE_DICT) || ns_type_is(dst_t, NS_TYPE_SET))
-        size = (i32)sizeof(void *);
-    else if (size <= 0)
-        size = ns_type_size(vm, dst_t);
-    // Copy only the concrete member's bytes; the union slot may be larger.
-    i32 copy_size = ns_type_is(dst_t, NS_TYPE_UNION) ? ns_type_size(vm, v.t) : size;
-    ns_value ret = (ns_value){.o = ns_eval_alloc(vm, size), .t = ns_type_set_stack(store_t, true)};
-    ns_eval_copy(vm, ret, v, copy_size);
-    ns_array_set_length(vm->stack, ret.o + size);
+    // Workers have different vm->stack bases. A module binding must
+    // remain addressable across stack switches and stack growth. Keep
+    // handles in the symbol and give plain values stable VM-owned storage.
+    ns_value ret = {.t = ns_type_set_stack(store_t, false)};
+    ret.t.mut = true;
+    if (ns_eval_is_handle(store_t)) {
+        ret.o = ns_eval_handle(vm, v);
+    } else {
+        // A closure stores all captured fields, not just a function handle.
+        if (ns_type_is(store_t, NS_TYPE_BLOCK)) size = (i32)vm->symbols[ns_type_index(store_t)].bc.st.stride;
+        if (size <= 0) size = ns_type_size(vm, dst_t);
+        if (size <= 0) return ns_return_error(value, vm->loc, NS_ERR_EVAL, "invalid global size.");
+        ns_data cell = {.data = ns_malloc((szt)size), .len = (szt)size};
+        ns_array_push(vm->data_list, cell);
+        ret.o = (u64)(uintptr_t)cell.data;
+        i32 copy_size = ns_type_is(dst_t, NS_TYPE_UNION) ? ns_type_size(vm, v.t) : size;
+        ns_return_value copy = ns_eval_copy(vm, ret, v, copy_size);
+        if (ns_return_is_error(copy)) return copy;
+    }
     val->val = ret;
     val->inited = true;
     return ns_return_ok(value, ret);

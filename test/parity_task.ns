@@ -1,11 +1,60 @@
 use task
 
+struct task_state {
+    total: i32,
+    label: str
+}
+
+struct task_catalog {
+    counts: [str: i32],
+    seen: set[i32]
+}
+
+let task_items = task_catalog { [str: i32](8), set[i32](8) }
+let task_values = [i32](2)
+let task_label = "ready"
+let task_counter = 11
+let task_stats = task_state { 2, "old" }
+
+fn update_globals() void {
+    assert task_values.len == 2 && task_values[1] == 31
+    task_stats.total = task_values[1] + task_counter
+    task_stats.label = task_label
+    task_items.counts["ok"] = task_stats.total
+    assert insert(task_items.seen, 3)
+    task_counter = 1
+    task_values[1] = 17
+    task_values = [i32](3)
+    task_values[2] = 23
+    task_label = "done"
+}
+
+fn shared_globals() void {
+    let labels = [str](2)
+    labels[0] = task_label
+    assert labels[0] == "ready" && labels[1].len == 0
+    let items = task_items
+    let before = task_stats
+    let alias = task_values
+    task_values[1] = 31
+    let job = dispatch(queue_worker) { in update_globals() }
+    wait(job)
+    assert !cancelled(job)
+    assert task_counter == 1 && task_label == "done"
+    assert task_stats.total == 42 && task_stats.label == "ready"
+    assert items.counts["ok"] == 42 && has(items.seen, 3)
+    assert before.total == 2 && before.label == "old"
+    assert alias.len == 2 && alias[1] == 17
+    assert task_values.len == 3 && task_values[2] == 23
+}
+
 async fn work(n: i32) i32 {
     sleep(5)
     return n * 2
 }
 
 fn main() {
+    shared_globals()
     let t = work(21)
     assert (await t) == 42
     let d = dispatch(queue_worker) { in return 40 + 2 }
