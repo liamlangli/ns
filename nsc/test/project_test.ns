@@ -226,6 +226,19 @@ fn test_shader_edits() void {
     os_remove_tree(dir)
 }
 
+fn wgsl_storage_bound(text: str) bool {
+    // The same name must appear in the declaration and in the access.
+    let decl = "ns_storage_buffer_0: array<i32>"
+    let read = "ns_storage_buffer_0["
+    let found = false
+    for i in 0 to text.len {
+        if text[i] != 110 { continue }
+        if i + decl.len <= text.len && substr(text, i, decl.len) == decl { found = true }
+        if found && i + read.len <= text.len && substr(text, i, read.len) == read { return true }
+    }
+    return false
+}
+
 fn test_shader_image() void {
     let dir = make_temp_project_dir()
     let out = dir + "/bin/shader.nsc"
@@ -258,6 +271,7 @@ fn test_shader_image() void {
     expect_eq(prj_source_command(dir, "", wg, "cpu", false, true), 0, "emit WebGPU compute")
     let text = os_read_file(wg + "/cs_scale_buf.wgsl")
     expect(text.len > 64, "compute shader present")
+    expect(wgsl_storage_bound(text), "WGSL preserves SDK buffer symbols for appended entry points")
     if ngpu_init() {
         let check = dir + "/bin/verified.nsc"
         expect_eq(prj_build_loop(dir, "", check, "verify", false, true, false), 0, "link all four shader languages on device")

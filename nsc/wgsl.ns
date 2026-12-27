@@ -54,6 +54,10 @@ fn wg_args(tree: sh_tree, head: i32) str {
     return args
 }
 
+// Handwritten WGSL can extend a transpiled module. Keep the SDK's public
+// slot names for those appended entry points, including Vision's grass passes.
+lit WG_STORAGE_PREFIX = "ns_storage_buffer_"
+
 fn wg_buffer(tree: sh_tree, name: str, first: i32) str {
     if first < 0 { return wg_error(tree, name) }
     let slot = wg_expr(tree, first)
@@ -66,7 +70,7 @@ fn wg_buffer(tree: sh_tree, name: str, first: i32) str {
     } else if tree.nodes[first].kind != NK_INT { return wg_error(tree, "dynamic storage slot") }
     let idx = tree.nodes[first].next
     if idx < 0 { return wg_error(tree, name) }
-    let at = "ns_buf_" + slot + "[" + wg_expr(tree, idx) + "]"
+    let at = WG_STORAGE_PREFIX + slot + "[" + wg_expr(tree, idx) + "]"
     let is_atomic = false
     for i in 0 to 31 {
         if slot == `{i}` { is_atomic = (tree.resources[SH_ANA_SATOMIC] & (1 << i)) != 0 }
@@ -262,7 +266,7 @@ fn wg_resources(r: [i32], stage: i32) str {
         let ty = "i32"
         if (r[SH_ANA_SATOMIC] & bit) != 0 { ty = "atomic<i32>" }
         let binding = slot + 7
-        s = s + `@group(0) @binding({binding}) var<storage, {access}> ns_buf_{slot}: array<{ty}>;\n`
+        s = s + `@group(0) @binding({binding}) var<storage, {access}> {WG_STORAGE_PREFIX}{slot}: array<{ty}>;\n`
     }
     return s
 }
