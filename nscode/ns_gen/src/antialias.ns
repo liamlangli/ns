@@ -23,7 +23,12 @@ fn vs_present() stage_pixel {
 }
 
 fn fs_present(pixel: stage_pixel) float4 {
-    return shader_sample_texture(pixel.plane)
+    let src = shader_sample_texture(pixel.plane)
+    let color = float3 { src.x, src.y, src.z }
+    if shader_root_f32(13) > 0.0 && src.w > 0.998 {
+        color = floor_reflection(pixel.plane, color)
+    }
+    return float4 { color.x, color.y, color.z, 1.0 }
 }
 
 fn release_targets() {
@@ -66,7 +71,7 @@ fn present_studio() {
     gpu_set_shader(resolve_shader)
     gpu_set_state(resolve_state)
     camera[0] = resolved as f32
-    gpu_set_root_data(camera, 4)
+    gpu_set_root_data(camera, CAMERA_BYTES)
     gpu_draw_vertices(0, 3, 1)
     gpu_pass_end()
 }

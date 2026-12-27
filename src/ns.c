@@ -3010,7 +3010,7 @@ static ns_str ns_wasm_favicon_filename(ns_str icon) {
     return filename;
 }
 
-// Expand the three stable placeholders accepted by a custom Wasm HTML shell.
+// Expand the stable placeholders accepted by a custom Wasm HTML shell.
 // Keeping this deliberately small makes the shell a static asset rather than
 // introducing a template language into the project manifest.
 static ns_str ns_wasm_shell_replace(ns_str source, const char *token, ns_str value) {
@@ -3229,10 +3229,17 @@ static void ns_exec_build_wasm(ns_build_input *in, ns_str output, u8 requested_k
 
     ns_str title = ns_html_escape(in->name);
     ns_str html = ns_str_null;
+    ns_bool bundle_fonts = false;
     if (in->shell.data != ns_null && in->shell.len > 0) {
         ns_str custom = ns_os_read_file(in->shell);
         if (custom.data == ns_null) {
             ns_exit(1, "build", "wasm shell file not found: %.*s.\n", in->shell.len, in->shell.data);
+        }
+        bundle_fonts = strstr(custom.data, "{{ui_fonts}}") != NULL;
+        if (bundle_fonts) {
+            ns_str page = ns_wasm_shell_replace(custom, "{{ui_fonts}}", ns_str_cstr("assets/ns-fonts"));
+            ns_str_free(custom);
+            custom = page;
         }
         ns_str expanded = ns_wasm_shell_replace(custom, "{{wasm}}", artifact);
         ns_str_free(custom);
@@ -3281,6 +3288,18 @@ static void ns_exec_build_wasm(ns_build_input *in, ns_str output, u8 requested_k
         ns_str_free(destination);
     }
     ns_project_asset_paths_free(declared);
+    if (bundle_fonts) {
+        ns_str runtime = ns_wasm_runtime_dir();
+        ns_str parent = ns_path_parent(runtime);
+        ns_str fonts = ns_path_join(parent, ns_str_cstr("assets"));
+        ns_str destination = ns_path_join(output_assets, ns_str_cstr("ns-fonts"));
+        ns_copy_tree(fonts, destination);
+        ns_build_cache_add_package_tree(&cache, fonts);
+        ns_str_free(destination);
+        ns_str_free(fonts);
+        ns_str_free(parent);
+        ns_str_free(runtime);
+    }
     ns_build_profile_end("package_wasm", package_start);
     if (state.compile) {
         ns_info("build", "wasm bundle %.*s\n", out_dir.len, out_dir.data);
@@ -5675,8 +5694,10 @@ static ns_bool ns_project_generate_for_root(ns_str root, ns_bool only_if_existin
         ns_str_free(check_safe);
     }
 
-    // A multi-target manifest generates the IDE project of its default target.
-    ns_manifest_selection selection = ns_manifest_select(root, ns_str_null);
+    // A browser-first app can select a native IDE entry without changing ns run.
+    ns_str target_name = ns_build_manifest_value(root, "project_target");
+    ns_manifest_selection selection = ns_manifest_select(root, target_name);
+    ns_str_free(target_name);
     ns_str schema = ns_build_manifest_value(root, "schema");
     ns_str module_type = selection.type;
     ns_str project_target = selection.platform;

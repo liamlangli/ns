@@ -27,7 +27,10 @@ struct character {
     side: i32,
     ink_y: i32,
     ink_size: i32,
-    ink_color: u32
+    ink_color: u32,
+    hair_volume: i32,
+    outfit: clothing,
+    sss: i32
 }
 
 fn body_preset(index: i32) body_shape {
@@ -40,7 +43,18 @@ fn body_preset(index: i32) body_shape {
 }
 
 fn default_character() character {
-    return character { body_preset(0), 0xc6c5c2u, 0x282529u, 0, 50, 2, 50, 50, 50, 0x84888eu, 0, 1, 50, 50, 0x45484du }
+    return character { body_preset(0), 0xc78c69u, 0x282529u, 0, 50, 2, 50, 50, 50, 0x84888eu, 0, 1, 50, 50, 0x45484du,
+        50, default_clothing(), DEFAULT_SSS }
+}
+
+// New editor sessions and folder resets start dressed. The unmodified
+// base remains available for mesh generation and legacy FORMA imports.
+fn starter_character() character {
+    let c = default_character()
+    c.hair_style = SWEPT
+    c.outfit.shirt = 1
+    c.outfit.pants = 2
+    return c
 }
 
 fn bounded(value: i32, low: i32, high: i32) i32 {
@@ -142,12 +156,16 @@ fn has_ink(src: [f32], row: i32, c: character) bool {
     return absolute(d) < width || absolute(d - width * 1.85) < 0.032
 }
 
-fn vertex_color(src: [f32], row: i32, c: character) float3 {
-    let tint = c.skin
+fn painted_hair(src: [f32], row: i32, c: character) bool {
     let h = src[row + 13]
     let line = 7.72 + src[row + 14] * 0.74 - (c.hair_length as f32) * 0.003
     if c.hair_style == 2 { line += 0.22 }
-    if c.hair_style > 0 && h > 7.35 && h > line { tint = c.hair }
+    return c.hair_style > 0 && c.hair_style <= 2 && h > 7.35 && h > line
+}
+
+fn vertex_color(src: [f32], row: i32, c: character) float3 {
+    let tint = c.skin
+    if painted_hair(src, row, c) { tint = c.hair }
     if c.ink > 0 && has_ink(src, row, c) { tint = c.ink_color }
     return rgb(tint) * src[row + 29]
 }
@@ -163,7 +181,7 @@ fn build_surface(m: ref gen_mesh, src: [f32], level: i32, q: morph_params, c: ch
         set_xyz(m.data, at + 3, normalize(xyz(src, row + 26)))
         set_xyz(m.data, at + 6, vertex_color(src, row, c))
         m.data[at + 9] = src[row + 15]
-        m.data[at + 10] = (1.0 - src[row + 16]) * 0.96875
+        m.data[at + 10] = 1.0 - src[row + 16]
         copy_skin(src, row, m.data, at)
     }
     let start = first + m.count * SOURCE_WORDS
@@ -182,5 +200,11 @@ fn generate_human(m: ref gen_mesh, c: character) {
     bind_skeleton(m, asset, q)
     finish_normals(m, asset.words, level + 2)
     m.surface_indices = m.index_count
+    m.surface_vertices = m.count
     append_eyes(m, asset.words, q, c)
+    let fabric = m.count
+    append_clothing(m, asset.words, level + 2, c.outfit)
+    pack_surface_uv(m, fabric)
+    shade_curvature(m, asset.words, level + 2)
+    append_hair(m, c)
 }

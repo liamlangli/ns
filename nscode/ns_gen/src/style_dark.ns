@@ -15,7 +15,6 @@ lit TRACK = 0xff5d5d5du
 lit LABEL_W = 84.0
 lit FOLDER_H = 30.0
 lit FOLDER_PAD = 4.5
-lit MENU_ROW = 26.0
 lit PANE_PAD = 15.0
 lit PLAYER_H = 68.0
 

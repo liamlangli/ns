@@ -1,0 +1,83 @@
+use simd
+use std
+
+// Preserve FORMA's seams and give the face chart more texels. Leave the
+// bottom quarter for the eye and fabric islands in surface_atlas.mjs.
+fn skin_uv(u: f32, v: f32) float2 {
+    let x = u * 0.61
+    if u > 0.72 { x = 0.4392 + (u - 0.72) * 2.0 }
+    let y = v * 0.44
+    if v > 0.42 { y = 0.1848 + (v - 0.42) * 1.5 }
+    if v > 0.63 { y = 0.4998 + (v - 0.63) * 0.62 }
+    return float2 { x, y }
+}
+
+fn pack_surface_uv(m: ref gen_mesh, first: i32) {
+    for i in 0 to m.surface_vertices {
+        let at = i * VERTEX_WORDS + 9
+        let uv = skin_uv(m.data[at], m.data[at + 1])
+        m.data[at] = uv.x
+        m.data[at + 1] = uv.y
+    }
+    for i in first to m.count {
+        let at = i * VERTEX_WORDS + 9
+        m.data[at] = 0.012 + 0.836 * m.data[at]
+        m.data[at + 1] = 0.762 + 0.226 * m.data[at + 1]
+    }
+}
+
+// Estimate signed normal curvature along the deformed edge in 1/metre.
+// Bound the influence of tiny edges and opposing normals inside the mouth.
+fn edge_curvature(edge: float3, delta: float3) f32 {
+    let squared = dot(edge, edge)
+    if squared < 0.00000001 { return 0.0 }
+    let k = dot(edge, delta) / squared
+    if k < -85.0 { return -85.0 }
+    if k > 85.0 { return 85.0 }
+    return k
+}
+
+fn gather_curvature(m: ref gen_mesh, src: [f32], first: i32, a: i32, b: i32) {
+    let i = a * VERTEX_WORDS
+    let j = b * VERTEX_WORDS
+    let edge = xyz(m.data, j) - xyz(m.data, i)
+    let delta = xyz(m.data, j + 3) - xyz(m.data, i + 3)
+    let term = float3 { edge_curvature(edge, delta), 1.0, 0.0 }
+    let left = src[first + a * SOURCE_WORDS + 25] as i32
+    let right = src[first + b * SOURCE_WORDS + 25] as i32
+    m.sums[left] = m.sums[left] + term
+    m.sums[right] = m.sums[right] + term
+}
+
+fn cavity_tint(tint: float3, curvature: f32) float3 {
+    let hollow = smooth_mask((0.0 - curvature) * 0.021)
+    let crest = smooth_mask(curvature * 0.018)
+    let warm = tint * (1.0 + 0.055 * crest)
+    return float3 {
+        unit(warm.x * (1.0 - 0.26 * hollow)),
+        unit(warm.y * (1.0 - 0.38 * hollow)),
+        unit(warm.z * (1.0 - 0.40 * hollow))
+    }
+}
+
+// Gather by welded ID before shading either side of a UV seam. Only
+// regenerate on shape edits, so the tint also works on a skinned GLB.
+fn shade_curvature(m: ref gen_mesh, src: [f32], first: i32) {
+    for i in 0 to m.surface_vertices {
+        let id = src[first + i * SOURCE_WORDS + 25] as i32
+        m.sums[id] = float3 { 0.0, 0.0, 0.0 }
+    }
+    for i in 0 to (m.surface_indices / 3) {
+        let a = m.indices[i * 3]
+        let b = m.indices[i * 3 + 1]
+        let c = m.indices[i * 3 + 2]
+        gather_curvature(m, src, first, a, b)
+        gather_curvature(m, src, first, b, c)
+        gather_curvature(m, src, first, c, a)
+    }
+    for i in 0 to m.surface_vertices {
+        let at = i * VERTEX_WORDS
+        let sum = m.sums[src[first + i * SOURCE_WORDS + 25] as i32]
+        if sum.y > 0.0 { set_xyz(m.data, at + 6, cavity_tint(xyz(m.data, at + 6), sum.x / sum.y)) }
+    }
+}

@@ -1,0 +1,54 @@
+use std
+use simd
+
+fn check_profile() {
+    assert diffuse_lobe(1.0, 0.32) == 1.0
+    assert diffuse_lobe(-0.6, 0.0) < 0.00001
+    assert diffuse_lobe(0.0, 0.20) > diffuse_lobe(0.0, 0.03)
+    assert thin_skin(float3 { 0.85, 8.1, 0.45 }) > 0.9
+    assert thin_skin(float3 { 0.0, 7.84, 1.72 }) > 0.5
+    assert thin_skin(float3 { 0.0, 4.0, 0.7 }) == 0.0
+    let p = float3 { 0.0, 1.63, 0.0 }
+    let n = axis_y * -1.0
+    let local = studio_diffuse(n, float3 { 0.0, 0.0, 0.0 }, spot_power(p))
+    let off = surface_light(n, p, n, float4 { 1.0, 0.2, 1.0, 0.0 })
+    assert distance(local, off) == 0.0
+    let thick = surface_light(n, p, n, float4 { 1.0, 0.2, 0.0, 1.0 })
+    let thin = surface_light(n, p, n, float4 { 1.0, 0.2, 1.0, 1.0 })
+    let delta = thin - thick
+    assert delta.x > delta.y && delta.y > delta.z && delta.z > 0.0
+    let half = surface_light(n, p, n, float4 { 1.0, 0.2, 1.0, 0.5 })
+    assert distance(half, mix(local, thin, 0.5)) < 0.00001
+}
+
+fn check_diffusion(c: character) {
+    generate_human(ref mesh, c)
+    prepare_diffusion(ref mesh, c)
+    assert mesh.surface_vertices * SSS_WORDS <= diffusion.len
+    let thin = 0
+    let hair = 0
+    let curved = 0
+    for i in 0 to mesh.surface_vertices {
+        let at = i * SSS_WORDS
+        assert absolute(length(xyz(diffusion, at)) - 1.0) < 0.0001
+        assert diffusion[at + 3] >= 0.65 && diffusion[at + 3] <= 1.65
+        assert diffusion[at + 4] >= 0.0 && diffusion[at + 4] <= 1.0
+        if diffusion[at + 4] > 0.08 { curved += 1 }
+        if diffusion[at + 5] > 0.5 { thin += 1 }
+        if diffusion[at + 6] == 0.0 { hair += 1 }
+    }
+    assert thin > 0 && curved > 0
+    if c.hair_style == 1 { assert hair > 0 } else { assert hair == 0 }
+}
+
+fn main() {
+    check_profile()
+    assert load_models()
+    let c = default_character()
+    for i in 0 to 6 {
+        c.body = body_preset(i)
+        c.lod = i % 3
+        c.hair_style = i % 2
+        check_diffusion(c)
+    }
+}

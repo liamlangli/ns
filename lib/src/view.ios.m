@@ -19,7 +19,9 @@ static MTKView *view_ios_metal_view;
 static id<MTLDevice> view_ios_device;
 static id view_ios_delegate;
 static dispatch_semaphore_t view_ios_done;
-static i32 view_ios_active_touch_count;
+static NSMapTable<UITouch *, NSNumber *> *view_ios_touches;
+static i32 view_ios_next_touch_id;
+static BOOL view_ios_multitouch;
 // Set from willResignActive until didBecomeActive. iOS rejects command buffers
 // committed in the background, and the vsync link and snapshot resizes keep
 // asking for frames through the transition, so no frame runs while inactive.
@@ -42,6 +44,18 @@ void view_ios_set_host_view(void *view) {
     view_request_frame(&view_ios_state, 1);
 }
 
+static i32 view_ios_preferred_fps(void) {
+    i32 fps = view_frame_per_second();
+    if (fps > 0) return fps;
+#if TARGET_OS_IOS
+    if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
+        UIScreen *screen = view_ios_metal_view.window.windowScene.screen;
+        if (screen.maximumFramesPerSecond >= 120) return 120;
+    }
+#endif
+    return 0;
+}
+
 static void view_ios_apply_frame_rate(void) {
     if (!view_ios_metal_view) return;
     if (view_ios_inactive) {
@@ -54,11 +68,13 @@ static void view_ios_apply_frame_rate(void) {
         return;
     }
     view_ios_metal_view.hidden = NO;
-    BOOL continuous = view_continuous_render() ? YES : NO;
-    view_ios_metal_view.paused = continuous ? NO : YES;
-    view_ios_metal_view.enableSetNeedsDisplay = continuous ? NO : YES;
-    i32 fps = view_frame_per_second();
-    view_ios_metal_view.preferredFramesPerSecond = fps > 0 ? fps : 0;
+    // Only MTKView's timed loop honors preferredFramesPerSecond. On ProMotion
+    // it also paces requested frames, stopping when the request queue drains.
+    i32 fps = view_ios_preferred_fps();
+    BOOL timed = fps > 0 || view_continuous_render();
+    view_ios_metal_view.preferredFramesPerSecond = fps;
+    view_ios_metal_view.enableSetNeedsDisplay = !timed;
+    view_ios_metal_view.paused = !timed;
 }
 
 static void view_ios_sync_metrics(MTKView *metal_view) {
@@ -98,10 +114,6 @@ static UIWindow *view_ios_key_window(void) {
     return nil;
 }
 
-static i32 view_ios_pointer_id(UITouch *touch) {
-    return (i32)(touch.hash & 0x7fffffffU);
-}
-
 static i32 view_ios_input_device(UITouch *touch) {
     switch (touch.type) {
         case UITouchTypePencil: return VIEW_INPUT_DEVICE_PENCIL;
@@ -111,25 +123,35 @@ static i32 view_ios_input_device(UITouch *touch) {
 }
 
 static void view_ios_touch(UITouch *touch, i32 phase) {
+    // UIKit keeps the same object for a contact's lifetime. Its hash isn't
+    // unique, and the order of touches in a callback can change on every move.
+    NSNumber *identifier = [view_ios_touches objectForKey:touch];
+    if (phase == VIEW_INPUT_PHASE_BEGAN) {
+        if (identifier) return;
+        if (view_ios_next_touch_id == INT32_MAX) view_ios_next_touch_id = 0;
+        identifier = @(++view_ios_next_touch_id);
+        [view_ios_touches setObject:identifier forKey:touch];
+        view_ios_multitouch = view_ios_touches.count > 1;
+    } else if (!identifier) {
+        return;
+    }
     CGPoint point = [touch locationInView:view_ios_metal_view];
     f64 pressure = touch.maximumPossibleForce > 0.0 ? touch.force / touch.maximumPossibleForce : 0.0;
-    i32 pointer_id = view_ios_pointer_id(touch);
-    view_on_pointer_event(&view_ios_state, view_ios_input_device(touch), phase, pointer_id,
+    view_on_pointer_event(&view_ios_state, view_ios_input_device(touch), phase, identifier.intValue,
                           point.x, point.y, pressure, touch.altitudeAngle,
                           [touch azimuthAngleInView:view_ios_metal_view], touch.timestamp, 0);
-    // The complete pointer queue above identifies every finger. The legacy
-    // mouse fields expose an edge for every contact too, while mouse_down stays
-    // true until the last held finger leaves the view.
-    view_ios_state.mouse_x = point.x;
-    view_ios_state.mouse_y = point.y;
-    if (phase == VIEW_INPUT_PHASE_BEGAN) {
-        view_ios_active_touch_count++;
-        view_ios_state.mouse_pressed = true;
-    } else if (phase == VIEW_INPUT_PHASE_ENDED || phase == VIEW_INPUT_PHASE_CANCELLED) {
-        if (view_ios_active_touch_count > 0) view_ios_active_touch_count--;
-        view_ios_state.mouse_released = true;
+    // One mouse drag per sequence. Freeze it once a gesture starts so that
+    // even a different surviving finger cannot teleport a held control.
+    if (!view_ios_multitouch) {
+        view_ios_state.mouse_x = point.x;
+        view_ios_state.mouse_y = point.y;
+        if (phase == VIEW_INPUT_PHASE_BEGAN) view_ios_state.mouse_pressed = true;
     }
-    view_ios_state.mouse_down = view_ios_active_touch_count > 0;
+    if (phase == VIEW_INPUT_PHASE_ENDED || phase == VIEW_INPUT_PHASE_CANCELLED) {
+        [view_ios_touches removeObjectForKey:touch];
+        if (!view_ios_touches.count) view_ios_state.mouse_released = true;
+    }
+    view_ios_state.mouse_down = view_ios_touches.count > 0;
 }
 
 // A system text view owns marked text until the IME commits it. The actual
@@ -225,6 +247,10 @@ void view_ios_text_input(view *value, ns_bool enabled) {
 @end
 
 @implementation NSIOSMetalView
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window) view_ios_apply_frame_rate();
+}
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (NSArray<UIKeyCommand *> *)keyCommands { return view_ios_text_view.keyCommands; }
 - (void)inputKey:(UIKeyCommand *)command { [view_ios_text_view inputKey:command]; }
@@ -262,7 +288,10 @@ void view_ios_text_input(view *value, ns_bool enabled) {
 - (void)drawInMTKView:(MTKView *)metal_view {
     if (view_ios_inactive) return;
     if (view_immersive_status() == 2) return;
-    if (!view_take_frame_request(&view_ios_state)) return;
+    if (!view_take_frame_request(&view_ios_state)) {
+        metal_view.paused = YES;
+        return;
+    }
     view_ios_sync_metrics(metal_view);
     view_callback frame = (view_callback)view_ios_state.on_frame;
     if (frame) {
@@ -365,7 +394,12 @@ static void view_ios_add_gesture(UIGestureRecognizer *gesture) {
 
 view *view_create(const char *title, i32 width, i32 height) {
     memset(&view_ios_state, 0, sizeof(view_ios_state));
-    view_ios_active_touch_count = 0;
+    if (!view_ios_touches) {
+        view_ios_touches = [[NSMapTable alloc] initWithKeyOptions:NSPointerFunctionsObjectPointerPersonality
+                                                    valueOptions:NSPointerFunctionsStrongMemory
+                                                        capacity:10];
+    }
+    [view_ios_touches removeAllObjects];
     view_ios_state.title = view_keep_title(title);
     view_ios_state.width = width;
     view_ios_state.height = height;
@@ -390,11 +424,6 @@ view *view_create(const char *title, i32 width, i32 height) {
         view_ios_metal_view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         view_ios_metal_view.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
         view_ios_metal_view.depthStencilPixelFormat = MTLPixelFormatInvalid;
-        // On demand by default: the view sleeps until view_request_frame()
-        // invalidates it. NS_VIEW_CONTINUOUS or view_set_frame_per_second
-        // switches to vsync-paced drawing so a GPU frame capture has a
-        // boundary to arm on.
-        view_ios_apply_frame_rate();
         view_ios_delegate = [[NSIOSViewDelegate alloc] init];
         view_ios_metal_view.delegate = view_ios_delegate;
         view_ios_gesture_target = [[NSIOSGestureTarget alloc] init];
@@ -538,7 +567,13 @@ ns_bool view_is_active(view *v) {
 void view_platform_request_frame(view *value) {
     ns_unused(value);
     if (!view_ios_metal_view) return;
-    dispatch_async(dispatch_get_main_queue(), ^{ [view_ios_metal_view setNeedsDisplay]; });
+    // A running display link will consume the next request without a wakeup.
+    if (NSThread.isMainThread && !view_ios_metal_view.paused) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (view_ios_inactive || view_ios_metal_view.hidden) return;
+        if (view_ios_metal_view.enableSetNeedsDisplay) [view_ios_metal_view setNeedsDisplay];
+        else if (view_ios_metal_view.paused) view_ios_metal_view.paused = NO;
+    });
 }
 
 void view_platform_request_frame_after(view *value, i32 milliseconds) {

@@ -1,0 +1,75 @@
+use view
+
+fn contact(v: ref view, phase: i32, id: i32, x: f64, y: f64) {
+    view_on_pointer_event(v, VIEW_INPUT_DEVICE_TOUCH, phase, id, x, y, 1.0, 0.0, 0.0, 0.0, 0)
+}
+
+fn camera_frame(v: ref view) {
+    orbit(v)
+    view_input_reset(v)
+    pressed = false
+}
+
+fn check_pinch(v: ref view, lift_first: bool) {
+    yaw = 0.0
+    pitch = 0.0
+    zoom = 1.0
+    mx = 80.0
+    my = 150.0
+    v.mouse_down = true
+    pressed = true
+    contact(v, VIEW_INPUT_PHASE_BEGAN, 1, mx, my)
+    camera_frame(v)
+    contact(v, VIEW_INPUT_PHASE_MOVED, 1, 85.0, 153.0)
+    camera_frame(v)
+    let speed = 6.283185307 / stage_h
+    assert yaw == -5.0 * speed && pitch == 3.0 * speed
+
+    contact(v, VIEW_INPUT_PHASE_BEGAN, 2, 340.0, 300.0)
+    contact(v, VIEW_INPUT_PHASE_MOVED, 2, 380.0, 320.0)
+    contact(v, VIEW_INPUT_PHASE_MOVED, 1, 45.0, 133.0)
+    view_on_gesture(v, 0.0, 0.0, 1.25, 0.0)
+    camera_frame(v)
+    assert zoom == 1.25 && yaw == -5.0 * speed && pitch == 3.0 * speed
+    camera_frame(v)
+    if lift_first {
+        contact(v, VIEW_INPUT_PHASE_ENDED, 1, 45.0, 133.0)
+        contact(v, VIEW_INPUT_PHASE_MOVED, 2, 382.0, 317.0)
+    } else {
+        contact(v, VIEW_INPUT_PHASE_ENDED, 2, 380.0, 320.0)
+        contact(v, VIEW_INPUT_PHASE_MOVED, 1, 47.0, 130.0)
+    }
+    camera_frame(v)
+    assert yaw == -5.0 * speed - 2.0 * speed && pitch == 0.0
+    if lift_first {
+        contact(v, VIEW_INPUT_PHASE_CANCELLED, 2, 382.0, 317.0)
+    } else {
+        contact(v, VIEW_INPUT_PHASE_CANCELLED, 1, 47.0, 130.0)
+    }
+    v.mouse_down = false
+    camera_frame(v)
+    assert !spinning && orbit_touches == 0
+}
+
+fn check_mouse(v: ref view) {
+    let before = yaw
+    v.mouse_down = true
+    pressed = true
+    camera_frame(v)
+    mx += 4.0
+    camera_frame(v)
+    let error = yaw - (before - 4.0 * (6.283185307 / stage_h))
+    assert error > -0.0000001 && error < 0.0000001
+    v.mouse_down = false
+    camera_frame(v)
+}
+
+fn main() {
+    canvas_w = 440.0
+    stage_h = 446.0
+    let views = [view](1)
+    let v = views[0]
+    check_pinch(ref v, true)
+    check_pinch(ref v, false)
+    check_mouse(ref v)
+}

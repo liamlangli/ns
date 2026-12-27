@@ -123,7 +123,7 @@ fn anatomy_normals() {
         anatomy.sums[i] = zero
         anatomy.normals[i] = zero
     }
-    accumulate_normals(ref anatomy)
+    accumulate_normals(ref anatomy, 0)
     for i in 0 to anatomy.count {
         let id = seam[i]
         anatomy.sums[id] = anatomy.sums[id] + face_direction(anatomy.normals[i])

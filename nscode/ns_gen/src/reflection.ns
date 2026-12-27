@@ -1,0 +1,56 @@
+use shader
+use std
+use simd
+
+// The opaque pass stores linear camera depth in the spare alpha channel
+// of the resolved colour. Reserve 1 for the floor and distant background.
+fn encode_depth(depth: f32) f32 {
+    return 0.04 + 0.92 * unit(0.5 + (depth - EYE_DISTANCE) * 0.25)
+}
+
+fn decode_depth(value: f32) f32 {
+    return EYE_DISTANCE + (value - 0.50) / 0.23
+}
+
+fn reflected_hit(origin: float3, direction: float3) float4 {
+    // Bias towards contact and fade out before the sparse, distant steps.
+    let color = float3 { 0.0, 0.0, 0.0 }
+    let weight: f32 = 0.0
+    for i in 1 to 25 {
+        let t = (i as f32) * (1.0 / 24.0)
+        let travel = t * (0.28 + 1.12 * t)
+        let clip = project_world(origin + direction * travel)
+        if clip.w <= 0.0 || absolute(clip.x) >= clip.w || absolute(clip.y) >= clip.w { break }
+        let uv = float2 { 0.5 + 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w }
+        let hit = shader_sample_texture_nearest(uv)
+        let gap = EYE_DISTANCE * clip.w - decode_depth(hit.w)
+        // Weight nearby depth samples over one footprint instead of
+        // snapping to a single texel as the ray moves between steps.
+        let width = 0.036 + 0.13 * t
+        let error = absolute(gap - 0.36 * width) / width
+        if hit.w < 0.97 && error < 1.0 {
+            let edge = smooth_mask(32.0 * (0.5 - absolute(uv.x - 0.5))) * smooth_mask(32.0 * (0.5 - absolute(uv.y - 0.5)))
+            let confidence = edge * (1.0 - smooth_mask(error)) * (1.0 - smooth_mask(t))
+            let blend = confidence * (1.0 - weight)
+            color = color + float3 { hit.x, hit.y, hit.z } * blend
+            weight += blend
+            if weight > 0.98 { break }
+        }
+    }
+    return float4 { color.x, color.y, color.z, weight }
+}
+
+fn floor_reflection(uv: float2, base: float3) float3 {
+    let eye = camera_eye()
+    let u = (2.0 * uv.x - 1.0 - shader_root_f32(7)) / shader_root_f32(5)
+    let v = (1.0 - 2.0 * uv.y - shader_root_f32(8)) / shader_root_f32(6)
+    let ray = view_ray(float2 { u, v })
+    if eye.y <= 0.0 || ray.y >= -0.001 { return base }
+    let p = eye - ray * (eye.y / ray.y)
+    let radius = p.x * p.x + p.z * p.z
+    if radius > 4.0 { return base }
+    let hit = reflected_hit(p, float3 { ray.x, 0.0 - ray.y, ray.z })
+    let fade = 1.0 - smooth_mask(radius * 0.25)
+    let amount = (0.12 + 0.22 * (1.0 + ray.y)) * fade
+    return base * (1.0 - amount * hit.w) + float3 { hit.x, hit.y, hit.z } * amount
+}

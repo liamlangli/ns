@@ -408,6 +408,24 @@ assert.equal(transientPassDesc.colorAttachments[0].storeOp, 'discard');
 assert.equal(transientPassDesc.depthStencilAttachment.depthStoreOp, 'discard');
 runtime.gpu('gpu_pass_end', []);
 
+// WebGPU UI can sample a render target directly. Only a successful adoption
+// transfers ownership to the renderer.
+const cardTarget = runtime.gpu('gpu_texture_create', [96, 80, 1, 23, 5, 1, 0, runtime.writeString('card atlas')]);
+const cardRenderer = runtime.ui('ui_renderer_create', [canvasView]);
+assert.equal(runtime.ui('ui_atlas_adopt', [cardRenderer, cardTarget, 96, 80]), 0);
+runtime.uiGPU = {};
+assert.equal(runtime.ui('ui_atlas_adopt', [cardRenderer, transientColor, 16, 8]), 0);
+assert.equal(runtime.ui('ui_atlas_adopt', [cardRenderer, cardTarget, 48, 80]), 0);
+const cards = runtime.ui('ui_atlas_adopt', [cardRenderer, cardTarget, 96, 80]);
+assert(cards > 0);
+assert.equal(runtime.ui('ui_atlas_adopt', [cardRenderer, cardTarget, 96, 80]), 0);
+assert.equal(runtime.ui('ui_atlas_width', [cardRenderer, cards]), 96);
+assert.equal(runtime.ui('ui_atlas_height', [cardRenderer, cards]), 80);
+assert.equal(runtime.uiAtlases.get(cards).gpu.texture, runtime.texture(cardTarget).texture);
+runtime.ui('ui_renderer_destroy', [cardRenderer]);
+assert(!runtime.uiAtlases.has(cards) && !runtime.texture(cardTarget));
+delete runtime.uiGPU;
+
 // 4x MSAA transient targets resolve in-tile into single-sample color and discard samples.
 assert.equal(runtime.gpu('gpu_texture_create_msaa', [16, 8, 23, 2, runtime.writeString('invalid 2x')]), 0);
 assert.equal(runtime.gpu('gpu_texture_create_msaa', [16, 8, 23, 8, runtime.writeString('invalid 8x')]), 0);

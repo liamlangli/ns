@@ -1,0 +1,198 @@
+use std
+use simd
+
+struct clothing {
+    shirt: i32,
+    shirt_length: i32,
+    shirt_color: u32,
+    pants: i32,
+    pants_length: i32,
+    pants_color: u32,
+    ease: i32,
+    cape_length: i32
+}
+
+fn default_clothing() clothing {
+    return clothing { 0, 50, 0x447782u, 0, 50, 0x333949u, 40, 0 }
+}
+
+// Clip in the common FORMA reference shape. Positive distances lie inside
+// the cloth. The forearms bend forward in this space, before bind_arm.
+fn cut_distance(p: float3, outfit: clothing, shirt: bool) f32 {
+    let x = absolute(p.x)
+    let y = p.y
+    if !shirt {
+        if x > 3.0 { return -1.0 }
+        let hem = -0.39 - 0.019 * (bounded(outfit.pants_length, 0, 100) as f32)
+        if outfit.pants == 2 { hem -= 4.82 }
+        if y - hem < 1.84 - y { return y - hem }
+        return 1.84 - y
+    }
+    if x > 2.05 && y > 0.0 {
+        if outfit.shirt == 1 { return 1.55 - (x - 1.88) * 0.66 - (5.82 - y) * 0.75 }
+        return (4.86 - x) * 0.51 + (y - 2.66) * 0.49 + (2.04 - p.z) * 0.71
+    }
+    if y < 4.0 { return y - 1.78 + 0.010 * (bounded(outfit.shirt_length, 0, 100) as f32) }
+    return 6.57 - y - 0.48 * p.z + 0.36 * unit(x)
+}
+
+struct cloth_cut {
+    distance: [f32],
+    vertices: [i32],
+    tint: float3,
+    thickness: f32
+}
+
+// Average the surrounding normals across UV seams so the cloth bridges
+// small surface details. Keep the original skin and its normals intact.
+fn fabric_normals(m: ref gen_mesh, src: [f32], first: i32) {
+    for i in 0 to m.surface_vertices {
+        let seam_id = src[first + i * SOURCE_WORDS + 25] as i32
+        m.sums[seam_id] = float3 { 0.0, 0.0, 0.0 }
+    }
+    for i in 0 to (m.surface_indices / 3) {
+        let a = m.indices[i * 3]
+        let b = m.indices[i * 3 + 1]
+        let c = m.indices[i * 3 + 2]
+        let n = xyz(m.data, a * VERTEX_WORDS + 3) + xyz(m.data, b * VERTEX_WORDS + 3) + xyz(m.data, c * VERTEX_WORDS + 3)
+        for j in 0 to 3 {
+            let id = src[first + m.indices[i * 3 + j] * SOURCE_WORDS + 25] as i32
+            m.sums[id] = m.sums[id] + n
+        }
+    }
+    for i in 0 to m.surface_vertices {
+        let seam_id = src[first + i * SOURCE_WORDS + 25] as i32
+        let skin = xyz(m.data, i * VERTEX_WORDS + 3)
+        m.normals[i] = normalize(mix(skin, face_direction(m.sums[seam_id]), 0.82))
+    }
+}
+
+fn cloth_vertex(m: ref gen_mesh, cut: cloth_cut, i: i32) i32 {
+    let src = i * VERTEX_WORDS
+    let at = m.count * VERTEX_WORDS
+    let n = m.normals[i]
+    set_xyz(m.data, at, xyz(m.data, src) + n * cut.thickness)
+    set_xyz(m.data, at + 3, n)
+    let shade = 0.72 + 0.25 * smooth_mask(cut.distance[i] * 4.0)
+    set_xyz(m.data, at + 6, cut.tint * shade)
+    for j in 9 to VERTEX_WORDS { m.data[at + j] = m.data[src + j] }
+    m.count += 1
+    return m.count - 1
+}
+
+fn keep_influence(data: [f32], at: i32, id: f32, weight: f32) {
+    let slot = 0
+    for j in 1 to 4 {
+        if data[at + 15 + j] < data[at + 15 + slot] { slot = j }
+    }
+    if weight <= data[at + 15 + slot] { return }
+    data[at + 11 + slot] = id
+    data[at + 15 + slot] = weight
+}
+
+// Merge equal influences before selecting the four strongest. Adjacent
+// source vertices do not necessarily store a joint in the same slot.
+fn edge_weights(data: [f32], at: i32, a: i32, b: i32, t: f32) {
+    for i in 11 to 19 { data[at + i] = 0.0 }
+    for i in 0 to 4 {
+        let id = data[a + 11 + i]
+        let weight = data[a + 15 + i] * (1.0 - t)
+        if weight <= 0.0 { continue }
+        for j in 0 to 4 {
+            if id == data[b + 11 + j] { weight += data[b + 15 + j] * t }
+        }
+        keep_influence(data, at, id, weight)
+    }
+    for i in 0 to 4 {
+        let id = data[b + 11 + i]
+        let weight = data[b + 15 + i] * t
+        for j in 0 to 4 {
+            if id == data[a + 11 + j] && data[a + 15 + j] > 0.0 { weight = 0.0 }
+        }
+        keep_influence(data, at, id, weight)
+    }
+    let sum: f32 = 0.0
+    for j in 0 to 4 { sum += data[at + 15 + j] }
+    for j in 0 to 4 { data[at + 15 + j] = data[at + 15 + j] / sum }
+}
+
+// Each crossing produces an outer point and a recessed return to the skin.
+// Always interpolate from inside to outside, independent of face winding.
+fn cloth_edge(m: ref gen_mesh, cut: cloth_cut, inside: i32, outside: i32) i32 {
+    let a = inside * VERTEX_WORDS
+    let b = outside * VERTEX_WORDS
+    let t = cut.distance[inside] / (cut.distance[inside] - cut.distance[outside])
+    let at = m.count * VERTEX_WORDS
+    let p = mix(xyz(m.data, a), xyz(m.data, b), t)
+    let n = normalize(mix(m.normals[inside], m.normals[outside], t))
+    set_xyz(m.data, at, p + n * (cut.thickness * 1.09))
+    set_xyz(m.data, at + 3, n)
+    set_xyz(m.data, at + 6, cut.tint * 0.54)
+    for j in 9 to 11 { m.data[at + j] = m.data[a + j] + t * (m.data[b + j] - m.data[a + j]) }
+    edge_weights(m.data, at, a, b, t)
+    let inner = at + VERTEX_WORDS
+    for j in 3 to VERTEX_WORDS { m.data[inner + j] = m.data[at + j] }
+    set_xyz(m.data, inner, p - n * (m.scale * 0.02))
+    set_xyz(m.data, inner + 6, cut.tint * 0.24)
+    m.count += 2
+    return m.count - 2
+}
+
+fn trim_face(m: ref gen_mesh, cut: cloth_cut, a: i32, b: i32, c: i32) {
+    if cut.vertices[a] >= 0 {
+        let ab = cloth_edge(m, cut, a, b)
+        let ac = cloth_edge(m, cut, a, c)
+        mesh_triangle(m, cut.vertices[a], ab, ac)
+        mesh_quad(m, ac, ab, ab + 1, ac + 1)
+    } else {
+        let ba = cloth_edge(m, cut, b, a)
+        let ca = cloth_edge(m, cut, c, a)
+        mesh_quad(m, ba, cut.vertices[b], cut.vertices[c], ca)
+        mesh_quad(m, ba, ca, ca + 1, ba + 1)
+    }
+}
+
+fn cloth_faces(m: ref gen_mesh, cut: cloth_cut) {
+    for i in 0 to (m.surface_indices / 3) {
+        let a = m.indices[i * 3]
+        let b = m.indices[i * 3 + 1]
+        let c = m.indices[i * 3 + 2]
+        let ia = cut.vertices[a] >= 0
+        let ib = cut.vertices[b] >= 0
+        let ic = cut.vertices[c] >= 0
+        if ia == ib && ib == ic {
+            if ia { mesh_triangle(m, cut.vertices[a], cut.vertices[b], cut.vertices[c]) }
+        } else if ib == ic {
+            trim_face(m, cut, a, b, c)
+        } else if ia == ic {
+            trim_face(m, cut, b, c, a)
+        } else {
+            trim_face(m, cut, c, a, b)
+        }
+    }
+}
+
+fn fit_garment(m: ref gen_mesh, src: [f32], first: i32, outfit: clothing, shirt: bool) {
+    let gap = 0.045 + 0.0011 * (bounded(outfit.ease, 0, 100) as f32)
+    let tint = outfit.pants_color
+    if shirt {
+        tint = outfit.shirt_color
+        gap += 0.048
+    }
+    let n = m.surface_vertices
+    let cut = cloth_cut { [f32](n), [i32](n), rgb(tint), gap * m.scale }
+    for i in 0 to n {
+        let p = xyz(src, first + i * SOURCE_WORDS + 12)
+        cut.distance[i] = cut_distance(p, outfit, shirt)
+        cut.vertices[i] = -1
+        if cut.distance[i] > 0.0 { cut.vertices[i] = cloth_vertex(m, cut, i) }
+    }
+    cloth_faces(m, cut)
+}
+
+fn append_clothing(m: ref gen_mesh, src: [f32], first: i32, outfit: clothing) {
+    if outfit.shirt > 0 || outfit.pants > 0 { fabric_normals(m, src, first) }
+    if outfit.pants > 0 { fit_garment(m, src, first, outfit, false) }
+    if outfit.shirt > 0 { fit_garment(m, src, first, outfit, true) }
+    if outfit.cape_length > 0 { append_cape(m, outfit) }
+}

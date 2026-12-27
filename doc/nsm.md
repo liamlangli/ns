@@ -193,7 +193,9 @@ static library side by side:
 
 `ns build <name>` builds that one target independently. `-o` applies to a
 single target only, so name the target when overriding the output path.
-`ns project` generates the IDE project of the default target; a `cli` target
+`ns project` generates the IDE project of the default target. Set the top-level
+`project_target = "native"` to select a target named `native` for IDE generation
+and refresh while keeping a different default for `ns run`. A `cli` target
 gets host build/test targets rather than platform application targets. An app
 target gets the platform application targets whatever its `target`: `exec`
 apps compile the entry into the app, `emu` apps embed its ns_cpu image, and
@@ -335,6 +337,11 @@ output and diagnostics appear in the Xcode console. Generated Apple apps embed t
 dynamically loaded FFI modules
 are not available; generation falls back to host build/test targets instead of
 silently producing a broken app.
+
+Generated iOS apps enable ProMotion by default. On iPhones with a 120 Hz
+display, `view` requests 120 FPS while the app keeps requesting frames and
+pauses when it runs out of work. A positive `view_set_frame_per_second` value
+selects a continuous rate instead. iOS controls the actual refresh rate.
 
 The generated iOS target declares the orientations the manifest `orientation`
 key names, for both the phone and the tablet idiom. An app that declares

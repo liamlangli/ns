@@ -187,13 +187,16 @@ fn blended_row(base: i32, row: i32) float4 {
 }
 
 // Project the skinned mesh toward the floor along the key light.
-fn vs_shadow() stage_pixel {
-    let base = shader_buffer_i32(1, shader_vertex_id()) * VERTEX_WORDS
+fn skin_shadow(base: i32) stage_pixel {
     let p = float4 { shader_buffer_f32(0, base), shader_buffer_f32(0, base + 1), shader_buffer_f32(0, base + 2), 1.0 }
     let x = dot(blended_row(base, 0), p)
     let y = dot(blended_row(base, 4), p)
     let z = dot(blended_row(base, 8), p)
     return project_shadow(x, y, z)
+}
+
+fn vs_shadow() stage_pixel {
+    return skin_shadow(shader_buffer_i32(1, shader_vertex_id()) * VERTEX_WORDS)
 }
 
 // Project from the lamp so texels are evenly spaced on the floor.
@@ -212,10 +215,14 @@ fn fs_shadow(pixel: stage_pixel) float4 {
     return float4 { t / (1.0 - t), 0.0, 0.0, 1.0 }
 }
 
-fn spot_diffuse(p: float3, n: float3) f32 {
+fn spot_power(p: float3) f32 {
     let to_light = lamp() - p
     let attenuation = 39.0 / (12.0 + dot(to_light, to_light))
-    return spot_cone(p) * attenuation * positive(dot(n, normalize(to_light)))
+    return spot_cone(p) * attenuation
+}
+
+fn spot_diffuse(p: float3, n: float3) f32 {
+    return spot_power(p) * positive(dot(n, normalize(lamp() - p)))
 }
 
 fn shade_model(base: i32, normal: float3, p: float3) float3 {
@@ -263,16 +270,29 @@ fn project_world(world: float3) float4 {
     return float4 { sx, sy, 0.05, w }
 }
 
+struct skin_sample {
+    world: float3,
+    normal: float3
+}
+
+fn apply_skin(base: i32, r0: float4, r1: float4, r2: float4) skin_sample {
+    let p = float4 { shader_buffer_f32(0, base), shader_buffer_f32(0, base + 1), shader_buffer_f32(0, base + 2), 1.0 }
+    let n = float4 { shader_buffer_f32(0, base + 3), shader_buffer_f32(0, base + 4), shader_buffer_f32(0, base + 5), 0.0 }
+    let world = float3 { dot(r0, p), dot(r1, p), dot(r2, p) }
+    let normal = normalize(float3 { dot(r0, n), dot(r1, n), dot(r2, n) })
+    return skin_sample { world, normal }
+}
+
+fn skin_vertex(base: i32) skin_sample {
+    return apply_skin(base, blended_row(base, 0), blended_row(base, 4), blended_row(base, 8))
+}
+
 fn vs_model() model_pixel {
     let id = shader_vertex_id()
     let base = shader_buffer_i32(1, id) * VERTEX_WORDS
-    let p = float4 { shader_buffer_f32(0, base), shader_buffer_f32(0, base + 1), shader_buffer_f32(0, base + 2), 1.0 }
-    let n = float4 { shader_buffer_f32(0, base + 3), shader_buffer_f32(0, base + 4), shader_buffer_f32(0, base + 5), 0.0 }
-    let r0 = blended_row(base, 0)
-    let r1 = blended_row(base, 4)
-    let r2 = blended_row(base, 8)
-    let world = float3 { dot(r0, p), dot(r1, p), dot(r2, p) }
-    let normal = normalize(float3 { dot(r0, n), dot(r1, n), dot(r2, n) })
+    let skin = skin_vertex(base)
+    let world = skin.world
+    let normal = skin.normal
     let pos = project_world(world)
     if shader_root_f32(9) == 4.0 {
         let uv_ao = float3 { shader_buffer_f32(0, base + 9), shader_buffer_f32(0, base + 10), shader_buffer_f32(0, base + 6) }

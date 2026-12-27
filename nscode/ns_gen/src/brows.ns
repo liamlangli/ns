@@ -1,0 +1,48 @@
+use simd
+use std
+
+// Project the brow onto the morphed forehead at the active LOD. The
+// triangular surface can sit several millimetres behind the 10k mesh.
+fn brow_depth(m: ref gen_mesh, x: f32, y: f32) f32 {
+    let depth = m.joints[5].z
+    for i in 0 to (m.surface_indices / 3) {
+        let ai = m.indices[i * 3] * VERTEX_WORDS
+        if m.data[ai + 1] < y - 0.07 { continue }
+        let a = xyz(m.data, ai)
+        let b = xyz(m.data, m.indices[i * 3 + 1] * VERTEX_WORDS) - a
+        let c = xyz(m.data, m.indices[i * 3 + 2] * VERTEX_WORDS) - a
+        let det = b.x * c.y - b.y * c.x
+        if det <= 0.00000001 { continue }
+        let u = ((x - a.x) * c.y - (y - a.y) * c.x) / det
+        let v = ((y - a.y) * b.x - (x - a.x) * b.y) / det
+        if u < 0.0 || v < 0.0 || u + v > 1.0 { continue }
+        let z = a.z + b.z * u + c.z * v
+        if z > depth { depth = z }
+    }
+    return depth
+}
+
+fn brow_cards(m: ref gen_mesh, h: haircut) {
+    let center = absolute(m.eye_center.x)
+    for side in 0 to 2 {
+        let sign = side_sign(side)
+        for i in 0 to 11 {
+            let v = (i as f32) * 0.1
+            let x = center + (v * 0.47 - 0.195) * h.scale
+            let arch = 0.152 + 0.050 * (sin((v as f64) * 3.1) as f32) - 0.042 * smooth_mask((v - 0.71) * 4.0)
+            let y = m.eye_center.y + arch * h.scale
+            let z = brow_depth(m, x, y) + 0.024 * h.scale
+            let n = normalize(float3 { sign * v * 0.85, 0.08, 1.0 })
+            for j in 0 to 3 {
+                let u = (j - 1) as f32
+                let fullness = (0.40 + 0.60 * smooth_mask(v * 6.5)) * (1.0 - 0.81 * v * v)
+                let dy = u * 0.046 * fullness * h.scale
+                let pos = float3 { x * sign, y + dy * sign, z }
+                let at = m.count * VERTEX_WORDS
+                accessory_vertex(m, pos, h.tint * 0.78, 0.375 + u * 0.118, v, 5, 0.0)
+                set_xyz(m.data, at + 3, n)
+            }
+            if i > 0 { card_row(m) }
+        }
+    }
+}

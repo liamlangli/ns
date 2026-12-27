@@ -1,0 +1,45 @@
+use std
+use simd
+
+fn tail_path(h: haircut, v: f32) float3 {
+    let drop = (1.63 + h.reach * 2.42) * v
+    let back = 0.89 + 0.86 * smooth_mask(v * 2.65) + 0.41 * v - 0.27 * smooth_mask((v - 0.42) * 2.1)
+    let rise = 0.36 * (sin((v as f64) * 4.2) as f32)
+    return float3 { 0.09 * (sin((v as f64) * 5.3) as f32), 0.62 + rise - drop, 0.0 - back }
+}
+
+fn tail_center(h: haircut, v: f32) float3 {
+    return h.origin + tail_path(h, v) * h.scale
+}
+
+fn tail_row(m: ref gen_mesh, h: haircut, card: hair_card, v: f32, first: i32) {
+    let t = v * (1.0 + 0.14 * card.length)
+    let center = tail_path(h, t)
+    let axis = normalize(cross(axis_x, tail_path(h, t + 0.01) - center))
+    let a = (card.angle + v * card.wave * 0.95) as f64
+    let dir = axis_x * (cos(a) as f32) + axis * (sin(a) as f32)
+    let width = axis * (cos(a) as f32) - axis_x * (sin(a) as f32)
+    let spread = (0.28 + h.volume * 0.23) * (0.53 + 0.47 * smooth_mask((v - 0.14) * 4.5))
+    let radius = spread * (0.24 + (card.tile as f32) * 0.26) * (1.0 - 0.67 * v * v)
+    let drift = card.wave * 0.11 * (sin(8.5 * (v as f64)) as f32) * v
+    for x in 0 to 3 {
+        let u = (x - 1) as f32
+        let p = center + dir * (radius + drift + 0.032 * (1.0 - u * u)) + width * (u * spread * (0.8 - v * 0.37))
+        card_vertex(m, h, card, p, dir + width * (0.44 * u), u, v, first)
+    }
+}
+
+fn ponytail(m: ref gen_mesh, h: haircut) {
+    let first = add_chain(m, 5, "ponytail", tail_center(h, 0.0), tail_center(h, 0.333333), tail_center(h, 0.666667))
+    let count = 9 + m.lod * 2
+    let rows = 12 + m.lod * 3
+    for layer in 0 to 4 {
+        for i in 0 to count {
+            let card = new_card(layer, i, count)
+            for y in 0 to (rows + 1) {
+                tail_row(m, h, card, (y as f32) / (rows as f32), first)
+                if y > 0 { card_row(m) }
+            }
+        }
+    }
+}

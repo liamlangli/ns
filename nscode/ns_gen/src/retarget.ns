@@ -36,7 +36,7 @@ fn prepare_motion() {
         bind_q[leg + 1] = aim(rest_offset(leg + 2), axis_y * -1.0)
         prepare_hand(side)
         sole_counts[side] = 0
-        for i in 0 to mesh.count {
+        for i in 0 to mesh.surface_vertices {
             let at = i * VERTEX_WORDS
             if (mesh.data[at + 11] as i32) != leg + 2 { continue }
             let start = side * sole_counts[0]

@@ -6,6 +6,7 @@ type = "app"
 icon = "icon.png"
 description = "Parametric low-poly character generator"
 source = "src"
+project_target = "native"
 assets = ["assets", "icon.png"]
 
 [[targets]]

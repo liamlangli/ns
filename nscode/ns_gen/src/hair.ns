@@ -1,0 +1,160 @@
+use simd
+use std
+
+lit SWEPT = 3
+lit BOB = 4
+lit PONYTAIL = 5
+lit FULL_TURN = 6.283185307179586
+
+struct haircut {
+    style: i32,
+    reach: f32,
+    volume: f32,
+    origin: float3,
+    scale: f32,
+    tint: float3
+}
+
+// Every ribbon has its own UV island. Tile 0 fills the roots, 1 and 2
+// separate the locks, and 3 breaks up the silhouette with stray hairs.
+struct hair_card {
+    tile: i32,
+    angle: f32,
+    spread: f32,
+    wave: f32,
+    length: f32,
+    lift: f32,
+    shade: f32
+}
+
+fn hair_noise(i: i32) f32 {
+    let x = (i as u32) * 747796405u + 2891336453u
+    x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u
+    return ((((x >> 22u) ^ x) & 65535u) as f32) / 32767.5 - 1.0
+}
+
+fn new_card(layer: i32, i: i32, count: i32) hair_card {
+    let seed = i * 7 + layer * 997
+    let step = (FULL_TURN as f32) / (count as f32)
+    let a = ((i as f32) + 0.5 + 0.16 * hair_noise(seed)) * step
+    let width = step * (1.34 - 0.20 * (layer as f32))
+    let lift = (layer as f32) * 0.043 + hair_noise(seed + 1) * 0.023
+    let shade = 0.78 + (layer as f32) * 0.21 + hair_noise(seed + 2) * 0.22
+    return hair_card { layer, a, width, hair_noise(seed + 3), hair_noise(seed + 4), lift, shade }
+}
+
+// The sides of a card meet along a slight fold. Interpolate grooming
+// normals across the fold so adjacent cards read as a continuous volume.
+fn card_vertex(m: ref gen_mesh, h: haircut, card: hair_card, p: float3, n: float3, u: f32, v: f32, bone: i32) {
+    let tex = ((card.tile as f32) + 0.5 + 0.49 * u) * 0.25
+    let shade = card.shade * (0.56 + 0.46 * smooth_mask(v * 2.7)) * (1.0 - 0.13 * absolute(u))
+    let at = m.count * VERTEX_WORDS
+    let pos = h.origin + p * h.scale
+    let color = float3 { unit(h.tint.x * shade), unit(h.tint.y * shade), unit(h.tint.z * shade) }
+    if bone == 5 {
+        accessory_vertex(m, pos, color, tex, v, bone, 0.0)
+    } else {
+        chain_vertex(m, pos, color, tex, v, bone)
+    }
+    set_xyz(m.data, at + 3, normalize(n))
+}
+
+fn card_row(m: ref gen_mesh) {
+    let a = m.count - 6
+    mesh_quad(m, a, a + 3, a + 4, a + 1)
+    mesh_quad(m, a + 1, a + 4, a + 5, a + 2)
+}
+
+fn hairline(h: haircut, card: hair_card, front: f32) f32 {
+    let temple = smooth_mask((front - 0.31) * 2.1)
+    let nape = smooth_mask((0.09 - front) * 1.15)
+    let edge = 0.06 + 0.45 * temple - 0.84 * nape
+    if h.style == SWEPT { edge -= h.reach * 0.07 }
+    if h.style == PONYTAIL { return edge - 0.04 + 0.018 * card.length }
+    return edge + 0.044 * card.length
+}
+
+// Move the roots along a parting, or gather them behind the crown for a
+// ponytail. Continue slightly across the part so the roots interleave.
+fn crown_direction(h: haircut, a: f32, t: f32, edge: f32) float3 {
+    let arc = t * (1.570796327 - (asin(limit(edge, -0.85, 0.85)) as f32))
+    let side = sin(a as f64) as f32
+    let front = cos(a as f64) as f32
+    let radial = sin(arc as f64) as f32
+    let root = (1.0 - t) * (1.0 - t)
+    let p = float3 { side * radial, cos(arc as f64) as f32, front * radial }
+    if h.style == PONYTAIL {
+        p.z -= 1.46 * root
+        p.y -= 0.14 * root
+        return normalize(p)
+    }
+    let part: f32 = -0.12
+    if h.style == SWEPT { part = -0.32 }
+    p.x += part * root
+    p.z += 0.83 * front * root
+    return normalize(p)
+}
+
+fn scalp_point(m: ref gen_mesh, h: haircut, card: hair_card, u: f32, v: f32) {
+    let front = cos(card.angle as f64) as f32
+    let a = card.angle + card.spread * u
+    let flow = sin(3.141592654 * (v as f64)) as f32
+    let bend = card.wave * 0.082
+    if h.style == SWEPT { bend += 0.25 * smooth_mask(front + 0.6) }
+    a += bend * flow + card.wave * 0.045 * v
+    let edge = hairline(h, card, cos(a as f64) as f32)
+    let t = v * 1.15 - 0.08
+    if h.style == PONYTAIL {
+        t = v * 1.13 - 0.06
+    }
+    let n = crown_direction(h, a, t, edge)
+    let lift = card.lift * flow + h.volume * 0.12 + (1.0 - u * u) * 0.023
+    let bury = smooth_mask((t - 0.78) * 3.7)
+    if h.style == PONYTAIL {
+        // Let the finer strands follow the temples past the dense hairline.
+        let wisp = (card.tile as f32) / 3.0
+        lift = lift * 0.57 - (0.25 - 0.135 * wisp * wisp) * bury
+    } else {
+        let fringe = smooth_mask((front - 0.65) * 3.95)
+        let sink = smooth_mask((v - 0.13) * 3.8)
+        lift -= fringe * (0.12 + h.volume * 0.10 + 0.11 * flow + 0.08 * sink)
+        lift -= 0.075 * bury * smooth_mask((front - 0.15) * 2.0)
+        if card.tile == 0 {
+            // Maintain dense coverage just above the scalp under the part.
+            let base = 0.016 - 0.29 * smooth_mask((t - 0.69) * 4.4)
+            if lift < base { lift = base }
+        }
+    }
+    let r = float3 { 0.835 + lift, 1.15 + lift, 1.13 + lift }
+    let p = float3 { n.x * r.x, n.y * r.y, n.z * r.z }
+    let across = float3 { cos(a as f64) as f32, 0.0, 0.0 - (sin(a as f64) as f32) }
+    card_vertex(m, h, card, p, n + across * (u * 0.17), u, v, 5)
+}
+
+fn scalp_cards(m: ref gen_mesh, h: haircut) {
+    let rows = 8 + m.lod * 2
+    if h.style == PONYTAIL { rows = 12 + m.lod * 4 }
+    for layer in 0 to 4 {
+        let count = 20 + 6 * m.lod
+        if layer == 3 { count -= 6 }
+        for i in 0 to count {
+            let card = new_card(layer, i, count)
+            for y in 0 to (rows + 1) {
+                let v = (y as f32) / (rows as f32)
+                for x in 0 to 3 { scalp_point(m, h, card, (x - 1) as f32, v) }
+                if y > 0 { card_row(m) }
+            }
+        }
+    }
+}
+
+fn append_hair(m: ref gen_mesh, c: character) {
+    m.hair_first = m.index_count
+    if c.hair_style < SWEPT || c.hair_style > PONYTAIL { return }
+    let origin = float3 { 0.0, m.eye_center.y + 0.065 * m.scale, m.joints[5].z + m.scale * 0.06 }
+    let h = haircut { c.hair_style, unit((c.hair_length as f32) * 0.01), unit((c.hair_volume as f32) * 0.01), origin, m.scale, rgb(c.hair) }
+    scalp_cards(m, h)
+    style_cards(m, h)
+    brow_cards(m, h)
+    if h.style == PONYTAIL { ponytail(m, h) }
+}

@@ -13,7 +13,12 @@ canvas { display: block; touch-action: none; outline: none; }
 <script type="module">
 import { boot } from "./ns-wasm.js";
 try {
-  const { runtime } = await boot("./{{wasm}}", { assets: ["icon.png", "assets/male.bin", "assets/female.bin", "assets/motions.bin", "assets/anatomy.bin", "assets/bone.rgba"] });
+  const fonts = {
+    0: ["{{ui_fonts}}/latin_mono.nsfont", "FONT_MAIN"],
+    1: ["{{ui_fonts}}/latin_mono.nsfont", "FONT_MONO"],
+    2: "{{ui_fonts}}/pingfang_sc.nsfont",
+  };
+  const { runtime } = await boot("./{{wasm}}", { webgpuUI: { fonts }, assets: ["icon.png", "assets/male.bin", "assets/female.bin", "assets/motions.bin", "assets/anatomy.bin", "assets/bone.rgba", "assets/surface.rgba", "assets/surface.png", "assets/roughness.png", "assets/hair.rgba", "assets/hair.png"] });
   if (!runtime.device) throw Error("请在支持 WebGPU 的浏览器中通过 localhost 或 HTTPS 打开。");
   const download = (path, bytes, type) => {
     const a = document.createElement("a");

@@ -20,9 +20,12 @@ static ns_bool view_gamepad_button_presses[VIEW_GAMEPAD_CAPACITY][VIEW_GAMEPAD_B
 static view_input_event view_events[VIEW_INPUT_CAPACITY];
 static i32 view_event_count;
 static view_gesture_state view_gestures = {.zoom_factor = 1.0};
-static f64 view_pointer_x[VIEW_POINTER_SLOTS];
-static f64 view_pointer_y[VIEW_POINTER_SLOTS];
-static ns_bool view_pointer_known[VIEW_POINTER_SLOTS];
+typedef struct view_pointer_position {
+    i32 device, id;
+    f64 x, y;
+} view_pointer_position;
+static view_pointer_position view_pointers[VIEW_POINTER_SLOTS];
+static i32 view_pointer_count;
 static i32 view_requested_frames;
 static i32 view_fps;
 static view_overlay_sink view_overlay_receive;
@@ -143,13 +146,24 @@ static i32 view_key_modifiers(void) {
     return mods;
 }
 
+// IDs are opaque. Two live contacts can have identical low bits, and a
+// touchscreen and a mouse can use the same numeric ID.
+static view_pointer_position *view_pointer_find(i32 device, i32 id) {
+    for (i32 i = 0; i < view_pointer_count; i++) {
+        view_pointer_position *p = &view_pointers[i];
+        if (p->device == device && p->id == id) return p;
+    }
+    return NULL;
+}
+
 void view_on_mouse_move(view* v, f64 x, f64 y) {
     if (!v) return;
     v->mouse_x = x;
     v->mouse_y = y;
     // AppKit can redeliver a stationary hover when an on-demand Metal view is
     // invalidated. Do not turn that duplicate into another frame request.
-    if (view_pointer_known[0] && view_pointer_x[0] == x && view_pointer_y[0] == y) return;
+    view_pointer_position *mouse = view_pointer_find(VIEW_INPUT_DEVICE_MOUSE, 0);
+    if (mouse && mouse->x == x && mouse->y == y) return;
     ns_bool dragging = v->mouse_down || v->mouse_right_down || v->mouse_middle_down;
     view_on_pointer_event(v, VIEW_INPUT_DEVICE_MOUSE,
                           dragging ? VIEW_INPUT_PHASE_MOVED : VIEW_INPUT_PHASE_HOVER,
@@ -190,18 +204,20 @@ void view_on_mouse_btn(view* v, view_mouse_button button, view_button_action act
 void view_on_pointer_event(view *v, i32 device, i32 phase, i32 pointer_id,
                            f64 x, f64 y, f64 pressure, f64 altitude,
                            f64 azimuth, f64 timestamp, i32 modifiers) {
-    if (!v || view_event_count >= VIEW_INPUT_CAPACITY) return;
-    i32 slot = pointer_id;
-    if (slot < 0) slot = -slot;
-    slot %= VIEW_POINTER_SLOTS;
+    if (!v) return;
+    view_pointer_position *p = view_pointer_find(device, pointer_id);
     f64 dx = 0.0, dy = 0.0;
-    if (view_pointer_known[slot]) {
-        dx = x - view_pointer_x[slot];
-        dy = y - view_pointer_y[slot];
+    if (p && phase != VIEW_INPUT_PHASE_BEGAN) {
+        dx = x - p->x;
+        dy = y - p->y;
     }
-    view_pointer_x[slot] = x;
-    view_pointer_y[slot] = y;
-    view_pointer_known[slot] = phase != VIEW_INPUT_PHASE_ENDED && phase != VIEW_INPUT_PHASE_CANCELLED;
+    if (phase == VIEW_INPUT_PHASE_ENDED || phase == VIEW_INPUT_PHASE_CANCELLED) {
+        if (p) *p = view_pointers[--view_pointer_count];
+    } else {
+        if (!p && view_pointer_count < VIEW_POINTER_SLOTS) p = &view_pointers[view_pointer_count++];
+        if (p) *p = (view_pointer_position){device, pointer_id, x, y};
+    }
+    if (view_event_count >= VIEW_INPUT_CAPACITY) return;
     view_events[view_event_count++] = (view_input_event){
         .device = device,
         .phase = phase,

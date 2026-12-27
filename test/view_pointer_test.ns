@@ -1,0 +1,31 @@
+use view
+
+fn check_event(v: ref view, device: i32, phase: i32, id: i32, x: f64, y: f64, dx: f64, dy: f64) {
+    view_on_pointer_event(v, device, phase, id, x, y, 0.0, 0.0, 0.0, 0.0, 0)
+    let e = view_input_at(v, view_input_count(v) - 1)
+    assert e.pointer_id == id && e.device == device
+    assert e.dx == dx && e.dy == dy
+}
+
+fn check_pointers(v: ref view) {
+    // These IDs used to share the same history slot, including the mouse.
+    check_event(v, VIEW_INPUT_DEVICE_TOUCH, VIEW_INPUT_PHASE_BEGAN, 0, 10.0, 25.0, 0.0, 0.0)
+    check_event(v, VIEW_INPUT_DEVICE_TOUCH, VIEW_INPUT_PHASE_BEGAN, 32, 300.0, 410.0, 0.0, 0.0)
+    view_input_reset(v)
+    check_event(v, VIEW_INPUT_DEVICE_MOUSE, VIEW_INPUT_PHASE_HOVER, 0, 90.0, 65.0, 0.0, 0.0)
+    check_event(v, VIEW_INPUT_DEVICE_TOUCH, VIEW_INPUT_PHASE_MOVED, 32, 306.0, 400.0, 6.0, -10.0)
+    check_event(v, VIEW_INPUT_DEVICE_TOUCH, VIEW_INPUT_PHASE_MOVED, 0, 11.0, 30.0, 1.0, 5.0)
+    check_event(v, VIEW_INPUT_DEVICE_TOUCH, VIEW_INPUT_PHASE_CANCELLED, 0, 11.0, 30.0, 0.0, 0.0)
+    view_input_reset(v)
+    check_event(v, VIEW_INPUT_DEVICE_TOUCH, VIEW_INPUT_PHASE_MOVED, 32, 304.0, 402.0, -2.0, 2.0)
+    check_event(v, VIEW_INPUT_DEVICE_TOUCH, VIEW_INPUT_PHASE_ENDED, 32, 303.0, 402.0, -1.0, 0.0)
+    check_event(v, VIEW_INPUT_DEVICE_TOUCH, VIEW_INPUT_PHASE_BEGAN, 32, 5.0, 4.0, 0.0, 0.0)
+    check_event(v, VIEW_INPUT_DEVICE_TOUCH, VIEW_INPUT_PHASE_ENDED, 32, 5.0, 4.0, 0.0, 0.0)
+    check_event(v, VIEW_INPUT_DEVICE_MOUSE, VIEW_INPUT_PHASE_HOVER, 0, 88.0, 69.0, -2.0, 4.0)
+}
+
+fn main() {
+    let views = [view](1)
+    let v = views[0]
+    check_pointers(ref v)
+}

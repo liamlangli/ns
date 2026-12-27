@@ -1,17 +1,19 @@
 use std
 use os
 
-// FORMA's flat JSON uses integer sliders and #rrggbb colours. The final
-// five fields are NS extensions. FORMA ignores them on import.
+// The first 23 fields are FORMA's flat JSON. Later NS extensions
+// are optional so importing an older character resets missing settings.
 let fields = [
     "base", "type", "height", "width", "muscle", "build", "legs", "skin",
     "jaw", "nose", "eyes", "hairStyle", "hairLength", "hair", "ink", "side",
-    "inkY", "inkSize", "inkColor", "bend", "knee", "lod", "view", "eyeSpacing", "arm", "white", "elbowDegrees", "kneeDegrees"
+    "inkY", "inkSize", "inkColor", "bend", "knee", "lod", "view", "eyeSpacing", "arm", "white", "elbowDegrees", "kneeDegrees",
+    "hairVolume", "shirt", "shirtLength", "shirtColor", "pants", "pantsLength", "pantsColor", "ease", "capeLength", "sss"
 ]
 let maxima = [
     1, 5, 100, 100, 100, 100, 100, 0xffffff,
-    100, 100, 0xffffff, 2, 100, 0xffffff, 2, 2,
-    100, 100, 0xffffff, 100, 100, 2, 3, 100, 48, 1, 115, 115
+    100, 100, 0xffffff, PONYTAIL, 100, 0xffffff, 2, 2,
+    100, 100, 0xffffff, 100, 100, 2, 3, 100, 48, 1, 115, 115,
+    100, 2, 100, 0xffffff, 2, 100, 0xffffff, 100, 100, 100
 ]
 
 fn encode_tint(value: i32) str {
@@ -26,6 +28,7 @@ fn encode_tint(value: i32) str {
 
 fn param_values() [i32] {
     let b = person.body
+    let c = person.outfit
     let base = 0
     if b.female { base = 1 }
     let mode = 0
@@ -37,7 +40,8 @@ fn param_values() [i32] {
         base, preset, b.height, b.width, b.muscle, b.build, b.legs, person.skin as i32,
         person.jaw, person.nose, person.iris as i32, person.hair_style, person.hair_length, person.hair as i32,
         person.ink, person.side, person.ink_y, person.ink_size, person.ink_color as i32,
-        (elbow_angle * 100 + 57) / 115, (knee_angle * 100 + 57) / 115, person.lod, mode, person.eye_spacing, arm_angle, white, elbow_angle, knee_angle
+        (elbow_angle * 100 + 57) / 115, (knee_angle * 100 + 57) / 115, person.lod, mode, person.eye_spacing, arm_angle, white, elbow_angle, knee_angle,
+        person.hair_volume, c.shirt, c.shirt_length, c.shirt_color as i32, c.pants, c.pants_length, c.pants_color as i32, c.ease, c.cape_length, person.sss
     ]
 }
 
@@ -141,6 +145,11 @@ fn parse_params(s: str, values: [i32]) bool {
     if values[25] == -1000 { values[25] = 0 }
     if values[26] == -1000 { values[26] = (values[19] * 115 + 50) / 100 }
     if values[27] == -1000 { values[27] = (values[20] * 115 + 50) / 100 }
+    let c = default_clothing()
+    let defaults = [50, c.shirt, c.shirt_length, c.shirt_color as i32, c.pants, c.pants_length, c.pants_color as i32, c.ease, c.cape_length, DEFAULT_SSS]
+    for i in 0 to defaults.len {
+        if values[28 + i] == -1000 { values[28 + i] = defaults[i] }
+    }
     return values[1] == -1 || values[1] / 3 == values[0]
 }
 
@@ -157,6 +166,9 @@ fn import_params(s: str) bool {
     person.hair_style = a[11]
     person.hair_length = a[12]
     person.hair = a[13] as u32
+    person.hair_volume = a[28]
+    person.sss = a[37]
+    person.outfit = clothing { a[29], a[30], a[31] as u32, a[32], a[33], a[34] as u32, a[35], a[36] }
     person.ink = a[14]
     person.side = a[15]
     person.ink_y = a[16]

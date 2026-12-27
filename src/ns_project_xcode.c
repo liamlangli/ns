@@ -1271,7 +1271,7 @@ static ns_bool ns_xcode_bonjour_services(const ns_project_spec *spec, ns_xcode_b
 }
 
 static ns_bool ns_xcode_write_plist(const ns_project_spec *spec, const char *managed_root, const char *platform, const char *display_name, const char *version,
-                                    u32 orientations, ns_bool share_files, ns_bool frame_rate_control) {
+                                    u32 orientations, ns_bool share_files) {
     ns_xcode_buffer plist = {0};
     ns_bool mobile = strcmp(platform, "macOS") != 0;
     char *escaped_name = ns_xcode_xml_escape(display_name);
@@ -1315,8 +1315,8 @@ static ns_bool ns_xcode_write_plist(const ns_project_spec *spec, const char *man
     }
     if (strcmp(platform, "iOS") == 0) {
         ns_xcode_buffer bonjour = {0};
-        // Permit explicit MTKView frame rate requests above 60 Hz on ProMotion iPhones.
-        if ((frame_rate_control && !ns_xcode_buffer_append(&plist, "  <key>CADisableMinimumFrameDurationOnPhone</key><true/>\n")) ||
+        // The shared MTKView backend requests high refresh even for on-demand apps.
+        if (!ns_xcode_buffer_append(&plist, "  <key>CADisableMinimumFrameDurationOnPhone</key><true/>\n") ||
             !ns_xcode_bonjour_services(spec, &bonjour) ||
             (bonjour.len > 0 && !ns_xcode_buffer_appendf(&plist, "  <key>NSBonjourServices</key><array>%s</array>\n", bonjour.data))) {
             ns_xcode_buffer_free(&bonjour); free(escaped_name); free(escaped_version); ns_xcode_buffer_free(&plist); return false;
@@ -1474,13 +1474,12 @@ static ns_bool ns_xcode_refresh_app(const ns_project_spec *spec, const char *man
     char *generated = ns_xcode_path_join(managed_root, "Generated");
     char *linked = generated ? ns_xcode_path_join(generated, "LinkedProject.ns") : NULL;
     ns_bool share_files = strstr(linked_source, "os_documents_dir(") != NULL;
-    ns_bool frame_rate_control = strstr(linked_source, "view_set_frame_per_second(") != NULL;
     char *display_name = spec->display_name.data && spec->display_name.len > 0 ? ns_xcode_str_dup(spec->display_name) : NULL;
     const char *shown = display_name ? display_name : safe_name;
     ns_bool ok = linked && ns_xcode_write(linked, linked_source, strlen(linked_source), true) &&
-                 ns_xcode_write_plist(spec, managed_root, "macOS", shown, version, spec->orientations, share_files, false) &&
-                 ns_xcode_write_plist(spec, managed_root, "iOS", shown, version, spec->orientations, share_files, frame_rate_control) &&
-                 ns_xcode_write_plist(spec, managed_root, "visionOS", shown, version, spec->orientations, share_files, false);
+                 ns_xcode_write_plist(spec, managed_root, "macOS", shown, version, spec->orientations, share_files) &&
+                 ns_xcode_write_plist(spec, managed_root, "iOS", shown, version, spec->orientations, share_files) &&
+                 ns_xcode_write_plist(spec, managed_root, "visionOS", shown, version, spec->orientations, share_files);
     free(display_name);
     free(generated);
     free(linked);

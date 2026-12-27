@@ -3,8 +3,8 @@ use std
 
 // World-space rigid transforms from bind to preview. The vertex shader
 // blends the same transforms for skin and bone geometry.
-let transforms = [f32](BONE_COUNT * 12)
-let posed_joints = [float3](BONE_COUNT)
+let transforms = [f32](MAX_BONES * 12)
+let posed_joints = [float3](MAX_BONES)
 
 fn preview_transform(id: i32, p: float3) float3 {
     let k = id * 12
@@ -73,4 +73,5 @@ fn update_pose() {
     }
     for i in 0 to bone_order.len { write_pose(bone_order[i]) }
     for i in 24 to BONE_COUNT { write_pose(i) }
+    pose_chains()
 }

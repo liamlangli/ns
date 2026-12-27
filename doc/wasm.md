@@ -37,9 +37,12 @@ program. `--force` rebuilds it anyway, and `ns clean` removes the build output
 under `bin/` (keeping the `bin/ns_lens` state directory `ns` never builds).
 
 For a custom browser UI, set `shell` to an HTML file relative to the manifest.
-The builder copies it to `<bundle>/index.html` after expanding three stable markers:
+The builder copies it to `<bundle>/index.html` after expanding the shell markers.
 `{{wasm}}` is the generated module filename, `{{title}}` is the HTML-escaped
-manifest name, and `{{favicon}}` is the copied favicon filename. The standard
+manifest name, and `{{favicon}}` is the copied favicon filename. Including
+`{{ui_fonts}}` copies the SDK fonts into the bundle and expands to their
+directory. A WebGPU UI shell can load `{{ui_fonts}}/pingfang_sc.nsfont` and
+`{{ui_fonts}}/latin_mono.nsfont` from there. The standard
 `ns-wasm.js` module remains available beside the page, and a project `assets/`
 tree is still synchronized into the bundle. Omitting `shell` retains the
 generated full-page canvas shell.

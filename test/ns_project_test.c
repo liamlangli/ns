@@ -224,7 +224,7 @@ int main(void) {
                   text_has(pbx, "Native/src/ui.c") && text_has(pbx, "Native/src/net.c"),
               "Xcode native targets compile the embedded view, UI, OS, and network forwarders.");
     ns_expect(text_has(pbx, "4E5350520000002800000007 /* simd.ns */") &&
-                  text_has(pbx, "4E5350520000002800000132 /* net.ns */") &&
+                  text_has(pbx, "/* net.ns */ = {isa = PBXFileReference") &&
                   !text_has(pbx, "4E5350520000002800000007 /* net.ns */"),
               "Xcode runtime modules use distinct file-reference IDs.");
     ns_expect(file_reference_ids_unique(pbx),
@@ -507,7 +507,10 @@ int main(void) {
                   text_has(linked_ios_plist, "$(PRODUCT_BUNDLE_IDENTIFIER)"),
               "display_name labels the app, escaped, without changing its identifier.");
     linked_app.display_name = ns_str_null;
-    ns_expect(!text_has(linked_ios_plist, "CADisableMinimumFrameDurationOnPhone"), "default timing does not opt into high refresh.");
+    ns_expect(text_has(linked_ios_plist, "<key>CADisableMinimumFrameDurationOnPhone</key><true/>") &&
+                  !text_has(linked_mac_plist, "CADisableMinimumFrameDurationOnPhone") &&
+                  !text_has(vision_plist, "CADisableMinimumFrameDurationOnPhone"),
+              "generated apps enable ProMotion by default only on iOS.");
     linked_app.linked_source = ns_str_cstr((i8*)"use view\nfn main() { view_set_frame_per_second(v, 120) }\n");
     ns_expect(ns_project_generate_xcode(&linked_app) &&
                   text_has(linked_ios_plist, "<key>CADisableMinimumFrameDurationOnPhone</key><true/>") &&

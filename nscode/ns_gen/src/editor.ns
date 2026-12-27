@@ -8,7 +8,10 @@ use simd
 let skin_colors = [0xc6c5c2u, 0xf3d0aeu, 0xc78c69u, 0xae7153u, 0x804c36u, 0x52372du]
 let hair_colors = [0x282529u, 0x614637u, 0xc59772u, 0xb4ac9au, 0xd3d3d3u, 0x635461u]
 let iris_colors = [0x45484du, 0x84888eu, 0xbebdbbu, 0x23252bu, 0x526277u, 0xa44a44u]
-let hairstyles = ["光头", "短发", "寸头"]
+let hairstyles = ["光头", "短发", "寸头", "偏分短发", "波波头", "高马尾"]
+let shirts = ["无上衣", "短袖", "长袖"]
+let trousers = ["无裤装", "短裤", "长裤"]
+let fabrics = [0x447782u, 0x333949u, 0x874744u, 0xd0ad78u, 0xdedcd6u, 0x242426u]
 let arm_angle = 0
 let elbow_angle = 0
 let knee_angle = 0
@@ -22,8 +25,9 @@ let female_body = body_preset(3)
 let male_preset = 0
 let female_preset = 3
 let page = 0
-let expanded = [true, false, false, false, false, false]
+let expanded = [true, false, false, false, false, false, false]
 let spinning = false
+let orbit_touches = 0
 let last_x: f64 = 0.0
 let last_y: f64 = 0.0
 let random_seed: u32 = 0u
@@ -53,6 +57,20 @@ fn roll(limit: i32) i32 {
 }
 
 fn shuffle_shape() {
+    if page == 2 {
+        person.hair_style = 1 + roll(hairstyles.len - 1)
+        person.hair_length = roll(101)
+        person.hair_volume = roll(101)
+        person.hair = hair_colors[roll(hair_colors.len)]
+        dirty = true
+        return
+    }
+    if page == 3 {
+        person.outfit = clothing { 1 + roll(2), roll(101), fabrics[roll(fabrics.len)],
+            1 + roll(2), roll(101), fabrics[roll(fabrics.len)], roll(101), roll(2) * roll(101) }
+        dirty = true
+        return
+    }
     if page == 1 {
         person.jaw = roll(101)
         person.nose = roll(101)
@@ -72,9 +90,9 @@ fn change_preset(index: i32) {
     dirty = true
 }
 
-let pages = ["身体", "面部", "发型", "纹身", "动作测试", "模型"]
-let page_icons = [UI_ICON_PERSON_STANDING, UI_ICON_SMILE, UI_ICON_SCISSORS, UI_ICON_PEN_TOOL, UI_ICON_ACTIVITY, UI_ICON_BOX]
-let inks = ["无", "环带", "波纹"]
+let pages = ["身体", "面部", "发型", "服装", "纹身", "动作测试", "模型"]
+let page_icons = [UI_ICON_PERSON_STANDING, UI_ICON_SMILE, UI_ICON_SCISSORS, UI_ICON_COPY, UI_ICON_PEN_TOOL, UI_ICON_ACTIVITY, UI_ICON_BOX]
+let inks = ["无纹身", "环带", "波纹"]
 let sides = ["右臂", "双臂", "左臂"]
 let auto_spin = false
 let panning = false
@@ -104,6 +122,7 @@ fn focus_folder(index: i32) {
 
 fn select_tab(index: i32) {
     focus_folder(index)
+    compact_scroll = 0.0
     if compact { color_folder = -1 }
     if index < 0 { return }
     expanded[index] = true
@@ -111,7 +130,7 @@ fn select_tab(index: i32) {
 }
 
 fn reset_page(index: i32) {
-    let c = default_character()
+    let c = starter_character()
     if index == 0 {
         if person.body.female { change_preset(3) } else { change_preset(0) }
         person.skin = c.skin
@@ -121,26 +140,29 @@ fn reset_page(index: i32) {
         person.nose = c.nose
         person.eye_spacing = c.eye_spacing
         person.iris = c.iris
+        person.sss = c.sss
     }
     if index == 2 {
         person.hair_style = c.hair_style
         person.hair_length = c.hair_length
+        person.hair_volume = c.hair_volume
         person.hair = c.hair
     }
-    if index == 3 {
+    if index == 3 { person.outfit = c.outfit }
+    if index == 4 {
         person.ink = 0
         person.side = c.side
         person.ink_y = c.ink_y
         person.ink_size = c.ink_size
         person.ink_color = c.ink_color
     }
-    if index == 4 {
+    if index == 5 {
         select_motion(IDLE)
         speed_index = 2
         playback_input = true
         return
     }
-    if index == 5 {
+    if index == 6 {
         person.lod = c.lod
         display_mode = 0
     }
@@ -152,7 +174,7 @@ let drag_recorded = false
 fn editor_controls(v: ref view) {
     mx = ui_content_x(renderer, v.mouse_x)
     my = ui_content_y(renderer, v.mouse_y)
-    pressed = v.mouse_pressed
+    pressed = v.mouse_pressed && orbit_touches == 0
     blocked = false
     playback_input = false
     if !v.mouse_down {
@@ -166,15 +188,18 @@ fn editor_controls(v: ref view) {
     let initial = dirty || pose_dirty
     history_jump = false
     if view_take_key_press(v, 256) >= 0 {
-        menu_id = -1
+        speed_open = false
         exporting = false
     }
     menu_input(v)
     toolbar(v)
+    sheet_input(v.mouse_down, os_time())
+    panel_down = v.mouse_down
+    panel_wheel = v.scroll_y
     controls_panel(v.scroll_y)
     view_bar()
     orbit(v)
-    if !initial && !playback_input && !drag_recorded && !history_jump && (dirty || pose_dirty) {
+    if !initial && !playback_input && !drag_recorded && !history_jump && (dirty || pose_dirty || person.sss != model.sss) {
         remember(model, before)
         drag_recorded = active_slider >= 0
     }
@@ -183,17 +208,43 @@ fn editor_controls(v: ref view) {
     last_frame = now
 }
 
+// Accumulate only motion made while a single finger was down. After a
+// pinch either finger can continue, using its own previous position.
+fn orbit_drag(v: ref view) {
+    let touch = orbit_touches > 0
+    let dx: f64 = 0.0
+    let dy: f64 = 0.0
+    for i in 0 to view_input_count(v) {
+        let e = view_input_at(v, i)
+        if e.device != VIEW_INPUT_DEVICE_TOUCH { continue }
+        touch = true
+        if e.phase == VIEW_INPUT_PHASE_BEGAN {
+            orbit_touches += 1
+        } else if e.phase == VIEW_INPUT_PHASE_ENDED || e.phase == VIEW_INPUT_PHASE_CANCELLED {
+            if orbit_touches > 0 { orbit_touches -= 1 }
+        } else if e.phase == VIEW_INPUT_PHASE_MOVED && orbit_touches == 1 {
+            dx += e.dx
+            dy += e.dy
+        }
+    }
+    if !v.mouse_down { orbit_touches = 0 }
+    if !spinning || pressed { return }
+    if !touch {
+        dx = mx - last_x
+        dy = my - last_y
+    }
+    let speed = 6.283185307 / stage_h
+    yaw -= dx * speed
+    pitch = limit(pitch + dy * speed, -1.029204, 1.220796)
+}
+
 fn orbit(v: ref view) {
     let inside = !blocked && over(0.0, 54.0, canvas_w, stage_h - 60.0)
     if pressed { spinning = inside && active_slider < 0 }
     if v.mouse_right_pressed { panning = inside }
     if !v.mouse_down { spinning = false }
     if !v.mouse_right_down { panning = false }
-    if spinning && !pressed {
-        let speed = 6.283185307 / stage_h
-        yaw -= (mx - last_x) * speed
-        pitch = limit(pitch + (my - last_y) * speed, -1.029204, 1.220796)
-    }
+    orbit_drag(v)
     if panning && !v.mouse_right_pressed {
         pan_camera(mx - last_x, my - last_y)
     }

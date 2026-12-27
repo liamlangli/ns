@@ -1,0 +1,79 @@
+use simd
+use std
+
+// Append to a private name list. The first 54 joints always match FORMA,
+// and a fresh bind restores the asset's original list on mesh reuse.
+fn add_chain(m: ref gen_mesh, parent: i32, name: str, root: float3, mid: float3, end: float3) i32 {
+    let first = m.names.len
+    let names = [str](first + CHAIN_LINKS)
+    let previous = parent
+    for i in 0 to first { names[i] = m.names[i] }
+    for i in 0 to CHAIN_LINKS {
+        names[first + i] = name + "_" + `{i}`
+        m.parents[first + i] = previous
+        previous = first + i
+    }
+    m.names = names
+    m.joints[first] = root
+    m.joints[first + 1] = mid
+    m.joints[first + 2] = end
+    return first
+}
+
+// Use clip phase so scrubbing, pausing and looping are deterministic.
+// Static poses retain the bind shape. The cape follows the chest and the
+// ponytail follows the head, with increasing swing along each chain.
+fn pose_chains() {
+    let phase: f64 = 0.0
+    if duration() > 0.0 { phase = motion_time / duration() * FULL_TURN }
+    for id in BONE_COUNT to mesh.names.len {
+        let link = (id - BONE_COUNT) % CHAIN_LINKS
+        let anchor = mesh.parents[id - link]
+        let q = world_q[anchor]
+        if duration() > 0.0 {
+            let t = phase - (link as f64) * 0.46
+            let gain = (link + 1) as f32 * 0.035
+            if anchor == 5 { gain *= 1.7 }
+            let sway = qaxis(axis_z, (sin(t) as f32) * gain)
+            let lift = qaxis(axis_x, (1.0 + (sin(2.0 * t) as f32)) * gain)
+            q = qmul(q, qmul(sway, lift))
+        }
+        world_q[id] = q
+        write_pose(id)
+    }
+}
+
+fn accessory_vertex(m: ref gen_mesh, p: float3, color: float3, u: f32, v: f32, bone: i32, blend: f32) {
+    let at = m.count * VERTEX_WORDS
+    set_xyz(m.data, at, p)
+    set_xyz(m.data, at + 6, color)
+    m.data[at + 9] = u
+    m.data[at + 10] = v
+    for j in 11 to 19 { m.data[at + j] = 0.0 }
+    m.data[at + 11] = bone as f32
+    m.data[at + 15] = 1.0 - blend
+    if blend > 0.0 {
+        m.data[at + 12] = (bone + 1) as f32
+        m.data[at + 16] = blend
+    }
+    m.normals[m.count] = float3 { 0.0, 0.0, 0.0 }
+    m.count += 1
+}
+
+fn chain_vertex(m: ref gen_mesh, p: float3, color: float3, u: f32, v: f32, first: i32) {
+    let t = unit((v * 3.0 - 0.5) * 0.5) * 2.0
+    let k = t as i32
+    accessory_vertex(m, p, color, u, v, first + k, t - (k as f32))
+}
+
+fn mesh_quad(m: ref gen_mesh, a: i32, b: i32, c: i32, d: i32) {
+    mesh_triangle(m, a, b, c)
+    mesh_triangle(m, a, c, d)
+}
+
+fn accessory_normals(m: ref gen_mesh, first: i32, start: i32) {
+    accumulate_normals(m, start)
+    for i in first to m.count {
+        set_xyz(m.data, i * VERTEX_WORDS + 3, face_direction(m.normals[i]))
+    }
+}

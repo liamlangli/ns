@@ -6,7 +6,7 @@ use os
 use std
 use simd
 
-let person = default_character()
+let person = starter_character()
 let mesh = new_mesh()
 let dirty = true
 let renderer: ref ui_renderer = nil
@@ -27,7 +27,8 @@ let index_buffer: u64 = 0
 let pose_buffer: u64 = 0
 lit HOME_YAW = 0.171379
 lit HOME_PITCH = 0.255
-let camera = [f32](13)
+lit CAMERA_BYTES = 16 * 4
+let camera = [f32](16)
 let yaw: f64 = HOME_YAW
 let pitch: f64 = HOME_PITCH
 let zoom: f64 = 1.0
@@ -53,11 +54,12 @@ fn init_editor(v: ref view) bool {
     vertex_buffer = gpu_malloc((mesh.data.len * 4) as u64, GPU_MEM_DEVICE, "ns_gen mesh")
     index_buffer = gpu_malloc((mesh.indices.len * 4) as u64, GPU_MEM_DEVICE, "ns_gen indices")
     pose_buffer = gpu_malloc((transforms.len * 4) as u64, GPU_MEM_DEVICE, "ns_gen skin")
+    if !init_hair() || !init_surface() { return false }
     renderer = ui_renderer_create(v)
     ui_load_builtin_chinese_font(renderer)
     icons = ui_icon_atlas_create(renderer)
     app_icon = ui_atlas_load(renderer, "icon.png")
-    return shadow_shader != 0u && shadow_map != 0u && light_depth != 0u && icons > 0 && stage_shader != 0u && model_shader != 0u && vertex_buffer != 0 && index_buffer != 0 && pose_buffer != 0
+    return init_cards() && shadow_shader != 0u && shadow_map != 0u && light_depth != 0u && icons > 0 && stage_shader != 0u && model_shader != 0u && vertex_buffer != 0 && index_buffer != 0 && pose_buffer != 0
 }
 
 fn release_anatomy() {
@@ -90,7 +92,7 @@ fn init_anatomy() bool {
 }
 
 fn sync_anatomy() {
-    if display_mode != 1 || !bones_dirty { return }
+    if !bones_dirty || (display_mode != 1 && pending_card != CARD_MODE + 1) { return }
     if bone_shader == 0u && !init_anatomy() {
         release_anatomy()
         status("无法加载解剖骨架")
@@ -105,7 +107,14 @@ fn sync_anatomy() {
 fn pixels_per_metre() f64 {
     let scale = (stage_h - 188.0) / 2.04
     if compact { scale = (stage_h - 130.0) / 2.04 }
-    if scale > stage_w / 2.15 { scale = stage_w / 2.15 }
+    // Idle needs less horizontal clearance than a full arm span.
+    // Let the extra height gained by folding the sheet enlarge the model.
+    let span: f64 = 2.15
+    if bottom_sheet && portrait { span = 1.72 }
+    if bottom_sheet && !portrait && motion_mode == IDLE {
+        span = 1.35 + 0.80 * limit((arm_angle as f64) / 48.0, 0.0, 1.0)
+    }
+    if scale > stage_w / span { scale = stage_w / span }
     if scale < 1.0 { scale = 1.0 }
     // Leave room for perspective foreshortening and the light pool.
     if !portrait { scale = scale * 0.87 / (motion_framing[motion_mode] as f64) }
@@ -121,7 +130,7 @@ fn pan_camera(dx: f64, dy: f64) {
     target_offset = target_offset + up * ((dy / scale) as f32) - right * ((dx / scale) as f32)
 }
 
-fn update_camera() {
+fn update_camera(surface: ref ui_rect) {
     let scale = pixels_per_metre()
     let target = axis_y * ((height_cm(person.body) as f32) * 0.0049)
     if portrait { target = posed_joints[5] + axis_y * 0.014 }
@@ -130,17 +139,25 @@ fn update_camera() {
     camera[2] = sin(yaw) as f32
     camera[3] = cos(pitch) as f32
     camera[4] = sin(pitch) as f32
-    camera[5] = (scale * 2.0 / canvas_w) as f32
-    camera[6] = (scale * 2.0 / canvas_h) as f32
-    camera[7] = (stage_w / canvas_w - 1.0) as f32
-    camera[8] = (1.0 - stage_h / canvas_h) as f32
+    // The Metal viewport fills the drawable. The stage starts inside
+    // the safe area, just like touch coordinates and the sheet handle.
+    camera[5] = (scale * 2.0 / surface.w) as f32
+    camera[6] = (scale * 2.0 / surface.h) as f32
+    camera[7] = ((stage_w - 2.0 * surface.x) / surface.w - 1.0) as f32
+    camera[8] = (1.0 - (stage_h - 2.0 * surface.y) / surface.h) as f32
     camera[9] = display_mode as f32
     set_xyz(camera, 10, target + target_offset)
+    camera[14] = unit((person.sss as f32) * 0.01)
+    camera[15] = mesh.surface_indices as f32
+    camera[13] = 0.0
+    if resolved != 0u && display_mode == 0 { camera[13] = 1.0 }
 }
 
 fn sync_mesh() {
     if !dirty { return }
     generate_human(ref mesh, person)
+    prepare_diffusion(ref mesh, person)
+    gpu_write(diffusion_buffer, diffusion, (mesh.surface_vertices * SSS_WORDS * 4) as u64)
     bones_dirty = true
     prepare_motion()
     prepare_envelope()
@@ -154,10 +171,11 @@ fn sync_mesh() {
 
 fn draw_mesh(program: u32, vertices: u64, indices: u64, first: i32, count: i32) {
     gpu_set_shader(program)
-    gpu_set_root_data(camera, 52)
+    gpu_set_root_data(camera, CAMERA_BYTES)
     gpu_set_storage(vertices)
     gpu_set_storage_at(1, indices)
     gpu_set_storage_at(2, pose_buffer)
+    if program == surface_shader { gpu_set_storage_at(3, diffusion_buffer) }
     gpu_draw_vertices(first, count, 1)
 }
 
@@ -166,35 +184,43 @@ fn draw_mesh(program: u32, vertices: u64, indices: u64, first: i32, count: i32) 
 fn sync_pose() {
     if !pose_dirty { return }
     update_pose()
-    gpu_write(pose_buffer, transforms, (transforms.len * 4) as u64)
+    gpu_write(pose_buffer, transforms, (mesh.names.len * 12 * 4) as u64)
     gpu_pass_begin("Cast shadow", shadow_map, 0u, 0u, 0u, light_depth, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
     gpu_set_state(depth_state)
-    draw_mesh(shadow_shader, vertex_buffer, index_buffer, 0, mesh.index_count)
+    draw_mesh(shadow_shader, vertex_buffer, index_buffer, 0, mesh.hair_first)
+    draw_hair(hair_shadow_shader)
     gpu_pass_end()
     pose_dirty = false
 }
 
 fn draw_scene() {
     sync_pose()
-    update_camera()
+    update_camera(ui_surface_rect(renderer))
     begin_studio()
     gpu_set_shader(stage_shader)
     gpu_set_state(depth_state)
-    gpu_set_root_data(camera, 52)
+    gpu_set_root_data(camera, CAMERA_BYTES)
     gpu_draw_vertices(0, 3, 1)
     let first = 0
-    let count = mesh.index_count
+    let count = mesh.hair_first
+    if display_mode == 2 { count = mesh.index_count }
     if display_mode == 1 {
         camera[0] = bone_texture as f32
         camera[9] = 4.0
         draw_mesh(bone_shader, bone_vertices, bone_indices, 0, anatomy.index_count)
         camera[9] = 1.0
         gpu_set_state(skin_state)
-        // The transparent envelope excludes the two appended eye spheres.
+        // Only the original body contributes to the transparent envelope.
         first = envelope_first
         count = envelope_count
     }
-    draw_mesh(model_shader, vertex_buffer, index_buffer, first, count)
+    if display_mode == 0 {
+        camera[0] = surface_texture as f32
+        draw_mesh(surface_shader, vertex_buffer, index_buffer, first, count)
+    } else {
+        draw_mesh(model_shader, vertex_buffer, index_buffer, first, count)
+    }
+    if display_mode == 0 || display_mode == 3 { draw_hair(hair_shader) }
     gpu_pass_end()
 }
 
@@ -206,10 +232,13 @@ fn editor_frame(v: ref view) {
     if canvas_w < 1.0 || canvas_h < 1.0 { return }
     stage_w = canvas_w
     stage_h = canvas_h
+    pending_card = -1
     editor_controls(v)
+    if dirty { card_version += 1 }
     sync_mesh()
     sync_anatomy()
     resize_targets(v.framebuffer_width, v.framebuffer_height)
+    bake_card()
     draw_scene()
     present_studio()
     ruler()

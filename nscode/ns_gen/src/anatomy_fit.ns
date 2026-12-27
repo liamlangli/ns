@@ -23,7 +23,7 @@ fn measure_body() body_envelope {
     let heel: f32 = 1.0
     let toe: f32 = -1.0
     let top: f32 = 0.0
-    for i in 0 to mesh.count {
+    for i in 0 to mesh.surface_vertices {
         let p = xyz(mesh.data, i * VERTEX_WORDS)
         if p.y > top { top = p.y }
         if p.y >= mesh.joints[12].y + 0.01 || p.x <= 0.0 { continue }
@@ -43,7 +43,7 @@ fn measure_trunk(e: body_envelope) {
         profile_front[k] = -1.0
     }
     let radius = e.scale * 0.025
-    for i in 0 to mesh.count {
+    for i in 0 to mesh.surface_vertices {
         let p = xyz(mesh.data, i * VERTEX_WORDS)
         if absolute(p.x) >= e.scale * 0.105 || p.y < e.low - radius { continue }
         let a = bounded(((p.y - e.low - radius) / e.step) as i32, 0, 64)

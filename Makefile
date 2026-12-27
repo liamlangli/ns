@@ -445,6 +445,7 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	$(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_BINDIR)/view_osx_scroll_test,)
 	$(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_BINDIR)/view_osx_titlebar_test,)
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) run test/view_key_repeat_test.ns
+	$(CURDIR)/$(TARGET)$(NS_SUFFIX) run test/view_pointer_test.ns
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) run test/gpu_fx_test.ns
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) run test/shader_float_buffer_test.ns
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) run test/shader_instance_id_test.ns
@@ -594,6 +595,7 @@ install: all
 	$(Q)if [ -f bin/astcenc ]; then cp bin/astcenc "$(NS_INSTALL_ROOT)"/bin/astcenc; fi
 	$(Q)cp sample/ns.svg "$(NS_INSTALL_ROOT)"/ref/ns.svg
 	$(Q)$(NS_CP) lib/assets "$(NS_INSTALL_ROOT)"/ref
+	$(Q)cp lib/assets/*.nsfont "$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/assets/
 	$(Q)cp $(NS_EMBED_RUNTIME_SRCS) "$(NS_INSTALL_ROOT)"/share/ns-runtime/src/
 	$(Q)cp $(NS_NATIVE_RT_OBJ) "$(NS_INSTALL_ROOT)"/lib/ns_native_rt.o
 	$(Q)$(NS_CP) include/. "$(NS_INSTALL_ROOT)"/share/ns-runtime/include/
