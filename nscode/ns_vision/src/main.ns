@@ -56,11 +56,9 @@ fn main() {
     g_start_time = os_time()
     g_previous_time = g_start_time
     g_ready = true
-    if os_platform() == OS_PLATFORM_IOS {
-        view_set_frame_per_second(v, 120)
-    } else {
-        view_set_frame_per_second(v, 60)
-    }
+    // Request the full rate on high-refresh displays. The view backend
+    // paces presentation to the display's supported refresh rate.
+    view_set_frame_per_second(v, 120)
     if !g_windowed {
         desktop_overlay_fullscreen(v, true)
     }

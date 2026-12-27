@@ -1,5 +1,17 @@
 use shader
 
+fn scene_rotation() float4 {
+    return float4 { shader_root_f32(52), shader_root_f32(53), shader_root_f32(54), shader_root_f32(55) }
+}
+
+fn scene_ray(uv: float2) float3 {
+    return camera_ray_scaled(uv.x, uv.y, scene_rotation(), shader_root_f32(56), shader_root_f32(19), shader_root_f32(48))
+}
+
+fn scene_clip(p: float3, near: f32) float4 {
+    return camera_clip_scaled(p, shader_root_f32(56), shader_root_f32(19), shader_root_f32(48), near)
+}
+
 struct vision_vertex {
     position: float4,
     uv: float2,
@@ -123,8 +135,8 @@ fn vs_vision() vision_vertex {
         }
     }
     let world = panel_world(px, py)
-    let camera = camera_space(world, shader_root_f32(16), shader_root_f32(17))
-    let clip = camera_clip(camera, shader_root_f32(18), shader_root_f32(19), shader_root_f32(48), NEAR)
+    let camera = camera_rotate(world, scene_rotation())
+    let clip = scene_clip(camera, NEAR)
     return vision_vertex {
         clip, float2 {
             u, v
@@ -342,7 +354,7 @@ fn fs_env_preview(input: vision_vertex) vision_pixel {
 // (root 45) while root 46 rises to 1. Simple Void/Light variant kept small so
 // default startup never compiles Warehouse or Storm Meadow.
 fn fs_background(input: vision_vertex) float4 {
-    let view = camera_ray(input.uv.x, input.uv.y, shader_root_f32(16), shader_root_f32(17), shader_root_f32(18), shader_root_f32(19), shader_root_f32(48))
+    let view = scene_ray(input.uv)
     let c = environment_sample_simple(shader_root_f32(44) as i32, view, input.uv)
     let blend = shader_root_f32(46)
     if blend < 0.999 {
@@ -358,11 +370,27 @@ fn fs_background(input: vision_vertex) float4 {
 
 // Background variant including Warehouse (never Storm Meadow), compiled lazily.
 fn fs_background_warehouse(input: vision_vertex) float4 {
-    let view = camera_ray(input.uv.x, input.uv.y, shader_root_f32(16), shader_root_f32(17), shader_root_f32(18), shader_root_f32(19), shader_root_f32(48))
-    let c = environment_sample_bg(shader_root_f32(44) as i32, view, input.uv)
+    let view = scene_ray(input.uv)
+    let current = shader_root_f32(44) as i32
+    let previous = shader_root_f32(45) as i32
     let blend = shader_root_f32(46)
-    if blend < 0.999 {
-        c = env_mix(environment_sample_bg(shader_root_f32(45) as i32, view, input.uv), c, blend)
+    let c = float3 { 0, 0, 0 }
+    // A transition contains at most one warehouse. Keep just one copy of
+    // the room tracer in the fragment program, including during a fade.
+    if current == 2 || (previous == 2 && blend < 0.999) {
+        c = env_warehouse(view, input.uv)
+        if blend < 0.999 && previous != current {
+            if current == 2 {
+                c = env_mix(environment_sample_simple(previous, view, input.uv), c, blend)
+            } else {
+                c = env_mix(c, environment_sample_simple(current, view, input.uv), blend)
+            }
+        }
+    } else {
+        c = environment_sample_simple(current, view, input.uv)
+        if blend < 0.999 {
+            c = env_mix(environment_sample_simple(previous, view, input.uv), c, blend)
+        }
     }
     let n = environment_dither(input.uv.x * shader_root_f32(32) * shader_root_f32(2) / shader_root_f32(33), input.uv.y * shader_root_f32(2)) * 0.006
     return float4 {
@@ -411,8 +439,8 @@ fn vs_dots() dot_vertex {
     let world = float3 {
         n.x * DOT_RADIUS + t1.x * sx + t2.x * sy, n.y * DOT_RADIUS + t1.y * sx + t2.y * sy, n.z * DOT_RADIUS + t1.z * sx + t2.z * sy
     }
-    let camera = camera_space(world, shader_root_f32(16), shader_root_f32(17))
-    let clip = camera_clip(camera, shader_root_f32(18), shader_root_f32(19), shader_root_f32(48), NEAR)
+    let camera = camera_rotate(world, scene_rotation())
+    let clip = scene_clip(camera, NEAR)
     let inv_w = 1.0 / maxf(clip.w, NEAR)
     let px = clip.x * inv_w
     let py = clip.y * inv_w

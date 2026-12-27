@@ -143,6 +143,70 @@ fn manifest_add_unique(arr: [str], count: i32, limit: i32, item: str) i32 {
     return count + 1
 }
 
+fn manifest_field(m: ref scope_manifest, key: str, val: str, entries: [str], count: i32) i32 {
+    let used = count
+    if key == "name" {
+        m.name = manifest_unquote(val)
+    } else if key == "display_name" {
+        m.display_name = manifest_unquote(val)
+    } else if key == "description" {
+        m.description = manifest_unquote(val)
+    } else if key == "source" {
+        let src = manifest_unquote(val)
+        if src != "" { m.source = src }
+    } else if key == "entry" {
+        m.entry = manifest_unquote(val)
+    } else if key == "entries" {
+        used = manifest_parse_array(val, entries, used, MANIFEST_MAX_TARGETS)
+        if m.entry == "" && used > 0 { m.entry = entries[0] }
+    } else if key == "target" {
+        m.run_mode = manifest_unquote(val)
+    } else if key == "bundle" || key == "image" || key == "scope_entry" {
+        m.bundle = manifest_unquote(val)
+    } else if key == "exclude" {
+        m.exclude_count = manifest_parse_array(val, m.excludes, m.exclude_count, MANIFEST_MAX_LIST)
+    }
+    return used
+}
+
+fn manifest_target_field(td: ref scope_target_def, key: str, val: str, excludes: [str], count: i32) i32 {
+    if key == "name" {
+        td.name = manifest_unquote(val)
+    } else if key == "entry" {
+        td.entry = manifest_unquote(val)
+    } else if key == "type" {
+        td.kind = manifest_unquote(val)
+    } else if key == "target" {
+        td.run_mode = manifest_unquote(val)
+    } else if key == "default" {
+        td.is_default = manifest_unquote(val) == "true"
+    } else if key == "exclude" {
+        let next_c = manifest_parse_array(val, excludes, count, MANIFEST_MAX_LIST)
+        td.exclude_count = td.exclude_count + (next_c - count)
+        return next_c
+    }
+    return count
+}
+
+fn manifest_select(m: ref scope_manifest, targets: [scope_target_def], t_count: i32, t_excl: [str], picked: i32) {
+    let sel = targets[picked]
+    m.selected_name = sel.name
+    m.selected_entry = sel.entry
+    if sel.run_mode != "" { m.run_mode = sel.run_mode }
+    for i in 0 to sel.exclude_count {
+        let ex = t_excl[sel.exclude_start + i]
+        m.exclude_count = manifest_add_unique(m.excludes, m.exclude_count, MANIFEST_MAX_LIST, ex)
+    }
+    for i in 0 to t_count {
+        if i != picked && targets[i].entry != "" && targets[i].entry != sel.entry {
+            m.other_entry_count = manifest_add_unique(m.other_entries, m.other_entry_count, MANIFEST_MAX_TARGETS, targets[i].entry)
+        }
+    }
+    if m.entry != "" && m.entry != sel.entry {
+        m.other_entry_count = manifest_add_unique(m.other_entries, m.other_entry_count, MANIFEST_MAX_TARGETS, m.entry)
+    }
+}
+
 fn manifest_parse(text: str, want_target: str) scope_manifest {
     let m = manifest_empty()
     if text == "" { return m }
@@ -184,67 +248,17 @@ fn manifest_parse(text: str, want_target: str) scope_manifest {
         let val = sc_trim(substr(line, eq + 1, line.len - eq - 1))
 
         if section == "" {
-            if key == "name" {
-                m.name = manifest_unquote(val)
-            } else if key == "display_name" {
-                m.display_name = manifest_unquote(val)
-            } else if key == "description" {
-                m.description = manifest_unquote(val)
-            } else if key == "source" {
-                let src = manifest_unquote(val)
-                if src != "" { m.source = src }
-            } else if key == "entry" {
-                m.entry = manifest_unquote(val)
-            } else if key == "entries" {
-                top_entry_count = manifest_parse_array(val, top_entries, top_entry_count, MANIFEST_MAX_TARGETS)
-                if m.entry == "" && top_entry_count > 0 { m.entry = top_entries[0] }
-            } else if key == "target" {
-                m.run_mode = manifest_unquote(val)
-            } else if key == "bundle" || key == "image" || key == "scope_entry" {
-                m.bundle = manifest_unquote(val)
-            } else if key == "exclude" {
-                m.exclude_count = manifest_parse_array(val, m.excludes, m.exclude_count, MANIFEST_MAX_LIST)
-            }
+            top_entry_count = manifest_field(m, key, val, top_entries, top_entry_count)
         } else if section == "targets" && t_count > 0 {
             let idx = t_count - 1
             let td = targets[idx]
-            if key == "name" {
-                td.name = manifest_unquote(val)
-            } else if key == "entry" {
-                td.entry = manifest_unquote(val)
-            } else if key == "type" {
-                td.kind = manifest_unquote(val)
-            } else if key == "target" {
-                td.run_mode = manifest_unquote(val)
-            } else if key == "default" {
-                td.is_default = manifest_unquote(val) == "true"
-            } else if key == "exclude" {
-                let next_c = manifest_parse_array(val, t_excl, t_excl_count, MANIFEST_MAX_LIST)
-                td.exclude_count = td.exclude_count + (next_c - t_excl_count)
-                t_excl_count = next_c
-            }
+            t_excl_count = manifest_target_field(td, key, val, t_excl, t_excl_count)
             targets[idx] = td
         }
     }
-
     let picked = manifest_pick_target(targets, t_count, want_target)
     if picked >= 0 {
-        let sel = targets[picked]
-        m.selected_name = sel.name
-        m.selected_entry = sel.entry
-        if sel.run_mode != "" { m.run_mode = sel.run_mode }
-        for i in 0 to sel.exclude_count {
-            let ex = t_excl[sel.exclude_start + i]
-            m.exclude_count = manifest_add_unique(m.excludes, m.exclude_count, MANIFEST_MAX_LIST, ex)
-        }
-        for i in 0 to t_count {
-            if i != picked && targets[i].entry != "" && targets[i].entry != sel.entry {
-                m.other_entry_count = manifest_add_unique(m.other_entries, m.other_entry_count, MANIFEST_MAX_TARGETS, targets[i].entry)
-            }
-        }
-        if m.entry != "" && m.entry != sel.entry {
-            m.other_entry_count = manifest_add_unique(m.other_entries, m.other_entry_count, MANIFEST_MAX_TARGETS, m.entry)
-        }
+        manifest_select(m, targets, t_count, t_excl, picked)
     } else {
         m.selected_entry = m.entry
         for i in 0 to top_entry_count {

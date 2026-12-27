@@ -705,6 +705,62 @@ fn storm_store_empty_seed(out_base: i32) void {
     shader_buffer_store_f32(1, out_base + 3, 0.0)
 }
 
+fn storm_seed_coverage(lod: i32, mobile: bool, band: storm_band, x: f32, z: f32, radius: f32, traits: float4) f32 {
+    let seed = traits.z
+    let coverage: f32 = 1.0
+    if lod < STORM_BANDS - 1 {
+        coverage = 1.0 - storm_grass_lod_transition(radius, band, x, z, seed)
+    }
+    if lod > 0 {
+        coverage = coverage * storm_grass_lod_transition(radius, storm_grass_band_for(lod - 1, mobile), x, z, seed)
+    }
+    if lod == STORM_BANDS - 1 {
+        let fade_start = band.outer * 0.62
+        if radius > fade_start - 10.0 {
+            let edge_warp = (storm_noise(x * 0.11 + 3.1, z * 0.11 - 5.4) - 0.5) * 13.0 + (traits.w - 0.5) * 7.0
+            coverage = coverage * storm_grass_edge_coverage(radius, fade_start, band.outer, edge_warp)
+        }
+    }
+    return coverage
+}
+
+fn storm_seed_facing(direction: f32, clump: storm_clump, align: f32) float2 {
+    let blade_angle = direction * 6.2831853
+    let clump_angle = clump.seed * 6.2831853
+    let blade_dir = float2 { cos(blade_angle) as f32, sin(blade_angle) as f32 }
+    let clump_dir = float2 { cos(clump_angle) as f32, sin(clump_angle) as f32 }
+    let raw_facing = float2 { mixf(blade_dir.x, clump_dir.x, align) - clump.offset.x * 0.28, mixf(blade_dir.y, clump_dir.y, align) - clump.offset.y * 0.28 }
+    let facing_len = sqrt(raw_facing.x * raw_facing.x + raw_facing.y * raw_facing.y) as f32
+    let facing = blade_dir
+    if facing_len > 0.0001 {
+        facing = float2 { raw_facing.x / facing_len, raw_facing.y / facing_len }
+    }
+    return facing
+}
+
+fn storm_seed_width(lod: i32, mobile: bool, band: storm_band, radius: f32, blade: f32, core: f32, coverage: f32) f32 {
+    let width_scale = band.width
+    if lod < STORM_BANDS - 1 {
+        let thinning = env_smooth(band.outer - band.transition, band.outer, radius)
+        width_scale = mixf(band.width, storm_grass_band_for(lod + 1, mobile).width, thinning)
+    }
+    return (0.0064 + blade * 0.0055 + core * 0.0020) * width_scale * coverage
+}
+
+fn storm_seed_shape(facing: float2, trait: f32, seed: f32, dry: f32, head: f32, coverage: f32, radius: f32) i32 {
+    let facing_angle = env_fract(atan2(facing.y, facing.x) as f32 * 0.15915494)
+    let dry_blend = clampf(clampf((trait * 0.60 + seed * 0.40 - 0.35) * 1.4 + dry * 0.55, 0.0, 1.0) * dry, 0.0, 1.0)
+    let cover_weight = env_smooth(22.0, 72.0, radius) * mixf(1.0, 0.58, coverage)
+    return storm_pack_u8x4(facing_angle, dry_blend, head, cover_weight)
+}
+
+fn storm_seed_tint(clump: storm_clump, traits: float4, traits2: float4, pos_traits: float4) i32 {
+    let tint_01 = clampf((mixf(0.78, 1.16, traits.z * 0.50 + clump.seed * 0.35 + clump.core * 0.15) - 0.75) / 0.45, 0.0, 1.0)
+    let blade_var = traits2.w * 0.65 + pos_traits.w * 0.35
+    let blade_phase = env_fract(traits.w * 0.618034 + traits2.y * 0.381966 + pos_traits.x * 0.27)
+    return storm_pack_u8x4(tint_01, blade_var, blade_phase, 0.0)
+}
+
 fn storm_bake_one_seed(lod: i32, patch_id: i32, lid: i32) void {
     let out_base = (patch_id * STORM_PATCH_CELLS + lid) * STORM_SEED_WORDS
     let mobile = shader_root_f32(14) > 0.5
@@ -727,20 +783,7 @@ fn storm_bake_one_seed(lod: i32, patch_id: i32, lid: i32) void {
         return
     }
     let seed = pos_traits.z
-    let coverage: f32 = 1.0
-    if lod < STORM_BANDS - 1 {
-        coverage = 1.0 - storm_grass_lod_transition(radius, band, x, z, seed)
-    }
-    if lod > 0 {
-        coverage = coverage * storm_grass_lod_transition(radius, storm_grass_band_for(lod - 1, mobile), x, z, seed)
-    }
-    if lod == STORM_BANDS - 1 {
-        let fade_start = band.outer * 0.62
-        if radius > fade_start - 10.0 {
-            let edge_warp = (storm_noise(x * 0.11 + 3.1, z * 0.11 - 5.4) - 0.5) * 13.0 + (pos_traits.w - 0.5) * 7.0
-            coverage = coverage * storm_grass_edge_coverage(radius, fade_start, band.outer, edge_warp)
-        }
-    }
+    let coverage = storm_seed_coverage(lod, mobile, band, x, z, radius, pos_traits)
     if coverage <= 0.005 {
         storm_store_empty_seed(out_base)
         return
@@ -755,34 +798,14 @@ fn storm_bake_one_seed(lod: i32, patch_id: i32, lid: i32) void {
     let traits2 = storm_blade_traits(blade_seed ^ 1640531527u)
     let blade_scale = mixf(0.56, 1.38, traits.x * (0.65 + 0.35 * traits.x))
     let height = (archetype.height_base + (clump.seed - 0.5) * archetype.height_span) * blade_scale * (0.92 + clump.core * 0.16) * mixf(0.35, 1.0, coverage)
-    let blade_angle = traits.y * 6.2831853
-    let clump_angle = clump.seed * 6.2831853
-    let blade_dir = float2 { cos(blade_angle) as f32, sin(blade_angle) as f32 }
-    let clump_dir = float2 { cos(clump_angle) as f32, sin(clump_angle) as f32 }
-    let raw_facing = float2 { mixf(blade_dir.x, clump_dir.x, archetype.align) - clump.offset.x * 0.28, mixf(blade_dir.y, clump_dir.y, archetype.align) - clump.offset.y * 0.28 }
-    let facing_len = sqrt(raw_facing.x * raw_facing.x + raw_facing.y * raw_facing.y) as f32
-    let facing = blade_dir
-    if facing_len > 0.0001 {
-        facing = float2 { raw_facing.x / facing_len, raw_facing.y / facing_len }
-    }
+    let facing = storm_seed_facing(traits.y, clump, archetype.align)
     let bend = clampf(archetype.bend_base + (traits2.z - 0.5) * 0.26, 0.12, 0.50)
     let stiffness = mixf(0.58, 1.10, traits.z)
-    let width_scale = band.width
-    if lod < STORM_BANDS - 1 {
-        let thinning = env_smooth(band.outer - band.transition, band.outer, radius)
-        width_scale = mixf(band.width, storm_grass_band_for(lod + 1, mobile).width, thinning)
-    }
-    let width = (0.0064 + traits.w * 0.0055 + clump.core * 0.0020) * width_scale * coverage
+    let width = storm_seed_width(lod, mobile, band, radius, traits.w, clump.core, coverage)
     let head: f32 = 0.0
     if clump.kind == 0 { head = env_smooth(0.68, 0.90, seed) }
     let clump_normal = normalize(float3 { -clump.offset.x * 1.4, 0.78, -clump.offset.y * 1.4 })
     let distant_n = normalize(env_mix(clump_normal, terrain_n, env_smooth(22.0, 52.0, radius)))
-    let facing_angle = env_fract(atan2(facing.y, facing.x) as f32 * 0.15915494)
-    let dry_blend = clampf(clampf((traits.z * 0.60 + clump.seed * 0.40 - 0.35) * 1.4 + archetype.dry * 0.55, 0.0, 1.0) * archetype.dry, 0.0, 1.0)
-    let tint_01 = clampf((mixf(0.78, 1.16, traits.z * 0.50 + clump.seed * 0.35 + clump.core * 0.15) - 0.75) / 0.45, 0.0, 1.0)
-    let blade_var = traits2.w * 0.65 + pos_traits.w * 0.35
-    let blade_phase = env_fract(traits.w * 0.618034 + traits2.y * 0.381966 + pos_traits.x * 0.27)
-    let cover_weight = env_smooth(22.0, 72.0, radius) * mixf(1.0, 0.58, coverage)
 
     shader_buffer_store_f32(1, out_base + 0, bx)
     shader_buffer_store_f32(1, out_base + 1, ground_y)
@@ -790,8 +813,9 @@ fn storm_bake_one_seed(lod: i32, patch_id: i32, lid: i32) void {
     shader_buffer_store_f32(1, out_base + 3, width)
     shader_buffer_store_f32(1, out_base + 4, height)
     shader_buffer_store_i32(1, out_base + 5, storm_pack_u8x4(terrain_n.x * 0.5 + 0.5, terrain_n.z * 0.5 + 0.5, distant_n.x * 0.5 + 0.5, distant_n.z * 0.5 + 0.5))
-    shader_buffer_store_i32(1, out_base + 6, storm_pack_u8x4(facing_angle, dry_blend, head, cover_weight))
-    shader_buffer_store_i32(1, out_base + 7, storm_pack_u8x4(tint_01, blade_var, blade_phase, 0.0))
+    let shape = storm_seed_shape(facing, traits.z, clump.seed, archetype.dry, head, coverage, radius)
+    shader_buffer_store_i32(1, out_base + 6, shape)
+    shader_buffer_store_i32(1, out_base + 7, storm_seed_tint(clump, traits, traits2, pos_traits))
     shader_buffer_store_i32(1, out_base + 8, storm_pack_u8x4((bend - 0.12) / 0.38, (stiffness - 0.58) / 0.52, traits.w, traits.z))
 }
 
@@ -838,13 +862,12 @@ fn storm_eval_motion(key: i32) storm_motion_out {
     if width <= 0.0 { return empty }
     let root = float3 { shader_buffer_f32(1, sb), shader_buffer_f32(1, sb + 1), shader_buffer_f32(1, sb + 2) }
     let height = shader_buffer_f32(1, sb + 4)
-    let yaw = shader_root_f32(16)
-    let pitch = shader_root_f32(17)
+    let basis_camera = scene_rotation()
     let tan_y = shader_root_f32(18)
     let tan_x = tan_y * shader_root_f32(19)
-    let plane_x = sqrt(1.0 + tan_x * tan_x) as f32
-    let plane_y = sqrt(1.0 + tan_y * tan_y) as f32
-    let cam = camera_space(root, yaw, pitch)
+    let plane_x = shader_root_f32(57)
+    let plane_y = shader_root_f32(58)
+    let cam = camera_rotate(root, basis_camera)
     let margin = height * 1.12 + 0.28
     if !storm_in_frustum(cam, tan_x, tan_y, margin * plane_x, margin * plane_y) { return empty }
 
@@ -874,9 +897,9 @@ fn storm_eval_motion(key: i32) storm_motion_out {
     let pad_base = 2.5 * width + 0.065
     let px = pad_base * plane_x
     let py = pad_base * plane_y
-    let c1 = env_add(cam, camera_space(fit.b1, yaw, pitch))
-    let c2 = env_add(cam, camera_space(fit.b2, yaw, pitch))
-    let c3 = env_add(cam, camera_space(fit.b3, yaw, pitch))
+    let c1 = env_add(cam, camera_rotate(fit.b1, basis_camera))
+    let c2 = env_add(cam, camera_rotate(fit.b2, basis_camera))
+    let c3 = env_add(cam, camera_rotate(fit.b3, basis_camera))
     if !storm_blade_edge_ok(cam, tan_x, tan_y, px, py) &&
         !storm_blade_edge_ok(c1, tan_x, tan_y, px, py) &&
         !storm_blade_edge_ok(c2, tan_x, tan_y, px, py) &&
@@ -990,6 +1013,64 @@ struct storm_far_vertex {
     color: float3
 }
 
+struct storm_blade_frame {
+    width_axis: float3,
+    normal: float3
+}
+
+fn storm_orient_blade(shp: i32, tangent: float3, twist: f32) storm_blade_frame {
+    let angle = storm_unpack_u8(shp, 0) * 6.2831853
+    // Rotate the seed frame from up to the tangent without flipping at vertical.
+    let rest_side = float3 { -sin(angle) as f32, 0.0, cos(angle) as f32 }
+    let bisector = float3 { tangent.x, tangent.y + 1.0, tangent.z }
+    let dot_rt = dot3(rest_side, tangent)
+    let raw_width = env_add(rest_side, env_scale3(tangent, -dot_rt))
+    if bisector.y > 0.001 {
+        raw_width = env_add(rest_side, env_scale3(bisector, -dot_rt / bisector.y))
+    }
+    let width_axis = storm_safe_norm(raw_width, rest_side)
+    let base_normal = storm_safe_norm(cross(tangent, width_axis), float3 { 0.0, 1.0, 0.0 })
+    let ct = cos(twist) as f32
+    let st = sin(twist) as f32
+    let tw = env_add(env_scale3(width_axis, ct), env_scale3(base_normal, st))
+    let tn = env_add(env_scale3(base_normal, ct), env_scale3(width_axis, -st))
+    return storm_blade_frame { tw, tn }
+}
+
+fn storm_blade_pigment(t: f32, seed_head: f32, dry_base: f32, mat: i32) float3 {
+    let root_col = storm_grass_root_color()
+    let mid_col = env_rgb(0.068, 0.122, 0.044)
+    let tip_col = env_rgb(0.22, 0.26, 0.12)
+    let healthy = env_mix(root_col, mid_col, clampf(t * 2.0, 0.0, 1.0))
+    if t >= 0.5 {
+        healthy = env_mix(mid_col, tip_col, clampf((t - 0.5) * 2.0, 0.0, 1.0))
+    }
+    let pigment = env_mix(healthy, env_rgb(0.30, 0.27, 0.16), dry_base * (0.20 + 0.55 * t))
+    pigment = env_mix(pigment, env_rgb(0.38, 0.37, 0.28), seed_head * 0.78)
+    let tint = 0.75 + storm_unpack_u8(mat, 0) * 0.45
+    let ao = mixf(STORM_GRASS_ROOT_AO, 1.0, t * t * (1.4 - 0.4 * t))
+    return env_scale3(pigment, tint * ao)
+}
+
+fn storm_blade_surface(mat: i32, dry_base: f32, seed_head: f32, radius: f32, aa_rough: f32) float4 {
+    let dry_factor = clampf(dry_base * 1.15 + seed_head * 0.65, 0.0, 1.0)
+    let blade_var = storm_unpack_u8(mat, 8)
+    let dist_aa = env_smooth(5.0, 26.0, radius) * 0.28 + aa_rough
+    let base_rough = clampf(mixf(mixf(0.24, 0.46, blade_var), mixf(0.58, 0.86, blade_var), dry_factor) + dist_aa, 0.20, 0.94)
+    let detail_fade = 1.0 - env_smooth(4.5, 22.0, radius)
+    return float4 { base_rough, storm_unpack_u8(mat, 16), detail_fade, dry_factor }
+}
+
+// Projection and two-sided normal selection share the view dot product.
+fn storm_blade_clip(camera: float3, facing: f32, side: f32, width: f32) float4 {
+    let projected = camera
+    let view_dot = clampf(absf(facing), 0.0, 1.0)
+    let vd2 = view_dot * view_dot
+    let thicken = (1.0 - vd2 * vd2) * env_smooth(0.0, 0.28, view_dot)
+    projected.x = projected.x + side * thicken * width * 0.85
+    return scene_clip(projected, STORM_GRASS_NEAR)
+}
+
 fn storm_eval_blade_vertex(point: i32, instance: i32) storm_vertex {
     let mb = (shader_root_f32(6) as i32 + instance) * STORM_MOTION_WORDS
     let packed_key = shader_buffer_i32(0, mb)
@@ -1016,37 +1097,18 @@ fn storm_eval_blade_vertex(point: i32, instance: i32) storm_vertex {
     let spine = storm_bezier(zero, b1, b2, b3, t)
     let tangent = storm_bezier_tangent(zero, b1, b2, b3, t)
 
-    let angle = storm_unpack_u8(shp, 0) * 6.2831853
-    // Rotate the seed frame from up to the tangent without flipping at vertical.
-    let rest_side = float3 { -sin(angle) as f32, 0.0, cos(angle) as f32 }
-    let bisector = float3 { tangent.x, tangent.y + 1.0, tangent.z }
-    let dot_rt = dot3(rest_side, tangent)
-    let raw_width = env_add(rest_side, env_scale3(tangent, -dot_rt))
-    if bisector.y > 0.001 {
-        raw_width = env_add(rest_side, env_scale3(bisector, -dot_rt / bisector.y))
-    }
-    let width_axis = storm_safe_norm(raw_width, rest_side)
-    let base_normal = storm_safe_norm(cross(tangent, width_axis), float3 { 0.0, 1.0, 0.0 })
     let twist = t * twist_lin + t * t * twist_quad + t * t * t * whip_twist
-    let ct = cos(twist) as f32
-    let st = sin(twist) as f32
-    let tw = env_add(env_scale3(width_axis, ct), env_scale3(base_normal, st))
-    let tn = env_add(env_scale3(base_normal, ct), env_scale3(width_axis, -st))
-    width_axis = tw
-    base_normal = tn
-
+    let basis = storm_orient_blade(shp, tangent, twist)
+    let width_axis = basis.width_axis
+    let base_normal = basis.normal
     let head = storm_unpack_u8(shp, 16)
     let seed_head = head * env_smooth(0.66, 0.86, t)
     let taper = (1.0 - t * t * t) * (1.0 + 0.12 * (1.0 - t)) + seed_head * (1.0 - env_smooth(0.88, 1.0, t)) * 0.22
     let base_w = width_base * taper
     let world_center = env_add(root, spine)
-    let yaw = shader_root_f32(16)
-    let pitch = shader_root_f32(17)
-    let tan_fov = shader_root_f32(18)
-    let aspect = shader_root_f32(19)
-    let pd = shader_root_f32(48)
-    let sy = camera_panini_scale(tan_fov, aspect, pd)
-    let cam_c = camera_space(world_center, yaw, pitch)
+    let basis_camera = scene_rotation()
+    let sy = shader_root_f32(56)
+    let cam_c = camera_rotate(world_center, basis_camera)
     let pixel_world = 2.0 * maxf(cam_c.z, 0.1) * sy / maxf(shader_root_f32(2), 256.0)
     let min_w = pixel_world * 0.42 * (1.0 - t * 0.65)
     let width = maxf(base_w, min_w)
@@ -1054,14 +1116,10 @@ fn storm_eval_blade_vertex(point: i32, instance: i32) storm_vertex {
 
     let world = env_add(world_center, env_scale3(width_axis, side * width))
     let observer = storm_safe_norm(env_scale3(world, -1.0), float3 { 0.0, 1.0, 0.0 })
-    let camera = camera_space(world, yaw, pitch)
-    let view_dot = clampf(absf(dot3(base_normal, observer)), 0.0, 1.0)
-    let vd2 = view_dot * view_dot
-    let thicken = (1.0 - vd2 * vd2) * env_smooth(0.0, 0.28, view_dot)
-    camera.x = camera.x + side * thicken * width * 0.85
-    let clip = camera_clip(camera, tan_fov, aspect, pd, STORM_GRASS_NEAR)
-
-    if dot3(base_normal, observer) < 0.0 {
+    let camera = camera_rotate(world, basis_camera)
+    let facing = dot3(base_normal, observer)
+    let clip = storm_blade_clip(camera, facing, side, width)
+    if facing < 0.0 {
         base_normal = env_scale3(base_normal, -1.0)
     }
     let radius = sqrt(root.x * root.x + root.z * root.z) as f32
@@ -1070,31 +1128,14 @@ fn storm_eval_blade_vertex(point: i32, instance: i32) storm_vertex {
     let out_normal = storm_safe_norm(env_mix(base_normal, distant_n, clump_blend), distant_n)
     let out_width = env_scale3(width_axis, 0.65 * (1.0 - clump_blend * 0.85))
     let out_tangent = env_scale3(tangent, 1.0 - clump_blend * 0.85)
-
-    let root_col = storm_grass_root_color()
-    let mid_col = env_rgb(0.068, 0.122, 0.044)
-    let tip_col = env_rgb(0.22, 0.26, 0.12)
-    let healthy = env_mix(root_col, mid_col, clampf(t * 2.0, 0.0, 1.0))
-    if t >= 0.5 {
-        healthy = env_mix(mid_col, tip_col, clampf((t - 0.5) * 2.0, 0.0, 1.0))
-    }
     let dry_base = storm_unpack_u8(shp, 8)
-    let pigment = env_mix(healthy, env_rgb(0.30, 0.27, 0.16), dry_base * (0.20 + 0.55 * t))
-    pigment = env_mix(pigment, env_rgb(0.38, 0.37, 0.28), seed_head * 0.78)
-    let tint = 0.75 + storm_unpack_u8(mat, 0) * 0.45
-    let ao = mixf(STORM_GRASS_ROOT_AO, 1.0, t * t * (1.4 - 0.4 * t))
-    pigment = env_scale3(pigment, tint * ao)
-
-    let dry_factor = clampf(dry_base * 1.15 + seed_head * 0.65, 0.0, 1.0)
-    let blade_var = storm_unpack_u8(mat, 8)
-    let dist_aa = env_smooth(5.0, 26.0, radius) * 0.28 + aa_rough
-    let base_rough = clampf(mixf(mixf(0.24, 0.46, blade_var), mixf(0.58, 0.86, blade_var), dry_factor) + dist_aa, 0.20, 0.94)
-    let detail_fade = 1.0 - env_smooth(4.5, 22.0, radius)
+    let pigment = storm_blade_pigment(t, seed_head, dry_base, mat)
+    let surface = storm_blade_surface(mat, dry_base, seed_head, radius, aa_rough)
     let shadow = mixf(blade_shadow, 1.0, 0.25 * (1.0 - t))
     return storm_vertex {
         clip, pigment, out_normal, out_width, out_tangent, observer, env_sum,
         float4 { side, shadow, atten, t },
-        float4 { base_rough, storm_unpack_u8(mat, 16), detail_fade, dry_factor }
+        surface
     }
 }
 
@@ -1103,16 +1144,7 @@ fn vs_storm_grass_near() storm_vertex {
     return storm_eval_blade_vertex(point, shader_instance_id())
 }
 
-fn storm_grass_shade(input: storm_vertex) float4 {
-    let edge = clampf(input.info.x, -1.0, 1.0)
-    let shadow = input.info.y
-    let atten = input.info.z
-    let t = clampf(input.info.w, 0.0, 1.0)
-    let base_rough = clampf(input.surface.x, 0.18, 0.95)
-    let phase = input.surface.y
-    let detail_fade = input.surface.z
-    let dry_factor = input.surface.w
-
+fn storm_blade_detail(t: f32, edge: f32, base_rough: f32, phase: f32, detail_fade: f32) float4 {
     let vein_ridge: f32 = 0.0
     let across_tilt = edge
     let growth_tilt: f32 = 0.0
@@ -1138,20 +1170,10 @@ fn storm_grass_shade(input: storm_vertex) float4 {
         let growth_patch = sin(t * (4.0 + env_fract(phase * 5.37) * 5.0) + phase * 13.7) as f32 * 0.085
         roughness = clampf(base_rough + root_rough + mid_wax + tip_rough + growth_patch, 0.18, 0.95)
     }
+    return float4 { across_tilt, growth_tilt, roughness, vein_ridge }
+}
 
-    let n_base = storm_safe_norm(input.normal, float3 { 0.0, 1.0, 0.0 })
-    let n = storm_safe_norm(env_add(env_add(n_base, env_scale3(input.width_axis, across_tilt)), env_scale3(input.tangent_axis, growth_tilt)), n_base)
-    let v = storm_safe_norm(input.view_dir, float3 { 0.0, 1.0, 0.0 })
-    if dot3(n, v) < 0.0 { n = env_scale3(n, -1.0) }
-    let light_dir = storm_light_dir()
-    let raw_ndotl = dot3(n, light_dir)
-    let ndotl = maxf(raw_ndotl, 0.0)
-    let back_lit = maxf(-raw_ndotl, 0.0)
-    let ndotv = maxf(dot3(n, v), 0.02)
-    let sky_lit = mixf(0.18, 0.46, clampf(n.y * 0.5 + 0.5, 0.0, 1.0))
-    let direct = (ndotl * 0.66 + back_lit * 0.24 + 0.18) * 0.42 * shadow
-    let midrib = mixf(0.90, 1.04, 1.0 - absf(edge)) * mixf(0.95, 1.04, 0.5 + 0.5 * vein_ridge * detail_fade)
-
+fn storm_grass_highlight(n: float3, v: float3, light_dir: float3, roughness: f32, f0: f32, ndotv: f32, ndotl: f32) f32 {
     let h = storm_safe_norm(env_add(light_dir, v), n)
     let ndoth = maxf(dot3(n, h), 0.0)
     let vdoth = maxf(dot3(v, h), 0.0)
@@ -1161,12 +1183,39 @@ fn storm_grass_shade(input: storm_vertex) float4 {
     let d_ggx = alpha2 / maxf(PI * denom_h * denom_h, 0.0001)
     let k = (roughness + 1.0) * (roughness + 1.0) * 0.125
     let vis = 0.25 / maxf((ndotv * (1.0 - k) + k) * (ndotl * (1.0 - k) + k), 0.01)
-    let f0 = mixf(0.045, 0.024, dry_factor)
     let fh1 = clampf(1.0 - vdoth, 0.0, 1.0)
     let fh2 = fh1 * fh1
     let f_key = f0 + (1.0 - f0) * (fh2 * fh2 * fh1)
+    return minf(d_ggx * vis * f_key, 1.4) * ndotl
+}
+
+fn storm_grass_shade(input: storm_vertex) float4 {
+    let edge = clampf(input.info.x, -1.0, 1.0)
+    let shadow = input.info.y
+    let atten = input.info.z
+    let t = clampf(input.info.w, 0.0, 1.0)
+    let base_rough = clampf(input.surface.x, 0.18, 0.95)
+    let phase = input.surface.y
+    let detail_fade = input.surface.z
+    let dry_factor = input.surface.w
+    let detail = storm_blade_detail(t, edge, base_rough, phase, detail_fade)
+    let roughness = detail.z
+    let n_base = storm_safe_norm(input.normal, float3 { 0.0, 1.0, 0.0 })
+    let n = storm_safe_norm(env_add(env_add(n_base, env_scale3(input.width_axis, detail.x)), env_scale3(input.tangent_axis, detail.y)), n_base)
+    let v = storm_safe_norm(input.view_dir, float3 { 0.0, 1.0, 0.0 })
+    if dot3(n, v) < 0.0 { n = env_scale3(n, -1.0) }
+    let light_dir = storm_light_dir()
+    let raw_ndotl = dot3(n, light_dir)
+    let ndotl = maxf(raw_ndotl, 0.0)
+    let back_lit = maxf(-raw_ndotl, 0.0)
+    let ndotv = maxf(dot3(n, v), 0.02)
+    let sky_lit = mixf(0.18, 0.46, clampf(n.y * 0.5 + 0.5, 0.0, 1.0))
+    let direct = (ndotl * 0.66 + back_lit * 0.24 + 0.18) * 0.42 * shadow
+    let midrib = mixf(0.90, 1.04, 1.0 - absf(edge)) * mixf(0.95, 1.04, 0.5 + 0.5 * detail.w * detail_fade)
+    let f0 = mixf(0.045, 0.024, dry_factor)
+    let highlight = storm_grass_highlight(n, v, light_dir, roughness, f0, ndotv, ndotl)
     let ao_spec = env_smooth(0.04, 0.34, t)
-    let spec_key = env_scale3(env_rgb(0.68, 0.72, 0.66), minf(d_ggx * vis * f_key, 1.4) * ndotl * shadow * ao_spec * 0.58)
+    let spec_key = env_scale3(env_rgb(0.68, 0.72, 0.66), highlight * shadow * ao_spec * 0.58)
 
     let refl = env_add(env_scale3(n, 2.0 * ndotv), env_scale3(v, -1.0))
     let sky_refl = env_mix(env_rgb(0.14, 0.17, 0.19), env_rgb(0.36, 0.40, 0.41), clampf(refl.y * 0.5 + 0.5, 0.0, 1.0))
@@ -1262,9 +1311,8 @@ fn vs_storm_terrain() storm_terrain_vertex {
         z = sin(angle) as f32 * radius
     }
     let world = float3 { x, -STORM_EYE_HEIGHT + storm_terrain_height(x, z) - 0.002, z }
-    let cam = camera_space(world, shader_root_f32(16), shader_root_f32(17))
-    let tan_fov = shader_root_f32(18)
-    let clip = camera_clip(cam, tan_fov, shader_root_f32(19), shader_root_f32(48), STORM_GRASS_NEAR)
+    let cam = camera_rotate(world, scene_rotation())
+    let clip = scene_clip(cam, STORM_GRASS_NEAR)
     return storm_terrain_vertex { clip, float2 { x, z }, storm_terrain_normal(x, z), float4 { world.x, world.y, world.z, sqrt(dot3(world, world)) as f32 } }
 }
 

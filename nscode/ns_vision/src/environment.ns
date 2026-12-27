@@ -35,16 +35,14 @@ fn env_scale3(a: float3, k: f32) float3 {
     }
 }
 
+// Both host noise and the generated shaders need floor for negative
+// coordinates. The shader backends map it to the native floating-point op.
 fn env_floor(x: f32) f32 {
-    return x - env_fract(x)
+    return floor(x) as f32
 }
 
 fn env_fract(x: f32) f32 {
-    let i = (x as i32) as f32
-    if i > x {
-        i = i - 1.0
-    }
-    return x - i
+    return x - env_floor(x)
 }
 
 // 0 for a dark environment (light ink), 1 for a light one (dark ink). Every
@@ -149,30 +147,13 @@ fn env_smooth(low: f32, high: f32, x: f32) f32 {
     return ease((x - low) / (high - low))
 }
 
-fn env_hash(x: f32, y: f32, z: f32) f32 {
-    return env_fract(sin(x * 127.1 + y * 311.7 + z * 74.7) as f32 * 43758.5453)
-}
-
-// Trilinear value noise in [0, 1].
-fn env_noise(x: f32, y: f32, z: f32) f32 {
-    let ix = x - env_fract(x)
-    let iy = y - env_fract(y)
-    let iz = z - env_fract(z)
-    let fx = x - ix
-    let fy = y - iy
-    let fz = z - iz
-    let ux = fx * fx * (3.0 - 2.0 * fx)
-    let uy = fy * fy * (3.0 - 2.0 * fy)
-    let uz = fz * fz * (3.0 - 2.0 * fz)
-    let a = mixf(env_hash(ix, iy, iz), env_hash(ix + 1.0, iy, iz), ux)
-    let b = mixf(env_hash(ix, iy + 1.0, iz), env_hash(ix + 1.0, iy + 1.0, iz), ux)
-    let c = mixf(env_hash(ix, iy, iz + 1.0), env_hash(ix + 1.0, iy, iz + 1.0), ux)
-    let e = mixf(env_hash(ix, iy + 1.0, iz + 1.0), env_hash(ix + 1.0, iy + 1.0, iz + 1.0), ux)
-    return mixf(mixf(a, b, uy), mixf(c, e, uy), uz)
-}
-
-fn env_fbm(x: f32, y: f32, z: f32) f32 {
-    return (env_noise(x, y, z) * 0.57 + env_noise(x * 2.03 + 1.7, y * 2.03 - 0.9, z * 2.03 + 3.1) * 0.29 + env_noise(x * 4.1 - 2.3, y * 4.1 + 0.4, z * 4.1 - 1.3) * 0.14)
+// The concrete varies across a 2D slab. Keep the three original
+// wavelengths, with a different phase on each octave.
+fn wh_slab_noise(x: f32, z: f32) f32 {
+    let coarse = storm_noise(x + 4.0, z - 3.7)
+    let medium = storm_noise(x * 2.03 + 1.7, z * 2.03 - 0.9)
+    let fine = storm_noise(x * 4.1 - 2.3, z * 4.1 + 0.4)
+    return coarse * 0.57 + medium * 0.29 + fine * 0.14
 }
 
 // Warehouse room, in room space (the view rotated by WH_TURN): the eye at
@@ -521,33 +502,24 @@ fn wh_wall(p: float3, d: float3, xwall: bool, t: f32) float3 {
     return wh_wall_lit(p, d, xwall, albedo, n, texel.w)
 }
 
-// What a ray from room point p along r sees, coarsely: a flat-shaded wall or
-// the cloudless sky. One sample of the floor's glossy reflection.
-fn wh_trace(p: float3, r: float3) float3 {
-    let tx: f32 = 1000000.0
-    if r.x > 0.0001 {
-        tx = (WH_X1 - p.x) / r.x
+// One set of inverse distances per floor pixel for all eight rays.
+// Max of inverse distances selects the first plane. Only a wall hit
+// needs the reciprocal to recover the position along the ray.
+fn wh_planes(p: float3) float4 {
+    return float4 {
+        1.0 / maxf(p.x - WH_X0, 0.00001), 1.0 / maxf(WH_X1 - p.x, 0.00001),
+        1.0 / maxf(p.z - WH_Z0, 0.00001), 1.0 / maxf(WH_Z1 - p.z, 0.00001)
     }
-    if r.x < -0.0001 {
-        tx = (WH_X0 - p.x) / r.x
-    }
-    let tz: f32 = 1000000.0
-    if r.z > 0.0001 {
-        tz = (WH_Z1 - p.z) / r.z
-    }
-    if r.z < -0.0001 {
-        tz = (WH_Z0 - p.z) / r.z
-    }
-    let tw = minf(tx, tz)
-    let y = p.y + r.y * tw
-    if y > WH_TOP {
-        return wh_sky_plain(r)
-    }
-    // The mean albedo and roughness of the concrete: blur leaves no texture
-    // to see.
-    return wh_wall_lit(float3 {
-        p.x + r.x * tw, y, p.z + r.z * tw
-    }, r, tx < tz, 0.56, wh_wall_normal(r, tx < tz), 0.82)
+}
+
+fn wh_trace(p: float3, r: float3, plane: float4) float3 {
+    let ix = maxf((0.0 - r.x) * plane.x, r.x * plane.y)
+    let iz = maxf((0.0 - r.z) * plane.z, r.z * plane.w)
+    let inv = maxf(ix, iz)
+    if r.y > inv * (WH_TOP - p.y) { return wh_sky_plain(r) }
+    let t = 1.0 / inv
+    let hit = float3 { p.x + r.x * t, p.y + r.y * t, p.z + r.z * t }
+    return wh_wall_lit(hit, r, ix > iz, 0.56, wh_wall_normal(r, ix > iz), 0.82)
 }
 
 // Slope (dh/dx, dh/dz) of one wave of the floor's height field: amplitude
@@ -625,26 +597,53 @@ lit WH_FLOOR_ROUGH: f32 = 0.83
 lit WH_FLOOR_ROUGH_CONTRAST: f32 = 3.0
 lit WH_FLOOR_CAVITY: f32 = 0.5
 
+// The cone's basis already includes the per-pixel rotation and spread.
+// Constant offsets keep every tap independent.
+fn wh_tap(p: float3, r: float3, plane: float4, u: float3, v: float3, a: f32, b: f32) float3 {
+    let dir = float3 {
+        r.x + u.x * a + v.x * b,
+        maxf(absf(r.y + u.y * a + v.y * b), 0.002),
+        r.z + u.z * a + v.z * b
+    }
+    return wh_trace(p, dir, plane)
+}
+
 fn wh_glossy(p: float3, r: float3, spin: f32, spread: f32) float3 {
     let tl = sqrt(r.x * r.x + r.z * r.z) as f32
-    let t1 = float3 {
-        r.z / tl, 0.0, 0.0 - r.x / tl
+    let tx: f32 = 1.0
+    let tz: f32 = 0.0
+    if tl > 0.00001 {
+        tx = r.z / tl
+        tz = 0.0 - r.x / tl
     }
-    let t2 = float3 {
-        r.y * t1.z - r.z * t1.y, r.z * t1.x - r.x * t1.z, r.x * t1.y - r.y * t1.x
-    }
-    let sum = env_rgb(0.0, 0.0, 0.0)
-    for i in 0 to WH_GLOSS_SAMPLES {
-        let angle = i as f32 * 2.3999632 + spin
-        let radius = sqrt((i as f32 + 0.5) / WH_GLOSS_SAMPLES as f32) as f32 * spread
-        let ca = cos(angle) as f32 * radius
-        let sa = sin(angle) as f32 * radius
-        let dir = float3 {
-            r.x + t1.x * ca + t2.x * sa, maxf(absf(r.y + t1.y * ca + t2.y * sa), 0.002), r.z + t1.z * ca + t2.z * sa
-        }
-        sum = env_add(sum, wh_trace(p, dir))
-    }
+    let c = cos(spin) as f32 * spread
+    let s = sin(spin) as f32 * spread
+    let u = float3 { tx * c + r.y * tz * s, tl * s, tz * c - r.y * tx * s }
+    let v = float3 { r.y * tz * c - tx * s, tl * c, 0.0 - tz * s - r.y * tx * c }
+    let plane = wh_planes(p)
+    // sqrt((i + 0.5) / 8) * (cos, sin)(i * 2.3999632)
+    let sum = wh_tap(p, r, plane, u, v, 0.250000000, 0.000000000)
+    sum = env_add(sum, wh_tap(p, r, plane, u, v, -0.319290081, 0.292495887))
+    sum = env_add(sum, wh_tap(p, r, plane, u, v, 0.048872433, -0.556876544))
+    sum = env_add(sum, wh_tap(p, r, plane, u, v, 0.402444525, 0.524917521))
+    sum = env_add(sum, wh_tap(p, r, plane, u, v, -0.738535130, -0.130636375))
+    sum = env_add(sum, wh_tap(p, r, plane, u, v, 0.699604866, -0.445031495))
+    sum = env_add(sum, wh_tap(p, r, plane, u, v, -0.234004003, 0.870483846))
+    sum = env_add(sum, wh_tap(p, r, plane, u, v, -0.446271487, -0.859268154))
     return env_scale3(sum, 1.0 / WH_GLOSS_SAMPLES as f32)
+}
+
+// The sun's GGX highlight uses alpha = roughness squared.
+fn wh_floor_highlight(d: float3, n: float3, sun: float3, rough: f32, cv: f32) f32 {
+    let hx = sun.x - d.x
+    let hy = sun.y - d.y
+    let hz = sun.z - d.z
+    let hl = sqrt(hx * hx + hy * hy + hz * hz) as f32
+    let ndh = maxf((n.x * hx + n.y * hy + n.z * hz) / hl, 0.0)
+    let a2 = rough * rough * rough * rough
+    let q = ndh * ndh * (a2 - 1.0) + 1.0
+    let ggx = a2 / (PI * q * q)
+    return minf(ggx * wh_fresnel((sun.x * hx + sun.y * hy + sun.z * hz) / hl) * 0.25 / maxf(cv, 0.15), 3.0)
 }
 
 // Honed concrete slab: diffuse grey with saw-cut joints every 2.4 m, the textured normal
@@ -689,7 +688,7 @@ fn wh_floor(d: float3, t: f32, spin: f32) float3 {
     let jx = env_fract(p.x / 2.4)
     let jz = env_fract(p.z / 2.4)
     let joint = 1.0 - env_smooth(0.0, width, minf(minf(jx, 1.0 - jx), minf(jz, 1.0 - jz)) * 2.4)
-    let albedo = (0.43 + (env_fbm(p.x * 0.22, p.z * 0.22, 4.0) - 0.5) * 0.10) * (1.0 - 0.35 * joint) * grain
+    let albedo = (0.43 + (wh_slab_noise(p.x * 0.22, p.z * 0.22) - 0.5) * 0.10) * (1.0 - 0.35 * joint) * grain
     let wall = minf(minf(p.x - WH_X0, WH_X1 - p.x), minf(p.z - WH_Z0, WH_Z1 - p.z))
     let ao = 0.55 + 0.45 * env_smooth(0.0, 3.0, wall)
     let sunlit = wh_sunlight(p)
@@ -703,16 +702,7 @@ fn wh_floor(d: float3, t: f32, spin: f32) float3 {
     }
     // Roughness widens and dulls the reflection; so do the joints.
     col = env_add(col, env_scale3(wh_glossy(p, r, spin, WH_GLOSS_SPREAD * rough / 0.5), f * (1.0 - 0.55 * rough) * (1.0 - 0.6 * joint)))
-    // GGX highlight of the sun: alpha = roughness squared.
-    let hx = sun.x - d.x
-    let hy = sun.y - d.y
-    let hz = sun.z - d.z
-    let hl = sqrt(hx * hx + hy * hy + hz * hz) as f32
-    let ndh = maxf((n.x * hx + n.y * hy + n.z * hz) / hl, 0.0)
-    let a2 = rough * rough * rough * rough
-    let q = ndh * ndh * (a2 - 1.0) + 1.0
-    let ggx = a2 / (PI * q * q)
-    let spec = minf(ggx * wh_fresnel((sun.x * hx + sun.y * hy + sun.z * hz) / hl) * 0.25 / maxf(cv, 0.15), 3.0)
+    let spec = wh_floor_highlight(d, n, sun, rough, cv)
     return env_add(col, env_scale3(env_rgb(1.0, 0.95, 0.86), spec * sunlit * maxf(dot3(n, sun), 0.0)))
 }
 
@@ -792,7 +782,7 @@ fn wh_floor_preview(d: float3, t: f32) float3 {
     let f = wh_fresnel(cv)
     let col = env_scale3(wh_diffuse(albedo, sun.y, sunlit, ao), 1.0 - f)
     let r = float3 { d.x, maxf(absf(d.y), 0.002), d.z }
-    col = env_add(col, env_scale3(wh_trace(p, r), f * (1.0 - 0.55 * WH_FLOOR_ROUGH) * (1.0 - 0.6 * joint)))
+    col = env_add(col, env_scale3(wh_trace(p, r, wh_planes(p)), f * (1.0 - 0.55 * WH_FLOOR_ROUGH) * (1.0 - 0.6 * joint)))
     let hx = sun.x - d.x
     let hy = sun.y - d.y
     let hz = sun.z - d.z

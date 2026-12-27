@@ -1,7 +1,7 @@
 use gpu
 use io
-let g_root = [f32](52)
-lit ROOT_BYTES = 208
+let g_root = [f32](60)
+lit ROOT_BYTES = 240
 let g_quad_shader: u32 = 0
 let g_env_preview_shader: u32 = 0
 // Warehouse floor normal (RGB) and roughness (A); baked lazily on the GPU.
@@ -256,26 +256,40 @@ fn ensure_storm_resources() bool {
     return g_storm_resources_ready
 }
 
+// The camera and culling planes stay constant across all frame passes.
+// Cache the two rotation pairs, lens scale and frustum lengths once.
 fn root_camera() {
+    let root = g_root
+    let yaw = g_yaw
+    let pitch = g_pitch
+    let basis = camera_rotation(yaw, pitch)
     let tangent = tan(g_fov * 0.5) as f32
     let aspect = g_frame_w / maxf(g_frame_h, 1.0)
-    g_root[16] = g_yaw
-    g_root[17] = g_pitch
-    g_root[18] = tangent
-    g_root[19] = aspect
-    g_root[32] = g_frame_w
-    g_root[33] = g_frame_h
-    g_root[35] = g_elapsed
-    g_root[48] = active_camera_d(tangent, aspect)
-    g_root[49] = 0.0
-    g_root[50] = 0.0
-    g_root[51] = 0.0
+    root[16] = yaw
+    root[17] = pitch
+    root[18] = tangent
+    root[19] = aspect
+    root[32] = g_frame_w
+    root[33] = g_frame_h
+    root[35] = g_elapsed
+    root[48] = active_camera_d(tangent, aspect)
+    root[49] = 0.0
+    root[50] = 0.0
+    root[51] = 0.0
     if g_environment == 2 || g_environment_previous == 2 {
-        let sf = wh_sun_flare_params(g_yaw, g_pitch, tangent, aspect, g_root[48], g_elapsed)
-        g_root[49] = sf.x
-        g_root[50] = sf.y
-        g_root[51] = sf.z
+        let sf = wh_sun_flare_params(yaw, pitch, tangent, aspect, root[48], g_elapsed)
+        root[49] = sf.x
+        root[50] = sf.y
+        root[51] = sf.z
     }
+    root[52] = basis.x
+    root[53] = basis.y
+    root[54] = basis.z
+    root[55] = basis.w
+    root[56] = camera_panini_scale(tangent, aspect, root[48])
+    let tan_x = tangent * aspect
+    root[57] = sqrt(1.0 + tan_x * tan_x) as f32
+    root[58] = sqrt(1.0 + tangent * tangent) as f32
 }
 
 fn draw_space(width: f32, height: f32, a: f32, e: f32, radius: f32, wpp: f32, bend: f32, screen: bool, nearest: bool) {
@@ -309,61 +323,68 @@ fn lean_space(x: f32, y: f32, width: f32, height: f32, scale: f32, pivot_x: f32,
     g_lean_pivot_y = pivot_y
 }
 
-fn draw_quad(mode: i32, texture: u32, x: f32, y: f32, width: f32, height: f32, radius: f32, rgba: float4, thickness: f32, uv: float4) {
-    g_root[0] = texture as f32
-    g_root[3] = mode as f32
-    g_root[4] = x + width * 0.5
-    g_root[5] = y + height * 0.5
-    g_root[6] = width
-    g_root[7] = height
-    g_root[8] = g_author_w
-    g_root[9] = g_author_h
-    g_root[10] = g_draw_wpp
-    g_root[11] = g_draw_curve
-    g_root[12] = g_draw_a
-    g_root[13] = g_draw_e
-    g_root[14] = g_draw_r
-    g_root[15] = radius
-    g_root[20] = rgba.x
-    g_root[21] = rgba.y
-    g_root[22] = rgba.z
-    g_root[23] = rgba.w
-    g_root[24] = uv.x
-    g_root[25] = uv.y
-    g_root[26] = uv.z
-    g_root[27] = uv.w
-    g_root[28] = thickness
-    g_root[29] = g_draw_bias
-    if mode == 3 { g_root[29] = g_root[29] + 2.0 }
-    g_root[30] = 0.0
-    if g_draw_screen {
-        g_root[30] = 1.0
+fn quad_projection(root: [f32], width: f32, screen: bool, lean: bool) i32 {
+    root[30] = 0.0
+    if screen {
+        root[30] = 1.0
     }
     let panini: f32 = 0.0
-    if !g_draw_screen && !g_draw_lean {
-        panini = g_root[48]
+    if !screen && !lean {
+        panini = root[48]
     }
     let segments = panel_segments(width * g_draw_wpp, g_draw_r, g_draw_curve, panini)
-    g_root[31] = segments as f32
-    g_root[36] = 0.0
-    if g_draw_lean {
-        g_root[36] = 1.0
+    root[31] = segments as f32
+    root[36] = 0.0
+    if lean {
+        root[36] = 1.0
     }
-    g_root[37] = g_lean_x
-    g_root[38] = g_lean_y
-    g_root[39] = g_lean_w
-    g_root[40] = g_lean_h
-    g_root[41] = g_lean_scale
-    g_root[42] = g_lean_pivot_x
-    g_root[43] = g_lean_pivot_y
-    g_root[44] = -1.0
+    root[37] = g_lean_x
+    root[38] = g_lean_y
+    root[39] = g_lean_w
+    root[40] = g_lean_h
+    root[41] = g_lean_scale
+    root[42] = g_lean_pivot_x
+    root[43] = g_lean_pivot_y
+    root[44] = -1.0
     if g_shape_addr != 0 {
-        g_root[44] = g_draw_panel as f32
+        root[44] = g_draw_panel as f32
     }
-    g_root[34] = 0.0
+    root[34] = 0.0
     if g_draw_nearest {
-        g_root[34] = 1.0
+        root[34] = 1.0
     }
+    return segments
+}
+
+fn draw_quad(mode: i32, texture: u32, x: f32, y: f32, width: f32, height: f32, radius: f32, rgba: float4, thickness: f32, uv: float4) {
+    let root = g_root
+    root[0] = texture as f32
+    root[3] = mode as f32
+    root[4] = x + width * 0.5
+    root[5] = y + height * 0.5
+    root[6] = width
+    root[7] = height
+    root[8] = g_author_w
+    root[9] = g_author_h
+    root[10] = g_draw_wpp
+    root[11] = g_draw_curve
+    root[12] = g_draw_a
+    root[13] = g_draw_e
+    root[14] = g_draw_r
+    root[15] = radius
+    root[20] = rgba.x
+    root[21] = rgba.y
+    root[22] = rgba.z
+    root[23] = rgba.w
+    root[24] = uv.x
+    root[25] = uv.y
+    root[26] = uv.z
+    root[27] = uv.w
+    root[28] = thickness
+    root[29] = g_draw_bias
+    if mode == 3 { root[29] = root[29] + 2.0 }
+    let screen = g_draw_screen
+    let segments = quad_projection(root, width, screen, g_draw_lean)
     let shader = g_quad_shader
     if mode == 6 {
         shader = ensure_env_preview_shader()
@@ -375,7 +396,7 @@ fn draw_quad(mode: i32, texture: u32, x: f32, y: f32, width: f32, height: f32, r
     if g_shape_addr != 0 {
         gpu_set_storage_at(0, g_shape_addr)
     }
-    if g_draw_screen {
+    if screen {
         gpu_set_state(g_flat_state)
     } else {
         if g_draw_shadow {
@@ -384,7 +405,7 @@ fn draw_quad(mode: i32, texture: u32, x: f32, y: f32, width: f32, height: f32, r
             gpu_set_state(g_scene_state)
         }
     }
-    gpu_set_root_data(g_root, ROOT_BYTES)
+    gpu_set_root_data(root, ROOT_BYTES)
     gpu_draw_vertices(0, segments * 6, 1)
 }
 
@@ -679,14 +700,109 @@ fn step_pipeline_prewarm() {
     }
 }
 
+fn prepare_storm_background(grass: f32) bool {
+    if grass <= 0.0 || !ensure_storm_resources() { return false }
+    if !g_storm_noise_ready {
+        g_storm_noise_ready = true
+        gpu_pass_begin("storm noise bake", g_storm_noise_tex, 0u, 0u, 0u, 0u, GPU_LOAD_DONTCARE, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
+        gpu_set_viewport(0, 0, 513, 513)
+        gpu_set_shader(g_storm_noise_shader)
+        gpu_set_state(g_opaque_flat_state)
+        gpu_draw_vertices(0, 3, 1)
+        gpu_pass_end()
+    }
+    storm_grass_prepare()
+    if grass < 0.999 {
+        let storm_bg = ensure_storm_bg_target()
+        if storm_bg != 0u {
+            gpu_pass_begin("storm meadow background", storm_bg, 0u, 0u, 0u, 0u, GPU_LOAD_DONTCARE, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
+            gpu_set_viewport(0, 0, g_half_w, g_half_h)
+            g_root[0] = g_storm_noise_tex as f32
+            gpu_set_shader(g_storm_bg_shader)
+            gpu_set_state(g_opaque_flat_state)
+            gpu_set_root_data(g_root, ROOT_BYTES)
+            gpu_draw_vertices(0, 3, 1)
+            gpu_pass_end()
+        }
+    }
+    return true
+}
+
+fn draw_storm_background(root: [f32]) {
+    draw_storm_grass(1.0)
+    draw_storm_terrain()
+    root[0] = g_storm_noise_tex as f32
+    root[1] = g_wall_texture as f32
+    root[2] = g_target_h as f32
+    gpu_set_shader(g_storm_sky_shader)
+    gpu_set_state(g_bg_depth_state)
+    gpu_set_root_data(root, ROOT_BYTES)
+    gpu_draw_vertices(0, 3, 1)
+}
+
+fn draw_environment_background(root: [f32], current: i32, previous: i32, blend: f32, grass: f32, dot_alpha: f32, grey: f32) {
+    root[0] = g_floor_texture as f32
+    root[44] = current as f32
+    root[45] = previous as f32
+    root[46] = blend
+    if grass > 0.0 {
+        let other = current
+        if other == ENVIRONMENT_STORM_MEADOW {
+            other = previous
+        }
+        root[44] = other as f32
+        root[46] = 1.0
+    }
+    // Dot grey, crossfading with the background.
+    root[47] = grey
+    root[3] = dot_alpha
+    let bg_shader = g_background_shader
+    if current == 2 || previous == 2 {
+        let wh_bg = ensure_warehouse_bg_shader()
+        if wh_bg != 0u {
+            bg_shader = wh_bg
+        }
+    }
+    gpu_set_shader(bg_shader)
+    gpu_set_state(g_flat_state)
+    gpu_set_root_data(root, ROOT_BYTES)
+    gpu_draw_vertices(0, 3, 1)
+}
+
+fn blend_storm_background(root: [f32], grass: f32) {
+    let storm_bg = ensure_storm_bg_target()
+    if storm_bg != 0u {
+        root[0] = storm_bg as f32
+        root[3] = grass
+        gpu_set_shader(g_storm_blit_blend_shader)
+        gpu_set_state(g_flat_state)
+        gpu_set_root_data(root, ROOT_BYTES)
+        gpu_draw_vertices(0, 3, 1)
+    }
+    draw_storm_grass(grass)
+}
+
+fn draw_background_dots(root: [f32], dot_alpha: f32, grey: f32) {
+    if dot_alpha > 0.01 && ensure_dot_shader() {
+        root[3] = dot_alpha
+        root[47] = grey
+        gpu_set_shader(g_dot_shader)
+        gpu_set_state(g_scene_state)
+        gpu_set_root_data(root, ROOT_BYTES)
+        gpu_draw_vertices(0, DOT_COUNT as i32 * 6, 1)
+    }
+}
+
 fn render_begin() {
     root_camera()
     let blend = ease(g_environment_blend)
+    let current = g_environment
+    let previous = g_environment_previous
     let grass: f32 = 0.0
-    if g_environment == ENVIRONMENT_STORM_MEADOW {
+    if current == ENVIRONMENT_STORM_MEADOW {
         grass = blend
     }
-    if g_environment_previous == ENVIRONMENT_STORM_MEADOW {
+    if previous == ENVIRONMENT_STORM_MEADOW {
         grass = grass + 1.0 - blend
     }
     // At 120 Hz use the native drawable for the meadow, including crossfades.
@@ -696,110 +812,32 @@ fn render_begin() {
     }
     render_targets((g_frame_w * scale) as i32, (g_frame_h * scale) as i32)
     step_pipeline_prewarm()
-    let need_warehouse = g_environment == 2 || g_environment_previous == 2
+    let need_warehouse = current == 2 || previous == 2
     if need_warehouse {
         warehouse_step_textures()
     }
-    let storm_ok = false
-    if grass > 0.0 {
-        storm_ok = ensure_storm_resources()
-    }
-    if storm_ok {
-        if !g_storm_noise_ready {
-            g_storm_noise_ready = true
-            gpu_pass_begin("storm noise bake", g_storm_noise_tex, 0u, 0u, 0u, 0u, GPU_LOAD_DONTCARE, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
-            gpu_set_viewport(0, 0, 513, 513)
-            gpu_set_shader(g_storm_noise_shader)
-            gpu_set_state(g_opaque_flat_state)
-            gpu_draw_vertices(0, 3, 1)
-            gpu_pass_end()
-        }
-        storm_grass_prepare()
-        if grass < 0.999 {
-            let storm_bg = ensure_storm_bg_target()
-            if storm_bg != 0u {
-                gpu_pass_begin("storm meadow background", storm_bg, 0u, 0u, 0u, 0u, GPU_LOAD_DONTCARE, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
-                gpu_set_viewport(0, 0, g_half_w, g_half_h)
-                g_root[0] = g_storm_noise_tex as f32
-                gpu_set_shader(g_storm_bg_shader)
-                gpu_set_state(g_opaque_flat_state)
-                gpu_set_root_data(g_root, ROOT_BYTES)
-                gpu_draw_vertices(0, 3, 1)
-                gpu_pass_end()
-            }
-        }
-    }
+    let storm_ok = prepare_storm_background(grass)
+    let root = g_root
     gpu_pass_begin("vision live window dome", g_scene_color, 0u, 0u, 0u, g_scene_depth, 0u, 0.012, 0.012, 0.012, 1.0, GPU_DEPTH_CLEAR)
     gpu_set_viewport(0, 0, g_target_w, g_target_h)
     // Root words 0 and 1 bind the texture and mask maps: the warehouse floor
     // and wall. No draw_quad call rewrites word 1, so the launcher's previews
     // keep the wall too.
-    g_root[1] = g_wall_texture as f32
-    g_root[2] = g_target_h as f32
-    let dot_alpha = mixf(environment_dot_alpha(g_environment_previous), environment_dot_alpha(g_environment), blend)
+    root[1] = g_wall_texture as f32
+    root[2] = g_target_h as f32
     if grass >= 0.999 && storm_ok {
-        draw_storm_grass(1.0)
-        draw_storm_terrain()
-        g_root[0] = g_storm_noise_tex as f32
-        g_root[1] = g_wall_texture as f32
-        g_root[2] = g_target_h as f32
-        gpu_set_shader(g_storm_sky_shader)
-        gpu_set_state(g_bg_depth_state)
-        gpu_set_root_data(g_root, ROOT_BYTES)
-        gpu_draw_vertices(0, 3, 1)
-    } else {
-        g_root[0] = g_floor_texture as f32
-        g_root[44] = g_environment as f32
-        g_root[45] = g_environment_previous as f32
-        g_root[46] = blend
-        if grass > 0.0 {
-            let other = g_environment
-            if other == ENVIRONMENT_STORM_MEADOW {
-                other = g_environment_previous
-            }
-            g_root[44] = other as f32
-            g_root[46] = 1.0
-        }
-        // Dot grey, crossfading with the background.
-        g_root[47] = mixf(environment_dot(g_environment_previous), environment_dot(g_environment), blend)
-        g_root[3] = dot_alpha
-        let bg_shader = g_background_shader
-        if g_environment == 2 || g_environment_previous == 2 {
-            let wh_bg = ensure_warehouse_bg_shader()
-            if wh_bg != 0u {
-                bg_shader = wh_bg
-            }
-        }
-        gpu_set_shader(bg_shader)
-        gpu_set_state(g_flat_state)
-        gpu_set_root_data(g_root, ROOT_BYTES)
-        gpu_draw_vertices(0, 3, 1)
-        if storm_ok {
-            let storm_bg = ensure_storm_bg_target()
-            if storm_bg != 0u {
-                g_root[0] = storm_bg as f32
-                g_root[3] = grass
-                gpu_set_shader(g_storm_blit_blend_shader)
-                gpu_set_state(g_flat_state)
-                gpu_set_root_data(g_root, ROOT_BYTES)
-                gpu_draw_vertices(0, 3, 1)
-            }
-            draw_storm_grass(grass)
-        }
-        if dot_alpha > 0.01 && ensure_dot_shader() {
-            g_root[3] = dot_alpha
-            g_root[47] = mixf(environment_dot(g_environment_previous), environment_dot(g_environment), blend)
-            gpu_set_shader(g_dot_shader)
-            gpu_set_state(g_scene_state)
-            gpu_set_root_data(g_root, ROOT_BYTES)
-            gpu_draw_vertices(0, DOT_COUNT as i32 * 6, 1)
-        }
+        draw_storm_background(root)
+        return
     }
+    let alpha = mixf(environment_dot_alpha(previous), environment_dot_alpha(current), blend)
+    let grey = mixf(environment_dot(previous), environment_dot(current), blend)
+    draw_environment_background(root, current, previous, blend, grass, alpha, grey)
+    if storm_ok { blend_storm_background(root, grass) }
+    draw_background_dots(root, alpha, grey)
 }
 
 fn render_resolve() {
     gpu_pass_end()
-    root_camera()
     g_root[0] = g_scene_color as f32
     g_root[4] = g_focus_u
     g_root[5] = g_focus_v

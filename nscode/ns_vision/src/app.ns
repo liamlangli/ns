@@ -334,6 +334,89 @@ fn draw_ios_home_pill(v: ref view) {
     centered_label("Home", r.x + r.z * 0.5, r.y + (r.w - label_size) * 0.5 - 1.0 * ui, label_size, panel_ink(0.96, 0.98))
 }
 
+fn hud_touch_guide(ui: f32, margin_x: f32, margin_y: f32) {
+    let width = 228.0 * ui
+    let height = 88.0 * ui
+    let x = margin_x + width * 0.5
+    let y = g_frame_h - margin_y - height * 0.5
+    let heat = hud_heat(x, y, width, height, ui)
+    let alpha = 0.56 + 0.44 * heat
+    lean_space(x, y, width, height, 0.86 + 0.34 * heat, -0.5, -0.5)
+    hud_text("Gestures", 12.0 * ui, 18.0 * ui, 10.0 * ui, 0.62, 0.90 * alpha, ui)
+    let keys = split_lines("1-finger\n2-finger\nPinch")
+    let names = split_lines("Move on dome\nMove forward / back\nZoom camera")
+    for i in 0 to keys.len {
+        let row = (38.0 + 19.0 * i as f32) * ui
+        hud_text(keys[i], 12.0 * ui, row, 11.5 * ui, 0.96, 0.98 * alpha, ui)
+        hud_text(names[i], 76.0 * ui, row, 11.0 * ui, 0.66, 0.95 * alpha, ui)
+    }
+}
+
+fn hud_keyboard_guide(ui: f32, margin_x: f32, margin_y: f32) {
+    let width = 320.0 * ui
+    let height = 251.0 * ui
+    let x = margin_x + width * 0.5
+    let y = g_frame_h - margin_y - height * 0.5
+    let heat = hud_heat(x, y, width, height, ui)
+    let alpha = 0.5 + 0.5 * heat
+    lean_space(x, y, width, height, 0.86 + 0.34 * heat, -0.5, -0.5)
+    hud_text("Shortcuts", 18.0 * ui, 24.0 * ui, 12.0 * ui, 0.62, 0.90 * alpha, ui)
+    let keys = split_lines("Alt+E\nAlt+B\nCmd+L\nEsc\nAlt+W\nAlt+Q\nLeft drag\nRight drag")
+    let names = split_lines("Programs\nBackground\nOpen NS page\nSettings\nHide / restore\nQuit\nMove on dome\nMove forward / back")
+    for i in 0 to keys.len {
+        let row = (50.0 + 25.0 * i as f32) * ui
+        hud_text(keys[i], 18.0 * ui, row, 15.0 * ui, 0.96, 0.98 * alpha, ui)
+        hud_text(names[i], 120.0 * ui, row, 14.0 * ui, 0.66, 0.95 * alpha, ui)
+    }
+}
+
+fn hud_compact_clock(ui: f32, margin_x: f32, margin_y: f32) {
+    let width = 148.0 * ui
+    let height = 68.0 * ui
+    let x = g_frame_w - margin_x - width * 0.5
+    let y = g_frame_h - margin_y - height * 0.5
+    let heat = hud_heat(x, y, width, height, ui)
+    let alpha = 0.56 + 0.44 * heat
+    lean_space(x, y, width, height, 0.86 + 0.34 * heat, 0.5, -0.5)
+    let right = (148.0 - 12.0) * ui
+    let time = os_time_string()
+    hud_text(time, right - text_width(time, 22.0 * ui), 32.0 * ui, 22.0 * ui, 0.98, 0.99 * alpha, ui)
+    let date = os_locale_date_string()
+    hud_text(date, right - text_width(date, 10.5 * ui), 52.0 * ui, 10.5 * ui, 0.66, 0.95 * alpha, ui)
+}
+
+fn hud_desktop_clock(ui: f32, margin_x: f32, margin_y: f32) {
+    let width = 260.0 * ui
+    let height = 96.0 * ui
+    let x = g_frame_w - margin_x - width * 0.5
+    let y = g_frame_h - margin_y - height * 0.5
+    let heat = hud_heat(x, y, width, height, ui)
+    let alpha = 0.5 + 0.5 * heat
+    lean_space(x, y, width, height, 0.86 + 0.34 * heat, 0.5, -0.5)
+    let right = (260.0 - 18.0) * ui
+    let time = os_time_string()
+    hud_text(time, right - text_width(time, 36.0 * ui), 46.0 * ui, 36.0 * ui, 0.98, 0.99 * alpha, ui)
+    let date = os_locale_date_string()
+    hud_text(date, right - text_width(date, 13.0 * ui), 76.0 * ui, 13.0 * ui, 0.66, 0.95 * alpha, ui)
+}
+
+fn hud_caption(v: ref view, scale: f32) {
+    let left_inset = view_titlebar_inset_left(v) as f32 * scale
+    let right_inset = view_titlebar_inset_right(v) as f32 * scale
+    let tb_h = view_titlebar_height(v) as f32 * scale
+    let label_x: f32 = 28.0
+    if left_inset > 0.0 && left_inset > label_x { label_x = left_inset }
+    let label_y: f32 = 22.0
+    let label_size: f32 = 12.0 * scale
+    if tb_h > 0.0 {
+        label_y = (tb_h - label_size) * 0.5
+    }
+    label(`NS VISION   /   {panel_ready_count()} windows`, label_x, label_y, label_size, ink(0.64, 0.65))
+    if right_inset > 0.0 && tb_h > 0.0 {
+        draw_caption_buttons(v, right_inset, tb_h, scale)
+    }
+}
+
 fn draw_hud(v: ref view) {
     let is_ios = os_platform() == OS_PLATFORM_IOS
     let scale = g_frame_w / maxf(v.width as f32, 1.0)
@@ -346,87 +429,24 @@ fn draw_hud(v: ref view) {
         margin_x = 18.0 * ui
         margin_y = maxf(v.safe_area_bottom as f32 * scale, 16.0 * ui) + 10.0 * ui
     }
-    if g_hud_guide && g_launcher_mode == 0 {
-        if is_ios {
-            let width = 228.0 * ui
-            let height = 88.0 * ui
-            let x = margin_x + width * 0.5
-            let y = g_frame_h - margin_y - height * 0.5
-            let heat = hud_heat(x, y, width, height, ui)
-            let alpha = 0.56 + 0.44 * heat
-            lean_space(x, y, width, height, 0.86 + 0.34 * heat, -0.5, -0.5)
-            hud_text("Gestures", 12.0 * ui, 18.0 * ui, 10.0 * ui, 0.62, 0.90 * alpha, ui)
-            let keys = split_lines("1-finger\n2-finger\nPinch")
-            let names = split_lines("Move on dome\nMove forward / back\nZoom camera")
-            for i in 0 to keys.len {
-                let row = (38.0 + 19.0 * i as f32) * ui
-                hud_text(keys[i], 12.0 * ui, row, 11.5 * ui, 0.96, 0.98 * alpha, ui)
-                hud_text(names[i], 76.0 * ui, row, 11.0 * ui, 0.66, 0.95 * alpha, ui)
-            }
-        } else {
-            let width = 320.0 * ui
-            let height = 251.0 * ui
-            let x = margin_x + width * 0.5
-            let y = g_frame_h - margin_y - height * 0.5
-            let heat = hud_heat(x, y, width, height, ui)
-            let alpha = 0.5 + 0.5 * heat
-            lean_space(x, y, width, height, 0.86 + 0.34 * heat, -0.5, -0.5)
-            hud_text("Shortcuts", 18.0 * ui, 24.0 * ui, 12.0 * ui, 0.62, 0.90 * alpha, ui)
-            let keys = split_lines("Alt+E\nAlt+B\nCmd+L\nEsc\nAlt+W\nAlt+Q\nLeft drag\nRight drag")
-            let names = split_lines("Programs\nBackground\nOpen NS page\nSettings\nHide / restore\nQuit\nMove on dome\nMove forward / back")
-            for i in 0 to keys.len {
-                let row = (50.0 + 25.0 * i as f32) * ui
-                hud_text(keys[i], 18.0 * ui, row, 15.0 * ui, 0.96, 0.98 * alpha, ui)
-                hud_text(names[i], 120.0 * ui, row, 14.0 * ui, 0.66, 0.95 * alpha, ui)
+    if g_launcher_mode == 0 {
+        if g_hud_guide {
+            if is_ios {
+                hud_touch_guide(ui, margin_x, margin_y)
+            } else {
+                hud_keyboard_guide(ui, margin_x, margin_y)
             }
         }
-    }
-    if g_hud_clock && g_launcher_mode == 0 {
-        if is_ios {
-            let width = 148.0 * ui
-            let height = 68.0 * ui
-            let x = g_frame_w - margin_x - width * 0.5
-            let y = g_frame_h - margin_y - height * 0.5
-            let heat = hud_heat(x, y, width, height, ui)
-            let alpha = 0.56 + 0.44 * heat
-            lean_space(x, y, width, height, 0.86 + 0.34 * heat, 0.5, -0.5)
-            let right = (148.0 - 12.0) * ui
-            let time = os_time_string()
-            hud_text(time, right - text_width(time, 22.0 * ui), 32.0 * ui, 22.0 * ui, 0.98, 0.99 * alpha, ui)
-            let date = os_locale_date_string()
-            hud_text(date, right - text_width(date, 10.5 * ui), 52.0 * ui, 10.5 * ui, 0.66, 0.95 * alpha, ui)
-        } else {
-            let width = 260.0 * ui
-            let height = 96.0 * ui
-            let x = g_frame_w - margin_x - width * 0.5
-            let y = g_frame_h - margin_y - height * 0.5
-            let heat = hud_heat(x, y, width, height, ui)
-            let alpha = 0.5 + 0.5 * heat
-            lean_space(x, y, width, height, 0.86 + 0.34 * heat, 0.5, -0.5)
-            let right = (260.0 - 18.0) * ui
-            let time = os_time_string()
-            hud_text(time, right - text_width(time, 36.0 * ui), 46.0 * ui, 36.0 * ui, 0.98, 0.99 * alpha, ui)
-            let date = os_locale_date_string()
-            hud_text(date, right - text_width(date, 13.0 * ui), 76.0 * ui, 13.0 * ui, 0.66, 0.95 * alpha, ui)
+        if g_hud_clock {
+            if is_ios {
+                hud_compact_clock(ui, margin_x, margin_y)
+            } else {
+                hud_desktop_clock(ui, margin_x, margin_y)
+            }
         }
     }
     draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
-    if !is_ios {
-        let left_inset = view_titlebar_inset_left(v) as f32 * scale
-        let right_inset = view_titlebar_inset_right(v) as f32 * scale
-        let tb_h = view_titlebar_height(v) as f32 * scale
-        let label_x: f32 = 28.0
-        if left_inset > 0.0 && left_inset > label_x { label_x = left_inset }
-        let label_y: f32 = 22.0
-        let label_size: f32 = 12.0 * scale
-        if tb_h > 0.0 {
-            label_y = (tb_h - label_size) * 0.5
-        }
-        label(`NS VISION   /   {panel_ready_count()} windows`, label_x, label_y, label_size, ink(0.64, 0.65))
-        if right_inset > 0.0 && tb_h > 0.0 {
-            draw_caption_buttons(v, right_inset, tb_h, scale)
-        }
-    }
+    if !is_ios { hud_caption(v, scale) }
     if g_status_until > g_elapsed && g_status.len > 0 {
         let width = text_width(g_status, 15.0) + 40.0
         let toast_y: f32 = 28.0
@@ -585,19 +605,14 @@ fn parse_args() {
     }
 }
 
-fn vision_frame(v: ref view) {
-    if !g_ready {
-        return
-    }
-    let now = os_time()
-    let dt = clampf((now - g_previous_time) as f32, 0.001, 0.1)
-    g_previous_time = now
-    g_elapsed = (now - g_start_time) as f32
-    g_frame_w = maxf(v.framebuffer_width as f32, 1.0)
-    g_frame_h = maxf(v.framebuffer_height as f32, 1.0)
+fn vision_viewport(v: ref view) {
+    let width = maxf(v.framebuffer_width as f32, 1.0)
+    let height = maxf(v.framebuffer_height as f32, 1.0)
+    g_frame_w = width
+    g_frame_h = height
     // view pointer coordinates are in logical points, render roots in pixels.
-    g_mouse_x = v.mouse_x as f32 * g_frame_w / maxf(v.width as f32, 1.0)
-    g_mouse_y = v.mouse_y as f32 * g_frame_h / maxf(v.height as f32, 1.0)
+    g_mouse_x = v.mouse_x as f32 * width / maxf(v.width as f32, 1.0)
+    g_mouse_y = v.mouse_y as f32 * height / maxf(v.height as f32, 1.0)
     if g_windowed {
         view_set_titlebar_height(v, 32.0)
     } else {
@@ -609,19 +624,11 @@ fn vision_frame(v: ref view) {
         set_hidden(v, true)
         notify("Grant the permission in System Settings, then press Alt+W")
     }
-    handle_keys(v)
-    if g_auto_exit > 0.0 && g_elapsed >= g_auto_exit {
-        view_close(v)
-        return
-    }
-    if g_hidden {
-        meadow_audio_update(v, dt)
-        view_input_reset(v)
-        return
-    }
-    meadow_audio_update(v, dt)
-    if g_elapsed - g_refresh_time > 2.0 {
-        g_refresh_time = g_elapsed
+}
+
+fn vision_sync_windows(elapsed: f32) {
+    if elapsed - g_refresh_time > 2.0 {
+        g_refresh_time = elapsed
         if !g_demo {
             desktop_refresh()
         }
@@ -637,38 +644,39 @@ fn vision_frame(v: ref view) {
     if previous_generation != g_generation && g_launcher_mode == 2 {
         background_sync()
     }
+}
+
+fn vision_permission_click(v: ref view) bool {
+    if handle_ios_home_tap(v) { return true }
+    if g_demo || !desktop_supported() || desktop_permission() || panel_ready_count() != 0 { return false }
+    if !v.mouse_pressed || g_launcher_mode != 0 || g_menu { return false }
+    let x = g_frame_w * 0.5 - 132.0
+    let y = g_frame_h * 0.36 + 111.0
+    if g_mouse_x < x || g_mouse_x > x + 264.0 || g_mouse_y < y || g_mouse_y > y + 44.0 { return false }
+    desktop_request_permission()
+    desktop_refresh()
+    set_hidden(v, true)
+    notify("Enable NS Vision in System Settings > Privacy & Security > Screen Recording")
+    return true
+}
+
+fn vision_controls(v: ref view, dt: f32) {
     touch_sync(v)
-    let tangent = tan(g_fov * 0.5) as f32
-    let aspect = g_frame_w / maxf(g_frame_h, 1.0)
-    let ray = camera_ray(g_mouse_x / g_frame_w, g_mouse_y / g_frame_h, g_yaw, g_pitch, tangent, aspect, active_camera_d(tangent, aspect))
-    let permission_click = handle_ios_home_tap(v)
-    if !permission_click && !g_demo && desktop_supported() && !desktop_permission() && panel_ready_count() == 0 && v.mouse_pressed && g_launcher_mode == 0 && !g_menu {
-        let x = g_frame_w * 0.5 - 132.0
-        let y = g_frame_h * 0.36 + 111.0
-        if g_mouse_x >= x && g_mouse_x <= x + 264.0 && g_mouse_y >= y && g_mouse_y <= y + 44.0 {
-            permission_click = true
-            desktop_request_permission()
-            desktop_refresh()
-            set_hidden(v, true)
-            notify("Enable NS Vision in System Settings > Privacy & Security > Screen Recording")
-        }
-    }
-    if !permission_click {
+    if !vision_permission_click(v) {
+        let width = g_frame_w
+        let height = g_frame_h
+        let tangent = tan(g_fov * 0.5) as f32
+        let aspect = width / maxf(height, 1.0)
+        let ray = camera_ray(g_mouse_x / width, g_mouse_y / height, g_yaw, g_pitch, tangent, aspect, active_camera_d(tangent, aspect))
         pointer_input(v, ray, dt)
     }
     update_camera(dt)
-    g_environment_blend = minf(1.0, g_environment_blend + dt * 1.2)
-    g_theme = mixf(environment_theme(g_environment_previous), environment_theme(g_environment), ease(g_environment_blend))
-    let perf = vision_perf_enabled()
-    let t_frame: f64 = 0.0
-    let interval_ms: f64 = 0.0
-    if perf {
-        t_frame = os_time()
-        if g_vision_perf_prev >= 0.0 {
-            interval_ms = (t_frame - g_vision_perf_prev) * 1000.0
-        }
-        g_vision_perf_prev = t_frame
-    }
+    let blend = minf(1.0, g_environment_blend + dt * 1.2)
+    g_environment_blend = blend
+    g_theme = mixf(environment_theme(g_environment_previous), environment_theme(g_environment), ease(blend))
+}
+
+fn vision_draw_scene(v: ref view, now: f64) {
     update_panel_captures()
     scope_panels_tick(v, now)
     upload_panel_shapes()
@@ -680,10 +688,9 @@ fn vision_frame(v: ref view) {
     if g_scope_bar_open {
         draw_scope_bar()
     }
-    let t_after_scene: f64 = 0.0
-    if perf {
-        t_after_scene = os_time()
-    }
+}
+
+fn vision_draw_overlay(v: ref view) {
     render_resolve()
     draw_hud(v)
     draw_empty()
@@ -695,13 +702,116 @@ fn vision_frame(v: ref view) {
         draw_ios_home_pill(v)
     }
     render_end()
+}
+
+fn vision_render(v: ref view, now: f64) {
+    let perf = vision_perf_enabled()
+    let t_frame: f64 = 0.0
+    let interval_ms: f64 = 0.0
+    if perf {
+        t_frame = os_time()
+        if g_vision_perf_prev >= 0.0 {
+            interval_ms = (t_frame - g_vision_perf_prev) * 1000.0
+        }
+        g_vision_perf_prev = t_frame
+    }
+    vision_draw_scene(v, now)
+    let t_after_scene: f64 = 0.0
+    if perf {
+        t_after_scene = os_time()
+    }
+    vision_draw_overlay(v)
     if perf {
         let t_end = os_time()
         vision_perf_record((t_end - t_frame) * 1000.0, (t_after_scene - t_frame) * 1000.0, (t_end - t_after_scene) * 1000.0, interval_ms)
     }
-    g_frames = g_frames + 1
-    touch_end_frame(v)
+}
+
+fn vision_frame(v: ref view) {
+    if !g_ready {
+        return
+    }
+    let now = os_time()
+    let dt = clampf((now - g_previous_time) as f32, 0.001, 0.1)
+    g_previous_time = now
+    let elapsed = (now - g_start_time) as f32
+    g_elapsed = elapsed
+    vision_viewport(v)
+    handle_keys(v)
+    if g_auto_exit > 0.0 && elapsed >= g_auto_exit {
+        view_close(v)
+        return
+    }
+    meadow_audio_update(v, dt)
+    if !g_hidden {
+        vision_sync_windows(elapsed)
+        vision_controls(v, dt)
+        vision_render(v, now)
+        g_frames = g_frames + 1
+        touch_end_frame(v)
+    }
     view_input_reset(v)
+}
+
+fn vision_free_buffers() {
+    if g_shape_buf != 0 {
+        gpu_free(g_shape_buf)
+    }
+    if g_storm_indices != 0 {
+        gpu_free(g_storm_indices)
+    }
+    if g_storm_terrain_indices != 0 {
+        gpu_free(g_storm_terrain_indices)
+    }
+    if g_storm_seeds != 0 {
+        gpu_free(g_storm_seeds)
+    }
+    if g_storm_blades != 0 {
+        gpu_free(g_storm_blades)
+    }
+    if g_storm_args != 0 {
+        gpu_free(g_storm_args)
+    }
+    if g_storm_tiles_buf != 0 {
+        gpu_free(g_storm_tiles_buf)
+    }
+}
+
+fn vision_free_textures() {
+    if g_storm_noise_tex != 0u {
+        gpu_texture_destroy(g_storm_noise_tex)
+    }
+    if g_storm_bg != 0u {
+        gpu_texture_destroy(g_storm_bg)
+    }
+    if g_scene_blur != 0u {
+        gpu_texture_destroy(g_scene_blur)
+    }
+    if g_scene_color != 0u {
+        gpu_texture_destroy(g_scene_color)
+    }
+    if g_scene_depth != 0u {
+        gpu_texture_destroy(g_scene_depth)
+    }
+    if g_font_main.texture != 0u {
+        gpu_texture_destroy(g_font_main.texture)
+    }
+    if g_font_alternate_loaded && g_font_alternate.texture != 0u {
+        gpu_texture_destroy(g_font_alternate.texture)
+    }
+    if g_font_cjk_loaded && g_font_cjk.texture != 0u {
+        gpu_texture_destroy(g_font_cjk.texture)
+    }
+    if g_floor_texture != 0u {
+        gpu_texture_destroy(g_floor_texture)
+    }
+    if g_wall_texture != 0u {
+        gpu_texture_destroy(g_wall_texture)
+    }
+    if g_wh_scratch != 0u {
+        gpu_texture_destroy(g_wh_scratch)
+    }
+    gpu_texture_compress_release_scratch()
 }
 
 fn vision_terminate(v: ref view) {
@@ -727,61 +837,8 @@ fn vision_terminate(v: ref view) {
         }
     }
     if g_ready {
-        if g_shape_buf != 0 {
-            gpu_free(g_shape_buf)
-        }
-        if g_storm_indices != 0 {
-            gpu_free(g_storm_indices)
-        }
-        if g_storm_terrain_indices != 0 {
-            gpu_free(g_storm_terrain_indices)
-        }
-        if g_storm_seeds != 0 {
-            gpu_free(g_storm_seeds)
-        }
-        if g_storm_blades != 0 {
-            gpu_free(g_storm_blades)
-        }
-        if g_storm_args != 0 {
-            gpu_free(g_storm_args)
-        }
-        if g_storm_tiles_buf != 0 {
-            gpu_free(g_storm_tiles_buf)
-        }
-        if g_storm_noise_tex != 0u {
-            gpu_texture_destroy(g_storm_noise_tex)
-        }
-        if g_storm_bg != 0u {
-            gpu_texture_destroy(g_storm_bg)
-        }
-        if g_scene_blur != 0u {
-            gpu_texture_destroy(g_scene_blur)
-        }
-        if g_scene_color != 0u {
-            gpu_texture_destroy(g_scene_color)
-        }
-        if g_scene_depth != 0u {
-            gpu_texture_destroy(g_scene_depth)
-        }
-        if g_font_main.texture != 0u {
-            gpu_texture_destroy(g_font_main.texture)
-        }
-        if g_font_alternate_loaded && g_font_alternate.texture != 0u {
-            gpu_texture_destroy(g_font_alternate.texture)
-        }
-        if g_font_cjk_loaded && g_font_cjk.texture != 0u {
-            gpu_texture_destroy(g_font_cjk.texture)
-        }
-        if g_floor_texture != 0u {
-            gpu_texture_destroy(g_floor_texture)
-        }
-        if g_wall_texture != 0u {
-            gpu_texture_destroy(g_wall_texture)
-        }
-        if g_wh_scratch != 0u {
-            gpu_texture_destroy(g_wh_scratch)
-        }
-        gpu_texture_compress_release_scratch()
+        vision_free_buffers()
+        vision_free_textures()
     }
     print(`ns_vision: {g_frames} frames in {g_elapsed}s\n`)
 }

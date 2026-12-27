@@ -216,26 +216,99 @@ fn menu_pick(ray: float3) {
     }
 }
 
+fn menu_slider_move(slider: i32, t: f32) {
+    if slider == 1 {
+        g_target_fov = mixf(FOV_MIN, camera_fov_max(), t)
+        g_fov = g_target_fov
+    }
+    if slider == 5 {
+        g_curve = t * 60.0 * DEG
+        if g_curve < 0.5 * DEG {
+            g_curve = 0.0
+        }
+        if g_curve > 0.0 {
+            g_last_curve = g_curve
+        }
+    }
+    if slider >= MENU_AUDIO_FIRST && slider < MENU_AUDIO_FIRST + 3 {
+        set_audio_volume(slider - MENU_AUDIO_FIRST, t)
+    }
+}
+
+fn menu_slider_start(row: i32, x: f32) {
+    g_slider = row
+    g_slider_start_x = g_mouse_x
+    // Freeze the screen-space mapping at press; changing FOV cannot feed
+    // back into the value while the menu changes size beneath the cursor.
+    let tangent = tan(g_fov * 0.5) as f32
+    let aspect = g_frame_w / maxf(g_frame_h, 1.0)
+    let sy = camera_panini_scale(tangent, aspect, active_camera_d(tangent, aspect))
+    g_slider_mapping = 2.0 * g_menu_radius * sy / g_frame_h / MENU_WPP
+    g_slider_start_value = clampf((x - 232.0) / 268.0, 0.0, 1.0)
+    if row >= MENU_AUDIO_FIRST {
+        set_audio_volume(row - MENU_AUDIO_FIRST, g_slider_start_value)
+    }
+}
+
+fn menu_button(v: ref view, row: i32, y: f32) bool {
+    if row >= 100 {
+        menu_apply(g_menu_dropdown, row - 100)
+        g_menu_dropdown = -1
+        return true
+    }
+    if g_menu_dropdown >= 0 {
+        g_menu_dropdown = -1
+        return true
+    }
+    if row == 9 {
+        g_menu = false
+        return true
+    }
+    if row >= 12 && row <= 14 && y >= MENU_TAB_Y && y < MENU_TAB_Y + MENU_TAB_H {
+        g_menu_tab = row - 12
+        g_menu_dropdown = -1
+        g_menu_copied = -1
+        return true
+    }
+    if row == 14 || row == 15 {
+        g_menu_copied = row - 14
+        if g_menu_copied == 0 {
+            view_set_clipboard(v, MENU_ABOUT_EMAIL)
+        } else {
+            view_set_clipboard(v, MENU_ABOUT_X_ACCOUNT)
+        }
+        return true
+    }
+    if row == 10 {
+        reset_layout()
+        return true
+    }
+    if row == 11 {
+        if desktop_supported() {
+            view_close(v)
+        } else {
+            g_menu = false
+        }
+        return true
+    }
+    if row == 7 {
+        g_hud_guide = !g_hud_guide
+        save_settings()
+        return true
+    }
+    if row == 8 {
+        g_hud_clock = !g_hud_clock
+        save_settings()
+        return true
+    }
+    return false
+}
+
 fn menu_input(v: ref view) bool {
     if g_slider >= 0 {
         if v.mouse_down {
             let t = clampf(g_slider_start_value + (g_mouse_x - g_slider_start_x) * g_slider_mapping / 268.0, 0.0, 1.0)
-            if g_slider == 1 {
-                g_target_fov = mixf(FOV_MIN, camera_fov_max(), t)
-                g_fov = g_target_fov
-            }
-            if g_slider == 5 {
-                g_curve = t * 60.0 * DEG
-                if g_curve < 0.5 * DEG {
-                    g_curve = 0.0
-                }
-                if g_curve > 0.0 {
-                    g_last_curve = g_curve
-                }
-            }
-            if g_slider >= MENU_AUDIO_FIRST && g_slider < MENU_AUDIO_FIRST + 3 {
-                set_audio_volume(g_slider - MENU_AUDIO_FIRST, t)
-            }
+            menu_slider_move(g_slider, t)
         }
         if v.mouse_released {
             g_slider = -1
@@ -246,73 +319,14 @@ fn menu_input(v: ref view) bool {
     if !v.mouse_pressed || g_menu_hit.w < 0.5 {
         return false
     }
-    if g_menu_hover >= 100 {
-        menu_apply(g_menu_dropdown, g_menu_hover - 100)
-        g_menu_dropdown = -1
+    let row = g_menu_hover
+    if menu_button(v, row, g_menu_hit.y) { return true }
+    if row == 1 || row == 5 || (row >= MENU_AUDIO_FIRST && row < MENU_AUDIO_FIRST + 3) {
+        menu_slider_start(row, g_menu_hit.x)
         return true
     }
-    if g_menu_dropdown >= 0 {
-        g_menu_dropdown = -1
-        return true
-    }
-    if g_menu_hover == 9 {
-        g_menu = false
-        return true
-    }
-    if g_menu_hover >= 12 && g_menu_hover <= 14 && g_menu_hit.y >= MENU_TAB_Y && g_menu_hit.y < MENU_TAB_Y + MENU_TAB_H {
-        g_menu_tab = g_menu_hover - 12
-        g_menu_dropdown = -1
-        g_menu_copied = -1
-        return true
-    }
-    if g_menu_hover == 14 || g_menu_hover == 15 {
-        g_menu_copied = g_menu_hover - 14
-        if g_menu_copied == 0 {
-            view_set_clipboard(v, MENU_ABOUT_EMAIL)
-        } else {
-            view_set_clipboard(v, MENU_ABOUT_X_ACCOUNT)
-        }
-        return true
-    }
-    if g_menu_hover == 10 {
-        reset_layout()
-        return true
-    }
-    if g_menu_hover == 11 {
-        if desktop_supported() {
-            view_close(v)
-        } else {
-            g_menu = false
-        }
-        return true
-    }
-    if g_menu_hover == 7 {
-        g_hud_guide = !g_hud_guide
-        save_settings()
-        return true
-    }
-    if g_menu_hover == 8 {
-        g_hud_clock = !g_hud_clock
-        save_settings()
-        return true
-    }
-    if g_menu_hover == 1 || g_menu_hover == 5 || (g_menu_hover >= MENU_AUDIO_FIRST && g_menu_hover < MENU_AUDIO_FIRST + 3) {
-        g_slider = g_menu_hover
-        g_slider_start_x = g_mouse_x
-        // Freeze the screen-space mapping at press; changing FOV cannot feed
-        // back into the value while the menu changes size beneath the cursor.
-        let tangent = tan(g_fov * 0.5) as f32
-        let aspect = g_frame_w / maxf(g_frame_h, 1.0)
-        let sy = camera_panini_scale(tangent, aspect, active_camera_d(tangent, aspect))
-        g_slider_mapping = 2.0 * g_menu_radius * sy / g_frame_h / MENU_WPP
-        g_slider_start_value = clampf((g_menu_hit.x - 232.0) / 268.0, 0.0, 1.0)
-        if g_slider >= MENU_AUDIO_FIRST {
-            set_audio_volume(g_slider - MENU_AUDIO_FIRST, g_slider_start_value)
-        }
-        return true
-    }
-    if g_menu_hover >= 0 && g_menu_hover < 7 {
-        g_menu_dropdown = g_menu_hover
+    if row >= 0 && row < 7 {
+        g_menu_dropdown = row
         return true
     }
     return false

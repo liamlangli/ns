@@ -254,55 +254,43 @@ fn launcher_app(index: i32) vision_app {
     return g_apps[index]
 }
 
-fn launcher_update(dt: f32) {
-    g_launcher_time = g_launcher_time + dt
-    let scale = launcher_scale()
-    g_launcher_x = (g_mouse_x - g_frame_w * 0.5) / scale + 380.0
-    g_launcher_y = (g_mouse_y - g_frame_h * 0.5) / scale + 350.0
-    g_lens_x = mixf(g_lens_x, g_launcher_x, minf(1.0, dt * 18.0))
-    g_lens_y = mixf(g_lens_y, g_launcher_y, minf(1.0, dt * 18.0))
+fn launcher_update_lens(x: f32, y: f32, dt: f32) {
+    g_lens_x = mixf(g_lens_x, x, minf(1.0, dt * 18.0))
+    g_lens_y = mixf(g_lens_y, y, minf(1.0, dt * 18.0))
     let target: f32 = 0.0
     if launcher_portrait() {
-        if g_launcher_x > 60.0 && g_launcher_x < 700.0 && g_launcher_y > 0.0 && g_launcher_y < 750.0 {
+        if x > 60.0 && x < 700.0 && y > 0.0 && y < 750.0 {
             target = 1.0
         }
-    } else if g_launcher_x > TAB_LEFT - 20.0 && g_launcher_x < 810.0 && g_launcher_y > 0.0 && g_launcher_y < 750.0 {
+    } else if x > TAB_LEFT - 20.0 && x < 810.0 && y > 0.0 && y < 750.0 {
         target = 1.0
     }
     g_lens_strength = mixf(g_lens_strength, target, minf(1.0, dt * 12.0))
-    let count = launcher_count()
-    g_cell_count = count
-    if g_launcher_mode == 1 && g_launcher_view == 0 {
-        g_cell_count = count + 1
-    }
+}
+
+fn launcher_update_tabs(x: f32, y: f32, dt: f32) {
     g_tab_hover = -1
     g_tab_slide = mixf(g_tab_slide, g_launcher_view as f32, minf(1.0, dt * 14.0))
     if g_launcher_mode == 1 {
         for i in 0 to 2 {
             let r = tab_rect(i)
-            if g_launcher_x >= r.x && g_launcher_x <= r.x + r.z && g_launcher_y >= r.y && g_launcher_y <= r.y + r.w {
+            if x >= r.x && x <= r.x + r.z && y >= r.y && y <= r.y + r.w {
                 g_tab_hover = i
             }
         }
     }
-    g_launcher_hover = -1
-    g_drop_cell = -1
-    let pitch: f32 = 52.0 * 1.32
-    if count > 19 {
-        pitch = pitch * 0.72
-    }
-    if (g_launcher_mode == 1 && g_launcher_view == 1) || !desktop_supported() {
-        pitch = pitch * 1.12
-    }
+}
+
+fn launcher_cell_center(cells: i32, count: i32) float2 {
     let cx: f32 = 0.0
     let cy: f32 = 0.0
-    if g_cell_count > 0 && g_cell_count <= 7 {
+    if cells > 0 && cells <= 7 {
         let p0 = launcher_cell_hex(0, count)
         let min_x = p0.x
         let max_x = p0.x
         let min_y = p0.y
         let max_y = p0.y
-        for i in 1 to g_cell_count {
+        for i in 1 to cells {
             let p = launcher_cell_hex(i, count)
             min_x = minf(min_x, p.x)
             max_x = maxf(max_x, p.x)
@@ -312,6 +300,39 @@ fn launcher_update(dt: f32) {
         cx = (min_x + max_x) * 0.5
         cy = (min_y + max_y) * 0.5
     }
+    return float2 { cx, cy }
+}
+
+fn launcher_cell_pose(pos: float3, center: float2, center_y: f32, pitch: f32, base_size: f32, lens: float3, t: f32, count: i32) float4 {
+    let spring = 1.0 + 2.7 * (t - 1.0) * (t - 1.0) * (t - 1.0) + 1.7 * (t - 1.0) * (t - 1.0)
+    let x = 380.0 + (pos.x - center.x) * pitch * spring
+    let y = center_y + (pos.y - center.y) * pitch * spring
+    let dx = x - lens.x
+    let dy = y - lens.y
+    let falloff = clampf(1.0 - sqrt(dx * dx + dy * dy) as f32 / 200.0, 0.0, 1.0)
+    let zoom = 1.0 + 0.30 * falloff * falloff * falloff * lens.z
+    x = lens.x + dx * zoom
+    y = lens.y + dy * zoom
+    let size = base_size * (0.2 + 0.8 * ease(t)) * zoom
+    if count > 19 {
+        size = size * 0.72
+    }
+    return float4 {
+        x, y, size, ease(t)
+    }
+}
+
+fn launcher_layout_cells(count: i32, cells: i32, x: f32, y: f32) {
+    g_launcher_hover = -1
+    g_drop_cell = -1
+    let pitch: f32 = 52.0 * 1.32
+    if count > 19 {
+        pitch = pitch * 0.72
+    }
+    if (g_launcher_mode == 1 && g_launcher_view == 1) || !desktop_supported() {
+        pitch = pitch * 1.12
+    }
+    let center = launcher_cell_center(cells, count)
     let center_y: f32 = 400.0
     if launcher_compact() {
         center_y = 350.0
@@ -320,36 +341,40 @@ fn launcher_update(dt: f32) {
     if !desktop_supported() {
         base_size = 66.0
     }
-    for i in 0 to g_cell_count {
+    let lens = float3 { g_lens_x, g_lens_y, g_lens_strength }
+    let time = g_launcher_time
+    let drag = g_launcher_drag
+    let items = g_cells
+    for i in 0 to cells {
         let pos = launcher_cell_hex(i, count)
-        let t = clampf((g_launcher_time - pos.z * 0.085) / 0.40, 0.0, 1.0)
-        let spring = 1.0 + 2.7 * (t - 1.0) * (t - 1.0) * (t - 1.0) + 1.7 * (t - 1.0) * (t - 1.0)
-        let x = 380.0 + (pos.x - cx) * pitch * spring
-        let y = center_y + (pos.y - cy) * pitch * spring
-        let dx = x - g_lens_x
-        let dy = y - g_lens_y
-        let falloff = clampf(1.0 - sqrt(dx * dx + dy * dy) as f32 / 200.0, 0.0, 1.0)
-        let zoom = 1.0 + 0.30 * falloff * falloff * falloff * g_lens_strength
-        x = g_lens_x + dx * zoom
-        y = g_lens_y + dy * zoom
-        let size = base_size * (0.2 + 0.8 * ease(t)) * zoom
-        if count > 19 {
-            size = size * 0.72
-        }
-        g_cells[i] = float4 {
-            x, y, size, ease(t)
-        }
-        let hx = g_launcher_x - x
-        let hy = g_launcher_y - y
-        if hx * hx + hy * hy < size * size * 0.85 && t > 0.3 {
+        let t = clampf((time - pos.z * 0.085) / 0.40, 0.0, 1.0)
+        let cell = launcher_cell_pose(pos, center, center_y, pitch, base_size, lens, t, count)
+        items[i] = cell
+        let hx = x - cell.x
+        let hy = y - cell.y
+        if hx * hx + hy * hy < cell.z * cell.z * 0.85 && t > 0.3 {
             g_launcher_hover = i
-            if i != g_launcher_drag && i < count {
-                g_drop_cell = i
-            }
+            if i != drag && i < count { g_drop_cell = i }
         }
     }
-    let hx = g_launcher_x - 380.0
-    let hy = g_launcher_y + 45.0
+}
+
+fn launcher_update(dt: f32) {
+    g_launcher_time = g_launcher_time + dt
+    let scale = launcher_scale()
+    let x = (g_mouse_x - g_frame_w * 0.5) / scale + 380.0
+    let y = (g_mouse_y - g_frame_h * 0.5) / scale + 350.0
+    g_launcher_x = x
+    g_launcher_y = y
+    launcher_update_lens(x, y, dt)
+    let count = launcher_count()
+    let cells = count
+    if g_launcher_mode == 1 && g_launcher_view == 0 { cells = cells + 1 }
+    g_cell_count = cells
+    launcher_update_tabs(x, y, dt)
+    launcher_layout_cells(count, cells, x, y)
+    let hx = x - 380.0
+    let hy = y + 45.0
     g_drop_hole = hx * hx + hy * hy < 65.0 * 65.0
 }
 
@@ -433,6 +458,56 @@ fn launcher_launch_builtin(path: str) {
     }
 }
 
+fn launcher_drop(drag: i32, cell: i32) {
+    if g_drop_hole {
+        launcher_remove(drag)
+    } else if cell >= 0 {
+        let app = g_apps[drag]
+        g_apps[drag] = g_apps[cell]
+        g_apps[cell] = app
+        save_launcher()
+    }
+}
+
+fn launcher_activate(v: ref view, index: i32) {
+    let app = launcher_app(index)
+    if is_builtin_app(app.path) {
+        launcher_launch_builtin(app.path)
+    } else {
+        let ok = false
+        if g_launcher_mode == 2 {
+            ok = desktop_window_activate(app.id, app.pid)
+        } else {
+            ok = desktop_app_launch(app.path)
+        }
+        if ok {
+            g_launcher_mode = 0
+            set_hidden(v, true)
+        } else {
+            notify(desktop_last_error())
+        }
+    }
+}
+
+fn launcher_click(v: ref view, hover: i32) {
+    let count = launcher_count()
+    if hover == count && g_launcher_mode == 1 && g_launcher_view == 0 {
+        if desktop_supported() {
+            launcher_add()
+        } else {
+            g_launcher_mode = 0
+            scope_bar_open()
+        }
+    } else if g_launcher_view == 1 && hover >= 0 && g_launcher_mode == 1 {
+        set_environment(hover)
+        g_launcher_mode = 0
+    } else if hover >= 0 && hover < count {
+        launcher_activate(v, hover)
+    } else {
+        g_launcher_mode = 0
+    }
+}
+
 fn launcher_input(v: ref view) {
     if v.mouse_pressed {
         g_launcher_pressed = g_launcher_hover
@@ -440,17 +515,18 @@ fn launcher_input(v: ref view) {
         g_press_launcher_x = g_launcher_x
         g_press_launcher_y = g_launcher_y
     }
-    if v.mouse_down && g_launcher_pressed >= 0 && g_launcher_pressed < launcher_count() && g_launcher_mode == 1 && g_launcher_view == 0 && desktop_supported() {
+    let pressed = g_launcher_pressed
+    if v.mouse_down && pressed >= 0 && pressed < launcher_count() && g_launcher_mode == 1 && g_launcher_view == 0 && desktop_supported() {
         let dx = g_launcher_x - g_press_launcher_x
         let dy = g_launcher_y - g_press_launcher_y
         if dx * dx + dy * dy > 36.0 {
-            g_launcher_drag = g_launcher_pressed
+            g_launcher_drag = pressed
         }
     }
     if !v.mouse_released {
         return
     }
-    if g_launcher_pressed == -2 {
+    if pressed == -2 {
         g_launcher_pressed = -1
         return
     }
@@ -465,54 +541,9 @@ fn launcher_input(v: ref view) {
         return
     }
     if g_launcher_drag >= 0 {
-        if g_drop_hole {
-            launcher_remove(g_launcher_drag)
-        } else {
-            if g_drop_cell >= 0 {
-                let app = g_apps[g_launcher_drag]
-                g_apps[g_launcher_drag] = g_apps[g_drop_cell]
-                g_apps[g_drop_cell] = app
-                save_launcher()
-            }
-        }
-    } else {
-        if g_launcher_pressed == g_launcher_hover {
-            if g_launcher_hover == launcher_count() && g_launcher_mode == 1 && g_launcher_view == 0 {
-                if desktop_supported() {
-                    launcher_add()
-                } else {
-                    g_launcher_mode = 0
-                    scope_bar_open()
-                }
-            } else {
-                if g_launcher_view == 1 && g_launcher_hover >= 0 && g_launcher_mode == 1 {
-                    set_environment(g_launcher_hover)
-                    g_launcher_mode = 0
-                } else {
-                if g_launcher_hover >= 0 && g_launcher_hover < launcher_count() {
-                    let app = launcher_app(g_launcher_hover)
-                    if is_builtin_app(app.path) {
-                        launcher_launch_builtin(app.path)
-                    } else {
-                        let ok = false
-                        if g_launcher_mode == 2 {
-                            ok = desktop_window_activate(app.id, app.pid)
-                        } else {
-                            ok = desktop_app_launch(app.path)
-                        }
-                        if ok {
-                            g_launcher_mode = 0
-                            set_hidden(v, true)
-                        } else {
-                            notify(desktop_last_error())
-                        }
-                    }
-                } else {
-                    g_launcher_mode = 0
-                }
-                }
-            }
-        }
+        launcher_drop(g_launcher_drag, g_drop_cell)
+    } else if pressed == g_launcher_hover {
+        launcher_click(v, pressed)
     }
     g_launcher_drag = -1
     g_launcher_pressed = -1
@@ -581,6 +612,35 @@ fn draw_launcher_tabs() {
     }
 }
 
+fn launcher_load_icon(index: i32, path: str) u32 {
+    if !has(g_icon_cache, path) {
+        if g_icon_loads_this_frame >= ICON_LOADS_PER_FRAME { return 0u }
+        g_icon_loads_this_frame = g_icon_loads_this_frame + 1
+    }
+    let icon = app_icon(path)
+    if g_launcher_mode == 1 {
+        g_apps[index].icon = icon
+    } else {
+        g_background[index].icon = icon
+    }
+    return icon
+}
+
+fn draw_launcher_builtin(name: str, cell: float4, active: bool) {
+    let border_alpha: f32 = 0.42
+    if active {
+        border_alpha = 0.90
+    }
+    draw_quad(4, 0u, cell.x - cell.z * 0.82, cell.y - cell.z * 0.82, cell.z * 1.64, cell.z * 1.64, 0.0, ink(1.0, cell.w * border_alpha), 1.5, float4 {
+        0, 0, 1, 1
+    })
+    plate(cell.x - cell.z * 0.34, cell.y - cell.z * 0.34, cell.z * 0.68, cell.z * 0.68, cell.z * 0.16, ink(0.21, cell.w))
+    centered_label(substr(name, 0, 1), cell.x, cell.y - cell.z * 0.21, cell.z * 0.44, ink(1.0, cell.w))
+    let ly = cell.y + cell.z * 0.82 + 4.0
+    centered_label(short_title(name, 14), cell.x + 0.5, ly + 0.5, 11.5, shade(cell.w))
+    centered_label(short_title(name, 14), cell.x, ly, 11.5, ink(1.0, cell.w * 0.92))
+}
+
 fn draw_launcher_icon(index: i32, cell: float4) {
     if g_launcher_mode == 1 && g_launcher_view == 1 {
         draw_environment_cell(index, cell)
@@ -599,36 +659,15 @@ fn draw_launcher_icon(index: i32, cell: float4) {
         return
     }
     let app = launcher_app(index)
-    let builtin = is_builtin_app(app.path)
-    if app.icon == 0u && !g_demo && !builtin {
-        if has(g_icon_cache, app.path) || g_icon_loads_this_frame < ICON_LOADS_PER_FRAME {
-            if !has(g_icon_cache, app.path) {
-                g_icon_loads_this_frame = g_icon_loads_this_frame + 1
-            }
-            app.icon = app_icon(app.path)
-            if g_launcher_mode == 1 {
-                g_apps[index].icon = app.icon
-            } else {
-                g_background[index].icon = app.icon
-            }
-        }
-    }
-    if builtin {
-        let border_alpha: f32 = 0.42
-        if index == g_launcher_hover || index == g_drop_cell {
-            border_alpha = 0.90
-        }
-        draw_quad(4, 0u, cell.x - cell.z * 0.82, cell.y - cell.z * 0.82, cell.z * 1.64, cell.z * 1.64, 0.0, ink(1.0, cell.w * border_alpha), 1.5, float4 {
-            0, 0, 1, 1
-        })
-        plate(cell.x - cell.z * 0.34, cell.y - cell.z * 0.34, cell.z * 0.68, cell.z * 0.68, cell.z * 0.16, ink(0.21, cell.w))
-        centered_label(substr(app.name, 0, 1), cell.x, cell.y - cell.z * 0.21, cell.z * 0.44, ink(1.0, cell.w))
-        let ly = cell.y + cell.z * 0.82 + 4.0
-        centered_label(short_title(app.name, 14), cell.x + 0.5, ly + 0.5, 11.5, shade(cell.w))
-        centered_label(short_title(app.name, 14), cell.x, ly, 11.5, ink(1.0, cell.w * 0.92))
+    let active = index == g_launcher_hover || index == g_drop_cell
+    if is_builtin_app(app.path) {
+        draw_launcher_builtin(app.name, cell, active)
         return
     }
-    if index == g_launcher_hover || index == g_drop_cell {
+    if app.icon == 0u && !g_demo {
+        app.icon = launcher_load_icon(index, app.path)
+    }
+    if active {
         draw_quad(4, 0u, cell.x - cell.z * 0.82, cell.y - cell.z * 0.82, cell.z * 1.64, cell.z * 1.64, 0.0, ink(1.0, cell.w * 0.55), 1.5, float4 {
             0, 0, 1, 1
         })

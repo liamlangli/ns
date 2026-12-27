@@ -99,12 +99,18 @@ fn dot3(a: float3, b: float3) f32 {
     return a.x * b.x + a.y * b.y + a.z * b.z
 }
 
+fn camera_rotation(yaw: f32, pitch: f32) float4 {
+    return float4 { cos(yaw) as f32, sin(yaw) as f32, cos(pitch) as f32, sin(pitch) as f32 }
+}
+
+fn camera_rotate(p: float3, basis: float4) float3 {
+    let x = basis.x * p.x - basis.y * p.z
+    let z = basis.y * p.x + basis.x * p.z
+    return float3 { x, basis.z * p.y - basis.w * z, basis.w * p.y + basis.z * z }
+}
+
 fn camera_space(p: float3, yaw: f32, pitch: f32) float3 {
-    let x = (cos(yaw) * p.x - sin(yaw) * p.z) as f32
-    let z = (sin(yaw) * p.x + cos(yaw) * p.z) as f32
-    return float3 {
-        x, (cos(pitch) * p.y - sin(pitch) * z) as f32, (sin(pitch) * p.y + cos(pitch) * z) as f32
-    }
+    return camera_rotate(p, camera_rotation(yaw, pitch))
 }
 
 fn camera_panini_d(tangent: f32, aspect: f32) f32 {
@@ -121,8 +127,7 @@ fn camera_panini_scale(tangent: f32, aspect: f32, d: f32) f32 {
     return (d + 1.0) * tangent / (d * sqrt(h * h + 1.0) as f32 + 1.0)
 }
 
-fn camera_clip(c: float3, tangent: f32, aspect: f32, d: f32, near: f32) float4 {
-    let sy = camera_panini_scale(tangent, aspect, d)
+fn camera_clip_scaled(c: float3, sy: f32, aspect: f32, d: f32, near: f32) float4 {
     let w = c.z
     if d > 0.0001 && c.z > 0.0 {
         let r = sqrt(c.x * c.x + c.z * c.z) as f32
@@ -131,6 +136,11 @@ fn camera_clip(c: float3, tangent: f32, aspect: f32, d: f32, near: f32) float4 {
     return float4 {
         c.x / (sy * aspect), c.y / sy, near, w
     }
+}
+
+fn camera_clip(c: float3, tangent: f32, aspect: f32, d: f32, near: f32) float4 {
+    let sy = camera_panini_scale(tangent, aspect, d)
+    return camera_clip_scaled(c, sy, aspect, d, near)
 }
 
 fn camera_project(c: float3, tangent: f32, aspect: f32, d: f32) float3 {
@@ -152,8 +162,7 @@ fn preview_camera_ray(uv: float2) float3 {
     })
 }
 
-fn camera_ray(u: f32, v: f32, yaw: f32, pitch: f32, tangent: f32, aspect: f32, d: f32) float3 {
-    let sy = camera_panini_scale(tangent, aspect, d)
+fn camera_ray_scaled(u: f32, v: f32, basis: float4, sy: f32, aspect: f32, d: f32) float3 {
     let px = (2.0 * u - 1.0) * sy * aspect
     let py = (1.0 - 2.0 * v) * sy
     let x = px
@@ -168,15 +177,15 @@ fn camera_ray(u: f32, v: f32, yaw: f32, pitch: f32, tangent: f32, aspect: f32, d
         y = py * s
         z = cos_phi
     }
-    let ry = (cos(pitch) * y + sin(pitch) * z) as f32
-    let rz = (cos(pitch) * z - sin(pitch) * y) as f32
-    let p = float3 {
-        (cos(yaw) * x + sin(yaw) * rz) as f32, ry, (cos(yaw) * rz - sin(yaw) * x) as f32
-    }
-    let length = sqrt(dot3(p, p)) as f32
-    return float3 {
-        p.x / length, p.y / length, p.z / length
-    }
+    let ry = basis.z * y + basis.w * z
+    let rz = basis.z * z - basis.w * y
+    let p = float3 { basis.x * x + basis.y * rz, ry, basis.x * rz - basis.y * x }
+    return normalize(p)
+}
+
+fn camera_ray(u: f32, v: f32, yaw: f32, pitch: f32, tangent: f32, aspect: f32, d: f32) float3 {
+    let sy = camera_panini_scale(tangent, aspect, d)
+    return camera_ray_scaled(u, v, camera_rotation(yaw, pitch), sy, aspect, d)
 }
 
 fn curve_point(s: f32, radius: f32) float2 {
