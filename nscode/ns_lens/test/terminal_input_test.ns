@@ -66,16 +66,41 @@ fn type_char(v: ref view, c: i32) {
     view_input_reset(v)
 }
 
-fn read_for(seconds: f64) {
+fn wait_for_marker(marker: str, seconds: f64) bool {
     let deadline = os_time() + seconds
     loop os_time() < deadline {
-        let before = g_term_hist_count + g_term_cur_row * 1000 + g_term_cur_col
         terminal_poll()
-        let after = g_term_hist_count + g_term_cur_row * 1000 + g_term_cur_col
-        if before == after {
-            sleep(10)
+        if screen_has(marker) {
+            return true
+        }
+        sleep(20)
+    }
+    return false
+}
+
+fn shell_ready(handle: i32) bool {
+    // A login shell can flush queued input while loading its startup files.
+    // Only its output contains the joined marker.
+    for attempt in 0 to 3 {
+        os_pty_write(handle, "printf shell; echo ready\r")
+        if wait_for_marker("shellready", 3.0) {
+            return true
         }
     }
+    return false
+}
+
+fn type_command(v: ref view) {
+    // The typed line contains ok and mark separately; only a shell that runs
+    // it can produce the contiguous marker.
+    let command = "printf ok; echo mark"
+    for i in 0 to command.len {
+        type_char(v, (command[i] as i32) & 255)
+    }
+    view_on_key_action(v, 257, 0)
+    lens_menu_keys(v)
+    view_on_key_action(v, 257, 1)
+    view_input_reset(v)
 }
 
 fn main() {
@@ -94,33 +119,15 @@ fn main() {
     g_term_rows = 24
     term_full_reset()
 
-    // Let the shell finish its startup files and print its first prompt.
-    read_for(2.0)
-
-    // The typed line contains OK and MARK separately; only a shell that runs
-    // it can produce the contiguous marker.
-    let command = "printf ok; printf mark"
-    for i in 0 to command.len {
-        type_char(v, (command[i] as i32) & 255)
+    let ready = shell_ready(handle)
+    if ready {
+        type_command(v)
     }
-    view_on_key_action(v, 257, 0)
-    lens_menu_keys(v)
-    view_on_key_action(v, 257, 1)
-    view_input_reset(v)
-
-    let deadline = os_time() + 5.0
-    loop os_time() < deadline {
-        terminal_poll()
-        if screen_has("okmark") {
-            break
-        }
-        sleep(20)
-    }
-
-    let ok = screen_has("okmark")
+    let ok = ready && wait_for_marker("okmark", 5.0)
     os_pty_close(handle)
     g_terminal_handle = 0
     view_close(v)
+    assert ready
     assert ok
     print("terminal input: passed" + unescape("\n"))
 }

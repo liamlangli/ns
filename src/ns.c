@@ -7803,13 +7803,30 @@ typedef struct ns_test_job_t {
 
 // Fork one entry with stdout and stderr on `capture`. Only the parent returns.
 static pid_t ns_test_spawn(ns_str file, int capture) {
+#if defined(NS_DARWIN)
+    // A forked process cannot safely initialize Cocoa or Metal before exec.
+    ns_str exe = ns_build_darwin_current_executable();
+    if (!exe.data) return -1;
+    char *args[] = {exe.data, "test", ns_cli_cpu ? "--cpu" : file.data,
+                    ns_cli_cpu ? file.data : NULL, NULL};
+#endif
     fflush(ns_null);
     pid_t pid = fork();
-    if (pid != 0) return pid;
+    if (pid != 0) {
+#if defined(NS_DARWIN)
+        ns_str_free(exe);
+#endif
+        return pid;
+    }
     if (dup2(capture, STDOUT_FILENO) < 0 || dup2(capture, STDERR_FILENO) < 0) _exit(1);
+#if defined(NS_DARWIN)
+    execv(exe.data, args);
+    _exit(127);
+#else
     i32 code = ns_run_test_file(file);
     fflush(ns_null);
     _exit(code == 0 ? 0 : 1);
+#endif
 }
 
 // Run one entry in this process while still writing to its capture file, for

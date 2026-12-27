@@ -9,7 +9,7 @@ use project
 use harness
 
 fn make_temp_project_dir() str {
-    let dir = `/Users/demi/os/ns/nsc/bin/test_proj_{os_time_us()}`
+    let dir = os_cwd() + `/bin/test_proj_{os_time_us()}`
     let _rm = os_remove_tree(dir)
     let _mk1 = os_make_dirs(dir + "/src")
     let _mk2 = os_make_dirs(dir + "/test")

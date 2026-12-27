@@ -408,10 +408,15 @@ $(NS_TEST_TARGETS): $(NS_BINDIR)/%: test/%.c $(NS_HEADERS) $(NS_LIB)
 # dropped and the link fails with undefined references.
 	$(Q)$(call ns_step,LINK,$@,quiet) $(NS_CC) -o $@ $< $(NS_TEST_EXTRA_SRCS) $(NS_INC) $(NS_CFLAGS) -Itest -L$(NS_BINDIR) -lns $(NS_LDFLAGS)
 
+# Native packaging looks for the cooker next to ns even without a full apps build.
+$(NS_BINDIR)/ns_cook: nscode/ns_cook/ns_cook | $(NS_DIRS)
+	$(Q)cp "$<" "$@"
+	$(Q)chmod 0755 "$@"
+
 .PHONY: test
 # `make test` may run without `make all`. Depend on `std` so every native
 # module the .ns suites load (io, compress, os, gpu, ...) is built first.
-test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
+test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std $(NS_BINDIR)/ns_cook
 	$(NS_BINDIR)/ns_coff_test
 	$(NS_BINDIR)/ns_pe_link_test
 	$(NS_BINDIR)/ns_debug_test
@@ -453,7 +458,7 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) build --exe test/shader_float_buffer_test.ns -o $(NS_BINDIR)/shader_float_buffer_test
 	$(NS_BINDIR)/shader_float_buffer_test
 	sh test/compute_parity/run.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	NS_COOK_TEST_NS="$(CURDIR)/$(TARGET)$(NS_SUFFIX)" NS_COOK_TEST_TOOL="$(CURDIR)/bin/ns_cook" $(CURDIR)/$(TARGET)$(NS_SUFFIX) run test/ns_cook_test.ns
+	NS_COOK_TEST_NS="$(CURDIR)/$(TARGET)$(NS_SUFFIX)" NS_COOK_TEST_TOOL="$(CURDIR)/$(NS_BINDIR)/ns_cook" $(CURDIR)/$(TARGET)$(NS_SUFFIX) run test/ns_cook_test.ns
 	sh nscode/ns_lens/test/batch_native_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_project_cli_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/ns_update_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
@@ -579,7 +584,7 @@ endif
 publish:
 	sh scripts/release.sh $(RELEASE_ARGS)
 
-install: all
+install: all $(NS_BINDIR)/ns_cook
 	$(Q)$(NS_MKDIR) "$(NS_INSTALL_ROOT)"/bin "$(NS_INSTALL_ROOT)"/lib "$(NS_INSTALL_ROOT)"/ref \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/src "$(NS_INSTALL_ROOT)"/share/ns-runtime/include \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/ref "$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/src \
