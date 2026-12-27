@@ -35,7 +35,8 @@ struct ncpu_module {
     global_count: i32,
     global_names: [str],
     str_count: i32,
-    strings: [str]
+    strings: [str],
+    has_shaders: bool
 }
 
 struct nidx_num {
@@ -1406,6 +1407,9 @@ fn nidx_index_module(src: str, src_words_in: [i32], sdk_len: i32) ncpu_module {
     let let_pos = [i32](sym_cap)
     let let_n_raw = 0
 
+    let has_shaders = false
+    let fn_open = [i32](fn_cap)
+    let fn_close = [i32](fn_cap)
     let fn_pos = [i32](fn_cap)
     let fn_mod_idx = [i32](fn_cap)
     let fn_is_ref = [i32](fn_cap)
@@ -1659,6 +1663,10 @@ fn nidx_index_module(src: str, src_words_in: [i32], sdk_len: i32) ncpu_module {
             if q < n && bidx_byte(src, q) == 123 {
                 let bc = sidx_find_brace_end(src, q)
                 if bc > q {
+                    if fn_n_raw > 0 && fn_pos[fn_n_raw - 1] == p {
+                        fn_open[fn_n_raw - 1] = q
+                        fn_close[fn_n_raw - 1] = bc
+                    }
                     for k in p to bc + 1 {
                         if bidx_byte(src, k) == 10 { cur_line = cur_line + 1 }
                     }
@@ -1989,12 +1997,16 @@ fn nidx_index_module(src: str, src_words_in: [i32], sdk_len: i32) ncpu_module {
         }
 
         if after_p >= n || bidx_byte(src, after_p) != 123 { continue }
-        let bc = sidx_find_brace_end(src, after_p)
+        // Reuse the skeleton scan for ordinary signatures. Multiline
+        // signatures may have resolved to a different opening brace.
+        let bc = fn_close[fi]
+        if fn_open[fi] != after_p { bc = sidx_find_brace_end(src, after_p) }
         if bc <= after_p { continue }
 
         // Skip vs_* / fs_* / ps_* rendering shaders (handled by shader_bundle.ns)
         let stg = SH_STAGE_HELPER
         if !is_ops { stg = sidx_entry_stage(src, ns, raw_name.len) }
+        if fp >= sdk_len && stg != SH_STAGE_HELPER { has_shaders = true }
         if stg == SH_STAGE_VERTEX || stg == SH_STAGE_FRAGMENT { continue }
 
         let sym_name = raw_name
@@ -2133,9 +2145,11 @@ fn nidx_index_module(src: str, src_words_in: [i32], sdk_len: i32) ncpu_module {
     if glob_n > 0 {
         let rp = sdk_len
         loop rp + 4 < n {
-            let rsk = bidx_skip_comment_or_str(src, rp)
-            if rsk > rp { rp = rsk; continue }
-            let rc = bidx_byte(src, rp)
+            let rc = src[rp] as i32
+            if rc == 47 || rc == 34 || rc == 39 || rc == 96 {
+                let rsk = bidx_skip_comment_or_str(src, rp)
+                if rsk > rp { rp = rsk; continue }
+            }
             if rc == 114 && bidx_match_kw3(src, rp, 114, 101, 102) && (rp == 0 || !bidx_is_alnum(bidx_byte(src, rp - 1))) {
                 let rq = bidx_skip_ws_comments(src, rp + 3)
                 if rq < n && bidx_is_alpha(bidx_byte(src, rq)) {
@@ -2323,7 +2337,8 @@ fn nidx_index_module(src: str, src_words_in: [i32], sdk_len: i32) ncpu_module {
         }
     }
 
-    let work_hdr_words = NJOB_HDR + raw_job_n * NJOB_STRIDE
+    // Append an optional dense list of dirty lane IDs before scratch.
+    let work_hdr_words = NJOB_HDR + raw_job_n * (NJOB_STRIDE + 1)
     let work_init = [i32](work_hdr_words + 4)
     work_init[0] = raw_job_n
     let work_cur = work_hdr_words
@@ -2415,7 +2430,8 @@ fn nidx_index_module(src: str, src_words_in: [i32], sdk_len: i32) ncpu_module {
         glob_n,
         g_out,
         str_cnt[0],
-        s_out
+        s_out,
+        has_shaders
     }
 }
 

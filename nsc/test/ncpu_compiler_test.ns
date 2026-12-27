@@ -194,7 +194,9 @@ fn test_ncpu_end_to_end_splice_and_run() void {
     let consts = [i32](nm.total_const_words)
     let code = [i32](nm.total_code_words)
     let tms = [f64](3)
-    assert nspl_compile_module(nm, "verify", meta, consts, code, tms, false)
+    let mode = "cpu"
+    if ngpu_init() { mode = "verify" }
+    assert nspl_compile_module(nm, mode, meta, consts, code, tms, false)
 
     let tmp_dir = "/tmp/nsc_ncpu_e2e_" + `{os_time_us()}`
     os_make_dirs(tmp_dir)

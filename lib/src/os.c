@@ -558,6 +558,23 @@ i64 os_read_file_bytes(const char *path, u8 *data, i32 capacity) {
     return (i64)read_size;
 }
 
+i32 os_file_matches(const char *path, const u8 *data, i32 size) {
+    if (!path || size < 0 || (!data && size)) return 0;
+    FILE *file = os_fopen(path, "rb");
+    if (!file) return 0;
+    u8 buf[16384];
+    size_t left = (size_t)size;
+    while (left) {
+        size_t n = left < sizeof(buf) ? left : sizeof(buf);
+        if (fread(buf, 1, n, file) != n || memcmp(buf, data, n) != 0) break;
+        data += n;
+        left -= n;
+    }
+    int equal = !left && fgetc(file) == EOF && !ferror(file);
+    fclose(file);
+    return equal;
+}
+
 i32 os_write_file_bytes_atomic(const char *path, const u8 *data, i32 size) {
     if (!path || !path[0] || (!data && size > 0) || size < 0) return 0;
 #ifdef NS_WIN
@@ -650,6 +667,20 @@ const char *os_documents_dir(const char *app_name) {
 #endif
     os_make_dirs(path);
     return path;
+}
+
+i32 os_stdin_byte(void) {
+    fflush(stdout);
+    unsigned char c;
+    int n;
+    do {
+#ifdef NS_WIN
+        n = _read(_fileno(stdin), &c, 1);
+#else
+        n = (int)read(STDIN_FILENO, &c, 1);
+#endif
+    } while (n < 0 && errno == EINTR);
+    return n == 1 ? c : -1;
 }
 
 const char *os_cwd(void) {

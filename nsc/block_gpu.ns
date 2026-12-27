@@ -15,6 +15,7 @@ use block_wasm_kernel
 use block_x64_kernel
 
 let bgpu_ready = false
+let bgpu_device_ready = false
 let bgpu_cs_compile = 0u
 let bgpu_cs_optimize = 0u
 let bgpu_cs_scan_local = 0u
@@ -127,24 +128,47 @@ fn bgpu_destroy_shaders() void {
     bgpu_cs_emit_x64 = 0u
 }
 
-fn bgpu_init() bool {
-    if bgpu_ready { return true }
+fn bgpu_init_device() bool {
+    if bgpu_device_ready { return true }
     if !gpu_request_default_device() { return false }
     if gpu_caps() == 0u {
         gpu_destroy_device()
         return false
     }
+    bgpu_device_ready = true
+    return true
+}
+
+// Shader emission and block codegen share just the three prefix-scan passes.
+fn bgpu_init_scan() bool {
+    if !bgpu_init_device() { return false }
+    if bgpu_cs_scan_local != 0u && bgpu_cs_scan_chunks != 0u && bgpu_cs_scan_add != 0u { return true }
     let target = gpu_shader_target()
-    let c_src = shader_transpile_stage(cs_compile_block, target, "compute")
-    let c_ent = shader_entry(cs_compile_block, target)
-    let o_src = shader_transpile_stage(cs_optimize_block, target, "compute")
-    let o_ent = shader_entry(cs_optimize_block, target)
     let sl_src = shader_transpile_stage(cs_scan_local, target, "compute")
     let sl_ent = shader_entry(cs_scan_local, target)
     let sc_src = shader_transpile_stage(cs_scan_chunks, target, "compute")
     let sc_ent = shader_entry(cs_scan_chunks, target)
     let sa_src = shader_transpile_stage(cs_scan_add, target, "compute")
     let sa_ent = shader_entry(cs_scan_add, target)
+    bgpu_cs_scan_local = gpu_shader_compute_create(sl_src, sl_ent)
+    bgpu_cs_scan_chunks = gpu_shader_compute_create(sc_src, sc_ent)
+    bgpu_cs_scan_add = gpu_shader_compute_create(sa_src, sa_ent)
+    if bgpu_cs_scan_local == 0u || bgpu_cs_scan_chunks == 0u || bgpu_cs_scan_add == 0u {
+        bgpu_destroy_shaders()
+        return false
+    }
+    return true
+}
+
+// Full-project codegen shares the device but needs none of the block pipelines.
+fn bgpu_init() bool {
+    if bgpu_ready { return true }
+    if !bgpu_init_scan() { return false }
+    let target = gpu_shader_target()
+    let c_src = shader_transpile_stage(cs_compile_block, target, "compute")
+    let c_ent = shader_entry(cs_compile_block, target)
+    let o_src = shader_transpile_stage(cs_optimize_block, target, "compute")
+    let o_ent = shader_entry(cs_optimize_block, target)
     let cn_src = shader_transpile_stage(cs_count_nsc, target, "compute")
     let cn_ent = shader_entry(cs_count_nsc, target)
     let en_src = shader_transpile_stage(cs_emit_nsc, target, "compute")
@@ -164,9 +188,6 @@ fn bgpu_init() bool {
 
     bgpu_cs_compile = gpu_shader_compute_create(c_src, c_ent)
     bgpu_cs_optimize = gpu_shader_compute_create(o_src, o_ent)
-    bgpu_cs_scan_local = gpu_shader_compute_create(sl_src, sl_ent)
-    bgpu_cs_scan_chunks = gpu_shader_compute_create(sc_src, sc_ent)
-    bgpu_cs_scan_add = gpu_shader_compute_create(sa_src, sa_ent)
     bgpu_cs_count_nsc = gpu_shader_compute_create(cn_src, cn_ent)
     bgpu_cs_emit_nsc = gpu_shader_compute_create(en_src, en_ent)
     bgpu_cs_count_a64 = gpu_shader_compute_create(ca_src, ca_ent)
@@ -178,7 +199,6 @@ fn bgpu_init() bool {
 
     if bgpu_cs_compile == 0u || bgpu_cs_optimize == 0u || bgpu_cs_scan_local == 0u || bgpu_cs_scan_chunks == 0u || bgpu_cs_scan_add == 0u || bgpu_cs_count_nsc == 0u || bgpu_cs_emit_nsc == 0u || bgpu_cs_count_a64 == 0u || bgpu_cs_emit_a64 == 0u || bgpu_cs_count_wasm == 0u || bgpu_cs_emit_wasm == 0u || bgpu_cs_count_x64 == 0u || bgpu_cs_emit_x64 == 0u {
         bgpu_destroy_shaders()
-        gpu_destroy_device()
         return false
     }
     bgpu_ready = true
@@ -528,7 +548,8 @@ fn bgpu_codegen_warm_kernel_only(block_count: i32, target: i32) f64 {
 }
 
 fn bgpu_shutdown() void {
-    if !bgpu_ready { return }
+    if !bgpu_device_ready { return }
+    bgpu_device_ready = false
     bgpu_free_bufs()
     bgpu_destroy_shaders()
     gpu_destroy_device()

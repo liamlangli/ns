@@ -54,7 +54,8 @@ struct shader_compile_result {
     emit_ms: f64,
     assemble_ms: f64,
     total_ms: f64,
-    bundle: [u8]
+    bundle: [u8],
+    body_starts: [i32]
 }
 
 fn sbnd_put_u32(dst: [u8], off: i32, v: i32) void {
@@ -78,13 +79,6 @@ fn sbnd_copy_str(dst: [u8], pos: i32, s: str) i32 {
         dst[pos + i] = s[i] as u8
     }
     return pos + s.len
-}
-
-fn sbnd_copy_slice(dst: [u8], pos: i32, src: [u8], off: i32, len: i32) i32 {
-    for i in 0 to len {
-        dst[pos + i] = src[off + i]
-    }
-    return pos + len
 }
 
 fn sbnd_find_struct_by_key(sm: shader_module, key: i32) i32 {
@@ -152,6 +146,7 @@ fn sbnd_format_struct_role(sm: shader_module, sid: i32, role: i32) str {
     let out = "struct " + st.name + " {\n"
     for f in 0 to st.field_count {
         let fnm = sm.field_names[st.field_off + f]
+        if fnm == "vertex" || fnm == "kernel" || fnm == "fragment" { fnm = "ns_" + fnm }
         let fty = sm.field_types[st.field_off + f]
         let mty = sidx_map_msl_type(fty)
         let attr = ""
@@ -355,7 +350,7 @@ fn sbnd_compile_indexed(sm: shader_module, use_gpu: bool, verify: bool, src_alre
         sbnd_put_u32(empty, 12, 0)
         sbnd_put_u32(empty, 16, SBND_HDR_BYTES)
         sbnd_put_u32(empty, 20, SBND_HDR_BYTES)
-        return shader_compile_result { true, true, 0, 0, 0, 0, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d, empty }
+        return shader_compile_result { true, true, 0, 0, 0, 0, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d, empty, [i32](0) }
     }
 
     // Pass 1: Parallel sub-function slice dependency & resource analysis
@@ -370,7 +365,7 @@ fn sbnd_compile_indexed(sm: shader_module, use_gpu: bool, verify: bool, src_alre
         if slice_words < SH_ANA_STRIDE { slice_words = SH_ANA_STRIDE }
         let slice_ana = [i32](slice_words)
         if !sgpu_analyze(sm, slice_ana, src_already_on_gpu) {
-            return shader_compile_result { false, false, sm.entry_count, 0, 0, 0, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d, [u8](0) }
+            return shader_compile_result { false, false, sm.entry_count, 0, 0, 0, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d, [u8](0), [i32](0) }
         }
         sbnd_merge_slice_ana(sm, slice_ana, ana_buf)
         if verify {
@@ -486,14 +481,27 @@ fn sbnd_compile_indexed(sm: shader_module, use_gpu: bool, verify: bool, src_alre
         }
     }
 
+    let stride = (ecnt + 30) / 31
+    let fn_masks = [i32](fcnt * stride)
+    for e in 0 to ecnt {
+        for k in 0 to chain_len[e] {
+            let fid = chains[chain_off[e] + k]
+            let slot = fid * stride + e / 31
+            fn_masks[slot] = fn_masks[slot] | (1 << (e % 31))
+        }
+    }
+    let lit_masks = [i32](sm.lit_count * stride)
+    let lit_order = [i32](sm.lit_count)
+    let lit_count = sidx_order_lits(sm, fn_masks, lit_masks, stride, lit_order)
+
     // Build deduplicated work items: [lits (0..lit_count-1) | multi-chunk helper & entry slices]
-    let max_items = sm.lit_count + sm.chunk_count * 2 + chain_top + 32
+    let max_items = lit_count + sm.chunk_count * 2 + chain_top + 32
     let raw_items = [i32](SH_ITEM_HDR + max_items * SH_ITEM_STRIDE)
     let item_n = 0
 
     // 1) Top-level valid `lit` items
-    for li in 0 to sm.lit_count {
-        let lid = sm.lit_order[li]
+    for li in 0 to lit_count {
+        let lid = lit_order[li]
         let ld = sm.lits[lid]
         let ib = SH_ITEM_HDR + item_n * SH_ITEM_STRIDE
         raw_items[ib + SH_IT_ID] = ld.name_off
@@ -538,7 +546,7 @@ fn sbnd_compile_indexed(sm: shader_module, use_gpu: bool, verify: bool, src_alre
                 if prim_item[u] >= 0 && prim_ew[u] == u_ew && prim_ea[u] == u_ea {
                     found_item = prim_item[u]
                 } else if prim_item[u] >= 0 {
-                    for scan in sm.lit_count to item_n {
+                    for scan in lit_count to item_n {
                         let sb = SH_ITEM_HDR + scan * SH_ITEM_STRIDE
                         if raw_items[sb + SH_IT_ID] == u && raw_items[sb + SH_IT_STAGE] == SH_STAGE_HELPER &&
                            raw_items[sb + SH_IT_SWRITE] == u_ew && raw_items[sb + SH_IT_SATOMIC] == u_ea {
@@ -648,7 +656,7 @@ fn sbnd_compile_indexed(sm: shader_module, use_gpu: bool, verify: bool, src_alre
     if use_gpu {
         out_code = sgpu_count_and_emit_msl(sm, items_buf, out_offsets, out_cg)
         if out_code.len == 0 {
-            return shader_compile_result { false, false, ecnt, reach_n, item_n, sm.lit_count, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d, [u8](0) }
+            return shader_compile_result { false, false, ecnt, reach_n, item_n, lit_count, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d, [u8](0), [i32](0) }
         }
         if verify {
             let cpu_sizes = [i32](item_n + 1)
@@ -701,15 +709,6 @@ fn sbnd_compile_indexed(sm: shader_module, use_gpu: bool, verify: bool, src_alre
         pool_cur = pool_cur + ps.len
     }
 
-    let lit_poff = pool_cur
-    let lit_bytes_len = 0
-    for li in 0 to sm.lit_count {
-        let lane = log_to_lane[li]
-        lit_bytes_len = lit_bytes_len + out_cg[lane * BIR_CG_STRIDE]
-    }
-    if lit_bytes_len > 0 { lit_bytes_len = lit_bytes_len + 1 }
-    pool_cur = pool_cur + lit_bytes_len
-
     let st_order = sbnd_order_structs(sm)
     let st_slots = (sm.struct_count + 1) * 3
     let st_cache = [str](st_slots)
@@ -743,7 +742,7 @@ fn sbnd_compile_indexed(sm: shader_module, use_gpu: bool, verify: bool, src_alre
 
         let bo = chain_off[e]
         let cl = chain_len[e]
-        let need_slices = 20 + sm.struct_count + cl * 8
+        let need_slices = 20 + lit_count + sm.struct_count + cl * 8
         for k in 0 to cl {
             need_slices = need_slices + chain_icnts[bo + k]
         }
@@ -762,8 +761,12 @@ fn sbnd_compile_indexed(sm: shader_module, use_gpu: bool, verify: bool, src_alre
 
         let s0 = slice_top
         slice_top = sbnd_push_preamble_slices(rec_poffs, rec_lens, slice_top, pre_poff, pre_plen, stg, fn_tuse[root], fn_tsread[root])
-        if lit_bytes_len > 0 {
-            slice_top = sbnd_push_slice(rec_poffs, rec_lens, slice_top, lit_poff, lit_bytes_len)
+        // Reuse the emitted byte ranges directly, in dependency order.
+        for li in 0 to lit_count {
+            let slot = lit_order[li] * stride + e / 31
+            if (lit_masks[slot] & (1 << (e % 31))) == 0 { continue }
+            let lane = log_to_lane[li]
+            slice_top = sbnd_push_slice(rec_poffs, rec_lens, slice_top, out_offsets[lane] * 4, out_cg[lane * BIR_CG_STRIDE])
         }
 
         let st_lo = fn_tst_lo[root]
@@ -858,16 +861,6 @@ fn sbnd_compile_indexed(sm: shader_module, use_gpu: bool, verify: bool, src_alre
     for p in 0 to 16 {
         let _wp = sbnd_copy_str(bundle, pool_off + pre_poff[p], sbnd_pre_piece(p))
     }
-    if lit_bytes_len > 0 {
-        let lp = pool_off + lit_poff
-        for li in 0 to sm.lit_count {
-            let lane = log_to_lane[li]
-            let src_boff = pool_off + out_offsets[lane] * 4
-            let blen = out_cg[lane * BIR_CG_STRIDE]
-            lp = sbnd_copy_slice(bundle, lp, bundle, src_boff, blen)
-        }
-        bundle[lp] = 10 as u8
-    }
     for cidx in 0 to st_slots {
         if st_ready[cidx] != 0 {
             let _ws = sbnd_copy_str(bundle, pool_off + st_poff[cidx], st_cache[cidx])
@@ -882,6 +875,13 @@ fn sbnd_compile_indexed(sm: shader_module, use_gpu: bool, verify: bool, src_alre
     let ana_ms = ((t_ana1 - t_ana0) as f64) / 1000.0d
     let emit_ms = ((t_em1 - t_em0) as f64) / 1000.0d
     let asm_ms = ((t_end - t_em1) as f64) / 1000.0d
+    let starts = [i32](reach_n)
+    let top = 0
+    for fid in 0 to fcnt {
+        if reach_flag[fid] == 0 { continue }
+        starts[top] = sm.fn_buf[SH_FN_HDR + fid * SH_FN_STRIDE + SH_FN_BOPEN]
+        top = top + 1
+    }
     let tot_ms = ((t_end - t_start) as f64) / 1000.0d
     return shader_compile_result {
         true,
@@ -889,13 +889,14 @@ fn sbnd_compile_indexed(sm: shader_module, use_gpu: bool, verify: bool, src_alre
         ecnt,
         reach_n,
         item_n,
-        sm.lit_count,
+        lit_count,
         0.0d,
         ana_ms,
         emit_ms,
         asm_ms,
         tot_ms,
-        bundle
+        bundle,
+        starts
     }
 }
 

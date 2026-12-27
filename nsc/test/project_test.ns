@@ -5,6 +5,7 @@
 use std
 use os
 use block_ir
+use ncpu_gpu
 use project
 use harness
 
@@ -75,8 +76,21 @@ fn test_project_build_and_test() void {
     expect_eq(os_run(ns_bin + "\nrun\n" + out_cpu, dir, 30000), 0, "spliced cpu .nsc runs and passes assertions")
 
     let out_ver = dir + "/bin/mini_verify.nsc"
-    expect_eq(prj_cmd_build(dir, out_ver, "verify"), 0, "nsc build --verify succeeds")
+    let mode = "cpu"
+    if ngpu_init() { mode = "verify" }
+    expect_eq(prj_cmd_build(dir, out_ver, mode), 0, `nsc build --{mode} succeeds`)
+    expect(os_file_hash(out_cpu) == os_file_hash(out_ver), "CPU and verified projects are byte-identical")
+    expect_eq(prj_cmd_shaders(dir, "", dir + "/bin/mini.nsshdr", mode), 0, "project shader bundle")
+    let out_gpu = dir + "/bin/mini_gpu.nsc"
+    expect_eq(prj_cmd_build(dir, out_gpu, "gpu"), 0, "overlapped build succeeds")
+    expect(os_file_hash(out_cpu) == os_file_hash(out_gpu), "overlap preserves all image bytes")
     expect_eq(os_run(ns_bin + "\nrun\n" + out_ver, dir, 30000), 0, "spliced verify .nsc runs and passes assertions")
+
+    if os_platform() == OS_PLATFORM_MACOS {
+        let exe = dir + "/bin/mini_native"
+        expect_eq(prj_build_selected(dir, "", exe, mode, true), 0, "manifest build succeeds")
+        expect_eq(os_run(exe, dir, 30000), 0, "native project with embedded shader runs")
+    }
 
     expect_eq(prj_cmd_test(dir, "cpu"), 0, "nsc test --cpu passes")
     expect_eq(prj_cmd_test(dir, "gpu"), 0, "nsc test --gpu passes")
@@ -84,8 +98,68 @@ fn test_project_build_and_test() void {
     let _clean = os_remove_tree(dir)
 }
 
+fn test_target_selection() void {
+    let dir = make_temp_project_dir()
+    let manifest = os_read_file(dir + "/ns.mod") +
+        "[[targets]]\nname = \"red\"\nentry = \"main.ns\"\nexclude = [\"blue.ns\"]\n" +
+        "[[targets]]\nname = \"blue\"\nentry = \"main.ns\"\nexclude = [\"red.ns\"]\n"
+    assert os_write_file_atomic(dir + "/ns.mod", manifest) == 1
+    assert os_write_file_atomic(dir + "/src/red.ns", "fn color() i32 { return 1 }\n") == 1
+    assert os_write_file_atomic(dir + "/src/blue.ns", "fn color() i32 { return 2 }\n") == 1
+    let src = "use std\nuse blue // local module\nfn main() { assert color() == 2 }\n"
+    assert os_write_file_atomic(dir + "/src/main.ns", src) == 1
+    let out = dir + "/bin/color.nsc"
+    expect_eq(prj_cmd_build(dir, out, "cpu"), 1, "ambiguous output rejected")
+    expect_eq(prj_build_selected(dir, "missing", out, "cpu", false), 1, "unknown target rejected")
+    expect_eq(prj_build_selected(dir, "blue", out, "cpu", false), 0, "shared entry uses selected exclusions")
+    expect_eq(os_run(prj_find_ns_bin() + "\nrun\n" + out, dir, 30000), 0, "selected target runs")
+    os_remove_tree(dir)
+}
+
+fn test_standalone_project() void {
+    let dir = make_temp_project_dir()
+    let mod_path = dir + "/src/math_mod.ns"
+    let out = dir + "/bin/direct.nsc"
+    assert os_write_file_atomic(mod_path, "fn twice(x: i32) i32 { return x * 2 }\n") == 1
+    assert os_write_file_atomic(dir + "/src/main.ns", "use math_mod\nfn main() i32 { return twice(21) - 42 }\n") == 1
+    expect_eq(prj_build_loop(dir, "", out, "cpu", false, true, false), 0, "standalone directory and relocation")
+    expect_eq(os_run(prj_find_ns_bin() + "\nrun\n" + out, dir, 30000), 0, "standalone user calls run")
+    let hash = os_file_hash(out)
+    assert os_write_file_atomic(mod_path, "let value = 2\nfn twice(x: i32) i32 { return x * value }\n") == 1
+    expect_eq(prj_build_loop(dir, "", out, "cpu", false, true, false), 1, "standalone rejects global initializer")
+    expect(hash == os_file_hash(out), "failed standalone build preserves image")
+    os_remove_tree(dir)
+}
+
+fn test_resident_project() void {
+    if !ngpu_init() { return }
+    let dir = make_temp_project_dir()
+    let file = dir + "/src/math_mod.ns"
+    let out = dir + "/bin/hot.nsc"
+    let cold = dir + "/bin/cold.nsc"
+    let main = "use math_mod\nfn main() i32 { return calc(2) - 7 }\n"
+    assert os_write_file_atomic(dir + "/src/main.ns", main) == 1
+    assert os_write_file_atomic(file, "fn calc(x: i32) i32 { return x + 4 }\n") == 1
+    expect_eq(prj_build_once(dir, "", out, "gpu", false, false, true), 0, "initial device generation")
+    assert os_write_file_atomic(file, "fn calc(x: i32) i32 { return x + 5 }\n") == 1
+    expect_eq(prj_build_once(dir, "", out, "gpu", false, false, true), 0, "literal edit")
+    expect_eq(os_run(prj_find_ns_bin() + "\nrun\n" + out, dir, 30000), 0, "changed value is live")
+    let hash = os_file_hash(out)
+    assert os_write_file_atomic(out, "corrupt") == 1
+    expect_eq(prj_build_once(dir, "", out, "gpu", false, false, true), 0, "restore damaged output")
+    expect(hash == os_file_hash(out), "repaired output matches")
+    assert os_write_file_atomic(file, "fn calc(x: i32) i32 { return x * 3 + 1 }\n") == 1
+    expect_eq(prj_build_once(dir, "", out, "gpu", false, false, true), 0, "longer body")
+    expect_eq(prj_cmd_build(dir, cold, "verify"), 0, "clean rebuild")
+    expect(os_file_hash(out) == os_file_hash(cold), "incremental relocation matches clean image")
+    os_remove_tree(dir)
+}
+
 fn main() i32 {
     print("== nsc project build/test/splice tests ==\n")
     test_project_build_and_test()
+    test_target_selection()
+    test_standalone_project()
+    test_resident_project()
     return test_summary()
 }

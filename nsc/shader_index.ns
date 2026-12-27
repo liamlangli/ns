@@ -50,7 +50,6 @@ struct shader_module {
     field_types: [str],
     lit_count: i32,
     lits: [sh_lit_def],
-    lit_order: [i32],
     chunk_count: i32,
     fn_chunk_off: [i32],
     fn_chunk_cnt: [i32],
@@ -86,12 +85,14 @@ fn sidx_find_brace_end(src: str, bopen: i32) i32 {
     let p = bopen + 1
     let d = 1
     loop p < n && d > 0 {
-        let sk = bidx_skip_comment_or_str(src, p)
-        if sk > p {
-            p = sk
-            continue
+        let c = src[p] as i32
+        if c == 47 || c == 34 || c == 39 || c == 96 {
+            let sk = bidx_skip_comment_or_str(src, p)
+            if sk > p {
+                p = sk
+                continue
+            }
         }
-        let c = bidx_byte(src, p)
         if c == 123 { d = d + 1 }
         if c == 125 { d = d - 1 }
         if d == 0 { return p }
@@ -110,10 +111,12 @@ fn sidx_find_fn_brace_end(src: str, bopen: i32, out_has_str: [i32]) i32 {
         if c0 == 34 || c0 == 96 || c0 == 39 {
             out_has_str[0] = 1
         }
-        let sk = bidx_skip_comment_or_str(src, p)
-        if sk > p {
-            p = sk
-            continue
+        if c0 == 47 || c0 == 34 || c0 == 39 || c0 == 96 {
+            let sk = bidx_skip_comment_or_str(src, p)
+            if sk > p {
+                p = sk
+                continue
+            }
         }
         if c0 == 123 { d = d + 1 }
         if c0 == 125 { d = d - 1 }
@@ -264,8 +267,13 @@ fn sidx_is_lit_kw_ok(w: str) bool {
     return false
 }
 
-// Topologically sort valid pure-constant lits referenced by shader candidates.
-fn sidx_order_lits(src: str, lits: [sh_lit_def], lit_n: i32, raw_fns: [i32], fn_n: i32, out_order: [i32]) i32 {
+// One bit per entry, with 31 bits per word to avoid signed shifts. The
+// reachable function chains seed the masks before literal dependency closure.
+fn sidx_order_lits(sm: shader_module, fn_masks: [i32], lit_masks: [i32], stride: i32, out_order: [i32]) i32 {
+    let src = sm.src
+    let lits = sm.lits
+    let lit_n = sm.lit_count
+    let fn_n = sm.fn_count
     if lit_n <= 0 || fn_n <= 0 { return 0 }
     let hcap = bidx_hash_cap_for(lit_n)
     let hmask = hcap - 1
@@ -275,15 +283,20 @@ fn sidx_order_lits(src: str, lits: [sh_lit_def], lit_n: i32, raw_fns: [i32], fn_
         bidx_hash_insert(htab, hmask, lits[i].name_key, i)
     }
 
-    // Mark lits referenced inside any indexed shader/helper candidate body
+    // Scan each reachable function once, even if shared by many entries.
     let used = [i32](lit_n)
     let uq = [i32](lit_n + 4)
     let uqh = 0
     let uqt = 0
     for fid in 0 to fn_n {
-        let fb = fid * SH_FN_STRIDE
-        let p = raw_fns[fb + SH_FN_BOPEN] + 1
-        let stop = raw_fns[fb + SH_FN_BCLOSE]
+        let live = false
+        for w in 0 to stride {
+            if fn_masks[fid * stride + w] != 0 { live = true }
+        }
+        if !live { continue }
+        let fb = SH_FN_HDR + fid * SH_FN_STRIDE
+        let p = sm.fn_buf[fb + SH_FN_BOPEN] + 1
+        let stop = sm.fn_buf[fb + SH_FN_BCLOSE]
         loop p < stop {
             let sk = bidx_skip_comment_or_str(src, p)
             if sk > p {
@@ -297,7 +310,12 @@ fn sidx_order_lits(src: str, lits: [sh_lit_def], lit_n: i32, raw_fns: [i32], fn_
                 let wl = p - ws
                 let k = bidx_key_span(src, ws, wl)
                 let lid = sidx_lit_find_by_key(lits, lit_n, htab, hmask, src, ws, wl, k)
-                if lid >= 0 && used[lid] == 0 {
+                if lid < 0 { continue }
+                for w in 0 to stride {
+                    let slot = lid * stride + w
+                    lit_masks[slot] = lit_masks[slot] | fn_masks[fid * stride + w]
+                }
+                if used[lid] == 0 {
                     used[lid] = 1
                     uq[uqt] = lid
                     uqt = uqt + 1
@@ -357,11 +375,14 @@ fn sidx_order_lits(src: str, lits: [sh_lit_def], lit_n: i32, raw_fns: [i32], fn_
                         uq[uqt] = dep_id
                         uqt = uqt + 1
                     }
-                    if dc < 8 && dep_top < deps.len {
-                        deps[dep_top] = dep_id
-                        dep_top = dep_top + 1
-                        dc = dc + 1
+                    if dep_top == deps.len {
+                        let grown = [i32](deps.len * 2)
+                        for k in 0 to dep_top { grown[k] = deps[k] }
+                        deps = grown
                     }
+                    deps[dep_top] = dep_id
+                    dep_top = dep_top + 1
+                    dc = dc + 1
                 }
                 continue
             }
@@ -408,6 +429,17 @@ fn sidx_order_lits(src: str, lits: [sh_lit_def], lit_n: i32, raw_fns: [i32], fn_
                     out_order[out_n] = cur
                     out_n = out_n + 1
                 }
+            }
+        }
+    }
+    // Visit users before dependencies to propagate all entry bits in one pass.
+    for i in 0 to out_n {
+        let user = out_order[out_n - 1 - i]
+        for d in 0 to dep_cnt[user] {
+            let dep = deps[dep_off[user] + d]
+            for w in 0 to stride {
+                let slot = dep * stride + w
+                lit_masks[slot] = lit_masks[slot] | lit_masks[user * stride + w]
             }
         }
     }
@@ -741,7 +773,10 @@ fn sidx_index_source_ex(src: str, src_words: [i32], const_table: [i32], sdk_pref
                     if after_p < n && bidx_byte(src, after_p) == 123 {
                         let bclose = sidx_find_fn_brace_end(src, after_p, has_str_box)
                         if bclose > after_p {
-                            if p >= sdk_prefix_len && fn_n < fn_cap {
+                            // The SIMD module also defines native overloads like dot and min.
+                            // Only index its portable projection helpers, which Metal lacks.
+                            let projection = nl >= 10 && substr(src, ns, 10) == "reverse_z_"
+                            if (p >= sdk_prefix_len || projection) && fn_n < fn_cap {
                                 let stg = sidx_entry_stage(src, ns, nl)
                                 let eligible = true
                                 if stg == SH_STAGE_HELPER && (has_str_box[0] != 0 || sidx_sig_has_non_shader_type(src, lparen, after_p)) {
@@ -854,11 +889,6 @@ fn sidx_index_source_ex(src: str, src_words: [i32], const_table: [i32], sdk_pref
     let lits = [sh_lit_def](lit_n + 1)
     for i in 0 to lit_n { lits[i] = raw_lits[i] }
     lits[lit_n] = sidx_empty_lit()
-    let raw_order = [i32](lit_n + 1)
-    let valid_lits = sidx_order_lits(src, lits, lit_n, raw_fns, fn_n, raw_order)
-    let lit_ord = [i32](valid_lits + 1)
-    for i in 0 to valid_lits { lit_ord[i] = raw_order[i] }
-
     let chunk_cap = src.len / 64 + fn_n * 2 + 32
     let raw_cstarts = [i32](chunk_cap)
     let raw_cends = [i32](chunk_cap)
@@ -911,9 +941,8 @@ fn sidx_index_source_ex(src: str, src_words: [i32], const_table: [i32], sdk_pref
         structs,
         fnames,
         ftypes,
-        valid_lits,
+        lit_n,
         lits,
-        lit_ord,
         chunk_top,
         fn_coff,
         fn_ccnt,

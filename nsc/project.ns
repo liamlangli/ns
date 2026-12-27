@@ -23,6 +23,7 @@ use ncpu_index
 use ncpu_cpu
 use ncpu_gpu
 use ncpu_splice
+use incremental
 use bench
 
 lit PRJ_MAX_TARGETS = 16
@@ -486,68 +487,56 @@ fn prj_str_in_list(list: [str], count: i32, item: str) bool {
     return false
 }
 
-fn prj_advance_quote_state(line: str, q_in: i32) i32 {
-    let q = q_in
-    let i = 0
-    loop i < line.len {
-        let c = line[i] as i32
-        if q == 0 {
-            if c == 47 && i + 1 < line.len && (line[i + 1] as i32) == 47 { break }
-            if c == 34 || c == 96 { q = c }
-            i = i + 1
-        } else {
-            if c == 92 {
-                i = i + 2
-                continue
-            }
-            if c == q { q = 0 }
-            i = i + 1
-        }
-    }
-    return q
+fn prj_take_import(name: str, stems: [str], stem_n: i32, mods: [str], used: [i32]) bool {
+    if !prj_is_builtin_mod(name) { return prj_str_in_list(stems, stem_n, name) }
+    if prj_str_in_list(mods, used[0], name) { return true }
+    if used[0] >= mods.len { return false }
+    mods[used[0]] = name
+    used[0] = used[0] + 1
+    return true
 }
 
 fn prj_filter_file_uses(text: str, local_stems: [str], local_n: i32, used_mods: [str], used_n_box: [i32]) str {
+    // Copy whole spans between directives. Skip quoted text and comments as
+    // units so a line inside a multiline literal cannot become an import.
     let out = ""
-    let chunk = ""
-    let chunk_lines = 0
+    let keep = 0
     let start = 0
-    let in_q = 0
-    for at in 0 to text.len + 1 {
-        if at < text.len && (text[at] as i32) != 10 { continue }
-        let raw_line = substr(text, start, at - start)
-        let line_q_start = in_q
-        in_q = prj_advance_quote_state(raw_line, in_q)
-        let trimmed = ""
-        if line_q_start == 0 { trimmed = prj_trim(raw_line) }
-        start = at + 1
-        let skip_line = false
-        if line_q_start == 0 && prj_starts_with(trimmed, "use ") {
-            let mname = prj_trim(substr(trimmed, 4, trimmed.len - 4))
-            if prj_is_builtin_mod(mname) {
-                if !prj_str_in_list(used_mods, used_n_box[0], mname) && used_n_box[0] < 64 {
-                    used_mods[used_n_box[0]] = mname
-                    used_n_box[0] = used_n_box[0] + 1
+    loop start < text.len {
+        let at = start
+        loop at < text.len && prj_is_ws(text[at] as i32) && (text[at] as i32) != 10 { at = at + 1 }
+        let first = at
+        let end = text.len
+        loop at < text.len {
+            let c = text[at] as i32
+            if c == 10 { break }
+            if c == 47 || c == 34 || c == 96 || c == 39 {
+                let next = bidx_skip_comment_or_str(text, at)
+                if next > at {
+                    if c == 47 && end == text.len { end = at }
+                    at = next
+                    continue
                 }
-                skip_line = true
-            } else if prj_str_in_list(local_stems, local_n, mname) {
-                skip_line = true
             }
-        } else if line_q_start == 0 && prj_starts_with(trimmed, "mod ") {
-            skip_line = true
+            at = at + 1
         }
-        if !skip_line {
-            chunk = chunk + raw_line + "\n"
-            chunk_lines = chunk_lines + 1
-            if chunk_lines >= 64 {
-                out = out + chunk
-                chunk = ""
-                chunk_lines = 0
+        if end > at { end = at }
+        if first + 4 <= end && (text[first] == 117 || text[first] == 109) {
+            let prefix = substr(text, first, 4)
+            let skip = prefix == "mod "
+            if prefix == "use " {
+                let name = prj_trim(substr(text, first + 4, end - first - 4))
+                skip = prj_take_import(name, local_stems, local_n, used_mods, used_n_box)
+            }
+            if skip {
+                if start > keep { out = out + substr(text, keep, start - keep) }
+                keep = at + 1
             }
         }
+        start = at + 1
     }
-    if chunk.len > 0 { out = out + chunk }
-    return out
+    if keep < text.len { out = out + substr(text, keep, text.len - keep) }
+    return out + "\n"
 }
 
 fn prj_load_sdk_decls(lib_dir: str, used_mods: [str], used_n: i32) str {
@@ -585,11 +574,51 @@ fn prj_load_sdk_decls(lib_dir: str, used_mods: [str], used_n: i32) str {
 
 // Writes [host_merged_src, nsc_full_src] into out_pair[0..1].
 fn prj_link_entry(mf: prj_manifest, entry_path: str, is_test: bool, lib_dir: str, out_pair: [str]) bool {
+    return prj_link_target(mf, entry_path, is_test, lib_dir, out_pair, prj_target_idx_for_entry(mf, entry_path, is_test))
+}
+
+// The session keeps a snapshot of the actual link inputs. Check membership
+// and bytes before doing any import filtering, packing or device work.
+struct prj_snapshot {
+    entry: str,
+    count: i32,
+    files: [str],
+    texts: [str],
+    modules: [str],
+    used: i32,
+    sdk: str
+}
+
+let prj_inputs = prj_snapshot {}
+
+fn prj_unchanged(mf: prj_manifest, idx: i32, entry: str, lib_dir: str) bool {
+    let prev = prj_inputs
+    if entry != prev.entry { return false }
+    let files = [str](PRJ_MAX_FILES)
+    let n = prj_collect_sources_for_target(mf, idx, files)
+    if n != prev.count || os_read_file(entry) != prev.texts[n] { return false }
+    for i in 0 to n {
+        if files[i] != prev.files[i] { return false }
+        let text = ""
+        if files[i] != entry && !prj_is_other_entry(files[i], entry, false, mf) {
+            text = os_read_file(files[i])
+        }
+        if text != prev.texts[i] { return false }
+    }
+    return prj_load_sdk_decls(lib_dir, prev.modules, prev.used) + "mod __app\n" == prev.sdk
+}
+
+fn prj_link_target(mf: prj_manifest, entry_path: str, is_test: bool, lib_dir: str, out_pair: [str], tidx: i32) bool {
+    return prj_link_inputs(mf, entry_path, is_test, lib_dir, out_pair, tidx, false)
+}
+
+fn prj_link_inputs(mf: prj_manifest, entry_path: str, is_test: bool, lib_dir: str, out_pair: [str], tidx: i32, track: bool) bool {
     let entry_text = os_read_file(entry_path)
     if entry_text.len == 0 { return false }
-    let tidx = prj_target_idx_for_entry(mf, entry_path, is_test)
     let files = [str](PRJ_MAX_FILES)
     let file_n = prj_collect_sources_for_target(mf, tidx, files)
+    let texts = [str](file_n + 1)
+    if track { texts[file_n] = entry_text }
     let local_stems = [str](PRJ_MAX_FILES + 2)
     let stem_n = 0
     for i in 0 to file_n {
@@ -611,6 +640,7 @@ fn prj_link_entry(mf: prj_manifest, entry_path: str, is_test: bool, lib_dir: str
         if fp == entry_path { continue }
         if prj_is_other_entry(fp, entry_path, is_test, mf) { continue }
         let txt = os_read_file(fp)
+        if track { texts[i] = txt }
         if txt.len > 0 {
             chunk = chunk + prj_filter_file_uses(txt, local_stems, stem_n, used_mods, used_n_box)
             chunk_files = chunk_files + 1
@@ -630,6 +660,7 @@ fn prj_link_entry(mf: prj_manifest, entry_path: str, is_test: bool, lib_dir: str
     }
     let host_src = header + body
     let sdk_src = prj_load_sdk_decls(lib_dir, used_mods, used_n_box[0]) + "mod __app\n"
+    if track { prj_inputs = prj_snapshot { entry_path, file_n, files, texts, used_mods, used_n_box[0], sdk_src } }
     out_pair[0] = host_src
     out_pair[1] = sdk_src + host_src
     return true
@@ -1235,17 +1266,159 @@ fn prj_cmd_compile(root: str, mode: str, hetero: bool) i32 {
 }
 
 // ---- `nsc build [path|target]` --------------------------------------------
-fn prj_build_one_target(mf: prj_manifest, tname: str, out_name: str, entry_rel: str, out_override: str, mode: str, ns_bin: str, lib_dir: str, totals: [f64]) bool {
-    let t_wall0 = os_time_us()
-    let entry_path = prj_norm_join(mf.source_dir, entry_rel)
-    let pair = [str](2)
-    if !prj_link_entry(mf, entry_path, false, lib_dir, pair) {
-        print(`nsc build: failed to link target {tname} ({entry_path})\n`)
+// A submitted NSCPU job owns the shared source buffer until readback.
+// Build the shader dependency index on the host while that job executes.
+fn prj_compile_module(cg: prj_suite_cg, mode: str, need_shaders: bool, tms: [f64]) shader_compile_result {
+    let nm = cg.nm
+    let reuse = inc_shader_hit(nm)
+    let shaders = need_shaders && nm.has_shaders && !reuse
+    let pending = shaders && mode == "gpu" && ngpu_submit(nm, false)
+    let start = os_time_us()
+    let sm = shader_module {}
+    if shaders {
+        let constants = bidx_shader_constants(nm.src)
+        sm = sidx_index_source_ex(nm.src, nm.src_words, constants, nm.sdk_len)
+    }
+    let index_ms = ((os_time_us() - start) as f64) / 1000.0d
+    let compiled = false
+    if pending {
+        compiled = ngpu_finish(nm, cg.meta, cg.consts, cg.code)
+        if compiled {
+            tms[1] = ngpu_last_kernel_ms
+            tms[2] = ngpu_last_total_ms
+        }
+    }
+    if !compiled {
+        compiled = nspl_compile_module(nm, mode, cg.meta, cg.consts, cg.code, tms, false)
+    }
+    if !compiled { return shader_compile_result {} }
+    if reuse {
+        let cached = inc_previous.shaders
+        cached.total_ms = 0.0d
+        return cached
+    }
+    let uploaded = tms[2] > 0.0d
+    let use_gpu = shaders && mode != "cpu" && sgpu_init()
+    if mode == "verify" && shaders && !use_gpu {
+        print("nsc verify: GPU shader compiler unavailable\n")
+        return shader_compile_result {}
+    }
+    let result = sbnd_compile_indexed(sm, use_gpu, mode == "verify" && use_gpu, uploaded)
+    result.index_ms = index_ms
+    result.total_ms = result.total_ms + index_ms
+    return result
+}
+
+fn prj_emit_msl(pair: [str], bundle: str, mode: str) bool {
+    let full = pair[1]
+    let gpu_ok = mode != "cpu" && sgpu_init()
+    let check = mode == "verify"
+    if check && !gpu_ok { return false }
+    let sh = sbnd_compile_source_ex(full, bidx_pack_source(full), bidx_shader_constants(full), full.len - pair[0].len, gpu_ok, check, false)
+    if !sh.ok || !sh.parity_ok || sh.entry_count == 0 {
+        print("nsc shaders: no entries or shader translation failed\n")
         return false
     }
-    let host_src = pair[0]
-    let full_src = pair[1]
+    if os_write_file_bytes_atomic(bundle, sh.bundle, sh.bundle.len) != 1 { return false }
+    print(`nsc shaders: MSL entries={sh.entry_count} gpu={gpu_ok} -> {bundle}\n`)
+    return true
+}
 
+// Shader-only compilation never starts the host compiler or builds bytecode.
+fn prj_cmd_shaders(arg_path: str, target: str, out: str, mode: str) i32 {
+    let root = prj_find_root(arg_path)
+    if root.len == 0 || out.len == 0 {
+        print("nsc shaders: supply a project and -o path.nsshdr\n")
+        return 1
+    }
+    let mf = prj_load_manifest(root)
+    let idx = 0
+    let entry = mf.entry
+    if target.len > 0 || mf.target_count > 0 {
+        loop idx < mf.target_count && mf.targets[idx].name != target { idx = idx + 1 }
+        if idx == mf.target_count {
+            print("nsc shaders: select one target with --target\n")
+            return 1
+        }
+        entry = mf.targets[idx].entry
+    }
+    let pair = [str](2)
+    let lib_dir = prj_find_sdk_lib_dir(prj_find_ns_bin())
+    if !prj_link_target(mf, prj_norm_join(mf.source_dir, entry), false, lib_dir, pair, idx) { return 1 }
+    if os_make_dirs(prj_dirname(out)) != 1 { return 1 }
+    let ok = prj_emit_msl(pair, out, mode)
+    if mode != "cpu" {
+        sgpu_shutdown()
+        bgpu_shutdown()
+    }
+    if ok { return 0 }
+    return 1
+}
+
+// Native packaging needs the original manifest (assets, platform, linkage).
+// Supply MSL to SSA directly. WGSL and other backends use the host transpiler.
+fn prj_manifest_build(mf: prj_manifest, t: prj_target, idx: i32, out: str, mode: str, ns_bin: str, stage: str) bool {
+    let args = ns_bin + "\nbuild\n--force"
+    if t.name.len > 0 { args = args + "\n" + t.name }
+    if out.len > 0 { args = args + "\n-o\n" + prj_norm_join(os_cwd(), out) }
+    if os_platform() == OS_PLATFORM_MACOS && t.target_mode != "wasm" {
+        let pair = [str](2)
+        let path = prj_norm_join(mf.source_dir, t.entry)
+        if !prj_link_target(mf, path, false, prj_find_sdk_lib_dir(ns_bin), pair, idx) {
+            print(`nsc build: cannot link {path}\n`)
+            return false
+        }
+        if prj_has_shader_entry(pair[0]) {
+            let bundle = prj_join(stage, "native.nsshdr")
+            if !prj_emit_msl(pair, bundle, mode) { return false }
+            args = "/usr/bin/env\nNS_SHADER_BUNDLE=" + bundle + "\n" + args
+        }
+    }
+    let rc = os_run(args, mf.root, 300000)
+    print(os_run_output())
+    return rc == 0
+}
+
+fn prj_host_image(ns_bin: str, stage_dir: str, host_src: str, skip_txt: str, sh_res: shader_compile_result) [u8] {
+    let stage_ns = prj_join(stage_dir, "merged.ns")
+    let raw_nsc = prj_join(stage_dir, "host.nsc")
+    if os_write_file_atomic(stage_ns, host_src) == 0 {
+        print(`nsc build: cannot write stage source {stage_ns}\n`)
+        return [u8](0)
+    }
+
+    let skip_path = ""
+    if skip_txt.len > 0 {
+        skip_path = prj_join(stage_dir, "skip.ncpuskip")
+        if os_write_file_atomic(skip_path, skip_txt) == 0 {
+            return [u8](0)
+        }
+    }
+
+    let bundle_path = ""
+    if sh_res.entry_count > 0 {
+        bundle_path = prj_join(stage_dir, "shader.nsshdr")
+        if os_write_file_bytes_atomic(bundle_path, sh_res.bundle, sh_res.bundle.len) != 1 {
+            print(`nsc build: cannot write shader bundle {bundle_path}\n`)
+            return [u8](0)
+        }
+    }
+
+    if prj_run_ns_cpu(ns_bin, "merged.ns", raw_nsc, bundle_path, skip_path, stage_dir) != 0 {
+        print(os_run_output())
+        return [u8](0)
+    }
+
+    return prj_read_bytes(raw_nsc)
+}
+
+fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override: str, mode: str, ns_bin: str, stage_dir: str, session: bool, standalone: bool) bool {
+    let tname = t.name
+    let out_name = t.output
+    let entry_rel = t.entry
+    let lib_dir = prj_find_sdk_lib_dir(ns_bin)
+    let t_wall0 = os_time_us()
+    let entry_path = prj_norm_join(mf.source_dir, entry_rel)
     let out_path = out_override
     if out_path.len == 0 {
         let out_dir = prj_join(mf.root, "bin")
@@ -1256,21 +1429,36 @@ fn prj_build_one_target(mf: prj_manifest, tname: str, out_name: str, entry_rel: 
         let _mk = os_make_dirs(prj_dirname(out_path))
     }
 
-    let stage_dir = prj_join(mf.root, "bin/.nsc-stage")
-    let _mks = os_make_dirs(stage_dir)
-    let tag = out_name
-    if tname.len > 0 { tag = tname }
-    let stage_ns = prj_join(stage_dir, tag + "_merged.ns")
-    let raw_nsc = prj_join(stage_dir, tag + "_host.nsc")
-    if os_write_file_atomic(stage_ns, host_src) == 0 {
-        print(`nsc build: cannot write stage source {stage_ns}\n`)
+    let resident = session && inc_active && ngpu_ready
+    if resident && inc_previous.output == out_path && prj_unchanged(mf, idx, entry_path, lib_dir) {
+        let image = inc_previous.image
+        if os_file_matches(out_path, image, image.len) != 1 {
+            if os_write_file_bytes_atomic(out_path, image, image.len) != 1 { return false }
+        }
+        print(`nsc build unchanged -> {out_path} dispatched=0 host=cached\n`)
+        return true
+    }
+    let pair = [str](2)
+    if !prj_link_inputs(mf, entry_path, false, lib_dir, pair, idx, session) {
+        print(`nsc build: failed to link target {tname} ({entry_path})\n`)
         return false
     }
+    let host_src = pair[0]
+    let full_src = pair[1]
 
+    let tag = out_name
+    if tname.len > 0 { tag = tname }
     let sdk_len = full_src.len - host_src.len
     let ti0 = os_time_us()
-    let bm = bidx_index_source(full_src, BIR_MAX_INSTS)
-    let nm = nidx_index_module(full_src, bm.src_words, sdk_len)
+    inc_active = false
+    let patched = resident && inc_previous.nm.sdk_len == sdk_len && inc_source.len == full_src.len &&
+        inc_patch(inc_previous.nm, full_src)
+    if patched && inc_try_image(inc_previous.nm, full_src, out_path) {
+        let ms = ((os_time_us() - t_wall0) as f64) / 1000.0d
+        print(`nsc build (gpu) -> {out_path} gpu=true host=cached dispatched=1 shader_hit=true readback=lane wall={bbench_fmt2(ms)}ms\n`)
+        return true
+    }
+    let nm = inc_index(full_src, sdk_len, resident, patched, session)
     let ti1 = os_time_us()
     let idx_ms = ((ti1 - ti0) as f64) / 1000.0d
 
@@ -1278,46 +1466,35 @@ fn prj_build_one_target(mf: prj_manifest, tname: str, out_name: str, entry_rel: 
     let n_consts = [i32](nm.total_const_words)
     let n_code = [i32](nm.total_code_words)
     let tms = [f64](3)
-    if !nspl_compile_module(nm, mode, n_meta, n_consts, n_code, tms, false) {
-        print(`nsc build: nsc {mode} full-language codegen failed for {tag}\n`)
+    let cg = prj_suite_cg { nm, n_meta, n_consts, n_code }
+    let sh_res = prj_compile_module(cg, mode, true, tms)
+    if !sh_res.ok || !sh_res.parity_ok {
+        print(`nsc build: nsc {mode} codegen or shader compilation failed for {tag}\n`)
         return false
     }
 
-    let skip_txt = nspl_build_skip_text(nm, n_meta, n_code)
-    let skip_path = ""
-    if skip_txt.len > 0 {
-        let uniq = ((os_time_us() as i32) & 0x7fffffff)
-        skip_path = prj_join(stage_dir, tag + "_" + bbench_itos(uniq) + ".ncpuskip")
-        if os_write_file_atomic(skip_path, skip_txt) == 0 {
-            skip_path = ""
-        }
-    }
-
-    let use_gpu_sh = mode != "cpu" && bgpu_ready
-    let verify_sh = mode == "verify" && bgpu_ready
-    let sh_res = sbnd_compile_source_ex(full_src, bm.src_words, bm.const_table, sdk_len, use_gpu_sh, verify_sh, use_gpu_sh)
-    if !sh_res.ok || (verify_sh && !sh_res.parity_ok) {
-        print(`nsc build: nsc {mode} shader compilation failed for {tag}\n`)
-        return false
-    }
-    let bundle_path = ""
-    if sh_res.entry_count > 0 {
-        bundle_path = prj_join(stage_dir, tag + ".nsshdr")
-        if os_write_file_bytes_atomic(bundle_path, sh_res.bundle, sh_res.bundle.len) != 1 {
-            print(`nsc build: cannot write shader bundle {bundle_path}\n`)
+    let selected = [i32](nm.callable_count)
+    let skip_txt = nspl_select(nm, n_meta, n_code, selected)
+    let host_kind = "c"
+    let host_bytes = [u8](0)
+    if standalone {
+        host_kind = "standalone"
+        host_bytes = nspl_directory(nm, selected)
+        if host_bytes.len == 0 {
+            print("nsc standalone: requires supported functions and main, without globals or shaders\n")
             return false
         }
+    } else if inc_host_hit(nm, skip_txt) {
+        host_kind = "cached"
+        host_bytes = inc_previous.host
+    } else {
+        host_bytes = prj_host_image(ns_bin, stage_dir, host_src, skip_txt, sh_res)
     }
-
-    if prj_run_ns_cpu(ns_bin, stage_ns, raw_nsc, bundle_path, skip_path, mf.root) != 0 {
-        print(os_run_output())
-        return false
-    }
-
+    if host_bytes.len == 0 { return false }
     let ts0 = os_time_us()
-    let host_bytes = prj_read_bytes(raw_nsc)
-    let sp = nspl_splice_image(host_bytes, stage_ns, nm, n_meta, n_consts, n_code)
-    if !sp.ok {
+    let replaced = [i32](nm.job_count)
+    let sp = nspl_relocate(host_bytes, "merged.ns", nm, n_meta, n_consts, n_code, replaced)
+    if !sp.ok || (standalone && sp.spliced_fns != sp.host_fns) {
         print(`nsc build: failed to splice .nsc image for {tag}\n`)
         return false
     }
@@ -1325,32 +1502,69 @@ fn prj_build_one_target(mf: prj_manifest, tname: str, out_name: str, entry_rel: 
         print(`nsc build: failed to write {out_path}\n`)
         return false
     }
+    if session && tms[2] > 0.0d {
+        inc_active = true
+        inc_source = full_src
+        inc_previous = inc_state { nm, sh_res, host_bytes, skip_txt, replaced, out_path, sp.bytes, n_meta, n_consts, n_code }
+    }
+    let dispatched = nm.job_count
+    if nm.work_init[1] > 0 { dispatched = nm.work_init[1] }
     let ts1 = os_time_us()
     let splice_ms = ((ts1 - ts0) as f64) / 1000.0d
     let wall_ms = ((ts1 - t_wall0) as f64) / 1000.0d
 
-    let _rm1 = os_remove_path(stage_ns)
-    let _rm2 = os_remove_path(raw_nsc)
-    if bundle_path.len > 0 { let _rm3 = os_remove_path(bundle_path) }
-    if skip_path.len > 0 { let _rm4 = os_remove_path(skip_path) }
-
     let c_ms = tms[0]
-    if mode == "gpu" { c_ms = tms[2] }
-    totals[0] = totals[0] + idx_ms
-    totals[1] = totals[1] + c_ms
-    totals[2] = totals[2] + tms[1]
-    totals[3] = totals[3] + wall_ms
-    print(`nsc build ({mode}) -> {out_path} ({sp.bytes.len} bytes): fns={nm.job_count} ncpu_ok={sp.ncpu_ok_fns} spliced={sp.spliced_fns}/{sp.host_fns} shaders={sh_res.entry_count} index={bbench_fmt2(idx_ms)}ms nsc_codegen={bbench_fmt2(c_ms)}ms (gpu_kernel={bbench_fmt2(tms[1])}ms) shader_compile={bbench_fmt2(sh_res.total_ms)}ms splice={bbench_fmt2(splice_ms)}ms wall={bbench_fmt2(wall_ms)}ms\n`)
+    if mode == "gpu" && tms[2] > 0.0d { c_ms = tms[2] }
+    print(`nsc build ({mode}) -> {out_path} ({sp.bytes.len} bytes): gpu={tms[2] > 0.0d} host={host_kind} dispatched={dispatched} shader_hit={inc_shader_hit(nm)} fns={nm.job_count} ncpu_ok={sp.ncpu_ok_fns} spliced={sp.spliced_fns}/{sp.host_fns} shaders={sh_res.entry_count} index={bbench_fmt2(idx_ms)}ms nsc_codegen={bbench_fmt2(c_ms)}ms (gpu_dispatch_to_sync={bbench_fmt2(tms[1])}ms) shader_compile={bbench_fmt2(sh_res.total_ms)}ms splice={bbench_fmt2(splice_ms)}ms wall={bbench_fmt2(wall_ms)}ms\n`)
     return true
 }
 
 fn prj_cmd_build(arg_path: str, out_override: str, mode: str) i32 {
-    let ns_bin = prj_find_ns_bin()
-    let lib_dir = prj_find_sdk_lib_dir(ns_bin)
-    let root = prj_find_root(arg_path)
-    let target_filter = ""
+    return prj_build_selected(arg_path, "", out_override, mode, false)
+}
 
-    if root.len == 0 && arg_path.len > 0 && prj_last_slash(arg_path) < 0 && !prj_ends_with(arg_path, ".ns") {
+fn prj_build_selected(arg_path: str, requested: str, out_override: str, mode: str, manifest: bool) i32 {
+    return prj_build_loop(arg_path, requested, out_override, mode, manifest, false, false)
+}
+
+fn prj_build_loop(arg_path: str, requested: str, out_override: str, mode: str, manifest: bool, standalone: bool, session: bool) i32 {
+    if manifest && standalone || session && (manifest || mode != "gpu") {
+        print("nsc build: --session needs GPU bytecode mode. --manifest cannot use --standalone.\n")
+        return 1
+    }
+    let rc = 0
+    loop true {
+        rc = prj_build_once(arg_path, requested, out_override, mode, manifest, standalone, session)
+        if !session { break }
+        if rc != 0 { inc_active = false }
+        print(`nsc ready status={rc}\n`)
+        let ch = os_stdin_byte()
+        if ch == 13 { ch = os_stdin_byte() }
+        if ch != 10 { break }
+        // Escaped arrays pin native arena slabs for the process lifetime.
+        // Recycle at a request boundary, after consuming exactly one newline.
+        if os_process_memory() > 536870912ul && os_env("NS_NSC_SUPERVISED") == "1" {
+            rc = 75
+            break
+        }
+    }
+    prj_inputs = prj_snapshot {}
+    inc_previous = inc_state {}
+    inc_active = false
+    inc_source = ""
+    if mode != "cpu" {
+        ngpu_shutdown()
+        sgpu_shutdown()
+        bgpu_shutdown()
+    }
+    return rc
+}
+
+fn prj_build_once(arg_path: str, requested: str, out_override: str, mode: str, manifest: bool, standalone: bool, session: bool) i32 {
+    let ns_bin = prj_find_ns_bin()
+    let root = prj_find_root(arg_path)
+    let target_filter = requested
+    if root.len == 0 && requested.len == 0 && arg_path.len > 0 && prj_last_slash(arg_path) < 0 && !prj_ends_with(arg_path, ".ns") {
         let cwd_root = prj_find_root(os_cwd())
         if cwd_root.len > 0 {
             root = cwd_root
@@ -1363,38 +1577,33 @@ fn prj_cmd_build(arg_path: str, out_override: str, mode: str) i32 {
     }
 
     let mf = prj_load_manifest(root)
-    if mode != "cpu" {
-        let _gs = sgpu_init()
-        let _gn = ngpu_init()
+    if mf.target_count > 1 && (session || out_override.len > 0) && target_filter.len == 0 {
+        print("nsc build: --session or -o requires one target. Select it with --target.\n")
+        return 1
     }
-    let totals = [f64](4)
+    let stage = prj_join(root, `bin/.nsc-stage-{os_time_ns()}`)
+    if os_make_dirs(stage) != 1 { return 1 }
     let ok = true
-
-    if mf.target_count == 0 {
-        ok = prj_build_one_target(mf, "", mf.name, mf.entry, out_override, mode, ns_bin, lib_dir, totals)
-    } else {
-        let matched = 0
-        for i in 0 to mf.target_count {
-            let t = mf.targets[i]
-            if target_filter.len > 0 && t.name != target_filter { continue }
-            matched = matched + 1
-            if !prj_build_one_target(mf, t.name, t.output, t.entry, out_override, mode, ns_bin, lib_dir, totals) {
-                ok = false
-                break
-            }
+    let count = mf.target_count
+    if count == 0 { count = 1 }
+    let matched = false
+    for idx in 0 to count {
+        let t = prj_target { "", mf.name, mf.entry, mf.kind, mf.target_mode, true, 0, 0 }
+        if mf.target_count > 0 { t = mf.targets[idx] }
+        if target_filter.len > 0 && t.name != target_filter { continue }
+        matched = true
+        if manifest {
+            ok = prj_manifest_build(mf, t, idx, out_override, mode, ns_bin, stage)
+        } else {
+            ok = prj_build_one_target(mf, t, idx, out_override, mode, ns_bin, stage, session, standalone)
         }
-        if matched == 0 {
-            print(`nsc build: unknown target '{target_filter}' in {root}/ns.mod\n`)
-            ok = false
-        }
+        if !ok { break }
     }
-
-    if mode != "cpu" {
-        ngpu_shutdown()
-        sgpu_shutdown()
-        bgpu_shutdown()
+    if !matched {
+        print(`nsc build: unknown target '{target_filter}' in {root}/ns.mod\n`)
+        ok = false
     }
-    let _rmdir = os_remove_tree(prj_join(mf.root, "bin/.nsc-stage"))
+    os_remove_tree(stage)
     if !ok { return 1 }
     return 0
 }
@@ -1422,10 +1631,14 @@ fn prj_cmd_test(arg_path: str, mode: str) i32 {
     let ns_bin = prj_find_ns_bin()
     let lib_dir = prj_find_sdk_lib_dir(ns_bin)
     let p = arg_path
-    if p.len == 0 { p = os_cwd() }
-
+    if p.len == 0 || p == "." {
+        p = os_cwd()
+    } else if !prj_starts_with(p, "/") {
+        p = prj_norm_join(os_cwd(), p)
+    }
     let single_file = os_path_kind(p) == 1 && prj_ends_with(p, ".ns")
     let root = prj_find_root(p)
+    if root.len == 0 && prj_basename(p) == "test" { root = prj_find_root(prj_dirname(p)) }
     if root.len == 0 {
         print(`nsc test: no ns.mod project found for {p}\n`)
         return 1
@@ -1450,9 +1663,15 @@ fn prj_cmd_test(arg_path: str, mode: str) i32 {
         return 1
     }
 
-    let stage_dir = prj_join(root, "bin/.nsc-test")
-    let _rm_old = os_remove_tree(stage_dir)
-    let _mk = os_make_dirs(stage_dir)
+    let stage_dir = prj_join(root, `bin/.nsc-test-{os_time_ns()}`)
+    if os_make_dirs(stage_dir) != 1 { return 1 }
+    let rc = prj_run_suites(mf, ns_bin, lib_dir, test_dir, names, count, stage_dir, mode, t_total0)
+    os_remove_tree(stage_dir)
+    return rc
+}
+
+fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, names: [str], count: i32, stage_dir: str, mode: str, t_total0: u64) i32 {
+    let root = mf.root
 
     // Pre-collect and pre-filter shared non-entry project sources ONCE so all
     // test suites share the linked base without re-reading disk N times!
@@ -1531,14 +1750,10 @@ fn prj_cmd_test(arg_path: str, mode: str) i32 {
         spliced_nscs[i] = prj_join(stage_dir, stem + ".nsc")
         suite_bundles[i] = ""
         suite_skips[i] = ""
-        let _w = os_write_file_atomic(stage_files[i], host_src)
+        if os_write_file_atomic(stage_files[i], host_src) == 0 { return 1 }
     }
 
     // 1. Run nsc full-language compiler + shader bundle compiler across all suites!
-    if mode != "cpu" {
-        let _gs = sgpu_init()
-        let _gn = ngpu_init()
-    }
     let total_blocks = 0
     let total_idx_ms = 0.0d
     let total_nsc_ms = 0.0d
@@ -1552,14 +1767,7 @@ fn prj_cmd_test(arg_path: str, mode: str) i32 {
     for i in 0 to count {
         let need_sh = suite_own_sh[i] || !shared_done
         let ti0 = os_time_us()
-        let bm_consts = [i32](0)
-        let bm_words = [i32](0)
-        if need_sh {
-            let bm = bidx_index_source(full_srcs[i], BIR_MAX_INSTS)
-            bm_words = bm.src_words
-            bm_consts = bm.const_table
-        }
-        let nm = nidx_index_module(full_srcs[i], bm_words, suite_sdk_lens[i])
+        let nm = nidx_index_module(full_srcs[i], [i32](0), suite_sdk_lens[i])
         let ti1 = os_time_us()
         total_idx_ms = total_idx_ms + ((ti1 - ti0) as f64) / 1000.0d
         total_blocks = total_blocks + nm.job_count
@@ -1568,7 +1776,9 @@ fn prj_cmd_test(arg_path: str, mode: str) i32 {
         let n_consts = [i32](nm.total_const_words)
         let n_code = [i32](nm.total_code_words)
         let tms = [f64](3)
-        if !nspl_compile_module(nm, mode, n_meta, n_consts, n_code, tms, false) {
+        let cg = prj_suite_cg { nm, n_meta, n_consts, n_code }
+        let sh_res = prj_compile_module(cg, mode, need_sh, tms)
+        if !sh_res.ok || !sh_res.parity_ok {
             if mode != "cpu" {
                 ngpu_shutdown()
                 sgpu_shutdown()
@@ -1578,7 +1788,7 @@ fn prj_cmd_test(arg_path: str, mode: str) i32 {
             return 1
         }
         let c_ms = tms[0]
-        if mode == "gpu" { c_ms = tms[2] }
+        if mode == "gpu" && tms[2] > 0.0d { c_ms = tms[2] }
         total_nsc_ms = total_nsc_ms + c_ms
         total_gpu_kern_ms = total_gpu_kern_ms + tms[1]
 
@@ -1589,29 +1799,16 @@ fn prj_cmd_test(arg_path: str, mode: str) i32 {
                 suite_skips[i] = spath
             }
         }
-        suites_cg[i] = prj_suite_cg { nm, n_meta, n_consts, n_code }
-
-        let use_gpu_sh = mode != "cpu" && bgpu_ready
-        let verify_sh = mode == "verify" && bgpu_ready
+        suites_cg[i] = cg
         if !need_sh {
             suite_bundles[i] = shared_bundle
         } else {
-            let sh_res = sbnd_compile_source_ex(full_srcs[i], nm.src_words, bm_consts, suite_sdk_lens[i], use_gpu_sh, verify_sh, use_gpu_sh)
-            if !sh_res.ok || (verify_sh && !sh_res.parity_ok) {
-                if mode != "cpu" {
-                    ngpu_shutdown()
-                    sgpu_shutdown()
-                    bgpu_shutdown()
-                }
-                print(`nsc test: nsc {mode} shader compilation failed on {names[i]}\n`)
-                return 1
-            }
             total_shader_ms = total_shader_ms + sh_res.total_ms
             if sh_res.entry_count > total_shaders { total_shaders = sh_res.entry_count }
             if sh_res.entry_count > 0 {
                 let bpath = prj_join(stage_dir, prj_stem(names[i]) + ".nsshdr")
                 if !suite_own_sh[i] { bpath = prj_join(stage_dir, "_shared.nsshdr") }
-                let _wb = os_write_file_bytes_atomic(bpath, sh_res.bundle, sh_res.bundle.len)
+                if os_write_file_bytes_atomic(bpath, sh_res.bundle, sh_res.bundle.len) != 1 { return 1 }
                 suite_bundles[i] = bpath
                 if !suite_own_sh[i] {
                     shared_bundle = bpath
@@ -1680,7 +1877,9 @@ fn prj_cmd_test(arg_path: str, mode: str) i32 {
         run_script = run_script + " active=$((active + 1)); if [ $active -ge " + bbench_itos(workers) + " ]; then wait; active=0; fi"
     }
     run_script = run_script + "; wait"
-    let _rrc = os_run("/bin/sh\n-c\n" + run_script, root, 600000)
+    // Match ns test: resolve relative fixture paths from the invoking directory.
+    let run_dir = os_cwd()
+    let _rrc = os_run("/bin/sh\n-c\n" + run_script, run_dir, 600000)
 
     let passed = 0
     let failed = 0
@@ -1690,7 +1889,7 @@ fn prj_cmd_test(arg_path: str, mode: str) i32 {
         let rc_s = prj_trim(os_read_file(rc_f))
         let out_log = os_read_file(log_f)
         if rc_s != "0" {
-            let retry_rc = os_run(ns_bin + "\nrun\n" + spliced_nscs[i], root, 180000)
+            let retry_rc = os_run(ns_bin + "\nrun\n" + spliced_nscs[i], run_dir, 180000)
             out_log = os_run_output()
             if retry_rc == 0 { rc_s = "0" }
         }
@@ -1707,10 +1906,9 @@ fn prj_cmd_test(arg_path: str, mode: str) i32 {
     let tr1 = os_time_us()
     let run_ms = ((tr1 - tr0) as f64) / 1000.0d
     let total_ms = ((tr1 - t_total0) as f64) / 1000.0d
-    let _clean = os_remove_tree(stage_dir)
 
     print(`\nsuites: {passed} passed, {failed} failed\n`)
-    print(`nsc test ({mode}) summary: suites={count} total_fns={total_blocks} spliced_fns={total_spliced}/{total_host_fns} shaders={total_shaders} index={bbench_fmt2(total_idx_ms)}ms nsc_codegen={bbench_fmt2(total_nsc_ms)}ms (gpu_kernel={bbench_fmt2(total_gpu_kern_ms)}ms) shader_compile={bbench_fmt2(total_shader_ms)}ms splice={bbench_fmt2(total_splice_ms)}ms build_wall={bbench_fmt2(build_wall_ms)}ms exec_wall={bbench_fmt2(run_ms)}ms total={bbench_fmt2(total_ms)}ms\n`)
+    print(`nsc test ({mode}) summary: suites={count} total_fns={total_blocks} spliced_fns={total_spliced}/{total_host_fns} shaders={total_shaders} index={bbench_fmt2(total_idx_ms)}ms nsc_codegen={bbench_fmt2(total_nsc_ms)}ms (gpu_dispatch_to_sync={bbench_fmt2(total_gpu_kern_ms)}ms) shader_compile={bbench_fmt2(total_shader_ms)}ms splice={bbench_fmt2(total_splice_ms)}ms build_wall={bbench_fmt2(build_wall_ms)}ms exec_wall={bbench_fmt2(run_ms)}ms total={bbench_fmt2(total_ms)}ms\n`)
     if failed != 0 { return 1 }
     return 0
 }

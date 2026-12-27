@@ -1,0 +1,263 @@
+// One active target per process. Never persist device addresses or trust
+// timestamps. A failed build invalidates the entire resident generation.
+use std
+use os
+use gpu
+use ncpu_gpu
+use ncpu_splice
+use block_index
+use ncpu_ir
+use ncpu_index
+use shader_bundle
+
+struct inc_state {
+    nm: ncpu_module,
+    shaders: shader_compile_result,
+    host: [u8],
+    skip: str,
+    replaced: [i32],
+    output: str,
+    image: [u8],
+    meta: [i32],
+    consts: [i32],
+    code: [i32]
+}
+
+let inc_previous = inc_state {}
+let inc_active = false
+let inc_source = ""
+
+fn inc_fn_base(nm: ncpu_module, lane: i32) i32 {
+    return nm.tables[2] + nm.job_callables[lane] * NTAB_FN_STRIDE
+}
+
+fn inc_lane_at(nm: ncpu_module, pos: i32) i32 {
+    for lane in 0 to nm.job_count {
+        let fb = inc_fn_base(nm, lane)
+        if nm.tables[fb + NFN_BOPEN] < pos && pos < nm.tables[fb + NFN_BCLOSE] { return lane }
+    }
+    return -1
+}
+
+// Most tuning edits change a numeric literal. Only patch digits inside
+// an indexed decimal token. Its width, kind and suffix must stay stable.
+fn inc_literal(nm: ncpu_module, src: str, start: i32, end: i32) i32 {
+    let tab = nm.tables
+    let lb = tab[12]
+    loop lb < tab[14] {
+        let p = tab[lb + NLIT_POS]
+        if p > start { return -1 }
+        if (tab[lb + NLIT_KFLAGS] & 255) != NLIT_STR && start - p < 24 {
+            let stop = nidx_scan_num_end(inc_source, p, nm.src_len)
+            if end <= stop && stop == nidx_scan_num_end(src, p, src.len) {
+                for k in p to end {
+                    if !bidx_is_digit(src[k] as i32) && src[k] != 46 { return -1 }
+                }
+                let num = nidx_parse_num(src, p, stop)
+                let kind = NLIT_INT
+                if num.is_flt { kind = NLIT_FLT }
+                if !num.ok || (kind | (num.suf_nty << 8)) != tab[lb + NLIT_KFLAGS] { return -1 }
+                tab[lb + NLIT_LO] = num.lo
+                tab[lb + NLIT_HI] = num.hi
+                tab[lb + NLIT_F32] = num.f32b
+                return lb
+            }
+        }
+        lb = lb + NTAB_LIT_STRIDE
+    }
+    return -1
+}
+
+fn inc_patch(nm: ncpu_module, src: str) bool {
+    let start = 0
+    loop start < src.len && src[start] == inc_source[start] { start = start + 1 }
+    if start < nm.sdk_len || start == src.len { return false }
+    let end = src.len
+    loop end > start && src[end - 1] == inc_source[end - 1] { end = end - 1 }
+    if end - start > 24 { return false }
+    for p in start to end {
+        if !bidx_is_digit(src[p] as i32) || !bidx_is_digit(inc_source[p] as i32) { return false }
+    }
+    let lane = inc_lane_at(nm, start)
+    if lane < 0 { return false }
+    let lb = inc_literal(nm, src, start, end)
+    if lb < 0 { return false }
+    let first = start / 4
+    let packed = bidx_pack_source(substr(src, first * 4, ((end + 3) / 4 - first) * 4))
+    for i in 0 to packed.len { nm.src_words[first + i] = packed[i] }
+    nm.work_init[1] = 1
+    nm.work_init[2] = first
+    nm.work_init[3] = lb
+    nm.work_init[NJOB_HDR + nm.job_count * NJOB_STRIDE] = lane
+    return true
+}
+
+// Reserve room for ordinary edits without changing the compiler's limits.
+// Jobs keep their original code/constant addresses even if sorting changes.
+fn inc_reserve(nm: ncpu_module) ncpu_module {
+    let extra_code = 768
+    let extra_const = 48 * NCONST_STRIDE
+    for lane in 0 to nm.job_count {
+        let jb = NJOB_HDR + lane * NJOB_STRIDE
+        nm.work_init[jb + 3] = nm.work_init[jb + 3] + lane * extra_code
+        nm.work_init[jb + 5] = nm.work_init[jb + 5] + lane * extra_const
+    }
+    let result = nm
+    result.total_code_words = nm.total_code_words + nm.job_count * extra_code
+    result.total_const_words = nm.total_const_words + nm.job_count * extra_const
+    return result
+}
+
+fn inc_fits(old: ncpu_module, lane: i32, work: [i32], jb: i32) bool {
+    let base = NJOB_HDR + lane * NJOB_STRIDE
+    let code_end = old.total_code_words
+    let const_end = old.total_const_words
+    if lane + 1 < old.job_count {
+        code_end = old.work_init[base + NJOB_STRIDE + 3]
+        const_end = old.work_init[base + NJOB_STRIDE + 5]
+    }
+    return old.work_init[base + 3] + work[jb + 4] <= code_end &&
+        old.work_init[base + 5] + work[jb + 6] * NCONST_STRIDE <= const_end
+}
+
+// Compare every byte outside indexed bodies, including signatures, SDK,
+// shader-only declarations, globals and compile-time constants. String IDs
+// are shared across lanes. A shifted line number also dirties its function.
+fn inc_dirty(old: ncpu_module, nm: ncpu_module, lanes: [i32], jobs: [i32]) i32 {
+    if old.job_count != nm.job_count || old.callable_count != nm.callable_count ||
+       old.str_count != nm.str_count || old.sdk_len != nm.sdk_len { return 0 }
+    for i in 0 to nm.str_count {
+        if old.strings[i] != nm.strings[i] { return 0 }
+    }
+    for lane in 0 to nm.job_count {
+        lanes[old.job_callables[lane]] = lane + 1
+        jobs[nm.job_callables[lane]] = NJOB_HDR + lane * NJOB_STRIDE
+    }
+    let off = NJOB_HDR + nm.job_count * NJOB_STRIDE
+    let count = 0
+    let prev = 0
+    let pos = 0
+    for cid in 0 to nm.callable_count {
+        let lane = lanes[cid] - 1
+        let jb = jobs[cid]
+        if lane < 0 && jb == 0 { continue }
+        if lane < 0 || jb == 0 || !inc_fits(old, lane, nm.work_init, jb) { return 0 }
+        let fb = nm.tables[2] + cid * NTAB_FN_STRIDE
+        let a = old.tables[fb + NFN_BOPEN] + 1
+        let b = nm.tables[fb + NFN_BOPEN] + 1
+        if a < prev || b < pos || substr(inc_source, prev, a - prev) != substr(nm.src, pos, b - pos) { return 0 }
+        prev = old.tables[fb + NFN_BCLOSE]
+        pos = nm.tables[fb + NFN_BCLOSE]
+        let line = old.work_init[NJOB_HDR + lane * NJOB_STRIDE + 7]
+        if line != nm.work_init[jb + 7] || substr(inc_source, a, prev - a) != substr(nm.src, b, pos - b) {
+            if b <= nm.sdk_len { return 0 }
+            nm.work_init[off + count] = lane
+            count = count + 1
+        }
+    }
+    if substr(inc_source, prev, inc_source.len - prev) != substr(nm.src, pos, nm.src_len - pos) { return 0 }
+    return count
+}
+
+fn inc_align(old: ncpu_module, nm: ncpu_module) ncpu_module {
+    let lanes = [i32](nm.callable_count)
+    let jobs = [i32](nm.callable_count)
+    let dirty = inc_dirty(old, nm, lanes, jobs)
+    if dirty == 0 { return inc_reserve(nm) }
+    let work = [i32](nm.work_init.len)
+    work[0] = nm.job_count
+    work[1] = dirty
+    let off = NJOB_HDR + nm.job_count * NJOB_STRIDE
+    for i in 0 to dirty { work[off + i] = nm.work_init[off + i] }
+    for lane in 0 to nm.job_count {
+        let cid = old.job_callables[lane]
+        let from = jobs[cid]
+        let to_job = NJOB_HDR + lane * NJOB_STRIDE
+        for i in 0 to NJOB_STRIDE { work[to_job + i] = nm.work_init[from + i] }
+        work[to_job + 3] = old.work_init[to_job + 3]
+        work[to_job + 5] = old.work_init[to_job + 5]
+        nm.job_callables[lane] = cid
+    }
+    let result = nm
+    result.work_init = work
+    result.total_code_words = old.total_code_words
+    result.total_const_words = old.total_const_words
+    return result
+}
+
+fn inc_index(src: str, sdk_len: i32, resident: bool, patched: bool, session: bool) ncpu_module {
+    if patched {
+        let old = inc_previous.nm
+        old.src = src
+        return old
+    }
+    let nm = nidx_index_module(src, [i32](0), sdk_len)
+    if resident { return inc_align(inc_previous.nm, nm) }
+    if session { return inc_reserve(nm) }
+    return nm
+}
+
+fn inc_shader_hit(nm: ncpu_module) bool {
+    if nm.work_init[3] == 0 { return false }
+    let lane = nm.work_init[NJOB_HDR + nm.job_count * NJOB_STRIDE]
+    let bo = nm.tables[inc_fn_base(nm, lane) + NFN_BOPEN]
+    let starts = inc_previous.shaders.body_starts
+    for i in 0 to starts.len {
+        if starts[i] == bo { return false }
+    }
+    return true
+}
+
+fn inc_host_hit(nm: ncpu_module, skip: str) bool {
+    if !inc_shader_hit(nm) || skip != inc_previous.skip { return false }
+    let lane = nm.work_init[NJOB_HDR + nm.job_count * NJOB_STRIDE]
+    return inc_previous.replaced[lane] != 0
+}
+
+fn inc_read_matches(buf: u64, prev: [i32], base: i32, count: i32) bool {
+    let words = [i32](count)
+    if !gpu_read(buf + ((base * 4) as u64), words, (count * 4) as u64) { return false }
+    for i in 0 to count {
+        if prev[base + i] != words[i] { return false }
+    }
+    return true
+}
+
+// Read back just one lane. If its code and relocation sites are identical,
+// only the numeric payloads in this function record need replacement.
+fn inc_relocate_constants(lane: i32) bool {
+    let mb = lane * NMETA_STRIDE
+    let meta = inc_previous.meta
+    if !inc_read_matches(ngpu_buf_meta, meta, mb, NMETA_STRIDE) { return false }
+    if !inc_read_matches(ngpu_buf_code, inc_previous.code, meta[mb + 6], meta[mb + 5]) { return false }
+    let count = meta[mb + 4]
+    if count == 0 { return true }
+    let base = meta[mb + 7]
+    let words = [i32](count * NCONST_STRIDE)
+    if !gpu_read(ngpu_buf_consts + ((base * 4) as u64), words, (words.len * 4) as u64) { return false }
+    for i in 0 to count {
+        let p = i * NCONST_STRIDE
+        if words[p] != inc_previous.consts[base + p] { return false }
+        if words[p] == NCONST_STRING && words[p + 1] != inc_previous.consts[base + p + 1] { return false }
+    }
+    for i in 0 to count {
+        let p = i * NCONST_STRIDE
+        if words[p] == NCONST_STRING { continue }
+        let dst = inc_previous.replaced[lane] + i * 9 + 1
+        nspl_w64(inc_previous.image, dst, words[p + 1] as u32, words[p + 2] as u32)
+    }
+    return true
+}
+
+fn inc_try_image(nm: ncpu_module, src: str, out_path: str) bool {
+    if !inc_shader_hit(nm) { return false }
+    let lane = nm.work_init[NJOB_HDR + nm.job_count * NJOB_STRIDE]
+    if inc_previous.replaced[lane] == 0 || !ngpu_submit(nm, false) { return false }
+    gpu_wait_idle()
+    if !inc_relocate_constants(lane) { return false }
+    let image = inc_previous.image
+    if os_write_file_bytes_atomic(out_path, image, image.len) != 1 { return false }
+    inc_source = src
+    inc_active = true
+    return true
+}

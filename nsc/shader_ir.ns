@@ -5,6 +5,14 @@
 use std
 
 // ---- shader targets & stages (matches include/ns_shader.h) ----------------
+// Exact ASCII pairs for vertex, kernel and fragment. Generated MSL uses the
+// original spelling for stage declarations and escapes source identifiers.
+fn sh_stage_keyword(a: i32, b: i32, c: i32, d: i32) bool {
+    return (a == 0x7665 && b == 0x7274 && c == 0x6578 && d == 0) ||
+        (a == 0x6b65 && b == 0x726e && c == 0x656c && d == 0) ||
+        (a == 0x6672 && b == 0x6167 && c == 0x6d65 && d == 0x6e74)
+}
+
 lit SH_TARGET_UNKNOWN = 0
 lit SH_TARGET_MSL = 1
 lit SH_TARGET_GLSL = 2

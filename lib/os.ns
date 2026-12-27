@@ -145,6 +145,8 @@ ref fn os_read_file_part(path: str, offset: i64, size: i64) str
 ref fn os_write_file_atomic(path: str, text: str) i32
 // Read up to capacity raw bytes into data. Returns bytes read, or -1 on error.
 ref fn os_read_file_bytes(path: str, data: [u8], capacity: i32) i64
+// Return 1 only when the entire file equals the given bytes.
+ref fn os_file_matches(path: str, data: [u8], size: i32) i32
 // Atomically replace a binary file with size raw bytes from data.
 ref fn os_write_file_bytes_atomic(path: str, data: [u8], size: i32) i32
 // Writable per-user application-support directory; it is created on demand.
@@ -204,6 +206,8 @@ ref fn os_save_to_photos(path: str) i32
 // backend supports it. os_launch_ns_project starts this interpreter again with
 // `run entry`, using `folder` as the child process working directory.
 ref fn os_open_folder_dialog(title: str) str
+// Flush prompts before blocking. Returns -1 at EOF.
+ref fn os_stdin_byte() i32
 ref fn os_cwd() str
 ref fn os_env(name: str) str
 ref fn os_make_dirs(path: str) i32

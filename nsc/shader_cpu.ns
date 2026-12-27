@@ -532,6 +532,20 @@ fn scpu_put_dict(w_in: scpu_writer, fn_buf: [i32], out_code: [i32], desc: i32) s
 fn scpu_put_span(w_in: scpu_writer, src_words: [i32], out_code: [i32], start: i32, len: i32, total: i32) scpu_writer {
     let w = w_in
     if len <= 0 { return w }
+    let escape = false
+    if len == 6 || len == 8 {
+        let a = (scpu_byte(src_words, start + 0, total) << 8) | scpu_byte(src_words, start + 1, total)
+        let b = (scpu_byte(src_words, start + 2, total) << 8) | scpu_byte(src_words, start + 3, total)
+        let c = (scpu_byte(src_words, start + 4, total) << 8) | scpu_byte(src_words, start + 5, total)
+        let d = 0
+        if len == 8 { d = (scpu_byte(src_words, start + 6, total) << 8) | scpu_byte(src_words, start + 7, total) }
+        escape = sh_stage_keyword(a, b, c, d)
+    }
+    if escape {
+        w = scpu_put_b(w, out_code, 110)
+        w = scpu_put_b(w, out_code, 115)
+        w = scpu_put_b(w, out_code, 95)
+    }
     if w.mode == 0 {
         w.byte_len = w.byte_len + len
         return w

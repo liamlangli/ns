@@ -523,6 +523,20 @@ fn sk_put_dict(w_in: sk_writer, desc: i32) sk_writer {
 fn sk_put_span(w_in: sk_writer, start: i32, len: i32, total: i32) sk_writer {
     let w = w_in
     if len <= 0 { return w }
+    let escape = false
+    if len == 6 || len == 8 {
+        let a = (sk_byte(start + 0, total) << 8) | sk_byte(start + 1, total)
+        let b = (sk_byte(start + 2, total) << 8) | sk_byte(start + 3, total)
+        let c = (sk_byte(start + 4, total) << 8) | sk_byte(start + 5, total)
+        let d = 0
+        if len == 8 { d = (sk_byte(start + 6, total) << 8) | sk_byte(start + 7, total) }
+        escape = sh_stage_keyword(a, b, c, d)
+    }
+    if escape {
+        w = sk_put_b(w, 110)
+        w = sk_put_b(w, 115)
+        w = sk_put_b(w, 95)
+    }
     if w.mode == 0 {
         w.byte_len = w.byte_len + len
         return w
@@ -1510,6 +1524,10 @@ fn cs_shader_emit_msl() void {
     let item_id = shader_global_id_x()
     let item_n = shader_buffer_i32(SH_BUF_ITEMS, 0)
     if item_id >= item_n { return }
+    // The scan and emit can share one submission. Never write past the
+    // provisional allocation when a shader grows beyond its previous size.
+    let cap = shader_buffer_i32(SH_BUF_ITEMS, 3)
+    if shader_buffer_i32(SH_BUF_OFFSETS, item_n) > cap { return }
     let word_base = shader_buffer_i32(SH_BUF_OFFSETS, item_id)
     sk_run_work_item(item_id, 1, word_base)
 }

@@ -52,9 +52,9 @@ fn ngpu_free_bufs() void {
 }
 
 fn ngpu_init() bool {
-    if !bgpu_ready {
+    if !bgpu_device_ready {
         ngpu_ready = false
-        if !bgpu_init() { return false }
+        if !bgpu_init_device() { return false }
     }
     if ngpu_ready { return true }
     let target = gpu_shader_target()
@@ -105,6 +105,24 @@ fn ngpu_compile(nm: ncpu_module, out_meta: [i32], out_consts: [i32], out_code: [
         return true
     }
 
+    if !ngpu_submit(nm, src_already_on_gpu) { return false }
+    return ngpu_finish(nm, out_meta, out_consts, out_code)
+}
+
+let ngpu_submit_start = 0ul
+let ngpu_dispatch_start = 0ul
+
+fn ngpu_update(dst: u64, words: [i32], start: i32, count: i32) void {
+    let n = count
+    if start + n > words.len { n = words.len - start }
+    let patch = [i32](n)
+    for i in 0 to n { patch[i] = words[start + i] }
+    gpu_write(dst + ((start * 4) as u64), patch, (n * 4) as u64)
+}
+
+// Call finish before reusing the shared source or changing GPU bindings.
+fn ngpu_submit(nm: ncpu_module, src_already_on_gpu: bool) bool {
+    if nm.job_count <= 0 || !ngpu_init() { return false }
     let src_b = (nm.src_words.len * 4) as u64
     let tab_b = (nm.tables.len * 4) as u64
     let work_hdr_b = (nm.work_init.len * 4) as u64
@@ -118,17 +136,36 @@ fn ngpu_compile(nm: ncpu_module, out_meta: [i32], out_consts: [i32], out_code: [
     }
 
     let t0 = os_time_us()
-    if !src_already_on_gpu {
-        gpu_write(bgpu_buf_src, nm.src_words, src_b)
+    if nm.work_init[3] > 0 {
+        // At most 24 changed bytes plus alignment. All descriptors and
+        // unchanged lanes keep their original offsets and storage.
+        ngpu_update(bgpu_buf_src, nm.src_words, nm.work_init[2], 7)
+        ngpu_update(ngpu_buf_tables, nm.tables, nm.work_init[3], NTAB_LIT_STRIDE)
+        ngpu_update(ngpu_buf_work, nm.work_init, NJOB_HDR + nm.job_count * NJOB_STRIDE, 1)
+        gpu_write(ngpu_buf_work, nm.work_init, (NJOB_HDR * 4) as u64)
+    } else {
+        if !src_already_on_gpu { gpu_write(bgpu_buf_src, nm.src_words, src_b) }
+        gpu_write(ngpu_buf_tables, nm.tables, tab_b)
+        gpu_write(ngpu_buf_work, nm.work_init, work_hdr_b)
     }
-    gpu_write(ngpu_buf_tables, nm.tables, tab_b)
-    gpu_write(ngpu_buf_work, nm.work_init, work_hdr_b)
     let t1 = os_time_us()
 
-    let gx = bgpu_pad64(nm.job_count)
+    let jobs = nm.job_count
+    if nm.work_init[1] > 0 { jobs = nm.work_init[1] }
+    let gx = bgpu_pad64(jobs)
     ngpu_bind_slots()
     gpu_set_shader(ngpu_cs_compile)
     gpu_dispatch("nsc ncpu compile", gx, 1, 1)
+    gpu_commit()
+    ngpu_submit_start = t0
+    ngpu_dispatch_start = t1
+    return true
+}
+
+fn ngpu_finish(nm: ncpu_module, out_meta: [i32], out_consts: [i32], out_code: [i32]) bool {
+    let t0 = ngpu_submit_start
+    let t1 = ngpu_dispatch_start
+    let meta_b = (nm.job_count * NMETA_STRIDE * 4) as u64
     gpu_wait_idle()
     let t2 = os_time_us()
 

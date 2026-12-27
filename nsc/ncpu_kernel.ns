@@ -3983,6 +3983,13 @@ fn cs_ncpu_compile() void {
         return
     }
     let job_n = shader_buffer_i32(NCPU_BUF_WORK, 0)
+    let dirty = shader_buffer_i32(NCPU_BUF_WORK, 1)
+    if dirty > 0 {
+        if lane >= dirty { return }
+        let off = NJOB_HDR + job_n * NJOB_STRIDE
+        nk_compile_fn(shader_buffer_i32(NCPU_BUF_WORK, off + lane))
+        return
+    }
     if lane >= job_n { return }
     nk_compile_fn(lane)
 }

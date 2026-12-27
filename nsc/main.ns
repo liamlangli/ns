@@ -442,7 +442,8 @@ fn print_usage() void {
     print("usage:\n")
     print("  nsc demo                           run 4-stage + GPU block compiler demo\n")
     print("  nsc bench [project] [--quick] [--repeats N]  benchmark GPU vs CPU block compilation + codegen\n")
-    print("  nsc build [project|target] [-o <out.nsc>] [--cpu|--gpu|--verify]  compile project to hybrid .nsc\n")
+    print("  nsc shaders [project] [--target name] -o path.nsshdr [--cpu|--gpu|--verify]\n")
+    print("  nsc build [project|target] [--target name] [-o path] [--cpu|--gpu|--verify] [--manifest|--standalone] [--session]\n    default: hybrid .nsc. --manifest: use ns.mod outputs with host packaging\n")
     print("  nsc test [project|dir|file] [--cpu|--gpu|--verify]  compile & run project test suites via nsc\n")
     print("  nsc compile <project|file> [--cpu|--gpu|--verify] [--hetero] [--nsc <out.nsc>] [--wasm <out.wasm>] [--aot <out>] [--obj <out.o>] [--x64 <out>] [--elf <out.o>]\n")
     print("  nsc build-nsc <file> [-o <out.nsc>] [--cpu|--gpu|--verify]\n")
@@ -505,10 +506,14 @@ fn main() i32 {
         }
         return bbench_run(quick, repeats)
     }
-    if cmd == "build" {
+    if cmd == "build" || cmd == "shaders" {
         let mode = "gpu"
         let out_path = ""
         let target_arg = ""
+        let selected = ""
+        let manifest = false
+        let standalone = false
+        let session = false
         let i = 1
         loop i < argc {
             let a = arg_at(i)
@@ -524,14 +529,31 @@ fn main() i32 {
             } else if a == "-o" && i + 1 < argc {
                 out_path = arg_at(i + 1)
                 i = i + 2
+            } else if a == "--target" && i + 1 < argc {
+                selected = arg_at(i + 1)
+                i = i + 2
+            } else if a == "--session" {
+                session = true
+                i = i + 1
+            } else if a == "--standalone" {
+                standalone = true
+                i = i + 1
+            } else if a == "--manifest" {
+                manifest = true
+                i = i + 1
             } else if !prj_starts_with(a, "-") && target_arg.len == 0 {
                 target_arg = a
                 i = i + 1
             } else {
-                i = i + 1
+                print(`nsc build: unexpected or incomplete argument {a}\n`)
+                return 1
             }
         }
-        return prj_cmd_build(target_arg, out_path, mode)
+        if cmd == "shaders" {
+            if session || standalone || manifest { return 1 }
+            return prj_cmd_shaders(target_arg, selected, out_path, mode)
+        }
+        return prj_build_loop(target_arg, selected, out_path, mode, manifest, standalone, session)
     }
     if cmd == "test" {
         let mode = "gpu"

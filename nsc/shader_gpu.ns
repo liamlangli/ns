@@ -51,11 +51,11 @@ fn sgpu_free_bufs() void {
 }
 
 fn sgpu_init() bool {
-    if !bgpu_ready {
+    if !bgpu_device_ready {
         sgpu_ready = false
-        if !bgpu_init() { return false }
     }
     if sgpu_ready { return true }
+    if !bgpu_init_scan() { return false }
     let target = gpu_shader_target()
     let a_src = shader_transpile_stage(cs_shader_analyze, target, "compute")
     let a_ent = shader_entry(cs_shader_analyze, target)
@@ -148,6 +148,11 @@ fn sgpu_count_and_emit_msl(sm: shader_module, items_buf: [i32], out_offsets: [i3
     if sgpu_buf_items == 0ul || sgpu_buf_fns == 0ul { return [i32](0) }
     if !bgpu_ensure_cg_bufs(item_n) { return [i32](0) }
 
+    // Reuse the resident allocation. On first use reserve one source byte
+    // per input byte, then retry only emission if the exact scan exceeds it.
+    if !bgpu_ensure_code_buf((sm.src_len + 3) / 4) { return [i32](0) }
+    let capacity = (bgpu_cap_out_code / 4ul) as i32
+    items_buf[3] = capacity
     let t0 = os_time_us()
     // Update fn_buf header+fn_records (with transitive tuse/tsread populated; dict unchanged)
     let fn_head_b = ((SH_FN_HDR + sm.fn_count * SH_FN_STRIDE) * 4) as u64
@@ -172,6 +177,9 @@ fn sgpu_count_and_emit_msl(sm: shader_module, items_buf: [i32], out_offsets: [i3
     gpu_dispatch("nsc shader scan chunks", 64, 1, 1)
     gpu_set_shader(bgpu_cs_scan_add)
     gpu_dispatch("nsc shader scan add", gx, 1, 1)
+    gpu_set_storage_at(SH_BUF_OUT_CODE, bgpu_buf_out_code)
+    gpu_set_shader(sgpu_cs_emit_msl)
+    gpu_dispatch("nsc shader emit msl", gx, 1, 1)
     gpu_wait_idle()
 
     let off_b = ((item_n + 1) * 4) as u64
@@ -186,7 +194,9 @@ fn sgpu_count_and_emit_msl(sm: shader_module, items_buf: [i32], out_offsets: [i3
     if alloc_n < 1 { alloc_n = 1 }
     let out_code = [i32](alloc_n)
 
-    if total_words > 0 {
+    if total_words > capacity {
+        items_buf[3] = total_words
+        gpu_write(sgpu_buf_items, items_buf, (SH_ITEM_HDR * 4) as u64)
         gpu_set_storage_at(SH_BUF_SRC, bgpu_buf_src)
         gpu_set_storage_at(SH_BUF_ITEMS, sgpu_buf_items)
         gpu_set_storage_at(SH_BUF_FNS, sgpu_buf_fns)

@@ -44,7 +44,8 @@ assert shader_transpile_stage(cs_shader_emit_msl, "wgsl", "compute").len > 100
 let sample_src = "
 lit SLOT_VTX = 0
 lit SLOT_OUT = 1
-lit GAIN_D = 1.25d
+lit BASE_GAIN = 1.25d
+lit GAIN_D = BASE_GAIN
 
 struct fwd_vs_out {
     position: float4,
@@ -65,7 +66,8 @@ fn shade_helper(uv: float2, scale: f32) float4 {
 }
 
 fn vs_quad() fwd_vs_out {
-    let vid = shader_vertex_id()
+    let vertex = shader_vertex_id()
+    let vid = vertex
     let u = (((vid << 1) & 2) as f32)
     let v = ((vid & 2) as f32)
     let base = shader_buffer_f32(SLOT_VTX, vid)
@@ -126,6 +128,12 @@ let fs_msl = sbnd_bundle_entry_msl(cpu_res.bundle, 1)
 let cs_msl = sbnd_bundle_entry_msl(cpu_res.bundle, 2)
 assert sct_contains(vs_msl, "vertex fwd_vs_out vs_quad(")
 assert sct_contains(vs_msl, "[[position]]")
+assert !sct_contains(vs_msl, "GAIN_D")
+assert sct_contains(fs_msl, "BASE_GAIN")
+assert sct_contains(fs_msl, "GAIN_D")
+assert !sct_contains(cs_msl, "BASE_GAIN")
+assert sct_contains(vs_msl, "auto ns_vertex =")
+assert sct_contains(vs_msl, "auto vid = ns_vertex;")
 assert sct_contains(fs_msl, "fragment mrt_out fs_quad_mrt(fwd_vs_out inp [[stage_in]]")
 assert sct_contains(fs_msl, "[[color(0)]]")
 assert sct_contains(fs_msl, "[[color(1)]]")
@@ -135,6 +143,28 @@ assert sct_contains(cs_msl, "device atomic_int* ns_storage_buffer_1 [[buffer(4)]
 assert sct_contains(cs_msl, "ns_read_f16(ns_storage_buffer_2, ")
 assert sct_contains(cs_msl, "ns_read_bf16(ns_storage_buffer_3, ")
 assert sct_contains(cs_msl, "ns_read_fp4(ns_storage_buffer_4, ")
+
+// SDK projection helpers must be emitted before their callers. Native SIMD
+// overloads in the same prefix must stay out of the generated module.
+let sdk = "fn reverse_z_depth(distance: f32, near: f32) f32 { return near / distance }\n" +
+    "fn dot(a: float3, b: float3) f32 { return a.x * b.x }\n"
+let projected = sdk + "fn cs_project() { shader_buffer_store_f32(0, 0, reverse_z_depth(2.0, 0.1)) }\n"
+let projection = sbnd_compile_source_ex(projected, bidx_pack_source(projected), bidx_shader_constants(projected), sdk.len, false, false, false)
+assert projection.ok && projection.entry_count == 1 && projection.reachable_fns == 2
+let projection_msl = sbnd_bundle_entry_msl(projection.bundle, 0)
+assert sct_contains(projection_msl, "float reverse_z_depth(")
+assert !sct_contains(projection_msl, "float dot(")
+
+// Entry 31 must use the second mask word and pull in the transitive constant.
+let multi = "lit FIRST = 42\nlit SECOND = FIRST + 1\n"
+for i in 0 to 31 {
+    multi = multi + `fn cs_pad_{i}() \{ shader_buffer_store_i32(0, 0, 1) \}\n`
+}
+multi = multi + "fn cs_last() { shader_buffer_store_i32(0, 0, SECOND) }\n"
+let multi_res = sbnd_compile_source(multi, bidx_pack_source(multi), bidx_shader_constants(multi), false, false, false)
+assert multi_res.ok && multi_res.entry_count == 32
+assert !sct_contains(sbnd_bundle_entry_msl(multi_res.bundle, 0), "FIRST")
+assert sct_contains(sbnd_bundle_entry_msl(multi_res.bundle, 31), "auto FIRST = 42;")
 
 // Verify > 62 shader structs (124-struct 4-mask tracking)
 let many_st_src = ""

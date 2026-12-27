@@ -2683,6 +2683,9 @@ static void ns_build_cache_collect(ns_build_cache *cache, ns_build_input *in) {
     ns_build_cache_add(cache, executable);
     ns_str_free(executable);
 
+    // A shader bundle changes the strings folded into the executable.
+    const char *bundle = getenv("NS_SHADER_BUNDLE");
+    if (bundle && *bundle) ns_build_cache_add(cache, ns_str_cstr((char *)bundle));
     ns_build_cache_add(cache, in->filename);
     if (!in->has_manifest) return;
 
