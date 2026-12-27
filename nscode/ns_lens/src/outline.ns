@@ -702,145 +702,103 @@ fn outline_prompt_button(i: i32) panel_rect {
     return panel_rect(x, outline_prompt_y() + OUTLINE_PROMPT_H - 34.0, bw, 24.0)
 }
 
-fn outline_mouse(v: ref view, w: f64, h: f64) {
-    if g_outline_open == false {
+fn outline_prompt_mouse(v: ref view, inside: bool) {
+    if v.mouse_pressed && inside == false {
+        // A click elsewhere means the name edit is over. The click still
+        // reaches the terminal or the map.
+        outline_prompt_close()
         return
     }
-    outline_sync()
-    outline_clamp(w, h)
-    let inside = raw_hit(v, g_outline_x, g_outline_y, g_outline_w, g_outline_h)
-    if g_outline_prompt != OUTLINE_PROMPT_NONE {
-        if v.mouse_pressed && inside == false {
-            // A click elsewhere means the name edit is over. The click still
-            // reaches the terminal or the map.
-            outline_prompt_close()
-            return
-        }
-        if v.mouse_pressed {
-            let px = outline_prompt_x()
-            let py = outline_prompt_y()
-            let pw = outline_prompt_w()
-            let cancel = outline_prompt_button(0)
-            let apply = outline_prompt_button(1)
-            if raw_hit(v, cancel.x, cancel.y, cancel.w, cancel.h) {
-                outline_prompt_close()
-            } else if raw_hit(v, apply.x, apply.y, apply.w, apply.h) {
-                outline_prompt_submit()
-            } else if inside && raw_hit(v, px, py, pw, OUTLINE_PROMPT_H) == false {
-                outline_prompt_close()
-            }
-            if inside {
-                v.mouse_pressed = false
-                v.mouse_right_pressed = false
-                v.scroll_y = 0.0
-            }
-            return
-        }
-        if inside {
-            v.scroll_y = 0.0
-            v.mouse_right_pressed = false
-        }
-        return
-    }
-    let title_y = g_outline_y
     if v.mouse_pressed {
-        // Close.
-        if raw_hit(v, g_outline_x + g_outline_w - 28.0, title_y + 6.0, 20.0, 18.0) {
-            outline_hide()
-            v.mouse_pressed = false
-            return
-        }
-        // Resize from any edge or corner. The band is checked before the
-        // title drag so the panel frame behaves like a window frame.
-        let edges = panel_edge_mask(g_outline_x, g_outline_y, g_outline_w, g_outline_h)
-        if edges != PANEL_EDGE_NONE {
-            g_outline_resize_edges = edges
-            g_outline_resize_x = g_outline_x
-            g_outline_resize_y = g_outline_y
-            g_outline_resize_w = g_outline_w
-            g_outline_resize_h = g_outline_h
-            g_outline_resize_px = g_mouse_x
-            g_outline_resize_py = g_mouse_y
-            v.mouse_pressed = false
-            return
-        }
-        // Toolbar.
-        for i in 0 to outline_tool_count() {
-            let b = outline_tool_rect(i)
-            if raw_hit(v, b.x, b.y, b.w, b.h) {
-                if i == 0 {
-                    outline_begin_prompt(OUTLINE_PROMPT_FILE)
-                } else if i == 1 {
-                    outline_begin_prompt(OUTLINE_PROMPT_FOLDER)
-                } else if i == 2 {
-                    outline_begin_prompt(OUTLINE_PROMPT_RENAME)
-                } else {
-                    lens_scope_clear()
-                }
-                v.mouse_pressed = false
-                return
-            }
-        }
-        // Title bar drag.
-        if raw_hit(v, g_outline_x, title_y, g_outline_w, OUTLINE_TITLE_H) {
-            g_outline_dragging = true
-            g_outline_grab_x = g_mouse_x - g_outline_x
-            g_outline_grab_y = g_mouse_y - g_outline_y
-            v.mouse_pressed = false
-            return
-        }
-        // A tree row.
-        if raw_hit(v, g_outline_x + 2.0, outline_list_y(), g_outline_w - 4.0, outline_list_h()) {
-            let pos = outline_row_pos(g_mouse_y)
-            if pos >= 0 {
-                let index = g_workspace_visible[pos]
-                let indent = outline_indent(index)
-                let button_x = g_outline_x + 6.0 + indent
-                let hit_button = raw_hit(v, button_x, outline_row_y(pos) + 2.0, 16.0, 16.0)
-                outline_select(index)
-                if os_entry_is_dir(index) == 0 {
-                    if !workspace_entry_editable(index) { lens_file_press(index) }
-                    outline_focus_file(index)
-                } else if os_entry_is_dir(index) != 0 && hit_button {
-                    outline_toggle_folder(index)
-                } else if os_entry_is_dir(index) != 0 {
-                    if g_lens_scope == index {
-                        lens_scope_clear()
-                    } else {
-                        lens_scope_set(index)
-                    }
-                }
-                outline_follow_selection()
-            }
-            v.mouse_pressed = false
-            v.mouse_right_pressed = false
-            v.scroll_y = 0.0
-            return
-        }
-        if inside {
-            v.mouse_pressed = false
-            v.mouse_right_pressed = false
-            v.scroll_y = 0.0
-            return
+        let px = outline_prompt_x()
+        let py = outline_prompt_y()
+        let pw = outline_prompt_w()
+        let cancel = outline_prompt_button(0)
+        let apply = outline_prompt_button(1)
+        if raw_hit(v, cancel.x, cancel.y, cancel.w, cancel.h) {
+            outline_prompt_close()
+        } else if raw_hit(v, apply.x, apply.y, apply.w, apply.h) {
+            outline_prompt_submit()
+        } else if raw_hit(v, px, py, pw, OUTLINE_PROMPT_H) == false {
+            outline_prompt_close()
         }
     }
-    if (v.mouse_right_pressed || g_file_hold) && inside {
-        let index = outline_row_index(g_mouse_y)
-        if index >= 0 && g_mouse_y >= outline_list_y() {
-            outline_select(index)
-            if g_file_hold || os_platform() == OS_PLATFORM_MACOS {
-                file_popup_show(index)
-            } else {
-                outline_begin_prompt(OUTLINE_PROMPT_RENAME)
-            }
-        }
+    if inside {
+        v.mouse_pressed = false
         v.mouse_right_pressed = false
-        return
-    }
-    if inside && v.scroll_y != 0.0 {
-        g_outline_scroll = clamp(g_outline_scroll - v.scroll_y * OUTLINE_WHEEL_PX, 0.0, outline_scroll_max())
         v.scroll_y = 0.0
     }
+}
+
+fn outline_frame_press(v: ref view) bool {
+    let title_y = g_outline_y
+    // Close.
+    if raw_hit(v, g_outline_x + g_outline_w - 28.0, title_y + 6.0, 20.0, 18.0) {
+        outline_hide()
+        return true
+    }
+    // Resize from any edge or corner. The band is checked before the
+    // title drag so the panel frame behaves like a window frame.
+    let edges = panel_edge_mask(g_outline_x, g_outline_y, g_outline_w, g_outline_h)
+    if edges != PANEL_EDGE_NONE {
+        g_outline_resize_edges = edges
+        g_outline_resize_x = g_outline_x
+        g_outline_resize_y = g_outline_y
+        g_outline_resize_w = g_outline_w
+        g_outline_resize_h = g_outline_h
+        g_outline_resize_px = g_mouse_x
+        g_outline_resize_py = g_mouse_y
+        return true
+    }
+    // Toolbar.
+    for i in 0 to outline_tool_count() {
+        let b = outline_tool_rect(i)
+        if raw_hit(v, b.x, b.y, b.w, b.h) {
+            if i == 0 {
+                outline_begin_prompt(OUTLINE_PROMPT_FILE)
+            } else if i == 1 {
+                outline_begin_prompt(OUTLINE_PROMPT_FOLDER)
+            } else if i == 2 {
+                outline_begin_prompt(OUTLINE_PROMPT_RENAME)
+            } else {
+                lens_scope_clear()
+            }
+            return true
+        }
+    }
+    // Title bar drag.
+    if raw_hit(v, g_outline_x, title_y, g_outline_w, OUTLINE_TITLE_H) {
+        g_outline_dragging = true
+        g_outline_grab_x = g_mouse_x - g_outline_x
+        g_outline_grab_y = g_mouse_y - g_outline_y
+        return true
+    }
+    return false
+}
+
+fn outline_row_press(v: ref view) {
+    let pos = outline_row_pos(g_mouse_y)
+    if pos >= 0 {
+        let index = g_workspace_visible[pos]
+        let indent = outline_indent(index)
+        let button_x = g_outline_x + 6.0 + indent
+        let hit_button = raw_hit(v, button_x, outline_row_y(pos) + 2.0, 16.0, 16.0)
+        outline_select(index)
+        if os_entry_is_dir(index) == 0 {
+            if !workspace_entry_editable(index) { lens_file_press(index) }
+            outline_focus_file(index)
+        } else if hit_button {
+            outline_toggle_folder(index)
+        } else if g_lens_scope == index {
+            lens_scope_clear()
+        } else {
+            lens_scope_set(index)
+        }
+        outline_follow_selection()
+    }
+}
+
+fn outline_drag_step(v: ref view, w: f64, h: f64) {
     if g_outline_dragging && v.mouse_down {
         g_outline_x = g_mouse_x - g_outline_grab_x
         g_outline_y = g_mouse_y - g_outline_grab_y
@@ -864,6 +822,51 @@ fn outline_mouse(v: ref view, w: f64, h: f64) {
             panel_state_save()
         }
     }
+}
+
+fn outline_mouse(v: ref view, w: f64, h: f64) {
+    if g_outline_open == false {
+        return
+    }
+    outline_sync()
+    outline_clamp(w, h)
+    let inside = raw_hit(v, g_outline_x, g_outline_y, g_outline_w, g_outline_h)
+    if g_outline_prompt != OUTLINE_PROMPT_NONE {
+        outline_prompt_mouse(v, inside)
+        return
+    }
+    if v.mouse_pressed {
+        if outline_frame_press(v) {
+            v.mouse_pressed = false
+            return
+        }
+        let row = raw_hit(v, g_outline_x + 2.0, outline_list_y(), g_outline_w - 4.0, outline_list_h())
+        if row { outline_row_press(v) }
+        if row || inside {
+            v.mouse_pressed = false
+            v.mouse_right_pressed = false
+            v.scroll_y = 0.0
+            return
+        }
+    }
+    if (v.mouse_right_pressed || g_file_hold) && inside {
+        let index = outline_row_index(g_mouse_y)
+        if index >= 0 && g_mouse_y >= outline_list_y() {
+            outline_select(index)
+            if g_file_hold || os_platform() == OS_PLATFORM_MACOS {
+                file_popup_show(index)
+            } else {
+                outline_begin_prompt(OUTLINE_PROMPT_RENAME)
+            }
+        }
+        v.mouse_right_pressed = false
+        return
+    }
+    if inside && v.scroll_y != 0.0 {
+        g_outline_scroll = clamp(g_outline_scroll - v.scroll_y * OUTLINE_WHEEL_PX, 0.0, outline_scroll_max())
+        v.scroll_y = 0.0
+    }
+    outline_drag_step(v, w, h)
 }
 
 // Indent in pixels: one small step per folder level, capped so deep trees keep

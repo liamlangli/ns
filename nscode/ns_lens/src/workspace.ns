@@ -28,16 +28,6 @@ let g_workspace_coloffs = [i32](4096)
 let g_workspace_visible = [i32](4096)
 let g_workspace_visible_count: i32 = 0
 let g_workspace_visibility_dirty = true
-let g_refresh_tab_path = [str](4096)
-let g_refresh_tab_text = [str](4096)
-let g_refresh_tab_original = [str](4096)
-let g_refresh_tab_cursor = [i32](4096)
-let g_refresh_tab_anchor = [i32](4096)
-let g_refresh_tab_rowoff = [i32](4096)
-let g_refresh_tab_coloff = [i32](4096)
-let g_refresh_tab_dirty = [i32](4096)
-let g_refresh_dir_path = [str](4096)
-let g_refresh_dir_expanded = [i32](4096)
 
 fn workspace_root_name(path: str) str {
     if path == "" {
@@ -537,37 +527,38 @@ fn workspace_init() {
     os_watch_start(g_workspace_root)
 }
 
-fn workspace_refresh_from_disk() {
-    workspace_store_active()
-    let old_tab_count = g_workspace_tab_count
-    let active_path = ""
-    if g_workspace_active >= 0 {
-        active_path = os_entry_path(g_workspace_active)
-    }
-    for pos in 0 to old_tab_count {
-        let index = g_workspace_tabs[pos] as i32
-        g_refresh_tab_path[pos] = os_entry_path(index)
-        g_refresh_tab_text[pos] = g_workspace_buffers[index]
-        g_refresh_tab_original[pos] = g_workspace_originals[index]
-        g_refresh_tab_cursor[pos] = g_workspace_cursors[index]
-        g_refresh_tab_anchor[pos] = g_workspace_anchors[index]
-        g_refresh_tab_rowoff[pos] = g_workspace_rowoffs[index]
-        g_refresh_tab_coloff[pos] = g_workspace_coloffs[index]
-        if g_workspace_buffers[index] != g_workspace_originals[index] {
-            g_refresh_tab_dirty[pos] = 1
-        } else {
-            g_refresh_tab_dirty[pos] = 0
-        }
-    }
-    let old_dir_count: i32 = 0
-    for i in 0 to g_workspace_count {
-        if os_entry_is_dir(i) != 0 {
-            g_refresh_dir_path[old_dir_count] = os_entry_path(i)
-            g_refresh_dir_expanded[old_dir_count] = g_workspace_expanded[i]
-            old_dir_count = old_dir_count + 1
-        }
-    }
+// Only this rescan owns the snapshot. An edit stays paired with the
+// original it was made against even if the scan renumbers every entry.
+struct workspace_saved_tabs {
+    path: [str],
+    text: [str],
+    original: [str],
+    cursor: [i32],
+    anchor: [i32],
+    rowoff: [i32],
+    coloff: [i32]
+}
 
+fn workspace_snapshot_tabs(tabs: ref workspace_saved_tabs) {
+    for pos in 0 to tabs.path.len {
+        let index = g_workspace_tabs[pos] as i32
+        tabs.path[pos] = os_entry_path(index)
+        tabs.text[pos] = g_workspace_buffers[index]
+        tabs.original[pos] = g_workspace_originals[index]
+        tabs.cursor[pos] = g_workspace_cursors[index]
+        tabs.anchor[pos] = g_workspace_anchors[index]
+        tabs.rowoff[pos] = g_workspace_rowoffs[index]
+        tabs.coloff[pos] = g_workspace_coloffs[index]
+    }
+}
+
+fn workspace_rescan() {
+    let expanded = [str: i32](8192)
+    for i in 0 to g_workspace_count {
+        if os_entry_is_dir(i) != 0 && g_workspace_expanded[i] != 0 {
+            expanded[os_entry_path(i)] = g_workspace_expanded[i]
+        }
+    }
     os_watch_start(g_workspace_root)
     g_workspace_generation = g_workspace_generation + 1
     g_workspace_count = os_dir_scan(g_workspace_root)
@@ -581,36 +572,48 @@ fn workspace_refresh_from_disk() {
         g_workspace_opened[i] = 0
         g_workspace_tabs[i] = 0
     }
-    for pos in 0 to old_dir_count {
-        let index = workspace_find_path(g_refresh_dir_path[pos])
-        if index >= 0 {
-            g_workspace_expanded[index] = g_refresh_dir_expanded[pos]
+    for i in 0 to g_workspace_count {
+        if os_entry_is_dir(i) != 0 {
+            let path = os_entry_path(i)
+            if has(expanded, path) { g_workspace_expanded[i] = expanded[path] }
         }
     }
+}
 
-    let restored_active: i32 = -1
-    for pos in 0 to old_tab_count {
-        let index = workspace_find_path(g_refresh_tab_path[pos])
-        if index >= 0 {
-            let text = g_refresh_tab_text[pos]
-            let original = g_refresh_tab_original[pos]
-            if g_refresh_tab_dirty[pos] == 0 {
-                text = os_read_file(os_entry_path(index))
-                original = text
-            }
-            g_workspace_buffers[index] = text
-            g_workspace_originals[index] = original
-            g_workspace_cursors[index] = g_refresh_tab_cursor[pos]
-            g_workspace_anchors[index] = g_refresh_tab_anchor[pos]
-            g_workspace_rowoffs[index] = g_refresh_tab_rowoff[pos]
-            g_workspace_coloffs[index] = g_refresh_tab_coloff[pos]
-            g_workspace_opened[index] = 1
-            workspace_add_tab(index)
-            if g_refresh_tab_path[pos] == active_path {
-                restored_active = index
-            }
+fn workspace_restore_tabs(tabs: ref workspace_saved_tabs, active_path: str) i32 {
+    if tabs.path.len == 0 { return -1 }
+    // One pass over the new tree replaces an FFI scan per old tab.
+    let indices = [str: i32](8192)
+    for i in 0 to g_workspace_count {
+        indices[os_entry_path(i)] = i
+    }
+    let restored_active = -1
+    for pos in 0 to tabs.path.len {
+        let path = tabs.path[pos]
+        if !has(indices, path) { continue }
+        let index = indices[path]
+        let text = tabs.text[pos]
+        let original = tabs.original[pos]
+        if text == original {
+            text = os_read_file(os_entry_path(index))
+            original = text
+        }
+        g_workspace_buffers[index] = text
+        g_workspace_originals[index] = original
+        g_workspace_cursors[index] = tabs.cursor[pos]
+        g_workspace_anchors[index] = tabs.anchor[pos]
+        g_workspace_rowoffs[index] = tabs.rowoff[pos]
+        g_workspace_coloffs[index] = tabs.coloff[pos]
+        g_workspace_opened[index] = 1
+        workspace_add_tab(index)
+        if path == active_path {
+            restored_active = index
         }
     }
+    return restored_active
+}
+
+fn workspace_restore_active(restored_active: i32) {
     if restored_active >= 0 {
         workspace_open(restored_active)
     } else if g_workspace_tab_count > 0 {
@@ -630,6 +633,22 @@ fn workspace_refresh_from_disk() {
             load_str("")
         }
     }
+}
+
+fn workspace_refresh_from_disk() {
+    workspace_store_active()
+    let count = g_workspace_tab_count
+    let tabs = workspace_saved_tabs {
+        [str](count), [str](count), [str](count), [i32](count),
+        [i32](count), [i32](count), [i32](count)
+    }
+    let active_path = ""
+    if g_workspace_active >= 0 {
+        active_path = os_entry_path(g_workspace_active)
+    }
+    workspace_snapshot_tabs(tabs)
+    workspace_rescan()
+    workspace_restore_active(workspace_restore_tabs(tabs, active_path))
     workspace_mark_visibility_dirty()
 }
 

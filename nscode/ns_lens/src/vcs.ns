@@ -405,24 +405,56 @@ fn lens_fetch_soon() {
     }
 }
 
+fn lens_job_refresh(kind: i32, status: i32, same_root: bool, head_moved: bool) {
+    // A delete that switched branches but could not delete moved files too.
+    let tree_changed = same_root && (kind == LENS_JOB_PULL || kind == LENS_JOB_SWITCH || kind == LENS_JOB_DELETE || (head_moved && !lens_job_commits(kind)))
+    if tree_changed {
+        workspace_refresh_from_disk()
+        g_lens_input_dirty = true
+    }
+    if tree_changed || (same_root && lens_job_commits(kind) && status == 0) {
+        // A commit cleans files; a pull or a branch switch moves HEAD and
+        // files: refresh the change view, the leaves' patches and the open
+        // file's diff against the new HEAD now rather than at the next poll.
+        g_lens_change_poll = 0.0
+        g_lens_git_poll = 0.0
+        g_lens_patch_wanted = true
+        g_lens_history_stale = true
+    }
+}
+
+fn lens_job_continue(kind: i32, status: i32) {
+    // Commit & Push pushes once its commit lands, ahead of a queued job, with
+    // the upstream state the commit job just read.
+    if kind == LENS_JOB_COMMIT_PUSH && status == 0 && g_lens_job_root == g_workspace_root {
+        lens_push()
+    }
+    if g_lens_job_queued != 0 {
+        let queued = g_lens_job_queued
+        g_lens_job_queued = 0
+        lens_job_begin(queued, g_lens_job_queued_steps, g_lens_job_queued_subject)
+    }
+}
+
 fn lens_job_poll() {
     if g_lens_job_running == false || os_lock_try_acquire(g_lens_job_lock) == false {
         return
     }
-    let ready = g_lens_job_done[0] != 0
+    if g_lens_job_done[0] == 0 {
+        os_lock_release(g_lens_job_lock)
+        return
+    }
     let status = g_lens_job_code[0]
     let text = g_lens_job_output[0]
     let counts = g_lens_job_counts[0]
     let upstream = g_lens_job_upstream[0] != 0
-    let branch = g_lens_job_refs[0]
-    let detached = g_lens_job_refs[1]
-    let locals = g_lens_job_refs[2]
-    let remotes = g_lens_job_refs[3]
-    let head = g_lens_job_refs[4]
+    let refs = g_lens_job_refs
+    let branch = refs[0]
+    let detached = refs[1]
+    let locals = refs[2]
+    let remotes = refs[3]
+    let head = refs[4]
     os_lock_release(g_lens_job_lock)
-    if ready == false {
-        return
-    }
     g_lens_job_running = false
     g_lens_status_next = os_time() + LENS_STATUS_INTERVAL
     let kind = g_lens_job_kind
@@ -450,31 +482,8 @@ fn lens_job_poll() {
             g_lens_message = lens_job_label(kind) + " failed: " + lens_git_error(text)
         }
     }
-    // A delete that switched branches but could not delete moved files too.
-    let tree_changed = same_root && (kind == LENS_JOB_PULL || kind == LENS_JOB_SWITCH || kind == LENS_JOB_DELETE || (head_moved && !lens_job_commits(kind)))
-    if tree_changed {
-        workspace_refresh_from_disk()
-        g_lens_input_dirty = true
-    }
-    if tree_changed || (same_root && lens_job_commits(kind) && status == 0) {
-        // A commit cleans files; a pull or a branch switch moves HEAD and
-        // files: refresh the change view, the leaves' patches and the open
-        // file's diff against the new HEAD now rather than at the next poll.
-        g_lens_change_poll = 0.0
-        g_lens_git_poll = 0.0
-        g_lens_patch_wanted = true
-        g_lens_history_stale = true
-    }
-    // Commit & Push pushes once its commit lands, ahead of a queued job, with
-    // the upstream state the commit job just read.
-    if kind == LENS_JOB_COMMIT_PUSH && status == 0 && g_lens_job_root == g_workspace_root {
-        lens_push()
-    }
-    if g_lens_job_queued != 0 {
-        let queued = g_lens_job_queued
-        g_lens_job_queued = 0
-        lens_job_begin(queued, g_lens_job_queued_steps, g_lens_job_queued_subject)
-    }
+    lens_job_refresh(kind, status, same_root, head_moved)
+    lens_job_continue(kind, status)
 }
 
 // Each frame: collect a finished job, read the counts and the branch for a

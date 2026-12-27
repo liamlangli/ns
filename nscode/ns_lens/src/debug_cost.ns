@@ -80,6 +80,23 @@ fn lens_debug_helper_cycles(helper: str) str {
     if lens_debug_prefix(helper, "ns_rt_scope_") { return "~20-200 cyc" }
     return "~50+ cyc (helper)"
 }
+fn lens_debug_float_op(op: str) bool {
+    return lens_debug_prefix(op, "FADD") || lens_debug_prefix(op, "FSUB") ||
+        lens_debug_prefix(op, "FMUL") || lens_debug_prefix(op, "FNEG") ||
+        lens_debug_prefix(op, "FEQ") || lens_debug_prefix(op, "FNE") ||
+        lens_debug_prefix(op, "FLT") || lens_debug_prefix(op, "FLE") ||
+        lens_debug_prefix(op, "F32TO") || lens_debug_prefix(op, "F64TO") ||
+        lens_debug_prefix(op, "I2F")
+}
+
+fn lens_debug_integer_op(op: str) bool {
+    return op == "NOP" || op == "MOV" || op == "ZERO" || op == "ADD" || op == "ADDW" || op == "ADDI" ||
+        op == "SUB" || op == "SUBW" || op == "AND" || op == "OR" || op == "XOR" || op == "NEG" ||
+        op == "NEGW" || op == "NOT" || lens_debug_prefix(op, "SH") || lens_debug_prefix(op, "SEXT") ||
+        lens_debug_prefix(op, "ZEXT") || op == "EQ" || op == "NE" || op == "LTS" || op == "LES" ||
+        op == "LTU" || op == "LEU" || op == "ASSERT"
+}
+
 fn lens_debug_cpu_cycles(text: str) str {
     let op = lens_debug_token(text, 2)
     if op == "RT" { return lens_debug_helper_cycles(lens_debug_token(text, 4)) }
@@ -90,9 +107,9 @@ fn lens_debug_cpu_cycles(text: str) str {
     if op == "DIVS" || op == "DIVU" || op == "MODS" || op == "MODU" { return "~40-200 cyc" }
     if op == "FDIV32" || op == "FDIV64" { return "~60-300 cyc" }
     if op == "MUL" || op == "MULW" { return "~20-120 cyc" }
-    if lens_debug_prefix(op, "FADD") || lens_debug_prefix(op, "FSUB") || lens_debug_prefix(op, "FMUL") || lens_debug_prefix(op, "FNEG") || lens_debug_prefix(op, "FEQ") || lens_debug_prefix(op, "FNE") || lens_debug_prefix(op, "FLT") || lens_debug_prefix(op, "FLE") || lens_debug_prefix(op, "F32TO") || lens_debug_prefix(op, "F64TO") || lens_debug_prefix(op, "I2F") { return "~20-160 cyc" }
+    if lens_debug_float_op(op) { return "~20-160 cyc" }
     if op == "JMP" || op == "RET" || lens_debug_prefix(op, "B") { return "~20-100 cyc" }
-    if op == "NOP" || op == "MOV" || op == "ZERO" || op == "ADD" || op == "ADDW" || op == "ADDI" || op == "SUB" || op == "SUBW" || op == "AND" || op == "OR" || op == "XOR" || op == "NEG" || op == "NEGW" || op == "NOT" || lens_debug_prefix(op, "SH") || lens_debug_prefix(op, "SEXT") || lens_debug_prefix(op, "ZEXT") || op == "EQ" || op == "NE" || op == "LTS" || op == "LES" || op == "LTU" || op == "LEU" || op == "ASSERT" { return "~20-80 cyc" }
+    if lens_debug_integer_op(op) { return "~20-80 cyc" }
     if op == "FNADDR" { return "~50-300 cyc" }
     return "~? cyc"
 }

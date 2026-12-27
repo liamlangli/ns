@@ -22,11 +22,7 @@ let g_gh_scroll: f64 = 0.0
 let g_gh_search_query = ""
 
 // Touch scroll state for mobile drag-to-scroll without triggering a tap.
-let g_gh_touch_down = false
-let g_gh_touch_drag = false
-let g_gh_touch_start_x: f64 = 0.0
-let g_gh_touch_start_y: f64 = 0.0
-let g_gh_touch_last_y: f64 = 0.0
+let g_gh_touch = lens_list_touch(false, false, 0.0, 0.0, 0.0)
 
 fn col_gh_success() u32 { return ui_pack_color("#61d394") }
 
@@ -56,8 +52,7 @@ fn lens_github_show() {
     g_gh_block = true
     g_gh_scroll = 0.0
     g_gh_error = ""
-    g_gh_touch_down = false
-    g_gh_touch_drag = false
+    g_gh_touch = lens_list_touch(false, false, 0.0, 0.0, 0.0)
     g_gh_focus = !gh_is_mobile()
     gh_refresh_local_matches()
     g_lens_input_dirty = true
@@ -67,8 +62,7 @@ fn lens_github_close() {
     g_gh_open = false
     g_gh_block = false
     g_gh_focus = false
-    g_gh_touch_down = false
-    g_gh_touch_drag = false
+    g_gh_touch = lens_list_touch(false, false, 0.0, 0.0, 0.0)
     g_lens_input_dirty = true
 }
 
@@ -235,6 +229,23 @@ fn lens_github_keys(v: ref view) {
 
 // ---- mouse & touch input ----------------------------------------------------
 
+fn lens_github_touch(v: ref view, touch: ref lens_list_touch, h: f64, x: f64, pw: f64, list_y: f64, list_h: f64, row_h: f64) {
+    let dy = lens_list_move(touch, g_mouse_x, g_mouse_y, LENS_GH_DRAG_SLOP)
+    if touch.drag { g_gh_focus = false }
+    if dy != 0.0 {
+        lens_gh_scroll_by(-dy, h)
+        g_lens_input_dirty = true
+    }
+    if v.mouse_down && !v.mouse_released { return }
+    let tap = !touch.drag && raw_hit(v, x, list_y, pw, list_h)
+    touch.down = false
+    touch.drag = false
+    if tap {
+        let row = ((g_mouse_y - list_y + g_gh_scroll) / row_h) as i32
+        lens_github_activate_row(row)
+    }
+}
+
 fn lens_github_mouse(v: ref view, w: f64, h: f64) {
     g_gh_block = g_gh_open
     if g_gh_open == false { return }
@@ -256,35 +267,9 @@ fn lens_github_mouse(v: ref view, w: f64, h: f64) {
         g_lens_input_dirty = true
     }
 
-    // Touch drag scrolling inside the repository list on mobile.
-    if gh_is_mobile() && g_gh_touch_down {
-        let dy = g_mouse_y - g_gh_touch_last_y
-        let total = abs(g_mouse_y - g_gh_touch_start_y) + abs(g_mouse_x - g_gh_touch_start_x)
-        if total > LENS_GH_DRAG_SLOP {
-            g_gh_touch_drag = true
-            g_gh_focus = false
-        }
-        if g_gh_touch_drag && dy != 0.0 {
-            lens_gh_scroll_by(-dy, h)
-            g_lens_input_dirty = true
-        }
-        g_gh_touch_last_y = g_mouse_y
-        if v.mouse_released || !v.mouse_down {
-            let dragged = g_gh_touch_drag
-            g_gh_touch_down = false
-            g_gh_touch_drag = false
-            if !dragged && raw_hit(v, x, list_y, pw, list_h) {
-                let row = ((g_mouse_y - list_y + g_gh_scroll) / row_h) as i32
-                lens_github_activate_row(row)
-            }
-        }
-        v.mouse_pressed = false
-        v.mouse_right_pressed = false
-        v.scroll_y = 0.0
-        return
-    }
-
-    if v.mouse_pressed {
+    if gh_is_mobile() && g_gh_touch.down {
+        lens_github_touch(v, g_gh_touch, h, x, pw, list_y, list_h, row_h)
+    } else if v.mouse_pressed {
         if raw_hit(v, x, y, pw, ph) == false {
             lens_github_close()
         } else if g_mouse_y < input_y {
@@ -317,11 +302,7 @@ fn lens_github_mouse(v: ref view, w: f64, h: f64) {
         } else if g_mouse_y >= list_y && g_mouse_y < list_y + list_h {
             g_gh_focus = false
             if gh_is_mobile() {
-                g_gh_touch_down = true
-                g_gh_touch_drag = false
-                g_gh_touch_start_x = g_mouse_x
-                g_gh_touch_start_y = g_mouse_y
-                g_gh_touch_last_y = g_mouse_y
+                g_gh_touch = lens_list_touch(true, false, g_mouse_x, g_mouse_y, g_mouse_y)
             } else {
                 let row = ((g_mouse_y - list_y + g_gh_scroll) / row_h) as i32
                 lens_github_activate_row(row)

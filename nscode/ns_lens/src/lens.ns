@@ -1149,31 +1149,28 @@ let g_lens_empty_recent_poll: f64 = 0.0
 // With no project open the window shows a centred Open Folder button with the
 // recent projects listed below it; the button and Cmd+O pick a folder, a row
 // maps that project. A folder that failed to open says so below the button.
-fn lens_render_empty(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
-    // Hidden controls belong to a map; the empty window always shows its own.
-    g_lens_ui_hidden = false
-    g_render_settings_block = false
-    g_lens_view_w = w
-    g_lens_canvas_h = h
-    if g_gh_open {
-        lens_github_keys(v)
-    } else if g_lens_repos_open {
-        lens_repos_keys(v)
-    }
-    lens_menu_mouse(v, w, h)
-    let top = main_menu_h()
-    view_set_titlebar_height(v, LENS_TOP_BAR_H)
-    view_titlebar_clear_rects(v)
-    view_titlebar_add_no_drag(v, lens_file_x(), top, lens_help_menu_end() - lens_file_x(), LENS_TOP_BAR_H)
-    ui_fill_surface(r, col_editor_bg())
-    lens_draw_top_bar(r, top)
-    lens_draw_window_title(r, top, w, lens_help_menu_end())
-    view_set_cursor(v, VIEW_CURSOR_ARROW)
-    let now = os_time()
-    if now >= g_lens_empty_recent_poll {
-        recent_load()
-        g_lens_empty_recent_poll = now + LENS_EMPTY_RECENT_POLL
-    }
+struct lens_empty_layout {
+    button_x: f64,
+    button_y: f64,
+    button_w: f64,
+    button_step: f64,
+    button_end: f64,
+    list_x: f64,
+    list_y: f64,
+    list_w: f64,
+    rows: i32,
+    mobile: bool
+}
+
+struct lens_empty_press {
+    gh: bool,
+    open: bool,
+    clone: bool,
+    repos: bool,
+    open_row: i32
+}
+
+fn lens_empty_size(w: f64, h: f64, top: f64) lens_empty_layout {
     let mobile = lens_mobile()
     let btn_h: f64 = LENS_MODE_ITEM
     let btn_w: f64 = clamp(w - 32.0, 140.0, 190.0)
@@ -1202,19 +1199,24 @@ fn lens_render_empty(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     let block_h = buttons_h + message_h + list_h
     let by = top + clamp((h - top - block_h) * 0.5, 16.0, 10000.0)
     let bx: f64 = (w - btn_w) * 0.5
-    let gh_by: f64 = by
-    let open_by: f64 = by
-    let clone_by: f64 = by + (btn_h + btn_gap) * 2.0
-    let repos_by: f64 = by + (btn_h + btn_gap) * 2.0
+    return lens_empty_layout { bx, by, btn_w, btn_h + btn_gap, by + buttons_h, list_x, by + buttons_h + message_h + 24.0, list_w, rows, mobile }
+}
+
+fn lens_empty_buttons(r: ref ui_renderer, v: ref view, w: f64, area: ref lens_empty_layout, modal_active: bool) lens_empty_press {
+    let bx = area.button_x
+    let by = area.button_y
+    let btn_w = area.button_w
+    let btn_h = LENS_MODE_ITEM
+    let step = area.button_step
+    let mobile = area.mobile
+    let gh_by = by + step
+    let open_by = by
+    let clone_by = by + step * 2.0
+    let repos_by = clone_by
     if mobile {
         gh_by = by
-        open_by = by + btn_h + btn_gap
-        clone_by = by + (btn_h + btn_gap) * 2.0
-        repos_by = by + (btn_h + btn_gap) * 3.0
-    } else {
-        open_by = by
-        gh_by = by + btn_h + btn_gap
-        repos_by = by + (btn_h + btn_gap) * 2.0
+        open_by = by + step
+        repos_by = by + step * 3.0
     }
     lens_draw_button(r, v, bx, gh_by, btn_w, btn_h, "GitHub...", mobile)
     lens_draw_button(r, v, bx, open_by, btn_w, btn_h, "Open Folder...", false)
@@ -1223,62 +1225,102 @@ fn lens_render_empty(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     }
     lens_draw_button(r, v, bx, repos_by, btn_w, btn_h, "Repositories...", false)
     if g_lens_message != "" {
-        draw_centered_text(r, 0.0, by + buttons_h + 12.0, w, 20.0, g_lens_message, small_px(), col_muted())
+        draw_centered_text(r, 0.0, area.button_end + 12.0, w, 20.0, g_lens_message, small_px(), col_muted())
     }
-    let modal_active = g_lens_repos_open || g_gh_open
-    let pressed_gh = !modal_active && v.mouse_pressed && raw_hit(v, bx, gh_by, btn_w, btn_h)
-    let pressed_open = !modal_active && v.mouse_pressed && raw_hit(v, bx, open_by, btn_w, btn_h)
-    let pressed_clone = mobile && !modal_active && v.mouse_pressed && raw_hit(v, bx, clone_by, btn_w, btn_h)
-    let pressed_repos = !modal_active && v.mouse_pressed && raw_hit(v, bx, repos_by, btn_w, btn_h)
-    let open_row = -1
-    if rows > 0 {
-        let hy = by + buttons_h + message_h + 24.0
-        let head_ty = ui_text_v_center_y(r, hy, row_h, small_px(), FONT_MONO())
-        draw_text_clipped(r, list_x + 10.0, head_ty, list_w - 92.0, row_h, "Recent", small_px(), col_muted())
-        let manage_w: f64 = 72.0
-        let manage_x = list_x + list_w - manage_w
-        let manage_col = col_muted()
-        let manage_hot = !modal_active && raw_hit(v, manage_x, hy, manage_w, row_h)
-        if manage_hot {
-            manage_col = col_accent()
-            if v.mouse_pressed { pressed_repos = true }
-        }
-        draw_centered_text(r, manage_x, hy, manage_w, row_h, "Manage", small_px(), manage_col)
-        ui_fill_rect(r, list_x, hy + row_h - 1.0, list_w, 1.0, col_editor_panel_hi(), 0.0)
-        for i in 0 to rows {
-            let iy = hy + ((i + 1) as f64) * row_h
-            let hot = !modal_active && raw_hit(v, list_x, iy, list_w, row_h)
-            if hot {
-                ui_fill_round_rect(r, list_x, iy, list_w, row_h, 3.0, col_editor_panel_hi(), 0.0)
-                if v.mouse_pressed {
-                    open_row = i
-                }
-            }
-            let path = g_recent[i]
-            let name = recent_name(path)
-            let row_ty = ui_text_v_center_y(r, iy, row_h, small_px(), FONT_MONO())
-            let nw = clamp(ui_text_width(r, name, small_px(), FONT_MONO()), 0.0, list_w - 20.0)
-            let name_color = col_text()
-            if hot {
-                name_color = col_accent()
-            }
-            draw_text_clipped(r, list_x + 10.0, row_ty, nw, row_h, name, small_px(), name_color)
-            let px = list_x + 10.0 + nw + 16.0
-            draw_text_clipped(r, px, row_ty, list_x + list_w - 10.0 - px, row_h, recent_place(path), small_px(), col_muted())
-        }
+    let pressed = !modal_active && v.mouse_pressed
+    let pressed_gh = pressed && raw_hit(v, bx, gh_by, btn_w, btn_h)
+    let pressed_open = pressed && raw_hit(v, bx, open_by, btn_w, btn_h)
+    let pressed_clone = mobile && pressed && raw_hit(v, bx, clone_by, btn_w, btn_h)
+    let pressed_repos = pressed && raw_hit(v, bx, repos_by, btn_w, btn_h)
+    return lens_empty_press { pressed_gh, pressed_open, pressed_clone, pressed_repos, -1 }
+}
+
+fn lens_empty_recent(r: ref ui_renderer, v: ref view, area: ref lens_empty_layout, modal_active: bool, press: ref lens_empty_press) {
+    if area.rows <= 0 { return }
+    let hy = area.list_y
+    let row_h = LENS_EMPTY_RECENT_ROW
+    let list_x = area.list_x
+    let list_w = area.list_w
+    let head_ty = ui_text_v_center_y(r, hy, row_h, small_px(), FONT_MONO())
+    draw_text_clipped(r, list_x + 10.0, head_ty, list_w - 92.0, row_h, "Recent", small_px(), col_muted())
+    let manage_w: f64 = 72.0
+    let manage_x = list_x + list_w - manage_w
+    let manage_col = col_muted()
+    let manage_hot = !modal_active && raw_hit(v, manage_x, hy, manage_w, row_h)
+    if manage_hot {
+        manage_col = col_accent()
+        if v.mouse_pressed { press.repos = true }
     }
+    draw_centered_text(r, manage_x, hy, manage_w, row_h, "Manage", small_px(), manage_col)
+    ui_fill_rect(r, list_x, hy + row_h - 1.0, list_w, 1.0, col_editor_panel_hi(), 0.0)
+    for i in 0 to area.rows {
+        let iy = hy + ((i + 1) as f64) * row_h
+        let hot = !modal_active && raw_hit(v, list_x, iy, list_w, row_h)
+        if hot {
+            ui_fill_round_rect(r, list_x, iy, list_w, row_h, 3.0, col_editor_panel_hi(), 0.0)
+            if v.mouse_pressed {
+                press.open_row = i
+            }
+        }
+        let path = g_recent[i]
+        let name = recent_name(path)
+        let row_ty = ui_text_v_center_y(r, iy, row_h, small_px(), FONT_MONO())
+        let nw = clamp(ui_text_width(r, name, small_px(), FONT_MONO()), 0.0, list_w - 20.0)
+        let name_color = col_text()
+        if hot {
+            name_color = col_accent()
+        }
+        draw_text_clipped(r, list_x + 10.0, row_ty, nw, row_h, name, small_px(), name_color)
+        let px = list_x + 10.0 + nw + 16.0
+        draw_text_clipped(r, px, row_ty, list_x + list_w - 10.0 - px, row_h, recent_place(path), small_px(), col_muted())
+    }
+}
+
+fn lens_empty_action(v: ref view, modal_active: bool, press: ref lens_empty_press) {
     v.mouse_pressed = false
-    if pressed_gh {
+    if press.gh {
         lens_github_show()
-    } else if pressed_open || (!modal_active && cmd_down(v) && key_edge(v, 79)) {
+    } else if press.open || (!modal_active && cmd_down(v) && key_edge(v, 79)) {
         lens_open_project()
-    } else if pressed_clone {
+    } else if press.clone {
         lens_mobile_clone()
-    } else if pressed_repos {
+    } else if press.repos {
         lens_repos_show()
-    } else if open_row >= 0 {
-        lens_open_root(g_recent[open_row])
+    } else if press.open_row >= 0 {
+        lens_open_root(g_recent[press.open_row])
     }
+}
+
+fn lens_render_empty(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
+    // Hidden controls belong to a map; the empty window always shows its own.
+    g_lens_ui_hidden = false
+    g_render_settings_block = false
+    g_lens_view_w = w
+    g_lens_canvas_h = h
+    if g_gh_open {
+        lens_github_keys(v)
+    } else if g_lens_repos_open {
+        lens_repos_keys(v)
+    }
+    lens_menu_mouse(v, w, h)
+    let top = main_menu_h()
+    view_set_titlebar_height(v, LENS_TOP_BAR_H)
+    view_titlebar_clear_rects(v)
+    view_titlebar_add_no_drag(v, lens_file_x(), top, lens_help_menu_end() - lens_file_x(), LENS_TOP_BAR_H)
+    ui_fill_surface(r, col_editor_bg())
+    lens_draw_top_bar(r, top)
+    lens_draw_window_title(r, top, w, lens_help_menu_end())
+    view_set_cursor(v, VIEW_CURSOR_ARROW)
+    let now = os_time()
+    if now >= g_lens_empty_recent_poll {
+        recent_load()
+        g_lens_empty_recent_poll = now + LENS_EMPTY_RECENT_POLL
+    }
+    let area = lens_empty_size(w, h, top)
+    let modal_active = g_lens_repos_open || g_gh_open
+    let press = lens_empty_buttons(r, v, w, area, modal_active)
+    lens_empty_recent(r, v, area, modal_active, press)
+    lens_empty_action(v, modal_active, press)
     lens_draw_file_menu(r, v)
     lens_draw_view_menu(r, v)
     lens_draw_edit_menu(r, v)
@@ -1359,11 +1401,41 @@ fn lens_pointer_cursor(v: ref view) i32 {
 
 // Camera-space projection includes perspective depth from the tilted map plane
 // and directory elevation. All geometry and hit tests use the same projection.
-fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
-    if g_workspace_root == "" {
-        lens_render_empty(r, v, w, h)
-        return
-    }
+// The plane stays fixed while visiting leaves. Only per-frame budgets and
+// progress cross iterations. The renderer and view keep their own storage.
+struct lens_map_view {
+    width: f64,
+    top: f64,
+    height: f64,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    over_map: bool,
+    moving: bool
+}
+
+struct lens_map_progress {
+    reads: i32,
+    previews: i32,
+    resident_lod: i32,
+    bars_ready: i32,
+    bars_total: i32,
+    code_ready: i32,
+    code_total: i32
+}
+
+struct lens_leaf_detail {
+    zoom: f64,
+    gain: f64,
+    fit: f64,
+    lod: i32,
+    hovered: bool,
+    drawn: bool,
+    glyphs: bool
+}
+
+fn lens_map_prepare(r: ref ui_renderer, w: f64, h: f64, body_h: f64) {
     g_lens_render_serial = g_lens_render_serial + 1
     lens_batch_window_reset()
     lens_io_poll()
@@ -1374,22 +1446,15 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     lens_mini_update(r)
     g_lens_canvas_h = h
     g_lens_screen_h = ui_surface_height(r) as f64
-    // The map covers the whole window and is drawn first. The top bar and
-    // the status bar float over it on translucent panels, and the map takes
-    // no pointer input under them.
-    let top = main_menu_h()
-    let body_h = h - top
-    let bar_bottom = top + LENS_TOP_BAR_H
-    let map_w = w
     g_lens_view_w = w
     g_lens_body_h = body_h
     if g_lens_render_serial == 1 && !g_panel_view_loaded {
         lens_map_home()
         g_lens_distance = g_lens_target_distance
     }
-    // The surface, not the safe rect: the notch, home indicator and rounded
-    // corners show the map's background rather than the clear colour.
-    ui_fill_surface(r, col_editor_bg())
+}
+
+fn lens_map_controls(v: ref view, w: f64, h: f64, top: f64) bool {
     lens_ui_keys(v)
     render_settings_keys(v)
     lens_menu_keys(v)
@@ -1421,17 +1486,17 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     } else {
         view_set_cursor(v, VIEW_CURSOR_ARROW)
     }
-    // The map is laid out flat and seen through the plane camera: every map
-    // interaction runs on the flat plane, under the unprojected pointer.
-    let screen_x = g_mouse_x
-    let screen_y = g_mouse_y
-    let over_map = hit(v, 0.0, 0.0, map_w, h)
-    if shown {
-        let over_panel = lens_debug_blocks(v) || outline_blocks_pointer(v) || terminal_blocks_pointer(v) || lens_history_blocks_pointer(v, w)
-        over_map = g_lens_mode_block == false && lens_menu_blocks() == false && over_panel == false && hit(v, 0.0, bar_bottom, map_w, h - STATUS_BAR_H - bar_bottom)
-    }
-    let now = os_time()
-    lens_middle_step(over_map, v.mouse_middle_pressed, v.mouse_middle_down, v.mouse_middle_released, screen_x, screen_y)
+    return shown
+}
+
+fn lens_map_hit(v: ref view, shown: bool, w: f64, h: f64, top: f64) bool {
+    if !shown { return hit(v, 0.0, 0.0, w, h) }
+    let bar_bottom = top + LENS_TOP_BAR_H
+    let over_panel = lens_debug_blocks(v) || outline_blocks_pointer(v) || terminal_blocks_pointer(v) || lens_history_blocks_pointer(v, w)
+    return g_lens_mode_block == false && lens_menu_blocks() == false && over_panel == false && hit(v, 0.0, bar_bottom, w, h - STATUS_BAR_H - bar_bottom)
+}
+
+fn lens_map_tilt(v: ref view, over_map: bool, now: f64) bool {
     // A trackpad has no touches of its own: its three-finger drag arrives as
     // the orbit gesture, travel in points with down positive, and tilts the
     // map like three fingers on a screen. A touch screen's one-finger drag
@@ -1445,14 +1510,23 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     if g_lens_orbiting == false && g_lens_touch_tilt == false && pad_tilt == false && abs(g_lens_tilt) < LENS_ORTHO_SNAP {
         g_lens_tilt = 0.0
     }
+    return pad_tilt
+}
+
+fn lens_map_gesture(v: ref view, w: f64, top: f64, body_h: f64, over_map: bool) {
+    let now = os_time()
+    lens_middle_step(over_map, v.mouse_middle_pressed, v.mouse_middle_down, v.mouse_middle_released, g_mouse_x, g_mouse_y)
+    let pad_tilt = lens_map_tilt(v, over_map, now)
     lens_plane_setup(w, top, body_h)
-    lens_unproject(screen_x, screen_y)
-    g_mouse_x = g_lens_plane_x
-    g_mouse_y = g_lens_plane_y
+    lens_unproject(g_mouse_x, g_mouse_y)
+    let x = g_lens_plane_x
+    let y = g_lens_plane_y
+    g_mouse_x = x
+    g_mouse_y = y
     lens_touch_tap_click(v, over_map)
     let turn = view_gesture(v).rotation
     if over_map && g_lens_touch_tilt == false && pad_tilt == false {
-        lens_spin_at(g_mouse_x, g_mouse_y, lens_touch_turn(turn))
+        lens_spin_at(x, y, lens_touch_turn(turn))
     }
     if turn != 0.0 && g_lens_touch_held == false {
         g_lens_pad_spin_time = now
@@ -1460,16 +1534,20 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     lens_spin_settle(g_lens_orbiting || g_lens_touch_held || lens_pad_held(g_lens_pad_spin_time, now) || g_render_drag == RENDER_ROW_SPIN)
     if over_map {
         if shift_down(v) == false && v.scroll_y != 0.0 {
-            lens_zoom_at(g_mouse_x, g_mouse_y, w, top, body_h, v.scroll_y)
+            lens_zoom_at(x, y, w, top, body_h, v.scroll_y)
         }
         if g_lens_touch_tilt == false {
-            lens_pinch_at(g_mouse_x, g_mouse_y, w, top, body_h, view_gesture(v).zoom_factor)
+            lens_pinch_at(x, y, w, top, body_h, view_gesture(v).zoom_factor)
         }
     }
     lens_sound_input(v, over_map)
     lens_pan_input(v, over_map)
-    let dt = clamp(os_time() - g_lens_last_time, 0.001, 0.05)
-    g_lens_last_time = os_time()
+}
+
+fn lens_map_update(r: ref ui_renderer, v: ref view) bool {
+    let now = os_time()
+    let dt = clamp(now - g_lens_last_time, 0.001, 0.05)
+    g_lens_last_time = now
     let blend = dt / (dt + 0.071)
     g_lens_distance = g_lens_distance + (g_lens_target_distance - g_lens_distance) * blend
     g_lens_center_x = g_lens_center_x + (g_lens_target_x - g_lens_center_x) * blend
@@ -1489,11 +1567,10 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
         g_lens_change_poll = os_time() + 2.0
         lens_changes_request(false)
     }
-    let read_budget: i32 = 1
-    if moving {
-        read_budget = 0
-    }
-    let preview_budget: i32 = LENS_CACHE_SLOTS
+    return moving
+}
+
+fn lens_map_begin(r: ref ui_renderer, w: f64, top: f64, body_h: f64, over_map: bool, moving: bool) lens_map_view {
     let vx0 = g_lens_view_x0
     let vy0 = g_lens_view_y0
     let vx1 = g_lens_view_x1
@@ -1509,186 +1586,182 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     }
     ui_push_clip(r, vx0, vy0, vx1 - vx0, vy1 - vy0)
     lens_draw_grid(r, w, top, body_h)
-    let close_view = false
-    // The open file's detail this frame; -1 while it is out of view.
-    let resident_lod = -1
-    let bars_ready: i32 = 0
-    let bars_total: i32 = 0
-    let code_ready: i32 = 0
-    let code_total: i32 = 0
     lens_preview_frame(r, g_workspace_generation)
     lens_sound_frame()
-    for i in 0 to g_workspace_count {
-        g_lens_on_screen[i] = 0
-        if g_lens_files[i] == 2 && g_lens_weight[i] > 0.0 {
-            lens_draw_plain_leaf(r, v, i, w, top, body_h, vx0, vy0, vx1, vy1, over_map)
-        } else if g_lens_files[i] == 1 && g_lens_weight[i] > 0.0 {
-            bars_total = bars_total + 1
-            if g_lens_source_done[i] && lens_mini_ready(i) {
-                bars_ready = bars_ready + 1
-            }
-            let leaf = lens_project_leaf(i, w, top, body_h)
-            let pw = leaf.w
-            let ph = leaf.h
-            let px = leaf.x
-            let py = leaf.y
-            if pw > 1.0 && ph > 1.0 && px < vx1 && px + pw > vx0 && py < vy1 && py + ph > vy0 && lens_leaf_seen(leaf) {
-                g_lens_on_screen[i] = 1
-                let color = col_muted()
-                if i == g_lens_selected {
-                    color = col_accent()
-                }
-                let content = lens_leaf_content(leaf, vx0, vy0, vx1, vy1)
-                let inner = lens_leaf_code_clip(leaf, vx0, vy0, vx1, vy1, 1.0)
-                lens_leaf_frame(r, leaf, vx0, vy0, vx1, vy1, 1.0, color)
-                let zoom = lens_code_zoom(leaf)
-                // Detail follows the size on screen: a leaf far up the tilted
-                // plane is smaller than its flat layout.
-                let gain = lens_depth_gain(clamp(px + pw * 0.5, vx0, vx1), clamp(py + ph * 0.5, vy0, vy1))
-                let hovered = over_map && hit(v, px, py, pw, ph)
-                let resident = g_lens_editing && g_workspace_active == i
-                let paged = g_lens_reading && g_lens_selected == i
-                if !resident && !paged && g_lens_mini_document[i] && g_workspace_buffers[i] != "" {
-                    lens_mini_build(r, i, g_workspace_buffers[i])
-                }
-                // Code hangs from the leaf's own origin and scales with it; the
-                // visible part of the leaf only clips it. The name row and the
-                // code share the scale of whichever form is drawn.
-                let content_drawn = false
-                // Glyphs carry the name in their header row; anything else
-                // (bars, loading) shows the large name instead.
-                let glyphs = false
-                let code_x = px + 1.0
-                let fit = g_lens_leaf_fit[i]
-                let code_y = lens_code_y(leaf, fit)
-                let lod = 2
-                if resident || paged {
-                    // The open document wraps at the file's width; its rows
-                    // set the grid that glyphs and editing overlays share.
-                    g_code_wrap = lens_wrap_cols(i)
-                    lens_wrap_sync(g_code_wrap)
-                    lens_code_flow(i, g_lens_wrap_total)
-                    fit = g_lens_flow_fit
-                    code_y = lens_code_y(leaf, fit)
-                    lod = lens_lod(zoom * fit * gain)
-                    if resident { resident_lod = lod }
-                    // The full-file bar batch is not drawn while glyphs cover
-                    // the leaf. Building it here tokenizes every line on the
-                    // select frame. Tilt still wants those bars under the far band.
-                    if resident && (g_lens_plane_tilt != 0.0 || lod > 1) {
-                        lens_mini_sync_document(r, i)
-                    }
-                }
-                if lod <= 1 && (resident || paged) {
-                    g_editor_byte_limit = 0
-                    g_code_rows = g_lens_flow_rows
-                    g_code_column_base = g_lens_flow_column_pitch
-                    g_code_line_pitch = g_lens_flow_line_pitch
-                    set_code_zoom(zoom * g_lens_flow_fit, zoom * g_lens_flow_fit * leaf.scale_y / leaf.scale)
-                    ui_push_clip(r, inner.x, inner.y, inner.w, inner.h)
-                    // Retain visible glyphs across frames; the immediate stream
-                    // only draws editing overlays. The renderer supplies frame
-                    // storage if a retained GPU copy is unavailable.
-                    g_code_draw_glyphs = false
-                    draw_leaf_code(r, v, code_x, code_y, pw - 2.0, py + ph - code_y - 1.0, resident && lod == 0 && lens_typing() == false)
-                    g_code_draw_glyphs = true
-                    // One form per file, tilted or not: glyphs over the whole
-                    // leaf when the batch is on screen, otherwise the bars.
-                    if lens_draw_document_batch(r, i, code_x, code_y, zoom, leaf.scale_y / leaf.scale, content) {
-                        content_drawn = true
-                        glyphs = true
-                    } else {
-                        content_drawn = lens_mini_draw(r, i, code_x, code_y, zoom, leaf.scale_y / leaf.scale)
-                    }
-                    if resident && lod == 0 {
-                        draw_code_caret(r, code_x, code_y, code_line_h(), ui_mono_char_width(r, code_font_px(), CODE_FONT()), g_code_rows)
-                    }
-                    ui_pop_clip(r)
-                } else {
-                    // Glyphs and bars are mutually exclusive on each file.
-                    // Bars show only when this frame did not draw code.
-                    let mini = lens_mini_ready(i)
-                    if mini {
-                        lod = lens_lod(zoom * g_lens_mini_fit[i] * gain)
-                    } else {
-                        lod = lens_lod(zoom * gain)
-                    }
-                    let code = false
-                    let need_text = false
-                    ui_push_clip(r, inner.x, inner.y, inner.w, inner.h)
-                    if lod <= 1 && preview_budget > 0 {
-                        preview_budget = preview_budget - 1
-                        let text = lens_preview(i, false)
-                        if g_lens_preview_slot >= 0 {
-                            let slot = g_lens_preview_slot
-                            lens_code_flow(i, lens_preview_rows(slot, i))
-                            lod = lens_lod(zoom * g_lens_flow_fit * gain)
-                            if lod <= 1 {
-                                fit = g_lens_flow_fit
-                                code_y = lens_code_y(leaf, fit)
-                                code = lens_draw_code_batch(r, slot, i, code_x, code_y, zoom * g_lens_flow_fit, leaf.scale_y / leaf.scale, content)
-                            }
-                            if mini == false || lens_mini_stale(i) {
-                                lens_mini_offer(i, g_lens_cache_text[slot])
-                            }
-                        } else {
-                            // A ready minimap must not block the text read, or the
-                            // closest zoom stays on bars forever.
-                            need_text = true
-                        }
-                    }
-                    let drew = code
-                    glyphs = code
-                    if code == false && mini {
-                        fit = g_lens_mini_fit[i]
-                        code_y = lens_code_y(leaf, fit)
-                        drew = lens_mini_draw(r, i, code_x, code_y, zoom, leaf.scale_y / leaf.scale)
-                    }
-                    content_drawn = drew
-                    ui_pop_clip(r)
-                    if need_text {
-                        let allow = read_budget > 0 || hovered
-                        let pending = lens_preview_stream(i, allow && lens_io_foreground_busy() == false)
-                        if g_lens_preview_read {
-                            read_budget = 0
-                        }
-                    }
-                }
-                if content_drawn == false {
-                    lens_mini_loading(r, leaf, content)
-                }
-                if lod <= 1 {
-                    close_view = true
-                    code_total = code_total + 1
-                    if lens_file_code_ready(i) {
-                        code_ready = code_ready + 1
-                    }
-                }
-                if lod == 0 && hovered && moving == false {
-                    lens_request_near(i)
-                }
-                if glyphs {
-                    lens_draw_label(r, v, i, leaf, content, fit, color, over_map)
-                } else {
-                    lens_draw_far_name(r, content, g_lens_names[i], i == g_lens_selected)
-                }
-                lens_draw_search_mark(r, i, leaf, vx0, vy0, vx1, vy1)
-                if g_file_hold && hovered { file_popup_show(i) }
-                if v.mouse_right_pressed && hovered {
-                    g_lens_selected = i
-                    g_lens_selected_path = os_entry_path(i)
-                    if lod != 0 {
-                        lens_focus_file(i, w, body_h)
-                    }
-                    v.mouse_right_pressed = false
-                }
-            }
+    return lens_map_view { w, top, body_h, vx0, vy0, vx1, vy1, over_map, moving }
+}
+
+fn lens_document_layout(r: ref ui_renderer, i: i32, resident: bool, detail: ref lens_leaf_detail) {
+    // Wrap once so editing and glyph placement use the same grid.
+    let cols = lens_wrap_cols(i)
+    g_code_wrap = cols
+    lens_wrap_sync(cols)
+    lens_code_flow(i, g_lens_wrap_total)
+    detail.fit = g_lens_flow_fit
+    detail.lod = lens_lod(detail.zoom * detail.fit * detail.gain)
+    // Defer full-file tokenization until bars are visible.
+    if resident && (g_lens_plane_tilt != 0.0 || detail.lod > 1) {
+        lens_mini_sync_document(r, i)
+    }
+}
+
+fn lens_document_content(r: ref ui_renderer, v: ref view, i: i32, leaf: lens_leaf_rect, content: lens_leaf_rect, detail: ref lens_leaf_detail, resident: bool) {
+    let code_x = leaf.x + 1.0
+    let code_y = lens_code_y(leaf, detail.fit)
+    let squash = leaf.scale_y / leaf.scale
+    let zoom = detail.zoom * detail.fit
+    let editing = resident && detail.lod == 0
+    g_editor_byte_limit = 0
+    g_code_rows = g_lens_flow_rows
+    g_code_column_base = g_lens_flow_column_pitch
+    g_code_line_pitch = g_lens_flow_line_pitch
+    set_code_zoom(zoom, zoom * leaf.scale_y / leaf.scale)
+    // The immediate pass draws editing overlays. The retained batch
+    // supplies glyphs and the name row when it is ready.
+    g_code_draw_glyphs = false
+    draw_leaf_code(r, v, code_x, code_y, leaf.w - 2.0, leaf.y + leaf.h - code_y - 1.0, editing && !lens_typing())
+    g_code_draw_glyphs = true
+    detail.glyphs = lens_draw_document_batch(r, i, code_x, code_y, detail.zoom, squash, content)
+    detail.drawn = detail.glyphs
+    if !detail.drawn { detail.drawn = lens_mini_draw(r, i, code_x, code_y, detail.zoom, squash) }
+    if editing {
+        draw_code_caret(r, code_x, code_y, code_line_h(), ui_mono_char_width(r, code_font_px(), CODE_FONT()), g_code_rows)
+    }
+}
+
+fn lens_preview_glyphs(r: ref ui_renderer, slot: i32, i: i32, leaf: lens_leaf_rect, content: lens_leaf_rect, detail: ref lens_leaf_detail) {
+    lens_code_flow(i, lens_preview_rows(slot, i))
+    let fit = g_lens_flow_fit
+    detail.lod = lens_lod(detail.zoom * fit * detail.gain)
+    if detail.lod > 1 { return }
+    detail.fit = fit
+    let y = lens_code_y(leaf, fit)
+    detail.glyphs = lens_draw_code_batch(r, slot, i, leaf.x + 1.0, y, detail.zoom * fit, leaf.scale_y / leaf.scale, content)
+}
+
+fn lens_preview_content(r: ref ui_renderer, i: i32, leaf: lens_leaf_rect, content: lens_leaf_rect, detail: ref lens_leaf_detail, progress: ref lens_map_progress) bool {
+    let mini = lens_mini_ready(i)
+    let fit = 1.0d
+    if mini { fit = g_lens_mini_fit[i] }
+    detail.lod = lens_lod(detail.zoom * fit * detail.gain)
+    let need_text = false
+    if detail.lod <= 1 && progress.previews > 0 {
+        progress.previews = progress.previews - 1
+        lens_preview(i, false)
+        let slot = g_lens_preview_slot
+        if slot >= 0 {
+            lens_preview_glyphs(r, slot, i, leaf, content, detail)
+            if !mini || lens_mini_stale(i) { lens_mini_offer(i, g_lens_cache_text[slot]) }
+        } else {
+            // A ready minimap must never block a closer text preview.
+            need_text = true
         }
     }
-    if lens_history_active() { lens_history_draw_map(r, v, w, top, body_h, over_map, moving) }
+    detail.drawn = detail.glyphs
+    if !detail.drawn && mini {
+        detail.fit = g_lens_mini_fit[i]
+        let y = lens_code_y(leaf, detail.fit)
+        detail.drawn = lens_mini_draw(r, i, leaf.x + 1.0, y, detail.zoom, leaf.scale_y / leaf.scale)
+    }
+    return need_text
+}
+
+fn lens_leaf_begin(v: ref view, i: i32, leaf: lens_leaf_rect, area: ref lens_map_view) lens_leaf_detail {
+    let mx = clamp(leaf.x + leaf.w * 0.5, area.x0, area.x1)
+    let my = clamp(leaf.y + leaf.h * 0.5, area.y0, area.y1)
+    let hovered = area.over_map && hit(v, leaf.x, leaf.y, leaf.w, leaf.h)
+    return lens_leaf_detail { lens_code_zoom(leaf), lens_depth_gain(mx, my), g_lens_leaf_fit[i], 2, hovered, false, false }
+}
+
+fn lens_leaf_draw_content(r: ref ui_renderer, v: ref view, i: i32, leaf: lens_leaf_rect, content: lens_leaf_rect, area: ref lens_map_view, progress: ref lens_map_progress, detail: ref lens_leaf_detail) {
+    let resident = g_lens_editing && g_workspace_active == i
+    let paged = g_lens_reading && g_lens_selected == i
+    if resident || paged {
+        lens_document_layout(r, i, resident, detail)
+        if resident { progress.resident_lod = detail.lod }
+    } else if g_lens_mini_document[i] && g_workspace_buffers[i] != "" {
+        lens_mini_build(r, i, g_workspace_buffers[i])
+    }
+    let inner = lens_leaf_code_clip(leaf, area.x0, area.y0, area.x1, area.y1, 1.0)
+    ui_push_clip(r, inner.x, inner.y, inner.w, inner.h)
+    let stream = false
+    if detail.lod <= 1 && (resident || paged) {
+        lens_document_content(r, v, i, leaf, content, detail, resident)
+    } else {
+        stream = lens_preview_content(r, i, leaf, content, detail, progress)
+    }
+    ui_pop_clip(r)
+    if stream {
+        let allow = progress.reads > 0 || detail.hovered
+        lens_preview_stream(i, allow && !lens_io_foreground_busy())
+        if g_lens_preview_read { progress.reads = 0 }
+    }
+    if !detail.drawn { lens_mini_loading(r, leaf, content) }
+}
+
+fn lens_leaf_actions(i: i32, area: ref lens_map_view, detail: ref lens_leaf_detail, progress: ref lens_map_progress) {
+    if detail.lod <= 1 {
+        progress.code_total = progress.code_total + 1
+        if lens_file_code_ready(i) { progress.code_ready = progress.code_ready + 1 }
+    }
+    if detail.lod == 0 && detail.hovered && !area.moving { lens_request_near(i) }
+}
+
+fn lens_leaf_context(v: ref view, i: i32, area: ref lens_map_view, lod: i32) {
+    if g_file_hold { file_popup_show(i) }
+    if !v.mouse_right_pressed { return }
+    g_lens_selected = i
+    g_lens_selected_path = os_entry_path(i)
+    if lod != 0 { lens_focus_file(i, area.width, area.height) }
+    v.mouse_right_pressed = false
+}
+
+fn lens_draw_source_leaf(r: ref ui_renderer, v: ref view, i: i32, area: ref lens_map_view, progress: ref lens_map_progress) {
+    progress.bars_total = progress.bars_total + 1
+    if g_lens_source_done[i] && lens_mini_ready(i) { progress.bars_ready = progress.bars_ready + 1 }
+    let leaf = lens_project_leaf(i, area.width, area.top, area.height)
+    if leaf.w <= 1.0 || leaf.h <= 1.0 || leaf.x >= area.x1 || leaf.x + leaf.w <= area.x0 ||
+        leaf.y >= area.y1 || leaf.y + leaf.h <= area.y0 || !lens_leaf_seen(leaf) { return }
+    g_lens_on_screen[i] = 1
+    let color = col_muted()
+    if i == g_lens_selected { color = col_accent() }
+    let content = lens_leaf_content(leaf, area.x0, area.y0, area.x1, area.y1)
+    lens_leaf_frame(r, leaf, area.x0, area.y0, area.x1, area.y1, 1.0, color)
+    let detail = lens_leaf_begin(v, i, leaf, area)
+    lens_leaf_draw_content(r, v, i, leaf, content, area, progress, detail)
+    lens_leaf_actions(i, area, detail, progress)
+    if detail.glyphs {
+        lens_draw_label(r, v, i, leaf, content, detail.fit, color, area.over_map)
+    } else {
+        lens_draw_far_name(r, content, g_lens_names[i], i == g_lens_selected)
+    }
+    lens_draw_search_mark(r, i, leaf, area.x0, area.y0, area.x1, area.y1)
+    if detail.hovered { lens_leaf_context(v, i, area, detail.lod) }
+}
+
+fn lens_draw_map(r: ref ui_renderer, v: ref view, area: ref lens_map_view, progress: ref lens_map_progress) {
+    let on_screen = g_lens_on_screen
+    let files = g_lens_files
+    let weight = g_lens_weight
+    for i in 0 to g_workspace_count {
+        on_screen[i] = 0
+        let kind = files[i]
+        if kind == 2 && weight[i] > 0.0 {
+            lens_draw_plain_leaf(r, v, i, area.width, area.top, area.height, area.x0, area.y0, area.x1, area.y1, area.over_map)
+        } else if kind == 1 && weight[i] > 0.0 {
+            lens_draw_source_leaf(r, v, i, area, progress)
+        }
+    }
+    if lens_history_active() {
+        lens_history_draw_map(r, v, area.width, area.top, area.height, area.over_map, area.moving)
+    }
+}
+
+fn lens_map_end(r: ref ui_renderer, v: ref view, over_map: bool, progress: ref lens_map_progress) {
+    let close_view = progress.code_total > 0
     // Once the open file, or the whole view, is down to minimap bars, the file
     // stops taking edits.
-    if g_lens_editing && (resident_lod > 1 || close_view == false) {
+    if g_lens_editing && (progress.resident_lod > 1 || close_view == false) {
         lens_leave_editing()
     }
     // No file took this tap or right click: it landed on empty map.
@@ -1704,11 +1777,9 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     lens_release_idle_glyphs(r)
     ui_pop_clip(r)
     ui_end_plane(r)
-    g_mouse_x = screen_x
-    g_mouse_y = screen_y
-    if shown {
-        lens_draw_controls(r, v, w, h, top, body_h, code_ready, code_total, bars_ready, bars_total)
-    }
+}
+
+fn lens_schedule_frame(moving: bool, read_budget: i32) {
     if g_workspace_count >= 4096 {
         g_lens_message = "Filesystem snapshot limit reached: 4096 entries"
     }
@@ -1730,6 +1801,36 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
         // Idle polling keeps file watching alive without drawing 60 empty frames.
         g_lens_frame_delay = LENS_IDLE_POLL_MS
     }
+}
+
+fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
+    if g_workspace_root == "" {
+        lens_render_empty(r, v, w, h)
+        return
+    }
+    let top = main_menu_h()
+    let body_h = h - top
+    lens_map_prepare(r, w, h, body_h)
+    ui_fill_surface(r, col_editor_bg())
+    let shown = lens_map_controls(v, w, h, top)
+    // Only the map uses plane coordinates. Restore the pointer before
+    // drawing panels, the menu bar or the status area.
+    let screen_x = g_mouse_x
+    let screen_y = g_mouse_y
+    let over_map = lens_map_hit(v, shown, w, h, top)
+    lens_map_gesture(v, w, top, body_h, over_map)
+    let moving = lens_map_update(r, v)
+    let progress = lens_map_progress { 1, LENS_CACHE_SLOTS, -1, 0, 0, 0, 0 }
+    if moving { progress.reads = 0 }
+    let area = lens_map_begin(r, w, top, body_h, over_map, moving)
+    lens_draw_map(r, v, area, progress)
+    lens_map_end(r, v, over_map, progress)
+    g_mouse_x = screen_x
+    g_mouse_y = screen_y
+    if shown {
+        lens_draw_controls(r, v, w, h, top, body_h, progress.code_ready, progress.code_total, progress.bars_ready, progress.bars_total)
+    }
+    lens_schedule_frame(moving, progress.reads)
 }
 
 // Everything drawn over the map: the bars, notes, panels and menus. None of it

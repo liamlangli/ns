@@ -1488,12 +1488,40 @@ fn lens_history_draw_panels(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     lens_history_draw_info(r, v, w, h)
 }
 
-fn lens_history_draw_list(r: ref ui_renderer, v: ref view) {
+fn lens_history_commit_row(r: ref ui_renderer, i: i32, ry: f64, pw: f64, gap: f64, hot: bool) {
     let x = LENS_HISTORY_MARGIN
-    let y = lens_history_list_y()
-    let pw = lens_history_list_box_w()
-    let ph = lens_history_list_box_h()
-    let resizing = g_lens_history_drag || lens_history_edge_at(g_mouse_x, g_mouse_y)
+    let left = x + LENS_HISTORY_PAD
+    let right = x + pw - LENS_HISTORY_PAD
+    let selected = i == g_lens_history_selected
+    if selected {
+        ui_fill_rect(r, x + 1.0, ry, pw - 2.0, LENS_HISTORY_ROW_H, col_popup_hi(), 0.0)
+        ui_fill_rect(r, x + 1.0, ry, 2.0, LENS_HISTORY_ROW_H, col_accent(), 0.0)
+    } else if hot {
+        ui_fill_rect(r, x + 1.0, ry, pw - 2.0, LENS_HISTORY_ROW_H, col_editor_panel_hi(), 0.0)
+    }
+    let subject_color = col_text()
+    if selected {
+        subject_color = col_accent()
+    }
+    // One line: hash, message, and author and date at the right end.
+    // A narrow list cuts the message first, then the author.
+    let ty = ui_text_v_center_y(r, ry, LENS_HISTORY_ROW_H, small_px(), FONT_MONO())
+    let short = g_lens_history_short[i]
+    let short_w = ui_text_width(r, short, small_px(), FONT_MONO())
+    draw_text_clipped(r, left, ty, clamp(short_w, 0.0, right - left), LENS_HISTORY_ROW_H, short, small_px(), col_blue())
+    let date = g_lens_history_date[i]
+    let date_w = ui_text_width(r, date, small_px(), FONT_MONO())
+    let date_x = clamp(right - date_w, left + short_w + gap, right)
+    draw_text_clipped(r, date_x, ty, right - date_x, LENS_HISTORY_ROW_H, date, small_px(), col_muted())
+    let author = g_lens_history_author[i]
+    let author_w = clamp(ui_text_width(r, author, small_px(), FONT_MONO()), 0.0, (right - left) * 0.25)
+    let author_x = clamp(date_x - gap - author_w, left + short_w + gap, date_x)
+    draw_text_clipped(r, author_x, ty, date_x - gap - author_x, LENS_HISTORY_ROW_H, author, small_px(), col_muted())
+    let subject_x = left + short_w + gap
+    draw_text_clipped(r, subject_x, ty, author_x - gap - subject_x, LENS_HISTORY_ROW_H, g_lens_history_subject[i], small_px(), subject_color)
+}
+
+fn lens_history_list_header(r: ref ui_renderer, v: ref view, x: f64, y: f64, pw: f64, ph: f64, resizing: bool) {
     ui_fill_round_rect(r, x, y, pw, ph, 3.0, lens_float_color(col_popup_bg()), 0.0)
     ui_stroke_round_rect(r, x, y, pw, ph, 3.0, 1.0, col_muted(), 0.0)
     if resizing {
@@ -1514,6 +1542,15 @@ fn lens_history_draw_list(r: ref ui_renderer, v: ref view) {
     let ty = ui_text_v_center_y(r, y, LENS_HISTORY_TITLE_H, small_px(), FONT_MONO())
     draw_text_clipped(r, x + LENS_HISTORY_PAD, ty, pw - LENS_HISTORY_PAD * 2.0 - 18.0, LENS_HISTORY_TITLE_H, title, small_px(), col_text())
     lens_history_chevron(r, x + pw - LENS_HISTORY_PAD + 4.0, y, g_lens_history_list_open, lens_history_chevron_color(title_hot))
+}
+
+fn lens_history_draw_list(r: ref ui_renderer, v: ref view) {
+    let x = LENS_HISTORY_MARGIN
+    let y = lens_history_list_y()
+    let pw = lens_history_list_box_w()
+    let ph = lens_history_list_box_h()
+    let resizing = g_lens_history_drag || lens_history_edge_at(g_mouse_x, g_mouse_y)
+    lens_history_list_header(r, v, x, y, pw, ph, resizing)
     if g_lens_history_list_open == false {
         return
     }
@@ -1539,32 +1576,7 @@ fn lens_history_draw_list(r: ref ui_renderer, v: ref view) {
     for i in first to last {
         let ry = rows_y + (i as f64) * LENS_HISTORY_ROW_H - g_lens_history_scroll
         let hot = raw_hit(v, x, ry, pw, LENS_HISTORY_ROW_H) && g_mouse_y >= rows_y && resizing == false
-        if i == g_lens_history_selected {
-            ui_fill_rect(r, x + 1.0, ry, pw - 2.0, LENS_HISTORY_ROW_H, col_popup_hi(), 0.0)
-            ui_fill_rect(r, x + 1.0, ry, 2.0, LENS_HISTORY_ROW_H, col_accent(), 0.0)
-        } else if hot {
-            ui_fill_rect(r, x + 1.0, ry, pw - 2.0, LENS_HISTORY_ROW_H, col_editor_panel_hi(), 0.0)
-        }
-        let subject_color = col_text()
-        if i == g_lens_history_selected {
-            subject_color = col_accent()
-        }
-        // One line: hash, message, and author and date at the right end.
-        // A narrow list cuts the message first, then the author.
-        let ty = ui_text_v_center_y(r, ry, LENS_HISTORY_ROW_H, small_px(), FONT_MONO())
-        let short = g_lens_history_short[i]
-        let short_w = ui_text_width(r, short, small_px(), FONT_MONO())
-        draw_text_clipped(r, left, ty, clamp(short_w, 0.0, right - left), LENS_HISTORY_ROW_H, short, small_px(), col_blue())
-        let date = g_lens_history_date[i]
-        let date_w = ui_text_width(r, date, small_px(), FONT_MONO())
-        let date_x = clamp(right - date_w, left + short_w + gap, right)
-        draw_text_clipped(r, date_x, ty, right - date_x, LENS_HISTORY_ROW_H, date, small_px(), col_muted())
-        let author = g_lens_history_author[i]
-        let author_w = clamp(ui_text_width(r, author, small_px(), FONT_MONO()), 0.0, (right - left) * 0.25)
-        let author_x = clamp(date_x - gap - author_w, left + short_w + gap, date_x)
-        draw_text_clipped(r, author_x, ty, date_x - gap - author_x, LENS_HISTORY_ROW_H, author, small_px(), col_muted())
-        let subject_x = left + short_w + gap
-        draw_text_clipped(r, subject_x, ty, author_x - gap - subject_x, LENS_HISTORY_ROW_H, g_lens_history_subject[i], small_px(), subject_color)
+        lens_history_commit_row(r, i, ry, pw, gap, hot)
     }
     ui_pop_clip(r)
     // A scroll thumb when the list is longer than the panel.
@@ -1590,6 +1602,102 @@ fn lens_history_info_row(r: ref ui_renderer, x: f64, y: f64, w: f64, label: str,
     draw_text_clipped(r, x, ty, 64.0, LENS_HISTORY_LINE_H, label, small_px(), col_muted())
     draw_text_clipped(r, x + 64.0, ty, w - 64.0, LENS_HISTORY_LINE_H, value, small_px(), col_text())
     return y + LENS_HISTORY_LINE_H
+}
+
+fn lens_history_body_lines(message: str, cols: i32) [str] {
+    let start = lens_line_end(message, 0)
+    if start >= message.len { return [str](0) }
+    start = start + 1
+    loop start < message.len && (message[start] as i32) == 10 {
+        start = start + 1
+    }
+    if start >= message.len { return [str](0) }
+    return lens_history_wrap(substr(message, start, message.len - start), cols, LENS_HISTORY_BODY_LINES)
+}
+
+fn lens_history_info_height(subject_rows: i32, body_rows: i32, f: i32, max_h: f64) f64 {
+    let rows = subject_rows + 1 + 4 + 1
+    if body_rows > 0 {
+        rows = rows + body_rows + 1
+    }
+    let ph = LENS_HISTORY_TITLE_H + 6.0 + (rows as f64) * LENS_HISTORY_LINE_H + LENS_HISTORY_BUTTON_H + 12.0
+    if f >= 0 && f < g_lens_history_files {
+        ph = ph + 12.0 + LENS_HISTORY_LINE_H * 2.0 + LENS_HISTORY_BUTTON_H + 4.0
+    }
+    return clamp(ph, 40.0, max_h)
+}
+
+fn lens_history_draw_metadata(r: ref ui_renderer, inner_x: f64, ry: f64, inner_w: f64, body: [str]) f64 {
+    ry = lens_history_info_row(r, inner_x, ry, inner_w, "author", g_lens_history_author_line)
+    ry = lens_history_info_row(r, inner_x, ry, inner_w, "date", g_lens_history_date_line)
+    if g_lens_history_committer_line != g_lens_history_author_line {
+        ry = lens_history_info_row(r, inner_x, ry, inner_w, "commit", g_lens_history_committer_line)
+    } else {
+        ry = lens_history_info_row(r, inner_x, ry, inner_w, "hash", g_lens_history_full_hash)
+    }
+    let parents = g_lens_history_parents
+    if parents == "" {
+        parents = "(root commit)"
+    }
+    ry = lens_history_info_row(r, inner_x, ry, inner_w, "parents", parents)
+    if body.len > 0 {
+        ry = ry + LENS_HISTORY_LINE_H * 0.5
+        for line in body {
+            let by = ui_text_v_center_y(r, ry, LENS_HISTORY_LINE_H, small_px(), FONT_MONO())
+            draw_text_clipped(r, inner_x, by, inner_w, LENS_HISTORY_LINE_H, line, small_px(), col_text())
+            ry = ry + LENS_HISTORY_LINE_H
+        }
+        ry = ry + LENS_HISTORY_LINE_H * 0.5
+    }
+    return ry
+}
+
+fn lens_history_draw_stats(r: ref ui_renderer, v: ref view, inner_x: f64, ry: f64, inner_w: f64) f64 {
+    let noun = " files  "
+    if g_lens_history_files == 1 {
+        noun = " file  "
+    }
+    let stats = itos(g_lens_history_files) + noun
+    let sy = ui_text_v_center_y(r, ry, LENS_HISTORY_LINE_H, small_px(), FONT_MONO())
+    let stats_w = ui_text_width(r, stats, small_px(), FONT_MONO())
+    draw_text_clipped(r, inner_x, sy, stats_w, LENS_HISTORY_LINE_H, stats, small_px(), col_text())
+    let add_text = "+" + itos(g_lens_history_added)
+    let add_w = ui_text_width(r, add_text, small_px(), FONT_MONO())
+    draw_text_clipped(r, inner_x + stats_w, sy, add_w, LENS_HISTORY_LINE_H, add_text, small_px(), col_git_kind(LENS_GIT_ADDED))
+    draw_text_clipped(r, inner_x + stats_w + add_w + 8.0, sy, 120.0, LENS_HISTORY_LINE_H, "-" + itos(g_lens_history_deleted), small_px(), col_git_kind(LENS_GIT_DELETED))
+    ry = ry + LENS_HISTORY_LINE_H + 6.0
+    let bw = (inner_w - 12.0) / 3.0
+    lens_history_button(r, v, LENS_HISTORY_COPY_HASH, inner_x, ry, bw, "copy hash")
+    lens_history_button(r, v, LENS_HISTORY_COPY_MESSAGE, inner_x + bw + 6.0, ry, bw, "copy message")
+    lens_history_button(r, v, LENS_HISTORY_COPY_COMMIT, inner_x + (bw + 6.0) * 2.0, ry, bw, "copy commit")
+    return ry + LENS_HISTORY_BUTTON_H + 6.0
+}
+
+fn lens_history_draw_file(r: ref ui_renderer, v: ref view, x: f64, ry: f64, pw: f64, f: i32) {
+    let inner_x = x + 12.0
+    let inner_w = pw - 24.0
+    ui_fill_rect(r, x + 1.0, ry, pw - 2.0, 1.0, col_editor_sel(), 0.0)
+    ry = ry + 6.0
+    let fy = ui_text_v_center_y(r, ry, LENS_HISTORY_LINE_H, small_px(), FONT_MONO())
+    let kind = g_lens_history_kind[f]
+    draw_text_clipped(r, inner_x, fy, 16.0, LENS_HISTORY_LINE_H, lens_git_letter(kind), small_px(), col_git_kind(kind))
+    draw_text_clipped(r, inner_x + 16.0, fy, inner_w - 16.0, LENS_HISTORY_LINE_H, g_lens_history_path[f], small_px(), col_git_kind(kind))
+    ry = ry + LENS_HISTORY_LINE_H
+    let detail = lens_history_counts(g_lens_history_add[f], g_lens_history_del[f])
+    if g_lens_history_binary[f] != 0 {
+        detail = "binary"
+    }
+    if g_lens_history_state[f] == LENS_HISTORY_DIFF_READY {
+        detail = detail + "  ·  " + itos(g_lens_history_rows[f]) + " diff rows"
+    } else if g_lens_history_state[f] == LENS_HISTORY_DIFF_LOADING {
+        detail = detail + "  ·  reading diff..."
+    }
+    let dy = ui_text_v_center_y(r, ry, LENS_HISTORY_LINE_H, small_px(), FONT_MONO())
+    draw_text_clipped(r, inner_x, dy, inner_w, LENS_HISTORY_LINE_H, detail, small_px(), col_muted())
+    ry = ry + LENS_HISTORY_LINE_H + 4.0
+    let fw = (inner_w - 6.0) / 2.0
+    lens_history_button(r, v, LENS_HISTORY_COPY_PATH, inner_x, ry, fw, "copy path")
+    lens_history_button(r, v, LENS_HISTORY_COPY_DIFF, inner_x + fw + 6.0, ry, fw, "copy diff")
 }
 
 // The selected commit: message, author, dates and parents, its line counts
@@ -1624,28 +1732,9 @@ fn lens_history_draw_info(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     let cols = (inner_w / char_w) as i32
     // Measure first: the panel's background goes under its rows.
     let subject = lens_history_wrap(g_lens_history_subject[g_lens_history_selected], cols, 4)
-    let body_text = ""
-    let cut = lens_line_end(g_lens_history_message, 0)
-    if cut < g_lens_history_message.len {
-        body_text = substr(g_lens_history_message, cut + 1, g_lens_history_message.len - cut - 1)
-        loop body_text.len > 0 && ((body_text[0] as i32) & 255) == 10 {
-            body_text = substr(body_text, 1, body_text.len - 1)
-        }
-    }
-    let body = lens_history_wrap(body_text, cols, LENS_HISTORY_BODY_LINES)
-    if body_text == "" {
-        body = [str](0)
-    }
-    let rows = subject.len + 1 + 4 + 1
-    if body.len > 0 {
-        rows = rows + body.len + 1
-    }
-    let ph = LENS_HISTORY_TITLE_H + 6.0 + (rows as f64) * LENS_HISTORY_LINE_H + LENS_HISTORY_BUTTON_H + 12.0
+    let body = lens_history_body_lines(g_lens_history_message, cols)
     let f = g_lens_history_file_selected
-    if f >= 0 && f < g_lens_history_files {
-        ph = ph + 12.0 + LENS_HISTORY_LINE_H * 2.0 + LENS_HISTORY_BUTTON_H + 4.0
-    }
-    ph = clamp(ph, 40.0, max_h)
+    let ph = lens_history_info_height(subject.len, body.len, f, max_h)
     g_lens_history_info_h = ph
     ui_fill_round_rect(r, x, y, pw, ph, 3.0, lens_float_color(col_popup_bg()), 0.0)
     ui_stroke_round_rect(r, x, y, pw, ph, 3.0, 1.0, col_muted(), 0.0)
@@ -1664,76 +1753,14 @@ fn lens_history_draw_info(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     ry = ry + LENS_HISTORY_LINE_H * 0.5
     if g_lens_history_detail_ready == false {
         draw_text_clipped(r, inner_x, ry, inner_w, LENS_HISTORY_LINE_H, "reading commit...", small_px(), col_muted())
-        ui_pop_clip(r)
-        return
-    }
-    if g_lens_history_detail_error != "" {
+    } else if g_lens_history_detail_error != "" {
         draw_text_clipped(r, inner_x, ry, inner_w, LENS_HISTORY_LINE_H, g_lens_history_detail_error, small_px(), col_git_kind(LENS_GIT_DELETED))
-        ui_pop_clip(r)
-        return
-    }
-    ry = lens_history_info_row(r, inner_x, ry, inner_w, "author", g_lens_history_author_line)
-    ry = lens_history_info_row(r, inner_x, ry, inner_w, "date", g_lens_history_date_line)
-    if g_lens_history_committer_line != g_lens_history_author_line {
-        ry = lens_history_info_row(r, inner_x, ry, inner_w, "commit", g_lens_history_committer_line)
     } else {
-        ry = lens_history_info_row(r, inner_x, ry, inner_w, "hash", g_lens_history_full_hash)
-    }
-    let parents = g_lens_history_parents
-    if parents == "" {
-        parents = "(root commit)"
-    }
-    ry = lens_history_info_row(r, inner_x, ry, inner_w, "parents", parents)
-    if body.len > 0 {
-        ry = ry + LENS_HISTORY_LINE_H * 0.5
-        for line in body {
-            let by = ui_text_v_center_y(r, ry, LENS_HISTORY_LINE_H, small_px(), FONT_MONO())
-            draw_text_clipped(r, inner_x, by, inner_w, LENS_HISTORY_LINE_H, line, small_px(), col_text())
-            ry = ry + LENS_HISTORY_LINE_H
+        ry = lens_history_draw_metadata(r, inner_x, ry, inner_w, body)
+        ry = lens_history_draw_stats(r, v, inner_x, ry, inner_w)
+        if f >= 0 && f < g_lens_history_files {
+            lens_history_draw_file(r, v, x, ry, pw, f)
         }
-        ry = ry + LENS_HISTORY_LINE_H * 0.5
-    }
-    let noun = " files  "
-    if g_lens_history_files == 1 {
-        noun = " file  "
-    }
-    let stats = itos(g_lens_history_files) + noun
-    let sy = ui_text_v_center_y(r, ry, LENS_HISTORY_LINE_H, small_px(), FONT_MONO())
-    let stats_w = ui_text_width(r, stats, small_px(), FONT_MONO())
-    draw_text_clipped(r, inner_x, sy, stats_w, LENS_HISTORY_LINE_H, stats, small_px(), col_text())
-    let add_text = "+" + itos(g_lens_history_added)
-    let add_w = ui_text_width(r, add_text, small_px(), FONT_MONO())
-    draw_text_clipped(r, inner_x + stats_w, sy, add_w, LENS_HISTORY_LINE_H, add_text, small_px(), col_git_kind(LENS_GIT_ADDED))
-    draw_text_clipped(r, inner_x + stats_w + add_w + 8.0, sy, 120.0, LENS_HISTORY_LINE_H, "-" + itos(g_lens_history_deleted), small_px(), col_git_kind(LENS_GIT_DELETED))
-    ry = ry + LENS_HISTORY_LINE_H + 6.0
-    let bw = (inner_w - 12.0) / 3.0
-    lens_history_button(r, v, LENS_HISTORY_COPY_HASH, inner_x, ry, bw, "copy hash")
-    lens_history_button(r, v, LENS_HISTORY_COPY_MESSAGE, inner_x + bw + 6.0, ry, bw, "copy message")
-    lens_history_button(r, v, LENS_HISTORY_COPY_COMMIT, inner_x + (bw + 6.0) * 2.0, ry, bw, "copy commit")
-    ry = ry + LENS_HISTORY_BUTTON_H + 6.0
-    if f >= 0 && f < g_lens_history_files {
-        ui_fill_rect(r, x + 1.0, ry, pw - 2.0, 1.0, col_editor_sel(), 0.0)
-        ry = ry + 6.0
-        let fy = ui_text_v_center_y(r, ry, LENS_HISTORY_LINE_H, small_px(), FONT_MONO())
-        let kind = g_lens_history_kind[f]
-        draw_text_clipped(r, inner_x, fy, 16.0, LENS_HISTORY_LINE_H, lens_git_letter(kind), small_px(), col_git_kind(kind))
-        draw_text_clipped(r, inner_x + 16.0, fy, inner_w - 16.0, LENS_HISTORY_LINE_H, g_lens_history_path[f], small_px(), col_git_kind(kind))
-        ry = ry + LENS_HISTORY_LINE_H
-        let detail = lens_history_counts(g_lens_history_add[f], g_lens_history_del[f])
-        if g_lens_history_binary[f] != 0 {
-            detail = "binary"
-        }
-        if g_lens_history_state[f] == LENS_HISTORY_DIFF_READY {
-            detail = detail + "  ·  " + itos(g_lens_history_rows[f]) + " diff rows"
-        } else if g_lens_history_state[f] == LENS_HISTORY_DIFF_LOADING {
-            detail = detail + "  ·  reading diff..."
-        }
-        let dy = ui_text_v_center_y(r, ry, LENS_HISTORY_LINE_H, small_px(), FONT_MONO())
-        draw_text_clipped(r, inner_x, dy, inner_w, LENS_HISTORY_LINE_H, detail, small_px(), col_muted())
-        ry = ry + LENS_HISTORY_LINE_H + 4.0
-        let fw = (inner_w - 6.0) / 2.0
-        lens_history_button(r, v, LENS_HISTORY_COPY_PATH, inner_x, ry, fw, "copy path")
-        lens_history_button(r, v, LENS_HISTORY_COPY_DIFF, inner_x + fw + 6.0, ry, fw, "copy diff")
     }
     ui_pop_clip(r)
 }

@@ -34,11 +34,27 @@ let g_lens_repos_confirm_path = ""
 let g_lens_repos_error = ""
 
 // Touch scroll state for mobile drag-to-scroll without triggering a tap.
-let g_lens_repos_touch_down = false
-let g_lens_repos_touch_drag = false
-let g_lens_repos_touch_start_x: f64 = 0.0
-let g_lens_repos_touch_start_y: f64 = 0.0
-let g_lens_repos_touch_last_y: f64 = 0.0
+struct lens_list_touch {
+    down: bool,
+    drag: bool,
+    start_x: f64,
+    start_y: f64,
+    last_y: f64
+}
+
+// Both repository dialogs distinguish taps from vertical drags. Keep
+// the gesture state per dialog, independent of focus and row actions.
+fn lens_list_move(touch: ref lens_list_touch, x: f64, y: f64, slop: f64) f64 {
+    let dy = y - touch.last_y
+    touch.last_y = y
+    if abs(y - touch.start_y) + abs(x - touch.start_x) > slop {
+        touch.drag = true
+    }
+    if touch.drag { return dy }
+    return 0.0
+}
+
+let g_lens_repos_touch = lens_list_touch(false, false, 0.0, 0.0, 0.0)
 
 fn col_repos_danger() u32 { return ui_pack_color("#ff7777") }
 
@@ -154,8 +170,7 @@ fn lens_repos_show() {
     g_lens_repos_confirm_index = -1
     g_lens_repos_confirm_path = ""
     g_lens_repos_error = ""
-    g_lens_repos_touch_down = false
-    g_lens_repos_touch_drag = false
+    g_lens_repos_touch = lens_list_touch(false, false, 0.0, 0.0, 0.0)
     lens_repos_refresh()
     g_lens_input_dirty = true
 }
@@ -166,8 +181,7 @@ fn lens_repos_close() {
     g_lens_repos_confirm_index = -1
     g_lens_repos_confirm_path = ""
     g_lens_repos_error = ""
-    g_lens_repos_touch_down = false
-    g_lens_repos_touch_drag = false
+    g_lens_repos_touch = lens_list_touch(false, false, 0.0, 0.0, 0.0)
     g_lens_input_dirty = true
 }
 
@@ -503,6 +517,23 @@ fn lens_repos_confirm_click(px: f64, py: f64, x: f64, pw: f64, cy: f64, ch: f64)
     }
 }
 
+fn lens_repos_touch(v: ref view, touch: ref lens_list_touch, h: f64, x: f64, pw: f64, list_y: f64, list_h: f64, row_h: f64) {
+    let dy = lens_list_move(touch, g_mouse_x, g_mouse_y, LENS_REPOS_DRAG_SLOP)
+    if dy != 0.0 {
+        lens_repos_scroll_by(-dy, h)
+        g_lens_input_dirty = true
+    }
+    if v.mouse_down && !v.mouse_released { return }
+    let tap = !touch.drag && raw_hit(v, x, list_y, pw, list_h)
+    touch.down = false
+    touch.drag = false
+    if tap {
+        let row = ((g_mouse_y - list_y + g_lens_repos_scroll) / row_h) as i32
+        let ry = list_y + (row as f64) * row_h - g_lens_repos_scroll
+        lens_repos_row_action(row, g_mouse_x, g_mouse_y, x, pw, ry, row_h)
+    }
+}
+
 fn lens_repos_mouse(v: ref view, w: f64, h: f64) {
     g_lens_repos_block = g_lens_repos_open
     if g_lens_repos_open == false { return }
@@ -525,35 +556,9 @@ fn lens_repos_mouse(v: ref view, w: f64, h: f64) {
         g_lens_input_dirty = true
     }
 
-    // Touch drag scrolling inside the repository list on mobile.
-    if lens_repos_mobile() && g_lens_repos_touch_down {
-        let dy = g_mouse_y - g_lens_repos_touch_last_y
-        let total = abs(g_mouse_y - g_lens_repos_touch_start_y) + abs(g_mouse_x - g_lens_repos_touch_start_x)
-        if total > LENS_REPOS_DRAG_SLOP {
-            g_lens_repos_touch_drag = true
-        }
-        if g_lens_repos_touch_drag && dy != 0.0 {
-            lens_repos_scroll_by(-dy, h)
-            g_lens_input_dirty = true
-        }
-        g_lens_repos_touch_last_y = g_mouse_y
-        if v.mouse_released || !v.mouse_down {
-            let dragged = g_lens_repos_touch_drag
-            g_lens_repos_touch_down = false
-            g_lens_repos_touch_drag = false
-            if !dragged && raw_hit(v, x, list_y, pw, list_h) {
-                let row = ((g_mouse_y - list_y + g_lens_repos_scroll) / row_h) as i32
-                let ry = list_y + (row as f64) * row_h - g_lens_repos_scroll
-                lens_repos_row_action(row, g_mouse_x, g_mouse_y, x, pw, ry, row_h)
-            }
-        }
-        v.mouse_pressed = false
-        v.mouse_right_pressed = false
-        v.scroll_y = 0.0
-        return
-    }
-
-    if v.mouse_pressed {
+    if lens_repos_mobile() && g_lens_repos_touch.down {
+        lens_repos_touch(v, g_lens_repos_touch, h, x, pw, list_y, list_h, row_h)
+    } else if v.mouse_pressed {
         if raw_hit(v, x, y, pw, ph) == false {
             if g_lens_repos_confirm_index >= 0 {
                 lens_repos_cancel_delete()
@@ -570,11 +575,7 @@ fn lens_repos_mouse(v: ref view, w: f64, h: f64) {
             lens_repos_footer_click(g_mouse_x, g_mouse_y, x, pw, footer_y)
         } else if g_mouse_y >= list_y && g_mouse_y < list_y + list_h {
             if lens_repos_mobile() {
-                g_lens_repos_touch_down = true
-                g_lens_repos_touch_drag = false
-                g_lens_repos_touch_start_x = g_mouse_x
-                g_lens_repos_touch_start_y = g_mouse_y
-                g_lens_repos_touch_last_y = g_mouse_y
+                g_lens_repos_touch = lens_list_touch(true, false, g_mouse_x, g_mouse_y, g_mouse_y)
             } else {
                 let row = ((g_mouse_y - list_y + g_lens_repos_scroll) / row_h) as i32
                 let ry = list_y + (row as f64) * row_h - g_lens_repos_scroll
@@ -664,36 +665,10 @@ fn lens_draw_repos_row(r: ref ui_renderer, v: ref view, x: f64, pw: f64, ry: f64
     draw_text_clipped(r, left, sub_ty, text_w, line_h, lens_repos_place_text(index), small_px(), col_muted())
 }
 
-fn lens_draw_repos(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
-    if g_lens_repos_open == false { return }
-    let pw = lens_repos_width(w)
-    let ph = lens_repos_height(h)
-    let x = lens_repos_x(w)
-    let y = lens_repos_y(h)
-    let header_h = lens_repos_header_h()
+fn lens_draw_repos_list(r: ref ui_renderer, v: ref view, x: f64, pw: f64, h: f64) {
     let list_y = lens_repos_list_y(h)
     let list_h = lens_repos_list_h(h)
     let row_h = lens_repos_row_h()
-    let footer_h = lens_repos_footer_h()
-    let confirm_h = lens_repos_confirm_h()
-    let error_h = lens_repos_error_h()
-    let footer_y = y + ph - footer_h
-    let confirm_y = footer_y - confirm_h
-    let error_y = confirm_y - error_h
-
-    ui_fill_round_rect(r, x, y, pw, ph, 4.0, col_popup_bg(), 0.0)
-    ui_stroke_round_rect(r, x, y, pw, ph, 4.0, 1.0, col_muted(), 0.0)
-
-    // Header bar
-    let title = "Repositories"
-    if g_lens_repos_count > 0 { title = "Repositories (" + itos(g_lens_repos_count) + ")" }
-    let title_ty = ui_text_v_center_y(r, y, header_h, small_px(), FONT_MONO())
-    draw_text_clipped(r, x + LENS_REPOS_PAD, title_ty, pw - header_h - LENS_REPOS_PAD * 2.0, header_h, title, small_px(), col_text())
-    let close_col = col_muted()
-    if raw_hit(v, x + pw - header_h, y, header_h, header_h) { close_col = col_accent() }
-    draw_centered_text(r, x + pw - header_h, y, header_h, header_h, "x", small_px(), close_col)
-    ui_fill_rect(r, x + 1.0, y + header_h - 1.0, pw - 2.0, 1.0, col_editor_panel_hi(), 0.0)
-
     // Scrollable repository rows
     let open_path = recent_normalize(g_workspace_root)
     ui_push_clip(r, x + 1.0, list_y, pw - 2.0, list_h)
@@ -716,13 +691,9 @@ fn lens_draw_repos(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
         let frac = clamp(g_lens_repos_scroll / max_scroll, 0.0, 1.0)
         ui_fill_rect(r, x + pw - 5.0, list_y + (list_h - thumb_h) * frac, 2.0, thumb_h, col_muted(), 0.0)
     }
+}
 
-    // Inline error line
-    if error_h > 0.0 {
-        let ety = ui_text_v_center_y(r, error_y, error_h, small_px(), FONT_MONO())
-        draw_text_clipped(r, x + LENS_REPOS_PAD, ety, pw - LENS_REPOS_PAD * 2.0, error_h, g_lens_repos_error, small_px(), col_repos_danger())
-    }
-
+fn lens_draw_repos_confirm(r: ref ui_renderer, v: ref view, x: f64, pw: f64, confirm_y: f64, confirm_h: f64) {
     // In-dialog delete confirmation bar
     if confirm_h > 0.0 && g_lens_repos_confirm_index >= 0 && g_lens_repos_confirm_index < g_lens_repos_count {
         let cpath = g_lens_repos_path[g_lens_repos_confirm_index]
@@ -744,7 +715,9 @@ fn lens_draw_repos(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
         lens_draw_button(r, v, bx_c, cancel_y, bw_c, bh, "Cancel", false)
         lens_draw_danger_button(r, v, bx_c, del_y, bw_c, bh, lens_repos_delete_label(), true)
     }
+}
 
+fn lens_draw_repos_footer(r: ref ui_renderer, v: ref view, x: f64, pw: f64, footer_y: f64) {
     // Footer bar
     ui_fill_rect(r, x + 1.0, footer_y, pw - 2.0, 1.0, col_editor_panel_hi(), 0.0)
     let mobile = lens_repos_mobile()
@@ -761,4 +734,40 @@ fn lens_draw_repos(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
         fby = fby + fbh + LENS_REPOS_GAP
     }
     lens_draw_button(r, v, fbx, fby, fbw, fbh, "Done", true)
+}
+
+fn lens_draw_repos(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
+    if g_lens_repos_open == false { return }
+    let pw = lens_repos_width(w)
+    let ph = lens_repos_height(h)
+    let x = lens_repos_x(w)
+    let y = lens_repos_y(h)
+    let header_h = lens_repos_header_h()
+    let footer_h = lens_repos_footer_h()
+    let confirm_h = lens_repos_confirm_h()
+    let error_h = lens_repos_error_h()
+    let footer_y = y + ph - footer_h
+    let confirm_y = footer_y - confirm_h
+    let error_y = confirm_y - error_h
+
+    ui_fill_round_rect(r, x, y, pw, ph, 4.0, col_popup_bg(), 0.0)
+    ui_stroke_round_rect(r, x, y, pw, ph, 4.0, 1.0, col_muted(), 0.0)
+
+    // Header bar
+    let title = "Repositories"
+    if g_lens_repos_count > 0 { title = "Repositories (" + itos(g_lens_repos_count) + ")" }
+    let title_ty = ui_text_v_center_y(r, y, header_h, small_px(), FONT_MONO())
+    draw_text_clipped(r, x + LENS_REPOS_PAD, title_ty, pw - header_h - LENS_REPOS_PAD * 2.0, header_h, title, small_px(), col_text())
+    let close_col = col_muted()
+    if raw_hit(v, x + pw - header_h, y, header_h, header_h) { close_col = col_accent() }
+    draw_centered_text(r, x + pw - header_h, y, header_h, header_h, "x", small_px(), close_col)
+    ui_fill_rect(r, x + 1.0, y + header_h - 1.0, pw - 2.0, 1.0, col_editor_panel_hi(), 0.0)
+    lens_draw_repos_list(r, v, x, pw, h)
+    // Inline error line
+    if error_h > 0.0 {
+        let ety = ui_text_v_center_y(r, error_y, error_h, small_px(), FONT_MONO())
+        draw_text_clipped(r, x + LENS_REPOS_PAD, ety, pw - LENS_REPOS_PAD * 2.0, error_h, g_lens_repos_error, small_px(), col_repos_danger())
+    }
+    lens_draw_repos_confirm(r, v, x, pw, confirm_y, confirm_h)
+    lens_draw_repos_footer(r, v, x, pw, footer_y)
 }

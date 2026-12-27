@@ -1033,181 +1033,72 @@ fn is_keyword_part(w: str, start: i32, length: i32) bool {
     return is_keyword_language(w, start, length, g_syntax_language)
 }
 
-fn is_keyword_language(w: str, start: i32, length: i32, language: i32) bool {
-    if language == 3 {
-        if word_part_equal(w, start, length, "auto") { return true }
-        if word_part_equal(w, start, length, "break") { return true }
-        if word_part_equal(w, start, length, "case") { return true }
-        if word_part_equal(w, start, length, "const") { return true }
-        if word_part_equal(w, start, length, "continue") { return true }
-        if word_part_equal(w, start, length, "default") { return true }
-        if word_part_equal(w, start, length, "do") { return true }
-        if word_part_equal(w, start, length, "else") { return true }
-        if word_part_equal(w, start, length, "enum") { return true }
-        if word_part_equal(w, start, length, "extern") { return true }
-        if word_part_equal(w, start, length, "for") { return true }
-        if word_part_equal(w, start, length, "goto") { return true }
-        if word_part_equal(w, start, length, "if") { return true }
-        if word_part_equal(w, start, length, "inline") { return true }
-        if word_part_equal(w, start, length, "register") { return true }
-        if word_part_equal(w, start, length, "restrict") { return true }
-        if word_part_equal(w, start, length, "return") { return true }
-        if word_part_equal(w, start, length, "sizeof") { return true }
-        if word_part_equal(w, start, length, "static") { return true }
-        if word_part_equal(w, start, length, "struct") { return true }
-        if word_part_equal(w, start, length, "switch") { return true }
-        if word_part_equal(w, start, length, "typedef") { return true }
-        if word_part_equal(w, start, length, "union") { return true }
-        if word_part_equal(w, start, length, "volatile") { return true }
-        if word_part_equal(w, start, length, "while") { return true }
-        if word_part_equal(w, start, length, "true") { return true }
-        if word_part_equal(w, start, length, "false") { return true }
-        if word_part_equal(w, start, length, "NULL") { return true }
-        if word_part_equal(w, start, length, "nullptr") { return true }
-        return false
-    }
-    if language == 1 {
-        if word_part_equal(w, start, length, "function") { return true }
-        if word_part_equal(w, start, length, "const") { return true }
-        if word_part_equal(w, start, length, "let") { return true }
-        if word_part_equal(w, start, length, "var") { return true }
-        if word_part_equal(w, start, length, "if") { return true }
-        if word_part_equal(w, start, length, "else") { return true }
-        if word_part_equal(w, start, length, "for") { return true }
-        if word_part_equal(w, start, length, "while") { return true }
-        if word_part_equal(w, start, length, "return") { return true }
-        if word_part_equal(w, start, length, "class") { return true }
-        if word_part_equal(w, start, length, "interface") { return true }
-        if word_part_equal(w, start, length, "type") { return true }
-        if word_part_equal(w, start, length, "import") { return true }
-        if word_part_equal(w, start, length, "export") { return true }
-        if word_part_equal(w, start, length, "from") { return true }
-        if word_part_equal(w, start, length, "async") { return true }
-        if word_part_equal(w, start, length, "await") { return true }
-        if word_part_equal(w, start, length, "new") { return true }
-        if word_part_equal(w, start, length, "extends") { return true }
-        if word_part_equal(w, start, length, "implements") { return true }
-        if word_part_equal(w, start, length, "true") { return true }
-        if word_part_equal(w, start, length, "false") { return true }
-        if word_part_equal(w, start, length, "null") { return true }
-        if word_part_equal(w, start, length, "undefined") { return true }
-        return false
-    }
-    if language == 2 {
-        if word_part_equal(w, start, length, "def") { return true }
-        if word_part_equal(w, start, length, "class") { return true }
-        if word_part_equal(w, start, length, "if") { return true }
-        if word_part_equal(w, start, length, "elif") { return true }
-        if word_part_equal(w, start, length, "else") { return true }
-        if word_part_equal(w, start, length, "for") { return true }
-        if word_part_equal(w, start, length, "while") { return true }
-        if word_part_equal(w, start, length, "in") { return true }
-        if word_part_equal(w, start, length, "return") { return true }
-        if word_part_equal(w, start, length, "import") { return true }
-        if word_part_equal(w, start, length, "from") { return true }
-        if word_part_equal(w, start, length, "as") { return true }
-        if word_part_equal(w, start, length, "try") { return true }
-        if word_part_equal(w, start, length, "except") { return true }
-        if word_part_equal(w, start, length, "finally") { return true }
-        if word_part_equal(w, start, length, "with") { return true }
-        if word_part_equal(w, start, length, "lambda") { return true }
-        if word_part_equal(w, start, length, "yield") { return true }
-        if word_part_equal(w, start, length, "async") { return true }
-        if word_part_equal(w, start, length, "await") { return true }
-        if word_part_equal(w, start, length, "True") { return true }
-        if word_part_equal(w, start, length, "False") { return true }
-        if word_part_equal(w, start, length, "None") { return true }
-        if word_part_equal(w, start, length, "and") { return true }
-        if word_part_equal(w, start, length, "or") { return true }
-        if word_part_equal(w, start, length, "not") { return true }
-        if word_part_equal(w, start, length, "is") { return true }
-        if word_part_equal(w, start, length, "pass") { return true }
-        if word_part_equal(w, start, length, "break") { return true }
-        if word_part_equal(w, start, length, "continue") { return true }
-        return false
-    }
-    if word_part_equal(w, start, length, "fn") {
-        return true
-    }
-    if word_part_equal(w, start, length, "let") {
-        return true
-    }
-    if word_part_equal(w, start, length, "if") {
-        return true
-    }
-    if word_part_equal(w, start, length, "else") {
-        return true
-    }
-    if word_part_equal(w, start, length, "for") {
-        return true
-    }
-    if word_part_equal(w, start, length, "in") {
-        return true
-    }
-    if word_part_equal(w, start, length, "to") {
-        return true
-    }
-    if word_part_equal(w, start, length, "loop") {
-        return true
-    }
-    if word_part_equal(w, start, length, "return") {
-        return true
-    }
-    if word_part_equal(w, start, length, "break") {
-        return true
-    }
-    if word_part_equal(w, start, length, "continue") {
-        return true
-    }
-    if word_part_equal(w, start, length, "struct") {
-        return true
-    }
-    if word_part_equal(w, start, length, "enum") {
-        return true
-    }
-    if word_part_equal(w, start, length, "use") {
-        return true
-    }
-    if word_part_equal(w, start, length, "mod") {
-        return true
-    }
-    if word_part_equal(w, start, length, "type") {
-        return true
-    }
-    if word_part_equal(w, start, length, "ref") {
-        return true
-    }
-    if word_part_equal(w, start, length, "as") {
-        return true
-    }
-    if word_part_equal(w, start, length, "true") {
-        return true
-    }
-    if word_part_equal(w, start, length, "false") {
-        return true
-    }
-    if word_part_equal(w, start, length, "nil") {
-        return true
-    }
-    if word_part_equal(w, start, length, "match") {
-        return true
-    }
-    if word_part_equal(w, start, length, "do") {
-        return true
-    }
-    if word_part_equal(w, start, length, "ops") {
-        return true
-    }
-    if word_part_equal(w, start, length, "async") {
-        return true
-    }
-    if word_part_equal(w, start, length, "await") {
-        return true
-    }
-    if word_part_equal(w, start, length, "assert") {
-        return true
+// Each group contains ASCII words of one length separated by one space.
+// Match the source slice in place, with no substring or per-token table.
+fn word_group_matches(text: str, start: i32, length: i32, words: str) bool {
+    if length <= 0 || start < 0 || start > text.len - length { return false }
+    let base = 0
+    loop base + length <= words.len {
+        let i = 0
+        loop i < length && text[start + i] == words[base + i] {
+            i = i + 1
+        }
+        if i == length { return true }
+        base = base + length + 1
     }
     return false
+}
+
+fn c_keyword(w: str, start: i32, length: i32) bool {
+    if length == 2 { return word_group_matches(w, start, length, "do if") }
+    if length == 3 { return word_group_matches(w, start, length, "for") }
+    if length == 4 { return word_group_matches(w, start, length, "auto case else enum goto true NULL") }
+    if length == 5 { return word_group_matches(w, start, length, "break const union while false") }
+    if length == 6 { return word_group_matches(w, start, length, "extern inline return sizeof static struct switch") }
+    if length == 7 { return word_group_matches(w, start, length, "default typedef nullptr") }
+    if length == 8 { return word_group_matches(w, start, length, "continue register restrict volatile") }
+    return false
+}
+
+fn ts_keyword(w: str, start: i32, length: i32) bool {
+    if length == 2 { return word_group_matches(w, start, length, "if") }
+    if length == 3 { return word_group_matches(w, start, length, "let var for new") }
+    if length == 4 { return word_group_matches(w, start, length, "else type from true null") }
+    if length == 5 { return word_group_matches(w, start, length, "const while class async await false") }
+    if length == 6 { return word_group_matches(w, start, length, "return import export") }
+    if length == 7 { return word_group_matches(w, start, length, "extends") }
+    if length == 8 { return word_group_matches(w, start, length, "function") }
+    if length == 9 { return word_group_matches(w, start, length, "interface undefined") }
+    if length == 10 { return word_group_matches(w, start, length, "implements") }
+    return false
+}
+
+fn python_keyword(w: str, start: i32, length: i32) bool {
+    if length == 2 { return word_group_matches(w, start, length, "if in as or is") }
+    if length == 3 { return word_group_matches(w, start, length, "def for try and not") }
+    if length == 4 { return word_group_matches(w, start, length, "elif else from with True None pass") }
+    if length == 5 { return word_group_matches(w, start, length, "class while yield async await False break") }
+    if length == 6 { return word_group_matches(w, start, length, "return import except lambda") }
+    if length == 7 { return word_group_matches(w, start, length, "finally") }
+    if length == 8 { return word_group_matches(w, start, length, "continue") }
+    return false
+}
+
+fn ns_keyword(w: str, start: i32, length: i32) bool {
+    if length == 2 { return word_group_matches(w, start, length, "fn if in to as do") }
+    if length == 3 { return word_group_matches(w, start, length, "let for use mod ref nil ops") }
+    if length == 4 { return word_group_matches(w, start, length, "else loop enum type true") }
+    if length == 5 { return word_group_matches(w, start, length, "break false match async await") }
+    if length == 6 { return word_group_matches(w, start, length, "return struct assert") }
+    if length == 8 { return word_group_matches(w, start, length, "continue") }
+    return false
+}
+
+fn is_keyword_language(w: str, start: i32, length: i32, language: i32) bool {
+    if language == 3 { return c_keyword(w, start, length) }
+    if language == 1 { return ts_keyword(w, start, length) }
+    if language == 2 { return python_keyword(w, start, length) }
+    return ns_keyword(w, start, length)
 }
 
 fn is_type_word(w: str) bool {
@@ -1218,394 +1109,189 @@ fn is_type_word_part(w: str, start: i32, length: i32) bool {
     return is_type_word_language(w, start, length, g_syntax_language)
 }
 
+fn c_type_word(w: str, start: i32, length: i32) bool {
+    if length == 3 { return word_group_matches(w, start, length, "int") }
+    if length == 4 { return word_group_matches(w, start, length, "char long void bool FILE") }
+    if length == 5 { return word_group_matches(w, start, length, "float short") }
+    if length == 6 { return word_group_matches(w, start, length, "double signed size_t int8_t") }
+    if length == 7 { return word_group_matches(w, start, length, "ssize_t int16_t int32_t int64_t uint8_t") }
+    if length == 8 { return word_group_matches(w, start, length, "unsigned intptr_t uint16_t uint32_t uint64_t") }
+    if length == 9 { return word_group_matches(w, start, length, "ptrdiff_t uintptr_t") }
+    return false
+}
+
+fn ts_type_word(w: str, start: i32, length: i32) bool {
+    if length == 3 { return word_group_matches(w, start, length, "any") }
+    if length == 4 { return word_group_matches(w, start, length, "void") }
+    if length == 5 { return word_group_matches(w, start, length, "never") }
+    if length == 6 { return word_group_matches(w, start, length, "string number") }
+    if length == 7 { return word_group_matches(w, start, length, "boolean unknown") }
+    return false
+}
+
+fn python_type_word(w: str, start: i32, length: i32) bool {
+    if length == 3 { return word_group_matches(w, start, length, "str int set") }
+    if length == 4 { return word_group_matches(w, start, length, "bool list dict") }
+    if length == 5 { return word_group_matches(w, start, length, "float tuple bytes") }
+    return false
+}
+
+fn ns_type_word(w: str, start: i32, length: i32) bool {
+    if length == 2 { return word_group_matches(w, start, length, "i8 u8") }
+    if length == 3 { return word_group_matches(w, start, length, "i16 i32 i64 u16 u32 u64 f32 f64 str any") }
+    if length == 4 { return word_group_matches(w, start, length, "bool void") }
+    return false
+}
+
 fn is_type_word_language(w: str, start: i32, length: i32, language: i32) bool {
-    if language == 3 {
-        if word_part_equal(w, start, length, "char") { return true }
-        if word_part_equal(w, start, length, "double") { return true }
-        if word_part_equal(w, start, length, "float") { return true }
-        if word_part_equal(w, start, length, "int") { return true }
-        if word_part_equal(w, start, length, "long") { return true }
-        if word_part_equal(w, start, length, "short") { return true }
-        if word_part_equal(w, start, length, "signed") { return true }
-        if word_part_equal(w, start, length, "unsigned") { return true }
-        if word_part_equal(w, start, length, "void") { return true }
-        if word_part_equal(w, start, length, "bool") { return true }
-        if word_part_equal(w, start, length, "size_t") { return true }
-        if word_part_equal(w, start, length, "ssize_t") { return true }
-        if word_part_equal(w, start, length, "ptrdiff_t") { return true }
-        if word_part_equal(w, start, length, "intptr_t") { return true }
-        if word_part_equal(w, start, length, "uintptr_t") { return true }
-        if word_part_equal(w, start, length, "int8_t") { return true }
-        if word_part_equal(w, start, length, "int16_t") { return true }
-        if word_part_equal(w, start, length, "int32_t") { return true }
-        if word_part_equal(w, start, length, "int64_t") { return true }
-        if word_part_equal(w, start, length, "uint8_t") { return true }
-        if word_part_equal(w, start, length, "uint16_t") { return true }
-        if word_part_equal(w, start, length, "uint32_t") { return true }
-        if word_part_equal(w, start, length, "uint64_t") { return true }
-        if word_part_equal(w, start, length, "FILE") { return true }
-        return false
+    if language == 3 { return c_type_word(w, start, length) }
+    if language == 1 { return ts_type_word(w, start, length) }
+    if language == 2 { return python_type_word(w, start, length) }
+    return ns_type_word(w, start, length)
+}
+
+// Advance once to the last requested line in this document version.
+// Keep declaration offsets so scrolling back never highlights
+// a type before its declaration. Most documents contain no enums.
+struct syntax_enum_name {
+    start: i32,
+    length: i32,
+    next: i32
+}
+
+struct syntax_enum_index {
+    version: i32,
+    line: i32,
+    quote: i32,
+    need_name: bool,
+    pending: bool,
+    body: bool,
+    inside: [u8],
+    heads: [i32],
+    names: [syntax_enum_name],
+    count: i32
+}
+
+let g_enum_index = syntax_enum_index {
+    -1, 0, 0, false, false, false, [u8](65536), [i32](256), [syntax_enum_name](16), 0
+}
+
+// Keep offsets into this version's document. A bucket only narrows the
+// search. Always compare the spelling before accepting a match.
+fn enum_bucket(doc: str, start: i32, length: i32) i32 {
+    return ((doc[start] as i32) * 31 + length * 7 + (doc[start + length - 1] as i32)) & 255
+}
+
+fn enum_record(index: ref syntax_enum_index, doc: str, start: i32, length: i32) {
+    let at = index.count
+    if at == index.names.len {
+        let grown = [syntax_enum_name](at * 2)
+        for i in 0 to at { grown[i] = index.names[i] }
+        index.names = grown
     }
-    if language == 1 {
-        if word_part_equal(w, start, length, "string") { return true }
-        if word_part_equal(w, start, length, "number") { return true }
-        if word_part_equal(w, start, length, "boolean") { return true }
-        if word_part_equal(w, start, length, "unknown") { return true }
-        if word_part_equal(w, start, length, "never") { return true }
-        if word_part_equal(w, start, length, "void") { return true }
-        if word_part_equal(w, start, length, "any") { return true }
-        return false
+    let bucket = enum_bucket(doc, start, length)
+    index.names[at] = syntax_enum_name { start, length, index.heads[bucket] }
+    index.heads[bucket] = at + 1
+    index.count = at + 1
+}
+
+fn enum_scan_line(index: ref syntax_enum_index, doc: str, start: i32, end: i32) {
+    let p = start
+    let quote = index.quote
+    loop p < end {
+        let b = doc[p] as i32
+        if quote != 0 {
+            if b == 92 { p = p + 1 }
+            if b == quote { quote = 0 }
+        } else if b == 34 || b == 39 || b == 96 {
+            quote = b
+        } else if b == 47 && p + 1 < end && doc[p + 1] == 47 {
+            break
+        } else if is_word_byte(b) {
+            let q = p + 1
+            loop q < end && is_word_byte(doc[q] as i32) { q = q + 1 }
+            let keyword = word_part_equal(doc, p, q - p, "enum")
+            if index.need_name {
+                enum_record(index, doc, p, q - p)
+                index.need_name = false
+            } else if keyword {
+                index.need_name = true
+            }
+            if keyword && !index.body { index.pending = true }
+            p = q
+            continue
+        } else if b == 123 && index.pending {
+            index.body = true
+            index.pending = false
+        } else if b == 125 {
+            index.body = false
+        }
+        p = p + 1
     }
-    if language == 2 {
-        if word_part_equal(w, start, length, "str") { return true }
-        if word_part_equal(w, start, length, "int") { return true }
-        if word_part_equal(w, start, length, "float") { return true }
-        if word_part_equal(w, start, length, "bool") { return true }
-        if word_part_equal(w, start, length, "list") { return true }
-        if word_part_equal(w, start, length, "dict") { return true }
-        if word_part_equal(w, start, length, "tuple") { return true }
-        if word_part_equal(w, start, length, "set") { return true }
-        if word_part_equal(w, start, length, "bytes") { return true }
-        return false
+    index.quote = quote
+}
+
+fn enum_index_line(index: ref syntax_enum_index, li: i32) bool {
+    if index.version != g_doc_version {
+        index.version = g_doc_version
+        index.line = 0
+        index.quote = 0
+        index.need_name = false
+        index.pending = false
+        index.body = false
+        if index.count > 0 {
+            for i in 0 to index.heads.len { index.heads[i] = 0 }
+            index.count = 0
+        }
     }
-    if word_part_equal(w, start, length, "i8") {
-        return true
+    if li < 0 || li >= g_line_count { return false }
+    let doc = g_doc
+    loop index.line <= li {
+        let line = index.line
+        index.inside[line] = 0 as u8
+        if index.body { index.inside[line] = 1 as u8 }
+        enum_scan_line(index, doc, line_start(line), line_start(line + 1))
+        index.line = line + 1
     }
-    if word_part_equal(w, start, length, "i16") {
-        return true
-    }
-    if word_part_equal(w, start, length, "i32") {
-        return true
-    }
-    if word_part_equal(w, start, length, "i64") {
-        return true
-    }
-    if word_part_equal(w, start, length, "u8") {
-        return true
-    }
-    if word_part_equal(w, start, length, "u16") {
-        return true
-    }
-    if word_part_equal(w, start, length, "u32") {
-        return true
-    }
-    if word_part_equal(w, start, length, "u64") {
-        return true
-    }
-    if word_part_equal(w, start, length, "f32") {
-        return true
-    }
-    if word_part_equal(w, start, length, "f64") {
-        return true
-    }
-    if word_part_equal(w, start, length, "str") {
-        return true
-    }
-    if word_part_equal(w, start, length, "bool") {
-        return true
-    }
-    if word_part_equal(w, start, length, "any") {
-        return true
-    }
-    if word_part_equal(w, start, length, "void") {
-        return true
+    return index.inside[li] != 0
+}
+
+fn enum_name_declared(index: ref syntax_enum_index, doc: str, start: i32, length: i32, off: i32) bool {
+    if index.count == 0 || length <= 0 { return false }
+    let slot = index.heads[enum_bucket(doc, start, length)]
+    loop slot > 0 {
+        let name = index.names[slot - 1]
+        if name.length == length && name.start + length <= off {
+            let i = 0
+            loop i < length && doc[name.start + i] == doc[start + i] { i = i + 1 }
+            if i == length { return true }
+        }
+        slot = name.next
     }
     return false
 }
 
-// Return whether `off` is inside an ns enum body. Syntax highlighting is
-// cached per line, so reconstruct this small amount of declaration state from
-// the text before the line instead of making cache results order-dependent.
-fn enum_body_at(off: i32) bool {
-    let p = 0
-    let pending = false
-    let body = false
-    let quote = 0
-    loop p < off {
-        let b = dc(p)
-        if quote != 0 {
-            if b == 92 {
-                p = p + 2
-            } else {
-                if b == quote {
-                    quote = 0
-                }
-                p = p + 1
-            }
-        } else if b == 34 || b == 39 || b == 96 {
-            quote = b
-            p = p + 1
-        } else if b == 47 && (p + 1) < off && dc(p + 1) == 47 {
-            p = p + 2
-            loop p < off && dc(p) != 10 {
-                p = p + 1
-            }
-        } else if is_word_byte(b) {
-            let q = p + 1
-            loop q < off && is_word_byte(dc(q)) {
-                q = q + 1
-            }
-            if !body && substr(g_doc, p, q - p) == "enum" {
-                pending = true
-            }
-            p = q
-        } else {
-            if pending && b == 123 {
-                body = true
-                pending = false
-            } else if body && b == 125 {
-                body = false
-            }
-            p = p + 1
-        }
-    }
-    return body
+struct syntax_enum_state {
+    body: bool,
+    decl: bool,
+    need_name: bool,
+    need_member: bool
 }
 
-fn enum_name_declared(name: str, off: i32) bool {
-    let p = 0
-    let need_name = false
-    let quote = 0
-    loop p < off {
-        let b = dc(p)
-        if quote != 0 {
-            if b == 92 {
-                p = p + 2
-            } else {
-                if b == quote {
-                    quote = 0
-                }
-                p = p + 1
-            }
-        } else if b == 34 || b == 39 || b == 96 {
-            quote = b
-            p = p + 1
-        } else if b == 47 && (p + 1) < off && dc(p + 1) == 47 {
-            p = p + 2
-            loop p < off && dc(p) != 10 {
-                p = p + 1
-            }
-        } else if is_word_byte(b) {
-            let q = p + 1
-            loop q < off && is_word_byte(dc(q)) {
-                q = q + 1
-            }
-            let w = substr(g_doc, p, q - p)
-            if need_name {
-                if w == name {
-                    return true
-                }
-                need_name = false
-            } else if w == "enum" {
-                need_name = true
-            }
-            p = q
-        } else {
-            p = p + 1
-        }
+fn token_cache_load(li: i32, slot: i32) bool {
+    if g_tok_cache_line[slot] != li || g_tok_cache_version[slot] != g_doc_version { return false }
+    g_tok_count = g_tok_cache_count[slot] as i32
+    g_tok_line_off = line_start(li)
+    let base = slot * tok_cap()
+    for i in 0 to g_tok_count {
+        g_tok_start[i] = g_tok_cache_start[base + i]
+        g_tok_len[i] = g_tok_cache_len[base + i]
+        g_tok_kind[i] = g_tok_cache_kind[base + i]
     }
-    return false
+    return true
 }
 
-// Scan document line `li` into the g_tok_* arrays. Columns are relative to the
-// line start. Returns the number of tokens found.
-fn tokenize_line(li: i32) i32 {
-    let slot = li % tok_cache_slots()
-    if (g_tok_cache_line[slot] as i32) == li {
-        if (g_tok_cache_version[slot] as i32) == g_doc_version {
-            g_tok_count = g_tok_cache_count[slot] as i32
-            g_tok_line_off = line_start(li)
-            let base = slot * tok_cap()
-            for i in 0 to g_tok_count {
-                g_tok_start[i] = g_tok_cache_start[base + i]
-                g_tok_len[i] = g_tok_cache_len[base + i]
-                g_tok_kind[i] = g_tok_cache_kind[base + i]
-            }
-            return g_tok_count
-        }
-    }
-
-    g_tok_count = 0
-    let s = line_start(li)
-    g_tok_line_off = s
-    let m = line_len(s)
-    let p = 0
-    let enum_body = false
-    if g_syntax_language == 0 {
-        enum_body = enum_body_at(s)
-    }
-    let enum_decl = enum_body
-    let enum_need_name = false
-    let enum_need_member = enum_body
-    loop p < m {
-        let b = dc(s + p)
-        if b == 32 {
-            p = p + 1
-        } else if b == 9 {
-            p = p + 1
-        } else if b == 35 {
-            if g_syntax_language == 2 {
-                add_token(p, m - p, TK_COMMENT())
-                p = m
-            } else if g_syntax_language == 3 {
-                // A C preprocessor directive reads as one keyword: `#include`.
-                let q = p + 1
-                loop q < m && is_word_byte(dc(s + q)) {
-                    q = q + 1
-                }
-                add_token(p, q - p, TK_KEYWORD())
-                p = q
-            } else {
-                add_token(p, 1, TK_PUNCT())
-                p = p + 1
-            }
-        } else if b == 47 {
-            // '/' -- a second '/' starts a comment that runs to end of line
-            if (p + 1) < m {
-                if dc(s + p + 1) == 47 {
-                    add_token(p, m - p, TK_COMMENT())
-                    p = m
-                } else if g_syntax_language == 3 && dc(s + p + 1) == 42 {
-                    // A C block comment, closed on this line or run to its end.
-                    let q = p + 2
-                    loop q < m && !(dc(s + q) == 42 && (q + 1) < m && dc(s + q + 1) == 47) {
-                        q = q + 1
-                    }
-                    q = clamp_i(q + 2, p + 2, m)
-                    add_token(p, q - p, TK_COMMENT())
-                    p = q
-                } else {
-                    add_token(p, 1, TK_PUNCT())
-                    p = p + 1
-                }
-            } else {
-                add_token(p, 1, TK_PUNCT())
-                p = p + 1
-            }
-        } else if b == 34 {
-            p = scan_string(s, m, p, 34)
-        } else if b == 39 {
-            p = scan_string(s, m, p, 39)
-        } else if b == 96 {
-            p = scan_string(s, m, p, 96)
-        } else if is_digit_byte(b) {
-            let q = p + 1
-            loop q < m {
-                let nb = dc(s + q)
-                if is_word_byte(nb) {
-                    q = q + 1
-                } else if nb == 46 {
-                    q = q + 1
-                } else {
-                    break
-                }
-            }
-            add_token(p, q - p, TK_NUMBER())
-            p = q
-        } else if is_word_byte(b) {
-            let q = p + 1
-            loop q < m {
-                if is_word_byte(dc(s + q)) {
-                    q = q + 1
-                } else {
-                    break
-                }
-            }
-            let w = substr(g_doc, s + p, q - p)
-            let kind = TK_TEXT()
-            if enum_need_name {
-                kind = TK_TYPE()
-                enum_need_name = false
-            } else if enum_body {
-                if enum_need_member {
-                    kind = TK_CONSTANT()
-                    enum_need_member = false
-                } else if is_keyword(w) {
-                    kind = TK_KEYWORD()
-                } else if is_type_word(w) {
-                    kind = TK_TYPE()
-                } else {
-                    kind = TK_CONSTANT()
-                }
-            } else if is_keyword(w) {
-                kind = TK_KEYWORD()
-                if g_syntax_language == 0 {
-                    if w == "enum" {
-                        enum_decl = true
-                        enum_need_name = true
-                    }
-                }
-            } else if is_type_word(w) {
-                kind = TK_TYPE()
-            } else if g_syntax_language == 0 {
-                if p > 0 && dc(s + p - 1) == 46 && g_tok_count >= 2 {
-                    if enum_name_declared(token_text(g_tok_count - 2), s + p) {
-                        kind = TK_CONSTANT()
-                    }
-                } else if enum_name_declared(w, s + p) {
-                    kind = TK_TYPE()
-                }
-                if kind == TK_TEXT() && q < m && dc(s + q) == 40 {
-                    kind = TK_CALL()
-                }
-            } else {
-                // an identifier directly followed by '(' reads as a call
-                if q < m {
-                    if dc(s + q) == 40 {
-                        kind = TK_CALL()
-                    }
-                }
-            }
-            add_token(p, q - p, kind)
-            p = q
-        } else {
-            let q = p + 1
-            loop q < m {
-                let nb = dc(s + q)
-                if nb == 32 {
-                    break
-                }
-                if nb == 9 {
-                    break
-                }
-                if is_word_byte(nb) {
-                    break
-                }
-                if nb == 34 {
-                    break
-                }
-                if nb == 39 {
-                    break
-                }
-                if nb == 96 {
-                    break
-                }
-                if nb == 47 {
-                    break
-                }
-                q = q + 1
-            }
-            add_token(p, q - p, TK_PUNCT())
-            if enum_decl {
-                for ep in p to q {
-                    let eb = dc(s + ep)
-                    if eb == 123 {
-                        enum_body = true
-                        enum_need_member = true
-                    } else if eb == 44 {
-                        if enum_body {
-                            enum_need_member = true
-                        }
-                    } else if eb == 125 {
-                        enum_body = false
-                        enum_decl = false
-                        enum_need_member = false
-                    }
-                }
-            }
-            p = q
-        }
-    }
+fn token_cache_store(li: i32, slot: i32) {
     g_tok_cache_line[slot] = li
     g_tok_cache_version[slot] = g_doc_version
     g_tok_cache_count[slot] = g_tok_count
@@ -1615,6 +1301,155 @@ fn tokenize_line(li: i32) i32 {
         g_tok_cache_len[base + i] = g_tok_len[i]
         g_tok_cache_kind[base + i] = g_tok_kind[i]
     }
+}
+
+fn scan_word_end(s: i32, m: i32, p: i32) i32 {
+    let q = p + 1
+    loop q < m && is_word_byte(dc(s + q)) {
+        q = q + 1
+    }
+    return q
+}
+
+fn scan_directive(s: i32, m: i32, p: i32, language: i32) i32 {
+    if language == 2 {
+        add_token(p, m - p, TK_COMMENT())
+        return m
+    }
+    if language == 3 {
+        let q = scan_word_end(s, m, p)
+        add_token(p, q - p, TK_KEYWORD())
+        return q
+    }
+    add_token(p, 1, TK_PUNCT())
+    return p + 1
+}
+
+fn scan_slash(s: i32, m: i32, p: i32, language: i32) i32 {
+    if p + 1 < m && dc(s + p + 1) == 47 {
+        add_token(p, m - p, TK_COMMENT())
+        return m
+    }
+    if language == 3 && p + 1 < m && dc(s + p + 1) == 42 {
+        // A C block comment, closed on this line or run to its end.
+        let q = p + 2
+        loop q < m && !(dc(s + q) == 42 && (q + 1) < m && dc(s + q + 1) == 47) {
+            q = q + 1
+        }
+        q = clamp_i(q + 2, p + 2, m)
+        add_token(p, q - p, TK_COMMENT())
+        return q
+    }
+    add_token(p, 1, TK_PUNCT())
+    return p + 1
+}
+
+fn scan_number(s: i32, m: i32, p: i32) i32 {
+    let q = p + 1
+    loop q < m {
+        let b = dc(s + q)
+        if b != 46 && !is_word_byte(b) { break }
+        q = q + 1
+    }
+    add_token(p, q - p, TK_NUMBER())
+    return q
+}
+
+fn scan_identifier_kind(s: i32, m: i32, p: i32, q: i32, language: i32, state: ref syntax_enum_state) i32 {
+    if state.need_name {
+        state.need_name = false
+        return TK_TYPE()
+    }
+    if state.body && state.need_member {
+        state.need_member = false
+        return TK_CONSTANT()
+    }
+    let doc = g_doc
+    if is_keyword_language(doc, s + p, q - p, language) {
+        if !state.body && language == 0 && word_part_equal(doc, s + p, q - p, "enum") {
+            state.decl = true
+            state.need_name = true
+        }
+        return TK_KEYWORD()
+    }
+    if is_type_word_language(doc, s + p, q - p, language) { return TK_TYPE() }
+    if state.body { return TK_CONSTANT() }
+    if language == 0 && g_enum_index.count > 0 {
+        if p > 0 && dc(s + p - 1) == 46 && g_tok_count >= 2 {
+            let prev = g_tok_count - 2
+            if enum_name_declared(g_enum_index, doc, s + token_start(prev), token_len(prev), s + p) { return TK_CONSTANT() }
+        } else if enum_name_declared(g_enum_index, doc, s + p, q - p, s + p) {
+            return TK_TYPE()
+        }
+    }
+    if q < m && dc(s + q) == 40 { return TK_CALL() }
+    return TK_TEXT()
+}
+
+fn scan_punctuation(s: i32, m: i32, p: i32, state: ref syntax_enum_state) i32 {
+    let q = p + 1
+    loop q < m {
+        let b = dc(s + q)
+        if b == 32 || b == 9 || is_word_byte(b) || b == 34 || b == 39 || b == 96 || b == 47 { break }
+        q = q + 1
+    }
+    add_token(p, q - p, TK_PUNCT())
+    if state.decl {
+        for ep in p to q {
+            let eb = dc(s + ep)
+            if eb == 123 {
+                state.body = true
+                state.need_member = true
+            } else if eb == 44 {
+                if state.body {
+                    state.need_member = true
+                }
+            } else if eb == 125 {
+                state.body = false
+                state.decl = false
+                state.need_member = false
+            }
+        }
+    }
+    return q
+}
+
+fn scan_line_tokens(li: i32, s: i32, m: i32, language: i32) {
+    let body = language == 0 && enum_index_line(g_enum_index, li)
+    let state = syntax_enum_state { body, body, false, body }
+    let p = 0
+    loop p < m {
+        let b = dc(s + p)
+        if b == 32 || b == 9 {
+            p = p + 1
+        } else if b == 35 {
+            p = scan_directive(s, m, p, language)
+        } else if b == 47 {
+            p = scan_slash(s, m, p, language)
+        } else if b == 34 || b == 39 || b == 96 {
+            p = scan_string(s, m, p, b)
+        } else if is_digit_byte(b) {
+            p = scan_number(s, m, p)
+        } else if is_word_byte(b) {
+            let q = scan_word_end(s, m, p)
+            add_token(p, q - p, scan_identifier_kind(s, m, p, q, language, state))
+            p = q
+        } else {
+            p = scan_punctuation(s, m, p, state)
+        }
+    }
+}
+
+// Scan document line `li` into the g_tok_* arrays. Columns are relative to the
+// line start. Returns the number of tokens found.
+fn tokenize_line(li: i32) i32 {
+    let slot = li % tok_cache_slots()
+    if token_cache_load(li, slot) { return g_tok_count }
+    g_tok_count = 0
+    let s = line_start(li)
+    g_tok_line_off = s
+    scan_line_tokens(li, s, line_len(s), g_syntax_language)
+    token_cache_store(li, slot)
     return g_tok_count
 }
 

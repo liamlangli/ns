@@ -784,25 +784,8 @@ fn lens_commit_menu_y(h: f64) f64 {
     return lens_commit_button_y(h) - 2.0 - lens_commit_menu_h()
 }
 
-// Pointer input for the File menu, the search box, the commit dialog and the
-// branch menu, ahead of the map. A click outside an open popup closes it.
-fn lens_menu_mouse(v: ref view, w: f64, h: f64) {
-    if g_gh_open {
-        lens_github_mouse(v, w, h)
-        return
-    }
-    if g_lens_repos_open {
-        lens_repos_mouse(v, w, h)
-        return
-    }
-    if lens_edit_menu_mouse(v) { return }
-    // Panels drawn over the hints keep their own presses.
-    if g_workspace_root != "" && !terminal_blocks_pointer(v) && !outline_blocks_pointer(v) && lens_hints_mouse(v, h) { return }
-    if lens_repo_menu_mouse(v) { return }
-    if lens_help_menu_mouse(v) { return }
-    let pop_y = lens_mode_popup_y()
+fn lens_menu_hover(v: ref view, w: f64, pop_y: f64, file_x: f64, view_x: f64, sy: f64) {
     let pop_h = LENS_MODE_ITEM * (lens_file_items() as f64)
-    let file_x = lens_file_x()
     g_lens_file_block = g_lens_file_open && raw_hit(v, file_x, pop_y, LENS_FILE_MENU_W, pop_h)
     g_lens_recent_block = g_lens_file_open && g_lens_recent_open && raw_hit(v, lens_recent_x(), lens_recent_y(), lens_recent_width(), lens_recent_h())
     // Pointing at a File row shows Open Recent's submenu for its own row and
@@ -811,10 +794,8 @@ fn lens_menu_mouse(v: ref view, w: f64, h: f64) {
         g_lens_recent_open = clamp_i(((g_mouse_y - pop_y) / LENS_MODE_ITEM) as i32, 0, lens_file_items() - 1) == LENS_FILE_RECENT
     }
     let view_pop_h = LENS_MODE_ITEM * (lens_view_items() as f64)
-    let view_x = lens_view_x()
     g_lens_view_block = g_lens_view_open && raw_hit(v, view_x, pop_y, LENS_VIEW_MENU_W, view_pop_h)
     let sx = lens_search_x(w)
-    let sy = lens_search_y()
     g_lens_search_block = g_lens_search_open && raw_hit(v, sx, sy, lens_search_width(), lens_search_panel_h())
     if g_lens_search_block && v.scroll_y != 0.0 {
         let step: i32 = 1
@@ -824,59 +805,40 @@ fn lens_menu_mouse(v: ref view, w: f64, h: f64) {
         g_lens_search_scroll = clamp_i(g_lens_search_scroll + step, 0, clamp_i(g_lens_hit_count - lens_search_rows(), 0, LENS_HIT_MAX))
         v.scroll_y = 0.0
     }
-    lens_branch_pointer(v, w, h)
-    if g_lens_ignore_open {
-        lens_ignore_mouse(v, w, h)
-        return
-    }
-    if g_lens_commit_open && v.scroll_y != 0.0 && raw_hit(v, lens_commit_x(w), lens_commit_y(h), lens_commit_width(), lens_commit_h()) {
-        let step: i32 = 1
-        if v.scroll_y > 0.0 {
-            step = -1
-        }
-        g_lens_commit_scroll = clamp_i(g_lens_commit_scroll + step, 0, lens_commit_scroll_max())
-        v.scroll_y = 0.0
-    }
-    if v.mouse_pressed == false {
-        return
-    }
-    if g_lens_commit_open {
-        let x = lens_commit_x(w)
-        let y = lens_commit_y(h)
-        let list_y = y + LENS_COMMIT_LIST_Y
-        let button_y = lens_commit_button_y(h)
-        if g_lens_commit_menu_open {
-            // The open mode menu takes the click: a row picks its mode and
-            // runs it, anywhere else only closes the menu.
-            g_lens_commit_menu_open = false
-            let menu_y = lens_commit_menu_y(h)
-            if raw_hit(v, lens_commit_menu_x(w), menu_y, LENS_COMMIT_MENU_W, lens_commit_menu_h()) {
-                g_lens_commit_mode = clamp_i(((g_mouse_y - menu_y) / LENS_MODE_ITEM) as i32, 0, LENS_COMMIT_MODES - 1)
-                lens_commit_submit()
-            }
-            v.mouse_pressed = false
-            return
-        }
-        if raw_hit(v, lens_commit_cancel_x(w), button_y, 84.0, LENS_COMMIT_BUTTON_H) {
-            g_lens_commit_open = false
-        } else if raw_hit(v, lens_commit_arrow_x(w), button_y, LENS_COMMIT_ARROW_W, LENS_COMMIT_BUTTON_H) {
-            g_lens_commit_menu_open = true
-        } else if raw_hit(v, lens_commit_button_x(w), button_y, LENS_COMMIT_BUTTON_W, LENS_COMMIT_BUTTON_H) {
+}
+
+fn lens_commit_click(v: ref view, w: f64, h: f64) {
+    let x = lens_commit_x(w)
+    let y = lens_commit_y(h)
+    let list_y = y + LENS_COMMIT_LIST_Y
+    let button_y = lens_commit_button_y(h)
+    if g_lens_commit_menu_open {
+        // The open mode menu takes the click: a row picks its mode and
+        // runs it, anywhere else only closes the menu.
+        g_lens_commit_menu_open = false
+        let menu_y = lens_commit_menu_y(h)
+        if raw_hit(v, lens_commit_menu_x(w), menu_y, LENS_COMMIT_MENU_W, lens_commit_menu_h()) {
+            g_lens_commit_mode = clamp_i(((g_mouse_y - menu_y) / LENS_MODE_ITEM) as i32, 0, LENS_COMMIT_MODES - 1)
             lens_commit_submit()
-        } else if g_lens_commit_changes > 0 && raw_hit(v, x + 8.0, y + 10.0, 30.0, 28.0) {
-            lens_commit_tick_all()
-        } else if g_lens_commit_changes > 0 && raw_hit(v, x + 8.0, list_y, lens_commit_width() - 16.0, lens_commit_list_h()) {
-            // A click anywhere on a file's row ticks or unticks it.
-            lens_commit_toggle(g_lens_commit_scroll + ((g_mouse_y - list_y) / LENS_COMMIT_ROW_H) as i32)
         }
         v.mouse_pressed = false
         return
     }
-    if g_lens_branch_create_open {
-        lens_branch_create_click(v, w, h)
-        v.mouse_pressed = false
-        return
+    if raw_hit(v, lens_commit_cancel_x(w), button_y, 84.0, LENS_COMMIT_BUTTON_H) {
+        g_lens_commit_open = false
+    } else if raw_hit(v, lens_commit_arrow_x(w), button_y, LENS_COMMIT_ARROW_W, LENS_COMMIT_BUTTON_H) {
+        g_lens_commit_menu_open = true
+    } else if raw_hit(v, lens_commit_button_x(w), button_y, LENS_COMMIT_BUTTON_W, LENS_COMMIT_BUTTON_H) {
+        lens_commit_submit()
+    } else if g_lens_commit_changes > 0 && raw_hit(v, x + 8.0, y + 10.0, 30.0, 28.0) {
+        lens_commit_tick_all()
+    } else if g_lens_commit_changes > 0 && raw_hit(v, x + 8.0, list_y, lens_commit_width() - 16.0, lens_commit_list_h()) {
+        // A click anywhere on a file's row ticks or unticks it.
+        lens_commit_toggle(g_lens_commit_scroll + ((g_mouse_y - list_y) / LENS_COMMIT_ROW_H) as i32)
     }
+}
+
+fn lens_menu_popup_press(v: ref view, file_x: f64, view_x: f64, pop_y: f64) bool {
     if raw_hit(v, file_x, lens_mode_y(), LENS_FILE_W, LENS_MODE_H) {
         g_lens_file_open = g_lens_file_open == false
         g_lens_recent_open = false
@@ -888,7 +850,7 @@ fn lens_menu_mouse(v: ref view, w: f64, h: f64) {
         g_lens_mode_open = false
         g_lens_view_open = false
         v.mouse_pressed = false
-        return
+        return true
     }
     if raw_hit(v, view_x, lens_mode_y(), LENS_VIEW_W, LENS_MODE_H) {
         g_lens_view_open = g_lens_view_open == false
@@ -896,7 +858,7 @@ fn lens_menu_mouse(v: ref view, w: f64, h: f64) {
         g_lens_branch_open = false
         g_lens_mode_open = false
         v.mouse_pressed = false
-        return
+        return true
     }
     if g_lens_view_open {
         if g_lens_view_block {
@@ -904,7 +866,7 @@ fn lens_menu_mouse(v: ref view, w: f64, h: f64) {
         }
         g_lens_view_open = false
         v.mouse_pressed = false
-        return
+        return true
     }
     if g_lens_file_open {
         v.mouse_pressed = false
@@ -916,15 +878,19 @@ fn lens_menu_mouse(v: ref view, w: f64, h: f64) {
             } else if row >= 0 {
                 lens_recent_action(row)
             }
-            return
+            return true
         }
         if g_lens_file_block {
             lens_file_action(clamp_i(((g_mouse_y - pop_y) / LENS_MODE_ITEM) as i32, 0, lens_file_items() - 1))
-            return
+            return true
         }
         g_lens_file_open = false
-        return
+        return true
     }
+    return false
+}
+
+fn lens_menu_status_press(v: ref view, h: f64, sy: f64) {
     if g_lens_branch_open {
         lens_branch_menu_click(h)
         v.mouse_pressed = false
@@ -964,6 +930,57 @@ fn lens_menu_mouse(v: ref view, w: f64, h: f64) {
         lens_remote_click()
         v.mouse_pressed = false
     }
+}
+
+// Pointer input for the File menu, the search box, the commit dialog and the
+// branch menu, ahead of the map. A click outside an open popup closes it.
+fn lens_menu_mouse(v: ref view, w: f64, h: f64) {
+    if g_gh_open {
+        lens_github_mouse(v, w, h)
+        return
+    }
+    if g_lens_repos_open {
+        lens_repos_mouse(v, w, h)
+        return
+    }
+    if lens_edit_menu_mouse(v) { return }
+    // Panels drawn over the hints keep their own presses.
+    if g_workspace_root != "" && !terminal_blocks_pointer(v) && !outline_blocks_pointer(v) && lens_hints_mouse(v, h) { return }
+    if lens_repo_menu_mouse(v) { return }
+    if lens_help_menu_mouse(v) { return }
+    let pop_y = lens_mode_popup_y()
+    let file_x = lens_file_x()
+    let view_x = lens_view_x()
+    let sy = lens_search_y()
+    lens_menu_hover(v, w, pop_y, file_x, view_x, sy)
+    lens_branch_pointer(v, w, h)
+    if g_lens_ignore_open {
+        lens_ignore_mouse(v, w, h)
+        return
+    }
+    if g_lens_commit_open && v.scroll_y != 0.0 && raw_hit(v, lens_commit_x(w), lens_commit_y(h), lens_commit_width(), lens_commit_h()) {
+        let step: i32 = 1
+        if v.scroll_y > 0.0 {
+            step = -1
+        }
+        g_lens_commit_scroll = clamp_i(g_lens_commit_scroll + step, 0, lens_commit_scroll_max())
+        v.scroll_y = 0.0
+    }
+    if v.mouse_pressed == false {
+        return
+    }
+    if g_lens_commit_open {
+        lens_commit_click(v, w, h)
+        v.mouse_pressed = false
+        return
+    }
+    if g_lens_branch_create_open {
+        lens_branch_create_click(v, w, h)
+        v.mouse_pressed = false
+        return
+    }
+    if lens_menu_popup_press(v, file_x, view_x, pop_y) { return }
+    lens_menu_status_press(v, h, sy)
 }
 
 fn lens_draw_file_menu(r: ref ui_renderer, v: ref view) {

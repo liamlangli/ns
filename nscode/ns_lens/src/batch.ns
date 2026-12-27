@@ -154,20 +154,7 @@ fn lens_bar_run_of(source: str, offset: i32, m: i32, start: i32, color: u32, col
     return lens_bar_run(end, chars)
 }
 
-// One entry per source line or ghost row, each covering one or more display
-// rows. A chunk's `first_row` is the display row of its first byte, which
-// sits `first_col` bytes into its line. Document rows come from the wrap
-// table; other text takes its ghost rows and added lines from `diff`.
-fn lens_batch_prepare(r: ref ui_renderer, text: str, diff: lens_file_diff, document: bool, first_row: i32, first_col: i32, total: i32, rows: i32, wrap: i32, char_w: f64, mini: bool, language: i32) lens_batch_input {
-    // Initialize every language's literal cache before native workers.
-    for l in 0 to 4 {
-        let keyword_ready = is_keyword_language("", 0, 0, l)
-        let type_ready = is_type_word_language("", 0, 0, l)
-    }
-    let wrap_n = clamp_i(wrap, 1, 100000000)
-    if document {
-        lens_wrap_sync(wrap_n)
-    }
+fn lens_batch_capacity(text: str, diff: ref lens_file_diff, document: bool) i32 {
     let capacity = g_lens_diff_count
     if !document { capacity = lens_text_lines(text) + diff.deleted_count }
     if g_lens_batch_r1 <= 100000000 {
@@ -181,8 +168,119 @@ fn lens_batch_prepare(r: ref ui_renderer, text: str, diff: lens_file_diff, docum
         if n < capacity { capacity = n }
     }
     if capacity < 0 { capacity = 0 }
-    let rows_n = rows
-    if rows_n < 1 { rows_n = 1 }
+    return capacity
+}
+
+fn lens_batch_palette(input: ref lens_batch_input, mini: bool) {
+    for kind in 0 to 9 {
+        input.colors[kind] = token_color(kind)
+        if mini { input.colors[kind] = (input.colors[kind] & 0x00ffffffu) | 0xa5000000u }
+    }
+    for kind in 0 to 3 {
+        input.marks[kind] = lens_mark_color(kind, mini)
+        // A ui batch holds rects or glyphs, never both, so a glyph batch
+        // leaves its row backgrounds to lens_batch_marks; the editor draws the
+        // open document's itself.
+        if !mini { input.marks[kind] = 0u }
+    }
+}
+
+fn lens_batch_store(input: ref lens_batch_input, source: str, start: i32, end: i32, row: i32, span: i32, entry_lead: i32, kind: i32, number: i32) {
+    let keep = false
+    for s in 0 to span {
+        if lens_batch_keeps_row(row + s, input.rows) {
+            keep = true
+            break
+        }
+    }
+    if !keep { return }
+    let i = input.count
+    input.source[i] = substr(source, start, end - start)
+    input.offset[i] = 0
+    input.length[i] = end - start
+    input.lead[i] = entry_lead
+    input.kind[i] = kind
+    input.row[i] = row
+    if !input.mini {
+        input.number[i] = itos(number)
+        if number == 0 { input.number[i] = "-" }
+        if entry_lead != 0 { input.number[i] = "" }
+    }
+    input.bytes = input.bytes + end - start + 1
+    input.count = i + 1
+}
+
+fn lens_batch_document(input: ref lens_batch_input, total: i32) {
+    let at = lens_wrap_find(input.first_row)
+    let row = input.first_row
+    let limit = g_lens_diff_count
+    let visual = g_lens_diff_rows
+    let first = g_lens_wrap_first
+    let added = g_lens_diff_added
+    loop row < total && at < limit && input.count < input.source.len {
+        let source = lens_diff_visual_text(at)
+        let line = visual[at]
+        row = first[at]
+        let span = first[at + 1] - row
+        let kind = LENS_ROW_KEPT
+        if line < 0 {
+            kind = LENS_ROW_DELETED
+        } else if added[clamp_i(line, 0, 65535)] != 0 {
+            kind = LENS_ROW_ADDED
+        }
+        lens_batch_store(input, source, 0, source.len, row, span, 0, kind, line + 1)
+        at = at + 1
+        row = row + span
+    }
+}
+
+fn lens_batch_preview(input: ref lens_batch_input, text: str, diff: ref lens_file_diff, total: i32) {
+    let offset = 0
+    let row = input.first_row
+    let lead = input.first_col
+    let wrap_n = input.wrap
+    let source_line = 0
+    let ghost = 0
+    let added = 0
+    loop row < total && input.count < input.source.len {
+        if ghost < diff.deleted_count && diff.anchor[ghost] <= source_line {
+            let deleted = diff.deleted[ghost]
+            let span = lens_wrap_rows(deleted.len, wrap_n)
+            lens_batch_store(input, deleted, 0, deleted.len, row, span, 0, LENS_ROW_DELETED, 0)
+            ghost = ghost + 1
+            row = row + span
+            continue
+        }
+        if offset >= text.len { break }
+        let end = lens_line_end(text, offset)
+        let span = lens_wrap_span(lead, end - offset, wrap_n)
+        let kind = LENS_ROW_KEPT
+        loop added < diff.added_count && diff.added[added] < source_line {
+            added = added + 1
+        }
+        if diff.all_added || (added < diff.added_count && diff.added[added] == source_line) {
+            kind = LENS_ROW_ADDED
+        }
+        let number = input.first_row + source_line + 1
+        lens_batch_store(input, text, offset, end, row, span, lead, kind, number)
+        // Only the chunk's first source line starts mid-line.
+        lead = 0
+        offset = end + 1
+        source_line = source_line + 1
+        row = row + span
+    }
+}
+
+// One entry per source line or ghost row, each covering one or more display
+// rows. A chunk's `first_row` is the display row of its first byte, which
+// sits `first_col` bytes into its line. Document rows come from the wrap
+// table; other text takes its ghost rows and added lines from `diff`.
+fn lens_batch_prepare(r: ref ui_renderer, text: str, diff: lens_file_diff, document: bool, first_row: i32, first_col: i32, total: i32, rows: i32, wrap: i32, char_w: f64, mini: bool, language: i32) lens_batch_input {
+    let wrap_n = clamp_i(wrap, 1, 100000000)
+    if document {
+        lens_wrap_sync(wrap_n)
+    }
+    let capacity = lens_batch_capacity(text, diff, document)
     let input = lens_batch_input {
         [str](capacity), [i32](capacity), [i32](capacity), [i32](capacity), [i32](capacity),
         [str](capacity), [i32](capacity), [i32](capacity), [u32](9), [u32](3),
@@ -192,108 +290,11 @@ fn lens_batch_prepare(r: ref ui_renderer, text: str, diff: lens_file_diff, docum
         text_center_y(r, 0.0, g_lens_flow_line_pitch, code_base_font_px()),
         text_center_y(r, 0.0, g_lens_flow_line_pitch, small_px()), mini, language
     }
-    for kind in 0 to 9 {
-        input.colors[kind] = token_color(kind)
-        if mini { input.colors[kind] = (token_color(kind) & 0x00ffffffu) | 0xa5000000u }
-    }
-    for kind in 0 to 3 {
-        input.marks[kind] = lens_mark_color(kind, mini)
-        // A ui batch holds rects or glyphs, never both, so a glyph batch
-        // leaves its row backgrounds to lens_batch_marks; the editor draws the
-        // open document's itself.
-        if !mini { input.marks[kind] = 0u }
-    }
-    let offset: i32 = 0
-    let row = first_row
-    let lead = first_col
-    let line = first_row
-    // Document diff row, or this text's next source line, ghost row and added line.
-    let at: i32 = 0
-    let source_line: i32 = 0
-    let ghost: i32 = 0
-    let added: i32 = 0
+    lens_batch_palette(input, mini)
     if document {
-        at = lens_wrap_find(first_row)
-    }
-    loop row < total && input.count < capacity {
-        let is_ghost = !document && ghost < diff.deleted_count && diff.anchor[ghost] <= source_line
-        if (document && at >= g_lens_diff_count) || (!document && !is_ghost && offset >= text.len) {
-            break
-        }
-        let source = text
-        let start = offset
-        let end = 0
-        let number = line + 1
-        let span: i32 = 1
-        let kind = LENS_ROW_KEPT
-        if document {
-            source = lens_diff_visual_text(at)
-            start = 0
-            end = source.len
-            number = g_lens_diff_rows[at] + 1
-            row = g_lens_wrap_first[at]
-            span = g_lens_wrap_first[at + 1] - row
-            lead = 0
-            if g_lens_diff_rows[at] < 0 {
-                kind = LENS_ROW_DELETED
-            } else if g_lens_diff_added[clamp_i(g_lens_diff_rows[at], 0, 65535)] != 0 {
-                kind = LENS_ROW_ADDED
-            }
-        } else if is_ghost {
-            source = diff.deleted[ghost]
-            start = 0
-            end = source.len
-            number = 0
-            span = lens_wrap_rows(end, wrap_n)
-            kind = LENS_ROW_DELETED
-        } else {
-            end = lens_line_end(text, offset)
-            span = lens_wrap_span(lead, end - offset, wrap_n)
-            loop added < diff.added_count && diff.added[added] < source_line {
-                added = added + 1
-            }
-            if diff.all_added || (added < diff.added_count && diff.added[added] == source_line) {
-                kind = LENS_ROW_ADDED
-            }
-        }
-        // Only the chunk's first source line starts mid-line.
-        let entry_lead = lead
-        if document || is_ghost {
-            entry_lead = 0
-        }
-        let keep = false
-        for s in 0 to span {
-            if !keep && lens_batch_keeps_row(row + s, rows_n) {
-                keep = true
-            }
-        }
-        if keep {
-            let i = input.count
-            input.source[i] = substr(source, start, end - start)
-            input.offset[i] = 0
-            input.length[i] = end - start
-            input.lead[i] = entry_lead
-            input.kind[i] = kind
-            input.row[i] = row
-            if !mini {
-                input.number[i] = itos(number)
-                if number == 0 { input.number[i] = "-" }
-                if entry_lead != 0 { input.number[i] = "" }
-            }
-            input.bytes = input.bytes + end - start + 1
-            input.count = i + 1
-        }
-        if document {
-            at = at + 1
-        } else if is_ghost {
-            ghost = ghost + 1
-        } else {
-            offset = end + 1
-            line = line + 1
-            source_line = source_line + 1
-            lead = 0
-        }
-        row = row + span
+        lens_batch_document(input, total)
+    } else {
+        lens_batch_preview(input, text, diff, total)
     }
     return input
 }
@@ -319,6 +320,33 @@ fn lens_batch_marks(r: ref ui_renderer, batch: i32, input: ref lens_batch_input)
             lens_batch_mark_rows(r, batch, input, i, mark)
         }
     }
+}
+
+fn lens_batch_bar_end(input: ref lens_batch_input, source: str, offset: i32, m: i32, first: i32, color: u32) i32 {
+    // A bar keeps its first token's colour. It ends at a gap of
+    // LENS_BAR_GAP blanks, or where a run of another colour is
+    // longer than LENS_BAR_ABSORB; a shorter run joins it.
+    let q = first
+    loop q < m {
+        let n = q
+        loop n < m && lens_is_blank(lens_byte(source, offset + n)) { n = n + 1 }
+        if n >= m || n - q >= LENS_BAR_GAP { break }
+        let next = input.colors[lens_token_kind(lens_token_scan(source, offset, m, n, input.language))]
+        let run = lens_bar_run_of(source, offset, m, n, next, input.colors, input.language)
+        if next != color && run.chars > LENS_BAR_ABSORB { break }
+        q = clamp_i(run.end, n + 1, m)
+    }
+    return q
+}
+
+fn lens_batch_advance(r: ref ui_renderer, source: str, offset: i32, a: i32, e: i32, font_px: f64, char_w: f64, correction: f64) f64 {
+    for j in a to e {
+        if lens_byte(source, offset + j) >= 128 {
+            let piece = substr(source, offset + a, e - a)
+            return correction + ui_text_width(r, piece, font_px, CODE_FONT()) - ((e - a) as f64) * char_w
+        }
+    }
+    return correction
 }
 
 fn lens_batch_range(r: ref ui_renderer, batch: i32, input: ref lens_batch_input, begin: i32, end: i32) {
@@ -361,25 +389,7 @@ fn lens_batch_range(r: ref ui_renderer, batch: i32, input: ref lens_batch_input,
                 let q = clamp_i(lens_token_position(token), p + 1, m)
                 let color = input.colors[lens_token_kind(token)]
                 if input.mini {
-                    // A bar keeps its first token's colour. It ends at a gap of
-                    // LENS_BAR_GAP blanks, or where a run of another colour is
-                    // longer than LENS_BAR_ABSORB; a shorter run joins it.
-                    let more = true
-                    loop more && q < m {
-                        let n = q
-                        loop n < m && lens_is_blank(lens_byte(source, offset + n)) { n = n + 1 }
-                        if n >= m || n - q >= LENS_BAR_GAP {
-                            more = false
-                        } else {
-                            let next = input.colors[lens_token_kind(lens_token_scan(source, offset, m, n, input.language))]
-                            let run = lens_bar_run_of(source, offset, m, n, next, input.colors, input.language)
-                            if next == color || run.chars <= LENS_BAR_ABSORB {
-                                q = clamp_i(run.end, n + 1, m)
-                            } else {
-                                more = false
-                            }
-                        }
-                    }
+                    q = lens_batch_bar_end(input, source, offset, m, q, color)
                 }
                 // The whole line is tokenized, so a wrapped token keeps its
                 // colour; its pieces break at each wrap onto the next row.
@@ -403,13 +413,7 @@ fn lens_batch_range(r: ref ui_renderer, batch: i32, input: ref lens_batch_input,
                             previous_segment = segment
                         }
                         ui_rect_batch_add_text_range(r, batch, x + correction, row_top + input.text_y, source, offset + a, e - a, font_px, color, CODE_FONT())
-                        for j in a to e {
-                            if lens_byte(source, offset + j) >= 128 {
-                                let piece = substr(source, offset + a, e - a)
-                                correction = correction + ui_text_width(r, piece, font_px, CODE_FONT()) - ((e - a) as f64) * input.char_w
-                                break
-                            }
-                        }
+                        correction = lens_batch_advance(r, source, offset, a, e, font_px, input.char_w, correction)
                     }
                     a = e
                 }

@@ -1869,76 +1869,54 @@ fn terminal_title_button_close_x() f64 {
     return g_terminal_x + g_terminal_w - 34.0
 }
 
-fn terminal_mouse(v: ref view, w: f64, h: f64) {
-    if g_terminal_open == false {
+fn terminal_press(v: ref view, panel: panel_rect) {
+    // Taking the pointer here ends any outline name edit it had claimed.
+    outline_prompt_close()
+    if raw_hit(v, terminal_title_button_close_x(), panel.y + 5.0, 22.0, 20.0) {
+        terminal_hide()
+        v.mouse_pressed = false
         return
     }
-    terminal_clamp(w, h)
-    let inside = raw_hit(v, g_terminal_x, g_terminal_y, g_terminal_w, g_terminal_h)
-    if (v.mouse_pressed || v.mouse_right_pressed) && inside == false {
-        g_terminal_focus = false
+    if raw_hit(v, terminal_title_button_restart_x(), panel.y + 5.0, 60.0, 20.0) {
+        terminal_restart()
+        v.mouse_pressed = false
+        return
     }
-    if v.mouse_pressed && inside {
-        // Taking the pointer here ends any outline name edit it had claimed.
-        outline_prompt_close()
-        if raw_hit(v, terminal_title_button_close_x(), g_terminal_y + 5.0, 22.0, 20.0) {
-            terminal_hide()
-            v.mouse_pressed = false
-            return
-        }
-        if raw_hit(v, terminal_title_button_restart_x(), g_terminal_y + 5.0, 60.0, 20.0) {
-            terminal_restart()
-            v.mouse_pressed = false
-            return
-        }
-        // Resize from any edge or corner. Pressing the frame keeps keyboard
-        // focus in the terminal, as the old corner grip did.
-        let edges = panel_edge_mask(g_terminal_x, g_terminal_y, g_terminal_w, g_terminal_h)
-        if edges != PANEL_EDGE_NONE {
-            g_terminal_resize_edges = edges
-            g_terminal_resize_x = g_terminal_x
-            g_terminal_resize_y = g_terminal_y
-            g_terminal_resize_w = g_terminal_w
-            g_terminal_resize_h = g_terminal_h
-            g_terminal_resize_px = g_mouse_x
-            g_terminal_resize_py = g_mouse_y
-            g_terminal_focus = true
-            v.mouse_pressed = false
-            return
-        }
-        if raw_hit(v, g_terminal_x, g_terminal_y, g_terminal_w, TERM_TITLE_H) {
-            g_terminal_dragging = true
-            g_terminal_grab_x = g_mouse_x - g_terminal_x
-            g_terminal_grab_y = g_mouse_y - g_terminal_y
-            g_terminal_focus = true
-            v.mouse_pressed = false
-            return
-        }
-        if terminal_grid_hit(v) {
-            terminal_select_press()
-        } else {
-            terminal_select_clear()
-        }
+    // Resize from any edge or corner. Pressing the frame keeps keyboard
+    // focus in the terminal, as the old corner grip did.
+    let edges = panel_edge_mask(panel.x, panel.y, panel.w, panel.h)
+    if edges != PANEL_EDGE_NONE {
+        g_terminal_resize_edges = edges
+        g_terminal_resize_x = panel.x
+        g_terminal_resize_y = panel.y
+        g_terminal_resize_w = panel.w
+        g_terminal_resize_h = panel.h
+        g_terminal_resize_px = g_mouse_x
+        g_terminal_resize_py = g_mouse_y
         g_terminal_focus = true
         v.mouse_pressed = false
-        v.mouse_right_pressed = false
-        v.scroll_y = 0.0
         return
     }
-    if v.mouse_right_pressed && inside {
-        v.mouse_right_pressed = false
+    if raw_hit(v, panel.x, panel.y, panel.w, TERM_TITLE_H) {
+        g_terminal_dragging = true
+        g_terminal_grab_x = g_mouse_x - panel.x
+        g_terminal_grab_y = g_mouse_y - panel.y
+        g_terminal_focus = true
+        v.mouse_pressed = false
         return
     }
-    if inside && v.scroll_y != 0.0 {
-        let step: i32 = 3
-        if v.scroll_y > 0.0 {
-            step = 3
-        } else {
-            step = -3
-        }
-        g_term_offset = clamp_i(g_term_offset + step, 0, g_term_hist_count)
-        v.scroll_y = 0.0
+    if terminal_grid_hit(v) {
+        terminal_select_press()
+    } else {
+        terminal_select_clear()
     }
+    g_terminal_focus = true
+    v.mouse_pressed = false
+    v.mouse_right_pressed = false
+    v.scroll_y = 0.0
+}
+
+fn terminal_drag_step(v: ref view, w: f64, h: f64) {
     if g_term_selecting && v.mouse_down {
         terminal_select_drag()
         return
@@ -1967,6 +1945,33 @@ fn terminal_mouse(v: ref view, w: f64, h: f64) {
             panel_state_save()
         }
     }
+}
+
+fn terminal_mouse(v: ref view, w: f64, h: f64) {
+    if g_terminal_open == false {
+        return
+    }
+    terminal_clamp(w, h)
+    let panel = panel_rect(g_terminal_x, g_terminal_y, g_terminal_w, g_terminal_h)
+    let inside = raw_hit(v, panel.x, panel.y, panel.w, panel.h)
+    if (v.mouse_pressed || v.mouse_right_pressed) && inside == false {
+        g_terminal_focus = false
+    }
+    if v.mouse_pressed && inside {
+        terminal_press(v, panel)
+        return
+    }
+    if v.mouse_right_pressed && inside {
+        v.mouse_right_pressed = false
+        return
+    }
+    if inside && v.scroll_y != 0.0 {
+        let step = -3
+        if v.scroll_y > 0.0 { step = 3 }
+        g_term_offset = clamp_i(g_term_offset + step, 0, g_term_hist_count)
+        v.scroll_y = 0.0
+    }
+    terminal_drag_step(v, w, h)
 }
 
 fn terminal_attr_bg_color(attr: i32) u32 {
@@ -2142,32 +2147,30 @@ fn terminal_draw_row(r: ref ui_renderer, view_row: i32, x: f64, y: f64, cw: f64,
 
 fn TERM_FONT_PX() f64 { return small_px() }
 
-fn terminal_draw(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
-    if g_terminal_open == false {
-        return
-    }
-    terminal_clamp(w, h)
-    term_palette_init()
+fn terminal_draw_frame(r: ref ui_renderer, v: ref view, panel: panel_rect) {
     let border = col_muted()
     if g_terminal_focus {
         border = col_accent()
     }
-    ui_fill_round_rect(r, g_terminal_x, g_terminal_y, g_terminal_w, g_terminal_h, 4.0, col_terminal_bg(), 0.0)
-    ui_stroke_round_rect(r, g_terminal_x, g_terminal_y, g_terminal_w, g_terminal_h, 4.0, 1.0, border, 0.0)
+    ui_fill_round_rect(r, panel.x, panel.y, panel.w, panel.h, 4.0, col_terminal_bg(), 0.0)
+    ui_stroke_round_rect(r, panel.x, panel.y, panel.w, panel.h, 4.0, 1.0, border, 0.0)
     // The whole panel shares the 70% background; a hairline separates the title
     // instead of painting a second, more opaque header fill.
-    ui_fill_rect(r, g_terminal_x + 1.0, g_terminal_y + TERM_TITLE_H - 1.0, g_terminal_w - 2.0, 1.0, col_editor_sel(), 0.0)
-    let ty = ui_text_v_center_y(r, g_terminal_y, TERM_TITLE_H, small_px(), FONT_MONO())
-    draw_text_clipped(r, g_terminal_x + 12.0, ty, g_terminal_w - 130.0, TERM_TITLE_H, "Terminal  " + g_workspace_root, small_px(), col_text())
-    lens_draw_button(r, v, terminal_title_button_restart_x(), g_terminal_y + 5.0, 60.0, 20.0, "restart", false)
-    if raw_hit(v, terminal_title_button_close_x(), g_terminal_y + 5.0, 22.0, 20.0) {
-        ui_fill_round_rect(r, terminal_title_button_close_x(), g_terminal_y + 5.0, 22.0, 20.0, 3.0, col_editor_panel_hi(), 0.0)
+    ui_fill_rect(r, panel.x + 1.0, panel.y + TERM_TITLE_H - 1.0, panel.w - 2.0, 1.0, col_editor_sel(), 0.0)
+    let ty = ui_text_v_center_y(r, panel.y, TERM_TITLE_H, small_px(), FONT_MONO())
+    draw_text_clipped(r, panel.x + 12.0, ty, panel.w - 130.0, TERM_TITLE_H, "Terminal  " + g_workspace_root, small_px(), col_text())
+    lens_draw_button(r, v, terminal_title_button_restart_x(), panel.y + 5.0, 60.0, 20.0, "restart", false)
+    if raw_hit(v, terminal_title_button_close_x(), panel.y + 5.0, 22.0, 20.0) {
+        ui_fill_round_rect(r, terminal_title_button_close_x(), panel.y + 5.0, 22.0, 20.0, 3.0, col_editor_panel_hi(), 0.0)
     }
-    draw_centered_text(r, terminal_title_button_close_x(), g_terminal_y + 5.0, 22.0, 20.0, "x", small_px(), col_text())
-    let gx = g_terminal_x + TERM_PAD
-    let gy = g_terminal_y + TERM_TITLE_H + TERM_PAD
-    let gw = clamp(g_terminal_w - TERM_PAD * 2.0, 20.0, 10000.0)
-    let gh = clamp(g_terminal_h - TERM_TITLE_H - TERM_FOOTER_H - TERM_PAD * 2.0, 20.0, 10000.0)
+    draw_centered_text(r, terminal_title_button_close_x(), panel.y + 5.0, 22.0, 20.0, "x", small_px(), col_text())
+}
+
+fn terminal_draw_grid(r: ref ui_renderer, panel: panel_rect) {
+    let gx = panel.x + TERM_PAD
+    let gy = panel.y + TERM_TITLE_H + TERM_PAD
+    let gw = clamp(panel.w - TERM_PAD * 2.0, 20.0, 10000.0)
+    let gh = clamp(panel.h - TERM_TITLE_H - TERM_FOOTER_H - TERM_PAD * 2.0, 20.0, 10000.0)
     let cw = ui_mono_char_width(r, TERM_FONT_PX(), FONT_MONO())
     if cw <= 0.0 {
         cw = TERM_FONT_PX() * 0.6
@@ -2201,6 +2204,9 @@ fn terminal_draw(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
             }
         }
     }
+}
+
+fn terminal_draw_footer(r: ref ui_renderer, panel: panel_rect) {
     let status = ""
     if g_terminal_exited {
         if g_terminal_error != "" {
@@ -2217,6 +2223,18 @@ fn terminal_draw(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     } else {
         status = "click to type"
     }
-    draw_text_clipped(r, g_terminal_x + 12.0, g_terminal_y + g_terminal_h - TERM_FOOTER_H + 1.0, g_terminal_w - 24.0, TERM_FOOTER_H, status, small_px(), col_muted())
-    draw_panel_grip(r, g_terminal_x, g_terminal_y, g_terminal_w, g_terminal_h)
+    draw_text_clipped(r, panel.x + 12.0, panel.y + panel.h - TERM_FOOTER_H + 1.0, panel.w - 24.0, TERM_FOOTER_H, status, small_px(), col_muted())
+    draw_panel_grip(r, panel.x, panel.y, panel.w, panel.h)
+}
+
+fn terminal_draw(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
+    if g_terminal_open == false {
+        return
+    }
+    terminal_clamp(w, h)
+    term_palette_init()
+    let panel = panel_rect(g_terminal_x, g_terminal_y, g_terminal_w, g_terminal_h)
+    terminal_draw_frame(r, v, panel)
+    terminal_draw_grid(r, panel)
+    terminal_draw_footer(r, panel)
 }
