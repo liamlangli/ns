@@ -1,0 +1,89 @@
+use gpu
+use simd
+use std
+
+struct blink_point {
+    at: i32, base: float3, shift: float3, normal: float3, closed: float3
+}
+
+let eyelids = [blink_point](MAX_SURFACE_VERTICES)
+let lid_count = 0
+let blink_phase: f64 = 0.0
+let last_blink: f32 = 0.0
+
+fn blink_curve(t: f32) f32 {
+    return smooth_mask(t / 0.075) * (1.0 - smooth_mask((t - 0.11) / 0.125))
+}
+
+fn advance_blink(seconds: f64) {
+    if person.expression.auto_blink == 0 { return }
+    blink_phase += seconds
+    if blink_phase >= 3.55 { blink_phase -= floor(blink_phase / 3.55) * 3.55 }
+}
+
+// Cache the remaining motion from the manually posed lids to fully closed.
+// No mesh regeneration, garment fitting or undo entries during playback.
+fn prepare_blink() {
+    lid_count = 0
+    last_blink = 0.0
+    let e = person.expression
+    if e.auto_blink == 0 {
+        blink_phase = 0.0
+        return
+    }
+    let left = 1.0 - lid_amount(e.blink, e.blink_left)
+    let right = 1.0 - lid_amount(e.blink, e.blink_right)
+    let delta = [float3](SOURCE_SEAMS)
+    add_expression_lane(delta, 0, left)
+    add_expression_lane(delta, 1, right)
+    let first = gnm.levels[mesh.lod] + 2
+    for i in mesh.head_start to mesh.surface_vertices {
+        let row = source_row(gnm.words, first, i)
+        let amount = left
+        if gnm.words[row + 12] < 0.0 { amount = right }
+        let id = (gnm.words[first + i] as i32) - gnm.head
+        let shift = delta[gnm.words[row + 25] as i32] + lid_correction(person, id, amount)
+        if dot(shift, shift) < 0.000000001 { continue }
+        let at = i * VERTEX_WORDS
+        let p = xyz(mesh.data, at)
+        let n = xyz(mesh.data, at + 3)
+        eyelids[lid_count] = blink_point { at, p, shift * mesh.scale, n, n }
+        lid_count += 1
+    }
+    closed_normals()
+}
+
+fn closed_normals() {
+    // Reuse the scratch normals with only the skin triangles enabled.
+    let skin = mesh
+    skin.index_count = mesh.surface_indices
+    for i in 0 to lid_count {
+        let b = eyelids[i]
+        set_xyz(mesh.data, b.at, b.base + b.shift)
+        mesh.normals[b.at / VERTEX_WORDS] = axis_y * 0.0
+    }
+    accumulate_normals(ref skin, 0)
+    for i in 0 to lid_count {
+        let b = eyelids[i]
+        eyelids[i].closed = face_direction(mesh.normals[b.at / VERTEX_WORDS])
+        set_xyz(mesh.data, b.at, b.base)
+    }
+}
+
+fn blend_blink(amount: f32) {
+    for i in 0 to lid_count {
+        let b = eyelids[i]
+        set_xyz(mesh.data, b.at, b.base + b.shift * amount)
+        set_xyz(mesh.data, b.at + 3, mix(b.normal, b.closed, amount))
+    }
+}
+
+fn animate_blink() {
+    if lid_count == 0 { return }
+    let amount = blink_curve((blink_phase - 1.45) as f32)
+    if amount == last_blink { return }
+    last_blink = amount
+    blend_blink(amount)
+    gpu_write(vertex_buffer, mesh.data, (mesh.surface_vertices * VERTEX_WORDS * 4) as u64)
+    blend_blink(0.0)
+}

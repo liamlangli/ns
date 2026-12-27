@@ -4,10 +4,10 @@ display_name = "NS Gen"
 version = "0.1.0"
 type = "app"
 icon = "icon.png"
-description = "Parametric low-poly character generator"
+description = "Parametric GNM character generator"
 source = "src"
 project_target = "native"
-assets = ["assets", "icon.png"]
+assets = ["assets", "icon.png", "LICENSE-GNM.txt", "LICENSE-UAL.txt"]
 
 [[targets]]
 name = "wasm"

@@ -1,7 +1,7 @@
 use simd
 use std
 
-// Preserve the original FORMA samples for unaffected parts.
+// Sample the fitted anatomy on the GNM bind skeleton.
 fn check_part(part: i32, expected: float3) {
     assert distance(xyz(anatomy.data, parts[part].base * VERTEX_WORDS), expected) < 0.00002
 }
@@ -89,7 +89,7 @@ fn main() {
     fit_anatomy()
     check_weights()
     check_alignment()
-    check_part(FINGERS + 18, float3 { 0.576673, 0.959673, 0.136297 })
+    check_part(FINGERS + 18, float3 { 0.5949436, 1.0210917, 0.1593129 })
     prepare_motion()
     select_motion(IDLE)
     update_pose()
@@ -110,9 +110,9 @@ fn main() {
     generate_human(ref mesh, c)
     fit_anatomy()
     check_alignment()
-    check_part(SPINE, float3 { 0.0, 1.593775, 0.007909 })
-    check_part(SCAPULA, float3 { 0.153797, 1.350468, 0.005841 })
-    check_part(FINGERS + 1, float3 { 0.559489, 0.936165, 0.095115 })
+    check_part(SPINE, float3 { 0.0000000, 1.5613118, 0.0262182 })
+    check_part(SCAPULA, float3 { 0.1272558, 1.3384799, 0.0063168 })
+    check_part(FINGERS + 1, float3 { 0.6244304, 0.9681473, 0.1074896 })
     for lod in 0 to 2 {
         c.lod = lod
         c.body = body_preset(2 + 3 * lod)

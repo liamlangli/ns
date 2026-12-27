@@ -79,6 +79,27 @@ fn crown_height() f32 {
     return height
 }
 
+fn check_crop() {
+    let c = starter_character()
+    let h = haircut { SWEPT, 0.5, 0.5, axis_y, 1.0, rgb(c.hair) }
+    let card = new_card(1, 15, 32)
+    let mid = crop_path(h, card, 0.55)
+    let tip = crop_path(h, card, 0.98)
+    assert mid.width > 4.0 * tip.width && mid.ridge > 0.0
+    assert mid.point.z < -0.8 && mid.point.y > tip.point.y
+    h.reach = 1.0
+    assert crop_path(h, card, 0.98).point.y < tip.point.y
+    assert crop_fade(float3 { 0.0, 7.12, -0.1 }, c) == 0.0
+    assert crop_fade(float3 { 0.0, 7.91, -0.1 }, c) == 1.0
+    assert crop_fade(float3 { 0.0, 8.43, 1.54 }, c) == 0.0
+    c.outfit.shirt = RAINCOAT
+    c.hair_volume = 100
+    c.hair_length = 100
+    generate_human(ref mesh, c)
+    check_accessories()
+    check_cards()
+}
+
 fn check_styles() {
     let c = default_character()
     generate_human(ref mesh, c)
@@ -127,9 +148,25 @@ fn main() {
         generate_human(ref mesh, c)
         check_accessories()
         check_cards()
+        c.outfit.shirt = RAINCOAT
+        generate_human(ref mesh, c)
+        assert mesh.rain_first > mesh.surface_indices && mesh.hair_first > mesh.rain_first
+        check_accessories()
+        check_cards()
         prepare_envelope()
         if c.lod == 0 { assert envelope_first == mesh.index_count }
     }
     check_chains()
+    check_crop()
     check_styles()
+    c.lod = 3
+    c.hair_style = BOB
+    c.body.waist = 0
+    c.body.hips = 100
+    c.body.glutes = 100
+    c.body.chest = 100
+    generate_human(ref mesh, c)
+    check_accessories()
+    check_cards()
+    assert cloth_topology() <= cloth_graph.len
 }

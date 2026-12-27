@@ -1,8 +1,7 @@
 use std
 use simd
 
-// Positions in metres sampled from FORMA-Code-Assets' makePlayer at the
-// original 10k presets. Check interpolation, the feet and a curled finger.
+// GNM animation regression samples in metres, including feet and a curled finger.
 fn check_sample(mode: i32, phase: f64, joint: i32, expected: float3) {
     select_motion(mode)
     motion_time = phase * duration()
@@ -55,6 +54,27 @@ fn check_timing() {
     assert elbow_angle == 0 && !playing
 }
 
+fn check_standing_idle() {
+    select_motion(IDLE)
+    update_pose()
+    let hand = posed_joints[9]
+    for side in 0 to 2 {
+        let arm = 7 + side * 7
+        let ankle = arm + 5
+        assert posed_joints[arm + 2].y < posed_joints[0].y
+        assert absolute(posed_joints[arm + 2].z - posed_joints[arm].z) < 0.06
+        assert absolute(posed_joints[ankle].x - posed_joints[arm + 3].x) < 0.03
+        assert absolute(posed_joints[ankle].y - mesh.joints[ankle].y) < 0.0001
+    }
+    motion_time = duration() * 0.25
+    update_pose()
+    assert distance(hand, posed_joints[9]) > 0.0001
+    assert distance(hand, posed_joints[9]) < 0.015
+    motion_time = duration()
+    update_pose()
+    assert distance(hand, posed_joints[9]) < 0.00001
+}
+
 fn main() {
     assert load_models() && load_motion()
     check_timing()
@@ -62,14 +82,18 @@ fn main() {
     generate_human(ref mesh, c)
     prepare_motion()
     check_clips()
-    check_sample(IDLE, 0.0, 9, float3 { 0.330639, 0.886745, 0.063602 })
-    check_sample(IDLE, 0.0, 12, float3 { 0.212638, 0.075401, 0.138360 })
-    check_sample(T_POSE, 0.0, 9, float3 { 0.751329, 1.485606, 0.022257 })
-    check_sample(5, 0.397, 19, float3 { -0.096909, 0.344948, 0.492517 })
-    check_sample(16, 1.0, 26, float3 { 0.284878, 0.736777, 0.406082 })
+    check_sample(T_POSE, 0.0, 9, float3 { 0.7372247, 1.4936299, 0.0019548 })
+    check_sample(5, 0.397, 19, float3 { -0.0913955, 0.3417841, 0.4644969 })
+    check_sample(16, 1.0, 26, float3 { 0.2910965, 0.7906426, 0.4381235 })
     c.body = body_preset(3)
     generate_human(ref mesh, c)
     prepare_motion()
-    check_sample(28, 0.397, 5, float3 { -0.077042, 1.558165, 0.044428 })
-    check_sample(7, 0.0, 9, float3 { 0.423684, 0.409096, -0.142209 })
+    check_sample(28, 0.397, 5, float3 { -0.0715226, 1.5282726, 0.0456258 })
+    check_sample(7, 0.0, 9, float3 { 0.4337848, 0.3499852, -0.0812979 })
+    for i in 0 to 6 {
+        c.body = body_preset(i)
+        generate_human(ref mesh, c)
+        prepare_motion()
+        check_standing_idle()
+    }
 }

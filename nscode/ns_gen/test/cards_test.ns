@@ -8,12 +8,17 @@ fn check_variants() {
     assert long_hair.hair_style == PONYTAIL && long_hair.hair == person.hair
     let short_pants = card_character(CARD_PANTS + 1, person)
     assert short_pants.outfit.pants == 1 && short_pants.outfit.shirt == 1
+    let coat = card_character(CARD_SHIRT + RAINCOAT, person)
+    assert coat.outfit.shirt == RAINCOAT && coat.outfit.shirt_color == 0x525963u
     let bare = card_character(CARD_SHIRT, person)
     assert bare.outfit.shirt == 0 && bare.outfit.pants == 2
     let side = card_character(CARD_SIDE + 2, person)
     assert side.ink == 1 && side.side == 2
     let shape = card_character(CARD_SHAPE + 5, person)
     assert shape.body.female && shape.body.height == body_preset(5).height
+    assert levels.len == CARD_MODE - CARD_LOD
+    let detailed = card_character(CARD_LOD + 3, person)
+    assert detailed.lod == 3 && detailed.hair_style == 0
     assert card_phases.len == motion_labels.len
     for i in 0 to card_phases.len {
         assert card_phases[i] >= 0.0 && card_phases[i] <= 1.0
@@ -51,15 +56,16 @@ fn check_square_grid(w: f64, h: f64) {
     stage_w = w
     stage_h = h
     layout_editor()
-    assert compact
+    let margins = 2.0 * GRID_GAP
+    if !compact { margins = 2.0 * PANE_PAD + 21.0 }
     for cols in 2 to 5 {
         let side = card_step(cols) - GRID_GAP
-        let used = side * (cols as f64) + GRID_GAP * ((cols + 1) as f64)
+        let used = side * (cols as f64) + GRID_GAP * ((cols - 1) as f64) + margins
         assert used > pane_w - 0.001 && used < pane_w + 0.001
     }
     assert grid_height(0) == card_step(2) + card_step(3)
-    assert grid_height(6) == card_step(3) + card_step(4)
-    assert grid_height(2) == grid_height(3)
+    assert grid_height(6) == 2.0 * card_step(4)
+    assert grid_height(3) == card_step(4) + card_step(3)
     if bottom_sheet {
         let available = sheet_travel() - 44.0 - row_h - 40.0 - GRID_GAP
         assert available + 0.001 >= grid_height(2)
@@ -68,7 +74,10 @@ fn check_square_grid(w: f64, h: f64) {
 
 fn main() {
     check_variants()
+    check_square_grid(1440.0, 900.0)
+    assert !compact
     check_square_grid(440.0, 874.0)
+    assert compact
     check_square_grid(375.0, 740.0)
     check_square_grid(874.0, 420.0)
     check_list_input()

@@ -1,7 +1,7 @@
 use simd
 use std
 
-// Append to a private name list. The first 54 joints always match FORMA,
+// Append to a private name list. The first 54 joints always match the animation palette,
 // and a fresh bind restores the asset's original list on mesh reuse.
 fn add_chain(m: ref gen_mesh, parent: i32, name: str, root: float3, mid: float3, end: float3) i32 {
     let first = m.names.len

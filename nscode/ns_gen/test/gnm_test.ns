@@ -1,0 +1,100 @@
+use std
+use simd
+
+fn check_surface(c: character, faces: i32) {
+    generate_human(ref mesh, c)
+    assert mesh.surface_indices == faces * 3
+    assert mesh.head_start > 0 && mesh.head_start < mesh.surface_vertices
+    assert mesh.count <= MAX_VERTICES && mesh.index_count <= MAX_INDICES
+    for i in 0 to mesh.index_count {
+        assert mesh.indices[i] >= 0 && mesh.indices[i] < mesh.count
+    }
+    for i in mesh.head_start to mesh.surface_vertices {
+        let at = i * VERTEX_WORDS
+        assert absolute(length(xyz(mesh.data, at + 3)) - 1.0) < 0.0001
+        assert mesh.data[at + 11] == 5.0 || mesh.data[at + 11] == 4.0
+    }
+}
+
+fn check_face_edits() {
+    let c = default_character()
+    generate_human(ref mesh, c)
+    let eye = mesh.eye_center
+    let neck = mesh.joints[4]
+    let nose = mesh.head_start
+    for i in mesh.head_start to mesh.surface_vertices {
+        if mesh.data[i * VERTEX_WORDS + 2] > mesh.data[nose * VERTEX_WORDS + 2] { nose = i }
+    }
+    let depth = mesh.data[nose * VERTEX_WORDS + 2]
+    c.nose = 100
+    c.eye_spacing = 100
+    generate_human(ref mesh, c)
+    assert mesh.data[nose * VERTEX_WORDS + 2] > depth + 0.003
+    assert absolute(mesh.eye_center.x) > absolute(eye.x) + 0.003
+    assert distance(neck, mesh.joints[4]) == 0.0
+}
+
+fn check_proportions() {
+    let c = default_character()
+    c.lod = 0
+    c.body.width = 0
+    c.body.legs = 0
+    generate_human(ref mesh, c)
+    let shoulder = mesh.joints[7]
+    let hip = mesh.joints[10]
+    let tip = mesh.tips[0]
+    c.body.width = 100
+    generate_human(ref mesh, c)
+    assert mesh.joints[7].x > shoulder.x + 0.04
+    assert mesh.tips[0].x > tip.x + 0.04
+    c.body.legs = 100
+    generate_human(ref mesh, c)
+    assert mesh.joints[10].y > hip.y + 0.05
+}
+
+// Every identity slider moves the surface. UV copies of one skin
+// vertex must still meet when the controls are applied together.
+fn check_fields() {
+    let src = gnm.words
+    let head_count = MAX_SURFACE_VERTICES - gnm.head
+    for j in 0 to GNM_CONTROLS {
+        let start = gnm.basis + j * head_count * 3
+        let peak: f32 = 0.0
+        for i in 0 to head_count {
+            let d = length(xyz(src, start + 3 * i))
+            if d > peak { peak = d }
+        }
+        assert peak > 0.5
+    }
+    let first = gnm.levels[3] + 2
+    let seen = [i32](SOURCE_SEAMS)
+    for i in 0 to mesh.surface_vertices {
+        let id = src[source_row(src, first, i) + 25] as i32
+        if seen[id] > 0 {
+            let other = (seen[id] - 1) * VERTEX_WORDS
+            assert distance(xyz(mesh.data, i * VERTEX_WORDS), xyz(mesh.data, other)) < 0.000001
+        }
+        seen[id] = i + 1
+    }
+}
+
+fn main() {
+    assert load_models()
+    let counts = [9840, 19840, 39520, 63496]
+    let c = default_character()
+    for i in 0 to 8 {
+        c.body = body_preset(i / 4 * 3)
+        c.lod = i % 4
+        if i == 7 {
+            c.hair_style = BOB
+            c.outfit = clothing { RAINCOAT, 100, 0x336699u, 2, 100, 0x789abcu, 100, 100 }
+            random_seed = 85u
+            c.face = random_face()
+        }
+        check_surface(c, counts[i % 4])
+    }
+    prepare_diffusion(ref mesh, c)
+    check_fields()
+    check_proportions()
+    check_face_edits()
+}

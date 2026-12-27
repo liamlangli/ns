@@ -72,10 +72,14 @@ fn glb_nodes(m: ref gen_mesh) str {
         "\"skins\":[{\"skeleton\":0,\"joints\":[" + joints + "],\"inverseBindMatrices\":7}],"
 }
 
-// GLB matrix data starts on a four-byte boundary, even when a cut
-// produces an odd number of triangles (three 16-bit indices each).
+// glTF reserves the largest index of each component type for restart.
+fn index_width(m: ref gen_mesh) i32 {
+    if m.count > 65535 { return 4 }
+    return 2
+}
+
 fn aligned_geometry(m: ref gen_mesh) i32 {
-    return m.count * GLB_STRIDE + (m.index_count + m.index_count % 2) * 2
+    return m.count * GLB_STRIDE + (m.index_count * index_width(m) + 3) / 4 * 4
 }
 
 fn aligned_bytes(bytes: [u8]) i32 {
@@ -95,7 +99,7 @@ fn image_view(start: i32, length: i32) str {
 fn glb_views(m: ref gen_mesh) str {
     let stride = GLB_STRIDE
     let vertices = m.count * stride
-    let indices = m.index_count * 2
+    let indices = m.index_count * index_width(m)
     let matrices = m.names.len * 64
     let offset = aligned_geometry(m)
     let size = glb_payload_size(m)
@@ -112,12 +116,22 @@ fn glb_views(m: ref gen_mesh) str {
 
 fn glb_accessors(m: ref gen_mesh) str {
     let count = m.count
+    let width = index_width(m)
+    let component = 5123
+    if width == 4 { component = 5125 }
+    let scalar = "{\"bufferView\":1,\"componentType\":" + `{component}` + ",\"type\":\"SCALAR\","
     let indices = m.hair_first
     let hair = ""
     if indices < m.index_count {
-        let offset = indices * 2
+        let offset = indices * width
         let total = m.index_count - indices
-        hair = ",{\"bufferView\":1,\"componentType\":5123,\"type\":\"SCALAR\",\"byteOffset\":" + `{offset}` + ",\"count\":" + `{total}` + "}"
+        hair = "," + scalar + "\"byteOffset\":" + `{offset}` + ",\"count\":" + `{total}` + "}"
+    }
+    if m.rain_first < indices {
+        let offset = m.rain_first * width
+        let total = indices - m.rain_first
+        hair += "," + scalar + "\"byteOffset\":" + `{offset}` + ",\"count\":" + `{total}` + "}"
+        indices = m.rain_first
     }
     let bones = m.names.len
     let attr = "{\"bufferView\":0,\"count\":" + `{count}` + ",\"componentType\":"
@@ -126,14 +140,15 @@ fn glb_accessors(m: ref gen_mesh) str {
         attr + "5126,\"type\":\"VEC2\",\"byteOffset\":36}," +
         attr + "5121,\"type\":\"VEC4\",\"byteOffset\":44}," +
         attr + "5126,\"type\":\"VEC4\",\"byteOffset\":48}," +
-        "{\"bufferView\":1,\"componentType\":5123,\"type\":\"SCALAR\",\"count\":" + `{indices}` + "}," +
+        scalar + "\"count\":" + `{indices}` + "}," +
         "{\"bufferView\":2,\"componentType\":5126,\"type\":\"MAT4\",\"count\":" + `{bones}` + "}" + hair + "]"
 }
 
 // The hair primitive shares the skinned vertex buffer, but has a separate
 // index range, a two-sided masked material and an embedded grayscale atlas.
 fn glb_mesh(m: ref gen_mesh) str {
-    let attributes = "{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"COLOR_0\":2,\"TEXCOORD_0\":3,\"JOINTS_0\":4,\"WEIGHTS_0\":5},"
+    let common = "{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"COLOR_0\":2,\"JOINTS_0\":4,\"WEIGHTS_0\":5"
+    let attributes = common + ",\"TEXCOORD_0\":3},"
     let primitives = attributes + "\"indices\":6,\"material\":0}"
     let materials = "{\"name\":\"Surface\",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"metallicFactor\":0,\"metallicRoughnessTexture\":{\"index\":1}}}"
     let textures = "{\"source\":0},{\"source\":1}"
@@ -144,6 +159,17 @@ fn glb_mesh(m: ref gen_mesh) str {
             "\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":2},\"metallicFactor\":0,\"roughnessFactor\":0.52}}"
         textures += ",{\"source\":2}"
         images += ",{\"bufferView\":5,\"mimeType\":\"image/png\"}"
+    }
+    if m.rain_first < m.hair_first {
+        let index = 8
+        let material = 1
+        if m.hair_first < m.index_count {
+            index += 1
+            material += 1
+        }
+        primitives += "," + common + "},\"indices\":" + `{index}` + ",\"material\":" + `{material}` + "}"
+        materials += ",{\"name\":\"Frosted raincoat\",\"alphaMode\":\"BLEND\",\"pbrMetallicRoughness\":" +
+            "{\"baseColorFactor\":[1,1,1,0.58],\"metallicFactor\":0,\"roughnessFactor\":0.39}}"
     }
     return "\"meshes\":[{\"primitives\":[" + primitives + "]}],\"materials\":[" + materials + "]," +
         "\"textures\":[" + textures + "],\"images\":[" + images + "],"
@@ -160,11 +186,16 @@ fn write_vertices(m: ref gen_mesh, data: [u8], start: i32) {
         let row = i * VERTEX_WORDS
         for k in 0 to 11 { put_word(data, at + k * 4, f32_bits(m.data[row + k])) }
         for k in 0 to 4 {
-            data[at + 44 + k] = m.data[row + 11 + k] as u8
+            // Unused JOINTS_0 channels are zero in the serialized buffer.
+            if m.data[row + 15 + k] > 0.0 { data[at + 44 + k] = m.data[row + 11 + k] as u8 }
             put_word(data, at + 48 + k * 4, f32_bits(m.data[row + 15 + k]))
         }
     }
     let offset = start + m.count * GLB_STRIDE
+    if index_width(m) == 4 {
+        for i in 0 to m.index_count { put_word(data, offset + i * 4, m.indices[i] as u32) }
+        return
+    }
     for i in 0 to m.index_count {
         let index = m.indices[i]
         data[offset + i * 2] = (index & 255) as u8

@@ -7,14 +7,14 @@ fn uv_area(data: [f32], a: i32, b: i32, c: i32) f32 {
     return (data[b] - u) * (data[c + 1] - v) - (data[c] - u) * (data[b + 1] - v)
 }
 
-fn check_unwrap(asset: forma_asset, level: i32) {
+fn check_unwrap(asset: gnm_asset, level: i32) {
     let first = asset.levels[level] + 2
     for i in 0 to (mesh.surface_indices / 3) {
         let a = mesh.indices[i * 3]
         let b = mesh.indices[i * 3 + 1]
         let c = mesh.indices[i * 3 + 2]
-        let src = first + 15
-        let before = uv_area(asset.words, src + a * SOURCE_WORDS, src + b * SOURCE_WORDS, src + c * SOURCE_WORDS)
+        let src = asset.words
+        let before = uv_area(src, source_row(src, first, a) + 15, source_row(src, first, b) + 15, source_row(src, first, c) + 15)
         let after = uv_area(mesh.data, 9 + a * VERTEX_WORDS, 9 + b * VERTEX_WORDS, 9 + c * VERTEX_WORDS)
         // The source V increases up. The atlas V increases down.
         assert before * after < 0.0
@@ -22,8 +22,7 @@ fn check_unwrap(asset: forma_asset, level: i32) {
 }
 
 fn check_islands() {
-    let eye_end = mesh.surface_vertices + 126
-    if mesh.lod == 2 { eye_end = mesh.surface_vertices + 312 }
+    let eye_end = mesh.surface_vertices + 770
     assert mesh.count > eye_end
     for i in 0 to mesh.count {
         let at = i * VERTEX_WORDS
@@ -34,6 +33,8 @@ fn check_islands() {
             assert v < 0.74
         } else if i < eye_end {
             assert u > 0.86 && v > 0.75
+        } else if i < mesh.surface_vertices + INNER_VERTICES {
+            assert v < 0.74
         } else {
             assert u < 0.86 && v > 0.75
         }
@@ -73,10 +74,10 @@ fn main() {
     c.outfit.cape_length = 40
     for sex in 0 to 2 {
         c.body = body_preset(sex * 3)
-        for level in 0 to 3 {
+        for level in 0 to 4 {
             c.lod = level
             generate_human(ref mesh, c)
-            check_unwrap(bases[sex], level)
+            check_unwrap(gnm, level)
             check_islands()
         }
     }

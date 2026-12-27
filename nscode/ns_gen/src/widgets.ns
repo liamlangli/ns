@@ -78,7 +78,7 @@ fn slider(x: f64, cy: f64, w: f64, id: i32, name: str, value: i32) i32 {
         next = bounded(next, low, high)
         if next != value {
             if angle { pose_dirty = true } else if id != SSS_SLIDER { dirty = true }
-            if id < 5 { preset = -1 }
+            if id < 5 || (id >= CHEST_SLIDER && id <= GLUTES_SLIDER) { preset = -1 }
         }
     }
     let fraction = ((next - low) as f64) / ((high - low) as f64)

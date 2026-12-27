@@ -7,7 +7,7 @@ fn export_path() str {
 fn backend_name() str { return "Native" }
 
 fn request_import() {
-    import_file(os_open_file_dialog("读取 FORMA 角色参数"))
+    import_file(os_open_file_dialog("读取角色参数"))
 }
 
 fn poll_import() {}

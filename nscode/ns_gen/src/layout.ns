@@ -23,7 +23,6 @@ fn layout_editor() {
     }
     bottom_sheet = false
     let narrow = canvas_w < 812.0 || canvas_h < 568.0
-    if narrow != compact { card_version += 1 }
     compact = narrow
     pad = 20.0
     pane_w = 328.0
@@ -53,8 +52,9 @@ fn layout_editor() {
 
 fn tab_strip() {
     let step = (pane_w - 8.0) / (pages.len as f64)
-    for i in 0 to pages.len {
-        let x = tab_x + 4.0 + (i as f64) * step
+    for slot in 0 to pages.len {
+        let i = page_order[slot]
+        let x = tab_x + 4.0 + (slot as f64) * step
         let color = MUTED
         if page == i {
             rounded(x + step * 0.5 - 9.0, tab_y + 38.0, 18.0, 2.0, 1.0, SELECTED)
@@ -216,9 +216,10 @@ fn metrics() {
     if !compact {
         let tris = mesh.index_count / 3
         let count = `{tris}`
-        if tris == 10000 { count = "10,000" }
-        if tris == 3000 { count = "3,000" }
-        if tris == 5000 { count = "5,000" }
+        if count.len > 3 {
+            let split = count.len - 3
+            count = substr(count, 0, split) + "," + substr(count, split, 3)
+        }
         if stage_w > 690.0 {
             let bones = mesh.names.len
             let info = `{count} TRIS   /   {bones} BONES`

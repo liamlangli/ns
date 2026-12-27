@@ -1,0 +1,77 @@
+use gpu
+use shader
+use simd
+use std
+
+let rain_shader = 0u
+let rain_color = 0u
+let rain_depth = 0u
+
+fn release_rain() {
+    if rain_color != 0u { gpu_texture_destroy(rain_color) }
+    if rain_depth != 0u { gpu_texture_destroy(rain_depth) }
+    rain_color = 0u
+    rain_depth = 0u
+}
+
+fn vs_rain() model_pixel {
+    let base = shader_buffer_i32(1, shader_vertex_id()) * VERTEX_WORDS
+    let skin = skin_vertex(base)
+    let tint = float3 { shader_buffer_f32(0, base + 6), shader_buffer_f32(0, base + 7), shader_buffer_f32(0, base + 8) }
+    return model_pixel { project_world(skin.world), tint, skin.normal, skin.world }
+}
+
+// Gather a soft disc from the opaque studio. Scale the footprint with the
+// projected size of the garment so zooming in reveals no sharp skin detail.
+fn frosted_light(clip: float4) float3 {
+    let uv = float2 { 0.5 + clip.x * 0.5 / clip.w, 0.5 - clip.y * 0.5 / clip.w }
+    let radius = float2 { shader_root_f32(5), shader_root_f32(6) } * (0.010 / clip.w)
+    let dir = float2 { 1.0, 0.0 }
+    let sum = float3 { 0.0, 0.0, 0.0 }
+    for i in 0 to 16 {
+        let r = sqrt(((i as f64) + 0.5) / 16.0) as f32
+        let tap = shader_sample_texture_lod(uv + radius * dir * r, 0.0)
+        sum = sum + float3 { tap.x, tap.y, tap.z } * (1.5 - r * r)
+        dir = vogel_step(dir)
+    }
+    return sum * 0.0625
+}
+
+fn fs_rain(pixel: model_pixel) float4 {
+    let n = normalize(pixel.bary)
+    let to_eye = camera_eye() - pixel.world
+    let eye = normalize(to_eye)
+    let rim = 1.0 - absolute(dot(n, eye))
+    let glint = studio_specular(n, eye, 0.39) + 0.13 * rim * rim
+    let light = 0.43 + 0.72 * spot_diffuse(pixel.world, n)
+    let tint = float3 { sqrt(pixel.tint.x as f64) as f32, sqrt(pixel.tint.y as f64) as f32, sqrt(pixel.tint.z as f64) as f32 }
+    let veil = tint * light + float3 { glint, glint, glint }
+    let behind = frosted_light(project_world(pixel.world))
+    let color = mix(behind, veil, 0.56 + 0.31 * rim)
+    return float4 { color.x, color.y, color.z, encode_depth(dot(to_eye, view_axis())) }
+}
+
+fn prepare_rain() bool {
+    if rain_shader == 0u { rain_shader = gpu_shader_graphics(vs_rain, fs_rain).resource_id }
+    if rain_shader == 0u { return false }
+    if rain_color == 0u {
+        let w = (frame_width + 3) / 4
+        let h = (frame_height + 3) / 4
+        rain_color = gpu_texture_create(w, h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "Raincoat transmission")
+        rain_depth = gpu_texture_create(w, h, 1, GPU_PIXELFORMAT_DEPTH, GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "Raincoat depth")
+        if rain_color == 0u || rain_depth == 0u {
+            release_rain()
+            return false
+        }
+    }
+    return true
+}
+
+fn rain_pass() bool {
+    if mesh.rain_first == mesh.hair_first || display_mode != 0 { return false }
+    if !prepare_rain() { return false }
+    gpu_pass_begin("Behind raincoat", rain_color, 0u, 0u, 0u, rain_depth, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
+    studio_layers(mesh.rain_first)
+    gpu_pass_end()
+    return true
+}

@@ -32,6 +32,7 @@ fn fs_present(pixel: stage_pixel) float4 {
 }
 
 fn release_targets() {
+    release_rain()
     if ms_color != 0u { gpu_texture_destroy(ms_color) }
     if ms_depth != 0u { gpu_texture_destroy(ms_depth) }
     if resolved != 0u { gpu_texture_destroy(resolved) }

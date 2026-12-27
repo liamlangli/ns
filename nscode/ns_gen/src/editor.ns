@@ -6,10 +6,10 @@ use view
 use simd
 
 let skin_colors = [0xc6c5c2u, 0xf3d0aeu, 0xc78c69u, 0xae7153u, 0x804c36u, 0x52372du]
-let hair_colors = [0x282529u, 0x614637u, 0xc59772u, 0xb4ac9au, 0xd3d3d3u, 0x635461u]
+let hair_colors = [0x282529u, 0x955127u, 0xc59772u, 0xb4ac9au, 0xd3d3d3u, 0x635461u]
 let iris_colors = [0x45484du, 0x84888eu, 0xbebdbbu, 0x23252bu, 0x526277u, 0xa44a44u]
-let hairstyles = ["光头", "短发", "寸头", "偏分短发", "波波头", "高马尾"]
-let shirts = ["无上衣", "短袖", "长袖"]
+let hairstyles = ["光头", "短发", "寸头", "层次短发", "波波头", "高马尾"]
+let shirts = ["无上衣", "短袖", "长袖", "雨衣"]
 let trousers = ["无裤装", "短裤", "长裤"]
 let fabrics = [0x447782u, 0x333949u, 0x874744u, 0xd0ad78u, 0xdedcd6u, 0x242426u]
 let arm_angle = 0
@@ -18,14 +18,14 @@ let knee_angle = 0
 let pose_dirty = true
 let presets = ["健壮", "厚实", "清瘦", "运动", "丰盈", "纤细"]
 let modes = ["材质", "骨架", "线框", "白模"]
-let levels = ["3k", "5k", "10k"]
+let levels = ["19k", "29k", "48k", "72k"]
 let preset = 0
 let male_body = body_preset(0)
 let female_body = body_preset(3)
 let male_preset = 0
 let female_preset = 3
 let page = 0
-let expanded = [true, false, false, false, false, false, false]
+let expanded = [true, false, false, false, false, false, false, false]
 let spinning = false
 let orbit_touches = 0
 let last_x: f64 = 0.0
@@ -56,7 +56,19 @@ fn roll(limit: i32) i32 {
     return ((random_seed >> 8u) % (limit as u32)) as i32
 }
 
+fn random_face() face_shape {
+    return face_shape {
+        15 + roll(71), 15 + roll(71), 15 + roll(71), 15 + roll(71), 15 + roll(71),
+        15 + roll(71), 15 + roll(71), 15 + roll(71), 15 + roll(71), 15 + roll(71),
+        15 + roll(71), 15 + roll(71), 15 + roll(71), 15 + roll(71), 15 + roll(71)
+    }
+}
+
 fn shuffle_shape() {
+    if page == 7 {
+        expression_preset(1 + roll(4))
+        return
+    }
     if page == 2 {
         person.hair_style = 1 + roll(hairstyles.len - 1)
         person.hair_length = roll(101)
@@ -66,12 +78,13 @@ fn shuffle_shape() {
         return
     }
     if page == 3 {
-        person.outfit = clothing { 1 + roll(2), roll(101), fabrics[roll(fabrics.len)],
+        person.outfit = clothing { 1 + roll(shirts.len - 1), roll(101), fabrics[roll(fabrics.len)],
             1 + roll(2), roll(101), fabrics[roll(fabrics.len)], roll(101), roll(2) * roll(101) }
         dirty = true
         return
     }
     if page == 1 {
+        person.face = random_face()
         person.jaw = roll(101)
         person.nose = roll(101)
         person.eye_spacing = roll(101)
@@ -79,7 +92,8 @@ fn shuffle_shape() {
         dirty = true
         return
     }
-    person.body = body_shape { person.body.female, roll(101), roll(101), roll(101), roll(101), roll(101) }
+    person.body = body_shape { person.body.female, roll(101), roll(101), roll(101), roll(101), roll(101),
+        15 + roll(71), 15 + roll(71), 15 + roll(71), 15 + roll(71) }
     preset = -1
     dirty = true
 }
@@ -90,8 +104,9 @@ fn change_preset(index: i32) {
     dirty = true
 }
 
-let pages = ["身体", "面部", "发型", "服装", "纹身", "动作测试", "模型"]
-let page_icons = [UI_ICON_PERSON_STANDING, UI_ICON_SMILE, UI_ICON_SCISSORS, UI_ICON_COPY, UI_ICON_PEN_TOOL, UI_ICON_ACTIVITY, UI_ICON_BOX]
+let page_order = [0, 1, 7, 2, 3, 4, 5, 6]
+let pages = ["身体", "面部", "发型", "服装", "纹身", "动作测试", "模型", "表情"]
+let page_icons = [UI_ICON_PERSON_STANDING, UI_ICON_SMILE, UI_ICON_SCISSORS, UI_ICON_COPY, UI_ICON_PEN_TOOL, UI_ICON_ACTIVITY, UI_ICON_BOX, UI_ICON_EYE]
 let inks = ["无纹身", "环带", "波纹"]
 let sides = ["右臂", "双臂", "左臂"]
 let auto_spin = false
@@ -115,7 +130,7 @@ fn reset_view(closeup: bool) {
 
 fn focus_folder(index: i32) {
     if index == page { return }
-    let closeup = index == 1 || index == 2
+    let closeup = index == 1 || index == 2 || index == 7
     if portrait != closeup { reset_view(closeup) }
     page = index
 }
@@ -136,6 +151,7 @@ fn reset_page(index: i32) {
         person.skin = c.skin
     }
     if index == 1 {
+        person.face = c.face
         person.jaw = c.jaw
         person.nose = c.nose
         person.eye_spacing = c.eye_spacing
@@ -147,6 +163,10 @@ fn reset_page(index: i32) {
         person.hair_length = c.hair_length
         person.hair_volume = c.hair_volume
         person.hair = c.hair
+    }
+    if index == 7 {
+        person.expression = neutral_expression()
+        person.drive = [f32](0)
     }
     if index == 3 { person.outfit = c.outfit }
     if index == 4 {

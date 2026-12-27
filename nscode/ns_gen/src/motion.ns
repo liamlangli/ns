@@ -54,6 +54,7 @@ fn select_motion(index: i32) {
 fn advance_motion(dt: f64) {
     let seconds = duration()
     if !playing || seconds <= 0.0 || dt <= 0.0 { return }
+    advance_blink(dt * (speeds[speed_index] as f64))
     motion_time += dt * (speeds[speed_index] as f64)
     if motion_time >= seconds {
         if motion_loops[motion_mode] {
@@ -107,7 +108,43 @@ fn sample_track(k: i32, alpha: f32) float3 {
     return mix(xyz(tracks, k), xyz(tracks, k + TRACK_STRIDE), alpha) * leg_length
 }
 
+fn resting_arm(side: i32, breath: f32) {
+    let arm = 7 + side * 7
+    let sign = side_sign(side)
+    // Leave a little space at the ribs and a soft bend at the elbows.
+    world_q[arm - 1] = qaxis(axis_z, sign * 0.018 * breath)
+    let spread: f32 = 0.21
+    if mesh.rain_first < mesh.hair_first { spread = 0.48 }
+    world_q[arm] = aim(upper_arm(arm), float3 { sign * spread, -1.0, -0.065 })
+    let outward: f32 = 0.045
+    if mesh.rain_first < mesh.hair_first { outward = 0.23 }
+    world_q[arm + 1] = aim(rest_offset(arm + 2), float3 { sign * outward, -1.0, 0.16 })
+    let palm = mesh.joints[30 + side * 15] - mesh.joints[arm + 2]
+    world_q[arm + 2] = aim(palm, float3 { -0.075 * sign, -1.0, 0.07 })
+}
+
+// Keep the feet level while bringing the wide bind stance under the hips.
+fn standing_idle() float3 {
+    let breath = sin(FULL_TURN * motion_time / duration()) as f32
+    world_q[2] = qaxis(axis_x, -0.008 * breath)
+    world_q[3] = qaxis(axis_x, -0.014 * breath)
+    let root = mesh.joints[0]
+    for side in 0 to 2 {
+        let sign = side_sign(side)
+        let leg = 10 + side * 7
+        let span = mesh.joints[leg + 2] - mesh.joints[leg]
+        let stance = aim(span, float3 { sign * leg_length * 0.018, span.y, span.z })
+        world_q[leg] = stance
+        world_q[leg + 1] = stance
+        if side == 0 { root.y += span.y - turn(stance, span).y }
+
+        resting_arm(side, breath)
+    }
+    return root
+}
+
 fn sample_motion() float3 {
+    if motion_mode == IDLE { return standing_idle() }
     let frame = (motion_time / duration()) * (motion_steps[motion_mode] as f64)
     let index = bounded(frame as i32, 0, motion_steps[motion_mode] - 1)
     let alpha = (frame - (index as f64)) as f32

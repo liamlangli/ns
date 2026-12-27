@@ -1,0 +1,84 @@
+use std
+use simd
+
+// NSG4 stores one GNM Body v4 surface. Every level indexes the same
+// vertices, skin weights and morph fields, including across UV seams.
+lit GNM_CONTROLS = 18
+lit GNM_ROWS = LOD_BASE + 2
+
+fn source_row(src: [f32], first: i32, i: i32) i32 {
+    return GNM_ROWS + (src[first + i] as i32) * SOURCE_WORDS
+}
+
+fn read_levels(data: [f32], start: i32, levels: [i32]) bool {
+    let cursor = start
+    for i in 0 to 4 {
+        if cursor + 2 > data.len { return false }
+        let n = data[cursor] as i32
+        let k = data[cursor + 1] as i32
+        if n < 1 || n > MAX_SURFACE_VERTICES || k < 3 || k > 190488 || k % 3 != 0 { return false }
+        levels[i] = cursor
+        cursor += 2
+        if cursor + n + k > data.len { return false }
+        let last = -1
+        for j in 0 to n {
+            let id = data[cursor + j] as i32
+            if id <= last || id >= MAX_SURFACE_VERTICES { return false }
+            last = id
+        }
+        cursor += n
+        for j in 0 to k {
+            let id = data[cursor + j] as i32
+            if id < 0 || id >= n { return false }
+        }
+        cursor += k
+    }
+    return cursor == data.len
+}
+
+fn load_gnm() bool {
+    if gnm.words.len > 0 { return true }
+    let bytes = atlas_bytes("gnm.bin")
+    if bytes.len < HEADER_BYTES + GNM_ROWS * 4 || asset_word(bytes, 0) != 0x3447534eu { return false }
+    let names = [str](BONE_COUNT)
+    for i in 0 to BONE_COUNT { names[i] = bone_name(bytes, i) }
+    let data = [f32]((bytes.len - HEADER_BYTES) / 4)
+    for i in 0 to data.len {
+        data[i] = f32_from_bits(asset_word(bytes, HEADER_BYTES + i * 4))
+    }
+    let count = data[LOD_BASE] as i32
+    let head = data[LOD_BASE + 1] as i32
+    if count != MAX_SURFACE_VERTICES || head <= 0 || head >= count { return false }
+    let lip = GNM_ROWS + count * SOURCE_WORDS
+    let basis = lip + count - head
+    let levels = [i32](4)
+    if !read_levels(data, basis + (count - head) * GNM_CONTROLS * 3, levels) { return false }
+    gnm = gnm_asset { data, names, levels, head, lip, basis }
+    return true
+}
+
+fn face_values(c: character) [i32] {
+    let f = c.face
+    return [
+        c.jaw, c.nose, c.eye_spacing, f.face_width, f.face_length, f.cheeks,
+        f.chin_length, f.chin_depth, f.brow_depth, f.eye_width, f.eye_open, f.eye_tilt,
+        f.nose_width, f.nose_length, f.mouth_width, f.lip_size, f.mouth_corner, f.mouth_height
+    ]
+}
+
+fn sculpt_head(m: ref gen_mesh, c: character, first: i32) {
+    let values = face_values(c)
+    let src = gnm.words
+    let stride = (MAX_SURFACE_VERTICES - gnm.head) * 3
+    for j in 0 to GNM_CONTROLS {
+        let amount = bias(values[j]) * 0.02
+        if amount == 0.0 { continue }
+        let base = gnm.basis + j * stride
+        let weight = amount * m.scale * 0.01
+        for i in m.head_start to m.count {
+            let id = (src[first + i] as i32) - gnm.head
+            let at = i * VERTEX_WORDS
+            set_xyz(m.data, at, xyz(m.data, at) + xyz(src, base + id * 3) * weight)
+        }
+    }
+}

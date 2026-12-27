@@ -1,66 +1,63 @@
 use std
 use simd
 
-fn eye_vertex(m: ref gen_mesh, center: float3, normal: float3, uv: float2, iris: u32) {
-    let at = m.count * VERTEX_WORDS
-    set_xyz(m.data, at, center + normal * (m.scale * 0.14))
-    set_xyz(m.data, at + 3, normal)
+// Use GNM's inner eye topology, so the pupil dilation mode displaces
+// the iris boundary itself. Keep the original polar atlas coordinates.
+fn eye_material(m: ref gen_mesh, at: i32, p: float3, center: float3, kind: i32, iris: u32) {
+    let ray = (p - center) * (1.0 / m.scale)
+    let n = normalize(ray)
     let tint = 0xe8e4dfu
-    if normal.z > 0.900 { tint = iris }
-    if normal.z > 0.984 { tint = 0x121417u }
-    let tone = 0.79 - normal.y * 0.18
-    if normal.z > 0.900 && normal.z < 0.924 { tone *= 0.32 }
-    set_xyz(m.data, at + 6, rgb(tint) * tone)
-    m.data[at + 9] = uv.x
-    m.data[at + 10] = uv.y
-    for j in 11 to 19 { m.data[at + j] = 0.0 }
-    m.data[at + 11] = 5.0
-    m.data[at + 15] = 1.0
-    m.count += 1
+    if kind == 1 { tint = 0x101215u }
+    if kind == 2 { tint = iris }
+    set_xyz(m.data, at + 6, rgb(tint) * (0.82 - 0.18 * n.y))
+    set_xyz(m.data, at + 3, n)
+    m.data[at + 9] = 0.93 + ray.x * 0.36
+    m.data[at + 10] = 0.875 - ray.y * 0.36
 }
 
-// Aim the pole forward so the pupil and the iris have circular boundaries.
-// Spend more of the existing latitude rings on the visible part of the eye.
-let eye_rings = [0.0, 0.155, 0.205, 0.355, 0.418, 0.469, 0.64, 0.92, 1.35, 1.88, 2.49, 3.141592654]
-let coarse_rings = [0.0, 0.17, 0.365, 0.5, 1.05, 2.06, 3.141592654]
-
-fn eye_sphere(m: ref gen_mesh, center: float3, w: i32, h: i32, iris: u32) {
-    let first = m.count
-    for y in 0 to (h + 1) {
-        let theta = eye_rings[y]
-        if h == 6 { theta = coarse_rings[y] }
-        for x in 0 to (w + 1) {
-            let phi = FULL_TURN * (x as f64) / (w as f64)
-            let n = float3 {
-                (0.0 - cos(phi) * sin(theta)) as f32,
-                (0.0 - sin(phi) * sin(theta)) as f32, cos(theta) as f32
-            }
-            // Allocate most of the disk to the visible cornea.
-            let r = 0.058 * theta / (0.92 + theta) * 1.29285
-            let uv = float2 { (0.93 - cos(phi) * r) as f32, (0.875 + sin(phi) * r) as f32 }
-            eye_vertex(m, center, n, uv, iris)
-        }
-    }
-    for y in 0 to h {
-        for x in 0 to w {
-            let b = first + y * (w + 1) + x
-            let d = b + w + 1
-            if y > 0 { mesh_triangle(m, b + 1, b, d + 1) }
-            if y < h - 1 { mesh_triangle(m, b, d, d + 1) }
-        }
-    }
+fn mouth_material(m: ref gen_mesh, at: i32, kind: i32) {
+    let tint = 0x773635u
+    if kind == 4 { tint = 0xdad0bfu }
+    if kind == 5 { tint = 0xa84445u }
+    set_xyz(m.data, at + 6, rgb(tint) * 0.66)
+    m.data[at + 9] = 0.28
+    m.data[at + 10] = 0.37
 }
 
-fn append_eyes(m: ref gen_mesh, src: [f32], q: morph_params, c: character) {
-    for i in 0 to 2 {
-        let center = morph(src, EYE_BASE + i * 15, q)
-        if i == 0 { m.eye_center = to_metres(m, center) }
-        if c.lod >= 2 {
-            center.z += 0.001
-            eye_sphere(m, to_metres(m, center), 12, 11, c.iris)
+fn append_interior(m: ref gen_mesh, q: morph_params, c: character, delta: [float3]) {
+    let right = rig_point(gnm.words, EYE_BASE, q)
+    let left = rig_point(gnm.words, EYE_BASE + RIG_WORDS, q)
+    let origin = mix(left, right, 0.5)
+    let spacing = bias(c.eye_spacing) * 0.0009
+    right.x -= spacing
+    left.x += spacing
+    m.eye_center = to_metres(m, right)
+    let start = m.count
+    for i in 0 to INNER_VERTICES {
+        let row = INNER_ROWS + i * 4
+        let at = m.count * VERTEX_WORDS
+        let p = xyz(expression_data, row)
+        let kind = expression_data[row + 3] as i32
+        let center = left
+        if kind <= 3 {
+            if p.x < 0.0 {
+                p.x -= spacing
+                center = right
+            } else { p.x += spacing }
         } else {
-            center.z += 0.009
-            eye_sphere(m, to_metres(m, center), 8, 6, c.iris)
+            p.y += bias(c.face.mouth_height) * 0.0009 - bias(c.face.face_length) * 0.0012
         }
+        let point = to_metres(m, origin + p + delta[INNER_START + i])
+        accessory_vertex(m, point, axis_y, 0.0, 0.0, 5, 0.0)
+        if kind <= 3 {
+            eye_material(m, at, point, to_metres(m, center), kind, c.iris)
+        } else { mouth_material(m, at, kind) }
     }
+    let first = m.index_count
+    for i in 0 to INNER_INDICES {
+        m.indices[first + i] = start + (expression_data[INNER_FACES + i] as i32)
+    }
+    m.index_count += INNER_INDICES
+    accumulate_normals(m, first)
+    for i in (start + 770) to m.count { set_xyz(m.data, i * VERTEX_WORDS + 3, face_direction(m.normals[i])) }
 }

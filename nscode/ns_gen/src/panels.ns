@@ -18,19 +18,47 @@ fn body_panel(x: f64, y: f64, w: f64) {
     b.muscle = slider(x, y + row_h * 3.0, w, 2, "肌肉量", b.muscle)
     b.build = slider(x, y + row_h * 4.0, w, 3, "脂肪量", b.build)
     b.legs = slider(x, y + row_h * 5.0, w, 4, "腿长", b.legs)
+    b.chest = slider(x, y + row_h * 6.0, w, CHEST_SLIDER, "胸部大小", b.chest)
+    b.waist = slider(x, y + row_h * 7.0, w, 24, "腰围", b.waist)
+    b.hips = slider(x, y + row_h * 8.0, w, 25, "臀宽", b.hips)
+    b.glutes = slider(x, y + row_h * 9.0, w, GLUTES_SLIDER, "臀部丰满度", b.glutes)
     person.body = b
-    y += row_h * 6.0
+    y += row_h * 10.0
     person.skin = palette(0, x, y, w, "肤色", skin_colors, person.skin)
 }
 
 lit SSS_SLIDER = 22
+lit CHEST_SLIDER = 23
+lit GLUTES_SLIDER = 26
+
+fn gnm_panel(x: f64, y: f64, w: f64) {
+    let f = person.face
+    f.face_width = slider(x, y, w, 27, "脸宽", f.face_width)
+    f.face_length = slider(x, y + row_h, w, 28, "脸长", f.face_length)
+    f.cheeks = slider(x, y + row_h * 2.0, w, 29, "面颊饱满", f.cheeks)
+    person.jaw = slider(x, y + row_h * 3.0, w, 6, "下脸宽度", person.jaw)
+    f.chin_length = slider(x, y + row_h * 4.0, w, 30, "下巴长度", f.chin_length)
+    f.chin_depth = slider(x, y + row_h * 5.0, w, 31, "下巴前后", f.chin_depth)
+    f.brow_depth = slider(x, y + row_h * 6.0, w, 32, "眉骨高度", f.brow_depth)
+    person.eye_spacing = slider(x, y + row_h * 7.0, w, 8, "眼距", person.eye_spacing)
+    f.eye_width = slider(x, y + row_h * 8.0, w, 33, "眼睛宽度", f.eye_width)
+    f.eye_open = slider(x, y + row_h * 9.0, w, 34, "睁眼大小", f.eye_open)
+    f.eye_tilt = slider(x, y + row_h * 10.0, w, 35, "眼角倾斜", f.eye_tilt)
+    person.nose = slider(x, y + row_h * 11.0, w, 7, "鼻部高度", person.nose)
+    f.nose_width = slider(x, y + row_h * 12.0, w, 36, "鼻翼宽度", f.nose_width)
+    f.nose_length = slider(x, y + row_h * 13.0, w, 37, "鼻子长度", f.nose_length)
+    f.mouth_width = slider(x, y + row_h * 14.0, w, 38, "嘴巴宽度", f.mouth_width)
+    f.lip_size = slider(x, y + row_h * 15.0, w, 39, "嘴唇厚度", f.lip_size)
+    f.mouth_corner = slider(x, y + row_h * 16.0, w, 40, "嘴角高低", f.mouth_corner)
+    f.mouth_height = slider(x, y + row_h * 17.0, w, 41, "嘴巴高低", f.mouth_height)
+    person.face = f
+}
 
 fn face_panel(x: f64, y: f64, w: f64) {
-    person.jaw = slider(x, y, w, 6, "下颌宽度", person.jaw)
-    person.nose = slider(x, y + row_h, w, 7, "鼻部高度", person.nose)
-    person.eye_spacing = slider(x, y + row_h * 2.0, w, 8, "眼距", person.eye_spacing)
-    person.sss = slider(x, y + row_h * 3.0, w, SSS_SLIDER, "次表面散射", person.sss)
-    person.iris = palette(1, x, y + row_h * 4.0, w, "虹膜", iris_colors, person.iris)
+    gnm_panel(x, y, w)
+    y += row_h * 18.0
+    person.sss = slider(x, y, w, SSS_SLIDER, "次表面散射", person.sss)
+    person.iris = palette(1, x, y + row_h, w, "虹膜", iris_colors, person.iris)
 }
 
 fn hair_panel(x: f64, y: f64, w: f64) {
@@ -49,9 +77,9 @@ fn hair_panel(x: f64, y: f64, w: f64) {
 
 fn clothing_panel(x: f64, y: f64, w: f64) {
     let c = person.outfit
-    c.shirt = choices(CARD_SHIRT, x, y, w, shirts, c.shirt)
-    c.pants = choices(CARD_PANTS, x, y + card_step(3), w, trousers, c.pants)
-    y += 2.0 * card_step(3) - row_h
+    c = choose_top(c, choices(CARD_SHIRT, x, y, w, shirts, c.shirt))
+    c.pants = choices(CARD_PANTS, x, y + card_step(4), w, trousers, c.pants)
+    y += grid_height(3) - row_h
     c.shirt_length = slider(x, y + row_h, w, 18, "衣长", c.shirt_length)
     c.ease = slider(x, y + row_h * 2.0, w, 19, "宽松度", c.ease)
     c.cape_length = slider(x, y + row_h * 3.0, w, 20, "披风长度", c.cape_length)
@@ -76,15 +104,16 @@ fn ink_panel(x: f64, y: f64, w: f64) {
 
 fn model_panel(x: f64, y: f64, w: f64) {
     person.lod = choices(CARD_LOD, x, y, w, levels, person.lod)
-    display_mode = choices(CARD_MODE, x, y + card_step(3), w, modes, display_mode)
+    display_mode = choices(CARD_MODE, x, y + card_step(4), w, modes, display_mode)
 }
 
-let panel_rows = [6, 5, 2, 6, 3, 4, 0]
+let panel_rows = [10, 20, 2, 6, 3, 4, 0, 17]
 fn grid_height(index: i32) f64 {
     if index == 0 { return card_step(2) + card_step(3) }
-    if index == 1 { return 0.0 }
+    if index == 1 || index == 7 { return 0.0 }
     if index == 5 { return (motion_rows() as f64) * card_step(3) }
-    if index == 6 { return card_step(3) + card_step(4) }
+    if index == 3 { return card_step(3) + card_step(4) }
+    if index == 6 { return 2.0 * card_step(4) }
     return 2.0 * card_step(3)
 }
 
@@ -98,6 +127,7 @@ fn panel_content(index: i32, x: f64, y: f64, w: f64) {
     if index == 3 { clothing_panel(x, y, w) }
     if index == 4 { ink_panel(x, y, w) }
     if index == 5 { motion_panel(x, y, w) }
+    if index == 7 { expression_panel(x, y, w) }
     if index == 6 { model_panel(x, y, w) }
 }
 
@@ -130,7 +160,7 @@ fn folder(x: f64, y: f64, w: f64, index: i32) {
     if open { arrow = UI_ICON_CHEVRON_DOWN }
     if open || hover { color = BRIGHT }
     icon(arrow, x + 6.0, cy, 13.0, color)
-    caption(x + 21.0, cy, pages[index], 13.0, color, UI_FONT_MAIN)
+    caption(x + FOLDER_INDENT, cy, pages[index], 13.0, color, UI_FONT_MAIN)
     if open && hover && tool(x + w - 10.0, cy, UI_ICON_ROTATE_CCW, MUTED, true, false) {
         reset_page(index)
         pressed = false
@@ -147,7 +177,7 @@ fn folder(x: f64, y: f64, w: f64, index: i32) {
 fn compact_content(bottom: f64) {
     tab_strip()
     let x = tab_x + GRID_GAP
-    let w = pane_w - 2.0 * GRID_GAP
+    let w = panel_content_width()
     let top = tab_y + 44.0
     dark_heading(tab_x, top, pane_w, row_h, false, 0.0)
     caption(x, top + row_h * 0.5, pages[page], 12.0, BRIGHT, UI_FONT_MAIN)
@@ -179,7 +209,11 @@ fn compact_content(bottom: f64) {
 fn scroll_folders(top: f64, visible: f64, total: f64, wheel: f64) {
     if reveal_folder >= 0 {
         let start: f64 = 0.0
-        for i in 0 to reveal_folder { start += folder_height(i) }
+        for slot in 0 to pages.len {
+            let i = page_order[slot]
+            if i == reveal_folder { break }
+            start += folder_height(i)
+        }
         let bottom = start + folder_height(reveal_folder)
         if start < pane_scroll { pane_scroll = start }
         if bottom > pane_scroll + visible { pane_scroll = bottom - visible }
@@ -216,12 +250,13 @@ fn controls_panel(wheel: f64) {
     ui_push_clip(renderer, tab_x, clip_top, pane_w, clip_bottom - clip_top)
     let x = tab_x + PANE_PAD
     let w = pane_w - PANE_PAD * 2.0
-    for i in 0 to pages.len {
+    for slot in 0 to pages.len {
+        let i = page_order[slot]
         let h = folder_height(i)
         folder(x, y, w, i)
         if expanded[i] && h > FOLDER_H {
             if pressed && hit(x, y + FOLDER_H, w, h - FOLDER_H) { focus_folder(i) }
-            panel_content(i, x + 21.0, y + FOLDER_H + FOLDER_PAD + row_h * 0.5, w - 21.0)
+            panel_content(i, x + FOLDER_INDENT, y + FOLDER_H + FOLDER_PAD + row_h * 0.5, panel_content_width())
         }
         y += h
     }

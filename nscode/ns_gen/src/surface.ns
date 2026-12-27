@@ -1,23 +1,12 @@
 use simd
 use std
 
-// Preserve FORMA's seams and give the face chart more texels. Leave the
-// bottom quarter for the eye and fabric islands in surface_atlas.mjs.
-fn skin_uv(u: f32, v: f32) float2 {
-    let x = u * 0.61
-    if u > 0.72 { x = 0.4392 + (u - 0.72) * 2.0 }
-    let y = v * 0.44
-    if v > 0.42 { y = 0.1848 + (v - 0.42) * 1.5 }
-    if v > 0.63 { y = 0.4998 + (v - 0.63) * 0.62 }
-    return float2 { x, y }
-}
-
+// Reserve the bottom quarter for the iris and cloth islands.
 fn pack_surface_uv(m: ref gen_mesh, first: i32) {
     for i in 0 to m.surface_vertices {
         let at = i * VERTEX_WORDS + 9
-        let uv = skin_uv(m.data[at], m.data[at + 1])
-        m.data[at] = uv.x
-        m.data[at + 1] = uv.y
+        m.data[at] = 0.01 + m.data[at] * 0.98
+        m.data[at + 1] = 0.01 + m.data[at + 1] * 0.72
     }
     for i in first to m.count {
         let at = i * VERTEX_WORDS + 9
@@ -43,8 +32,8 @@ fn gather_curvature(m: ref gen_mesh, src: [f32], first: i32, a: i32, b: i32) {
     let edge = xyz(m.data, j) - xyz(m.data, i)
     let delta = xyz(m.data, j + 3) - xyz(m.data, i + 3)
     let term = float3 { edge_curvature(edge, delta), 1.0, 0.0 }
-    let left = src[first + a * SOURCE_WORDS + 25] as i32
-    let right = src[first + b * SOURCE_WORDS + 25] as i32
+    let left = src[source_row(src, first, a) + 25] as i32
+    let right = src[source_row(src, first, b) + 25] as i32
     m.sums[left] = m.sums[left] + term
     m.sums[right] = m.sums[right] + term
 }
@@ -64,7 +53,7 @@ fn cavity_tint(tint: float3, curvature: f32) float3 {
 // regenerate on shape edits, so the tint also works on a skinned GLB.
 fn shade_curvature(m: ref gen_mesh, src: [f32], first: i32) {
     for i in 0 to m.surface_vertices {
-        let id = src[first + i * SOURCE_WORDS + 25] as i32
+        let id = src[source_row(src, first, i) + 25] as i32
         m.sums[id] = float3 { 0.0, 0.0, 0.0 }
     }
     for i in 0 to (m.surface_indices / 3) {
@@ -77,7 +66,7 @@ fn shade_curvature(m: ref gen_mesh, src: [f32], first: i32) {
     }
     for i in 0 to m.surface_vertices {
         let at = i * VERTEX_WORDS
-        let sum = m.sums[src[first + i * SOURCE_WORDS + 25] as i32]
+        let sum = m.sums[src[source_row(src, first, i) + 25] as i32]
         if sum.y > 0.0 { set_xyz(m.data, at + 6, cavity_tint(xyz(m.data, at + 6), sum.x / sum.y)) }
     }
 }

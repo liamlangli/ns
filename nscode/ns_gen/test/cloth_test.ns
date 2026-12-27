@@ -1,0 +1,78 @@
+use std
+use simd
+use shader
+
+fn host_cloth_pass(src: i32, dst: i32) {
+    cloth_roots[2] = src as f32
+    cloth_roots[3] = dst as f32
+    assert shader_host_root(cloth_roots)
+    for i in 0 to (mesh.rain_end - mesh.rain_start) {
+        shader_host_invocation(i % 64, i / 64, 0)
+        cs_cloth()
+    }
+}
+
+fn drape_test(state: [f32], frames: i32) {
+    let words = cloth_topology()
+    assert words == CLOTH_HEAD + (mesh.hair_first - mesh.rain_first) * 4
+    assert shader_host_buffer(0, mesh.data)
+    assert shader_host_buffer(1, cloth_graph)
+    assert shader_host_buffer(2, transforms)
+    assert shader_host_buffer(3, state)
+    cloth_roots[0] = mesh.rain_start as f32
+    cloth_roots[1] = mesh.rain_end as f32
+    cloth_roots[4] = 1.0
+    cloth_contacts()
+    for f in 0 to frames {
+        host_cloth_pass(0, 12)
+        for j in 0 to 3 {
+            host_cloth_pass(12, 15)
+            host_cloth_pass(15, 12)
+        }
+        host_cloth_pass(12, 0)
+        cloth_roots[4] = 0.0
+    }
+    shader_host_release()
+}
+
+fn check_hood() {
+    let neck = mesh.joints[4]
+    let start = mesh.rain_end - HOOD_COLS * hood_drop.len
+    let middle = HOOD_COLS / 2
+    let nape = xyz(mesh.data, (start + middle) * VERTEX_WORDS)
+    let rim = xyz(mesh.data, (start + 6 * HOOD_COLS + middle) * VERTEX_WORDS)
+    let tip = xyz(mesh.data, (mesh.rain_end - 1 - middle) * VERTEX_WORDS)
+    assert nape.z < neck.z && rim.z < nape.z && rim.z < tip.z
+    assert tip.y < rim.y && rim.y < nape.y
+    assert mesh.clearance[start] == 0.0 && mesh.clearance[mesh.rain_end - 1] > 0.0
+    assert yoke_gap(mesh.scale, mesh.scale * 0.4, 6.0) < mesh.scale * 0.07
+}
+
+fn main() {
+    assert load_models() && load_motion()
+    let c = starter_character()
+    c.lod = 0
+    c.outfit.shirt = RAINCOAT
+    generate_human(ref mesh, c)
+    check_hood()
+    prepare_motion()
+    select_motion(IDLE)
+    update_pose()
+    let state = [f32](CLOTH_WORDS * mesh.rain_end)
+    drape_test(state, 3)
+    let falling = 0
+    let seams = 0
+    for i in mesh.rain_start to mesh.rain_end {
+        let id = state[i * CLOTH_WORDS + 21] as i32
+        assert id >= mesh.rain_start && id <= i
+        if i != id { seams += 1 }
+        let at = id * CLOTH_WORDS
+        let delta = xyz(state, at) - xyz(state, at + 6)
+        assert length(delta) < 0.09
+        assert absolute(length(xyz(state, at + 18)) - 1.0) < 0.001
+        if cloth_graph[id * 4 + 2] == 0.0 { assert length(delta) < 0.00001 }
+        if delta.y < -0.003 { falling += 1 }
+    }
+    assert seams > 0 && falling > 0
+    assert shader_transpile_stage(cs_cloth, "wgsl", "compute").len > 0
+}

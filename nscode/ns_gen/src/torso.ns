@@ -1,0 +1,53 @@
+use simd
+
+// Evaluate soft tissue in the common reference pose. The deformations
+// stay attached to the same landmarks as body mass and leg length change.
+fn chest_profile(x: f32, h: f32, z: f32, female: bool) f32 {
+    let front = smooth_mask((z - 0.36) / 0.83)
+    if female {
+        let across = smooth_mask(1.0 - absolute(x - 0.74) / 1.03)
+        let vertical = smooth_mask(1.0 - absolute(h - 4.63) / 1.08)
+        return front * across * vertical
+    }
+    return front * smooth_mask((1.73 - x) / 0.91) * smooth_mask(1.0 - absolute(h - 4.77) / 1.36)
+}
+
+fn shape_torso(p: float3, rest: float3, q: morph_params) float3 {
+    let x = absolute(rest.x)
+    let h = rest.y
+    if x >= 2.2 || h <= -0.8 || h >= 6.2 { return p }
+    if q.chest != 0.0 && h > 3.4 {
+        let amount = q.chest * chest_profile(x, h, rest.z, q.female)
+        let depth: f32 = 0.22
+        if q.female {
+            depth = 0.44
+            if amount < 0.0 { depth = 0.27 }
+        }
+        p.z += depth * amount
+        p.x *= 1.0 + 0.061 * amount
+    }
+    if q.waist != 0.0 {
+        let waist = q.waist * smooth_mask(1.0 - absolute(h - 2.73) / 1.52)
+        p.x *= 1.0 + 0.18 * waist
+        p.z += (p.z - 0.36) * 0.19 * waist
+    }
+    if q.glutes != 0.0 && rest.z < 0.08 {
+        let back = smooth_mask((0.08 - rest.z) / 0.77)
+        let across = smooth_mask(1.0 - absolute(x - 0.71) / 1.39)
+        let amount = q.glutes * back * across * smooth_mask(1.0 - absolute(h - 0.9) / 1.61)
+        p.z -= 0.33 * amount
+        p.x *= 1.0 + 0.046 * amount
+    }
+    return p
+}
+
+// Prefer the new geometric normal over the baked normal where the
+// contour changes. Leave the face, hands and neutral shapes untouched.
+fn contour_weight(rest: float3, q: morph_params) f32 {
+    let h = rest.y
+    if absolute(rest.x) >= 2.2 || h < -1.6 || h > 6.2 { return 0.0 }
+    let chest = absolute(q.chest) * smooth_mask((rest.z - 0.1) * 2.0) * smooth_mask(1.9 - absolute(h - 4.65) * 1.3)
+    let waist = absolute(q.waist) * smooth_mask(1.9 - absolute(h - 2.73) * 1.2)
+    let hips = absolute(q.hips) + absolute(q.glutes) * smooth_mask((0.25 - rest.z) * 2.0)
+    return unit(chest + waist + hips * smooth_mask(1.9 - absolute(h - 0.9) * 0.82))
+}

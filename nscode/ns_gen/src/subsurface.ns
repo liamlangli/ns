@@ -29,8 +29,8 @@ fn diffuse_edge(m: ref gen_mesh, src: [f32], first: i32, weights: [float2], a: i
     let d = xyz(m.data, j) - xyz(m.data, i)
     let falloff = 1.0 / (1.0 + 10000.0 * dot(d, d))
     let weight = falloff * falloff
-    let visible = src[first + b * SOURCE_WORDS + 29] * weight
-    let id = src[first + a * SOURCE_WORDS + 25] as i32
+    let visible = src[source_row(src, first, b) + 29] * weight
+    let id = src[source_row(src, first, a) + 25] as i32
     m.sums[id] = m.sums[id] + xyz(m.data, j + 3) * visible
     weights[id] = weights[id] + float2 { weight, visible }
 }
@@ -53,13 +53,12 @@ fn diffusion_row(m: ref gen_mesh, src: [f32], row: i32, weights: [float2], i: i3
 }
 
 fn prepare_diffusion(m: ref gen_mesh, c: character) {
-    let sex = 0
-    if c.body.female { sex = 1 }
-    let src = bases[sex].words
-    let first = bases[sex].levels[m.lod] + 2
+    let asset = gnm
+    let src = asset.words
+    let first = asset.levels[m.lod] + 2
     let weights = [float2](m.sums.len)
     for i in 0 to m.surface_vertices {
-        m.sums[src[first + i * SOURCE_WORDS + 25] as i32] = float3 { 0.0, 0.0, 0.0 }
+        m.sums[src[source_row(src, first, i) + 25] as i32] = float3 { 0.0, 0.0, 0.0 }
     }
     for i in 0 to (m.surface_indices / 3) {
         let a = m.indices[i * 3]
@@ -70,7 +69,7 @@ fn prepare_diffusion(m: ref gen_mesh, c: character) {
         diffuse_edge(m, src, first, weights, d, a)
     }
     for i in 0 to m.surface_vertices {
-        diffusion_row(m, src, first + i * SOURCE_WORDS, weights, i, c)
+        diffusion_row(m, src, source_row(src, first, i), weights, i, c)
     }
 }
 

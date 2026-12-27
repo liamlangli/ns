@@ -1,4 +1,4 @@
-"""Convert FORMA OpenSim parts and atlas to little-endian runtime buffers."""
+"""Convert OpenSim parts and atlas to little-endian runtime buffers."""
 import json
 import math
 import struct

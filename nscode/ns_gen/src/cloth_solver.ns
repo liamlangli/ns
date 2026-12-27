@@ -1,0 +1,222 @@
+use gpu
+use shader
+use std
+use simd
+
+// One particle per welded position. Graphics still uses the original
+// vertices so duplicated UV seams and cut edges retain their own colour.
+lit CLOTH_WORDS = 24
+lit CLOTH_HEAD = MAX_VERTICES * 4
+let cloth_graph = [f32](CLOTH_HEAD + MAX_INDICES * 4)
+let cloth_roots = [f32](24)
+let cloth_links: u64 = 0
+let cloth_state: u64 = 0
+let cloth_kernel = 0u
+let cloth_view = 0u
+let cloth_shadow = 0u
+let cloth_debug = 0u
+let cloth_reset = true
+let cloth_mode = -1
+let cloth_time: f64 = 0.0
+
+fn weld_coat() {
+    let buckets = [i32](32768)
+    for i in mesh.rain_start to mesh.rain_end {
+        let p = xyz(mesh.data, i * VERTEX_WORDS)
+        let key = absolute(p.x * 743177.0 + p.y * 187717.0 + p.z * 93683.0) as i32
+        let k = key % buckets.len
+        let id = i
+        for probe in 0 to buckets.len {
+            if buckets[k] == 0 { break }
+            let other = buckets[k] - 1
+            if distance(p, xyz(mesh.data, other * VERTEX_WORDS)) < 0.000001 {
+                id = other
+                break
+            }
+            k = (k + 1) % buckets.len
+        }
+        buckets[k] = id + 1
+        cloth_graph[i * 4] = id as f32
+        cloth_graph[i * 4 + 1] = -1.0
+        let free = smooth_mask((mesh.joints[4].y - p.y) / (mesh.scale * 1.65))
+        let gap = mesh.clearance[i]
+        if gap >= 0.0 {
+            free *= smooth_mask((gap - 0.004) / 0.019)
+            let wrist = 9
+            if p.x < 0.0 { wrist = 16 }
+            let cuff = distance(p, mesh.joints[wrist]) / mesh.scale
+            free *= 0.41 + 0.59 * smooth_mask((cuff - 0.85) * 1.7)
+        }
+        cloth_graph[i * 4 + 2] = free
+        cloth_graph[i * 4 + 3] = mesh.clearance[i]
+    }
+}
+
+// Store directed half-edges and their opposite corners for area normals.
+fn cloth_topology() i32 {
+    weld_coat()
+    let cursor = CLOTH_HEAD
+    for face in (mesh.rain_first / 3) to (mesh.hair_first / 3) {
+        for j in 0 to 3 {
+            let a = cloth_graph[mesh.indices[face * 3 + j] * 4] as i32
+            let b = cloth_graph[mesh.indices[face * 3 + (j + 1) % 3] * 4] as i32
+            let c = cloth_graph[mesh.indices[face * 3 + (j + 2) % 3] * 4] as i32
+            cloth_graph[cursor] = b as f32
+            cloth_graph[cursor + 1] = c as f32
+            cloth_graph[cursor + 2] = distance(xyz(mesh.data, a * VERTEX_WORDS), xyz(mesh.data, b * VERTEX_WORDS))
+            cloth_graph[cursor + 3] = cloth_graph[a * 4 + 1]
+            cloth_graph[a * 4 + 1] = cursor as f32
+            cursor += 4
+        }
+    }
+    return cursor
+}
+
+fn cloth_read(k: i32) float3 {
+    return float3 { shader_buffer_f32(3, k), shader_buffer_f32(3, k + 1), shader_buffer_f32(3, k + 2) }
+}
+
+fn cloth_write(k: i32, p: float3) void {
+    shader_buffer_store_f32(3, k, p.x)
+    shader_buffer_store_f32(3, k + 1, p.y)
+    shader_buffer_store_f32(3, k + 2, p.z)
+}
+
+fn predict_cloth(id: i32, at: i32) void {
+    let skin = skin_vertex(id * VERTEX_WORDS)
+    let free = shader_buffer_f32(1, id * 4 + 2)
+    let p = skin.world
+    let speed = float3 { 0.0, 0.0, 0.0 }
+    if shader_root_f32(4) < 0.5 {
+        p = cloth_read(at)
+        speed = (p - cloth_read(at + 3)) * 0.89
+        if distance(p, skin.world) > 0.19 {
+            p = skin.world
+            speed = speed * 0.0
+        }
+    }
+    let gravity = float3 { 0.0, -0.002725, 0.0 }
+    cloth_write(at + 3, p)
+    cloth_write(at + 6, skin.world)
+    cloth_write(at + 9, skin.normal)
+    cloth_write(at + 12, mix(skin.world, p + speed + gravity, free * 0.985))
+}
+
+fn project_thigh(p: float3, n: float3, k: i32) float3 {
+    let hip = float3 { shader_root_f32(k), shader_root_f32(k + 1), shader_root_f32(k + 2) }
+    let knee = float3 { shader_root_f32(k + 3), shader_root_f32(k + 4), shader_root_f32(k + 5) }
+    let leg = knee - hip
+    let t = unit(dot(p - hip, leg) / (dot(leg, leg) + 0.000001))
+    let d = p - (hip + leg * t)
+    let radius = shader_root_f32(5) * (1.0 - 0.23 * t)
+    let size = length(d) + 0.000001
+    // Push in the panel direction near the inseam. A purely radial
+    // projection can otherwise pull the middle of the hem between legs.
+    let axis = normalize(d * (1.0 / size) + n * 0.82)
+    return p + axis * (positive(radius - size) * 1.18)
+}
+
+// A moving tangent plane follows each skin sample. Below the waist the
+// two thigh capsules also keep the free panel outside the leading leg.
+fn contact_cloth(id: i32, at: i32, p: float3) float3 {
+    let target = cloth_read(at + 6)
+    let n = cloth_read(at + 9)
+    let gap = shader_buffer_f32(1, id * 4 + 3)
+    let free = shader_buffer_f32(1, id * 4 + 2)
+    let q = p
+    if gap < 0.0 {
+        q = project_thigh(project_thigh(q, n, 6), n, 12)
+    }
+    let delta = q - target
+    let allowance = positive(absolute(gap) - 0.012)
+    let slide = delta + n * positive(0.0 - allowance - dot(delta, n))
+    let leash = 0.009 + 0.49 * absolute(gap)
+    if gap < 0.0 { leash = 0.12 }
+    let size = length(slide)
+    if size > leash { slide = slide * (leash / size) }
+    return target + slide * free
+}
+
+fn solve_cloth(id: i32, at: i32, src: i32, dst: i32) void {
+    let p = cloth_read(at + src)
+    let offset = float3 { 0.0, 0.0, 0.0 }
+    let drift = p - cloth_read(at + 6)
+    let count: f32 = 0.0
+    let link = shader_buffer_f32(1, id * 4 + 1) as i32
+    for j in 0 to 32 {
+        if link < 0 { break }
+        let other = shader_buffer_f32(1, link) as i32
+        let d = cloth_read(other * CLOTH_WORDS + src) - p
+        let rest = shader_buffer_f32(1, link + 2)
+        offset = offset + d * (1.0 - rest / (length(d) + 0.000001))
+        // Resist isolated kinks without smoothing away the cut itself.
+        let neighbor = cloth_read(other * CLOTH_WORDS + src) - cloth_read(other * CLOTH_WORDS + 6)
+        offset = offset + (neighbor - drift) * 0.12
+        count += 1.0
+        link = shader_buffer_f32(1, link + 3) as i32
+    }
+    let q = p + offset * (0.91 / (count + 0.001))
+    cloth_write(at + dst, contact_cloth(id, at, q))
+}
+
+fn finish_cloth(id: i32, at: i32, src: i32) void {
+    let p = cloth_read(at + src)
+    let n = float3 { 0.0, 0.0, 0.0 }
+    let link = shader_buffer_f32(1, id * 4 + 1) as i32
+    for j in 0 to 32 {
+        if link < 0 { break }
+        let b = shader_buffer_f32(1, link) as i32
+        let c = shader_buffer_f32(1, link + 1) as i32
+        n = n + cross(cloth_read(b * CLOTH_WORDS + src) - p, cloth_read(c * CLOTH_WORDS + src) - p)
+        link = shader_buffer_f32(1, link + 3) as i32
+    }
+    let normal = cloth_read(at + 9)
+    if length(n) > 0.000001 { normal = normalize(mix(normal, normalize(n), 0.72)) }
+    cloth_write(at, p)
+    cloth_write(at + 18, normal)
+}
+
+fn cs_cloth() void {
+    let id = (shader_root_f32(0) as i32) + shader_global_id_y() * 64 + shader_global_id_x()
+    if id >= (shader_root_f32(1) as i32) { return }
+    let owner = shader_buffer_f32(1, id * 4) as i32
+    let at = id * CLOTH_WORDS
+    let src = shader_root_f32(2) as i32
+    let dst = shader_root_f32(3) as i32
+    if src == 0 {
+        shader_buffer_store_f32(3, at + 21, owner as f32)
+        if id == owner { predict_cloth(id, at) }
+    } else if id == owner {
+        if dst == 0 { finish_cloth(id, at, src) } else { solve_cloth(id, at, src, dst) }
+    }
+}
+
+fn live_particle() i32 {
+    let id = shader_buffer_i32(1, shader_vertex_id())
+    return (shader_buffer_f32(3, id * CLOTH_WORDS + 21) as i32) * CLOTH_WORDS
+}
+
+fn vs_cloth() model_pixel {
+    let base = shader_buffer_i32(1, shader_vertex_id()) * VERTEX_WORDS
+    let at = live_particle()
+    let p = cloth_read(at)
+    let tint = float3 { shader_buffer_f32(0, base + 6), shader_buffer_f32(0, base + 7), shader_buffer_f32(0, base + 8) }
+    return model_pixel { project_world(p), tint, cloth_read(at + 18), p }
+}
+
+fn vs_cloth_debug() model_pixel {
+    let id = shader_vertex_id()
+    let base = shader_buffer_i32(1, id) * VERTEX_WORDS
+    let at = live_particle()
+    let p = cloth_read(at)
+    let tint = shade_model(base, cloth_read(at + 18), p)
+    let bary = float3 { 1.0, 0.0, 0.0 }
+    if id % 3 == 1 { bary = float3 { 0.0, 1.0, 0.0 } }
+    if id % 3 == 2 { bary = float3 { 0.0, 0.0, 1.0 } }
+    return model_pixel { project_world(p), tint, bary, p }
+}
+
+fn vs_cloth_shadow() stage_pixel {
+    let p = cloth_read(live_particle())
+    return project_shadow(p.x, p.y, p.z)
+}

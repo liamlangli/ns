@@ -55,28 +55,11 @@ fn fringe_path(h: haircut, card: hair_card, side: f32, v: f32) float3 {
     if h.style == PONYTAIL { return temple_lock(card, side, v) }
     let f = card.angle
     let part: f32 = -0.12
-    if h.style == SWEPT { part = -0.34 }
     let lift = h.volume * 0.14 + card.lift * 0.47
     let a = float3 { part + card.wave * 0.025, 0.65 + 0.53 * f, 0.89 - f * 0.54 }
     let b = float3 { part + 0.39 * side, 0.87 + lift + 0.46 * f, 1.15 - f * 0.54 }
     let c = float3 { 0.81 * side, 0.74 + 0.54 * f + lift, 1.20 - 0.66 * f }
     let d = float3 { side * (0.82 + 0.08 * f), 0.08 - h.reach * 0.20 + card.length * 0.14, 0.52 - f * 0.66 }
-    if h.style == SWEPT && side > 0.0 {
-        b.x += 0.12
-        b.z += 0.10
-        b.y -= 0.32 * (1.0 - f)
-        c.z += 0.085
-        c.y -= (0.22 + h.reach * 0.52) * (1.0 - f)
-        c.x -= 0.15 * (1.0 - f)
-        d.y += 0.03 + 0.32 * f
-        d.z += 0.17 * (1.0 - f)
-    }
-    if h.style == SWEPT && side < 0.0 {
-        b.y -= 0.12
-        b.z -= 0.19
-        c.z -= 0.29
-        c.y -= 0.25
-    }
     if h.style == BOB {
         b.y -= 0.30
         b.z += 0.013

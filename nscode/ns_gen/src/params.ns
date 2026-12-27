@@ -1,19 +1,31 @@
 use std
 use os
 
-// The first 23 fields are FORMA's flat JSON. Later NS extensions
+// The first 23 fields form the original JSON schema. Later NS extensions
 // are optional so importing an older character resets missing settings.
 let fields = [
     "base", "type", "height", "width", "muscle", "build", "legs", "skin",
     "jaw", "nose", "eyes", "hairStyle", "hairLength", "hair", "ink", "side",
     "inkY", "inkSize", "inkColor", "bend", "knee", "lod", "view", "eyeSpacing", "arm", "white", "elbowDegrees", "kneeDegrees",
-    "hairVolume", "shirt", "shirtLength", "shirtColor", "pants", "pantsLength", "pantsColor", "ease", "capeLength", "sss"
+    "hairVolume", "shirt", "shirtLength", "shirtColor", "pants", "pantsLength", "pantsColor", "ease", "capeLength", "sss",
+    "chest", "waist", "hips", "glutes", "gnm",
+    "faceWidth", "faceLength", "cheeks", "chinLength", "chinDepth",
+    "browDepth", "eyeWidth", "eyeOpen", "eyeTilt", "noseWidth",
+    "noseLength", "mouthWidth", "lipSize", "mouthCorner", "mouthHeight",
+    "blink", "blinkLeft", "blinkRight", "jawOpen", "smile", "frown", "pucker", "cheekPuff",
+    "browUp", "browDown", "squint", "upperLip", "tongueOut", "tongueUp", "pupil", "autoBlink"
 ]
 let maxima = [
     1, 5, 100, 100, 100, 100, 100, 0xffffff,
     100, 100, 0xffffff, PONYTAIL, 100, 0xffffff, 2, 2,
-    100, 100, 0xffffff, 100, 100, 2, 3, 100, 48, 1, 115, 115,
-    100, 2, 100, 0xffffff, 2, 100, 0xffffff, 100, 100, 100
+    100, 100, 0xffffff, 100, 100, 3, 3, 100, 48, 1, 115, 115,
+    100, RAINCOAT, 100, 0xffffff, 2, 100, 0xffffff, 100, 100, 100,
+    100, 100, 100, 100, 1,
+    100, 100, 100, 100, 100,
+    100, 100, 100, 100, 100,
+    100, 100, 100, 100, 100,
+    100, 100, 100, 100, 100, 100, 100, 100,
+    100, 100, 100, 100, 100, 100, 100, 1
 ]
 
 fn encode_tint(value: i32) str {
@@ -31,6 +43,8 @@ fn param_values() [i32] {
     let c = person.outfit
     let base = 0
     if b.female { base = 1 }
+    let f = person.face
+    let e = person.expression
     let mode = 0
     let white = 0
     if display_mode == 1 { mode = 2 }
@@ -41,7 +55,13 @@ fn param_values() [i32] {
         person.jaw, person.nose, person.iris as i32, person.hair_style, person.hair_length, person.hair as i32,
         person.ink, person.side, person.ink_y, person.ink_size, person.ink_color as i32,
         (elbow_angle * 100 + 57) / 115, (knee_angle * 100 + 57) / 115, person.lod, mode, person.eye_spacing, arm_angle, white, elbow_angle, knee_angle,
-        person.hair_volume, c.shirt, c.shirt_length, c.shirt_color as i32, c.pants, c.pants_length, c.pants_color as i32, c.ease, c.cape_length, person.sss
+        person.hair_volume, c.shirt, c.shirt_length, c.shirt_color as i32, c.pants, c.pants_length, c.pants_color as i32, c.ease, c.cape_length, person.sss,
+        b.chest, b.waist, b.hips, b.glutes, 1,
+        f.face_width, f.face_length, f.cheeks, f.chin_length, f.chin_depth,
+        f.brow_depth, f.eye_width, f.eye_open, f.eye_tilt, f.nose_width,
+        f.nose_length, f.mouth_width, f.lip_size, f.mouth_corner, f.mouth_height,
+        e.blink, e.blink_left, e.blink_right, e.jaw_open, e.smile, e.frown, e.pucker, e.puff,
+        e.brow_up, e.brow_down, e.squint, e.upper_lip, e.tongue_out, e.tongue_up, e.pupil, e.auto_blink
     ]
 }
 
@@ -54,7 +74,7 @@ fn encode_params() str {
         text += "\"" + fields[i] + "\":"
         if maxima[i] == 0xffffff { text += encode_tint(value) } else { text += `{value}` }
     }
-    return text + "}"
+    return text + encode_drive(person.drive) + "}"
 }
 
 fn skip_space(s: str, at: i32) i32 {
@@ -109,7 +129,7 @@ fn read_param(s: str, start: i32, index: i32, values: [i32]) i32 {
     return pos
 }
 
-fn parse_params(s: str, values: [i32]) bool {
+fn parse_params(s: str, values: [i32], input: ref drive_input) bool {
     if values.len != fields.len || s.len > 65536 { return false }
     for i in 0 to values.len { values[i] = -1000 }
     let pos = skip_space(s, 0)
@@ -126,10 +146,15 @@ fn parse_params(s: str, values: [i32]) bool {
         for i in 0 to fields.len {
             if fields[i] == name { index = i }
         }
-        if index < 0 || values[index] != -1000 { return false }
         pos = skip_space(s, pos + 1)
         if pos >= s.len || s[pos] != 58 { return false }
-        pos = read_param(s, skip_space(s, pos + 1), index, values)
+        pos = skip_space(s, pos + 1)
+        if name == "gnmExpression" {
+            pos = read_drive(s, pos, input)
+        } else {
+            if index < 0 || values[index] != -1000 { return false }
+            pos = read_param(s, pos, index, values)
+        }
         if pos < 0 { return false }
         pos = skip_space(s, pos)
         if pos >= s.len { return false }
@@ -146,7 +171,12 @@ fn parse_params(s: str, values: [i32]) bool {
     if values[26] == -1000 { values[26] = (values[19] * 115 + 50) / 100 }
     if values[27] == -1000 { values[27] = (values[20] * 115 + 50) / 100 }
     let c = default_clothing()
-    let defaults = [50, c.shirt, c.shirt_length, c.shirt_color as i32, c.pants, c.pants_length, c.pants_color as i32, c.ease, c.cape_length, DEFAULT_SSS]
+    let defaults = [50, c.shirt, c.shirt_length, c.shirt_color as i32, c.pants, c.pants_length, c.pants_color as i32, c.ease, c.cape_length, DEFAULT_SSS,
+        50, 50, 50, 50, 0,
+        50, 50, 50, 50, 50,
+        50, 50, 50, 50, 50,
+        50, 50, 50, 50, 50,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 50, 0]
     for i in 0 to defaults.len {
         if values[28 + i] == -1000 { values[28 + i] = defaults[i] }
     }
@@ -155,10 +185,23 @@ fn parse_params(s: str, values: [i32]) bool {
 
 fn import_params(s: str) bool {
     let a = [i32](fields.len)
-    if !parse_params(s, a) { return false }
+    let input = drive_input { [f32](0) }
+    if !parse_params(s, a, ref input) { return false }
+    if input.weights.len > 0 && !load_expression_basis() { return false }
+    person.drive = input.weights
     select_base(a[0] == 1)
     preset = a[1]
-    person.body = body_shape { a[0] == 1, a[2], a[3], a[4], a[5], a[6] }
+    person.body = body_shape { a[0] == 1, a[2], a[3], a[4], a[5], a[6], a[38], a[39], a[40], a[41] }
+    // Field 42 is retained for compatibility. All characters use GNM.
+    person.face = face_shape {
+        a[43], a[44], a[45], a[46], a[47],
+        a[48], a[49], a[50], a[51], a[52],
+        a[53], a[54], a[55], a[56], a[57]
+    }
+    person.expression = expression_state {
+        a[58], a[59], a[60], a[61], a[62], a[63], a[64], a[65],
+        a[66], a[67], a[68], a[69], a[70], a[71], a[72], a[73]
+    }
     person.skin = a[7] as u32
     person.jaw = a[8]
     person.nose = a[9]

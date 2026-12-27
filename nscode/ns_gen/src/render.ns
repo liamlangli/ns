@@ -41,7 +41,7 @@ let stage_h: f64 = 0.0
 
 fn init_editor(v: ref view) bool {
     if !load_models() || !load_motion() {
-        print("ns_gen: missing or invalid FORMA assets\n")
+        print("ns_gen: missing or invalid GNM assets\n")
         return false
     }
     if !gpu_request_device(v) { return false }
@@ -156,10 +156,12 @@ fn update_camera(surface: ref ui_rect) {
 fn sync_mesh() {
     if !dirty { return }
     generate_human(ref mesh, person)
+    prepare_blink()
     prepare_diffusion(ref mesh, person)
     gpu_write(diffusion_buffer, diffusion, (mesh.surface_vertices * SSS_WORDS * 4) as u64)
     bones_dirty = true
     prepare_motion()
+    prepare_cloth()
     prepare_envelope()
     let indices = mesh.index_count
     if envelope_first > 0 { indices = envelope_first + envelope_count }
@@ -175,6 +177,7 @@ fn draw_mesh(program: u32, vertices: u64, indices: u64, first: i32, count: i32) 
     gpu_set_storage(vertices)
     gpu_set_storage_at(1, indices)
     gpu_set_storage_at(2, pose_buffer)
+    if program == cloth_view || program == cloth_shadow || program == cloth_debug { gpu_set_storage_at(3, cloth_state) }
     if program == surface_shader { gpu_set_storage_at(3, diffusion_buffer) }
     gpu_draw_vertices(first, count, 1)
 }
@@ -185,9 +188,15 @@ fn sync_pose() {
     if !pose_dirty { return }
     update_pose()
     gpu_write(pose_buffer, transforms, (mesh.names.len * 12 * 4) as u64)
+    if cloth_active { update_cloth() }
     gpu_pass_begin("Cast shadow", shadow_map, 0u, 0u, 0u, light_depth, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
     gpu_set_state(depth_state)
-    draw_mesh(shadow_shader, vertex_buffer, index_buffer, 0, mesh.hair_first)
+    if cloth_active {
+        draw_mesh(shadow_shader, vertex_buffer, index_buffer, 0, mesh.rain_first)
+        draw_mesh(cloth_shadow, vertex_buffer, index_buffer, mesh.rain_first, mesh.hair_first - mesh.rain_first)
+    } else {
+        draw_mesh(shadow_shader, vertex_buffer, index_buffer, 0, mesh.hair_first)
+    }
     draw_hair(hair_shadow_shader)
     gpu_pass_end()
     pose_dirty = false
@@ -196,14 +205,32 @@ fn sync_pose() {
 fn draw_scene() {
     sync_pose()
     update_camera(ui_surface_rect(renderer))
+    let rain = rain_pass()
     begin_studio()
+    if rain {
+        studio_layers(mesh.rain_first)
+        gpu_set_state(depth_state)
+        camera[0] = rain_color as f32
+        let program = rain_shader
+        if cloth_active { program = cloth_view }
+        draw_mesh(program, vertex_buffer, index_buffer, mesh.rain_first, mesh.hair_first - mesh.rain_first)
+    } else {
+        studio_layers(mesh.hair_first)
+    }
+    gpu_pass_end()
+}
+
+fn studio_layers(end: i32) {
+    camera[0] = shadow_map as f32
     gpu_set_shader(stage_shader)
     gpu_set_state(depth_state)
     gpu_set_root_data(camera, CAMERA_BYTES)
     gpu_draw_vertices(0, 3, 1)
     let first = 0
-    let count = mesh.hair_first
+    let count = end
     if display_mode == 2 { count = mesh.index_count }
+    let live = cloth_active && cloth_debug != 0u && (display_mode == 2 || display_mode == 3)
+    if live { count = mesh.rain_first }
     if display_mode == 1 {
         camera[0] = bone_texture as f32
         camera[9] = 4.0
@@ -220,8 +247,13 @@ fn draw_scene() {
     } else {
         draw_mesh(model_shader, vertex_buffer, index_buffer, first, count)
     }
+    if live {
+        draw_mesh(cloth_debug, vertex_buffer, index_buffer, mesh.rain_first, mesh.hair_first - mesh.rain_first)
+        if display_mode == 2 && mesh.hair_first < mesh.index_count {
+            draw_mesh(model_shader, vertex_buffer, index_buffer, mesh.hair_first, mesh.index_count - mesh.hair_first)
+        }
+    }
     if display_mode == 0 || display_mode == 3 { draw_hair(hair_shader) }
-    gpu_pass_end()
 }
 
 fn editor_frame(v: ref view) {
@@ -236,6 +268,7 @@ fn editor_frame(v: ref view) {
     editor_controls(v)
     if dirty { card_version += 1 }
     sync_mesh()
+    animate_blink()
     sync_anatomy()
     resize_targets(v.framebuffer_width, v.framebuffer_height)
     bake_card()

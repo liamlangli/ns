@@ -1,0 +1,140 @@
+use std
+use simd
+
+// Short clipped hair follows the actual head surface down to the nape.
+// Work in the canonical head frame so the fade follows every body preset.
+fn crop_fade(p: float3, c: character) f32 {
+    let z = p.z - 0.52
+    let side = smooth_mask((z + 0.45) * 2.8)
+    let front = smooth_mask((z - 0.21) * 2.3)
+    let edge = 7.31 + 0.70 * side + 0.69 * front - (c.hair_length as f32) * 0.0015
+    let above = smooth_mask((p.y - edge) * 2.35)
+    let ear = smooth_mask((absolute(p.x) - 0.72) * 12.0) * smooth_mask((8.38 - p.y) * 6.0)
+    return above * (1.0 - ear)
+}
+
+struct crop_row {
+    point: float3, normal: float3, across: float3,
+    width: f32, ridge: f32
+}
+
+// Offset the whorl from the centre, bend around the skull, then reverse
+// the curl near the tips. Stagger the ends above the clipped underlayer.
+fn crop_path(h: haircut, card: hair_card, v: f32) crop_row {
+    let layer = card.tile as f32
+    let front = cos(card.angle as f64) as f32
+    let nape = smooth_mask((0.12 - front) * 1.2)
+    let temple = smooth_mask((front - 0.27) * 1.92)
+    let flow = sin(3.141592654 * (v as f64)) as f32
+    let curl = sin(FULL_TURN * (v as f64)) as f32
+    let root = (1.0 - v) * (1.0 - v)
+    let end = 1.55 + nape * 0.45 - temple * 0.43 + (h.reach - 0.5) * 0.39
+    end += card.length * (0.13 + 0.092 * layer) - 0.082 * layer
+    let fringe = smooth_mask((front - 0.45) * 2.1)
+    end += fringe * (0.14 + 0.12 * card.wave + 0.08 * layer)
+    // Break up the outline with short, raised secondary locks.
+    if card.tile == 2 {
+        end -= 0.19 + 0.13 * card.wave
+    }
+    let t = v * end + (1.0 - v) * (layer * 0.12 - 0.09 + card.wave * 0.06)
+    let radial = sin(t as f64) as f32
+    let a = card.angle + 0.74 * root + (0.19 + 0.16 * card.wave) * flow +
+        (0.124 + 0.082 * card.wave) * curl + card.wave * v * 0.13
+    a += fringe * (0.45 * v - 0.34 * flow)
+    a += nape * (0.052 * card.length + 0.022) * (sin((v as f64) * 10.0) as f32)
+    let sx = sin(a as f64) as f32
+    let sz = cos(a as f64) as f32
+    let n = normalize(float3 { sx * radial - 0.19 * root, cos(t as f64) as f32, sz * radial - 0.26 * root })
+    let across = normalize(float3 { sz, 0.025 * curl, 0.0 - sx })
+    let high = smooth_mask(n.y + 0.36)
+    let lift = (0.032 + h.volume * 0.17) * high + (0.026 + card.lift) * (flow + 0.55 * v)
+    lift += (0.047 + card.wave * 0.047) * flow - 0.078 * root
+    lift += fringe * (0.077 + 0.034 * v) - 0.08 * root
+    let flick = smooth_mask((v - 0.69) * 3.3) * (0.10 + 0.08 * card.wave)
+    lift += flick * layer * 0.32
+    if card.tile == 2 { lift += (0.041 + 0.089 * nape) * smooth_mask((v - 0.35) * 2.7) }
+    if card.tile == 3 { lift -= 0.045 * flow }
+    lift += nape * 0.069 * smooth_mask((v - 0.46) * 3.5)
+    lift *= 0.73 + 0.27 * nape
+    let taper = 1.0 - smooth_mask((v - 0.56) * 2.35)
+    if card.tile == 0 {
+        lift = lift * 0.52 - 0.046 * (1.0 - taper)
+        taper = 0.18 + 0.82 * taper
+    }
+    let side = smooth_mask((absolute(n.x) - 0.55) * 2.22)
+    let p = float3 { n.x * (0.812 + lift * (1.0 - 0.48 * side)), n.y * (1.02 + lift), n.z * (0.982 + lift) + 0.036 }
+    let width = card.spread * (0.42 + 0.56 * radial) * (0.09 + 0.91 * taper)
+    return crop_row { p, n, across, width, width * (0.41 + 0.13 * card.wave) }
+}
+
+// Short locks grow directly from the occipital area. The small change
+// in angle across each row wraps them around the neck behind the ears.
+fn nape_path(h: haircut, card: hair_card, v: f32) crop_row {
+    let a = card.angle + 0.09 * card.wave * v
+    let sx = sin(a as f64) as f32
+    let sz = cos(a as f64) as f32
+    let back = smooth_mask(0.0 - sz)
+    let arc = 1.51 + v * (0.21 + 0.395 * back + 0.15 * h.reach + 0.112 * card.length)
+    let r = sin(arc as f64) as f32
+    let n = float3 { sx * r, cos(arc as f64) as f32, sz * r }
+    let across = float3 { sz, 0.0, 0.0 - sx }
+    let lift = (0.022 + 0.013 * card.wave) * (sin((v as f64) * 3.14) as f32)
+    let p = float3 { n.x * (0.768 + lift), n.y * 1.01, n.z * (0.892 + lift) }
+    return crop_row { p, n, across, card.spread * (1.0 - 0.58 * v), 0.008 }
+}
+
+fn lock_section(h: haircut, card: hair_card, v: f32, clipped: bool) crop_row {
+    if clipped { return nape_path(h, card, v) }
+    return crop_path(h, card, v)
+}
+
+fn crop_lock(m: ref gen_mesh, h: haircut, card: hair_card, rows: i32, clipped: bool) {
+    for y in 0 to (rows + 1) {
+        let v = (y as f32) / (rows as f32)
+        let row = lock_section(h, card, v, clipped)
+        for x in 0 to 5 {
+            let u = (x as f32) * 0.5 - 1.0
+            let ridge = row.ridge * (1.0 - u * u)
+            let p = row.point + row.across * (u * row.width) + row.normal * ridge
+            let n = row.normal + row.across * (u * 0.72 + card.wave * 0.16)
+            card_vertex(m, h, card, p, n, u, v, 5)
+        }
+        if y == 0 { continue }
+        for j in 0 to 4 {
+            let a = m.count - 10 + j
+            mesh_quad(m, a, a + 5, a + 6, a + 1)
+        }
+    }
+}
+
+fn crop_cards(m: ref gen_mesh, h: haircut) {
+    let roots = 36 + 8 * m.lod
+    for i in 0 to roots {
+        let card = new_card(2 + i % 2, i, roots)
+        card.angle = 1.67 + card.angle * 0.47
+        card.spread = 0.051 + card.length * 0.008
+        card.shade *= 0.72
+        crop_lock(m, h, card, 6, true)
+    }
+    let rows = 10 + m.lod * 2
+    for layer in 0 to 4 {
+        let count = 27 + m.lod * 5
+        if layer == 3 { count -= 9 }
+        for i in 0 to count {
+            let card = new_card(layer, i, count)
+            card.angle += (layer as f32) * 0.241
+            card.spread *= 0.88 + card.length * 0.16
+            if layer == 1 {
+                card.lift += 0.035 + 0.034 * card.wave
+                card.spread *= 1.16
+            }
+            card.shade *= 0.76 + 0.14 * (layer as f32) + 0.22 * card.wave
+            if layer == 2 {
+                card.spread *= 1.20
+                card.angle += 0.17 * card.wave
+            }
+            if layer == 3 { card.spread *= 0.53 }
+            crop_lock(m, h, card, rows, false)
+        }
+    }
+}

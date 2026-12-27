@@ -36,6 +36,11 @@ fn pose_arm(side: i32) {
     if motion_mode == T_POSE {
         for i in 0 to 3 { world_q[arm + i] = bind_q[arm + i] }
     }
+    if mesh.rain_first < mesh.hair_first && motion_mode >= motion_starts[1] && motion_mode < motion_starts[2] {
+        // Give swinging sleeves room to clear the hip in locomotion clips.
+        let away = qaxis(turn(world_q[3], axis_z), sign * 0.15)
+        for i in 0 to 3 { world_q[arm + i] = qmul(away, world_q[arm + i]) }
+    }
     if motion_mode != A_POSE { shoulder_pose(side) }
     if arm_angle != 0 {
         let delta = qaxis(axis_z, sign * (arm_angle as f32) * 0.017453293)

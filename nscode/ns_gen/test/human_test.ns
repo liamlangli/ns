@@ -23,10 +23,10 @@ fn check_geometry(m: ref gen_mesh, c: character) {
         }
         assert absolute(total - 1.0) < 0.00001
     }
-    // Lower levels retain the 10k reference scale even when a sole
+    // Lower levels retain the full reference scale even when a sole
     // vertex or the highest point on the head has been simplified away.
     let tolerance: f32 = 0.006
-    if c.lod == 2 { tolerance = 0.00001 }
+    if c.lod == 3 { tolerance = 0.00001 }
     assert absolute(bottom) < tolerance
     assert absolute(top - height_cm(c.body) * 0.01) < tolerance
 }
@@ -48,15 +48,15 @@ fn check_skeleton(m: ref gen_mesh) {
 }
 
 fn check_levels(m: ref gen_mesh, base: i32) {
-    let counts = [1824, 2905, 5598, 1819, 2903, 5599]
-    let budgets = [3000, 5000, 10000]
+    let counts = [10034, 15226, 25393, 37738]
+    let budgets = [18808, 28808, 48488, 72464]
     let c = default_character()
     c.body = body_preset(base)
     let rest = [float3](BONE_COUNT)
-    for level in 0 to 3 {
+    for level in 0 to 4 {
         c.lod = level
         generate_human(m, c)
-        assert m.count == counts[base + level]
+        assert m.count == counts[level]
         assert m.index_count == budgets[level] * 3
         check_geometry(m, c)
         check_skeleton(m)
@@ -95,10 +95,10 @@ fn main() {
         generate_human(ref m, c)
         check_geometry(ref m, c)
     }
-    c.body = body_shape { true, 0, 0, 0, 0, 0 }
+    c.body = body_shape { true, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
     generate_human(ref m, c)
     check_geometry(ref m, c)
-    c.body = body_shape { false, 100, 100, 100, 100, 100 }
+    c.body = body_shape { false, 100, 100, 100, 100, 100, 100, 100, 100, 100 }
     generate_human(ref m, c)
     check_geometry(ref m, c)
     check_pose()

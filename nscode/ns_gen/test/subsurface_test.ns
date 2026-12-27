@@ -51,4 +51,6 @@ fn main() {
         c.hair_style = i % 2
         check_diffusion(c)
     }
+    c.lod = 3
+    check_diffusion(c)
 }

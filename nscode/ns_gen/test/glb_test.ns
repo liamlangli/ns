@@ -9,14 +9,26 @@ fn check_payload(m: ref gen_mesh, data: [u8], start: i32) {
             assert asset_word(data, at + k * 4) == f32_bits(m.data[row + k])
         }
         for j in 0 to 4 {
-            assert data[at + 44 + j] == (m.data[row + 11 + j] as u8)
+            let id = data[at + 44 + j]
+            if m.data[row + 15 + j] == 0.0 {
+                assert id == 0ub
+            } else {
+                assert id == (m.data[row + 11 + j] as u8)
+                for k in 0 to j {
+                    assert id != data[at + 44 + k] || m.data[row + 15 + k] == 0.0
+                }
+            }
             assert asset_word(data, at + 48 + j * 4) == f32_bits(m.data[row + 15 + j])
         }
     }
     let indices = start + m.count * GLB_STRIDE
     for i in 0 to m.index_count {
         let at = indices + 2 * i
-        assert (data[at] as i32) + 256 * (data[at + 1] as i32) == m.indices[i]
+        if m.count > 65535 {
+            assert asset_word(data, indices + 4 * i) == (m.indices[i] as u32)
+        } else {
+            assert (data[at] as i32) + 256 * (data[at + 1] as i32) == m.indices[i]
+        }
     }
     let matrices = start + aligned_geometry(m)
     for i in 0 to m.names.len {
@@ -54,8 +66,7 @@ fn check_dressed_glb(m: ref gen_mesh) {
     assert has_field(schema, "54,55,56,57,58,59],\"inverseBindMatrices\"")
     assert has_field(schema, "\"type\":\"MAT4\",\"count\":60")
     assert has_field(schema, "\"byteOffset\":" + `{matrices}` + ",\"byteLength\":3840")
-    assert m.index_count % 2 == 1
-    assert matrices == m.count * GLB_STRIDE + m.index_count * 2 + 2
+    assert matrices == m.count * GLB_STRIDE + (m.index_count * 2 + 3) / 4 * 4
     let image = start + matrices + 60 * 64 + aligned_bytes(surface_png) + aligned_bytes(roughness_png)
     assert matrices % 4 == 0 && data.len == image + (hair_png.len + 3) / 4 * 4
     assert asset_word(data, image) == 0x474e5089u
@@ -100,6 +111,35 @@ fn main() {
     for i in 0 to roughness_png.len { assert data[image + i] == roughness_png[i] }
     check_payload(ref m, data, 28 + padded)
     check_dressed_glb(ref m)
+    let rain = starter_character()
+    rain.outfit.shirt = RAINCOAT
+    for i in 0 to 2 {
+        generate_human(ref m, rain)
+        let doc_rain = glb_schema(ref m)
+        assert json_parse(doc_rain).ok
+        assert has_field(doc_rain, "\"alphaMode\":\"BLEND\"")
+        if i == 0 { assert has_field(doc_rain, "\"indices\":9,\"material\":2") }
+        if i == 1 { assert has_field(doc_rain, "\"indices\":8,\"material\":1") }
+        rain.hair_style = 0
+    }
+    rain.lod = 3
+    rain.hair_style = PONYTAIL
+    rain.outfit.cape_length = 100
+    rain.outfit.pants_length = 100
+    rain.body = body_preset(4)
+    rain.body.chest = 100
+    rain.body.glutes = 100
+    generate_human(ref m, rain)
+    assert m.count > 65535 && m.surface_indices == 63496 * 3
+    let wide = glb_schema(ref m)
+    assert json_parse(wide).ok && has_field(wide, "\"componentType\":5125")
+    assert !has_field(wide, "\"componentType\":5123")
+    let rain_offset = m.rain_first * 4
+    let hair_offset = m.hair_first * 4
+    assert has_field(wide, "\"byteOffset\":" + `{rain_offset}` + ",\"count\":")
+    assert has_field(wide, "\"byteOffset\":" + `{hair_offset}` + ",\"count\":")
+    let detailed = encode_glb(ref m)
+    check_payload(ref m, detailed, 28 + (asset_word(detailed, 12) as i32))
     let small: f32 = -0.000043326734
     assert (stof(bound_number(small)) as f32) == small
 }

@@ -1,0 +1,104 @@
+use std
+use simd
+
+fn check_lanes() {
+    let c = default_character()
+    c.expression.blink_left = 100
+    let eye = expression_field(c)
+    assert eye[20514].y < -0.09 && length(eye[27165]) == 0.0
+    c.expression.blink = 100
+    let both = expression_field(c)
+    assert both[20514].y == eye[20514].y && both[27165].y < -0.09
+    c.expression = neutral_expression()
+    c.expression.smile = 100
+    c.expression.pupil = 100
+    let smile = expression_field(c)
+    assert smile[30044].y > 0.09 && length(smile[31997]) > 0.016
+    c.expression = neutral_expression()
+    c.expression.jaw_open = 100
+    let jaw = expression_field(c)
+    assert jaw[26025].y < -0.30 && jaw[33000].y < -0.20
+    assert jaw[34000].y < -0.12 && length(jaw[34893]) == 0.0
+    c.expression.tongue_out = 100
+    let tongue = expression_field(c)
+    assert tongue[34729].z > jaw[34729].z + 0.28
+}
+
+fn check_drive() {
+    let c = default_character()
+    c.drive = [f32](OPENXR_DIM)
+    c.drive[24] = 1.0
+    let jaw = expression_field(c)
+    assert absolute(jaw[26025].y + 0.3123) < 0.0001
+    c.drive = openxr_to_gnm(c.drive)
+    assert c.drive.len == 383
+    let raw = expression_field(c)
+    assert distance(raw[33000], jaw[33000]) < 0.00001
+    c.drive = [f32](GNM_EXPRESSION_DIM)
+    c.drive[382] = 2.0
+    let pupil = expression_field(c)
+    assert pupil[31997].y > 0.016 && length(pupil[26025]) == 0.0
+}
+
+fn check_expression_params() {
+    let initial = encode_params()
+    select_tab(7)
+    assert portrait && expanded[7]
+    expression_preset(2)
+    person.expression.auto_blink = 1
+    person.drive = [f32](OPENXR_DIM)
+    person.drive[12] = 0.635
+    let saved = encode_params()
+    remember(person, snapshot())
+    reset_page(7)
+    assert encode_params() == initial
+    restore(-1)
+    assert encode_params() == saved
+    assert import_params(initial) && person.drive.len == 0
+    assert import_params(saved)
+    assert person.drive.len == OPENXR_DIM && absolute(person.drive[12] - 0.635) < 0.00001
+    assert person.expression.smile == 94 && person.expression.auto_blink == 1
+    let prefix = substr(initial, 0, initial.len - 1)
+    assert !import_params(prefix + ",\"gnmExpression\":[1.2]}")
+    assert !import_params(prefix + ",\"gnmExpression\":[1e]}")
+    assert encode_params() == saved
+    person.drive = openxr_to_gnm(person.drive)
+    let full = encode_params()
+    assert import_params(full) && person.drive.len == GNM_EXPRESSION_DIM
+    assert encode_params() == full
+}
+
+fn check_auto_blink() {
+    assert blink_curve(0.0) == 0.0 && blink_curve(0.09) == 1.0
+    assert blink_curve(0.24) == 0.0
+    expression_preset(4)
+    person.face.eye_open = 93
+    person.body = body_preset(4)
+    generate_human(ref mesh, person)
+    prepare_blink()
+    assert lid_count > 0
+    let first = gnm.levels[mesh.lod] + 2
+    let at = -1
+    for i in mesh.head_start to mesh.surface_vertices {
+        let row = source_row(gnm.words, first, i)
+        if gnm.words[row + 25] == 27165.0 { at = i * VERTEX_WORDS }
+    }
+    assert at >= 0
+    let base = xyz(mesh.data, at)
+    blend_blink(1.0)
+    let closed = xyz(mesh.data, at)
+    assert closed.y < base.y - 0.008
+    blend_blink(0.0)
+    assert distance(xyz(mesh.data, at), base) == 0.0
+    person.expression.blink = 100
+    generate_human(ref mesh, person)
+    assert distance(xyz(mesh.data, at), closed) < 0.00001
+}
+
+fn main() {
+    assert load_models()
+    check_lanes()
+    check_drive()
+    check_expression_params()
+    check_auto_blink()
+}

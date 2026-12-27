@@ -9,12 +9,12 @@ lit CARD_BASE = 0
 lit CARD_SHAPE = 2
 lit CARD_HAIR = 8
 lit CARD_SHIRT = 14
-lit CARD_PANTS = 17
-lit CARD_INK = 20
-lit CARD_SIDE = 23
-lit CARD_LOD = 26
-lit CARD_MODE = 29
-lit CARD_MOTION = 33
+lit CARD_PANTS = 18
+lit CARD_INK = 21
+lit CARD_SIDE = 24
+lit CARD_LOD = 27
+lit CARD_MODE = CARD_LOD + 4
+lit CARD_MOTION = CARD_MODE + 4
 lit TILE_W = 192
 lit TILE_H = 160
 lit TILES_ACROSS = 9
@@ -88,7 +88,7 @@ fn card_character(slot: i32, source: character) character {
         c.hair_style = slot - CARD_HAIR
         c.lod = 2
     } else if slot < CARD_PANTS {
-        c.outfit.shirt = slot - CARD_SHIRT
+        c.outfit = choose_top(c.outfit, slot - CARD_SHIRT)
     } else if slot < CARD_INK {
         c.outfit.pants = slot - CARD_PANTS
     } else if slot < CARD_LOD {
@@ -212,7 +212,14 @@ fn frame_square(slot: i32) {
 }
 
 fn bake_tile(slot: i32, m: ref gen_mesh, vertices: u64, indices: u64) {
-    if compact { frame_square(slot) }
+    frame_square(slot)
+    let rain = m.rain_first < m.hair_first && card_camera[9] == 0.0 && slot != CARD_MODE + 1 && prepare_rain()
+    if rain {
+        gpu_pass_begin("Behind raincoat tile", rain_color, 0u, 0u, 0u, rain_depth, GPU_LOAD_CLEAR, 0.22, 0.22, 0.22, 1.0, GPU_DEPTH_CLEAR)
+        gpu_set_state(depth_state)
+        card_draw(model_shader, vertices, indices, 0, m.rain_first)
+        gpu_pass_end()
+    }
     // Preserve the other tiles, clear depth and repaint just this viewport.
     gpu_pass_begin("Option preview", card_texture, 0u, 0u, 0u, card_depth, GPU_LOAD_LOAD, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
     gpu_set_viewport(tile_x(slot), tile_y(slot), TILE_W, TILE_H)
@@ -226,7 +233,13 @@ fn bake_tile(slot: i32, m: ref gen_mesh, vertices: u64, indices: u64) {
         card_camera[9] = 4.0
         card_draw(bone_shader, bone_vertices, bone_indices, 0, anatomy.index_count)
     } else {
-        card_draw(model_shader, vertices, indices, 0, m.hair_first)
+        if rain {
+            card_draw(model_shader, vertices, indices, 0, m.rain_first)
+            card_camera[0] = rain_color as f32
+            card_draw(rain_shader, vertices, indices, m.rain_first, m.hair_first - m.rain_first)
+        } else {
+            card_draw(model_shader, vertices, indices, 0, m.hair_first)
+        }
         if m.hair_first < m.index_count {
             gpu_set_state(hair_state)
             card_camera[0] = hair_texture as f32

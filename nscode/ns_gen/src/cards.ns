@@ -44,12 +44,16 @@ fn tile_pick(x: f64, y: f64, w: f64, h: f64) bool {
 }
 
 lit GRID_GAP = 8.0
+lit FOLDER_INDENT = 21.0
 
-// The first and last gutters have the same width as the space between
-// squares. Use this pitch for drawing, hit testing and scroll limits.
+// Use the panel's content width for both square tiles and scroll limits.
+fn panel_content_width() f64 {
+    if compact { return pane_w - 2.0 * GRID_GAP }
+    return pane_w - 2.0 * PANE_PAD - FOLDER_INDENT
+}
+
 fn card_step(cols: i32) f64 {
-    if compact { return (pane_w - GRID_GAP) / (cols as f64) }
-    return 99.0
+    return (panel_content_width() + GRID_GAP) / (cols as f64)
 }
 
 fn card_image(slot: i32, x: f64, y: f64, w: f64, h: f64) {
@@ -58,11 +62,9 @@ fn card_image(slot: i32, x: f64, y: f64, w: f64, h: f64) {
         rounded(x + w * 0.5 - 8.0, y + h * 0.5, 16.0, 2.0, 1.0, TRACK)
         return
     }
-    let src_w = TILE_W
-    if compact { src_w = TILE_H }
-    let sx = tile_x(slot) + (TILE_W - src_w) / 2
+    let sx = tile_x(slot) + (TILE_W - TILE_H) / 2
     let sy = tile_y(slot)
-    ui_atlas_draw_region(renderer, card_atlas, x, y, w, h, (sx as f64) + 0.5, (sy as f64) + 0.5, (src_w as f64) - 1.0, (TILE_H as f64) - 1.0, 0xffffffffu)
+    ui_atlas_draw_region(renderer, card_atlas, x, y, w, h, (sx as f64) + 0.5, (sy as f64) + 0.5, (TILE_H as f64) - 1.0, (TILE_H as f64) - 1.0, 0xffffffffu)
 }
 
 fn square_card(slot: i32, x: f64, y: f64, side: f64, title: str, selected: bool) {
@@ -83,47 +85,26 @@ fn square_card(slot: i32, x: f64, y: f64, side: f64, title: str, selected: bool)
 }
 
 fn option_card(slot: i32, x: f64, y: f64, w: f64, title: str, selected: bool) bool {
-    let h = card_step(3) - 6.0
-    if compact { h = w }
-    if y + h <= clip_top || y >= clip_bottom { return false }
-    let hover = hit(x, y, w, h)
-    if compact {
-        square_card(slot, x, y, w, title, selected)
-        return hover && tile_pick(x, y, w, h)
+    if y + w <= clip_top || y >= clip_bottom { return false }
+    let hover = hit(x, y, w, w)
+    square_card(slot, x, y, w, title, selected)
+    if hover && !compact && !selected {
+        ui_stroke_round_rect(renderer, x + 1.0, y + 1.0, w - 2.0, w - 2.0, 6.0, 1.0, MUTED, 0.65)
     }
-    let color = MUTED
-    let fill = FIELD
-    if hover { fill = HOVER }
-    if selected {
-        fill = SELECTED
-        color = INK
-    }
-    rounded(x, y, w, h, 5.0, fill)
-    rounded(x + 1.5, y + 1.5, w - 3.0, h - 22.0, 4.0, 0xff242424u)
-    let width = limit((h - 23.0) * 1.2, 0.0, w - 4.0)
-    let height = width / 1.2
-    card_image(slot, x + (w - width) * 0.5, y + (h - height - 19.0) * 0.5, width, height)
-    center(x + w * 0.5, y + h - 10.5, title, 12.0, color)
-    if selected {
-        rounded(x + w - 20.0, y + 5.0, 15.0, 15.0, 7.5, BRIGHT)
-        icon(UI_ICON_CHECK, x + w - 12.5, y + 12.5, 11.0, INK)
-    }
-    return hover && tile_pick(x, y, w, h)
+    return hover && tile_pick(x, y, w, w)
 }
 
 fn card_grid(base: i32, x: f64, cy: f64, w: f64, items: [str], first: i32, count: i32, value: i32) i32 {
     let cols = 3
     if count == 2 || count == 4 { cols = count }
-    let gap: f64 = 6.0
-    if compact { gap = GRID_GAP }
-    let step = (w + gap) / (cols as f64)
-    let top = cy - row_h * 0.5 + gap * 0.5
+    let step = (w + GRID_GAP) / (cols as f64)
+    let top = cy - row_h * 0.5 + GRID_GAP * 0.5
     let next = value
     for i in 0 to count {
         let left = x + ((i % cols) as f64) * step
-        let y = top + ((i / cols) as f64) * card_step(cols)
+        let y = top + ((i / cols) as f64) * step
         let k = first + i
-        if option_card(base + k, left, y, step - gap, items[k], k == value) { next = k }
+        if option_card(base + k, left, y, step - GRID_GAP, items[k], k == value) { next = k }
     }
     if next != value && base != CARD_MOTION { dirty = true }
     return next

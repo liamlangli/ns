@@ -1,4 +1,4 @@
-// Shared FORMA UV layout. Paint neutral modulation so the editor retains
+// Shared GNM UV layout. Paint neutral modulation so the editor retains
 // control over the base skin, eye, shirt and trouser colours.
 import { writeFileSync } from 'node:fs'
 import { atlasPng } from './atlas_png.mjs'
@@ -21,31 +21,12 @@ function noise(x, y) {
     mix(sample(i, j+1), sample(i+1, j+1), x-i), y-j)
 }
 
-// Inverse of the piecewise atlas transform in surface.ns. The head is
-// sideways in the original chart. Its midline runs along V = 0.4832.
+// Facial pigmentation follows GNM vertex groups in the packed model.
 function skin(x, y) {
-  const s = x / size, t = y / size
-  const u = s < .4392 ? s / .61 : .72 + (s - .4392) / 2
-  const v = 1 - (t < .1848 ? t / .44 : t < .4998 ? .42 + (t - .1848) / 1.5 : .63 + (t - .4998) / .62)
-  const d = Math.abs(v - .4832)
   const pore = random()
-  const tone = 245 + 4 * pore + 6 * noise(x/6, y/6) + 6 * noise(x/29, y/29)
-  const blush = bell((u-.867)/.020, (d-.049)/.025)
-  const bridge = bell((u-.868)/.016, d/.014)
-  const orbit = bell((u-.837)/.012, (d-.033)/.021)
-  const lid = bell((u-.834)/.003, (d-.033)/.017)
-  const nostril = bell((u-.878)/.003, (d-.009)/.005)
-  const mouth = Math.min(1, d/.019)
-  const upper = .893 - .002 * bell((d-.006)/.003) + .008 * mouth ** 3
-  const lower = .924 - .022 * mouth ** 2
-  const lip = Math.min(1, Math.max(0, (u-upper)/.003), Math.max(0, (lower-u)/.004),
-    Math.max(0, (.019-d)/.003))
-  const crease = bell((u-.905+.003*mouth)/.005, d/.015)
-  const flush = blush + .74 * bridge + .21 * noise(x/13, y/13)
-  const speck = Math.max(0, noise(x/2.4, y/2.4) - .63) * 140 * (blush + bridge)
-  const base = tone - 20 * orbit - 28 * lid - 52 * nostril - 76 * crease - speck
-  return [base + 6 * flush - 13 * lip, base - 23 * flush - 14 * orbit - 68 * lip,
-    base - 18 * flush - 11 * orbit - 47 * lip, 154 + 24 * pore - 40 * bridge - 49 * lip]
+  const base = 245 + 4 * pore + 6 * noise(x/6, y/6) + 6 * noise(x/29, y/29)
+  const flush = noise(x/13, y/13)
+  return [base, base - 4 * flush, base - 3 * flush, 154 + 24 * pore]
 }
 
 function eye(x, y) {

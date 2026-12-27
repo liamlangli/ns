@@ -1,7 +1,7 @@
 use simd
 use std
 
-// Body parameters use FORMA's 0..100 scale, including half-centimetre
+// Body parameters use a 0..100 scale, including half-centimetre
 // increments for height. Keep colour and pose independent of body presets.
 struct body_shape {
     female: bool,
@@ -9,7 +9,27 @@ struct body_shape {
     width: i32,
     muscle: i32,
     build: i32,
-    legs: i32
+    legs: i32,
+    chest: i32,
+    waist: i32,
+    hips: i32,
+    glutes: i32
+}
+
+struct face_shape {
+    face_width: i32, face_length: i32, cheeks: i32,
+    chin_length: i32, chin_depth: i32, brow_depth: i32,
+    eye_width: i32, eye_open: i32, eye_tilt: i32,
+    nose_width: i32, nose_length: i32, mouth_width: i32,
+    lip_size: i32, mouth_corner: i32, mouth_height: i32
+}
+
+fn neutral_face() face_shape {
+    return face_shape {
+        50, 50, 50, 50, 50,
+        50, 50, 50, 50, 50,
+        50, 50, 50, 50, 50
+    }
 }
 
 struct character {
@@ -30,28 +50,33 @@ struct character {
     ink_color: u32,
     hair_volume: i32,
     outfit: clothing,
-    sss: i32
+    sss: i32,
+    face: face_shape,
+    expression: expression_state,
+    drive: [f32]
 }
 
 fn body_preset(index: i32) body_shape {
-    if index == 1 { return body_shape { false, 78, 58, 55, 74, 51 } }
-    if index == 2 { return body_shape { false, 55, 45, 29, 26, 57 } }
-    if index == 3 { return body_shape { true, 48, 60, 82, 53, 52 } }
-    if index == 4 { return body_shape { true, 35, 46, 32, 72, 51 } }
-    if index == 5 { return body_shape { true, 30, 36, 26, 30, 57 } }
-    return body_shape { false, 64, 70, 86, 44, 52 }
+    if index == 1 { return body_shape { false, 78, 58, 55, 74, 51, 50, 50, 50, 50 } }
+    if index == 2 { return body_shape { false, 55, 45, 29, 26, 57, 50, 50, 50, 50 } }
+    if index == 3 { return body_shape { true, 48, 60, 82, 53, 52, 50, 50, 50, 50 } }
+    if index == 4 { return body_shape { true, 35, 46, 32, 72, 51, 50, 50, 50, 50 } }
+    if index == 5 { return body_shape { true, 30, 36, 26, 30, 57, 50, 50, 50, 50 } }
+    return body_shape { false, 64, 70, 86, 44, 52, 50, 50, 50, 50 }
 }
 
 fn default_character() character {
     return character { body_preset(0), 0xc78c69u, 0x282529u, 0, 50, 2, 50, 50, 50, 0x84888eu, 0, 1, 50, 50, 0x45484du,
-        50, default_clothing(), DEFAULT_SSS }
+        50, default_clothing(), DEFAULT_SSS, neutral_face(), neutral_expression(), [f32](0) }
 }
 
 // New editor sessions and folder resets start dressed. The unmodified
-// base remains available for mesh generation and legacy FORMA imports.
+// base remains available for mesh generation and older parameter files.
 fn starter_character() character {
     let c = default_character()
+    c.lod = 3
     c.hair_style = SWEPT
+    c.hair = 0x955127u
     c.outfit.shirt = 1
     c.outfit.pants = 2
     return c
@@ -68,8 +93,8 @@ fn height_cm(body: body_shape) f32 {
 }
 
 struct morph_params {
-    muscle: f32, mass: f32, delta: i32, width: f32, legs: f32,
-    jaw: f32, nose: f32, spacing: f32
+    muscle: f32, mass: f32, shape: f32, width: f32, legs: f32,
+    chest: f32, waist: f32, hips: f32, glutes: f32, female: bool
 }
 
 fn bias(value: i32) f32 {
@@ -77,16 +102,13 @@ fn bias(value: i32) f32 {
 }
 
 fn morph_params_for(c: character) morph_params {
-    let mass = bias(c.body.build)
-    let delta = 6
-    if mass < 0.0 {
-        mass = 0.0 - mass
-        delta = 9
-    }
+    let shape: f32 = -1.0
+    if c.body.female { shape = 1.0 }
     return morph_params {
-        (bounded(c.body.muscle, 0, 100) as f32) * 0.01, mass * 0.0156, delta,
-        bias(c.body.width) * 0.0055, bias(c.body.legs) * 0.016,
-        bias(c.jaw) * 0.003, bias(c.nose) * 0.0018, bias(c.eye_spacing) * 0.001
+        bias(c.body.muscle) * 0.02, bias(c.body.build) * 0.02, shape,
+        bias(c.body.width) * 0.02, bias(c.body.legs) * 0.02,
+        bias(c.body.chest) * 0.02, bias(c.body.waist) * 0.02,
+        bias(c.body.hips) * 0.02, bias(c.body.glutes) * 0.02, c.body.female
     }
 }
 
@@ -101,34 +123,28 @@ fn smooth_mask(x: f32) f32 {
     return v * v * (3.0 - 2.0 * v)
 }
 
-fn morph(src: [f32], row: i32, q: morph_params) float3 {
-    let p = xyz(src, row) + xyz(src, row + 3) * q.muscle + xyz(src, row + q.delta) * q.mass
-    let x = absolute(src[row + 12])
-    let h = src[row + 13]
-    let z = src[row + 14]
-    let arm = smooth_mask((x - 1.5) / 0.9) * smooth_mask((h - 0.3) / 1.5)
-    let width = smooth_mask((h - 2.2) / 3.0) * (1.0 - smooth_mask((h - 6.1) / 1.1)) * unit(x / 1.85)
-    if arm > width { width = arm }
-    let side: f32 = 1.0
-    if p.x < 0.0 { side = -1.0 }
-    p.x += side * q.width * width
-    p.x *= 1.0 + q.jaw * smooth_mask((h - 6.95) / 0.42) * (1.0 - smooth_mask((h - 7.63) / 0.55))
-    p.z += q.nose * smooth_mask((z - 1.41) / 0.18) * smooth_mask((h - 7.66) / 0.32) *
-        (1.0 - smooth_mask((h - 8.05) / 0.31)) * (1.0 - smooth_mask(x / 0.23))
-    p.x += side * q.spacing * smooth_mask(x / 0.23) * smooth_mask((z - 0.85) / 0.4) *
-        (1.0 - smooth_mask(absolute(h - 8.2) / 0.42))
-    p.y += q.legs * unit((h + 8.1) / 9.0)
+// Apply the same hip adjustment to the GNM surface and skeleton.
+fn pelvis_width(p: float3, rest: float3, q: morph_params) float3 {
+    if q.hips != 0.0 && absolute(rest.x) < 2.5 {
+        p.x *= 1.0 + 0.15 * q.hips * smooth_mask(1.0 - absolute(rest.y - 0.85) / 2.45)
+    }
     return p
 }
 
-// All three budgets use the same reference height and joint locations.
+fn morph(src: [f32], row: i32, q: morph_params) float3 {
+    let p = xyz(src, row) + xyz(src, row + 3) * q.muscle + xyz(src, row + 6) * q.mass +
+        xyz(src, row + 9) * q.shape + xyz(src, row + 30) * q.width + xyz(src, row + 33) * q.legs
+    return pelvis_width(p, xyz(src, row + 12), q)
+}
+
+// All budgets use the same reference height and joint locations.
 fn fit_height(m: ref gen_mesh, src: [f32], level: i32, q: morph_params, cm: f32) {
     let low: f32 = 100.0
     let high: f32 = -100.0
     for i in 0 to (src[level] as i32) {
-        let row = level + 2 + i * SOURCE_WORDS
-        let y = src[row + 1] + src[row + 4] * q.muscle + src[row + q.delta + 1] * q.mass +
-            q.legs * unit((src[row + 13] + 8.1) / 9.0)
+        let row = source_row(src, level + 2, i)
+        let y = src[row + 1] + src[row + 4] * q.muscle + src[row + 7] * q.mass + src[row + 10] * q.shape +
+            src[row + 31] * q.width + src[row + 34] * q.legs
         if y < low { low = y }
         if y > high { high = y }
     }
@@ -147,7 +163,7 @@ fn has_ink(src: [f32], row: i32, c: character) bool {
     if h < 0.0 || absolute(x) < 2.08 + unit((h - 4.2) / 1.6) * 0.45 { return false }
     if (c.side == 0 && x > 0.0) || (c.side == 2 && x < 0.0) { return false }
     let z = src[row + 14]
-    let d = (absolute(x) - h * 0.96 + z * 1.34) * 0.49 - 1.53 + (c.ink_y as f32) * 0.016
+    let d = (absolute(x) - 4.45) * 0.68 - (h - 3.20) * 0.68 + (z - 0.20) * 0.24 + bias(c.ink_y) * 0.019
     let width = 0.05 + (c.ink_size as f32) * 0.002
     if c.ink == 2 {
         let wave = cos(((absolute(x) + h) * 13.0) as f64) as f32
@@ -167,41 +183,56 @@ fn vertex_color(src: [f32], row: i32, c: character) float3 {
     let tint = c.skin
     if painted_hair(src, row, c) { tint = c.hair }
     if c.ink > 0 && has_ink(src, row, c) { tint = c.ink_color }
-    return rgb(tint) * src[row + 29]
+    let color = rgb(tint)
+    if c.hair_style == SWEPT && src[row + 13] > 7.10 {
+        color = mix(color, rgb(c.hair) * 0.74, crop_fade(xyz(src, row + 12), c))
+    }
+    return color * src[row + 29]
 }
 
 fn build_surface(m: ref gen_mesh, src: [f32], level: i32, q: morph_params, c: character) {
     m.count = src[level] as i32
     m.index_count = src[level + 1] as i32
     let first = level + 2
+    m.head_start = m.count
     for i in 0 to m.count {
-        let row = first + i * SOURCE_WORDS
+        let row = source_row(src, first, i)
         let at = i * VERTEX_WORDS
-        set_xyz(m.data, at, to_metres(m, morph(src, row, q)))
+        let p = morph(src, row, q)
+        set_xyz(m.data, at, to_metres(m, shape_torso(p, xyz(src, row + 12), q)))
         set_xyz(m.data, at + 3, normalize(xyz(src, row + 26)))
-        set_xyz(m.data, at + 6, vertex_color(src, row, c))
+        let color = vertex_color(src, row, c)
+        let id = (src[first + i] as i32) - gnm.head
+        if id >= 0 {
+            if i < m.head_start { m.head_start = i }
+            let lip = src[gnm.lip + id]
+            color.y *= 1.0 - 0.46 * lip
+            color.z *= 1.0 - 0.29 * lip
+        }
+        set_xyz(m.data, at + 6, color)
         m.data[at + 9] = src[row + 15]
         m.data[at + 10] = 1.0 - src[row + 16]
         copy_skin(src, row, m.data, at)
     }
-    let start = first + m.count * SOURCE_WORDS
+    sculpt_head(m, c, first)
+    let start = first + m.count
     for i in 0 to m.index_count { m.indices[i] = src[start + i] as i32 }
 }
 
 fn generate_human(m: ref gen_mesh, c: character) {
-    let sex = 0
-    if c.body.female { sex = 1 }
-    let asset = bases[sex]
-    m.lod = bounded(c.lod, 0, 2)
+    m.lod = bounded(c.lod, 0, 3)
+    let asset = gnm
     let level = asset.levels[m.lod]
     let q = morph_params_for(c)
-    fit_height(m, asset.words, asset.levels[2], q, height_cm(c.body))
+    fit_height(m, asset.words, asset.levels[3], q, height_cm(c.body))
     build_surface(m, asset.words, level, q, c)
+    let delta = expression_field(c)
+    express_skin(m, c, level + 2, delta)
     bind_skeleton(m, asset, q)
-    finish_normals(m, asset.words, level + 2)
+    finish_normals(m, asset.words, level + 2, q)
     m.surface_indices = m.index_count
     m.surface_vertices = m.count
-    append_eyes(m, asset.words, q, c)
+    append_interior(m, q, c, delta)
     let fabric = m.count
     append_clothing(m, asset.words, level + 2, c.outfit)
     pack_surface_uv(m, fabric)
