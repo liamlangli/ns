@@ -5,6 +5,7 @@
 use std
 use os
 use block_ir
+use build_report
 use ncpu_gpu
 use incremental
 use project
@@ -133,7 +134,10 @@ fn test_automatic_build_mode() void {
     expect(prj_build_mode("auto", 1048576, false, OS_PLATFORM_MACOS) == "gpu", "large build overlaps device setup")
     expect(prj_build_mode("auto", PRJ_GPU_MIN_BYTES, false, OS_PLATFORM_MACOS) == "auto", "inspect medium builds")
     expect(prj_build_mode("auto", 1048576, false, OS_PLATFORM_LINUX) == "cpu", "no Wayland view during CLI compilation")
-    expect(prj_build_mode("auto", 1048576, false, OS_PLATFORM_WINDOWS) == "cpu", "no HWND during CLI compilation")
+    expect(prj_build_mode("auto", 1048576, false, OS_PLATFORM_WINDOWS) == "gpu", "large Windows builds can use headless DX12")
+    expect(prj_build_mode("auto", 1024, false, OS_PLATFORM_WINDOWS) == "cpu", "small Windows builds avoid device setup")
+    expect(prj_build_mode("auto", PRJ_GPU_MIN_BYTES, false, OS_PLATFORM_WINDOWS) == "auto", "inspect medium Windows builds")
+    expect(prj_build_mode("cpu", 1048576, true, OS_PLATFORM_WINDOWS) == "cpu", "CPU override on Windows")
     expect(prj_build_mode("auto", 1048576, true, OS_PLATFORM_LINUX) == "gpu", "an initialized device remains usable")
     expect(prj_build_mode("gpu", 1, false, OS_PLATFORM_WINDOWS) == "gpu", "honor an explicit backend")
     let shape = [i32](PRJ_SHAPE_STRIDE * 2)
@@ -152,6 +156,26 @@ fn test_automatic_build_mode() void {
     expect(prj_build_mode("gpu", 1, false, OS_PLATFORM_MACOS) == "gpu", "explicit GPU on small build")
     expect(prj_build_mode("cpu", PRJ_GPU_MIN_BYTES, true, OS_PLATFORM_MACOS) == "cpu", "explicit CPU on large build")
     expect(prj_build_mode("verify", 1, true, OS_PLATFORM_MACOS) == "verify", "explicit parity")
+}
+
+fn test_build_report() void {
+    let win = OS_PLATFORM_WINDOWS
+    expect(build_device("gpu", 1, win) == "GPU (DirectX 12)", "show the Windows backend")
+    expect(build_device("gpu", 0, win) == "CPU", "report the actual fallback device")
+    expect(build_duration(23.34d) == "23.34 ms", "short stage time")
+    expect(build_duration(1356.78d) == "1.36 s", "long build time")
+    expect(build_display_path("F:/code/sh/bin/out.nsc", win) == "F:\\code\\sh\\bin\\out.nsc", "Windows output path")
+    expect(build_display_path("/tmp/out.nsc", OS_PLATFORM_MACOS) == "/tmp/out.nsc", "POSIX output path")
+    let r = build_report {}
+    r.path = "out.nsc"
+    r.mode = "gpu"
+    r.dispatched = 24
+    r.workers = 6
+    let report = build_console(r, false, win, "")
+    expect(prj_starts_with(report, "nsc build  GPU (DirectX 12)"), "plain Windows heading")
+    let metrics = build_log(r, true, "")
+    expect(prj_starts_with(metrics, "nsc build (gpu) -> out.nsc (0 bytes): gpu=true"), "keep GPU metrics")
+    expect(prj_find_char(metrics, 10, 0) == metrics.len - 1, "one record per session build")
 }
 
 fn test_standalone_project() void {
@@ -508,6 +532,7 @@ fn main() i32 {
     test_target_selection()
     test_windows_project_paths()
     test_automatic_build_mode()
+    test_build_report()
     test_standalone_project()
     test_shader_image()
     test_shader_edits()

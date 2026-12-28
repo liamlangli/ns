@@ -3179,6 +3179,17 @@ static void ns_bundle_guard(ns_str root, ns_str dir, ns_str *paths) {
     ns_str_free(out);
 }
 
+static void ns_wasm_build_status(const char *status, ns_str dir) {
+    // nsc shares the Wasm packager. Respect its stdout mode for the Web
+    // target too, including cached builds and asset-only changes.
+    const char *style = ns_web_nsc ? getenv("NS_NSC_CONSOLE") : NULL;
+    if (style && strcmp(style, "color") != 0) {
+        printf("build: %s %.*s\n", status, dir.len, dir.data);
+    } else {
+        ns_info("build", "%s %.*s\n", status, dir.len, dir.data);
+    }
+}
+
 static void ns_exec_build_wasm(ns_build_input *in, ns_str output, u8 requested_kind, ns_bool force) {
     if (!in->has_manifest) ns_exit(1, "build", "target = \"wasm\" requires ns.mod.\n");
     if (!ns_build_type_is_app(in->module_type) || requested_kind == NS_BUILD_LIB) {
@@ -3215,7 +3226,7 @@ static void ns_exec_build_wasm(ns_build_input *in, ns_str output, u8 requested_k
     ns_build_profile_end("check_cache", cache_start);
     if (!state.compile && !state.package) {
         ns_str current = ns_path_dirname_safe(output);
-        ns_info("build", "up to date %.*s\n", current.len, current.data);
+        ns_wasm_build_status("up to date", current);
         ns_build_cache_free(&cache);
         ns_str_free(current);
         return;
@@ -3345,11 +3356,7 @@ static void ns_exec_build_wasm(ns_build_input *in, ns_str output, u8 requested_k
         ns_str_free(runtime);
     }
     ns_build_profile_end("package_wasm", package_start);
-    if (state.compile) {
-        ns_info("build", "wasm bundle %.*s\n", out_dir.len, out_dir.data);
-    } else {
-        ns_info("build", "packaged %.*s\n", out_dir.len, out_dir.data);
-    }
+    ns_wasm_build_status(state.compile ? "wasm bundle" : "packaged", out_dir);
     f64 write_cache_start = ns_build_profile_begin("write_cache");
     ns_build_cache_write(&cache);
     ns_build_profile_end("write_cache", write_cache_start);

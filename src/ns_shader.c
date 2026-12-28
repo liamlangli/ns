@@ -87,6 +87,7 @@ enum ns_shader_use {
     NS_SHADER_USE_TEXTURE_MAP_ARRAY = 1 << 22,
     NS_SHADER_USE_DERIVATIVE = 1 << 23,
     NS_SHADER_USE_F16_PAIR = 1 << 24,
+    NS_SHADER_USE_GRID_YZ = 1 << 25,
     NS_SHADER_USE_WORKGROUP = NS_SHADER_USE_LOCAL_ID | NS_SHADER_USE_WORKGROUP_ID |
                              NS_SHADER_USE_SHARED | NS_SHADER_USE_BARRIER,
 };
@@ -1208,7 +1209,7 @@ static u32 ns_shader_use_mask(ns_shader_emit *e) {
 static void ns_shader_set_use_mask(ns_shader_emit *e, u32 mask) {
     e->compute_use = mask & (NS_SHADER_USE_WORKGROUP | NS_SHADER_USE_F16 | NS_SHADER_USE_BF16 |
                              NS_SHADER_USE_FP4 | NS_SHADER_USE_FP4_ENCODE | NS_SHADER_USE_FP4_DECODE |
-                             NS_SHADER_USE_DERIVATIVE | NS_SHADER_USE_F16_PAIR);
+                             NS_SHADER_USE_DERIVATIVE | NS_SHADER_USE_F16_PAIR | NS_SHADER_USE_GRID_YZ);
     e->uses_global_id = (mask & NS_SHADER_USE_GLOBAL_ID) != 0;
     e->uses_vertex_id = (mask & NS_SHADER_USE_VERTEX_ID) != 0;
     e->uses_instance_id = (mask & NS_SHADER_USE_INSTANCE_ID) != 0;
@@ -1418,6 +1419,8 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
             if (callee->type == NS_AST_PRIMARY_EXPR &&
                 ns_str_starts_with(callee->primary_expr.token.val, ns_str_cstr("shader_global_id_"))) {
                 e->uses_global_id = true;
+                if (!ns_str_equals_STR(callee->primary_expr.token.val, "shader_global_id_x"))
+                    e->compute_use |= NS_SHADER_USE_GRID_YZ;
             }
             if (callee->type == NS_AST_PRIMARY_EXPR &&
                 ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_vertex_id"))) {
@@ -3567,7 +3570,11 @@ static ns_return_void ns_shader_emit_fn_body(ns_shader_emit *e, i32 fn_index, ns
         if (stage == NS_SHADER_STAGE_COMPUTE) ns_shader_cstr(&e->out, "kernel ");
     }
     if (e->target == NS_SHADER_HLSL && stage == NS_SHADER_STAGE_COMPUTE) {
-        ns_shader_cstr(&e->out, "[numthreads(" NS_WORKGROUP_SIZE_TEXT ")]\n");
+        // Padding Y to eight repeats every X-only operation, including
+        // atomic updates. Preserve the 2D layout for workgroup intrinsics.
+        u32 grid = mask & (NS_SHADER_USE_GLOBAL_ID | NS_SHADER_USE_GRID_YZ | NS_SHADER_USE_WORKGROUP);
+        ns_shader_cstr(&e->out, grid == NS_SHADER_USE_GLOBAL_ID ? "[numthreads(64, 1, 1)]\n"
+                                                               : "[numthreads(" NS_WORKGROUP_SIZE_TEXT ")]\n");
     }
     ns_shader_try(ns_shader_type_name(e, s->fn.ret, &e->out, loc));
     ns_shader_cstr(&e->out, " ");

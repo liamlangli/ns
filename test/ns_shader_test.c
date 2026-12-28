@@ -404,6 +404,8 @@ int main() {
         if (!ns_return_is_error(r)) ns_array_free(r.r.data);
 
         r = ns_shader_transpile(&vm, &ctx, cs_buffer, NS_SHADER_HLSL, NS_SHADER_STAGE_AUTO);
+        ns_expect(!ns_return_is_error(r) && ns_shader_test_has(r.r, "[numthreads(64, 1, 1)]"),
+                  "hlsl X-only buffer kernels run once per index.");
         ns_expect(!ns_return_is_error(r) && ns_shader_test_has(r.r, "RWByteAddressBuffer ns_storage_buffer_0 : register(u3)") &&
                       ns_shader_test_has(r.r, "ns_storage_buffer_0.Store(") &&
                       ns_shader_test_has(r.r, "RWByteAddressBuffer ns_storage_buffer_1 : register(u4)") &&
@@ -818,6 +820,8 @@ int main() {
         if (!ns_return_is_error(r)) ns_array_free(r.r.data);
 
         r = ns_shader_transpile(&vm, &ctx, cs_texture, NS_SHADER_HLSL, NS_SHADER_STAGE_AUTO);
+        ns_expect(!ns_return_is_error(r) && ns_shader_test_has(r.r, "[numthreads(8, 8, 1)]"),
+                  "hlsl multidimensional kernels retain the standard workgroup.");
         ns_expect(!ns_return_is_error(r) && ns_shader_test_has(r.r, "RWTexture2D<float4>") &&
                       ns_shader_test_has(r.r, "SV_DispatchThreadID") && ns_shader_test_has(r.r, "ns_write_texture[int2(") &&
                       ns_shader_test_has(r.r, "ns_secondary_write_texture : register(u15)") && ns_shader_test_has(r.r, "ns_secondary_write_texture[int2("),

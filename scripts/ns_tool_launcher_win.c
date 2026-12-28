@@ -6,6 +6,26 @@
 #include <stdlib.h>
 #include <wchar.h>
 
+// Console handles support VT only after it has been enabled. A pipe or
+// file should receive plain build metrics unless colour is forced.
+static const wchar_t *console_style(HANDLE out, DWORD *restore) {
+    DWORD mode = 0;
+    int terminal = GetConsoleMode(out, &mode);
+    const wchar_t *color = _wgetenv(L"NS_COLOR");
+    int force = color && !wcscmp(color, L"1");
+    if (!terminal && !force) return L"log";
+    const wchar_t *off = _wgetenv(L"NO_COLOR");
+    if ((off && *off) || (color && !wcscmp(color, L"0"))) return L"plain";
+    if (terminal) {
+        DWORD vt = mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+        if (vt != mode) {
+            if (!SetConsoleMode(out, vt)) return L"plain";
+            *restore = mode;
+        }
+    }
+    return L"color";
+}
+
 static int launch(const wchar_t *path) {
     STARTUPINFOW startup = {sizeof(startup)};
     PROCESS_INFORMATION process;
@@ -80,12 +100,20 @@ int wmain(int argc, wchar_t **argv) {
         if (!cook && !wcscmp(argv[1], L"build") && !wcscmp(argv[i], L"--session")) session = 1;
     }
     if (session && !SetEnvironmentVariableW(L"NS_NSC_SUPERVISED", L"1")) return 1;
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD restore = MAXDWORD;
+    if (!cook && argc > 1 && (!wcscmp(argv[1], L"build") || !wcscmp(argv[1], L"run") ||
+                              !wcscmp(argv[1], L"--cpu"))) {
+        SetEnvironmentVariableW(L"NS_NSC_CONSOLE", console_style(out, &restore));
+    }
     int rc;
     do {
         rc = launch(path);
     } while (session && rc == 75);
+    DWORD error = GetLastError();
+    if (restore != MAXDWORD) SetConsoleMode(out, restore);
     if (rc == -1) {
-        fprintf(stderr, "cannot launch %ls (Windows error %lu)\n", name, GetLastError());
+        fprintf(stderr, "cannot launch %ls (Windows error %lu)\n", name, error);
         return 1;
     }
     return rc;

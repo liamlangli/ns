@@ -588,7 +588,11 @@ texture slots 3–18 on Metal, descriptor binding 5 on Vulkan and SRVs 3–18 on
 DX12. WebGPU ignores this binding. Use the shared texture and mask intrinsics
 for portable project shaders.
 
-**Compute shaders on DX12.** Pass a typed entry to `gpu_shader_compute`.
+**Compute shaders on DX12.** Call `gpu_request_default_device()` to run
+compute passes without a window. A later `gpu_request_device(v)` attaches
+the window to the same device and preserves buffers and pipelines.
+Screen passes require an attached window.
+Pass a typed entry to `gpu_shader_compute`.
 `ns_shader` emits HLSL for DX12 and the corresponding language on the other
 backends. The example below scales a 2D array of floats. Set root words
 0–2 to width, height and scale as `f32`, bind input and output to storage
@@ -620,7 +624,10 @@ capture.
   through `u18`. Read-only slot 0 can use the root SRV at `t19`.
 - `s0`, `s1` and `s2` are comparison, linear and nearest clamp samplers.
 - `gpu_dispatch` rounds each grid dimension up to the workgroup size
-  declared by the generated entry.
+  declared by the generated entry. DX12 uses one row for kernels that
+  read only the global X coordinate, so one-dimensional atomics run once
+  per index. Multidimensional kernels and kernels that use workgroup
+  intrinsics retain the standard `8 × 8 × 1` group.
 
 **Depth state and Metal PSOs.** Metal keeps depth compare and depth write in
 the depth-stencil state, so render states that differ only there share one

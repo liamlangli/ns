@@ -152,14 +152,23 @@ On macOS, `--manifest` passes the GPU-generated Metal shader bundle to
 links it and packages assets according to the original manifest. For Web targets, use the default build to embed
 `nsc`'s WGSL or `--manifest` to request the SDK host's entire build pipeline.
 
-A one-shot standalone build chooses a backend automatically. On Linux and
-Windows, the CLI starts on the CPU because Vulkan and Direct3D currently
-require an application window. The application can still render on the GPU.
+A one-shot standalone build chooses a backend automatically. On Windows
+and macOS, DirectX 12 and Metal can compile without opening a window.
+Cold builds below 320 KiB use the CPU. At 1 MiB and above the compiler
+requests a GPU. In between it considers shader work and the distribution
+of function sizes. On Linux, Vulkan still needs an application window,
+so the CLI starts on the CPU. These choices do not affect rendering.
 Use `--cpu` to run the Nanoscript CPU implementation or `--gpu` for GPU dispatch with
 CPU workers. Sessions default to `--gpu`. For the stages run by nsc,
 `--verify` checks CPU/GPU parity and fails when required GPU work cannot run. The GPU
 dispatch-to-sync interval includes concurrent host work. It overlaps
 shader indexing, so adding the stage durations overstates elapsed time.
+
+In a terminal, `nsc build` shows the actual backend, output, work split
+and stage timings on separate lines. Set `NO_COLOR=1` or `NS_COLOR=0`
+to disable colour. Redirected output keeps plain key/value metrics.
+Set `NS_COLOR=1` to request the coloured summary through a pipe.
+Build sessions and `NSC_TIMINGS=1` keep one record per build.
 
 ## Building without a host compiler
 
