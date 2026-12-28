@@ -1,0 +1,74 @@
+// Run from the repository root after building the dashboard. Only the
+// packaged atlas is replaced. The shared SDK font stays intact.
+use std
+use os
+use font
+use nsfont
+
+lit DASHBOARD = "nscode/ns_relay/dashboard/"
+
+fn used_glyphs(face: nsfont_face) [nsfont_glyph] {
+    let used = [bool](face.glyphs.len)
+    let count = 0
+    for i in 0 to os_dir_scan(DASHBOARD + "src") {
+        let path = os_entry_path(i)
+        if path.len < 3 || substr(path, path.len - 3, 3) != ".ns" { continue }
+        let chars = u_utf8_decode(os_read_file(path))
+        for j in 0 to chars.len {
+            let cp = chars.data[j]
+            if cp < 0x4e00 || cp > 0x9fff { continue }
+            let index = nsfont_find_glyph(face, cp)
+            assert index >= 0
+            if !used[index] {
+                count += 1
+                used[index] = true
+            }
+        }
+    }
+    assert count > 0
+    let result = [nsfont_glyph](count)
+    let pos = 0
+    for i in 0 to used.len {
+        if !used[i] { continue }
+        result[pos] = face.glyphs[i]
+        pos += 1
+    }
+    return result
+}
+
+fn main() {
+    let atlas = nsfont_read("lib/assets/pingfang_sc.nsfont")
+    assert atlas.ok && atlas.faces.len == 1
+    let source = nsfont_decode_msdf_rgba(atlas)
+    assert source.len > 0
+    let glyphs = used_glyphs(atlas.faces[0])
+    let cell = 0
+    for i in 0 to glyphs.len {
+        if glyphs[i].width > cell { cell = glyphs[i].width }
+        if glyphs[i].height > cell { cell = glyphs[i].height }
+    }
+    cell += 2
+    let cols = 1
+    loop cols * cols < glyphs.len { cols += 1 }
+    let width = cols * cell
+    let height = ((glyphs.len + cols - 1) / cols) * cell
+    let pixels = [u8](width * height * 4)
+    for i in 0 to glyphs.len {
+        let g = ref glyphs[i]
+        let x = (i % cols) * cell + 1
+        let y = (i / cols) * cell + 1
+        for j in 0 to g.height {
+            let src = ((g.y + j) * atlas.atlas_width + g.x) * 4
+            let dst = ((y + j) * width + x) * 4
+            for k in 0 to g.width * 4 { pixels[dst + k] = source[src + k] }
+        }
+        g.x = x
+        g.y = y
+    }
+    atlas.atlas_width = width
+    atlas.atlas_height = height
+    atlas.faces[0].glyphs = glyphs
+    assert nsfont_pack_msdf_rgba(ref atlas, pixels, false, false)
+    assert nsfont_write(DASHBOARD + "bin/assets/ns-fonts/pingfang_sc.nsfont", atlas, true)
+    print(`Packed {glyphs.len} Chinese glyphs in {width} x {height}\n`)
+}

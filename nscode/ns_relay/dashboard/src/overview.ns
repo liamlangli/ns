@@ -17,58 +17,54 @@ fn mesh_mark(cx: f64, cy: f64, radius: f64) {
 
 fn auto_refresh(x: f64, y: f64, w: f64) {
     if !live() {
-        label(x, y, "历史快照", 12.0, MUTED, 0)
-        web_page_text("paused", "历史快照", 0)
+        label(x, y, tr("Snapshot", "历史快照"), 12.0, MUTED, 0)
         return
     }
-    let caption = "自动刷新 15s"
-    if narrow { caption = "自动刷新" }
-    let state = 0
-    if automatic { state = 1 }
-    if web_page_control("auto", "每 15 秒自动刷新", "", state, true, x, y - 16.0, w, 32.0) >= 0 {
-        automatic = !automatic
-        dirty = true
-        if automatic { refresh() }
-    }
-    ring("auto", x, y - 13.0, w, 26.0)
-    if automatic {
-        fill(x, y - 6.0, 13.0, 13.0, TEXT)
-        icon(UI_ICON_CHECK, x + 6.5, y + 0.5, 15.0, SURFACE)
-    } else { outline(x, y - 6.0, 13.0, 13.0, DIM) }
-    let color = MUTED
-    if hovered(x, y - 16.0, w, 32.0) { color = WHITE }
-    label(x + 19.0, y, caption, 12.0, color, 0)
+    let caption = tr("Auto refresh 15s", "自动刷新 15s")
+    if compact { caption = tr("Auto", "自动刷新") }
+    let box = ui_rect { x, y - 16.0, w, 32.0 }
+    let checked = ui_checkbox(ref controls, canvas, "auto", box, caption, automatic)
+    if checked == automatic { return }
+    automatic = checked
+    if automatic { refresh() }
 }
 
 fn status(cy: f64) {
     let snapshot = ref buffers[front]
-    let state = "服务在线"
+    let state = tr("Online", "服务在线")
     let color = NORMAL
     if failure != 0 {
-        state = "连接异常"
+        state = tr("Offline", "连接异常")
         color = BAD
     } else if request > 0 {
-        state = "正在读取"
+        state = tr("Loading", "正在读取")
         color = MUTED
     }
-    web_page_text("status", state, 3)
-    let tools = edge - 138.0
-    if narrow { tools = edge - 105.0 }
-    let x = tools - 184.0
-    if compact { x = tools - 76.0 }
+    let lang_w = 54.0 as f64
+    let auto_w = 124.0 as f64
+    if compact {
+        lang_w = 44.0
+        auto_w = 71.0
+    }
+    let lang_x = edge - lang_w
+    let refresh_x = lang_x - 39.0
+    let tools = refresh_x - 7.0 - auto_w
+    let x = tools - 183.0
+    if compact { x = tools - 74.0 }
+    if viewport_w < 374.0 { x = tools - 16.0 }
     if onscreen(cy - 10.0, 20.0) {
         ui_fill_circle(canvas, x + 4.0, cy - scroll, 6.5, color & 0x3fffffffu, 0.0)
         ui_fill_circle(canvas, x + 4.0, cy - scroll, 3.5, color, 0.0)
     }
-    label(x + 15.0, cy, state, 12.0, color, 0)
-    let time = clock_text((snapshot.now % 86400) as i32) + " UTC"
-    web_page_text("clock", time, 0)
+    if viewport_w >= 374.0 { label(x + 15.0, cy, state, 12.0, color, 0) }
     if !compact {
+        let time = clock_text((snapshot.now % 86400) as i32) + " UTC"
         label(x + 78.0, cy, time, 12.0, MUTED, 1)
         fill(tools - 16.0, cy - 7.0, 1.0, 14.0, BORDER)
     }
-    auto_refresh(tools, cy, edge - tools - 39.0)
-    if button("refresh", "立即刷新", UI_ICON_ROTATE_CCW, edge - 32.0, cy - 16.0, 32.0, true) { refresh() }
+    auto_refresh(tools, cy, auto_w)
+    if button("refresh", "", UI_ICON_ROTATE_CCW, refresh_x, cy - 16.0, 32.0, true) { refresh() }
+    if button("language", tr("中文", "EN"), -1, lang_x, cy - 16.0, lang_w, true) { switch_language = true }
 }
 
 fn top_bar() f64 {
@@ -86,16 +82,14 @@ fn top_bar() f64 {
     fill(0.0, height, viewport_w, 1.0, BORDER)
     mesh_mark(margin + radius + 1.0, cy, radius)
     label(margin + radius * 2.0 + 12.0, cy, "ns_relay", px, WHITE, 1)
-    web_page_text("title", "ns_relay · 中继服务监控", 1)
     if !compact {
         fill(margin + 144.0, cy - 7.0, 1.0, 14.0, 0xff454545u)
-        label(margin + 162.0, cy, "中继服务监控", 14.0, MUTED, 0)
+        label(margin + 162.0, cy, tr("Relay monitor", "中继服务监控"), 14.0, MUTED, 0)
     }
     status(cy)
     if failure != 0 {
-        let text = "暂时无法获取数据，请稍后刷新。"
-        if failure == 429 { text = "请求过于频繁，请稍后刷新。" }
-        web_page_text("error", text, 3)
+        let text = tr("Could not load data. Try refreshing.", "暂时无法获取数据，请稍后刷新。")
+        if failure == 429 { text = tr("Too many requests. Try again shortly.", "请求过于频繁，请稍后刷新。") }
         label(margin, height + 22.0, text, 13.0, BAD, 0)
         height += 34.0
     }
@@ -115,7 +109,7 @@ fn metric_value(x: f64, y: f64, w: f64, px: f64, q: quantity, color: u32) {
     }
 }
 
-fn metric(i: i32, y: f64, id: str, title: str, n: i64, detail: str) {
+fn metric(i: i32, y: f64, title: str, n: i64, detail: str) {
     let w = span / 5.0
     let col = i
     let top = y
@@ -142,19 +136,16 @@ fn metric(i: i32, y: f64, id: str, title: str, n: i64, detail: str) {
     if i == 4 && n > 0 { color = BAD }
     let q = quantity { grouped(n), "" }
     let hint = detail
-    let exact = ""
     if i == 1 || i == 2 {
         q = byte_parts(n)
-        exact = grouped(n) + " B"
-        if hovered(start, top, w, h) { hint = exact }
+        if hovered(start, top, w, h) { hint = grouped(n) + " B" }
     }
     if !has_data() { q = quantity { "—", "" } }
-    label(x, top + 9.0, title, caption, TEXT, 0)
+    label(x, top + 9.0, title, fit(title, caption, w - inset - 4.0, 0), TEXT, 0)
     metric_value(x, top + offset + 9.0, w - inset - 5.0, px, q, color)
     if !compact {
         label(x, top + 74.0, hint, fit(hint, 12.0, w - inset - 6.0, 0), MUTED, 0)
     } else if i == 0 { label(x, top + 52.0, detail, 10.0, MUTED, 0) }
-    web_page_text(id, title + " " + q.value + " " + q.unit + " " + detail + " " + exact, 0)
 }
 
 fn overview(y: f64) f64 {
@@ -167,19 +158,20 @@ fn overview(y: f64) f64 {
         h = 148.0
         inset = 12.0
     }
-    heading("summary", "实时概览", cy)
-    let uptime = "本次运行 " + duration((snapshot.now - snapshot.started) as i32)
+    heading(tr("Overview", "实时概览"), cy)
+    let uptime = tr("Uptime ", "本次运行 ") + duration((snapshot.now - snapshot.started) as i32)
     if has_data() { right(edge, cy, uptime, 12.0, MUTED, 0) }
-    web_page_text("uptime", uptime, 0)
     let top = cy + 26.0
     fill(margin, top, span, h, 0xff171717u)
     outline(margin, top, span, h, BORDER)
     let at = top + inset
-    metric(0, at, "rooms", "活跃房间", snapshot.rooms as i64, `成员 {snapshot.peers} / 128`)
-    metric(1, at, "game", "游戏中继流量", snapshot.game, "UDP 和 WebSocket")
-    metric(2, at, "turn", "TURN 流量", snapshot.turn, `有效分配 {snapshot.allocations}`)
-    metric(3, at, "control", "信令消息", snapshot.control, "含成员列表和心跳响应")
-    metric(4, at, "drops", "限流丢弃", snapshot.drops, "发送和会话配额")
-    if compact { metric(5, at, "allocations", "TURN 分配", snapshot.allocations as i64, "") }
+    let peers = snapshot.peers
+    let active = snapshot.allocations
+    metric(0, at, tr("Active rooms", "活跃房间"), snapshot.rooms as i64, tr(`Peers {peers} / 128`, `成员 {peers} / 128`))
+    metric(1, at, tr("Game relay", "游戏中继流量"), snapshot.game, tr("UDP and WebSocket", "UDP 和 WebSocket"))
+    metric(2, at, tr("TURN traffic", "TURN 流量"), snapshot.turn, tr(`Allocations {active}`, `有效分配 {active}`))
+    metric(3, at, tr("Signaling", "信令消息"), snapshot.control, tr("Rosters and heartbeats", "含成员列表和心跳响应"))
+    metric(4, at, tr("Rate limited", "限流丢弃"), snapshot.drops, tr("Send and session limits", "发送和会话配额"))
+    if compact { metric(5, at, tr("Allocations", "TURN 分配"), snapshot.allocations as i64, "") }
     return top + h
 }

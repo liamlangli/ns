@@ -7,8 +7,10 @@ authority or elects a host.
 
 Open the [live dashboard](https://relay.liamlangli.com/) for current gauges,
 traffic by UTC hour and recent events. The [dashboard](dashboard/src/main.ns)
-is a separate Nanoscript app compiled to Wasm. The [activity guide](activity.md)
-covers filters, CSV, the read-only API, retention and recovery.
+is a separate Nanoscript app compiled to Wasm. It requires WebGPU and
+opens in English. Choose **中文** or **EN** in the upper right. The
+[activity guide](activity.md) covers filters, CSV, the read-only API,
+retention and recovery.
 
 ## Running locally
 
@@ -136,26 +138,38 @@ journalctl -u ns_relay -n 50 --no-pager
 
 ## Dashboard releases
 
-Run `bin/ns build nscode/ns_relay/dashboard` from the repository root.
-Copy the five files below from `nscode/ns_relay/dashboard/bin/` to a private
-staging directory on the VM, preserving `assets/`. Run the following from
-that directory on the VM. Choose a fresh release name for each build.
+Build from the repository root. The second command repacks the SDK Chinese
+atlas using the characters found in the dashboard sources. It only changes
+the packaged copy. Run it after each build so the release stays small.
+
+```sh
+bin/ns build nscode/ns_relay/dashboard
+bin/ns run --cpu tools/pack_relay_font.ns
+```
+
+Copy the seven files in the install commands below from
+`nscode/ns_relay/dashboard/bin/` to a private staging directory on the VM,
+preserving the paths under `assets/`. Run the following in that directory
+with a fresh release name.
 
 ```sh
 set -eu
 base=/opt/ns_relay
 release=dashboard-$(date -u +%Y%m%dT%H%M%SZ)
 readlink "$base/dashboard-current" || true
-sudo install -d -m 0755 "$base/$release/assets"
+sudo install -d -m 0755 "$base/$release/assets/ns-fonts"
 sudo install -m 0644 index.html favicon.svg ns-wasm.js relay_dashboard.wasm "$base/$release/"
 sudo install -m 0644 assets/page.css "$base/$release/assets/"
+sudo install -m 0644 assets/ns-fonts/latin_mono.nsfont assets/ns-fonts/pingfang_sc.nsfont "$base/$release/assets/ns-fonts/"
 sudo ln -s "$release" "$base/dashboard-next"
 sudo mv -Tf "$base/dashboard-next" "$base/dashboard-current"
 ```
 
 The [Nginx site](deploy/relay.conf) serves that symlink, maps the binary
 to `application/wasm`, compresses scripts and Wasm, and allows Wasm
-compilation under the site's same-origin content security policy. Keep
+compilation under the site's same-origin content security policy. Its
+font route allows just the two MSDF atlases as `application/octet-stream`.
+When upgrading an older site, enable that route before switching the bundle. Keep
 debug maps, sources, configuration and archives outside the public root.
 The existing `/v1/activity` route supplies data. Opening `index.html`
 from the filesystem or a standalone static file server lacks this route.
@@ -203,7 +217,7 @@ free. It exercises the original socket API, weak-network simulation, relay
 authorization, cross-room isolation, eight-player IPv4, four-player IPv6,
 LAN, fallback, port rebinding and a disconnect beyond the lease. Include
 an installed Chromium browser and Node.js for actual Wasm interoperability,
-Wasm dashboard controls, exact CSV export, bounded redraw memory and an
+single-canvas WebGPU controls, bilingual CSV export, bounded redraw memory and an
 isolated archive restart test. The
 archive test uses UDP 18489 and loopback TCP 18789.
 
@@ -269,6 +283,7 @@ existing relay VM. The other clients ran on a Mac on a different network.
 | Deployment | The dedicated certificate passed a Certbot renewal dry run. Public health returned 200 and public metrics returned 404. Membership and TURN counts returned to zero after the clients closed. |
 | Dashboard and storage | The production restart preserved all 40 previous records and all hourly buckets. The worker upgrade preserved all 65 previous records. Public Chrome checks passed at 1440, 390 and 320 px, including date, hour, pagination, room, size and CSV controls. Raw archive files and the loopback metrics route both returned 404 publicly. |
 | Path switch with the archive enabled | From 09:46:37 to 09:46:47, game forwarding held at 57,783 bytes. Linux and macOS UDP4 delivery increased from 88 and 92 to 243 each. In the following eight-player run, both hosts reported 28 direct directions, all four modes, 3,776 and 3,948 received messages and zero relayed bytes. |
+| Single-canvas dashboard | Chrome and WebKit opened the HTTPS page with one WebGPU context and switched between English and Chinese. Chrome verified keyboard, touch, scroll, filters, paging and both CSV exports. Wasm memory stayed at 192 KiB across 150 redraws. The update kept the relay process running and preserved the 126 events in the active archive. |
 
 These tests cover two host networks. IPv6 was exercised on loopback.
 The Windows networking DLL was cross-compiled without a Windows runtime test.

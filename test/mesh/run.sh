@@ -3,7 +3,7 @@
 set -eu
 ns="$PWD/bin/ns"
 mkdir -p bin/mesh
-for file in test/net_udp_test.ns test/task_net_test.ns test/net_wire_test.ns test/net_rudp_test.ns; do
+for file in test/net_udp_test.ns test/task_net_test.ns test/net_wire_test.ns test/net_rudp_test.ns test/ui_controls_test.ns; do
     "$ns" run "$file"
     "$ns" run --cpu "$file"
 done
@@ -13,6 +13,7 @@ done
 "$ns" test --cpu nscode/ns_relay/dashboard
 "$ns" build nscode/ns_relay
 "$ns" build nscode/ns_relay/dashboard
+"$ns" run --cpu tools/pack_relay_font.ns
 "$ns" build test/mesh/players.ns -o bin/mesh/players
 "$ns" build test/mesh/peer.ns -o bin/mesh/probe
 "$ns" build test/mesh/wan.ns -o bin/mesh/wan

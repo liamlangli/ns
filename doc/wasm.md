@@ -221,29 +221,45 @@ indicates an unknown handle. Read the UTF-8 text with
 `http_fetch_body(handle)`. Always call `http_fetch_release(handle)` after
 reading or when cancelling. Browser origin and content policies apply.
 
-For a scrollable `ui` page, `use web` adds [browser bindings](../lib/web.ns).
-The [relay shell](../nscode/ns_relay/dashboard/index.html) loads only
-`ns-wasm.js`. Its canvas names the compiled module with
-`data-ns-wasm="./{{wasm}}"`. The optional `data-ns-reload="false"` disables
-the loopback reload socket when a separate development server owns the port.
-Custom shells that call `boot()` themselves should omit `data-ns-wasm`.
+For a full-window WebGPU application, `use web` provides
+[browser services](../lib/web.ns) and an optional declarative launch path.
+The [relay shell](../nscode/ns_relay/dashboard/index.html) loads
+`ns-wasm.js` as a module script and contains one canvas.
 
-- Keep the canvas fixed to the viewport. Use a relatively positioned
-  `#ns-page` for the document. Check `web_page_changed()`, the scroll offset
-  from `web_page_top()`, viewport size and application changes before drawing.
-  `web_page_visible()` reports whether the document is visible.
-- Call `web_page_begin()` on a repaint. Place each `web_page_control` in
-  document coordinates using a stable ID. Draw its `ui` counterpart at
-  the same position minus the scroll offset. A newline-delimited list of
-  choices creates a native select. An empty list creates a button. The
-  result is -1 for no event, 0 for a click or the new zero-based index.
-  Use `web_page_focus(id)` to paint keyboard focus.
-- Mirror headings, summaries and status with `web_page_text`. Finish with
-  `web_page_end(height, -1.0)` to preserve the scroll position or pass a
-  nonnegative destination. Unused controls are removed at that point.
-- `web_download_text(filename, mime, text)` starts a browser download.
-  The app supplies all file contents. For an example, see the dashboard's
-  [CSV formatter](../nscode/ns_relay/dashboard/src/format.ns).
+```html
+<canvas id="ns-canvas" role="application" data-ns-wasm="./{{wasm}}"
+        data-ns-ui-fonts="./{{ui_fonts}}" data-ns-reload="false"></canvas>
+```
+
+`{{ui_fonts}}` makes the packager copy the SDK MSDF atlases. This startup
+path requires WebGPU. A shell can display a loading or failure message
+using `body[data-loading]` and the canvas's `data-error` string.
+`data-ns-reload="false"` disables the loopback reload socket. Custom shells
+that call `boot()` themselves should omit `data-ns-wasm`.
+
+Use one `ui_controls {}` value per scrollable view. The [implementation](../lib/ui.ns)
+compiles into both native and Wasm programs. The [dashboard frame](../nscode/ns_relay/dashboard/src/main.ns)
+shows the call order.
+
+1. When the view and application are unchanged, `ui_controls_pending(ref c, v)`
+   reports input, held navigation keys and ongoing scroll animation.
+2. After `ui_begin_frame(r)`, call `ui_controls_begin(ref c, r, v, time_ms)`.
+   Supply control rectangles in document points. Subtract `c.page.offset`
+   when drawing document content. Register off-screen controls as well to
+   preserve keyboard order and automatic focus scrolling.
+3. `ui_control` accepts a stable string ID and an enabled flag. It activates
+   on a matching press and release or on keyboard activation. Use
+   `ui_button_face` for custom button content and `ui_checkbox` for a toggle.
+   `ui_dropdown` returns a selected index or -1. The open menu consumes
+   pointer and keyboard input before the document.
+4. Call `ui_controls_end(ref c, r, v, content_height)`. If `c.open` matches
+   `ui_control_id(id)`, pass that menu's labels to `ui_dropdown_draw` last.
+   Flush the UI and call `view_input_reset(v)`. Labels are only needed during
+   the draw. No hidden HTML controls are created.
+
+`web_page_visible()` tracks tab visibility. `web_download_text(filename,
+mime, text)` starts a browser download using application-provided bytes,
+as in the dashboard's [CSV formatter](../nscode/ns_relay/dashboard/src/format.ns).
 
 ## WebXR
 
@@ -267,9 +283,10 @@ the layout above and `ns-wasm.js` reads the fields at those offsets.
 
 Applications can select the built-in WebGPU backend with
 `boot(url, { webgpuUI: { fonts } })`. The flat UI renderer consumes the same
-`ui` commands and draws them in a single pass on a transparent WebGPU surface.
-The `fonts` object maps numeric `UI_FONT_*` values to
-`[metricsURL, atlasURL, optionalFaceName]` using the native MSDF atlas format.
+`ui` commands and draws them in a single pass. UI-only applications render
+directly on the main WebGPU surface. The `fonts` object maps numeric
+`UI_FONT_*` values to an `.nsfont` URL, a pair `[nsfontURL, faceName]`, or
+`[metricsURL, atlasURL, optionalFaceName]` for split assets.
 This backend supports flat rectangles, shapes, gradients, text, clipping and
 image atlases. Use the default backend for 3D panels and text arcs.
 
@@ -287,25 +304,16 @@ scene geometry in front of it does not hide it. `ui_panel_touch_update` tracks
 fingertips exactly as a native build does. Commands recorded between `ui_begin_overlay` and
 `ui_end_overlay` are drawn flat, as they are natively.
 
-A canvas has one context, so a `ui` project drives the application canvas in 2D
-mode. An application that imports `gpu` as well keeps WebGPU on that canvas and
-the middleware gives the ui module a transparent overlay canvas of its own,
-tracking the application canvas's box and backing-store size. The overlay takes
-no pointer events, so input still reaches the view through the canvas
-underneath, and `ui_flush` clears the overlay rather than painting over it: pass
-a clear colour with zero alpha and the scene below shows through wherever the
-chrome does not cover it.
+An application that imports `gpu` and `ui` keeps the scene on its WebGPU
+canvas. The middleware gives the UI a transparent overlay canvas that
+tracks the scene canvas's box and backing-store size. Input reaches the
+view underneath. Pass zero alpha to `ui_flush` to show the scene through
+the uncovered areas.
 
-Two differences from a native build are inherent to the browser and are worth
-designing around. Glyphs come from the page's font stack rather than the
-signed-distance-field atlas, so `ui_text_width` measures with that stack while
-the line box and cap-band metrics follow the shipped atlas ratios, keeping
-vertical placement in step; and a face load (`ui_load_font`,
-`ui_load_chinese_font`, and the rest) reports the same failure a native renderer
-reports for a missing atlas file, leaving text on the fallback face
-`ui_primary_font` selects. The declarations `lib/ui.ns` carries that no native
-library implements — themes, text views, dropdowns, toggles, lists, managed
-textures, recorded layers — have no browser backend either.
+The default Canvas 2D backend measures glyphs with the page's font stack
+and aligns text using the shipped atlas ratios. Its font loading calls
+report a missing atlas and leave text on the fallback face. WebGPU uses
+the MSDF metrics and textures supplied to `boot()`.
 
 ## World-space UI recording
 

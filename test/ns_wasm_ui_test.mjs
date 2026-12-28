@@ -282,7 +282,7 @@ Object.defineProperty(globalThis, 'document', { configurable: true, value: {
       getContext(kind) { return kind === '2d' ? context : null; } };
   },
 } });
-const padding = { paddingTop: '0px', paddingRight: '0px', paddingBottom: '0px', paddingLeft: '0px' };
+const padding = { getPropertyValue(key) { return this[key.slice('--ns-safe-'.length)] || '0px'; } };
 Object.defineProperty(globalThis, 'getComputedStyle', { configurable: true, value: () => padding });
 
 const runtime = new NSBrowserRuntime(canvas);
@@ -395,15 +395,15 @@ assert.equal(instance.exports.panel_touch_pressed(-1.2), 0, 'a held touch presse
 instance.exports.panel_clear();
 
 // A device safe area moves the content origin and shrinks the canvas.
-padding.paddingTop = '47px';
-padding.paddingBottom = '34px';
+padding.top = '47px';
+padding.bottom = '34px';
 runtime.syncView(runtime.activeView);
 assert.equal(instance.exports.canvas_width(), 480);
 assert.equal(instance.exports.surface_height(), 270);
 assert.equal(instance.exports.safe_left(), 0);
 assert.equal(instance.exports.surface_rect_y(), -47);
-padding.paddingTop = '0px';
-padding.paddingBottom = '0px';
+padding.top = '0px';
+padding.bottom = '0px';
 runtime.syncView(runtime.activeView);
 
 // Widgets read the pointer state out of the view record the middleware keeps.
@@ -531,7 +531,19 @@ gpuRuntime.device = {
 const gpuInstance = new WebAssembly.Instance(module, gpuRuntime.importsFor(module));
 gpuRuntime.instance = gpuInstance;
 gpuRuntime.memory = gpuInstance.exports.memory;
+const children = created.length;
+gpuRuntime.usesGPU = false;
 await gpuRuntime.initializeWebGPUUI({});
+assert.equal(gpuRuntime.uiCanvas, sceneCanvas, 'UI alone reuses the configured WebGPU surface');
+assert.equal(created.length, children, 'no overlay or safe area probe for UI-only rendering');
+const mixed = new NSBrowserRuntime(sceneCanvas);
+mixed.device = gpuRuntime.device;
+mixed.format = gpuRuntime.format;
+mixed.context = gpuContext;
+mixed.usesGPU = true;
+await mixed.initializeWebGPUUI({});
+assert.notEqual(mixed.uiCanvas, sceneCanvas);
+assert.equal(created.at(-1), mixed.uiCanvas, 'a GPU scene keeps its independent UI overlay');
 const gpuUI = gpuRuntime.ui('ui_renderer_create', [0]);
 gpuRuntime.ui('ui_fill_rect', [gpuUI, 2, 3, 20, 18, 0xff626262]);
 gpuRuntime.ui('ui_fill_round_rect', [gpuUI, 5, 8, 28, 22, 4, 0xff334455, 1]);
@@ -581,6 +593,11 @@ assert(gpuRuntime.uiGPU.fonts.get(0).glyphs.size > 50);
 assert(gpuRuntime.uiGPU.fonts.get(1).glyphs.size > 50);
 assert(gpuRuntime.uiGPU.fonts.get(0).glyphs.has(65));
 assert(gpuRuntime.uiGPU.fonts.get(1).glyphs.has(48));
+const mainFont = gpuRuntime.uiGPU.fonts.get(0);
+for (const c of '·–—、。，') {
+  const [, glyph] = gpuRuntime.uiGPU.glyph(mainFont, c);
+  assert(glyph && glyph !== mainFont.glyphs.get(63), 'missing punctuation ' + c);
+}
 
 fs.rmSync(root, { recursive: true, force: true });
 console.log('PASS: the ui module compiles to wasm and runs on the browser middleware (renderer, widgets, text metrics, selection).');

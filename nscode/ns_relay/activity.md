@@ -5,22 +5,33 @@ in. The [dashboard](dashboard/src/main.ns) runs Nanoscript compiled to
 WebAssembly and reads the same-origin [activity API](src/dashboard.ns).
 The relay handles indexing, pagination, sorting and compressed archives.
 The browser handles the view, queries, formatting and CSV generation.
+Use a WebGPU-enabled browser over HTTPS or localhost. WebAssembly and
+JavaScript must be enabled. A startup error appears if WebGPU is unavailable.
 
 ## Reading the dashboard
 
-- **实时概览** shows the running process. Rooms and members count live
+The dashboard starts in English on every load. Select **中文** at the
+top right for Chinese and **EN** to switch back. The language toggle
+preserves the current data, day, page, filters and scroll offset.
+Use Tab and Shift+Tab to focus controls. Enter and Space activate the
+focused control. Navigate an open menu with the arrow keys, Page Up,
+Page Down, Home and End. Escape closes the menu. The wheel, scrollbar
+and touch gestures scroll the active menu or the page inside the canvas.
+
+- **Overview** shows the running process. Rooms and members count live
   leases, including the 20-second reconnect window. TURN allocations are
   temporary. Byte, signaling and quota-drop counters reset on restart.
-- **流量与记录** uses UTC days. When today is empty, the initial view
-  selects the most recent populated day. Select 今天 to inspect today
+- **Activity** uses UTC days. When today is empty, the initial view
+  selects the most recent populated day. Select **Today** to inspect today
   explicitly. Click an hour or an anonymous room tag to narrow the event
-  list. Clear filters with 清除筛选. The chart always covers the selected
+  list. Clear filters with **Reset**. The chart always covers the selected
   day, including hours whose details have rotated out.
 - Choose 10, 25 or 50 events per page. Filter by event type or minimum
   bytes and sort by newest or largest. The visible live page refreshes
   every 15 seconds. Browsing earlier pages or past dates pauses refresh.
-  **导出本页** exports the current page as UTF-8 CSV with UTC timestamps
-  and exact byte counts. The file stays in the browser's download folder.
+  **Export CSV** saves the current page as UTF-8 CSV with UTC timestamps
+  and exact byte counts. Column names are stable. Event names follow the
+  display language. The download stays on the device.
 - A traffic row covers a sender's forwarded traffic during a UTC minute
   or until departure. The duration column is the age of the session at
   that event. Counts are forwarded packets for traffic rows and occurrences
@@ -54,6 +65,7 @@ From the repository root run
 bin/ns test nscode/ns_relay/dashboard
 bin/ns test --cpu nscode/ns_relay/dashboard
 bin/ns build nscode/ns_relay/dashboard
+bin/ns run --cpu tools/pack_relay_font.ns
 make check-mesh CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 ```
 
@@ -69,11 +81,13 @@ requests. It checks the [numeric response](dashboard/src/data.ns) in a
 second buffer before changing the displayed page. A failed request shows
 an error and disables export. A successful retry restores the table.
 The [controls](dashboard/src/controls.ns) and [chart](dashboard/src/chart.ns)
-use `ui`, `ui_widgets` and `ui_icons`. The shared [browser bindings](../../lib/web.ns)
-provide native keyboard focus, scrolling, select menus and downloads.
-Rendering requires JavaScript for the SDK host and WebAssembly for the
-application. Canvas 2D works without WebGPU. The browser sends no game
-traffic and opens no signaling connection.
+use [NS UI](../../lib/ui.ns) and `ui_icons`. The single WebGPU surface
+renders text from MSDF atlases. The SDK forwards raw input, visibility,
+fetches and file downloads. NS handles focus, control hit testing, dropdowns
+and touch scrolling. The page has no DOM controls or Canvas 2D fallback.
+The page label and keyboard navigation remain available, but screen readers
+cannot traverse individual canvas controls as native form elements.
+The browser sends no game traffic and opens no signaling connection.
 
 ## Querying a page
 

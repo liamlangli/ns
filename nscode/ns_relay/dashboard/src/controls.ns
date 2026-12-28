@@ -1,5 +1,8 @@
-// Layout is in document points. Only the renderer is offset by scrolling.
-// Native controls share the same rectangles for keyboard and touch input.
+// Controls and content share document coordinates. Only draw calls
+// subtract the scroll offset. The popup is drawn last in viewport space.
+let controls = ui_controls {}
+let switch_language = false
+
 lit WHITE = 0xffeeeeeeu
 lit TEXT = 0xffddddddu
 lit MUTED = 0xffaaaaaau
@@ -7,7 +10,6 @@ lit DIM = 0xff787878u
 lit BORDER = 0xff323232u
 lit HAIRLINE = 0xff272727u
 lit SURFACE = 0xff191919u
-lit HOVER = 0xff282828u
 lit NORMAL = 0xff94d361u
 lit BAD = 0xff7777ffu
 lit BUTTON_H = 32.0
@@ -82,63 +84,55 @@ fn icon(code: i32, cx: f64, cy: f64, px: f64, color: u32) {
 }
 
 fn hovered(x: f64, y: f64, w: f64, h: f64) bool {
-    let hit = ui_hit_region(widgets, x, y - scroll, w, h)
-    return hit.hovered
+    return ui_control_hover(ref controls, x, y, w, h)
 }
 
 fn ring(id: str, x: f64, y: f64, w: f64, h: f64) {
-    if web_page_focus(id) { outline(x - 2.0, y - 2.0, w + 4.0, h + 4.0, WHITE) }
+    ui_focus_ring(ref controls, canvas, id, ui_rect { x, y, w, h })
 }
 
 fn control_face(id: str, x: f64, y: f64, w: f64, enabled: bool) u32 {
-    let bg = SURFACE
-    let border = 0xff454545u
-    let ink = TEXT
-    if !enabled {
-        border = BORDER
-        ink = DIM
-    } else if hovered(x, y, w, BUTTON_H) {
-        bg = HOVER
-        border = DIM
-    }
-    if onscreen(y, BUTTON_H) {
-        ui_fill_round_rect(canvas, x, y - scroll, w, BUTTON_H, 3.0, bg, 0.0)
-        outline(x, y, w, BUTTON_H, border)
-        ring(id, x, y, w, BUTTON_H)
-    }
-    return ink
+    return ui_button_face(ref controls, canvas, id, ui_rect { x, y, w, BUTTON_H }, enabled)
 }
 
 fn button(id: str, title: str, code: i32, x: f64, y: f64, w: f64, enabled: bool) bool {
-    let clicked = web_page_control(id, title, "", -1, enabled, x, y, w, BUTTON_H)
-    if enabled && code < 0 {
-        ui_button(widgets, id, x, y - scroll, w, BUTTON_H, title, false)
-        ring(id, x, y, w, BUTTON_H)
-    } else {
-        let ink = control_face(id, x, y, w, enabled)
-        if code < 0 { centered(x + w * 0.5, y + 16.0, title, 13.0, ink, 0) }
-        if code >= 0 { icon(code, x + w * 0.5, y + 16.0, 18.0, ink) }
-    }
-    return clicked >= 0
+    let clicked = ui_control(ref controls, id, enabled, x, y, w, BUTTON_H)
+    let ink = control_face(id, x, y, w, enabled)
+    if code < 0 {
+        centered(x + w * 0.5, y + 16.0, title, fit(title, 13.0, w - 10.0, 0), ink, 0)
+    } else { icon(code, x + w * 0.5, y + 16.0, 18.0, ink) }
+    return clicked
 }
 
-fn options(titles: [str]) str {
-    let text = titles[0]
-    for i in 1 to titles.len { text += "\n" + titles[i] }
-    return text
-}
-
-fn picker(id: str, title: str, menu: str, value: str, index: i32, x: f64, y: f64, w: f64, enabled: bool) {
-    let selected = web_page_control(id, title, menu, index, enabled, x, y, w, BUTTON_H)
+fn picker(id: str, value: str, index: i32, count: i32, x: f64, y: f64, w: f64, enabled: bool) {
+    let width = 150.0 as f64
+    if id == "day" { width = 232.0 }
+    if id == "kind" { width = 198.0 }
+    let anchor = ui_rect { x, y, w, BUTTON_H }
+    let selected = ui_dropdown(ref controls, id, enabled, index, count, anchor, width)
     let ink = control_face(id, x, y, w, enabled)
     label(x + 10.0, y + 16.0, value, fit(value, 13.0, w - 31.0, 0), ink, 0)
-    icon(UI_ICON_CHEVRON_DOWN, x + w - 13.0, y + 16.0, 15.0, ink)
+    let arrow = UI_ICON_CHEVRON_DOWN
+    if controls.open == ui_control_id(id) { arrow = UI_ICON_CHEVRON_UP }
+    icon(arrow, x + w - 13.0, y + 16.0, 15.0, ink)
     if selected >= 0 && selected != index { change_filter(id, selected) }
 }
 
-fn heading(id: str, title: str, cy: f64) {
+fn draw_choices() {
+    let key = controls.open
+    let labels = [str](controls.items)
+    for i in 0 to labels.len {
+        if key == ui_control_id("day") { labels[i] = calendar_title(i) }
+        if key == ui_control_id("kind") { labels[i] = kind_title(i) }
+        if key == ui_control_id("min") { labels[i] = minimum_title(i) }
+        if key == ui_control_id("order") { labels[i] = order_title(i) }
+        if key == ui_control_id("size") { labels[i] = page_title(i) }
+    }
+    ui_dropdown_draw(ref controls, canvas, labels)
+}
+
+fn heading(title: str, cy: f64) {
     let px = 16.0 as f64
     if narrow { px = 15.0 }
-    web_page_text(id, title, 2)
     label(margin, cy, title, px, WHITE, 0)
 }

@@ -11,11 +11,11 @@ struct filters {
 }
 
 let selection = filters { day: -1, page: 1 }
-let kind_groups = ["全部事件", "全部转发", "断连与异常"]
-let minimum_titles = ["全部大小", "有流量", "≥ 1 KiB", "≥ 64 KiB", "≥ 1 MiB"]
+let kind_groups = ["All events", "All traffic", "Disconnects & errors"]
+let kind_groups_zh = ["全部事件", "全部转发", "断连与异常"]
+let minimum_titles = ["All sizes", "With traffic", "1 KiB+", "64 KiB+", "1 MiB+"]
 let minimum_values = [0, 1, 1024, 65536, 1048576]
-let order_titles = ["时间从新到旧", "流量从大到小"]
-let page_titles = ["每页 10 条", "每页 25 条", "每页 50 条"]
+
 let page_sizes = [10, 25, 50]
 let buffers = [new_snapshot(), new_snapshot()]
 let front = 0
@@ -50,8 +50,24 @@ fn kind_code(index: i32) i32 {
 }
 
 fn kind_title(index: i32) str {
-    if index < 3 { return kind_groups[index] }
-    return event_titles[index - 2]
+    if index < 3 { return tr(kind_groups[index], kind_groups_zh[index]) }
+    return event_title(index - 2)
+}
+
+fn minimum_title(index: i32) str {
+    if index == 0 { return tr("All sizes", "全部大小") }
+    if index == 1 { return tr("With traffic", "有流量") }
+    return minimum_titles[index]
+}
+
+fn order_title(index: i32) str {
+    if index == 0 { return tr("Newest first", "时间从新到旧") }
+    return tr("Largest first", "流量从大到小")
+}
+
+fn page_title(index: i32) str {
+    let n = page_sizes[index]
+    return tr(`{n} / page`, `每页 {n} 条`)
 }
 
 fn fetch_page(day: i32) {

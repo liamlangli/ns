@@ -8,14 +8,16 @@ use http
 
 // Project tests replace the browser entry point. No canvas is needed here.
 let canvas: ref ui_renderer = nil
-let widgets: ref ui_widgets = nil
 let icons = 0
 
 fn check_format() {
     assert date_for(0) == "1970-01-01"
     assert date_for(11016) == "2000-02-29"
     assert date_for(47541) == "2100-03-01"
+    assert duration(90061) == "1d 01:01:01"
+    chinese = true
     assert duration(90061) == "1 天 01:01:01"
+    chinese = false
     assert tag(0) == "—" && tag(1) == "000001"
     assert tag(2147483647) == "ZIK0ZJ"
     assert bytes(0) == "0 B" && bytes(1023) == "1023 B"
@@ -53,7 +55,7 @@ fn check_records() {
     assert s.sum_game == 276 && s.sum_turn == 240 && s.peak == 33
     let file = csv(ref s)
     assert substr(file, 3, 3) == "utc"
-    let expected = "2026-12-28T23:59:59Z,游戏中继,UDP,000001,ZIK0ZJ,95,2,1027"
+    let expected = "2026-12-28T23:59:59Z,Game relay,UDP,000001,ZIK0ZJ,95,2,1027"
     assert substr(file, file.len - expected.len, expected.len) == expected
     assert !read_snapshot(ref s, good + "x")
     assert !read_snapshot(ref s, substr(good, 0, good.len - 1))

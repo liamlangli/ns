@@ -1,4 +1,9 @@
-let guide = [
+let guide_en = [
+    "Traffic, signaling and rate limits are counted since the last start. Rooms and peers reflect active leases, including a 20-second reconnect window.",
+    "Game and TURN traffic count forwarded bytes separately. TURN includes connectivity checks. Direct traffic never reaches the relay. Traffic, signaling and rejections are grouped by UTC minute. Leaving a room also records pending traffic. Prior totals are excluded from the hourly chart.",
+    "Select a room ID to see its events or a bar to filter by hour. Auto refresh pauses on older pages and dates. Room and session IDs are random. Logs contain no IP addresses, real room codes, credentials or game data."
+]
+let guide_zh = [
     "概览中的流量、信令和丢弃从本次进程启动时累计。房间与成员按有效租约统计，断线后有 20 秒重连期。",
     "游戏中继和 TURN 分别计量成功转发的字节。TURN 含连接检查。直连流量对服务器不可见。按 UTC 分钟汇总转发、信令和拒绝，成员离开时也会结算转发。升级前仅有累计值，单列展示，不计入小时图。",
     "点击匿名房间可查看同房间事件，点击柱形图可筛选小时。翻页和查看往日记录时自动刷新暂停。房间标识与会话标识均随机生成。记录不包含 IP、真实房间码、临时凭证或游戏内容。"
@@ -6,24 +11,23 @@ let guide = [
 
 fn storage_hint() str {
     let snapshot = ref buffers[front]
-    if !has_data() { return "归档状态待获取" }
-    if snapshot.storage == 0 { return "仅内存记录" }
-    if snapshot.storage == 2 { return "归档异常，请检查服务日志" }
+    if !has_data() { return tr("Checking archive", "归档状态待获取") }
+    if snapshot.storage == 0 { return tr("In memory only", "仅内存记录") }
+    if snapshot.storage == 2 { return tr("Archive error. Check server logs.", "归档异常，请检查服务日志") }
     let day = ref snapshot.days[snapshot.days[0].day - snapshot.day]
-    return "当日压缩归档 " + bytes(day.size)
+    return tr("Compressed archive ", "当日压缩归档 ") + bytes(day.size)
 }
 
 fn footer(y: f64) f64 {
     let snapshot = ref buffers[front]
     let text = storage_hint()
-    let hint = "保留 30 天 · 每天最多 4,096 条"
-    if has_data() { hint = "保留 30 天 · 每天最多 " + grouped(snapshot.limit as i64) + " 条" }
-    web_page_text("storage", text, 0)
-    web_page_text("retention", hint, 0)
+    let limit = grouped(snapshot.limit as i64)
+    if !has_data() { limit = "4,096" }
+    let hint = tr(`30 days · Up to {limit} events per day`, `保留 30 天 · 每天最多 {limit} 条`)
     let color = MUTED
     if snapshot.storage == 2 { color = BAD }
     label(margin, y + 25.0, text, 12.0, color, 0)
-    let x = edge - 98.0
+    let x = edge - 144.0
     let cy = y + 25.0
     if compact {
         x = margin
@@ -38,24 +42,21 @@ fn footer(y: f64) f64 {
         label(start + 12.0, y + 25.0, "/", 12.0, DIM, 0)
         label(start + 28.0, y + 25.0, hint, 12.0, MUTED, 0)
     }
-    let state = 0
-    if show_help { state = 1 }
-    if web_page_control("help", "如何阅读记录", "", state, true, x, cy - 16.0, 98.0, BUTTON_H) >= 0 {
+    if ui_control(ref controls, "help", true, x, cy - 16.0, 144.0, BUTTON_H) {
         show_help = !show_help
         dirty = true
     }
     let code = UI_ICON_CHEVRON_RIGHT
     if show_help { code = UI_ICON_CHEVRON_DOWN }
     icon(code, x + 8.0, cy, 15.0, MUTED)
-    ring("help", x, cy - 12.0, 98.0, 24.0)
+    ring("help", x, cy - 12.0, 144.0, 24.0)
     let ink = MUTED
-    if hovered(x, cy - 16.0, 98.0, BUTTON_H) { ink = WHITE }
-    label(x + 20.0, cy, "如何阅读记录", 12.0, ink, 0)
+    if hovered(x, cy - 16.0, 144.0, BUTTON_H) { ink = WHITE }
+    label(x + 20.0, cy, tr("Reading the log", "如何阅读记录"), 12.0, ink, 0)
     let bottom = cy + 20.0
     if show_help {
-        for i in 0 to guide.len {
-            web_page_text(`guide-{i}`, guide[i], 0)
-            bottom += ui_draw_text_wrapped(canvas, margin, bottom - scroll, span, guide[i], 13.0, MUTED, 0) + 10.0
+        for i in 0 to guide_en.len {
+            bottom += ui_draw_text_wrapped(canvas, margin, bottom - scroll, span, tr(guide_en[i], guide_zh[i]), 13.0, MUTED, 0) + 10.0
         }
     }
     return bottom + 16.0

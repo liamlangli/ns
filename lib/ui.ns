@@ -9,11 +9,9 @@ use gpu
 // immediate-mode widget layer (buttons, sliders, colour pickers) drawn through
 // that renderer, and the palette helpers the renderer needs.
 //
-// Like the other native lib modules the interface is the FFI-safe subset:
-// scalars, `str`, `ref` pointers, arrays and small flat structs. The renderer
-// and widget layers are opaque handles (`struct { handle: any }`); everything
-// is driven through the `ref fn` entry points below, mirroring the method
-// surface of the TypeScript builder one-to-one.
+// The renderer and widget layers are opaque handles. The ref functions
+// below use the host ABI. Scrollable controls and keyboard navigation are
+// implemented here in NS and use the same view input on every platform.
 //
 // Geometry (x/y/w/h, radii, thickness, font sizes) is given in physical
 // pixels as `f64`. Colours are packed `0xAABBGGRR` values held in a `u32`.
@@ -561,28 +559,16 @@ ref fn ui_widgets_begin_frame(w: ref ui_widgets, theme: ref ui_theme, input: ref
 ref fn ui_widgets_begin_view(w: ref ui_widgets, theme: ref ui_theme, v: ref view, gizmo_manipulating: bool)
 ref fn ui_widgets_end_frame(w: ref ui_widgets)
 
-// A section header; returns the y just below it.
-
 // Push button; returns true on the frame it is clicked.
 ref fn ui_button(w: ref ui_widgets, id: str, x: f64, y: f64, width: f64, height: f64, label: str, active: bool) bool
-
-// Checkbox-style toggle; returns the (possibly flipped) value.
 
 // Horizontal slider; returns the (possibly dragged) value.
 ref fn ui_slider(w: ref ui_widgets, id: str, x: f64, y: f64, width: f64, height: f64, value: f64, min: f64, max: f64, show_value: bool) f64
 ref fn ui_slider_rect(w: ref ui_widgets, id: str, rect: ref ui_rect, value: f64, min: f64, max: f64) f64
 ref fn ui_slider_id(w: ref ui_widgets, id: i32, rect: ref ui_rect, value: f64, min: f64, max: f64) f64
 
-// Scrollable selection list; returns the selected index.
-
-// Popup dropdown; returns the selected index.
-
-// Standalone scrollbar driving `scroll` for `content_h` of content.
-
 // Generic hit-test region (hover + pressed this frame).
 ref fn ui_hit_region(w: ref ui_widgets, x: f64, y: f64, width: f64, height: f64) ui_hit
-
-// Apply wheel scrolling for a hovered scroll area.
 
 // Frame input queries.
 ref fn ui_is_escape_pressed(w: ref ui_widgets) bool
@@ -645,3 +631,457 @@ ref fn ui_pack_rgba_floats(r: f64, g: f64, b: f64, a: f64) u32
 
 // Internal FFI for ui_atlas_mask. Pass the full array length.
 ref fn ui_atlas_mask_raw(r: ref ui_renderer, alpha: [u8], count: i32, width: i32, height: i32) i32
+
+// ---- scrollable controls --------------------------------------------------
+// These are ordinary NS functions on every target. Keep one ui_controls
+// value per view. All control rectangles use document points. Draw content
+// at y - page.offset, and draw the dropdown last, in viewport points.
+struct ui_scroll {
+    offset: f64,
+    limit: f64,
+    height: f64,
+    velocity: f64
+}
+
+fn ui_scroll_to(s: ref ui_scroll, offset: f64) {
+    s.velocity = 0.0
+    s.offset = offset
+    if offset < 0.0 { s.offset = 0.0 }
+    if offset > s.limit { s.offset = s.limit }
+}
+
+fn ui_scroll_resize(s: ref ui_scroll, height: f64, content: f64) {
+    s.height = height
+    s.limit = content - height
+    if s.limit < 0.0 { s.limit = 0.0 }
+    if s.offset > s.limit { ui_scroll_to(s, s.limit) }
+}
+
+fn ui_scroll_reveal(s: ref ui_scroll, y: f64, h: f64) {
+    if y < s.offset { ui_scroll_to(s, y) } else if y + h > s.offset + s.height {
+        ui_scroll_to(s, y + h - s.height)
+    }
+}
+
+fn ui_scroll_thumb(s: ref ui_scroll) f64 {
+    if s.height <= 0.0 { return 0.0 }
+    let h = s.height * s.height / (s.height + s.limit)
+    if h < 26.0 { h = 26.0 }
+    if h > s.height { h = s.height }
+    return h
+}
+
+fn ui_scrollbar(r: ref ui_renderer, s: ref ui_scroll, right: f64, top: f64, hot: bool) {
+    if s.limit <= 0.0 { return }
+    let h = ui_scroll_thumb(s)
+    let y = top + s.offset * (s.height - h) / s.limit
+    let rgba = 0xff555555u
+    if hot { rgba = 0xffaaaaaau }
+    ui_fill_round_rect(r, right - 8.0, y + 2.0, 5.0, h - 4.0, 2.5, rgba, 0.0)
+}
+
+// A dropdown captures navigation and scrolling. Its labels only need to
+// live through the draw call. The UI never retains a frame's string storage.
+struct ui_controls {
+    page: ui_scroll,
+    menu: ui_scroll,
+    popup: ui_rect,
+    width: f64,
+    height: f64,
+    last_ms: f64,
+    redraw: bool,
+    cursor: i32,
+    focus: u32,
+    focus_at: i32,
+    count: i32,
+    tab_to: i32,
+    keyboard: bool,
+    activate: bool,
+    repeat: view_key_repeat,
+    open: u32,
+    items: i32,
+    current: i32,
+    highlight: i32,
+    chosen: u32,
+    x: f64,
+    y: f64,
+    start_x: f64,
+    start_y: f64,
+    last_y: f64,
+    last_move: f64,
+    pointer: i32,
+    touch: bool,
+    drag: i32,
+    tap: bool
+}
+
+lit UI_ROW_HEIGHT = 32.0 as f64
+lit UI_PRESS = 1
+lit UI_PAN = 2
+lit UI_THUMB = 3
+
+// Match the widget IDs used by the renderer.
+fn ui_control_id(id: str) u32 {
+    let key = 2166136261u
+    for i in 0 to id.len { key = (key ^ (id[i] as u32)) * 16777619u }
+    if key == 0u { return 1u }
+    return key
+}
+
+fn ui_inside(x: f64, y: f64, box: ui_rect) bool {
+    return x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h
+}
+
+fn ui_dropdown_pick(c: ref ui_controls, index: i32) {
+    if index >= 0 && index < c.items {
+        c.chosen = c.open
+        c.highlight = index
+    }
+    c.open = 0u
+    c.drag = 0
+    c.menu.velocity = 0.0
+}
+
+fn ui_dropdown_move(c: ref ui_controls, index: i32) {
+    c.highlight = index
+    if index < 0 { c.highlight = 0 }
+    if index >= c.items { c.highlight = c.items - 1 }
+    ui_scroll_reveal(ref c.menu, c.highlight as f64 * UI_ROW_HEIGHT, UI_ROW_HEIGHT)
+}
+
+fn ui_controls_keys(c: ref ui_controls, v: ref view, now: f64) {
+    let tab = view_take_key_press(v, 258)
+    if tab >= 0 && c.count > 0 {
+        ui_dropdown_pick(c, -1)
+        c.keyboard = true
+        c.tab_to = c.focus_at + 1
+        if (tab & 1) != 0 { c.tab_to = c.focus_at - 1 }
+        if c.tab_to < 1 { c.tab_to = c.count }
+        if c.tab_to > c.count { c.tab_to = 1 }
+    }
+    if view_take_key_press(v, 256) >= 0 {
+        if c.open != 0u { ui_dropdown_pick(c, -1) } else { c.focus = 0u }
+    }
+    if view_take_key_press(v, 257) >= 0 || view_take_key_press(v, 32) >= 0 {
+        c.keyboard = true
+        if c.open != 0u { ui_dropdown_pick(c, c.highlight) } else { c.activate = true }
+    }
+    let step = 0
+    let owner = c.open as i32
+    if view_take_key_repeat(v, ref c.repeat, 264, owner, now) >= 0 { step = 1 }
+    if view_take_key_repeat(v, ref c.repeat, 265, owner, now) >= 0 { step = -1 }
+    let rows = ((c.page.height - 32.0) / UI_ROW_HEIGHT) as i32
+    if c.open != 0u { rows = (c.menu.height / UI_ROW_HEIGHT) as i32 }
+    if rows < 1 { rows = 1 }
+    if view_take_key_repeat(v, ref c.repeat, 266, owner, now) >= 0 { step = -rows }
+    if view_take_key_repeat(v, ref c.repeat, 267, owner, now) >= 0 { step = rows }
+    view_key_repeat_end(ref c.repeat)
+    let home = view_take_key_press(v, 268) >= 0
+    let end = view_take_key_press(v, 269) >= 0
+    if step == 0 && !home && !end { return }
+    if c.open != 0u {
+        c.keyboard = true
+        if home { step = -c.items }
+        if end { step = c.items }
+        ui_dropdown_move(c, c.highlight + step)
+    } else {
+        let top = c.page.offset + step as f64 * UI_ROW_HEIGHT
+        if home { top = 0.0 }
+        if end { top = c.page.limit }
+        ui_scroll_to(ref c.page, top)
+    }
+}
+
+fn ui_pointer_begin(c: ref ui_controls, s: ref ui_scroll, box: ui_rect, e: ref view_input_event, ms: f64) {
+    c.tap = false
+    c.keyboard = false
+    if !ui_inside(c.x, c.y, box) {
+        if c.open != 0u { ui_dropdown_pick(c, -1) }
+        return
+    }
+    c.pointer = e.pointer_id
+    c.touch = e.device != VIEW_INPUT_DEVICE_MOUSE
+    c.start_x = c.x
+    c.start_y = c.y
+    c.last_y = c.y
+    c.last_move = ms
+    c.drag = UI_PRESS
+    s.velocity = 0.0
+    if s.limit > 0.0 && c.x >= box.x + box.w - 11.0 {
+        c.drag = UI_THUMB
+        let travel = s.height - ui_scroll_thumb(s)
+        if travel <= 0.0 { return }
+        let y = c.y - box.y
+        let top = s.offset * travel / s.limit
+        if y < top || y > top + ui_scroll_thumb(s) {
+            ui_scroll_to(s, (y - ui_scroll_thumb(s) * 0.5) * s.limit / travel)
+        }
+    }
+}
+
+fn ui_pointer_move(c: ref ui_controls, s: ref ui_scroll, ms: f64) {
+    let delta = c.last_y - c.y
+    let dx = c.x - c.start_x
+    let dy = c.y - c.start_y
+    if c.drag == UI_PRESS && dx * dx + dy * dy > 36.0 {
+        if !c.touch { c.drag = 0 } else { c.drag = UI_PAN }
+    }
+    if c.drag == UI_THUMB {
+        let travel = s.height - ui_scroll_thumb(s)
+        if travel > 0.0 { ui_scroll_to(s, s.offset - delta * s.limit / travel) }
+    }
+    if c.drag == UI_PAN && delta != 0.0 {
+        let dt = ms - c.last_move
+        if dt < 8.0 { dt = 8.0 }
+        let speed = 0.4 * s.velocity + 0.6 * delta / dt
+        ui_scroll_to(s, s.offset + delta)
+        if speed > 3.0 { speed = 3.0 }
+        if speed < -3.0 { speed = -3.0 }
+        s.velocity = speed
+    }
+    c.last_y = c.y
+    c.last_move = ms
+}
+
+fn ui_controls_pointer(c: ref ui_controls, s: ref ui_scroll, box: ui_rect, e: ref view_input_event, ms: f64) {
+    if e.phase == VIEW_INPUT_PHASE_BEGAN {
+        ui_pointer_begin(c, s, box, e, ms)
+        return
+    }
+    if c.drag == 0 { return }
+    if e.phase == VIEW_INPUT_PHASE_MOVED {
+        ui_pointer_move(c, s, ms)
+        return
+    }
+    if e.phase == VIEW_INPUT_PHASE_CANCELLED || e.phase == VIEW_INPUT_PHASE_ENDED {
+        if e.phase == VIEW_INPUT_PHASE_CANCELLED || ms - c.last_move > 80.0 { s.velocity = 0.0 }
+        c.tap = c.drag == UI_PRESS && e.phase == VIEW_INPUT_PHASE_ENDED
+        c.drag = 0
+        if c.tap && c.open != 0u {
+            c.tap = false
+            let row = ((c.y - box.y + s.offset) / UI_ROW_HEIGHT) as i32
+            let start = ((c.start_y - box.y + s.offset) / UI_ROW_HEIGHT) as i32
+            if ui_inside(c.x, c.y, box) && row == start { ui_dropdown_pick(c, row) }
+        }
+    }
+}
+
+fn ui_scroll_tick(s: ref ui_scroll, dt: f64, wheel: f64) {
+    if wheel != 0.0 { ui_scroll_to(s, s.offset - wheel) }
+    if s.velocity == 0.0 { return }
+    if dt > 50.0 { dt = 50.0 }
+    let v = s.velocity
+    ui_scroll_to(s, s.offset + v * dt)
+    if s.offset > 0.0 && s.offset < s.limit && (v > 0.02 || v < -0.02) {
+        s.velocity = v / (1.0 + dt * 0.008)
+    }
+}
+
+fn ui_controls_pending(c: ref ui_controls, v: ref view) bool {
+    return c.redraw || c.page.velocity != 0.0 || c.menu.velocity != 0.0 ||
+        c.repeat.key > 0 || view_input_pending(v)
+}
+
+fn ui_controls_begin(c: ref ui_controls, r: ref ui_renderer, v: ref view, ms: f64) {
+    c.width = ui_canvas_width(r) as f64
+    c.height = ui_canvas_height(r) as f64
+    c.redraw = false
+    c.cursor = VIEW_CURSOR_ARROW
+    c.activate = false
+    c.tap = false
+    c.chosen = 0u
+    c.tab_to = 0
+    let dt = ms - c.last_ms
+    c.last_ms = ms
+    if c.drag == 0 {
+        if c.open == 0u { ui_scroll_tick(ref c.page, dt, v.scroll_y) } else {
+            ui_scroll_tick(ref c.menu, dt, v.scroll_y)
+        }
+    }
+    ui_controls_keys(c, v, ms / 1000.0)
+    c.count = 0
+    c.focus_at = 0
+    let box = ui_rect { 0.0, 0.0, c.width, c.height }
+    for i in 0 to view_input_count(v) {
+        let e = view_input_at(v, i)
+        if c.drag != 0 && e.pointer_id != c.pointer { continue }
+        c.x = ui_content_x(r, e.x)
+        c.y = ui_content_y(r, e.y)
+        if e.phase == VIEW_INPUT_PHASE_HOVER {
+            c.touch = false
+            if c.open != 0u { c.keyboard = false }
+        }
+        if c.open == 0u {
+            ui_controls_pointer(c, ref c.page, box, e, ms)
+        } else {
+            ui_controls_pointer(c, ref c.menu, c.popup, e, ms)
+        }
+    }
+}
+
+fn ui_control_hover(c: ref ui_controls, x: f64, y: f64, w: f64, h: f64) bool {
+    if c.open != 0u || c.drag == UI_THUMB || c.drag == UI_PAN || (c.touch && c.drag == 0) { return false }
+    return ui_inside(c.x, c.y + c.page.offset, ui_rect { x, y, w, h })
+}
+
+fn ui_control_focused(c: ref ui_controls, id: str) bool {
+    return c.keyboard && c.focus == ui_control_id(id)
+}
+
+// Register even off-screen controls so Tab can reveal them. Activate on
+// release only if the press also landed inside the same rectangle.
+fn ui_control(c: ref ui_controls, id: str, enabled: bool, x: f64, y: f64, w: f64, h: f64) bool {
+    if !enabled { return false }
+    c.count += 1
+    let key = ui_control_id(id)
+    if c.tab_to == c.count {
+        c.focus = key
+        c.tab_to = 0
+        let before = c.page.offset
+        ui_scroll_reveal(ref c.page, y - 5.0, h + 10.0)
+        if c.page.offset != before { c.redraw = true }
+    }
+    if c.focus == key { c.focus_at = c.count }
+    if c.open != 0u { return false }
+    if ui_control_hover(c, x, y, w, h) { c.cursor = VIEW_CURSOR_POINTER }
+    if c.activate && c.focus == key { return true }
+    if !c.tap { return false }
+    let box = ui_rect { x, y - c.page.offset, w, h }
+    if !ui_inside(c.x, c.y, box) || !ui_inside(c.start_x, c.start_y, box) { return false }
+    c.tap = false
+    c.focus = key
+    c.focus_at = c.count
+    return true
+}
+
+fn ui_controls_end(c: ref ui_controls, r: ref ui_renderer, v: ref view, content: f64) {
+    let before = c.page.offset
+    ui_scroll_resize(ref c.page, c.height, content)
+    if c.page.offset != before { c.redraw = true }
+    if c.focus_at == 0 {
+        c.focus = 0u
+        if c.open != 0u { ui_dropdown_pick(c, -1) }
+    }
+    let hot = c.open == 0u && (c.drag == UI_THUMB || c.x > c.width - 11.0)
+    ui_scrollbar(r, ref c.page, c.width, 0.0, hot)
+    if c.open != 0u && ui_inside(c.x, c.y, c.popup) { c.cursor = VIEW_CURSOR_POINTER }
+    view_set_cursor(v, c.cursor)
+}
+
+fn ui_focus_ring(c: ref ui_controls, r: ref ui_renderer, id: str, box: ui_rect) {
+    if !ui_control_focused(c, id) { return }
+    let y = box.y - c.page.offset
+    ui_stroke_round_rect(r, box.x - 1.5, y - 1.5, box.w + 3.0, box.h + 3.0, 3.0, 1.0, 0xffeeeeeeu, 0.0)
+}
+
+// A common face for text buttons, icon buttons and pickers. Return the
+// foreground colour so applications can draw their own caption or icon.
+fn ui_button_face(c: ref ui_controls, r: ref ui_renderer, id: str, box: ui_rect, enabled: bool) u32 {
+    let bg = 0xff191919u
+    let border = 0xff454545u
+    let ink = 0xffddddddu
+    if !enabled {
+        border = 0xff323232u
+        ink = 0xff787878u
+    } else if ui_control_hover(c, box.x, box.y, box.w, box.h) {
+        bg = 0xff282828u
+        border = 0xff787878u
+    }
+    let y = box.y - c.page.offset
+    if y + box.h >= 0.0 && y < c.height {
+        ui_fill_round_rect(r, box.x, y, box.w, box.h, 3.0, bg, 0.0)
+        ui_stroke_round_rect(r, box.x + 0.5, y + 0.5, box.w - 1.0, box.h - 1.0, 3.0, 1.0, border, 0.0)
+        ui_focus_ring(c, r, id, box)
+    }
+    return ink
+}
+
+fn ui_check_mark(r: ref ui_renderer, x: f64, y: f64, rgba: u32) {
+    ui_stroke_line(r, x - 5.0, y, x - 1.0, y + 4.0, 1.5, rgba, 0.0)
+    ui_stroke_line(r, x - 1.0, y + 4.0, x + 5.0, y - 4.0, 1.5, rgba, 0.0)
+}
+
+fn ui_checkbox(c: ref ui_controls, r: ref ui_renderer, id: str, box: ui_rect, title: str, checked: bool) bool {
+    let value = checked
+    if ui_control(c, id, true, box.x, box.y, box.w, box.h) { value = !value }
+    let y = box.y - c.page.offset
+    if y + box.h < 0.0 || y >= c.height { return value }
+    let cy = y + box.h * 0.5
+    if value {
+        ui_fill_rect(r, box.x, cy - 6.0, 13.0, 13.0, 0xffddddddu, 0.0)
+        ui_check_mark(r, box.x + 6.5, cy + 0.5, 0xff191919u)
+    } else {
+        ui_stroke_round_rect(r, box.x + 0.5, cy - 5.5, 12.0, 12.0, 3.0, 1.0, 0xff787878u, 0.0)
+    }
+    let ink = 0xffaaaaaau
+    if ui_control_hover(c, box.x, box.y, box.w, box.h) { ink = 0xffeeeeeeu }
+    let baseline = ui_text_v_center_y(r, y, box.h, 12.0, UI_FONT_MAIN)
+    ui_draw_text(r, box.x + 19.0, baseline, title, 12.0, ink, UI_FONT_MAIN)
+    ui_focus_ring(c, r, id, box)
+    return value
+}
+
+// Open above or below the anchor, keeping the selected row visible. A
+// negative result means there was no selection this frame.
+fn ui_dropdown(c: ref ui_controls, id: str, enabled: bool, index: i32, count: i32, anchor: ui_rect, width: f64) i32 {
+    let key = ui_control_id(id)
+    let start = ui_control(c, id, enabled, anchor.x, anchor.y, anchor.w, anchor.h)
+    if !enabled || count <= 0 { return -1 }
+    if c.chosen == key && c.highlight < count { return c.highlight }
+    if start {
+        c.open = key
+        c.menu = ui_scroll {}
+        c.page.velocity = 0.0
+    }
+    if c.open != key { return -1 }
+    c.items = count
+    c.current = index
+    let top = anchor.y - c.page.offset
+    let below = top + anchor.h + 6.0
+    let space = c.height - below - 8.0
+    let h = UI_ROW_HEIGHT * count as f64
+    if h > 8.0 * UI_ROW_HEIGHT { h = 8.0 * UI_ROW_HEIGHT }
+    let above = space < h && top - 14.0 > space
+    if above { space = top - 14.0 }
+    if h > space { h = space }
+    if h < UI_ROW_HEIGHT { h = UI_ROW_HEIGHT }
+    let w = width
+    if w < anchor.w { w = anchor.w }
+    if w > c.width - 16.0 { w = c.width - 16.0 }
+    let x = anchor.x
+    if x + w > c.width - 8.0 { x = c.width - 8.0 - w }
+    let y = below
+    if above { y = top - 6.0 - h }
+    if y + h > c.height - 8.0 { y = c.height - 8.0 - h }
+    if y < 8.0 { y = 8.0 }
+    c.popup = ui_rect { x, y, w, h }
+    ui_scroll_resize(ref c.menu, h, count as f64 * UI_ROW_HEIGHT)
+    if start { ui_dropdown_move(c, index) }
+    return -1
+}
+
+fn ui_dropdown_draw(c: ref ui_controls, r: ref ui_renderer, labels: [str]) {
+    if c.open == 0u { return }
+    let b = c.popup
+    ui_fill_round_rect(r, b.x - 4.0, b.y - 2.0, b.w + 8.0, b.h + 9.0, 5.0, 0x73000000u, 0.0)
+    ui_fill_round_rect(r, b.x - 2.0, b.y - 3.0, b.w + 4.0, b.h + 6.0, 4.0, 0xff202020u, 0.0)
+    ui_stroke_round_rect(r, b.x - 2.0, b.y - 3.0, b.w + 4.0, b.h + 6.0, 4.0, 1.0, 0xff555555u, 0.0)
+    ui_push_clip(r, b.x, b.y, b.w, b.h)
+    let over = ui_inside(c.x, c.y, b) && !c.touch
+    let hover = ((c.y - b.y + c.menu.offset) / UI_ROW_HEIGHT) as i32
+    let first = (c.menu.offset / UI_ROW_HEIGHT) as i32
+    for i in first to labels.len {
+        let y = b.y + i as f64 * UI_ROW_HEIGHT - c.menu.offset
+        if y >= b.y + b.h { break }
+        if (c.keyboard && i == c.highlight) || (!c.keyboard && over && i == hover) {
+            ui_fill_round_rect(r, b.x + 1.0, y, b.w - 2.0, UI_ROW_HEIGHT, 3.0, 0xff393939u, 0.0)
+        }
+        if i == c.current {
+            ui_check_mark(r, b.x + 11.5, y + 16.0, 0xffeeeeeeu)
+        }
+        let baseline = ui_text_v_center_y(r, y, UI_ROW_HEIGHT, 13.0, UI_FONT_MAIN)
+        ui_draw_text(r, b.x + 23.0, baseline, labels[i], 13.0, 0xffeeeeeeu, UI_FONT_MAIN)
+    }
+    ui_scrollbar(r, ref c.menu, b.x + b.w, b.y, over)
+    ui_pop_clip(r)
+}

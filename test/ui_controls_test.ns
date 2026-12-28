@@ -1,0 +1,77 @@
+use ui
+use view
+
+// No native view or GPU is required. Exercise the same NS state transitions
+// that the browser drives through view_input_at and keyboard events.
+fn scroll_bounds() {
+    let s = ui_scroll {}
+    ui_scroll_resize(ref s, 200.0, 1000.0)
+    assert s.limit == 800.0 && ui_scroll_thumb(ref s) == 40.0
+    ui_scroll_tick(ref s, 16.0, -90.0)
+    assert s.offset == 90.0
+    ui_scroll_reveal(ref s, 340.0, 30.0)
+    assert s.offset == 170.0
+    ui_scroll_reveal(ref s, 10.0, 20.0)
+    assert s.offset == 10.0
+    ui_scroll_to(ref s, 1100.0)
+    assert s.offset == 800.0
+    s.velocity = 1.5
+    ui_scroll_tick(ref s, 16.0, 0.0)
+    assert s.velocity == 0.0 && s.offset == 800.0
+    ui_scroll_resize(ref s, 200.0, 80.0)
+    assert s.offset == 0.0 && s.limit == 0.0
+}
+
+fn captured_pointer() {
+    let c = ui_controls { x: 35.0, y: 88.0 }
+    let box = ui_rect { 0.0, 0.0, 180.0, 100.0 }
+    ui_scroll_resize(ref c.page, 100.0, 620.0)
+    let e = view_input_event { phase: VIEW_INPUT_PHASE_BEGAN, device: VIEW_INPUT_DEVICE_TOUCH }
+    ui_controls_pointer(ref c, ref c.page, box, ref e, 0.0)
+    c.y = 46.0
+    e.phase = VIEW_INPUT_PHASE_MOVED
+    ui_controls_pointer(ref c, ref c.page, box, ref e, 20.0)
+    assert c.page.offset == 42.0 && c.page.velocity > 0.0
+    e.phase = VIEW_INPUT_PHASE_ENDED
+    ui_controls_pointer(ref c, ref c.page, box, ref e, 30.0)
+    assert !c.tap && c.drag == 0
+    ui_scroll_tick(ref c.page, 16.0, 0.0)
+    assert c.page.offset > 42.0
+    e.phase = VIEW_INPUT_PHASE_BEGAN
+    ui_controls_pointer(ref c, ref c.page, box, ref e, 50.0)
+    assert c.page.velocity == 0.0
+    e.phase = VIEW_INPUT_PHASE_CANCELLED
+    ui_controls_pointer(ref c, ref c.page, box, ref e, 60.0)
+    assert !c.tap
+    e.phase = VIEW_INPUT_PHASE_BEGAN
+    ui_controls_pointer(ref c, ref c.page, box, ref e, 70.0)
+    e.phase = VIEW_INPUT_PHASE_ENDED
+    ui_controls_pointer(ref c, ref c.page, box, ref e, 80.0)
+    assert !ui_control(ref c, "disabled", false, 0.0, c.page.offset, 180.0, 100.0)
+    assert ui_control(ref c, "button", true, 0.0, c.page.offset, 180.0, 100.0)
+    assert !ui_control(ref c, "behind", true, 0.0, c.page.offset, 180.0, 100.0)
+    assert c.count == 2 && c.focus == ui_control_id("button")
+}
+
+fn popup_bounds() {
+    let c = ui_controls { width: 320.0, height: 480.0, keyboard: true, activate: true }
+    c.focus = ui_control_id("days")
+    let anchor = ui_rect { 205.0, 405.0, 96.0, 32.0 }
+    assert ui_dropdown(ref c, "days", true, 26, 30, anchor, 212.0) == -1
+    assert c.open != 0u && c.popup.y + c.popup.h < anchor.y && c.popup.x + c.popup.w < 320.0
+    assert c.menu.offset > 0.0 && c.page.offset == 0.0
+    ui_dropdown_move(ref c, 44)
+    assert c.highlight == 29 && c.menu.offset == c.menu.limit
+    ui_dropdown_move(ref c, -1)
+    assert c.highlight == 0 && c.menu.offset == 0.0
+    c.activate = false
+    ui_dropdown_pick(ref c, 3)
+    assert c.open == 0u && ui_dropdown(ref c, "days", true, 26, 30, anchor, 212.0) == 3
+    assert ui_dropdown(ref c, "other", true, 0, 4, anchor, 150.0) == -1
+}
+
+fn main() {
+    scroll_bounds()
+    captured_pointer()
+    popup_bounds()
+}

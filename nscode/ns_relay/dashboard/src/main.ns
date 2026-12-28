@@ -4,10 +4,8 @@ use view
 use http
 use web
 
-let screen = view_create("ns_relay · 中继服务监控", 1168, 900)
+let screen = view_create("ns_relay · Relay monitor", 1168, 900)
 let canvas = ui_renderer_create(screen)
-let widgets = ui_widgets_create(canvas)
-let theme = ui_theme_empty()
 let icons = 0
 let last_width = 0
 let last_height = 0
@@ -25,28 +23,35 @@ fn paint() {
     top = chart(top)
     top = filter_controls(top)
     let bottom = records(top)
-    let target = -1.0 as f64
+    let height = footer(bottom)
+    ui_controls_end(ref controls, canvas, screen, height)
     if scroll_to_rows && request == 0 {
-        if top < scroll { target = top }
+        if top < scroll {
+            ui_scroll_to(ref controls.page, top)
+            dirty = true
+        }
         scroll_to_rows = false
     }
-    web_page_end(footer(bottom), target)
+    if controls.open != 0u { draw_choices() }
 }
 
 fn frame(time_ms: f64, width: i32, height: i32) {
     update(time_ms)
-    let top = floor(web_page_top())
-    if !dirty && !web_page_changed() && top == scroll && width == last_width && height == last_height { return }
+    if !dirty && width == last_width && height == last_height && !ui_controls_pending(ref controls, screen) { return }
     dirty = false
-    scroll = top
     last_width = width
     last_height = height
     ui_begin_frame(canvas)
-    ui_widgets_begin_view(widgets, theme, screen, false)
-    web_page_begin()
-    layout(ui_canvas_width(canvas) as f64, ui_canvas_height(canvas) as f64)
+    ui_controls_begin(ref controls, canvas, screen, time_ms)
+    layout(controls.width, controls.height)
+    scroll = controls.page.offset
     paint()
-    ui_widgets_end_frame(widgets)
+    if switch_language {
+        chinese = !chinese
+        switch_language = false
+        view_set_title(screen, tr("ns_relay · Relay monitor", "ns_relay · 中继服务监控"))
+        dirty = true
+    }
     ui_flush(canvas, ui_color_rgba { 0.071, 0.071, 0.071, 1.0 })
     view_input_reset(screen)
 }

@@ -1,21 +1,16 @@
-fn calendar_menu() str {
+fn calendar_title(i: i32) str {
     let snapshot = ref buffers[front]
-    if !has_data() { return "选择日期" }
-    let text = ""
-    for i in 0 to HISTORY_DAYS {
-        let entry = ref snapshot.days[i]
-        if i > 0 { text += "\n" }
-        text += date_for(entry.day)
-        if entry.day != snapshot.day { text += "  ·  " + grouped(entry.total as i64) + " 条" }
-    }
-    return text
+    let entry = ref snapshot.days[i]
+    let count = grouped(entry.total as i64)
+    if entry.total == 1 { return date_for(entry.day) + tr("  ·  1 row", "  ·  1 条") }
+    return date_for(entry.day) + "  ·  " + count + tr(" rows", " 条")
 }
 
 fn date_controls(top: f64) f64 {
     let snapshot = ref buffers[front]
     let y = top + 25.0
     if compact { y = top + 19.0 }
-    heading("history", "流量与记录", y + 16.0)
+    heading(tr("Activity", "流量与记录"), y + 16.0)
     let w = 132.0 as f64
     let gap = 6.0 as f64
     if narrow {
@@ -29,28 +24,27 @@ fn date_controls(top: f64) f64 {
     let x = edge - w - 112.0 - gap * 3.0
     right(x - 8.0, y + 16.0, "UTC", 12.0, MUTED, 1)
     let offset = snapshot.days[0].day - snapshot.day
-    if button("prevDay", "前一天", UI_ICON_CHEVRON_LEFT, x, y, 32.0, has_data() && offset < HISTORY_DAYS - 1) {
+    if button("prevDay", "", UI_ICON_CHEVRON_LEFT, x, y, 32.0, has_data() && offset < HISTORY_DAYS - 1) {
         choose_day(snapshot.day - 1)
     }
     x += 32.0 + gap
-    let title = "选择日期"
+    let title = tr("Choose date", "选择日期")
     if has_data() { title = date_for(snapshot.day) }
-    picker("day", "记录日期", calendar_menu(), title, offset, x, y, w, has_data())
+    picker("day", title, offset, HISTORY_DAYS, x, y, w, has_data())
     x += w + gap
-    if button("nextDay", "后一天", UI_ICON_CHEVRON_RIGHT, x, y, 32.0, offset > 0) {
+    if button("nextDay", "", UI_ICON_CHEVRON_RIGHT, x, y, 32.0, offset > 0) {
         choose_day(snapshot.day + 1)
     }
-    if button("today", "今天", -1, edge - 48.0, y, 48.0, offset > 0) { choose_day(0) }
+    if button("today", tr("Today", "今天"), -1, edge - 48.0, y, 48.0, offset > 0) { choose_day(0) }
     if selection.day < 0 && offset > 0 {
-        let hint = "今天暂无记录，已显示最近有活动的一天。"
-        web_page_text("recent", hint, 0)
-        label(margin, y + 52.0, hint, 12.0, MUTED, 0)
+        let hint = tr("No activity today. Showing the last active day.", "今天暂无记录，已显示最近有活动的一天。")
+        label(margin, y + 52.0, hint, fit(hint, 12.0, span, 0), MUTED, 0)
         y += 28.0
     }
     return y + 44.0
 }
 
-fn legend(x: f64, end: f64, y: f64, id: str, title: str, n: i64, color: u32) {
+fn legend(x: f64, end: f64, y: f64, title: str, n: i64, color: u32) {
     let px = 12.0 as f64
     if narrow { px = 11.0 }
     let text = bytes(n)
@@ -59,24 +53,22 @@ fn legend(x: f64, end: f64, y: f64, id: str, title: str, n: i64, color: u32) {
     fill(x, y - 4.0, 9.0, 9.0, color)
     label(start, y, title, px, MUTED, 0)
     right(end, y, text, fit(text, px, space, 1), TEXT, 1)
-    web_page_text(id, title + " " + text, 0)
 }
 
 fn daily_total(x: f64, y: f64, w: f64) {
     let snapshot = ref buffers[front]
     let n = snapshot.sum_game + snapshot.sum_turn
-    web_page_text("total", "当日转发总量 " + bytes(n) + " " + grouped(n) + " B", 0)
     if compact {
-        label(x, y + 24.0, "当日转发总量", 12.0, MUTED, 0)
+        label(x, y + 24.0, tr("Daily traffic", "当日转发总量"), 12.0, MUTED, 0)
         right(x + w, y + 24.0, bytes(n), 17.0, WHITE, 1)
-        legend(x, x + w * 0.5 - 8.0, y + 52.0, "dayGame", "游戏中继", snapshot.sum_game, TEXT)
-        legend(x + w * 0.5 + 8.0, x + w, y + 52.0, "dayTurn", "TURN", snapshot.sum_turn, DIM)
+        legend(x, x + w * 0.5 - 8.0, y + 52.0, tr("Game relay", "游戏中继"), snapshot.sum_game, TEXT)
+        legend(x + w * 0.5 + 8.0, x + w, y + 52.0, "TURN", snapshot.sum_turn, DIM)
         return
     }
-    label(x, y + 34.0, "当日转发总量", 12.0, MUTED, 0)
+    label(x, y + 34.0, tr("Daily traffic", "当日转发总量"), 12.0, MUTED, 0)
     metric_value(x, y + 61.0, 211.0, 23.0, byte_parts(n), WHITE)
-    legend(x, x + 211.0, y + 101.0, "dayGame", "游戏中继", snapshot.sum_game, TEXT)
-    legend(x, x + 211.0, y + 125.0, "dayTurn", "TURN", snapshot.sum_turn, DIM)
+    legend(x, x + 211.0, y + 101.0, tr("Game relay", "游戏中继"), snapshot.sum_game, TEXT)
+    legend(x, x + 211.0, y + 125.0, "TURN", snapshot.sum_turn, DIM)
     fill(x + 235.0, y + 25.0, 1.0, 110.0, BORDER)
 }
 
@@ -84,11 +76,10 @@ fn bar(i: i32, x: f64, y: f64, w: f64, h: f64) bool {
     let snapshot = ref buffers[front]
     let id = `hour-{i}`
     let point = ref snapshot.hours[i]
-    let text = pad(i) + ":00 UTC · 游戏中继 " + bytes(point.game) + " · TURN " + bytes(point.turn)
     let active = 0
     if selection.hour == i + 1 { active = 1 }
-    if web_page_control(id, text, "", active, has_data(), x, y, w, h) >= 0 { change_filter("hour", i + 1) }
-    let hot = hovered(x, y, w, h) || web_page_focus(id)
+    if ui_control(ref controls, id, has_data(), x, y, w, h) { change_filter("hour", i + 1) }
+    let hot = hovered(x, y, w, h) || ui_control_focused(ref controls, id)
     if hot { fill(x, y, w, h, 0x14ffffffu) }
     if active == 1 {
         fill(x, y, w, h, 0x1fffffffu)
@@ -109,8 +100,8 @@ fn bar(i: i32, x: f64, y: f64, w: f64, h: f64) bool {
 
 fn plot(x: f64, y: f64, w: f64, h: f64) {
     let snapshot = ref buffers[front]
-    let title = "当日暂无转发"
-    if snapshot.peak > 0 { title = "小时峰值 " + bytes(snapshot.peak) }
+    let title = tr("No traffic", "当日暂无转发")
+    if snapshot.peak > 0 { title = tr("Peak hour ", "小时峰值 ") + bytes(snapshot.peak) }
     let selected = selection.hour - 1
     for i in 0 to 3 { fill(x, y + floor(h * i as f64 / 3.0), w, 1.0, HAIRLINE) }
     fill(x, y + h, w, 1.0, 0xff454545u)
@@ -120,7 +111,7 @@ fn plot(x: f64, y: f64, w: f64, h: f64) {
     for i in 0 to 9 {
         centered(x + w * i as f64 / 8.0, y + h + 14.0, pad(i * 3), 11.0, MUTED, 1)
     }
-    let hint = "选择小时可筛选记录"
+    let hint = tr("Select an hour to filter", "选择小时可筛选记录")
     if selected >= 0 {
         let point = ref snapshot.hours[selected]
         hint = pad(selected) + ":00 · " + bytes(point.game) + " / " + bytes(point.turn)
@@ -130,8 +121,6 @@ fn plot(x: f64, y: f64, w: f64, h: f64) {
     let limit = w - ui_text_width(canvas, title, px, 0) - 8.0
     label(x, y - 21.0, title, px, TEXT, 0)
     right(x + w, y - 21.0, hint, fit(hint, px, limit, 0), MUTED, 0)
-    web_page_text("chartTitle", title, 0)
-    web_page_text("hourData", hint, 0)
 }
 
 fn chart(top: f64) f64 {

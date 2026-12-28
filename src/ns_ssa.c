@@ -1835,6 +1835,7 @@ static ns_bool ns_ssa_embed_module(ns_str lib) {
            ns_str_equals(lib, ns_str_cstr("net_wire")) ||
            ns_str_equals(lib, ns_str_cstr("net_rudp")) ||
            ns_str_equals(lib, ns_str_cstr("net_mesh")) ||
+           ns_str_equals(lib, ns_str_cstr("ui")) ||
            ns_str_equals(lib, ns_str_cstr("ui_icons")) ||
            ns_str_equals(lib, ns_str_cstr("font")) ||
            ns_str_equals(lib, ns_str_cstr("nsfont")) ||

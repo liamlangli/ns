@@ -72,7 +72,7 @@ Object.defineProperty(globalThis, 'window', { configurable: true, value: {
   devicePixelRatio: 2,
   addEventListener(name, handler) { windowEvents.set(name, handler); },
 } });
-const safeAreaPadding = { paddingTop: '0px', paddingRight: '0px', paddingBottom: '0px', paddingLeft: '0px' };
+const safeAreaPadding = { getPropertyValue(key) { return this[key.slice('--ns-safe-'.length)] || '0px'; } };
 Object.defineProperty(globalThis, 'document', { configurable: true, value: {
   title: 'Manifest project',
   body: { appendChild() {} },
@@ -592,8 +592,8 @@ assert(uiCalls.includes('text:native UI'));
 
 // Device safe areas: CSS env() insets shrink the canvas the application draws
 // into, and the view publishes them for code that reads the metrics directly.
-safeAreaPadding.paddingTop = '47px';
-safeAreaPadding.paddingBottom = '34px';
+safeAreaPadding.top = '47px';
+safeAreaPadding.bottom = '34px';
 uiRuntime.syncView(uiView);
 assert.equal(uiRuntime.view().getFloat64(uiView + 104, true), 47);
 assert.equal(uiRuntime.view().getFloat64(uiView + 120, true), 34);
@@ -617,8 +617,8 @@ assert.equal(uiRuntime.ui('ui_safe_area_enabled', [renderer]), 0);
 assert.equal(uiRuntime.ui('ui_canvas_height', [renderer]), 270);
 assert.equal(uiRuntime.ui('ui_content_y', [renderer, 50]), 50);
 uiRuntime.ui('ui_set_safe_area_enabled', [renderer, 1]);
-safeAreaPadding.paddingTop = '0px';
-safeAreaPadding.paddingBottom = '0px';
+safeAreaPadding.top = '0px';
+safeAreaPadding.bottom = '0px';
 const filePath = uiRuntime.writeString('/home/web/settings.db');
 const writeMode = uiRuntime.writeString('wb');
 const file = uiRuntime.std('open', [filePath, writeMode]);

@@ -12,7 +12,7 @@ needed files below (in this exact order) into `<bundle>/ns-wasm.js`.
 | `assets.js` | ~239 | `os`, `io`, `ui`, `audio`, `compress` | Virtual FS, `preloadFiles()`, gzip inflate, GLB parsing, image predecode |
 | `net.js` | ~230 | `net_rtc_*` | WebSocket signaling, WebRTC data channels and async Web Crypto for the Nanoscript mesh |
 | `http.js` | ~45 | `http_fetch_*` | Asynchronous Fetch handles, response text, deadlines and cancellation |
-| `web.js` | ~120 | `web` | Document scrolling, native controls and accessible labels for canvas pages, text downloads and opt-in shell startup |
+| `web.js` | ~34 | `web` | Visibility, text downloads and declarative single-canvas WebGPU startup |
 | `host.js` | ~426 | `std`, `wasm`, `os`, `io`, `net`, `compress` | `wasm`, `net`, `compress`, `io`, `std`, `os` imports |
 | `audio.js` | ~104 | `audio` | Web Audio unlock, decode, playback (`audio()`) |
 | `gpu_wgsl.js` | ~103 | `gpu`, `shader` | `specializeComputeSource()`, pixel-format math, GPU constants, WGSL workgroup parser |
@@ -36,10 +36,11 @@ Build and assembly rules
 
 See the [Wasm API](../../doc/wasm.md#browser-pages) and the
 [relay dashboard](../../nscode/ns_relay/dashboard/src/main.ns). The browser
-host supplies Fetch, Blob downloads and native focus, selection and scrolling.
-The Nanoscript application owns request parameters, response validation,
-layout, painting and interaction state. The `json` module compiles directly
-into the Wasm binary.
+host supplies Fetch, Blob downloads, visibility and raw view events. The
+`ui_controls` functions in [ui.ns](../ui.ns) handle focus, selection, menus,
+scrolling and hit testing. They compile directly into Wasm alongside the
+application and `json`. A UI-only WebGPU app shares the main canvas. A
+separate GPU scene retains its independent UI overlay.
 
 ### HDR canvas
 

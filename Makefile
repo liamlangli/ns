@@ -517,7 +517,7 @@ endif
 include lib/Makefile
 
 .PHONY: check-mesh
-check-mesh: $(TARGET)$(NS_SUFFIX) $(NS_NET_DYLIB) $(NS_HTTP_DYLIB) $(NS_OS_DYLIB)
+check-mesh: $(TARGET)$(NS_SUFFIX) $(NS_NET_DYLIB) $(NS_HTTP_DYLIB) $(NS_OS_DYLIB) $(NS_COMPRESS_DYLIB)
 	sh test/mesh/run.sh
 
 $(NS_BINDIR)/ns_project_test: | $(NS_SDK_SHADER_HEADER)

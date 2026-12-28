@@ -67,8 +67,9 @@ Call `net_poll(ref room)` every frame. See the [API](doc/net_mesh.md) and
 The [public relay dashboard](https://relay.liamlangli.com/) shows live
 membership, forwarded traffic and [anonymous event history](nscode/ns_relay/activity.md).
 Its [Nanoscript frontend](nscode/ns_relay/dashboard/src/main.ns) compiles
-to WebAssembly and renders with `ui` and `ui_icons`. Build it separately
-with `bin/ns build nscode/ns_relay/dashboard`.
+to WebAssembly. The controls, scrolling and charts use `ui` and `ui_icons`
+on a single WebGPU canvas. The monitor starts in English. Select **中文**
+in the upper right to switch languages. See the [build and release steps](nscode/ns_relay/README.md#dashboard-releases).
 
 ## Syntax
 ```swift

@@ -2700,8 +2700,7 @@ static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
         return ns_wasm_name_in(name, "http_fetch_start|http_fetch_status|http_fetch_body|http_fetch_release");
     }
     if (ns_str_equals(module, ns_str_cstr("web"))) {
-        return ns_wasm_name_in(name, "web_download_text|web_page_begin|web_page_end|web_page_changed|"
-            "web_page_top|web_page_text|web_page_control|web_page_focus|web_page_visible");
+        return ns_wasm_name_in(name, "web_download_text|web_page_visible");
     }
     if (ns_str_equals(module, ns_str_cstr("std"))) {
         return ns_wasm_name_in(name,

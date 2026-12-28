@@ -1,5 +1,7 @@
-let headers = ["时间 UTC", "事件", "通道", "匿名房间", "匿名会话", "会话时长", "次数 / 包数", "转发量"]
-let secondary = ["房间", "会话", "时长", "次数 / 包数"]
+let headers_en = ["Time UTC", "Event", "Transport", "Room ID", "Session ID", "Duration", "Count / pkts", "Traffic"]
+let secondary_en = ["Room", "Session", "Duration", "Count / pkts"]
+let headers_zh = ["时间 UTC", "事件", "通道", "匿名房间", "匿名会话", "会话时长", "次数 / 包数", "转发量"]
+let secondary_zh = ["房间", "会话", "时长", "次数 / 包数"]
 let columns = [0.0, 0.13, 0.27, 0.40, 0.51, 0.73, 0.86, 1.0]
 
 fn row_fields(row: ref event_row) [str] {
@@ -9,7 +11,7 @@ fn row_fields(row: ref event_row) [str] {
     if row.client > 0 { elapsed = duration(row.seconds) }
     if row.count > 0 { count = grouped(row.count as i64) }
     if row.bytes > 0 { size = bytes(row.bytes) }
-    return [clock_text(row.time), event_titles[row.kind], channel(row), tag(row.room), tag(row.client), elapsed, count, size]
+    return [clock_text(row.time), event_title(row.kind), channel(row), tag(row.room), tag(row.client), elapsed, count, size]
 }
 
 fn room_link(i: i32, x: f64, y: f64, value: str, width: f64, px: f64) {
@@ -17,7 +19,7 @@ fn room_link(i: i32, x: f64, y: f64, value: str, width: f64, px: f64) {
     let id = `room-{i}`
     let room = snapshot.rows[i].room
     let enabled = failure == 0 && request == 0
-    if web_page_control(id, "查看房间 " + value, "", -1, enabled, x - 3.0, y - 15.0, width, 30.0) >= 0 {
+    if ui_control(ref controls, id, enabled, x - 3.0, y - 15.0, width, 30.0) {
         change_filter("room", room)
     }
     if !onscreen(y - 16.0, 32.0) { return }
@@ -80,7 +82,10 @@ fn small_row(i: i32, top: f64, cells: [str]) f64 {
     let aggregate = row.client == 0 && row.room == 0
     if aggregate { height = 43.0 }
     let last = cells[7]
-    if aggregate && row.count > 0 && row.bytes == 0 { last = cells[6] + " 次" }
+    if aggregate && row.count > 0 && row.bytes == 0 {
+        last = cells[6] + tr(" hits", " 次")
+        if row.count == 1 { last = tr("1 hit", "1 次") }
+    }
     label(x, y, cells[0], fit(cells[0], 11.5, col - 4.0, 1), MUTED, 1)
     label(x + col, y, cells[1], fit(cells[1], 13.0, col - 3.0, 0), color, 0)
     label(x + col * 2.0, y, cells[2], fit(cells[2], 11.0, col - 3.0, 1), MUTED, 1)
@@ -91,12 +96,12 @@ fn small_row(i: i32, top: f64, cells: [str]) f64 {
         let value = cells[k + 3]
         let size = fit(value, 11.5, col - 4.0, 1)
         if k < 2 {
-            label(start, top + 47.0, secondary[k], 10.0, MUTED, 0)
+            label(start, top + 47.0, tr(secondary_en[k], secondary_zh[k]), 10.0, MUTED, 0)
             if k == 0 && row.room > 0 { room_link(i, start, top + 65.0, value, col - 3.0, size) } else {
                 label(start, top + 65.0, value, size, TEXT, 1)
             }
         } else {
-            right(start + col, top + 47.0, secondary[k], 10.0, MUTED, 0)
+            right(start + col, top + 47.0, tr(secondary_en[k], secondary_zh[k]), 10.0, MUTED, 0)
             right(start + col, top + 65.0, value, size, TEXT, 1)
         }
     }
@@ -107,28 +112,25 @@ fn draw_row(i: i32, y: f64) f64 {
     let snapshot = ref buffers[front]
     let row = ref snapshot.rows[i]
     let cells = row_fields(row)
-    let summary = cells[0] + " UTC · " + cells[1] + " · " + cells[2] + " · 房间 " + cells[3] +
-        " · 会话 " + cells[4] + " · 时长 " + cells[5] + " · 次数 / 包数 " + cells[6] +
-        " · 转发量 " + cells[7] + ` ({row.bytes} B)`
-    web_page_text(`row-{i}`, summary, 0)
     if compact { return small_row(i, y, cells) }
     wide_row(i, y, cells)
     return 37.0
 }
 
 fn empty_rows(y: f64) f64 {
-    let text = "这一天暂无记录"
-    if filtered() { text = "没有符合筛选条件的记录" }
-    if !has_data() || request > 0 { text = "正在读取记录…" }
-    if failure != 0 { text = "未能读取记录" }
-    web_page_text("empty", text, 3)
+    let text = tr("No events for this day", "这一天暂无记录")
+    if filtered() { text = tr("No matching events", "没有符合筛选条件的记录") }
+    if !has_data() || request > 0 { text = tr("Loading events...", "正在读取记录…") }
+    if failure != 0 { text = tr("Could not load events", "未能读取记录") }
     centered(margin + span * 0.5, y + 42.0, text, 13.0, MUTED, 0)
     return y + 84.0
 }
 
 fn pagination(y: f64) f64 {
     let snapshot = ref buffers[front]
-    let count = "共 " + grouped(snapshot.count as i64) + " 条"
+    let n = grouped(snapshot.count as i64)
+    let count = tr(n + " events", "共 " + n + " 条")
+    if snapshot.count == 1 { count = tr("1 event", "共 1 条") }
     let pages = `{snapshot.page} / {snapshot.pages}`
     if failure != 0 || !has_data() {
         count = ""
@@ -148,16 +150,14 @@ fn pagination(y: f64) f64 {
         top += 24.0
         x = left
     } else { label(left, top + 16.0, count, 13.0, MUTED, 0) }
-    web_page_text("count", count, 0)
     let k = selection.size
-    picker("size", "每页条数", options(page_titles), page_titles[k], k, x, top, 100.0, true)
+    picker("size", page_title(k), k, page_sizes.len, x, top, 100.0, true)
     let ready = request == 0 && failure == 0
-    if button("prev", "上一页", UI_ICON_CHEVRON_LEFT, end - 138.0, top, 32.0, ready && snapshot.page > 1) {
+    if button("prev", "", UI_ICON_CHEVRON_LEFT, end - 138.0, top, 32.0, ready && snapshot.page > 1) {
         change_page(snapshot.page - 1)
     }
     centered(center, top + 16.0, pages, fit(pages, 12.0, 66.0, 1), TEXT, 1)
-    web_page_text("page", pages, 0)
-    if button("next", "下一页", UI_ICON_CHEVRON_RIGHT, end - 32.0, top, 32.0, ready && snapshot.page < snapshot.pages) {
+    if button("next", "", UI_ICON_CHEVRON_RIGHT, end - 32.0, top, 32.0, ready && snapshot.page < snapshot.pages) {
         change_page(snapshot.page + 1)
     }
     return top + 44.0
@@ -168,7 +168,7 @@ fn records(top: f64) f64 {
     let y = top
     if !compact {
         fill(margin, y, span, 37.0, SURFACE)
-        wide_row(-1, y, headers)
+        if chinese { wide_row(-1, y, headers_zh) } else { wide_row(-1, y, headers_en) }
         y += 37.0
         line(y, BORDER)
         y += 1.0

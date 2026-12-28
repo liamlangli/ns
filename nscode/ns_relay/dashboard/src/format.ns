@@ -1,13 +1,29 @@
-let event_titles = ["", "服务启动", "创建房间", "加入房间", "恢复连接", "连接中断",
+let chinese = false
+
+fn tr(en: str, zh: str) str {
+    if chinese { return zh }
+    return en
+}
+
+let events_en = ["", "Service started", "Room created", "Joined room", "Reconnected", "Disconnected",
+    "Left room", "Timed out", "TURN allocated", "Game relay", "TURN traffic", "No such room",
+    "Capacity full", "Auth failed", "Rate limited", "Signaling", "Prior total", "Peer offline",
+    "Peer mismatch", "STUN reply", "Shut down", "No TURN session"]
+let events_zh = ["", "服务启动", "创建房间", "加入房间", "恢复连接", "连接中断",
     "离开房间", "会话超时", "分配 TURN", "游戏中继", "TURN 转发", "房间不存在",
     "容量已满", "凭证校验失败", "限流丢弃", "信令汇总", "升级前累计", "目标不在线",
     "目标不匹配", "STUN 响应", "正常停机", "TURN 无会话"]
 let path_titles = ["—", "UDP", "WebSocket", "TURN"]
-let old_paths = ["信令", "UDP / WS", "—", "TURN"]
+let old_paths = ["Signaling", "UDP / WS", "—", "TURN"]
 let size_units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
 let month_days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 
+fn event_title(kind: i32) str {
+    return tr(events_en[kind], events_zh[kind])
+}
+
 fn channel(row: ref event_row) str {
+    if row.kind == 16 && row.path == 0 { return tr("Signaling", "信令") }
     if row.kind == 16 { return old_paths[row.path] }
     return path_titles[row.path]
 }
@@ -54,7 +70,7 @@ fn clock_text(seconds: i32) str {
 fn duration(seconds: i32) str {
     if seconds < 86400 { return clock_text(seconds) }
     let days = seconds / 86400
-    return `{days} 天 ` + clock_text(seconds)
+    return `{days}` + tr("d ", " 天 ") + clock_text(seconds)
 }
 
 fn tag(value: i32) str {
@@ -113,7 +129,7 @@ fn csv(s: ref relay_snapshot) str {
     let output = "﻿utc,event,transport,room_tag,session_tag,session_seconds,count,bytes"
     for i in 0 to s.used {
         let row = ref s.rows[i]
-        output += "\r\n" + day + "T" + clock_text(row.time) + "Z," + event_titles[row.kind] + "," +
+        output += "\r\n" + day + "T" + clock_text(row.time) + "Z," + event_title(row.kind) + "," +
             channel(row) + "," + tag(row.room) + "," + tag(row.client) + `,{row.seconds},{row.count},{row.bytes}`
     }
     return output
