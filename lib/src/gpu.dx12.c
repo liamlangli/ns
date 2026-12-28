@@ -1289,27 +1289,9 @@ ns_bool gpu_dx12_adapter_luid(u32 *low, i32 *high) {
     return true;
 }
 
-ns_bool gpu_request_device(view *v) {
-    ns_unused(v);
-    if (_state.valid) return true;
-    HWND hwnd = (HWND)view_win_hwnd();
-    if (!hwnd) {
-        dx12_log("no window surface: DX12 backend needs a view");
-        return false;
-    }
-
-    dx12_perf_init();
-    const char *dbg = getenv("NS_DX12_DEBUG");
-    if (dbg && dbg[0] && dbg[0] != '0') {
-        ID3D12Debug *debug = NULL;
-        if (SUCCEEDED(D3D12GetDebugInterface(&IID_ID3D12Debug, (void **)&debug))) {
-            ID3D12Debug_EnableDebugLayer(debug);
-            ID3D12Debug_Release(debug);
-        }
-    }
-
-    IDXGIFactory4 *factory = NULL;
-    if (FAILED(CreateDXGIFactory2(0, &IID_IDXGIFactory4, (void **)&factory))) return false;
+// Presentation is optional. A program may acquire the compute device first
+// and attach a view later without invalidating buffers or pipelines.
+static ns_bool dx12_attach_window(IDXGIFactory4 *factory, HWND hwnd) {
     IDXGIFactory5 *factory5 = NULL;
     if (SUCCEEDED(IDXGIFactory4_QueryInterface(factory, &IID_IDXGIFactory5, (void **)&factory5))) {
         BOOL tearing = FALSE;
@@ -1318,24 +1300,6 @@ ns_bool gpu_request_device(view *v) {
             _state.allow_tearing = true;
         }
         IDXGIFactory5_Release(factory5);
-    }
-    IDXGIAdapter1 *adapter = dx12_pick_adapter(factory, &_state.adapter_luid, &_state.has_adapter_luid);
-    HRESULT dev_hr = D3D12CreateDevice((IUnknown *)adapter, D3D_FEATURE_LEVEL_11_0,
-                                       &IID_ID3D12Device, (void **)&_state.device);
-    if (adapter) IDXGIAdapter1_Release(adapter);
-    if (FAILED(dev_hr)) {
-        _state.has_adapter_luid = false;
-        IDXGIFactory4_Release(factory);
-        return false;
-    }
-
-    D3D12_COMMAND_QUEUE_DESC queue_desc = {0};
-    queue_desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-    if (FAILED(ID3D12Device_CreateCommandQueue(_state.device, &queue_desc,
-                                               &IID_ID3D12CommandQueue, (void **)&_state.queue))) {
-        IDXGIFactory4_Release(factory);
-        gpu_destroy_device();
-        return false;
     }
 
     int w = view_win_width();
@@ -1354,20 +1318,32 @@ ns_bool gpu_request_device(view *v) {
     swap_desc.Flags = _state.allow_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
     IDXGISwapChain1 *swapchain = NULL;
     if (FAILED(IDXGIFactory4_CreateSwapChainForHwnd(factory, (IUnknown *)_state.queue, hwnd,
-                                                    &swap_desc, NULL, NULL, &swapchain))) {
-        IDXGIFactory4_Release(factory);
-        gpu_destroy_device();
-        return false;
-    }
-    IDXGISwapChain1_QueryInterface(swapchain, &IID_IDXGISwapChain3, (void **)&_state.swapchain);
+                                                    &swap_desc, NULL, NULL, &swapchain))) return false;
+    HRESULT hr = IDXGISwapChain1_QueryInterface(swapchain, &IID_IDXGISwapChain3, (void **)&_state.swapchain);
     IDXGISwapChain1_Release(swapchain);
-    IDXGIFactory4_Release(factory);
-
-    if (!dx12_create_heaps() || !dx12_create_root_signature() ||
-        !dx12_create_swapchain_targets((UINT)w, (UINT)h) || !dx12_create_dummies()) {
-        gpu_destroy_device();
+    if (FAILED(hr)) return false;
+    if (!dx12_create_swapchain_targets((UINT)w, (UINT)h)) {
+        dx12_release_swapchain_targets();
+        IDXGISwapChain3_Release(_state.swapchain);
+        _state.swapchain = NULL;
         return false;
     }
+    view_win_set_frame_end(gpu_dx12_end_frame);
+    return true;
+}
+
+static ns_bool dx12_create_device(IDXGIFactory4 *factory) {
+    IDXGIAdapter1 *adapter = dx12_pick_adapter(factory, &_state.adapter_luid, &_state.has_adapter_luid);
+    HRESULT dev_hr = D3D12CreateDevice((IUnknown *)adapter, D3D_FEATURE_LEVEL_11_0,
+                                       &IID_ID3D12Device, (void **)&_state.device);
+    if (adapter) IDXGIAdapter1_Release(adapter);
+    if (FAILED(dev_hr)) return false;
+
+    D3D12_COMMAND_QUEUE_DESC queue_desc = {0};
+    queue_desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    if (FAILED(ID3D12Device_CreateCommandQueue(_state.device, &queue_desc,
+                                               &IID_ID3D12CommandQueue, (void **)&_state.queue))) return false;
+    if (!dx12_create_heaps() || !dx12_create_root_signature() || !dx12_create_dummies()) return false;
     dx12_create_timestamp_heap();
 
     for (UINT i = 0; i < GPU_SWAP_BUFFER_COUNT; i++) {
@@ -1375,7 +1351,6 @@ ns_bool gpu_request_device(view *v) {
             if (FAILED(ID3D12Device_CreateCommandAllocator(_state.device, D3D12_COMMAND_LIST_TYPE_DIRECT,
                                                            &IID_ID3D12CommandAllocator,
                                                            (void **)&_state.frames[i].allocators[c]))) {
-                gpu_destroy_device();
                 return false;
             }
         }
@@ -1384,24 +1359,20 @@ ns_bool gpu_request_device(view *v) {
                                               _state.frames[0].allocators[0], NULL,
                                               &IID_ID3D12GraphicsCommandList,
                                               (void **)&_state.command_list))) {
-        gpu_destroy_device();
         return false;
     }
     ID3D12GraphicsCommandList_Close(_state.command_list);
 
     if (FAILED(ID3D12Device_CreateFence(_state.device, 0, D3D12_FENCE_FLAG_NONE,
                                         &IID_ID3D12Fence, (void **)&_state.fence))) {
-        gpu_destroy_device();
         return false;
     }
     _state.fence_event = CreateEvent(NULL, FALSE, FALSE, NULL);
+    if (!_state.fence_event) return false;
 
     _state.memory_capacity = GPU_RESOURCE_POOL_SIZE;
     _state.memory = (gpu_dx12_memory *)calloc(_state.memory_capacity, sizeof(gpu_dx12_memory));
-    if (!_state.memory) {
-        gpu_destroy_device();
-        return false;
-    }
+    if (!_state.memory) return false;
 
     _state.current_state = (gpu_v2_state_desc){
         .primitive_type = PRIMITIVE_TRIANGLES,
@@ -1416,12 +1387,37 @@ ns_bool gpu_request_device(view *v) {
     gpu_v2_set_backend(&_dx12_v2_ops,
                        GPU_CAP_INDIRECT_DRAW | GPU_CAP_READBACK,
                        GPU_DX12_STORAGE_SLOT_COUNT);
-    view_win_set_frame_end(gpu_dx12_end_frame);
     return true;
 }
 
+ns_bool gpu_request_device(view *v) {
+    HWND hwnd = v ? (HWND)view_win_hwnd() : NULL;
+    if (v && !hwnd) return false;
+    if (_state.valid && (!hwnd || _state.swapchain)) return true;
+
+    ns_bool create = !_state.valid;
+    if (create) {
+        dx12_perf_init();
+        const char *dbg = getenv("NS_DX12_DEBUG");
+        if (dbg && dbg[0] && dbg[0] != '0') {
+            ID3D12Debug *debug = NULL;
+            if (SUCCEEDED(D3D12GetDebugInterface(&IID_ID3D12Debug, (void **)&debug))) {
+                ID3D12Debug_EnableDebugLayer(debug);
+                ID3D12Debug_Release(debug);
+            }
+        }
+    }
+    IDXGIFactory4 *factory = NULL;
+    ns_bool ok = SUCCEEDED(CreateDXGIFactory2(0, &IID_IDXGIFactory4, (void **)&factory));
+    if (ok && create) ok = dx12_create_device(factory);
+    if (ok && hwnd) ok = dx12_attach_window(factory, hwnd);
+    if (factory) IDXGIFactory4_Release(factory);
+    if (!ok && create) gpu_destroy_device();
+    return ok;
+}
+
 void gpu_destroy_device(void) {
-    view_win_set_frame_end(NULL);
+    if (_state.swapchain) view_win_set_frame_end(NULL);
     gpu_v2_set_backend(NULL, 0, 0);
     _state.valid = false;
     dx12_wait_for_gpu();
@@ -3101,7 +3097,7 @@ static void dx12_pass_begin_msaa(const char *label,
 }
 
 static void dx12_screen_pass_begin(const char *label, gpu_color clear, ns_bool depth, f32 depth_clear) {
-    if (!_state.valid || _state.pass_open) return;
+    if (!_state.swapchain || _state.pass_open) return;
     if (!_state.swapchain_touched) {
         if (!dx12_ensure_swapchain_size()) return;
     }

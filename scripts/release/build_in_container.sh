@@ -80,6 +80,12 @@ NS
     wine "$ns" run
     wine "$ns" build
     wine cmd /c 'bin\smoke.cmd'
+    NO_COLOR= NS_COLOR=1 wine "$nsc" build --cpu -o color.nsc >color.log
+    NO_COLOR=1 NS_COLOR=1 wine "$nsc" build --cpu -o plain.nsc >plain.log
+    grep -Fq "$(printf '\033')[1;32mnsc build" color.log
+    grep -q '^  Output .*plain.nsc' plain.log
+    if grep -Fq "$(printf '\033')" plain.log; then exit 1; fi
+    cmp color.nsc plain.nsc
     mkdir -p test
     cat >test/modules_test.ns <<'NS'
 use std
@@ -146,6 +152,7 @@ NS
         : > "$share/.ns-resources"
     done
     wineserver -k 2>/dev/null || true
+    xvfb-run -a wine "$ns" run test/gpu_dx12_test.ns
     # Start a new Wine session on a display so the keyboard tests exercise
     # real window events. Only the test process gets the MinGit search path.
     xvfb-run -a -s "-screen 0 1600x1000x24" sh scripts/release/check_windows_lens.sh

@@ -27,6 +27,13 @@ cp "$root/nsc/ns.mod" "$root"/nsc/*.ns nsc/
 run_host "$nsc" shaders nsc --cpu --hlsl -o standalone
 set -- standalone/cs_*.hlsl
 test "$#" -ge 20
+# A one-row dispatch must claim each symbol slot exactly once.
+thread_shape() {
+    awk -F'[()]' '/numthreads/ { gsub(/ /, "", $2); print $2 }' "$1"
+}
+for kernel in cs_ncpu_index cs_ncpu_lex; do
+    test "$(thread_shape "standalone/$kernel.hlsl")" = 64,1,1
+done
 normalize() {
     grep ' : register(' "$1" | LC_ALL=C sort
     sed -n '/^static const uint4 ns_prog/,$p' "$1"
@@ -84,6 +91,12 @@ for sample in 255:x 256:x 300:y 4000:x; do
     run_host "$nsc" shaders branch.ns --cpu --hlsl -o branch
     for file in check.hlsl branch/cs_check.hlsl; do
         grep -q '\.Store(' "$file"
+        case "$sample" in
+            256:x) shape='8,1,1' ;;
+            *:x) shape='64,1,1' ;;
+            *:y) shape='8,8,1' ;;
+        esac
+        test "$(thread_shape "$file")" = "$shape"
         if [ "$sample" = 256:x ]; then
             grep -q '^static const uint4 ns_prog' "$file"
         elif grep -q '^static const uint4 ns_prog' "$file"; then

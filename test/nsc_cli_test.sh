@@ -6,7 +6,7 @@ nsc=$root/bin/nsc
 ns=$root/bin/ns
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-unset NS_EXECUTABLE NSC_TIMINGS NSC_FUNCTION_STATS
+unset NS_EXECUTABLE NSC_TIMINGS NSC_FUNCTION_STATS NS_COLOR NO_COLOR
 cd "$tmp"
 
 expect_failure() {
@@ -32,6 +32,25 @@ test -s scaffold/ns.mod
 "$nsc" lint scaffold
 "$nsc" check scaffold --json >check.json
 grep -q '"ok"' check.json
+
+# A terminal gets a readable summary. Preserve the metrics consumed by
+# tools when stdout is a file and the single-record timing format.
+esc=$(printf '\033')
+NS_COLOR=1 "$nsc" build --cpu scaffold -o color.nsc >color.log
+grep -Fq "${esc}[1;32mnsc build" color.log
+grep -q '^  .*Output.*color.nsc' color.log
+grep -q '^  .*Functions.*linked' color.log
+grep -q '^  .*Timing.*codegen' color.log
+NO_COLOR=1 NS_COLOR=1 "$nsc" build --cpu scaffold -o plain.nsc >plain.log
+grep -q '^nsc build  CPU  standalone' plain.log
+grep -q '^  Output .*plain.nsc' plain.log
+cmp color.nsc plain.nsc
+"$nsc" build --cpu scaffold -o metrics.nsc >metrics.log
+grep -q '^nsc build (cpu).*gpu=false host=standalone' metrics.log
+grep -q '^  dispatched=0 .*worker_fns=0' metrics.log
+NSC_TIMINGS=1 "$nsc" build --cpu scaffold -o timings.nsc >timings.log
+grep -q '^nsc build (cpu).*gpu=false .*wall=' timings.log
+if grep -Fq "$esc" plain.log metrics.log timings.log; then exit 1; fi
 
 # Install a CLI in a private SDK. The dispatch must preserve the app's
 # exit code and argv, even for paths, quotes and an empty argument.

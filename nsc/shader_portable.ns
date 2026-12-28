@@ -27,6 +27,7 @@ struct sp_scope {
     dx: bool,
     es: bool,
     linear_mask: bool,
+    linear_grid: bool,
     names: [str: i32],
     keys: [str],
     prev: [i32],
@@ -325,6 +326,7 @@ fn sp_intrinsic(s: ref sp_scope, name: str, first: i32) sp_value {
         return sp_value { "barrier()", "void" }
     }
     let id = sp_builtin_id(name, s.dx, s.es)
+    if name == "shader_global_id_y" || name == "shader_global_id_z" { s.linear_grid = false }
     if id.len > 0 { return sp_value { "int(" + id + ")", "i32" } }
     if name == "shader_texture_size" {
         if s.dx { return sp_value { "ns_texture_size()", "float2" } }
@@ -684,10 +686,12 @@ fn sp_structs(sm: shader_module, t: sh_tree, input: i32, output: i32, order: [i3
     return out
 }
 
-fn sp_dx_entry(sm: shader_module, stage: i32, name: str, input: i32, ret: str) str {
+fn sp_dx_entry(sm: shader_module, stage: i32, name: str, input: i32, ret: str, linear_grid: bool) str {
     let fn_name = "f_" + name
     if stage == SH_STAGE_COMPUTE {
-        return "[numthreads(8,8,1)]\nvoid " + name +
+        let shape = "8,8,1"
+        if linear_grid { shape = "64,1,1" }
+        return "[numthreads(" + shape + ")]\nvoid " + name +
             "(uint3 g:SV_DispatchThreadID, uint3 l:SV_GroupThreadID, uint3 w:SV_GroupID) {\n" +
             "ns_gid=g; ns_lid=l; ns_wid=w;\n" + fn_name + "();\n}\n"
     }
@@ -788,8 +792,11 @@ fn sp_entry(sm: shader_module, root: i32, t: sh_tree, order: [i32], dialect: str
         if compact.len > 0 { return sp_buffers(t.resources, true) + compact }
     }
     let capacity = t.nodes.len + 1
+    // A padded Y dimension would repeat X-only writes and atomics.
+    // References to other axes in any live helper clear this flag.
+    let linear_grid = (t.resources[SH_ANA_USE] & (SH_USE_GLOBAL_ID | SH_USE_WORKGROUP_MASK)) == SH_USE_GLOBAL_ID
     let s = sp_scope {
-        t, sm, dx, es, false, [str: i32](capacity), [str](capacity), [i32](capacity),
+        t, sm, dx, es, false, linear_grid, [str: i32](capacity), [str](capacity), [i32](capacity),
         [sp_value](capacity), 0, 0, [str: i32](t.count + 1), ""
     }
     let input = sbnd_find_struct_by_key(sm, sm.fn_arg0_keys[root])
@@ -808,7 +815,7 @@ fn sp_entry(sm: shader_module, root: i32, t: sh_tree, order: [i32], dialect: str
     }
     let name = sm.fn_names[root]
     out = sp_resources(s) + out
-    if dx { return out + sp_dx_entry(sm, t.stage, name, input, s.result) }
+    if dx { return out + sp_dx_entry(sm, t.stage, name, input, s.result, s.linear_grid) }
     let wrapper = sp_gl_entry(sm, t.stage, name, input, output, s.result, es)
     if wrapper.len == 0 { return "" }
     return out + wrapper

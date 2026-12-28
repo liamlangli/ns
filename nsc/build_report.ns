@@ -1,0 +1,117 @@
+// Build summaries share the measured device work with the benchmark logs.
+// A requested GPU build can finish on the CPU when no device is available.
+use std
+use os
+use bench
+
+struct build_report {
+    path: str,
+    mode: str,
+    host: str,
+    bytes: i32,
+    functions: i32,
+    compiled: i32,
+    linked: i32,
+    selected: i32,
+    dispatched: i32,
+    workers: i32,
+    shaders: i32,
+    shader_hit: bool,
+    index_ms: f64,
+    codegen_ms: f64,
+    sync_ms: f64,
+    shader_ms: f64,
+    splice_ms: f64,
+    wall_ms: f64
+}
+
+fn build_device(mode: str, dispatched: i32, platform: i32) str {
+    if dispatched == 0 { return "CPU" }
+    let name = "GPU"
+    if platform == OS_PLATFORM_WINDOWS { name = "GPU (DirectX 12)" }
+    if platform == OS_PLATFORM_MACOS { name = "GPU (Metal)" }
+    if platform == OS_PLATFORM_LINUX { name = "GPU (Vulkan)" }
+    if mode == "verify" { name = name + " + CPU verified" }
+    return name
+}
+
+fn build_display_path(path: str, platform: i32) str {
+    if platform != OS_PLATFORM_WINDOWS { return path }
+    let text = ""
+    let start = 0
+    for i in 0 to path.len {
+        if path[i] == 47 {
+            text = text + substr(path, start, i - start) + "\\"
+            start = i + 1
+        }
+    }
+    return text + substr(path, start, path.len - start)
+}
+
+fn build_size(bytes: i32) str {
+    if bytes < 1024 { return `{bytes} bytes` }
+    if bytes < 1048576 { return bbench_fmt2((bytes as f64) / 1024.0d) + " KiB" }
+    return bbench_fmt2((bytes as f64) / 1048576.0d) + " MiB"
+}
+
+fn build_duration(ms: f64) str {
+    if ms >= 1000.0d { return bbench_fmt2(ms / 1000.0d) + " s" }
+    return bbench_fmt2(ms) + " ms"
+}
+
+fn build_console(r: build_report, color: bool, platform: i32, fallback: str) str {
+    let green = ""
+    let cyan = ""
+    let yellow = ""
+    let reset = ""
+    if color {
+        green = "\u{1b}[1;32m"
+        cyan = "\u{1b}[1;36m"
+        yellow = "\u{1b}[1;33m"
+        reset = "\u{1b}[0m"
+    }
+    let device = build_device(r.mode, r.dispatched, platform)
+    let path = build_display_path(r.path, platform)
+    let text = `{green}nsc build{reset}  {cyan}{device}{reset}  {r.host}  {green}{build_duration(r.wall_ms)}{reset} total\n`
+    if fallback.len > 0 { text = text + `  {yellow}Fallback{reset}   {fallback}\n` }
+    text = text + `  {cyan}Output{reset}     {path}  ({build_size(r.bytes)})\n` +
+        `  {cyan}Functions{reset}  {r.functions} total   {r.compiled} compiled   {r.linked}/{r.selected} linked\n`
+    if r.dispatched > 0 {
+        let cpu = `{r.workers} on CPU`
+        if r.mode == "verify" { cpu = `{r.functions} verified on CPU` }
+        text = text + `  {cyan}Dispatch{reset}   {r.dispatched} on GPU   {cpu}   {build_duration(r.sync_ms)} to sync\n`
+    }
+    if r.shaders > 0 {
+        let time = build_duration(r.shader_ms)
+        if r.shader_hit { time = "cached" }
+        text = text + `  {cyan}Shaders{reset}    {r.shaders} entries   {time}\n`
+    }
+    let codegen = "codegen"
+    if r.mode == "verify" { codegen = "CPU codegen" }
+    return text + `  {cyan}Timing{reset}     index {build_duration(r.index_ms)}   {codegen} {build_duration(r.codegen_ms)}   link {build_duration(r.splice_ms)}\n`
+}
+
+// Keep the keys consumed by the project checks and benchmarks. Sessions
+// and explicit profiling retain one complete record per build.
+fn build_log(r: build_report, compact: bool, fallback: str) str {
+    let sep = "\n  "
+    if compact { sep = " " }
+    let mode = r.mode
+    if fallback.len > 0 { mode = "cpu" }
+    let device = `gpu={r.dispatched > 0} host={r.host}`
+    let jobs = `dispatched={r.dispatched} shader_hit={r.shader_hit} fns={r.functions} ncpu_ok={r.compiled} ` +
+        `spliced={r.linked}/{r.selected} shaders={r.shaders} worker_fns={r.workers}`
+    let times = `index={bbench_fmt2(r.index_ms)}ms nsc_codegen={bbench_fmt2(r.codegen_ms)}ms (gpu_dispatch_to_sync={bbench_fmt2(r.sync_ms)}ms)`
+    let finish = `shader_compile={bbench_fmt2(r.shader_ms)}ms splice={bbench_fmt2(r.splice_ms)}ms wall={bbench_fmt2(r.wall_ms)}ms`
+    if fallback.len > 0 { finish = finish + sep + "fallback=" + fallback }
+    return `nsc build ({mode}) -> {r.path} ({r.bytes} bytes): {device}{sep}{jobs}{sep}{times}{sep}{finish}\n`
+}
+
+fn build_summary(r: build_report, compact: bool, fallback: str) void {
+    let style = os_env("NS_NSC_CONSOLE")
+    if compact || style == "log" {
+        print(build_log(r, compact, fallback))
+    } else {
+        print(build_console(r, style == "color", os_platform(), fallback))
+    }
+}

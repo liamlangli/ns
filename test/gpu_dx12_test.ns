@@ -1,0 +1,56 @@
+// Acquire compute before a window, then reuse the same allocation and
+// pipeline after attaching the swap chain. An extra Y row doubles the count.
+use std
+use os
+use shader
+use gpu
+use view
+
+lit VISITS = 67
+lit VISIT_BYTES = (VISITS * 4) as u64
+
+fn cs_visit() void {
+    let index = shader_global_id_x()
+    if index < VISITS {
+        let _old = shader_buffer_atomic_add_i32(0, index, 1)
+    }
+}
+
+fn check_visits(shader_id: u32, addr: u64, expected: i32) {
+    gpu_set_shader(shader_id)
+    gpu_set_storage(addr)
+    gpu_dispatch("visit once", VISITS, 1, 1)
+    gpu_wait_idle()
+    let words = [i32](VISITS)
+    assert gpu_read(addr, words, VISIT_BYTES)
+    for i in 0 to words.len { assert words[i] == expected }
+}
+
+fn main() {
+    if os_platform() != OS_PLATFORM_WINDOWS { return }
+    if !gpu_request_default_device() {
+        // An unavailable adapter is a valid skip. Requiring a window
+        // on a machine that has a working adapter is a regression.
+        let probe = view_create("DX12 probe", 64, 64)
+        assert !gpu_request_device(probe)
+        view_close(probe)
+        print("gpu_dx12_test: no DX12 device, skipped\n")
+        return
+    }
+    let addr = gpu_malloc(VISIT_BYTES, GPU_MEM_SHARED, "visits")
+    let shader_id = gpu_shader_compute(cs_visit).resource_id
+    assert addr != 0ul && shader_id != 0u
+    gpu_write(addr, [i32](VISITS), VISIT_BYTES)
+    check_visits(shader_id, addr, 1)
+    let v = view_create("DX12 compute", 64, 64)
+    assert gpu_request_device(v)
+    assert gpu_request_default_device()
+    gpu_screen_pass_begin("clear", 0.0, 0.0, 0.0, 1.0)
+    gpu_pass_end()
+    check_visits(shader_id, addr, 2)
+    gpu_shader_destroy(shader_id)
+    gpu_free(addr)
+    gpu_destroy_device()
+    view_close(v)
+    print("gpu_dx12_test: PASS\n")
+}

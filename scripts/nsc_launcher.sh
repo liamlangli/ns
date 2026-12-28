@@ -8,6 +8,17 @@ esac
 here=$(CDPATH= cd -- "${here:-/}" && pwd -P)
 NS_ARGC=$#
 export NS_ARGC
+# Keep build logs parseable when stdout is redirected. Match make's
+# colour overrides, including a plain terminal when NO_COLOR is set.
+NS_NSC_CONSOLE=log
+if [ -t 1 ] || [ "${NS_COLOR:-}" = 1 ]; then
+    NS_NSC_CONSOLE=plain
+    if [ -z "${NO_COLOR:-}" ] && [ "${NS_COLOR:-}" != 0 ] &&
+       { [ "${TERM:-}" != dumb ] || [ "${NS_COLOR:-}" = 1 ]; }; then
+        NS_NSC_CONSOLE=color
+    fi
+fi
+export NS_NSC_CONSOLE
 session=0
 i=0
 for arg in "$@"; do
