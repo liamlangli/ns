@@ -96,8 +96,7 @@ build_one() {
     mkdir -p "$project/bin"
     printf '%s\n' "$runtime_stamp" > "$stamp_file"
     found=0
-    # A desktop target can use the project name (ns_vision) or "native"
-    # (ns_gen) while keeping the project name as its output.
+    # Desktop targets can use the project name or "native" as their directory.
     for artifact in "$project/bin/$name/$name.app" "$project/bin/$name/$name" \
                     "$project/bin/native/$name.app" "$project/bin/native/$name" \
                     "$project/bin/$name.app" "$project/bin/$name"; do

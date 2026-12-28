@@ -143,23 +143,19 @@ for manifest in "$root"/nscode/*/ns.mod; do
     count=$((count + actual))
 done
 
-for image in ns_cook/bin/ns_cook ns_font/bin/ns_font ns_gen/bin/native/ns_gen \
-             ns_gen/bin/wasm/ns_gen ns_lens/bin/ns_lens ns_os/bin/ns_os \
+for image in ns_cook/bin/ns_cook ns_font/bin/ns_font ns_lens/bin/ns_lens ns_os/bin/ns_os \
              ns_vision/bin/ns_vision/ns_vision ns_vision/bin/wasm/liamlangli; do
     test "$(head -c 5 "$image.nsc")" = NSCPU
 done
-for image in ns_gen/bin/wasm/ns_gen ns_vision/bin/wasm/liamlangli; do
-    "$ns" --cpu-dis "$image.nsc" >dis
-    grep -Eq 'CALL +r[0-9]+ frame \(' dis
-    grep -Eq 'CALL +r[0-9]+ (editor_frame|vision_frame) \(' dis
-done
+"$ns" --cpu-dis ns_vision/bin/wasm/liamlangli.nsc >dis
+grep -Eq 'CALL +r[0-9]+ frame \(' dis
+grep -Eq 'CALL +r[0-9]+ vision_frame \(' dis
 grep -q 'gpu.gpu_draw_indexed_indirect' dis
 
 "$nsc" run ns_font -- --help >font.log
 "$nsc" run ns_os/bin/ns_os.nsc -- --help >os.log
 grep -iq usage font.log
 grep -iq usage os.log
-"$nsc" run --cpu "$root/nscode/ns_gen/test/studio_test.ns"
 
 # Cook twice. The first run frees a decoded image through an inferred
 # reference alias. The built image must then reuse the cached output.

@@ -115,9 +115,9 @@ framebuffer size. An explicit `on_frame` handler takes precedence.
 Run these commands from the repository root after `make nsc`.
 
 ```sh
-bin/nsc build nscode/ns_gen                     # both targets
-bin/nsc run --target native nscode/ns_gen
-bin/nsc run --standalone --target wasm nscode/ns_gen  # desktop preview
+bin/nsc build nscode/ns_vision                     # both targets
+bin/nsc run --target ns_vision nscode/ns_vision
+bin/nsc run --standalone --target wasm nscode/ns_vision  # desktop preview
 bin/nsc run --target wasm nscode/ns_vision
 bin/nsc build nscode/ns_lens -o bin/lens.nsc
 bin/nsc build nscode/ns_vision --target ns_vision --gpu -o bin/vision.nsc
@@ -133,7 +133,7 @@ including browser previews, as an NSCPU v1 image. These builds can run with
 the compiler itself. The `spliced` count reports emitted functions
 over reachable functions in the image directory. Functions used only in
 shaders need no NSCPU body. An ordinary call to a graphics entry also
-links a callable host body, as used by Gen's CPU shading tests.
+links a callable host body for CPU shading tests.
 
 `nsc test` builds each suite as an independent NSCPU image using the
 standalone compiler. The test runner invokes `ns test` to execute those

@@ -17,7 +17,6 @@ delete env.NS_NCPU_SKIP
 const rounds = Number(process.env.REPEATS ?? 5)
 if (!Number.isInteger(rounds) || rounds < 1) throw Error('Invalid REPEATS')
 const cases = [
-    ['nscode/ns_gen', 'native', 'src/cards.ns', 'motion_starts[group_index] + 2) / 3'],
     ['nscode/ns_vision', 'ns_vision', 'src/state.ns', 'return row + 1'],
     ['nscode/ns_lens', '.', 'src/history.ns', 'g_lens_history_del[f] + 8'],
     ['nsc', '.', 'ncpu_splice.ns', 'return p + 1\n']

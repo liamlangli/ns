@@ -21,7 +21,7 @@ fn draw_toolbar(r: ref ui_renderer) {
 }
 ```
 
-每个渲染器只需初始化一次。在 `ui_begin_frame` 和 `ui_flush` 或 `ui_flush_overlay` 之间绘制。坐标是图标左上角，尺寸使用 UI 逻辑单位，颜色是 `0xAABBGGRR`。要提前释放图集，可调用 `ui_atlas_destroy(r, toolbar_icons)`。示例应用见 [ns_gen](../nscode/ns_gen/src/widgets.ns)。
+每个渲染器只需初始化一次。在 `ui_begin_frame` 和 `ui_flush` 或 `ui_flush_overlay` 之间绘制。坐标是图标左上角，尺寸使用 UI 逻辑单位，颜色是 `0xAABBGGRR`。要提前释放图集，可调用 `ui_atlas_destroy(r, toolbar_icons)`。示例见 [Relay 面板控件](../nscode/ns_relay/dashboard/src/controls.ns)。
 
 | 输入 | 解析为 |
 | --- | --- |

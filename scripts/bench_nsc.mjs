@@ -14,7 +14,7 @@ const rounds = Number(process.env.REPEATS ?? 5)
 if (!Number.isInteger(rounds) || rounds < 1) throw Error('REPEATS must be a positive integer')
 const standalone = process.env.NSC_STANDALONE !== '0'
 const projects = process.argv.slice(2)
-if (!projects.length) projects.push('nscode/ns_gen:native', 'nscode/ns_vision:ns_vision', 'nscode/ns_lens', 'nsc')
+if (!projects.length) projects.push('nscode/ns_vision:ns_vision', 'nscode/ns_lens', 'nsc')
 const env = { ...process.env, NS_EXECUTABLE: ns }
 delete env.NS_SHADER_BUNDLE
 delete env.NS_NCPU_SKIP

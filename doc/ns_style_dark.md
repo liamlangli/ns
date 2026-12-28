@@ -1,6 +1,6 @@
 # Nanoscript Dark UI Style
 
-Use `ns_style_dark` for a Tweakpane-style editor with a live preview. The style defines layout, control shapes, visible states and input behavior as well as colors. [NS Gen](../nscode/ns_gen/README.md) implements it in Nanoscript on desktop and WASM.
+Use `ns_style_dark` for a Tweakpane-style editor with a live preview. The style defines layout, control shapes, visible states and input behavior as well as colors.
 
 ## Layout and hierarchy
 
@@ -46,14 +46,5 @@ The table uses RGB hex. The renderer takes packed `0xAABBGGRR` colors.
 | `selected` | `#cfcfcf` | Thumb, value text and primary action |
 | `ink` | `#272727` | Text on the primary action |
 | `bright` | `#ededed` | Expanded titles, active labels and values |
-
-## Reference code
-
-- [Surface, typography and control geometry](../nscode/ns_gen/src/style_dark.ns)
-- [Folders and scrolling](../nscode/ns_gen/src/panels.ns)
-- [Slider and color interactions](../nscode/ns_gen/src/widgets.ns)
-- [Choice menus](../nscode/ns_gen/src/dropdown.ns)
-- [Responsive viewport](../nscode/ns_gen/src/layout.ns)
-- [Playback footer](../nscode/ns_gen/src/playback.ns)
 
 The separate [ns_style_high_contrast](ns_style_high_contrast.md) guide covers the outlined monochrome controls used by NS Lens.
