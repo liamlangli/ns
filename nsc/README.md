@@ -132,6 +132,7 @@ shader indexing, so adding the stage durations overstates elapsed time.
 bin/nsc check nscode/ns_lens
 bin/nsc build nsc --standalone --verify -o bin/self.nsc
 sh scripts/check_nsc_bootstrap.sh
+sh test/nsc_samples_test.sh
 bin/nsc shaders nscode/ns_vision --target ns_vision --verify -o bin/vision.nsshdr
 node scripts/check_nsc_metal.mjs bin/vision.nsshdr
 bin/nsc shaders nscode/ns_vision --target wasm --wgsl --verify -o bin/vision-wgsl
@@ -153,17 +154,27 @@ of forward references can span any number of passes.
 Standalone builds check every application function, then follow references into SDK bodies.
 The linker retains overload sets and skips unused SDK definitions before
 GPU job allocation. Diagnostics refer to line numbers in the linked source.
-The roots are a parameterless `main` returning `void` or `i32` and the global
-initializer. Relocation follows direct calls and callback addresses, emits
-globals and FFI imports, and rejects incomplete images before writing.
+The roots are a parameterless `main` returning `void`, `i32` or `bool` and the
+global initializer. Relocation follows direct calls and callback addresses,
+emits globals and FFI imports, and rejects incomplete images before writing.
 
-Local closure calls pass a typed environment by reference so changes to
-captured values persist across calls. View launch, frame and termination
-callbacks and worker dispatch blocks use an environment with a runtime
-entry address. These paths support the forms used by the three applications.
-General higher-order calls, nested escaping closures and arbitrary task
-return types remain outside this subset. Dictionaries and sets use `str`
-or `i32` keys. Iteration skips empty and deleted slots.
+Typed local, inline and trailing blocks carry a callable address and a
+capture environment. Changes to captured values persist across calls.
+Standalone code can pass these blocks to function-typed parameters. An
+`async fn` accepts up to four arguments. Its call or a worker dispatch
+returns a task handle, and `await` retrieves the typed result. Nested
+escaping closures remain outside this subset.
+
+Named unions retain a member tag and payload through calls and struct
+fields. Container aliases preserve shared storage. Dictionaries and sets
+use `str` or `i32` keys. Iteration skips empty and deleted slots.
+
+The sample test disables the host compiler while building every file under
+`sample/ns`. It executes the 14 noninteractive images, including the expected
+failure in `assert.ns` and the PNG round trip from `rt.ns` to `image_copy.ns`.
+The three windowed programs and the two servers need a display or free
+ports for runtime testing. Set `NSC` to the absolute path of an installed
+launcher to test its SDK from the checkout.
 
 The bootstrap check builds nsc twice, compares the images byte for byte
 and runs the GPU demo. The first image is compiled by native nsc and the
@@ -199,8 +210,10 @@ Standalone images can embed all four shader languages. For a named
 shader, `shader_transpile` and `shader_transpile_stage` reserve literal
 slots before function compilation. The linker fills them after shader
 emission. Literal targets use one slot. An unchanged local initialized
-directly from `gpu_shader_target()` uses the guarded Metal path on macOS.
-Other variable targets get a runtime selector and all four variants.
+directly from `gpu_shader_target()` uses the SDK's shader language, as do
+`gpu_shader_graphics` and `gpu_shader_compute`. The desktop targets use
+MSL on macOS, GLSL on Linux and HLSL on Windows. Other variable targets
+get a runtime selector and all four variants.
 They share one dependency analysis across the four backends.
 `shader_entry` returns `main` for GLSL and the function name otherwise.
 

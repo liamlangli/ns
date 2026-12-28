@@ -774,6 +774,26 @@ fn sk_classify_intrinsic(key: i32) i32 {
 }
 
 // ---- Non-recursive flat expression emitter --------------------------------
+fn sk_close_vector(w_in: sk_writer, state: i32) sk_writer {
+    let w = w_in
+    let count = (state >> 3) & 7
+    if count == 0 { return sk_put_b(w, 41) }
+    for i in count to (state & 7) {
+        w = sk_put_b(w, 44)
+        w = sk_put_b(w, 48)
+    }
+    w = sk_put_b(w, 41)
+    let order = sh_vector_swizzle(state)
+    if order != 0 {
+        w = sk_put_b(w, 46)
+        loop order != 0 {
+            w = sk_put_b(w, order & 127)
+            order = order >> 7
+        }
+    }
+    return w
+}
+
 fn sk_emit_expr_range(w_in: sk_writer, start_pos: i32, stop_pos: i32, has_as: i32, total: i32) sk_writer {
     let w = w_in
     let cast_end = [i32](16)
@@ -894,6 +914,18 @@ fn sk_emit_expr_range(w_in: sk_writer, start_pos: i32, stop_pos: i32, has_as: i3
 
             if nx.kind == SK_TOK_PUNC {
                 let nch = sk_byte(nx.start, total)
+                if nch == 58 && brace_sp > 0 && brace_bd[brace_sp - 1] == bdepth {
+                    let slot = brace_sp - 1
+                    if brace_vec[slot] != 0 {
+                        brace_vec[slot] = sh_vector_field(brace_vec[slot], sk_byte(tok.start, total))
+                    } else {
+                        w = sk_put_b(w, 46)
+                        w = sk_put_span(w, tok.start, tok.tlen, total)
+                        w = sk_put_b(w, 61)
+                    }
+                    cur = nx.next
+                    continue
+                }
                 // Enum member access: Enum.Member -> integer constant literal
                 if enum_cnt > 0 && nch == 46 {
                     let nm = sk_next_tok(nx.next, stop_pos, total)
@@ -914,7 +946,7 @@ fn sk_emit_expr_range(w_in: sk_writer, start_pos: i32, stop_pos: i32, has_as: i3
                     let key = sk_key_span(tok.start, tok.tlen, total)
                     if sk_is_ctor_ident(tok.start, tok.tlen, key, total) {
                         let is_v = 0
-                        if sk_is_vec_key(key, tok.start, tok.tlen, total) { is_v = 1 }
+                        if sk_is_vec_key(key, tok.start, tok.tlen, total) { is_v = key - SH_KEY_TY_FLOAT2 + 2 }
                         w = sk_put_span(w, tok.start, tok.tlen, total)
                         if is_v != 0 { w = sk_put_b(w, 40) } else { w = sk_put_b(w, 123) }
                         bdepth = bdepth + 1
@@ -1022,7 +1054,11 @@ fn sk_emit_expr_range(w_in: sk_writer, start_pos: i32, stop_pos: i32, has_as: i3
             if brace_sp > 0 && brace_bd[brace_sp - 1] == bdepth {
                 brace_sp = brace_sp - 1
                 bdepth = bdepth - 1
-                if brace_vec[brace_sp] != 0 { w = sk_put_b(w, 41) } else { w = sk_put_b(w, 125) }
+                if brace_vec[brace_sp] != 0 {
+                    w = sk_close_vector(w, brace_vec[brace_sp])
+                } else {
+                    w = sk_put_b(w, 125)
+                }
             } else {
                 bdepth = bdepth - 1
                 w = sk_put_b(w, 125)

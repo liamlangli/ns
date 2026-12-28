@@ -777,6 +777,26 @@ fn scpu_classify_intrinsic(key: i32) i32 {
     return 0
 }
 
+fn scpu_close_vector(w_in: scpu_writer, out_code: [i32], state: i32) scpu_writer {
+    let w = w_in
+    let count = (state >> 3) & 7
+    if count == 0 { return scpu_put_b(w, out_code, 41) }
+    for i in count to (state & 7) {
+        w = scpu_put_b(w, out_code, 44)
+        w = scpu_put_b(w, out_code, 48)
+    }
+    w = scpu_put_b(w, out_code, 41)
+    let order = sh_vector_swizzle(state)
+    if order != 0 {
+        w = scpu_put_b(w, out_code, 46)
+        loop order != 0 {
+            w = scpu_put_b(w, out_code, order & 127)
+            order = order >> 7
+        }
+    }
+    return w
+}
+
 fn scpu_emit_expr_range(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], const_table: [i32], out_code: [i32], start_pos: i32, stop_pos: i32, has_as: i32, total: i32) scpu_writer {
     let w = w_in
     let cast_end = [i32](16)
@@ -883,6 +903,18 @@ fn scpu_emit_expr_range(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
 
             if nx.kind == SK_TOK_PUNC {
                 let nch = scpu_byte(src_words, nx.start, total)
+                if nch == 58 && brace_sp > 0 && brace_bd[brace_sp - 1] == bdepth {
+                    let slot = brace_sp - 1
+                    if brace_vec[slot] != 0 {
+                        brace_vec[slot] = sh_vector_field(brace_vec[slot], scpu_byte(src_words, tok.start, total))
+                    } else {
+                        w = scpu_put_b(w, out_code, 46)
+                        w = scpu_put_span(w, src_words, out_code, tok.start, tok.len, total)
+                        w = scpu_put_b(w, out_code, 61)
+                    }
+                    cur = nx.next
+                    continue
+                }
                 if enum_cnt > 0 && nch == 46 {
                     let nm = scpu_next_tok(src_words, nx.next, stop_pos, total)
                     if nm.kind == SK_TOK_IDENT {
@@ -901,7 +933,7 @@ fn scpu_emit_expr_range(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
                     let key = scpu_key_span(src_words, tok.start, tok.len, total)
                     if scpu_is_ctor_ident(src_words, fn_buf, tok.start, tok.len, key, total) {
                         let is_v = 0
-                        if scpu_is_vec_key(src_words, key, tok.start, tok.len, total) { is_v = 1 }
+                        if scpu_is_vec_key(src_words, key, tok.start, tok.len, total) { is_v = key - SH_KEY_TY_FLOAT2 + 2 }
                         w = scpu_put_span(w, src_words, out_code, tok.start, tok.len, total)
                         if is_v != 0 { w = scpu_put_b(w, out_code, 40) } else { w = scpu_put_b(w, out_code, 123) }
                         bdepth = bdepth + 1
@@ -1005,7 +1037,11 @@ fn scpu_emit_expr_range(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
             if brace_sp > 0 && brace_bd[brace_sp - 1] == bdepth {
                 brace_sp = brace_sp - 1
                 bdepth = bdepth - 1
-                if brace_vec[brace_sp] != 0 { w = scpu_put_b(w, out_code, 41) } else { w = scpu_put_b(w, out_code, 125) }
+                if brace_vec[brace_sp] != 0 {
+                    w = scpu_close_vector(w, out_code, brace_vec[brace_sp])
+                } else {
+                    w = scpu_put_b(w, out_code, 125)
+                }
             } else {
                 bdepth = bdepth - 1
                 w = scpu_put_b(w, out_code, 125)

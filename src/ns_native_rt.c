@@ -2477,6 +2477,19 @@ int64_t ns_rt_array_ptr(int64_t arr) {
     return (int64_t)(uintptr_t)ns_rt_ptr(data);
 }
 
+// An SDK record has native field offsets. A script-created record holds
+// array handles there, while a native ref already contains C pointers.
+// Copy only when a conversion is needed, sharing one box across fields.
+int64_t ns_rt_ffi_array_field(int64_t src, int64_t box, int64_t size, int64_t offset) {
+    ns_rt_heap *h = ns_rt_heap_current();
+    if (src <= 0 || (uint64_t)src >= h->cap || size < 8 || offset < 0 || offset > size - 8) return box;
+    int64_t array = ns_rt_load(src, offset, 8);
+    if (array <= 0 || (uint64_t)array >= h->cap) return box;
+    if (box == src) box = ns_rt_clone(src, size);
+    ns_rt_store(box, offset, ns_rt_array_ptr(array), 8);
+    return box;
+}
+
 #define NS_RT_CB_FN(i) \
 static void ns_rt_cb_fn##i(void *arg) { \
     int64_t (*fn)(int64_t, int64_t) = (int64_t (*)(int64_t, int64_t))(uintptr_t)ns_rt_cb_slot[i].code; \
@@ -2598,8 +2611,8 @@ typedef struct ns_rt_task {
     ns_rt_arena *hold_arena;
     ns_rt_pos hold_pos;
     int has_hold;
-    volatile int32_t state;
-    volatile int32_t cancel;
+    _Atomic int32_t state;
+    _Atomic int32_t cancel;
     int64_t result;
 #ifdef _WIN32
     CRITICAL_SECTION mu;
@@ -3170,6 +3183,22 @@ int64_t ns_rt_task_await(int64_t handle) {
     result = t->state == 3 ? 0 : t->result;
     ns_rt_task_put(t);
     return result;
+}
+
+int64_t ns_rt_task_str(int64_t handle) {
+    int32_t state;
+    int64_t result;
+    ns_rt_task *t = ns_rt_task_get(handle, &state, &result);
+    if (t) {
+        state = t->state;
+        ns_rt_task_put(t);
+    }
+    static const char *const names[] = {"pending", "running", "done", "cancelled"};
+    const char *name = state >= 0 && state < 4 ? names[state] : "nil";
+    int64_t id = handle > 0 ? ns_rt_load(handle, 0, 8) : 0;
+    char buf[48];
+    int n = snprintf(buf, sizeof(buf), "task#%lld[%s]", (long long)id, name);
+    return ns_rt_from_bytes(buf, n);
 }
 
 void ns_rt_task_wait(int64_t handle) {

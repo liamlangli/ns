@@ -72,9 +72,9 @@ fn vs_quad() fwd_vs_out {
     let v = ((vid & 2) as f32)
     let base = shader_buffer_f32(SLOT_VTX, vid)
     return fwd_vs_out {
-        float4 { u * 2.0 - 1.0, 1.0 - v * 2.0, base * 0.0, 1.0 },
-        float2 { u, v },
-        float3 { 0.0, 1.0, 0.0 }
+        position: float4 { x: u * 2.0 - 1.0, y: 1.0 - v * 2.0, z: base * 0.0, w: 1.0 },
+        uv: float2 { y: v, x: u },
+        world_n: float3 { y: 1.0 }
     }
 }
 
@@ -128,6 +128,8 @@ let fs_msl = sbnd_bundle_entry_msl(cpu_res.bundle, 1)
 let cs_msl = sbnd_bundle_entry_msl(cpu_res.bundle, 2)
 assert sct_contains(vs_msl, "vertex fwd_vs_out vs_quad(")
 assert sct_contains(vs_msl, "[[position]]")
+assert sct_contains(vs_msl, ".uv=float2(v,u).yx")
+assert sct_contains(vs_msl, ".world_n=float3(1.0,0,0).yxy")
 assert !sct_contains(vs_msl, "GAIN_D")
 assert sct_contains(fs_msl, "BASE_GAIN")
 assert sct_contains(fs_msl, "GAIN_D")

@@ -314,7 +314,7 @@ fn nspl_select(nm: ncpu_module, meta: [i32], code: [i32], selected: [i32], stand
             if op >= 0 && op < widths.len { w = widths[op] }
             if w == 0 { w = nspl_inst_width(op, code, cb, pc, ncode) }
             if w <= 0 || w > ncode - pc { return "" }
-            if record && op >= N_OP_GGET && op <= N_OP_ASSERT && op != N_OP_RET && op != N_OP_CALLI {
+            if record && op >= N_OP_GGET && op <= N_OP_ASSERT && op != N_OP_RET {
                 if recorded >= fixes.positions.len { return "" }
                 fixes.positions[recorded] = pc
                 recorded = recorded + 1
@@ -826,6 +826,10 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
                     break
                 }
                 patched_code[poff + pc + 2] = hcal
+            } else if op == N_OP_CALLI {
+                if ncache_val >= 65536u { return nspl_result {} }
+                patched_code[poff + pc + 3] = ncache_val as i32
+                ncache_val = ncache_val + 1u
             } else if op == N_OP_RT {
                 let rtid = patched_code[poff + pc + 2]
                 if rtid < 0 || rtid >= NRT_COUNT {
@@ -1135,13 +1139,16 @@ fn nspl_emit(records: nspl_records, size: i32, count: i32) void {
 // NSCPU v1 global type descriptors use the ns_value_type ABI. Shared
 // globals survive reload only when both their name and type still match.
 fn nspl_global_type(nty: i32) str {
+    if (nty & NTY_TASK) != 0 { return `25:0:0:{nty - NTY_TASK}` }
     let b = nir_base(nty)
     let kind = 0
     let idx = 0
     if b >= NTY_I8 && b <= NTY_F64 { kind = b + 2 }
     if b == NTY_BOOL { kind = 15 }
     if b == NTY_STR { kind = 16 }
-    if b == NTY_FP4 { kind = 27 }
+    if b == NTY_FP4 { kind = 28 }
+    if nir_is_union(b) { kind = 22 }
+    if b == NTY_CLOSURE { kind = 18 }
     if nir_is_map(b) {
         kind = 23
         if (b & NTY_VALUE_MASK) == NTY_VOID { kind = 24 }
@@ -1218,7 +1225,10 @@ fn nspl_directory(nm: ncpu_module, selected: [i32], unit: sem_unit) [u8] {
         if unit.initializer.len > 0 && nm.callable_names[cid] == unit.initializer { init = count }
         if nm.callable_names[cid] == "main" {
             let ret = nm.callable_ret[cid]
-            if nm.callable_pcnt[cid] != 0 || (ret != NTY_VOID && ret != NTY_I32) { return [u8](0) }
+            if nm.callable_pcnt[cid] != 0 || (ret != NTY_VOID && ret != NTY_I32 && ret != NTY_BOOL) {
+                print("nsc standalone: main must have no arguments and return void, i32 or bool\n")
+                return [u8](0)
+            }
             entry = count
         }
         count = count + 1

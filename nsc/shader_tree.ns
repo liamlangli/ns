@@ -42,6 +42,49 @@ fn sh_live_source(sm: shader_module, chain: [i32], count: i32) str {
     return src
 }
 
+// GLSL, HLSL and WGSL take positional constructor arguments. Relink a
+// complete named initializer in declaration order on this entry's private
+// tree. Leave unknown, duplicate or missing fields for diagnostics.
+fn sh_order_fields(sm: shader_module, tree: sh_tree, id: i32) void {
+    let nd = tree.nodes[id]
+    let name = tok_text(tree.src, tree.toks[nd.tok])
+    let width = 0
+    if name == "float2" { width = 2 }
+    if name == "float3" { width = 3 }
+    if name == "float4" { width = 4 }
+    let off = -1
+    if width == 0 {
+        let sid = sbnd_find_struct_by_name(sm, name)
+        if sid < 0 { return }
+        off = sm.structs[sid].field_off
+        width = sm.structs[sid].field_count
+    }
+    if nd.c != width { return }
+    let fields = [i32](width)
+    let p = nd.b
+    loop p >= 0 {
+        let field = tok_text(tree.src, tree.toks[tree.nodes[p].a])
+        let slot = -1
+        for i in 0 to width {
+            if off < 0 {
+                if field.len == 1 && field[0] == "xyzw"[i] { slot = i }
+            } else if field == sm.field_names[off + i] { slot = i }
+        }
+        if slot < 0 || fields[slot] != 0 { return }
+        fields[slot] = p + 1
+        p = tree.nodes[p].next
+    }
+    let next = -1
+    for i in 0 to width {
+        let k = fields[width - i - 1] - 1
+        tree.nodes[k].next = next
+        tree.nodes[k].a = -1
+        next = k
+    }
+    tree.nodes[id].b = next
+    tree.nodes[id].d = 1
+}
+
 fn sh_live_tree(sm: shader_module, root: i32, ana: [i32]) sh_tree {
     let n = sm.fn_count + 1
     let chain = [i32](n)
@@ -63,7 +106,13 @@ fn sh_live_tree(sm: shader_module, root: i32, ana: [i32]) sh_tree {
         print(`nsc shaders: {sm.fn_names[root]} line {cursor.err_line}: {cursor.err_msg}\n`)
         return sh_tree {}
     }
-    return sh_tree { src, toks, nodes, r, sm.const_table, [i32](1), roots, rc, stage }
+    let tree = sh_tree { src, toks, nodes, r, sm.const_table, [i32](1), roots, rc, stage }
+    for i in 0 to cursor.nc {
+        if nodes[i].kind == NK_DESIG && nodes[i].d == 0 && nodes[i].c > 0 {
+            sh_order_fields(sm, tree, i)
+        }
+    }
+    return tree
 }
 
 fn sh_analyze(sm: shader_module, device: bool) [i32] {

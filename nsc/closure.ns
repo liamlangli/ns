@@ -1,4 +1,4 @@
-// Lift a task or view block into an ordinary callable. The first environment
+// Lift a lexical block into an ordinary callable. The first environment
 // word is the NSCPU thunk address used by both runtime entry points.
 use std
 use lexer
@@ -35,7 +35,6 @@ fn cl_lift(src: str, ts: [tok], start: i32, end: i32, params: str, ret: str, loc
     let bindings = ""
     let body = ""
     let pos = ts[start].start
-    if local > 0 { values = "0ul" }
     let names = [str](end - start + 1)
     let count = 0
     for k in start to end {
@@ -71,8 +70,18 @@ fn cl_lower(src: str, ts: [tok], i: i32, n: i32) cl_block {
        ts[i + 4].kind == TK_LBRACE && ts[i + 5].kind == TK_IN {
         let end = cl_end(ts, i + 4, n)
         if end < 0 { return cl_block {} }
-        let result = cl_lift(src, ts, i + 6, end, "", "void", 0)
-        result.value = "nsc_dispatch(" + tok_text(src, ts[i + 2]) + "(), " + result.value + ")"
+        let ty = tc_closures[i + 4]
+        let ret = tc_types[ty].c
+        let label = cl_label(ret)
+        let id = i + 6
+        let result = cl_lift(src, ts, id, end, "", label, 0)
+        let call = "nsc_dispatch"
+        if ret != TY_VOID {
+            call = `nsc_fork_{id}`
+            result.decl = result.decl + "\nref fn " + call +
+                `(queue: i32, env: ref nsc_environment_{id}) ` + label + "\n"
+        }
+        result.value = call + "(" + tok_text(src, ts[i + 2]) + "(), " + result.value + ")"
         return result
     }
     if name != "on_frame" && name != "on_launch" && name != "on_terminate" { return cl_block {} }
@@ -92,6 +101,30 @@ fn cl_slot(names: [str], count: i32, name: str) i32 {
     return count
 }
 
+// The prototype carries argument and result types into both code generators.
+// Its first argument holds the environment and the indirect call target.
+fn cl_indirect(ts: [tok], i: i32, name: str, ty: i32) cl_block {
+    let ft = tc_types[ty]
+    let callee = `nsc_invoke_{i}`
+    let args = name
+    let params = "env: " + cl_label(ty)
+    for k in 0 to ft.b {
+        params = params + `, arg{k}: ` + cl_label(tc_fn_type_params[ft.a + k])
+    }
+    let proto = "\nref fn " + callee + "(" + params + ") " + cl_label(ft.c) + "\n"
+    if ft.b > 0 { args = args + ", " }
+    return cl_block { ts[i + 1].start + 1, callee + "(" + args, proto }
+}
+
+fn cl_label(ty: i32) str {
+    if tc_is_fn(ty) {
+        for a in 0 to tc_alias_count {
+            if tc_aliases[a].ty == ty { return tc_aliases[a].name }
+        }
+    }
+    return tc_type_name(ty)
+}
+
 // Local calls pass the lifted environment by reference. Writes persist
 // between calls while the original captured values remain independent.
 fn cl_local(src: str, ts: [tok], i: i32, n: i32) cl_block {
@@ -104,8 +137,11 @@ fn cl_local(src: str, ts: [tok], i: i32, n: i32) cl_block {
         if tc_types[tc_closures[id]].b > 0 { call = call + ", " }
         return cl_block { ts[i + 1].start + 1, call, "" }
     }
+    if ts[i].kind == TK_IDENT && ts[i + 1].kind == TK_LPAREN {
+        return cl_indirect(ts, i, name, ty)
+    }
     let ft = tc_types[ty]
-    let open = i + 1
+    let open = i
     loop open < n && ts[open].kind != TK_LBRACE { open = open + 1 }
     let end = cl_end(ts, open, n)
     if end < 0 { return cl_block {} }
@@ -121,6 +157,6 @@ fn cl_local(src: str, ts: [tok], i: i32, n: i32) cl_block {
     loop j < end && ts[j].kind != TK_IN { j = j + 1 }
     if j >= end { return cl_block {} }
     let block = cl_lift(src, ts, j + 1, end, params, tc_type_name(ft.c), i)
-    block.value = name + " = " + block.value
+    if ts[i].kind == TK_IDENT { block.value = name + " = " + block.value }
     return block
 }

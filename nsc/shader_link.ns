@@ -1,6 +1,7 @@
 // Reserve literal slots by source position before GPU codegen. Bind the
 // generated shader text afterwards so it never goes through the NS lexer.
 use std
+use gpu
 use task
 use lexer
 use parser
@@ -128,11 +129,13 @@ fn sl_slot(links: ref shader_links, offset: i32, name: str, dialect: i32) void {
     links.count = i + 1
 }
 
+fn sl_entry_name(key: str, dialect: i32) str {
+    if dialect == SH_TARGET_GLSL { return "\"main\"" }
+    return "\"" + key + "\""
+}
+
 fn sl_value(links: ref shader_links, offset: i32, key: str, dialect: i32, entry: bool) str {
-    if entry {
-        if dialect == SH_TARGET_GLSL { return "\"main\"" }
-        return "\"" + key + "\""
-    }
+    if entry { return sl_entry_name(key, dialect) }
     sl_slot(links, offset, key, dialect)
     return "\"\""
 }
@@ -178,6 +181,9 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str,
     let last = 0
     let out = ""
     let extra = ""
+    // The SDK selects Metal, Vulkan or Direct3D for the build host. Use
+    // its dialect for both the source slots and shader entry names.
+    let device = "\"" + gpu_shader_target() + "\""
     let guard = false
     let selector = false
     let module_start = 0
@@ -196,6 +202,24 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str,
             last = ts[i].start + ts[i].len
             if ts[i].start < sdk { links.sdk_len = sdk + base + out.len - last }
             continue
+        }
+        // Convert a trailing block to the last ordinary argument, consuming
+        // the preceding ')' exactly once. Inline arguments need no separator.
+        let trailing = tk == TK_RPAREN && ts[i + 1].kind == TK_LBRACE && tc_closures[i + 1] > 0
+        if trailing || (tk == TK_LBRACE && tc_closures[i] > 0) {
+            let open = i
+            if trailing { open = i + 1 }
+            let arg = cl_local(src, ts, open, n)
+            if arg.end > 0 {
+                sl_span(last, ts[i].start, base + out.len)
+                out = out + substr(src, last, ts[i].start - last)
+                if trailing && ts[i - 1].kind != TK_LPAREN { out = out + ", " }
+                out = out + arg.value
+                if trailing { out = out + ")" }
+                last = arg.end
+                extra = extra + arg.decl
+                continue
+            }
         }
         if tk != TK_IDENT && tk != TK_FN && tk != TK_MOD { continue }
         if out.len > 0 {
@@ -233,7 +257,7 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str,
             if stop > 0 {
                 sl_span(last, ts[i].start, base + out.len)
                 out = out + substr(src, last, ts[i].start - last)
-                out = sl_gpu_create(src, ts, i, stop, out, base, links)
+                out = sl_gpu_create(src, ts, i, stop, out, base, device, links)
                 last = ts[stop].start + ts[stop].len
                 if library {
                     if module_start < links.shader_start { links.shader_start = module_start }
@@ -259,7 +283,7 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str,
         } else if sl_device_target(src, ts, n, i, target) {
             guard = true
             out = out + guard_name + "(" + target + ", "
-            out = out + sl_value(links, base + out.len, key, SH_TARGET_MSL, entry) + ")"
+            out = out + sl_value(links, base + out.len, key, sl_dialect(device), entry) + ")"
         } else {
             selector = true
             out = out + guard_name + "_select(" + target
@@ -281,7 +305,7 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str,
         pieces[size] = out + substr(src, last, src.len - last) + extra
         links.src = sl_join(pieces, size + 1)
         if selector { links.src = links.src + sl_select(guard_name) }
-        if guard { links.src = links.src + "\nfn " + guard_name + "(t: str, value: str) str { assert t == \"msl\"; return value }\n" }
+        if guard { links.src = links.src + "\nfn " + guard_name + "(t: str, value: str) str { assert t == " + device + "; return value }\n" }
     }
     return links
 }
@@ -491,19 +515,20 @@ fn sl_gpu_call(src: str, ts: [tok], i: i32) i32 {
     return -1
 }
 
-fn sl_gpu_create(src: str, ts: [tok], i: i32, stop: i32, prefix: str, base: i32, links: ref shader_links) str {
+fn sl_gpu_create(src: str, ts: [tok], i: i32, stop: i32, prefix: str, base: i32, device: str, links: ref shader_links) str {
+    let dialect = sl_dialect(device)
     let entry = tok_text(src, ts[i + 2])
-    let name = "\"" + entry + "\""
+    let name = sl_entry_name(entry, dialect)
     let out = prefix + "gpu_shader { " + tok_text(src, ts[i]) + "_create("
-    sl_slot(links, base + out.len, entry, SH_TARGET_MSL)
+    sl_slot(links, base + out.len, entry, dialect)
     out = out + "\"\", "
     if stop == i + 3 {
-        return out + name + "), true, \"msl\", " + name + ", \"\" }"
+        return out + name + "), true, " + device + ", " + name + ", \"\" }"
     }
     let frag = tok_text(src, ts[i + 4])
-    let names = name + ", \"" + frag + "\""
-    sl_slot(links, base + out.len, frag, SH_TARGET_MSL)
-    return out + "\"\", " + names + "), false, \"msl\", " + names + " }"
+    let names = name + ", " + sl_entry_name(frag, dialect)
+    sl_slot(links, base + out.len, frag, dialect)
+    return out + "\"\", " + names + "), false, " + device + ", " + names + " }"
 }
 
 let sl_previous = shader_links {}

@@ -34,6 +34,7 @@ fn test_structs_enums_unions() void {
     print("test_structs_enums_unions\n")
     expect_ok("struct pt { x: f32, y: f32 }\nstruct box { a: pt, b: pt }\nlet p = pt { x: 1.0, y: 2.0 }\nlet q = pt(3, 4.5)\nlet bx = box(p, pt { 0.0, 1.0 })\nlet v: f32 = bx.a.x + bx.b.y\n", "structs nested and constructors")
     expect_ok("enum os_kind: u8 { unknown = 0, macos, linux = macos + 4, other }\nlet k = os_kind.macos\nlet raw: u8 = k\nlet back = raw as os_kind\n", "enum nominal and lowering")
+    expect_ok("enum a: i64 { lo = -9223372036854775808 }\nenum b: u64 { hi = 9223372036854775808, lo = hi >> 63, all = 18446744073709551615 }\n", "signed minimum and unsigned enum expressions")
     expect_ok("type num = i32 | f32\ntype count = i32\nlet a: num = 1\nlet b: num = 2.5\nlet c: count = 7\n", "type alias and union")
 }
 
@@ -57,6 +58,8 @@ fn test_fns_overloads_ops_blocks() void {
     print("test_fns_overloads_ops_blocks\n")
     expect_ok("fn tag(n: i32) i32 { return n + 1 }\nfn tag(n: f32) f32 { return n + 2.0 }\nfn pair(a: i32) i32 { return a }\nfn pair(a: i32, b: i32) i32 { return a + b }\nlet r1: i32 = tag(1)\nlet r2: f32 = tag(1.5)\nlet r3 = pair(1) + pair(2, 3)\n", "fn overloading")
     expect_ok("struct vec { x: f32, y: f32 }\nfn ops(+)(l: vec, r: vec): vec { return vec(l.x + r.x, l.y + r.y) }\nlet s = vec(1.0, 2.0) + vec(3.0, 4.0)\nlet z: f32 = s.x\n", "operator overloading")
+    expect_ok("type op = (i32) -> i32\nfn apply(f: op) i32 { return f(9) }\nlet x = apply({ n in return n * n })\n", "first argument supplies block signature")
+    expect_ok("async fn label() str { return \"ok\" }\nlet job = label()\nlet x: str = await job\n", "async result type")
     expect_ok("type op_fn = (i32, i32) -> i32\nlet add: op_fn = { a, b in return a + b }\nfn apply(a: i32, b: i32, f: op_fn) i32 { return f(a, b) }\nlet r = apply(1, 2, add)\nlet r2 = apply(3, 4) { x, y in return x * y }\n", "block expr and trailing block")
 }
 
@@ -115,6 +118,15 @@ fn test_negative_errors() void {
     expect_err("enum a { x = 0, x = 1 }\n", "duplicate enum member name")
     expect_err("enum a { x = 0, y = 0 }\n", "duplicate enum member value")
     expect_err("enum a: u8 { x = 300 }\n", "enum value out of u8 range")
+    expect_err("enum a: u64 { x = -1 }\n", "negative unsigned enum")
+    expect_err("enum a: u64 { x = 18446744073709551616 }\n", "unsigned literal overflow")
+    expect_err("enum a: u64 { x = 18446744073709551615, y }\n", "implicit enum overflow")
+    expect_err("enum a: i64 { x = 9223372036854775807, y }\n", "implicit signed overflow")
+    expect_err("enum a: u64 { x = 18446744073709551615 + 1 }\n", "unsigned expression overflow")
+    expect_err("enum a: u64 { x = 0 - 1 }\n", "unsigned expression underflow")
+    expect_err("type number = i32 | f64\nlet x: number = 42\nlet s = x as str\n", "non-member union cast")
+    expect_err("let x = await 4\n", "await requires a task")
+    expect_err("async fn f() str { return \"ok\" }\nlet x: str = f()\n", "task handle requires await")
     expect_err("let x = !42\n", "! on int rejected")
     expect_err("let x = ~1.5\n", "~ on float rejected")
     expect_err("let x = true & false\n", "& on bool rejected")

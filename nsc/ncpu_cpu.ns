@@ -762,7 +762,7 @@ fn nc_type_bytes(nty: i32) i32 {
 }
 
 fn nc_type_is_flat(nty: i32) bool {
-    if nir_is_ref(nty) || nir_is_arr(nty) || nty == NTY_STR { return false }
+    if nir_is_heap(nty) && !nir_is_struct_val(nty) { return false }
     if nir_is_struct_val(nty) {
         return nc_struct_is_flat((nty & NTY_BASE_MASK) - NTY_STRUCT_BASE)
     }
@@ -987,6 +987,30 @@ fn nc_pin_ffi_arg(ctx: ref nc_ctx, reg: i32, arg_nty: i32, param_nty: i32) void 
     nc_emit_pin(ctx, reg, arg_nty)
 }
 
+fn nc_ffi_struct_arg(ctx: ref nc_ctx, reg: i32, nty: i32) void {
+    ctx.res_reg = reg
+    let sb = nc_tab(5) + (nir_base(nty) - NTY_STRUCT_BASE) * NTAB_ST_STRIDE
+    let flags = nc_tab(sb + NST_FCNT_FLAGS)
+    if (flags & NST_HAS_NATIVE_ARRAY) == 0 { return }
+    let start = nc_tab(sb + NST_FOFF)
+    nc_imm_u32(ctx, nc_tab(sb + NST_BYTES))
+    let size = ctx.res_reg
+    let box = reg
+    let count = flags & 65535
+    for i in 0 to count {
+        let fb = nc_tab(8) + (start + i) * NTAB_FLD_STRIDE
+        if !nir_is_arr(nc_tab(fb + NFLD_NTY_SZ)) { continue }
+        nc_imm_u32(ctx, nc_tab(fb + NFLD_OFF))
+        let offset = ctx.res_reg
+        nc_new_reg(ctx)
+        let dst = ctx.res_reg
+        nc_emit4(ctx, N_OP_RT, dst, NRT_FFI_ARRAY_FIELD, 4)
+        nc_emit4(ctx, reg, box, size, offset)
+        box = dst
+    }
+    ctx.res_reg = box
+}
+
 fn nc_clone_struct_if_needed(ctx: ref nc_ctx, reg: i32, nty: i32, lit_tag: i32) void {
     ctx.res_reg = reg
     if !nir_is_struct_val(nty) || lit_tag == NC_TAG_FRESH_STRUCT { return }
@@ -1166,12 +1190,39 @@ fn nc_coerce_scalar(ctx: ref nc_ctx, reg_in: i32, from_nty: i32, to_nty: i32, li
     ctx.res_nty = to_nty
 }
 
+fn nc_union_convert(ctx: ref nc_ctx, reg: i32, from_nty: i32, to_nty: i32, lit_tag: i32) void {
+    let member = to_nty
+    let payload = reg
+    if nir_is_union(to_nty) {
+        member = from_nty
+        if to_nty == NTY_UNION_F64 && member == NTY_F32 && lit_tag >= 0 {
+            member = NTY_F64
+            nc_coerce_scalar(ctx, reg, from_nty, member, lit_tag)
+        } else {
+            nc_clone_struct_if_needed(ctx, reg, member, lit_tag)
+        }
+        payload = ctx.res_reg
+    }
+    nc_imm_u32(ctx, nir_union_tag(member))
+    let tag = ctx.res_reg
+    nc_new_reg(ctx)
+    let dst = ctx.res_reg
+    if nir_is_union(to_nty) {
+        nc_emit_rt2(ctx, dst, NRT_UNION_NEW, tag, payload)
+    } else {
+        nc_emit_rt2(ctx, dst, NRT_UNION_AS, payload, tag)
+    }
+    ctx.res_reg = dst
+    ctx.res_nty = to_nty
+}
+
 fn nc_coerce(ctx: ref nc_ctx, reg_in: i32, from_in: i32, to_nty: i32, lit_tag: i32) void {
     let reg = reg_in
     let from_nty = from_in
     ctx.res_reg = reg
     ctx.res_nty = to_nty
-    if from_nty == to_nty || to_nty == NTY_UNKNOWN {
+    if from_nty == to_nty || to_nty == NTY_UNKNOWN ||
+       ((from_nty & NTY_TASK) != 0 && (to_nty & NTY_TASK) != 0) {
         ctx.res_nty = from_nty
         return
     }
@@ -1197,6 +1248,16 @@ fn nc_coerce(ctx: ref nc_ctx, reg_in: i32, from_in: i32, to_nty: i32, lit_tag: i
             from_nty = pt
         }
         nc_make_ref(ctx, reg, from_nty)
+        return
+    }
+    // A lifted block already points at its entry thunk and captured fields.
+    if to_nty == NTY_CLOSURE && nir_is_struct_val(from_nty) {
+        ctx.res_reg = reg
+        ctx.res_nty = to_nty
+        return
+    }
+    if nir_is_union(from_nty) || nir_is_union(to_nty) {
+        nc_union_convert(ctx, reg, from_nty, to_nty, lit_tag)
         return
     }
     nc_coerce_scalar(ctx, reg, from_nty, to_nty, lit_tag)
@@ -1348,6 +1409,19 @@ fn nc_emit_unary(ctx: ref nc_ctx, uop: i32, reg: i32, nty: i32, lit_tag: i32) vo
         nc_load_ref(ctx, reg, nty)
         reg = ctx.res_reg
         nty = ctx.res_nty
+    }
+    if uop == NUOP_AWAIT {
+        if (nty & NTY_TASK) == 0 {
+            nc_fail(ctx)
+            return
+        }
+        nc_new_reg(ctx)
+        let dst = ctx.res_reg
+        nc_emit_rt1(ctx, dst, NRT_TASK_AWAIT, reg)
+        ctx.res_reg = dst
+        ctx.res_nty = nty - NTY_TASK
+        ctx.res_tag = NC_TAG_NONE
+        return
     }
     if uop == NUOP_REF {
         nc_make_ref(ctx, reg, nty)
@@ -1812,6 +1886,48 @@ fn nc_reduce_ops(ctx: ref nc_ctx, vsp_in: i32, osp_in: i32, min_prec: i32) void 
     ctx.res_pos = (vsp << 16) | (osp & 65535)
 }
 
+// ns_rt_task_spawn takes the thunk, environment, arity, four argument
+// slots and queue. A returning dispatch block supplies its own environment.
+fn nc_spawn(ctx: ref nc_ctx, target: i32, fork: bool, argc: i32, result: i32) void {
+    if argc > 4 {
+        nc_fail(ctx)
+        return
+    }
+    nc_imm_i32(ctx, 0)
+    let zero = ctx.res_reg
+    let env_reg = zero
+    let count = argc
+    nc_new_reg(ctx)
+    let addr = ctx.res_reg
+    let queue = zero
+    if fork {
+        queue = nc_wld(ctx.work_base, NC_OFF_ARGS)
+        env_reg = nc_wld(ctx.work_base, NC_OFF_ARGS + 1)
+        count = 0
+        nc_emit3(ctx, N_OP_LD64, addr, env_reg)
+        nc_emit_u32(ctx, 0)
+    } else {
+        nc_emit3(ctx, N_OP_FNADDR, addr, target)
+        nc_imm_i32(ctx, 1)
+        queue = ctx.res_reg
+    }
+    nc_imm_i32(ctx, count)
+    let arity = ctx.res_reg
+    nc_new_reg(ctx)
+    let dst = ctx.res_reg
+    nc_emit4(ctx, N_OP_RT, dst, NRT_TASK_SPAWN, 8)
+    nc_emit3(ctx, addr, env_reg, arity)
+    for i in 0 to 4 {
+        let arg = zero
+        if i < count { arg = nc_wld(ctx.work_base, NC_OFF_ARGS + i) }
+        nc_emit1(ctx, arg)
+    }
+    nc_emit1(ctx, queue)
+    ctx.res_reg = dst
+    ctx.res_nty = NTY_TASK | result
+    ctx.res_tag = NC_TAG_NONE
+}
+
 // Emits a function/RT/FFI call once all arguments are sitting at VAL_STK[vsp_base .. vsp-1]
 fn nc_finish_call_frame(ctx: ref nc_ctx, cidx_in: i32, noff: i32, nlen: i32, vsp_base: i32, vsp: i32) void {
     let nargs = vsp - vsp_base
@@ -1889,7 +2005,7 @@ fn nc_finish_call_frame(ctx: ref nc_ctx, cidx_in: i32, noff: i32, nlen: i32, vsp
             ar = ctx.res_reg
             at = ctx.res_nty
         }
-        if !by_ref && nir_is_struct_val(at) {
+        if !by_ref && !nir_is_union(pt) && pt != NTY_CLOSURE && nir_is_struct_val(at) {
             nc_clone_struct_if_needed(ctx, ar, at, atag)
             ar = ctx.res_reg
         }
@@ -1913,10 +2029,18 @@ fn nc_finish_call_frame(ctx: ref nc_ctx, cidx_in: i32, noff: i32, nlen: i32, vsp
         }
         if ckind == NCALL_FFI {
             nc_pin_ffi_arg(ctx, ar, at, pt)
+            if nir_is_ref(pt) && nir_is_struct_any(pt) {
+                nc_ffi_struct_arg(ctx, ar, pt)
+                ar = ctx.res_reg
+            }
         }
         nc_wst(ctx.work_base, NC_OFF_ARGS + ai, ar)
     }
 
+    if ckind == NCALL_ASYNC || ckind == NCALL_FORK {
+        nc_spawn(ctx, target, ckind == NCALL_FORK, nargs, ret_ty)
+        return
+    }
     let dst = ctx.sinc_reg
     if ret_ty != NTY_VOID {
         nc_new_reg(ctx)
@@ -1938,7 +2062,13 @@ fn nc_finish_call_frame(ctx: ref nc_ctx, cidx_in: i32, noff: i32, nlen: i32, vsp
     let op_code = N_OP_CALL
     if ckind == NCALL_RT { op_code = N_OP_RT }
     if ckind == NCALL_FFI { op_code = N_OP_FFI }
-    nc_emit4(ctx, op_code, dst, target, nargs)
+    if ckind == NCALL_INDIRECT {
+        let env_reg = nc_wld(ctx.work_base, NC_OFF_ARGS)
+        nc_emit4(ctx, N_OP_CALLI, dst, env_reg, 0)
+        nc_emit1(ctx, nargs)
+    } else {
+        nc_emit4(ctx, op_code, dst, target, nargs)
+    }
     for ai in 0 to nargs {
         nc_emit1(ctx, nc_wld(ctx.work_base, NC_OFF_ARGS + ai))
     }
@@ -1954,6 +2084,12 @@ fn nc_val_to_fmt_str(ctx: ref nc_ctx, vreg: i32, vnty_in: i32, vtag: i32) void {
         nc_load_ref(ctx, vr, vt)
         vr = ctx.res_reg
         vt = ctx.res_nty
+    }
+    if (vt & NTY_TASK) != 0 {
+        nc_new_reg(ctx)
+        nc_emit_rt1(ctx, ctx.res_reg, NRT_TASK_STR, vr)
+        ctx.res_nty = NTY_STR
+        return
     }
     if vt == NTY_STR {
         ctx.res_reg = vr
@@ -2271,7 +2407,13 @@ fn nc_eval_ident_prefix(ctx: ref nc_ctx, tok: nc_tok, expect_nty: i32, keep_top_
         ctx.e_cur = open.next
         return
     }
-    if ikey == NKEY_ASYNC || ikey == NKEY_AWAIT || ikey == NKEY_MATCH {
+    if ikey == NKEY_AWAIT {
+        nc_op_push(ctx, ctx.e_osp, NUOP_AWAIT, 0, 0, 0, 0, 0)
+        ctx.e_osp = ctx.e_osp + 1
+        ctx.e_cur = tok.next
+        return
+    }
+    if ikey == NKEY_ASYNC || ikey == NKEY_MATCH {
         nc_fail(ctx)
         return
     }
@@ -3325,15 +3467,15 @@ fn nc_prescan_body(ctx: ref nc_ctx, bopen: i32, bclose: i32) void {
             continue
         }
         if tok.kind == NTOK_IDENT {
-            // Once allocation is known, only ref, do, match, async and
-            // await can affect the prescan. Length is part of the key.
+            // Once allocation is known, only ref, do, match and async
+            // can affect the prescan. Length is part of the key.
             if allocates != 0 && tok.tlen != 2 && tok.tlen != 3 && tok.tlen != 5 {
                 prev_punc_or_op = 0
                 cur = tok.next
                 continue
             }
             let k = nc_key_span(tok.start, tok.tlen, total)
-            if (k == NKEY_DO && nc_byte(tok.start, total) == 100) || k == NKEY_MATCH || k == NKEY_ASYNC || k == NKEY_AWAIT {
+            if (k == NKEY_DO && nc_byte(tok.start, total) == 100) || k == NKEY_MATCH || k == NKEY_ASYNC {
                 nc_fail(ctx)
                 return
             }
@@ -3511,15 +3653,18 @@ fn nc_finalize_const_regs(ctx: nc_ctx) bool {
             pc = pc + 7
             continue
         }
-        if op == N_OP_CALL || op == N_OP_RT || op == N_OP_FFI {
-            if pc + 4 > ncode { return false }
-            let nargs = ncpu_b_code[cb + pc + 3]
-            if pc + 4 + nargs > ncode { return false }
+        if op == N_OP_CALL || op == N_OP_CALLI || op == N_OP_RT || op == N_OP_FFI {
+            let header = 4
+            if op == N_OP_CALLI { header = 5 }
+            if pc + header > ncode { return false }
+            let nargs = ncpu_b_code[cb + pc + header - 1]
+            if pc + header + nargs > ncode { return false }
             nc_patch_reg_at(cb, pc + 1, nregs)
+            if op == N_OP_CALLI { nc_patch_reg_at(cb, pc + 2, nregs) }
             for a in 0 to nargs {
-                nc_patch_reg_at(cb, pc + 4 + a, nregs)
+                nc_patch_reg_at(cb, pc + header + a, nregs)
             }
-            pc = pc + 4 + nargs
+            pc = pc + header + nargs
             continue
         }
         return false

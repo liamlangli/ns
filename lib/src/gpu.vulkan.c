@@ -13,6 +13,7 @@
 
 #ifdef NS_GPU_VULKAN
 
+#include <dlfcn.h>
 #include <shaderc/shaderc.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -24,9 +25,16 @@
 #define VK_USE_PLATFORM_WAYLAND_KHR 1
 #include <vulkan/vulkan.h>
 
-// view.linux.c publishes the wl_display the surface belongs to. A program
-// that links gpu without view still loads: the reference stays NULL.
+// Keep the direct reference for static links. If NSCPU loads gpu.so before
+// view.so, the weak symbol stays null even after the view opens its display.
 extern void *view_linux_display(void) __attribute__((weak));
+typedef void *(*gpu_vk_display_fn)(void);
+
+static struct wl_display *gpu_vk_display(void) {
+    gpu_vk_display_fn display = view_linux_display;
+    if (!display) display = (gpu_vk_display_fn)dlsym(RTLD_DEFAULT, "view_linux_display");
+    return display ? display() : NULL;
+}
 
 // The core's set_storage passes (3 + slot); GLSL places the descriptors at
 // NS_SHADER_GLSL_STORAGE_BINDING_BASE and the mask map at
@@ -1530,8 +1538,9 @@ ns_bool gpu_request_device(view *v) {
         gpu_vk_log("no window surface: the Vulkan backend needs a view");
         return false;
     }
-    if (!view_linux_display) {
-        gpu_vk_log("view module is not loaded: no Wayland display for the Vulkan surface");
+    struct wl_display *display = gpu_vk_display();
+    if (!display) {
+        gpu_vk_log("no Wayland display for the Vulkan surface");
         return false;
     }
     if (!gpu_vk_create_instance()) {
@@ -1543,7 +1552,7 @@ ns_bool gpu_request_device(view *v) {
     _vk.valid = true;
     VkWaylandSurfaceCreateInfoKHR surface_info = {
         .sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR,
-        .display = (struct wl_display *)view_linux_display(),
+        .display = display,
         .surface = (struct wl_surface *)v->native_window,
     };
     if (vkCreateWaylandSurfaceKHR(_vk.instance, &surface_info, NULL, &_vk.surface) != VK_SUCCESS) {

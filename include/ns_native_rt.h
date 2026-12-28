@@ -164,6 +164,7 @@ void ns_rt_free_cstr(int64_t ptr);
 int64_t ns_rt_from_cstr(int64_t ptr);
 int64_t ns_rt_native_ptr(int64_t addr);
 int64_t ns_rt_array_ptr(int64_t arr);
+int64_t ns_rt_ffi_array_field(int64_t src, int64_t box, int64_t size, int64_t offset);
 int64_t ns_rt_callback(int64_t fnval);
 void ns_rt_callback_release(int64_t trampoline);
 
@@ -200,6 +201,7 @@ int64_t ns_rt_task_spawn(int64_t fn, int64_t env, int64_t nargs,
                          int64_t queue);
 int64_t ns_rt_task_dispatch(int64_t queue, int64_t fnval);
 int64_t ns_rt_task_await(int64_t t);
+int64_t ns_rt_task_str(int64_t t);
 void ns_rt_task_wait(int64_t t);
 void ns_rt_task_cancel(int64_t t);
 int64_t ns_rt_task_done(int64_t t);

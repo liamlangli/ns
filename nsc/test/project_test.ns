@@ -244,11 +244,14 @@ fn test_shader_image() void {
     let out = dir + "/bin/shader.nsc"
     let wg = dir + "/bin/wgsl"
     let file = dir + "/src/main.ns"
-    let main = "use std\nuse shader\n" +
+    let main = "use std\nuse shader\nuse gpu\n" +
         "fn nsc_link_metal_select() str { return \"kept\" }\n" +
         "fn compile_for(t: str) str { return shader_transpile_stage(cs_scale_buf, t, \"compute\") }\n" +
         "fn entry_for(t: str) str { return shader_entry(cs_scale_buf, t) }\n" +
         "fn main() {\n" +
+        "    let device = gpu_shader_target()\n" +
+        "    assert shader_entry(cs_scale_buf, device) == entry_for(device)\n" +
+        "    assert shader_transpile(cs_scale_buf, device) == compile_for(device)\n" +
         "    assert host_fallback_label(3) == \"val=3\"\n" +
         "    assert nsc_link_metal_select() == \"kept\"\n" +
         "    assert entry_for(\"glsl\") == \"main\"\n" +
@@ -298,6 +301,42 @@ fn test_standalone_literals() void {
     os_remove_tree(dir)
 }
 
+fn test_standalone_value_types() void {
+    let dir = make_temp_project_dir()
+    let out = dir + "/bin/values.nsc"
+    let main = "
+use std
+enum first: u8 { a = 17 }
+enum mask: u64 { high = 9223372036854775808, low = high >> 63, all = 18446744073709551615, half = all / 2 }
+type number = i32 | f64
+struct point { x: i32 }
+type value = point | i32
+struct box { v: value }
+fn identity(v: value) value { return v }
+fn main() {
+    assert mask.low == 1ul
+    assert mask.half == 0x7ffffffffffffffful
+    let n: number = 1.23456789012345
+    assert (n as f64) == 1.23456789012345d
+    let p = point { 4 }
+    let b = box { v: p }
+    let v = identity(p)
+    p.x = 17
+    assert (b.v as point).x == 4
+    let copy = v as point
+    copy.x = 28
+    assert (v as point).x == 4
+}
+"
+    assert os_write_file_atomic(dir + "/src/main.ns", main) == 1
+    assert os_write_file_atomic(dir + "/src/math_mod.ns", "\n") == 1
+    let mode = "cpu"
+    if ngpu_init() { mode = "verify" }
+    expect_eq(prj_build_loop(dir, "", out, mode, false, true, false), 0, "standalone enum and union lowering")
+    expect_eq(os_run(prj_find_ns_bin() + "\nrun\n" + out, dir, 30000), 0, "enum width and union value semantics")
+    os_remove_tree(dir)
+}
+
 fn test_standalone_tasks() void {
     let dir = make_temp_project_dir()
     let out = dir + "/bin/tasks.nsc"
@@ -305,8 +344,13 @@ fn test_standalone_tasks() void {
         "use task\n" +
         "use view\n" +
         "type unary_op = (i32) -> i32\n" +
-        "let records = [str: i32](4)\n" +
-        "let keys = set[str](8)\n" +
+        "type index_map = [str: i32]\n" +
+        "type names = set[str]\n" +
+        "let records: index_map = [str: i32](4)\n" +
+        "let keys: names = set[str](8)\n" +
+        "fn apply(f: unary_op, x: i32) i32 { return f(x) }\n" +
+        "async fn calc(a: i32, b: i32, c: i32, d: i32) f64 { return (a * b + c - d) as f64 }\n" +
+        "async fn make_pair(x: i32) pair { return pair { x, \"ok\" } }\n" +
         "struct pair { a: i32, b: str }\n" +
         "fn main() {\n" +
         "    let n = 0\n" +
@@ -315,7 +359,9 @@ fn test_standalone_tasks() void {
         "        return a + n\n" +
         "    }\n" +
         "    assert bump(10) == 11\n" +
-        "    assert bump(10) == 12\n" +
+        "    assert apply(bump, 10) == 12\n" +
+        "    assert apply({ x in return x * 3 }, 4) == 12\n" +
+        "    assert bump(10) == 13\n" +
         "    assert n == 0\n" +
         "    let window = view {}\n" +
         "    window.on_frame({ v in\n" +
@@ -350,6 +396,13 @@ fn test_standalone_tasks() void {
         "    wait(job)\n" +
         "    assert !cancelled(job)\n" +
         "    assert shared[0] == 42 && shared[1] == 15\n" +
+        "    let a = calc(8, 5, 9, 7)\n" +
+        "    let b = make_pair(123)\n" +
+        "    let c = dispatch(queue_worker) { in return \"answer\" + \"!\" }\n" +
+        "    wait(a)\n" +
+        "    assert done(a) && (await a) == 42.0d\n" +
+        "    assert (await b).a == 123 && (await b).b == \"ok\"\n" +
+        "    assert (await c) == \"answer!\"\n" +
         "    print(\"task ok\\n\")\n" +
         "}\n"
     assert os_write_file_atomic(dir + "/src/main.ns", main) == 1
@@ -395,6 +448,7 @@ fn main() i32 {
     test_shader_edits()
     test_wgsl_batches()
     test_standalone_literals()
+    test_standalone_value_types()
     test_standalone_tasks()
     test_resident_project()
     return test_summary()

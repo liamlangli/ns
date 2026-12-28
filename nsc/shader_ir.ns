@@ -299,3 +299,30 @@ lit SH_D_C_BF16 = 2335774
 lit SH_D_C_BBF16 = 2366495
 lit SH_D_C_BFP4 = 2398238
 lit SH_D_C_FP4B = 2428940
+
+// Metal vector constructors take positional components. Keep the original
+// evaluation order and swizzle only when named components arrive out of
+// order. One stack word holds width, count, then four one-based slots.
+fn sh_vector_field(state: i32, axis: i32) i32 {
+    let index = axis - 120
+    if axis == 119 { index = 3 }
+    if index < 0 || index >= (state & 7) { return state }
+    let slot = ((state >> 3) & 7) + 1
+    return (state + 8) | (slot << (6 + index * 3))
+}
+
+fn sh_vector_swizzle(state: i32) i32 {
+    let count = (state >> 3) & 7
+    let order = 0
+    let changed = false
+    for i in 0 to (state & 7) {
+        let slot = (state >> (6 + i * 3)) & 7
+        if slot == 0 { slot = count + 1 }
+        if slot != i + 1 { changed = true }
+        let axis = 119 + slot
+        if slot == 4 { axis = 119 }
+        order = order | (axis << (7 * i))
+    }
+    if changed { return order }
+    return 0
+}

@@ -31,6 +31,9 @@ lit NTY_F64 = 12
 lit NTY_STR = 13
 lit NTY_FP4 = 14
 lit NTY_ANY = 15
+lit NTY_UNION = 16
+lit NTY_CLOSURE = 17
+lit NTY_UNION_F64 = 18 // unsuffixed floating literals adopt f64
 lit NTY_STRUCT_BASE = 64
 // The low 14 bits describe a dictionary value. A void value denotes a set.
 lit NTY_INT_MAP = 16384
@@ -39,6 +42,8 @@ lit NTY_VALUE_MASK = 16383
 lit NTY_BASE_MASK = 65535
 lit NTY_ARR = 65536
 lit NTY_REF = 131072
+// A task is a boxed handle. The low bits describe the result, not the handle.
+lit NTY_TASK = 262144
 
 // ---- NSCPU v1 ISA opcodes (exact match to include/ns_cpu_isa.h) -----------
 lit N_OP_NOP = 0
@@ -259,7 +264,13 @@ lit NRT_SH_BUFFER_STORE_F32 = 80
 lit NRT_SH_BUFFER_ATOMIC_ADD_I32 = 81
 lit NRT_SH_UNSUPPORTED = 82
 lit NRT_SH_GLOBAL_ID = 83
-lit NRT_COUNT = 84
+lit NRT_UNION_NEW = 84
+lit NRT_UNION_AS = 85
+lit NRT_TASK_SPAWN = 86
+lit NRT_TASK_AWAIT = 87
+lit NRT_TASK_STR = 88
+lit NRT_FFI_ARRAY_FIELD = 89
+lit NRT_COUNT = 90
 
 // ---- Callable, Symbol, and Literal kinds ----------------------------------
 lit NCALL_FN = 1
@@ -268,6 +279,9 @@ lit NCALL_FFI = 3
 lit NCALL_UNSUPPORTED = 4
 lit NCALL_DEVICE_ONLY = 5
 lit NCALL_SHADER_ID = 6 // zero-argument accessor, target holds its axis
+lit NCALL_INDIRECT = 7
+lit NCALL_ASYNC = 8
+lit NCALL_FORK = 9
 
 lit NSYM_LIT_BITS = 1
 lit NSYM_LIT_STR = 2
@@ -308,6 +322,7 @@ lit NST_NLEN = 2
 lit NST_BYTES = 3
 lit NST_FOFF = 4
 lit NST_FCNT_FLAGS = 5
+lit NST_HAS_NATIVE_ARRAY = 131072
 lit NST_TO_STR = 6 // callable index + 1, or zero when no formatter is declared
 
 // field_tab word offsets
@@ -375,6 +390,7 @@ lit NUOP_NEG = 101
 lit NUOP_NOT = 102
 lit NUOP_BNOT = 103
 lit NUOP_REF = 104
+lit NUOP_AWAIT = 105
 
 // ---- Precomputed 31-bit bir_make_key constants ----------------------------
 lit NKEY_LET = 50945130
@@ -400,6 +416,7 @@ lit NKEY_DO = 33573980
 lit NKEY_MATCH = 87047252
 lit NKEY_ASYNC = 93283595
 lit NKEY_AWAIT = 93379557
+lit NKEY_TASK = 69584150
 lit NKEY_USE = 50954198
 lit NKEY_MOD = 50946385
 
@@ -430,11 +447,11 @@ fn nir_base(nty: i32) i32 {
 }
 
 fn nir_is_arr(nty: i32) bool {
-    return (nty & NTY_ARR) != 0
+    return (nty & (NTY_ARR | NTY_TASK)) == NTY_ARR
 }
 
 fn nir_is_ref(nty: i32) bool {
-    return (nty & NTY_REF) != 0
+    return (nty & (NTY_REF | NTY_TASK)) == NTY_REF
 }
 
 fn nir_map_type(key: i32, val: i32) i32 {
@@ -445,7 +462,7 @@ fn nir_map_type(key: i32, val: i32) i32 {
 }
 
 fn nir_is_map(nty: i32) bool {
-    return (nty & NTY_BASE_MASK) >= NTY_INT_MAP
+    return (nty & NTY_TASK) == 0 && (nty & NTY_BASE_MASK) >= NTY_INT_MAP
 }
 
 fn nir_map_key(nty: i32) i32 {
@@ -463,41 +480,56 @@ fn nir_map_flags(nty: i32) i32 {
 }
 
 fn nir_is_struct_val(nty: i32) bool {
-    return !nir_is_map(nty) && (nty & (NTY_ARR | NTY_REF)) == 0 && (nty & NTY_BASE_MASK) >= NTY_STRUCT_BASE
+    return !nir_is_map(nty) && (nty & (NTY_ARR | NTY_REF | NTY_TASK)) == 0 && (nty & NTY_BASE_MASK) >= NTY_STRUCT_BASE
 }
 
 fn nir_is_struct_any(nty: i32) bool {
-    return !nir_is_map(nty) && (nty & NTY_ARR) == 0 && (nty & NTY_BASE_MASK) >= NTY_STRUCT_BASE
+    return !nir_is_map(nty) && (nty & (NTY_ARR | NTY_TASK)) == 0 && (nty & NTY_BASE_MASK) >= NTY_STRUCT_BASE
 }
 
 fn nir_is_float(nty: i32) bool {
-    if (nty & (NTY_ARR | NTY_REF)) != 0 { return false }
+    if (nty & (NTY_ARR | NTY_REF | NTY_TASK)) != 0 { return false }
     let b = nty & NTY_BASE_MASK
     return b == NTY_F32 || b == NTY_F64
 }
 
 fn nir_is_int(nty: i32) bool {
-    if (nty & (NTY_ARR | NTY_REF)) != 0 { return false }
+    if (nty & (NTY_ARR | NTY_REF | NTY_TASK)) != 0 { return false }
     let b = nty & NTY_BASE_MASK
     return b >= NTY_I8 && b <= NTY_U64
 }
 
 fn nir_is_num(nty: i32) bool {
-    if (nty & (NTY_ARR | NTY_REF)) != 0 { return false }
+    if (nty & (NTY_ARR | NTY_REF | NTY_TASK)) != 0 { return false }
     let b = nty & NTY_BASE_MASK
     return b >= NTY_BOOL && b <= NTY_F64
 }
 
 fn nir_is_unsigned(nty: i32) bool {
-    if (nty & (NTY_ARR | NTY_REF)) != 0 { return false }
+    if (nty & (NTY_ARR | NTY_REF | NTY_TASK)) != 0 { return false }
     let b = nty & NTY_BASE_MASK
     return b == NTY_U8 || b == NTY_U16 || b == NTY_U32 || b == NTY_U64 || b == NTY_FP4
 }
 
+fn nir_is_union(nty: i32) bool {
+    return nty == NTY_UNION || nty == NTY_UNION_F64
+}
+
 fn nir_is_heap(nty: i32) bool {
-    if (nty & (NTY_ARR | NTY_REF)) != 0 { return true }
+    if (nty & (NTY_ARR | NTY_REF | NTY_TASK)) != 0 { return true }
     let b = nty & NTY_BASE_MASK
-    return b == NTY_STR || b >= NTY_STRUCT_BASE
+    return b == NTY_STR || nir_is_union(b) || b == NTY_CLOSURE || b >= NTY_STRUCT_BASE
+}
+
+// ns_rt_union_as uses the ns_value_type tags for numeric conversion.
+// Aggregate tags occupy a separate range and carry an opaque payload.
+fn nir_union_tag(nty: i32) i32 {
+    if nty >= NTY_I8 && nty <= NTY_F64 { return nty + 2 }
+    if nty == NTY_BOOL { return 15 }
+    if nty == NTY_STR { return 16 }
+    if nty == NTY_FP4 { return 28 }
+    if nir_is_struct_val(nty) { return 1000 + nty - NTY_STRUCT_BASE }
+    return 1000 + nty
 }
 
 fn nir_prim_type_from_key(key: i32) i32 {
@@ -516,6 +548,7 @@ fn nir_prim_type_from_key(key: i32) i32 {
     if key == NKEY_STR { return NTY_STR }
     if key == NKEY_FP4 { return NTY_FP4 }
     if key == NKEY_ANY { return NTY_ANY }
+    if key == NKEY_TASK { return NTY_TASK | NTY_ANY }
     return NTY_UNKNOWN
 }
 
@@ -562,7 +595,7 @@ fn nir_ffi_kind(nty: i32, is_ret: bool) i32 {
 
 // Signed/unsigned scalar byte size in compact NSCPU layout (< 0 means unsigned load)
 fn nir_load_size(nty: i32) i32 {
-    if nir_is_ref(nty) { return 8 }
+    if (nty & NTY_TASK) != 0 || nir_is_ref(nty) { return 8 }
     if nir_is_arr(nty) { return -4 }
     let b = nty & NTY_BASE_MASK
     if b == NTY_I8 { return 1 }
@@ -570,6 +603,6 @@ fn nir_load_size(nty: i32) i32 {
     if b == NTY_I16 { return 2 }
     if b == NTY_U16 { return -2 }
     if b == NTY_BOOL || b == NTY_U32 || b == NTY_STR { return -4 }
-    if b == NTY_I64 || b == NTY_U64 || b == NTY_F64 || b == NTY_ANY { return 8 }
+    if b == NTY_I64 || b == NTY_U64 || b == NTY_F64 || b == NTY_ANY || nir_is_union(b) || b == NTY_CLOSURE { return 8 }
     return 4
 }

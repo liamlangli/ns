@@ -46,6 +46,7 @@ lit TKND_SET = 5
 lit TKND_REF = 6
 lit TKND_FN = 7
 lit TKND_UNION = 8
+lit TKND_TASK = 9
 
 // ---- const value kinds ----------------------------------------------------
 lit CK_NONE = 0
@@ -504,6 +505,19 @@ fn tc_intern_ref_in(env: ref tc_frame, inner_ty: i32) i32 {
     return tc_alloc_type(TKND_REF, inner_ty, 0, 0, `ref ` + tc_type_name(inner_ty))
 }
 
+fn tc_intern_task(env: ref tc_frame, result: i32) i32 {
+    let i = tc_type_heads[tc_type_slot(TKND_TASK, result, 0)] - 1
+    loop i >= 0 {
+        if tc_types[i].kind == TKND_TASK && tc_types[i].a == result { return i }
+        i = tc_type_next[i] - 1
+    }
+    if env.parallel {
+        env.retry = true
+        return TY_ERR
+    }
+    return tc_alloc_type(TKND_TASK, result, 0, 0, "task[" + tc_type_name(result) + "]")
+}
+
 fn tc_intern_fn(env: ref tc_frame, params: [i32], count: i32, ret_ty: i32) i32 {
     let i = tc_type_heads[tc_type_slot(TKND_FN, count, ret_ty)] - 1
     loop i >= 0 {
@@ -562,10 +576,20 @@ fn tc_intern_union(mems: [i32], count: i32, name: str) i32 {
 }
 
 // ---- assignability & type matching ----------------------------------------
+fn tc_union_member(ty: i32, member: i32) bool {
+    if tc_type_kind(ty) != TKND_UNION { return false }
+    let u = tc_types[ty]
+    for i in 0 to u.b {
+        if tc_unions[u.a + i] == member { return true }
+    }
+    return false
+}
+
 fn tc_type_assignable(dst: i32, src: i32) bool {
     if dst == TY_ERR || src == TY_ERR { return true }
     if dst == src { return true }
     if dst == TY_ANY { return true }
+    if dst == TY_TASK && tc_type_kind(src) == TKND_TASK { return true }
     if tc_is_numeric(dst) && tc_is_numeric(src) && dst != TY_FP4 && src != TY_FP4 { return true }
     if tc_is_array(dst) && tc_is_array(src) && tc_types[dst].a == TY_ANY { return true }
     if src == TY_NIL {
@@ -656,9 +680,20 @@ fn tc_lit_float_type_at(text: str, start: i32, n: i32) i32 {
     return -1
 }
 
+struct tc_integer {
+    bits: i64,
+    overflow: bool
+}
+
 fn tc_parse_int(text: str) i64 {
+    return tc_read_integer(text).bits
+}
+
+// Keep the full unsigned magnitude until we have checked the literal.
+// Both signed and unsigned constants use the same 64-bit payload.
+fn tc_read_integer(text: str) tc_integer {
     let n = text.len
-    if n == 0 { return 0l }
+    if n == 0 { return tc_integer {} }
     let i = 0
     let neg = false
     if lx_at(text, 0) == C_MINUS {
@@ -692,7 +727,9 @@ fn tc_parse_int(text: str) i64 {
             end = end - 1
         }
     }
-    let acc = 0l
+    let acc = 0ul
+    let limit = 0xfffffffffffffffful / (base as u64)
+    let overflow = false
     loop i < end {
         let c = lx_at(text, i)
         let d = 0l
@@ -703,13 +740,14 @@ fn tc_parse_int(text: str) i64 {
         } else if c >= 65 && c <= 70 {
             d = (c - 55) as i64
         }
-        acc = acc * base + d
+        let digit = d as u64
+        let next = acc * (base as u64) + digit
+        if acc > limit || next < digit { overflow = true }
+        acc = next
         i = i + 1
     }
-    if neg {
-        return -acc
-    }
-    return acc
+    if neg { acc = 0ul - acc }
+    return tc_integer { acc as i64, overflow }
 }
 
 fn tc_parse_float(text: str) f64 {
@@ -797,8 +835,8 @@ fn tc_find_alias(name: str) i32 {
 let tc_fn_heads = [i32](4096)
 // Captures are marked while names still refer to their lexical binding.
 let tc_capture_types = [i32](0)
-// Positive entries describe local closure declarations, negative ones
-// resolve calls to the declaration token while lexical scope is known.
+// Positive entries carry the signature for block literals, named locals
+// and indirect calls. Negative ones link direct calls to a local block.
 let tc_closures = [i32](0)
 let tc_fn_next = [i32](512)
 
@@ -1111,7 +1149,6 @@ fn tc_int_in_range(val: i64, ty: i32) bool {
     if ty == TY_U16 { return val >= 0l && val <= 65535l }
     if ty == TY_I32 { return val >= -2147483648l && val <= 2147483647l }
     if ty == TY_U32 { return val >= 0l && val <= 4294967295l }
-    if ty == TY_U64 { return val >= 0l }
     return true
 }
 
@@ -1119,12 +1156,27 @@ fn tc_const_fail() tc_const_val {
     return tc_const_val { false, CK_NONE, TY_ERR, 0l, 0.0d, "", false }
 }
 
+// Unsigned enum arithmetic must reject underflow, including a unary minus,
+// without confusing valid high-bit values with negative signed integers.
+fn tc_enum_u64_overflow(op: str, a: u64, b: u64) bool {
+    if op == "+" { return a + b < a }
+    if op == "-" { return b > a }
+    if op == "*" { return b != 0ul && a > 0xfffffffffffffffful / b }
+    if op == "<<" { return b >= 64ul || (a << b) >> b != a }
+    if op == ">>" { return b >= 64ul }
+    return false
+}
+
 fn tc_eval_enum_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32, eid: i32, mem_limit: i32) tc_const_val {
     if idx < 0 { return tc_const_fail() }
     let nd = nodes[idx]
     if nd.kind == NK_INT {
-        let v = tc_parse_int(node_token_text(src, toks, nodes, idx))
-        return tc_const_val { true, CK_INT, TY_I32, v, 0.0d, "", false }
+        let v = tc_read_integer(node_token_text(src, toks, nodes, idx))
+        if v.overflow || (v.bits < 0l && tc_enums[eid].under_ty != TY_U64) {
+            tc_err_node(env, toks, nodes, idx, "enum integer out of range")
+            return tc_const_fail()
+        }
+        return tc_const_val { true, CK_INT, TY_I32, v.bits, 0.0d, "", false }
     }
     if nd.kind == NK_IDENT {
         let name = node_token_text(src, toks, nodes, idx)
@@ -1141,8 +1193,20 @@ fn tc_eval_enum_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], id
     }
     if nd.kind == NK_UNARY {
         let op = node_token_text(src, toks, nodes, idx)
+        // The signed minimum is the one valid negative whose magnitude
+        // cannot itself be represented as a positive i64.
+        if op == "-" && tc_enums[eid].under_ty == TY_I64 && nodes[nd.a].kind == NK_INT {
+            let v = tc_read_integer(node_token_text(src, toks, nodes, nd.a))
+            if !v.overflow && (v.bits as u64) == 0x8000000000000000ul {
+                return tc_const_val { true, CK_INT, TY_I64, v.bits, 0.0d, "", false }
+            }
+        }
         let inner = tc_eval_enum_expr(env, src, toks, nodes, nd.a, eid, mem_limit)
         if !inner.ok { return tc_const_fail() }
+        if op == "-" && inner.iv != 0l && tc_enums[eid].under_ty == TY_U64 {
+            tc_err_node(env, toks, nodes, idx, "enum member value out of range for u64")
+            return tc_const_fail()
+        }
         if op == "-" { return tc_const_val { true, CK_INT, TY_I32, -inner.iv, 0.0d, "", false } }
         if op == "~" { return tc_const_val { true, CK_INT, TY_I32, ~inner.iv, 0.0d, "", false } }
         tc_err_node(env, toks, nodes, idx, "invalid unary operator in enum value")
@@ -1153,6 +1217,17 @@ fn tc_eval_enum_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], id
         let l = tc_eval_enum_expr(env, src, toks, nodes, nd.a, eid, mem_limit)
         let r = tc_eval_enum_expr(env, src, toks, nodes, nd.b, eid, mem_limit)
         if !l.ok || !r.ok { return tc_const_fail() }
+        if tc_enums[eid].under_ty == TY_U64 {
+            let a = l.iv as u64
+            let b = r.iv as u64
+            if tc_enum_u64_overflow(op, a, b) {
+                tc_err_node(env, toks, nodes, idx, "enum member value out of range for u64")
+                return tc_const_fail()
+            }
+            if op == ">>" { return tc_const_val { true, CK_INT, TY_U64, (a >> b) as i64, 0.0d, "", false } }
+            if op == "/" && b != 0ul { return tc_const_val { true, CK_INT, TY_U64, (a / b) as i64, 0.0d, "", false } }
+            if op == "%" && b != 0ul { return tc_const_val { true, CK_INT, TY_U64, (a % b) as i64, 0.0d, "", false } }
+        }
         if op == "+" { return tc_const_val { true, CK_INT, TY_I32, l.iv + r.iv, 0.0d, "", false } }
         if op == "-" { return tc_const_val { true, CK_INT, TY_I32, l.iv - r.iv, 0.0d, "", false } }
         if op == "*" { return tc_const_val { true, CK_INT, TY_I32, l.iv * r.iv, 0.0d, "", false } }
@@ -1682,8 +1757,10 @@ fn tc_check_call(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
         let bucket = tc_bucket(name)
         let sym_i = tc_find_sym_at(env, name, bucket)
         if sym_i >= 0 && tc_is_fn(env.syms[sym_i].ty) {
-            tc_closures[nodes[callee_nd].tok] = -env.syms[sym_i].closure_token
             let fn_ty = tc_strip_ref(env.syms[sym_i].ty)
+            let target = -env.syms[sym_i].closure_token
+            if target == 0 { target = fn_ty }
+            tc_closures[nodes[callee_nd].tok] = target
             tc_set_node_type(callee_nd, fn_ty)
             let ft = tc_types[fn_ty]
             if argc != ft.b {
@@ -1733,7 +1810,9 @@ fn tc_check_call(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
         // Function overload resolution: peek first argument type when present.
         let first_ty = -1
         let have_first = false
-        if argc > 0 {
+        // A block needs the parameter signature before its body can be
+        // checked. A speculative check would see untyped arguments and void.
+        if argc > 0 && nodes[first_arg].kind != NK_BLOCK_EXPR {
             first_ty = tc_check_expr(env, src, toks, nodes, first_arg, -1)
             have_first = true
         }
@@ -1762,7 +1841,7 @@ fn tc_check_call(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
                 exp = tc_fn_params[fi.param_start + ai].ty
             }
             let at = TY_ERR
-            if ai == 0 && have_first && !tc_is_unsuffixed_num(src, toks, nodes, cur) && nodes[cur].kind != NK_BLOCK_EXPR && nodes[cur].kind != NK_ARRAY_LIT {
+            if ai == 0 && have_first && !tc_is_unsuffixed_num(src, toks, nodes, cur) && nodes[cur].kind != NK_ARRAY_LIT {
                 at = first_ty
             } else {
                 at = tc_check_expr(env, src, toks, nodes, cur, exp)
@@ -1772,6 +1851,22 @@ fn tc_check_call(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
             }
             cur = nodes[cur].next
             ai = ai + 1
+        }
+        if name == "dispatch" && fi.ret_ty == TY_TASK && argc == 2 {
+            let arg = nodes[first_arg].next
+            let ty = tc_strip_ref(tc_node_types[arg])
+            if !tc_is_fn(ty) || tc_types[ty].b != 0 {
+                tc_err_node(env, toks, nodes, arg, "dispatch expects a zero-argument function or block")
+                return tc_set_node_type(idx, TY_ERR)
+            }
+            if nodes[arg].kind == NK_BLOCK_EXPR { tc_closures[nodes[arg].tok] = ty }
+            return tc_set_node_type(idx, tc_intern_task(env, tc_types[ty].c))
+        }
+        if fi.ast_node >= 0 {
+            let token = nodes[fi.ast_node].tok
+            if token >= 2 && toks[token - 2].kind == TK_ASYNC {
+                return tc_set_node_type(idx, tc_intern_task(env, fi.ret_ty))
+            }
         }
         return tc_set_node_type(idx, fi.ret_ty)
     }
@@ -1838,6 +1933,9 @@ fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
         }
         if expected_ty >= 0 && tc_is_float(expected_ty) {
             return tc_set_node_type(idx, expected_ty)
+        }
+        if tc_union_member(expected_ty, TY_F64) && !tc_union_member(expected_ty, TY_F32) {
+            return tc_set_node_type(idx, TY_F64)
         }
         return tc_set_node_type(idx, TY_F32)
     }
@@ -1924,8 +2022,11 @@ fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
             return tc_set_node_type(idx, tc_intern_ref_in(env, ot))
         }
         if op == "await" {
-            let ot = tc_check_expr(env, src, toks, nodes, nd.a, -1)
-            return tc_set_node_type(idx, ot)
+            let ot = tc_strip_ref(tc_check_expr(env, src, toks, nodes, nd.a, -1))
+            if ot == TY_TASK { return tc_set_node_type(idx, TY_ANY) }
+            if tc_type_kind(ot) == TKND_TASK { return tc_set_node_type(idx, tc_types[ot].a) }
+            if ot != TY_ERR { tc_err_node(env, toks, nodes, idx, "await requires a task") }
+            return tc_set_node_type(idx, TY_ERR)
         }
         return tc_set_node_type(idx, TY_ERR)
     }
@@ -1982,6 +2083,7 @@ fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
             return tc_set_node_type(idx, dst)
         }
         let ok_cast = (st == dst) ||
+            tc_union_member(st, dst) || tc_union_member(dst, st) ||
             (dst == TY_ANY || st == TY_ANY) ||
             (st == TY_BOOL && tc_is_int(dst)) ||
             (tc_is_numeric(tc_lower_enum(st)) && tc_is_numeric(dst)) ||
@@ -2159,6 +2261,7 @@ fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
         let exp_fn = -1
         if expected_ty >= 0 && tc_is_fn(expected_ty) {
             exp_fn = tc_strip_ref(expected_ty)
+            tc_closures[nd.tok] = exp_fn
         }
         let pcount = nd.b
         let pts = [i32](pcount + 1)
@@ -2185,6 +2288,9 @@ fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
             ret_ty = tc_resolve_type_label(env, src, toks, nodes, nd.c)
         } else if exp_fn >= 0 {
             ret_ty = tc_types[exp_fn].c
+        } else if expected_ty == TY_ANY {
+            // Dispatch accepts a zero-argument block without a declared result.
+            ret_ty = -1
         }
         let saved_in_fn = env.in_fn
         let saved_ret = env.cur_ret_ty
@@ -2195,6 +2301,10 @@ fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
         let outer = env.capture_base
         env.capture_base = saved_syms
         tc_check_block(env, src, toks, nodes, nd.d)
+        if ret_ty < 0 {
+            ret_ty = env.cur_ret_ty
+            if ret_ty < 0 { ret_ty = TY_VOID }
+        }
         env.capture_base = outer
         env.in_fn = saved_in_fn
         env.cur_ret_ty = saved_ret
@@ -2309,6 +2419,11 @@ fn tc_check_stmt(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
     if k == NK_RETURN {
         if !env.in_fn {
             tc_err_node(env, toks, nodes, idx, "return statement outside function")
+            return
+        }
+        if env.cur_ret_ty < 0 {
+            env.cur_ret_ty = TY_VOID
+            if nd.a >= 0 { env.cur_ret_ty = tc_check_expr(env, src, toks, nodes, nd.a, -1) }
             return
         }
         if nd.a < 0 {
@@ -2560,6 +2675,8 @@ fn tc_resolve_enums(env: ref tc_frame, src: str, toks: [tok], nodes: [node]) voi
             }
         }
         let mstart = tc_enum_mem_count
+        tc_enums[i].mem_start = mstart
+        tc_enums[i].under_ty = under_ty
         let mcount = 0
         let next_val = 0l
         let cur = nd.c
@@ -2586,7 +2703,10 @@ fn tc_resolve_enums(env: ref tc_frame, src: str, toks: [tok], nodes: [node]) voi
                     mval = cv.iv
                 }
             }
-            if !tc_int_in_range(mval, under_ty) {
+            let wrapped = mn.b < 0 && mcount > 0 &&
+                ((under_ty == TY_U64 && mval == 0l) ||
+                 (under_ty == TY_I64 && (mval as u64) == 0x8000000000000000ul))
+            if wrapped || !tc_int_in_range(mval, under_ty) {
                 tc_err_node(env, toks, nodes, cur, "enum member value out of range for " + tc_type_name(under_ty))
             }
             // Check duplicate member value.
