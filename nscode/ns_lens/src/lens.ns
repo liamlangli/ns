@@ -664,7 +664,6 @@ fn lens_rebuild() {
         }
     }
     g_lens_code_world = sqrt(1080000.0 * LENS_LAYOUT_FILL / clamp(code_area, 1.0, 1000000000000000.0))
-    lens_cache_init()
     let signature = lens_layout_signature()
     if lens_load_layout(signature) == false {
         lens_layout_children(g_lens_scope, -600.0, -450.0, 1200.0, 900.0)

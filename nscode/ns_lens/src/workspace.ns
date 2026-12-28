@@ -524,6 +524,11 @@ fn workspace_init() {
         g_workspace_cursors[main_index] = g_cur
         g_workspace_anchors[main_index] = g_anchor
     }
+    // Creating bin itself is a visible change. Prepare the cache before the
+    // watcher starts, and never recreate a missing project from recents.
+    if g_workspace_streaming && g_workspace_count >= 0 {
+        lens_cache_init()
+    }
     os_watch_start(g_workspace_root)
 }
 

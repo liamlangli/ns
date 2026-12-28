@@ -71,60 +71,71 @@ static ns_bool os_watch_ignored(const wchar_t *rel, size_t len) {
            os_watch_has_segment(rel, len, "bin/ns_lens");
 }
 
-// Wine maps a recursive notification to inotify watches on directories
-// already registered with its server. Subscribe to every existing directory
-// so the root also receives writes below it. Only a directory change needs
-// a new walk. The normal Windows path uses one recursive request.
-typedef struct os_watch_tree {
-    HANDLE *dirs;
-    size_t count;
-    size_t capacity;
-} os_watch_tree;
+// Native Windows uses one recursive ReadDirectoryChangesW request. Wine
+// needs a handle per directory for nested edits. Those handles keep deleted
+// folders alive, and cache writes can flood the recursive request. Compare
+// directory entries on a worker instead, closing each search after the scan.
+static HANDLE os_watch_worker;
+static volatile LONG os_watch_changed;
+static u64 os_watch_snapshot;
 
-static os_watch_tree os_watch_nested;
-
-static void os_watch_tree_close(os_watch_tree tree) {
-    for (size_t i = 0; i < tree.count; i++) FindCloseChangeNotification(tree.dirs[i]);
-    free(tree.dirs);
-}
-
-static void os_watch_tree_add(os_watch_tree *tree, wchar_t *path, size_t len, size_t root) {
-    if (len + 3 >= 4096) return;
-    if (tree->count == tree->capacity) {
-        size_t capacity = tree->capacity ? tree->capacity * 2 : 32;
-        HANDLE *dirs = realloc(tree->dirs, capacity * sizeof(*dirs));
-        if (!dirs) return;
-        tree->dirs = dirs;
-        tree->capacity = capacity;
-    }
-    HANDLE dir = FindFirstChangeNotificationW(path, len == root, FILE_NOTIFY_CHANGE_DIR_NAME);
-    if (dir == INVALID_HANDLE_VALUE) return;
-    tree->dirs[tree->count++] = dir;
+// Sum per-entry hashes independently of enumeration order. Include file
+// times for same-size edits, but skip directory times affected by cache writes.
+static u64 os_watch_scan(wchar_t *path, size_t len, size_t root) {
+    if (len + 3 >= 4096 || WaitForSingleObject(os_watch_event, 0) == WAIT_OBJECT_0) return 0;
     wcscpy(path + len, L"\\*");
     WIN32_FIND_DATAW entry;
     HANDLE search = FindFirstFileW(path, &entry);
-    if (search == INVALID_HANDLE_VALUE) return;
+    if (search == INVALID_HANDLE_VALUE) return 0;
+    u64 result = 1;
     do {
-        if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
-            (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
-            !wcscmp(entry.cFileName, L".") || !wcscmp(entry.cFileName, L"..")) continue;
+        if (!wcscmp(entry.cFileName, L".") || !wcscmp(entry.cFileName, L"..")) continue;
         size_t end = len + 1 + wcslen(entry.cFileName);
         if (end >= 4096) continue;
         wcscpy(path + len + 1, entry.cFileName);
-        if (!os_watch_ignored(path + root + 1, end - root - 1))
-            os_watch_tree_add(tree, path, end, root);
+        if (os_watch_ignored(path + root + 1, end - root - 1)) continue;
+        u64 hash = entry.dwFileAttributes;
+        for (size_t i = root + 1; i < end; i++) hash = (hash ^ path[i]) * 1099511628211ULL;
+        if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            hash = (hash ^ entry.nFileSizeHigh) * 1099511628211ULL;
+            hash = (hash ^ entry.nFileSizeLow) * 1099511628211ULL;
+            hash = (hash ^ entry.ftLastWriteTime.dwHighDateTime) * 1099511628211ULL;
+            hash ^= entry.ftLastWriteTime.dwLowDateTime;
+        } else if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            result += os_watch_scan(path, end, root);
+        }
+        result += hash;
     } while (FindNextFileW(search, &entry));
     FindClose(search);
+    // Reserve zero for a missing root.
+    return result ? result : 1;
 }
 
-static void os_watch_tree_refresh(void) {
+static u64 os_watch_scan_root(void) {
     wchar_t path[4096];
-    if (!os_watch_utf8_to_wide(os_watch_path, path, 4096)) return;
-    os_watch_tree next = {0};
-    size_t len = wcslen(path);
-    os_watch_tree_add(&next, path, len, len);
-    os_watch_tree_close(os_watch_nested);
-    os_watch_nested = next;
+    if (!os_watch_utf8_to_wide(os_watch_path, path, 4096)) return 0;
+    size_t root = wcslen(path);
+    return os_watch_scan(path, root, root);
+}
+
+// Keep scans off the rendering thread. Back off on large workspaces.
+static DWORD WINAPI os_watch_scan_worker(void *unused) {
+    ns_unused(unused);
+    DWORD delay = 64;
+    while (WaitForSingleObject(os_watch_event, delay) == WAIT_TIMEOUT) {
+        ULONGLONG start = GetTickCount64();
+        u64 snapshot = os_watch_scan_root();
+        if (snapshot != os_watch_snapshot) {
+            os_watch_snapshot = snapshot;
+            InterlockedExchange(&os_watch_changed, 1);
+        }
+        ULONGLONG elapsed = GetTickCount64() - start;
+        // Wait eight times the scan cost, between 64 and 512 ms.
+        if (elapsed < 8) elapsed = 8;
+        if (elapsed > 64) elapsed = 64;
+        delay = (DWORD)elapsed * 8;
+    }
+    return 0;
 }
 
 static ns_bool os_watch_arm(void) {
@@ -144,8 +155,13 @@ static ns_bool os_watch_arm(void) {
 }
 
 void os_watch_stop(void) {
-    os_watch_tree_close(os_watch_nested);
-    memset(&os_watch_nested, 0, sizeof(os_watch_nested));
+    if (os_watch_worker) {
+        SetEvent(os_watch_event);
+        WaitForSingleObject(os_watch_worker, INFINITE);
+        CloseHandle(os_watch_worker);
+        os_watch_worker = NULL;
+        InterlockedExchange(&os_watch_changed, 0);
+    }
     if (os_watch_dir != INVALID_HANDLE_VALUE) {
         if (os_watch_pending) {
             CancelIoEx(os_watch_dir, &os_watch_ov);
@@ -168,11 +184,23 @@ i32 os_watch_start(const char *path) {
         os_watch_stop();
         return 0;
     }
-    if (os_watch_dir != INVALID_HANDLE_VALUE && strcmp(os_watch_path, path) == 0) {
-        if (!os_watch_pending) os_watch_arm();
+    if ((os_watch_worker || os_watch_dir != INVALID_HANDLE_VALUE) && strcmp(os_watch_path, path) == 0) {
+        if (!os_watch_worker && !os_watch_pending) os_watch_arm();
         return 1;
     }
     os_watch_stop();
+    if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version")) {
+        if (strlen(path) >= sizeof(os_watch_path)) return 0;
+        os_watch_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (!os_watch_event) return 0;
+        snprintf(os_watch_path, sizeof(os_watch_path), "%s", path);
+        os_watch_snapshot = os_watch_scan_root();
+        if (os_watch_snapshot)
+            os_watch_worker = CreateThread(NULL, 0, os_watch_scan_worker, NULL, 0, NULL);
+        if (os_watch_worker) return 1;
+        os_watch_stop();
+        return 0;
+    }
     wchar_t wide[4096];
     if (os_watch_utf8_to_wide(path, wide, 4096)) {
         os_watch_dir = CreateFileW(wide, FILE_LIST_DIRECTORY,
@@ -192,11 +220,11 @@ i32 os_watch_start(const char *path) {
         return 0;
     }
     snprintf(os_watch_path, sizeof(os_watch_path), "%s", path);
-    if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version")) os_watch_tree_refresh();
     return 1;
 }
 
 i32 os_watch_poll(void) {
+    if (os_watch_worker) return InterlockedExchange(&os_watch_changed, 0);
     if (os_watch_dir == INVALID_HANDLE_VALUE || !os_watch_event) return 0;
     if (!os_watch_pending && !os_watch_arm()) return 0;
     i32 changed = 0;
@@ -238,8 +266,6 @@ i32 os_watch_poll(void) {
         }
         os_watch_arm();
     }
-    if (os_watch_nested.count && WaitForSingleObject(os_watch_nested.dirs[0], 0) == WAIT_OBJECT_0)
-        os_watch_tree_refresh();
     return changed;
 }
 

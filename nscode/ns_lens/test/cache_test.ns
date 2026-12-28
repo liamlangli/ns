@@ -3,13 +3,19 @@ use os
 use task
 
 fn main() {
-    let root = "/tmp/ns_lens_cache_test"
+    let root = "/tmp/ns_lens_cache_" + itos((os_time_us() % 2000000000) as i32)
+    assert os_path_kind(root) == 0
     g_workspace_root = root
-    os_make_dirs(root)
-    lens_cache_init()
+    assert os_make_dirs(root) != 0
     assert os_text_hash("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     let path = root + "/sample.ns"
     assert os_write_file_atomic(path, "abc") != 0
+    // A clean project needs its cache before the first frame can trigger a rescan.
+    g_workspace_streaming = true
+    workspace_init()
+    assert os_path_kind(root + "/bin/ns_lens/files") == 2
+    os_watch_stop()
+
     let hash = os_file_hash(path)
     assert hash == os_text_hash("abc")
     assert os_file_hash(root + "/missing") == ""
@@ -97,7 +103,6 @@ fn main() {
     assert long_metrics[0] == 10 && long_metrics[1] == 2500 && long_metrics[2] == 1000
     assert long_metrics[3] == 12
     assert os_write_file_atomic(path, "worker source") != 0
-    g_workspace_streaming = true
     workspace_init()
     let index = workspace_find("sample.ns")
     assert index >= 0
@@ -115,5 +120,6 @@ fn main() {
     assert lens_load_layout(signature)
     assert lens_load_layout(os_text_hash("different tree")) == false
     os_watch_stop()
+    os_remove_tree(root)
     print("cache_test: passed\n")
 }

@@ -103,6 +103,21 @@ fn test_lens_workspace() {
     close(stream)
     assert wait_for_change()
     assert os_read_file(file) == "after!"
+
+    // Follow new folders while the editor is running. The watcher must let
+    // an empty folder disappear and keep watching the rest of the tree.
+    let added = root + "/src/nested/added"
+    assert os_make_dirs(added) == 1
+    assert wait_for_change()
+    assert os_write_file_atomic(added + "/item.ns", "text") == 1
+    assert wait_for_change()
+    assert os_remove_path(added + "/item.ns") == 1
+    assert wait_for_change()
+    assert os_remove_path(added) == 1
+    assert wait_for_change()
+    assert os_path_kind(added) == 0
+    assert os_write_file_atomic(file, "again!") == 1
+    assert wait_for_change()
     os_watch_stop()
     os_remove_tree(root)
 }
