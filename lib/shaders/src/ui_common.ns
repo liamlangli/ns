@@ -34,6 +34,47 @@ fn ui_smooth(lo: f32, hi: f32, x: f32) f32 {
     return t * t * (3.0 - 2.0 * t)
 }
 
+// Extend small strokes by 0.025 screen pixels per edge. The minimum
+// ramp below keeps an empty texel fully transparent even at extreme zoom.
+lit UI_MSDF_EDGE_ALPHA = 0.55
+
+fn ui_msdf_subsample(uv: float2, sub_range: f32) f32 {
+    let d = ui_median(shader_sample_texture_lod(uv, 0.0)) - 0.5
+    return clamp(d * sub_range + UI_MSDF_EDGE_ALPHA, 0.0, 1.0)
+}
+
+// Metrics hold the distance range and em size in atlas texels. UV derivatives
+// include the framebuffer scale, projection and any retained batch transform.
+fn ui_msdf_opacity(uv: float2, dx: float2, dy: float2, metrics: float2) f32 {
+    let size = shader_texture_size()
+    let texels_x = max(length(dx * size), 0.0001)
+    let texels_y = max(length(dy * size), 0.0001)
+    // Use the mean texel footprint for edge width, but keep the small-text
+    // filter active while either projected axis is small.
+    let screen_range = 2.0 * metrics.x / (texels_x + texels_y)
+    let max_step = max(texels_x, texels_y)
+    let blend = ui_smooth(16.0, 20.0, metrics.y / max_step)
+    let center = 0.0
+    if blend > 0.0 {
+        let d = ui_median(shader_sample_texture_lod(uv, 0.0)) - 0.5
+        center = ui_smooth(-0.5, 0.5, d * max(screen_range, 1.0))
+        if blend >= 1.0 { return center }
+    }
+
+    // Integrate four half-pixel squares. Decode and clamp each sample
+    // independently so opposite edges of thin strokes cannot cancel out.
+    // A third of the range per axis leaves room for rotated samples
+    // inside the half-range of padding around a glyph.
+    let reach = min(0.25, metrics.x / (3.0 * max_step))
+    let a = (dx + dy) * reach
+    let b = (dx - dy) * reach
+    let sub_range = max(screen_range, UI_MSDF_EDGE_ALPHA) * 2.0
+    let first = ui_msdf_subsample(uv + a, sub_range) + ui_msdf_subsample(uv - a, sub_range)
+    let second = ui_msdf_subsample(uv + b, sub_range) + ui_msdf_subsample(uv - b, sub_range)
+    let filtered = (first + second) * 0.25
+    return filtered + (center - filtered) * blend
+}
+
 // Signed distance to a rounded box, with the half extent already subtracted.
 fn ui_box_distance(q: float2, radius: f32) f32 {
     let outside = float2 { max(q.x, 0.0), max(q.y, 0.0) }

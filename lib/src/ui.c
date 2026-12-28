@@ -238,6 +238,7 @@ typedef struct ui_vertex {
     f32 x, y;
     f32 u, v;
     u32 color;
+    // For MSDF glyphs, range and weight hold the atlas distance range and em size.
     f32 range, weight, softness, clip;
     u32 meta;
 } ui_vertex;
@@ -390,6 +391,7 @@ typedef struct ui_font {
     i32 glyph_count;
     i32 texture_width;
     i32 texture_height;
+    f32 distance_range;
     f64 font_size;
     f64 line_height;
     f64 baseline;
@@ -835,6 +837,7 @@ static ns_bool ui_load_font_face(char *json, const char *face_name, i32 tex_w, i
     font->glyph_count = 0;
     font->texture_width = tex_w;
     font->texture_height = tex_h;
+    font->distance_range = 4.0f; // Legacy JSON uses ns_font's default range.
     font->font_size = ui_json_key_number(face, "size", 42);
     font->line_height = ui_json_key_number(face, "line_height", font->font_size * 1.4);
 
@@ -1047,6 +1050,8 @@ static ns_bool ui_nsfont_load_face(const u8 *meta, size_t meta_len, const ui_nsf
             font->glyph_count = (i32)glyph_count;
             font->texture_width = hdr->atlas_width;
             font->texture_height = hdr->atlas_height;
+            font->distance_range = isfinite(hdr->distance_range) && hdr->distance_range > 0.0f
+                                       ? hdr->distance_range : 4.0f;
             font->font_size = font_size > 0.0f ? (f64)font_size : 42.0;
             font->line_height = line_height > 0.0f ? (f64)line_height : font->font_size * 1.4;
             ui_detect_cap_metrics(font);
@@ -4900,7 +4905,7 @@ static void ui_draw_text_scaled_n(ui_renderer *r, f64 x, f64 y, const char *text
                             g->atlas_y / font->texture_height,
                             (g->atlas_x + g->width) / font->texture_width,
                             (g->atlas_y + g->height) / font->texture_height,
-                            rgba, UI_KIND_MSDF, 5.0, 0.0, 1.0);
+                            rgba, UI_KIND_MSDF, font->distance_range, font->font_size, 0.0);
         }
         cx += g->x_advance * scale * scale_x;
     }
@@ -4978,13 +4983,14 @@ static void ui_rect_batch_text_range(ui_renderer *r, i32 batch_id, f64 x, f64 y,
                 f32 v0 = (f32)(g->atlas_y / font->texture_height);
                 f32 u1 = (f32)((g->atlas_x + g->width) / font->texture_width);
                 f32 v1 = (f32)((g->atlas_y + g->height) / font->texture_height);
+                const f32 range = font->distance_range, em = (f32)font->font_size;
                 ui_vertex quad[6] = {
-                    {.x = x0, .y = y0, .u = u0, .v = v0, .color = rgba, .range = 5.0f, .softness = 1.0f, .meta = glyph_meta},
-                    {.x = x1, .y = y0, .u = u1, .v = v0, .color = rgba, .range = 5.0f, .softness = 1.0f, .meta = glyph_meta},
-                    {.x = x1, .y = y1, .u = u1, .v = v1, .color = rgba, .range = 5.0f, .softness = 1.0f, .meta = glyph_meta},
-                    {.x = x0, .y = y0, .u = u0, .v = v0, .color = rgba, .range = 5.0f, .softness = 1.0f, .meta = glyph_meta},
-                    {.x = x1, .y = y1, .u = u1, .v = v1, .color = rgba, .range = 5.0f, .softness = 1.0f, .meta = glyph_meta},
-                    {.x = x0, .y = y1, .u = u0, .v = v1, .color = rgba, .range = 5.0f, .softness = 1.0f, .meta = glyph_meta},
+                    {.x = x0, .y = y0, .u = u0, .v = v0, .color = rgba, .range = range, .weight = em, .meta = glyph_meta},
+                    {.x = x1, .y = y0, .u = u1, .v = v0, .color = rgba, .range = range, .weight = em, .meta = glyph_meta},
+                    {.x = x1, .y = y1, .u = u1, .v = v1, .color = rgba, .range = range, .weight = em, .meta = glyph_meta},
+                    {.x = x0, .y = y0, .u = u0, .v = v0, .color = rgba, .range = range, .weight = em, .meta = glyph_meta},
+                    {.x = x1, .y = y1, .u = u1, .v = v1, .color = rgba, .range = range, .weight = em, .meta = glyph_meta},
+                    {.x = x0, .y = y1, .u = u0, .v = v1, .color = rgba, .range = range, .weight = em, .meta = glyph_meta},
                 };
                 memcpy(batch->vertices + batch->vertex_count, quad, sizeof(quad));
                 batch->vertex_count += 6;
@@ -5056,7 +5062,7 @@ void ui_draw_text_arc(ui_renderer *r, f64 cx, f64 cy, f64 radius, f64 center_ang
                                  g->atlas_y / font->texture_height,
                                  (g->atlas_x + g->width) / font->texture_width,
                                  (g->atlas_y + g->height) / font->texture_height,
-                                 rgba, UI_KIND_MSDF, 5.0, 0.0, 1.0);
+                                 rgba, UI_KIND_MSDF, font->distance_range, font->font_size, 0.0);
         }
         cursor += advance;
     }

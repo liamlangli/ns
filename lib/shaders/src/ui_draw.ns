@@ -180,14 +180,8 @@ fn ui_glyph_opacity(v: draw_vertex, dx: float2, dy: float2) f32 {
     let face = ui_root_quad(base)
     let extent = float2 { face.z, face.w }
     let uv = float2 { face.x, face.y } + v.uv * extent
-    let sample_color = shader_sample_texture_grad(uv, dx * extent, dy * extent)
-    let size = shader_texture_size() * extent
-    let range = max(v.params.x, 0.5)
-    let x = range / size.x / max(abs(dx.x) + abs(dy.x), 0.000001)
-    let y = range / size.y / max(abs(dx.y) + abs(dy.y), 0.000001)
-    let px_range = max(0.5 * (x + y), 1.0)
-    let value = (ui_median(sample_color) - 0.5) * px_range + v.params.y
-    return clamp(value / max(v.params.z, 1.0) + 0.5, 0.0, 1.0)
+    let metrics = float2 { v.params.x, v.params.y }
+    return ui_msdf_opacity(uv, dx * extent, dy * extent, metrics)
 }
 
 fn ui_coverage(p: f32, width: f32, lo: f32, hi: f32) f32 {

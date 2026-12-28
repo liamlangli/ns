@@ -96,6 +96,46 @@ static void check_focus(ui_renderer *r, u32 target, const u32 *sharp) {
     assert(changed > 100);
 }
 
+// At 1x the ink in a thin stem or a dot should stay nearly constant across
+// subpixel positions. A 24 pt retained batch at half scale must agree with
+// the immediate 12 pt glyphs, including the fallback face in the font pack.
+static void check_small_text(ui_renderer *r, u32 target) {
+    const char *glyphs[] = {"l", ".", "0", "中"};
+    assert(ui_load_builtin_chinese_font(r));
+    ui_begin_frame(r);
+    int batch = ui_rect_batch_create(r);
+    ui_rect_batch_begin(r, batch);
+    for (int row = 0; row < 4; row++) {
+        int face = row == 2 ? UI_FONT_MONO : UI_FONT_MAIN;
+        for (int i = 0; i < 16; i++) {
+            double x = 16 * i + 1 + (i % 4) * 0.25;
+            double y = 16 * row + 1 + (i / 4) * 0.25;
+            ui_draw_text(r, x, y, glyphs[row], 12, 0xffffffffu, face);
+            ui_rect_batch_add_text(r, batch, 2 * x, 2 * y, glyphs[row], 24, 0xffffffffu, face);
+        }
+    }
+    ui_rect_batch_draw_scaled(r, batch, 0, 64, 0.5);
+    ui_flush_to(r, NULL, target, width, height, false);
+    u32 pixels[width * height];
+    read_rgba(target, pixels);
+    for (int row = 0; row < 4; row++) {
+        int low = 16 * 16 * 255, high = 0;
+        for (int i = 0; i < 16; i++) {
+            int ink = 0;
+            for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) {
+                int p = (16 * row + y) * width + 16 * i + x;
+                int alpha = pixels[p] >> 24;
+                assert(abs(alpha - (int)(pixels[p + 64 * width] >> 24)) <= 2);
+                ink += alpha;
+            }
+            if (ink < low) low = ink;
+            if (ink > high) high = ink;
+        }
+        assert(low > 255 && high < low * 1.10);
+    }
+    ui_rect_batch_destroy(r, batch);
+}
+
 int main(void) {
     @autoreleasepool {
         if (!gpu_request_default_device()) { puts("ui_metal_test: no Metal device, skipped"); return 0; }
@@ -112,6 +152,7 @@ int main(void) {
         read_rgba(r->dof_scene, sharp);
         check_scene(sharp);
         check_focus(r, target, sharp);
+        check_small_text(r, target);
         gpu_texture_destroy(target);
         ui_renderer_destroy(r);
         gpu_destroy_device();

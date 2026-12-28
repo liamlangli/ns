@@ -68,7 +68,8 @@ async function check() {
     { kind: 'axialGradient', x: 48, y: 16, w: 12, h: 12, first: red, last: blue, clip },
   ];
   // A synthetic MSDF texel exercises the median and the atlas binding independently of font decoding.
-  ui.text = () => ui.item([32, 16, 12, 12], [0, 0, 64, 32], 6, green, { texture: glyph.texture, uv: [0, 0, 1, 1] });
+  ui.text = () => ui.item([32, 16, 12, 12], [0, 0, 64, 32], 6, green,
+    { texture: glyph.texture, uv: [0, 0, 1, 1], shape: [4, 42, 0, 0] });
   ui.flush({ commands }, 0, { r: 0, g: 0, b: 0, a: 0 });
   const pixels = await read(output);
   pixel(pixels, 5, 5, [128, 0, 0, 128], 'premultiplied color');
@@ -83,6 +84,28 @@ async function check() {
   pixel(pixels, 18, 18, [0, 0, 255, 255], 'triangle');
   pixel(pixels, 38, 22, [0, 255, 0, 255], 'MSDF');
   pixel(pixels, 50, 22, [202, 0, 53, 255], 'gradient');
+
+  // A stem and a dot from the actual atlas must keep their ink as they
+  // move between pixels, including text scaled down to 12 physical pixels.
+  delete ui.text;
+  device.pushErrorScope('validation');
+  await ui.loadFonts({ 0: ['/latin_mono.nsfont', 'FONT_MAIN'] });
+  const letters = [];
+  for (let i = 0; i < 8; ++i) {
+    const x = i * 8 + 2 + i / 8, y = 1 + (i % 4) / 4;
+    letters.push({ kind: 'text', x, y, text: 'l', px: 12, fontType: 0, color: white, clip });
+    letters.push({ kind: 'text', x, y: y + 16, text: '.', px: 24, scaleX: 0.5, scaleY: 0.5, fontType: 0, color: white, clip });
+  }
+  ui.flush({ commands: letters }, 0, { r: 0, g: 0, b: 0, a: 0 });
+  const text = await read(output);
+  for (const top of [0, 16]) {
+    const ink = Array(8).fill(0);
+    for (let y = top; y < top + 16; ++y) for (let x = 0; x < 64; ++x) {
+      ink[x >> 3] += text[y * 256 + x * 4 + 3];
+    }
+    const low = Math.min(...ink);
+    if (low <= 255 || Math.max(...ink) >= low * 1.10) throw Error(`Unstable 12px MSDF coverage: ${ink}`);
+  }
 
   const xr = rt.ensureXRWebGLBlit();
   if (!xr) throw Error('WebGL2 unavailable');
@@ -115,5 +138,6 @@ await fetch('/result', { method: 'POST', body: JSON.stringify(report) });
 await runWebGPU(process.argv[2], new Map([
   ['/', ['text/html', page]],
   ['/ns-wasm.js', ['text/javascript', parts.join('\n') + '\nexport { NSWebGPUUI };']],
+  ['/latin_mono.nsfont', ['application/octet-stream', await readFile(new URL('../lib/assets/latin_mono.nsfont', import.meta.url))]],
 ]));
 console.log('PASS: SDK WebGPU UI, even/odd mipmaps and WebXR WebGL2 blit pixel readback.');
