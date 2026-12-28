@@ -1,0 +1,92 @@
+// nsc.exe and ns_cook.exe launch their respective native programs. Forward
+// CRT-decoded arguments through NS_ARGn without a round trip through cmd.exe.
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <wchar.h>
+
+static int launch(const wchar_t *path) {
+    STARTUPINFOW startup = {sizeof(startup)};
+    PROCESS_INFORMATION process;
+    if (!CreateProcessW(path, NULL, NULL, NULL, TRUE, 0, NULL, NULL, &startup, &process)) return -1;
+    CloseHandle(process.hThread);
+    DWORD status = 1;
+    if (WaitForSingleObject(process.hProcess, INFINITE) == WAIT_OBJECT_0)
+        GetExitCodeProcess(process.hProcess, &status);
+    CloseHandle(process.hProcess);
+    return (int)status;
+}
+
+static int configure_cook(wchar_t *path, wchar_t *name, size_t capacity) {
+    if (wcscpy_s(name, capacity, L"..\\nscode\\ns_cook")) return 0;
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES &&
+        wcscpy_s(name, capacity, L"..\\share\\nscode\\ns_cook")) return 0;
+    if (!SetEnvironmentVariableW(L"NS_COOK_ROOT", path)) return 0;
+    if (!GetEnvironmentVariableW(L"NS_ASTCENC", NULL, 0) &&
+        !GetEnvironmentVariableW(L"NS_COOK_ASTCENC", NULL, 0)) {
+        if (wcscpy_s(name, capacity, L"astcenc.exe")) return 0;
+        if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) {
+            if (!SetEnvironmentVariableW(L"NS_ASTCENC", path)) return 0;
+        } else {
+            wchar_t paths[32768], encoder[32768];
+            DWORD n = GetEnvironmentVariableW(L"PATH", paths, _countof(paths));
+            if (n && n < _countof(paths)) {
+                n = SearchPathW(paths, L"astcenc.exe", NULL, _countof(encoder), encoder, NULL);
+                if (n && n < _countof(encoder) && !SetEnvironmentVariableW(L"NS_ASTCENC", encoder)) return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+int wmain(int argc, wchar_t **argv) {
+    static wchar_t path[32768];
+    DWORD n = GetModuleFileNameW(NULL, path, _countof(path));
+    if (!n || n >= _countof(path)) return 1;
+    wchar_t *name = wcsrchr(path, L'\\');
+    if (!name) return 1;
+    ++name;
+    size_t capacity = _countof(path) - (name - path);
+    int cook = !_wcsicmp(name, L"ns_cook.exe");
+    if (cook) {
+        int help = argc == 2 && (!wcscmp(argv[1], L"--help") || !wcscmp(argv[1], L"-h"));
+        if (argc != 4) {
+            fprintf(help ? stdout : stderr, "Usage: ns_cook PROJECT_ROOT PLATFORM OUTPUT\n");
+            return help ? 0 : 2;
+        }
+        if (!configure_cook(path, name, capacity)) return 1;
+    } else if (!SetEnvironmentVariableW(L"NS_NSC_LAUNCHER", path)) return 1;
+    if (wcscpy_s(name, capacity, cook ? L".ns_cook.exe" : L".nsc.exe")) return 1;
+
+    wchar_t key[32];
+    swprintf_s(key, _countof(key), L"%d", argc - 1);
+    if (!SetEnvironmentVariableW(L"NS_ARGC", key)) return 1;
+    int session = 0;
+    for (int i = 1; i < argc; ++i) {
+        swprintf_s(key, _countof(key), L"NS_ARG%d", i - 1);
+        const wchar_t *arg = argv[i];
+        wchar_t absolute[32768];
+        // Like the POSIX launcher, accept a relative project or output. Leave
+        // drive-relative paths and parent components for ns_cook to reject.
+        if (cook && i != 2 && arg[0] && arg[0] != L'/' && arg[0] != L'\\' && arg[1] != L':') {
+            n = GetCurrentDirectoryW(_countof(absolute), absolute);
+            if (!n || n >= _countof(absolute)) return 1;
+            if (absolute[n - 1] != L'\\' && wcscat_s(absolute, _countof(absolute), L"\\")) return 1;
+            if (wcscat_s(absolute, _countof(absolute), arg)) return 1;
+            arg = absolute;
+        }
+        if (!SetEnvironmentVariableW(key, arg)) return 1;
+        if (!cook && !wcscmp(argv[1], L"build") && !wcscmp(argv[i], L"--session")) session = 1;
+    }
+    if (session && !SetEnvironmentVariableW(L"NS_NSC_SUPERVISED", L"1")) return 1;
+    int rc;
+    do {
+        rc = launch(path);
+    } while (session && rc == 75);
+    if (rc == -1) {
+        fprintf(stderr, "cannot launch %ls (Windows error %lu)\n", name, GetLastError());
+        return 1;
+    }
+    return rc;
+}

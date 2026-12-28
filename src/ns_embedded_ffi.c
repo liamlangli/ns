@@ -308,6 +308,7 @@ extern const char * os_env(const char *);
 extern i32 os_make_dirs(const char *);
 extern i32 os_rename_path(const char *, const char *);
 extern i32 os_path_kind(const char *);
+extern i32 os_same_file(const char *, const char *);
 extern i32 os_copy_file(const char *, const char *);
 extern i32 os_remove_path(const char *);
 extern i32 os_remove_tree(const char *);
@@ -3088,6 +3089,7 @@ static const ns_embedded_entry ns_embedded_entries[] = {
     { "os_run", (void *)os_run, ns_embedded_sig101, ns_embedded_cpu101 },
     { "os_run_foreground", (void *)os_run_foreground, ns_embedded_sig102, ns_embedded_cpu102 },
     { "os_run_output", (void *)os_run_output, ns_embedded_sig3, ns_embedded_cpu3 },
+    { "os_same_file", (void *)os_same_file, ns_embedded_sig99, ns_embedded_cpu99 },
     { "os_save_file_dialog", (void *)os_save_file_dialog, ns_embedded_sig107, ns_embedded_cpu107 },
     { "os_save_to_photos", (void *)os_save_to_photos, ns_embedded_sig5, ns_embedded_cpu5 },
     { "os_semaphore_create", (void *)os_semaphore_create, ns_embedded_sig115, ns_embedded_cpu115 },

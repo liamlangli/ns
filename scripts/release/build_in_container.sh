@@ -34,6 +34,8 @@ windows)
     # Minimal Wine prefixes can lack the WIC factory registration.
     wine regsvr32 /s windowscodecs.dll
     wine "$root/bin/ns.exe" run /work/src/test/ns_windows_native_test.ns "$root"
+    wine "$ns" test /work/src/nscode/ns_cook
+    sh /work/src/scripts/release/check_windows_cook.sh
     NS="$ns" NSC="$root/bin/nsc.exe" NS_HLSL_WINE=1 sh /work/src/test/nsc_hlsl_test.sh
     mkdir -p native/src
     printf '%s\n' 'name = "probe"' 'type = "cli"' 'source = "src"' 'entry = "main.ns"' 'target = "exec"' >native/ns.mod

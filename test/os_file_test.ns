@@ -56,11 +56,15 @@ assert(os_path_kind("bin/os_host_test/a.txt") == 1)
 assert(os_path_kind("bin/os_host_test") == 2)
 assert(os_path_kind("bin/os_host_test/missing") == 0)
 assert(os_copy_file("bin/os_host_test/a.txt", "bin/os_host_test/b.txt") == 1)
+assert(os_same_file("bin/os_host_test", "bin/./os_host_test") == 1)
+assert(os_same_file("bin/os_host_test/a.txt", "bin/os_host_test/b.txt") == 0)
+assert(os_same_file("bin/os_host_test/missing", "bin/os_host_test/missing") == 0)
 assert(os_read_file("bin/os_host_test/b.txt") == "hello")
 assert(os_chmod("bin/os_host_test/b.txt", 420) == 1)
 if os_platform() != OS_PLATFORM_WINDOWS {
     assert(os_symlink("a.txt", "bin/os_host_test/link.txt") == 1)
     assert(os_path_kind("bin/os_host_test/link.txt") == 3)
+    assert(os_same_file("bin/os_host_test/link.txt", "bin/os_host_test/a.txt") == 1)
     assert(os_readlink("bin/os_host_test/link.txt") == "a.txt")
 }
 if os_platform() != OS_PLATFORM_WINDOWS {

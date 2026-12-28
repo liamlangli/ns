@@ -20,11 +20,45 @@ fn test_rule() {
     assert cook_glob("res/sub/thing.png", "res/*/*.p?g")
     assert !cook_glob("res/thing.jpg", "*.png")
     assert cook_glob("", "*")
-    assert cook_relative("res/icon.png")
-    assert !cook_relative("../src/file")
-    assert !cook_relative("res/../src/file")
-    assert !cook_relative("/absolute/file")
-    assert !cook_relative("res/..")
+}
+
+fn test_paths() {
+    assert cook_relative("res/icon.png", false) == "res/icon.png"
+    assert cook_relative("../src/file", false) == ""
+    assert cook_relative("res/../src/file", false) == ""
+    assert cook_relative("/absolute/file", false) == ""
+    assert cook_relative("res/..", false) == ""
+    assert cook_relative("res\\tex\\icon.png", true) == "res/tex/icon.png"
+    assert cook_relative("..\\secret", true) == ""
+    assert cook_relative("res\\../file", true) == ""
+    assert cook_relative("\\absolute", true) == ""
+    assert cook_relative("D:\\assets", true) == ""
+    assert cook_relative("C:assets", true) == ""
+
+    assert cook_absolute("/tmp/project", "") == "/tmp/project"
+    assert cook_absolute("C:/project", "") == ""
+    assert cook_absolute("C:\\模型 Test\\art\\", "Z:") == "C:/模型 Test/art"
+    assert cook_absolute("C:/work\\./art//assets", "Z:") == "C:/work/art/assets"
+    assert cook_absolute("d:/out", "Z:") == "d:/out"
+    assert cook_absolute("/work/art", "Z:") == "Z:/work/art"
+    assert cook_absolute("C:art", "Z:") == ""
+    assert cook_absolute("1:/art", "Z:") == ""
+    assert cook_absolute("C:\\", "Z:") == "C:/"
+    assert cook_absolute("C:/", "Z:") == "C:/"
+    assert cook_absolute("C:\\\\folder", "Z:") == "C:/folder"
+    assert !cook_output_allowed("C:/work/art", "D:/", true)
+    assert cook_output_allowed("C:/", "C:/bin/out", true)
+    assert !cook_output_allowed("C:/", "C:/assets", true)
+    assert cook_absolute("C:/art\\..\\out", "Z:") == ""
+    assert cook_absolute("C:/work./art", "Z:") == ""
+    assert cook_absolute("\\\\server\\share", "Z:") == ""
+    assert !cook_output_allowed("C:/work/art", "c:/WORK/Art", true)
+    assert !cook_output_allowed("C:/work/art", "C:/Work", true)
+    assert !cook_output_allowed("C:/work/art", "C:/WORK/art/assets", true)
+    assert !cook_output_allowed("C:/work/art", "C:/work/art/binary/data", true)
+    assert cook_output_allowed("C:/work/art", "c:/work/ART/bin/data", true)
+    assert cook_output_allowed("C:/work/art", "C:/work/art-out", true)
+    assert cook_output_allowed("C:/work/art", "D:/work/art", true)
 }
 
 fn test_ktx(srgb: bool) {
@@ -62,6 +96,7 @@ fn test_ktx(srgb: bool) {
 
 fn main() {
     test_rule()
+    test_paths()
     test_ktx(false)
     test_ktx(true)
     print("texture cook: all assertions passed\n")

@@ -17,6 +17,20 @@ bin/ns_cook /absolute/project windows /absolute/project/bin/win-resources
 executable. `NS_EXECUTABLE` may select the ns runtime explicitly. The source
 launcher `nscode/ns_cook/ns_cook` also works without installation.
 
+On Windows, install the tools with `ns upgrade --full`. Both `ns_cook.exe`
+and `ns cook` accept drive-qualified paths with either separator, including
+mixed separators and spaces. The same paths work with `nsc run` from a checkout.
+
+```powershell
+ns_cook "C:\Game Art" windows "C:\Game Art\bin\resources"
+ns cook "C:/Game Art" --platform windows --output "C:/Game Art/bin/resources"
+nsc run nscode/ns_cook -- "C:\Game Art" windows "D:/Staging/Game Art"
+```
+
+Use an output directory below the drive root. Drive-relative paths such as
+`C:assets` and parent components (`..`) are rejected. Manifest assets are project-relative.
+Use `/` in include and exclude globs.
+
 The third argument is an already copied resource directory. The tool replaces
 selected packaged images with `<original path>.nstex` only after successful
 encoding, and never rewrites source assets. Outputs must be separate from
@@ -58,5 +72,6 @@ sh nscode/ns_cook/test/integration.sh
 ```
 
 The integration test uses Xcode's real `textureconverter` and skips when it is
-unavailable. `ns cook`, `ns run`, and `ns build`
+unavailable. The Windows release also runs `scripts/release/check_windows_cook.sh`
+under Wine with the staged SDK. `ns cook`, `ns run`, and `ns build`
 all delegate to this tool.

@@ -216,6 +216,9 @@ ref fn os_make_dirs(path: str) i32
 ref fn os_rename_path(from_path: str, to_path: str) i32
 // 0 missing, 1 file, 2 directory, 3 symlink, 4 other.
 ref fn os_path_kind(path: str) i32
+// Follow links and compare filesystem identities. Returns 1 for the same
+// existing file or directory and 0 for different or unavailable paths.
+ref fn os_same_file(a: str, b: str) i32
 ref fn os_copy_file(from_path: str, to_path: str) i32
 // Remove a file, symlink, or empty directory. Returns 1 on success.
 ref fn os_remove_path(path: str) i32

@@ -200,8 +200,103 @@ fn cook_prefix(text: str, prefix: str) bool {
     return text.len >= prefix.len && substr(text, 0, prefix.len) == prefix
 }
 
-fn cook_relative(path: str) bool {
-    return path.len > 0 && path[0] != 47 && !cook_glob(path, "../*") && !cook_glob(path, "*/../*") && !cook_glob(path, "*/..") && path != ".."
+fn cook_drive(path: str) bool {
+    if path.len < 2 || path[1] != 58 { return false }
+    return (path[0] >= 65 && path[0] <= 90) || (path[0] >= 97 && path[0] <= 122)
+}
+
+fn cook_separator(c: i32, windows: bool) bool {
+    return c == 47 || (windows && c == 92)
+}
+
+// Keep manifest globs, the scan prefix and output checks in the same slash
+// spelling. Reject parent components before the OS can resolve them.
+fn cook_relative(path: str, windows: bool) str {
+    if path.len == 0 || cook_separator(path[0], windows) { return "" }
+    let result = ""
+    let start = 0
+    for i in 0 to path.len + 1 {
+        if i < path.len {
+            if windows && path[i] == 58 { return "" }
+            if !cook_separator(path[i], windows) { continue }
+        }
+        let part = substr(path, start, i - start)
+        start = i + 1
+        if part == "" || part == "." { continue }
+        if part == ".." { return "" }
+        // Win32 strips trailing dots and spaces, potentially aliasing a source directory.
+        if windows && (part[part.len - 1] == 46 || part[part.len - 1] == 32) { return "" }
+        if result != "" { result = result + "/" }
+        result = result + part
+    }
+    if result == "" { return "." }
+    return result
+}
+
+// A leading slash on Windows refers to the current drive. Give it the
+// same prefix as a drive-qualified path before comparing the two roots.
+fn cook_absolute(path: str, current_drive: str) str {
+    let windows = current_drive != ""
+    let volume = current_drive
+    let at = 0
+    if windows && cook_drive(path) {
+        volume = substr(path, 0, 2)
+        at = 2
+    }
+    if at >= path.len || !cook_separator(path[at], windows) { return "" }
+    at += 1
+    if windows {
+        if !cook_drive(volume) { return "" }
+        if at == 1 && at < path.len && cook_separator(path[at], true) { return "" }
+        loop at < path.len && cook_separator(path[at], true) { at += 1 }
+        if at == path.len { return volume + "/" }
+    }
+    let rest = cook_relative(substr(path, at, path.len - at), windows)
+    if rest == "" || rest == "." { return "" }
+    return volume + "/" + rest
+}
+
+fn cook_directory_prefix(path: str) str {
+    if path.len == 3 && cook_drive(path) { return path }
+    return path + "/"
+}
+
+fn cook_fold(c: i32) i32 {
+    if c >= 65 && c <= 90 { return c + 32 }
+    return c
+}
+
+fn cook_path_prefix(path: str, prefix: str, windows: bool) bool {
+    if !windows { return cook_prefix(path, prefix) }
+    if path.len < prefix.len { return false }
+    for i in 0 to prefix.len {
+        if cook_fold(path[i]) != cook_fold(prefix[i]) { return false }
+    }
+    return true
+}
+
+// Return the length of the matching directory prefix in path. A directory
+// can have several spellings (Unicode case, short names or links), so check
+// the identities of existing ancestors even when the output is new.
+fn cook_ancestor_length(path: str, directory: str, windows: bool) i32 {
+    let prefix = cook_directory_prefix(directory)
+    if cook_path_prefix(path + "/", prefix, windows) { return prefix.len }
+    if os_path_kind(directory) == 0 { return -1 }
+    let current = path
+    loop current != "" {
+        if os_same_file(current, directory) != 0 { return current.len + 1 }
+        current = cook_parent(current)
+    }
+    return -1
+}
+
+fn cook_output_allowed(root: str, output: str, windows: bool) bool {
+    if output.len == 3 && cook_drive(output) { return false }
+    if cook_ancestor_length(root, output, windows) >= 0 { return false }
+    let start = cook_ancestor_length(output, root, windows)
+    if start < 0 { return true }
+    if output.len <= start + 4 || !cook_path_prefix(substr(output, start, 4), "bin/", windows) { return false }
+    return os_path_kind(cook_directory_prefix(root) + "bin") != 3
 }
 
 fn cook_image(path: str) bool {
@@ -444,7 +539,7 @@ fn cook_format_id(rule: cook_rule) i32 {
 fn cook_parent(path: str) str {
     let parent = path.len - 1
     loop parent > 0 && path[parent] != 47 { parent -= 1 }
-    if parent <= 0 { return "" }
+    if parent <= 0 || (parent == 2 && cook_drive(path)) { return "" }
     return substr(path, 0, parent)
 }
 
@@ -547,13 +642,22 @@ fn cook_textureconverter(source_png: str, rule: cook_rule, encoder: str, dest: s
     return cook_ktx_payload(cook_read_bytes(dest), rule, width, height)
 }
 
-fn cook_astc(source_png: str, rule: cook_rule, encoder: str, dest: str) [u8] {
+fn cook_astc(base: str, rule: cook_rule, encoder: str) [u8] {
     let block = 4
     if rule.format == "astc_6x6" { block = 6 }
     let mode = "-cl"
     if rule.srgb { mode = "-cs" }
-    let argv = encoder + "\n" + mode + "\n" + source_png + "\n" + dest + "\n" + `{block}x{block}` + "\n-" + rule.quality + "\n-silent"
-    if os_run(argv, "", 120000) != 0 { cook_fail(`astcenc failed: {os_run_output()}`) }
+    // astcenc reads narrow argv on Windows. Pass the Unicode cache directory
+    // as the process working directory and only the ASCII hash names as args.
+    let cwd = ""
+    let stem = base
+    if os_platform() == OS_PLATFORM_WINDOWS {
+        cwd = cook_parent(base)
+        stem = substr(base, cwd.len + 1, base.len - cwd.len - 1)
+    }
+    let dest = base + ".astc"
+    let argv = encoder + "\n" + mode + "\n" + stem + ".png\n" + stem + ".astc\n" + `{block}x{block}` + "\n-" + rule.quality + "\n-silent"
+    if os_run(argv, cwd, 120000) != 0 { cook_fail(`astcenc failed: {os_run_output()}`) }
     let size = os_file_size(dest)
     if size < 16 { cook_fail("invalid ASTC encoder output") }
     let encoded = [u8](size as i32)
@@ -576,7 +680,7 @@ fn cook_astc_payload(rgba: [u8], width: i32, height: i32, rule: cook_rule, encod
     if rule.apple_encoder {
         payload = cook_textureconverter(png, rule, encoder, base + ".ktx", width, height)
     } else {
-        payload = cook_astc(png, rule, encoder, base + ".astc")
+        payload = cook_astc(base, rule, encoder)
     }
     os_remove_path(png)
     os_remove_path(base + ".ktx")
@@ -587,9 +691,10 @@ fn cook_astc_payload(rgba: [u8], width: i32, height: i32, rule: cook_rule, encod
     return payload
 }
 
-fn cook_one(root: str, output: str, relative: str, rule: cook_rule, cache_root: str, identity: str, encoder: str) {
-    if !cook_relative(relative) { cook_fail(`unsafe asset path: {relative}`) }
-    let source = root + "/" + relative
+fn cook_one(prefix: str, output: str, asset_path: str, rule: cook_rule, cache_root: str, identity: str, encoder: str) {
+    let relative = cook_relative(asset_path, cook_drive(prefix))
+    if relative == "" { cook_fail(`unsafe asset path: {asset_path}`) }
+    let source = prefix + relative
     let destination = output + "/" + relative + ".nstex"
     let original = output + "/" + relative
     let walk = relative
@@ -641,23 +746,29 @@ fn cook_one(root: str, output: str, relative: str, rule: cook_rule, cache_root: 
     os_remove_path(original)
 }
 
-fn cook_run(root: str, platform_name: str, output: str) {
+fn cook_run(project: str, platform_name: str, destination: str) {
     let platform = cook_platform_name(platform_name)
     if platform != "ios" && platform != "macos" && platform != "windows" && platform != "linux" && platform != "android" && platform != "visionos" && platform != "wasm" && platform != "wasm_mobile" {
         cook_fail(`unknown cook platform: {platform_name}`)
     }
-    if root.len == 0 || root[0] != 47 || output.len == 0 || output[0] != 47 || !cook_relative(substr(root, 1, root.len - 1)) || !cook_relative(substr(output, 1, output.len - 1)) {
+    let windows = os_platform() == OS_PLATFORM_WINDOWS
+    let drive = ""
+    if windows { drive = substr(os_cwd(), 0, 2) }
+    let root = cook_absolute(project, drive)
+    let output = cook_absolute(destination, drive)
+    if root == "" || output == "" {
         cook_fail("root and output must be absolute paths without parent traversal")
     }
-    if cook_prefix(root + "/", output + "/") || (cook_prefix(output + "/", root + "/") && !cook_prefix(output, root + "/bin/")) {
+    if !cook_output_allowed(root, output, windows) {
         cook_fail("output must be a separate generated resource directory")
     }
     if os_path_kind(output) == 3 { cook_fail("output must not be a symlink") }
-    let manifest = os_read_file(root + "/ns.mod")
+    let prefix = cook_directory_prefix(root)
+    let manifest = os_read_file(prefix + "ns.mod")
     if manifest == "" { cook_fail("cannot read ns.mod") }
     let rule = cook_parse(manifest, platform)
     if !rule.enabled { return }
-    let cache_root = root + "/bin/.ns-cook/" + platform
+    let cache_root = prefix + "bin/.ns-cook/" + platform
     if os_make_dirs(cache_root) == 0 { cook_fail("cannot create cache") }
     let encoder = os_env("NS_ASTCENC")
     if encoder == "" { encoder = os_env("NS_COOK_ASTCENC") }
@@ -670,19 +781,20 @@ fn cook_run(root: str, platform_name: str, output: str) {
     let identity = manifest + os_file_hash(tool + "/src/cook.ns") + os_file_hash(tool + "/src/main.ns")
     if encoder != "" { identity = identity + os_file_hash(encoder) }
     for asset_index in 0 to rule.asset_count {
-        let asset = rule.assets[asset_index]
-        if !cook_relative(asset) { cook_fail(`unsafe asset root: {asset}`) }
-        let path = root + "/" + asset
+        let raw = rule.assets[asset_index]
+        let asset = cook_relative(raw, windows)
+        if asset == "" { cook_fail(`unsafe asset root: {raw}`) }
+        let path = prefix + asset
         let count = os_dir_scan(path)
         if count < 0 {
             if os_file_size(path) < 0 { continue }
-            cook_one(root, output, asset, rule, cache_root, identity, encoder)
+            cook_one(prefix, output, asset, rule, cache_root, identity, encoder)
         } else {
             for i in 0 to count {
                 if os_entry_is_dir(i) != 0 { continue }
                 let full = os_entry_path(i)
-                if !cook_prefix(full, root + "/") { cook_fail("asset scan escaped project") }
-                cook_one(root, output, substr(full, root.len + 1, full.len - root.len - 1), rule, cache_root, identity, encoder)
+                if !cook_prefix(full, prefix) { cook_fail("asset scan escaped project") }
+                cook_one(prefix, output, substr(full, prefix.len, full.len - prefix.len), rule, cache_root, identity, encoder)
             }
         }
     }

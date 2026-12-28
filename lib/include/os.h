@@ -101,6 +101,7 @@ i32 os_make_dirs(const char *path);
 // Returns 1 on success, 0 on failure.
 i32 os_rename_path(const char *from_path, const char *to_path);
 i32 os_path_kind(const char *path);
+i32 os_same_file(const char *a, const char *b);
 i32 os_copy_file(const char *from_path, const char *to_path);
 i32 os_remove_path(const char *path);
 i32 os_remove_tree(const char *path);

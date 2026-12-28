@@ -193,22 +193,25 @@ echo "[MSVC] generating bin/win64/imports.txt"
 $PYTHON scripts/win_coff_tools.py gen-imports bin/win64/imports.txt $sdk_lib_dirs -- \
     bin/ns_native_rt.o bin/win64/ns_win_crt.lib bin/lib*.a
 
-# Launch the native compiler directly, preserving its result for CI.
-$CL /c $COMMON_CFLAGS /Fo"$obj_dir/nsc_launcher.obj" scripts/nsc_launcher_win.c
+# Both tools use a wide-argument launcher beside their native program.
+$CL /c $COMMON_CFLAGS /Fo"$obj_dir/ns_tool_launcher.obj" scripts/ns_tool_launcher_win.c
 $LINK /nologo /OUT:bin/nsc.exe /SUBSYSTEM:CONSOLE /NODEFAULTLIB:vcruntime.lib /NODEFAULTLIB:vcruntime_1.lib \
-    "$obj_dir/nsc_launcher.obj" msvcrt.lib libvcruntime.lib ucrt.lib kernel32.lib
+    "$obj_dir/ns_tool_launcher.obj" msvcrt.lib libvcruntime.lib ucrt.lib kernel32.lib
+cp bin/nsc.exe bin/ns_cook.exe
 wine bin/ns.exe build --force --exe nsc -o bin/.nsc.exe
+wine bin/ns.exe build --force --exe nscode/ns_cook -o bin/.ns_cook.exe
 
 # Install SDK tree into $install_root.
 echo "[MSVC] installing SDK into $install_root"
 rm -rf "$install_root"
 mkdir -p "$install_root/bin" "$install_root/lib/win64" "$install_root/ref" \
-    "$install_root/share/nsc" \
+    "$install_root/share/nsc" "$install_root/share/nscode/ns_cook" \
     "$install_root/share/ns-runtime/src" "$install_root/share/ns-runtime/include" \
     "$install_root/share/ns-runtime/ref" "$install_root/share/ns-runtime/feature/src" \
     "$install_root/share/ns-runtime/feature/include" "$install_root/share/licenses/zlib"
 
-cp bin/ns.exe bin/nsc.exe bin/.nsc.exe "$install_root/bin/"
+cp bin/ns.exe bin/nsc.exe bin/.nsc.exe bin/ns_cook.exe bin/.ns_cook.exe "$install_root/bin/"
+cp -R nscode/ns_cook/ns.mod nscode/ns_cook/src "$install_root/share/nscode/ns_cook/"
 cp nsc/ns.mod nsc/*.ns "$install_root/share/nsc/"
 sed 's/\r*$/\r/' scripts/nsc_launcher.cmd > "$install_root/bin/nsc.cmd"
 printf '%s\n' "$version" > "$install_root/VERSION"

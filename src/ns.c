@@ -65,6 +65,11 @@
 #define NS_MANIFEST_SCHEMA_V1 "ns.mod/v1"
 #define NS_MANIFEST_SCHEMA_LEGACY "ns.mod/v0"
 #define NS_WASM_DEFAULT_PORT 9001
+#if defined(_WIN32)
+#define NS_COOK_TOOL "ns_cook.exe"
+#else
+#define NS_COOK_TOOL "ns_cook"
+#endif
 
 static ns_vm vm = {0};
 static ns_ast_ctx ctx = {0};
@@ -2709,7 +2714,7 @@ static void ns_build_cache_collect(ns_build_cache *cache, ns_build_input *in) {
     ns_str self = ns_project_current_executable();
     ns_str tool_project = ns_cook_project_path(self);
     ns_str directory = ns_path_dirname_safe(self);
-    ns_str launcher = ns_path_join(directory, ns_str_cstr("ns_cook"));
+    ns_str launcher = ns_path_join(directory, ns_str_cstr(NS_COOK_TOOL));
     ns_str tool_manifest = ns_path_join(tool_project, ns_str_cstr("ns.mod"));
     ns_str tool_sources = ns_path_join(tool_project, ns_str_cstr("src"));
     ns_build_cache_add_package(cache, launcher);
@@ -4046,11 +4051,25 @@ static ns_str ns_build_darwin_current_executable(void) {
 }
 #endif // NS_DARWIN
 
+#if defined(_WIN32)
+static i32 ns_win_run_program(const wchar_t *exe, char *const args[]);
+#endif
+
 // The cooker is a build-time tool; image codecs never enter the language VM.
-static i32 ns_cook_launch(const char *tool, const char *root, const char *platform, const char *output) {
+static i32 ns_cook_launch(const char *root, const char *platform, const char *output) {
+#if defined(_WIN32)
+    wchar_t launcher[32768];
+    DWORD length = GetModuleFileNameW(NULL, launcher, 32768);
+    wchar_t *name = length && length < 32768 ? wcsrchr(launcher, L'\\') : NULL;
+    if (!name || wcscpy_s(name + 1, 32768 - (name + 1 - launcher), L"ns_cook.exe") ||
+        GetFileAttributesW(launcher) == INVALID_FILE_ATTRIBUTES)
+        ns_exit(1, "cook", "missing ns_cook.exe beside ns; run ns upgrade --full.\n");
+    char *args[] = {NS_COOK_TOOL, (char *)root, (char *)platform, (char *)output, NULL};
+    return ns_win_run_program(launcher, args);
+#else
     ns_str self = ns_project_current_executable();
     ns_str directory = ns_path_dirname_safe(self);
-    ns_str launcher = ns_path_join(directory, ns_str_cstr(tool));
+    ns_str launcher = ns_path_join(directory, ns_str_cstr(NS_COOK_TOOL));
     if (access(launcher.data, X_OK)) {
         ns_str_free(launcher);
         ns_str_free(directory);
@@ -4076,6 +4095,7 @@ static i32 ns_cook_launch(const char *tool, const char *root, const char *platfo
     ns_str_free(directory);
     ns_str_free(self);
     return result == 0 ? 0 : 1;
+#endif
 }
 
 static i32 ns_cook_command(i32 argc, const char **argv) {
@@ -4089,7 +4109,7 @@ static i32 ns_cook_command(i32 argc, const char **argv) {
     }
     if (!valid || !platform || !output)
         ns_exit(1, "cook", "usage: ns cook [path] --platform <ios|macos|windows|linux|android|visionos> --output <resources>\n");
-    return ns_cook_launch("ns_cook", root, platform, output);
+    return ns_cook_launch(root, platform, output);
 }
 
 static void ns_cook_assets(ns_str root, ns_str destination, const char *platform) {

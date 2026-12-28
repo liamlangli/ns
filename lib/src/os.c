@@ -779,6 +779,33 @@ i32 os_path_kind(const char *path) {
 #endif
 }
 
+#ifdef NS_WIN
+static ns_bool os_win_file_info(const char *path, BY_HANDLE_FILE_INFORMATION *info) {
+    wchar_t wide[OS_MAX_PATH];
+    if (!os_win_utf8_to_wide(path, wide, OS_MAX_PATH)) return false;
+    HANDLE file = CreateFileW(wide, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    BOOL ok = GetFileInformationByHandle(file, info);
+    CloseHandle(file);
+    return ok != 0;
+}
+#endif
+
+i32 os_same_file(const char *a, const char *b) {
+    if (!a || !*a || !b || !*b) return 0;
+#ifdef NS_WIN
+    BY_HANDLE_FILE_INFORMATION left, right;
+    return os_win_file_info(a, &left) && os_win_file_info(b, &right) &&
+           left.dwVolumeSerialNumber == right.dwVolumeSerialNumber &&
+           left.nFileIndexHigh == right.nFileIndexHigh && left.nFileIndexLow == right.nFileIndexLow;
+#else
+    struct stat left, right;
+    return stat(a, &left) == 0 && stat(b, &right) == 0 &&
+           left.st_dev == right.st_dev && left.st_ino == right.st_ino;
+#endif
+}
+
 i32 os_copy_file(const char *from_path, const char *to_path) {
     if (!from_path || !from_path[0] || !to_path || !to_path[0]) return 0;
 #ifdef NS_WIN

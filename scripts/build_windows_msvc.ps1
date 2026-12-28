@@ -149,15 +149,18 @@ $impArgs += @('--', 'bin\ns_native_rt.o', 'bin\win64\ns_win_crt.lib')
 $impArgs += (Get-ChildItem 'bin\lib*.a' | ForEach-Object { $_.FullName })
 Invoke-Checked $python $impArgs
 
-Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + @("/Fo$objDir\nsc_launcher.obj", 'scripts\nsc_launcher_win.c'))
+Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + @("/Fo$objDir\ns_tool_launcher.obj", 'scripts\ns_tool_launcher_win.c'))
 Invoke-Checked 'link.exe' @('/nologo', '/OUT:bin\nsc.exe', '/SUBSYSTEM:CONSOLE',
     '/NODEFAULTLIB:vcruntime.lib', '/NODEFAULTLIB:vcruntime_1.lib',
-    "$objDir\nsc_launcher.obj", 'msvcrt.lib', 'libvcruntime.lib', 'ucrt.lib', 'kernel32.lib')
+    "$objDir\ns_tool_launcher.obj", 'msvcrt.lib', 'libvcruntime.lib', 'ucrt.lib', 'kernel32.lib')
+Copy-Item 'bin\nsc.exe' 'bin\ns_cook.exe'
 Invoke-Checked '.\bin\ns.exe' @('build', '--force', '--exe', 'nsc', '-o', 'bin\.nsc.exe')
+Invoke-Checked '.\bin\ns.exe' @('build', '--force', '--exe', 'nscode\ns_cook', '-o', 'bin\.ns_cook.exe')
 
 if (Test-Path $installRoot) { Remove-Item -Recurse -Force $installRoot }
-New-Item -ItemType Directory -Force -Path "$installRoot\bin", "$installRoot\lib\win64", "$installRoot\ref", "$installRoot\share\nsc", "$installRoot\share\licenses\zlib" | Out-Null
-Copy-Item 'bin\ns.exe', 'bin\nsc.exe', 'bin\.nsc.exe' "$installRoot\bin\"
+New-Item -ItemType Directory -Force -Path "$installRoot\bin", "$installRoot\lib\win64", "$installRoot\ref", "$installRoot\share\nsc", "$installRoot\share\nscode\ns_cook", "$installRoot\share\licenses\zlib" | Out-Null
+Copy-Item 'bin\ns.exe', 'bin\nsc.exe', 'bin\.nsc.exe', 'bin\ns_cook.exe', 'bin\.ns_cook.exe' "$installRoot\bin\"
+Copy-Item -Recurse 'nscode\ns_cook\ns.mod', 'nscode\ns_cook\src' "$installRoot\share\nscode\ns_cook\"
 Copy-Item 'nsc\ns.mod', 'nsc\*.ns' "$installRoot\share\nsc\"
 $nscCmd = (Get-Content -Raw 'scripts\nsc_launcher.cmd') -replace "`r?`n", "`r`n"
 [System.IO.File]::WriteAllText("$installRoot\bin\nsc.cmd", $nscCmd, [System.Text.Encoding]::ASCII)
