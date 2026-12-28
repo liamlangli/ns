@@ -190,9 +190,9 @@ static void test_batch_mixed_msdf_faces(void) {
     };
     ui_glyph chinese[] = {{.code = 19968, .width = 10, .height = 10, .x_advance = 10}};
     r->fonts[UI_FONT_MONO] = (ui_font){.glyphs = latin, .glyph_count = 2,
-        .texture_width = 128, .texture_height = 128, .font_size = 10, .line_height = 12};
+        .texture_width = 128, .texture_height = 128, .font_size = 10, .line_height = 12, .distance_range = 4};
     r->fonts[UI_FONT_ZH] = (ui_font){.glyphs = chinese, .glyph_count = 1,
-        .texture_width = 128, .texture_height = 128, .font_size = 10, .line_height = 12};
+        .texture_width = 128, .texture_height = 128, .font_size = 20, .line_height = 24, .distance_range = 6};
     i32 batch = ui_rect_batch_create(r);
     ui_rect_batch_begin(r, batch);
     ui_rect_batch_add_text(r, batch, 0, 0, "A\xe4\xb8\x80""B", 10, 0xffffffffu, UI_FONT_MONO);
@@ -206,6 +206,10 @@ static void test_batch_mixed_msdf_faces(void) {
     assert(b->vertices[0].meta == main_meta);
     assert(b->vertices[6].meta == zh_meta);
     assert(b->vertices[12].meta == main_meta);
+    for (i32 i = 0; i < b->vertex_count; i++) {
+        const ui_font *face = &r->fonts[i / 6 == 1 ? UI_FONT_ZH : UI_FONT_MONO];
+        assert(b->vertices[i].range == face->distance_range && b->vertices[i].weight == face->font_size);
+    }
     ui_rect_batch_destroy(r, batch);
     free(r);
 }
@@ -349,7 +353,7 @@ static void test_one_draw(void) {
     ui_rect_batch_draw_range(r, batch, 0, 6, 0, 0, 1, 1);
     ui_fill_rect(r, 0, 0, 10, 10, 0xffffffffu, 0.0);
     r->current_texture_id = UI_FONT_ZH_TEXTURE;
-    ui_push_quad_ex(r, 0, 0, 10, 10, 0, 0, 1, 1, 0xffffffffu, UI_KIND_MSDF, 5, 0, 1);
+    ui_push_quad_ex(r, 0, 0, 10, 10, 0, 0, 1, 1, 0xffffffffu, UI_KIND_MSDF, 4, 42, 0);
     assert(r->command_count == 6);
     assert(ui_plan_draws(r, false, false));
     assert(r->draw_count == 4);
@@ -729,6 +733,7 @@ static void test_nsfont_builtin_assets(void) {
     assert(ui_load_fonts(r));
     assert(r->fonts[UI_FONT_MAIN].glyph_count > 50);
     assert(r->fonts[UI_FONT_MONO].glyph_count > 50);
+    assert(r->fonts[UI_FONT_MAIN].distance_range == 4 && r->fonts[UI_FONT_MONO].distance_range == 4);
     assert(r->fonts[UI_FONT_MAIN].texture_width == 512 && r->fonts[UI_FONT_MAIN].texture_height == 512);
     assert(ui_font_glyph(&r->fonts[UI_FONT_MAIN], 'A') != NULL);
     assert(ui_font_glyph(&r->fonts[UI_FONT_MONO], '0') != NULL);
@@ -739,6 +744,7 @@ static void test_nsfont_builtin_assets(void) {
 
     assert(ui_load_builtin_chinese_font(r));
     assert(r->fonts[UI_FONT_ZH].glyph_count > 3000);
+    assert(r->fonts[UI_FONT_ZH].distance_range == 4);
     assert(ui_font_glyph(&r->fonts[UI_FONT_ZH], 0x4E2D) != NULL);
     io_image *zh_img = ui_font_image_load(r->font_zh_image);
     assert(zh_img && zh_img->width == 2598 && zh_img->height == 2571 && zh_img->channels == 4);

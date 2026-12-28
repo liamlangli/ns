@@ -74,16 +74,10 @@ fn ui_web_coverage(base: i32, point: float2, kind: f32) f32 {
     return 1.0 - ui_smooth(-aa, aa, d)
 }
 
-fn ui_web_glyph(base: i32, uv: float2) f32 {
-    let span = ui_pair(base + 14)
-    let texels = float2 { abs(span.x), abs(span.y) } * shader_texture_size()
-    let ratio = texels / (ui_pair(base + 2) * shader_root_f32(2))
-    let aa = clamp(max(ratio.x, ratio.y) * 0.125, 0.015, 0.25)
-    let sd = ui_median(shader_sample_texture_lod(uv, 0.0))
-    return ui_smooth(0.5 - aa, 0.5 + aa, sd)
-}
-
 fn fs_ui_web(pixel: web_ui_vertex) float4 {
+    // Take derivatives before clipping or branching on primitive kind.
+    let dx = float2 { ddx(pixel.uv.x), ddx(pixel.uv.y) }
+    let dy = float2 { ddy(pixel.uv.x), ddy(pixel.uv.y) }
     let base = pixel.base
     if ui_outside(pixel.point, ui_quad(base + 4)) { shader_discard() }
     let kind = shader_buffer_f32(0, base + 20)
@@ -93,7 +87,7 @@ fn fs_ui_web(pixel: web_ui_vertex) float4 {
     } else if kind == 4.0 {
         color = color * shader_sample_texture_lod(pixel.uv, 0.0)
     } else if kind == 6.0 {
-        color.w = color.w * ui_web_glyph(base, pixel.uv)
+        color.w = color.w * ui_msdf_opacity(pixel.uv, dx, dy, ui_pair(base + 8))
     } else if kind == 7.0 {
         let s = (pixel.point - ui_pair(base)) / ui_pair(base + 2)
         let t = s.x
