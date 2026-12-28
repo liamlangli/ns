@@ -56,7 +56,7 @@ if [ "$(uname -s)" = Darwin ]; then
     NS_COLOR=1 "$nsc" build --verify scaffold -o checked.nsc >checked.log
     cmp plain.nsc checked.nsc
     grep -q 'CPU (base).*GPU .*Delta .*Delta % .*GPU/CPU' checked.log
-    grep -Fq "${esc}[38;2;" checked.log
+    grep -Eq " ms${esc}\[[01];3[12]m +[+-]" checked.log
     grep -q '^  Overall .* ms.* ms.* ms.*% .*x' checked.log
     NO_COLOR=1 NS_COLOR=1 "$nsc" build --verify scaffold -o checked.nsc >checked-plain.log
     if grep -Fq "$esc" checked-plain.log; then exit 1; fi

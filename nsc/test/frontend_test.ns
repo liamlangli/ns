@@ -73,7 +73,7 @@ fn same_words(a: [i32], b: [i32]) bool {
 
 fn test_function_index(a: sem_unit, b: sem_unit) void {
     let full = nidx_pack_module(a.source, [i32](0), a.sdk_len, false)
-    let indexed = nidx_pack_ranges(b.source, [i32](0), b.sdk_len, false, b.ranges)
+    let indexed = nidx_pack_ranges(b.source, [i32](0), b.sdk_len, nidx_plan {}, b.ranges)
     expect_eq(indexed.job_count, full.job_count, "body job count")
     expect(same_words(full.tables, indexed.tables), "unchanged literal and symbol tables")
     expect(same_words(full.work_init, indexed.work_init), "identical lane metadata and lines")
@@ -147,7 +147,38 @@ fn test_job_distribution(n: i32, heavy: i32) void {
     }
 }
 
+// A partial ninth SIMD group. In the mixed layout the nine largest
+// functions fit in that group, but only CPU workers will execute them.
+fn test_large_job_placement() void {
+    lit count = 269
+    lit small = 260
+    let table = [i32](count * NTAB_FN_STRIDE)
+    let ids = [i32](count)
+    let lines = [i32](count)
+    for i in 0 to count {
+        ids[i] = i
+        lines[i] = i + 1
+        let size = 256
+        if i >= small { size = 8192 }
+        table[i * NTAB_FN_STRIDE + NFN_BCLOSE] = size
+    }
+    let full = nidx_rank_jobs(table, ids, lines, count, NIDX_LAYOUT_GPU)
+    let mixed = nidx_rank_jobs(table, ids, lines, count, NIDX_LAYOUT_MIXED)
+    let cpu = nidx_rank_jobs(table, ids, lines, count, NIDX_LAYOUT_CPU)
+    expect_eq(full.gpu, count, "full dispatch keeps all jobs on the GPU")
+    expect_eq(mixed.gpu, small, "only mixed dispatch reserves a CPU suffix")
+    expect_eq(cpu.gpu, 0, "CPU workers take adjacent ranks")
+    for group in 0 to 9 {
+        let lane = group * 32
+        assert full.ids[lane] >= small
+        assert full.lines[lane] == full.ids[lane] + 1
+        assert mixed.ids[small + group] == small + group
+        assert cpu.ids[group] == small + group
+    }
+}
+
 fn test_schedule() void {
+    test_large_job_placement()
     for i in 0 to 6 {
         let n = i * 32
         test_job_distribution(n, 0)

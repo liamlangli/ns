@@ -7,6 +7,7 @@ use os
 use block_ir
 use build_report
 use ncpu_ir
+use ncpu_index
 use ncpu_gpu
 use ncpu_splice
 use incremental
@@ -160,6 +161,26 @@ fn test_automatic_build_mode() void {
     expect(prj_build_mode("verify", 1, true, OS_PLATFORM_MACOS) == "verify", "explicit parity")
 }
 
+fn test_index_plan() void {
+    let opts = prj_build_options {}
+    opts.standalone = true
+    let reference = prj_index_plan("cpu", true, opts)
+    let verified = prj_index_plan("gpu", true, opts)
+    expect(!reference.device_index && !verified.device_index, "verification keeps the reference index")
+    expect_eq(reference.layout, NIDX_LAYOUT_GPU, "reference uses full GPU lane order")
+    expect_eq(verified.layout, reference.layout, "verification shares lane offsets")
+    let mixed = prj_index_plan("gpu", false, opts)
+    expect(mixed.device_index && mixed.layout == NIDX_LAYOUT_MIXED, "one-shot GPU build can use CPU workers")
+    let cpu = prj_index_plan("cpu", false, opts)
+    expect(!cpu.device_index && cpu.layout == NIDX_LAYOUT_CPU, "CPU build uses worker order")
+    opts.session = true
+    let resident = prj_index_plan("gpu", false, opts)
+    expect(resident.device_index && resident.layout == NIDX_LAYOUT_GPU, "resident builds keep every lane on device")
+    opts.session = false
+    opts.standalone = false
+    expect_eq(prj_index_plan("gpu", false, opts).layout, NIDX_LAYOUT_GPU, "host-backed builds use full dispatch")
+}
+
 fn test_build_report() void {
     let win = OS_PLATFORM_WINDOWS
     expect(build_device("gpu", 1, win) == "GPU (DirectX 12)", "show the Windows backend")
@@ -181,10 +202,10 @@ fn test_build_report() void {
 }
 
 fn test_verify_report() void {
-    expect_str(build_delta_color(9.99d), "\u{1b}[38;2;255;153;51m", "small increase is orange")
-    expect_str(build_delta_color(10.0d), "\u{1b}[38;2;255;64;64m", "ten percent increase is red")
-    expect_str(build_delta_color(-9.99d), "\u{1b}[38;2;144;238;144m", "small decrease is light green")
-    expect_str(build_delta_color(-10.0d), "\u{1b}[38;2;0;255;0m", "ten percent decrease is green")
+    expect_str(build_delta_color(9.99d), "\u{1b}[0;31m", "small increase is regular red")
+    expect_str(build_delta_color(10.0d), "\u{1b}[1;31m", "ten percent increase is bold red")
+    expect_str(build_delta_color(-9.99d), "\u{1b}[0;32m", "small decrease is regular green")
+    expect_str(build_delta_color(-10.0d), "\u{1b}[1;32m", "ten percent decrease is bold green")
     expect_str(build_delta_color(0.0d), "", "equal measurements are neutral")
     expect_str(build_signed(-0.001d), "0.00", "suppress negative zero")
     let slower = build_compare_row("Overall   ", 189.46d, 982.10d, false, true)
@@ -194,7 +215,9 @@ fn test_verify_report() void {
     expect(prj_ends_with(faster, "-50.00 ms    -50.00%   0.50x\u{1b}[0m\n"), "negative delta with ratio and colour reset")
     expect(prj_ends_with(build_compare_row("Overall   ", 0.0d, 1.0d, true, true), "n/a   n/a\n"), "undefined ratio")
     let wait_row = build_compare_row("Setup wait", 0.0d, 20.0d, true, false)
-    expect(prj_ends_with(wait_row, "+20.00 ms\u{1b}[0m        n/a\n"), "zero base only colours the absolute wait")
+    expect(prj_ends_with(wait_row, "\u{1b}[0;31m     +20.00 ms\u{1b}[0m        n/a\n"), "zero base only colours the absolute wait in regular red")
+    let unchanged = build_compare_row("Index     ", 100.0d, 100.0d, true, false)
+    expect(prj_find_char(unchanged, 27, 0) < 0, "equal measurements have no styling")
     expect_str(build_pad("+1234567.89%", 11), " +1234567.89%", "wide deltas stay separate")
     let cpu = build_times {}
     cpu.overall = 8.0d
@@ -581,6 +604,7 @@ fn main() i32 {
     test_target_selection()
     test_windows_project_paths()
     test_automatic_build_mode()
+    test_index_plan()
     test_build_report()
     test_verify_report()
     test_verify_fallback()
