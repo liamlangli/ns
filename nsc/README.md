@@ -303,10 +303,12 @@ Both optimizers inline helper functions. A large graph with many branches
 can exhaust compiler resources even on a tiny dispatch. For one-dimensional
 scalar kernels with at least 256 reachable branches or loops, `ns_shader`
 can preserve calls and short-circuit branches in a constant instruction
-table. A thread executes the steps in a loop with private storage and a
-switch specialized to the operations in that kernel. It still reads and
-writes the same Direct3D buffers. This trades extra GPU instructions for
-bounded optimizer work. The table fits in 4096 `uint4` constants. Smaller
+table. A thread executes the steps in a loop with a switch specialized
+to the operations in that kernel. A comparison used as a branch consumes
+its jump in the same step. For scalar stacks of 64 to 1024 words, the
+eight threads in a group each use a disjoint slice of shared memory.
+Kernels with local arrays keep private stacks. The instruction table
+fits in 4096 `uint4` constants. Smaller
 kernels, graphics stages, unsupported operations and programs above the
 table limit use ordinary structured HLSL.
 
@@ -318,7 +320,15 @@ instruction table is uploaded once and reused as a constant buffer.
 The runtime checks the entry point, generated source and payload before
 using a record. Missing or stale records fall back to ordinary shader
 compilation. Driver pipeline caches are local to the adapter and root
-signature. Set `NS_GPU_SHADER_PERF=1` to inspect setup and cache activity.
+signature.
+
+Set `NS_GPU_SHADER_PERF=1` to inspect setup, cache activity and device
+times for the first 16 dispatches per DirectX command list. When GPU
+timestamps are available, the runtime reads them at the existing fence.
+Look for `nsc symbol index`, `nsc token lookup` and `nsc ncpu compile`.
+The build report's `to sync` measures elapsed time on the host through
+the fence, including staged copies and any overlapping CPU work.
+The subsequent host reads appear as `readback` with `NSC_TIMINGS=1`.
 
 For ordinary full builds, run the PowerShell benchmark from the project
 directory. Set the paths and target name to match the local installation.

@@ -56,6 +56,7 @@ struct dx_ctx {
     first_param: i32,
     reused: bool,
     retry: bool,
+    local_arrays: bool,
     unsupported: bool
 }
 
@@ -342,6 +343,17 @@ fn dx_unary(c: ref dx_ctx, nd: node, op: str, dst: i32) dx_value {
     return out
 }
 
+// Frame slots 0 and 1 cannot hold results. Use them as the branch
+// polarity and consume the next short jump in the same interpreter step.
+fn dx_compare(c: ref dx_ctx, expr: str, dst: i32, lhs: i32, rhs: dx_value) void {
+    let code = "int v=int(" + expr + ");if(d>b+1)r[d]=v;else pc=v==d-b?int(ns_word(pc)>>16):pc+1;"
+    dx_emit(c, code, dst, lhs, rhs)
+}
+
+fn dx_is_comparison(op: str) bool {
+    return op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">="
+}
+
 fn dx_binary(c: ref dx_ctx, nd: node, op: str, dst: i32) dx_value {
     let x = dx_expr(c, nd.a, -1)
     if op == "&&" || op == "||" {
@@ -366,7 +378,7 @@ fn dx_binary(c: ref dx_ctx, nd: node, op: str, dst: i32) dx_value {
         x = dx_cast(c, x, ty)
         y = dx_cast(c, y, ty)
     }
-    let cmp = op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">="
+    let cmp = dx_is_comparison(op)
     let expr = "r[a]" + op + "y"
     if ty == "f32" {
         expr = "asfloat(r[a])" + op + "asfloat(y)"
@@ -375,6 +387,10 @@ fn dx_binary(c: ref dx_ctx, nd: node, op: str, dst: i32) dx_value {
     }
     if cmp { ty = "bool" }
     let out = dx_out(c, dst, ty)
+    if cmp {
+        dx_compare(c, expr, out.reg, dx_reg(c, x), y)
+        return out
+    }
     let cast = "int"
     if ty == "f32" || ty == "u32" { cast = "asint" }
     dx_emit(c, "r[d]=" + cast + "(" + expr + ");", out.reg, dx_reg(c, x), y)
@@ -443,6 +459,7 @@ fn dx_declare(c: ref dx_ctx, id: i32, global: bool) void {
     let nd = c.t.nodes[id]
     let name = dx_name(c, nd.a)
     if nd.b >= 0 && c.t.nodes[nd.b].kind == NK_CONTAINER_CTOR {
+        c.local_arrays = true
         let arr = c.t.nodes[nd.b]
         let ty = dx_type(c, c.t.nodes[arr.a].b)
         let n = dx_expr(c, arr.b, -1)
@@ -491,6 +508,14 @@ fn dx_condition(c: ref dx_ctx, id: i32, truth: bool, chain: i32) i32 {
             dx_patch(c, skip)
             return right
         }
+        if dx_is_comparison(op) {
+            let mark = c.size
+            let polarity = 0
+            if truth { polarity = 1 }
+            dx_binary(c, nd, op, polarity)
+            c.size = mark
+            return dx_jump(c, "", 0, chain)
+        }
     }
     let mark = c.size
     let cond = dx_reg(c, dx_expr(c, id, -1))
@@ -514,9 +539,8 @@ fn dx_loop(c: ref dx_ctx, nd: node) void {
         dx_bind(c, dx_name(c, nd.a), dx_value { counter, 0, "i32" })
         start = c.pc
         let limit = dx_expr(c, nd.c, -1)
-        let pred = dx_alloc(c, 1)
-        dx_emit(c, "r[d]=int(r[a]<y);", pred, counter, limit)
-        c.breaks = dx_jump(c, "if(r[d]==0)", pred, 0)
+        dx_compare(c, "r[a]<y", 0, counter, limit)
+        c.breaks = dx_jump(c, "", 0, 0)
         c.size = mark
         dx_stmt(c, nd.d)
     } else {
@@ -633,13 +657,21 @@ fn dx_program(c: ref dx_ctx, name: str) str {
         if i + 1 == count { suffix = "\n" }
         parts[i] = `uint4({a}u,{b}u,{d}u,{e}u)` + suffix
     }
+    // An odd stride spreads equal stack offsets across banks. The
+    // eight slices are private and must fit the 32 KiB SM5 limit.
+    let stack = "void ns_run(uint3 ns_gid){\n" + `int r[{f.peak}]; int pc={f.start}; int b=0;\n`
+    if !c.local_arrays && f.peak >= 64 && f.peak <= 1024 {
+        let stride = f.peak
+        if stride < 1024 { stride = stride | 1 }
+        stack = `groupshared int r[{stride * 8}];\n` + "void ns_run(uint3 ns_gid){\n" +
+            `int pc={f.start}; int b=int(ns_gid.x&7u)*{stride};\n`
+    }
     // FXC fails internally if the switch containing early returns is
     // emitted directly in the entry function. Keep a small wrapper.
     let code = "#ifdef NS_DX12_PROGRAM\ncbuffer ns_program : register(b0){" + `uint4 ns_prog[{count}];` + "};\n#else\n" +
         `static const uint4 ns_prog[{count}]=` + "{\n" + sl_join(parts, count) + "};\n#endif\n" +
         "uint ns_word(int i){return ns_prog[i>>2][i&3];}\n" +
-        "void ns_run(uint3 ns_gid){\n" +
-        `int r[{f.peak}]; int pc={f.start}; int b=0;\n` +
+        stack +
         "[loop] for(;;){\nuint w=ns_word(pc++);\n" +
         "int d=b+int((w>>8)&255u),a=b+int((w>>16)&255u),y=int(w>>24);\n" +
         "if((w&128u)!=0u){a=b+int(w>>20);d=b+int((w>>8)&4095u);y=asint(ns_word(pc++));}\n" +

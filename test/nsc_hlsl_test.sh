@@ -34,6 +34,9 @@ thread_shape() {
 for kernel in cs_ncpu_index cs_ncpu_lex; do
     test "$(thread_shape "standalone/$kernel.hlsl")" = 64,1,1
 done
+test "$(thread_shape standalone/cs_ncpu_compile.hlsl)" = 8,1,1
+grep -q '^groupshared int r\[' standalone/cs_ncpu_compile.hlsl
+grep -q '^int r\[' standalone/cs_compile_block.hlsl
 normalize() {
     grep ' : register(' "$1" | LC_ALL=C sort
     sed -n '/^static const uint4 ns_prog/,$p' "$1"
@@ -110,6 +113,8 @@ echo 'PASS: HLSL branch threshold, multidimensional and table-size fallbacks'
 # A leading struct copy may use the parameter's slots in bumped, while
 # inspect_pair needs independent slots because it reads the original again.
 # Nested arguments must also keep earlier arguments alive across calls.
+# Cross two group boundaries and keep enough scalar locals live to use the
+# shared stack. Exercise comparisons as values, short-circuit tests and loops.
 cat >slots.ns <<'NS'
 use std
 use shader
@@ -127,27 +132,42 @@ fn inspect_pair(p: sample_pair, amount: i32) i32 {
     return local.x * 100 + p.x * 10 + p.y
 }
 fn cs_slots() void {
-    if shader_global_id_x() != 0 { return }
-    let p = sample_pair { 7, 4 }
+    let id = shader_global_id_x()
+    if id >= 19 { return }
+    let p = sample_pair { 7 + id, 4 }
     let x = inspect_pair(bumped(p, add_pair_values(1, 2)), add_pair_values(p.y, 0)) + p.x
+    let even = (id & 1) == 0
+    if (id < 10 || id >= 16) && even {
+        for j in 0 to 3 { x = x + j }
+    }
+    if (id as u32) < 8u && (x as f32) >= 1000.0 { x = x + 5 }
 NS
-awk 'BEGIN { for (i = 0; i < 256; i++) print "    if x < " i " { x = x + " i " }" }' >>slots.ns
+awk 'BEGIN {
+    for (i = 0; i < 64; i++) print "    let t" i " = id + " i
+    for (i = 0; i < 64; i++) print "    x = x + t" i
+    for (i = 0; i < 256; i++) print "    if x < " i " { x = x + " i " }"
+}' >>slots.ns
 cat >>slots.ns <<'NS'
-    shader_buffer_store_i32(0, 0, x)
+    shader_buffer_store_i32(0, id, x)
 }
 fn main() {
     assert gpu_request_default_device()
-    let addr = gpu_malloc(4ul, GPU_MEM_DEVICE, "slots")
+    let addr = gpu_malloc(76ul, GPU_MEM_DEVICE, "slots")
     let shader_id = gpu_shader_compute(cs_slots).resource_id
     assert addr != 0ul && shader_id != 0u
     gpu_set_shader(shader_id)
     gpu_set_storage(addr)
-    gpu_dispatch("slots", 1, 1, 1)
-    gpu_stage_read(addr, 4ul)
+    gpu_dispatch("slots", 19, 1, 1)
+    gpu_stage_read(addr, 76ul)
     gpu_wait_idle()
-    let value = [i32](1)
-    assert gpu_read(addr, value, 4ul)
-    assert value[0] == 1511
+    let value = [i32](19)
+    assert gpu_read(addr, value, 76ul)
+    for id in 0 to 19 {
+        let expected = 1511 + 111 * id + 2016 + 64 * id
+        if (id < 10 || id >= 16) && (id & 1) == 0 { expected = expected + 3 }
+        if id < 8 { expected = expected + 5 }
+        assert value[id] == expected
+    }
     gpu_shader_destroy(shader_id)
     gpu_free(addr)
     gpu_destroy_device()
@@ -157,6 +177,8 @@ NS
 run_host "$ns" --shader hlsl --entry cs_slots slots.ns -o slots.hlsl
 run_host "$nsc" shaders slots.ns --cpu --hlsl -o slots
 grep -q '^static const uint4 ns_prog' slots.hlsl
+grep -q '^groupshared int r\[' slots.hlsl
+grep -q 'ns_word(pc)>>16' slots.hlsl
 normalize slots.hlsl >expected
 normalize slots/cs_slots.hlsl >actual
 cmp expected actual
@@ -190,10 +212,15 @@ NS
                       shader_emit_msl scan_local scan_chunks scan_add wgsl_emit; do
             grep -q "cs_$kernel cs_5_1 packed" verify.log
         done
+        if grep -q '^\[dx12 dispatch\]' verify.log; then
+            for label in 'symbol index' 'token lookup' 'ncpu compile'; do
+                grep -q "^\[dx12 dispatch\] nsc $label [0-9].*ms" verify.log
+            done
+        fi
         echo 'PASS: verified Windows build uses all precompiled kernels'
     fi
 fi
-echo 'PASS: matching compact arguments, struct copies and return slots'
+echo 'PASS: matching compact calls, comparisons and per-thread stack slots'
 
 # Two fragment entries share a helper signature but need different depth
 # resources. Cross-check the binding shape on each backend.

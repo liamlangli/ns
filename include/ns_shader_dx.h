@@ -29,7 +29,7 @@ typedef struct {
     ns_dx_function *functions;
     ns_type result;
     i32 size, peak, breaks, continues;
-    ns_bool entry, unsupported;
+    ns_bool entry, unsupported, local_arrays;
     ns_ast_t *first_stmt;
     ns_bool reused, retry;
     i32 pc, ops;
@@ -304,6 +304,15 @@ static ns_dx_value ns_dx_assign(ns_dx_ctx *c, i32 lhs, i32 rhs) {
     return v;
 }
 
+// Frame slots 0 and 1 belong to the call stack and cannot be expression
+// destinations. A comparison targeting either slot consumes the following
+// jump when its result matches that bit, otherwise it skips the jump.
+static void ns_dx_compare(ns_dx_ctx *c, const char *expr, i32 dst, i32 lhs, ns_dx_value rhs) {
+    char code[128];
+    snprintf(code, sizeof(code), "int v=int(%s);if(d>b+1)r[d]=v;else pc=v==d-b?int(ns_word(pc)>>16):pc+1;", expr);
+    ns_dx_emit(c, code, dst, lhs, rhs);
+}
+
 static ns_dx_value ns_dx_binary(ns_dx_ctx *c, ns_ast_t *n, i32 dst) {
     ns_token_t tok = n->binary_expr.op;
     ns_str op = tok.val;
@@ -332,11 +341,17 @@ static ns_dx_value ns_dx_binary(ns_dx_ctx *c, ns_ast_t *n, i32 dst) {
     if (ns_type_is(t, NS_TYPE_F32)) read = "asfloat";
     if (ns_type_is(t, NS_TYPE_U32) && (cmp || ns_str_equals_STR(op, "/") || ns_str_equals_STR(op, "%") || ns_str_equals_STR(op, ">>")))
         read = "asuint";
+    char expr[48];
+    if (*read) snprintf(expr, sizeof(expr), "%s(r[a])%.*s%s(y)", read, op.len, op.data, read);
+    else snprintf(expr, sizeof(expr), "r[a]%.*sy", op.len, op.data);
     ns_dx_value v = ns_dx_out(c, dst, cmp ? ns_type_bool : t);
+    if (cmp) {
+        ns_dx_compare(c, expr, v.reg, ns_dx_reg(c, x), y);
+        return v;
+    }
     const char *cast = ns_type_is(v.t, NS_TYPE_F32) || ns_type_is(v.t, NS_TYPE_U32) ? "asint" : "int";
     char code[96];
-    if (*read) snprintf(code, sizeof(code), "r[d]=%s(%s(r[a])%.*s%s(y));", cast, read, op.len, op.data, read);
-    else snprintf(code, sizeof(code), "r[d]=%s(r[a]%.*sy);", cast, op.len, op.data);
+    snprintf(code, sizeof(code), "r[d]=%s(%s);", cast, expr);
     ns_dx_emit(c, code, v.reg, ns_dx_reg(c, x), y);
     return v;
 }
@@ -407,6 +422,12 @@ static i32 ns_dx_condition(ns_dx_ctx *c, i32 id, ns_bool truth, i32 chain) {
         return right;
     }
     i32 mark = c->size;
+    if (n->type == NS_AST_BINARY_EXPR &&
+        (n->binary_expr.op.type == NS_TOKEN_EQ_OP || n->binary_expr.op.type == NS_TOKEN_REL_OP)) {
+        ns_dx_binary(c, n, truth ? 1 : 0);
+        c->size = mark;
+        return ns_dx_jump(c, "", 0, chain);
+    }
     i32 cond = ns_dx_reg(c, ns_dx_expr(c, id, -1));
     c->size = mark;
     return ns_dx_jump(c, truth ? "if(r[d]!=0)" : "if(r[d]==0)", cond, chain);
@@ -417,6 +438,7 @@ static void ns_dx_declare(ns_dx_ctx *c, ns_ast_t *n) {
     ns_ast_t *rhs = &e->ctx->nodes[n->var_def.expr];
     ns_dx_value v;
     if (rhs->type == NS_AST_ARRAY_EXPR) {
+        c->local_arrays = true;
         i32 length = 0;
         ns_type t = ns_shader_array_element(rhs->array_expr.rt);
         ns_return_void r = ns_shader_const_i32(e, rhs->array_expr.count_expr, rhs->array_expr.literal, &length, ns_shader_loc(e, n));
@@ -461,9 +483,8 @@ static void ns_dx_loop(ns_dx_ctx *c, ns_ast_t *n) {
         ns_array_push(c->locals, ((ns_dx_local){gen->gen_expr.name.val, {counter, 0, ns_type_i32}}));
         start = c->pc;
         ns_dx_value high = ns_dx_expr(c, gen->gen_expr.to, -1);
-        i32 pred = ns_dx_alloc(c, 1);
-        ns_dx_emit(c, "r[d]=int(r[a]<y);", pred, counter, high);
-        c->breaks = ns_dx_jump(c, "if(r[d]==0)", pred, 0);
+        ns_dx_compare(c, "r[a]<y", 0, counter, high);
+        c->breaks = ns_dx_jump(c, "", 0, 0);
         c->size = mark;
         ns_dx_stmt(c, n->for_stmt.body);
     } else {
@@ -582,8 +603,18 @@ static void ns_dx_program(ns_dx_ctx *c, i32 prefix) {
         ns_shader_cstr(out, line);
     }
     // FXC fails internally for early returns inside a switch at entry scope.
-    ns_shader_cstr(out, "};\n#endif\nuint ns_word(int i){return ns_prog[i>>2][i&3];}\nvoid ns_run(uint3 ns_gid){\n");
-    snprintf(line, sizeof(line), "int r[%d]; int pc=%d; int b=0;\n", f.peak, f.pc);
+    ns_shader_cstr(out, "};\n#endif\nuint ns_word(int i){return ns_prog[i>>2][i&3];}\n");
+    // An indexed private array can spill every stack access. Give each
+    // of the eight threads a disjoint slice of SM5's 32 KiB shared store.
+    // Odd strides spread equal offsets across banks. No barrier is needed.
+    // Keep user-indexed arrays private even for an out-of-range index.
+    if (!c->local_arrays && f.peak >= 64 && f.peak <= 1024) {
+        i32 stride = f.peak < 1024 ? f.peak | 1 : f.peak;
+        snprintf(line, sizeof(line), "groupshared int r[%d];\nvoid ns_run(uint3 ns_gid){\n"
+                                     "int pc=%d; int b=int(ns_gid.x&7u)*%d;\n", stride * 8, f.pc, stride);
+    } else {
+        snprintf(line, sizeof(line), "void ns_run(uint3 ns_gid){\nint r[%d]; int pc=%d; int b=0;\n", f.peak, f.pc);
+    }
     ns_shader_cstr(out, line);
     ns_shader_cstr(out,
         "[loop] for(;;){\nuint w=ns_word(pc++);\n"

@@ -127,9 +127,14 @@ fn test_ncpu_cpu_gpu_parity_full_language() void {
     let head = "fn edge_tokens(a: i32) i32 {"
     let comment = long_name + long_name + long_name
     let large = comment + comment + comment + comment + comment + comment
+    // The cached token includes five newline bits and the first UTF-8 byte.
+    // Exercise the last representable gap and the first raw rescan.
+    let cached_gap = substr(lines, 0, 31)
+    let raw_gap = substr(lines, 0, 32)
     let boundary = head + "\n    let " + long_name + " = a + 1\n" +
-        "    /* fake(a) " + comment + " */\n    let text = \"" + large + "\"\n" +
-        lines + "    return " + long_name + " + text.len\n}\n"
+        "    /* fake(a) " + comment + " */\n    let text = \"" + large + "\"" +
+        cached_gap + "    let 值 = text.len" + raw_gap + "    let result = 值 + " + long_name +
+        lines + "    return result\n}\n"
     let full_src = sdk_src + usr_src + boundary
     let nm = nidx_index_module(full_src, [i32](0), sdk_src.len)
     assert nm.job_count == 7

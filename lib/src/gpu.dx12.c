@@ -181,6 +181,10 @@ typedef struct dx12_srv_cache_entry {
     D3D12_GPU_DESCRIPTOR_HANDLE gpu_handle;
 } dx12_srv_cache_entry;
 
+// Two timestamps for the command list and one pair per profiled dispatch.
+// Keep diagnostics bounded even when an application records many dispatches.
+enum { DX12_TIMED_DISPATCHES = 16, DX12_FRAME_QUERIES = 2 + 2 * DX12_TIMED_DISPATCHES };
+
 typedef struct gpu_dx12_frame {
     ID3D12CommandAllocator *allocator;
     UINT64 fence_value;
@@ -188,6 +192,8 @@ typedef struct gpu_dx12_frame {
     u32 graveyard_count;
     u32 graveyard_capacity;
     u64 deferred_staging_bytes;
+    u32 timed_dispatches;
+    char dispatch_labels[DX12_TIMED_DISPATCHES][64];
 } gpu_dx12_frame;
 
 typedef struct gpu_state_dx12 {
@@ -260,6 +266,7 @@ typedef struct gpu_state_dx12 {
     ns_bool allow_tearing;
 
     ns_bool perf_enabled;
+    ns_bool time_dispatches;
     ns_bool perf_log_enabled;
     FILE *perf_log;
     u64 perf_frame_index;
@@ -390,7 +397,8 @@ static void dx12_perf_init(void) {
     const char *dp = getenv("NS_DX12_PERF");
     const char *up = getenv("NS_UI_PERF");
     _state.perf_log_enabled = (dp && dp[0] && dp[0] != '0');
-    _state.perf_enabled = _state.perf_log_enabled || (up && up[0] && up[0] != '0');
+    _state.time_dispatches = dx12_shader_perf_enabled();
+    _state.perf_enabled = _state.time_dispatches || _state.perf_log_enabled || (up && up[0] && up[0] != '0');
     if (_state.perf_log_enabled) {
         const char *log_path = getenv("NS_DX12_PERF_LOG");
         if (log_path && log_path[0]) {
@@ -491,7 +499,7 @@ static void dx12_create_timestamp_heap(void) {
     }
     D3D12_QUERY_HEAP_DESC qh = {0};
     qh.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
-    qh.Count = GPU_SWAP_BUFFER_COUNT * 2;
+    qh.Count = GPU_SWAP_BUFFER_COUNT * DX12_FRAME_QUERIES;
     if (FAILED(ID3D12Device_CreateQueryHeap(_state.device, &qh, &IID_ID3D12QueryHeap, (void **)&_state.ts_heap))) {
         _state.ts_heap = NULL;
         return;
@@ -500,7 +508,7 @@ static void dx12_create_timestamp_heap(void) {
     hp.Type = D3D12_HEAP_TYPE_READBACK;
     D3D12_RESOURCE_DESC rd = {0};
     rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    rd.Width = (UINT64)GPU_SWAP_BUFFER_COUNT * 2ull * sizeof(UINT64);
+    rd.Width = (UINT64)qh.Count * sizeof(UINT64);
     rd.Height = 1;
     rd.DepthOrArraySize = 1;
     rd.MipLevels = 1;
@@ -518,12 +526,22 @@ static void dx12_create_timestamp_heap(void) {
 static void dx12_read_timestamp(u32 slot) {
     if (!_state.perf_enabled || !_state.ts_readback || !_state.ts_freq || !_state.ts_slot_valid[slot]) return;
     _state.ts_slot_valid[slot] = false;
-    UINT64 offset = (UINT64)slot * 2ull * sizeof(UINT64);
-    D3D12_RANGE range = {(SIZE_T)offset, (SIZE_T)(offset + 2ull * sizeof(UINT64))};
+    gpu_dx12_frame *f = &_state.frames[slot];
+    UINT base = slot * DX12_FRAME_QUERIES;
+    SIZE_T offset = base * sizeof(UINT64);
+    D3D12_RANGE range = {offset, offset + (2 + 2 * f->timed_dispatches) * sizeof(UINT64)};
     UINT64 *mapped = NULL;
     if (SUCCEEDED(ID3D12Resource_Map(_state.ts_readback, 0, &range, (void **)&mapped))) {
-        UINT64 t0 = mapped[slot * 2u];
-        UINT64 t1 = mapped[slot * 2u + 1u];
+        UINT64 t0 = mapped[base];
+        UINT64 t1 = mapped[base + 1];
+        for (u32 i = 0; i < f->timed_dispatches; ++i) {
+            UINT q = base + 2 + 2 * i;
+            UINT64 begin = mapped[q], end = mapped[q + 1];
+            if (end >= begin) {
+                f64 ms = (f64)(end - begin) * 1000.0 / (f64)_state.ts_freq;
+                fprintf(stderr, "[dx12 dispatch] %s %.3fms\n", f->dispatch_labels[i], ms);
+            }
+        }
         D3D12_RANGE empty = {0, 0};
         ID3D12Resource_Unmap(_state.ts_readback, 0, &empty);
         if (t1 >= t0) {
@@ -709,27 +727,32 @@ static void dx12_ensure_frame(void) {
     _state.swapchain_touched = false;
     _state.ts_frame_active = false;
     if (_state.perf_enabled && _state.ts_heap && _state.ts_readback) {
+        f->timed_dispatches = 0;
         ID3D12GraphicsCommandList_EndQuery(_state.command_list, _state.ts_heap,
-                                           D3D12_QUERY_TYPE_TIMESTAMP, _state.frame_slot * 2u);
+                                           D3D12_QUERY_TYPE_TIMESTAMP, _state.frame_slot * DX12_FRAME_QUERIES);
         _state.ts_frame_active = true;
     }
     _state.commands_open = true;
+}
+
+static void dx12_resolve_timestamps(void) {
+    if (!_state.ts_frame_active) return;
+    UINT base = _state.frame_slot * DX12_FRAME_QUERIES;
+    UINT count = 2 + 2 * _state.frames[_state.frame_slot].timed_dispatches;
+    ID3D12GraphicsCommandList_EndQuery(_state.command_list, _state.ts_heap,
+                                       D3D12_QUERY_TYPE_TIMESTAMP, base + 1);
+    ID3D12GraphicsCommandList_ResolveQueryData(_state.command_list, _state.ts_heap,
+                                               D3D12_QUERY_TYPE_TIMESTAMP, base, count,
+                                               _state.ts_readback, (UINT64)base * sizeof(UINT64));
+    _state.ts_slot_valid[_state.frame_slot] = true;
+    _state.ts_frame_active = false;
 }
 
 static void dx12_flush_and_wait(void) {
     if (!_state.valid) return;
     if (_state.pass_open) dx12_pass_end();
     if (_state.commands_open) {
-        if (_state.ts_frame_active && _state.ts_heap && _state.ts_readback) {
-            UINT idx = _state.frame_slot * 2u;
-            ID3D12GraphicsCommandList_EndQuery(_state.command_list, _state.ts_heap,
-                                               D3D12_QUERY_TYPE_TIMESTAMP, idx + 1u);
-            ID3D12GraphicsCommandList_ResolveQueryData(_state.command_list, _state.ts_heap,
-                                                       D3D12_QUERY_TYPE_TIMESTAMP, idx, 2u,
-                                                       _state.ts_readback, (UINT64)idx * sizeof(UINT64));
-            _state.ts_slot_valid[_state.frame_slot] = true;
-            _state.ts_frame_active = false;
-        }
+        dx12_resolve_timestamps();
         ID3D12GraphicsCommandList_Close(_state.command_list);
         ID3D12CommandList *lists[] = {(ID3D12CommandList *)_state.command_list};
         ID3D12CommandQueue_ExecuteCommandLists(_state.queue, 1, lists);
@@ -3951,6 +3974,23 @@ static void dx12_draw_indexed_indirect(u32 index_slot, u64 index_offset, i32 ind
                           _state.draw_indexed_indirect_sig, sizeof(D3D12_DRAW_INDEXED_ARGUMENTS));
 }
 
+// Read back these queries at the existing frame fence. The label is only
+// valid during dispatch, so retain a bounded copy until that fence signals.
+static UINT dx12_begin_dispatch_time(const char *label) {
+    if (!_state.time_dispatches || !_state.ts_frame_active) return 0;
+    gpu_dx12_frame *f = &_state.frames[_state.frame_slot];
+    if (f->timed_dispatches >= DX12_TIMED_DISPATCHES) return 0;
+    u32 i = f->timed_dispatches++;
+    snprintf(f->dispatch_labels[i], sizeof(f->dispatch_labels[i]), "%s", label);
+    UINT q = _state.frame_slot * DX12_FRAME_QUERIES + 2 + 2 * i;
+    ID3D12GraphicsCommandList_EndQuery(_state.command_list, _state.ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, q);
+    return q + 1;
+}
+
+static void dx12_end_dispatch_time(UINT q) {
+    if (q) ID3D12GraphicsCommandList_EndQuery(_state.command_list, _state.ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, q);
+}
+
 static void dx12_dispatch(const char *label, i32 x, i32 y, i32 z) {
     if (!_state.valid || x <= 0 || y <= 0 || z <= 0) return;
     gpu_dx12_shader *s = dx12_current_shader();
@@ -3965,7 +4005,9 @@ static void dx12_dispatch(const char *label, i32 x, i32 y, i32 z) {
     UINT gx = ((UINT)x + s->tg_x - 1u) / s->tg_x;
     UINT gy = ((UINT)y + s->tg_y - 1u) / s->tg_y;
     UINT gz = ((UINT)z + s->tg_z - 1u) / s->tg_z;
+    UINT end_query = dx12_begin_dispatch_time(label);
     ID3D12GraphicsCommandList_Dispatch(_state.command_list, gx, gy, gz);
+    dx12_end_dispatch_time(end_query);
     dx12_uav_barrier(NULL);
     ID3D12GraphicsCommandList_EndEvent(_state.command_list);
 }
@@ -3983,8 +4025,10 @@ static void dx12_dispatch_indirect(const char *label, u32 args_slot, u64 args_of
     dx12_begin_event(label);
     ID3D12GraphicsCommandList_SetPipelineState(_state.command_list, s->compute_pso);
     _state.cl_pso = NULL;
+    UINT end_query = dx12_begin_dispatch_time(label);
     ID3D12GraphicsCommandList_ExecuteIndirect(_state.command_list, _state.dispatch_indirect_sig,
                                               1, m->gpu_resource, args_offset, NULL, 0);
+    dx12_end_dispatch_time(end_query);
     dx12_uav_barrier(NULL);
     ID3D12GraphicsCommandList_EndEvent(_state.command_list);
 }
@@ -4002,16 +4046,7 @@ void gpu_commit(void) {
                             &_state.swap_states[_state.backbuffer_index],
                             D3D12_RESOURCE_STATE_PRESENT);
         }
-        if (_state.ts_frame_active && _state.ts_heap && _state.ts_readback) {
-            UINT idx = _state.frame_slot * 2u;
-            ID3D12GraphicsCommandList_EndQuery(_state.command_list, _state.ts_heap,
-                                               D3D12_QUERY_TYPE_TIMESTAMP, idx + 1u);
-            ID3D12GraphicsCommandList_ResolveQueryData(_state.command_list, _state.ts_heap,
-                                                       D3D12_QUERY_TYPE_TIMESTAMP, idx, 2u,
-                                                       _state.ts_readback, (UINT64)idx * sizeof(UINT64));
-            _state.ts_slot_valid[_state.frame_slot] = true;
-            _state.ts_frame_active = false;
-        }
+        dx12_resolve_timestamps();
         LARGE_INTEGER s0 = _state.perf_enabled ? dx12_qpc_now() : (LARGE_INTEGER){0};
         ID3D12GraphicsCommandList_Close(_state.command_list);
         ID3D12CommandList *lists[] = {(ID3D12CommandList *)_state.command_list};
