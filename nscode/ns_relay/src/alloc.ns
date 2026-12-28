@@ -1,0 +1,19 @@
+// Only logical relay-to-relay allocations. No arbitrary UDP destinations.
+lit TURN_CAP = 256
+lit TURN_FIRST = 49152
+lit TURN_MAGIC = 554869826
+
+struct turn_allocation {
+    owner: i32,
+    addr: [u8],
+    expires: i64,
+    permit: i64,
+    channel: i32,
+    target: i32,
+    target_id: i32,
+    channel_until: i64
+}
+
+fn turn_new() turn_allocation {
+    return turn_allocation { addr: [u8](18), target: -1 }
+}

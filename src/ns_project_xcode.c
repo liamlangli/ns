@@ -778,7 +778,7 @@ static const char *const ns_xcode_feature_headers[] = {
 };
 
 static const char *const ns_xcode_resource_modules[] = {
-    "std.ns", "shader.ns", "simd.ns", "task.ns", "view.ns", "ui.ns", "ui_icons.ns", "os.ns", "gpu.ns", "io.ns", "net.ns", "http.ns",
+    "std.ns", "shader.ns", "simd.ns", "task.ns", "view.ns", "ui.ns", "ui_icons.ns", "os.ns", "gpu.ns", "io.ns", "net.ns", "net_wire.ns", "net_rudp.ns", "net_mesh.ns", "http.ns",
     "compress.ns", "audio.ns", "desktop.ns", "scope.ns", "json.ns",
     "nn.ns", "nsfont.ns", "font.ns",
     "safetensors.ns",
@@ -973,6 +973,8 @@ static ns_bool ns_xcode_validate_modules(const char *linked_source) {
             (len == 2 && strncmp(start, "nn", len) == 0) || (len == 2 && strncmp(start, "ui", len) == 0) || (len == 2 && strncmp(start, "os", len) == 0) ||
             (len == 3 && strncmp(start, "gpu", len) == 0) || (len == 2 && strncmp(start, "io", len) == 0) ||
             (len == 3 && strncmp(start, "net", len) == 0) ||
+            (len == 8 && (strncmp(start, "net_mesh", len) == 0 || strncmp(start, "net_wire", len) == 0 ||
+                          strncmp(start, "net_rudp", len) == 0)) ||
             (len == 4 && strncmp(start, "http", len) == 0) ||
             (len == 4 && strncmp(start, "json", len) == 0) ||
             (len == 8 && strncmp(start, "compress", len) == 0) || (len == 5 && strncmp(start, "audio", len) == 0) ||

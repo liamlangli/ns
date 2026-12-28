@@ -1,0 +1,200 @@
+use std
+use net
+use net_wire
+
+fn member(h: ref relay_state, id: i32, scope: i32) {
+    h.web = id
+    h.input[0] = NW_HELLO as u8
+    h.input[61] = 1 as u8
+    nw_put(h.input, 1, id)
+    nw_put(h.input, 5, scope)
+    relay_input(h, 64)
+}
+
+fn test_membership() {
+    let h = relay_new()
+    h.test = true
+    h.now = 1000
+    for i in 1 to 9 { member(ref h, i, 123) }
+    member(ref h, 9, 123)
+    assert relay_find(ref h, 9) < 0
+    member(ref h, 10, 124)
+    assert relay_find(ref h, 10) == 8
+    let log = ref h.activity.days[activity_date(ref h.activity) % ACT_DAYS]
+    assert log.total == 9 && h.activity.full == 1
+    assert log.rows[0].kind == ACT_CREATE && log.rows[8].kind == ACT_CREATE
+    for i in 1 to 8 {
+        assert log.rows[i].kind == ACT_JOIN && log.rows[i].path == ACT_WEB
+        assert log.rows[i].room == log.rows[0].room && log.rows[i].client == h.clients[i].client_tag
+    }
+    h.input[0] = NW_GAME as u8
+    nw_put(h.input, 1, 1)
+    nw_put(h.input, 5, 10)
+    h.web = 1
+    relay_input(ref h, 80)
+    assert h.forwarded == 0
+    let before = h.control
+    h.input[0] = NW_SIGNAL as u8
+    relay_input(ref h, 80)
+    assert h.control == before
+    assert h.activity.scope == 2
+    nw_put(h.input, 5, 2)
+    relay_input(ref h, 80)
+    assert h.control == before + 1
+    h.input[0] = NW_GAME as u8
+    h.web = 3
+    relay_input(ref h, 80)
+    assert h.forwarded == 0
+    h.web = 1
+    relay_input(ref h, 80)
+    assert h.forwarded == 80
+    h.rate = h.bytes + 2
+    relay_input(ref h, 80)
+    assert h.forwarded == 80 && h.dropped > 0
+    assert h.clients[0].game_count == 1 && h.clients[0].game_size == 80
+    h.now += 21000
+    relay_sweep(ref h)
+    assert relay_find(ref h, 1) == -1 && relay_find(ref h, 10) == -1
+    assert h.clients[0].game_size == 0 && h.clients[0].game_count == 0
+}
+
+fn test_challenge() {
+    let h = relay_new()
+    h.test = true
+    h.now = 123000
+    assert net_endpoint("127.0.0.1", 8888, 4, h.source) == 4
+    h.input[0] = NW_HELLO as u8
+    nw_put(h.input, 1, 11)
+    h.input[61] = 1 as u8
+    relay_input(ref h, 64)
+    assert (h.output[0] as i32) == NW_CHALLENGE
+    assert relay_find(ref h, 11) < 0
+    net_move(h.input, 29, h.output, 5, 16)
+    relay_input(ref h, 64)
+    assert relay_find(ref h, 11) == 0
+    nw_put16(h.source, 16, 8889)
+    relay_input(ref h, 64)
+    net_move(h.input, 29, h.output, 5, 16)
+    relay_input(ref h, 64)
+    assert nw_get16(h.clients[0].addr, 16) == 8888
+    assert h.activity.rejected == 1
+    net_move(h.input, 45, h.clients[0].token, 0, 16)
+    relay_input(ref h, 64)
+    assert nw_get16(h.clients[0].addr, 16) == 8889
+    let log = ref h.activity.days[activity_date(ref h.activity) % ACT_DAYS]
+    assert log.rows[1].kind == ACT_RESUME && log.rows[0].client == log.rows[1].client
+    member(ref h, 12, 0)
+    h.web = 0
+    h.input[0] = NW_GAME as u8
+    nw_put(h.input, 1, 11)
+    nw_put(h.input, 5, 12)
+    relay_input(ref h, 96)
+    assert h.forwarded == 0
+    assert net_digest(NET_HMAC256, h.clients[0].token, 16, h.input, 80, h.digest) == 32
+    net_move(h.input, 80, h.digest, 0, 16)
+    relay_input(ref h, 96)
+    assert h.forwarded == 80
+    h.input[48] ^= 1 as u8
+    relay_input(ref h, 96)
+    assert h.forwarded == 80 && h.activity.rejected == 3
+    h.now += 70000
+    assert !relay_challenge(ref h, 11)
+}
+
+fn test_turn() {
+    let h = relay_new()
+    h.test = true
+    h.now = 10000
+    assert net_endpoint("::1", 8888, 6, h.source) == 6
+    nw_put16(h.input, 0, 1)
+    nw_put(h.input, 4, TURN_MAGIC)
+    relay_input(ref h, 20)
+    assert nw_get16(h.output, 0) == 257 && nw_get16(h.output, 26) == (8888 ^ 8466)
+    assert h.activity.bindings == 1
+    assert nw_get16(h.output, 24) == 2
+    nw_put16(h.input, 0, 3)
+    relay_input(ref h, 20)
+    assert nw_get16(h.output, 0) == 275
+    assert turn_lookup(ref h) < 0
+    member(ref h, 1, 100)
+    member(ref h, 2, 100)
+    member(ref h, 3, 101)
+    h.web = 0
+    for i in 0 to 3 {
+        nw_put16(h.source, 16, 8000 + i)
+        assert turn_create(ref h, i + 1) == i
+        h.allocations[i].permit = h.now + 100
+    }
+    turn_data(ref h, 0, 2, 0, 10)
+    assert h.turn_bytes == 0
+    turn_data(ref h, 0, 1, 0, 10)
+    assert h.turn_bytes == 10
+    assert h.clients[0].turn_count == 1 && h.clients[0].turn_size == 10
+    h.now += 101
+    turn_data(ref h, 0, 1, 0, 10)
+    assert h.turn_bytes == 10
+    relay_remove(ref h, 0)
+    assert h.allocations[0].owner == 0
+    assert h.clients[0].turn_count == 0 && h.clients[0].turn_size == 0
+    for i in 0 to 2049 {
+        let request = turn_request {}
+        if i > 20 { nw_put16(h.input, 2, i - 20) }
+        turn_parse(h.input, i, ref request)
+    }
+}
+
+fn test_limits() {
+    let h = relay_new()
+    h.test = true
+    h.now = 5000
+    assert net_endpoint("127.0.0.1", 8100, 4, h.source) == 4
+    h.input[61] = 1 as u8
+    for i in 1 to 34 {
+        nw_put(h.input, 5, i)
+        nw_put16(h.source, 16, 8100 + i)
+        relay_create(ref h, i)
+    }
+    assert relay_find(ref h, 32) >= 0 && relay_find(ref h, 33) < 0
+    assert relay_budget(ref h, 0, 65536)
+    assert !relay_budget(ref h, 0, 1)
+    for i in 0 to 512 { assert relay_budget(ref h, 1, 1) }
+    assert !relay_budget(ref h, 1, 1)
+    relay_sweep(ref h)
+    assert relay_budget(ref h, 0, 100) && relay_budget(ref h, 1, 100)
+}
+
+fn test_socket() {
+    let h = relay_new()
+    h.test = true
+    let s = ref h.sockets[1]
+    s.input = [u8](128)
+    let b = s.input
+    b[0] = 130 as u8
+    b[1] = 192 as u8
+    nw_put(b, 2, 12345678)
+    h.input[0] = NW_HELLO as u8
+    nw_put(h.input, 1, 5)
+    h.input[61] = 1 as u8
+    for j in 0 to 64 { b[6 + j] = h.input[j] ^ b[2 + (j & 3)] }
+    s.used = 69
+    assert relay_ws_frame(ref h, 1) == 0
+    assert relay_find(ref h, 5) < 0
+    s.used = 70
+    assert relay_ws_frame(ref h, 1) == 70
+    assert relay_find(ref h, 5) >= 0
+    s.frames = 1024
+    assert relay_ws_frame(ref h, 1) < 0
+    relay_ws_drop(ref h, 1)
+    assert h.clients[0].web == -1
+    s.used = 70
+    b[1] = 64 as u8
+    assert relay_ws_frame(ref h, 1) < 0
+}
+
+fn main() {
+    test_membership()
+    test_challenge()
+    test_turn()
+    test_limits()
+    test_socket()
+}

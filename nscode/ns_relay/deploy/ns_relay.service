@@ -1,0 +1,46 @@
+[Unit]
+Description=Nanoscript mesh signaling and scoped UDP relay
+After=network-online.target
+Wants=network-online.target
+StartLimitBurst=5
+StartLimitIntervalSec=60
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=ns_relay
+StateDirectoryMode=0700
+UMask=0077
+Environment=NS_RELAY_LOG_DIR=/var/lib/ns_relay
+Environment=TZ=UTC
+WorkingDirectory=/opt/ns_relay/current
+ExecStart=/opt/ns_relay/current/ns_relay
+ExecStop=/usr/bin/env NS_RELAY_STOP=1 /opt/ns_relay/current/ns_relay
+TimeoutStopSec=8
+EnvironmentFile=/etc/ns_relay.conf
+Restart=on-failure
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+LogRateLimitIntervalSec=1min
+LogRateLimitBurst=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_ALG
+CapabilityBoundingSet=
+MemoryMax=64M
+CPUQuota=20%
+TasksMax=8
+LimitNOFILE=256
+LimitCORE=0
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

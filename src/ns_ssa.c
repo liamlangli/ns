@@ -1831,6 +1831,10 @@ static ns_return_bool ns_ssa_collect_shaders(ns_ssa_builder *b) {
 // imports, because nothing else compiles their bodies in.
 static ns_bool ns_ssa_embed_module(ns_str lib) {
     return ns_str_equals(lib, ns_str_cstr("simd")) ||
+           ns_str_equals(lib, ns_str_cstr("json")) ||
+           ns_str_equals(lib, ns_str_cstr("net_wire")) ||
+           ns_str_equals(lib, ns_str_cstr("net_rudp")) ||
+           ns_str_equals(lib, ns_str_cstr("net_mesh")) ||
            ns_str_equals(lib, ns_str_cstr("ui_icons")) ||
            ns_str_equals(lib, ns_str_cstr("font")) ||
            ns_str_equals(lib, ns_str_cstr("nsfont")) ||
@@ -4435,8 +4439,7 @@ static ns_bool ns_ssa_scope_call_pins_itself(ns_ssa_module *m, ns_ssa_inst *inst
  * the whole frame's temporaries for good. By-value flat structs (e.g.
  * `ui_color_rgba` passed to `ui_flush`) carry value semantics and are never
  * retained past the FFI call either. The parameter type decides, as it does
- * in the backends: an `any` parameter still receives the ns address. A Wasm
- * import reads linear memory directly, so it keeps its pins. */
+ * in the backends: an `any` parameter still receives the ns address. */
 static ns_bool ns_ssa_scope_arg_copied(ns_ssa_builder *b, ns_ssa_module *m, ns_ssa_inst *call,
                                        i32 index, ns_type value_type) {
     if (index < 0 || call->name.len == 0 || call->module.len == 0) return false;
@@ -4450,6 +4453,19 @@ static ns_bool ns_ssa_scope_arg_copied(ns_ssa_builder *b, ns_ssa_module *m, ns_s
         if (!ns_str_equals(im->module, call->module) || !ns_str_equals(im->name, call->name)) continue;
         if (index < (i32)ns_array_length(im->params)) param = im->params[index];
         break;
+    }
+    /* The browser allocates each view, renderer, widget layer and theme in
+     * pinned storage once. Using the handle again must not pin every temporary
+     * since its creation. The other arguments of these imports keep their
+     * usual lifetime rules. */
+    if (b->wasm_target && ns_type_is_ref(param) && ns_type_is(param, NS_TYPE_STRUCT) &&
+        (ns_str_equals_STR(call->module, "ui") || ns_str_equals_STR(call->module, "view"))) {
+        i32 type = ns_type_index(param);
+        if (type >= 0 && type < (i32)ns_array_length(b->vm->symbols)) {
+            ns_str name = b->vm->symbols[type].name;
+            if (ns_str_equals_STR(name, "view") || ns_str_equals_STR(name, "ui_renderer") ||
+                ns_str_equals_STR(name, "ui_widgets") || ns_str_equals_STR(name, "ui_theme")) return true;
+        }
     }
     return (ns_type_is(param, NS_TYPE_STRING) && !ns_type_is_array(param) && !ns_type_is_ref(param)) ||
            (ns_ssa_scope_struct_value(param) && ns_ssa_scope_flat(b, param, 0));

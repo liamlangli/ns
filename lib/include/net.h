@@ -1,15 +1,9 @@
 // net.h
 // ---------------------------------------------------------------------------
-// Native TCP / UDP socket primitives exposed to ns programs via `ref fn`
-// declarations in lib/net.ns and the static symbol table in src/ns_vm_lib.c.
-//
-// The interface is deliberately kept to
-// the FFI subset that marshals reliably from inside an ns function body:
-//   * scalar `i32` arguments and return values,
-//   * `str` arguments (passed to C as a `const char*`), and
-//   * `[u8]` arguments (passed as a pointer to their payload).
-// It never returns a `str` or a `ref struct`. Received bytes are staged in a
-// thread-local buffer and read back with net_buf_byte()/net_buf_read().
+// Native TCP / UDP socket primitives exposed through lib/net.ns. Array
+// arguments point to their payload and callers supply the buffer lengths.
+// net_recv and net_udp_recv use thread-local staging. The datagram API
+// writes directly to a caller-owned endpoint and packet buffer.
 //
 // Sockets are identified by their integer file descriptor. Blocking calls
 // release the Nanoscript interpreter lock, so they are suitable for worker
@@ -20,6 +14,8 @@
 //   * (Windows uses the same file, guarded with Winsock)
 #ifndef NS_NET_H
 #define NS_NET_H
+
+#include <stdint.h>
 
 // ---- TCP ------------------------------------------------------------------
 
@@ -80,6 +76,7 @@ int net_buf_byte(int i);
 
 // Copy up to `max` staged bytes into `dst` at `dst_offset`. Returns the count.
 int net_buf_read(unsigned char *dst, int dst_offset, int max);
+int net_buf_read_range(unsigned char *dst, int offset, int start, int size);
 
 // IPv4 address and UDP port of the sender remembered by net_udp_recv(). The
 // address is exposed one octet at a time so the FFI surface remains scalar.
@@ -132,5 +129,26 @@ int net_send_file(int fd, const char *path);
 
 // Close the socket `fd`. Returns 0 on success, -1 on error.
 int net_close(int fd);
+
+// Endpoints are 18 bytes. The last two hold the port in network byte order.
+int net_endpoint(const char *host, int port, int family, unsigned char *endpoint);
+int net_datagram_open(int port, int family, int reuse);
+int net_datagram_port(int fd);
+int net_datagram_recv(int fd, unsigned char *endpoint, unsigned char *data, int capacity);
+int net_datagram_send(int fd, const unsigned char *endpoint, const unsigned char *data, int size);
+int net_wait_read(const int *fds, int count, int *ready, int timeout_ms);
+int64_t net_clock_ms(void);
+int net_move(unsigned char *dst, int offset, const unsigned char *src, int start, int size);
+int net_equal(const unsigned char *a, int start, const unsigned char *b, int offset, int size);
+int net_browser(void);
+int net_rtc_open(const char *url, const char *scope, int port, int local_id);
+int net_rtc_ready(int handle, unsigned char *tag);
+int net_rtc_peer(int handle, int id, int action, const unsigned char *credentials);
+int net_rtc_send(int handle, int peer, const unsigned char *data, int size, int secure);
+int net_rtc_recv(int handle, unsigned char *data, int capacity);
+void net_rtc_close(int handle);
+int net_random_bytes(unsigned char *dst, int size);
+int net_digest(int algorithm, const unsigned char *key, int key_size, const unsigned char *data, int size, unsigned char *output);
+int net_aes_ctr(const unsigned char *key, const unsigned char *counter, unsigned char *data, int offset, int size);
 
 #endif // NS_NET_H

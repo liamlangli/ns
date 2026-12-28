@@ -3,11 +3,9 @@ mod net
 // Native TCP / UDP socket primitives, implemented in lib/src/net.c, compiled
 // to net.dylib/net.so, and resolved through FFI.
 //
-// The interface uses scalar values, `str`, and `[u8]` arguments, the subset
-// that marshals reliably through the interpreter's FFI. Sockets are identified
-// by their integer file descriptor. Received bytes are staged in a thread-local
-// buffer and copied out with net_buf_byte/net_buf_read; payloads carry an
-// explicit length so binary data is handled correctly.
+// Sockets are identified by integer file descriptors. net_recv and
+// net_udp_recv use a thread-local buffer. net_datagram_recv writes directly
+// to the supplied arrays. Pass sizes within the arrays' capacities.
 //
 // Blocking calls yield the interpreter lock, so servers and clients can run in
 // worker tasks without freezing the main task.
@@ -66,6 +64,7 @@ ref fn net_buf_byte(i: i32) i32
 // Bulk copy of the receive buffer into `data` at `offset`, up to `max` bytes.
 // One call instead of one net_buf_byte() per byte. Returns the bytes copied.
 ref fn net_buf_read(data: [u8], offset: i32, max: i32) i32
+ref fn net_buf_read_range(dst: [u8], offset: i32, start: i32, size: i32) i32
 
 // Sender remembered by the most recent net_udp_recv().
 ref fn net_udp_sender_address_byte(index: i32) i32
@@ -113,3 +112,33 @@ ref fn net_send_file(fd: i32, path: str) i32
 
 // Close the socket `fd`. Returns 0 on success, -1 on error.
 ref fn net_close(fd: i32) i32
+
+// Datagram endpoints are 18 bytes, IPv6 (IPv4 mapped) then big-endian port.
+// Resolution is separate so sending a frame never needs a DNS lookup.
+ref fn net_endpoint(host: str, port: i32, family: i32, endpoint: [u8]) i32
+ref fn net_datagram_open(port: i32, family: i32, reuse: bool) i32
+ref fn net_datagram_recv(fd: i32, endpoint: [u8], data: [u8], capacity: i32) i32
+ref fn net_datagram_send(fd: i32, endpoint: [u8], data: [u8], size: i32) i32
+ref fn net_datagram_port(fd: i32) i32
+ref fn net_wait_read(fds: [i32], count: i32, ready: [i32], timeout_ms: i32) i32
+ref fn net_clock_ms() i64
+ref fn net_random_bytes(dst: [u8], size: i32) i32
+ref fn net_move(dst: [u8], offset: i32, src: [u8], start: i32, size: i32) i32
+ref fn net_equal(a: [u8], start: i32, b: [u8], offset: i32, size: i32) bool
+
+// OS crypto. SHA-1 HMAC and MD5 are solely for TURN long-term credentials.
+lit NET_SHA256 = 1
+lit NET_HMAC256 = 2
+lit NET_HMAC1 = 3
+lit NET_MD5 = 4
+ref fn net_digest(algorithm: i32, key: [u8], key_size: i32, data: [u8], size: i32, output: [u8]) i32
+ref fn net_aes_ctr(key: [u8], counter: [u8], data: [u8], offset: i32, size: i32) i32
+
+// Browser host calls. Native code selects UDP and synchronous OS crypto.
+ref fn net_browser() bool
+ref fn net_rtc_open(url: str, scope: str, port: i32, local_id: i32) i32
+ref fn net_rtc_ready(handle: i32, tag: [u8]) i32
+ref fn net_rtc_peer(handle: i32, id: i32, action: i32, credentials: [u8]) i32
+ref fn net_rtc_send(handle: i32, peer: i32, data: [u8], size: i32, secure: bool) i32
+ref fn net_rtc_recv(handle: i32, data: [u8], capacity: i32) i32
+ref fn net_rtc_close(handle: i32)

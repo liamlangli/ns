@@ -2670,6 +2670,8 @@ static ns_return_bool ns_wasm_write_source_map(ns_ssa_module *ssa, ns_str map_pa
 
 static ns_bool ns_wasm_supported_module(ns_str module) {
     return ns_str_equals(module, ns_str_cstr("std")) ||
+           ns_str_equals(module, ns_str_cstr("http")) ||
+           ns_str_equals(module, ns_str_cstr("web")) ||
            ns_str_equals(module, ns_str_cstr("audio")) ||
            ns_str_equals(module, ns_str_cstr("compress")) ||
            ns_str_equals(module, ns_str_cstr("gpu")) ||
@@ -2694,6 +2696,13 @@ static ns_bool ns_wasm_name_in(ns_str name, const char *names) {
 }
 
 static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
+    if (ns_str_equals(module, ns_str_cstr("http"))) {
+        return ns_wasm_name_in(name, "http_fetch_start|http_fetch_status|http_fetch_body|http_fetch_release");
+    }
+    if (ns_str_equals(module, ns_str_cstr("web"))) {
+        return ns_wasm_name_in(name, "web_download_text|web_page_begin|web_page_end|web_page_changed|"
+            "web_page_top|web_page_text|web_page_control|web_page_focus|web_page_visible");
+    }
     if (ns_str_equals(module, ns_str_cstr("std"))) {
         return ns_wasm_name_in(name,
             "print|sqrt|sin|cos|tan|asin|acos|atan2|floor|ceil|exp|exp2|log2|pow|f32_bits|f32_from_bits|fp4_bits|fp4_from_bits|ftos|stof|itos|stoi|substr|unescape|utf8_len|"
@@ -2722,7 +2731,10 @@ static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
             "net_tcp_listen_local|net_tcp_accept|net_set_nonblocking|net_udp_bind|net_udp_bind_reuse|"
             "net_udp_socket|net_udp_set_broadcast|net_recv_try|net_udp_recv|net_buf_read|"
             "net_udp_sender_address_byte|net_udp_sender_port|net_send_str|net_udp_reply_bytes|"
-            "net_udp_send_bytes|net_close");
+            "net_udp_send_bytes|net_close|net_datagram_open|net_datagram_port|net_datagram_send|"
+            "net_datagram_recv|net_endpoint|net_wait_read|net_clock_ms|net_random_bytes|net_move|net_equal|"
+            "net_digest|net_aes_ctr|net_browser|net_rtc_open|net_rtc_ready|net_rtc_peer|"
+            "net_rtc_send|net_rtc_recv|net_rtc_close");
     }
     if (ns_str_equals(module, ns_str_cstr("compress"))) {
         return ns_wasm_name_in(name,
@@ -2850,7 +2862,11 @@ static ns_bool ns_wasm_portable_use(ns_str module) {
     // browser-safe services are implemented by the generated JavaScript
     // middleware.
     return ns_wasm_supported_module(module) || ns_str_equals(module, ns_str_cstr("simd")) ||
+           ns_str_equals(module, ns_str_cstr("json")) ||
            ns_str_equals(module, ns_str_cstr("ui_icons")) ||
+           ns_str_equals(module, ns_str_cstr("net_wire")) ||
+           ns_str_equals(module, ns_str_cstr("net_rudp")) ||
+           ns_str_equals(module, ns_str_cstr("net_mesh")) ||
            ns_str_equals(module, ns_str_cstr("nn")) ||
            ns_str_equals(module, ns_str_cstr("font")) ||
            ns_str_equals(module, ns_str_cstr("nsfont"));

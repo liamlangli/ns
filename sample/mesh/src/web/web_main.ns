@@ -1,0 +1,11 @@
+let web_view = view_create("Gate Run", 1060, 680)
+let web_ui = ui_renderer_create(web_view)
+
+fn main() {
+    view_run(web_view)
+    race_start(os_env("NS_CODE"))
+}
+
+fn frame(time_ms: f64, width: i32, height: i32) {
+    race_frame(web_ui, web_view)
+}

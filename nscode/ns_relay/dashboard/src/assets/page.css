@@ -1,0 +1,10 @@
+:root { background: #121212; color: #ddd; font: 14px system-ui, sans-serif; color-scheme: dark }
+body { margin: 0; overflow-x: hidden; overscroll-behavior-x: none }
+#ns-canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none }
+#ns-loading, noscript { position: fixed; margin: 24px; color: #aaa }
+#ns-page { position: relative; overflow: clip; min-height: 100vh }
+#ns-page > * { position: absolute; margin: 0; padding: 0; border: 0; opacity: 0 }
+#ns-page :is(button,select) { appearance: none; box-sizing: border-box; cursor: pointer; font: 16px system-ui }
+#ns-page :disabled { cursor: default }
+#ns-page :is(p,h1,h2,output) { pointer-events: none; width: 1px; height: 1px; overflow: hidden }
+@media (scripting: none) { #ns-loading { display: none } }

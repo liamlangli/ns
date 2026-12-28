@@ -1,0 +1,84 @@
+// Run on two machines with one shared NS_CODE. Each process owns half
+// the players and checks delivery in all 28 directions from its peers.
+use std
+use net
+use net_mesh
+use net_wire
+use os
+
+let rooms = [net_room](4)
+let data = [u8](96)
+let modes = [i32](28)
+let received = 0
+
+fn wan_read(r: ref net_room, index: i32) {
+    loop true {
+        let n = net_receive(r, data)
+        if n == 0 { return }
+        assert n == data.len && nw_get(data, 0) == r.sender
+        assert nw_get(data, 4) % 4 == r.mode
+        let slot = net_peer_index(r, r.sender)
+        assert slot >= 0
+        modes[index * 7 + slot] |= 1 << r.mode
+        received += 1
+    }
+}
+
+fn wan_report(ms: i64) bool {
+    let all_modes = 0
+    let direct = 0
+    let relayed = 0 as i64
+    for i in 0 to 4 {
+        for j in 0 to 7 {
+            let p = net_peer_at(ref rooms[i], j)
+            if modes[i * 7 + j] == 15 { all_modes += 1 }
+            if p.path == NET_UDP4 || p.path == NET_UDP6 { direct += 1 }
+            relayed += p.relayed
+        }
+    }
+    print(`{ms} direct={direct}/28 all_modes={all_modes}/28 rx={received} relayed={relayed}\n`)
+    return direct == 28 && all_modes == 28
+}
+
+fn main() {
+    let code = os_env("NS_CODE")
+    assert nw_valid(code, true)
+    let host = os_env("NS_SERVER")
+    if host == "" { host = NET_RELAY_HOST }
+    let start = net_clock_ms()
+    let fds = [i32](4)
+    let ready = [i32](4)
+    for i in 0 to 4 {
+        rooms[i] = net_room_open("ns.test.wan", 1, code, host, NET_RELAY_PORT)
+        rooms[i].hello[61] = 1 as u8
+        fds[i] = rooms[i].fd4
+    }
+    let next = start
+    let report = start
+    let seq = 0
+    let complete = 0
+    loop net_clock_ms() - start < 16000 {
+        let now = net_clock_ms()
+        for i in 0 to 4 {
+            let r = ref rooms[i]
+            assert net_poll(r) >= 0
+            wan_read(r, i)
+            if now >= next && net_count(r) == 7 {
+                nw_put(data, 0, r.id)
+                nw_put(data, 4, seq)
+                net_post(r, 0, seq % 4, data, data.len)
+            }
+        }
+        if now >= next {
+            next = now + 100
+            seq += 1
+        }
+        if now >= report {
+            if wan_report(now - start) { complete += 1 }
+            report = now + 1000
+        }
+        net_wait_read(fds, 4, ready, 8)
+    }
+    for i in 0 to 4 { net_leave(ref rooms[i]) }
+    assert complete >= 3
+}

@@ -1,0 +1,145 @@
+use std
+use net
+use net_rudp
+use net_wire
+
+fn test_delivery(mode: i32) {
+    let a = nr_new()
+    let b = nr_new()
+    let payload = [u8](NET_MAX_MESSAGE)
+    let packet = [u8](1200)
+    let out = [u8](NET_MAX_MESSAGE)
+    let seen = [i32](80)
+    let queued = 0
+    let received = 0
+    let turn = 0
+    let dropped = 0
+    for tick in 1 to 30000 {
+        let now = (tick * 10) as i64
+        loop queued < 80 && nr_writable(ref a, mode) {
+            let n = 1001 + (queued * 3333) % 15000
+            nw_put(payload, 0, queued)
+            payload[n - 1] = (queued + 1) as u8
+            assert nr_queue(ref a, mode, payload, n)
+            queued += 1
+        }
+        nr_timeouts(ref a, now)
+        for attempt in 0 to 12 {
+            let n = nr_emit(ref a, packet, now)
+            if n == 0 { break }
+            turn += 1
+            if turn % 7 == 1 || (tick >= 200 && tick < 300) {
+                dropped += 1
+                continue
+            }
+            if !nr_receive(ref b, packet, n, now) { continue }
+            assert nr_receive(ref b, packet, n, now)
+            if turn % 11 != 3 {
+                nr_ack(ref a, packet, now + 20)
+                nr_ack(ref a, packet, now + 25)
+            }
+        }
+        loop true {
+            let index = nr_available(ref b, now)
+            if index < 0 { break }
+            let n = nr_take(ref b, index, out)
+            let id = nw_get(out, 0)
+            assert n == 1001 + (id * 3333) % 15000
+            assert (out[n - 1] as i32) == id + 1
+            assert seen[id] == 0
+            seen[id] = 1
+            if mode == NET_ORDERED { assert id == received }
+            received += 1
+        }
+        if received == 80 && a.inflight == 0 { break }
+    }
+    assert received == 80 && dropped > 0
+    assert a.loss > 0 && a.window >= 2 && a.window <= 48
+    assert a.rtt == 20 && a.inflight == 0
+}
+
+fn test_gap(mode: i32) {
+    let sender = nr_new()
+    let receiver = nr_new()
+    let bytes = [u8](10)
+    let first = [u8](1200)
+    let second = [u8](1200)
+    bytes[0] = 1 as u8
+    assert nr_queue(ref sender, mode, bytes, 10)
+    bytes[0] = 2 as u8
+    assert nr_queue(ref sender, mode, bytes, 10)
+    let a = nr_emit(ref sender, first, 1)
+    let b = nr_emit(ref sender, second, 2)
+    assert nr_receive(ref receiver, second, b, 3)
+    let k = nr_available(ref receiver, 3)
+    if mode == NET_ORDERED {
+        assert k == -1
+    } else {
+        assert k >= 0
+        assert nr_take(ref receiver, k, bytes) == 10 && bytes[0] == 2
+    }
+    assert nr_receive(ref receiver, first, a, 4)
+    k = nr_available(ref receiver, 4)
+    assert k >= 0
+    assert nr_take(ref receiver, k, [u8](5)) == -10
+    assert nr_take(ref receiver, k, bytes) == 10 && bytes[0] == 1
+    if mode == NET_ORDERED {
+        k = nr_available(ref receiver, 5)
+        assert k >= 0 && nr_take(ref receiver, k, bytes) == 10 && bytes[0] == 2
+    }
+    assert nr_receive(ref receiver, second, b, 6)
+    assert nr_available(ref receiver, 6) == -1
+}
+
+fn test_backpressure() {
+    let link = nr_new()
+    let bytes = [u8](NET_MAX_MESSAGE + 1)
+    let b = [u8](1200)
+    assert !nr_queue(ref link, NET_ORDERED, bytes, bytes.len)
+    assert !nr_queue(ref link, -1, bytes, 1)
+    for i in 0 to NR_WINDOW { assert nr_queue(ref link, NET_ORDERED, bytes, 1) }
+    assert !nr_queue(ref link, NET_ORDERED, bytes, 1)
+    let sent = 0
+    loop nr_emit(ref link, b, 100) > 0 { sent += 1 }
+    assert sent == 6
+    nr_timeouts(ref link, 600)
+    assert link.window == 3 && link.loss == 1000 && link.inflight == 0
+    assert nr_emit(ref link, b, 601) > 0
+    let latest = nr_new()
+    for i in 0 to 100 {
+        bytes[0] = i as u8
+        assert nr_queue(ref latest, NET_LATEST, bytes, 1)
+    }
+    assert nr_emit(ref latest, b, 1) == NW_BODY + 1
+    assert b[NW_BODY] == 99 && nr_emit(ref latest, b, 2) == 0
+}
+
+fn main() {
+    test_gap(NET_ORDERED)
+    test_gap(NET_RELIABLE)
+    test_backpressure()
+    test_delivery(NET_ORDERED)
+    test_delivery(NET_RELIABLE)
+    let a = nr_new()
+    let b = nr_new()
+    let old = [u8](1200)
+    let packet = [u8](1200)
+    let data = [u8](1)
+    assert nr_queue(ref a, NET_LATEST, data, 1)
+    assert nr_emit(ref a, old, 1) == NW_BODY + 1
+    data[0] = 9 as u8
+    assert nr_queue(ref a, NET_LATEST, data, 1)
+    assert nr_emit(ref a, packet, 2) == NW_BODY + 1
+    assert nr_receive(ref b, packet, NW_BODY + 1, 3)
+    assert nr_receive(ref b, old, NW_BODY + 1, 4)
+    let j = nr_available(ref b, 4)
+    assert j >= 0 && nr_take(ref b, j, data) == 1
+    assert data[0] == 9 && nr_available(ref b, 4) == -1
+    assert nr_queue(ref a, NET_UNRELIABLE, data, 1)
+    assert nr_emit(ref a, packet, 5) == NW_BODY + 1
+    nr_timeouts(ref a, 1000)
+    assert nr_emit(ref a, packet, 1001) == 0
+    assert !nr_receive(ref b, packet, 20, 1001)
+    packet[24] = 17 as u8
+    assert !nr_receive(ref b, packet, NW_BODY + 1, 1001)
+}

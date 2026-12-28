@@ -1,0 +1,250 @@
+use std
+use os
+use net
+use net_mesh
+use net_rudp
+use net_wire
+use view
+use ui
+
+lit GAME = "ns.sample.gate_run"
+lit INK = 0xffeeeeeeu
+lit MUTED = 0xff909090u
+lit HAIR = 0xff444444u
+
+struct racer {
+    id: i32,
+    x: f64,
+    y: f64,
+    score: i32
+}
+
+let room = net_room {}
+let me = racer {}
+let others = [racer](7)
+let state = [u8](NET_MAX_MESSAGE)
+let last_frame = 0 as i64
+let last_send = 0 as i64
+let copied_until = 0 as i64
+let invalid_until = 0 as i64
+
+fn race_start(code: str) {
+    if os_env("NS_LAN") == "1" {
+        room = net_lan(GAME, code)
+    } else if code == "" {
+        room = net_create(GAME)
+    } else {
+        room = net_join(GAME, code)
+    }
+    me = racer { room.id, 0.5, 0.5, 0 }
+    for i in 0 to 7 { others[i].id = 0 }
+    last_frame = net_clock_ms()
+}
+
+fn race_receive() {
+    loop true {
+        let n = net_receive(ref room, state)
+        if n <= 0 { break }
+        if room.mode != NET_LATEST || n != 8 { continue }
+        let i = net_peer_index(ref room, room.sender)
+        let score = nw_get(state, 4)
+        if i < 0 || score < 0 { continue }
+        others[i] = racer { room.sender, (nw_get16(state, 0) as f64) / 65535.0,
+            (nw_get16(state, 2) as f64) / 65535.0, score }
+    }
+}
+
+fn race_send(now: i64) {
+    if now - last_send < 40 || net_count(ref room) == 0 { return }
+    nw_put16(state, 0, (me.x * 65535.0) as i32)
+    nw_put16(state, 2, (me.y * 65535.0) as i32)
+    nw_put(state, 4, me.score)
+    net_post(ref room, 0, NET_LATEST, state, 8)
+    last_send = now
+}
+
+// Each pilot moves and counts their own gates. The network library only
+// sees eight opaque bytes. A normalized field keeps all window sizes equal.
+fn gate_x(i: i32) f64 { return 0.5 + 0.36 * cos((i as f64) * 1.04719755 - 1.57079633) }
+fn gate_y(i: i32) f64 { return 0.5 + 0.36 * sin((i as f64) * 1.04719755 - 1.57079633) }
+
+fn steer(x: f64, y: f64, dt: f64) {
+    if x < 0.0 || y < 0.0 || x > 1.0 || y > 1.0 { return }
+    let dx = x - me.x
+    let dy = y - me.y
+    let d = sqrt(dx * dx + dy * dy)
+    let travel = dt * 0.63
+    if travel > 0.07 { travel = 0.07 }
+    if d < travel { travel = d }
+    if d > 0.0001 {
+        me.x += travel * dx / d
+        me.y += travel * dy / d
+    }
+    dx = gate_x(me.score % 6) - me.x
+    dy = gate_y(me.score % 6) - me.y
+    if dx * dx + dy * dy < 0.0025 { me.score += 1 }
+}
+
+fn label(r: ref ui_renderer, x: f64, y: f64, s: str, color: u32) {
+    ui_draw_text(r, x, ui_text_v_center_y(r, y, 24.0, 12.0, UI_FONT_MONO), s, 12.0, color, UI_FONT_MONO)
+}
+
+fn pilot_id(id: i32) str {
+    let s = `{10000 + id % 10000}`
+    return substr(s, 1, 4)
+}
+
+fn draw_pilot(r: ref ui_renderer, p: racer, x: f64, y: f64, size: f64) {
+    let px = x + size * p.x
+    let py = y + size * p.y
+    if p.id == me.id {
+        ui_fill_circle(r, px, py, 6.0, INK, 0.7)
+        ui_stroke_circle(r, px, py, 10.0, 1.0, MUTED, 0.7)
+        label(r, px + 14.0, py - 12.0, "YOU", INK)
+    } else {
+        ui_stroke_circle(r, px, py, 6.0, 2.0, MUTED, 0.7)
+        label(r, px + 11.0, py - 12.0, pilot_id(p.id), MUTED)
+    }
+}
+
+fn draw_course(r: ref ui_renderer, x: f64, y: f64, size: f64, now: i64) {
+    let center_x = x + size * 0.5
+    let center_y = y + size * 0.5
+    ui_stroke_circle(r, center_x, center_y, size * 0.36, 1.0, HAIR, 0.6)
+    ui_stroke_circle(r, center_x, center_y, size * 0.26, 1.0, 0xff262626u, 0.6)
+    for i in 0 to 60 {
+        let a = (i as f64) * 0.104719755
+        let length: f64 = 4.0
+        if i % 5 == 0 { length = 10.0 }
+        let radius = size * 0.434
+        ui_stroke_line(r, center_x + cos(a) * radius, center_y + sin(a) * radius, center_x +
+            cos(a) * (radius + length), center_y + sin(a) * (radius + length), 1.0, HAIR, 0.5)
+    }
+    for i in 0 to 6 {
+        let cx = x + size * gate_x(i)
+        let cy = y + size * gate_y(i)
+        let color = MUTED
+        if i == me.score % 6 {
+            color = INK
+            let pulse = 23.0 + 3.0 * sin((now as f64) * 0.005)
+            ui_stroke_circle(r, cx, cy, pulse, 1.5, color, 0.7)
+        }
+        ui_fill_circle(r, cx, cy, 16.0, 0xff121212u, 0.7)
+        ui_stroke_circle(r, cx, cy, 16.0, 1.0, color, 0.7)
+        label(r, cx - 3.6, cy - 12.0, `{i + 1}`, color)
+    }
+    for i in 0 to 7 {
+        if others[i].id > 0 && room.peers[i].id == others[i].id { draw_pilot(r, others[i], x, y, size) }
+    }
+    draw_pilot(r, me, x, y, size)
+}
+
+fn draw_links(r: ref ui_renderer, x: f64, y: f64) {
+    let count = net_count(ref room) + 1
+    label(r, x, y, `PILOTS   {count} / 8`, INK)
+    label(r, x, y + 36.0, "ID     GATES  LINK    RTT    LOSS    B/s", MUTED)
+    ui_fill_rect(r, x, y + 64.0, 314.0, 1.0, HAIR, 0.0)
+    let row = 0
+    for i in 0 to 7 {
+        let p = net_peer_at(ref room, i)
+        if p.id == 0 { continue }
+        let top = y + 70.0 + (row as f64) * 30.0
+        let score = 0
+        if p.id == others[i].id { score = others[i].score }
+        label(r, x, top, pilot_id(p.id), INK)
+        label(r, x + 51.0, top, `{score}`, INK)
+        label(r, x + 100.0, top, net_path_name(p.path), INK)
+        label(r, x + 158.0, top, `{p.rtt_ms}ms`, INK)
+        label(r, x + 209.0, top, `{p.loss_per_mille / 10}.{p.loss_per_mille % 10}%`, INK)
+        label(r, x + 266.0, top, `{p.bytes_per_second}`, INK)
+        row += 1
+    }
+    if row == 0 { label(r, x, y + 74.0, "Share the room code to start a race.", MUTED) }
+}
+
+fn room_status() str {
+    if room.status == NET_FULL { return "ROOM FULL" }
+    if room.status == NET_MISSING { return "ROOM NOT FOUND" }
+    if room.status < 0 { return "UNAVAILABLE" }
+    if room.status == NET_CONNECTING { return "CONNECTING" }
+    if room.status == NET_RECONNECTING { return "RECONNECTING" }
+    if room.lan { return "LAN" }
+    return "ONLINE"
+}
+
+fn draw_header(r: ref ui_renderer, v: ref view, w: f64, mx: f64, my: f64, now: i64) {
+    let left = 20.0 + view_titlebar_inset_left(v)
+    let right = w - view_titlebar_inset_right(v)
+    ui_fill_rect(r, 0.0, 0.0, w, 60.0, 0xb8191919u, 0.0)
+    ui_fill_rect(r, 0.0, 60.0, w, 1.0, HAIR, 0.0)
+    if right - left > 430.0 {
+        label(r, left, 6.0, "GATE RUN", INK)
+        label(r, left, 28.0, room_status(), MUTED)
+    }
+    let title = "CLICK TO COPY ROOM CODE"
+    if now < copied_until { title = "CODE COPIED" }
+    if now < invalid_until { title = "PASTE A ROOM CODE FIRST" }
+    label(r, right - 204.0, 6.0, title, MUTED)
+    label(r, right - 204.0, 28.0, room.code, INK)
+    view_titlebar_clear_rects(v)
+    view_titlebar_add_no_drag(v, right - 334.0, 0.0, 334.0, 60.0)
+    let join = mx >= right - 330.0 && mx < right - 222.0 && my >= 16.0 && my <= 44.0
+    let border = MUTED
+    if join { border = INK }
+    ui_stroke_round_rect(r, right - 330.0, 16.0, 108.0, 28.0, 3.0, 1.0, border, 0.0)
+    label(r, right - 318.0, 18.0, "JOIN ROOM", INK)
+    if v.mouse_pressed && mx >= right - 210.0 && my < 60.0 {
+        view_set_clipboard(v, room.code)
+        copied_until = now + 1800
+    }
+    if join && v.mouse_pressed {
+        let code = view_get_clipboard(v)
+        if nw_valid(code, true) && code != room.code {
+            net_leave(ref room)
+            race_start(code)
+        } else {
+            invalid_until = now + 1800
+        }
+    }
+}
+
+fn race_frame(r: ref ui_renderer, v: ref view) {
+    let now = net_clock_ms()
+    net_poll(ref room)
+    race_receive()
+    ui_begin_frame(r)
+    let w = ui_canvas_width(r) as f64
+    let h = ui_canvas_height(r) as f64
+    let x = w - 352.0
+    let height = h - 116.0
+    let panel_y: f64 = 86.0
+    if w < 760.0 {
+        x = w * 0.5 - 158.0
+        panel_y = h - 298.0
+        height = panel_y - 98.0
+    }
+    let size = height
+    let width = w - 390.0
+    if w < 760.0 { width = w }
+    if size > width { size = width }
+    if size < 100.0 { size = 100.0 }
+    let left = (width - size) * 0.5
+    let top = 74.0 + (height - size) * 0.5
+    let mx = v.mouse_x * w / (v.width as f64)
+    let my = v.mouse_y * h / (v.height as f64)
+    steer((mx - left) / size, (my - top) / size, ((now - last_frame) as f64) / 1000.0)
+    last_frame = now
+    race_send(now)
+    draw_header(r, v, w, mx, my, now)
+    if w >= 760.0 { ui_fill_rect(r, width, 60.0, 1.0, h - 60.0, HAIR, 0.0) }
+    draw_course(r, left, top, size, now)
+    draw_links(r, x, panel_y)
+    label(r, 20.0, 66.0, `YOU {pilot_id(me.id)}   GATES {me.score}   LAP {1 + me.score / 6}`, INK)
+    if w >= 760.0 {
+        label(r, 20.0, h - 40.0, "Move the pointer through the bright ring. Six gates per lap.", MUTED)
+        label(r, x, h - 62.0, "Paste an invite, then click JOIN ROOM.", MUTED)
+        label(r, x, h - 40.0, "Bandwidth includes sent + received data.", MUTED)
+    }
+    ui_flush(r, ui_color_rgba { 0.071, 0.071, 0.071, 1.0 })
+    view_input_reset(v)
+}

@@ -1,0 +1,125 @@
+mod net_wire
+
+use std
+use net
+
+// Network byte order everywhere, including the endpoint port. Keep ids and
+// sequence numbers positive so 0 remains available for broadcast / no peer.
+lit NW_HELLO = 209
+lit NW_CHALLENGE = 210
+lit NW_ROSTER = 211
+lit NW_LEAVE = 212
+lit NW_SIGNAL = 213
+lit NW_GAME = 214
+lit NW_ERROR = 215
+
+lit NW_DATA = 1
+lit NW_ACK = 2
+lit NW_PROBE = 3
+lit NW_REPLY = 4
+lit NW_BEACON = 5
+lit NW_PING = 6
+lit NW_PONG = 7
+lit NW_GOODBYE = 8
+lit NW_BODY = 33
+lit NW_MAC = 16
+lit NW_PEERS = 8
+lit NW_ENDPOINT = 18
+// Player ID, browser flag, endpoint, public membership generation.
+lit NW_MEMBER = 27
+
+fn nw_get16(b: [u8], i: i32) i32 {
+    return ((b[i] as i32) << 8) | (b[i + 1] as i32)
+}
+
+fn nw_get(b: [u8], i: i32) i32 {
+    return (nw_get16(b, i) << 16) | nw_get16(b, i + 2)
+}
+
+fn nw_put16(b: [u8], i: i32, v: i32) {
+    b[i] = (v >> 8) as u8
+    b[i + 1] = v as u8
+}
+
+fn nw_put(b: [u8], i: i32, v: i32) {
+    nw_put16(b, i, v >> 16)
+    nw_put16(b, i + 2, v)
+}
+
+fn nw_text(b: [u8], i: i32, s: str) i32 {
+    for j in 0 to s.len { b[i + j] = s[j] as u8 }
+    return i + s.len
+}
+
+fn nw_random_id(b: [u8]) i32 {
+    if net_random_bytes(b, 4) != 4 { return 0 }
+    return (nw_get(b, 0) & 2147483647) | 1
+}
+
+fn nw_code() str {
+    let alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    let b = [u8](20)
+    if net_random_bytes(b, 20) != 20 { return "" }
+    let s = ""
+    for i in 0 to 20 { s = s + substr(alphabet, (b[i] as i32) & 31, 1) }
+    return s
+}
+
+fn nw_valid(value: str, code: bool) bool {
+    if value.len < 1 || value.len > 64 || (code && value.len != 20) { return false }
+    for i in 0 to value.len {
+        let c = value[i] as i32
+        if c >= 65 && c <= 90 && (!code || (c != 73 && c != 79)) { continue }
+        if c >= 50 && c <= 57 { continue }
+        if !code && ((c >= 97 && c <= 122) || c == 95 || c == 46 || c == 45 || c == 48 || c == 49) { continue }
+        return false
+    }
+    return true
+}
+
+struct nw_keys {
+    tag: [u8],
+    enc: [u8],
+    mac: [u8],
+    iv: [u8],
+    digest: [u8]
+}
+
+fn nw_empty_keys() nw_keys {
+    return nw_keys { [u8](32), [u8](32), [u8](32), [u8](16), [u8](32) }
+}
+
+// The invitation is a random 100-bit capability, never sent to ns_relay.
+// Each SHA-256 input has a distinct purpose byte and an unambiguous scope.
+fn nw_derive(k: ref nw_keys, scope: str) bool {
+    let b = [u8](scope.len + 1)
+    nw_text(b, 1, scope)
+    b[0] = 1 as u8
+    if net_digest(NET_SHA256, b, 0, b, b.len, k.tag) != 32 { return false }
+    b[0] = 2 as u8
+    if net_digest(NET_SHA256, b, 0, b, b.len, k.enc) != 32 { return false }
+    b[0] = 3 as u8
+    return net_digest(NET_SHA256, b, 0, b, b.len, k.mac) == 32
+}
+
+// AES-256-CTR followed by HMAC-SHA-256-128 on header and ciphertext.
+// A new random 96-bit nonce is chosen even for retransmissions.
+fn nw_seal(k: ref nw_keys, b: [u8], n: i32) i32 {
+    if n < NW_BODY || n + NW_MAC > b.len { return 0 }
+    if net_random_bytes(k.iv, 12) != 12 { return 0 }
+    net_move(b, 9, k.iv, 0, 12)
+    if net_aes_ctr(k.enc, k.iv, b, 21, n - 21) != n - 21 { return 0 }
+    if net_digest(NET_HMAC256, k.mac, 32, b, n, k.digest) != 32 { return 0 }
+    net_move(b, n, k.digest, 0, NW_MAC)
+    return n + NW_MAC
+}
+
+fn nw_open(k: ref nw_keys, b: [u8], n: i32) i32 {
+    let end = n - NW_MAC
+    if end < NW_BODY || n > b.len { return 0 }
+    if net_digest(NET_HMAC256, k.mac, 32, b, end, k.digest) != 32 { return 0 }
+    if !net_equal(k.digest, 0, b, end, NW_MAC) { return 0 }
+    net_move(k.iv, 0, b, 9, 12)
+    if net_aes_ctr(k.enc, k.iv, b, 21, end - 21) != end - 21 { return 0 }
+    return end
+}

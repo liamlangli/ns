@@ -61,4 +61,5 @@ designed to unlock full GPU performance:
 - [hands.md](hands.md) — Hand skeleton input (`use view`)
 - [audio.md](audio.md) — Audio playback module
 - [net.md](net.md) — Networking (`net` and `http`)
+- [net_mesh.md](net_mesh.md) — Full mesh multiplayer and the shared [ns_relay service](../nscode/ns_relay/README.md)
 - [compress.md](compress.md) — Compression module (`zlib`)

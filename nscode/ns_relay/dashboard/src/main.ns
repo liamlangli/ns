@@ -1,0 +1,52 @@
+use ui
+use ui_icons
+use view
+use http
+use web
+
+let screen = view_create("ns_relay · 中继服务监控", 1168, 900)
+let canvas = ui_renderer_create(screen)
+let widgets = ui_widgets_create(canvas)
+let theme = ui_theme_empty()
+let icons = 0
+let last_width = 0
+let last_height = 0
+
+fn main() {
+    view_run(screen)
+    ui_load_builtin_chinese_font(canvas)
+    icons = ui_icon_atlas_create(canvas)
+    refresh()
+}
+
+fn paint() {
+    let top = top_bar()
+    top = overview(top)
+    top = chart(top)
+    top = filter_controls(top)
+    let bottom = records(top)
+    let target = -1.0 as f64
+    if scroll_to_rows && request == 0 {
+        if top < scroll { target = top }
+        scroll_to_rows = false
+    }
+    web_page_end(footer(bottom), target)
+}
+
+fn frame(time_ms: f64, width: i32, height: i32) {
+    update(time_ms)
+    let top = floor(web_page_top())
+    if !dirty && !web_page_changed() && top == scroll && width == last_width && height == last_height { return }
+    dirty = false
+    scroll = top
+    last_width = width
+    last_height = height
+    ui_begin_frame(canvas)
+    ui_widgets_begin_view(widgets, theme, screen, false)
+    web_page_begin()
+    layout(ui_canvas_width(canvas) as f64, ui_canvas_height(canvas) as f64)
+    paint()
+    ui_widgets_end_frame(widgets)
+    ui_flush(canvas, ui_color_rgba { 0.071, 0.071, 0.071, 1.0 })
+    view_input_reset(screen)
+}

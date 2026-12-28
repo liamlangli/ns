@@ -1,0 +1,22 @@
+use std
+use json
+
+fn main() {
+    let bounded = json_new(8)
+    assert !json_parse_into(ref bounded, "[0,1,2,3,4,5,6,7]")
+    assert !json_parse_into(ref bounded, "[1,2,]")
+    assert json_parse_into(ref bounded, "{\"标签\":\"房间\\n日志\"}")
+    assert bounded.count == 2 && bounded.text[json_get(bounded, bounded.root, "标签")] == "房间\n日志"
+    let id = json_new_number(ref bounded, 42.0)
+    json_set(bounded, bounded.root, "count", id)
+    assert id == 2 && bounded.count == 3 && json_get(bounded, bounded.root, "count") == id
+    assert json_parse_into(ref bounded, "[1]")
+    assert bounded.count == 2 && json_len(bounded, bounded.root) == 1
+
+    let parsed = json_parse("{\"rows\":[[1,2],[3,4]],\"note\":\"中文\"}")
+    assert parsed.ok && parsed.count == 9
+    let rows = json_get(parsed, parsed.root, "rows")
+    assert json_len(parsed, rows) == 2
+    assert parsed.number[json_at(parsed, json_at(parsed, rows, 1), 0)] == 3.0
+    assert parsed.text[json_get(parsed, parsed.root, "note")] == "中文"
+}

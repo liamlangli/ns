@@ -1,0 +1,33 @@
+use net_wire
+use net
+
+fn main() {
+    let code = nw_code()
+    assert nw_valid(code, true)
+    assert !nw_valid("too-short", true)
+    let a = nw_empty_keys()
+    let b = nw_empty_keys()
+    assert nw_derive(ref a, "ns1/arena/1/" + code)
+    assert nw_derive(ref b, "ns1/arena/2/" + code)
+    let packet = [u8](100)
+    nw_put(packet, 21, 1020304)
+    let n = nw_seal(ref a, packet, 50)
+    assert n == 66
+    assert !net_equal(a.tag, 0, b.tag, 0, 24)
+    assert nw_open(ref b, packet, n) == 0
+    assert nw_derive(ref b, "ns1/race/1/" + code)
+    assert !net_equal(a.tag, 0, b.tag, 0, 24)
+    assert nw_open(ref b, packet, n) == 0
+    assert nw_derive(ref b, "ns1/arena/1/" + nw_code())
+    assert !net_equal(a.tag, 0, b.tag, 0, 24)
+    assert nw_open(ref b, packet, n) == 0
+    assert nw_open(ref a, packet, n - 1) == 0
+    packet[24] ^= 1 as u8
+    assert nw_open(ref a, packet, n) == 0
+    packet[24] ^= 1 as u8
+    packet[4] = 1 as u8
+    assert nw_open(ref a, packet, n) == 0
+    packet[4] = 0 as u8
+    assert nw_open(ref a, packet, n) == 50
+    assert nw_get(packet, 21) == 1020304
+}

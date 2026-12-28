@@ -1,0 +1,229 @@
+// NSL1: one UTC day per rotating slot. Time deltas and small counters use
+// unsigned base-128 integers, followed by a truncated SHA-256 checksum.
+// The fixed header holds the UTC day and a monotonic row number for paging.
+lit ARCHIVE_MAGIC = 1314081841
+lit ARCHIVE_CAPACITY = 256 + 48 * 9 + ACT_ROWS * 8 * 5
+
+struct archive_job {
+    slot: i32,
+    size: i32,
+    result: i32
+}
+
+fn archive_path(a: ref activity_log, slot: i32) str {
+    return `{a.dir}/relay-{slot}.nsl`
+}
+
+fn archive_write(b: [u8], start: i32, number: i64) i32 {
+    let pos = start
+    let value = number
+    loop value >= 128 {
+        b[pos] = ((value % 128) + 128) as u8
+        value /= 128
+        pos += 1
+    }
+    b[pos] = value as u8
+    return pos + 1
+}
+
+fn archive_read(b: [u8], end: i32, pos: ref i32) i64 {
+    let value = 0 as i64
+    let scale = 1 as i64
+    for i in 0 to 9 {
+        if pos >= end { return -1 }
+        let c = b[pos] as i32
+        pos += 1
+        value += ((c & 127) as i64) * scale
+        if c < 128 { return value }
+        if i < 8 { scale *= 128 }
+    }
+    return -1
+}
+
+fn archive_pack(d: ref activity_day, b: [u8]) i32 {
+    nw_put(b, 0, ARCHIVE_MAGIC)
+    nw_put(b, 4, d.day)
+    nw_put(b, 8, d.total)
+    let pos = 12
+    for i in 0 to 48 { pos = archive_write(b, pos, d.hours[i]) }
+    let previous = 0
+    for i in d.total - activity_count(d) to d.total {
+        let e = ref d.rows[i % ACT_ROWS]
+        let delta = (e.time - previous + 86400) % 86400
+        pos = archive_write(b, pos, delta as i64)
+        pos = archive_write(b, pos, e.kind as i64)
+        pos = archive_write(b, pos, e.path as i64)
+        pos = archive_write(b, pos, e.room as i64)
+        pos = archive_write(b, pos, e.client as i64)
+        pos = archive_write(b, pos, e.bytes as i64)
+        pos = archive_write(b, pos, e.count as i64)
+        pos = archive_write(b, pos, e.seconds as i64)
+        previous = e.time
+    }
+    let digest = [u8](32)
+    if net_digest(NET_SHA256, b, 0, b, pos, digest) != 32 { return 0 }
+    net_move(b, pos, digest, 0, 16)
+    return pos + 16
+}
+
+fn archive_number(b: [u8], end: i32, pos: ref i32) i32 {
+    let number = archive_read(b, end, pos)
+    if number > 2147483647 { return -1 }
+    return number as i32
+}
+
+fn archive_unpack(d: ref activity_day, b: [u8], n: i32) bool {
+    if n < 76 || n > b.len || nw_get(b, 0) != ARCHIVE_MAGIC { return false }
+    let end = n - 16
+    let digest = [u8](32)
+    if net_digest(NET_SHA256, b, 0, b, end, digest) != 32 || !net_equal(b, end, digest, 0, 16) { return false }
+    let day = nw_get(b, 4)
+    let total = nw_get(b, 8)
+    if day <= 0 || total <= 0 || total > 2000000000 { return false }
+    let hours = [i64](48)
+    let rows = [activity_event](ACT_ROWS)
+    let pos = 12
+    for i in 0 to hours.len {
+        hours[i] = archive_read(b, end, ref pos)
+        if hours[i] < 0 { return false }
+    }
+    let start = total - ACT_ROWS
+    if start < 0 { start = 0 }
+    let previous = 0
+    for i in start to total {
+        let e = ref rows[i % ACT_ROWS]
+        let delta = archive_number(b, end, ref pos)
+        e.kind = archive_number(b, end, ref pos)
+        e.path = archive_number(b, end, ref pos)
+        e.room = archive_number(b, end, ref pos)
+        e.client = archive_number(b, end, ref pos)
+        e.bytes = archive_number(b, end, ref pos)
+        e.count = archive_number(b, end, ref pos)
+        e.seconds = archive_number(b, end, ref pos)
+        if delta < 0 || delta >= 86400 || e.kind < ACT_START || e.kind > ACT_TURN_GONE ||
+            e.path < 0 || e.path > ACT_ICE || e.room < 0 || e.client < 0 ||
+            e.bytes < 0 || e.count < 0 || e.seconds < 0 { return false }
+        e.time = (previous + delta) % 86400
+        previous = e.time
+    }
+    if pos != end { return false }
+    d.day = day
+    d.total = total
+    d.hours = hours
+    d.rows = rows
+    d.size = n
+    return true
+}
+
+fn archive_expire(a: ref activity_log) {
+    let today = activity_date(a)
+    for i in 0 to ACT_DAYS {
+        let d = ref a.days[i]
+        if d.day == 0 || d.day > today - ACT_DAYS { continue }
+        if a.dir != "" {
+            let path = archive_path(a, i)
+            os_remove_path(path)
+            if d.damaged { os_remove_path(path + ".bad") }
+        }
+        a.days[i] = activity_day { rows: d.rows, hours: d.hours }
+    }
+}
+
+fn archive_open(a: ref activity_log, dir: str) {
+    if dir == "" { return }
+    a.dir = dir
+    a.packed = [u8](ARCHIVE_CAPACITY)
+    os_make_dirs(dir)
+    for i in 0 to ACT_DAYS {
+        let path = archive_path(a, i)
+        let bad = path + ".bad"
+        let d = ref a.days[i]
+        let today = activity_date(a)
+        let date = today - (today - i) % ACT_DAYS
+        if os_file_size(bad) >= 0 {
+            d.damaged = true
+            d.day = date
+        }
+        let size = os_file_size(path)
+        if size < 0 { continue }
+        if size > a.packed.len as i64 || os_read_file_bytes(path, a.packed, a.packed.len) != size ||
+            !archive_unpack(d, a.packed, size as i32) || d.day % ACT_DAYS != i {
+            // Preserve one damaged snapshot per slot. A second failure
+            // needs operator attention before we can write this slot again.
+            let moved = !d.damaged && os_rename_path(path, bad) == 1
+            a.days[i] = activity_day { day: date, damaged: true, blocked: !moved }
+            print(`ns_relay unreadable archive slot={i}\n`)
+        }
+    }
+    archive_expire(a)
+}
+
+// At most one immutable snapshot in flight. Leave the dirty flag set on
+// further arrivals, and retry failed writes without stalling the UDP loop.
+fn archive_poll(a: ref activity_log, result: i32) bool {
+    if a.dir == "" { return false }
+    if a.pending > 0 {
+        let d = ref a.days[a.pending - 1]
+        a.pending = 0
+        if result != 1 {
+            d.dirty = true
+            if !a.failed { print("ns_relay archive write failed\n") }
+            a.failed = true
+            a.retry = a.now + 30
+            return false
+        }
+        a.failed = false
+        d.size = a.length
+    }
+    if a.now < a.retry { return false }
+    for i in 0 to ACT_DAYS {
+        let d = ref a.days[i]
+        if !d.dirty || d.blocked { continue }
+        let n = archive_pack(d, a.packed)
+        if n == 0 {
+            a.failed = true
+            a.retry = a.now + 30
+            return false
+        }
+        a.length = n
+        a.pending = i + 1
+        a.retry = a.now + 5
+        d.dirty = false
+        return true
+    }
+    return false
+}
+
+// The semaphores transfer exclusive ownership of both the job and the
+// packed buffer. Reuse the same task and paths for the process lifetime.
+fn archive_writer(paths: [str], b: [u8], jobs: [archive_job], start: ref os_semaphore, finish: ref os_semaphore) {
+    let job = ref jobs[0]
+    loop os_semaphore_wait(start) {
+        if job.size == 0 { return }
+        job.result = os_write_file_bytes_atomic(paths[job.slot], b, job.size)
+        assert os_semaphore_signal(finish)
+    }
+}
+
+// systemd's ExecStop runs the same executable with NS_RELAY_STOP=1.
+// Coordinate through the private state directory, never a network route.
+fn archive_request_stop(marker: str) {
+    if os_write_file_atomic(marker, "stop") != 1 { return }
+    for i in 0 to 100 {
+        if os_file_size(marker) < 0 { return }
+        sleep(50)
+    }
+    print("ns_relay archive stop timeout\n")
+}
+
+fn archive_finish(h: ref relay_state, result: i32) {
+    let a = ref h.activity
+    activity_close_bucket(h)
+    activity_summary(a, ACT_STOP, 1)
+    let ok = result
+    loop true {
+        a.retry = 0
+        if !archive_poll(a, ok) { return }
+        ok = os_write_file_bytes_atomic(archive_path(a, a.pending - 1), a.packed, a.length)
+    }
+}

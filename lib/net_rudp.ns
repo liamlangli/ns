@@ -1,0 +1,286 @@
+mod net_rudp
+
+use net
+use net_wire
+
+lit NET_ORDERED = 0
+lit NET_RELIABLE = 1
+lit NET_UNRELIABLE = 2
+lit NET_LATEST = 3
+lit NET_FRAGMENT = 1000
+lit NET_MAX_MESSAGE = 16000
+lit NR_WINDOW = 8
+lit NR_SLOTS = 32
+
+// A slot is reused when the message retires. Payloads grow only at a new
+// high water mark. Acknowledgements identify individual fragments.
+struct nr_slot {
+    seq: i32,
+    size: i32,
+    count: i32,
+    bits: i32,
+    flight: i32,
+    retry: i32,
+    stamp: i64,
+    sent: [i64],
+    data: [u8]
+}
+
+struct nr_link {
+    tx: [nr_slot],
+    rx: [nr_slot],
+    next: [i32],
+    base: [i32],
+    cursor: i32,
+    read_cursor: i32,
+    inflight: i32,
+    window: i32,
+    credit: i32,
+    rtt: i32,
+    deviation: i32,
+    rto: i32,
+    cut: i64,
+    lost: i32,
+    samples: i32,
+    loss: i32
+}
+
+fn nr_new() nr_link {
+    let l = nr_link {
+        tx: [nr_slot](NR_SLOTS), rx: [nr_slot](NR_SLOTS),
+        next: [i32](4), base: [i32](4), window: 6, rto: 450
+    }
+    for i in 0 to 4 {
+        l.base[i] = 1
+        l.next[i] = 1
+    }
+    return l
+}
+
+fn nr_index(mode: i32, seq: i32) i32 {
+    return mode * NR_WINDOW + seq % NR_WINDOW
+}
+
+fn nr_prepare(s: ref nr_slot, seq: i32, count: i32, size: i32) {
+    let capacity = count * NET_FRAGMENT
+    if count == 1 && size <= 128 { capacity = 128 }
+    if s.data.len < capacity { s.data = [u8](capacity) }
+    s.seq = seq
+    s.bits = 0
+    s.flight = 0
+    s.retry = 0
+    s.count = count
+    s.size = 0
+}
+
+// Send backpressure is explicit. A reliable stream never overtakes an
+// unacknowledged message by a full receive window.
+fn nr_writable(l: ref nr_link, mode: i32) bool {
+    if mode < 0 || mode > NET_LATEST || l.next[mode] >= 2147483646 { return false }
+    if mode == NET_LATEST {
+        let last = ref l.tx[nr_index(mode, l.next[mode] - 1)]
+        return (last.seq > 0 && last.flight == 0 && last.bits == 0) || l.tx[nr_index(mode, l.next[mode])].seq == 0
+    }
+    let seq = l.next[mode]
+    if l.tx[nr_index(mode, seq)].seq > 0 { return false }
+    if mode == NET_UNRELIABLE { return true }
+    for i in 0 to NR_WINDOW {
+        let old = l.tx[mode * NR_WINDOW + i].seq
+        if old > 0 && seq - old >= NR_WINDOW { return false }
+    }
+    return true
+}
+
+fn nr_queue(l: ref nr_link, mode: i32, data: [u8], size: i32) bool {
+    if size <= 0 || size > data.len || size > NET_MAX_MESSAGE || !nr_writable(l, mode) { return false }
+    let seq = l.next[mode]
+    if mode == NET_LATEST {
+        // Replace unsent state. Already sent fragments still consume
+        // congestion credit until their ACK or timeout arrives.
+        let last = ref l.tx[nr_index(mode, seq - 1)]
+        if last.seq > 0 {
+            if last.flight == 0 && last.bits == 0 {
+                seq -= 1
+            } else {
+                last.bits = (1 << last.count) - 1 - last.flight
+                if last.flight == 0 { last.seq = 0 }
+            }
+        }
+    }
+    let s = ref l.tx[nr_index(mode, seq)]
+    nr_prepare(s, seq, (size + NET_FRAGMENT - 1) / NET_FRAGMENT, size)
+    if s.sent.len == 0 { s.sent = [i64](16) }
+    net_move(s.data, 0, data, 0, size)
+    s.size = size
+    l.next[mode] = seq + 1
+    return true
+}
+
+fn nr_sample(l: ref nr_link, ms: i32) {
+    if ms < 0 || ms > 30000 { return }
+    if l.rtt == 0 {
+        l.rtt = ms
+        l.deviation = ms / 2
+    } else {
+        let delta = ms - l.rtt
+        if delta < 0 { delta = 0 - delta }
+        l.deviation = (3 * l.deviation + delta) / 4
+        l.rtt = (7 * l.rtt + ms + 4) / 8
+    }
+    if l.rtt < 1 { l.rtt = 1 }
+    // Reserve time for two frame polls even on a stable high-latency link.
+    let margin = l.deviation * 4
+    if margin < 60 { margin = 60 }
+    l.rto = l.rtt + margin
+    if l.rto < 80 { l.rto = 80 }
+    if l.rto > 3000 { l.rto = 3000 }
+}
+
+fn nr_result(l: ref nr_link, now: i64, lost: bool) {
+    l.samples += 1
+    if lost {
+        l.lost += 1
+        if now >= l.cut {
+            l.window = l.window / 2
+            if l.window < 2 { l.window = 2 }
+            l.credit = 0
+            l.cut = now + (l.rto as i64)
+            l.rto *= 2
+            if l.rto > 3000 { l.rto = 3000 }
+        }
+    } else {
+        l.credit += 1
+        if l.credit >= l.window && l.window < 48 {
+            l.window += 1
+            l.credit = 0
+        }
+    }
+    l.loss = l.lost * 1000 / l.samples
+    if l.samples >= 256 {
+        l.samples = 128
+        l.lost = l.lost / 2
+    }
+}
+
+fn nr_ack(l: ref nr_link, b: [u8], now: i64) {
+    let mode = b[22] as i32
+    let part = b[23] as i32
+    let seq = nw_get(b, 25)
+    if mode > NET_LATEST || seq < 1 { return }
+    let s = ref l.tx[nr_index(mode, seq)]
+    if s.seq != seq || part >= s.count || (s.flight & (1 << part)) == 0 { return }
+    let bit = 1 << part
+    s.flight -= bit
+    s.bits |= bit
+    l.inflight -= 1
+    if (s.retry & bit) == 0 { nr_sample(l, (now - s.sent[part]) as i32) }
+    nr_result(l, now, false)
+    if s.bits == (1 << s.count) - 1 { s.seq = 0 }
+}
+
+// Timeouts release flight credit before testing the smaller congestion
+// window. Never retransmit ephemeral traffic or take RTT from a retry.
+fn nr_timeouts(l: ref nr_link, now: i64) {
+    if l.inflight == 0 { return }
+    let timeout = l.rto as i64
+    for i in 0 to NR_SLOTS {
+        let s = ref l.tx[i]
+        if s.seq == 0 || s.flight == 0 { continue }
+        for j in 0 to s.count {
+            let bit = 1 << j
+            if (s.flight & bit) == 0 || now - s.sent[j] < timeout { continue }
+            s.flight -= bit
+            l.inflight -= 1
+            nr_result(l, now, true)
+            if i >= NET_UNRELIABLE * NR_WINDOW { s.bits |= bit }
+            s.retry |= bit
+        }
+        if s.bits == (1 << s.count) - 1 { s.seq = 0 }
+    }
+}
+
+fn nr_emit(l: ref nr_link, b: [u8], now: i64) i32 {
+    if l.inflight >= l.window { return 0 }
+    for i in 0 to NR_SLOTS {
+        let index = (l.cursor + i) % NR_SLOTS
+        let s = ref l.tx[index]
+        if s.seq == 0 || (s.bits | s.flight) == (1 << s.count) - 1 { continue }
+        let part = 0
+        loop ((s.bits | s.flight) & (1 << part)) != 0 { part += 1 }
+        let start = part * NET_FRAGMENT
+        let n = s.size - start
+        if n > NET_FRAGMENT { n = NET_FRAGMENT }
+        b[21] = NW_DATA as u8
+        b[22] = (index / NR_WINDOW) as u8
+        b[23] = part as u8
+        b[24] = s.count as u8
+        nw_put(b, 25, s.seq)
+        net_move(b, NW_BODY, s.data, start, n)
+        s.sent[part] = now
+        s.flight |= 1 << part
+        l.inflight += 1
+        l.cursor = (index + 1) % NR_SLOTS
+        return NW_BODY + n
+    }
+    return 0
+}
+
+// Return true only when the fragment was retained or already consumed.
+// A full reliable receive queue withholds ACKs instead of losing messages.
+fn nr_receive(l: ref nr_link, b: [u8], n: i32, now: i64) bool {
+    let mode = b[22] as i32
+    let part = b[23] as i32
+    let count = b[24] as i32
+    let seq = nw_get(b, 25)
+    let size = n - NW_BODY
+    if mode > NET_LATEST || seq < 1 || seq >= 2147483646 || part >= count || count > 16 { return false }
+    if size < 1 || size > NET_FRAGMENT || (part + 1 < count && size != NET_FRAGMENT) { return false }
+    if seq < l.base[mode] { return true }
+    if mode < NET_UNRELIABLE && seq - l.base[mode] >= NR_WINDOW { return false }
+    if mode == NET_LATEST { l.base[mode] = seq }
+    if mode == NET_UNRELIABLE && seq - l.base[mode] >= NR_WINDOW { l.base[mode] = seq - NR_WINDOW + 1 }
+    let index = nr_index(mode, seq)
+    if mode == NET_LATEST { index = NET_LATEST * NR_WINDOW }
+    let s = ref l.rx[index]
+    if s.seq != seq { nr_prepare(s, seq, count, size) }
+    if s.count != count { return false }
+    let bit = 1 << part
+    if (s.bits & bit) != 0 { return true }
+    net_move(s.data, part * NET_FRAGMENT, b, NW_BODY, size)
+    s.bits |= bit
+    s.stamp = now
+    if part + 1 == count { s.size = part * NET_FRAGMENT + size }
+    return true
+}
+
+fn nr_available(l: ref nr_link, now: i64) i32 {
+    for i in 0 to NR_SLOTS {
+        let j = (l.read_cursor + i) % NR_SLOTS
+        let s = ref l.rx[j]
+        if s.seq == 0 || s.size < 0 { continue }
+        let mode = j / NR_WINDOW
+        if mode == NET_ORDERED && s.seq != l.base[mode] { continue }
+        if s.bits == (1 << s.count) - 1 { return j }
+        if mode >= NET_UNRELIABLE && now - s.stamp > 3000 { s.size = -1 }
+    }
+    return -1
+}
+
+fn nr_take(l: ref nr_link, j: i32, data: [u8]) i32 {
+    let s = ref l.rx[j]
+    if s.size > data.len { return 0 - s.size }
+    let n = net_move(data, 0, s.data, 0, s.size)
+    s.size = -1
+    l.read_cursor = (j + 1) % NR_SLOTS
+    let mode = j / NR_WINDOW
+    if mode == NET_ORDERED || mode == NET_LATEST { l.base[mode] = s.seq + 1 }
+    if mode == NET_RELIABLE {
+        loop true {
+            let head = l.base[mode]
+            let h = ref l.rx[nr_index(mode, head)]
+            if h.seq != head || h.size >= 0 { break }
+            l.base[mode] += 1
+        }
+    }
+    return n
+}

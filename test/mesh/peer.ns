@@ -1,0 +1,102 @@
+// Interactive network probe. Build as native or Wasm from the same source.
+use std
+use os
+use net
+use net_mesh
+use net_rudp
+use net_wire
+
+let room = net_room {}
+let output = [u8](4096)
+let input = [u8](NET_MAX_MESSAGE)
+let sent = 0
+let received = 0
+let modes = 0
+let start = 0 as i64
+let last = 0 as i64
+let report = 0 as i64
+let blocked = false
+let last_path = NET_PENDING
+
+fn probe_begin() {
+    let server = os_env("NS_SERVER")
+    if server == "" { server = NET_RELAY_HOST }
+    room = net_room_open("ns.mesh.probe", 1, os_env("NS_CODE"), server, NET_RELAY_PORT)
+    if os_env("NS_CREATE") == "1" { room.hello[61] = 1 as u8 }
+    if room.discovery >= 0 {
+        net_close(room.discovery)
+        room.discovery = -1
+    }
+    blocked = os_env("NS_SWITCH") == "1"
+    room.relay_only = blocked
+    start = net_clock_ms()
+    print(`probe {room.id} {room.code}\n`)
+}
+
+fn probe_send() {
+    if room.now - last < 55 || net_count(ref room) == 0 { return }
+    last = room.now
+    let mode = sent % 4
+    let n = 96
+    if sent % 16 == 1 { n = 2301 }
+    nw_put(output, 0, room.id)
+    nw_put(output, 4, sent)
+    output[n - 1] = 197 as u8
+    if net_post(ref room, 0, mode, output, n) { sent += 1 }
+}
+
+fn probe_read() {
+    loop true {
+        let n = net_receive(ref room, input)
+        if n == 0 { break }
+        assert n == 96 || n == 2301
+        assert nw_get(input, 0) == room.sender
+        assert nw_get(input, 4) % 4 == room.mode
+        assert input[n - 1] == 197
+        modes |= 1 << room.mode
+        received += 1
+    }
+}
+
+fn probe_path() i32 { return room.peers[0].path }
+fn probe_count() i32 { return received }
+fn probe_modes() i32 { return modes }
+fn probe_close() { net_leave(ref room) }
+
+fn frame(time_ms: f64, width: i32, height: i32) {
+    net_poll(ref room)
+    if blocked && room.now - start > 5000 {
+        blocked = false
+        room.relay_only = false
+    }
+    // The browser checks delivery on the final ICE path. Earlier fallback
+    // traffic must not satisfy an assertion about the selected candidate.
+    if net_browser() && last_path != probe_path() {
+        last_path = probe_path()
+        received = 0
+        modes = 0
+    }
+    probe_read()
+    probe_send()
+    if room.now - report >= 1000 {
+        let p = ref room.peers[0]
+        let ms = room.now - start
+        let path = net_path_name(p.path)
+        print(`{ms} status={room.status} path={path} tx={sent} rx={received} modes={modes} relay={p.relay_bytes} rtt={p.link.rtt} loss={p.link.loss}\n`)
+        report = room.now
+    }
+}
+
+fn main() {
+    probe_begin()
+    if net_browser() { return }
+    let fds = [i32](1)
+    let ready = [i32](1)
+    fds[0] = room.fd4
+    loop net_clock_ms() - start < 16000 && room.status >= 0 {
+        frame(0.0, 0, 0)
+        net_wait_read(fds, 1, ready, 8)
+    }
+    probe_close()
+    assert received > 0 && modes == 15
+}

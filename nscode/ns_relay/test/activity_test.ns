@@ -1,0 +1,148 @@
+use std
+use net
+use net_wire
+use os
+
+fn parse_filter(q: ref activity_query, args: str) bool {
+    let request = "GET /v1/activity" + args + " HTTP/1.1"
+    let b = [u8](request.len)
+    nw_text(b, 0, request)
+    return activity_query_read(q, 20000, b, b.len)
+}
+
+fn test_filters() {
+    let q = activity_query {}
+    assert parse_filter(ref q, "")
+    assert q.day == 20000 && q.size == 10 && q.page == 1
+    assert parse_filter(ref q, "?kind=91&room=2147483647&min=1024&day=19971&page=3&size=25&hour=24&order=1&anchor=14")
+    assert q.kind == 91 && q.day == 19971 && q.minimum == 1024 && q.page == 3 && q.size == 25
+    assert q.hour == 24 && q.order == 1 && q.anchor == 14 && q.room == 2147483647
+    let invalid = ["x", "/", "?", "?size=0", "?size=2000000", "?size=10&size=10", "?page=0",
+        "?page=-5", "?day=20001", "?day=19970", "?room=2147483648", "?kind=99",
+        "?foo=1", "?hour=25", "?order=2", "?min=1&", "?min=", "?min=10%20", "?min=00000000000"]
+    for i in 0 to invalid.len {
+        let test = activity_query {}
+        assert !parse_filter(ref test, invalid[i])
+    }
+}
+
+fn includes(text: str, part: str) bool {
+    for i in 0 to text.len - part.len + 1 {
+        if text[i] == part[0] && substr(text, i, part.len) == part { return true }
+    }
+    return false
+}
+
+fn test_paging() {
+    let h = relay_new()
+    let a = ref h.activity
+    a.now = 1728000000
+    a.started = a.now
+    for i in 1 to 26 {
+        a.now += 1
+        activity_add(a, activity_event { kind: ACT_GAME, path: ACT_UDP, room: 99, client: i, bytes: i % 5 * 65537, count: 1 })
+    }
+    let q = activity_query {}
+    assert parse_filter(ref q, "?size=10")
+    let first = activity_json(ref h, ref q)
+    assert q.anchor == 25 && includes(first, `"count":25,"page":1,"pages":3,"size":10,"rows":[[25,9,1,99,25,0,1,0]`)
+    assert includes(first, `[16,9,1,99,16,65537,1,0]]`)
+    activity_summary(a, ACT_LIMIT, 5)
+    q.page = 2
+    let second = activity_json(ref h, ref q)
+    assert includes(second, `"rows":[[15,9,1,99,15,0,1,0]`)
+    q.page = 1
+    q.anchor = 0
+    q.minimum = 65538
+    q.order = 1
+    q.kind = 91
+    q.room = 99
+    q.hour = 1
+    let ranked = activity_json(ref h, ref q)
+    assert includes(ranked, `"count":15,"page":1,"pages":2`)
+    assert includes(ranked, `"rows":[[24,9,1,99,24,262148,1,0],[19,9,1,99,19,262148,1,0]`)
+    q.day -= 1
+    q.page = 12
+    let empty = activity_json(ref h, ref q)
+    assert q.page == 1 && includes(empty, `"rows":[]`)
+}
+
+fn test_rotation() {
+    let h = relay_new()
+    let a = ref h.activity
+    a.now = 1728086399
+    let p = ref h.clients[0]
+    p.started = a.now - 10
+    p.id = 123456
+    p.client_tag = 7
+    p.room_tag = 9
+    p.turn_count = 2
+    p.turn_size = 123
+    p.game_count = 3
+    p.game_size = 456
+    h.control = 3
+    h.dropped = 2
+    a.rejected = 5
+    activity_tick(ref h, a.now + 1)
+    let d = ref a.days[20000 % ACT_DAYS]
+    assert d.total == 5 && d.hours[46] == 456 && d.hours[47] == 123
+    assert d.rows[0].client == 7 && d.rows[0].room == 9 && d.rows[0].time == 86399
+    assert d.rows[0].seconds == 10 && d.rows[0].count == 3 && d.rows[1].path == ACT_ICE
+    assert p.turn_count == 0 && p.game_size == 0 && a.rejected == 0
+    activity_close_bucket(ref h)
+    assert d.total == 5
+    activity_summary(a, ACT_START, 1)
+    assert a.days[20001 % ACT_DAYS].total == 1
+    activity_tick(ref h, a.now + 29 * 86400)
+    assert a.days[20000 % ACT_DAYS].day == 0 && a.days[20001 % ACT_DAYS].total == 1
+    activity_summary(a, ACT_START, 1)
+    assert d.day == 20030 && d.total == 1 && d.rows[0].kind == ACT_START
+    assert d.hours[46] == 0 && d.hours[47] == 0
+}
+
+fn test_archive() {
+    let a = activity_init(1728000000)
+    let b = [u8](ARCHIVE_CAPACITY)
+    let pos = archive_write(b, 0, 5000000000 as i64)
+    let at = 0
+    assert archive_read(b, pos, ref at) == 5000000000 as i64
+    for i in 0 to 9 { b[i] = 128 as u8 }
+    at = 0
+    assert archive_read(b, 9, ref at) == -1
+    for i in 0 to ACT_ROWS + 12 {
+        a.now += 1
+        activity_add(ref a, activity_event { kind: ACT_GAME, path: ACT_WEB, client: i,
+            room: 2147483647, bytes: 1000000, count: 1234, seconds: i })
+    }
+    let d = ref a.days[20000 % ACT_DAYS]
+    assert d.total == ACT_ROWS + 12 && activity_count(d) == ACT_ROWS
+    let n = archive_pack(d, b)
+    assert n > 0 && n < ACT_ROWS * 24
+    let decoded = activity_day {}
+    assert archive_unpack(ref decoded, b, n)
+    assert decoded.day == 20000 && decoded.total == ACT_ROWS + 12
+    assert decoded.rows[0].client == ACT_ROWS && decoded.rows[11].seconds == ACT_ROWS + 11
+    assert decoded.rows[12].room == 2147483647 && decoded.rows[12].time == 13
+    assert decoded.hours[0] == 3599 as i64 * 1000000 && decoded.hours[2] == 509000000
+    b[20] ^= 16 as u8
+    assert !archive_unpack(ref decoded, b, n)
+    assert !archive_unpack(ref decoded, b, n - 1)
+    assert !archive_unpack(ref decoded, b, 0)
+    assert !archive_unpack(ref decoded, b, b.len + 1)
+    a.dir = "test"
+    a.packed = b
+    assert archive_poll(ref a, 1) && !d.dirty
+    print("Simulating an archive write failure and retry\n")
+    assert !archive_poll(ref a, 0) && a.failed && d.dirty
+    a.now += 30
+    assert archive_poll(ref a, 1)
+    activity_summary(ref a, ACT_START, 1)
+    assert !archive_poll(ref a, 1) && !a.failed && d.dirty
+}
+
+fn main() {
+    test_filters()
+    test_paging()
+    test_rotation()
+    test_archive()
+}

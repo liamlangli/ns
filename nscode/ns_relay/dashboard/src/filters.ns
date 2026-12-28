@@ -1,0 +1,83 @@
+fn event_menu() str {
+    let result = options(kind_groups)
+    for i in 1 to event_titles.len { result += "\n" + event_titles[i] }
+    return result
+}
+
+fn export_button(x: f64, y: f64, w: f64) {
+    let snapshot = ref buffers[front]
+    let enabled = request == 0 && failure == 0 && snapshot.used > 0
+    let clicked = web_page_control("export", "导出本页 CSV", "", -1, enabled, x, y, w, BUTTON_H)
+    let ink = control_face("export", x, y, w, enabled)
+    let center = x + w * 0.5
+    icon(UI_ICON_DOWNLOAD, center - 29.0, y + 16.0, 17.0, ink)
+    label(center - 15.0, y + 16.0, "导出本页", 13.0, ink, 0)
+    if clicked >= 0 { export_page() }
+}
+
+fn remove_filter(id: str, title: str, x: f64, y: f64, w: f64) bool {
+    let selected = web_page_control(id, "取消筛选 " + title, "", -1, true, x, y, w, BUTTON_H)
+    let ink = control_face(id, x, y, w, true)
+    label(x + 10.0, y + 16.0, title, 12.0, ink, 0)
+    icon(UI_ICON_X, x + w - 15.0, y + 16.0, 14.0, ink)
+    return selected >= 0
+}
+
+fn filter_chips(top: f64) f64 {
+    let x = margin
+    let y = top
+    if selection.hour > 0 {
+        let title = pad(selection.hour - 1) + ":00 – " + pad(selection.hour) + ":00"
+        if remove_filter("hourFilter", title, x, y, 128.0) { change_filter("hour", 0) }
+        x += 136.0
+    }
+    if selection.room > 0 {
+        if remove_filter("roomFilter", "房间 " + tag(selection.room), x, y, 119.0) { change_filter("room", 0) }
+        x += 127.0
+    }
+    if filtered() || selection.order != 0 {
+        if x + 74.0 > edge {
+            x = margin
+            y += 40.0
+        }
+        if button("reset", "清除筛选", -1, x, y, 74.0, true) { change_filter("reset", 0) }
+        return y + 42.0
+    }
+    return y
+}
+
+fn filter_controls(top: f64) f64 {
+    let snapshot = ref buffers[front]
+    let y = top + 20.0
+    let a = 124.0 as f64
+    let b = 96.0 as f64
+    let c = 122.0 as f64
+    let d = 98.0 as f64
+    if compact {
+        a = floor((span - 8.0) * 0.5)
+        b = span - 8.0 - a
+        c = a
+        d = b
+    }
+    let k = selection.kind
+    let m = selection.minimum
+    let o = selection.order
+    picker("kind", "事件类型", event_menu(), kind_title(k), k, margin, y, a, true)
+    picker("min", "流量下限", options(minimum_titles), minimum_titles[m], m, margin + a + 8.0, y, b, true)
+    let x = margin + a + b + 16.0
+    if compact {
+        y += 40.0
+        x = margin
+    }
+    picker("order", "记录排序", options(order_titles), order_titles[o], o, x, y, c, true)
+    export_button(edge - d, y, d)
+    y = filter_chips(y + 12.0 + BUTTON_H)
+    let entry = ref snapshot.days[snapshot.days[0].day - snapshot.day]
+    if entry.total > snapshot.limit {
+        let text = "当日共 " + grouped(entry.total as i64) + " 条，仅保留最新 " +
+            grouped(snapshot.limit as i64) + " 条明细。小时流量含全部记录。"
+        web_page_text("warning", text, 3)
+        y += ui_draw_text_wrapped(canvas, margin, y - scroll, span, text, 12.0, MUTED, 0) + 12.0
+    }
+    return y
+}

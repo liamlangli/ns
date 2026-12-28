@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>ns_relay · 中继服务监控</title>
+  <link rel="icon" href="./{{favicon}}" type="image/svg+xml">
+  <link rel="stylesheet" href="./assets/page.css">
+  <script type="module" src="./ns-wasm.js"></script>
+</head>
+<body>
+  <canvas id="ns-canvas" inert aria-hidden="true" data-ns-wasm="./{{wasm}}" data-ns-reload="false"></canvas>
+  <main id="ns-page" aria-label="中继服务监控"></main>
+  <p id="ns-loading" role="status" data-error="无法加载面板，请检查网络和浏览器的 WebAssembly 支持后刷新。">正在加载中继服务面板…</p>
+  <noscript>请启用 JavaScript 和 WebAssembly 查看中继服务面板。</noscript>
+</body>
+</html>

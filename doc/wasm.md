@@ -198,15 +198,52 @@ lexicographic comparison, checked arrays, plain structs, `ref` (lowered to
 browser `gpu`, canvas-backed `view` (including WebXR `view_immersive_*` and
 `view_hand*`), `ui`, and browser subsets of `os` (portable subset), `io`
 (preloaded images and GLB), `audio` (Web Audio), `compress` (gzip/zlib),
-and `net` (see
-`lib/wasm/README.md`). Arrays use a wasm32 descriptor containing data, length,
+`net`, `http` (the four `http_fetch_*` calls), `web` and the pure Nanoscript
+`json` module. See the [browser middleware](../lib/wasm/README.md).
+Arrays use a wasm32 descriptor containing data, length,
 and capacity; plain structs use compiler-resolved field offsets in linear
 memory. Unsupported dynamic or host-only operations produce source-located
 build diagnostics; in particular arbitrary `any`, unions, task/async, closures,
-dicts/sets, and the `http`, `desktop`,
-`archive`, and `json` modules are not browser features. The browser event loop
+dicts/sets, HTTP listeners, `desktop` and `archive` are not browser features.
+The browser event loop
 remains owned by the generated shell, so `view_run` is nonblocking and the
 exported `frame` function is the frame callback.
+
+## Browser pages
+
+`use http` exposes the [asynchronous text client](../lib/http.ns). Start
+with `http_fetch_start("GET", "/v1/activity", "", "", 8000)`. Arguments
+are method, URL, newline-separated header lines, body and timeout in
+milliseconds. A positive result identifies a request. Poll
+`http_fetch_status(handle)` from `frame`. Zero means pending, a positive
+value is the HTTP status, -1 indicates a network error or timeout and -2
+indicates an unknown handle. Read the UTF-8 text with
+`http_fetch_body(handle)`. Always call `http_fetch_release(handle)` after
+reading or when cancelling. Browser origin and content policies apply.
+
+For a scrollable `ui` page, `use web` adds [browser bindings](../lib/web.ns).
+The [relay shell](../nscode/ns_relay/dashboard/index.html) loads only
+`ns-wasm.js`. Its canvas names the compiled module with
+`data-ns-wasm="./{{wasm}}"`. The optional `data-ns-reload="false"` disables
+the loopback reload socket when a separate development server owns the port.
+Custom shells that call `boot()` themselves should omit `data-ns-wasm`.
+
+- Keep the canvas fixed to the viewport. Use a relatively positioned
+  `#ns-page` for the document. Check `web_page_changed()`, the scroll offset
+  from `web_page_top()`, viewport size and application changes before drawing.
+  `web_page_visible()` reports whether the document is visible.
+- Call `web_page_begin()` on a repaint. Place each `web_page_control` in
+  document coordinates using a stable ID. Draw its `ui` counterpart at
+  the same position minus the scroll offset. A newline-delimited list of
+  choices creates a native select. An empty list creates a button. The
+  result is -1 for no event, 0 for a click or the new zero-based index.
+  Use `web_page_focus(id)` to paint keyboard focus.
+- Mirror headings, summaries and status with `web_page_text`. Finish with
+  `web_page_end(height, -1.0)` to preserve the scroll position or pass a
+  nonnegative destination. Unused controls are removed at that point.
+- `web_download_text(filename, mime, text)` starts a browser download.
+  The app supplies all file contents. For an example, see the dashboard's
+  [CSV formatter](../nscode/ns_relay/dashboard/src/format.ns).
 
 ## WebXR
 

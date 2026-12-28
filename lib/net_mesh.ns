@@ -1,0 +1,610 @@
+mod net_mesh
+
+use std
+use net
+use net_wire
+use net_rudp
+
+lit NET_RELAY_HOST = "relay.liamlangli.com"
+lit NET_RELAY_PORT = 3478
+lit NET_DISCOVERY_PORT = 41862
+lit NET_PENDING = 0
+lit NET_UDP4 = 1
+lit NET_UDP6 = 2
+lit NET_WEBRTC = 3
+lit NET_RELAY = 4
+lit NET_TURN = 5
+lit NET_CONNECTING = 0
+lit NET_ONLINE = 1
+lit NET_RECONNECTING = 2
+lit NET_INVALID = -1
+lit NET_FULL = -2
+lit NET_MISSING = -3
+lit NET_IO_ERROR = -4
+lit NET_CLOSED = -5
+
+struct net_peer {
+    id: i32,
+    generation: i32,
+    resume_id: i32,
+    path: i32,
+    browser: bool,
+    candidate: [u8],
+    direct: [u8],
+    first: i64,
+    seen: i64,
+    verified: i64,
+    probe: i64,
+    ping: i64,
+    challenge: i32,
+    rx_bytes: i64,
+    tx_bytes: i64,
+    relay_bytes: i64,
+    bandwidth: i32,
+    meter: i64,
+    sampled: i64,
+    link: nr_link
+}
+
+struct net_room {
+    code: str,
+    id: i32,
+    generation: i32,
+    status: i32,
+    sender: i32,
+    mode: i32,
+    peers: [net_peer],
+    lan: bool,
+    browser: bool,
+    relay_only: bool,
+    fd4: i32,
+    fd6: i32,
+    discovery: i32,
+    rtc: i32,
+    server: [u8],
+    broadcast: [u8],
+    loopback: [u8],
+    from: [u8],
+    hello: [u8],
+    token: [u8],
+    rx: [u8],
+    tx: [u8],
+    keys: nw_keys,
+    now: i64,
+    start: i64,
+    confirmed: i64,
+    heartbeat: i64,
+    beacon: i64,
+    cursor: i32
+}
+
+// A small snapshot for game UI. Slots stay stable across path changes.
+struct net_stats {
+    id: i32,
+    path: i32,
+    rtt_ms: i32,
+    loss_per_mille: i32,
+    bytes_per_second: i32,
+    sent: i64,
+    received: i64,
+    relayed: i64
+}
+
+fn net_peer_at(r: ref net_room, slot: i32) net_stats {
+    if slot < 0 || slot >= r.peers.len || r.peers[slot].id <= 0 { return net_stats {} }
+    let p = ref r.peers[slot]
+    return net_stats { p.id, p.path, p.link.rtt, p.link.loss, p.bandwidth, p.tx_bytes, p.rx_bytes, p.relay_bytes }
+}
+
+fn net_path_name(path: i32) str {
+    if path == NET_UDP4 { return "UDP4" }
+    if path == NET_UDP6 { return "UDP6" }
+    if path == NET_WEBRTC { return "RTC" }
+    if path == NET_RELAY { return "RELAY" }
+    if path == NET_TURN { return "TURN" }
+    return "WAIT"
+}
+
+fn nm_ipv4(addr: [u8]) bool {
+    return nw_get(addr, 0) == 0 && nw_get(addr, 4) == 0 && nw_get(addr, 8) == 65535
+}
+
+fn nm_udp(r: ref net_room, addr: [u8], b: [u8], n: i32) i32 {
+    let fd = r.fd6
+    if nm_ipv4(addr) { fd = r.fd4 }
+    if fd < 0 { return -1 }
+    return net_datagram_send(fd, addr, b, n)
+}
+
+fn nm_server(r: ref net_room, b: [u8], n: i32) i32 {
+    if r.lan { return -1 }
+    if r.browser { return net_rtc_send(r.rtc, 0, b, n, false) }
+    return nm_udp(r, r.server, b, n)
+}
+
+fn nm_release(r: ref net_room) {
+    if r.fd4 >= 0 { net_close(r.fd4) }
+    if r.fd6 >= 0 { net_close(r.fd6) }
+    if r.discovery >= 0 { net_close(r.discovery) }
+    if r.rtc > 0 { net_rtc_close(r.rtc) }
+    r.fd4 = -1
+    r.fd6 = -1
+    r.discovery = -1
+    r.rtc = 0
+}
+
+fn nm_native(r: ref net_room, scope: str, server: str, port: i32) bool {
+    if !nw_derive(ref r.keys, scope) { return false }
+    r.fd4 = net_datagram_open(0, 4, false)
+    r.fd6 = net_datagram_open(0, 6, false)
+    if r.fd4 < 0 && r.fd6 < 0 { return false }
+    if !r.lan {
+        let family = net_endpoint(server, port, 0, r.server)
+        if family < 0 || (family == 6 && r.fd6 < 0) || (family == 4 && r.fd4 < 0) { return false }
+        net_move(r.hello, 5, r.keys.tag, 0, 24)
+    }
+    if r.fd4 >= 0 && net_udp_set_broadcast(r.fd4, true) == 0 {
+        r.discovery = net_datagram_open(NET_DISCOVERY_PORT, 4, true)
+        net_endpoint("255.255.255.255", NET_DISCOVERY_PORT, 4, r.broadcast)
+        net_endpoint("127.255.255.255", NET_DISCOVERY_PORT, 4, r.loopback)
+    }
+    return !r.lan || r.discovery >= 0
+}
+
+// Empty code creates a new invitation. Empty server selects native LAN
+// discovery. For a custom browser deployment use the HTTPS hostname or
+// a ws://localhost:port development origin as server.
+fn net_room_open(game_id: str, version: i32, code: str, server: str, port: i32) net_room {
+    let r = net_room {
+        code: code, status: NET_INVALID, peers: [net_peer](NW_PEERS - 1),
+        fd4: -1, fd6: -1, discovery: -1, browser: net_browser(), lan: server == "",
+        server: [u8](18), broadcast: [u8](18), loopback: [u8](18), from: [u8](18),
+        hello: [u8](64), token: [u8](16), tx: [u8](1200), keys: nw_empty_keys()
+    }
+    r.id = nw_random_id(r.keys.digest)
+    if code == "" {
+        r.code = nw_code()
+        r.hello[61] = 1 as u8
+    }
+    if !nw_valid(game_id, false) || !nw_valid(r.code, true) || version <= 0 || r.id == 0 { return r }
+    if r.browser && r.lan { return r }
+    r.now = net_clock_ms()
+    r.start = r.now
+    r.hello[0] = NW_HELLO as u8
+    nw_put(r.hello, 1, r.id)
+    let scope = `ns1/{game_id}/{version}/{r.code}`
+    r.status = NET_IO_ERROR
+    if r.browser {
+        r.rx = [u8](12288)
+        r.rtc = net_rtc_open(server, scope, port, r.id)
+        if r.rtc <= 0 { return r }
+    } else {
+        r.rx = [u8](1201)
+        if !nm_native(ref r, scope, server, port) {
+            nm_release(ref r)
+            return r
+        }
+    }
+    r.status = NET_CONNECTING
+    if r.lan {
+        r.status = NET_ONLINE
+    }
+    return r
+}
+
+fn net_create(game_id: str) net_room {
+    return net_room_open(game_id, 1, "", NET_RELAY_HOST, NET_RELAY_PORT)
+}
+
+fn net_join(game_id: str, code: str) net_room {
+    if code == "" { return net_room { status: NET_INVALID, fd4: -1, fd6: -1, discovery: -1, peers: [net_peer](0) } }
+    return net_room_open(game_id, 1, code, NET_RELAY_HOST, NET_RELAY_PORT)
+}
+
+fn net_lan(game_id: str, code: str) net_room {
+    return net_room_open(game_id, 1, code, "", 0)
+}
+
+fn net_peer_index(r: ref net_room, id: i32) i32 {
+    if id <= 0 { return -1 }
+    for i in 0 to r.peers.len { if r.peers[i].id == id { return i } }
+    return -1
+}
+
+fn net_count(r: ref net_room) i32 {
+    let count = 0
+    for i in 0 to r.peers.len { if r.peers[i].id > 0 { count += 1 } }
+    return count
+}
+
+fn nm_peer(r: ref net_room, id: i32, browser: bool) i32 {
+    if id <= 0 || id == r.id { return -1 }
+    let index = net_peer_index(r, id)
+    if index >= 0 { return index }
+    // LAN has no membership lease. A temporarily silent player can resume
+    // the old windows while its slot is still free.
+    if r.lan {
+        for i in 0 to r.peers.len {
+            let p = ref r.peers[i]
+            if p.resume_id != id { continue }
+            p.id = id
+            p.resume_id = 0
+            p.seen = r.now
+            p.challenge = 0
+            return i
+        }
+    }
+    for i in 0 to r.peers.len {
+        if r.peers[i].id > 0 { continue }
+        r.peers[i] = net_peer {
+            id: id, browser: browser, candidate: [u8](18), direct: [u8](18),
+            first: r.now, seen: r.now, sampled: r.now, link: nr_new()
+        }
+        return i
+    }
+    return -1
+}
+
+fn nm_forget(r: ref net_room, i: i32) {
+    if r.browser { net_rtc_peer(r.rtc, r.peers[i].id, -1, r.hello) }
+    r.peers[i].id = 0
+    r.peers[i].path = NET_PENDING
+}
+
+fn nm_roster(r: ref net_room, n: i32) {
+    let b = r.rx
+    if n < 22 || nw_get(b, 1) != r.id { return }
+    let count = b[21] as i32
+    if count < 1 || count > NW_PEERS || n != 22 + NW_MEMBER * count { return }
+    let generation = 0
+    for k in 0 to count {
+        let at = 22 + k * NW_MEMBER
+        if nw_get(b, at) == r.id { generation = nw_get(b, at + 23) }
+    }
+    if generation <= 0 { return }
+    // After lease expiry both sides begin fresh reliable windows. NAT
+    // rebinding with the same credential preserves every outstanding ACK.
+    if r.confirmed > 0 && !net_equal(r.token, 0, b, 5, 16) {
+        for i in 0 to r.peers.len { if r.peers[i].id > 0 { nm_forget(r, i) } }
+    }
+    net_move(r.hello, 45, b, 5, 16)
+    net_move(r.token, 0, b, 5, 16)
+    r.generation = generation
+    r.hello[61] = 1 as u8
+    r.status = NET_ONLINE
+    r.confirmed = r.now
+    r.heartbeat = r.now + 5000
+    for i in 0 to r.peers.len {
+        let p = ref r.peers[i]
+        if p.id == 0 { continue }
+        let found = false
+        for k in 0 to count {
+            let at = 22 + k * NW_MEMBER
+            if nw_get(b, at) == p.id && nw_get(b, at + 23) == p.generation { found = true }
+        }
+        if !found { nm_forget(r, i) }
+    }
+    for k in 0 to count {
+        let at = 22 + k * NW_MEMBER
+        let id = nw_get(b, at)
+        let browser = b[at + 4] == 1
+        let i = nm_peer(r, id, browser)
+        if i < 0 { continue }
+        let p = ref r.peers[i]
+        p.generation = nw_get(b, at + 23)
+        if !net_equal(p.candidate, 0, b, at + 5, 18) {
+            net_move(p.candidate, 0, b, at + 5, 18)
+            p.probe = 0
+            if !browser && !r.browser { p.path = NET_PENDING }
+        }
+        if r.browser && browser && !r.relay_only { net_rtc_peer(r.rtc, id, 1, r.hello) }
+        if r.relay_only || r.browser != browser { p.path = NET_RELAY }
+    }
+}
+
+fn nm_control(r: ref net_room, n: i32) {
+    let op = r.rx[0] as i32
+    if op == NW_SIGNAL && r.browser && n > 9 && !r.relay_only {
+        let id = nw_get(r.rx, 1)
+        if net_peer_index(r, id) >= 0 { net_rtc_peer(r.rtc, id, n, r.rx) }
+        return
+    }
+    if n < 5 || nw_get(r.rx, 1) != r.id { return }
+    if op == NW_CHALLENGE && n == 21 {
+        net_move(r.hello, 29, r.rx, 5, 16)
+        r.heartbeat = 0
+    }
+    if op == NW_ROSTER { nm_roster(r, n) }
+    if op == NW_ERROR && n == 6 {
+        if r.rx[5] == 2 { r.status = NET_FULL }
+        if r.rx[5] == 1 && r.now - r.start > 4000 { r.status = NET_MISSING }
+    }
+}
+
+fn nm_packet(r: ref net_room, id: i32, kind: i32) {
+    r.tx[0] = NW_GAME as u8
+    nw_put(r.tx, 1, r.id)
+    nw_put(r.tx, 5, id)
+    r.tx[21] = kind as u8
+    nw_put(r.tx, 22, 0)
+    nw_put(r.tx, 25, 0)
+    nw_put(r.tx, 29, r.now as i32)
+}
+
+fn nm_transmit(r: ref net_room, p: ref net_peer, n: i32, path: i32, addr: [u8]) {
+    if path == NET_PENDING || (r.lan && path == NET_RELAY) { return }
+    let size = n + NW_MAC
+    let sent = -1
+    if r.browser {
+        let id = p.id
+        if path == NET_RELAY { id = 0 }
+        sent = net_rtc_send(r.rtc, id, r.tx, n, true)
+    } else {
+        size = nw_seal(ref r.keys, r.tx, n)
+        if size == 0 { return }
+        if path == NET_RELAY {
+            if net_digest(NET_HMAC256, r.token, 16, r.tx, size, r.keys.digest) != 32 { return }
+            net_move(r.tx, size, r.keys.digest, 0, 16)
+            size += 16
+            sent = nm_server(r, r.tx, size)
+        } else {
+            sent = nm_udp(r, addr, r.tx, size)
+        }
+    }
+    if sent <= 0 { return }
+    p.tx_bytes += size as i64
+    if path == NET_RELAY || path == NET_TURN { p.relay_bytes += size as i64 }
+}
+
+fn nm_beacon(r: ref net_room) {
+    if r.discovery < 0 || r.relay_only || r.now < r.beacon { return }
+    r.beacon = r.now + 1500
+    if !r.lan {
+        let needed = false
+        for i in 0 to r.peers.len {
+            let p = ref r.peers[i]
+            if p.id > 0 && !p.browser && (p.path == NET_RELAY || p.path == NET_PENDING) { needed = true }
+        }
+        if !needed { return }
+    }
+    nm_packet(r, 0, NW_BEACON)
+    let size = nw_seal(ref r.keys, r.tx, NW_BODY)
+    if size == 0 { return }
+    nm_udp(r, r.broadcast, r.tx, size)
+    nm_udp(r, r.loopback, r.tx, size)
+}
+
+fn nm_probe(r: ref net_room, p: ref net_peer, addr: [u8]) {
+    if nw_get16(addr, 16) == 0 || r.relay_only { return }
+    nm_packet(r, p.id, NW_PROBE)
+    if p.challenge == 0 { p.challenge = nw_random_id(r.keys.digest) }
+    if p.challenge == 0 { return }
+    nw_put(r.tx, 25, p.challenge)
+    nm_transmit(r, p, NW_BODY, NET_UDP4, addr)
+}
+
+fn nm_game(r: ref net_room, n: i32, relay: bool, discovery: bool) {
+    if n < NW_BODY || n > NW_BODY + NET_FRAGMENT { return }
+    let b = r.rx
+    let kind = b[21] as i32
+    let id = nw_get(b, 1)
+    if id <= 0 || id == r.id || (discovery && kind != NW_BEACON) { return }
+    let index = net_peer_index(r, id)
+    if kind == NW_BEACON && discovery && !r.relay_only {
+        if r.lan { index = nm_peer(r, id, false) }
+        if index < 0 { return }
+        let peer = ref r.peers[index]
+        if peer.path == NET_PENDING || peer.path == NET_RELAY {
+            if r.lan { net_move(peer.candidate, 0, r.from, 0, 18) }
+            nm_probe(r, peer, r.from)
+        }
+        return
+    }
+    if nw_get(b, 5) != r.id || index < 0 { return }
+    let p = ref r.peers[index]
+    if !relay && r.relay_only { return }
+    // Data and ACKs carry the pair's generation instead of a timestamp.
+    // Old datagrams cannot acknowledge a new window after lease expiry.
+    if (kind == NW_ACK || kind == NW_DATA) && nw_get(b, 29) != (r.generation ^ p.generation) { return }
+    let path = NET_RELAY
+    if !relay {
+        path = NET_UDP6
+        if nm_ipv4(r.from) { path = NET_UDP4 }
+        if r.browser { path = NET_WEBRTC }
+        if r.browser && p.path == NET_TURN { path = NET_TURN }
+    }
+    p.rx_bytes += (n + NW_MAC) as i64
+    p.seen = r.now
+    if kind == NW_PROBE && !relay && !r.browser {
+        nm_packet(r, id, NW_REPLY)
+        net_move(r.tx, 25, b, 25, 8)
+        nm_transmit(r, p, NW_BODY, path, r.from)
+        return
+    }
+    if kind == NW_REPLY && !relay && !r.browser {
+        if p.challenge == 0 || p.challenge != nw_get(b, 25) { return }
+        p.challenge = 0
+        p.verified = r.now
+        p.path = path
+        net_move(p.direct, 0, r.from, 0, 18)
+        nr_sample(ref p.link, (r.now as i32) - nw_get(b, 29))
+        return
+    }
+    if kind == NW_ACK { nr_ack(ref p.link, b, r.now) }
+    if kind == NW_PONG { nr_sample(ref p.link, (r.now as i32) - nw_get(b, 29)) }
+    if kind == NW_GOODBYE && r.lan { nm_forget(r, index) }
+    if kind == NW_PING || (kind == NW_DATA && nr_receive(ref p.link, b, n, r.now)) {
+        nm_packet(r, id, NW_ACK)
+        if kind == NW_PING { r.tx[21] = NW_PONG as u8 }
+        net_move(r.tx, 22, b, 22, 11)
+        if relay && p.path > 0 { path = p.path }
+        if relay { nm_transmit(r, p, NW_BODY, path, p.direct) } else { nm_transmit(r, p, NW_BODY, path, r.from) }
+    }
+}
+
+fn nm_read(r: ref net_room, fd: i32, discovery: bool) {
+    if fd < 0 { return }
+    for i in 0 to 96 {
+        let n = 0
+        let relay = false
+        if r.browser {
+            n = net_rtc_recv(fd, r.rx, r.rx.len)
+            if n < 0 {
+                n = 0 - n
+                relay = true
+            }
+        } else {
+            n = net_datagram_recv(fd, r.from, r.rx, 1201)
+            relay = !r.lan && net_equal(r.server, 0, r.from, 0, 18)
+        }
+        if n <= 0 { break }
+        if (r.rx[0] as i32) == NW_GAME {
+            if !r.browser { n = nw_open(ref r.keys, r.rx, n) }
+            if n > 0 { nm_game(r, n, relay, discovery) }
+        } else if relay { nm_control(r, n) }
+    }
+}
+
+fn nm_path(r: ref net_room, p: ref net_peer) {
+    if r.relay_only { p.path = NET_RELAY } else if r.browser && p.browser {
+        let path = net_rtc_peer(r.rtc, p.id, 0, r.hello)
+        if path == NET_WEBRTC || path == NET_TURN { p.path = path } else if r.now - p.first >= 2000 { p.path = NET_RELAY }
+    } else if !p.browser && !r.browser {
+        if (p.path == NET_UDP4 || p.path == NET_UDP6) && r.now - p.verified > 3500 {
+            p.path = NET_PENDING
+        }
+        if p.path == NET_PENDING && !r.lan && r.now - p.first >= 800 { p.path = NET_RELAY }
+        if r.now >= p.probe {
+            if p.path == NET_UDP4 || p.path == NET_UDP6 {
+                nm_probe(r, p, p.direct)
+                p.probe = r.now + 1000
+            } else {
+                nm_probe(r, p, p.candidate)
+                p.probe = r.now + 200
+                if r.now - p.first > 2500 { p.probe = r.now + 2000 }
+            }
+        }
+    }
+}
+
+fn nm_tick(r: ref net_room, p: ref net_peer) {
+    nm_path(r, p)
+    if p.path == NET_PENDING { return }
+    if r.now - p.sampled >= 1000 {
+        let total = p.tx_bytes + p.rx_bytes
+        p.bandwidth = ((total - p.meter) * 1000 / (r.now - p.sampled)) as i32
+        p.meter = total
+        p.sampled = r.now
+    }
+    if r.now >= p.ping && p.path >= NET_WEBRTC {
+        nm_packet(r, p.id, NW_PING)
+        nm_transmit(r, p, NW_BODY, p.path, p.direct)
+        p.ping = r.now + 1800
+    }
+    nr_timeouts(ref p.link, r.now)
+    for i in 0 to 12 {
+        let n = nr_emit(ref p.link, r.tx, r.now)
+        if n <= 0 { break }
+        r.tx[0] = NW_GAME as u8
+        nw_put(r.tx, 1, r.id)
+        nw_put(r.tx, 5, p.id)
+        nw_put(r.tx, 29, r.generation ^ p.generation)
+        nm_transmit(r, p, n, p.path, p.direct)
+    }
+}
+
+fn nm_heartbeat(r: ref net_room) {
+    if r.lan { return }
+    if r.browser {
+        let state = net_rtc_ready(r.rtc, r.hello)
+        if state < 0 { r.status = NET_IO_ERROR }
+        if state == 0 && r.status == NET_ONLINE { r.status = NET_RECONNECTING }
+        if state <= 0 { return }
+    }
+    if r.now < r.heartbeat { return }
+    if r.status == NET_ONLINE && r.now - r.confirmed > 9500 { r.status = NET_RECONNECTING }
+    nm_server(r, r.hello, 64)
+    r.heartbeat = r.now + 850
+}
+
+fn net_poll(r: ref net_room) i32 {
+    if r.status < 0 { return r.status }
+    if r.id == 0 { return NET_INVALID }
+    r.now = net_clock_ms()
+    if r.browser { nm_read(r, r.rtc, false) } else {
+        nm_read(r, r.fd4, false)
+        nm_read(r, r.fd6, false)
+        nm_read(r, r.discovery, true)
+        nm_beacon(r)
+    }
+    if r.status < 0 { return r.status }
+    nm_heartbeat(r)
+    for i in 0 to r.peers.len {
+        let p = ref r.peers[i]
+        if p.id <= 0 { continue }
+        if r.lan && r.now - p.seen > 6500 {
+            p.resume_id = p.id
+            nm_forget(r, i)
+            continue
+        }
+        nm_tick(r, p)
+    }
+    return r.status
+}
+
+// peer=0 broadcasts. Check all destinations before modifying any queue.
+fn net_post(r: ref net_room, peer: i32, mode: i32, data: [u8], size: i32) bool {
+    if r.status < 0 || size < 1 || size > NET_MAX_MESSAGE || size > data.len { return false }
+    let count = 0
+    for i in 0 to r.peers.len {
+        let p = ref r.peers[i]
+        if p.id <= 0 || (peer != 0 && p.id != peer) { continue }
+        if !nr_writable(ref p.link, mode) { return false }
+        count += 1
+    }
+    for i in 0 to r.peers.len {
+        let p = ref r.peers[i]
+        if p.id > 0 && (peer == 0 || p.id == peer) { nr_queue(ref p.link, mode, data, size) }
+    }
+    return count > 0
+}
+
+fn net_receive(r: ref net_room, data: [u8]) i32 {
+    if r.status < 0 { return 0 }
+    for i in 0 to r.peers.len {
+        let k = (r.cursor + i) % r.peers.len
+        let p = ref r.peers[k]
+        if p.id <= 0 { continue }
+        let j = nr_available(ref p.link, r.now)
+        if j < 0 { continue }
+        r.sender = p.id
+        r.mode = j / NR_WINDOW
+        r.cursor = (k + 1) % r.peers.len
+        return nr_take(ref p.link, j, data)
+    }
+    return 0
+}
+
+fn net_leave(r: ref net_room) {
+    if r.status == NET_CLOSED { return }
+    if r.id == 0 {
+        r.status = NET_CLOSED
+        return
+    }
+    if r.lan {
+        for i in 0 to r.peers.len {
+            let p = ref r.peers[i]
+            if p.id <= 0 { continue }
+            nm_packet(r, p.id, NW_GOODBYE)
+            nm_transmit(r, p, NW_BODY, p.path, p.direct)
+        }
+    } else if r.confirmed > 0 {
+        r.tx[0] = NW_LEAVE as u8
+        nw_put(r.tx, 1, r.id)
+        net_move(r.tx, 5, r.hello, 45, 16)
+        nm_server(r, r.tx, 21)
+    }
+    nm_release(r)
+    for i in 0 to r.peers.len { r.peers[i].id = 0 }
+    r.status = NET_CLOSED
+}

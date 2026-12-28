@@ -1,0 +1,317 @@
+// RFC 8489 binding and RFC 8656 TURN/UDP. The public service accepts
+// relay-to-relay candidate pairs only. A logical port indexes a live,
+// authenticated allocation, never a destination supplied to sendto.
+struct turn_request {
+    op: i32,
+    user: i32,
+    realm: i32,
+    nonce: i32,
+    mac: i32,
+    channel: i32,
+    peer: i32,
+    data: i32,
+    size: i32,
+    udp: bool,
+    delete: bool
+}
+
+fn turn_crc(b: [u8], n: i32) i32 {
+    let crc = 0xffffffffu
+    for i in 0 to n {
+        crc = crc ^ (b[i] as u32)
+        for j in 0 to 8 {
+            let low = crc & 1u
+            crc = crc >> 1u
+            if low != 0u { crc = crc ^ 0xedb88320u }
+        }
+    }
+    return (crc ^ 0xffffffffu ^ 0x5354554eu) as i32
+}
+
+fn turn_parse(b: [u8], n: i32, r: ref turn_request) bool {
+    if n < 20 || n % 4 != 0 || nw_get16(b, 2) != n - 20 || nw_get(b, 4) != TURN_MAGIC { return false }
+    r.op = nw_get16(b, 0)
+    let i = 20
+    loop i < n {
+        let kind = nw_get16(b, i)
+        let len = nw_get16(b, i + 2)
+        let p = i + 4
+        if p + len > n || (r.mac != 0 && kind != 32808) { return false }
+        if kind == 6 && len == 8 { r.user = p }
+        if kind == 20 && len == 2 { r.realm = p }
+        if kind == 21 && len == 32 { r.nonce = p }
+        if kind == 8 {
+            if len != 20 { return false }
+            r.mac = i
+        }
+        if kind == 12 && len == 4 { r.channel = nw_get16(b, p) }
+        if kind == 13 && len == 4 { r.delete = nw_get(b, p) == 0 }
+        if kind == 18 && len == 8 && b[p + 1] == 1 { r.peer = p }
+        if kind == 19 {
+            r.data = p
+            r.size = len
+        }
+        if kind == 25 && len == 4 { r.udp = b[p] == 17 }
+        if kind == 32808 && (len != 4 || p + 4 != n || turn_crc(b, i) != nw_get(b, p)) { return false }
+        i = p + ((len + 3) & -4)
+    }
+    return true
+}
+
+fn turn_attr(b: [u8], i: i32, kind: i32, n: i32) i32 {
+    nw_put16(b, i, kind)
+    nw_put16(b, i + 2, n)
+    let end = i + 4 + n
+    loop end % 4 != 0 {
+        b[end] = 0 as u8
+        end += 1
+    }
+    return end
+}
+
+fn turn_address(b: [u8], i: i32, kind: i32, addr: [u8], port: i32) i32 {
+    let len = 16
+    if nw_get(addr, 0) == 0 && nw_get(addr, 4) == 0 && nw_get(addr, 8) == 65535 { len = 4 }
+    nw_put16(b, i + 4, 2)
+    if len == 4 { nw_put16(b, i + 4, 1) }
+    nw_put16(b, i + 6, port ^ 8466)
+    for j in 0 to len { b[i + 8 + j] = addr[16 - len + j] ^ b[4 + j] }
+    return turn_attr(b, i, kind, len + 4)
+}
+
+fn turn_finish(h: ref relay_state, n: i32, signed: bool) i32 {
+    let b = h.output
+    let end = n
+    if signed {
+        nw_put16(b, 2, end + 4)
+        if net_digest(NET_HMAC1, h.turn_key, 16, b, end, h.digest) != 20 { return 0 }
+        net_move(b, end + 4, h.digest, 0, 20)
+        end = turn_attr(b, end, 8, 20)
+    }
+    nw_put16(b, 2, end - 12)
+    nw_put(b, end + 4, turn_crc(b, end))
+    return turn_attr(b, end, 32808, 4)
+}
+
+fn turn_hex(dst: [u8], start: i32, src: [u8]) {
+    let hex = "0123456789abcdef"
+    for i in 0 to 16 {
+        let v = src[i] as i32
+        dst[start + i * 2] = hex[v >> 4] as u8
+        dst[start + i * 2 + 1] = hex[v & 15] as u8
+    }
+}
+
+fn turn_nonce(h: ref relay_state, epoch: i32) bool {
+    if !relay_mac(h, 0, epoch) { return false }
+    turn_hex(h.cookie, 0, h.digest)
+    return true
+}
+
+fn turn_error(h: ref relay_state, op: i32, code: i32, signed: bool) {
+    let b = h.output
+    nw_put16(b, 0, op | 272)
+    nw_put(b, 24, (code / 100) * 256 + code % 100)
+    let end = turn_attr(b, 20, 9, 4)
+    if code == 401 || code == 438 {
+        nw_text(b, end + 4, "ns")
+        end = turn_attr(b, end, 20, 2)
+        if !turn_nonce(h, (h.now / 600000) as i32) { return }
+        net_move(b, end + 4, h.cookie, 0, 32)
+        end = turn_attr(b, end, 21, 32)
+    }
+    relay_send(h, h.source, 0, b, turn_finish(h, end, signed))
+}
+
+// Browser username is the 8-digit hexadecimal member id. The password
+// is a temporary 128-bit token sent only to this WebSocket over TLS.
+fn turn_auth(h: ref relay_state, r: ref turn_request) i32 {
+    if r.mac == 0 || r.user == 0 || r.realm == 0 || r.nonce == 0 { return -1 }
+    let b = h.input
+    if nw_get16(b, r.realm) != 28275 { return -1 }
+    let id = 0
+    for i in 0 to 8 {
+        let c = b[r.user + i] as i32
+        if c >= 97 && c <= 102 { c -= 39 }
+        if c < 48 || c > 63 { return -1 }
+        id = (id << 4) | (c - 48)
+    }
+    let member = relay_find(h, id)
+    if member < 0 || h.clients[member].web <= 0 || h.clients[member].expires <= h.now { return -3 }
+    let tmp = h.frame
+    net_move(tmp, 0, b, r.user, 8)
+    nw_text(tmp, 8, ":ns:")
+    turn_hex(tmp, 12, h.clients[member].token)
+    if net_digest(NET_MD5, tmp, 0, tmp, 44, h.turn_key) != 16 { return -1 }
+    nw_put16(b, 2, r.mac + 4)
+    if net_digest(NET_HMAC1, h.turn_key, 16, b, r.mac, h.digest) != 20 { return -1 }
+    if !net_equal(h.digest, 0, b, r.mac + 4, 20) { return -1 }
+    let epoch = (h.now / 600000) as i32
+    for i in 0 to 2 {
+        if turn_nonce(h, epoch - i) && net_equal(h.cookie, 0, b, r.nonce, 32) { return member }
+    }
+    return -2
+}
+
+fn turn_lookup(h: ref relay_state) i32 {
+    for i in 0 to TURN_CAP {
+        let a = ref h.allocations[i]
+        if a.owner > 0 && a.expires > h.now && net_equal(a.addr, 0, h.source, 0, 18) { return i }
+    }
+    return -1
+}
+
+fn turn_create(h: ref relay_state, id: i32) i32 {
+    let count = 0
+    let index = -1
+    for i in 0 to TURN_CAP {
+        let a = ref h.allocations[i]
+        if a.owner == id { count += 1 }
+        if a.owner == 0 && index == -1 { index = i }
+    }
+    if count >= 16 || index < 0 { return -1 }
+    let a = ref h.allocations[index]
+    a.owner = id
+    a.expires = h.now + 600000
+    a.permit = 0
+    a.target = -1
+    a.channel = 0
+    a.channel_until = 0
+    net_move(a.addr, 0, h.source, 0, 18)
+    return index
+}
+
+fn turn_target(h: ref relay_state, offset: i32) i32 {
+    if offset == 0 || (nw_get(h.input, offset + 4) ^ TURN_MAGIC) != nw_get(h.public, 12) { return -1 }
+    let i = (nw_get16(h.input, offset + 2) ^ 8466) - TURN_FIRST
+    if i < 0 || i >= TURN_CAP || h.allocations[i].owner <= 0 { return -1 }
+    return i
+}
+
+fn turn_allowed(h: ref relay_state, a: i32, b: i32) bool {
+    if a < 0 || b < 0 || a == b || h.allocations[a].expires <= h.now || h.allocations[b].expires <= h.now { return false }
+    return relay_same(h, relay_find(h, h.allocations[a].owner), relay_find(h, h.allocations[b].owner))
+}
+
+fn turn_data(h: ref relay_state, src: i32, dst: i32, start: i32, n: i32) {
+    if n < 1 || n > 1600 || !turn_allowed(h, src, dst) { return }
+    let a = ref h.allocations[src]
+    let d = ref h.allocations[dst]
+    let member = relay_find(h, a.owner)
+    if h.now >= a.permit || h.now >= d.permit || !relay_budget(h, member, n + 40) { return }
+    let b = h.output
+    let size = 0
+    if d.target == src && d.target_id == a.owner && h.now < d.channel_until {
+        nw_put16(b, 0, d.channel)
+        nw_put16(b, 2, n)
+        net_move(b, 4, h.input, start, n)
+        size = n + 4
+    } else {
+        nw_put16(b, 0, 23)
+        nw_put(b, 4, TURN_MAGIC)
+        if net_random_bytes(h.digest, 12) != 12 { return }
+        net_move(b, 8, h.digest, 0, 12)
+        let at = turn_address(b, 20, 18, h.public, TURN_FIRST + src)
+        net_move(b, at + 4, h.input, start, n)
+        size = turn_finish(h, turn_attr(b, at, 19, n), false)
+    }
+    if relay_send(h, d.addr, 0, b, size) {
+        h.turn_bytes += n as i64
+        h.clients[member].turn_count += 1
+        h.clients[member].turn_size += n
+    }
+}
+
+fn turn_control(h: ref relay_state, r: ref turn_request, existing: i32) {
+    let member = turn_auth(h, r)
+    if member == -2 {
+        turn_error(h, r.op, 438, true)
+        return
+    }
+    if member < 0 {
+        if member == -3 { h.activity.turn_gone += 1 } else if r.mac != 0 { h.activity.rejected += 1 }
+        turn_error(h, r.op, 401, false)
+        return
+    }
+    let id = h.clients[member].id
+    let index = existing
+    if index >= 0 && h.allocations[index].owner != id {
+        turn_error(h, r.op, 441, true)
+        return
+    }
+    let end = 20
+    if r.op == 3 {
+        if !r.udp {
+            turn_error(h, r.op, 442, true)
+            return
+        }
+        if index < 0 { index = turn_create(h, id) }
+        if index < 0 {
+            turn_error(h, r.op, 486, true)
+            return
+        }
+        if existing < 0 { activity_member(ref h.activity, ref h.clients[member], ACT_ALLOCATE, 0, 1) }
+        end = turn_address(h.output, end, 22, h.public, TURN_FIRST + index)
+        end = turn_address(h.output, end, 32, h.source, nw_get16(h.source, 16))
+    }
+    if index < 0 {
+        turn_error(h, r.op, 437, true)
+        return
+    }
+    let a = ref h.allocations[index]
+    if r.op == 3 || r.op == 4 {
+        let lifetime = 600
+        if r.op == 4 && r.delete {
+            lifetime = 0
+            a.owner = 0
+        }
+        a.expires = h.now + (lifetime * 1000) as i64
+        nw_put(h.output, end + 4, lifetime)
+        end = turn_attr(h.output, end, 13, 4)
+    } else {
+        let dst = turn_target(h, r.peer)
+        if !turn_allowed(h, index, dst) {
+            turn_error(h, r.op, 403, true)
+            return
+        }
+        if r.op == 9 {
+            if r.channel < 16384 || r.channel > 32767 {
+                turn_error(h, r.op, 400, true)
+                return
+            }
+            a.channel = r.channel
+            a.target = dst
+            a.target_id = h.allocations[dst].owner
+            a.channel_until = h.now + 600000
+        }
+        a.permit = h.now + 300000
+    }
+    relay_send(h, h.source, 0, h.output, turn_finish(h, end, true))
+}
+
+fn turn_input(h: ref relay_state, n: i32) {
+    let op = nw_get16(h.input, 0)
+    if op >= 16384 && op <= 32767 {
+        let i = turn_lookup(h)
+        if i < 0 { return }
+        let a = ref h.allocations[i]
+        let size = nw_get16(h.input, 2)
+        if a.channel == op && h.now < a.channel_until && size <= n - 4 &&
+            a.target >= 0 && h.allocations[a.target].owner == a.target_id {
+            turn_data(h, i, a.target, 4, size)
+        }
+        return
+    }
+    let r = turn_request {}
+    if !turn_parse(h.input, n, ref r) { return }
+    net_move(h.output, 0, h.input, 0, 20)
+    nw_put16(h.output, 0, op | 256)
+    if op == 1 {
+        let end = turn_address(h.output, 20, 32, h.source, nw_get16(h.source, 16))
+        if relay_send(h, h.source, 0, h.output, turn_finish(h, end, false)) { h.activity.bindings += 1 }
+    } else if op == 22 {
+        turn_data(h, turn_lookup(h), turn_target(h, r.peer), r.data, r.size)
+    } else if op == 3 || op == 4 || op == 8 || op == 9 {
+        turn_control(h, ref r, turn_lookup(h))
+    }
+}

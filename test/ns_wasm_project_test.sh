@@ -243,10 +243,10 @@ assert.match(new TextDecoder().decode(shaderSections[0]), /@vertex/);
 
 const unsupportedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-wasm-unsupported-'));
 fs.writeFileSync(path.join(unsupportedRoot, 'ns.mod'), 'schema = "ns.mod/v2"\nname = "unsupported"\ntype = "app"\ntarget = "wasm"\nsource = "."\nentry = "main.ns"\n');
-fs.writeFileSync(path.join(unsupportedRoot, 'main.ns'), 'use http\nfn main() {}\n');
+fs.writeFileSync(path.join(unsupportedRoot, 'main.ns'), 'use http\nfn main() { http_serve_static(8000, ".") }\n');
 const unsupportedBuild = spawnSync(ns, ['build', unsupportedRoot], { encoding: 'utf8' });
 assert.notStrictEqual(unsupportedBuild.status, 0);
-assert.match(unsupportedBuild.stdout + unsupportedBuild.stderr, /does not support module `http`/);
+assert.match(unsupportedBuild.stdout + unsupportedBuild.stderr, /does not support import `http.http_serve_static`/);
 fs.writeFileSync(path.join(unsupportedRoot, 'main.ns'), 'use os\nfn main() { let t = os_time_us() }\n');
 const unsupportedImport = spawnSync(ns, ['build', unsupportedRoot], { encoding: 'utf8' });
 assert.notStrictEqual(unsupportedImport.status, 0);

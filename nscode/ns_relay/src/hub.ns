@@ -1,0 +1,368 @@
+use std
+use os
+use net
+use http
+use net_wire
+
+lit RELAY_LIMIT = 128
+lit RELAY_WS = 64
+lit RELAY_MTU = 1200
+lit RELAY_SIGNAL = 12000
+lit RELAY_LEASE = 20000
+
+struct relay_member {
+    id: i32,
+    generation: i32,
+    scope: [u8],
+    token: [u8],
+    addr: [u8],
+    web: i32,
+    expires: i64,
+    packets: i32,
+    bytes: i32,
+    joins: i32,
+    room_tag: i32,
+    client_tag: i32,
+    started: i64,
+    game_count: i32,
+    game_size: i32,
+    turn_count: i32,
+    turn_size: i32
+}
+
+struct relay_socket {
+    fd: i32,
+    upgraded: bool,
+    input: [u8],
+    used: i32,
+    frames: i32,
+    expires: i64
+}
+
+struct relay_state {
+    udp: i32,
+    tcp: i32,
+    public: [u8],
+    source: [u8],
+    web: i32,
+    clients: [relay_member],
+    sockets: [relay_socket],
+    allocations: [turn_allocation],
+    secret: [u8],
+    turn_key: [u8],
+    cookie: [u8],
+    digest: [u8],
+    input: [u8],
+    output: [u8],
+    frame: [u8],
+    now: i64,
+    second: i64,
+    rate: i32,
+    bytes: i32,
+    requests: [i32],
+    admissions: [i32],
+    forwarded: i64,
+    turn_bytes: i64,
+    control: i64,
+    dropped: i64,
+    test: bool,
+    activity: activity_log
+}
+
+fn relay_new() relay_state {
+    let h = relay_state {
+        udp: -1, tcp: -1, rate: 262144, public: [u8](18), source: [u8](18),
+        clients: [relay_member](RELAY_LIMIT), sockets: [relay_socket](RELAY_WS + 1),
+        allocations: [turn_allocation](TURN_CAP), requests: [i32](512), admissions: [i32](512),
+        secret: [u8](32), turn_key: [u8](16), cookie: [u8](32), digest: [u8](32),
+        input: [u8](RELAY_SIGNAL + 32), output: [u8](RELAY_SIGNAL + 32),
+        frame: [u8](RELAY_SIGNAL + 64), activity: activity_init(os_time() as i64)
+    }
+    assert net_random_bytes(h.secret, 32) == 32
+    for i in 0 to RELAY_LIMIT {
+        h.clients[i] = relay_member { scope: [u8](24), addr: [u8](18), token: [u8](16) }
+    }
+    for i in 0 to h.sockets.len { h.sockets[i].fd = -1 }
+    for i in 0 to TURN_CAP { h.allocations[i] = turn_new() }
+    return h
+}
+
+fn relay_find(h: ref relay_state, id: i32) i32 {
+    if id <= 0 { return -1 }
+    for i in 0 to RELAY_LIMIT { if h.clients[i].id == id { return i } }
+    return -1
+}
+
+fn relay_same(h: ref relay_state, i: i32, j: i32) bool {
+    return i >= 0 && j >= 0 && i != j && h.clients[i].id > 0 && h.clients[j].id > 0 &&
+        net_equal(h.clients[i].scope, 0, h.clients[j].scope, 0, 24)
+}
+
+fn relay_send(h: ref relay_state, addr: [u8], web: i32, b: [u8], n: i32) bool {
+    if n <= 0 || h.bytes + n > h.rate {
+        h.dropped += 1
+        return false
+    }
+    h.bytes += n
+    if h.test { return true }
+    if web == 0 { return net_datagram_send(h.udp, addr, b, n) == n }
+    return relay_ws_send(h, web, 2, b, n)
+}
+
+fn relay_budget(h: ref relay_state, i: i32, n: i32) bool {
+    let p = ref h.clients[i]
+    p.packets += 1
+    p.bytes += n
+    if p.packets <= 512 && p.bytes <= 65536 { return true }
+    h.dropped += 1
+    return false
+}
+
+// A scoped roster is also the heartbeat response.
+fn relay_roster(h: ref relay_state, i: i32, broadcast: bool) {
+    let b = h.output
+    b[0] = NW_ROSTER as u8
+    let count = 0
+    for j in 0 to RELAY_LIMIT {
+        if j != i && !relay_same(h, i, j) { continue }
+        let p = ref h.clients[j]
+        let at = 22 + count * NW_MEMBER
+        nw_put(b, at, p.id)
+        b[at + 4] = 0 as u8
+        if p.web != 0 { b[at + 4] = 1 as u8 }
+        net_move(b, at + 5, p.addr, 0, 18)
+        nw_put(b, at + 23, p.generation)
+        count += 1
+    }
+    b[21] = count as u8
+    for j in 0 to RELAY_LIMIT {
+        if j != i && (!broadcast || !relay_same(h, i, j)) { continue }
+        let p = ref h.clients[j]
+        nw_put(b, 1, p.id)
+        net_move(b, 5, p.token, 0, 16)
+        if relay_send(h, p.addr, p.web, b, 22 + count * NW_MEMBER) { h.control += 1 }
+    }
+}
+
+fn relay_remove(h: ref relay_state, i: i32) {
+    let p = ref h.clients[i]
+    activity_traffic(ref h.activity, p)
+    let kind = ACT_LEAVE
+    if p.expires <= h.now { kind = ACT_TIMEOUT }
+    activity_member(ref h.activity, p, kind, 0, 1)
+    let next = -1
+    for j in 0 to RELAY_LIMIT {
+        if relay_same(h, i, j) {
+            next = j
+            break
+        }
+    }
+    for j in 0 to TURN_CAP {
+        if h.allocations[j].owner == h.clients[i].id { h.allocations[j].owner = 0 }
+    }
+    h.clients[i].id = 0
+    if next >= 0 { relay_roster(h, next, true) }
+}
+
+fn relay_sweep(h: ref relay_state) {
+    let second = h.now / 1000
+    if second == h.second { return }
+    h.second = second
+    activity_tick(h, os_time() as i64)
+    h.bytes = 0
+    for i in 0 to h.requests.len {
+        h.requests[i] = 0
+        h.admissions[i] = 0
+    }
+    for i in 0 to RELAY_LIMIT {
+        let p = ref h.clients[i]
+        if p.id == 0 { continue }
+        if p.expires <= h.now { relay_remove(h, i) }
+        p.packets = 0
+        p.bytes = 0
+        p.joins = 0
+    }
+    for i in 1 to h.sockets.len {
+        h.sockets[i].frames = 0
+        if h.sockets[i].fd >= 0 && h.sockets[i].expires <= h.now { relay_ws_drop(h, i) }
+    }
+    for i in 0 to TURN_CAP {
+        if h.allocations[i].expires <= h.now { h.allocations[i].owner = 0 }
+    }
+}
+
+// Stateless return-routability challenge. Never allocate a room or send
+// more bytes than the request before the source can receive our cookie.
+fn relay_mac(h: ref relay_state, id: i32, epoch: i32) bool {
+    net_move(h.cookie, 0, h.source, 0, 18)
+    nw_put(h.cookie, 18, id)
+    nw_put(h.cookie, 22, epoch)
+    return net_digest(NET_HMAC256, h.secret, 32, h.cookie, 26, h.digest) == 32
+}
+
+fn relay_challenge(h: ref relay_state, id: i32) bool {
+    if h.web > 0 { return true }
+    let epoch = (h.now / 30000) as i32
+    if !relay_mac(h, id, epoch) { return false }
+    if net_equal(h.input, 29, h.digest, 0, 16) { return true }
+    let b = h.output
+    b[0] = NW_CHALLENGE as u8
+    nw_put(b, 1, id)
+    net_move(b, 5, h.digest, 0, 16)
+    if relay_mac(h, id, epoch - 1) && net_equal(h.input, 29, h.digest, 0, 16) { return true }
+    relay_send(h, h.source, 0, b, 21)
+    return false
+}
+
+fn relay_error(h: ref relay_state, id: i32, reason: i32) {
+    if reason == 1 { h.activity.missing += 1 } else { h.activity.full += 1 }
+    h.output[0] = NW_ERROR as u8
+    nw_put(h.output, 1, id)
+    h.output[5] = reason as u8
+    relay_send(h, h.source, h.web, h.output, 6)
+}
+
+fn relay_source(h: ref relay_state, i: i32) bool {
+    let p = ref h.clients[i]
+    if h.web > 0 { return h.web == p.web }
+    return p.web == 0 && net_equal(p.addr, 0, h.source, 0, 18)
+}
+
+fn relay_create(h: ref relay_state, id: i32) {
+    let index = -1
+    let count = 0
+    let room_tag = 0
+    let same_ip = 0
+    for j in 0 to RELAY_LIMIT {
+        let p = ref h.clients[j]
+        if p.id == 0 {
+            if index < 0 { index = j }
+            continue
+        }
+        if relay_source(h, j) { return }
+        if h.web == 0 && p.web == 0 && net_equal(p.addr, 0, h.source, 0, 16) { same_ip += 1 }
+        if net_equal(p.scope, 0, h.input, 5, 24) {
+            room_tag = p.room_tag
+            count += 1
+        }
+    }
+    if count == 0 && h.input[61] != 1 {
+        relay_error(h, id, 1)
+        return
+    }
+    if count >= NW_PEERS || index < 0 || same_ip >= 32 {
+        relay_error(h, id, 2)
+        return
+    }
+    let p = ref h.clients[index]
+    // Public generation is independent of the private reconnect token.
+    p.generation = nw_random_id(h.digest)
+    if p.generation == 0 || net_random_bytes(p.token, 16) != 16 { return }
+    p.web = h.web
+    p.id = id
+    p.joins = 1
+    p.bytes = 0
+    p.packets = 0
+    p.expires = h.now + RELAY_LEASE
+    net_move(p.scope, 0, h.input, 5, 24)
+    net_move(p.addr, 0, h.source, 0, 18)
+    let kind = ACT_JOIN
+    if count == 0 {
+        room_tag = nw_random_id(h.digest)
+        kind = ACT_CREATE
+    }
+    p.room_tag = room_tag
+    p.client_tag = nw_random_id(h.digest)
+    p.started = h.activity.now
+    activity_member(ref h.activity, p, kind, 0, 1)
+    relay_roster(h, index, true)
+}
+
+fn relay_hello(h: ref relay_state, id: i32, index: i32) {
+    if id <= 0 || !relay_challenge(h, id) { return }
+    if index < 0 {
+        relay_create(h, id)
+        return
+    }
+    let p = ref h.clients[index]
+    if !net_equal(p.scope, 0, h.input, 5, 24) { return }
+    let changed = !relay_source(h, index)
+    if changed {
+        for i in 0 to RELAY_LIMIT { if h.clients[i].id > 0 && relay_source(h, i) { return } }
+    }
+    if changed && (!net_equal(p.token, 0, h.input, 45, 16) || (p.web == 0) != (h.web == 0)) {
+        h.activity.rejected += 1
+        return
+    }
+    if p.joins >= 6 { return }
+    p.joins += 1
+    p.web = h.web
+    p.expires = h.now + RELAY_LEASE
+    net_move(p.addr, 0, h.source, 0, 18)
+    if changed { activity_member(ref h.activity, p, ACT_RESUME, 0, 1) }
+    relay_roster(h, index, changed)
+}
+
+fn relay_forward(h: ref relay_state, index: i32, n: i32, signal: bool) {
+    let b = h.input
+    let j = relay_find(h, nw_get(b, 5))
+    if !relay_same(h, index, j) {
+        if j < 0 { h.activity.gone += 1 } else { h.activity.scope += 1 }
+        return
+    }
+    let dst = ref h.clients[j]
+    let size = n
+    if signal {
+        if h.web == 0 || dst.web == 0 || size > RELAY_SIGNAL { return }
+    } else {
+        if h.web == 0 {
+            size -= 16
+            if size < NW_BODY + NW_MAC { return }
+            if net_digest(NET_HMAC256, h.clients[index].token, 16, b, size, h.digest) != 32 { return }
+            if !net_equal(b, size, h.digest, 0, 16) {
+                h.activity.rejected += 1
+                return
+            }
+        }
+        if size < NW_BODY + NW_MAC || size > RELAY_MTU { return }
+    }
+    if !relay_budget(h, index, size) { return }
+    if relay_send(h, dst.addr, dst.web, b, size) {
+        if signal { h.control += 1 } else {
+            h.forwarded += size as i64
+            h.clients[index].game_size += size
+            h.clients[index].game_count += 1
+        }
+    }
+}
+
+fn relay_input(h: ref relay_state, n: i32) {
+    if n < 4 || n > RELAY_SIGNAL { return }
+    let op = h.input[0] as i32
+    if h.web == 0 {
+        if nw_get16(h.source, 16) < 1024 || n > 2048 { return }
+        let bucket = (nw_get16(h.source, 14) ^ nw_get16(h.source, 6)) & 511
+        h.requests[bucket] += 1
+        if h.requests[bucket] > 2048 { return }
+        if op == NW_HELLO || (op == 0 && h.input[1] == 3) {
+            h.admissions[bucket] += 1
+            if h.admissions[bucket] > 64 { return }
+        }
+        if op < 128 {
+            turn_input(h, n)
+            return
+        }
+    }
+    if n < 5 { return }
+    let id = nw_get(h.input, 1)
+    let index = relay_find(h, id)
+    if op == NW_HELLO && n == 64 {
+        relay_hello(h, id, index)
+        return
+    }
+    if index < 0 || !relay_source(h, index) { return }
+    if op == NW_LEAVE && n == 21 && net_equal(h.input, 5, h.clients[index].token, 0, 16) {
+        relay_remove(h, index)
+    }
+    if n > 9 && (op == NW_GAME || op == NW_SIGNAL) { relay_forward(h, index, n, op == NW_SIGNAL) }
+}

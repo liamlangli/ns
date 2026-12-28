@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
 import { loadWasmRuntime } from './ns_wasm_loader.mjs';
@@ -1087,4 +1089,67 @@ try {
   }
 }
 
-console.log('PASS: mocked browser middleware covers view/WebGPU, Canvas UI, browser files, shader metadata, and adapter fallback.');
+// Run the same bounded parser, UTF-8 and nested-array assertions as the
+// interpreter and NSCPU tests, using only the generated Wasm imports.
+{
+  const dir = fs.mkdtempSync(join(tmpdir(), 'ns-wasm-json-'));
+  try {
+    const file = fileURLToPath(new URL('json_document_test.ns', import.meta.url));
+    const output = join(dir, 'document.wasm');
+    execFileSync(ns, ['--wasm', file, '-o', output]);
+    const mod = new WebAssembly.Module(fs.readFileSync(output));
+    const rt = new NSBrowserRuntime({});
+    rt.instance = await WebAssembly.instantiate(mod, rt.importsFor(mod));
+    rt.memory = rt.instance.exports.memory;
+    rt.instance.exports.__ns_init();
+    rt.instance.exports.main();
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+}
+
+// Browser HTTP requests use the same poll/release API as the Apple host.
+// No socket or external origin is involved in this unit test.
+{
+  const fetchBefore = globalThis.fetch;
+  const call = (name, ...args) => runtime.invoke('http', 'http_fetch_' + name, args);
+  const str = text => runtime.writeString(text);
+  const bom = str('\uFEFF');
+  assert.equal(runtime.readString(runtime.wasm('strcat', [bom, str('中文')])), '\uFEFF中文');
+  const start = ms => call('start', str('POST'), str('/example'), str('X-Test: one\nX-Two: two'), str('事件'), ms);
+  let last;
+  try {
+    globalThis.fetch = async (url, init) => {
+      last = {url, ...init};
+      return new Response('请重试', {status: 429});
+    };
+    const h = start(1000);
+    assert(h > 0);
+    assert.equal(last.url, '/example');
+    assert.equal(last.method, 'POST');
+    assert.equal(last.headers.get('X-Two'), 'two');
+    assert.equal(last.body, '事件');
+    assert.equal(call('status', h), 0);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(call('status', h), 429);
+    assert.equal(runtime.readString(call('body', h)), '请重试');
+    call('release', h);
+    assert.equal(call('status', h), -2);
+    globalThis.fetch = (_, {signal}) => new Promise((_, reject) => {
+      last = signal;
+      signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+    });
+    const cancelled = start(1000);
+    call('release', cancelled);
+    assert(last.aborted);
+    const timeout = start(1);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(call('status', timeout), -1);
+    call('release', timeout);
+    assert.equal(runtime.httpRequests.size, 0);
+  } finally {
+    globalThis.fetch = fetchBefore;
+  }
+}
+
+console.log('PASS: mocked browser middleware covers view/WebGPU, Canvas UI, HTTP, browser files, shader metadata, and adapter fallback.');

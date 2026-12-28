@@ -1,0 +1,170 @@
+struct filters {
+    day: i32,
+    page: i32,
+    anchor: i32,
+    kind: i32,
+    minimum: i32,
+    order: i32,
+    size: i32,
+    hour: i32,
+    room: i32
+}
+
+let selection = filters { day: -1, page: 1 }
+let kind_groups = ["全部事件", "全部转发", "断连与异常"]
+let minimum_titles = ["全部大小", "有流量", "≥ 1 KiB", "≥ 64 KiB", "≥ 1 MiB"]
+let minimum_values = [0, 1, 1024, 65536, 1048576]
+let order_titles = ["时间从新到旧", "流量从大到小"]
+let page_titles = ["每页 10 条", "每页 25 条", "每页 50 条"]
+let page_sizes = [10, 25, 50]
+let buffers = [new_snapshot(), new_snapshot()]
+let front = 0
+let request = 0
+let request_day = 0
+let failure = 0
+let automatic = true
+let visible = true
+let next_refresh = 0.0 as f64
+let dirty = true
+let scroll_to_rows = false
+let show_help = false
+
+fn has_data() bool {
+    let snapshot = ref buffers[front]
+    return snapshot.day > 0
+}
+
+fn live() bool {
+    return selection.page == 1 && selection.day <= 0
+}
+
+fn filtered() bool {
+    return selection.hour > 0 || selection.room > 0 || selection.kind > 0 || selection.minimum > 0
+}
+
+fn kind_code(index: i32) i32 {
+    if index == 0 { return 0 }
+    if index == 1 { return 91 }
+    if index == 2 { return 90 }
+    return index - 2
+}
+
+fn kind_title(index: i32) str {
+    if index < 3 { return kind_groups[index] }
+    return event_titles[index - 2]
+}
+
+fn fetch_page(day: i32) {
+    if request > 0 { http_fetch_release(request) }
+    let q = selection
+    let size = page_sizes[q.size]
+    let kind = kind_code(q.kind)
+    let minimum = minimum_values[q.minimum]
+    let url = `/v1/activity?size={size}&page={q.page}&kind={kind}&min={minimum}&order={q.order}` +
+        `&anchor={q.anchor}&hour={q.hour}&room={q.room}`
+    if day > 0 { url += `&day={day}` }
+    request_day = day
+    request = http_fetch_start("GET", url, "", "", 8000)
+    failure = 0
+    if request <= 0 { failure = -1 }
+    dirty = true
+}
+
+fn refresh() {
+    selection.page = 1
+    selection.anchor = 0
+    fetch_page(selection.day)
+}
+
+fn choose_day(day: i32) {
+    let snapshot = ref buffers[front]
+    selection.day = day
+    if day == snapshot.days[0].day { selection.day = 0 }
+    selection.hour = 0
+    selection.room = 0
+    refresh()
+}
+
+fn change_page(page: i32) {
+    let snapshot = ref buffers[front]
+    if page == snapshot.page || page < 1 || page > snapshot.pages { return }
+    scroll_to_rows = true
+    selection.page = page
+    selection.anchor = snapshot.anchor
+    if page == 1 { selection.anchor = 0 }
+    // Pin the response day while paging, even if the UTC date rolls over.
+    if page > 1 { fetch_page(snapshot.day) } else { refresh() }
+}
+
+fn change_filter(id: str, index: i32) {
+    let snapshot = ref buffers[front]
+    if id == "day" {
+        choose_day(snapshot.days[index].day)
+        return
+    }
+    if id == "kind" { selection.kind = index }
+    if id == "min" { selection.minimum = index }
+    if id == "order" { selection.order = index }
+    if id == "size" { selection.size = index }
+    if id == "hour" {
+        if selection.hour == index { selection.hour = 0 } else { selection.hour = index }
+    }
+    if id == "room" { selection.room = index }
+    if id == "reset" {
+        selection.kind = 0
+        selection.minimum = 0
+        selection.order = 0
+        selection.room = 0
+        selection.hour = 0
+    }
+    refresh()
+}
+
+fn accept_page(body: str) {
+    let incoming = ref buffers[1 - front]
+    if !read_snapshot(incoming, body) || incoming.size != page_sizes[selection.size] ||
+        (request_day > 0 && incoming.day != request_day) {
+        failure = -1
+        return
+    }
+    // Follow the most recent activity on quiet days. Explicitly selecting
+    // today suppresses the fallback. The next automatic poll starts at today.
+    if request_day < 0 && incoming.days[0].total == 0 {
+        for i in 1 to HISTORY_DAYS {
+            if incoming.days[i].total > 0 {
+                fetch_page(incoming.days[i].day)
+                return
+            }
+        }
+    }
+    front = 1 - front
+    selection.page = incoming.page
+    failure = 0
+}
+
+fn update(time_ms: f64) {
+    let shown = web_page_visible()
+    let resumed = shown && !visible
+    visible = shown
+    if request > 0 {
+        let code = http_fetch_status(request)
+        if code == 0 { return }
+        let handle = request
+        request = 0
+        next_refresh = time_ms + 15000.0
+        if code == 200 { accept_page(http_fetch_body(handle)) } else { failure = code }
+        http_fetch_release(handle)
+        dirty = true
+        return
+    }
+    if visible && live() && automatic && (resumed || time_ms >= next_refresh) {
+        next_refresh = time_ms + 15000.0
+        refresh()
+    }
+}
+
+fn export_page() {
+    let snapshot = ref buffers[front]
+    let name = "ns_relay-" + date_for(snapshot.day) + `-p{snapshot.page}.csv`
+    web_download_text(name, "text/csv;charset=utf-8", csv(snapshot))
+}

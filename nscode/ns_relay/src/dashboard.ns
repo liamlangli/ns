@@ -1,0 +1,200 @@
+// GET /v1/activity. Only fixed numeric filters ever reach the in-memory index.
+// A page anchor holds the same newest sequence while live events arrive.
+struct activity_query {
+    day: i32,
+    page: i32,
+    size: i32,
+    kind: i32,
+    minimum: i32,
+    room: i32,
+    order: i32,
+    anchor: i32,
+    hour: i32
+}
+
+fn activity_key(b: [u8], at: i32, n: i32, key: str) bool {
+    if at + key.len >= n { return false }
+    for i in 0 to key.len { if b[at + i] as i32 != key[i] { return false } }
+    return true
+}
+
+fn activity_query_read(q: ref activity_query, today: i32, b: [u8], n: i32) bool {
+    let prefix = "GET /v1/activity"
+    let at = prefix.len
+    q.day = today
+    q.page = 1
+    q.size = 10
+    if n <= at || n > b.len || !relay_path(b, n, prefix) { return false }
+    if b[at] == 32 { return true }
+    if b[at] != 63 { return false }
+    let keys = ["day=", "page=", "size=", "kind=", "min=", "room=", "order=", "anchor=", "hour="]
+    let used = 0
+    loop at < n && at < 192 {
+        at += 1
+        let k = 0
+        loop k < keys.len && !activity_key(b, at, n, keys[k]) { k += 1 }
+        if k == keys.len || (used & (1 << k)) != 0 { return false }
+        used |= 1 << k
+        at += keys[k].len
+        let start = at
+        let v = 0
+        loop at < n && b[at] >= 48 && b[at] <= 57 {
+            let digit = (b[at] as i32) - 48
+            if at - start >= 10 || v > (2147483647 - digit) / 10 { return false }
+            v = v * 10 + digit
+            at += 1
+        }
+        if at == start || at >= n { return false }
+        if k == 0 { q.day = v }
+        if k == 1 { q.page = v }
+        if k == 2 { q.size = v }
+        if k == 3 { q.kind = v }
+        if k == 4 { q.minimum = v }
+        if k == 5 { q.room = v }
+        if k == 6 { q.order = v }
+        if k == 7 { q.anchor = v }
+        if k == 8 { q.hour = v }
+        if b[at] == 32 {
+            return q.day <= today && q.day > today - ACT_DAYS && q.page > 0 && q.page <= ACT_ROWS &&
+                (q.size == 10 || q.size == 25 || q.size == 50) && (q.kind <= ACT_TURN_GONE || q.kind == 90 || q.kind == 91) &&
+                q.order <= 1 && q.hour <= 24
+        }
+        if b[at] != 38 { return false }
+    }
+    return false
+}
+
+fn activity_match(q: ref activity_query, e: ref activity_event) bool {
+    if e.bytes < q.minimum || (q.room > 0 && e.room != q.room) { return false }
+    if q.hour > 0 && e.time / 3600 + 1 != q.hour { return false }
+    if q.kind == 90 {
+        return (e.kind >= ACT_MISSING && e.kind <= ACT_LIMIT) || e.kind == ACT_TIMEOUT ||
+            e.kind == ACT_DISCONNECT || e.kind == ACT_GONE || e.kind == ACT_SCOPE || e.kind == ACT_TURN_GONE
+    }
+    if q.kind == 91 { return e.kind == ACT_GAME || e.kind == ACT_TURN }
+    return q.kind == 0 || e.kind == q.kind
+}
+
+// Stable descending byte order. On ties keep the most recent event first.
+fn activity_rank(rows: [activity_event], order: [i32], count: i32) {
+    let temp = [i32](count)
+    let bins = [i32](256)
+    for pass in 0 to 4 {
+        let shift = pass * 8
+        for i in 0 to 256 { bins[i] = 0 }
+        for i in 0 to count { bins[(rows[order[i]].bytes >> shift) & 255] += 1 }
+        let offset = 0
+        for i in 0 to 256 {
+            let n = bins[255 - i]
+            bins[255 - i] = offset
+            offset += n
+        }
+        for i in 0 to count {
+            let key = (rows[order[i]].bytes >> shift) & 255
+            temp[bins[key]] = order[i]
+            bins[key] += 1
+        }
+        for i in 0 to count { order[i] = temp[i] }
+    }
+}
+
+fn activity_rows(q: ref activity_query, d: ref activity_day) str {
+    let have = 0
+    if d.day == q.day { have = activity_count(d) }
+    if q.anchor == 0 || q.anchor > d.total || have == 0 { q.anchor = d.total }
+    let order = [i32](have)
+    let count = 0
+    for i in 0 to have {
+        let seq = d.total - i
+        if seq > q.anchor { continue }
+        let j = (seq - 1) % ACT_ROWS
+        if !activity_match(q, ref d.rows[j]) { continue }
+        order[count] = j
+        count += 1
+    }
+    if q.order == 1 && count > 1 { activity_rank(d.rows, order, count) }
+    let pages = (count + q.size - 1) / q.size
+    if pages < 1 { pages = 1 }
+    if q.page > pages { q.page = pages }
+    let start = (q.page - 1) * q.size
+    let end = start + q.size
+    if end > count { end = count }
+    let body = `"anchor":{q.anchor},"count":{count},"page":{q.page},"pages":{pages},"size":{q.size},"rows":[`
+    for i in start to end {
+        let e = ref d.rows[order[i]]
+        if i > start { body += "," }
+        body += `[{e.time},{e.kind},{e.path},{e.room},{e.client},{e.bytes},{e.count},{e.seconds}]`
+    }
+    return body + "]"
+}
+
+fn activity_live(h: ref relay_state) str {
+    let rooms = 0
+    let peers = 0
+    let turn = 0
+    for i in 0 to RELAY_LIMIT {
+        if h.clients[i].id <= 0 { continue }
+        let first = true
+        for j in 0 to i {
+            if h.clients[j].id > 0 && h.clients[j].room_tag == h.clients[i].room_tag {
+                first = false
+                break
+            }
+        }
+        if first { rooms += 1 }
+        peers += 1
+    }
+    for i in 0 to TURN_CAP { if h.allocations[i].owner > 0 { turn += 1 } }
+    return `"now":{h.activity.now},"started":{h.activity.started},"rooms":{rooms},"peers":{peers},"allocations":{turn},` +
+        `"game":{h.forwarded},"turn":{h.turn_bytes},"control":{h.control},"drops":{h.dropped}`
+}
+
+fn activity_calendar(a: ref activity_log, day: i32) str {
+    let today = activity_date(a)
+    let state = 1
+    if a.dir == "" { state = 0 }
+    if a.failed { state = 2 }
+    let body = `"day":{day},"days":[`
+    for i in 0 to ACT_DAYS {
+        let date = today - i
+        let d = ref a.days[date % ACT_DAYS]
+        if d.damaged { state = 2 }
+        let total = 0
+        let size = 0
+        if d.day == date {
+            total = d.total
+            size = d.size
+        }
+        if i > 0 { body += "," }
+        body += `[{date},{total},{size}]`
+    }
+    let d = ref a.days[day % ACT_DAYS]
+    body += `],"storage":{state},"limit":{ACT_ROWS},"hours":[`
+    for i in 0 to 24 {
+        let game = 0 as i64
+        let turn = 0 as i64
+        if d.day == day && d.hours.len == 48 {
+            game = d.hours[i * 2]
+            turn = d.hours[i * 2 + 1]
+        }
+        if i > 0 { body += "," }
+        body += `[{game},{turn}]`
+    }
+    return body + "]"
+}
+
+fn activity_json(h: ref relay_state, q: ref activity_query) str {
+    let a = ref h.activity
+    return "{" + activity_live(h) + "," + activity_calendar(a, q.day) + "," +
+        activity_rows(q, ref a.days[q.day % ACT_DAYS]) + "}"
+}
+
+fn activity_send(h: ref relay_state, fd: i32, b: [u8], n: i32) {
+    let q = activity_query {}
+    if !activity_query_read(ref q, activity_date(ref h.activity), b, n) {
+        http_send_status(fd, 400)
+        return
+    }
+    let body = activity_json(h, ref q)
+    http_send_response(fd, 200, "application/json", body, body.len)
+}

@@ -39,7 +39,7 @@ fn json_new(capacity: i32) json_doc {
     }
 }
 
-fn json_add(doc: json_doc, kind: i32) i32 {
+fn json_add(doc: ref json_doc, kind: i32) i32 {
     if doc.count >= doc.kind.len { return -1 }
     let id = doc.count
     doc.count += 1
@@ -73,15 +73,16 @@ fn json_parse_string_end(text: str, at: i32) i32 {
 fn json_parse_string(text: str, at: i32) str {
     if at >= text.len || text[at] != 34 { return "" }
     let cursor = at + 1
+    let start = cursor
     let result = ""
     loop cursor < text.len {
         let code = text[cursor]
-        if code == 34 { return result }
+        if code == 34 { return result + substr(text, start, cursor - start) }
         if code != 92 {
-            result = result + substr(text, cursor, 1)
             cursor += 1
             continue
         }
+        result += substr(text, start, cursor - start)
         cursor += 1
         if cursor >= text.len { return "" }
         let escaped = text[cursor]
@@ -97,6 +98,7 @@ fn json_parse_string(text: str, at: i32) str {
             cursor += 4
         }
         cursor += 1
+        start = cursor
     }
     return ""
 }
@@ -138,7 +140,7 @@ fn json_value_end(text: str, at: i32) i32 {
     return cursor
 }
 
-fn json_parse_value(doc: json_doc, text: str, at: i32) i32 {
+fn json_parse_value(doc: ref json_doc, text: str, at: i32) i32 {
     let cursor = json_skip(text, at)
     if cursor >= text.len { return -1 }
     let code = text[cursor]
@@ -171,8 +173,8 @@ fn json_parse_value(doc: json_doc, text: str, at: i32) i32 {
         let end = json_value_end(text, cursor)
         let id = json_add(doc, JSON_NUMBER)
         if id < 0 { return -1 }
-        doc.number[id] = stof(substr(text, start, end - start))
         doc.text[id] = substr(text, start, end - start)
+        doc.number[id] = stof(doc.text[id])
         return id
     }
     if code == 91 {
@@ -230,18 +232,24 @@ fn json_parse_value(doc: json_doc, text: str, at: i32) i32 {
     return -1
 }
 
+// Reuse caller-owned node storage for repeated, size-bounded messages.
+fn json_parse_into(doc: ref json_doc, text: str) bool {
+    doc.count = 0
+    let root = json_parse_value(doc, text, 0)
+    doc.root = root
+    doc.ok = root >= 0 && json_skip(text, json_value_end(text, 0)) == text.len
+    return doc.ok
+}
+
 fn json_parse(text: str) json_doc {
     let capacity = text.len / 2 + 16
     if capacity < 64 { capacity = 64 }
     let doc = json_new(capacity)
     loop capacity <= 1048576 {
-        doc = json_new(capacity)
-        doc.root = json_parse_value(doc, text, 0)
-        if doc.root >= 0 && json_skip(text, json_value_end(text, 0)) >= text.len {
-            doc.ok = true
-            return doc
-        }
+        if json_parse_into(ref doc, text) { return doc }
+        if doc.count < doc.kind.len { break }
         capacity = capacity * 2
+        if capacity <= 1048576 { doc = json_new(capacity) }
     }
     doc.ok = false
     return doc
@@ -362,13 +370,13 @@ fn json_stringify(doc: json_doc) str {
     return json_write_node(doc, doc.root)
 }
 
-fn json_new_string(doc: json_doc, text: str) i32 {
+fn json_new_string(doc: ref json_doc, text: str) i32 {
     let id = json_add(doc, JSON_STRING)
     if id >= 0 { doc.text[id] = text }
     return id
 }
 
-fn json_new_number(doc: json_doc, value: f64) i32 {
+fn json_new_number(doc: ref json_doc, value: f64) i32 {
     let id = json_add(doc, JSON_NUMBER)
     if id >= 0 {
         doc.number[id] = value
@@ -377,7 +385,7 @@ fn json_new_number(doc: json_doc, value: f64) i32 {
     return id
 }
 
-fn json_new_object(doc: json_doc) i32 {
+fn json_new_object(doc: ref json_doc) i32 {
     return json_add(doc, JSON_OBJECT)
 }
 

@@ -1,6 +1,8 @@
 # Networking, HTTP and static file serving
 
-The standard library ships two modules for network programming:
+For a game with 2–8 players, start with [net_mesh](net_mesh.md). Its Nanoscript
+code uses the native datagram and OS crypto functions in `net`, or the browser
+WebRTC adapter. Games can still use the original low-level modules directly.
 
 - **`net`** — TCP / UDP socket primitives.
 - **`http`** — minimal HTTP/1.1 helpers built on `net`, including a complete
@@ -154,6 +156,25 @@ LAN discovery can bind a shared well-known port with
 advertising peer; `net_udp_reply_bytes()` returns a binary response without
 encoding embedded NUL bytes as text.
 
+## Dual-stack datagrams
+
+`net_datagram_open(port, family, reuse)` opens a nonblocking UDP socket.
+Family 4 and 6 select IPv4 and IPv6. Family 0 requests dual stack, with an
+IPv4 fallback. Port 0 lets the OS pick a port. Read it with
+`net_datagram_port(fd)` and close with `net_close(fd)`. The original
+`net_udp_*` API retains its IPv4 behavior.
+
+Use an 18-byte `[u8]` endpoint buffer with `net_endpoint(host, port, family, endpoint)`.
+It stores the IPv6 address (IPv4 mapped when needed) and big-endian port.
+The result is 4, 6, or -1. Resolve once before entering a frame loop.
+`net_datagram_recv(fd, endpoint, data, data.len)` fills the sender endpoint and
+returns a byte count, or zero when idle. `net_datagram_send(fd, endpoint, data, n)`
+sends without a DNS query. The server blocks in `net_wait_read(fds, count,
+ready, timeout_ms)` and reads the returned number of indices from `ready`.
+Both integer arrays must have at least `count` elements, up to 512.
+Native buffer calls receive raw pointers. Always supply valid offsets and
+lengths within the backing arrays.
+
 ## Reference
 
 ### `net`
@@ -175,6 +196,8 @@ encoding embedded NUL bytes as text.
 | `net_buf_len() i32` | Bytes in the thread-local receive buffer. |
 | `net_buf_byte(i) i32` | Byte `i` (0..255), or -1 out of range. |
 | `net_buf_read(data, offset, max) i32` | Bulk copy of the thread-local receive buffer into a `[u8]`; bytes copied. |
+| `net_buf_read_range(data, offset, start, size) i32` | Copy staged bytes starting at `start` into the given array. |
+| `net_clock_ms() i64` | Monotonic milliseconds for network timers. |
 | `net_udp_sender_address_byte(index) i32` | Octet 0..3 of the last UDP sender's IPv4 address. |
 | `net_udp_sender_port() i32` | Port of the last UDP sender. |
 | `net_send(fd, data, len) i32` | Send `len` bytes; pass `s.len`. Bytes sent or -1. |
@@ -199,6 +222,7 @@ encoding embedded NUL bytes as text.
 | `http_path_byte(i) i32` | Byte `i` of the decoded path, or -1. |
 | `http_websocket_is_upgrade() bool` | True if the last parsed request is a WebSocket upgrade. |
 | `http_websocket_accept(fd) i32` | Complete the RFC 6455 handshake on `fd`; 0 or -1. |
+| `http_websocket_accept_bytes(fd, request, size) i32` | Complete the handshake from an already buffered GET request of at most 8,192 bytes. |
 | `http_websocket_send_text(fd, text, len) i32` | Send a text WebSocket frame on `fd`; bytes sent or -1. |
 | `http_send_response(fd, status, content_type, body, body_len) i32` | Full response; 0 or -1. |
 | `http_send_file(fd, path) i32` | 200 with file body + inferred type; body bytes or -1. |

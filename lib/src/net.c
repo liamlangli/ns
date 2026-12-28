@@ -1,10 +1,7 @@
 // net.c
 // ---------------------------------------------------------------------------
-// Native TCP / UDP socket primitives declared in lib/include/net.h. The whole
-// interface is scalar (plus `str` arguments) so it marshals through the ns
-// interpreter's FFI; see net.h for the rationale. All cross-FFI state -- the
-// shared receive buffer and the remembered UDP sender -- lives in file-scope
-// statics.
+// Native socket and OS crypto primitives declared in lib/include/net.h.
+// Caller-owned datagram buffers can coexist with the original staged API.
 //
 // One file serves both POSIX (Linux + macOS) and Windows; the platform-specific
 // socket calls are bridged with a few macros so the bodies below stay shared.
@@ -409,4 +406,306 @@ int net_close(int fd) {
     shutdown(fd, SHUT_RDWR);
 #endif
     return ns_close_sock(fd) == 0 ? 0 : -1;
+}
+
+// Endpoints use a portable wire representation, independent of sockaddr's
+// platform-specific padding and address-family constants.
+#include <stdint.h>
+#include <stdlib.h>
+#include <time.h>
+#ifndef NS_WIN
+#include <poll.h>
+#endif
+
+static int net_pack_address(const struct sockaddr *sa, unsigned char *out) {
+    if (sa->sa_family == AF_INET) {
+        const struct sockaddr_in *v4 = (const struct sockaddr_in *)sa;
+        memset(out, 0, 10);
+        out[10] = out[11] = 255;
+        memcpy(out + 12, &v4->sin_addr, 4);
+        memcpy(out + 16, &v4->sin_port, 2);
+        return 4;
+    }
+    if (sa->sa_family != AF_INET6) return -1;
+    const struct sockaddr_in6 *v6 = (const struct sockaddr_in6 *)sa;
+    memcpy(out, &v6->sin6_addr, 16);
+    memcpy(out + 16, &v6->sin6_port, 2);
+    return IN6_IS_ADDR_V4MAPPED(&v6->sin6_addr) ? 4 : 6;
+}
+
+int net_endpoint(const char *host, int port, int family, unsigned char *endpoint) {
+    if (!host || !*host || !endpoint || port < 1 || port > 65535 || net_startup()) return -1;
+    struct addrinfo hints = {0}, *res = NULL;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_family = family == 4 ? AF_INET : family == 6 ? AF_INET6 : AF_UNSPEC;
+    char service[8];
+    snprintf(service, sizeof(service), "%u", (unsigned)port);
+    if (getaddrinfo(host, service, &hints, &res) || !res) return -1;
+    int result = net_pack_address(res->ai_addr, endpoint);
+    freeaddrinfo(res);
+    return result;
+}
+
+int net_datagram_open(int port, int family, int reuse) {
+    if (port < 0 || port > 65535 || net_startup()) return -1;
+    int fd;
+    if (family == 4) {
+        fd = net_udp_bind_options(port, reuse);
+    } else {
+        fd = (int)socket(AF_INET6, SOCK_DGRAM, 0);
+        if (fd < 0) return family == 0 ? net_datagram_open(port, 4, reuse) : -1;
+        int only = family == 6;
+        struct sockaddr_in6 addr = {0};
+        addr.sin6_family = AF_INET6;
+        addr.sin6_port = htons((uint16_t)port);
+        if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&only, sizeof(only)) ||
+            bind(fd, (struct sockaddr *)&addr, sizeof(addr))) {
+            ns_close_sock(fd);
+            return family == 0 ? net_datagram_open(port, 4, reuse) : -1;
+        }
+    }
+    if (fd < 0) return -1;
+    if (net_set_nonblocking(fd, 1)) { ns_close_sock(fd); return -1; }
+    return fd;
+}
+
+int net_datagram_port(int fd) {
+    struct sockaddr_storage local;
+    socklen_t len = sizeof(local);
+    unsigned char addr[18];
+    if (getsockname(fd, (struct sockaddr *)&local, &len) ||
+        net_pack_address((struct sockaddr *)&local, addr) < 0) return -1;
+    return (addr[16] << 8) | addr[17];
+}
+
+int net_datagram_recv(int fd, unsigned char *endpoint, unsigned char *data, int capacity) {
+    if (!endpoint || !data || capacity < 1) return -1;
+    struct sockaddr_storage addr;
+    socklen_t len = sizeof(addr);
+    int n = (int)recvfrom(fd, (char *)data, capacity, 0, (struct sockaddr *)&addr, &len);
+    if (n <= 0 || net_pack_address((struct sockaddr *)&addr, endpoint) < 0) return 0;
+    return n;
+}
+
+int net_datagram_send(int fd, const unsigned char *endpoint, const unsigned char *data, int size) {
+    if (!endpoint || !data || size < 1 || size > 65507) return -1;
+    struct sockaddr_in6 addr = {0};
+    addr.sin6_family = AF_INET6;
+    memcpy(&addr.sin6_addr, endpoint, 16);
+    memcpy(&addr.sin6_port, endpoint + 16, 2);
+    if (IN6_IS_ADDR_V4MAPPED(&addr.sin6_addr)) {
+        struct sockaddr_in v4 = {0};
+        v4.sin_family = AF_INET;
+        v4.sin_port = addr.sin6_port;
+        memcpy(&v4.sin_addr, endpoint + 12, 4);
+        int n = (int)sendto(fd, (const char *)data, size, 0, (struct sockaddr *)&v4, sizeof(v4));
+        if (n >= 0) return n;
+    }
+    return (int)sendto(fd, (const char *)data, size, 0, (struct sockaddr *)&addr, sizeof(addr));
+}
+
+int net_wait_read(const int *fds, int count, int *ready, int timeout_ms) {
+    if (!fds || !ready || count < 1 || count > 512) return -1;
+    struct pollfd items[512];
+    for (int i = 0; i < count; i++) {
+        items[i].fd = fds[i]; items[i].events = POLLIN; items[i].revents = 0;
+    }
+#ifdef NS_WIN
+    int n = WSAPoll(items, count, timeout_ms);
+#else
+    int n = poll(items, (nfds_t)count, timeout_ms);
+#endif
+    if (n > 0) {
+        int next = 0;
+        for (int i = 0; i < count; i++) if (items[i].revents) ready[next++] = i;
+        return next;
+    }
+    return n;
+}
+
+int64_t net_clock_ms(void) {
+#ifdef NS_WIN
+    return (int64_t)GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+#endif
+}
+
+int net_move(unsigned char *dst, int offset, const unsigned char *src, int start, int size) {
+    if (!dst || !src || offset < 0 || start < 0 || size <= 0) return 0;
+    memmove(dst + offset, src + start, (size_t)size);
+    return size;
+}
+
+int net_equal(const unsigned char *a, int start, const unsigned char *b, int offset, int size) {
+    if (!a || !b || start < 0 || offset < 0 || size < 0) return 0;
+    unsigned char diff = 0;
+    for (int i = 0; i < size; i++) diff |= a[start+i] ^ b[offset+i];
+    return diff == 0;
+}
+
+int net_browser(void) { return 0; }
+int net_rtc_open(const char *url, const char *scope, int port, int local_id) {
+    (void)url; (void)scope; (void)port; (void)local_id; return -1;
+}
+int net_rtc_ready(int handle, unsigned char *tag) { (void)handle; (void)tag; return -1; }
+int net_rtc_peer(int handle, int id, int action, const unsigned char *credentials) {
+    (void)handle; (void)id; (void)action; (void)credentials; return -1;
+}
+int net_rtc_send(int handle, int peer, const unsigned char *data, int size, int secure) {
+    (void)handle; (void)peer; (void)data; (void)size; (void)secure; return -1;
+}
+int net_rtc_recv(int handle, unsigned char *data, int capacity) {
+    (void)handle; (void)data; (void)capacity; return -1;
+}
+void net_rtc_close(int handle) { (void)handle; }
+
+// Crypto adapters expose only OS primitives. All key selection, framing,
+// authentication and replay policy live in Nanoscript.
+#ifdef __APPLE__
+#include <CommonCrypto/CommonCrypto.h>
+#elif defined(NS_WIN)
+#include <bcrypt.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "bcrypt.lib")
+#endif
+#else
+#include <linux/if_alg.h>
+#include <sys/random.h>
+static int net_algorithm(const char *type, const char *name, const unsigned char *key, int size) {
+    struct sockaddr_alg sa = {0};
+    sa.salg_family = AF_ALG;
+    snprintf((char *)sa.salg_type, sizeof(sa.salg_type), "%s", type);
+    snprintf((char *)sa.salg_name, sizeof(sa.salg_name), "%s", name);
+    int alg = socket(AF_ALG, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (alg < 0) return -1;
+    int op = -1;
+    if (!bind(alg, (const struct sockaddr *)&sa, sizeof(sa)) &&
+        (!size || !setsockopt(alg, SOL_ALG, ALG_SET_KEY, key, (socklen_t)size)))
+        op = accept(alg, NULL, NULL);
+    close(alg);
+    return op;
+}
+#endif
+
+int net_random_bytes(unsigned char *dst, int size) {
+    if (!dst || size <= 0 || size > 65536) return -1;
+#ifdef __APPLE__
+    arc4random_buf(dst, (size_t)size);
+    return size;
+#elif defined(NS_WIN)
+    return BCryptGenRandom(NULL, dst, size, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0 ? size : -1;
+#else
+    int pos = 0;
+    while (pos < size) {
+        int n = (int)getrandom(dst + pos, (size_t)(size - pos), 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        pos += n;
+    }
+    return size;
+#endif
+}
+
+int net_digest(int algorithm, const unsigned char *key, int key_size, const unsigned char *data, int size, unsigned char *output) {
+    if (algorithm < 1 || algorithm > 4 || !data || !output || size < 0) return -1;
+    int mac = algorithm == 2 || algorithm == 3;
+    if (mac && (!key || key_size <= 0)) return -1;
+    if (!mac) key_size = 0;
+    int length = algorithm == 3 ? 20 : algorithm == 4 ? 16 : 32;
+#ifdef __APPLE__
+    if (mac) CCHmac(algorithm == 2 ? kCCHmacAlgSHA256 : kCCHmacAlgSHA1,
+                     key, key_size, data, size, output);
+    else if (algorithm == 1) CC_SHA256(data, (CC_LONG)size, output);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    else CC_MD5(data, (CC_LONG)size, output);
+#pragma clang diagnostic pop
+#elif defined(NS_WIN)
+    BCRYPT_ALG_HANDLE alg;
+    const WCHAR *name = algorithm == 3 ? BCRYPT_SHA1_ALGORITHM :
+                        algorithm == 4 ? BCRYPT_MD5_ALGORITHM : BCRYPT_SHA256_ALGORITHM;
+    if (BCryptOpenAlgorithmProvider(&alg, name, NULL, mac ? BCRYPT_ALG_HANDLE_HMAC_FLAG : 0)) return -1;
+    NTSTATUS status = BCryptHash(alg, mac ? (PUCHAR)key : NULL, key_size, (PUCHAR)data, size, output, length);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    if (status) return -1;
+#else
+    const char *names[] = {"", "sha256", "hmac(sha256)", "hmac(sha1)", "md5"};
+    int op = net_algorithm("hash", names[algorithm], key, key_size);
+    if (op < 0) return -1;
+    int ok = send(op, data, size, MSG_NOSIGNAL) == size && read(op, output, length) == length;
+    close(op);
+    if (!ok) return -1;
+#endif
+    return length;
+}
+
+int net_aes_ctr(const unsigned char *key, const unsigned char *counter, unsigned char *data, int offset, int size) {
+    if (!key || !counter || !data || offset < 0 || size < 1 || size > 16384) return -1;
+    unsigned char *p = data + offset;
+#ifdef __APPLE__
+    CCCryptorRef ctx = NULL;
+    if (CCCryptorCreateWithMode(kCCEncrypt, kCCModeCTR, kCCAlgorithmAES, ccNoPadding,
+            counter, key, 32, NULL, 0, 0, kCCModeOptionCTR_BE, &ctx)) return -1;
+    size_t written = 0;
+    CCCryptorStatus status = CCCryptorUpdate(ctx, p, size, p, size, &written);
+    CCCryptorRelease(ctx);
+    if (status || written != (size_t)size) return -1;
+#elif defined(NS_WIN)
+    // CNG supplies the AES block operation. Encrypt successive big-endian
+    // counters in batches. No plaintext block is passed to ECB.
+    BCRYPT_ALG_HANDLE alg;
+    BCRYPT_KEY_HANDLE k = NULL;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_AES_ALGORITHM, NULL, 0)) return -1;
+    int ok = !BCryptSetProperty(alg, BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_ECB,
+                                sizeof(BCRYPT_CHAIN_MODE_ECB), 0) &&
+             !BCryptGenerateSymmetricKey(alg, &k, NULL, 0, (PUCHAR)key, 32, 0);
+    unsigned char block[16], stream[256];
+    memcpy(block, counter, 16);
+    for (int pos = 0; ok && pos < size; pos += 256) {
+        int n = size - pos < 256 ? size - pos : 256;
+        int padded = (n + 15) & ~15;
+        for (int i = 0; i < padded; i += 16) {
+            memcpy(stream+i, block, 16);
+            for (int j = 15; j >= 0 && ++block[j] == 0; j--) {}
+        }
+        ULONG wrote = 0;
+        ok = !BCryptEncrypt(k, stream, padded, NULL, NULL, 0, stream, padded, &wrote, 0);
+        if (ok) for (int i = 0; i < n; i++) p[pos+i] ^= stream[i];
+    }
+    SecureZeroMemory(stream, sizeof(stream));
+    if (k) BCryptDestroyKey(k);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    if (!ok) return -1;
+#else
+    int op = net_algorithm("skcipher", "ctr(aes)", key, 32);
+    if (op < 0) return -1;
+    struct iovec iov = { p, (size_t)size };
+    union { struct cmsghdr align; unsigned char bytes[CMSG_SPACE(4)+CMSG_SPACE(20)]; } control;
+    memset(&control, 0, sizeof(control));
+    struct msghdr msg = {0};
+    msg.msg_iov = &iov; msg.msg_iovlen = 1;
+    msg.msg_control = control.bytes; msg.msg_controllen = sizeof(control.bytes);
+    struct cmsghdr *c = CMSG_FIRSTHDR(&msg);
+    c->cmsg_level = SOL_ALG; c->cmsg_type = ALG_SET_OP; c->cmsg_len = CMSG_LEN(4);
+    uint32_t operation = ALG_OP_ENCRYPT;
+    memcpy(CMSG_DATA(c), &operation, 4);
+    c = CMSG_NXTHDR(&msg, c);
+    c->cmsg_level = SOL_ALG; c->cmsg_type = ALG_SET_IV; c->cmsg_len = CMSG_LEN(20);
+    struct af_alg_iv *iv = (struct af_alg_iv *)CMSG_DATA(c);
+    iv->ivlen = 16;
+    memcpy(iv->iv, counter, 16);
+    int ok = sendmsg(op, &msg, MSG_NOSIGNAL) == size && read(op, p, size) == size;
+    close(op);
+    if (!ok) return -1;
+#endif
+    return size;
+}
+
+int net_buf_read_range(unsigned char *dst, int offset, int start, int size) {
+    if (start < 0 || start >= g_buf_len) return 0;
+    if (size > g_buf_len - start) size = g_buf_len - start;
+    return net_move(dst, offset, (const unsigned char *)g_buf, start, size);
 }

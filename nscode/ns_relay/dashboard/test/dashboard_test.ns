@@ -1,0 +1,72 @@
+use std
+use json
+use view
+use ui
+use ui_icons
+use web
+use http
+
+// Project tests replace the browser entry point. No canvas is needed here.
+let canvas: ref ui_renderer = nil
+let widgets: ref ui_widgets = nil
+let icons = 0
+
+fn check_format() {
+    assert date_for(0) == "1970-01-01"
+    assert date_for(11016) == "2000-02-29"
+    assert date_for(47541) == "2100-03-01"
+    assert duration(90061) == "1 天 01:01:01"
+    assert tag(0) == "—" && tag(1) == "000001"
+    assert tag(2147483647) == "ZIK0ZJ"
+    assert bytes(0) == "0 B" && bytes(1023) == "1023 B"
+    assert bytes(1024) == "1 KiB" && bytes(1536) == "1.5 KiB"
+    assert bytes(2050) == "2 KiB"
+    assert bytes(1073741824) == "1 GiB"
+    assert grouped(1234567) == "1,234,567"
+    let legacy = event_row { kind: 16, path: 1 }
+    assert channel(ref legacy) == "UDP / WS"
+}
+
+fn make_body(rows: str, count: i32, size: i32) str {
+    let text = "{\"hours\":["
+    for i in 0 to 24 {
+        if i != 0 { text += "," }
+        text += `[{i},10]`
+    }
+    text += "],\"days\":["
+    for i in 0 to 30 {
+        if i != 0 { text += "," }
+        let d = 20815 - i
+        text += `[{d},15,120]`
+    }
+    return text + `],"day":20815,"size":{size},"page":1,"pages":1,"anchor":15,"count":{count},` +
+        `"now":1798451178,"started":1798450000,"game":12345678901,"turn":58,"control":55,` +
+        `"rooms":2,"peers":6,"allocations":1,"limit":4096,"drops":0,"storage":1,"rows":[{rows}]` + "}"
+}
+
+fn check_records() {
+    let s = new_snapshot()
+    let row = "[86399,9,1,1,2147483647,1027,2,95]"
+    let good = make_body(row, 1, 10)
+    assert read_snapshot(ref s, good)
+    assert s.used == 1 && s.game == 12345678901
+    assert s.sum_game == 276 && s.sum_turn == 240 && s.peak == 33
+    let file = csv(ref s)
+    assert substr(file, 3, 3) == "utc"
+    let expected = "2026-12-28T23:59:59Z,游戏中继,UDP,000001,ZIK0ZJ,95,2,1027"
+    assert substr(file, file.len - expected.len, expected.len) == expected
+    assert !read_snapshot(ref s, good + "x")
+    assert !read_snapshot(ref s, substr(good, 0, good.len - 1))
+    assert !read_snapshot(ref s, make_body(row, 0, 10))
+    assert !read_snapshot(ref s, make_body(row, 1, 51))
+    assert !read_snapshot(ref s, make_body("[86400,1,1,2,3,4,5,6]", 1, 10))
+    assert !read_snapshot(ref s, make_body("[1,22,0,2,3,4,5,6]", 1, 10))
+    assert !read_snapshot(ref s, make_body("[1,1,0,2,3,-4,5,6]", 1, 10))
+    assert !read_snapshot(ref s, make_body("[1,1,0,2,3,4,5]", 1, 10))
+    assert read_snapshot(ref s, make_body("", 0, 10)) && s.used == 0
+}
+
+fn main() {
+    check_format()
+    check_records()
+}

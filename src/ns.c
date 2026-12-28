@@ -2770,10 +2770,13 @@ enum {
     NS_WASM_MOD_OS       = 1u << 6,
     NS_WASM_MOD_IO       = 1u << 7,
     NS_WASM_MOD_NET      = 1u << 8,
+    NS_WASM_MOD_RTC      = 1u << 9,
     NS_WASM_MOD_COMPRESS = 1u << 10,
     NS_WASM_MOD_AUDIO    = 1u << 11,
     NS_WASM_MOD_XR       = 1u << 12,
-    NS_WASM_MOD_ALL      = 0x1FFFu,
+    NS_WASM_MOD_HTTP     = 1u << 13,
+    NS_WASM_MOD_WEB      = 1u << 14,
+    NS_WASM_MOD_ALL      = 0x7FFFu,
 };
 
 static ns_bool ns_wasm_has_runtime_dir(ns_str dir) {
@@ -2839,6 +2842,8 @@ static u32 ns_wasm_module_bit(ns_str module) {
     if (ns_str_equals_STR(module, "os")) return NS_WASM_MOD_OS;
     if (ns_str_equals_STR(module, "io")) return NS_WASM_MOD_IO;
     if (ns_str_equals_STR(module, "net")) return NS_WASM_MOD_NET;
+    if (ns_str_equals_STR(module, "http")) return NS_WASM_MOD_HTTP;
+    if (ns_str_equals_STR(module, "web")) return NS_WASM_MOD_WEB;
     if (ns_str_equals_STR(module, "compress")) return NS_WASM_MOD_COMPRESS;
     if (ns_str_equals_STR(module, "audio")) return NS_WASM_MOD_AUDIO;
     return NS_WASM_MOD_ALL;
@@ -2890,6 +2895,8 @@ static u32 ns_wasm_scan_imports(ns_str wasm_path) {
                 }
                 ns_str imp_name = ns_str_range((i8 *)bytes.data + pos, (i32)name_len);
                 pos += (i32)name_len;
+                if (ns_str_equals_STR(mod_name, "net") && imp_name.len >= 8 &&
+                    memcmp(imp_name.data, "net_rtc_", 8) == 0) mask |= NS_WASM_MOD_RTC;
                 if (ns_str_equals_STR(mod_name, "view") &&
                     ((imp_name.len >= 15 && memcmp(imp_name.data, "view_immersive_", 15) == 0) ||
                      (imp_name.len >= 9 && memcmp(imp_name.data, "view_hand", 9) == 0))) {
@@ -2961,6 +2968,9 @@ static void ns_wasm_assemble_runtime(ns_str runtime_dir, u32 imports, ns_str dst
         {"xr_shaders.generated.js", NS_WASM_MOD_XR},
         {"xr.js", NS_WASM_MOD_XR},
         {"assets.js", NS_WASM_MOD_OS | NS_WASM_MOD_IO | NS_WASM_MOD_UI | NS_WASM_MOD_AUDIO | NS_WASM_MOD_COMPRESS},
+        {"net.js", NS_WASM_MOD_RTC},
+        {"http.js", NS_WASM_MOD_HTTP},
+        {"web.js", NS_WASM_MOD_WEB},
         {"host.js", NS_WASM_MOD_STD | NS_WASM_MOD_WASM | NS_WASM_MOD_OS | NS_WASM_MOD_IO | NS_WASM_MOD_NET | NS_WASM_MOD_COMPRESS},
         {"audio.js", NS_WASM_MOD_AUDIO},
         {"gpu_wgsl.js", NS_WASM_MOD_GPU | NS_WASM_MOD_SHADER},
@@ -5683,6 +5693,9 @@ static ns_bool ns_project_module_embeddable(ns_str module) {
            ns_str_equals(module, ns_str_cstr("os")) ||
            ns_str_equals(module, ns_str_cstr("gpu")) ||
            ns_str_equals(module, ns_str_cstr("net")) ||
+           ns_str_equals(module, ns_str_cstr("net_wire")) ||
+           ns_str_equals(module, ns_str_cstr("net_rudp")) ||
+           ns_str_equals(module, ns_str_cstr("net_mesh")) ||
            ns_str_equals(module, ns_str_cstr("http")) ||
            ns_str_equals(module, ns_str_cstr("json")) ||
            ns_str_equals(module, ns_str_cstr("io")) ||

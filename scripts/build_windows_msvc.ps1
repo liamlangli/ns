@@ -121,7 +121,7 @@ function Build-Mod {
 
 Build-Mod 'io' @("$objDir\lib\io.obj", "$objDir\lib\io.image.win.obj") $webpObjs @('windowscodecs.lib', 'ole32.lib')
 Build-Mod 'os' @("$objDir\lib\os.obj", "$objDir\lib\os.win.obj") @("$objDir\core\ns_os.obj", "$objDir\core\ns_type.obj") @('comdlg32.lib', 'shell32.lib', 'ole32.lib', 'user32.lib', 'advapi32.lib', 'ws2_32.lib')
-Build-Mod 'net' @("$objDir\lib\net.obj") @() @('ws2_32.lib')
+Build-Mod 'net' @("$objDir\lib\net.obj") @() @('ws2_32.lib', 'bcrypt.lib')
 Build-Mod 'http' @("$objDir\lib\http.obj") @("$objDir\net.imp.lib") @('ws2_32.lib')
 Build-Mod 'wasm_dev' @("$objDir\lib\wasm_dev.obj") @() @('ws2_32.lib')
 Build-Mod 'view' @("$objDir\lib\view.obj", "$objDir\lib\view.win.obj") @() @('user32.lib', 'gdi32.lib', 'xinput.lib', 'ole32.lib')

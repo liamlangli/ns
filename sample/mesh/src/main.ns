@@ -1,0 +1,14 @@
+fn main() {
+    let v = view_create("Gate Run", 1060, 680)
+    let ui = ui_renderer_create(v)
+    race_start(os_env("NS_CODE"))
+    v.on_frame({ current in
+        race_frame(ui, current)
+        view_request_frame(current, 1)
+    })
+    v.on_terminate({ dead in
+        net_leave(ref room)
+        ui_renderer_destroy(ui)
+    })
+    view_run(v)
+}

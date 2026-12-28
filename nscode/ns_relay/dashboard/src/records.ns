@@ -1,0 +1,186 @@
+let headers = ["时间 UTC", "事件", "通道", "匿名房间", "匿名会话", "会话时长", "次数 / 包数", "转发量"]
+let secondary = ["房间", "会话", "时长", "次数 / 包数"]
+let columns = [0.0, 0.13, 0.27, 0.40, 0.51, 0.73, 0.86, 1.0]
+
+fn row_fields(row: ref event_row) [str] {
+    let elapsed = "—"
+    let count = "—"
+    let size = "—"
+    if row.client > 0 { elapsed = duration(row.seconds) }
+    if row.count > 0 { count = grouped(row.count as i64) }
+    if row.bytes > 0 { size = bytes(row.bytes) }
+    return [clock_text(row.time), event_titles[row.kind], channel(row), tag(row.room), tag(row.client), elapsed, count, size]
+}
+
+fn room_link(i: i32, x: f64, y: f64, value: str, width: f64, px: f64) {
+    let snapshot = ref buffers[front]
+    let id = `room-{i}`
+    let room = snapshot.rows[i].room
+    let enabled = failure == 0 && request == 0
+    if web_page_control(id, "查看房间 " + value, "", -1, enabled, x - 3.0, y - 15.0, width, 30.0) >= 0 {
+        change_filter("room", room)
+    }
+    if !onscreen(y - 16.0, 32.0) { return }
+    let color = DIM
+    if hovered(x - 3.0, y - 15.0, width, 30.0) { color = WHITE }
+    ring(id, x - 3.0, y - 12.0, width, 24.0)
+    label(x, y, value, px, WHITE, 1)
+    fill(x, y + 8.0, ui_text_width(canvas, value, px, 1), 1.0, color)
+}
+
+fn wide_row(i: i32, y: f64, cells: [str]) {
+    let snapshot = ref buffers[front]
+    let w = span - 40.0
+    let px = 13.0 as f64
+    if i < 0 || span < 925.0 { px = 12.0 }
+    let cy = y + 18.0
+    for j in 0 to 8 {
+        let x = margin + 20.0 + floor(w * columns[j])
+        let color = MUTED
+        let font = 0
+        let text = cells[j]
+        if i >= 0 {
+            font = 1
+            color = 0xffc6c6c6u
+            if j == 1 {
+                font = 0
+                color = WHITE
+                if abnormal(snapshot.rows[i].kind) { color = BAD }
+            }
+            if j == 7 {
+                color = WHITE
+                if snapshot.rows[i].bytes > 0 && hovered(x - w * 0.13, y, w * 0.13, 37.0) {
+                    text = grouped(snapshot.rows[i].bytes) + " B"
+                }
+            }
+            if text == "—" { color = DIM }
+            if j == 3 && snapshot.rows[i].room > 0 {
+                room_link(i, x, cy, text, 58.0, px)
+                continue
+            }
+        }
+        let width = w * 0.100
+        if j < 3 { width = w * 0.12 }
+        if j == 5 || j == 7 { width = w * 0.13 }
+        let size = fit(text, px, width, font)
+        if j >= 5 { right(x, cy, text, size, color, font) } else { label(x, cy, text, size, color, font) }
+    }
+}
+
+fn small_row(i: i32, top: f64, cells: [str]) f64 {
+    let snapshot = ref buffers[front]
+    let row = ref snapshot.rows[i]
+    let w = span - 20.0
+    let col = w / 4.0
+    let x = margin + 10.0
+    let y = top + 21.0
+    let color = WHITE
+    if abnormal(row.kind) { color = BAD }
+    let height = 86.0 as f64
+    let aggregate = row.client == 0 && row.room == 0
+    if aggregate { height = 43.0 }
+    let last = cells[7]
+    if aggregate && row.count > 0 && row.bytes == 0 { last = cells[6] + " 次" }
+    label(x, y, cells[0], fit(cells[0], 11.5, col - 4.0, 1), MUTED, 1)
+    label(x + col, y, cells[1], fit(cells[1], 13.0, col - 3.0, 0), color, 0)
+    label(x + col * 2.0, y, cells[2], fit(cells[2], 11.0, col - 3.0, 1), MUTED, 1)
+    right(x + w, y, last, fit(last, 12.0, col, 1), TEXT, 1)
+    if aggregate { return height }
+    for k in 0 to 4 {
+        let start = x + floor(k as f64 * col)
+        let value = cells[k + 3]
+        let size = fit(value, 11.5, col - 4.0, 1)
+        if k < 2 {
+            label(start, top + 47.0, secondary[k], 10.0, MUTED, 0)
+            if k == 0 && row.room > 0 { room_link(i, start, top + 65.0, value, col - 3.0, size) } else {
+                label(start, top + 65.0, value, size, TEXT, 1)
+            }
+        } else {
+            right(start + col, top + 47.0, secondary[k], 10.0, MUTED, 0)
+            right(start + col, top + 65.0, value, size, TEXT, 1)
+        }
+    }
+    return height
+}
+
+fn draw_row(i: i32, y: f64) f64 {
+    let snapshot = ref buffers[front]
+    let row = ref snapshot.rows[i]
+    let cells = row_fields(row)
+    let summary = cells[0] + " UTC · " + cells[1] + " · " + cells[2] + " · 房间 " + cells[3] +
+        " · 会话 " + cells[4] + " · 时长 " + cells[5] + " · 次数 / 包数 " + cells[6] +
+        " · 转发量 " + cells[7] + ` ({row.bytes} B)`
+    web_page_text(`row-{i}`, summary, 0)
+    if compact { return small_row(i, y, cells) }
+    wide_row(i, y, cells)
+    return 37.0
+}
+
+fn empty_rows(y: f64) f64 {
+    let text = "这一天暂无记录"
+    if filtered() { text = "没有符合筛选条件的记录" }
+    if !has_data() || request > 0 { text = "正在读取记录…" }
+    if failure != 0 { text = "未能读取记录" }
+    web_page_text("empty", text, 3)
+    centered(margin + span * 0.5, y + 42.0, text, 13.0, MUTED, 0)
+    return y + 84.0
+}
+
+fn pagination(y: f64) f64 {
+    let snapshot = ref buffers[front]
+    let count = "共 " + grouped(snapshot.count as i64) + " 条"
+    let pages = `{snapshot.page} / {snapshot.pages}`
+    if failure != 0 || !has_data() {
+        count = ""
+        pages = "—"
+    }
+    let top = y + 12.0
+    let end = edge - 20.0
+    let left = margin + 20.0
+    if compact {
+        end = edge - 10.0
+        left = margin + 10.0
+    }
+    let center = end - 69.0
+    let x = end - 248.0
+    if x < left + 80.0 {
+        label(left, y + 20.0, count, 12.0, MUTED, 0)
+        top += 24.0
+        x = left
+    } else { label(left, top + 16.0, count, 13.0, MUTED, 0) }
+    web_page_text("count", count, 0)
+    let k = selection.size
+    picker("size", "每页条数", options(page_titles), page_titles[k], k, x, top, 100.0, true)
+    let ready = request == 0 && failure == 0
+    if button("prev", "上一页", UI_ICON_CHEVRON_LEFT, end - 138.0, top, 32.0, ready && snapshot.page > 1) {
+        change_page(snapshot.page - 1)
+    }
+    centered(center, top + 16.0, pages, fit(pages, 12.0, 66.0, 1), TEXT, 1)
+    web_page_text("page", pages, 0)
+    if button("next", "下一页", UI_ICON_CHEVRON_RIGHT, end - 32.0, top, 32.0, ready && snapshot.page < snapshot.pages) {
+        change_page(snapshot.page + 1)
+    }
+    return top + 44.0
+}
+
+fn records(top: f64) f64 {
+    let snapshot = ref buffers[front]
+    let y = top
+    if !compact {
+        fill(margin, y, span, 37.0, SURFACE)
+        wide_row(-1, y, headers)
+        y += 37.0
+        line(y, BORDER)
+        y += 1.0
+    }
+    if failure == 0 && snapshot.used > 0 {
+        for i in 0 to snapshot.used {
+            y += draw_row(i, y)
+            line(y - 1.0, HAIRLINE)
+        }
+    } else { y = empty_rows(y) }
+    line(y - 1.0, BORDER)
+    y = pagination(y)
+    outline(margin, top, span, y - top, BORDER)
+    return y
+}

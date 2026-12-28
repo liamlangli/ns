@@ -1,0 +1,168 @@
+use task
+
+// These numbers are also the dictionary used by the read-only dashboard.
+// The archive accepts only numeric observations. No client-supplied text,
+// network addresses, credentials, room digests or wire IDs cross this boundary.
+lit ACT_START = 1
+lit ACT_CREATE = 2
+lit ACT_JOIN = 3
+lit ACT_RESUME = 4
+lit ACT_DISCONNECT = 5
+lit ACT_LEAVE = 6
+lit ACT_TIMEOUT = 7
+lit ACT_ALLOCATE = 8
+lit ACT_GAME = 9
+lit ACT_TURN = 10
+lit ACT_MISSING = 11
+lit ACT_FULL = 12
+lit ACT_REJECT = 13
+lit ACT_LIMIT = 14
+lit ACT_SIGNAL = 15
+lit ACT_BASELINE = 16
+lit ACT_GONE = 17
+lit ACT_SCOPE = 18
+lit ACT_STUN = 19
+lit ACT_STOP = 20
+lit ACT_TURN_GONE = 21
+lit ACT_UDP = 1
+lit ACT_WEB = 2
+lit ACT_ICE = 3
+lit ACT_DAYS = 30
+lit ACT_ROWS = 4096
+
+struct activity_event {
+    time: i32,
+    kind: i32,
+    path: i32,
+    room: i32,
+    client: i32,
+    bytes: i32,
+    count: i32,
+    seconds: i32
+}
+
+struct activity_day {
+    day: i32,
+    rows: [activity_event],
+    hours: [i64],
+    total: i32,
+    size: i32,
+    dirty: bool,
+    damaged: bool,
+    blocked: bool
+}
+
+struct activity_log {
+    dir: str,
+    days: [activity_day],
+    now: i64,
+    started: i64,
+    packed: [u8],
+    pending: i32,
+    length: i32,
+    retry: i64,
+    failed: bool,
+    missing: i32,
+    full: i32,
+    rejected: i32,
+    gone: i32,
+    turn_gone: i32,
+    scope: i32,
+    bindings: i32,
+    dropped: i64,
+    signals: i64
+}
+
+fn activity_init(now: i64) activity_log {
+    return activity_log { now: now, started: now, days: [activity_day](ACT_DAYS) }
+}
+
+fn activity_date(a: ref activity_log) i32 {
+    return (a.now / 86400) as i32
+}
+
+fn activity_count(d: ref activity_day) i32 {
+    if d.total > ACT_ROWS { return ACT_ROWS }
+    return d.total
+}
+
+fn activity_add(a: ref activity_log, event: activity_event) {
+    let day = activity_date(a)
+    let d = ref a.days[day % ACT_DAYS]
+    if d.day != day || d.rows.len == 0 {
+        d.day = day
+        if d.rows.len == 0 {
+            d.rows = [activity_event](ACT_ROWS)
+            d.hours = [i64](48)
+        }
+        for i in 0 to 48 { d.hours[i] = 0 }
+        d.total = 0
+        d.size = 0
+    }
+    event.time = (a.now % 86400) as i32
+    if event.kind == ACT_GAME || event.kind == ACT_TURN {
+        let slot = event.time / 3600 * 2 + event.kind - ACT_GAME
+        d.hours[slot] += event.bytes as i64
+    }
+    d.rows[d.total % ACT_ROWS] = event
+    d.total += 1
+    d.dirty = true
+}
+
+fn activity_member(a: ref activity_log, p: ref relay_member, kind: i32, bytes: i32, count: i32) {
+    let path = ACT_UDP
+    if p.web != 0 { path = ACT_WEB }
+    if kind == ACT_ALLOCATE || kind == ACT_TURN { path = ACT_ICE }
+    let seconds = 0
+    if a.now > p.started { seconds = (a.now - p.started) as i32 }
+    activity_add(a, activity_event { kind: kind, path: path, room: p.room_tag, client: p.client_tag,
+        bytes: bytes, count: count, seconds: seconds })
+}
+
+// Only counters on the packet path. Close a bucket on departure as well as
+// at minute boundaries so short sessions and the last minute of a day survive.
+fn activity_traffic(a: ref activity_log, p: ref relay_member) {
+    if p.game_count > 0 { activity_member(a, p, ACT_GAME, p.game_size, p.game_count) }
+    if p.turn_count > 0 { activity_member(a, p, ACT_TURN, p.turn_size, p.turn_count) }
+    p.game_count = 0
+    p.game_size = 0
+    p.turn_count = 0
+    p.turn_size = 0
+}
+
+fn activity_summary(a: ref activity_log, kind: i32, count: i32) {
+    if count > 0 { activity_add(a, activity_event { kind: kind, count: count }) }
+}
+
+fn activity_close_bucket(h: ref relay_state) {
+    let a = ref h.activity
+    for i in 0 to RELAY_LIMIT {
+        if h.clients[i].id > 0 { activity_traffic(a, ref h.clients[i]) }
+    }
+    activity_summary(a, ACT_MISSING, a.missing)
+    activity_summary(a, ACT_FULL, a.full)
+    activity_summary(a, ACT_REJECT, a.rejected)
+    activity_summary(a, ACT_GONE, a.gone)
+    activity_summary(a, ACT_TURN_GONE, a.turn_gone)
+    activity_summary(a, ACT_SCOPE, a.scope)
+    activity_summary(a, ACT_STUN, a.bindings)
+    activity_summary(a, ACT_LIMIT, (h.dropped - a.dropped) as i32)
+    activity_summary(a, ACT_SIGNAL, (h.control - a.signals) as i32)
+    a.missing = 0
+    a.full = 0
+    a.rejected = 0
+    a.gone = 0
+    a.turn_gone = 0
+    a.scope = 0
+    a.bindings = 0
+    a.dropped = h.dropped
+    a.signals = h.control
+}
+
+fn activity_tick(h: ref relay_state, now: i64) {
+    let a = ref h.activity
+    if a.now / 60 != now / 60 { activity_close_bucket(h) }
+    let before = activity_date(a)
+    a.now = now
+    if before != activity_date(a) { archive_expire(a) }
+}

@@ -163,7 +163,7 @@ build_mod io "$obj_dir/lib/io.obj $obj_dir/lib/io.image.win.obj" "$WEBP_OBJS" \
     "windowscodecs.lib ole32.lib"
 build_mod os "$obj_dir/lib/os.obj $obj_dir/lib/os.win.obj" "$obj_dir/core/ns_os.obj $obj_dir/core/ns_type.obj" \
     "comdlg32.lib shell32.lib ole32.lib user32.lib advapi32.lib ws2_32.lib"
-build_mod net "$obj_dir/lib/net.obj" "" "ws2_32.lib"
+build_mod net "$obj_dir/lib/net.obj" "" "ws2_32.lib bcrypt.lib"
 build_mod http "$obj_dir/lib/http.obj" "$obj_dir/net.imp.lib" "ws2_32.lib"
 build_mod wasm_dev "$obj_dir/lib/wasm_dev.obj" "" "ws2_32.lib"
 build_mod view "$obj_dir/lib/view.obj $obj_dir/lib/view.win.obj" "" "user32.lib gdi32.lib xinput.lib ole32.lib"
@@ -244,7 +244,7 @@ cp src/ns_fmt.c src/ns_type.c src/ns_profile.c src/ns_os.c \
    "$install_root/share/ns-runtime/src/"
 
 cp lib/std.ns lib/nn.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns lib/ui_icons.ns \
-   lib/os.ns lib/gpu.ns lib/io.ns lib/net.ns lib/compress.ns \
+   lib/os.ns lib/gpu.ns lib/io.ns lib/net.ns lib/net_wire.ns lib/net_rudp.ns lib/net_mesh.ns lib/compress.ns \
    lib/audio.ns lib/json.ns lib/archive.ns lib/nsfont.ns lib/font.ns \
    "$install_root/share/ns-runtime/ref/"
 

@@ -446,3 +446,9 @@ void http_fetch_release(int handle) {
     (void)handle;
 }
 #endif
+
+int http_websocket_accept_bytes(int fd, const unsigned char *request, int size) {
+    if (!request || size < 4 || size > 8192 || memcmp(request, "GET ", 4)) return -1;
+    http_parse_websocket_headers((const char *)request, size);
+    return http_websocket_accept(fd);
+}

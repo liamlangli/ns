@@ -48,6 +48,28 @@ nsc build main.ns -o bin/main.nsc
 nsc run bin/main.nsc
 ```
 
+## Multiplayer
+
+Use `net_mesh` for 2–8 player games. Each pair tries a direct connection and
+can fall back to the shared [ns_relay](nscode/ns_relay/README.md). The same
+Nanoscript API runs on native UDP and browser WebRTC. A new game needs a
+unique game ID. Share the invitation code only with the other players.
+
+```ns
+use net_mesh
+
+let room = net_create("studio.my_game")
+// On another machine use net_join("studio.my_game", code).
+```
+
+Call `net_poll(ref room)` every frame. See the [API](doc/net_mesh.md) and
+[Gate Run](sample/mesh/README.md) for a complete playable example.
+The [public relay dashboard](https://relay.liamlangli.com/) shows live
+membership, forwarded traffic and [anonymous event history](nscode/ns_relay/activity.md).
+Its [Nanoscript frontend](nscode/ns_relay/dashboard/src/main.ns) compiles
+to WebAssembly and renders with `ui` and `ui_icons`. Build it separately
+with `bin/ns build nscode/ns_relay/dashboard`.
+
 ## Syntax
 ```swift
 // this is a comment

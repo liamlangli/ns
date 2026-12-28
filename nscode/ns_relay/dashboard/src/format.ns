@@ -1,0 +1,120 @@
+let event_titles = ["", "服务启动", "创建房间", "加入房间", "恢复连接", "连接中断",
+    "离开房间", "会话超时", "分配 TURN", "游戏中继", "TURN 转发", "房间不存在",
+    "容量已满", "凭证校验失败", "限流丢弃", "信令汇总", "升级前累计", "目标不在线",
+    "目标不匹配", "STUN 响应", "正常停机", "TURN 无会话"]
+let path_titles = ["—", "UDP", "WebSocket", "TURN"]
+let old_paths = ["信令", "UDP / WS", "—", "TURN"]
+let size_units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
+let month_days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+fn channel(row: ref event_row) str {
+    if row.kind == 16 { return old_paths[row.path] }
+    return path_titles[row.path]
+}
+
+fn abnormal(kind: i32) bool {
+    return kind == 5 || kind == 7 || (kind >= 11 && kind <= 14) || kind == 17 || kind == 18 || kind == 21
+}
+
+fn pad(n: i32) str {
+    if n < 10 { return `0{n}` }
+    return `{n}`
+}
+
+fn leap(year: i32) bool {
+    return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+// All dates and session timestamps use UTC, including the exported CSV.
+fn date_for(day: i32) str {
+    let year = 1970
+    let days = day
+    loop days >= 365 {
+        let length = 365
+        if leap(year) { length += 1 }
+        if days < length { break }
+        days -= length
+        year += 1
+    }
+    let month = 0
+    loop month < 11 {
+        let length = month_days[month]
+        if month == 1 && leap(year) { length += 1 }
+        if days < length { break }
+        days -= length
+        month += 1
+    }
+    return `{year}-` + pad(month + 1) + "-" + pad(days + 1)
+}
+
+fn clock_text(seconds: i32) str {
+    return pad(seconds / 3600 % 24) + ":" + pad(seconds / 60 % 60) + ":" + pad(seconds % 60)
+}
+
+fn duration(seconds: i32) str {
+    if seconds < 86400 { return clock_text(seconds) }
+    let days = seconds / 86400
+    return `{days} 天 ` + clock_text(seconds)
+}
+
+fn tag(value: i32) str {
+    if value == 0 { return "—" }
+    let n = value
+    let text = ""
+    for i in 0 to 6 {
+        text = substr("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ", n % 36, 1) + text
+        n /= 36
+    }
+    return text
+}
+
+fn grouped(value: i64) str {
+    let text = `{value}`
+    let end = text.len
+    let suffix = ""
+    loop end > 3 {
+        end -= 3
+        suffix = "," + substr(text, end, 3) + suffix
+    }
+    return substr(text, 0, end) + suffix
+}
+
+struct quantity {
+    value: str,
+    unit: str
+}
+
+fn byte_parts(n: i64) quantity {
+    let i = 0
+    let scale = 1 as i64
+    loop n / scale >= 1024 && i < 5 {
+        scale *= 1024
+        i += 1
+    }
+    let whole = n / scale
+    let cents = ((n % scale * 100 + scale / 2) / scale) as i32
+    if cents == 100 {
+        whole += 1
+        cents = 0
+    }
+    let value = `{whole}`
+    if cents % 10 != 0 { value += "." + pad(cents) } else if cents > 0 { value += "." + substr(pad(cents), 0, 1) }
+    return quantity { value, size_units[i] }
+}
+
+fn bytes(n: i64) str {
+    let q = byte_parts(n)
+    return q.value + " " + q.unit
+}
+
+fn csv(s: ref relay_snapshot) str {
+    let day = date_for(s.day)
+    // Keep the leading U+FEFF so spreadsheet readers detect UTF-8.
+    let output = "﻿utc,event,transport,room_tag,session_tag,session_seconds,count,bytes"
+    for i in 0 to s.used {
+        let row = ref s.rows[i]
+        output += "\r\n" + day + "T" + clock_text(row.time) + "Z," + event_titles[row.kind] + "," +
+            channel(row) + "," + tag(row.room) + "," + tag(row.client) + `,{row.seconds},{row.count},{row.bytes}`
+    }
+    return output
+}

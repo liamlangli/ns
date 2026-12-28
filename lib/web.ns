@@ -1,0 +1,19 @@
+mod web
+
+// Browser-only host services. Render with ui as usual. A page may also
+// expose its controls to native pickers, keyboard users and screen readers.
+// The shell supplies a viewport canvas and a scrollable #ns-page layer.
+ref fn web_download_text(filename: str, mime: str, text: str) bool
+ref fn web_page_visible() bool
+ref fn web_page_top() f64
+ref fn web_page_changed() bool
+ref fn web_page_begin()
+ref fn web_page_focus(id: str) bool
+// Level 0 is text, 1 and 2 are headings, 3 is a live status.
+ref fn web_page_text(id: str, text: str, level: i32)
+// Options are newline-separated. An empty list creates a button, with
+// selected=-1 for a plain button or 0/1 for a toggle. Coordinates are in
+// document points. Returns -1 for no action, 0 for a click or a chosen index.
+ref fn web_page_control(id: str, label: str, options: str, selected: i32, enabled: bool, x: f64, y: f64, width: f64, height: f64) i32
+// Remove controls not used by this frame. A negative top keeps the scroll.
+ref fn web_page_end(height: f64, top: f64)

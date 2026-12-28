@@ -39,6 +39,7 @@ int http_path_len(void);
 int http_path_byte(int i);  // 0..255, or -1 when out of range
 int http_websocket_is_upgrade(void);
 int http_websocket_accept(int fd);
+int http_websocket_accept_bytes(int fd, const unsigned char *request, int size);
 int http_websocket_send_text(int fd, const char *text, int len);
 
 // ---- response building ----------------------------------------------------

@@ -1,0 +1,204 @@
+use std
+use json
+
+lit HISTORY_DAYS = 30
+lit PAGE_LIMIT = 50
+
+struct calendar_day {
+    day: i32,
+    total: i32,
+    size: i64
+}
+
+struct traffic_hour {
+    game: i64,
+    turn: i64
+}
+
+struct event_row {
+    time: i32,
+    kind: i32,
+    path: i32,
+    room: i32,
+    client: i32,
+    bytes: i64,
+    count: i32,
+    seconds: i32
+}
+
+struct relay_snapshot {
+    now: i64,
+    started: i64,
+    rooms: i32,
+    peers: i32,
+    allocations: i32,
+    game: i64,
+    turn: i64,
+    control: i64,
+    drops: i64,
+    days: [calendar_day],
+    hours: [traffic_hour],
+    rows: [event_row],
+    day: i32,
+    limit: i32,
+    storage: i32,
+    count: i32,
+    page: i32,
+    pages: i32,
+    size: i32,
+    anchor: i32,
+    used: i32,
+    peak: i64,
+    sum_game: i64,
+    sum_turn: i64
+}
+
+fn new_snapshot() relay_snapshot {
+    return relay_snapshot { days: [calendar_day](HISTORY_DAYS), hours: [traffic_hour](24),
+        rows: [event_row](PAGE_LIMIT), pages: 1, page: 1, size: 10 }
+}
+
+// /v1/activity returns nonnegative integers and three fixed-width tables.
+// Walk the JSON once, without a retained tree or a string per number. Fields
+// may arrive in any order. Only swap buffers after all 20 fields validate.
+let field_names = ["now", "started", "rooms", "peers", "allocations", "game", "turn",
+    "control", "drops", "day", "limit", "storage", "count", "anchor", "page", "pages",
+    "size", "days", "hours", "rows"]
+
+fn take(text: str, pos: ref i32, code: i32) bool {
+    pos = json_skip(text, pos)
+    if pos >= text.len || text[pos] != code { return false }
+    pos += 1
+    return true
+}
+
+fn unsigned_number(text: str, pos: ref i32) i64 {
+    let start = json_skip(text, pos)
+    let cursor = start
+    let value = 0 as i64
+    loop cursor < text.len && text[cursor] >= 48 && text[cursor] <= 57 {
+        if cursor - start >= 16 { return -1 }
+        value = value * 10 + (text[cursor] - 48) as i64
+        cursor += 1
+    }
+    if cursor == start || (cursor - start > 1 && text[start] == 48) { return -1 }
+    pos = cursor
+    return value
+}
+
+fn tuple(text: str, pos: ref i32, values: [i64]) bool {
+    if !take(text, pos, 91) { return false }
+    for i in 0 to values.len {
+        if i > 0 && !take(text, pos, 44) { return false }
+        values[i] = unsigned_number(text, pos)
+        if values[i] < 0 { return false }
+    }
+    return take(text, pos, 93)
+}
+
+fn read_days(s: ref relay_snapshot, text: str, pos: ref i32) bool {
+    if !take(text, pos, 91) { return false }
+    let v = [i64](3)
+    for i in 0 to HISTORY_DAYS {
+        if i > 0 && !take(text, pos, 44) { return false }
+        if !tuple(text, pos, v) || v[0] > 1000000 || v[1] > 2147483647 { return false }
+        if i > 0 && v[0] != (s.days[0].day - i) as i64 { return false }
+        s.days[i] = calendar_day { v[0] as i32, v[1] as i32, v[2] }
+    }
+    return take(text, pos, 93)
+}
+
+fn read_hours(s: ref relay_snapshot, text: str, pos: ref i32) bool {
+    if !take(text, pos, 91) { return false }
+    let v = [i64](2)
+    s.peak = 0
+    s.sum_game = 0
+    s.sum_turn = 0
+    for i in 0 to 24 {
+        if i > 0 && !take(text, pos, 44) { return false }
+        if !tuple(text, pos, v) { return false }
+        s.hours[i] = traffic_hour { v[0], v[1] }
+        s.sum_game += v[0]
+        s.sum_turn += v[1]
+        let total = v[0] + v[1]
+        if total > s.peak { s.peak = total }
+    }
+    return take(text, pos, 93)
+}
+
+fn read_rows(s: ref relay_snapshot, text: str, pos: ref i32) bool {
+    if !take(text, pos, 91) { return false }
+    s.used = 0
+    if take(text, pos, 93) { return true }
+    let v = [i64](8)
+    for i in 0 to PAGE_LIMIT {
+        if i > 0 && !take(text, pos, 44) { return false }
+        if !tuple(text, pos, v) { return false }
+        if v[0] >= 86400 || v[1] < 1 || v[1] > 21 || v[2] > 3 ||
+            v[3] > 2147483647 || v[4] > 2147483647 || v[6] > 2147483647 || v[7] > 2147483647 { return false }
+        s.rows[i] = event_row { v[0] as i32, v[1] as i32, v[2] as i32, v[3] as i32,
+            v[4] as i32, v[5], v[6] as i32, v[7] as i32 }
+        s.used += 1
+        if take(text, pos, 93) { return true }
+    }
+    return false
+}
+
+fn read_totals(s: ref relay_snapshot, v: [i64]) bool {
+    s.now = v[0]
+    s.started = v[1]
+    s.rooms = v[2] as i32
+    s.peers = v[3] as i32
+    s.allocations = v[4] as i32
+    s.game = v[5]
+    s.turn = v[6]
+    s.control = v[7]
+    s.drops = v[8]
+    s.day = v[9] as i32
+    s.limit = v[10] as i32
+    s.storage = v[11] as i32
+    s.count = v[12] as i32
+    s.anchor = v[13] as i32
+    s.page = v[14] as i32
+    s.pages = v[15] as i32
+    s.size = v[16] as i32
+    if s.started > s.now || s.now - s.started > 2147483647 || s.storage > 2 || s.limit < 1 ||
+        s.day > s.days[0].day || s.day <= s.days[0].day - HISTORY_DAYS || s.day < 1 ||
+        s.size < 1 || s.size > PAGE_LIMIT || s.count > s.limit || s.page < 1 || s.pages < s.page { return false }
+    let pages = (s.count - 1) / s.size + 1
+    let expected = s.count - (s.page - 1) * s.size
+    if expected > s.size { expected = s.size }
+    return s.pages == pages && s.used == expected
+}
+
+fn read_snapshot(s: ref relay_snapshot, text: str) bool {
+    let pos = 0
+    if text.len == 0 || text.len > 16384 || !take(text, ref pos, 123) { return false }
+    let values = [i64](17)
+    let seen = 0
+    for i in 0 to field_names.len {
+        if i > 0 && !take(text, ref pos, 44) { return false }
+        pos = json_skip(text, pos)
+        let end = json_parse_string_end(text, pos)
+        if end < 0 { return false }
+        let key = substr(text, pos + 1, end - pos - 2)
+        pos = end
+        if !take(text, ref pos, 58) { return false }
+        let k = 0
+        loop k < field_names.len && field_names[k] != key { k += 1 }
+        if k == field_names.len || (seen & (1 << k)) != 0 { return false }
+        seen |= 1 << k
+        if k == 17 {
+            if !read_days(s, text, ref pos) { return false }
+        } else if k == 18 {
+            if !read_hours(s, text, ref pos) { return false }
+        } else if k == 19 {
+            if !read_rows(s, text, ref pos) { return false }
+        } else {
+            let value = unsigned_number(text, ref pos)
+            if value < 0 || ((k >= 9 || (k >= 2 && k <= 4)) && value > 2147483647) { return false }
+            values[k] = value
+        }
+    }
+    return take(text, ref pos, 125) && json_skip(text, pos) == text.len && read_totals(s, values)
+}

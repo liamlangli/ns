@@ -1,0 +1,7 @@
+schema = "ns.mod/v2"
+name = "ns_relay"
+version = "0.1.0"
+type = "cli"
+description = "In-memory game signaling, STUN and room-scoped packet relay."
+source = "src"
+entry = "main.ns"

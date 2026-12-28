@@ -1,0 +1,144 @@
+// Layout is in document points. Only the renderer is offset by scrolling.
+// Native controls share the same rectangles for keyboard and touch input.
+lit WHITE = 0xffeeeeeeu
+lit TEXT = 0xffddddddu
+lit MUTED = 0xffaaaaaau
+lit DIM = 0xff787878u
+lit BORDER = 0xff323232u
+lit HAIRLINE = 0xff272727u
+lit SURFACE = 0xff191919u
+lit HOVER = 0xff282828u
+lit NORMAL = 0xff94d361u
+lit BAD = 0xff7777ffu
+lit BUTTON_H = 32.0
+
+let scroll = 0.0 as f64
+let viewport_w = 0.0 as f64
+let viewport_h = 0.0 as f64
+let margin = 0.0 as f64
+let span = 0.0 as f64
+let edge = 0.0 as f64
+let compact = false
+let narrow = false
+
+fn layout(width: f64, height: f64) {
+    viewport_w = width
+    viewport_h = height
+    compact = width < 810.0
+    narrow = width < 540.0
+    margin = 24.0
+    if narrow { margin = 12.0 }
+    if width > 1216.0 { margin = floor((width - 1168.0) / 2.0) }
+    span = width - 2.0 * margin
+    edge = margin + span
+}
+
+fn onscreen(y: f64, h: f64) bool {
+    return y + h >= scroll && y < scroll + viewport_h
+}
+
+fn fill(x: f64, y: f64, w: f64, h: f64, color: u32) {
+    if w > 0.0 && h > 0.0 && onscreen(y, h) {
+        ui_fill_rect(canvas, x, y - scroll, w, h, color, 0.0)
+    }
+}
+
+fn outline(x: f64, y: f64, w: f64, h: f64, color: u32) {
+    if onscreen(y, h) {
+        ui_stroke_round_rect(canvas, x + 0.5, y - scroll + 0.5, w - 1.0, h - 1.0, 3.0, 1.0, color, 0.0)
+    }
+}
+
+fn line(y: f64, color: u32) {
+    fill(margin + 1.0, y, span - 2.0, 1.0, color)
+}
+
+fn label(x: f64, cy: f64, text: str, px: f64, color: u32, font: i32) {
+    if !onscreen(cy - px, px * 2.0) { return }
+    let y = ui_text_v_center_y(canvas, cy - scroll - px, px * 2.0, px, font)
+    ui_draw_text(canvas, x, y, text, px, color, font)
+}
+
+fn right(end: f64, cy: f64, text: str, px: f64, color: u32, font: i32) {
+    if !onscreen(cy - px, px * 2.0) { return }
+    label(end - ui_text_width(canvas, text, px, font), cy, text, px, color, font)
+}
+
+fn centered(cx: f64, cy: f64, text: str, px: f64, color: u32, font: i32) {
+    if !onscreen(cy - px, px * 2.0) { return }
+    label(cx - ui_text_width(canvas, text, px, font) * 0.5, cy, text, px, color, font)
+}
+
+fn fit(text: str, px: f64, width: f64, font: i32) f64 {
+    let measured = ui_text_width(canvas, text, px, font)
+    if measured > width && measured > 0.0 { return px * width / measured }
+    return px
+}
+
+fn icon(code: i32, cx: f64, cy: f64, px: f64, color: u32) {
+    if onscreen(cy - px, 2.0 * px) {
+        ui_icon_draw(canvas, icons, code, cx - px / 2.0, cy - scroll - px / 2.0, px, color)
+    }
+}
+
+fn hovered(x: f64, y: f64, w: f64, h: f64) bool {
+    let hit = ui_hit_region(widgets, x, y - scroll, w, h)
+    return hit.hovered
+}
+
+fn ring(id: str, x: f64, y: f64, w: f64, h: f64) {
+    if web_page_focus(id) { outline(x - 2.0, y - 2.0, w + 4.0, h + 4.0, WHITE) }
+}
+
+fn control_face(id: str, x: f64, y: f64, w: f64, enabled: bool) u32 {
+    let bg = SURFACE
+    let border = 0xff454545u
+    let ink = TEXT
+    if !enabled {
+        border = BORDER
+        ink = DIM
+    } else if hovered(x, y, w, BUTTON_H) {
+        bg = HOVER
+        border = DIM
+    }
+    if onscreen(y, BUTTON_H) {
+        ui_fill_round_rect(canvas, x, y - scroll, w, BUTTON_H, 3.0, bg, 0.0)
+        outline(x, y, w, BUTTON_H, border)
+        ring(id, x, y, w, BUTTON_H)
+    }
+    return ink
+}
+
+fn button(id: str, title: str, code: i32, x: f64, y: f64, w: f64, enabled: bool) bool {
+    let clicked = web_page_control(id, title, "", -1, enabled, x, y, w, BUTTON_H)
+    if enabled && code < 0 {
+        ui_button(widgets, id, x, y - scroll, w, BUTTON_H, title, false)
+        ring(id, x, y, w, BUTTON_H)
+    } else {
+        let ink = control_face(id, x, y, w, enabled)
+        if code < 0 { centered(x + w * 0.5, y + 16.0, title, 13.0, ink, 0) }
+        if code >= 0 { icon(code, x + w * 0.5, y + 16.0, 18.0, ink) }
+    }
+    return clicked >= 0
+}
+
+fn options(titles: [str]) str {
+    let text = titles[0]
+    for i in 1 to titles.len { text += "\n" + titles[i] }
+    return text
+}
+
+fn picker(id: str, title: str, menu: str, value: str, index: i32, x: f64, y: f64, w: f64, enabled: bool) {
+    let selected = web_page_control(id, title, menu, index, enabled, x, y, w, BUTTON_H)
+    let ink = control_face(id, x, y, w, enabled)
+    label(x + 10.0, y + 16.0, value, fit(value, 13.0, w - 31.0, 0), ink, 0)
+    icon(UI_ICON_CHEVRON_DOWN, x + w - 13.0, y + 16.0, 15.0, ink)
+    if selected >= 0 && selected != index { change_filter(id, selected) }
+}
+
+fn heading(id: str, title: str, cy: f64) {
+    let px = 16.0 as f64
+    if narrow { px = 15.0 }
+    web_page_text(id, title, 2)
+    label(margin, cy, title, px, WHITE, 0)
+}

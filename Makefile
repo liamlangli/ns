@@ -98,7 +98,7 @@ NS_WARN_CFLAGS = -Wall -Wextra -Wunused-result $(NS_WERROR_CFLAGS)
 ifeq ($(NS_OS), $(NS_WIN))
 # MSYS2 translates /ucrt64 for the native linker, wherever MSYS2 is installed;
 # the release cross build unpacks its packages at /ucrt64 for the same path.
-NS_LDFLAGS = -L/ucrt64/lib -lm -lreadline -lffi -ldl -lws2_32
+NS_LDFLAGS = -L/ucrt64/lib -lm -lreadline -lffi -ldl -lws2_32 -lbcrypt
 NS_GPU_LDFLAGS = -ld3d12 -ldxgi -ldxguid -ld3dcompiler
 else ifeq ($(NS_OS), $(NS_DARWIN))
 NS_LDFLAGS = -L/usr/lib -lm -lreadline -lffi -ldl
@@ -516,6 +516,10 @@ endif
 
 include lib/Makefile
 
+.PHONY: check-mesh
+check-mesh: $(TARGET)$(NS_SUFFIX) $(NS_NET_DYLIB) $(NS_HTTP_DYLIB) $(NS_OS_DYLIB)
+	sh test/mesh/run.sh
+
 $(NS_BINDIR)/ns_project_test: | $(NS_SDK_SHADER_HEADER)
 $(NS_BINDIR)/ns_os_test: lib/include/os_regex_win.h
 
@@ -632,7 +636,7 @@ install: all $(NS_BINDIR)/ns_cook
 	$(Q)cp $(NS_NATIVE_RT_OBJ) "$(NS_INSTALL_ROOT)"/lib/ns_native_rt.o
 	$(Q)$(NS_CP) include/. "$(NS_INSTALL_ROOT)"/share/ns-runtime/include/
 	$(Q)cp lib/std.ns lib/nn.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns lib/ui_icons.ns lib/os.ns lib/gpu.ns lib/io.ns \
-		lib/net.ns lib/http.ns lib/compress.ns lib/audio.ns lib/desktop.ns lib/scope.ns \
+		lib/net.ns lib/net_wire.ns lib/net_rudp.ns lib/net_mesh.ns lib/http.ns lib/compress.ns lib/audio.ns lib/desktop.ns lib/scope.ns \
 		lib/json.ns lib/archive.ns lib/nsfont.ns lib/font.ns \
 		lib/safetensors.ns \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/ref/

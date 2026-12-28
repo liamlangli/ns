@@ -1,0 +1,175 @@
+use std
+use net
+use os
+use net_mesh
+use net_rudp
+use net_wire
+
+// One process, eight independent native sockets and 28 independent links.
+// Exercise the same public calls a game uses.
+fn poll_all(rooms: [net_room], count: i32) {
+    for i in 0 to count { assert net_poll(ref rooms[i]) >= 0 }
+    let fds = [i32](1)
+    let ready = [i32](1)
+    fds[0] = rooms[0].fd4
+    net_wait_read(fds, 1, ready, 2)
+}
+
+fn connected(rooms: [net_room], count: i32, path: i32) bool {
+    for i in 0 to count {
+        if net_count(ref rooms[i]) != count - 1 { return false }
+        for j in 0 to count {
+            if i == j { continue }
+            let p = net_peer_index(ref rooms[i], rooms[j].id)
+            if p < 0 || rooms[i].peers[p].path != path { return false }
+        }
+    }
+    return true
+}
+
+fn wait_all(rooms: [net_room], count: i32, path: i32) {
+    let start = net_clock_ms()
+    loop !connected(rooms, count, path) {
+        assert net_clock_ms() - start < 12000
+        poll_all(rooms, count)
+    }
+}
+
+fn exchange(rooms: [net_room], count: i32, mode: i32) {
+    let data = [u8](3217)
+    let seen = [i32](64)
+    for i in 0 to count {
+        nw_put(data, 0, i)
+        data[3216] = (i + 77) as u8
+        assert net_post(ref rooms[i], 0, mode, data, data.len)
+    }
+    let remaining = count * (count - 1)
+    let start = net_clock_ms()
+    loop remaining > 0 {
+        assert net_clock_ms() - start < 6000
+        poll_all(rooms, count)
+        for i in 0 to count {
+            let r = ref rooms[i]
+            loop true {
+                let n = net_receive(r, data)
+                if n == 0 { break }
+                assert n == data.len && r.mode == mode
+                let j = nw_get(data, 0)
+                assert j >= 0 && j < count && i != j && r.sender == rooms[j].id
+                assert (data[3216] as i32) == j + 77
+                assert seen[i * 8 + j] == 0
+                seen[i * 8 + j] = 1
+                remaining -= 1
+            }
+        }
+    }
+}
+
+fn interrupt_direct(rooms: [net_room]) {
+    // Reproduce a path timeout without disabling the signaling socket.
+    let now = net_clock_ms()
+    for i in 0 to 2 {
+        let p = ref rooms[i].peers[0]
+        p.first = now - 4000
+        p.verified = now - 4000
+        p.probe = now + 500
+        p.challenge = 0
+    }
+    wait_all(rooms, 2, NET_RELAY)
+    exchange(rooms, 2, NET_ORDERED)
+    wait_all(rooms, 2, NET_UDP4)
+    exchange(rooms, 2, NET_ORDERED)
+}
+
+fn interrupt_lan(rooms: [net_room], count: i32) {
+    // Only one side times out. It must remember the ordered sequence
+    // when the same peer's next LAN announcement arrives.
+    let r = ref rooms[0]
+    let p = ref r.peers[0]
+    let id = p.id
+    let fd = r.fd4
+    let discovery = r.discovery
+    r.fd4 = -1
+    r.discovery = -1
+    p.seen = net_clock_ms() - 7000
+    net_poll(r)
+    r.fd4 = fd
+    r.discovery = discovery
+    assert net_peer_index(r, id) < 0
+    for i in 0 to count { rooms[i].beacon = 0 }
+    wait_all(rooms, count, NET_UDP4)
+    exchange(rooms, count, NET_ORDERED)
+}
+
+fn group(server: str, count: i32, path: i32, fallback: bool) {
+    let rooms = [net_room](count)
+    let code = ""
+    for i in 0 to count {
+        rooms[i] = net_room_open("ns.test.players", 4, code, server, 3478)
+        code = rooms[i].code
+        rooms[i].relay_only = fallback
+        if server != "" && rooms[i].discovery >= 0 {
+            net_close(rooms[i].discovery)
+            rooms[i].discovery = -1
+        }
+        if i == 0 {
+            loop rooms[0].status == NET_CONNECTING {
+                assert net_clock_ms() - rooms[0].start < 6000
+                poll_all(rooms, 1)
+            }
+        }
+    }
+    if fallback {
+        wait_all(rooms, count, NET_RELAY)
+        exchange(rooms, count, NET_ORDERED)
+        for i in 0 to count { rooms[i].relay_only = false }
+    }
+    wait_all(rooms, count, path)
+    for mode in 0 to 4 { exchange(rooms, count, mode) }
+    if server == "" { interrupt_lan(rooms, count) }
+    if fallback {
+        interrupt_direct(rooms)
+        let old = rooms[0].fd4
+        rooms[0].fd4 = net_datagram_open(0, 4, false)
+        net_close(old)
+        rooms[0].heartbeat = 0
+        exchange(rooms, count, NET_ORDERED)
+        wait_all(rooms, count, path)
+        if os_env("NS_LONG_TEST") == "1" {
+            // Stop the second client beyond the relay lease. When it
+            // returns, neither receiver may wait for its previous sequence.
+            for i in 0 to 10 { exchange(rooms, count, NET_ORDERED) }
+            let old_peer = rooms[0].peers[0]
+            let token = [u8](16)
+            net_move(token, 0, rooms[1].token, 0, 16)
+            let stop = net_clock_ms() + 22500
+            loop net_clock_ms() < stop { poll_all(rooms, 1) }
+            assert net_count(ref rooms[0]) == 0
+            // Simulate loss of the removal roster. A renewed membership
+            // using the same player ID and address still needs new windows.
+            rooms[0].peers[0] = old_peer
+            rooms[0].heartbeat = net_clock_ms() + 4500
+            loop net_equal(token, 0, rooms[1].token, 0, 16) {
+                assert net_clock_ms() - stop < 4000
+                poll_all(rooms, count)
+            }
+            wait_all(rooms, count, path)
+            exchange(rooms, count, NET_ORDERED)
+            print("expired lease reconnected\n")
+        }
+    }
+    for i in 0 to count { net_leave(ref rooms[i]) }
+    print(`{count} players, path {path}, all modes passed\n`)
+}
+
+fn main() {
+    let empty = net_room {}
+    assert net_poll(ref empty) == NET_INVALID
+    net_leave(ref empty)
+    net_leave(ref empty)
+    assert net_poll(ref empty) == NET_CLOSED
+    group("127.0.0.1", 8, NET_UDP4, false)
+    group("::1", 4, NET_UDP6, false)
+    group("", 4, NET_UDP4, false)
+    group("127.0.0.1", 2, NET_UDP4, true)
+}
