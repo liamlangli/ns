@@ -159,7 +159,7 @@ requests a GPU. In between it considers shader work and the distribution
 of function sizes. On Linux, Vulkan still needs an application window,
 so the CLI starts on the CPU. These choices do not affect rendering.
 Use `--cpu` to run the Nanoscript CPU implementation or `--gpu` for GPU dispatch with
-CPU workers. Sessions default to `--gpu`. For the stages run by nsc,
+optional CPU workers. Sessions default to `--gpu`. For the stages run by nsc,
 `--verify` checks CPU/GPU parity and fails when required GPU work cannot run. The GPU
 dispatch-to-sync interval includes concurrent host work. It overlaps
 shader indexing, so adding the stage durations overstates elapsed time.
@@ -180,8 +180,9 @@ before publishing one image. The heading includes all verification and
 file I/O. Each **Overall** value covers only its own pass.
 
 **Delta** is GPU time minus CPU time. **Delta %** divides that difference
-by CPU time. Increases are orange and decreases light green. At 10% or
-more in either direction the colours switch to red and green. **GPU/CPU**
+by CPU time. Increases appear in red and decreases in green. Changes
+below 10% use regular text. At 10% or more in either direction, the
+delta and any overall ratio appear in bold. **GPU/CPU**
 is the ratio of elapsed times, so 0.80x means the GPU pass took 20% less
 time. A zero baseline gives `n/a`. **Setup wait** measures only the part
 of device setup that the frontend could not hide. With `NSC_TIMINGS=1`,
@@ -444,11 +445,16 @@ bucket also uses GPU. An initialized device can be reused immediately.
   large waves in parallel. Workers defer new types and diagnostics to
   the serial checker. Unchanged function ranges survive SDK pruning,
   closure lifting and shader linking. Rewritten bodies get a fresh scan.
-* GPU setup overlaps host work. For at least 256 functions the scheduler
-  can assign the largest size buckets down to 512 bytes to CPU workers.
-  The suffix is limited to one third of jobs and three quarters of body
-  bytes. Four host stripes write private ranges. The GPU prefix spreads
-  long jobs across workgroups. Shader indexing overlaps compilation.
+* Full GPU dispatch spreads the largest functions across 32-lane groups.
+  Both `--verify` passes use this order so that function metadata and
+  buffer offsets match. A session uses it for the initial build, then
+  reuses the existing lanes for edits that fit their reserved space.
+* One-shot standalone GPU builds with at least 256 functions can assign
+  the largest size buckets down to 512 bytes to CPU workers. This suffix
+  is limited to one third of jobs and three quarters of body bytes.
+  The GPU spreads the remaining jobs across groups. CPU-only builds keep
+  adjacent size ranks together so the four workers take turns compiling
+  large functions. GPU setup and shader indexing overlap other work.
 * The CPU reads UTF-8 bytes directly. During the allocation and reference
   scan, each worker stores token bounds and newline counts in its own
   source range. A short expression can end inside a recorded token. Such

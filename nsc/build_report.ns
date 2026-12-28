@@ -144,13 +144,15 @@ fn build_signed(value: f64) str {
     return "0.00"
 }
 
-// Small changes use orange and light green. At ten percent use red and
-// pure green. Leave equality and an undefined relative change uncoloured.
+// Hue shows the direction of the change. Bold marks a change of at least 10%.
+lit BUILD_DELTA_RED = "\u{1b}[0;31m"
+lit BUILD_DELTA_GREEN = "\u{1b}[0;32m"
+
 fn build_delta_color(percent: f64) str {
-    if percent >= 10.0d { return "\u{1b}[38;2;255;64;64m" }
-    if percent <= -10.0d { return "\u{1b}[38;2;0;255;0m" }
-    if percent > 0.0d { return "\u{1b}[38;2;255;153;51m" }
-    if percent < 0.0d { return "\u{1b}[38;2;144;238;144m" }
+    if percent >= 10.0d { return "\u{1b}[1;31m" }
+    if percent <= -10.0d { return "\u{1b}[1;32m" }
+    if percent > 0.0d { return BUILD_DELTA_RED }
+    if percent < 0.0d { return BUILD_DELTA_GREEN }
     return ""
 }
 
@@ -171,7 +173,7 @@ fn build_compare_row(label: str, cpu: f64, gpu: f64, color: bool, overall: bool)
     let change = build_pad(build_signed(delta), 11) + " ms"
     if color && cpu == 0.0d && delta >= 0.005d {
         // An extra GPU-only wait has a duration but no relative change.
-        change = "\u{1b}[38;2;255;153;51m" + change + "\u{1b}[0m"
+        change = BUILD_DELTA_RED + change + "\u{1b}[0m"
     }
     change = change + build_pad(relative, 11)
     if overall { change = change + "   " + ratio }

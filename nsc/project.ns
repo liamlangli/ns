@@ -1618,12 +1618,12 @@ fn prj_shader_index(nm: ncpu_module, shader_start: i32) shader_module {
 
 // A submitted NSCPU job owns the shared source buffer until readback.
 // Build the shader dependency index on the host while that job executes.
-fn prj_compile_module(cg: prj_suite_cg, mode: str, need_shaders: bool, tms: [f64], shader_start: i32, split: bool) shader_compile_result {
+fn prj_compile_module(cg: prj_suite_cg, mode: str, need_shaders: bool, tms: [f64], shader_start: i32) shader_compile_result {
     let nm = cg.nm
     let reuse = inc_shader_hit(nm)
     let shaders = need_shaders && (nm.has_shaders || shader_start < nm.sdk_len) && !reuse
     let device = nm
-    let mixed = split && mode == "gpu" && nm.gpu_jobs < nm.job_count
+    let mixed = mode == "gpu" && nm.gpu_jobs < nm.job_count
     if mixed {
         // Each arena grows in lane order. The first worker owns the
         // first word beyond the device prefix, including any unused capacity.
@@ -1959,6 +1959,15 @@ struct prj_build_options {
     quiet: bool
 }
 
+// Verification compares lane metadata and arena offsets, so both passes
+// use the same full dispatch layout and the serial reference index.
+fn prj_index_plan(mode: str, checking: bool, options: prj_build_options) nidx_plan {
+    if checking { return nidx_plan { false, NIDX_LAYOUT_GPU } }
+    if mode == "cpu" { return nidx_plan { false, NIDX_LAYOUT_CPU } }
+    if options.standalone && !options.session { return nidx_plan { true, NIDX_LAYOUT_MIXED } }
+    return nidx_plan { true, NIDX_LAYOUT_GPU }
+}
+
 struct prj_pass {
     options: prj_build_options,
     sources: prj_sources,
@@ -2212,7 +2221,8 @@ fn prj_build_pass(request: prj_pass, backend: str, t_wall0: u64, results: [prj_p
         return true
     }
     let sem_done = os_time_us()
-    let nm = inc_index(full_src, sdk_len, resident, patched, session, mode == "gpu" && !checking, unit.ranges)
+    let plan = prj_index_plan(mode, checking, options)
+    let nm = inc_index(full_src, sdk_len, resident, patched, session, plan, unit.ranges)
     if !patched {
         let wait_start = os_time_us()
         wait(setup)
@@ -2255,7 +2265,7 @@ fn prj_build_pass(request: prj_pass, backend: str, t_wall0: u64, results: [prj_p
     if checking {
         sh_res = prj_checked_module(cg, mode == "gpu", shader_start, tms)
     } else {
-        sh_res = prj_compile_module(cg, compiler, true, tms, shader_start, standalone && !session)
+        sh_res = prj_compile_module(cg, compiler, true, tms, shader_start)
     }
     let image_start = os_time_us()
     if !sh_res.ok || !sh_res.parity_ok {
@@ -2757,11 +2767,12 @@ fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, na
     let shared_bundle = ""
     let shared_done = false
     let suites_cg = [prj_suite_cg](count)
+    let plan = prj_index_plan(mode, mode == "verify", prj_build_options {})
 
     for i in 0 to count {
         let need_sh = suite_own_sh[i] || !shared_done
         let ti0 = os_time_us()
-        let nm = nidx_index_module(full_srcs[i], [i32](0), suite_sdk_lens[i])
+        let nm = nidx_pack_ranges(full_srcs[i], [i32](0), suite_sdk_lens[i], plan, nidx_ranges {})
         let ti1 = os_time_us()
         total_idx_ms = total_idx_ms + ((ti1 - ti0) as f64) / 1000.0d
         total_blocks = total_blocks + nm.job_count
@@ -2771,7 +2782,7 @@ fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, na
         let n_code = [i32](nm.total_code_words)
         let tms = [f64](4)
         let cg = prj_suite_cg { nm, n_meta, n_consts, n_code, shader_outputs { true, [shader_analysis](0) } }
-        let sh_res = prj_compile_module(cg, mode, need_sh, tms, nm.sdk_len, false)
+        let sh_res = prj_compile_module(cg, mode, need_sh, tms, nm.sdk_len)
         if !sh_res.ok || !sh_res.parity_ok {
             if mode != "cpu" {
                 ngpu_shutdown()

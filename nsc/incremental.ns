@@ -192,21 +192,21 @@ fn inc_align(old: ncpu_module, nm: ncpu_module) ncpu_module {
     return result
 }
 
-fn inc_index(src: str, sdk_len: i32, resident: bool, patched: bool, session: bool, device: bool, ranges: nidx_ranges) ncpu_module {
+fn inc_index(src: str, sdk_len: i32, resident: bool, patched: bool, session: bool, plan: nidx_plan, ranges: nidx_ranges) ncpu_module {
     if patched {
         let old = inc_previous.nm
         old.src = src
         return old
     }
     let nm = ncpu_module {}
-    if (device || ranges.size > 0) && src.len >= 65536 {
+    if (plan.device_index || ranges.size > 0) && src.len >= 65536 {
         let words = [i32]((src.len + 3) / 4)
         let pack = dispatch(queue_worker) { in bidx_pack_into(src, words) }
-        nm = nidx_pack_ranges(src, words, sdk_len, device, ranges)
+        nm = nidx_pack_ranges(src, words, sdk_len, plan, ranges)
         wait(pack)
         if cancelled(pack) { bidx_pack_into(src, words) }
     } else {
-        nm = nidx_pack_ranges(src, [i32](0), sdk_len, device, ranges)
+        nm = nidx_pack_ranges(src, [i32](0), sdk_len, plan, ranges)
     }
     if resident { return inc_align(inc_previous.nm, nm) }
     if session { return inc_reserve(nm) }

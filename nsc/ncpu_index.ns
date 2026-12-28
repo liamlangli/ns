@@ -32,6 +32,17 @@ struct nidx_ranges {
     render_calls: [str: i32]
 }
 
+// Hash construction is independent of function placement. Verification
+// builds host dictionaries for both passes but uses the full GPU layout.
+lit NIDX_LAYOUT_GPU = 0
+lit NIDX_LAYOUT_MIXED = 1
+lit NIDX_LAYOUT_CPU = 2
+
+struct nidx_plan {
+    device_index: bool,
+    layout: i32
+}
+
 struct ncpu_module {
     src: str,
     src_len: i32,
@@ -1494,7 +1505,7 @@ fn nidx_distribute(ranked: nidx_jobs, n: i32, heavy: i32) nidx_jobs {
     return nidx_jobs { ids, lines, gpu_jobs }
 }
 
-fn nidx_rank_jobs(fn_tab: [i32], raw_job_cidx: [i32], raw_job_line: [i32], raw_job_n: i32) nidx_jobs {
+fn nidx_rank_jobs(fn_tab: [i32], raw_job_cidx: [i32], raw_job_line: [i32], raw_job_n: i32, layout: i32) nidx_jobs {
     let sizes = [i32](16)
     let total = 0
     let bcnts = [i32](16)
@@ -1505,8 +1516,10 @@ fn nidx_rank_jobs(fn_tab: [i32], raw_job_cidx: [i32], raw_job_line: [i32], raw_j
         let b = nidx_size_bucket(blen)
         jbkt[j] = b
         bcnts[b] = bcnts[b] + 1
-        sizes[b] = sizes[b] + blen
-        total = total + blen
+        if layout == NIDX_LAYOUT_MIXED {
+            sizes[b] = sizes[b] + blen
+            total = total + blen
+        }
     }
     let boffs = [i32](16)
     let bacc = 0
@@ -1523,8 +1536,15 @@ fn nidx_rank_jobs(fn_tab: [i32], raw_job_cidx: [i32], raw_job_line: [i32], raw_j
         rank_cidx[r] = raw_job_cidx[j]
         rank_line[r] = raw_job_line[j]
     }
-    let heavy = nidx_worker_count(boffs, sizes, raw_job_n, total)
-    return nidx_distribute(nidx_jobs { rank_cidx, rank_line, 0 }, raw_job_n, heavy)
+    // CPU workers take every fourth job. Leave adjacent ranks together
+    // so that the largest functions land on different workers.
+    let ranked = nidx_jobs { rank_cidx, rank_line, 0 }
+    if layout == NIDX_LAYOUT_CPU { return ranked }
+    // Only reserve a contiguous suffix when CPU workers will consume it.
+    // Otherwise the largest functions must participate in GPU striping too.
+    let heavy = 0
+    if layout == NIDX_LAYOUT_MIXED { heavy = nidx_worker_count(boffs, sizes, raw_job_n, total) }
+    return nidx_distribute(ranked, raw_job_n, heavy)
 }
 
 struct nidx_arenas {
@@ -1748,10 +1768,10 @@ fn nidx_body_literals(ranges: nidx_ranges, src: str, raw_job_cidx: [i32], raw_jo
 }
 
 fn nidx_pack_module(src: str, src_words_in: [i32], sdk_len: i32, device_index: bool) ncpu_module {
-    return nidx_pack_ranges(src, src_words_in, sdk_len, device_index, nidx_ranges {})
+    return nidx_pack_ranges(src, src_words_in, sdk_len, nidx_plan { device_index, NIDX_LAYOUT_GPU }, nidx_ranges {})
 }
 
-fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, device_index: bool, ranges: nidx_ranges) ncpu_module {
+fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan, ranges: nidx_ranges) ncpu_module {
     let n = src.len
     let src_words = src_words_in
     let pack = src_words.len == 0
@@ -2632,7 +2652,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, device_index: b
 
     // The reference scan writes symbol kinds only. Literal indexing uses
     // the callable table and string pool, so the two passes can overlap.
-    if (device_index || ranges.size > 0) && n >= 65536 {
+    if (plan.device_index || ranges.size > 0) && n >= 65536 {
         let prep = dispatch(queue_worker) { in
             if pack { bidx_pack_into(src, src_words) }
             nidx_mark_refs(ranges, src, sdk_len, sym_names, sym_htab, sym_hmask, sym_tab)
@@ -2699,10 +2719,10 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, device_index: b
     for i in 0 to fld_top * NTAB_FLD_STRIDE { tables[field_tab_off + i] = fld_tab[i] }
     for i in 0 to sym_n * NTAB_SYM_STRIDE { tables[sym_tab_off + i] = sym_tab[i] }
     for i in 0 to l_cnt * NTAB_LIT_STRIDE { tables[lit_tab_off + i] = lit_tab[i] }
-    nidx_prepare_hashes(tables, device_index)
+    nidx_prepare_hashes(tables, plan.device_index)
     for i in 0 to p_cnt { tables[param_tab_off + i] = param_tab[i] }
 
-    let jobs = nidx_rank_jobs(fn_tab, raw_job_cidx, raw_job_line, raw_job_n)
+    let jobs = nidx_rank_jobs(fn_tab, raw_job_cidx, raw_job_line, raw_job_n, plan.layout)
     let arenas = nidx_allocate_jobs(fn_tab, jobs, raw_job_n)
 
     let c_names = [str](c_cnt + 1)
