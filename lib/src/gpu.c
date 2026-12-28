@@ -708,6 +708,17 @@ ns_bool gpu_read(gpu_addr src, void *dst, u64 size) {
     return true;
 }
 
+void gpu_stage_read(gpu_addr src, u64 size) {
+    if (!size || !_v2.ops || !_v2.ops->mem_stage_read) return;
+    u32 slot;
+    u64 offset;
+    if (!gpu_v2_decode(src, &slot, &offset)) return;
+    gpu_v2_slot *s = &_v2.slots[slot];
+    if (!s->backend || size > s->size - offset) return;
+    gpu_v2_flush_uploads();
+    _v2.ops->mem_stage_read(slot, gpu_v2_frame_offset(s, offset, false), size);
+}
+
 void *gpu_addr_host(gpu_addr addr) {
     if (!(_v2.caps & GPU_CAP_RAW_POINTERS)) return NULL;
     u32 slot;

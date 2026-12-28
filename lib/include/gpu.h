@@ -69,6 +69,7 @@ gpu_addr gpu_map_file(const char *path, const char *name);  // read-only file ma
 void     gpu_free(gpu_addr addr);               // addr must be an allocation base
 void     gpu_write(gpu_addr dst, const void *src, u64 size);
 ns_bool  gpu_read(gpu_addr src, void *dst, u64 size);
+void     gpu_stage_read(gpu_addr src, u64 size); // optional hint before commit, never captures a CPU pointer
 void    *gpu_addr_host(gpu_addr addr);          // NULL unless GPU_CAP_RAW_POINTERS on shared memory
 gpu_addr gpu_frame_alloc(u64 size, u32 align);  // transient, recycled by gpu_commit; one of GPU_SWAP_BUFFER_COUNT ring sections
 
@@ -298,6 +299,7 @@ typedef struct gpu_v2_ops {
     ns_bool (*mem_map_file)(u32 slot, const char *path, const char *name, u64 *out_size, u64 *base_va);
     void    (*mem_destroy)(u32 slot);
     void    (*mem_write)(u32 slot, u64 offset, const void *src, u64 size);
+    void    (*mem_stage_read)(u32 slot, u64 offset, u64 size);
     ns_bool (*mem_read)(u32 slot, u64 offset, void *dst, u64 size);
     void   *(*mem_host_ptr)(u32 slot);
     // GPU copy used by persistent gpu_write. Returns false when a render

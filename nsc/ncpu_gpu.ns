@@ -39,6 +39,26 @@ let ngpu_last_kernel_ms = 0.0d
 let ngpu_last_readback_ms = 0.0d
 let ngpu_last_total_ms = 0.0d
 
+// Host intervals in microseconds. Device setup overlaps the frontend and
+// the submitted work overlaps CPU codegen, so these are not additive.
+struct ngpu_profile {
+    device: u64,
+    pipelines: u64,
+    setup_wait: u64,
+    buffers: u64,
+    upload: u64,
+    submit: u64,
+    wait_idle: u64,
+    readback: u64,
+    shader_setup: u64
+}
+let ngpu_times = ngpu_profile {}
+
+fn ngpu_report_times() void {
+    let p = ngpu_times
+    print(`nsc gpu device={p.device}us pipelines={p.pipelines}us setup_wait={p.setup_wait}us buffers={p.buffers}us upload={p.upload}us submit={p.submit}us wait={p.wait_idle}us readback={p.readback}us shader_setup={p.shader_setup}us\n`)
+}
+
 fn ngpu_destroy_pipelines() void {
     if ngpu_cs_lex != 0u { gpu_shader_destroy(ngpu_cs_lex) }
     ngpu_cs_lex = 0u
@@ -68,9 +88,12 @@ fn ngpu_free_bufs() void {
 fn ngpu_init() bool {
     if !bgpu_device_ready {
         ngpu_ready = false
+        let started = os_time_us()
         if !bgpu_init_device() { return false }
+        ngpu_times.device = os_time_us() - started
     }
     if ngpu_ready { return true }
+    let begin = os_time_us()
     let target = gpu_shader_target()
     let c_src = shader_transpile_stage(cs_ncpu_compile, target, "compute")
     let c_ent = shader_entry(cs_ncpu_compile, target)
@@ -79,6 +102,7 @@ fn ngpu_init() bool {
     ngpu_cs_index = gpu_shader_compute_create(idx_src, shader_entry(cs_ncpu_index, target))
     let lex_src = shader_transpile_stage(cs_ncpu_lex, target, "compute")
     ngpu_cs_lex = gpu_shader_compute_create(lex_src, shader_entry(cs_ncpu_lex, target))
+    ngpu_times.pipelines = os_time_us() - begin
     if ngpu_cs_compile == 0u || ngpu_cs_index == 0u || ngpu_cs_lex == 0u {
         ngpu_destroy_pipelines()
         return false
@@ -162,6 +186,24 @@ fn ngpu_update(dst: u64, words: [i32], start: i32, count: i32) void {
     gpu_write(dst + ((start * 4) as u64), patch, (n * 4) as u64)
 }
 
+// Encode the three copies before submitting. Only the GPU-owned prefix is
+// available here. The CPU worker may still be filling the rest of the image.
+fn ngpu_stage_results(nm: ncpu_module, meta_b: u64, const_b: u64, code_b: u64) void {
+    if nm.work_init[3] == 0 {
+        gpu_stage_read(ngpu_buf_meta, meta_b)
+        gpu_stage_read(ngpu_buf_consts, const_b)
+        gpu_stage_read(ngpu_buf_code, code_b)
+        return
+    }
+    // The resident literal fast path reads only this lane. A full re-link
+    // can still request a wider range through ordinary gpu_read.
+    let lane = nm.work_init[NJOB_HDR + nm.job_count * NJOB_STRIDE]
+    let jb = NJOB_HDR + lane * NJOB_STRIDE
+    gpu_stage_read(ngpu_buf_meta + ((lane * NMETA_STRIDE * 4) as u64), (NMETA_STRIDE * 4) as u64)
+    gpu_stage_read(ngpu_buf_consts + ((nm.work_init[jb + 5] * 4) as u64), (nm.work_init[jb + 6] * NCONST_STRIDE * 4) as u64)
+    gpu_stage_read(ngpu_buf_code + ((nm.work_init[jb + 3] * 4) as u64), (nm.work_init[jb + 4] * 4) as u64)
+}
+
 // Call finish before reusing the shared source or changing GPU bindings.
 fn ngpu_submit(nm: ncpu_module, src_already_on_gpu: bool) bool {
     if nm.job_count <= 0 || !ngpu_init() { return false }
@@ -173,6 +215,7 @@ fn ngpu_submit(nm: ncpu_module, src_already_on_gpu: bool) bool {
     let meta_b = (meta_words * 4) as u64
     let const_b = (nm.total_const_words * 4) as u64
     let code_b = (nm.total_code_words * 4) as u64
+    let prepare = os_time_us()
     if !ngpu_ensure_bufs(src_b, tab_b, work_b, meta_b, const_b, code_b) {
         return false
     }
@@ -196,6 +239,9 @@ fn ngpu_submit(nm: ncpu_module, src_already_on_gpu: bool) bool {
     let jobs = nm.job_count
     if nm.work_init[1] > 0 { jobs = nm.work_init[1] }
     let gx = bgpu_pad64(jobs)
+    // DirectX rounds up to the kernel's actual group size. A one-lane
+    // edit needs only one group of the compact compiler.
+    if os_platform() == OS_PLATFORM_WINDOWS { gx = jobs }
     ngpu_bind_slots()
     if nm.work_init[1] == 0 {
         gpu_set_shader(ngpu_cs_lex)
@@ -203,7 +249,11 @@ fn ngpu_submit(nm: ncpu_module, src_already_on_gpu: bool) bool {
     }
     gpu_set_shader(ngpu_cs_compile)
     gpu_dispatch("nsc ncpu compile", gx, 1, 1)
+    ngpu_stage_results(nm, meta_b, const_b, code_b)
     gpu_commit()
+    ngpu_times.submit = os_time_us() - t1
+    ngpu_times.upload = t1 - t0
+    ngpu_times.buffers = t0 - prepare
     ngpu_submit_start = t0
     ngpu_dispatch_start = t1
     return true
@@ -213,6 +263,7 @@ fn ngpu_finish(nm: ncpu_module, out_meta: [i32], out_consts: [i32], out_code: [i
     let t0 = ngpu_submit_start
     let t1 = ngpu_dispatch_start
     let meta_b = (nm.job_count * NMETA_STRIDE * 4) as u64
+    let wait_start = os_time_us()
     gpu_wait_idle()
     let t2 = os_time_us()
 
@@ -244,6 +295,8 @@ fn ngpu_finish(nm: ncpu_module, out_meta: [i32], out_consts: [i32], out_code: [i
     }
     let t3 = os_time_us()
 
+    ngpu_times.wait_idle = t2 - wait_start
+    ngpu_times.readback = t3 - t2
     ngpu_last_upload_ms = ((t1 - t0) as f64) / 1000.0d
     ngpu_last_kernel_ms = ((t2 - t1) as f64) / 1000.0d
     ngpu_last_readback_ms = ((t3 - t2) as f64) / 1000.0d

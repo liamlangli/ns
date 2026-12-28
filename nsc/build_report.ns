@@ -72,23 +72,27 @@ fn build_console(r: build_report, color: bool, platform: i32, fallback: str) str
     }
     let device = build_device(r.mode, r.dispatched, platform)
     let path = build_display_path(r.path, platform)
-    let text = `{green}nsc build{reset}  {cyan}{device}{reset}  {r.host}  {green}{build_duration(r.wall_ms)}{reset} total\n`
+    let label = "total"
+    if r.mode == "verify" { label = "including verification" }
+    let text = `{green}nsc build{reset}  {cyan}{device}{reset}  {r.host}  {green}{build_duration(r.wall_ms)}{reset} {label}\n`
     if fallback.len > 0 { text = text + `  {yellow}Fallback{reset}   {fallback}\n` }
     text = text + `  {cyan}Output{reset}     {path}  ({build_size(r.bytes)})\n` +
         `  {cyan}Functions{reset}  {r.functions} total   {r.compiled} compiled   {r.linked}/{r.selected} linked\n`
     if r.dispatched > 0 {
         let cpu = `{r.workers} on CPU`
-        if r.mode == "verify" { cpu = `{r.functions} verified on CPU` }
+        if r.mode == "verify" { cpu = `{r.functions} on CPU (serial)` }
         text = text + `  {cyan}Dispatch{reset}   {r.dispatched} on GPU   {cpu}   {build_duration(r.sync_ms)} to sync\n`
+    }
+    if r.mode == "verify" {
+        if r.shaders > 0 { text = text + `  {cyan}Shaders{reset}    {r.shaders} entries\n` }
+        return text
     }
     if r.shaders > 0 {
         let time = build_duration(r.shader_ms)
         if r.shader_hit { time = "cached" }
         text = text + `  {cyan}Shaders{reset}    {r.shaders} entries   {time}\n`
     }
-    let codegen = "codegen"
-    if r.mode == "verify" { codegen = "CPU codegen" }
-    return text + `  {cyan}Timing{reset}     index {build_duration(r.index_ms)}   {codegen} {build_duration(r.codegen_ms)}   link {build_duration(r.splice_ms)}\n`
+    return text + `  {cyan}Timing{reset}     index {build_duration(r.index_ms)}   codegen {build_duration(r.codegen_ms)}   link {build_duration(r.splice_ms)}\n`
 }
 
 // Keep the keys consumed by the project checks and benchmarks. Sessions
@@ -114,4 +118,104 @@ fn build_summary(r: build_report, compact: bool, fallback: str) void {
     } else {
         print(build_console(r, style == "color", os_platform(), fallback))
     }
+}
+
+// Both backends build the same input through the final in-memory image.
+// Each column uses its own wall clock, independent of parity and publication.
+struct build_times {
+    inputs: f64,
+    index: f64,
+    setup_wait: f64,
+    codegen: f64,
+    shaders: f64,
+    link: f64,
+    overall: f64
+}
+
+fn build_pad(text: str, width: i32) str {
+    let spaces = "                        "
+    if text.len >= width { return " " + text }
+    return substr(spaces, 0, width - text.len) + text
+}
+
+fn build_signed(value: f64) str {
+    if value <= -0.005d { return "-" + bbench_fmt2(-value) }
+    if value >= 0.005d { return "+" + bbench_fmt2(value) }
+    return "0.00"
+}
+
+// Small changes use orange and light green. At ten percent use red and
+// pure green. Leave equality and an undefined relative change uncoloured.
+fn build_delta_color(percent: f64) str {
+    if percent >= 10.0d { return "\u{1b}[38;2;255;64;64m" }
+    if percent <= -10.0d { return "\u{1b}[38;2;0;255;0m" }
+    if percent > 0.0d { return "\u{1b}[38;2;255;153;51m" }
+    if percent < 0.0d { return "\u{1b}[38;2;144;238;144m" }
+    return ""
+}
+
+fn build_compare_row(label: str, cpu: f64, gpu: f64, color: bool, overall: bool) str {
+    let delta = gpu - cpu
+    let relative = "n/a"
+    let ratio = "n/a"
+    let tint = ""
+    let reset = ""
+    if cpu > 0.0d {
+        let percent = delta * 100.0d / cpu
+        relative = build_signed(percent) + "%"
+        ratio = bbench_fmt2(gpu / cpu) + "x"
+        if color && relative != "0.00%" { tint = build_delta_color(percent) }
+        if tint.len > 0 { reset = "\u{1b}[0m" }
+    }
+    let left = build_pad(bbench_fmt2(cpu), 11) + " ms" + build_pad(bbench_fmt2(gpu), 11) + " ms"
+    let change = build_pad(build_signed(delta), 11) + " ms"
+    if color && cpu == 0.0d && delta >= 0.005d {
+        // An extra GPU-only wait has a duration but no relative change.
+        change = "\u{1b}[38;2;255;153;51m" + change + "\u{1b}[0m"
+    }
+    change = change + build_pad(relative, 11)
+    if overall { change = change + "   " + ratio }
+    return "  " + label + left + tint + change + reset + "\n"
+}
+
+fn build_compare(cpu: build_times, gpu: build_times, color: bool, shaders: bool) str {
+    let text = "\n  Stage         CPU (base)           GPU         Delta    Delta %   GPU/CPU\n"
+    text = text + build_compare_row("Inputs    ", cpu.inputs, gpu.inputs, color, false)
+    text = text + build_compare_row("Index     ", cpu.index, gpu.index, color, false)
+    if gpu.setup_wait >= 0.005d {
+        text = text + build_compare_row("Setup wait", cpu.setup_wait, gpu.setup_wait, color, false)
+    }
+    text = text + build_compare_row("Codegen   ", cpu.codegen, gpu.codegen, color, false)
+    if shaders { text = text + build_compare_row("Shaders   ", cpu.shaders, gpu.shaders, color, false) }
+    text = text + build_compare_row("Link      ", cpu.link, gpu.link, color, false)
+    return text + build_compare_row("Overall   ", cpu.overall, gpu.overall, color, true)
+}
+
+fn build_compare_metrics(key: str, cpu: f64, gpu: f64) str {
+    let percent = "n/a"
+    if cpu > 0.0d { percent = build_signed((gpu - cpu) * 100.0d / cpu) + "%" }
+    return ` cpu_{key}={bbench_fmt2(cpu)}ms gpu_{key}={bbench_fmt2(gpu)}ms delta_{key}={build_signed(gpu - cpu)}ms delta_{key}_pct={percent}`
+}
+
+fn build_compare_log(cpu: build_times, gpu: build_times) str {
+    let ratio = "n/a"
+    if cpu.overall > 0.0d { ratio = bbench_fmt2(gpu.overall / cpu.overall) + "x" }
+    return build_compare_metrics("inputs", cpu.inputs, gpu.inputs) +
+        build_compare_metrics("index", cpu.index, gpu.index) +
+        build_compare_metrics("setup_wait", cpu.setup_wait, gpu.setup_wait) +
+        build_compare_metrics("codegen", cpu.codegen, gpu.codegen) +
+        build_compare_metrics("shaders", cpu.shaders, gpu.shaders) +
+        build_compare_metrics("link", cpu.link, gpu.link) +
+        build_compare_metrics("overall", cpu.overall, gpu.overall) + " gpu_over_cpu=" + ratio
+}
+
+fn build_verified_summary(report: build_report, cpu: build_times, gpu: build_times, compact: bool) void {
+    let style = os_env("NS_NSC_CONSOLE")
+    if compact {
+        let line = build_log(report, true, "")
+        print(substr(line, 0, line.len - 1) + build_compare_log(cpu, gpu) + "\n")
+        return
+    }
+    build_summary(report, false, "")
+    print(build_compare(cpu, gpu, style == "color", report.shaders > 0))
 }

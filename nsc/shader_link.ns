@@ -455,12 +455,15 @@ fn sl_entries(sm: shader_module, links: shader_links, dialect: i32) shader_modul
     return sub
 }
 
-// A Metal-only build can drop the analysis after the bundle is ready.
-fn sl_analysis_slot(links: shader_links) [shader_analysis] {
+// Standalone images can request several dialects in one build. With no
+// linked slots keep the original bundle path for the host compiler.
+fn sl_outputs(links: shader_links) shader_outputs {
+    let metal = links.count == 0
+    let portable = 0
     for i in 0 to links.count {
-        if links.dialects[i] != SH_TARGET_MSL { return [shader_analysis](1) }
+        if links.dialects[i] == SH_TARGET_MSL { metal = true } else { portable = 1 }
     }
-    return [shader_analysis](0)
+    return shader_outputs { metal, [shader_analysis](portable) }
 }
 
 fn sl_bind_text(nm: ncpu_module, links: shader_links, graph: shader_analysis, mode: str, dialect: i32) bool {

@@ -269,13 +269,17 @@ fn inc_try_image(nm: ncpu_module, src: str, out_path: str) bool {
     if !inc_shader_hit(nm) { return false }
     let lane = nm.work_init[NJOB_HDR + nm.job_count * NJOB_STRIDE]
     if inc_previous.replaced[lane] == 0 || !ngpu_submit(nm, false) { return false }
+    let wait_start = os_time_us()
     gpu_wait_idle()
+    let read_start = os_time_us()
+    ngpu_times.wait_idle = read_start - wait_start
     // A different constant count needs a new image directory, but the
     // device already holds the compiled lane and all unaffected slots.
     if !inc_relocate_constants(lane) {
         inc_submitted = true
         return false
     }
+    ngpu_times.readback = os_time_us() - read_start
     let image = inc_previous.image
     if os_write_file_bytes_atomic(out_path, image, image.len) != 1 { return false }
     inc_source = src

@@ -128,6 +128,7 @@ fn sgpu_analyze(sm: shader_module, out_slice_ana: [i32], src_already_on_gpu: boo
     gpu_set_storage_at(SH_BUF_CONSTS, bgpu_buf_consts)
     gpu_set_shader(sgpu_cs_analyze)
     gpu_dispatch("nsc shader analyze", gx, 1, 1)
+    gpu_stage_read(sgpu_buf_ana, ana_b)
     gpu_wait_idle()
 
     let ok = gpu_read(sgpu_buf_ana, out_slice_ana, ana_b)
@@ -187,10 +188,13 @@ fn sgpu_count_and_emit_msl(sm: shader_module, items_buf: [i32], out_offsets: [i3
     gpu_set_storage_at(SH_BUF_OUT_CODE, bgpu_buf_out_code)
     gpu_set_shader(sgpu_cs_emit_msl)
     gpu_dispatch("nsc shader emit msl", gx, 1, 1)
-    gpu_wait_idle()
-
     let off_b = ((item_n + 1) * 4) as u64
     let cg_b = (item_n * BIR_CG_STRIDE * 4) as u64
+    gpu_stage_read(bgpu_buf_offsets, off_b)
+    gpu_stage_read(bgpu_buf_cg_meta, cg_b)
+    gpu_stage_read(bgpu_buf_out_code, bgpu_cap_out_code)
+    gpu_wait_idle()
+
     if !gpu_read(bgpu_buf_offsets, out_offsets, off_b) { return [i32](0) }
     if !gpu_read(bgpu_buf_cg_meta, out_cg, cg_b) { return [i32](0) }
 

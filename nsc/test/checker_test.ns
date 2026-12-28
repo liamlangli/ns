@@ -81,6 +81,10 @@ fn test_node_type_resolution() void {
     expect_eq(errs, 0, "node type check ok")
     expect_eq(tc_node_type(nodes[roots[0]].b), TY_I64, "unsuffixed 42 adopts i64")
     expect_eq(tc_node_type(nodes[roots[1]].b), TY_I64, "x + 1 is i64")
+    let chain = "fn total(x: i64) i64 { return x"
+    for i in 0 to 128 { chain = chain + " + 1" }
+    expect_ok(chain + " - (x * 2) }\n", "long binary chain preserves literal types and grouping")
+    expect_err(chain + " + true }\n", "long binary chain rejects an incompatible final operand")
 }
 
 fn test_layouts() void {

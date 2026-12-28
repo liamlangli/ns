@@ -206,6 +206,7 @@ $LINK /nologo /OUT:bin/nsc.exe /SUBSYSTEM:CONSOLE /NODEFAULTLIB:vcruntime.lib /N
     "$obj_dir/ns_tool_launcher.obj" msvcrt.lib libvcruntime.lib ucrt.lib kernel32.lib
 cp bin/nsc.exe bin/ns_cook.exe
 wine bin/ns.exe build --force --exe nsc -o bin/.nsc.exe
+$PYTHON scripts/prepare_nsc_dx12.py
 wine bin/ns.exe build --force --exe nscode/ns_cook -o bin/.ns_cook.exe
 
 # Install SDK tree into $install_root.
@@ -218,6 +219,8 @@ mkdir -p "$install_root/bin" "$install_root/lib/win64" "$install_root/ref" \
     "$install_root/share/ns-runtime/feature/include" "$install_root/share/licenses/zlib"
 
 cp bin/ns.exe bin/nsc.exe bin/.nsc.exe bin/ns_cook.exe bin/.ns_cook.exe "$install_root/bin/"
+if [ -f bin/.nsc.exe.dx12 ]; then cp bin/.nsc.exe.dx12 "$install_root/bin/"; fi
+sed 's/\r*$/\r/' scripts/bench_nsc_windows.ps1 > "$install_root/bin/bench_nsc_windows.ps1"
 cp -R nscode/ns_cook/ns.mod nscode/ns_cook/src "$install_root/share/nscode/ns_cook/"
 cp nsc/ns.mod nsc/*.ns "$install_root/share/nsc/"
 sed 's/\r*$/\r/' scripts/nsc_launcher.cmd > "$install_root/bin/nsc.cmd"

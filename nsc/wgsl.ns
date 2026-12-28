@@ -449,7 +449,11 @@ fn wg_emit(sm: shader_module, graph: shader_analysis, mode: str, texts: [str]) b
     let verify = mode == "verify"
     let device = graph.device
     let raw = [str](sm.entry_count)
-    wg_prepare_all(sm, graph.rows, raw, device)
+    if mode == "reference" {
+        wg_prepare(sm, graph.rows, raw, 0, 1, false)
+    } else {
+        wg_prepare_all(sm, graph.rows, raw, device)
+    }
     for i in 0 to sm.entry_count {
         if raw[i].len == 0 { return false }
         if !device { texts[i] = raw[i] }
@@ -473,6 +477,13 @@ fn sh_emit_text(sm: shader_module, graph: shader_analysis, mode: str, dialect: s
     if sm.entry_count == 0 || graph.rows.len == 0 { return false }
     if mode == "verify" && (!graph.device || graph.reference.len == 0) { return false }
     if dialect == "wgsl" { return wg_emit(sm, graph, mode, texts) }
+    if mode == "reference" {
+        sp_batch(sm, graph.rows, dialect, texts, sbnd_order_structs(sm), 0, 1)
+        for i in 0 to texts.len {
+            if texts[i].len == 0 { return false }
+        }
+        return true
+    }
     if !sp_emit(sm, graph.rows, dialect, texts) { return false }
     if mode != "verify" { return true }
     let reference = [str](sm.entry_count)

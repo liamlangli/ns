@@ -150,36 +150,40 @@ fn nspl_compile_module(nm: ncpu_module, mode: str, out_meta: [i32], out_consts: 
         return true
     }
 
-    if verify {
-        for lane in 0 to nm.job_count {
-            let mb = lane * NMETA_STRIDE
-            let mw = 2
-            if cpu_meta[mb + 0] == BST_OK || out_meta[mb + 0] == BST_OK { mw = NMETA_STRIDE }
-            for w in 0 to mw {
-                if cpu_meta[mb + w] != out_meta[mb + w] {
+    if verify { return nspl_compare(nm, cpu_meta, cpu_consts, cpu_code, out_meta, out_consts, out_code) }
+    return true
+}
+
+// Check every function, including unreachable lanes omitted by relocation.
+fn nspl_compare(nm: ncpu_module, cpu_meta: [i32], cpu_consts: [i32], cpu_code: [i32], out_meta: [i32], out_consts: [i32], out_code: [i32]) bool {
+    for lane in 0 to nm.job_count {
+        let mb = lane * NMETA_STRIDE
+        let mw = 2
+        if cpu_meta[mb + 0] == BST_OK || out_meta[mb + 0] == BST_OK { mw = NMETA_STRIDE }
+        for w in 0 to mw {
+            if cpu_meta[mb + w] != out_meta[mb + w] {
+                let cid = cpu_meta[mb + 1]
+                print(`ncpu parity mismatch in meta lane={lane} fn={nm.callable_names[cid]} word={w}: cpu={cpu_meta[mb + w]} gpu={out_meta[mb + w]}\n`)
+                return false
+            }
+        }
+        if cpu_meta[mb + 0] == BST_OK {
+            let nconst = cpu_meta[mb + 4]
+            let ncode = cpu_meta[mb + 5]
+            let code_b = cpu_meta[mb + 6]
+            let const_b = cpu_meta[mb + 7]
+            for c in 0 to nconst * NCONST_STRIDE {
+                if cpu_consts[const_b + c] != out_consts[const_b + c] {
                     let cid = cpu_meta[mb + 1]
-                    print(`ncpu parity mismatch in meta lane={lane} fn={nm.callable_names[cid]} word={w}: cpu={cpu_meta[mb + w]} gpu={out_meta[mb + w]}\n`)
+                    print(`ncpu parity mismatch in consts fn={nm.callable_names[cid]} idx={c}\n`)
                     return false
                 }
             }
-            if cpu_meta[mb + 0] == BST_OK {
-                let nconst = cpu_meta[mb + 4]
-                let ncode = cpu_meta[mb + 5]
-                let code_b = cpu_meta[mb + 6]
-                let const_b = cpu_meta[mb + 7]
-                for c in 0 to nconst * NCONST_STRIDE {
-                    if cpu_consts[const_b + c] != out_consts[const_b + c] {
-                        let cid = cpu_meta[mb + 1]
-                        print(`ncpu parity mismatch in consts fn={nm.callable_names[cid]} idx={c}\n`)
-                        return false
-                    }
-                }
-                for u in 0 to ncode {
-                    if cpu_code[code_b + u] != out_code[code_b + u] {
-                        let cid = cpu_meta[mb + 1]
-                        print(`ncpu parity mismatch in code fn={nm.callable_names[cid]} pc={u}: cpu={cpu_code[code_b + u]} gpu={out_code[code_b + u]}\n`)
-                        return false
-                    }
+            for u in 0 to ncode {
+                if cpu_code[code_b + u] != out_code[code_b + u] {
+                    let cid = cpu_meta[mb + 1]
+                    print(`ncpu parity mismatch in code fn={nm.callable_names[cid]} pc={u}: cpu={cpu_code[code_b + u]} gpu={out_code[code_b + u]}\n`)
+                    return false
                 }
             }
         }

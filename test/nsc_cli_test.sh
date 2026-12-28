@@ -52,6 +52,20 @@ NSC_TIMINGS=1 "$nsc" build --cpu scaffold -o timings.nsc >timings.log
 grep -q '^nsc build (cpu).*gpu=false .*wall=' timings.log
 if grep -Fq "$esc" plain.log metrics.log timings.log; then exit 1; fi
 
+if [ "$(uname -s)" = Darwin ]; then
+    NS_COLOR=1 "$nsc" build --verify scaffold -o checked.nsc >checked.log
+    cmp plain.nsc checked.nsc
+    grep -q 'CPU (base).*GPU .*Delta .*Delta % .*GPU/CPU' checked.log
+    grep -Fq "${esc}[38;2;" checked.log
+    grep -q '^  Overall .* ms.* ms.* ms.*% .*x' checked.log
+    NO_COLOR=1 NS_COLOR=1 "$nsc" build --verify scaffold -o checked.nsc >checked-plain.log
+    if grep -Fq "$esc" checked-plain.log; then exit 1; fi
+    grep -q '^  Overall .*x$' checked-plain.log
+    NSC_TIMINGS=1 "$nsc" build --verify scaffold -o checked.nsc >checked-metrics.log
+    grep -q '^nsc build (verify).*cpu_overall=.*gpu_overall=.*delta_overall_pct=.*gpu_over_cpu=.*x$' checked-metrics.log
+    if grep -q '^  Overall ' checked-metrics.log; then exit 1; fi
+fi
+
 # Install a CLI in a private SDK. The dispatch must preserve the app's
 # exit code and argv, even for paths, quotes and an empty argument.
 mkdir -p sdk/bin '路径 name'

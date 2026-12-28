@@ -208,6 +208,9 @@ fn bgpu_init() bool {
 fn bgpu_grow(addr: u64, cap: u64, need: u64, label: str) u64 {
     if need <= cap && addr != 0ul { return addr }
     if addr != 0ul { gpu_free(addr) }
+    // DX12 uploads persistent buffers via the frame ring. A shared heap
+    // would allocate and zero a second copy of every compiler arena.
+    if os_platform() == OS_PLATFORM_WINDOWS { return gpu_malloc(need, GPU_MEM_DEVICE, label) }
     return gpu_malloc(need, GPU_MEM_SHARED, label)
 }
 

@@ -2,7 +2,7 @@
 // (big endian) ar linker member. Only referenced members enter the image.
 #include "asm/ns_pe.h"
 #include "ns_pe.h"
-#include <stdio.h>
+#include "ns_file.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -382,7 +382,7 @@ static void load_obj(link_state *l, span b) {
     }
 }
 static void input(link_state *l, const char *path) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = ns_os_fopen(path, "rb");
     if (!f)
         fail("cannot read %s\n", path);
     check(!fseek(f, 0, SEEK_END));
@@ -776,7 +776,7 @@ static void emit_image(link_state *l, const char *path) {
     memcpy(m + 68, &file, sizeof(file));
     memcpy(m + 88, o, sizeof(*o));
     memcpy(m + 328, l->sh, (size_t)nsec * sizeof(ns_pe_section_header));
-    FILE *f = fopen(path, "wb");
+    FILE *f = ns_os_fopen(path, "wb");
     if (!f)
         fail("cannot create %s\n", path);
     check(fwrite(m, 1, 1024, f) == 1024);

@@ -165,6 +165,10 @@ ref fn gpu_free(addr: u64)
 // and GPU-copy so in-flight readers keep the previous contents.
 ref fn gpu_write(dst: u64, data: [any], size: u64)
 ref fn gpu_read(src: u64, dst: [any], size: u64) bool
+// Hint after the last dispatch and before gpu_commit. Backends can copy
+// several ranges in the same submission. gpu_read still returns current data
+// if a hint is ignored or a later write invalidates the prepared range.
+ref fn gpu_stage_read(src: u64, size: u64)
 // Transient per-frame allocation from the triple-buffered ring, recycled by
 // gpu_commit; align 0 selects the 256-byte default that is safe on every
 // backend. Do not keep the address across frames.
