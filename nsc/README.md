@@ -172,12 +172,20 @@ Build sessions and `NSC_TIMINGS=1` keep one record per build.
 
 `nsc build --verify` reads the application sources once and times two
 complete builds in order. The serial CPU reference is the baseline.
-The GPU pass compiles every function on the device, including functions
-that a normal `--gpu` build can assign to CPU workers. Both passes include
-linking the in-memory image. nsc compares function metadata, constants,
-instructions, shader dependencies, emitted shaders and the final bytes
-before publishing one image. The heading includes all verification and
-file I/O. Each **Overall** value covers only its own pass.
+The GPU pass runs the normal parallel host frontend and builds its own
+lookup tables on the device. It compiles every function on the GPU,
+including functions that a normal `--gpu` build can assign to CPU workers.
+Both passes link an in-memory image. nsc compares index records, function
+metadata, constants, instructions, shader dependencies, emitted shaders
+and the final bytes before publishing one image. The heading includes all
+verification and file I/O. Each **Overall** value covers only its own pass.
+
+**Index** covers host tokenization, parsing, type checking, source rewriting
+and packing the compiler tables. Ordinary `--cpu` and `--gpu` builds share
+this parallel work. The GPU symbol and token lookup kernels run later,
+during submission for code generation. The verification table reports any
+remaining device startup wait separately. Use `NSC_TIMINGS=1` for individual
+frontend phases and device setup times.
 
 **Delta** is GPU time minus CPU time. **Delta %** divides that difference
 by CPU time. Increases appear in red and decreases in green. Changes
@@ -436,15 +444,20 @@ with at least 400 KiB, 256 functions and half its functions in one size
 bucket also uses GPU. An initialized device can be reused immediately.
 
 * Linking filters imports in parallel from eight files and 64 KiB. The
-  frontend tokenizes large inputs in four newline-aligned pieces, then
-  merges offsets and line numbers. A token crossing a split triggers a
-  serial scan. From 16,384 tokens it can parse independent declarations
-  into disjoint regions of the AST. A failed split retries serially.
-* At 128 or more initial bodies the checker uses four private symbol
-  stacks. It merges SDK references in source order, checking subsequent
+  frontend uses up to four lanes for medium inputs and up to eight for
+  large inputs, bounded by available CPUs. It tokenizes newline-aligned
+  pieces and merges offsets and line numbers. A token crossing a split
+  triggers a serial scan. From 16,384 tokens it can parse independent
+  declarations into disjoint regions of the AST. A failed split retries
+  serially.
+* At 128 or more initial bodies the checker uses a private symbol stack
+  per lane. It merges SDK references in source order, checking subsequent
   large waves in parallel. Workers defer new types and diagnostics to
-  the serial checker. Unchanged function ranges survive SDK pruning,
-  closure lifting and shader linking. Rewritten bodies get a fresh scan.
+  the serial checker. A concurrent scan records body boundaries and decodes
+  numeric literals. Workers find possible rewrite sites, then one ordered
+  pass prunes SDK bodies, lifts closures and links shaders. Only unchanged
+  spans reuse literal payloads. Rewritten bodies get a fresh scan and
+  strings receive their IDs in linked source order.
 * Full GPU dispatch spreads the largest functions across 32-lane groups.
   Both `--verify` passes use this order so that function metadata and
   buffer offsets match. A session uses it for the initial build, then
@@ -462,9 +475,9 @@ bucket also uses GPU. An initialized device can be reused immediately.
   pass in `--verify` bypasses the cache.
 * Standalone builds record relocations while tracing reachable functions,
   then assemble disjoint records in directory order. Sessions keep
-  unmodified code for later edits. `--verify` uses the serial frontend,
-  scans the linked source again, runs all functions on both backends
-  and re-derives relocations.
+  unmodified code for later edits. The CPU pass of `--verify` uses the
+  serial frontend and scans the linked source again. Both passes compile
+  every function and re-derive relocations.
 
 ### Measurements on Apple M3
 
@@ -659,6 +672,7 @@ nsc/
   cli.ns                    run, profile, build, check, shaders and test options
   project.ns                manifest loading, source linking, build scheduling and tests
   semantic.ns               parallel frontend, SDK pruning and global initializer groups
+  frontend_workers.ns       bounded worker counts and joins for frontend passes
   ncpu_*.ns                 NSCPU image generation, lookup tables, CPU and GPU lanes
   incremental.ns            resident build sessions and patching
   shader_*.ns               dependency graph, MSL, GLSL and HLSL, bundling and linking

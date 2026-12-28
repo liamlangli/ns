@@ -29,6 +29,8 @@ fn test_boundaries() void {
     expect(same_tokens("let t = \"" + lines + "\"\nlet n = 3\n"), "multiline string crosses a split")
     expect(same_tokens("let t = `" + lines + "{3}`\n"), "format token crosses a split")
     expect(same_tokens(lines + "last;other\n"), "parallel token offsets and final line")
+    for i in 0 to 3 { lines = lines + lines }
+    expect(same_tokens(lines + "tail"), "large lexer batches preserve every line through EOF")
 }
 
 // The first batch requests a new array type and references an SDK body.
@@ -72,13 +74,20 @@ fn same_words(a: [i32], b: [i32]) bool {
 }
 
 fn test_function_index(a: sem_unit, b: sem_unit) void {
-    let full = nidx_pack_module(a.source, [i32](0), a.sdk_len, false)
+    let full = nidx_pack_ranges(a.source, [i32](0), a.sdk_len, nidx_plan {}, a.ranges)
     let indexed = nidx_pack_ranges(b.source, [i32](0), b.sdk_len, nidx_plan {}, b.ranges)
     expect_eq(indexed.job_count, full.job_count, "body job count")
     expect(same_words(full.tables, indexed.tables), "unchanged literal and symbol tables")
     expect(same_words(full.work_init, indexed.work_init), "identical lane metadata and lines")
     expect_eq(indexed.str_count, full.str_count, "literal pool size")
     for i in 0 to full.str_count { assert full.strings[i] == indexed.strings[i] }
+    nidx_prepare_hashes(indexed.tables, true)
+    expect(nidx_same_records(full.tables, indexed.tables), "device slots do not affect index parity")
+    let first = indexed.tables[12]
+    if first < indexed.tables[14] {
+        indexed.tables[first + NLIT_LO] = indexed.tables[first + NLIT_LO] + 1
+        expect(!nidx_same_records(full.tables, indexed.tables), "verify detects a changed literal before selection")
+    }
 }
 
 fn test_large_scope() void {
@@ -95,14 +104,24 @@ fn test_large_scope() void {
 fn test_frontend() void {
     let sdk = "mod sdk\nfn used(x: i32) i32 { return x }\nfn dead() i32 { return missing }\nmod __app\n"
     let text = project_text()
-    let src = sdk + text + "fn main() i32 { return case_0(0) - 3 }\n"
+    // The first two functions change length during lowering. Following
+    // numeric payloads keep their value but move to new source positions.
+    let rewrites = "type op = (i32) -> i32\nfn apply(f: op) i32 { return f(1) }\n" +
+        "fn show(n: i32) void { print(\"item {n}\"); let k = apply() { x in return x + n } }\n"
+    let numbers = "fn values(\n    left: i32,\n    right: i32\n) void {\n" +
+        "    let a = 0x1234ul; let b = 0o755; let c = 0b1010; let d = 0b\n" +
+        "    let e = .25d; let f = 12.75; let g = 1.25e-3d; let s = `value {b + 2}`\n}\n"
+    let render = "fn vs_called(x: i32) i32 { return x }\nfn ps_unused() i32 { return 3 }\n" +
+        "fn message() str { return `vs {vs_called(4)} ps_unused()` }\n"
+    let src = sdk + rewrites + numbers + text + render + "fn main() i32 { return case_0(0) - 3 }\n"
     let serial = sem_prepare(src, sdk.len, true, false)
-    sl_tracking = true
     let fast = sem_prepare(src, sdk.len, true, true)
-    sl_tracking = false
     expect(serial.ok && fast.ok, "parallel parser, new type interning and SDK reachability")
     if serial.ok && fast.ok {
+        expect_eq(serial.ranges.size, 0, "reference scans the rewritten source independently")
         expect(fast.ranges.size >= 512, "parsed body spans survive SDK pruning")
+        let calls = fast.ranges.render_calls
+        expect(has(calls, "vs_called") && !has(calls, "ps_unused"), "render lookup ignores literal text")
         expect(serial.source == fast.source && serial.sdk_len == fast.sdk_len, "same linked source and SDK boundary")
         test_function_index(serial, fast)
     }
@@ -127,6 +146,17 @@ fn test_dense_literals() void {
     src = "fn dense() i32 { return " + line + "2 }\n"
     let packed = nidx_index_module(src, [i32](0), 0)
     expect_eq((packed.tables[14] - packed.tables[12]) / NTAB_LIT_STRIDE, 1025, "dense numeric literals all have position records")
+    let ts = [tok](src.len + 64)
+    let count = tokenize(src, ts, ts.len)
+    let nodes = [node](count + 128)
+    let roots = [i32](count + 1)
+    let ends = [i32](roots.len)
+    let rc = parse_declarations(src, ts, count, nodes, roots, ends)
+    let ranges = sem_function_ranges(src, ts, count, nodes, roots, ends, rc)
+    expect_eq(ranges.size, 1, "literal-dense body has a token range")
+    expect(ranges.literals.len > count + NTAB_LIT_STRIDE, "cached literal capacity grew")
+    let cached = nidx_pack_ranges(src, [i32](0), 0, nidx_plan {}, ranges)
+    expect(same_words(packed.tables, cached.tables), "grown literal cache matches the source scan")
 }
 
 fn test_job_distribution(n: i32, heavy: i32) void {

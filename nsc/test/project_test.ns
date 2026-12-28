@@ -166,7 +166,8 @@ fn test_index_plan() void {
     opts.standalone = true
     let reference = prj_index_plan("cpu", true, opts)
     let verified = prj_index_plan("gpu", true, opts)
-    expect(!reference.device_index && !verified.device_index, "verification keeps the reference index")
+    expect(!reference.device_index && verified.device_index, "verification builds independent CPU and GPU indexes")
+    expect(!prj_index_plan("verify", true, opts).device_index, "a shared test-suite index supports CPU lookup")
     expect_eq(reference.layout, NIDX_LAYOUT_GPU, "reference uses full GPU lane order")
     expect_eq(verified.layout, reference.layout, "verification shares lane offsets")
     let mixed = prj_index_plan("gpu", false, opts)

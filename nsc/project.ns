@@ -1959,10 +1959,10 @@ struct prj_build_options {
     quiet: bool
 }
 
-// Verification compares lane metadata and arena offsets, so both passes
-// use the same full dispatch layout and the serial reference index.
+// Both verification passes need identical lane and arena offsets. Only
+// the CPU reference (or a shared test-suite index) needs host hash slots.
 fn prj_index_plan(mode: str, checking: bool, options: prj_build_options) nidx_plan {
-    if checking { return nidx_plan { false, NIDX_LAYOUT_GPU } }
+    if checking { return nidx_plan { mode == "gpu", NIDX_LAYOUT_GPU } }
     if mode == "cpu" { return nidx_plan { false, NIDX_LAYOUT_CPU } }
     if options.standalone && !options.session { return nidx_plan { true, NIDX_LAYOUT_MIXED } }
     return nidx_plan { true, NIDX_LAYOUT_GPU }
@@ -2061,8 +2061,22 @@ fn prj_compare_products(cpu: prj_product, gpu: prj_product) bool {
     let a = cpu.cg
     let b = gpu.cg
     if a.nm.job_count != b.nm.job_count || a.nm.callable_count != b.nm.callable_count ||
+        a.nm.work_init.len != b.nm.work_init.len || a.nm.sdk_len != b.nm.sdk_len ||
+        a.nm.global_count != b.nm.global_count || a.nm.str_count != b.nm.str_count ||
         a.consts.len != b.consts.len || a.code.len != b.code.len || a.nm.src != b.nm.src {
         print("nsc verify: CPU and GPU inputs or function layouts differ\n")
+        return false
+    }
+    // The header includes the source line of every lane, even for bodies
+    // whose code will be omitted by the linker.
+    for i in 0 to a.nm.work_init.len {
+        if a.nm.work_init[i] != b.nm.work_init[i] {
+            print(`nsc verify: CPU and GPU job headers differ at word {i}\n`)
+            return false
+        }
+    }
+    if !nidx_same_records(a.nm.tables, b.nm.tables) {
+        print("nsc verify: CPU and GPU index records differ\n")
         return false
     }
     if !nspl_compare(a.nm, a.meta, a.consts, a.code, b.meta, b.consts, b.code) { return false }
@@ -2167,10 +2181,12 @@ fn prj_build_pass(request: prj_pass, backend: str, t_wall0: u64, results: [prj_p
     }
     ngpu_times = ngpu_profile {}
     let start_device = mode == "gpu" && !ngpu_ready && (standalone || os_platform() == OS_PLATFORM_WINDOWS)
+    // Verify the production frontend against an independent serial pass.
+    let parallel = !checking || mode == "gpu"
     let setup = dispatch(queue_worker) { in
         if start_device { ngpu_init() }
     }
-    if !sample && !prj_link_inputs(sources, entry_path, lib_dir, pair, session, standalone, !checking) {
+    if !sample && !prj_link_inputs(sources, entry_path, lib_dir, pair, session, standalone, parallel) {
         wait(setup)
         print(`nsc build: failed to link target {tag} ({entry_path})\n`)
         return false
@@ -2193,9 +2209,7 @@ fn prj_build_pass(request: prj_pass, backend: str, t_wall0: u64, results: [prj_p
         }
     }
     if standalone && !patched {
-        sl_tracking = session || !checking
-        unit = sem_prepare(full_src, sdk_len, true, !checking)
-        sl_tracking = false
+        unit = sem_prepare(full_src, sdk_len, true, parallel)
     }
     if standalone {
         if !unit.ok {

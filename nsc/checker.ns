@@ -15,6 +15,7 @@ use std
 use lexer
 use parser
 use literal_queue
+use frontend_workers
 
 // ---- pre-interned primitive type IDs --------------------------------------
 lit TY_ERR = 0
@@ -2615,7 +2616,6 @@ fn tc_prepare_tables(rc: i32) i32 {
     let type_cap = rc * 2 + 128
     if type_cap > tc_types.len { tc_types = [tc_type](type_cap) }
     if type_cap > tc_fn_type_params.len { tc_fn_type_params = [i32](type_cap) }
-    tc_reset()
     // Size declaration and node storage from this translation unit. Avoid
     // silently dropping declarations when the SDK and project are linked.
     tc_node_types = [i32](p_nc)
@@ -2632,6 +2632,9 @@ fn tc_prepare_tables(rc: i32) i32 {
     tc_struct_next = [i32](rc + 1)
     tc_enum_next = [i32](rc + 1)
     tc_alias_next = [i32](rc + 1)
+    // Reset registers builtin signatures in tc_fns and tc_fn_params.
+    // Growing either table afterwards would lose them on the first pass.
+    tc_reset()
     return rc + TC_LOCAL_RESERVE
 }
 
@@ -3007,6 +3010,7 @@ struct tc_batch {
     globals: tc_frame,
     start: i32,
     limit: i32,
+    lanes: i32,
     deps: [i32],
     spans: [i32]
 }
@@ -3022,7 +3026,7 @@ fn tc_lane(batch: tc_batch, lane: i32) void {
     env.sym_count = base.sym_count
     env.parallel = true
     env.deps = batch.deps
-    let stride = batch.deps.len / 4
+    let stride = batch.deps.len / batch.lanes
     env.used = stride * lane
     env.dep_end = env.used + stride
     let i = batch.start + lane
@@ -3034,19 +3038,18 @@ fn tc_lane(batch: tc_batch, lane: i32) void {
             batch.spans[i * 2] = begin
             batch.spans[i * 2 + 1] = env.used + 1
         }
-        i = i + 4
+        i = i + batch.lanes
     }
 }
 
 fn tc_fork(batch: tc_batch) bool {
-    let a = dispatch(queue_worker) { in tc_lane(batch, 0) }
-    let b = dispatch(queue_worker) { in tc_lane(batch, 1) }
-    let c = dispatch(queue_worker) { in tc_lane(batch, 2) }
-    tc_lane(batch, 3)
-    wait(a)
-    wait(b)
-    wait(c)
-    return !cancelled(a) && !cancelled(b) && !cancelled(c)
+    let workers = [front_worker](batch.lanes - 1)
+    for lane in 0 to workers.len {
+        let handle = dispatch(queue_worker) { in tc_lane(batch, lane) }
+        workers[lane] = front_worker { handle }
+    }
+    tc_lane(batch, batch.lanes - 1)
+    return front_join(workers)
 }
 
 // Replay new reachability edges in source order. Functions needing a
@@ -3068,7 +3071,8 @@ fn tc_bodies(env: ref tc_frame, src: str, toks: [tok], nodes: [node], parallel: 
                 continue
             }
             let limit = tc_pending
-            let batch = tc_batch { src, toks, nodes, env, i, limit, deps, spans }
+            let lanes = front_lanes(limit - i, 512)
+            let batch = tc_batch { src, toks, nodes, env, i, limit, lanes, deps, spans }
             if !tc_fork(batch) { break }
             loop i < limit {
                 if spans[i * 2 + 1] > 0 {

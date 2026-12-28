@@ -6,6 +6,7 @@ use task
 use lexer
 use parser
 use checker
+use frontend_workers
 use closure
 use ncpu_index
 use ncpu_ir
@@ -84,13 +85,13 @@ fn sl_call_end(src: str, ts: [tok], i: i32, short_call: bool) i32 {
 }
 
 // Only unmodified spans have a one-to-one mapping after closure lifting,
-// SDK pruning and shader substitution. Retain those spans for editor builds.
-let sl_tracking = false
+// SDK pruning and shader substitution. The index and resident edits both
+// translate source positions using these spans.
 let sl_spans = [i32](0)
 let sl_size = 0
 
 fn sl_span(start: i32, end: i32, dest: i32) void {
-    if !sl_tracking || start >= end { return }
+    if sl_spans.len == 0 || start >= end { return }
     sl_spans[sl_size] = start
     sl_spans[sl_size + 1] = end
     sl_spans[sl_size + 2] = dest
@@ -161,11 +162,68 @@ fn sl_print_literal(src: str, t: tok) str {
     return out + substr(src, start, end - start) + "`"
 }
 
-fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str, inserts: [str]) shader_links {
+// Find possible edits in disjoint token ranges. The ordered pass still
+// decides whether to rewrite them and owns all offsets and slot IDs.
+struct sl_sites {
+    tokens: [i32],
+    count: i32
+}
+
+fn sl_find_sites(ts: [tok], n: i32, tokens: [i32], sizes: [i32], lane: i32) void {
+    let start = (n / sizes.len) * lane
+    let stop = start + n / sizes.len
+    if lane + 1 == sizes.len { stop = n }
+    let p = start
+    for i in start to stop {
+        let k = ts[i].kind
+        if k == TK_IDENT {
+            // Calls, function values and callback field assignments.
+            if ts[i + 1].kind != TK_LPAREN && tc_closures[i] == 0 &&
+                !(i > 0 && ts[i - 1].kind == TK_DOT && ts[i + 2].kind == TK_LBRACE) { continue }
+        } else if k == TK_RPAREN {
+            if ts[i + 1].kind != TK_LBRACE { continue }
+        } else if k != TK_FN && k != TK_MOD && k != TK_STR && k != TK_LBRACE { continue }
+        tokens[p] = i
+        p = p + 1
+    }
+    sizes[lane] = p - start
+}
+
+fn sl_edit_sites(ts: [tok], n: i32, inserts: [str]) sl_sites {
+    let all = sl_sites { [i32](0), n }
+    // Script and initializer insertions can occur at arbitrary tokens.
+    if n < 16384 || inserts.len > 0 { return all }
+    let lanes = front_lanes(n, 131072)
+    if lanes == 1 { return all }
+    let tokens = [i32](n + 1)
+    let sizes = [i32](lanes)
+    let workers = [front_worker](lanes - 1)
+    for lane in 0 to workers.len {
+        let handle = dispatch(queue_worker) { in sl_find_sites(ts, n, tokens, sizes, lane) }
+        workers[lane] = front_worker { handle }
+    }
+    sl_find_sites(ts, n, tokens, sizes, lanes - 1)
+    if !front_join(workers) { return all }
+    let used = sizes[0]
+    for lane in 1 to lanes {
+        let base = (n / lanes) * lane
+        for i in 0 to sizes[lane] { tokens[used + i] = tokens[base + i] }
+        used = used + sizes[lane]
+    }
+    tokens[used] = n
+    return sl_sites { tokens, used }
+}
+
+fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str, inserts: [str], parallel: bool) shader_links {
     let links = shader_links { src, 0, [i32](0), [str](0), [i32](0), sdk, sdk }
+    let sites = sl_sites { [i32](0), n }
     sl_size = 0
-    if sl_tracking { sl_spans = [i32](3 * (n + 1)) }
-    let pieces = [str](n + 1)
+    sl_spans = [i32](0)
+    if parallel {
+        sites = sl_edit_sites(ts, n, inserts)
+        sl_spans = [i32](3 * (sites.count + 1))
+    }
+    let pieces = [str](sites.count + 1)
     let size = 0
     let base = 0
     let last = 0
@@ -177,7 +235,9 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str,
     let guard = false
     let selector = false
     let module_start = 0
-    for i in 0 to n + 1 {
+    for j in 0 to sites.count + 1 {
+        let i = j
+        if sites.tokens.len > 0 { i = sites.tokens[j] }
         if inserts.len > 0 && inserts[i].len > 0 {
             sl_span(last, ts[i].start, base + out.len)
             out = out + substr(src, last, ts[i].start - last) + inserts[i]
