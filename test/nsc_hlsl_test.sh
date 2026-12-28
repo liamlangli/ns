@@ -21,7 +21,7 @@ if [ "${NS_HLSL_WINE:-0}" = 1 ]; then
     dxc=${DXC:-$(find "$sdk" -path '*/x64/dxc.exe' | sort | tail -n 1)}
     test -s "$dxc" || { echo 'Missing Windows SDK DXC' >&2; exit 1; }
     export WINEPATH="$(winepath -w "$(dirname "$dxc")")${WINEPATH:+;$WINEPATH}"
-    export WINEDLLOVERRIDES=d3dcompiler_47,dxcompiler,dxil=n
+    export WINEDLLOVERRIDES=dxcompiler,dxil=n
 fi
 cp "$root/nsc/ns.mod" "$root"/nsc/*.ns nsc/
 run_host "$nsc" shaders nsc --cpu --hlsl -o standalone
@@ -161,7 +161,15 @@ normalize slots.hlsl >expected
 normalize slots/cs_slots.hlsl >actual
 cmp expected actual
 if [ "${NS_DX12_RUNTIME_TESTS:-0}" = 1 ]; then
-    run_host "$ns" run slots.ns >slots.log
+    if [ "${NS_HLSL_WINE:-0}" = 1 ]; then
+        # Wine resolves D3DCompiler from the program directory before its
+        # built-in system DLL. Keep the native compiler local to this probe.
+        run_host "$ns" build --exe slots.ns -o slots.exe
+        cp "$(dirname "$dxc")/d3dcompiler_47.dll" .
+        WINEDLLOVERRIDES=d3dcompiler_47=n run_host "$tmp/slots.exe" >slots.log
+    else
+        run_host "$ns" run slots.ns >slots.log
+    fi
     grep -q 'slots: PASS' slots.log
     if [ -s "$(dirname "$nsc")/.nsc.exe.dx12" ]; then
         # A dynamic target links all four dialects. Check that a clean
