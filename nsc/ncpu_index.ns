@@ -27,13 +27,15 @@ struct nidx_body {
 
 struct nidx_ranges {
     bodies: [nidx_body],
+    // Literal records in source order. Zero flags defer a token of
+    // NLIT_LO bytes to the final string pool or bounded scanner.
     literals: [i32],
     size: i32,
     render_calls: [str: i32]
 }
 
 // Hash construction is independent of function placement. Verification
-// builds host dictionaries for both passes but uses the full GPU layout.
+// uses the same full GPU layout with separate host and device dictionaries.
 lit NIDX_LAYOUT_GPU = 0
 lit NIDX_LAYOUT_MIXED = 1
 lit NIDX_LAYOUT_CPU = 2
@@ -637,6 +639,28 @@ fn nidx_line_end(src: str, pos: i32) i32 {
     loop p < n && bidx_byte(src, p) != 10 && bidx_byte(src, p) != 59 {
         let sk = bidx_skip_comment_or_str(src, p)
         if sk > p { p = sk } else { p = p + 1 }
+    }
+    return p
+}
+
+// A parameter list can span lines and contain default expressions. Skip
+// the whole list so the skeleton scan never visits locals as globals.
+fn nidx_signature_end(src: str, pos: i32) i32 {
+    let p = pos
+    loop p < src.len {
+        let c = src[p] as i32
+        if c == 123 { break }
+        if c == 10 {
+            let next = bidx_skip_ws_comments(src, p)
+            if next < src.len && src[next] == 123 { return next }
+            break
+        }
+        if c == 40 {
+            let close = sidx_find_paren_end(src, p)
+            if close > p { p = close + 1; continue }
+        }
+        let skip = bidx_skip_comment_or_str(src, p)
+        if skip > p { p = skip } else { p = p + 1 }
     }
     return p
 }
@@ -1324,6 +1348,23 @@ fn nidx_insert_lit_pos(pool: ref nidx_literals, bpos: i32, kflags: i32, lo: i32,
     pool.size = pool.size + 1
 }
 
+fn nidx_record_number(src: str, pos: i32, end: i32, pool: ref nidx_literals) bool {
+    let num = nidx_parse_num(src, pos, end)
+    if !num.ok { return false }
+    let kind = NLIT_INT
+    if num.is_flt { kind = NLIT_FLT }
+    nidx_insert_lit_pos(pool, pos, kind | (num.suf_nty << 8), num.lo, num.hi, num.f32b)
+    return true
+}
+
+// The lexer already supplied the numeric token's end. Defer strings until
+// pruning has fixed the string order. A leading dot or an unrecognized
+// suffix also needs the ordinary bounded scanner.
+fn nidx_cache_literal(src: str, pos: i32, len: i32, pool: ref nidx_literals) void {
+    if bidx_is_digit(src[pos] as i32) && nidx_record_number(src, pos, pos + len, pool) { return }
+    nidx_insert_lit_pos(pool, pos, 0, len, 0, 0)
+}
+
 fn nidx_scan_range_literals(src: str, start: i32, stop: i32, pool: ref nidx_literals) void {
     let p = start
     loop p < stop {
@@ -1346,13 +1387,7 @@ fn nidx_scan_range_literals(src: str, start: i32, stop: i32, pool: ref nidx_lite
         }
         if bidx_is_digit(c) {
             let ne = nidx_scan_num_end(src, p, stop)
-            let pn = nidx_parse_num(src, p, ne)
-            if pn.ok {
-                let kbase = NLIT_INT
-                if pn.is_flt { kbase = NLIT_FLT }
-                let kf = kbase | (pn.suf_nty << 8)
-                nidx_insert_lit_pos(pool, p, kf, pn.lo, pn.hi, pn.f32b)
-            }
+            nidx_record_number(src, p, ne, pool)
             p = ne
             continue
         }
@@ -1672,13 +1707,37 @@ fn nidx_index_module(src: str, src_words_in: [i32], sdk_len: i32) ncpu_module {
     return nidx_pack_module(src, src_words_in, sdk_len, false)
 }
 
-// The packed header records each domain as (records, mask, slots).
-// The GPU consumes empty slots. CPU fallback and parity runs build the
-// same linear-probing dictionaries independently, in declaration order.
+// Each domain has a (records, mask, slots) header. The field table sits
+// between the struct and symbol domains.
+fn nidx_domain_header(domain: i32) i32 {
+    if domain < 2 { return 2 + domain * 3 }
+    return 3 + domain * 3
+}
+
+// Compare the records supplied to both compilers, including unused ones.
+// The GPU constructs its own probe slots, whose order is device-dependent.
+fn nidx_same_records(a: [i32], b: [i32]) bool {
+    if a.len != b.len || a.len < NTAB_HDR { return false }
+    let first = 0
+    for domain in 0 to 4 {
+        let h = nidx_domain_header(domain)
+        let stop = a[h + 2]
+        for i in first to stop {
+            if a[i] != b[i] { return false }
+        }
+        first = stop + a[h + 1] + 1
+    }
+    for i in first to a.len {
+        if a[i] != b[i] { return false }
+    }
+    return true
+}
+
+// The GPU consumes empty slots. CPU fallback and the serial reference
+// build linear-probing dictionaries in declaration order.
 fn nidx_prepare_hashes(t: [i32], device: bool) void {
     for domain in 0 to 4 {
-        let h = 2 + domain * 3
-        if domain >= 2 { h = h + 1 }
+        let h = nidx_domain_header(domain)
         let base = t[h]
         let mask = t[h + 1]
         let slots = t[h + 2]
@@ -1748,6 +1807,7 @@ fn nidx_mark_refs(ranges: nidx_ranges, src: str, sdk_len: i32, sym_names: [str],
 
 fn nidx_body_literals(ranges: nidx_ranges, src: str, raw_job_cidx: [i32], raw_job_n: i32, fn_tab: [i32], pool: ref nidx_literals) void {
     let b = 0
+    let words = ranges.literals
     for j in 0 to raw_job_n {
         let fb = raw_job_cidx[j] * NTAB_FN_STRIDE
         let bo = fn_tab[fb + NFN_BOPEN]
@@ -1757,9 +1817,14 @@ fn nidx_body_literals(ranges: nidx_ranges, src: str, raw_job_cidx: [i32], raw_jo
             let body = ranges.bodies[b]
             let i = body.first
             loop i < body.last {
-                let pos = ranges.literals[i] + body.shift
-                nidx_scan_range_literals(src, pos, pos + ranges.literals[i + 1], pool)
-                i = i + 2
+                let pos = words[i + NLIT_POS] + body.shift
+                let flags = words[i + NLIT_KFLAGS]
+                if flags == 0 {
+                    nidx_scan_range_literals(src, pos, pos + words[i + NLIT_LO], pool)
+                } else {
+                    nidx_insert_lit_pos(pool, pos, flags, words[i + NLIT_LO], words[i + NLIT_HI], words[i + NLIT_F32])
+                }
+                i = i + NTAB_LIT_STRIDE
             }
             continue
         }
@@ -2096,15 +2161,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
                 continue
             }
             // Jump past function body `{ ... }`
-            let q = p + 2
-            loop q < n && bidx_byte(src, q) != 123 && bidx_byte(src, q) != 10 {
-                let sk3 = bidx_skip_comment_or_str(src, q)
-                if sk3 > q { q = sk3 } else { q = q + 1 }
-            }
-            if q < n && bidx_byte(src, q) == 10 {
-                let q2 = bidx_skip_ws_comments(src, q)
-                if q2 < n && bidx_byte(src, q2) == 123 { q = q2 }
-            }
+            let q = nidx_signature_end(src, p + 2)
             if q < n && bidx_byte(src, q) == 123 {
                 let bc = sidx_find_brace_end(src, q)
                 if bc > q {
@@ -2501,8 +2558,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
         }
 
         if after_p >= n || bidx_byte(src, after_p) != 123 { continue }
-        // Reuse the skeleton scan for ordinary signatures. Multiline
-        // signatures may have resolved to a different opening brace.
+        // Reuse the skeleton scan when the opening brace matches.
         let bc = fn_close[fi]
         if fn_open[fi] != after_p { bc = sidx_find_brace_end(src, after_p) }
         if bc <= after_p { continue }

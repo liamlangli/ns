@@ -6,9 +6,11 @@ use std
 use lexer
 use parser
 use checker
+use frontend_workers
 use shader_link
 use shader_index
 use shader_ir
+use ncpu_ir
 use ncpu_index
 
 lit SEM_INIT = "nsc_bootstrap_globals"
@@ -37,7 +39,7 @@ fn sem_check(sdk: i32, src: str, toks: [tok], count: i32, nodes: [node], roots: 
     let errors = 0
     if parallel && sdk > 0 && count > 16384 {
         let scan = dispatch(queue_worker) { in
-            index[0] = sem_function_ranges(toks, count, nodes, roots, ends, rc)
+            index[0] = sem_function_ranges(src, toks, count, nodes, roots, ends, rc)
         }
         errors = tc_program(src, toks, nodes, roots, rc, sdk, true)
         wait(scan)
@@ -178,6 +180,23 @@ fn sem_is_statement(k: i32) bool {
         k != NK_TYPE_DEF && k != NK_LIT && k != NK_LET && k != NK_FN && k != NK_OP_FN
 }
 
+// Render call discovery reads the original AST and can overlap lowering.
+// Join before translating body offsets into the rewritten source.
+fn sem_lower(src: str, sdk: i32, ts: [tok], count: i32, nodes: [node], skip: [i32], script: sem_script, render: bool, parallel: bool, index: [nidx_ranges]) shader_links {
+    let guard = sem_shader_guard(script.names)
+    if render && parallel && count >= 16384 {
+        let scan = dispatch(queue_worker) { in
+            index[0].render_calls = sem_render_calls(src, ts, nodes, node_count())
+        }
+        let links = sl_lower(src, sdk, ts, count, skip, guard, script.inserts, parallel)
+        wait(scan)
+        if cancelled(scan) { index[0].render_calls = sem_render_calls(src, ts, nodes, node_count()) }
+        return links
+    }
+    if render { index[0].render_calls = sem_render_calls(src, ts, nodes, node_count()) }
+    return sl_lower(src, sdk, ts, count, skip, guard, script.inserts, parallel)
+}
+
 fn sem_prepare(src: str, sdk_len: i32, link: bool, parallel: bool) sem_unit {
     let start = os_time_us()
     let toks = [tok](src.len + 64)
@@ -250,10 +269,9 @@ fn sem_prepare(src: str, sdk_len: i32, link: bool, parallel: bool) sem_unit {
     let links = shader_links {}
     if link {
         let skip = sem_dead_sdk(toks, nodes, roots, ends, count, rc)
-        links = sl_lower(src, sdk_len, toks, count, skip, sem_shader_guard(names), script.inserts)
+        links = sem_lower(src, sdk_len, toks, count, nodes, skip, script, has_render, parallel, index)
         functions = functions + script.blocks
         index[0] = sem_translate(index[0])
-        if has_render { index[0].render_calls = sem_render_calls(src, toks, nodes, node_count()) }
     }
     // A script without a main runs just the module body, which may be
     // empty. With an explicit main, run that same body before the entry.
@@ -304,6 +322,12 @@ fn sem_dead_sdk(ts: [tok], nodes: [node], roots: [i32], ends: [i32], n: i32, rc:
 // Each parser owns [bounds[i], bounds[i+1]) in the shared node,
 // root and declaration-end arrays. Format holes have a separate slice
 // after EOF. A failed split is discarded before serial parsing.
+struct sem_parse_size {
+    roots: i32,
+    node_end: i32,
+    token_end: i32
+}
+
 struct sem_stream {
     source: str,
     toks: [tok],
@@ -312,7 +336,7 @@ struct sem_stream {
     ends: [i32],
     count: i32,
     bounds: [i32],
-    sizes: [i32]
+    sizes: [sem_parse_size]
 }
 
 fn sem_parse_lane(s: sem_stream, lane: i32) void {
@@ -321,30 +345,31 @@ fn sem_parse_lane(s: sem_stream, lane: i32) void {
     let hole = s.count + 1
     // Token indices also size the closure tables. Reserve a compact
     // slice per lane, then fall back to serial parsing for dense holes.
-    let room = (s.toks.len - hole) / 4
-    let slice = s.count / 32 + 64
+    let lanes = s.sizes.len
+    let room = (s.toks.len - hole) / lanes
+    let slice = s.count / (8 * lanes) + 64
     if room > slice { room = slice }
     let c = parse_cursor { lo, lo, hi, hole + room * lane, hole + room * (lane + 1), hi, 0, "", 0 }
     let end = p_range(c, s.source, s.toks, s.nodes, s.roots, s.ends, lo)
     if c.err_count != 0 || c.pos != hi { return }
-    s.sizes[lane * 3] = end - lo
-    s.sizes[lane * 3 + 1] = c.nc
-    if c.tok_end > hole + room * lane { s.sizes[lane * 3 + 2] = c.tok_end }
+    let token_end = 0
+    if c.tok_end > hole + room * lane { token_end = c.tok_end }
+    s.sizes[lane] = sem_parse_size { end - lo, c.nc, token_end }
 }
 
 fn sem_parse_join(s: sem_stream) i32 {
-    let a = dispatch(queue_worker) { in sem_parse_lane(s, 0) }
-    let b = dispatch(queue_worker) { in sem_parse_lane(s, 1) }
-    let c = dispatch(queue_worker) { in sem_parse_lane(s, 2) }
-    sem_parse_lane(s, 3)
-    wait(a)
-    wait(b)
-    wait(c)
-    if cancelled(a) || cancelled(b) || cancelled(c) { return -1 }
+    let lanes = s.sizes.len
+    let workers = [front_worker](lanes - 1)
+    for lane in 0 to workers.len {
+        let handle = dispatch(queue_worker) { in sem_parse_lane(s, lane) }
+        workers[lane] = front_worker { handle }
+    }
+    sem_parse_lane(s, lanes - 1)
+    if !front_join(workers) { return -1 }
     let rc = 0
-    for i in 0 to 4 {
+    for i in 0 to lanes {
         let start = s.bounds[i]
-        let n = s.sizes[i * 3]
+        let n = s.sizes[i].roots
         if n <= 0 { return -1 }
         if start != rc {
             for k in 0 to n {
@@ -355,10 +380,10 @@ fn sem_parse_join(s: sem_stream) i32 {
         rc = rc + n
     }
     parse_reset()
-    p_nc = s.sizes[10]
+    p_nc = s.sizes[lanes - 1].node_end
     p_tok_end = s.count + 1
-    for i in 0 to 4 {
-        let end = s.sizes[i * 3 + 2]
+    for i in 0 to lanes {
+        let end = s.sizes[i].token_end
         if end > p_tok_end { p_tok_end = end }
     }
     return rc
@@ -366,18 +391,23 @@ fn sem_parse_join(s: sem_stream) i32 {
 
 fn sem_parse(src: str, toks: [tok], count: i32, nodes: [node], roots: [i32], ends: [i32], parallel: bool) i32 {
     if parallel && count >= 16384 {
-        let bounds = [i32](5)
-        for i in 1 to 4 {
-            let j = (count / 4) * i
+        let lanes = front_lanes(count, 131072)
+        let bounds = [i32](lanes + 1)
+        let splits = 1
+        for i in 1 to lanes {
+            let j = (count / lanes) * i
+            if j <= bounds[splits - 1] { continue }
             loop j < count {
                 if toks[j].kind == TK_FN && toks[j - 1].kind == TK_EOL { break }
                 j = j + 1
             }
-            bounds[i] = j
+            if j == count { break }
+            bounds[splits] = j
+            splits = splits + 1
         }
-        bounds[4] = count
-        if bounds[1] < bounds[2] && bounds[2] < bounds[3] && bounds[3] < count {
-            let stream = sem_stream { src, toks, nodes, roots, ends, count, bounds, [i32](12) }
+        bounds[splits] = count
+        if splits > 1 {
+            let stream = sem_stream { src, toks, nodes, roots, ends, count, bounds, [sem_parse_size](splits) }
             let n = sem_parse_join(stream)
             if n >= 0 { return n }
         }
@@ -385,25 +415,29 @@ fn sem_parse(src: str, toks: [tok], count: i32, nodes: [node], roots: [i32], end
     return parse_declarations(src, toks, count, nodes, roots, ends)
 }
 
-fn sem_lex_lane(src: str, raw: [tok], bounds: [i32], sizes: [i32], lane: i32) void {
+struct sem_lex_size {
+    tokens: i32,
+    lines: i32
+}
+
+fn sem_lex_lane(src: str, raw: [tok], bounds: [i32], sizes: [sem_lex_size], lane: i32) void {
     let start = bounds[lane]
     let stop = bounds[lane + 1]
     let base = start + lane
     let end = lx_range(src, raw, base, stop + lane, start, stop)
     if raw[end].start != stop { return }
-    sizes[lane] = end - base
-    sizes[lane + 4] = raw[end].line
+    sizes[lane] = sem_lex_size { end - base, raw[end].line }
 }
 
-fn sem_lex_copy(raw: [tok], toks: [tok], bounds: [i32], sizes: [i32], lane: i32) void {
+fn sem_lex_copy(raw: [tok], toks: [tok], bounds: [i32], sizes: [sem_lex_size], lane: i32) void {
     let offset = bounds[lane] + lane
     let first = 0
     let lines = 0
     for j in 0 to lane {
-        first = first + sizes[j]
-        lines = lines + sizes[j + 4] - 1
+        first = first + sizes[j].tokens
+        lines = lines + sizes[j].lines - 1
     }
-    for i in 0 to sizes[lane] {
+    for i in 0 to sizes[lane].tokens {
         toks[first + i] = raw[offset + i]
         toks[first + i].line = toks[first + i].line + lines
     }
@@ -411,49 +445,48 @@ fn sem_lex_copy(raw: [tok], toks: [tok], bounds: [i32], sizes: [i32], lane: i32)
 
 fn sem_lex(src: str, toks: [tok], parallel: bool) i32 {
     if !parallel || src.len < 65536 { return tokenize(src, toks, toks.len) }
-    let raw = [tok](src.len + 4)
-    let sizes = [i32](8)
-    let bounds = [i32](5)
-    for i in 1 to 4 {
-        let j = (src.len / 4) * i
+    let lanes = front_lanes(src.len, 524288)
+    if lanes == 1 { return tokenize(src, toks, toks.len) }
+    let raw = [tok](src.len + lanes)
+    let sizes = [sem_lex_size](lanes)
+    let bounds = [i32](lanes + 1)
+    for i in 1 to lanes {
+        let j = (src.len / lanes) * i
         loop j < src.len && src[j - 1] != 10 { j = j + 1 }
         bounds[i] = j
     }
-    bounds[4] = src.len
-    let a = dispatch(queue_worker) { in sem_lex_lane(src, raw, bounds, sizes, 0) }
-    let b = dispatch(queue_worker) { in sem_lex_lane(src, raw, bounds, sizes, 1) }
-    let c = dispatch(queue_worker) { in sem_lex_lane(src, raw, bounds, sizes, 2) }
-    sem_lex_lane(src, raw, bounds, sizes, 3)
-    wait(a)
-    wait(b)
-    wait(c)
-    if cancelled(a) || cancelled(b) || cancelled(c) { return tokenize(src, toks, toks.len) }
+    bounds[lanes] = src.len
+    let workers = [front_worker](lanes - 1)
+    for lane in 0 to workers.len {
+        let handle = dispatch(queue_worker) { in sem_lex_lane(src, raw, bounds, sizes, lane) }
+        workers[lane] = front_worker { handle }
+    }
+    sem_lex_lane(src, raw, bounds, sizes, lanes - 1)
+    if !front_join(workers) { return tokenize(src, toks, toks.len) }
     let count = 0
     let line = 1
-    for i in 0 to 4 {
-        if sizes[i + 4] == 0 { return tokenize(src, toks, toks.len) }
-        count = count + sizes[i]
-        line = line + sizes[i + 4] - 1
+    for i in 0 to lanes {
+        if sizes[i].lines == 0 { return tokenize(src, toks, toks.len) }
+        count = count + sizes[i].tokens
+        line = line + sizes[i].lines - 1
     }
     if count >= toks.len { return tokenize(src, toks, toks.len) }
-    let x = dispatch(queue_worker) { in sem_lex_copy(raw, toks, bounds, sizes, 0) }
-    let y = dispatch(queue_worker) { in sem_lex_copy(raw, toks, bounds, sizes, 1) }
-    let z = dispatch(queue_worker) { in sem_lex_copy(raw, toks, bounds, sizes, 2) }
-    sem_lex_copy(raw, toks, bounds, sizes, 3)
-    wait(x)
-    wait(y)
-    wait(z)
-    if cancelled(x) || cancelled(y) || cancelled(z) { return tokenize(src, toks, toks.len) }
+    for lane in 0 to workers.len {
+        let handle = dispatch(queue_worker) { in sem_lex_copy(raw, toks, bounds, sizes, lane) }
+        workers[lane] = front_worker { handle }
+    }
+    sem_lex_copy(raw, toks, bounds, sizes, lanes - 1)
+    if !front_join(workers) { return tokenize(src, toks, toks.len) }
     toks[count] = tok { TK_EOF, src.len, 0, line }
     return count
 }
 
 // Read-only pass over the AST in parallel with the body checker. The
 // closing token supplies an exact line delta including multiline strings.
-fn sem_function_ranges(ts: [tok], count: i32, nodes: [node], roots: [i32], ends: [i32], rc: i32) nidx_ranges {
+fn sem_function_ranges(src: str, ts: [tok], count: i32, nodes: [node], roots: [i32], ends: [i32], rc: i32) nidx_ranges {
     let bodies = [nidx_body](rc)
-    let literals = [i32](count * 2)
-    let used = 0
+    let literals = nidx_literals {}
+    literals.words = [i32]((count / NTAB_LIT_STRIDE + 1) * NTAB_LIT_STRIDE)
     let size = 0
     for j in 0 to rc {
         let f = nodes[roots[j]]
@@ -461,23 +494,22 @@ fn sem_function_ranges(ts: [tok], count: i32, nodes: [node], roots: [i32], ends:
         let first = ts[f.tok - 1]
         let open = nodes[f.d].tok
         let i = open + 1
-        let begin = used
+        let begin = literals.size * NTAB_LIT_STRIDE
         let refs = false
         loop i < count && ts[i].start < ends[j] - 1 {
             let k = ts[i].kind
             if k >= TK_INT && k <= TK_STR_FMT {
-                literals[used] = ts[i].start
-                literals[used + 1] = ts[i].len
-                used = used + 2
+                nidx_cache_literal(src, ts[i].start, ts[i].len, literals)
             }
             if k == TK_REF { refs = true }
             i = i + 1
         }
         if i >= count || ts[i].kind != TK_RBRACE || ts[i].start != ends[j] - 1 { continue }
-        bodies[size] = nidx_body { first.start, ts[open].start, ts[i].start, ts[i].line - first.line, 0, begin, used, refs }
+        let end = literals.size * NTAB_LIT_STRIDE
+        bodies[size] = nidx_body { first.start, ts[open].start, ts[i].start, ts[i].line - first.line, 0, begin, end, refs }
         size = size + 1
     }
-    return nidx_ranges { bodies, literals, size, [str: i32](0) }
+    return nidx_ranges { bodies, literals.words, size, [str: i32](0) }
 }
 
 fn sem_translate(index: nidx_ranges) nidx_ranges {
