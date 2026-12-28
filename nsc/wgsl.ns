@@ -117,6 +117,9 @@ fn wg_call(tree: sh_tree, nd: node) str {
     if name.len > 7 && substr(name, 0, 7) == "shader_" {
         if name == "shader_discard" || name == "shader_vertex_id" || name == "shader_instance_id" ||
            substr(name, name.len - 5, 4) == "_id_" { return name }
+        if name == "shader_sample_shadow" || name == "shader_sample_shadow_array" {
+            return "ns_shadow_compare(" + wg_args(tree, nd.b) + ")"
+        }
         if name == "shader_texture_size" { return "vec2f(textureDimensions(ns_texture_map, 0))" }
         if name == "shader_read_texture_width" { return "i32(textureDimensions(ns_read_texture).x)" }
         if name == "shader_read_texture_height" { return "i32(textureDimensions(ns_read_texture).y)" }
@@ -275,6 +278,23 @@ fn wg_function(tree: sh_tree, nd: node, stage: i32) str {
     return prefix + "fn " + wg_tok(tree, nd.a) + "(" + params + ")" + ret + " {\n" + setup + substr(body, 2, body.len - 2)
 }
 
+fn wg_shadow_resource(layers: bool) str {
+    let suffix = ""
+    let param = ""
+    let layer = ""
+    if layers {
+        suffix = "_array"
+        param = ", layer: i32"
+        layer = "clamp(layer, 0, max(i32(textureNumLayers(ns_shadow_map)) - 1, 0)), "
+    }
+    return `@group(0) @binding(0) var ns_shadow_map: texture_depth_2d{suffix};\n` +
+        "@group(0) @binding(1) var ns_shadow_sampler: sampler_comparison;\n" +
+        `fn ns_shadow_compare(p: vec3f{param}) -> f32 ` + "{\n" +
+        "    let q = clamp(p, vec3f(0.0), vec3f(1.0));\n" +
+        `    let v = textureSampleCompareLevel(ns_shadow_map, ns_shadow_sampler, q.xy, {layer}q.z);\n` +
+        "    return select(1.0, v, all(p > vec3f(0.0)) && all(p < vec3f(1.0)));\n}\n"
+}
+
 fn wg_resources(r: [i32], stage: i32) str {
     let s = ""
     let mask = r[SH_ANA_USE]
@@ -292,6 +312,9 @@ fn wg_resources(r: [i32], stage: i32) str {
     if (mask & SH_USE_SHARED) != 0 {
         s = s + "var<workgroup> ns_shared: array<f32, 256>;\nfn ns_shared_read(i: i32) -> f32 { return ns_shared[i]; }\n" +
             "fn ns_shared_write(i: i32, v: f32) { ns_shared[i] = v; }\n"
+    }
+    if (mask & (SH_USE_SHADOW | SH_USE_SHADOW_ARR)) != 0 {
+        s = s + wg_shadow_resource((mask & SH_USE_SHADOW_ARR) != 0)
     }
     if (mask & SH_USE_READ_TEX) != 0 {
         s = s + "@group(0) @binding(0) var ns_read_texture: texture_2d<f32>;\nfn ns_read(x: i32, y: i32) -> vec4f { return textureLoad(ns_read_texture, vec2i(x, y), 0); }\n"
@@ -380,6 +403,7 @@ fn wg_entry(sm: shader_module, root: i32, ana: [i32]) str {
     let stage = tree.stage
     let roots = tree.roots
     let r = tree.resources
+    if !sh_shadow_bindings_valid(r[SH_ANA_USE], stage) { return "" }
     let out = wg_resources(r, stage) + wg_structs(sm, r, root, stage)
     for i in 0 to rc {
         let nd = tree.nodes[roots[i]]
@@ -459,6 +483,35 @@ fn sh_emit_text(sm: shader_module, graph: shader_analysis, mode: str, dialect: s
     return true
 }
 
+// WebAssembly embeds the source for every stage. Each WGSL entry is a
+// complete module, so use the single-span NSSHDR v1 format.
+fn wg_write_bundle(sm: shader_module, texts: [str], path: str) bool {
+    let pos = 16 + 24 * sm.entry_count
+    let size = pos
+    for i in 0 to sm.entry_count {
+        size = size + sm.fn_names[sm.entry_fn_ids[i]].len + texts[i].len
+    }
+    let bytes = [u8](size)
+    sbnd_copy_str(bytes, 0, "NSSHDR")
+    bytes[7] = 1ub
+    sbnd_put_u32(bytes, 8, sm.entry_count)
+    sbnd_put_u32(bytes, 12, size)
+    for i in 0 to sm.entry_count {
+        let off = 16 + 24 * i
+        let fid = sm.entry_fn_ids[i]
+        let name = sm.fn_names[fid]
+        sbnd_put_u32(bytes, off, SH_TARGET_WGSL)
+        sbnd_put_u32(bytes, off + 4, sm.fn_buf[SH_FN_HDR + fid * SH_FN_STRIDE + SH_FN_STAGE])
+        sbnd_put_u32(bytes, off + 8, pos)
+        sbnd_put_u32(bytes, off + 12, name.len)
+        pos = sbnd_copy_str(bytes, pos, name)
+        sbnd_put_u32(bytes, off + 16, pos)
+        sbnd_put_u32(bytes, off + 20, texts[i].len)
+        pos = sbnd_copy_str(bytes, pos, texts[i])
+    }
+    return os_file_matches(path, bytes, size) == 1 || os_write_file_bytes_atomic(path, bytes, size) == 1
+}
+
 fn sh_text_project(pair: [str], out: str, mode: str, dialect: str) bool {
     let src = pair[1]
     let start = mode != "cpu" && src.len >= 65536
@@ -472,6 +525,9 @@ fn sh_text_project(pair: [str], out: str, mode: str, dialect: str) bool {
     let graph = shader_analysis { sm, device, sh_analyze(sm, device), [i32](0) }
     if mode == "verify" { graph.reference = sh_analyze(sm, false) }
     if !sh_emit_text(sm, graph, mode, dialect, texts) { return false }
+    if dialect == "wgsl" && out.len >= 7 && substr(out, out.len - 7, 7) == ".nsshdr" {
+        return wg_write_bundle(sm, texts, out)
+    }
     if os_make_dirs(out) != 1 { return false }
     for i in 0 to sm.entry_count {
         let file = out + "/" + sm.fn_names[sm.entry_fn_ids[i]] + "." + dialect

@@ -64,7 +64,7 @@ fn main() i32 {
     assert nf_nonzero > 100000
     check_load("nscode/ns_vision/assets/ns_vision.png", 256, 256, 3)
     check_load("sample/ns.png", 128, 128, 4)
-    if os_platform() == OS_PLATFORM_LINUX || os_platform() == OS_PLATFORM_MACOS {
+    if os_platform() == OS_PLATFORM_LINUX || os_platform() == OS_PLATFORM_MACOS || os_platform() == OS_PLATFORM_WINDOWS {
         check_webp_icon("nscode/ns_vision/assets/icon_settings.webp")
         check_webp_icon("nscode/ns_vision/assets/icon_avp.webp")
     }

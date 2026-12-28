@@ -376,17 +376,22 @@ fn main() {
 fn test_web_entry() void {
     let base = "use view\nfn frame(ms: f64, w: i32, h: i32) {}\nfn main() {\n"
     let plain = base + "    view_run(canvas)\n    init()\n}\n"
-    expect(web_desktop_entry(plain) != plain, "adapt browser frame callback for the desktop")
+    expect(web_desktop_entry(plain, false) != plain, "adapt browser frame callback for the desktop")
     let implicit = "let canvas = view_create(\"view\", 320, 200)\n" + base + "    init()\n}\n"
-    expect(web_desktop_entry(implicit) != implicit, "drive the single implicit browser canvas")
+    expect(web_desktop_entry(implicit, false) != implicit, "drive the single implicit browser canvas")
     let nested = base + "    if ready { view_run(canvas) }\n}\n"
-    expect(web_desktop_entry(nested) == nested, "preserve conditional event loops")
+    expect(web_desktop_entry(nested, false) == nested, "preserve conditional event loops")
     let own = base + "    canvas.on_frame({ v in draw(v) })\n    view_run(canvas)\n}\n"
-    expect(web_desktop_entry(own) == own, "preserve explicit frame callback")
+    expect(web_desktop_entry(own, false) == own, "preserve explicit frame callback")
     let two = base + "    view_run(a)\n    view_run(b)\n}\n"
-    expect(web_desktop_entry(two) == two, "preserve multiple event loops")
+    expect(web_desktop_entry(two, false) == two, "preserve multiple event loops")
     let other = "use view\nfn frame(t: i32) {}\nfn main() { view_run(canvas) }\n"
-    expect(web_desktop_entry(other) == other, "preserve unrelated frame functions")
+    expect(web_desktop_entry(other, false) == other, "preserve unrelated frame functions")
+    let shell = "use view\nfn main() { game_init()\nview_run(canvas) }\n"
+    let files = ["// fn frame(t: f64, x: i32, y: i32) {}\n", "fn frame(t: f64, w: i32, h: i32) {}\n"]
+    expect(prj_preview_entry(shell, files, 2) != shell, "drive a linked frame callback")
+    files[1] = "fn frame(n: i32) {}\n"
+    expect(prj_preview_entry(shell, files, 2) == shell, "check linked callback signature")
 }
 
 fn test_standalone_tasks() void {

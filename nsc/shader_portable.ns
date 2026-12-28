@@ -343,6 +343,10 @@ fn sp_intrinsic(s: ref sp_scope, name: str, first: i32) sp_value {
     let second = s.tree.nodes[first].next
     let y = "0.0"
     if second >= 0 { y = sp_expr(s, second).text }
+    if name == "shader_sample_shadow" { return sp_value { `ns_shadow_compare({x})`, "f32" } }
+    if name == "shader_sample_shadow_array" && second >= 0 {
+        return sp_value { `ns_shadow_compare({x}, {y})`, "f32" }
+    }
     if name == "shader_shared_store_f32" { return sp_value { `ns_shared[{x}] = {y}`, "void" } }
     if name == "shader_read_texture" {
         if s.dx { return sp_value { `ns_read_texture.Load(int3({x}, {y}, 0))`, "float4" } }
@@ -412,6 +416,42 @@ fn sp_buffers(r: [i32], dx: bool) str {
     return out
 }
 
+// Both shadow types use the depth slot. Outside the light frustum
+// the fragment is lit, matching the comparison in the other backends.
+fn sp_shadow_resource(dx: bool, layers: bool) str {
+    let suffix = ""
+    let param = ""
+    if layers {
+        suffix = "Array"
+        param = ", int layer"
+    }
+    let out = ""
+    if dx {
+        out = `Texture2D{suffix}<float> ns_shadow_map : register(t0);\n` +
+            "SamplerComparisonState ns_shadow_sampler : register(s0);\n"
+    } else {
+        out = `layout(set=0,binding=0) uniform sampler2D{suffix}Shadow ns_shadow_map;\n`
+    }
+    let vec = sp_type("float3", dx)
+    out = out + `float ns_shadow_compare({vec} p{param}) ` + "{\n" +
+        "    if (p.x <= 0.0 || p.x >= 1.0 || p.y <= 0.0 || p.y >= 1.0 || p.z <= 0.0 || p.z >= 1.0) return 1.0;\n"
+    if dx {
+        let uv = "p.xy"
+        if layers {
+            out = out + "    uint w, h, n; ns_shadow_map.GetDimensions(w, h, n);\n" +
+                "    int i = clamp(layer, 0, max(int(n) - 1, 0));\n"
+            uv = "float3(p.xy, float(i))"
+        }
+        return out + `    return ns_shadow_map.SampleCmpLevelZero(ns_shadow_sampler, {uv}, p.z);\n` + "}\n"
+    }
+    let coord = "p"
+    if layers {
+        out = out + "    int i = clamp(layer, 0, max(textureSize(ns_shadow_map, 0).z - 1, 0));\n"
+        coord = "vec4(p.xy, float(i), p.z)"
+    }
+    return out + `    return texture(ns_shadow_map, {coord});\n` + "}\n"
+}
+
 fn sp_resources(s: ref sp_scope) str {
     let r = s.tree.resources
     let stage = s.tree.stage
@@ -437,6 +477,9 @@ fn sp_resources(s: ref sp_scope) str {
     if (mask & SH_USE_SHARED) != 0 {
         if dx { out = out + "groupshared " } else { out = out + "shared " }
         out = out + "float ns_shared[256];\n"
+    }
+    if (mask & (SH_USE_SHADOW | SH_USE_SHADOW_ARR)) != 0 {
+        out = out + sp_shadow_resource(dx, (mask & SH_USE_SHADOW_ARR) != 0)
     }
     if (mask & SH_USE_READ_TEX) != 0 {
         if dx {
@@ -739,6 +782,7 @@ fn sp_entry(sm: shader_module, root: i32, t: sh_tree, order: [i32], dialect: str
             return ""
         }
     }
+    if !sh_shadow_bindings_valid(t.resources[SH_ANA_USE], t.stage) { return "" }
     if dx {
         let compact = dx_lower(sm, t, sm.fn_names[root])
         if compact.len > 0 { return sp_buffers(t.resources, true) + compact }

@@ -49,7 +49,7 @@ $agentsLines = Get-Content -Path 'AGENTS.md' | ForEach-Object {
 
 $commonCflags = @('/nologo', '/TC', '/std:c11', '/experimental:c11atomics', '/O2', '/MD', '/GS-', '/GL-', '/EHs-c-', '/DNS_WIN', '/D_CRT_SECURE_NO_WARNINGS', '/W2')
 $coreInc = @('/Iinclude', '/Iinclude\asm', '/Iinclude\os', '/Ibin')
-$libInc = $coreInc + @('/Ilib\include')
+$libInc = $coreInc + @('/Ilib\include', "/I$objDir\webp\src")
 $zlibDefs = @('/DZ_PREFIX=1', '/Ithird_party\zlib')
 
 function Invoke-Checked {
@@ -57,6 +57,11 @@ function Invoke-Checked {
     & $Exe @Args
     if ($LASTEXITCODE -ne 0) { throw "$Exe failed with exit code $LASTEXITCODE" }
 }
+
+$webpSrcs = @(& $python 'scripts\prepare_windows_webp.py')
+if ($LASTEXITCODE -ne 0) { throw 'WebP preparation failed' }
+Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + @("/I$objDir\webp", "/Fo$objDir\webp\") + $webpSrcs)
+$webpObjs = Get-ChildItem "$objDir\webp\*.obj" | ForEach-Object { $_.FullName }
 
 $zlibSrcs = Get-ChildItem 'third_party\zlib\*.c' | Where-Object { $_.Name -notlike 'gz*.c' } | ForEach-Object { $_.FullName }
 Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + $zlibDefs + @("/Fo$objDir\zlib\") + $zlibSrcs)
@@ -114,7 +119,7 @@ function Build-Mod {
     Invoke-Checked 'lib.exe' (@('/nologo', "/OUT:bin\lib$Name.a") + $staticObjs)
 }
 
-Build-Mod 'io' @("$objDir\lib\io.obj", "$objDir\lib\io.image.win.obj") @() @('windowscodecs.lib', 'ole32.lib')
+Build-Mod 'io' @("$objDir\lib\io.obj", "$objDir\lib\io.image.win.obj") $webpObjs @('windowscodecs.lib', 'ole32.lib')
 Build-Mod 'os' @("$objDir\lib\os.obj", "$objDir\lib\os.win.obj") @("$objDir\core\ns_os.obj", "$objDir\core\ns_type.obj") @('comdlg32.lib', 'shell32.lib', 'ole32.lib', 'user32.lib', 'advapi32.lib', 'ws2_32.lib')
 Build-Mod 'net' @("$objDir\lib\net.obj") @() @('ws2_32.lib')
 Build-Mod 'http' @("$objDir\lib\http.obj") @("$objDir\net.imp.lib") @('ws2_32.lib')
@@ -174,5 +179,9 @@ Copy-Item 'bin\win64\ns_win_crt.lib' "$installRoot\lib\win64\ns_win_crt.lib"
 Copy-Item 'bin\win64\imports.txt' "$installRoot\lib\win64\imports.txt"
 Copy-Item 'bin\*.dll', 'bin\lib*.a' "$installRoot\lib\"
 Copy-Item 'third_party\zlib\LICENSE' "$installRoot\share\licenses\zlib\LICENSE"
+New-Item -ItemType Directory -Force -Path "$installRoot\share\licenses\libwebp" | Out-Null
+foreach ($notice in 'COPYING', 'PATENTS', 'AUTHORS') {
+    Copy-Item "$objDir\webp\$notice" "$installRoot\share\licenses\libwebp\"
+}
 
 Write-Host "Installed Nanoscript ($version) into $installRoot"

@@ -14,6 +14,8 @@ struct cli_options {
     mode: str,
     backend: str,
     dialect: str,
+    port: str,
+    web: bool,
     session: bool,
     force: bool,
     profile: bool,
@@ -53,11 +55,11 @@ fn cli_flag(opts: ref cli_options, cmd: str, flag: str) bool {
     return false
 }
 
-fn cli_parse(opts: ref cli_options, cmd: str, argc: i32) bool {
+fn cli_parse(opts: ref cli_options, cmd: str, argc: i32, start: i32) bool {
     let run = cmd == "run" || cmd == "profile"
     opts.profile = cmd == "profile"
     opts.first_arg = argc
-    let i = 1
+    let i = start
     loop i < argc {
         let a = arg_at(i)
         i = i + 1
@@ -66,12 +68,14 @@ fn cli_parse(opts: ref cli_options, cmd: str, argc: i32) bool {
             break
         }
         let output = (cmd == "build" || cmd == "shaders") && (a == "-o" || a == "--output")
-        if output || (cmd != "test" && a == "--target") {
+        if output || (cmd != "test" && a == "--target") || (run && a == "--port") {
             if i == argc || arg_at(i).len == 0 {
                 print(`nsc {cmd}: missing value for {a}\n`)
                 return false
             }
-            if output { opts.output = arg_at(i) } else { opts.target = arg_at(i) }
+            if output { opts.output = arg_at(i) } else if a == "--port" {
+                opts.port = arg_at(i)
+            } else { opts.target = arg_at(i) }
             i = i + 1
         } else if a.len > 0 && !prj_starts_with(a, "-") && opts.path.len == 0 {
             opts.path = a
@@ -87,10 +91,13 @@ fn cli_parse(opts: ref cli_options, cmd: str, argc: i32) bool {
             return false
         }
     }
+    // An explicit image request retains the desktop NSCPU preview.
+    opts.web = opts.backend.len == 0 && !opts.session && !prj_ends_with(opts.output, ".nsc") &&
+        (opts.mode.len == 0 || opts.port.len > 0)
     if opts.backend.len == 0 { opts.backend = "--standalone" }
     if opts.mode.len == 0 {
         opts.mode = "gpu"
-        if (cmd == "test" || cmd == "shaders") && prj_gpu_needs_view(os_platform()) { opts.mode = "cpu" }
+        if prj_gpu_needs_view(os_platform()) { opts.mode = "cpu" }
         if (cmd == "build" || run) && !opts.session && opts.backend == "--standalone" { opts.mode = "auto" }
     }
     return true
@@ -155,6 +162,10 @@ fn cli_execute(ns_bin: str, cmd: str, image: str, first: i32, argc: i32, dir: st
         args[2] = "--"
         for i in 3 to args.len { args[i] = arg_at(first + i - 3) }
     }
+    return cli_foreground(ns_bin, cmd, args, dir, false)
+}
+
+fn cli_foreground(ns_bin: str, cmd: str, args: [str], dir: str, handoff: bool) i32 {
     let packed = cli_argv(args)
     let cwd = os_cwd()
     let exe = ns_bin
@@ -165,11 +176,59 @@ fn cli_execute(ns_bin: str, cmd: str, image: str, first: i32, argc: i32, dir: st
             return 1
         }
     }
-    let rc = os_run_foreground(exe, packed, packed.len)
+    let rc = -1
+    if handoff { rc = os_exec_foreground(exe, packed, packed.len) } else {
+        rc = os_run_foreground(exe, packed, packed.len)
+    }
     if dir.len > 0 && dir != cwd { os_chdir(cwd) }
     if rc >= 0 { return rc }
     print(`nsc {cmd}: could not launch {ns_bin}\n`)
     return 1
+}
+
+// Delegate the terminal, installed apps and SDK maintenance to the same
+// host as ns. No shell parsing or output capture on interactive commands.
+fn cli_host(argc: i32, help: bool) i32 {
+    if help { argc = 1 }
+    let args = [str](argc)
+    for i in 0 to argc { args[i] = arg_at(i) }
+    if help { args[0] = "--nsc-help" }
+    return cli_foreground(prj_find_ns_bin(), "", args, "", true)
+}
+
+fn cli_web(input: prj_input, idx: i32, opts: cli_options, cmd: str, argc: i32) i32 {
+    let ns_bin = prj_find_ns_bin()
+    let bundle = prj_web_bundle(input, idx, ns_bin, opts.mode)
+    if bundle.len == 0 { return 1 }
+    let target = prj_input_target(input, idx)
+    let count = 3
+    if opts.port.len > 0 { count = count + 2 }
+    if opts.force { count = count + 1 }
+    if opts.output.len > 0 { count = count + 2 }
+    if target.name.len > 0 { count = count + 1 }
+    if opts.first_arg < argc { count = count + 1 + argc - opts.first_arg }
+    let args = [str](count)
+    args[0] = "--nsc-web"
+    args[1] = bundle
+    args[2] = cmd
+    let i = 3
+    if opts.port.len > 0 {
+        args[i] = "--port"
+        args[i + 1] = opts.port
+        i = i + 2
+    }
+    if opts.force { args[i] = "--force"; i = i + 1 }
+    if opts.output.len > 0 {
+        args[i] = "-o"
+        args[i + 1] = prj_norm_join(os_cwd(), opts.output)
+        i = i + 2
+    }
+    if target.name.len > 0 { args[i] = target.name; i = i + 1 }
+    if opts.first_arg < argc {
+        args[i] = "--"
+        for j in opts.first_arg to argc { args[i + 1 + j - opts.first_arg] = arg_at(j) }
+    }
+    return cli_foreground(ns_bin, cmd, args, input.mf.root, cmd != "build")
 }
 
 fn cli_run(opts: cli_options, cmd: str, argc: i32) i32 {
@@ -186,6 +245,9 @@ fn cli_run(opts: cli_options, cmd: str, argc: i32) i32 {
     if cmd == "test" { return prj_test_project(opts.path, opts.mode, opts.backend == "--standalone") }
     let input = prj_resolve(opts.path, opts.target, cmd)
     if input.count == 0 { return 1 }
+    if opts.web && !input.test && prj_input_target(input, input.first).target_mode == "wasm" {
+        return cli_web(input, input.first, opts, cmd, argc)
+    }
     // Runs own their image. Never execute a stale build or overwrite an
     // explicit build's output, including when two runs overlap.
     let image = prj_join(input.mf.root, `bin/.nsc-run-{os_time_ns()}.nsc`)
@@ -199,14 +261,32 @@ fn cli_run(opts: cli_options, cmd: str, argc: i32) i32 {
     return rc
 }
 
-fn cli_project(cmd: str, argc: i32) i32 {
+fn cli_project(cmd: str, argc: i32, start: i32) i32 {
     let opts = cli_options {}
-    if !cli_parse(opts, cmd, argc) { return 1 }
+    if !cli_parse(opts, cmd, argc, start) { return 1 }
+    if start == 0 && cmd == "build" && opts.output.len == 0 { opts.output = "bin/a.nsc" }
     if cmd == "run" || cmd == "profile" || cmd == "test" { return cli_run(opts, cmd, argc) }
     if cmd == "check" { return prj_source_command(opts.path, opts.target, "", "cpu", true, false) }
     if cmd == "shaders" {
         return prj_source_dialect(opts.path, opts.target, opts.output, opts.mode, false, opts.dialect)
     }
     let build = prj_build_options { opts.mode, opts.backend == "--manifest", opts.backend == "--standalone", opts.session, opts.force, false }
+    if opts.web {
+        let input = prj_resolve(opts.path, opts.target, cmd)
+        if input.count == 0 { return 1 }
+        if input.count > 1 && opts.output.len > 0 { return prj_build_input(input, opts.output, build) }
+        let rc = 0
+        for idx in input.first to input.first + input.count {
+            if !input.test && prj_input_target(input, idx).target_mode == "wasm" {
+                rc = cli_web(input, idx, opts, cmd, argc)
+            } else {
+                let one = prj_input { input.mf, idx, 1, input.file, input.test }
+                rc = prj_build_input(one, opts.output, build)
+            }
+            if rc != 0 { break }
+        }
+        prj_build_close(opts.mode)
+        return rc
+    }
     return prj_build_requests(opts.path, opts.target, opts.output, build)
 }

@@ -144,6 +144,49 @@ struct storm_motion_out {
     atten: f32
 }
 
+fn storm_motion_variation(key: i32) storm_blade_random {
+    let rt_bits = storm_blade_hash((key as u32) ^ 1640531527u)
+    let rest_tilt = mixf(0.66, 0.92, ((rt_bits >> 8) & 255u) as f32 / 255.0)
+    let yaw_jitter = ((rt_bits & 255u) as f32 / 255.0 - 0.5) * 0.38
+    let freq = mixf(1.82, 2.24, ((rt_bits >> 24) & 255u) as f32 / 255.0)
+    return storm_blade_random { rest_tilt, yaw_jitter, freq }
+}
+
+fn storm_spine_visible(fit: storm_bezier_fit_result, cam: float3, width: f32, planes: float3, tan_x: f32, tan_y: f32) bool {
+    let pad_base = 2.5 * width + 0.065 + planes.z
+    let px = pad_base * planes.x
+    let py = pad_base * planes.y
+    let c1 = env_add(cam, view_camera_space(fit.b1, 0.0))
+    let c2 = env_add(cam, view_camera_space(fit.b2, 0.0))
+    let c3 = env_add(cam, view_camera_space(fit.b3, 0.0))
+    let d0 = storm_edge_dist(cam, tan_x, tan_y)
+    let d1 = storm_edge_dist(c1, tan_x, tan_y)
+    let d2 = storm_edge_dist(c2, tan_x, tan_y)
+    let d3 = storm_edge_dist(c3, tan_x, tan_y)
+    return storm_blade_visible(d0, d1, d2, d3, px, py)
+}
+
+fn storm_motion_twist(rand: storm_blade_random, wind: float2, time: f32, x: f32, tw_seed: f32, tz_seed: f32) float3 {
+    let twist_wave = sin(time * 2.65 - x * 0.68 + wind.y * 0.32 + tw_seed * 0.42 - 1.1) as f32
+    let twist_lin = rand.yaw_jitter * 1.7 + wind.y * 0.19
+    let twist_quad = (tz_seed - 0.5) * 1.25 + twist_wave * (0.19 + wind.x * 0.44)
+    let whip_twist = sin(time * rand.freq * 2.65 - x * 0.96 + tw_seed * 6.2831853 - 3.33) as f32 * wind.x * 0.34
+    return float3 { twist_lin, twist_quad, whip_twist }
+}
+
+fn storm_motion_light(root: float3, tn: float3, wind: float2, shadow: f32, shp: i32) float4 {
+    let cover_w = storm_unpack_u8(shp, 24)
+    let canopy = float3 { 0.0, 0.0, 0.0 }
+    if cover_w > 0.002 {
+        canopy = storm_meadow_cover(root.x, root.z, sqrt(root.x * root.x + root.z * root.z) as f32, tn, wind, shadow)
+    }
+    let fog_f = storm_fog_amount(sqrt(dot3(root, root)) as f32)
+    let fog_c = storm_fog_color(root)
+    let atten = (1.0 - cover_w) * (1.0 - fog_f)
+    let env_sum = env_add(env_scale3(canopy, cover_w * (1.0 - fog_f)), env_scale3(fog_c, fog_f))
+    return float4 { env_sum.x, env_sum.y, env_sum.z, atten }
+}
+
 fn storm_eval_motion(key: i32) storm_motion_out {
     let zero3 = float3 { 0.0, 0.0, 0.0 }
     let empty = storm_motion_out { false, 0, zero3, zero3, zero3, 0.0, 0.0, 0.0, zero3, 0.0 }
@@ -174,11 +217,7 @@ fn storm_eval_motion(key: i32) storm_motion_out {
     let stiffness = 0.58 + storm_unpack_u8(flx, 8) * 0.52
     let tw_seed = storm_unpack_u8(flx, 16)
     let tz_seed = storm_unpack_u8(flx, 24)
-    let rt_bits = storm_blade_hash((key as u32) ^ 1640531527u)
-    let rest_tilt = mixf(0.66, 0.92, ((rt_bits >> 8) & 255u) as f32 / 255.0)
-    let yaw_jitter = ((rt_bits & 255u) as f32 / 255.0 - 0.5) * 0.38
-    let freq = mixf(1.82, 2.24, ((rt_bits >> 24) & 255u) as f32 / 255.0)
-    let rand = storm_blade_random { rest_tilt, yaw_jitter, freq }
+    let rand = storm_motion_variation(key)
 
     let time = shader_root_f32(35)
     let p = storm_wind_space(root.x, root.z)
@@ -187,32 +226,13 @@ fn storm_eval_motion(key: i32) storm_motion_out {
     let ctrl = storm_blade_control_points(height, bend, facing, tn, wind, time, tw_seed, stiffness, p.x, rand)
     let fit = storm_bezier_fit(ctrl.p1, ctrl.p2, ctrl.p3, ctrl.p4)
 
-    let pad_base = 2.5 * width + 0.065 + planes.z
-    let px = pad_base * plane_x
-    let py = pad_base * plane_y
-    let c1 = env_add(cam, view_camera_space(fit.b1, 0.0))
-    let c2 = env_add(cam, view_camera_space(fit.b2, 0.0))
-    let c3 = env_add(cam, view_camera_space(fit.b3, 0.0))
-    let d0 = storm_edge_dist(cam, tan_x, tan_y)
-    let d1 = storm_edge_dist(c1, tan_x, tan_y)
-    let d2 = storm_edge_dist(c2, tan_x, tan_y)
-    let d3 = storm_edge_dist(c3, tan_x, tan_y)
-    if !storm_blade_visible(d0, d1, d2, d3, px, py) { return empty }
-    let twist_wave = sin(time * 2.65 - p.x * 0.68 + wind.y * 0.32 + tw_seed * 0.42 - 1.1) as f32
-    let twist_lin = yaw_jitter * 1.7 + wind.y * 0.19
-    let twist_quad = (tz_seed - 0.5) * 1.25 + twist_wave * (0.19 + wind.x * 0.44)
-    let whip_twist = sin(time * freq * 2.65 - p.x * 0.96 + tw_seed * 6.2831853 - 3.33) as f32 * wind.x * 0.34
-    let cover_w = storm_unpack_u8(shp, 24)
-    let canopy = zero3
-    if cover_w > 0.002 {
-        canopy = storm_meadow_cover(root.x, root.z, sqrt(root.x * root.x + root.z * root.z) as f32, tn, wind, shadow)
-    }
-    let fog_f = storm_fog_amount(sqrt(dot3(root, root)) as f32)
-    let fog_c = storm_fog_color(root)
-    let atten = (1.0 - cover_w) * (1.0 - fog_f)
-    let env_sum = env_add(env_scale3(canopy, cover_w * (1.0 - fog_f)), env_scale3(fog_c, fog_f))
+    if !storm_spine_visible(fit, cam, width, planes, tan_x, tan_y) { return empty }
+    let twist = storm_motion_twist(rand, wind, time, p.x, tw_seed, tz_seed)
+    let light = storm_motion_light(root, tn, wind, shadow, shp)
+    let env_sum = float3 { light.x, light.y, light.z }
+    let atten = light.w
     let sh_bits = clampf(shadow * 1023.0 + 0.5, 0.0, 1023.0) as i32
-    return storm_motion_out { true, (key & 4194303) | (sh_bits << 22), fit.b1, fit.b2, fit.b3, twist_lin, twist_quad, whip_twist, env_sum, atten }
+    return storm_motion_out { true, (key & 4194303) | (sh_bits << 22), fit.b1, fit.b2, fit.b3, twist.x, twist.y, twist.z, env_sum, atten }
 }
 
 // 2-level shared-memory exclusive scan over 64 lanes; single atomic add per workgroup.

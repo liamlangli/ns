@@ -42,11 +42,24 @@
 
 ## Running scripts and projects
 
-`nsc run` compiles source with the same standalone backend as `nsc build`.
-It passes a temporary NSCPU image to the sibling `ns` runtime, inherits the
-terminal, and removes the image when the program exits. Passing an existing
-image skips compilation. Use `nsc eval file.ns` for the original self-hosted
-tree-walking interpreter.
+Run `nsc` without arguments for the same interactive REPL as `ns`.
+A bare app name such as `nsc lens` resolves the installed SDK application.
+The launcher passes through terminal input, arguments and exit status.
+Use `nsc --help` for the command list. Project setup, lint, cleanup,
+installation and platform packaging use the sibling `ns` tools.
+
+`nsc run` and `nsc build` follow the selected entry in `ns.mod`.
+For local execution the self-hosted compiler produces a standalone NSCPU
+image. The runtime executes the temporary image and the launcher removes
+it on exit. Passing an existing `.nsc` file skips compilation.
+
+For a `target = "wasm"` entry, `nsc build` produces the browser bundle.
+`nsc run` starts the development server at `http://localhost:9001/`.
+Pass `--port 0` to choose a free port. The compiler checks the original
+browser entry and generates WGSL from its typed shader functions under
+`bin/.nsc-web/`. The SDK's shared Wasm compiler and packager embed those
+modules, copy the project shell and assets, and serve the result. Editing
+source rebuilds with `nsc`. A failed build keeps the last working page.
 
 CLI tools, loose scripts and tests keep the caller's working directory.
 An `app` with a declared asset list or an `assets/` directory in the project
@@ -55,7 +68,10 @@ copied elsewhere carries no absolute source path. Run it from the directory
 containing its resources.
 
 ```sh
+nsc                              # interactive REPL
+nsc lens                         # installed app
 nsc run                          # current ns.mod, otherwise ./main.ns
+nsc run --port 9002 web          # select a Web target and port
 nsc run -- --verbose             # arguments for the implicit entry
 nsc run --cpu script.ns a "b c"
 nsc run tool -- --size 256       # named target in the nearest project
@@ -86,14 +102,13 @@ output is `bin/<stem>.nsc` beside the script. Project builds use
 One-shot builds compile the selected sources and leave an identical
 image in place. Use `--force` to replace it even when its bytes match.
 Use `--session` for incremental builds that retain compiler state.
-The default backend generates NSCPU code for every manifest mode, including
-`exec` and `wasm`. A browser entry can select a canvas with a single
-top-level `view_run(canvas)` in `main` or create one global view. When it
-also defines `frame(f64, i32, i32)`, the standalone image finishes
-initialization and drives `frame` from a desktop window with elapsed
-milliseconds and the framebuffer size. An explicit `on_frame` handler takes
-precedence.
-Use `nsc build --manifest` for host packaging and the original browser shell.
+
+For a desktop preview of a Web app, select `--standalone`, `--cpu`,
+`--gpu` or `--verify` explicitly. An output ending in `.nsc` also
+selects a local image. The entry may call `view_run(canvas)` in `main`
+or create one global view. When it defines `frame(f64, i32, i32)`,
+the preview drives that callback with elapsed milliseconds and the
+framebuffer size. An explicit `on_frame` handler takes precedence.
 
 ## Building complete projects
 
@@ -102,19 +117,20 @@ Run these commands from the repository root after `make nsc`.
 ```sh
 bin/nsc build nscode/ns_gen                     # both targets
 bin/nsc run --target native nscode/ns_gen
-bin/nsc run nscode/ns_gen/bin/wasm/ns_gen.nsc   # desktop preview
+bin/nsc run --standalone --target wasm nscode/ns_gen  # desktop preview
 bin/nsc run --target wasm nscode/ns_vision
 bin/nsc build nscode/ns_lens -o bin/lens.nsc
 bin/nsc build nscode/ns_vision --target ns_vision --gpu -o bin/vision.nsc
 bin/nsc test nscode/ns_lens --gpu
 bin/nsc build nscode/ns_vision --target ns_vision --manifest --verify
-bin/nsc build nscode/ns_vision --target wasm --manifest
+bin/nsc build nscode/ns_vision --target wasm
 ```
 
-Each target builds a standalone NSCPU v1 image by default. Select a single
-target when passing `-o`. Run the image with `bin/nsc run bin/lens.nsc`.
-The native nsc executable can build every project under `nscode/` and
-itself with `NS_EXECUTABLE=/usr/bin/false`. The `spliced` count reports emitted functions
+Select a single target when passing `-o`. Run the image with
+`bin/nsc run bin/lens.nsc`. Use `--standalone` to build every target,
+including browser previews, as an NSCPU v1 image. These builds can run with
+`NS_EXECUTABLE=/usr/bin/false` for all projects under `nscode/` and for
+the compiler itself. The `spliced` count reports emitted functions
 over reachable functions in the image directory. Functions used only in
 shaders need no NSCPU body. An ordinary call to a graphics entry also
 links a callable host body, as used by Gen's CPU shading tests.
@@ -133,9 +149,8 @@ images serially during debugging. Use `--hybrid` with
 
 On macOS, `--manifest` passes the GPU-generated Metal shader bundle to
 `ns build --force` for native targets. The host generates native code,
-links it and packages assets according to the original manifest. WebAssembly
-packaging still uses the host compiler and its WGSL backend. The separate
-`shaders --wgsl` command below uses nsc's WebGPU backend.
+links it and packages assets according to the original manifest. For Web targets, use the default build to embed
+`nsc`'s WGSL or `--manifest` to request the SDK host's entire build pipeline.
 
 A one-shot standalone build chooses a backend automatically. On Linux and
 Windows, the CLI starts on the CPU because Vulkan and Direct3D currently
@@ -205,10 +220,11 @@ The three windowed programs and the two servers need a display or free
 ports for runtime testing. Set `NSC` to the absolute path of an installed
 launcher to test its SDK from the checkout.
 
-The bootstrap check builds nsc twice, compares the images byte for byte
-and runs the GPU demo. The first image is compiled by native nsc and the
-second by the first image running on NSCPU. The initial native compiler
-build and application packaging still use the C toolchain.
+The bootstrap check compiles the first image with native nsc and uses it
+on NSCPU to compile the second. It compares the images byte for byte,
+checks that both compilers emit identical HLSL and runs the same REPL
+session through both. The initial native compiler build and application
+packaging still use the C toolchain.
 
 On a full GPU build, nsc packs declarations on the CPU. A GPU dispatch
 then builds lookup tables for functions, structs, symbols and literals.
@@ -497,9 +513,9 @@ extended-capacity CPU path handles them.
 
 ## Iteration 4: GPU vs CPU benchmark (Apple Silicon, Metal)
 
-Measured with the native AOT binary (`bin/nsc bench --repeats 5`, alternating
-CPU vs Metal GPU passes, bit-for-bit parity verified on every header, IR word,
-scan offset, metadata word, and emitted code word):
+These historical measurements used the native AOT binary with five
+alternating CPU and Metal GPU passes. Each run checked parity for headers,
+IR, scan offsets, metadata and emitted code.
 
 ### Function-block compile + optimize
 
@@ -561,19 +577,13 @@ At `16384` functions, the full GPU pipeline reaches:
 make bin/ns std nsc
 
 # CLI
-bin/nsc demo                                         # 4-stage pipeline + GPU/CPU block showcase
-bin/nsc bench [--quick] [--repeats N]                # CPU vs GPU compile, bucketing, codegen, SROA & hetero bench
-bin/nsc build-nsc file.ns -o out.nsc [--verify]      # GPU-compile to .nsc (ns_cpu v1 image)
-bin/nsc build-wasm file.ns -o out.wasm [--verify]    # GPU-compile to WebAssembly 1.0 (.wasm)
-bin/nsc build-aot file.ns -o out [--obj] [--verify]  # GPU-compile to Mach-O arm64 .o or native binary
-bin/nsc build-x64 file.ns -o out [--obj] [--elf] [--verify]  # GPU-compile to Mach-O x86_64, ELF64 .o, or executable
-bin/nsc build-elf file.ns -o out.o [--verify]        # GPU-compile to Linux ELF64 x86_64 .o
-bin/ns run out.nsc                                   # execute GPU-compiled .nsc on ns_cpu
-bin/ns --cpu-dis out.nsc                             # disassemble GPU-compiled .nsc
-bin/nsc compile file.ns [--cpu|--gpu|--verify] [--hetero] [--nsc out.nsc] [--wasm out.wasm] [--aot out] [--obj out.o] [--x64 out] [--elf out.o]
-bin/nsc check file.ns                                # standalone front-end check
-bin/nsc run file.ns                                  # compile and run an NSCPU image
-bin/nsc eval file.ns                                 # 4-stage self-hosted interpreter
+bin/nsc
+bin/nsc --help
+bin/nsc check file.ns
+bin/nsc run file.ns
+bin/nsc build file.ns -o out.nsc --verify
+bin/nsc --cpu-dis out.nsc
+bin/nsc run sample/wasm
 
 # tests & lint
 bin/nsc test nsc/ --gpu                              # standalone test images
@@ -587,7 +597,7 @@ bin/ns check --target native nsc/                    # verify native AOT compati
 ```
 nsc/
   ns.mod                    v2 cli manifest (name = nsc, entry = main.ns)
-  main.ns                   CLI driver and block compiler commands
+  main.ns                   compiler and SDK command dispatch
   cli.ns                    run, profile, build, check, shaders and test options
   project.ns                manifest loading, source linking, build scheduling and tests
   semantic.ns               parallel frontend, SDK pruning and global initializer groups

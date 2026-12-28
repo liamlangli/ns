@@ -61,8 +61,15 @@ printf '#define NS_VERSION_STRING "%s"\n' "$version" > bin/ns_version.h
 
 COMMON_CFLAGS="/nologo /TC /std:c11 /experimental:c11atomics /O2 /MD /GS- /GL- /EHs-c- /DNS_WIN /D_CRT_SECURE_NO_WARNINGS /W2"
 CORE_INC="/Iinclude /Iinclude/asm /Iinclude/os /Ibin"
-LIB_INC="$CORE_INC /Ilib/include"
+LIB_INC="$CORE_INC /Ilib/include /Ibin/msvc-obj/webp/src"
 ZLIB_DEFS="/DZ_PREFIX=1 /Ithird_party/zlib"
+
+# Include the decoder in io.dll and libio.a even on hosts without the
+# optional Windows WebP codec.
+echo "[MSVC] compiling WebP decoder"
+WEBP_SRCS=$($PYTHON scripts/prepare_windows_webp.py)
+$CL /c $COMMON_CFLAGS /Ibin/msvc-obj/webp /Fo"$obj_dir/webp/" $WEBP_SRCS
+WEBP_OBJS=$(echo "$obj_dir/webp/"*.obj)
 
 # Compile bundled zlib for compress.dll
 ZLIB_OBJS=""
@@ -152,7 +159,7 @@ build_mod() {
     $LIBTOOL /nologo /OUT:"bin/lib$name.a" $static_objs
 }
 
-build_mod io "$obj_dir/lib/io.obj $obj_dir/lib/io.image.win.obj" "" \
+build_mod io "$obj_dir/lib/io.obj $obj_dir/lib/io.image.win.obj" "$WEBP_OBJS" \
     "windowscodecs.lib ole32.lib"
 build_mod os "$obj_dir/lib/os.obj $obj_dir/lib/os.win.obj" "$obj_dir/core/ns_os.obj $obj_dir/core/ns_type.obj" \
     "comdlg32.lib shell32.lib ole32.lib user32.lib advapi32.lib ws2_32.lib"
@@ -225,6 +232,10 @@ cp bin/win64/imports.txt "$install_root/lib/win64/imports.txt"
 cp bin/*.dll bin/lib*.a "$install_root/lib/"
 cp -r include/. "$install_root/share/ns-runtime/include/"
 cp third_party/zlib/LICENSE "$install_root/share/licenses/zlib/LICENSE"
+mkdir -p "$install_root/share/licenses/libwebp"
+for notice in COPYING PATENTS AUTHORS; do
+    cp "$obj_dir/webp/$notice" "$install_root/share/licenses/libwebp/"
+done
 
 cp src/ns_fmt.c src/ns_type.c src/ns_profile.c src/ns_os.c \
    src/ns_token.c src/ns_ast.c src/ns_ast_stmt.c src/ns_ast_expr.c src/ns_ast_print.c \
@@ -243,9 +254,14 @@ cp lib/src/io.c lib/src/io.image.win.c lib/src/net.c lib/src/os.c lib/src/os.win
    lib/src/audio.stub.c lib/src/desktop.win.c \
    "$install_root/share/ns-runtime/feature/src/"
 
-cp lib/include/io.internal.h lib/include/net.h lib/include/os.h lib/include/os_regex_win.h \
+cp lib/include/io.internal.h lib/include/io.webp.internal.h \
+   lib/include/net.h lib/include/os.h lib/include/os_regex_win.h \
    lib/include/view.h lib/include/gpu.h lib/include/gpu_const.h \
    lib/include/ns_sdk_shaders.generated.h lib/include/compress.h lib/include/audio.h \
    "$install_root/share/ns-runtime/feature/include/"
+
+mkdir -p "$install_root/share/ns-runtime/feature/include/webp"
+cp "$obj_dir/webp/src/webp/types.h" "$obj_dir/webp/src/webp/decode.h" \
+   "$install_root/share/ns-runtime/feature/include/webp/"
 
 echo "[MSVC] done -> $install_root"

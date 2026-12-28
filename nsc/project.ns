@@ -1,7 +1,6 @@
 // nsc/project.ns
-// Project-level manifest (ns.mod/v2) resolution, multi-file linking, hybrid
-// NSCPU v1 (.nsc) bytecode splicing, test runner, and real-project CPU vs GPU
-// benchmark driver for nsc.
+// Project manifests, source linking, Web shader bundles, NSCPU images
+// and the project test runner.
 
 use std
 use lexer
@@ -11,10 +10,7 @@ use block_ir
 use block_index
 use block_cpu
 use block_codegen_cpu
-use block_wasm_cpu
-use block_x64_cpu
 use block_gpu
-use block_hetero
 use shader_ir
 use shader_index
 use shader_cpu
@@ -712,7 +708,16 @@ fn prj_str_in_list(list: [str], count: i32, item: str) bool {
 }
 
 fn prj_take_import(name: str, stems: [str], stem_n: i32, mods: [str], used: [i32]) bool {
-    if !prj_is_builtin_mod(name) { return prj_str_in_list(stems, stem_n, name) }
+    // Built-ins keep priority over same-named files. Other identifiers
+    // resolve to a local module first, then to the selected SDK. Resolve
+    // files once in the SDK graph, outside the parallel source scan.
+    if !prj_is_builtin_mod(name) {
+        if prj_str_in_list(stems, stem_n, name) { return true }
+        if name.len == 0 || !bidx_is_alpha(name[0] as i32) { return false }
+        for i in 1 to name.len {
+            if !bidx_is_alnum(name[i] as i32) { return false }
+        }
+    }
     if prj_str_in_list(mods, used[0], name) { return true }
     if used[0] >= mods.len { return false }
     mods[used[0]] = name
@@ -868,10 +873,17 @@ struct prj_snapshot {
 
 let prj_inputs = prj_snapshot {}
 
-fn prj_entry_text(entry: str, preview: bool) str {
-    let src = os_read_file(entry)
-    if preview { return web_desktop_entry(src) }
-    return src
+fn prj_preview_entry(src: str, texts: [str], count: i32) str {
+    let linked = false
+    if !prj_has_entry(src, "frame") {
+        for i in 0 to count {
+            if prj_has_entry(texts[i], "frame") {
+                linked = web_declares_frame(texts[i])
+                break
+            }
+        }
+    }
+    return web_desktop_entry(src, linked)
 }
 
 fn prj_unchanged(mf: prj_manifest, idx: i32, entry: str, lib_dir: str, preview: bool) bool {
@@ -879,7 +891,10 @@ fn prj_unchanged(mf: prj_manifest, idx: i32, entry: str, lib_dir: str, preview: 
     if entry != prev.entry || mf.source_dir.len == 0 { return false }
     let files = [str](PRJ_MAX_FILES)
     let n = prj_collect_sources_for_target(mf, idx, files)
-    if n != prev.count || prj_entry_text(entry, preview) != prev.texts[n] { return false }
+    if n != prev.count { return false }
+    let current = os_read_file(entry)
+    if preview { current = prj_preview_entry(current, prev.texts, n) }
+    if current != prev.texts[n] { return false }
     for i in 0 to n {
         if files[i] != prev.files[i] { return false }
         let text = ""
@@ -966,8 +981,10 @@ fn prj_siblings(dir: str, text: str, files: [str], texts: [str], seen: [str: i32
         let name = tok_text(text, toks[i + 1])
         if prj_is_builtin_mod(name) || has(seen, name) { continue }
         let path = prj_join(dir, name + ".ns")
-        if os_path_kind(path) != 1 || seen.len > files.len {
-            print(`nsc: cannot resolve module {name} in {dir}\n`)
+        // A non-sibling import may live in the SDK.
+        if os_path_kind(path) != 1 { continue }
+        if seen.len > files.len {
+            print(`nsc: too many modules in {dir}\n`)
             return -1
         }
         seen[name] = 1
@@ -982,7 +999,7 @@ fn prj_siblings(dir: str, text: str, files: [str], texts: [str], seen: [str: i32
 }
 
 fn prj_read_sources(mf: prj_manifest, entry_path: str, is_test: bool, tidx: i32, preview: bool) prj_sources {
-    let entry_text = prj_entry_text(entry_path, preview)
+    let entry_text = os_read_file(entry_path)
     if entry_text.len == 0 { return prj_sources {} }
     let files = [str](PRJ_MAX_FILES)
     let file_n = 0
@@ -998,9 +1015,8 @@ fn prj_read_sources(mf: prj_manifest, entry_path: str, is_test: bool, tidx: i32,
         file_n = prj_collect_sources_for_target(mf, tidx, files)
     }
     let texts = [str](file_n + 1)
-    texts[file_n] = entry_text
     local_stems[file_n] = prj_stem(entry_path)
-    let size = entry_text.len
+    let size = 0
     for i in 0 to file_n {
         let fp = files[i]
         local_stems[i] = prj_stem(fp)
@@ -1011,7 +1027,9 @@ fn prj_read_sources(mf: prj_manifest, entry_path: str, is_test: bool, tidx: i32,
         }
         size = size + texts[i].len
     }
-    return prj_sources { files, texts, local_stems, size, [i32](0) }
+    if preview { entry_text = prj_preview_entry(entry_text, texts, file_n) }
+    texts[file_n] = entry_text
+    return prj_sources { files, texts, local_stems, size + entry_text.len, [i32](0) }
 }
 
 fn prj_link_inputs(sources: prj_sources, entry_path: str, lib_dir: str, out_pair: [str], track: bool, direct: bool, parallel: bool) bool {
@@ -1534,6 +1552,12 @@ fn prj_read_bytes(path: str) [u8] {
 }
 
 fn prj_has_shader_entry(src: str) bool {
+    return prj_has_entry(src, "")
+}
+
+// An empty name matches shader stage prefixes. Skip strings, comments
+// and nested declarations without allocating a syntax tree per file.
+fn prj_has_entry(src: str, name: str) bool {
     let n = src.len
     let p = 0
     let depth = 0
@@ -1554,13 +1578,13 @@ fn prj_has_shader_entry(src: str) bool {
             p = p + 1
             continue
         }
-        if depth == 0 && p + 6 < n && c == 102 && bidx_byte(src, p + 1) == 110 && !bidx_is_alnum(bidx_byte(src, p + 2)) && (p == 0 || !bidx_is_alnum(bidx_byte(src, p - 1))) {
+        if depth == 0 && c == 102 && bidx_match_fn_kw(src, p) {
             let ns = bidx_skip_ws_comments(src, p + 2)
             let q = ns
             loop q < n && bidx_is_alnum(bidx_byte(src, q)) { q = q + 1 }
-            if sidx_entry_stage(src, ns, q - ns) != SH_STAGE_HELPER {
-                return true
-            }
+            if name.len == 0 {
+                if sidx_entry_stage(src, ns, q - ns) != SH_STAGE_HELPER { return true }
+            } else if q - ns == name.len && substr(src, ns, name.len) == name { return true }
             p = q
             continue
         }
@@ -1578,84 +1602,6 @@ fn prj_run_ns_cpu(ns_bin: str, stage_ns: str, raw_nsc: str, bundle_path: str, sk
         return os_run(cmd, cwd, 120000)
     }
     return os_run(ns_bin + "\n--cpu\n" + stage_ns + "\n-o\n" + raw_nsc, cwd, 120000)
-}
-
-// ---- `nsc compile <project_dir>` ------------------------------------------
-fn prj_cmd_compile(root: str, mode: str, hetero: bool) i32 {
-    let ns_bin = prj_find_ns_bin()
-    let lib_dir = prj_find_sdk_lib_dir(ns_bin)
-    let mf = prj_load_manifest(root)
-    let entry_rel = mf.entry
-    if mf.target_count > 0 {
-        entry_rel = mf.targets[0].entry
-        for i in 0 to mf.target_count {
-            if mf.targets[i].is_default { entry_rel = mf.targets[i].entry }
-        }
-    }
-    let entry_path = prj_norm_join(mf.source_dir, entry_rel)
-    let pair = [str](2)
-    if !prj_link_entry(mf, entry_path, false, lib_dir, pair) {
-        print(`nsc: could not link project at {root}\n`)
-        return 1
-    }
-    let full_src = pair[1]
-    if hetero {
-        let use_gpu = mode != "cpu"
-        let has_gpu = false
-        if use_gpu { has_gpu = bgpu_init() }
-        let ti0 = os_time_us()
-        let bm = bidx_index_source(full_src, BIR_MAX_INSTS)
-        let ti1 = os_time_us()
-        let res = bhet_compile_indexed(full_src, bm, has_gpu)
-        if has_gpu { bgpu_shutdown() }
-        let idx_ms = ((ti1 - ti0) as f64) / 1000.0d
-        let n_ok = 0
-        let n_fb = 0
-        let n_err = 0
-        let folded = 0
-        let dce = 0
-        for bid in 0 to res.block_count {
-            let hb = bid * BIR_HDR_STRIDE
-            let st = res.hdrs[hb + BH_STATUS]
-            if st == BST_OK { n_ok = n_ok + 1 }
-            if st == BST_FALLBACK { n_fb = n_fb + 1 }
-            if st == BST_ERROR { n_err = n_err + 1 }
-            folded = folded + res.hdrs[hb + BH_FOLDED]
-            dce = dce + res.hdrs[hb + BH_DCE]
-        }
-        print(`nsc compile --hetero ({mode}) {root}: blocks={res.block_count} ok={n_ok} fallback={n_fb} error={n_err} gpu={bhet_last_gpu_blocks} preempt={bhet_last_cpu_preempt_blocks} rescue={bhet_last_cpu_rescue_blocks} index={bbench_fmt2(idx_ms)}ms compile={bbench_fmt2(bhet_last_total_ms)}ms (submit={bbench_fmt2(bhet_last_gpu_submit_ms)}ms overlap={bbench_fmt2(bhet_last_cpu_overlap_ms)}ms wait={bbench_fmt2(bhet_last_gpu_wait_ms)}ms) folded={folded} dce={dce}\n`)
-        if n_err == 0 { return 0 }
-        return 1
-    }
-
-    if mode != "cpu" { let _g = bgpu_init() }
-    let ti0 = os_time_us()
-    let bm = bidx_index_source(full_src, BIR_MAX_INSTS)
-    let ti1 = os_time_us()
-    let idx_ms = ((ti1 - ti0) as f64) / 1000.0d
-    let off = bidx_alloc_offsets(bm)
-    let cg = bidx_alloc_cg_meta(bm)
-    let tms = [f64](3)
-    let code = prj_codegen_nsc_module(bm, mode, off, cg, tms)
-    if mode != "cpu" { bgpu_shutdown() }
-    if code.len == 0 {
-        print(`nsc compile {root}: codegen/parity failed\n`)
-        return 1
-    }
-    let n_ok = 0
-    let n_fb = 0
-    let n_err = 0
-    for bid in 0 to bm.block_count {
-        let st = cg[bid * BIR_CG_STRIDE + BCG_STATUS]
-        if st == BST_OK { n_ok = n_ok + 1 }
-        if st == BST_FALLBACK { n_fb = n_fb + 1 }
-        if st == BST_ERROR { n_err = n_err + 1 }
-    }
-    let active_ms = tms[0]
-    if mode == "gpu" { active_ms = tms[2] }
-    print(`nsc compile ({mode}) {root}: blocks={bm.block_count} ok={n_ok} fallback={n_fb} error={n_err} words={off[bm.block_count]} index={bbench_fmt2(idx_ms)}ms nsc_codegen={bbench_fmt2(active_ms)}ms (gpu_kernel={bbench_fmt2(tms[1])}ms)\n`)
-    if n_err == 0 { return 0 }
-    return 1
 }
 
 // ---- `nsc build [path|target]` --------------------------------------------
@@ -1786,8 +1732,9 @@ fn prj_source_dialect(arg_path: str, target: str, out: str, mode: str, check: bo
     }
     let pair = [str](2)
     let lib_dir = prj_find_sdk_lib_dir(prj_find_ns_bin())
-    let preview = check && !input.test && t.kind == "app" && t.target_mode == "wasm"
-    let sources = prj_read_sources(mf, entry, input.test, input.first, preview)
+    // Check the manifest's actual entry. A desktop frame adapter is only
+    // used when explicitly building an NSCPU preview of a Web app.
+    let sources = prj_read_sources(mf, entry, input.test, input.first, false)
     if !prj_link_inputs(sources, entry, lib_dir, pair, false, check, false) {
         print(`nsc {cmd}: cannot link {entry}\n`)
         return 1
@@ -1816,6 +1763,47 @@ fn prj_source_dialect(arg_path: str, target: str, out: str, mode: str, check: bo
     }
     if ok { return 0 }
     return 1
+}
+
+// Preserve the browser ABI (including the exported frame callback) until
+// the shared Wasm emitter consumes this target. The NSCPU desktop preview
+// adapter must not inject a native event loop into the browser program.
+fn prj_web_bundle(input: prj_input, idx: i32, ns_bin: str, mode: str) str {
+    let mf = input.mf
+    let target = prj_input_target(input, idx)
+    let entry = prj_norm_join(mf.source_dir, target.entry)
+    let sources = prj_read_sources(mf, entry, false, idx, false)
+    let pair = [str](2)
+    if !prj_link_inputs(sources, entry, prj_find_sdk_lib_dir(ns_bin), pair, false, true, mode != "verify") {
+        print(`nsc: cannot link Web entry {entry}\n`)
+        return ""
+    }
+    let sdk = pair[1].len - pair[0].len
+    let unit = sem_prepare(pair[1], sdk, false, mode != "verify")
+    if !unit.ok { return "" }
+    let name = prj_output_name(target.name)
+    let relative = "bin/.nsc-web/" + name + ".nsshdr"
+    let bundle = prj_join(mf.root, relative)
+    if os_make_dirs(prj_dirname(bundle)) != 1 { return "" }
+    if !prj_has_shader_entry(pair[0]) {
+        if !wg_write_bundle(shader_module {}, [str](0), bundle) { return "" }
+        return relative
+    }
+    if mode == "auto" {
+        mode = prj_build_mode(mode, sources.size, false, os_platform())
+        if mode == "auto" { mode = "cpu" }
+    }
+    let ok = sh_text_project(pair, bundle, mode, "wgsl")
+    wg_pipeline_close()
+    if mode != "cpu" {
+        sgpu_shutdown()
+        bgpu_shutdown()
+    }
+    if !ok {
+        print(`nsc: cannot compile Web shaders for {entry}\n`)
+        return ""
+    }
+    return relative
 }
 
 // Native packaging needs the original manifest (assets, platform, linkage).
@@ -2658,252 +2646,5 @@ fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, na
 
     print(`nsc test ({mode}) summary: suites={count} total_fns={total_blocks} spliced_fns={total_spliced}/{total_host_fns} shaders={total_shaders} index={bbench_fmt2(total_idx_ms)}ms nsc_codegen={bbench_fmt2(total_nsc_ms)}ms (gpu_dispatch_to_sync={bbench_fmt2(total_gpu_kern_ms)}ms) shader_compile={bbench_fmt2(total_shader_ms)}ms splice={bbench_fmt2(total_splice_ms)}ms build_wall={bbench_fmt2(build_wall_ms)}ms exec_wall={bbench_fmt2(run_ms)}ms total={bbench_fmt2(total_ms)}ms\n`)
     if failed != 0 { return 1 }
-    return 0
-}
-
-// ---- `nsc bench <project_dir> [--repeats N]` ------------------------------
-fn prj_bench_target_row(label: str, target: i32, bm: block_module, repeats: i32) bool {
-    let cpu_i = bidx_alloc_insts(bm)
-    let cpu_h = bidx_alloc_headers(bm)
-    let cpu_sz = bidx_alloc_sizes(bm)
-    let cpu_off = bidx_alloc_offsets(bm)
-    let cpu_cg = bidx_alloc_cg_meta(bm)
-    let cpu_code = [i32](0)
-
-    let gpu_i = bidx_alloc_insts(bm)
-    let gpu_h = bidx_alloc_headers(bm)
-    let gpu_off = bidx_alloc_offsets(bm)
-    let gpu_cg = bidx_alloc_cg_meta(bm)
-    let gpu_code = [i32](0)
-
-    // Warmup
-    bcpu_compile_all(bm, cpu_i, cpu_h)
-    if target == BIR_TARGET_AARCH64 {
-        cpu_code = bcg_cpu_emit_aarch64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
-    } else if target == BIR_TARGET_WASM {
-        cpu_code = bcg_cpu_emit_wasm(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
-    } else if target == BIR_TARGET_X86_64 {
-        cpu_code = bcg_cpu_emit_x86_64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
-    } else {
-        cpu_code = bcg_cpu_emit_nsc(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
-    }
-    gpu_code = bgpu_compile_and_emit(bm, target, gpu_i, gpu_h, gpu_off, gpu_cg)
-    if gpu_code.len == 0 { return false }
-
-    if !bbench_verify_parity(bm, cpu_i, cpu_h, gpu_i, gpu_h) { return false }
-    if !bbench_verify_code_parity(label, cpu_off, cpu_cg, cpu_code, gpu_off, gpu_cg, gpu_code, bm.block_count) {
-        return false
-    }
-
-    let cpu_t = [f64](repeats)
-    let gpu_e2e_t = [f64](repeats)
-    let gpu_kern_t = [f64](repeats)
-    for r in 0 to repeats {
-        let tc0 = os_time_us()
-        bcpu_compile_all(bm, cpu_i, cpu_h)
-        if target == BIR_TARGET_AARCH64 {
-            cpu_code = bcg_cpu_emit_aarch64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
-        } else if target == BIR_TARGET_WASM {
-            cpu_code = bcg_cpu_emit_wasm(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
-        } else if target == BIR_TARGET_X86_64 {
-            cpu_code = bcg_cpu_emit_x86_64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
-        } else {
-            cpu_code = bcg_cpu_emit_nsc(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
-        }
-        let tc1 = os_time_us()
-        cpu_t[r] = ((tc1 - tc0) as f64) / 1000.0d
-
-        let tg0 = os_time_us()
-        gpu_code = bgpu_compile_and_emit(bm, target, gpu_i, gpu_h, gpu_off, gpu_cg)
-        let tg1 = os_time_us()
-        gpu_e2e_t[r] = ((tg1 - tg0) as f64) / 1000.0d
-        gpu_kern_t[r] = bgpu_codegen_warm_kernel_only(bm.block_count, target)
-    }
-
-    let med_cpu = bbench_median(cpu_t, repeats)
-    let med_e2e = bbench_median(gpu_e2e_t, repeats)
-    let med_kern = bbench_median(gpu_kern_t, repeats)
-    let sp_kern = 0.0d
-    let sp_e2e = 0.0d
-    if med_kern > 0.0d { sp_kern = med_cpu / med_kern }
-    if med_e2e > 0.0d { sp_e2e = med_cpu / med_e2e }
-    let words = gpu_off[bm.block_count]
-    print(`| {label} | {bm.block_count} | {bbench_fmt2(med_cpu)} | {bbench_fmt2(med_kern)} | {bbench_fmt2(med_e2e)} | {bbench_fmt2(sp_kern)}x | {bbench_fmt2(sp_e2e)}x | {words} | PASS |\n`)
-    return true
-}
-
-fn prj_cmd_bench(root_in: str, repeats: i32) i32 {
-    let root = prj_find_root(root_in)
-    if root.len == 0 {
-        print(`nsc bench: no ns.mod found at {root_in}\n`)
-        return 1
-    }
-    if !bgpu_init() {
-        print("nsc bench: GPU device unavailable\n")
-        return 1
-    }
-    let ns_bin = prj_find_ns_bin()
-    let lib_dir = prj_find_sdk_lib_dir(ns_bin)
-    let mf = prj_load_manifest(root)
-    let entry_rel = mf.entry
-    if mf.target_count > 0 { entry_rel = mf.targets[0].entry }
-    let pair = [str](2)
-    if !prj_link_entry(mf, prj_norm_join(mf.source_dir, entry_rel), false, lib_dir, pair) {
-        bgpu_shutdown()
-        return 1
-    }
-    let full_src = pair[1]
-    let ti0 = os_time_us()
-    let bm = bidx_index_source(full_src, BIR_MAX_INSTS)
-    let ti1 = os_time_us()
-    let idx_ms = ((ti1 - ti0) as f64) / 1000.0d
-
-    print(`nsc real-project GPU vs CPU benchmark: {mf.name} ({root}, src={full_src.len} bytes, blocks={bm.block_count}, index={bbench_fmt2(idx_ms)}ms, repeats={repeats})\n`)
-    print("| target | blocks | cpu ms | gpu kernel ms | gpu e2e ms | kernel speedup | e2e speedup | code words | parity |\n")
-    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |\n")
-
-    let ok = true
-    if !prj_bench_target_row("nsc (.nsc)", BIR_TARGET_NSC, bm, repeats) { ok = false }
-    if !prj_bench_target_row("aarch64 (.o)", BIR_TARGET_AARCH64, bm, repeats) { ok = false }
-    if !prj_bench_target_row("wasm (.wasm)", BIR_TARGET_WASM, bm, repeats) { ok = false }
-    if !prj_bench_target_row("x86_64 (.o)", BIR_TARGET_X86_64, bm, repeats) { ok = false }
-
-    // Benchmark full-language GPU vs CPU NSCPU v1 compiler (`cs_ncpu_compile`)
-    let sdk_len_bench = full_src.len - pair[0].len
-    if ngpu_init() {
-        let nm_b = nidx_index_module(full_src, bm.src_words, sdk_len_bench)
-        let ver_meta = [i32](nm_b.job_count * NMETA_STRIDE + 8)
-        let ver_consts = [i32](nm_b.total_const_words)
-        let ver_code = [i32](nm_b.total_code_words)
-        let ver_tms = [f64](3)
-        if !nspl_compile_module(nm_b, "verify", ver_meta, ver_consts, ver_code, ver_tms, true) {
-            ok = false
-        } else {
-            let n_ok_b = 0
-            let tot_u16 = 0
-            for lane in 0 to nm_b.job_count {
-                let mb = lane * NMETA_STRIDE
-                if ver_meta[mb + 0] == BST_OK {
-                    n_ok_b = n_ok_b + 1
-                    tot_u16 = tot_u16 + ver_meta[mb + 5]
-                }
-            }
-            let nc_cpu_t = [f64](repeats)
-            let nc_gpu_e2e_t = [f64](repeats)
-            let nc_gpu_kern_t = [f64](repeats)
-            for r in 0 to repeats {
-                let tc0 = os_time_us()
-                ncpu_compile_all_cpu(nm_b, ver_meta, ver_consts, ver_code)
-                let tc1 = os_time_us()
-                nc_cpu_t[r] = ((tc1 - tc0) as f64) / 1000.0d
-
-                let tg0 = os_time_us()
-                let _gok = ngpu_compile(nm_b, ver_meta, ver_consts, ver_code, true)
-                let tg1 = os_time_us()
-                nc_gpu_e2e_t[r] = ((tg1 - tg0) as f64) / 1000.0d
-                nc_gpu_kern_t[r] = ngpu_warm_kernel_only(nm_b.job_count)
-            }
-            let mc_n = bbench_median(nc_cpu_t, repeats)
-            let me_n = bbench_median(nc_gpu_e2e_t, repeats)
-            let mk_n = bbench_median(nc_gpu_kern_t, repeats)
-            let sk_n = 0.0d
-            let se_n = 0.0d
-            if mk_n > 0.0d { sk_n = mc_n / mk_n }
-            if me_n > 0.0d { se_n = mc_n / me_n }
-            print(`| ncpu full ({n_ok_b}/{nm_b.job_count} fns) | {nm_b.job_count} | {bbench_fmt2(mc_n)} | {bbench_fmt2(mk_n)} | {bbench_fmt2(me_n)} | {bbench_fmt2(sk_n)}x | {bbench_fmt2(se_n)}x | {tot_u16} | PASS |\n`)
-        }
-    }
-
-    // Benchmark GPU vs CPU rendering & compute shader compiler (MSL bundle)
-    if sgpu_init() {
-        let sm = sidx_index_source_ex(full_src, bm.src_words, bm.const_table, sdk_len_bench)
-        if sm.entry_count > 0 {
-            let ver_sh = sbnd_compile_indexed(sm, true, true, true)
-            if !ver_sh.ok || !ver_sh.parity_ok {
-                ok = false
-            } else {
-                let sh_cpu_t = [f64](repeats)
-                let sh_gpu_e2e_t = [f64](repeats)
-                let sh_gpu_kern_t = [f64](repeats)
-                for r in 0 to repeats {
-                    let cs = sbnd_compile_indexed(sm, false, false, false)
-                    sh_cpu_t[r] = cs.total_ms
-                    let gs = sbnd_compile_indexed(sm, true, false, true)
-                    sh_gpu_e2e_t[r] = gs.total_ms
-                    sh_gpu_kern_t[r] = sgpu_last_analyze_ms + sgpu_last_emit_ms
-                }
-                let mc_s = bbench_median(sh_cpu_t, repeats)
-                let me_s = bbench_median(sh_gpu_e2e_t, repeats)
-                let mk_s = bbench_median(sh_gpu_kern_t, repeats)
-                let sk_s = 0.0d
-                let se_s = 0.0d
-                if mk_s > 0.0d { sk_s = mc_s / mk_s }
-                if me_s > 0.0d { se_s = mc_s / me_s }
-                print(`| shaders ({sm.entry_count} msl) | {ver_sh.item_count} | {bbench_fmt2(mc_s)} | {bbench_fmt2(mk_s)} | {bbench_fmt2(me_s)} | {bbench_fmt2(sk_s)}x | {bbench_fmt2(se_s)}x | {ver_sh.bundle.len}B | PASS |\n`)
-            }
-        }
-    }
-
-    // Benchmark full test-suite matrix compilation wave (all *_test.ns suites!)
-    let test_dir = prj_join(root, "test")
-    let tnames = [str](256)
-    let tcount = prj_discover_tests(test_dir, tnames)
-    if tcount > 0 {
-        let tbms = [block_module](tcount)
-        let tot_b = 0
-        for i in 0 to tcount {
-            let tp = [str](2)
-            let _ok = prj_link_entry(mf, prj_join(test_dir, tnames[i]), true, lib_dir, tp)
-            tbms[i] = bidx_index_source(tp[1], BIR_MAX_INSTS)
-            tot_b = tot_b + tbms[i].block_count
-        }
-        let cpu_suite_t = [f64](repeats)
-        let gpu_suite_e2e_t = [f64](repeats)
-        let gpu_suite_kern_t = [f64](repeats)
-        for r in 0 to repeats {
-            let c_acc = 0.0d
-            let ge_acc = 0.0d
-            let gk_acc = 0.0d
-            for i in 0 to tcount {
-                let sbm = tbms[i]
-                let ci = bidx_alloc_insts(sbm)
-                let ch = bidx_alloc_headers(sbm)
-                let csz = bidx_alloc_sizes(sbm)
-                let coff = bidx_alloc_offsets(sbm)
-                let ccg = bidx_alloc_cg_meta(sbm)
-                let tc0 = os_time_us()
-                bcpu_compile_all(sbm, ci, ch)
-                let _cc = bcg_cpu_emit_nsc(sbm, ci, ch, csz, coff, ccg)
-                let tc1 = os_time_us()
-                c_acc = c_acc + ((tc1 - tc0) as f64) / 1000.0d
-
-                let gi = bidx_alloc_insts(sbm)
-                let gh = bidx_alloc_headers(sbm)
-                let goff = bidx_alloc_offsets(sbm)
-                let gcg = bidx_alloc_cg_meta(sbm)
-                let tg0 = os_time_us()
-                let _gc = bgpu_compile_and_emit(sbm, BIR_TARGET_NSC, gi, gh, goff, gcg)
-                let tg1 = os_time_us()
-                ge_acc = ge_acc + ((tg1 - tg0) as f64) / 1000.0d
-                gk_acc = gk_acc + bgpu_last_kernel_ms
-            }
-            cpu_suite_t[r] = c_acc
-            gpu_suite_e2e_t[r] = ge_acc
-            gpu_suite_kern_t[r] = gk_acc
-        }
-        let mc = bbench_median(cpu_suite_t, repeats)
-        let mge = bbench_median(gpu_suite_e2e_t, repeats)
-        let mgk = bbench_median(gpu_suite_kern_t, repeats)
-        let sk = 0.0d
-        let se = 0.0d
-        if mgk > 0.0d { sk = mc / mgk }
-        if mge > 0.0d { se = mc / mge }
-        print(`| test-suites ({tcount}x .nsc) | {tot_b} | {bbench_fmt2(mc)} | {bbench_fmt2(mgk)} | {bbench_fmt2(mge)} | {bbench_fmt2(sk)}x | {bbench_fmt2(se)}x | - | PASS |\n`)
-    }
-
-    ngpu_shutdown()
-    sgpu_shutdown()
-    bgpu_shutdown()
-    if !ok { return 1 }
     return 0
 }

@@ -2302,6 +2302,16 @@ int64_t ns_rt_shader_buffer_fp4(int64_t slot, int64_t index) {
     return ns_fp4_decode((uint8_t)((word >> ((index & 7) * 4)) & 15u));
 }
 
+int64_t ns_rt_shader_buffer_i32(int64_t slot, int64_t index) {
+    return (int32_t)ns_rt_shader_buffer_f32(slot, index);
+}
+
+void ns_rt_shader_buffer_store_i32(int64_t slot, int64_t index, int64_t value) {
+    if (slot < 0 || slot >= 32 || index < 0 || index >= ns_rt_shader.buffer_lengths[slot]) return;
+    if (ns_rt_shader.packed[slot]) ns_rt_shader.packed[slot][index] = (uint32_t)value;
+    else ns_rt_shader_buffer_store_f32(slot, index, value);
+}
+
 int64_t ns_rt_shader_buffer_f32(int64_t slot, int64_t index) {
     if (slot < 0 || slot >= 32 || index < 0 || index >= ns_rt_shader.buffer_lengths[slot]) return 0;
     if (ns_rt_shader.packed[slot]) return ns_rt_shader.packed[slot][index];

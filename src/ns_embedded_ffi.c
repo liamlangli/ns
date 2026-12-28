@@ -319,6 +319,7 @@ extern i32 os_chdir(const char *);
 extern i32 os_run(const char *, const char *, i32);
 extern const char * os_run_output(void);
 extern i32 os_run_foreground(const char *, void *, i32);
+extern i32 os_exec_foreground(const char *, void *, i32);
 extern i32 os_launch_ns_project(const char *, const char *);
 extern i32 os_pty_open(const char *, i32, i32);
 extern const char * os_pty_read(i32, i32);
@@ -3029,6 +3030,7 @@ static const ns_embedded_entry ns_embedded_entries[] = {
     { "os_entry_parent", (void *)os_entry_parent, ns_embedded_sig20, ns_embedded_cpu20 },
     { "os_entry_path", (void *)os_entry_path, ns_embedded_sig25, ns_embedded_cpu25 },
     { "os_env", (void *)os_env, ns_embedded_sig98, ns_embedded_cpu98 },
+    { "os_exec_foreground", (void *)os_exec_foreground, ns_embedded_sig102, ns_embedded_cpu102 },
     { "os_file_hash", (void *)os_file_hash, ns_embedded_sig98, ns_embedded_cpu98 },
     { "os_file_matches", (void *)os_file_matches, ns_embedded_sig102, ns_embedded_cpu102 },
     { "os_file_size", (void *)os_file_size, ns_embedded_sig103, ns_embedded_cpu103 },

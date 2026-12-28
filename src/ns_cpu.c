@@ -222,6 +222,8 @@ static const ns_cpu_rt ns_cpu_rt_table[] = {
     NS_CPU_RT(ns_rt_shader_buffer_f16, 2, 0),
     NS_CPU_RT(ns_rt_shader_buffer_bf16, 2, 0),
     NS_CPU_RT(ns_rt_shader_buffer_fp4, 2, 0),
+    NS_CPU_RT(ns_rt_shader_buffer_i32, 2, 0),
+    NS_CPU_RT(ns_rt_shader_buffer_store_i32, 3, 1),
     NS_CPU_RT(ns_rt_shader_buffer_f32, 2, 0),
     NS_CPU_RT(ns_rt_shader_buffer_store_f32, 3, 1),
     NS_CPU_RT(ns_rt_shader_host_bind_secondary, 1, 0),

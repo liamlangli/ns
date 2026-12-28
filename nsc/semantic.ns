@@ -31,7 +31,7 @@ struct sem_unit {
 
 fn sem_check(sdk: i32, src: str, toks: [tok], count: i32, nodes: [node], roots: [i32], ends: [i32], index: [nidx_ranges], parallel: bool, rc: i32) bool {
     if parse_error_count() != 0 {
-        print(`nsc parse error at linked line {parse_error_line()}: {parse_error_msg()}\n`)
+        print(`nsc syntax error at linked line {parse_error_line()}: {parse_error_msg()}\n`)
         return false
     }
     let errors = 0

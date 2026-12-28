@@ -481,12 +481,17 @@ fn draw_empty() {
     }
     draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
     centered_label("Your windows, around you.", g_frame_w * 0.5, g_frame_h * 0.36, 32.0, ink(0.957, 1.0))
+    // Screen recording checks can block. Only cache the prompt state.
+    if g_elapsed >= g_permission_poll_after {
+        g_permission_hint = !desktop_permission()
+        g_permission_poll_after = g_elapsed + 1.0
+    }
     let message = "Waiting for desktop windows..."
-    if !desktop_permission() {
+    if g_permission_hint {
         message = "Allow Screen Recording to bring your windows into this space."
     }
     centered_label(message, g_frame_w * 0.5, g_frame_h * 0.36 + 58.0, 16.0, ink(0.68, 1.0))
-    if !desktop_permission() {
+    if g_permission_hint {
         let x = g_frame_w * 0.5 - 132.0
         let y = g_frame_h * 0.36 + 111.0
         plate(x, y, 264.0, 44.0, 8.0, panel_ink(0.5, 0.5))
@@ -648,11 +653,13 @@ fn vision_sync_windows(elapsed: f32) {
 
 fn vision_permission_click(v: ref view) bool {
     if handle_ios_home_tap(v) { return true }
-    if g_demo || !desktop_supported() || desktop_permission() || panel_ready_count() != 0 { return false }
-    if !v.mouse_pressed || g_launcher_mode != 0 || g_menu { return false }
+    if !v.mouse_pressed || !g_permission_hint || g_launcher_mode != 0 || g_menu { return false }
+    if g_demo || !desktop_supported() || panel_ready_count() != 0 { return false }
     let x = g_frame_w * 0.5 - 132.0
     let y = g_frame_h * 0.36 + 111.0
     if g_mouse_x < x || g_mouse_x > x + 264.0 || g_mouse_y < y || g_mouse_y > y + 44.0 { return false }
+    g_permission_poll_after = 0.0
+    if desktop_permission() { return false }
     desktop_request_permission()
     desktop_refresh()
     set_hidden(v, true)

@@ -1791,6 +1791,9 @@ static void ns_ssa_collect_shader_only_fns(ns_ssa_builder *b) {
     ns_array_free(fns);
 }
 
+static ns_bool ns_ssa_alloc_shader_from_bundle(ns_str fn_name, ns_shader_target target,
+                                               ns_shader_stage stage, ns_str *out_owned);
+
 static ns_return_bool ns_ssa_collect_shaders(ns_ssa_builder *b) {
     for (i32 i = 0, l = (i32)ns_array_length(b->vm->symbols); i < l; ++i) {
         ns_symbol *symbol = &b->vm->symbols[i];
@@ -1800,11 +1803,15 @@ static ns_return_bool ns_ssa_collect_shaders(ns_ssa_builder *b) {
         if (stage == NS_SHADER_STAGE_AUTO) continue;
         ns_str profile_lib = ns_str_cstr("compiler.ssa.wgsl_shader");
         f64 profile_start = ns_ssa_profile_begin(symbol->name, profile_lib);
-        ns_return_str source = ns_shader_transpile(b->vm, b->ctx, i, NS_SHADER_WGSL, stage);
+        ns_str wgsl = ns_str_null;
+        if (!ns_ssa_alloc_shader_from_bundle(symbol->name, NS_SHADER_WGSL, stage, &wgsl)) {
+            ns_return_str source = ns_shader_transpile(b->vm, b->ctx, i, NS_SHADER_WGSL, stage);
+            if (ns_return_is_error(source)) return ns_return_change_type(bool, source);
+            wgsl = source.r;
+        }
         ns_ssa_profile_end(symbol->name, profile_lib, profile_start);
-        if (ns_return_is_error(source)) return ns_return_change_type(bool, source);
         ns_ssa_shader shader = {.id = (u32)ns_array_length(b->m->shaders) + 1,
-                                .stage = stage, .name = symbol->name, .wgsl = source.r};
+                                .stage = stage, .name = symbol->name, .wgsl = wgsl};
         if (stage == NS_SHADER_STAGE_VERTEX && ns_array_length(symbol->fn.args) > 0 &&
             ns_type_is(symbol->fn.args[0].val.t, NS_TYPE_STRUCT)) {
             ns_symbol *input = &b->vm->symbols[ns_type_index(symbol->fn.args[0].val.t)];
@@ -2101,7 +2108,8 @@ static ns_bool ns_ssa_alloc_shader_from_bundle(ns_str fn_name, ns_shader_target 
             }
             if (sum_len != (u64)total_slen) return false;
 
-            i8 *dst = (i8 *)ns_malloc((szt)total_slen + 1);
+            i8 *dst = ns_null;
+            ns_array_set_length(dst, (szt)total_slen + 1);
             szt pos = 0;
             for (u32 s = 0; s < num_slices; ++s) {
                 const u8 *sp = recipe_base + (szt)(first_slice + s) * 8;
@@ -2132,7 +2140,8 @@ static ns_bool ns_ssa_alloc_shader_from_bundle(ns_str fn_name, ns_shader_target 
         if ((u64)name_off + (u64)name_len > (u64)loaded_size) continue;
         if ((u64)src_off + (u64)src_len > (u64)loaded_size) continue;
         if (memcmp(loaded_data + name_off, fn_name.data, (szt)name_len) != 0) continue;
-        i8 *dst = (i8 *)ns_malloc((szt)src_len + 1);
+        i8 *dst = ns_null;
+        ns_array_set_length(dst, (szt)src_len + 1);
         if (src_len > 0) memcpy(dst, loaded_data + src_off, (szt)src_len);
         dst[src_len] = 0;
         *out_owned = ns_str_range(dst, (i32)src_len);
@@ -2158,25 +2167,16 @@ static i32 ns_ssa_shader_source_const(ns_ssa_builder *b, ns_symbol *fn_sym, ns_s
         }
     }
 
-    ns_str bundled_owned = ns_str_null;
-    if (ns_ssa_alloc_shader_from_bundle(fn_sym->name, target, stage, &bundled_owned)) {
-        ns_array_push(b->m->owned_strings, bundled_owned);
-        ns_array_push(b->shader_cache, ((ns_ssa_shader_cache){
-            .fn_index = fn_index,
-            .target = target,
-            .stage = stage,
-            .source = bundled_owned,
-        }));
-        return ns_ssa_emit_str_const_value(b, bundled_owned, ast);
-    }
-
-    ns_str profile_lib = ns_str_cstr("compiler.ssa.shader");
-    f64 profile_start = ns_ssa_profile_begin(fn_sym->name, profile_lib);
-    ns_return_str src = ns_shader_transpile(b->vm, fn_ctx, fn_index, target, stage);
-    ns_ssa_profile_end(fn_sym->name, profile_lib, profile_start);
-    if (ns_return_is_error(src)) {
-        b->fold_error = src;
-        return -1;
+    ns_return_str src = ns_return_ok(str, ns_str_null);
+    if (!ns_ssa_alloc_shader_from_bundle(fn_sym->name, target, stage, &src.r)) {
+        ns_str profile_lib = ns_str_cstr("compiler.ssa.shader");
+        f64 profile_start = ns_ssa_profile_begin(fn_sym->name, profile_lib);
+        src = ns_shader_transpile(b->vm, fn_ctx, fn_index, target, stage);
+        ns_ssa_profile_end(fn_sym->name, profile_lib, profile_start);
+        if (ns_return_is_error(src)) {
+            b->fold_error = src;
+            return -1;
+        }
     }
     ns_str owned = ns_str_range(ns_malloc((szt)src.r.len + 1), src.r.len);
     if (src.r.len > 0) memcpy(owned.data, src.r.data, (szt)src.r.len);
@@ -2210,6 +2210,8 @@ static i32 ns_ssa_lower_shader_intrinsic(ns_ssa_builder *b, ns_str name, i32 *ar
         {"shader_buffer_f16", "ns_rt_shader_buffer_f16"},
         {"shader_buffer_bf16", "ns_rt_shader_buffer_bf16"},
         {"shader_buffer_fp4", "ns_rt_shader_buffer_fp4"},
+        {"shader_buffer_i32", "ns_rt_shader_buffer_i32"},
+        {"shader_buffer_store_i32", "ns_rt_shader_buffer_store_i32"},
         {"shader_buffer_f32", "ns_rt_shader_buffer_f32"},
         {"shader_buffer_store_f32", "ns_rt_shader_buffer_store_f32"},
         {"shader_buffer_atomic_add_i32", "ns_rt_shader_buffer_atomic_add_i32"},
@@ -2239,8 +2241,7 @@ static i32 ns_ssa_lower_shader_intrinsic(ns_ssa_builder *b, ns_str name, i32 *ar
         i32 call_args[4] = {args[0], args[1], args[2], ns_ssa_emit_i32_const(b, write_secondary ? 1 : 0, ast)};
         return ns_ssa_emit_named_call(b, "ns_rt_shader_write_texture", call_args, 4, ns_type_void, ast);
     }
-    if (ns_str_equals_STR(name, "shader_buffer_i32")) return ns_ssa_emit_i32_const(b, 0, ast);
-    if (ns_str_equals_STR(name, "shader_buffer_store_i32") || ns_str_equals_STR(name, "shader_discard")) return -1;
+    if (ns_str_equals_STR(name, "shader_discard")) return -1;
     if (ns_str_equals_STR(name, "ddx") || ns_str_equals_STR(name, "ddy")) {
         // Fragment derivatives have no host meaning; a CPU call is a zero.
         ns_str zero = ns_str_cstr("0.0");

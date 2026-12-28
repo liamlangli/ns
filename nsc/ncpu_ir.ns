@@ -270,7 +270,9 @@ lit NRT_TASK_SPAWN = 86
 lit NRT_TASK_AWAIT = 87
 lit NRT_TASK_STR = 88
 lit NRT_FFI_ARRAY_FIELD = 89
-lit NRT_COUNT = 90
+lit NRT_SH_BUFFER_I32 = 90
+lit NRT_SH_BUFFER_STORE_I32 = 91
+lit NRT_COUNT = 92
 
 // ---- Callable, Symbol, and Literal kinds ----------------------------------
 lit NCALL_FN = 1
@@ -323,6 +325,7 @@ lit NST_BYTES = 3
 lit NST_FOFF = 4
 lit NST_FCNT_FLAGS = 5
 lit NST_HAS_NATIVE_ARRAY = 131072
+lit NST_SIMD_VECTOR = 262144
 lit NST_TO_STR = 6 // callable index + 1, or zero when no formatter is declared
 
 // field_tab word offsets

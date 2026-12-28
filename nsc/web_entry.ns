@@ -45,7 +45,25 @@ fn web_local(src: str, ts: [tok], count: i32, prefix: str) str {
     return name
 }
 
-fn web_desktop_entry(src: str) str {
+// The browser exports the linked frame function even when it is declared
+// outside the entry file. Check the full signature before installing a loop.
+fn web_declares_frame(src: str) bool {
+    let ts = [tok](src.len + 64)
+    let count = tokenize(src, ts, ts.len)
+    let nodes = [node](count + 128)
+    let roots = [i32](count + 1)
+    let rc = parse_program(src, ts, count, nodes, roots)
+    if parse_error_count() != 0 { return false }
+    for i in 0 to rc {
+        let decl = nodes[roots[i]]
+        if decl.kind == NK_FN && decl.d >= 0 && tok_text(src, ts[decl.a]) == "frame" {
+            return web_frame_signature(src, ts, nodes, decl)
+        }
+    }
+    return false
+}
+
+fn web_desktop_entry(src: str, linked_frame: bool) str {
     let ts = [tok](src.len + 64)
     let count = tokenize(src, ts, ts.len)
     let nodes = [node](count + 128)
@@ -54,7 +72,7 @@ fn web_desktop_entry(src: str) str {
     let rc = parse_declarations(src, ts, count, nodes, roots, ends)
     if parse_error_count() != 0 { return src }
     let main = -1
-    let frame = false
+    let frame = linked_frame
     let view = false
     let import_os = "use os\n"
     let canvas = ""

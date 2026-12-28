@@ -84,11 +84,14 @@ fn nidx_shader_host(name: str) i32 {
     if name == "shader_buffer_f16" { return NRT_SH_BUFFER_F16 }
     if name == "shader_buffer_bf16" { return NRT_SH_BUFFER_BF16 }
     if name == "shader_buffer_fp4" { return NRT_SH_BUFFER_FP4 }
+    if name == "shader_buffer_i32" { return NRT_SH_BUFFER_I32 }
+    if name == "shader_buffer_store_i32" { return NRT_SH_BUFFER_STORE_I32 }
     if name == "shader_buffer_f32" { return NRT_SH_BUFFER_F32 }
     if name == "shader_buffer_store_f32" { return NRT_SH_BUFFER_STORE_F32 }
     if name == "shader_buffer_atomic_add_i32" { return NRT_SH_BUFFER_ATOMIC_ADD_I32 }
     if name == "shader_texture_size" || name == "shader_sample_texture_grad" || name == "shader_sample_mask_grad" ||
        name == "shader_sample_texture" || name == "shader_sample_texture_lod" ||
+       name == "shader_sample_shadow" || name == "shader_sample_shadow_array" ||
        name == "shader_sample_texture_nearest" || name == "shader_fetch_texture_mip" ||
        name == "shader_sample_mask" || name == "shader_sample_mask_lod" { return NRT_SH_UNSUPPORTED }
     return -1
@@ -179,6 +182,8 @@ fn nidx_rt_name(rt_id: i32) str {
     if rt_id == NRT_SH_BUFFER_F16 { return "ns_rt_shader_buffer_f16" }
     if rt_id == NRT_SH_BUFFER_BF16 { return "ns_rt_shader_buffer_bf16" }
     if rt_id == NRT_SH_BUFFER_FP4 { return "ns_rt_shader_buffer_fp4" }
+    if rt_id == NRT_SH_BUFFER_I32 { return "ns_rt_shader_buffer_i32" }
+    if rt_id == NRT_SH_BUFFER_STORE_I32 { return "ns_rt_shader_buffer_store_i32" }
     if rt_id == NRT_SH_BUFFER_F32 { return "ns_rt_shader_buffer_f32" }
     if rt_id == NRT_SH_BUFFER_STORE_F32 { return "ns_rt_shader_buffer_store_f32" }
     if rt_id == NRT_SH_BUFFER_ATOMIC_ADD_I32 { return "ns_rt_shader_buffer_atomic_add_i32" }
@@ -2263,7 +2268,13 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, device_index: b
         if st_tab[sid * NTAB_ST_STRIDE + NST_BYTES] < 0 {
             st_state[sid] = 2
         } else {
-            let _sz = nidx_compute_struct_size(sid, st_tab, st_sdk, fld_tab, st_state, 0)
+            let size = nidx_compute_struct_size(sid, st_tab, st_sdk, fld_tab, st_state, 0)
+            let sb = sid * NTAB_ST_STRIDE
+            let name = st_names[sid]
+            if st_tab[sb + NST_NOFF] < sdk_len && st_sdk[sid] == 0 && size > 0 &&
+                (name == "float2" || name == "float3" || name == "float4") {
+                st_tab[sb + NST_FCNT_FLAGS] = st_tab[sb + NST_FCNT_FLAGS] | NST_SIMD_VECTOR
+            }
         }
     }
 

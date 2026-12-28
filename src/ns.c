@@ -78,6 +78,8 @@ static ns_ast_ctx ctx = {0};
 // `ns build` with no name skips a foreign platform unless this is set.
 static ns_str ns_cli_build_target = {0};
 static ns_bool ns_require_native;
+static ns_bool ns_web_nsc;
+static void ns_setenv(const char *name, const char *value);
 static ns_bool ns_cli_build_target_set = false;
 
 static ns_return_ptr ns_ssa_build_for_cli(ns_ast_ctx *ast) {
@@ -285,14 +287,16 @@ ns_compile_option_t parse_options(i32 argc, i8** argv) {
     return option;
 }
 
-void ns_help() {
+static void ns_help(ns_bool nsc) {
+    const char *tool = nsc ? "nsc" : "ns";
     ns_asm_target target;
     ns_asm_get_current_target(&target);
     ns_str arch = ns_arch_str(target.arch);
     ns_str os = ns_os_str(target.os);
 
-    ns_info("usage", "ns [option] [file.ns]\n");
+    ns_info("usage", "%s [option] [file.ns]\n", tool);
     printf("target: %.*s-%.*s\n", arch.len, arch.data, os.len, os.data);
+    printf("  %s                start the interactive REPL with no arguments\n", tool);
     printf("  -t --token        tokenize only\n");
     printf("  -a --ast          parse ast only\n");
     printf("  --ssa             lower ast to ssa blocks\n");
@@ -328,27 +332,36 @@ void ns_help() {
     printf("       --force        reinstall even when already on that version\n");
     printf("       --full         also install the ns-tool apps (lens, vision, cook)\n");
     printf("  run  [file|target] [args...] run source directly, or a target's mode\n");
-    printf("                    target = \"exec\" builds and launches a native binary;\n");
-    printf("                    a .nsc image runs on the ns_cpu interpreter; so does\n");
-    printf("                    source with --cpu (ns run --cpu [file|target])\n");
+    if (nsc) {
+        printf("                    nsc run compiles source to NSCPU or runs a .nsc image\n");
+    } else {
+        printf("                    target = \"exec\" builds and launches a native binary;\n");
+        printf("                    a .nsc image runs on the ns_cpu interpreter; so does\n");
+        printf("                    source with --cpu (ns run --cpu [file|target])\n");
+    }
     printf("                    wasm projects build and serve bin/\n");
     printf("                    a bare name selects a [[targets]] entry of ns.mod\n");
     printf("                    arguments after the file or target become NS_ARG0...\n");
     printf("       --require-native  require a host exec target and launch its binary (before target)\n");
     printf("       --port <n>    wasm server port (default 9001; 0 chooses an available port)\n");
-    printf("  profile [path]    run like `ns run` with profiling; print a CLI hot-path summary\n");
+    printf("  profile [path]    run like `%s run` with profiling; print a CLI hot-path summary\n", tool);
     printf("                    the report is written to bin/ns.profile\n");
     printf("  <app> [args...]   any other word that names no file opens the installed\n");
-    printf("                    nscode app ns_<app> or <app> beside ns (`ns lens`, `ns cook`)\n");
+    printf("                    nscode app ns_<app> or <app> beside %s (`%s lens`, `%s cook`)\n", tool, tool, tool);
     printf("  test [path]       run <project>/test/*_test.ns, a test file, or a test dir\n");
     printf("                    --cpu runs each entry on the ns_cpu interpreter\n");
     printf("                    a .nsc test image runs directly and checks main's status\n");
     printf("  check [path|target] check a file or the selected project entry without running it\n");
     printf("       --target <eval|native|cpu|wasm>  override the manifest mode\n");
     printf("       --json     print compiler diagnostics as JSON\n");
-    printf("  build [path|target] compile and link a script/module to an executable or static lib\n");
-    printf("                    uses ns.mod type when path is omitted or a module dir\n");
-    printf("                    type app | cli | library picks app | executable | .a\n");
+    if (nsc) {
+        printf("  build [path|target] nsc build writes an NSCPU image or a WebAssembly bundle\n");
+        printf("                    --cpu, --gpu and --verify select the compilation backend\n");
+    } else {
+        printf("  build [path|target] compile and link a script/module to an executable or static lib\n");
+        printf("                    uses ns.mod type when path is omitted or a module dir\n");
+        printf("                    type app | cli | library picks app | executable | .a\n");
+    }
     printf("                    builds every [[targets]] table; a bare name builds one\n");
     printf("                    --exe/--app or --lib/--library can force artifact type\n");
     printf("                    --cpu writes an ns_cpu image bin/<name>.nsc instead\n");
@@ -361,7 +374,7 @@ void ns_help() {
     printf("  project [path]    generate a native IDE project from ns.mod\n");
     printf("                    Darwin: bin/<name>.xcodeproj; Windows: bin/<name>.sln\n");
     printf("  lint [path]       check the style of a file, a directory or the whole project\n");
-    printf("  lint_fix [path]   rewrite the fixable findings in place (`ns lint --fix`)\n");
+    printf("  lint_fix [path]   rewrite the fixable findings in place (`%s lint --fix`)\n", tool);
     printf("                    rules come from the [lint] table of ns.mod\n");
 
 }
@@ -7704,23 +7717,17 @@ void ns_exec_run(ns_str argument, i32 port, ns_bool port_set, ns_bool honor_link
             target_text[0] = '\0';
         }
         snprintf(build_ms_text, sizeof(build_ms_text), "%d", initial_ms);
-#if defined(_WIN32)
-        _putenv_s("NS_WASM_ROOT", scope.data);
-        _putenv_s("NS_WASM_BIN", output_root.data);
-        _putenv_s("NS_WASM_PORT", port_text);
-        _putenv_s("NS_WASM_NAME", name_text);
-        _putenv_s("NS_WASM_TARGET", target_text);
-        _putenv_s("NS_WASM_BUILD_MS", build_ms_text);
-        _putenv_s("NS_EXECUTABLE", executable.data);
-#else
-        setenv("NS_WASM_ROOT", scope.data, 1);
-        setenv("NS_WASM_BIN", output_root.data, 1);
-        setenv("NS_WASM_PORT", port_text, 1);
-        setenv("NS_WASM_NAME", name_text, 1);
-        setenv("NS_WASM_TARGET", target_text, 1);
-        setenv("NS_WASM_BUILD_MS", build_ms_text, 1);
-        setenv("NS_EXECUTABLE", executable.data, 1);
-#endif
+        ns_setenv("NS_WASM_ROOT", scope.data);
+        ns_setenv("NS_WASM_BIN", output_root.data);
+        ns_setenv("NS_WASM_PORT", port_text);
+        ns_setenv("NS_WASM_NAME", name_text);
+        ns_setenv("NS_WASM_TARGET", target_text);
+        ns_setenv("NS_WASM_BUILD_MS", build_ms_text);
+        ns_setenv("NS_EXECUTABLE", executable.data);
+        // Keep NS_EXECUTABLE pointing at the runtime even when the
+        // watcher uses nsc to rebuild a Web target.
+        const char *driver = ns_web_nsc ? getenv("NS_NSC_LAUNCHER") : NULL;
+        ns_setenv("NS_WASM_BUILDER", driver && *driver ? driver : executable.data);
         ns_return_value served = ns_eval(&vm,
             ns_str_cstr("use wasm_dev\nfn main() { wasm_dev_serve() }\n"),
             ns_str_cstr("<wasm-dev-server>"));
@@ -8789,8 +8796,9 @@ static i32 ns_exec_installed_app(i32 argc, i8 **argv) {
     for (size_t i = 0; i < sizeof(ns_command_words) / sizeof(ns_command_words[0]); i++) {
         if (strcmp(word, ns_command_words[i]) == 0) return -1;
     }
-    DWORD attrs = GetFileAttributesA(word);
-    if (attrs != INVALID_FILE_ATTRIBUTES) return -1;
+    wchar_t file[4096];
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, word, -1, file, 4096) &&
+        GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES) return -1;
 
     ns_str self = ns_project_current_executable();
     if (self.data == ns_null) return -1;
@@ -8849,12 +8857,21 @@ static i32 ns_exec_installed_app(i32 argc, i8 **argv) {
     if (!resolved) return 1;
     for (i32 i = 0; i < count; i++) {
         const char *arg = argv[i + 1];
-        char full[4096];
-        if (arg && arg[0] != '-' && GetFullPathNameA(arg, sizeof(full), full, NULL) > 0 &&
-            GetFileAttributesA(full) != INVALID_FILE_ATTRIBUTES) {
-            resolved[i] = _strdup(full);
-        } else {
-            resolved[i] = _strdup(arg ? arg : "");
+        wchar_t full[4096];
+        char utf8[4096];
+        // Match the POSIX launcher. Only existing paths are made absolute,
+        // and an empty argument stays empty even on a drive root.
+        if (arg && *arg && *arg != '-' &&
+            MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, arg, -1, file, 4096)) {
+            DWORD n = GetFullPathNameW(file, 4096, full, NULL);
+            if (n && n < 4096 && GetFileAttributesW(full) != INVALID_FILE_ATTRIBUTES &&
+                WideCharToMultiByte(CP_UTF8, 0, full, -1, utf8, sizeof(utf8), NULL, NULL)) arg = utf8;
+        }
+        resolved[i] = _strdup(arg ? arg : "");
+        if (!resolved[i]) {
+            while (i > 0) free(resolved[--i]);
+            free(resolved);
+            return 1;
         }
     }
 
@@ -8892,12 +8909,13 @@ static i32 ns_exec_installed_app(i32 argc, i8 **argv) {
             if (ns_is_dir(ns_str_cstr(assets_dir))) cwd = share_dir;
         }
 
-        STARTUPINFOA si;
-        PROCESS_INFORMATION pi;
-        ZeroMemory(&si, sizeof(si));
-        ZeroMemory(&pi, sizeof(pi));
+        wchar_t command[32768], working_dir[4096];
+        STARTUPINFOW si = {0};
+        PROCESS_INFORMATION pi = {0};
         si.cb = sizeof(si);
-        if (!CreateProcessA(NULL, cmdline, NULL, NULL, FALSE, 0, NULL, cwd, &si, &pi)) {
+        if (!cmdline || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, cmdline, -1, command, 32768) ||
+            (cwd && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, cwd, -1, working_dir, 4096)) ||
+            !CreateProcessW(NULL, command, NULL, NULL, TRUE, 0, NULL, cwd ? working_dir : NULL, &si, &pi)) {
             ns_warn("app", "failed to launch %s\n", exe);
             code = 1;
         } else {
@@ -8917,6 +8935,18 @@ static i32 ns_exec_installed_app(i32 argc, i8 **argv) {
 #endif
 
 static i32 ns_cli_main(i32 argc, i8 **argv) {
+    if (argc == 2 && strcmp(argv[1], "--nsc-help") == 0) {
+        ns_help(true);
+        return 0;
+    }
+    if (argc >= 4 && strcmp(argv[1], "--nsc-web") == 0) {
+        // The project compiler has already linked and checked the Web
+        // target and compiled its WGSL. Share Wasm emission and serving.
+        ns_setenv("NS_SHADER_BUNDLE", argv[2]);
+        ns_web_nsc = true;
+        argc -= 2;
+        argv += 2;
+    }
     if (argc > 1 && strcmp(argv[1], "cook") == 0) {
         ns_configure_vm_runtime_paths(&vm);
         return ns_cook_command(argc - 2, (const char **)(argv + 2));
@@ -8929,7 +8959,7 @@ static i32 ns_cli_main(i32 argc, i8 **argv) {
 
     if (ns_require_native && !option.run) ns_exit(1, "usage", "--require-native is for ns run only.\n");
     if (option.show_help) {
-        ns_help(); return 0;
+        ns_help(false); return 0;
     }
 
     if (option.show_version) {

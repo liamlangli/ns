@@ -16,6 +16,76 @@ expect_failure() {
     fi
 }
 
+# With no command the same REPL owns the terminal and prior input.
+printf 'let first = 39\nfirst + 3\nlet second = first * 2\nsecond - first\n' >commands
+"$ns" <commands >reference
+"$nsc" <commands >repl
+cmp reference repl
+grep -qx 42 repl
+"$nsc" --help >help
+grep -q 'interactive REPL' help
+grep -q 'nsc lens' help
+if grep -Eq 'nsc (demo|bench|eval|build-|compile )' help; then exit 1; fi
+test "$("$ns" --version)" = "$("$nsc" --version)"
+"$nsc" create scaffold >/dev/null
+test -s scaffold/ns.mod
+"$nsc" lint scaffold
+"$nsc" check scaffold --json >check.json
+grep -q '"ok"' check.json
+
+# Install a CLI in a private SDK. The dispatch must preserve the app's
+# exit code and argv, even for paths, quotes and an empty argument.
+mkdir -p sdk/bin '路径 name'
+cp "$ns" sdk/bin/ns
+ln -s "$root/lib" sdk/ref
+ln -s "$root/bin" sdk/lib
+cat >sdk/bin/ns_lens <<'APP'
+#!/bin/sh
+set -eu
+test "$#" = 4
+test "$NS_ARGC" = 4
+test "$1" = "$(pwd -P)/路径 name"
+test "$NS_ARG0" = "$1"
+test -z "$2"
+test -z "${NS_ARG1:-}"
+test "$3" = 'two "words"\'
+test "$NS_ARG2" = "$3"
+test "$4" = --help
+test "$NS_ARG3" = --help
+exit 7
+APP
+chmod +x sdk/bin/ns_lens
+code=0
+NS_EXECUTABLE="$tmp/sdk/bin/ns" "$nsc" lens '路径 name' '' 'two "words"\' --help || code=$?
+test "$code" = 7
+
+# Resolve new SDK modules and their dependencies without a compiler-side
+# list of every module. A local sibling wins for non-reserved names.
+mkdir -p extended/bin extended/ref imports
+cp "$ns" extended/bin/ns
+cp "$root/lib/std.ns" extended/ref/std.ns
+ln -s "$root/bin" extended/lib
+printf '%s\n' 'mod offset_value' 'lit OFFSET = 2' >extended/ref/offset_value.ns
+cat >extended/ref/arithmetic.ns <<'NS'
+mod arithmetic
+use offset_value
+fn answer() i32 { return 40 + OFFSET }
+NS
+cat >imports/script.ns <<'NS'
+use std
+use arithmetic
+fn main() { print(`{answer()}\n`) }
+NS
+(
+    export NS_EXECUTABLE="$tmp/extended/bin/ns"
+    "$nsc" check imports/script.ns
+    test "$("$nsc" run --cpu imports/script.ns)" = 42
+    echo 'fn answer() i32 { return 21 }' >imports/arithmetic.ns
+    test "$("$nsc" run --cpu imports/script.ns)" = 21
+    echo 'use missing_module' >imports/missing.ns
+    expect_failure "$nsc" check imports/missing.ns
+)
+
 # Standalone compilation must work with the host disabled. During a run
 # the runtime may only see a bytecode image, never the original source.
 cat >runtime <<'SHIM'
@@ -69,6 +139,9 @@ cmp expected actual
 cmp expected actual
 printf '%s\n' 'use std' 'print("just a script\n")' >script.ns
 test "$("$nsc" run script.ns)" = "just a script"
+test "$(NS_EXECUTABLE="$tmp/runtime" "$nsc" script.ns)" = "just a script"
+NS_EXECUTABLE=/usr/bin/false "$nsc" --cpu script.ns -o direct.nsc
+test "$("$nsc" direct.nsc)" = "just a script"
 cat >stdin.ns <<'NS'
 use os
 use std
@@ -94,6 +167,49 @@ assert size == 17ul
 assert chained == 6
 NS
 "$nsc" run --cpu constants.ns
+cat >vectors.ns <<'NS'
+use std
+use simd
+let calls = 0
+fn get_v() float3 {
+    calls = calls + 1
+    return float3 { 1.0, 2.0, 3.0 }
+}
+fn main() {
+    let a = float2 { 1.0, -2.0 }
+    let b = -a
+    let c = -get_v()
+    let d = -float4 { 1.0, -2.0, 3.0, -4.0 }
+    assert b.x == -1.0 && b.y == 2.0 && a.x == 1.0 && a.y == -2.0
+    assert c.x == -1.0 && c.y == -2.0 && c.z == -3.0 && calls == 1
+    assert d.x == -1.0 && d.y == 2.0 && d.z == -3.0 && d.w == 4.0
+    assert dot(-c, c) == -14.0
+    print("vector ok\n")
+}
+NS
+test "$("$nsc" run --cpu vectors.ns)" = 'vector ok'
+cat >plain.ns <<'NS'
+struct float3 { x: f32, y: f32, z: f32 }
+fn negate(v: float3) float3 { return -v }
+fn main() {}
+NS
+expect_failure "$nsc" check plain.ns
+cat >words.ns <<'NS'
+use std
+use shader
+fn main() {
+    let words = [u32](2)
+    assert shader_host_buffer_u32(0, words)
+    shader_buffer_store_i32(0, 1, -23)
+    assert shader_buffer_i32(0, 1) == -23
+    assert words[1] == (-23 as u32)
+    shader_buffer_store_i32(0, 2, 81)
+    assert shader_buffer_i32(0, 2) == 0
+    shader_host_release()
+}
+NS
+"$ns" run --cpu words.ns
+"$nsc" run --cpu words.ns
 cat >shader_script.ns <<'NS'
 use std
 use shader
@@ -161,6 +277,8 @@ fn main() {
 NS
 cd app
 "$nsc" check
+"$nsc" check --target cpu
+"$nsc" check --target native tool
 "$nsc" check tool
 "$nsc" check . --target tool
 test ! -d bin

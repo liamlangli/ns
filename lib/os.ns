@@ -242,6 +242,9 @@ ref fn os_run_output() str
 // argument after the executable ends with a NUL byte, including empty ones.
 // Wait for exit, returning the status or -1 if the process could not run.
 ref fn os_run_foreground(exe: str, args: [u8], size: i32) i32
+// Hand the terminal and process ID to the executable on POSIX. On Windows
+// wait for the child and return its status as with os_run_foreground.
+ref fn os_exec_foreground(exe: str, args: [u8], size: i32) i32
 ref fn os_launch_ns_project(folder: str, entry: str) i32
 
 // Interactive shell over a pseudo-terminal, rooted at `folder`. os_pty_open

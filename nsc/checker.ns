@@ -75,7 +75,8 @@ struct tc_struct_info {
     ty: i32,
     field_start: i32,
     field_count: i32,
-    ast_node: i32
+    ast_node: i32,
+    simd: bool
 }
 
 struct tc_enum_mem {
@@ -2006,7 +2007,7 @@ fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
         }
         if op == "-" {
             let ot = tc_lower_enum(tc_check_expr(env, src, toks, nodes, nd.a, expected_ty))
-            if ot != TY_ERR && !tc_is_numeric(ot) {
+            if ot != TY_ERR && !tc_is_numeric(ot) && !(tc_is_struct(ot) && tc_structs[tc_struct_id(ot)].simd) {
                 tc_err_node(env, toks, nodes, idx, "unary '-' requires numeric operand")
                 return tc_set_node_type(idx, TY_ERR)
             }
@@ -2613,18 +2614,22 @@ fn tc_prepare_tables(rc: i32) i32 {
 
 fn tc_declare_types(env: ref tc_frame, src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) void {
     // Pass 1: register top-level struct, enum, and type alias names.
+    let in_simd = false
     let i = 0
     loop i < rc {
         let r = roots[i]
         let nd = nodes[r]
-        if nd.kind == NK_STRUCT {
+        if nd.kind == NK_MOD {
+            in_simd = tok_text(src, toks[nd.a]) == "simd"
+        } else if nd.kind == NK_STRUCT {
             let name = tok_text(src, toks[nd.a])
             if tc_find_struct(name) >= 0 || tc_find_enum(name) >= 0 || tc_find_alias(name) >= 0 {
                 tc_err_node(env, toks, nodes, r, "duplicate type name: " + name)
             } else if tc_struct_count < tc_structs.len {
                 let sid = tc_struct_count
                 let ty = tc_alloc_type(TKND_STRUCT, sid, 0, 0, name)
-                tc_structs[sid] = tc_struct_info { name, ty, 0, 0, r }
+                let vector = in_simd && (name == "float2" || name == "float3" || name == "float4")
+                tc_structs[sid] = tc_struct_info { name, ty, 0, 0, r, vector }
                 let bucket = tc_bucket(name)
                 tc_struct_next[sid] = tc_struct_heads[bucket]
                 tc_struct_heads[bucket] = sid + 1
@@ -2800,7 +2805,7 @@ fn tc_resolve_fields(env: ref tc_frame, src: str, toks: [tok], nodes: [node]) vo
             fcount = fcount + 1
             cur = fn_nd.next
         }
-        tc_structs[i] = tc_struct_info { s.name, s.ty, fstart, fcount, s.ast_node }
+        tc_structs[i] = tc_struct_info { s.name, s.ty, fstart, fcount, s.ast_node, s.simd }
         i = i + 1
     }
 }

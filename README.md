@@ -33,10 +33,15 @@ upgrade` updates ns-core, and `ns upgrade --full` updates the apps too.
 ## Run and build
 
 `ns run` and `ns build` follow the project's `ns.mod` settings.
-Use [`nsc`](nsc/README.md) for the same file and target selection with
-the self-hosted compiler and NSCPU bytecode.
+[`nsc`](nsc/README.md) shares the `ns` REPL, installed apps, project
+commands and Web development server. Its self-hosted compiler emits NSCPU
+images for local execution and WGSL for Web builds.
 
 ```sh
+nsc                       # interactive REPL
+nsc lens                  # open the installed editor
+nsc run                   # project default, including the Web server
+nsc run --port 9002 web   # named Web target
 nsc run main.ns
 nsc run --cpu main.ns -- --size 256
 nsc build main.ns -o bin/main.nsc

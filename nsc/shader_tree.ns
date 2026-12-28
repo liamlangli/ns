@@ -214,6 +214,22 @@ fn sh_fp4_literal(t: sh_tree, id: i32) str {
     return values[code]
 }
 
+// A depth resource and its comparison sampler occupy the same slots as
+// the read texture and storage image. The shape must agree across helpers.
+fn sh_shadow_bindings_valid(mask: i32, stage: i32) bool {
+    let shadow = mask & (SH_USE_SHADOW | SH_USE_SHADOW_ARR)
+    if shadow == 0 { return true }
+    if stage != SH_STAGE_FRAGMENT {
+        print("nsc shaders: shadow sampling requires a fragment entry\n")
+        return false
+    }
+    if shadow == (SH_USE_SHADOW | SH_USE_SHADOW_ARR) || (mask & (SH_USE_READ_TEX | SH_USE_WRITE_TEX)) != 0 {
+        print("nsc shaders: conflicting texture types at shadow binding 0\n")
+        return false
+    }
+    return true
+}
+
 fn sh_live_tree(sm: shader_module, root: i32, ana: [i32]) sh_tree {
     let n = sm.fn_count + 1
     let chain = [i32](n)

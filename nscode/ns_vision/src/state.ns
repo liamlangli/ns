@@ -102,7 +102,8 @@ let g_auto_exit: f32 = 0.0
 let g_windowed = false
 let g_start_menu = false
 let g_start_launcher = 0
-let g_permission_requested = false
+let g_permission_hint = false
+let g_permission_poll_after: f32 = 0.0
 
 fn notify(message: str) {
     g_status = message

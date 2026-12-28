@@ -1351,6 +1351,15 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         if op == "~" { return ev_int(~ov.iv, ov.ty) }
         if op == "-" {
             if ov.kind == VK_FLOAT { return ev_float(-ov.fv, ov.ty) }
+            if ov.kind == VK_STRUCT && tc_structs[tc_struct_id(ov.ty)].simd {
+                let out = ev_clone_val(ov)
+                let inst = ev_struct_insts[out.iv as i32]
+                for i in 0 to inst.count {
+                    let lane = inst.offset + i
+                    ev_struct_fields[lane].fv = -ev_struct_fields[lane].fv
+                }
+                return out
+            }
             return ev_int(-ov.iv, ov.ty)
         }
         if op == "await" { return ov }

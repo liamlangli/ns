@@ -1501,6 +1501,26 @@ fn nk_emit_unary(ctx_in: nk_ctx, uop: i32, reg: i32, nty: i32, lit_tag: i32) nk_
     if uop == NUOP_NEG {
         ctx = nk_new_reg(ctx)
         let dst = ctx.res_reg
+        if nir_is_struct_val(nty) {
+            let sb = nk_tab(5) + (nir_base(nty) - NTY_STRUCT_BASE) * NTAB_ST_STRIDE
+            let flags = nk_tab(sb + NST_FCNT_FLAGS)
+            if (flags & NST_SIMD_VECTOR) == 0 { return nk_fail(ctx) }
+            // Evaluate the operand once and keep its storage independent of the result.
+            ctx = nk_imm_u32(ctx, nk_tab(sb + NST_BYTES))
+            ctx = nk_emit_rt1(ctx, dst, NRT_ALLOC, ctx.res_reg)
+            let first = nk_tab(sb + NST_FOFF)
+            let count = flags & 65535
+            for i in 0 to count {
+                ctx = nk_emit_load_field(ctx, reg, first + i)
+                let lane = ctx.res_reg
+                ctx = nk_emit3(ctx, N_OP_FNEG32, lane, lane)
+                ctx = nk_emit_store_field(ctx, dst, first + i, lane)
+            }
+            ctx.res_reg = dst
+            ctx.res_nty = nty
+            ctx.res_tag = NK_TAG_FRESH_STRUCT
+            return ctx
+        }
         if nty == NTY_F32 {
             ctx = nk_emit3(ctx, N_OP_FNEG32, dst, reg)
             ctx.res_reg = dst

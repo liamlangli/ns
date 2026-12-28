@@ -1457,6 +1457,26 @@ fn nc_emit_unary(ctx: ref nc_ctx, uop: i32, reg: i32, nty: i32, lit_tag: i32) vo
     if uop == NUOP_NEG {
         nc_new_reg(ctx)
         let dst = ctx.res_reg
+        if nir_is_struct_val(nty) {
+            let sb = nc_tab(5) + (nir_base(nty) - NTY_STRUCT_BASE) * NTAB_ST_STRIDE
+            let flags = nc_tab(sb + NST_FCNT_FLAGS)
+            if (flags & NST_SIMD_VECTOR) == 0 { nc_fail(ctx); return }
+            // Evaluate the operand once and keep its storage independent of the result.
+            nc_imm_u32(ctx, nc_tab(sb + NST_BYTES))
+            nc_emit_rt1(ctx, dst, NRT_ALLOC, ctx.res_reg)
+            let first = nc_tab(sb + NST_FOFF)
+            let count = flags & 65535
+            for i in 0 to count {
+                nc_emit_load_field(ctx, reg, first + i)
+                let lane = ctx.res_reg
+                nc_emit3(ctx, N_OP_FNEG32, lane, lane)
+                nc_emit_store_field(ctx, dst, first + i, lane)
+            }
+            ctx.res_reg = dst
+            ctx.res_nty = nty
+            ctx.res_tag = NC_TAG_FRESH_STRUCT
+            return
+        }
         if nty == NTY_F32 {
             nc_emit3(ctx, N_OP_FNEG32, dst, reg)
             ctx.res_reg = dst

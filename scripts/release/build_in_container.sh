@@ -35,6 +35,12 @@ windows)
     wine regsvr32 /s windowscodecs.dll
     wine "$root/bin/ns.exe" run /work/src/test/ns_windows_native_test.ns "$root"
     wine "$ns" test /work/src/nscode/ns_cook
+    (cd /work/src && wine "$ns" run test/io_image_test.ns)
+    nsc="$root/bin/nsc.exe"
+    printf 'let answer = 40\nanswer + 2\n' >repl.txt
+    wine "$nsc" <repl.txt >repl.log
+    tr -d '\r' <repl.log | grep -q '> 42$'
+    wine "$nsc" --help | grep -q 'nsc lens'
     sh /work/src/scripts/release/check_windows_cook.sh
     NS="$ns" NSC="$root/bin/nsc.exe" NS_HLSL_WINE=1 sh /work/src/test/nsc_hlsl_test.sh
     mkdir -p native/src
@@ -50,6 +56,25 @@ windows)
         cat cpu.log
         test "$cpu_code" = 0 && grep -q 'native probe' cpu.log
     })
+    # A private installed app keeps the console, Unicode argv and status.
+    cat >echo_args.ns <<'NS'
+use std
+use os
+fn main() i32 {
+    assert os_env("NS_ARGC") == "3"
+    assert os_env("NS_ARG0") == "中文 path"
+    assert os_env("NS_ARG1") == ""
+    assert os_env("NS_ARG2") == "--help"
+    print("argument probe passed\n")
+    return 7
+}
+NS
+    wine "$ns" build --exe echo_args.ns -o ns_argsprobe.exe
+    cp ns_argsprobe.exe "$root/bin/"
+    code=0
+    wine "$nsc" argsprobe '中文 path' '' --help >app.log || code=$?
+    rm -f "$root/bin/ns_argsprobe.exe"
+    test "$code" = 7 && grep -q 'argument probe passed' app.log || exit 1
     wine "$ns" create smoke >/dev/null
     cd smoke
     wine "$ns" run
@@ -76,19 +101,27 @@ NS
     wine "$ns" test
     echo 'target = "wasm"' >>ns.mod
     wine "$ns" build
-    wine "$ns" run --port 18765 &
-    server=$!
-    i=0
-    while [ "$i" -lt 100 ]; do
-        if curl -fs --max-time 2 http://127.0.0.1:18765/ -o index.html 2>/dev/null; then
-            break
-        fi
-        i=$((i + 1))
-        sleep 0.1
+    wine "$nsc" check --target wasm
+    wine "$nsc" build
+    for driver in "$ns" "$nsc"; do
+        port=18765
+        if [ "$driver" = "$nsc" ]; then port=18766; fi
+        wine "$driver" run --port "$port" &
+        server=$!
+        i=0
+        while [ "$i" -lt 100 ]; do
+            if curl -fs --max-time 2 "http://127.0.0.1:$port/" -o "index-$port.html" 2>/dev/null; then
+                break
+            fi
+            i=$((i + 1))
+            sleep 0.1
+        done
+        test -s "index-$port.html" || { echo "$driver Web server did not respond" >&2; wineserver -k 2>/dev/null || true; exit 1; }
+        curl -fs --max-time 5 "http://127.0.0.1:$port/smoke.wasm" -o "smoke-$port.wasm"
+        cmp bin/smoke.wasm "smoke-$port.wasm"
+        kill "$server" 2>/dev/null || true
+        wait "$server" 2>/dev/null || true
     done
-    test -s index.html || { echo "Wasm server did not respond" >&2; kill "$server" 2>/dev/null || true; wineserver -k 2>/dev/null || true; exit 1; }
-    kill "$server" 2>/dev/null || true
-    wait "$server" 2>/dev/null || true
     wineserver -k 2>/dev/null || true
     rm -rf "$smoke_tmp"
 

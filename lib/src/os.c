@@ -1192,7 +1192,7 @@ i32 os_run(const char *argv, const char *cwd, i32 timeout_ms) {
 
 // Unlike os_run, interactive children keep the terminal, have no timeout
 // or capture limit, and accept arbitrary arguments (including newlines).
-i32 os_run_foreground(const char *exe, const u8 *args, i32 size) {
+static i32 os_foreground(const char *exe, const u8 *args, i32 size, ns_bool replace) {
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     return -1;
 #else
@@ -1223,6 +1223,11 @@ i32 os_run_foreground(const char *exe, const u8 *args, i32 size) {
     CloseHandle(pi.hProcess);
     return (i32)code;
 #else
+    if (replace) {
+        execvp(exe, argv);
+        free(argv);
+        return -1;
+    }
     pid_t pid;
     int error = posix_spawnp(&pid, exe, NULL, NULL, argv, environ);
     free(argv);
@@ -1235,6 +1240,14 @@ i32 os_run_foreground(const char *exe, const u8 *args, i32 size) {
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 #endif
 #endif
+}
+
+i32 os_run_foreground(const char *exe, const u8 *args, i32 size) {
+    return os_foreground(exe, args, size, false);
+}
+
+i32 os_exec_foreground(const char *exe, const u8 *args, i32 size) {
+    return os_foreground(exe, args, size, true);
 }
 
 static i32 os_glob_match(const char *pattern, const char *text) {

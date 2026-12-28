@@ -58,21 +58,12 @@ ns_str ns_repl_read_line(i8 *prompt) {
     while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) {
         buf[--len] = '\0';
     }
-    return (ns_str){.data = buf, .len = (i32)len, .dynamic = true};
+    return (ns_str){.data = buf, .len = (i32)len};
 #else
     i8 *line = readline(prompt);
     if (!line) return ns_str_null;
     add_history(line);
-    ns_str s = ns_str_cstr(line);
-    return s;
-#endif
-}
-
-void ns_repl_free_line(ns_str s) {
-#ifdef _WIN32
-    if (s.dynamic && s.data) free(s.data);
-#else
-    ns_str_free(s);
+    return ns_str_cstr(line);
 #endif
 }
 
@@ -173,7 +164,10 @@ void ns_repl(ns_vm* vm) {
     ns_repl_init();
 
     ns_lib_import(vm, ns_str_cstr("std"));
-    // read eval pri32loop
+    // The AST and VM retain slices of previous input (names, literal text
+    // and function bodies). Both fgets and readline buffers belong to the
+    // session, even if parsing a later section on the line failed.
+    char **sources = NULL;
     ns_str filename = ns_str_cstr("<repl>");
     while(1) {
         ns_str line = ns_repl_read_line(ns_color_log "ns" ns_color_nil "> ");
@@ -182,19 +176,19 @@ void ns_repl(ns_vm* vm) {
             break;
         }
         if (line.len == 0) {
-            ns_repl_free_line(line);
+            free(line.data);
             continue;
         }
 
         if (ns_repl_invoke_cmd(vm, line)) {
-            ns_repl_free_line(line);
+            free(line.data);
             continue;
         }
 
+        ns_array_push(sources, line.data);
         ns_return_bool ret_p = ns_ast_parse(&_ast, line, filename);
         if (ns_return_is_error(ret_p)) {
             ns_warn("ast", "parse error: %.*s\n", ret_p.e.msg.len, ret_p.e.msg.data);
-            ns_repl_free_line(line);
             _ast.section_begin = _ast.section_end;
             continue;
         }
@@ -202,7 +196,6 @@ void ns_repl(ns_vm* vm) {
         ret_p = ns_vm_parse(vm, &_ast);
         if (ns_return_is_error(ret_p)) {
             ns_warn("parse", "vm parse error: %.*s\n", ret_p.e.msg.len, ret_p.e.msg.data);
-            ns_repl_free_line(line);
             _ast.section_begin = _ast.section_end;
             continue;
         }
@@ -231,9 +224,10 @@ void ns_repl(ns_vm* vm) {
             ns_str s = ns_fmt_value(vm, ret.r);
             printf("%.*s\n", s.len, s.data);
         }
-        ns_repl_free_line(line);
         _ast.section_begin = _ast.section_end;
     }
+    for (szt i = 0; i < ns_array_length(sources); i++) free(sources[i]);
+    ns_array_free(sources);
 #if defined(_WIN32)
     _putenv_s("NS_REPL_RECOVER", "");
 #else

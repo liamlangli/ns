@@ -64,7 +64,7 @@ else
 	NS_DYLIB_CREATE = -shared
 	NS_DYLIB_COMMON = -fPIC -g
 	NS_DYLIB_DEPS = $(NS_LDFLAGS)
-	NS_IO_DYLIB_DEPS = $(NS_DYLIB_DEPS) -lwindowscodecs -lole32 -luuid
+	NS_IO_DYLIB_DEPS = $(NS_DYLIB_DEPS) -lwindowscodecs -lole32 -luuid -lwebp
 	NS_OS_DYLIB_DEPS = $(NS_DYLIB_DEPS) -lcomdlg32 -lshell32 -lole32
 	NS_VIEW_DYLIB_DEPS = $(NS_DYLIB_DEPS) -lxinput1_4
 	NS_GPU_DYLIB_DEPS = $(NS_LDFLAGS) $(NS_GPU_LDFLAGS)

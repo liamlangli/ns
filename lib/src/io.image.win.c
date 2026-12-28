@@ -1,6 +1,7 @@
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
 #include "io.internal.h"
+#include "io.webp.internal.h"
 
 #include <initguid.h>
 #include <windows.h>
@@ -49,6 +50,7 @@ static ns_bool io_win_create_factory(IWICImagingFactory **out_factory) {
 
 ns_bool io_image_info_memory(const u8 *bytes, size_t size, i32 *width, i32 *height) {
     if (!bytes || size == 0 || size > (size_t)UINT32_MAX) return false;
+    if (io_is_webp(bytes, size)) return io_webp_read(bytes, size, width, height, NULL, 0, NULL);
     ns_bool need_uninit = false;
     if (!io_win_com_init(&need_uninit)) return false;
 
@@ -192,6 +194,11 @@ static u8 *io_win_decode_frame(IWICImagingFactory *factory, IWICBitmapFrameDecod
 u8 *io_image_decode_memory(const u8 *bytes, size_t size, i32 *width, i32 *height,
                            i32 *channels, i32 desired_channels) {
     if (!bytes || size == 0 || size > (size_t)UINT32_MAX) return NULL;
+    if (io_is_webp(bytes, size)) {
+        u8 *data = NULL;
+        io_webp_read(bytes, size, width, height, channels, desired_channels, &data);
+        return data;
+    }
     ns_bool need_uninit = false;
     if (!io_win_com_init(&need_uninit)) return NULL;
 
@@ -223,29 +230,27 @@ u8 *io_image_decode_file(const char *path, i32 *width, i32 *height,
     wchar_t *wpath = io_win_utf8_to_wide(path);
     if (!wpath) return NULL;
 
-    ns_bool need_uninit = false;
-    if (!io_win_com_init(&need_uninit)) {
-        free(wpath);
-        return NULL;
-    }
-
-    u8 *pixels = NULL;
-    IWICImagingFactory *factory = NULL;
-    IWICBitmapDecoder *decoder = NULL;
-    IWICBitmapFrameDecode *frame = NULL;
-
-    if (io_win_create_factory(&factory) &&
-        SUCCEEDED(IWICImagingFactory_CreateDecoderFromFilename(factory, wpath, NULL, GENERIC_READ,
-                                                               WICDecodeMetadataCacheOnDemand, &decoder)) &&
-        SUCCEEDED(IWICBitmapDecoder_GetFrame(decoder, 0, &frame))) {
-        pixels = io_win_decode_frame(factory, frame, width, height, channels, desired_channels);
-    }
-
-    if (frame) IWICBitmapFrameDecode_Release(frame);
-    if (decoder) IWICBitmapDecoder_Release(decoder);
-    if (factory) IWICImagingFactory_Release(factory);
-    if (need_uninit) CoUninitialize();
+    // Use the same decoder for paths and embedded bytes. Windows does not
+    // always have a WebP WIC codec installed.
+    HANDLE file = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     free(wpath);
+    if (file == INVALID_HANDLE_VALUE) return NULL;
+    LARGE_INTEGER size;
+    u8 *pixels = NULL;
+    if (GetFileSizeEx(file, &size) && size.QuadPart > 0 && size.QuadPart <= UINT32_MAX) {
+        HANDLE map = CreateFileMappingW(file, NULL, PAGE_READONLY, 0, 0, NULL);
+        if (map) {
+            const u8 *bytes = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
+            if (bytes) {
+                pixels = io_image_decode_memory(bytes, (size_t)size.QuadPart, width, height,
+                                                channels, desired_channels);
+                UnmapViewOfFile(bytes);
+            }
+            CloseHandle(map);
+        }
+    }
+    CloseHandle(file);
     return pixels;
 }
 

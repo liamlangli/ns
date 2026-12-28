@@ -98,6 +98,20 @@ fn storm_blade_clip(camera: float3, facing: f32, side: f32, width: f32) float4 {
     return view_camera_clip(projected, STORM_GRASS_NEAR)
 }
 
+// Keep subpixel blades visible and increase roughness as the projected
+// width departs from the physical taper.
+fn storm_blade_footprint(world_center: float3, t: f32, width_base: f32, seed_head: f32) float2 {
+    let taper = (1.0 - t * t * t) * (1.0 + 0.12 * (1.0 - t)) + seed_head * (1.0 - env_smooth(0.88, 1.0, t)) * 0.22
+    let base_w = width_base * taper
+    let sy = storm_pixel_scale()
+    let cam_c = view_camera_space(world_center, 1.0)
+    let pixel_world = 2.0 * maxf(cam_c.z, 0.1) * sy / maxf(shader_root_f32(2), 256.0)
+    let min_w = pixel_world * 0.42 * (1.0 - t * 0.65)
+    let width = maxf(base_w, min_w)
+    let aa_rough = clampf((width - base_w) / maxf(min_w, 0.0001) * 0.18, 0.0, 0.24)
+    return float2 { width, aa_rough }
+}
+
 fn storm_eval_blade_vertex(point: i32, instance: i32) centroid_storm_vertex {
     let mb = (shader_root_f32(6) as i32 + instance) * STORM_MOTION_WORDS
     let packed_key = shader_buffer_i32(0, mb)
@@ -133,15 +147,10 @@ fn storm_eval_blade_vertex(point: i32, instance: i32) centroid_storm_vertex {
     let base_normal = basis.normal
     let head = storm_unpack_u8(shp, 16)
     let seed_head = head * env_smooth(0.66, 0.86, t)
-    let taper = (1.0 - t * t * t) * (1.0 + 0.12 * (1.0 - t)) + seed_head * (1.0 - env_smooth(0.88, 1.0, t)) * 0.22
-    let base_w = width_base * taper
     let world_center = env_add(root, spine)
-    let sy = storm_pixel_scale()
-    let cam_c = view_camera_space(world_center, 1.0)
-    let pixel_world = 2.0 * maxf(cam_c.z, 0.1) * sy / maxf(shader_root_f32(2), 256.0)
-    let min_w = pixel_world * 0.42 * (1.0 - t * 0.65)
-    let width = maxf(base_w, min_w)
-    let aa_rough = clampf((width - base_w) / maxf(min_w, 0.0001) * 0.18, 0.0, 0.24)
+    let footprint = storm_blade_footprint(world_center, t, width_base, seed_head)
+    let width = footprint.x
+    let aa_rough = footprint.y
 
     let world = env_add(world_center, env_scale3(width_axis, side * width))
     let observer = storm_safe_norm(env_scale3(storm_eye_ray(world), -1.0), float3 { 0.0, 1.0, 0.0 })

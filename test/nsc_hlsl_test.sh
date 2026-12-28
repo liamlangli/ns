@@ -93,6 +93,47 @@ for sample in 255:x 256:x 300:y 4000:x; do
     done
 done
 echo 'PASS: HLSL branch threshold, multidimensional and table-size fallbacks'
+# Two fragment entries share a helper signature but need different depth
+# resources. Cross-check the binding shape on each backend.
+cat >shadow.ns <<'NS'
+use shader
+struct fragment_in { position: float4, uv: float2 }
+fn sample_visibility(p: float3) f32 { return shader_sample_shadow(p) }
+fn fs_depth(data: fragment_in) float4 {
+    let v = sample_visibility(float3 { data.uv.x, data.uv.y, 0.25 })
+    return float4 { v, v, v, 1.0 }
+}
+fn fs_layers(data: fragment_in) float4 {
+    let v = shader_sample_shadow_array(float3 { data.uv.x, data.uv.y, 0.25 }, 3)
+    return float4 { v, v, v, 1.0 }
+}
+NS
+for lang in hlsl wgsl glsl; do
+    run_host "$nsc" shaders shadow.ns --cpu "--$lang" -o "depth-$lang"
+done
+grep -q 'Texture2D<float> ns_shadow_map' depth-hlsl/fs_depth.hlsl
+grep -q 'Texture2DArray<float> ns_shadow_map' depth-hlsl/fs_layers.hlsl
+grep -q 'SampleCmpLevelZero' depth-hlsl/fs_layers.hlsl
+grep -q 'texture_depth_2d;' depth-wgsl/fs_depth.wgsl
+grep -q 'texture_depth_2d_array;' depth-wgsl/fs_layers.wgsl
+grep -q 'textureSampleCompareLevel' depth-wgsl/fs_layers.wgsl
+grep -q 'sampler2DShadow' depth-glsl/fs_depth.glsl
+grep -q 'sampler2DArrayShadow' depth-glsl/fs_layers.glsl
+if [ -n "${NS_WEBGPU_CHROME:-}" ]; then
+    node "$root/scripts/check_nsc_wgsl.mjs" "$tmp/depth-wgsl"
+fi
+cat >>shadow.ns <<'NS'
+fn fs_conflict(data: fragment_in) float4 {
+    return fs_depth(data) + fs_layers(data)
+}
+NS
+for lang in hlsl wgsl glsl; do
+    if run_host "$nsc" shaders shadow.ns --cpu "--$lang" -o conflict >error.log 2>&1; then
+        echo "Accepted incompatible depth texture declarations in $lang" >&2
+        exit 1
+    fi
+    grep -q 'conflicting texture types' error.log
+done
 if [ "${NS_HLSL_WINE:-0}" = 1 ] || [ "${NS_HLSL_TESTS:-0}" = 1 ]; then
-    sh "$root/scripts/check_nsc_hlsl.sh" standalone "$native"
+    sh "$root/scripts/check_nsc_hlsl.sh" standalone "$native" depth-hlsl
 fi

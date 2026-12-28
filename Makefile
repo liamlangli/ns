@@ -491,6 +491,7 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std $(NS_BINDIR)/ns_cook
 ifneq ($(NS_OS), $(NS_WIN))
 	$(Q)$(MAKE) check-nsc-functions
 	sh test/nsc_cli_test.sh
+	sh test/ns_wasm_project_test.sh "$(CURDIR)/$(NS_BINDIR)/nsc"
 	sh test/nsc_samples_test.sh
 	sh test/nsc_projects_test.sh
 	sh test/nsc_hlsl_test.sh

@@ -438,7 +438,9 @@ static void classify_build_output(void) {
 int wasm_dev_rebuild(const char *root) {
     last_build_output[0] = '\0';
     last_build_kind[0] = '\0';
-    const char *executable = getenv("NS_EXECUTABLE"); if (!executable || !*executable || !root) return 0;
+    const char *executable = getenv("NS_WASM_BUILDER");
+    if (!executable || !*executable) executable = getenv("NS_EXECUTABLE");
+    if (!executable || !*executable || !root) return 0;
     const char *target = getenv("NS_WASM_TARGET");
     int has_target = target && target[0] != '\0';
 #ifdef NS_WIN

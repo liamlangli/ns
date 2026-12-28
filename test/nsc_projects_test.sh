@@ -63,12 +63,23 @@ for lang in wgsl glsl hlsl; do
     test -s "parity-$lang/cs_fp4_roundtrip.$lang"
     test -s "parity-$lang/cs_packed_decode.$lang"
 done
+# The ordinary project build must embed the standalone WGSL. Exercise the
+# resulting Web package as served, without replacing modules in JavaScript.
+mkdir parity
+cp -R "$parity/src" "$parity/ns.mod" parity/
+(cd parity && NS_EXECUTABLE="$ns" "$nsc" build vector_web)
+python3 - <<'PYTHON'
+from pathlib import Path
+
+web = Path("parity/bin/vector_web")
+wasm = (web / "vector_web.wasm").read_bytes()
+assert wasm.startswith(b"\x00asm\x01\x00\x00\x00") and (web / "index.html").is_file()
+for module in Path("parity-wgsl").glob("*.wgsl"):
+    source = module.read_bytes()
+    assert source and source in wasm, f"missing nsc WGSL for {module.name}"
+PYTHON
 if [ -n "${NS_WEBGPU_CHROME:-}" ]; then
-    # Compile the Wasm host separately and replace its modules before dispatch.
-    mkdir parity
-    cp -R "$parity/src" "$parity/ns.mod" parity/
-    (cd parity && "$ns" build vector_web)
-    NSC_WGSL_DIR="$tmp/parity-wgsl" node "$parity/webgpu.mjs" "$NS_WEBGPU_CHROME" "$tmp/parity/bin/vector_web"
+    node "$parity/webgpu.mjs" "$NS_WEBGPU_CHROME" "$tmp/parity/bin/vector_web"
 fi
 
 # The WebGL2 target accepts the shared blit pair, and rejects compute.

@@ -48,13 +48,23 @@ available and `third_party/zlib` downloaded via
 powershell -ExecutionPolicy Bypass -File scripts\build_windows_msvc.ps1
 ```
 
+The first build uses `curl` to download the pinned WebP decoder. For an
+offline build, put `libwebp-1.6.0.tar.gz` in `bin/` first. The build checks
+the archive's SHA-256 digest and links the decoder into the IO module.
+The Windows WebP codec extension is optional.
+
 No MinGW, LLVM, or MSYS2 toolchain or runtime DLL is required. The installer
 writes the SDK to `%USERPROFILE%\.ns`. Add `%USERPROFILE%\.ns\bin` to your
 Windows PATH to run `ns` and `nsc` from PowerShell or CMD. Override
 `NS_HOME` to change the parent directory. The `nsc.exe` launcher runs the
-native compiler `.nsc.exe` next to it. Both `nsc build` and `nsc run`
-compile standalone NSCPU images by default. The latter starts `ns.exe`
-to execute the resulting image.
+native compiler `.nsc.exe` next to it. Keep that file alongside the launcher.
+
+Run `nsc` to open the shared interactive REPL. Use `nsc lens` to launch
+Lens when the SDK tools are installed. For desktop targets, `nsc build`
+produces standalone NSCPU images and `nsc run` executes them with `ns.exe`.
+For a Web target, `nsc build` packages a browser bundle and `nsc run` starts
+the development server at `http://localhost:9001/`. Use `nsc run --port 0`
+to select an available port.
 
 On Windows, `ns build` for an `eval` application produces a `.cmd` launcher
 that uses the installed compiler and project source. Windows x64 `exec` targets
