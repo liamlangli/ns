@@ -404,7 +404,9 @@ static NSString *mtl_cache_copy_path(const char *name, u64 hash) {
 static void mtl_cache_write_archive(id<MTLBinaryArchive> archive, NSString *target_path,
                                     NSString *cache_name, u64 cache_hash, bool has_builtin) {
     if (!archive || !target_path) return;
-    NSString *scratch = [target_path stringByAppendingString:@".part"];
+    // The archive queue is serial within one process. Other processes can
+    // compile the same shader concurrently and must never unlink our writer.
+    NSString *scratch = [target_path stringByAppendingFormat:@".%d.part", getpid()];
     if (!scratch) return;
     [[NSFileManager defaultManager] removeItemAtPath:scratch error:nil];
     NSError *error = nil;
@@ -1829,15 +1831,14 @@ static void mtl_shader_cache_open(gpu_shader_mtl *record, const char *name, u64 
     if (!name || !name[0] || !mtl_cache_available() || mtl_shader_validation()) return;
     snprintf(record->cache_name, sizeof(record->cache_name), "%s", name);
 
-    const char *path = _mtl_cache.path(record->cache_name, hash);
-    if (!path || !path[0]) {
+    NSString *entry = mtl_cache_copy_path(record->cache_name, hash);
+    if (!entry) {
         // No app data directory: storage_init was never called.
         record->cache_name[0] = '\0';
         return;
     }
-    NSString *entry = [NSString stringWithUTF8String:path];
     MTLBinaryArchiveDescriptor *desc = [MTLBinaryArchiveDescriptor new];
-    if (entry && [[NSFileManager defaultManager] fileExistsAtPath:entry]) {
+    if ([[NSFileManager defaultManager] fileExistsAtPath:entry]) {
         desc.url = [NSURL fileURLWithPath:entry];
     }
     NSError *error = nil;

@@ -14,6 +14,36 @@ static void test_pass(MTLPixelFormat color, MTLPixelFormat depth) {
     _state.v2_pass_sample_count = 1;
 }
 
+// A second process may already be serializing the same pipeline. Even an
+// older SDK's in-progress file must survive our atomic publication.
+static void test_archive_write(gpu_shader_mtl *shader) {
+    if (mtl_shader_validation()) return;
+    NSString *name = [[[NSUUID UUID] UUIDString] stringByAppendingPathExtension:@"metallib"];
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:name];
+    NSString *other = [path stringByAppendingString:@".part"];
+    NSData *marker = [@"in progress" dataUsingEncoding:NSUTF8StringEncoding];
+    assert([marker writeToFile:other atomically:NO]);
+
+    MTLBinaryArchiveDescriptor *desc = [MTLBinaryArchiveDescriptor new];
+    id<MTLBinaryArchive> archive = [_state.device.device newBinaryArchiveWithDescriptor:desc error:NULL];
+    MTLRenderPipelineDescriptor *pipeline = mtl_v2_make_render_pipeline_desc(
+        shader->vertex_func, shader->fragment_func, &shader->v2_psos[0].key);
+    assert(archive && [archive addRenderPipelineFunctionsWithDescriptor:pipeline error:NULL]);
+    mtl_cache_write_archive(archive, path, nil, 0, true);
+
+    desc.url = [NSURL fileURLWithPath:path];
+    id<MTLBinaryArchive> loaded = [_state.device.device newBinaryArchiveWithDescriptor:desc error:NULL];
+    assert(loaded && [marker isEqualToData:[NSData dataWithContentsOfFile:other]]);
+    unlink([path fileSystemRepresentation]);
+    unlink([other fileSystemRepresentation]);
+#ifndef ENABLE_ARC
+    [loaded release];
+    [pipeline release];
+    [archive release];
+    [desc release];
+#endif
+}
+
 int main(void) {
     @autoreleasepool {
         _state.device.device = MTLCreateSystemDefaultDevice();
@@ -38,6 +68,7 @@ int main(void) {
         test_pass(MTLPixelFormatRGBA16Float, MTLPixelFormatDepth32Float);
         id<MTLRenderPipelineState> main_pso = mtl_v2_ensure_pipeline(shader);
         assert(main_pso && shader->v2_pso_count == 1);
+        test_archive_write(shader);
 
         // Depth-only shadow pass: different pass formats.
         test_pass(MTLPixelFormatInvalid, MTLPixelFormatDepth16Unorm);
