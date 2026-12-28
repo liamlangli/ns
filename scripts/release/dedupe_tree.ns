@@ -38,6 +38,28 @@ fn parent_of(path: str) str {
     return substr(path, 0, slash)
 }
 
+fn in_app(root: str, path: str) bool {
+    for i in root.len + 1 to path.len - 4 {
+        if path[i] == 46 && substr(path, i, 5) == ".app/" { return true }
+    }
+    return false
+}
+
+fn link_copy(root: str, source: str, dup: str) {
+    // macOS signs a bundle resource as a regular file. A hard link keeps
+    // that file type and lets tar store the contents only once.
+    if in_app(root, dup) {
+        // os_run separates arguments with newlines. Leave such paths intact.
+        for i in 0 to source.len { if source[i] == 10 { return } }
+        for i in 0 to dup.len { if dup[i] == 10 { return } }
+        if os_run("/bin/ln\n-f\n" + source + "\n" + dup, "", 5000) != 0 { fail(`link {dup}`) }
+        return
+    }
+    let rel = rel_from(parent_of(dup), source)
+    if os_remove_path(dup) != 1 { fail(`remove {dup}`) }
+    if os_symlink(rel, dup) != 1 { fail(`symlink {dup}`) }
+}
+
 fn main() {
     if os_env("NS_ARGC") != "1" { fail("usage: dedupe_tree ROOT") }
     let root = os_env("NS_ARG0")
@@ -65,11 +87,7 @@ fn main() {
             let current = rank(root, paths[best])
             if candidate < current || (candidate == current && paths[j] < paths[best]) { best = j }
         }
-        if best == i { continue }
-        let dup = paths[i]
-        let rel = rel_from(parent_of(dup), paths[best])
-        if os_remove_path(dup) != 1 { fail(`remove {dup}`) }
-        if os_symlink(rel, dup) != 1 { fail(`symlink {dup}`) }
+        if best != i { link_copy(root, paths[best], paths[i]) }
     }
     // Resolve all links after the last replacement, before uploading the SDK.
     for i in 0 to kept {

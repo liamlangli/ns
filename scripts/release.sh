@@ -16,9 +16,9 @@
 # clean staging root and splits that root into two archives. ns-core is the
 # ns compiler, runtime, and nsc GPU compiler. ns-tool is the optional apps (lens, vision,
 # cook) and their share/nscode sources. Linux apps in that archive are
-# thin ELFs plus a wrapper; identical files of at least 1 MiB (a Darwin app
-# bundle and share/nscode carrying the same texture) become a symlink so the
-# tar stores one copy. macOS and Linux use tar zstd
+# thin ELFs plus a wrapper. Identical files of at least 1 MiB share one
+# copy in the tar archive. Signed app resources use hard links and other
+# duplicates use relative symlinks. macOS and Linux use tar zstd
 # level 19; Windows uses zip. Each archive gets a .sha256. The legacy name
 # ns-<platform>.<ext> is a copy of ns-core so an older `ns upgrade` can still
 # fetch this release. Uploading puts the archives under <dir>/<version>/,
@@ -269,6 +269,12 @@ build() {
     fi
     dedupe_tree "$core"
     dedupe_tree "$tool"
+    if [ "$platform" = darwin-arm64 ]; then
+        for app in "$tool"/bin/*.app; do
+            [ -d "$app" ] || continue
+            codesign --verify --deep --strict "$app"
+        done
+    fi
     pack_one "$core" "ns-core-$platform.$ext"
     pack_one "$tool" "ns-tool-$platform.$ext"
     # An ns that predates the split still requests ns-<platform>.<ext>.
