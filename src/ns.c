@@ -49,10 +49,13 @@
 #include <sys/sysctl.h>
 #endif
 #include <signal.h>
+#include <spawn.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #endif
+
+#include "ns_file.h"
 
 #if defined(NS_DARWIN)
 #include <mach-o/dyld.h>
@@ -2204,7 +2207,11 @@ static ns_str ns_path_basename_with_extension(ns_str path) {
 static void ns_mkdir_one(ns_str dir) {
     if (dir.len == 0) return;
 #if defined(_WIN32)
-    CreateDirectoryA(dir.data, NULL);
+    wchar_t path[4096];
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, dir.data, -1, path, 4096))
+        CreateDirectoryW(path, NULL);
+    else
+        CreateDirectoryA(dir.data, NULL);
 #else
     mkdir(dir.data, 0755);
 #endif
@@ -2214,10 +2221,11 @@ static void ns_mkdir_p(ns_str dir) {
     if (dir.len == 0 || ns_str_equals(dir, ns_str_cstr("."))) return;
     ns_str tmp = ns_str_concat(dir, ns_str_cstr(""));
     for (i32 i = 1; i < tmp.len; i++) {
-        if (tmp.data[i] == NS_PATH_SEPARATOR) {
+        if (tmp.data[i] == NS_PATH_SEPARATOR || tmp.data[i] == '/') {
+            char separator = tmp.data[i];
             tmp.data[i] = '\0';
             ns_mkdir_one(ns_str_cstr(tmp.data));
-            tmp.data[i] = NS_PATH_SEPARATOR;
+            tmp.data[i] = separator;
         }
     }
     ns_mkdir_one(tmp);
@@ -2252,7 +2260,7 @@ static void ns_profile_set_output_scope(ns_str scope) {
 }
 
 static void ns_write_text_file(ns_str path, ns_str text) {
-    FILE *file = fopen(path.data, "wb");
+    FILE *file = ns_os_fopen(path.data, "wb");
     if (!file) ns_exit(1, "build", "failed to write %.*s.\n", path.len, path.data);
     if (text.len > 0 && fwrite(text.data, 1, text.len, file) != (size_t)text.len) {
         fclose(file);
@@ -6710,44 +6718,67 @@ static void ns_upgrade_refresh(ns_upgrade_meter *m, ns_bool complete) {
 }
 
 #if defined(_WIN32)
-static ns_bool ns_upgrade_win_append_char(char *out, size_t cap, size_t *len, char c) {
+static ns_bool ns_win_append_char(char *out, size_t cap, size_t *len, char c) {
     if (*len + 1 >= cap) return false;
     out[(*len)++] = c;
     out[*len] = '\0';
     return true;
 }
 
-static ns_bool ns_upgrade_win_append_str(char *out, size_t cap, size_t *len, const char *s) {
+static ns_bool ns_win_append_str(char *out, size_t cap, size_t *len, const char *s) {
     for (; *s; s++) {
-        if (!ns_upgrade_win_append_char(out, cap, len, *s)) return false;
+        if (!ns_win_append_char(out, cap, len, *s)) return false;
     }
     return true;
 }
 
-static ns_bool ns_upgrade_win_append_arg(char *out, size_t cap, size_t *len, const char *arg) {
-    if (!ns_upgrade_win_append_char(out, cap, len, '"')) return false;
+static ns_bool ns_win_append_arg(char *out, size_t cap, size_t *len, const char *arg) {
+    if (!ns_win_append_char(out, cap, len, '"')) return false;
     size_t bs = 0;
     for (const char *p = arg; *p; p++) {
         if (*p == '\\') {
             bs++;
         } else if (*p == '"') {
             for (size_t i = 0; i < bs * 2 + 1; i++) {
-                if (!ns_upgrade_win_append_char(out, cap, len, '\\')) return false;
+                if (!ns_win_append_char(out, cap, len, '\\')) return false;
             }
-            if (!ns_upgrade_win_append_char(out, cap, len, '"')) return false;
+            if (!ns_win_append_char(out, cap, len, '"')) return false;
             bs = 0;
         } else {
             for (size_t i = 0; i < bs; i++) {
-                if (!ns_upgrade_win_append_char(out, cap, len, '\\')) return false;
+                if (!ns_win_append_char(out, cap, len, '\\')) return false;
             }
-            if (!ns_upgrade_win_append_char(out, cap, len, *p)) return false;
+            if (!ns_win_append_char(out, cap, len, *p)) return false;
             bs = 0;
         }
     }
     for (size_t i = 0; i < bs * 2; i++) {
-        if (!ns_upgrade_win_append_char(out, cap, len, '\\')) return false;
+        if (!ns_win_append_char(out, cap, len, '\\')) return false;
     }
-    return ns_upgrade_win_append_char(out, cap, len, '"');
+    return ns_win_append_char(out, cap, len, '"');
+}
+
+// Run an already resolved program without cmd.exe interpreting paths or
+// expanding environment variables. Preserve redirected test and tool output.
+static i32 ns_win_run_program(const wchar_t *exe, char *const args[]) {
+    char line[32768];
+    size_t len = 0;
+    for (int i = 0; args[i]; ++i) {
+        if (i && !ns_win_append_char(line, sizeof(line), &len, ' ')) return 1;
+        if (!ns_win_append_arg(line, sizeof(line), &len, args[i])) return 1;
+    }
+    wchar_t command[32768];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, line, -1, command, 32768)) return 1;
+    STARTUPINFOW si = {0};
+    PROCESS_INFORMATION pi = {0};
+    si.cb = sizeof(si);
+    fflush(NULL);
+    if (!CreateProcessW(exe, command, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) return 1;
+    CloseHandle(pi.hThread);
+    DWORD status = 1;
+    if (WaitForSingleObject(pi.hProcess, INFINITE) == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &status);
+    CloseHandle(pi.hProcess);
+    return status == 0 ? 0 : 1;
 }
 
 static i32 ns_upgrade_win_run(char *cmdline, ns_bool quiet, ns_upgrade_meter *meter) {
@@ -6783,13 +6814,13 @@ static i32 ns_upgrade_win_run(char *cmdline, ns_bool quiet, ns_upgrade_meter *me
 static ns_bool ns_upgrade_fetch(const char *url, const char *dest, ns_upgrade_meter *meter) {
     char cmd[32768] = {0};
     size_t len = 0;
-    if (ns_upgrade_win_append_str(cmd, sizeof(cmd), &len, "curl.exe -fsSL --ssl-no-revoke --retry 3 ") &&
-        (!meter || (ns_upgrade_win_append_str(cmd, sizeof(cmd), &len, "-D ") &&
-                    ns_upgrade_win_append_arg(cmd, sizeof(cmd), &len, meter->headers) &&
-                    ns_upgrade_win_append_str(cmd, sizeof(cmd), &len, " "))) &&
-        ns_upgrade_win_append_arg(cmd, sizeof(cmd), &len, url) &&
-        ns_upgrade_win_append_str(cmd, sizeof(cmd), &len, " -o ") &&
-        ns_upgrade_win_append_arg(cmd, sizeof(cmd), &len, dest)) {
+    if (ns_win_append_str(cmd, sizeof(cmd), &len, "curl.exe -fsSL --ssl-no-revoke --retry 3 ") &&
+        (!meter || (ns_win_append_str(cmd, sizeof(cmd), &len, "-D ") &&
+                    ns_win_append_arg(cmd, sizeof(cmd), &len, meter->headers) &&
+                    ns_win_append_str(cmd, sizeof(cmd), &len, " "))) &&
+        ns_win_append_arg(cmd, sizeof(cmd), &len, url) &&
+        ns_win_append_str(cmd, sizeof(cmd), &len, " -o ") &&
+        ns_win_append_arg(cmd, sizeof(cmd), &len, dest)) {
         if (ns_upgrade_win_run(cmd, true, meter) == 0) return true;
     }
     if (meter) meter->headers = NULL;
@@ -7342,8 +7373,8 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
         char cleanup_cmd[4096];
         size_t clen = 0;
         cleanup_cmd[0] = '\0';
-        if (ns_upgrade_win_append_str(cleanup_cmd, sizeof(cleanup_cmd), &clen, "cmd.exe /c ping -n 2 127.0.0.1 >nul & rmdir /s /q ") &&
-            ns_upgrade_win_append_arg(cleanup_cmd, sizeof(cleanup_cmd), &clen, trash.data)) {
+        if (ns_win_append_str(cleanup_cmd, sizeof(cleanup_cmd), &clen, "cmd.exe /c ping -n 2 127.0.0.1 >nul & rmdir /s /q ") &&
+            ns_win_append_arg(cleanup_cmd, sizeof(cleanup_cmd), &clen, trash.data)) {
             STARTUPINFOA csi;
             PROCESS_INFORMATION cpi;
             ZeroMemory(&csi, sizeof(csi));
@@ -7367,8 +7398,8 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
     char ver_cmd[4096];
     size_t vlen = 0;
     ver_cmd[0] = '\0';
-    ns_bool verified = ns_upgrade_win_append_arg(ver_cmd, sizeof(ver_cmd), &vlen, installed_bin.data) &&
-                       ns_upgrade_win_append_str(ver_cmd, sizeof(ver_cmd), &vlen, " --version") &&
+    ns_bool verified = ns_win_append_arg(ver_cmd, sizeof(ver_cmd), &vlen, installed_bin.data) &&
+                       ns_win_append_str(ver_cmd, sizeof(ver_cmd), &vlen, " --version") &&
                        ns_upgrade_win_run(ver_cmd, true, NULL) == 0;
 #else
     const char *dirs[4] = {"bin", "lib", "ref", "share"};
@@ -7781,7 +7812,17 @@ static void ns_exec_test_entries(ns_str dir, char **names, i32 count) {
     for (i32 i = 0; i < count; i++) {
         ns_str file = ns_path_join(dir, ns_str_cstr(names[i]));
         printf("== %s ==\n", names[i]);
+#if defined(_WIN32)
+        // DLLs retain native window and input state across VM resets. Give
+        // each test a process, as the parallel runner does on other hosts.
+        wchar_t exe[32768];
+        DWORD length = GetModuleFileNameW(NULL, exe, 32768);
+        char *args[] = {"ns.exe", "test", ns_cli_cpu ? "--cpu" : file.data,
+                        ns_cli_cpu ? file.data : NULL, NULL};
+        i32 code = length && length < 32768 ? ns_win_run_program(exe, args) : 1;
+#else
         i32 code = ns_run_test_file(file);
+#endif
         if (code == 0) { passed++; } else { failed++; }
         printf("-- %s: %s --\n", names[i], code == 0 ? "PASS" : "FAIL");
         free(names[i]);
@@ -8211,66 +8252,88 @@ void ns_exec_eval(ns_str filename) {
 // `ns --shader <target> file.ns [-o out] [--entry name] [--shader-bin]`
 // ---------------------------------------------------------------------------
 
-static ns_bool ns_shader_tool_exists(const char *tool) {
-    char probe[256];
-#if defined(NS_WIN)
-    snprintf(probe, sizeof(probe), "where %s >NUL 2>&1", tool);
+// A missing optional tool (-1) is distinct from a compiler diagnostic (1).
+// Pass each filename as one argument on every host. In particular, POSIX
+// single quotes are literal characters to Windows command-line parsers.
+static i32 ns_shader_run_tool(char *const args[]) {
+#if defined(_WIN32)
+    wchar_t paths[32768], tool[64], exe[32768];
+    DWORD size = GetEnvironmentVariableW(L"PATH", paths, 32768);
+    if (!size || size >= 32768 || !MultiByteToWideChar(CP_UTF8, 0, args[0], -1, tool, 64)) return -1;
+    size = SearchPathW(paths, tool, L".exe", 32768, exe, NULL);
+    if (!size || size >= 32768) return -1;
+    return ns_win_run_program(exe, args);
 #else
-    snprintf(probe, sizeof(probe), "command -v %s >/dev/null 2>&1", tool);
+    extern char **environ;
+    pid_t pid;
+    int result = posix_spawnp(&pid, args[0], NULL, NULL, args, environ);
+    if (result) return result == ENOENT ? -1 : 1;
+    int status;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return 1;
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : 1;
 #endif
-    return system(probe) == 0;
 }
 
-// Best-effort shader binary compilation via the platform toolchain. Never turns
-// a successful source emission into a failure: a missing tool only warns.
+// --shader-bin is best effort. Keep the generated source on tool failures.
 static void ns_shader_compile_binary(ns_shader_target target, ns_str src_path, ns_str entry_name, ns_shader_stage stage) {
-    char cmd[2048];
-    ns_str q = ns_shell_quote(src_path);
+    ns_str out = ns_str_null;
+    const char *tool;
+    i32 result;
     switch (target) {
     case NS_SHADER_MSL: {
 #if defined(NS_DARWIN)
-        if (!ns_shader_tool_exists("xcrun")) {
-            ns_warn("shader", "xcrun not found; wrote source only.\n");
-            break;
-        }
-        snprintf(cmd, sizeof(cmd), "xcrun -sdk macosx metal -c %s -o %s.air && xcrun -sdk macosx metallib %s.air -o %s.metallib", q.data, q.data, q.data,
-                 q.data);
-        if (system(cmd) != 0) ns_warn("shader", "metal compile failed for %.*s.\n", src_path.len, src_path.data);
-        else ns_info("shader", "binary %.*s.metallib\n", src_path.len, src_path.data);
+        tool = "xcrun";
+        ns_str air = ns_str_concat(src_path, ns_str_cstr(".air"));
+        out = ns_str_concat(src_path, ns_str_cstr(".metallib"));
+        char *compile[] = {"xcrun", "-sdk", "macosx", "metal", "-c", src_path.data, "-o", air.data, NULL};
+        char *link[] = {"xcrun", "-sdk", "macosx", "metallib", air.data, "-o", out.data, NULL};
+        result = ns_shader_run_tool(compile);
+        if (!result) result = ns_shader_run_tool(link);
+        ns_str_free(air);
+        break;
 #else
         ns_warn("shader", "metallib compilation needs the Apple toolchain; wrote source only.\n");
+        return;
 #endif
-    } break;
+    }
     case NS_SHADER_GLSL_ES:
         ns_warn("shader", "WebGL2 compiles GLSL ES at runtime. Wrote source only.\n");
-        break;
+        return;
     case NS_SHADER_GLSL_VULKAN: {
-        const char *stage_name = stage == NS_SHADER_STAGE_VERTEX ? "vertex" : stage == NS_SHADER_STAGE_COMPUTE ? "compute" : "fragment";
-        if (ns_shader_tool_exists("glslc")) {
-            snprintf(cmd, sizeof(cmd), "glslc -fshader-stage=%s %s -o %s.spv", stage_name, q.data, q.data);
-        } else if (ns_shader_tool_exists("glslangValidator")) {
-            snprintf(cmd, sizeof(cmd), "glslangValidator -V %s -o %s.spv", q.data, q.data);
-        } else {
-            ns_warn("shader", "glslc / glslangValidator not found; wrote source only.\n");
-            break;
+        tool = "glslc / glslangValidator";
+        out = ns_str_concat(src_path, ns_str_cstr(".spv"));
+        char *kind = stage == NS_SHADER_STAGE_VERTEX ? "-fshader-stage=vertex" :
+                     stage == NS_SHADER_STAGE_COMPUTE ? "-fshader-stage=compute" : "-fshader-stage=fragment";
+        char *glslc[] = {"glslc", kind, src_path.data, "-o", out.data, NULL};
+        result = ns_shader_run_tool(glslc);
+        if (result < 0) {
+            char *validator[] = {"glslangValidator", "-V", src_path.data, "-o", out.data, NULL};
+            result = ns_shader_run_tool(validator);
         }
-        if (system(cmd) != 0) ns_warn("shader", "spir-v compile failed for %.*s.\n", src_path.len, src_path.data);
-        else ns_info("shader", "binary %.*s.spv\n", src_path.len, src_path.data);
-    } break;
-    case NS_SHADER_HLSL: {
-        if (!ns_shader_tool_exists("dxc")) {
-            ns_warn("shader", "dxc not found; wrote source only.\n");
-            break;
-        }
-        const char *profile = stage == NS_SHADER_STAGE_VERTEX ? "vs_6_0" : stage == NS_SHADER_STAGE_COMPUTE ? "cs_6_0" : "ps_6_0";
-        snprintf(cmd, sizeof(cmd), "dxc -O3 -T %s -E %.*s %s -Fo %s.%.*s.dxil", profile, entry_name.len, entry_name.data, q.data, q.data, entry_name.len,
-                 entry_name.data);
-        if (system(cmd) != 0) ns_warn("shader", "dxil compile failed for %.*s.\n", src_path.len, src_path.data);
-        else ns_info("shader", "binary %.*s.%.*s.dxil\n", src_path.len, src_path.data, entry_name.len, entry_name.data);
-    } break;
-    default: break;
+        break;
     }
-    ns_str_free(q);
+    case NS_SHADER_HLSL: {
+        tool = "dxc";
+        char *profile = stage == NS_SHADER_STAGE_VERTEX ? "vs_6_0" : stage == NS_SHADER_STAGE_COMPUTE ? "cs_6_0" : "ps_6_0";
+        ns_str entry = ns_str_slice(entry_name, 0, entry_name.len);
+        ns_str base = ns_str_concat(src_path, ns_str_cstr("."));
+        ns_str suffix = ns_str_concat(entry, ns_str_cstr(".dxil"));
+        out = ns_str_concat(base, suffix);
+        char *dxc[] = {"dxc", "-O3", "-T", profile, "-E", entry.data, src_path.data, "-Fo", out.data, NULL};
+        result = ns_shader_run_tool(dxc);
+        ns_str_free(suffix);
+        ns_str_free(base);
+        ns_str_free(entry);
+        break;
+    }
+    default: return;
+    }
+    if (result < 0) ns_warn("shader", "%s not found; wrote source only.\n", tool);
+    else if (result != 0) ns_warn("shader", "%s compile failed for %.*s.\n", tool, src_path.len, src_path.data);
+    else ns_info("shader", "binary %.*s\n", out.len, out.data);
+    ns_str_free(out);
 }
 
 static void ns_shader_emit_output(ns_str output, ns_str suffix, ns_str src, ns_bool bin, ns_shader_target target, ns_str entry_name, ns_shader_stage stage) {

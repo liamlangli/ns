@@ -40,7 +40,7 @@ fn read_file(path: str) [u8] {
     return data
 }
 
-fn test_nsc(nsc: str) {
+fn test_nsc(ns: str, nsc: str) {
     run_ns(nsc, "build\n.\n-o\n独立 probe.nsc", 0)
     let image = read_file("独立 probe.nsc")
     assert image.len > 40 && image[0] == 78 && image[1] == 83 && image[2] == 67
@@ -50,15 +50,21 @@ fn test_nsc(nsc: str) {
     run_ns(nsc, "run\nargs.ns\n--\n中文 参数", 0)
     run_ns(nsc, "build\nmissing-source.ns", 1)
     assert os_make_dirs("test") == 1
-    assert os_write_file_atomic("test/first_test.ns", "fn main() { assert true }\n") == 1
-    assert os_write_file_atomic("test/second_test.ns", "fn main() i32 { return 0 }\n") == 1
+    // A DLL's scan results must not leak from one suite into the next.
+    let first = "use os\nfn main() { assert os_dir_scan(\"test\") == 2 }\n"
+    let second = "use os\nfn main() i32 {\n    assert os_entry_path(0) == \"\"\n    return 0\n}\n"
+    assert os_write_file_atomic("test/first_test.ns", first) == 1
+    assert os_write_file_atomic("test/second_test.ns", second) == 1
     assert os_dir_scan("./test") == 2
     assert os_entry_path(0) == "./test/first_test.ns"
     assert os_dir_scan(".\\test") == 2
     assert os_entry_path(0) == ".\\test\\first_test.ns"
     run_ns(nsc, "test\n.", 0)
+    run_ns(ns, "test\n.", 0)
+    run_ns(ns, "test\n--cpu\n.", 0)
     assert os_write_file_atomic("test/second_test.ns", "fn main() i32 { return 9 }\n") == 1
     run_ns(nsc, "test\n.", 1)
+    run_ns(ns, "test\n.", 1)
 }
 
 fn wait_for_change() bool {
@@ -115,7 +121,7 @@ fn main() {
     os_make_dirs("src")
     assert os_write_file_atomic("ns.mod", "name = \"probe\"\ntype = \"cli\"\ntarget = \"exec\"\nsource = \"src\"\nentry = \"main.ns\"\n") == 1
     assert os_write_file_atomic("src/main.ns", "use std\ntype unary = (i32) -> i32\nlet greeting = \"native probe\"\nfn twice(x: i32) i32 {\n    return x * 2\n}\nfn main() i32 {\n    let f: unary = twice\n    let a = [i32](4)\n    a[1] = f(21)\n    assert a[1] == 42\n    assert 1.25 * 2.0 == 2.5\n    print(greeting)\n    return 37\n}\n") == 1
-    test_nsc(sdk + "/bin/nsc.exe")
+    test_nsc(ns, sdk + "/bin/nsc.exe")
     run_ns(ns, "--version", 0)
     run_ns(ns, "--help", 0)
     run_ns(ns, "check\n--target\nnative", 0)

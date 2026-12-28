@@ -13,7 +13,16 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/nsc-hlsl-test.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 cd "$tmp"
-mkdir native nsc
+native="Lens's shaders & 输出"
+mkdir "$native" nsc
+if [ "${NS_HLSL_WINE:-0}" = 1 ]; then
+    # Exercise ns.exe's DXC discovery and Windows argument handling too.
+    sdk="${MSVC_ROOT:-/opt/msvc}/Windows Kits/10/bin"
+    dxc=${DXC:-$(find "$sdk" -path '*/x64/dxc.exe' | sort | tail -n 1)}
+    test -s "$dxc" || { echo 'Missing Windows SDK DXC' >&2; exit 1; }
+    export WINEPATH="$(winepath -w "$(dirname "$dxc")")${WINEPATH:+;$WINEPATH}"
+    export WINEDLLOVERRIDES=dxcompiler,dxil=n
+fi
 cp "$root/nsc/ns.mod" "$root"/nsc/*.ns nsc/
 run_host "$nsc" shaders nsc --cpu --hlsl -o standalone
 set -- standalone/cs_*.hlsl
@@ -38,10 +47,19 @@ for family in block ncpu shader; do
     } >kernel.ns
     for entry in $entries; do
         file="$entry.hlsl"
-        run_host "$ns" --shader hlsl --entry "$entry" kernel.ns -o "native/$file"
+        set -- --shader hlsl --entry "$entry"
+        if [ "${NS_HLSL_WINE:-0}" = 1 ]; then set -- "$@" --shader-bin; fi
+        run_host "$ns" "$@" kernel.ns -o "$native/$file"
+        if [ "${NS_HLSL_WINE:-0}" = 1 ]; then
+            binary="$native/$file.$entry.dxil"
+            test -s "$binary" && test "$(head -c 4 "$binary")" = DXBC || {
+                echo "Missing or invalid DXIL from ns --shader-bin for $entry" >&2
+                exit 1
+            }
+        fi
         grep -q '^static const uint4 ns_prog' "standalone/$file"
         normalize "standalone/$file" >expected
-        normalize "native/$file" >actual
+        normalize "$native/$file" >actual
         cmp expected actual || { echo "$entry HLSL mismatch" >&2; exit 1; }
     done
 done
@@ -76,5 +94,5 @@ for sample in 255:x 256:x 300:y 4000:x; do
 done
 echo 'PASS: HLSL branch threshold, multidimensional and table-size fallbacks'
 if [ "${NS_HLSL_WINE:-0}" = 1 ] || [ "${NS_HLSL_TESTS:-0}" = 1 ]; then
-    sh "$root/scripts/check_nsc_hlsl.sh" standalone native
+    sh "$root/scripts/check_nsc_hlsl.sh" standalone "$native"
 fi
