@@ -310,11 +310,14 @@ fn wg_lower_gpu(src: str, t: [i32], first: i32, count: i32, bounds: [i32], texts
     gpu_set_storage_at(SH_BUF_OUT_CODE, bgpu_buf_out_code)
     gpu_set_shader(wg_pipeline)
     gpu_dispatch("nsc WGSL emit", bgpu_pad64(n), 1, 1)
+    let output_size = (capacity * 4) as u64
+    gpu_stage_read(bgpu_buf_sizes, sizes)
+    gpu_stage_read(bgpu_buf_out_code, output_size)
     gpu_wait_idle()
     let lengths = [i32](n)
     let out = [i32](capacity)
-    if !gpu_read(bgpu_buf_sizes, lengths, (n * 4) as u64) { return false }
-    if !gpu_read(bgpu_buf_out_code, out, (capacity * 4) as u64) { return false }
+    if !gpu_read(bgpu_buf_sizes, lengths, sizes) { return false }
+    if !gpu_read(bgpu_buf_out_code, out, output_size) { return false }
     return wg_read_batch(wg_batch { first, count, bounds, texts, t, lengths, out })
 }
 

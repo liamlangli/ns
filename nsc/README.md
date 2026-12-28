@@ -170,6 +170,24 @@ to disable colour. Redirected output keeps plain key/value metrics.
 Set `NS_COLOR=1` to request the coloured summary through a pipe.
 Build sessions and `NSC_TIMINGS=1` keep one record per build.
 
+`nsc build --verify` reads the application sources once and times two
+complete builds in order. The serial CPU reference is the baseline.
+The GPU pass compiles every function on the device, including functions
+that a normal `--gpu` build can assign to CPU workers. Both passes include
+linking the in-memory image. nsc compares function metadata, constants,
+instructions, shader dependencies, emitted shaders and the final bytes
+before publishing one image. The heading includes all verification and
+file I/O. Each **Overall** value covers only its own pass.
+
+**Delta** is GPU time minus CPU time. **Delta %** divides that difference
+by CPU time. Increases are orange and decreases light green. At 10% or
+more in either direction the colours switch to red and green. **GPU/CPU**
+is the ratio of elapsed times, so 0.80x means the GPU pass took 20% less
+time. A zero baseline gives `n/a`. **Setup wait** measures only the part
+of device setup that the frontend could not hide. With `NSC_TIMINGS=1`,
+the same measurements appear as `cpu_*`, `gpu_*`, `delta_*`,
+`delta_*_pct` and `gpu_over_cpu` on the build record.
+
 ## Building without a host compiler
 
 ```sh
@@ -283,6 +301,28 @@ bounded optimizer work. The table fits in 4096 `uint4` constants. Smaller
 kernels, graphics stages, unsupported operations and programs above the
 table limit use ordinary structured HLSL.
 
+The Windows SDK includes an optional `bin/.nsc.exe.dx12` beside the
+compiler. The build uses `ns --shader` and FXC to precompile the index,
+lexer, function compiler and shader analysis kernels. The scan, Metal and WGSL
+emission kernels are loaded only for builds that need them. The compact
+instruction table is uploaded once and reused as a constant buffer.
+The runtime checks the entry point, generated source and payload before
+using a record. Missing or stale records fall back to ordinary shader
+compilation. Driver pipeline caches are local to the adapter and root
+signature. Set `NS_GPU_SHADER_PERF=1` to inspect setup and cache activity.
+
+For ordinary full builds, run the PowerShell benchmark from the project
+directory. Set the paths and target name to match the local installation.
+
+```powershell
+& C:\ns\bin\bench_nsc_windows.ps1 -Target native -Repeats 7
+```
+
+The script reports the first CPU and GPU runs separately. It then
+alternates the starting backend and reports medians of nsc's build times.
+Each process writes a temporary image. The script checks every image
+against the first CPU result and runs `--verify` last.
+
 ### Standalone shader linking
 
 Standalone images can embed all four shader languages. For a named
@@ -294,6 +334,9 @@ directly from `gpu_shader_target()` uses the SDK's shader language, as do
 MSL on macOS, GLSL on Linux and HLSL on Windows. Other variable targets
 get a runtime selector and all four variants.
 They share one dependency analysis across the four backends.
+If all the requested slots use portable shader languages, the standalone
+linker skips Metal emission and keeps the reachable function spans for
+incremental invalidation.
 Use a literal `"gles"` target for WebGL2. This profile is selected explicitly
 and excluded from the four-way runtime selector. `shader_entry` returns
 `main` for both GLSL profiles and the function name otherwise.

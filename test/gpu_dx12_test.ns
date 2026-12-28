@@ -20,10 +20,53 @@ fn check_visits(shader_id: u32, addr: u64, expected: i32) {
     gpu_set_shader(shader_id)
     gpu_set_storage(addr)
     gpu_dispatch("visit once", VISITS, 1, 1)
+    gpu_stage_read(addr, VISIT_BYTES)
     gpu_wait_idle()
+    let part = [i32](3)
+    assert gpu_read(addr + 4ul, part, 12ul)
+    for i in 0 to part.len { assert part[i] == expected }
     let words = [i32](VISITS)
     assert gpu_read(addr, words, VISIT_BYTES)
     for i in 0 to words.len { assert words[i] == expected }
+}
+
+fn check_staged_reads(shader_id: u32, addr: u64) {
+    // Run beyond the small headless descriptor heap in one command list.
+    gpu_set_shader(shader_id)
+    gpu_set_storage(addr)
+    for i in 0 to 64 { gpu_dispatch("visit again", VISITS, 1, 1) }
+    let part = [i32](2)
+    gpu_stage_read(addr + 4ul, 8ul)
+    gpu_commit()
+    assert gpu_read(addr + 4ul, part, 8ul)
+    assert part[0] == 65 && part[1] == 65
+
+    // Later shader stores and CPU uploads must invalidate the staged bytes.
+    gpu_set_shader(shader_id)
+    gpu_set_storage(addr)
+    gpu_dispatch("invalidate", VISITS, 1, 1)
+    gpu_wait_idle()
+    assert gpu_read(addr + 4ul, part, 8ul)
+    assert part[0] == 66 && part[1] == 66
+    gpu_stage_read(addr, VISIT_BYTES)
+    gpu_write(addr, [i32](VISITS), VISIT_BYTES)
+    gpu_wait_idle()
+    assert gpu_read(addr + 4ul, part, 8ul)
+    assert part[0] == 0 && part[1] == 0
+
+    // An empty commit can rotate the frame slot before the staged copy
+    // finishes. Both the source and its readback buffer must stay alive.
+    let other = gpu_malloc(VISIT_BYTES, GPU_MEM_DEVICE, "short-lived")
+    assert other != 0ul
+    gpu_write(other, [i32](VISITS), VISIT_BYTES)
+    gpu_set_shader(shader_id)
+    gpu_set_storage(other)
+    gpu_dispatch("last use", VISITS, 1, 1)
+    gpu_stage_read(other, VISIT_BYTES)
+    gpu_commit()
+    gpu_commit()
+    gpu_free(other)
+    gpu_wait_idle()
 }
 
 fn main() {
@@ -42,12 +85,13 @@ fn main() {
     assert addr != 0ul && shader_id != 0u
     gpu_write(addr, [i32](VISITS), VISIT_BYTES)
     check_visits(shader_id, addr, 1)
+    check_staged_reads(shader_id, addr)
     let v = view_create("DX12 compute", 64, 64)
     assert gpu_request_device(v)
     assert gpu_request_default_device()
     gpu_screen_pass_begin("clear", 0.0, 0.0, 0.0, 1.0)
     gpu_pass_end()
-    check_visits(shader_id, addr, 2)
+    check_visits(shader_id, addr, 1)
     gpu_shader_destroy(shader_id)
     gpu_free(addr)
     gpu_destroy_device()

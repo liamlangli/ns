@@ -5598,10 +5598,15 @@ static ns_str ns_project_current_executable(void) {
 #if defined(NS_DARWIN)
     return ns_build_darwin_current_executable();
 #elif defined(_WIN32)
-    char buf[4096];
-    DWORD len = GetModuleFileNameA(ns_null, buf, (DWORD)sizeof(buf));
-    if (len == 0 || len >= sizeof(buf)) return ns_str_null;
-    return ns_str_concat(ns_str_range(buf, (i32)len), ns_str_cstr(""));
+    // The host compiler must find its sibling SDK modules even when the
+    // installation directory is outside the active Windows code page.
+    wchar_t path[4096];
+    DWORD len = GetModuleFileNameW(NULL, path, _countof(path));
+    if (!len || len >= _countof(path)) return ns_str_null;
+    char utf8[3 * _countof(path)];
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, path, (int)len, utf8, sizeof(utf8), NULL, NULL);
+    if (!bytes) return ns_str_null;
+    return ns_str_concat(ns_str_range(utf8, bytes), ns_str_cstr(""));
 #else
     char buf[4096];
     ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
@@ -8945,6 +8950,14 @@ static i32 ns_cli_main(i32 argc, i8 **argv) {
     if (argc == 2 && strcmp(argv[1], "--nsc-help") == 0) {
         ns_help(true);
         return 0;
+    }
+    if (argc >= 5 && strcmp(argv[1], "--nsc-host") == 0 && strcmp(argv[4], "--cpu") == 0) {
+        // Hybrid nsc builds pass these paths directly to the child on
+        // Windows. A dash denotes an absent file in the argv protocol.
+        ns_setenv("NS_SHADER_BUNDLE", strcmp(argv[2], "-") ? argv[2] : "");
+        ns_setenv("NS_NCPU_SKIP", strcmp(argv[3], "-") ? argv[3] : "");
+        argc -= 3;
+        argv += 3;
     }
     if (argc >= 4 && strcmp(argv[1], "--nsc-web") == 0) {
         // The project compiler has already linked and checked the Web

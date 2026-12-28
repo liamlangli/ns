@@ -30,6 +30,8 @@ typedef struct {
     ns_type result;
     i32 size, peak, breaks, continues;
     ns_bool entry, unsupported;
+    ns_ast_t *first_stmt;
+    ns_bool reused, retry;
     i32 pc, ops;
     u32 words[NS_DX_WORDS];
     char cases[NS_DX_OPS][96];
@@ -132,7 +134,11 @@ static void ns_dx_move(ns_dx_ctx *c, i32 dst, ns_dx_value x) {
     if (dst == x.reg) return;
     i32 n = ns_dx_width(c, x.t);
     if (n == 1) ns_dx_emit(c, "r[d]=y;", dst, 0, x);
-    if (n > 1) ns_dx_emit(c, "[loop] for(int i=0;i<y;++i)r[d+i]=r[a+i];", dst, x.reg, ns_dx_imm((u32)n));
+    if (n > 1) {
+        const char *copy = (n & 1) ? "[loop] for(int i=0;i<y;++i)r[d+i]=r[a+i];"
+                                  : "[loop] for(int i=0;i<y;i+=2){r[d+i]=r[a+i];r[d+i+1]=r[a+i+1];}";
+        ns_dx_emit(c, copy, dst, x.reg, ns_dx_imm((u32)n));
+    }
 }
 
 static i32 ns_dx_reg(ns_dx_ctx *c, ns_dx_value v) {
@@ -164,8 +170,11 @@ static ns_dx_value ns_dx_primary(ns_dx_ctx *c, i32 id, ns_token_t tok) {
         return (ns_dx_value){-1, tok.type == NS_TOKEN_TRUE, ns_type_bool};
     ns_type t = tok.suffix == NS_NUM_SUFFIX_U32 ? ns_type_u32 : ns_type_i32;
     if (tok.type == NS_TOKEN_IDENTIFIER) {
-        for (i32 i = (i32)ns_array_length(c->locals) - 1; i >= 0; --i)
-            if (ns_str_equals(c->locals[i].name, tok.val)) return c->locals[i].v;
+        for (i32 i = (i32)ns_array_length(c->locals) - 1; i >= 0; --i) {
+            if (!ns_str_equals(c->locals[i].name, tok.val)) continue;
+            if (i == 0 && c->reused) c->retry = true;
+            return c->locals[i].v;
+        }
         ns_symbol *s = ns_shader_lit_symbol(e, tok.val);
         if (!s || !ns_dx_scalar(s->val.t)) return ns_dx_skip(c);
         t = s->val.t;
@@ -234,19 +243,20 @@ static ns_dx_value ns_dx_call(ns_dx_ctx *c, ns_ast_t *n, i32 dst) {
     if (i < 0 || n->call_expr.arg_count != (i32)ns_array_length(fn->fn.args) || n->call_expr.arg_count > 64)
         return ns_dx_skip(c);
     ns_dx_function f = c->functions[i];
-    ns_dx_value args[64];
+    // Evaluate each argument into its final slot, then discard that
+    // expression's scratch before the next argument or nested call.
+    i32 base = ns_dx_alloc(c, 2);
     i32 p = n->next;
     for (i32 k = 0; k < n->call_expr.arg_count; k++) {
-        args[k] = ns_dx_cast(c, ns_dx_expr(c, p, -1), fn->fn.args[k].val.t);
+        ns_type t = fn->fn.args[k].val.t;
+        i32 reg = ns_dx_alloc(c, ns_dx_width(c, t));
+        i32 mark = c->size;
+        ns_dx_move(c, reg, ns_dx_cast(c, ns_dx_expr(c, p, reg), t));
+        c->size = mark;
         p = e->ctx->nodes[p].next;
     }
     // A callee saves the caller base and return PC before the parameters.
     // Only its result, starting at the first parameter, survives the call.
-    i32 base = ns_dx_alloc(c, 2);
-    for (i32 k = 0; k < n->call_expr.arg_count; k++) {
-        i32 reg = ns_dx_alloc(c, ns_dx_width(c, args[k].t));
-        ns_dx_move(c, reg, args[k]);
-    }
     c->size = base;
     ns_dx_alloc(c, f.peak);
     ns_dx_emit(c, "r[d]=b; r[d+1]=pc; b=d; pc=y;", base, 0, ns_dx_imm((u32)f.pc));
@@ -428,8 +438,13 @@ static void ns_dx_declare(ns_dx_ctx *c, ns_ast_t *n) {
             x = ns_dx_cast(c, x, t.r);
         }
         c->size = mark;
-        v = ns_dx_out(c, -1, x.t);
-        ns_dx_move(c, v.reg, x);
+        if (n == c->first_stmt && rhs->type == NS_AST_PRIMARY_EXPR && x.reg == 2 && ns_dx_width(c, x.t) > 1) {
+            c->reused = true;
+            v = x;
+        } else {
+            v = ns_dx_out(c, -1, x.t);
+            ns_dx_move(c, v.reg, x);
+        }
     }
     ns_array_push(c->locals, ((ns_dx_local){n->var_def.name.val, v}));
 }
@@ -468,7 +483,7 @@ static void ns_dx_loop(ns_dx_ctx *c, ns_ast_t *n) {
 }
 
 static void ns_dx_return(ns_dx_ctx *c, i32 expr) {
-    if (expr) ns_dx_move(c, 2, ns_dx_cast(c, ns_dx_expr(c, expr, -1), c->result));
+    if (expr) ns_dx_move(c, 2, ns_dx_cast(c, ns_dx_expr(c, expr, 2), c->result));
     ns_dx_emit(c, c->entry ? "return;" : "pc=r[b+1]; b=r[b];", 0, 0, ns_dx_imm(0));
 }
 
@@ -527,7 +542,23 @@ static void ns_dx_function_body(ns_dx_ctx *c, i32 index, ns_bool entry) {
         ns_dx_value p = ns_dx_out(c, -1, s->fn.args[i].val.t);
         ns_array_push(c->locals, ((ns_dx_local){s->fn.args[i].name, p}));
     }
+    // The caller already passed an independent struct. A leading local
+    // copy can live in the parameter/result slots if it is the last use
+    // of the parameter. Re-emit with distinct storage on any later use.
+    ns_ast_t *body = &c->e->ctx->nodes[s->fn.body];
+    c->first_stmt = body->type == NS_AST_COMPOUND_STMT && body->compound_stmt.count
+        ? &c->e->ctx->nodes[body->next] : NULL;
+    c->reused = c->retry = false;
+    i32 size = c->size, peak = c->peak;
     ns_dx_stmt(c, s->fn.body);
+    if (c->retry && !c->unsupported) {
+        c->first_stmt = NULL;
+        c->reused = false;
+        c->pc = start;
+        c->size = size;
+        c->peak = peak;
+        ns_dx_stmt(c, s->fn.body);
+    }
     if (ns_type_is(c->result, NS_TYPE_VOID)) ns_dx_return(c, 0);
     ns_array_push(c->functions, ((ns_dx_function){s, start, c->peak}));
     c->e->ctx = prev;
@@ -539,8 +570,11 @@ static void ns_dx_program(ns_dx_ctx *c, i32 prefix) {
     out->len = prefix;
     ns_dx_function f = c->functions[ns_array_length(c->functions) - 1];
     i32 count = (c->pc + 3) / 4;
-    char line[128];
-    snprintf(line, sizeof(line), "static const uint4 ns_prog[%d]={\n", count);
+    char line[192];
+    // Compact kernels have no uniforms. The SDK packer can move the table
+    // to b0, keeping the driver from optimizing thousands of immediates.
+    snprintf(line, sizeof(line), "#ifdef NS_DX12_PROGRAM\ncbuffer ns_program : register(b0){uint4 ns_prog[%d];};\n"
+                                "#else\nstatic const uint4 ns_prog[%d]={\n", count, count);
     ns_shader_cstr(out, line);
     for (i32 i = 0; i < count; ++i) {
         const u32 *p = &c->words[i * 4];
@@ -548,7 +582,7 @@ static void ns_dx_program(ns_dx_ctx *c, i32 prefix) {
         ns_shader_cstr(out, line);
     }
     // FXC fails internally for early returns inside a switch at entry scope.
-    ns_shader_cstr(out, "};\nuint ns_word(int i){return ns_prog[i>>2][i&3];}\nvoid ns_run(uint3 ns_gid){\n");
+    ns_shader_cstr(out, "};\n#endif\nuint ns_word(int i){return ns_prog[i>>2][i&3];}\nvoid ns_run(uint3 ns_gid){\n");
     snprintf(line, sizeof(line), "int r[%d]; int pc=%d; int b=0;\n", f.peak, f.pc);
     ns_shader_cstr(out, line);
     ns_shader_cstr(out,

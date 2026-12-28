@@ -25,6 +25,11 @@ static ns_bool read_bytes(u32 slot, u64 offset, void *dst, u64 size) {
     return true;
 }
 static void *host_ptr(u32 slot) { return memory[slot]; }
+static int hints;
+static void prepare_read(u32 slot, u64 offset, u64 size) {
+    assert(memory[slot] && offset % GPU_V2_ALLOC_ALIGN == 4 && size == 12);
+    hints++;
+}
 static int draws;
 static void draw_indexed_indirect(u32 indices, u64 start, i32 type, u32 args, u64 offset,
                                   i32 count, i32 stride) {
@@ -36,7 +41,7 @@ static void draw_indexed_indirect(u32 indices, u64 start, i32 type, u32 args, u6
 }
 int main(void) {
     const gpu_v2_ops ops = {.frame_begin = begin, .mem_create = create, .mem_destroy = destroy,
-        .mem_write = write_bytes, .mem_read = read_bytes, .mem_host_ptr = host_ptr,
+        .mem_write = write_bytes, .mem_read = read_bytes, .mem_stage_read = prepare_read, .mem_host_ptr = host_ptr,
         .draw_indexed_indirect = draw_indexed_indirect};
     gpu_v2_set_backend(&ops, 0, 8);
     gpu_addr persistent = gpu_malloc(16, GPU_MEM_DEVICE, "frame acquisition test parameters");
@@ -56,7 +61,12 @@ int main(void) {
         acquired = false;
         gpu_write(persistent, values, sizeof(values));
         assert(acquired);
-        gpu_v2_flush_uploads();
+        gpu_stage_read(0, 12);
+        gpu_stage_read(persistent, 0);
+        gpu_stage_read(persistent + 4, 13);
+        gpu_stage_read(persistent + 4, 12);
+        gpu_stage_read(framed + 4, 12);
+        assert(hints == (frame + 1) * 2);
         float got[4];
         assert(gpu_read(persistent, got, sizeof(got)) && memcmp(values, got, sizeof(got)) == 0);
         gpu_write(commands, values, sizeof(values));

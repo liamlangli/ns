@@ -1594,10 +1594,33 @@ fn tc_is_unsuffixed_num(src: str, toks: [tok], nodes: [node], idx: i32) bool {
     return false
 }
 
-fn tc_check_binary(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i32) i32 {
+// A left-associative chain can be much deeper than a worker's native stack.
+// Check the original tree from the innermost left operand outwards, keeping
+// the same evaluation order, overload lookup and literal adoption per node.
+fn tc_check_binary(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32) i32 {
+    let first = nodes[idx].a
+    let count = 1
+    loop first >= 0 && first < nodes.len && nodes[first].kind == NK_BINARY {
+        first = nodes[first].a
+        count += 1
+    }
+    let ty = tc_check_expr(env, src, toks, nodes, first, -1)
+    if count == 1 { return tc_binary_result(env, src, toks, nodes, idx, ty) }
+    let chain = [i32](count)
+    let current = idx
+    for i in 0 to count {
+        chain[count - i - 1] = current
+        current = nodes[current].a
+    }
+    for i in 0 to count {
+        ty = tc_binary_result(env, src, toks, nodes, chain[i], ty)
+    }
+    return ty
+}
+
+fn tc_binary_result(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32, lty: i32) i32 {
     let nd = nodes[idx]
     let op = node_token_text(src, toks, nodes, idx)
-    let lty = tc_check_expr(env, src, toks, nodes, nd.a, -1)
     let rty = tc_check_expr(env, src, toks, nodes, nd.b, -1)
 
     // Bidirectional numeric literal adoption across binary operands.
@@ -2035,7 +2058,7 @@ fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
     }
 
     if k == NK_BINARY {
-        return tc_check_binary(env, src, toks, nodes, idx, expected_ty)
+        return tc_check_binary(env, src, toks, nodes, idx)
     }
 
     if k == NK_ASSIGN {

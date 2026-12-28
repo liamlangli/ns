@@ -160,11 +160,14 @@ Invoke-Checked 'link.exe' @('/nologo', '/OUT:bin\nsc.exe', '/SUBSYSTEM:CONSOLE',
     "$objDir\ns_tool_launcher.obj", 'msvcrt.lib', 'libvcruntime.lib', 'ucrt.lib', 'kernel32.lib')
 Copy-Item 'bin\nsc.exe' 'bin\ns_cook.exe'
 Invoke-Checked '.\bin\ns.exe' @('build', '--force', '--exe', 'nsc', '-o', 'bin\.nsc.exe')
+Invoke-Checked $python @('scripts\prepare_nsc_dx12.py')
 Invoke-Checked '.\bin\ns.exe' @('build', '--force', '--exe', 'nscode\ns_cook', '-o', 'bin\.ns_cook.exe')
 
 if (Test-Path $installRoot) { Remove-Item -Recurse -Force $installRoot }
 New-Item -ItemType Directory -Force -Path "$installRoot\bin", "$installRoot\lib\win64", "$installRoot\ref", "$installRoot\share\nsc", "$installRoot\share\nscode\ns_cook", "$installRoot\share\licenses\zlib" | Out-Null
 Copy-Item 'bin\ns.exe', 'bin\nsc.exe', 'bin\.nsc.exe', 'bin\ns_cook.exe', 'bin\.ns_cook.exe' "$installRoot\bin\"
+if (Test-Path 'bin\.nsc.exe.dx12') { Copy-Item 'bin\.nsc.exe.dx12' "$installRoot\bin\" }
+Copy-Item 'scripts\bench_nsc_windows.ps1' "$installRoot\bin\"
 Copy-Item -Recurse 'nscode\ns_cook\ns.mod', 'nscode\ns_cook\src' "$installRoot\share\nscode\ns_cook\"
 Copy-Item 'nsc\ns.mod', 'nsc\*.ns' "$installRoot\share\nsc\"
 $nscCmd = (Get-Content -Raw 'scripts\nsc_launcher.cmd') -replace "`r?`n", "`r`n"

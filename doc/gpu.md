@@ -166,8 +166,9 @@ void     gpu_free(gpu_addr addr);
 // the frame ring and GPU_MEM_FRAMES memcpy the current in-flight copy;
 // a persistent single-copy buffer stages the dirty range in the ring and
 // GPU-copies it, so in-flight readers keep the previous contents.
-// gpu_read needs GPU_CAP_READBACK and does not wait for GPU work - see below.
+// gpu_read needs GPU_CAP_READBACK. Synchronize GPU writes before reading.
 void     gpu_write(gpu_addr dst, const void *src, u64 size);
+void     gpu_stage_read(gpu_addr src, u64 size);
 ns_bool  gpu_read(gpu_addr src, void *dst, u64 size);
 ```
 
@@ -201,10 +202,13 @@ whichever flag they were made with - it is a plain memcpy out of the same bytes
 the shaders read, not a pipeline drain, so reading a handful of words back to
 patch them is cheap enough to do while a frame is being built.
 
-What it does not do is wait. A read is not ordered against GPU work already
-submitted, so reading a buffer a dispatch has just written can return the bytes
-that were there before it. Read something a dispatch produced only once that
-work has completed - a later frame, not the one that queued it.
+Synchronize GPU writes before reading them. For compute results, call
+`gpu_wait_idle()` or read after the producing frame has completed.
+`gpu_stage_read(src, size)` is an optional hint after the last dispatch
+and before submission. DirectX 12 records the copy into a reusable readback
+buffer in the same command list. A later `gpu_read` can consume any subrange.
+Another write invalidates the hint. Other backends can ignore it. The hint
+retains no host pointer and leaves synchronization to the caller.
 
 ```c
 // Host pointer of a SHARED allocation. NULL unless GPU_CAP_RAW_POINTERS.

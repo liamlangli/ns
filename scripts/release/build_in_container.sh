@@ -23,6 +23,7 @@ linux)
 windows)
     NS_HOME=/work/home NS_VERSION="${NS_VERSION:-}" sh /work/src/scripts/build_windows_msvc.sh
     root=/work/home/.ns
+    test -s "$root/bin/.nsc.exe.dx12"
     # Smoke test the result the way a user would start it, with zero MSYS2/LLVM/MinGW DLLs.
     export WINEPATH=
     # Wine maps wide paths through the Unix locale. POSIX hides non-ASCII names.
@@ -33,7 +34,10 @@ windows)
     wineserver -p=30 >/dev/null 2>&1 || true
     # Minimal Wine prefixes can lack the WIC factory registration.
     wine regsvr32 /s windowscodecs.dll
-    wine "$root/bin/ns.exe" run /work/src/test/ns_windows_native_test.ns "$root"
+    # Exercise SDK lookup and linking outside the active ANSI code page.
+    portable="$smoke_tmp/独立 SDK"
+    cp -R "$root" "$portable"
+    wine "$portable/bin/ns.exe" run /work/src/test/ns_windows_native_test.ns "$portable"
     wine "$ns" test /work/src/nscode/ns_cook
     (cd /work/src && wine "$ns" run test/io_image_test.ns)
     nsc="$root/bin/nsc.exe"

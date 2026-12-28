@@ -81,6 +81,13 @@ struct shader_analysis {
     reference: [i32]
 }
 
+// A portable shader slot needs dependency rows. Only a Metal slot or an
+// explicit bundle consumer needs the scan, MSL emission and serialization.
+struct shader_outputs {
+    metal: bool,
+    analysis: [shader_analysis]
+}
+
 struct shader_compile_result {
     ok: bool,
     parity_ok: bool,
@@ -378,13 +385,32 @@ fn sbnd_unpack_words_into(dst: [u8], dst_base: i32, words: [i32], word_count: i3
     }
 }
 
+fn sbnd_compare_rows(fn_count: i32, cpu_ana: [i32], ana_buf: [i32]) bool {
+    if cpu_ana.len != ana_buf.len || cpu_ana.len < fn_count * SH_ANA_STRIDE { return false }
+    for fid in 0 to fn_count {
+        let cb = fid * SH_ANA_STRIDE
+        if cpu_ana[cb + SH_ANA_STATUS] != 0 {
+            for w in 0 to SH_ANA_CALLEE_N + 1 {
+                if ana_buf[cb + w] != cpu_ana[cb + w] { return false }
+            }
+            let ccn = cpu_ana[cb + SH_ANA_CALLEE_N]
+            for ck in 0 to ccn {
+                if ana_buf[cb + SH_ANA_CALLEES + ck] != cpu_ana[cb + SH_ANA_CALLEES + ck] {
+                    return false
+                }
+            }
+        }
+    }
+    return true
+}
+
 // Main shader compilation driver: runs GPU (or CPU, or GPU+CPU parity verify)
 // and produces the self-contained "NSSHDR\0\x02" deduplicated slice-pool bundle.
 fn sbnd_compile_indexed(sm: shader_module, use_gpu: bool, verify: bool, src_already_on_gpu: bool) shader_compile_result {
-    return sbnd_compile_graph(sm, use_gpu, verify, src_already_on_gpu, [shader_analysis](0))
+    return sbnd_compile_graph(sm, use_gpu, verify, src_already_on_gpu, shader_outputs { true, [shader_analysis](0) })
 }
 
-fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_already_on_gpu: bool, saved: [shader_analysis]) shader_compile_result {
+fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_already_on_gpu: bool, outputs: shader_outputs) shader_compile_result {
     let t_start = os_time_us()
     if sm.entry_count <= 0 {
         let empty = [u8](SBND_HDR_BYTES)
@@ -422,25 +448,12 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
         if verify {
             cpu_ana = [i32](ana_words)
             scpu_analyze_reachable(sm.src_words, sm.fn_buf, sm.const_table, sm.src_len, sm.entry_fn_ids, sm.entry_count, cpu_ana)
-            for fid in 0 to sm.fn_count {
-                let cb = fid * SH_ANA_STRIDE
-                if cpu_ana[cb + SH_ANA_STATUS] != 0 {
-                    for w in 0 to SH_ANA_CALLEE_N + 1 {
-                        if ana_buf[cb + w] != cpu_ana[cb + w] { parity_ok = false }
-                    }
-                    let ccn = cpu_ana[cb + SH_ANA_CALLEE_N]
-                    for ck in 0 to ccn {
-                        if ana_buf[cb + SH_ANA_CALLEES + ck] != cpu_ana[cb + SH_ANA_CALLEES + ck] {
-                            parity_ok = false
-                        }
-                    }
-                }
-            }
+            parity_ok = sbnd_compare_rows(sm.fn_count, cpu_ana, ana_buf)
         }
     } else {
         scpu_analyze_reachable(sm.src_words, sm.fn_buf, sm.const_table, sm.src_len, sm.entry_fn_ids, sm.entry_count, ana_buf)
     }
-    if saved.len > 0 { saved[0] = shader_analysis { sm, use_gpu, ana_buf, cpu_ana } }
+    if outputs.analysis.len > 0 { outputs.analysis[0] = shader_analysis { sm, use_gpu, ana_buf, cpu_ana } }
     let t_ana1 = os_time_us()
 
     // DAG transitive closure + work-item deduplication
@@ -476,6 +489,23 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
             }
         }
         chain_top = chain_top + clen
+    }
+
+    // Keep helper spans for session invalidation even when the target
+    // only embeds portable text and no Metal bundle will be constructed.
+    let starts = [i32](reach_n)
+    let top = 0
+    for fid in 0 to fcnt {
+        if reach_flag[fid] == 0 { continue }
+        starts[top] = sm.fn_buf[SH_FN_HDR + fid * SH_FN_STRIDE + SH_FN_BOPEN]
+        top = top + 1
+    }
+    let ana_ms = ((t_ana1 - t_ana0) as f64) / 1000.0d
+    if !outputs.metal {
+        let elapsed = ((os_time_us() - t_start) as f64) / 1000.0d
+        return shader_compile_result {
+            true, parity_ok, ecnt, reach_n, 0, 0, 0.0d, ana_ms, 0.0d, 0.0d, elapsed, [u8](0), starts
+        }
     }
 
     // Compute transitive masks for every reachable function (callees always precede callers in each chain)
@@ -924,16 +954,8 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
     }
 
     let t_end = os_time_us()
-    let ana_ms = ((t_ana1 - t_ana0) as f64) / 1000.0d
     let emit_ms = ((t_em1 - t_em0) as f64) / 1000.0d
     let asm_ms = ((t_end - t_em1) as f64) / 1000.0d
-    let starts = [i32](reach_n)
-    let top = 0
-    for fid in 0 to fcnt {
-        if reach_flag[fid] == 0 { continue }
-        starts[top] = sm.fn_buf[SH_FN_HDR + fid * SH_FN_STRIDE + SH_FN_BOPEN]
-        top = top + 1
-    }
     let tot_ms = ((t_end - t_start) as f64) / 1000.0d
     return shader_compile_result {
         true,

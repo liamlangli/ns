@@ -366,6 +366,7 @@ extern u64 gpu_map_file(const char *, const char *);
 extern void gpu_free(u64);
 extern void gpu_write(u64, void *, u64);
 extern ns_bool gpu_read(u64, void *, u64);
+extern void gpu_stage_read(u64, u64);
 extern u64 gpu_frame_alloc(u64, u32);
 extern u32 gpu_texture_create(i32, i32, i32, i32, u32, i32, i32, const char *);
 extern u32 gpu_texture_create_msaa(i32, i32, i32, i32, const char *);
@@ -2912,6 +2913,7 @@ static const ns_embedded_entry ns_embedded_entries[] = {
     { "gpu_shader_graphics_create", (void *)gpu_shader_graphics_create, ns_embedded_sig63, ns_embedded_cpu63 },
     { "gpu_shader_target", (void *)gpu_shader_target, ns_embedded_sig3, ns_embedded_cpu3 },
     { "gpu_signal_after", (void *)gpu_signal_after, ns_embedded_sig64, ns_embedded_cpu64 },
+    { "gpu_stage_read", (void *)gpu_stage_read, ns_embedded_sig64, ns_embedded_cpu64 },
     { "gpu_state_create", (void *)gpu_state_create, ns_embedded_sig65, ns_embedded_cpu65 },
     { "gpu_state_stencil", (void *)gpu_state_stencil, ns_embedded_sig66, ns_embedded_cpu66 },
     { "gpu_storage_slot_count", (void *)gpu_storage_slot_count, ns_embedded_sig26, ns_embedded_cpu26 },

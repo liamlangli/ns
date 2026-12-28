@@ -52,6 +52,10 @@ struct dx_ctx {
     continues: i32,
     result: str,
     entry: bool,
+    first_stmt: i32,
+    first_param: i32,
+    reused: bool,
+    retry: bool,
     unsupported: bool
 }
 
@@ -203,7 +207,9 @@ fn dx_move(c: ref dx_ctx, dst: i32, x: dx_value) void {
     if n == 1 {
         dx_emit(c, "r[d]=y;", dst, 0, x)
     } else if n > 1 {
-        dx_emit(c, "[loop] for(int i=0;i<y;++i)r[d+i]=r[a+i];", dst, x.reg, dx_imm(n))
+        let copy = "[loop] for(int i=0;i<y;++i)r[d+i]=r[a+i];"
+        if n % 2 == 0 { copy = "[loop] for(int i=0;i<y;i+=2){r[d+i]=r[a+i];r[d+i+1]=r[a+i+1];}" }
+        dx_emit(c, copy, dst, x.reg, dx_imm(n))
     }
 }
 
@@ -255,8 +261,8 @@ fn dx_storage(c: ref dx_ctx, name: str, nd: node, dst: i32) dx_value {
     return dx_value { -1, 0, "void" }
 }
 
-// Arguments are evaluated in source order before placing them above the
-// live caller slots. The first two slots save the caller base and PC.
+// Evaluate arguments in source order into their final slots and reuse
+// expression scratch. The first two slots save the caller base and PC.
 // On return the result overlays the parameters, which are dead by then.
 fn dx_call(c: ref dx_ctx, name: str, nd: node, dst: i32) dx_value {
     if name == "shader_global_id_x" {
@@ -288,21 +294,19 @@ fn dx_call(c: ref dx_ctx, name: str, nd: node, dst: i32) dx_value {
     if !has(c.ids, name) { return dx_skip(c) }
     let f = c.funcs[c.ids[name]]
     let param = c.t.nodes[f.node_id].b
-    let args = [dx_value](nd.c)
+    let base = dx_alloc(c, 2)
     let p = nd.b
     for i in 0 to nd.c {
         if param < 0 { return dx_skip(c) }
         let ty = dx_type(c, c.t.nodes[param].b)
         param = c.t.nodes[param].next
-        args[i] = dx_cast(c, dx_expr(c, p, -1), ty)
+        let reg = dx_alloc(c, dx_width(c, ty))
+        let mark = c.size
+        dx_move(c, reg, dx_cast(c, dx_expr(c, p, reg), ty))
+        c.size = mark
         p = c.t.nodes[p].next
     }
     if param >= 0 { return dx_skip(c) }
-    let base = dx_alloc(c, 2)
-    for i in 0 to nd.c {
-        let reg = dx_alloc(c, dx_width(c, args[i].ty))
-        dx_move(c, reg, args[i])
-    }
     c.size = base
     dx_alloc(c, f.peak)
     dx_emit(c, "r[d]=b; r[d+1]=pc; b=d; pc=y;", base, 0, dx_imm(f.start))
@@ -400,7 +404,11 @@ fn dx_expr(c: ref dx_ctx, id: i32, dst: i32) dx_value {
     let k = nd.kind
     let word = dx_name(c, nd.tok)
     if k == NK_IDENT {
-        if has(c.names, word) && c.names[word] > 0 { return c.values[c.names[word]] }
+        if has(c.names, word) && c.names[word] > 0 {
+            let slot = c.names[word]
+            if slot == c.first_param && c.reused { c.retry = true }
+            return c.values[slot]
+        }
         return dx_skip(c)
     }
     if k == NK_INT {
@@ -431,7 +439,8 @@ fn dx_expr(c: ref dx_ctx, id: i32, dst: i32) dx_value {
     return dx_skip(c)
 }
 
-fn dx_declare(c: ref dx_ctx, nd: node, global: bool) void {
+fn dx_declare(c: ref dx_ctx, id: i32, global: bool) void {
+    let nd = c.t.nodes[id]
     let name = dx_name(c, nd.a)
     if nd.b >= 0 && c.t.nodes[nd.b].kind == NK_CONTAINER_CTOR {
         let arr = c.t.nodes[nd.b]
@@ -455,6 +464,11 @@ fn dx_declare(c: ref dx_ctx, nd: node, global: bool) void {
     }
     if global { c.unsupported = true }
     c.size = mark
+    if !global && id == c.first_stmt && c.t.nodes[nd.b].kind == NK_IDENT && x.reg == 2 && dx_width(c, x.ty) > 1 {
+        c.reused = true
+        dx_bind(c, name, x)
+        return
+    }
     let v = dx_out(c, -1, x.ty)
     dx_move(c, v.reg, x)
     dx_bind(c, name, v)
@@ -522,7 +536,7 @@ fn dx_return(c: ref dx_ctx, id: i32) void {
         dx_emit(c, "return;", 0, 0, dx_imm(0))
         return
     }
-    if id >= 0 { dx_move(c, 2, dx_cast(c, dx_expr(c, id, -1), c.result)) }
+    if id >= 0 { dx_move(c, 2, dx_cast(c, dx_expr(c, id, 2), c.result)) }
     dx_emit(c, "pc=r[b+1]; b=r[b];", 0, 0, dx_imm(0))
 }
 
@@ -531,7 +545,7 @@ fn dx_stmt(c: ref dx_ctx, id: i32) void {
     let nd = c.t.nodes[id]
     let k = nd.kind
     if k == NK_LET || k == NK_LIT {
-        dx_declare(c, nd, false)
+        dx_declare(c, id, false)
         return
     }
     let mark = c.size
@@ -581,7 +595,23 @@ fn dx_function(c: ref dx_ctx, id: i32, index: i32, entry: str) void {
         dx_bind(c, dx_name(c, param.a), dx_out(c, -1, dx_type(c, param.b)))
         p = param.next
     }
+    // The first struct parameter is already private to the invocation.
+    // Reuse it for an initial local copy only when the parameter dies here.
+    c.first_stmt = c.t.nodes[nd.d].a
+    c.first_param = top + 1
+    c.reused = false
+    c.retry = false
+    let size = c.size
+    let peak = c.peak
     dx_stmt(c, nd.d)
+    if c.retry && !c.unsupported {
+        c.first_stmt = -1
+        c.reused = false
+        c.pc = start
+        c.size = size
+        c.peak = peak
+        dx_stmt(c, nd.d)
+    }
     if c.result == "void" { dx_return(c, -1) }
     dx_pop(c, top, 0)
     c.ids[name] = index
@@ -605,7 +635,8 @@ fn dx_program(c: ref dx_ctx, name: str) str {
     }
     // FXC fails internally if the switch containing early returns is
     // emitted directly in the entry function. Keep a small wrapper.
-    let code = `static const uint4 ns_prog[{count}]=` + "{\n" + sl_join(parts, count) + "};\n" +
+    let code = "#ifdef NS_DX12_PROGRAM\ncbuffer ns_program : register(b0){" + `uint4 ns_prog[{count}];` + "};\n#else\n" +
+        `static const uint4 ns_prog[{count}]=` + "{\n" + sl_join(parts, count) + "};\n#endif\n" +
         "uint ns_word(int i){return ns_prog[i>>2][i&3];}\n" +
         "void ns_run(uint3 ns_gid){\n" +
         `int r[{f.peak}]; int pc={f.start}; int b=0;\n` +
@@ -645,7 +676,7 @@ fn dx_lower(sm: shader_module, t: sh_tree, name: str) str {
         let id = t.roots[i]
         let nd = t.nodes[id]
         if nd.kind == NK_LIT {
-            dx_declare(c, nd, true)
+            dx_declare(c, id, true)
         } else if nd.kind == NK_FN {
             dx_function(c, id, i, name)
         } else { return "" }
