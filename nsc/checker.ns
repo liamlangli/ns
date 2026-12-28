@@ -1973,7 +1973,9 @@ fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
         let fid = tc_find_fn_overload(name, -1, -1, false)
         if fid >= 0 {
             tc_require(env, fid)
-            return tc_set_node_type(idx, tc_fn_type_from_info_in(env, fid))
+            let ft = tc_fn_type_from_info_in(env, fid)
+            tc_closures[nd.tok] = ft
+            return tc_set_node_type(idx, ft)
         }
         // Bare enum type name is allowed as LHS of `Enum.member`.
         let eid = tc_find_enum(name)

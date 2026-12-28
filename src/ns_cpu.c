@@ -1,5 +1,6 @@
 #include "ns_cpu.h"
 #include "ns_cpu_isa.h"
+#include "ns_file.h"
 
 // Errors come back to the caller without the debug build's print-and-exit
 // (ns_return_error): a host that hot-loads an image has to survive rejecting
@@ -1638,7 +1639,7 @@ ns_return_bool ns_cpu_call(ns_cpu_module *m, const char *name, const i64 *args, 
 
 /* ── files and listing ────────────────────────────────────────────────────── */
 ns_return_bool ns_cpu_image_write(ns_str path, const u8 *data, szt size) {
-    FILE *f = fopen(path.data, "wb");
+    FILE *f = ns_os_fopen(path.data, "wb");
     if (!f) return NS_CPU_ERROR(bool, ns_code_loc_nil, NS_ERR, "cannot open image for writing");
     szt wrote = fwrite(data, 1, size, f);
     ns_bool ok = fclose(f) == 0 && wrote == size;

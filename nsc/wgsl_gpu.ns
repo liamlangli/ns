@@ -12,7 +12,52 @@ use shader_ir
 use shader_kernel
 use shader_bundle
 
-lit WG_RULES = "ddx dpdx\nddy dpdy\nlet var\nlit const\nloop while\nf64 f32\nfloat2 vec2f\nfloat3 vec3f\nfloat4 vec4f\nmat4 mat4x4f\nshader_workgroup_barrier workgroupBarrier\nshader_global_id_x i32(ns_gid.x)\nshader_global_id_y i32(ns_gid.y)\nshader_global_id_z i32(ns_gid.z)\nshader_local_id_x i32(ns_lid.x)\nshader_local_id_y i32(ns_lid.y)\nshader_local_id_z i32(ns_lid.z)\nshader_workgroup_id_x i32(ns_wid.x)\nshader_workgroup_id_y i32(ns_wid.y)\nshader_workgroup_id_z i32(ns_wid.z)\nshader_vertex_id i32(ns_vid)\nshader_instance_id i32(ns_iid)\nshader_discard discard\nf32_bits bitcast<u32>\nf32_from_bits bitcast<f32>\nshader_root_f32 ns_root_f32\nshader_shared_f32 ns_shared_read\nshader_shared_store_f32 ns_shared_write\nshader_sample_texture ns_sample\nshader_sample_texture_lod ns_sample_lod\nshader_sample_texture_nearest ns_nearest\nshader_fetch_texture_mip ns_fetch\nshader_sample_mask ns_mask_sample\nshader_sample_mask_lod ns_mask_lod\nshader_read_texture ns_read\n"
+// Emit both decoder forms after identifier escaping so the feature name
+// and f16 type survive the reserved-word pass.
+lit WG_RULES = "ns_enable_half // ns:shader-f16 enable f16;
+ns_half_native // ns:shader-f16 return vec2f(bitcast<vec2<f16>>(word));
+ns_half_portable return unpack2x16float(word); // ns:portable-f16
+fp4 f32
+ddx dpdx
+ddy dpdy
+let var
+lit const
+loop while
+f64 f32
+float2 vec2f
+float3 vec3f
+float4 vec4f
+mat4 mat4x4f
+shader_workgroup_barrier workgroupBarrier
+shader_global_id_x i32(ns_gid.x)
+shader_global_id_y i32(ns_gid.y)
+shader_global_id_z i32(ns_gid.z)
+shader_local_id_x i32(ns_lid.x)
+shader_local_id_y i32(ns_lid.y)
+shader_local_id_z i32(ns_lid.z)
+shader_workgroup_id_x i32(ns_wid.x)
+shader_workgroup_id_y i32(ns_wid.y)
+shader_workgroup_id_z i32(ns_wid.z)
+shader_vertex_id i32(ns_vid)
+shader_instance_id i32(ns_iid)
+shader_discard discard
+pack_f16x2 pack2x16float
+unpack_f16x2 unpack2x16float
+f32_bits bitcast<u32>
+f32_from_bits bitcast<f32>
+shader_root_f32 ns_root_f32
+shader_shared_f32 ns_shared_read
+shader_shared_store_f32 ns_shared_write
+shader_sample_texture ns_texture_sample
+shader_sample_texture_grad ns_texture_sample_grad
+shader_sample_mask_grad ns_mask_sample_grad
+shader_sample_texture_lod ns_texture_sample_lod
+shader_sample_texture_nearest ns_nearest
+shader_fetch_texture_mip ns_fetch
+shader_sample_mask ns_mask_sample
+shader_sample_mask_lod ns_mask_sample_lod
+shader_read_texture ns_read
+"
 lit WG_BUCKETS = 512
 lit WG_HEADER = 2 + WG_BUCKETS * 4
 
@@ -32,7 +77,7 @@ fn wg_escapes() str {
         "ns_namespace ns_new ns_nil ns_noexcept ns_noexport ns_noinline ns_nointerpolation ns_noperspective ns_null " +
         "ns_nullptr ns_of ns_operator ns_output ns_package ns_packoffset ns_partition ns_pass ns_patch " +
         "ns_pixelfragment ns_precise ns_precision ns_premerge ns_priv ns_protected ns_pub ns_public ns_readonly " +
-        "ns_ref ns_regardless ns_register ns_reinterpret_cast ns_require ns_resource ns_restrict ns_sample ns_self " +
+        "ns_ref ns_regardless ns_register ns_reinterpret_cast ns_require ns_resource ns_restrict ns_texture_sample ns_self " +
         "ns_set ns_shared ns_sizeof ns_smooth ns_snorm ns_static ns_static_assert ns_static_cast ns_std " +
         "ns_subroutine ns_super ns_target ns_template ns_this ns_thread_local ns_throw ns_trait ns_try " +
         "ns_type ns_typedef ns_typeid ns_typename ns_typeof ns_u16 ns_u64 ns_u8 ns_union " +

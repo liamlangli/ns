@@ -108,6 +108,9 @@ $LINK /nologo /OUT:bin/ns.exe /SUBSYSTEM:CONSOLE /STACK:67108864 \
     "$obj_dir/core/"*.obj \
     msvcrt.lib libvcruntime.lib ucrt.lib ws2_32.lib advapi32.lib kernel32.lib user32.lib shell32.lib ole32.lib
 
+# Generate the shader sources with this build of the AST interpreter.
+wine bin/ns.exe run lib/shaders
+
 # Compile feature module sources.
 echo "[MSVC] compiling feature modules"
 $CL /c $COMMON_CFLAGS $LIB_INC /Fo"$obj_dir/lib/" \
@@ -190,6 +193,12 @@ echo "[MSVC] generating bin/win64/imports.txt"
 $PYTHON scripts/win_coff_tools.py gen-imports bin/win64/imports.txt $sdk_lib_dirs -- \
     bin/ns_native_rt.o bin/win64/ns_win_crt.lib bin/lib*.a
 
+# Launch the native compiler directly, preserving its result for CI.
+$CL /c $COMMON_CFLAGS /Fo"$obj_dir/nsc_launcher.obj" scripts/nsc_launcher_win.c
+$LINK /nologo /OUT:bin/nsc.exe /SUBSYSTEM:CONSOLE /NODEFAULTLIB:vcruntime.lib /NODEFAULTLIB:vcruntime_1.lib \
+    "$obj_dir/nsc_launcher.obj" msvcrt.lib libvcruntime.lib ucrt.lib kernel32.lib
+wine bin/ns.exe build --force --exe nsc -o bin/.nsc.exe
+
 # Install SDK tree into $install_root.
 echo "[MSVC] installing SDK into $install_root"
 rm -rf "$install_root"
@@ -199,7 +208,7 @@ mkdir -p "$install_root/bin" "$install_root/lib/win64" "$install_root/ref" \
     "$install_root/share/ns-runtime/ref" "$install_root/share/ns-runtime/feature/src" \
     "$install_root/share/ns-runtime/feature/include" "$install_root/share/licenses/zlib"
 
-cp bin/ns.exe "$install_root/bin/ns.exe"
+cp bin/ns.exe bin/nsc.exe bin/.nsc.exe "$install_root/bin/"
 cp nsc/ns.mod nsc/*.ns "$install_root/share/nsc/"
 sed 's/\r*$/\r/' scripts/nsc_launcher.cmd > "$install_root/bin/nsc.cmd"
 printf '%s\n' "$version" > "$install_root/VERSION"
@@ -231,9 +240,9 @@ cp lib/src/io.c lib/src/io.image.win.c lib/src/net.c lib/src/os.c lib/src/os.win
    lib/src/audio.stub.c lib/src/desktop.win.c \
    "$install_root/share/ns-runtime/feature/src/"
 
-cp lib/include/io.internal.h lib/include/net.h lib/include/os.h \
+cp lib/include/io.internal.h lib/include/net.h lib/include/os.h lib/include/os_regex_win.h \
    lib/include/view.h lib/include/gpu.h lib/include/gpu_const.h \
-   lib/include/compress.h lib/include/audio.h \
+   lib/include/ns_sdk_shaders.generated.h lib/include/compress.h lib/include/audio.h \
    "$install_root/share/ns-runtime/feature/include/"
 
 echo "[MSVC] done -> $install_root"

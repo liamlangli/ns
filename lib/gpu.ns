@@ -49,6 +49,7 @@ lit GPU_TEXTURE_USAGE_RENDER_TARGET = 4
 lit GPU_PRIMITIVE_TRIANGLES = 4
 lit GPU_PRIMITIVE_LINES = 1
 lit GPU_INDEX_NONE = 0
+lit GPU_INDEX_UINT16 = 1
 lit GPU_INDEX_UINT32 = 2
 lit GPU_COMPARE_NEVER = 1
 lit GPU_COMPARE_LESS = 2
@@ -296,10 +297,8 @@ ref fn gpu_set_storage(addr: u64)
 // Bind a GPU-addressed storage buffer by the same zero-based index used by the
 // shader_buffer_* intrinsics. gpu_set_storage is the index-0 convenience form.
 ref fn gpu_set_storage_at(index: i32, addr: u64)
-// Bind up to GPU_TEXTURE_TABLE_SIZE textures for draws whose raw-source
-// shader declares ns_texture_table, so one draw samples a texture per
-// primitive. Pass as many entries as the shader declares; an entry naming no
-// texture binds the first valid one.
+// Low-level ABI for ns_texture_table. Bind the declared count up to
+// GPU_TEXTURE_TABLE_SIZE. An empty entry uses the first valid texture.
 ref fn gpu_set_texture_table(textures: [u32], count: u32)
 // Copy a small argument struct into the frame ring and bind it as the root
 // pointer in one call.
@@ -307,6 +306,9 @@ ref fn gpu_set_root_data(data: [any], size: u64)
 ref fn gpu_draw_vertices(vertex_base: i32, vertex_count: i32, instance_count: i32)
 ref fn gpu_draw_indexed(indices: u64, index_type: i32, index_count: i32, instance_count: i32, base_vertex: i32)
 ref fn gpu_draw_indirect(args: u64, draw_count: i32, stride: i32)
+// Each command holds index_count, instance_count, first_index, base_vertex
+// (signed) and first_instance. A zero stride selects tightly packed records.
+ref fn gpu_draw_indexed_indirect(indices: u64, index_type: i32, args: u64, draw_count: i32, stride: i32)
 // x/y/z are logical invocation extents. A nonpositive extent is a no-op.
 // Backends may round up to whole groups. Guard edge invocations before accessing
 // resources. A kernel using workgroup intrinsics must keep padded lanes active

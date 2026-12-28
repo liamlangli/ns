@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import { gzipSync } from 'node:zlib';
 
 import { loadWasmRuntime } from './ns_wasm_loader.mjs';
 
-const { boot, NSBrowserRuntime } = await loadWasmRuntime();
+const { boot, computeWorkgroupSize, NSBrowserRuntime } = await loadWasmRuntime();
+const ns = process.argv[2] ?? fileURLToPath(new URL('../bin/ns', import.meta.url));
+const fixtures = fileURLToPath(new URL('ns_wasm_runtime_shaders.ns', import.meta.url));
+const stages = ['vs_p', 'fs_low', 'fs_high', 'fs_err', 'fs_array', 'cs_p', 'cs_boot', 'cs_oversized'];
+const wgsl = Object.fromEntries(stages.map(entry => [
+  entry, execFileSync(ns, ['--shader', 'wgsl', '--entry', entry, fixtures], { encoding: 'utf8' }),
+]));
 
 globalThis.GPUBufferUsage = { COPY_SRC: 1, COPY_DST: 2, STORAGE: 4, VERTEX: 8, INDEX: 16, INDIRECT: 32, UNIFORM: 64 };
 globalThis.GPUTextureUsage = { COPY_DST: 1, COPY_SRC: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 };
@@ -327,6 +335,28 @@ assert.equal(runtime.gpu('gpu_malloc', [32n, 0, runtime.writeString('')]), 0n);
 const buffer = runtime.gpu('gpu_malloc', [32n, 0, runtime.writeString('wasm test storage')]);
 assert(buffer > 0n);
 assert.equal(runtime.get(runtime.addressParts(buffer).id, 'buffer').desc.label, 'wasm test storage');
+{
+  const commands = runtime.gpu('gpu_malloc', [48n, 2, runtime.writeString('framed indexed draws')]);
+  const id = runtime.addressParts(commands).id;
+  const calls = [];
+  const previous = runtime.pass;
+  runtime.framedBuffers.get(id).lastSection = 2;
+  runtime.pass = {
+    setIndexBuffer(indices, format, offset) { calls.push([format, offset]); },
+    drawIndexedIndirect(args, offset) {
+      assert.equal(args, runtime.get(id, 'buffer'));
+      calls.push(offset);
+    },
+  };
+  runtime.gpu('gpu_draw_indexed_indirect', [buffer + 4n, 2, commands + 4n, 2, 24]);
+  runtime.gpu('gpu_draw_indexed_indirect', [buffer + 4n, 2, commands + 8n, 2, 0]);
+  runtime.gpu('gpu_draw_indexed_indirect', [buffer + 4n, 2, commands + 8n, 2, 16]);
+  runtime.gpu('gpu_draw_indexed_indirect', [buffer + 4n, 2, commands + 12n, 2, 20]);
+  runtime.gpu('gpu_draw_indexed_indirect', [buffer + 1n, 2, commands, 1, 0]);
+  assert.deepEqual(calls, [['uint32', 4], 516, 540, 520, 540]);
+  runtime.pass = previous;
+  runtime.gpu('gpu_free', [commands]);
+}
 assert.equal(runtime.gpu('gpu_texture_create', [8, 4, 1, 23, 0, 1, 0, runtime.writeString('')]), 0);
 const texture = runtime.gpu('gpu_texture_new_2d', [8, 4, 23, 0, runtime.writeString('wasm test texture')]);
 assert.equal(runtime.gpu('gpu_texture_valid', [texture]), 1);
@@ -362,7 +392,7 @@ const leb = value => {
   return result;
 };
 const bytes = value => [...leb(value.length), ...Buffer.from(value)];
-const shaderPayload = [1, 1, ...leb(7), 1, ...bytes('vs'), ...bytes('@vertex fn vs() {}'), ...leb(16), 1, ...leb(0), ...leb(12)];
+const shaderPayload = [1, 1, ...leb(7), 1, ...bytes('vs_p'), ...bytes(wgsl.vs_p), ...leb(16), 1, ...leb(0), ...leb(12)];
 const sectionName = bytes('ns.shaders');
 const customContent = [...sectionName, ...shaderPayload];
 const shaderModule = new WebAssembly.Module(Uint8Array.from([
@@ -371,19 +401,19 @@ const shaderModule = new WebAssembly.Module(Uint8Array.from([
 ]));
 runtime.loadShaders(shaderModule);
 assert.deepEqual(runtime.shaders.get(7), {
-  id: 7, stage: 1, name: 'vs', wgsl: '@vertex fn vs() {}', stride: 16,
+  id: 7, stage: 1, name: 'vs_p', wgsl: wgsl.vs_p, stride: 16,
   attributes: [{ offset: 0, size: 12 }],
 });
-assert.equal(runtime.readString(runtime.shader('shader_transpile_stage', [7, 0, 0])), '@vertex fn vs() {}');
-assert.equal(runtime.readString(runtime.shader('shader_entry', [7, 0])), 'vs');
+assert.equal(runtime.readString(runtime.shader('shader_transpile_stage', [7, 0, 0])), wgsl.vs_p);
+assert.equal(runtime.readString(runtime.shader('shader_entry', [7, 0])), 'vs_p');
 assert.equal(runtime.shader('shader_vertex_stride', [7]), 16);
 assert.equal(runtime.shader('shader_vertex_attr_count', [7]), 1);
 assert.equal(runtime.shader('shader_vertex_attr_size', [7, 0]), 12);
-const vertexSource = runtime.writeString('@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }');
-const fragmentSource = runtime.writeString('@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }');
-assert(runtime.gpu('gpu_shader_graphics_create', [vertexSource, fragmentSource, runtime.writeString('vs'), runtime.writeString('fs')]) > 0);
+const vertexSource = runtime.writeString(wgsl.vs_p);
+const fragmentSource = runtime.writeString(wgsl.fs_high);
+assert(runtime.gpu('gpu_shader_graphics_create', [vertexSource, fragmentSource, runtime.writeString('vs_p'), runtime.writeString('fs_high')]) > 0);
 
-const reverseShader = runtime.gpu('gpu_shader_graphics_create', [vertexSource, fragmentSource, runtime.writeString('vs'), runtime.writeString('fs')]);
+const reverseShader = runtime.gpu('gpu_shader_graphics_create', [vertexSource, fragmentSource, runtime.writeString('vs_p'), runtime.writeString('fs_high')]);
 const reverseState = runtime.gpu('gpu_state_create', [4, 0, 0, 5, true, 0, 15]);
 runtime.activeDepthFormat = 'depth16unorm';
 assert.equal(runtime.graphicsPipeline(reverseShader, reverseState).desc.depthStencil.depthCompare, 'greater');
@@ -468,31 +498,20 @@ const arrayPassDesc = renderPasses[renderPasses.length - 1];
 assert.deepEqual(arrayPassDesc.depthStencilAttachment.view.viewDesc, { dimension: '2d', baseArrayLayer: 2, arrayLayerCount: 1, baseMipLevel: 0, mipLevelCount: 1 });
 runtime.gpu('gpu_pass_end', []);
 
-const arraySampleFrag = runtime.writeString(`
-  @group(0) @binding(0) var ns_shadow_map: texture_depth_2d_array;
-  @group(0) @binding(1) var ns_shadow_sampler: sampler_comparison;
-  @group(0) @binding(3) var ns_texture_map: texture_2d_array<f32>;
-  @group(0) @binding(4) var ns_texture_sampler: sampler;
-  fn ns_texture_array_sample(coord: vec2<f32>, layer: i32) -> vec4<f32> {
-    return textureSampleLevel(ns_texture_map, ns_texture_sampler, coord, layer, 0.0);
-  }
-  @fragment fn fs() -> @location(0) vec4<f32> {
-    let s = textureSampleCompareLevel(ns_shadow_map, ns_shadow_sampler, vec2<f32>(0.5), 1, 0.5);
-    let c = ns_texture_array_sample(vec2<f32>(0.5), 0);
-    return vec4<f32>(c.rgb * s, 1.0);
-  }
-`);
-const arraySampleShader = runtime.gpu('gpu_shader_graphics_create', [vertexSource, arraySampleFrag, runtime.writeString('vs'), runtime.writeString('fs')]);
+const arraySampleFrag = runtime.writeString(wgsl.fs_array);
+const arraySampleShader = runtime.gpu('gpu_shader_graphics_create', [vertexSource, arraySampleFrag, runtime.writeString('vs_p'), runtime.writeString('fs_array')]);
 assert.equal(runtime.get(arraySampleShader, 'shader').usesShadowMap, true);
 assert.equal(runtime.get(arraySampleShader, 'shader').usesTextureSampler, true);
 
 runtime.gpu('gpu_commit', []);
-const computeSource = runtime.writeString(`
-  @compute @workgroup_size(1) fn other() {}
-  /* /* nested */ // still a block comment */ @workgroup_size(8, 8,) @compute
-  fn cs() {}
-`);
-const computeEntry = runtime.writeString('cs');
+// Test the reflection lexer on incomplete declarations only. No module is
+// created from this input. It covers nested comments and trailing commas.
+const attributes = `@workgroup_size(1) fn other(
+  /* /* nested */ // still a block comment */ @workgroup_size(8, 8,) fn selected(`;
+assert.deepEqual(computeWorkgroupSize(attributes, 'selected'), [8, 8, 1]);
+assert.deepEqual(computeWorkgroupSize(attributes, 'other'), [1, 1, 1]);
+const computeSource = runtime.writeString(wgsl.cs_p);
+const computeEntry = runtime.writeString('cs_p');
 const computeShader = runtime.gpu('gpu_shader_compute_create', [computeSource, computeEntry]);
 runtime.gpu('gpu_set_shader', [computeShader]);
 runtime.gpu('gpu_dispatch', [runtime.writeString('unit test dispatch'), 17, 9, 4]);
@@ -501,11 +520,11 @@ runtime.gpu('gpu_dispatch', [runtime.writeString('empty dispatch'), 0, 9, 4]);
 assert.deepEqual(computeDispatch, [3, 2, 4]);
 // The pass label names the compute pass for frame capture tools.
 assert.equal(computePassLabel, 'unit test dispatch');
-const oversizedStorageSource = runtime.writeString('@group(0) @binding(15) var<storage, read_write> ns_storage_buffer_8: array<i32>;');
+const oversizedStorageSource = runtime.writeString(wgsl.cs_oversized);
 const oldConsoleError = console.error;
 let storageLimitError = '';
 console.error = message => { storageLimitError = String(message); };
-assert.equal(runtime.gpu('gpu_shader_compute_create', [oversizedStorageSource, computeEntry]), 0);
+assert.equal(runtime.gpu('gpu_shader_compute_create', [oversizedStorageSource, runtime.writeString('cs_oversized')]), 0);
 console.error = oldConsoleError;
 assert.match(storageLimitError, /requires 9 storage slots.*supports 8/);
 
@@ -807,11 +826,11 @@ try {
   assert.equal(growRt.view().getInt32(gView + 4, true), 320);
   const gGest = growRt.viewImport('view_gesture', [gView]);
   assert(gGest > 0);
-  const gVs = growRt.writeString('@vertex fn vs_g() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }');
-  const gFs = growRt.writeString('@fragment fn fs_g() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }');
-  const gCs = growRt.writeString('@compute @workgroup_size(4, 1, 1) fn cs_g() {}');
-  assert(growRt.gpu('gpu_shader_graphics_create', [gVs, gFs, growRt.writeString('vs_g'), growRt.writeString('fs_g')]) > 0);
-  assert(growRt.gpu('gpu_shader_compute_create', [gCs, growRt.writeString('cs_g')]) > 0);
+  const gVs = growRt.writeString(wgsl.vs_p);
+  const gFs = growRt.writeString(wgsl.fs_high);
+  const gCs = growRt.writeString(wgsl.cs_p);
+  assert(growRt.gpu('gpu_shader_graphics_create', [gVs, gFs, growRt.writeString('vs_p'), growRt.writeString('fs_high')]) > 0);
+  assert(growRt.gpu('gpu_shader_compute_create', [gCs, growRt.writeString('cs_p')]) > 0);
   assert(growRt.gpu('gpu_texture_create', [4, 4, 1, 23, 1, 1, 0, growRt.writeString('g_tex')]) > 0);
   assert(growRt.gpu('gpu_state_create', [4, 0, 0, 5, true, 0, 15]) > 0);
   const gAllocPtr = growRt.gpu('gpu_memory_alloc', [16]);
@@ -899,11 +918,11 @@ try {
   assert.notEqual(sSt1, sSt3);
 
   // ShaderModule caching
-  const vs1 = pipeRt.writeString('@vertex fn vs_p() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }');
-  const fsLow = pipeRt.writeString('@fragment fn fs_low() -> @location(0) vec4<f32> { return vec4<f32>(0.1); }');
-  const fsHigh = pipeRt.writeString('@fragment fn fs_high() -> @location(0) vec4<f32> { return vec4<f32>(0.9); }');
-  const fsErr = pipeRt.writeString('@fragment fn fs_err() -> @location(0) vec4<f32> { return vec4<f32>(0.5); }');
-  const cs1 = pipeRt.writeString('@compute @workgroup_size(8, 1, 1) fn cs_p() {}');
+  const vs1 = pipeRt.writeString(wgsl.vs_p);
+  const fsLow = pipeRt.writeString(wgsl.fs_low);
+  const fsHigh = pipeRt.writeString(wgsl.fs_high);
+  const fsErr = pipeRt.writeString(wgsl.fs_err);
+  const cs1 = pipeRt.writeString(wgsl.cs_p);
   const shLow = pipeRt.gpu('gpu_shader_graphics_create', [vs1, fsLow, pipeRt.writeString('vs_p'), pipeRt.writeString('fs_low')]);
   const shLowDup = pipeRt.gpu('gpu_shader_graphics_create', [vs1, fsLow, pipeRt.writeString('vs_p'), pipeRt.writeString('fs_low')]);
   const shHigh = pipeRt.gpu('gpu_shader_graphics_create', [vs1, fsHigh, pipeRt.writeString('vs_p'), pipeRt.writeString('fs_high')]);
@@ -1014,7 +1033,7 @@ try {
   const compileBefore = WebAssembly.compile;
   const events = [];
   const progressEvents = [];
-  const csWgsl = '@compute @workgroup_size(4, 1, 1) fn cs_boot() {}';
+  const csWgsl = wgsl.cs_boot;
   const payload = [1, 1, ...leb(1), 3, ...bytes('cs_boot'), ...bytes(csWgsl), ...leb(0), 0];
   const sec = [...bytes('ns.shaders'), ...payload];
   const wasmBytes = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, 0, ...leb(sec.length), ...sec);

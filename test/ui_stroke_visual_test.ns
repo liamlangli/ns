@@ -40,9 +40,11 @@ struct edge_metrics {
     corner_mean: f64
 }
 
-fn read_tex_probe() void {
+fn cs_read_tex_probe() void {
     let x = shader_global_id_x()
     let y = shader_global_id_y()
+    // Vulkan and WebGPU dispatch complete 8x8 groups even for odd DPI extents.
+    if x >= shader_read_texture_width() || y >= shader_read_texture_height() { return }
     let c = shader_read_texture(x, y)
     let w = shader_root_f32(4) as i32
     let r = (c.x * 255.0 + 0.5) as i32
@@ -485,7 +487,7 @@ fn main() {
         return
     }
     let r = ui_renderer_create(v)
-    let probe = gpu_shader_compute(read_tex_probe).resource_id
+    let probe = gpu_shader_compute(cs_read_tex_probe).resource_id
     assert probe != 0u
 
     let scales = [1.0 as f64, 1.25 as f64, 1.5 as f64, 1.75 as f64, 2.0 as f64, 3.0 as f64]

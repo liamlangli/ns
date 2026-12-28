@@ -2,6 +2,7 @@
 #include "ns_fmt.h"
 #include "ns_os.h"
 #include "ns_profile.h"
+#include "ns_file.h"
 
 #ifndef NS_XCLIB
 #include "ns_dl.h"
@@ -69,7 +70,7 @@ ns_return_bool ns_vm_call_std(ns_vm *vm) {
     } else if (ns_str_equals_STR(call->callee->name, "open")) {
         ns_str path = ns_eval_str(vm, vm->symbol_stack[call->arg_offset].val);
         ns_str mode = ns_eval_str(vm, vm->symbol_stack[call->arg_offset + 1].val);
-        u64 fd = (u64)fopen(path.data, mode.data);
+        u64 fd = (u64)ns_os_fopen(path.data, mode.data);
         call->ret = (ns_value){.t = ns_type_u64, .u64 = fd};
     } else if (ns_str_equals_STR(call->callee->name, "write")) {
         // String values carry decoded escape bytes already (literals decode
@@ -78,7 +79,7 @@ ns_return_bool ns_vm_call_std(ns_vm *vm) {
         ns_value data = vm->symbol_stack[call->arg_offset + 1].val;
         ns_str s = ns_eval_str(vm, data);
         FILE *f = (FILE*)ns_eval_number_u64(vm, fd);
-        i32 len = fwrite(s.data, s.len, 1, f);
+        i32 len = f && s.len > 0 ? (i32)fwrite(s.data, (szt)s.len, 1, f) : 0;
         call->ret = (ns_value){.t = ns_type_u64, .u64 = (u64)len};
     } else if (ns_str_equals_STR(call->callee->name, "read")) {
         ns_value fd = vm->symbol_stack[call->arg_offset].val;

@@ -28,7 +28,8 @@ struct nidx_body {
 struct nidx_ranges {
     bodies: [nidx_body],
     literals: [i32],
-    size: i32
+    size: i32,
+    render_calls: [str: i32]
 }
 
 struct ncpu_module {
@@ -86,7 +87,8 @@ fn nidx_shader_host(name: str) i32 {
     if name == "shader_buffer_f32" { return NRT_SH_BUFFER_F32 }
     if name == "shader_buffer_store_f32" { return NRT_SH_BUFFER_STORE_F32 }
     if name == "shader_buffer_atomic_add_i32" { return NRT_SH_BUFFER_ATOMIC_ADD_I32 }
-    if name == "shader_sample_texture" || name == "shader_sample_texture_lod" ||
+    if name == "shader_texture_size" || name == "shader_sample_texture_grad" || name == "shader_sample_mask_grad" ||
+       name == "shader_sample_texture" || name == "shader_sample_texture_lod" ||
        name == "shader_sample_texture_nearest" || name == "shader_fetch_texture_mip" ||
        name == "shader_sample_mask" || name == "shader_sample_mask_lod" { return NRT_SH_UNSUPPORTED }
     return -1
@@ -2474,11 +2476,12 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, device_index: b
         if fn_open[fi] != after_p { bc = sidx_find_brace_end(src, after_p) }
         if bc <= after_p { continue }
 
-        // Skip vs_* / fs_* / ps_* rendering shaders (handled by shader_bundle.ns)
         let stg = SH_STAGE_HELPER
         if !is_ops { stg = sidx_entry_stage(src, ns, raw_name.len) }
         if fp >= sdk_len && stg != SH_STAGE_HELPER { has_shaders = true }
-        if stg == SH_STAGE_VERTEX || stg == SH_STAGE_FRAGMENT { continue }
+        if stg == SH_STAGE_VERTEX || stg == SH_STAGE_FRAGMENT {
+            if !has(ranges.render_calls, raw_name) { continue }
+        }
 
         let sym_name = raw_name
         let noff_store = ns

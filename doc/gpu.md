@@ -185,9 +185,10 @@ land in a copy the GPU is not still using:
 - **Fixed-size CPU buffers rewritten while frames are in flight** (UI
   vertices, actor joints, anything `gpu_write`n from the CPU and read by the
   GPU): `gpu_malloc(..., GPU_MEM_SHARED | GPU_MEM_FRAMES, ...)`. Backing is
-  `size * 3`; writes and binds use the current section, and a frame that
-  does not write keeps binding the last filled copy. The UI renderer is the
-  reference user of this flag.
+  `align_up(size, 256) * 3`. This aligns each section for storage bindings
+  while preserving the requested size and record layout. Writes and binds
+  use the current section. A frame that does not write keeps binding the
+  last filled copy. The UI renderer uses this flag.
 - **Static or GPU-owned data** (voxel volumes, baked shadows): one
   `gpu_malloc`. `gpu_write` of a patch stages those bytes in the ring and
   GPU-copies them — no 3× allocation. Do **not** set `GPU_MEM_FRAMES` on a
@@ -461,10 +462,10 @@ void gpu_set_root_data(const void *data, u64 size);
 void gpu_set_storage(gpu_addr addr);
 void gpu_set_storage_at(i32 index, gpu_addr addr);
 
-// Up to GPU_TEXTURE_TABLE_SIZE (16) textures for a raw-source shader that
-// declares ns_texture_table, so one draw samples a different texture per
-// primitive. Pass as many entries as the shader declares (Metal binds exactly
-// `count`); an entry naming no texture binds the first valid one.
+// Low-level ABI for ns_texture_table, up to GPU_TEXTURE_TABLE_SIZE (16)
+// entries. Bind the declared count. An empty entry uses the first valid
+// texture. The SDK UI binds its atlas and images via the ns_shader root
+// texture slots instead.
 void gpu_set_texture_table(const u32 *textures, u32 count);
 
 void gpu_draw_vertices(i32 vertex_base, i32 vertex_count, i32 instance_count);
@@ -473,17 +474,27 @@ void gpu_draw_indexed(gpu_addr indices, i32 index_type,
 
 // GPU-driven: argument structs read from GPU memory (GPU_CAP_INDIRECT_DRAW).
 void gpu_draw_indirect(gpu_addr args, i32 draw_count, i32 stride);
+void gpu_draw_indexed_indirect(gpu_addr indices, i32 index_type, gpu_addr args,
+                               i32 draw_count, i32 stride);
 void gpu_dispatch(const char *label, i32 x, i32 y, i32 z);
 void gpu_dispatch_indirect(const char *label, gpu_addr args);
 ```
+
+`gpu_draw_indexed_indirect` binds a `GPU_INDEX_UINT16` or `GPU_INDEX_UINT32`
+index buffer and reads five 32-bit words per command from `args`. The words
+are the index count, instance count, first index, signed base vertex and
+first instance. Use zero for the first instance for portable WebGPU draws.
+A stride of zero selects 20 bytes. An explicit stride must be a multiple of
+four and at least 20 bytes. Both addresses may include byte offsets and use
+the current frame's storage. The vertex shader receives the indexed vertex
+through `shader_vertex_id()`.
 
 Compute uses `gpu_set_shader(compute)`, `gpu_set_root*` or storage bindings,
 and a labeled `gpu_dispatch`. The three arguments are logical invocation
 extents, for example `gpu_dispatch("filter image", width, height, 1)`. Any
 nonpositive dimension skips the dispatch. Backends may pad to full workgroups,
 so the kernel must reject out-of-range invocation IDs before accessing its
-resources. Generated WGSL uses `8 × 8 × 1` groups. A raw WGSL entry used with
-direct dispatch must declare literal sizes in its `@workgroup_size` attribute.
+resources. Generated WGSL uses `8 × 8 × 1` groups.
 Browser code that used to divide the extent into workgroups before calling
 `gpu_dispatch` now passes the extent directly. Indirect dispatch arguments
 still contain workgroup counts.
@@ -566,70 +577,50 @@ host inputs and includes upload, dispatch, and a full output copy back to the
 host. Input generation, packing, buffer allocation, and pipeline compilation
 happen before timing.
 
-**Texture table.** The root's first words name the one to three textures a
-shader binds as `ns_texture_map`, `ns_mask_map` or `ns_shadow_map`. A batch
-whose primitives each sample a texture of their own declares
-`ns_texture_table` instead and selects the entry per primitive (a flat
-vertex output), so one draw covers them all:
+**Sampled textures.** The first two root words in the SDK UI select the
+font atlas and the RGBA image. `lib/shaders/src/ui_draw.ns` samples them
+through `shader_sample_texture_grad` and `shader_sample_mask_grad`. Take
+fragment derivatives before branching on a per-primitive value. The four
+fragments of a 2×2 quad can belong to different primitives.
 
-- **Metal:** `array<texture2d<float>, 16> ns_texture_table [[texture(3)]]`,
-  bound at fragment texture slots 3..18 and indexed dynamically.
-- **Vulkan:** `layout(set = 0, binding = 5) uniform sampler2D
-  ns_texture_table[16]` with the linear sampler. GLSL needs a constant index
-  without descriptor indexing, so switch over the slot and index each case
-  with its literal.
-- **DX12:** `Texture2D<float4> ns_texture_table[16] : register(t3)` with
-  `s1` (static linear clamp).
-- **WebGPU:** not yet; the call is accepted and ignored.
+The low-level `gpu_set_texture_table` ABI reserves 16 entries at fragment
+texture slots 3–18 on Metal, descriptor binding 5 on Vulkan and SRVs 3–18 on
+DX12. WebGPU ignores this binding. Use the shared texture and mask intrinsics
+for portable project shaders.
 
-The ui renderer is the reference user. Take fragment derivatives before
-branching on a per-primitive value: the four fragments of a 2x2 quad can
-belong to primitives that take different branches.
+**Compute shaders on DX12.** Pass a typed entry to `gpu_shader_compute`.
+`ns_shader` emits HLSL for DX12 and the corresponding language on the other
+backends. The example below scales a 2D array of floats. Set root words
+0–2 to width, height and scale as `f32`, bind input and output to storage
+slots 0 and 1 and dispatch the width and height with depth 1.
 
-**Hand-written compute shaders on DX12.** `gpu_shader_compute_create` compiles
-source in the active `gpu_shader_target()` language (`"msl"` on Apple, `"glsl"`
-on Vulkan, `"wgsl"` in WebGPU, and `"hlsl"` on DX12 via `D3DCompile` with
-profile `cs_5_1`). Passing WGSL or MSL source on Windows fails compilation.
-Hand-written HLSL compute shaders share the DX12 root signature:
+```ns
+use shader
 
-- **Root constants (`b0`, `b2`):** root CBVs bound to the active `gpu_set_root`
-  / `gpu_set_root_data` block (declare `cbuffer ns_root : register(b2) { ... }`
-  or `b0`). Root words 0, 1, and 2 also select `ns_read_texture`,
-  `ns_write_texture`, and `ns_secondary_write_texture` respectively.
-- **Textures (`t0..t18`, `u1`, `u15`):** `t0` (`ns_read_texture` /
-  `ns_shadow_map`), `t1` (`ns_texture_map`), `t2` (`ns_mask_map`), `t3..t18`
-  (`ns_texture_table[16]`), `u1` (`RWTexture2D` `ns_write_texture`), and `u15`
-  (`RWTexture2D` `ns_secondary_write_texture`).
-- **Storage buffers (`u3..u18`):** `gpu_set_storage_at(slot, ...)` for `slot`
-  0..15 binds as a raw byte-addressed UAV (`RWByteAddressBuffer`) at
-  `register(u3)`..`register(u18)`. Read/write 32-bit words at byte offsets
-  (`index * 4u`) via `.Load(byte_offset)`, `.Store(byte_offset, bits)`, and
-  `.InterlockedAdd(...)`. Name buffers `ns_storage_buffer_<slot>` or declare
-  `: register(u<3 + slot>)` so the backend binds every referenced slot.
-- **Static samplers (`s0..s2`):** `s0` comparison linear clamp, `s1` linear
-  clamp, `s2` nearest clamp.
-- **Threadgroups:** declare `[numthreads(x, y, z)]` on the entry point; the
-  DX12 backend parses it to dispatch `ceil(grid / tg)` groups for
-  `gpu_dispatch`.
-
-Minimal DX12 SM 5.1 compute shader example:
-
-```hlsl
-cbuffer ns_root : register(b2) {
-    float4 params; // params.x = count, params.y = scale
-};
-RWByteAddressBuffer ns_storage_buffer_0 : register(u3);
-RWByteAddressBuffer ns_storage_buffer_1 : register(u4);
-RWTexture2D<float4> ns_write_texture : register(u1);
-
-[numthreads(64, 1, 1)]
-void cs_scale(uint3 tid : SV_DispatchThreadID) {
-    uint count = (uint)params.x;
-    if (tid.x >= count) return;
-    float v = asfloat(ns_storage_buffer_0.Load(tid.x * 4u)) * params.y;
-    ns_storage_buffer_1.Store(tid.x * 4u, asuint(v));
+fn cs_scale() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let width = shader_root_f32(0) as i32
+    let height = shader_root_f32(1) as i32
+    if x >= width || y >= height { return }
+    let i = y * width + x
+    shader_buffer_store_f32(1, i, shader_buffer_f32(0, i) * shader_root_f32(2))
 }
 ```
+
+The DX12 backend compiles generated compute stages with `D3DCompile` and
+the `cs_5_1` profile. The following bindings are useful when inspecting a
+capture.
+
+- `b2` carries the root block. For compute texture operations, words 0–2
+  select the read, write and secondary write textures respectively.
+- `t0` selects the read texture or shadow map. `t1` and `t2` select the
+  sampled texture and mask. `u1` and `u15` hold the two writable textures.
+- `gpu_set_storage_at(slot, ...)` binds byte-addressed storage at `u3`
+  through `u18`. Read-only slot 0 can use the root SRV at `t19`.
+- `s0`, `s1` and `s2` are comparison, linear and nearest clamp samplers.
+- `gpu_dispatch` rounds each grid dimension up to the workgroup size
+  declared by the generated entry.
 
 **Depth state and Metal PSOs.** Metal keeps depth compare and depth write in
 the depth-stencil state, so render states that differ only there share one
@@ -702,19 +693,42 @@ void gpu_wait_before(gpu_addr addr, u64 value);
 
 ## Shader ABI
 
-Shaders are ordinary Nanoscript functions transpiled at build time (AOT-folded
-for native and Wasm builds) or at runtime by the `shader` module (`lib/shader.ns`). Entry points follow stage
-naming (`vs_*`, `fs_*`, `ps_*`, `cs_*`) or explicit stage selection via
-`shader_transpile_stage(f, target, stage)`:
+Write all project and SDK shaders as typed Nanoscript functions. Use `ns_shader`
+through `lib/shader.ns` and `lib/gpu.ns` to generate complete backend modules
+at build time or at runtime. Keep project code free of handwritten backend
+source and string concatenation. Entry points follow stage naming (`vs_*`,
+`fs_*`, `ps_*`, `cs_*`) or explicit stage selection through
+`shader_transpile_stage(f, target, stage)`.
+
+The SDK builds its native UI, focus blur, browser UI, mipmap and WebXR
+stages from `lib/shaders/src/*.ns`. Run `make sdk-shaders` to regenerate
+`lib/include/ns_sdk_shaders.generated.h` and the three
+`lib/wasm/*_shaders.generated.js` modules. The normal SDK build does this
+automatically using the host `ns` interpreter. Edit the typed sources and
+keep generated files out of version control. Run
+`node test/project_shaders_test.mjs` to check for embedded backend code.
+
+`pack_f16x2(value: float2)` packs two binary16 values into a `u32` with
+`x` in the low half. `unpack_f16x2(word: u32)` returns a `float2`. Both
+functions live in `lib/simd.ns` and have CPU and shader implementations.
+
+For WebGPU multisampling, prefix the shared vertex output and fragment input
+struct name with `centroid_` to interpolate floating-point fields inside
+covered samples. Integer fields retain flat interpolation and `position`
+keeps its built-in meaning.
 
 - **Targets:** `"msl"` (Metal), `"glsl"` (Vulkan GLSL 450), `"hlsl"` (DirectX 12
-  SM 5.1), and `"wgsl"` (WebGPU). `shader_transpile_wgsl(source, target)` also
-  transpiles hand-written WGSL compute shaders to the active backend ABI.
+  SM 5.1), and `"wgsl"` (WebGPU). The explicit `"gles"` profile emits GLSL ES
+  3.00 for WebGL2 graphics with a sampled 2D texture. The WebXR fallback
+  and GPU mipmap passes share the same `vs_blit` and `fs_blit` functions.
 - **Builtins & resources:** shaders access stage inputs and bound resources
   through `lib/shader.ns` intrinsics — `shader_vertex_id()`,
   `shader_instance_id()`, `shader_root_f32()` (and typed root readers),
   `shader_buffer_*` for storage buffers, and `shader_sample_texture*` for
-  sampled textures.
+  sampled textures. `shader_texture_size()` returns the base width and height
+  as a `float2`. `shader_sample_texture_grad(uv, dx, dy)` and
+  `shader_sample_mask_grad(uv, dx, dy)` take explicit UV derivatives so a
+  fragment can compute them before entering a non-uniform branch.
 - **Root data:** pass CPU-packed bytes to the active draw/dispatch with
   `gpu_set_root_data(data: [any], size: u64)` or bind a GPU buffer directly with
   `gpu_set_root(addr)`.
@@ -815,9 +829,9 @@ gpu_pass_end()
   default ordering model. Windowed devices present with display sync and three
   swap drawables by default, with up to three command buffers in flight.
 - **DX12 (`lib/src/gpu.dx12.c`).** Compiles HLSL shaders with `D3DCompile`
-  using Shader Model 5.1 profiles (`vs_5_1`, `ps_5_1`, `cs_5_1`) against a
+  using optimization level 3 and Shader Model 5.1 profiles (`vs_5_1`, `ps_5_1`, `cs_5_1`) against a
   fixed root signature (`b0`/`b2` root CBVs, `t0..t18` textures, `u1`/`u15`
-  storage textures, `u3..u18` raw `RWByteAddressBuffer` storage slots, and
+  storage textures, `t19` for read-only storage slot 0, `u3..u18` for raw writable storage slots, and
   `s0..s2` static samplers). Supports graphics, compute, indirect
   draw/dispatch, and a `DXGI_FORMAT_D24_UNORM_S8_UINT` screen depth-stencil
   target. The flip-discard swap chain presents at the display interval with

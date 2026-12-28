@@ -30,37 +30,6 @@ function fail(error) {
   console.error(error);
 }
 
-// NS currently exposes only non-indexed indirect draws. Meadow commands
-// contain the five WebGPU indexed arguments, with the shared strip index
-// buffer in slot 2. Preserve the SDK path for all other shaders.
-function installMeadowDraw(runtime, gpu) {
-  const draw = gpu.gpu_draw_indirect;
-  gpu.gpu_draw_indirect = (address, count, stride) => {
-    const shader = runtime.get(runtime.currentShader, 'shader');
-    if (stride !== 20 || (shader?.vs !== 'vs_grass_near' && shader?.vs !== 'vs_grass_far' && shader?.vs !== 'vs_mobile_grass')) {
-      return draw(address, count, stride);
-    }
-    const args = runtime.addressParts(address);
-    const indices = runtime.addressParts(runtime.currentStorages[2]);
-    const pipeline = runtime.graphicsPipeline();
-    if (!pipeline || !runtime.pass) return;
-    runtime.setGraphicsPipeline(pipeline);
-    runtime.bindShaderResources(runtime.pass, pipeline, shader);
-    const indexBuffer = runtime.get(indices.id, 'buffer');
-    const commands = runtime.get(args.id, 'buffer');
-    if (!indexBuffer || !commands) return;
-    const indexOffset = runtime.frameOffset(indices.id, indices.offset, false);
-    if (runtime.boundIndexBuf !== indexBuffer || runtime.boundIndexOff !== indexOffset || runtime.boundIndexFmt !== 'uint32') {
-      runtime.pass.setIndexBuffer(indexBuffer, 'uint32', indexOffset);
-      runtime.boundIndexBuf = indexBuffer;
-      runtime.boundIndexOff = indexOffset;
-      runtime.boundIndexFmt = 'uint32';
-    }
-    const argsOffset = runtime.frameOffset(args.id, args.offset, false);
-    for (let i = 0; i < count; i++) runtime.pass.drawIndexedIndirect(commands, argsOffset + i * stride);
-  };
-}
-
 // Allow renderable RG11B10F HDR targets (including 4x MSAA on mobile) whenever the
 // adapter supports rg11b10ufloat-renderable, even without texture-formats-tier1.
 function installRG11RenderableSupport(runtime) {
@@ -209,7 +178,6 @@ async function start() {
   runtime.loadShaders(module);
   const imports = runtime.importsFor(module);
   installDirectBitmapUpload(runtime, imports);
-  installMeadowDraw(runtime, imports.gpu);
   const instance = await WebAssembly.instantiate(module, imports);
   runtime.instance = instance;
   runtime.memory = instance.exports.memory;

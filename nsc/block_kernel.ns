@@ -1470,7 +1470,8 @@ fn cs_compile_block() void {
                     // After a value: handle `,`, `)`, or binary operator
                     if ec == 44 || ec == 41 {
                         // Reduce pending ops down to 200 or 201
-                        loop osp > 0 && op_stk[osp - 1] < 200 {
+                        loop osp > 0 {
+                            if op_stk[osp - 1] >= 200 { break }
                             osp = osp - 1
                             let top = op_stk[osp]
                             if top >= 100 {
@@ -1675,7 +1676,8 @@ fn cs_compile_block() void {
                         break
                     }
                     let bp = bk_op_prec(bop)
-                    loop osp > 0 && op_stk[osp - 1] < 200 {
+                    loop osp > 0 {
+                        if op_stk[osp - 1] >= 200 { break }
                         let top = op_stk[osp - 1]
                         if top < 100 && bk_op_prec(top) < bp { break }
                         osp = osp - 1

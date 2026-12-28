@@ -34,7 +34,7 @@ fn cli_flag(opts: ref cli_options, cmd: str, flag: str) bool {
         opts.session = true
         return true
     }
-    if cmd == "shaders" && (flag == "--wgsl" || flag == "--glsl" || flag == "--hlsl") {
+    if cmd == "shaders" && (flag == "--wgsl" || flag == "--glsl" || flag == "--gles" || flag == "--hlsl") {
         if opts.dialect.len > 0 { return false }
         opts.dialect = substr(flag, 2, 4)
         return true
@@ -90,6 +90,7 @@ fn cli_parse(opts: ref cli_options, cmd: str, argc: i32) bool {
     if opts.backend.len == 0 { opts.backend = "--standalone" }
     if opts.mode.len == 0 {
         opts.mode = "gpu"
+        if (cmd == "test" || cmd == "shaders") && prj_gpu_needs_view(os_platform()) { opts.mode = "cpu" }
         if (cmd == "build" || run) && !opts.session && opts.backend == "--standalone" { opts.mode = "auto" }
     }
     return true
@@ -118,7 +119,31 @@ fn cli_argv(args: [str]) [u8] {
     return packed
 }
 
-fn cli_execute(ns_bin: str, cmd: str, image: str, first: i32, argc: i32) i32 {
+// Applications resolve packaged assets from their resource directory.
+// Keep the caller's cwd for command line tools, tests and loose files.
+fn cli_work_dir(input: prj_input, idx: i32) str {
+    if input.test || !input.mf.has_assets { return "" }
+    let t = prj_input_target(input, idx)
+    if t.kind == "app" { return input.mf.root }
+    return ""
+}
+
+// Match the build's default path without embedding a machine-specific
+// source directory in the bytecode or changing cwd for arbitrary images.
+fn cli_image_dir(path: str) str {
+    let root = prj_find_root(path)
+    if root.len == 0 { return "" }
+    let mf = prj_load_manifest(root)
+    let count = mf.target_count
+    if count == 0 { count = 1 }
+    let input = prj_input { mf, 0, count, "", false }
+    for i in 0 to count {
+        if prj_image_path(root, prj_input_target(input, i)) == path { return cli_work_dir(input, i) }
+    }
+    return ""
+}
+
+fn cli_execute(ns_bin: str, cmd: str, image: str, first: i32, argc: i32, dir: str) i32 {
     let prefix = 2
     if first < argc { prefix = 3 }
     let args = [str](prefix + argc - first)
@@ -131,7 +156,17 @@ fn cli_execute(ns_bin: str, cmd: str, image: str, first: i32, argc: i32) i32 {
         for i in 3 to args.len { args[i] = arg_at(first + i - 3) }
     }
     let packed = cli_argv(args)
-    let rc = os_run_foreground(ns_bin, packed, packed.len)
+    let cwd = os_cwd()
+    let exe = ns_bin
+    if dir.len > 0 && dir != cwd {
+        if os_path_kind(exe) == 1 { exe = prj_norm_join(cwd, exe) }
+        if os_chdir(dir) != 1 {
+            print(`nsc {cmd}: cannot enter {dir}\n`)
+            return 1
+        }
+    }
+    let rc = os_run_foreground(exe, packed, packed.len)
+    if dir.len > 0 && dir != cwd { os_chdir(cwd) }
     if rc >= 0 { return rc }
     print(`nsc {cmd}: could not launch {ns_bin}\n`)
     return 1
@@ -146,7 +181,7 @@ fn cli_run(opts: cli_options, cmd: str, argc: i32) i32 {
             print(`nsc {cmd}: --target cannot select an entry in a compiled image\n`)
             return 1
         }
-        return cli_execute(ns_bin, cmd, path, opts.first_arg, argc)
+        return cli_execute(ns_bin, cmd, path, opts.first_arg, argc, cli_image_dir(path))
     }
     if cmd == "test" { return prj_test_project(opts.path, opts.mode, opts.backend == "--standalone") }
     let input = prj_resolve(opts.path, opts.target, cmd)
@@ -157,7 +192,9 @@ fn cli_run(opts: cli_options, cmd: str, argc: i32) i32 {
     let build = prj_build_options { opts.mode, false, opts.backend == "--standalone", false, true, true }
     let rc = prj_build_input(input, image, build)
     prj_build_close(opts.mode)
-    if rc == 0 { rc = cli_execute(ns_bin, cmd, image, opts.first_arg, argc) }
+    if rc == 0 {
+        rc = cli_execute(ns_bin, cmd, image, opts.first_arg, argc, cli_work_dir(input, input.first))
+    }
     os_remove_path(image)
     return rc
 }

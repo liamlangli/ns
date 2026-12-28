@@ -69,7 +69,7 @@ fn dispatch_packed_decode() compute_dispatch {
     assert shader != 0u
     let a = upload_packed_buffer(packed_decode_input(MATMUL_F16), "binary16 decoder edge cases")
     let b = upload_packed_buffer(packed_decode_input(MATMUL_BF16), "bfloat16 decoder edge cases")
-    let decoded = [f32](12)
+    let decoded = [f32](16)
     let out = upload_ml_buffer(decoded, "packed decoder readback")
     gpu_set_shader(shader)
     gpu_set_storage_at(0, a)

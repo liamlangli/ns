@@ -1,0 +1,36 @@
+// GPU module, pipeline and resource reflection fixtures for the browser runtime.
+use shader
+
+struct runtime_vertex {
+    position: float4
+}
+
+fn vs_p() runtime_vertex {
+    return runtime_vertex { float4 { 0.0, 0.0, 0.0, 1.0 } }
+}
+
+fn fs_low(pixel: runtime_vertex) float4 {
+    return float4 { 0.1, 0.1, 0.1, 1.0 }
+}
+
+fn fs_high(pixel: runtime_vertex) float4 {
+    return float4 { 0.9, 0.9, 0.9, 1.0 }
+}
+
+fn fs_err(pixel: runtime_vertex) float4 {
+    return float4 { 0.5, 0.5, 0.5, 1.0 }
+}
+
+fn fs_array(pixel: runtime_vertex) float4 {
+    let shade = shader_sample_shadow_array(float3 { 0.5, 0.5, 0.5 }, 1)
+    let color = shader_sample_texture_array(float2 { 0.5, 0.5 }, 0)
+    return float4 { color.x * shade, color.y * shade, color.z * shade, 1.0 }
+}
+
+fn cs_p() void {}
+
+fn cs_boot() void {}
+
+fn cs_oversized() void {
+    shader_buffer_store_i32(8, 0, 1)
+}

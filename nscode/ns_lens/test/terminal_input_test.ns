@@ -57,12 +57,16 @@ fn key_for_char(c: i32) i32 {
 // Latch one key press and run the handler exactly as a frame would.
 fn type_char(v: ref view, c: i32) {
     let key = key_for_char(c)
+    // cmd uses ^ (Shift+6) to separate the marker in the input line.
+    if c == 94 { key = 54 }
     if key < 0 {
         return
     }
+    if c == 94 { view_on_key_action(v, 340, 0) }
     view_on_key_action(v, key, 0)
     lens_menu_keys(v)
     view_on_key_action(v, key, 1)
+    if c == 94 { view_on_key_action(v, 340, 1) }
     view_input_reset(v)
 }
 
@@ -81,8 +85,10 @@ fn wait_for_marker(marker: str, seconds: f64) bool {
 fn shell_ready(handle: i32) bool {
     // A login shell can flush queued input while loading its startup files.
     // Only its output contains the joined marker.
+    let command = "printf shell; echo ready\r"
+    if os_platform() == OS_PLATFORM_WINDOWS { command = "echo shell^ready\r" }
     for attempt in 0 to 3 {
-        os_pty_write(handle, "printf shell; echo ready\r")
+        assert os_pty_write(handle, command) == command.len
         if wait_for_marker("shellready", 3.0) {
             return true
         }
@@ -94,6 +100,7 @@ fn type_command(v: ref view) {
     // The typed line contains ok and mark separately; only a shell that runs
     // it can produce the contiguous marker.
     let command = "printf ok; echo mark"
+    if os_platform() == OS_PLATFORM_WINDOWS { command = "echo ok^mark" }
     for i in 0 to command.len {
         type_char(v, (command[i] as i32) & 255)
     }

@@ -48,7 +48,7 @@ link() {
     "$gcc" $soflags -Wl,-soname,"${name}.so" "$@" -o "$out/${name}.so"
 }
 
-link io "$obj/io.o" "$obj/io.image.linux.o" -lpng -ljpeg
+link io "$obj/io.o" "$obj/io.image.linux.o" -lpng -ljpeg -lwebp
 link os "$obj/os.o" "$obj/os.linux.o"
 link net "$obj/net.o"
 link http "$obj/http.o" "$out/net.so"

@@ -300,7 +300,7 @@ void ns_help() {
     printf("                    with run, execute on the ns_cpu interpreter instead\n");
     printf("  --debug-session <dir>  run with Lens source-breakpoint protocol\n");
     printf("  --cpu-dis         print the ns_cpu code of a .ns file or .nsc image\n");
-    printf("  --shader <target> transpile shader fns to msl | glsl | hlsl | wgsl source\n");
+    printf("  --shader <target> transpile shader fns to msl | glsl | gles | hlsl | wgsl source\n");
     printf("  --entry <name>    shader entry fn (default: every vs_*/fs_*/ps_*/cs_* fn)\n");
     printf("  --shader-bin      also compile the shader source when the platform\n");
     printf("                    toolchain is installed (xcrun metal / glslc / dxc)\n");
@@ -2932,14 +2932,17 @@ static void ns_wasm_assemble_runtime(ns_str runtime_dir, u32 imports, ns_str dst
     } parts[] = {
         {"abi.js", 0},
         {"view.js", NS_WASM_MOD_VIEW | NS_WASM_MOD_GPU | NS_WASM_MOD_UI},
+        {"xr_shaders.generated.js", NS_WASM_MOD_XR},
         {"xr.js", NS_WASM_MOD_XR},
         {"assets.js", NS_WASM_MOD_OS | NS_WASM_MOD_IO | NS_WASM_MOD_UI | NS_WASM_MOD_AUDIO | NS_WASM_MOD_COMPRESS},
         {"host.js", NS_WASM_MOD_STD | NS_WASM_MOD_WASM | NS_WASM_MOD_OS | NS_WASM_MOD_IO | NS_WASM_MOD_NET | NS_WASM_MOD_COMPRESS},
         {"audio.js", NS_WASM_MOD_AUDIO},
         {"gpu_wgsl.js", NS_WASM_MOD_GPU | NS_WASM_MOD_SHADER},
         {"gpu_pipeline.js", NS_WASM_MOD_GPU | NS_WASM_MOD_SHADER},
+        {"gpu_shaders.generated.js", NS_WASM_MOD_GPU | NS_WASM_MOD_SHADER},
         {"gpu.js", NS_WASM_MOD_GPU | NS_WASM_MOD_SHADER},
         {"ui_canvas.js", NS_WASM_MOD_UI},
+        {"ui_shaders.generated.js", NS_WASM_MOD_UI},
         {"ui_webgpu.js", NS_WASM_MOD_UI},
         {"ui_commands.js", NS_WASM_MOD_UI},
         {"ui_widgets.js", NS_WASM_MOD_UI},
@@ -7749,7 +7752,9 @@ static i32 ns_run_test_file(ns_str filename) {
 
 static ns_bool ns_is_dir(ns_str path) {
 #if defined(_WIN32)
-    DWORD attr = GetFileAttributesA(path.data);
+    wchar_t wide[4096];
+    DWORD attr = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data, -1, wide, 4096) > 0
+        ? GetFileAttributesW(wide) : GetFileAttributesA(path.data);
     if (attr == INVALID_FILE_ATTRIBUTES) return false;
     return (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
 #else
@@ -8236,6 +8241,9 @@ static void ns_shader_compile_binary(ns_shader_target target, ns_str src_path, n
         ns_warn("shader", "metallib compilation needs the Apple toolchain; wrote source only.\n");
 #endif
     } break;
+    case NS_SHADER_GLSL_ES:
+        ns_warn("shader", "WebGL2 compiles GLSL ES at runtime. Wrote source only.\n");
+        break;
     case NS_SHADER_GLSL_VULKAN: {
         const char *stage_name = stage == NS_SHADER_STAGE_VERTEX ? "vertex" : stage == NS_SHADER_STAGE_COMPUTE ? "compute" : "fragment";
         if (ns_shader_tool_exists("glslc")) {
@@ -8255,7 +8263,7 @@ static void ns_shader_compile_binary(ns_shader_target target, ns_str src_path, n
             break;
         }
         const char *profile = stage == NS_SHADER_STAGE_VERTEX ? "vs_6_0" : stage == NS_SHADER_STAGE_COMPUTE ? "cs_6_0" : "ps_6_0";
-        snprintf(cmd, sizeof(cmd), "dxc -T %s -E %.*s %s -Fo %s.%.*s.dxil", profile, entry_name.len, entry_name.data, q.data, q.data, entry_name.len,
+        snprintf(cmd, sizeof(cmd), "dxc -O3 -T %s -E %.*s %s -Fo %s.%.*s.dxil", profile, entry_name.len, entry_name.data, q.data, q.data, entry_name.len,
                  entry_name.data);
         if (system(cmd) != 0) ns_warn("shader", "dxil compile failed for %.*s.\n", src_path.len, src_path.data);
         else ns_info("shader", "binary %.*s.%.*s.dxil\n", src_path.len, src_path.data, entry_name.len, entry_name.data);
@@ -8282,7 +8290,7 @@ void ns_exec_shader(ns_str filename, ns_str target_s, ns_str entry, ns_str outpu
     if (filename.len == 0) ns_exit(1, "shader", "no input file.\n");
     ns_shader_target target = ns_shader_target_from_str(target_s);
     if (target == NS_SHADER_TARGET_UNKNOWN) {
-        ns_exit(1, "shader", "unknown target %.*s (expected msl | glsl | hlsl | wgsl).\n", target_s.len, target_s.data);
+        ns_exit(1, "shader", "unknown target %.*s (expected msl | glsl | gles | hlsl | wgsl).\n", target_s.len, target_s.data);
     }
 
     ns_str source = ns_os_read_file(filename);
@@ -8292,7 +8300,7 @@ void ns_exec_shader(ns_str filename, ns_str target_s, ns_str entry, ns_str outpu
         ns_return_str src = ns_wgsl_transpile(source, target, opts);
         if (ns_return_is_error(src)) ns_return_assert(src);
         ns_shader_stage stage = NS_SHADER_STAGE_COMPUTE;
-        ns_str entry_name = target == NS_SHADER_GLSL_VULKAN ? ns_str_cstr("main") : entry;
+        ns_str entry_name = ns_shader_entry_name(target, entry);
         ns_shader_emit_output(output, ns_str_null, src.r, bin, target, entry_name, stage);
         ns_array_free(src.r.data);
         return;
@@ -8325,8 +8333,8 @@ void ns_exec_shader(ns_str filename, ns_str target_s, ns_str entry, ns_str outpu
         ns_exit(1, "shader", "no shader entry fns found (name them vs_*/fs_*/ps_*/cs_* or pass --entry).\n");
     }
 
-    if (target == NS_SHADER_GLSL_VULKAN) {
-        // Vulkan GLSL is one source per stage
+    if (target == NS_SHADER_GLSL_VULKAN || target == NS_SHADER_GLSL_ES) {
+        // GLSL emits one source per stage.
         for (i32 i = 0, l = (i32)ns_array_length(entries); i < l; ++i) {
             ns_symbol *s = &vm.symbols[entries[i].fn_index];
             ns_return_str src = ns_shader_transpile_program(&vm, &ctx, &entries[i], 1, target);
@@ -8364,7 +8372,9 @@ void ns_exec_repl() {
 
 static void ns_setenv(const char *name, const char *value) {
 #if defined(_WIN32)
-    _putenv_s(name, value);
+    wchar_t key[64], text[32768];
+    if (MultiByteToWideChar(CP_UTF8, 0, name, -1, key, 64) && MultiByteToWideChar(CP_UTF8, 0, value, -1, text, 32768))
+        _wputenv_s(key, text);
 #else
     setenv(name, value, 1);
 #endif
@@ -8823,7 +8833,7 @@ static i32 ns_exec_installed_app(i32 argc, i8 **argv) {
 }
 #endif
 
-i32 main(i32 argc, i8** argv) {
+static i32 ns_cli_main(i32 argc, i8 **argv) {
     if (argc > 1 && strcmp(argv[1], "cook") == 0) {
         ns_configure_vm_runtime_paths(&vm);
         return ns_cook_command(argc - 2, (const char **)(argv + 2));
@@ -8936,3 +8946,27 @@ i32 main(i32 argc, i8** argv) {
     if (option.profile) ns_profile_emit(ns_profile_start_ms, argc, argv);
     return 0;
 }
+
+#if defined(_WIN32) && defined(_MSC_VER)
+// The CRT's narrow argv has already replaced characters outside the
+// process code page. Keep absolute NSCPU image paths and user args UTF-8.
+int wmain(int argc, wchar_t **wide) {
+    i8 **argv = calloc((size_t)argc + 1, sizeof(*argv));
+    if (!argv) return 1;
+    int result = 1;
+    for (int i = 0; i < argc; ++i) {
+        int len = WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, NULL, 0, NULL, NULL);
+        if (!len || !(argv[i] = malloc((size_t)len))) goto done;
+        if (!WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, argv[i], len, NULL, NULL)) goto done;
+    }
+    result = ns_cli_main(argc, argv);
+done:
+    for (int i = 0; i < argc; ++i) free(argv[i]);
+    free(argv);
+    return result;
+}
+#else
+i32 main(i32 argc, i8 **argv) {
+    return ns_cli_main(argc, argv);
+}
+#endif

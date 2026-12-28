@@ -259,10 +259,12 @@ fn scpu_intrinsic_use_bit(key: i32) i32 {
     if key == SH_KEY_ROOT_F32 { return SH_USE_ROOT }
     if key == SH_KEY_SAMPLE_SHADOW { return SH_USE_SHADOW }
     if key == SH_KEY_SAMPLE_SHADOW_ARR { return SH_USE_SHADOW_ARR }
+    if key == SH_KEY_TEX_SIZE || key == SH_KEY_SAMPLE_TEX_GRAD { return SH_USE_TEX_MAP }
     if key == SH_KEY_SAMPLE_TEX || key == SH_KEY_SAMPLE_TEX_LOD || key == SH_KEY_SAMPLE_TEX_NEAR || key == SH_KEY_FETCH_TEX_MIP { return SH_USE_TEX_MAP }
     if key == SH_KEY_SAMPLE_TEX_ARR { return SH_USE_TEX_MAP_ARR }
-    if key == SH_KEY_SAMPLE_MASK || key == SH_KEY_SAMPLE_MASK_LOD { return SH_USE_MASK_MAP }
+    if key == SH_KEY_SAMPLE_MASK || key == SH_KEY_SAMPLE_MASK_LOD || key == SH_KEY_SAMPLE_MASK_GRAD { return SH_USE_MASK_MAP }
     if key == SH_KEY_XFORM_POS || key == SH_KEY_XFORM_NRM || key == SH_KEY_SHADOW_CLIP || key == SH_KEY_SCENE_SEL || key == SH_KEY_SCENE_TEX || key == SH_KEY_SCENE_SHAD { return SH_USE_UNIFORMS }
+    if key == SH_KEY_PACK_F16X2 || key == SH_KEY_UNPACK_F16X2 { return SH_USE_F16_PAIR }
     if key == SH_KEY_FP4_BITS || key == SH_KEY_FP4_FROM_BITS { return SH_USE_PACKED }
     return 0
 }
@@ -542,7 +544,7 @@ fn scpu_put_span(w_in: scpu_writer, src_words: [i32], out_code: [i32], start: i3
         let c = (scpu_byte(src_words, start + 4, total) << 8) | scpu_byte(src_words, start + 5, total)
         let d = 0
         if len == 8 { d = (scpu_byte(src_words, start + 6, total) << 8) | scpu_byte(src_words, start + 7, total) }
-        escape = sh_stage_keyword(a, b, c, d)
+        escape = sh_msl_keyword(a, b, c, d)
     }
     if escape {
         w = scpu_put_b(w, out_code, 110)
@@ -746,6 +748,7 @@ fn scpu_classify_intrinsic(key: i32) i32 {
     if key == SH_KEY_INSTANCE_ID { return SH_D_C_IID }
     if key == SH_KEY_WORKGROUP_BARRIER { return SH_D_C_BARRIER }
     if key == SH_KEY_DISCARD { return SH_D_C_DISCARD }
+    if key == SH_KEY_TEX_SIZE { return SH_D_C_TSIZE }
     if key == SH_KEY_READ_TEX_W { return SH_D_C_RTEXW }
     if key == SH_KEY_READ_TEX_H { return SH_D_C_RTEXH }
     if key == SH_KEY_SCENE_SEL { return SH_D_C_SSEL }
@@ -762,6 +765,8 @@ fn scpu_classify_intrinsic(key: i32) i32 {
     if key == SH_KEY_READ_TEX { return 0 - SH_D_C_TRD }
     if key == SH_KEY_WRITE_TEX { return 0 - SH_D_C_TWR }
     if key == SH_KEY_WRITE_TEX2 { return 0 - SH_D_C_TWR2 }
+    if key == SH_KEY_SAMPLE_TEX_GRAD { return 0 - SH_D_C_TGRAD }
+    if key == SH_KEY_SAMPLE_MASK_GRAD { return 0 - SH_D_C_MGRAD }
     if key == SH_KEY_SAMPLE_TEX { return 0 - SH_D_C_TSMP }
     if key == SH_KEY_SAMPLE_TEX_LOD { return 0 - SH_D_C_TLOD }
     if key == SH_KEY_SAMPLE_TEX_NEAR { return 0 - SH_D_C_TNEAR }
@@ -823,7 +828,9 @@ fn scpu_emit_expr_range(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
     let tok = scpu_tok { SK_TOK_EOF, start_pos, 0, start_pos, 0 }
 
     loop cur < stop_pos || have_tok != 0 {
-        loop cast_sp > 0 && cur == cast_end[cast_sp - 1] {
+        // Legacy HLSL can evaluate both operands of && on an empty stack.
+        loop cast_sp > 0 {
+            if cur != cast_end[cast_sp - 1] { break }
             cast_sp = cast_sp - 1
             let cn = cast_cnt[cast_sp]
             for _ci in 0 to cn { w = scpu_put_b(w, out_code, 41) }

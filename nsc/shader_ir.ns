@@ -5,12 +5,13 @@
 use std
 
 // ---- shader targets & stages (matches include/ns_shader.h) ----------------
-// Exact ASCII pairs for vertex, kernel and fragment. Generated MSL uses the
-// original spelling for stage declarations and escapes source identifiers.
-fn sh_stage_keyword(a: i32, b: i32, c: i32, d: i32) bool {
+// Match the ASCII pairs for vertex, kernel, fragment and saturate. Only
+// escape source names. Stage declarations use their original spelling.
+fn sh_msl_keyword(a: i32, b: i32, c: i32, d: i32) bool {
     return (a == 0x7665 && b == 0x7274 && c == 0x6578 && d == 0) ||
         (a == 0x6b65 && b == 0x726e && c == 0x656c && d == 0) ||
-        (a == 0x6672 && b == 0x6167 && c == 0x6d65 && d == 0x6e74)
+        (a == 0x6672 && b == 0x6167 && c == 0x6d65 && d == 0x6e74) ||
+        (a == 0x7361 && b == 0x7475 && c == 0x7261 && d == 0x7465)
 }
 
 lit SH_TARGET_UNKNOWN = 0
@@ -18,6 +19,7 @@ lit SH_TARGET_MSL = 1
 lit SH_TARGET_GLSL = 2
 lit SH_TARGET_HLSL = 3
 lit SH_TARGET_WGSL = 4
+lit SH_TARGET_GLES = 5
 
 lit SH_STAGE_HELPER = 0
 lit SH_STAGE_VERTEX = 1
@@ -46,6 +48,8 @@ lit SH_USE_TEX_MAP_ARR = 16384
 lit SH_USE_MASK_MAP = 32768
 lit SH_USE_UNIFORMS = 65536
 lit SH_USE_PACKED = 131072
+lit SH_USE_F16_PAIR = 262144
+lit SH_USE_HALF_LOAD = 524288
 lit SH_USE_WORKGROUP_MASK = 30
 
 // ---- GPU buffer slot bindings (compatible with cs_scan_* on slots 1,5,6,7) -
@@ -133,6 +137,9 @@ lit SH_KEY_READ_TEX_H = 442107915
 lit SH_KEY_ROOT_F32 = 264993617
 lit SH_KEY_SAMPLE_SHADOW = 339447820
 lit SH_KEY_SAMPLE_SHADOW_ARR = 448998502
+lit SH_KEY_TEX_SIZE = 322676494
+lit SH_KEY_SAMPLE_TEX_GRAD = 445291742
+lit SH_KEY_SAMPLE_MASK_GRAD = 400040277
 lit SH_KEY_SAMPLE_TEX = 357145519
 lit SH_KEY_SAMPLE_TEX_LOD = 433258161
 lit SH_KEY_SAMPLE_TEX_NEAR = 497636302
@@ -157,6 +164,8 @@ lit SH_KEY_BUF_BF16 = 310084223
 lit SH_KEY_BUF_FP4 = 290889940
 lit SH_KEY_DDX = 50937415
 lit SH_KEY_DDY = 50937416
+lit SH_KEY_PACK_F16X2 = 174025264
+lit SH_KEY_UNPACK_F16X2 = 207117641
 lit SH_KEY_F32_BITS = 148650705
 lit SH_KEY_F32_FROM_BITS = 218485136
 lit SH_KEY_FP4_BITS = 136448652
@@ -168,7 +177,7 @@ lit SH_KEY_TY_FLOAT4 = 108927145
 lit SH_KEY_TY_MAT4 = 69375589
 
 // ---- Substring-deduplicated MSL dictionary & (off << 10) | len descriptors -
-lit SH_MSL_DICT = "texture2d<float, access::write> ns_secondary_write_texture [[texture(15)]]texture2d<float, access::write> ns_write_texture [[texture(1)]]texture2d<float, access::read> ns_read_texture [[texture(0)]]uint3 ns_workgroup_id [[threadgroup_position_in_grid]]constant ns_scene_uniforms& ns_uniforms [[buffer(1)]]uint3 ns_local_id [[thread_position_in_threadgroup]]texture2d_array<float> ns_texture_map [[texture(1)]]depth2d_array<float> ns_shadow_map [[texture(0)]]threadgroup_barrier(mem_flags::mem_threadgroup)uint3 ns_global_id [[thread_position_in_grid]]texture2d<float> ns_texture_map [[texture(2)]]texture2d<float> ns_texture_map [[texture(1)]]depth2d<float> ns_shadow_map [[texture(0)]]texture2d<float> ns_mask_map [[texture(2)]]ns_texture_sample_nearest(ns_texture_map, ns_tex_write(ns_secondary_write_texture, ns_texture_array_sample(ns_texture_map, ns_shadow_array_compare(ns_shadow_map, constant float4* ns_root [[buffer(0)]]threadgroup float ns_shared_f32[256];\nns_texture_sample_lod(ns_texture_map, device atomic_int* ns_storage_buffer_ns_texture_fetch_mip(ns_texture_map, device const int* ns_storage_buffer_ns_buf_atomic_add(ns_storage_buffer_uint ns_instance_id [[instance_id]]ns_texture_sample(ns_texture_map, int(ns_read_texture.get_height())ns_shadow_compare(ns_shadow_map, threadgroup float* ns_shared_f32int(ns_read_texture.get_width())ns_mask_sample_lod(ns_mask_map, ns_buf_ld_f32(ns_storage_buffer_ns_buf_ld_i32(ns_storage_buffer_ns_buf_st_f32(ns_storage_buffer_ns_buf_st_i32(ns_storage_buffer_uint ns_vertex_id [[vertex_id]]ns_shared_store(ns_shared_f32, ns_tex_write(ns_write_texture, device int* ns_storage_buffer_ns_shared_load(ns_shared_f32, ns_tex_read(ns_read_texture, ns_mask_sample(ns_mask_map, ns_shadow_clip(ns_uniforms, ns_xform_pos(ns_uniforms, ns_xform_nrm(ns_uniforms, int(ns_workgroup_id.x)int(ns_workgroup_id.y)int(ns_workgroup_id.z)ns_root_f32(ns_root, ns_uniforms.params.xns_uniforms.params.yns_uniforms.params.zconstant constexpr int(ns_global_id.x)int(ns_global_id.y)int(ns_global_id.z)int(ns_instance_id)int(ns_local_id.x)int(ns_local_id.y)int(ns_local_id.z)discard_fragment()int(ns_vertex_id)while (true) {\nas_type<float>(as_type<uint>( [[stage_in]]fragment for (int float4x4vertex kernel float2float3else dfdx(dfdy(boolvoidautoif (; ++ =  < ns_read_f16(ns_storage_buffer_ns_read_bf16(ns_storage_buffer_ns_read_fp4(ns_storage_buffer_ns_fp4_bits("
+lit SH_MSL_DICT = "texture2d<float, access::write> ns_secondary_write_texture [[texture(15)]]texture2d<float, access::write> ns_write_texture [[texture(1)]]texture2d<float, access::read> ns_read_texture [[texture(0)]]uint3 ns_workgroup_id [[threadgroup_position_in_grid]]constant ns_scene_uniforms& ns_uniforms [[buffer(1)]]uint3 ns_local_id [[thread_position_in_threadgroup]]texture2d_array<float> ns_texture_map [[texture(1)]]depth2d_array<float> ns_shadow_map [[texture(0)]]threadgroup_barrier(mem_flags::mem_threadgroup)uint3 ns_global_id [[thread_position_in_grid]]texture2d<float> ns_texture_map [[texture(2)]]texture2d<float> ns_texture_map [[texture(1)]]depth2d<float> ns_shadow_map [[texture(0)]]texture2d<float> ns_mask_map [[texture(2)]]ns_texture_sample_nearest(ns_texture_map, ns_tex_write(ns_secondary_write_texture, ns_texture_array_sample(ns_texture_map, ns_shadow_array_compare(ns_shadow_map, constant float4* ns_root [[buffer(0)]]threadgroup float ns_shared_f32[256];\nns_texture_sample_lod(ns_texture_map, device atomic_int* ns_storage_buffer_ns_texture_fetch_mip(ns_texture_map, device const int* ns_storage_buffer_ns_buf_atomic_add(ns_storage_buffer_uint ns_instance_id [[instance_id]]ns_texture_sample(ns_texture_map, int(ns_read_texture.get_height())ns_shadow_compare(ns_shadow_map, threadgroup float* ns_shared_f32int(ns_read_texture.get_width())ns_mask_sample_lod(ns_mask_map, ns_buf_ld_f32(ns_storage_buffer_ns_buf_ld_i32(ns_storage_buffer_ns_buf_st_f32(ns_storage_buffer_ns_buf_st_i32(ns_storage_buffer_uint ns_vertex_id [[vertex_id]]ns_shared_store(ns_shared_f32, ns_tex_write(ns_write_texture, device int* ns_storage_buffer_ns_shared_load(ns_shared_f32, ns_tex_read(ns_read_texture, ns_mask_sample(ns_mask_map, ns_shadow_clip(ns_uniforms, ns_xform_pos(ns_uniforms, ns_xform_nrm(ns_uniforms, int(ns_workgroup_id.x)int(ns_workgroup_id.y)int(ns_workgroup_id.z)ns_root_f32(ns_root, ns_uniforms.params.xns_uniforms.params.yns_uniforms.params.zconstant constexpr int(ns_global_id.x)int(ns_global_id.y)int(ns_global_id.z)int(ns_instance_id)int(ns_local_id.x)int(ns_local_id.y)int(ns_local_id.z)discard_fragment()int(ns_vertex_id)while (true) {\nas_type<float>(as_type<uint>( [[stage_in]]fragment for (int float4x4vertex kernel float2float3else dfdx(dfdy(boolvoidautoif (; ++ =  < ns_read_f16(ns_storage_buffer_ns_read_bf16(ns_storage_buffer_ns_read_fp4(ns_storage_buffer_ns_fp4_bits(float2(ns_texture_map.get_width(), ns_texture_map.get_height())ns_texture_sample_grad(ns_texture_map, ns_mask_sample_grad(ns_mask_map, "
 
 lit SH_D_VERTEX = 2267143
 lit SH_D_FRAGMENT = 2240521
@@ -278,6 +287,9 @@ lit SH_D_C_SHST = 1578015
 lit SH_D_C_TRD = 1702941
 lit SH_D_C_TWR = 1609759
 lit SH_D_C_TWR2 = 789545
+lit SH_D_C_TSIZE = 2441279
+lit SH_D_C_TGRAD = 2505767
+lit SH_D_C_MGRAD = 2545697
 lit SH_D_C_TSMP = 1214498
 lit SH_D_C_TLOD = 990246
 lit SH_D_C_TNEAR = 746538

@@ -7,6 +7,8 @@ use lexer
 use parser
 use checker
 use shader_link
+use shader_index
+use shader_ir
 use ncpu_index
 
 lit SEM_INIT = "nsc_bootstrap_globals"
@@ -51,6 +53,24 @@ fn sem_check(sdk: i32, src: str, toks: [tok], count: i32, nodes: [node], roots: 
         return false
     }
     return true
+}
+
+// A render entry also needs a host body when called as an ordinary
+// function. Inspect calls in the parsed tree, including format expressions,
+// without treating a shader argument or a name inside a comment as a call.
+fn sem_render_calls(src: str, ts: [tok], nodes: [node], count: i32) [str: i32] {
+    let calls = [str: i32](8)
+    for i in 0 to count {
+        if nodes[i].kind != NK_CALL { continue }
+        let callee = nodes[nodes[i].a]
+        if callee.kind != NK_IDENT && callee.kind != NK_MEMBER { continue }
+        let name = ts[callee.tok]
+        let stage = sidx_entry_stage(src, name.start, name.len)
+        if stage == SH_STAGE_VERTEX || stage == SH_STAGE_FRAGMENT {
+            calls[tok_text(src, name)] = 1
+        }
+    }
+    return calls
 }
 
 // Initializers that need link-time substitutions must keep their tokens
@@ -178,6 +198,7 @@ fn sem_prepare(src: str, sdk_len: i32, link: bool, parallel: bool) sem_unit {
     let globals = 0
     let functions = 0
     let has_main = false
+    let has_render = false
     let script = sem_script { names, count + 1, [str](0), 0 }
     let next = 0
     for i in 0 to rc {
@@ -190,6 +211,11 @@ fn sem_prepare(src: str, sdk_len: i32, link: bool, parallel: bool) sem_unit {
             if decl.d >= 0 && toks[decl.a].start >= sdk_len {
                 functions = functions + 1
                 if toks[decl.a].len == 4 && tok_text(src, toks[decl.a]) == "main" { has_main = true }
+                if !has_render {
+                    let name = toks[decl.a]
+                    let stage = sidx_entry_stage(src, name.start, name.len)
+                    has_render = stage == SH_STAGE_VERTEX || stage == SH_STAGE_FRAGMENT
+                }
             }
             continue
         }
@@ -227,6 +253,7 @@ fn sem_prepare(src: str, sdk_len: i32, link: bool, parallel: bool) sem_unit {
         links = sl_lower(src, sdk_len, toks, count, skip, sem_shader_guard(names), script.inserts)
         functions = functions + script.blocks
         index[0] = sem_translate(index[0])
+        if has_render { index[0].render_calls = sem_render_calls(src, toks, nodes, node_count()) }
     }
     // A script without a main runs just the module body, which may be
     // empty. With an explicit main, run that same body before the entry.
@@ -450,7 +477,7 @@ fn sem_function_ranges(ts: [tok], count: i32, nodes: [node], roots: [i32], ends:
         bodies[size] = nidx_body { first.start, ts[open].start, ts[i].start, ts[i].line - first.line, 0, begin, used, refs }
         size = size + 1
     }
-    return nidx_ranges { bodies, literals, size }
+    return nidx_ranges { bodies, literals, size, [str: i32](0) }
 }
 
 fn sem_translate(index: nidx_ranges) nidx_ranges {
@@ -469,5 +496,5 @@ fn sem_translate(index: nidx_ranges) nidx_ranges {
         index.bodies[next] = body
         next = next + 1
     }
-    return nidx_ranges { index.bodies, index.literals, next }
+    return nidx_ranges { index.bodies, index.literals, next, index.render_calls }
 }

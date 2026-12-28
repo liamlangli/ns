@@ -1,0 +1,73 @@
+use shader
+
+// ui_dof_root contains the two texture handles, framebuffer rectangle,
+// focus parameters and viewport size. The scene is already premultiplied.
+struct focus_vertex {
+    position: float4
+}
+
+fn vs_ui_focus() focus_vertex {
+    let id = shader_vertex_id()
+    let rect = ui_root_quad(4)
+    let x = rect.x
+    let y = rect.y
+    if id == 1 || id == 3 || id == 4 { x = rect.z }
+    if id == 2 || id >= 4 { y = rect.w }
+    let u = x / shader_root_f32(12)
+    let v = y / shader_root_f32(13)
+    return focus_vertex { float4 { u * 2.0 - 1.0, 1.0 - v * 2.0, 0.0, 1.0 } }
+}
+
+fn ui_blur_radius(y: f32, focus: float4) f32 {
+    let off = abs(y - focus.z) * focus.w
+    return focus.x * clamp((off - focus.y) / max(1.0 - focus.y, 0.001), 0.0, 1.0)
+}
+
+fn ui_blue_noise(x: i32, y: i32) f32 {
+    let u = ((x & 63) as f32 + 0.5) / 64.0
+    let v = ((y & 63) as f32 + 0.5) / 64.0
+    return shader_sample_mask_lod(float2 { u, v }, 0.0).x
+}
+
+// Linear filtering with a transparent border. A sample within half a texel
+// of an edge only receives the fraction covered by the image.
+fn ui_focus_sample(p: float2, size: float2) float4 {
+    let x = clamp(min(p.x, size.x - p.x) + 0.5, 0.0, 1.0)
+    let y = clamp(min(p.y, size.y - p.y) + 0.5, 0.0, 1.0)
+    return shader_sample_texture_lod(p / size, 0.0) * (x * y)
+}
+
+fn fs_ui_focus(v: focus_vertex) float4 {
+    let p = float2 { v.position.x, v.position.y }
+    let x = p.x as i32
+    let y = p.y as i32
+    let sharp = shader_fetch_texture_mip(x, y, 0)
+    let focus = ui_root_quad(8)
+    let coc = ui_blur_radius(p.y, focus)
+    if coc < 0.5 { return sharp }
+
+    // Rotate the golden-angle spiral per pixel. Only gather samples whose
+    // own blur reaches this pixel, keeping sharp silhouettes in focus.
+    let turn = ui_blue_noise(x, y) * 6.2831853
+    let jitter = ui_blue_noise(x + 32, y + 21)
+    let taps = clamp((coc * coc * 0.25) as i32 + 8, 8, 48)
+    let size = shader_texture_size()
+    let fringe = shader_root_f32(14)
+    let total = sharp
+    let weight = 1.0
+    for i in 0 to taps {
+        let radius = coc * (sqrt(((i as f32) + jitter) / (taps as f32)) as f32)
+        let a = turn + (i as f32) * 2.39996323
+        let ray = float2 { cos(a) as f32, sin(a) as f32 } * radius
+        let q = p + ray
+        let w = clamp(ui_blur_radius(q.y, focus) - radius + 1.0, 0.0, 1.0)
+        let tap = ui_focus_sample(q, size)
+        if fringe > 0.0 {
+            tap.x = ui_focus_sample(q + ray * fringe, size).x
+            tap.z = ui_focus_sample(q - ray * fringe, size).z
+        }
+        total = total + tap * w
+        weight = weight + w
+    }
+    return total / weight
+}

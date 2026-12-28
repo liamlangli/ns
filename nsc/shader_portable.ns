@@ -1,4 +1,4 @@
-// Typed lowering for Vulkan GLSL and Direct3D HLSL. Each worker owns
+// Typed lowering for Vulkan GLSL, WebGL2 and Direct3D HLSL. Each worker owns
 // one entry tree. The target-independent dependency masks and struct
 // declarations come from the same analysis used for Metal and WGSL.
 use std
@@ -9,6 +9,7 @@ use parser
 use block_index
 use block_ir
 use shader_tree
+use shader_dx
 use shader_ir
 use shader_index
 use shader_bundle
@@ -24,11 +25,14 @@ struct sp_scope {
     tree: sh_tree,
     module: shader_module,
     dx: bool,
+    es: bool,
+    linear_mask: bool,
     names: [str: i32],
     keys: [str],
     prev: [i32],
     values: [sp_value],
     top: i32,
+    serial: i32,
     returns: [str: i32],
     result: str
 }
@@ -49,7 +53,10 @@ fn sp_push(s: ref sp_scope, key: str, ty: str) str {
     s.top = slot
     s.keys[slot] = key
     if has(s.names, key) { s.prev[slot] = s.names[key] } else { s.prev[slot] = 0 }
-    let text = `v{slot}`
+    // FXC keeps a for-loop variable in its enclosing scope. Reuse the
+    // lookup slot after sp_pop, but always give the next local a fresh name.
+    s.serial = s.serial + 1
+    let text = `v{s.serial}`
     s.values[slot] = sp_value { text, ty }
     s.names[key] = slot
     return text
@@ -65,8 +72,8 @@ fn sp_pop(s: ref sp_scope, top: i32) void {
 
 fn sp_type(ty: str, dx: bool) str {
     if ty == "i32" { return "int" }
-    if ty == "u32" { return "uint" }
-    if ty == "f32" || ty == "f64" { return "float" }
+    if ty == "u32" || ty == "u8" { return "uint" }
+    if ty == "f32" || ty == "f64" || ty == "fp4" { return "float" }
     if ty == "bool" || ty == "void" { return ty }
     if ty == "float2" || ty == "float3" || ty == "float4" {
         if dx { return ty }
@@ -88,6 +95,10 @@ fn sp_type_at(s: ref sp_scope, id: i32) str {
 
 fn sp_cast(v: sp_value, dest: str, dx: bool) str {
     if v.ty == dest || dest.len == 0 { return v.text }
+    if dest == "fp4" { return "f_fp4_from_bits(f_fp4_bits(" + v.text + "))" }
+    // SM 5.1 splats a scalar with a cast. Its vector constructors require
+    // a value for every component. Evaluate the scalar expression once.
+    if dx && sp_vector(dest) { return "((" + dest + ")(" + v.text + "))" }
     return sp_type(dest, dx) + "(" + v.text + ")"
 }
 
@@ -138,6 +149,8 @@ fn sp_builtin(name: str, dx: bool) str {
         if name == "fract" { return "frac" }
         if name == "mix" { return "lerp" }
     } else {
+        if name == "pack_f16x2" { return "packHalf2x16" }
+        if name == "unpack_f16x2" { return "unpackHalf2x16" }
         if name == "f32_bits" { return "floatBitsToUint" }
         if name == "f32_from_bits" { return "uintBitsToFloat" }
         if name == "atan2" { return "atan" }
@@ -166,13 +179,15 @@ fn sp_call(s: ref sp_scope, nd: node, name: str) sp_value {
         let fn_node = s.tree.nodes[s.returns[name]]
         param = fn_node.b
         ty = sp_type_at(s, fn_node.c)
+        if name == "fp4_from_bits" { ty = "fp4" }
         fn_name = "f_" + name
     } else if name.len >= 7 && substr(name, 0, 7) == "shader_" {
         return sp_intrinsic(s, name, nd.b)
     } else {
         fn_name = sp_builtin(name, s.dx)
         if name == "distance" || name == "length" || name == "dot" || name == "f32_from_bits" { ty = "f32" }
-        if name == "f32_bits" { ty = "u32" }
+        if name == "f32_bits" || name == "pack_f16x2" { ty = "u32" }
+        if name == "unpack_f16x2" { ty = "float2" }
     }
     let p = nd.b
     let args = ""
@@ -220,6 +235,10 @@ fn sp_expr(s: ref sp_scope, id: i32) sp_value {
     if k == NK_FIELD_INIT && nd.a < 0 { return sp_expr(s, nd.b) }
     if k == NK_CAST {
         let dest = sp_type_at(s, nd.b)
+        if dest == "fp4" {
+            let value = sh_fp4_literal(s.tree, nd.a)
+            if value.len > 0 { return sp_value { value, dest } }
+        }
         return sp_value { sp_cast(sp_expr(s, nd.a), dest, s.dx), dest }
     }
     if k == NK_UNARY {
@@ -239,17 +258,15 @@ fn sp_expr(s: ref sp_scope, id: i32) sp_value {
 fn sp_storage(s: ref sp_scope, name: str, slot: i32) sp_value {
     if slot < 0 { return sp_fail(s, name) }
     let node0 = s.tree.nodes[slot]
-    let id = sp_word(s, node0.tok)
-    if node0.kind == NK_IDENT {
-        let i = scpu_find_const_idx(s.tree.constants, bir_key_str(id))
-        if i < 0 { return sp_fail(s, "buffer slot " + id) }
-        let val = s.tree.constants[BIR_CONST_HDR + i * BIR_CONST_STRIDE + 1]
-        id = `{val}`
-    } else if node0.kind != NK_INT { return sp_fail(s, "dynamic buffer slot") }
-    let b = "ns_buf_" + id
+    let binding = sh_storage_slot(s.tree.constants, s.tree.src, s.tree.toks[node0.tok])
+    if binding < 0 || binding >= 31 { return sp_fail(s, "dynamic buffer slot") }
+    let id = `{binding}`
+    let b = "ns_storage_buffer_" + id
     let index = node0.next
     if index < 0 { return sp_fail(s, name) }
     let address = sp_expr(s, index).text
+    let packed = sh_packed_name(name, id)
+    if packed.len > 0 { return sp_value { "f_" + packed + "(" + address + ")", "f32" } }
     let access = b + "[" + address + "]"
     let unpack = "intBitsToFloat"
     if s.dx {
@@ -267,17 +284,19 @@ fn sp_storage(s: ref sp_scope, name: str, slot: i32) sp_value {
     if name == "shader_buffer_store_f32" {
         if !s.dx { val = "floatBitsToInt(" + val + ")" }
     } else if name != "shader_buffer_store_i32" { return sp_fail(s, name) }
-    if s.dx { return sp_value { `ns_buf_{id}.Store({address}, asuint({val}))`, "void" } }
+    if s.dx { return sp_value { `ns_storage_buffer_{id}.Store({address}, asuint({val}))`, "void" } }
     return sp_value { access + " = " + val, "void" }
 }
 
-fn sp_builtin_id(name: str, dx: bool) str {
+fn sp_builtin_id(name: str, dx: bool, es: bool) str {
     if name == "shader_vertex_id" {
         if dx { return "ns_vid" }
+        if es { return "gl_VertexID" }
         return "gl_VertexIndex"
     }
     if name == "shader_instance_id" {
         if dx { return "ns_iid" }
+        if es { return "gl_InstanceID" }
         return "gl_InstanceIndex"
     }
     if name.len < 2 { return "" }
@@ -305,8 +324,18 @@ fn sp_intrinsic(s: ref sp_scope, name: str, first: i32) sp_value {
         if s.dx { return sp_value { "GroupMemoryBarrierWithGroupSync()", "void" } }
         return sp_value { "barrier()", "void" }
     }
-    let id = sp_builtin_id(name, s.dx)
+    let id = sp_builtin_id(name, s.dx, s.es)
     if id.len > 0 { return sp_value { "int(" + id + ")", "i32" } }
+    if name == "shader_texture_size" {
+        if s.dx { return sp_value { "ns_texture_size()", "float2" } }
+        return sp_value { "vec2(textureSize(ns_texture_map, 0))", "float2" }
+    }
+    if name == "shader_read_texture_width" || name == "shader_read_texture_height" {
+        let axis = ".x"
+        if name == "shader_read_texture_height" { axis = ".y" }
+        if s.dx { return sp_value { "ns_read_size()" + axis, "i32" } }
+        return sp_value { "textureSize(ns_read_texture, 0)" + axis, "i32" }
+    }
     if first < 0 { return sp_fail(s, name) }
     let x = sp_expr(s, first).text
     if name == "shader_root_f32" { return sp_value { "ns_root_f32(" + x + ")", "f32" } }
@@ -316,22 +345,46 @@ fn sp_intrinsic(s: ref sp_scope, name: str, first: i32) sp_value {
     if second >= 0 { y = sp_expr(s, second).text }
     if name == "shader_shared_store_f32" { return sp_value { `ns_shared[{x}] = {y}`, "void" } }
     if name == "shader_read_texture" {
-        if s.dx { return sp_value { `ns_src.Load(int3({x}, {y}, 0))`, "float4" } }
-        return sp_value { `imageLoad(ns_src, ivec2({x}, {y}))`, "float4" }
+        if s.dx { return sp_value { `ns_read_texture.Load(int3({x}, {y}, 0))`, "float4" } }
+        return sp_value { `texelFetch(ns_read_texture, ivec2({x}, {y}), 0)`, "float4" }
+    }
+    if (name == "shader_write_texture" || name == "shader_write_texture_secondary") && second >= 0 {
+        let tex = "ns_write_texture"
+        if name == "shader_write_texture_secondary" { tex = "ns_secondary_write_texture" }
+        let color = sp_expr(s, s.tree.nodes[second].next).text
+        if s.dx { return sp_value { `{tex}[int2({x}, {y})] = {color}`, "void" } }
+        return sp_value { `imageStore({tex}, ivec2({x}, {y}), {color})`, "void" }
     }
     if name == "shader_fetch_texture_mip" && second >= 0 {
+        if s.es { return sp_fail(s, name) }
         let z = sp_expr(s, s.tree.nodes[second].next).text
-        if s.dx { return sp_value { `ns_tex.Load(int3({x}, {y}, {z}))`, "float4" } }
-        return sp_value { `texelFetch(ns_tex, ivec2({x}, {y}), {z})`, "float4" }
+        if s.dx { return sp_value { `ns_texture_map.Load(int3({x}, {y}, {z}))`, "float4" } }
+        return sp_value { `texelFetch(ns_texture_map, ivec2({x}, {y}), {z})`, "float4" }
     }
     if name == "shader_sample_texture_nearest" { return sp_value { `ns_nearest({x})`, "float4" } }
-    let tex = "ns_tex"
-    if name == "shader_sample_mask" || name == "shader_sample_mask_lod" {
-        tex = "ns_mask"
-    } else if name != "shader_sample_texture" && name != "shader_sample_texture_lod" {
-        return sp_fail(s, name)
+    let tex = "ns_texture_map"
+    let sampler = "ns_texture_sampler"
+    if name == "shader_sample_mask" || name == "shader_sample_mask_lod" || name == "shader_sample_mask_grad" {
+        tex = "ns_mask_map"
+        if name == "shader_sample_mask" {
+            sampler = "ns_mask_sampler"
+        } else if !s.dx {
+            // The Vulkan backend uses the helper names to select its sampler.
+            s.linear_mask = true
+            if name == "shader_sample_mask_lod" { return sp_value { `ns_mask_sample_lod({x}, {y})`, "float4" } }
+            if second < 0 { return sp_fail(s, name) }
+            let dy = sp_expr(s, s.tree.nodes[second].next).text
+            return sp_value { `ns_mask_sample_grad({x}, {y}, {dy})`, "float4" }
+        }
+    } else if name != "shader_sample_texture" && name != "shader_sample_texture_lod" &&
+        name != "shader_sample_texture_grad" { return sp_fail(s, name) }
+    if name == "shader_sample_mask_grad" || name == "shader_sample_texture_grad" {
+        if second < 0 { return sp_fail(s, name) }
+        let z = sp_expr(s, s.tree.nodes[second].next).text
+        if s.dx { return sp_value { `{tex}.SampleGrad({sampler}, {x}, {y}, {z})`, "float4" } }
+        return sp_value { `textureGrad({tex}, {x}, {y}, {z})`, "float4" }
     }
-    if s.dx { return sp_value { `{tex}.SampleLevel({tex}_sampler, {x}, {y})`, "float4" } }
+    if s.dx { return sp_value { `{tex}.SampleLevel({sampler}, {x}, {y})`, "float4" } }
     return sp_value { `textureLod({tex}, {x}, {y})`, "float4" }
 }
 
@@ -345,27 +398,35 @@ fn sp_buffers(r: [i32], dx: bool) str {
         if !dx {
             let attr = ""
             if read { attr = "readonly " }
-            out = out + `layout(set=0,binding={i+8},std430) {attr}buffer Buf{i} ` + "{ int " + `ns_buf_{i}[];` + " };\n"
+            out = out + `layout(set=0,binding={i+8},std430) {attr}buffer Buf{i} ` + "{ int " + `ns_storage_buffer_{i}[];` + " };\n"
         } else if i == 0 && read {
-            out = out + "ByteAddressBuffer ns_buf_0 : register(t19);\n"
+            out = out + "ByteAddressBuffer ns_storage_buffer_0 : register(t19);\n"
         } else {
-            out = out + `RWByteAddressBuffer ns_buf_{i} : register(u{i+3});\n`
+            out = out + `RWByteAddressBuffer ns_storage_buffer_{i} : register(u{i+3});\n`
             if atomic {
                 out = out + `int ns_add_{i}(int offset, int value) ` + "{ uint old; " +
-                    `ns_buf_{i}.InterlockedAdd(offset, asuint(value), old);` + " return asint(old); }\n"
+                    `ns_storage_buffer_{i}.InterlockedAdd(offset, asuint(value), old);` + " return asint(old); }\n"
             }
         }
     }
     return out
 }
 
-fn sp_resources(r: [i32], dx: bool, stage: i32) str {
+fn sp_resources(s: ref sp_scope) str {
+    let r = s.tree.resources
+    let stage = s.tree.stage
+    let dx = s.dx
     let mask = r[SH_ANA_USE]
     let out = "#version 450\n"
+    if s.es { out = "#version 300 es\nprecision highp float;\nprecision highp int;\n" }
     if dx {
         out = ""
         if stage == SH_STAGE_COMPUTE { out = "static uint3 ns_gid, ns_lid, ns_wid;\n" }
         if stage == SH_STAGE_VERTEX { out = "static uint ns_vid, ns_iid;\n" }
+        if (mask & SH_USE_F16_PAIR) != 0 {
+            out = out + "uint pack_f16x2(float2 v) { uint2 h = f32tof16(v); return h.x | (h.y << 16); }\n" +
+                "float2 unpack_f16x2(uint w) { return f16tof32(uint2(w & 65535u, w >> 16)); }\n"
+        }
     } else if stage == SH_STAGE_COMPUTE {
         out = out + "layout(local_size_x=8,local_size_y=8,local_size_z=1) in;\n"
     }
@@ -378,18 +439,44 @@ fn sp_resources(r: [i32], dx: bool, stage: i32) str {
         out = out + "float ns_shared[256];\n"
     }
     if (mask & SH_USE_READ_TEX) != 0 {
-        if dx { out = out + "Texture2D<float4> ns_src : register(t0);\n" } else { out = out + "layout(set=0,binding=0,rgba16f) uniform readonly image2D ns_src;\n" }
+        if dx {
+            out = out + "Texture2D<float4> ns_read_texture : register(t0);\n" +
+                "int2 ns_read_size() { uint w,h; ns_read_texture.GetDimensions(w,h); return int2(w,h); }\n"
+        } else { out = out + "layout(set=0,binding=0) uniform sampler2D ns_read_texture;\n" }
+    }
+    if (mask & SH_USE_WRITE_TEX) != 0 {
+        if dx { out = out + "RWTexture2D<float4> ns_write_texture : register(u1);\n" } else {
+            out = out + "layout(set=0,binding=1,r11f_g11f_b10f) uniform writeonly image2D ns_write_texture;\n"
+        }
+    }
+    if (mask & SH_USE_WRITE_TEX2) != 0 {
+        if dx { out = out + "RWTexture2D<float4> ns_secondary_write_texture : register(u15);\n" } else {
+            out = out + "layout(set=0,binding=15,rgba8) uniform writeonly image2D ns_secondary_write_texture;\n"
+        }
+    }
+    if dx && (mask & (SH_USE_MASK_MAP | SH_USE_TEX_MAP)) != 0 {
+        out = out + "SamplerState ns_texture_sampler : register(s1);\n"
     }
     if (mask & SH_USE_MASK_MAP) != 0 {
-        if dx { out = out + "Texture2D<float4> ns_mask : register(t2);\nSamplerState ns_mask_sampler : register(s2);\n" } else { out = out + "layout(set=0,binding=4) uniform sampler2D ns_mask;\n" }
+        if dx {
+            out = out + "Texture2D<float4> ns_mask_map : register(t2);\nSamplerState ns_mask_sampler : register(s2);\n"
+        } else {
+            out = out + "layout(set=0,binding=4) uniform sampler2D ns_mask_map;\n"
+            if s.linear_mask {
+                out = out + "vec4 ns_mask_sample_lod(vec2 p, float lod) { return textureLod(ns_mask_map,p,lod); }\n" +
+                    "vec4 ns_mask_sample_grad(vec2 p, vec2 dx, vec2 dy) { return textureGrad(ns_mask_map,p,dx,dy); }\n"
+            }
+        }
     }
     if (mask & SH_USE_TEX_MAP) != 0 {
         if dx {
-            out = out + "Texture2D<float4> ns_tex : register(t1);\nSamplerState ns_tex_sampler : register(s1);\n" +
-                "float4 ns_nearest(float2 uv) { uint w,h; ns_tex.GetDimensions(w,h); int2 n=int2(w,h); return ns_tex.Load(int3(clamp(int2(uv*n),0,n-1),0)); }\n"
+            out = out + "Texture2D<float4> ns_texture_map : register(t1);\n" +
+                "float2 ns_texture_size() { uint w, h; ns_texture_map.GetDimensions(w,h); return float2(w,h); }\n" +
+                "float4 ns_nearest(float2 uv) { uint w,h; ns_texture_map.GetDimensions(w,h); int2 n=int2(w,h); return ns_texture_map.Load(int3(clamp(int2(uv*n),0,n-1),0)); }\n"
         } else {
-            out = out + "layout(set=0,binding=1) uniform sampler2D ns_tex;\n" +
-                "vec4 ns_nearest(vec2 uv) { ivec2 n=textureSize(ns_tex,0); return texelFetch(ns_tex,clamp(ivec2(uv*n),ivec2(0),n-1),0); }\n"
+            if !s.es { out = out + "layout(set=0,binding=1) " }
+            out = out + "uniform sampler2D ns_texture_map;\n" +
+                "vec4 ns_nearest(vec2 uv) { ivec2 n=textureSize(ns_texture_map,0); return texelFetch(ns_texture_map,clamp(ivec2(uv*vec2(n)),ivec2(0),n-1),0); }\n"
         }
     }
     return out + sp_buffers(r, dx)
@@ -509,7 +596,11 @@ fn sp_struct(sm: shader_module, sid: i32, role: i32, dx: bool) str {
         let fi = st.field_off + i
         let field = sm.field_names[fi]
         let name = "m_" + field
-        let decl = sp_type(sm.field_types[fi], dx) + " " + name
+        let ty_name = sm.field_types[fi]
+        let decl = sp_type(ty_name, dx) + " " + name
+        if dx && role == 2 && (ty_name == "i32" || ty_name == "u32") {
+            fields = fields + "nointerpolation "
+        }
         fields = fields + decl
         if dx {
             let sem = sp_semantic(field, role, loc)
@@ -575,13 +666,14 @@ fn sp_dx_entry(sm: shader_module, stage: i32, name: str, input: i32, ret: str) s
         body + fn_name + "(" + arg + ");\n}\n"
 }
 
-fn sp_gl_location(loc: i32, role: str, ty: str, name: str, flat: bool) str {
+fn sp_gl_location(loc: i32, role: str, ty: str, name: str, varying: bool, es: bool) str {
     let qualifier = ""
-    if flat && (ty == "i32" || ty == "u32") { qualifier = "flat " }
-    return `layout(location={loc}) ` + qualifier + role + " " + sp_type(ty, false) + " " + name + ";\n"
+    if varying && (ty == "i32" || ty == "u32") { qualifier = "flat " }
+    if !es || !varying { qualifier = `layout(location={loc}) ` + qualifier }
+    return qualifier + role + " " + sp_type(ty, false) + " " + name + ";\n"
 }
 
-fn sp_gl_entry(sm: shader_module, stage: i32, name: str, input: i32, output: i32, ret: str) str {
+fn sp_gl_entry(sm: shader_module, stage: i32, name: str, input: i32, output: i32, ret: str, es: bool) str {
     if stage == SH_STAGE_COMPUTE { return "void main() { f_" + name + "(); }\n" }
     let vertex = stage == SH_STAGE_VERTEX
     let globals = ""
@@ -597,7 +689,8 @@ fn sp_gl_entry(sm: shader_module, stage: i32, name: str, input: i32, output: i32
             if !vertex && field == "position" {
                 value = "gl_FragCoord"
             } else {
-                globals = globals + sp_gl_location(loc, "in", sm.field_types[f], value, !vertex)
+                if es && !vertex { value = "v_" + field }
+                globals = globals + sp_gl_location(loc, "in", sm.field_types[f], value, !vertex, es)
                 loc = loc + 1
             }
             if i > 0 { args = args + ", " }
@@ -624,7 +717,8 @@ fn sp_gl_entry(sm: shader_module, stage: i32, name: str, input: i32, output: i32
             dst = "gl_FragDepth"
         } else {
             if !vertex && field.len == 6 { loc = field[5] as i32 - 48 }
-            globals = globals + sp_gl_location(loc, "out", sm.field_types[f], dst, vertex)
+            if es && vertex { dst = "v_" + field }
+            globals = globals + sp_gl_location(loc, "out", sm.field_types[f], dst, vertex, es)
             loc = loc + 1
         }
         body = body + dst + " = o.m_" + field + ";\n"
@@ -632,17 +726,31 @@ fn sp_gl_entry(sm: shader_module, stage: i32, name: str, input: i32, output: i32
     return globals + "void main() {\n" + body + "}\n"
 }
 
-fn sp_entry(sm: shader_module, root: i32, t: sh_tree, order: [i32], dx: bool) str {
+fn sp_entry(sm: shader_module, root: i32, t: sh_tree, order: [i32], dialect: str) str {
     if t.count <= 0 { return "" }
+    let dx = dialect == "hlsl"
+    let es = dialect == "gles"
+    if es {
+        let allowed = SH_USE_VERTEX_ID | SH_USE_INSTANCE_ID | SH_USE_TEX_MAP
+        let r = t.resources
+        if t.stage == SH_STAGE_COMPUTE || (r[SH_ANA_USE] & allowed) != r[SH_ANA_USE] ||
+            (r[SH_ANA_SREAD] | r[SH_ANA_SWRITE] | r[SH_ANA_SATOMIC]) != 0 {
+            print("nsc shaders: gles supports graphics stages with a sampled 2D texture only\n")
+            return ""
+        }
+    }
+    if dx {
+        let compact = dx_lower(sm, t, sm.fn_names[root])
+        if compact.len > 0 { return sp_buffers(t.resources, true) + compact }
+    }
     let capacity = t.nodes.len + 1
     let s = sp_scope {
-        t, sm, dx, [str: i32](capacity), [str](capacity), [i32](capacity),
-        [sp_value](capacity), 0, [str: i32](t.count + 1), ""
+        t, sm, dx, es, false, [str: i32](capacity), [str](capacity), [i32](capacity),
+        [sp_value](capacity), 0, 0, [str: i32](t.count + 1), ""
     }
     let input = sbnd_find_struct_by_key(sm, sm.fn_arg0_keys[root])
     let output = sbnd_find_struct_by_key(sm, sm.fn_ret_keys[root])
-    let out = sp_resources(t.resources, dx, t.stage)
-    out = out + sp_structs(sm, t, input, output, order, dx)
+    let out = sp_structs(sm, t, input, output, order, dx)
     for i in 0 to t.count {
         let id = t.roots[i]
         let decl = t.nodes[id]
@@ -655,36 +763,37 @@ fn sp_entry(sm: shader_module, root: i32, t: sh_tree, order: [i32], dx: bool) st
         if t.errors[0] != 0 { return "" }
     }
     let name = sm.fn_names[root]
+    out = sp_resources(s) + out
     if dx { return out + sp_dx_entry(sm, t.stage, name, input, s.result) }
-    let wrapper = sp_gl_entry(sm, t.stage, name, input, output, s.result)
+    let wrapper = sp_gl_entry(sm, t.stage, name, input, output, s.result, es)
     if wrapper.len == 0 { return "" }
     return out + wrapper
 }
 
-fn sp_batch(sm: shader_module, ana: [i32], dx: bool, texts: [str], order: [i32], first: i32, stride: i32) void {
+fn sp_batch(sm: shader_module, ana: [i32], dialect: str, texts: [str], order: [i32], first: i32, stride: i32) void {
     let i = first
     loop i < sm.entry_count {
         let root = sm.entry_fn_ids[i]
         let t = sh_live_tree(sm, root, ana)
-        texts[i] = sp_entry(sm, root, t, order, dx)
+        texts[i] = sp_entry(sm, root, t, order, dialect)
         i = i + stride
     }
 }
 
-fn sp_emit(sm: shader_module, ana: [i32], dx: bool, texts: [str]) bool {
+fn sp_emit(sm: shader_module, ana: [i32], dialect: str, texts: [str]) bool {
     if ana.len == 0 || sm.entry_count == 0 { return false }
     let order = sbnd_order_structs(sm)
     if sm.entry_count >= 4 {
-        let a = dispatch(queue_worker) { in sp_batch(sm, ana, dx, texts, order, 0, 4) }
-        let b = dispatch(queue_worker) { in sp_batch(sm, ana, dx, texts, order, 1, 4) }
-        let c = dispatch(queue_worker) { in sp_batch(sm, ana, dx, texts, order, 2, 4) }
-        sp_batch(sm, ana, dx, texts, order, 3, 4)
+        let a = dispatch(queue_worker) { in sp_batch(sm, ana, dialect, texts, order, 0, 4) }
+        let b = dispatch(queue_worker) { in sp_batch(sm, ana, dialect, texts, order, 1, 4) }
+        let c = dispatch(queue_worker) { in sp_batch(sm, ana, dialect, texts, order, 2, 4) }
+        sp_batch(sm, ana, dialect, texts, order, 3, 4)
         wait(a)
         wait(b)
         wait(c)
-        if cancelled(a) || cancelled(b) || cancelled(c) { sp_batch(sm, ana, dx, texts, order, 0, 1) }
+        if cancelled(a) || cancelled(b) || cancelled(c) { sp_batch(sm, ana, dialect, texts, order, 0, 1) }
     } else {
-        sp_batch(sm, ana, dx, texts, order, 0, 1)
+        sp_batch(sm, ana, dialect, texts, order, 0, 1)
     }
     for i in 0 to sm.entry_count {
         if texts[i].len == 0 {

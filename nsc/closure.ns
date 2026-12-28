@@ -107,11 +107,19 @@ fn cl_indirect(ts: [tok], i: i32, name: str, ty: i32) cl_block {
     let ft = tc_types[ty]
     let callee = `nsc_invoke_{i}`
     let args = name
-    let params = "env: " + cl_label(ty)
+    let label = cl_label(ty)
+    let alias = ""
+    if label.len > 0 && label[0] == 40 {
+        // The bytecode index resolves callable types through named aliases.
+        let signature = `nsc_signature_{i}`
+        alias = "\ntype " + signature + " = " + label + "\n"
+        label = signature
+    }
+    let params = "env: " + label
     for k in 0 to ft.b {
         params = params + `, arg{k}: ` + cl_label(tc_fn_type_params[ft.a + k])
     }
-    let proto = "\nref fn " + callee + "(" + params + ") " + cl_label(ft.c) + "\n"
+    let proto = alias + "\nref fn " + callee + "(" + params + ") " + cl_label(ft.c) + "\n"
     if ft.b > 0 { args = args + ", " }
     return cl_block { ts[i + 1].start + 1, callee + "(" + args, proto }
 }
@@ -123,6 +131,26 @@ fn cl_label(ty: i32) str {
         }
     }
     return tc_type_name(ty)
+}
+
+// CALLI passes an environment before the declared arguments. Adapt a
+// named function at the point where it is taken as a first-class value.
+fn cl_named(ts: [tok], i: i32, name: str, ty: i32) cl_block {
+    let ft = tc_types[ty]
+    let env = `nsc_environment_{i}`
+    let code = `nsc_lambda_{i}`
+    let params = "nsc_environment: ref " + env
+    let args = ""
+    for k in 0 to ft.b {
+        params = params + `, arg{k}: ` + cl_label(tc_fn_type_params[ft.a + k])
+        if k > 0 { args = args + ", " }
+        args = args + `arg{k}`
+    }
+    let call = name + "(" + args + ")"
+    if ft.c != TY_VOID { call = "return " + call }
+    let decl = "\nstruct " + env + " { entry: u64 }\nfn " + code +
+        "(" + params + ") " + cl_label(ft.c) + " {\n" + call + "\n}\n"
+    return cl_block { ts[i].start + ts[i].len, env + " { " + code + " }", decl }
 }
 
 // Local calls pass the lifted environment by reference. Writes persist
@@ -137,8 +165,10 @@ fn cl_local(src: str, ts: [tok], i: i32, n: i32) cl_block {
         if tc_types[tc_closures[id]].b > 0 { call = call + ", " }
         return cl_block { ts[i + 1].start + 1, call, "" }
     }
-    if ts[i].kind == TK_IDENT && ts[i + 1].kind == TK_LPAREN {
-        return cl_indirect(ts, i, name, ty)
+    if ts[i].kind == TK_IDENT {
+        let next = ts[i + 1].kind
+        if next == TK_LPAREN { return cl_indirect(ts, i, name, ty) }
+        if next != TK_COLON && next != TK_ASSIGN { return cl_named(ts, i, name, ty) }
     }
     let ft = tc_types[ty]
     let open = i

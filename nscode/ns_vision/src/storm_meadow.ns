@@ -31,14 +31,6 @@ fn storm_exp_neg(x: f32) f32 {
     return 1.0 / (1.0 + t + 0.48 * t * t + 0.235 * t * t * t)
 }
 
-fn storm_safe_norm(v: float3, fallback: float3) float3 {
-    let l2 = dot3(v, v)
-    if l2 > 0.0000000001 {
-        return env_scale3(v, 1.0 / (sqrt(l2) as f32))
-    }
-    return fallback
-}
-
 // Keep black and white fixed, with a slight lift in the midtones.
 fn storm_grade(c: float3) float3 {
     let sx = clampf(c.x, 0.0, 1.0)

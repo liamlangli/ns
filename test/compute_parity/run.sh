@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 "$ns" run vector_cpu
 "$ns" check reduction_cpu
 "$ns" run reduction_cpu
-if [ "$(uname -s)" = Darwin ]; then
+if [ "$(uname -s)" = Darwin ] || [ -n "${NS_VULKAN_TESTS:-}" ]; then
     "$ns" check vector_metal
     "$ns" run vector_metal
 fi

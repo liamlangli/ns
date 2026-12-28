@@ -24,10 +24,11 @@ fn main() {
     lens_debug_source(root + "/src/main.ns")
     lens_debug_toggle_break(g_debug_file, 4)
     lens_debug_start()
-    if g_debug_pid <= 0 {
+    if os_platform() == OS_PLATFORM_IOS || os_platform() == OS_PLATFORM_VISIONOS {
         print("debug session: skipped (no local debug backend)\n")
         return
     }
+    assert g_debug_pid > 0
     if debug_wait_pause() == false { print(g_debug_status + "\n" + g_debug_output + "\n"); lens_debug_shutdown(); assert false }
     assert g_debug_line == 3
     assert g_debug_registers == "AST interpreter: no register file\n"
@@ -47,11 +48,13 @@ fn main() {
     }
     assert !g_debug_running
     assert g_debug_status == "Exited"
+    assert g_debug_output == "debug value 42\n" || g_debug_output == "debug value 42\r\n"
     lens_debug_start()
     assert debug_wait_pause()
     lens_debug_shutdown()
     assert g_debug_pid == 0 && !g_debug_running
     assert os_read_file(g_debug_dir + "/alive") == "0"
     lens_debug_reset()
+    os_remove_tree(root)
     print("debug session: passed\n")
 }

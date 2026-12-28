@@ -6,11 +6,12 @@
 #endif
 
 #include "gpu.h"
+#include "ns_sdk_shaders.generated.h"
 #include "ns_type.h"
 #include "view.h"
 
 #include <math.h>
-#include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -76,7 +77,7 @@
 // MSDF face in the font pack (bits 4-7) and the projection (bits 8-11) of the
 // command the vertex belongs to. Projection 0 is the flat screen,
 // 1..UI_MAX_PLANES a ui_begin_plane plane, and UI_PROJECTION_PANEL the 3D
-// panel. The shader sources spell these numbers out.
+// panel. Keep these fields in sync with lib/shaders/src/ui_draw.ns.
 #define UI_META_FACE_SHIFT 4
 // The MSDF faces in the font pack: the main/mono atlas, then the Chinese one.
 #define UI_FACE_MAIN 0
@@ -85,9 +86,6 @@
 // Empty texels between packed faces, so linear sampling at a glyph's edge
 // never reaches the next face.
 #define UI_FONT_PACK_GUTTER 8
-// The ui draws with two textures: the MSDF font pack and one RGBA texture.
-#define UI_TEXTURE_MSDF 0
-#define UI_TEXTURE_RGBA 1
 #define UI_META_PROJECTION_SHIFT 8
 #define UI_META_WORLD (1u << 12)
 #define UI_PROJECTION_PANEL (UI_MAX_PLANES + 1)
@@ -245,8 +243,9 @@ typedef struct ui_vertex {
 } ui_vertex;
 
 _Static_assert(sizeof(ui_vertex) == UI_VERTEX_STRIDE, "the ui shader reads ten words per vertex");
-_Static_assert(UI_PROJECTION_PANEL == 9 && UI_KIND_SOLID == 4 && UI_KIND_COVERAGE == 5 && UI_FACE_ZH == 1,
-               "the ui shader sources hard-code the panel projection, the solid and coverage kinds and the faces");
+_Static_assert(UI_PROJECTION_PANEL == 9 && UI_PROJECTION_WORDS == 20 && UI_FACE_ZH == 1 &&
+               UI_KIND_MSDF == 1 && UI_KIND_ARC_SDF == 2 && UI_KIND_RRECT_SDF == 3 &&
+               UI_KIND_SOLID == 4 && UI_KIND_COVERAGE == 5, "ui_draw.ns primitive and projection layout");
 
 typedef struct ui_clip {
     f64 x, y, w, h;
@@ -603,9 +602,11 @@ typedef struct ui_renderer {
     ns_bool gpu_ready;
 } ui_renderer;
 
+// Word offsets match lib/shaders/src/ui_draw.ns. ns_shader uses the first
+// two floats for the primary texture and the secondary (mask) texture.
 typedef struct ui_gpu_root {
-    f32 screen_width;
-    f32 screen_height;
+    f32 font_texture;
+    f32 rgba_texture;
     f32 offset_x;
     f32 offset_y;
     u32 clip_offset;
@@ -620,7 +621,9 @@ typedef struct ui_gpu_root {
     f32 hud_right_hw[4];
     f32 hud_up_hh[4];
     f32 hud_proj[4];
-    f32 hud_depth[4];
+    f32 hud_depth[2];
+    f32 screen_width;
+    f32 screen_height;
     // Draw-time x/y scale of the recorded vertices before the offset; z set
     // means vertices without a clip of their own use batch_clip; w is
     // framebuffer pixels per ui unit.
@@ -637,6 +640,10 @@ typedef struct ui_gpu_root {
 } ui_gpu_root;
 
 _Static_assert(sizeof(ui_gpu_root) <= GPU_V2_ALLOC_ALIGN, "UI root must fit its frame-storage stride");
+_Static_assert(offsetof(ui_gpu_root, quad_origin) == 7 * sizeof(f32) &&
+               offsetof(ui_gpu_root, screen_width) == 26 * sizeof(f32) &&
+               offsetof(ui_gpu_root, font_faces) == 36 * sizeof(f32) &&
+               offsetof(ui_gpu_root, projection) == 44 * sizeof(f32), "ui_draw.ns root layout");
 
 typedef struct ui_theme { void *handle; } ui_theme;
 typedef struct ui_hit { ns_bool hovered; ns_bool pressed; } ui_hit;
@@ -697,563 +704,6 @@ i32 ui_text_vertical_column_count(const char *text);
 i32 ui_text_vertical_max_run(const char *text);
 static void ui_round_rect_points(f64 *pts, i32 *out_n, f64 x, f64 y, f64 w, f64 h, f64 radius);
 static void ui_draw_round_ring(ui_renderer *r, const f64 *outer, const f64 *inner, i32 n, u32 outer_color, u32 inner_color);
-
-// One shader draws all of it. Every vertex carries its own meta word (kind,
-// MSDF face, projection), so a frame's ui is one draw whatever mix of
-// rectangles, text, arcs, planes and panel it holds; a retained batch, which
-// keeps its own vertex buffer, and a change of RGBA texture start another.
-// It samples two textures at fixed bindings: the MSDF font pack and the
-// draw's RGBA texture (an atlas or an image).
-static const char *ui_shader_src =
-"#include <metal_stdlib>\n"
-"using namespace metal;\n"
-"struct UiRoot { float screen_width; float screen_height; float offset_x; float offset_y; uint clip_offset; uint projection_offset; uint batch_meta; uint quad_origin; float4 hud_center_enable; float4 hud_right_hw; float4 hud_up_hh; float4 hud_proj; float4 hud_depth; float4 vertex_scale; float4 batch_clip; float4 font_faces[2]; float4 projection[5]; };\n"
-"struct VOut { float4 pos [[position]]; float2 pixel; float2 uv; float4 col; float4 params; uint meta [[flat]]; };\n"
-"static inline float ui_word(device const uint *s, uint i) { return as_type<float>(s[i]); }\n"
-"vertex VOut ui_vs(uint vertex_id [[vertex_id]], constant UiRoot &ns_root [[buffer(0)]], device const uint *ns_storage_buffer [[buffer(3)]]) {\n"
-"  device const uint *s = ns_storage_buffer;\n"
-"  uint base = vertex_id * 10u;\n"
-"  float2 pixel = float2(ui_word(s, base), ui_word(s, base + 1u)) * ns_root.vertex_scale.xy + float2(ns_root.offset_x, ns_root.offset_y);\n"
-"  float2 uv = float2(ui_word(s, base + 2u), ui_word(s, base + 3u));\n"
-"  uint color = s[base + 4u];\n"
-"  float4 params = float4(ui_word(s, base + 5u), ui_word(s, base + 6u), ui_word(s, base + 7u), ui_word(s, base + 8u));\n"
-"  uint meta = s[base + 9u];\n"
-"  if (ns_root.vertex_scale.z > 0.5) { uint face = (meta >> 4u) & 15u; meta = (ns_root.batch_meta & ~(15u << 4u)) | (face << 4u); if (params.w <= 0.0) { params.w = -1.0; } }\n"
-"  if ((meta & 15u) == 5u) {\n"
-"    // A rectangle's corners are its quad's vertices 0 and 2. An axis under one\n"
-"    // framebuffer pixel becomes a one-pixel box carrying the lost area as\n"
-"    // alpha. Every filtered axis (all of a smooth rectangle's) is padded so\n"
-"    // each pixel it touches is shaded; uv and params.xy hand the box to the\n"
-"    // fragment stage, which filters only those axes.\n"
-"    uint q = (ns_root.quad_origin + (vertex_id - ns_root.quad_origin) / 6u * 6u) * 10u;\n"
-"    float2 lo = float2(ui_word(s, q), ui_word(s, q + 1u)) * ns_root.vertex_scale.xy + float2(ns_root.offset_x, ns_root.offset_y);\n"
-"    float2 hi = float2(ui_word(s, q + 20u), ui_word(s, q + 21u)) * ns_root.vertex_scale.xy + float2(ns_root.offset_x, ns_root.offset_y);\n"
-"    float2 unit = float2(1.0 / max(ns_root.vertex_scale.w, 0.001));\n"
-"    float2 center = (lo + hi) * 0.5; float2 size = hi - lo; bool2 thin = size < unit;\n"
-"    bool smooth = params.x > 0.5; bool2 soft = bool2(thin.x || smooth, thin.y || smooth);\n"
-"    float2 box = select(size, unit, thin);\n"
-"    float2 side = select(float2(-1.0), float2(1.0), pixel > center);\n"
-"    pixel = center + side * (box * 0.5 + select(float2(0.0), unit, soft));\n"
-"    params.xy = select(float2(-1e30), center - box * 0.5, soft); uv = select(float2(1e30), center + box * 0.5, soft);\n"
-"    params.z = (size.x / box.x) * (size.y / box.y);\n"
-"    // A smooth rectangle shrinking under two pixels tall averages into the gap\n"
-"    // beside it and dims; up to double its coverage keeps the fill's brightness.\n"
-"    if (smooth) { params.z *= 1.0 + clamp((2.0 - size.y / unit.y) / 1.5, 0.0, 1.0); }\n"
-"  }\n"
-"  float2 screen = float2(ns_root.screen_width, ns_root.screen_height);\n"
-"  float2 ndc = float2((pixel.x / screen.x) * 2.0 - 1.0, 1.0 - (pixel.y / screen.y) * 2.0);\n"
-"  float4 pos = float4(ndc, 1.0, 1.0);\n"
-"  uint projection = (meta >> 8u) & 15u;\n"
-"  if (projection > 0u) {\n"
-"    uint p = ns_root.projection_offset / 4u + (projection - 1u) * 20u;\n"
-"    float4x4 m = float4x4(float4(ui_word(s, p), ui_word(s, p + 1u), ui_word(s, p + 2u), ui_word(s, p + 3u)),\n"
-"                          float4(ui_word(s, p + 4u), ui_word(s, p + 5u), ui_word(s, p + 6u), ui_word(s, p + 7u)),\n"
-"                          float4(ui_word(s, p + 8u), ui_word(s, p + 9u), ui_word(s, p + 10u), ui_word(s, p + 11u)),\n"
-"                          float4(ui_word(s, p + 12u), ui_word(s, p + 13u), ui_word(s, p + 14u), ui_word(s, p + 15u)));\n"
-"    // A retained draw's storage is its own vertices; the root carries its projection.\n"
-"    if (ns_root.vertex_scale.z > 0.5) { m = float4x4(ns_root.projection[0], ns_root.projection[1], ns_root.projection[2], ns_root.projection[3]); }\n"
-"    pos = m * float4(ndc, 0.0, 1.0);\n"
-"    if (projection != 9u && (meta & 4096u) == 0u) { pos.z = pos.w; }\n"
-"  }\n"
-"  if (ns_root.hud_center_enable.w > 0.5) {\n"
-"    float3 view = ns_root.hud_center_enable.xyz + ns_root.hud_right_hw.xyz * (ndc.x * ns_root.hud_right_hw.w) + ns_root.hud_up_hh.xyz * (ndc.y * ns_root.hud_up_hh.w);\n"
-"    float z = max(view.z, 0.001);\n"
-"    float clip_x = view.x * ns_root.hud_proj.x - z * ns_root.hud_proj.z;\n"
-"    float clip_y = view.y * ns_root.hud_proj.y - z * ns_root.hud_proj.w;\n"
-"    float ndc_z = clamp(0.0 - ns_root.hud_depth.x + ns_root.hud_depth.y / z, 0.0, 1.0);\n"
-"    pos = float4(clip_x, clip_y, ndc_z * z, z);\n"
-"  }\n"
-"  VOut o; o.pos = pos; o.pixel = pixel; o.uv = uv;\n"
-"  o.col = float4(float((color >> 0u) & 255u), float((color >> 8u) & 255u), float((color >> 16u) & 255u), float((color >> 24u) & 255u)) / 255.0;\n"
-"  o.params = params; o.meta = meta; return o;\n"
-"}\n"
-"static inline half ui_median3(half r, half g, half b) { return max(min(r, g), min(max(r, g), b)); }\n"
-"static inline bool ui_clip_discard(VOut in, constant UiRoot &ns_root, device const uint *s) {\n"
-"  uint projection = (in.meta >> 8u) & 15u;\n"
-"  if (projection > 0u && projection < 9u) {\n"
-"    uint p = ns_root.projection_offset / 4u + (projection - 1u) * 20u + 16u;\n"
-"    float4 b = ns_root.vertex_scale.z > 0.5 ? ns_root.projection[4] : float4(ui_word(s, p), ui_word(s, p + 1u), ui_word(s, p + 2u), ui_word(s, p + 3u));\n"
-"    if (in.pos.x < b.x || in.pos.y < b.y || in.pos.x >= b.z || in.pos.y >= b.w) { return true; }\n"
-"  }\n"
-"  if (in.params.w < -0.5) { float4 b = ns_root.batch_clip; return in.pixel.x < b.x || in.pixel.y < b.y || in.pixel.x >= b.z || in.pixel.y >= b.w; }\n"
-"  uint clip_idx = uint(round(max(in.params.w, 0.0)));\n"
-"  if (clip_idx == 0u) { return false; }\n"
-"  uint base = ns_root.clip_offset / 4u + (clip_idx - 1u) * 4u;\n"
-"  float4 c = float4(ui_word(s, base), ui_word(s, base + 1u), ui_word(s, base + 2u), ui_word(s, base + 3u));\n"
-"  return in.pixel.x < c.x || in.pixel.y < c.y || in.pixel.x >= c.z || in.pixel.y >= c.w;\n"
-"}\n"
-"static inline float ui_arc_distance(VOut in) {\n"
-"  float radius = max(abs(in.params.x), 0.0001); float half_width = max(in.params.y, 0.0);\n"
-"  float half_angle = clamp(in.params.z, 0.0, 3.14159265); float radial = length(in.uv);\n"
-"  float angle = atan2(in.uv.y, in.uv.x); float half_arc = radius * half_angle;\n"
-"  float corner = min(half_width * 0.44, half_arc * 0.48);\n"
-"  float2 extent = max(float2(half_arc, half_width) - float2(corner), float2(0.0));\n"
-"  float2 q = abs(float2(angle * radius, radial - radius)) - extent;\n"
-"  return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - corner;\n"
-"}\n"
-"static inline float4 ui_world_color(float4 c, uint meta) {\n"
-"  if ((meta & 4096u) != 0u && c.a < 0.0039215686) { discard_fragment(); }\n"
-"  return c;\n"
-"}\n"
-"fragment float4 ui_fs(VOut in [[stage_in]], constant UiRoot &ns_root [[buffer(0)]], device const uint *ns_storage_buffer [[buffer(3)]], texture2d<float> ns_texture_table_msdf [[texture(3)]], texture2d<float> ns_texture_table_rgba [[texture(4)]]) {\n"
-"  // Derivatives first, outside every branch: the fragments of one 2x2 quad\n"
-"  // can belong to primitives of different kinds in the same draw.\n"
-"  float2 uv_dx = dfdx(in.uv); float2 uv_dy = dfdy(in.uv);\n"
-"  float arc_distance = ui_arc_distance(in); float arc_aa = max(fwidth(arc_distance), 0.35);\n"
-"  float2 pixel_fw = max(fwidth(in.pixel), float2(1e-6));\n"
-"  if (ui_clip_discard(in, ns_root, ns_storage_buffer)) { discard_fragment(); }\n"
-"  uint kind = in.meta & 15u;\n"
-"  if (kind == 5u) {\n"
-"    // The share of this pixel's footprint the box covers, per filtered axis.\n"
-"    float2 cover = clamp((min(in.pixel + pixel_fw * 0.5, in.uv) - max(in.pixel - pixel_fw * 0.5, in.params.xy)) / pixel_fw, 0.0, 1.0);\n"
-"    return ui_world_color(float4(in.col.rgb, in.col.a * min(in.params.z * cover.x * cover.y, 1.0)), in.meta);\n"
-"  }\n"
-"  if (kind == 2u) {\n"
-"    float opacity = 1.0 - smoothstep(-arc_aa, arc_aa, arc_distance);\n"
-"    if (in.params.x < 0.0) { opacity = arc_distance <= 0.0 ? 1.0 : 0.0; }\n"
-"    return ui_world_color(float4(in.col.rgb, in.col.a * opacity), in.meta);\n"
-"  }\n"
-"  if (kind == 3u) {\n"
-"    float2 half_size = max(in.params.xy, float2(0.0));\n"
-"    float rad = clamp(in.params.z, 0.0, min(half_size.x, half_size.y));\n"
-"    float2 inner_half = max(half_size - float2(rad), float2(0.0));\n"
-"    float2 p = in.uv;\n"
-"    float2 q = abs(p) - inner_half;\n"
-"    float d_out = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - rad;\n"
-"    float2 n = (q.x > 0.0 && q.y > 0.0) ? (q / max(length(q), 1e-6)) : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));\n"
-"    n *= float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);\n"
-"    float aa_step = length(float2(dot(n, uv_dx), dot(n, uv_dy)));\n"
-"    if (aa_step < 1e-6) { aa_step = 1.0 / max(ns_root.vertex_scale.w, 0.001); }\n"
-"    float d_px = d_out / aa_step;\n"
-"    uint stroke_fixed = in.meta >> 13u;\n"
-"    float opacity;\n"
-"    if (stroke_fixed == 0u) {\n"
-"      opacity = clamp(0.5 - d_px, 0.0, 1.0);\n"
-"    } else {\n"
-"      float t_px = (float(stroke_fixed) * (1.0 / 256.0)) / aa_step;\n"
-"      opacity = clamp(min(d_px + 0.5, 0.0) - max(d_px - 0.5, -t_px), 0.0, 1.0);\n"
-"    }\n"
-"    return ui_world_color(float4(in.col.rgb, in.col.a * opacity), in.meta);\n"
-"  }\n"
-"  if (kind == 4u) { return ui_world_color(in.col, in.meta); }\n"
-"  constexpr sampler samp(mag_filter::linear, min_filter::linear, address::clamp_to_edge);\n"
-"  if (kind == 1u) {\n"
-"    // The glyph's face-local uv, moved into the font pack.\n"
-"    float4 face = ns_root.font_faces[((in.meta >> 4u) & 15u) == 1u ? 1 : 0];\n"
-"    float4 sample = ns_texture_table_msdf.sample(samp, face.xy + in.uv * face.zw, gradient2d(uv_dx * face.zw, uv_dy * face.zw));\n"
-"    half sd = ui_median3(half(sample.r), half(sample.g), half(sample.b));\n"
-"    float2 tex_size = float2(ns_texture_table_msdf.get_width(), ns_texture_table_msdf.get_height()) * face.zw; float range = max(in.params.x, 0.5);\n"
-"    float2 unit_range = float2(range) / tex_size; float2 screen_texel = max(abs(uv_dx) + abs(uv_dy), float2(1e-6));\n"
-"    float px_range = max(0.5 * dot(unit_range, 1.0 / screen_texel), 1.0);\n"
-"    float opacity = clamp(((float(sd) - 0.5) * px_range + in.params.y) / max(in.params.z, 1.0) + 0.5, 0.0, 1.0);\n"
-"    return ui_world_color(float4(in.col.rgb, in.col.a * opacity), in.meta);\n"
-"  }\n"
-"  return ui_world_color(ns_texture_table_rgba.sample(samp, in.uv, gradient2d(uv_dx, uv_dy)) * in.col, in.meta);\n"
-"}\n";
-
-// Vulkan/GLSL 450 form of the same renderer. The backend compiles each stage
-// with entry `main`, so the vertex and the fragment stage each get a source of
-// their own, built from the shared root and storage declarations. The two
-// textures are the first two entries of the backend's texture table.
-#define UI_SHADER_GLSL_CAPACITY 16384
-
-static const char *ui_shader_glsl_common =
-    "#version 450\n"
-    "layout(set = 0, binding = 2, std140) uniform UiRoot {\n"
-    "    float screen_width;\n"
-    "    float screen_height;\n"
-    "    float offset_x;\n"
-    "    float offset_y;\n"
-    "    uint clip_offset;\n"
-    "    uint projection_offset;\n"
-    "    uint batch_meta;\n"
-    "    uint quad_origin;\n"
-    "    vec4 hud_center_enable;\n"
-    "    vec4 hud_right_hw;\n"
-    "    vec4 hud_up_hh;\n"
-    "    vec4 hud_proj;\n"
-    "    vec4 hud_depth;\n"
-    "    vec4 vertex_scale;\n"
-    "    vec4 batch_clip;\n"
-    "    vec4 font_faces[2];\n"
-    "    vec4 projection[5];\n"
-    "} ns_root;\n"
-    "layout(set = 0, binding = 8, std430) readonly buffer UiStorage { uint values[]; } ns_storage_buffer_0_block;\n"
-    "#define ns_storage_buffer_0 ns_storage_buffer_0_block.values\n"
-    "float ui_word(uint i) { return uintBitsToFloat(ns_storage_buffer_0[i]); }\n";
-
-static const char *ui_shader_glsl_vs_body =
-    "layout(location = 0) out vec2 ns_pixel;\n"
-    "layout(location = 1) out vec2 ns_uv;\n"
-    "layout(location = 2) out vec4 ns_col;\n"
-    "layout(location = 3) out vec4 ns_params;\n"
-    "layout(location = 4) flat out uint ns_meta;\n"
-    "void main() {\n"
-    "    uint base = uint(gl_VertexIndex) * 10u;\n"
-    "    vec2 pixel = vec2(ui_word(base), ui_word(base + 1u)) * ns_root.vertex_scale.xy + vec2(ns_root.offset_x, ns_root.offset_y);\n"
-    "    vec2 uv = vec2(ui_word(base + 2u), ui_word(base + 3u));\n"
-    "    uint color = ns_storage_buffer_0[base + 4u];\n"
-    "    vec4 params = vec4(ui_word(base + 5u), ui_word(base + 6u), ui_word(base + 7u), ui_word(base + 8u));\n"
-    "    uint meta = ns_storage_buffer_0[base + 9u];\n"
-    "    if (ns_root.vertex_scale.z > 0.5) { uint face = (meta >> 4u) & 15u; meta = (ns_root.batch_meta & ~(15u << 4u)) | (face << 4u); if (params.w <= 0.0) { params.w = -1.0; } }\n"
-    "    if ((meta & 15u) == 5u) {\n"
-    "        // A coverage rectangle: see the Metal source.\n"
-    "        uint q = (ns_root.quad_origin + (uint(gl_VertexIndex) - ns_root.quad_origin) / 6u * 6u) * 10u;\n"
-    "        vec2 lo = vec2(ui_word(q), ui_word(q + 1u)) * ns_root.vertex_scale.xy + vec2(ns_root.offset_x, ns_root.offset_y);\n"
-    "        vec2 hi = vec2(ui_word(q + 20u), ui_word(q + 21u)) * ns_root.vertex_scale.xy + vec2(ns_root.offset_x, ns_root.offset_y);\n"
-    "        vec2 unit = vec2(1.0 / max(ns_root.vertex_scale.w, 0.001));\n"
-    "        vec2 center = (lo + hi) * 0.5;\n"
-    "        vec2 size = hi - lo;\n"
-    "        bvec2 thin = lessThan(size, unit);\n"
-    "        bool smooth_rect = params.x > 0.5;\n"
-    "        bvec2 soft = bvec2(thin.x || smooth_rect, thin.y || smooth_rect);\n"
-    "        vec2 box = mix(size, unit, thin);\n"
-    "        vec2 side = mix(vec2(-1.0), vec2(1.0), greaterThan(pixel, center));\n"
-    "        pixel = center + side * (box * 0.5 + mix(vec2(0.0), unit, soft));\n"
-    "        params.xy = mix(vec2(-1e30), center - box * 0.5, soft);\n"
-    "        uv = mix(vec2(1e30), center + box * 0.5, soft);\n"
-    "        params.z = (size.x / box.x) * (size.y / box.y);\n"
-    "        if (smooth_rect) { params.z *= 1.0 + clamp((2.0 - size.y / unit.y) / 1.5, 0.0, 1.0); }\n"
-    "    }\n"
-    "    vec2 screen = vec2(ns_root.screen_width, ns_root.screen_height);\n"
-    "    vec2 ndc = vec2((pixel.x / screen.x) * 2.0 - 1.0, 1.0 - (pixel.y / screen.y) * 2.0);\n"
-    "    vec4 pos = vec4(ndc, 1.0, 1.0);\n"
-    "    uint projection = (meta >> 8u) & 15u;\n"
-    "    if (projection > 0u) {\n"
-    "        uint p = ns_root.projection_offset / 4u + (projection - 1u) * 20u;\n"
-    "        mat4 m = mat4(vec4(ui_word(p), ui_word(p + 1u), ui_word(p + 2u), ui_word(p + 3u)),\n"
-    "                      vec4(ui_word(p + 4u), ui_word(p + 5u), ui_word(p + 6u), ui_word(p + 7u)),\n"
-    "                      vec4(ui_word(p + 8u), ui_word(p + 9u), ui_word(p + 10u), ui_word(p + 11u)),\n"
-    "                      vec4(ui_word(p + 12u), ui_word(p + 13u), ui_word(p + 14u), ui_word(p + 15u)));\n"
-    "        if (ns_root.vertex_scale.z > 0.5) { m = mat4(ns_root.projection[0], ns_root.projection[1], ns_root.projection[2], ns_root.projection[3]); }\n"
-    "        pos = m * vec4(ndc, 0.0, 1.0);\n"
-    "        if (projection != 9u && (meta & 4096u) == 0u) { pos.z = pos.w; }\n"
-    "    }\n"
-    "    if (ns_root.hud_center_enable.w > 0.5) {\n"
-    "        vec3 view = ns_root.hud_center_enable.xyz + ns_root.hud_right_hw.xyz * (ndc.x * ns_root.hud_right_hw.w) + ns_root.hud_up_hh.xyz * (ndc.y * ns_root.hud_up_hh.w);\n"
-    "        float z = max(view.z, 0.001);\n"
-    "        float clip_x = view.x * ns_root.hud_proj.x - z * ns_root.hud_proj.z;\n"
-    "        float clip_y = view.y * ns_root.hud_proj.y - z * ns_root.hud_proj.w;\n"
-    "        float ndc_z = clamp(0.0 - ns_root.hud_depth.x + ns_root.hud_depth.y / z, 0.0, 1.0);\n"
-    "        pos = vec4(clip_x, clip_y, ndc_z * z, z);\n"
-    "    }\n"
-    "    ns_pixel = pixel;\n"
-    "    ns_uv = uv;\n"
-    "    ns_col = vec4(float((color >> 0u) & 255u), float((color >> 8u) & 255u), float((color >> 16u) & 255u), float((color >> 24u) & 255u)) / 255.0;\n"
-    "    ns_params = params;\n"
-    "    ns_meta = meta;\n"
-    "    gl_Position = pos;\n"
-    "}\n";
-
-static const char *ui_shader_glsl_fs_prelude =
-    "layout(set = 0, binding = 5) uniform sampler2D ns_texture_table[2];\n"
-    "layout(location = 0) in vec2 ns_pixel;\n"
-    "layout(location = 1) in vec2 ns_uv;\n"
-    "layout(location = 2) in vec4 ns_col;\n"
-    "layout(location = 3) in vec4 ns_params;\n"
-    "layout(location = 4) flat in uint ns_meta;\n"
-    "layout(location = 0) out vec4 ns_frag_color;\n";
-
-static const char *ui_shader_glsl_fs_body =
-    "bool ui_clip_discard() {\n"
-    "    uint projection = (ns_meta >> 8u) & 15u;\n"
-    "    if (projection > 0u && projection < 9u) {\n"
-    "        uint p = ns_root.projection_offset / 4u + (projection - 1u) * 20u + 16u;\n"
-    "        vec4 b = ns_root.vertex_scale.z > 0.5 ? ns_root.projection[4] : vec4(ui_word(p), ui_word(p + 1u), ui_word(p + 2u), ui_word(p + 3u));\n"
-    "        if (gl_FragCoord.x < b.x || gl_FragCoord.y < b.y || gl_FragCoord.x >= b.z || gl_FragCoord.y >= b.w) { return true; }\n"
-    "    }\n"
-    "    if (ns_params.w < -0.5) { vec4 b = ns_root.batch_clip; return ns_pixel.x < b.x || ns_pixel.y < b.y || ns_pixel.x >= b.z || ns_pixel.y >= b.w; }\n"
-    "    uint clip_idx = uint(round(max(ns_params.w, 0.0)));\n"
-    "    if (clip_idx == 0u) { return false; }\n"
-    "    uint base = ns_root.clip_offset / 4u + (clip_idx - 1u) * 4u;\n"
-    "    vec4 c = vec4(ui_word(base), ui_word(base + 1u), ui_word(base + 2u), ui_word(base + 3u));\n"
-    "    return ns_pixel.x < c.x || ns_pixel.y < c.y || ns_pixel.x >= c.z || ns_pixel.y >= c.w;\n"
-    "}\n"
-    "float ui_arc_distance() {\n"
-    "    float radius = max(abs(ns_params.x), 0.0001);\n"
-    "    float half_width = max(ns_params.y, 0.0);\n"
-    "    float half_angle = clamp(ns_params.z, 0.0, 3.14159265);\n"
-    "    float radial = length(ns_uv);\n"
-    "    float angle = atan(ns_uv.y, ns_uv.x);\n"
-    "    float half_arc = radius * half_angle;\n"
-    "    float corner = min(half_width * 0.44, half_arc * 0.48);\n"
-    "    vec2 extent = max(vec2(half_arc, half_width) - vec2(corner), vec2(0.0));\n"
-    "    vec2 q = abs(vec2(angle * radius, radial - radius)) - extent;\n"
-    "    return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - corner;\n"
-    "}\n"
-    "vec4 ui_world_color(vec4 c) { if ((ns_meta & 4096u) != 0u && c.a < 0.0039215686) { discard; } return c; }\n"
-    "void main() {\n"
-    "    // Derivatives first, outside every branch: the fragments of one 2x2\n"
-    "    // quad can belong to primitives of different kinds in the same draw.\n"
-    "    vec2 uv_dx = dFdx(ns_uv);\n"
-    "    vec2 uv_dy = dFdy(ns_uv);\n"
-    "    float arc_distance = ui_arc_distance();\n"
-    "    float arc_aa = max(fwidth(arc_distance), 0.35);\n"
-    "    vec2 pixel_fw = max(fwidth(ns_pixel), vec2(1e-6));\n"
-    "    if (ui_clip_discard()) { discard; }\n"
-    "    uint kind = ns_meta & 15u;\n"
-    "    if (kind == 5u) {\n"
-    "        vec2 cover = clamp((min(ns_pixel + pixel_fw * 0.5, ns_uv) - max(ns_pixel - pixel_fw * 0.5, ns_params.xy)) / pixel_fw, 0.0, 1.0);\n"
-    "        ns_frag_color = ui_world_color(vec4(ns_col.rgb, ns_col.a * min(ns_params.z * cover.x * cover.y, 1.0)));\n"
-    "        return;\n"
-    "    }\n"
-    "    if (kind == 2u) {\n"
-    "        float opacity = 1.0 - smoothstep(-arc_aa, arc_aa, arc_distance);\n"
-    "        if (ns_params.x < 0.0) { opacity = arc_distance <= 0.0 ? 1.0 : 0.0; }\n"
-    "        ns_frag_color = ui_world_color(vec4(ns_col.rgb, ns_col.a * opacity));\n"
-    "        return;\n"
-    "    }\n"
-    "    if (kind == 3u) {\n"
-    "        vec2 half_size = max(ns_params.xy, vec2(0.0));\n"
-    "        float rad = clamp(ns_params.z, 0.0, min(half_size.x, half_size.y));\n"
-    "        vec2 inner_half = max(half_size - vec2(rad), vec2(0.0));\n"
-    "        vec2 p = ns_uv;\n"
-    "        vec2 q = abs(p) - inner_half;\n"
-    "        float d_out = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - rad;\n"
-    "        vec2 n = (q.x > 0.0 && q.y > 0.0) ? (q / max(length(q), 1e-6)) : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0));\n"
-    "        n *= vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);\n"
-    "        float aa_step = length(vec2(dot(n, uv_dx), dot(n, uv_dy)));\n"
-    "        if (aa_step < 1e-6) { aa_step = 1.0 / max(ns_root.vertex_scale.w, 0.001); }\n"
-    "        float d_px = d_out / aa_step;\n"
-    "        uint stroke_fixed = ns_meta >> 13u;\n"
-    "        float opacity;\n"
-    "        if (stroke_fixed == 0u) {\n"
-    "            opacity = clamp(0.5 - d_px, 0.0, 1.0);\n"
-    "        } else {\n"
-    "            float t_px = (float(stroke_fixed) * (1.0 / 256.0)) / aa_step;\n"
-    "            opacity = clamp(min(d_px + 0.5, 0.0) - max(d_px - 0.5, -t_px), 0.0, 1.0);\n"
-    "        }\n"
-    "        ns_frag_color = ui_world_color(vec4(ns_col.rgb, ns_col.a * opacity));\n"
-    "        return;\n"
-    "    }\n"
-    "    if (kind == 4u) {\n"
-    "        ns_frag_color = ui_world_color(ns_col);\n"
-    "        return;\n"
-    "    }\n"
-    "    if (kind == 1u) {\n"
-    "        // The glyph's face-local uv, moved into the font pack.\n"
-    "        vec4 face = ns_root.font_faces[((ns_meta >> 4u) & 15u) == 1u ? 1 : 0];\n"
-    "        vec4 s = textureGrad(ns_texture_table[0], face.xy + ns_uv * face.zw, uv_dx * face.zw, uv_dy * face.zw);\n"
-    "        float sd = max(min(s.r, s.g), min(max(s.r, s.g), s.b));\n"
-    "        float range = max(ns_params.x, 0.5);\n"
-    "        vec2 unit_range = vec2(range) / (vec2(textureSize(ns_texture_table[0], 0)) * face.zw);\n"
-    "        vec2 screen_texel = max(abs(uv_dx) + abs(uv_dy), vec2(1e-6));\n"
-    "        float px_range = max(0.5 * dot(unit_range, 1.0 / screen_texel), 1.0);\n"
-    "        float opacity = clamp(((sd - 0.5) * px_range + ns_params.y) / max(ns_params.z, 1.0) + 0.5, 0.0, 1.0);\n"
-    "        ns_frag_color = ui_world_color(vec4(ns_col.rgb, ns_col.a * opacity));\n"
-    "        return;\n"
-    "    }\n"
-    "    ns_frag_color = ui_world_color(textureGrad(ns_texture_table[1], ns_uv, uv_dx, uv_dy) * ns_col);\n"
-    "}\n";
-
-static void ui_glsl_append(char *out, size_t capacity, size_t *used, const char *format, ...) {
-    if (*used >= capacity) return;
-    va_list args;
-    va_start(args, format);
-    const i32 written = vsnprintf(out + *used, capacity - *used, format, args);
-    va_end(args);
-    if (written > 0) *used += (size_t)written;
-}
-
-static ns_bool ui_shader_glsl_vertex(char *out, size_t capacity) {
-    size_t used = 0;
-    ui_glsl_append(out, capacity, &used, "%s%s", ui_shader_glsl_common, ui_shader_glsl_vs_body);
-    return used < capacity;
-}
-
-static ns_bool ui_shader_glsl_fragment(char *out, size_t capacity) {
-    size_t used = 0;
-    ui_glsl_append(out, capacity, &used, "%s%s%s", ui_shader_glsl_common, ui_shader_glsl_fs_prelude, ui_shader_glsl_fs_body);
-    return used < capacity;
-}
-
-static const char *ui_shader_hlsl_src =
-    "cbuffer ns_root : register(b2) {\n"
-    "    float screen_width;\n"
-    "    float screen_height;\n"
-    "    float offset_x;\n"
-    "    float offset_y;\n"
-    "    uint clip_offset;\n"
-    "    uint projection_offset;\n"
-    "    uint batch_meta;\n"
-    "    uint quad_origin;\n"
-    "    float4 hud_center_enable;\n"
-    "    float4 hud_right_hw;\n"
-    "    float4 hud_up_hh;\n"
-    "    float4 hud_proj;\n"
-    "    float4 hud_depth;\n"
-    "    float4 vertex_scale;\n"
-    "    float4 batch_clip;\n"
-    "    float4 font_faces[2];\n"
-    "    float4 projection[5];\n"
-    "};\n"
-    "ByteAddressBuffer ns_storage_buffer_0 : register(t19);\n"
-    "Texture2D<float4> ns_texture_table[2] : register(t3);\n"
-    "SamplerState ns_ui_samp : register(s1);\n"
-    "struct UiOut {\n"
-    "    float4 pos : SV_Position;\n"
-    "    float2 pixel : TEXCOORD0;\n"
-    "    float2 uv : TEXCOORD1;\n"
-    "    float4 col : TEXCOORD2;\n"
-    "    float4 params : TEXCOORD3;\n"
-    "    nointerpolation uint meta : TEXCOORD4;\n"
-    "};\n"
-    "uint ui_uword(uint i) { return ns_storage_buffer_0.Load(i * 4u); }\n"
-    "float ui_word(uint i) { return asfloat(ns_storage_buffer_0.Load(i * 4u)); }\n"
-    "UiOut ui_vs(uint raw_vertex_id : SV_VertexID) {\n"
-    "    uint vertex_id = raw_vertex_id + quad_origin;\n"
-    "    uint base = vertex_id * 10u;\n"
-    "    float2 pixel = float2(ui_word(base), ui_word(base + 1u)) * vertex_scale.xy + float2(offset_x, offset_y);\n"
-    "    float2 uv = float2(ui_word(base + 2u), ui_word(base + 3u));\n"
-    "    uint color = ui_uword(base + 4u);\n"
-    "    float4 params = float4(ui_word(base + 5u), ui_word(base + 6u), ui_word(base + 7u), ui_word(base + 8u));\n"
-    "    uint meta = ui_uword(base + 9u);\n"
-    "    if (vertex_scale.z > 0.5) { uint face = (meta >> 4u) & 15u; meta = (batch_meta & ~(15u << 4u)) | (face << 4u); if (params.w <= 0.0) { params.w = -1.0; } }\n"
-    "    if ((meta & 15u) == 5u) {\n"
-    "        uint q = (quad_origin + (vertex_id - quad_origin) / 6u * 6u) * 10u;\n"
-    "        float2 lo = float2(ui_word(q), ui_word(q + 1u)) * vertex_scale.xy + float2(offset_x, offset_y);\n"
-    "        float2 hi = float2(ui_word(q + 20u), ui_word(q + 21u)) * vertex_scale.xy + float2(offset_x, offset_y);\n"
-    "        float2 unit = (1.0 / max(vertex_scale.w, 0.001)).xx;\n"
-    "        float2 center = (lo + hi) * 0.5;\n"
-    "        float2 size = hi - lo;\n"
-    "        bool2 thin = size < unit;\n"
-    "        bool smooth_rect = params.x > 0.5;\n"
-    "        bool2 soft = bool2(thin.x || smooth_rect, thin.y || smooth_rect);\n"
-    "        float2 box = float2(thin.x ? unit.x : size.x, thin.y ? unit.y : size.y);\n"
-    "        float2 side = float2((pixel.x > center.x) ? 1.0 : -1.0, (pixel.y > center.y) ? 1.0 : -1.0);\n"
-    "        pixel = center + side * (box * 0.5 + float2(soft.x ? unit.x : 0.0, soft.y ? unit.y : 0.0));\n"
-    "        params.xy = float2(soft.x ? (center.x - box.x * 0.5) : -1e30, soft.y ? (center.y - box.y * 0.5) : -1e30);\n"
-    "        uv = float2(soft.x ? (center.x + box.x * 0.5) : 1e30, soft.y ? (center.y + box.y * 0.5) : 1e30);\n"
-    "        params.z = (size.x / box.x) * (size.y / box.y);\n"
-    "        if (smooth_rect) { params.z *= 1.0 + clamp((2.0 - size.y / unit.y) / 1.5, 0.0, 1.0); }\n"
-    "    }\n"
-    "    float2 screen = float2(screen_width, screen_height);\n"
-    "    float2 ndc = float2((pixel.x / screen.x) * 2.0 - 1.0, 1.0 - (pixel.y / screen.y) * 2.0);\n"
-    "    float4 pos = float4(ndc, 1.0, 1.0);\n"
-    "    uint proj = (meta >> 8u) & 15u;\n"
-    "    if (proj > 0u) {\n"
-    "        float4 c0;\n"
-    "        float4 c1;\n"
-    "        float4 c3;\n"
-    "        if (vertex_scale.z > 0.5) {\n"
-    "            c0 = projection[0];\n"
-    "            c1 = projection[1];\n"
-    "            c3 = projection[3];\n"
-    "        } else {\n"
-    "            uint p = projection_offset / 4u + (proj - 1u) * 20u;\n"
-    "            c0 = float4(ui_word(p), ui_word(p + 1u), ui_word(p + 2u), ui_word(p + 3u));\n"
-    "            c1 = float4(ui_word(p + 4u), ui_word(p + 5u), ui_word(p + 6u), ui_word(p + 7u));\n"
-    "            c3 = float4(ui_word(p + 12u), ui_word(p + 13u), ui_word(p + 14u), ui_word(p + 15u));\n"
-    "        }\n"
-    "        pos = c0 * ndc.x + c1 * ndc.y + c3;\n"
-    "        if (proj != 9u && (meta & 4096u) == 0u) { pos.z = pos.w; }\n"
-    "    }\n"
-    "    if (hud_center_enable.w > 0.5) {\n"
-    "        float3 view_p = hud_center_enable.xyz + hud_right_hw.xyz * (ndc.x * hud_right_hw.w) + hud_up_hh.xyz * (ndc.y * hud_up_hh.w);\n"
-    "        float z = max(view_p.z, 0.001);\n"
-    "        float clip_x = view_p.x * hud_proj.x - z * hud_proj.z;\n"
-    "        float clip_y = view_p.y * hud_proj.y - z * hud_proj.w;\n"
-    "        float ndc_z = clamp(0.0 - hud_depth.x + hud_depth.y / z, 0.0, 1.0);\n"
-    "        pos = float4(clip_x, clip_y, ndc_z * z, z);\n"
-    "    }\n"
-    "    UiOut o;\n"
-    "    o.pos = pos;\n"
-    "    o.pixel = pixel;\n"
-    "    o.uv = uv;\n"
-    "    o.col = float4(float((color >> 0u) & 255u), float((color >> 8u) & 255u), float((color >> 16u) & 255u), float((color >> 24u) & 255u)) / 255.0;\n"
-    "    o.params = params;\n"
-    "    o.meta = meta;\n"
-    "    return o;\n"
-    "}\n"
-    "bool ui_clip_discard(UiOut inp) {\n"
-    "    uint proj = (inp.meta >> 8u) & 15u;\n"
-    "    if (proj > 0u && proj < 9u) {\n"
-    "        float4 b;\n"
-    "        if (vertex_scale.z > 0.5) {\n"
-    "            b = projection[4];\n"
-    "        } else {\n"
-    "            uint p = projection_offset / 4u + (proj - 1u) * 20u + 16u;\n"
-    "            b = float4(ui_word(p), ui_word(p + 1u), ui_word(p + 2u), ui_word(p + 3u));\n"
-    "        }\n"
-    "        if (inp.pos.x < b.x || inp.pos.y < b.y || inp.pos.x >= b.z || inp.pos.y >= b.w) { return true; }\n"
-    "    }\n"
-    "    if (inp.params.w < -0.5) { float4 b = batch_clip; return inp.pixel.x < b.x || inp.pixel.y < b.y || inp.pixel.x >= b.z || inp.pixel.y >= b.w; }\n"
-    "    uint clip_idx = uint(round(max(inp.params.w, 0.0)));\n"
-    "    if (clip_idx == 0u) { return false; }\n"
-    "    uint base = clip_offset / 4u + (clip_idx - 1u) * 4u;\n"
-    "    float4 c = float4(ui_word(base), ui_word(base + 1u), ui_word(base + 2u), ui_word(base + 3u));\n"
-    "    return inp.pixel.x < c.x || inp.pixel.y < c.y || inp.pixel.x >= c.z || inp.pixel.y >= c.w;\n"
-    "}\n"
-    "float ui_arc_distance(UiOut inp) {\n"
-    "    float radius = max(abs(inp.params.x), 0.0001);\n"
-    "    float half_width = max(inp.params.y, 0.0);\n"
-    "    float half_angle = clamp(inp.params.z, 0.0, 3.14159265);\n"
-    "    float radial = length(inp.uv);\n"
-    "    float angle = atan2(inp.uv.y, inp.uv.x);\n"
-    "    float half_arc = radius * half_angle;\n"
-    "    float corner = min(half_width * 0.44, half_arc * 0.48);\n"
-    "    float2 extent = max(float2(half_arc, half_width) - float2(corner, corner), float2(0.0, 0.0));\n"
-    "    float2 q = abs(float2(angle * radius, radial - radius)) - extent;\n"
-    "    return length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - corner;\n"
-    "}\n"
-    "float4 ui_world_color(float4 c, uint meta) {\n"
-    "    if ((meta & 4096u) != 0u && c.a < 0.0039215686) { discard; }\n"
-    "    return c;\n"
-    "}\n"
-    "float4 ui_fs(UiOut inp) : SV_Target {\n"
-    "    float2 uv_dx = ddx(inp.uv);\n"
-    "    float2 uv_dy = ddy(inp.uv);\n"
-    "    float arc_distance = ui_arc_distance(inp);\n"
-    "    float arc_aa = max(fwidth(arc_distance), 0.35);\n"
-    "    float2 pixel_fw = max(fwidth(inp.pixel), float2(1e-6, 1e-6));\n"
-    "    if (ui_clip_discard(inp)) { discard; }\n"
-    "    uint kind = inp.meta & 15u;\n"
-    "    if (kind == 5u) {\n"
-    "        float2 cover = clamp((min(inp.pixel + pixel_fw * 0.5, inp.uv) - max(inp.pixel - pixel_fw * 0.5, inp.params.xy)) / pixel_fw, 0.0, 1.0);\n"
-    "        return ui_world_color(float4(inp.col.rgb, inp.col.a * min(inp.params.z * cover.x * cover.y, 1.0)), inp.meta);\n"
-    "    }\n"
-    "    if (kind == 2u) {\n"
-    "        float opacity = 1.0 - smoothstep(-arc_aa, arc_aa, arc_distance);\n"
-    "        if (inp.params.x < 0.0) { opacity = arc_distance <= 0.0 ? 1.0 : 0.0; }\n"
-    "        return ui_world_color(float4(inp.col.rgb, inp.col.a * opacity), inp.meta);\n"
-    "    }\n"
-    "    if (kind == 3u) {\n"
-    "        float2 half_size = max(inp.params.xy, float2(0.0, 0.0));\n"
-    "        float rad = clamp(inp.params.z, 0.0, min(half_size.x, half_size.y));\n"
-    "        float2 inner_half = max(half_size - float2(rad, rad), float2(0.0, 0.0));\n"
-    "        float2 p = inp.uv;\n"
-    "        float2 q = abs(p) - inner_half;\n"
-    "        float d_out = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - rad;\n"
-    "        float2 n = (q.x > 0.0 && q.y > 0.0) ? (q / max(length(q), 1e-6)) : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));\n"
-    "        n *= float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);\n"
-    "        float aa_step = length(float2(dot(n, uv_dx), dot(n, uv_dy)));\n"
-    "        if (aa_step < 1e-6) { aa_step = 1.0 / max(vertex_scale.w, 0.001); }\n"
-    "        float d_px = d_out / aa_step;\n"
-    "        uint stroke_fixed = inp.meta >> 13u;\n"
-    "        float opacity;\n"
-    "        if (stroke_fixed == 0u) {\n"
-    "            opacity = clamp(0.5 - d_px, 0.0, 1.0);\n"
-    "        } else {\n"
-    "            float t_px = (float(stroke_fixed) * (1.0 / 256.0)) / aa_step;\n"
-    "            opacity = clamp(min(d_px + 0.5, 0.0) - max(d_px - 0.5, -t_px), 0.0, 1.0);\n"
-    "        }\n"
-    "        return ui_world_color(float4(inp.col.rgb, inp.col.a * opacity), inp.meta);\n"
-    "    }\n"
-    "    if (kind == 4u) { return ui_world_color(inp.col, inp.meta); }\n"
-    "    if (kind == 1u) {\n"
-    "        float4 face = font_faces[((inp.meta >> 4u) & 15u) == 1u ? 1 : 0];\n"
-    "        float4 s = ns_texture_table[0].SampleGrad(ns_ui_samp, face.xy + inp.uv * face.zw, uv_dx * face.zw, uv_dy * face.zw);\n"
-    "        float sd = max(min(s.r, s.g), min(max(s.r, s.g), s.b));\n"
-    "        float range = max(inp.params.x, 0.5);\n"
-    "        uint tw, th; ns_texture_table[0].GetDimensions(tw, th);\n"
-    "        float2 unit_range = float2(range, range) / (float2(tw, th) * face.zw);\n"
-    "        float2 screen_texel = max(abs(uv_dx) + abs(uv_dy), float2(1e-6, 1e-6));\n"
-    "        float px_range = max(0.5 * dot(unit_range, 1.0 / screen_texel), 1.0);\n"
-    "        float opacity = clamp(((sd - 0.5) * px_range + inp.params.y) / max(inp.params.z, 1.0) + 0.5, 0.0, 1.0);\n"
-    "        return ui_world_color(float4(inp.col.rgb, inp.col.a * opacity), inp.meta);\n"
-    "    }\n"
-    "    return ui_world_color(ns_texture_table[1].SampleGrad(ns_ui_samp, inp.uv, uv_dx, uv_dy) * inp.col, inp.meta);\n"
-    "}\n";
 
 static f64 ui_clamp_f64(f64 v, f64 lo, f64 hi) {
     return v < lo ? lo : (v > hi ? hi : v);
@@ -2369,16 +1819,13 @@ void ui_stroke_round_rect_per_corner(ui_renderer *r, f64 x, f64 y, f64 w, f64 h,
 }
 
 static void ui_create_gpu_resources(ui_renderer *r) {
-    if (strcmp(gpu_shader_target(), "glsl") == 0) {
-        static char vs_src[UI_SHADER_GLSL_CAPACITY];
-        static char fs_src[UI_SHADER_GLSL_CAPACITY];
-        if (ui_shader_glsl_vertex(vs_src, sizeof(vs_src)) && ui_shader_glsl_fragment(fs_src, sizeof(fs_src))) {
-            r->shader = gpu_shader_graphics_create(vs_src, fs_src, "ui_vs", "ui_fs");
-        }
-    } else if (strcmp(gpu_shader_target(), "hlsl") == 0) {
-        r->shader = gpu_shader_graphics_create(ui_shader_hlsl_src, ui_shader_hlsl_src, "ui_vs", "ui_fs");
+    const char *target = gpu_shader_target();
+    if (strcmp(target, "glsl") == 0) {
+        r->shader = gpu_shader_graphics_create(sdk_ui_glsl_vs, sdk_ui_glsl_fs, "main", "main");
+    } else if (strcmp(target, "hlsl") == 0) {
+        r->shader = gpu_shader_graphics_create(sdk_ui_hlsl_vs, sdk_ui_hlsl_fs, "vs_ui_draw", "fs_ui_draw");
     } else {
-        r->shader = gpu_shader_graphics_create(ui_shader_src, ui_shader_src, "ui_vs", "ui_fs");
+        r->shader = gpu_shader_graphics_create(sdk_ui_msl_vs, sdk_ui_msl_fs, "vs_ui_draw", "fs_ui_draw");
     }
     // Flat ui sits at depth 1 and the panel at its own depth, so one
     // GREATER_EQUAL test serves both: a hand in front of the panel hides it
@@ -4383,161 +3830,10 @@ static void ui_upload_projections(ui_renderer *r, f64 sx, f64 sy, f32 *words) {
     gpu_write(r->storage + r->projection_offset, words, sizeof(f32) * UI_PROJECTION_PANEL * UI_PROJECTION_WORDS);
 }
 
-// Depth of field composite. It reads the plane's offscreen scene, which holds
-// premultiplied colour (straight-alpha draws over a cleared target), and
-// gathers each pixel's lens disc from it: a golden-angle spiral of taps,
-// turned and jittered per pixel by a tiling blue-noise mask, its tap count
-// growing with the disc's area. A tap counts as far as its own blur reaches
-// back to the pixel, so a sharp region does not bleed into its neighbours.
-// The defocus is analytic: on a tilted plane it grows linearly with the
-// distance from the pivot line. With a fringe, each tap reads red further
-// out along its ray and blue nearer in, the rims a lens's axial chromatic
-// aberration leaves on out-of-focus edges.
-static const char *ui_dof_shader_src =
-"#include <metal_stdlib>\n"
-"using namespace metal;\n"
-"struct DofRoot { float4 rect; float4 focus; float4 size; };\n"
-"constexpr sampler ui_dof_samp(mag_filter::linear, min_filter::linear, address::clamp_to_zero);\n"
-"struct DofOut { float4 pos [[position]]; };\n"
-"vertex DofOut ui_dof_vs(uint vertex_id [[vertex_id]], constant DofRoot &ns_root [[buffer(0)]]) {\n"
-"  float2 t = float2(vertex_id == 1u || vertex_id == 3u || vertex_id == 4u ? 1.0 : 0.0, vertex_id == 2u || vertex_id >= 4u ? 1.0 : 0.0);\n"
-"  float2 p = mix(ns_root.rect.xy, ns_root.rect.zw, t);\n"
-"  DofOut o; o.pos = float4(p.x / ns_root.size.x * 2.0 - 1.0, 1.0 - p.y / ns_root.size.y * 2.0, 0.0, 1.0); return o;\n"
-"}\n"
-"static inline float ui_dof_coc(float y, constant DofRoot &root) {\n"
-"  float off = abs(y - root.focus.z) * root.focus.w;\n"
-"  return root.focus.x * clamp((off - root.focus.y) / max(1.0 - root.focus.y, 1e-3), 0.0, 1.0);\n"
-"}\n"
-"fragment float4 ui_dof_fs(DofOut in [[stage_in]], constant DofRoot &ns_root [[buffer(0)]], texture2d<float> ns_texture_table_scene [[texture(3)]], texture2d<float> ns_texture_table_noise [[texture(4)]]) {\n"
-"  uint2 texel = uint2(in.pos.xy);\n"
-"  float4 sharp = ns_texture_table_scene.read(texel);\n"
-"  float coc = ui_dof_coc(in.pos.y, ns_root);\n"
-"  if (coc < 0.5) { return sharp; }\n"
-
-"  float turn = ns_texture_table_noise.read(texel & 63u).r * 6.2831853;\n"
-"  float jitter = ns_texture_table_noise.read((texel + uint2(32u, 21u)) & 63u).r;\n"
-"  int taps = clamp(int(coc * coc * 0.25) + 8, 8, 48);\n"
-"  float2 size = float2(ns_texture_table_scene.get_width(), ns_texture_table_scene.get_height());\n"
-"  float fringe = ns_root.size.z;\n"
-"  float4 sum = sharp; float weight = 1.0;\n"
-"  for (int i = 0; i < taps; i++) {\n"
-"    float radius = coc * sqrt((float(i) + jitter) / float(taps));\n"
-"    float a = turn + float(i) * 2.39996323;\n"
-"    float2 ray = radius * float2(cos(a), sin(a));\n"
-"    float2 q = in.pos.xy + ray;\n"
-"    float w = clamp(ui_dof_coc(q.y, ns_root) - radius + 1.0, 0.0, 1.0);\n"
-"    float4 tap = ns_texture_table_scene.sample(ui_dof_samp, q / size, level(0.0));\n"
-"    if (fringe > 0.0) {\n"
-"      tap.r = ns_texture_table_scene.sample(ui_dof_samp, (q + ray * fringe) / size, level(0.0)).r;\n"
-"      tap.b = ns_texture_table_scene.sample(ui_dof_samp, (q - ray * fringe) / size, level(0.0)).b;\n"
-"    }\n"
-"    sum += tap * w; weight += w;\n"
-"  }\n"
-"  return sum / weight;\n"
-"}\n";
-
-static const char *ui_dof_shader_glsl_vs =
-    "#version 450\n"
-    "layout(set = 0, binding = 2, std140) uniform DofRoot { vec4 rect; vec4 focus; vec4 size; } ns_root;\n"
-    "void main() {\n"
-    "    uint v = uint(gl_VertexIndex);\n"
-    "    vec2 t = vec2((v == 1u || v == 3u || v == 4u) ? 1.0 : 0.0, (v == 2u || v >= 4u) ? 1.0 : 0.0);\n"
-    "    vec2 p = mix(ns_root.rect.xy, ns_root.rect.zw, t);\n"
-    "    gl_Position = vec4(p.x / ns_root.size.x * 2.0 - 1.0, 1.0 - p.y / ns_root.size.y * 2.0, 0.0, 1.0);\n"
-    "}\n";
-
-static const char *ui_dof_shader_glsl_fs =
-    "#version 450\n"
-    "layout(set = 0, binding = 2, std140) uniform DofRoot { vec4 rect; vec4 focus; vec4 size; } ns_root;\n"
-    "layout(set = 0, binding = 5) uniform sampler2D ns_texture_table[2];\n"
-    "layout(location = 0) out vec4 ns_frag_color;\n"
-    "vec4 ui_dof_tap(vec2 q, vec2 size) {\n"
-    "    vec2 uv = q / size;\n"
-    "    return (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) ? vec4(0.0) : textureLod(ns_texture_table[0], uv, 0.0);\n"
-    "}\n"
-    "float ui_dof_coc(float y) {\n"
-    "    float off = abs(y - ns_root.focus.z) * ns_root.focus.w;\n"
-    "    return ns_root.focus.x * clamp((off - ns_root.focus.y) / max(1.0 - ns_root.focus.y, 1e-3), 0.0, 1.0);\n"
-    "}\n"
-    "void main() {\n"
-    "    ivec2 texel = ivec2(gl_FragCoord.xy);\n"
-    "    vec4 sharp = texelFetch(ns_texture_table[0], texel, 0);\n"
-    "    float coc = ui_dof_coc(gl_FragCoord.y);\n"
-    "    if (coc < 0.5) { ns_frag_color = sharp; return; }\n"
-    "    float turn = texelFetch(ns_texture_table[1], texel & 63, 0).r * 6.2831853;\n"
-    "    float jitter = texelFetch(ns_texture_table[1], (texel + ivec2(32, 21)) & 63, 0).r;\n"
-    "    int taps = clamp(int(coc * coc * 0.25) + 8, 8, 48);\n"
-    "    vec2 size = vec2(textureSize(ns_texture_table[0], 0));\n"
-    "    float fringe = ns_root.size.z;\n"
-    "    vec4 sum = sharp;\n"
-    "    float weight = 1.0;\n"
-    "    for (int i = 0; i < taps; i++) {\n"
-    "        float radius = coc * sqrt((float(i) + jitter) / float(taps));\n"
-    "        float a = turn + float(i) * 2.39996323;\n"
-    "        vec2 ray = radius * vec2(cos(a), sin(a));\n"
-    "        vec2 q = gl_FragCoord.xy + ray;\n"
-    "        float w = clamp(ui_dof_coc(q.y) - radius + 1.0, 0.0, 1.0);\n"
-    "        vec4 tap = ui_dof_tap(q, size);\n"
-    "        if (fringe > 0.0) {\n"
-    "            tap.r = ui_dof_tap(q + ray * fringe, size).r;\n"
-    "            tap.b = ui_dof_tap(q - ray * fringe, size).b;\n"
-    "        }\n"
-    "        sum += tap * w;\n"
-    "        weight += w;\n"
-    "    }\n"
-    "    ns_frag_color = sum / weight;\n"
-    "}\n";
-
-static const char *ui_dof_shader_hlsl_src =
-    "cbuffer ns_root : register(b2) { float4 rect; float4 focus; float4 size; };\n"
-    "Texture2D<float4> ns_texture_table[2] : register(t3);\n"
-    "SamplerState ns_ui_samp : register(s1);\n"
-    "struct DofOut { float4 pos : SV_Position; };\n"
-    "DofOut ui_dof_vs(uint v : SV_VertexID) {\n"
-    "    float2 t = float2((v == 1u || v == 3u || v == 4u) ? 1.0 : 0.0, (v == 2u || v >= 4u) ? 1.0 : 0.0);\n"
-    "    float2 p = lerp(rect.xy, rect.zw, t);\n"
-    "    DofOut o; o.pos = float4(p.x / size.x * 2.0 - 1.0, 1.0 - p.y / size.y * 2.0, 0.0, 1.0); return o;\n"
-    "}\n"
-    "float4 ui_dof_tap(float2 q, float2 sz) {\n"
-    "    float2 uv = q / sz;\n"
-    "    return (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) ? float4(0.0, 0.0, 0.0, 0.0)\n"
-    "                                                                   : ns_texture_table[0].SampleLevel(ns_ui_samp, uv, 0.0);\n"
-    "}\n"
-    "float ui_dof_coc(float y) {\n"
-    "    float off = abs(y - focus.z) * focus.w;\n"
-    "    return focus.x * clamp((off - focus.y) / max(1.0 - focus.y, 1e-3), 0.0, 1.0);\n"
-    "}\n"
-    "float4 ui_dof_fs(DofOut inp) : SV_Target {\n"
-    "    int2 texel = int2(inp.pos.xy);\n"
-    "    float4 sharp = ns_texture_table[0].Load(int3(texel, 0));\n"
-    "    float coc = ui_dof_coc(inp.pos.y);\n"
-    "    if (coc < 0.5) { return sharp; }\n"
-    "    float turn = ns_texture_table[1].Load(int3(texel & int2(63, 63), 0)).r * 6.2831853;\n"
-    "    float jitter = ns_texture_table[1].Load(int3((texel + int2(32, 21)) & int2(63, 63), 0)).r;\n"
-    "    int taps = clamp(int(coc * coc * 0.25) + 8, 8, 48);\n"
-    "    uint tw, th; ns_texture_table[0].GetDimensions(tw, th);\n"
-    "    float2 sz = float2(tw, th);\n"
-    "    float fringe = size.z;\n"
-    "    float4 sum = sharp;\n"
-    "    float weight = 1.0;\n"
-    "    for (int i = 0; i < taps; i++) {\n"
-    "        float radius = coc * sqrt((float(i) + jitter) / float(taps));\n"
-    "        float a = turn + float(i) * 2.39996323;\n"
-    "        float2 ray = radius * float2(cos(a), sin(a));\n"
-    "        float2 q = inp.pos.xy + ray;\n"
-    "        float w = clamp(ui_dof_coc(q.y) - radius + 1.0, 0.0, 1.0);\n"
-    "        float4 tap = ui_dof_tap(q, sz);\n"
-    "        if (fringe > 0.0) {\n"
-    "            tap.r = ui_dof_tap(q + ray * fringe, sz).r;\n"
-    "            tap.b = ui_dof_tap(q - ray * fringe, sz).b;\n"
-    "        }\n"
-    "        sum += tap * w;\n"
-    "        weight += w;\n"
-    "    }\n"
-    "    return sum / weight;\n"
-    "}\n";
-
+// lib/shaders/src/ui_focus.ns composites a premultiplied scene using a
+// 64x64 blue-noise texture. The first two root words identify those textures.
 typedef struct ui_dof_root {
+    f32 textures[4];
     f32 rect[4];  // the plane's framebuffer rectangle (x0, y0, x1, y1)
     f32 focus[4]; // blur radius px, band, pivot y px, defocus per px
     f32 size[4];  // framebuffer width, height, colour fringe
@@ -4645,12 +3941,13 @@ static ns_bool ui_blue_noise(u8 *out) {
 static ns_bool ui_dof_ready(ui_renderer *r, i32 width, i32 height) {
     if (r->dof_failed || width <= 0 || height <= 0) return false;
     if (!r->dof_shader) {
-        if (strcmp(gpu_shader_target(), "glsl") == 0) {
-            r->dof_shader = gpu_shader_graphics_create(ui_dof_shader_glsl_vs, ui_dof_shader_glsl_fs, "ui_dof_vs", "ui_dof_fs");
-        } else if (strcmp(gpu_shader_target(), "hlsl") == 0) {
-            r->dof_shader = gpu_shader_graphics_create(ui_dof_shader_hlsl_src, ui_dof_shader_hlsl_src, "ui_dof_vs", "ui_dof_fs");
+        const char *target = gpu_shader_target();
+        if (strcmp(target, "glsl") == 0) {
+            r->dof_shader = gpu_shader_graphics_create(sdk_focus_glsl_vs, sdk_focus_glsl_fs, "main", "main");
+        } else if (strcmp(target, "hlsl") == 0) {
+            r->dof_shader = gpu_shader_graphics_create(sdk_focus_hlsl_vs, sdk_focus_hlsl_fs, "vs_ui_focus", "fs_ui_focus");
         } else {
-            r->dof_shader = gpu_shader_graphics_create(ui_dof_shader_src, ui_dof_shader_src, "ui_dof_vs", "ui_dof_fs");
+            r->dof_shader = gpu_shader_graphics_create(sdk_focus_msl_vs, sdk_focus_msl_fs, "vs_ui_focus", "fs_ui_focus");
         }
         r->dof_state = gpu_state_create(PRIMITIVE_TRIANGLES, CULL_NONE, FACE_WINDING_CCW,
                                         COMPARE_ALWAYS, false, GPU_BLEND_PREMULTIPLIED, COLOR_MASK_ALL);
@@ -4704,9 +4001,6 @@ static void ui_encode_draws(ui_renderer *r, const ui_flush_frame *f, i32 from, i
     gpu_set_shader(r->shader);
     gpu_set_storage(r->storage);
     gpu_addr bound_storage = r->storage;
-    u32 bound_tex0 = 0;
-    u32 bound_tex1 = 0;
-    ns_bool has_bound_textures = false;
     for (i32 i = from; i < to; i++) {
         const ui_draw *d = &r->draws[i];
         ui_gpu_root root = {
@@ -4719,10 +4013,10 @@ static void ui_encode_draws(ui_renderer *r, const ui_flush_frame *f, i32 from, i
         memcpy(root.font_faces, r->font_faces, sizeof(root.font_faces));
         // Both slots are bound on every draw; one the draw does not read
         // holds a texture the draw does read where there is one.
-        u32 textures[2];
-        textures[UI_TEXTURE_MSDF] = d->msdf && f->pack ? f->pack : (d->rgba ? d->rgba : f->pack);
-        if (!textures[UI_TEXTURE_MSDF]) textures[UI_TEXTURE_MSDF] = ui_placeholder_texture(r);
-        textures[UI_TEXTURE_RGBA] = d->rgba ? d->rgba : textures[UI_TEXTURE_MSDF];
+        u32 font = d->msdf && f->pack ? f->pack : (d->rgba ? d->rgba : f->pack);
+        if (!font) font = ui_placeholder_texture(r);
+        root.font_texture = (f32)font;
+        root.rgba_texture = (f32)(d->rgba ? d->rgba : font);
         i32 vertex_offset = d->vertex_offset;
         i32 vertex_count = d->vertex_count;
         gpu_addr storage = r->storage;
@@ -4743,7 +4037,6 @@ static void ui_encode_draws(ui_renderer *r, const ui_flush_frame *f, i32 from, i
             root.offset_x = (f32)cmd->offset_x;
             root.offset_y = (f32)cmd->offset_y;
             root.batch_meta = d->batch_meta;
-            root.quad_origin = (u32)vertex_offset;
             root.vertex_scale[0] = cmd->scale_x > 0.0 ? (f32)cmd->scale_x : 1.0f;
             root.vertex_scale[1] = cmd->scale_y > 0.0 ? (f32)cmd->scale_y : 1.0f;
             root.vertex_scale[2] = 1.0f;
@@ -4770,17 +4063,13 @@ static void ui_encode_draws(ui_renderer *r, const ui_flush_frame *f, i32 from, i
         gpu_addr root_addr = r->storage + f->root_offset + (u64)(u32)i * GPU_V2_ALLOC_ALIGN;
         gpu_write(root_addr, &root, sizeof(root));
         gpu_set_root(root_addr);
-        if (!has_bound_textures || textures[0] != bound_tex0 || textures[1] != bound_tex1) {
-            gpu_set_texture_table(textures, 2);
-            bound_tex0 = textures[0];
-            bound_tex1 = textures[1];
-            has_bound_textures = true;
-        }
         if (storage != bound_storage) {
             gpu_set_storage(storage);
             bound_storage = storage;
         }
-        gpu_draw_vertices(vertex_offset, vertex_count, 1);
+        // Use the same local vertex ID on all backends, including D3D12.
+        // The shader applies quad_origin once for immediate and retained draws.
+        gpu_draw_vertices(0, vertex_count, 1);
     }
 }
 
@@ -4791,13 +4080,12 @@ static void ui_composite_focus(ui_renderer *r, const ui_flush_frame *f, u32 plan
     gpu_set_scissor(0, 0, f->width, f->height);
     gpu_set_state(r->dof_state);
     gpu_set_shader(r->dof_shader);
-    const u32 textures[2] = {r->dof_scene, r->dof_noise};
-    gpu_set_texture_table(textures, 2);
     for (i32 i = 0; i < r->plane_count; i++) {
         if (!(planes & (1u << i))) continue;
         const f32 *dof = r->plane_dof[i];
         const f32 *box = f->projection_words + i * UI_PROJECTION_WORDS + 16;
         ui_dof_root root = {
+            .textures = {(f32)r->dof_scene, (f32)r->dof_noise},
             .rect = {box[0], box[1], box[2], box[3]},
             .focus = {(f32)(dof[0] * scale), dof[1], (f32)(dof[2] * scale), (f32)(dof[3] / scale)},
             .size = {(f32)f->width, (f32)f->height, r->plane_fringe[i], 0.0f},

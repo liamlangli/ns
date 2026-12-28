@@ -3149,6 +3149,9 @@ ns_return_str ns_wgsl_transpile(ns_str wgsl_source, ns_shader_target target, ns_
     if (target == NS_SHADER_TARGET_UNKNOWN) {
         return ns_wgsl_err_str(ns_code_loc_nil, "wgsl: unknown shader target.");
     }
+    if (target == NS_SHADER_GLSL_ES) {
+        return ns_wgsl_err_str(ns_code_loc_nil, "wgsl: gles requires a Nanoscript graphics entry.");
+    }
     wg_tok *toks = ns_null;
     ns_return_void r = wg_lex(wgsl_source, &toks);
     if (ns_return_is_error(r)) {

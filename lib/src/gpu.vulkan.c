@@ -44,7 +44,7 @@ static struct wl_display *gpu_vk_display(void) {
 #define GPU_VK_MASK_BINDING 4
 // ns_texture_table: one binding of GPU_TEXTURE_TABLE_SIZE combined samplers.
 #define GPU_VK_TEXTURE_TABLE_BINDING 5
-// Descriptor sets per frame that may carry a texture table (the ui draws).
+// Descriptor sets per frame that may carry a texture table.
 #define GPU_VK_MAX_TEXTURE_TABLE_SETS 1024
 #define GPU_VK_STORAGE_SLOT_COUNT 16
 #define GPU_VK_MAX_STORAGE_SLOTS GPU_VK_STORAGE_SLOT_COUNT
@@ -65,6 +65,7 @@ static struct wl_display *gpu_vk_display(void) {
 #define GPU_VK_USE_SECONDARY_WRITE_TEXTURE (1u << 7)
 #define GPU_VK_USE_TEXTURE_TABLE (1u << 8)
 #define GPU_VK_USE_MASK_LINEAR (1u << 9)
+#define GPU_VK_USE_SAMPLED_READ (1u << 10)
 
 typedef struct gpu_vk_buffer {
     VkBuffer buffer;
@@ -175,6 +176,7 @@ typedef struct gpu_vk_state {
     ns_bool pass_open;
     u32 screen_pass_count;
     VkExtent2D pass_extent;
+    u32 pass_outputs[5]; // four colors (or the MSAA resolve) and depth
     VkFormat pass_colors[4];
     VkFormat pass_depth;
     VkFormat pass_stencil;
@@ -715,9 +717,8 @@ static ns_bool gpu_vk_source_uses(const char *source, const char *symbol) {
     return source && strstr(source, symbol) != NULL;
 }
 
-// Highest referenced ns_storage_buffer_<n> slot, plus one. The GLSL the shader
-// module emits declares exactly the buffers a program reaches, and the UI
-// renderer's hand-written source follows the same naming.
+// Highest referenced ns_storage_buffer_<n> slot, plus one. ns_shader
+// declares exactly the buffers that a program reaches.
 static u32 gpu_vk_source_storage_slots(const char *source) {
     static const char prefix[] = "ns_storage_buffer_";
     u32 count = 0;
@@ -744,8 +745,13 @@ static u32 gpu_vk_source_usage(const char *source) {
     if (gpu_vk_source_uses(source, "ns_shadow_map")) usage |= GPU_VK_USE_SHADOW;
     if (gpu_vk_source_uses(source, "ns_texture_map")) usage |= GPU_VK_USE_TEXTURE_MAP;
     if (gpu_vk_source_uses(source, "ns_mask_map")) usage |= GPU_VK_USE_MASK_MAP;
-    if (gpu_vk_source_uses(source, "ns_mask_sample_lod")) usage |= GPU_VK_USE_MASK_LINEAR;
-    if (gpu_vk_source_uses(source, "ns_read_texture")) usage |= GPU_VK_USE_READ_TEXTURE;
+    if (gpu_vk_source_uses(source, "ns_mask_sample_lod") || gpu_vk_source_uses(source, "ns_mask_sample_grad")) usage |= GPU_VK_USE_MASK_LINEAR;
+    if (gpu_vk_source_uses(source, "ns_read_texture")) {
+        usage |= GPU_VK_USE_READ_TEXTURE;
+        // Earlier images used a storage image. Typed reads use texelFetch
+        // so a sampled texture of any supported color format can be read.
+        if (gpu_vk_source_uses(source, "sampler2D ns_read_texture")) usage |= GPU_VK_USE_SAMPLED_READ;
+    }
     if (gpu_vk_source_uses(source, "ns_write_texture")) usage |= GPU_VK_USE_WRITE_TEXTURE;
     if (gpu_vk_source_uses(source, "ns_secondary_write_texture")) usage |= GPU_VK_USE_SECONDARY_WRITE_TEXTURE;
     if (gpu_vk_source_uses(source, "ns_texture_table")) usage |= GPU_VK_USE_TEXTURE_TABLE;
@@ -764,7 +770,8 @@ static VkDescriptorSetLayout gpu_vk_descriptor_layout(u32 usage, u32 storage_cou
     u32 count = 0;
     if (usage & GPU_VK_USE_READ_TEXTURE) {
         bindings[count++] = (VkDescriptorSetLayoutBinding){
-            .binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+            .binding = 0, .descriptorType = (usage & GPU_VK_USE_SAMPLED_READ)
+                ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
             .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_ALL};
     } else if (usage & GPU_VK_USE_SHADOW) {
         bindings[count++] = (VkDescriptorSetLayoutBinding){
@@ -825,27 +832,8 @@ static VkDescriptorSetLayout gpu_vk_descriptor_layout(u32 usage, u32 storage_cou
     return layout;
 }
 
-// A source with no `#version` reads as version 110 with no profile to glslang,
-// whose built-in table for that combination fails to parse; the library then
-// prints the whole built-in declaration source to stdout. This backend only
-// ever targets Vulkan GLSL at `#version 450`, so label a versionless source
-// instead of letting a stray non-GLSL string trigger that dump; it still fails
-// as an ordinary parse error through the info log.
-static const char *gpu_vk_shader_source(const char *source, char **owned) {
-    if (strstr(source, "#version")) return source;
-    static const char version[] = "#version 450\n";
-    size_t len = strlen(source);
-    char *text = malloc(sizeof(version) - 1 + len + 1);
-    if (!text) return source;
-    memcpy(text, version, sizeof(version) - 1);
-    memcpy(text + sizeof(version) - 1, source, len);
-    text[sizeof(version) - 1 + len] = 0;
-    *owned = text;
-    return text;
-}
-
 #define GPU_VK_SHADER_CACHE_MAGIC 0x4E53564Bu
-#define GPU_VK_SHADER_CACHE_VERSION 1u
+#define GPU_VK_SHADER_CACHE_VERSION 2u
 
 typedef struct gpu_vk_cache_header {
     u32 magic;
@@ -991,20 +979,23 @@ static void gpu_vk_cache_save(const char *path, const void *bytes, size_t size) 
 
 static VkShaderModule gpu_vk_compile(const char *source, const char *name, shaderc_shader_kind kind) {
     if (!source || !source[0]) return VK_NULL_HANDLE;
-    char *owned = NULL;
-    const char *text = gpu_vk_shader_source(source, &owned);
     char cache_path[1100];
-    ns_bool have_path = gpu_vk_shader_cache_path(text, kind, cache_path, sizeof(cache_path));
+    ns_bool have_path = gpu_vk_shader_cache_path(source, kind, cache_path, sizeof(cache_path));
     if (have_path) {
         VkShaderModule cached = gpu_vk_cache_load_module(cache_path);
-        if (cached) {
-            free(owned);
-            return cached;
-        }
+        if (cached) return cached;
+    }
+    // Give versionless inputs the backend profile through shaderc. Its
+    // legacy default dumps the built-in declaration table on invalid input.
+    shaderc_compile_options_t fallback = NULL;
+    if (!strstr(source, "#version")) {
+        fallback = shaderc_compile_options_clone(_vk.compile_options);
+        if (!fallback) return VK_NULL_HANDLE;
+        shaderc_compile_options_set_forced_version_profile(fallback, 450, shaderc_profile_core);
     }
     shaderc_compilation_result_t result = shaderc_compile_into_spv(
-        _vk.compiler, text, strlen(text), kind, name, "main", _vk.compile_options);
-    free(owned);
+        _vk.compiler, source, strlen(source), kind, name, "main", fallback ? fallback : _vk.compile_options);
+    if (fallback) shaderc_compile_options_release(fallback);
     if (!result) return VK_NULL_HANDLE;
     if (shaderc_result_get_compilation_status(result) != shaderc_compilation_status_success) {
         const char *message = shaderc_result_get_error_message(result);
@@ -1101,7 +1092,8 @@ static VkPipeline gpu_vk_graphics_pipeline(gpu_vk_shader *shader) {
     VkPipelineColorBlendAttachmentState blend[4];
     for (u32 i = 0; i < 4; i++) {
         memset(&blend[i], 0, sizeof(blend[i]));
-        if (_vk.pass_colors[i] == VK_FORMAT_UNDEFINED) continue;
+        // All four entries must match without the independentBlend feature,
+        // including slots with no attachment for this pass.
         blend[i].colorWriteMask = (VkColorComponentFlags)_vk.current_state.color_mask;
         if (_vk.current_state.blend_preset != GPU_BLEND_OFF) {
             blend[i].blendEnable = VK_TRUE;
@@ -1394,7 +1386,7 @@ static ns_bool gpu_vk_create_frame_resources(void) {
         gpu_vk_frame *frame = &_vk.frames[i];
         VkCommandPoolCreateInfo pool = {
             .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-            .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
+            .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
             .queueFamilyIndex = _vk.queue_family,
         };
         if (vkCreateCommandPool(_vk.device, &pool, NULL, &frame->pool) != VK_SUCCESS) return false;
@@ -1595,6 +1587,9 @@ ns_bool gpu_request_device(view *v) {
     _vk.compile_options = shaderc_compile_options_initialize();
     shaderc_compile_options_set_target_env(_vk.compile_options, shaderc_target_env_vulkan,
                                            shaderc_env_version_vulkan_1_3);
+    // Emit literal workgroup sizes. SPIR-V 1.6 uses LocalSizeId, which
+    // needs the optional maintenance4 device feature.
+    shaderc_compile_options_set_target_spirv(_vk.compile_options, shaderc_spirv_version_1_5);
     shaderc_compile_options_set_optimization_level(_vk.compile_options, shaderc_optimization_level_performance);
 
     // ID 0 is the invalid handle on the ns surface, so both pools start after
@@ -1688,7 +1683,7 @@ static VkCommandBuffer gpu_vk_open_commands(void) {
     return commands;
 }
 
-static ns_bool gpu_vk_submit(VkCommandBuffer commands, VkSemaphore signal) {
+static ns_bool gpu_vk_submit(VkCommandBuffer commands, VkSemaphore signal, ns_bool final) {
     // The acquire semaphore belongs to the first submit of the frame only;
     // later submits in the same frame run after it on the same queue.
     VkSemaphore wait = VK_NULL_HANDLE;
@@ -1707,19 +1702,19 @@ static ns_bool gpu_vk_submit(VkCommandBuffer commands, VkSemaphore signal) {
         .signalSemaphoreCount = signal ? 1u : 0u,
         .pSignalSemaphores = signal ? &signal : NULL,
     };
-    VkResult result = vkQueueSubmit(_vk.queue, 1, &submit, _vk.frames[_vk.frame_slot].fence);
+    // Only the last submit owns the frame fence. Intermediate commits and
+    // diagnostic drains are ordered on the same queue.
+    VkFence fence = final ? _vk.frames[_vk.frame_slot].fence : VK_NULL_HANDLE;
+    VkResult result = vkQueueSubmit(_vk.queue, 1, &submit, fence);
     if (result != VK_SUCCESS) {
         ns_warn("gpu", "vkQueueSubmit failed (%d)\n", (int)result);
         return false;
     }
-    _vk.frames[_vk.frame_slot].fence_active = true;
+    if (final) _vk.frames[_vk.frame_slot].fence_active = true;
     return true;
 }
 
-void gpu_vk_begin_frame(view *v) {
-    if (!_vk.valid) return;
-    if (!gpu_vk_ensure_swapchain(v)) return;
-
+static gpu_vk_frame *gpu_vk_recycle_frame(void) {
     gpu_vk_frame *frame = &_vk.frames[_vk.frame_slot];
     if (frame->fence_active) {
         vkWaitForFences(_vk.device, 1, &frame->fence, VK_TRUE, UINT64_MAX);
@@ -1730,7 +1725,32 @@ void gpu_vk_begin_frame(view *v) {
     frame->graveyard_count = 0;
     frame->command_index = 0;
     vkResetDescriptorPool(_vk.device, frame->descriptor_pool, 0);
+    return frame;
+}
 
+// UI atlases, offscreen renders and compute readbacks may run before
+// view_run. Keep the bindings set by the caller and skip image acquisition.
+static ns_bool gpu_vk_ensure_commands(void) {
+    if (!_vk.valid) return false;
+    if (_vk.frame_active) return _vk.commands_active;
+    gpu_vk_recycle_frame();
+    _vk.frame_committed = false;
+    _vk.frame_active = gpu_vk_open_commands() != VK_NULL_HANDLE;
+    return _vk.frame_active;
+}
+
+// The shared upload ring must wait for this section's fence before a CPU
+// write, even when the first operation of a frame is an offscreen upload.
+static void gpu_vk_frame_begin(void) {
+    gpu_vk_ensure_commands();
+}
+
+void gpu_vk_begin_frame(view *v) {
+    if (!_vk.valid) return;
+    if (_vk.frame_active && !_vk.image_acquired) gpu_commit();
+    if (!gpu_vk_ensure_swapchain(v)) return;
+
+    gpu_vk_frame *frame = gpu_vk_recycle_frame();
     u32 image = 0;
     VkResult result = vkAcquireNextImageKHR(_vk.device, _vk.swapchain, UINT64_MAX,
                                             frame->image_available, VK_NULL_HANDLE, &image);
@@ -1760,13 +1780,27 @@ void gpu_vk_begin_frame(view *v) {
     gpu_vk_open_commands();
 }
 
+static void gpu_vk_end_rendering(void) {
+    if (!_vk.pass_open) return;
+    vkCmdEndRendering(_vk.commands);
+    _vk.pass_open = false;
+    // Dynamic rendering disallows image barriers between draws. Prepare
+    // sampled attachments here, before a later pass can bind them.
+    for (u32 i = 0; i < 5; ++i) {
+        u32 id = _vk.pass_outputs[i];
+        _vk.pass_outputs[i] = 0;
+        if (!gpu_vk_texture_valid(id)) continue;
+        gpu_vk_texture *texture = &_vk.textures[id];
+        if (texture->usage & TEXTURE_USAGE_READ) {
+            gpu_vk_texture_transition(_vk.commands, texture, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+    }
+}
+
 void gpu_vk_end_frame(view *v) {
     ns_unused(v);
     if (!_vk.valid || !_vk.frame_active) return;
-    if (_vk.pass_open) {
-        vkCmdEndRendering(_vk.commands);
-        _vk.pass_open = false;
-    }
+    gpu_vk_end_rendering();
     if (_vk.commands_active) {
         // The presented image belongs to the presentation engine once the
         // frame's work lands, so the transition rides the last command buffer.
@@ -1780,12 +1814,7 @@ void gpu_vk_end_frame(view *v) {
     }
 
     VkSemaphore signal = _vk.image_acquired ? _vk.render_finished[_vk.image_index] : VK_NULL_HANDLE;
-    ns_bool submitted = false;
-    if (_vk.commands_active) {
-        submitted = gpu_vk_submit(_vk.commands, signal);
-    } else {
-        submitted = gpu_vk_submit(VK_NULL_HANDLE, signal);
-    }
+    ns_bool submitted = gpu_vk_submit(_vk.commands_active ? _vk.commands : VK_NULL_HANDLE, signal, true);
     _vk.commands_active = false;
     _vk.commands = VK_NULL_HANDLE;
 
@@ -1838,17 +1867,18 @@ void gpu_commit(void) {
         gpu_v2_frame_end();
         return;
     }
-    if (_vk.pass_open) {
-        vkCmdEndRendering(_vk.commands);
-        _vk.pass_open = false;
+    if (!_vk.image_acquired) {
+        gpu_vk_end_frame(NULL);
+        return;
     }
+    gpu_vk_end_rendering();
     VkCommandBuffer submitted = VK_NULL_HANDLE;
     if (_vk.commands_active) {
         vkEndCommandBuffer(_vk.commands);
         submitted = _vk.commands;
         _vk.commands_active = false;
     }
-    gpu_vk_submit(submitted, VK_NULL_HANDLE);
+    gpu_vk_submit(submitted, VK_NULL_HANDLE, false);
     gpu_v2_frame_end();
     _vk.frame_committed = true;
     // Later draws in the same frame land in a fresh command buffer.
@@ -1913,8 +1943,10 @@ static void gpu_vk_grave_release(gpu_vk_grave *grave) {
 static void gpu_vk_mem_destroy(u32 slot) {
     if (slot >= GPU_RESOURCE_POOL_SIZE) return;
     gpu_vk_buffer *buffer = &_vk.buffers[slot];
-    gpu_vk_frame *frame = &_vk.frames[_vk.frame_slot];
-    if ((buffer->buffer || buffer->memory) && frame->fence_active &&
+    // Outside a pass, the preceding submission may still use the buffer.
+    u32 last = (_vk.frame_slot + GPU_SWAP_BUFFER_COUNT - 1) % GPU_SWAP_BUFFER_COUNT;
+    gpu_vk_frame *frame = &_vk.frames[_vk.frame_active ? _vk.frame_slot : last];
+    if ((buffer->buffer || buffer->memory) && (_vk.frame_active || frame->fence_active) &&
         frame->graveyard_count < GPU_VK_GRAVEYARD_CAPACITY) {
         gpu_vk_grave *grave = &frame->graveyard[frame->graveyard_count++];
         grave->buffer = buffer->buffer;
@@ -2626,7 +2658,7 @@ static VkImageView gpu_vk_texture_layer_view(gpu_vk_texture *texture, i32 layer)
 static void gpu_vk_pass_begin(const char *label,
                               u32 color0, u32 color1, u32 color2, u32 color3,
                               u32 depth, i32 layer, u32 load_flags, gpu_color clear, f32 depth_clear) {
-    if (!_vk.valid || !_vk.frame_active || !_vk.commands_active || _vk.pass_open) return;
+    if (_vk.pass_open || !gpu_vk_ensure_commands()) return;
     if (gpu_vk_trace()) gpu_vk_trace_line("nsvk pass %s colors %u %u %u %u depth %u layer %d\n", label, color0, color1, color2, color3, depth, layer);
     u32 colors[4] = {color0, color1, color2, color3};
     VkRenderingAttachmentInfo attachments[4];
@@ -2674,6 +2706,8 @@ static void gpu_vk_pass_begin(const char *label,
         }
     }
     if (extent.width == 0 || extent.height == 0) return;
+    memcpy(_vk.pass_outputs, colors, sizeof(colors));
+    _vk.pass_outputs[4] = depth;
     gpu_vk_begin_rendering(label, attachments, 4,
                            _vk.pass_depth != VK_FORMAT_UNDEFINED ? &depth_attachment : NULL,
                            NULL, extent);
@@ -2682,7 +2716,7 @@ static void gpu_vk_pass_begin(const char *label,
 static void gpu_vk_pass_begin_msaa(const char *label,
                                    u32 color_msaa, u32 color_resolve, u32 depth_msaa,
                                    u32 load_flags, gpu_color clear, f32 depth_clear) {
-    if (!_vk.valid || !_vk.frame_active || !_vk.commands_active || _vk.pass_open) return;
+    if (_vk.pass_open || !gpu_vk_ensure_commands()) return;
     if (!gpu_vk_texture_valid(color_msaa) || !gpu_vk_texture_valid(color_resolve)) return;
     gpu_vk_texture *msaa = &_vk.textures[color_msaa];
     gpu_vk_texture *resolve = &_vk.textures[color_resolve];
@@ -2740,6 +2774,7 @@ static void gpu_vk_pass_begin_msaa(const char *label,
         depth_attachment.clearValue.depthStencil.depth = depth_clear;
         _vk.pass_depth = depth->vk_format;
     }
+    _vk.pass_outputs[0] = color_resolve;
     VkExtent2D extent = {(u32)msaa->width, (u32)msaa->height};
     gpu_vk_begin_rendering(label, attachments, 4,
                            _vk.pass_depth != VK_FORMAT_UNDEFINED ? &depth_attachment : NULL,
@@ -2843,7 +2878,7 @@ static void gpu_vk_trace_drain(void) {
     if (!gpu_vk_trace() || !_vk.commands_active) return;
     VkCommandBuffer commands = _vk.commands;
     vkEndCommandBuffer(commands);
-    gpu_vk_submit(commands, VK_NULL_HANDLE);
+    gpu_vk_submit(commands, VK_NULL_HANDLE, false);
     vkQueueWaitIdle(_vk.queue);
     vkResetCommandBuffer(commands, 0);
     VkCommandBufferBeginInfo begin = {
@@ -2856,8 +2891,7 @@ static void gpu_vk_trace_drain(void) {
 
 static void gpu_vk_pass_end(void) {
     if (!_vk.pass_open) return;
-    vkCmdEndRendering(_vk.commands);
-    _vk.pass_open = false;
+    gpu_vk_end_rendering();
     gpu_vk_trace_drain();
 }
 
@@ -3005,12 +3039,14 @@ static VkDescriptorSet gpu_vk_build_set(gpu_vk_shader *shader, u32 texture0, u32
         gpu_vk_texture *texture = gpu_vk_texture_valid(texture0) ? &_vk.textures[texture0]
                                                                  : &_vk.dummy_texture;
         VkDescriptorImageInfo *info = &image_infos[image_count++];
-        *info = (VkDescriptorImageInfo){.sampler = VK_NULL_HANDLE, .imageView = texture->view,
-                                        .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
+        ns_bool sampled = (shader->usage & GPU_VK_USE_SAMPLED_READ) != 0;
+        *info = (VkDescriptorImageInfo){.sampler = sampled ? _vk.sampler_nearest : VK_NULL_HANDLE,
+                                        .imageView = texture->view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
         writes[write_count++] = (VkWriteDescriptorSet){
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
             .dstSet = set, .dstBinding = 0, .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = info,
+            .descriptorType = sampled ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+            .pImageInfo = info,
         };
     }
     if (shader->usage & GPU_VK_USE_WRITE_TEXTURE) {
@@ -3079,22 +3115,6 @@ static ns_bool gpu_vk_prepare_graphics(void) {
 
     u32 texture0, texture1, texture2;
     gpu_vk_root_words(&texture0, &texture1, &texture2);
-    u32 shadow_tex = ((shader->usage & GPU_VK_USE_TEXTURE_MAP) || texture2 > 0) ? texture2 : texture0;
-    if ((shader->usage & GPU_VK_USE_SHADOW) && gpu_vk_texture_valid(shadow_tex)) {
-        gpu_vk_texture_transition(_vk.commands, &_vk.textures[shadow_tex], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    }
-    if ((shader->usage & GPU_VK_USE_TEXTURE_MAP) && gpu_vk_texture_valid(texture0)) {
-        gpu_vk_texture_transition(_vk.commands, &_vk.textures[texture0], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    }
-    if ((shader->usage & GPU_VK_USE_MASK_MAP) && gpu_vk_texture_valid(texture1)) {
-        gpu_vk_texture_transition(_vk.commands, &_vk.textures[texture1], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    }
-    if (shader->usage & GPU_VK_USE_TEXTURE_TABLE) {
-        for (u32 i = 0; i < GPU_TEXTURE_TABLE_SIZE; i++) {
-            if (!gpu_vk_texture_valid(_vk.texture_table[i])) continue;
-            gpu_vk_texture_transition(_vk.commands, &_vk.textures[_vk.texture_table[i]], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        }
-    }
     VkDescriptorSet set = gpu_vk_build_set(shader, texture0, texture1, texture2);
     if (set == VK_NULL_HANDLE) return false;
     vkCmdBindPipeline(_vk.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -3150,39 +3170,60 @@ static void gpu_vk_draw_indirect(u32 slot, u64 offset, i32 draw_count, i32 strid
     }
 }
 
+static void gpu_vk_draw_indexed_indirect(u32 index_slot, u64 index_offset, i32 index_type,
+                                         u32 args_slot, u64 args_offset, i32 draw_count, i32 stride) {
+    if (index_slot >= GPU_RESOURCE_POOL_SIZE || args_slot >= GPU_RESOURCE_POOL_SIZE ||
+        !_vk.buffers[index_slot].buffer || !_vk.buffers[args_slot].buffer || !gpu_vk_prepare_graphics()) return;
+    vkCmdBindIndexBuffer(_vk.commands, _vk.buffers[index_slot].buffer, index_offset,
+                         index_type == INDEX_UINT32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+    for (i32 i = 0; i < draw_count; i++) {
+        vkCmdDrawIndexedIndirect(_vk.commands, _vk.buffers[args_slot].buffer,
+                                 args_offset + (u64)i * stride, 1, 0);
+    }
+}
+
+// A compute pass can populate the next dispatch or indexed draw's
+// argument buffer as well as the vertex data it consumes.
+static void gpu_vk_end_dispatch(void) {
+    VkMemoryBarrier barrier = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+    };
+    vkCmdPipelineBarrier(_vk.commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                         0, 1, &barrier, 0, NULL, 0, NULL);
+    gpu_vk_trace_drain();
+}
+
 static void gpu_vk_dispatch(const char *label, i32 x, i32 y, i32 z) {
-    if (!_vk.frame_active || !_vk.commands_active || x <= 0 || y <= 0 || z <= 0) return;
+    if (x <= 0 || y <= 0 || z <= 0 || !gpu_vk_ensure_commands()) return;
     gpu_vk_shader *shader = gpu_vk_current_shader();
     if (!shader || !shader->cs) return;
     if (gpu_vk_trace()) gpu_vk_trace_line("nsvk dispatch %s %dx%dx%d shader %u\n", label, x, y, z, _vk.current_shader);
-    if (_vk.pass_open) {
-        vkCmdEndRendering(_vk.commands);
-        _vk.pass_open = false;
-    }
+    gpu_vk_end_rendering();
     if (!gpu_vk_prepare_compute(shader)) return;
     // The generated GLSL declares an 8 x 8 x 1 workgroup; kernels bounds-check
     // the edge groups, as the WGSL path already requires.
     u32 groups_x = ((u32)x + 7) / 8;
     u32 groups_y = ((u32)y + 7) / 8;
     vkCmdDispatch(_vk.commands, groups_x, groups_y, (u32)z);
-    gpu_vk_trace_drain();
+    gpu_vk_end_dispatch();
 }
 
 static void gpu_vk_dispatch_indirect(const char *label, u32 slot, u64 offset) {
     ns_unused(label);
     if (slot >= GPU_RESOURCE_POOL_SIZE || !_vk.buffers[slot].buffer) return;
-    if (!_vk.frame_active || !_vk.commands_active) return;
+    if (!gpu_vk_ensure_commands()) return;
     gpu_vk_shader *shader = gpu_vk_current_shader();
     if (!shader || !shader->cs) return;
-    if (_vk.pass_open) {
-        vkCmdEndRendering(_vk.commands);
-        _vk.pass_open = false;
-    }
+    gpu_vk_end_rendering();
     if (!gpu_vk_prepare_compute(shader)) return;
     vkCmdDispatchIndirect(_vk.commands, _vk.buffers[slot].buffer, offset);
+    gpu_vk_end_dispatch();
 }
 
 static const gpu_v2_ops _vulkan_v2_ops = {
+    .frame_begin = gpu_vk_frame_begin,
     .mem_create = gpu_vk_mem_create,
     .mem_destroy = gpu_vk_mem_destroy,
     .mem_write = gpu_vk_mem_write,
@@ -3215,6 +3256,7 @@ static const gpu_v2_ops _vulkan_v2_ops = {
     .draw = gpu_vk_draw,
     .draw_indexed = gpu_vk_draw_indexed,
     .draw_indirect = gpu_vk_draw_indirect,
+    .draw_indexed_indirect = gpu_vk_draw_indexed_indirect,
     .dispatch = gpu_vk_dispatch,
     .dispatch_indirect = gpu_vk_dispatch_indirect,
 };

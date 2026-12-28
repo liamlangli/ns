@@ -4,14 +4,14 @@ use view
 
 fn wait_for_readback() {
     // The next three frame acquisitions wait for the first command buffer
-    // through Metal's frame ring. The empty submissions never touch the output.
+    // through the device frame ring. The empty submissions never touch the output.
     for i in 0 to 3 {
         assert gpu_frame_alloc(16, 0u) != 0ul
         gpu_commit()
     }
 }
 
-fn verify_metal_ml(case_index: i32) {
+fn verify_gpu_ml(case_index: i32) {
     let soft = softmax_shape(case_index)
     let input = softmax_input(soft)
     let soft_work = dispatch_softmax(soft, input)
@@ -37,7 +37,7 @@ fn verify_metal_ml(case_index: i32) {
     gpu_free(mat_work.out)
 }
 
-fn verify_metal_packed(case_index: i32, format: i32) {
+fn verify_gpu_packed(case_index: i32, format: i32) {
     let shape = matmul_shape(case_index)
     let a = matmul_input(shape.rows, shape.inner, shape.a_stride, 7)
     let b = matmul_input(shape.inner, shape.columns, shape.b_stride, 11)
@@ -52,11 +52,11 @@ fn verify_metal_packed(case_index: i32, format: i32) {
     gpu_free(work.out)
 }
 
-fn verify_metal_packed_decode() {
+fn verify_gpu_packed_decode() {
     let work = dispatch_packed_decode()
     wait_for_readback()
-    let decoded = [f32](12)
-    assert gpu_read(work.out, decoded, 48ul)
+    let decoded = [f32](16)
+    assert gpu_read(work.out, decoded, 64ul)
     assert packed_decode_valid(decoded)
     gpu_shader_destroy(work.shader)
     gpu_free(work.a)
@@ -64,7 +64,7 @@ fn verify_metal_packed_decode() {
     gpu_free(work.out)
 }
 
-fn verify_metal_fp4_shaders() {
+fn verify_gpu_fp4_shaders() {
     let decode_work = dispatch_fp4_decode()
     wait_for_readback()
     let decoded = [f32](16)
@@ -88,10 +88,14 @@ fn main() {
     assert low_precision_bits_valid()
     let v = view_create("f32 vector parity", 64, 64)
     assert gpu_request_device(v)
-    assert gpu_shader_target() == "msl"
-    assert (gpu_caps() & GPU_CAP_NATIVE_F16) != 0u
-    verify_metal_packed_decode()
-    verify_metal_fp4_shaders()
+    let target = gpu_shader_target()
+    assert target == "msl" || target == "glsl" || target == "hlsl"
+    let api = "Metal"
+    if target == "msl" { assert (gpu_caps() & GPU_CAP_NATIVE_F16) != 0u }
+    if target == "glsl" { api = "Vulkan" }
+    if target == "hlsl" { api = "Direct3D" }
+    verify_gpu_packed_decode()
+    verify_gpu_fp4_shaders()
     let work = dispatch_vector()
     wait_for_readback()
     let out = [f32](VECTOR_COUNT)
@@ -109,15 +113,15 @@ fn main() {
     gpu_shader_destroy(reduction.shader)
     gpu_free(reduction.input)
     gpu_free(reduction.output)
-    print("PASS: Metal workgroup f32 reduction and edge sentinels\n")
-    print("PASS: Metal f32 vector kernel and edge sentinels\n")
+    print(`PASS: {api} workgroup f32 reduction and edge sentinels\n`)
+    print(`PASS: {api} f32 vector kernel and edge sentinels\n`)
     for case_index in 0 to ML_CASE_COUNT {
-        verify_metal_ml(case_index)
-        verify_metal_packed(case_index, MATMUL_F16)
-        verify_metal_packed(case_index, MATMUL_BF16)
-        verify_metal_packed(case_index, MATMUL_FP4)
+        verify_gpu_ml(case_index)
+        verify_gpu_packed(case_index, MATMUL_F16)
+        verify_gpu_packed(case_index, MATMUL_BF16)
+        verify_gpu_packed(case_index, MATMUL_FP4)
     }
-    print("PASS: Metal stable f32 softmax and tiled matmul with strides\n")
-    print("PASS: Metal IEEE f16/bf16 and E2M1 fp4 conversions and packed matmul\n")
+    print(`PASS: {api} stable f32 softmax and tiled matmul with strides\n`)
+    print(`PASS: {api} IEEE f16/bf16 and E2M1 fp4 conversions and packed matmul\n`)
     gpu_destroy_device()
 }

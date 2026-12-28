@@ -34,6 +34,7 @@ windows)
     # Minimal Wine prefixes can lack the WIC factory registration.
     wine regsvr32 /s windowscodecs.dll
     wine "$root/bin/ns.exe" run /work/src/test/ns_windows_native_test.ns "$root"
+    NS="$ns" NSC="$root/bin/nsc.exe" NS_HLSL_WINE=1 sh /work/src/test/nsc_hlsl_test.sh
     mkdir -p native/src
     printf '%s\n' 'name = "probe"' 'type = "cli"' 'source = "src"' 'entry = "main.ns"' 'target = "exec"' >native/ns.mod
     printf '%s\n' 'use std' 'fn main() i32 {' '    print("native probe")' '    return 37' '}' >native/src/main.ns
@@ -110,6 +111,9 @@ NS
         : > "$share/.ns-resources"
     done
     wineserver -k 2>/dev/null || true
+    # Start a new Wine session on a display so the keyboard tests exercise
+    # real window events. Only the test process gets the MinGit search path.
+    xvfb-run -a -s "-screen 0 1600x1000x24" sh scripts/release/check_windows_lens.sh
     ;;
 *)
     echo "build_in_container: unknown target $target" >&2

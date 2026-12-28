@@ -2725,6 +2725,20 @@ static void mtl_v2_draw_indirect(u32 slot, u64 offset, i32 draw_count, i32 strid
     }
 }
 
+static void mtl_v2_draw_indexed_indirect(u32 index_slot, u64 index_offset, i32 index_type,
+                                         u32 args_slot, u64 args_offset, i32 draw_count, i32 stride) {
+    if (index_slot >= GPU_RESOURCE_POOL_SIZE || args_slot >= GPU_RESOURCE_POOL_SIZE ||
+        !_state.v2_memory[index_slot] || !_state.v2_memory[args_slot] || !mtl_v2_prepare_draw()) return;
+    for (i32 i = 0; i < draw_count; ++i) {
+        [_state.cmd_encoder drawIndexedPrimitives:_mtl_primitive_type((gpu_primitive_type)_state.v2_render_state.primitive_type)
+                                       indexType:_mtl_index_type((gpu_index_type)index_type)
+                                     indexBuffer:_state.v2_memory[index_slot]
+                               indexBufferOffset:(NSUInteger)index_offset
+                                  indirectBuffer:_state.v2_memory[args_slot]
+                            indirectBufferOffset:(NSUInteger)args_offset + (NSUInteger)i * stride];
+    }
+}
+
 // Threads a dispatch aims to put in one threadgroup, matching the size the
 // WGSL and HLSL backends declare for the same kernels.
 #define GPU_MTL_THREADGROUP_THREADS 64
@@ -3068,6 +3082,7 @@ static const gpu_v2_ops _mtl_v2_ops = {
     .draw = mtl_v2_draw,
     .draw_indexed = mtl_v2_draw_indexed,
     .draw_indirect = mtl_v2_draw_indirect,
+    .draw_indexed_indirect = mtl_v2_draw_indexed_indirect,
     .dispatch = mtl_v2_dispatch,
     .dispatch_indirect = mtl_v2_dispatch_indirect,
     .pipeline_prewarm_compute = mtl_v2_pipeline_prewarm_compute,

@@ -1,0 +1,80 @@
+#!/bin/sh
+# Compare native ns with standalone nsc on the large scalar kernels that
+# used to exhaust the Direct3D optimizers. Keep the bindings in the check
+# even though the two compilers enumerate them in different orders.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ns=${NS:-$root/bin/ns}
+nsc=${NSC:-$root/bin/nsc}
+run_host() {
+    if [ "${NS_HLSL_WINE:-0}" = 1 ]; then wine "$@"; else "$@"; fi
+}
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/nsc-hlsl-test.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+cd "$tmp"
+mkdir native nsc
+cp "$root/nsc/ns.mod" "$root"/nsc/*.ns nsc/
+run_host "$nsc" shaders nsc --cpu --hlsl -o standalone
+set -- standalone/cs_*.hlsl
+test "$#" -ge 20
+normalize() {
+    grep ' : register(' "$1" | LC_ALL=C sort
+    sed -n '/^static const uint4 ns_prog/,$p' "$1"
+}
+for family in block ncpu shader; do
+    case "$family" in
+        block) entries=cs_compile_block ;;
+        ncpu) entries=cs_ncpu_compile ;;
+        shader) entries='cs_shader_count_msl cs_shader_emit_msl' ;;
+    esac
+    # ns --shader takes one source file. Inline only the module imports.
+    {
+        echo 'use std'
+        echo 'use shader'
+        sed '/^use /d' nsc/block_ir.ns
+        if [ "$family" != block ]; then sed '/^use /d' "nsc/${family}_ir.ns"; fi
+        sed '/^use /d' "nsc/${family}_kernel.ns"
+    } >kernel.ns
+    for entry in $entries; do
+        file="$entry.hlsl"
+        run_host "$ns" --shader hlsl --entry "$entry" kernel.ns -o "native/$file"
+        grep -q '^static const uint4 ns_prog' "standalone/$file"
+        normalize "standalone/$file" >expected
+        normalize "native/$file" >actual
+        cmp expected actual || { echo "$entry HLSL mismatch" >&2; exit 1; }
+    done
+done
+echo 'PASS: ns and nsc generated matching HLSL programs and bindings'
+
+# Exercise the branch threshold and both fallback paths with typed kernels.
+# Y indexing requires the original thread shape. 4000 branches overflow the
+# SM5 immediate constant buffer even though the source uses only two slots.
+for sample in 255:x 256:x 300:y 4000:x; do
+    {
+        echo 'use shader'
+        echo 'fn cs_check() void {'
+        echo "    let id = shader_global_id_${sample#*:}()"
+        echo '    let x = shader_buffer_i32(0, id)'
+        awk -v n="${sample%:*}" 'BEGIN {
+            for (i = 0; i < n; i++) print "    if x > " i " { x = x + " i " }"
+        }'
+        echo '    shader_buffer_store_i32(1, id, x)'
+        echo '}'
+    } >branch.ns
+    run_host "$ns" --shader hlsl --entry cs_check branch.ns -o check.hlsl
+    run_host "$nsc" shaders branch.ns --cpu --hlsl -o branch
+    for file in check.hlsl branch/cs_check.hlsl; do
+        grep -q '\.Store(' "$file"
+        if [ "$sample" = 256:x ]; then
+            grep -q '^static const uint4 ns_prog' "$file"
+        elif grep -q '^static const uint4 ns_prog' "$file"; then
+            echo "Unexpected compact HLSL for $sample in $file" >&2
+            exit 1
+        fi
+    done
+done
+echo 'PASS: HLSL branch threshold, multidimensional and table-size fallbacks'
+if [ "${NS_HLSL_WINE:-0}" = 1 ] || [ "${NS_HLSL_TESTS:-0}" = 1 ]; then
+    sh "$root/scripts/check_nsc_hlsl.sh" standalone native
+fi

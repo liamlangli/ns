@@ -71,7 +71,7 @@ fn main() i32 {
     check("closing selects neighbor tab", g_workspace_active == editor_index)
     check("closed tab leaves one tab", g_workspace_tab_count == 1)
 
-    let watch_root = "/tmp/ns_workspace_watch_test"
+    let watch_root = "/tmp/ns_workspace_watch_" + itos((os_time_us() % 2000000000) as i32)
     os_make_dirs(watch_root + "/nested")
     let nested_path = watch_root + "/nested/edit.ns"
     let original_file = open(nested_path, "wb")
@@ -100,7 +100,7 @@ fn main() i32 {
         edited = os_watch_poll() != 0
     }
     check("workspace watcher detects same-size edits in nested files", edited)
-    let watch_moved = "/tmp/ns_workspace_watch_moved_" + itos((os_time() * 1000.0) as i32)
+    let watch_moved = watch_root + "_moved"
     check("removed file moves out of watch root", os_rename_path(watch_root + "/change.ns", watch_moved) != 0)
     check("re-starting watcher on same root succeeds", os_watch_start(watch_root) != 0)
     let removed = false
@@ -147,5 +147,7 @@ fn main() i32 {
     check("licence matches the full name ignoring case", workspace_name_is_editable("License") && workspace_name_is_editable("unlicense") == false)
     check("images are not editable", workspace_name_is_editable("pic.png") == false)
     os_watch_stop()
+    os_remove_path(watch_moved)
+    os_remove_tree(watch_root)
     return g_fail
 }

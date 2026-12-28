@@ -5,6 +5,7 @@
 #include <commdlg.h>
 #include <shlobj.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
@@ -70,6 +71,62 @@ static ns_bool os_watch_ignored(const wchar_t *rel, size_t len) {
            os_watch_has_segment(rel, len, "bin/ns_lens");
 }
 
+// Wine maps a recursive notification to inotify watches on directories
+// already registered with its server. Subscribe to every existing directory
+// so the root also receives writes below it. Only a directory change needs
+// a new walk. The normal Windows path uses one recursive request.
+typedef struct os_watch_tree {
+    HANDLE *dirs;
+    size_t count;
+    size_t capacity;
+} os_watch_tree;
+
+static os_watch_tree os_watch_nested;
+
+static void os_watch_tree_close(os_watch_tree tree) {
+    for (size_t i = 0; i < tree.count; i++) FindCloseChangeNotification(tree.dirs[i]);
+    free(tree.dirs);
+}
+
+static void os_watch_tree_add(os_watch_tree *tree, wchar_t *path, size_t len, size_t root) {
+    if (len + 3 >= 4096) return;
+    if (tree->count == tree->capacity) {
+        size_t capacity = tree->capacity ? tree->capacity * 2 : 32;
+        HANDLE *dirs = realloc(tree->dirs, capacity * sizeof(*dirs));
+        if (!dirs) return;
+        tree->dirs = dirs;
+        tree->capacity = capacity;
+    }
+    HANDLE dir = FindFirstChangeNotificationW(path, len == root, FILE_NOTIFY_CHANGE_DIR_NAME);
+    if (dir == INVALID_HANDLE_VALUE) return;
+    tree->dirs[tree->count++] = dir;
+    wcscpy(path + len, L"\\*");
+    WIN32_FIND_DATAW entry;
+    HANDLE search = FindFirstFileW(path, &entry);
+    if (search == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            !wcscmp(entry.cFileName, L".") || !wcscmp(entry.cFileName, L"..")) continue;
+        size_t end = len + 1 + wcslen(entry.cFileName);
+        if (end >= 4096) continue;
+        wcscpy(path + len + 1, entry.cFileName);
+        if (!os_watch_ignored(path + root + 1, end - root - 1))
+            os_watch_tree_add(tree, path, end, root);
+    } while (FindNextFileW(search, &entry));
+    FindClose(search);
+}
+
+static void os_watch_tree_refresh(void) {
+    wchar_t path[4096];
+    if (!os_watch_utf8_to_wide(os_watch_path, path, 4096)) return;
+    os_watch_tree next = {0};
+    size_t len = wcslen(path);
+    os_watch_tree_add(&next, path, len, len);
+    os_watch_tree_close(os_watch_nested);
+    os_watch_nested = next;
+}
+
 static ns_bool os_watch_arm(void) {
     if (os_watch_dir == INVALID_HANDLE_VALUE || !os_watch_event) return false;
     ResetEvent(os_watch_event);
@@ -87,6 +144,8 @@ static ns_bool os_watch_arm(void) {
 }
 
 void os_watch_stop(void) {
+    os_watch_tree_close(os_watch_nested);
+    memset(&os_watch_nested, 0, sizeof(os_watch_nested));
     if (os_watch_dir != INVALID_HANDLE_VALUE) {
         if (os_watch_pending) {
             CancelIoEx(os_watch_dir, &os_watch_ov);
@@ -133,6 +192,7 @@ i32 os_watch_start(const char *path) {
         return 0;
     }
     snprintf(os_watch_path, sizeof(os_watch_path), "%s", path);
+    if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version")) os_watch_tree_refresh();
     return 1;
 }
 
@@ -178,6 +238,8 @@ i32 os_watch_poll(void) {
         }
         os_watch_arm();
     }
+    if (os_watch_nested.count && WaitForSingleObject(os_watch_nested.dirs[0], 0) == WAIT_OBJECT_0)
+        os_watch_tree_refresh();
     return changed;
 }
 

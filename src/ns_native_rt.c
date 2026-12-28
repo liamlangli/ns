@@ -1,5 +1,6 @@
 #include "ns_fp4.h"
 #include "ns_native_rt.h"
+#include "ns_file.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -2065,7 +2066,7 @@ int64_t ns_rt_map_slot_key(int64_t map, int64_t idx) {
 int64_t ns_rt_open(int64_t path, int64_t mode) {
     char *p = ns_rt_cstr(path);
     char *m = ns_rt_cstr(mode);
-    FILE *f = fopen(p, m);
+    FILE *f = ns_os_fopen(p, m);
     free(p);
     free(m);
     return (int64_t)(uintptr_t)f;
@@ -3302,17 +3303,6 @@ static ns_rt_host_str ns_rt_host_str_null(void) {
 }
 
 #ifdef _WIN32
-static FILE *ns_rt_os_fopen(const char *path, const char *mode) {
-    wchar_t wide_path[4096];
-    wchar_t wide_mode[8];
-    if (path && mode &&
-        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide_path, 4096) > 0 &&
-        MultiByteToWideChar(CP_UTF8, 0, mode, -1, wide_mode, 8) > 0) {
-        return _wfopen(wide_path, wide_mode);
-    }
-    return fopen(path, mode);
-}
-
 static int ns_rt_os_fseek(FILE *file, int64_t offset, int origin) {
     return _fseeki64(file, offset, origin) == 0;
 }
@@ -3321,7 +3311,6 @@ static int64_t ns_rt_os_ftell(FILE *file) {
     return (int64_t)_ftelli64(file);
 }
 #else
-#define ns_rt_os_fopen fopen
 
 static int ns_rt_os_fseek(FILE *file, int64_t offset, int origin) {
     return fseeko(file, (off_t)offset, origin) == 0;
@@ -3346,7 +3335,7 @@ int64_t ns_os_file_size(ns_rt_host_str path) {
     if (!ok) return -1;
     if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return 0;
     if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
-        FILE *file = ns_rt_os_fopen(path.data, "rb");
+        FILE *file = ns_os_fopen(path.data, "rb");
         if (!file) return -1;
         if (!ns_rt_os_fseek(file, 0, SEEK_END)) {
             fclose(file);
@@ -3370,7 +3359,7 @@ int64_t ns_os_file_size(ns_rt_host_str path) {
 
 ns_rt_host_str ns_os_read_file_part(ns_rt_host_str path, int64_t offset, int64_t size) {
     if (!path.data || offset < 0 || size < 0 || size > 0x7fffffff) return ns_rt_host_str_null();
-    FILE *file = ns_rt_os_fopen(path.data, "rb");
+    FILE *file = ns_os_fopen(path.data, "rb");
     if (!file) return ns_rt_host_str_null();
     if (!ns_rt_os_fseek(file, 0, SEEK_END)) {
         fclose(file);
@@ -3435,32 +3424,77 @@ static void ns_debug_sleep(void) {
 static int ns_debug_read(const char *dir, const char *name, char *out, size_t cap) {
     char path[8192];
     snprintf(path, sizeof(path), "%s/%s", dir, name);
+#ifdef _WIN32
+    // Lens replaces the heartbeat and command while the child reads them.
+    // A transient sharing violation must not look like the owner exited.
+    wchar_t wide[4096];
+    out[0] = 0;
+    if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, 4096)) return 0;
+    HANDLE file;
+    for (int attempt = 0; ; ++attempt) {
+        file = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (file != INVALID_HANDLE_VALUE) break;
+        if (attempt >= 4 || GetLastError() != ERROR_SHARING_VIOLATION) return 0;
+        Sleep(1);
+    }
+    DWORD n = 0;
+    BOOL ok = ReadFile(file, out, (DWORD)(cap - 1), &n, NULL);
+    CloseHandle(file);
+    out[n] = 0;
+    return ok;
+#else
     FILE *f = fopen(path, "rb");
     if (!f) { out[0] = 0; return 0; }
     size_t n = fread(out, 1, cap - 1, f);
     out[n] = 0;
     fclose(f);
     return 1;
+#endif
 }
 
 void ns_debug_location(const char *file, int len, int line, const char *mode, const char *instructions,
                        ns_debug_snapshot_fn snapshot, void *context) {
+#ifdef _WIN32
+    const wchar_t *session = _wgetenv(L"NS_DEBUG_SESSION");
+    char dir[4096];
+    if (!session || !session[0] || !WideCharToMultiByte(CP_UTF8, 0, session, -1, dir, sizeof(dir), NULL, NULL)) return;
+#else
     const char *dir = getenv("NS_DEBUG_SESSION");
-    if (!dir || !dir[0] || !file || line <= 0 || len <= 0) return;
+    if (!dir || !dir[0]) return;
+#endif
+    if (!file || line <= 0 || len <= 0) return;
     while (atomic_flag_test_and_set(&ns_debug_lock)) ns_debug_sleep();
     // Preserve the workspace spelling of symlinked roots (/tmp vs
     // /private/tmp on macOS), so a source breakpoint uses the same identity
     // before and after the compiler resolves the project working directory.
     char root[4096], cwd[4096], mapped[8192];
 #ifdef _WIN32
-    int have_cwd = GetCurrentDirectoryA(sizeof(cwd), cwd) > 0;
+    wchar_t wide_cwd[4096];
+    DWORD count = GetCurrentDirectoryW(4096, wide_cwd);
+    int have_cwd = count && count < 4096 &&
+        WideCharToMultiByte(CP_UTF8, 0, wide_cwd, -1, cwd, sizeof(cwd), NULL, NULL);
+    // The compiler uses native separators. Lens accepts either spelling
+    // and records breakpoints using the separator chosen by os_dir_scan.
+    char normalized[8192];
+    if (have_cwd && len < (int)sizeof(normalized)) {
+        for (char *p = cwd; *p; ++p) if (*p == '\\') *p = '/';
+        for (int i = 0; i < len; ++i) normalized[i] = file[i] == '\\' ? '/' : file[i];
+        file = normalized;
+    }
 #else
     int have_cwd = getcwd(cwd, sizeof(cwd)) != NULL;
 #endif
     if (have_cwd && ns_debug_read(dir, "root", root, sizeof(root)) && root[0]) {
         size_t prefix = strlen(cwd);
+        if (prefix && cwd[prefix - 1] == '/') --prefix;
         if ((size_t)len > prefix && !memcmp(file, cwd, prefix) && file[prefix] == '/') {
             snprintf(mapped, sizeof(mapped), "%s%.*s", root, len - (int)prefix, file + prefix);
+#ifdef _WIN32
+            if (!strchr(root, '/')) {
+                for (char *p = mapped; *p; ++p) if (*p == '/') *p = '\\';
+            }
+#endif
             file = mapped;
             len = (int)strlen(mapped);
         }
@@ -3490,16 +3524,23 @@ void ns_debug_location(const char *file, int len, int line, const char *mode, co
         char path[8192], temp[8192];
         snprintf(path, sizeof(path), "%s/state", dir);
         snprintf(temp, sizeof(temp), "%s/state.tmp", dir);
-        FILE *f = fopen(temp, "wb");
+        FILE *f = ns_os_fopen(temp, "wb");
         if (!f) { atomic_flag_clear(&ns_debug_lock); return; }
         fprintf(f, "%s\n%.*s\n%d\n%s\n", mode, len, file, line, instructions ? instructions : "");
         if (snapshot) snapshot(f, context);
         fprintf(f, "#stop %lu\n", ++ns_debug_event);
         fclose(f);
 #ifdef _WIN32
-        remove(path);
-#endif
+        wchar_t from[4096], to[4096];
+        if (!MultiByteToWideChar(CP_UTF8, 0, temp, -1, from, 4096) ||
+            !MultiByteToWideChar(CP_UTF8, 0, path, -1, to, 4096) ||
+            !ns_os_replace_file_win(from, to)) {
+            atomic_flag_clear(&ns_debug_lock);
+            return;
+        }
+#else
         rename(temp, path);
+#endif
         for (;;) {
             // Closing Lens removes its heartbeat; a stopped child must not be
             // left waiting forever after its owning UI has gone away.

@@ -38,15 +38,21 @@
 
 `nsc` is shipped as part of **`ns-core`** (alongside `ns` and the runtime):
 - macOS / Linux: `bin/nsc` (launcher) + `bin/.nsc` (native AOT binary) + `share/nsc/` (source fallback)
-- Windows: `bin/nsc.cmd` + `share/nsc/`
+- Windows: `bin/nsc.exe` (launcher) + `bin/.nsc.exe` (native AOT binary) + `share/nsc/`. The `nsc.cmd` entry point forwards to the same launcher.
 
 ## Running scripts and projects
 
 `nsc run` compiles source with the same standalone backend as `nsc build`.
 It passes a temporary NSCPU image to the sibling `ns` runtime, inherits the
-terminal and working directory, and removes the image when the program
-exits. Passing an existing image skips compilation. Use `nsc eval file.ns`
-for the original self-hosted tree-walking interpreter.
+terminal, and removes the image when the program exits. Passing an existing
+image skips compilation. Use `nsc eval file.ns` for the original self-hosted
+tree-walking interpreter.
+
+CLI tools, loose scripts and tests keep the caller's working directory.
+An `app` with a declared asset list or an `assets/` directory in the project
+or source directory runs from the project root. This also applies to its default image under `bin/`. An image
+copied elsewhere carries no absolute source path. Run it from the directory
+containing its resources.
 
 ```sh
 nsc run                          # current ns.mod, otherwise ./main.ns
@@ -81,13 +87,23 @@ One-shot builds compile the selected sources and leave an identical
 image in place. Use `--force` to replace it even when its bytes match.
 Use `--session` for incremental builds that retain compiler state.
 The default backend generates NSCPU code for every manifest mode, including
-`exec` and `wasm`. Use `nsc build --manifest` for host packaging.
+`exec` and `wasm`. A browser entry can select a canvas with a single
+top-level `view_run(canvas)` in `main` or create one global view. When it
+also defines `frame(f64, i32, i32)`, the standalone image finishes
+initialization and drives `frame` from a desktop window with elapsed
+milliseconds and the framebuffer size. An explicit `on_frame` handler takes
+precedence.
+Use `nsc build --manifest` for host packaging and the original browser shell.
 
 ## Building complete projects
 
 Run these commands from the repository root after `make nsc`.
 
 ```sh
+bin/nsc build nscode/ns_gen                     # both targets
+bin/nsc run --target native nscode/ns_gen
+bin/nsc run nscode/ns_gen/bin/wasm/ns_gen.nsc   # desktop preview
+bin/nsc run --target wasm nscode/ns_vision
 bin/nsc build nscode/ns_lens -o bin/lens.nsc
 bin/nsc build nscode/ns_vision --target ns_vision --gpu -o bin/vision.nsc
 bin/nsc test nscode/ns_lens --gpu
@@ -97,10 +113,11 @@ bin/nsc build nscode/ns_vision --target wasm --manifest
 
 Each target builds a standalone NSCPU v1 image by default. Select a single
 target when passing `-o`. Run the image with `bin/nsc run bin/lens.nsc`.
-The native nsc executable can build Vision, Lens and itself with
-`NS_EXECUTABLE=/usr/bin/false`. The `spliced` count reports emitted functions
+The native nsc executable can build every project under `nscode/` and
+itself with `NS_EXECUTABLE=/usr/bin/false`. The `spliced` count reports emitted functions
 over reachable functions in the image directory. Functions used only in
-shaders need no NSCPU body.
+shaders need no NSCPU body. An ordinary call to a graphics entry also
+links a callable host body, as used by Gen's CPU shading tests.
 
 `nsc test` builds each suite as an independent NSCPU image using the
 standalone compiler. The test runner invokes `ns test` to execute those
@@ -108,9 +125,10 @@ images. Tests can still invoke other tools explicitly. To compile one
 suite without executing it, run
 `bin/nsc build nscode/ns_lens/test/editor_test.ns -o bin/editor-test.nsc`.
 Use `bin/nsc test bin/editor-test.nsc` to run that image later.
-For more than four suites the Unix launcher runs a fresh nsc compiler per
-image to bound memory held by the native arena. Set `NS_TEST_JOBS=1`
-to execute images serially during debugging. Use `--hybrid` with
+For more than four suites the launcher runs a fresh nsc compiler per
+image to bound memory held by the native arena. Windows runs the images
+directly in sequence. On macOS or Linux, set `NS_TEST_JOBS=1` to execute
+images serially during debugging. Use `--hybrid` with
 `run`, `build` or `test` to opt into C checking and fallback bodies.
 
 On macOS, `--manifest` passes the GPU-generated Metal shader bundle to
@@ -119,8 +137,10 @@ links it and packages assets according to the original manifest. WebAssembly
 packaging still uses the host compiler and its WGSL backend. The separate
 `shaders --wgsl` command below uses nsc's WebGPU backend.
 
-A one-shot standalone build chooses a backend automatically. Use `--cpu`
-to run the Nanoscript CPU implementation or `--gpu` for GPU dispatch with
+A one-shot standalone build chooses a backend automatically. On Linux and
+Windows, the CLI starts on the CPU because Vulkan and Direct3D currently
+require an application window. The application can still render on the GPU.
+Use `--cpu` to run the Nanoscript CPU implementation or `--gpu` for GPU dispatch with
 CPU workers. Sessions default to `--gpu`. For the stages run by nsc,
 `--verify` checks CPU/GPU parity and fails when required GPU work cannot run. The GPU
 dispatch-to-sync interval includes concurrent host work. It overlaps
@@ -133,6 +153,8 @@ bin/nsc check nscode/ns_lens
 bin/nsc build nsc --standalone --verify -o bin/self.nsc
 sh scripts/check_nsc_bootstrap.sh
 sh test/nsc_samples_test.sh
+sh test/nsc_projects_test.sh
+sh test/nsc_hlsl_test.sh
 bin/nsc shaders nscode/ns_vision --target ns_vision --verify -o bin/vision.nsshdr
 node scripts/check_nsc_metal.mjs bin/vision.nsshdr
 bin/nsc shaders nscode/ns_vision --target wasm --wgsl --verify -o bin/vision-wgsl
@@ -144,6 +166,12 @@ NS_VISION_WGSL_OUT="$PWD/bin/vision-storm" bin/ns run bin/vision-test.nsc
 NS_WEBGPU_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
     node scripts/check_nsc_wgsl.mjs bin/vision-wgsl bin/vision-storm
 ```
+
+The project test builds every `nscode` target with the host compiler disabled.
+It runs the SDK shader generator from a standalone image and checks the
+default `AGENTS.md` from `ns init`. Set `NS_WEBGPU_CHROME` to a Chrome
+executable to enable browser readbacks. On a Vulkan-capable Wayland session,
+set `NS_VULKAN_TESTS=1` to run the native compute readbacks on Linux.
 
 The checker indexes named types, overloads and symbols. A declaration
 blocked on a forward `lit` reference waits for that name. Resolving a name
@@ -158,8 +186,9 @@ The roots are a parameterless `main` returning `void`, `i32` or `bool` and the
 global initializer. Relocation follows direct calls and callback addresses,
 emits globals and FFI imports, and rejects incomplete images before writing.
 
-Typed local, inline and trailing blocks carry a callable address and a
-capture environment. Changes to captured values persist across calls.
+Named functions can be assigned to a variable or passed to a typed
+callback parameter. Typed local, inline and trailing blocks carry a
+callable address and a capture environment. Changes to captured values persist across calls.
 Standalone code can pass these blocks to function-typed parameters. An
 `async fn` accepts up to four arguments. Its call or a worker dispatch
 returns a task handle, and `await` retrieves the typed result. Nested
@@ -192,7 +221,8 @@ Same-width literal edits can keep the existing tables and update just the
 affected record.
 
 The `shaders` command emits a Metal bundle by default. Select `--wgsl`,
-`--glsl` or `--hlsl` for one file per entry. GPU kernels analyze dependencies.
+`--glsl` or `--hlsl` for one file per entry. Use `--gles` for the restricted
+WebGL2 graphics profile with a sampled 2D texture. GPU kernels analyze dependencies.
 Metal uses a count, scan and emit pass. The other backends parse only live
 declarations for each entry. Up to four CPU workers lower control flow,
 types and resources into private buffers. For WGSL, GPU lanes rewrite
@@ -202,9 +232,33 @@ The Metal validator reconstructs every entry in an NSSHDR v2 bundle,
 including entries absent from the host image. It runs the Metal compiler
 from `xcrun`. The other optional checks run Chrome WebGPU or compile
 with glslang and check each SPIR-V module with `spirv-val`. Set `GLSLANG` and
-`SPIRV_VAL` to select tools outside PATH. The Vision test also exports
-ten modules with the application's handwritten WGSL. These depend on
-the SDK storage names (`ns_storage_buffer_0` and subsequent slots).
+`SPIRV_VAL` to select tools outside PATH. The Vision test exports ten complete
+`ns_shader` modules for the meadow compute, grass and terrain stages.
+The SDK generates the native and browser runtime shaders from `lib/shaders`
+with `make sdk-shaders`. Run `node test/project_shaders_test.mjs` to check
+both projects and SDK sources for embedded backend shaders.
+
+### Windows shader compilation
+
+The Windows SDK build checks the compiler's compute shaders with both
+FXC (SM 5.1) and DXC (SM 6.0) at `/O3`. In a Windows developer shell
+with both tools on `PATH`, run `sh scripts/check_nsc_hlsl.sh bin/nsc-hlsl`
+to check a directory of exported stages. Set `FXC` and `DXC` for custom
+compiler paths. `NS_HLSL_TESTS=1 sh test/nsc_hlsl_test.sh` also compares
+the native and self-hosted emitters.
+
+Both optimizers inline helper functions. A large graph with many branches
+can exhaust compiler resources even on a tiny dispatch. For one-dimensional
+scalar kernels with at least 256 reachable branches or loops, `ns_shader`
+can preserve calls and short-circuit branches in a constant instruction
+table. A thread executes the steps in a loop with private storage and a
+switch specialized to the operations in that kernel. It still reads and
+writes the same Direct3D buffers. This trades extra GPU instructions for
+bounded optimizer work. The table fits in 4096 `uint4` constants. Smaller
+kernels, graphics stages, unsupported operations and programs above the
+table limit use ordinary structured HLSL.
+
+### Standalone shader linking
 
 Standalone images can embed all four shader languages. For a named
 shader, `shader_transpile` and `shader_transpile_stage` reserve literal
@@ -215,7 +269,9 @@ directly from `gpu_shader_target()` uses the SDK's shader language, as do
 MSL on macOS, GLSL on Linux and HLSL on Windows. Other variable targets
 get a runtime selector and all four variants.
 They share one dependency analysis across the four backends.
-`shader_entry` returns `main` for GLSL and the function name otherwise.
+Use a literal `"gles"` target for WebGL2. This profile is selected explicitly
+and excluded from the four-way runtime selector. `shader_entry` returns
+`main` for both GLSL profiles and the function name otherwise.
 
 ## Incremental GPU sessions
 
@@ -231,7 +287,7 @@ that survive SDK filtering, closure lifting and shader linking. A same-width
 decimal edit in one such function can reuse semantic results. WGSL uses
 its own scratch buffer to preserve the device copy of the linked source.
 Edits to lifted code or to the set of shader slots require fresh checking.
-The Unix launcher starts a fresh worker on the next request if resident
+The launcher starts a fresh worker on the next request if resident
 memory exceeds 512 MiB. This bounds accumulation of pinned runtime slabs
 across builds. That request pays full startup and compilation costs.
 

@@ -22,4 +22,14 @@ RUN cd /opt/msvc-wine && ./install.sh /opt/msvc && rm -rf /opt/msvc-wine && \
     while pgrep wineserver >/dev/null 2>&1; do sleep 1; done
 ENV MSVC_ROOT=/opt/msvc
 ENV PATH=/opt/msvc/bin/x64:$PATH
+# Lens needs a display for keyboard events and a Windows Git for its
+# local repository tests. Neither dependency goes into the SDK.
+RUN apt-get update && apt-get install -y --no-install-recommends xvfb xauth \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL --retry 3 -o /tmp/mingit.zip \
+        https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-busybox-64-bit.zip \
+    && echo "5384d777e7254568dc79a137e7d04e2b6070076af399d574bff06c3f3ffa53f0  /tmp/mingit.zip" | sha256sum -c - \
+    && unzip -q /tmp/mingit.zip -d /opt/mingit \
+    && cp /opt/mingit/ucrt64/bin/busybox.exe /opt/mingit/usr/bin/sh.exe \
+    && rm /tmp/mingit.zip
 WORKDIR /work

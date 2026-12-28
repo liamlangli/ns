@@ -13,7 +13,7 @@ set -eu
 # downloaded and extracted into $HOME/.local/ns-deps (override with
 # NS_LINUX_DEPS). The Makefile searches that prefix automatically.
 
-pkgs="build-essential libreadline-dev libffi-dev libpng-dev libjpeg-dev pkg-config curl"
+pkgs="build-essential libreadline-dev libffi-dev libpng-dev libjpeg-dev libwebp-dev pkg-config curl"
 feature_pkgs="libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev libshaderc-dev"
 optional_pkgs="nodejs"
 dev_pkgs="libreadline-dev libffi-dev"
@@ -44,16 +44,17 @@ have_feature_headers() {
         test -f /usr/include/vulkan/vulkan.h &&
         test -f /usr/include/shaderc/shaderc.h &&
         test -f /usr/include/png.h &&
-        test -f /usr/include/jpeglib.h
+        test -f /usr/include/jpeglib.h &&
+        test -f /usr/include/webp/decode.h
 }
 
 warn_missing_feature_headers() {
     if have_feature_headers; then
         return 0
     fi
-    printf 'warning: Wayland, Vulkan, shaderc, libpng or libjpeg headers are missing;\n' >&2
+    printf 'warning: Wayland, Vulkan, shaderc, libpng, libjpeg or libwebp headers are missing;\n' >&2
     printf '         the io, view and gpu modules will not build.\n' >&2
-    printf '         install: sudo apt-get install -y %s libpng-dev libjpeg-dev\n' "$feature_pkgs" >&2
+    printf '         install: sudo apt-get install -y %s libpng-dev libjpeg-dev libwebp-dev\n' "$feature_pkgs" >&2
 }
 
 have_prefix_headers() {

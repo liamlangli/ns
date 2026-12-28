@@ -1,0 +1,269 @@
+// Shared seed, weather and motion stages. Each patch is one 8x8 workgroup.
+// The renderer supplies the seed and motion record layout and camera data.
+use shader
+use gpu
+
+// Both pipelines compact live blades into the instance count of a standard
+// indexed indirect command. The first index selects the band in the strip.
+lit STORM_COMMAND_WORDS = 5
+lit STORM_COMMAND_STRIDE = STORM_COMMAND_WORDS * 4
+let g_storm_args: u64 = 0
+let g_storm_commands = [u32](STORM_BANDS * STORM_COMMAND_WORDS)
+
+fn storm_dispatch_motion(tiles: u64, patches: i32, strip_base: i32, shader_id: u32) {
+    storm_update_weather()
+    g_root[0] = g_storm_weather as f32
+    g_root[7] = patches as f32
+    for lod in 0 to STORM_BANDS {
+        let strip = strip_base + lod
+        let off = lod * STORM_COMMAND_WORDS
+        g_root[8 + lod] = (g_storm_tile_starts[lod] / 2 * STORM_PATCH_CELLS) as f32
+        g_storm_commands[off] = g_storm_index_counts[strip] as u32
+        g_storm_commands[off + 1] = 0u
+        g_storm_commands[off + 2] = g_storm_index_starts[strip] as u32
+        g_storm_commands[off + 3] = 0u
+        g_storm_commands[off + 4] = 0u
+    }
+    gpu_write(g_storm_args, g_storm_commands, (STORM_BANDS * STORM_COMMAND_STRIDE) as u64)
+    gpu_set_shader(shader_id)
+    gpu_set_storage_at(0, tiles)
+    gpu_set_storage_at(1, g_storm_seeds)
+    gpu_set_storage_at(2, g_storm_blades)
+    gpu_set_storage_at(3, g_storm_args)
+    gpu_set_root_data(g_root, ROOT_BYTES)
+    gpu_dispatch("prepare storm meadow", patches * STORM_PATCH_SIDE, STORM_PATCH_SIDE, 1)
+}
+
+fn storm_draw_strip(lod: i32, rows: i32) {
+    g_root[4] = lod as f32
+    g_root[6] = (g_storm_tile_starts[lod] / 2 * STORM_PATCH_CELLS) as f32
+    g_root[7] = (rows - 1) as f32
+    gpu_set_root_data(g_root, ROOT_BYTES)
+    let args = g_storm_args + (lod * STORM_COMMAND_STRIDE) as u64
+    gpu_draw_indexed_indirect(g_storm_indices, GPU_INDEX_UINT32, args, 1, STORM_COMMAND_STRIDE)
+}
+
+fn storm_safe_norm(v: float3, fallback: float3) float3 {
+    let l2 = dot3(v, v)
+    if l2 > 0.0000000001 {
+        return env_scale3(v, 1.0 / (sqrt(l2) as f32))
+    }
+    return fallback
+}
+
+fn storm_pack_u8(v: f32) i32 {
+    return clampf(v * 255.0 + 0.5, 0.0, 255.0) as i32
+}
+
+fn storm_pack_u8x4(x: f32, y: f32, z: f32, w: f32) i32 {
+    return storm_pack_u8(x) | (storm_pack_u8(y) << 8) | (storm_pack_u8(z) << 16) | (storm_pack_u8(w) << 24)
+}
+
+fn storm_unpack_u8(packed: i32, shift: i32) f32 {
+    return ((packed >> shift) & 255) as f32 / 255.0
+}
+
+fn storm_decode_nrm(x01: f32, z01: f32) float3 {
+    let nx = x01 * 2.0 - 1.0
+    let nz = z01 * 2.0 - 1.0
+    let ny = sqrt(maxf(1.0 - nx * nx - nz * nz, 0.0)) as f32
+    return float3 { nx, ny, nz }
+}
+
+fn fs_storm_weather(input: vision_vertex) float4 {
+    let row = input.position.y as i32
+    let layer = row / 64
+    let x = shader_root_f32(20 + layer * 2) + (input.position.x as i32) as f32
+    let z = shader_root_f32(21 + layer * 2) + (row % 64) as f32
+    return float4 { storm_hash(x, z), storm_hash(x + 1.0, z), storm_hash(x, z + 1.0), storm_hash(x + 1.0, z + 1.0) }
+}
+
+fn storm_weather_read(layer: i32, local: float2, time: f32) f32 {
+    let p = storm_weather_uv(layer, local, time)
+    let origin = float2 { shader_root_f32(20 + layer * 2), shader_root_f32(21 + layer * 2) }
+    let cx = env_floor(p.x)
+    let cy = env_floor(p.y)
+    let ix = clampf(cx - origin.x, 0.0, 127.0) as i32
+    let iy = clampf(cy - origin.y, 0.0, 63.0) as i32 + layer * 64
+    let v = shader_read_texture(ix, iy)
+    let fx = env_smooth(0.0, 1.0, p.x - cx)
+    let fy = env_smooth(0.0, 1.0, p.y - cy)
+    return mixf(mixf(v.x, v.y, fx), mixf(v.z, v.w, fx), fy)
+}
+
+fn storm_weather_sample(layer: i32, local: float2, time: f32) f32 {
+    let p = storm_weather_uv(layer, local, time)
+    let origin = float2 { shader_root_f32(20 + layer * 2), shader_root_f32(21 + layer * 2) }
+    let cx = env_floor(p.x)
+    let cy = env_floor(p.y)
+    let ix = clampf(cx - origin.x, 0.0, 127.0)
+    let iy = clampf(cy - origin.y, 0.0, 63.0) + (layer * 64) as f32
+    let v = shader_sample_texture_nearest(float2 { (ix + 0.5) / 128.0, (iy + 0.5) / 320.0 })
+    let fx = env_smooth(0.0, 1.0, p.x - cx)
+    let fy = env_smooth(0.0, 1.0, p.y - cy)
+    return mixf(mixf(v.x, v.y, fx), mixf(v.z, v.w, fx), fy)
+}
+
+fn cs_storm_seed_bake() void {
+    let patch_id = shader_workgroup_id_x()
+    let lid = shader_local_id_y() * 8 + shader_local_id_x()
+    let lod = 0
+    for i in 0 to 5 {
+        if patch_id >= shader_root_f32(8 + i) as i32 {
+            lod = i + 1
+        }
+    }
+    storm_bake_one_seed(lod, patch_id, lid)
+}
+
+fn storm_edge_dist(p: float3, tan_x: f32, tan_y: f32) float4 {
+    let x = p.z * tan_x
+    let y = p.z * tan_y
+    return float4 { x + p.x, x - p.x, y + p.y, y - p.y }
+}
+
+// A curve can cross the viewport even if every control point is outside.
+// Only reject a blade when one plane excludes its entire convex hull.
+fn storm_blade_visible(a: float4, b: float4, c: float4, d: float4, px: f32, py: f32) bool {
+    return maxf(maxf(a.x, b.x), maxf(c.x, d.x)) >= -px &&
+        maxf(maxf(a.y, b.y), maxf(c.y, d.y)) >= -px &&
+        maxf(maxf(a.z, b.z), maxf(c.z, d.z)) >= -py &&
+        maxf(maxf(a.w, b.w), maxf(c.w, d.w)) >= -py
+}
+
+struct storm_motion_out {
+    alive: bool,
+    key_shadow: i32,
+    b1: float3,
+    b2: float3,
+    b3: float3,
+    twist_lin: f32,
+    twist_quad: f32,
+    whip_twist: f32,
+    env_add: float3,
+    atten: f32
+}
+
+fn storm_eval_motion(key: i32) storm_motion_out {
+    let zero3 = float3 { 0.0, 0.0, 0.0 }
+    let empty = storm_motion_out { false, 0, zero3, zero3, zero3, 0.0, 0.0, 0.0, zero3, 0.0 }
+    let sb = key * STORM_SEED_WORDS
+    let size = storm_seed_size(sb)
+    let width = size.x
+    if width <= 0.0 { return empty }
+    let root = float3 { shader_buffer_f32(1, sb), shader_buffer_f32(1, sb + 1), shader_buffer_f32(1, sb + 2) }
+    let height = size.y
+    let planes = storm_view_planes()
+    let tan_y = shader_root_f32(18)
+    let tan_x = tan_y * shader_root_f32(19)
+    let plane_x = planes.x
+    let plane_y = planes.y
+    let cam = view_camera_space(root, 1.0)
+    let margin = height * 1.12 + 0.28 + planes.z
+    if cam.z < -margin || absf(cam.x) > cam.z * tan_x + margin * plane_x ||
+        absf(cam.y) > cam.z * tan_y + margin * plane_y { return empty }
+
+    let packed_base = sb + STORM_SEED_WORDS - 4
+    let nrm = shader_buffer_i32(1, packed_base)
+    let shp = shader_buffer_i32(1, packed_base + 1)
+    let flx = shader_buffer_i32(1, packed_base + 3)
+    let tn = storm_decode_nrm(storm_unpack_u8(nrm, 0), storm_unpack_u8(nrm, 8))
+    let angle = storm_unpack_u8(shp, 0) * 6.2831853
+    let facing = float2 { cos(angle) as f32, sin(angle) as f32 }
+    let bend = 0.12 + storm_unpack_u8(flx, 0) * 0.38
+    let stiffness = 0.58 + storm_unpack_u8(flx, 8) * 0.52
+    let tw_seed = storm_unpack_u8(flx, 16)
+    let tz_seed = storm_unpack_u8(flx, 24)
+    let rt_bits = storm_blade_hash((key as u32) ^ 1640531527u)
+    let rest_tilt = mixf(0.66, 0.92, ((rt_bits >> 8) & 255u) as f32 / 255.0)
+    let yaw_jitter = ((rt_bits & 255u) as f32 / 255.0 - 0.5) * 0.38
+    let freq = mixf(1.82, 2.24, ((rt_bits >> 24) & 255u) as f32 / 255.0)
+    let rand = storm_blade_random { rest_tilt, yaw_jitter, freq }
+
+    let time = shader_root_f32(35)
+    let p = storm_wind_space(root.x, root.z)
+    let wind = storm_wind_from_noise(p.x, time, storm_weather_read(0, p, time), storm_weather_read(1, p, time), storm_weather_read(2, p, time))
+    let shadow = storm_shadow_from_noise(storm_weather_read(3, p, time), storm_weather_read(4, p, time))
+    let ctrl = storm_blade_control_points(height, bend, facing, tn, wind, time, tw_seed, stiffness, p.x, rand)
+    let fit = storm_bezier_fit(ctrl.p1, ctrl.p2, ctrl.p3, ctrl.p4)
+
+    let pad_base = 2.5 * width + 0.065 + planes.z
+    let px = pad_base * plane_x
+    let py = pad_base * plane_y
+    let c1 = env_add(cam, view_camera_space(fit.b1, 0.0))
+    let c2 = env_add(cam, view_camera_space(fit.b2, 0.0))
+    let c3 = env_add(cam, view_camera_space(fit.b3, 0.0))
+    let d0 = storm_edge_dist(cam, tan_x, tan_y)
+    let d1 = storm_edge_dist(c1, tan_x, tan_y)
+    let d2 = storm_edge_dist(c2, tan_x, tan_y)
+    let d3 = storm_edge_dist(c3, tan_x, tan_y)
+    if !storm_blade_visible(d0, d1, d2, d3, px, py) { return empty }
+    let twist_wave = sin(time * 2.65 - p.x * 0.68 + wind.y * 0.32 + tw_seed * 0.42 - 1.1) as f32
+    let twist_lin = yaw_jitter * 1.7 + wind.y * 0.19
+    let twist_quad = (tz_seed - 0.5) * 1.25 + twist_wave * (0.19 + wind.x * 0.44)
+    let whip_twist = sin(time * freq * 2.65 - p.x * 0.96 + tw_seed * 6.2831853 - 3.33) as f32 * wind.x * 0.34
+    let cover_w = storm_unpack_u8(shp, 24)
+    let canopy = zero3
+    if cover_w > 0.002 {
+        canopy = storm_meadow_cover(root.x, root.z, sqrt(root.x * root.x + root.z * root.z) as f32, tn, wind, shadow)
+    }
+    let fog_f = storm_fog_amount(sqrt(dot3(root, root)) as f32)
+    let fog_c = storm_fog_color(root)
+    let atten = (1.0 - cover_w) * (1.0 - fog_f)
+    let env_sum = env_add(env_scale3(canopy, cover_w * (1.0 - fog_f)), env_scale3(fog_c, fog_f))
+    let sh_bits = clampf(shadow * 1023.0 + 0.5, 0.0, 1023.0) as i32
+    return storm_motion_out { true, (key & 4194303) | (sh_bits << 22), fit.b1, fit.b2, fit.b3, twist_lin, twist_quad, whip_twist, env_sum, atten }
+}
+
+// 2-level shared-memory exclusive scan over 64 lanes; single atomic add per workgroup.
+fn cs_storm_grass_animate() void {
+    let wid = shader_workgroup_id_x()
+    let lx = shader_local_id_x()
+    let ly = shader_local_id_y()
+    let lid = ly * 8 + lx
+    if lid == 0 {
+        shader_shared_store_f32(73, shader_buffer_f32(0, wid * 2))
+        shader_shared_store_f32(74, shader_buffer_f32(0, wid * 2 + 1))
+    }
+    shader_workgroup_barrier()
+    let wg_patch = shader_shared_f32(73) as i32
+    let wg_lod = shader_shared_f32(74) as i32
+    let m = storm_motion_out { false, 0, float3 { 0.0, 0.0, 0.0 }, float3 { 0.0, 0.0, 0.0 }, float3 { 0.0, 0.0, 0.0 }, 0.0, 0.0, 0.0, float3 { 0.0, 0.0, 0.0 }, 0.0 }
+    if wid < shader_root_f32(7) as i32 {
+        m = storm_eval_motion(wg_patch * STORM_PATCH_CELLS + lid)
+    }
+    let alive_f: f32 = 0.0
+    if m.alive { alive_f = 1.0 }
+    shader_shared_store_f32(lid, alive_f)
+    shader_workgroup_barrier()
+    if lx == 0 {
+        let rsum: f32 = 0.0
+        for c in 0 to 8 {
+            rsum = rsum + shader_shared_f32(ly * 8 + c)
+        }
+        shader_shared_store_f32(64 + ly, rsum)
+    }
+    shader_workgroup_barrier()
+    if lid == 0 {
+        let total = 0
+        for r in 0 to 8 {
+            let rv = shader_shared_f32(64 + r) as i32
+            shader_shared_store_f32(64 + r, total as f32)
+            total = total + rv
+        }
+        let base = 0
+        if total > 0 {
+            base = shader_buffer_atomic_add_i32(3, wg_lod * STORM_COMMAND_WORDS + 1, total)
+        }
+        shader_shared_store_f32(72, base as f32)
+    }
+    shader_workgroup_barrier()
+    if m.alive {
+        let local_slot = shader_shared_f32(64 + ly) as i32
+        for c in 0 to lx {
+            local_slot = local_slot + shader_shared_f32(ly * 8 + c) as i32
+        }
+        let out_idx = shader_root_f32(8 + wg_lod) as i32 + shader_shared_f32(72) as i32 + local_slot
+        storm_store_motion(out_idx * STORM_MOTION_WORDS, m)
+    }
+}

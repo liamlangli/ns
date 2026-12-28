@@ -16,6 +16,7 @@
 #include "gpu.h"
 
 #ifdef NS_GPU_DX12
+#include "ns_sdk_shaders.generated.h"
 
 #define COBJMACROS
 #ifndef _MSC_VER
@@ -264,6 +265,7 @@ typedef struct gpu_state_dx12 {
 
     ID3D12RootSignature *root_sig;
     ID3D12CommandSignature *draw_indirect_sig;
+    ID3D12CommandSignature *draw_indexed_indirect_sig;
     ID3D12CommandSignature *dispatch_indirect_sig;
 
     ID3D12GraphicsCommandList *command_list;
@@ -965,6 +967,14 @@ static ns_bool dx12_create_root_signature(void) {
         return false;
     }
 
+    draw_arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+    draw_sig_desc.ByteStride = sizeof(D3D12_DRAW_INDEXED_ARGUMENTS);
+    if (FAILED(ID3D12Device_CreateCommandSignature(_state.device, &draw_sig_desc, NULL,
+                                                   &IID_ID3D12CommandSignature,
+                                                   (void **)&_state.draw_indexed_indirect_sig))) {
+        return false;
+    }
+
     D3D12_INDIRECT_ARGUMENT_DESC disp_arg = {0};
     disp_arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
     D3D12_COMMAND_SIGNATURE_DESC disp_sig_desc = {0};
@@ -1471,6 +1481,7 @@ void gpu_destroy_device(void) {
     if (_state.fence) ID3D12Fence_Release(_state.fence);
     if (_state.dispatch_indirect_sig) ID3D12CommandSignature_Release(_state.dispatch_indirect_sig);
     if (_state.draw_indirect_sig) ID3D12CommandSignature_Release(_state.draw_indirect_sig);
+    if (_state.draw_indexed_indirect_sig) ID3D12CommandSignature_Release(_state.draw_indexed_indirect_sig);
     if (_state.root_sig) ID3D12RootSignature_Release(_state.root_sig);
     if (_state.shader_srv_heap) ID3D12DescriptorHeap_Release(_state.shader_srv_heap);
     if (_state.cpu_srv_heap) ID3D12DescriptorHeap_Release(_state.cpu_srv_heap);
@@ -2132,22 +2143,10 @@ static ns_bool dx12_texture_generate_mipmaps(u32 tex) {
     gpu_dx12_texture *t = dx12_tex_get(tex);
     if (!t || _state.pass_open || t->mips <= 1 || t->is_depth || t->sample_count != 1 ||
         t->kind != TEXTURE_2D || !t->has_rtv_dsv) return false;
-    static const char mip_vs[] =
-        "struct VOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
-        "VOut vs_mip(uint id : SV_VertexID) {\n"
-        "    VOut o; float2 uv = float2((id == 1) ? 2.0 : 0.0, (id == 2) ? 2.0 : 0.0);\n"
-        "    o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0); o.uv = uv; return o;\n"
-        "}\n";
-    static const char mip_ps[] =
-        "Texture2D<float4> ns_texture_map : register(t1);\n"
-        "SamplerState ns_texture_sampler : register(s1);\n"
-        "float4 ps_mip(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n"
-        "    return ns_texture_map.SampleLevel(ns_texture_sampler, uv, 0.0);\n"
-        "}\n";
     static dx12_bytecode s_vs = {0};
     static dx12_bytecode s_ps = {0};
-    if (!s_vs.data) dx12_compile_hlsl(mip_vs, "vs_mip", "vs_5_1", "ns_mip_vs", &s_vs);
-    if (!s_ps.data) dx12_compile_hlsl(mip_ps, "ps_mip", "ps_5_1", "ns_mip_ps", &s_ps);
+    if (!s_vs.data) dx12_compile_hlsl(sdk_blit_hlsl_vs, "vs_blit", "vs_5_1", "ns_mip_vs", &s_vs);
+    if (!s_ps.data) dx12_compile_hlsl(sdk_blit_hlsl_fs, "fs_blit", "ps_5_1", "ns_mip_ps", &s_ps);
     if (!s_vs.data || !s_ps.data) return false;
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pdesc = {0};
     pdesc.pRootSignature = _state.root_sig;
@@ -3653,15 +3652,14 @@ static void dx12_draw(i32 vertex_base, i32 vertex_count, i32 instance_count) {
     _state.perf_frame.vertices += (u64)vertex_count * (u64)instance_count;
 }
 
-static void dx12_draw_indexed(u32 index_slot, u64 index_offset, i32 index_type,
-                              i32 index_count, i32 instance_count, i32 base_vertex) {
+static ns_bool dx12_bind_index_buffer(u32 index_slot, u64 index_offset, i32 index_type) {
     gpu_dx12_memory *m = dx12_mem_get(index_slot);
-    if (!m || !dx12_prepare_draw()) return;
+    if (!m) return false;
     ID3D12Resource *ib = NULL;
     if (m->upload_resource && !m->gpu_written) {
         ib = m->upload_resource;
     } else {
-        if (!dx12_mem_ensure_gpu_resource(m)) return;
+        if (!dx12_mem_ensure_gpu_resource(m)) return false;
         dx12_mem_sync_to_gpu(m);
         dx12_transition(m->gpu_resource, &m->gpu_state, D3D12_RESOURCE_STATE_INDEX_BUFFER);
         ib = m->gpu_resource;
@@ -3671,30 +3669,49 @@ static void dx12_draw_indexed(u32 index_slot, u64 index_offset, i32 index_type,
     view.SizeInBytes = (UINT)(m->size - index_offset);
     view.Format = index_type == INDEX_UINT32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT;
     ID3D12GraphicsCommandList_IASetIndexBuffer(_state.command_list, &view);
+    return true;
+}
+
+static void dx12_draw_indexed(u32 index_slot, u64 index_offset, i32 index_type,
+                              i32 index_count, i32 instance_count, i32 base_vertex) {
+    if (!dx12_prepare_draw() || !dx12_bind_index_buffer(index_slot, index_offset, index_type)) return;
     ID3D12GraphicsCommandList_DrawIndexedInstanced(_state.command_list, (UINT)index_count, (UINT)instance_count,
                                                    0, base_vertex, 0);
     _state.perf_frame.draw_calls++;
     _state.perf_frame.vertices += (u64)index_count * (u64)instance_count;
 }
 
-static void dx12_draw_indirect(u32 args_slot, u64 args_offset, i32 draw_count, i32 stride) {
+static void dx12_execute_indirect(u32 args_slot, u64 args_offset, i32 draw_count, i32 stride,
+                                  ID3D12CommandSignature *signature, u64 record_size) {
     gpu_dx12_memory *m = dx12_mem_get(args_slot);
     if (!m || draw_count <= 0) return;
     if (!dx12_mem_ensure_gpu_resource(m)) return;
     dx12_mem_sync_to_gpu(m);
     dx12_transition(m->gpu_resource, &m->gpu_state, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
-    if (!dx12_prepare_draw()) return;
-    u64 step = stride > 0 ? (u64)stride : sizeof(D3D12_DRAW_ARGUMENTS);
-    if (step == sizeof(D3D12_DRAW_ARGUMENTS)) {
-        ID3D12GraphicsCommandList_ExecuteIndirect(_state.command_list, _state.draw_indirect_sig,
+    u64 step = stride > 0 ? (u64)stride : record_size;
+    if (step == record_size) {
+        ID3D12GraphicsCommandList_ExecuteIndirect(_state.command_list, signature,
                                                   (UINT)draw_count, m->gpu_resource, args_offset, NULL, 0);
     } else {
         for (i32 i = 0; i < draw_count; i++) {
-            ID3D12GraphicsCommandList_ExecuteIndirect(_state.command_list, _state.draw_indirect_sig,
+            ID3D12GraphicsCommandList_ExecuteIndirect(_state.command_list, signature,
                                                       1, m->gpu_resource, args_offset + (u64)i * step, NULL, 0);
         }
     }
     _state.perf_frame.draw_calls += (u64)draw_count;
+}
+
+static void dx12_draw_indirect(u32 args_slot, u64 args_offset, i32 draw_count, i32 stride) {
+    if (!dx12_prepare_draw()) return;
+    dx12_execute_indirect(args_slot, args_offset, draw_count, stride,
+                          _state.draw_indirect_sig, sizeof(D3D12_DRAW_ARGUMENTS));
+}
+
+static void dx12_draw_indexed_indirect(u32 index_slot, u64 index_offset, i32 index_type,
+                                       u32 args_slot, u64 args_offset, i32 draw_count, i32 stride) {
+    if (!dx12_prepare_draw() || !dx12_bind_index_buffer(index_slot, index_offset, index_type)) return;
+    dx12_execute_indirect(args_slot, args_offset, draw_count, stride,
+                          _state.draw_indexed_indirect_sig, sizeof(D3D12_DRAW_INDEXED_ARGUMENTS));
 }
 
 static void dx12_dispatch(const char *label, i32 x, i32 y, i32 z) {
@@ -3861,6 +3878,7 @@ static const gpu_v2_ops _dx12_v2_ops = {
     .draw = dx12_draw,
     .draw_indexed = dx12_draw_indexed,
     .draw_indirect = dx12_draw_indirect,
+    .draw_indexed_indirect = dx12_draw_indexed_indirect,
     .dispatch = dx12_dispatch,
     .dispatch_indirect = dx12_dispatch_indirect,
     .perf_snapshot = dx12_perf_snapshot,

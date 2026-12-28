@@ -1460,7 +1460,8 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
                     // After a value: handle `,`, `)`, or binary operator
                     if ec == 44 || ec == 41 {
                         // Reduce pending ops down to 200 or 201
-                        loop osp > 0 && op_stk[osp - 1] < 200 {
+                        loop osp > 0 {
+                            if op_stk[osp - 1] >= 200 { break }
                             osp = osp - 1
                             let top = op_stk[osp]
                             if top >= 100 {
@@ -1665,7 +1666,8 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
                         break
                     }
                     let bp = bcpu_op_prec(bop)
-                    loop osp > 0 && op_stk[osp - 1] < 200 {
+                    loop osp > 0 {
+                        if op_stk[osp - 1] >= 200 { break }
                         let top = op_stk[osp - 1]
                         if top < 100 && bcpu_op_prec(top) < bp { break }
                         osp = osp - 1

@@ -1,5 +1,6 @@
 #include "os.h"
 #include "ns_os.h"
+#include "ns_file.h"
 #include "ns_sha256_core.h"
 
 #include <locale.h>
@@ -614,7 +615,7 @@ i32 os_write_file_bytes_atomic(const char *path, const u8 *data, i32 size) {
         wchar_t wide_path[OS_MAX_PATH], wide_tmp[OS_MAX_PATH];
         if (os_win_utf8_to_wide(path, wide_path, OS_MAX_PATH) &&
             os_win_utf8_to_wide(temporary, wide_tmp, OS_MAX_PATH)) {
-            if (!MoveFileExW(wide_tmp, wide_path, MOVEFILE_REPLACE_EXISTING)) {
+            if (!ns_os_replace_file_win(wide_tmp, wide_path)) {
                 _wremove(wide_tmp);
                 return 0;
             }
@@ -703,8 +704,19 @@ const char *os_cwd(void) {
 
 const char *os_env(const char *name) {
     if (!name || !name[0]) return "";
+#ifdef NS_WIN
+    // Read the environment from Win32 before the ANSI CRT can lose
+    // characters in NS_ARGn or the installed compiler's own path.
+    wchar_t key[OS_MAX_PATH], value[32768];
+    static ns_thread_local char utf8[3 * 32768];
+    if (!os_win_utf8_to_wide(name, key, OS_MAX_PATH)) return "";
+    DWORD n = GetEnvironmentVariableW(key, value, 32768);
+    if (!n || n >= 32768 || !os_win_wide_to_utf8(value, utf8, (i32)sizeof(utf8))) return "";
+    return utf8;
+#else
     const char *value = getenv(name);
     return value ? value : "";
+#endif
 }
 
 i32 os_make_dirs(const char *path) {
@@ -1021,22 +1033,21 @@ static i32 os_run_split(const char *argv, char *storage, i32 storage_cap, char *
 }
 
 #ifdef NS_WIN
-static i32 os_run_quote(char *out, i32 cap, const char *arg) {
-    i32 used = 0;
-    if (used + 1 >= cap) return 0;
-    out[used++] = '"';
-    for (const char *p = arg; *p; p++) {
-        if (*p == '"') {
-            if (used + 2 >= cap) return 0;
-            out[used++] = '\\';
-        }
-        if (used + 1 >= cap) return 0;
-        out[used++] = *p;
+static wchar_t *os_win_build_cmdline(char *const argv[]);
+
+// A background grandchild may inherit the writer. Read only the bytes
+// already queued, including after the immediate process has exited.
+static void os_run_drain_pipe(HANDLE pipe) {
+    DWORD pending = 0;
+    if (!PeekNamedPipe(pipe, NULL, 0, NULL, &pending, NULL)) return;
+    while (pending) {
+        char chunk[4096];
+        DWORD got = 0;
+        DWORD size = pending < sizeof(chunk) ? pending : (DWORD)sizeof(chunk);
+        if (!ReadFile(pipe, chunk, size, &got, NULL) || !got) return;
+        os_run_append(chunk, (i32)got);
+        pending -= got;
     }
-    if (used + 2 >= cap) return 0;
-    out[used++] = '"';
-    out[used] = '\0';
-    return used;
 }
 #endif
 
@@ -1048,14 +1059,9 @@ i32 os_run(const char *argv, const char *cwd, i32 timeout_ms) {
     if (count < 1) return -1;
     const char *dir = (cwd && cwd[0]) ? cwd : NULL;
 #ifdef NS_WIN
-    char command[32768];
-    i32 used = 0;
-    for (i32 i = 0; i < count; i++) {
-        if (i && used + 1 < (i32)sizeof(command)) command[used++] = ' ';
-        i32 wrote = os_run_quote(command + used, (i32)sizeof(command) - used, args[i]);
-        if (!wrote) return -1;
-        used += wrote;
-    }
+    wchar_t executable[OS_MAX_PATH], folder[OS_MAX_PATH];
+    if (!os_win_utf8_to_wide(args[0], executable, OS_MAX_PATH) ||
+        (dir && !os_win_utf8_to_wide(dir, folder, OS_MAX_PATH))) return -1;
     SECURITY_ATTRIBUTES inherit;
     ZeroMemory(&inherit, sizeof(inherit));
     inherit.nLength = sizeof(inherit);
@@ -1063,7 +1069,7 @@ i32 os_run(const char *argv, const char *cwd, i32 timeout_ms) {
     HANDLE read_pipe = NULL, write_pipe = NULL;
     if (!CreatePipe(&read_pipe, &write_pipe, &inherit, 0)) return -1;
     SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOA startup;
+    STARTUPINFOW startup;
     PROCESS_INFORMATION process;
     ZeroMemory(&startup, sizeof(startup));
     ZeroMemory(&process, sizeof(process));
@@ -1072,7 +1078,11 @@ i32 os_run(const char *argv, const char *cwd, i32 timeout_ms) {
     startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     startup.hStdOutput = write_pipe;
     startup.hStdError = write_pipe;
-    if (!CreateProcessA(args[0], command, NULL, NULL, TRUE, 0, NULL, dir, &startup, &process)) {
+    wchar_t *command = os_win_build_cmdline(args);
+    BOOL ok = command && CreateProcessW(executable, command, NULL, NULL, TRUE, 0, NULL,
+                                        dir ? folder : NULL, &startup, &process);
+    free(command);
+    if (!ok) {
         CloseHandle(read_pipe);
         CloseHandle(write_pipe);
         return -1;
@@ -1081,13 +1091,7 @@ i32 os_run(const char *argv, const char *cwd, i32 timeout_ms) {
     DWORD wait_ms = timeout_ms > 0 ? (DWORD)timeout_ms : INFINITE;
     DWORD started = GetTickCount();
     for (;;) {
-        char chunk[4096];
-        DWORD got = 0;
-        DWORD avail = 0;
-        if (PeekNamedPipe(read_pipe, NULL, 0, NULL, &avail, NULL) && avail) {
-            if (ReadFile(read_pipe, chunk, sizeof(chunk), &got, NULL) && got)
-                os_run_append(chunk, (i32)got);
-        }
+        os_run_drain_pipe(read_pipe);
         DWORD slice = 20;
         if (timeout_ms > 0) {
             DWORD elapsed = GetTickCount() - started;
@@ -1098,8 +1102,7 @@ i32 os_run(const char *argv, const char *cwd, i32 timeout_ms) {
             if (wait_ms - elapsed < slice) slice = wait_ms - elapsed;
         }
         if (WaitForSingleObject(process.hProcess, slice) == WAIT_OBJECT_0) {
-            while (ReadFile(read_pipe, chunk, sizeof(chunk), &got, NULL) && got)
-                os_run_append(chunk, (i32)got);
+            os_run_drain_pipe(read_pipe);
             break;
         }
     }
@@ -1159,10 +1162,6 @@ i32 os_run(const char *argv, const char *cwd, i32 timeout_ms) {
     return -1;
 #endif
 }
-
-#ifdef NS_WIN
-static wchar_t *os_win_build_cmdline(char *const argv[]);
-#endif
 
 // Unlike os_run, interactive children keep the terminal, have no timeout
 // or capture limit, and accept arbitrary arguments (including newlines).
@@ -1297,51 +1296,60 @@ static void os_load_gitignore(const char *root) {
     fclose(file);
 }
 
-// Lens rules are POSIX extended regular expressions over root-relative paths.
-#ifndef NS_WIN
-static regex_t os_lens_ignore_rules[OS_MAX_IGNORE_RULES];
+// Lens rules are extended regular expressions over root-relative paths.
+#ifdef NS_WIN
+#include "os_regex_win.h"
+#else
+typedef regex_t os_rx;
+static void os_rx_free(os_rx *rx) { regfree(rx); }
+static const char *os_rx_compile(os_rx *rx, const char *pattern) {
+    int status = regcomp(rx, pattern, REG_EXTENDED | REG_NOSUB);
+    if (!status) return NULL;
+    static char error[256];
+    regerror(status, rx, error, sizeof(error));
+    return error;
+}
+static int os_rx_match(const os_rx *rx, const char *path) {
+    return regexec(rx, path, 0, NULL, 0) == 0;
+}
+#endif
+
+static os_rx os_lens_ignore_rules[OS_MAX_IGNORE_RULES];
 static i32 os_lens_ignore_count;
 
 static void os_load_lens_ignore(const char *root) {
-    for (i32 i = 0; i < os_lens_ignore_count; i++) regfree(&os_lens_ignore_rules[i]);
+    for (i32 i = 0; i < os_lens_ignore_count; i++) os_rx_free(&os_lens_ignore_rules[i]);
     os_lens_ignore_count = 0;
     char path[OS_MAX_PATH];
     snprintf(path, sizeof(path), "%s/bin/ns_lens/ignore", root);
-    FILE *file = fopen(path, "rb");
-    if (!file) return;
-    char *line = NULL;
-    size_t capacity = 0;
-    ssize_t length;
+    ns_str rules = ns_os_read_file(ns_str_cstr(path));
     i32 number = 0;
-    while ((length = getline(&line, &capacity, file)) >= 0) {
+    for (i32 off = 0; off < rules.len;) {
         number++;
-        while (length && (line[length - 1] == '\n' || line[length - 1] == '\r')) line[--length] = 0;
+        char *line = rules.data + off;
+        i32 start = off;
+        while (off < rules.len && rules.data[off] != '\n') off++;
+        i32 length = off - start;
+        if (off < rules.len) off++;
+        while (length && line[length - 1] == '\r') length--;
         if (!length || line[0] == '#') continue;
         if (os_lens_ignore_count >= OS_MAX_IGNORE_RULES) {
             fprintf(stderr, "%s:%d: too many ignore rules\n", path, number);
             break;
         }
-        int status = regcomp(&os_lens_ignore_rules[os_lens_ignore_count], line, REG_EXTENDED | REG_NOSUB);
-        if (status) {
-            char error[256];
-            regerror(status, &os_lens_ignore_rules[os_lens_ignore_count], error, sizeof(error));
-            fprintf(stderr, "%s:%d: %s\n", path, number, error);
-        } else {
-            os_lens_ignore_count++;
-        }
+        line[length] = 0;
+        const char *error = os_rx_compile(&os_lens_ignore_rules[os_lens_ignore_count], line);
+        if (error) fprintf(stderr, "%s:%d: %s\n", path, number, error);
+        else os_lens_ignore_count++;
     }
-    free(line);
-    fclose(file);
+    ns_str_free(rules);
 }
-#endif
 
 static i32 os_path_ignored(const char *relative, i32 is_dir) {
     if (strcmp(relative, ".git") == 0 || strncmp(relative, ".git/", 5) == 0) return 1;
-#ifndef NS_WIN
     for (i32 i = 0; i < os_lens_ignore_count; i++) {
-        if (regexec(&os_lens_ignore_rules[i], relative, 0, NULL, 0) == 0) return 1;
+        if (os_rx_match(&os_lens_ignore_rules[i], relative)) return 1;
     }
-#endif
     i32 ignored = 0;
     for (i32 i = 0; i < os_ignore_rule_count; i++) {
         os_ignore_rule *rule = &os_ignore_rules[i];
@@ -1386,7 +1394,8 @@ static i32 os_entry_push(const char *name, const char *path, i32 depth, i32 pare
 
 static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent, i32 limit) {
 #ifdef NS_WIN
-    const char separator = '\\';
+    // Keep paths comparable to caller-built children (e.g. root + "/src").
+    const char separator = strchr(root, '/') ? '/' : '\\';
     char pattern[OS_MAX_PATH];
     wchar_t wide_pattern[OS_MAX_PATH];
     snprintf(pattern, sizeof(pattern), "%s\\*", root);
@@ -1486,9 +1495,7 @@ i32 os_dir_scan(const char *path) {
     if (stat(path, &info) != 0 || !S_ISDIR(info.st_mode)) return -1;
 #endif
     os_load_gitignore(path);
-#ifndef NS_WIN
     os_load_lens_ignore(path);
-#endif
     os_dir_scan_recursive(path, 0, -1, OS_MAX_ENTRIES);
     return os_entry_count;
 }
@@ -1593,15 +1600,49 @@ typedef struct os_child {
 } os_child;
 static os_child os_children[OS_CHILD_CAP];
 
-static void os_child_remember(i32 pid, HANDLE handle) {
+static void os_child_release(os_child *child) {
+    CloseHandle(child->handle);
+    child->pid = 0;
+    child->handle = NULL;
+}
+
+static os_child *os_child_slot(void) {
     for (i32 i = 0; i < OS_CHILD_CAP; i++) {
-        if (os_children[i].pid == 0) {
-            os_children[i].pid = pid;
-            os_children[i].handle = handle;
-            return;
+        os_child *child = &os_children[i];
+        if (!child->pid) return child;
+        if (WaitForSingleObject(child->handle, 0) == WAIT_OBJECT_0) {
+            os_child_release(child);
+            return child;
         }
     }
-    CloseHandle(handle);
+    return NULL;
+}
+
+// Only the session log and NUL may be inherited. In particular a debug
+// child must not keep a terminal pipe open after Lens closes its panel.
+static BOOL os_debug_create(wchar_t *command, const wchar_t *cwd, HANDLE input,
+                            HANDLE output, PROCESS_INFORMATION *process) {
+    HANDLE handles[] = { input, output };
+    STARTUPINFOEXW si = {0};
+    si.StartupInfo.cb = sizeof(si);
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = input;
+    si.StartupInfo.hStdOutput = si.StartupInfo.hStdError = output;
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+    si.lpAttributeList = malloc(size);
+    if (!si.lpAttributeList) return FALSE;
+    BOOL ok = InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size);
+    if (ok) {
+        ok = UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                       handles, sizeof(handles), NULL, NULL) &&
+             CreateProcessW(NULL, command, NULL, NULL, TRUE,
+                            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+                            NULL, cwd, &si.StartupInfo, process);
+        DeleteProcThreadAttributeList(si.lpAttributeList);
+    }
+    free(si.lpAttributeList);
+    return ok;
 }
 
 static os_child *os_child_find(i32 pid) {
@@ -1618,13 +1659,39 @@ static os_child *os_child_find(i32 pid) {
 // Launch before any debugger protocol is active in the child. Unlike a PTY
 // login shell this cannot flush a queued command during terminal startup.
 i32 os_launch_ns_debug(const char *exe, const char *folder, const char *entry, const char *session) {
-#if defined(NS_WIN) || (defined(__APPLE__) && !TARGET_OS_OSX)
+#if defined(__APPLE__) && !TARGET_OS_OSX
     ns_unused(exe); ns_unused(folder); ns_unused(entry); ns_unused(session);
     return 0;
 #else
     if (!exe || !exe[0] || !folder || !folder[0] || !session || !session[0]) return 0;
     char output[8192];
     if (snprintf(output, sizeof(output), "%s/output.log", session) >= (int)sizeof(output)) return 0;
+#ifdef NS_WIN
+    os_child *slot = os_child_slot();
+    wchar_t cwd[OS_MAX_PATH], path[OS_MAX_PATH];
+    if (!slot || !os_win_utf8_to_wide(folder, cwd, OS_MAX_PATH) ||
+        !os_win_utf8_to_wide(output, path, OS_MAX_PATH)) return 0;
+    SECURITY_ATTRIBUTES inherit = { sizeof(inherit), NULL, TRUE };
+    HANDLE log = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             &inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (log == INVALID_HANDLE_VALUE) return 0;
+    HANDLE input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               &inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    char *args[] = { (char *)exe, "run", "--debug-session", (char *)session,
+                     entry && entry[0] ? (char *)entry : NULL, NULL };
+    wchar_t *command = os_win_build_cmdline(args);
+    PROCESS_INFORMATION process = {0};
+    BOOL ok = input != INVALID_HANDLE_VALUE && command &&
+              os_debug_create(command, cwd, input, log, &process);
+    free(command);
+    if (input != INVALID_HANDLE_VALUE) CloseHandle(input);
+    CloseHandle(log);
+    if (!ok) return 0;
+    CloseHandle(process.hThread);
+    slot->pid = (i32)process.dwProcessId;
+    slot->handle = process.hProcess;
+    return slot->pid;
+#else
     int fd = open(output, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0) return 0;
     pid_t pid = fork();
@@ -1644,6 +1711,7 @@ i32 os_launch_ns_debug(const char *exe, const char *folder, const char *entry, c
     close(fd);
     return (i32)pid;
 #endif
+#endif
 }
 
 i32 os_process_alive(i32 pid) {
@@ -1652,9 +1720,7 @@ i32 os_process_alive(i32 pid) {
     os_child *child = os_child_find(pid);
     if (!child) return 0;
     if (WaitForSingleObject(child->handle, 0) == WAIT_TIMEOUT) return 1;
-    CloseHandle(child->handle);
-    child->pid = 0;
-    child->handle = NULL;
+    os_child_release(child);
     return 0;
 #else
     // Reap here as well: a child that exited stays a zombie until it is waited
@@ -1673,6 +1739,7 @@ i32 os_process_stop(i32 pid) {
     os_child *child = os_child_find(pid);
     if (!child) return 0;
     if (!TerminateProcess(child->handle, 0)) return 0;
+    os_child_release(child);
     return 1;
 #else
     if (kill((pid_t)pid, SIGTERM) != 0) return 0;
@@ -1945,7 +2012,17 @@ i32 os_pty_open(const char *folder, i32 cols, i32 rows) {
     PROCESS_INFORMATION pi;
     ZeroMemory(&pi, sizeof(pi));
 
-    BOOL ok = CreateProcessW(NULL, cmd, NULL, NULL, FALSE,
+    // Wine can pass the parent's redirected stdio to the shell even when it
+    // is attached to ConPTY. Reopen the console devices from inside that
+    // console. Native Windows supplies the correct handles on its own.
+    const wchar_t *shell = NULL;
+    if (clen >= 8 && clen < MAX_PATH && !lstrcmpiW(cmd + clen - 8, L"\\cmd.exe") &&
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version")) {
+        shell = comspec;
+        si.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+        wcscpy(cmd, L"cmd.exe /d /c \"%ComSpec%\" <CONIN$ >CONOUT$ 2>&1");
+    }
+    BOOL ok = CreateProcessW(shell, cmd, NULL, NULL, FALSE,
                              EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
                              NULL, cwd_ptr, &si.StartupInfo, &pi);
     if (!ok) {
@@ -2476,7 +2553,7 @@ static char *os_git_keep(int which, char *text) {
     return text;
 }
 
-static ns_bool os_git_win_append(wchar_t **buf, size_t *len, size_t *cap, const wchar_t *s, size_t n) {
+static ns_bool os_win_append(wchar_t **buf, size_t *len, size_t *cap, const wchar_t *s, size_t n) {
     if (*len + n + 1 > *cap) {
         size_t ncap = (*cap ? *cap : 256);
         while (ncap < *len + n + 1) ncap *= 2;
@@ -2491,7 +2568,7 @@ static ns_bool os_git_win_append(wchar_t **buf, size_t *len, size_t *cap, const 
     return true;
 }
 
-static ns_bool os_git_win_quote_arg(wchar_t **buf, size_t *len, size_t *cap, const char *utf8) {
+static ns_bool os_win_quote_arg(wchar_t **buf, size_t *len, size_t *cap, const char *utf8) {
     int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
     if (wlen <= 0) return false;
     wchar_t *arg = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
@@ -2504,24 +2581,24 @@ static ns_bool os_git_win_quote_arg(wchar_t **buf, size_t *len, size_t *cap, con
     }
     ns_bool ok = true;
     if (!need_quote) {
-        ok = os_git_win_append(buf, len, cap, arg, alen);
+        ok = os_win_append(buf, len, cap, arg, alen);
     } else {
-        ok = os_git_win_append(buf, len, cap, L"\"", 1);
+        ok = os_win_append(buf, len, cap, L"\"", 1);
         for (size_t i = 0; ok && i < alen; i++) {
             size_t bs = 0;
             while (i < alen && arg[i] == L'\\') { bs++; i++; }
             if (i == alen) {
-                for (size_t k = 0; ok && k < bs * 2; k++) ok = os_git_win_append(buf, len, cap, L"\\", 1);
+                for (size_t k = 0; ok && k < bs * 2; k++) ok = os_win_append(buf, len, cap, L"\\", 1);
                 break;
             } else if (arg[i] == L'"') {
-                for (size_t k = 0; ok && k < bs * 2 + 1; k++) ok = os_git_win_append(buf, len, cap, L"\\", 1);
-                ok = ok && os_git_win_append(buf, len, cap, L"\"", 1);
+                for (size_t k = 0; ok && k < bs * 2 + 1; k++) ok = os_win_append(buf, len, cap, L"\\", 1);
+                ok = ok && os_win_append(buf, len, cap, L"\"", 1);
             } else {
-                for (size_t k = 0; ok && k < bs; k++) ok = os_git_win_append(buf, len, cap, L"\\", 1);
-                ok = ok && os_git_win_append(buf, len, cap, &arg[i], 1);
+                for (size_t k = 0; ok && k < bs; k++) ok = os_win_append(buf, len, cap, L"\\", 1);
+                ok = ok && os_win_append(buf, len, cap, &arg[i], 1);
             }
         }
-        ok = ok && os_git_win_append(buf, len, cap, L"\"", 1);
+        ok = ok && os_win_append(buf, len, cap, L"\"", 1);
     }
     free(arg);
     return ok;
@@ -2531,9 +2608,9 @@ static wchar_t *os_win_build_cmdline(char *const argv[]) {
     wchar_t *buf = NULL;
     size_t len = 0, cap = 0;
     for (int i = 0; argv[i]; i++) {
-        if (i > 0 && !os_git_win_append(&buf, &len, &cap, L" ", 1)) { free(buf); return NULL; }
+        if (i > 0 && !os_win_append(&buf, &len, &cap, L" ", 1)) { free(buf); return NULL; }
         const char *a = (i == 0 && strcmp(argv[i], "git") == 0) ? "git.exe" : argv[i];
-        if (!os_git_win_quote_arg(&buf, &len, &cap, a)) { free(buf); return NULL; }
+        if (!os_win_quote_arg(&buf, &len, &cap, a)) { free(buf); return NULL; }
     }
     return buf;
 }

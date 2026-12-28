@@ -8,6 +8,7 @@ use block_ir
 use ncpu_gpu
 use incremental
 use project
+use web_entry
 use wgsl
 use wgsl_gpu
 use harness
@@ -119,10 +120,22 @@ fn test_target_selection() void {
     os_remove_tree(dir)
 }
 
+fn test_windows_project_paths() void {
+    let src = "C:/workspace/project/src"
+    let entry = prj_norm_join(src, "main.ns")
+    expect(prj_norm_join("C:\\workspace\\project\\src", "main.ns") == entry, "Windows cwd and bare entry")
+    expect(prj_norm_join("", src + "\\main.ns") == entry, "native directory separator matches entry")
+    expect(prj_norm_join("D:/other", "C:\\workspace\\project\\src\\..\\src\\main.ns") == entry, "explicit absolute Windows entry")
+}
+
 fn test_automatic_build_mode() void {
-    expect(prj_build_mode("auto", 1024, false) == "cpu", "small cold build avoids GPU setup")
-    expect(prj_build_mode("auto", 1048576, false) == "gpu", "large build overlaps device setup")
-    expect(prj_build_mode("auto", PRJ_GPU_MIN_BYTES, false) == "auto", "inspect medium builds")
+    expect(prj_build_mode("auto", 1024, false, OS_PLATFORM_MACOS) == "cpu", "small cold build avoids GPU setup")
+    expect(prj_build_mode("auto", 1048576, false, OS_PLATFORM_MACOS) == "gpu", "large build overlaps device setup")
+    expect(prj_build_mode("auto", PRJ_GPU_MIN_BYTES, false, OS_PLATFORM_MACOS) == "auto", "inspect medium builds")
+    expect(prj_build_mode("auto", 1048576, false, OS_PLATFORM_LINUX) == "cpu", "no Wayland view during CLI compilation")
+    expect(prj_build_mode("auto", 1048576, false, OS_PLATFORM_WINDOWS) == "cpu", "no HWND during CLI compilation")
+    expect(prj_build_mode("auto", 1048576, true, OS_PLATFORM_LINUX) == "gpu", "an initialized device remains usable")
+    expect(prj_build_mode("gpu", 1, false, OS_PLATFORM_WINDOWS) == "gpu", "honor an explicit backend")
     let shape = [i32](PRJ_SHAPE_STRIDE * 2)
     shape[6] = 150
     shape[7] = 150
@@ -135,10 +148,10 @@ fn test_automatic_build_mode() void {
     expect(prj_scheduled_mode(shape, 600000) == "cpu", "ignore commented shader declarations")
     prj_scan_file("fn   cs_run() {}\n", [str](0), 0, [str](1), [i32](1), shape, 1)
     expect(prj_scheduled_mode(shape, 600000) == "gpu", "shader work favors device")
-    expect(prj_build_mode("auto", 1024, true) == "gpu", "reuse initialized pipelines")
-    expect(prj_build_mode("gpu", 1, false) == "gpu", "explicit GPU on small build")
-    expect(prj_build_mode("cpu", PRJ_GPU_MIN_BYTES, true) == "cpu", "explicit CPU on large build")
-    expect(prj_build_mode("verify", 1, true) == "verify", "explicit parity")
+    expect(prj_build_mode("auto", 1024, true, OS_PLATFORM_MACOS) == "gpu", "reuse initialized pipelines")
+    expect(prj_build_mode("gpu", 1, false, OS_PLATFORM_MACOS) == "gpu", "explicit GPU on small build")
+    expect(prj_build_mode("cpu", PRJ_GPU_MIN_BYTES, true, OS_PLATFORM_MACOS) == "cpu", "explicit CPU on large build")
+    expect(prj_build_mode("verify", 1, true, OS_PLATFORM_MACOS) == "verify", "explicit parity")
 }
 
 fn test_standalone_project() void {
@@ -274,7 +287,7 @@ fn test_shader_image() void {
     expect_eq(prj_source_command(dir, "", wg, "cpu", false, true), 0, "emit WebGPU compute")
     let text = os_read_file(wg + "/cs_scale_buf.wgsl")
     expect(text.len > 64, "compute shader present")
-    expect(wgsl_storage_bound(text), "WGSL preserves SDK buffer symbols for appended entry points")
+    expect(wgsl_storage_bound(text), "WGSL preserves SDK buffer symbols for runtime reflection")
     if ngpu_init() {
         let check = dir + "/bin/verified.nsc"
         expect_eq(prj_build_loop(dir, "", check, "verify", false, true, false), 0, "link all four shader languages on device")
@@ -313,6 +326,12 @@ struct point { x: i32 }
 type value = point | i32
 struct box { v: value }
 fn identity(v: value) value { return v }
+fn write_alias(p: ref point) {
+    let alias = p
+    alias.x = 100
+}
+fn fs_value(p: point) i32 { return p.x + 2 }
+fn ps_label(p: point) i32 { return p.x + 1 }
 fn main() {
     assert mask.low == 1ul
     assert mask.half == 0x7ffffffffffffffful
@@ -326,6 +345,23 @@ fn main() {
     let copy = v as point
     copy.x = 28
     assert (v as point).x == 4
+    let r = ref p
+    let alias = r
+    let direct = p
+    let independent: point = r
+    alias.x = 40
+    assert fs_value(p) == 42
+    assert `{ps_label(p)}` == \"41\"
+    write_alias(alias)
+    assert p.x == 100
+    assert direct.x == 17
+    assert independent.x == 17
+    let scalar = 10
+    let ptr = ref scalar
+    let saved = scalar
+    let shared = ptr
+    shared = 13
+    assert scalar == 13 && saved == 10
 }
 "
     assert os_write_file_atomic(dir + "/src/main.ns", main) == 1
@@ -335,6 +371,22 @@ fn main() {
     expect_eq(prj_build_loop(dir, "", out, mode, false, true, false), 0, "standalone enum and union lowering")
     expect_eq(os_run(prj_find_ns_bin() + "\nrun\n" + out, dir, 30000), 0, "enum width and union value semantics")
     os_remove_tree(dir)
+}
+
+fn test_web_entry() void {
+    let base = "use view\nfn frame(ms: f64, w: i32, h: i32) {}\nfn main() {\n"
+    let plain = base + "    view_run(canvas)\n    init()\n}\n"
+    expect(web_desktop_entry(plain) != plain, "adapt browser frame callback for the desktop")
+    let implicit = "let canvas = view_create(\"view\", 320, 200)\n" + base + "    init()\n}\n"
+    expect(web_desktop_entry(implicit) != implicit, "drive the single implicit browser canvas")
+    let nested = base + "    if ready { view_run(canvas) }\n}\n"
+    expect(web_desktop_entry(nested) == nested, "preserve conditional event loops")
+    let own = base + "    canvas.on_frame({ v in draw(v) })\n    view_run(canvas)\n}\n"
+    expect(web_desktop_entry(own) == own, "preserve explicit frame callback")
+    let two = base + "    view_run(a)\n    view_run(b)\n}\n"
+    expect(web_desktop_entry(two) == two, "preserve multiple event loops")
+    let other = "use view\nfn frame(t: i32) {}\nfn main() { view_run(canvas) }\n"
+    expect(web_desktop_entry(other) == other, "preserve unrelated frame functions")
 }
 
 fn test_standalone_tasks() void {
@@ -348,12 +400,19 @@ fn test_standalone_tasks() void {
         "type names = set[str]\n" +
         "let records: index_map = [str: i32](4)\n" +
         "let keys: names = set[str](8)\n" +
+        "fn twice(x: i32) i32 { return x * 2 }\n" +
+        "fn sum_pair(a: i32, b: i32) i32 { return a + b }\n" +
         "fn apply(f: unary_op, x: i32) i32 { return f(x) }\n" +
         "async fn calc(a: i32, b: i32, c: i32, d: i32) f64 { return (a * b + c - d) as f64 }\n" +
         "async fn make_pair(x: i32) pair { return pair { x, \"ok\" } }\n" +
         "struct pair { a: i32, b: str }\n" +
         "fn main() {\n" +
         "    let n = 0\n" +
+        "    let double: unary_op = twice\n" +
+        "    assert double(21) == 42\n" +
+        "    let add_pair = sum_pair\n" +
+        "    assert add_pair(4, 5) == 9\n" +
+        "    assert apply(twice, 9) == 18\n" +
         "    let bump: unary_op = { a in\n" +
         "        n = n + 1\n" +
         "        return a + n\n" +
@@ -442,6 +501,7 @@ fn main() i32 {
     print("== nsc project build/test/splice tests ==\n")
     test_project_build_and_test()
     test_target_selection()
+    test_windows_project_paths()
     test_automatic_build_mode()
     test_standalone_project()
     test_shader_image()
@@ -449,6 +509,7 @@ fn main() i32 {
     test_wgsl_batches()
     test_standalone_literals()
     test_standalone_value_types()
+    test_web_entry()
     test_standalone_tasks()
     test_resident_project()
     return test_summary()

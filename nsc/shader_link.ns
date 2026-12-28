@@ -12,6 +12,7 @@ use ncpu_ir
 use shader_bundle
 use shader_index
 use shader_ir
+use shader_tree
 use wgsl
 use wgsl_gpu
 
@@ -30,6 +31,7 @@ fn sl_dialect(target: str) i32 {
     if target == "\"glsl\"" { return SH_TARGET_GLSL }
     if target == "\"hlsl\"" { return SH_TARGET_HLSL }
     if target == "\"wgsl\"" { return SH_TARGET_WGSL }
+    if target == "\"gles\"" { return SH_TARGET_GLES }
     return SH_TARGET_UNKNOWN
 }
 
@@ -95,18 +97,6 @@ fn sl_span(start: i32, end: i32, dest: i32) void {
     sl_size = sl_size + 3
 }
 
-// Pairwise joins keep the total copied bytes bounded when many SDK
-// definitions or embedded shader expressions are removed.
-fn sl_join(parts: [str], count: i32) str {
-    let n = count
-    loop n > 1 {
-        for i in 0 to n / 2 { parts[i] = parts[2 * i] + parts[2 * i + 1] }
-        if n % 2 != 0 { parts[n / 2] = parts[n - 1] }
-        n = (n + 1) / 2
-    }
-    return parts[0]
-}
-
 fn sl_slot(links: ref shader_links, offset: i32, name: str, dialect: i32) void {
     let i = links.count
     if i == links.offsets.len {
@@ -130,7 +120,7 @@ fn sl_slot(links: ref shader_links, offset: i32, name: str, dialect: i32) void {
 }
 
 fn sl_entry_name(key: str, dialect: i32) str {
-    if dialect == SH_TARGET_GLSL { return "\"main\"" }
+    if dialect == SH_TARGET_GLSL || dialect == SH_TARGET_GLES { return "\"main\"" }
     return "\"" + key + "\""
 }
 
@@ -287,6 +277,8 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str,
         } else {
             selector = true
             out = out + guard_name + "_select(" + target
+            // GLES is an explicit graphics-only profile. A device-selected
+            // runtime shader must keep supporting compute and storage.
             for d in SH_TARGET_MSL to SH_TARGET_WGSL + 1 {
                 out = out + ", "
                 out = out + sl_value(links, base + out.len, key, d, entry)
@@ -476,6 +468,7 @@ fn sl_bind_text(nm: ncpu_module, links: shader_links, graph: shader_analysis, mo
     let kind = "wgsl"
     if dialect == SH_TARGET_GLSL { kind = "glsl" }
     if dialect == SH_TARGET_HLSL { kind = "hlsl" }
+    if dialect == SH_TARGET_GLES { kind = "gles" }
     let texts = [str](sub.entry_count)
     let ok = sh_emit_text(sub, graph, mode, kind, texts)
     if dialect == SH_TARGET_WGSL { wg_pipeline_close() }
@@ -495,10 +488,10 @@ fn sl_bind_text(nm: ncpu_module, links: shader_links, graph: shader_analysis, mo
 }
 
 fn sl_bind(nm: ncpu_module, links: shader_links, bundle: [u8], mode: str, saved: [shader_analysis]) bool {
-    let required = [bool](SH_TARGET_WGSL + 1)
+    let required = [bool](SH_TARGET_GLES + 1)
     for i in 0 to links.count { required[links.dialects[i]] = true }
     if required[SH_TARGET_MSL] && !sl_bind_msl(nm, links, bundle) { return false }
-    for d in SH_TARGET_GLSL to SH_TARGET_WGSL + 1 {
+    for d in SH_TARGET_GLSL to SH_TARGET_GLES + 1 {
         if !required[d] { continue }
         if saved.len == 0 || !sl_bind_text(nm, links, saved[0], mode, d) { return false }
     }

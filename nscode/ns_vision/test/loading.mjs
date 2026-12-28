@@ -66,12 +66,13 @@ try {
   const meadowShaders = new Set();
   const meadowRenderShaders = new Set();
   const meadowRenderEntries = [
-    'vs_grass_near', 'fs_grass_near_opaque', 'fs_grass_near_blend',
-    'vs_grass_far', 'fs_grass_far_opaque', 'fs_grass_far_blend',
+    'vs_storm_grass_near', 'fs_storm_grass_near', 'fs_storm_grass_near_fade',
+    'vs_storm_grass_far', 'fs_storm_grass_far', 'fs_storm_grass_far_fade',
     'vs_storm_terrain', 'fs_storm_terrain',
   ];
   const canvas = { clientWidth: 1600, clientHeight: 900, width: 1600, height: 900, style: {}, addEventListener() {}, setAttribute() {} };
   const rt = new NSBrowserRuntime(canvas);
+  let meadowDraws = 0;
   const passStub = {
     setPipeline() {},
     setBindGroup() {},
@@ -82,7 +83,10 @@ try {
     draw() {},
     drawIndexed() {},
     drawIndirect() {},
-    drawIndexedIndirect() {},
+    drawIndexedIndirect(commands, offset) {
+      assert.ok(commands && offset % 4 === 0 && offset + 20 <= commands.size);
+      meadowDraws++;
+    },
     dispatchWorkgroups() {},
     end() {},
   };
@@ -102,9 +106,15 @@ try {
     },
     createBuffer(desc) { return { size: desc.size, destroy() {} }; },
     createShaderModule({code}) {
-      for (const entry of ['bake_seeds', 'animate_visible', 'vs_grass_near', 'vs_grass_far']) {
+      for (const entry of ['cs_storm_seed_bake', 'cs_storm_grass_animate', 'vs_storm_grass_near', 'vs_storm_grass_far']) {
         if (!code.includes(`fn ${entry}(`)) continue;
         meadowShaders.add(entry);
+        if (entry.startsWith('cs_')) {
+          assert.match(code, /@workgroup_size\(8,\s*8,\s*1\)/);
+          assert.match(code, /\bpack2x16float\(/);
+        } else {
+          assert.match(code, /\bunpack2x16float\(/);
+        }
         for (const [, name] of code.matchAll(/\b(\w+_root_f32)\(/g)) {
           assert.ok(code.includes(`fn ${name}(`), `${entry} missing ${name}`);
         }
@@ -113,11 +123,11 @@ try {
         if (!code.includes(`fn ${entry}(`)) continue;
         meadowRenderShaders.add(entry);
         assert.ok(code.includes('@interpolate(perspective, centroid)'), `${entry} missing centroid interpolation for mobile MSAA`);
-        if (entry !== 'vs_storm_terrain') {
+        if (entry !== 'vs_storm_terrain' && !entry.startsWith('fs_storm_grass_far')) {
           assert.ok(code.includes('storm_safe_norm'), `${entry} missing storm_safe_norm helper`);
         }
         if (entry.startsWith('fs_')) {
-          assert.ok(code.includes('c >= vec3f(0.0)'), `${entry} missing finite/clamped storm_grade guard`);
+          assert.ok(code.includes('fn storm_channel(') && /c\s*>=\s*0\.0/.test(code), `${entry} missing finite/clamped storm_grade guard`);
         }
       }
       return {};
@@ -172,6 +182,7 @@ try {
   instance.exports.frame(16, 1600, 900);
   instance.exports.frame(32, 1600, 900);
   instance.exports.frame(48, 1600, 900);
+  assert.ok(meadowDraws > 0, 'The meadow must issue indexed indirect draws through the SDK.');
   await rt.waitForPrewarm(2);
   assert.ok(rt.pipelineTasks.length > 0, 'Expected async pipeline prewarm tasks to be enqueued.');
   const taskLabels = new Set(rt.pipelineTasks.map(t => t.label));

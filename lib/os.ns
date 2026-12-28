@@ -119,7 +119,7 @@ ref fn os_text_hash(text: str) str
 // by "M " (modified), "A " (added or untracked; a rename's or copy's new
 // path) or "D " (deleted; a rename also lists its old path as deleted).
 // Output is bounded; empty means no differences or unavailable/oversized
-// data. Apple mobile and Windows currently return empty strings. Last Git
+// data. Apple mobile targets without embedded Git return empty strings. Last Git
 // operation exit status on this thread, or -1 on failure/truncation.
 ref fn os_git_status() i32
 ref fn os_git_revision(path: str) str
@@ -159,8 +159,8 @@ ref fn os_documents_dir(app_name: str) str
 
 // Recursively snapshot a directory in stable, directories-first name order.
 // Root .gitignore matches and .git metadata are omitted. Entry accessors are
-// valid until the next os_dir_scan call. On macOS/Linux, bin/ns_lens/ignore
-// adds one POSIX extended regex per line, matched against relative paths.
+// valid until the next os_dir_scan call. The file bin/ns_lens/ignore adds
+// one extended regex per line, matched against slash-separated relative paths.
 // Empty lines and # comments are skipped; invalid rules are logged and skipped.
 // Matching directories are pruned, including all descendants.
 ref fn os_dir_scan(path: str) i32
@@ -242,8 +242,8 @@ ref fn os_run_foreground(exe: str, args: [u8], size: i32) i32
 ref fn os_launch_ns_project(folder: str, entry: str) i32
 
 // Interactive shell over a pseudo-terminal, rooted at `folder`. os_pty_open
-// starts the user's $SHELL as a login shell with the given size and returns a
-// handle above zero, or 0 when this platform has no terminal. os_pty_read
+// starts a login shell on POSIX or %COMSPEC% in a Windows pseudoconsole.
+// It returns a positive handle or 0 when unavailable. os_pty_read
 // returns up to `capacity` bytes of output (empty when none arrived) and
 // os_pty_write sends input; both are non-blocking. os_pty_running is 1 while
 // the shell runs. os_pty_resize updates the size the shell sees, and
@@ -284,7 +284,7 @@ ref fn os_ssh_close(handle: i32)
 // Start a local debug run without a shell; stdout/stderr go to
 // <session>/output.log. `session` is an existing private absolute directory.
 // An empty entry selects the project default. Returns a child pid, or 0 on
-// unsupported platforms (currently Windows/iOS). Use process_alive/stop.
+// unsupported hosts (iOS and visionOS). Use process_alive/stop.
 ref fn os_launch_ns_debug(exe: str, folder: str, entry: str, session: str) i32
 ref fn os_process_alive(pid: i32) i32
 ref fn os_process_stop(pid: i32) i32

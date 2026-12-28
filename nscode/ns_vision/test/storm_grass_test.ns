@@ -98,7 +98,16 @@ fn test_storm_mobile_bands() {
     }
 }
 
+fn test_storm_frustum() {
+    let left = storm_edge_dist(float3 { -2.0, 0.0, 1.0 }, 1.0, 1.0)
+    let right = storm_edge_dist(float3 { 2.0, 0.0, 1.0 }, 1.0, 1.0)
+    assert storm_blade_visible(left, left, right, right, 0.0, 0.0)
+    assert !storm_blade_visible(left, left, left, left, 0.1, 0.1)
+    assert storm_blade_visible(left, left, left, left, 1.0, 0.0)
+}
+
 fn main() {
+    test_storm_frustum()
     test_storm_sky_projection()
     test_storm_overcast()
     test_storm_mobile_bands()

@@ -444,7 +444,7 @@ fn print_usage() void {
     print("    compile with nsc and run the NSCPU image. Options precede the input:\n")
     print("    --cpu|--gpu|--verify  --target name  --standalone|--hybrid  --profile\n")
     print("  nsc check [file.ns|project|target] [--target name]\n")
-    print("  nsc shaders [project] [--target name] [--wgsl|--glsl|--hlsl] -o directory [--cpu|--gpu|--verify]\n")
+    print("  nsc shaders [project] [--target name] [--wgsl|--glsl|--gles|--hlsl] -o directory [--cpu|--gpu|--verify]\n")
     print("  nsc shaders [project] [--target name] -o path.nsshdr [--cpu|--gpu|--verify]\n")
     print("  nsc build [file.ns|project|target] [--target name] [-o|--output path] [--cpu|--gpu|--verify]\n")
     print("    [--manifest|--standalone|--hybrid] [--force] [--session]\n")

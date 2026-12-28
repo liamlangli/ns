@@ -13,8 +13,7 @@ enum {
     GPU_SHADER_TEXTURE_COUNT = 12,
     GPU_SHADER_SAMPLER_COUNT = 8,
     GPU_SHADER_BUFFER_COUNT = 4,
-    // Entries in the texture table a raw-source shader samples as
-    // ns_texture_table (gpu_set_texture_table).
+    // Maximum entries in ns_texture_table (gpu_set_texture_table).
     GPU_TEXTURE_TABLE_SIZE = 16,
 
     GPU_RESOURCE_POOL_SIZE = 256,
@@ -318,7 +317,7 @@ typedef enum gpu_caps_flags {
 typedef enum gpu_mem_flags {
     GPU_MEM_DEVICE = 0, // GPU-only memory
     GPU_MEM_SHARED = 1, // CPU-visible, persistently mapped
-    // Triple-buffered CPU writes: backing is size * GPU_SWAP_BUFFER_COUNT.
+    // Triple-buffered CPU writes. Each in-flight copy starts at GPU_V2_ALLOC_ALIGN.
     // gpu_write and bind use the current in-flight section so the CPU can
     // fill next frame while the GPU still reads the previous two. Combine
     // with GPU_MEM_SHARED. Do not use for GPU-written readback.

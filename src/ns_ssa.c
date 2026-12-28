@@ -1510,6 +1510,9 @@ static ns_bool ns_ssa_shader_stage_intrinsic(ns_str name) {
            ns_str_equals_STR(name, "shader_buffer_store_f32") ||
            ns_str_equals_STR(name, "shader_buffer_store_i32") ||
            ns_str_equals_STR(name, "shader_buffer_atomic_add_i32") ||
+           ns_str_equals_STR(name, "shader_texture_size") ||
+           ns_str_equals_STR(name, "shader_sample_texture_grad") ||
+           ns_str_equals_STR(name, "shader_sample_mask_grad") ||
            ns_str_equals_STR(name, "shader_sample_mask") ||
            ns_str_equals_STR(name, "shader_sample_mask_lod") ||
            ns_str_equals_STR(name, "shader_sample_texture") ||

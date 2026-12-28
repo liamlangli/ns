@@ -37,9 +37,9 @@ lit SBND_PRE_ROOT = "inline float ns_root_f32(constant float4* root, int index) 
 lit SBND_PRE_UNIF = "struct ns_scene_uniforms {\n    float4x4 model;\n    float4x4 view_projection;\n    float4x4 light_view_projection;\n    float4 params;\n};\ninline float4 ns_xform_pos(constant ns_scene_uniforms& u, float3 p) { return u.view_projection * (u.model * float4(p, 1.0)); }\ninline float3 ns_xform_nrm(constant ns_scene_uniforms& u, float3 n) { return normalize((u.model * float4(n, 0.0)).xyz); }\ninline float4 ns_shadow_clip(constant ns_scene_uniforms& u, float3 p) { return u.light_view_projection * (u.model * float4(p, 1.0)); }\n"
 lit SBND_PRE_SMAP = "inline float ns_shadow_compare(depth2d<float> map, float3 coord) {\n    if (coord.x <= 0.0 || coord.x >= 1.0 || coord.y <= 0.0 || coord.y >= 1.0 || coord.z <= 0.0 || coord.z >= 1.0) return 1.0;\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, compare_func::greater_equal);\n    return map.sample_compare(s, coord.xy, coord.z);\n}\n"
 lit SBND_PRE_SMAPA = "inline float ns_shadow_array_compare(depth2d_array<float> map, float3 coord, int layer) {\n    if (coord.x <= 0.0 || coord.x >= 1.0 || coord.y <= 0.0 || coord.y >= 1.0 || coord.z <= 0.0 || coord.z >= 1.0) return 1.0;\n    int max_layer = max(int(map.get_array_size()) - 1, 0);\n    int idx = clamp(layer, 0, max_layer);\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, compare_func::greater_equal);\n    return map.sample_compare(s, coord.xy, uint(idx), coord.z);\n}\n"
-lit SBND_PRE_TMAP = "inline float4 ns_texture_sample(texture2d<float> map, float2 coord) {\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);\n    return map.sample(s, coord);\n}\ninline float4 ns_texture_sample_lod(texture2d<float> map, float2 coord, float lod) {\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);\n    return map.sample(s, coord, level(lod));\n}\ninline float4 ns_texture_fetch_mip(texture2d<float> map, int x, int y, int mip) {\n    int max_mip = max(int(map.get_num_mip_levels()) - 1, 0);\n    uint m = uint(clamp(mip, 0, max_mip));\n    int max_x = max(int(map.get_width(m)) - 1, 0);\n    int max_y = max(int(map.get_height(m)) - 1, 0);\n    return map.read(uint2(uint(clamp(x, 0, max_x)), uint(clamp(y, 0, max_y))), m);\n}\ninline float4 ns_texture_sample_nearest(texture2d<float> map, float2 coord) {\n    float2 size = float2(map.get_width(), map.get_height());\n    float2 texel = clamp(coord, float2(0.0), float2(1.0)) * size;\n    uint2 pixel = uint2(min(texel, size - 1.0));\n    return map.read(pixel);\n}\n"
+lit SBND_PRE_TMAP = "inline float4 ns_texture_sample_grad(texture2d<float> map, float2 uv, float2 dx, float2 dy) {\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);\n    return map.sample(s, uv, gradient2d(dx, dy));\n}\n\ninline float4 ns_texture_sample(texture2d<float> map, float2 coord) {\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);\n    return map.sample(s, coord);\n}\ninline float4 ns_texture_sample_lod(texture2d<float> map, float2 coord, float lod) {\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);\n    return map.sample(s, coord, level(lod));\n}\ninline float4 ns_texture_fetch_mip(texture2d<float> map, int x, int y, int mip) {\n    int max_mip = max(int(map.get_num_mip_levels()) - 1, 0);\n    uint m = uint(clamp(mip, 0, max_mip));\n    int max_x = max(int(map.get_width(m)) - 1, 0);\n    int max_y = max(int(map.get_height(m)) - 1, 0);\n    return map.read(uint2(uint(clamp(x, 0, max_x)), uint(clamp(y, 0, max_y))), m);\n}\ninline float4 ns_texture_sample_nearest(texture2d<float> map, float2 coord) {\n    float2 size = float2(map.get_width(), map.get_height());\n    float2 texel = clamp(coord, float2(0.0), float2(1.0)) * size;\n    uint2 pixel = uint2(min(texel, size - 1.0));\n    return map.read(pixel);\n}\n"
 lit SBND_PRE_TMAPA = "inline float4 ns_texture_array_sample(texture2d_array<float> map, float2 coord, int layer) {\n    int max_layer = max(int(map.get_array_size()) - 1, 0);\n    int idx = clamp(layer, 0, max_layer);\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);\n    return map.sample(s, coord, uint(idx));\n}\n"
-lit SBND_PRE_MMAP = "inline float4 ns_mask_sample(texture2d<float> map, float2 coord) {\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::nearest);\n    return map.sample(s, coord);\n}\ninline float4 ns_mask_sample_lod(texture2d<float> map, float2 coord, float lod) {\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);\n    return map.sample(s, coord, level(lod));\n}\n"
+lit SBND_PRE_MMAP = "inline float4 ns_mask_sample_grad(texture2d<float> map, float2 uv, float2 dx, float2 dy) {\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);\n    return map.sample(s, uv, gradient2d(dx, dy));\n}\n\ninline float4 ns_mask_sample(texture2d<float> map, float2 coord) {\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::nearest);\n    return map.sample(s, coord);\n}\ninline float4 ns_mask_sample_lod(texture2d<float> map, float2 coord, float lod) {\n    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);\n    return map.sample(s, coord, level(lod));\n}\n"
 lit SBND_PRE_PACKED = "inline float ns_decode_f16(uint word, int lane) {\n    uint bits = word >> (lane * 16);\n    if ((bits & 31744u) == 0u) {\n        float magnitude = float(bits & 1023u) * 0.000000059604644775390625;\n        return as_type<float>(as_type<uint>(magnitude) | ((bits & 32768u) << 16));\n    }\n    return float(as_type<half2>(word)[lane]);\n}\ninline float ns_decode_bf16(uint word, int lane) { return as_type<float>((word >> (lane * 16)) << 16); }\ninline float ns_fp4_decode(uint code) {\n    uint units = (0xc8643210u >> ((code & 7u) * 4u)) & 15u;\n    float magnitude = float(units) * 0.5;\n    return as_type<float>(as_type<uint>(magnitude) | ((code & 8u) << 28u));\n}\ninline float ns_read_f16(device const int* data, int i) { return ns_decode_f16(uint(data[i / 2]), i & 1); }\ninline float ns_read_f16(device atomic_int* data, int i) { return ns_decode_f16(uint(atomic_load_explicit(&data[i / 2], memory_order_relaxed)), i & 1); }\ninline float ns_read_bf16(device const int* data, int i) { return ns_decode_bf16(uint(data[i / 2]), i & 1); }\ninline float ns_read_bf16(device atomic_int* data, int i) { return ns_decode_bf16(uint(atomic_load_explicit(&data[i / 2], memory_order_relaxed)), i & 1); }\ninline float ns_read_fp4(device const int* data, int i) { return ns_fp4_decode((uint(data[i / 8]) >> uint((i & 7) * 4)) & 15u); }\ninline float ns_read_fp4(device atomic_int* data, int i) { return ns_fp4_decode((uint(atomic_load_explicit(&data[i / 8], memory_order_relaxed)) >> uint((i & 7) * 4)) & 15u); }\n"
 
 // Keep scalar E2M1 distinct from its raw nibble in Metal. The two source
@@ -197,6 +197,8 @@ fn sbnd_format_struct_role(sm: shader_module, sid: i32, role: i32) str {
             attr = ` [[attribute({f})]]`
         } else if role == 2 && fnm == "position" && fty == "float4" {
             attr = " [[position]]"
+        } else if role == 2 && (mty == "uint" || mty == "int") {
+            attr = " [[flat]]"
         }
         out = out + "    " + mty + " " + fnm + attr + ";\n"
     }
@@ -219,6 +221,10 @@ fn sbnd_pre_piece(idx: i32) str {
     if idx == 12 { return SBND_PRE_TMAPA }
     if idx == 13 { return SBND_PRE_MMAP }
     if idx == 14 { return SBND_PRE_PACKED + SBND_PRE_FP4 }
+    if idx == 15 {
+        return "inline uint pack_f16x2(float2 v) { return as_type<uint>(half2(v)); }\n" +
+            "inline float2 unpack_f16x2(uint w) { return float2(as_type<half2>(w)); }\n"
+    }
     return "\n"
 }
 
@@ -247,7 +253,8 @@ fn sbnd_push_preamble_slices(poffs: [i32], lens: [i32], top_in: i32, pre_poff: [
     if (tuse & SH_USE_TEX_MAP_ARR) != 0 { top = sbnd_push_slice(poffs, lens, top, pre_poff[12], pre_plen[12]) }
     if (tuse & SH_USE_MASK_MAP) != 0 { top = sbnd_push_slice(poffs, lens, top, pre_poff[13], pre_plen[13]) }
     if (tuse & SH_USE_PACKED) != 0 { top = sbnd_push_slice(poffs, lens, top, pre_poff[14], pre_plen[14]) }
-    top = sbnd_push_slice(poffs, lens, top, pre_poff[15], pre_plen[15])
+    if (tuse & SH_USE_F16_PAIR) != 0 { top = sbnd_push_slice(poffs, lens, top, pre_poff[15], pre_plen[15]) }
+    top = sbnd_push_slice(poffs, lens, top, pre_poff[16], pre_plen[16])
     return top
 }
 
@@ -745,9 +752,9 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
     let total_words = out_offsets[item_n]
     let pool_cur = total_words * 4
 
-    let pre_poff = [i32](16)
-    let pre_plen = [i32](16)
-    for p in 0 to 16 {
+    let pre_poff = [i32](17)
+    let pre_plen = [i32](17)
+    for p in 0 to pre_poff.len {
         let ps = sbnd_pre_piece(p)
         pre_poff[p] = pool_cur
         pre_plen[p] = ps.len
@@ -903,7 +910,7 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
     }
 
     sbnd_unpack_words_into(bundle, pool_off, out_code, total_words)
-    for p in 0 to 16 {
+    for p in 0 to pre_poff.len {
         let _wp = sbnd_copy_str(bundle, pool_off + pre_poff[p], sbnd_pre_piece(p))
     }
     for cidx in 0 to st_slots {

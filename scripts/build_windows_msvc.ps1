@@ -88,6 +88,8 @@ Invoke-Checked 'link.exe' (@('/nologo', '/OUT:bin\ns.exe', '/SUBSYSTEM:CONSOLE',
     $coreObjs +
     @('msvcrt.lib', 'libvcruntime.lib', 'ucrt.lib', 'ws2_32.lib', 'advapi32.lib', 'kernel32.lib', 'user32.lib', 'shell32.lib', 'ole32.lib'))
 
+Invoke-Checked '.\bin\ns.exe' @('run', 'lib/shaders')
+
 $modSrcs = @(
     'lib\src\io.c', 'lib\src\io.image.win.c', 'lib\src\os.c', 'lib\src\os.win.c',
     'lib\src\net.c', 'lib\src\http.c', 'lib\src\wasm_dev.c',
@@ -147,9 +149,15 @@ $impArgs += @('--', 'bin\ns_native_rt.o', 'bin\win64\ns_win_crt.lib')
 $impArgs += (Get-ChildItem 'bin\lib*.a' | ForEach-Object { $_.FullName })
 Invoke-Checked $python $impArgs
 
+Invoke-Checked 'cl.exe' (@('/c') + $commonCflags + @("/Fo$objDir\nsc_launcher.obj", 'scripts\nsc_launcher_win.c'))
+Invoke-Checked 'link.exe' @('/nologo', '/OUT:bin\nsc.exe', '/SUBSYSTEM:CONSOLE',
+    '/NODEFAULTLIB:vcruntime.lib', '/NODEFAULTLIB:vcruntime_1.lib',
+    "$objDir\nsc_launcher.obj", 'msvcrt.lib', 'libvcruntime.lib', 'ucrt.lib', 'kernel32.lib')
+Invoke-Checked '.\bin\ns.exe' @('build', '--force', '--exe', 'nsc', '-o', 'bin\.nsc.exe')
+
 if (Test-Path $installRoot) { Remove-Item -Recurse -Force $installRoot }
 New-Item -ItemType Directory -Force -Path "$installRoot\bin", "$installRoot\lib\win64", "$installRoot\ref", "$installRoot\share\nsc", "$installRoot\share\licenses\zlib" | Out-Null
-Copy-Item 'bin\ns.exe' "$installRoot\bin\ns.exe"
+Copy-Item 'bin\ns.exe', 'bin\nsc.exe', 'bin\.nsc.exe' "$installRoot\bin\"
 Copy-Item 'nsc\ns.mod', 'nsc\*.ns' "$installRoot\share\nsc\"
 $nscCmd = (Get-Content -Raw 'scripts\nsc_launcher.cmd') -replace "`r?`n", "`r`n"
 [System.IO.File]::WriteAllText("$installRoot\bin\nsc.cmd", $nscCmd, [System.Text.Encoding]::ASCII)

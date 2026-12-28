@@ -1,17 +1,28 @@
-import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { runWebGPU } from '../webgpu_browser.mjs';
 
 const [chrome, bundle, bench] = process.argv.slice(2);
 if (!chrome || !bundle) throw new Error('usage: webgpu.mjs <chrome executable> <Wasm bundle directory>');
 
+// Exercise either compiler against the same Wasm dispatches and f64 oracle.
+const wgslDir = process.env.NSC_WGSL_DIR;
 const page = `<!doctype html><canvas width="64" height="64"></canvas><script type="module">
 try {
   const { boot, specializeComputeSource } = await import('/ns-wasm.js');
   const { runtime, instance } = await boot('/vector_web.wasm');
   if (!runtime.device) throw new Error('WebGPU adapter unavailable');
+  if (${Boolean(wgslDir)}) {
+    const modules = await (await fetch('/shaders.json')).json();
+    let installed = 0;
+    for (const meta of runtime.shaders.values()) {
+      if (meta.stage !== 3) continue;
+      if (!modules[meta.name]) throw new Error('Missing nsc entry ' + meta.name);
+      meta.wgsl = modules[meta.name];
+      installed++;
+    }
+    if (!installed) throw new Error('No compute modules for nsc parity');
+  }
   async function readback(dispatch, count) {
     runtime.device.pushErrorScope('validation');
     const address = dispatch();
@@ -74,9 +85,18 @@ try {
   }
   const nativeF16 = runtime.device.features.has('shader-f16');
   if (Boolean(runtime.gpu('gpu_caps', []) & 32) !== nativeF16) throw new Error('native f16 capability mismatch');
+  const decoders = [...runtime.shaders.values()].map(s => s.wgsl).filter(s => s?.includes('// ns:shader-f16 '));
+  if (!decoders.length) throw new Error('No generated f16 decoder');
+  for (const shader of decoders) {
+    const selected = specializeComputeSource(shader, true);
+    if (specializeComputeSource(shader, false) !== shader || selected === shader ||
+        selected.includes('ns:portable-f16') || selected.includes('ns:shader-f16')) {
+      throw new Error('Native and portable f16 decoder selection failed');
+    }
+  }
   for (const variant of nativeF16 ? [true, false] : [false]) {
     runtime.nativeF16 = variant;
-    const decoded = await readback(wasm.packed_decode_web_dispatch, 12);
+    const decoded = await readback(wasm.packed_decode_web_dispatch, 16);
     if (!wasm.packed_decode_valid(arrayDescriptor(decoded))) {
       throw new Error('packed decoding edge cases failed with native f16 ' + variant);
     }
@@ -115,6 +135,13 @@ const assets = new Map([
   ['/ns-wasm.js', ['text/javascript', await readFile(join(bundle, 'ns-wasm.js'))]],
   ['/vector_web.wasm', ['application/wasm', await readFile(join(bundle, 'vector_web.wasm'))]],
 ]);
+if (wgslDir) {
+  const modules = {};
+  for (const file of await readdir(wgslDir)) {
+    if (file.endsWith('.wgsl')) modules[file.slice(0, -5)] = await readFile(join(wgslDir, file), 'utf8');
+  }
+  assets.set('/shaders.json', ['application/json', JSON.stringify(modules)]);
+}
 if (bench) {
   assets.set('/bench/matmul.mjs', ['text/javascript', await readFile(new URL('../../bench/ml/webgpu.mjs', import.meta.url))]);
   assets.set('/bench/case.json', ['application/json', await readFile(join(bench, 'case.json'))]);
@@ -125,57 +152,6 @@ if (bench) {
     }
   }
 }
-let resolveResult, rejectResult;
-const result = new Promise((resolve, reject) => {
-  resolveResult = resolve;
-  rejectResult = reject;
-});
-const server = createServer(async (req, res) => {
-  if (req.method === 'POST' && req.url === '/result') {
-    try {
-      let body = '';
-      for await (const chunk of req) body += chunk;
-      const report = JSON.parse(body);
-      if (report.error) rejectResult(new Error(report.error));
-      else resolveResult(report);
-      res.writeHead(204).end();
-    } catch (error) {
-      rejectResult(error);
-      res.writeHead(400).end();
-    }
-    return;
-  }
-  const asset = assets.get(req.url);
-  if (!asset) {
-    res.writeHead(404).end();
-    return;
-  }
-  const headers = { 'Content-Type': asset[0] };
-  if (bench) {
-    headers['Cross-Origin-Opener-Policy'] = 'same-origin';
-    headers['Cross-Origin-Embedder-Policy'] = 'require-corp';
-  }
-  res.writeHead(200, headers).end(asset[1]);
-});
-await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-const profile = await mkdtemp(join(tmpdir(), 'ns-webgpu-'));
-const browser = spawn(chrome, [
-  '--headless', '--enable-unsafe-webgpu', '--no-first-run', '--no-default-browser-check',
-  `--user-data-dir=${profile}`, `http://127.0.0.1:${server.address().port}/`,
-], { stdio: ['ignore', 'ignore', 'inherit'] });
-const closed = new Promise(resolve => browser.once('close', resolve));
-browser.on('error', rejectResult);
-browser.on('exit', (code, signal) => rejectResult(new Error(`Chrome exited before reporting: ${signal ?? code}`)));
-const timeout = setTimeout(() => rejectResult(new Error('Timed out waiting for WebGPU readback')), bench ? 90000 : 30000);
-try {
-  const adapter = await result;
-  if (bench) console.log(JSON.stringify(adapter.benchmark));
-  else console.log(`PASS: WebGPU f32 vector, reduction, stable softmax, and f32/f16/bf16/fp4 tiled matmul (${JSON.stringify(adapter)})`);
-} finally {
-  clearTimeout(timeout);
-  browser.kill();
-  server.closeAllConnections();
-  server.close();
-  await closed;
-  await rm(profile, { recursive: true, force: true, maxRetries: 3 });
-}
+const adapter = await runWebGPU(chrome, assets, !!bench);
+if (bench) console.log(JSON.stringify(adapter.benchmark));
+else console.log(`PASS: ${wgslDir ? 'nsc' : 'ns'} WebGPU f32 vector, reduction, stable softmax, and f32/f16/bf16/fp4 tiled matmul (${JSON.stringify(adapter)})`);

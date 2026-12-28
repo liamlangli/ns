@@ -1,0 +1,6 @@
+schema = "ns.mod/v2"
+name = "sdk_shaders"
+version = "0.1.0"
+type = "cli"
+source = "src"
+entry = "generate.ns"

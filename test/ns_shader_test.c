@@ -97,6 +97,15 @@ static const char *ns_shader_test_src =
     "        color: float4 { x: normal.x, y: normal.y, z: shadow_position.z, w: shader_scene_selected() },\n"
     "    }\n"
     "}\n"
+    "fn fs_grad_texture(data: FragmentInput) float4 {\n"
+    "    let size = shader_texture_size()\n"
+    "    let dx = float2 { 1.0 / size.x, 0.0 }\n"
+    "    let dy = float2 { 0.0, 1.0 / size.y }\n"
+    "    return shader_sample_texture_grad(data.uv, dx, dy)\n"
+    "}\n"
+    "fn fs_grad_mask(data: FragmentInput) float4 {\n"
+    "    return shader_sample_mask_grad(data.uv, data.uv, data.uv)\n"
+    "}\n"
     "fn fs_texture(data: FragmentInput) float4 {\n"
     "    let texture_color = shader_sample_texture(data.uv)\n"
     "    let exact_color = shader_sample_texture_nearest(data.uv)\n"
@@ -331,6 +340,39 @@ int main() {
     ns_expect(ns_str_equals(glsl_entry, ns_str_cstr("main")), "glsl entry name is main.");
     ns_str msl_entry = ns_shader_entry_name(NS_SHADER_MSL, ns_str_cstr("vs_main"));
     ns_expect(ns_str_equals(msl_entry, ns_str_cstr("vs_main")), "msl entry name is the fn name.");
+
+    {
+        ns_shader_target es = ns_shader_target_from_str(ns_str_cstr("gles"));
+        ns_expect(es == NS_SHADER_GLSL_ES && ns_str_equals(ns_shader_entry_name(es, ns_str_cstr("vs_main")), glsl_entry),
+                  "WebGL2 resolves to a main wrapper.");
+        ns_return_str v = ns_shader_transpile(&vm, &ctx, vs, es, NS_SHADER_STAGE_VERTEX);
+        ns_return_str f = ns_shader_transpile(&vm, &ctx, ns_shader_test_fn(&vm, "fs_grad_texture"), es, NS_SHADER_STAGE_FRAGMENT);
+        ns_expect(!ns_return_is_error(v) && ns_str_starts_with(v.r, ns_str_cstr("#version 300 es\nprecision highp float;")) &&
+                  ns_shader_test_has(v.r, "out vec2 ns_varying_uv;"), "WebGL2 vertex uses named varyings.");
+        ns_expect(!ns_return_is_error(f) && ns_shader_test_has(f.r, "in vec2 ns_varying_uv;") &&
+                  ns_shader_test_has(f.r, "textureGrad(ns_texture_map") && !ns_shader_test_has(f.r, "layout(set") &&
+                  !ns_shader_test_has(f.r, "textureQueryLevels"), "WebGL2 fragment uses ES-compatible texture operations.");
+        if (!ns_return_is_error(v)) ns_array_free(v.r.data);
+        if (!ns_return_is_error(f)) ns_array_free(f.r.data);
+        ns_return_str bad = ns_shader_transpile(&vm, &ctx, cs, es, NS_SHADER_STAGE_COMPUTE);
+        ns_expect(ns_return_is_error(bad), "WebGL2 rejects compute entries.");
+        bad = ns_shader_transpile(&vm, &ctx, vs_buffer, es, NS_SHADER_STAGE_VERTEX);
+        ns_expect(ns_return_is_error(bad), "WebGL2 rejects storage buffers.");
+    }
+    {
+        ns_shader_target targets[] = {NS_SHADER_MSL, NS_SHADER_GLSL_VULKAN, NS_SHADER_HLSL, NS_SHADER_WGSL};
+        const char *gradient[] = {"gradient2d(", "textureGrad(", ".SampleGrad(", "textureSampleGrad("};
+        for (i32 i = 0; i < 4; ++i) {
+            ns_return_str t = ns_shader_transpile(&vm, &ctx, ns_shader_test_fn(&vm, "fs_grad_texture"), targets[i], NS_SHADER_STAGE_FRAGMENT);
+            ns_return_str m = ns_shader_transpile(&vm, &ctx, ns_shader_test_fn(&vm, "fs_grad_mask"), targets[i], NS_SHADER_STAGE_FRAGMENT);
+            ns_expect(!ns_return_is_error(t) && ns_shader_test_has(t.r, gradient[i]) && ns_shader_test_has(t.r, "ns_texture_size("),
+                      "sampled texture size and gradients lower to each target.");
+            ns_expect(!ns_return_is_error(m) && ns_shader_test_has(m.r, gradient[i]) && ns_shader_test_has(m.r, "ns_mask_sample_grad("),
+                      "gradient sampling also works with a standalone mask.");
+            if (!ns_return_is_error(t)) ns_array_free(t.r.data);
+            if (!ns_return_is_error(m)) ns_array_free(m.r.data);
+        }
+    }
 
     // --- WGSL: WebGPU stage IO and entry annotations ---
     {
@@ -1298,13 +1340,14 @@ int main() {
             "        uv: float2 { x: vertex as f32, y: 0.0 },\n"
             "    }\n"
             "}\n"
+            "fn saturate(x: f32) f32 { return x * 0.5 }\n"
             "fn fs_msl_keywords(inp: msl_out) float4 {\n"
             "    let d = device { kernel: thread(inp.uv.x), fragment: inp.uv.y }\n"
             "    let acc = d.kernel + d.fragment\n"
             "    for vertex in 0 to 2 {\n"
             "        acc += (vertex as f32)\n"
             "    }\n"
-            "    return float4 { acc, inp.uv.x, inp.uv.y, 1.0 }\n"
+            "    return float4 { saturate(acc), inp.uv.x, inp.uv.y, 1.0 }\n"
             "}\n";
         ns_ast_ctx mkw_ctx = {0};
         ns_return_bool mkw_parsed = ns_ast_parse(&mkw_ctx, ns_str_cstr((i8 *)msl_kw_src), ns_str_cstr("<msl_kw_test>"));
@@ -1340,6 +1383,8 @@ int main() {
                       ns_shader_test_has(r.r, "float ns_msl_kernel;") &&
                       ns_shader_test_has(r.r, "float ns_msl_fragment;") &&
                       ns_shader_test_has(r.r, "float ns_msl_thread(float ns_msl_half)") &&
+                      ns_shader_test_has(r.r, "float ns_msl_saturate(float x)") &&
+                      ns_shader_test_has(r.r, "ns_msl_saturate(acc)") &&
                       ns_shader_test_has(r.r, "d.ns_msl_kernel + d.ns_msl_fragment") &&
                       ns_shader_test_has(r.r, "for (int ns_msl_vertex = 0; ns_msl_vertex < 2; ++ns_msl_vertex)"),
                   "msl escapes reserved structs, fields, params, loops, and helpers while keeping MSL syntax intact.");
@@ -1395,12 +1440,13 @@ int main() {
 
         ns_return_str gl = ns_shader_transpile(&evm, &ectx, fn_idx, NS_SHADER_GLSL_VULKAN, NS_SHADER_STAGE_COMPUTE);
         ns_expect(!ns_return_is_error(gl) &&
-                      ns_shader_test_has(gl.r, "rgba16f") &&
+                      !ns_shader_test_has(gl.r, "image2D ns_read_texture") &&
                       ns_shader_test_has(gl.r, "atomicAdd(ns_storage_buffer_0[0], 1)") &&
-                      ns_shader_test_has(gl.r, "imageSize(ns_read_texture).x") &&
-                      ns_shader_test_has(gl.r, "imageSize(ns_read_texture).y") &&
+                      ns_shader_test_has(gl.r, "uniform sampler2D ns_read_texture") &&
+                      ns_shader_test_has(gl.r, "textureSize(ns_read_texture, 0).x") &&
+                      ns_shader_test_has(gl.r, "textureSize(ns_read_texture, 0).y") &&
                       ns_shader_test_has(gl.r, "exp2(log2("),
-                  "glsl emits rgba16f, atomicAdd, imageSize, log2, exp2.");
+                  "glsl reads sampled texture dimensions and emits atomicAdd, log2 and exp2.");
         if (!ns_return_is_error(gl)) ns_array_free(gl.r.data);
 
         ns_return_str hl = ns_shader_transpile(&evm, &ectx, fn_idx, NS_SHADER_HLSL, NS_SHADER_STAGE_COMPUTE);

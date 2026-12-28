@@ -2442,7 +2442,7 @@ fn nk_eval_ident_prefix(ctx_in: nk_ctx, tok: nk_tok, expect_nty: i32, keep_top_r
                     ctx = nk_make_ref(ctx, lreg, lnty)
                     lreg = ctx.res_reg
                     lnty = ctx.res_nty
-                    nk_wst(ctx.work_base, rlb + 3, (lreg & 65535) | (1 << 16))
+                    nk_wst(ctx.work_base, rlb + 3, (lreg & 65535) | NLOC_BOXED)
                     nk_wst(ctx.work_base, rlb + 4, lnty)
                 }
                 ctx = nk_vpush(ctx, ctx.e_vsp, lreg, lnty, NK_TAG_NONE)
@@ -2518,9 +2518,11 @@ fn nk_eval_ident_prefix(ctx_in: nk_ctx, tok: nk_tok, expect_nty: i32, keep_top_r
     let li = nk_find_local(ctx, tok.start, tok.tlen, ikey)
     if li >= 0 {
         let lb = NK_OFF_LOC + li * NK_LOC_STRIDE
-        let lreg = nk_wld(ctx.work_base, lb + 3) & 65535
+        let slot = nk_wld(ctx.work_base, lb + 3)
+        let lreg = slot & 65535
         let lnty = nk_wld(ctx.work_base, lb + 4)
-        if nir_is_ref(lnty) && !(keep_top_ref != 0 && ctx.e_osp == 0 && tnx.kind == NTOK_EOF) {
+        let keep = keep_top_ref == 1 || (keep_top_ref == NREF_INFER && (slot & NLOC_BOXED) == 0)
+        if nir_is_ref(lnty) && !(keep && ctx.e_osp == 0 && tnx.kind == NTOK_EOF) {
             let inner = lnty & (NTY_BASE_MASK | NTY_ARR)
             if !nir_is_heap(inner) {
                 ctx = nk_load_ref(ctx, lreg, lnty)
@@ -3783,7 +3785,7 @@ fn nk_compile_fn(lane: i32) void {
             preg = ctx.res_reg
             pty = ctx.res_nty
         }
-        ctx = nk_push_local(ctx, tn.start, tn.tlen, pkey, preg, pty, 0)
+        ctx = nk_push_local(ctx, tn.start, tn.tlen, pkey, preg, pty, need_box as i32)
         pi = pi + 1
     }
 
@@ -3958,8 +3960,7 @@ fn nk_compile_fn(lane: i32) void {
                 let vreg = 0
                 let vty = decl_ty
                 if tafter.kind == NTOK_OP && tafter.tlen == 1 && nk_byte(tafter.start, total) == 61 {
-                    let keep_rf = 0
-                    if nir_is_ref(decl_ty) { keep_rf = 1 }
+                    let keep_rf = nir_initializer_ref(decl_ty)
                     ctx = nk_eval_expr(ctx, tafter.next, send, decl_ty, keep_rf)
                     let er = ctx.res_reg
                     let et = ctx.res_nty
@@ -3996,7 +3997,7 @@ fn nk_compile_fn(lane: i32) void {
                     vreg = ctx.res_reg
                     vty = ctx.res_nty
                 }
-                ctx = nk_push_local(ctx, tv.start, tv.tlen, vkey, vreg, vty, 0)
+                ctx = nk_push_local(ctx, tv.start, tv.tlen, vkey, vreg, vty, need_box_l as i32)
                 cur = send
                 continue
             }

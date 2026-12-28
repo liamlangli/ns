@@ -1,5 +1,22 @@
 NS_LIB_INC = $(NS_INC) -Ilib/include
-NS_LIB_HEADERS = $(wildcard lib/include/*.h)
+NS_SDK_SHADER_HEADER := lib/include/ns_sdk_shaders.generated.h
+NS_SDK_SHADER_JS := $(addprefix lib/wasm/,gpu_shaders.generated.js ui_shaders.generated.js xr_shaders.generated.js)
+NS_SDK_SHADER_INPUTS := lib/shaders/ns.mod $(wildcard lib/shaders/src/*.ns) lib/shader.ns lib/simd.ns lib/std.ns
+NS_LIB_HEADERS = $(filter-out $(NS_SDK_SHADER_HEADER),$(wildcard lib/include/*.h))
+
+# The AST interpreter and ns_shader are built into ns. No feature library or
+# device is needed to generate the platform sources. The header is written
+# last and serves as the single build target, including under parallel make.
+.PHONY: sdk-shaders
+sdk-shaders: $(NS_SDK_SHADER_HEADER)
+ifneq ($(words $(wildcard $(NS_SDK_SHADER_JS))),$(words $(NS_SDK_SHADER_JS)))
+.PHONY: ns-missing-shader-js
+$(NS_SDK_SHADER_HEADER): ns-missing-shader-js
+endif
+$(NS_SDK_SHADER_HEADER): $(TARGET)$(NS_SUFFIX) $(NS_SDK_SHADER_INPUTS)
+	$(Q)$(call ns_step,SHADERS,lib/shaders,show) $(TARGET)$(NS_SUFFIX) run lib/shaders
+
+$(NS_BINDIR)/lib/ui.o $(NS_BINDIR)/lib/gpu.dx12.o: $(NS_SDK_SHADER_HEADER)
 
 NS_ZLIB_DIR = third_party/zlib
 NS_ZLIB_INC = -I$(NS_ZLIB_DIR)
@@ -31,7 +48,7 @@ else ifeq ($(NS_OS), $(NS_LINUX))
 	NS_DYLIB_CREATE = -shared
 	NS_DYLIB_COMMON = -fPIC -g -Wl,-soname,$(@F) -Wl,-rpath,'$$ORIGIN'
 	NS_DYLIB_DEPS = $(NS_LDFLAGS)
-	NS_IO_LINUX_LIBS ?= -lpng -ljpeg
+	NS_IO_LINUX_LIBS ?= -lpng -ljpeg -lwebp
 	NS_IO_DYLIB_DEPS = $(NS_DYLIB_DEPS) $(NS_IO_LINUX_LIBS) -lm
 	# Wayland and Vulkan are the Linux view and GPU backends. shaderc compiles
 	# the GLSL the shader module emits into SPIR-V at runtime, exactly as the

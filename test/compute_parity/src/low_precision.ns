@@ -142,6 +142,10 @@ fn packed_decode_input(format: i32) [u32] {
 }
 
 fn packed_decode_valid(values: [f32]) bool {
+    // The two halves of (1, -2) must appear in x, y order on every backend.
+    if values[12] != 15360.0 || values[13] != 49152.0 || values[14] != 1.0 || values[15] != -2.0 {
+        return false
+    }
     let expected = [0x33800000u, 0xb3800000u, 0x387fc000u, 0x38800000u, 0u, 0x80000000u,
         0x3f800000u, 0xc0000000u, 0u, 0x00800000u, 0x3f810000u, 0x80000000u]
     for i in 0 to expected.len {

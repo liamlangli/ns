@@ -21,10 +21,11 @@ fn main() {
     g_lens_body_h = 800.0
     lens_debug_panels_init()
     lens_debug_start()
-    if g_debug_pid <= 0 {
+    if os_platform() == OS_PLATFORM_IOS || os_platform() == OS_PLATFORM_VISIONOS {
         print("register step: skipped (no local debug backend)\n")
         return
     }
+    assert g_debug_pid > 0
     assert register_wait_pause()
     assert !lens_debug_register_changed("pc = 3")
     let steps = 0
@@ -45,5 +46,6 @@ fn main() {
     assert register_wait_pause()
     for name in g_debug_register_values { assert !has(g_debug_changed_registers, name) }
     lens_debug_shutdown()
+    os_remove_tree(root)
     print("register step: passed\n")
 }

@@ -32,7 +32,8 @@ ref fn shader_group_binding_is_texture(group: any, index: i32) bool
 // interpreter, so there is no shader dylib.
 //
 // Targets: "msl" (Metal), "glsl" (Vulkan GLSL 450, one source per stage),
-// "hlsl" (DirectX 12).
+// "hlsl" (DirectX 12), "wgsl" (WebGPU), "gles" (WebGL2 graphics with a
+// sampled 2D texture, one source per stage).
 //
 // A shader entry is an ordinary ns fn over simd/user structs:
 //   - vertex:   fn vs_main(in: VertexData) FragmentInput  (return struct needs
@@ -59,7 +60,7 @@ ref fn shader_transpile_stage(f: any, target: str, stage: str) str
 ref fn shader_transpile_wgsl(source: str, target: str) str
 
 // Entry-point name for gpu_shader_stage_desc.entry: the fn name for msl/hlsl,
-// "main" for glsl (the generated wrapper).
+// "main" for glsl and gles (the generated wrapper).
 ref fn shader_entry(f: any, target: str) str
 
 // The ns fn name behind a shader entry, whatever the target. gpu names its
@@ -111,6 +112,10 @@ ref fn shader_scene_receives_shadow() f32
 ref fn shader_sample_texture(coord: float2) float4
 // Sample `ns_texture_map` linearly at an explicit hardware mip level.
 ref fn shader_sample_texture_lod(coord: float2, lod: f32) float4
+// Base level dimensions in texels, and sampling with explicit UV gradients.
+// Compute derivatives before entering non-uniform control flow.
+ref fn shader_texture_size() float2
+ref fn shader_sample_texture_grad(coord: float2, dx: float2, dy: float2) float4
 // Read an exact texel from `ns_texture_map` at an explicit mip level.
 ref fn shader_fetch_texture_mip(x: i32, y: i32, mip: i32) float4
 // Read the nearest texel from `ns_texture_map`. Use this when a one-to-one
@@ -124,6 +129,7 @@ ref fn shader_sample_texture_array(coord: float2, layer: i32) float4
 ref fn shader_sample_mask(coord: float2) float4
 // Sample `ns_mask_map` linearly at an explicit hardware mip level.
 ref fn shader_sample_mask_lod(coord: float2, lod: f32) float4
+ref fn shader_sample_mask_grad(coord: float2, dx: float2, dy: float2) float4
 
 // Fragment-only screen-space derivatives. The VM returns 0; the transpiler
 // lowers them to dfdx/dFdx/ddx/dpdx and dfdy/dFdy/ddy/dpdy.

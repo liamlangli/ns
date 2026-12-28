@@ -4,6 +4,7 @@ use task
 
 fn git(folder: str, args: str) str {
     let out = os_git_run(folder, args)
+    if os_git_status() != 0 { print("git failed in " + folder + "\n" + args + "\n" + out) }
     assert os_git_status() == 0
     return out
 }
@@ -35,6 +36,7 @@ fn make_repo(folder: str) {
     git(folder, "config\nuser.name\nns_lens test")
     git(folder, "config\nuser.email\nlens@example.com")
     git(folder, "config\ncommit.gpgsign\nfalse")
+    git(folder, "config\ncore.autocrlf\nfalse")
     git(folder, "config\ncore.hooksPath\n/dev/null")
     git(folder, "config\nrebase.autoStash\nfalse")
 }
@@ -250,7 +252,7 @@ fn check_git(base: str) {
     assert g_lens_sync_ahead == 0
 
     // A commit pushed from another clone shows up as behind after a fetch.
-    git(base, "clone\n-q\n" + remote + "\nother")
+    git(base, "clone\n-q\n--no-local\n" + remote + "\nother")
     git(other, "config\nuser.name\nns_lens test")
     git(other, "config\nuser.email\nlens@example.com")
     git(other, "config\ncommit.gpgsign\nfalse")
@@ -433,7 +435,9 @@ fn check_partial_commit(base: str) {
     assert os_write_file_atomic(root + "/staged_gone.txt", "c\n") != 0
     assert os_write_file_atomic(root + "/old.txt", "d\n") != 0
     assert os_write_file_atomic(root + "/sub/mod.txt", "e\n") != 0
-    assert os_write_file_atomic(root + "/we*ird.txt", "f\n") != 0
+    // A bracket expression also matches weird.txt as a pathspec. Both
+    // spellings are legal filenames on Windows.
+    assert os_write_file_atomic(root + "/we[i]rd.txt", "f\n") != 0
     assert os_write_file_atomic(root + "/weird.txt", "g\n") != 0
     git(root, "add\n-A")
     git(root, "commit\n-q\n-m\nbase")
@@ -443,11 +447,11 @@ fn check_partial_commit(base: str) {
     git(root, "mv\nold.txt\nnew.txt")
     assert os_write_file_atomic(root + "/sub/mod.txt", "e2\n") != 0
     assert os_write_file_atomic(root + "/sub/fresh.txt", "n\n") != 0
-    assert os_write_file_atomic(root + "/we*ird.txt", "f2\n") != 0
+    assert os_write_file_atomic(root + "/we[i]rd.txt", "f2\n") != 0
     assert os_write_file_atomic(root + "/weird.txt", "g2\n") != 0
     let listed = os_git_change_kinds(root)
     assert os_git_status() == 0
-    assert listed == "D gone.txt\nM keep.txt\nA new.txt\nD old.txt\nD staged_gone.txt\nM sub/mod.txt\nM we*ird.txt\nM weird.txt\nA sub/fresh.txt\n"
+    assert listed == "D gone.txt\nM keep.txt\nA new.txt\nD old.txt\nD staged_gone.txt\nM sub/mod.txt\nM we[i]rd.txt\nM weird.txt\nA sub/fresh.txt\n"
     // Listed from a folder below the repository root, paths start there.
     assert os_git_change_kinds(root + "/sub") == "M mod.txt\nA fresh.txt\n"
     lens_git_states_apply(listed, root)
@@ -456,7 +460,7 @@ fn check_partial_commit(base: str) {
     lens_git_states_apply("A a/b/x.ns\nA a/y.ns\nD a/b/z.ns\nD c/w.ns\n", root)
     assert g_lens_git_states["a"] == LENS_GIT_MODIFIED && g_lens_git_states["a/b"] == LENS_GIT_MODIFIED
     assert g_lens_git_states["c"] == LENS_GIT_DELETED && has(g_lens_git_states, "a/b/x") == false
-    let steps = lens_commit_paths_steps("part\nial", "\nnew.txt\nsub/fresh.txt", "\ngone.txt\nstaged_gone.txt\nnew.txt\nold.txt\nsub/fresh.txt\nwe*ird.txt")
+    let steps = lens_commit_paths_steps("part\nial", "\nnew.txt\nsub/fresh.txt", "\ngone.txt\nstaged_gone.txt\nnew.txt\nold.txt\nsub/fresh.txt\nwe[i]rd.txt")
     assert steps.len == 2
     assert steps[0] == "--literal-pathspecs\nadd\n-A\n--\nnew.txt\nsub/fresh.txt"
     assert substr(steps[1], 0, 45) == "--literal-pathspecs\ncommit\n-q\n-m\npart ial\n--\n"
@@ -804,7 +808,7 @@ fn check_branches(base: str) {
 
     // A branch pushed from another clone is fetched and searched for, then
     // checked out tracking it.
-    git(base, "clone\n-q\n" + remote + "\nbranches_other")
+    git(base, "clone\n-q\n--no-local\n" + remote + "\nbranches_other")
     git(other, "config\nuser.name\nns_lens test")
     git(other, "config\nuser.email\nlens@example.com")
     git(other, "config\ncommit.gpgsign\nfalse")
@@ -895,7 +899,7 @@ fn check_pull_removes_leaf(base: str) {
         git(work, step)
     }
     git(work, "push\n-q\n-u\norigin\nmain")
-    git(base, "clone\n-q\n" + remote + "\npull_leaf_other")
+    git(base, "clone\n-q\n--no-local\n-b\nmain\n" + remote + "\npull_leaf_other")
     git(other, "config\nuser.name\nns_lens test")
     git(other, "config\nuser.email\nlens@example.com")
     git(other, "config\ncommit.gpgsign\nfalse")

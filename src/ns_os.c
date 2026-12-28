@@ -1,25 +1,10 @@
 #include "ns_os.h"
+#include "ns_file.h"
 
 #include <limits.h>
 
-#ifdef _WIN32
-#include <windows.h>
-#include <wchar.h>
-
-// ns paths are UTF-8. Fall back to the CRT fopen when the bytes are not UTF-8.
-static FILE *ns_os_fopen(const char *path, const char *mode) {
-    wchar_t wide_path[4096];
-    wchar_t wide_mode[8];
-    if (path && mode &&
-        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide_path, 4096) > 0 &&
-        MultiByteToWideChar(CP_UTF8, 0, mode, -1, wide_mode, 8) > 0) {
-        return _wfopen(wide_path, wide_mode);
-    }
-    return fopen(path, mode);
-}
-#else
+#ifndef _WIN32
 #include <sys/stat.h>
-#define ns_os_fopen fopen
 #endif
 
 // path

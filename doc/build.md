@@ -13,7 +13,7 @@ make deps
 
 This runs `scripts/install_linux_deps.sh`, which installs `build-essential`,
 `libreadline-dev`, `libffi-dev`, `libpng-dev`,
-`libjpeg-dev`, and the Wayland/Vulkan/shaderc headers needed by the `view` and
+`libjpeg-dev`, `libwebp-dev`, and the Wayland/Vulkan/shaderc headers needed by the `view` and
 `gpu` modules. With passwordless `sudo` it uses `apt-get`; otherwise it extracts
 the `-dev` packages into `~/.local/ns-deps` (override with `NS_LINUX_DEPS`).
 
@@ -50,8 +50,11 @@ powershell -ExecutionPolicy Bypass -File scripts\build_windows_msvc.ps1
 
 No MinGW, LLVM, or MSYS2 toolchain or runtime DLL is required. The installer
 writes the SDK to `%USERPROFILE%\.ns`. Add `%USERPROFILE%\.ns\bin` to your
-Windows PATH to run `ns` from PowerShell or CMD. Override `NS_HOME` to change
-the parent directory.
+Windows PATH to run `ns` and `nsc` from PowerShell or CMD. Override
+`NS_HOME` to change the parent directory. The `nsc.exe` launcher runs the
+native compiler `.nsc.exe` next to it. Both `nsc build` and `nsc run`
+compile standalone NSCPU images by default. The latter starts `ns.exe`
+to execute the resulting image.
 
 On Windows, `ns build` for an `eval` application produces a `.cmd` launcher
 that uses the installed compiler and project source. Windows x64 `exec` targets
@@ -69,6 +72,12 @@ directory and a `.wasm` filename.
 Windows (MSVC via `msvc-wine` in `scripts/release/windows.Dockerfile`) in amd64
 containers. It uploads the `ns-core` (including `ns` and `nsc`) and `ns-tool` archives, their `.sha256`
 checksums, the installers, and the install page to `liamlangli.com/ns`.
+
+The Windows build runs native SDK tests and the Lens suite under Wine.
+The builder uses Xvfb for keyboard events and MinGit for local repository
+tests. Packaging fails if the terminal, Git or debugger checks skip their
+work. The release also checks HLSL from the staged `ns.exe` and `nsc.exe`
+with both Windows SDK compilers at `/O3`. See [Windows shader compilation](../nsc/README.md#windows-shader-compilation).
 
 ```sh
 make publish                                         # build and upload all three platforms

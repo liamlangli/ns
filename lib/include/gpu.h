@@ -221,6 +221,8 @@ void gpu_draw_vertices(i32 vertex_base, i32 vertex_count, i32 instance_count);
 void gpu_draw_indexed(gpu_addr indices, i32 index_type,
                       i32 index_count, i32 instance_count, i32 base_vertex);
 void gpu_draw_indirect(gpu_addr args, i32 draw_count, i32 stride);
+void gpu_draw_indexed_indirect(gpu_addr indices, i32 index_type, gpu_addr args,
+                               i32 draw_count, i32 stride);
 // A dispatch is its own compute pass; label names it in a frame capture the
 // same way a render pass label does.
 void gpu_dispatch(const char *label, i32 x, i32 y, i32 z);
@@ -351,6 +353,8 @@ typedef struct gpu_v2_ops {
     void (*draw_indexed)(u32 index_slot, u64 index_offset, i32 index_type,
                          i32 index_count, i32 instance_count, i32 base_vertex);
     void (*draw_indirect)(u32 args_slot, u64 args_offset, i32 draw_count, i32 stride);
+    void (*draw_indexed_indirect)(u32 index_slot, u64 index_offset, i32 index_type,
+                                  u32 args_slot, u64 args_offset, i32 draw_count, i32 stride);
     void (*dispatch)(const char *label, i32 x, i32 y, i32 z);
     void (*dispatch_indirect)(const char *label, u32 args_slot, u64 args_offset);
     void (*signal_after)(u32 slot, u64 offset, u64 value);

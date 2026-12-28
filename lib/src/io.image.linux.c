@@ -8,6 +8,9 @@
 #include <string.h>
 #include <jpeglib.h>
 #include <png.h>
+#include <webp/decode.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 
 typedef struct io_mem_cursor {
     const u8 *bytes;
@@ -146,9 +149,43 @@ static ns_bool io_jpeg_info_memory(const u8 *bytes, size_t size, i32 *width, i32
     return ok;
 }
 
+static ns_bool io_is_webp(const u8 *bytes, size_t size) {
+    return bytes && size >= 12 && memcmp(bytes, "RIFF", 4) == 0 && memcmp(bytes + 8, "WEBP", 4) == 0;
+}
+
+// Linux desktop previews load the same icons as the browser. Decode into
+// caller-owned memory so io_image_destroy can use free() for every format.
+static ns_bool io_webp_read(const u8 *bytes, size_t size, i32 *width, i32 *height,
+                            i32 *channels, i32 desired_channels, u8 **pixels) {
+    if (desired_channels != 0 && desired_channels != 4) return false;
+    WebPBitstreamFeatures info;
+    if (WebPGetFeatures(bytes, size, &info) != VP8_STATUS_OK || info.has_animation ||
+        info.width <= 0 || info.height <= 0) return false;
+    i32 count = (desired_channels == 4 || info.has_alpha) ? 4 : 3;
+    if (pixels) {
+        if (info.width > INT_MAX / count / info.height) return false;
+        int stride = info.width * count;
+        size_t length = (size_t)stride * info.height;
+        u8 *data = malloc(length);
+        if (!data) return false;
+        u8 *decoded = count == 4 ? WebPDecodeRGBAInto(bytes, size, data, length, stride)
+                                 : WebPDecodeRGBInto(bytes, size, data, length, stride);
+        if (!decoded) {
+            free(data);
+            return false;
+        }
+        *pixels = data;
+    }
+    if (width) *width = info.width;
+    if (height) *height = info.height;
+    if (channels) *channels = count;
+    return true;
+}
+
 ns_bool io_image_info_memory(const u8 *bytes, size_t size, i32 *width, i32 *height) {
     if (io_is_png(bytes, size)) return io_png_info_memory(bytes, size, width, height);
     if (io_is_jpeg(bytes, size)) return io_jpeg_info_memory(bytes, size, width, height);
+    if (io_is_webp(bytes, size)) return io_webp_read(bytes, size, width, height, NULL, 0, NULL);
     return false;
 }
 
@@ -341,6 +378,11 @@ u8 *io_image_decode_memory(const u8 *bytes, size_t size, i32 *width, i32 *height
     if (io_is_jpeg(bytes, size)) {
         return io_jpeg_decode_common(NULL, bytes, size, width, height, channels, desired_channels);
     }
+    if (io_is_webp(bytes, size)) {
+        u8 *pixels = NULL;
+        io_webp_read(bytes, size, width, height, channels, desired_channels, &pixels);
+        return pixels;
+    }
     return NULL;
 }
 
@@ -350,7 +392,7 @@ u8 *io_image_decode_file(const char *path, i32 *width, i32 *height,
     FILE *fp = fopen(path, "rb");
     if (!fp) return NULL;
 
-    u8 hdr[8];
+    u8 hdr[12];
     const size_t n = fread(hdr, 1, sizeof(hdr), fp);
     if (fseek(fp, 0, SEEK_SET) != 0) {
         fclose(fp);
@@ -362,6 +404,16 @@ u8 *io_image_decode_file(const char *path, i32 *width, i32 *height,
         pixels = io_png_decode_common(fp, NULL, 0, width, height, channels, desired_channels);
     } else if (io_is_jpeg(hdr, n)) {
         pixels = io_jpeg_decode_common(fp, NULL, 0, width, height, channels, desired_channels);
+    } else if (io_is_webp(hdr, n)) {
+        struct stat st;
+        if (fstat(fileno(fp), &st) == 0 && st.st_size >= 12 && st.st_size <= INT_MAX) {
+            size_t size = (size_t)st.st_size;
+            void *bytes = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fileno(fp), 0);
+            if (bytes != MAP_FAILED) {
+                io_webp_read(bytes, size, width, height, channels, desired_channels, &pixels);
+                munmap(bytes, size);
+            }
+        }
     }
     fclose(fp);
     return pixels;

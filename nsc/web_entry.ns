@@ -1,0 +1,113 @@
+// The browser's view_run selects a canvas and returns. On desktop it
+// blocks until the window closes. For a wasm application with the browser
+// frame ABI, finish main's initialization before entering the native loop.
+use std
+use lexer
+use parser
+
+fn web_frame_signature(src: str, ts: [tok], nodes: [node], decl: node) bool {
+    let param = decl.b
+    for i in 0 to 3 {
+        if param < 0 { return false }
+        let ty = nodes[param].b
+        if ty < 0 || nodes[ty].a != TL_NAME || nodes[ty].d != 0 { return false }
+        let name = node_token_text(src, ts, nodes, ty)
+        if i == 0 && name != "f64" { return false }
+        if i > 0 && name != "i32" { return false }
+        param = nodes[param].next
+    }
+    return param < 0 && (decl.c < 0 || node_token_text(src, ts, nodes, decl.c) == "void")
+}
+
+// Only relocate a single, unconditional view_run in main. A browser
+// application may also rely entirely on the shell to drive its sole view.
+fn web_top_level(nodes: [node], body: i32, idx: i32) bool {
+    let cursor = nodes[body].a
+    loop cursor >= 0 {
+        let stmt = nodes[cursor]
+        if stmt.kind == NK_EXPR && stmt.a == idx { return true }
+        cursor = stmt.next
+    }
+    return false
+}
+
+fn web_local(src: str, ts: [tok], count: i32, prefix: str) str {
+    let name = prefix
+    let i = 0
+    loop i < count {
+        let t = ts[i]
+        i = i + 1
+        if t.kind == TK_IDENT && t.len == name.len && tok_text(src, t) == name {
+            name = name + "_"
+            i = 0
+        }
+    }
+    return name
+}
+
+fn web_desktop_entry(src: str) str {
+    let ts = [tok](src.len + 64)
+    let count = tokenize(src, ts, ts.len)
+    let nodes = [node](count + 128)
+    let roots = [i32](count + 1)
+    let ends = [i32](roots.len)
+    let rc = parse_declarations(src, ts, count, nodes, roots, ends)
+    if parse_error_count() != 0 { return src }
+    let main = -1
+    let frame = false
+    let view = false
+    let import_os = "use os\n"
+    let canvas = ""
+    let created = 0
+    for i in 0 to rc {
+        let decl = nodes[roots[i]]
+        if decl.kind == NK_USE {
+            let module = tok_text(src, ts[decl.a])
+            if module == "view" { view = true }
+            if module == "os" { import_os = "" }
+        }
+        if decl.kind == NK_LET && decl.b >= 0 {
+            let init = nodes[decl.b]
+            if init.kind == NK_CALL && nodes[init.a].kind == NK_IDENT &&
+                node_token_text(src, ts, nodes, init.a) == "view_create" {
+                canvas = tok_text(src, ts[decl.a])
+                created = created + 1
+            }
+        }
+        if decl.kind != NK_FN || decl.d < 0 { continue }
+        let name = tok_text(src, ts[decl.a])
+        if name == "main" { main = i }
+        if name == "frame" { frame = web_frame_signature(src, ts, nodes, decl) }
+    }
+    if main < 0 || !frame || !view { return src }
+    let end = ends[main] - 1
+    let first = end
+    let after = end
+    let set_rate = true
+    for i in 0 to node_count() {
+        let call = nodes[i]
+        if call.kind == NK_MEMBER && node_token_text(src, ts, nodes, i) == "on_frame" { return src }
+        if call.kind != NK_CALL || nodes[call.a].kind != NK_IDENT { continue }
+        let name = node_token_text(src, ts, nodes, call.a)
+        if name == "view_set_frame_per_second" { set_rate = false }
+        if name != "view_run" { continue }
+        if first != end || call.c != 1 || nodes[call.b].kind != NK_IDENT ||
+            !web_top_level(nodes, nodes[roots[main]].d, i) { return src }
+        canvas = node_token_text(src, ts, nodes, call.b)
+        first = ts[nodes[call.a].tok].start
+        let last = nodes[call.b].tok + 1
+        loop last < count && ts[last].kind == TK_EOL { last = last + 1 }
+        if last >= count || ts[last].kind != TK_RPAREN { return src }
+        after = ts[last].start + ts[last].len
+    }
+    if first == end && created != 1 { return src }
+    let origin = web_local(src, ts, count, "nsc_frame_start")
+    let arg = web_local(src, ts, count, "nsc_view")
+    let loop_src = "\n    let " + origin + " = os_time()\n    " + canvas + ".on_frame({ " + arg + " in\n" +
+        "        frame((os_time() - " + origin + ") * 1000.0, " + arg + ".framebuffer_width, " + arg + ".framebuffer_height)\n" +
+        "    })\n"
+    if set_rate { loop_src = loop_src + "    view_set_frame_per_second(" + canvas + ", 120)\n" }
+    loop_src = loop_src + "    view_run(" + canvas + ")\n"
+    return import_os + substr(src, 0, first) + substr(src, after, end - after) +
+        loop_src + substr(src, end, src.len - end)
+}

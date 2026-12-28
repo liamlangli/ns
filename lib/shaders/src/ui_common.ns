@@ -1,0 +1,41 @@
+use shader
+
+// Both UI streams keep packed RGBA8 colors in word-addressed storage zero.
+fn ui_rgba(word: i32) float4 {
+    let bits = shader_buffer_i32(0, word) as u32
+    let r = (bits & 255u) as f32
+    let g = ((bits >> 8u) & 255u) as f32
+    let b = ((bits >> 16u) & 255u) as f32
+    let a = ((bits >> 24u) & 255u) as f32
+    return float4 { r, g, b, a } / 255.0
+}
+
+fn ui_pair(word: i32) float2 {
+    return float2 { shader_buffer_f32(0, word), shader_buffer_f32(0, word + 1) }
+}
+
+fn ui_quad(word: i32) float4 {
+    return float4 {
+        shader_buffer_f32(0, word), shader_buffer_f32(0, word + 1),
+        shader_buffer_f32(0, word + 2), shader_buffer_f32(0, word + 3)
+    }
+}
+
+fn ui_median(texel: float4) f32 {
+    return max(min(texel.x, texel.y), min(max(texel.x, texel.y), texel.z))
+}
+
+fn ui_outside(p: float2, bounds: float4) bool {
+    return p.x < bounds.x || p.y < bounds.y || p.x >= bounds.z || p.y >= bounds.w
+}
+
+fn ui_smooth(lo: f32, hi: f32, x: f32) f32 {
+    let t = clamp((x - lo) / (hi - lo), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+}
+
+// Signed distance to a rounded box, with the half extent already subtracted.
+fn ui_box_distance(q: float2, radius: f32) f32 {
+    let outside = float2 { max(q.x, 0.0), max(q.y, 0.0) }
+    return length(outside) + min(max(q.x, q.y), 0.0) - radius
+}

@@ -1,0 +1,58 @@
+use shader
+
+lit banner = "// Generated from lib/shaders by ns_shader. Edit the .ns sources.\n"
+
+fn write_file(path: str, content: str) void {
+    let fd = open(path, "wb")
+    assert fd != 0
+    let count = write(fd, content)
+    close(fd)
+    assert count > 0
+}
+
+fn c_source(name: str, source: str) str {
+    let out = "static const char " + name + "[] =\n\""
+    let start = 0
+    for i in 0 to source.len {
+        let ch = source[i]
+        if ch == 10 || ch == 34 || ch == 92 {
+            out = out + substr(source, start, i - start)
+            if ch == 10 {
+                out = out + "\\n\"\n\""
+            } else {
+                out = out + "\\" + substr(source, i, 1)
+            }
+            start = i + 1
+        }
+    }
+    return out + substr(source, start, source.len - start) + "\";\n"
+}
+
+fn js_source(name: str, source: str) str {
+    return "const " + name + " = `" + source + "`;\n"
+}
+
+fn ui_sources(target: str) str {
+    return c_source("sdk_ui_" + target + "_vs", shader_transpile(vs_ui_draw, target)) +
+        c_source("sdk_ui_" + target + "_fs", shader_transpile(fs_ui_draw, target)) +
+        c_source("sdk_focus_" + target + "_vs", shader_transpile(vs_ui_focus, target)) +
+        c_source("sdk_focus_" + target + "_fs", shader_transpile(fs_ui_focus, target))
+}
+
+let native = banner + "#pragma once\n" +
+    c_source("sdk_blit_hlsl_vs", shader_transpile(vs_blit, "hlsl")) +
+    c_source("sdk_blit_hlsl_fs", shader_transpile(fs_blit, "hlsl")) +
+    ui_sources("msl") + ui_sources("glsl") + ui_sources("hlsl")
+
+let mip = banner + js_source("GPU_BLIT_VS", shader_transpile(vs_blit, "wgsl")) +
+    js_source("GPU_BLIT_FS", shader_transpile(fs_blit, "wgsl"))
+write_file("lib/wasm/gpu_shaders.generated.js", mip)
+
+let xr = banner + js_source("XR_BLIT_VS", shader_transpile(vs_blit, "gles")) +
+    js_source("XR_BLIT_FS", shader_transpile(fs_blit, "gles"))
+write_file("lib/wasm/xr_shaders.generated.js", xr)
+
+let ui = banner + js_source("GPU_UI_VS", shader_transpile(vs_ui_web, "wgsl")) +
+    js_source("GPU_UI_FS", shader_transpile(fs_ui_web, "wgsl"))
+write_file("lib/wasm/ui_shaders.generated.js", ui)
+write_file("lib/include/ns_sdk_shaders.generated.h", native)

@@ -4,14 +4,7 @@
 // backend is included whole so its per-shader cache can be inspected.
 #include "../lib/src/gpu.metal.m"
 
-static const char *test_vs =
-    "#include <metal_stdlib>\n"
-    "using namespace metal;\n"
-    "vertex float4 test_vs(uint vid [[vertex_id]]) { return float4(float(vid), 0.0, 0.0, 1.0); }\n";
-static const char *test_fs =
-    "#include <metal_stdlib>\n"
-    "using namespace metal;\n"
-    "fragment float4 test_fs() { return float4(1.0); }\n";
+#include "ns_sdk_shaders.generated.h"
 
 static void test_pass(MTLPixelFormat color, MTLPixelFormat depth) {
     memset(_state.v2_pass_colors, 0, sizeof(_state.v2_pass_colors));
@@ -29,7 +22,7 @@ int main(void) {
             return 0;
         }
         _state.shader_count = 1; // 0 is the null shader, as after device creation
-        u32 shader_id = mtl_v2_shader_graphics_create(test_vs, test_fs, "test_vs", "test_fs", "", 0);
+        u32 shader_id = mtl_v2_shader_graphics_create(sdk_ui_msl_vs, sdk_ui_msl_fs, "vs_ui_draw", "fs_ui_draw", "", 0);
         gpu_shader_mtl *shader = &_state.shaders[shader_id];
         assert(shader_id != 0 && shader->vertex_func && shader->fragment_func);
 

@@ -8,6 +8,7 @@ if [ -z "${NS_LINUX_HOST:-}" ]; then
 fi
 
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+make -C "$root" sdk-shaders
 host=$NS_LINUX_HOST
 remote="${NS_LINUX_REMOTE:-.ns/src}"
 

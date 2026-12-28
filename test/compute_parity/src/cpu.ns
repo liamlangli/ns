@@ -4,7 +4,7 @@ use shader
 fn verify_host_packed_decode() {
     let half = packed_decode_input(MATMUL_F16)
     let brain = packed_decode_input(MATMUL_BF16)
-    let output = [f32](12)
+    let output = [f32](16)
     assert shader_host_buffer_u32(0, half)
     assert shader_host_buffer_u32(1, brain)
     assert shader_host_buffer(2, output)

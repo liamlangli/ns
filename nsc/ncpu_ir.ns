@@ -483,6 +483,17 @@ fn nir_is_struct_val(nty: i32) bool {
     return !nir_is_map(nty) && (nty & (NTY_ARR | NTY_REF | NTY_TASK)) == 0 && (nty & NTY_BASE_MASK) >= NTY_STRUCT_BASE
 }
 
+// A local with NTY_REF may be a plain value boxed for address-taking.
+// An inferred binding preserves genuine references but copies boxed values.
+lit NREF_INFER = 2
+lit NLOC_BOXED = 1 << 16
+
+fn nir_initializer_ref(decl_ty: i32) i32 {
+    if decl_ty == NTY_UNKNOWN { return NREF_INFER }
+    if nir_is_ref(decl_ty) { return 1 }
+    return 0
+}
+
 fn nir_is_struct_any(nty: i32) bool {
     return !nir_is_map(nty) && (nty & (NTY_ARR | NTY_TASK)) == 0 && (nty & NTY_BASE_MASK) >= NTY_STRUCT_BASE
 }

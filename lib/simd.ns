@@ -13,6 +13,16 @@ struct float2 {
     y: f32
 }
 
+// Two IEEE binary16 values in one storage word, x in the low half.
+// Shaders use the target's native pair conversions.
+fn pack_f16x2(value: float2) u32 {
+    return f32_to_f16_bits(value.x) | (f32_to_f16_bits(value.y) << 16u)
+}
+
+fn unpack_f16x2(word: u32) float2 {
+    return float2 { f16_bits_to_f32(word & 65535u), f16_bits_to_f32(word >> 16u) }
+}
+
 struct float3 {
     x: f32,
     y: f32,

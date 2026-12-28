@@ -15,6 +15,12 @@
 - Keep the interpreter language-only. Write reusable logic in `.ns` modules
   and expose platform services through dynamically loaded libraries. Keep
   `lib/<module>.ns` declarations consistent with the native FFI ABI.
+- Write all graphics and compute shaders as typed Nanoscript functions.
+  Generate target code through `ns_shader` in every project, sample and SDK
+  component, including native and browser renderers. Never embed, concatenate,
+  load or maintain handwritten WGSL, MSL, GLSL, HLSL or other backend shader
+  source. Extend the shared shader API and transpiler when a feature is
+  missing. Regenerate outputs from `.ns` and verify each affected backend.
 - Keep the AST interpreter (`src/ns_vm_*.c`) permanently and never propose
   removing it. It is the author's first hand-written interpreter, kept for
   its commemorative value regardless of performance or newer runtimes.

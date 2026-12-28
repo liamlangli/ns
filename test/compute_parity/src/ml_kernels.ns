@@ -1,4 +1,5 @@
 use shader
+use simd
 use std
 
 // Root words: rows, columns, input row stride, output row stride. Strides
@@ -134,6 +135,17 @@ fn tiled_matmul(format: i32) void {
 
 fn cs_packed_decode() void {
     let index = shader_global_id_x()
+    if shader_global_id_y() != 0 { return }
+    if index == 0 {
+        let lo = shader_buffer_bf16(1, 0)
+        let hi = shader_buffer_bf16(1, 1)
+        let packed = pack_f16x2(float2 { lo, hi })
+        let pair = unpack_f16x2(packed)
+        shader_buffer_store_f32(2, 12, (packed & 65535u) as f32)
+        shader_buffer_store_f32(2, 13, (packed >> 16u) as f32)
+        shader_buffer_store_f32(2, 14, pair.x)
+        shader_buffer_store_f32(2, 15, pair.y)
+    }
     if index < 6 {
         shader_buffer_store_f32(2, index, shader_buffer_f16(0, index))
         shader_buffer_store_f32(2, index + 6, shader_buffer_bf16(1, index))
@@ -156,7 +168,7 @@ struct shader_fp4_pair {
 
 fn shader_fp4_step(x: f32) shader_fp4_pair {
     let q = x as fp4
-    return shader_fp4_pair { q: q, code: fp4_bits(q) }
+    return shader_fp4_pair { q, fp4_bits(q) }
 }
 
 fn shader_fp4_widen(q: fp4) f32 {

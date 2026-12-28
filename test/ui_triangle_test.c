@@ -749,25 +749,26 @@ static void test_nsfont_builtin_assets(void) {
     free(r);
 }
 
-static void test_hlsl_ui_shader_and_quad_origin(void) {
-    assert(strstr(ui_shader_hlsl_src, "ByteAddressBuffer ns_storage_buffer_0 : register(t19);") != NULL);
-    assert(strstr(ui_shader_hlsl_src, "RWByteAddressBuffer") == NULL);
-    assert(strstr(ui_shader_hlsl_src, "register(u3)") == NULL);
-    assert(strstr(ui_shader_hlsl_src, "uint vertex_id = raw_vertex_id + quad_origin;") != NULL);
-
-    // Ensure projection_offset reads are guarded by vertex_scale.z > 0.5 so
-    // Root SRV draws on small retained batches never read out of bounds.
-    const char *proj_if = strstr(ui_shader_hlsl_src, "if (proj > 0u) {");
-    assert(proj_if != NULL);
-    const char *proj_guard = strstr(proj_if, "if (vertex_scale.z > 0.5)");
-    const char *proj_load = strstr(proj_if, "ui_word(p)");
-    assert(proj_guard != NULL && proj_load != NULL && proj_guard < proj_load);
-
-    const char *clip_if = strstr(ui_shader_hlsl_src, "if (proj > 0u && proj < 9u) {");
-    assert(clip_if != NULL);
-    const char *clip_guard = strstr(clip_if, "if (vertex_scale.z > 0.5)");
-    const char *clip_load = strstr(clip_if, "ui_word(p)");
-    assert(clip_guard != NULL && clip_load != NULL && clip_guard < clip_load);
+static void test_ui_shader_bindings_and_quad_origin(void) {
+    // A retained slab may be too small to contain a projection. Both
+    // stages must return the inline root column before loading storage.
+    const char *stages[] = {sdk_ui_hlsl_vs, sdk_ui_hlsl_fs};
+    for (size_t i = 0; i < 2; ++i) {
+        const char *source = stages[i];
+        assert(strstr(source, "ByteAddressBuffer ns_storage_buffer_0 : register(t19);"));
+        assert(!strstr(source, "RWByteAddressBuffer"));
+        const char *projection = strstr(source, "float4 ui_projection(");
+        assert(projection);
+        const char *guard = strstr(projection, "if (ns_root_f32(30) > 0.5)");
+        const char *root = strstr(projection, "return ui_root_quad(");
+        const char *storage = strstr(projection, "return ui_quad(");
+        assert(guard && root && storage && guard < root && root < storage);
+    }
+    assert(strstr(sdk_ui_hlsl_vs, "asuint(ns_root_f32(7))"));
+    assert(strstr(sdk_ui_hlsl_fs, "nointerpolation uint meta"));
+    assert(strstr(sdk_ui_glsl_vs, "flat out uint ns_out_meta"));
+    assert(strstr(sdk_ui_glsl_fs, "flat in uint ns_in_meta"));
+    assert(strstr(sdk_ui_msl_fs, "uint meta [[flat]]"));
 
     // Verify ui_encode_draws stamps root.quad_origin == vertex_offset for both
     // immediate draws with non-zero vertex_offset and retained draws.
@@ -796,21 +797,17 @@ static void test_hlsl_ui_shader_and_quad_origin(void) {
     assert(gpu_read(r->storage + f.root_offset + 1u * GPU_V2_ALLOC_ALIGN, &root1, sizeof(root1)));
     assert(root0.quad_origin == 0u);
     assert(root1.quad_origin == 6u);
+    assert(root0.rgba_texture == 100.0f && root1.rgba_texture == 101.0f);
+    assert(root0.font_texture == root0.rgba_texture && root1.font_texture == root1.rgba_texture);
+    assert(root1.screen_width == 200.0f && root1.screen_height == 100.0f);
     ui_renderer_destroy(r);
     gpu_commit();
 }
 
 static void test_rrect_sdf_primitives(void) {
-    // All three shader backends must handle UI_KIND_RRECT_SDF (kind == 3u),
-    // and HLSL must use two-argument float2 constructors.
-    assert(strstr(ui_shader_src, "if (kind == 3u)") != NULL);
-    assert(strstr(ui_shader_glsl_fs_body, "if (kind == 3u)") != NULL);
-    const char *hlsl_k3 = strstr(ui_shader_hlsl_src, "if (kind == 3u)");
-    assert(hlsl_k3 != NULL);
-    assert(strstr(hlsl_k3, "float2(0.0, 0.0)") != NULL);
-    assert(strstr(hlsl_k3, "float2(rad, rad)") != NULL);
-    assert(strstr(hlsl_k3, "float2(0.0)") == NULL);
-    assert(strstr(hlsl_k3, "float2(rad)") == NULL);
+    assert(strstr(sdk_ui_msl_fs, "ui_rounded_opacity("));
+    assert(strstr(sdk_ui_glsl_fs, "ui_rounded_opacity("));
+    assert(strstr(sdk_ui_hlsl_fs, "ui_rounded_opacity("));
 
     ui_renderer *r = calloc(1, sizeof(*r));
     assert(r);
@@ -909,7 +906,7 @@ static void test_rrect_sdf_primitives(void) {
 
 int main(void) {
     test_rrect_sdf_primitives();
-    test_hlsl_ui_shader_and_quad_origin();
+    test_ui_shader_bindings_and_quad_origin();
     test_nsfont_builtin_assets();
     test_world_scopes();
     test_preview();

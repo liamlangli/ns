@@ -1,0 +1,233 @@
+use shader
+
+// ui_gpu_root in lib/src/ui.c occupies one 256-byte block. Slots 0 and 1
+// hold the font pack and the RGBA atlas. Slots 4..7 carry raw integer words.
+lit UI_VERTEX_WORDS = 10
+lit UI_PROJECTION_WORDS = 20
+lit UI_PANEL = 9
+lit UI_WORLD = 4096u
+lit UI_KIND_GLYPH = 1u
+lit UI_KIND_ARC = 2u
+lit UI_KIND_ROUNDED = 3u
+lit UI_KIND_SOLID = 4u
+lit UI_KIND_COVERAGE = 5u
+
+struct draw_vertex {
+    position: float4,
+    pixel: float2,
+    uv: float2,
+    col: float4,
+    params: float4,
+    meta: u32
+}
+
+fn ui_root_quad(base: i32) float4 {
+    return float4 {
+        shader_root_f32(base), shader_root_f32(base + 1),
+        shader_root_f32(base + 2), shader_root_f32(base + 3)
+    }
+}
+
+fn ui_pixel(base: i32) float2 {
+    let scale = float2 { shader_root_f32(28), shader_root_f32(29) }
+    let offset = float2 { shader_root_f32(2), shader_root_f32(3) }
+    return ui_pair(base) * scale + offset
+}
+
+// A retained batch binds its own vertex slab. Its projection and clip must
+// come from the root, without reading past the end of that slab.
+fn ui_projection(index: i32, column: i32) float4 {
+    if shader_root_f32(30) > 0.5 { return ui_root_quad(44 + column * 4) }
+    let start = (f32_bits(shader_root_f32(5)) as i32) / 4
+    return ui_quad(start + (index - 1) * UI_PROJECTION_WORDS + column * 4)
+}
+
+fn ui_hud_position(ndc: float2) float4 {
+    let center = ui_root_quad(8)
+    let right = ui_root_quad(12)
+    let up = ui_root_quad(16)
+    let proj = ui_root_quad(20)
+    let view = center + right * (ndc.x * right.w) + up * (ndc.y * up.w)
+    let z = max(view.z, 0.001)
+    let clip_x = view.x * proj.x - z * proj.z
+    let clip_y = view.y * proj.y - z * proj.w
+    let depth = clamp(shader_root_f32(25) / z - shader_root_f32(24), 0.0, 1.0)
+    return float4 { clip_x, clip_y, depth * z, z }
+}
+
+fn ui_plane_index(meta: u32) i32 {
+    return ((meta >> 8u) & 15u) as i32
+}
+
+fn ui_position(pixel: float2, meta: u32) float4 {
+    let x = pixel.x / shader_root_f32(26) * 2.0 - 1.0
+    let y = 1.0 - pixel.y / shader_root_f32(27) * 2.0
+    if shader_root_f32(11) > 0.5 { return ui_hud_position(float2 { x, y }) }
+    let plane = ui_plane_index(meta)
+    if plane == 0 { return float4 { x, y, 1.0, 1.0 } }
+    // Only three columns contribute to a clip position with z == 0.
+    let pos = ui_projection(plane, 0) * x + ui_projection(plane, 1) * y + ui_projection(plane, 3)
+    if plane != UI_PANEL && (meta & UI_WORLD) == 0u { pos.z = pos.w }
+    return pos
+}
+
+// Widen a subpixel axis to one framebuffer pixel and keep its lost area
+// in alpha. Unfiltered axes have no padding and retain their hard edges.
+fn ui_axis(p: f32, lo: f32, hi: f32, unit: f32, filtered: bool) float4 {
+    let center = (lo + hi) * 0.5
+    let size = hi - lo
+    let width = max(size, unit)
+    let side = -1.0
+    if p > center { side = 1.0 }
+    if filtered || size < unit {
+        let extent = width * 0.5
+        return float4 { center + side * (extent + unit), center - extent, center + extent, size / width }
+    }
+    return float4 { p, -1e30, 1e30, 1.0 }
+}
+
+fn vs_ui_draw() draw_vertex {
+    // All backends draw from vertex zero. The root supplies the vertex offset
+    // even when a retained batch starts at a non-quad-aligned vertex.
+    let origin = f32_bits(shader_root_f32(7)) as i32
+    let id = shader_vertex_id()
+    let base = (origin + id) * UI_VERTEX_WORDS
+    let pixel = ui_pixel(base)
+    let uv = ui_pair(base + 2)
+    let params = ui_quad(base + 5)
+    let meta = shader_buffer_i32(0, base + 9) as u32
+    if shader_root_f32(30) > 0.5 {
+        let batch = f32_bits(shader_root_f32(6))
+        meta = (batch & 0xffffff0fu) | (meta & 240u)
+        if params.w <= 0.0 { params.w = -1.0 }
+    }
+    if (meta & 15u) == UI_KIND_COVERAGE {
+        let q = (origin + id / 6 * 6) * UI_VERTEX_WORDS
+        let lo = ui_pixel(q)
+        let hi = ui_pixel(q + 2 * UI_VERTEX_WORDS)
+        let unit = 1.0 / max(shader_root_f32(31), 0.001)
+        let filtered = params.x > 0.5
+        let ax = ui_axis(pixel.x, lo.x, hi.x, unit, filtered)
+        let ay = ui_axis(pixel.y, lo.y, hi.y, unit, filtered)
+        pixel = float2 { ax.x, ay.x }
+        uv = float2 { ax.z, ay.z }
+        params.x = ax.y
+        params.y = ay.y
+        params.z = ax.w * ay.w
+        if filtered {
+            // Compensate rows that are less than two pixels tall.
+            params.z = params.z * (1.0 + clamp((2.0 - (hi.y - lo.y) / unit) / 1.5, 0.0, 1.0))
+        }
+    }
+    let pos = ui_position(pixel, meta)
+    return draw_vertex { pos, pixel, uv, ui_rgba(base + 4), params, meta }
+}
+
+fn ui_clipped(v: draw_vertex) bool {
+    let plane = ui_plane_index(v.meta)
+    if plane > 0 && plane < UI_PANEL {
+        let frag = float2 { v.position.x, v.position.y }
+        if ui_outside(frag, ui_projection(plane, 4)) { return true }
+    }
+    if v.params.w < -0.5 { return ui_outside(v.pixel, ui_root_quad(32)) }
+    let clip = (max(v.params.w, 0.0) + 0.5) as i32
+    if clip == 0 { return false }
+    let base = (f32_bits(shader_root_f32(4)) as i32) / 4
+    return ui_outside(v.pixel, ui_quad(base + (clip - 1) * 4))
+}
+
+fn ui_arc_distance(uv: float2, params: float4) f32 {
+    let radius = max(abs(params.x), 0.0001)
+    let width = max(params.y, 0.0)
+    let span = radius * clamp(params.z, 0.0, 3.14159265)
+    let angle = atan2(uv.y, uv.x) as f32
+    let corner = min(width * 0.44, span * 0.48)
+    let x = abs(angle * radius) - max(span - corner, 0.0)
+    let y = abs(length(uv) - radius) - max(width - corner, 0.0)
+    return ui_box_distance(float2 { x, y }, corner)
+}
+
+fn ui_normal(q: float2, uv: float2) float2 {
+    let n = float2 { 0.0, 1.0 }
+    if q.x > 0.0 && q.y > 0.0 {
+        n = q / max(length(q), 0.000001)
+    } else if q.x > q.y {
+        n = float2 { 1.0, 0.0 }
+    }
+    if uv.x < 0.0 { n.x = -n.x }
+    if uv.y < 0.0 { n.y = -n.y }
+    return n
+}
+
+fn ui_rounded_opacity(v: draw_vertex, dx: float2, dy: float2) f32 {
+    let w = max(v.params.x, 0.0)
+    let h = max(v.params.y, 0.0)
+    let radius = clamp(v.params.z, 0.0, min(w, h))
+    let q = float2 { abs(v.uv.x) - (w - radius), abs(v.uv.y) - (h - radius) }
+    let n = ui_normal(q, v.uv)
+    let step_px = length(float2 { dot(n, dx), dot(n, dy) })
+    if step_px < 0.000001 { step_px = 1.0 / max(shader_root_f32(31), 0.001) }
+    let d = ui_box_distance(q, radius) / step_px
+    let stroke = v.meta >> 13u
+    if stroke == 0u { return clamp(0.5 - d, 0.0, 1.0) }
+    let thickness = (stroke as f32) / 256.0 / step_px
+    return clamp(min(d + 0.5, 0.0) - max(d - 0.5, -thickness), 0.0, 1.0)
+}
+
+fn ui_glyph_opacity(v: draw_vertex, dx: float2, dy: float2) f32 {
+    let base = 36
+    if ((v.meta >> 4u) & 15u) == 1u { base = 40 }
+    let face = ui_root_quad(base)
+    let extent = float2 { face.z, face.w }
+    let uv = float2 { face.x, face.y } + v.uv * extent
+    let sample_color = shader_sample_texture_grad(uv, dx * extent, dy * extent)
+    let size = shader_texture_size() * extent
+    let range = max(v.params.x, 0.5)
+    let x = range / size.x / max(abs(dx.x) + abs(dy.x), 0.000001)
+    let y = range / size.y / max(abs(dx.y) + abs(dy.y), 0.000001)
+    let px_range = max(0.5 * (x + y), 1.0)
+    let value = (ui_median(sample_color) - 0.5) * px_range + v.params.y
+    return clamp(value / max(v.params.z, 1.0) + 0.5, 0.0, 1.0)
+}
+
+fn ui_coverage(p: f32, width: f32, lo: f32, hi: f32) f32 {
+    let left = max(p - 0.5 * width, lo)
+    let right = min(p + 0.5 * width, hi)
+    return clamp((right - left) / width, 0.0, 1.0)
+}
+
+fn fs_ui_draw(v: draw_vertex) float4 {
+    // Adjacent fragments in a quad can have different primitive kinds.
+    // All derivatives must be computed before branching or discarding.
+    let dx = float2 { ddx(v.uv.x), ddx(v.uv.y) }
+    let dy = float2 { ddy(v.uv.x), ddy(v.uv.y) }
+    let arc = ui_arc_distance(v.uv, v.params)
+    let aa = max(abs(ddx(arc)) + abs(ddy(arc)), 0.35)
+    let fw_x = max(abs(ddx(v.pixel.x)) + abs(ddy(v.pixel.x)), 0.000001)
+    let fw_y = max(abs(ddx(v.pixel.y)) + abs(ddy(v.pixel.y)), 0.000001)
+    if ui_clipped(v) { shader_discard() }
+
+    let kind = v.meta & 15u
+    let color = v.col
+    let opacity = 1.0
+    if kind == UI_KIND_COVERAGE {
+        let x = ui_coverage(v.pixel.x, fw_x, v.params.x, v.uv.x)
+        let y = ui_coverage(v.pixel.y, fw_y, v.params.y, v.uv.y)
+        opacity = min(v.params.z * x * y, 1.0)
+    } else if kind == UI_KIND_ARC {
+        opacity = 1.0 - ui_smooth(-aa, aa, arc)
+        if v.params.x < 0.0 {
+            opacity = 0.0
+            if arc <= 0.0 { opacity = 1.0 }
+        }
+    } else if kind == UI_KIND_ROUNDED {
+        opacity = ui_rounded_opacity(v, dx, dy)
+    } else if kind == UI_KIND_GLYPH {
+        opacity = ui_glyph_opacity(v, dx, dy)
+    } else if kind != UI_KIND_SOLID {
+        color = shader_sample_mask_grad(v.uv, dx, dy) * color
+    }
+    color.w = color.w * opacity
+    if (v.meta & UI_WORLD) != 0u && color.w < 0.0039215686 { shader_discard() }
+    return color
+}

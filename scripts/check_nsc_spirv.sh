@@ -24,10 +24,8 @@ for dir in "$@"; do
             fs_*|ps_*) stage=frag ;;
             *) echo "Unknown stage for $file" >&2; exit 1 ;;
         esac
-        # Validation needs SPIR-V, without expensive HLSL inlining of
-        # the compiler's own compute kernels.
         case "$name" in
-            *.hlsl) "$glslang" -V -S "$stage" -D -Od -e "${name%.*}" "$file" -o "$tmp/module.spv" ;;
+            *.hlsl) "$glslang" -V -S "$stage" -D -e "${name%.*}" "$file" -o "$tmp/module.spv" ;;
             *) "$glslang" -V -S "$stage" "$file" -o "$tmp/module.spv" ;;
         esac
         "$validator" "$tmp/module.spv"

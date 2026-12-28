@@ -122,9 +122,11 @@ or rotation released under 5 degrees snaps back to level or upright.
   - **Ignore** opens a multiline editor for the opened project's
     `bin/ns_lens/ignore`. **Save** or Cmd/Ctrl+S writes the file and refreshes
     the map immediately; Escape closes the editor. Save other edited files
-    before applying rules. On macOS/Linux, each nonempty line is a POSIX
-    extended regular expression matched against the project-relative path
-    (with `/` separators); matching a directory excludes all its children.
+    before applying rules. Each nonempty line is an extended regular
+    expression matched against the project-relative path with `/` separators.
+    Matching a directory excludes all its children. macOS and Linux use
+    POSIX ERE. Windows supports anchors, grouping, alternatives, repetitions,
+    ranges and ASCII named classes without requiring a separate runtime.
     For example, `(^|/)node_modules(/|$)` excludes dependency folders and
     `_test[.]ns$` excludes test sources. Lines starting with `#` are comments;
     invalid expressions are logged and skipped. These rules add to `.gitignore`
@@ -185,7 +187,8 @@ or rotation released under 5 degrees snaps back to level or upright.
     starts a new shell, and closing the panel keeps the running shell alive so
     a build continues while the panel is hidden. Reopen it from **View**. The
     panel's size is sent to the shell, so terminal-aware programs reflow.
-    Windows hosts have no terminal backend and report that in the panel.
+    On Windows, Lens runs `%COMSPEC%` through ConPTY. The panel reports when
+    the host lacks pseudoconsole support.
 - **history** is a read-only view of the commits that touched the opened
   folder (`git log -- .`), newest first, in a floating list at the left: each
   commit is one line with its short hash, message, author and commit time; a
@@ -456,9 +459,9 @@ The instruction pane follows the actual runtime selected by `ns run`:
 
 A foreign-machine exec target falls back to eval, just as an ordinary run
 does. Browser targets report that breakpoints are unsupported. Local debugging
-uses a direct child-process launcher; it is unavailable on iOS and current
-Windows builds. This is a cooperative source debugger. Restart the session
-after changing source.
+uses a direct child-process launcher on macOS, Linux and Windows. It is
+unavailable on iOS and visionOS. This is a cooperative source debugger.
+Restart the session after changing source.
 
 Debug mode has three independent floating panels: source and run controls,
 **Instructions**, and **Registers & Stack**. Drag each panel by its title bar

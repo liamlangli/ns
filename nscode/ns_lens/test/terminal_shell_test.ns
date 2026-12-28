@@ -92,12 +92,14 @@ fn main() {
         return
     }
     // The command never spells the marker itself, so the echo cannot satisfy
-    // the search; only printf's output does.
-    os_pty_write(handle, "printf 'NS_PTY_%s' OK\r")
+    // the search. cmd removes the escape before O when it runs echo.
+    let command = "printf 'NS_PTY_%s' OK\r"
+    if os_platform() == OS_PLATFORM_WINDOWS { command = "echo NS_PTY_^OK\r" }
+    assert os_pty_write(handle, command) == command.len
     let output = read_until(handle, startup, "NS_PTY_OK", 4.0)
     if find_text(output, "NS_PTY_OK") < 0 {
         // A shell that was still initializing may have flushed the first line.
-        os_pty_write(handle, "printf 'NS_PTY_%s' OK\r")
+        assert os_pty_write(handle, command) == command.len
         let retry = read_until(handle, output, "NS_PTY_OK", 4.0)
         output = retry
     }

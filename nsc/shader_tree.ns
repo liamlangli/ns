@@ -3,11 +3,26 @@
 use std
 use lexer
 use parser
+use checker
+use block_ir
+use block_index
 use shader_ir
 use shader_index
 use shader_bundle
 use shader_cpu
 use shader_gpu
+
+// Pairwise joins keep the total copied bytes bounded when many SDK
+// definitions or embedded shader expressions are removed.
+fn sl_join(parts: [str], count: i32) str {
+    let n = count
+    loop n > 1 {
+        for i in 0 to n / 2 { parts[i] = parts[2 * i] + parts[2 * i + 1] }
+        if n % 2 != 0 { parts[n / 2] = parts[n - 1] }
+        n = (n + 1) / 2
+    }
+    return parts[0]
+}
 
 struct sh_tree {
     src: str,
@@ -85,6 +100,120 @@ fn sh_order_fields(sm: shader_module, tree: sh_tree, id: i32) void {
     tree.nodes[id].d = 1
 }
 
+// Lower packed operations to typed NS before emitting portable source. Keep
+// the value of an fp4 scalar as an exactly representable, rounded f32. Its
+// sign bit matters for -0. Midpoint comparisons match include/ns_fp4.h.
+lit SH_FP4_DECODE = "
+fn fp4_from_bits(code: u32) f32 {
+    let units = (0xc8643210u >> ((code & 7u) * 4u)) & 15u
+    let magnitude = (units as f32) * 0.5
+    return f32_from_bits(f32_bits(magnitude) | ((code & 8u) << 28u))
+}
+"
+lit SH_FP4_ENCODE = "
+fn fp4_bits(value: f32) u32 {
+    let bits = f32_bits(value)
+    let m = bits & 0x7fffffffu
+    if m > 0x7f800000u { return 7u }
+    let code = (bits >> 28u) & 8u
+    if m > 0x3e800000u { code = code + 1u }
+    if m >= 0x3f400000u { code = code + 1u }
+    if m > 0x3fa00000u { code = code + 1u }
+    if m >= 0x3fe00000u { code = code + 1u }
+    if m > 0x40200000u { code = code + 1u }
+    if m >= 0x40600000u { code = code + 1u }
+    if m > 0x40a00000u { code = code + 1u }
+    return code
+}
+"
+
+fn sh_storage_slot(constants: [i32], src: str, t: tok) i32 {
+    let name = tok_text(src, t)
+    if t.kind == TK_INT { return tc_parse_int(name) as i32 }
+    if t.kind != TK_IDENT { return -1 }
+    let ci = scpu_find_const_idx(constants, bir_key_str(name))
+    if ci < 0 { return -1 }
+    return constants[BIR_CONST_HDR + ci * BIR_CONST_STRIDE + 1]
+}
+
+// One function per used format and slot evaluates the index only once.
+// The generated NS uses the same storage path as ordinary i32 loads.
+fn sh_packed_source(src: str, toks: [tok], nt: i32, constants: [i32], r: [i32]) str {
+    let halves = 0
+    let bfloats = 0
+    let nibbles = 0
+    let scalar = false
+    for i in 0 to nt {
+        if toks[i].kind != TK_IDENT && toks[i].kind != TK_TYPE { continue }
+        let name = tok_text(src, toks[i])
+        if name == "fp4" || name == "fp4_bits" || name == "fp4_from_bits" { scalar = true }
+        if name != "shader_buffer_f16" && name != "shader_buffer_bf16" && name != "shader_buffer_fp4" { continue }
+        let p = i + 2
+        loop p < nt && toks[p].kind == TK_EOL { p = p + 1 }
+        if p >= nt { continue }
+        let slot = sh_storage_slot(constants, src, toks[p])
+        if slot < 0 || slot >= 31 { continue }
+        if name == "shader_buffer_f16" { halves = halves | (1 << slot) }
+        if name == "shader_buffer_bf16" { bfloats = bfloats | (1 << slot) }
+        if name == "shader_buffer_fp4" { nibbles = nibbles | (1 << slot) }
+    }
+    let out = ""
+    if scalar || nibbles != 0 { out = SH_FP4_DECODE }
+    if scalar { out = out + SH_FP4_ENCODE }
+    if halves != 0 { r[SH_ANA_USE] = r[SH_ANA_USE] | SH_USE_F16_PAIR | SH_USE_HALF_LOAD }
+    for i in 0 to 31 {
+        let bit = 1 << i
+        if ((halves | bfloats | nibbles) & bit) == 0 { continue }
+        let load = `shader_buffer_i32({i}, index / `
+        if (halves & bit) != 0 {
+            // Preserve binary16 subnormals on hardware that flushes them.
+            out = out + `fn ns_f16_{i}(index: i32) f32 ` + "{\n    let word = " + load + "2) as u32
+    let lane = index & 1
+    let bits = word >> (lane * 16)
+    if (bits & 31744u) == 0u {
+        let mag = ((bits & 1023u) as f32) * 0.000000059604644775390625
+        return f32_from_bits(f32_bits(mag) | ((bits & 32768u) << 16u))
+    }
+    let pair = unpack_f16x2(word)
+    return pair[lane]
+}
+"
+        }
+        if (bfloats & bit) != 0 {
+            out = out + `fn ns_bf16_{i}(index: i32) f32 ` + "{\n    let word = " + load +
+                "2) as u32\n    return f32_from_bits((word >> ((index & 1) * 16)) << 16u)\n}\n"
+        }
+        if (nibbles & bit) != 0 {
+            out = out + `fn ns_fp4_{i}(index: i32) f32 ` + "{\n    let word = " + load +
+                "8) as u32\n    return fp4_from_bits(word >> ((index & 7) * 4))\n}\n"
+        }
+    }
+    return out
+}
+
+fn sh_packed_name(name: str, slot: str) str {
+    if name == "shader_buffer_f16" { return "ns_f16_" + slot }
+    if name == "shader_buffer_bf16" { return "ns_bf16_" + slot }
+    if name == "shader_buffer_fp4" { return "ns_fp4_" + slot }
+    return ""
+}
+
+// A module-scope constant cannot call a user function in WGSL or GLSL.
+fn sh_fp4_literal(t: sh_tree, id: i32) str {
+    let nd = t.nodes[id]
+    let neg = nd.kind == NK_UNARY && tok_text(t.src, t.toks[nd.tok]) == "-"
+    if neg { nd = t.nodes[nd.a] }
+    if nd.kind != NK_FLOAT && nd.kind != NK_INT { return "" }
+    let text = tok_text(t.src, t.toks[nd.tok])
+    let v = 0.0
+    if nd.kind == NK_INT { v = tc_parse_int(text) as f32 } else { v = tc_parse_float(text) as f32 }
+    if neg { v = -v }
+    let code = fp4_bits(v as fp4) as i32
+    let values = ["0.0", "0.5", "1.0", "1.5", "2.0", "3.0", "4.0", "6.0"]
+    if code >= 8 { return "-" + values[code - 8] }
+    return values[code]
+}
+
 fn sh_live_tree(sm: shader_module, root: i32, ana: [i32]) sh_tree {
     let n = sm.fn_count + 1
     let chain = [i32](n)
@@ -98,6 +227,11 @@ fn sh_live_tree(sm: shader_module, root: i32, ana: [i32]) sh_tree {
     let src = sh_live_source(sm, chain, count)
     let toks = [tok](src.len + 64)
     let nt = tokenize(src, toks, toks.len)
+    if (r[SH_ANA_USE] & SH_USE_PACKED) != 0 {
+        src = sh_packed_source(src, toks, nt, sm.const_table, r) + src
+        toks = [tok](src.len + 64)
+        nt = tokenize(src, toks, toks.len)
+    }
     let roots = [i32](nt + 1)
     let nodes = [node](nt + 128)
     let cursor = parse_cursor { 0, 0, nt, nt + 1, toks.len, nodes.len, 0, "", 0 }

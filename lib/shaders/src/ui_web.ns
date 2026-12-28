@@ -1,0 +1,104 @@
+use shader
+
+// NSWebGPUUI.item packs six groups of four words per instance.
+// Box, clip, shape, UV, RGBA8 colors, then kind/thickness/feather/padding.
+lit UI_ITEM_WORDS = 24
+
+struct web_ui_vertex {
+    position: float4,
+    point: float2,
+    color: float4,
+    base: i32,
+    uv: float2
+}
+
+fn ui_web_corner(id: i32) float2 {
+    let u = 0.0
+    let v = 0.0
+    if id == 1 || id == 2 || id == 4 { u = 1.0 }
+    if id == 2 || id >= 4 { v = 1.0 }
+    return float2 { u, v }
+}
+
+fn vs_ui_web() web_ui_vertex {
+    let base = shader_instance_id() * UI_ITEM_WORDS
+    let id = shader_vertex_id()
+    let unit = ui_web_corner(id)
+    let pad = shader_buffer_f32(0, base + 23)
+    let inset = float2 { pad, pad }
+    let point = ui_pair(base) - inset + unit * (ui_pair(base + 2) + inset * 2.0)
+    let color = ui_rgba(base + 16)
+    if shader_buffer_f32(0, base + 20) == 5.0 {
+        // Repeating the last vertex degenerates the second triangle.
+        let corner = min(id, 2)
+        point = ui_pair(base + corner * 2)
+        if corner == 2 { point = ui_pair(base + 8) }
+        color = ui_rgba(base + 16 + corner)
+    }
+    let u = point.x / shader_root_f32(0)
+    let v = point.y / shader_root_f32(1)
+    let pos = float4 { u * 2.0 - 1.0, 1.0 - v * 2.0, 0.0, 1.0 }
+    let uv = ui_pair(base + 12) + unit * ui_pair(base + 14)
+    return web_ui_vertex { pos, point, color, base, uv }
+}
+
+fn ui_web_rect(base: i32, point: float2) f32 {
+    let size = ui_pair(base + 2) * 0.5
+    let p = point - ui_pair(base) - size
+    let corner = 0
+    if p.x > 0.0 { corner = 1 }
+    if p.y > 0.0 { corner = 3 - corner }
+    let r = min(shader_buffer_f32(0, base + 8 + corner), min(size.x, size.y))
+    return ui_box_distance(float2 { abs(p.x) - size.x + r, abs(p.y) - size.y + r }, r)
+}
+
+fn ui_web_line(base: i32, point: float2) f32 {
+    let start = ui_pair(base + 8)
+    let segment = ui_pair(base + 10) - start
+    let rel = point - start
+    let t = clamp(dot(rel, segment) / max(dot(segment, segment), 0.0001), 0.0, 1.0)
+    return length(rel - segment * t)
+}
+
+fn ui_web_coverage(base: i32, point: float2, kind: f32) f32 {
+    let width = shader_buffer_f32(0, base + 21) * 0.5
+    let feather = shader_buffer_f32(0, base + 22) * 0.5
+    let aa = max(feather, 0.5 / shader_root_f32(2))
+    let d = 0.0
+    if kind == 3.0 {
+        d = ui_web_line(base, point) - width
+    } else {
+        d = ui_web_rect(base, point)
+        if kind == 2.0 { d = abs(d) - width }
+    }
+    return 1.0 - ui_smooth(-aa, aa, d)
+}
+
+fn ui_web_glyph(base: i32, uv: float2) f32 {
+    let span = ui_pair(base + 14)
+    let texels = float2 { abs(span.x), abs(span.y) } * shader_texture_size()
+    let ratio = texels / (ui_pair(base + 2) * shader_root_f32(2))
+    let aa = clamp(max(ratio.x, ratio.y) * 0.125, 0.015, 0.25)
+    let sd = ui_median(shader_sample_texture_lod(uv, 0.0))
+    return ui_smooth(0.5 - aa, 0.5 + aa, sd)
+}
+
+fn fs_ui_web(pixel: web_ui_vertex) float4 {
+    let base = pixel.base
+    if ui_outside(pixel.point, ui_quad(base + 4)) { shader_discard() }
+    let kind = shader_buffer_f32(0, base + 20)
+    let color = pixel.color
+    if kind == 1.0 || kind == 2.0 || kind == 3.0 {
+        color.w = color.w * ui_web_coverage(base, pixel.point, kind)
+    } else if kind == 4.0 {
+        color = color * shader_sample_texture_lod(pixel.uv, 0.0)
+    } else if kind == 6.0 {
+        color.w = color.w * ui_web_glyph(base, pixel.uv)
+    } else if kind == 7.0 {
+        let s = (pixel.point - ui_pair(base)) / ui_pair(base + 2)
+        let t = s.x
+        if shader_buffer_f32(0, base + 21) != 0.0 { t = s.y }
+        color = ui_rgba(base + 16) * (1.0 - t) + ui_rgba(base + 17) * t
+    }
+    return float4 { color.x * color.w, color.y * color.w, color.z * color.w, color.w }
+}

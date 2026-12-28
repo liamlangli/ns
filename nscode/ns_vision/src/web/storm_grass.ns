@@ -15,14 +15,13 @@ lit STORM_TIER_DESKTOP = 0
 lit STORM_TIER_XR = 1
 lit STORM_TIER_MOBILE = 2
 
-// Eight cells divide every LOD tile evenly (48 / 8 = 6). One 8x8 patch maps 1:1
-// to a single @workgroup_size(64, 1, 1) compute workgroup with zero div/mod.
+// One 8x8 compute workgroup owns the 64 cells of a patch.
 lit STORM_PATCH_SIDE = 8
 lit STORM_PATCH_CELLS = STORM_PATCH_SIDE * STORM_PATCH_SIDE
 lit STORM_SEED_WORDS = 8
 lit STORM_MOTION_WORDS = 9
 lit STORM_MAX_PATCHES = 8192
-lit STORM_DISPATCH_WIDTH = 64
+lit STORM_DISPATCH_WIDTH = STORM_PATCH_CELLS
 
 // Exponential radial polar terrain mesh (5,377 verts, 10,656 tris, 128 KB IBO).
 lit STORM_TERRAIN_RINGS = 56
@@ -498,13 +497,13 @@ fn storm_prepare_grass() u64 {
         g_root[66] = g_xr_head_pos_m.x
         g_root[67] = g_xr_head_pos_m.y
         g_root[68] = g_xr_head_pos_m.z
-        let res = storm_animate_visible(tiles, vis_patches, tier)
+        let res = storm_animate_visible(tiles, vis_patches)
         g_root[15] = 0.0
         root_camera()
         return res
     }
     g_root[15] = 0.0
-    return storm_animate_visible(tiles, vis_patches, tier)
+    return storm_animate_visible(tiles, vis_patches)
 }
 
 fn draw_storm_grass(weight: f32, data: u64, target_h: f32) {
@@ -515,15 +514,13 @@ fn draw_storm_grass(weight: f32, data: u64, target_h: f32) {
     let near_shader = g_storm_opaque_shader
     let far_shader = g_storm_far_opaque_shader
     if weight < 0.999 {
-        let nb = ensure_storm_blend_shader()
-        if nb != 0u { near_shader = nb }
+        near_shader = g_storm_grass_shader
         if g_storm_far_blend_shader != 0u { far_shader = g_storm_far_blend_shader }
     }
     if near_shader == 0u || far_shader == 0u { return }
     gpu_set_state(g_storm_grass_state)
     gpu_set_storage_at(0, data)
     gpu_set_storage_at(1, g_storm_seeds)
-    gpu_set_storage_at(2, g_storm_indices)
     g_root[2] = maxf(target_h, 256.0)
     g_root[5] = weight
     let active_shader: u32 = 0u
@@ -538,12 +535,7 @@ fn draw_storm_grass(weight: f32, data: u64, target_h: f32) {
         }
         let strip = lod
         if g_storm_recovery { strip = lod + STORM_BANDS }
-        let start = g_storm_tile_starts[lod] / 2 * STORM_PATCH_CELLS
-        g_root[4] = lod as f32
-        g_root[6] = start as f32
-        g_root[7] = (storm_strip_rows_for(strip, tier) - 1) as f32
-        gpu_set_root_data(g_root, ROOT_BYTES)
-        gpu_draw_indirect(g_storm_args + (lod * 20) as u64, 1, 20)
+        storm_draw_strip(lod, storm_strip_rows_for(strip, tier))
     }
 }
 
@@ -558,25 +550,6 @@ fn draw_storm_terrain(target_h: f32) {
     gpu_set_state(g_storm_grass_state)
     gpu_set_root_data(g_root, ROOT_BYTES)
     gpu_draw_indexed(g_storm_terrain_indices, GPU_INDEX_UINT32, STORM_TERRAIN_INDEX_COUNT, 1, 0)
-}
-
-struct storm_vertex {
-    position: float4,
-    pigment: float3,
-    normal: float3,
-    width_axis: float3,
-    tangent_axis: float3,
-    view_dir: float3,
-    fog_color: float3,
-    info: float4,
-    surface: float4,
-    cover: float4
-}
-
-fn storm_hidden_blade() storm_vertex {
-    let zero = float3 { 0.0, 0.0, 0.0 }
-    let z4 = float4 { 0.0, 0.0, 0.0, 0.0 }
-    return storm_vertex { float4 { 2.0, 2.0, 0.0, 1.0 }, zero, zero, zero, zero, zero, zero, z4, z4, z4 }
 }
 
 struct storm_clump {
@@ -925,40 +898,5 @@ fn storm_seed_blade(lod: i32, tier: i32, side_count: i32, tile: i32, cell: i32) 
         storm_seed_material(clump, traits, traits2, pos_traits),
         float4 { bend, stiffness, traits.w, traits.z },
         float4 { mixf(0.66, 0.92, traits2.y), (traits2.x - 0.5) * 0.38, traits2.w * 255.0, cover_weight }
-    }
-}
-
-// Transpilation anchor exporting shared placement, physics, lighting, fog, and
-// camera math into g_grass_base_source for the compute & dual-pipeline WGSL entries.
-fn vs_storm_grass() storm_vertex {
-    let lod = shader_root_f32(4) as i32
-    let tier = shader_root_f32(14) as i32
-    let s = storm_seed_blade(lod, tier, STORM_PATCH_SIDE, shader_root_f32(6) as i32, shader_instance_id() % STORM_PATCH_CELLS)
-    if s.root_width.w <= 0.0 { return storm_hidden_blade() }
-    let root = float3 { s.root_width.x, s.root_width.y, s.root_width.z }
-    let cam = view_camera_space(root, 1.0)
-    let t = shader_root_f32(35)
-    let p = storm_wind_space(root.x, root.z)
-    let wuv = storm_weather_uv(0, p, t)
-    let wind = storm_wind_from_noise(p.x, t, wuv.x * 0.0 + 0.5, 0.5, 0.5)
-    let sh = storm_shadow_from_noise(0.5, 0.5)
-    let rand = storm_blade_random { s.random_cover.x, s.random_cover.y, mixf(1.82, 2.24, s.random_cover.z / 255.0) }
-    let ctrl = storm_blade_control_points(s.slope_height.w, s.flex.x, float2 { s.facing_dry.x, s.facing_dry.y }, float3 { s.slope_height.x, s.slope_height.y, s.slope_height.z }, wind, t, s.flex.z, s.flex.y, p.x, rand)
-    let cover = storm_meadow_cover(root.x, root.z, s.distant_radius.w, float3 { s.slope_height.x, s.slope_height.y, s.slope_height.z }, wind, sh)
-    let fog_c = storm_fog_color(root)
-    let fog_a = storm_fog_amount(sqrt(dot3(root, root)) as f32)
-    let clip = reverse_z_clip(cam.x, cam.y, 1.0, STORM_GRASS_NEAR)
-    let zero = float3 { 0.0, 0.0, 0.0 }
-    return storm_vertex {
-        clip,
-        env_add(storm_grass_root_color(), storm_light_dir()),
-        ctrl.p4,
-        zero,
-        zero,
-        zero,
-        fog_c,
-        float4 { fog_a, s.material_head.x, 0.0, 0.0 },
-        float4 { s.flex.w, 0.0, 0.0, 0.0 },
-        float4 { cover.x, cover.y, cover.z, s.random_cover.w }
     }
 }

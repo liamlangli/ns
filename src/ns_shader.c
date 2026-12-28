@@ -86,6 +86,7 @@ enum ns_shader_use {
     NS_SHADER_USE_SHADOW_MAP_ARRAY = 1 << 21,
     NS_SHADER_USE_TEXTURE_MAP_ARRAY = 1 << 22,
     NS_SHADER_USE_DERIVATIVE = 1 << 23,
+    NS_SHADER_USE_F16_PAIR = 1 << 24,
     NS_SHADER_USE_WORKGROUP = NS_SHADER_USE_LOCAL_ID | NS_SHADER_USE_WORKGROUP_ID |
                              NS_SHADER_USE_SHARED | NS_SHADER_USE_BARRIER,
 };
@@ -129,11 +130,13 @@ typedef struct ns_shader_emit {
     ns_ast_ctx *ctx;
     ns_shader_target target;
     ns_bool control_only;
+    ns_bool glsl_es;
 
     ns_str out; // final shader source
     ns_str pre; // hoisted lines (struct-literal temps) for the current statement
     i32 indent;
     i32 tmp_id;
+    i32 branches;
 
     i32 *structs;  // user struct symbol indices, dependency order
     i32 *fns;      // helper fn symbol indices, callees first
@@ -153,12 +156,15 @@ typedef struct ns_shader_emit {
     ns_bool uses_texture_map;
     ns_bool uses_texture_sample;
     ns_bool uses_texture_sample_lod;
+    ns_bool uses_texture_size;
+    ns_bool uses_texture_grad;
     ns_bool uses_texture_sample_nearest;
     ns_bool uses_texture_fetch_mip;
     ns_bool uses_texture_map_array;
     ns_bool uses_mask_map;
     ns_bool uses_mask_sample;
     ns_bool uses_mask_lod;
+    ns_bool uses_mask_grad;
     ns_bool uses_scene_uniforms;
     u32 compute_use;
     ns_bool uses_global_id;
@@ -263,6 +269,13 @@ static ns_str ns_shader_escape_identifiers(ns_str source, ns_bool (*reserved)(ns
     ns_str out = {.data = ns_null, .len = 0, .dynamic = true};
     for (i32 i = 0; i < source.len;) {
         i8 c = source.data[i];
+        if (c == '/' && i + 1 < source.len && source.data[i + 1] == '/') {
+            // Preserve compiler annotations and optional device variants.
+            i32 start = i;
+            while (i < source.len && source.data[i] != '\n') ++i;
+            ns_str_append_len(&out, source.data + start, i - start);
+            continue;
+        }
         if (!ns_shader_ident_char(c) || (c >= '0' && c <= '9')) {
             ns_str_append_len(&out, source.data + i, 1);
             i++;
@@ -435,7 +448,7 @@ static ns_bool ns_shader_msl_reserved(ns_str token) {
         "half", "bfloat", "uchar", "ushort", "uint", "ulong",
         "size_t", "ptrdiff_t", "intptr_t", "uintptr_t",
         "sampler", "texture1d", "texture2d", "texture3d", "texturecube",
-        "depth2d", "metal",
+        "depth2d", "metal", "saturate",
         /* C++14 reserved keywords inherited by MSL */
         "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor",
         "bool", "break", "case", "catch", "char", "char16_t", "char32_t",
@@ -510,6 +523,7 @@ ns_shader_target ns_shader_target_from_str(ns_str s) {
     if (ns_str_equals(s, ns_str_cstr("glsl")) || ns_str_equals(s, ns_str_cstr("vulkan")) || ns_str_equals(s, ns_str_cstr("spirv"))) return NS_SHADER_GLSL_VULKAN;
     if (ns_str_equals(s, ns_str_cstr("hlsl")) || ns_str_equals(s, ns_str_cstr("dx12")) || ns_str_equals(s, ns_str_cstr("dxil"))) return NS_SHADER_HLSL;
     if (ns_str_equals(s, ns_str_cstr("wgsl")) || ns_str_equals(s, ns_str_cstr("webgpu"))) return NS_SHADER_WGSL;
+    if (ns_str_equals(s, ns_str_cstr("gles"))) return NS_SHADER_GLSL_ES;
     return NS_SHADER_TARGET_UNKNOWN;
 }
 
@@ -519,13 +533,14 @@ ns_str ns_shader_target_name(ns_shader_target t) {
     case NS_SHADER_GLSL_VULKAN: return ns_str_cstr("glsl");
     case NS_SHADER_HLSL: return ns_str_cstr("hlsl");
     case NS_SHADER_WGSL: return ns_str_cstr("wgsl");
+    case NS_SHADER_GLSL_ES: return ns_str_cstr("gles");
     default: return ns_str_cstr("unknown");
     }
 }
 
 ns_str ns_shader_entry_name(ns_shader_target t, ns_str fn_name) {
     // GLSL entry points are always the generated `void main()` wrapper.
-    if (t == NS_SHADER_GLSL_VULKAN) return ns_str_cstr("main");
+    if (t == NS_SHADER_GLSL_VULKAN || t == NS_SHADER_GLSL_ES) return ns_str_cstr("main");
     return fn_name;
 }
 
@@ -625,6 +640,13 @@ static i32 ns_shader_struct_index(ns_vm *vm, ns_str name) {
     if (s->type == NS_SYMBOL_TYPE && ns_type_is(s->val.t, NS_TYPE_STRUCT)) return (i32)ns_type_index(s->val.t);
     if (s->type == NS_SYMBOL_STRUCT) return (i32)(s - vm->symbols);
     return -1;
+}
+
+static ns_bool ns_shader_flat_io(ns_vm *vm, ns_type t) {
+    ns_type ft = ns_enum_underlying_type(vm, t);
+    return ns_type_is(ft, NS_TYPE_I8) || ns_type_is(ft, NS_TYPE_I16) || ns_type_is(ft, NS_TYPE_I32) ||
+           ns_type_is(ft, NS_TYPE_U8) || ns_type_is(ft, NS_TYPE_U16) || ns_type_is(ft, NS_TYPE_U32) ||
+           ns_type_is(ft, NS_TYPE_FP4);
 }
 
 // The stage-io position field: `position: float4`.
@@ -728,11 +750,14 @@ static const ns_shader_builtin ns_shader_builtins[] = {
     {"shader_sample_shadow_array", "ns_shadow_array_compare", "ns_shadow_array_compare", "ns_shadow_array_compare", true},
     {"shader_sample_texture", "ns_texture_sample", "ns_texture_sample", "ns_texture_sample", false},
     {"shader_sample_texture_lod", "ns_texture_sample_lod", "ns_texture_sample_lod", "ns_texture_sample_lod", false},
+    {"shader_sample_texture_grad", "ns_texture_sample_grad", "ns_texture_sample_grad", "ns_texture_sample_grad", false},
+    {"shader_texture_size", "ns_texture_size", "ns_texture_size", "ns_texture_size", false},
     {"shader_fetch_texture_mip", "ns_texture_fetch_mip", "ns_texture_fetch_mip", "ns_texture_fetch_mip", false},
     {"shader_sample_texture_nearest", "ns_texture_sample_nearest", "ns_texture_sample_nearest", "ns_texture_sample_nearest", false},
     {"shader_sample_texture_array", "ns_texture_array_sample", "ns_texture_array_sample", "ns_texture_array_sample", false},
     {"shader_sample_mask", "ns_mask_sample", "ns_mask_sample", "ns_mask_sample", false},
     {"shader_sample_mask_lod", "ns_mask_sample_lod", "ns_mask_sample_lod", "ns_mask_sample_lod", false},
+    {"shader_sample_mask_grad", "ns_mask_sample_grad", "ns_mask_sample_grad", "ns_mask_sample_grad", false},
     {"shader_transform_position", "ns_transform_position", "ns_transform_position", "ns_transform_position", false},
     {"shader_transform_normal", "ns_transform_normal", "ns_transform_normal", "ns_transform_normal", false},
     {"shader_shadow_clip_position", "ns_shadow_clip_position", "ns_shadow_clip_position", "ns_shadow_clip_position", false},
@@ -760,6 +785,8 @@ static const ns_shader_builtin ns_shader_builtins[] = {
     {"shader_buffer_f16", "ns_read_f16", "ns_read_f16", "ns_read_f16", true},
     {"shader_buffer_bf16", "ns_read_bf16", "ns_read_bf16", "ns_read_bf16", true},
     {"shader_buffer_fp4", "ns_read_fp4", "ns_read_fp4", "ns_read_fp4", true},
+    {"pack_f16x2", "pack_f16x2", "packHalf2x16", "pack_f16x2", true},
+    {"unpack_f16x2", "unpack_f16x2", "unpackHalf2x16", "unpack_f16x2", false},
     {"f32_bits", "as_type<uint>", "floatBitsToUint", "asuint", true},
     {"f32_from_bits", "as_type<float>", "uintBitsToFloat", "asfloat", true},
     {"fp4_bits", "fp4_bits", "fp4_bits", "fp4_bits", true},
@@ -782,6 +809,8 @@ static const ns_shader_builtin *ns_shader_find_builtin(ns_str name) {
 
 static const char *ns_shader_builtin_name(const ns_shader_builtin *b, ns_shader_target t) {
     if (t == NS_SHADER_WGSL) {
+        if (strcmp(b->name, "pack_f16x2") == 0) return "pack2x16float";
+        if (strcmp(b->name, "unpack_f16x2") == 0) return "unpack2x16float";
         if (strcmp(b->name, "f32_bits") == 0) return "bitcast<u32>";
         if (strcmp(b->name, "f32_from_bits") == 0) return "bitcast<f32>";
         if (ns_str_equals(ns_str_cstr(b->name), ns_str_cstr("atan2"))) return "atan2";
@@ -1080,11 +1109,11 @@ static ns_type ns_shader_infer(ns_shader_emit *e, i32 i) {
         ns_str name = callee->primary_expr.token.val;
         const ns_shader_builtin *b = ns_shader_find_builtin(name);
         if (b) {
-            if (ns_str_equals_STR(name, "f32_bits")) return ns_type_u32;
+            if (ns_str_equals_STR(name, "f32_bits") || ns_str_equals_STR(name, "pack_f16x2")) return ns_type_u32;
             if (ns_str_equals_STR(name, "f32_from_bits")) return ns_type_f32;
             if (ns_str_equals_STR(name, "fp4_bits")) return ns_type_u8;
             if (ns_str_equals_STR(name, "fp4_from_bits")) return ns_type_fp4;
-            if (ns_str_starts_with(name, ns_str_cstr("shader_"))) {
+            if (ns_str_starts_with(name, ns_str_cstr("shader_")) || ns_str_equals_STR(name, "unpack_f16x2")) {
                 ns_symbol *decl = ns_shader_find_global(e->vm, name);
                 if (decl && decl->type == NS_SYMBOL_FN) return decl->fn.ret;
             }
@@ -1179,7 +1208,7 @@ static u32 ns_shader_use_mask(ns_shader_emit *e) {
 static void ns_shader_set_use_mask(ns_shader_emit *e, u32 mask) {
     e->compute_use = mask & (NS_SHADER_USE_WORKGROUP | NS_SHADER_USE_F16 | NS_SHADER_USE_BF16 |
                              NS_SHADER_USE_FP4 | NS_SHADER_USE_FP4_ENCODE | NS_SHADER_USE_FP4_DECODE |
-                             NS_SHADER_USE_DERIVATIVE);
+                             NS_SHADER_USE_DERIVATIVE | NS_SHADER_USE_F16_PAIR);
     e->uses_global_id = (mask & NS_SHADER_USE_GLOBAL_ID) != 0;
     e->uses_vertex_id = (mask & NS_SHADER_USE_VERTEX_ID) != 0;
     e->uses_instance_id = (mask & NS_SHADER_USE_INSTANCE_ID) != 0;
@@ -1319,6 +1348,10 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
         }
         if (callee->type == NS_AST_PRIMARY_EXPR) {
             e->compute_use |= ns_shader_packed_use(callee->primary_expr.token.val);
+            if (ns_str_equals_STR(callee->primary_expr.token.val, "pack_f16x2") ||
+                ns_str_equals_STR(callee->primary_expr.token.val, "unpack_f16x2")) {
+                e->compute_use |= NS_SHADER_USE_F16_PAIR;
+            }
             if (ns_str_equals_STR(callee->primary_expr.token.val, "ddx") ||
                 ns_str_equals_STR(callee->primary_expr.token.val, "ddy")) {
                 e->compute_use |= NS_SHADER_USE_DERIVATIVE;
@@ -1339,6 +1372,8 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
             if (callee->type == NS_AST_PRIMARY_EXPR &&
                 (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_texture")) ||
                  ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_texture_nearest")) ||
+                 ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_texture_grad")) ||
+                 ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_texture_size")) ||
                  ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_texture_lod")) ||
                  ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_fetch_texture_mip")))) {
                 e->uses_texture_map = true;
@@ -1351,6 +1386,12 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
                 if (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_texture_lod"))) {
                     e->uses_texture_sample_lod = true;
                 }
+                if (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_texture_grad"))) {
+                    e->uses_texture_grad = true;
+                }
+                if (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_texture_size"))) {
+                    e->uses_texture_size = true;
+                }
                 if (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_fetch_texture_mip"))) {
                     e->uses_texture_fetch_mip = true;
                 }
@@ -1361,6 +1402,7 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
             }
             if (callee->type == NS_AST_PRIMARY_EXPR &&
                 (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_mask")) ||
+                 ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_mask_grad")) ||
                  ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_mask_lod")))) {
                 e->uses_mask_map = true;
                 if (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_mask"))) {
@@ -1368,6 +1410,9 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
                 }
                 if (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_mask_lod"))) {
                     e->uses_mask_lod = true;
+                }
+                if (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_sample_mask_grad"))) {
+                    e->uses_mask_grad = true;
                 }
             }
             if (callee->type == NS_AST_PRIMARY_EXPR &&
@@ -2484,7 +2529,7 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
                 if (e->target == NS_SHADER_MSL) {
                     ns_shader_cstr(dst, read_texture_width ? "int(ns_read_texture.get_width())" : "int(ns_read_texture.get_height())");
                 } else if (e->target == NS_SHADER_GLSL_VULKAN) {
-                    ns_shader_cstr(dst, read_texture_width ? "imageSize(ns_read_texture).x" : "imageSize(ns_read_texture).y");
+                    ns_shader_cstr(dst, read_texture_width ? "textureSize(ns_read_texture, 0).x" : "textureSize(ns_read_texture, 0).y");
                 } else if (e->target == NS_SHADER_WGSL) {
                     ns_shader_cstr(dst, read_texture_width ? "i32(textureDimensions(ns_read_texture).x)" : "i32(textureDimensions(ns_read_texture).y)");
                 } else {
@@ -2590,7 +2635,7 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
                 if (e->target == NS_SHADER_MSL) {
                     ns_shader_cstr(dst, "ns_read_texture.read(uint2(");
                 } else if (e->target == NS_SHADER_GLSL_VULKAN) {
-                    ns_shader_cstr(dst, "imageLoad(ns_read_texture, ivec2(");
+                    ns_shader_cstr(dst, "texelFetch(ns_read_texture, ivec2(");
                 } else if (e->target == NS_SHADER_WGSL) {
                     ns_shader_cstr(dst, "textureLoad(ns_read_texture, vec2<i32>(");
                 } else {
@@ -2600,7 +2645,7 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
                 ns_shader_cstr(dst, ", ");
                 ns_shader_try(ns_shader_emit_expr(e, y, dst));
                 if (e->target == NS_SHADER_HLSL) ns_shader_cstr(dst, ", 0))");
-                else if (e->target == NS_SHADER_WGSL) ns_shader_cstr(dst, "), 0)");
+                else if (e->target == NS_SHADER_WGSL || e->target == NS_SHADER_GLSL_VULKAN) ns_shader_cstr(dst, "), 0)");
                 else ns_shader_cstr(dst, "))");
                 return ns_return_ok_void;
             }
@@ -2683,6 +2728,24 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
                 if (n->call_expr.arg_count != 1) return ns_return_error(void, loc, NS_ERR_EVAL, "shader: shader_sample_texture expects one float2 argument.");
                 ns_shader_cstr(dst, e->target == NS_SHADER_MSL ? "ns_texture_sample(ns_texture_map, " : "ns_texture_sample(");
                 ns_shader_try(ns_shader_emit_expr(e, n->next, dst));
+                ns_shader_cstr(dst, ")");
+                return ns_return_ok_void;
+            }
+            if (ns_str_equals(name, ns_str_cstr("shader_texture_size"))) {
+                ns_shader_cstr(dst, e->target == NS_SHADER_MSL ? "ns_texture_size(ns_texture_map)" : "ns_texture_size()");
+                return ns_return_ok_void;
+            }
+            ns_bool mask_grad = ns_str_equals(name, ns_str_cstr("shader_sample_mask_grad"));
+            if (mask_grad || ns_str_equals(name, ns_str_cstr("shader_sample_texture_grad"))) {
+                if (n->call_expr.arg_count != 3) return ns_return_error(void, loc, NS_ERR_EVAL, "shader: gradient sampling expects (float2, float2, float2).");
+                ns_shader_cstr(dst, mask_grad ? "ns_mask_sample_grad(" : "ns_texture_sample_grad(");
+                if (e->target == NS_SHADER_MSL) ns_shader_cstr(dst, mask_grad ? "ns_mask_map, " : "ns_texture_map, ");
+                i32 arg = n->next;
+                for (i32 k = 0; k < 3; ++k) {
+                    if (k) ns_shader_cstr(dst, ", ");
+                    ns_shader_try(ns_shader_emit_delimited_expr(e, arg, dst));
+                    arg = e->ctx->nodes[arg].next;
+                }
                 ns_shader_cstr(dst, ")");
                 return ns_return_ok_void;
             }
@@ -2994,6 +3057,7 @@ static ns_return_void ns_shader_emit_block(ns_shader_emit *e, i32 i) {
 
 static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
     ns_ast_t *n = &e->ctx->nodes[i];
+    if (n->type == NS_AST_IF_STMT || n->type == NS_AST_FOR_STMT || n->type == NS_AST_LOOP_STMT) e->branches++;
     ns_code_loc loc = ns_shader_loc(e, n);
     switch (n->type) {
     case NS_AST_VAR_DEF: {
@@ -3310,11 +3374,10 @@ static ns_return_void ns_shader_emit_struct(ns_shader_emit *e, i32 st_index) {
                 ns_shader_cstr(&e->out, "@builtin(position) ");
             } else if (is_io) {
                 ns_shader_cstr(&e->out, "@location("); ns_shader_i32(&e->out, texcoord++); ns_shader_cstr(&e->out, ") ");
-                ns_type ft = ns_enum_underlying_type(e->vm, field->t);
-                if (ns_type_is(ft, NS_TYPE_I8) || ns_type_is(ft, NS_TYPE_I16) || ns_type_is(ft, NS_TYPE_I32) ||
-                    ns_type_is(ft, NS_TYPE_U8) || ns_type_is(ft, NS_TYPE_U16) || ns_type_is(ft, NS_TYPE_U32) ||
-                    ns_type_is(ft, NS_TYPE_FP4)) {
+                if (ns_shader_flat_io(e->vm, field->t)) {
                     ns_shader_cstr(&e->out, "@interpolate(flat) ");
+                } else if (ns_str_starts_with(s->name, ns_str_cstr("centroid_"))) {
+                    ns_shader_cstr(&e->out, "@interpolate(perspective, centroid) ");
                 }
             }
             ns_shader_emit_ident(e, &e->out, field->name);
@@ -3323,10 +3386,7 @@ static ns_return_void ns_shader_emit_struct(ns_shader_emit *e, i32 st_index) {
         } else {
             if (e->target == NS_SHADER_HLSL && is_io && !is_vs_in && !is_fragment_output &&
                 !ns_shader_is_position_field(e->vm, field)) {
-                ns_type ft = ns_enum_underlying_type(e->vm, field->t);
-                if (ns_type_is(ft, NS_TYPE_I8) || ns_type_is(ft, NS_TYPE_I16) || ns_type_is(ft, NS_TYPE_I32) ||
-                    ns_type_is(ft, NS_TYPE_U8) || ns_type_is(ft, NS_TYPE_U16) || ns_type_is(ft, NS_TYPE_U32) ||
-                    ns_type_is(ft, NS_TYPE_FP4)) {
+                if (ns_shader_flat_io(e->vm, field->t)) {
                     ns_shader_cstr(&e->out, "nointerpolation ");
                 }
             }
@@ -3347,6 +3407,8 @@ static ns_return_void ns_shader_emit_struct(ns_shader_emit *e, i32 st_index) {
                 ns_shader_cstr(&e->out, ")]]");
             } else if (is_io && ns_shader_is_position_field(e->vm, field)) {
                 ns_shader_cstr(&e->out, " [[position]]");
+            } else if (is_io && ns_shader_flat_io(e->vm, field->t)) {
+                ns_shader_cstr(&e->out, " [[flat]]");
             }
         } else if (e->target == NS_SHADER_HLSL) {
             if (fragment_target >= 0) {
@@ -3651,17 +3713,22 @@ static ns_return_void ns_shader_emit_glsl_wrapper(ns_shader_emit *e, ns_shader_e
         i32 out_loc = 0;
         for (i32 f = 0, l = (i32)ns_array_length(io_st->st.fields); f < l; ++f) {
             if (ns_shader_is_position_field(e->vm, &io_st->st.fields[f])) continue;
-            ns_shader_cstr(&e->out, "layout(location = ");
-            ns_shader_i32(&e->out, out_loc++);
-            ns_shader_cstr(&e->out, ns_type_is_fp4(io_st->st.fields[f].t) ? ") flat out " : ") out ");
+            if (!e->glsl_es) {
+                ns_shader_cstr(&e->out, "layout(location = ");
+                ns_shader_i32(&e->out, out_loc++);
+                ns_shader_cstr(&e->out, ") ");
+            }
+            ns_shader_cstr(&e->out, ns_shader_flat_io(e->vm, io_st->st.fields[f].t) ? "flat out " : "out ");
             ns_shader_try(ns_shader_type_name(e, io_st->st.fields[f].t, &e->out, loc));
-            ns_shader_cstr(&e->out, " ns_out_");
+            ns_shader_cstr(&e->out, e->glsl_es ? " ns_varying_" : " ns_out_");
             ns_shader_str(&e->out, io_st->st.fields[f].name);
             ns_shader_cstr(&e->out, ";\n");
         }
         ns_shader_cstr(&e->out, "\nvoid main() {\n");
-        if (e->uses_vertex_id) ns_shader_cstr(&e->out, "    ns_vertex_id = uint(gl_VertexIndex);\n");
-        if (e->uses_instance_id) ns_shader_cstr(&e->out, "    ns_instance_id = uint(gl_InstanceIndex);\n");
+        if (e->uses_vertex_id) ns_shader_cstr(&e->out, e->glsl_es ? "    ns_vertex_id = uint(gl_VertexID);\n" :
+                                            "    ns_vertex_id = uint(gl_VertexIndex);\n");
+        if (e->uses_instance_id) ns_shader_cstr(&e->out, e->glsl_es ? "    ns_instance_id = uint(gl_InstanceID);\n" :
+                                            "    ns_instance_id = uint(gl_InstanceIndex);\n");
         ns_shader_cstr(&e->out, "    ");
         if (in_st) {
             ns_shader_str(&e->out, in_st->name);
@@ -3682,7 +3749,7 @@ static ns_return_void ns_shader_emit_glsl_wrapper(ns_shader_emit *e, ns_shader_e
                                       : "();\n    gl_Position = ns_ret.position;\n");
         for (i32 f = 0, l = (i32)ns_array_length(io_st->st.fields); f < l; ++f) {
             if (ns_shader_is_position_field(e->vm, &io_st->st.fields[f])) continue;
-            ns_shader_cstr(&e->out, "    ns_out_");
+            ns_shader_cstr(&e->out, e->glsl_es ? "    ns_varying_" : "    ns_out_");
             ns_shader_str(&e->out, io_st->st.fields[f].name);
             ns_shader_cstr(&e->out, " = ns_ret.");
             ns_shader_str(&e->out, io_st->st.fields[f].name);
@@ -3698,11 +3765,14 @@ static ns_return_void ns_shader_emit_glsl_wrapper(ns_shader_emit *e, ns_shader_e
         i32 in_loc = 0;
         for (i32 f = 0, l = (i32)ns_array_length(in_st->st.fields); f < l; ++f) {
             if (ns_shader_is_position_field(e->vm, &in_st->st.fields[f])) continue;
-            ns_shader_cstr(&e->out, "layout(location = ");
-            ns_shader_i32(&e->out, in_loc++);
-            ns_shader_cstr(&e->out, ns_type_is_fp4(in_st->st.fields[f].t) ? ") flat in " : ") in ");
+            if (!e->glsl_es) {
+                ns_shader_cstr(&e->out, "layout(location = ");
+                ns_shader_i32(&e->out, in_loc++);
+                ns_shader_cstr(&e->out, ") ");
+            }
+            ns_shader_cstr(&e->out, ns_shader_flat_io(e->vm, in_st->st.fields[f].t) ? "flat in " : "in ");
             ns_shader_try(ns_shader_type_name(e, in_st->st.fields[f].t, &e->out, loc));
-            ns_shader_cstr(&e->out, " ns_in_");
+            ns_shader_cstr(&e->out, e->glsl_es ? " ns_varying_" : " ns_in_");
             ns_shader_str(&e->out, in_st->st.fields[f].name);
             ns_shader_cstr(&e->out, ";\n");
         }
@@ -3729,7 +3799,7 @@ static ns_return_void ns_shader_emit_glsl_wrapper(ns_shader_emit *e, ns_shader_e
             if (ns_shader_is_position_field(e->vm, &in_st->st.fields[f])) {
                 ns_shader_cstr(&e->out, "gl_FragCoord");
             } else {
-                ns_shader_cstr(&e->out, "ns_in_");
+                ns_shader_cstr(&e->out, e->glsl_es ? "ns_varying_" : "ns_in_");
                 ns_shader_str(&e->out, in_st->st.fields[f].name);
             }
         }
@@ -4257,11 +4327,15 @@ static void ns_shader_emit_fp4_helpers(ns_shader_emit *e) {
     }
 }
 
+#include "ns_shader_dx.h"
+
 ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_entry_desc *entries, i32 count, ns_shader_target target) {
     if (target == NS_SHADER_TARGET_UNKNOWN) {
-        return ns_return_error(str, ns_code_loc_nil, NS_ERR_EVAL, "shader: unknown target, expected msl | glsl | hlsl | wgsl.");
+        return ns_return_error(str, ns_code_loc_nil, NS_ERR_EVAL, "shader: unknown target, expected msl | glsl | gles | hlsl | wgsl.");
     }
     if (count <= 0) return ns_return_error(str, ns_code_loc_nil, NS_ERR_EVAL, "shader: no entry fns to transpile.");
+    ns_bool glsl_es = target == NS_SHADER_GLSL_ES;
+    if (glsl_es) target = NS_SHADER_GLSL_VULKAN;
     if (target == NS_SHADER_GLSL_VULKAN && count > 1) {
         return ns_return_error(str, ns_code_loc_nil, NS_ERR_EVAL, "shader: glsl emits one source per stage; transpile entries one at a time.");
     }
@@ -4282,6 +4356,7 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
     e.vm = vm;
     e.ctx = ctx;
     e.target = target;
+    e.glsl_es = glsl_es;
     e.out = (ns_str){.data = ns_null, .len = 0, .dynamic = true};
     e.pre = (ns_str){.data = ns_null, .len = 0, .dynamic = true};
 
@@ -4348,6 +4423,14 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
     for (i32 i = 0, l = (i32)ns_array_length(e.entries); i < l; ++i) {
         ns_shader_entry_desc entry = e.entries[i];
         u32 mask = ns_shader_fn_mask(&e, entry.fn_index);
+        // WebGL2 only needs the graphics subset. Reject unsupported bindings
+        // here so a Vulkan-only declaration can never reach a browser.
+        u32 es_mask = NS_SHADER_USE_VERTEX_ID | NS_SHADER_USE_INSTANCE_ID | NS_SHADER_USE_TEXTURE_MAP | NS_SHADER_USE_DERIVATIVE;
+        if (glsl_es && (entry.stage == NS_SHADER_STAGE_COMPUTE || (mask & ~es_mask) || e.uses_texture_fetch_mip)) {
+            ns_return_void r = ns_return_error(void, ns_code_loc_nil, NS_ERR_EVAL,
+                                               "shader: gles supports graphics stages with a sampled 2D texture only.");
+            ns_shader_fail(r);
+        }
         if ((mask & NS_SHADER_USE_WORKGROUP) && entry.stage != NS_SHADER_STAGE_COMPUTE) {
             ns_symbol *fn = &vm->symbols[entry.fn_index];
             ns_return_void r = ns_return_error(void, ns_ast_state_loc(ctx, ctx->nodes[fn->fn.ast].state),
@@ -4380,11 +4463,18 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
 
     // header
     ns_shader_cstr(&e.out, "// generated by ns_shader (");
-    ns_shader_str(&e.out, ns_shader_target_name(target));
+    ns_shader_str(&e.out, ns_shader_target_name(glsl_es ? NS_SHADER_GLSL_ES : target));
     ns_shader_cstr(&e.out, ")\n");
     if (target == NS_SHADER_MSL) ns_shader_cstr(&e.out, "#include <metal_stdlib>\nusing namespace metal;\n\n");
-    if (target == NS_SHADER_GLSL_VULKAN) ns_shader_cstr(&e.out, "#version 450\n\n");
+    if (target == NS_SHADER_GLSL_VULKAN && !glsl_es) ns_shader_cstr(&e.out, "#version 450\n\n");
     if (target == NS_SHADER_MSL && (e.compute_use & NS_SHADER_USE_WORKGROUP)) ns_shader_cstr(&e.out, NS_WORKGROUP_METAL_MARKER "\n");
+    if (target == NS_SHADER_WGSL) {
+        ns_shader_cstr(&e.out, "\n");
+        // Both decoder variants come from the compiler. The browser only
+        // selects the marked lines after negotiating shader-f16.
+        if (e.compute_use & NS_SHADER_USE_F16) ns_shader_cstr(&e.out, "// ns:shader-f16 enable f16;\n");
+        if (e.uses_write_texture) ns_shader_cstr(&e.out, "requires texture_formats_tier1; // ns:tier1\n\n");
+    }
     if (e.compute_use & NS_SHADER_USE_SHARED) {
         if (target == NS_SHADER_WGSL) {
             ns_shader_cstr(&e.out, "var<workgroup> ns_shared_f32: array<f32, "
@@ -4407,12 +4497,8 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
         ns_shader_cstr(&e.out, "uint ns_instance_id;\n\n");
     }
     if (target == NS_SHADER_HLSL) ns_shader_cstr(&e.out, "\n");
-    if (target == NS_SHADER_WGSL) {
-        ns_shader_cstr(&e.out, "\n");
-        if (e.uses_write_texture) ns_shader_cstr(&e.out, "requires texture_formats_tier1;\n\n");
-    }
     if (e.uses_read_texture && target == NS_SHADER_GLSL_VULKAN) {
-        ns_shader_cstr(&e.out, "layout(set = 0, binding = 0, rgba16f) uniform readonly image2D ns_read_texture;\n\n");
+        ns_shader_cstr(&e.out, "layout(set = 0, binding = 0) uniform sampler2D ns_read_texture;\n\n");
     }
     if (e.uses_read_texture && target == NS_SHADER_HLSL) {
         ns_shader_cstr(&e.out, "Texture2D<float4> ns_read_texture : register(t0);\n\n");
@@ -4432,7 +4518,9 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
         ns_shader_cstr(&e.out, "RWTexture2D<float4> ns_write_texture : register(u1);\n\n");
     }
     if (e.uses_write_texture && target == NS_SHADER_WGSL) {
-        ns_shader_cstr(&e.out, "@group(0) @binding(1) var ns_write_texture: texture_storage_2d<rg11b10ufloat, write>;\n\n");
+        ns_shader_cstr(&e.out,
+            "@group(0) @binding(1) var ns_write_texture: texture_storage_2d<rg11b10ufloat, write>; // ns:tier1\n"
+            "// ns:baseline @group(0) @binding(1) var ns_write_texture: texture_storage_2d<rgba16float, write>;\n\n");
     }
     if (e.uses_write_texture_secondary && target == NS_SHADER_GLSL_VULKAN) {
         ns_shader_cstr(&e.out, "layout(set = 0, binding = 15, rgba8) uniform writeonly image2D ns_secondary_write_texture;\n\n");
@@ -4657,17 +4745,20 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
             "}\n\n");
     }
     if (e.uses_texture_map && target == NS_SHADER_GLSL_VULKAN) {
+        if (!glsl_es) ns_shader_cstr(&e.out, "layout(set = 0, binding = 1) ");
         ns_shader_cstr(&e.out,
-            "layout(set = 0, binding = 1) uniform sampler2D ns_texture_map;\n"
+            "uniform sampler2D ns_texture_map;\n"
             "vec4 ns_texture_sample(vec2 coord) { return texture(ns_texture_map, coord); }\n"
-            "vec4 ns_texture_sample_lod(vec2 coord, float lod) { return textureLod(ns_texture_map, coord, lod); }\n"
+            "vec4 ns_texture_sample_lod(vec2 coord, float lod) { return textureLod(ns_texture_map, coord, lod); }\n");
+        if (!glsl_es) ns_shader_cstr(&e.out,
             "vec4 ns_texture_fetch_mip(int x, int y, int mip) {\n"
             "    int max_mip = max(textureQueryLevels(ns_texture_map) - 1, 0);\n"
             "    int m = clamp(mip, 0, max_mip);\n"
             "    ivec2 size = textureSize(ns_texture_map, m);\n"
             "    ivec2 pixel = clamp(ivec2(x, y), ivec2(0), size - ivec2(1));\n"
             "    return texelFetch(ns_texture_map, pixel, m);\n"
-            "}\n"
+            "}\n");
+        ns_shader_cstr(&e.out,
             "vec4 ns_texture_sample_nearest(vec2 coord) {\n"
             "    ivec2 size = textureSize(ns_texture_map, 0);\n"
             "    vec2 texel = clamp(coord, vec2(0.0), vec2(1.0)) * vec2(size);\n"
@@ -4702,7 +4793,7 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
     if (e.uses_texture_map && target == NS_SHADER_WGSL) {
         ns_shader_cstr(&e.out,
             "@group(0) @binding(3) var ns_texture_map: texture_2d<f32>;\n");
-        if (e.uses_texture_sample || e.uses_texture_sample_lod) {
+        if (e.uses_texture_sample || e.uses_texture_sample_lod || e.uses_texture_grad) {
             ns_shader_cstr(&e.out,
                 "@group(0) @binding(4) var ns_texture_sampler: sampler;\n");
         }
@@ -4809,19 +4900,14 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
             "float4 ns_mask_sample(float2 coord) {\n"
             "    return ns_mask_map.SampleLevel(ns_mask_sampler, coord, 0.0);\n"
             "}\n");
+        if ((e.uses_mask_lod || e.uses_mask_grad) && !e.uses_texture_map && !e.uses_texture_map_array) {
+            ns_shader_cstr(&e.out, "SamplerState ns_texture_sampler : register(s1);\n");
+        }
         if (e.uses_mask_lod) {
-            if (e.uses_texture_map || e.uses_texture_map_array) {
-                ns_shader_cstr(&e.out,
-                    "float4 ns_mask_sample_lod(float2 coord, float lod) {\n"
-                    "    return ns_mask_map.SampleLevel(ns_texture_sampler, coord, lod);\n"
-                    "}\n");
-            } else {
-                ns_shader_cstr(&e.out,
-                    "SamplerState ns_mask_linear_sampler : register(s1);\n"
-                    "float4 ns_mask_sample_lod(float2 coord, float lod) {\n"
-                    "    return ns_mask_map.SampleLevel(ns_mask_linear_sampler, coord, lod);\n"
-                    "}\n");
-            }
+            ns_shader_cstr(&e.out,
+                "float4 ns_mask_sample_lod(float2 coord, float lod) {\n"
+                "    return ns_mask_map.SampleLevel(ns_texture_sampler, coord, lod);\n"
+                "}\n");
         }
         ns_shader_cstr(&e.out, "\n");
     }
@@ -4844,6 +4930,53 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
         ns_shader_cstr(&e.out, "\n");
     }
 
+    if (e.uses_texture_size) {
+        if (target == NS_SHADER_MSL) ns_shader_cstr(&e.out,
+            "inline float2 ns_texture_size(texture2d<float> map) { return float2(map.get_width(), map.get_height()); }\n\n");
+        if (target == NS_SHADER_GLSL_VULKAN) ns_shader_cstr(&e.out,
+            "vec2 ns_texture_size() { return vec2(textureSize(ns_texture_map, 0)); }\n\n");
+        if (target == NS_SHADER_HLSL) ns_shader_cstr(&e.out,
+            "float2 ns_texture_size() { uint w, h; ns_texture_map.GetDimensions(w, h); return float2(w, h); }\n\n");
+        if (target == NS_SHADER_WGSL) ns_shader_cstr(&e.out,
+            "fn ns_texture_size() -> vec2<f32> { return vec2<f32>(textureDimensions(ns_texture_map, 0)); }\n\n");
+    }
+    for (i32 slot = 0; slot < 2; ++slot) {
+        if (!(slot ? e.uses_mask_grad : e.uses_texture_grad)) continue;
+        const char *name = slot ? "ns_mask_sample_grad" : "ns_texture_sample_grad";
+        const char *map = slot ? "ns_mask_map" : "ns_texture_map";
+        if (target == NS_SHADER_MSL) {
+            ns_shader_cstr(&e.out, "inline float4 ");
+            ns_shader_cstr(&e.out, name);
+            ns_shader_cstr(&e.out,
+                "(texture2d<float> map, float2 uv, float2 dx, float2 dy) {\n"
+                "    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);\n"
+                "    return map.sample(s, uv, gradient2d(dx, dy));\n}\n\n");
+        } else if (target == NS_SHADER_WGSL) {
+            ns_shader_cstr(&e.out, "fn ");
+            ns_shader_cstr(&e.out, name);
+            ns_shader_cstr(&e.out, "(uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> { return textureSampleGrad(");
+            ns_shader_cstr(&e.out, map);
+            ns_shader_cstr(&e.out, slot ? ", ns_mask_sampler" : ", ns_texture_sampler");
+            ns_shader_cstr(&e.out, ", uv, dx, dy); }\n\n");
+        } else {
+            ns_shader_cstr(&e.out, target == NS_SHADER_HLSL ? "float4 " : "vec4 ");
+            ns_shader_cstr(&e.out, name);
+            ns_shader_cstr(&e.out, target == NS_SHADER_HLSL ? "(float2 uv, float2 dx, float2 dy) { return "
+                                                             : "(vec2 uv, vec2 dx, vec2 dy) { return textureGrad(");
+            ns_shader_cstr(&e.out, map);
+            if (target == NS_SHADER_HLSL) ns_shader_cstr(&e.out, ".SampleGrad(ns_texture_sampler");
+            ns_shader_cstr(&e.out, ", uv, dx, dy); }\n\n");
+        }
+    }
+    if (e.compute_use & NS_SHADER_USE_F16_PAIR) {
+        if (target == NS_SHADER_MSL) {
+            ns_shader_cstr(&e.out, "inline uint pack_f16x2(float2 v) { return as_type<uint>(half2(v)); }\n"
+                "inline float2 unpack_f16x2(uint w) { return float2(as_type<half2>(w)); }\n");
+        } else if (target == NS_SHADER_HLSL) {
+            ns_shader_cstr(&e.out, "uint pack_f16x2(float2 v) { uint2 h = f32tof16(v); return h.x | (h.y << 16); }\n"
+                "float2 unpack_f16x2(uint w) { return f16tof32(uint2(w & 65535u, w >> 16)); }\n");
+        }
+    }
     if (e.compute_use & NS_SHADER_USE_F16) {
         if (target == NS_SHADER_WGSL) {
             ns_shader_cstr(&e.out,
@@ -4853,7 +4986,8 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
                 "        let magnitude = f32(bits & 1023u) * 0.000000059604644775390625;\n"
                 "        return bitcast<f32>(bitcast<u32>(magnitude) | ((bits & 32768u) << 16u));\n"
                 "    }\n"
-                "    return unpack2x16float(word)[lane]; // ns optional shader-f16\n"
+                "    // ns:shader-f16 return f32(bitcast<vec2<f16>>(word)[lane]);\n"
+                "    return unpack2x16float(word)[lane]; // ns:portable-f16\n"
                 "}\n");
         } else {
             const char *bitcast = target == NS_SHADER_MSL ? "as_type<float>" :
@@ -4917,6 +5051,7 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
     }
     ns_shader_emit_fp4_helpers(&e);
 
+    i32 body_start = e.out.len;
     // structs (dependency order), helper fns (callees first), entries
     for (i32 i = 0, l = (i32)ns_array_length(e.structs); i < l; ++i) {
         ns_return_void r = ns_shader_emit_struct(&e, e.structs[i]);
@@ -4938,10 +5073,20 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
         }
     }
 #undef ns_shader_fail
+    if (target == NS_SHADER_HLSL) ns_shader_compact_hlsl(&e, body_start);
 
     ns_str out = target == NS_SHADER_WGSL ? ns_shader_escape_wgsl_identifiers(e.out)
                : target == NS_SHADER_GLSL_VULKAN ? ns_shader_escape_glsl_identifiers(e.out)
                                                  : e.out;
+    if (glsl_es) {
+        // Add the mandatory preamble after escaping user identifiers such as
+        // "precision" and "highp", which are themselves GLSL keywords.
+        ns_str es = {.dynamic = true};
+        ns_shader_cstr(&es, "#version 300 es\nprecision highp float;\nprecision highp int;\n");
+        ns_shader_str(&es, out);
+        ns_array_free(out.data);
+        out = es;
+    }
     ns_array_free(e.pre.data);
     ns_array_free(e.structs);
     ns_array_free(e.fns);
@@ -5425,12 +5570,14 @@ ns_return_bool ns_shader_vm_call(ns_vm *vm, ns_ast_ctx *ctx) {
         return ns_shader_host_vm_call(vm, name, call);
     }
 
-    if (ns_str_equals(name, ns_str_cstr("shader_sample_texture_lod")) ||
+    ns_bool texture_size = ns_str_equals(name, ns_str_cstr("shader_texture_size"));
+    if (texture_size || ns_str_equals(name, ns_str_cstr("shader_sample_texture_lod")) ||
+        ns_str_equals(name, ns_str_cstr("shader_sample_texture_grad")) ||
+        ns_str_equals(name, ns_str_cstr("shader_sample_mask_grad")) ||
         ns_str_equals(name, ns_str_cstr("shader_sample_mask_lod")) ||
         ns_str_equals(name, ns_str_cstr("shader_fetch_texture_mip"))) {
-        ns_type float4_t = call->callee->fn.ret;
-        i32 size = 4 * (i32)sizeof(f32);
-        ns_value out = (ns_value){.t = ns_type_set_stack(float4_t, true), .o = ns_eval_alloc(vm, size)};
+        i32 size = (texture_size ? 2 : 4) * (i32)sizeof(f32);
+        ns_value out = (ns_value){.t = ns_type_set_stack(call->callee->fn.ret, true), .o = ns_eval_alloc(vm, size)};
         memset(&vm->stack[out.o], 0, (szt)size);
         ns_array_set_length(vm->stack, out.o + (u64)size);
         call->ret = out;
@@ -5458,7 +5605,7 @@ ns_return_bool ns_shader_vm_call(ns_vm *vm, ns_ast_ctx *ctx) {
         ns_shader_target target = ns_shader_target_from_str(target_s);
         if (target == NS_SHADER_TARGET_UNKNOWN) {
             return ns_return_error(bool, vm->loc, NS_ERR_EVAL,
-                                   "shader: unknown target, expected msl | glsl | hlsl | wgsl.");
+                                   "shader: unknown target, expected msl | glsl | gles | hlsl | wgsl.");
         }
         ns_return_str src = ns_wgsl_transpile(wgsl_src, target, (ns_wgsl_options){.ns_abi = true});
         if (ns_return_is_error(src)) return ns_return_change_type(bool, src);

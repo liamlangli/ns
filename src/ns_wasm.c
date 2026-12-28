@@ -2784,7 +2784,7 @@ static ns_bool ns_wasm_supported_import(ns_str module, ns_str name) {
             "gpu_pipeline_profile_name|gpu_pipeline_profile_compile_ms|gpu_pipeline_profile_wait_ms|"
             "gpu_pipeline_profile_metric|gpu_pipeline_profile_report|"
             "gpu_pass_begin|gpu_pass_begin_layer|gpu_pass_begin_msaa|gpu_screen_pass_begin|gpu_screen_pass_begin_depth|gpu_pass_end|gpu_set_shader|gpu_set_state|gpu_set_stencil_ref|gpu_set_root|"
-            "gpu_set_root_data|gpu_set_storage|gpu_set_storage_at|gpu_set_texture_table|gpu_draw_vertices|gpu_draw_indexed|gpu_draw_indirect|gpu_dispatch|"
+            "gpu_set_root_data|gpu_set_storage|gpu_set_storage_at|gpu_set_texture_table|gpu_draw_vertices|gpu_draw_indexed|gpu_draw_indirect|gpu_draw_indexed_indirect|gpu_dispatch|"
             "gpu_dispatch_indirect|gpu_signal_after|gpu_wait_before|gpu_pixel_format_size|"
             "gpu_pixel_format_row_pitch|gpu_pixel_format_surface_pitch");
     }

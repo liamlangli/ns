@@ -377,9 +377,10 @@ static ns_bool gpu_v2_framed(const gpu_v2_slot *s) {
     return s && (s->flags & GPU_MEM_FRAMES) != 0;
 }
 
-static u64 gpu_v2_backing_size(u64 size, u32 flags) {
-    if (!(flags & GPU_MEM_FRAMES)) return size;
-    return size * (u64)GPU_SWAP_BUFFER_COUNT;
+// Each in-flight copy can be bound as a storage buffer. Keep its base
+// aligned without changing the logical size or padding individual records.
+static u64 gpu_v2_frame_stride(u64 size) {
+    return (size + GPU_V2_ALLOC_ALIGN - 1) & ~((u64)GPU_V2_ALLOC_ALIGN - 1);
 }
 
 // Map a logical offset inside one allocation onto the in-flight copy the CPU
@@ -391,15 +392,15 @@ static u64 gpu_v2_frame_offset(gpu_v2_slot *s, u64 offset, ns_bool writing) {
     if (writing) {
         s->wrote_this_frame = true;
         s->last_section = _v2.ring_section;
-        return (u64)_v2.ring_section * s->size + offset;
     }
     u32 section = s->wrote_this_frame ? _v2.ring_section : s->last_section;
-    return (u64)section * s->size + offset;
+    return (u64)section * gpu_v2_frame_stride(s->size) + offset;
 }
 
 gpu_addr gpu_malloc(u64 size, u32 flags, const char *name) {
     if (size == 0 || size > GPU_V2_OFFSET_MASK || !name || !name[0]) return 0;
-    if ((flags & GPU_MEM_FRAMES) && size > GPU_V2_OFFSET_MASK / (u64)GPU_SWAP_BUFFER_COUNT) return 0;
+    u64 backing = (flags & GPU_MEM_FRAMES) ? gpu_v2_frame_stride(size) * GPU_SWAP_BUFFER_COUNT : size;
+    if (backing > GPU_V2_OFFSET_MASK) return 0;
 
     u32 slot = _v2.slot_count;
     for (u32 i = 0; i < _v2.slot_count; i++) {
@@ -417,7 +418,6 @@ gpu_addr gpu_malloc(u64 size, u32 flags, const char *name) {
     memset(s, 0, sizeof(*s));
     s->size = size;
     s->flags = flags;
-    u64 backing = gpu_v2_backing_size(size, flags);
 
     if (_v2.ops && _v2.ops->mem_create) {
         u64 base_va = 0;
@@ -1329,6 +1329,27 @@ void gpu_draw_indirect(gpu_addr args, i32 draw_count, i32 stride) {
     offset = gpu_v2_frame_offset(&_v2.slots[slot], offset, false);
     gpu_v2_flush_uploads();
     if (_v2.ops && _v2.ops->draw_indirect) _v2.ops->draw_indirect(slot, offset, draw_count, stride);
+}
+
+void gpu_draw_indexed_indirect(gpu_addr indices, i32 index_type, gpu_addr args,
+                               i32 draw_count, i32 stride) {
+    const u64 record_size = 5 * sizeof(u32);
+    if (draw_count <= 0 || !_v2.ops || !_v2.ops->draw_indexed_indirect) return;
+    if (index_type != INDEX_UINT16 && index_type != INDEX_UINT32) return;
+    if (stride == 0) stride = (i32)record_size;
+    if (stride < (i32)record_size || stride % 4) return;
+    u32 index_slot, args_slot;
+    u64 index_offset, args_offset;
+    if (!gpu_v2_decode(indices, &index_slot, &index_offset) ||
+        !gpu_v2_decode(args, &args_slot, &args_offset)) return;
+    if (index_offset % (index_type == INDEX_UINT32 ? 4 : 2) || args_offset % 4) return;
+    u64 bytes = (u64)(draw_count - 1) * (u64)stride + record_size;
+    if (bytes > _v2.slots[args_slot].size - args_offset) return;
+    index_offset = gpu_v2_frame_offset(&_v2.slots[index_slot], index_offset, false);
+    args_offset = gpu_v2_frame_offset(&_v2.slots[args_slot], args_offset, false);
+    gpu_v2_flush_uploads();
+    _v2.ops->draw_indexed_indirect(index_slot, index_offset, index_type,
+                                  args_slot, args_offset, draw_count, stride);
 }
 
 void gpu_dispatch(const char *label, i32 x, i32 y, i32 z) {

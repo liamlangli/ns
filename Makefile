@@ -367,7 +367,7 @@ ifneq ($(NS_SUFFIX),)
 $(TARGET): $(TARGET)$(NS_SUFFIX)
 endif
 
-$(NS_NATIVE_RT_OBJ): src/ns_native_rt.c include/ns_native_rt.h include/ns_fp4.h | $(NS_BINDIR)
+$(NS_NATIVE_RT_OBJ): src/ns_native_rt.c include/ns_native_rt.h include/ns_fp4.h include/ns_file.h | $(NS_BINDIR)
 	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c $< -o $@ $(NS_INC) $(NS_RELEASE_CFLAGS)
 
 $(NS_LIB_OBJS): $(NS_BINDIR)/%.o : %.c $(NS_HEADERS) | $(NS_DIRS)
@@ -376,13 +376,14 @@ $(NS_LIB_OBJS): $(NS_BINDIR)/%.o : %.c $(NS_HEADERS) | $(NS_DIRS)
 run: all
 	$(TARGET)$(NS_SUFFIX)
 
-# Generated output lives in bin/, except bin/ns_lens: a running ns_lens keeps
+# Apart from the SDK shader outputs, builds live in bin/. Preserve bin/ns_lens as a running ns_lens keeps
 # rewriting the state of the project it has open there (panel layout, ignore
 # rules, outline, caches). Leave that directory alone - removing it would drop
 # the user's settings and race the running program, so a plain `rm -rf bin`
 # fails with "Directory not empty" - and delete everything else.
 .PHONY: clean
 clean:
+	$(Q)$(NS_RMDIR) $(NS_SDK_SHADER_HEADER) $(NS_SDK_SHADER_JS)
 	$(Q)find $(NS_BINDIR) -mindepth 1 -maxdepth 1 ! -name ns_lens -exec $(NS_RMDIR) {} + 2>/dev/null || true
 	$(Q)rmdir $(NS_BINDIR) 2>/dev/null || true
 	$(call ns_say,CLEAN,$(NS_BINDIR))
@@ -407,7 +408,7 @@ NS_TEST_EXTRA_SRCS =
 $(NS_BINDIR)/ns_json_test: NS_TEST_EXTRA_SRCS = src/ns_json.c
 $(NS_BINDIR)/ns_json_test: src/ns_json.c
 
-$(NS_TEST_TARGETS): $(NS_BINDIR)/%: test/%.c $(NS_HEADERS) $(NS_LIB)
+$(NS_TEST_TARGETS): $(NS_BINDIR)/%: test/%.c test/ns_test.h $(NS_HEADERS) $(NS_LIB)
 # libns.a must precede $(NS_LDFLAGS): with ld's default --as-needed, shared
 # libs listed before the archive that references them (ffi, readline) are
 # dropped and the link fails with undefined references.
@@ -449,6 +450,7 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std $(NS_BINDIR)/ns_cook
 	$(NS_BINDIR)/gpu_fx_test
 	$(NS_BINDIR)/gpu_frame_write_test
 	$(NS_METAL_PSO_TEST)
+	$(if $(filter $(NS_DARWIN),$(NS_OS)),NS_UI_ASSET_ROOT=$(CURDIR)/lib/assets $(NS_BINDIR)/ui_metal_test,)
 	$(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_BINDIR)/desktop_metal_test,)
 	$(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_BINDIR)/desktop_osx_window_test,)
 	$(if $(filter $(NS_DARWIN),$(NS_OS)),$(NS_BINDIR)/view_osx_terminate_test,)
@@ -490,6 +492,12 @@ ifneq ($(NS_OS), $(NS_WIN))
 	$(Q)$(MAKE) check-nsc-functions
 	sh test/nsc_cli_test.sh
 	sh test/nsc_samples_test.sh
+	sh test/nsc_projects_test.sh
+	sh test/nsc_hlsl_test.sh
+endif
+	node test/project_shaders_test.mjs
+ifneq ($(NS_WEBGPU_CHROME),)
+	node test/sdk_shaders_web_test.mjs "$(NS_WEBGPU_CHROME)"
 endif
 	sh nscode/ns_cook/test/integration.sh
 	sh test/ns_check_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
@@ -499,23 +507,26 @@ endif
 	sh test/ns_cross_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	sh test/io_apple_compile.sh
 	sh test/view_hands_apple_compile.sh
-	node test/ns_wasm_runtime_test.mjs
+	node test/ns_wasm_runtime_test.mjs "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	node test/ns_wasm_xr_test.mjs
 	node test/ns_wasm_ui_test.mjs "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	node test/ns_wasm_world_test.mjs "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 
 include lib/Makefile
 
+$(NS_BINDIR)/ns_project_test: | $(NS_SDK_SHADER_HEADER)
+$(NS_BINDIR)/ns_os_test: lib/include/os_regex_win.h
+
 # Inspect CPU-side UI geometry without creating a window or GPU device.
 ifneq ($(NS_OS), $(NS_WIN))
 NS_UI_TEST_LDFLAGS = -Wl,-rpath,$(CURDIR)/$(NS_BINDIR)
 endif
 test: $(NS_BINDIR)/ui_triangle_test
-$(NS_BINDIR)/ui_triangle_test: test/ui_triangle_test.c lib/src/ui.c $(NS_HEADERS) $(NS_LIB) $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB)
+$(NS_BINDIR)/ui_triangle_test: test/ui_triangle_test.c lib/src/ui.c $(NS_SDK_SHADER_HEADER) $(NS_HEADERS) $(NS_LIB) $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB)
 	$(Q)$(call ns_step,LINK,$@,quiet) $(NS_CC) -o $@ $< $(NS_LIB_INC) $(NS_CFLAGS) -L$(NS_BINDIR) -lns $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB) $(NS_LDFLAGS) $(NS_UI_TEST_LDFLAGS)
 
 test: $(NS_BINDIR)/ui_batch_perf_test
-$(NS_BINDIR)/ui_batch_perf_test: test/ui_batch_perf_test.c lib/src/ui.c $(NS_HEADERS) $(NS_LIB) $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB)
+$(NS_BINDIR)/ui_batch_perf_test: test/ui_batch_perf_test.c lib/src/ui.c $(NS_SDK_SHADER_HEADER) $(NS_HEADERS) $(NS_LIB) $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB)
 	$(Q)$(call ns_step,LINK,$@,quiet) $(NS_CC) -o $@ $< $(NS_LIB_INC) $(NS_CFLAGS) -L$(NS_BINDIR) -lns $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB) $(NS_LDFLAGS) $(NS_UI_TEST_LDFLAGS)
 
 test: $(NS_BINDIR)/gpu_cooked_test
@@ -535,8 +546,12 @@ $(NS_BINDIR)/gpu_frame_write_test: test/gpu_frame_write_test.c lib/include/gpu.h
 ifeq ($(NS_OS), $(NS_DARWIN))
 NS_METAL_PSO_TEST = $(NS_BINDIR)/gpu_metal_pso_test
 test: $(NS_METAL_PSO_TEST)
-$(NS_METAL_PSO_TEST): test/gpu_metal_pso_test.m lib/src/gpu.metal.m lib/src/gpu.c lib/include/gpu.h $(NS_HEADERS) $(NS_LIB)
+$(NS_METAL_PSO_TEST): test/gpu_metal_pso_test.m $(NS_SDK_SHADER_HEADER) lib/src/gpu.metal.m lib/src/gpu.c lib/include/gpu.h $(NS_HEADERS) $(NS_LIB)
 	$(Q)$(call ns_step,LINK,$@,quiet) $(NS_CC) -o $@ $< lib/src/gpu.c $(NS_LIB_INC) $(NS_CFLAGS) -L$(NS_BINDIR) -lns -framework Foundation -framework Metal -framework MetalKit -framework QuartzCore -framework CoreVideo $(NS_LDFLAGS) -undefined dynamic_lookup $(NS_UI_TEST_LDFLAGS)
+
+test: $(NS_BINDIR)/ui_metal_test
+$(NS_BINDIR)/ui_metal_test: test/ui_metal_test.m lib/src/ui.c $(NS_SDK_SHADER_HEADER) lib/src/gpu.metal.m lib/src/gpu.c lib/include/gpu.h $(NS_HEADERS) $(NS_LIB) $(NS_IO_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB)
+	$(Q)$(call ns_step,LINK,$@,quiet) $(NS_CC) -o $@ $< lib/src/gpu.c $(NS_LIB_INC) $(NS_CFLAGS) -L$(NS_BINDIR) -lns $(NS_IO_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB) -framework Foundation -framework Metal -framework MetalKit -framework QuartzCore -framework CoreVideo $(NS_LDFLAGS) -undefined dynamic_lookup $(NS_UI_TEST_LDFLAGS)
 endif
 
 ifeq ($(NS_OS), $(NS_DARWIN))
@@ -626,7 +641,7 @@ install: all $(NS_BINDIR)/ns_cook
 		lib/src/audio.apple.m lib/src/desktop.stub.c lib/src/scope.c lib/src/scope.apple.m \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/src/
 	$(Q)cp lib/include/io.internal.h lib/include/net.h lib/include/http.h lib/include/os.h lib/include/view.h lib/include/gpu.h lib/include/gpu_const.h \
-		lib/include/compress.h lib/include/audio.h lib/include/desktop.h lib/include/scope.h \
+		$(NS_SDK_SHADER_HEADER) lib/include/compress.h lib/include/audio.h lib/include/desktop.h lib/include/scope.h \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/include/
 	$(Q)cp third_party/zlib/LICENSE "$(NS_INSTALL_ROOT)"/share/licenses/zlib/LICENSE
 	$(Q)find $(NS_BINDIR) -maxdepth 1 -type f \( -name '*.a' -o -name '*.so' -o -name '*.dylib' -o -name '*.dll' \) -exec sh -c '\
@@ -692,7 +707,7 @@ IOS_OBJS   := $(NS_IOS_LIB_SRCS:%.c=$(IOS_OBJDIR)/%.o)
 IOS_FEATURE_OBJDIR := $(APPLE_OUTDIR)/ios-arm64/feature-obj
 IOS_FEATURE_LIBDIR := $(APPLE_OUTDIR)/ios-arm64
 IOS_FEATURE_INC := $(NS_INC) -Ilib/include -Ithird_party/zlib
-IOS_FEATURE_HEADERS := $(wildcard lib/include/*.h include/*.h include/asm/*.h include/os/*.h)
+IOS_FEATURE_HEADERS := $(NS_LIB_HEADERS) $(NS_HEADERS)
 IOS_FEATURE_CFLAGS := -target arm64-apple-ios$(IOS_MIN_VER) -isysroot $(IOS_SDK) -fembed-bitcode -fPIC -g -O0 \
 	-DNS_DEBUG -DNS_XCLIB -DNS_DARWIN
 
@@ -706,6 +721,7 @@ IOS_VIEW_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/view.o $(IOS_FEATURE_OBJDIR)/lib/
 	$(IOS_FEATURE_OBJDIR)/lib/src/view.gamepad.apple.o
 IOS_GPU_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/gpu.o $(IOS_FEATURE_OBJDIR)/lib/src/gpu.metal.o
 IOS_UI_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/ui.o
+$(IOS_UI_OBJS): $(NS_SDK_SHADER_HEADER)
 IOS_AUDIO_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/audio.apple.o
 IOS_ZLIB_OBJS := $(patsubst third_party/zlib/%.c,$(IOS_FEATURE_OBJDIR)/third_party/zlib/%.o,$(NS_ZLIB_SRCS))
 IOS_COMPRESS_OBJS := $(IOS_FEATURE_OBJDIR)/lib/src/compress.o $(IOS_ZLIB_OBJS)

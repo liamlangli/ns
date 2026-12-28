@@ -14,6 +14,25 @@ fn check_load(path: str, min_w: i32, min_h: i32, expected_channels: i32) {
     io_image_destroy(image)
 }
 
+fn check_webp_icon(path: str) {
+    let size = os_file_size(path) as i32
+    assert size > 0
+    let encoded = [u8](size)
+    assert os_read_file_bytes(path, encoded, size) == size as i64
+    let direct = io_load_image(path)
+    let memory = io_load_image_bytes(encoded, size)
+    assert direct.width == 128 && direct.height == 128 && direct.channels == 4
+    assert memory.width == direct.width && memory.height == direct.height && memory.channels == 4
+    let count = direct.width * direct.height * 4
+    let a = [u8](count)
+    let b = [u8](count)
+    assert io_image_copy_data(direct, a, count) == count
+    assert io_image_copy_data(memory, b, count) == count
+    for i in 0 to count { assert a[i] == b[i] }
+    io_image_destroy(memory)
+    io_image_destroy(direct)
+}
+
 fn check_roundtrip(path: str, w: i32, h: i32, ch: i32, pixels: [u8]) {
     let image = io_image { w, h, ch, pixels }
     assert io_save_image(path, ref image)
@@ -45,6 +64,10 @@ fn main() i32 {
     assert nf_nonzero > 100000
     check_load("nscode/ns_vision/assets/ns_vision.png", 256, 256, 3)
     check_load("sample/ns.png", 128, 128, 4)
+    if os_platform() == OS_PLATFORM_LINUX || os_platform() == OS_PLATFORM_MACOS {
+        check_webp_icon("nscode/ns_vision/assets/icon_settings.webp")
+        check_webp_icon("nscode/ns_vision/assets/icon_avp.webp")
+    }
 
     // 1-channel Gray round-trip
     let gray = [u8](6)

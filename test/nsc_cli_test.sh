@@ -225,6 +225,42 @@ test "$("$nsc" run --target tool app hi)" = 'tool|hi'
 "$nsc" profile app >profile.log
 test -s app/bin/ns.profile
 
+# An app with packaged resources must resolve them identically from the
+# source tree and its default image. A CLI still resolves caller paths.
+mkdir -p resources/src resources/data
+printf project >resources/data/marker
+printf caller >marker
+cat >resources/ns.mod <<'MOD'
+schema = "ns.mod/v2"
+name = "resources"
+type = "app"
+source = "src"
+assets = ["data"]
+[[targets]]
+name = "desktop"
+entry = "desktop.ns"
+default = true
+[[targets]]
+name = "tool"
+type = "cli"
+entry = "tool.ns"
+MOD
+cat >resources/src/desktop.ns <<'NS'
+use os
+use std
+fn main() { print(os_read_file("data/marker")) }
+NS
+cat >resources/src/tool.ns <<'NS'
+use os
+use std
+fn main() { print(os_read_file("marker")) }
+NS
+NS_EXECUTABLE=/usr/bin/false "$nsc" build resources
+test "$(NS_EXECUTABLE=./runtime "$nsc" run resources)" = project
+test "$(NS_EXECUTABLE=./runtime "$nsc" run resources/bin/desktop/desktop.nsc)" = project
+test "$(NS_EXECUTABLE=./runtime "$nsc" run --target tool resources)" = caller
+test "$(NS_EXECUTABLE=./runtime "$nsc" run resources/bin/tool/tool.nsc)" = caller
+
 # These targets exercise host-side shader invocation, constant casts and
 # the generated Metal kernels against the project's reference results.
 cd "$root/test/compute_parity"

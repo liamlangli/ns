@@ -58,11 +58,13 @@ struct mrt_out {
     color1: float4
 }
 
+fn saturate(x: f32) f32 { return x * 0.5 }
+
 fn shade_helper(uv: float2, scale: f32) float4 {
     let r = shader_root_f32(4) * (GAIN_D as f32) * scale
     let v = shader_buffer_f32(SLOT_VTX, (uv.x * 16.0) as i32)
     let tex = shader_sample_texture_lod(uv, 0.0)
-    return float4 { tex.x + r + v, tex.y, tex.z, 1.0 }
+    return float4 { saturate(tex.x) + r + v, tex.y, tex.z, 1.0 }
 }
 
 fn vs_quad() fwd_vs_out {
@@ -120,7 +122,7 @@ let bm = bidx_index_source(sample_src, BIR_MAX_INSTS)
 let cpu_res = sbnd_compile_source(sample_src, bm.src_words, bm.const_table, false, false, false)
 assert cpu_res.ok
 assert cpu_res.entry_count == 3
-assert cpu_res.reachable_fns == 4
+assert cpu_res.reachable_fns == 5
 assert sbnd_bundle_count(cpu_res.bundle) == 3
 
 let vs_msl = sbnd_bundle_entry_msl(cpu_res.bundle, 0)
@@ -132,6 +134,8 @@ assert sct_contains(vs_msl, ".uv=float2(v,u).yx")
 assert sct_contains(vs_msl, ".world_n=float3(1.0,0,0).yxy")
 assert !sct_contains(vs_msl, "GAIN_D")
 assert sct_contains(fs_msl, "BASE_GAIN")
+assert sct_contains(fs_msl, "float ns_saturate(")
+assert sct_contains(fs_msl, "ns_saturate(tex.x)")
 assert sct_contains(fs_msl, "GAIN_D")
 assert !sct_contains(cs_msl, "BASE_GAIN")
 assert sct_contains(vs_msl, "auto ns_vertex =")

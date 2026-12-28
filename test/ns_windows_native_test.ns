@@ -1,5 +1,6 @@
 use std
 use os
+use task
 
 fn fail(message: str) {
     print(`windows native: {message}\n`)
@@ -39,6 +40,67 @@ fn read_file(path: str) [u8] {
     return data
 }
 
+fn test_nsc(nsc: str) {
+    run_ns(nsc, "build\n.\n-o\n独立 probe.nsc", 0)
+    let image = read_file("独立 probe.nsc")
+    assert image.len > 40 && image[0] == 78 && image[1] == 83 && image[2] == 67
+    run_ns(nsc, "run\n独立 probe.nsc", 0)
+    run_ns(nsc, "run\nsrc\\main.ns", 0)
+    assert os_write_file_atomic("args.ns", "use os\nassert os_env(\"NS_ARG0\") == \"中文 参数\"\n") == 1
+    run_ns(nsc, "run\nargs.ns\n--\n中文 参数", 0)
+    run_ns(nsc, "build\nmissing-source.ns", 1)
+    assert os_make_dirs("test") == 1
+    assert os_write_file_atomic("test/first_test.ns", "fn main() { assert true }\n") == 1
+    assert os_write_file_atomic("test/second_test.ns", "fn main() i32 { return 0 }\n") == 1
+    assert os_dir_scan("./test") == 2
+    assert os_entry_path(0) == "./test/first_test.ns"
+    assert os_dir_scan(".\\test") == 2
+    assert os_entry_path(0) == ".\\test\\first_test.ns"
+    run_ns(nsc, "test\n.", 0)
+    assert os_write_file_atomic("test/second_test.ns", "fn main() i32 { return 9 }\n") == 1
+    run_ns(nsc, "test\n.", 1)
+}
+
+fn wait_for_change() bool {
+    let deadline = os_time() + 2.0
+    loop os_time() < deadline {
+        if os_watch_poll() != 0 { return true }
+        sleep(10)
+    }
+    return false
+}
+
+fn test_lens_workspace() {
+    let root = os_cwd() + "/工作区"
+    assert os_make_dirs(root + "/bin/ns_lens") == 1
+    assert os_make_dirs(root + "/src/nested") == 1
+    assert os_make_dirs(root + "/vendor") == 1
+    let file = root + "/src/nested/main.ns"
+    assert os_write_file_atomic(file, "before") == 1
+    assert os_write_file_atomic(root + "/src/nested/main_test.ns", "hidden") == 1
+    assert os_write_file_atomic(root + "/vendor/no.ns", "hidden") == 1
+    assert os_write_file_atomic(root + "/bin/ns_lens/ignore", "# comment\r\n^(vendor|cache)(/|$)\r\n_test[.]ns$\n") == 1
+    let found = false
+    let count = os_dir_scan(root)
+    for i in 0 to count {
+        let name = os_entry_name(i)
+        assert name != "vendor" && name != "no.ns" && name != "main_test.ns"
+        if name == "main.ns" { found = true }
+    }
+    assert found
+
+    // Use a write to an existing file, without a rename or size change.
+    assert os_watch_start(root) == 1 && os_watch_poll() == 0
+    let stream = open(file, "wb")
+    assert stream != 0ul
+    assert write(stream, "after!") == 1ul
+    close(stream)
+    assert wait_for_change()
+    assert os_read_file(file) == "after!"
+    os_watch_stop()
+    os_remove_tree(root)
+}
+
 fn main() {
     let sdk = os_env("NS_ARG0")
     if sdk == "" { fail("usage: ns_windows_native_test SDK") }
@@ -47,11 +109,13 @@ fn main() {
     let work = os_cwd() + "/ns 测试 probe"
     os_make_dirs(work)
     assert os_chdir(work) == 1
+    test_lens_workspace()
     assert os_write_file_atomic("simple.ns", "fn main() { assert 2 + 2 == 4 }") == 1
     run_ns(ns, "check\n--target\nwasm\nsimple.ns", 0)
     os_make_dirs("src")
     assert os_write_file_atomic("ns.mod", "name = \"probe\"\ntype = \"cli\"\ntarget = \"exec\"\nsource = \"src\"\nentry = \"main.ns\"\n") == 1
     assert os_write_file_atomic("src/main.ns", "use std\ntype unary = (i32) -> i32\nlet greeting = \"native probe\"\nfn twice(x: i32) i32 {\n    return x * 2\n}\nfn main() i32 {\n    let f: unary = twice\n    let a = [i32](4)\n    a[1] = f(21)\n    assert a[1] == 42\n    assert 1.25 * 2.0 == 2.5\n    print(greeting)\n    return 37\n}\n") == 1
+    test_nsc(sdk + "/bin/nsc.exe")
     run_ns(ns, "--version", 0)
     run_ns(ns, "--help", 0)
     run_ns(ns, "check\n--target\nnative", 0)

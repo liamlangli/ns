@@ -28,6 +28,7 @@ use ncpu_splice
 use function_stats
 use incremental
 use semantic
+use web_entry
 use shader_link
 use wgsl
 use wgsl_gpu
@@ -59,7 +60,8 @@ struct prj_manifest {
     exclude_count: i32,
     target_excludes: [str],
     targets: [prj_target],
-    target_count: i32
+    target_count: i32,
+    has_assets: bool
 }
 
 struct prj_splice_result {
@@ -179,7 +181,9 @@ fn prj_absolute(path: str) bool {
 // ./src/../src/main.ns can be linked twice under different spellings.
 fn prj_norm_join(base: str, rel: str) str {
     let path = prj_join(base, rel)
-    if rel.len > 0 && !prj_absolute(rel) && rel[0] != 46 && prj_last_slash(rel) < 0 { return path }
+    // A Windows cwd can still contain backslashes even for a bare filename.
+    if rel.len > 0 && rel[0] != 46 && prj_last_slash(rel) < 0 &&
+        (base.len < 2 || base[1] != 58) { return path }
     let result = ""
     let start = 0
     if prj_absolute(path) {
@@ -225,8 +229,12 @@ fn prj_find_ns_bin() str {
     if env_ns.len > 0 && os_path_kind(env_ns) == 1 { return env_ns }
     let launcher = os_env("NS_NSC_LAUNCHER")
     if launcher.len > 0 {
-        let sibling = prj_join(prj_dirname(launcher), "ns")
+        let name = "ns"
+        let windows = os_platform() == OS_PLATFORM_WINDOWS
+        if windows { name = "ns.exe" }
+        let sibling = prj_join(prj_dirname(launcher), name)
         if os_path_kind(sibling) == 1 { return sibling }
+        if windows { return name }
     }
     let host = os_env("NS_LENS_NS")
     if host.len > 0 && os_path_kind(host) == 1 { return host }
@@ -341,6 +349,7 @@ fn prj_load_manifest(root_in: str) prj_manifest {
     let entry = ""
     let kind = "app"
     let tmode = "eval"
+    let has_assets = false
     let section = 0 // 0=top, 1=[[targets]], 2=[other]
 
     let start = 0
@@ -377,6 +386,10 @@ fn prj_load_manifest(root_in: str) prj_manifest {
                 if prj_parse_str_array(val_raw, first, 0, 1) == 1 { entry = first[0] }
             }
             if key == "type" { kind = val }
+            if key == "assets" {
+                let first = [str](1)
+                has_assets = prj_parse_str_array(val_raw, first, 0, 1) == 1 && first[0].len > 0
+            }
             if key == "target" { tmode = val }
             if key == "exclude" {
                 ex_n = prj_parse_str_array(val_raw, excludes, ex_n, PRJ_MAX_EXCLUDES)
@@ -407,7 +420,11 @@ fn prj_load_manifest(root_in: str) prj_manifest {
     if source_rel.len > 0 && source_rel != "." {
         src_dir = prj_norm_join(root, source_rel)
     }
-    return prj_manifest { root, name, src_dir, entry, kind, tmode, excludes, ex_n, target_excludes, targets, tgt_n }
+    if !has_assets {
+        has_assets = os_path_kind(prj_join(root, "assets")) == 2 ||
+            (src_dir != root && os_path_kind(prj_join(src_dir, "assets")) == 2)
+    }
+    return prj_manifest { root, name, src_dir, entry, kind, tmode, excludes, ex_n, target_excludes, targets, tgt_n, has_assets }
 }
 
 fn prj_find_root(path_in: str) str {
@@ -645,6 +662,7 @@ fn prj_sort_strings(arr: [str], count: i32) void {
 }
 
 fn prj_collect_sources_for_target(mf: prj_manifest, tidx: i32, out_paths: [str]) i32 {
+    let windows = os_platform() == OS_PLATFORM_WINDOWS
     let n_entries = os_dir_scan(mf.source_dir)
     let pre = mf.source_dir
     if !prj_ends_with(pre, "/") { pre = pre + "/" }
@@ -652,6 +670,9 @@ fn prj_collect_sources_for_target(mf: prj_manifest, tidx: i32, out_paths: [str])
     for i in 0 to n_entries {
         if os_entry_is_dir(i) != 0 { continue }
         let full_p = os_entry_path(i)
+        // The directory API uses the native separator. Compare the same
+        // spelling as manifest entries before exclusions and deduplication.
+        if windows { full_p = prj_norm_join("", full_p) }
         let rel = full_p
         if prj_starts_with(full_p, pre) {
             rel = substr(full_p, pre.len, full_p.len - pre.len)
@@ -847,12 +868,18 @@ struct prj_snapshot {
 
 let prj_inputs = prj_snapshot {}
 
-fn prj_unchanged(mf: prj_manifest, idx: i32, entry: str, lib_dir: str) bool {
+fn prj_entry_text(entry: str, preview: bool) str {
+    let src = os_read_file(entry)
+    if preview { return web_desktop_entry(src) }
+    return src
+}
+
+fn prj_unchanged(mf: prj_manifest, idx: i32, entry: str, lib_dir: str, preview: bool) bool {
     let prev = prj_inputs
     if entry != prev.entry || mf.source_dir.len == 0 { return false }
     let files = [str](PRJ_MAX_FILES)
     let n = prj_collect_sources_for_target(mf, idx, files)
-    if n != prev.count || os_read_file(entry) != prev.texts[n] { return false }
+    if n != prev.count || prj_entry_text(entry, preview) != prev.texts[n] { return false }
     for i in 0 to n {
         if files[i] != prev.files[i] { return false }
         let text = ""
@@ -872,7 +899,7 @@ fn prj_unchanged(mf: prj_manifest, idx: i32, entry: str, lib_dir: str) bool {
 }
 
 fn prj_link_target(mf: prj_manifest, entry_path: str, is_test: bool, lib_dir: str, out_pair: [str], tidx: i32) bool {
-    let sources = prj_read_sources(mf, entry_path, is_test, tidx)
+    let sources = prj_read_sources(mf, entry_path, is_test, tidx, false)
     return prj_link_inputs(sources, entry_path, lib_dir, out_pair, false, false, false)
 }
 
@@ -954,8 +981,8 @@ fn prj_siblings(dir: str, text: str, files: [str], texts: [str], seen: [str: i32
     return count
 }
 
-fn prj_read_sources(mf: prj_manifest, entry_path: str, is_test: bool, tidx: i32) prj_sources {
-    let entry_text = os_read_file(entry_path)
+fn prj_read_sources(mf: prj_manifest, entry_path: str, is_test: bool, tidx: i32, preview: bool) prj_sources {
+    let entry_text = prj_entry_text(entry_path, preview)
     if entry_text.len == 0 { return prj_sources {} }
     let files = [str](PRJ_MAX_FILES)
     let file_n = 0
@@ -1759,7 +1786,8 @@ fn prj_source_dialect(arg_path: str, target: str, out: str, mode: str, check: bo
     }
     let pair = [str](2)
     let lib_dir = prj_find_sdk_lib_dir(prj_find_ns_bin())
-    let sources = prj_read_sources(mf, entry, input.test, input.first)
+    let preview = check && !input.test && t.kind == "app" && t.target_mode == "wasm"
+    let sources = prj_read_sources(mf, entry, input.test, input.first, preview)
     if !prj_link_inputs(sources, entry, lib_dir, pair, false, check, false) {
         print(`nsc {cmd}: cannot link {entry}\n`)
         return 1
@@ -1855,9 +1883,17 @@ fn prj_host_image(ns_bin: str, stage_dir: str, host_src: str, skip_txt: str, sh_
 // setup behind the frontend. Count application bytes, before SDK expansion.
 lit PRJ_GPU_MIN_BYTES = 327680
 
-fn prj_build_mode(requested: str, bytes: i32, ready: bool) str {
+// DX12 and Vulkan need a window. The compiler starts before the
+// application can create one, including for tests and shader exports.
+fn prj_gpu_needs_view(platform: i32) bool {
+    return platform == OS_PLATFORM_LINUX || platform == OS_PLATFORM_WINDOWS
+}
+
+fn prj_build_mode(requested: str, bytes: i32, ready: bool, platform: i32) str {
     if requested != "auto" { return requested }
-    if ready || bytes >= 1048576 { return "gpu" }
+    if ready { return "gpu" }
+    if prj_gpu_needs_view(platform) { return "cpu" }
+    if bytes >= 1048576 { return "gpu" }
     if bytes < PRJ_GPU_MIN_BYTES { return "cpu" }
     return "auto"
 }
@@ -1901,6 +1937,12 @@ fn prj_output_name(name: str) str {
     return result + substr(name, part, name.len - part)
 }
 
+fn prj_image_path(root: str, t: prj_target) str {
+    let dir = prj_join(root, "bin")
+    if t.name.len > 0 { dir = prj_join(dir, prj_output_name(t.name)) }
+    return prj_join(dir, prj_output_name(t.output) + ".nsc")
+}
+
 struct prj_build_options {
     mode: str,
     manifest: bool,
@@ -1920,18 +1962,15 @@ fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override:
     let t_wall0 = os_time_us()
     let entry_path = prj_norm_join(mf.source_dir, entry_rel)
     let out_path = out_override
-    if out_path.len == 0 {
-        let out_dir = prj_join(mf.root, "bin")
-        if tname.len > 0 { out_dir = prj_join(out_dir, prj_output_name(tname)) }
-        out_path = prj_join(out_dir, prj_output_name(out_name) + ".nsc")
-    }
+    if out_path.len == 0 { out_path = prj_image_path(mf.root, t) }
     if os_make_dirs(prj_dirname(out_path)) != 1 {
         print(`nsc build: cannot create output directory for {out_path}\n`)
         return false
     }
 
+    let preview = standalone && !is_test && t.kind == "app" && t.target_mode == "wasm"
     let resident = session && !options.force && inc_active && ngpu_ready && standalone == prj_inputs.direct
-    if resident && inc_previous.output == out_path && prj_unchanged(mf, idx, entry_path, lib_dir) {
+    if resident && inc_previous.output == out_path && prj_unchanged(mf, idx, entry_path, lib_dir, preview) {
         let image = inc_previous.image
         if os_file_matches(out_path, image, image.len) != 1 {
             if os_write_file_bytes_atomic(out_path, image, image.len) != 1 { return false }
@@ -1939,8 +1978,8 @@ fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override:
         print(`nsc build unchanged -> {out_path} dispatched=0 host=cached\n`)
         return true
     }
-    let sources = prj_read_sources(mf, entry_path, is_test, idx)
-    let mode = prj_build_mode(options.mode, sources.size, ngpu_ready)
+    let sources = prj_read_sources(mf, entry_path, is_test, idx, preview)
+    let mode = prj_build_mode(options.mode, sources.size, ngpu_ready, os_platform())
     let pair = [str](2)
     let sample = mode == "auto"
     if sample {
@@ -2361,13 +2400,8 @@ fn prj_test_images(mf: prj_manifest, ns_bin: str, test_dir: str, names: [str], c
     return 0
 }
 
-// Run images concurrently and replay logs in discovery order.
-fn prj_execute_images(ns_bin: str, images: [str], stage_dir: str, names: [str], count: i32) i32 {
-    let workers = os_cpu_count()
-    let jobs = os_env("NS_TEST_JOBS")
-    if jobs.len > 0 { workers = prj_positive_int(jobs, 1) }
-    if workers < 1 { workers = 1 }
-    if workers > count { workers = count }
+// POSIX can redirect concurrent children without sharing their output buffers.
+fn prj_spawn_tests(ns_bin: str, images: [str], stage_dir: str, count: i32, workers: i32, run_dir: str) void {
     let run_script = "active=0"
     for i in 0 to count {
         let log_f = prj_join(stage_dir, bbench_itos(i) + ".log")
@@ -2376,23 +2410,34 @@ fn prj_execute_images(ns_bin: str, images: [str], stage_dir: str, names: [str], 
         run_script = run_script + " active=$((active + 1)); if [ $active -ge " + bbench_itos(workers) + " ]; then wait; active=0; fi"
     }
     run_script = run_script + "; wait"
-    // Match ns test: resolve relative fixture paths from the invoking directory.
-    let run_dir = os_cwd()
-    let _rrc = os_run("/bin/sh\n-c\n" + run_script, run_dir, 600000)
+    os_run("/bin/sh\n-c\n" + run_script, run_dir, 600000)
+}
 
+// Match ns test: resolve fixtures from the invoking directory and replay
+// results in discovery order. Windows launches each child without a shell.
+fn prj_execute_images(ns_bin: str, images: [str], stage_dir: str, names: [str], count: i32) i32 {
+    let workers = os_cpu_count()
+    let jobs = os_env("NS_TEST_JOBS")
+    if jobs.len > 0 { workers = prj_positive_int(jobs, 1) }
+    let run_dir = os_cwd()
+    let parallel = workers > 1 && count > 1 && os_platform() != OS_PLATFORM_WINDOWS
+    if parallel { prj_spawn_tests(ns_bin, images, stage_dir, count, workers, run_dir) }
     let passed = 0
     let failed = 0
     for i in 0 to count {
-        let log_f = prj_join(stage_dir, bbench_itos(i) + ".log")
-        let rc_f = prj_join(stage_dir, bbench_itos(i) + ".rc")
-        let rc_s = prj_trim(os_read_file(rc_f))
-        let out_log = os_read_file(log_f)
-        // Retry only when the shell could not start or report the child.
-        // Never hide an assertion failure with a second, passing run.
+        let rc_s = ""
+        let out_log = ""
+        if parallel {
+            let path = prj_join(stage_dir, bbench_itos(i))
+            rc_s = prj_trim(os_read_file(path + ".rc"))
+            out_log = os_read_file(path + ".log")
+        }
+        // A reported nonzero exit is final. Only run directly if the shell
+        // did not report a result or this is a serial run.
         if rc_s.len == 0 {
-            let retry_rc = os_run(ns_bin + "\ntest\n" + images[i], run_dir, 180000)
+            let rc = os_run(ns_bin + "\ntest\n" + images[i], run_dir, 180000)
             out_log = os_run_output()
-            if retry_rc == 0 { rc_s = "0" }
+            if rc == 0 { rc_s = "0" }
         }
         print(`== {names[i]} ==\n`)
         if out_log.len > 0 { print(out_log) }

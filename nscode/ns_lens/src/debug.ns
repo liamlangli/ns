@@ -255,7 +255,8 @@ fn lens_debug_poll() {
         g_debug_output = output
         g_lens_input_dirty = true
     }
-    let state = os_read_file(g_debug_dir + "/state")
+    // Size and read the same open file even when a step replaces the snapshot.
+    let state = os_read_file_part(g_debug_dir + "/state", 0, 2147483647)
     if state != "" && state != g_debug_state {
         g_debug_state = state
         g_debug_mode = lens_debug_text_line(state, 0)

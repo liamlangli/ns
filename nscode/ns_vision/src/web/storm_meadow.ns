@@ -342,12 +342,24 @@ fn storm_meadow_preview(d: float3, time: f32) float3 {
     return storm_grade(storm_sky_fast(dir, time))
 }
 
-// Keep black and white fixed, with a slight lift in the midtones.
-// Match storm_grade_wgsl for the grass and terrain passes.
+// Clamp before averaging so a non-finite channel at an MSAA edge
+// cannot contaminate the other two channels.
+fn storm_channel(c: f32) f32 {
+    if c >= 0.0 { return minf(c, 1.0) }
+    return 0.0
+}
+
 fn storm_grade(c: float3) float3 {
-    let y = clampf(c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722, 0.0, 1.0)
+    let sx = storm_channel(c.x)
+    let sy = storm_channel(c.y)
+    let sz = storm_channel(c.z)
+    let y = clampf(sx * 0.2126 + sy * 0.7152 + sz * 0.0722, 0.0, 1.0)
     let offset = y * (0.095 - 0.11 * y)
-    return float3 { c.x * 1.015 + offset, c.y * 1.015 + offset, c.z * 1.015 + offset }
+    return float3 {
+        clampf(sx * 1.015 + offset, 0.0, 1.0),
+        clampf(sy * 1.015 + offset, 0.0, 1.0),
+        clampf(sz * 1.015 + offset, 0.0, 1.0)
+    }
 }
 
 // Store the directional light mask in the unused sky atlas alpha channel.

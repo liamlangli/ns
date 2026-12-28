@@ -181,6 +181,8 @@ int main(void) {
     path(view_gamepad, app_root, "bin/demo-app.nsproject/Native/src/view.gamepad.apple.m");
     path(os_ios, app_root, "bin/demo-app.nsproject/Native/src/os.ios.m");
     path(gpu_metal, app_root, "bin/demo-app.nsproject/Native/src/gpu.metal.m");
+    char sdk_shaders[PATH_MAX];
+    path(sdk_shaders, app_root, "bin/demo-app.nsproject/Native/include/ns_sdk_shaders.generated.h");
     path(ui_native, app_root, "bin/demo-app.nsproject/Native/src/ui.c");
     path(net_native, app_root, "bin/demo-app.nsproject/Native/src/net.c");
     path(io_apple, app_root, "bin/demo-app.nsproject/Native/src/io.image.apple.c");
@@ -293,10 +295,15 @@ int main(void) {
     ns_expect(text_has(view_ios, "CGSize drawable = metal_view.drawableSize") &&
                   text_has(view_ios, "framebuffer_width = (i32)(drawable.width + 0.5)"),
               "embedded iOS view metrics use the exact Metal drawable extent.");
+    ns_expect(text_has(ui_native, "ns_sdk_shaders.generated.h") &&
+                  text_has(sdk_shaders, "sdk_ui_msl_vs") && text_has(sdk_shaders, "sdk_ui_msl_fs") &&
+                  text_has(sdk_shaders, "sdk_focus_msl_vs") && text_has(sdk_shaders, "sdk_focus_msl_fs"),
+              "Xcode projects include generated Metal UI and focus stages.");
     ns_expect(text_has(ui_native, "gpu_set_viewport(0, 0, framebuffer_width, framebuffer_height)") &&
                   text_has(ui_native, "gpu_set_scissor(0, 0, framebuffer_width, framebuffer_height)") &&
                   text_has(ui_native, "gpu_set_shader(r->shader)") &&
-                  text_has(ui_native, "gpu_set_texture_table(textures, 2)") &&
+                  text_has(ui_native, "root.font_texture = (f32)font") &&
+                  text_has(ui_native, "root.rgba_texture =") &&
                   text_has(ui_native, "gpu_set_storage(r->storage)") &&
                   text_has(ui_native, "gpu_draw_vertices("),
               "embedded UI uses v2 storage and draws its frame with one shader under a framebuffer scissor.");
