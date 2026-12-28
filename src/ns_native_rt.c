@@ -1291,6 +1291,11 @@ int64_t ns_rt_scope_leave(int64_t mark, int64_t value, int64_t size) {
         return value;
     }
 
+    // A new slab can leave the old slab's used offset below its aligned
+    // scope mark. Keep moved results aligned like ns_rt_alloc. Otherwise
+    // an enclosing scope with the same mark may reclaim part of the result.
+    target.offset = (target.offset + 7u) & ~7u;
+
     if (size > 0 && (uint64_t)(uint32_t)value + (uint64_t)size <= (uint64_t)vs->used) {
         if ((uint64_t)target.offset + (uint64_t)size + 16u <= (uint64_t)target_slab->cap) {
             memmove(h->mem + target.offset, h->mem + (uint32_t)value, (size_t)size);

@@ -50,6 +50,36 @@ static void test_owned_after_publish(int64_t padding) {
     ns_rt_reset();
 }
 
+// Leave 30 bytes at the end of the first 64 KiB scratch slab. The
+// aligned mark has 24 bytes left, including the 16-byte allocation guard.
+// The caller and callee share that mark when neither allocates before the call.
+static void test_nested_slab_return(void) {
+    ns_rt_reset();
+    ns_rt_alloc(64 * 1024 - 30);
+    int64_t outer = ns_rt_scope_enter();
+    int64_t inner = ns_rt_scope_enter();
+    int64_t text = ns_rt_from_bytes("f32", 3);
+    text = ns_rt_scope_leave(inner, text, -1);
+    text = ns_rt_scope_leave(outer, text, -1);
+    ns_rt_store(ns_rt_alloc(8), 0, 1, 8);
+    ns_expect(ns_rt_load(text, 4, 4) == 3 && ns_rt_strcmp(text, ns_rt_from_bytes("f32", 3)) == 0,
+              "a string returned across a slab boundary survives the caller's next allocation.");
+
+    ns_rt_reset();
+    ns_rt_alloc(64 * 1024 - 30);
+    outer = ns_rt_scope_enter();
+    inner = ns_rt_scope_enter();
+    ns_rt_alloc(32);
+    int64_t block = ns_rt_alloc(8);
+    ns_rt_store(block, 0, 42, 8);
+    block = ns_rt_scope_leave(inner, block, 8);
+    block = ns_rt_scope_leave(outer, block, 8);
+    ns_rt_store(ns_rt_alloc(8), 0, 1, 8);
+    ns_expect(ns_rt_load(block, 0, 8) == 42,
+              "a flat value returned across a slab boundary survives the caller's next allocation.");
+    ns_rt_reset();
+}
+
 static void test_allocation_free_scopes(void) {
     const char *source =
         "fn leaf(n: i32) i32 { return n + 1 }\n"
@@ -210,6 +240,7 @@ static void test_scratch_persist_promotion(void) {
 
 int main(void) {
     test_native_pins();
+    test_nested_slab_return();
     test_owned_after_publish(0);
     test_owned_after_publish(2 * 1024 * 1024);
     test_scratch_persist_promotion();
