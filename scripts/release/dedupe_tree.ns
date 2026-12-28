@@ -52,29 +52,28 @@ fn main() {
         if os_file_size(path) < 1024 * 1024 { continue }
         paths[kept] = path
         hashes[kept] = os_file_hash(path)
+        if hashes[kept] == "" { fail(`hash {path}`) }
         kept += 1
     }
+    // Choose the same canonical file for every member of a group. Keep the
+    // original hashes intact even when the first file becomes a link.
     for i in 0 to kept {
-        if hashes[i] == "" { continue }
         let best = i
-        for j in i + 1 to kept {
-            if hashes[j] != hashes[i] { continue }
-            if rank(root, paths[j]) < rank(root, paths[best]) { best = j }
-            if rank(root, paths[j]) == rank(root, paths[best]) && paths[j] < paths[best] { best = j }
-        }
-        if best != i {
-            // Fall through; the canonical entry handles replacements.
-        }
-        let canon = paths[best]
         for j in 0 to kept {
-            if hashes[j] != hashes[i] || j == best { continue }
-            let dup = paths[j]
-            if os_path_kind(dup) != 1 { continue }
-            os_remove_path(dup)
-            let rel = rel_from(parent_of(dup), canon)
-            if os_symlink(rel, dup) != 1 { fail(`symlink {dup}`) }
-            hashes[j] = ""
+            if j == i || hashes[j] != hashes[i] { continue }
+            let candidate = rank(root, paths[j])
+            let current = rank(root, paths[best])
+            if candidate < current || (candidate == current && paths[j] < paths[best]) { best = j }
         }
-        hashes[best] = ""
+        if best == i { continue }
+        let dup = paths[i]
+        let rel = rel_from(parent_of(dup), paths[best])
+        if os_remove_path(dup) != 1 { fail(`remove {dup}`) }
+        if os_symlink(rel, dup) != 1 { fail(`symlink {dup}`) }
+    }
+    // Resolve all links after the last replacement, before uploading the SDK.
+    for i in 0 to kept {
+        let path = paths[i]
+        if os_file_hash(path) != hashes[i] { fail(`content changed at {path}`) }
     }
 }

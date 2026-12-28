@@ -495,6 +495,7 @@ ifneq ($(NS_OS), $(NS_WIN))
 	sh test/nsc_samples_test.sh
 	sh test/nsc_projects_test.sh
 	sh test/nsc_hlsl_test.sh
+	sh test/ns_release_dedupe_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 endif
 	node test/project_shaders_test.mjs
 ifneq ($(NS_WEBGPU_CHROME),)
