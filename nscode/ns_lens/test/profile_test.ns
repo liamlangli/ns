@@ -25,6 +25,7 @@ fn check_profile_no_gpu() {
     g_lens_profile_cost.map = 1.75
     g_lens_profile_cost.visible = 4051
     g_lens_profile_cost.simplified = 4000
+    g_lens_profile_cost.coverage = lens_map_coverage(4001, 123, 48)
     g_lens_frame_delay = LENS_IDLE_POLL_MS
     lens_profile_peak_sample(ref g_lens_profile_transition, 24.5, g_lens_profile_cost)
     lens_profile_peak_sample(ref g_lens_profile_transition, 15.0, g_lens_profile_cost)
@@ -34,11 +35,12 @@ fn check_profile_no_gpu() {
     lens_profile_sample(135.0)
     g_lens_profile_results = lens_profile_summary()
     g_workspace_root = "private_folder"
-    g_workspace_count = 4096
+    g_workspace_count = WORKSPACE_LIMIT
     let report = lens_profile_report("running")
     assert lens_search_find(report, 0, report.len, "private_folder", false) < 0
     let d = json_parse(report)
     assert d.ok && d.text[json_get(d, d.root, "status")] == "running"
+    assert d.number[json_get(d, d.root, "snapshot_limit")] == 16384.0
     assert d.number[json_get(d, d.root, "at_snapshot_limit")] == 1.0
     let cases = json_get(d, d.root, "cases")
     let scene = json_at(d, cases, 0)
@@ -54,6 +56,9 @@ fn check_profile_no_gpu() {
     assert d.number[json_get(d, worst, "workspace_tick_ms")] == 124.0
     let visible = json_get(d, scene, "simplified_files")
     assert d.number[json_get(d, visible, "max")] == 4000.0
+    assert d.number[json_get(d, json_get(d, scene, "outlined_files"), "p50")] == 4001.0
+    assert d.number[json_get(d, json_get(d, scene, "named_files"), "p50")] == 123.0
+    assert d.number[json_get(d, json_get(d, scene, "drawn_minimaps"), "p50")] == 48.0
 }
 
 fn check_profile_counters() {

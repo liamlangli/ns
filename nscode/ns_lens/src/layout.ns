@@ -1,0 +1,220 @@
+// One set of partition and fit rules serves the worker's default Code
+// layout and any live view with a different mode, scope or font.
+use std
+
+struct lens_layout {
+    files: [i32], weight: [f64], x: [f64], y: [f64], w: [f64], h: [f64], fit: [f64]
+}
+
+struct lens_layout_stats {
+    count: i32, files: i32, world: f64, px: f64, line_h: f64
+}
+
+fn lens_layout_new() lens_layout {
+    let n = WORKSPACE_LIMIT
+    return lens_layout([i32](n), [f64](n), [f64](n), [f64](n), [f64](n), [f64](n), [f64](n))
+}
+
+fn lens_display_layout() lens_layout {
+    return lens_layout(g_lens_files, g_lens_weight, g_lens_x, g_lens_y, g_lens_w, g_lens_h, g_lens_leaf_fit)
+}
+
+fn lens_layout_weights(map: ref lens_layout, parent: [i32], rows: [i32], count: i32, px: f64, line_h: f64) lens_layout_stats {
+    let files = 0
+    let code_area: f64 = 0.0
+    let header = line_h + code_base_top_pad()
+    let weight = map.weight
+    for i in 0 to count {
+        weight[i] = 0.0
+        if map.files[i] == 0 { continue }
+        weight[i] = rows[i] as f64
+        files = files + 1
+        code_area = code_area + (weight[i] * line_h + header) * LENS_COLUMN_REF
+    }
+    let i = count - 1
+    loop i >= 0 {
+        let p = parent[i]
+        if p >= 0 { weight[p] = weight[p] + weight[i] }
+        i = i - 1
+    }
+    let world = sqrt(1080000.0 * LENS_LAYOUT_FILL / clamp(code_area, 1.0, 1000000000000000.0))
+    return lens_layout_stats(count, files, world, px, line_h)
+}
+
+// Binary weighted partitions keep siblings together and avoid skinny strips.
+fn lens_partition(map: ref lens_layout, ids: [i32], first: i32, end: i32, x: f64, y: f64, w: f64, h: f64) {
+    if end <= first {
+        return
+    }
+    if end == first + 1 {
+        let i = ids[first]
+        map.x[i] = x
+        map.y[i] = y
+        map.w[i] = w
+        map.h[i] = h
+        return
+    }
+    let total: f64 = 0.0
+    for j in first to end {
+        total = total + map.weight[ids[j]]
+    }
+    let split = first + 1
+    let left = map.weight[ids[first]]
+    loop split < end - 1 && left < total * 0.5 {
+        left = left + map.weight[ids[split]]
+        split = split + 1
+    }
+    let ratio = left / total
+    if w >= h {
+        lens_partition(map, ids, first, split, x, y, w * ratio, h)
+        lens_partition(map, ids, split, end, x + w * ratio, y, w * (1.0 - ratio), h)
+    } else {
+        lens_partition(map, ids, first, split, x, y, w, h * ratio)
+        lens_partition(map, ids, split, end, x, y + h * ratio, w, h * (1.0 - ratio))
+    }
+}
+
+// The scanner kept siblings in preorder. Skip each subtree in one step
+// and use the unused tail of the parent's scratch space for its children.
+fn lens_layout_children(map: ref lens_layout, stops: [i32], parent: i32, ids: [i32], first: i32) {
+    let stop = ids.len
+    let x: f64 = -600.0
+    let y: f64 = -450.0
+    let w: f64 = 1200.0
+    let h: f64 = 900.0
+    if parent >= 0 {
+        stop = stops[parent]
+        x = map.x[parent]
+        y = map.y[parent]
+        w = map.w[parent]
+        h = map.h[parent]
+    }
+    let end = first
+    let i = parent + 1
+    loop i < stop {
+        if map.weight[i] > 0.0 {
+            ids[end] = i
+            end = end + 1
+        }
+        i = stops[i]
+    }
+    lens_partition(map, ids, first, end, x, y, w, h)
+    for j in first to end {
+        let child = ids[j]
+        if stops[child] > child + 1 { lens_layout_children(map, stops, child, ids, end) }
+    }
+}
+
+fn lens_column_width(columns: i32, px: f64) f64 {
+    return code_base_gutter_w() + code_base_text_inset() + (columns as f64) * px * 0.6 + 16.0
+}
+
+fn lens_layout_fit(w: f64, h: f64, world: f64, lines: i32, column_w: f64, line_h: f64) f64 {
+    world = clamp(world, 0.000001, 1000000.0)
+    let width = clamp(w / world - 2.0, 0.001, 1000000000.0)
+    let height = clamp(h / world - 4.0, 0.001, 1000000000.0)
+    let count = clamp_i(lines, 1, 100000000)
+    let header = line_h + code_base_top_pad()
+    // More columns can only lower the width bound and raise the height
+    // bound. The optimum is one of the two values at their crossing.
+    let low = 1
+    let high = clamp_i(count, 1, LENS_MAX_COLUMNS)
+    let best: f64 = 0.0
+    loop low <= high {
+        let c = (low + high) / 2
+        let rows = (count + c - 1) / c
+        let columns = (count + rows - 1) / rows
+        let across = width / ((columns as f64) * column_w)
+        let down = height / (header + (rows as f64) * line_h)
+        if across < down {
+            if across > best { best = across }
+            high = c - 1
+        } else {
+            if down > best { best = down }
+            low = c + 1
+        }
+    }
+    return best
+}
+
+// Only the scanner touches this staging index until its completion flag.
+// Take the font metrics at dispatch, never read mutable UI settings here.
+fn lens_prepare_layout(tree: workspace_index, count: i32, px: f64, line_h: f64) {
+    let map = tree.layout
+    for i in 0 to count {
+        map.files[i] = 0
+        if tree.editable[i] { map.files[i] = tree.kind[i] }
+    }
+    let stats = lens_layout_weights(ref map, tree.parent, tree.rows, count, px, line_h)
+    lens_layout_children(ref map, tree.end, -1, [i32](count), 0)
+    for i in 0 to count {
+        map.fit[i] = 0.0
+        if map.files[i] == 0 { continue }
+        let column = lens_column_width(tree.columns[i], px)
+        map.fit[i] = lens_layout_fit(map.w[i], map.h[i], stats.world, tree.rows[i], column, line_h)
+    }
+    tree.prepared[0] = stats
+}
+
+// Copy into the live view so that a later rescan can reuse this snapshot's
+// scratch without racing a draw or a change of view mode.
+fn lens_use_prepared_layout() bool {
+    if !g_workspace_async || g_lens_view_mode != LENS_MODE_CODE || g_lens_scope >= 0 { return false }
+    let tree = g_workspace_index
+    let stats = tree.prepared[0]
+    if stats.count != g_workspace_count || stats.px != code_base_font_px() || stats.line_h != code_base_line_h() { return false }
+    let src = tree.layout
+    let dst = lens_display_layout()
+    let rows = g_lens_source_rows
+    let columns = g_lens_source_columns
+    for i in 0 to stats.count {
+        dst.files[i] = src.files[i]
+        dst.weight[i] = src.weight[i]
+        dst.x[i] = src.x[i]
+        dst.y[i] = src.y[i]
+        dst.w[i] = src.w[i]
+        dst.h[i] = src.h[i]
+        dst.fit[i] = src.fit[i]
+        rows[i] = tree.rows[i]
+        columns[i] = tree.columns[i]
+    }
+    g_lens_code_world = stats.world
+    g_lens_file_count = stats.files
+    return true
+}
+
+// Treemap areas are proportional to wrapped rows. The drawing and
+// reading passes use one stable largest-first order per layout. Files
+// past the histogram share the highest priority.
+let g_lens_file_order = [i32](WORKSPACE_LIMIT)
+let g_lens_order_count = 0
+
+fn lens_order_files() {
+    g_lens_order_count = 0
+    if g_lens_file_count <= LENS_OVERVIEW_FILES { return }
+    let rows = g_lens_source_rows
+    let files = g_lens_files
+    let next = [i32](WORKSPACE_LIMIT + 1)
+    for i in 0 to g_workspace_count {
+        if files[i] == 0 { continue }
+        let size = clamp_i(rows[i], 1, WORKSPACE_LIMIT)
+        next[size] = next[size] + 1
+    }
+    let k = WORKSPACE_LIMIT
+    let at = 0
+    loop k > 0 {
+        let n = next[k]
+        next[k] = at
+        at = at + n
+        k = k - 1
+    }
+    let order = g_lens_file_order
+    for i in 0 to g_workspace_count {
+        if files[i] != 0 {
+            let size = clamp_i(rows[i], 1, WORKSPACE_LIMIT)
+            order[next[size]] = i
+            next[size] = next[size] + 1
+        }
+    }
+    g_lens_order_count = at
+}

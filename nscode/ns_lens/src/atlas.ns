@@ -15,21 +15,24 @@ struct lens_source_block {
 }
 let g_lens_blocks = [lens_source_block](65536)
 let g_lens_block_count: i32 = 0
-let g_lens_block_first = [i32](4096)
-let g_lens_block_last = [i32](4096)
-let g_lens_source_next = [i64](4096)
-let g_lens_source_done = [bool](4096)
+let g_lens_block_first = [i32](WORKSPACE_LIMIT)
+let g_lens_block_last = [i32](WORKSPACE_LIMIT)
+let g_lens_source_next = [i64](WORKSPACE_LIMIT)
+let g_lens_source_done = [bool](WORKSPACE_LIMIT)
 let g_lens_slot_block = [i32](49)
 let g_lens_large_index: i32 = -1
 
 fn lens_atlas_reset() {
     g_lens_block_count = 0
     g_lens_large_index = -1
-    for i in 0 to 4096 {
+    for i in 0 to WORKSPACE_LIMIT {
         g_lens_block_first[i] = 0
         g_lens_block_last[i] = 0
         g_lens_source_next[i] = 0 as i64
         g_lens_source_done[i] = false
+        g_lens_mini_deferred[i] = false
+        g_lens_tile_limit[i] = 0
+        g_lens_on_screen[i] = 0
     }
     for s in 0 to LENS_CACHE_SLOTS + 1 {
         g_lens_slot_block[s] = 0

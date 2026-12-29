@@ -28,7 +28,7 @@ let g_lens_hit_row = [i32](400)
 let g_lens_hit_text = [str](400)
 let g_lens_hit_count: i32 = 0
 // A leaf with a hit carries the generation that found it.
-let g_lens_search_mark = [i32](4096)
+let g_lens_search_mark = [i32](WORKSPACE_LIMIT)
 // Worker exchange, guarded by g_lens_search_lock: [0] files read, [1] files
 // to read, [2] content hits published (-1 while scanning), [3] the live
 // generation (anything else cancels the scan).

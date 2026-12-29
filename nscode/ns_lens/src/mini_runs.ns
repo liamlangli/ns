@@ -26,7 +26,7 @@ struct lens_mini_bar {
 
 struct lens_mini_writer {
     bars: [lens_mini_bar], base: i32, limit: i32,
-    count: i32, row: i32, stride: i32, first: i32, wrap: i32, language: i32
+    count: i32, row: i32, stride: i32, first: i32, wrap: i32, language: i32, pixels: i32
 }
 
 // Thin whole rows in place, anchored at the first non-blank row. Preserve
@@ -45,6 +45,13 @@ fn lens_mini_thin(out: ref lens_mini_writer) {
 }
 
 fn lens_mini_record(out: ref lens_mini_writer, indent: i32, width: i32, kind: i32) {
+    if out.pixels > 0 {
+        let at = out.pixels - 1
+        let grid = g_lens_pixel_grids[at]
+        lens_pixel_add(ref grid, out.row, indent, width, g_lens_pixel_colors[at * 9 + kind])
+        out.count = out.count + 1
+        return
+    }
     if out.first < 0 { out.first = out.row }
     loop out.count >= out.limit {
         // One row alone can exceed the budget. Omit further tokens on it.
@@ -90,7 +97,12 @@ fn lens_mini_line(out: ref lens_mini_writer, text: str, offset: i32, length: i32
 }
 
 fn lens_mini_plan(text: str, diff: lens_file_diff, wrap: i32, language: i32, bars: [lens_mini_bar], base: i32, limit: i32) lens_mini_writer {
-    let out = lens_mini_writer(bars, base, limit, 0, 0, 1, -1, clamp_i(wrap, 1, 100000000), language)
+    let out = lens_mini_writer(bars, base, limit, 0, 0, 1, -1, clamp_i(wrap, 1, 100000000), language, 0)
+    lens_mini_scan(ref out, text, diff)
+    return out
+}
+
+fn lens_mini_scan(out: ref lens_mini_writer, text: str, diff: lens_file_diff) {
     let offset = 0
     let source_line = 0
     let ghost = 0
@@ -98,7 +110,7 @@ fn lens_mini_plan(text: str, diff: lens_file_diff, wrap: i32, language: i32, bar
     loop true {
         loop ghost < diff.deleted_count && diff.anchor[ghost] <= source_line {
             let deleted = diff.deleted[ghost]
-            lens_mini_line(ref out, deleted, 0, deleted.len, LENS_ROW_DELETED)
+            lens_mini_line(out, deleted, 0, deleted.len, LENS_ROW_DELETED)
             ghost = ghost + 1
         }
         if offset > text.len { break }
@@ -108,11 +120,10 @@ fn lens_mini_plan(text: str, diff: lens_file_diff, wrap: i32, language: i32, bar
         if offset < text.len && (diff.all_added || (added < diff.added_count && diff.added[added] == source_line)) {
             mark = LENS_ROW_ADDED
         }
-        lens_mini_line(ref out, text, offset, lens_display_end(text, offset, end) - offset, mark)
+        lens_mini_line(out, text, offset, lens_display_end(text, offset, end) - offset, mark)
         offset = end + 1
         source_line = source_line + 1
     }
-    return out
 }
 
 fn lens_emit_bars(r: ref ui_renderer, batch: i32, bars: [lens_mini_bar], base: i32, count: i32, char_w: f64) {

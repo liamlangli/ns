@@ -15,17 +15,17 @@ let g_workspace_count: i32 = 0
 let g_workspace_active: i32 = -1
 let g_workspace_root_expanded = true
 
-let g_workspace_expanded = [i32](4096)
-let g_workspace_opened = [i32](4096)
-let g_workspace_tabs = [i32](4096)
+let g_workspace_expanded = [i32](WORKSPACE_LIMIT)
+let g_workspace_opened = [i32](WORKSPACE_LIMIT)
+let g_workspace_tabs = [i32](WORKSPACE_LIMIT)
 let g_workspace_tab_count: i32 = 0
-let g_workspace_buffers = [str](4096)
-let g_workspace_originals = [str](4096)
-let g_workspace_cursors = [i32](4096)
-let g_workspace_anchors = [i32](4096)
-let g_workspace_rowoffs = [i32](4096)
-let g_workspace_coloffs = [i32](4096)
-let g_workspace_visible = [i32](4096)
+let g_workspace_buffers = [str](WORKSPACE_LIMIT)
+let g_workspace_originals = [str](WORKSPACE_LIMIT)
+let g_workspace_cursors = [i32](WORKSPACE_LIMIT)
+let g_workspace_anchors = [i32](WORKSPACE_LIMIT)
+let g_workspace_rowoffs = [i32](WORKSPACE_LIMIT)
+let g_workspace_coloffs = [i32](WORKSPACE_LIMIT)
+let g_workspace_visible = [i32](WORKSPACE_LIMIT)
 let g_workspace_visible_count: i32 = 0
 let g_workspace_visibility_dirty = true
 
@@ -274,7 +274,7 @@ fn workspace_load_expanded() {
     if text == "" {
         return
     }
-    let folders = [str: i32](8192)
+    let folders = [str: i32](WORKSPACE_KEYS)
     for i in 0 to g_workspace_count {
         if workspace_is_dir(i) != 0 {
             folders[g_workspace_index.relative[i]] = i
@@ -539,7 +539,7 @@ fn workspace_snapshot_tabs(tabs: ref workspace_saved_tabs) {
 // Finish using the temporary path table before assigning any snapshot
 // arrays to globals. Otherwise the native heap retains the table as well.
 fn workspace_remap_expanded(count: i32) {
-    let expanded = set[str](8192)
+    let expanded = set[str](WORKSPACE_KEYS)
     for i in 0 to g_workspace_count {
         if workspace_is_dir(i) != 0 && g_workspace_expanded[i] != 0 {
             insert(expanded, workspace_path(i))
@@ -558,7 +558,7 @@ fn workspace_rescan(count: i32) {
     workspace_swap_index(count)
     g_workspace_active = -1
     g_workspace_tab_count = 0
-    for i in 0 to 4096 {
+    for i in 0 to WORKSPACE_LIMIT {
         g_workspace_opened[i] = 0
         g_workspace_tabs[i] = 0
     }
@@ -567,7 +567,7 @@ fn workspace_rescan(count: i32) {
 fn workspace_restore_tabs(tabs: ref workspace_saved_tabs, active_path: str) i32 {
     if tabs.path.len == 0 { return -1 }
     // One pass over the new tree replaces an FFI scan per old tab.
-    let indices = [str: i32](8192)
+    let indices = [str: i32](WORKSPACE_KEYS)
     for i in 0 to g_workspace_count {
         indices[workspace_path(i)] = i
     }
@@ -655,7 +655,7 @@ fn workspace_refresh_from_disk() {
     }
     os_watch_start(g_workspace_root)
     let count = workspace_index_scan(g_workspace_root, g_workspace_stage, false)
-    workspace_apply_refresh(clamp_i(count, 0, 4096))
+    workspace_apply_refresh(clamp_i(count, 0, WORKSPACE_LIMIT))
 }
 
 fn workspace_create_file() bool {
@@ -701,7 +701,7 @@ fn workspace_reset_root(path: str) {
     g_workspace_tab_count = 0
     g_workspace_root_expanded = true
     workspace_mark_visibility_dirty()
-    for i in 0 to 4096 {
+    for i in 0 to WORKSPACE_LIMIT {
         g_workspace_expanded[i] = 0
         g_workspace_opened[i] = 0
         g_workspace_tabs[i] = 0

@@ -36,6 +36,30 @@ fn finish_open() {
     assert !g_lens_io_running && g_lens_open_path == ""
 }
 
+fn check_prepared_layout() {
+    let tree = g_workspace_index
+    let prepared = tree.prepared[0]
+    assert prepared.count == g_workspace_count && prepared.files == g_lens_file_count
+    assert prepared.world == g_lens_code_world
+    // The fallback used on font or scope changes must produce identical bounds.
+    lens_map_weights()
+    lens_layout_map()
+    lens_leaf_fits()
+    for i in 0 to g_workspace_count {
+        assert tree.layout.files[i] == g_lens_files[i]
+        assert tree.layout.weight[i] == g_lens_weight[i]
+        if g_lens_files[i] == 0 { continue }
+        assert tree.layout.x[i] == g_lens_x[i] && tree.layout.y[i] == g_lens_y[i]
+        assert tree.layout.w[i] == g_lens_w[i] && tree.layout.h[i] == g_lens_h[i]
+        assert tree.layout.fit[i] == g_lens_leaf_fit[i]
+    }
+    let font = g_setting_font_size
+    g_setting_font_size = (font + 1) % 3
+    assert !lens_use_prepared_layout()
+    g_setting_font_size = font
+    assert lens_use_prepared_layout()
+}
+
 fn check_scan_refresh(root: str) {
     let index = workspace_find("edit.ns")
     let path = workspace_path(index)
@@ -152,6 +176,8 @@ fn main() {
     assert workspace_scanning() && g_workspace_root == ""
     finish_scan()
     assert g_workspace_root == root
+    check_prepared_layout()
+    assert os_dir_list(root + "/bin/ns_lens/files") == ""
     check_scan_refresh(root)
     check_scan_switch(root, other)
     workspace_scan_shutdown()

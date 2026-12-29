@@ -680,6 +680,14 @@ fn check_search_limit(base: str) {
     assert os_entry_path(count - 1) == root + "/config.toml"
     assert os_entry_parent(count - 1) == -1
     assert os_entry_parent(count - 2) == 0
+    let larger = os_dir_scan_limit(root, WORKSPACE_LIMIT)
+    assert larger == 4099
+    assert os_entry_path(larger - 1) == root + "/config.toml"
+    assert os_entry_path(larger - 2) == root + "/.tmp/config.toml"
+    assert os_entry_name(larger - 2) == "config.toml" && os_entry_parent(larger - 2) == 0
+    assert os_dir_scan_limit(root, 2) == 2 && os_entry_parent(1) == -1
+    assert os_dir_scan_limit(root, 0) == -1 && os_dir_scan_limit(root, 16385) == -1
+    assert os_dir_scan_limit(root, WORKSPACE_LIMIT) == larger
     os_remove_tree(root)
 }
 
@@ -872,7 +880,9 @@ fn check_branches(base: str) {
     finish_job()
     lens_branch_delete()
     finish_job()
-    assert g_lens_message == "delete failed: error: the branch 'scratch' is not fully merged"
+    // Git 2.39 capitalizes this diagnostic and ends it with a period.
+    assert g_lens_message == "delete failed: error: the branch 'scratch' is not fully merged" ||
+        g_lens_message == "delete failed: error: The branch 'scratch' is not fully merged."
     assert g_lens_branch == "main" && lens_branch_has("scratch")
     // Unsaved edits keep the branch where it is.
     assert lens_open(workspace_find("main.ns"))

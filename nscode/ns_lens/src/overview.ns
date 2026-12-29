@@ -48,12 +48,22 @@ fn lens_overview_area(w: f64, h: f64, moving: bool) f64 {
     return clamp(w * h * factor / tiles, 576.0, 262144.0)
 }
 
-// A distant leaf can show the same source geometry without any chrome.
-// Below the pixel budget leave it empty. No proxy content, even on a cold
-// cache. The caller can still hit-test a hidden leaf to focus it.
+// Outline and label visibility depends only on space on the screen. The
+// adaptive area budget controls source detail and cannot erase the map.
 lit LENS_LEAF_SKIP = 0
 lit LENS_LEAF_DETAIL = 1
 lit LENS_LEAF_SOURCE = 2
+lit LENS_LEAF_OUTLINE = 3
+lit LENS_OUTLINE_MIN = 3.0
+let g_lens_outline_unit: f64 = 1.0
+
+struct lens_map_coverage {
+    outlined: i32, named: i32, minimaps: i32
+}
+
+let g_lens_coverage = lens_map_coverage {}
+let g_lens_outline_rects = [lens_leaf_rect](WORKSPACE_LIMIT)
+let g_lens_outline_indices = [i32](WORKSPACE_LIMIT)
 
 fn lens_leaf_visibility(v: ref view, i: i32, leaf: lens_leaf_rect, area: ref lens_map_view, min_area: f64) i32 {
     let gain: f64 = 1.0
@@ -62,34 +72,143 @@ fn lens_leaf_visibility(v: ref view, i: i32, leaf: lens_leaf_rect, area: ref len
     }
     let w = leaf.w * gain
     let h = leaf.h * g_lens_tilt_cos * gain * gain
-    if w < LENS_FRAME_MIN || h < LENS_FRAME_MIN { return LENS_LEAF_SKIP }
+    let minimum = (LENS_OUTLINE_MIN + (g_lens_detail_level as f64)) * g_lens_outline_unit
+    if w < minimum || h < minimum { return LENS_LEAF_SKIP }
+    if w < LENS_FRAME_MIN || h < LENS_FRAME_MIN {
+        // A tiny image needs at least three interior framebuffer pixels.
+        let room = 3.0 + 3.0 * g_lens_outline_unit
+        if w < room || h < room || g_lens_files[i] != 1 { return LENS_LEAF_OUTLINE }
+        if !g_lens_tile_enabled && g_lens_tiles[i].page == 0 { return LENS_LEAF_OUTLINE }
+        return lens_overview_source(i, w * h, min_area)
+    }
     if (w * h >= min_area && w * h >= 576.0) || i == g_lens_selected || i == g_workspace_active {
         return LENS_LEAF_DETAIL
     }
     if area.over_map && hit(v, leaf.x, leaf.y, leaf.w, leaf.h) { return LENS_LEAF_DETAIL }
-    if w * h < min_area / 32.0 || g_lens_files[i] != 1 { return LENS_LEAF_SKIP }
-    return LENS_LEAF_SOURCE
+    if g_lens_files[i] != 1 { return LENS_LEAF_OUTLINE }
+    return lens_overview_source(i, w * h, min_area)
+}
+
+fn lens_overview_source(i: i32, pixels: f64, min_area: f64) i32 {
+    if pixels >= min_area / 64.0 { return LENS_LEAF_SOURCE }
+    if g_lens_detail_level == 0 && lens_tile_ready(g_lens_tiles[i]) { return LENS_LEAF_SOURCE }
+    return LENS_LEAF_OUTLINE
+}
+
+// A thin stroke on the actual leaf edges is enough at this distance.
+// Keep an open center even on a three-pixel leaf. Never fill it.
+fn lens_overview_outline(r: ref ui_renderer, leaf: lens_leaf_rect, size: f64, ink: u32, stroke: f64) {
+    let unit = g_lens_outline_unit
+    // ui_stroke_round_rect already snaps the outer edges on a flat
+    // canvas. Only a three-pixel leaf can lose its open center to rounding.
+    let x = leaf.x
+    let y = leaf.y
+    let w = leaf.w
+    let h = leaf.h
+    if size < unit * 4.0 {
+        let scale = 1.0 / unit
+        x = lens_snap(x, scale)
+        y = lens_snap(y, scale)
+        w = lens_snap(leaf.x + w, scale) - x
+        h = lens_snap(leaf.y + h, scale) - y
+        if w < unit * 2.99 || h < unit * 2.99 { return }
+    }
+    let inset: f64 = stroke * 0.5 + 0.5
+    let alpha = ((ink >> 24u) & 255u) as f64
+    let corner = clamp(size * 0.16, 0.5, LENS_CORNER_RADIUS)
+    if size < 12.0 {
+        stroke = unit
+        inset = unit * 0.5
+        if size >= unit * 7.0 { inset = unit * 1.5 }
+        alpha = clamp((size / unit - 2.0) * 0.08, 0.25, 0.52) * 255.0
+        corner = clamp(size * 0.13, 0.0, 1.5)
+    } else {
+        alpha = alpha * clamp((size - 3.0) / LENS_FRAME_FADE, 0.22, 1.0)
+    }
+    let color = (ink & 0x00ffffffu) | ((alpha as u32) << 24u)
+    ui_stroke_round_rect(r, x + inset, y + inset, w - 2.0 * inset, h - 2.0 * inset, corner, stroke, color, 0.5 * unit)
+    g_lens_coverage.outlined = g_lens_coverage.outlined + 1
+}
+
+// Each label can split a run of border draws twice. Keep room for the
+// rest of the interface even at 4K. Detailed and selected leaves are drawn
+// first, then the remaining labels in descending order of file area.
+fn lens_name_budget(moving: bool) i32 {
+    let limit = 2048 >> clamp_i(g_lens_detail_level, 0, 2)
+    if moving { limit = limit / 2 }
+    return limit
+}
+
+// These leaves do not overlap. Submit their outlines and names together so
+// thousands of retained source batches cannot split the overlay into draws.
+fn lens_draw_outlines(r: ref ui_renderer, area: ref lens_map_view, count: i32) {
+    let color = col_muted()
+    let limit = lens_name_budget(area.moving)
+    let stroke = lens_snap(1.0, 1.0 / g_lens_outline_unit)
+    let compact = g_lens_outline_unit < 0.8
+    let search = g_lens_search_open && g_lens_hit_count > 0
+    let rects = g_lens_outline_rects
+    let indices = g_lens_outline_indices
+    for n in 0 to count {
+        let leaf = rects[n]
+        let size = leaf.w
+        if leaf.h < size { size = leaf.h }
+        let i = indices[n]
+        let ink = color
+        if i == g_lens_selected { ink = col_accent() }
+        lens_overview_outline(r, leaf, size, ink, stroke)
+        if size < 8.0 { continue }
+        if search { lens_draw_search_mark(r, i, leaf, area.x0, area.y0, area.x1, area.y1) }
+        if leaf.w < 12.0 || g_lens_coverage.named >= limit { continue }
+        if !compact && (leaf.w < 16.0 || leaf.h < LENS_NAME_HEIGHT + 2.0) { continue }
+        let content = lens_leaf_content(leaf, area.x0, area.y0, area.x1, area.y1)
+        lens_draw_far_name(r, content, g_lens_names[i], i == g_lens_selected)
+    }
 }
 
 // A skipped source is neither a pending read nor a ready minimap.
 fn lens_mini_progress(i: i32, progress: ref lens_map_progress) {
     if lens_mini_ready(i) {
         progress.bars_ready = progress.bars_ready + 1
-    } else if g_lens_source_done[i] || (g_lens_editing && g_workspace_active == i && g_doc.len > LENS_MINI_FILE_BYTES) {
+    } else if (g_lens_source_done[i] && !lens_mini_present(i)) || (g_lens_editing && g_workspace_active == i && g_doc.len > LENS_MINI_FILE_BYTES) {
         progress.simplified = progress.simplified + 1
         return
     }
     progress.bars_total = progress.bars_total + 1
 }
 
-fn lens_distant_leaf(r: ref ui_renderer, i: i32, leaf: lens_leaf_rect, area: ref lens_map_view, progress: ref lens_map_progress) {
+// Group non-overlapping tiles by atlas. Each list contains one-based
+// positions in the outline list and needs only one texture binding.
+let g_lens_page_head = [i32](LENS_TILE_PAGES)
+let g_lens_page_next = [i32](WORKSPACE_LIMIT)
+
+fn lens_distant_leaf(r: ref ui_renderer, i: i32, leaf: lens_leaf_rect, area: ref lens_map_view, progress: ref lens_map_progress, pos: i32) {
     lens_mini_progress(i, progress)
-    if lens_mini_ready(i) {
-        let y = lens_code_y(leaf, g_lens_mini_fit[i])
-        let inner = lens_leaf_code_clip(leaf, area.x0, area.y0, area.x1, area.y1, 1.0)
-        ui_push_clip(r, inner.x, inner.y, inner.w, inner.h)
-        let drawn = lens_mini_draw(r, i, leaf.x + 1.0, y, lens_code_zoom(leaf), leaf.scale_y / leaf.scale)
-        ui_pop_clip(r)
+    if !lens_mini_ready(i) { return }
+    let tile = g_lens_tiles[i]
+    if tile.page != 0 {
+        g_lens_page_next[pos - 1] = g_lens_page_head[tile.page - 1]
+        g_lens_page_head[tile.page - 1] = pos
+        return
     }
-    lens_draw_search_mark(r, i, leaf, area.x0, area.y0, area.x1, area.y1)
+    let y = lens_code_y(leaf, g_lens_mini_fit[i])
+    let inner = lens_leaf_code_clip(leaf, area.x0, area.y0, area.x1, area.y1, 1.0)
+    ui_push_clip(r, inner.x, inner.y, inner.w, inner.h)
+    let drawn = lens_mini_draw(r, i, leaf.x + 1.0, y, lens_code_zoom(leaf), leaf.scale_y / leaf.scale)
+    ui_pop_clip(r)
+}
+
+fn lens_draw_distant_tiles(r: ref ui_renderer, area: ref lens_map_view) {
+    for n in 0 to LENS_TILE_PAGES {
+        let pos = g_lens_page_head[n]
+        g_lens_page_head[n] = 0
+        loop pos != 0 {
+            let i = g_lens_outline_indices[pos - 1]
+            let leaf = g_lens_outline_rects[pos - 1]
+            let fit = g_lens_mini_fit[i]
+            let inner = lens_leaf_code_clip(leaf, area.x0, area.y0, area.x1, area.y1, 1.0)
+            let drawn = lens_tile_draw(r, g_lens_tiles[i], leaf.x + 1.0, lens_code_y(leaf, fit), lens_code_zoom(leaf) * fit, leaf.scale_y / leaf.scale, inner)
+            pos = g_lens_page_next[pos - 1]
+        }
+    }
 }

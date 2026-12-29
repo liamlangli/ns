@@ -105,6 +105,9 @@ ref fn os_file_size(path: str) i64
 // at that width to values[0...3].
 // False means failure; the caller supplies at least four elements.
 ref fn os_file_text_metrics(path: str, values: [i64]) bool
+// Measure the same four fields and return the SHA-256 of the measured bytes.
+// An unreadable or changing file returns an empty hash and [-1, 0, 0, 0].
+ref fn os_file_text_snapshot(path: str, values: [i64]) str
 // SHA-256 in lowercase hex; file hashing streams through a 64 KiB buffer.
 // Empty string means failure, including a file that changed during hashing.
 ref fn os_file_hash(path: str) str
@@ -159,11 +162,14 @@ ref fn os_documents_dir(app_name: str) str
 
 // Recursively snapshot a directory in stable, directories-first name order.
 // Root .gitignore matches and .git metadata are omitted. Entry accessors are
-// valid until the next os_dir_scan call. The file bin/ns_lens/ignore adds
+// valid until the next directory snapshot. The file bin/ns_lens/ignore adds
 // one extended regex per line, matched against slash-separated relative paths.
 // Empty lines and # comments are skipped; invalid rules are logged and skipped.
 // Matching directories are pruned, including all descendants.
+// The default holds up to 4096 entries, including directories.
 ref fn os_dir_scan(path: str) i32
+// Request a specific capacity from 1 to 16384. Invalid limits return -1.
+ref fn os_dir_scan_limit(path: str, limit: i32) i32
 ref fn os_entry_name(index: i32) str
 ref fn os_entry_path(index: i32) str
 ref fn os_entry_depth(index: i32) i32

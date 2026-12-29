@@ -113,7 +113,56 @@ fn check_budget_subset() {
     assert next == light.count && bars[next].row > full.row / 2
 }
 
+// Put one source cell on each test texel, with two rows per column.
+// The token stream and every transparent gap must match the vector plan.
+fn check_pixel_source(text: str, wrap: i32) {
+    let plan = mini_plan(text, wrap)
+    let base = 11
+    let grid = lens_pixel_grid(32, base, plan.row, 2, 0, 30.0, 30.0, 14.0, 5.0, 1.0, 1.0, 1.0, 1.0)
+    g_lens_pixel_grids[1] = grid
+    let colors = lens_mini_palette()
+    for k in 0 to 9 { g_lens_pixel_colors[9 + k] = colors[k] }
+    let expected = [u32](1024)
+    for n in 0 to plan.count {
+        let run = plan.bars[n]
+        let x = 2 + (run.row / 2) * 14 + run.indent
+        let y = 2 + (run.row % 2) * 5
+        for p in 0 to run.width { expected[y * 32 + x + p] = colors[run.kind] }
+    }
+    let rgba = g_lens_pixel_rgba
+    rgba[base - 1] = 0xdeadbeefu
+    rgba[base + 1024] = 0x12345678u
+    assert lens_pixel_scan(1, text, wrap, 0) == plan.count
+    for n in 0 to 1024 { assert rgba[base + n] == expected[n] }
+    assert rgba[base - 1] == 0xdeadbeefu && rgba[base + 1024] == 0x12345678u
+    grid.lines = plan.row + 1
+    g_lens_pixel_grids[1] = grid
+    assert lens_pixel_scan(1, text, wrap, 0) == -1
+}
+
+fn check_pixel_coverage() {
+    check_pixel_source("  let x = 1\r\n\n\t// a b\nz", 12)
+    check_pixel_source("//  past  42", 4)
+    check_pixel_source("\"a   b\"", 3)
+    check_pixel_source("一x", 1)
+    check_pixel_source(" \t\r\n\n", 5)
+    let grid = lens_pixel_grid(32, 0, 1, 1, 0, 30.0, 30.0, 14.0, 5.0, 0.75, 0.5, 0.5, 1.0)
+    lens_pixel_add(ref grid, 0, 0, 1, 0xff0000ffu)
+    let sums = g_lens_pixel_sums
+    assert sums[33].coverage == 0.125 && sums[34].coverage == 0.125
+    assert sums[65].coverage == 0.125 && sums[66].coverage == 0.125
+    assert lens_pixel_pack(sums[35]) == 0u && lens_pixel_pack(sums[97]) == 0u
+    assert (lens_pixel_pack(sums[33]) & 0xffffffu) == 0xffu
+    lens_pixel_add(ref grid, 0, 0, 1, 0xffff0000u)
+    assert (lens_pixel_pack(sums[33]) & 0xffffffu) == 0x800080u
+    for n in 0 to 1024 { sums[n] = lens_pixel_sum {} }
+    assert lens_mini_reserve(64, 32) == 512
+    assert lens_mini_reserve(256, 256) == LENS_MINI_RUNS
+    assert lens_mini_reserve(4096, 0) == 4096
+}
+
 fn main() {
+    check_pixel_coverage()
     check_source_runs()
     check_line_breaks()
     check_patch_runs()

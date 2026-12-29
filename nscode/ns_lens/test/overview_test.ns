@@ -8,6 +8,7 @@ use gpu
 use ui
 
 fn fill_overview() {
+    g_lens_order_count = 0
     g_workspace_count = 4096
     g_lens_file_count = 4096
     g_lens_code_world = 0.01
@@ -37,11 +38,14 @@ fn check_overview(r: ref ui_renderer, v: ref view) {
     lens_draw_map(r, v, area, progress)
     // A cold cache has no code to show. No leaf may claim placeholder detail.
     assert progress.bars_total == 4096 && progress.bars_ready == 0
+    assert g_lens_coverage.outlined == 4096 && g_lens_coverage.minimaps == 0
+    assert g_lens_coverage.named == 0
     assert g_lens_on_screen[0] == LENS_LEAF_SOURCE && lens_warm_pick() >= 0
     g_lens_distance = 1600.0
     progress = lens_map_progress { 0, LENS_CACHE_SLOTS, -1, 0, 0, 0, 0, 0 }
     lens_draw_map(r, v, area, progress)
     assert progress.simplified == 4096 && progress.bars_total == 0 && progress.bars_ready == 0
+    assert g_lens_coverage.outlined == 4096 && g_lens_coverage.minimaps == 0
     assert lens_warm_pick() < 0
     g_lens_message = "important"
     lens_schedule_frame(true, 0)
@@ -68,6 +72,116 @@ fn check_overview(r: ref ui_renderer, v: ref view) {
     lens_draw_map(r, v, area, progress)
     assert g_lens_on_screen[0] == 0 && g_lens_on_screen[32 * 64 + 32] == 1
     assert lens_warm_pick() > 0
+}
+
+fn check_outline_priority(r: ref ui_renderer, v: ref view) {
+    fill_overview()
+    g_lens_selected = -1
+    g_lens_detail_level = 3
+    let area = lens_map_view { 1024.0, 0.0, 768.0, 0.0, 0.0, 1024.0, 768.0, false, true }
+    let progress = lens_map_progress {}
+    // Large file at the end of the snapshot, with no source in memory.
+    let i = g_workspace_count - 1
+    g_lens_x[i] = 352.0
+    g_lens_y[i] = 340.0
+    g_lens_w[i] = 160.0
+    g_lens_h[i] = 44.0
+    g_lens_names[i] = "important.ns"
+    ui_begin_frame(r)
+    lens_draw_map(r, v, area, progress)
+    assert g_lens_coverage.outlined == 4096 && g_lens_coverage.minimaps == 0
+    assert g_lens_coverage.named == 1
+    assert g_lens_on_screen[i] == LENS_LEAF_SOURCE && lens_warm_pick() == i
+    g_lens_detail_level = 0
+    g_lens_names[i] = ""
+}
+
+fn check_full_snapshot(r: ref ui_renderer, v: ref view) {
+    // At the maximum scan size even the very last file must get a frame.
+    fill_overview()
+    g_lens_tile_enabled = false
+    g_workspace_count = WORKSPACE_LIMIT
+    g_lens_file_count = WORKSPACE_LIMIT
+    for i in 0 to WORKSPACE_LIMIT {
+        g_lens_x[i] = -512.0 + ((i % 128) as f64) * 8.0
+        g_lens_y[i] = -384.0 + ((i / 128) as f64) * 6.0
+        g_lens_w[i] = 8.0
+        g_lens_h[i] = 6.0
+        g_lens_weight[i] = 1.0
+        g_lens_files[i] = 1
+        g_lens_source_rows[i] = 1
+    }
+    let area = lens_map_view { 1024.0, 0.0, 768.0, 0.0, 0.0, 1024.0, 768.0, false, true }
+    let progress = lens_map_progress {}
+    ui_begin_frame(r)
+    lens_draw_map(r, v, area, progress)
+    assert g_lens_coverage.outlined == 16384 && g_lens_coverage.minimaps == 0
+    assert progress.simplified == 16384
+    g_lens_source_rows[WORKSPACE_LIMIT - 1] = 85000
+    g_lens_source_rows[7000] = 4000
+    lens_order_files()
+    assert g_lens_order_count == WORKSPACE_LIMIT
+    assert g_lens_file_order[0] == WORKSPACE_LIMIT - 1 && g_lens_file_order[1] == 7000
+    assert g_lens_file_order[2] == 0 && g_lens_file_order[3] == 1
+    fill_overview()
+}
+
+fn check_name_priority(r: ref ui_renderer, v: ref view) {
+    fill_overview()
+    g_workspace_count = 320
+    g_lens_file_count = 320
+    g_lens_detail_level = 3
+    g_workspace_active = -1
+    g_lens_selected = -1
+    g_lens_editing = false
+    let last = g_workspace_count - 1
+    for i in 0 to g_workspace_count {
+        g_lens_x[i] = -480.0 + ((i % 20) as f64) * 48.0
+        g_lens_y[i] = -320.0 + ((i / 20) as f64) * 40.0
+        g_lens_w[i] = 48.0
+        g_lens_h[i] = 28.0
+        g_lens_names[i] = "a.ns"
+    }
+    g_lens_source_rows[last] = 135
+    g_lens_h[last] = 37.8
+    g_lens_names[last] = "last.ns"
+    lens_order_files()
+    let area = lens_map_view { 1024.0, 0.0, 768.0, 0.0, 0.0, 1024.0, 768.0, false, true }
+    let progress = lens_map_progress {}
+    ui_begin_frame(r)
+    lens_draw_map(r, v, area, progress)
+    assert g_lens_outline_indices[0] == last
+    assert g_lens_coverage.named == lens_name_budget(true) && g_lens_coverage.named < 320
+    assert g_lens_coverage.outlined == 320 && g_lens_coverage.minimaps == 0
+    for i in 0 to g_workspace_count { g_lens_names[i] = "" }
+    g_lens_detail_level = 0
+    fill_overview()
+}
+
+fn check_name_fit(r: ref ui_renderer) {
+    let px = 8.0
+    let name = "renderer_windows.ns"
+    let unit = ui_text_width(r, "x", px, FONT_MONO())
+    let width = 10.0 * unit + 0.1
+    let cut = lens_name_split(r, name, width, px)
+    assert cut == 9
+    let prefix = lens_name_prefix(r, name, width, px)
+    assert prefix != "" && ui_text_width(r, prefix, px, FONT_MONO()) <= width
+    let head = "路径"
+    let full = head + "数据.ns"
+    let span = ui_text_width(r, head, px, FONT_MONO())
+    let advance = ui_text_width(r, "数", px, FONT_MONO())
+    // The nearest caret rounds right. Trimming must never split a code point.
+    assert lens_name_end(r, full, span + advance * 0.75, px) == head.len
+    assert lens_name_prefix(r, name, 2.0, px) == ""
+    let saved = g_lens_outline_unit
+    g_lens_outline_unit = 0.5
+    let tiny = lens_leaf_rect(0.0, 0.0, 13.0, 7.0, 800.0, 1.0, 1.0)
+    let start = g_lens_coverage.named
+    lens_draw_far_name(r, tiny, "a.c", false)
+    lens_draw_far_name(r, tiny, "renderer_windows.ns", false)
+    assert g_lens_coverage.named == start + 1
+    g_lens_outline_unit = saved
 }
 
 fn check_tilt_culling() {
@@ -103,14 +217,21 @@ fn check_detail_feedback() {
 }
 
 fn check_minimap_budget(r: ref ui_renderer) {
-    let count = LENS_MINI_BATCH_LIMIT + LENS_MINI_RELEASE_LIMIT + 1
+    assert LENS_MINI_BATCH_LIMIT >= g_workspace_count
+    let count = LENS_MINI_RELEASE_LIMIT + 4
     for i in 0 to count {
         g_lens_mini_batch[i] = ui_rect_batch_create(r)
         assert g_lens_mini_batch[i] != 0
+        let batch = g_lens_mini_batch[i]
+        ui_rect_batch_begin(r, batch)
+        ui_rect_batch_add(r, batch, 0.0, 0.0, 1.0, 1.0, 0xffffffffu)
+        ui_rect_batch_end(r, batch)
         g_lens_source_done[i] = true
         g_lens_on_screen[i] = 0
     }
     g_lens_mini_live = count
+    // Simulate the vertex watermark without allocating millions of vertices.
+    g_lens_mini_vertices = LENS_MINI_VERTEX_LIMIT + (count - 3) * 6
     g_lens_selected = 0
     g_lens_on_screen[1] = 1
     g_lens_mini_document[2] = true
@@ -119,7 +240,7 @@ fn check_minimap_budget(r: ref ui_renderer) {
     assert lens_mini_ready(0) && lens_mini_ready(1) && lens_mini_ready(2)
     assert !lens_mini_ready(3) && !g_lens_source_done[3]
     lens_mini_trim(r)
-    assert g_lens_mini_live == LENS_MINI_BATCH_LIMIT
+    assert g_lens_mini_live == 3 && g_lens_mini_vertices == LENS_MINI_VERTEX_LIMIT
 }
 
 fn draw_font_sample(r: ref ui_renderer, text: str) {
@@ -165,10 +286,16 @@ fn main() {
     let available = gpu_request_device(v)
     let r = ui_renderer_create(v)
     check_overview(r, v)
+    check_outline_priority(r, v)
+    check_name_priority(r, v)
+    check_full_snapshot(r, v)
     check_tilt_culling()
     check_detail_feedback()
     check_minimap_budget(r)
-    if available { check_overview_font(r) }
+    if available {
+        check_overview_font(r)
+        check_name_fit(r)
+    }
     ui_renderer_destroy(r)
     view_close(v)
     print("overview_test: passed\n")

@@ -83,6 +83,8 @@ fn workspace_scan_start(action: i32, root: str) {
     let tree = g_workspace_stage
     let active = g_workspace_scan_active
     let shown_count = g_workspace_count
+    let px = code_base_font_px()
+    let line_h = code_base_line_h()
     state[0] = 0
     state[2] = 0
     state[3] = 0
@@ -91,6 +93,7 @@ fn workspace_scan_start(action: i32, root: str) {
     if g_lens_profiling { g_lens_profile_scan_begin = os_time() }
     let pending = dispatch(queue_worker) { in
         let count = workspace_scan_run(action, root, tree, active, output, shown_count)
+        if count > 0 { lens_prepare_layout(tree, count, px, line_h) }
         os_lock_acquire(lock)
         // A shutdown cannot start another job. A superseding request can,
         // so leave the watcher to the next serialized job in that case.

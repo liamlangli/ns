@@ -631,6 +631,13 @@ for (const name of ['main.ns', 'editor.ns', 'render.ns', 'workspace.ns']) {
   uiRuntime.storeFile(`scan-fixture/${name}`, '// test source');
 }
 assert.equal(uiRuntime.os('os_dir_scan', [uiRuntime.writeString('scan-fixture')]), 4);
+const scanRoot = uiRuntime.writeString('scan-fixture');
+assert.equal(uiRuntime.os('os_dir_scan_limit', [scanRoot, 2]), 2);
+assert.equal(uiRuntime.readString(uiRuntime.os('os_entry_name', [1])), 'main.ns');
+assert.equal(uiRuntime.os('os_entry_parent', [2]), -1);
+assert.equal(uiRuntime.os('os_dir_scan_limit', [scanRoot, 16384]), 4);
+assert.equal(uiRuntime.os('os_dir_scan_limit', [scanRoot, 16385]), -1);
+assert.equal(uiRuntime.os('os_dir_scan_limit', [scanRoot, 0]), -1);
 
 const frameWriteArr = runtime.writeArray(new Float32Array([1, 2, 3, 4]), 'f32');
 const frameWriteAddr = runtime.gpu('gpu_frame_write', [frameWriteArr, 16]);

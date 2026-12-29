@@ -1,8 +1,13 @@
-// os_dir_scan replaces a single process-wide directory table. Only the
+// A directory scan replaces a single process-wide directory table. Only the
 // scanner reads it. The UI keeps its own stable preorder index until the
 // next scan, including file measurements, is complete.
 use os
 use std
+
+// Directories, file leaves, UI state and worker ownership share one index.
+// Keep spare hash table capacity for restoration by path on a refresh.
+lit WORKSPACE_LIMIT = 16384
+lit WORKSPACE_KEYS = WORKSPACE_LIMIT * 2
 
 struct workspace_index {
     path: [str],
@@ -18,15 +23,17 @@ struct workspace_index {
     columns: [i32],
     hash: [str],
     metrics: [i64],
-    probe: [u8]
+    probe: [u8],
+    layout: lens_layout,
+    prepared: [lens_layout_stats]
 }
 
 fn workspace_index_new() workspace_index {
     return workspace_index {
-        [str](4096), [str](4096), [str](4096),
-        [i32](4096), [i32](4096), [i32](4096), [i32](4096),
-        [bool](4096), [i32](4096), [i32](4096), [i32](4096), [str](4096),
-        [i64](4), [u8](4096)
+        [str](WORKSPACE_LIMIT), [str](WORKSPACE_LIMIT), [str](WORKSPACE_LIMIT),
+        [i32](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT),
+        [bool](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT), [str](WORKSPACE_LIMIT),
+        [i64](4), [u8](4096), lens_layout_new(), [lens_layout_stats](1)
     }
 }
 
@@ -59,20 +66,33 @@ fn workspace_is_dir(i: i32) i32 {
     return g_workspace_index.directory[i]
 }
 
+// An unchanged file already has verified bounds in the displayed snapshot.
+// The scanner owns the staging arrays until publication.
+fn workspace_reuse_metrics(tree: workspace_index, i: i32, previous: workspace_index) bool {
+    let path = tree.path[i]
+    if previous.kind[i] != 1 || previous.path[i] != path || previous.hash[i] == "" { return false }
+    let hash = os_file_hash(path)
+    if hash != previous.hash[i] { return false }
+    tree.kind[i] = 1
+    tree.rows[i] = previous.rows[i]
+    tree.columns[i] = previous.columns[i]
+    lens_str_slot_sync(tree.hash, i, hash)
+    return true
+}
+
+// Keep the disk cache for noninteractive builds. A cold GUI scan should
+// not create a cache file or reopen the source for every measurement.
+fn workspace_source_metrics(path: str, cache: str, fields: [i64]) lens_text_metrics {
+    if cache != "" { return lens_disk_metrics(cache, path, os_file_hash(path), fields) }
+    let hash = os_file_text_snapshot(path, fields)
+    return lens_text_metrics(fields[0], fields[1], fields[2], fields[3], hash, false)
+}
+
 fn workspace_measure(tree: workspace_index, i: i32, cache: str, previous: workspace_index) {
     let path = tree.path[i]
     if tree.editable[i] {
-        let hash = os_file_hash(path)
-        // An unchanged file already has validated metrics in the displayed
-        // snapshot. Reading it is safe until this job publishes.
-        if hash != "" && previous.path[i] == path && previous.hash[i] == hash && previous.kind[i] == 1 {
-            tree.kind[i] = 1
-            tree.rows[i] = previous.rows[i]
-            tree.columns[i] = previous.columns[i]
-            lens_str_slot_sync(tree.hash, i, hash)
-            return
-        }
-        let metrics = lens_disk_metrics(cache, path, hash, tree.metrics)
+        if workspace_reuse_metrics(tree, i, previous) { return }
+        let metrics = workspace_source_metrics(path, cache, tree.metrics)
         if metrics.lines >= 1 {
             tree.kind[i] = 1
             tree.rows[i] = clamp_i(metrics.rows as i32, 1, 100000000)
@@ -94,6 +114,7 @@ fn workspace_measure(tree: workspace_index, i: i32, cache: str, previous: worksp
 // The array fields share storage with the caller. Never pass the displayed
 // index here while the window is live.
 fn workspace_index_scan(root: str, tree: workspace_index, measure: bool) i32 {
+    tree.prepared[0] = lens_layout_stats {}
     let cache = root + "/bin/ns_lens"
     let profiling = measure && g_lens_profiling
     if profiling { g_lens_profile_scan_ticks[0] = os_time() }
@@ -106,7 +127,7 @@ fn workspace_index_scan(root: str, tree: workspace_index, measure: bool) i32 {
         os_watch_start(root)
     }
     if profiling { g_lens_profile_scan_ticks[1] = os_time() }
-    let count = os_dir_scan(root)
+    let count = os_dir_scan_limit(root, WORKSPACE_LIMIT)
     if profiling { g_lens_profile_scan_ticks[2] = os_time() }
     if count < 0 { return count }
     let previous = g_workspace_index
@@ -131,7 +152,7 @@ fn workspace_index_scan(root: str, tree: workspace_index, measure: bool) i32 {
             tree.kind[i] = 0
             tree.hash[i] = ""
         } else if measure {
-            workspace_measure(tree, i, cache, previous)
+            workspace_measure(tree, i, "", previous)
         }
     }
     // The first entry past a subtree is its next sibling, if there is one.

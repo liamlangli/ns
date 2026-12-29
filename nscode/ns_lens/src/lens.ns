@@ -62,16 +62,17 @@ lit LENS_LAYOUT_FILL = 1.0
 lit LENS_PAGE_BYTES = 8192
 // Screen size range of the large file name shown over a leaf's minimap.
 lit LENS_NAME_MIN_PX = 6.0
-lit LENS_NAME_MAX_PX = 9.0
-let g_lens_files = [i32](4096)
-let g_lens_names = [str](4096)
+lit LENS_NAME_MAX_PX = 11.0
+lit LENS_NAME_HEIGHT = 10.5
+let g_lens_files = [i32](WORKSPACE_LIMIT)
+let g_lens_names = [str](WORKSPACE_LIMIT)
 // Project-relative path of each entry, shown in a leaf's header row.
-let g_lens_paths = [str](4096)
-let g_lens_weight = [f64](4096)
-let g_lens_x = [f64](4096)
-let g_lens_y = [f64](4096)
-let g_lens_w = [f64](4096)
-let g_lens_h = [f64](4096)
+let g_lens_paths = [str](WORKSPACE_LIMIT)
+let g_lens_weight = [f64](WORKSPACE_LIMIT)
+let g_lens_x = [f64](WORKSPACE_LIMIT)
+let g_lens_y = [f64](WORKSPACE_LIMIT)
+let g_lens_w = [f64](WORKSPACE_LIMIT)
+let g_lens_h = [f64](WORKSPACE_LIMIT)
 let g_lens_cache_id = [i32](48)
 let g_lens_cache_text = [str](49)
 let g_lens_cache_age = [i32](48)
@@ -87,7 +88,7 @@ let g_lens_mark_batch = [i32](49)
 let g_lens_glyph_dirty = [i32](49)
 // World units per code-layout pixel, so every leaf's code shares one size.
 let g_lens_code_world: f64 = 1.0
-let g_lens_folder_header = [f64](4096)
+let g_lens_folder_header = [f64](WORKSPACE_LIMIT)
 let g_lens_slot_index = [i32](49)
 let g_lens_slot_rows = [i32](49)
 let g_lens_glyph_time = [f64](49)
@@ -108,9 +109,9 @@ fn lens_glyph_vertex_budget() i32 {
     return LENS_GLYPH_VERTEX_BUDGET
 }
 // Display rows of each file: its lines plus their wrapped continuations.
-let g_lens_source_rows = [i32](4096)
+let g_lens_source_rows = [i32](WORKSPACE_LIMIT)
 // Bytes per display row: most lines fit, longer ones wrap onto more rows.
-let g_lens_source_columns = [i32](4096)
+let g_lens_source_columns = [i32](WORKSPACE_LIMIT)
 let g_lens_slot_column_pitch = [f64](49)
 let g_lens_slot_line_pitch = [f64](49)
 let g_lens_slot_wrap = [i32](49)
@@ -121,7 +122,7 @@ let g_lens_flow_rows: i32 = 1
 let g_lens_flow_fit: f64 = 1.0
 // Each file's largest scale for its source line count. Fewer lines keep it,
 // so editing does not resize the font until the text outgrows the leaf.
-let g_lens_leaf_fit = [f64](4096)
+let g_lens_leaf_fit = [f64](WORKSPACE_LIMIT)
 let g_lens_document_version: i32 = -1
 let g_lens_document_diff: i32 = -1
 let g_lens_document_index: i32 = -1
@@ -160,7 +161,7 @@ let g_lens_mode_block = false
 // scope changes which leaves are laid out, never the map's shape otherwise.
 let g_lens_scope: i32 = -1
 let g_lens_scope_path = ""
-let g_lens_change_paths = [str: bool](8192)
+let g_lens_change_paths = [str: bool](WORKSPACE_KEYS)
 let g_lens_change_count: i32 = 0
 let g_lens_change_text = ""
 let g_lens_change_root = ""
@@ -215,7 +216,7 @@ let g_lens_screen_h: f64 = 0.0
 // Last frame had a viewport leaf at glyph size. Background minimap builds stay
 // off that frame; they resume when the camera pulls back above the glyph zoom.
 let g_lens_close_view = false
-let g_lens_on_screen = [i32](4096)
+let g_lens_on_screen = [i32](WORKSPACE_LIMIT)
 let g_lens_drag_x: f64 = 0.0
 let g_lens_drag_y: f64 = 0.0
 let g_lens_selected: i32 = -1
@@ -244,70 +245,6 @@ fn lens_clear_cache() {
     }
 }
 
-// Binary weighted partitions keep siblings together and avoid skinny strips.
-fn lens_partition(ids: [i32], first: i32, end: i32, x: f64, y: f64, w: f64, h: f64) {
-    if end <= first {
-        return
-    }
-    if end == first + 1 {
-        let i = ids[first]
-        g_lens_x[i] = x
-        g_lens_y[i] = y
-        g_lens_w[i] = w
-        g_lens_h[i] = h
-        return
-    }
-    let total: f64 = 0.0
-    for j in first to end {
-        total = total + g_lens_weight[ids[j]]
-    }
-    let split = first + 1
-    let left = g_lens_weight[ids[first]]
-    loop split < end - 1 && left < total * 0.5 {
-        left = left + g_lens_weight[ids[split]]
-        split = split + 1
-    }
-    let ratio = left / total
-    if w >= h {
-        lens_partition(ids, first, split, x, y, w * ratio, h)
-        lens_partition(ids, split, end, x + w * ratio, y, w * (1.0 - ratio), h)
-    } else {
-        lens_partition(ids, first, split, x, y, w, h * ratio)
-        lens_partition(ids, split, end, x, y + h * ratio, w, h * (1.0 - ratio))
-    }
-}
-
-// The scanner kept siblings in preorder. Skip each subtree in one step
-// and use the unused tail of the parent's scratch space for its children.
-fn lens_layout_children(parent: i32, ids: [i32], first: i32) {
-    let stop = g_workspace_count
-    let x: f64 = -600.0
-    let y: f64 = -450.0
-    let w: f64 = 1200.0
-    let h: f64 = 900.0
-    if parent >= 0 {
-        stop = g_workspace_index.end[parent]
-        x = g_lens_x[parent]
-        y = g_lens_y[parent]
-        w = g_lens_w[parent]
-        h = g_lens_h[parent]
-    }
-    let end = first
-    let i = parent + 1
-    loop i < stop {
-        if g_lens_weight[i] > 0.0 {
-            ids[end] = i
-            end = end + 1
-        }
-        i = g_workspace_index.end[i]
-    }
-    lens_partition(ids, first, end, x, y, w, h)
-    for j in first to end {
-        let child = ids[j]
-        if workspace_is_dir(child) != 0 { lens_layout_children(child, ids, end) }
-    }
-}
-
 fn lens_layout_map() {
     if g_lens_scope >= 0 {
         g_lens_x[g_lens_scope] = -600.0
@@ -315,7 +252,8 @@ fn lens_layout_map() {
         g_lens_w[g_lens_scope] = 1200.0
         g_lens_h[g_lens_scope] = 900.0
     }
-    lens_layout_children(g_lens_scope, [i32](g_workspace_count), 0)
+    let map = lens_display_layout()
+    lens_layout_children(ref map, g_workspace_index.end, g_lens_scope, [i32](g_workspace_count), 0)
 }
 
 fn lens_git_unavailable() str {
@@ -369,12 +307,12 @@ fn lens_relative_path(path: str) str {
 
 // A change-kinds listing: "K path" per line, K the change's letter.
 fn lens_changes_parse(text: str) {
-    g_lens_change_paths = [str: bool](8192)
+    g_lens_change_paths = [str: bool](WORKSPACE_KEYS)
     g_lens_change_count = 0
     let start: i32 = 0
     for i in 0 to text.len + 1 {
         if i == text.len || ((text[i] as i32) & 255) == 10 {
-            if i > start + 2 && g_lens_change_count < 4096 {
+            if i > start + 2 && g_lens_change_count < WORKSPACE_LIMIT {
                 g_lens_change_paths[substr(text, start + 2, i - start - 2)] = true
                 g_lens_change_count = g_lens_change_count + 1
             }
@@ -533,7 +471,6 @@ fn lens_include_file(index: i32) {
     if g_lens_files[index] == 0 { return }
     g_lens_source_rows[index] = g_workspace_index.rows[index]
     g_lens_source_columns[index] = g_workspace_index.columns[index]
-    g_lens_weight[index] = g_lens_source_rows[index] as f64
 }
 
 fn lens_set_mode(mode: i32) {
@@ -575,41 +512,23 @@ fn lens_sync_generation() bool {
 fn lens_map_weights() {
     if !g_workspace_async { lens_cache_init() }
     for i in 0 to g_workspace_count {
-        g_lens_weight[i] = 0.0
         g_lens_files[i] = 0
         g_lens_folder_header[i] = 0.0
         if lens_entry_shown(i) {
             lens_include_file(i)
         }
     }
-    for i in g_workspace_count to 4096 {
+    for i in g_workspace_count to WORKSPACE_LIMIT {
         g_lens_weight[i] = 0.0
         g_lens_files[i] = 0
         g_lens_folder_header[i] = 0.0
         g_lens_leaf_fit[i] = 0.0
         g_lens_on_screen[i] = 0
     }
-    let i = g_workspace_count - 1
-    loop i >= 0 {
-        let parent = workspace_parent(i)
-        if parent >= 0 {
-            g_lens_weight[parent] = g_lens_weight[parent] + g_lens_weight[i]
-        }
-        i = i - 1
-    }
-    // Weights are code-layout areas; one world/layout ratio maps them onto
-    // the map. Directories do not keep a frame of their own.
-    g_lens_file_count = 0
-    let code_area: f64 = 0.0
-    let line_h = code_base_line_h()
-    let header = lens_header_h() + code_base_top_pad()
-    for f in 0 to g_workspace_count {
-        if g_lens_files[f] != 0 {
-            g_lens_file_count = g_lens_file_count + 1
-            code_area = code_area + (g_lens_weight[f] * line_h + header) * LENS_COLUMN_REF
-        }
-    }
-    g_lens_code_world = sqrt(1080000.0 * LENS_LAYOUT_FILL / clamp(code_area, 1.0, 1000000000000000.0))
+    let map = lens_display_layout()
+    let stats = lens_layout_weights(ref map, g_workspace_index.parent, g_lens_source_rows, g_workspace_count, code_base_font_px(), code_base_line_h())
+    g_lens_code_world = stats.world
+    g_lens_file_count = stats.files
 }
 
 fn lens_rebuild() {
@@ -641,19 +560,21 @@ fn lens_rebuild() {
             g_lens_editing = false
         }
     }
-    lens_map_weights()
-    if g_workspace_async {
-        // Repartitioning in memory is cheaper than reading and parsing an
-        // index on the frame thread, even at the snapshot limit.
-        lens_layout_map()
-    } else {
-        let signature = lens_layout_signature()
-        if !lens_load_layout(signature) {
+    if !lens_use_prepared_layout() {
+        lens_map_weights()
+        if g_workspace_async {
+            // A different mode, scope or font uses the live view settings.
             lens_layout_map()
-            lens_store_layout(signature)
+        } else {
+            let signature = lens_layout_signature()
+            if !lens_load_layout(signature) {
+                lens_layout_map()
+                lens_store_layout(signature)
+            }
         }
+        lens_leaf_fits()
     }
-    lens_leaf_fits()
+    lens_order_files()
     lens_mini_restore_done(g_workspace_index.hash)
     g_lens_generation = g_workspace_generation
 }
@@ -1790,7 +1711,17 @@ fn lens_draw_map(r: ref ui_renderer, v: ref view, area: ref lens_map_view, progr
     let ox = area.width * 0.5 - g_lens_center_x * scale
     let oy = area.top + area.height * 0.5 - g_lens_center_y * scale
     let min_area = lens_overview_area(area.width, area.height, area.moving)
-    for i in 0 to g_workspace_count {
+    g_lens_coverage = lens_map_coverage {}
+    g_lens_outline_unit = 1.0 / clamp(ui_pixel_scale(r), 1.0, 3.0)
+    let projected = g_lens_plane_tilt != 0.0 || g_lens_spin != 0.0
+    let order = g_lens_file_order
+    let ordered = g_lens_order_count > 0 && g_lens_order_count == g_lens_file_count
+    let count = g_workspace_count
+    if ordered { count = g_lens_order_count }
+    let outlines = 0
+    for pos in 0 to count {
+        let i = pos
+        if ordered { i = order[pos] }
         on_screen[i] = 0
         let kind = files[i]
         if kind == 0 || weight[i] <= 0.0 { continue }
@@ -1801,9 +1732,14 @@ fn lens_draw_map(r: ref ui_renderer, v: ref view, area: ref lens_map_view, progr
         let h = g_lens_h[i] * scale
         if h <= 1.0 || y >= area.y1 || y + h <= area.y0 { continue }
         let leaf = lens_leaf_rect(x, y, w, h, g_lens_distance, scale, scale)
-        if !lens_leaf_seen(leaf) { continue }
+        if projected && !lens_leaf_seen(leaf) { continue }
         let visibility = lens_leaf_visibility(v, i, leaf, area, min_area)
-        if visibility == LENS_LEAF_SKIP {
+        if visibility == LENS_LEAF_SOURCE || visibility == LENS_LEAF_OUTLINE {
+            g_lens_outline_rects[outlines] = leaf
+            g_lens_outline_indices[outlines] = i
+            outlines = outlines + 1
+        }
+        if visibility == LENS_LEAF_SKIP || visibility == LENS_LEAF_OUTLINE {
             if kind == 1 { progress.simplified = progress.simplified + 1 }
             if area.over_map && hit(v, x, y, w, h) { lens_leaf_context(v, i, area, 2) }
             continue
@@ -1811,13 +1747,15 @@ fn lens_draw_map(r: ref ui_renderer, v: ref view, area: ref lens_map_view, progr
         on_screen[i] = visibility
         lens_mini_check(i, area.moving)
         if visibility == LENS_LEAF_SOURCE {
-            lens_distant_leaf(r, i, leaf, area, progress)
+            lens_distant_leaf(r, i, leaf, area, progress, outlines)
         } else if kind == 2 {
             lens_draw_plain_leaf(r, v, i, leaf, area.x0, area.y0, area.x1, area.y1, area.over_map)
         } else {
             lens_draw_source_leaf(r, v, i, leaf, area, progress)
         }
     }
+    lens_draw_distant_tiles(r, area)
+    lens_draw_outlines(r, area, outlines)
     if lens_history_active() {
         lens_history_draw_map(r, v, area.width, area.top, area.height, area.over_map, area.moving)
     }
@@ -1847,7 +1785,7 @@ fn lens_map_end(r: ref ui_renderer, v: ref view, over_map: bool, progress: ref l
 
 fn lens_schedule_frame(moving: bool, read_budget: i32) {
     if !moving { lens_warm_cache() }
-    if moving || lens_animating() || g_lens_mini_drop_count > 0 || (g_lens_mini_queue_count > 0 && g_lens_close_view == false) {
+    if moving || lens_animating() || g_lens_mini_drop_count > 0 || g_lens_tile_pending > 0 || (g_lens_mini_queue_count > 0 && g_lens_close_view == false) {
         // The display paces a moving camera, animations and queued minimaps.
         // A timer started after the frame would add its delay to the frame's own cost.
         g_lens_frame_delay = 0
@@ -2350,6 +2288,7 @@ fn lens_draw_label(r: ref ui_renderer, v: ref view, i: i32, leaf: lens_leaf_rect
         ink = col_accent()
     }
     ui_push_clip(r, content.x, y0, content.w, y1 - y0)
+    if hx1 > hx0 { g_lens_coverage.named = g_lens_coverage.named + 1 }
     ui_draw_text(r, x, ty, path, font_px, ink, CODE_FONT())
     ui_draw_text(r, x + font_px * 0.06, ty, path, font_px, ink, CODE_FONT())
     if hovered {
@@ -2379,37 +2318,120 @@ fn lens_label_click(v: ref view, i: i32, hovered: bool, path: str) {
     }
 }
 
-// Without glyphs the file name sits in bright text at the top left of the
-// visible leaf, over the bars. It shrinks to fit a small leaf and is left out
-// when it would be smaller than LENS_NAME_MIN_PX.
-fn lens_draw_far_name(r: ref ui_renderer, content: lens_leaf_rect, name: str, selected: bool) {
-    if content.h < 2.0 * LENS_NAME_MIN_PX || content.w <= 16.0 { return }
-    let font_px = lens_name_px(content.w, content.h, ui_text_width(r, name, 10.0, FONT_MONO()))
-    if font_px <= 0.0 {
-        return
+// ui_text_index_at_x returns the closest UTF-8 caret. Move back to the
+// preceding code point if the nearest glyph would cross the outline.
+fn lens_name_end(r: ref ui_renderer, name: str, width: f64, px: f64) i32 {
+    let end = ui_text_index_at_x(r, name, px, FONT_MONO(), width)
+    if end > 0 && ui_text_prefix_width(r, name, end, px, FONT_MONO()) > width {
+        end = end - 1
+        loop end > 0 && (lens_byte(name, end) & 192) == 128 { end = end - 1 }
     }
-    let color = col_text()
-    if selected {
-        color = col_accent()
-    }
-    let x = content.x + 6.0
-    let ty = ui_text_v_center_y(r, content.y + 2.0, font_px * 1.5, font_px, FONT_MONO())
-    ui_draw_text(r, x, ty, name, font_px, color, FONT_MONO())
-    ui_draw_text(r, x + font_px * 0.05, ty, name, font_px, color, FONT_MONO())
+    return end
 }
 
-// Font size for a name `unit` pixels wide at 10 px in a width x height
-// leaf, or 0 when it would be too small to read.
+fn lens_name_prefix(r: ref ui_renderer, name: str, width: f64, px: f64) str {
+    let room = width - ui_text_width(r, "…", px, FONT_MONO())
+    if room < px * 1.75 { return "" }
+    let end = lens_name_end(r, name, room, px)
+    if end <= 0 { return "" }
+    return substr(name, 0, end) + "…"
+}
+
+// Use a second line only when it reveals the entire remaining filename.
+fn lens_name_split(r: ref ui_renderer, name: str, width: f64, px: f64) i32 {
+    let end = lens_name_end(r, name, width, px)
+    if end <= 0 || end >= name.len { return 0 }
+    let k = end
+    loop k > 0 {
+        let b = lens_byte(name, k - 1)
+        if b == 46 || b == 45 || b == 95 {
+            let rest = substr(name, k, name.len - k)
+            if ui_text_width(r, rest, px, FONT_MONO()) <= width { return k }
+            break
+        }
+        k = k - 1
+    }
+    let last = substr(name, end, name.len - end)
+    if ui_text_width(r, last, px, FONT_MONO()) <= width { return end }
+    return 0
+}
+
+fn lens_name_pad(width: f64) f64 {
+    return clamp(width * 0.05, 1.5, 6.0)
+}
+
+fn lens_name_line(r: ref ui_renderer, name: str, x: f64, y: f64, px: f64, color: u32) {
+    let ty = ui_text_v_center_y(r, y, px * 1.25, px, FONT_MONO())
+    ui_draw_text(r, x, ty, name, px, color, FONT_MONO())
+    ui_draw_text(r, x + px * 0.05, ty, name, px, color, FONT_MONO())
+}
+
+// A short name can still fit a distant leaf on a high-density display.
+// Keep it inside the real border, with room for at least nine physical
+// pixels per em. Avoid turning a field of tiny files into ellipses.
+fn lens_compact_name(r: ref ui_renderer, content: lens_leaf_rect, name: str, selected: bool) {
+    let px = clamp(9.0 * g_lens_outline_unit, 4.5, 9.0)
+    let height = px * 1.25
+    let width = content.w - 2.0 * g_lens_outline_unit
+    if content.h < height + g_lens_outline_unit || width < px * 2.0 { return }
+    let label_w = ui_text_width(r, name, px, FONT_MONO())
+    if label_w <= 0.0 || label_w > width { return }
+    let x = content.x + (content.w - label_w) * 0.5
+    let y = content.y + g_lens_outline_unit * 0.5
+    let color = col_text()
+    if selected { color = col_accent() }
+    ui_fill_round_rect(r, content.x, content.y, content.w, height + g_lens_outline_unit, 1.0, 0xc0101010u, 0.0)
+    lens_name_line(r, name, x, y, px, color)
+    g_lens_coverage.named = g_lens_coverage.named + 1
+}
+
+fn lens_draw_far_name(r: ref ui_renderer, content: lens_leaf_rect, name: str, selected: bool) {
+    if name == "" { return }
+    if content.h < LENS_NAME_HEIGHT || content.w < 14.0 {
+        lens_compact_name(r, content, name, selected)
+        return
+    }
+    let pad = lens_name_pad(content.w)
+    let unit = ui_text_width(r, name, 10.0, FONT_MONO())
+    let px = lens_name_px(content.w, content.h, unit)
+    if px == 0.0 { return }
+    let width = content.w - 2.0 * pad - 1.0
+    let other = ""
+    let label_w = unit * px * 0.1
+    let label_h = px * 1.25
+    if label_w > width + 0.001 {
+        let split = 0
+        if label_w <= width * 2.0 && content.h >= px * 3.25 {
+            split = lens_name_split(r, name, width, px)
+        }
+        if split > 0 {
+            other = substr(name, split, name.len - split)
+            name = substr(name, 0, split)
+            label_h = label_h * 2.0
+            label_w = width
+        } else {
+            name = lens_name_prefix(r, name, width, px)
+            if name == "" { return }
+            label_w = ui_text_width(r, name, px, FONT_MONO())
+        }
+    }
+    let color = col_text()
+    if selected { color = col_accent() }
+    let x = content.x + pad
+    let y = content.y + 1.5
+    ui_fill_round_rect(r, x - 1.5, y - 0.5, label_w + 3.5, label_h + 1.0, 1.5, 0xc0101010u, 0.0)
+    lens_name_line(r, name, x, y, px, color)
+    if other != "" { lens_name_line(r, other, x, y + px * 1.25, px, color) }
+    g_lens_coverage.named = g_lens_coverage.named + 1
+}
+
+// Width at 10 points is linear in the logical font size. Never shrink a
+// name to illegible dots just to make the last character fit.
 fn lens_name_px(width: f64, height: f64, unit: f64) f64 {
-    if unit <= 0.0 {
-        return 0.0
-    }
-    let font_px = clamp(10.0 * (width - 16.0) / unit, 0.0, LENS_NAME_MAX_PX)
-    font_px = clamp(font_px, 0.0, height * 0.5)
-    if font_px < LENS_NAME_MIN_PX {
-        return 0.0
-    }
-    return font_px
+    if unit <= 0.0 || width < 14.0 || height < LENS_NAME_HEIGHT { return 0.0 }
+    let room = width - 2.0 * lens_name_pad(width) - 1.0
+    let font_px = clamp(10.0 * room / unit, LENS_NAME_MIN_PX, LENS_NAME_MAX_PX)
+    return clamp(font_px, LENS_NAME_MIN_PX, clamp(height * 0.5, LENS_NAME_MIN_PX, LENS_NAME_MAX_PX))
 }
 
 struct lens_flow_layout {
@@ -2426,38 +2448,12 @@ struct lens_flow_layout {
     column_pitch: f64,
     line_pitch: f64
 }
-let g_lens_flow_cache = [lens_flow_layout](4096)
+let g_lens_flow_cache = [lens_flow_layout](WORKSPACE_LIMIT)
 
 // The largest scale at which `lines` rows fit leaf `i` in newspaper columns.
 // Line height stays in proportion to the glyphs, so nothing stretches.
 fn lens_best_fit(i: i32, lines: i32) f64 {
-    let world = clamp(g_lens_code_world, 0.000001, 1000000.0)
-    let width = clamp(g_lens_w[i] / world - 2.0, 0.001, 1000000000.0)
-    let height = clamp(g_lens_h[i] / world - 4.0, 0.001, 1000000000.0)
-    let count = clamp_i(lines, 1, 100000000)
-    let column_w = lens_code_column_width(i)
-    let header = lens_header_h() + code_base_top_pad()
-    let line_h = code_base_line_h()
-    // More columns can only lower the width bound and raise the height
-    // bound. The optimum is one of the two values at their crossing.
-    let low = 1
-    let high = clamp_i(count, 1, LENS_MAX_COLUMNS)
-    let best: f64 = 0.0
-    loop low <= high {
-        let c = (low + high) / 2
-        let rows = (count + c - 1) / c
-        let columns = (count + rows - 1) / rows
-        let across = width / ((columns as f64) * column_w)
-        let down = height / (header + (rows as f64) * line_h)
-        if across < down {
-            if across > best { best = across }
-            high = c - 1
-        } else {
-            if down > best { best = down }
-            low = c + 1
-        }
-    }
-    return best
+    return lens_layout_fit(g_lens_w[i], g_lens_h[i], g_lens_code_world, lines, lens_code_column_width(i), code_base_line_h())
 }
 
 // Bytes per display row of file `i`; longer lines wrap onto more rows.
@@ -2466,7 +2462,7 @@ fn lens_wrap_cols(i: i32) i32 {
 }
 
 fn lens_code_column_width(i: i32) f64 {
-    return code_base_gutter_w() + code_base_text_inset() + (g_lens_source_columns[i] as f64) * code_base_font_px() * 0.6 + 16.0
+    return lens_column_width(g_lens_source_columns[i], code_base_font_px())
 }
 
 // Fill every leaf after the treemap is laid out: each file gets the largest
@@ -3053,10 +3049,9 @@ fn lens_leaf_code_clip(leaf: lens_leaf_rect, x0: f64, y0: f64, x1: f64, y1: f64,
 
 // Code stays inside the visible portion of its leaf even when its edges leave
 // the viewport during a close zoom. This never creates a separate editor pane.
-// Below this many points across, a leaf is a plain fill; its outline fades in
-// over the next LENS_FRAME_FADE points instead of popping on.
+// Small files retain an outline before they have room for code.
 lit LENS_FRAME_MIN = 8.0
-lit LENS_FRAME_FADE = 8.0
+lit LENS_FRAME_FADE = 18.0
 
 // `value` rounded to the nearest whole framebuffer pixel, `scale` per point.
 fn lens_snap(value: f64, scale: f64) f64 {
@@ -3110,7 +3105,7 @@ fn lens_leaf_ring(r: ref ui_renderer, leaf: lens_leaf_rect, x0: f64, y0: f64, x1
     if right - left <= t * 2.0 || bottom - top <= t * 2.0 {
         return
     }
-    let fade = clamp((size - LENS_FRAME_MIN) / LENS_FRAME_FADE, 0.0, 1.0)
+    let fade = clamp((size - 3.0) / LENS_FRAME_FADE, 0.22, 1.0)
     let alpha = ((((color >> 24u) & 255u) as f64) * fade) as u32
     let inside = leaf.x >= x0 && leaf.y >= y0 && leaf.x + leaf.w <= x1 && leaf.y + leaf.h <= y1
     if !inside {
@@ -3120,7 +3115,9 @@ fn lens_leaf_ring(r: ref ui_renderer, leaf: lens_leaf_rect, x0: f64, y0: f64, x1
         ui_fill_round_rect(r, left, top, right - left, bottom - top, LENS_CORNER_RADIUS + t * 0.5, col_editor_panel_hi(), feather)
     }
     if alpha > 0u {
-        ui_stroke_round_rect(r, left + t * 0.5, top + t * 0.5, right - left - t, bottom - top - t, LENS_CORNER_RADIUS, t, (color & 16777215u) | (alpha << 24u), feather)
+        let radius = clamp(size * 0.16, 0.5, LENS_CORNER_RADIUS)
+        if stroke == 1.0 { g_lens_coverage.outlined = g_lens_coverage.outlined + 1 }
+        ui_stroke_round_rect(r, left + t * 0.5, top + t * 0.5, right - left - t, bottom - top - t, radius, t, (color & 16777215u) | (alpha << 24u), feather)
     }
     if !inside {
         ui_pop_clip(r)

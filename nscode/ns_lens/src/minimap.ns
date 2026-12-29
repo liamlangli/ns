@@ -8,26 +8,27 @@ struct lens_mini_format {
     wrap: i32, patch: i32, limit: i32, theme: i32
 }
 
-let g_lens_mini_batch = [i32](4096)
-let g_lens_mini_path = [str](4096)
-let g_lens_mini_hash = [str](4096)
-let g_lens_mini_format = [lens_mini_format](4096)
-let g_lens_mini_lines = [i32](4096)
-let g_lens_mini_rows = [i32](4096)
-let g_lens_mini_column_pitch = [f64](4096)
-let g_lens_mini_line_pitch = [f64](4096)
-let g_lens_mini_document = [bool](4096)
-let g_lens_mini_doc_version = [i32](4096)
-let g_lens_mini_diff_version = [i32](4096)
-let g_lens_mini_fit = [f64](4096)
+let g_lens_mini_batch = [i32](WORKSPACE_LIMIT)
+let g_lens_mini_path = [str](WORKSPACE_LIMIT)
+let g_lens_mini_hash = [str](WORKSPACE_LIMIT)
+let g_lens_mini_format = [lens_mini_format](WORKSPACE_LIMIT)
+let g_lens_mini_lines = [i32](WORKSPACE_LIMIT)
+let g_lens_mini_rows = [i32](WORKSPACE_LIMIT)
+let g_lens_mini_column_pitch = [f64](WORKSPACE_LIMIT)
+let g_lens_mini_line_pitch = [f64](WORKSPACE_LIMIT)
+let g_lens_mini_document = [bool](WORKSPACE_LIMIT)
+let g_lens_mini_doc_version = [i32](WORKSPACE_LIMIT)
+let g_lens_mini_diff_version = [i32](WORKSPACE_LIMIT)
+let g_lens_mini_fit = [f64](WORKSPACE_LIMIT)
 // A large project switch can retire many batches. Release a few at a time
 // before drawing. The renderer has at most 8192 live batch handles.
-lit LENS_MINI_BATCH_LIMIT = 1024
-lit LENS_MINI_VERTEX_LIMIT = 1500000
+lit LENS_MINI_BATCH_LIMIT = 4096
+lit LENS_MINI_VERTEX_LIMIT = 3000000
 lit LENS_MINI_RELEASE_LIMIT = 32
 let g_lens_mini_live = 0
 let g_lens_mini_vertices = 0
 let g_lens_mini_evict = 0
+let g_lens_mini_deferred = [bool](WORKSPACE_LIMIT)
 let g_lens_mini_drop = [i32](8192)
 let g_lens_mini_drop_count: i32 = 0
 // Foreground reads waiting for a free minimap worker.
@@ -42,18 +43,18 @@ let g_lens_mini_queue_count: i32 = 0
 let g_lens_mini_root = ""
 // Old index of each new entry's batch, or -1. Filled by its own call so the
 // path dictionary is released when it returns.
-let g_lens_mini_source = [i32](4096)
+let g_lens_mini_source = [i32](WORKSPACE_LIMIT)
 
 fn lens_mini_sources() {
-    let old_index = [str: i32](8192)
+    let old_index = [str: i32](WORKSPACE_KEYS)
     if g_lens_mini_root == g_workspace_root {
-        for j in 0 to 4096 {
-            if g_lens_mini_batch[j] != 0 && g_lens_mini_path[j] != "" {
+        for j in 0 to WORKSPACE_LIMIT {
+            if lens_mini_present(j) && g_lens_mini_path[j] != "" {
                 old_index[g_lens_mini_path[j]] = j
             }
         }
     }
-    for i in 0 to 4096 {
+    for i in 0 to WORKSPACE_LIMIT {
         g_lens_mini_source[i] = -1
         if i < g_workspace_count && has(old_index, g_lens_paths[i]) {
             g_lens_mini_source[i] = old_index[g_lens_paths[i]]
@@ -61,31 +62,54 @@ fn lens_mini_sources() {
     }
 }
 
+// Most refreshes leave the loaded paths at their existing indices.
+// The hashes, patches and exact line layout are still checked afterwards.
+fn lens_mini_same_order() bool {
+    if g_lens_mini_live == 0 && g_lens_tile_live == 0 { return true }
+    if g_lens_mini_root != g_workspace_root { return false }
+    let paths = g_lens_mini_path
+    let batches = g_lens_mini_batch
+    let tiles = g_lens_tiles
+    for i in 0 to WORKSPACE_LIMIT {
+        if batches[i] == 0 && tiles[i].page == 0 { continue }
+        if i >= g_workspace_count || paths[i] != g_lens_paths[i] { return false }
+    }
+    return true
+}
+
+fn lens_mini_remap() {
+    for q in 0 to g_lens_mini_queue_count { g_lens_mini_queue_text[q] = "" }
+    g_lens_mini_queue_count = 0
+    if !lens_mini_same_order() { lens_mini_reindex() }
+    g_lens_mini_root = g_workspace_root
+}
+
 // A rescan renumbers entries: carry each batch over to its path's new index.
 // The paths are the displayed snapshot's relative path strings,
 // shared rather than copied: a string stored in a global is never released.
-fn lens_mini_remap() {
+fn lens_mini_reindex() {
     lens_mini_sources()
-    g_lens_mini_root = g_workspace_root
-    for i in 0 to 4096 {
+    for i in 0 to WORKSPACE_LIMIT {
         g_lens_mini_path[i] = ""
         if i < g_workspace_count {
             g_lens_mini_path[i] = g_lens_paths[i]
         }
     }
-    let batch = [i32](4096)
-    let hash = [str](4096)
-    let format = [lens_mini_format](4096)
-    let lines = [i32](4096)
-    let rows = [i32](4096)
-    let fit = [f64](4096)
-    let column_pitch = [f64](4096)
-    let line_pitch = [f64](4096)
-    let document = [bool](4096)
-    let kept = [i32](4096)
-    for i in 0 to 4096 {
+    let tiles = [lens_tile](WORKSPACE_LIMIT)
+    let batch = [i32](WORKSPACE_LIMIT)
+    let hash = [str](WORKSPACE_LIMIT)
+    let format = [lens_mini_format](WORKSPACE_LIMIT)
+    let lines = [i32](WORKSPACE_LIMIT)
+    let rows = [i32](WORKSPACE_LIMIT)
+    let fit = [f64](WORKSPACE_LIMIT)
+    let column_pitch = [f64](WORKSPACE_LIMIT)
+    let line_pitch = [f64](WORKSPACE_LIMIT)
+    let document = [bool](WORKSPACE_LIMIT)
+    let kept = [i32](WORKSPACE_LIMIT)
+    for i in 0 to WORKSPACE_LIMIT {
         let j = g_lens_mini_source[i]
         if j >= 0 {
+            tiles[i] = g_lens_tiles[j]
             batch[i] = g_lens_mini_batch[j]
             hash[i] = g_lens_mini_hash[j]
             format[i] = g_lens_mini_format[j]
@@ -98,13 +122,15 @@ fn lens_mini_remap() {
             kept[j] = 1
         }
     }
-    for j in 0 to 4096 {
+    for j in 0 to WORKSPACE_LIMIT {
+        if kept[j] == 0 { lens_tile_release(g_lens_tiles[j]) }
         if g_lens_mini_batch[j] != 0 && kept[j] == 0 {
             g_lens_mini_drop[g_lens_mini_drop_count] = g_lens_mini_batch[j]
             g_lens_mini_drop_count = g_lens_mini_drop_count + 1
         }
     }
-    for i in 0 to 4096 {
+    for i in 0 to WORKSPACE_LIMIT {
+        g_lens_tiles[i] = tiles[i]
         g_lens_mini_batch[i] = batch[i]
         g_lens_mini_hash[i] = hash[i]
         g_lens_mini_format[i] = format[i]
@@ -117,10 +143,6 @@ fn lens_mini_remap() {
         g_lens_mini_doc_version[i] = -1
         g_lens_mini_diff_version[i] = -1
     }
-    for q in 0 to g_lens_mini_queue_count {
-        g_lens_mini_queue_text[q] = ""
-    }
-    g_lens_mini_queue_count = 0
 }
 
 fn lens_mini_queued(index: i32) bool {
@@ -151,6 +173,8 @@ fn lens_mini_offer(index: i32, text: str) {
 
 // Stop drawing immediately. Destruction stays inside the frame release budget.
 fn lens_mini_invalidate(i: i32) {
+    lens_tile_release(g_lens_tiles[i])
+    g_lens_tiles[i] = lens_tile {}
     if g_lens_mini_batch[i] != 0 {
         g_lens_mini_drop[g_lens_mini_drop_count] = g_lens_mini_batch[i]
         g_lens_mini_drop_count = g_lens_mini_drop_count + 1
@@ -158,25 +182,48 @@ fn lens_mini_invalidate(i: i32) {
     g_lens_mini_batch[i] = 0
     g_lens_mini_hash[i] = ""
     g_lens_mini_document[i] = false
+    g_lens_mini_deferred[i] = false
     g_lens_source_done[i] = false
     g_lens_source_next[i] = 0 as i64
 }
 
+fn lens_mini_present(index: i32) bool {
+    return g_lens_mini_batch[index] != 0 || g_lens_tiles[index].page != 0
+}
+
 fn lens_mini_ready(index: i32) bool {
-    return g_lens_mini_batch[index] != 0
+    return g_lens_mini_batch[index] != 0 || lens_tile_ready(g_lens_tiles[index])
+}
+
+fn lens_mini_full() bool {
+    return g_lens_mini_live >= LENS_MINI_BATCH_LIMIT || g_lens_mini_vertices >= LENS_MINI_VERTEX_LIMIT
 }
 
 fn lens_mini_check(i: i32, moving: bool) {
-    if !lens_mini_ready(i) { return }
+    if moving { g_lens_tile_limit[i] = 0 }
+    if g_lens_mini_deferred[i] && (moving || !lens_mini_full()) {
+        g_lens_mini_deferred[i] = false
+        g_lens_source_done[i] = false
+    }
+    if !lens_mini_present(i) { return }
     let format = g_lens_mini_format[i]
-    if format.theme != g_setting_language || (g_lens_mini_document[i] &&
+    if format.theme != g_setting_language || (g_lens_editing && i == g_workspace_active && !g_lens_mini_document[i]) ||
+        (g_lens_mini_document[i] &&
         (!g_lens_editing || i != g_workspace_active || g_lens_mini_doc_version[i] != g_doc_version ||
         g_lens_mini_diff_version[i] != g_lens_diff_revision)) {
         lens_mini_invalidate(i)
         return
     }
+    if moving || g_lens_mini_deferred[i] { return }
+    if g_lens_tiles[i].page != 0 {
+        let side = lens_tile_target(i)
+        if side == 0 || side > g_lens_tile_pages[g_lens_tiles[i].page - 1].side {
+            g_lens_source_done[i] = false
+        }
+        return
+    }
     // A closer view can reuse a valid subset until more real rows arrive.
-    if !moving && format.limit < LENS_MINI_RUNS && format.limit < lens_mini_limit(i) {
+    if format.limit < LENS_MINI_RUNS && format.limit < lens_mini_limit(i) {
         g_lens_source_done[i] = false
     }
 }
@@ -191,7 +238,7 @@ fn lens_mini_stale(index: i32) bool {
 // An unverified batch must not be visible while its replacement loads.
 fn lens_mini_restore_done(hashes: [str]) {
     for i in 0 to g_workspace_count {
-        if g_lens_mini_batch[i] == 0 { continue }
+        if !lens_mini_present(i) { continue }
         let format = g_lens_mini_format[i]
         if g_lens_files[i] == 1 && !g_lens_mini_document[i] && hashes[i].len == 64 &&
             g_lens_mini_hash[i] == hashes[i] && format.wrap == lens_wrap_cols(i) &&
@@ -224,7 +271,7 @@ fn lens_mini_trim(r: ref ui_renderer) {
     // evicting the previous frame's visible files during a camera move.
     let checked = 0
     loop released < LENS_MINI_RELEASE_LIMIT && checked < g_workspace_count {
-        if g_lens_mini_live <= LENS_MINI_BATCH_LIMIT && g_lens_mini_vertices <= LENS_MINI_VERTEX_LIMIT { break }
+        if !lens_mini_full() { break }
         if g_lens_mini_evict >= g_workspace_count { g_lens_mini_evict = 0 }
         let i = g_lens_mini_evict
         g_lens_mini_evict = i + 1
@@ -244,6 +291,7 @@ fn lens_mini_frame(r: ref ui_renderer, moving: bool) {
     lens_mini_trim(r)
     if moving { return }
     let start = os_time()
+    lens_tile_begin(r)
     let keep = 0
     for q in 0 to g_lens_mini_queue_count {
         let i = g_lens_mini_queue_index[q]
@@ -263,6 +311,7 @@ fn lens_mini_frame(r: ref ui_renderer, moving: bool) {
     }
     g_lens_mini_queue_count = keep
     lens_mini_drain(r, start, LENS_MINI_BUDGET_MS)
+    lens_tile_flush()
 }
 
 fn lens_text_lines(text: str) i32 {
@@ -321,12 +370,22 @@ fn lens_mini_cancel(r: ref ui_renderer, slot: i32) {
 }
 
 fn lens_mini_upload(r: ref ui_renderer, slot: i32, job: lens_mini_job, bars: [lens_mini_bar], hash: str) bool {
+    // Keep handles available for the editor. When every batch is on
+    // screen, stop reading the same deferred source on every frame.
+    if job.version < 0 && lens_mini_full() {
+        g_lens_mini_deferred[job.index] = true
+        g_lens_source_done[job.index] = true
+        return true
+    }
     lens_code_flow(job.index, job.lines)
     let stage = g_mini_stage[slot]
     if stage.batch == 0 || stage.rows != g_lens_flow_rows || stage.column != g_lens_flow_column_pitch ||
         stage.pitch != g_lens_flow_line_pitch || stage.theme != g_setting_language {
         if stage.batch == 0 { stage.batch = ui_rect_batch_create(r) }
-        if stage.batch == 0 { return true }
+        if stage.batch == 0 {
+            g_lens_source_done[job.index] = true
+            return true
+        }
         ui_rect_batch_begin(r, stage.batch)
         stage = lens_mini_stage(stage.batch, 0, g_lens_flow_rows, g_lens_flow_column_pitch, g_lens_flow_line_pitch, g_setting_language)
     }
@@ -348,13 +407,17 @@ fn lens_mini_upload(r: ref ui_renderer, slot: i32, job: lens_mini_job, bars: [le
 
 fn lens_mini_publish(r: ref ui_renderer, job: lens_mini_job, batch: i32, hash: str) {
     let index = job.index
-    if g_lens_mini_batch[index] != 0 { lens_mini_invalidate(index) }
-    g_lens_mini_live = g_lens_mini_live + 1
-    g_lens_mini_vertices = g_lens_mini_vertices + ui_rect_batch_vertex_count(r, batch)
+    if lens_mini_present(index) { lens_mini_invalidate(index) }
+    if batch > 0 {
+        g_lens_mini_live = g_lens_mini_live + 1
+        g_lens_mini_vertices = g_lens_mini_vertices + ui_rect_batch_vertex_count(r, batch)
+    }
+    g_lens_mini_deferred[index] = false
     g_lens_mini_document[index] = job.version >= 0
     g_lens_mini_doc_version[index] = job.version
     g_lens_mini_diff_version[index] = job.revision
     g_lens_mini_batch[index] = batch
+    g_lens_mini_path[index] = g_lens_paths[index]
     g_lens_mini_hash[index] = hash
     let limit = LENS_MINI_RUNS
     if job.compact { limit = job.limit }
@@ -371,7 +434,7 @@ fn lens_mini_publish(r: ref ui_renderer, job: lens_mini_job, batch: i32, hash: s
 // The file's bars at the leaf's code origin, scaled by the camera.
 fn lens_mini_draw(r: ref ui_renderer, index: i32, x: f64, y: f64, zoom: f64, squash: f64) bool {
     let batch = g_lens_mini_batch[index]
-    if batch == 0 || zoom <= 0.0 || g_lens_mini_fit[index] <= 0.0 {
+    if zoom <= 0.0 || g_lens_mini_fit[index] <= 0.0 {
         return false
     }
     let editing = g_lens_editing && g_workspace_active == index
@@ -379,12 +442,19 @@ fn lens_mini_draw(r: ref ui_renderer, index: i32, x: f64, y: f64, zoom: f64, squ
     if editing && (g_lens_mini_doc_version[index] != g_doc_version ||
         g_lens_mini_diff_version[index] != g_lens_diff_revision) { return false }
     let scale = zoom * g_lens_mini_fit[index]
+    if batch == 0 {
+        let tile = g_lens_tiles[index]
+        let full = lens_leaf_rect(x, y, tile.width * scale, tile.height * scale * squash, 0.0, scale, scale)
+        return lens_tile_draw(r, tile, x, y, scale, squash, full)
+    }
     if g_lens_mini_document[index] {
         let world = clamp(g_lens_code_world, 0.000001, 1000000.0)
         ui_push_clip(r, x, y, g_lens_w[index] * zoom / world - 2.0, (g_lens_h[index] / world - lens_header_h() * g_lens_mini_fit[index]) * zoom * squash - 1.0)
         y = y - g_code_scroll * scale * squash / g_code_zoom_y
     }
-    ui_rect_batch_draw_range(r, batch, 0, ui_rect_batch_vertex_count(r, batch), x, y, scale, scale * squash)
+    let vertices = ui_rect_batch_vertex_count(r, batch)
+    if vertices > 0 { g_lens_coverage.minimaps = g_lens_coverage.minimaps + 1 }
+    ui_rect_batch_draw_range(r, batch, 0, vertices, x, y, scale, scale * squash)
     if g_lens_mini_document[index] {
         ui_pop_clip(r)
     }
