@@ -321,6 +321,11 @@ fn check_patches(work: str) {
     assert lens_leaf_patch(util_file) == ""
     let serial = lens_leaf_patch_serial(main_file)
     assert serial > 0
+    // New source at the same path cannot inherit earlier ghost rows.
+    let hash = g_workspace_index.hash[main_file]
+    g_workspace_index.hash[main_file] = os_text_hash("new bytes")
+    assert lens_leaf_patch(main_file) == "" && lens_leaf_patch_serial(main_file) == 0
+    g_workspace_index.hash[main_file] = hash
     // A rescan that finds the same patch keeps its serial; a commit clears it.
     g_lens_patch_wanted = true
     lens_patch_tick(false)

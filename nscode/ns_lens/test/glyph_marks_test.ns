@@ -42,7 +42,10 @@ fn main() {
     assert g_lens_mark_batch[slot] == 0
 
     // Every line added, the first one included.
-    g_lens_patches[lens_relative_path(os_entry_path(index))] = LENS_PATCH_NEW
+    let path = lens_relative_path(os_entry_path(index))
+    g_lens_patch_root = root
+    g_lens_patches[path] = LENS_PATCH_NEW
+    g_lens_patch_sources[path] = os_text_hash(text)
     let added = lens_build_code_batch(r, slot, rows)
     assert ui_rect_batch_vertex_count(r, added) == glyphs
     // One background quad per added row, apart from the glyphs.

@@ -98,8 +98,10 @@ even if all 120 intervals were collected before the scan finished.
   without foreground focus during the test.
 - `visible_files`, `simplified_files`, `pending_minimaps`, `glyph_files`,
   `io_workers` and `detail_reduction` help connect a spike to the amount of
-  work on screen. Higher `detail_reduction` values mean more aggressive
-  simplification. Resident minimaps, vertices and RSS are end-of-case counts.
+  work on screen. Visible files include leaves skipped for size or missing
+  source. These count toward `simplified_files` and stay out of the pending
+  count. Higher `detail_reduction` values raise the size threshold for detail.
+  Resident minimaps, vertices and RSS are end-of-case counts.
 
 For an interactive run, set `NS_LENS_PERF=1` and launch Lens normally.
 It prints rolling CPU, render, flush and frame interval statistics every

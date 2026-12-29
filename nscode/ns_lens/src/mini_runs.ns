@@ -1,0 +1,136 @@
+// A minimap is a subset of the same wrapped source rows used by the editor.
+// Coordinates never depend on how many marks the renderer can afford.
+use std
+use ui
+
+lit LENS_MINI_RUNS = 32768
+
+// Spend more of a page on a large leaf. Quantized limits keep small changes
+// in camera distance from scheduling work again. No screen-space scaling is
+// applied to the source coordinates.
+fn lens_mini_limit(i: i32) i32 {
+    let zoom = 800.0 / clamp(g_lens_distance, LENS_DISTANCE_MIN, LENS_DISTANCE_LIMIT)
+    let area = g_lens_w[i] * g_lens_h[i] * zoom * zoom
+    let limit = 64
+    loop limit < LENS_MINI_RUNS && area > (limit as f64) * 3.0 {
+        limit = limit * 2
+    }
+    return limit
+}
+
+struct lens_mini_bar {
+    row: i32, indent: i32, width: i32,
+    // A syntax token kind, or the negative Git state of a row background.
+    kind: i32
+}
+
+struct lens_mini_writer {
+    bars: [lens_mini_bar], base: i32, limit: i32,
+    count: i32, row: i32, stride: i32, first: i32, wrap: i32, language: i32
+}
+
+// Thin whole rows in place, anchored at the first non-blank row. Preserve
+// the original coordinates, widths and colors of every retained mark.
+fn lens_mini_thin(out: ref lens_mini_writer) {
+    out.stride = out.stride * 2
+    let kept = 0
+    for n in 0 to out.count {
+        let bar = out.bars[out.base + n]
+        if (bar.row - out.first) % out.stride == 0 {
+            out.bars[out.base + kept] = bar
+            kept = kept + 1
+        }
+    }
+    out.count = kept
+}
+
+fn lens_mini_record(out: ref lens_mini_writer, indent: i32, width: i32, kind: i32) {
+    if out.first < 0 { out.first = out.row }
+    loop out.count >= out.limit {
+        // One row alone can exceed the budget. Omit further tokens on it.
+        if out.bars[out.base + out.count - 1].row == out.first { return }
+        lens_mini_thin(out)
+        if (out.row - out.first) % out.stride != 0 { return }
+    }
+    out.bars[out.base + out.count] = lens_mini_bar(out.row, indent, width, kind)
+    out.count = out.count + 1
+}
+
+// Scan a token across wraps only once. A string or comment may include
+// spaces and may continue on a later row, including after an omitted row.
+fn lens_mini_line(out: ref lens_mini_writer, text: str, offset: i32, length: i32, mark: i32) {
+    let wrap = out.wrap
+    if length <= wrap && (out.row - out.first) % out.stride != 0 {
+        out.row = out.row + 1
+        return
+    }
+    let p = 0
+    let token: i64 = 0
+    for segment in 0 to lens_wrap_rows(length, wrap) {
+        let stop = lens_char_start(text, offset, length, (segment + 1) * wrap)
+        let keep = out.first < 0 || (out.row - out.first) % out.stride == 0
+        if keep && mark != LENS_ROW_KEPT { lens_mini_record(out, 0, wrap, -mark) }
+        loop p < stop {
+            if lens_is_blank(lens_byte(text, offset + p)) {
+                p = p + 1
+                continue
+            }
+            if p >= lens_token_position(token) {
+                token = lens_token_scan(text, offset, length, p, out.language)
+            }
+            let end = clamp_i(lens_token_position(token), p + 1, stop)
+            if (out.row - out.first) % out.stride == 0 {
+                end = lens_mini_piece_end(text, offset, p, end)
+                lens_mini_record(out, p % wrap, end - p, lens_token_kind(token))
+            }
+            p = end
+        }
+        out.row = out.row + 1
+    }
+}
+
+fn lens_mini_plan(text: str, diff: lens_file_diff, wrap: i32, language: i32, bars: [lens_mini_bar], base: i32, limit: i32) lens_mini_writer {
+    let out = lens_mini_writer(bars, base, limit, 0, 0, 1, -1, clamp_i(wrap, 1, 100000000), language)
+    let offset = 0
+    let source_line = 0
+    let ghost = 0
+    let added = 0
+    loop true {
+        loop ghost < diff.deleted_count && diff.anchor[ghost] <= source_line {
+            let deleted = diff.deleted[ghost]
+            lens_mini_line(ref out, deleted, 0, deleted.len, LENS_ROW_DELETED)
+            ghost = ghost + 1
+        }
+        if offset > text.len { break }
+        let end = lens_line_end(text, offset)
+        let mark = LENS_ROW_KEPT
+        loop added < diff.added_count && diff.added[added] < source_line { added = added + 1 }
+        if offset < text.len && (diff.all_added || (added < diff.added_count && diff.added[added] == source_line)) {
+            mark = LENS_ROW_ADDED
+        }
+        lens_mini_line(ref out, text, offset, lens_display_end(text, offset, end) - offset, mark)
+        offset = end + 1
+        source_line = source_line + 1
+    }
+    return out
+}
+
+fn lens_emit_bars(r: ref ui_renderer, batch: i32, bars: [lens_mini_bar], base: i32, count: i32, char_w: f64) {
+    let colors = lens_mini_palette()
+    let rows = g_lens_flow_rows
+    let column = g_lens_flow_column_pitch
+    let pitch = g_lens_flow_line_pitch
+    let top = code_base_top_pad()
+    let left = code_base_gutter_w() + code_base_text_inset()
+    let height = code_base_line_h() * 0.5
+    for n in base to base + count {
+        let bar = bars[n]
+        let x = ((bar.row / rows) as f64) * column
+        let y = top + ((bar.row % rows) as f64) * pitch
+        if bar.kind < 0 {
+            ui_rect_batch_add(r, batch, x, y, column, pitch, lens_mark_color(-bar.kind, true))
+        } else {
+            ui_rect_batch_add_smooth(r, batch, x + left + (bar.indent as f64) * char_w, y + (pitch - height) * 0.5, (bar.width as f64) * char_w, height, colors[bar.kind])
+        }
+    }
+}

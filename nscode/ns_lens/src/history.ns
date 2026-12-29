@@ -956,9 +956,7 @@ fn lens_history_counts(adds: i32, dels: i32) str {
     return "+" + itos(adds) + " -" + itos(dels)
 }
 
-// The commit's files on the map, drawn inside the plane camera. A leaf shows
-// its rows as glyphs up close, as bars further out, and as a green/red split
-// of its line counts before its diff has loaded.
+// Only loaded diffs contribute content. Counts belong in the header.
 fn lens_history_draw_map(r: ref ui_renderer, v: ref view, w: f64, top: f64, body_h: f64, over_map: bool, moving: bool) {
     let vx0 = g_lens_view_x0
     let vy0 = g_lens_view_y0
@@ -989,8 +987,6 @@ fn lens_history_draw_map(r: ref ui_renderer, v: ref view, w: f64, top: f64, body
         ui_push_clip(r, inner.x, inner.y, inner.w, inner.h)
         if state == LENS_HISTORY_DIFF_READY {
             lens_history_draw_rows(r, f, leaf, content)
-        } else {
-            lens_history_draw_split(r, f, leaf, content, state == LENS_HISTORY_DIFF_LOADING)
         }
         let header = row_px >= LENS_HISTORY_GLYPH_PX
         if header {
@@ -1073,32 +1069,38 @@ fn lens_history_draw_header(r: ref ui_renderer, f: i32, leaf: lens_leaf_rect, co
     ui_draw_text(r, cx, ty, counts, font_px, col_muted(), CODE_FONT())
 }
 
-// Before the diff is read: the body split between added and deleted lines.
-fn lens_history_draw_split(r: ref ui_renderer, f: i32, leaf: lens_leaf_rect, content: lens_leaf_rect, loading: bool) {
-    let row_px = g_lens_history_fit[f] * leaf.scale
-    let top = leaf.y + row_px * 1.25
-    let h = leaf.y + leaf.h - 2.0 - top
-    let total = g_lens_history_add[f] + g_lens_history_del[f]
-    if h <= 1.0 || total <= 0 {
-        return
-    }
-    let inner_w = leaf.w - 4.0
-    let add_w = inner_w * (g_lens_history_add[f] as f64) / (total as f64)
-    ui_fill_rect(r, leaf.x + 2.0, top, add_w, h, col_history_kind(LENS_HISTORY_ADD, 40u), 0.0)
-    ui_fill_rect(r, leaf.x + 2.0 + add_w, top, inner_w - add_w, h, col_history_kind(LENS_HISTORY_DEL, 40u), 0.0)
-    if loading && row_px >= LENS_HISTORY_GLYPH_PX {
-        ui_draw_text(r, leaf.x + row_px * 0.4, top + row_px * 0.2, "loading diff...", row_px * 0.72, col_muted(), CODE_FONT())
+// History rows include a diff prefix and use four columns per tab, as
+// lens_history_row_text does. Skip whitespace and synthetic status notes.
+fn lens_history_mini_row(r: ref ui_renderer, f: i32, row: i32, cx: f64, y: f64, col_w: f64, char_px: f64, row_px: f64) {
+    let start = g_lens_history_row_start[row]
+    if start < 0 { return }
+    let text = g_lens_history_diff[f]
+    let end = clamp_i(g_lens_history_row_len[row], 0, lens_ceil_i(col_w / char_px))
+    let kind = g_lens_history_row_kind[row]
+    let alpha: u32 = 150u
+    if kind == LENS_HISTORY_CONTEXT { alpha = 70u }
+    let color = col_history_kind(kind, alpha)
+    let p = 0
+    let x: f64 = 0.0
+    loop p < end && x < col_w {
+        let b = lens_byte(text, start + p)
+        if lens_is_blank(b) {
+            if b == 9 { x = x + char_px * 4.0 } else { x = x + char_px }
+            p = p + 1
+            continue
+        }
+        let q = lens_mini_piece_end(text, start, p, end)
+        let width = clamp(((q - p) as f64) * char_px, 0.0, col_w - x)
+        ui_fill_rect(r, cx + x, y + row_px * 0.15, width, row_px * 0.7, color, 0.0)
+        x = x + width
+        p = q
     }
 }
 
-// A loaded diff in newspaper columns. Rows at glyph size show their text over
-// a green or red background; smaller rows are bars as long as their text.
+// A loaded diff flows in columns at both scales.
 fn lens_history_draw_rows(r: ref ui_renderer, f: i32, leaf: lens_leaf_rect, content: lens_leaf_rect) {
     let row_px = g_lens_history_fit[f] * leaf.scale
-    if row_px < LENS_HISTORY_BAR_PX {
-        lens_history_draw_split(r, f, leaf, content, false)
-        return
-    }
+    if row_px < LENS_HISTORY_BAR_PX { return }
     let glyphs = row_px >= LENS_HISTORY_GLYPH_PX
     let char_px = row_px * LENS_HISTORY_CHAR
     let column_px = row_px * (LENS_HISTORY_COLUMN_CHARS * LENS_HISTORY_CHAR + 2.0)
@@ -1147,17 +1149,7 @@ fn lens_history_draw_rows(r: ref ui_renderer, f: i32, leaf: lens_leaf_rect, cont
                 let ty = ui_text_v_center_y(r, y, row_px, font_px, CODE_FONT())
                 ui_draw_text(r, cx, ty, lens_history_row_text(f, row), font_px, ink, CODE_FONT())
             } else {
-                let len = g_lens_history_row_len[row]
-                if g_lens_history_row_start[row] < 0 {
-                    len = 40
-                }
-                let bar_w = clamp((len as f64) * char_px, char_px, col_w)
-                let bar_h = clamp(row_px * 0.7, 0.5, 1000000.0)
-                let alpha: u32 = 150u
-                if kind == LENS_HISTORY_CONTEXT {
-                    alpha = 70u
-                }
-                ui_fill_rect(r, cx, y + (row_px - bar_h) * 0.5, bar_w, bar_h, col_history_kind(kind, alpha), 0.0)
+                lens_history_mini_row(r, f, row, cx, y, col_w, char_px, row_px)
             }
         }
         if glyphs {

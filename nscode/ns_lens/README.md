@@ -46,13 +46,12 @@ or rotation released under 5 degrees snaps back to level or upright.
   panels; pointer input over them never reaches the map. Menu dropdowns, the
   search box, and the commit and ignore dialogs use the same 80% background as
   the View panels, so the map stays visible behind them.
-- Minimap bars keep their syntax colours. A bar runs across gaps under four
-  blanks and ends where the colour changes for more than two characters; a
-  shorter run of another colour joins the bar before it. In every leaf, rows
-  Git reports as added fill green and deleted lines appear as red ghost rows,
-  so the size of each file's change reads from far away. Up close the same
-  rows keep the editor's green and red backgrounds. A worker diffs every changed file against HEAD
-  after file changes, after a commit, and every 30 seconds.
+- Each minimap mark covers a contiguous piece of a real token. Its colour,
+  indentation, display row and wrap position come from the same source as the
+  text preview. Blank lines and spaces stay empty, including spaces in comments
+  and strings. Git additions have green backgrounds and deleted lines appear
+  as red ghost rows. A worker diffs changed files against HEAD after file
+  changes, after a commit and every 30 seconds.
 - Wheel or trackpad pinch: zoom toward the pointer with camera smoothing.
 - Two-finger turn (trackpad or touch screen): spin the map about the fingers.
   On a touch screen the map starts turning once the fingers have turned about
@@ -206,11 +205,10 @@ or rotation released under 5 degrees snaps back to level or upright.
   and **copy commit** buttons. Details are lazy: the list only reads one line
   per commit, a commit's message and file list are read when it is selected,
   and a file's diff is read on a worker only once its leaf is on screen large
-  enough for its rows to show, or when it is selected. Before that a leaf
-  shows its added and deleted share in green and red; after, its diff rows
-  (hunks, added and deleted lines with context) flow in columns, as bars from
-  afar and as text up close. Right click selects a file and flies to it, a
-  left click selects it, and a left click on its path row copies the path.
+  enough for its rows to show, or when it is selected. The body stays empty
+  until the diff arrives. Its hunks, changes and context then flow in columns
+  as marks from afar and as text up close. Right click selects a file and
+  flies to it. Left click selects it. Clicking its path row copies the path.
   The selected file adds **copy path** and **copy diff** to the panel;
   Cmd+C copies the selected file's diff, or the whole commit when no file is
   selected, and Escape clears the file selection. Nothing in this mode can be
@@ -218,19 +216,17 @@ or rotation released under 5 degrees snaps back to level or upright.
   diff past 64 KiB keeps its last part. Leaving history returns to the map
   and camera it came from; history mode itself is not restored when the
   project opens again.
-- The map chooses detail by screen size. Dense overviews use small line
-  sketches or solid tiles. Selecting, hovering over or zooming into a file
-  gives it priority for detailed minimap bars and then text. Search results
-  and Git markers retain their colors. Offscreen files skip drawing.
-- Detailed bars use the same column flow, font scale and perspective as text.
-  Large or dense files use sampled bars. A file can show its minimap while
-  text is loading. Glyphs appear at 0.18 scale and editing starts at 0.5.
+- The map chooses detail by screen size. Small leaves can omit rows or stay
+  empty. Remaining marks keep their exact positions. Right-click still
+  focuses an empty leaf. A closer view can show a valid subset while a
+  more detailed minimap loads. Glyphs appear at 0.18 scale and editing
+  starts at 0.5.
 - Code has no fixed size. Each cached page is laid out once into retained
   `ui` batches (syntax-highlighted glyphs, and token-coloured minimap bars)
   and drawn scaled by the camera, so it zooms with its leaf. One
   code-pixel-to-world ratio is shared by every leaf. Lines flow
-  down newspaper columns across the leaf, preview and editor alike, so the
-  whole file shows. Each file takes the largest font its leaf holds, with line
+  down newspaper columns across the leaf, preview and editor alike.
+  Each file takes the largest font its leaf holds, with line
   height in fixed proportion to the glyphs; spare width spreads the columns,
   and editing keeps the scale until the text outgrows the leaf. A column is as
   wide as 90% of the file's non-empty lines; longer lines wrap onto the
@@ -239,12 +235,12 @@ or rotation released under 5 degrees snaps back to level or upright.
   Cmd/Ctrl+S. Each file's path relative to the opened folder is the leaf's top
   row, in bold at the code font size, scaling with the code and showing
   alongside its glyphs. The path underlines under the pointer, and a left
-  click copies it to the clipboard. While a leaf shows minimap bars, its file
-  name sits in small bright text at the leaf's top left instead.
+  click copies it to the clipboard. When space permits, the file name appears
+  in small bright text at the top left of a minimap.
 - Right-clicking a code leaf focuses it at a readable code size, framing its top. Zoom
   stops once code reaches 50 times its editor size.
 - The progress bar tracks the visible minimaps or, at close range, the
-  visible files whose text is ready.
+  visible files whose text is ready. Skipped leaves do not count as loading.
 - The status bar starts with a down arrow counting upstream commits not pulled
   yet and an up arrow counting local commits not pushed. Lens fetches in the
   background every five minutes, and after opening a project. Both are
@@ -303,21 +299,25 @@ results, restores open files by path, preserves unsaved edits and computes
 the treemap in memory. Superseded results are discarded.
 
 Metrics use streamed file hashes and a 64 KiB read buffer. The cache under
-`bin/ns_lens/files/*.metrics4.cache` includes line counts, wrapping information
-and a sketch of up to six lines from the first 512 bytes. Source and payload
-hashes validate cached records. The noninteractive layout path can also use
+`bin/ns_lens/files/*.metrics4.cache` stores line counts and wrap measurements.
+Source and payload hashes validate cached records. The noninteractive layout path can also use
 `bin/ns_lens/index.cache`. Lens coalesces panel, outline and window state saves
 on a worker. `ns clean` preserves project state in `bin/ns_lens/`.
 
 Above 256 mapped files, Lens uses projected area to decide which leaves need
 detail. Camera motion and slow frames raise this threshold. Detail returns
 gradually when frames are fast again. Up to eight workers prepare minimap
-pages of up to 16 files each. A large source contributes eight 1 KiB windows
-to its overview. Dense batches use at most 384 sampled bars per file. The UI
-defers new minimap batches during camera motion and targets 2 ms per frame
-for accepting completed work while stationary. It trims up to 32 old batches
-per frame towards 1024 batches or 1.5 million vertices, keeping visible and
-active content available.
+pages of up to 16 files each. Each worker reads contiguous source, checks
+its hash and lays out real tokens and Git rows. A page holds up to 32,768
+marks shared between its leaves. A dense leaf can omit rows to fit its
+budget. Files above 8 MiB skip the minimap and retain full text previews
+and editing.
+
+Lens pauses background minimap uploads during camera motion. At rest it
+checks the 2 ms frame budget between slices of up to 2,048 marks. Only a
+completed batch matching the file, wrap width and Git or editor revision
+becomes visible. Lens trims up to 32 old batches per frame towards 1,024
+batches or 1.5 million vertices, keeping visible and active content available.
 
 In the nearest LOD, changes compare HEAD against the current edit buffer,
 including staged, unstaged and unsaved changes. Added lines have green
@@ -335,8 +335,8 @@ visible rows and columns plus a small margin. A close view pauses background
 minimap loading. Lens keeps one edit buffer with 64 undo snapshots. Process
 memory also includes the renderer, source text and pending work.
 
-Git operations, search and diffs run on workers. While waiting for text or a detailed minimap,
-a file can show a loading marker. Empty files have an empty-content mark.
+Git operations, search and diffs run on workers. An empty or unavailable
+source contributes no code marks.
 
 Full rows use retained glyph batches, including the active editor. The immediate
 UI stream draws selection, Git backgrounds and the caret. Cached glyphs share

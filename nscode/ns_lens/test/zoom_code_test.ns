@@ -5,11 +5,12 @@ use ui
 use view
 use gpu
 
-fn finish_read() {
+fn finish_read(r: ref ui_renderer) {
     let deadline = os_time() + 5.0
     loop g_lens_io_running && os_time() < deadline {
         sleep(1)
         lens_io_poll()
+        lens_mini_update(r)
     }
     assert g_lens_io_running == false
 }
@@ -89,9 +90,9 @@ fn main() {
     let v = view_create("zoom code", 1280, 800)
     gpu_request_device(v)
     let r = ui_renderer_create(v)
-    lens_io_start(index, 0 as i64, lens_source_bytes(os_entry_path(index)), 2)
-    finish_read()
-    lens_mini_update(r)
+    g_lens_on_screen[index] = LENS_LEAF_DETAIL
+    lens_warm_cache()
+    finish_read(r)
     assert lens_mini_ready(index)
     lens_code_flow(index, g_lens_source_rows[index])
     let fit = g_lens_flow_fit
@@ -109,7 +110,7 @@ fn main() {
     ui_begin_frame(r)
     render_lens(r, v, 1280.0, 800.0)
     assert g_lens_preview_read
-    finish_read()
+    finish_read(r)
     ui_begin_frame(r)
     render_lens(r, v, 1280.0, 800.0)
     assert g_lens_preview_slot >= 0
@@ -119,7 +120,7 @@ fn main() {
     // Finish the automatic transition from cached preview to editable text.
     // Returning to the near LOD after an overview must keep the document.
     lens_request_near(index)
-    finish_read()
+    finish_read(r)
     lens_request_near(index)
     assert g_lens_editing
     assert g_workspace_active == index

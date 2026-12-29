@@ -179,19 +179,20 @@ fn check_diff_rows(r: ref ui_renderer) {
     assert lens_file_diff_parse("").deleted_count == 0
 }
 
-// Minimap bars: one per same-coloured run, across gaps under four blanks; a
-// run of another colour two characters or shorter joins the bar before it.
+// Every blank stays empty and every syntax token keeps its own color.
 fn check_bars(r: ref ui_renderer) {
     g_lens_flow_line_pitch = 20.0
     g_lens_flow_column_pitch = 800.0
     let one = line_vertices(r, "foo", 100, true)
     assert one > 0
-    assert line_vertices(r, "foo bar baz", 100, true) == one
-    assert line_vertices(r, "foo   bar", 100, true) == one
+    assert line_vertices(r, "foo bar baz", 100, true) == 3 * one
+    assert line_vertices(r, "//  abc   xyz", 100, true) == 3 * one
+    assert line_vertices(r, "    \t   ", 4, true) == 0
+    assert line_vertices(r, "foo   bar", 100, true) == 2 * one
     assert line_vertices(r, "foo    bar", 100, true) == 2 * one
-    assert line_vertices(r, "let x = 1", 100, true) == one
+    assert line_vertices(r, "let x = 1", 100, true) == 4 * one
     assert line_vertices(r, "let value", 100, true) == 2 * one
-    assert line_vertices(r, "let value = 1", 100, true) == 2 * one
+    assert line_vertices(r, "let value = 1", 100, true) == 4 * one
 }
 
 fn main() {

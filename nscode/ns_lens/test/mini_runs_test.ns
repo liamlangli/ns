@@ -1,0 +1,123 @@
+// Each emitted segment must be a real, contiguous source run on its
+// original display row. Geometry is independent of the draw budget.
+use std
+
+fn mini_check(bar: lens_mini_bar, row: i32, indent: i32, width: i32, kind: i32) {
+    assert bar.row == row && bar.indent == indent
+    assert bar.width == width && bar.kind == kind
+}
+
+fn mini_plan(text: str, wrap: i32) lens_mini_writer {
+    return lens_mini_plan(text, lens_file_diff_none(), wrap, 0, [lens_mini_bar](512), 0, 512)
+}
+
+fn check_source_runs() {
+    let blank = mini_plan("\n    \t  \n\r\n", 4)
+    assert blank.count == 0 && blank.row == 5
+    let code = mini_plan("  let x = 1\r\n\n\t// a b\nz", 12)
+    assert code.row == 4 && code.count == 8
+    mini_check(code.bars[0], 0, 2, 3, TK_KEYWORD())
+    mini_check(code.bars[1], 0, 6, 1, TK_TEXT())
+    mini_check(code.bars[2], 0, 8, 1, TK_PUNCT())
+    mini_check(code.bars[3], 0, 10, 1, TK_NUMBER())
+    mini_check(code.bars[4], 2, 1, 2, TK_COMMENT())
+    mini_check(code.bars[5], 2, 4, 1, TK_COMMENT())
+    mini_check(code.bars[6], 2, 6, 1, TK_COMMENT())
+    mini_check(code.bars[7], 3, 0, 1, TK_TEXT())
+    let wrapped = mini_plan("//  past  42", 4)
+    assert wrapped.row == 3 && wrapped.count == 3
+    mini_check(wrapped.bars[0], 0, 0, 2, TK_COMMENT())
+    mini_check(wrapped.bars[1], 1, 0, 4, TK_COMMENT())
+    mini_check(wrapped.bars[2], 2, 2, 2, TK_COMMENT())
+    let literal = mini_plan("\"a   b\"", 3)
+    assert literal.count == 3
+    mini_check(literal.bars[0], 0, 0, 2, TK_STRING())
+    mini_check(literal.bars[1], 1, 2, 1, TK_STRING())
+    mini_check(literal.bars[2], 2, 0, 1, TK_STRING())
+}
+
+fn check_line_breaks() {
+    let text = "abcd\r\nxy\r\n \t\r\nZ\r\n"
+    let plan = mini_plan(text, 4)
+    assert plan.row == 5 && plan.count == 3
+    mini_check(plan.bars[1], 1, 0, 2, TK_TEXT())
+    mini_check(plan.bars[2], 3, 0, 1, TK_TEXT())
+    let layout = [i32](3)
+    lens_measure_preview(text, 4, layout)
+    assert layout[1] == plan.row && lens_text_rows(text, 4) == plan.row
+    load_str(text)
+    lens_diff_parse("")
+    lens_wrap_sync(4)
+    assert g_lens_wrap_total == plan.row && g_lens_wrap_first[3] == 3
+    assert lens_diff_visual_text(0) == "abcd" && g_doc == text
+    let multi = mini_plan("一x", 1)
+    assert multi.row == 4 && multi.count == 2
+    assert multi.bars[0].row == 0 && multi.bars[0].width == 3 && multi.bars[1].row == 3
+}
+
+fn check_patch_runs() {
+    assert lens_hunk_start("@@ -15,22 +123,0 @@") == 123
+    assert lens_hunk_start("@@ -15,22 +123,8 @@") == 122
+    assert lens_hunk_start("@@ -80234 +80234 @@") == 80233
+    let patch = "@@ -2 +2 @@\r\n-  old\r\n+    new\r\n"
+    let diff = lens_file_diff_parse(patch)
+    let text = "a\r\n    new\r\nz"
+    let plan = lens_mini_plan(text, diff, 4, 0, [lens_mini_bar](24), 0, 24)
+    assert plan.row == 6 && plan.count == 9
+    mini_check(plan.bars[1], 1, 0, 4, -LENS_ROW_DELETED)
+    mini_check(plan.bars[2], 1, 2, 2, TK_TEXT())
+    mini_check(plan.bars[3], 2, 0, 4, -LENS_ROW_DELETED)
+    mini_check(plan.bars[4], 2, 0, 1, TK_TEXT())
+    mini_check(plan.bars[5], 3, 0, 4, -LENS_ROW_ADDED)
+    mini_check(plan.bars[6], 4, 0, 4, -LENS_ROW_ADDED)
+    mini_check(plan.bars[7], 4, 0, 3, TK_TEXT())
+    mini_check(plan.bars[8], 5, 0, 1, TK_TEXT())
+    load_str(text)
+    lens_diff_parse(patch)
+    lens_wrap_sync(4)
+    assert g_lens_wrap_total == plan.row && lens_diff_visual_text(1) == "  old"
+    let fresh = lens_mini_plan("x\n", lens_file_diff_parse(LENS_PATCH_NEW), 4, 0, [lens_mini_bar](4), 0, 4)
+    assert fresh.row == 2 && fresh.count == 2
+}
+
+fn check_large_blank_span() {
+    // Equal prefixes and a gap larger than the old read budget. No marks
+    // anywhere in that gap, no estimated row or stretched width at the tail.
+    let gap = "\n"
+    for n in 0 to 16 { gap = gap + gap }
+    let a = mini_plan("head\n" + gap + "     first", 16)
+    let b = mini_plan("head\n" + gap + "  second", 16)
+    assert a.count == 2 && b.count == 2 && a.row == 65538
+    mini_check(a.bars[1], 65537, 5, 5, TK_TEXT())
+    mini_check(b.bars[1], 65537, 2, 6, TK_TEXT())
+}
+
+fn check_budget_subset() {
+    let text = "\n  let x = 1\n      // tail\n"
+    for n in 0 to 5 { text = text + text }
+    let full = mini_plan(text, 12)
+    let bars = [lens_mini_bar](18)
+    bars[0] = lens_mini_bar(29, 1, 1, 1)
+    bars[17] = lens_mini_bar(84, 1, 1, 1)
+    let light = lens_mini_plan(text, lens_file_diff_none(), 12, 0, bars, 1, 16)
+    assert light.row == full.row && light.count > 0 && light.count <= 16
+    assert bars[0].row == 29 && bars[17].row == 84 && light.stride > 1
+    let next = 0
+    for i in 0 to full.count {
+        let bar = full.bars[i]
+        if (bar.row - light.first) % light.stride == 0 {
+            mini_check(bars[next + 1], bar.row, bar.indent, bar.width, bar.kind)
+            next = next + 1
+        }
+    }
+    assert next == light.count && bars[next].row > full.row / 2
+}
+
+fn main() {
+    check_source_runs()
+    check_line_breaks()
+    check_patch_runs()
+    check_large_blank_span()
+    check_budget_subset()
+    print("mini_runs_test: passed\n")
+}

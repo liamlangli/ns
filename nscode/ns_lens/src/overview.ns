@@ -48,129 +48,48 @@ fn lens_overview_area(w: f64, h: f64, moving: bool) f64 {
     return clamp(w * h * factor / tiles, 576.0, 262144.0)
 }
 
-// Six non-empty line widths from the file's prefix fit in 24 bits. The
-// worker caches them with the metrics, so the overview needs no extra reads.
-fn lens_sketch(text: str, cols: i32) i32 {
-    let width = clamp_i(cols, 12, 512)
-    let start = 0
-    let shift = 0
-    let bits = 0
-    for i in 0 to text.len + 1 {
-        if i == text.len || lens_byte(text, i) == 10 {
-            if i > start {
-                let length = clamp_i((i - start) * 15 / width, 1, 15)
-                bits = bits | (length << shift)
-                shift = shift + 4
-                if shift >= 24 { break }
-            }
-            start = i + 1
-        }
-    }
-    return bits
-}
+// A distant leaf can show the same source geometry without any chrome.
+// Below the pixel budget leave it empty. No proxy content, even on a cold
+// cache. The caller can still hit-test a hidden leaf to focus it.
+lit LENS_LEAF_SKIP = 0
+lit LENS_LEAF_DETAIL = 1
+lit LENS_LEAF_SOURCE = 2
 
-fn lens_draw_sketch(r: ref ui_renderer, leaf: lens_leaf_rect, bits: i32, count: i32) {
-    let step = (leaf.h - 2.0) / ((count + 1) as f64)
-    let unit = (leaf.w - 3.0) / 15.0
-    for n in 0 to count {
-        let length = (bits >> (n * 4)) & 15
-        if length == 0 { break }
-        let y = leaf.y + 1.0 + (n as f64 + 0.75) * step
-        ui_fill_rect(r, leaf.x + 1.5, y, unit * (length as f64), step * 0.5, 0xff686868u, 0.0)
-    }
-}
-
-// Immediate fills share one draw. Keep full hit testing, selection, search
-// and Git feedback, including right click to fly into a tiny file.
-fn lens_overview_tile(r: ref ui_renderer, v: ref view, i: i32, leaf: lens_leaf_rect, area: ref lens_map_view, min_area: f64) bool {
-    if i == g_lens_selected || i == g_workspace_active || (area.over_map && hit(v, leaf.x, leaf.y, leaf.w, leaf.h)) {
-        return false
-    }
+fn lens_leaf_visibility(v: ref view, i: i32, leaf: lens_leaf_rect, area: ref lens_map_view, min_area: f64) i32 {
     let gain: f64 = 1.0
     if g_lens_plane_tilt != 0.0 {
         gain = lens_depth_gain(leaf.x + leaf.w * 0.5, leaf.y + leaf.h * 0.5)
     }
-    // Perspective scales horizontal distances by gain and vertical
-    // distances by cos(tilt) * gain squared at this depth.
-    let width = leaf.w * gain
-    let height = leaf.h * g_lens_tilt_cos * gain * gain
-    if width * height >= min_area && width >= 12.0 && height >= 12.0 { return false }
-    let color = 0xff393939u
-    if lens_search_marked(i) {
-        color = col_accent()
-    } else if g_lens_git_states_root == g_workspace_root && g_lens_git_states_text != "" && has(g_lens_git_states, g_lens_paths[i]) {
-        color = col_git_kind(g_lens_git_states[g_lens_paths[i]])
+    let w = leaf.w * gain
+    let h = leaf.h * g_lens_tilt_cos * gain * gain
+    if w < LENS_FRAME_MIN || h < LENS_FRAME_MIN { return LENS_LEAF_SKIP }
+    if (w * h >= min_area && w * h >= 576.0) || i == g_lens_selected || i == g_workspace_active {
+        return LENS_LEAF_DETAIL
     }
-    let sketch = g_workspace_index.sketch[i]
-    let bars = 0
-    if g_lens_detail_level < 3 && color == 0xff393939u && sketch != 0 && width >= 7.0 && height >= 7.0 {
-        color = 0xff272727u
-        bars = 3
-        if height >= 15.0 && g_lens_detail_level == 0 { bars = 6 }
-        if g_lens_detail_level == 2 { bars = 1 }
-    }
-    ui_fill_rect(r, leaf.x + 0.5, leaf.y + 0.5, leaf.w - 1.0, leaf.h - 1.0, color, 0.0)
-    if bars > 0 { lens_draw_sketch(r, leaf, sketch, bars) }
-    return true
+    if area.over_map && hit(v, leaf.x, leaf.y, leaf.w, leaf.h) { return LENS_LEAF_DETAIL }
+    if w * h < min_area / 32.0 || g_lens_files[i] != 1 { return LENS_LEAF_SKIP }
+    return LENS_LEAF_SOURCE
 }
 
-// A bar represents a group of rows in a large source. Look only a fixed
-// distance either side of each sample, even on a single minified line.
-lit LENS_SAMPLE_BARS = 384
-
-fn lens_sample_bar(text: str, offset: i32, row: i32, span: i32, wrap: i32, language: i32) lens_mini_bar {
-    let start = offset
-    loop start > 0 && offset - start < 64 && lens_byte(text, start - 1) != 10 {
-        start = start - 1
+// A skipped source is neither a pending read nor a ready minimap.
+fn lens_mini_progress(i: i32, progress: ref lens_map_progress) {
+    if lens_mini_ready(i) {
+        progress.bars_ready = progress.bars_ready + 1
+    } else if g_lens_source_done[i] || (g_lens_editing && g_workspace_active == i && g_doc.len > LENS_MINI_FILE_BYTES) {
+        progress.simplified = progress.simplified + 1
+        return
     }
-    let end = offset
-    loop end < text.len && end - offset < 96 && lens_byte(text, end) != 10 {
-        end = end + 1
-    }
-    let first = start
-    loop first < end && lens_is_blank(lens_byte(text, first)) { first = first + 1 }
-    if first == end { return lens_mini_bar(row, span, 0, 0, 0) }
-    let length = clamp_i(end - start, 1, wrap)
-    if end - offset == 96 { length = wrap }
-    let indent = clamp_i(first - start, 0, length - 1)
-    let token = lens_token_scan(text, first, end - first, 0, language)
-    return lens_mini_bar(row, span, indent, length - indent, lens_token_kind(token))
+    progress.bars_total = progress.bars_total + 1
 }
 
-fn lens_sample_plan(text: str, lines: i32, wrap: i32, language: i32, bars: [lens_mini_bar], base: i32) i32 {
-    if text.len == 0 { return 0 }
-    let count = clamp_i(lines, 1, LENS_SAMPLE_BARS)
-    let used = 0
-    for n in 0 to count {
-        let offset = ((n as i64) * (text.len as i64) / (count as i64)) as i32
-        let row = ((n as i64) * (lines as i64) / (count as i64)) as i32
-        let next = (((n + 1) as i64) * (lines as i64) / (count as i64)) as i32
-        let bar = lens_sample_bar(text, offset, row, next - row, wrap, language)
-        if bar.width > 0 {
-            bars[base + used] = bar
-            used = used + 1
-        }
+fn lens_distant_leaf(r: ref ui_renderer, i: i32, leaf: lens_leaf_rect, area: ref lens_map_view, progress: ref lens_map_progress) {
+    lens_mini_progress(i, progress)
+    if lens_mini_ready(i) {
+        let y = lens_code_y(leaf, g_lens_mini_fit[i])
+        let inner = lens_leaf_code_clip(leaf, area.x0, area.y0, area.x1, area.y1, 1.0)
+        ui_push_clip(r, inner.x, inner.y, inner.w, inner.h)
+        let drawn = lens_mini_draw(r, i, leaf.x + 1.0, y, lens_code_zoom(leaf), leaf.scale_y / leaf.scale)
+        ui_pop_clip(r)
     }
-    return used
-}
-
-fn lens_emit_bars(r: ref ui_renderer, batch: i32, bars: [lens_mini_bar], base: i32, count: i32, char_w: f64) {
-    let rows = g_lens_flow_rows
-    let left = code_base_gutter_w() + code_base_text_inset()
-    let top = code_base_top_pad()
-    let line = g_lens_flow_line_pitch
-    let colors = lens_mini_palette()
-    for n in base to base + count {
-        let bar = bars[n]
-        let x = left + ((bar.row / rows) as f64) * g_lens_flow_column_pitch + (bar.indent as f64) * char_w
-        let height = (clamp_i(bar.span, 1, rows - bar.row % rows) as f64) * line
-        let y = top + ((bar.row % rows) as f64) * line
-        ui_rect_batch_add_smooth(r, batch, x, y + height * 0.25, (bar.width as f64) * char_w, height * 0.5, colors[bar.kind])
-    }
-}
-
-fn lens_sample_bars(r: ref ui_renderer, batch: i32, text: str, lines: i32, wrap: i32, char_w: f64, language: i32) {
-    let bars = [lens_mini_bar](384)
-    let count = lens_sample_plan(text, lines, wrap, language, bars, 0)
-    lens_emit_bars(r, batch, bars, 0, count, char_w)
+    lens_draw_search_mark(r, i, leaf, area.x0, area.y0, area.x1, area.y1)
 }
