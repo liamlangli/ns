@@ -210,14 +210,16 @@ fn test_verify_report() void {
     expect_str(build_delta_color(0.0d), "", "equal measurements are neutral")
     expect_str(build_signed(-0.001d), "0.00", "suppress negative zero")
     let slower = build_compare_row("Overall   ", 189.46d, 982.10d, false, true)
-    expect(prj_ends_with(slower, "+792.64 ms   +418.37%   5.18x\n"), "overall delta uses CPU as denominator")
+    expect(prj_ends_with(slower, "+792.64 ms   +418.37%    -80.71%\n"), "slower GPU has negative speedup")
     expect(prj_find_char(slower, 27, 0) < 0, "plain comparison has no escape codes")
     let faster = build_compare_row("Overall   ", 100.0d, 50.0d, true, true)
-    expect(prj_ends_with(faster, "-50.00 ms    -50.00%   0.50x\u{1b}[0m\n"), "negative delta with ratio and colour reset")
-    expect(prj_ends_with(build_compare_row("Overall   ", 0.0d, 1.0d, true, true), "n/a   n/a\n"), "undefined ratio")
+    expect(prj_ends_with(faster, "-50.00 ms    -50.00%   +100.00%\u{1b}[0m\n"), "halving time doubles speed")
+    expect(prj_ends_with(build_compare_row("Overall   ", 0.0d, 1.0d, true, true), "n/a        n/a\n"), "zero CPU baseline")
+    expect_str(build_speedup(1.0d, 0.0d), "n/a", "zero GPU time")
     let wait_row = build_compare_row("Setup wait", 0.0d, 20.0d, true, false)
     expect(prj_ends_with(wait_row, "\u{1b}[0;31m     +20.00 ms\u{1b}[0m        n/a\n"), "zero base only colours the absolute wait in regular red")
-    let unchanged = build_compare_row("Index     ", 100.0d, 100.0d, true, false)
+    let unchanged = build_compare_row("Overall   ", 100.0d, 100.0d, true, true)
+    expect(prj_ends_with(unchanged, "0.00%      0.00%\n"), "equal times have zero speedup")
     expect(prj_find_char(unchanged, 27, 0) < 0, "equal measurements have no styling")
     expect_str(build_pad("+1234567.89%", 11), " +1234567.89%", "wide deltas stay separate")
     let cpu = build_times {}
@@ -225,7 +227,7 @@ fn test_verify_report() void {
     let gpu = build_times {}
     gpu.overall = 2.0d
     let log = build_compare_log(cpu, gpu)
-    expect(prj_ends_with(log, "delta_overall=-6.00ms delta_overall_pct=-75.00% gpu_over_cpu=0.25x"), "machine-readable verify deltas")
+    expect(prj_ends_with(log, "delta_overall=-6.00ms delta_overall_pct=-75.00% speedup_pct=+300.00%"), "machine-readable verify deltas")
     expect(prj_find_char(log, 10, 0) < 0, "compact comparison stays on the build record")
 }
 

@@ -188,14 +188,17 @@ remaining device startup wait separately. Use `NSC_TIMINGS=1` for individual
 frontend phases and device setup times.
 
 **Delta** is GPU time minus CPU time. **Delta %** divides that difference
-by CPU time. Increases appear in red and decreases in green. Changes
-below 10% use regular text. At 10% or more in either direction, the
-delta and any overall ratio appear in bold. **GPU/CPU**
-is the ratio of elapsed times, so 0.80x means the GPU pass took 20% less
-time. A zero baseline gives `n/a`. **Setup wait** measures only the part
-of device setup that the frontend could not hide. With `NSC_TIMINGS=1`,
-the same measurements appear as `cpu_*`, `gpu_*`, `delta_*`,
-`delta_*_pct` and `gpu_over_cpu` on the build record.
+by CPU time. A zero baseline gives `n/a`. Slower stages appear in red and
+faster stages in green. A time change of 10% or more in either direction
+makes the comparison figures bold. **Setup wait** measures only the part
+of device setup that the frontend could not hide.
+
+The **Overall** row shows **Speedup** as `(CPU time / GPU time - 1) × 100%`.
+For example, a build that takes 100 ms on the CPU and 80 ms on the GPU
+shows `-20.00%` under **Delta %** and `+25.00%` under **Speedup**.
+A negative speedup means the GPU was slower. If either time is zero,
+**Speedup** shows `n/a`. With `NSC_TIMINGS=1`, the build record includes
+`cpu_*`, `gpu_*`, `delta_*`, `delta_*_pct` and `speedup_pct`.
 
 ## Building without a host compiler
 

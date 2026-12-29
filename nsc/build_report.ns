@@ -156,16 +156,19 @@ fn build_delta_color(percent: f64) str {
     return ""
 }
 
+fn build_speedup(cpu: f64, gpu: f64) str {
+    if cpu <= 0.0d || gpu <= 0.0d { return "n/a" }
+    return build_signed((cpu / gpu - 1.0d) * 100.0d) + "%"
+}
+
 fn build_compare_row(label: str, cpu: f64, gpu: f64, color: bool, overall: bool) str {
     let delta = gpu - cpu
     let relative = "n/a"
-    let ratio = "n/a"
     let tint = ""
     let reset = ""
     if cpu > 0.0d {
         let percent = delta * 100.0d / cpu
         relative = build_signed(percent) + "%"
-        ratio = bbench_fmt2(gpu / cpu) + "x"
         if color && relative != "0.00%" { tint = build_delta_color(percent) }
         if tint.len > 0 { reset = "\u{1b}[0m" }
     }
@@ -176,12 +179,12 @@ fn build_compare_row(label: str, cpu: f64, gpu: f64, color: bool, overall: bool)
         change = BUILD_DELTA_RED + change + "\u{1b}[0m"
     }
     change = change + build_pad(relative, 11)
-    if overall { change = change + "   " + ratio }
+    if overall { change = change + build_pad(build_speedup(cpu, gpu), 11) }
     return "  " + label + left + tint + change + reset + "\n"
 }
 
 fn build_compare(cpu: build_times, gpu: build_times, color: bool, shaders: bool) str {
-    let text = "\n  Stage         CPU (base)           GPU         Delta    Delta %   GPU/CPU\n"
+    let text = "\n  Stage         CPU (base)           GPU         Delta    Delta %    Speedup\n"
     text = text + build_compare_row("Inputs    ", cpu.inputs, gpu.inputs, color, false)
     text = text + build_compare_row("Index     ", cpu.index, gpu.index, color, false)
     if gpu.setup_wait >= 0.005d {
@@ -200,15 +203,14 @@ fn build_compare_metrics(key: str, cpu: f64, gpu: f64) str {
 }
 
 fn build_compare_log(cpu: build_times, gpu: build_times) str {
-    let ratio = "n/a"
-    if cpu.overall > 0.0d { ratio = bbench_fmt2(gpu.overall / cpu.overall) + "x" }
     return build_compare_metrics("inputs", cpu.inputs, gpu.inputs) +
         build_compare_metrics("index", cpu.index, gpu.index) +
         build_compare_metrics("setup_wait", cpu.setup_wait, gpu.setup_wait) +
         build_compare_metrics("codegen", cpu.codegen, gpu.codegen) +
         build_compare_metrics("shaders", cpu.shaders, gpu.shaders) +
         build_compare_metrics("link", cpu.link, gpu.link) +
-        build_compare_metrics("overall", cpu.overall, gpu.overall) + " gpu_over_cpu=" + ratio
+        build_compare_metrics("overall", cpu.overall, gpu.overall) +
+        " speedup_pct=" + build_speedup(cpu.overall, gpu.overall)
 }
 
 fn build_verified_summary(report: build_report, cpu: build_times, gpu: build_times, compact: bool) void {

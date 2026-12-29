@@ -206,8 +206,8 @@ NS
         NS_GPU_SHADER_PERF=1 NS_SHADER_CACHE=0 NSC_TIMINGS=0 NS_COLOR=1 NO_COLOR=1 \
             run_host "$nsc" build --verify dialects.ns -o verified.nsc >verify.log 2>&1
         cmp cpu.nsc verified.nsc
-        grep -q 'CPU (base).*GPU .*Delta .*Delta % .*GPU/CPU' verify.log
-        grep -q '^  Overall .*x' verify.log
+        grep -q 'CPU (base).*GPU .*Delta .*Delta %  *Speedup' verify.log
+        grep -q '^  Overall .*% .*%' verify.log
         for kernel in ncpu_compile ncpu_index ncpu_lex shader_analyze shader_count_msl \
                       shader_emit_msl scan_local scan_chunks scan_add wgsl_emit; do
             grep -q "cs_$kernel cs_5_1 packed" verify.log

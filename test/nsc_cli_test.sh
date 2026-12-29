@@ -55,14 +55,14 @@ if grep -Fq "$esc" plain.log metrics.log timings.log; then exit 1; fi
 if [ "$(uname -s)" = Darwin ]; then
     NS_COLOR=1 "$nsc" build --verify scaffold -o checked.nsc >checked.log
     cmp plain.nsc checked.nsc
-    grep -q 'CPU (base).*GPU .*Delta .*Delta % .*GPU/CPU' checked.log
+    grep -q 'CPU (base).*GPU .*Delta .*Delta %  *Speedup' checked.log
     grep -Eq " ms${esc}\[[01];3[12]m +[+-]" checked.log
-    grep -q '^  Overall .* ms.* ms.* ms.*% .*x' checked.log
+    grep -q '^  Overall .* ms.* ms.* ms.*% .*%' checked.log
     NO_COLOR=1 NS_COLOR=1 "$nsc" build --verify scaffold -o checked.nsc >checked-plain.log
     if grep -Fq "$esc" checked-plain.log; then exit 1; fi
-    grep -q '^  Overall .*x$' checked-plain.log
+    grep -Eq '^  Overall .*% +([+-][0-9]+\.[0-9]{2}|0\.00)%$' checked-plain.log
     NSC_TIMINGS=1 "$nsc" build --verify scaffold -o checked.nsc >checked-metrics.log
-    grep -q '^nsc build (verify).*cpu_overall=.*gpu_overall=.*delta_overall_pct=.*gpu_over_cpu=.*x$' checked-metrics.log
+    grep -q '^nsc build (verify).*cpu_overall=.*gpu_overall=.*delta_overall_pct=[^ ]* speedup_pct=.*%$' checked-metrics.log
     if grep -q '^  Overall ' checked-metrics.log; then exit 1; fi
 fi
 
