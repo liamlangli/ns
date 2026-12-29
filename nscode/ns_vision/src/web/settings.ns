@@ -21,7 +21,7 @@ lit MENU_TAB_H: f32 = 32.0
 lit MENU_TAB_W: f32 = 100.0
 lit MENU_TAB_X: f32 = 232.0
 lit MENU_ABOUT_X_ACCOUNT = "@liam_langli"
-lit MENU_ABOUT_GITHUB = "github.com/liamlangli/ns"
+lit MENU_ABOUT_NS_URL = "https://liamlangli.com/ns/"
 
 fn menu_open() {
     g_menu = !g_menu
@@ -290,7 +290,7 @@ fn menu_button(v: ref view, hover: i32) bool {
         if g_menu_copied == 0 {
             view_set_clipboard(v, MENU_ABOUT_X_ACCOUNT)
         } else {
-            view_set_clipboard(v, MENU_ABOUT_GITHUB)
+            view_set_clipboard(v, MENU_ABOUT_NS_URL)
         }
         return true
     }
@@ -407,8 +407,8 @@ fn draw_about() {
     label("LANG LI", 36.0, 96.0, 22.0, panel_ink(1.0, 1.0))
     label("Personal Space  |  NS Vision Style", 36.0, 130.0, 15.0, panel_ink(0.63, 1.0))
     label("Built with Nano Script and WebGPU.", 36.0, 172.0, 16.0, panel_ink(0.847, 1.0))
-    label("Links and source:", 36.0, 194.0, 16.0, panel_ink(0.847, 1.0))
-    let names = split_lines("X\nGitHub")
+    label("Links", 36.0, 194.0, 16.0, panel_ink(0.847, 1.0))
+    let names = split_lines("X\nNS")
     for row in 0 to 2 {
         let y = 220.0 + row as f32 * 44.0
         let hot: f32 = 0.0
@@ -419,7 +419,7 @@ fn draw_about() {
         plate(132.0, y, 432.0, 38.0, 7.0, panel_ink(0.5, 0.25 + hot * 0.1))
         let value = MENU_ABOUT_X_ACCOUNT
         if row == 1 {
-            value = MENU_ABOUT_GITHUB
+            value = MENU_ABOUT_NS_URL
         }
         label(value, 146.0, y + 8.0, 16.0, panel_ink(0.907, 1.0))
         let hint = "Copy"

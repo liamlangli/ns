@@ -308,7 +308,7 @@ fn main() {
     assert panel_for_page_id(PAGE_ABOUT) == 0
     assert absf(g_panels[0].a - 0.5) < 0.01
 
-    // 4. Consolidated About clickable links (X + ns GitHub)
+    // 4. Consolidated About clickable links (X + NS website)
     assert page_link_at(PAGE_ABOUT, 290.0, 95.0) == 1
     assert page_link_at(PAGE_ABOUT, 220.0, 475.0) == 2
     assert page_link_at(PAGE_ABOUT, 20.0, 20.0) == 0

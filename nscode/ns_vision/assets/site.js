@@ -709,7 +709,7 @@ async function start() {
     const link = api.link_at_screen(sx, sy);
     clickStart = null;
     if (link === 1) window.open('https://x.com/liam_langli', '_blank', 'noopener,noreferrer');
-    if (link === 2) window.open('https://github.com/liamlangli/ns', '_blank', 'noopener,noreferrer');
+    if (link === 2) window.open(document.getElementById('ns-website').href, '_blank', 'noopener,noreferrer');
   });
 
   let firstFrame = false;

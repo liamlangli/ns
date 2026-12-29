@@ -87,7 +87,7 @@ fn pages_mark_all_dirty() {
 }
 
 // Local coordinates (lx, ly) inside About content area [0..width, 0..height].
-// Returns: 0 = none, 1 = X (@liam_langli), 2 = GitHub (github.com/liamlangli/ns).
+// Returns: 0 = none, 1 = X (@liam_langli), 2 = NS website.
 fn page_link_at(page_id: i32, lx: f32, ly: f32) i32 {
     if page_id != PAGE_ABOUT {
         return 0
@@ -158,7 +158,7 @@ fn bake_page_about(w: f32, h: f32, hovered_link: i32) {
     }
     plate(108.0, 459.0, 266.0, 32.0, 8.0, ns_green(ns_alpha))
     ring(108.0, 459.0, 266.0, 32.0, 8.0, ns_green(ns_alpha * 1.8), 1.0)
-    label("github.com/liamlangli/ns", 122.0, 467.0, 15.0, ns_green(ns_text))
+    label(MENU_ABOUT_NS_URL, 122.0, 467.0, 15.0, ns_green(ns_text))
 
     label("Nano Script: data-oriented language for native apps, graphics & WASM.", 44.0, 506.0, 15.5, panel_ink(0.86, 1.0))
     label("This 3D space renders directly through its WebGPU backend.", 44.0, 534.0, 15.5, panel_ink(0.80, 1.0))
