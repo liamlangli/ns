@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build and install every nscode project that has an ns.mod.
+# Build and install native nscode apps and launchers.
 #
 #   nscode_apps.sh build   NS BINDIR           build each app and copy it beside NS
 #   nscode_apps.sh install NS ROOT [APPDIR]   install binaries into ROOT/bin,
@@ -36,6 +36,23 @@ fi
 
 manifest_name() {
     sed -n 's/^name[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | head -n 1
+}
+
+# A browser bundle has no native executable to install. Named targets inherit
+# the project mode, and mixed projects such as Vision still ship a desktop app.
+skip_app() {
+    case " ${NS_SKIP_APPS:-} " in *" $1 "*) return 0 ;; esac
+    awk -F '"' '
+        BEGIN { section = 0 }
+        /^[[:space:]]*\[\[targets?\]\]/ { section = ++count; next }
+        /^[[:space:]]*\[/ { section = -1; next }
+        section >= 0 && /^[[:space:]]*(target|platform)[[:space:]]*=/ { mode[section] = $2 }
+        END {
+            if (!count) exit (mode[0] != "wasm")
+            for (i = 1; i <= count; i++)
+                if ((mode[i] ? mode[i] : mode[0]) != "wasm") exit 1
+        }
+    ' "$2"
 }
 
 # Replace $2 with a copy of $1, through a temporary name so a running copy is
@@ -155,7 +172,7 @@ for manifest in "$repo"/nscode/*/ns.mod; do
     [ -f "$manifest" ] || continue
     project=$(dirname "$manifest")
     dir=$(basename "$project")
-    case " ${NS_SKIP_APPS:-} " in *" $dir "*) continue ;; esac
+    if skip_app "$dir" "$manifest"; then continue; fi
     name=$(manifest_name "$manifest")
     [ -n "$name" ] || name=$dir
     if [ -f "$project/$name" ] && [ -x "$project/$name" ]; then
@@ -173,7 +190,7 @@ for manifest in "$repo"/nscode/*/ns.mod; do
     [ -f "$manifest" ] || continue
     project=$(dirname "$manifest")
     dir=$(basename "$project")
-    case " ${NS_SKIP_APPS:-} " in *" $dir "*) continue ;; esac
+    if skip_app "$dir" "$manifest"; then continue; fi
     name=$(manifest_name "$manifest")
     [ -n "$name" ] || name=$dir
     if [ -f "$project/$name" ] && [ -x "$project/$name" ]; then

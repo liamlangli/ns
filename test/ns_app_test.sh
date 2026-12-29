@@ -45,13 +45,37 @@ expected="argv=$tmp/work/sub --flag|argc=2|0=$tmp/work/sub|1=--flag|2=unset"
 # needs the caller's project, even if an enclosing app set a launch folder.
 mkdir -p "$tmp/build/scripts" "$tmp/build/nscode/ns_probe/bin" "$tmp/work/项目 1"
 cp "$root/scripts/nscode_apps.sh" "$tmp/build/scripts/"
-echo 'name = "ns_probe"' >"$tmp/build/nscode/ns_probe/ns.mod"
+# Skip browser-only manifests, but keep the desktop app in a mixed project.
+mkdir -p "$tmp/build/nscode/ns_web" "$tmp/build/nscode/ns_pages"
+printf '%s\n' 'name = "ns_web"' 'target = "wasm"' >"$tmp/build/nscode/ns_web/ns.mod"
+cat >"$tmp/build/nscode/ns_pages/ns.mod" <<'EOF'
+name = "ns_pages"
+target = "wasm"
+[[targets]]
+name = "home"
+[[targets]]
+name = "docs"
+target = "wasm"
+EOF
+cat >"$tmp/build/nscode/ns_probe/ns.mod" <<'EOF'
+name = "ns_probe"
+[[targets]]
+name = "native"
+target = "exec"
+[[targets]]
+name = "web"
+target = "wasm"
+EOF
 cat >"$tmp/build/nscode/ns_probe/bin/ns_probe" <<'EOF'
 #!/bin/sh
 printf '%s|%s|%s\n' "$NS_APP_LAUNCH_DIR" "$PWD" "$NS_ARG0"
 EOF
 chmod +x "$tmp/build/nscode/ns_probe/bin/ns_probe"
 NS_LINUX_SHARED_APP=1 NS_SKIP_APPS= sh "$tmp/build/scripts/nscode_apps.sh" install true "$tmp/sdk" >/dev/null
+for web in ns_web ns_pages; do
+    [ ! -e "$tmp/build/nscode/$web/bin" ] || fail "built web-only project $web"
+    [ ! -e "$tmp/sdk/share/nscode/$web" ] || fail "installed web-only project $web"
+done
 out=$(cd "$tmp/work/项目 1" && NS_APP_LAUNCH_DIR=stale "$sdk_ns" probe --profile | tail -n 1)
 expected="$tmp/work/项目 1|$tmp/sdk/share/nscode/ns_probe|--profile"
 [ "$out" = "$expected" ] || fail "packaged app launch directory: $out"

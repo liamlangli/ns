@@ -334,8 +334,8 @@ install-nsc: nsc
 .PHONY: apps install-apps
 # To leave a project under active development untouched, set NS_SKIP_APPS
 # to its directory name or a quoted space-separated list of names.
-# Every nscode project with an ns.mod is an app: `make` builds each one beside
-# bin/ns and `make install` installs it, so `ns <word>` (`ns lens`, `ns cook`)
+# Build native nscode apps beside bin/ns. Web-only projects ship separately.
+# `make install` installs the apps so `ns <word>` (`ns lens`, `ns cook`)
 # finds it as ns_<word> or <word> (scripts/nscode_apps.sh).
 apps: $(TARGET)$(NS_SUFFIX) std
 	$(Q)sh scripts/nscode_apps.sh build $(CURDIR)/$(TARGET)$(NS_SUFFIX) $(CURDIR)/$(NS_BINDIR)
