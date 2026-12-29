@@ -367,7 +367,8 @@ static void ns_help(ns_bool nsc) {
     printf("                    --cpu writes an ns_cpu image bin/<name>.nsc instead\n");
     printf("                    --target x86_64-linux-gnu cross-compiles a native build\n");
     printf("  cook [path]       cook an app's textures into --output <dir>\n");
-    printf("                    --platform <ios|macos|windows|linux|android|visionos>\n");
+    printf("                    --platform <ios|macos|windows|linux|android|visionos|wasm|wasm_mobile|web>\n");
+    printf("                    web builds matching bc/ and astc/ texture packs for WebGPU\n");
     printf("                    uses ns_cook beside ns (Xcode textureconverter for Apple ASTC)\n");
     printf("  clean [path]      remove bin/ and the profiles a build generates\n");
     printf("                    keeps bin/ns_lens, the open project's ns_lens state\n");
@@ -4138,7 +4139,7 @@ static i32 ns_cook_command(i32 argc, const char **argv) {
         else valid = false;
     }
     if (!valid || !platform || !output)
-        ns_exit(1, "cook", "usage: ns cook [path] --platform <ios|macos|windows|linux|android|visionos> --output <resources>\n");
+        ns_exit(1, "cook", "usage: ns cook [path] --platform <ios|macos|windows|linux|android|visionos|wasm|wasm_mobile|web> --output <resources>\n");
     return ns_cook_launch(root, platform, output);
 }
 

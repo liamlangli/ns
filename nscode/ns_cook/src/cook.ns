@@ -17,7 +17,8 @@ struct cook_rule {
     // WebGPU accepts only whole compressed blocks at mip 0.
     whole_blocks: bool,
     // Encode ASTC with Xcode's textureconverter instead of astcenc.
-    apple_encoder: bool
+    apple_encoder: bool,
+    package: cook_package
 }
 
 fn cook_fail(message: str) {
@@ -117,8 +118,8 @@ fn cook_apple_platform(platform: str) bool {
 
 fn cook_parse(text: str, platform: str) cook_rule {
     let default_format = "bc3"
-    if platform == "ios" || platform == "macos" { default_format = "astc_4x4" }
-    let rule = cook_rule { default_format, 0, false, "medium", [str](64), [str](64), [str](64), 1, 0, 2, false, platform == "wasm" || platform == "wasm_mobile", false }
+    if cook_apple_platform(platform) || platform == "wasm_mobile" || platform == "android" { default_format = "astc_4x4" }
+    let rule = cook_rule { default_format, 0, false, "medium", [str](64), [str](64), [str](64), 1, 0, 2, false, platform == "wasm" || platform == "wasm_mobile", false, cook_package_defaults() }
     rule.include[0] = "*"
     rule.assets[0] = "assets"
     rule.assets[1] = "src/assets"
@@ -157,6 +158,10 @@ fn cook_parse(text: str, platform: str) cook_rule {
             explicit_assets = true
         }
         if section == "" && key == "source" && !explicit_assets { rule.assets[1] = cook_string(value) + "/assets" }
+        if section == "[cook.package]" {
+            cook_package_option(ref rule.package, key, value)
+            continue
+        }
         if section != `[cook.{platform}]` { continue }
         if key == "format" { rule.format = cook_string(value) }
         if key == "max_size" {
@@ -299,8 +304,17 @@ fn cook_output_allowed(root: str, output: str, windows: bool) bool {
     return os_path_kind(cook_directory_prefix(root) + "bin") != 3
 }
 
+fn cook_extension(path: str, ext: str) bool {
+    if path.len < ext.len { return false }
+    for i in 0 to ext.len {
+        if cook_fold(path[path.len - ext.len + i]) != ext[i] { return false }
+    }
+    return true
+}
+
 fn cook_image(path: str) bool {
-    return cook_glob(path, "*.png") || cook_glob(path, "*.jpg") || cook_glob(path, "*.jpeg") || cook_glob(path, "*.webp") || cook_glob(path, "*.tga") || cook_glob(path, "*.bmp")
+    return cook_extension(path, ".png") || cook_extension(path, ".jpg") || cook_extension(path, ".jpeg") ||
+        cook_extension(path, ".webp") || cook_extension(path, ".tga") || cook_extension(path, ".bmp")
 }
 
 fn cook_u32(data: [u8], at: i32) i32 {
@@ -691,28 +705,18 @@ fn cook_astc_payload(rgba: [u8], width: i32, height: i32, rule: cook_rule, encod
     return payload
 }
 
-fn cook_one(prefix: str, output: str, asset_path: str, rule: cook_rule, cache_root: str, identity: str, encoder: str) {
-    let relative = cook_relative(asset_path, cook_drive(prefix))
-    if relative == "" { cook_fail(`unsafe asset path: {asset_path}`) }
+fn cook_one(prefix: str, target: cook_target, relative: str) {
     let source = prefix + relative
-    let destination = output + "/" + relative + ".nstex"
-    let original = output + "/" + relative
-    let walk = relative
-    loop cook_find(walk, 47) >= 0 {
-        let cut = cook_find(walk, 47)
-        let directory = output + "/" + substr(relative, 0, relative.len - walk.len + cut)
-        if os_path_kind(directory) == 3 { cook_fail("symlink in output path") }
-        walk = substr(walk, cut + 1, walk.len - cut - 1)
-    }
-    if !cook_image(relative) || !cook_matches(relative, rule.include, rule.include_count) || cook_matches(relative, rule.exclude, rule.exclude_count) {
-        os_remove_path(destination)
-        return
-    }
+    let destination = target.output + "/" + relative + ".nstex"
+    let rule = target.rule
+    let encoder = target.encoder
+    let identity = target.identity
+    let cache_root = target.cache_root
     let digest = os_file_hash(source)
     if digest == "" { cook_fail(`cannot hash: {source}`) }
     let key = os_text_hash(identity + digest)
     let cached = cache_root + "/" + key + ".nstex"
-    if os_file_size(cached) < 32 {
+    if !cook_valid_cache(cached, rule) {
         cook_reject_data_png(source, relative)
         let loaded = io_load_image(source)
         if loaded.width <= 0 || loaded.height <= 0 || loaded.width > 16384 || loaded.height > 16384 { cook_fail(`invalid image: {source}`) }
@@ -743,59 +747,29 @@ fn cook_one(prefix: str, output: str, asset_path: str, rule: cook_rule, cache_ro
     let parent = cook_parent(destination)
     if parent != "" { os_make_dirs(parent) }
     if os_copy_file(cached, destination) == 0 { cook_fail(`cannot write {destination}`) }
-    os_remove_path(original)
 }
 
-fn cook_run(project: str, platform_name: str, destination: str) {
-    let platform = cook_platform_name(platform_name)
-    if platform != "ios" && platform != "macos" && platform != "windows" && platform != "linux" && platform != "android" && platform != "visionos" && platform != "wasm" && platform != "wasm_mobile" {
-        cook_fail(`unknown cook platform: {platform_name}`)
-    }
-    let windows = os_platform() == OS_PLATFORM_WINDOWS
-    let drive = ""
-    if windows { drive = substr(os_cwd(), 0, 2) }
-    let root = cook_absolute(project, drive)
-    let output = cook_absolute(destination, drive)
-    if root == "" || output == "" {
-        cook_fail("root and output must be absolute paths without parent traversal")
-    }
-    if !cook_output_allowed(root, output, windows) {
-        cook_fail("output must be a separate generated resource directory")
-    }
-    if os_path_kind(output) == 3 { cook_fail("output must not be a symlink") }
-    let prefix = cook_directory_prefix(root)
-    let manifest = os_read_file(prefix + "ns.mod")
-    if manifest == "" { cook_fail("cannot read ns.mod") }
+fn cook_target_for(prefix: str, manifest: str, platform: str, output: str) cook_target {
     let rule = cook_parse(manifest, platform)
-    if !rule.enabled { return }
+    if !rule.enabled {
+        if rule.package.strict {
+            cook_fail(`missing [cook.{platform}]`)
+        }
+        return cook_target { rule, output, "", "", "" }
+    }
     let cache_root = prefix + "bin/.ns-cook/" + platform
     if os_make_dirs(cache_root) == 0 { cook_fail("cannot create cache") }
     let encoder = os_env("NS_ASTCENC")
     if encoder == "" { encoder = os_env("NS_COOK_ASTCENC") }
     let converter = os_env("NS_TEXTURECONVERTER")
-    if converter != "" && cook_apple_platform(platform) && (rule.format == "astc_4x4" || rule.format == "astc_6x6") {
+    let use_converter = cook_apple_platform(platform) || (platform == "wasm_mobile" && encoder == "")
+    if converter != "" && use_converter && (rule.format == "astc_4x4" || rule.format == "astc_6x6") {
         encoder = converter
         rule.apple_encoder = true
     }
     let tool = os_env("NS_COOK_ROOT")
     let identity = manifest + os_file_hash(tool + "/src/cook.ns") + os_file_hash(tool + "/src/main.ns")
+    identity = identity + os_file_hash(tool + "/src/package.ns")
     if encoder != "" { identity = identity + os_file_hash(encoder) }
-    for asset_index in 0 to rule.asset_count {
-        let raw = rule.assets[asset_index]
-        let asset = cook_relative(raw, windows)
-        if asset == "" { cook_fail(`unsafe asset root: {raw}`) }
-        let path = prefix + asset
-        let count = os_dir_scan(path)
-        if count < 0 {
-            if os_file_size(path) < 0 { continue }
-            cook_one(prefix, output, asset, rule, cache_root, identity, encoder)
-        } else {
-            for i in 0 to count {
-                if os_entry_is_dir(i) != 0 { continue }
-                let full = os_entry_path(i)
-                if !cook_prefix(full, prefix) { cook_fail("asset scan escaped project") }
-                cook_one(prefix, output, substr(full, prefix.len, full.len - prefix.len), rule, cache_root, identity, encoder)
-            }
-        }
-    }
+    return cook_target { rule, output, cache_root, identity, encoder }
 }

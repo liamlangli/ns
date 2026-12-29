@@ -22,6 +22,25 @@ fn test_rule() {
     assert cook_glob("", "*")
 }
 
+fn test_package() {
+    let text = "[cook.package]\nstrict = true\nsource_only = [\"raw/*\"]\nallow_raw = [\"maps/grid.PNG\"]\n[cook.wasm]\n[cook.wasm_mobile]\n"
+    let desktop = cook_parse(text, "wasm")
+    let mobile = cook_parse(text, "wasm_mobile")
+    assert desktop.package.strict && mobile.package.strict
+    assert desktop.format == "bc3" && mobile.format == "astc_4x4"
+    assert desktop.whole_blocks && mobile.whole_blocks
+    assert cook_action(desktop, "maps/grid.PNG") == COOK_KEEP
+    assert cook_action(mobile, "raw/trees.jpg") == COOK_SOURCE
+    assert cook_action(mobile, "packed/trees.png") == COOK_ENCODE
+    assert cook_image("data/Brick.JpEg") && cook_image("data/b.PNG")
+    assert !cook_image("data/Brick.JPEG.nstex")
+    assert !cook_image("raw/manifest.json")
+    let legacy = cook_parse("[cook.linux]\nexclude = [\"data/*\"]\n", "linux")
+    assert !legacy.package.strict && cook_action(legacy, "data/h.png") == COOK_KEEP
+    assert cook_parse("[cook.visionos]\n", "visionos").format == "astc_4x4"
+    assert cook_parse("[cook.android]\n", "android").format == "astc_4x4"
+}
+
 fn test_paths() {
     assert cook_relative("res/icon.png", false) == "res/icon.png"
     assert cook_relative("../src/file", false) == ""
@@ -96,6 +115,7 @@ fn test_ktx(srgb: bool) {
 
 fn main() {
     test_rule()
+    test_package()
     test_paths()
     test_ktx(false)
     test_ktx(true)

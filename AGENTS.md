@@ -56,6 +56,19 @@
 - Run `ns lint` on changed Nanoscript sources. Use `ns lint_fix` for
   mechanical fixes.
 
+## Release textures
+
+- Prefer GPU block compression for packaged textures. Keep PNG, JPG, JPEG
+  and atlas source planes in the authoring tree. Use `[cook.package]` for
+  build-only inputs and explicit exceptions such as CPU-read or bit-exact
+  data. Validate outputs before stripping staged copies. Preserve source
+  assets and the development loading path.
+- Select a format the target supports, typically ASTC on mobile and Apple
+  silicon or BC on desktop. For WebGPU targeting both, build matching BC
+  and ASTC variants and load one by adapter capabilities. Verify lazy loads
+  and the fallback on devices without either feature. See
+  [texture cooking](doc/texture_cook.md).
+
 ## UI style
 
 - For GUI work, read the guide matching the application. Use

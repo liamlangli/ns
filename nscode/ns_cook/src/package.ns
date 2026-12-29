@@ -1,0 +1,224 @@
+use std
+use os
+
+// The package policy is shared by all platform rules. Ignore non-image files:
+// an atlas input may disappear from the bundle, never a data file next to it.
+struct cook_package {
+    strict: bool,
+    source_only: [str],
+    source_count: i32,
+    allow_raw: [str],
+    raw_count: i32
+}
+
+struct cook_target {
+    rule: cook_rule,
+    output: str,
+    cache_root: str,
+    identity: str,
+    encoder: str
+}
+
+lit COOK_KEEP = 0
+lit COOK_ENCODE = 1
+lit COOK_SOURCE = 2
+
+struct cook_entry {
+    path: str,
+    action: i32
+}
+
+struct cook_batch {
+    entries: [cook_entry],
+    count: i32
+}
+
+fn cook_package_defaults() cook_package {
+    return cook_package { false, [str](64), 0, [str](64), 0 }
+}
+
+fn cook_package_option(policy: ref cook_package, key: str, value: str) {
+    if key == "strict" {
+        if value != "true" && value != "false" { cook_fail("cook.package.strict must be boolean") }
+        policy.strict = value == "true"
+    } else if key == "source_only" {
+        policy.source_count = cook_strings(value, policy.source_only)
+    } else if key == "allow_raw" {
+        policy.raw_count = cook_strings(value, policy.allow_raw)
+    } else {
+        cook_fail("unknown cook.package option: " + key)
+    }
+}
+
+fn cook_action(rule: cook_rule, path: str) i32 {
+    let policy = rule.package
+    let input = cook_matches(path, policy.source_only, policy.source_count)
+    let keep = cook_matches(path, policy.allow_raw, policy.raw_count)
+    if input && keep { cook_fail("conflicting source_only and allow_raw: " + path) }
+    if input { return COOK_SOURCE }
+    if keep { return COOK_KEEP }
+    if cook_matches(path, rule.include, rule.include_count) && !cook_matches(path, rule.exclude, rule.exclude_count) {
+        return COOK_ENCODE
+    }
+    if policy.strict { cook_fail("image has no package rule: " + path) }
+    return COOK_KEEP
+}
+
+fn cook_guard_path(output: str, path: str) {
+    for i in 0 to path.len {
+        if path[i] == 47 && os_path_kind(output + "/" + substr(path, 0, i)) == 3 {
+            cook_fail("symlink in output path: " + path)
+        }
+    }
+    let destination = output + "/" + path
+    if os_path_kind(destination) == 3 || os_path_kind(destination + ".nstex") == 3 {
+        cook_fail("symlink in output path: " + path)
+    }
+}
+
+// Scan once. The second Web variant must cover the very same logical images,
+// even when the two platforms have different dimensions or block sizes.
+fn cook_collect(prefix: str, output: str, raw: str, targets: [cook_target]) cook_batch {
+    let windows = cook_drive(prefix)
+    let asset = cook_relative(raw, windows)
+    if asset == "" { cook_fail("unsafe asset root: " + raw) }
+    let source = prefix + asset
+    let count = os_dir_scan(source)
+    let single = count < 0
+    if single {
+        count = 0
+        if os_file_size(source) >= 0 { count = 1 }
+    }
+    let batch = cook_batch { [cook_entry](count), 0 }
+    for i in 0 to count {
+        let relative = asset
+        if !single {
+            if os_entry_is_dir(i) != 0 { continue }
+            let full = os_entry_path(i)
+            if !cook_prefix(full, prefix) { cook_fail("asset scan escaped project") }
+            relative = cook_relative(substr(full, prefix.len, full.len - prefix.len), windows)
+        }
+        if relative == "" { cook_fail("unsafe asset path") }
+        if !cook_image(relative) { continue }
+        let action = cook_action(targets[0].rule, relative)
+        cook_guard_path(output, relative)
+        if targets.len == 2 {
+            if action != cook_action(targets[1].rule, relative) { cook_fail("web texture sets differ: " + relative) }
+            for t in 0 to targets.len { cook_guard_path(targets[t].output, relative) }
+        }
+        batch.entries[batch.count] = cook_entry { relative, action }
+        batch.count += 1
+    }
+    return batch
+}
+
+// A stale or truncated cache hit must not cause us to discard a working image.
+fn cook_valid_cache(path: str, rule: cook_rule) bool {
+    let n = os_file_size(path)
+    if n < 32 { return false }
+    let header = [u8](32)
+    if os_read_file_bytes(path, header, 32) != 32 { return false }
+    if cook_u32(header, 0) != 0x5854534e || cook_u32(header, 4) != 1 || cook_u32(header, 8) != cook_format_id(rule) { return false }
+    let w = cook_u32(header, 20)
+    let h = cook_u32(header, 24)
+    if w <= 0 || h <= 0 || w > 16384 || h > 16384 { return false }
+    let width = cook_whole_blocks(cook_fit(w, h, rule.max_size), rule)
+    let height = cook_whole_blocks(cook_fit_h(w, h, rule.max_size), rule)
+    if cook_u32(header, 12) != width || cook_u32(header, 16) != height { return false }
+    let block = cook_block(rule)
+    let bytes = 16
+    if rule.format == "bc1" { bytes = 8 }
+    let expected = ((width + block - 1) / block) * ((height + block - 1) / block) * bytes
+    return cook_u32(header, 28) == expected && n == (32 + expected) as i64
+}
+
+fn cook_remove_copy(path: str) {
+    let kind = os_path_kind(path)
+    if kind == 0 { return }
+    if kind != 1 || os_remove_path(path) == 0 { cook_fail("cannot remove staged file: " + path) }
+}
+
+fn cook_finish(output: str, targets: [cook_target], entry: cook_entry) {
+    let original = output + "/" + entry.path
+    if entry.action != COOK_ENCODE {
+        for i in 0 to targets.len { cook_remove_copy(targets[i].output + "/" + entry.path + ".nstex") }
+    }
+    if targets.len == 2 { cook_remove_copy(original + ".nstex") }
+    if entry.action != COOK_KEEP { cook_remove_copy(original) }
+}
+
+fn cook_targets(prefix: str, manifest: str, platform: str, output: str) [cook_target] {
+    if platform != "web" {
+        return [cook_target_for(prefix, manifest, platform, output)]
+    }
+    let bc = cook_target_for(prefix, manifest, "wasm", output + "/bc")
+    let astc = cook_target_for(prefix, manifest, "wasm_mobile", output + "/astc")
+    if !bc.rule.enabled || !astc.rule.enabled { cook_fail("web needs [cook.wasm] and [cook.wasm_mobile]") }
+    if os_path_kind(bc.output) == 3 || os_path_kind(astc.output) == 3 { cook_fail("web variant must not be a symlink") }
+    return [bc, astc]
+}
+
+// Strict builds treat every include pattern as part of the release contract.
+// Catch missing atlas outputs before dropping their source planes.
+fn cook_check_includes(rule: cook_rule, batches: [cook_batch]) {
+    if !rule.package.strict { return }
+    let hit = [bool](rule.include_count)
+    for i in 0 to batches.len {
+        let batch = batches[i]
+        for j in 0 to batch.count {
+            let entry = batch.entries[j]
+            if entry.action != COOK_ENCODE { continue }
+            for k in 0 to rule.include_count {
+                if cook_glob(entry.path, rule.include[k]) { hit[k] = true }
+            }
+        }
+    }
+    for k in 0 to rule.include_count {
+        if !hit[k] { cook_fail("no texture matched required include: " + rule.include[k]) }
+    }
+}
+
+fn cook_run(project: str, platform_name: str, destination: str) {
+    let platform = cook_platform_name(platform_name)
+    if !cook_apple_platform(platform) && platform != "windows" && platform != "linux" && platform != "android" &&
+        platform != "wasm" && platform != "wasm_mobile" && platform != "web" {
+        cook_fail("unknown cook platform: " + platform_name)
+    }
+    let windows = os_platform() == OS_PLATFORM_WINDOWS
+    let drive = ""
+    if windows { drive = substr(os_cwd(), 0, 2) }
+    let root = cook_absolute(project, drive)
+    let output = cook_absolute(destination, drive)
+    if root == "" || output == "" {
+        cook_fail("root and output must be absolute paths without parent traversal")
+    }
+    if !cook_output_allowed(root, output, windows) {
+        cook_fail("output must be a separate generated resource directory")
+    }
+    if os_path_kind(output) == 3 { cook_fail("output must not be a symlink") }
+    let prefix = cook_directory_prefix(root)
+    let manifest = os_read_file(prefix + "ns.mod")
+    if manifest == "" { cook_fail("cannot read ns.mod") }
+    let targets = cook_targets(prefix, manifest, platform, output)
+    let rule = targets[0].rule
+    if !rule.enabled { return }
+    let batches = [cook_batch](rule.asset_count)
+    for i in 0 to rule.asset_count {
+        batches[i] = cook_collect(prefix, output, rule.assets[i], targets)
+    }
+    for t in 0 to targets.len { cook_check_includes(targets[t].rule, batches) }
+    for t in 0 to targets.len {
+        for i in 0 to batches.len {
+            let batch = batches[i]
+            for j in 0 to batch.count {
+                let entry = batch.entries[j]
+                if entry.action == COOK_ENCODE { cook_one(prefix, targets[t], entry.path) }
+            }
+        }
+    }
+    // Defer removal of staged originals until every required encoder succeeds.
+    for i in 0 to batches.len {
+        let batch = batches[i]
+        for j in 0 to batch.count { cook_finish(output, targets, batch.entries[j]) }
+    }
+}
