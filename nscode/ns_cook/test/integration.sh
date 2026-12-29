@@ -79,4 +79,95 @@ if "$launcher" "$temporary" ios "$temporary/bin/linked-output" > "$temporary/sym
 fi
 test ! -e "$temporary/res/tex/icon's name.png.nstex"
 cmp "$root/nscode/ns_vision/assets/ns_vision.png" "$temporary/res/tex/icon's name.png"
-echo 'native texture cooking: all assertions passed'
+# One source atlas, one uploadable picture, one exact CPU data image.
+# The two Web packs can have different resolutions but must cover the same set.
+cp "$temporary/res/tex/skip.png" "$temporary/res/input.PNG"
+printf metadata > "$temporary/res/manifest.json"
+cat > "$temporary/ns.mod" <<'EOF'
+assets = ["res"]
+[cook.package]
+strict = true
+source_only = ["res/input.PNG"]
+allow_raw = ["res/tex/skip.png"]
+[cook.wasm]
+max_size = 32
+[cook.wasm_mobile]
+max_size = 16
+[cook.macos]
+max_size = 32
+EOF
+out="$temporary/bin/web"
+mkdir -p "$out"
+cp -R "$temporary/res" "$out/"
+original="res/tex/icon's name.png"
+cp "$out/$original" "$out/$original.nstex"
+# A failure in the second encoder must leave the whole staged input set intact.
+if NS_ASTCENC=/missing/astcenc "$launcher" "$temporary" web "$out" > "$temporary/encoder.log" 2>&1; then
+    echo 'missing ASTC encoder unexpectedly accepted' >&2
+    exit 1
+fi
+cmp "$temporary/$original" "$out/$original"
+cmp "$temporary/res/input.PNG" "$out/res/input.PNG"
+"$NS_EXECUTABLE" cook "$temporary" --platform web --output "$out"
+test "$(od -An -tu4 -j8 -N4 "$out/bc/$original.nstex" | tr -d ' ')" = 47
+test "$(od -An -tu4 -j8 -N4 "$out/astc/$original.nstex" | tr -d ' ')" = 68
+test "$(od -An -tu4 -j12 -N4 "$out/astc/$original.nstex" | tr -d ' ')" = 16
+test ! -e "$out/res/input.PNG"
+test ! -e "$out/$original"
+test ! -e "$out/$original.nstex"
+test ! -e "$out/bc/res/input.PNG.nstex"
+test ! -e "$out/astc/res/tex/skip.png.nstex"
+cmp "$temporary/res/tex/skip.png" "$out/res/tex/skip.png"
+cmp "$temporary/res/manifest.json" "$out/res/manifest.json"
+cmp "$temporary/res/input.PNG" "$temporary/$original"
+# A cache file with a valid-looking header but no payload must be regenerated.
+for cached in "$temporary"/bin/.ns-cook/wasm/*.nstex; do
+    head -c 32 "$cached" > "$temporary/header"
+    cp "$temporary/header" "$cached"
+done
+"$launcher" "$temporary" wasm "$temporary/bin/repaired"
+cmp "$out/bc/$original.nstex" "$temporary/bin/repaired/$original.nstex"
+mac="$temporary/bin/strict"
+mkdir -p "$mac"
+cp -R "$temporary/res" "$mac/"
+"$launcher" "$temporary" macos "$mac"
+test ! -e "$mac/$original"
+test ! -e "$mac/res/input.PNG"
+test -s "$mac/$original.nstex"
+test -s "$mac/res/tex/skip.png"
+# The Web target must refuse variant symlinks and asymmetric selections.
+mkdir "$temporary/bin/unsafe"
+ln -s "$temporary" "$temporary/bin/unsafe/astc"
+if "$launcher" "$temporary" web "$temporary/bin/unsafe" > "$temporary/variant.log" 2>&1; then exit 1; fi
+grep -q 'symlink' "$temporary/variant.log"
+cat > "$temporary/ns.mod" <<'EOF'
+assets = ["res"]
+[cook.wasm]
+[cook.wasm_mobile]
+exclude = ["res/tex/skip.png"]
+EOF
+if "$launcher" "$temporary" web "$out" > "$temporary/different.log" 2>&1; then exit 1; fi
+grep -q 'web texture sets differ' "$temporary/different.log"
+cat > "$temporary/ns.mod" <<'EOF'
+assets = ["res"]
+[cook.package]
+strict = true
+[cook.macos]
+include = ["res/tex/*"]
+EOF
+if "$launcher" "$temporary" macos "$mac" > "$temporary/strict.log" 2>&1; then exit 1; fi
+grep -q 'image has no package rule: res/input.PNG' "$temporary/strict.log"
+cat > "$temporary/ns.mod" <<'EOF'
+assets = ["res"]
+[cook.package]
+strict = true
+source_only = ["res/input.PNG"]
+[cook.macos]
+include = ["res/tex/*", "res/packed/*"]
+EOF
+cp "$temporary/res/input.PNG" "$mac/res/input.PNG"
+if "$launcher" "$temporary" macos "$mac" > "$temporary/missing.log" 2>&1; then exit 1; fi
+grep -q 'no texture matched required include' "$temporary/missing.log"
+cmp "$temporary/res/input.PNG" "$mac/res/input.PNG"
+cmp "$temporary/res/input.PNG" "$temporary/$original"
+echo 'native and dual Web texture cooking: all assertions passed'

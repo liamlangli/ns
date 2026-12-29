@@ -23,8 +23,9 @@ max_size = 0
 Platforms: `ios`, `macos`, `windows`, `linux`, `android`, `visionos`, `wasm`,
 `wasm_mobile`.
 Formats: `astc_4x4`, `astc_6x6`, `bc1`, `bc3`. Omitted `format` defaults to
-`astc_4x4` for `ios` and `macos`, and `bc3` elsewhere. ASTC platforms are Apple,
-Android, and `wasm_mobile`; BC formats are intended for desktop GPUs and `wasm`.
+`astc_4x4` for Apple platforms, `android` and `wasm_mobile`. The other targets
+default to `bc3`. Use BC for desktop GPUs with BC support and ASTC on
+compatible mobile devices and Apple silicon.
 For `wasm` and `wasm_mobile`, `whole_blocks` is enabled automatically so
 cooked dimensions round down to whole block multiples as required by WebGPU
 mip 0. macOS ASTC requires Apple silicon; use BC3 for Intel Mac targets. These
@@ -46,6 +47,60 @@ normal maps requiring special encoding, CPU-read images and font atlases.
 16-bit grayscale data images are rejected. Embedded GLB pictures are not
 rewritten. Font loaders and `io_load_image` still require original image files.
 
+## Release policy
+
+Prefer a single GPU-ready representation per native target. Keep authoring PNG,
+JPG, JPEG and WebP files in the source tree. Generate any atlases before cooking.
+The optional shared policy distinguishes inputs consumed offline from images
+that still need exact bytes at runtime.
+
+```toml
+assets = ["assets"]
+[cook.package]
+strict = true
+source_only = ["assets/planes/*.png"]
+allow_raw = ["assets/data/bitfield.png"]
+
+[cook.macos]
+include = ["assets/packed/rooms.png", "assets/characters/*"]
+
+[cook.wasm]
+include = ["assets/packed/rooms.png", "assets/characters/*"]
+
+[cook.wasm_mobile]
+max_size = 0
+include = ["assets/packed/rooms.png", "assets/characters/*"]
+```
+
+- `source_only` removes copied atlas inputs after a successful cook.
+  `allow_raw` retains CPU-read or bit-exact images. Both override the platform
+  filters. A match in both lists is an error. The policy applies only to image
+  files, including mixed-case extensions, and leaves adjacent manifests intact.
+- With `strict = true`, a missing platform table, an unclassified image or an
+  include pattern with no selected texture fails packaging. Use literal include
+  paths for mandatory outputs. A single glob only requires one match.
+- Without strict mode, unselected images retain the legacy source path. Missing
+  platform rules leave the staging directory unchanged. Start each release
+  from a fresh staging directory to avoid shipping files from an older build.
+
+### Multi-device WebGPU releases
+
+For a Web app with a compressed texture loader, first copy its assets into a
+separate staging directory. Then run `ns cook . --platform web --output bin/site`.
+The command requires both `[cook.wasm]` (BC) and `[cook.wasm_mobile]` (ASTC).
+It checks that both select the same logical images, writes
+`bc/assets/packed/rooms.png.nstex` and `astc/assets/packed/rooms.png.nstex`
+in this example, and removes source copies only after both encoders succeed.
+It leaves shared data, manifests and explicit exceptions at their original
+paths. Use matching `max_size` values when sharing one dimension table.
+
+At startup, select one available feature from the WebGPU adapter, request
+it on the device, and use that directory for startup and lazy textures.
+Handle adapters without either feature explicitly, for example by decoding
+BC3 to RGBA8 at upload. The cooker supplies files. The web shell owns feature
+negotiation, uploads, and any fallback. Plain Wasm builds keep their development
+path so apps that use image decoding continue to work.
+
 ## Build dependencies
 
 All platforms use the Nanoscript cooker
@@ -61,8 +116,9 @@ On macOS, ASTC for `ios`, `macos`, and `visionos` uses Xcode's bundled
 overridden with `NS_TEXTURECONVERTER`) and does not require Python, Pillow, or
 astcenc.
 
-ASTC on other platforms (or when `textureconverter` is unavailable) requires
-Arm's [astcenc](https://github.com/ARM-software/astc-encoder). Build a pinned
+For `wasm_mobile`, a configured `astcenc` takes precedence. On macOS,
+`textureconverter` also works when `astcenc` is absent. Other targets without
+an applicable converter require Arm's [astcenc](https://github.com/ARM-software/astc-encoder). Build a pinned
 copy with `sh scripts/bootstrap_astcenc.sh`; it writes `bin/astcenc`, which
 `make install` also installs. Alternatively put `astcenc` on PATH or set
 `NS_ASTCENC` to its executable. BC1 and BC3 encode in `ns_cook` itself.
@@ -109,9 +165,9 @@ refused when the texture is created, so `gpu_texture_load_cooked` returns 0.
 `test/gpu_compressed_test.ns` checks every format texel by texel on the
 local GPU.
 
-Raw `ns run` and Wasm packaging retain originals. Browser
-`gpu_texture_load_cooked` returns 0 so the same development fallback works.
-A platform without a matching table keeps originals.
+Interpreted development runs read the source tree. Native app runs use the
+same staging rules as native builds. The manual Web workflow above requires
+a compatible shell and leaves the development assets untouched.
 
 To cook an already copied resource directory manually:
 

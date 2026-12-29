@@ -10,6 +10,7 @@ make                         # bin/ns_cook, alongside bin/ns
 make install                 # install launcher and .ns sources into the SDK
 bin/ns_cook /absolute/project ios /absolute/project/bin/resources
 bin/ns_cook /absolute/project windows /absolute/project/bin/win-resources
+ns cook . --platform web --output bin/site
 ```
 
 `make` and `make install` include the tool. Installed sources live in
@@ -38,12 +39,21 @@ source directories; output symlink directories are rejected. Cached results
 live in the input project's `bin/.ns-cook/`, keyed by source content, manifest,
 tool sources and encoder identity.
 
+For release builds use the [shared package policy](../../doc/texture_cook.md#release-policy)
+in `[cook.package]`. List offline atlas planes in `source_only` and exact
+runtime data images in `allow_raw`. Enable `strict = true` to reject unmapped
+images, missing platform rules and unmatched include patterns. The `web`
+command uses the `wasm` and `wasm_mobile` rules together, verifies a matching
+texture set and produces `bc/` and `astc/` subdirectories. It defers removing
+copied inputs until both succeed. Configure the WebGPU loader to select one
+variant according to device features.
+
 Supported platforms: `ios`, `macos`, `windows`, `linux`, `android`, `visionos`,
 `wasm`, `wasm_mobile` (plus Apple SDK aliases `iphoneos`, `iphonesimulator`,
 `macosx`, `darwin`, `xros`, `xrsimulator`).
 Supported formats: `astc_4x4`, `astc_6x6`, `bc1`, `bc3`, optionally
 `srgb = true` (BC1 sRGB is unsupported). Omitted `format` defaults to `astc_4x4`
-for `ios` and `macos`, and `bc3` elsewhere.
+for Apple platforms, `android` and `wasm_mobile`, and `bc3` elsewhere.
 The other rule keys are `max_size`, `include`, `exclude` and `quality`.
 `max_size` defaults to 512 for `ios`, `android`, `visionos` and `wasm_mobile`,
 and 0 (unlimited) elsewhere. Alpha stays straight and original atlas
@@ -52,8 +62,8 @@ dimensions are preserved in the NSTX header.
 BC1 and BC3 are encoded inside `ns_cook`. For ASTC on Apple platforms (`ios`,
 `macos`, `visionos`), `ns_cook` uses Xcode's `textureconverter` (discovered via
 `xcrun --find textureconverter`, or overridden with `NS_TEXTURECONVERTER`) and
-validates its single-mip KTX1 output. Elsewhere (or when `textureconverter` is
-unavailable), ASTC uses `astcenc` (from `NS_ASTCENC`, `NS_COOK_ASTCENC`, beside
+validates its single-mip KTX1 output. For `wasm_mobile`, Xcode can also be used
+when `astcenc` is unavailable. Other ASTC targets use `astcenc` (from `NS_ASTCENC`, `NS_COOK_ASTCENC`, beside
 `ns_cook`, or on `PATH`; build one with `sh scripts/bootstrap_astcenc.sh`).
 
 The manifest reader supports one-line quoted string values and arrays with
