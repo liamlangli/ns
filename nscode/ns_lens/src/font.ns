@@ -20,6 +20,10 @@ fn lens_font_init(r: ref ui_renderer) {
 
 fn lens_font_request(r: ref ui_renderer) {
     if g_lens_font_loading || !ui_font_job_needed(r) { return }
+    let pending = lens_font_start(r)
+}
+
+fn lens_font_start(r: ref ui_renderer) task {
     let job = ui_font_job_next(r)
     let lock = os_lock_create()
     let state = [i32](1)
@@ -42,6 +46,7 @@ fn lens_font_request(r: ref ui_renderer) {
             os_lock_destroy(lock)
         }
     }
+    return pending
 }
 
 fn lens_font_collect(r: ref ui_renderer) {

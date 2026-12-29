@@ -14,8 +14,6 @@ struct lens_source_block {
     next: i32
 }
 let g_lens_blocks = [lens_source_block](65536)
-let g_lens_block_mini_first = [i32](65536)
-let g_lens_block_mini_count = [i32](65536)
 let g_lens_block_count: i32 = 0
 let g_lens_block_first = [i32](4096)
 let g_lens_block_last = [i32](4096)
@@ -136,12 +134,8 @@ fn lens_draw_streamed_code(r: ref ui_renderer, index: i32, x: f64, y: f64, zoom:
                     break
                 }
             }
-            let drew = false
             if slot >= 0 {
-                drew = lens_draw_code_batch(r, slot, index, x, y, zoom * fit, squash, view)
-            }
-            if drew == false {
-                ui_rect_batch_draw_range(r, g_lens_mini_batch[index], g_lens_block_mini_first[id], g_lens_block_mini_count[id], x, y, zoom * fit, zoom * fit * squash)
+                let drew = lens_draw_code_batch(r, slot, index, x, y, zoom * fit, squash, view)
             }
             if slot < 0 && allow_read && lens_io_foreground_busy() == false {
                 lens_io_start(index, block.offset, block.bytes, 0)

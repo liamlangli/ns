@@ -78,7 +78,7 @@ fn lens_profile_scan_done(action: i32, count: i32, start: f64) {
 
 fn lens_profile_map(started: f64, progress: ref lens_map_progress) {
     g_lens_profile_cost.map = (os_time() - started) * 1000.0
-    g_lens_profile_cost.visible = progress.bars_total
+    g_lens_profile_cost.visible = progress.bars_total + progress.simplified
     g_lens_profile_cost.simplified = progress.simplified
     g_lens_profile_cost.pending = progress.bars_total - progress.bars_ready
     g_lens_profile_cost.glyphs = progress.code_ready

@@ -16,8 +16,6 @@ fn fill_overview() {
     g_lens_center_x = 0.0
     g_lens_center_y = 0.0
     lens_plane_setup(1024.0, 0.0, 768.0)
-    let sketch = lens_sketch("use std\n\nfn code() {\n    return 1\n}\n", 12)
-    assert (sketch & 15) == 8
     for i in 0 to g_workspace_count {
         g_lens_x[i] = -512.0 + ((i % 64) as f64) * 16.0
         g_lens_y[i] = -384.0 + ((i / 64) as f64) * 12.0
@@ -28,7 +26,6 @@ fn fill_overview() {
         g_lens_source_columns[i] = 60
         g_lens_leaf_fit[i] = 1.0
         g_lens_files[i] = 1
-        g_workspace_index.sketch[i] = sketch
     }
 }
 
@@ -38,19 +35,25 @@ fn check_overview(r: ref ui_renderer, v: ref view) {
     let progress = lens_map_progress { 0, LENS_CACHE_SLOTS, -1, 0, 0, 0, 0, 0 }
     ui_begin_frame(r)
     lens_draw_map(r, v, area, progress)
-    assert progress.bars_total == 4096 && progress.bars_ready == 4096
+    // A cold cache has no code to show. No leaf may claim placeholder detail.
+    assert progress.bars_total == 4096 && progress.bars_ready == 0
+    assert g_lens_on_screen[0] == LENS_LEAF_SOURCE && lens_warm_pick() >= 0
+    g_lens_distance = 1600.0
+    progress = lens_map_progress { 0, LENS_CACHE_SLOTS, -1, 0, 0, 0, 0, 0 }
+    lens_draw_map(r, v, area, progress)
+    assert progress.simplified == 4096 && progress.bars_total == 0 && progress.bars_ready == 0
     assert lens_warm_pick() < 0
     g_lens_message = "important"
     lens_schedule_frame(true, 0)
     assert g_lens_frame_delay == 0 && g_lens_message == "important"
-    // Coarse tiles are still interactive. A right click focuses the file.
+    // Empty leaves still allow right-click focus.
     area.over_map = true
-    g_mouse_x = 8.0
-    g_mouse_y = 6.0
+    g_mouse_x = 260.0
+    g_mouse_y = 195.0
     v.mouse_right_pressed = true
     lens_draw_map(r, v, area, progress)
     assert g_lens_selected == 0 && !v.mouse_right_pressed && g_lens_target_distance < 800.0
-    assert lens_warm_pick() == 0 && !g_lens_io_running
+    assert lens_warm_pick() < 0 && !g_lens_io_running
     // The camera left a pending read behind. No new geometry while moving.
     lens_mini_offer(1, "fn unused() {}")
     g_lens_source_done[1] = true
@@ -124,14 +127,15 @@ fn draw_font_sample(r: ref ui_renderer, text: str) {
     ui_draw_text(r, 20.0, 24.0, text, 16.0, 0xffffffffu, FONT_MONO())
     ui_flush(r, ui_color_rgba { 0.0, 0.0, 0.0, 1.0 })
     gpu_commit()
-    lens_font_request(r)
 }
 
 fn check_overview_font(r: ref ui_renderer) {
     lens_font_init(r)
     draw_font_sample(r, "code")
+    lens_font_request(r)
     assert !g_lens_font_loading
     draw_font_sample(r, "代码")
+    lens_font_request(r)
     assert g_lens_font_loading
     let deadline = os_time() + 8.0
     loop g_lens_font_loading && os_time() < deadline {
@@ -140,13 +144,20 @@ fn check_overview_font(r: ref ui_renderer) {
     }
     assert !g_lens_font_loading
     draw_font_sample(r, "代码")
+    lens_font_request(r)
     assert !g_lens_font_loading
     // Simulate closing the window while a replacement face is decoding.
     lens_font_init(r)
     draw_font_sample(r, "仓库")
+    assert ui_font_job_needed(r)
+    let pending = lens_font_start(r)
     assert g_lens_font_loading
     lens_font_shutdown()
     assert !g_lens_font_loading
+    // The closed window does not wait for decoding. The test VM must keep
+    // the worker code alive until its final cleanup has returned.
+    wait(pending)
+    assert !cancelled(pending)
 }
 
 fn main() {

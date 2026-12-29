@@ -171,12 +171,13 @@ struct lens_text_metrics {
     // Display rows when every line wraps at `typical`.
     rows: i64,
     hash: str,
-    sketch: i32,
     cached: bool
 }
 
 // Metrics are small hash-validated records; full files never enter RAM here.
 fn lens_disk_metrics(root: str, path: str, hash: str, native: [i64]) lens_text_metrics {
+    // Older metrics4 records may have an extra field. Only read the four
+    // measurements, never any display data from the metrics cache.
     let file = root + "/files/" + os_text_hash(path) + ".metrics4.cache"
     let record = lens_disk_record(file, hash, 128)
     if record.found {
@@ -186,26 +187,24 @@ fn lens_disk_metrics(root: str, path: str, hash: str, native: [i64]) lens_text_m
         let columns = lens_cache_number(payload, ref cursor) as i64
         let typical = lens_cache_number(payload, ref cursor) as i64
         let rows = lens_cache_number(payload, ref cursor) as i64
-        let sketch = lens_cache_number(payload, ref cursor) as i32
         // Only an empty file has no typical width; wrapping never drops a row.
         if lines >= 1 && columns >= 0 && typical <= columns && (typical > 0 || columns == 0) && rows >= lines {
-            return lens_text_metrics(lines, columns, typical, rows, hash, sketch, true)
+            return lens_text_metrics(lines, columns, typical, rows, hash, true)
         }
     }
     if !os_file_text_metrics(path, native) {
-        return lens_text_metrics(-1 as i64, 0 as i64, 0 as i64, 0 as i64, "", 0, false)
+        return lens_text_metrics(-1 as i64, 0 as i64, 0 as i64, 0 as i64, "", false)
     }
-    let value = lens_text_metrics(native[0], native[1], native[2], native[3], hash, 0, false)
+    let value = lens_text_metrics(native[0], native[1], native[2], native[3], hash, false)
     // A runtime without the wrap metrics leaves them zero: wrap at the
     // longest line, which keeps one row per line.
     if value.typical <= 0 || value.rows < value.lines {
         value.typical = value.columns
         value.rows = value.lines
     }
-    value.sketch = lens_sketch(os_read_file_part(path, 0 as i64, 512 as i64), value.typical as i32)
     let stable = os_file_hash(path) == hash
     if value.lines >= 1 && stable {
-        lens_cache_put(file, hash, ftos(value.lines as f64) + "\n" + ftos(value.columns as f64) + "\n" + ftos(value.typical as f64) + "\n" + ftos(value.rows as f64) + "\n" + itos(value.sketch) + "\n")
+        lens_cache_put(file, hash, ftos(value.lines as f64) + "\n" + ftos(value.columns as f64) + "\n" + ftos(value.typical as f64) + "\n" + ftos(value.rows as f64) + "\n")
     }
     if !stable {
         value.hash = ""

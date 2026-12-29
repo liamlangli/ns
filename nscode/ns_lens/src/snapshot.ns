@@ -17,7 +17,6 @@ struct workspace_index {
     rows: [i32],
     columns: [i32],
     hash: [str],
-    sketch: [i32],
     metrics: [i64],
     probe: [u8]
 }
@@ -26,7 +25,7 @@ fn workspace_index_new() workspace_index {
     return workspace_index {
         [str](4096), [str](4096), [str](4096),
         [i32](4096), [i32](4096), [i32](4096), [i32](4096),
-        [bool](4096), [i32](4096), [i32](4096), [i32](4096), [str](4096), [i32](4096),
+        [bool](4096), [i32](4096), [i32](4096), [i32](4096), [str](4096),
         [i64](4), [u8](4096)
     }
 }
@@ -70,7 +69,6 @@ fn workspace_measure(tree: workspace_index, i: i32, cache: str, previous: worksp
             tree.kind[i] = 1
             tree.rows[i] = previous.rows[i]
             tree.columns[i] = previous.columns[i]
-            tree.sketch[i] = previous.sketch[i]
             lens_str_slot_sync(tree.hash, i, hash)
             return
         }
@@ -79,13 +77,11 @@ fn workspace_measure(tree: workspace_index, i: i32, cache: str, previous: worksp
             tree.kind[i] = 1
             tree.rows[i] = clamp_i(metrics.rows as i32, 1, 100000000)
             tree.columns[i] = clamp_i(metrics.typical as i32, 1, 100000000)
-            tree.sketch[i] = metrics.sketch
             lens_str_slot_sync(tree.hash, i, metrics.hash)
             return
         }
     }
     tree.kind[i] = 0
-    tree.sketch[i] = 0
     tree.hash[i] = ""
     let bytes = os_file_size(path)
     if bytes >= 0 {
@@ -134,7 +130,6 @@ fn workspace_index_scan(root: str, tree: workspace_index, measure: bool) i32 {
         if tree.directory[i] != 0 {
             tree.kind[i] = 0
             tree.hash[i] = ""
-            tree.sketch[i] = 0
         } else if measure {
             workspace_measure(tree, i, cache, previous)
         }

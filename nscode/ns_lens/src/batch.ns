@@ -73,12 +73,19 @@ fn lens_wrap_span(lead: i32, length: i32, wrap: i32) i32 {
     return lens_wrap_rows(lead + length, wrap) - lead / clamp_i(wrap, 1, 100000000)
 }
 
+// Match os_file_text_metrics on Windows. The CR in CRLF takes no code
+// column and must never wrap a full-width line onto an extra display row.
+fn lens_display_end(text: str, offset: i32, end: i32) i32 {
+    if end > offset && lens_byte(text, end - 1) == 13 { return end - 1 }
+    return end
+}
+
 fn lens_text_rows(text: str, wrap: i32) i32 {
     let rows: i32 = 0
     let offset: i32 = 0
     loop true {
         let end = lens_line_end(text, offset)
-        rows = rows + lens_wrap_rows(end - offset, wrap)
+        rows = rows + lens_wrap_rows(lens_display_end(text, offset, end) - offset, wrap)
         if end >= text.len {
             return rows
         }
@@ -95,10 +102,12 @@ fn lens_char_start(source: str, offset: i32, length: i32, n: i32) i32 {
     return p
 }
 
-// A minimap bar runs across gaps shorter than this many blanks.
-lit LENS_BAR_GAP = 4
-// A run of another colour this short joins the bar before it.
-lit LENS_BAR_ABSORB = 2
+// Preserve whitespace even inside a string literal or a comment.
+fn lens_mini_piece_end(text: str, offset: i32, start: i32, end: i32) i32 {
+    let p = start + 1
+    loop p < end && !lens_is_blank(lens_byte(text, offset + p)) { p = p + 1 }
+    return p
+}
 
 // Git's added and deleted rows fill their whole row. The minimap uses a
 // stronger shade than the editor so a leaf's change reads from far away.
@@ -116,42 +125,6 @@ fn lens_mark_color(kind: i32, mini: bool) u32 {
         return ui_pack_color("#4b1e1e")
     }
     return 0u
-}
-
-struct lens_bar_run {
-    end: i32,
-    // Non-blank bytes in the run.
-    chars: i32
-}
-
-// The run of tokens drawn in `color` from `start`, crossing gaps shorter
-// than LENS_BAR_GAP.
-fn lens_bar_run_of(source: str, offset: i32, m: i32, start: i32, color: u32, colors: [u32], language: i32) lens_bar_run {
-    let end = start
-    let chars: i32 = 0
-    let p = start
-    loop p < m {
-        let token = lens_token_scan(source, offset, m, p, language)
-        if colors[lens_token_kind(token)] != color {
-            break
-        }
-        let q = clamp_i(lens_token_position(token), p + 1, m)
-        for c in p to q {
-            if !lens_is_blank(lens_byte(source, offset + c)) {
-                chars = chars + 1
-            }
-        }
-        end = q
-        let n = q
-        loop n < m && lens_is_blank(lens_byte(source, offset + n)) {
-            n = n + 1
-        }
-        if n >= m || n - q >= LENS_BAR_GAP {
-            break
-        }
-        p = n
-    }
-    return lens_bar_run(end, chars)
 }
 
 fn lens_batch_capacity(text: str, diff: ref lens_file_diff, document: bool) i32 {
@@ -259,7 +232,8 @@ fn lens_batch_preview(input: ref lens_batch_input, text: str, diff: ref lens_fil
         }
         if offset >= text.len { break }
         let end = lens_line_end(text, offset)
-        let span = lens_wrap_span(lead, end - offset, wrap_n)
+        let stop = lens_display_end(text, offset, end)
+        let span = lens_wrap_span(lead, stop - offset, wrap_n)
         let kind = LENS_ROW_KEPT
         loop added < diff.added_count && diff.added[added] < source_line {
             added = added + 1
@@ -268,7 +242,7 @@ fn lens_batch_preview(input: ref lens_batch_input, text: str, diff: ref lens_fil
             kind = LENS_ROW_ADDED
         }
         let number = input.first_row + source_line + 1
-        lens_batch_store(input, text, offset, end, row, span, lead, kind, number)
+        lens_batch_store(input, text, offset, stop, row, span, lead, kind, number)
         // Only the chunk's first source line starts mid-line.
         lead = 0
         offset = end + 1
@@ -328,23 +302,6 @@ fn lens_batch_marks(r: ref ui_renderer, batch: i32, input: ref lens_batch_input)
     }
 }
 
-fn lens_batch_bar_end(colors: [u32], language: i32, source: str, offset: i32, m: i32, first: i32, color: u32) i32 {
-    // A bar keeps its first token's colour. It ends at a gap of
-    // LENS_BAR_GAP blanks, or where a run of another colour is
-    // longer than LENS_BAR_ABSORB; a shorter run joins it.
-    let q = first
-    loop q < m {
-        let n = q
-        loop n < m && lens_is_blank(lens_byte(source, offset + n)) { n = n + 1 }
-        if n >= m || n - q >= LENS_BAR_GAP { break }
-        let next = colors[lens_token_kind(lens_token_scan(source, offset, m, n, language))]
-        let run = lens_bar_run_of(source, offset, m, n, next, colors, language)
-        if next != color && run.chars > LENS_BAR_ABSORB { break }
-        q = clamp_i(run.end, n + 1, m)
-    }
-    return q
-}
-
 fn lens_batch_advance(r: ref ui_renderer, source: str, offset: i32, a: i32, e: i32, font_px: f64, char_w: f64, correction: f64) f64 {
     for j in a to e {
         if lens_byte(source, offset + j) >= 128 {
@@ -394,15 +351,17 @@ fn lens_batch_range(r: ref ui_renderer, batch: i32, input: ref lens_batch_input,
                 let token = lens_token_scan(source, offset, m, p, input.language)
                 let q = clamp_i(lens_token_position(token), p + 1, m)
                 let color = input.colors[lens_token_kind(token)]
-                if input.mini {
-                    q = lens_batch_bar_end(input.colors, input.language, source, offset, m, q, color)
-                }
                 // The whole line is tokenized, so a wrapped token keeps its
                 // colour; its pieces break at each wrap onto the next row.
                 let a = p
                 loop a < q {
+                    if input.mini && lens_is_blank(lens_byte(source, offset + a)) {
+                        a = a + 1
+                        continue
+                    }
                     let segment = (lead + a) / wrap
                     let e = clamp_i(lens_char_start(source, offset, m, (segment + 1) * wrap - lead), a + 1, q)
+                    if input.mini { e = lens_mini_piece_end(source, offset, a, e) }
                     let piece_row = row + segment - base
                     let column_x = (clamp_i(piece_row / input.rows, 0, LENS_MAX_COLUMNS - 1) as f64) * input.column_pitch
                     let x = column_x + gutter + inset + ((lead + a - segment * wrap) as f64) * input.char_w

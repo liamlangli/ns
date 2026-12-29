@@ -22,7 +22,7 @@ target = "exec"
 source = "src"
 entry = "main.ns"
 MOD
-for suite in batch frame zoom_code ignore scan overview atlas profile; do
+for suite in mini_runs batch frame zoom_code ignore scan overview atlas profile; do
     cp "$root/test/${suite}_test.ns" "$tmp/src/main.ns"
     "$ns" build "$tmp" >/dev/null
     "$tmp/bin/batch-test"

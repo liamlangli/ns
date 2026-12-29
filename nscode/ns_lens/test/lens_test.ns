@@ -334,7 +334,7 @@ fn main() {
     g_lens_mini_batch[index] = 77
     g_lens_mini_hash[index] = "kept"
     g_lens_mini_path[index] = g_lens_paths[index]
-    lens_rebuild()
+    lens_mini_remap()
     let again = workspace_find("editor.ns")
     assert g_lens_mini_batch[again] == 77 && g_lens_mini_hash[again] == "kept"
     g_lens_mini_batch[again] = 0

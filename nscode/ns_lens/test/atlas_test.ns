@@ -5,11 +5,12 @@ use view
 use gpu
 use ui
 
-fn finish_atlas_read() {
-    let deadline = os_time() + 5.0
+fn finish_atlas_read(r: ref ui_renderer) {
+    let deadline = os_time() + 30.0
     loop g_lens_io_running && os_time() < deadline {
         sleep(1)
         lens_io_poll()
+        lens_mini_update(r)
     }
     assert !g_lens_io_running
 }
@@ -41,14 +42,79 @@ fn discard_previous_pages(r: ref ui_renderer) {
     }
 }
 
+// Simulate an edit between two slices on the frame thread. The private
+// first slice is never a drawable minimap, even if the worker has finished.
+fn check_document_revision(r: ref ui_renderer, index: i32) {
+    g_lens_distance = 800.0
+    let text = "let x = 1\n"
+    for n in 0 to 10 { text = text + text }
+    load_str(text)
+    lens_diff_parse("")
+    lens_wrap_sync(lens_wrap_cols(index))
+    lens_mini_sync_document(r, index)
+    let slot = g_mini_owner[index]
+    assert slot > 0 && !lens_mini_ready(index)
+    let deadline = os_time() + 8.0
+    loop !g_mini_page_ready[slot] && os_time() < deadline {
+        lens_io_poll()
+        sleep(1)
+    }
+    assert g_mini_page_ready[slot]
+    lens_mini_drain(r, os_time(), 0.0)
+    assert g_mini_stage[slot].written == LENS_MINI_SLICE && !lens_mini_ready(index)
+    load_str("  let current = 2\n")
+    lens_diff_parse("")
+    lens_wrap_sync(lens_wrap_cols(index))
+    finish_atlas_read(r)
+    assert g_mini_stage[slot].batch == 0 && !lens_mini_ready(index)
+    lens_mini_sync_document(r, index)
+    assert g_lens_mini_document[index] && g_lens_mini_doc_version[index] == g_doc_version
+    assert ui_rect_batch_vertex_count(r, g_lens_mini_batch[index]) == 4 * 6
+    lens_diff_parse("@@ -1 +1 @@\n-old\n+  let current = 2\n")
+    assert !lens_mini_draw(r, index, 0.0, 0.0, 1.0, 1.0)
+    lens_mini_check(index, false)
+    assert !lens_mini_ready(index)
+    lens_mini_sync_document(r, index)
+    assert g_lens_mini_lines[index] == 3 && g_lens_mini_diff_version[index] == g_lens_diff_revision
+    // A long, unmodified buffer uses its real diff rows on a worker too.
+    load_str(text)
+    lens_diff_parse("@@ -1 +1 @@\n-previous\n+let x = 1\n")
+    lens_wrap_sync(lens_wrap_cols(index))
+    lens_mini_sync_document(r, index)
+    finish_atlas_read(r)
+    assert g_lens_mini_document[index] && g_lens_mini_lines[index] == 1026
+    assert ui_rect_batch_vertex_count(r, g_lens_mini_batch[index]) == (4096 + 3) * 6
+}
+
+fn check_changed_source(r: ref ui_renderer, index: i32, path: str) {
+    // Reject a different body even if the path, byte count and row count
+    // are unchanged. A later scan will publish the new fingerprint.
+    lens_mini_invalidate(index)
+    let original = os_read_file(path)
+    let replacement = "z" + substr(original, 1, original.len - 1)
+    assert os_write_file_atomic(path, replacement) != 0
+    lens_warm_cache()
+    finish_atlas_read(r)
+    assert !lens_mini_ready(index) && g_lens_source_done[index]
+    let progress = lens_map_progress { 0, 0, -1, 0, 0, 0, 0, 0 }
+    lens_mini_progress(index, progress)
+    assert progress.simplified == 1 && progress.bars_total == 0 && progress.bars_ready == 0
+    assert os_write_file_atomic(path, original) != 0
+    lens_rebuild()
+    lens_warm_cache()
+    finish_atlas_read(r)
+    assert lens_mini_ready(index) && g_lens_mini_hash[index] == os_text_hash(original)
+}
+
 fn main() {
     let root = "/tmp/ns_lens_atlas_test"
     os_make_dirs(root)
     let row = "x"
     for n in 0 to 9 { row = row + row }
     row = row + "\n"
+    // A contiguous source larger than 1 MiB must keep its final row.
     let text = row
-    for n in 0 to 10 { text = text + text }
+    for n in 0 to 11 { text = text + text }
     text = text + "FINAL_SENTINEL"
     let path = root + "/complete.ns"
     assert os_write_file_atomic(path, text) != 0
@@ -61,16 +127,18 @@ fn main() {
     let v = view_create("atlas test", 320, 200)
     let available = gpu_request_device(v)
     let r = ui_renderer_create(v)
-    lens_io_start(index, 0 as i64, lens_source_bytes(path), 2)
-    finish_atlas_read()
-    assert g_lens_mini_queue_count == 1 && g_lens_mini_queue_text[0].len == LENS_MINI_BYTES
-    lens_mini_update(r)
+    g_lens_on_screen[index] = LENS_LEAF_DETAIL
+    lens_warm_cache()
+    finish_atlas_read(r)
+    assert g_lens_mini_lines[index] == 2049
+    assert g_lens_mini_hash[index] == os_text_hash(text)
     assert g_lens_source_done[index]
     assert g_lens_source_next[index] == text.len as i64
     let vertices = ui_rect_batch_vertex_count(r, g_lens_mini_batch[index])
-    assert vertices > 0 && vertices <= LENS_SAMPLE_BARS * 6
+    assert vertices == 2049 * 6
+    check_changed_source(r, index, path)
     lens_io_start(index, 0 as i64, lens_source_bytes(path), 0)
-    finish_atlas_read()
+    finish_atlas_read(r)
     let found = false
     for slot in 0 to LENS_CACHE_SLOTS {
         if g_lens_cache_id[slot] == index && g_lens_cache_offset[slot] == 0 {
@@ -93,6 +161,9 @@ fn main() {
     lens_rebuild()
     let edited_index = workspace_find("complete.ns")
     assert edited_index >= 0 && !g_lens_source_done[edited_index]
+    assert !lens_mini_ready(edited_index)
+    check_document_revision(r, edited_index)
+    load_str(text)
     assert os_write_file_atomic(path, text) != 0
     // Multi-slot warming prefetches distinct files concurrently without blocking slot 0.
     let warm_root = "/tmp/ns_lens_atlas_warm_test"

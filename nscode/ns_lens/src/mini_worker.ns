@@ -7,82 +7,56 @@ use ui
 use std
 
 lit LENS_MINI_PAGE = 16
-lit LENS_MINI_WORK = 3
-
-struct lens_mini_bar {
-    row: i32, span: i32, indent: i32, width: i32, kind: i32
-}
+lit LENS_MINI_WORK = 2
+// Never splice unrelated byte ranges into a file. A larger file still has
+// its ordinary full-text preview and editor, with no overview approximation.
+lit LENS_MINI_FILE_BYTES = 8388608
 
 struct lens_mini_job {
-    index: i32, wrap: i32, lines: i32, serial: i32, size: i64, count: i32
+    index: i32, wrap: i32, lines: i32, serial: i32, size: i64, count: i32,
+    base: i32, limit: i32, compact: bool, buffer: bool, version: i32, revision: i32
 }
 
 // Reuse fixed storage. Slot zero is reserved for foreground reads.
 let g_mini_jobs = [lens_mini_job](128)
 let g_mini_paths = [str](128)
 let g_mini_hashes = [str](128)
-let g_mini_bars = [lens_mini_bar](49152)
+let g_mini_patches = [str](128)
+let g_mini_texts = [str](128)
+// One fixed pool of LENS_MINI_RUNS per worker. A large leaf can take the
+// entire pool, while up to 16 small leaves share it in disjoint slices.
+let g_mini_bars = [lens_mini_bar](262144)
+let g_mini_page_used = [i32](9)
 let g_mini_owner = [i32](4096)
 let g_mini_page_end = [i32](9)
 let g_mini_page_next = [i32](9)
 let g_mini_page_ready = [bool](9)
 
-// Keep the same syntax runs as the detailed batch. If a dense file exceeds
-// its vertex budget, sample the entire file instead of cutting off the tail.
-fn lens_mini_runs(text: str, wrap: i32, language: i32, colors: [u32], bars: [lens_mini_bar], base: i32) i32 {
-    let offset = 0
-    let row = 0
-    let count = 0
-    loop offset < text.len {
-        let end = lens_line_end(text, offset)
-        let length = end - offset
-        let p = 0
-        loop p < length {
-            if lens_is_blank(lens_byte(text, offset + p)) {
-                p = p + 1
-                continue
-            }
-            let token = lens_token_scan(text, offset, length, p, language)
-            let kind = lens_token_kind(token)
-            let first = clamp_i(lens_token_position(token), p + 1, length)
-            let q = lens_batch_bar_end(colors, language, text, offset, length, first, colors[kind])
-            loop p < q {
-                if count >= LENS_SAMPLE_BARS { return -1 }
-                let segment = p / wrap
-                let e = clamp_i(lens_char_start(text, offset, length, (segment + 1) * wrap), p + 1, q)
-                bars[base + count] = lens_mini_bar(row + segment, 1, p % wrap, e - p, kind)
-                count = count + 1
-                p = e
-            }
-        }
-        row = row + lens_wrap_rows(length, wrap)
-        offset = end + 1
-    }
-    return count
-}
-
-fn lens_mini_generate(at: i32, colors: [u32]) {
+fn lens_mini_generate(at: i32) {
     let job = g_mini_jobs[at]
     let path = g_mini_paths[at]
-    job.size = os_file_size(path)
-    if job.size >= 0 {
-        let text = lens_mini_source(path, job.size)
-        let language = syntax_language_for_path(path)
-        let base = at * LENS_SAMPLE_BARS
-        if job.size <= LENS_MINI_BYTES { lens_str_slot_sync(g_mini_hashes, at, os_text_hash(text)) }
-        if text.len < LENS_MINI_BYTES {
-            job.lines = lens_text_rows(text, job.wrap)
-            job.count = lens_mini_runs(text, job.wrap, language, colors, g_mini_bars, base)
-        }
-        if text.len >= LENS_MINI_BYTES || job.count < 0 {
-            job.count = lens_sample_plan(text, job.lines, job.wrap, language, g_mini_bars, base)
-        }
+    let text = g_mini_texts[at]
+    let size = text.len as i64
+    if !job.buffer {
+        size = os_file_size(path)
+        if size < 0 || size > LENS_MINI_FILE_BYTES { return }
+        text = os_read_file_part(path, 0 as i64, size)
+        if text.len as i64 != size { return }
     }
+    if job.version < 0 {
+        let hash = os_text_hash(text)
+        if g_mini_hashes[at] != "" && g_mini_hashes[at] != hash { return }
+        lens_str_slot_sync(g_mini_hashes, at, hash)
+    }
+    let diff = lens_file_diff_parse(g_mini_patches[at])
+    let plan = lens_mini_plan(text, diff, job.wrap, syntax_language_for_path(path), g_mini_bars, job.base, job.limit)
+    job.size = size
+    job.lines = plan.row
+    job.count = plan.count
+    job.compact = job.limit < LENS_MINI_RUNS && (plan.stride > 1 || plan.count == job.limit)
     g_mini_jobs[at] = job
 }
 
-// A palette handed to a worker stays immutable. Allocate a replacement
-// only if the syntax theme changes.
 let g_mini_colors = [u32](9)
 let g_mini_theme = -1
 
@@ -100,24 +74,69 @@ fn lens_mini_palette() [u32] {
 fn lens_mini_launch(slot: i32) {
     let begin = g_mini_page_next[slot]
     let end = g_mini_page_end[slot]
-    let colors = lens_mini_palette()
     let lock = g_lens_io_lock
     let signal = g_lens_io_done
     let pending = dispatch(queue_worker) { in
-        for at in begin to end { lens_mini_generate(at, colors) }
+        for at in begin to end { lens_mini_generate(at) }
         os_lock_acquire(lock)
         signal[slot] = 1
         os_lock_release(lock)
     }
 }
 
+fn lens_mini_page(i: i32) i32 {
+    let slot = lens_io_reserve(i, 0 as i64, LENS_MINI_WORK)
+    if slot < 0 { return -1 }
+    g_mini_page_next[slot] = (slot - 1) * LENS_MINI_PAGE
+    g_mini_page_end[slot] = g_mini_page_next[slot]
+    g_mini_page_used[slot] = 0
+    return slot
+}
+
+// A source run consumes at least one byte. The measured rows and wrap
+// give a safe upper bound for an unchanged file without Git backgrounds.
+// Leave one spare entry so an exact fit never requests a higher budget.
+fn lens_mini_capacity(i: i32) i32 {
+    let limit = lens_mini_limit(i)
+    if g_lens_editing && g_workspace_active == i { return limit }
+    if g_workspace_index.hash[i] == "" || lens_leaf_patch(i) != "" { return limit }
+    let upper = (g_lens_source_rows[i] as i64) * (lens_wrap_cols(i) as i64) + 1
+    if upper < limit as i64 { return upper as i32 }
+    return limit
+}
+
 fn lens_mini_assign(slot: i32, i: i32) {
     let at = g_mini_page_end[slot]
+    let limit = lens_mini_capacity(i)
+    let base = (slot - 1) * LENS_MINI_RUNS + g_mini_page_used[slot]
+    g_mini_page_used[slot] = g_mini_page_used[slot] + limit
     g_mini_owner[i] = slot
     g_mini_paths[at] = workspace_path(i)
     g_mini_hashes[at] = g_workspace_index.hash[i]
-    g_mini_jobs[at] = lens_mini_job(i, lens_wrap_cols(i), g_lens_source_rows[i], lens_leaf_patch_serial(i), 0 as i64, 0)
+    g_mini_patches[at] = lens_leaf_patch(i)
+    g_mini_jobs[at] = lens_mini_job(i, lens_wrap_cols(i), 0, lens_leaf_patch_serial(i), -1 as i64, 0, base, limit, false, false, -1, -1)
     g_mini_page_end[slot] = at + 1
+}
+
+// The worker owns a snapshot of the immutable buffer and its matching patch.
+// A later edit invalidates both together when the page returns.
+fn lens_mini_start_buffer(i: i32, text: str, document: bool) bool {
+    if g_mini_owner[i] != 0 { return false }
+    let slot = lens_mini_page(i)
+    if slot < 0 { return false }
+    let at = g_mini_page_next[slot]
+    lens_mini_assign(slot, i)
+    let job = g_mini_jobs[at]
+    job.buffer = true
+    if document {
+        job.version = g_doc_version
+        job.revision = g_lens_diff_revision
+        g_mini_patches[at] = g_lens_document_patch
+    }
+    g_mini_jobs[at] = job
+    g_mini_texts[at] = text
+    lens_mini_launch(slot)
+    return true
 }
 
 // Give each free worker a high priority leaf first, then distribute the
@@ -131,16 +150,8 @@ fn lens_warm_cache() {
     loop lens_io_warm_active() < limit {
         let i = lens_warm_pick()
         if i < 0 { break }
-        // Git ghost rows use the editor's diff layout and its own queue.
-        if lens_leaf_patch(i) != "" {
-            if g_lens_mini_queue_count + lens_io_warm_active() >= LENS_MINI_QUEUE_CAP - 4 { break }
-            lens_io_start(i, 0 as i64, -1, 2)
-            continue
-        }
-        let slot = lens_io_reserve(i, 0 as i64, LENS_MINI_WORK)
+        let slot = lens_mini_page(i)
         if slot < 0 { break }
-        g_mini_page_next[slot] = (slot - 1) * LENS_MINI_PAGE
-        g_mini_page_end[slot] = g_mini_page_next[slot]
         lens_mini_assign(slot, i)
         slots[count] = slot
         count = count + 1
@@ -150,30 +161,39 @@ fn lens_warm_cache() {
     for i in 0 to g_workspace_count {
         if used >= count * (LENS_MINI_PAGE - 1) { break }
         if g_lens_on_screen[i] == 0 || g_lens_files[i] != 1 || g_lens_source_done[i] || g_lens_mini_document[i] { continue }
-        if lens_io_is_pending(i) || lens_mini_queued(i) || lens_leaf_patch(i) != "" { continue }
-        lens_mini_assign(slots[used % count], i)
+        if g_lens_editing && g_workspace_active == i { continue }
+        if lens_io_is_pending(i) || lens_mini_queued(i) { continue }
+        let slot = slots[used % count]
         used = used + 1
+        if g_mini_page_used[slot] + lens_mini_capacity(i) <= LENS_MINI_RUNS {
+            lens_mini_assign(slot, i)
+        }
     }
     for n in 0 to count { lens_mini_launch(slots[n]) }
 }
 
-fn lens_mini_accept(r: ref ui_renderer, at: i32) {
+fn lens_mini_accept(r: ref ui_renderer, slot: i32, at: i32) bool {
     let job = g_mini_jobs[at]
     let i = job.index
-    if i >= g_workspace_count || workspace_path(i) != g_mini_paths[at] || g_lens_files[i] != 1 { return }
-    if lens_leaf_patch_serial(i) != job.serial || lens_wrap_cols(i) != job.wrap { return }
-    if g_lens_mini_document[i] || lens_mini_queued(i) || g_lens_source_done[i] { return }
-    if g_lens_editing && g_workspace_active == i { return }
-    if g_lens_file_count > LENS_OVERVIEW_FILES && g_lens_on_screen[i] == 0 { return }
-    if job.size < 0 {
-        g_lens_source_done[i] = true
-        return
+    if i >= g_workspace_count || workspace_path(i) != g_mini_paths[at] || g_lens_files[i] != 1 { return true }
+    if lens_leaf_patch_serial(i) != job.serial || lens_wrap_cols(i) != job.wrap { return true }
+    let editing = g_lens_editing && g_workspace_active == i
+    if job.version >= 0 {
+        if !editing || job.version != g_doc_version || job.revision != g_lens_diff_revision { return true }
+        // A source can outgrow the editor's fixed line index. The worker
+        // measured every row of this exact revision directly from its bytes.
+        if job.size < 0 { return true }
+        return lens_mini_upload(r, slot, job, g_mini_bars, "")
     }
-    g_lens_mini_build_hash = g_mini_hashes[at]
-    lens_mini_build_content(r, i, "", false, at)
-    g_lens_mini_build_hash = ""
-    g_lens_source_done[i] = lens_mini_ready(i)
-    g_lens_source_next[i] = job.size
+    if editing || g_lens_mini_document[i] || lens_mini_queued(i) || g_lens_source_done[i] { return true }
+    if g_lens_file_count > LENS_OVERVIEW_FILES && g_lens_on_screen[i] == 0 { return true }
+    let hash = g_workspace_index.hash[i]
+    if job.size < 0 || (hash != "" && hash != g_mini_hashes[at]) {
+        lens_mini_invalidate(i)
+        g_lens_source_done[i] = true
+        return true
+    }
+    return lens_mini_upload(r, slot, job, g_mini_bars, g_mini_hashes[at])
 }
 
 fn lens_mini_drain(r: ref ui_renderer, start: f64, budget: f64) {
@@ -185,12 +205,15 @@ fn lens_mini_drain(r: ref ui_renderer, start: f64, budget: f64) {
             if current && built > 0 && (os_time() - start) * 1000.0 >= budget { return }
             let at = g_mini_page_next[slot]
             if current {
-                lens_mini_accept(r, at)
                 built = built + 1
+                if !lens_mini_accept(r, slot, at) { continue }
             }
+            lens_mini_cancel(r, slot)
             g_mini_owner[g_mini_jobs[at].index] = 0
             g_mini_paths[at] = ""
             g_mini_hashes[at] = ""
+            g_mini_texts[at] = ""
+            g_mini_patches[at] = ""
             g_mini_page_next[slot] = at + 1
         }
         g_mini_page_ready[slot] = false

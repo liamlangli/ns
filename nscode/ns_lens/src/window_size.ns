@@ -39,11 +39,11 @@ fn window_size_load() {
     g_window_size_h = WINDOW_SIZE_DEFAULT_H
     g_window_size_changed = -1.0
     let text = os_read_file(window_size_path())
-    let w = lens_diff_number(text, 0)
-    let h = lens_diff_number(text, g_lens_diff_number_end + 1)
-    if window_size_valid(w) && window_size_valid(h) {
-        g_window_size_w = w
-        g_window_size_h = h
+    let w = lens_decimal_at(text, 0)
+    let h = lens_decimal_at(text, w.end + 1)
+    if window_size_valid(w.value) && window_size_valid(h.value) {
+        g_window_size_w = w.value
+        g_window_size_h = h.value
     }
     g_window_size_saved_w = g_window_size_w
     g_window_size_saved_h = g_window_size_h

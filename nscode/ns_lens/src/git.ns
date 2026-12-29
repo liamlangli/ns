@@ -22,24 +22,39 @@ let g_lens_diff_rows = [i32](73728)
 let g_lens_diff_source = [i32](65536)
 let g_lens_diff_count: i32 = 0
 let g_lens_diff_revision: i32 = 0
-let g_lens_diff_number_end: i32 = 0
+let g_lens_document_patch = ""
 
-fn lens_diff_number(text: str, offset: i32) i32 {
-    let value: i32 = 0
+// Keep the cursor with the value. A minimap worker can be parsing hunks
+// at the same time as another worker or the frame thread.
+struct lens_decimal {
+    value: i32, end: i32
+}
+
+fn lens_decimal_at(text: str, offset: i32) lens_decimal {
+    let value = 0
     let i = offset
     loop i < text.len {
-        let c = (text[i] as i32) & 255
-        if c < 48 || c > 57 {
-            break
-        }
-        value = clamp_i(value * 10 + c - 48, 0, 65536)
+        let c = lens_byte(text, i)
+        if c < 48 || c > 57 { break }
+        value = clamp_i(value * 10 + c - 48, 0, 100000000)
         i = i + 1
     }
-    g_lens_diff_number_end = i
-    return value
+    return lens_decimal(value, i)
+}
+
+fn lens_hunk_start(line: str) i32 {
+    let cursor = 3
+    loop cursor < line.len && lens_byte(line, cursor) != 43 { cursor = cursor + 1 }
+    let start = lens_decimal_at(line, cursor + 1)
+    if lens_byte(line, start.end) == 44 {
+        let count = lens_decimal_at(line, start.end + 1)
+        if count.value == 0 { return start.value }
+    }
+    return clamp_i(start.value - 1, 0, 100000000)
 }
 
 fn lens_diff_clear() {
+    g_lens_document_patch = ""
     for i in 0 to 65536 {
         g_lens_diff_added[i] = 0
     }
@@ -51,6 +66,7 @@ fn lens_diff_clear() {
 
 fn lens_diff_parse(patch: str) {
     lens_diff_clear()
+    g_lens_document_patch = patch
     let offset: i32 = 0
     let current: i32 = 0
     let hunk = false
@@ -59,22 +75,9 @@ fn lens_diff_parse(patch: str) {
         loop end < patch.len && ((patch[end] as i32) & 255) != 10 {
             end = end + 1
         }
-        let line = substr(patch, offset, end - offset)
+        let line = substr(patch, offset, lens_display_end(patch, offset, end) - offset)
         if line.len >= 4 && substr(line, 0, 3) == "@@ " {
-            let plus: i32 = 3
-            loop plus < line.len && ((line[plus] as i32) & 255) != 43 {
-                plus = plus + 1
-            }
-            let start = lens_diff_number(line, plus + 1)
-            let count: i32 = 1
-            if g_lens_diff_number_end < line.len && ((line[g_lens_diff_number_end] as i32) & 255) == 44 {
-                count = lens_diff_number(line, g_lens_diff_number_end + 1)
-            }
-            current = start - 1
-            if count == 0 {
-                current = start
-            }
-            current = clamp_i(current, 0, 65536)
+            current = lens_hunk_start(line)
             hunk = true
         } else if hunk && line.len > 0 {
             let kind = (line[0] as i32) & 255
@@ -137,21 +140,9 @@ fn lens_file_diff_parse(patch: str) lens_file_diff {
     let hunk = false
     loop offset < patch.len {
         let end = lens_line_end(patch, offset)
-        let line = substr(patch, offset, end - offset)
+        let line = substr(patch, offset, lens_display_end(patch, offset, end) - offset)
         if line.len >= 4 && substr(line, 0, 3) == "@@ " {
-            let plus: i32 = 3
-            loop plus < line.len && ((line[plus] as i32) & 255) != 43 {
-                plus = plus + 1
-            }
-            let start = lens_diff_number(line, plus + 1)
-            let count: i32 = 1
-            if g_lens_diff_number_end < line.len && ((line[g_lens_diff_number_end] as i32) & 255) == 44 {
-                count = lens_diff_number(line, g_lens_diff_number_end + 1)
-            }
-            current = start - 1
-            if count == 0 {
-                current = start
-            }
+            current = lens_hunk_start(line)
             hunk = true
         } else if hunk && line.len > 0 {
             let kind = (line[0] as i32) & 255
@@ -213,7 +204,8 @@ fn lens_diff_visual_len(row: i32) i32 {
     if source < 0 {
         return g_lens_diff_deleted[-1 - source].len
     }
-    return line_len(line_start(source))
+    let start = line_start(source)
+    return lens_display_end(g_doc, start, start + line_len(start)) - start
 }
 
 fn lens_wrap_sync(wrap: i32) {
@@ -452,8 +444,9 @@ fn lens_diff_seed() bool {
     let patch = lens_leaf_patch(index)
     if patch == LENS_PATCH_NEW {
         lens_diff_clear()
+        g_lens_document_patch = patch
         for line in 0 to clamp_i(line_count(), 0, 65536) {
-            g_lens_diff_added[line] = 1
+            if line_start(line) < g_doc.len { g_lens_diff_added[line] = 1 }
         }
         lens_diff_build_rows()
     } else {
@@ -507,5 +500,5 @@ fn lens_diff_visual_text(row: i32) str {
     if source < 0 {
         return g_lens_diff_deleted[-1 - source]
     }
-    return line_text(source)
+    return substr(g_doc, line_start(source), lens_diff_visual_len(row))
 }

@@ -341,8 +341,10 @@ fn lens_sync_parse(counts: str, upstream: bool) {
         g_lens_sync_behind = -1
         return
     }
-    g_lens_sync_ahead = lens_diff_number(counts, 0)
-    g_lens_sync_behind = lens_diff_number(counts, g_lens_diff_number_end + 1)
+    let ahead = lens_decimal_at(counts, 0)
+    let behind = lens_decimal_at(counts, ahead.end + 1)
+    g_lens_sync_ahead = ahead.value
+    g_lens_sync_behind = behind.value
 }
 
 // The last non-empty line of Git's output, after any progress carriage
@@ -790,6 +792,7 @@ lit LENS_PATCH_INTERVAL = 30.0
 // Patch and change serial by path relative to the workspace root.
 let g_lens_patches = [str: str](8192)
 let g_lens_patch_serials = [str: i32](8192)
+let g_lens_patch_sources = [str: str](1024)
 let g_lens_patch_counter: i32 = 0
 let g_lens_patch_root = ""
 let g_lens_patch_seen: i32 = -1
@@ -803,6 +806,7 @@ let g_lens_patch_lock_ready = false
 let g_lens_patch_state = [i32](3)
 let g_lens_patch_paths = [str](256)
 let g_lens_patch_texts = [str](256)
+let g_lens_patch_hashes = [str](256)
 let g_lens_patch_listed = [str](1)
 
 // The hunks of a patch. Its header names the temporary files Git compared,
@@ -826,21 +830,26 @@ fn lens_join_path(root: str, relative: str) str {
     return substr(root, 0, n) + "/" + relative
 }
 
-fn lens_patch_file_diff(root: str, relative: str) str {
+// Ghost rows only describe the exact working text compared with HEAD.
+// Keep that identity across rescans, including changes at the same path.
+struct lens_patch_result {
+    patch: str, hash: str
+}
+
+fn lens_patch_file_diff(root: str, relative: str, added: bool) lens_patch_result {
     let full = lens_join_path(root, relative)
     let size = os_file_size(full)
-    if size < 0 || size > LENS_PATCH_BYTES {
-        return ""
-    }
+    if size < 0 || size > LENS_PATCH_BYTES { return lens_patch_result("", "") }
+    let text = os_read_file_part(full, 0 as i64, size)
+    if text.len as i64 != size { return lens_patch_result("", "") }
+    if added { return lens_patch_result(LENS_PATCH_NEW, os_text_hash(text)) }
     let base = os_git_base(full, 1048576)
-    if os_git_status() != 0 {
-        return LENS_PATCH_NEW
-    }
-    let patch = lens_patch_body(os_git_diff_text(base, os_read_file(full), 1048576))
+    if os_git_status() != 0 { return lens_patch_result("", "") }
+    let patch = lens_patch_body(os_git_diff_text(base, text, 1048576))
     if os_git_status() >= 0 && patch != "" {
-        return patch
+        return lens_patch_result(patch, os_text_hash(text))
     }
-    return ""
+    return lens_patch_result("", "")
 }
 
 fn lens_patch_start() {
@@ -853,6 +862,7 @@ fn lens_patch_start() {
     let state = g_lens_patch_state
     let paths = g_lens_patch_paths
     let texts = g_lens_patch_texts
+    let hashes = g_lens_patch_hashes
     let listings = g_lens_patch_listed
     state[0] = 0
     state[1] = 0
@@ -872,10 +882,11 @@ fn lens_patch_start() {
                     // A deleted file has nothing to diff.
                     if i > start + 2 && count < LENS_PATCH_FILES && ((listed[start] as i32) & 255) != 68 {
                         let relative = substr(listed, start + 2, i - start - 2)
-                        let patch = lens_patch_file_diff(root, relative)
-                        if patch != "" {
+                        let result = lens_patch_file_diff(root, relative, lens_git_kind(lens_byte(listed, start)) == LENS_GIT_ADDED)
+                        if result.patch != "" {
                             lens_str_slot_sync(paths, count, relative)
-                            lens_str_slot_sync(texts, count, patch)
+                            lens_str_slot_sync(texts, count, result.patch)
+                            lens_str_slot_sync(hashes, count, result.hash)
                             count = count + 1
                         }
                     }
@@ -894,14 +905,19 @@ fn lens_patch_start() {
 
 // A leaf whose patch changed rebuilds its minimap and preview glyphs.
 fn lens_patch_invalidate(i: i32) {
-    g_lens_source_done[i] = false
+    lens_mini_invalidate(i)
     for s in 0 to LENS_CACHE_SLOTS {
         if g_lens_cache_id[s] == i {
             g_lens_glyph_dirty[s] = 1
             g_lens_preview_wrap[s] = -1
-            lens_mini_offer(i, g_lens_cache_text[s])
+            if g_lens_cache_offset[s] == 0 { lens_mini_offer(i, g_lens_cache_text[s]) }
         }
     }
+}
+
+fn lens_patch_unchanged(path: str, k: i32) bool {
+    return has(g_lens_patches, path) && g_lens_patches[path] == g_lens_patch_texts[k] &&
+        has(g_lens_patch_sources, path) && g_lens_patch_sources[path] == g_lens_patch_hashes[k]
 }
 
 fn lens_patch_same(count: i32) bool {
@@ -914,7 +930,7 @@ fn lens_patch_same(count: i32) bool {
     }
     for k in 0 to count {
         let path = g_lens_patch_paths[k]
-        if has(g_lens_patches, path) == false || g_lens_patches[path] != g_lens_patch_texts[k] {
+        if !lens_patch_unchanged(path, k) {
             return false
         }
     }
@@ -927,12 +943,14 @@ fn lens_patch_apply(count: i32) {
     }
     let next = [str: str](8192)
     let serials = [str: i32](8192)
+    let sources = [str: str](1024)
     let changed = set[str](1024)
     for k in 0 to count {
         let path = g_lens_patch_paths[k]
         let patch = g_lens_patch_texts[k]
         next[path] = patch
-        if has(g_lens_patches, path) && g_lens_patches[path] == patch {
+        sources[path] = g_lens_patch_hashes[k]
+        if lens_patch_unchanged(path, k) {
             serials[path] = g_lens_patch_serials[path]
         } else {
             g_lens_patch_counter = g_lens_patch_counter + 1
@@ -947,6 +965,7 @@ fn lens_patch_apply(count: i32) {
     }
     g_lens_patches = next
     g_lens_patch_serials = serials
+    g_lens_patch_sources = sources
     for i in 0 to g_workspace_count {
         if g_lens_files[i] == 1 && has(changed, g_workspace_index.relative[i]) {
             lens_patch_invalidate(i)
@@ -958,6 +977,7 @@ fn lens_patch_tick(moving: bool) {
     if g_lens_patch_root != g_workspace_root && g_lens_patch_running == false {
         g_lens_patches = [str: str](8192)
         g_lens_patch_serials = [str: i32](8192)
+        g_lens_patch_sources = [str: str](1024)
         if g_lens_patch_listed[0] != "" {
             g_lens_patch_listed[0] = ""
         }
@@ -972,7 +992,7 @@ fn lens_patch_tick(moving: bool) {
         os_lock_release(g_lens_patch_lock)
         if done {
             g_lens_patch_running = false
-            if g_lens_patch_root == g_workspace_root {
+            if g_lens_patch_root == g_workspace_root && g_lens_patch_seen == g_workspace_generation {
                 lens_patch_apply(count)
                 // A file reloaded from disk in the editor takes its new rows
                 // with its leaf, before its own diff against HEAD is back.
@@ -987,7 +1007,7 @@ fn lens_patch_tick(moving: bool) {
             }
         }
     }
-    if g_lens_patch_running || moving || g_workspace_root == "" {
+    if g_lens_patch_running || moving || g_workspace_root == "" || g_lens_patch_root != g_workspace_root {
         return
     }
     if g_lens_patch_seen != g_workspace_generation || g_lens_patch_wanted || os_time() >= g_lens_patch_next {
@@ -995,10 +1015,15 @@ fn lens_patch_tick(moving: bool) {
     }
 }
 
+fn lens_patch_current(i: i32, path: str) bool {
+    return g_lens_patch_root == g_workspace_root && has(g_lens_patch_sources, path) &&
+        g_lens_patch_sources[path] == g_workspace_index.hash[i]
+}
+
 // The patch a leaf shows, "" when its file is unchanged.
 fn lens_leaf_patch(i: i32) str {
     let path = g_workspace_index.relative[i]
-    if has(g_lens_patches, path) {
+    if has(g_lens_patches, path) && lens_patch_current(i, path) {
         return g_lens_patches[path]
     }
     return ""
@@ -1006,7 +1031,7 @@ fn lens_leaf_patch(i: i32) str {
 
 fn lens_leaf_patch_serial(i: i32) i32 {
     let path = g_workspace_index.relative[i]
-    if has(g_lens_patch_serials, path) {
+    if has(g_lens_patch_serials, path) && lens_patch_current(i, path) {
         return g_lens_patch_serials[path]
     }
     return 0

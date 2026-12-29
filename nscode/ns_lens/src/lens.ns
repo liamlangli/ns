@@ -705,7 +705,7 @@ fn lens_preview(index: i32, allow_read: bool) str {
     return text
 }
 
-// 0: editor, 1: glyphs, 2: minimap. There is no hidden-content state.
+// 0: editor, 1: glyphs, 2: minimap.
 fn lens_lod(zoom: f64) i32 {
     if zoom >= LENS_EDIT_ZOOM {
         return 0
@@ -727,7 +727,7 @@ struct lens_detail {
 }
 
 // Viewport leaves at glyph size report code progress. Otherwise the bar is
-// how many project files have a finished minimap.
+// how many requested source minimaps are ready. Culled files do not count.
 fn lens_detail_of(code_ready: i32, code_total: i32, bars_ready: i32, bars_total: i32) lens_detail {
     if code_total > 0 {
         return lens_detail(code_ready, code_total, true)
@@ -818,9 +818,17 @@ fn lens_open(index: i32) bool {
 
 // Drop the resident editor of a saved file.
 fn lens_release_document(old: i32) {
-    // Restore the source-only minimap before releasing the old document.
+    lens_mini_invalidate(old)
     lens_mini_offer(old, g_workspace_buffers[old])
-    g_lens_mini_document[old] = false
+    // A saved edit may have replaced the bytes behind the preview slot.
+    for slot in 0 to LENS_CACHE_SLOTS {
+        if g_lens_cache_id[slot] == old {
+            g_lens_cache_id[slot] = -1
+            g_lens_cache_text[slot] = ""
+            g_lens_cache_age[slot] = 0
+            lens_build_preview(slot, "")
+        }
+    }
     workspace_close_tab(old)
     g_workspace_buffers[old] = ""
     g_workspace_originals[old] = ""
@@ -1630,6 +1638,9 @@ fn lens_document_layout(r: ref ui_renderer, i: i32, resident: bool, detail: ref 
     // Defer full-file tokenization until bars are visible.
     if resident && (g_lens_plane_tilt != 0.0 || detail.lod > 1) {
         lens_mini_sync_document(r, i)
+        if detail.lod <= 1 && g_lens_mini_lines[i] != g_lens_wrap_total {
+            lens_code_flow(i, g_lens_wrap_total)
+        }
     }
 }
 
@@ -1651,7 +1662,9 @@ fn lens_document_content(r: ref ui_renderer, v: ref view, i: i32, leaf: lens_lea
     g_code_draw_glyphs = true
     detail.glyphs = lens_draw_document_batch(r, i, code_x, code_y, detail.zoom, squash, content)
     detail.drawn = detail.glyphs
-    if !detail.drawn { detail.drawn = lens_mini_draw(r, i, code_x, code_y, detail.zoom, squash) }
+    if !detail.drawn && g_lens_mini_lines[i] == g_lens_wrap_total {
+        detail.drawn = lens_mini_draw(r, i, code_x, code_y, detail.zoom, squash)
+    }
     if editing {
         draw_code_caret(r, code_x, code_y, code_line_h(), ui_mono_char_width(r, code_font_px(), CODE_FONT()), g_code_rows)
     }
@@ -1679,7 +1692,11 @@ fn lens_preview_content(r: ref ui_renderer, i: i32, leaf: lens_leaf_rect, conten
         let slot = g_lens_preview_slot
         if slot >= 0 {
             lens_preview_glyphs(r, slot, i, leaf, content, detail)
-            if !mini || lens_mini_stale(i) { lens_mini_offer(i, g_lens_cache_text[slot]) }
+            if mini && lens_mini_stale(i) {
+                lens_mini_invalidate(i)
+                mini = false
+            }
+            if !mini && !g_lens_source_done[i] { lens_mini_offer(i, g_lens_cache_text[slot]) }
         } else {
             // A ready minimap must never block a closer text preview.
             need_text = true
@@ -1707,14 +1724,18 @@ fn lens_leaf_draw_content(r: ref ui_renderer, v: ref view, i: i32, leaf: lens_le
     if resident || paged {
         lens_document_layout(r, i, resident, detail)
         if resident { progress.resident_lod = detail.lod }
-    } else if g_lens_mini_document[i] && g_workspace_buffers[i] != "" {
-        lens_mini_build(r, i, g_workspace_buffers[i])
+    } else if g_lens_mini_document[i] {
+        lens_mini_invalidate(i)
     }
     let inner = lens_leaf_code_clip(leaf, area.x0, area.y0, area.x1, area.y1, 1.0)
     ui_push_clip(r, inner.x, inner.y, inner.w, inner.h)
     let stream = false
     if detail.lod <= 1 && (resident || paged) {
         lens_document_content(r, v, i, leaf, content, detail, resident)
+    } else if resident {
+        if lens_mini_ready(i) { detail.fit = g_lens_mini_fit[i] }
+        let y = lens_code_y(leaf, detail.fit)
+        detail.drawn = lens_mini_draw(r, i, leaf.x + 1.0, y, detail.zoom, leaf.scale_y / leaf.scale)
     } else {
         stream = lens_preview_content(r, i, leaf, content, detail, progress)
     }
@@ -1724,7 +1745,6 @@ fn lens_leaf_draw_content(r: ref ui_renderer, v: ref view, i: i32, leaf: lens_le
         lens_preview_stream(i, allow && !lens_io_foreground_busy())
         if g_lens_preview_read { progress.reads = 0 }
     }
-    if !detail.drawn { lens_mini_loading(r, leaf, content) }
 }
 
 fn lens_leaf_actions(i: i32, area: ref lens_map_view, detail: ref lens_leaf_detail, progress: ref lens_map_progress) {
@@ -1745,14 +1765,13 @@ fn lens_leaf_context(v: ref view, i: i32, area: ref lens_map_view, lod: i32) {
 }
 
 fn lens_draw_source_leaf(r: ref ui_renderer, v: ref view, i: i32, leaf: lens_leaf_rect, area: ref lens_map_view, progress: ref lens_map_progress) {
-    progress.bars_total = progress.bars_total + 1
-    if g_lens_source_done[i] && lens_mini_ready(i) { progress.bars_ready = progress.bars_ready + 1 }
     let color = col_muted()
     if i == g_lens_selected { color = col_accent() }
     let content = lens_leaf_content(leaf, area.x0, area.y0, area.x1, area.y1)
     lens_leaf_frame(r, leaf, area.x0, area.y0, area.x1, area.y1, 1.0, color)
     let detail = lens_leaf_begin(v, i, leaf, area)
     lens_leaf_draw_content(r, v, i, leaf, content, area, progress, detail)
+    lens_mini_progress(i, progress)
     lens_leaf_actions(i, area, detail, progress)
     if detail.glyphs {
         lens_draw_label(r, v, i, leaf, content, detail.fit, color, area.over_map)
@@ -1783,16 +1802,17 @@ fn lens_draw_map(r: ref ui_renderer, v: ref view, area: ref lens_map_view, progr
         if h <= 1.0 || y >= area.y1 || y + h <= area.y0 { continue }
         let leaf = lens_leaf_rect(x, y, w, h, g_lens_distance, scale, scale)
         if !lens_leaf_seen(leaf) { continue }
-        if min_area > 0.0 && lens_overview_tile(r, v, i, leaf, area, min_area) {
-            if kind == 1 {
-                progress.simplified = progress.simplified + 1
-                progress.bars_total = progress.bars_total + 1
-                progress.bars_ready = progress.bars_ready + 1
-            }
+        let visibility = lens_leaf_visibility(v, i, leaf, area, min_area)
+        if visibility == LENS_LEAF_SKIP {
+            if kind == 1 { progress.simplified = progress.simplified + 1 }
+            if area.over_map && hit(v, x, y, w, h) { lens_leaf_context(v, i, area, 2) }
             continue
         }
-        on_screen[i] = 1
-        if kind == 2 {
+        on_screen[i] = visibility
+        lens_mini_check(i, area.moving)
+        if visibility == LENS_LEAF_SOURCE {
+            lens_distant_leaf(r, i, leaf, area, progress)
+        } else if kind == 2 {
             lens_draw_plain_leaf(r, v, i, leaf, area.x0, area.y0, area.x1, area.y1, area.over_map)
         } else {
             lens_draw_source_leaf(r, v, i, leaf, area, progress)
@@ -3062,7 +3082,8 @@ fn lens_leaf_frame(r: ref ui_renderer, leaf: lens_leaf_rect, x0: f64, y0: f64, x
         size = leaf.h
     }
     let near = lens_leaf_near(leaf, x0, y0, x1, y1)
-    if !near || size < LENS_FRAME_MIN {
+    if size < LENS_FRAME_MIN { return }
+    if !near {
         let content = lens_leaf_content(leaf, x0, y0, x1, y1)
         if content.w > 1.0 && content.h > 1.0 {
             ui_fill_rect(r, content.x, content.y, content.w, content.h, col_editor_panel_hi(), 0.0)
