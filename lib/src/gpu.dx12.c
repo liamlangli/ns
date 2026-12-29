@@ -268,7 +268,6 @@ typedef struct gpu_state_dx12 {
 
     ns_bool perf_enabled;
     ns_bool time_dispatches;
-    ns_bool perf_log_enabled;
     FILE *perf_log;
     u64 perf_frame_index;
     u32 perf_log_frames;
@@ -397,15 +396,15 @@ static void dx12_perf_init(ns_bool profiled) {
     QueryPerformanceFrequency(&_state.qpc_freq);
     const char *dp = getenv("NS_DX12_PERF");
     const char *up = getenv("NS_UI_PERF");
-    _state.perf_log_enabled = !profiled && (dp && dp[0] && dp[0] != '0');
+    const ns_bool dx12_perf = dp && dp[0] && dp[0] != '0';
     _state.time_dispatches = dx12_shader_perf_enabled();
-    _state.perf_enabled = _state.time_dispatches || _state.perf_log_enabled || (up && up[0] && up[0] != '0');
-    if (_state.perf_log_enabled) {
+    _state.perf_enabled = _state.time_dispatches || dx12_perf || (up && up[0] && up[0] != '0');
+    // Timing is silent. Only write summaries to an explicitly requested file.
+    if (!profiled && dx12_perf) {
         const char *log_path = getenv("NS_DX12_PERF_LOG");
         if (log_path && log_path[0]) {
             _state.perf_log = fopen(log_path, "w");
         }
-        if (!_state.perf_log) _state.perf_log = stderr;
     }
     const char *vs = getenv("NS_DX12_VSYNC");
     if (!vs || !vs[0]) vs = getenv("NS_GPU_VSYNC");
@@ -417,7 +416,7 @@ static void dx12_perf_init(ns_bool profiled) {
 }
 
 static void dx12_perf_log_frame(void) {
-    if (!_state.perf_log_enabled || !_state.perf_log) return;
+    if (!_state.perf_log) return;
     _state.perf_frame_index++;
     _state.perf_log_frames++;
     gpu_perf_stats *a = &_state.perf_accum;
@@ -437,17 +436,7 @@ static void dx12_perf_log_frame(void) {
     a->pso_creates += f->pso_creates;
     a->srv_cache_hits += f->srv_cache_hits;
     a->srv_cache_misses += f->srv_cache_misses;
-    if (f->fence_wait_ms > 6.94 || f->graveyard_drain_ms > 6.94 ||
-        f->submit_ms > 6.94 || f->present_ms > 20.0 || f->gpu_exec_ms > 6.94) {
-        fprintf(_state.perf_log,
-                "[dx12 spike f=%llu] gpu=%.2fms wait=%.2fms grave=%.2fms sub=%.2fms pres=%.2fms draws=%llu verts=%llu up=%llu(%.1fKB) buf+%llu/-%llu\n",
-                (unsigned long long)_state.perf_frame_index,
-                f->gpu_exec_ms, f->fence_wait_ms, f->graveyard_drain_ms, f->submit_ms, f->present_ms,
-                (unsigned long long)f->draw_calls, (unsigned long long)f->vertices,
-                (unsigned long long)f->upload_copies, (f64)f->upload_bytes / 1024.0,
-                (unsigned long long)f->buffer_creates, (unsigned long long)f->buffer_destroys);
-        fflush(_state.perf_log);
-    }
+    memset(&_state.perf_frame, 0, sizeof(_state.perf_frame));
     if (_state.perf_log_frames >= 60) {
         f64 n = (f64)_state.perf_log_frames;
         fprintf(_state.perf_log,
@@ -1555,7 +1544,7 @@ void gpu_destroy_device(void) {
     }
     if (_state.ts_readback) ID3D12Resource_Release(_state.ts_readback);
     if (_state.ts_heap) ID3D12QueryHeap_Release(_state.ts_heap);
-    if (_state.perf_log && _state.perf_log != stderr) fclose(_state.perf_log);
+    if (_state.perf_log) fclose(_state.perf_log);
     if (_state.fence_event) CloseHandle(_state.fence_event);
     if (_state.command_list) ID3D12GraphicsCommandList_Release(_state.command_list);
     if (_state.fence) ID3D12Fence_Release(_state.fence);
@@ -4166,7 +4155,6 @@ void gpu_commit(void) {
         _state.srv_cache_last_gpu.ptr = 0;
         dx12_reset_cl_cache();
         dx12_perf_log_frame();
-        if (_state.perf_log_enabled) memset(&_state.perf_frame, 0, sizeof(_state.perf_frame));
     }
     // Keep _state.frame_slot and _v2.ring_section strictly in lockstep.
     _state.frame_slot = (_state.frame_slot + 1) % GPU_SWAP_BUFFER_COUNT;
