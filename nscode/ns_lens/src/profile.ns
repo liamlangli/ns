@@ -1,0 +1,297 @@
+// Drive the normal map and I/O paths at continuous cadence. Keep these
+// camera movements out of the user's saved view and editor state.
+use os
+use std
+use ui
+use view
+use gpu
+
+lit LENS_PROFILE_OVERVIEW = 0
+lit LENS_PROFILE_PAN = 1
+lit LENS_PROFILE_MINIMAP = 2
+lit LENS_PROFILE_REFRESH = 3
+lit LENS_PROFILE_DETAIL = 4
+lit LENS_PROFILE_CASES = 5
+lit LENS_PROFILE_WARMUP = 12
+lit LENS_PROFILE_SAMPLES = 120
+lit LENS_PROFILE_SECONDS = 6.0
+lit LENS_PROFILE_SCAN_SECONDS = 90.0
+lit LENS_PROFILE_FILE = "ns_lens_profile.json"
+
+let g_lens_profiling = false
+let g_lens_profile_case = -1
+let g_lens_profile_frame = 0
+let g_lens_profile_count = 0
+let g_lens_profile_warmup = 0
+let g_lens_profile_started: f64 = 0.0
+let g_lens_profile_previous: f64 = 0.0
+let g_lens_profile_home: f64 = 0.0
+let g_lens_profile_width = 0
+let g_lens_profile_height = 0
+let g_lens_profile_path = ""
+let g_lens_profile_results = ""
+let g_lens_profile_error = ""
+let g_lens_profile_finished = false
+let g_lens_profile_open_ms: f64 = 0.0
+let g_lens_profile_load_frames = 0
+let g_lens_profile_load_max: f64 = 0.0
+let g_lens_profile_load_interval: f64 = 0.0
+let g_lens_profile_first = lens_profile_cost {}
+let g_lens_profile_inactive = 0
+
+fn lens_profile_flag(arg: str) bool {
+    return arg == "--profile" || arg == "--benchmark"
+}
+
+fn lens_profile_requested() bool {
+    let argc = stof(os_env("NS_ARGC")) as i32
+    if argc > 0 && lens_profile_flag(os_env("NS_ARG0")) { return true }
+    return argc > 1 && lens_profile_flag(os_env("NS_ARG1"))
+}
+
+fn lens_profile_root(first: str, second: str, cwd: str) str {
+    let root = first
+    if lens_profile_flag(root) { root = second }
+    if root == "" || lens_profile_flag(root) { return cwd }
+    return root
+}
+
+fn lens_profile_name(index: i32) str {
+    if index == LENS_PROFILE_OVERVIEW { return "overview" }
+    if index == LENS_PROFILE_PAN { return "pan_zoom" }
+    if index == LENS_PROFILE_MINIMAP { return "minimap" }
+    if index == LENS_PROFILE_REFRESH { return "refresh" }
+    if index == LENS_PROFILE_DETAIL { return "detail" }
+    return "opening"
+}
+
+fn lens_profile_focus() {
+    let closest = -1
+    let best: f64 = 0.0
+    for i in 0 to g_workspace_count {
+        if g_lens_files[i] != 1 || g_lens_weight[i] <= 0.0 { continue }
+        let x = g_lens_x[i] + 0.5 * g_lens_w[i]
+        let y = g_lens_y[i] + 0.5 * g_lens_h[i]
+        let distance = x * x + y * y
+        if closest < 0 || distance < best {
+            closest = i
+            best = distance
+        }
+    }
+    if closest >= 0 { lens_focus_file(closest, g_lens_view_w, g_lens_body_h) }
+}
+
+fn lens_profile_camera(index: i32) {
+    lens_map_home()
+    g_lens_profile_home = g_lens_target_distance
+    if index == LENS_PROFILE_MINIMAP || index == LENS_PROFILE_REFRESH {
+        // Put roughly two hundred leaves in the viewport on a dense map.
+        let zoom = clamp(sqrt(g_lens_file_count as f64 / 200.0), 1.5, 8.0)
+        g_lens_target_distance = clamp(g_lens_profile_home / zoom, LENS_DISTANCE_MIN, LENS_DISTANCE_LIMIT)
+    }
+    if index == LENS_PROFILE_DETAIL { lens_profile_focus() }
+    g_lens_center_x = g_lens_target_x
+    g_lens_center_y = g_lens_target_y
+    g_lens_distance = g_lens_target_distance
+}
+
+fn lens_profile_pan(frame: i32) {
+    let angle = frame as f64 * 6.283185307 / LENS_PROFILE_SAMPLES
+    g_lens_target_x = 200.0 * sin(angle)
+    g_lens_target_y = 110.0 * sin(angle * 2.0)
+    g_lens_target_distance = g_lens_profile_home * (0.57 + 0.32 * cos(angle))
+}
+
+fn lens_profile_begin(v: ref view, index: i32) {
+    g_lens_profile_case = index
+    g_lens_profile_frame = 0
+    g_lens_profile_count = 0
+    g_lens_profile_warmup = 0
+    g_lens_profile_previous = 0.0
+    g_lens_profile_gpu_count = 0
+    g_lens_profile_device_count = 0
+    g_lens_profile_inactive = 0
+    g_lens_profile_transition = lens_profile_peak {}
+    g_lens_perf_prev = -1.0
+    lens_profile_camera(index)
+    let title = "NS Lens Profile   " + itos(index + 1) + "/" + itos(LENS_PROFILE_CASES) + "   " + lens_profile_name(index)
+    view_set_title(v, title)
+    g_lens_profile_started = os_time()
+}
+
+fn lens_profile_save_case() {
+    if g_lens_profile_count == 0 { return }
+    if g_lens_profile_results != "" { g_lens_profile_results = g_lens_profile_results + ",\n" }
+    g_lens_profile_results = g_lens_profile_results + lens_profile_summary()
+    g_lens_profile_count = 0
+}
+
+fn lens_profile_next(v: ref view) bool {
+    let index = g_lens_profile_case
+    lens_profile_save_case()
+    if index + 1 == LENS_PROFILE_CASES {
+        lens_profile_stop(v, "complete")
+        return false
+    }
+    if !lens_profile_write("running") {
+        lens_profile_stop(v, "report_failed")
+        return false
+    }
+    lens_profile_begin(v, index + 1)
+    return true
+}
+
+fn lens_profile_skip(index: i32, frame: i32, elapsed: f64) bool {
+    // The refresh starts in the same view as the preceding case. Capture the
+    // very first frame, including publication of a fast rescan.
+    return index != LENS_PROFILE_REFRESH && frame <= LENS_PROFILE_WARMUP && elapsed < 0.75
+}
+
+fn lens_profile_advance(v: ref view, now: f64) bool {
+    if g_lens_profile_previous == 0.0 { return true }
+    let dt = (now - g_lens_profile_previous) * 1000.0
+    if dt <= 0.0 {
+        lens_profile_stop(v, "clock_interrupted")
+        return false
+    }
+    // On an unpaced device the scan can outlast the entire sample window.
+    // Capture the callback that adopted it, including layout and Present.
+    if g_lens_profile_publishing {
+        lens_profile_peak_sample(ref g_lens_profile_refresh_frame, dt, g_lens_profile_cost)
+        g_lens_profile_publishing = false
+    }
+    let index = g_lens_profile_case
+    if index < 0 {
+        if dt > g_lens_profile_load_interval { g_lens_profile_load_interval = dt }
+        if g_workspace_root != "" {
+            g_lens_profile_open_ms = (now - g_lens_profile_started) * 1000.0
+            if g_lens_file_count > 0 { return lens_profile_next(v) }
+            lens_profile_stop(v, "empty_map")
+            return false
+        }
+        if now - g_lens_profile_started > LENS_PROFILE_SCAN_SECONDS {
+            lens_profile_stop(v, "scan_timeout")
+            return false
+        }
+        return true
+    }
+    let elapsed = now - g_lens_profile_started
+    if lens_profile_skip(index, g_lens_profile_frame, elapsed) {
+        g_lens_profile_warmup = g_lens_profile_warmup + 1
+        lens_profile_peak_sample(ref g_lens_profile_transition, dt, g_lens_profile_cost)
+        return true
+    }
+    if g_lens_profile_count < LENS_PROFILE_SAMPLES { lens_profile_sample(dt) }
+    if elapsed < LENS_PROFILE_SECONDS {
+        if g_lens_profile_count < LENS_PROFILE_SAMPLES { return true }
+        if index == LENS_PROFILE_REFRESH && workspace_scanning() { return true }
+    }
+    return lens_profile_next(v)
+}
+
+fn lens_profile_draw(r: ref ui_renderer, v: ref view) {
+    let now = os_time()
+    g_lens_profile_previous = now
+    g_lens_profile_frame = g_lens_profile_frame + 1
+    if g_lens_profile_case == LENS_PROFILE_PAN { lens_profile_pan(g_lens_profile_frame) }
+    if g_lens_profile_case == LENS_PROFILE_REFRESH && g_lens_profile_frame == 1 {
+        workspace_scan_request(WORKSPACE_REFRESH, g_workspace_root)
+    }
+    g_lens_profile_cost = lens_profile_cost {}
+    workspace_scan_tick(now, true)
+    g_lens_profile_cost.workspace = (os_time() - now) * 1000.0
+    lens_present(r, v)
+    let cpu = (os_time() - now) * 1000.0
+    g_lens_profile_cost.cpu = cpu
+    if g_lens_profile_case >= 0 { return }
+    g_lens_profile_load_frames = g_lens_profile_load_frames + 1
+    if cpu > g_lens_profile_load_max { g_lens_profile_load_max = cpu }
+    if g_workspace_root != "" {
+        g_lens_profile_first = g_lens_profile_cost
+    }
+}
+
+// The callback follows the previous frame's Present. Reset DX12 counters in
+// warmup too, as timestamps refer to an earlier in-flight slot.
+fn lens_profile_frame(r: ref ui_renderer, v: ref view) {
+    let now = os_time()
+    g_lens_profile_supported = gpu_perf_get_stats(ref g_lens_profile_device, true)
+    if g_lens_profile_error != "" {
+        lens_profile_stop(v, g_lens_profile_error)
+        return
+    }
+    if v.framebuffer_width != g_lens_profile_width || v.framebuffer_height != g_lens_profile_height {
+        lens_profile_stop(v, "output_resized")
+        return
+    }
+    if !lens_profile_advance(v, now) { return }
+    if !view_is_active(v) { g_lens_profile_inactive = g_lens_profile_inactive + 1 }
+    reset_view_input(v)
+    lens_profile_draw(r, v)
+    view_request_frame(v, 1)
+}
+
+fn lens_profile_stop(v: ref view, status: str) {
+    g_lens_profile_finished = true
+    lens_profile_save_case()
+    if lens_profile_write(status) {
+        print("NS Lens " + status + "  " + g_lens_profile_path + "\n")
+    }
+    view_close(v)
+}
+
+fn lens_profile_directory(root: str) str {
+    let kind = os_path_kind(root)
+    if kind == 2 || kind == 3 {
+        // The watcher ignores this directory, including atomic checkpoints.
+        let dir = root + "/bin/ns_lens"
+        os_make_dirs(dir)
+        if os_path_kind(dir) == 2 { return dir }
+    }
+    return os_app_data_dir("ns_lens")
+}
+
+fn lens_profile_run() {
+    g_lens_profiling = true
+    g_workspace_root = ""
+    g_panel_state = false
+    g_workspace_state = false
+    g_lens_continuous = true
+    g_lens_perf_state = 1
+    let cwd = os_cwd()
+    if os_platform() == OS_PLATFORM_MACOS && os_env("PWD") != "" { cwd = os_env("PWD") }
+    let second = ""
+    if stof(os_env("NS_ARGC")) >= 2.0 { second = os_env("NS_ARG1") }
+    let root = lens_profile_root(os_env("NS_ARG0"), second, cwd)
+    g_lens_profile_path = lens_profile_directory(root) + "/" + LENS_PROFILE_FILE
+    window_size_load()
+    let v = view_create("NS Lens Profile   opening", g_window_size_w, g_window_size_h)
+    g_lens_profile_width = v.framebuffer_width
+    g_lens_profile_height = v.framebuffer_height
+    if !lens_profile_write("running") {
+        view_close(v)
+        return
+    }
+    if !gpu_request_profiled_device(v) {
+        lens_profile_stop(v, "gpu_unavailable")
+        return
+    }
+    let r = ui_renderer_create(v)
+    lens_font_init(r)
+    lens_profile_init()
+    v.on_frame({ frame in
+        lens_profile_frame(r, frame)
+    })
+    v.on_terminate({ dead in
+        if !g_lens_profile_finished {
+            lens_profile_save_case()
+            lens_profile_write("interrupted")
+        }
+        workspace_scan_shutdown()
+        lens_font_shutdown()
+        ui_renderer_destroy(r)
+    })
+    workspace_scan_request(WORKSPACE_OPEN, root)
+    g_lens_profile_started = os_time()
+    view_run(v)
+}

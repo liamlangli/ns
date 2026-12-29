@@ -1,0 +1,164 @@
+// Exercise the actual draw path at capacity. No timing assumptions or
+// access to a large checkout are needed for this regression.
+use std
+use os
+use task
+use view
+use gpu
+use ui
+
+fn fill_overview() {
+    g_workspace_count = 4096
+    g_lens_file_count = 4096
+    g_lens_code_world = 0.01
+    g_lens_distance = 800.0
+    g_lens_target_distance = 800.0
+    g_lens_center_x = 0.0
+    g_lens_center_y = 0.0
+    lens_plane_setup(1024.0, 0.0, 768.0)
+    let sketch = lens_sketch("use std\n\nfn code() {\n    return 1\n}\n", 12)
+    assert (sketch & 15) == 8
+    for i in 0 to g_workspace_count {
+        g_lens_x[i] = -512.0 + ((i % 64) as f64) * 16.0
+        g_lens_y[i] = -384.0 + ((i / 64) as f64) * 12.0
+        g_lens_w[i] = 16.0
+        g_lens_h[i] = 12.0
+        g_lens_weight[i] = 100.0
+        g_lens_source_rows[i] = 100
+        g_lens_source_columns[i] = 60
+        g_lens_leaf_fit[i] = 1.0
+        g_lens_files[i] = 1
+        g_workspace_index.sketch[i] = sketch
+    }
+}
+
+fn check_overview(r: ref ui_renderer, v: ref view) {
+    fill_overview()
+    let area = lens_map_view { 1024.0, 0.0, 768.0, 0.0, 0.0, 1024.0, 768.0, false, true }
+    let progress = lens_map_progress { 0, LENS_CACHE_SLOTS, -1, 0, 0, 0, 0, 0 }
+    ui_begin_frame(r)
+    lens_draw_map(r, v, area, progress)
+    assert progress.bars_total == 4096 && progress.bars_ready == 4096
+    assert lens_warm_pick() < 0
+    g_lens_message = "important"
+    lens_schedule_frame(true, 0)
+    assert g_lens_frame_delay == 0 && g_lens_message == "important"
+    // Coarse tiles are still interactive. A right click focuses the file.
+    area.over_map = true
+    g_mouse_x = 8.0
+    g_mouse_y = 6.0
+    v.mouse_right_pressed = true
+    lens_draw_map(r, v, area, progress)
+    assert g_lens_selected == 0 && !v.mouse_right_pressed && g_lens_target_distance < 800.0
+    assert lens_warm_pick() == 0 && !g_lens_io_running
+    // The camera left a pending read behind. No new geometry while moving.
+    lens_mini_offer(1, "fn unused() {}")
+    g_lens_source_done[1] = true
+    lens_mini_frame(r, true)
+    assert g_lens_mini_queue_count == 1 && !lens_mini_ready(1)
+    lens_mini_frame(r, false)
+    assert g_lens_mini_queue_count == 0 && !lens_mini_ready(1) && !g_lens_source_done[1]
+    // At a closer zoom, only visible files become warm candidates.
+    area.over_map = false
+    area.moving = false
+    g_lens_distance = 120.0
+    lens_draw_map(r, v, area, progress)
+    assert g_lens_on_screen[0] == 0 && g_lens_on_screen[32 * 64 + 32] == 1
+    assert lens_warm_pick() > 0
+}
+
+fn check_tilt_culling() {
+    g_lens_tilt = 55.0
+    lens_plane_setup(1024.0, 0.0, 768.0)
+    let near_edge = g_lens_plane_cy + g_lens_band_bottom - 30.0
+    let hidden = lens_leaf_rect(1000.0, near_edge, 20.0, 20.0, 1.0, 1.0, 1.0)
+    assert hidden.x < g_lens_view_x1 && !lens_leaf_seen(hidden)
+    hidden.x = 512.0
+    assert lens_leaf_seen(hidden)
+    g_lens_tilt = -55.0
+    lens_plane_setup(1024.0, 0.0, 768.0)
+    hidden.x = 1000.0
+    hidden.y = g_lens_plane_cy + g_lens_band_top + 10.0
+    assert !lens_leaf_seen(hidden)
+}
+
+fn check_detail_feedback() {
+    let full = lens_overview_area(1280.0, 800.0, false)
+    assert lens_overview_area(1280.0, 800.0, true) > full
+    for n in 0 to 6 { lens_detail_feedback(1.0, 1000.0, false) }
+    assert g_lens_detail_level == 0
+    for n in 0 to 3 { lens_detail_feedback(3.0, 55.0, true) }
+    assert lens_overview_area(1280.0, 800.0, false) == full * 2.0
+    for n in 0 to 5 { lens_detail_feedback(48.0, 50.0, true) }
+    assert g_lens_detail_level == 3
+    for n in 0 to 119 { lens_detail_feedback(3.0, 16.7, true) }
+    assert g_lens_detail_level == 3
+    lens_detail_feedback(3.0, 16.7, true)
+    assert g_lens_detail_level == 2
+    for n in 0 to 240 { lens_detail_feedback(3.0, 16.7, true) }
+    assert g_lens_detail_level == 0
+}
+
+fn check_minimap_budget(r: ref ui_renderer) {
+    let count = LENS_MINI_BATCH_LIMIT + LENS_MINI_RELEASE_LIMIT + 1
+    for i in 0 to count {
+        g_lens_mini_batch[i] = ui_rect_batch_create(r)
+        assert g_lens_mini_batch[i] != 0
+        g_lens_source_done[i] = true
+        g_lens_on_screen[i] = 0
+    }
+    g_lens_mini_live = count
+    g_lens_selected = 0
+    g_lens_on_screen[1] = 1
+    g_lens_mini_document[2] = true
+    lens_mini_trim(r)
+    assert g_lens_mini_live == count - LENS_MINI_RELEASE_LIMIT
+    assert lens_mini_ready(0) && lens_mini_ready(1) && lens_mini_ready(2)
+    assert !lens_mini_ready(3) && !g_lens_source_done[3]
+    lens_mini_trim(r)
+    assert g_lens_mini_live == LENS_MINI_BATCH_LIMIT
+}
+
+fn draw_font_sample(r: ref ui_renderer, text: str) {
+    ui_begin_frame(r)
+    ui_draw_text(r, 20.0, 24.0, text, 16.0, 0xffffffffu, FONT_MONO())
+    ui_flush(r, ui_color_rgba { 0.0, 0.0, 0.0, 1.0 })
+    gpu_commit()
+    lens_font_request(r)
+}
+
+fn check_overview_font(r: ref ui_renderer) {
+    lens_font_init(r)
+    draw_font_sample(r, "code")
+    assert !g_lens_font_loading
+    draw_font_sample(r, "代码")
+    assert g_lens_font_loading
+    let deadline = os_time() + 8.0
+    loop g_lens_font_loading && os_time() < deadline {
+        lens_font_collect(r)
+        sleep(1)
+    }
+    assert !g_lens_font_loading
+    draw_font_sample(r, "代码")
+    assert !g_lens_font_loading
+    // Simulate closing the window while a replacement face is decoding.
+    lens_font_init(r)
+    draw_font_sample(r, "仓库")
+    assert g_lens_font_loading
+    lens_font_shutdown()
+    assert !g_lens_font_loading
+}
+
+fn main() {
+    let v = view_create("Overview test", 1024, 768)
+    let available = gpu_request_device(v)
+    let r = ui_renderer_create(v)
+    check_overview(r, v)
+    check_tilt_culling()
+    check_detail_feedback()
+    check_minimap_budget(r)
+    if available { check_overview_font(r) }
+    ui_renderer_destroy(r)
+    view_close(v)
+    print("overview_test: passed\n")
+}

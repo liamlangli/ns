@@ -1,0 +1,183 @@
+// Serialize watcher access and directory enumeration. A worker owns the
+// staging arrays until it sets done. No filesystem call holds the lock.
+use os
+use task
+
+lit WORKSPACE_POLL = 1
+lit WORKSPACE_REFRESH = 2
+lit WORKSPACE_OPEN = 3
+lit WORKSPACE_CLOSE = 4
+lit WORKSPACE_UNCHANGED = -2
+
+let g_workspace_scan_lock: ref os_lock = nil
+let g_workspace_scan_ready = false
+let g_workspace_scan_state = [i32](5) // done, count, cancelled, processed, total
+let g_workspace_scan_fraction: f64 = -1.0
+let g_workspace_scan_text = [str](3) // outline, panel state, clean editor
+let g_workspace_scan_active = ""
+let g_workspace_scan_original = ""
+let g_workspace_scan_job = 0
+let g_workspace_scan_root = ""
+let g_workspace_scan_pending = 0
+let g_workspace_scan_target = ""
+let g_workspace_scan_next: f64 = 0.0
+
+fn workspace_scanning() bool {
+    return g_workspace_scan_pending >= WORKSPACE_REFRESH || g_workspace_scan_job >= WORKSPACE_REFRESH
+}
+
+fn workspace_scan_request(action: i32, root: str) {
+    // Coalesce refreshes. A project switch supersedes all older requests.
+    if action == WORKSPACE_REFRESH && (root == "" || g_workspace_scan_pending >= WORKSPACE_OPEN || g_workspace_scan_job == WORKSPACE_OPEN) {
+        return
+    }
+    g_workspace_scan_pending = action
+    g_workspace_scan_target = root
+    g_lens_input_dirty = true
+}
+
+fn workspace_scan_progress(processed: i32, total: i32) bool {
+    os_lock_acquire(g_workspace_scan_lock)
+    let cancelled = g_workspace_scan_state[2] != 0
+    g_workspace_scan_state[3] = processed
+    g_workspace_scan_state[4] = total
+    os_lock_release(g_workspace_scan_lock)
+    return cancelled
+}
+
+fn workspace_scan_run(action: i32, root: str, tree: workspace_index, active: str, output: [str], shown_count: i32) i32 {
+    if action == WORKSPACE_CLOSE {
+        os_watch_stop()
+        return WORKSPACE_UNCHANGED
+    }
+    if action == WORKSPACE_POLL && (os_watch_poll() & 255) == 0 {
+        return WORKSPACE_UNCHANGED
+    }
+    let count = workspace_index_scan(root, tree, true)
+    if count < 0 { return count }
+    if action == WORKSPACE_POLL && count == shown_count && workspace_index_same(tree, count) {
+        return WORKSPACE_UNCHANGED
+    }
+    if action == WORKSPACE_OPEN {
+        output[0] = os_read_file(root + "/bin/ns_lens/outline")
+        output[1] = os_read_file(root + "/bin/ns_lens/layout")
+    } else if active != "" {
+        lens_str_slot_sync(output, 2, os_read_file(active))
+    }
+    return count
+}
+
+fn workspace_scan_start(action: i32, root: str) {
+    if !g_workspace_scan_ready {
+        g_workspace_scan_lock = os_lock_create()
+        g_workspace_scan_ready = true
+    }
+    g_workspace_scan_job = action
+    g_workspace_scan_root = root
+    g_workspace_scan_active = workspace_path(g_workspace_active)
+    g_workspace_scan_original = ""
+    if g_workspace_active >= 0 { g_workspace_scan_original = g_workspace_originals[g_workspace_active] }
+    let lock = g_workspace_scan_lock
+    let state = g_workspace_scan_state
+    let output = g_workspace_scan_text
+    let tree = g_workspace_stage
+    let active = g_workspace_scan_active
+    let shown_count = g_workspace_count
+    state[0] = 0
+    state[2] = 0
+    state[3] = 0
+    state[4] = 0
+    g_workspace_scan_fraction = -1.0
+    if g_lens_profiling { g_lens_profile_scan_begin = os_time() }
+    let pending = dispatch(queue_worker) { in
+        let count = workspace_scan_run(action, root, tree, active, output, shown_count)
+        os_lock_acquire(lock)
+        // A shutdown cannot start another job. A superseding request can,
+        // so leave the watcher to the next serialized job in that case.
+        let shutdown = state[2] == 2
+        state[1] = count
+        state[0] = 1
+        os_lock_release(lock)
+        if shutdown { os_watch_stop() }
+    }
+}
+
+fn workspace_scan_finish(action: i32, root: str, count: i32) {
+    if count == WORKSPACE_UNCHANGED { return }
+    g_lens_input_dirty = true
+    if action == WORKSPACE_OPEN {
+        if count < 0 {
+            if g_lens_profiling { return }
+            recent_remove(root)
+            g_lens_message = "Project folder not found: " + root
+            // A successful open could have been superseded by this failed
+            // request. Restore the watcher for the still displayed project.
+            if g_workspace_root == "" {
+                workspace_scan_request(WORKSPACE_CLOSE, "")
+            } else {
+                workspace_scan_request(WORKSPACE_REFRESH, g_workspace_root)
+            }
+        } else if lens_open_blocked() {
+            // The old project acquired an edit while the new one loaded.
+            workspace_scan_request(WORKSPACE_REFRESH, g_workspace_root)
+        } else {
+            lens_publish_root(root, count)
+        }
+        return
+    }
+    if root != g_workspace_root || count < 0 { return }
+    if !workspace_stage_keeps_edits(count) {
+        g_lens_message = "Save the current file before refreshing the map"
+        return
+    }
+    workspace_apply_refresh(count)
+    outline_finish_change()
+}
+
+fn workspace_scan_collect() {
+    if !os_lock_try_acquire(g_workspace_scan_lock) { return }
+    let superseded = g_workspace_scan_pending >= WORKSPACE_OPEN
+    if superseded { g_workspace_scan_state[2] = 1 }
+    let done = g_workspace_scan_state[0] != 0
+    let count = g_workspace_scan_state[1]
+    if !superseded && g_workspace_scan_state[4] > 0 {
+        g_workspace_scan_fraction = (g_workspace_scan_state[3] as f64) / (g_workspace_scan_state[4] as f64)
+    }
+    os_lock_release(g_workspace_scan_lock)
+    if !done { return }
+    let action = g_workspace_scan_job
+    g_workspace_scan_job = 0
+    if superseded { return }
+    let start: f64 = 0.0
+    if g_lens_profiling { start = os_time() }
+    workspace_scan_finish(action, g_workspace_scan_root, count)
+    if g_lens_profiling { lens_profile_scan_done(action, count, start) }
+}
+
+fn workspace_scan_tick(now: f64, active: bool) {
+    if g_workspace_scan_job != 0 {
+        workspace_scan_collect()
+        if g_workspace_scan_job != 0 { return }
+    }
+    if g_workspace_scan_pending != 0 {
+        workspace_scan_start(g_workspace_scan_pending, g_workspace_scan_target)
+        g_workspace_scan_pending = 0
+    } else if g_workspace_root != "" && now >= g_workspace_scan_next {
+        workspace_scan_start(WORKSPACE_POLL, g_workspace_root)
+    } else { return }
+    g_workspace_scan_next = now + 0.1
+    if !active { g_workspace_scan_next = now + 1.0 }
+}
+
+// A running job still owns the watcher. Let it release the watcher itself.
+fn workspace_scan_shutdown() {
+    if g_workspace_scan_job == 0 {
+        os_watch_stop()
+        return
+    }
+    os_lock_acquire(g_workspace_scan_lock)
+    let done = g_workspace_scan_state[0] != 0
+    g_workspace_scan_state[2] = 2
+    os_lock_release(g_workspace_scan_lock)
+    if done { os_watch_stop() }
+}

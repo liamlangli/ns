@@ -6,29 +6,25 @@ use ui
 
 fn main() {
     g_workspace_streaming = true
+    g_workspace_async = true
+    if lens_profile_requested() {
+        lens_profile_run()
+        return
+    }
     // A launched app bundle starts inside its own resource directory, so
     // without an argument the shell's directory is the project to map; opened
     // from Finder or the Dock, the most recent project opens again.
     g_workspace_root = recent_startup_root(os_env("NS_ARG0"), os_env("PWD"), os_cwd())
     lens_mobile_start()
-    if g_workspace_root != "" {
-        workspace_init()
-        if g_workspace_count >= 0 {
-            recent_add(g_workspace_root)
-        } else if g_recent_restored {
-            // The remembered project is gone: forget it and open empty.
-            recent_remove(g_workspace_root)
-            lens_close_root()
-        }
-    }
-    panel_state_load()
+    let root = g_workspace_root
+    g_workspace_root = ""
     window_size_load()
     let v = view_create(lens_window_title_text(), g_window_size_w, g_window_size_h)
     if gpu_request_device(v) {
         let r = ui_renderer_create(v)
         // PingFang SC MSDF so filenames and document text can show CJK.
         // MAIN/MONO draws fall back to FONT_ZH for missing glyphs.
-        ui_load_builtin_chinese_font(r)
+        lens_font_init(r)
         lens_dock_menu(v)
         v.on_frame({ frame in
             lens_frame(r, frame)
@@ -37,12 +33,14 @@ fn main() {
             // Save before shutdown clears the terminal's open flag.
             panel_state_save()
             window_size_save(dead.width, dead.height)
-            os_watch_stop()
+            workspace_scan_shutdown()
+            lens_settings_shutdown()
             lens_debug_shutdown()
             terminal_shutdown()
+            lens_font_shutdown()
             ui_renderer_destroy(r)
         })
-        panel_state_restore()
+        if root != "" { workspace_scan_request(WORKSPACE_OPEN, root) }
         view_run(v)
     } else {
         print("ns_lens: GPU backend unavailable\n")

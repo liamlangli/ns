@@ -739,8 +739,7 @@ static void test_nsfont_builtin_assets(void) {
     assert(ui_font_glyph(&r->fonts[UI_FONT_MONO], '0') != NULL);
     io_image *main_img = ui_font_image_load(r->font_main_image);
     assert(main_img && main_img->width == 512 && main_img->height == 512 && main_img->channels == 4);
-    free(main_img->data);
-    free(main_img);
+    io_image_destroy(main_img);
 
     assert(ui_load_builtin_chinese_font(r));
     assert(r->fonts[UI_FONT_ZH].glyph_count > 3000);
@@ -748,11 +747,26 @@ static void test_nsfont_builtin_assets(void) {
     assert(ui_font_glyph(&r->fonts[UI_FONT_ZH], 0x4E2D) != NULL);
     io_image *zh_img = ui_font_image_load(r->font_zh_image);
     assert(zh_img && zh_img->width == 2598 && zh_img->height == 2571 && zh_img->channels == 4);
-    free(zh_img->data);
-    free(zh_img);
+    io_image_destroy(zh_img);
+
+    // An in-flight job only owns its snapshot. Changing fonts invalidates
+    // it, and window teardown can discard a decoded result without a GPU.
+    assert(!ui_font_job_needed(r));
+    r->font_zh_requested = true;
+    ui_font_job *stale = ui_font_job_next(r);
+    assert(stale && !ui_font_job_next(r));
+    assert(ui_load_builtin_chinese_font(r));
+    assert(!ui_font_job_finish(r, stale));
+    assert(!r->font_zh_texture_failed);
+    r->font_zh_requested = true;
+    ui_font_job *closing = ui_font_job_next(r);
+    assert(closing);
 
     for (i32 i = 0; i < UI_FONT_COUNT; i++) free(r->fonts[i].glyphs);
     free(r);
+    ui_font_job_decode(closing);
+    assert(closing->texels && closing->width == 2598 && closing->height == 512 + UI_FONT_PACK_GUTTER + 2571);
+    assert(!ui_font_job_finish(NULL, closing));
 }
 
 static void test_ui_shader_bindings_and_quad_origin(void) {

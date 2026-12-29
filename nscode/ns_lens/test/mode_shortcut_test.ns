@@ -2,6 +2,7 @@
 // menu names each shortcut.
 use std
 use os
+use task
 use view
 use editor
 use workspace
@@ -60,7 +61,17 @@ fn main() {
     let before = g_lens_view_mode
     check("other digits leave the mode alone", lens_mode_shortcut_keys(v) == false && g_lens_view_mode == before)
 
+    // Both modes can still have a Git task in flight. Finish these before
+    // the test runner releases the script's function values.
+    let deadline = os_time() + 10.0
+    loop (g_lens_change_running || lens_history_busy()) && os_time() < deadline {
+        lens_changes_poll()
+        lens_history_poll()
+        sleep(1)
+    }
+    assert !g_lens_change_running && !lens_history_busy()
     view_close(v)
     os_watch_stop()
+    os_remove_tree(root)
     print("mode shortcut: passed" + unescape("\n"))
 }

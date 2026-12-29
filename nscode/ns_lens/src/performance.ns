@@ -28,6 +28,17 @@ fn status_sample(now: f64) {
     }
 }
 
+// Keep the actual sample visible. A static map deliberately redraws only
+// once per second, while input requests a new frame immediately.
+fn status_fps_text() str {
+    let value = itos(g_status_fps) + " FPS"
+    if g_status_fps <= 2 && g_lens_frame_active && g_lens_frame_delay >= LENS_IDLE_POLL_MS &&
+        !g_lens_continuous && !g_lens_input_dirty && !lens_input_recent(g_lens_frame_time) {
+        return value + " (idle)"
+    }
+    return value
+}
+
 // A full meter represents 60 rendered frames per second; faster displays
 // retain their actual rate in the adjacent numeric readout.
 fn status_fps_fraction(fps: i32) f64 {

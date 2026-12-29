@@ -49,8 +49,8 @@ fn panel_state_entry_path(relative: str) str {
         return ""
     }
     for i in 0 to g_workspace_count {
-        if workspace_relative_path(os_entry_path(i)) == relative {
-            return os_entry_path(i)
+        if g_workspace_index.relative[i] == relative {
+            return workspace_path(i)
         }
     }
     return ""
@@ -94,9 +94,6 @@ fn panel_state_save() {
     if panel_state_save_allowed() == false {
         return
     }
-    if os_make_dirs(workspace_join_root("bin/ns_lens")) == 0 {
-        return
-    }
     let view = panel_state_view_text()
     g_panel_view_saved = view
     let text = "outline.open=" + panel_state_flag(g_outline_open) + "\n"
@@ -118,7 +115,7 @@ fn panel_state_save() {
         text = text + "terminal.w=" + ftos(g_terminal_w) + "\n"
         text = text + "terminal.h=" + ftos(g_terminal_h) + "\n"
     }
-    os_write_file_atomic(panel_state_path(), text + view)
+    lens_setting_save(panel_state_path(), text + view)
 }
 
 // Each frame: once the camera rests, write the view if it moved since the
@@ -243,7 +240,12 @@ fn panel_state_load() {
     if panel_state_save_allowed() == false {
         return
     }
-    let text = os_read_file(panel_state_path())
+    let text = ""
+    if g_workspace_async {
+        text = g_workspace_scan_text[1]
+    } else {
+        text = os_read_file(panel_state_path())
+    }
     if text == "" {
         return
     }

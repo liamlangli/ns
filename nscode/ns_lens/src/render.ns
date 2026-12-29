@@ -209,7 +209,13 @@ fn render_frame(r: ref ui_renderer, v: ref view) {
     g_lens_titlebar_right = view_titlebar_inset_right(v)
     g_mouse_x = ui_content_x(r, v.mouse_x)
     g_mouse_y = ui_content_y(r, v.mouse_y)
-    lens_touch_update(r, v)
+    if g_lens_profiling {
+        // Keep hover, automatic editor activation and gestures out of the run.
+        g_mouse_x = -1.0
+        g_mouse_y = -1.0
+    } else {
+        lens_touch_update(r, v)
+    }
     let w = (ui_canvas_width(r) & 1048575) as f64
     let h = (ui_canvas_height(r) & 1048575) as f64
     file_popup_input(v, w, h)
@@ -275,7 +281,7 @@ fn draw_status_bar(r: ref ui_renderer, x: f64, y: f64, w: f64, detail: lens_deta
             draw_status_meter(r, right, bar_y, fps_bar_w, status_fps_fraction(g_status_fps))
             right = right - 8.0
         }
-        let fps = itos(g_status_fps) + " FPS"
+        let fps = status_fps_text()
         let fps_w = ui_text_width(r, fps, small_px(), FONT_MONO())
         right = right - fps_w
         draw_text_clipped(r, right, y + 5.0, fps_w, 20.0, fps, small_px(), col_muted())

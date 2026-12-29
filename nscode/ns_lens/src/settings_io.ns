@@ -1,0 +1,70 @@
+// Camera, panel and outline changes can arrive faster than a network drive
+// can persist them. Keep the last value for each full path, including when
+// the user switches projects while an older write is still running.
+use os
+use task
+
+let g_lens_settings_pending = [str: str](32)
+let g_lens_settings_active = [str: str](32)
+let g_lens_settings_dirty = false
+let g_lens_settings_ready = false
+let g_lens_settings_lock: ref os_lock = nil
+let g_lens_settings_busy = [bool](1)
+
+fn lens_setting_write(path: str, text: str) {
+    let dir = outline_dir_of(path)
+    if dir != "" && os_make_dirs(dir) == 0 { return }
+    os_write_file_atomic(path, text)
+}
+
+fn lens_setting_save(path: str, text: str) {
+    if !g_workspace_async {
+        lens_setting_write(path, text)
+        return
+    }
+    g_lens_settings_pending[path] = text
+    g_lens_settings_dirty = true
+}
+
+// Only the writer and final window teardown can wait for a write. A job
+// that hasn't started yet can also be completed here during teardown.
+fn lens_settings_flush() {
+    os_lock_acquire(g_lens_settings_lock)
+    if g_lens_settings_busy[0] {
+        for path in g_lens_settings_active {
+            lens_setting_write(path, g_lens_settings_active[path])
+        }
+        g_lens_settings_busy[0] = false
+    }
+    os_lock_release(g_lens_settings_lock)
+}
+
+fn lens_settings_tick() {
+    if !g_lens_settings_dirty { return }
+    if !g_lens_settings_ready {
+        g_lens_settings_lock = os_lock_create()
+        g_lens_settings_ready = true
+    }
+    if !os_lock_try_acquire(g_lens_settings_lock) { return }
+    let start = !g_lens_settings_busy[0]
+    if start {
+        g_lens_settings_active = g_lens_settings_pending
+        g_lens_settings_pending = [str: str](32)
+        g_lens_settings_dirty = false
+        g_lens_settings_busy[0] = true
+    }
+    os_lock_release(g_lens_settings_lock)
+    if start {
+        let pending = dispatch(queue_worker) { in lens_settings_flush() }
+    }
+}
+
+fn lens_settings_shutdown() {
+    if g_lens_settings_ready { lens_settings_flush() }
+    if g_lens_settings_dirty {
+        for path in g_lens_settings_pending {
+            lens_setting_write(path, g_lens_settings_pending[path])
+        }
+        g_lens_settings_dirty = false
+    }
+}

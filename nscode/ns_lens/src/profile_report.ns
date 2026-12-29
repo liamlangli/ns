@@ -1,0 +1,301 @@
+// Aggregate numeric measurements only. No filenames, project paths, source
+// text, window titles or repository metadata go into the report.
+use std
+use os
+use gpu
+
+struct lens_profile_cost {
+    cpu: f64, workspace: f64, render: f64, stream: f64, map: f64, flush: f64,
+    visible: i32, simplified: i32, pending: i32, glyphs: i32
+}
+
+struct lens_profile_series {
+    frame: [f64], cpu: [f64], workspace: [f64], render: [f64], stream: [f64],
+    map: [f64], flush: [f64], outside: [f64],
+    gpu: [f64], present: [f64], fence: [f64], submit: [f64],
+    draws: [f64], vertices: [f64], uploads: [f64], buffers: [f64],
+    visible: [f64], simplified: [f64], pending: [f64], glyphs: [f64],
+    detail: [f64], workers: [f64], idle: [f64]
+}
+
+struct lens_profile_scan {
+    total: f64, watch: f64, enumerate: f64, metrics: f64, publish: f64
+}
+
+struct lens_profile_peak {
+    interval: f64, cpu: f64, stream: f64, map: f64, flush: f64, pending: i32, workers: i32
+}
+
+let g_lens_profile_transition = lens_profile_peak {}
+let g_lens_profile_refresh_frame = lens_profile_peak {}
+let g_lens_profile_publishing = false
+let g_lens_profile_data = lens_profile_series {}
+let g_lens_profile_cost = lens_profile_cost {}
+let g_lens_profile_device = gpu_perf_stats {}
+let g_lens_profile_supported = false
+let g_lens_profile_gpu_count = 0
+let g_lens_profile_device_count = 0
+let g_lens_profile_scan_begin: f64 = 0.0
+// The scanner owns these timestamps until the done flag is collected.
+let g_lens_profile_scan_ticks = [f64](4)
+let g_lens_profile_open = lens_profile_scan {}
+let g_lens_profile_refresh = lens_profile_scan {}
+
+fn lens_profile_init() {
+    let n = LENS_PROFILE_SAMPLES
+    g_lens_profile_data = lens_profile_series {
+        [f64](n), [f64](n), [f64](n), [f64](n),
+        [f64](n), [f64](n), [f64](n), [f64](n),
+        [f64](n), [f64](n), [f64](n), [f64](n),
+        [f64](n), [f64](n), [f64](n), [f64](n),
+        [f64](n), [f64](n), [f64](n), [f64](n),
+        [f64](n), [f64](n), [f64](n)
+    }
+}
+
+fn lens_profile_scan_done(action: i32, count: i32, start: f64) {
+    if action != WORKSPACE_OPEN && action != WORKSPACE_REFRESH { return }
+    if count < 0 {
+        g_lens_profile_error = "scan_failed"
+        return
+    }
+    let end = os_time()
+    let ticks = g_lens_profile_scan_ticks
+    let scan = lens_profile_scan {
+        (end - g_lens_profile_scan_begin) * 1000.0,
+        (ticks[1] - ticks[0]) * 1000.0,
+        (ticks[2] - ticks[1]) * 1000.0,
+        (ticks[3] - ticks[2]) * 1000.0,
+        (end - start) * 1000.0
+    }
+    if action == WORKSPACE_OPEN {
+        g_lens_profile_open = scan
+    } else {
+        g_lens_profile_refresh = scan
+        g_lens_profile_publishing = true
+    }
+}
+
+fn lens_profile_map(started: f64, progress: ref lens_map_progress) {
+    g_lens_profile_cost.map = (os_time() - started) * 1000.0
+    g_lens_profile_cost.visible = progress.bars_total
+    g_lens_profile_cost.simplified = progress.simplified
+    g_lens_profile_cost.pending = progress.bars_total - progress.bars_ready
+    g_lens_profile_cost.glyphs = progress.code_ready
+}
+
+fn lens_profile_peak_sample(peak: ref lens_profile_peak, dt: f64, cost: lens_profile_cost) {
+    if dt > peak.interval { peak.interval = dt }
+    if cost.cpu > peak.cpu { peak.cpu = cost.cpu }
+    if cost.stream > peak.stream { peak.stream = cost.stream }
+    if cost.map > peak.map { peak.map = cost.map }
+    if cost.flush > peak.flush { peak.flush = cost.flush }
+    if cost.pending > peak.pending { peak.pending = cost.pending }
+    if g_lens_io_active > peak.workers { peak.workers = g_lens_io_active }
+}
+
+fn lens_profile_peak_json(peak: lens_profile_peak) str {
+    if peak.interval == 0.0 { return "null" }
+    return "{\"frame_ms\":" + lens_perf_fmt_ms(peak.interval) +
+        ",\"cpu_ms\":" + lens_perf_fmt_ms(peak.cpu) +
+        ",\"stream_ms\":" + lens_perf_fmt_ms(peak.stream) +
+        ",\"map_ms\":" + lens_perf_fmt_ms(peak.map) +
+        ",\"ui_flush_ms\":" + lens_perf_fmt_ms(peak.flush) +
+        ",\"pending_minimaps\":" + itos(peak.pending) +
+        ",\"io_workers\":" + itos(peak.workers) + "}"
+}
+
+fn lens_profile_device_sample(data: ref lens_profile_series, stats: ref gpu_perf_stats) {
+    let i = g_lens_profile_device_count
+    data.present[i] = stats.present_ms
+    data.fence[i] = stats.fence_wait_ms
+    data.submit[i] = stats.submit_ms
+    data.draws[i] = stats.draw_calls as f64
+    data.vertices[i] = stats.vertices as f64
+    data.uploads[i] = stats.upload_bytes as f64
+    data.buffers[i] = stats.buffer_creates as f64
+    g_lens_profile_device_count = i + 1
+    if stats.gpu_exec_ms > 0.0 {
+        data.gpu[g_lens_profile_gpu_count] = stats.gpu_exec_ms
+        g_lens_profile_gpu_count = g_lens_profile_gpu_count + 1
+    }
+}
+
+fn lens_profile_sample(dt: f64) {
+    let i = g_lens_profile_count
+    let data = g_lens_profile_data
+    let cost = g_lens_profile_cost
+    data.frame[i] = dt
+    data.cpu[i] = cost.cpu
+    data.workspace[i] = cost.workspace
+    data.render[i] = cost.render
+    data.stream[i] = cost.stream
+    data.map[i] = cost.map
+    data.flush[i] = cost.flush
+    data.outside[i] = clamp(dt - cost.cpu, 0.0, dt)
+    data.visible[i] = cost.visible as f64
+    data.simplified[i] = cost.simplified as f64
+    data.pending[i] = cost.pending as f64
+    data.glyphs[i] = cost.glyphs as f64
+    data.detail[i] = g_lens_detail_level as f64
+    data.workers[i] = g_lens_io_active as f64
+    data.idle[i] = g_lens_frame_delay as f64
+    if g_lens_frame_delay >= LENS_IDLE_POLL_MS { data.idle[i] = LENS_IDLE_REFRESH * 1000.0 }
+    if g_lens_profile_supported { lens_profile_device_sample(data, ref g_lens_profile_device) }
+    g_lens_profile_count = i + 1
+}
+
+fn lens_profile_metrics(values: [f64], count: i32) str {
+    if count == 0 { return "null" }
+    let sorted = lens_perf_sorted(values, count)
+    return "{\"p50\":" + lens_perf_fmt_ms(sorted[lens_perf_rank(count, 0.50)]) +
+        ",\"p95\":" + lens_perf_fmt_ms(sorted[lens_perf_rank(count, 0.95)]) +
+        ",\"p99\":" + lens_perf_fmt_ms(sorted[lens_perf_rank(count, 0.99)]) +
+        ",\"max\":" + lens_perf_fmt_ms(sorted[count - 1]) + "}"
+}
+
+fn lens_profile_scan_json(scan: lens_profile_scan) str {
+    if scan.total <= 0.0 { return "null" }
+    return "{\"elapsed_ms\":" + lens_perf_fmt_ms(scan.total) +
+        ",\"watch_setup_ms\":" + lens_perf_fmt_ms(scan.watch) +
+        ",\"enumerate_ms\":" + lens_perf_fmt_ms(scan.enumerate) +
+        ",\"file_metrics_ms\":" + lens_perf_fmt_ms(scan.metrics) +
+        ",\"ui_publish_ms\":" + lens_perf_fmt_ms(scan.publish) + "}"
+}
+
+fn lens_profile_cpu_json(data: ref lens_profile_series, n: i32) str {
+    return ",\"frame_ms\":" + lens_profile_metrics(data.frame, n) +
+        ",\"cpu_ms\":" + lens_profile_metrics(data.cpu, n) +
+        ",\"workspace_tick_ms\":" + lens_profile_metrics(data.workspace, n) +
+        ",\"cpu_render_ms\":" + lens_profile_metrics(data.render, n) +
+        ",\"stream_ms\":" + lens_profile_metrics(data.stream, n) +
+        ",\"map_ms\":" + lens_profile_metrics(data.map, n) +
+        ",\"ui_flush_ms\":" + lens_profile_metrics(data.flush, n) +
+        ",\"outside_callback_ms\":" + lens_profile_metrics(data.outside, n)
+}
+
+fn lens_profile_gpu_json(data: ref lens_profile_series, n: i32) str {
+    return ",\"device_samples\":" + itos(n) +
+        ",\"gpu_samples\":" + itos(g_lens_profile_gpu_count) +
+        ",\"gpu_ms\":" + lens_profile_metrics(data.gpu, g_lens_profile_gpu_count) +
+        ",\"present_ms\":" + lens_profile_metrics(data.present, n) +
+        ",\"fence_wait_ms\":" + lens_profile_metrics(data.fence, n) +
+        ",\"submit_ms\":" + lens_profile_metrics(data.submit, n) +
+        ",\"draw_calls\":" + lens_profile_metrics(data.draws, n) +
+        ",\"draw_vertices\":" + lens_profile_metrics(data.vertices, n) +
+        ",\"upload_bytes\":" + lens_profile_metrics(data.uploads, n) +
+        ",\"buffer_creates\":" + lens_profile_metrics(data.buffers, n)
+}
+
+fn lens_profile_map_json(data: ref lens_profile_series, n: i32) str {
+    return ",\"visible_files\":" + lens_profile_metrics(data.visible, n) +
+        ",\"simplified_files\":" + lens_profile_metrics(data.simplified, n) +
+        ",\"pending_minimaps\":" + lens_profile_metrics(data.pending, n) +
+        ",\"glyph_files\":" + lens_profile_metrics(data.glyphs, n) +
+        ",\"detail_reduction\":" + lens_profile_metrics(data.detail, n) +
+        ",\"io_workers\":" + lens_profile_metrics(data.workers, n) +
+        ",\"idle_redraw_ms\":" + lens_profile_metrics(data.idle, n) +
+        ",\"resident_minimaps\":" + itos(g_lens_mini_live) +
+        ",\"minimap_vertices\":" + itos(g_lens_mini_vertices) +
+        ",\"rss_mib\":" + itos((os_process_memory() / 1048576) as i64)
+}
+
+fn lens_profile_worst(data: ref lens_profile_series, i: i32) str {
+    let device = ""
+    if g_lens_profile_device_count == g_lens_profile_count {
+        device = ",\"present_ms\":" + lens_perf_fmt_ms(data.present[i]) +
+            ",\"fence_wait_ms\":" + lens_perf_fmt_ms(data.fence[i]) +
+            ",\"draw_calls\":" + itos(data.draws[i] as i64) +
+            ",\"upload_bytes\":" + itos(data.uploads[i] as i64)
+    }
+    return ",\"slowest_frame\":{\"sample\":" + itos(i + 1) +
+        ",\"frame_ms\":" + lens_perf_fmt_ms(data.frame[i]) +
+        ",\"cpu_ms\":" + lens_perf_fmt_ms(data.cpu[i]) +
+        ",\"workspace_tick_ms\":" + lens_perf_fmt_ms(data.workspace[i]) +
+        ",\"cpu_render_ms\":" + lens_perf_fmt_ms(data.render[i]) +
+        ",\"stream_ms\":" + lens_perf_fmt_ms(data.stream[i]) +
+        ",\"map_ms\":" + lens_perf_fmt_ms(data.map[i]) +
+        ",\"ui_flush_ms\":" + lens_perf_fmt_ms(data.flush[i]) +
+        ",\"visible_files\":" + itos(data.visible[i] as i32) +
+        ",\"pending_minimaps\":" + itos(data.pending[i] as i32) + device + "}"
+}
+
+fn lens_profile_summary() str {
+    let data = g_lens_profile_data
+    let n = g_lens_profile_count
+    let sum: f64 = 0.0
+    let missed = 0
+    let stalls = 0
+    let worst = 0
+    for i in 0 to n {
+        let dt = data.frame[i]
+        sum = sum + dt
+        if dt > 1000.0 / 60.0 { missed = missed + 1 }
+        if dt > 100.0 { stalls = stalls + 1 }
+        if dt > data.frame[worst] { worst = i }
+    }
+    let fps = lens_perf_fmt_ms(1000.0 * n / sum)
+    let name = lens_profile_name(g_lens_profile_case)
+    if g_lens_profiling {
+        print(name + "  " + fps + " FPS, " + itos(stalls) + " frames over 100 ms\n")
+    }
+    return "{\"scene\":\"" + name + "\",\"samples\":" + itos(n) +
+        ",\"warmup_frames\":" + itos(g_lens_profile_warmup) +
+        ",\"warmup_max\":" + lens_profile_peak_json(g_lens_profile_transition) +
+        ",\"inactive_frames\":" + itos(g_lens_profile_inactive) +
+        ",\"fps\":" + fps + ",\"over_60hz_budget\":" + itos(missed) +
+        ",\"over_100ms\":" + itos(stalls) + lens_profile_cpu_json(data, n) +
+        lens_profile_gpu_json(data, g_lens_profile_device_count) +
+        lens_profile_map_json(data, n) + lens_profile_worst(data, worst) + "}"
+}
+
+fn lens_profile_platform() str {
+    if os_platform() == OS_PLATFORM_WINDOWS { return "windows" }
+    if os_platform() == OS_PLATFORM_MACOS { return "macos" }
+    if os_platform() == OS_PLATFORM_LINUX { return "linux" }
+    return "other"
+}
+
+fn lens_profile_startup_json() str {
+    let first = g_lens_profile_first
+    let font = "null"
+    if !g_lens_font_loading && g_lens_font_decode[0] > 0.0 {
+        font = "{\"worker_decode_ms\":" + lens_perf_fmt_ms(g_lens_font_decode[0]) +
+            ",\"ui_upload_ms\":" + lens_perf_fmt_ms(g_lens_font_upload_ms) + "}"
+    }
+    return ",\"opening_frames\":" + itos(g_lens_profile_load_frames) +
+        ",\"opening_frame_max_ms\":" + lens_perf_fmt_ms(g_lens_profile_load_interval) +
+        ",\"opening_cpu_max_ms\":" + lens_perf_fmt_ms(g_lens_profile_load_max) +
+        ",\"time_to_map_ms\":" + lens_perf_fmt_ms(g_lens_profile_open_ms) +
+        ",\"first_map_cpu_ms\":" + lens_perf_fmt_ms(first.cpu) +
+        ",\"first_map_render_ms\":" + lens_perf_fmt_ms(first.render) +
+        ",\"first_map_flush_ms\":" + lens_perf_fmt_ms(first.flush) +
+        ",\"fallback_font\":" + font
+}
+
+fn lens_profile_report(status: str) str {
+    let capped = "false"
+    if g_workspace_count >= 4096 { capped = "true" }
+    return "{\"schema\":\"ns_lens_profile/v1\",\"status\":\"" + status +
+        "\",\"platform\":\"" + lens_profile_platform() +
+        "\",\"shader_target\":\"" + gpu_shader_target() +
+        "\",\"output_width\":" + itos(g_lens_profile_width) +
+        ",\"output_height\":" + itos(g_lens_profile_height) +
+        ",\"entities\":" + itos(g_workspace_count) + ",\"files\":" + itos(g_lens_file_count) +
+        ",\"snapshot_limit\":4096,\"at_snapshot_limit\":" + capped +
+        ",\"continuous_redraw\":true,\"samples_per_case\":" + itos(LENS_PROFILE_SAMPLES) +
+        lens_profile_startup_json() +
+        ",\"open_scan\":" + lens_profile_scan_json(g_lens_profile_open) +
+        ",\"refresh_scan\":" + lens_profile_scan_json(g_lens_profile_refresh) +
+        ",\"refresh_frame\":" + lens_profile_peak_json(g_lens_profile_refresh_frame) +
+        ",\"cases\":[" + g_lens_profile_results + "]}\n"
+}
+
+fn lens_profile_write(status: str) bool {
+    let report = lens_profile_report(status)
+    if os_write_file_atomic(g_lens_profile_path, report) == 1 { return true }
+    g_lens_profile_path = os_app_data_dir("ns_lens") + "/" + LENS_PROFILE_FILE
+    if os_write_file_atomic(g_lens_profile_path, report) == 1 { return true }
+    print("Cannot write " + g_lens_profile_path + "\n")
+    return false
+}

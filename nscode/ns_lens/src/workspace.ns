@@ -120,27 +120,22 @@ fn workspace_entry_code(index: i32) bool {
     if index < 0 || index >= g_workspace_count {
         return false
     }
-    if os_entry_is_dir(index) != 0 {
+    if workspace_is_dir(index) != 0 {
         return false
     }
-    return workspace_name_is_code(os_entry_name(index))
+    return workspace_name_is_code(workspace_name(index))
 }
 
-// Probe unfamiliar files once per directory scan. Read raw bytes so a NUL
-// cannot truncate a binary file into an apparently valid text prefix.
-let g_workspace_probe = [u8](4096)
-let g_workspace_probe_generation = [i32](4096)
-let g_workspace_probe_text = [bool](4096)
-
-fn workspace_text_prefix(path: str) bool {
+// Read raw bytes so a NUL cannot turn binary data into a valid text prefix.
+fn workspace_text_prefix(path: str, probe: [u8]) bool {
     if os_path_kind(path) != 1 || lens_preview_kind(path) {
         return false
     }
-    let count = os_read_file_bytes(path, g_workspace_probe, 4096) as i32
+    let count = os_read_file_bytes(path, probe, 4096) as i32
     if count < 0 { return false }
     let remaining = 0
     for i in 0 to count {
-        let b = g_workspace_probe[i] as i32
+        let b = probe[i] as i32
         if remaining > 0 {
             if b < 128 || b > 191 { return false }
             remaining = remaining - 1
@@ -161,20 +156,12 @@ fn workspace_entry_editable(index: i32) bool {
     if index < 0 || index >= g_workspace_count {
         return false
     }
-    if os_entry_is_dir(index) != 0 {
-        return false
-    }
-    if g_workspace_probe_generation[index] != g_workspace_generation {
-        g_workspace_probe_text[index] = workspace_name_is_editable(os_entry_name(index)) ||
-            workspace_text_prefix(os_entry_path(index))
-        g_workspace_probe_generation[index] = g_workspace_generation
-    }
-    return g_workspace_probe_text[index]
+    return g_workspace_index.editable[index]
 }
 
 fn workspace_find(name: str) i32 {
     for i in 0 to g_workspace_count {
-        if os_entry_name(i) == name {
+        if workspace_name(i) == name {
             return i
         }
     }
@@ -183,7 +170,7 @@ fn workspace_find(name: str) i32 {
 
 fn workspace_find_path(path: str) i32 {
     for i in 0 to g_workspace_count {
-        if os_entry_path(i) == path {
+        if workspace_path(i) == path {
             return i
         }
     }
@@ -252,41 +239,46 @@ fn workspace_relative_path(path: str) str {
 
 // One expanded folder per line, relative to the project root. An empty file is
 // a fully folded tree, which is also the state of a project with no file yet.
-fn workspace_save_expanded() {
-    if g_workspace_state == false {
-        return
+fn workspace_expanded_text(first: i32, end: i32) str {
+    if end - first > 16 {
+        let middle = (first + end) / 2
+        return workspace_expanded_text(first, middle) + workspace_expanded_text(middle, end)
     }
     let text = ""
-    for i in 0 to g_workspace_count {
-        if os_entry_is_dir(i) != 0 && g_workspace_expanded[i] != 0 {
-            let relative = workspace_relative_path(os_entry_path(i))
+    for i in first to end {
+        if workspace_is_dir(i) != 0 && g_workspace_expanded[i] != 0 {
+            let relative = g_workspace_index.relative[i]
             if relative != "" {
                 text = text + relative + "\n"
             }
         }
     }
-    if os_make_dirs(workspace_join_root("bin/ns_lens")) == 0 {
-        return
-    }
-    os_write_file_atomic(workspace_state_path(), text)
+    return text
 }
 
-fn workspace_expand_matching(relative: str) {
-    for i in 0 to g_workspace_count {
-        if os_entry_is_dir(i) != 0 && workspace_relative_path(os_entry_path(i)) == relative {
-            g_workspace_expanded[i] = 1
-            return
-        }
-    }
+fn workspace_save_expanded() {
+    if !g_workspace_state { return }
+    lens_setting_save(workspace_state_path(), workspace_expanded_text(0, g_workspace_count))
 }
 
 fn workspace_load_expanded() {
     if g_workspace_state == false {
         return
     }
-    let text = os_read_file(workspace_state_path())
+    let text = ""
+    if g_workspace_async {
+        text = g_workspace_scan_text[0]
+    } else {
+        text = os_read_file(workspace_state_path())
+    }
     if text == "" {
         return
+    }
+    let folders = [str: i32](8192)
+    for i in 0 to g_workspace_count {
+        if workspace_is_dir(i) != 0 {
+            folders[g_workspace_index.relative[i]] = i
+        }
     }
     let start: i32 = 0
     for i in 0 to text.len + 1 {
@@ -302,7 +294,8 @@ fn workspace_load_expanded() {
                     keep = len - 1
                 }
                 if keep > 0 {
-                    workspace_expand_matching(substr(text, start, keep))
+                    let path = substr(text, start, keep)
+                    if has(folders, path) { g_workspace_expanded[folders[path]] = 1 }
                 }
             }
             start = i + 1
@@ -314,7 +307,7 @@ fn workspace_set_expanded(index: i32, open: bool) {
     if index < 0 || index >= g_workspace_count {
         return
     }
-    if os_entry_is_dir(index) == 0 {
+    if workspace_is_dir(index) == 0 {
         return
     }
     let value: i32 = 0
@@ -348,23 +341,6 @@ fn workspace_entry_expanded(index: i32) bool {
     return g_workspace_expanded[index] != 0
 }
 
-fn workspace_entry_visible(index: i32) bool {
-    if g_workspace_root_expanded == false {
-        return false
-    }
-    if index < 0 || index >= g_workspace_count {
-        return false
-    }
-    let parent = os_entry_parent(index)
-    loop parent >= 0 {
-        if workspace_entry_expanded(parent) == false {
-            return false
-        }
-        parent = os_entry_parent(parent)
-    }
-    return true
-}
-
 fn workspace_mark_visibility_dirty() {
     g_workspace_visibility_dirty = true
 }
@@ -373,11 +349,14 @@ fn workspace_rebuild_visible() {
     if g_workspace_visibility_dirty {
         g_workspace_visible_count = 0
         if g_workspace_root_expanded {
-            for i in 0 to g_workspace_count {
-                if workspace_entry_visible(i) {
-                    g_workspace_visible[g_workspace_visible_count] = i
-                    g_workspace_visible_count = g_workspace_visible_count + 1
-                }
+            let i = 0
+            loop i < g_workspace_count {
+                g_workspace_visible[g_workspace_visible_count] = i
+                g_workspace_visible_count = g_workspace_visible_count + 1
+                // The snapshot is in preorder, including skipped descendants.
+                if !workspace_entry_expanded(i) && g_workspace_index.end[i] > i {
+                    i = g_workspace_index.end[i]
+                } else { i = i + 1 }
             }
         }
         g_workspace_visibility_dirty = false
@@ -388,7 +367,7 @@ fn workspace_toggle_entry(index: i32) {
     if index < 0 || index >= g_workspace_count {
         return
     }
-    if os_entry_is_dir(index) == 0 {
+    if workspace_is_dir(index) == 0 {
         return
     }
     workspace_set_expanded(index, g_workspace_expanded[index] == 0)
@@ -428,7 +407,7 @@ fn workspace_open(index: i32) bool {
     workspace_store_active()
     workspace_add_tab(index)
     if g_workspace_opened[index] == 0 {
-        let source = os_read_file(os_entry_path(index))
+        let source = os_read_file(workspace_path(index))
         g_workspace_buffers[index] = source
         g_workspace_originals[index] = source
         g_workspace_cursors[index] = 0
@@ -439,7 +418,7 @@ fn workspace_open(index: i32) bool {
     }
 
     g_workspace_active = index
-    set_syntax_language(syntax_language_for_path(os_entry_path(index)))
+    set_syntax_language(syntax_language_for_path(workspace_path(index)))
     load_str(g_workspace_buffers[index])
     g_cur = g_workspace_cursors[index]
     g_anchor = g_workspace_anchors[index]
@@ -490,7 +469,7 @@ fn workspace_save_active() bool {
     if g_workspace_active < 0 {
         return false
     }
-    if os_write_file_atomic(os_entry_path(g_workspace_active), g_doc) == 0 {
+    if os_write_file_atomic(workspace_path(g_workspace_active), g_doc) == 0 {
         return false
     }
     g_workspace_buffers[g_workspace_active] = g_doc
@@ -500,7 +479,7 @@ fn workspace_save_active() bool {
 
 fn workspace_init() {
     g_workspace_generation = g_workspace_generation + 1
-    g_workspace_count = os_dir_scan(g_workspace_root)
+    g_workspace_count = workspace_index_scan(g_workspace_root, g_workspace_index, false)
     g_workspace_root_expanded = true
     // Folders start closed; only the folders remembered in bin/ns_lens/outline
     // open again.
@@ -513,7 +492,7 @@ fn workspace_init() {
     let main_index = workspace_find("main.ns")
     if main_index >= 0 && g_workspace_streaming == false {
         g_workspace_active = main_index
-        let disk_source = os_read_file(os_entry_path(main_index))
+        let disk_source = os_read_file(workspace_path(main_index))
         g_workspace_originals[main_index] = disk_source
         if g_doc.len == 0 {
             load_str(disk_source)
@@ -547,7 +526,7 @@ struct workspace_saved_tabs {
 fn workspace_snapshot_tabs(tabs: ref workspace_saved_tabs) {
     for pos in 0 to tabs.path.len {
         let index = g_workspace_tabs[pos] as i32
-        tabs.path[pos] = os_entry_path(index)
+        tabs.path[pos] = workspace_path(index)
         tabs.text[pos] = g_workspace_buffers[index]
         tabs.original[pos] = g_workspace_originals[index]
         tabs.cursor[pos] = g_workspace_cursors[index]
@@ -557,31 +536,31 @@ fn workspace_snapshot_tabs(tabs: ref workspace_saved_tabs) {
     }
 }
 
-fn workspace_rescan() {
-    let expanded = [str: i32](8192)
+// Finish using the temporary path table before assigning any snapshot
+// arrays to globals. Otherwise the native heap retains the table as well.
+fn workspace_remap_expanded(count: i32) {
+    let expanded = set[str](8192)
     for i in 0 to g_workspace_count {
-        if os_entry_is_dir(i) != 0 && g_workspace_expanded[i] != 0 {
-            expanded[os_entry_path(i)] = g_workspace_expanded[i]
+        if workspace_is_dir(i) != 0 && g_workspace_expanded[i] != 0 {
+            insert(expanded, workspace_path(i))
         }
     }
-    os_watch_start(g_workspace_root)
-    g_workspace_generation = g_workspace_generation + 1
-    g_workspace_count = os_dir_scan(g_workspace_root)
-    if g_workspace_count < 0 {
-        g_workspace_count = 0
+    for i in 0 to count {
+        g_workspace_expanded[i] = 0
+        if g_workspace_stage.directory[i] != 0 && has(expanded, g_workspace_stage.path[i]) {
+            g_workspace_expanded[i] = 1
+        }
     }
+}
+
+fn workspace_rescan(count: i32) {
+    workspace_remap_expanded(count)
+    workspace_swap_index(count)
     g_workspace_active = -1
     g_workspace_tab_count = 0
     for i in 0 to 4096 {
-        g_workspace_expanded[i] = 0
         g_workspace_opened[i] = 0
         g_workspace_tabs[i] = 0
-    }
-    for i in 0 to g_workspace_count {
-        if os_entry_is_dir(i) != 0 {
-            let path = os_entry_path(i)
-            if has(expanded, path) { g_workspace_expanded[i] = expanded[path] }
-        }
     }
 }
 
@@ -590,7 +569,7 @@ fn workspace_restore_tabs(tabs: ref workspace_saved_tabs, active_path: str) i32 
     // One pass over the new tree replaces an FFI scan per old tab.
     let indices = [str: i32](8192)
     for i in 0 to g_workspace_count {
-        indices[os_entry_path(i)] = i
+        indices[workspace_path(i)] = i
     }
     let restored_active = -1
     for pos in 0 to tabs.path.len {
@@ -600,7 +579,12 @@ fn workspace_restore_tabs(tabs: ref workspace_saved_tabs, active_path: str) i32 
         let text = tabs.text[pos]
         let original = tabs.original[pos]
         if text == original {
-            text = os_read_file(os_entry_path(index))
+            // A file opened or saved while this job ran has newer contents.
+            if !g_workspace_async {
+                text = os_read_file(path)
+            } else if path == g_workspace_scan_active && original == g_workspace_scan_original {
+                text = g_workspace_scan_text[2]
+            }
             original = text
         }
         g_workspace_buffers[index] = text
@@ -620,9 +604,16 @@ fn workspace_restore_tabs(tabs: ref workspace_saved_tabs, active_path: str) i32 
 
 fn workspace_restore_active(restored_active: i32) {
     if restored_active >= 0 {
-        workspace_open(restored_active)
+        if g_workspace_async && g_workspace_buffers[restored_active] == g_doc {
+            // Keep the live undo stack, selection and scroll position.
+            g_workspace_active = restored_active
+        } else {
+            workspace_open(restored_active)
+        }
     } else if g_workspace_tab_count > 0 {
         workspace_open(g_workspace_tabs[0])
+    } else if g_workspace_streaming {
+        load_str("")
     } else {
         let initial = workspace_find("main.ns")
         if initial < 0 {
@@ -632,7 +623,7 @@ fn workspace_restore_active(restored_active: i32) {
                 }
             }
         }
-        if initial >= 0 && g_workspace_streaming == false {
+        if initial >= 0 {
             workspace_open(initial)
         } else {
             load_str("")
@@ -640,7 +631,7 @@ fn workspace_restore_active(restored_active: i32) {
     }
 }
 
-fn workspace_refresh_from_disk() {
+fn workspace_apply_refresh(entries: i32) {
     workspace_store_active()
     let count = g_workspace_tab_count
     let tabs = workspace_saved_tabs {
@@ -649,18 +640,22 @@ fn workspace_refresh_from_disk() {
     }
     let active_path = ""
     if g_workspace_active >= 0 {
-        active_path = os_entry_path(g_workspace_active)
+        active_path = workspace_path(g_workspace_active)
     }
     workspace_snapshot_tabs(tabs)
-    workspace_rescan()
+    workspace_rescan(entries)
     workspace_restore_active(workspace_restore_tabs(tabs, active_path))
     workspace_mark_visibility_dirty()
 }
 
-fn workspace_poll_changes() {
-    if (os_watch_poll() & 255) != 0 {
-        workspace_refresh_from_disk()
+fn workspace_refresh_from_disk() {
+    if g_workspace_async {
+        workspace_scan_request(WORKSPACE_REFRESH, g_workspace_root)
+        return
     }
+    os_watch_start(g_workspace_root)
+    let count = workspace_index_scan(g_workspace_root, g_workspace_stage, false)
+    workspace_apply_refresh(clamp_i(count, 0, 4096))
 }
 
 fn workspace_create_file() bool {
@@ -690,7 +685,7 @@ fn workspace_create_folder() bool {
 fn workspace_collapse_all() {
     g_workspace_root_expanded = true
     for i in 0 to g_workspace_count {
-        if os_entry_is_dir(i) != 0 {
+        if workspace_is_dir(i) != 0 {
             g_workspace_expanded[i] = 0
         }
     }
@@ -698,12 +693,8 @@ fn workspace_collapse_all() {
     workspace_save_expanded()
 }
 
-fn workspace_open_root(path: str) bool {
-    if path == "" {
-        return false
-    }
+fn workspace_reset_root(path: str) {
     workspace_store_active()
-    os_watch_stop()
     g_workspace_root = path
     g_workspace_count = 0
     g_workspace_active = -1
@@ -720,6 +711,12 @@ fn workspace_open_root(path: str) bool {
         g_workspace_coloffs[i] = 0
     }
     load_str("")
+}
+
+fn workspace_open_root(path: str) bool {
+    if path == "" { return false }
+    os_watch_stop()
+    workspace_reset_root(path)
     workspace_init()
     return g_workspace_count > 0
 }

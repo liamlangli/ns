@@ -1,0 +1,195 @@
+// os_dir_scan replaces a single process-wide directory table. Only the
+// scanner reads it. The UI keeps its own stable preorder index until the
+// next scan, including file measurements, is complete.
+use os
+use std
+
+struct workspace_index {
+    path: [str],
+    name: [str],
+    relative: [str],
+    parent: [i32],
+    depth: [i32],
+    directory: [i32],
+    end: [i32],
+    editable: [bool],
+    kind: [i32],
+    rows: [i32],
+    columns: [i32],
+    hash: [str],
+    sketch: [i32],
+    metrics: [i64],
+    probe: [u8]
+}
+
+fn workspace_index_new() workspace_index {
+    return workspace_index {
+        [str](4096), [str](4096), [str](4096),
+        [i32](4096), [i32](4096), [i32](4096), [i32](4096),
+        [bool](4096), [i32](4096), [i32](4096), [i32](4096), [str](4096), [i32](4096),
+        [i64](4), [u8](4096)
+    }
+}
+
+let g_workspace_index = workspace_index_new()
+let g_workspace_stage = workspace_index_new()
+let g_workspace_async = false
+
+fn workspace_path(i: i32) str {
+    if i < 0 || i >= g_workspace_count { return "" }
+    return g_workspace_index.path[i]
+}
+
+fn workspace_name(i: i32) str {
+    if i < 0 || i >= g_workspace_count { return "" }
+    return g_workspace_index.name[i]
+}
+
+fn workspace_parent(i: i32) i32 {
+    if i < 0 || i >= g_workspace_count { return -1 }
+    return g_workspace_index.parent[i]
+}
+
+fn workspace_depth(i: i32) i32 {
+    if i < 0 || i >= g_workspace_count { return -1 }
+    return g_workspace_index.depth[i]
+}
+
+fn workspace_is_dir(i: i32) i32 {
+    if i < 0 || i >= g_workspace_count { return 0 }
+    return g_workspace_index.directory[i]
+}
+
+fn workspace_measure(tree: workspace_index, i: i32, cache: str, previous: workspace_index) {
+    let path = tree.path[i]
+    if tree.editable[i] {
+        let hash = os_file_hash(path)
+        // An unchanged file already has validated metrics in the displayed
+        // snapshot. Reading it is safe until this job publishes.
+        if hash != "" && previous.path[i] == path && previous.hash[i] == hash && previous.kind[i] == 1 {
+            tree.kind[i] = 1
+            tree.rows[i] = previous.rows[i]
+            tree.columns[i] = previous.columns[i]
+            tree.sketch[i] = previous.sketch[i]
+            lens_str_slot_sync(tree.hash, i, hash)
+            return
+        }
+        let metrics = lens_disk_metrics(cache, path, hash, tree.metrics)
+        if metrics.lines >= 1 {
+            tree.kind[i] = 1
+            tree.rows[i] = clamp_i(metrics.rows as i32, 1, 100000000)
+            tree.columns[i] = clamp_i(metrics.typical as i32, 1, 100000000)
+            tree.sketch[i] = metrics.sketch
+            lens_str_slot_sync(tree.hash, i, metrics.hash)
+            return
+        }
+    }
+    tree.kind[i] = 0
+    tree.sketch[i] = 0
+    tree.hash[i] = ""
+    let bytes = os_file_size(path)
+    if bytes >= 0 {
+        tree.kind[i] = 2
+        tree.rows[i] = clamp_i((bytes / 64) as i32, 4, 400)
+        tree.columns[i] = 40
+    }
+}
+
+// The array fields share storage with the caller. Never pass the displayed
+// index here while the window is live.
+fn workspace_index_scan(root: str, tree: workspace_index, measure: bool) i32 {
+    let cache = root + "/bin/ns_lens"
+    let profiling = measure && g_lens_profiling
+    if profiling { g_lens_profile_scan_ticks[0] = os_time() }
+    if measure {
+        // Never create a missing project. Arm the watcher before enumeration
+        // so edits made during a long first scan trigger a follow-up.
+        let kind = os_path_kind(root)
+        if kind != 2 && kind != 3 { return -1 }
+        os_make_dirs(cache + "/files")
+        os_watch_start(root)
+    }
+    if profiling { g_lens_profile_scan_ticks[1] = os_time() }
+    let count = os_dir_scan(root)
+    if profiling { g_lens_profile_scan_ticks[2] = os_time() }
+    if count < 0 { return count }
+    let previous = g_workspace_index
+    let probe = tree.probe
+    for i in 0 to count {
+        if measure && i % 32 == 0 && workspace_scan_progress(i, count) { return WORKSPACE_UNCHANGED }
+        let path = os_entry_path(i)
+        let name = os_entry_name(i)
+        let parent = os_entry_parent(i)
+        lens_str_slot_sync(tree.path, i, path)
+        lens_str_slot_sync(tree.name, i, name)
+        let relative = name
+        if parent >= 0 { relative = tree.relative[parent] + "/" + name }
+        lens_str_slot_sync(tree.relative, i, relative)
+        tree.parent[i] = parent
+        tree.depth[i] = os_entry_depth(i)
+        tree.directory[i] = os_entry_is_dir(i)
+        tree.end[i] = i + 1
+        tree.editable[i] = tree.directory[i] == 0 &&
+            (workspace_name_is_editable(name) || workspace_text_prefix(path, probe))
+        if tree.directory[i] != 0 {
+            tree.kind[i] = 0
+            tree.hash[i] = ""
+            tree.sketch[i] = 0
+        } else if measure {
+            workspace_measure(tree, i, cache, previous)
+        }
+    }
+    // The first entry past a subtree is its next sibling, if there is one.
+    let i = count - 1
+    loop i >= 0 {
+        let parent = tree.parent[i]
+        if parent >= 0 && tree.end[parent] < tree.end[i] {
+            tree.end[parent] = tree.end[i]
+        }
+        i = i - 1
+    }
+    if profiling { g_lens_profile_scan_ticks[3] = os_time() }
+    return count
+}
+
+// Ignore watcher noise outside the capped tree. A file without a validated
+// hash can still have changed (for example, a binary preview).
+fn workspace_index_same(tree: workspace_index, count: i32) bool {
+    let shown = g_workspace_index
+    for i in 0 to count {
+        if tree.path[i] != shown.path[i] || tree.directory[i] != shown.directory[i] { return false }
+        if tree.directory[i] == 0 && (tree.hash[i] == "" || tree.hash[i] != shown.hash[i]) { return false }
+    }
+    return true
+}
+
+fn workspace_swap_index(count: i32) {
+    let previous = g_workspace_index
+    g_workspace_index = g_workspace_stage
+    g_workspace_stage = previous
+    g_workspace_count = count
+    g_workspace_generation = g_workspace_generation + 1
+    g_lens_names = g_workspace_index.name
+    g_lens_paths = g_workspace_index.relative
+    // Search results contain indices into the old snapshot.
+    g_lens_hit_count = 0
+    g_lens_search_generation = g_lens_search_generation + 1
+    g_lens_search_done_query = ""
+}
+
+fn workspace_stage_keeps_edits(count: i32) bool {
+    for pos in 0 to g_workspace_tab_count {
+        let index = g_workspace_tabs[pos]
+        if !workspace_entry_dirty(index) { continue }
+        let path = workspace_path(index)
+        let found = false
+        for i in 0 to count {
+            if g_workspace_stage.path[i] == path && g_workspace_stage.editable[i] {
+                found = true
+                break
+            }
+        }
+        if !found { return false }
+    }
+    return true
+}

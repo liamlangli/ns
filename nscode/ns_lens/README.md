@@ -2,10 +2,12 @@
 
 A standalone perspective code atlas.
 
-Open a project directory (default: the current directory):
+Open a project directory or [profile a large repository](PROFILE.md).
+Both commands default to the current directory.
 
 ```sh
 ns lens [path]
+ns lens --profile [path]
 ```
 
 `make` builds the app to `bin/ns_lens.app` beside `ns`, and `make install`
@@ -216,18 +218,17 @@ or rotation released under 5 degrees snaps back to level or upright.
   diff past 64 KiB keeps its last part. Leaving history returns to the map
   and camera it came from; history mode itself is not restored when the
   project opens again.
-- Text and minimap share their line order (including inline Git deletion rows),
-  column flow, font scale and perspective squeeze, so LOD switches preserve geometry.
-  Glyphs appear at 0.18 scale and editing starts at 0.5, bringing code into view farther away.
-- Every file keeps a resident minimap (one bar per code segment),
-  built once from its text and rebuilt only when the text or its column flow
-  changes, so bars never blank while the camera moves; a leaf whose glyphs
-  are not ready yet shows its bars instead.
+- The map chooses detail by screen size. Dense overviews use small line
+  sketches or solid tiles. Selecting, hovering over or zooming into a file
+  gives it priority for detailed minimap bars and then text. Search results
+  and Git markers retain their colors. Offscreen files skip drawing.
+- Detailed bars use the same column flow, font scale and perspective as text.
+  Large or dense files use sampled bars. A file can show its minimap while
+  text is loading. Glyphs appear at 0.18 scale and editing starts at 0.5.
 - Code has no fixed size. Each cached page is laid out once into retained
   `ui` batches (syntax-highlighted glyphs, and token-coloured minimap bars)
   and drawn scaled by the camera, so it zooms with its leaf. One
-  code-pixel-to-world ratio is shared by every leaf. By that zoom the code
-  shows as glyphs, as minimap bars (one per code segment), or as the same resident minimap. Lines flow
+  code-pixel-to-world ratio is shared by every leaf. Lines flow
   down newspaper columns across the leaf, preview and editor alike, so the
   whole file shows. Each file takes the largest font its leaf holds, with line
   height in fixed proportion to the glyphs; spare width spreads the columns,
@@ -242,8 +243,8 @@ or rotation released under 5 degrees snaps back to level or upright.
   name sits in small bright text at the leaf's top left instead.
 - Right-clicking a code leaf focuses it at a readable code size, framing its top. Zoom
   stops once code reaches 50 times its editor size.
-- The status bar progress bar is the precision still loading: minimap bars across
-  the project, or code for the leaves in view once the camera is that close.
+- The progress bar tracks the visible minimaps or, at close range, the
+  visible files whose text is ready.
 - The status bar starts with a down arrow counting upstream commits not pulled
   yet and an up arrow counting local commits not pushed. Lens fetches in the
   background every five minutes, and after opening a project. Both are
@@ -280,27 +281,43 @@ or rotation released under 5 degrees snaps back to level or upright.
   branch's files. Escape or a click outside closes the menu.
 - The status bar also shows actual FPS and process resident RAM in MiB, sampled
   once per second. The RAM bar and percentage use total physical memory as the
-  scale. Idle polling naturally reports a lower FPS. Narrow windows hide the
-  loading indicator first to leave room for these measurements.
+  scale. A quiet window can show `1 FPS (idle)` while holding its last image.
+  Input immediately requests another frame. Narrow windows hide the loading
+  indicator first.
 - Without a path argument the map opens the shell's working directory.
-- Every source file is read, opened and shown in full. Its minimap covers every
-  line, and zooming in shows that same text.
-- Save edits before switching the Lens editor to another file.
+- Preview and editing use the full source, including lines omitted from the
+  overview. Save edits before switching the Lens editor to another file.
 
-The application runs as a compiled native `exec` target. File metrics are streamed through a bounded 64 KiB buffer during the initial scan. Layout and source caches live under the opened
-project's `bin/ns_lens/`, including `index.cache` and `files/*.cache`.
-`ns clean` leaves that directory in place: it holds the project's Lens state and a
-running window keeps writing to it, so remove it by hand for a full reset.
-Layout reuse checks ordered paths, line counts, code scale and ancestry. Line/column metrics are cached with source hashes. Every source
-cache read first hashes the entire local file with streamed SHA-256, then
-checks the source digest and cached payload digest; same-size changes and
-corruption rebuild the record. Writes are atomic and validate the source again
-after reading. A single background worker reads one whole source file at a time
-for its minimap. Dragging defers new detail loads;
-preview line strings are split once on cache insertion. Camera motion redraws at
-the display's refresh rate; a still view close enough to show glyphs keeps
-16 ms frame requests. An idle overview
-polls files every 100 ms.
+## Large repositories
+
+The shared filesystem snapshot holds up to **4096 files and directories**
+combined. The scanner reserves space for the current directory before descending
+into subdirectories. A notice on the overview identifies a full snapshot.
+Use **File > Ignore...** to exclude generated trees, or open a smaller folder.
+The limit affects the set of files on the map. It does not truncate a file.
+
+The native app opens its window before scanning. A worker owns directory
+enumeration, file watching and source measurements. The current map stays
+usable while a replacement snapshot is being built. The UI accepts complete
+results, restores open files by path, preserves unsaved edits and computes
+the treemap in memory. Superseded results are discarded.
+
+Metrics use streamed file hashes and a 64 KiB read buffer. The cache under
+`bin/ns_lens/files/*.metrics4.cache` includes line counts, wrapping information
+and a sketch of up to six lines from the first 512 bytes. Source and payload
+hashes validate cached records. The noninteractive layout path can also use
+`bin/ns_lens/index.cache`. Lens coalesces panel, outline and window state saves
+on a worker. `ns clean` preserves project state in `bin/ns_lens/`.
+
+Above 256 mapped files, Lens uses projected area to decide which leaves need
+detail. Camera motion and slow frames raise this threshold. Detail returns
+gradually when frames are fast again. Up to eight workers prepare minimap
+pages of up to 16 files each. A large source contributes eight 1 KiB windows
+to its overview. Dense batches use at most 384 sampled bars per file. The UI
+defers new minimap batches during camera motion and targets 2 ms per frame
+for accepting completed work while stationary. It trims up to 32 old batches
+per frame towards 1024 batches or 1.5 million vertices, keeping visible and
+active content available.
 
 In the nearest LOD, changes compare HEAD against the current edit buffer,
 including staged, unstaged and unsaved changes. Added lines have green
@@ -312,41 +329,14 @@ are cached against HEAD and buffer hashes. Git must be on PATH (macOS/Linux);
 untracked files are entirely added. Entirely deleted files do not yet receive
 their own treemap leaf.
 
+A separate foreground worker loads complete source previews and measures
+wrapped rows. The preview cache holds 48 files. Glyph batches cover the
+visible rows and columns plus a small margin. A close view pauses background
+minimap loading. Lens keeps one edit buffer with 64 undo snapshots. Process
+memory also includes the renderer, source text and pending work.
 
-The preview LRU has 48 slots, each holding one whole file, with at most one
-preview disk read per frame and up to 48 visible previews. Every leaf in the
-viewport switches from minimap bars to glyphs at the same camera height.
-Offscreen cards do not request detailed glyph chunks. A close view pauses
-background minimap warming until the camera pulls back. Lens keeps one owned
-edit buffer. Its undo history has 64 snapshots. These are not a total RSS claim:
-UI resources, metadata, cached preview lines and one pending worker result also
-consume memory.
-Filesystem changes invalidate the layout and preview cache.
-
-The shared filesystem API snapshots at most 4096 entries. Before scanning
-subdirectories, it reserves space for the current directory’s visible entries.
-Lens displays a warning at the limit. Source hashing and range loading run on the worker. Commit, push, fetch, search,
-the change list (for the change view, the commit dialog's files and the
-outline's Git states) and the
-open file's HEAD check and diff run on workers, so no Git process runs on the
-main thread; initial metadata/layout work currently runs there. The scene is a perspective atlas with billboard cards.
-Syntax highlighting uses NSCode's existing supported language rules.
-
-Validation:
-
-```sh
-bin/ns test nscode/ns_lens
-bin/ns lint nscode/ns_lens
-```
-
-Each leaf shows either glyphs or its minimap. Code replaces the bars for that
-file; the bars return only when this frame did not draw code. Below readable text size the
-same resident minimap keeps rendering at every distance: there is no hidden
-state or coarse/fine minimap switch. Minimap bars cover every source line and share the glyphs' line spacing,
-column breaks, gutter, origin and camera scale. There is no row sampling or
-bar-count truncation. The batch is retained independently of the glyph/page
-cache and only rebuilt when source or layout changes. Pending files show a loading marker; empty files
-have an empty-content mark. Directories are not drawn.
+Git operations, search and diffs run on workers. While waiting for text or a detailed minimap,
+a file can show a loading marker. Empty files have an empty-content mark.
 
 Full rows use retained glyph batches, including the active editor. The immediate
 UI stream draws selection, Git backgrounds and the caret. Cached glyphs share
@@ -358,6 +348,20 @@ at 100 ms, with a maintenance redraw at most once a second; input, resizing and
 ongoing work redraw sooner. Animations - progress bars, the indeterminate activity sweep and a focused terminal's caret fade - draw at the display rate, and a progress bar eases between the coarse values Git reports. Inactive, minimized or occluded windows skip UI
 updates and rendering and poll file/terminal changes once a second. Returning
 to the foreground refreshes the view, including changes received in background.
+
+## Validation
+
+```sh
+bin/ns check nscode/ns_lens
+bin/ns lint nscode/ns_lens
+bin/ns test nscode/ns_lens
+bin/ns test --cpu nscode/ns_lens
+sh nscode/ns_lens/test/batch_native_test.sh "$PWD/bin/ns"
+make check-nsc-functions
+```
+
+See [Profiling Lens](PROFILE.md) for the automatic report and interactive
+frame logging.
 
 ## iOS editor
 

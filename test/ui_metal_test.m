@@ -136,6 +136,40 @@ static void check_small_text(ui_renderer *r, u32 target) {
     ui_rect_batch_destroy(r, batch);
 }
 
+static void draw_font_batch(ui_renderer *r, u32 target, i32 batch, u32 *pixels) {
+    ui_begin_frame(r);
+    ui_rect_batch_draw_scaled(r, batch, 0, 0, 1);
+    ui_flush_to(r, NULL, target, width, height, false);
+    read_rgba(target, pixels);
+}
+
+// Reusing a batch built with the original pack must give the same pixels
+// after the large fallback face arrives. The Latin text stays visible.
+static void check_deferred_font(ui_renderer *r, u32 target) {
+    assert(r->font_pack_zh);
+    i32 batch = ui_rect_batch_create(r);
+    ui_rect_batch_begin(r, batch);
+    ui_rect_batch_add_text(r, batch, 8, 8, "Lens", 20, 0xffffffffu, UI_FONT_MONO);
+    ui_rect_batch_add_text(r, batch, 8, 64, "中文", 20, 0xffffffffu, UI_FONT_MONO);
+    u32 expected[width * height], pixels[width * height];
+    draw_font_batch(r, target, batch, expected);
+    assert(ui_load_builtin_chinese_font(r));
+    assert(!ui_font_job_needed(r));
+    draw_font_batch(r, target, batch, pixels);
+    assert(r->font_pack && !r->font_pack_zh && ui_font_job_needed(r));
+    assert(!memcmp(pixels, expected, 48 * width * sizeof(u32)));
+    assert(memcmp(pixels, expected, sizeof(pixels)));
+    ui_font_job *job = ui_font_job_next(r);
+    assert(job && !ui_font_job_needed(r));
+    assert(!ui_font_job_next(r));
+    ui_font_job_decode(job);
+    assert(!r->font_pack_zh && ui_font_job_finish(r, job));
+    assert(r->font_pack_zh && !ui_font_job_needed(r));
+    draw_font_batch(r, target, batch, pixels);
+    assert(!memcmp(pixels, expected, sizeof(pixels)));
+    ui_rect_batch_destroy(r, batch);
+}
+
 int main(void) {
     @autoreleasepool {
         if (!gpu_request_default_device()) { puts("ui_metal_test: no Metal device, skipped"); return 0; }
@@ -153,6 +187,7 @@ int main(void) {
         check_scene(sharp);
         check_focus(r, target, sharp);
         check_small_text(r, target);
+        check_deferred_font(r, target);
         gpu_texture_destroy(target);
         ui_renderer_destroy(r);
         gpu_destroy_device();

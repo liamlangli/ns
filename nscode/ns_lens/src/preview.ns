@@ -111,7 +111,7 @@ fn lens_preview_draw(r: ref ui_renderer, index: i32, x: f64, y: f64, w: f64, h: 
     if w < LENS_PREVIEW_MIN_PX || h < LENS_PREVIEW_MIN_PX {
         return false
     }
-    let path = os_entry_path(index)
+    let path = workspace_path(index)
     if lens_preview_kind(path) == false {
         return false
     }

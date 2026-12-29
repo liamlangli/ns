@@ -1,0 +1,161 @@
+// The scanner can finish at any point. Only collecting the result may
+// replace the displayed paths or change the document being edited.
+use std
+use os
+use task
+
+fn finish_scan() {
+    let deadline = os_time() + 10.0
+    loop (g_workspace_scan_job != 0 || g_workspace_scan_pending != 0) && os_time() < deadline {
+        workspace_scan_tick(0.0, true)
+        sleep(1)
+    }
+    assert g_workspace_scan_job == 0 && g_workspace_scan_pending == 0
+    if g_workspace_root != "" { lens_sync_generation() }
+}
+
+fn wait_for_stage() {
+    let deadline = os_time() + 10.0
+    loop os_time() < deadline {
+        os_lock_acquire(g_workspace_scan_lock)
+        let done = g_workspace_scan_state[0] != 0
+        os_lock_release(g_workspace_scan_lock)
+        if done { return }
+        sleep(1)
+    }
+    assert false
+}
+
+fn finish_open() {
+    let deadline = os_time() + 5.0
+    loop (g_lens_io_running || g_lens_open_path != "") && os_time() < deadline {
+        lens_io_poll()
+        lens_open_pending()
+        sleep(1)
+    }
+    assert !g_lens_io_running && g_lens_open_path == ""
+}
+
+fn check_scan_refresh(root: str) {
+    let index = workspace_find("edit.ns")
+    let path = workspace_path(index)
+    let parent = workspace_parent(index)
+    assert parent >= 0 && workspace_name(parent) == "src"
+    assert workspace_depth(index) == 1 && g_workspace_index.end[parent] > index
+    assert g_lens_paths[index] == "src/edit.ns"
+    assert g_workspace_index.hash[index] == os_text_hash("old")
+    workspace_set_expanded(parent, true)
+    assert lens_open(index)
+    assert lens_io_foreground_busy() && !g_lens_editing
+    lens_deselect()
+    finish_open()
+    assert !g_lens_editing && g_workspace_active == -1
+    assert lens_open(index)
+    finish_open()
+    assert g_lens_editing && g_workspace_active == index && g_doc == "old"
+    let generation = g_workspace_generation
+    assert os_make_dirs(root + "/aaa") != 0
+    assert os_write_file_atomic(path, "on disk\n") != 0
+    workspace_refresh_from_disk()
+    workspace_refresh_from_disk()
+    workspace_scan_tick(0.0, true)
+    wait_for_stage()
+    // The native directory table has already changed at this point.
+    assert workspace_name(index) == "edit.ns" && workspace_find("aaa") < 0
+    assert g_workspace_generation == generation
+    load_str("typed during the scan")
+    g_cur = 4
+    g_anchor = 2
+    finish_scan()
+    assert g_workspace_generation == generation + 1
+    assert workspace_find("aaa") >= 0 && g_workspace_active != index
+    assert workspace_path(g_workspace_active) == path && workspace_entry_dirty(g_workspace_active)
+    assert g_doc == "typed during the scan" && g_cur == 4 && g_anchor == 2
+    assert g_workspace_originals[g_workspace_active] == "old"
+    assert workspace_entry_expanded(workspace_find("src"))
+    assert g_workspace_index.hash[g_workspace_active] == os_text_hash("on disk\n")
+    assert workspace_index_same(g_workspace_index, g_workspace_count)
+    // Never discard a dirty tab when it drops out of a capped snapshot.
+    assert os_rename_path(path, root + "/moved.ns") != 0
+    workspace_refresh_from_disk()
+    finish_scan()
+    assert workspace_path(g_workspace_active) == path && workspace_entry_dirty(g_workspace_active)
+    assert workspace_save_active()
+    assert os_write_file_atomic(path, "new disk text") != 0
+    workspace_refresh_from_disk()
+    finish_scan()
+    assert g_doc == "new disk text" && !workspace_entry_dirty(g_workspace_active)
+}
+
+fn check_settings_writes(base: str) {
+    let path = base + "/state/layout"
+    lens_setting_save(path, "first")
+    assert os_file_size(path) < 0
+    lens_settings_tick()
+    let deadline = os_time() + 5.0
+    loop os_file_size(path) < 0 && os_time() < deadline { sleep(1) }
+    assert os_read_file(path) == "first"
+    os_lock_acquire(g_lens_settings_lock)
+    lens_setting_save(path, "obsolete")
+    lens_setting_save(path, "latest")
+    lens_setting_save(base + "/second/layout", "other")
+    lens_settings_tick()
+    assert g_lens_settings_dirty
+    os_lock_release(g_lens_settings_lock)
+    lens_settings_shutdown()
+    assert os_read_file(path) == "latest"
+    assert os_read_file(base + "/second/layout") == "other"
+}
+
+fn check_scan_switch(root: str, other: str) {
+    assert lens_open_root(other)
+    workspace_scan_tick(0.0, true)
+    // A change after requesting a switch still belongs to the first root.
+    load_str("unsaved")
+    finish_scan()
+    assert g_workspace_root == root && g_doc == "unsaved"
+    assert workspace_save_active()
+    assert lens_open_root(other)
+    workspace_scan_tick(0.0, true)
+    assert lens_open_root(root)
+    finish_scan()
+    assert g_workspace_root == root && workspace_find("other.ns") < 0
+    assert lens_open_root(other)
+    finish_scan()
+    assert g_workspace_root == other && workspace_find("other.ns") >= 0
+    assert lens_open_root(root + "/missing")
+    finish_scan()
+    assert g_workspace_root == other && os_path_kind(root + "/missing") == 0
+    assert lens_open_root(root)
+    workspace_scan_tick(0.0, true)
+    lens_close_root()
+    finish_scan()
+    assert g_workspace_root == "" && g_workspace_count == 0
+}
+
+fn main() {
+    let base = "/tmp/ns_lens_scan_" + itos((os_time_us() % 2000000000) as i32)
+    let root = base + "/first"
+    let other = base + "/second"
+    assert os_path_kind(base) == 0
+    assert os_make_dirs(root + "/src") != 0 && os_make_dirs(other) != 0
+    assert os_write_file_atomic(root + "/src/edit.ns", "old") != 0
+    assert os_write_file_atomic(other + "/other.ns", "new") != 0
+    g_workspace_streaming = true
+    g_workspace_async = true
+    g_workspace_state = false
+    g_panel_state = false
+    g_recent_file = base + "/recent"
+    g_workspace_root = ""
+    assert lens_open_root(root)
+    workspace_scan_tick(0.0, true)
+    assert workspace_scanning() && g_workspace_root == ""
+    finish_scan()
+    assert g_workspace_root == root
+    check_scan_refresh(root)
+    check_scan_switch(root, other)
+    workspace_scan_shutdown()
+    check_settings_writes(base)
+    os_remove_tree(base)
+    print("scan_test: passed\n")
+}

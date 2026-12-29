@@ -14,6 +14,33 @@ fn finish_atlas_read() {
     assert !g_lens_io_running
 }
 
+fn discard_previous_pages(r: ref ui_renderer) {
+    for i in 0 to g_workspace_count { g_lens_on_screen[i] = 1 }
+    lens_warm_cache()
+    assert lens_io_warm_active() >= 2 && !lens_io_foreground_busy()
+    let owned = 0
+    for i in 0 to g_workspace_count {
+        if g_mini_owner[i] != 0 {
+            assert lens_io_is_pending(i)
+            owned = owned + 1
+        }
+    }
+    assert owned == 10
+    // A new snapshot renumbers the files before the UI sees the result.
+    workspace_refresh_from_disk()
+    lens_rebuild()
+    let deadline = os_time() + 5.0
+    loop g_lens_io_running && os_time() < deadline {
+        lens_io_poll()
+        lens_mini_update(r)
+        sleep(1)
+    }
+    assert !g_lens_io_running
+    for i in 0 to g_workspace_count {
+        assert g_mini_owner[i] == 0 && !lens_mini_ready(i)
+    }
+}
+
 fn main() {
     let root = "/tmp/ns_lens_atlas_test"
     os_make_dirs(root)
@@ -36,10 +63,12 @@ fn main() {
     let r = ui_renderer_create(v)
     lens_io_start(index, 0 as i64, lens_source_bytes(path), 2)
     finish_atlas_read()
+    assert g_lens_mini_queue_count == 1 && g_lens_mini_queue_text[0].len == LENS_MINI_BYTES
     lens_mini_update(r)
     assert g_lens_source_done[index]
     assert g_lens_source_next[index] == text.len as i64
-    assert ui_rect_batch_vertex_count(r, g_lens_mini_batch[index]) > 0
+    let vertices = ui_rect_batch_vertex_count(r, g_lens_mini_batch[index])
+    assert vertices > 0 && vertices <= LENS_SAMPLE_BARS * 6
     lens_io_start(index, 0 as i64, lens_source_bytes(path), 0)
     finish_atlas_read()
     let found = false
@@ -76,6 +105,7 @@ fn main() {
     assert workspace_open_root(warm_root)
     lens_rebuild()
     g_lens_close_view = false
+    discard_previous_pages(r)
     lens_warm_cache()
     let active_warm = lens_io_warm_active()
     assert active_warm >= 2

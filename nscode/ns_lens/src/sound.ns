@@ -212,7 +212,7 @@ fn lens_sound_input(v: ref view, over_map: bool) {
             if idx < 0 || idx >= g_workspace_count {
                 continue
             }
-            path = os_entry_path(idx)
+            path = workspace_path(idx)
         }
         v.mouse_pressed = false
         g_lens_input_dirty = true
@@ -287,7 +287,7 @@ fn lens_sound_draw(r: ref ui_renderer, index: i32, x: f64, y: f64, w: f64, h: f6
     if name != "" && lens_sound_kind(name) == false {
         return false
     }
-    let path = os_entry_path(index)
+    let path = workspace_path(index)
     if lens_sound_kind(path) == false {
         return false
     }

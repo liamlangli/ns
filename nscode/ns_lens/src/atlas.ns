@@ -79,7 +79,7 @@ fn lens_block_register(index: i32, offset: i64, text: str) i32 {
     }
     g_lens_block_last[index] = id
     g_lens_source_next[index] = offset + (text.len as i64)
-    g_lens_source_done[index] = text.len == 0 || g_lens_source_next[index] >= os_file_size(os_entry_path(index))
+    g_lens_source_done[index] = text.len == 0 || g_lens_source_next[index] >= os_file_size(workspace_path(index))
     return id
 }
 

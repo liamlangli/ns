@@ -1,0 +1,121 @@
+use os
+use std
+use json
+use gpu
+use view
+
+fn check_profile_args() {
+    assert lens_profile_flag("--profile") && lens_profile_flag("--benchmark")
+    assert !lens_profile_flag("profile") && !lens_profile_flag("--profiled")
+    assert !lens_profile_flag("--new-window")
+    assert lens_profile_root("--profile", "", "C:/work") == "C:/work"
+    assert lens_profile_root("--profile", "D:/目录 test", "C:/work") == "D:/目录 test"
+    assert lens_profile_root("D:/repo", "--profile", "C:/work") == "D:/repo"
+    assert lens_profile_root("--benchmark", "", "/app") == "/app"
+    assert lens_profile_skip(LENS_PROFILE_OVERVIEW, 1, 0.01)
+    assert !lens_profile_skip(LENS_PROFILE_OVERVIEW, LENS_PROFILE_WARMUP + 1, 0.1)
+    assert !lens_profile_skip(LENS_PROFILE_MINIMAP, 1, 1.25)
+    assert !lens_profile_skip(LENS_PROFILE_REFRESH, 1, 0.01)
+    assert lens_profile_metrics([f64](0), 0) == "null"
+}
+
+fn check_profile_no_gpu() {
+    g_lens_profile_case = LENS_PROFILE_OVERVIEW
+    g_lens_profile_cost.cpu = 3.25
+    g_lens_profile_cost.map = 1.75
+    g_lens_profile_cost.visible = 4051
+    g_lens_profile_cost.simplified = 4000
+    g_lens_frame_delay = LENS_IDLE_POLL_MS
+    lens_profile_peak_sample(ref g_lens_profile_transition, 24.5, g_lens_profile_cost)
+    lens_profile_peak_sample(ref g_lens_profile_transition, 15.0, g_lens_profile_cost)
+    lens_profile_sample(16.0)
+    g_lens_profile_cost.cpu = 130.0
+    g_lens_profile_cost.workspace = 124.0
+    lens_profile_sample(135.0)
+    g_lens_profile_results = lens_profile_summary()
+    g_workspace_root = "private_folder"
+    g_workspace_count = 4096
+    let report = lens_profile_report("running")
+    assert lens_search_find(report, 0, report.len, "private_folder", false) < 0
+    let d = json_parse(report)
+    assert d.ok && d.text[json_get(d, d.root, "status")] == "running"
+    assert d.number[json_get(d, d.root, "at_snapshot_limit")] == 1.0
+    let cases = json_get(d, d.root, "cases")
+    let scene = json_at(d, cases, 0)
+    assert json_len(d, cases) == 1 && d.text[json_get(d, scene, "scene")] == "overview"
+    assert d.kind[json_get(d, scene, "gpu_ms")] == JSON_NULL
+    assert d.number[json_get(d, scene, "over_100ms")] == 1.0
+    let warm = json_get(d, scene, "warmup_max")
+    assert d.number[json_get(d, warm, "frame_ms")] == 24.5
+    let idle = json_get(d, scene, "idle_redraw_ms")
+    assert d.number[json_get(d, idle, "p50")] == 1000.0
+    let worst = json_get(d, scene, "slowest_frame")
+    assert d.number[json_get(d, worst, "sample")] == 2.0
+    assert d.number[json_get(d, worst, "workspace_tick_ms")] == 124.0
+    let visible = json_get(d, scene, "simplified_files")
+    assert d.number[json_get(d, visible, "max")] == 4000.0
+}
+
+fn check_profile_counters() {
+    g_lens_profile_case = LENS_PROFILE_MINIMAP
+    g_lens_profile_count = 0
+    g_lens_profile_supported = true
+    g_lens_profile_device = gpu_perf_stats {}
+    g_lens_profile_device.present_ms = 2.0
+    g_lens_profile_device.draw_calls = 16
+    lens_profile_sample(16.0)
+    g_lens_profile_device.gpu_exec_ms = 7.5
+    g_lens_profile_device.fence_wait_ms = 12.0
+    g_lens_profile_device.draw_calls = 512
+    lens_profile_sample(28.0)
+    g_lens_profile_results = lens_profile_summary()
+    let d = json_parse(lens_profile_report("complete"))
+    assert d.ok
+    let scene = json_at(d, json_get(d, d.root, "cases"), 0)
+    assert d.number[json_get(d, scene, "gpu_samples")] == 1.0
+    assert d.number[json_get(d, scene, "device_samples")] == 2.0
+    let gpu = json_get(d, scene, "gpu_ms")
+    assert d.number[json_get(d, gpu, "p95")] == 7.5
+    let worst = json_get(d, scene, "slowest_frame")
+    assert d.number[json_get(d, worst, "draw_calls")] == 512.0
+    assert d.number[json_get(d, worst, "fence_wait_ms")] == 12.0
+}
+
+fn check_profile_scan() {
+    let now = os_time()
+    g_lens_profile_scan_begin = now - 2.0
+    let ticks = g_lens_profile_scan_ticks
+    ticks[0] = now - 1.75
+    ticks[1] = now - 1.50
+    ticks[2] = now - 1.25
+    ticks[3] = now - 0.25
+    lens_profile_scan_done(WORKSPACE_REFRESH, 4096, now)
+    // A long scan may publish after the regular sample array is full.
+    g_lens_profile_case = LENS_PROFILE_REFRESH
+    g_lens_profile_count = LENS_PROFILE_SAMPLES
+    g_lens_profile_started = now - 2.0
+    g_lens_profile_previous = now - 0.125
+    g_workspace_scan_pending = WORKSPACE_REFRESH
+    let v = view {}
+    assert lens_profile_advance(v, now)
+    g_workspace_scan_pending = 0
+    assert !g_lens_profile_publishing && g_lens_profile_count == LENS_PROFILE_SAMPLES
+    let d = json_parse(lens_profile_report("interrupted"))
+    assert d.ok
+    let scan = json_get(d, d.root, "refresh_scan")
+    assert d.number[json_get(d, scan, "enumerate_ms")] == 250.0
+    assert d.number[json_get(d, scan, "file_metrics_ms")] == 1000.0
+    let frame = json_get(d, d.root, "refresh_frame")
+    assert d.number[json_get(d, frame, "frame_ms")] == 125.0
+    assert d.kind[json_get(d, d.root, "open_scan")] == JSON_NULL
+    lens_profile_scan_done(WORKSPACE_OPEN, -1, now)
+    assert g_lens_profile_error == "scan_failed"
+}
+
+fn main() {
+    check_profile_args()
+    lens_profile_init()
+    check_profile_no_gpu()
+    check_profile_counters()
+    check_profile_scan()
+}

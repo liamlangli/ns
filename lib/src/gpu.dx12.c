@@ -393,11 +393,11 @@ static f64 dx12_qpc_ms(LARGE_INTEGER start, LARGE_INTEGER end) {
     return (f64)(end.QuadPart - start.QuadPart) * 1000.0 / (f64)_state.qpc_freq.QuadPart;
 }
 
-static void dx12_perf_init(void) {
+static void dx12_perf_init(ns_bool profiled) {
     QueryPerformanceFrequency(&_state.qpc_freq);
     const char *dp = getenv("NS_DX12_PERF");
     const char *up = getenv("NS_UI_PERF");
-    _state.perf_log_enabled = (dp && dp[0] && dp[0] != '0');
+    _state.perf_log_enabled = !profiled && (dp && dp[0] && dp[0] != '0');
     _state.time_dispatches = dx12_shader_perf_enabled();
     _state.perf_enabled = _state.time_dispatches || _state.perf_log_enabled || (up && up[0] && up[0] != '0');
     if (_state.perf_log_enabled) {
@@ -410,6 +410,10 @@ static void dx12_perf_init(void) {
     const char *vs = getenv("NS_DX12_VSYNC");
     if (!vs || !vs[0]) vs = getenv("NS_GPU_VSYNC");
     _state.vsync = !(vs && vs[0] == '0');
+    if (profiled) {
+        _state.perf_enabled = true;
+        _state.vsync = false;
+    }
 }
 
 static void dx12_perf_log_frame(void) {
@@ -1463,14 +1467,14 @@ static ns_bool dx12_create_device(IDXGIFactory4 *factory, ns_bool headless) {
     return true;
 }
 
-ns_bool gpu_request_device(view *v) {
+static ns_bool dx12_request_device(view *v, ns_bool profiled) {
     HWND hwnd = v ? (HWND)view_win_hwnd() : NULL;
     if (v && !hwnd) return false;
     if (_state.valid && (!hwnd || _state.swapchain)) return true;
 
     ns_bool create = !_state.valid;
     if (create) {
-        dx12_perf_init();
+        dx12_perf_init(profiled);
         const char *dbg = getenv("NS_DX12_DEBUG");
         if (dbg && dbg[0] && dbg[0] != '0') {
             ID3D12Debug *debug = NULL;
@@ -1492,6 +1496,9 @@ ns_bool gpu_request_device(view *v) {
     if (!ok && create) gpu_destroy_device();
     return ok;
 }
+
+ns_bool gpu_request_device(view *v) { return dx12_request_device(v, false); }
+ns_bool gpu_request_profiled_device(view *v) { return dx12_request_device(v, true); }
 
 void gpu_destroy_device(void) {
     if (_state.swapchain) view_win_set_frame_end(NULL);

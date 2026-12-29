@@ -16,6 +16,7 @@ let g_lens_frame_delay: i32 = 1
 let g_lens_frame_time: f64 = -1.0
 let g_lens_poll_time: f64 = -1.0
 let g_lens_frame_active = false
+let g_lens_continuous = false
 let g_lens_frame_w: i32 = 0
 let g_lens_frame_h: i32 = 0
 let g_lens_frame_ratio: f64 = 0.0
@@ -40,8 +41,7 @@ fn lens_perf_enabled() bool {
     return g_lens_perf_state == 2
 }
 
-fn lens_perf_percentile(samples: [f64], count: i32, pct: f64) f64 {
-    if count <= 0 { return 0.0 }
+fn lens_perf_sorted(samples: [f64], count: i32) [f64] {
     let sorted = [f64](count)
     for i in 0 to count {
         sorted[i] = samples[i]
@@ -55,10 +55,17 @@ fn lens_perf_percentile(samples: [f64], count: i32, pct: f64) f64 {
         }
         sorted[j + 1] = key
     }
-    let idx = (pct * ((count - 1) as f64) + 0.5) as i32
-    if idx < 0 { idx = 0 }
-    if idx >= count { idx = count - 1 }
-    return sorted[idx]
+    return sorted
+}
+
+fn lens_perf_rank(count: i32, pct: f64) i32 {
+    return clamp_i((pct * ((count - 1) as f64) + 0.5) as i32, 0, count - 1)
+}
+
+fn lens_perf_percentile(samples: [f64], count: i32, pct: f64) f64 {
+    if count <= 0 { return 0.0 }
+    let sorted = lens_perf_sorted(samples, count)
+    return sorted[lens_perf_rank(count, pct)]
 }
 
 fn lens_perf_fmt_ms(ms: f64) str {
@@ -128,6 +135,33 @@ fn lens_poll_due(now: f64, active: bool) bool {
     return now - g_lens_poll_time >= delay
 }
 
+fn lens_present(r: ref ui_renderer, v: ref view) {
+    let perf = lens_perf_enabled()
+    let start = os_time()
+    let interval: f64 = 0.0
+    if g_lens_perf_prev >= 0.0 { interval = (start - g_lens_perf_prev) * 1000.0 }
+    g_lens_perf_prev = start
+    ui_begin_frame(r)
+    render_frame(r, v)
+    let rendered: f64 = 0.0
+    if perf || g_lens_profiling { rendered = os_time() }
+    view_key_repeat_end(ref g_lens_repeat)
+    lens_font_collect(r)
+    ui_flush(r, ui_color_rgba { r: 0.071, g: 0.071, b: 0.071, a: 1.0 })
+    lens_font_request(r)
+    if g_lens_font_loading && g_lens_frame_delay > 16 { g_lens_frame_delay = 16 }
+    let end = os_time()
+    let cpu = (end - start) * 1000.0
+    lens_detail_feedback(cpu, interval, g_lens_continuous)
+    if g_lens_profiling {
+        g_lens_profile_cost.render = (rendered - start) * 1000.0
+        g_lens_profile_cost.flush = (end - rendered) * 1000.0
+    }
+    if perf {
+        lens_perf_record(cpu, (rendered - start) * 1000.0, (end - rendered) * 1000.0, interval)
+    }
+}
+
 fn lens_frame(r: ref ui_renderer, v: ref view) {
     let now = os_time()
     lens_mobile_tick(v)
@@ -143,13 +177,14 @@ fn lens_frame(r: ref ui_renderer, v: ref view) {
     }
     // Dock actions (including opening a project) must work while inactive.
     lens_dock_menu(v)
+    workspace_scan_tick(now, active)
     if lens_poll_due(now, active) {
         g_lens_poll_time = now
-        workspace_poll_changes()
         terminal_poll()
         lens_debug_poll()
     }
     window_size_tick(v.width, v.height, now)
+    lens_settings_tick()
     let resized = v.framebuffer_width != g_lens_frame_w || v.framebuffer_height != g_lens_frame_h || v.display_ratio != g_lens_frame_ratio
     if lens_frame_due(now, active, input, resized) {
         g_lens_frame_time = now
@@ -157,26 +192,7 @@ fn lens_frame(r: ref ui_renderer, v: ref view) {
         g_lens_frame_h = v.framebuffer_height
         g_lens_frame_ratio = v.display_ratio
         lens_window_title(v)
-        let perf = lens_perf_enabled()
-        let t_frame: f64 = 0.0
-        let interval_ms: f64 = 0.0
-        if perf {
-            t_frame = os_time()
-            if g_lens_perf_prev >= 0.0 {
-                interval_ms = (t_frame - g_lens_perf_prev) * 1000.0
-            }
-            g_lens_perf_prev = t_frame
-        }
-        ui_begin_frame(r)
-        render_frame(r, v)
-        let t_after_render: f64 = 0.0
-        if perf { t_after_render = os_time() }
-        view_key_repeat_end(ref g_lens_repeat)
-        ui_flush(r, ui_color_rgba { r: 0.071, g: 0.071, b: 0.071, a: 1.0 })
-        if perf {
-            let t_end = os_time()
-            lens_perf_record((t_end - t_frame) * 1000.0, (t_after_render - t_frame) * 1000.0, (t_end - t_after_render) * 1000.0, interval_ms)
-        }
+        lens_present(r, v)
         reset_view_input(v)
         lens_file_menu_run()
     } else if active == false {
@@ -188,9 +204,10 @@ fn lens_frame(r: ref ui_renderer, v: ref view) {
         lens_fetch_soon()
     }
     g_lens_frame_active = active
+    g_lens_continuous = active && (g_lens_frame_delay == 0 || lens_input_recent(now))
     if active == false {
         view_request_frame_after(v, LENS_BACKGROUND_POLL_MS)
-    } else if g_lens_frame_delay == 0 || lens_input_recent(now) {
+    } else if g_lens_continuous {
         view_request_frame(v, 1)
     } else {
         view_request_frame_after(v, g_lens_frame_delay)

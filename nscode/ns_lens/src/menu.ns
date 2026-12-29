@@ -501,6 +501,9 @@ fn lens_dock_recent_path(item: i32) str {
 
 // A pick from the Dock icon's menu, polled once per frame.
 fn lens_dock_menu(v: ref view) {
+    // Only the macOS backend has a Dock menu. Rechecking every remembered
+    // folder here can block a Windows frame on an unavailable drive.
+    if os_platform() != OS_PLATFORM_MACOS { return }
     let item = view_take_dock_menu(v)
     if item == LENS_DOCK_NEW_WINDOW {
         lens_new_window()
@@ -1121,7 +1124,7 @@ fn lens_draw_search(r: ref ui_renderer, v: ref view, w: f64) {
             ui_fill_rect(r, x + 1.0, ry, lens_search_width() - 2.0, LENS_SEARCH_ROW_H, col_popup_hi(), 0.0)
         }
         let ty = ui_text_v_center_y(r, ry, LENS_SEARCH_ROW_H, small_px(), FONT_MONO())
-        let place = lens_relative_path(os_entry_path(g_lens_hit_file[hit]))
+        let place = g_workspace_index.relative[g_lens_hit_file[hit]]
         if g_lens_hit_line[hit] >= 0 {
             place = place + ":" + itos(g_lens_hit_line[hit] + 1)
         }
@@ -1396,6 +1399,7 @@ fn lens_activity_label() str {
     }
     if lens_job_visible() { return lens_job_label(g_lens_job_kind) }
     if g_lens_search_running { return "search" }
+    if workspace_scanning() { return "scan" }
     return ""
 }
 
@@ -1408,6 +1412,7 @@ fn lens_activity_fraction() f64 {
     }
     if lens_job_visible() { return lens_job_fraction() }
     if g_lens_search_running { return lens_search_fraction() }
+    if workspace_scanning() { return g_workspace_scan_fraction }
     return -1.0
 }
 
@@ -1460,7 +1465,11 @@ fn lens_draw_activity(r: ref ui_renderer, y: f64, w: f64) {
         }
         x = bar_x + bar_w + 52.0
     }
-    draw_text_clipped(r, x, ty, w - x - 12.0, LENS_ACTIVITY_H, g_lens_message, small_px(), col_muted())
+    let message = g_lens_message
+    if message == "" && g_workspace_count >= 4096 && !g_lens_close_view && !lens_history_active() {
+        message = "Map limited to 4096 entries. Use File > Ignore to narrow the scan."
+    }
+    draw_text_clipped(r, x, ty, w - x - 12.0, LENS_ACTIVITY_H, message, small_px(), col_muted())
 }
 
 // The bottom-left hints and activity row float over the map but under the

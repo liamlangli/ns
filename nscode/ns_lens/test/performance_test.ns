@@ -21,6 +21,15 @@ fn main() {
     assert g_status_fps == 10
     status_sample(102.0)
     assert g_status_fps == 1
+    g_lens_frame_active = true
+    g_lens_frame_time = 102.0
+    g_lens_frame_delay = LENS_IDLE_POLL_MS
+    assert status_fps_text() == "1 FPS (idle)"
+    g_lens_input_time = 102.0
+    assert status_fps_text() == "1 FPS"
+    g_lens_input_time = -1.0
+    g_lens_continuous = true
+    assert status_fps_text() == "1 FPS"
     // A clock adjustment restarts the sampling window.
     status_sample(90.0)
     assert g_status_fps == 0

@@ -1,14 +1,17 @@
-// Persistent minimap: every file keeps its own retained bar batch, built once
-// from its text and kept across camera moves, preview-cache evictions and
-// workspace rescans, so a leaf showing bars never blanks while the camera
-// moves. A batch is rebuilt only when its file's text or column flow changes.
+// Retained minimaps survive preview-cache evictions and workspace rescans.
+// Under memory pressure release batches outside the current detailed view.
 use std
 use os
 use ui
 
+struct lens_mini_format {
+    wrap: i32, patch: i32, block: i32
+}
+
 let g_lens_mini_batch = [i32](4096)
 let g_lens_mini_path = [str](4096)
 let g_lens_mini_hash = [str](4096)
+let g_lens_mini_format = [lens_mini_format](4096)
 let g_lens_mini_lines = [i32](4096)
 let g_lens_mini_rows = [i32](4096)
 let g_lens_mini_column_pitch = [f64](4096)
@@ -17,12 +20,20 @@ let g_lens_mini_document = [bool](4096)
 let g_lens_mini_doc_version = [i32](4096)
 let g_lens_mini_diff_version = [i32](4096)
 let g_lens_mini_fit = [f64](4096)
-// Batches whose files left the workspace, destroyed on the next frame.
-let g_lens_mini_drop = [i32](4096)
+// A large project switch can retire many batches. Release a few at a time
+// before drawing. The renderer has at most 8192 live batch handles.
+lit LENS_MINI_BATCH_LIMIT = 1024
+lit LENS_MINI_VERTEX_LIMIT = 1500000
+lit LENS_MINI_RELEASE_LIMIT = 32
+let g_lens_mini_live = 0
+let g_lens_mini_vertices = 0
+let g_lens_mini_evict = 0
+let g_lens_mini_drop = [i32](8192)
 let g_lens_mini_drop_count: i32 = 0
 // Texts read since the last frame, built when a renderer is at hand.
 lit LENS_MINI_QUEUE_CAP = 32
-lit LENS_MINI_BUDGET_MS: f64 = 8.0
+lit LENS_MINI_BYTES = 8192
+lit LENS_MINI_BUDGET_MS: f64 = 2.0
 let g_lens_mini_queue_index = [i32](32)
 let g_lens_mini_queue_text = [str](32)
 let g_lens_mini_queue_hash = [str](32)
@@ -55,7 +66,7 @@ fn lens_mini_sources() {
 }
 
 // A rescan renumbers entries: carry each batch over to its path's new index.
-// The paths are the map's own relative path strings (lens_entry_names_sync),
+// The paths are the displayed snapshot's relative path strings,
 // shared rather than copied: a string stored in a global is never released.
 fn lens_mini_remap() {
     lens_mini_sources()
@@ -68,6 +79,7 @@ fn lens_mini_remap() {
     }
     let batch = [i32](4096)
     let hash = [str](4096)
+    let format = [lens_mini_format](4096)
     let lines = [i32](4096)
     let rows = [i32](4096)
     let fit = [f64](4096)
@@ -80,6 +92,7 @@ fn lens_mini_remap() {
         if j >= 0 {
             batch[i] = g_lens_mini_batch[j]
             hash[i] = g_lens_mini_hash[j]
+            format[i] = g_lens_mini_format[j]
             lines[i] = g_lens_mini_lines[j]
             rows[i] = g_lens_mini_rows[j]
             fit[i] = g_lens_mini_fit[j]
@@ -90,7 +103,7 @@ fn lens_mini_remap() {
         }
     }
     for j in 0 to 4096 {
-        if g_lens_mini_batch[j] != 0 && kept[j] == 0 && g_lens_mini_drop_count < 4096 {
+        if g_lens_mini_batch[j] != 0 && kept[j] == 0 {
             g_lens_mini_drop[g_lens_mini_drop_count] = g_lens_mini_batch[j]
             g_lens_mini_drop_count = g_lens_mini_drop_count + 1
         }
@@ -98,6 +111,7 @@ fn lens_mini_remap() {
     for i in 0 to 4096 {
         g_lens_mini_batch[i] = batch[i]
         g_lens_mini_hash[i] = hash[i]
+        g_lens_mini_format[i] = format[i]
         g_lens_mini_lines[i] = lines[i]
         g_lens_mini_rows[i] = rows[i]
         g_lens_mini_fit[i] = fit[i]
@@ -170,6 +184,14 @@ fn lens_mini_stale(index: i32) bool {
     return g_lens_flow_fit != g_lens_mini_fit[index] || g_lens_flow_rows != g_lens_mini_rows[index] || g_lens_flow_column_pitch != g_lens_mini_column_pitch[index] || g_lens_flow_line_pitch != g_lens_mini_line_pitch[index]
 }
 
+// Use the snapshot's existing hash string and compare the numeric fields
+// directly, including when revisiting an evicted file.
+fn lens_mini_matches(index: i32, hash: str, wrap: i32, block: i32) bool {
+    if hash == "" || g_lens_mini_hash[index] != hash { return false }
+    let format = g_lens_mini_format[index]
+    return format.wrap == wrap && format.block == block && format.patch == lens_leaf_patch_serial(index)
+}
+
 // After a rescan, files whose content, wrap width, patch serial and
 // layout flow still match their retained minimap stay done instead of
 // being re-read from disk.
@@ -182,18 +204,52 @@ fn lens_mini_restore_done(hashes: [str]) {
         if file_hash.len != 64 {
             continue
         }
-        let expected = file_hash + ":w" + itos(lens_wrap_cols(i)) + ":p" + itos(lens_leaf_patch_serial(i))
-        if g_lens_mini_hash[i] == expected && !lens_mini_stale(i) {
+        if lens_mini_matches(i, file_hash, lens_wrap_cols(i), 0) && !lens_mini_stale(i) {
             g_lens_source_done[i] = true
         }
     }
 }
 
 fn lens_mini_update(r: ref ui_renderer) {
-    for d in 0 to g_lens_mini_drop_count {
-        ui_rect_batch_destroy(r, g_lens_mini_drop[d])
+    lens_mini_frame(r, false)
+}
+
+fn lens_mini_release(r: ref ui_renderer, batch: i32) {
+    g_lens_mini_live = g_lens_mini_live - 1
+    g_lens_mini_vertices = g_lens_mini_vertices - ui_rect_batch_vertex_count(r, batch)
+    ui_rect_batch_destroy(r, batch)
+}
+
+fn lens_mini_trim(r: ref ui_renderer) {
+    let released = 0
+    loop g_lens_mini_drop_count > 0 && released < LENS_MINI_RELEASE_LIMIT {
+        g_lens_mini_drop_count = g_lens_mini_drop_count - 1
+        lens_mini_release(r, g_lens_mini_drop[g_lens_mini_drop_count])
+        released = released + 1
     }
-    g_lens_mini_drop_count = 0
+    // A rotating cursor avoids sorting, rescanning for each victim, and
+    // evicting the previous frame's visible files during a camera move.
+    let checked = 0
+    loop released < LENS_MINI_RELEASE_LIMIT && checked < g_workspace_count {
+        if g_lens_mini_live <= LENS_MINI_BATCH_LIMIT && g_lens_mini_vertices <= LENS_MINI_VERTEX_LIMIT { break }
+        if g_lens_mini_evict >= g_workspace_count { g_lens_mini_evict = 0 }
+        let i = g_lens_mini_evict
+        g_lens_mini_evict = i + 1
+        checked = checked + 1
+        if g_lens_mini_batch[i] == 0 || g_lens_on_screen[i] != 0 || g_lens_mini_document[i] { continue }
+        if i == g_workspace_active || i == g_lens_selected { continue }
+        lens_mini_release(r, g_lens_mini_batch[i])
+        g_lens_mini_batch[i] = 0
+        g_lens_mini_hash[i] = ""
+        g_lens_source_done[i] = false
+        g_lens_source_next[i] = 0 as i64
+        released = released + 1
+    }
+}
+
+fn lens_mini_frame(r: ref ui_renderer, moving: bool) {
+    lens_mini_trim(r)
+    if moving { return }
     // A close view only spends the frame on leaves actually on screen.
     // Off-screen texts stay queued until the camera pulls back.
     let start = os_time()
@@ -201,6 +257,13 @@ fn lens_mini_update(r: ref ui_renderer) {
     let keep: i32 = 0
     for q in 0 to g_lens_mini_queue_count {
         let index = g_lens_mini_queue_index[q]
+        if g_lens_file_count > LENS_OVERVIEW_FILES && g_lens_on_screen[index] == 0 {
+            // A pan made this read irrelevant. Let a later zoom request it again.
+            g_lens_source_done[index] = false
+            g_lens_mini_queue_text[q] = ""
+            g_lens_mini_queue_hash[q] = ""
+            continue
+        }
         let eligible = g_lens_close_view == false || (index >= 0 && index < g_workspace_count && g_lens_on_screen[index] != 0)
         let within_budget = built == 0 || (os_time() - start) * 1000.0 < LENS_MINI_BUDGET_MS
         if eligible && within_budget {
@@ -225,6 +288,9 @@ fn lens_mini_update(r: ref ui_renderer) {
         }
     }
     g_lens_mini_queue_count = keep
+    if (os_time() - start) * 1000.0 < LENS_MINI_BUDGET_MS {
+        lens_mini_drain(r, start, LENS_MINI_BUDGET_MS)
+    }
 }
 
 fn lens_text_lines(text: str) i32 {
@@ -243,45 +309,49 @@ fn lens_text_lines(text: str) i32 {
 // of the code at a fraction of the vertices, so the whole project's minimap
 // stays resident. Git's added and deleted rows fill their background.
 fn lens_mini_build(r: ref ui_renderer, index: i32, text: str) {
-    lens_mini_build_content(r, index, text, false)
+    lens_mini_build_content(r, index, text, false, -1)
 }
 
 // Keep Git ghost rows in both forms so changing LOD cannot reflow the file.
 fn lens_mini_sync_document(r: ref ui_renderer, index: i32) {
     if !g_lens_mini_document[index] || g_lens_mini_doc_version[index] != g_doc_version || g_lens_mini_diff_version[index] != g_lens_diff_revision || lens_mini_stale(index) {
-        lens_mini_build_content(r, index, g_doc, true)
+        lens_mini_build_content(r, index, g_doc, true, -1)
         g_lens_mini_doc_version[index] = g_doc_version
         g_lens_mini_diff_version[index] = g_lens_diff_revision
     }
 }
 
-fn lens_mini_build_content(r: ref ui_renderer, index: i32, text: str, document: bool) {
-    let wrap = lens_wrap_cols(index)
-    let lines = 0
-    let diff = lens_file_diff_none()
+fn lens_mini_key(index: i32, text: str, document: bool, at: i32) str {
     if document {
+        return "doc" + itos(g_doc_version) + ":" + itos(g_lens_diff_revision)
+    }
+    if at >= 0 || g_lens_mini_build_hash.len == 64 { return g_lens_mini_build_hash }
+    if text.len >= LENS_MINI_BYTES { return g_workspace_index.hash[index] }
+    return os_text_hash(text)
+}
+
+fn lens_mini_build_content(r: ref ui_renderer, index: i32, text: str, document: bool, at: i32) {
+    let wrap = lens_wrap_cols(index)
+    let lines = g_lens_source_rows[index]
+    let diff = lens_file_diff_none()
+    let sampled = text.len >= LENS_MINI_BYTES
+    if at >= 0 {
+        lines = g_mini_jobs[at].lines
+    } else if document {
         lens_wrap_sync(wrap)
         lines = g_lens_wrap_total
+        sampled = sampled || g_lens_diff_count > LENS_SAMPLE_BARS
     } else if g_lens_mini_build_block == 0 {
-        // Git's ghost rows and added lines color the bars.
-        diff = lens_leaf_diff(index)
-        lines = lens_text_rows(text, wrap) + lens_file_diff_rows(diff, wrap)
-    } else {
-        lines = g_lens_source_rows[index]
+        sampled = sampled || lens_leaf_patch(index).len >= LENS_MINI_BYTES
+        if !sampled {
+            diff = lens_leaf_diff(index)
+            lines = lens_text_rows(text, wrap) + lens_file_diff_rows(diff, wrap)
+        }
     }
     lens_code_flow(index, lines)
     let rows = g_lens_flow_rows
-    let content_hash = g_lens_mini_build_hash
-    if document || content_hash.len != 64 {
-        content_hash = os_text_hash(text)
-    }
-    let hash = content_hash + ":w" + itos(wrap) + ":p" + itos(lens_leaf_patch_serial(index))
-    if document {
-        hash = hash + ":" + itos(g_lens_diff_revision)
-    } else if g_lens_mini_build_block != 0 {
-        hash = hash + ":block" + itos(g_lens_mini_build_block)
-    }
-    if g_lens_mini_batch[index] != 0 && g_lens_mini_hash[index] == hash && g_lens_mini_rows[index] == rows && !lens_mini_stale(index) {
+    let hash = lens_mini_key(index, text, document, at)
+    if g_lens_mini_batch[index] != 0 && lens_mini_matches(index, hash, wrap, g_lens_mini_build_block) && g_lens_mini_rows[index] == rows && !lens_mini_stale(index) {
         g_lens_mini_fit[index] = g_lens_flow_fit
         return
     }
@@ -291,7 +361,9 @@ fn lens_mini_build_content(r: ref ui_renderer, index: i32, text: str, document: 
         if batch == 0 {
             return
         }
+        g_lens_mini_live = g_lens_mini_live + 1
     }
+    let previous = ui_rect_batch_vertex_count(r, batch)
     let char_w = ui_mono_char_width(r, code_base_font_px(), CODE_FONT())
     if char_w <= 0.0 {
         char_w = code_base_font_px() * 0.6
@@ -309,9 +381,18 @@ fn lens_mini_build_content(r: ref ui_renderer, index: i32, text: str, document: 
         ui_rect_batch_begin(r, batch)
     }
     let start_vertex = ui_rect_batch_vertex_count(r, batch)
-    let input = lens_batch_prepare(r, text, diff, document, first_row, first_col, lines, rows, wrap, char_w, true, syntax_language_for_path(os_entry_path(index)))
-    lens_batch_build(r, batch, ref input)
+    let language = syntax_language_for_path(workspace_path(index))
+    if at >= 0 {
+        lens_emit_bars(r, batch, g_mini_bars, at * LENS_SAMPLE_BARS, g_mini_jobs[at].count, char_w)
+    } else if sampled {
+        lens_sample_bars(r, batch, text, lines, wrap, char_w, language)
+    } else {
+        let input = lens_batch_prepare(r, text, diff, document, first_row, first_col, lines, rows, wrap, char_w, true, language)
+        // Only small inputs reach here. Do not join worker tasks in a frame.
+        lens_batch_range(r, batch, ref input, 0, input.count)
+    }
     ui_rect_batch_end(r, batch)
+    g_lens_mini_vertices = g_lens_mini_vertices + ui_rect_batch_vertex_count(r, batch) - previous
     if g_lens_mini_build_block != 0 {
         g_lens_block_mini_first[g_lens_mini_build_block] = start_vertex
         g_lens_block_mini_count[g_lens_mini_build_block] = ui_rect_batch_vertex_count(r, batch) - start_vertex
@@ -319,6 +400,7 @@ fn lens_mini_build_content(r: ref ui_renderer, index: i32, text: str, document: 
     g_lens_mini_document[index] = document
     g_lens_mini_batch[index] = batch
     g_lens_mini_hash[index] = hash
+    g_lens_mini_format[index] = lens_mini_format(wrap, lens_leaf_patch_serial(index), g_lens_mini_build_block)
     g_lens_mini_lines[index] = lines
     g_lens_mini_rows[index] = rows
     g_lens_mini_fit[index] = g_lens_flow_fit

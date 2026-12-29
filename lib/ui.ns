@@ -157,6 +157,11 @@ struct ui_renderer {
     handle: any
 }
 
+// CPU-side font atlas preparation. Only the caller owns the returned job.
+struct ui_font_job {
+    handle: any
+}
+
 // Immediate-mode widget layer drawn through a ui_renderer.
 struct ui_widgets {
     handle: any
@@ -184,6 +189,16 @@ ref fn ui_load_font(r: ref ui_renderer, json_path: str, image_path: str) bool
 // Load the bundled PingFang SC MSDF atlas (FONT_ZH). MAIN/MONO text then
 // falls back to it for CJK and other missing glyphs.
 ref fn ui_load_builtin_chinese_font(r: ref ui_renderer) bool
+
+// Native renderers can opt into deferred CJK uploads. Poll once before the
+// first frame, then after each flush. When needed, take a snapshot of the
+// image paths and decode it on a worker without accessing the renderer.
+ref fn ui_font_job_needed(r: ref ui_renderer) bool
+ref fn ui_font_job_next(r: ref ui_renderer) ref ui_font_job
+ref fn ui_font_job_decode(job: ref ui_font_job)
+// Consume exactly once after decoding. Use the original renderer on its
+// frame thread to upload, or pass nil to discard after closing the window.
+ref fn ui_font_job_finish(r: ref ui_renderer, job: ref ui_font_job) bool
 
 // Match the renderer's drawable size to the bound view, or set it explicitly.
 ref fn ui_resize(r: ref ui_renderer)

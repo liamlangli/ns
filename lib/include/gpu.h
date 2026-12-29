@@ -22,6 +22,7 @@
 typedef struct { f32 r, g, b, a; } gpu_color;
 
 ns_bool gpu_request_device(view *v);
+ns_bool gpu_request_profiled_device(view *v);
 ns_bool gpu_request_default_device(void);
 void gpu_destroy_device(void);
 void gpu_set_viewport(int x, int y, int width, int height);

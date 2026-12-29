@@ -18,28 +18,10 @@ fn lens_cache_path(path: str, tag: str) str {
 }
 
 fn lens_cache_get(file: str, source_hash: str, limit: i32) str {
-    g_lens_cache_found = false
-    if source_hash.len != 64 {
-        return ""
-    }
-    let size = os_file_size(file)
-    if size < LENS_CACHE_HEADER || size > (limit + LENS_CACHE_HEADER) as i64 {
-        return ""
-    }
-    let record = os_read_file_part(file, 0 as i64, (limit + LENS_CACHE_HEADER) as i64)
-    if record.len < LENS_CACHE_HEADER || substr(record, 0, 6) != "lens1\n" {
-        return ""
-    }
-    if substr(record, 6, 64) != source_hash {
-        return ""
-    }
-    let payload = substr(record, LENS_CACHE_HEADER, record.len - LENS_CACHE_HEADER)
-    if os_text_hash(payload) != substr(record, 71, 64) {
-        return ""
-    }
-    g_lens_cache_found = true
-    g_lens_cache_hits = g_lens_cache_hits + 1
-    return payload
+    let record = lens_disk_record(file, source_hash, limit)
+    g_lens_cache_found = record.found
+    if record.found { g_lens_cache_hits = g_lens_cache_hits + 1 }
+    return record.text
 }
 
 fn lens_cache_put(file: str, source_hash: str, payload: str) {
@@ -108,7 +90,7 @@ fn lens_signature_rows(first: i32, end: i32) str {
     }
     let text = ""
     for i in first to end {
-        text = text + os_text_hash(os_text_hash(os_entry_path(i)) + ":" + ftos(g_lens_weight[i]) + ":" + itos(os_entry_parent(i)))
+        text = text + os_text_hash(os_text_hash(workspace_path(i)) + ":" + ftos(g_lens_weight[i]) + ":" + itos(workspace_parent(i)))
     }
     return text
 }
@@ -118,14 +100,17 @@ fn lens_layout_signature() str {
     return os_text_hash(head + lens_signature_rows(0, g_workspace_count))
 }
 
-let g_lens_parse_offset: i32 = 0
-fn lens_cache_number(text: str) f64 {
-    let start = g_lens_parse_offset
+struct lens_cache_cursor {
+    offset: i32
+}
+
+fn lens_cache_number(text: str, cursor: ref lens_cache_cursor) f64 {
+    let start = cursor.offset
     let end = start
     loop end < text.len && ((text[end] as i32) & 255) != 10 {
         end = end + 1
     }
-    g_lens_parse_offset = end + 1
+    cursor.offset = end + 1
     return stof(substr(text, start, end - start))
 }
 
@@ -134,18 +119,18 @@ fn lens_load_layout(signature: str) bool {
     if data == "" {
         return false
     }
-    g_lens_parse_offset = 0
+    let cursor = lens_cache_cursor(0)
     for i in 0 to g_workspace_count {
-        g_lens_x[i] = lens_cache_number(data)
-        g_lens_y[i] = lens_cache_number(data)
-        g_lens_w[i] = lens_cache_number(data)
-        g_lens_h[i] = lens_cache_number(data)
-        g_lens_folder_header[i] = lens_cache_number(data)
+        g_lens_x[i] = lens_cache_number(data, ref cursor)
+        g_lens_y[i] = lens_cache_number(data, ref cursor)
+        g_lens_w[i] = lens_cache_number(data, ref cursor)
+        g_lens_h[i] = lens_cache_number(data, ref cursor)
+        g_lens_folder_header[i] = lens_cache_number(data, ref cursor)
         if g_lens_w[i] < 0.0 || g_lens_w[i] > 1200.01 || g_lens_h[i] < 0.0 || g_lens_h[i] > 900.01 {
             return false
         }
     }
-    return g_lens_parse_offset == data.len
+    return cursor.offset == data.len
 }
 
 fn lens_store_layout(signature: str) {
@@ -185,42 +170,52 @@ struct lens_text_metrics {
     typical: i64,
     // Display rows when every line wraps at `typical`.
     rows: i64,
-    hash: str
+    hash: str,
+    sketch: i32,
+    cached: bool
 }
 
 // Metrics are small hash-validated records; full files never enter RAM here.
-fn lens_file_metrics(path: str) lens_text_metrics {
-    let hash = os_file_hash(path)
-    let file = lens_cache_path(path, "metrics3")
-    let payload = lens_cache_get(file, hash, 128)
-    if g_lens_cache_found {
-        g_lens_parse_offset = 0
-        let lines = lens_cache_number(payload) as i64
-        let columns = lens_cache_number(payload) as i64
-        let typical = lens_cache_number(payload) as i64
-        let rows = lens_cache_number(payload) as i64
+fn lens_disk_metrics(root: str, path: str, hash: str, native: [i64]) lens_text_metrics {
+    let file = root + "/files/" + os_text_hash(path) + ".metrics4.cache"
+    let record = lens_disk_record(file, hash, 128)
+    if record.found {
+        let payload = record.text
+        let cursor = lens_cache_cursor(0)
+        let lines = lens_cache_number(payload, ref cursor) as i64
+        let columns = lens_cache_number(payload, ref cursor) as i64
+        let typical = lens_cache_number(payload, ref cursor) as i64
+        let rows = lens_cache_number(payload, ref cursor) as i64
+        let sketch = lens_cache_number(payload, ref cursor) as i32
         // Only an empty file has no typical width; wrapping never drops a row.
         if lines >= 1 && columns >= 0 && typical <= columns && (typical > 0 || columns == 0) && rows >= lines {
-            return lens_text_metrics(lines, columns, typical, rows, hash)
+            return lens_text_metrics(lines, columns, typical, rows, hash, sketch, true)
         }
     }
-    let native = [i64](4)
     if !os_file_text_metrics(path, native) {
-        return lens_text_metrics(-1 as i64, 0 as i64, 0 as i64, 0 as i64, "")
+        return lens_text_metrics(-1 as i64, 0 as i64, 0 as i64, 0 as i64, "", 0, false)
     }
-    let value = lens_text_metrics(native[0], native[1], native[2], native[3], hash)
+    let value = lens_text_metrics(native[0], native[1], native[2], native[3], hash, 0, false)
     // A runtime without the wrap metrics leaves them zero: wrap at the
     // longest line, which keeps one row per line.
     if value.typical <= 0 || value.rows < value.lines {
         value.typical = value.columns
         value.rows = value.lines
     }
+    value.sketch = lens_sketch(os_read_file_part(path, 0 as i64, 512 as i64), value.typical as i32)
     let stable = os_file_hash(path) == hash
     if value.lines >= 1 && stable {
-        lens_cache_put(file, hash, ftos(value.lines as f64) + "\n" + ftos(value.columns as f64) + "\n" + ftos(value.typical as f64) + "\n" + ftos(value.rows as f64) + "\n")
+        lens_cache_put(file, hash, ftos(value.lines as f64) + "\n" + ftos(value.columns as f64) + "\n" + ftos(value.typical as f64) + "\n" + ftos(value.rows as f64) + "\n" + itos(value.sketch) + "\n")
     }
     if !stable {
         value.hash = ""
     }
+    return value
+}
+
+fn lens_file_metrics(path: str) lens_text_metrics {
+    let value = lens_disk_metrics(g_lens_cache_root, path, os_file_hash(path), [i64](4))
+    g_lens_cache_found = value.cached
+    if value.cached { g_lens_cache_hits = g_lens_cache_hits + 1 }
     return value
 }

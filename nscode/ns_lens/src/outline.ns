@@ -163,12 +163,12 @@ fn outline_exists(path: str) bool {
 fn outline_target_dir() str {
     let index = g_outline_selected
     if index >= 0 && index < g_workspace_count {
-        if os_entry_is_dir(index) != 0 {
-            return os_entry_path(index)
+        if workspace_is_dir(index) != 0 {
+            return workspace_path(index)
         }
-        let parent = os_entry_parent(index)
+        let parent = workspace_parent(index)
         if parent >= 0 {
-            return os_entry_path(parent)
+            return workspace_path(parent)
         }
         return g_workspace_root
     }
@@ -199,10 +199,10 @@ fn outline_expand(path: str, include_self: bool) {
     }
     let changed = false
     for i in 0 to g_workspace_count {
-        if os_entry_is_dir(i) == 0 {
+        if workspace_is_dir(i) == 0 {
             continue
         }
-        let dir_path = os_entry_path(i)
+        let dir_path = workspace_path(i)
         let opens = false
         if include_self && path == dir_path {
             opens = true
@@ -240,11 +240,12 @@ fn outline_sync() {
         g_outline_scroll = clamp(g_outline_scroll, 0.0, outline_scroll_max())
     }
     if g_outline_selected >= 0 {
-        g_outline_selected_path = os_entry_path(g_outline_selected)
+        g_outline_selected_path = workspace_path(g_outline_selected)
     }
 }
 
 fn outline_reset() {
+    g_outline_change_target = ""
     g_outline_selected = -1
     g_outline_selected_path = ""
     g_outline_scroll = 0.0
@@ -360,7 +361,7 @@ fn outline_focus_file(index: i32) {
         g_lens_reading = false
     }
     g_lens_selected = index
-    g_lens_selected_path = os_entry_path(index)
+    g_lens_selected_path = workspace_path(index)
     if g_lens_view_w > 0.0 && g_lens_body_h > 0.0 {
         lens_focus_file(index, g_lens_view_w, g_lens_body_h)
     }
@@ -369,7 +370,7 @@ fn outline_focus_file(index: i32) {
 fn outline_select(index: i32) {
     g_outline_selected = index
     if index >= 0 {
-        g_outline_selected_path = os_entry_path(index)
+        g_outline_selected_path = workspace_path(index)
     } else {
         g_outline_selected_path = ""
     }
@@ -401,7 +402,7 @@ fn outline_toggle_folder(index: i32) {
     if index < 0 || index >= g_workspace_count {
         return
     }
-    if os_entry_is_dir(index) == 0 {
+    if workspace_is_dir(index) == 0 {
         return
     }
     workspace_toggle_entry(index)
@@ -412,7 +413,7 @@ fn outline_toggle_folder(index: i32) {
 fn outline_dirty_under(path: str) bool {
     for i in 0 to g_workspace_tab_count {
         let index = g_workspace_tabs[i]
-        if outline_path_under(os_entry_path(index), path) && workspace_entry_dirty(index) {
+        if outline_path_under(workspace_path(index), path) && workspace_entry_dirty(index) {
             return true
         }
     }
@@ -443,12 +444,12 @@ fn outline_begin_prompt(kind: i32) {
             g_lens_message = "Select a file or folder to rename"
             return
         }
-        let path = os_entry_path(index)
+        let path = workspace_path(index)
         g_outline_prompt_path = path
         g_outline_prompt_dir = outline_dir_of(path)
         g_outline_prompt_text = outline_base_name(path)
         let label = "file"
-        if os_entry_is_dir(index) != 0 {
+        if workspace_is_dir(index) != 0 {
             label = "folder"
         }
         g_outline_prompt_title = "Rename " + label
@@ -512,24 +513,7 @@ fn outline_prompt_submit() {
             }
         }
         g_lens_selected_path = outline_rebase(g_lens_selected_path, source, target)
-        workspace_refresh_from_disk()
-        let index = workspace_find_path(target)
-        if index >= 0 {
-            // Keep the renamed folder's own open state; only its parents must
-            // be open for the row to stay visible. The state file is rewritten
-            // with the new path below.
-            outline_reveal_parents(target)
-            if was_expanded && os_entry_is_dir(index) != 0 {
-                g_workspace_expanded[index] = 1
-                workspace_mark_visibility_dirty()
-                workspace_save_expanded()
-            }
-            outline_select(index)
-            if keep_open && workspace_entry_editable(index) {
-                lens_open(index)
-            }
-            g_lens_message = "Renamed to " + outline_relative(target)
-        }
+        outline_changed(target, true, was_expanded, keep_open)
     } else {
         if outline_exists(target) {
             g_outline_prompt_error = "A file or folder with that name exists"
@@ -546,22 +530,57 @@ fn outline_prompt_submit() {
                 return
             }
         }
-        workspace_refresh_from_disk()
-        let index = workspace_find_path(target)
-        if index >= 0 {
-            // Show the folder the entry was created in even when it had been
-            // folded; the new entry itself is selected but not force-opened.
-            outline_reveal(outline_dir_of(target))
-            outline_select(index)
-            g_lens_message = "Created " + outline_relative(target)
-        }
+        outline_changed(target, false, false, false)
     }
     outline_prompt_close()
-    outline_follow_selection()
-    // The snapshot changed under the map; rebuild it now so this frame draws
-    // the new tree rather than waiting for the next generation check.
-    lens_rebuild()
+}
+
+let g_outline_change_target = ""
+let g_outline_change_rename = false
+let g_outline_change_expanded = false
+let g_outline_change_open = false
+
+fn outline_changed(target: str, rename: bool, expanded: bool, opened: bool) {
+    g_outline_change_target = target
+    g_outline_change_rename = rename
+    g_outline_change_expanded = expanded
+    g_outline_change_open = opened
+    workspace_refresh_from_disk()
+    if !g_workspace_async {
+        outline_finish_change()
+        lens_rebuild()
+    }
     g_lens_input_dirty = true
+}
+
+// Only resolve the target after the scan that includes the change.
+fn outline_finish_change() {
+    let target = g_outline_change_target
+    if target == "" { return }
+    let index = workspace_find_path(target)
+    if index < 0 {
+        // A running poll may have finished before the edit. Only a queued
+        // refresh can still resolve this request against a newer snapshot.
+        if g_workspace_scan_pending != WORKSPACE_REFRESH { g_outline_change_target = "" }
+        return
+    }
+    g_outline_change_target = ""
+    if g_outline_change_rename {
+        outline_reveal_parents(target)
+        if g_outline_change_expanded && workspace_is_dir(index) != 0 {
+            g_workspace_expanded[index] = 1
+            workspace_mark_visibility_dirty()
+            workspace_save_expanded()
+        }
+        outline_select(index)
+        if g_outline_change_open && workspace_entry_editable(index) { lens_open(index) }
+        g_lens_message = "Renamed to " + outline_relative(target)
+    } else {
+        outline_reveal(outline_dir_of(target))
+        outline_select(index)
+        g_lens_message = "Created " + outline_relative(target)
+    }
+    outline_follow_selection()
 }
 
 // The prompt borrows the same one-line editing path as the search box, but a
@@ -784,7 +803,7 @@ fn outline_row_press(v: ref view) {
         let button_x = g_outline_x + 6.0 + indent
         let hit_button = raw_hit(v, button_x, outline_row_y(pos) + 2.0, 16.0, 16.0)
         outline_select(index)
-        if os_entry_is_dir(index) == 0 {
+        if workspace_is_dir(index) == 0 {
             if !workspace_entry_editable(index) { lens_file_press(index) }
             outline_focus_file(index)
         } else if hit_button {
@@ -872,7 +891,7 @@ fn outline_mouse(v: ref view, w: f64, h: f64) {
 // Indent in pixels: one small step per folder level, capped so deep trees keep
 // most of the row for their names.
 fn outline_indent(index: i32) f64 {
-    let depth = os_entry_depth(index)
+    let depth = workspace_depth(index)
     return clamp((depth as f64) * 12.0, 0.0, clamp(g_outline_w * 0.4, 0.0, 200.0))
 }
 
@@ -912,7 +931,7 @@ fn outline_draw_row(r: ref ui_renderer, v: ref view, index: i32, pos: i32) {
     let y = outline_row_y(pos)
     let x = g_outline_x
     let indent = outline_indent(index)
-    let is_dir = os_entry_is_dir(index) != 0
+    let is_dir = workspace_is_dir(index) != 0
     let hovered = raw_hit(v, x + 2.0, y, g_outline_w - 4.0, OUTLINE_ROW_H)
     if index == g_outline_selected || hovered {
         ui_fill_rect(r, x + 2.0, y, g_outline_w - 8.0, OUTLINE_ROW_H, col_outline_hi(), 0.0)
@@ -934,7 +953,7 @@ fn outline_draw_row(r: ref ui_renderer, v: ref view, index: i32, pos: i32) {
     } else {
         ui_fill_rect(r, button_x + 6.0, y + 9.0, 3.0, 3.0, col_muted(), 0.0)
     }
-    let name = os_entry_name(index)
+    let name = workspace_name(index)
     if is_dir {
         name = name + "/"
     }
@@ -1031,7 +1050,7 @@ fn outline_draw(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     } else {
         let selected = g_outline_selected
         if selected >= 0 && selected < g_workspace_count {
-            hint = outline_relative(os_entry_path(selected))
+            hint = outline_relative(workspace_path(selected))
         } else {
             hint = itos(g_workspace_visible_count) + " entries"
         }

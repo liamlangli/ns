@@ -513,6 +513,9 @@ typedef struct ui_renderer {
     // the pack the first time a draw uses a Chinese glyph.
     char font_zh_image[UI_PATH_MAX];
     ns_bool font_zh_texture_failed;
+    ns_bool font_zh_deferred;
+    ns_bool font_zh_requested;
+    struct ui_font_job *font_job;
     // Bound only where a draw has neither the pack nor an RGBA texture to
     // give a slot it never reads.
     u32 placeholder_texture;
@@ -1165,7 +1168,7 @@ static io_image *ui_nsfont_load_image(const char *path) {
             return NULL;
         }
         u8 *rgba = (u8 *)malloc((size_t)total);
-        io_image *image = (io_image *)malloc(sizeof(io_image));
+        io_image *image = (io_image *)ns_malloc(sizeof(io_image));
         i32 got = (rgba && image) ? compress_msdf_decode(encoded, (i32)hdr.image_size,
                                                          hdr.atlas_width, hdr.atlas_height,
                                                          rects, rect_count, rgba, (i32)total) : -1;
@@ -1173,7 +1176,7 @@ static io_image *ui_nsfont_load_image(const char *path) {
         free(encoded);
         if (got != (i32)total) {
             free(rgba);
-            free(image);
+            ns_free(image);
             return NULL;
         }
         image->width = hdr.atlas_width;
@@ -1948,6 +1951,8 @@ ns_bool ui_load_font(ui_renderer *r, const char *json_path, const char *image_pa
         r->fonts[UI_FONT_MAIN] = main_font;
         r->fonts[UI_FONT_MONO] = mono_font;
         r->font_texture_failed = false;
+        r->font_job = NULL;
+        r->font_zh_requested = false;
         ui_font_pack_retire(r);
         return true;
     }
@@ -1996,6 +2001,8 @@ ns_bool ui_load_font(ui_renderer *r, const char *json_path, const char *image_pa
     r->fonts[UI_FONT_MAIN] = main_font;
     r->fonts[UI_FONT_MONO] = mono_font;
     r->font_texture_failed = false;
+    r->font_job = NULL;
+    r->font_zh_requested = false;
     ui_font_pack_retire(r);
     return true;
 }
@@ -2022,6 +2029,8 @@ ns_bool ui_load_chinese_font(ui_renderer *r, const char *json_path, const char *
         free(r->fonts[UI_FONT_ZH].glyphs);
         r->fonts[UI_FONT_ZH] = zh_font;
         r->font_zh_texture_failed = false;
+        r->font_job = NULL;
+        r->font_zh_requested = false;
         if (r->font_pack_zh) ui_font_pack_retire(r);
         return true;
     }
@@ -2056,6 +2065,8 @@ ns_bool ui_load_chinese_font(ui_renderer *r, const char *json_path, const char *
     free(r->fonts[UI_FONT_ZH].glyphs);
     r->fonts[UI_FONT_ZH] = zh_font;
     r->font_zh_texture_failed = false;
+    r->font_job = NULL;
+    r->font_zh_requested = false;
     snprintf(r->font_zh_image, UI_PATH_MAX, "%s", image_path);
     if (r->font_pack_zh) ui_font_pack_retire(r);
     return true;
@@ -3203,65 +3214,122 @@ static io_image *ui_font_image_load(const char *path) {
     return image;
 }
 
-// The font pack holding the main/mono face and, once `zh` asks for it, the
-// Chinese one: built on first use and again when the Chinese face first
-// joins, so English text never uploads the large Chinese atlas. 0 when no
-// face loads.
+// A deferred pack is independent of the renderer. The decoder only reads
+// these paths and writes CPU memory. The frame thread owns all GPU objects.
+typedef struct ui_font_job {
+    char main_path[UI_PATH_MAX];
+    char zh_path[UI_PATH_MAX];
+    u8 *texels;
+    i32 width, height;
+    f32 faces[UI_FACES][4];
+    ns_bool main_failed, zh_failed;
+} ui_font_job;
+
+static void ui_font_job_paths(ui_renderer *r, ui_font_job *job, ns_bool zh) {
+    if (!r->font_texture_failed) {
+        if (r->font_main_image[0]) snprintf(job->main_path, UI_PATH_MAX, "%s", r->font_main_image);
+        else if (!ui_resolve_asset("latin_mono.nsfont", job->main_path) &&
+                 !ui_resolve_asset("latin_mono.png", job->main_path)) job->main_failed = true;
+    }
+    if (zh) snprintf(job->zh_path, UI_PATH_MAX, "%s", r->font_zh_image);
+}
+
+static void ui_font_job_copy(ui_font_job *job, const io_image *image, u32 face, i32 top) {
+    for (i32 y = 0; y < image->height; y++) {
+        memcpy(job->texels + (size_t)(top + y) * job->width * 4,
+               image->data + (size_t)y * image->width * 4, (size_t)image->width * 4);
+    }
+    job->faces[face][1] = (f32)top / (f32)job->height;
+    job->faces[face][2] = (f32)image->width / (f32)job->width;
+    job->faces[face][3] = (f32)image->height / (f32)job->height;
+}
+
+void ui_font_job_decode(ui_font_job *job) {
+    if (!job || job->texels) return;
+    io_image *main = job->main_failed ? NULL : ui_font_image_load(job->main_path);
+    io_image *zh = ui_font_image_load(job->zh_path);
+    if (!main && (job->main_path[0] || job->main_failed)) {
+        fprintf(stderr, "ui: cannot locate or load %s\n", job->main_path[0] ? job->main_path : "latin_mono.nsfont");
+        job->main_failed = true;
+    }
+    if (!zh && job->zh_path[0]) {
+        fprintf(stderr, "ui: cannot load %s\n", job->zh_path);
+        job->zh_failed = true;
+    }
+    if (!main && !zh) return;
+    // Keep each face's UVs local so cached text survives a repack.
+    const i32 top = main && zh ? main->height + UI_FONT_PACK_GUTTER : 0;
+    job->width = main && (!zh || main->width >= zh->width) ? main->width : zh->width;
+    job->height = top + (zh ? zh->height : main->height);
+    job->texels = (u8 *)calloc((size_t)job->width * job->height, 4);
+    if (job->texels) {
+        if (main) ui_font_job_copy(job, main, UI_FACE_MAIN, 0);
+        if (zh) ui_font_job_copy(job, zh, UI_FACE_ZH, top);
+    }
+    if (main) io_image_destroy(main);
+    if (zh) io_image_destroy(zh);
+}
+
+static ns_bool ui_font_job_upload(ui_renderer *r, ui_font_job *job) {
+    if (job->main_failed) r->font_texture_failed = true;
+    if (job->zh_failed) r->font_zh_texture_failed = true;
+    if (!job->texels) return false;
+    u32 pack = ui_create_rgba_texture(job->texels, job->width, job->height, "ui msdf font pack");
+    if (!pack) return false;
+    ui_font_pack_retire(r);
+    r->font_pack = pack;
+    r->font_pack_zh = job->faces[UI_FACE_ZH][2] > 0.0f;
+    memcpy(r->font_faces, job->faces, sizeof(r->font_faces));
+    return true;
+}
+
+// Polling opts in to deferred loading. An English-only window never asks for
+// the Chinese image. Changing fonts invalidates a pending job by identity.
+ns_bool ui_font_job_needed(ui_renderer *r) {
+    if (!r) return false;
+    r->font_zh_deferred = true;
+    return r->font_zh_requested && !r->font_job;
+}
+
+ui_font_job *ui_font_job_next(ui_renderer *r) {
+    if (!ui_font_job_needed(r)) return NULL;
+    r->font_zh_requested = false;
+    ui_font_job *job = (ui_font_job *)calloc(1, sizeof(*job));
+    if (!job) {
+        r->font_zh_texture_failed = true;
+        return NULL;
+    }
+    ui_font_job_paths(r, job, true);
+    r->font_job = job;
+    return job;
+}
+
+ns_bool ui_font_job_finish(ui_renderer *r, ui_font_job *job) {
+    if (!job) return false;
+    ns_bool uploaded = false;
+    if (r && r->font_job == job) {
+        r->font_job = NULL;
+        uploaded = ui_font_job_upload(r, job);
+        if (!uploaded) r->font_zh_texture_failed = true;
+    }
+    free(job->texels);
+    free(job);
+    return uploaded;
+}
+
 static u32 ui_font_pack(ui_renderer *r, ns_bool zh) {
     if (zh && (r->font_zh_texture_failed || !r->font_zh_image[0])) zh = false;
+    if (zh && r->font_zh_deferred && !r->font_pack_zh) {
+        if (!r->font_job) r->font_zh_requested = true;
+        zh = false;
+    }
     if (r->font_pack && (r->font_pack_zh || !zh)) return r->font_pack;
     if (!r->font_pack && r->font_texture_failed && !zh) return 0;
-    zh = zh || r->font_pack_zh;
-    char main_path[UI_PATH_MAX];
-    if (r->font_main_image[0]) snprintf(main_path, UI_PATH_MAX, "%s", r->font_main_image);
-    else if (!ui_resolve_asset("latin_mono.nsfont", main_path) &&
-             !ui_resolve_asset("latin_mono.png", main_path)) main_path[0] = '\0';
-    io_image *main = r->font_texture_failed ? NULL : ui_font_image_load(main_path);
-    if (!main && !r->font_texture_failed) {
-        fprintf(stderr, "ui: cannot locate or load %s\n", main_path[0] ? main_path : "latin_mono.nsfont");
-        r->font_texture_failed = true;
-    }
-    io_image *chinese = zh ? ui_font_image_load(r->font_zh_image) : NULL;
-    if (zh && !chinese) {
-        fprintf(stderr, "ui: cannot load %s\n", r->font_zh_image);
-        r->font_zh_texture_failed = true;
-    }
-    if (!main && !chinese) return r->font_pack;
-    // The main face on top, the Chinese face under it after a gutter.
-    const i32 main_w = main ? main->width : 0, main_h = main ? main->height : 0;
-    const i32 zh_w = chinese ? chinese->width : 0, zh_h = chinese ? chinese->height : 0;
-    const i32 zh_y = main && chinese ? main_h + UI_FONT_PACK_GUTTER : 0;
-    const i32 width = main_w > zh_w ? main_w : zh_w;
-    const i32 height = zh_y + (chinese ? zh_h : main_h);
-    u8 *texels = (u8 *)calloc((size_t)width * (size_t)height, 4);
-    u32 pack = 0;
-    if (texels) {
-        for (i32 y = 0; y < main_h; y++) {
-            memcpy(texels + ((size_t)y * (size_t)width) * 4, main->data + (size_t)y * (size_t)main_w * 4, (size_t)main_w * 4);
-        }
-        for (i32 y = 0; y < zh_h; y++) {
-            memcpy(texels + ((size_t)(zh_y + y) * (size_t)width) * 4, chinese->data + (size_t)y * (size_t)zh_w * 4, (size_t)zh_w * 4);
-        }
-        pack = ui_create_rgba_texture(texels, width, height, "ui msdf font pack");
-        free(texels);
-    }
-    if (pack) {
-        ui_font_pack_retire(r);
-        r->font_pack = pack;
-        r->font_pack_zh = chinese != NULL;
-        memset(r->font_faces, 0, sizeof(r->font_faces));
-        if (main) {
-            r->font_faces[UI_FACE_MAIN][2] = (f32)main_w / (f32)width;
-            r->font_faces[UI_FACE_MAIN][3] = (f32)main_h / (f32)height;
-        }
-        if (chinese) {
-            r->font_faces[UI_FACE_ZH][1] = (f32)zh_y / (f32)height;
-            r->font_faces[UI_FACE_ZH][2] = (f32)zh_w / (f32)width;
-            r->font_faces[UI_FACE_ZH][3] = (f32)zh_h / (f32)height;
-        }
-    }
-    if (main) { free(main->data); free(main); }
-    if (chinese) { free(chinese->data); free(chinese); }
+    ui_font_job job = {0};
+    ui_font_job_paths(r, &job, zh || r->font_pack_zh);
+    ui_font_job_decode(&job);
+    ui_font_job_upload(r, &job);
+    free(job.texels);
     return r->font_pack;
 }
 

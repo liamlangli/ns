@@ -28,7 +28,7 @@ fn lens_external_open(path: str) {
 
 fn lens_file_press(index: i32) {
     if os_platform() != OS_PLATFORM_MACOS { return }
-    let path = os_entry_path(index)
+    let path = workspace_path(index)
     if lens_file_double_click(path, os_time(), g_mouse_x, g_mouse_y) {
         g_lens_panning = false
         lens_external_open(path)
@@ -52,7 +52,7 @@ fn file_take_hold(now: f64) bool {
 }
 
 fn file_popup_show(index: i32) {
-    g_file_popup_path = os_entry_path(index)
+    g_file_popup_path = workspace_path(index)
     g_file_click_path = ""
     g_lens_panning = false
     g_lens_label_press = -1

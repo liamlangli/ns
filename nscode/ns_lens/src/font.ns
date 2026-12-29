@@ -1,0 +1,70 @@
+// Decode the large fallback atlas only after it has glyphs on screen.
+// Keep the renderer on the frame thread. A late worker can dispose of its
+// own CPU allocation even after the window has gone away.
+use os
+use ui
+use task
+
+let g_lens_font_lock: ref os_lock = nil
+let g_lens_font_job: ref ui_font_job = nil
+let g_lens_font_closed: ref ui_renderer = nil
+let g_lens_font_state = [i32](1)
+let g_lens_font_loading = false
+let g_lens_font_decode = [f64](1)
+let g_lens_font_upload_ms: f64 = 0.0
+
+fn lens_font_init(r: ref ui_renderer) {
+    ui_load_builtin_chinese_font(r)
+    ui_font_job_needed(r)
+}
+
+fn lens_font_request(r: ref ui_renderer) {
+    if g_lens_font_loading || !ui_font_job_needed(r) { return }
+    let job = ui_font_job_next(r)
+    let lock = os_lock_create()
+    let state = [i32](1)
+    let decode = [f64](1)
+    g_lens_font_state = state
+    g_lens_font_decode = decode
+    g_lens_font_job = job
+    g_lens_font_lock = lock
+    g_lens_font_loading = true
+    let pending = dispatch(queue_worker) { in
+        let start = os_time()
+        ui_font_job_decode(job)
+        decode[0] = (os_time() - start) * 1000.0
+        os_lock_acquire(lock)
+        let closed = state[0] < 0
+        state[0] = 1
+        os_lock_release(lock)
+        if closed {
+            ui_font_job_finish(g_lens_font_closed, job)
+            os_lock_destroy(lock)
+        }
+    }
+}
+
+fn lens_font_collect(r: ref ui_renderer) {
+    if !g_lens_font_loading || !os_lock_try_acquire(g_lens_font_lock) { return }
+    let ready = g_lens_font_state[0] == 1
+    os_lock_release(g_lens_font_lock)
+    if !ready { return }
+    let start = os_time()
+    ui_font_job_finish(r, g_lens_font_job)
+    g_lens_font_upload_ms = (os_time() - start) * 1000.0
+    os_lock_destroy(g_lens_font_lock)
+    g_lens_font_loading = false
+}
+
+fn lens_font_shutdown() {
+    if !g_lens_font_loading { return }
+    os_lock_acquire(g_lens_font_lock)
+    let ready = g_lens_font_state[0] == 1
+    g_lens_font_state[0] = -1
+    os_lock_release(g_lens_font_lock)
+    if ready {
+        ui_font_job_finish(g_lens_font_closed, g_lens_font_job)
+        os_lock_destroy(g_lens_font_lock)
+    }
+    g_lens_font_loading = false
+}

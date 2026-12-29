@@ -304,6 +304,10 @@ u32 gpu_caps(void) {
     return _v2.caps;
 }
 
+#if !defined(NS_GPU_DX12)
+ns_bool gpu_request_profiled_device(view *v) { return gpu_request_device(v); }
+#endif
+
 ns_bool gpu_request_default_device(void) { return gpu_request_device(NULL); }
 
 u32 gpu_storage_slot_count(void) {

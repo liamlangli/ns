@@ -242,7 +242,13 @@ fn lens_batch_preview(input: ref lens_batch_input, text: str, diff: ref lens_fil
     let source_line = 0
     let ghost = 0
     let added = 0
-    loop row < total && input.count < input.source.len {
+    let limit = total
+    if g_lens_batch_r1 <= 100000000 {
+        // Nothing after the visible part of the last column can be drawn.
+        let last = ((g_lens_batch_c1 - 1) as i64) * (input.rows as i64) + (g_lens_batch_r1 as i64)
+        if last < total as i64 { limit = last as i32 }
+    }
+    loop row < limit && input.count < input.source.len {
         if ghost < diff.deleted_count && diff.anchor[ghost] <= source_line {
             let deleted = diff.deleted[ghost]
             let span = lens_wrap_rows(deleted.len, wrap_n)
@@ -322,7 +328,7 @@ fn lens_batch_marks(r: ref ui_renderer, batch: i32, input: ref lens_batch_input)
     }
 }
 
-fn lens_batch_bar_end(input: ref lens_batch_input, source: str, offset: i32, m: i32, first: i32, color: u32) i32 {
+fn lens_batch_bar_end(colors: [u32], language: i32, source: str, offset: i32, m: i32, first: i32, color: u32) i32 {
     // A bar keeps its first token's colour. It ends at a gap of
     // LENS_BAR_GAP blanks, or where a run of another colour is
     // longer than LENS_BAR_ABSORB; a shorter run joins it.
@@ -331,8 +337,8 @@ fn lens_batch_bar_end(input: ref lens_batch_input, source: str, offset: i32, m: 
         let n = q
         loop n < m && lens_is_blank(lens_byte(source, offset + n)) { n = n + 1 }
         if n >= m || n - q >= LENS_BAR_GAP { break }
-        let next = input.colors[lens_token_kind(lens_token_scan(source, offset, m, n, input.language))]
-        let run = lens_bar_run_of(source, offset, m, n, next, input.colors, input.language)
+        let next = colors[lens_token_kind(lens_token_scan(source, offset, m, n, language))]
+        let run = lens_bar_run_of(source, offset, m, n, next, colors, language)
         if next != color && run.chars > LENS_BAR_ABSORB { break }
         q = clamp_i(run.end, n + 1, m)
     }
@@ -389,7 +395,7 @@ fn lens_batch_range(r: ref ui_renderer, batch: i32, input: ref lens_batch_input,
                 let q = clamp_i(lens_token_position(token), p + 1, m)
                 let color = input.colors[lens_token_kind(token)]
                 if input.mini {
-                    q = lens_batch_bar_end(input, source, offset, m, q, color)
+                    q = lens_batch_bar_end(input.colors, input.language, source, offset, m, q, color)
                 }
                 // The whole line is tokenized, so a wrapped token keeps its
                 // colour; its pieces break at each wrap onto the next row.

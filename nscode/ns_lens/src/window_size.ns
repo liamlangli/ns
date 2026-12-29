@@ -59,7 +59,7 @@ fn window_size_save(w: i32, h: i32) {
     }
     g_window_size_saved_w = w
     g_window_size_saved_h = h
-    os_write_file_atomic(window_size_path(), itos(w) + " " + itos(h) + "\n")
+    lens_setting_save(window_size_path(), itos(w) + " " + itos(h) + "\n")
 }
 
 // Each frame: write a size that differs from the saved one once it settles.

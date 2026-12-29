@@ -510,7 +510,7 @@ fn lens_vcs_tick(moving: bool) {
     if moving {
         return
     }
-    if os_time() >= g_lens_fetch_next {
+    if !g_lens_profiling && os_time() >= g_lens_fetch_next {
         g_lens_fetch_next = os_time() + LENS_FETCH_INTERVAL
         g_lens_fetch_last = os_time()
         let steps = [str](1)
@@ -682,10 +682,11 @@ fn lens_git_states_apply(listed: str, root: str) {
 
 // The Git state the outline shows for a workspace entry.
 fn lens_entry_git_kind(index: i32) i32 {
+    if index < 0 || index >= g_workspace_count { return LENS_GIT_NONE }
     if g_lens_git_states_root != g_workspace_root || g_lens_git_states_text == "" {
         return LENS_GIT_NONE
     }
-    let path = lens_relative_path(os_entry_path(index))
+    let path = g_workspace_index.relative[index]
     if has(g_lens_git_states, path) {
         return g_lens_git_states[path]
     }
@@ -947,7 +948,7 @@ fn lens_patch_apply(count: i32) {
     g_lens_patches = next
     g_lens_patch_serials = serials
     for i in 0 to g_workspace_count {
-        if g_lens_files[i] == 1 && has(changed, lens_relative_path(os_entry_path(i))) {
+        if g_lens_files[i] == 1 && has(changed, g_workspace_index.relative[i]) {
             lens_patch_invalidate(i)
         }
     }
@@ -996,7 +997,7 @@ fn lens_patch_tick(moving: bool) {
 
 // The patch a leaf shows, "" when its file is unchanged.
 fn lens_leaf_patch(i: i32) str {
-    let path = lens_relative_path(os_entry_path(i))
+    let path = g_workspace_index.relative[i]
     if has(g_lens_patches, path) {
         return g_lens_patches[path]
     }
@@ -1004,7 +1005,7 @@ fn lens_leaf_patch(i: i32) str {
 }
 
 fn lens_leaf_patch_serial(i: i32) i32 {
-    let path = lens_relative_path(os_entry_path(i))
+    let path = g_workspace_index.relative[i]
     if has(g_lens_patch_serials, path) {
         return g_lens_patch_serials[path]
     }

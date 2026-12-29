@@ -14,7 +14,6 @@ for file in "$root"/src/*.ns; do
     case "$file" in */main.ns) continue ;; esac
     cp "$file" "$tmp/src/"
 done
-cp "$root/test/batch_test.ns" "$tmp/src/main.ns"
 cat > "$tmp/ns.mod" <<'MOD'
 schema = "ns.mod/v2"
 name = "batch-test"
@@ -23,14 +22,8 @@ target = "exec"
 source = "src"
 entry = "main.ns"
 MOD
-"$ns" build "$tmp" >/dev/null
-"$tmp/bin/batch-test"
-cp "$root/test/frame_test.ns" "$tmp/src/main.ns"
-"$ns" build "$tmp" >/dev/null
-"$tmp/bin/batch-test"
-cp "$root/test/zoom_code_test.ns" "$tmp/src/main.ns"
-"$ns" build "$tmp" >/dev/null
-"$tmp/bin/batch-test"
-cp "$root/test/ignore_test.ns" "$tmp/src/main.ns"
-"$ns" build "$tmp" >/dev/null
-"$tmp/bin/batch-test"
+for suite in batch frame zoom_code ignore scan overview atlas profile; do
+    cp "$root/test/${suite}_test.ns" "$tmp/src/main.ns"
+    "$ns" build "$tmp" >/dev/null
+    "$tmp/bin/batch-test"
+done

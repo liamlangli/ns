@@ -287,7 +287,6 @@ fn lens_head_request(path: str) {
     }
     let known = g_lens_git_revision
     let file = lens_cache_path(path, "base2")
-    let budget = lens_source_bytes(path)
     let lock = g_lens_head_lock
     let state = g_lens_head_state
     let output = g_lens_head_output
@@ -295,6 +294,7 @@ fn lens_head_request(path: str) {
     g_lens_head_running = true
     g_lens_head_path = path
     let pending = dispatch(queue_worker) { in
+        let budget = lens_source_bytes(path)
         let revision = os_git_revision(path)
         let base = ""
         let read: i32 = 0
@@ -472,7 +472,7 @@ fn lens_git_tick(moving: bool) {
         return
     }
     let now = os_time()
-    let path = os_entry_path(g_workspace_active)
+    let path = workspace_path(g_workspace_active)
     if path != g_lens_git_path {
         g_lens_git_path = path
         g_lens_git_revision = ""

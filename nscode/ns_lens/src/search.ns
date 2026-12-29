@@ -147,7 +147,7 @@ fn lens_search_order(names: [str]) [i32] {
     let longest: i32 = 0
     for i in 0 to names.len {
         if g_lens_files[i] != 0 {
-            names[i] = lens_relative_path(os_entry_path(i))
+            names[i] = g_workspace_index.relative[i]
             lengths[i] = utf8_len(names[i])
             if lengths[i] > longest {
                 longest = lengths[i]
@@ -206,7 +206,7 @@ fn lens_search_start() {
     let k: i32 = 0
     for i in order {
         if g_lens_files[i] == 1 {
-            paths[k] = os_entry_path(i)
+            paths[k] = workspace_path(i)
             index[k] = i
             wraps[k] = lens_wrap_cols(i)
             k = k + 1
@@ -234,13 +234,12 @@ fn lens_search_start() {
             os_lock_acquire(lock)
             let live = state[3] == generation
             os_lock_release(lock)
-            if live && count < room {
-                let text = ""
-                if os_file_size(paths[f]) <= LENS_SEARCH_FILE_BYTES {
-                    text = os_read_file(paths[f])
-                }
-                count = lens_search_text(text, query, fold, index[f], wraps[f], out_file, out_line, out_row, out_text, count, room)
+            if !live || count >= room { break }
+            let text = ""
+            if os_file_size(paths[f]) <= LENS_SEARCH_FILE_BYTES {
+                text = os_read_file(paths[f])
             }
+            count = lens_search_text(text, query, fold, index[f], wraps[f], out_file, out_line, out_row, out_text, count, room)
             os_lock_acquire(lock)
             state[0] = f + 1
             os_lock_release(lock)
@@ -256,7 +255,7 @@ fn lens_search_start() {
 fn lens_search_tick() {
     if g_lens_search_running && os_lock_try_acquire(g_lens_search_lock) {
         let published = g_lens_search_state[2]
-        if g_lens_search_query != g_lens_search_done_query {
+        if g_lens_search_query != g_lens_search_done_query || g_lens_search_state[3] != g_lens_search_generation {
             g_lens_search_state[3] = -1
         }
         let live = g_lens_search_state[3] == g_lens_search_generation
@@ -310,7 +309,7 @@ fn lens_search_go(hit: i32) {
         return
     }
     g_lens_selected = i
-    g_lens_selected_path = os_entry_path(i)
+    g_lens_selected_path = workspace_path(i)
     lens_focus_row(i, g_lens_hit_row[hit])
     g_lens_search_open = false
 }

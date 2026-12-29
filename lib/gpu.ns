@@ -86,12 +86,40 @@ lit GPU_FACE_WINDING_CW = 1
 // `nil` selects a headless/default device. Browser Wasm projects pass the
 // `ref view` returned by view_create, whose native window is the HTML canvas.
 ref fn gpu_request_device(v: ref view) bool
+// On first device creation, opt into frame timestamps and unpaced
+// presentation on DX12. Other backends retain their normal presentation.
+ref fn gpu_request_profiled_device(v: ref view) bool
 // Request the native default device for windowless compute.
 ref fn gpu_request_default_device() bool
 ref fn gpu_destroy_device()
 
 // Active backend shader language used by shader constructors.
 ref fn gpu_shader_target() str
+
+// Mirrors gpu_perf_stats in gpu.h. A backend without counters returns false.
+// GPU timestamps arrive when an in-flight frame slot is reused.
+struct gpu_perf_stats {
+    gpu_exec_ms: f64,
+    fence_wait_ms: f64,
+    graveyard_drain_ms: f64,
+    submit_ms: f64,
+    present_ms: f64,
+    draw_calls: u64,
+    vertices: u64,
+    upload_copies: u64,
+    upload_bytes: u64,
+    buffer_creates: u64,
+    buffer_destroys: u64,
+    cl_submits: u64,
+    pso_creates: u64,
+    srv_cache_hits: u64,
+    srv_cache_misses: u64,
+    vram_default_bytes: u64,
+    vram_upload_bytes: u64,
+    live_buffers: u64
+}
+ref fn gpu_perf_get_stats(out: ref gpu_perf_stats, reset_frame: bool) bool
+
 ref fn gpu_set_viewport(x: i32, y: i32, width: i32, height: i32)
 ref fn gpu_set_scissor(x: i32, y: i32, width: i32, height: i32)
 ref fn gpu_commit()
