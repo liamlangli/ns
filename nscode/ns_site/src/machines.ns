@@ -1,0 +1,228 @@
+use simd
+
+lit ENAMEL = 0xd6d3cb
+lit BRASS = 0xb7a38b
+lit RUBBER = 0x282726
+lit IVORY = 0xf3e9d4
+
+fn block(x: f32, y: f32, z: f32, rx: f32, ry: f32, corner: f32, depth: f32, color: i32, finish: f32) {
+    profile(x, y, z, rx, ry, corner, depth, min(3.0, depth * 0.41), color, finish, 0.0, 0.0)
+}
+
+fn wheel(x: f32, y: f32, z: f32, radius: f32, depth: f32, color: i32, finish: f32) {
+    block(x, y, z, radius, radius, radius, depth, color, finish)
+}
+
+fn moving_part(motion: f32) {
+    profiles[(profile_count - 1) * PROFILE_WORDS + 15] = motion
+}
+
+fn type_key(x: f32, y: f32, z: f32, letter: str) {
+    let motion = (letter[0] + 32) as f32
+    wheel(x, y, z - 2.0, 15.9, 13.0, SILVER, 1.0)
+    moving_part(motion)
+    wheel(x, y, z, 13.62, 3.2, RUBBER, 0.0)
+    moving_part(motion)
+    engrave(letter, x, y, z + 0.92, 16.7, IVORY)
+    type_data[(type_count - 1) * TYPE_STRIDE + 12] = motion
+}
+
+fn keybed() {
+    let rows = ["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"]
+    for j in 0 to 3 {
+        let row = rows[j]
+        let y = 25.0 + (j as f32) * 38.0
+        let z = 124.0 - (j as f32) * 12.0
+        block(0.0, y, z - 14.0, 176.0, 18.85, 7.0, z - 72.0, INK, 0.0)
+        for k in 0 to row.len {
+            let x = ((k as f32) * 2.0 - (row.len as f32) + 1.0) * 17.55
+            type_key(x, y, z, substr(row, k, 1))
+        }
+    }
+    block(0.0, 155.0, 79.0, 137.0, 29.0, 13.0, 13.0, INK, 0.0)
+    block(0.0, 155.0, 86.0, 129.0, 24.5, 10.0, 8.5, ENAMEL, 1.0)
+    moving_part(32.0)
+    let first = type_count
+    engrave("tokenizer", 0.0, 155.0, 87.35, 29.5, INK)
+    for j in first to type_count { type_data[j * TYPE_STRIDE + 12] = 32.0 }
+    for i in 0 to 2 {
+        let x = ((i as f32) * 2.0 - 1.0) * 155.0
+        wheel(x, 101.0, 98.0, 16.7, 13.0, ALLOY, 1.0)
+        let ink = IVORY
+        if i == 1 { ink = 0xd1633c }
+        wheel(x, 101.0, 100.0, 14.5, 3.0, ink, 0.0)
+        wheel(x, 150.0, 73.0, 6.0, 3.0, IRON, 5.0)
+    }
+}
+
+fn carriage_roll(x: f32, y: f32, z: f32, r: f32, len: f32, color: i32, finish: f32) {
+    profile(x, y, z, r, r, r, len, 1.6, color, finish, 1.0, 0.0)
+}
+
+// Set type directly from the first source line. Slot 13 holds the
+// impression number, so seeking does not require mutating the paper.
+let headline_bytes = 0
+let head_pitch = 0.0
+
+fn typewriter_page() {
+    let first = streams[0] + 8
+    loop headline_bytes < word(streams[0] + 2) && paper[first + headline_bytes] != 10ub {
+        headline_bytes += 1
+    }
+    head_pitch = min(8.16, 220.0 / (headline_bytes as f32))
+    let x = -0.5 * (headline_bytes as f32) * head_pitch
+    for j in 0 to headline_bytes {
+        let g = letters[char_map[MONO + (paper[first + j] as i32)]]
+        let tag = float4 { 0.0, (j + 1) as f32, 207.2, 0.0 }
+        if g.w > 0.0 { stamp(g, x, -180.0, head_pitch / 0.6, INK, tag) }
+        x += head_pitch
+    }
+}
+
+// Evaluate one keystroke per shutter sample, shared by all the parts.
+fn carriage_uniforms(base: i32, t: f32) {
+    let total = (headline_bytes as f32)
+    let age = unit((t - 1.40) / 2.06) * total
+    let index = age as i32
+    let stroke = fraction(age)
+    let key = 0
+    if index < headline_bytes { key = paper[streams[0] + 8 + index] as i32 }
+    let active = ramp(0.49, 0.05, abs(stroke - 0.5))
+    let position = (index as f32) + ramp(0.58, 1.0, stroke)
+    lens[base] = key as f32
+    lens[base + 1] = active
+    lens[base + 2] = (position - total * (0.5 + glide(3.57, 3.87, t))) * head_pitch
+    lens[base + 3] = age + 0.5
+}
+
+fn ribbon_deck() {
+    block(0.0, -92.0, 145.0, 179.0, 95.0, 16.0, 80.0, GRAPHITE, 0.0)
+    block(0.0, -96.0, 149.0, 177.0, 90.0, 14.0, 5.0, ENAMEL, 1.0)
+    carriage_roll(206.0, -142.0, 169.0, 13.5, 412.0, ALLOY, 1.0)
+    carriage_roll(171.0, -142.0, 169.0, 35.0, 342.0, RUBBER, 7.0)
+    block(0.0, -171.0, 206.0, 121.0, 39.0, 2.0, 1.8, IVORY, 0.0)
+    typewriter_page()
+    carriage_roll(179.0, -118.0, 206.0, 5.6, 358.0, SILVER, 1.0)
+    block(0.0, -116.0, 222.0, 11.0, 8.0, 2.5, 10.6, 0xd47b4f, 1.0)
+    moving_part(-1.0)
+    for i in 0 to 2 {
+        let side = (i as f32) * 2.0 - 1.0
+        let x = side * 101.0
+        carriage_roll(side * 191.0 + 8.0, -142.0, 169.0, 27.0, 16.0, RUBBER, 7.0)
+        wheel(x, -55.0, 153.5, 45.0, 5.5, INK, 0.0)
+        wheel(x, -55.0, 157.0, 42.0, 4.0, ALLOY, 1.0)
+        wheel(x, -55.0, 164.0, 39.0, 7.5, RUBBER, 9.0)
+        wheel(x, -55.0, 167.0, 7.6, 4.0, IRON, 5.0)
+    }
+    block(0.0, -54.0, 157.0, 56.0, 7.2, 2.0, 6.0, INK, 1.0)
+    block(0.0, -68.0, 169.0, 17.0, 26.0, 5.0, 12.0, ALLOY, 1.0)
+    block(0.0, -73.0, 175.0, 8.2, 12.0, 3.0, 7.0, INK, 0.0)
+    moving_part(-2.0)
+}
+
+// Recess the chassis under the keys. The lower lip meets the moving
+// slats at the same level and the guides leave room for the whole pile.
+fn ticket_slot() {
+    let back = WALL - 24.0
+    let height = TYPE_CEILING - 20.0
+    block(-12.0, 0.0, TYPE_CEILING, WALL - 12.0, 202.0, 35.0, height, GRAPHITE, 1.0)
+    block((back + TYPE_OUT) * 0.5, 0.0, PAPER_BED, (TYPE_OUT - back) * 0.5, TYPE_GATE, 2.0, PAPER_BED - 20.0, ALLOY, 1.0)
+    for j in 0 to 2 {
+        let side = (j as f32) * 2.0 - 1.0
+        block(WALL - 12.0, (TYPE_GATE + 13.0) * side, TYPE_CEILING, 12.0, 13.0, 8.0, height, GRAPHITE, 1.0)
+    }
+    case_layer(72.0, WALL, 204.0, 36.0, 72.0 - TYPE_CEILING, 6.0, ENAMEL, 1.0)
+}
+
+fn typewriter() {
+    case_layer(16.0, 181.0, 198.0, 36.0, 16.0, 4.5, IRON, 0.0)
+    case_layer(20.0, 187.0, 202.0, 37.0, 4.0, 1.9, ALLOY, 1.0)
+    ticket_slot()
+    block(-182.0, -13.0, 150.0, 6.0, 85.0, 5.0, 80.0, GRAPHITE, 1.0)
+    socket_rings()
+    keybed()
+    ribbon_deck()
+    block(184.0, 0.0, 145.0, 9.0, 157.0, 6.0, 13.0, IRON, 1.0)
+    block(184.0, 0.0, 150.0, 7.0, 151.0, 4.0, 5.0, ALLOY, 1.0)
+}
+
+// Press cylinders turn about the feed bed's transverse axis.
+fn cylinder(x: f32, y: f32, z: f32, radius: f32, length: f32, ink: i32, finish: f32) {
+    profile(x, y, z, radius, radius, radius, length, 2.8, ink, finish, 2.0, 0.0)
+}
+
+fn press_barrel(x: f32, radius: f32, ink: i32, finish: f32) {
+    let z = 147.0 + radius
+    cylinder(x, 201.0, z, radius, 402.0, ink, finish)
+    for j in 0 to 2 {
+        let y = (j as f32) * 390.0 - 189.0
+        cylinder(x, y, z, radius + 2.0, 11.0, ALLOY, 1.0)
+        wheel(x, ((j as f32) * 2.0 - 1.0) * 221.0, 213.0, 9.0, 6.0, IRON, 5.0)
+    }
+    cylinder(x, 239.0, z, radius * 0.76, 8.0, GRAPHITE, 9.0)
+    cylinder(x, 243.0, z, radius * 0.31, 4.0, SILVER, 1.0)
+    cylinder(x, 246.0, z, radius * 0.19, 4.0, INK, 5.0)
+}
+
+fn printing_press() {
+    case_layer(12.0, 206.0, 237.0, 18.0, 12.0, 3.0, IRON, 1.0)
+    block(82.0, 0.0, PAPER_BED, 124.0, 212.0, 4.0, 12.5, ALLOY, 1.0)
+    block(-10.0, 0.0, 144.0, 31.0, 219.0, 4.0, 120.0, INK, 0.0)
+    for j in 0 to 2 {
+        let side = (j as f32) * 2.0 - 1.0
+        let y = side * 219.0
+        block(0.0, y, 155.0, 204.0, 17.5, 14.0, 144.0, RUBBER, 6.0)
+        block(0.0, y, 162.0, 198.0, 18.0, 12.0, 7.5, SILVER, 1.0)
+        block(0.0, y, 210.0, 183.0, 16.5, 12.0, 49.0, ENAMEL, 1.0)
+        block(189.0 * side, 0.0, 146.0, 14.0, 202.0, 6.0, 14.0, ALLOY, 1.0)
+        cylinder(side * 183.0, 203.0, 162.0, 13.0, 406.0, RUBBER, 7.0)
+        block(side * 64.0, 218.0, 246.0, 7.0, 7.0, 6.0, 36.0, IRON, 1.0)
+    }
+    block(0.0, 0.0, 143.0, 175.0, 206.0, 8.0, 11.0, GRAPHITE, 1.0)
+    press_barrel(-113.0, 43.0, RUBBER, 7.0)
+    press_barrel(0.0, 54.0, ENAMEL, 8.0)
+    press_barrel(113.0, 43.0, BRASS, 7.0)
+    block(0.0, 228.0, 252.0, 93.0, 23.0, 11.0, 6.0, ALLOY, 1.0)
+    block(0.0, 228.0, 255.0, 90.0, 21.0, 10.0, 4.0, INK, 0.0)
+    engrave("parser", 0.0, 228.0, 256.2, 28.3, PAPER)
+}
+
+// Both flanges turn over a wound paper core. The common web is tangent
+// to the reel at x = 157 and follows the guide posts around the front.
+fn reel_table(x: f32, top: f32) {
+    let y = -73.0
+    wheel(x, y, top + 5.5, 81.0, 3.5, IRON, 1.0)
+    wheel(x, y, top + 26.0, 73.0, 20.5, IVORY, 11.0)
+    wheel(x, y, top + 29.5, 78.0, 3.5, SILVER, 10.0)
+    wheel(x, y, top + 32.5, 21.0, 3.0, GRAPHITE, 1.0)
+    wheel(x, y, top + 36.5, 15.0, 4.0, BRASS, 1.0)
+    wheel(x, y, top + 39.5, 8.0, 3.0, STEEL, 5.0)
+}
+
+fn guide_post(side: f32, top: f32) {
+    let x = side * 137.0
+    wheel(x, 42.0, top + 5.5, 23.0, 3.5, IRON, 1.0)
+    wheel(x, 42.0, top + 26.0, 19.7, 20.5, RUBBER, 0.0)
+    wheel(x, 42.0, top + 30.0, 23.0, 4.0, SILVER, 1.0)
+    wheel(x, 42.0, top + 33.0, 15.0, 3.0, GRAPHITE, 9.0)
+    wheel(x, 42.0, top + 35.0, 6.0, 2.0, ALLOY, 5.0)
+}
+
+fn winder(top: f32) {
+    block(-186.0, 0.0, 61.0, 10.0, 216.0, 4.0, 24.0, IRON, 1.0)
+    block(0.0, -44.0, top + 2.0, 174.0, 132.0, 39.0, 2.0, INK, 1.0)
+    for j in 0 to 2 {
+        let side = (j as f32) * 2.0 - 1.0
+        reel_table(side * 84.0, top)
+        guide_post(side, top)
+        block(side * 65.0, -235.0, top + 2.0, 52.0, 4.0, 4.0, 2.0, INK, 1.0)
+        wheel(side * 135.0, 181.0, top + 9.0, 16.0, 9.0, IRON, 1.0)
+        let ink = ENAMEL
+        if j == 1 { ink = 0xcd623b }
+        wheel(side * 135.0, 181.0, top + 13.0, 12.0, 4.0, ink, 1.0)
+    }
+    profile(0.0, -15.5, top + 26.0, 157.0, 77.5, 20.0, 20.5, 0.0, IVORY, 12.0, 0.0, 0.0)
+    block(0.0, 181.0, top + 7.0, 105.0, 29.0, 10.0, 7.0, RUBBER, 1.0)
+    block(0.0, 181.0, top + 9.0, 100.0, 25.0, 8.0, 2.0, ENAMEL, 0.0)
+    engrave("code gen", 0.0, 181.0, top + 10.25, 29.0, INK)
+}

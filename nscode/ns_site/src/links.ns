@@ -1,0 +1,45 @@
+use simd
+
+lit LANES = 22
+lit CPU_LANE = 21
+lit PACKETS = 104
+lit SECTIONS = 128
+
+fn channel_point(x: f32, lane: i32) float3 {
+    let group = (lane - 10) as f32
+    let outside = max(0.0, abs(x) - 650.0)
+    let bend = ramp(0.0, 1560.0, outside)
+    let y = CARD_Y + group * (22.0 + bend * 24.0)
+    let z = 91.0 + 3.0 * cosine(group * 0.3)
+    if lane == CPU_LANE {
+        return float3 { x, CPU_Y + 40.0 * bend, 81.0 }
+    }
+    y += bend * (0.064 * outside + 80.0 * sine(x * 0.003))
+    z += bend * (105.0 + 62.0 * sine(group * 0.4 + x * 0.005))
+    return float3 { x, y, z }
+}
+
+// Signals terminate on the outer faces of the headers. The input and
+// output paths have distinct limits even on the offset CPU socket.
+lit CPU_X = 111.0
+lit GPU_HEADER = 655.0
+lit CPU_HEADER = 225.0
+lit SIGNAL_MIN = -4650.0
+lit SIGNAL_MAX = 2900.0
+
+fn signal_port(lane: i32, side: f32) f32 {
+    if lane == CPU_LANE { return CPU_X + CPU_HEADER * side }
+    return GPU_HEADER * side
+}
+
+fn signal_width(lane: i32, x: f32, radius: f32) f32 {
+    let gap = max(signal_port(lane, -1.0) - x, x - signal_port(lane, 1.0))
+    return min(radius, max(0.0, gap * 0.91))
+}
+
+fn wire_x(lane: i32, id: i32, u: f32) f32 {
+    let half = SECTIONS / 2
+    let t = ((id % half) as f32 + u) / (half as f32)
+    if id < half { return lerp(SIGNAL_MIN, signal_port(lane, -1.0), t) }
+    return lerp(signal_port(lane, 1.0), SIGNAL_MAX, t)
+}

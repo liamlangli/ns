@@ -1,0 +1,152 @@
+use simd
+use shader
+
+lit BLADE_SEGMENTS = 14
+lit BLADE_COUNT = 11
+
+fn on_board(p: float3, base: i32) float4 {
+    return project(card_space(p), base)
+}
+
+fn cover_offset(t: f32) float3 {
+    return float3 { 0.0, -155.0 * ramp(22.92, 22.14, t), 0.0 }
+}
+
+fn vs_part() solid {
+    let p = shader_instance_id() * PART_WORDS
+    let id = shader_vertex_id()
+    let face = box_face(id, triple(p + 3))
+    let center = triple(p)
+    let point = face.point + center
+    let current = on_board(point, 4)
+    let prev = on_board(point, 16)
+    let mat = shader_buffer_f32(0, p + 9)
+    if mat == 11.0 {
+        current = on_board(point + cover_offset(shader_root_f32(14)), 4)
+        prev = on_board(point + cover_offset(shader_root_f32(26)), 16)
+    }
+    let tint = triple(p + 6)
+    if mat == 6.0 {
+        let pulse = ramp(0.38, 0.0, repeat_dist(center.x * 0.0015 - (shader_root_f32(14) + shader_root_f32(33)) * 0.74 + center.y * 0.001, 1.0))
+        tint = tint * (0.56 + 1.24 * pulse)
+    }
+    if id >= 6 && (mat == 4.0 || mat == 5.0 || mat == 7.0) {
+        current = float4 { 2.0, 2.0, 0.0, 1.0 }
+    }
+    return solid { current, face.uv, face.ext, face.normal, tint, movement(current, prev), mat }
+}
+
+fn vs_engraving() character {
+    let p = shader_instance_id() * TYPE_STRIDE
+    let corner = quad(shader_vertex_id())
+    let point = pair(p) + corner * pair(p + 2)
+    let uv = pair(p + 4) + corner * pair(p + 6)
+    let surface = float3 { point.x, point.y, shader_buffer_f32(0, p + 14) }
+    let current = on_board(surface, 4)
+    let prev = on_board(surface, 16)
+    if surface.z > 246.0 {
+        current = on_board(surface + cover_offset(shader_root_f32(14)), 4)
+        prev = on_board(surface + cover_offset(shader_root_f32(26)), 16)
+    }
+    let on = 1.0
+    if surface.z > 246.0 { on = ramp(22.21, 22.65, shader_root_f32(14)) }
+    return character { current, uv, rgba(triple(p + 8), on), movement(current, prev), 0.41 }
+}
+
+fn bearing(p: float2, r: f32) float3 {
+    let dark = grey(0.072)
+    let mark = grey(0.91)
+    let hi = abs(p.x * 0.57 + p.y * 0.82) / max(r, 0.001)
+    let brush = 0.92 + cosine(r * 498.0) * 0.08
+    let metal = grey(0.63) * (0.08 + 0.72 * hi * hi * hi) * brush
+    if r < 0.238 {
+        let hub = metal * 0.74 + dark
+        if r > 0.22 { return dark }
+        if r > 0.181 && r < 0.195 { return mark * 0.85 }
+        if r < 0.163 { return metal * 0.47 + dark * 1.18 }
+        return hub
+    }
+    let rim = metal + dark
+    if r < 0.883 { return dark * 0.57 }
+    if r < 0.916 { return dark + metal * 0.32 }
+    if r < 0.937 { return metal * 1.4 + dark }
+    if r > 0.983 { return metal * 1.6 + dark }
+    let theta = atan2(p.y as f64, p.x as f64) as f32
+    let band = fraction(theta * 0.63662)
+    if r > 0.946 && r < 0.962 && band < 0.46 { return mark * (0.75 + 0.25 * hi) }
+    return rim * 0.85
+}
+
+fn fastener(p: float2, r: f32) float3 {
+    let light = unit(0.49 + p.y * 0.64 + p.x * 0.17)
+    let tint = grey(0.71)
+    if r > 0.84 { return tint * light * 0.91 }
+    if r > 0.68 { return tint * 0.09 }
+    if r > 0.51 { return tint * (1.0 - light) }
+    if min(abs(p.x + p.y), abs(p.x - p.y)) < 0.16 && r < 0.42 { return tint * 0.12 }
+    return tint * (0.46 + 0.43 * light)
+}
+
+fn fs_part(pixel: solid) exposure {
+    let aa = max(0.12, abs(ddx(pixel.point.x)) + abs(ddy(pixel.point.x)))
+    let mat = pixel.material
+    let col = metal(pixel, aa)
+    if mat == 10.0 && pixel.normal.z > 0.9 {
+        col = factory_floor(pixel.point * DIE_SCALE + float2 { DIE_X, 0.0 }, shader_root_f32(14))
+    }
+    if mat == 4.0 || mat == 7.0 || mat == 5.0 {
+        let uv = pixel.point / pixel.half_ext
+        let r = length(uv)
+        if r > 1.0 { shader_discard() }
+        if mat == 7.0 && r > 0.238 && r < 0.866 { shader_discard() }
+        col = grey(0.04)
+        if mat == 7.0 { col = bearing(uv, r) }
+        if mat == 5.0 { col = fastener(uv, r) }
+    }
+    return exposure { rgba(col, 1.0), rgba(pixel.motion, 1.0) }
+}
+
+struct blade_vertex {
+    position: float4,
+    local: float2,
+    light: f32,
+    motion: float3
+}
+
+// A swept blade is a bent ribbon with pitch across its chord. The angled
+// leading edge, trailing edge and hub all have different heights.
+fn blade_point(u: f32, v: f32, angle: f32, side: f32) float3 {
+    let radius = 34.0 + u * 141.0
+    let phi = angle + u * u * 0.47 + (v - 0.5) * (0.52 - u * 0.117)
+    let z = 178.0 + (1.0 - v) * 21.0 + sine(u * PI) * 3.4
+    return float3 { side * FAN_X + radius * cosine(phi), CARD_Y + radius * sine(phi), z }
+}
+
+fn vs_blade() blade_vertex {
+    let id = shader_vertex_id()
+    let index = shader_instance_id()
+    let corner = quad(id % 6)
+    let u = ((id / 6) as f32 + corner.x) / (BLADE_SEGMENTS as f32)
+    let v = corner.y
+    let side = ((index / BLADE_COUNT) as f32) * 2.0 - 1.0
+    let initial = (index as f32) * (TAU / (BLADE_COUNT as f32)) + side * 0.91
+    let speed = 3.9 + 0.14 * side
+    let angle = initial + (shader_root_f32(14) + shader_root_f32(33)) * speed
+    let earlier = initial + (shader_root_f32(26) + shader_root_f32(33)) * speed
+    let point = on_board(blade_point(u, v, angle, side), 4)
+    let prev = on_board(blade_point(u, v, earlier, side), 16)
+    let light = 0.5 + 0.5 * cosine(angle + u * 1.6 - v * 0.38)
+    return blade_vertex { point, float2 { u, v }, light, movement(point, prev) }
+}
+
+fn fs_blade(pixel: blade_vertex) exposure {
+    let u = pixel.local.x
+    let v = pixel.local.y
+    let light = pixel.light
+    let glint = ramp(0.72, 0.99, light)
+    let edge = ramp(0.12, 0.01, v)
+    let value = 0.17 + 0.26 * light + glint * 0.13
+    let shade = ramp(0.0, 0.24, u) * ramp(1.01, 0.84, u) * (1.0 - 0.53 * v)
+    let col = grey(0.95) * shade * (value + edge * 0.31)
+    return exposure { rgba(col + 0.04, 1.0), rgba(pixel.motion, 1.0) }
+}

@@ -44,7 +44,7 @@ fn cs_softmax() void {
     loop column < columns {
         let shifted = shader_buffer_f32(0, input_base + column) - row_max
         let probability = (exp(shifted as f64) as f32) / row_sum
-        shader_buffer_store_f32(1, output_base + column, probability)
+        kernel_buffer_store_f32(1, output_base + column, probability)
         column = column + TILE_LANES
     }
 }
@@ -129,7 +129,7 @@ fn tiled_matmul(format: i32) void {
         shader_workgroup_barrier()
     }
     if row < rows && column < columns {
-        shader_buffer_store_f32(2, row * c_stride + column, sum)
+        kernel_buffer_store_f32(2, row * c_stride + column, sum)
     }
 }
 
@@ -141,21 +141,21 @@ fn cs_packed_decode() void {
         let hi = shader_buffer_bf16(1, 1)
         let packed = pack_f16x2(float2 { lo, hi })
         let pair = unpack_f16x2(packed)
-        shader_buffer_store_f32(2, 12, (packed & 65535u) as f32)
-        shader_buffer_store_f32(2, 13, (packed >> 16u) as f32)
-        shader_buffer_store_f32(2, 14, pair.x)
-        shader_buffer_store_f32(2, 15, pair.y)
+        kernel_buffer_store_f32(2, 12, (packed & 65535u) as f32)
+        kernel_buffer_store_f32(2, 13, (packed >> 16u) as f32)
+        kernel_buffer_store_f32(2, 14, pair.x)
+        kernel_buffer_store_f32(2, 15, pair.y)
     }
     if index < 6 {
-        shader_buffer_store_f32(2, index, shader_buffer_f16(0, index))
-        shader_buffer_store_f32(2, index + 6, shader_buffer_bf16(1, index))
+        kernel_buffer_store_f32(2, index, shader_buffer_f16(0, index))
+        kernel_buffer_store_f32(2, index + 6, shader_buffer_bf16(1, index))
     }
 }
 
 fn cs_fp4_decode() void {
     let index = shader_global_id_x()
     if shader_global_id_y() == 0 && index < 16 {
-        shader_buffer_store_f32(1, index, shader_buffer_fp4(0, index))
+        kernel_buffer_store_f32(1, index, shader_buffer_fp4(0, index))
     }
 }
 
@@ -181,11 +181,11 @@ fn cs_fp4_roundtrip() void {
         let raw = shader_buffer_f32(0, index)
         let pair = shader_fp4_step(raw)
         let restored = shader_fp4_widen(fp4_from_bits(pair.code))
-        shader_buffer_store_f32(1, index * 2, pair.code as f32)
-        shader_buffer_store_f32(1, index * 2 + 1, restored)
+        kernel_buffer_store_f32(1, index * 2, pair.code as f32)
+        kernel_buffer_store_f32(1, index * 2 + 1, restored)
         if index == 0 {
-            shader_buffer_store_f32(1, 128, fp4_bits(SHADER_FP4_ZERO) as f32)
-            shader_buffer_store_f32(1, 129, shader_fp4_widen(SHADER_FP4_ZERO))
+            kernel_buffer_store_f32(1, 128, fp4_bits(SHADER_FP4_ZERO) as f32)
+            kernel_buffer_store_f32(1, 129, shader_fp4_widen(SHADER_FP4_ZERO))
         }
     }
 }

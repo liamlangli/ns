@@ -1,0 +1,29 @@
+use simd
+
+// Each word stays on a single sheet. The three samples peel off in
+// separate arcs that straighten before they enter the tokenizer socket.
+fn token_path(key: float4, p: float2, reach: f32, flight: f32) float3 {
+    if flight <= 0.0 { return float3 { p.x, p.y, 32.0 } }
+    let seed = fraction(key.w * 91.63 + key.z * 0.31)
+    let x = lerp(key.x, -214.0, flight)
+    let hook = sine(PI * flight)
+    let lane = 0.0
+    if key.z == 1.0 { lane = -1.0 }
+    if key.z == 2.0 { lane = 1.0 }
+    let fan = lane * 92.0 + (seed - 0.5) * 97.0
+    let y = key.y * (1.0 - flight) + hook * fan
+    let z = 32.0 + flight * 76.0 + hook * (91.0 + 81.0 * seed)
+    let angle = hook * (seed - 0.5) * 0.79
+    let align = ramp(-291.0, -479.0, x)
+    let size = 1.0 - 0.64 * flight
+    let cap = (-x - WALL - 3.0) / reach
+    let entry = max(37.0, -x - PORT - 1.0) / reach
+    size = min(size, min(cap, entry))
+    let delta = spin(p - xy(key), cosine(angle), sine(angle)) * size
+    return float3 { x + delta.x, y * align + delta.y, lerp(108.0, z, align) }
+}
+
+fn flight_time(key: float4) f32 {
+    let jitter = fraction(key.w * 71.15) * 0.082
+    return 0.06 + key.w * 1.54 + key.z * 0.33 + jitter
+}

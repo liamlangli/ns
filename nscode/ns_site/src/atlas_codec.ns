@@ -1,0 +1,22 @@
+// Shared by the offline baker and the Wasm loader. Predict each already
+// quantized sample from its left, top and diagonal neighbours. The residual
+// fits exactly modulo 16, so unpacking yields the original distance field.
+lit PLATE_VERSION = 3
+lit PLATE_BYTES = 114688
+lit PLATE_TEXELS = 12288
+// The last KiB references text already stored in the source records.
+lit COUPONS = 20
+lit BILLS = 3
+lit VOUCHER_INDEX = PLATE_BYTES - 1024
+lit BILL_INDEX = VOUCHER_INDEX + 160
+lit BILL_BYTES = 64
+
+fn predict_tone(left: i32, top: i32, diagonal: i32) i32 {
+    return clamp(left + top - diagonal, min(left, top), max(left, top))
+}
+
+fn tone_steps(code: i32) i32 {
+    if code >= 128 && code < 256 { return 11 }
+    if code >= 256 && code < 384 { return 15 }
+    return 7
+}

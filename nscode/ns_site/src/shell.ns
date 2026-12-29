@@ -1,0 +1,232 @@
+use simd
+use shader
+
+// Sweep four connected fillets. A profile has a wall, a 45-degree fillet,
+// a horizontal lip and a cap. The last strip can leave an open aperture.
+lit ROUND_SEGMENTS = 44
+struct ring_point {
+    point: float3,
+    normal: float3
+}
+
+fn turned_point(id: i32, shape: float3, height: f32, bevel: f32, hole: f32) ring_point {
+    let uv = quad(id % 6)
+    let strip = id / 6
+    let edge = (strip % ROUND_SEGMENTS + (uv.x as i32)) % ROUND_SEGMENTS
+    let step = strip / ROUND_SEGMENTS + (uv.y as i32)
+    let quadrant = edge / 11
+    let phi = ((quadrant as f32) + (edge % 11) as f32 * 0.1) * (PI * 0.5)
+    let radial = float2 { cosine(phi), sine(phi) }
+    let center = float2 { shape.x - shape.z, shape.y - shape.z }
+    if quadrant == 1 || quadrant == 2 { center.x = -center.x }
+    if quadrant > 1 { center.y = -center.y }
+    let p = center + radial * shape.z
+    let z = -height
+    let n = float3 { radial.x, radial.y, 0.0 }
+    if step == 1 { z = -bevel }
+    if step == 2 {
+        z = -bevel * 0.292893
+        p = p - radial * (bevel * 0.292893)
+        n = float3 { radial.x, radial.y, 1.0 } * 0.707107
+    }
+    if step >= 3 {
+        z = 0.0
+        p = p - radial * bevel
+        n = float3 { 0.0, 0.0, 1.0 }
+    }
+    if step == 4 { p = radial * hole }
+    return ring_point { float3 { p.x, p.y, z }, n }
+}
+
+fn motor_axis(p: float3, side: f32) float3 {
+    if side == 0.0 { return p }
+    if side == 2.0 { return float3 { p.x, p.z, p.y } }
+    return float3 { p.z * side, p.x, p.y }
+}
+
+struct housing {
+    position: float4,
+    local: float3,
+    normal: float3,
+    eye: float3,
+    tin: float4,
+    motion: float3,
+    info: float3
+}
+
+fn eye_vector(p: float3) float3 {
+    let x = shader_root_f32(8) * shader_root_f32(10)
+    let y = shader_root_f32(7) * shader_root_f32(10)
+    let to_camera = float3 { x, y, shader_root_f32(9) } * shader_root_f32(6)
+    return float3 { shader_root_f32(11), shader_root_f32(12), shader_root_f32(13) } + to_camera - p
+}
+
+// Key rings and their engraved letters share a stroke at both shutter poses.
+fn driven(part: f32, k: i32) float3 {
+    let offset = float3 { 0.0, 0.0, 0.0 }
+    if part == 0.0 { return offset }
+    if part == -1.0 { offset.x = shader_root_f32(k + 2) }
+    if part == -2.0 { offset.z = 5.3 * shader_root_f32(k + 1) }
+    if part == shader_root_f32(k) { offset.z = -5.6 * shader_root_f32(k + 1) }
+    return offset
+}
+
+fn vs_shell() housing {
+    let i = (shader_instance_id() + (shader_root_f32(29) as i32)) * PROFILE_WORDS
+    let center = triple(i)
+    let parts = triple(i + 3)
+    let dims = pair(i + 6)
+    let spec = triple(i + 12)
+    let v = turned_point(shader_vertex_id(), parts, dims.x, dims.y, spec.y)
+    let world = motor_axis(v.point, spec.x) + center
+    let part = shader_buffer_f32(0, i + 15)
+    let now = project(world + driven(part, 48), 4)
+    let prev = project(world + driven(part, 52), 16)
+    let info = float3 { parts.x, parts.y, spec.z }
+    return housing { now, v.point, motor_axis(v.normal, spec.x), eye_vector(world), four(i + 8), movement(now, prev), info }
+}
+
+fn vs_plate() character {
+    let i = (shader_instance_id() + (shader_root_f32(38) as i32)) * TYPE_STRIDE
+    let uv = quad(shader_vertex_id())
+    let q = pair(i) + uv * pair(i + 2)
+    let point = float3 { q.x, q.y, shader_buffer_f32(0, i + 14) }
+    let part = shader_buffer_f32(0, i + 12)
+    let current = project(point + driven(part, 48), 4)
+    let prev = project(point + driven(part, 52), 16)
+    let alpha = 1.0
+    let impression = shader_buffer_f32(0, i + 13)
+    if impression > 0.0 && impression > shader_root_f32(51) { alpha = 0.0 }
+    return character { current, pair(i + 4) + uv * pair(i + 6), rgba(triple(i + 8), alpha), movement(current, prev), 0.426 }
+}
+
+fn stage_ink(id: f32) float3 {
+    if id < 0.5 { return float3 { 0.27, 1.0, 0.71 } }
+    if id < 1.5 { return float3 { 0.29, 0.75, 1.0 } }
+    if id < 2.5 { return float3 { 1.0, 0.56, 0.18 } }
+    return float3 { 0.73, 0.58, 1.0 }
+}
+
+// Area lights in a photographic tent. Several narrow strips trace the
+// contours of each polished rim.
+fn studio(r: float3) float3 {
+    let key = ramp(0.63, 0.965, dot(r, float3 { -0.57, -0.61, 0.55 }))
+    let soft = ramp(0.44, 0.96, dot(r, float3 { 0.75, 0.34, 0.56 }))
+    let strip = ramp(0.116, 0.056, abs(r.x + r.y * 0.31 + 0.39)) * ramp(0.5, -0.23, r.y)
+    let band = ramp(0.075, 0.019, abs(0.48 - r.z + 0.35 * r.x)) * ramp(-0.6, 0.47, r.y)
+    let horizon = ramp(0.28, 0.03, abs(r.z + 0.12))
+    let fill = grey(0.88) * (0.19 * horizon + key * 0.82 + strip * 1.65)
+    return fill + grey(0.92) * (band * 1.12 + soft * 0.44)
+}
+
+fn link_mark(p: float2) f32 {
+    return abs(length(float2 { abs(p.x) - 0.15, p.y - p.x * 0.43 }) - 0.187) - 0.06
+}
+
+fn dial(p: float2, r: f32, phase: f32) float3 {
+    let color = grey(0.94)
+    let phi = (atan2(p.y as f64, p.x as f64) as f32) + phase * 0.6
+    let lit_arc = ramp(0.28, 0.35, fraction(phi * (3.0 / TAU)))
+    let mark = ramp(0.68, 0.82, fraction(phi * (48.0 / TAU)))
+    let arc = ramp(0.046, 0.033, abs(r - 0.725)) * lit_arc
+    let needle = ramp(0.056, 0.04, abs(r - 0.89)) * mark
+    let stamp = ramp(0.018, -0.013, link_mark(p))
+    let pulse = 0.88 + 0.12 * cosine(phase * 3.0)
+    let lamp = color * (arc + stamp * pulse + 0.12 * ramp(0.468, 0.0, r))
+    return lamp + 0.042 + needle * 0.6 + ramp(0.032, 0.006, abs(r - 0.555)) * 0.21
+}
+
+// The impression drum carries inked rows between two plain feed rollers.
+fn roller_ink(phase: f32, depth: f32) f32 {
+    let y = repeat_dist(phase, TAU * 0.5)
+    let x = abs(depth + 201.0)
+    let rule = max(trace_line(x - 155.0, 0.8), trace_line(x - 148.0, 1.25))
+    let edge = ramp(0.24, 0.22, abs(y - 1.02))
+    let dash = ramp(1.9, 0.87, repeat_dist(depth, 5.3))
+    let stripe = ramp(0.071, 0.044, repeat_dist(y - 0.17, 0.24))
+    let h = hash21(float2 { floor(y * 4.15) as f32, floor(depth / 25.0) as f32 })
+    let bars = stripe * ramp(0.33, 0.55, h) * ramp(2.5, 3.5, repeat_dist(depth, 25.0))
+    return max(rule, max(dash * edge, bars * (1.0 - edge)) * ramp(135.0, 134.0, x))
+}
+
+fn press_finish(f: housing, p: float2, base: float3, sheen: float3) float3 {
+    let phase = (atan2(p.y as f64, p.x as f64) as f32) + shader_root_f32(14) * 2.73
+    let groove = ramp(1.7, 0.53, repeat_dist(f.local.z, 48.0))
+    let seam = ramp(0.041, 0.013, repeat_dist(phase, PI))
+    if f.tin.w == 8.0 {
+        let ink = roller_ink(phase, f.local.z)
+        return base * (1.13 - ink * 0.89 - 0.17 * seam) + sheen * 0.19
+    }
+    return base * (1.0 - 0.53 * groove - 0.38 * seam) + sheen * 0.46
+}
+
+fn spool_finish(f: housing, p: float2, r: f32, base: float3, sheen: float3) float3 {
+    let phase = (atan2(p.y as f64, p.x as f64) as f32) + shader_root_f32(14) * 1.93
+    if f.tin.w == 11.0 {
+        let layer = fraction(32.0 * r - phase / TAU)
+        return base * (1.05 - 0.23 * ramp(0.66, 0.98, layer))
+    }
+    let phi = (fraction(phase * (5.0 / TAU) + 0.5) - 0.5) * (TAU / 5.0)
+    let d = length(float2 { r * cosine(phi) - 0.589, r * sine(phi) }) - 0.237
+    if f.tin.w == 10.0 && d < 0.0 { shader_discard() }
+    let edge = ramp(0.047, 0.012, min(abs(d), abs(r - 0.903)))
+    let metal = base * (0.85 + 0.15 * cosine(phase * 2.0)) + sheen * 0.31 + edge * 0.246
+    return metal * (0.13 + 0.87 * ramp(-0.017, 0.0, d))
+}
+
+// Unwrap the two guide quadrants into the same distance coordinate as
+// the straight section. The web advances at the rim speed of the spools.
+fn feed_strip(p: float3, n: float3) f32 {
+    if n.z > 0.4 || p.y < -57.5 { shader_discard() }
+    let x = p.x
+    if abs(p.x) > 137.0 || p.y < 57.5 {
+        let a = atan2(max(0.0, abs(p.x) - 137.0) as f64, max(0.0, p.y - 57.5) as f64) as f32
+        x = 137.0 + 20.0 * a + max(0.0, 57.5 - p.y)
+        if p.x < 0.0 { x = -x }
+    }
+    x -= shader_root_f32(14) * (1.93 * 73.0)
+    let y = p.z + 10.25
+    let row = floor((y / 3.88 + 0.5) as f64) as f32
+    let seed = hash21(float2 { floor((x / 5.27 + 0.5) as f64) as f32, row })
+    let hole = length(float2 { repeat_dist(x, 5.27), y - row * 3.88 })
+    let r = 1.43 * ramp(0.43, 0.48, seed)
+    if row == 0.0 { r = 0.92 }
+    if hole < r { shader_discard() }
+    return 0.88 + 0.12 * ramp(0.0, 1.1, hole - r)
+}
+
+fn fs_shell(f: housing) exposure {
+    let n = normalize(f.normal)
+    let v = normalize(f.eye)
+    let reflected = n * (2.0 * dot(n, v)) - v
+    let tint = xyz(f.tin)
+    let lambert = unit(dot(n, float3 { -0.35, -0.34, 0.866 }))
+    let sky = unit(0.58 + n.z * 0.42)
+    let sheen = studio(reflected) * (0.81 - 0.54 * max(0.0, n.z))
+    let p = float2 { f.local.x / f.info.x, f.local.y / f.info.y }
+    let r = length(p)
+    let phase = shader_root_f32(14) * 1.75 + f.info.z * 6.91
+    let finish = f.tin.w
+    let color = tint * (0.273 * sky + 0.228 + lambert * 0.364) + sheen * 0.164
+    let grain = hash21(float2 { floor(f.local.x * 2.0) as f32, floor(f.local.y * 4.0) as f32 })
+    if finish == 1.0 { color = color + sheen * (0.12 + 0.18 * (1.0 - lambert)) }
+    if finish == 2.0 { color = tint * (0.91 + 0.18 * sine(phase * 2.0)) + sheen * 0.13 }
+    if finish == 3.0 {
+        let phi = atan2(p.y as f64, p.x as f64) as f32
+        let vane = fraction((phi + phase * 0.4) * (52.0 / TAU))
+        let teeth = ramp(0.22, 0.271, vane)
+        color = (color + sheen * 0.366) * (0.25 + teeth * (0.40 + vane * 0.78))
+        color = color + grey(0.95) * ramp(0.09, 0.031, abs(fraction(phi * (4.0 / TAU) + phase * 0.32) - 0.15)) * 0.78
+    }
+    if finish == 4.0 { color = dial(p, r, phase) + sheen * 0.21 }
+    if finish == 5.0 { color = fastener(p, r) }
+    if finish == 6.0 {
+        let rib = repeat_dist(f.local.x, 8.0)
+        let groove = ramp(1.96, 0.96, rib) * ramp(0.76, 0.54, abs(p.x)) * ramp(39.0, 26.0, abs(f.local.z + 60.0))
+        color = color * (1.0 - 0.92 * groove) + sheen * 0.07
+    }
+    if finish == 7.0 || finish == 8.0 { color = press_finish(f, p, color, sheen) }
+    if finish >= 9.0 && finish < 12.0 { color = spool_finish(f, p, r, color, sheen) }
+    if finish == 12.0 { color = tint * feed_strip(f.local, n) * (0.68 + n.y * 0.23) }
+    return exposure { rgba(color + (grain - 0.5) * 0.038, 1.0), rgba(f.motion, 1.0) }
+}

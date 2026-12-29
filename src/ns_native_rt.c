@@ -2312,9 +2312,7 @@ int64_t ns_rt_shader_buffer_i32(int64_t slot, int64_t index) {
 }
 
 void ns_rt_shader_buffer_store_i32(int64_t slot, int64_t index, int64_t value) {
-    if (slot < 0 || slot >= 32 || index < 0 || index >= ns_rt_shader.buffer_lengths[slot]) return;
-    if (ns_rt_shader.packed[slot]) ns_rt_shader.packed[slot][index] = (uint32_t)value;
-    else ns_rt_shader_buffer_store_f32(slot, index, value);
+    ns_rt_shader_buffer_store_f32(slot, index, value);
 }
 
 int64_t ns_rt_shader_buffer_f32(int64_t slot, int64_t index) {
@@ -2326,10 +2324,10 @@ int64_t ns_rt_shader_buffer_f32(int64_t slot, int64_t index) {
 }
 
 void ns_rt_shader_buffer_store_f32(int64_t slot, int64_t index, int64_t bits) {
-    if (slot >= 0 && slot < 32 && ns_rt_shader.buffers[slot] && index >= 0 && index < ns_rt_shader.buffer_lengths[slot]) {
-        uint32_t word = (uint32_t)bits;
-        memcpy(&ns_rt_shader.buffers[slot][index], &word, 4);
-    }
+    if (slot < 0 || slot >= 32 || index < 0 || index >= ns_rt_shader.buffer_lengths[slot]) return;
+    uint32_t word = (uint32_t)bits;
+    if (ns_rt_shader.packed[slot]) ns_rt_shader.packed[slot][index] = word;
+    else if (ns_rt_shader.buffers[slot]) memcpy(&ns_rt_shader.buffers[slot][index], &word, sizeof(word));
 }
 
 int64_t ns_rt_shader_host_bind(int64_t read, int64_t write, int64_t width, int64_t height) {

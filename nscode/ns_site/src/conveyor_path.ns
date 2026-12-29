@@ -1,0 +1,124 @@
+use simd
+
+// Distances on the working run. The infeed and discharge ends meet the
+// machine squarely. Each pair of narrow runs has a common drive profile.
+lit TICKET_RUN = 0
+lit RECEIPT_RUN = 1
+lit ROLL_RUN = 2
+lit CARTON_RUN = 4
+lit RUNS = 6
+lit RAIL = 12.0
+lit PAPER_BED = 24.5
+
+struct runway {
+    start: f32, end: f32, center: f32, bow: f32, level: f32, half: f32
+}
+
+struct guide {
+    point: float2, along: float2
+}
+
+fn transport_lane(id: i32) runway {
+    if id == TICKET_RUN {
+        return runway { TYPE_OUT, PRESS_IN, 0.0, 67.0, PAPER_BED, 230.0 }
+    }
+    if id == RECEIPT_RUN {
+        return runway { PRESS_OUT, WINDER_IN, 0.0, -54.0, PAPER_BED, 244.0 }
+    }
+    let y = ((id % 2) as f32 * 2.0 - 1.0) * BELT_Y
+    if id < CARTON_RUN {
+        return runway { EMITTER_X + PRESS_EXIT, LINKER_X + DOCK_ENTRY, y, 51.0, TAPE_FLOOR, BELT_WIDTH }
+    }
+    let end = LINKER_X + BELT_CENTER + BELT_HALF
+    return runway { LINKER_X + DOCK_EXIT, end, y, -31.0, BELT_TOP, BELT_WIDTH }
+}
+
+// A raised cosine has a zero slope at both ends. Extending its tangents
+// under each housing also defines the pose of a partially hidden object.
+fn guide_at(path: runway, x: f32) guide {
+    let origin = float2 { x, path.center }
+    if x <= path.start || x >= path.end { return guide { origin, float2 { 1.0, 0.0 } } }
+    let span = path.end - path.start
+    let phase = TAU * (x - path.start) / span
+    let slope = (PI * path.bow / span) * sine(phase)
+    let tangent = normalize(float2 { 1.0, slope })
+    origin.y += path.bow * (0.5 - 0.5 * cosine(phase))
+    return guide { origin, tangent }
+}
+
+// Guide the cylindrical stock and cartons towards the near side. A little
+// more rail is then visible behind the raised tops at the inspection stop.
+// A translated guide keeps the length and slope of the running surface.
+fn stock_shift(id: i32) f32 {
+    if id < ROLL_RUN { return 0.0 }
+    if id < CARTON_RUN { return 23.0 }
+    return 16.0
+}
+
+fn stock_guide(id: i32, x: f32) guide {
+    let g = guide_at(transport_lane(id), x)
+    g.point.y += stock_shift(id)
+    return g
+}
+
+fn across(g: guide, offset: f32) float2 {
+    return g.point + float2 { -g.along.y, g.along.x } * offset
+}
+
+fn direction(g: guide) f32 {
+    return atan2(g.along.y as f64, g.along.x as f64) as f32
+}
+
+fn run_width(id: i32, path: runway, x: f32) f32 {
+    if id >= ROLL_RUN { return path.half }
+    let throat = 219.0
+    if id == TICKET_RUN { throat = 194.0 }
+    let u = unit((x - path.start) / (path.end - path.start))
+    return lerp(throat, path.half, 0.5 - 0.5 * cosine(TAU * u))
+}
+
+// Integral of sqrt(1 + slope^2) through the sixth-order term. For the
+// spool tracks the error over the whole bend is less than 0.001 units.
+fn path_length(path: runway, x: f32) f32 {
+    let span = path.end - path.start
+    let d = clamp(x - path.start, 0.0, span)
+    let k = TAU / span
+    let a = k * d
+    let m = PI * path.bow / span
+    let b = m * m
+    let h = sine(a * 2.0)
+    let h2 = sine(a * 4.0)
+    let s2 = 0.5 * a - 0.25 * h
+    let s4 = (12.0 * a - 8.0 * h + h2) / 32.0
+    let s6 = (60.0 * a - 45.0 * h + 9.0 * h2 - sine(a * 6.0)) / 192.0
+    return x - path.start + b * (0.5 * s2 - b * (0.125 * s4 - b * 0.0625 * s6)) / k
+}
+
+fn ticket_drive(t: f32) f32 {
+    if t >= 19.42 { return 0.0 }
+    let enter = ramp(1.79, TICKETS_STILL, t)
+    let leave = ramp(TICKETS_FEED, 8.40, t)
+    return 862.0 * (enter - 1.0 + leave)
+}
+
+fn receipt_drive(t: f32) f32 {
+    if t >= 19.42 { return 0.0 }
+    return 914.0 * (ramp(7.13, 9.55, t) - 1.0 + ramp(BILLS_FEED, 12.19, t))
+}
+
+fn roll_clock(clock: f32) f32 {
+    if clock > 19.38 { return min(14.11, clock - 8.5) }
+    return clock
+}
+
+fn reel_drive(lane: i32, clock: f32) f32 {
+    let t = roll_clock(clock) - (lane as f32) * 0.352
+    return 192.0 * (ramp(10.875, 12.365, t) - 1.0) + 136.0 * ramp(15.334, 16.784, t)
+}
+
+fn drive(id: i32, time: f32) f32 {
+    if id == TICKET_RUN { return ticket_drive(time) }
+    if id == RECEIPT_RUN { return receipt_drive(time) }
+    if id < CARTON_RUN { return reel_drive(id - ROLL_RUN, time) }
+    return belt_distance(id - CARTON_RUN, time)
+}

@@ -13,7 +13,7 @@ fn cs_vector() void {
     // Exactly one invocation can report a grid rounded past the expected
     // padded width. A workgroup-count/extent mix-up must trip this sentinel.
     if x == VECTOR_STRIDE && y == 0 {
-        shader_buffer_store_f32(2, VECTOR_COUNT - 1, 0.0)
+        kernel_buffer_store_f32(2, VECTOR_COUNT - 1, 0.0)
     }
     if x >= VECTOR_WIDTH || y >= VECTOR_HEIGHT {
         return
@@ -21,7 +21,7 @@ fn cs_vector() void {
     let i = y * VECTOR_STRIDE + x
     let a = shader_buffer_f32(0, i)
     let b = shader_buffer_f32(1, i)
-    shader_buffer_store_f32(2, i, a * 0.5 + b)
+    kernel_buffer_store_f32(2, i, a * 0.5 + b)
 }
 
 fn vector_input_a() [f32] {

@@ -1,0 +1,56 @@
+use simd
+
+lit FRAME_HZ = 90
+
+// Track fixed world points through the same pinhole as the vertex stage.
+// Coordinates are in screen widths so the bounds cover every aspect ratio.
+fn on_film(s: shot, p: float3) float2 {
+    let r = spin(float2 { p.x - s.x, p.y - s.y }, cosine(s.yaw), sine(s.yaw))
+    let v = spin(float2 { r.y, p.z - s.z }, cosine(s.tilt), sine(s.tilt))
+    return float2 { r.x, v.x } * (1.9 / (1.9 * s.width - v.y))
+}
+
+// The center detects translation. The other probes also detect an orbit
+// or zoom when the center of the image is momentarily stationary.
+fn project_step(a: shot, b: shot, c: shot) float2 {
+    let rate = FRAME_HZ as f32
+    let speed = 0.0
+    let change = 0.0
+    for i in 0 to 3 {
+        let p = float3 { b.x, b.y, b.z }
+        if i == 1 { p.x += 0.25 * b.width }
+        if i == 2 { p.y += 0.25 * b.width }
+        let prev = on_film(a, p)
+        let now = on_film(b, p)
+        let next = on_film(c, p)
+        speed = max(speed, length(next - now) * rate)
+        change = max(change, length(next - now - (now - prev)) * rate * rate)
+    }
+    return float2 { speed, change }
+}
+
+fn check_camera(aspect: f32) {
+    let still = float2 { 0.0, 0.0 }
+    let a = tour(0.0, aspect, still, 0.0)
+    let b = tour(scene_time(1.0 / (FRAME_HZ as f32)), aspect, still, 0.0)
+    let minimum = 10000.0
+    let peak = 0.0
+    let acceleration = 0.0
+    for i in 2 to (RUN_SECONDS as i32) * FRAME_HZ + 1 {
+        let time = (i as f32) / (FRAME_HZ as f32)
+        let c = tour(scene_time(time), aspect, still, 0.0)
+        let delta = project_step(a, b, c)
+        // Allow the actual entry and exit to ease to rest.
+        if time > 0.12 && time < RUN_SECONDS - 0.12 { minimum = min(minimum, delta.x) }
+        peak = max(peak, delta.x)
+        acceleration = max(acceleration, delta.y)
+        a = b
+        b = c
+    }
+    // At a reference width of 1000 px, require visible travel throughout
+    // the film and reject abrupt pans or single-frame changes of velocity.
+    let slow = minimum * 1000.0
+    let fast = peak * 1000.0
+    print(`Camera {aspect}   {slow} to {fast} px/s at 1000 px wide\n`)
+    assert minimum > 0.003 && peak < 1.4 && acceleration < 3.0
+}

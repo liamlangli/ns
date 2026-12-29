@@ -12,6 +12,14 @@ use shader_bundle
 use shader_cpu
 use shader_gpu
 
+// The text emitters share the same storage opcodes for both spellings.
+// Leave unrelated kernel names intact, including user-defined functions.
+fn sh_storage_name(name: str) str {
+    if name == "kernel_buffer_store_i32" { return "shader_buffer_store_i32" }
+    if name == "kernel_buffer_store_f32" { return "shader_buffer_store_f32" }
+    return name
+}
+
 // Pairwise joins keep the total copied bytes bounded when many SDK
 // definitions or embedded shader expressions are removed.
 fn sl_join(parts: [str], count: i32) str {

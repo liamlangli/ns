@@ -4,7 +4,12 @@ use shader
 fn cs_float_buffer() void {
     let index = shader_global_id_x()
     let value = shader_buffer_f32(0, index)
-    shader_buffer_store_f32(1, index, value * -1.5 + shader_root_f32(0))
+    kernel_buffer_store_f32(1, index, value * -1.5 + shader_root_f32(0))
+}
+
+fn store_index() void {
+    let i = shader_global_id_x()
+    kernel_buffer_store_i32(2, i, 41 + i)
 }
 
 fn main() {
@@ -18,26 +23,44 @@ fn main() {
     root[0] = 0.25
     assert shader_host_buffer(0, source)
     assert shader_host_buffer(1, result)
+    let words = [u32](4)
+    assert shader_host_buffer_u32(2, words)
     assert !shader_host_buffer(-1, source)
     assert !shader_host_buffer(32, source)
     assert shader_host_root(root)
     for index in 0 to 4 {
         shader_host_invocation(index, 0, 0)
         cs_float_buffer()
+        store_index()
+        assert words[index] == (41 + index) as u32
     }
     print(`float buffer: {result[0]}, {result[1]}, {result[2]}, {result[3]}\n`)
     assert result[0] == 4.0 && result[1] == 0.25
     assert result[2] == -1.625 && result[3] == -149.75
     assert shader_buffer_f32(0, -1) == 0.0
     assert shader_buffer_f32(0, 4) == 0.0
-    shader_buffer_store_f32(1, 4, 100.0)
+    kernel_buffer_store_f32(1, 4, 100.0)
     assert result[3] == -149.75
+    // Existing source and new kernels share storage and runtime bindings.
+    shader_buffer_store_i32(2, 2, 77)
+    shader_buffer_store_f32(1, 2, 0.75)
+    assert words[2] == 77u && result[2] == 0.75
+    assert shader_buffer_i32(2, 2) == 77
+    kernel_buffer_store_f32(2, 3, -2.5)
+    assert shader_buffer_f32(2, 3) == -2.5
+    kernel_buffer_store_i32(1, 1, shader_buffer_i32(2, 3))
+    assert result[1] == -2.5
+    kernel_buffer_store_i32(2, -1, 88)
+    kernel_buffer_store_i32(2, 4, 88)
+    assert shader_buffer_i32(2, 4) == 0 && words[0] == 41u
     shader_host_release()
     assert shader_buffer_f32(0, 0) == 0.0
+    assert shader_buffer_i32(2, 2) == 0
     let targets = ["msl", "glsl", "hlsl", "wgsl"]
     for target in targets {
         let text = shader_transpile_stage(cs_float_buffer, target, "compute")
         assert text.len > 0
+        assert shader_transpile_stage(store_index, target, "compute").len > 0
     }
-    print("shader: float storage host execution and four targets passed\n")
+    print("kernel storage host execution and four targets passed\n")
 }

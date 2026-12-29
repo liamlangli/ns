@@ -1,0 +1,51 @@
+use simd
+use shader
+
+struct character {
+    position: float4,
+    uv: float2,
+    color: float4,
+    velocity: float3,
+    weight: f32
+}
+
+fn vs_type() character {
+    let p = shader_instance_id() * TYPE_STRIDE
+    let corner = quad(shader_vertex_id())
+    let point = pair(p) + corner * pair(p + 2)
+    let uv = pair(p + 4) + corner * pair(p + 6)
+    let key = four(p + 12)
+    let t = shader_root_f32(14)
+    let read = shader_root_f32(39)
+    let alpha = 1.0
+    let weight = 0.445
+    if key.z != shader_root_f32(28) { alpha -= ramp(0.0, 0.58, read) }
+    let fly = 0.0
+    let before = 0.0
+    if key.w >= 0.0 {
+        if shader_buffer_f32(0, p + 16) > shader_root_f32(36) { alpha = 0.0 }
+        let start = flight_time(key)
+        fly = ramp(start, start + 1.39, t)
+        before = ramp(start, start + 1.39, shader_root_f32(26))
+        alpha *= 1.0 - ramp(0.965, 1.0, fly)
+    } else if key.w == -1.0 {
+        alpha *= 0.58 * (1.0 - read) * (1.0 - ramp(0.0, 0.6, t))
+        weight = 0.41
+    } else { alpha *= ramp(0.55, 1.0, read) }
+    let reach = shader_buffer_f32(0, p + 11)
+    let current = project(token_path(key, point, reach, fly), 4)
+    let prev = project(token_path(key, point, reach, before), 16)
+    if alpha < 0.001 { current = float4 { 2.0, 2.0, 0.0, 1.0 } }
+    return character { current, uv, rgba(triple(p + 8), alpha), movement(current, prev), weight }
+}
+
+fn type_alpha(pixel: character) f32 {
+    let d = shader_sample_texture_lod(pixel.uv, 0.0).x
+    let aa = max(0.035, (abs(ddx(d)) + abs(ddy(d))) * 0.55)
+    return ramp(pixel.weight - aa, pixel.weight + aa, d) * pixel.color.w
+}
+
+fn fs_type(pixel: character) exposure {
+    let a = type_alpha(pixel)
+    return exposure { rgba(xyz(pixel.color), a), rgba(pixel.velocity, a) }
+}

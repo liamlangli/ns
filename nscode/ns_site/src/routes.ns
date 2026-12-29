@@ -1,0 +1,114 @@
+use simd
+
+// The entire machine room fits inside the silicon die. The camera stays in
+// this local space, including when it pulls out through the sliding cover.
+lit START_X = -1405.0
+lit PARSER_X = 1280.0
+lit EMITTER_X = 2640.0
+lit LINKER_X = 3980.0
+lit DIE_X = 2220.0
+lit DIE_SCALE = 20.0
+lit DIE_Z = 236.0
+lit CARD_Y = -151.0
+lit CPU_Y = 430.0
+
+// All transforms are pure functions of time. The test suite sweeps these
+// same curves on the CPU, including between the camera's resting poses.
+lit BELT_START = 15.76
+lit BELT_CENTER = 464.0
+lit BELT_HALF = 480.0
+lit BELT_WIDTH = 127.0
+lit DOCK_CEILING = 202.0
+lit DOCK_BACK = -17.0
+lit DOCK_EDGE = 271.0
+lit HOOD_BOTTOM = 249.0
+lit BELT_TOP = 33.4
+lit BELT_Y = 142.0
+lit BOX_X = 117.0
+lit BOX_Y = 83.0
+lit BOX_Z = 60.0
+lit BOX_PITCH = 274.0
+lit BOX_START = 107.0
+lit WALL = 188.0
+lit PORT = 238.0
+lit BORE = 48.0
+lit ROLL_RADIUS = 91.0
+lit ROLL_HALF = 74.0
+lit TAPE_FLOOR = 14.9
+lit TAPE_MID = 3278.0
+lit TAPE_STOP = 13.82
+lit TAPE_LEAVE = 14.63
+lit ROLL_START = EMITTER_X + 16.0
+lit ROLL_END = LINKER_X - 136.0
+lit PRESS_EXIT = 176.0
+lit TYPE_OUT = 193.0
+lit TYPE_GATE = 155.0
+lit TYPE_CEILING = 58.0
+lit PRESS_IN = PARSER_X - 206.0
+lit PRESS_OUT = PARSER_X + 206.0
+lit WINDER_IN = EMITTER_X - 196.0
+lit DOCK_ENTRY = -264.0
+lit DOCK_EXIT = 244.0
+lit PARTITION = 24.0
+
+struct carriage {
+    center: float3, scale: f32, along: float2
+}
+
+fn order(i: i32) f32 { return (2 - 2 * (i % 2) + i / 2) as f32 }
+
+struct spool {
+    center: float3, angle: f32, visible: f32, along: float2
+}
+
+// Project the eye vector onto the plane normal to this roll's spindle.
+fn registration(roll: spool, eye: float3) f32 {
+    let ray = eye - roll.center
+    let horizontal = dot(float2 { ray.x, ray.y }, roll.along)
+    return atan2(horizontal as f64, ray.z as f64) as f32
+}
+
+// Roll only the distance travelled relative to the moving slats.
+fn roll_pose(i: i32, clock: f32) spool {
+    let t = roll_clock(clock)
+    let rank = order(i)
+    let path = transport_lane(ROLL_RUN + i / 2)
+    let col = (i % 2) as f32 * 2.0 - 1.0
+    let enter = ramp(0.0, 1.49, t - 10.875 - rank * 0.352)
+    let leave = ramp(0.0, 1.45, t - TAPE_LEAVE - rank * 0.352)
+    let middle = TAPE_MID + col * 144.0
+    let x = lerp(lerp(ROLL_START, middle, enter), ROLL_END, leave)
+    let distance = path_length(path, x) - path_length(path, middle) - reel_drive(i / 2, clock)
+    let on = 1.0
+    if enter <= 0.0 || leave >= 1.0 { on = 0.0 }
+    let frame = stock_guide(ROLL_RUN + i / 2, x)
+    let center = float3 { x, frame.point.y, path.level + ROLL_RADIUS }
+    return spool { center, distance / ROLL_RADIUS, on, frame.along }
+}
+
+fn yaw_vector(p: float3, along: float2) float3 {
+    let r = spin(float2 { p.x, p.y }, along.x, along.y)
+    return float3 { r.x, r.y, p.z }
+}
+
+fn carry(p: float3, frame: carriage) float3 {
+    return frame.center + yaw_vector(p, frame.along) * frame.scale
+}
+
+fn belt_distance(lane: i32, t: f32) f32 {
+    let age = t - BELT_START - (lane as f32) * 0.347
+    return 655.0 * ramp(0.0, 2.81, age)
+}
+
+// The two lanes run through the machine. Full-size cartons enter each
+// lane under the roof, keep a fixed separation, and sit flush on the belt.
+fn package_pose(i: i32, t: f32) carriage {
+    let lane = i / 2
+    let distance = belt_distance(lane, t) - ((1 - i % 2) as f32) * BOX_PITCH
+    let scale = 1.0
+    if distance <= 0.0 { scale = 0.0 }
+    let x = LINKER_X + BOX_START + max(distance, 0.0)
+    let frame = stock_guide(CARTON_RUN + lane, x)
+    let center = float3 { x, frame.point.y, BELT_TOP + BOX_Z }
+    return carriage { center, scale, frame.along }
+}

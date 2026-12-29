@@ -794,6 +794,10 @@ fn draw_background_dots(root: [f32], dot_alpha: f32, grey: f32) {
 }
 
 fn render_begin() {
+    render_begin_at(0, 0)
+}
+
+fn render_begin_at(width: i32, height: i32) {
     let blend = ease(g_environment_blend)
     let current = g_environment
     let previous = g_environment_previous
@@ -809,7 +813,11 @@ fn render_begin() {
     if grass > 0.0 && os_platform() == OS_PLATFORM_IOS {
         scale = 1.0
     }
-    render_targets((g_frame_w * scale) as i32, (g_frame_h * scale) as i32)
+    if width > 0 && height > 0 {
+        render_targets(width, height)
+    } else {
+        render_targets((g_frame_w * scale) as i32, (g_frame_h * scale) as i32)
+    }
     step_pipeline_prewarm()
     let need_warehouse = current == 2 || previous == 2
     if need_warehouse {

@@ -1,0 +1,49 @@
+// Desktop capture and Scope are omitted from the portable renderer.
+use gpu
+use os
+use view
+
+let g_touch_count = 0
+
+fn portable_frame(v: ref view) {
+    if view_take_key_press(v, 256) >= 0 {
+        view_close(v)
+        return
+    }
+    for i in 0 to BENCH_VIEWS {
+        if view_take_key_press(v, 49 + i) >= 0 {
+            benchmark_camera(i)
+        }
+    }
+    g_frame_w = v.framebuffer_width as f32
+    g_frame_h = v.framebuffer_height as f32
+    g_elapsed = (os_time() - g_start_time) as f32
+    draw_demo_scene(1080)
+    g_frames = g_frames + 1
+    view_input_reset(v)
+}
+
+let g_start_time: f64 = 0.0
+
+fn vision_run() {
+    g_demo = true
+    g_windowed = true
+    let v = view_create("NS Vision    1-6: scenes    Esc: close", 1280, 720)
+    if !gpu_request_device(v) || !render_init() {
+        view_close(v)
+        return
+    }
+    g_font_main = font_load("oxanium")
+    demo_init()
+    benchmark_camera(3)
+    g_start_time = os_time()
+    v.on_frame({ frame in
+        portable_frame(frame)
+    })
+    v.on_terminate({ frame in
+        vision_free_buffers()
+        vision_free_textures()
+    })
+    view_set_frame_per_second(v, 120)
+    view_run(v)
+}

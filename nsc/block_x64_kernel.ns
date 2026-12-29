@@ -20,10 +20,10 @@ fn bx64_lane_bid(lane: i32) i32 {
 
 fn bx64_store_cg(bid: i32, count: i32, regs: i32, extra: i32, st: i32) void {
     let cb = bid * BIR_CG_STRIDE
-    shader_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_COUNT, count)
-    shader_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_REGS, regs)
-    shader_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_EXTRA, extra)
-    shader_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_STATUS, st)
+    kernel_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_COUNT, count)
+    kernel_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_REGS, regs)
+    kernel_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_EXTRA, extra)
+    kernel_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_STATUS, st)
 }
 
 fn bx64_slot_disp(r: i32) i32 {
@@ -50,11 +50,11 @@ fn bx64_put_u8(wb: i32, bp: i32, byte_val: u32) i32 {
     let sh = ((bp & 3) * 8) as u32
     let v = byte_val & 255u
     if sh == 0u {
-        shader_buffer_store_i32(BIR_BUF_OUT_CODE, wi, v as i32)
+        kernel_buffer_store_i32(BIR_BUF_OUT_CODE, wi, v as i32)
     } else {
         let prev = shader_buffer_i32(BIR_BUF_OUT_CODE, wi) as u32
         let mask = ~(255u << sh)
-        shader_buffer_store_i32(BIR_BUF_OUT_CODE, wi, ((prev & mask) | (v << sh)) as i32)
+        kernel_buffer_store_i32(BIR_BUF_OUT_CODE, wi, ((prev & mask) | (v << sh)) as i32)
     }
     return bp + 1
 }
@@ -438,7 +438,7 @@ fn cs_count_x86_64() void {
     let hb = bid * BIR_HDR_STRIDE
     let st = shader_buffer_i32(BIR_BUF_HDRS, hb + BH_STATUS)
     if st != BST_OK {
-        shader_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
+        kernel_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
         bx64_store_cg(bid, 0, 0, 0, st)
         return
     }
@@ -460,7 +460,7 @@ fn cs_count_x86_64() void {
         }
     }
     if param_count > 14 || p_ints > 6 || p_flts > 8 {
-        shader_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
+        kernel_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
         bx64_store_cg(bid, 0, 0, 0, BST_FALLBACK)
         return
     }
@@ -474,7 +474,7 @@ fn cs_count_x86_64() void {
         let b = shader_buffer_i32(BIR_BUF_INSTS, ip + 3)
         if op == BOP_CALL {
             if a < 0 || a >= block_count || b < 0 || b > 14 {
-                shader_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
+                kernel_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
                 bx64_store_cg(bid, 0, 0, 0, BST_FALLBACK)
                 return
             }
@@ -485,7 +485,7 @@ fn cs_count_x86_64() void {
                 if (csig & (1 << (1 + k))) != 0 { cf = cf + 1 } else { ci = ci + 1 }
             }
             if ci > 6 || cf > 8 {
-                shader_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
+                kernel_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
                 bx64_store_cg(bid, 0, 0, 0, BST_FALLBACK)
                 return
             }
@@ -499,7 +499,7 @@ fn cs_count_x86_64() void {
     if param_count > base_regs { base_regs = param_count }
     if base_regs < 1 { base_regs = 1 }
     let frame_bytes = ((base_regs * 8 + 15) / 16) * 16
-    shader_buffer_store_i32(BIR_BUF_SIZES, bid, (nbytes + 3) / 4)
+    kernel_buffer_store_i32(BIR_BUF_SIZES, bid, (nbytes + 3) / 4)
     bx64_store_cg(bid, nbytes, frame_bytes, param_count, BST_OK)
 }
 

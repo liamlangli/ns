@@ -2482,6 +2482,42 @@ static void dx12_sampler_destroy(u32 smp) { ns_unused(smp); }
 
 // ---- shaders & pipelines ----------------------------------------------------
 
+#ifdef NS_DX12_BAKED
+// Offline builds replace shader strings with keys in the compiler bundle.
+// Use the same resource masks and thread dimensions as runtime compilation.
+typedef struct dx12_baked_shader {
+    const char *key, *entry, *profile;
+    const u8 *code;
+    size_t size;
+    u32 usage, storage, mask, x, y, z;
+} dx12_baked_shader;
+#include "dx12_baked.generated.h"
+
+static const dx12_baked_shader *dx12_baked_lookup(const char *key) {
+    for (size_t i = 0; i < sizeof(dx12_baked) / sizeof(dx12_baked[0]); ++i) {
+        if (!strcmp(key, dx12_baked[i].key)) return &dx12_baked[i];
+    }
+    return NULL;
+}
+
+static u32 dx12_source_storage_slots(const char *src, u32 *out_mask) {
+    const dx12_baked_shader *s = dx12_baked_lookup(src);
+    if (out_mask) *out_mask = s ? s->mask : 0;
+    return s ? s->storage : 0;
+}
+
+static u32 dx12_source_usage(const char *src) {
+    const dx12_baked_shader *s = dx12_baked_lookup(src);
+    return s ? s->usage : 0;
+}
+
+static void dx12_parse_numthreads(const char *src, u32 *tx, u32 *ty, u32 *tz) {
+    const dx12_baked_shader *s = dx12_baked_lookup(src);
+    *tx = s ? s->x : 1;
+    *ty = s ? s->y : 1;
+    *tz = s ? s->z : 1;
+}
+#else
 static ns_bool dx12_source_uses(const char *src, const char *sym) {
     return src && strstr(src, sym) != NULL;
 }
@@ -2579,6 +2615,8 @@ static void dx12_parse_numthreads(const char *src, u32 *tx, u32 *ty, u32 *tz) {
         }
     }
 }
+
+#endif
 
 static const char *dx12_detect_foreign_shader_lang(const char *src) {
     if (!src) return NULL;
@@ -2704,6 +2742,9 @@ static ns_bool dx12_shader_cache_dir(char *out, size_t cap) {
 
 static ns_bool dx12_shader_cache_path(const char *src, const char *entry, const char *profile,
                                       char *out, size_t cap) {
+#ifdef NS_DX12_BAKED
+    return false;
+#endif
     char dir[MAX_PATH];
     if (!dx12_shader_cache_dir(dir, sizeof(dir))) return false;
     u32 ver = DX12_SHADER_CACHE_VERSION;
@@ -2826,6 +2867,15 @@ static ns_bool dx12_compile_hlsl_raw(const char *src, const char *entry, const c
     out->size = 0;
     if (err_buf && err_cap > 0) err_buf[0] = '\0';
     if (!src || !src[0] || !entry || !entry[0]) return false;
+#ifdef NS_DX12_BAKED
+    const dx12_baked_shader *s = dx12_baked_lookup(src);
+    if (!s || strcmp(s->entry, entry) || strcmp(s->profile, profile)) return false;
+    out->data = (u8 *)malloc(s->size);
+    if (!out->data) return false;
+    memcpy(out->data, s->code, s->size);
+    out->size = s->size;
+    return true;
+#else
     ID3DBlob *code = NULL;
     ID3DBlob *err = NULL;
     HRESULT hr = D3DCompile(src, strlen(src), name ? name : entry, NULL, NULL,
@@ -2850,6 +2900,7 @@ static ns_bool dx12_compile_hlsl_raw(const char *src, const char *entry, const c
     out->data = copy;
     out->size = sz;
     return true;
+#endif
 }
 
 static void dx12_report_compile_error(const char *src, const char *entry, const char *profile,

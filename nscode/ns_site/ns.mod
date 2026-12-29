@@ -1,0 +1,10 @@
+schema = "ns.mod/v2"
+name = "Nanoscript"
+version = "0.1.0"
+type = "app"
+target = "wasm"
+source = "src"
+entry = "main.ns"
+icon = "icon.png"
+shell = "index.html"
+assets = ["assets"]

@@ -1,0 +1,252 @@
+use view
+use simd
+
+lit PLAY = 1
+lit LANGUAGE = 2
+lit INSTALL = 3
+lit REPOSITORY = 4
+lit DOCS = 5
+lit EXPAND = 6
+lit REPORT = 7
+lit AGAIN = 8
+lit SCRUB = 9
+lit SAMPLE = 10
+lit MAC = 13
+lit WINDOWS = 14
+lit COPY = 15
+lit RETURN_HOME = 16
+lit PREVIEW = 17
+lit SOURCE_COPY = 18
+lit GITHUB = "https://github.com/liamlangli/ns"
+lit GUIDE = "https://github.com/liamlangli/ns/tree/main/doc"
+lit RESULTS = "https://github.com/liamlangli/ns/blob/main/nsc/README.md#iteration-4-gpu-vs-cpu-benchmark-apple-silicon-metal"
+lit SH = "curl -fsSL https://liamlangli.com/ns/install.sh | sh"
+lit PS = "irm https://liamlangli.com/ns/install.ps1 | iex"
+
+struct target {
+    id: i32,
+    x: f32, y: f32,
+    width: f32, height: f32
+}
+let targets = [target](24)
+let target_count = 0
+let focus = 0
+let hot = 0
+let hover = 0.0
+let full = false
+let can_expand = false
+let down_target = -1
+let read_progress = 0.0
+let windows = false
+let copy_state = 0
+let copy_left = 0.0
+let cursor = 0
+let mouse_x = -1.0
+let mouse_y = -1.0
+let sliding = false
+let scrub_start = 0.0
+let scrub_width = 1.0
+let resume = false
+
+fn tr(en: str, zh: str) str {
+    if chinese { return zh }
+    return en
+}
+
+fn language_tag() str { return tr("en", "zh-CN") }
+
+fn register(id: i32, x: f32, y: f32, width: f32, height: f32) {
+    targets[target_count] = target { id, x, y, width, height }
+    target_count += 1
+}
+
+fn hit(x: f32, y: f32) i32 {
+    for i in 0 to target_count {
+        let item = targets[i]
+        if x < item.x || x > item.x + item.width || y < item.y || y > item.y + item.height { continue }
+        return item.id
+    }
+    return 0
+}
+
+fn active(id: i32) bool { return hot == id || focus == id }
+
+fn focus_next(direction: i32) {
+    if target_count < 1 { return }
+    let index = -1
+    if direction < 0 { index = 0 }
+    for i in 0 to target_count {
+        if focus == targets[i].id { index = i }
+    }
+    focus = targets[(index + target_count + direction) % target_count].id
+}
+
+fn inspect_source(index: i32) {
+    read_scroll = 0.0
+    copy_state = 0
+    focus = 0
+    playing = false
+    elapsed = 0.0
+    selected = index
+    reading = true
+}
+
+fn seek(t: f32) {
+    arrival = ARRIVAL
+    reading = false
+    copy_state = 0
+    if t > 0.35 {
+        read_progress = 0.0
+        read_mix = 0.0
+    }
+    elapsed = clamp(t, 0.0, DURATION)
+    if elapsed == DURATION || elapsed == 0.0 { playing = false }
+    focus = 0
+}
+
+fn toggle_play() {
+    reading = false
+    copy_state = 0
+    if elapsed >= DURATION { elapsed = 0.0 }
+    playing = !playing
+    focus = 0
+}
+
+fn install_line() str {
+    if windows { return PS }
+    return SH
+}
+
+fn copied(ok: i32) {
+    copy_state = 1
+    if ok == 0 { copy_state = -1 }
+    copy_left = 2.6
+}
+
+fn fullscreen_changed(enabled: i32, expanded: i32) {
+    can_expand = enabled != 0
+    full = expanded != 0
+}
+
+// Run these at the browser gesture boundary so the user's activation is
+// still valid for fullscreen, navigation and clipboard access.
+fn press(x: f32, y: f32) {
+    down_target = hit(x, y)
+    read_touch = y
+    focus = 0
+    if down_target != SCRUB { return }
+    sliding = true
+    resume = playing
+    playing = false
+    seek(scene_time((x - scrub_start) / scrub_width * RUN_SECONDS))
+}
+
+fn cancel_press() {
+    down_target = -1
+    if !sliding { return }
+    sliding = false
+    playing = resume && elapsed < DURATION
+}
+
+fn release(x: f32, y: f32) str {
+    let id = down_target
+    reader_drag(y)
+    if sliding { seek(scene_time((x - scrub_start) / scrub_width * RUN_SECONDS)) }
+    cancel_press()
+    if id < 0 || id == SCRUB || x < 0.0 || hit(x, y) != id { return "" }
+    return activate(x, y)
+}
+
+fn activate(x: f32, y: f32) str {
+    let id = hit(x, y)
+    if x < 0.0 {
+        id = focus
+        if id == 0 { id = PLAY }
+    } else { focus = 0 }
+    if id == 0 && arrival < ARRIVAL {
+        arrival = ARRIVAL
+        return ""
+    }
+    if id == PLAY || id == PREVIEW { toggle_play() }
+    if id == 0 && elapsed >= 0.35 && elapsed < 30.35 { toggle_play() }
+    if id == INSTALL { seek(DURATION) }
+    if id == RETURN_HOME { seek(0.0) }
+    if id == AGAIN {
+        seek(0.0)
+        playing = true
+    }
+    if id == SCRUB && x < 0.0 { toggle_play() }
+    if id >= SAMPLE && id < SAMPLE + 3 {
+        inspect_source(id - SAMPLE)
+    }
+    if id == LANGUAGE { chinese = !chinese }
+    if id == MAC || id == WINDOWS {
+        windows = id == WINDOWS
+        copy_state = 0
+    }
+    if id == EXPAND && can_expand { view_set_fullscreen(screen, !full) }
+    if id == SOURCE_COPY { return source_text(selected) }
+    if id == COPY { return install_line() }
+    if id == REPOSITORY { return GITHUB }
+    if id == DOCS { return GUIDE }
+    if id == REPORT { return RESULTS }
+    return ""
+}
+
+fn pressed(key: i32) bool { return view_take_key_press(screen, key) >= 0 }
+
+fn keyboard() {
+    let tab = view_take_key_press(screen, 258)
+    if tab >= 0 {
+        if (tab & 1) == 0 { focus_next(1) } else { focus_next(-1) }
+    }
+    if pressed(256) || pressed(268) { seek(0.0) }
+    if pressed(269) { seek(DURATION) }
+    for i in 0 to 3 {
+        if pressed(49 + i) { inspect_source(i) }
+    }
+    let dir = 0
+    if pressed(262) { dir = 1 }
+    if pressed(263) { dir = -1 }
+    if dir == 0 { return }
+    if reading {
+        inspect_source((selected + dir + 3) % 3)
+    } else { seek(scene_time(play_seconds(elapsed) + (dir as f32) * 1.5)) }
+}
+
+fn input_step(dt: f32) {
+    let x = screen.mouse_x as f32
+    let y = screen.mouse_y as f32
+    if mouse_x != x || mouse_y != y {
+        focus = 0
+        mouse_x = x
+        mouse_y = y
+    }
+    keyboard()
+    if reading { reader_input(y) }
+    hot = hit(x, y)
+    if sliding { seek(scene_time((x - scrub_start) / scrub_width * RUN_SECONDS)) }
+    let next = VIEW_CURSOR_ARROW
+    if hot != 0 || sliding { next = VIEW_CURSOR_POINTER }
+    if next != cursor {
+        cursor = next
+        view_set_cursor(screen, cursor)
+    }
+    let tx = 0.0
+    let ty = 0.0
+    if !reduced && x > 0.0 && y > 0.0 {
+        tx = x / w * 2.0 - 1.0
+        ty = y / h * 2.0 - 1.0
+    }
+    pointer_x = lerp(pointer_x, tx, unit(dt * 5.0))
+    pointer_y = lerp(pointer_y, ty, unit(dt * 5.0))
+    let boost = 0.0
+    if active(PLAY) { boost = 1.0 }
+    hover = lerp(hover, boost, unit(dt * 16.0))
+    let speed = dt * 2.9
+    if reduced { speed = 1.0 }
+    if reading { read_progress = min(1.0, read_progress + speed) } else { read_progress = max(0.0, read_progress - speed) }
+    read_mix = ramp(0.0, 1.0, read_progress)
+    copy_left -= dt
+    if copy_left <= 0.0 { copy_state = 0 }
+}

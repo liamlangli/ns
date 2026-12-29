@@ -1049,7 +1049,7 @@ ns_return_value ns_eval_call_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
     i32 eval_arg0_body = eval_arg0->type == NS_AST_EXPR ? eval_arg0->expr.body : n->next;
     if (callee_n->type == NS_AST_MEMBER_EXPR && n->call_expr.arg_count == 1 &&
         ctx->nodes[eval_arg0_body].type == NS_AST_BLOCK_EXPR) {
-        ns_return_value ret_field = ns_eval_expr(vm, ctx, n->call_expr.callee);
+        ns_return_value ret_field = ns_eval_member_expr_with_create(vm, ctx, n->call_expr.callee, true);
         if (ns_return_is_error(ret_field)) return ret_field;
         ns_return_value ret_cb = ns_eval_expr(vm, ctx, n->next);
         if (ns_return_is_error(ret_cb)) return ret_cb;

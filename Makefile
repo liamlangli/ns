@@ -422,7 +422,9 @@ $(NS_BINDIR)/ns_cook: nscode/ns_cook/ns_cook | $(NS_DIRS)
 .PHONY: test
 # `make test` may run without `make all`. Depend on `std` so every native
 # module the .ns suites load (io, compress, os, gpu, ...) is built first.
-test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std $(NS_BINDIR)/ns_cook
+test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std $(NS_BINDIR)/ns_cook sample
+	$(SAMPLE_EVAL)
+	$(TARGET)$(NS_SUFFIX) lint sample/ns
 	$(NS_BINDIR)/ns_coff_test
 	$(NS_BINDIR)/ns_pe_link_test
 	$(NS_BINDIR)/ns_debug_test

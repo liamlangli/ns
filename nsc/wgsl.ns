@@ -104,7 +104,7 @@ fn wg_helper(tree: sh_tree, name: str) bool {
 }
 
 fn wg_call(tree: sh_tree, nd: node) str {
-    let name = wg_expr(tree, nd.a)
+    let name = sh_storage_name(wg_expr(tree, nd.a))
     if name == "unpack_f16x2" && (tree.resources[SH_ANA_USE] & SH_USE_HALF_LOAD) != 0 {
         return "ns_unpack_half(" + wg_args(tree, nd.b) + ")"
     }

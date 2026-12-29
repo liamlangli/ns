@@ -1,0 +1,15 @@
+// A single triangle used to execute the Halton sample over a row of pixels.
+use simd
+use shader
+
+struct clip_vertex {
+    position: float4
+}
+
+fn vs_strip() clip_vertex {
+    let id = shader_vertex_id()
+    let p = float4 { -1.0, -1.0, 0.0, 1.0 }
+    if id == 1 { p.x = 3.0 }
+    if id == 2 { p.y = 3.0 }
+    return clip_vertex { p }
+}

@@ -1,0 +1,142 @@
+use shader
+use simd
+
+lit WRAP_STEPS = 112
+lit CORE = 25.0
+lit COLUMN = TAU * ROLL_RADIUS / 32.0
+
+// Five strips form the perforated sheet, dark winding below it, two
+// spiralled cut ends and the hollow kraft tube. The seam lies underneath.
+struct ribbon {
+    position: float4,
+    coord: float2,
+    normal: float3,
+    eye: float3,
+    motion: float3,
+    info: float2
+}
+
+fn radial_tape(phi: f32) float3 {
+    return float3 { sine(phi), 0.0, cosine(phi) }
+}
+
+fn vs_roll() ribbon {
+    let id = shader_instance_id()
+    let o = 48 + 4 * id
+    let vertex = shader_vertex_id()
+    let uv = quad(vertex % 6)
+    let strip = vertex / 6
+    let band = strip / WRAP_STEPS
+    let phi = (((strip % WRAP_STEPS) as f32 + uv.x) / (WRAP_STEPS as f32) - 0.5) * TAU
+    let radial = radial_tape(phi + shader_root_f32(o + 1))
+    let n = radial
+    let y = ROLL_HALF * (2.0 * uv.y - 1.0)
+    let r = ROLL_RADIUS
+    if band == 1 { r -= 2.3 }
+    if band == 2 || band == 3 {
+        r = lerp(CORE, ROLL_RADIUS, uv.y)
+        let sign = 2.0 * (band as f32) - 5.0
+        y = sign * ROLL_HALF
+        n = float3 { 0.0, sign, 0.0 }
+    }
+    if band == 4 {
+        r = CORE
+        n = radial * -1.0
+    }
+    let run = ROLL_RUN + id / 2
+    let current = stock_guide(run, shader_root_f32(o))
+    let prior = stock_guide(run, shader_root_f32(o + 2))
+    let offset = float3 { 0.0, y, 0.0 }
+    let height = TAPE_FLOOR + ROLL_RADIUS
+    let p = float3 { current.point.x, current.point.y, height } +
+        yaw_vector(offset + radial * r, current.along)
+    let prev = float3 { prior.point.x, prior.point.y, height } +
+        yaw_vector(offset + radial_tape(phi + shader_root_f32(o + 3)) * r, prior.along)
+    n = yaw_vector(n, current.along)
+    let point = project(p, 4)
+    let motion = movement(point, project(prev, 16))
+    let coord = float2 { phi * ROLL_RADIUS, y }
+    if band == 2 || band == 3 { coord = float2 { r, phi } }
+    return ribbon { point, coord, n, eye_vector(p), motion, float2 { id as f32, band as f32 } }
+}
+
+// Four channels on either side of the smaller, continuous sprocket row.
+// Each target repeats its sixteen-byte sample twice per revolution.
+fn punched_edge(q: float2, id: i32) f32 {
+    let slot = floor(q.x / COLUMN + 0.5) as i32
+    let row = floor(q.y / 15.5 + 0.5) as i32
+    if abs(row) > 4 { return 12.0 }
+    let radius = 2.78
+    if row != 0 {
+        let bit = row + 4
+        if row > 0 { bit -= 1 }
+        let instruction = shader_buffer_i32(0, id * 16 + (slot & 15))
+        if ((instruction >> bit) & 1) == 0 { return 12.0 }
+        radius = 5.15
+    }
+    let cell = float2 { (slot as f32) * COLUMN, (row as f32) * 15.5 }
+    return length(q - cell) - radius
+}
+
+fn sticker(q: float2, id: i32, edge: f32) float3 {
+    let uv = ink_address(COUPONS + BILLS + id, q)
+    let glyph = shader_sample_texture_lod(uv, 0.0).x
+    let ink = mix(stage_ink(id as f32), grey(1.0), 0.28)
+    let outline = trace_line(edge + 2.1, 0.48)
+    let edge_light = ramp(-1.32, -0.25, edge) * ramp(10.0, -19.0, q.y)
+    let base = grey(0.088 + edge_light * 0.58 + outline * 0.14)
+    return mix(base, ink, glyph)
+}
+
+fn wrap_surface(q: float2, id: i32, paper_color: float3) float3 {
+    let half = float2 { 84.0, 19.05 }
+    let d = rectangle_distance(q, half, 3.1)
+    let gap = punched_edge(q, id)
+    if gap < -0.42 && d > 0.0 { shader_discard() }
+    let rim = ramp(1.54, 0.0, gap)
+    let cut = ramp(0.54, -0.44, gap)
+    let edge = ROLL_HALF - abs(q.y)
+    let stock = paper_color * (1.0 - 0.26 * rim - 0.67 * cut)
+    stock = stock + 0.095 * trace_line(gap - 1.36, 0.46)
+    stock = stock * (0.83 + 0.17 * ramp(0.0, 1.54, edge))
+    if d > 5.5 { return stock }
+    let cast = rectangle_distance(q - float2 { 0.7, 1.58 }, half, 3.1)
+    stock = stock * (1.0 - 0.42 * ramp(2.0, -0.6, cast))
+    return mix(stock, sticker(q, id, d), ramp(0.45, -0.41, d))
+}
+
+fn winding(q: float2, paper_color: float3) float3 {
+    let r = q.x
+    let spiral = r * 2.46 - q.y
+    let layer = cosine(spiral + 0.13 * sine(spiral * 0.229))
+    let ring = ramp(-0.31, -0.99, layer)
+    let cut = ramp(0.76, 0.98, layer)
+    let paper_edge = paper_color * (0.932 - 0.162 * ring + 0.102 * cut + 0.037 * sine(r * 0.647))
+    let hub = float3 { 0.57, 0.412, 0.242 } + 0.093 * layer
+    let lip = trace_line(r - CORE - 0.82, 0.51)
+    let color = mix(hub, paper_edge, ramp(CORE + 6.2, CORE + 7.55, r))
+    return color * (0.74 + 0.26 * ramp(CORE + 5.0, CORE + 11.0, r)) + lip * 0.24
+}
+
+fn fs_roll(g: ribbon) exposure {
+    let n = normalize(g.normal)
+    let v = normalize(g.eye)
+    let facing = dot(n, v)
+    if facing < 0.0 { shader_discard() }
+    let q = g.coord
+    let stock = float3 { 0.941, 0.892, 0.785 }
+    let band = g.info.y
+    let color = grey(0.066)
+    if band < 0.5 { color = wrap_surface(q, g.info.x as i32, stock) }
+    if band >= 1.5 && band < 3.5 { color = winding(q, stock) }
+    if band > 3.5 {
+        let depth = ROLL_HALF - abs(q.y)
+        color = float3 { 0.471, 0.301, 0.191 } * (0.14 + 0.86 * ramp(40.0, 0.0, depth))
+    }
+    let key = unit(dot(n, float3 { -0.408, 0.352, 0.842 }))
+    let falloff = 0.63 + 0.37 * ramp(-0.69, 0.31, n.z)
+    let light = falloff * (0.481 + 0.574 * key + 0.048 * ramp(0.54, 0.0, facing))
+    let fibre = pulp(q) * 0.61
+    color = (color + fibre) * light
+    return exposure { rgba(color, 1.0), rgba(g.motion, 1.0) }
+}

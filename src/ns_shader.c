@@ -781,7 +781,7 @@ static const ns_shader_builtin ns_shader_builtins[] = {
     {"shader_instance_id", "ns_instance_id", "ns_instance_id", "ns_instance_id", true},
     {"shader_root_f32", "ns_root_f32", "ns_root_f32", "ns_root_f32", true},
     {"shader_buffer_i32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
-    {"shader_buffer_store_i32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
+    {"kernel_buffer_store_i32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
     {"shader_buffer_atomic_add_i32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
     {"shader_buffer_f16", "ns_read_f16", "ns_read_f16", "ns_read_f16", true},
     {"shader_buffer_bf16", "ns_read_bf16", "ns_read_bf16", "ns_read_bf16", true},
@@ -793,7 +793,7 @@ static const ns_shader_builtin ns_shader_builtins[] = {
     {"fp4_bits", "fp4_bits", "fp4_bits", "fp4_bits", true},
     {"fp4_from_bits", "fp4_from_bits", "fp4_from_bits", "fp4_from_bits", true},
     {"shader_buffer_f32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
-    {"shader_buffer_store_f32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
+    {"kernel_buffer_store_f32", "ns_storage_buffer", "ns_storage_buffer", "ns_storage_buffer", true},
     {"shader_read_texture", "ns_read_texture", "ns_read_texture", "ns_read_texture", false},
     {"shader_read_texture_width", "ns_read_texture", "ns_read_texture", "ns_read_texture", true},
     {"shader_read_texture_height", "ns_read_texture", "ns_read_texture", "ns_read_texture", true},
@@ -801,7 +801,16 @@ static const ns_shader_builtin ns_shader_builtins[] = {
     {"shader_write_texture_secondary", "ns_secondary_write_texture", "ns_secondary_write_texture", "ns_secondary_write_texture", false},
 };
 
+// Normalize earlier storage-write spellings at intrinsic lookup, leaving
+// the original identifier in the AST for resolution and diagnostics.
+static ns_str ns_shader_intrinsic_name(ns_str name) {
+    if (ns_str_equals_STR(name, "shader_buffer_store_i32")) return ns_str_cstr("kernel_buffer_store_i32");
+    if (ns_str_equals_STR(name, "shader_buffer_store_f32")) return ns_str_cstr("kernel_buffer_store_f32");
+    return name;
+}
+
 static const ns_shader_builtin *ns_shader_find_builtin(ns_str name) {
+    name = ns_shader_intrinsic_name(name);
     for (szt i = 0; i < sizeof(ns_shader_builtins) / sizeof(ns_shader_builtins[0]); ++i) {
         if (ns_str_equals(name, ns_str_cstr(ns_shader_builtins[i].name))) return &ns_shader_builtins[i];
     }
@@ -1114,7 +1123,8 @@ static ns_type ns_shader_infer(ns_shader_emit *e, i32 i) {
             if (ns_str_equals_STR(name, "f32_from_bits")) return ns_type_f32;
             if (ns_str_equals_STR(name, "fp4_bits")) return ns_type_u8;
             if (ns_str_equals_STR(name, "fp4_from_bits")) return ns_type_fp4;
-            if (ns_str_starts_with(name, ns_str_cstr("shader_")) || ns_str_equals_STR(name, "unpack_f16x2")) {
+            if (ns_str_starts_with(name, ns_str_cstr("shader_")) || ns_str_starts_with(name, ns_str_cstr("kernel_buffer_store_")) ||
+                ns_str_equals_STR(name, "unpack_f16x2")) {
                 ns_symbol *decl = ns_shader_find_global(e->vm, name);
                 if (decl && decl->type == NS_SYMBOL_FN) return decl->fn.ret;
             }
@@ -1455,26 +1465,18 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
                 ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_write_texture_secondary"))) {
                 e->uses_write_texture_secondary = true;
             }
-            if (callee->type == NS_AST_PRIMARY_EXPR &&
-                (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_i32")) ||
-                 ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_store_i32")) ||
-                 ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_atomic_add_i32")) ||
-                 ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_f32")) ||
-                 ns_shader_packed_use(callee->primary_expr.token.val) ||
-                 ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_store_f32")))) {
+            ns_str storage = callee->type == NS_AST_PRIMARY_EXPR ? ns_shader_intrinsic_name(callee->primary_expr.token.val) : ns_str_null;
+            ns_bool atomic = ns_str_equals_STR(storage, "shader_buffer_atomic_add_i32");
+            ns_bool writes = atomic || ns_str_equals_STR(storage, "kernel_buffer_store_i32") ||
+                            ns_str_equals_STR(storage, "kernel_buffer_store_f32");
+            if (writes || ns_str_equals_STR(storage, "shader_buffer_i32") ||
+                ns_str_equals_STR(storage, "shader_buffer_f32") || ns_shader_packed_use(storage)) {
                 i32 buffer_index = 0;
                 ns_shader_try(ns_shader_storage_buffer_index(e, n->next, &buffer_index, ns_shader_loc(e, n)));
                 ns_shader_add_storage_buffer(&e->storage_buffers, buffer_index);
-                // Writability is a property of the buffer across the whole program,
-                // so it is recorded outside the per-fn set the caller inherits.
-                if (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_store_i32")) ||
-                    ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_atomic_add_i32")) ||
-                    ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_store_f32"))) {
-                    ns_shader_add_storage_buffer(&e->storage_writes, buffer_index);
-                }
-                if (ns_str_equals(callee->primary_expr.token.val, ns_str_cstr("shader_buffer_atomic_add_i32"))) {
-                    ns_shader_add_storage_buffer(&e->storage_atomics, buffer_index);
-                }
+                // Writability is a property of the whole program, including helpers.
+                if (writes) ns_shader_add_storage_buffer(&e->storage_writes, buffer_index);
+                if (atomic) ns_shader_add_storage_buffer(&e->storage_atomics, buffer_index);
             }
             if (callee->type == NS_AST_PRIMARY_EXPR &&
                 (ns_str_starts_with(callee->primary_expr.token.val, ns_str_cstr("shader_transform_")) ||
@@ -2333,7 +2335,7 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
         if (callee->type != NS_AST_PRIMARY_EXPR) {
             return ns_return_error(void, loc, NS_ERR_EVAL, "shader: only direct fn calls are supported in shader fns.");
         }
-        ns_str name = callee->primary_expr.token.val;
+        ns_str name = ns_shader_intrinsic_name(callee->primary_expr.token.val);
         u32 callee_mask = 0;
         i32 *callee_storage_buffers = ns_null;
         const ns_shader_builtin *b = ns_shader_find_builtin(name);
@@ -2389,9 +2391,9 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
             ns_bool instance_id = ns_str_equals(name, ns_str_cstr("shader_instance_id"));
             ns_bool root_f32 = ns_str_equals(name, ns_str_cstr("shader_root_f32"));
             ns_bool buffer_f32 = ns_str_equals(name, ns_str_cstr("shader_buffer_f32"));
-            ns_bool buffer_store_f32 = ns_str_equals(name, ns_str_cstr("shader_buffer_store_f32"));
+            ns_bool buffer_store_f32 = ns_str_equals(name, ns_str_cstr("kernel_buffer_store_f32"));
             ns_bool buffer_i32 = ns_str_equals(name, ns_str_cstr("shader_buffer_i32"));
-            ns_bool buffer_store_i32 = ns_str_equals(name, ns_str_cstr("shader_buffer_store_i32"));
+            ns_bool buffer_store_i32 = ns_str_equals(name, ns_str_cstr("kernel_buffer_store_i32"));
             ns_bool buffer_atomic_add_i32 = ns_str_equals(name, ns_str_cstr("shader_buffer_atomic_add_i32"));
             ns_bool read_texture = ns_str_equals(name, ns_str_cstr("shader_read_texture"));
             ns_bool read_texture_width = ns_str_equals(name, ns_str_cstr("shader_read_texture_width"));
@@ -2581,7 +2583,7 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
                 return ns_return_ok_void;
             }
             if (buffer_store_i32 || buffer_store_f32) {
-                if (n->call_expr.arg_count != 3) return ns_return_error(void, loc, NS_ERR_EVAL, "shader: shader_buffer_store_i32 expects a buffer index, element index and value.");
+                if (n->call_expr.arg_count != 3) return ns_return_error(void, loc, NS_ERR_EVAL, "shader: kernel_buffer_store_i32 expects a buffer index, element index and value.");
                 i32 buffer_arg = n->next;
                 i32 index = e->ctx->nodes[buffer_arg].next;
                 i32 value = e->ctx->nodes[index].next;
@@ -5349,20 +5351,38 @@ static ns_return_bool ns_shader_host_vm_call(ns_vm *vm, ns_str name, ns_call *ca
         call->ret = (ns_value){.t = ns_type_f32, .f32 = value};
         return ns_return_ok(bool, true);
     }
-    if (ns_str_equals(name, ns_str_cstr("shader_buffer_f32")) ||
-        ns_str_equals(name, ns_str_cstr("shader_buffer_store_f32"))) {
+    ns_bool store_i32 = ns_str_equals_STR(name, "kernel_buffer_store_i32");
+    ns_bool store_f32 = ns_str_equals_STR(name, "kernel_buffer_store_f32");
+    ns_bool read_i32 = ns_str_equals_STR(name, "shader_buffer_i32");
+    if (store_i32 || store_f32 || read_i32 || ns_str_equals_STR(name, "shader_buffer_f32")) {
         i32 slot = ns_eval_number_i32(vm, vm->symbol_stack[call->arg_offset].val);
         i32 index = ns_eval_number_i32(vm, vm->symbol_stack[call->arg_offset + 1].val);
-        ns_bool valid = slot >= 0 && slot < 32 && _host.buffers[slot] && index >= 0 && (szt)index < _host.buffer_lengths[slot];
-        if (ns_str_equals(name, ns_str_cstr("shader_buffer_store_f32"))) {
-            if (valid) _host.buffers[slot][index] = ns_eval_number_f32(vm, vm->symbol_stack[call->arg_offset + 2].val);
-            call->ret = ns_nil;
-        } else {
-            f32 value = valid ? _host.buffers[slot][index] : 0.0f;
-            if (slot >= 0 && slot < 32 && _host.packed[slot] && index >= 0 &&
-                (szt)index < _host.buffer_lengths[slot]) {
-                memcpy(&value, &_host.packed[slot][index], sizeof(value));
+        // Storage is addressed in 32-bit words regardless of the host view.
+        // Copy bytes so integer and float accesses preserve the same bits.
+        void *cell = ns_null;
+        if (slot >= 0 && slot < 32 && index >= 0 && (szt)index < _host.buffer_lengths[slot]) {
+            if (_host.packed[slot]) cell = &_host.packed[slot][index];
+            else if (_host.buffers[slot]) cell = &_host.buffers[slot][index];
+        }
+        if (store_i32 || store_f32) {
+            if (cell) {
+                ns_value word = vm->symbol_stack[call->arg_offset + 2].val;
+                if (store_i32) {
+                    i32 value = ns_eval_number_i32(vm, word);
+                    memcpy(cell, &value, sizeof(value));
+                } else {
+                    f32 value = ns_eval_number_f32(vm, word);
+                    memcpy(cell, &value, sizeof(value));
+                }
             }
+            call->ret = ns_nil;
+        } else if (read_i32) {
+            i32 value = 0;
+            if (cell) memcpy(&value, cell, sizeof(value));
+            call->ret = (ns_value){.t = ns_type_i32, .i32 = value};
+        } else {
+            f32 value = 0.0f;
+            if (cell) memcpy(&value, cell, sizeof(value));
             call->ret = (ns_value){.t = ns_type_f32, .f32 = value};
         }
         return ns_return_ok(bool, true);
@@ -5445,14 +5465,6 @@ static ns_return_bool ns_shader_host_vm_call(ns_vm *vm, ns_str name, ns_call *ca
         i32 index = ns_eval_number_i32(vm, vm->symbol_stack[call->arg_offset].val);
         f32 word = index >= 0 && index < NS_SHADER_ROOT_WORDS ? _host.root[index] : 0.0f;
         call->ret = (ns_value){.t = ns_type_f32, .f32 = word};
-        return ns_return_ok(bool, true);
-    }
-    if (ns_str_equals(name, ns_str_cstr("shader_buffer_i32"))) {
-        call->ret = (ns_value){.t = ns_type_i32, .i32 = 0};
-        return ns_return_ok(bool, true);
-    }
-    if (ns_str_equals(name, ns_str_cstr("shader_buffer_store_i32"))) {
-        call->ret = ns_nil;
         return ns_return_ok(bool, true);
     }
     if (ns_str_equals(name, ns_str_cstr("shader_buffer_atomic_add_i32"))) {
@@ -5540,7 +5552,7 @@ ns_return_bool ns_shader_vertex_layout(ns_vm *vm, i32 fn_index, i32 *stride, i32
 
 ns_return_bool ns_shader_vm_call(ns_vm *vm, ns_ast_ctx *ctx) {
     ns_call *call = ns_array_last(vm->call_stack);
-    ns_str name = call->callee->name;
+    ns_str name = ns_shader_intrinsic_name(call->callee->name);
 
     if (ns_str_equals_STR(name, "shader_host_workgroup")) {
         ns_value f = vm->symbol_stack[call->arg_offset].val;
@@ -5572,8 +5584,8 @@ ns_return_bool ns_shader_vm_call(ns_vm *vm, ns_ast_ctx *ctx) {
         ns_str_equals(name, ns_str_cstr("shader_root_f32")) || ns_str_equals(name, ns_str_cstr("shader_read_texture")) ||
         ns_str_equals(name, ns_str_cstr("shader_read_texture_width")) || ns_str_equals(name, ns_str_cstr("shader_read_texture_height")) ||
         ns_str_equals(name, ns_str_cstr("shader_write_texture")) || ns_str_equals(name, ns_str_cstr("shader_write_texture_secondary")) || ns_str_equals(name, ns_str_cstr("shader_buffer_i32")) ||
-        ns_str_equals(name, ns_str_cstr("shader_buffer_store_i32")) || ns_str_equals(name, ns_str_cstr("shader_buffer_atomic_add_i32")) ||
-        ns_str_equals(name, ns_str_cstr("shader_buffer_f32")) || ns_str_equals(name, ns_str_cstr("shader_buffer_store_f32"))) {
+        ns_str_equals(name, ns_str_cstr("kernel_buffer_store_i32")) || ns_str_equals(name, ns_str_cstr("shader_buffer_atomic_add_i32")) ||
+        ns_str_equals(name, ns_str_cstr("shader_buffer_f32")) || ns_str_equals(name, ns_str_cstr("kernel_buffer_store_f32"))) {
         return ns_shader_host_vm_call(vm, name, call);
     }
 

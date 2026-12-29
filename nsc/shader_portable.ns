@@ -231,7 +231,7 @@ fn sp_expr(s: ref sp_scope, id: i32) sp_value {
     }
     if k == NK_BINARY || k == NK_ASSIGN { return sp_binary(s, nd, word) }
     if k == NK_MEMBER { return sp_member(s, sp_expr(s, nd.a), word) }
-    if k == NK_CALL { return sp_call(s, nd, sp_word(s, s.tree.nodes[nd.a].tok)) }
+    if k == NK_CALL { return sp_call(s, nd, sh_storage_name(sp_word(s, s.tree.nodes[nd.a].tok))) }
     if k == NK_DESIG { return sp_call(s, nd, word) }
     if k == NK_FIELD_INIT && nd.a < 0 { return sp_expr(s, nd.b) }
     if k == NK_CAST {

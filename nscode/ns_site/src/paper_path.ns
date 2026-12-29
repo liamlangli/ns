@@ -1,0 +1,90 @@
+use simd
+
+lit STUB_X = 112.0
+lit STUB_Y = 47.0
+lit INVOICE_X = 118.0
+lit INVOICE_Y = 187.0
+lit LAYER = 1.16
+
+struct sheet_pose {
+    pos: float3, turn: f32, curl: f32, scale: f32
+}
+
+// Deterministic landing sites in print order. The small areas of overlap
+// leave several complete stubs and their corresponding lexemes legible.
+let landings = [
+    float3 { 497.0, -129.0, 0.72 }, float3 { 798.0, 142.0, -0.67 },
+    float3 { 547.0, 32.0, -0.59 }, float3 { 719.0, -43.0, 0.35 },
+    float3 { 391.0, 124.0, 0.41 }, float3 { 905.0, -114.0, -0.58 },
+    float3 { 710.0, -188.0, 0.08 }, float3 { 590.0, 129.0, -0.78 },
+    float3 { 822.0, 145.0, -0.245 }, float3 { 342.0, -149.0, -0.934 },
+    float3 { 531.0, 87.0, 0.47 }, float3 { 529.0, -182.0, -0.158 },
+    float3 { 922.0, -91.0, 0.18 }, float3 { 925.0, 54.0, -0.16 },
+    float3 { 363.0, 25.0, 0.24 }, float3 { 665.0, 151.0, 0.135 },
+    float3 { 778.0, -147.0, 0.424 }, float3 { 552.0, -60.0, -0.168 },
+    float3 { 730.0, 20.0, -0.09 }, float3 { 427.0, 129.0, -0.318 }
+]
+
+// A sheet keeps its shape while the instantaneous tangent turns beneath
+// it. The stock only fans out after clearing the throat of the typewriter.
+fn ticket_pose(i: i32, time: f32, portrait: bool) sheet_pose {
+    let path = transport_lane(TICKET_RUN)
+    let dest = landings[i]
+    let scale = 0.945
+    if portrait {
+        scale = 0.736
+        dest.x = 637.0 + (dest.x - 646.0) * 0.621
+        dest.y *= 1.07
+        // Leave the three function names uncovered in the smaller pile.
+        if i == 9 { dest = float3 { 446.0, -126.0, -0.858 } }
+        if i == 11 { dest = float3 { 607.0, -172.0, -0.163 } }
+        if i == 12 { dest = float3 { 807.0, -155.0, 0.157 } }
+        if i == 16 { dest = float3 { 768.0, -59.0, 0.516 } }
+    }
+    let x = dest.x + ticket_drive(time)
+    let g = guide_at(path, x)
+    let gap = min(x - path.start, path.end - x)
+    let spread = ramp(106.0, 218.0, gap)
+    let width = run_width(TICKET_RUN, path, x)
+    let angle = dest.z * (0.19 + 0.81 * spread)
+    let across_extent = scale * (STUB_X * abs(sine(angle)) + STUB_Y * cosine(angle))
+    let room = max(0.0, width - RAIL - 19.0 - across_extent)
+    let side = dest.y * (0.238 + 0.655 * spread)
+    let p = across(g, clamp(side, -room, room))
+    let z = path.level + 1.4 + LAYER * (i as f32)
+    let curl = 0.34 + 0.32 * abs(dest.z) + 0.85 * spread * (1.0 - spread)
+    return sheet_pose { float3 { p.x, p.y, z }, angle + direction(g), curl, scale }
+}
+
+// The receipts share a feed speed. Smaller stock on phones forms a
+// second row before the two back sheets move towards one another.
+fn bill_pose(i: i32, time: f32, portrait: bool) sheet_pose {
+    let t = time
+    if t >= 19.42 { t = 9.91 }
+    let path = transport_lane(RECEIPT_RUN)
+    let col = (i - 1) as f32
+    let scale = 0.921
+    let pitch = 294.0
+    let y = 0.0
+    if portrait {
+        if i == 1 { col = 1.0 }
+        if i == 2 { col = 0.0 }
+        scale = 0.543
+        let pack = glide(9.02, BILLS_STILL, t) * glide(10.81, BILLS_FEED, t)
+        pitch -= 209.0 * glide(0.54, 1.0, pack)
+        y = (111.0 - 222.0 * col * col) * glide(0.0, 0.56, pack)
+    }
+    let x = 1965.0 + col * pitch + receipt_drive(t)
+    let g = guide_at(path, x)
+    let gap = min(x - path.start, path.end - x)
+    let open = ramp(100.0, 178.0, gap)
+    let p = across(g, y * ramp(102.0, 242.0, gap))
+    let turn = direction(g) + 0.017 * open * col
+    let curl = scale * (1.8 + 6.0 * open)
+    return sheet_pose { float3 { p.x, p.y, path.level + 1.4 }, turn, curl, scale }
+}
+
+fn sheet_pose_at(i: i32, t: f32, portrait: bool) sheet_pose {
+    if i < COUPONS { return ticket_pose(i, t, portrait) }
+    return bill_pose(i - COUPONS, t, portrait)
+}

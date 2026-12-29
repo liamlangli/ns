@@ -1,0 +1,70 @@
+use simd
+use shader
+
+// Six faces per instance. Chassis parts and conveyor elements share a lighting model and depth buffer.
+struct solid {
+    position: float4,
+    point: float2,
+    half_ext: float2,
+    normal: float3,
+    tint: float3,
+    motion: float3,
+    material: f32
+}
+struct facet {
+    point: float3,
+    normal: float3,
+    uv: float2,
+    ext: float2
+}
+
+fn box_face(vertex_id: i32, dimensions: float3) facet {
+    let face = vertex_id / 6
+    let corner = quad(vertex_id % 6) * 2.0 - 1.0
+    let half = dimensions * 0.5
+    let sign = 1.0
+    if (face % 2) == 1 { sign = -1.0 }
+    if face < 2 {
+        let p = float2 { half.x, half.y }
+        let uv = p * corner
+        return facet { float3 { uv.x, uv.y, sign * half.z }, float3 { 0.0, 0.0, sign }, uv, p }
+    }
+    if face < 4 {
+        let p = float2 { half.x, half.z }
+        let uv = p * corner
+        return facet { float3 { uv.x, sign * half.y, -uv.y }, float3 { 0.0, sign, 0.0 }, uv, p }
+    }
+    let p = float2 { half.y, half.z }
+    let uv = p * corner
+    return facet { float3 { sign * half.x, uv.x, -uv.y }, float3 { sign, 0.0, 0.0 }, uv, p }
+}
+
+fn metal(pixel: solid, aa: f32) float3 {
+    let p = pixel.point
+    let n = pixel.normal
+    let material = pixel.material
+    let edge = pixel.half_ext - float2 { abs(p.x), abs(p.y) }
+    let dist = min(edge.x, edge.y)
+    let size_px = min(pixel.half_ext.x, pixel.half_ext.y)
+    let bevel = max(0.6, min(3.2, 0.125 * size_px))
+    let rim = ramp(bevel + aa * 0.45, -aa * 0.28, dist)
+    let reflection = 0.0
+    if edge.x < edge.y { reflection = ramp(0.5, -0.6, p.x) } else { reflection = ramp(0.5, -0.6, p.y) }
+    let lambert = unit(dot(n, float3 { -0.47, -0.25, 0.84 }))
+    let fill = grey(0.9)
+    let key = grey(0.94)
+    let light = 0.38 + 0.75 * lambert
+    let albedo = pixel.tint
+    let col = albedo * light + fill * (0.07 * abs(n.x))
+    let sweep = ramp(0.94, 0.23, abs(p.x / (pixel.half_ext.x + 1.0) + 0.4))
+    let sheen = 0.065 + 0.07 * sweep
+    if material == 1.0 || material == 2.0 {
+        let band = fraction(p.x * 0.002 + p.y * 0.003 + 0.45)
+        let gloss = ramp(0.38, 0.14, abs(band - 0.26))
+        col = col * (0.77 + sweep * 0.24 + gloss * 0.41)
+        sheen += 0.17
+    }
+    if material == 3.0 { col = albedo * (0.96 + 0.28 * lambert) }
+    let rim_highlight = key * (sheen * (0.31 + reflection * 1.69))
+    return col * (1.0 - 0.30 * rim) + rim_highlight * rim
+}

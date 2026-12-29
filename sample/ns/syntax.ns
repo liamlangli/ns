@@ -1,0 +1,102 @@
+use std
+
+// Functions, recursion and early returns.
+fn add(a: f64, b: f64) f64 {
+    return a + b
+}
+
+fn fibonacci(n: i32) i32 {
+    if n < 2 { return n }
+    return fibonacci(n - 1) + fibonacci(n - 2)
+}
+
+// A point supports addition and string interpolation.
+struct point { x: f32, y: f32 }
+
+fn ops(+)(a: point, b: point) point {
+    return point(a.x + b.x, a.y + b.y)
+}
+
+fn to_str(p: point) str {
+    return `{p.x}, {p.y}`
+}
+
+// Store permission flags in a byte and restore the enum with a cast.
+enum permission: u8 {
+    none = 0,
+    read = 1,
+    write = 2,
+    read_write = read | write,
+}
+
+fn show_permissions() {
+    let raw: u8 = permission.read_write
+    let restored = raw as permission
+    assert restored == permission.read_write
+    assert (raw & permission.read) != 0
+    print(`permission bits = {raw}\n`)
+}
+
+// A union can hold a number or a point. Read a member with `as`.
+type value = i32 | f64 | point
+struct box { item: value }
+
+fn wrap(item: value) box {
+    return box { item }
+}
+
+fn show_values() {
+    let whole = wrap(42)
+    let fraction = wrap(1.25)
+    assert (whole.item as i32) == 42
+    assert (fraction.item as f64) == 1.25
+
+    let a = point(1.0, 2.0)
+    let b = point(3.0, 4.0)
+    let sum = wrap(a + b)
+    let p = sum.item as point
+    print(`point sum = {p}\n`)
+}
+
+// A dictionary stores values by key. A set keeps each name once.
+type age_map = [str: i32]
+
+fn show_containers() {
+    lit capacity = 8
+    let ages: age_map = [str: i32](capacity)
+    ages["amy"] = 32
+    let seen = set[str](capacity)
+    assert insert(seen, "amy")
+    assert !insert(seen, "amy")
+    assert has(seen, "amy")
+    let age = ages["amy"]
+    print(`amy is {age}\n`)
+}
+
+// Pass a block by name or as the trailing argument of a call.
+type unary_op = (i32) -> i32
+
+fn apply(n: i32, op: unary_op) i32 {
+    return op(n)
+}
+
+fn show_blocks() {
+    let offset = 8
+    let twice: unary_op = { value in
+        return value * 2
+    }
+    let doubled = apply(21, twice)
+    let shifted = apply(8) { value in
+        return value + offset
+    }
+    print(`shifted = {shifted}, doubled = {doubled}\n`)
+}
+
+fn main() {
+    print(`sum = {add(1.0, 2.0)}\n`)
+    print(`fib(10) = {fibonacci(10)}\n`)
+    show_permissions()
+    show_values()
+    show_containers()
+    show_blocks()
+}

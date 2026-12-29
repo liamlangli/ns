@@ -1,0 +1,16 @@
+use std
+use shader
+
+fn gelu_value(x: f32) f32 {
+    let k = x + 0.044715 * x * x * x
+    let e = exp(-1.595769 * k) as f32
+    return x / (1.0 + e)
+}
+
+fn gelu() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let i = y * 512 + x
+    let v = shader_buffer_f32(0, i)
+    kernel_buffer_store_f32(1, i, gelu_value(v))
+}

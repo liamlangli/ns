@@ -1,34 +1,25 @@
-// A TCP echo server written entirely in ns on top of the standard library
-// `net` module. It listens on a port, then loops accepting one client at a
-// time, reading a chunk and writing it straight back.
-//
-//   bin/ns run sample/ns/tcp_echo.ns
-//   printf 'hello\n' | nc 127.0.0.1 7000
-//
-// Bytes received by net_recv are staged in a shared buffer; net_send_buf
-// forwards them back without copying them out through the FFI, so the payload
-// echoes verbatim (binary included).
+// Try printf 'hello\n' | nc 127.0.0.1 17000 in another terminal.
+// Accept up to 16 local connections and echo one chunk per client.
 use std
 use net
 
 fn main() {
-    let port = 7000
-    let server = net_tcp_listen(port)
+    lit port = 17000
+    let server = net_tcp_listen_local(port)
     if server < 0 {
         print(`failed to bind port {port}\n`)
+        return
     }
-    if server >= 0 {
-        print(`tcp echo server on 127.0.0.1:{port}\n`)
-        for i in 0 to 16 {
-            let client = net_tcp_accept(server)
-            if client >= 0 {
-                let n = net_recv(client)
-                if n > 0 {
-                    let w = net_send_buf(client, n)
-                }
-                let d = net_close(client)
-            }
+
+    print(`tcp echo server on 127.0.0.1:{port}\n`)
+    for i in 0 to 16 {
+        let client = net_tcp_accept(server)
+        if client >= 0 {
+            // net_send_buf reuses the bytes staged by net_recv.
+            let n = net_recv(client)
+            if n > 0 { net_send_buf(client, n) }
+            net_close(client)
         }
-        let d = net_close(server)
     }
+    net_close(server)
 }

@@ -1,0 +1,81 @@
+use simd
+use shader
+
+// The prologue runs once on arrival. The film clock stays at zero until
+// compile is pressed. No per-frame source strings or glyph uploads.
+lit TYPE_SECONDS = 5.25
+lit ARRIVAL = 5.78
+lit CURSOR_LIMIT = 512
+let arrival = 0.0
+let cursor_path = [float2](CURSOR_LIMIT * 3)
+let cursor_count = [i32](3)
+
+fn type_start(i: i32, sheet: source_layout, text: i32, bytes: i32) i32 {
+    let start = 0
+    let lines = 0
+    loop start < bytes && lines < sheet.first {
+        if paper[text + start] == 10 { lines += 1 }
+        start += 1
+    }
+    let length = bytes - start
+    if length > 0 && paper[text + bytes - 1] == 10 { length -= 1 }
+    cursor_count[i] = min(CURSOR_LIMIT - 1, length)
+    let x = sheet.left
+    let y = sheet.top
+    for j in 0 to cursor_count[i] + 1 {
+        cursor_path[CURSOR_LIMIT * i + j] = float2 { x, y }
+        if j == cursor_count[i] { break }
+        if paper[text + start + j] == 10 {
+            x = sheet.left
+            y += LEADING * sheet.em
+        } else { x += 0.6 * sheet.em }
+    }
+    return start
+}
+
+fn intro_camera(full_view: shot, time: f32) shot {
+    let sheet = layouts[0]
+    let em = sheet.em
+    let aspect = w / h
+    let near_width = em * clamp(aspect * 6.4, 8.64, 12.6)
+    let drift = glide(-0.14, 1.72, time)
+    let aim_x = sheet.left + (0.32 + 0.295 * drift) * near_width
+    let near = shot { aim_x, sheet.top + 0.16 * em, 32.0, near_width, -0.048, 0.535, 0.0 }
+    let name = shot { sheet.left + 7.81 * em, sheet.top + 2.31 * em, 32.0, 21.6 * em, -0.138, 0.597, 0.0 }
+    let s = between(near, name, glide(0.21, 2.66, time))
+    let u = glide(1.09, 5.72, time)
+    return between(s, full_view, u)
+}
+
+fn typing_uniforms() {
+    let u = unit(arrival / TYPE_SECONDS)
+    let progress = u * (0.38 + 0.62 * u)
+    lens[36] = progress
+    if arrival >= ARRIVAL { return }
+    for i in 0 to 3 {
+        let step = min(cursor_count[i], (progress * (cursor_count[i] as f32)) as i32)
+        let p = cursor_path[i * CURSOR_LIMIT + step]
+        let o = 48 + 4 * i
+        lens[o] = p.x + 0.044 * layouts[i].em
+        lens[o + 1] = p.y
+        lens[o + 2] = layouts[i].em
+        let blink = 0.89 + 0.11 * cosine(15.0 * arrival + (i as f32))
+        lens[o + 3] = blink * ramp(5.69, 5.34, arrival)
+    }
+}
+
+fn vs_cursor() character {
+    let index = 48 + shader_instance_id() * 4
+    let em = shader_root_f32(index + 2)
+    let x = shader_root_f32(index)
+    let y = shader_root_f32(index + 1)
+    let q = quad(shader_vertex_id()) - 0.5
+    let pos = float3 { x + em * q.x * 0.073, y + em * (q.y * 0.95 - 0.028), 32.0 }
+    let current = project(pos, 4)
+    let ink = float4 { 1.0, 0.612, 0.407, shader_root_f32(index + 3) }
+    return character { current, q, ink, movement(current, project(pos, 16)), 0.0 }
+}
+
+fn fs_cursor(g: character) exposure {
+    return exposure { g.color, rgba(g.velocity, g.color.w) }
+}

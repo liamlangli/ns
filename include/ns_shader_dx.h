@@ -204,7 +204,7 @@ static ns_dx_value ns_dx_buffer(ns_dx_ctx *c, ns_ast_t *call, ns_str name, i32 d
     if (ns_return_is_error(ns_shader_storage_buffer_index(e, call->next, &slot, ns_shader_loc(e, call)))) return ns_dx_skip(c);
     i32 index = e->ctx->nodes[call->next].next;
     ns_dx_value address = ns_dx_expr(c, index, -1);
-    ns_type t = ns_str_equals_STR(name, "shader_buffer_f32") || ns_str_equals_STR(name, "shader_buffer_store_f32")
+    ns_type t = ns_str_equals_STR(name, "shader_buffer_f32") || ns_str_equals_STR(name, "kernel_buffer_store_f32")
                     ? ns_type_f32 : ns_type_i32;
     char op[96];
     if (ns_str_equals_STR(name, "shader_buffer_i32") || ns_str_equals_STR(name, "shader_buffer_f32")) {
@@ -213,7 +213,7 @@ static ns_dx_value ns_dx_buffer(ns_dx_ctx *c, ns_ast_t *call, ns_str name, i32 d
         ns_dx_emit(c, op, out.reg, 0, address);
         return out;
     }
-    if (!ns_str_equals_STR(name, "shader_buffer_store_i32") && !ns_str_equals_STR(name, "shader_buffer_store_f32"))
+    if (!ns_str_equals_STR(name, "kernel_buffer_store_i32") && !ns_str_equals_STR(name, "kernel_buffer_store_f32"))
         return ns_dx_skip(c);
     ns_dx_value v = ns_dx_cast(c, ns_dx_expr(c, e->ctx->nodes[index].next, -1), t);
     snprintf(op, sizeof(op), "ns_storage_buffer_%d.Store(4*r[a],asuint(y));", slot);
@@ -225,13 +225,14 @@ static ns_dx_value ns_dx_call(ns_dx_ctx *c, ns_ast_t *n, i32 dst) {
     ns_shader_emit *e = c->e;
     ns_ast_t *callee = &e->ctx->nodes[n->call_expr.callee];
     if (callee->type != NS_AST_PRIMARY_EXPR) return ns_dx_skip(c);
-    ns_str name = callee->primary_expr.token.val;
+    ns_str name = ns_shader_intrinsic_name(callee->primary_expr.token.val);
     if (ns_str_equals_STR(name, "shader_global_id_x")) {
         ns_dx_value v = ns_dx_out(c, dst, ns_type_i32);
         ns_dx_emit(c, "r[d]=int(ns_gid.x);", v.reg, 0, ns_dx_imm(0));
         return v;
     }
-    if (ns_str_starts_with(name, ns_str_cstr("shader_buffer_"))) return ns_dx_buffer(c, n, name, dst);
+    if (ns_str_starts_with(name, ns_str_cstr("shader_buffer_")) ||
+        ns_str_starts_with(name, ns_str_cstr("kernel_buffer_store_"))) return ns_dx_buffer(c, n, name, dst);
     if (ns_str_equals_STR(name, "f32_bits") || ns_str_equals_STR(name, "f32_from_bits")) {
         ns_dx_value x = ns_dx_expr(c, n->next, dst);
         x.t = ns_str_equals_STR(name, "f32_bits") ? ns_type_u32 : ns_type_f32;

@@ -6,7 +6,6 @@ use desktop
 let g_shortcuts = false
 let g_start_time: f64 = 0.0
 let g_previous_time: f64 = 0.0
-let g_frames = 0
 let g_exit_saved = false
 let g_ready = false
 
@@ -28,46 +27,6 @@ fn vision_perf_enabled() bool {
         }
     }
     return g_vision_perf_state == 2
-}
-
-fn vision_perf_percentile(samples: [f64], count: i32, pct: f64) f64 {
-    if count <= 0 {
-        return 0.0
-    }
-    let sorted = [f64](count)
-    for i in 0 to count {
-        sorted[i] = samples[i]
-    }
-    for i in 1 to count {
-        let key = sorted[i]
-        let j = i - 1
-        loop j >= 0 && sorted[j] > key {
-            sorted[j + 1] = sorted[j]
-            j = j - 1
-        }
-        sorted[j + 1] = key
-    }
-    let idx = (pct * ((count - 1) as f64) + 0.5) as i32
-    if idx < 0 {
-        idx = 0
-    }
-    if idx >= count {
-        idx = count - 1
-    }
-    return sorted[idx]
-}
-
-fn vision_perf_fmt_ms(ms: f64) str {
-    let hundredths = (ms * 100.0 + 0.5) as i32
-    let whole = hundredths / 100
-    let frac = hundredths % 100
-    if frac < 0 {
-        frac = -frac
-    }
-    if frac < 10 {
-        return `{whole}.0{frac}`
-    }
-    return `{whole}.{frac}`
 }
 
 fn vision_perf_record(total_ms: f64, scene_ms: f64, resolve_ms: f64, interval_ms: f64) {
@@ -93,57 +52,6 @@ fn vision_perf_record(total_ms: f64, scene_ms: f64, resolve_ms: f64, interval_ms
     g_vision_perf_count = 0
 }
 
-// This frame's panel shapes for the intersection fade. Each panel lists the
-// earlier-drawn panels whose bounding spheres come within INTERSECT_FADE of
-// its own, so a fragment tests a handful of patches at most.
-fn upload_panel_shapes() {
-    for i in 0 to g_panel_count {
-        let p = g_panels[i]
-        let base = i * SHAPE_STRIDE
-        if !panel_ready(i) {
-            g_shapes[base + 5] = 0.0
-            continue
-        }
-        let width = p.width + 20.0
-        let height = p.height + 60.0
-        g_shapes[base] = p.a
-        g_shapes[base + 1] = p.e
-        g_shapes[base + 2] = p.radius
-        g_shapes[base + 3] = width
-        g_shapes[base + 4] = height
-        let n = dome_normal(p.a, p.e)
-        let reach = 0.5 * sqrt(width * width + height * height) as f32
-        let count = 0
-        for j in 0 to i {
-            if !panel_ready(j) {
-                continue
-            }
-            if count >= SHAPE_NEIGHBORS {
-                break
-            }
-            let q = g_panels[j]
-            let m = dome_normal(q.a, q.e)
-            let dx = n.x * p.radius - m.x * q.radius
-            let dy = n.y * p.radius - m.y * q.radius
-            let dz = n.z * p.radius - m.z * q.radius
-            let qw = q.width + 20.0
-            let qh = q.height + 60.0
-            let limit = reach + 0.5 * sqrt(qw * qw + qh * qh) as f32 + INTERSECT_FADE
-            if dx * dx + dy * dy + dz * dz < limit * limit {
-                g_shapes[base + 6 + count] = j as f32
-                count = count + 1
-            }
-        }
-        g_shapes[base + 5] = count as f32
-    }
-    if g_shape_buf != 0 {
-        gpu_write(g_shape_buf, g_shapes, (maxf(g_panel_count as f32, 1.0) as i32 * SHAPE_STRIDE * 4) as u64)
-        g_shape_addr = g_shape_buf
-    } else {
-        g_shape_addr = 0
-    }
-}
-
 // The curved surface fits in the sphere of the flat panel's half-diagonal.
 // Panini preserves the horizontal frustum. Inside it, the vertical extent
 // never exceeds the perspective frustum with the same tangent.
@@ -157,6 +65,97 @@ fn capture_in_view(center: float3, radius: f32, width: f32, height: f32) bool {
 }
 
 let g_capture_culled = [bool](64)
+
+fn app_icon(path: str) u32 {
+    if has(g_icon_cache, path) {
+        return g_icon_cache[path]
+    }
+    let texture = desktop_app_icon(path, 64)
+    g_icon_cache[path] = texture
+    g_icon_paths[g_icon_count] = path
+    g_icon_count = g_icon_count + 1
+    return texture
+}
+
+fn panels_sync() {
+    if g_demo {
+        return
+    }
+    let generation = desktop_generation()
+    if generation == g_generation {
+        return
+    }
+    g_generation = generation
+    for i in 0 to g_panel_count {
+        g_panels[i].seen = g_panels[i].scope_tab >= 0
+    }
+    for i in 0 to desktop_window_count() {
+        let info = desktop_window_at(i)
+        if info.flags != DESKTOP_VISIBLE {
+            continue
+        }
+        let found = -1
+        for j in 0 to g_panel_count {
+            if g_panels[j].scope_tab < 0 && g_panels[j].id == info.id {
+                found = j
+                break
+            }
+        }
+        if found < 0 {
+            if g_panel_count >= 64 {
+                continue
+            }
+            found = g_panel_count
+            g_panel_count = g_panel_count + 1
+            let key = os_text_hash(desktop_window_key(i))
+            let slot = default_slot(found)
+            if has(g_slots, key) {
+                slot = g_slots[key]
+            }
+            g_panels[found] = vision_panel {
+                info.id, info.pid, desktop_window_title(i), key, desktop_window_path(i), 1010.0, 568.0, slot.a, slot.e, slot.radius, 0, 0u, true, -1, "", 0, 0
+            }
+        }
+        g_panels[found].seen = true
+        g_panels[found].title = desktop_window_title(i)
+        let ratio = info.width as f32 / maxf(info.height as f32, 1.0)
+        g_panels[found].height = clampf(1010.0 / ratio, 350.0, 1100.0)
+        g_panels[found].width = g_panels[found].height * ratio
+        if g_panels[found].width > 1500.0 {
+            g_panels[found].height = g_panels[found].height * 1500.0 / g_panels[found].width
+            g_panels[found].width = 1500.0
+        }
+        if !g_hidden && g_panels[found].capture == 0 {
+            g_panels[found].capture = desktop_capture_open(info.id, 1600, 30)
+        }
+    }
+    let i = 0
+    loop i < g_panel_count {
+        if g_panels[i].seen {
+            i = i + 1
+            continue
+        }
+        let p = g_panels[i]
+        g_slots[p.key] = layout_slot {
+            p.a, p.e, p.radius
+        }
+        if p.capture != 0 {
+            desktop_capture_close(p.capture)
+        }
+        if g_selected == i {
+            g_selected = -1
+        } else {
+            if g_selected > i {
+                g_selected = g_selected - 1
+            }
+        }
+        for j in i to g_panel_count - 1 {
+            g_panels[j] = g_panels[j + 1]
+        }
+        g_panel_count = g_panel_count - 1
+        g_drag_mode = 0
+    }
+}
 
 fn update_panel_captures() {
     let windows = os_platform() == OS_PLATFORM_WINDOWS
@@ -207,14 +206,7 @@ fn draw_panels() {
         if center.z < -0.5 {
             continue
         }
-        let width = p.width + 20.0
-        let height = p.height + 60.0
-        draw_space(width, height, p.a, p.e, p.radius, 1.0, curve_radius(g_curve), false, false)
-        g_draw_panel = i
-        // A window is its live content alone: no backing plate, shadow or
-        // title. The header strip above the content stays hit-testable and
-        // holds the close button on hover.
-        g_draw_bias = 2.0
+        panel_begin(i, p)
         if p.scope_tab >= 0 {
             if scope_tab_state(p.scope_tab) == SCOPE_STATE_RUNNING && scope_tab_has_view(p.scope_tab) && p.texture != 0u {
                 texture_quad(p.texture, 10.0, 40.0, p.width, p.height, 8.0, 1.0)
@@ -225,16 +217,7 @@ fn draw_panels() {
         } else if p.texture != 0u {
             texture_quad(p.texture, 10.0, 40.0, p.width, p.height, 8.0, 1.0)
         } else {
-            plate(10.0, 40.0, p.width, p.height, 8.0, float4 {
-                0.098, 0.098, 0.098, 1
-            })
-            let message = "Waiting for window capture..."
-            if g_demo {
-                message = "Nanoscript  |  Pure ns desktop space"
-            }
-            centered_label(message, width * 0.5, height * 0.5, 24.0, float4 {
-                0.61, 0.61, 0.61, 1
-            })
+            panel_placeholder(p.width, p.height)
         }
         g_draw_bias = 4.0
         if i == g_selected || i == hovered {
@@ -528,23 +511,6 @@ fn draw_empty() {
     }
 }
 
-fn demo_init() {
-    g_panel_count = 7
-    let names = split_lines("Nanoscript\nTerminal\nSafari\nCode\nNotes\nCalendar\nMusic")
-    for i in 0 to g_panel_count {
-        let slot = default_slot(i)
-        g_panels[i] = vision_panel {
-            (i + 1) as u64, 0, names[i], `demo-{i}`, "", 1010.0, 620.0 - (i % 3) as f32 * 90.0, slot.a, slot.e, slot.radius, 0, 0u, true, -1, "", 0, 0
-        }
-    }
-    for i in 0 to 19 {
-        g_apps[i] = vision_app {
-            names[i % names.len], "", 0, 0, 0u, false
-        }
-    }
-    g_app_count = 19
-}
-
 fn parse_args() {
     let argc = stof(os_env("NS_ARGC")) as i32
     let i = 0
@@ -788,67 +754,6 @@ fn vision_frame(v: ref view) {
     view_input_reset(v)
 }
 
-fn vision_free_buffers() {
-    if g_shape_buf != 0 {
-        gpu_free(g_shape_buf)
-    }
-    if g_storm_indices != 0 {
-        gpu_free(g_storm_indices)
-    }
-    if g_storm_terrain_indices != 0 {
-        gpu_free(g_storm_terrain_indices)
-    }
-    if g_storm_seeds != 0 {
-        gpu_free(g_storm_seeds)
-    }
-    if g_storm_blades != 0 {
-        gpu_free(g_storm_blades)
-    }
-    if g_storm_args != 0 {
-        gpu_free(g_storm_args)
-    }
-    if g_storm_tiles_buf != 0 {
-        gpu_free(g_storm_tiles_buf)
-    }
-}
-
-fn vision_free_textures() {
-    if g_storm_noise_tex != 0u {
-        gpu_texture_destroy(g_storm_noise_tex)
-    }
-    if g_storm_bg != 0u {
-        gpu_texture_destroy(g_storm_bg)
-    }
-    if g_scene_blur != 0u {
-        gpu_texture_destroy(g_scene_blur)
-    }
-    if g_scene_color != 0u {
-        gpu_texture_destroy(g_scene_color)
-    }
-    if g_scene_depth != 0u {
-        gpu_texture_destroy(g_scene_depth)
-    }
-    if g_font_main.texture != 0u {
-        gpu_texture_destroy(g_font_main.texture)
-    }
-    if g_font_alternate_loaded && g_font_alternate.texture != 0u {
-        gpu_texture_destroy(g_font_alternate.texture)
-    }
-    if g_font_cjk_loaded && g_font_cjk.texture != 0u {
-        gpu_texture_destroy(g_font_cjk.texture)
-    }
-    if g_floor_texture != 0u {
-        gpu_texture_destroy(g_floor_texture)
-    }
-    if g_wall_texture != 0u {
-        gpu_texture_destroy(g_wall_texture)
-    }
-    if g_wh_scratch != 0u {
-        gpu_texture_destroy(g_wh_scratch)
-    }
-    gpu_texture_compress_release_scratch()
-}
-
 fn vision_terminate(v: ref view) {
     if g_exit_saved {
         return
@@ -876,4 +781,70 @@ fn vision_terminate(v: ref view) {
         vision_free_textures()
     }
     print(`ns_vision: {g_frames} frames in {g_elapsed}s\n`)
+}
+
+fn vision_run() {
+    g_data_dir = os_app_data_dir("ns_vision")
+    load_settings()
+    load_layout()
+    parse_args()
+    let v = view_create("NS Vision", 1600, 900)
+    view_set_app_name(v, "NS Vision")
+    if !gpu_request_device(v) {
+        print("NS Vision needs a GPU-backed window.\n")
+        view_close(v)
+        return
+    }
+    if !render_init() {
+        print("NS Vision shader creation failed.\n")
+        view_close(v)
+        return
+    }
+    g_font_main = font_load("oxanium")
+    if v.framebuffer_width > 0 && v.framebuffer_height > 0 {
+        g_frame_w = v.framebuffer_width as f32
+        g_frame_h = v.framebuffer_height as f32
+    }
+    scope_panels_init(v)
+    if g_demo {
+        demo_init()
+    } else {
+        // Only Screen Recording is needed to display windows in the dome.
+        if desktop_supported() && !desktop_permission() {
+            desktop_request_permission()
+            g_permission_hide = true
+        }
+        desktop_refresh()
+        g_shortcuts = desktop_shortcuts_start(v)
+    }
+    if g_start_menu {
+        menu_open()
+    }
+    if g_start_launcher > 0 {
+        if g_start_view >= 0 {
+            g_launcher_view = g_start_view
+        }
+        launcher_open(g_start_launcher)
+    }
+    v.on_frame({ frame in
+        vision_frame(frame)
+    })
+    v.on_terminate({ frame in
+        vision_terminate(frame)
+    })
+    g_start_time = os_time()
+    g_previous_time = g_start_time
+    g_ready = true
+    // Request the full rate on high-refresh displays. The view backend
+    // paces presentation to the display's supported refresh rate.
+    view_set_frame_per_second(v, 120)
+    if !g_windowed {
+        desktop_overlay_fullscreen(v, true)
+    }
+    if g_permission_hide {
+        g_permission_hide = false
+        set_hidden(v, true)
+        notify("Grant the permission in System Settings, then press Alt+W")
+    }
+    view_run(v)
 }

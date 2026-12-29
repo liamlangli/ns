@@ -1,0 +1,126 @@
+use simd
+
+lit STACKED_ASPECT = 1.14
+
+fn card_space(p: float3) float3 {
+    return float3 { p.x, p.y - CARD_Y, p.z - DIE_Z } * DIE_SCALE + float3 { DIE_X, 0.0, 0.0 }
+}
+
+fn opening(aspect: f32) shot {
+    let portrait = ramp(1.28, 0.66, aspect)
+    let ultra = ramp(1.75, 3.0, aspect)
+    let width = 1600.0 + 630.0 * ultra - 740.0 * portrait
+    let yaw = -0.276 + portrait * 0.108 - 0.025 * ultra
+    let tilt = 0.715 - 0.145 * portrait + 0.19 * ultra
+    let origin = START_X + 392.0 * portrait - 552.0 * ultra
+    return shot { origin, 0.0, 32.0, width, yaw, tilt, 0.0 }
+}
+
+fn bench_camera(t: f32, aspect: f32, pointer: float2) shot {
+    let stacked_view = aspect < STACKED_ASPECT
+    let bench = glide(24.12, 26.48, t)
+    let finish = glide(29.43, DURATION, t)
+    let square = ramp(1.65, 1.24, aspect)
+    let width = max(1920.0, 1500.0 * aspect) + bench * (140.0 + 204.0 * square) - finish * 550.0
+    if stacked_view {
+        let start = max(1520.0, 1630.0 * aspect)
+        let wide = max(1910.0, 2520.0 * aspect)
+        width = lerp(start, wide, bench) - finish * (wide - max(1520.0, 2520.0 * aspect))
+    }
+    // Keep a slight orbit behind the comparison until the installation
+    // fills the frame. The final shot is the only resting point.
+    let orbit = (t - 27.7) * (1.0 - finish)
+    width *= 1.0 - 0.0105 * orbit
+    let yaw = -0.19 + 0.05 * pointer.x + bench * 0.1 - finish * 0.37 + 0.016 * orbit
+    let tilt = 0.69 + pointer.y * 0.04 + 0.22 * finish - 0.0065 * orbit
+    let x = -width * 0.0065 * orbit
+    let y = 0.0
+    if stacked_view {
+        yaw += finish * 0.225
+        tilt += 0.09 * bench - 0.26 * finish
+        let sy = (0.188 * bench - 0.406 * finish) * width / aspect
+        let slide = sy / (cosine(tilt) + sy * sine(tilt) / (width * 1.9))
+        x -= slide * sine(yaw)
+        y -= slide * cosine(yaw)
+    } else {
+        x -= width * ((0.127 + 0.048 * square) * bench + (0.235 + 0.045 * square) * finish)
+        y -= finish * 7.0
+    }
+    let p = card_space(float3 { x, y, 109.0 })
+    return shot { p.x, p.y, p.z, width * DIE_SCALE, yaw, tilt, 1.76 * (bench * (1.0 - bench) + finish * (1.0 - finish)) }
+}
+
+// Interpolate magnification in log space, covering two orders of
+// magnitude without a sudden jump as the camera leaves the chip.
+fn pull_back(a: shot, b: shot, progress: f32) shot {
+    if progress <= 0.0 { return a }
+    if progress >= 1.0 { return b }
+    let s = between(a, b, progress)
+    s.width = a.width * (pow((b.width / a.width) as f64, progress as f64) as f32)
+    s.focus_pull += 3.45 * progress * (1.0 - progress)
+    return s
+}
+
+fn reveal(t: f32, aspect: f32, boxes: shot, pointer: float2) shot {
+    let phone = ramp(1.10, 0.44, aspect)
+    let dt = t - 21.55
+    let width = max(5630.0 - phone * 1910.0, 2150.0 * aspect)
+    let whole = shot {
+        DIE_X - 66.0 * dt, 0.0, 66.0, width * (1.0 + 0.068 * dt),
+        -0.134 - phone * 0.923 - 0.019 * dt, 0.358, 0.0
+    }
+    if t < 21.55 { return pull_back(boxes, whole, glide(19.10, 21.43, t)) }
+    let end = bench_camera(t, aspect, pointer)
+    return pull_back(whole, end, glide(21.67, 24.04, t))
+}
+
+fn intake(t: f32, aspect: f32, portrait: f32, pointer: float2, bob: f32) shot {
+    let start = opening(aspect)
+    start.width *= 1.148 - 0.095 * portrait
+    start.x += 15.0 * pointer.x + 3.0 * bob
+    start.y += 12.0 * pointer.y
+    start.yaw += 0.024 * pointer.x + 0.007 * bob
+    start.tilt += 0.022 * pointer.y
+    let lift = 216.0 * ramp(0.69, 1.33, aspect)
+    let gather = shot { -611.0, lift, 90.0, max(1640.0, 1180.0 * aspect), -0.193, 0.805, 0.0 }
+    let tokenizer = shot { 75.0 - portrait * 52.0, 7.0, 122.0, max(654.0, 655.0 * aspect), -0.275, 0.679, 0.0 }
+    let s = between(start, track(gather, t, 1.53), glide(0.0, 1.84, t))
+    return approach(s, track(tokenizer, t, 3.27), t, 1.06, 3.12)
+}
+
+fn paper_camera(approach_shot: shot, t: f32, aspect: f32, portrait: f32) shot {
+    let coupons = shot { 637.0, 62.0, 40.0, max(924.0, 642.0 * aspect), -0.105, 0.515, 0.0 }
+    let parser = shot { 1330.0 - portrait * 43.0, 8.0, 120.0, max(688.0, 687.0 * aspect), 0.267, 0.741, 0.0 }
+    let bills = shot { 1965.0, -24.0, 30.0, max(958.0, 633.0 * aspect), -0.075, 0.446, 0.0 }
+    if aspect < PAPER_PORTRAIT {
+        coupons = shot { 637.0, 70.0, 41.0, max(588.0, 753.0 * aspect), -0.071, 0.375, 0.0 }
+        bills = shot { 1965.0, -35.0, 30.0, max(391.0, 674.0 * aspect), -0.05, 0.304, 0.0 }
+    }
+    let s = approach(approach_shot, track(coupons, t, 5.85), t, 3.44, 5.64)
+    s = approach(s, track(parser, t, 8.00), t, 6.04, 7.93)
+    return approach(s, track(bills, t, 9.96), t, 8.09, 9.79)
+}
+
+fn tour(t: f32, aspect: f32, pointer: float2, bob: f32) shot {
+    let portrait = ramp(1.3, 0.6, aspect)
+    let boxes = shot { 4564.0, 0.0, 90.0, max(844.0, 768.0 * aspect), -0.125, 0.315, 0.0 }
+    // Bank into the pullback before reversing the horizontal pan.
+    // The lens is already widening when the last carton comes to rest.
+    let exit_time = t - 18.96
+    boxes.x += 32.0 * exit_time
+    boxes.y -= 13.0 * exit_time
+    boxes.yaw -= 0.017 * exit_time
+    boxes.width *= 1.0 + 0.032 * exit_time
+    if t >= 19.10 { return reveal(t, aspect, boxes, pointer) }
+    let s = intake(t, aspect, portrait, pointer, bob)
+    if t <= 3.44 { return s }
+    s = paper_camera(s, t, aspect, portrait)
+    if t <= 10.13 { return s }
+    let emitter = shot { 2728.0 - portrait * 64.0, 10.0, 123.0, max(754.0, 835.0 * aspect), -0.278, 0.314, 0.0 }
+    let outputs = inspection(aspect)
+    let linker = shot { 4056.0 - portrait * 47.0, 4.0, 127.0, max(869.0, 862.0 * aspect), 0.243, 0.34, 0.0 }
+    s = approach(s, track(emitter, t, 12.04), t, 10.13, 11.97)
+    s = approach(s, track(outputs, t, TAPE_STOP), t, 12.13, TAPE_STOP)
+    s = approach(s, track(linker, t, 16.54), t, 14.36, 16.40)
+    return approach(s, boxes, t, 16.68, 18.83)
+}

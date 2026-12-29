@@ -1,0 +1,45 @@
+use std
+use os
+use simd
+use view
+use gpu
+
+let screen = view_create("Nanoscript", 1440, 900)
+let ready = false
+let previous_time: f64 = -1.0
+let chinese = false
+
+fn main() {
+    if !gpu_request_device(screen) { return }
+    if !load_plate() {
+        print("Unable to load Nanoscript atlas\n")
+        return
+    }
+    reduced = os_env("motion") == "reduce"
+    init_renderer()
+    init_hud()
+    ready = true
+}
+
+fn frame(time_ms: f64, width: i32, height: i32) {
+    if !ready || width < 1 || height < 1 { return }
+    w = max(1.0, screen.width as f32)
+    h = max(1.0, screen.height as f32)
+    stacked = w / h < STACKED_ASPECT
+    let dt = 0.0
+    if previous_time >= 0.0 { dt = clamp(((time_ms - previous_time) * 0.001) as f32, 0.0, 0.08) }
+    previous_time = time_ms
+    if !reduced && (playing || elapsed == 0.0 || elapsed == DURATION) { idle += dt }
+    input_step(dt)
+    if reduced || elapsed > 0.0 || playing || reading { arrival = ARRIVAL }
+    arrival = min(ARRIVAL, arrival + dt)
+    if playing { elapsed = min(scene_time(play_seconds(elapsed) + dt), DURATION) }
+    if elapsed == DURATION {
+        playing = false
+        if !reduced { tail += dt * 0.27 }
+    } else { tail = 0.0 }
+    layout_source()
+    paint_hud()
+    draw_frame(width, height)
+    view_input_reset(screen)
+}

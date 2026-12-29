@@ -1,0 +1,235 @@
+use std
+use os
+use view
+use gpu
+
+lit BENCH_WARMUP = 30
+lit BENCH_SAMPLES = 180
+lit BENCH_VIEWS = 6
+lit BENCH_CASES = BENCH_VIEWS * 3
+lit BENCH_REPORT = "ns_vision_benchmark.json"
+
+let g_bench_case = 0
+let g_bench_frame = 0
+let g_bench_previous: f64 = 0.0
+let g_bench_render_ms: f64 = 0.0
+let g_bench_results = ""
+let g_bench_dt = [f64](BENCH_SAMPLES)
+let g_bench_cpu = [f64](BENCH_SAMPLES)
+let g_bench_gpu = [f64](BENCH_SAMPLES)
+let g_bench_present = [f64](BENCH_SAMPLES)
+let g_bench_wait = [f64](BENCH_SAMPLES)
+let g_bench_gpu_count = 0
+
+fn benchmark_flag(arg: str) bool {
+    return arg == "--benchmark" || arg == "--profile"
+}
+
+fn benchmark_requested() bool {
+    let argc = stof(os_env("NS_ARGC")) as i32
+    for i in 0 to argc {
+        if benchmark_flag(os_env(`NS_ARG{i}`)) { return true }
+    }
+    return false
+}
+
+fn benchmark_height(index: i32) i32 {
+    if index < BENCH_VIEWS { return 1080 }
+    if index < 2 * BENCH_VIEWS { return 1440 }
+    return 2160
+}
+
+fn benchmark_view(index: i32) str {
+    let slot = index % BENCH_VIEWS
+    if slot == 4 { return "sun" }
+    if slot == 5 { return "grass_wide" }
+    return "front"
+}
+
+fn benchmark_camera(index: i32) {
+    let slot = index % BENCH_VIEWS
+    let env = slot
+    if slot >= 4 { env = ENVIRONMENT_STORM_MEADOW }
+    g_environment = env
+    g_environment_previous = env
+    g_environment_blend = 1.0
+    g_theme = environment_theme(env)
+    g_yaw = 0.0
+    g_pitch = 0.0
+    g_fov = 0.85
+    if slot == 4 {
+        let sun = storm_light_dir()
+        g_yaw = atan2(sun.x, sun.z) as f32
+        g_pitch = asin(sun.y) as f32
+    }
+    if slot == 5 {
+        g_yaw = 1.4
+        g_pitch = -0.38
+        g_fov = camera_fov_max()
+    }
+}
+
+fn benchmark_metrics(values: [f64], count: i32) str {
+    if count == 0 { return "null" }
+    let median = vision_perf_fmt_ms(vision_perf_percentile(values, count, 0.50))
+    let p95 = vision_perf_fmt_ms(vision_perf_percentile(values, count, 0.95))
+    let p99 = vision_perf_fmt_ms(vision_perf_percentile(values, count, 0.99))
+    let worst = vision_perf_fmt_ms(vision_perf_percentile(values, count, 1.0))
+    return "{\"p50\":" + median + ",\"p95\":" + p95 + ",\"p99\":" + p99 + ",\"max\":" + worst + "}"
+}
+
+fn benchmark_summary() str {
+    let sum: f64 = 0.0
+    let missed = 0
+    for i in 0 to BENCH_SAMPLES {
+        sum = sum + g_bench_dt[i]
+        if g_bench_dt[i] > 1000.0 / 90.0 { missed = missed + 1 }
+    }
+    let fps = vision_perf_fmt_ms(1000.0 * BENCH_SAMPLES / sum)
+    let name = environment_name(g_environment)
+    let angle = benchmark_view(g_bench_case)
+    print(`{name} {angle} {g_target_w}x{g_target_h}: {fps} FPS, {missed} over budget\n`)
+    return "{\"scene\":\"" + name + "\",\"view\":\"" + angle + "\",\"width\":" + `{g_target_w}` +
+        ",\"height\":" + `{g_target_h}` + ",\"fps\":" + fps + ",\"over_90hz_budget\":" + `{missed}` +
+        ",\"frame_ms\":" + benchmark_metrics(g_bench_dt, BENCH_SAMPLES) +
+        ",\"cpu_render_ms\":" + benchmark_metrics(g_bench_cpu, BENCH_SAMPLES) +
+        ",\"gpu_samples\":" + `{g_bench_gpu_count}` + ",\"gpu_ms\":" + benchmark_metrics(g_bench_gpu, g_bench_gpu_count) +
+        ",\"present_ms\":" + benchmark_metrics(g_bench_present, g_bench_gpu_count) +
+        ",\"fence_wait_ms\":" + benchmark_metrics(g_bench_wait, g_bench_gpu_count) + "}"
+}
+
+fn benchmark_write(status: str) bool {
+    let report = "{\"status\":\"" + status + "\",\"shader_target\":\"" + gpu_shader_target() +
+        "\",\"output_width\":" + `{g_frame_w as i32}` + ",\"output_height\":" + `{g_frame_h as i32}` +
+        ",\"warmup_frames\":" + `{BENCH_WARMUP}` + ",\"samples_per_case\":" + `{BENCH_SAMPLES}` +
+        ",\"cases\":[" + g_bench_results + "]}\n"
+    let path = BENCH_REPORT
+    if os_platform() == OS_PLATFORM_MACOS {
+        path = os_app_data_dir("ns_vision") + "/" + BENCH_REPORT
+    }
+    if os_write_file_atomic(path, report) == 1 { return true }
+    print(`Cannot write {BENCH_REPORT}\n`)
+    return false
+}
+
+// Sample at callback entry, after the previous frame's Present. DX12 GPU
+// timestamps lag by a few frames, so keep the camera fixed through warmup.
+fn benchmark_sample(now: f64) {
+    let stats = gpu_perf_stats {}
+    let supported = gpu_perf_get_stats(ref stats, true)
+    let i = g_bench_frame - BENCH_WARMUP - 1
+    if i < 0 { return }
+    g_bench_dt[i] = (now - g_bench_previous) * 1000.0
+    g_bench_cpu[i] = g_bench_render_ms
+    if supported && stats.gpu_exec_ms > 0.0 {
+        let n = g_bench_gpu_count
+        g_bench_gpu[n] = stats.gpu_exec_ms
+        g_bench_present[n] = stats.present_ms
+        g_bench_wait[n] = stats.fence_wait_ms
+        g_bench_gpu_count = n + 1
+    }
+}
+
+fn benchmark_ready() bool {
+    if g_scene_color == 0u || g_scene_depth == 0u || g_scene_blur == 0u { return false }
+    if g_lens_blur_shader == 0u || g_lens_dof_shader == 0u { return false }
+    if g_environment == 2 {
+        return g_wh_textures_ready && g_background_warehouse_shader != 0u
+    }
+    if g_environment == ENVIRONMENT_STORM_MEADOW {
+        return g_storm_resources_ready && g_storm_seeds_ready
+    }
+    return g_dot_shader != 0u
+}
+
+fn benchmark_advance() bool {
+    if g_bench_case > 0 { g_bench_results = g_bench_results + ",\n" }
+    g_bench_results = g_bench_results + benchmark_summary()
+    g_bench_case = g_bench_case + 1
+    if g_bench_case == BENCH_CASES {
+        benchmark_write("complete")
+        return false
+    }
+    g_bench_frame = 0
+    g_bench_gpu_count = 0
+    benchmark_camera(g_bench_case)
+    return benchmark_write("running")
+}
+
+fn benchmark_frame(v: ref view) {
+    let now = os_time()
+    if v.framebuffer_width != g_frame_w as i32 || v.framebuffer_height != g_frame_h as i32 {
+        benchmark_write("output_resized")
+        view_close(v)
+        return
+    }
+    if g_bench_frame > 0 && now <= g_bench_previous {
+        benchmark_write("clock_interrupted")
+        view_close(v)
+        return
+    }
+    benchmark_sample(now)
+    if g_bench_frame == BENCH_WARMUP + BENCH_SAMPLES {
+        if !benchmark_advance() {
+            view_close(v)
+            return
+        }
+    }
+    if g_bench_frame == 0 {
+        let name = environment_name(g_environment)
+        let angle = benchmark_view(g_bench_case)
+        let height = benchmark_height(g_bench_case)
+        view_set_title(v, `NS Vision Benchmark   {g_bench_case + 1}/{BENCH_CASES}   {name}   {angle}   {height}p`)
+    }
+    g_bench_previous = now
+    g_elapsed = g_bench_frame as f32 / 90.0
+    draw_demo_scene(benchmark_height(g_bench_case))
+    g_bench_render_ms = (os_time() - now) * 1000.0
+    g_bench_frame = g_bench_frame + 1
+    g_frames = g_frames + 1
+    if g_bench_frame == BENCH_WARMUP && !benchmark_ready() {
+        benchmark_write("render_resources_failed")
+        view_close(v)
+    }
+    view_input_reset(v)
+}
+
+// This entry never initializes desktop capture, shortcuts, Scope, settings or audio.
+fn benchmark_run() {
+    g_demo = true
+    g_windowed = true
+    let v = view_create("NS Vision Benchmark", 1280, 720)
+    g_frame_w = v.framebuffer_width as f32
+    g_frame_h = v.framebuffer_height as f32
+    if !gpu_request_profiled_device(v) {
+        benchmark_write("gpu_unavailable")
+        view_close(v)
+        return
+    }
+    if !render_init() {
+        benchmark_write("render_init_failed")
+        view_close(v)
+        return
+    }
+    g_font_main = font_load("oxanium")
+    if g_font_main.texture == 0u {
+        benchmark_write("missing_font")
+        view_close(v)
+        return
+    }
+    demo_init()
+    benchmark_camera(0)
+    if !benchmark_write("running") {
+        view_close(v)
+        return
+    }
+    v.on_frame({ frame in
+        benchmark_frame(frame)
+    })
+    v.on_terminate({ frame in
+        vision_free_buffers()
+        vision_free_textures()
+    })
+    view_set_frame_per_second(v, 120)
+    view_run(v)
+}

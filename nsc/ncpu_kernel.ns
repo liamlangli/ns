@@ -128,7 +128,7 @@ fn nk_wld(base: i32, off: i32) i32 {
 }
 
 fn nk_wst(base: i32, off: i32, val: i32) void {
-    shader_buffer_store_i32(NCPU_BUF_WORK, base + off, val)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, base + off, val)
 }
 
 fn nk_fail(ctx_in: nk_ctx) nk_ctx {
@@ -157,7 +157,7 @@ fn nk_emit1(ctx_in: nk_ctx, u0: i32) nk_ctx {
         ctx.ok = 0
         return ctx
     }
-    shader_buffer_store_i32(NCPU_BUF_CODE, ctx.code_base + ctx.ncode, u0)
+    kernel_buffer_store_i32(NCPU_BUF_CODE, ctx.code_base + ctx.ncode, u0)
     ctx.ncode = ctx.ncode + 1
     return ctx
 }
@@ -169,8 +169,8 @@ fn nk_emit2(ctx_in: nk_ctx, u0: i32, u1: i32) nk_ctx {
     if ctx.ok == 0 { return ctx }
     if ctx.ncode + 2 > ctx.code_cap { return nk_fail(ctx) }
     let at = ctx.code_base + ctx.ncode
-    shader_buffer_store_i32(NCPU_BUF_CODE, at, u0)
-    shader_buffer_store_i32(NCPU_BUF_CODE, at + 1, u1)
+    kernel_buffer_store_i32(NCPU_BUF_CODE, at, u0)
+    kernel_buffer_store_i32(NCPU_BUF_CODE, at + 1, u1)
     ctx.ncode = ctx.ncode + 2
     return ctx
 }
@@ -180,9 +180,9 @@ fn nk_emit3(ctx_in: nk_ctx, u0: i32, u1: i32, u2: i32) nk_ctx {
     if ctx.ok == 0 { return ctx }
     if ctx.ncode + 3 > ctx.code_cap { return nk_fail(ctx) }
     let at = ctx.code_base + ctx.ncode
-    shader_buffer_store_i32(NCPU_BUF_CODE, at, u0)
-    shader_buffer_store_i32(NCPU_BUF_CODE, at + 1, u1)
-    shader_buffer_store_i32(NCPU_BUF_CODE, at + 2, u2)
+    kernel_buffer_store_i32(NCPU_BUF_CODE, at, u0)
+    kernel_buffer_store_i32(NCPU_BUF_CODE, at + 1, u1)
+    kernel_buffer_store_i32(NCPU_BUF_CODE, at + 2, u2)
     ctx.ncode = ctx.ncode + 3
     return ctx
 }
@@ -192,10 +192,10 @@ fn nk_emit4(ctx_in: nk_ctx, u0: i32, u1: i32, u2: i32, u3: i32) nk_ctx {
     if ctx.ok == 0 { return ctx }
     if ctx.ncode + 4 > ctx.code_cap { return nk_fail(ctx) }
     let at = ctx.code_base + ctx.ncode
-    shader_buffer_store_i32(NCPU_BUF_CODE, at, u0)
-    shader_buffer_store_i32(NCPU_BUF_CODE, at + 1, u1)
-    shader_buffer_store_i32(NCPU_BUF_CODE, at + 2, u2)
-    shader_buffer_store_i32(NCPU_BUF_CODE, at + 3, u3)
+    kernel_buffer_store_i32(NCPU_BUF_CODE, at, u0)
+    kernel_buffer_store_i32(NCPU_BUF_CODE, at + 1, u1)
+    kernel_buffer_store_i32(NCPU_BUF_CODE, at + 2, u2)
+    kernel_buffer_store_i32(NCPU_BUF_CODE, at + 3, u3)
     ctx.ncode = ctx.ncode + 4
     return ctx
 }
@@ -210,8 +210,8 @@ fn nk_emit_u32(ctx_in: nk_ctx, val: i32) nk_ctx {
 fn nk_patch_u32(ctx: nk_ctx, at: i32, val: i32) void {
     if ctx.ok == 0 || at < 0 || at + 1 >= ctx.code_cap { return }
     let u = val as u32
-    shader_buffer_store_i32(NCPU_BUF_CODE, ctx.code_base + at, (u & 65535u) as i32)
-    shader_buffer_store_i32(NCPU_BUF_CODE, ctx.code_base + at + 1, ((u >> 16u) & 65535u) as i32)
+    kernel_buffer_store_i32(NCPU_BUF_CODE, ctx.code_base + at, (u & 65535u) as i32)
+    kernel_buffer_store_i32(NCPU_BUF_CODE, ctx.code_base + at + 1, ((u >> 16u) & 65535u) as i32)
 }
 
 fn nk_patch_chain(ctx: nk_ctx, head_in: i32, target: i32) void {
@@ -261,9 +261,9 @@ fn nk_const_reg(ctx_in: nk_ctx, kind: i32, lo: i32, hi: i32) nk_ctx {
     }
     let idx = ctx.nconst
     let cb = ctx.const_base + idx * NCONST_STRIDE
-    shader_buffer_store_i32(NCPU_BUF_CONSTS, cb, kind)
-    shader_buffer_store_i32(NCPU_BUF_CONSTS, cb + 1, lo)
-    shader_buffer_store_i32(NCPU_BUF_CONSTS, cb + 2, hi)
+    kernel_buffer_store_i32(NCPU_BUF_CONSTS, cb, kind)
+    kernel_buffer_store_i32(NCPU_BUF_CONSTS, cb + 1, lo)
+    kernel_buffer_store_i32(NCPU_BUF_CONSTS, cb + 2, hi)
     ctx.nconst = idx + 1
     let creg2 = NREG_CONST_TAG | idx
     if kind == NCONST_BITS && hi == 0 {
@@ -431,8 +431,8 @@ fn cs_ncpu_lex() void {
     let total = nk_tab(0)
     if p >= total { return }
     let off = p * 3
-    shader_buffer_store_i32(NCPU_BUF_LEX, off, 0)
-    shader_buffer_store_i32(NCPU_BUF_LEX, off + 1, 0)
+    kernel_buffer_store_i32(NCPU_BUF_LEX, off, 0)
+    kernel_buffer_store_i32(NCPU_BUF_LEX, off + 1, 0)
     let c = nk_byte(p, total)
     let prev = nk_byte(p - 1, total)
     if nk_is_alnum(c) && nk_is_alnum(prev) { return }
@@ -442,11 +442,11 @@ fn cs_ncpu_lex() void {
     let t = nk_raw_next_tok(p, limit, total)
     if t.next > limit - 3 || t.tlen <= 0 || t.nl_cnt >= 32 { return }
     let packed = t.tlen | ((t.start - p) << 8) | (t.nl_cnt << 16) | (t.kind << 21) | (t.first << 24)
-    shader_buffer_store_i32(NCPU_BUF_LEX, off, packed)
+    kernel_buffer_store_i32(NCPU_BUF_LEX, off, packed)
     if t.start == p && t.kind == NTOK_IDENT && t.tlen < 128 {
         let key = nk_raw_key_span(p, t.tlen, total)
-        shader_buffer_store_i32(NCPU_BUF_LEX, off + 1, key)
-        shader_buffer_store_i32(NCPU_BUF_LEX, off + 2, nk_lex_ids(p, t.tlen, key, total))
+        kernel_buffer_store_i32(NCPU_BUF_LEX, off + 1, key)
+        kernel_buffer_store_i32(NCPU_BUF_LEX, off + 2, nk_lex_ids(p, t.tlen, key, total))
     }
 }
 
@@ -927,11 +927,11 @@ fn nk_push_local(ctx_in: nk_ctx, s: i32, l: i32, key: i32, reg: i32, nty: i32, f
     let ctx = ctx_in
     if ctx.loc_cnt >= NK_MAX_LOC { return nk_fail(ctx) }
     let lb = ctx.work_base + NK_OFF_LOC + ctx.loc_cnt * NK_LOC_STRIDE
-    shader_buffer_store_i32(NCPU_BUF_WORK, lb, key)
-    shader_buffer_store_i32(NCPU_BUF_WORK, lb + 1, s)
-    shader_buffer_store_i32(NCPU_BUF_WORK, lb + 2, (l & 65535) | (ctx.scope_d << 16))
-    shader_buffer_store_i32(NCPU_BUF_WORK, lb + 3, (reg & 65535) | (flags << 16))
-    shader_buffer_store_i32(NCPU_BUF_WORK, lb + 4, nty)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, lb, key)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, lb + 1, s)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, lb + 2, (l & 65535) | (ctx.scope_d << 16))
+    kernel_buffer_store_i32(NCPU_BUF_WORK, lb + 3, (reg & 65535) | (flags << 16))
+    kernel_buffer_store_i32(NCPU_BUF_WORK, lb + 4, nty)
     ctx.loc_cnt = ctx.loc_cnt + 1
     return ctx
 }
@@ -1816,9 +1816,9 @@ fn nk_vpush(ctx_in: nk_ctx, vsp: i32, reg: i32, nty: i32, tag: i32) nk_ctx {
     let ctx = ctx_in
     if vsp >= NK_MAX_VAL { return nk_fail(ctx) }
     let vb = ctx.work_base + NK_OFF_VAL + vsp * NK_VAL_STRIDE
-    shader_buffer_store_i32(NCPU_BUF_WORK, vb, reg)
-    shader_buffer_store_i32(NCPU_BUF_WORK, vb + 1, nty)
-    shader_buffer_store_i32(NCPU_BUF_WORK, vb + 2, tag)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, vb, reg)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, vb + 1, nty)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, vb + 2, tag)
     return ctx
 }
 
@@ -1826,12 +1826,12 @@ fn nk_op_push(ctx_in: nk_ctx, osp: i32, k: i32, a1: i32, a2: i32, a3: i32, a4: i
     let ctx = ctx_in
     if osp >= NK_MAX_OP { return nk_fail(ctx) }
     let ob = ctx.work_base + NK_OFF_OP + osp * NK_OP_STRIDE
-    shader_buffer_store_i32(NCPU_BUF_WORK, ob, k)
-    shader_buffer_store_i32(NCPU_BUF_WORK, ob + 1, a1)
-    shader_buffer_store_i32(NCPU_BUF_WORK, ob + 2, a2)
-    shader_buffer_store_i32(NCPU_BUF_WORK, ob + 3, a3)
-    shader_buffer_store_i32(NCPU_BUF_WORK, ob + 4, a4)
-    shader_buffer_store_i32(NCPU_BUF_WORK, ob + 5, a5)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, ob, k)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, ob + 1, a1)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, ob + 2, a2)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, ob + 3, a3)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, ob + 4, a4)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, ob + 5, a5)
     return ctx
 }
 
@@ -3490,7 +3490,7 @@ fn nk_foreach_writeback_if_match(ctx_in: nk_ctx, target_reg: i32) nk_ctx {
 fn nk_patch_reg_at(code_base: i32, pos: i32, nregs: i32) void {
     let r = shader_buffer_i32(NCPU_BUF_CODE, code_base + pos)
     if (r & NREG_CONST_TAG) != 0 {
-        shader_buffer_store_i32(NCPU_BUF_CODE, code_base + pos, nregs + (r & 32767))
+        kernel_buffer_store_i32(NCPU_BUF_CODE, code_base + pos, nregs + (r & 32767))
     }
 }
 
@@ -3604,14 +3604,14 @@ fn nk_cf_push(ctx_in: nk_ctx, k: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i3
     let ctx = ctx_in
     if ctx.cf_sp >= NK_MAX_CF { return nk_fail(ctx) }
     let cb = ctx.work_base + NK_OFF_CF + ctx.cf_sp * NK_CF_STRIDE
-    shader_buffer_store_i32(NCPU_BUF_WORK, cb, k)
-    shader_buffer_store_i32(NCPU_BUF_WORK, cb + 1, a1)
-    shader_buffer_store_i32(NCPU_BUF_WORK, cb + 2, a2)
-    shader_buffer_store_i32(NCPU_BUF_WORK, cb + 3, a3)
-    shader_buffer_store_i32(NCPU_BUF_WORK, cb + 4, a4)
-    shader_buffer_store_i32(NCPU_BUF_WORK, cb + 5, a5)
-    shader_buffer_store_i32(NCPU_BUF_WORK, cb + 6, a6)
-    shader_buffer_store_i32(NCPU_BUF_WORK, cb + 7, a7)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, cb, k)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, cb + 1, a1)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, cb + 2, a2)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, cb + 3, a3)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, cb + 4, a4)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, cb + 5, a5)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, cb + 6, a6)
+    kernel_buffer_store_i32(NCPU_BUF_WORK, cb + 7, a7)
     ctx.cf_sp = ctx.cf_sp + 1
     ctx.scope_d = ctx.scope_d + 1
     return ctx
@@ -3788,8 +3788,8 @@ fn nk_compile_fn(lane: i32) void {
 
     ctx = nk_prescan_body(ctx, bopen, bclose)
     if ctx.ok == 0 {
-        shader_buffer_store_i32(NCPU_BUF_META, mb + 0, BST_FALLBACK)
-        shader_buffer_store_i32(NCPU_BUF_META, mb + 1, cidx)
+        kernel_buffer_store_i32(NCPU_BUF_META, mb + 0, BST_FALLBACK)
+        kernel_buffer_store_i32(NCPU_BUF_META, mb + 1, cidx)
         return
     }
     let body_allocs = ctx.res_reg
@@ -4352,27 +4352,27 @@ fn nk_compile_fn(lane: i32) void {
     }
 
     if ctx.ok == 0 || ctx.cf_sp != 0 {
-        shader_buffer_store_i32(NCPU_BUF_META, mb + 0, BST_FALLBACK)
-        shader_buffer_store_i32(NCPU_BUF_META, mb + 1, cidx)
+        kernel_buffer_store_i32(NCPU_BUF_META, mb + 0, BST_FALLBACK)
+        kernel_buffer_store_i32(NCPU_BUF_META, mb + 1, cidx)
         return
     }
 
     // Ensure function terminates cleanly with a RET instruction
     ctx = nk_emit_return(ctx, 0, 0)
     if ctx.ok == 0 || !nk_finalize_const_regs(ctx) {
-        shader_buffer_store_i32(NCPU_BUF_META, mb + 0, BST_FALLBACK)
-        shader_buffer_store_i32(NCPU_BUF_META, mb + 1, cidx)
+        kernel_buffer_store_i32(NCPU_BUF_META, mb + 0, BST_FALLBACK)
+        kernel_buffer_store_i32(NCPU_BUF_META, mb + 1, cidx)
         return
     }
 
-    shader_buffer_store_i32(NCPU_BUF_META, mb + 0, BST_OK)
-    shader_buffer_store_i32(NCPU_BUF_META, mb + 1, cidx)
-    shader_buffer_store_i32(NCPU_BUF_META, mb + 2, ctx.nparams)
-    shader_buffer_store_i32(NCPU_BUF_META, mb + 3, ctx.next_reg)
-    shader_buffer_store_i32(NCPU_BUF_META, mb + 4, ctx.nconst)
-    shader_buffer_store_i32(NCPU_BUF_META, mb + 5, ctx.ncode)
-    shader_buffer_store_i32(NCPU_BUF_META, mb + 6, code_base)
-    shader_buffer_store_i32(NCPU_BUF_META, mb + 7, const_base)
+    kernel_buffer_store_i32(NCPU_BUF_META, mb + 0, BST_OK)
+    kernel_buffer_store_i32(NCPU_BUF_META, mb + 1, cidx)
+    kernel_buffer_store_i32(NCPU_BUF_META, mb + 2, ctx.nparams)
+    kernel_buffer_store_i32(NCPU_BUF_META, mb + 3, ctx.next_reg)
+    kernel_buffer_store_i32(NCPU_BUF_META, mb + 4, ctx.nconst)
+    kernel_buffer_store_i32(NCPU_BUF_META, mb + 5, ctx.ncode)
+    kernel_buffer_store_i32(NCPU_BUF_META, mb + 6, code_base)
+    kernel_buffer_store_i32(NCPU_BUF_META, mb + 7, const_base)
 }
 
 fn nk_warm_call_tree(lane: i32) void {
@@ -4435,7 +4435,7 @@ fn cs_ncpu_index() void {
             let slot = key & mask
             for probe in 0 to mask + 1 {
                 if shader_buffer_atomic_add_i32(NCPU_BUF_WORK, claim + slot, 1) == 0 {
-                    shader_buffer_store_i32(NCPU_BUF_TABLES, slots + slot, row)
+                    kernel_buffer_store_i32(NCPU_BUF_TABLES, slots + slot, row)
                     return
                 }
                 slot = (slot + 1) & mask

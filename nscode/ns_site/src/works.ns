@@ -1,0 +1,182 @@
+use simd
+use gpu
+
+// Rounded profiles turn about Z for the keys and reels, X for the carriage
+// and intake, and Y for the press cylinders. Keep each station contiguous.
+lit PROFILE_WORDS = 16
+lit BONE = 0xcccccc
+lit ALLOY = 0x848484
+lit INK = 0x181818
+let profiles = [f32](PROFILE_WORDS * 352)
+let profile_count = 0
+let profile_buffer: u64 = 0
+let plate_buffer: u64 = 0
+let station_profiles = [i32](5)
+let station_plates = [i32](5)
+let machine_shader = 0u
+let plate_shader = 0u
+let station_x = [0.0, PARSER_X, EMITTER_X, LINKER_X]
+let accent = [WHITE, 0xb7b7b7, SILVER, 0xb0b0b0]
+let station = 0
+
+fn profile(x: f32, y: f32, z: f32, rx: f32, ry: f32, corner: f32, height: f32, bevel: f32, ink: i32, finish: f32, axis: f32, hole: f32) {
+    let i = profile_count * PROFILE_WORDS
+    let c = rgb(ink)
+    profiles[i] = x + local_x
+    profiles[i + 1] = y
+    profiles[i + 2] = z
+    profiles[i + 3] = rx
+    profiles[i + 4] = ry
+    profiles[i + 5] = corner
+    profiles[i + 6] = height
+    profiles[i + 7] = bevel
+    profiles[i + 8] = c.x
+    profiles[i + 9] = c.y
+    profiles[i + 10] = c.z
+    profiles[i + 11] = finish
+    profiles[i + 12] = axis
+    profiles[i + 13] = hole
+    profiles[i + 14] = station as f32
+    profiles[i + 15] = 0.0
+    profile_count += 1
+}
+
+fn case_layer(z: f32, rx: f32, ry: f32, r: f32, height: f32, bevel: f32, ink: i32, finish: f32) {
+    profile(0.0, 0.0, z, rx, ry, r, height, bevel, ink, finish, 0.0, 0.0)
+}
+
+fn collar(x: f32, radius: f32, height: f32, ink: i32, kind: f32, aperture: f32) {
+    profile(-WALL - x, 0.0, 108.0, radius, radius, radius, height, min(3.5, height * 0.39), ink, kind, -1.0, aperture)
+}
+
+fn socket_rings() {
+    let hole = BORE + 2.0
+    collar(5.0, 69.0, 11.0, INK, 0.0, hole)
+    collar(12.0, 65.0, 9.0, STEEL, 1.0, hole)
+    collar(18.0, 61.0, 7.0, WHITE, 2.0, hole)
+    collar(39.0, 62.0, 21.0, ALLOY, 3.0, hole)
+    collar(44.0, 59.0, 6.0, INK, 0.0, hole)
+    collar(47.0, 56.0, 3.0, WHITE, 2.0, BORE)
+    collar(PORT - WALL, 55.0, 3.0, ALLOY, 1.0, hole)
+}
+
+fn drum(z: f32, radius: f32, height: f32, ink: i32, finish: f32, hole: f32) {
+    let lift = DOCK_CEILING - 164.0
+    profile(0.0, -39.0, z + lift, radius, radius, radius, height, min(3.4, height * 0.5), ink, finish, 0.0, hole)
+}
+
+fn carrousel() {
+    drum(183.0, 84.0, 4.0, INK, 0.0, 0.0)
+    drum(187.0, 80.0, 5.0, ALLOY, 1.0, 0.0)
+    drum(190.0, 76.5, 3.0, accent[station], 2.0, 0.0)
+    drum(200.0, 78.0, 10.0, GRAPHITE, 3.0, 59.0)
+    drum(202.2, 66.0, 5.0, STEEL, 1.0, 56.0)
+    drum(204.0, 58.0, 8.0, INK, 4.0, 0.0)
+}
+
+// Both paper stations have full-height openings. The linker has
+// separate chambers on either side of the partition, with two exit belts.
+fn paper_station(ship: bool) {
+    let light = accent[station]
+    let inlet = WINDER_IN - EMITTER_X
+    let outlet = PRESS_EXIT
+    let back = -91.0
+    if ship {
+        inlet = DOCK_ENTRY
+        outlet = DOCK_EXIT
+        back = DOCK_BACK
+    }
+    let x = (inlet + outlet) * 0.5
+    let rx = (outlet - inlet) * 0.5
+    let roof = DOCK_CEILING
+    let top = roof + 16.0
+    profile(x, 0.0, TAPE_FLOOR, rx, DOCK_EDGE + 21.0, 16.0, TAPE_FLOOR, 3.0, IRON, 1.0, 0.0, 0.0)
+    profile(back - PARTITION * 0.5, 0.0, roof, PARTITION * 0.5, DOCK_EDGE + 12.0, 4.0, roof - TAPE_FLOOR, 2.0, INK, 0.0, 0.0, 0.0)
+    for j in 0 to 3 {
+        let y = ((j as f32) - 1.0) * (DOCK_EDGE + 10.0)
+        // The full-width receipt enters before the exit divides into two tracks.
+        let start = inlet
+        if !ship && j == 1 { start = back }
+        profile((start + outlet) * 0.5, y, roof, (outlet - start) * 0.5, 10.0, 9.0, roof - TAPE_FLOOR, 3.0, GRAPHITE, 6.0, 0.0, 0.0)
+        profile(outlet, y, roof - 19.0, 3.0, 6.0, 3.0, 125.0, 1.0, light, 2.0, 0.0, 0.0)
+        if ship { profile(inlet, y, roof - 19.0, 3.0, 6.0, 3.0, 125.0, 1.0, light, 2.0, 0.0, 0.0) }
+    }
+    profile(x, 0.0, roof + 7.0, rx + 3.0, DOCK_EDGE + 21.0, 19.0, 7.0, 2.0, light, 2.0, 0.0, 0.0)
+    let finish = BONE
+    if !ship { finish = 0x454444 }
+    profile(x, 0.0, top, rx + 3.0, DOCK_EDGE + 21.0, 19.0, 9.0, 5.0, finish, 1.0, 0.0, 0.0)
+    for j in 0 to 2 {
+        let side = (j as f32) * 2.0 - 1.0
+        let y = side * (DOCK_EDGE - 22.0)
+        profile(outlet - 23.0, y, top + 2.5, 7.0, 7.0, 7.0, 2.5, 1.0, IRON, 5.0, 0.0, 0.0)
+        profile(inlet + 23.0, y, top + 2.5, 7.0, 7.0, 7.0, 2.5, 1.0, IRON, 5.0, 0.0, 0.0)
+        if ship {
+            profile(x, y, top + 1.0, rx - 49.0, 23.0, 11.0, 1.0, 0.5, INK, 0.0, 0.0, 0.0)
+            profile(x, y, top + 2.0, rx - 65.0, 3.0, 3.0, 1.0, 0.5, light, 2.0, 0.0, 0.0)
+            profile(x + 183.0 * side, 0.0, top + 1.0, 39.0, 134.0, 17.0, 1.0, 0.5, INK, 0.0, 0.0, 0.0)
+            profile(x + 183.0 * side, 0.0, top + 2.0, 34.0, 126.0, 14.0, 1.0, 0.5, GRAPHITE, 3.0, 0.0, 0.0)
+        }
+    }
+    if !ship {
+        winder(top)
+        return
+    }
+    profile(0.0, 89.0, top + 2.0, 106.0, 28.0, 12.0, 2.0, 2.0, INK, 0.0, 0.0, 0.0)
+    engrave("linker", 0.0, 89.0, top + 3.3, 31.0, PAPER)
+    carrousel()
+}
+
+fn build_station(i: i32) {
+    station = i
+    local_x = station_x[i]
+    local_y = 0.0
+    if i == 0 { typewriter() } else if i == 1 { printing_press() } else { paper_station(i == 3) }
+}
+
+fn init_machines() {
+    machine_shader = gpu_shader_graphics(vs_shell, fs_shell).resource_id
+    plate_shader = gpu_shader_graphics(vs_plate, fs_type).resource_id
+    type_count = 0
+    for i in 0 to 4 {
+        build_station(i)
+        station_profiles[i + 1] = profile_count
+        station_plates[i + 1] = type_count
+    }
+    let size = (profile_count * PROFILE_WORDS * 4) as u64
+    profile_buffer = gpu_malloc(size, GPU_MEM_DEVICE, "machine profiles")
+    gpu_write(profile_buffer, profiles, size)
+    let bytes = (type_count * TYPE_STRIDE * 4) as u64
+    plate_buffer = gpu_malloc(bytes, GPU_MEM_DEVICE, "machine names")
+    gpu_write(plate_buffer, type_data, bytes)
+}
+
+fn draw_machines() {
+    if elapsed < 0.17 || elapsed > 22.94 { return }
+    // The bound includes all four footprints and the height of the
+    // carriage. Account for yaw and perspective before dropping a station.
+    let reach = 0.5 * lens[4] + 520.0
+    let factor = abs(lens[7]) - abs(lens[8] * lens[10]) / 3.8
+    let first = 4
+    let end = 0
+    for i in 0 to 4 {
+        if abs(station_x[i] - lens[11]) * factor > reach { continue }
+        first = min(first, i)
+        end = i + 1
+    }
+    if first >= end { return }
+    lens[29] = station_profiles[first] as f32
+    lens[38] = station_plates[first] as f32
+    if first == 0 {
+        carriage_uniforms(48, elapsed)
+        carriage_uniforms(52, lens[26])
+    }
+    gpu_set_root_data(lens, 224)
+    gpu_set_shader(machine_shader)
+    gpu_set_state(solid_state)
+    gpu_set_storage(profile_buffer)
+    gpu_draw_vertices(0, ROUND_SEGMENTS * 6 * 4, station_profiles[end] - station_profiles[first])
+    gpu_set_shader(plate_shader)
+    gpu_set_state(type_state)
+    gpu_set_storage(plate_buffer)
+    gpu_draw_vertices(0, 6, station_plates[end] - station_plates[first])
+}

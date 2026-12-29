@@ -1,0 +1,23 @@
+use simd
+use shader
+
+struct pixel { position: float4 }
+
+fn radical_inverse(index: i32, base: i32) f32 {
+    let i = index
+    let f = 1.0
+    let h = 0.0
+    loop i > 0 {
+        f /= base as f32
+        h += f * ((i % base) as f32)
+        i /= base
+    }
+    return h
+}
+
+fn halton(p: pixel) float4 {
+    let i = p.position.x as i32
+    let u = radical_inverse(i, 2)
+    let v = radical_inverse(i, 3)
+    return float4 { u, v, 0.0, 1.0 }
+}

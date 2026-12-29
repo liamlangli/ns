@@ -1,0 +1,353 @@
+// Build-time only. bake.sh supplies the nsc lexer and parser.
+use std
+use os
+use font
+use nsfont
+use compress
+
+// 0..4095 glyph metrics, 4096..8191 token streams, 8192..12287 grain.
+lit WIDTH = 512
+lit HEIGHT = 608
+let texel = PLATE_TEXELS
+let data = [u8](PLATE_BYTES)
+let glyph_count = 0
+let pen_x = 1
+let pen_y = 1
+let line_h = 0
+
+fn median_byte(a: i32, b: i32, c: i32) i32 {
+    return min(max(a, b), max(min(a, b), c))
+}
+
+fn sample_dist(src: [u8], i: i32) i32 {
+    return median_byte(src[i] as i32, src[i + 1] as i32, src[i + 2] as i32)
+}
+
+// The site mark only needs luminance and alpha. Its sparse, constant
+// fields compress best with unfiltered scanlines.
+lit ICON_SIZE = 80
+lit ICON_STRIDE = 1 + ICON_SIZE * 2
+
+fn icon_png(rows: [u8]) [u8] {
+    let cap = compress_zlib_bound(rows.len)
+    let pixels = [u8](cap)
+    let len = compress_zlib_deflate(rows, rows.len, pixels, cap, COMPRESS_LEVEL_BEST)
+    assert len > 0
+    let png = u_bytes_new(len + 57)
+    u_bytes_push_u32_be(png, 0x89504e47u)
+    u_bytes_push_u32_be(png, 0x0d0a1a0au)
+    let header = [u8](13)
+    u_write_u32_be(header, 0, ICON_SIZE as u32)
+    u_write_u32_be(header, 4, ICON_SIZE as u32)
+    header[8] = 8ub
+    header[9] = 4ub
+    png_push_chunk(png, 73ub, 72ub, 68ub, 82ub, header, 13)
+    png_push_chunk(png, 73ub, 68ub, 65ub, 84ub, pixels, len)
+    png_push_chunk(png, 73ub, 69ub, 78ub, 68ub, [u8](0), 0)
+    return u_bytes_trim(png)
+}
+
+fn icon_letter(pixels: [u8], g: nsfont_glyph, src: [u8], stride: i32, x0: i32) {
+    for y in 0 to g.height {
+        for x in 0 to g.width {
+            let score = sample_dist(src, ((g.y + y) * stride + g.x + x) * 4)
+            let a = clamp(5 * (score - 102), 0, 255)
+            let pos = (19 + y) * ICON_STRIDE + 1 + 2 * (x0 + x)
+            pixels[pos] = (10 + a * 234 / 255) as u8
+        }
+    }
+}
+
+fn pack_icon(file: nsfont_file, src: [u8]) {
+    let pixels = [u8](ICON_STRIDE * ICON_SIZE)
+    for y in 0 to ICON_SIZE {
+        for x in 0 to ICON_SIZE {
+            let dx = max(0.0, abs((x as f32) - 39.5) - 22.0)
+            let dy = max(0.0, abs((y as f32) - 39.5) - 22.0)
+            let d = sqrt((dx * dx + dy * dy) as f64) as f32
+            let pos = y * ICON_STRIDE + 1 + x * 2
+            pixels[pos] = 10ub
+            pixels[pos + 1] = (255.0 * clamp(18.5 - d, 0.0, 1.0)) as u8
+        }
+    }
+    let face = file.faces[0]
+    icon_letter(pixels, face.glyphs[nsfont_find_glyph(face, 110)], src, file.atlas_width, 5)
+    icon_letter(pixels, face.glyphs[nsfont_find_glyph(face, 115)], src, file.atlas_width, 42)
+    let bytes = icon_png(pixels)
+    assert bytes.len > 0
+    assert os_write_file_bytes_atomic("icon.png", bytes, bytes.len) == 1
+}
+
+// Filter the small Chinese captions at two thirds of the original em.
+// Sample at the centre of the new pixel and clamp the last row/column.
+fn caption_sample(g: nsfont_glyph, src: [u8], stride: i32, x: i32, y: i32) i32 {
+    let sx = (x * 3) / 2
+    let sy = (y * 3) / 2
+    let p = ((g.y + sy) * stride + g.x + sx) * 4
+    let dx = min(1, g.width - sx - 1) * 4
+    let dy = min(1, g.height - sy - 1) * stride * 4
+    let fx = 1 + 2 * (x & 1)
+    let fy = 1 + 2 * (y & 1)
+    let a = sample_dist(src, p) * (4 - fx) + sample_dist(src, p + dx) * fx
+    let b = sample_dist(src, p + dy) * (4 - fx) + sample_dist(src, p + dx + dy) * fx
+    return (a * (4 - fy) + b * fy + 8) / 16
+}
+
+fn put_glyph(g: nsfont_glyph, code: i32, src: [u8], stride: i32, center: i32) {
+    let gw = g.width
+    let gh = g.height
+    let em = 42
+    let steps = tone_steps(code)
+    if code >= 256 && code < 384 {
+        em = 64
+    }
+    if code >= 0x4e00 && code != 0x5b89 && code != 0x88c5 {
+        gw = (gw * 2 + 2) / 3
+        gh = (gh * 2 + 2) / 3
+        em = 28
+    }
+    if pen_x + gw + 1 > WIDTH {
+        pen_x = 1
+        pen_y += line_h + 1
+        line_h = 0
+    }
+    assert pen_y + gh < HEIGHT
+    let base = 4 + glyph_count * 12
+    assert base + 12 <= 4096
+    nsfont_put_u16_le(data, base, code)
+    nsfont_put_u16_le(data, base + 2, pen_x)
+    nsfont_put_u16_le(data, base + 4, pen_y)
+    data[base + 6] = gw as u8
+    data[base + 7] = gh as u8
+    data[base + 8] = (64 + (g.xoffset as i32)) as u8
+    data[base + 9] = (64 + (g.yoffset as i32) - center) as u8
+    data[base + 10] = (g.xadvance + 0.5) as u8
+    data[base + 11] = em as u8
+    let above = [i32](gw)
+    let bytes = (gw * gh + 1) / 2
+    assert texel + bytes <= VOUCHER_INDEX
+    for y in 0 to gh {
+        let left = 0
+        let diagonal = 0
+        let p = ((g.y + y) * stride + g.x) * 4
+        for x in 0 to gw {
+            let d = sample_dist(src, p + x * 4)
+            if em == 28 { d = caption_sample(g, src, stride, x, y) }
+            let q = (d * steps + 127) / 255
+            let delta = (q - predict_tone(left, above[x], diagonal)) & 15
+            let index = y * gw + x
+            let pos = texel + index / 2
+            data[pos] = ((data[pos] as i32) | (delta << ((index & 1) * 4))) as u8
+            diagonal = above[x]
+            above[x] = q
+            left = q
+        }
+    }
+    texel += bytes
+    pen_x += gw + 1
+    if gh > line_h { line_h = gh }
+    glyph_count += 1
+}
+
+fn in_charset(s: str, code: i32) bool {
+    for i in 0 to s.len {
+        if s[i] == code { return true }
+    }
+    return false
+}
+
+// Include literal text in the UI and every printable byte in the three
+// examples. The ASCII conversion table in plate.ns is never drawn.
+fn scan_labels(used: [bool]) {
+    for file in 0 to os_dir_scan("src") {
+        let path = os_entry_path(file)
+        let n = path.len
+        if n < 3 || substr(path, n - 3, 3) != ".ns" { continue }
+        if n >= 8 && substr(path, n - 8, 8) == "plate.ns" { continue }
+        let src = os_read_file(path)
+        let spans = [tok](src.len + 1)
+        let count = tokenize(src, spans, spans.len)
+        for i in 0 to count {
+            let t = spans[i]
+            if t.kind != TK_STR && t.kind != TK_STR_FMT { continue }
+            let chars = u_utf8_decode(substr(src, t.start + 1, t.len - 2))
+            for j in 0 to chars.len {
+                let cp = chars.data[j]
+                if cp >= 32 && cp < used.len { used[cp] = true }
+            }
+        }
+    }
+}
+
+fn scan_programs(used: [bool]) {
+    for file in 0 to os_dir_scan("examples") {
+        let src = os_read_file(os_entry_path(file))
+        for j in 0 to src.len {
+            if src[j] >= 32 && src[j] < 127 { used[src[j]] = true }
+        }
+    }
+}
+
+fn pack_text() {
+    let used = [bool](65536)
+    scan_labels(used)
+    let latin = nsfont_read("../../lib/assets/latin_mono.nsfont")
+    assert latin.ok && latin.faces.len == 2
+    let rgb = nsfont_decode_msdf_rgba(latin)
+    for i in 0 to 2 {
+        if i == 1 { scan_programs(used) }
+        let face = latin.faces[i]
+        let center = 21
+        if i == 1 { center = 28 }
+        for j in 0 to face.glyphs.len {
+            let g = face.glyphs[j]
+            let cp = g.codepoint
+            if cp < 32 || cp >= 127 || !used[cp] { continue }
+            let letter = (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122)
+            let digit = cp >= 48 && cp <= 57
+            if !letter && !digit && !in_charset(" ,.-/", cp) {
+                if i == 0 || !in_charset("|:[]<>(){}+*=_%", cp) { continue }
+            }
+            put_glyph(g, cp + 128 * i, rgb, latin.atlas_width, center)
+        }
+    }
+    let bold = nsfont_read("../../lib/assets/avant_garde_bold.nsfont")
+    assert bold.ok && bold.faces.len == 1 && bold.faces[0].font_size == 64.0
+    let title = nsfont_decode_msdf_rgba(bold)
+    pack_icon(bold, title)
+    for g in bold.faces[0].glyphs {
+        if !in_charset("Install nanoscript165.8", g.codepoint) { continue }
+        let center = 31
+        if g.codepoint < 65 { center = 28 }
+        put_glyph(g, g.codepoint + 256, title, bold.atlas_width, center)
+    }
+    let cn = nsfont_read("../../lib/assets/pingfang_sc.nsfont")
+    assert cn.ok && cn.faces.len == 1
+    let cjk = nsfont_decode_msdf_rgba(cn)
+    for cp in 0x4e00 to 0xa000 {
+        if !used[cp] { continue }
+        let index = nsfont_find_glyph(cn.faces[0], cp)
+        if index < 0 { print(`Missing U+ (decimal) {cp}\n`) }
+        assert index >= 0
+        put_glyph(cn.faces[0].glyphs[index], cp, cjk, cn.atlas_width, 25)
+    }
+    nsfont_put_u16_le(data, 0, glyph_count)
+    nsfont_put_u16_le(data, 2, PLATE_VERSION)
+    print(`{glyph_count} glyphs, {pen_y + line_h} rows, {texel} bytes used\n`)
+}
+
+fn ink(kind: i32, next: i32) i32 {
+    if kind == TK_TYPE { return 2 }
+    if kind == TK_INT || kind == TK_FLOAT { return 3 }
+    if kind == TK_IDENT && next == TK_LPAREN { return 4 }
+    if kind >= TK_USE && kind <= TK_MATCH { return 1 }
+    if kind == TK_IDENT { return 0 }
+    return 5
+}
+
+// Eight-byte header, verbatim sample, then six bytes for each lexical
+// token. The typesetter and the clipboard read the very same source bytes.
+fn pack_sample(path: str, offset: i32, sample: i32) i32 {
+    let pos = offset
+    let src = os_read_file(path)
+    let spans = [tok](src.len + 1)
+    let count = tokenize(src, spans, spans.len)
+    let start = pos
+    pos += 8
+    assert pos + src.len < 8192
+    for i in 0 to src.len {
+        assert src[i] == 10 || (src[i] >= 32 && src[i] < 127)
+        data[pos + i] = src[i] as u8
+    }
+    pos += src.len
+    let entry = -1
+    let entry_pos = 0
+    let total = 0
+    let line = 0
+    let rows = 0
+    let columns = 0
+    for i in 0 to count {
+        let t = spans[i]
+        assert t.kind != TK_ERROR
+        if t.kind == TK_EOL {
+            line = t.start + t.len
+            continue
+        }
+        if t.kind == TK_FN {
+            entry = t.line - 1
+            entry_pos = line
+        }
+        let col = t.start - line
+        rows = t.line
+        columns = max(columns, col + t.len)
+        assert pos + 6 <= 8192 && rows < 100 && columns < 256
+        data[pos] = (t.line - 1) as u8
+        data[pos + 1] = col as u8
+        data[pos + 2] = ink(t.kind, spans[i + 1].kind) as u8
+        data[pos + 3] = t.len as u8
+        nsfont_put_u16_le(data, pos + 4, t.start)
+        pos += 6
+        total += 1
+    }
+    assert entry >= 0 && total > 0 && total <= 128
+    // Leave one slot for the caret following the final character.
+    assert src.len - entry_pos < 512
+    nsfont_put_u16_le(data, start, total)
+    nsfont_put_u16_le(data, start + 2, src.len)
+    data[start + 4] = entry as u8
+    data[start + 5] = rows as u8
+    data[start + 6] = columns as u8
+    sample_prints(src, sample, start + 8, spans, count, entry)
+    print(`{path}  {total} tokens\n`)
+    return pos
+}
+
+// Rank the emptiest cell, then add a periodic Gaussian to its neighbours.
+// At half fill the complementary pattern is thinned by removing its densest
+// cells. Both tails stay spatially dispersed and the tile has no seam.
+fn pack_grain() {
+    let density = [f32](4096)
+    let occupied = [bool](4096)
+    let kernel = [f32](225)
+    for i in 0 to 225 {
+        let dx = i % 15 - 7
+        let dy = i / 15 - 7
+        kernel[i] = exp(-0.22 * ((dx * dx + dy * dy) as f64)) as f32
+    }
+    let seed = 739u
+    for i in 0 to 4096 {
+        seed = seed * 1664525u + 1013904223u
+        density[i] = ((seed >> 8u) as f32) * 0.00000000001
+    }
+    for rank in 0 to 4096 {
+        let best = 1000.0
+        let index = 0
+        for i in 0 to 4096 {
+            if !occupied[i] && density[i] < best {
+                best = density[i]
+                index = i
+            }
+        }
+        occupied[index] = true
+        data[8192 + index] = (rank / 16) as u8
+        for i in 0 to 225 {
+            let x = (index + i % 15 - 7) & 63
+            let y = (index / 64 + i / 15 - 7) & 63
+            density[y * 64 + x] += kernel[i]
+        }
+    }
+}
+
+fn main() {
+    pack_text()
+    let p = pack_sample("examples/fibonacci.ns", 4096, 0)
+    p = pack_sample("examples/halton.ns", p, 1)
+    p = pack_sample("examples/gelu.ns", p, 2)
+    for i in 0 to COUPONS { assert data[VOUCHER_INDEX + i * 8 + 2] > 0ub }
+    pack_grain()
+    let file = [u8](compress_gzip_bound(data.len))
+    let size = compress_gzip_deflate(data, data.len, file, file.len, 9)
+    assert size > 0
+    assert os_write_file_bytes_atomic("assets/plate.bin", file, size) == 1
+    print(`{data.len} -> {size} bytes\n`)
+}

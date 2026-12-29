@@ -1,0 +1,170 @@
+use shader
+use gpu
+use simd
+
+// One instanced pass for type and vector marks, in logical screen points.
+lit PAPER = 0xf5f5f5
+lit FOG = 0xbebebe
+lit ASH = 0x8e8e8e
+lit WHITE = 0xffffff
+lit SOOT = 0x0c0c0c
+lit HUD_WORDS = 16
+let hud = [f32](HUD_WORDS * 1024)
+let hud_count = 0
+let hud_shader = 0u
+let hud_buffer: u64 = 0
+let opacity = 1.0
+let scale_ui = 1.0
+let inset = 48.0
+let compact = false
+
+fn place(x: f32, y: f32, width: f32, height: f32, kind: f32, angle: f32, a: f32, b: f32, ink: i32, alpha: f32) i32 {
+    let p = hud_count * HUD_WORDS
+    hud[p] = x
+    hud[p + 1] = y
+    hud[p + 2] = width
+    hud[p + 3] = height
+    hud[p + 4] = kind
+    hud[p + 5] = angle
+    hud[p + 6] = a
+    hud[p + 7] = b
+    let color = rgb(ink)
+    hud[p + 8] = color.x
+    hud[p + 9] = color.y
+    hud[p + 10] = color.z
+    hud[p + 11] = alpha * opacity
+    hud_count += 1
+    return p
+}
+
+fn bar(x: f32, y: f32, width: f32, height: f32, ink: i32, alpha: f32) {
+    place(x + width * 0.5, y + height * 0.5, width, height, 0.0, 0.0, 0.0, 0.0, ink, alpha)
+}
+
+fn box(x: f32, y: f32, width: f32, height: f32, radius: f32, line: f32, ink: i32, alpha: f32) {
+    place(x + width * 0.5, y + height * 0.5, width, height, 0.0, 0.0, radius, line, ink, alpha)
+}
+
+fn rule(ax: f32, ay: f32, bx: f32, by: f32, thickness: f32, ink: i32, alpha: f32) {
+    let dx = bx - ax
+    let dy = by - ay
+    let len = sqrt((dx * dx + dy * dy) as f64) as f32
+    let angle = atan2(dy as f64, dx as f64) as f32
+    place((ax + bx) * 0.5, (ay + by) * 0.5, len + thickness, thickness, 0.0, angle, thickness * 0.5, 0.0, ink, alpha)
+}
+
+fn circle(x: f32, y: f32, radius: f32, line: f32, ink: i32, alpha: f32) {
+    place(x, y, 2.0 * radius, 2.0 * radius, 1.0, 0.0, radius, line, ink, alpha)
+}
+
+fn span(text: str, face: i32, em: f32, tracking: f32) f32 {
+    let width = 0.0
+    let i = 0
+    loop i < text.len {
+        let id = glyph_index(text, i, face)
+        width += letters[id].advance * em / letters[id].em + tracking
+        if (text[i] & 255) >= 128 { i += 2 }
+        i += 1
+    }
+    return width - tracking
+}
+
+fn text_at(text: str, face: i32, x: f32, y: f32, em: f32, spacing: f32, weight: f32, ink: i32) f32 {
+    let pen = x
+    let i = 0
+    loop i < text.len {
+        let glyph_id = glyph_index(text, i, face)
+        let g = letters[glyph_id]
+        let scale = em / g.em
+        if g.w > 0.0 {
+            let cx = pen + (g.left + g.w * 0.5) * scale
+            let cy = y + (g.top + g.h * 0.5) * scale
+            let range = 4.0
+            if g.em == 64.0 { range = 5.0 }
+            let p = place(cx, cy, g.w * scale, g.h * scale, 2.0, 0.0, scale * range, weight, ink, 1.0)
+            hud[p + 12] = g.u / (ATLAS_W as f32)
+            hud[p + 13] = g.v / (ATLAS_H as f32)
+            hud[p + 14] = g.w * g.texels / (ATLAS_W as f32)
+            hud[p + 15] = g.h * g.texels / (ATLAS_H as f32)
+        }
+        pen += g.advance * scale + spacing
+        if (text[i] & 255) >= 128 { i += 2 }
+        i += 1
+    }
+    return pen - spacing
+}
+
+fn label(text: str, x: f32, y: f32, em: f32, ink: i32) f32 {
+    return text_at(text, SANS, x, y, em, 0.0, 0.035, ink)
+}
+
+fn mono(text: str, x: f32, y: f32, em: f32, ink: i32) f32 {
+    return text_at(text, MONO, x, y, em, 0.0, 0.04, ink)
+}
+
+struct mark {
+    position: float4,
+    point: float2,
+    bounds: float2,
+    uv: float2,
+    color: float4,
+    shape: float4
+}
+
+fn vs_mark() mark {
+    let base = shader_instance_id() * HUD_WORDS
+    let corner = quad(shader_vertex_id())
+    let shape = four(base + 4)
+    let half = pair(base + 2) * 0.5
+    let pad = 1.0
+    if shape.x == 2.0 { pad = 0.0 }
+    let p = (corner * 2.0 - 1.0) * (half + pad)
+    let location = pair(base) + spin(p, cosine(shape.y), sine(shape.y))
+    let uv = pair(base + 12) + pair(base + 14) * corner
+    let clip = location / float2 { shader_root_f32(30), shader_root_f32(31) }
+    let position = float4 { clip.x * 2.0 - 1.0, 1.0 - clip.y * 2.0, 0.0, 1.0 }
+    return mark { position, p, half, uv, four(base + 8), shape }
+}
+
+fn rectangle_distance(p: float2, extent: float2, r: f32) f32 {
+    let d = float2 { abs(p.x), abs(p.y) } - extent + r
+    return length(float2 { max(d.x, 0.0), max(d.y, 0.0) }) + min(max(d.x, d.y), 0.0) - r
+}
+
+fn fs_mark(m: mark) float4 {
+    let pixel = shader_root_f32(30) / shader_root_f32(2)
+    let aa = 0.62 * pixel
+    let kind = m.shape.x
+    let color = m.color
+    if kind == 2.0 {
+        let coverage = shader_sample_texture_lod(m.uv, 0.0).x
+        color.w *= unit((coverage - 0.5 + m.shape.w) * max(1.1, m.shape.z / pixel) + 0.5)
+        return color
+    }
+    let d = rectangle_distance(m.point, m.bounds, m.shape.z)
+    if kind == 1.0 { d = length(m.point) - m.shape.z }
+    if kind == 3.0 {
+        let x = m.point.x
+        let y = abs(m.point.y)
+        d = max(0.50 * x + 0.866 * y, -x) - m.shape.z
+    }
+    if m.shape.w > 0.0 { d = abs(d + m.shape.w * 0.5) - m.shape.w * 0.5 }
+    color.w *= ramp(aa, -aa, d)
+    return color
+}
+
+fn init_hud() {
+    hud_shader = gpu_shader_graphics(vs_mark, fs_mark).resource_id
+    hud_buffer = gpu_malloc((hud.len * 4) as u64, GPU_MEM_SHARED | GPU_MEM_FRAMES, "screen type")
+}
+
+fn flush_hud() {
+    if hud_count == 0 { return }
+    lens[0] = atlas as f32
+    gpu_set_root_data(lens, 192)
+    gpu_set_storage(hud_buffer)
+    gpu_write(hud_buffer, hud, (hud_count * HUD_WORDS * 4) as u64)
+    gpu_set_shader(hud_shader)
+    gpu_set_state(hud_state)
+    gpu_draw_vertices(0, 6, hud_count)
+}

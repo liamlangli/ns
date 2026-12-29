@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the original samples with no host compiler available. Only execute
+# Build the samples with no host compiler available. Only execute
 # programs that finish without a display or a free system port in this test.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -22,58 +22,41 @@ for file in "$samples"/*.ns; do
     fi
     count=$((count + 1))
 done
-for name in gui shader transpile http_server tcp_echo; do
-    test -s "$name.nsc"
-done
+test -s http_server.nsc
+test -s tcp_echo.nsc
 platform=$(uname -s)
-for name in gui shader transpile; do
+for name in gradient hilbert; do
     case "$platform" in
         Darwin) LC_ALL=C grep -aq 'metal_stdlib' "$name.nsc" ;;
         Linux) LC_ALL=C grep -aq 'gl_Position' "$name.nsc" ;;
     esac
+    for target in glsl hlsl wgsl; do
+        out="$name-$target"
+        NS_EXECUTABLE=/usr/bin/false "$nsc" shaders --cpu "--$target" "$samples/$name.ns" -o "$out" >shaders.log
+        test -s "$out/vs_main.$target"
+        test -s "$out/fs_main.$target"
+    done
 done
 
-# Named struct fields and vector components also occur in the portable shaders.
-for target in glsl hlsl wgsl; do
-    NS_EXECUTABLE=/usr/bin/false "$nsc" shaders --cpu "--$target" "$samples/shader.ns" -o "$target" >shaders.log
-    test -s "$target/vs_main.$target"
-    test -s "$target/fs_main.$target"
-done
-
-run_sample() {
-    "$nsc" run "$1.nsc" >"$1.log" 2>&1 || {
-        cat "$1.log" >&2
+# image_copy reads the PNG produced by ray_sphere.
+for name in syntax tasks ray_sphere image_copy; do
+    "$nsc" run "$name.nsc" >"$name.log" 2>&1 || {
+        cat "$name.log" >&2
         exit 1
     }
-}
-
-for name in add block container enum expr fib main parse task token union rt; do
-    run_sample "$name"
 done
-test "$(cat add.log)" = '3.00'
-test "$(cat fib.log)" = '55'
-test "$(cat expr.log)" = '1.00, 2.00'
-test "$(cat main.log)" = '1.00, 1.00'
-test "$(cat enum.log)" = '1'
-test "$(cat block.log)" = 'add result: 8
-sub result: 2
-capture result: 16
-doubled result: 42'
-grep -Fxq 'fib(10) = 55' task.log
-grep -Fxq 'fib(20) = 6765' task.log
-grep -Fxq 'fib(10) + fib(11) = 144' task.log
-grep -Fxq 'dispatch result: 1337' task.log
-grep -Eq '^cancelled: true task#[0-9]+\[cancelled\]$' task.log
+test "$(cat syntax.log)" = 'sum = 3.00
+fib(10) = 55
+permission bits = 3
+point sum = 4.00, 6.00
+amy is 32
+shifted = 16, doubled = 42'
+grep -Fxq 'fib(10) = 55' tasks.log
+grep -Fxq 'fib(20) = 6765' tasks.log
+grep -Fxq 'fib(10) + fib(11) = 144' tasks.log
+grep -Fxq 'dispatch result: 1337' tasks.log
+grep -Eq '^cancelled: true task#[0-9]+\[cancelled\]$' tasks.log
 
-# The first assertion in this example intentionally fails.
-status=0
-"$nsc" run assert.nsc >assert.log 2>&1 || status=$?
-test "$status" = 1
-grep -q 'assertion failed' assert.log
-
-mv bin/output.png bin/input.png
-run_sample image_copy
 grep -Fxq 'loaded 128x128, 4 channels' image_copy.log
-grep -Fxq 'saved copy: true' image_copy.log
-cmp bin/input.png bin/output.png
-echo "PASS: nsc built $count standalone samples and ran all 14 noninteractive cases"
+cmp bin/sphere.png bin/copy.png
+echo "PASS: nsc built $count standalone samples and ran the noninteractive cases"

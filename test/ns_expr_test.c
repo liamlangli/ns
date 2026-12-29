@@ -36,6 +36,17 @@ int main() {
         "    return lookup[\"key\"].name == \"renamed\" && lookup[\"key\"].values[1] == 42\n"
         "}\n"), "heap struct reference fields load handles on reads and preserve lvalues on writes.");
 
+    // Like a native view, the heap record starts with an empty callback slot.
+    ns_expect(ns_expr_eval_bool(
+        "type callback = (ref event) -> void\n"
+        "struct event { count: i32, on_fire: callback }\n"
+        "fn main() bool {\n"
+        "    let events = [event](1)\n"
+        "    events[0].count = 7\n"
+        "    events[0].on_fire({ item in assert item.count == 7 })\n"
+        "    return events[0].count == 7\n"
+        "}\n"), "callback registration writes to the heap field slot without disturbing adjacent fields.");
+
     {
         const char *src =
             "struct resource_type { value_type: type }\n"

@@ -11,7 +11,7 @@
 //   - NS_SHADER_WGSL:        WGSL (WebGPU)
 //   - NS_SHADER_GLSL_ES:     GLSL ES 3.00 graphics with a sampled texture (WebGL2)
 //
-// Shader entries are ordinary ns fns (see sample/ns/shader.ns): a vertex fn maps
+// Shader entries are ordinary ns fns (see sample/ns/hilbert.ns): a vertex fn maps
 // an input struct to a stage-io struct whose `position: float4` field is the clip
 // position, and a fragment fn maps the stage-io struct to a float4 color. The
 // supported language subset covers scalars, the simd vector structs

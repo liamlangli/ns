@@ -1,32 +1,33 @@
-#include "ns.h"
+// Register a C function, call it from Nanoscript, then read the result in C.
 #include "ns_def.h"
-
 #include <stdio.h>
 
-i32 add(i32 a, i32 b) {
+static i32 add(i32 a, i32 b) {
     return a + b;
 }
 
-const i8 *script = 
-"use std\n"
-"let c = add(1, 2)\n"
-"print(`Hello, ns! {c}\n`)\n";
-
-i32 main() {
+int main(void) {
     ns_vm vm = {0};
-
-    ns_fn_def add_fn = {0};
-    add_fn.name = ns_str_cstr("add");
-    add_fn.lib = ns_str_cstr("");
-    add_fn.args = (ns_arg_def[]){
-        { .name = ns_str_cstr("a"), .type = ns_type_i32 },
-        { .name = ns_str_cstr("b"), .type = ns_type_i32 },
+    ns_arg_def args[] = {
+        {.name = ns_str_cstr("a"), .type = ns_type_i32},
+        {.name = ns_str_cstr("b"), .type = ns_type_i32},
     };
-    add_fn.arg_count = 2;
-    add_fn.ret = ns_type_i32;
-    add_fn.fn = add;
-    ns_vm_def_fn(&vm, &add_fn);
-    ns_return_value ret = ns_eval(&vm, ns_str_cstr(script), ns_str_cstr("<eval>"));
-    ns_return_assert(ret);
-    return 0;
+    ns_fn_def fn = {
+        .name = ns_str_cstr("add"),
+        .lib = ns_str_cstr(""),
+        .args = args,
+        .arg_count = 2,
+        .ret = ns_type_i32,
+        .fn = add,
+    };
+    ns_vm_def_fn(&vm, &fn);
+
+    ns_str script = ns_str_cstr("fn main() i32 { return add(1, 2) }\n");
+    ns_return_value result = ns_eval(&vm, script, ns_str_cstr("<eval>"));
+    ns_return_assert(result);
+    if (ns_return_is_error(result)) return 1;
+
+    i32 sum = ns_eval_number_i32(&vm, result.r);
+    printf("add(1, 2) = %d\n", sum);
+    return sum == 3 ? 0 : 1;
 }

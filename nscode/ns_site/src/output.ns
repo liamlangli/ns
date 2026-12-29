@@ -1,0 +1,133 @@
+use simd
+use gpu
+use shader
+
+// Fibonacci instruction bytes from ns --aarch (little endian), --amd64
+// with Microsoft and System V x64 ABIs, and the Wasm function body after
+// its local declarations. One bit per hole on the moving tape.
+let target_names = ["aarch64", "x86_64_win", "amd64_linux", "wasm"]
+let instructions = [
+    0xfd, 0x7b, 0xbf, 0xa9, 0xfd, 0x03, 0x00, 0x91, 0xff, 0x83, 0x03, 0xd1, 0xf3, 0x53, 0x00, 0xa9,
+    0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x56, 0x55, 0x48, 0x8b, 0xec, 0x48, 0x81,
+    0x55, 0x48, 0x8b, 0xec, 0x48, 0x81, 0xec, 0xe0, 0x00, 0x00, 0x00, 0x48, 0x89, 0x9d, 0x40, 0xff,
+    0x41, 0x00, 0x21, 0x01, 0x03, 0x40, 0x20, 0x01, 0x41, 0x00, 0x46, 0x04, 0x40, 0x41, 0x00, 0x21
+]
+let punch_data: u64 = 0
+let etching_shader = 0u
+let roll_shader = 0u
+let matrix_shader = 0u
+let code_image = 0u
+let impressions: u64 = 0
+let impression_count = 0
+let paper_text: u64 = 0
+let paper_letters = 0
+
+fn print_line(i: i32, text: str, y: f32, z: f32, em: f32, ink: i32, kind: f32) {
+    let dx = em * 0.6
+    let x = -0.5 * dx * (text.len as f32)
+    for j in 0 to text.len {
+        let g = letters[char_map[MONO + text[j]]]
+        if g.w > 0.0 { stamp(g, x, y, em, ink, float4 { i as f32, kind, z, 0.0 }) }
+        x += dx
+    }
+}
+
+fn save_type(name: str) u64 {
+    let size = (type_count * TYPE_STRIDE * 4) as u64
+    let buffer = gpu_malloc(size, GPU_MEM_DEVICE, name)
+    gpu_write(buffer, type_data, size)
+    return buffer
+}
+
+fn init_output() {
+    roll_shader = gpu_shader_graphics(vs_roll, fs_roll).resource_id
+    matrix_shader = gpu_shader_graphics(vs_matrix, fs_matrix).resource_id
+    etching_shader = gpu_shader_graphics(vs_lettering, fs_type).resource_id
+    let bytes = (instructions.len * 4) as u64
+    punch_data = gpu_malloc(bytes, GPU_MEM_DEVICE, "punched instructions")
+    gpu_write(punch_data, instructions, bytes)
+    compose_form_type()
+    impression_count = type_count
+    impressions = save_type("paper type")
+    let usage = GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET
+    code_image = gpu_texture_create(CODE_PIXELS, CODE_PIXELS, 1, GPU_PIXELFORMAT_R16F, usage, 1, GPU_TEXTURE_2D, "printing plate")
+    gpu_pipeline_prewarm_pass(matrix_shader, hud_state, code_image, 0u, 0u, 0u, 0u, GPU_PIPELINE_PRIORITY_NORMAL)
+    type_count = 0
+    for i in 0 to 4 { print_line(i, target_names[i], -2.0, 61.35, 23.5, INK, 1.0) }
+    paper_letters = type_count
+    paper_text = save_type("shipping labels")
+}
+
+// Bake once at 2x resolution. The print follows the rotating paper surface.
+fn vs_matrix() character {
+    let i = shader_instance_id() * TYPE_STRIDE
+    let corner = quad(shader_vertex_id())
+    let p = pair(i) + corner * pair(i + 2)
+    let q = p * (2.0 / (CODE_PIXELS as f32)) - 1.0
+    let uv = pair(i + 4) + corner * pair(i + 6)
+    let zero = float3 { 0.0, 0.0, 0.0 }
+    let weight = 0.395 - shader_buffer_f32(0, i + 12)
+    return character { float4 { q.x, -q.y, 0.0, 1.0 }, uv, rgba(triple(i + 8), 1.0), zero, weight }
+}
+
+fn fs_matrix(g: character) float4 {
+    let alpha = type_alpha(g)
+    if g.weight < 0.0 { alpha = 0.81 }
+    return rgba(xyz(g.color), alpha)
+}
+
+fn bake_matrix() {
+    gpu_pass_begin("print paper stock", code_image, 0u, 0u, 0u, 0u, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 0.0, GPU_DEPTH_CLEAR)
+    gpu_set_viewport(0, 0, CODE_PIXELS, CODE_PIXELS)
+    lens[0] = atlas as f32
+    gpu_set_root_data(lens, 192)
+    gpu_set_shader(matrix_shader)
+    gpu_set_state(hud_state)
+    gpu_set_storage(impressions)
+    gpu_draw_vertices(0, 6, impression_count)
+    gpu_pass_end()
+}
+
+// Only the camera at the stop determines registration. During the trip
+// neither the dolly nor the shutter can impart extra spin to the rolls.
+fn reel_uniforms() {
+    let eye = inspection_eye(w / h)
+    for i in 0 to 4 {
+        let a = roll_pose(i, elapsed)
+        let b = roll_pose(i, lens[26])
+        let stop = roll_pose(i, TAPE_STOP)
+        let angle = registration(stop, eye)
+        let p = 48 + 4 * i
+        lens[p] = a.center.x
+        if a.visible == 0.0 { lens[p] = -16384.0 }
+        lens[p + 1] = a.angle + angle
+        lens[p + 2] = b.center.x
+        lens[p + 3] = b.angle + angle
+    }
+}
+
+fn draw_output() {
+    if elapsed < 10.1 || elapsed > 22.94 { return }
+    reel_uniforms()
+    lens[0] = code_image as f32
+    gpu_set_root_data(lens, 256)
+    gpu_set_state(solid_state)
+    gpu_set_shader(roll_shader)
+    gpu_set_storage(punch_data)
+    gpu_draw_vertices(0, WRAP_STEPS * 6 * 5, 4)
+    lens[0] = atlas as f32
+    gpu_set_root_data(lens, 192)
+}
+
+fn vs_lettering() character {
+    let i = shader_instance_id() * TYPE_STRIDE
+    let uv = quad(shader_vertex_id())
+    let q = pair(i) + uv * pair(i + 2)
+    let p = float3 { q.x, q.y, shader_buffer_f32(0, i + 14) }
+    let id = shader_buffer_f32(0, i + 12) as i32
+    let current = project(carry(p, package_pose(id, shader_root_f32(14))), 4)
+    let previous = project(carry(p, package_pose(id, shader_root_f32(26))), 16)
+    let motion = movement(current, previous)
+    let weight = 0.368
+    return character { current, pair(i + 4) + uv * pair(i + 6), rgba(triple(i + 8), 1.0), motion, weight }
+}

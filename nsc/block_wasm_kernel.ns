@@ -54,11 +54,11 @@ fn bwk_put_u8(wb: i32, bp: i32, byte_val: u32) i32 {
     let sh = ((bp & 3) * 8) as u32
     let v = byte_val & 255u
     if sh == 0u {
-        shader_buffer_store_i32(BIR_BUF_OUT_CODE, wi, v as i32)
+        kernel_buffer_store_i32(BIR_BUF_OUT_CODE, wi, v as i32)
     } else {
         let prev = shader_buffer_i32(BIR_BUF_OUT_CODE, wi) as u32
         let mask = ~(255u << sh)
-        shader_buffer_store_i32(BIR_BUF_OUT_CODE, wi, ((prev & mask) | (v << sh)) as i32)
+        kernel_buffer_store_i32(BIR_BUF_OUT_CODE, wi, ((prev & mask) | (v << sh)) as i32)
     }
     return bp + 1
 }
@@ -290,10 +290,10 @@ fn bwk_emit_expr(wb: i32, bp: i32, op: i32, dst: i32, a: i32, b: i32, pcount: i3
 
 fn bwk_store_cg(bid: i32, count: i32, regs: i32, extra: i32, st: i32) void {
     let cb = bid * BIR_CG_STRIDE
-    shader_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_COUNT, count)
-    shader_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_REGS, regs)
-    shader_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_EXTRA, extra)
-    shader_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_STATUS, st)
+    kernel_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_COUNT, count)
+    kernel_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_REGS, regs)
+    kernel_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_EXTRA, extra)
+    kernel_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_STATUS, st)
 }
 
 fn bwk_edge_len(tgt_bb: i32, pc_loc: i32, pcount: i32, ret_f32: i32) i32 {
@@ -316,7 +316,7 @@ fn cs_count_wasm() void {
     let hb = bid * BIR_HDR_STRIDE
     let st = shader_buffer_i32(BIR_BUF_HDRS, hb + BH_STATUS)
     if st != BST_OK {
-        shader_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
+        kernel_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
         bwk_store_cg(bid, 0, 0, 0, st)
         return
     }
@@ -345,7 +345,7 @@ fn cs_count_wasm() void {
         let b = shader_buffer_i32(BIR_BUF_INSTS, ip + 3)
         if op == BOP_CALL {
             if a < 0 || a >= block_count || b < 0 || b > 16 {
-                shader_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
+                kernel_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
                 bwk_store_cg(bid, 0, 0, 0, BST_FALLBACK)
                 return
             }
@@ -473,7 +473,7 @@ fn cs_count_wasm() void {
     if ret_f32 != 0 { nbytes = nbytes + 1 }
     let dflag = 0
     if use_dispatch { dflag = bb_count }
-    shader_buffer_store_i32(BIR_BUF_SIZES, bid, (nbytes + 3) / 4)
+    kernel_buffer_store_i32(BIR_BUF_SIZES, bid, (nbytes + 3) / 4)
     bwk_store_cg(bid, nbytes, extra_locals, dflag, BST_OK)
 }
 

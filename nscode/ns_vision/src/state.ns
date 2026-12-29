@@ -1,5 +1,3 @@
-use desktop
-
 struct vision_panel {
     id: u64,
     pid: i32,
@@ -407,17 +405,6 @@ fn reset_layout() {
     save_layout()
 }
 
-fn app_icon(path: str) u32 {
-    if has(g_icon_cache, path) {
-        return g_icon_cache[path]
-    }
-    let texture = desktop_app_icon(path, 64)
-    g_icon_cache[path] = texture
-    g_icon_paths[g_icon_count] = path
-    g_icon_count = g_icon_count + 1
-    return texture
-}
-
 fn panel_ready(index: i32) bool {
     if index < 0 || index >= g_panel_count {
         return false
@@ -436,84 +423,4 @@ fn panel_ready_count() i32 {
         }
     }
     return count
-}
-
-fn panels_sync() {
-    if g_demo {
-        return
-    }
-    let generation = desktop_generation()
-    if generation == g_generation {
-        return
-    }
-    g_generation = generation
-    for i in 0 to g_panel_count {
-        g_panels[i].seen = g_panels[i].scope_tab >= 0
-    }
-    for i in 0 to desktop_window_count() {
-        let info = desktop_window_at(i)
-        if info.flags != DESKTOP_VISIBLE {
-            continue
-        }
-        let found = -1
-        for j in 0 to g_panel_count {
-            if g_panels[j].scope_tab < 0 && g_panels[j].id == info.id {
-                found = j
-                break
-            }
-        }
-        if found < 0 {
-            if g_panel_count >= 64 {
-                continue
-            }
-            found = g_panel_count
-            g_panel_count = g_panel_count + 1
-            let key = os_text_hash(desktop_window_key(i))
-            let slot = default_slot(found)
-            if has(g_slots, key) {
-                slot = g_slots[key]
-            }
-            g_panels[found] = vision_panel {
-                info.id, info.pid, desktop_window_title(i), key, desktop_window_path(i), 1010.0, 568.0, slot.a, slot.e, slot.radius, 0, 0u, true, -1, "", 0, 0
-            }
-        }
-        g_panels[found].seen = true
-        g_panels[found].title = desktop_window_title(i)
-        let ratio = info.width as f32 / maxf(info.height as f32, 1.0)
-        g_panels[found].height = clampf(1010.0 / ratio, 350.0, 1100.0)
-        g_panels[found].width = g_panels[found].height * ratio
-        if g_panels[found].width > 1500.0 {
-            g_panels[found].height = g_panels[found].height * 1500.0 / g_panels[found].width
-            g_panels[found].width = 1500.0
-        }
-        if !g_hidden && g_panels[found].capture == 0 {
-            g_panels[found].capture = desktop_capture_open(info.id, 1600, 30)
-        }
-    }
-    let i = 0
-    loop i < g_panel_count {
-        if g_panels[i].seen {
-            i = i + 1
-            continue
-        }
-        let p = g_panels[i]
-        g_slots[p.key] = layout_slot {
-            p.a, p.e, p.radius
-        }
-        if p.capture != 0 {
-            desktop_capture_close(p.capture)
-        }
-        if g_selected == i {
-            g_selected = -1
-        } else {
-            if g_selected > i {
-                g_selected = g_selected - 1
-            }
-        }
-        for j in i to g_panel_count - 1 {
-            g_panels[j] = g_panels[j + 1]
-        }
-        g_panel_count = g_panel_count - 1
-        g_drag_mode = 0
-    }
 }

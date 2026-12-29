@@ -1,0 +1,88 @@
+// The print run selects twenty legible spans from the three entry points.
+// Preserve the lexer's type and a byte range into the actual program.
+let voucher_words = ["for", "0", "u", "a", "float4", "2", "i", "b", "return", "gelu",
+    "fn", "halton", "512", "=", "i32", "next", "+", "fibonacci", "let", "*"]
+let statements = ["next", "u", "i"]
+
+fn stock_class(kind: i32) i32 {
+    if kind == TK_TYPE { return 1 }
+    if kind == TK_INT { return 2 }
+    if kind == TK_IDENT { return 3 }
+    if kind >= TK_USE && kind <= TK_MATCH { return 4 }
+    assert kind == TK_ASSIGN || kind == TK_ADD || kind == TK_MUL
+    return 5
+}
+
+fn print_range(pos: i32, start: i32, t: tok, category: i32) {
+    assert t.len > 0 && t.len <= 255 && start + t.start + t.len <= 8192
+    nsfont_put_u16_le(data, pos, start + t.start)
+    data[pos + 2] = t.len as u8
+    data[pos + 3] = category as u8
+}
+
+fn ticket_run(src: str, start: i32, spans: [tok], count: i32, entry: i32) {
+    assert voucher_words.len == COUPONS
+    for i in 0 to count {
+        let t = spans[i]
+        if t.line <= entry || t.kind == TK_EOL || t.kind == TK_EOF { continue }
+        let text = substr(src, t.start, t.len)
+        for j in 0 to COUPONS {
+            let p = VOUCHER_INDEX + j * 8
+            if data[p + 2] != 0ub || text != voucher_words[j] { continue }
+            print_range(p, start, t, stock_class(t.kind))
+        }
+    }
+}
+
+// Preorder rows for the initializer on each receipt. A call owns its
+// callee and its arguments. A declaration stores its name on the let node.
+fn receipt_row(nodes: [node], spans: [tok], start: i32, pos: i32, index: i32, depth: i32) i32 {
+    assert (pos - BILL_INDEX) % BILL_BYTES < 8 + 6 * 6
+    let n = nodes[index]
+    let kind = 0
+    if n.kind == NK_LET { kind = 1 }
+    if n.kind == NK_BINARY { kind = 2 }
+    if n.kind == NK_IDENT { kind = 3 }
+    if n.kind == NK_INT { kind = 4 }
+    if n.kind == NK_CALL { kind = 5 }
+    assert kind > 0 && depth < 5
+    print_range(pos, start, spans[n.tok], kind)
+    data[pos + 4] = depth as u8
+    let next = pos + 6
+    if n.kind == NK_LET { return receipt_row(nodes, spans, start, next, n.b, depth + 1) }
+    if n.kind == NK_BINARY {
+        next = receipt_row(nodes, spans, start, next, n.a, depth + 1)
+        return receipt_row(nodes, spans, start, next, n.b, depth + 1)
+    }
+    if n.kind == NK_CALL {
+        next = receipt_row(nodes, spans, start, next, n.a, depth + 1)
+        let arg = n.b
+        for i in 0 to n.c {
+            next = receipt_row(nodes, spans, start, next, arg, depth + 1)
+            arg = nodes[arg].next
+        }
+    }
+    return next
+}
+
+fn sample_prints(src: str, sample: i32, start: i32, spans: [tok], count: i32, entry: i32) {
+    assert sample >= 0 && sample < BILLS && statements.len == BILLS
+    ticket_run(src, start, spans, count, entry)
+    let nodes = [node](count * 3)
+    let roots = [i32](count)
+    parse_program(src, spans, count, nodes, roots)
+    assert parse_error_count() == 0
+    let header = BILL_INDEX + sample * BILL_BYTES
+    for i in 0 to node_count() {
+        let n = nodes[i]
+        if n.kind != NK_LET || spans[n.tok].line <= entry { continue }
+        if node_token_text(src, spans, nodes, i) != statements[sample] { continue }
+        let pos = header + 8
+        let rows = (receipt_row(nodes, spans, start, pos, i, 0) - pos) / 6
+        assert rows <= 6
+        data[header] = rows as u8
+        print(`AST {sample}  {rows} nodes\n`)
+        return
+    }
+    assert false
+}

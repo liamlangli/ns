@@ -1,0 +1,122 @@
+use os
+use std
+use gpu
+
+// Single-channel, four-texel signed distance fields. The atlas and the
+// compiler's token records share a single small, preloaded binary.
+lit ATLAS_W = 512
+lit ATLAS_H = 608
+lit MONO = 128
+lit SANS = 0
+lit BRAND = 256
+lit EM = 42.0
+struct glyph {
+    u: f32, v: f32, w: f32, h: f32,
+    left: f32, top: f32, advance: f32, em: f32, texels: f32
+}
+let letters = [glyph](341)
+let char_map = [i32](65536)
+let paper = [u8](PLATE_BYTES)
+let streams = [i32](3)
+let sources = ["", "", ""]
+let atlas = 0u
+let blue_noise: u64 = 0
+
+fn word(i: i32) i32 {
+    return (paper[i] as i32) + (paper[i + 1] as i32) * 256
+}
+
+fn load_glyphs() {
+    let count = word(0)
+    for i in 0 to count {
+        let p = 4 + 12 * i
+        char_map[word(p)] = i
+        let em = paper[p + 11] as f32
+        let texels = 1.0
+        if em == 28.0 {
+            texels = 2.0 / 3.0
+            em = 42.0
+        }
+        letters[i] = glyph {
+            word(p + 2) as f32, word(p + 4) as f32, (paper[p + 6] as f32) / texels, (paper[p + 7] as f32) / texels,
+            (paper[p + 8] as f32) - 64.0, (paper[p + 9] as f32) - 64.0, paper[p + 10] as f32, em, texels
+        }
+    }
+    let start = 4096
+    for i in 0 to 3 {
+        streams[i] = start
+        let n = word(start)
+        start += 8 + word(start + 2) + n * 6
+    }
+}
+
+fn source_text(index: i32) str {
+    if sources[index] == "" {
+        let start = streams[index]
+        // The baker restricts code to ASCII. Cache the string only on copy.
+        let ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+        let text = ""
+        let count = word(start + 2)
+        for i in 0 to count {
+            let b = paper[start + 8 + i] as i32
+            if b == 10 { text = text + "\n" }
+            if b >= 32 { text = text + substr(ascii, b - 32, 1) }
+        }
+        sources[index] = text
+    }
+    return sources[index]
+}
+
+fn unpack_type(pixels: [u32]) {
+    let texel = PLATE_TEXELS
+    let above = [i32](256)
+    for i in 0 to word(0) {
+        let p = 4 + i * 12
+        let gw = paper[p + 6] as i32
+        let gh = paper[p + 7] as i32
+        let start = word(p + 2) + word(p + 4) * ATLAS_W
+        let steps = tone_steps(word(p))
+        for x in 0 to gw { above[x] = 0 }
+        for y in 0 to gh {
+            let row = start + y * ATLAS_W
+            let left = 0
+            let diagonal = 0
+            for x in 0 to gw {
+                let index = y * gw + x
+                let pair = paper[texel + index / 2] as i32
+                let delta = pair >> ((index & 1) * 4)
+                let q = (delta + predict_tone(left, above[x], diagonal)) & 15
+                pixels[row + x] = ((q * 255 + steps / 2) / steps) as u32
+                diagonal = above[x]
+                above[x] = q
+                left = q
+            }
+        }
+        texel += (gw * gh + 1) / 2
+    }
+}
+
+fn load_plate() bool {
+    if os_read_file_bytes(os_env("plate"), paper, paper.len) != (paper.len as i64) { return false }
+    if word(2) != PLATE_VERSION || word(0) > letters.len { return false }
+    load_glyphs()
+    let pixels = [u32](ATLAS_W * ATLAS_H)
+    unpack_type(pixels)
+    atlas = gpu_texture_create(ATLAS_W, ATLAS_H, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, "type")
+    gpu_texture_upload(atlas, 0, 0, pixels, (pixels.len * 4) as u64)
+    let noise = [f32](4096)
+    for i in 0 to 4096 { noise[i] = (paper[8192 + i] as f32) / 255.0 - 0.5 }
+    blue_noise = gpu_malloc(16384, GPU_MEM_DEVICE, "blue noise")
+    gpu_write(blue_noise, noise, 16384)
+    return atlas != 0u && blue_noise != 0
+}
+
+// The three Latin faces use the low 384 slots. All other text in the
+// site is the three-byte CJK subset baked from the translated strings.
+fn glyph_index(text: str, i: i32, face: i32) i32 {
+    let c = text[i] & 255
+    if c < 128 { return char_map[c + face] }
+    if i + 2 >= text.len { return 0 }
+    let cp = ((c & 15) << 12) | ((text[i + 1] & 63) << 6) | (text[i + 2] & 63)
+    return char_map[cp]
+}

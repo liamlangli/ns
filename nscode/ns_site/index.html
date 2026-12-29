@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#090909">
+<meta name="description" content="Nanoscript is a GPU-oriented programming language with explicit types, flat data and a small set of keywords. Explore functions, shaders and compute kernels.">
+<title>{{title}}</title>
+<link rel="icon" href="./{{favicon}}">
+<link rel="preload" href="./{{wasm}}" as="fetch" crossorigin>
+<link rel="preload" href="assets/plate.bin" as="fetch" crossorigin>
+<canvas id="ns-canvas" role="application" aria-description="Space to compile or pause. Press 1, 2 or 3 to read source. Use arrows to seek, Home to return, End to install." style="position:fixed;inset:0;width:100%;height:100%;outline:0;touch-action:none;background:#090909"></canvas>
+<script type="module">
+import {boot} from "./ns-wasm.js"
+async function start() {
+    const plate = "assets/plate.bin"
+    const release = typeof NS_RELEASE !== "undefined"
+    const {runtime, instance} = await boot("./{{wasm}}", {
+        assets: [release ? plate : {url:plate, path:"plate", gzipBytes:114688}],
+        assetCache:"default", wasmCache:"default", maxPixelRatio:2, paceGPU:true,
+        prewarmShaders:false, prewarmCompute:false,
+        reload:typeof NS_RELEASE === "undefined",
+        env:{plate:release ? plate : "plate", motion:matchMedia("(prefers-reduced-motion:reduce)").matches ? "reduce" : "full"}
+    })
+    if (!runtime.device) {
+        alert("Nanoscript requires WebGPU. Open this site over HTTPS or localhost in a WebGPU browser.")
+        return
+    }
+    // Navigation and clipboard writes need a browser user gesture. The Wasm
+    // app handles hit testing, commands, focus and all feedback on the canvas.
+    const app = instance.exports
+    const canvas = runtime.canvas
+    const act = value => {
+        document.documentElement.lang = runtime.readString(app.language_tag())
+        const text = runtime.readString(value)
+        if (!text) return
+        if (text.startsWith("https://")) window.open(text, "_blank", "noopener,noreferrer")
+        else if (navigator.clipboard) navigator.clipboard.writeText(text).then(()=>app.copied(1),()=>app.copied(0))
+        else app.copied(0)
+    }
+    const direct = typeof GestureEvent === "function" && navigator.maxTouchPoints > 0
+    const primary = e => e.isPrimary && e.button === 0 && !(direct && e.pointerType === "touch")
+    canvas.addEventListener("pointerdown", e => { if (primary(e)) app.press(e.clientX,e.clientY) })
+    canvas.addEventListener("pointerup", e => { if (primary(e)) act(app.release(e.clientX,e.clientY)) })
+    canvas.addEventListener("pointercancel", () => app.cancel_press())
+    if (direct) {
+        canvas.addEventListener("touchstart", e => {
+            const t = e.changedTouches[0]
+            if (e.touches.length === 1) app.press(t.clientX,t.clientY)
+            else app.cancel_press()
+        })
+        canvas.addEventListener("touchend", e => {
+            const t = e.changedTouches[0]
+            act(app.release(t.clientX,t.clientY))
+        })
+        canvas.addEventListener("touchcancel", () => app.cancel_press())
+    }
+    const fullscreen = () => app.fullscreen_changed(+!!document.fullscreenEnabled,+!!document.fullscreenElement)
+    document.addEventListener("fullscreenchange", fullscreen)
+    fullscreen()
+    canvas.focus({preventScroll:true})
+    window.addEventListener("blur", () => app.cancel_press())
+    window.addEventListener("keydown", e => {
+        if (e.ctrlKey || e.altKey || e.metaKey) return
+        if (["Enter"," ","Tab","ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"].includes(e.key)) e.preventDefault()
+        if (!e.repeat && (e.key === "Enter" || e.key === " ")) act(app.activate(-1,-1))
+    })
+}
+start().catch(error => {
+    console.error(error)
+    alert("Nanoscript could not start. Check WebGPU and reload the page.")
+})
+</script>

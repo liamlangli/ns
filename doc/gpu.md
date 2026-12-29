@@ -612,9 +612,15 @@ fn cs_scale() void {
     let height = shader_root_f32(1) as i32
     if x >= width || y >= height { return }
     let i = y * width + x
-    shader_buffer_store_f32(1, i, shader_buffer_f32(0, i) * shader_root_f32(2))
+    kernel_buffer_store_f32(1, i, shader_buffer_f32(0, i) * shader_root_f32(2))
 }
 ```
+
+For storage buffers, read with `shader_buffer_f32` or `shader_buffer_i32`
+and write with `kernel_buffer_store_f32` or `kernel_buffer_store_i32`.
+The earlier `shader_buffer_store_*` spellings remain compatible. The GPU API
+specifies the stage explicitly, so the function passed to `gpu_shader_compute`
+can have any valid name.
 
 The DX12 backend compiles generated compute stages with `D3DCompile` and
 the `cs_5_1` profile. The following bindings are useful when inspecting a

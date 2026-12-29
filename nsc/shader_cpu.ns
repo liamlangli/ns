@@ -272,8 +272,8 @@ fn scpu_intrinsic_use_bit(key: i32) i32 {
 fn scpu_buffer_op_kind(key: i32) i32 {
     if key == SH_KEY_BUF_F32 { return 1 }
     if key == SH_KEY_BUF_I32 { return 2 }
-    if key == SH_KEY_BUF_ST_F32 { return 3 }
-    if key == SH_KEY_BUF_ST_I32 { return 4 }
+    if key == SH_KEY_KERNEL_ST_F32 || key == SH_KEY_BUF_ST_F32 { return 3 }
+    if key == SH_KEY_KERNEL_ST_I32 || key == SH_KEY_BUF_ST_I32 { return 4 }
     if key == SH_KEY_BUF_ATOMIC_ADD { return 5 }
     if key == SH_KEY_BUF_F16 { return 6 }
     if key == SH_KEY_BUF_BF16 { return 7 }

@@ -113,7 +113,7 @@ fn cs_reduce_tiles() void {
     if lid == 0 {
         let sum = shader_shared_f32(0)
         let prev = shader_buffer_atomic_add_i32(SLOT_OUT, 0, 1)
-        shader_buffer_store_f32(SLOT_VTX, prev + gid, sum)
+        kernel_buffer_store_f32(SLOT_VTX, prev + gid, sum)
     }
 }
 "
@@ -166,7 +166,7 @@ let multi = "lit FIRST = 42\nlit SECOND = FIRST + 1\n"
 for i in 0 to 31 {
     multi = multi + `fn cs_pad_{i}() \{ shader_buffer_store_i32(0, 0, 1) \}\n`
 }
-multi = multi + "fn cs_last() { shader_buffer_store_i32(0, 0, SECOND) }\n"
+multi = multi + "fn cs_last() { kernel_buffer_store_i32(0, 0, SECOND) }\n"
 let multi_res = sbnd_compile_source(multi, bidx_pack_source(multi), bidx_shader_constants(multi), false, false, false)
 assert multi_res.ok && multi_res.entry_count == 32
 assert !sct_contains(sbnd_bundle_entry_msl(multi_res.bundle, 0), "FIRST")

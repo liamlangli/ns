@@ -1,0 +1,122 @@
+use simd
+
+// All ink is rasterized once on the GPU. Logical measurements use the
+// sheet's own coordinate system, so printing follows even a curled edge.
+lit CODE_PIXELS = 2048
+let voucher_classes = ["", "type", "integer", "identifier", "keyword", "operator"]
+let row_names = ["", "let", "binary", "name", "integer", "call"]
+let examples = ["fibonacci", "halton", "gelu"]
+let folios = ["01", "02", "03", "04", "05", "06"]
+
+fn ink_cell(i: i32) float2 {
+    if i < COUPONS {
+        return float2 { 240.0 + 480.0 * ((i % 4) as f32), 102.0 + 204.0 * ((i / 4) as f32) }
+    }
+    if i < COUPONS + BILLS { return float2 { 302.0 + ((i - COUPONS) as f32) * 597.0, 1444.0 } }
+    return float2 { 220.0 + ((i - COUPONS - BILLS) as f32) * 442.0, 1944.0 }
+}
+
+fn ink_address(i: i32, q: float2) float2 {
+    return (ink_cell(i) + q * 2.0) / (CODE_PIXELS as f32)
+}
+
+fn ink_character(g: glyph, pen: float2, size: f32) {
+    if g.w <= 0.0 { return }
+    stamp(g, pen.x, pen.y, size * (EM / g.em), WHITE, float4 { 0.0, 0.0, 0.0, 0.0 })
+}
+
+fn imprint(sheet: i32, text: str, x: f32, y: f32, em: f32, offset: f32) {
+    let start = x - em * 0.6 * (text.len as f32) * offset
+    let pen = ink_cell(sheet) + float2 { start, y } * 2.0
+    for j in 0 to text.len {
+        ink_character(letters[char_map[MONO + text[j]]], pen, em * 2.0)
+        pen.x += em * 1.2
+    }
+}
+
+fn print_range(sheet: i32, record: i32, x: f32, y: f32, em: f32, offset: f32) {
+    let n = paper[record + 2] as i32
+    let text = word(record)
+    let start = x - em * 0.6 * (n as f32) * offset
+    let pen = ink_cell(sheet) + float2 { start, y } * 2.0
+    for j in 0 to n {
+        let c = paper[text + j] as i32
+        ink_character(letters[char_map[MONO + c]], pen, em * 2.0)
+        pen.x += em * 1.2
+    }
+}
+
+fn coupon_type(i: i32) {
+    let rec = VOUCHER_INDEX + i * 8
+    let category = voucher_classes[paper[rec + 3] as i32]
+    let size = min(13.0, 103.0 / (category.len as f32))
+    imprint(i, "token:", -73.0, -23.0, 14.6, 0.5)
+    imprint(i, category, -73.0, -6.0, size, 0.5)
+    let em = min(40.0, 206.0 / (paper[rec + 2] as f32))
+    print_range(i, rec, 38.0, -1.0, em, 0.5)
+}
+
+fn bill_title(sheet: i32) {
+    let text = "nanoscript"
+    let size = 27.0
+    let space = -0.028 * size
+    let start = -span(text, BRAND, size, space) * 0.5
+    let pen = ink_cell(sheet) + float2 { start, -154.0 } * 2.0
+    for i in 0 to text.len {
+        let g = letters[char_map[BRAND + text[i]]]
+        ink_character(g, pen, size * 2.0)
+        pen.x += 2.0 * (g.advance * size / g.em + space)
+    }
+}
+
+// Use the same one-time print pass for the tree elbows and the text.
+fn ruling(sheet: i32, x: f32, y: f32, width: f32, height: f32) {
+    let rect = glyph { 0.0, 0.0, width * 2.0, height * 2.0, 0.0, 0.0, 0.0, EM, 1.0 }
+    let pen = ink_cell(sheet) + float2 { x, y } * 2.0
+    stamp(rect, pen.x, pen.y, EM, WHITE, float4 { 1.0, 0.0, 0.0, 0.0 })
+}
+
+fn bill_row(sheet: i32, rec: i32, row: i32) {
+    let depth = paper[rec + 4] as f32
+    let kind = paper[rec + 3] as i32
+    let x = -96.0 + depth * 16.0
+    let y = -37.0 + 20.0 * (row as f32)
+    if depth > 0.0 {
+        let delta = 1
+        for j in 1 to row {
+            if paper[rec + 4 - j * 6] < paper[rec + 4] { break }
+            delta += 1
+        }
+        let run = 20.0 * (delta as f32) - 8.0
+        ruling(sheet, x - 12.5, y - run, 1.0, run + 0.5)
+        ruling(sheet, x - 12.5, y - 0.5, 9.0, 1.0)
+    }
+    imprint(sheet, row_names[kind], x, y, 13.4, 0.0)
+    if kind == 5 { imprint(sheet, "()", 96.0, y, 13.8, 1.0) } else {
+        let size = min(14.0, 177.0 / (paper[rec + 2] as f32))
+        print_range(sheet, rec, 96.0, y, size, 1.0)
+    }
+}
+
+fn invoice_type(i: i32) {
+    let p = BILL_INDEX + i * BILL_BYTES
+    let count = paper[p] as i32
+    let sheet = COUPONS + i
+    bill_title(sheet)
+    imprint(sheet, "AST   /   " + folios[i], 0.0, -126.0, 12.2, 0.5)
+    imprint(sheet, examples[i], -96.0, -87.0, 19.8, 0.0)
+    imprint(sheet, kinds[i], 96.0, -85.0, 12.4, 1.0)
+    imprint(sheet, "NODE", -96.0, -60.0, 10.8, 0.0)
+    imprint(sheet, "VALUE", 96.0, -60.0, 10.8, 1.0)
+    for j in 0 to count { bill_row(sheet, p + 8 + j * 6, j) }
+    imprint(sheet, "TOTAL NODES", -96.0, 102.0, 14.0, 0.0)
+    imprint(sheet, folios[count - 1], 96.0, 102.0, 18.2, 1.0)
+    imprint(sheet, "NS  0000" + folios[i], 0.0, 163.0, 10.2, 0.5)
+}
+
+fn compose_form_type() {
+    type_count = 0
+    for i in 0 to COUPONS { coupon_type(i) }
+    for i in 0 to BILLS { invoice_type(i) }
+    for i in 0 to 4 { imprint(COUPONS + BILLS + i, target_names[i], 0.0, 0.0, 22.2, 0.5) }
+}

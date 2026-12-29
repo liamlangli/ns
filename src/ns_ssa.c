@@ -1507,7 +1507,9 @@ static ns_bool ns_ssa_shader_stage_intrinsic(ns_str name) {
            ns_str_equals_STR(name, "shader_buffer_f16") ||
            ns_str_equals_STR(name, "shader_buffer_bf16") ||
            ns_str_equals_STR(name, "shader_buffer_fp4") ||
+           ns_str_equals_STR(name, "kernel_buffer_store_f32") ||
            ns_str_equals_STR(name, "shader_buffer_store_f32") ||
+           ns_str_equals_STR(name, "kernel_buffer_store_i32") ||
            ns_str_equals_STR(name, "shader_buffer_store_i32") ||
            ns_str_equals_STR(name, "shader_buffer_atomic_add_i32") ||
            ns_str_equals_STR(name, "shader_texture_size") ||
@@ -2216,8 +2218,10 @@ static i32 ns_ssa_lower_shader_intrinsic(ns_ssa_builder *b, ns_str name, i32 *ar
         {"shader_buffer_bf16", "ns_rt_shader_buffer_bf16"},
         {"shader_buffer_fp4", "ns_rt_shader_buffer_fp4"},
         {"shader_buffer_i32", "ns_rt_shader_buffer_i32"},
+        {"kernel_buffer_store_i32", "ns_rt_shader_buffer_store_i32"},
         {"shader_buffer_store_i32", "ns_rt_shader_buffer_store_i32"},
         {"shader_buffer_f32", "ns_rt_shader_buffer_f32"},
+        {"kernel_buffer_store_f32", "ns_rt_shader_buffer_store_f32"},
         {"shader_buffer_store_f32", "ns_rt_shader_buffer_store_f32"},
         {"shader_buffer_atomic_add_i32", "ns_rt_shader_buffer_atomic_add_i32"},
         {"shader_host_bind_secondary", "ns_rt_shader_host_bind_secondary"},

@@ -68,7 +68,26 @@ int wmain(int argc, wchar_t **argv) {
     if (!name) return 1;
     ++name;
     size_t capacity = _countof(path) - (name - path);
+#ifdef NS_PORTABLE_APP
+#define NS_APP_NAME_(word) L##word
+#define NS_APP_NAME_STR(word) NS_APP_NAME_(#word)
+#define NS_APP_NAME(word) NS_APP_NAME_STR(word)
+#define NS_APP_WORD NS_APP_NAME(NS_PORTABLE_APP)
+    // A binary-only distribution can ship one app without the compiler SDK.
+    // Match the installed ns <app> argument convention, including Unicode.
+    if (argc < 2 || wcscmp(argv[1], NS_APP_WORD)) {
+        fwprintf(stderr, L"Usage: ns %ls [arguments]\n", NS_APP_WORD);
+        return 2;
+    }
+    if (wcscpy_s(name, capacity, L"assets") || !SetEnvironmentVariableW(L"NS_UI_ASSET_ROOT", path)) return 1;
+    if (wcscpy_s(name, capacity, L"ns_" NS_APP_WORD L".exe")) return 1;
+    --argc;
+    ++argv;
+    const int cook = 0;
+    const int compiler = 0;
+#else
     int cook = !_wcsicmp(name, L"ns_cook.exe");
+    const int compiler = !cook;
     if (cook) {
         int help = argc == 2 && (!wcscmp(argv[1], L"--help") || !wcscmp(argv[1], L"-h"));
         if (argc != 4) {
@@ -79,6 +98,7 @@ int wmain(int argc, wchar_t **argv) {
     } else if (!SetEnvironmentVariableW(L"NS_NSC_LAUNCHER", path)) return 1;
     if (wcscpy_s(name, capacity, cook ? L".ns_cook.exe" : L".nsc.exe")) return 1;
 
+#endif
     wchar_t key[32];
     swprintf_s(key, _countof(key), L"%d", argc - 1);
     if (!SetEnvironmentVariableW(L"NS_ARGC", key)) return 1;
@@ -97,12 +117,12 @@ int wmain(int argc, wchar_t **argv) {
             arg = absolute;
         }
         if (!SetEnvironmentVariableW(key, arg)) return 1;
-        if (!cook && !wcscmp(argv[1], L"build") && !wcscmp(argv[i], L"--session")) session = 1;
+        if (compiler && !wcscmp(argv[1], L"build") && !wcscmp(argv[i], L"--session")) session = 1;
     }
     if (session && !SetEnvironmentVariableW(L"NS_NSC_SUPERVISED", L"1")) return 1;
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
     DWORD restore = MAXDWORD;
-    if (!cook && argc > 1 && (!wcscmp(argv[1], L"build") || !wcscmp(argv[1], L"run") ||
+    if (compiler && argc > 1 && (!wcscmp(argv[1], L"build") || !wcscmp(argv[1], L"run") ||
                               !wcscmp(argv[1], L"--cpu"))) {
         SetEnvironmentVariableW(L"NS_NSC_CONSOLE", console_style(out, &restore));
     }

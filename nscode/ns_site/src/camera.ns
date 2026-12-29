@@ -1,0 +1,137 @@
+use simd
+use shader
+
+// 0..3 textures and resolution. 4..14 and 16..26 hold the camera at
+// shutter close and open. 27 and 32 bound the caption, 28..31 hold the
+// inspected sample, profile offset and logical viewport. 33..37 hold
+// tail motion, layout, quality, typing progress and focus pull.
+// 38..41 plate offset, reading mix and page bounds. 42..47 lens parameters, 48..63 cursor, keys, drives or reel poses.
+let lens = [f32](64)
+let pointer_x = 0.0
+let pointer_y = 0.0
+let idle = 0.0
+let tail = 0.0
+let stacked = false
+let elapsed = 0.0
+let playing = false
+let reduced = false
+let selected = 0
+let reading = false
+let read_mix = 0.0
+let w = 1440.0
+let h = 900.0
+
+fn set_camera(base: i32, t: f32) {
+    let bob = 0.0
+    if !reduced { bob = sine(idle * 0.47) }
+    let s = tour(t, w / h, float2 { pointer_x, pointer_y }, bob)
+    if arrival < ARRIVAL {
+        let age = arrival
+        if base == 16 { age = max(0.0, age - 0.004) }
+        s = intro_camera(s, age)
+    }
+    if read_mix > 0.0 {
+        let page = shot { read_x, read_y, 32.0, w * read_units, 0.0, 0.0, 0.0 }
+        s = between(s, page, read_mix)
+    }
+    if base == 4 { lens[37] = s.focus_pull }
+    lens[base] = s.width
+    lens[base + 1] = s.width * h / w
+    lens[base + 2] = s.width * 1.9
+    lens[base + 3] = cosine(s.yaw)
+    lens[base + 4] = sine(s.yaw)
+    lens[base + 5] = cosine(s.tilt)
+    lens[base + 6] = sine(s.tilt)
+    lens[base + 7] = s.x
+    lens[base + 8] = s.y
+    lens[base + 9] = s.z
+    lens[base + 10] = t
+}
+
+fn camera_uniforms(width: i32, height: i32) {
+    let shutter = 0.0
+    if playing && !reduced { shutter = min(elapsed, 0.006 * clock_rate(play_seconds(elapsed))) }
+    set_camera(4, elapsed)
+    set_camera(16, max(0.0, elapsed - shutter))
+    typing_uniforms()
+    lens[0] = atlas as f32
+    lens[2] = width as f32
+    lens[3] = height as f32
+    lens[15] = idle
+    // Anchor the falloff behind the chapter to the actual text position.
+    // Fractional screen coordinates alone miss it on short windows.
+    let lead = ramp(2.75, 2.10, elapsed)
+    lens[27] = (inset + (168.0 + 110.0 * lead) * scale_ui) / w
+    lens[32] = (player_row() - 96.0 * scale_ui) / h
+    lens[28] = selected as f32
+    lens[29] = 0.0
+    lens[30] = w
+    lens[31] = h
+    lens[33] = tail
+    lens[34] = 0.0
+    if stacked { lens[34] = 1.0 }
+    lens[35] = quality
+    lens[38] = 0.0
+    lens[39] = read_mix
+    lens[40] = read_top / h
+    lens[41] = read_bottom / h
+    lens[42] = 0.0
+    if developed != 0u { lens[42] = 1.0 }
+    lens[43] = 1.0 - ramp(0.1, 2.4, elapsed)
+    lens[44] = ramp(29.7, DURATION, elapsed)
+    lens[45] = ramp(23.7, 26.0, elapsed)
+    lens[46] = min(1.0, w / (1.56 * (width as f32)))
+    lens[47] = ((idle * 20.0) as i32) as f32
+}
+fn project(p: float3, k: i32) float4 {
+    let local = p - float3 { shader_root_f32(k + 7), shader_root_f32(k + 8), shader_root_f32(k + 9) }
+    let r = spin(float2 { local.x, local.y }, shader_root_f32(k + 3), shader_root_f32(k + 4))
+    let v = spin(float2 { r.y, local.z }, shader_root_f32(k + 5), shader_root_f32(k + 6))
+    let d = shader_root_f32(k + 2)
+    return float4 { r.x * 2.0 * d / shader_root_f32(k), -v.x * 2.0 * d / shader_root_f32(k + 1), 0.22 * d, d - v.y }
+}
+
+fn floor_point(uv: float2, z: f32) float2 {
+    let plane = (uv - 0.5) * float2 { shader_root_f32(4), shader_root_f32(5) }
+    let d = shader_root_f32(6)
+    let sine_tilt = shader_root_f32(10)
+    let dz = z - shader_root_f32(13)
+    let y = (plane.y * (1.0 - dz * shader_root_f32(9) / d) + dz * sine_tilt) /
+        max(0.07, shader_root_f32(9) + plane.y * sine_tilt / d)
+    let x = plane.x * (1.0 - (y * sine_tilt + dz * shader_root_f32(9)) / d)
+    let rot = spin(float2 { x, y }, shader_root_f32(7), -shader_root_f32(8))
+    return rot + float2 { shader_root_f32(11), shader_root_f32(12) }
+}
+
+// Store motion in UV and signed focal error alongside the photograph. A
+// stationary fragment maps to 128 exactly, even in the 8-bit target.
+fn movement(now: float4, then: float4) float3 {
+    let v = (xy(now) / now.w - xy(then) / then.w) * float2 { 6.0, -6.0 }
+    return float3 { v.x + 0.5019608, v.y + 0.5019608, 0.5 + 1.5 * (now.w / shader_root_f32(6) - 1.0) }
+}
+
+struct exposure {
+    color0: float4,
+    color1: float4
+}
+struct film {
+    position: float4,
+    uv: float2
+}
+fn vs_film() film {
+    let id = shader_vertex_id()
+    let uv = float2 { 0.0, 0.0 }
+    if id == 1 { uv.x = 2.0 }
+    if id == 2 { uv.y = 2.0 }
+    return film { float4 { uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0 }, uv }
+}
+
+fn pair(p: i32) float2 {
+    return float2 { shader_buffer_f32(0, p), shader_buffer_f32(0, p + 1) }
+}
+fn triple(p: i32) float3 {
+    return float3 { shader_buffer_f32(0, p), shader_buffer_f32(0, p + 1), shader_buffer_f32(0, p + 2) }
+}
+fn four(p: i32) float4 {
+    return float4 { shader_buffer_f32(0, p), shader_buffer_f32(0, p + 1), shader_buffer_f32(0, p + 2), shader_buffer_f32(0, p + 3) }
+}

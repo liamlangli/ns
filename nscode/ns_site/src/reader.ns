@@ -1,0 +1,79 @@
+use simd
+use view
+
+// Turn the selected program face-on. Keep the text legible on short
+// landscape screens and let the camera scroll rather than shrinking it.
+let read_top = 0.0
+let read_bottom = 0.0
+let read_limit = 0.0
+let read_scroll = 0.0
+let read_touch = 0.0
+let read_units = 1.0
+let read_x = 0.0
+let read_y = 0.0
+
+fn fit_reader() {
+    read_top = inset + scale_ui * 53.0
+    read_bottom = h - inset - scale_ui * 77.0
+    if short_reader() { read_bottom += 16.0 * scale_ui }
+    let height = max(1.0, read_bottom - read_top)
+    let source = layouts[selected]
+    let span_x = source.em * 0.60 * (source.columns as f32)
+    let span_y = source.em * LEADING * (source.rows as f32)
+    let fit_x = (span_x + source.em) / max(w * 0.85, w - inset * 2.0)
+    let fit_y = min(source.em / 14.0, span_y / height)
+    read_units = max(source.em / 28.0, max(fit_x, fit_y))
+    read_limit = max(0.0, span_y / read_units - height)
+    read_scroll = clamp(read_scroll, 0.0, read_limit)
+    read_x = source.left + span_x * 0.5
+    let cy = source.top + span_y * 0.5 - source.em * LEADING * ((source.first as f32) + 0.5)
+    read_y = cy + ((h - read_top - read_bottom - read_limit) * 0.5 + read_scroll) * read_units
+}
+
+fn reader_drag(y: f32) {
+    if down_target == 0 && reading {
+        read_scroll = clamp(read_scroll + read_touch - y, 0.0, read_limit)
+        read_touch = y
+    }
+}
+
+fn reader_input(y: f32) {
+    reader_drag(y)
+    read_scroll -= screen.scroll_y as f32
+    if pressed(264) { read_scroll += 3.0 * layouts[selected].em * LEADING / read_units }
+    if pressed(265) { read_scroll -= 3.0 * layouts[selected].em * LEADING / read_units }
+}
+
+fn short_reader() bool { return h < 520.0 && w > 500.0 }
+
+fn reader_actions() {
+    if read_limit > 0.5 {
+        let span_y = read_bottom - read_top
+        let thumb = span_y * span_y / (span_y + read_limit)
+        let start = read_top + (span_y - thumb) * (read_scroll / read_limit)
+        bar(w - inset * 0.5, read_top, 2.0, span_y, FOG, 0.17)
+        bar(w - inset * 0.5, start, 2.0, thumb, FOG, 0.82)
+    }
+    let s = scale_ui
+    let y = min(h - inset - 18.0 * s, player_row())
+    let left = inset
+    let right = w - inset
+    if short_reader() {
+        left = w * 0.5 - 100.0 * s
+        right = w * 0.5 + 100.0 * s
+        y = inset + 16.0 * s
+    }
+    let ink = PAPER
+    if active(PREVIEW) { ink = WHITE }
+    let end = mono(tr("compile", "编译"), left, y, 17.0 * s, ink)
+    register(PREVIEW, left - 6.0, y - 21.0, end - left + 14.0, 42.0)
+    let text = tr("Copy code", "复制源码")
+    if copy_state == 1 { text = tr("Copied", "已复制") }
+    if copy_state < 0 { text = tr("Clipboard blocked", "无法访问剪贴板") }
+    ink = FOG
+    if active(SOURCE_COPY) || copy_state == 1 { ink = WHITE }
+    let x = right - 36.0 * s - span(text, SANS, 16.0 * s, 0.0)
+    label(text, x, y, 16.0 * s, ink)
+    copy_symbol(right - 11.0 * s, y, s)
+    register(SOURCE_COPY, x - 6.0, y - 21.0, right - x + 12.0, 42.0)
+}

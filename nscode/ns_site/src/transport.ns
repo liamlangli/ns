@@ -1,0 +1,106 @@
+use simd
+
+let seconds = ["00:00", "00:01", "00:02", "00:03", "00:04", "00:05",
+    "00:06", "00:07", "00:08", "00:09", "00:10", "00:11", "00:12",
+    "00:13", "00:14", "00:15", "00:16", "00:17", "00:18", "00:19", "00:20", "00:21",
+    "00:22", "00:23", "00:24", "00:25", "00:26", "00:27", "00:28", "00:29", "00:30", "00:31", "00:32", "00:33", "00:34", "00:35", "00:36", "00:37",
+    "00:38", "00:39", "00:40"]
+
+fn playback_icon(x: f32, y: f32, s: f32) {
+    let ink = PAPER
+    if active(PLAY) { ink = WHITE }
+    if playing {
+        box(x - 7.0 * s, y - 9.0 * s, 5.0 * s, 18.0 * s, 1.0, 0.0, ink, 1.0)
+        box(x + 2.0 * s, y - 9.0 * s, 5.0 * s, 18.0 * s, 1.0, 0.0, ink, 1.0)
+    } else {
+        place(x, y, 25.0 * s, 25.0 * s, 3.0, 0.0, 5.5 * s, 0.0, ink, 1.0)
+    }
+    register(PLAY, x - 18.0, y - 22.0, 36.0, 44.0)
+}
+
+fn timeline_tick(seconds_in: f32, y: f32) {
+    let x = scrub_start + scrub_width * (play_seconds(seconds_in) / RUN_SECONDS)
+    bar(x, y - 4.0, 1.0, 8.0, PAPER, 0.55)
+}
+
+fn transport() {
+    let s = scale_ui
+    let y = player_row()
+    let right = w - inset
+    playback_icon(inset + 8.0 * s, y, s)
+    mono(seconds[play_seconds(elapsed) as i32], inset + 40.0 * s, y, 14.0 * s, PAPER)
+    scrub_start = inset + 100.0 * s
+    let end = right - 103.0 * s
+    if compact { end = right - 59.0 * s }
+    scrub_width = max(1.0, end - scrub_start)
+    let lit_width = scrub_width * (play_seconds(elapsed) / RUN_SECONDS)
+    bar(scrub_start, y - 0.85, scrub_width, 1.7, PAPER, 0.27)
+    bar(scrub_start, y - 0.85, lit_width, 1.7, WHITE, 1.0)
+    timeline_tick(2.0, y)
+    timeline_tick(6.4, y)
+    timeline_tick(10.3, y)
+    timeline_tick(TAPE_LEAVE, y)
+    timeline_tick(19.4, y)
+    timeline_tick(24.8, y)
+    timeline_tick(30.0, y)
+    let r = 4.0 * s
+    if active(SCRUB) || sliding { r += 2.0 }
+    circle(scrub_start + lit_width, y, r, 0.0, WHITE, 1.0)
+    register(SCRUB, scrub_start - 6.0, y - 20.0, scrub_width + 12.0, 40.0)
+    mono(seconds[RUN_SECONDS as i32], end + 16.0 * s, y, 14.0 * s, FOG)
+    if !compact { expand_icon(right - 10.0 * s, y) }
+}
+
+fn chapter() {
+    let s = scale_ui
+    let y = player_row() - 50.0 * s
+    let t = elapsed
+    let heading = tr("A language built for the GPU", "为 GPU 设计的编程语言")
+    let subtitle = tr("Less nesting, fewer keywords", "低嵌套  /  精简关键字")
+    let fade = ramp(0.35, 0.75, t) * ramp(2.58, 2.22, t)
+    if t >= 2.58 {
+        heading = tr("Tokens", "词元")
+        subtitle = "01   /   TOKENIZER"
+        fade = ramp(2.58, 2.95, t) * ramp(6.56, 6.12, t)
+    }
+    if t >= 6.56 {
+        heading = tr("Abstract syntax tree", "抽象语法树")
+        subtitle = "02   /   PARSER"
+        fade = ramp(6.56, 7.06, t) * ramp(10.52, 10.04, t)
+    }
+    if t >= 10.52 {
+        heading = tr("Machine code", "机器码")
+        subtitle = "03   /   CODE GEN"
+        fade = ramp(10.52, 11.09, t) * ramp(14.93, TAPE_LEAVE, t)
+    }
+    if t >= 14.93 {
+        heading = tr("Target binaries", "目标程序")
+        subtitle = "04   /   LINKER"
+        fade = ramp(14.93, 15.38, t) * ramp(19.52, 19.12, t)
+    }
+    if t >= 19.52 {
+        heading = tr("One compiler, two paths", "同一编译器的两条路径")
+        subtitle = "GPU  /  CPU"
+        fade = ramp(22.38, 22.95, t) * ramp(24.86, 24.35, t)
+    }
+    if fade <= 0.0 { return }
+    opacity = fade
+    if t < 2.58 {
+        label(subtitle, inset, y, 16.0 * s, FOG)
+        y -= 30.0 * s
+    } else { text_at(subtitle, MONO, inset, y - 29.0 * s, 12.0 * s, 1.1 * s, 0.055, WHITE) }
+    text_at(heading, SANS, inset, y, 22.0 * s, -0.1 * s, 0.105, PAPER)
+    opacity = 1.0
+}
+
+fn keyboard_focus() {
+    if focus == 0 { return }
+    for i in 0 to target_count {
+        let item = targets[i]
+        if focus == item.id {
+            box(item.x - 2.0, item.y - 1.0, item.width + 4.0, item.height + 2.0, 4.0, 1.25, WHITE, 0.95)
+            return
+        }
+    }
+    focus = 0
+}

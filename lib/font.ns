@@ -4136,10 +4136,10 @@ fn cs_msdf_eval() void {
     }
 
     let obase = pid * 4
-    shader_buffer_store_f32(2, obase, out_r)
-    shader_buffer_store_f32(2, obase + 1, out_g)
-    shader_buffer_store_f32(2, obase + 2, out_b)
-    shader_buffer_store_f32(2, obase + 3, out_a)
+    kernel_buffer_store_f32(2, obase, out_r)
+    kernel_buffer_store_f32(2, obase + 1, out_g)
+    kernel_buffer_store_f32(2, obase + 2, out_b)
+    kernel_buffer_store_f32(2, obase + 3, out_a)
 }
 
 fn mk_has_clash(a: f32, b: f32, thresh: f32) bool {
@@ -4272,7 +4272,7 @@ fn cs_msdf_correct() void {
         ba = mk_to_byte(a)
     }
     let packed = (br & 255) | ((bg & 255) << 8) | ((bb & 255) << 16) | ((ba & 255) << 24)
-    shader_buffer_store_i32(2, pid, packed)
+    kernel_buffer_store_i32(2, pid, packed)
 }
 
 // ---- msdf cpu -------------------------------------------------------------

@@ -1,0 +1,103 @@
+use shader
+use simd
+
+fn lane_color(lane: i32, x: f32) float3 {
+    if lane == CPU_LANE { return grey(0.61) }
+    let tint = 0.57 + 0.104 * ((lane % 5) as f32)
+    if x > 0.0 { tint = 0.86 + 0.14 * tint }
+    return grey(tint)
+}
+
+fn lane_growth(lane: i32, t: f32) f32 {
+    if lane == CPU_LANE { return ramp(21.9, 23.1, t) }
+    let d = abs((lane - 10) as f32)
+    return ramp(21.1 + d * 0.072, 21.75 + d * 0.072, t)
+}
+
+fn packet_x(seed: f32, lane: i32, t: f32) f32 {
+    let speed = 840.0 + 190.0 * sine((lane as f32) * 5.31)
+    if lane == CPU_LANE { speed = 88.0 }
+    let span = SIGNAL_MAX - SIGNAL_MIN
+    return SIGNAL_MIN + fraction((seed + (t + shader_root_f32(33)) * speed) / span) * span
+}
+
+// Once the lid is closed a full bead projects to only a few pixels. Its
+// sphere normal is reconstructed analytically on a camera-facing disk.
+struct signal_drop {
+    position: float4,
+    uv: float2,
+    color: float3,
+    motion: float3
+}
+
+fn projected_drop(p: float3, uv: float2, k: i32) float4 {
+    let base = project(card_space(p), k)
+    let gain = 2.0 * shader_root_f32(k + 2) * DIE_SCALE
+    let delta = float2 { uv.x / shader_root_f32(k), -uv.y / shader_root_f32(k + 1) }
+    return base + float4 { delta.x * gain, delta.y * gain, 0.0, 0.0 }
+}
+
+fn vs_packet() signal_drop {
+    let id = shader_instance_id()
+    let lane = id / PACKETS
+    let index = (id % PACKETS) as f32
+    let t = shader_root_f32(14)
+    let then = shader_root_f32(26)
+    let random = hash21(float2 { index + 0.59, (lane as f32) + 0.3 })
+    let seed = (index + random * 0.49) * 72.596 + (lane as f32) * 124.9
+    let x = packet_x(seed, lane, t)
+    let prev_x = packet_x(seed, lane, then)
+    let c = channel_point(x, lane)
+    let before = channel_point(prev_x, lane)
+    let growth = lane_growth(lane, t)
+    let radius = (3.8 + random * 4.2) * growth
+    let extent = signal_width(lane, x, radius)
+    let uv = quad(shader_vertex_id()) * 2.0 - 1.0
+    let point = projected_drop(c, uv * extent, 4)
+    let velocity = movement(point, projected_drop(before, uv * signal_width(lane, prev_x, radius), 16))
+    let col = lane_color(lane, x)
+    if random > 0.79 { col = grey(0.95) }
+    let tint = col * (0.67 + random * 0.53)
+    return signal_drop { point, uv, tint, velocity }
+}
+
+fn fs_packet(g: signal_drop) exposure {
+    let r = dot(g.uv, g.uv)
+    if r > 1.0 { shader_discard() }
+    let d = length(g.uv + float2 { 0.25, 0.41 })
+    let light = ramp(0.41, 0.16, d)
+    let shade = 0.74 + 0.44 * r - 0.36 * g.uv.y
+    let col = g.color * shade + light * 0.68 + 0.079
+    return exposure { rgba(col, 1.0), rgba(g.motion, 1.0) }
+}
+
+struct filament {
+    position: float4,
+    cross_section: f32,
+    ink: float4,
+    velocity: float3
+}
+
+fn vs_wire() filament {
+    let lane = shader_instance_id()
+    let t = shader_root_f32(14)
+    let id = shader_vertex_id()
+    let corner = quad(id % 6)
+    let x = wire_x(lane, id / 6, corner.x)
+    let c = channel_point(x, lane)
+    let r = corner.y * 2.0 - 1.0
+    let rail = float3 { 0.0, shader_root_f32(9), -shader_root_f32(10) } * (r * 11.2)
+    let current = project(card_space(c + rail), 4)
+    let previous = project(card_space(c + rail), 16)
+    let pulse = 0.5 + 0.4 * sine(x * 0.016 + (lane as f32) * 41.35 - (t + shader_root_f32(33)) * 8.5)
+    let alpha = (0.32 + 0.38 * pulse) * lane_growth(lane, t)
+    return filament { current, r, rgba(lane_color(lane, x), alpha), movement(current, previous) }
+}
+
+fn fs_wire(pixel: filament) exposure {
+    let d = abs(pixel.cross_section)
+    let core = ramp(0.18, 0.0, d)
+    let light = 0.34 * ramp(1.0, 0.0, d) + 0.7 * core
+    let a = pixel.ink.w * light
+    return exposure { rgba(xyz(pixel.ink), a), rgba(pixel.velocity, a) }
+}

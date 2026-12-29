@@ -1,0 +1,101 @@
+use shader
+use simd
+
+fn photo(p: float2) float3 {
+    return xyz(shader_sample_texture_lod(p, 0.0))
+}
+
+fn grain(pos: float2) f32 {
+    let frame_id = shader_root_f32(47) as i32
+    let scale = shader_root_f32(46)
+    let x = ((pos.x * scale) as i32) + frame_id * 17
+    let y = ((pos.y * scale) as i32) + frame_id * 29
+    return shader_buffer_f32(0, (x & 63) + (y & 63) * 64)
+}
+
+// Integrate a disk aperture along the projected motion during the shutter
+// interval. The noise tile rotates the taps to avoid rings in defocused type.
+fn develop(uv: float2, radius: float2, blur: f32, travel: float2, noise: f32, split: f32) float3 {
+    if blur < 0.35 && length(travel) < 0.0002 { return photo(uv) }
+    // Weight opposing halves of the defocused aperture. No channel can
+    // leave the blur disk, and motion alone never causes a color split.
+    let axis = (uv - 0.5) * (1.37 * split)
+    let dispersion = float3 { 1.0, -0.33, -1.0 }
+    let angle = noise * TAU
+    let v = float2 { cosine(angle), sine(angle) }
+    let color = photo(uv)
+    let weights = float3 { 1.0, 1.0, 1.0 }
+    let taps = 12
+    if shader_root_f32(35) < 0.8 { taps = 5 }
+    for i in 0 to taps {
+        let k = ((i as f32) + 0.5) / (taps as f32)
+        let aperture = v * (sqrt(k as f64) as f32)
+        let weight = dispersion * dot(aperture, axis) + 1.0
+        let offset = aperture * radius - travel * k
+        color = color + photo(uv + offset) * weight
+        weights = weights + weight
+        v = spin(v, -0.737369, 0.67549)
+    }
+    return color / weights
+}
+
+fn emulsion(color: float3, strength: f32, noise: f32) float4 {
+    if shader_root_f32(42) > 0.0 { return rgba(color, strength * 10.0) }
+    return rgba(color + strength * noise, 1.0)
+}
+
+fn fs_present(pixel: film) float4 {
+    let c = shader_sample_texture_lod(pixel.uv, 0.0)
+    return rgba(xyz(c) + c.w * 0.1 * grain(xy(pixel.position)), 1.0)
+}
+
+fn fs_lens(pixel: film) float4 {
+    let uv = pixel.uv
+    let center = uv - 0.5
+    let noise = grain(uv * float2 { shader_root_f32(2), shader_root_f32(3) })
+    let read = shader_root_f32(39)
+    if read >= 1.0 {
+        let edge = min(uv.y - shader_root_f32(40), shader_root_f32(41) - uv.y)
+        let mask = ramp(-7.0, 0.0, edge * shader_root_f32(31))
+        let light = mix(grey(0.03), photo(uv), mask)
+        return emulsion(light + 0.011, 0.0, noise)
+    }
+    let motion = shader_sample_mask_lod(uv, 0.0)
+    let velocity = (xy(motion) - 0.5019608) / 12.0
+    let t = shader_root_f32(14)
+    let intro = shader_root_f32(43)
+    let outro = shader_root_f32(44)
+    let stacked_view = shader_root_f32(34)
+    let settle = shader_root_f32(45)
+    let shift = center.y + center.x * 0.21 - stacked_view * (0.188 * settle - 0.406 * outro)
+    let tilt = abs(shift + intro * 0.05)
+    let defocus = abs(motion.z - 0.5) * (1.0 - 0.77 * stacked_view * settle)
+    let coc = ramp(0.133, 0.6, tilt * 0.88 + defocus * 0.28)
+    let rack = shader_root_f32(37)
+    let blur = (coc * coc * (8.0 - intro * 4.1) + 1.46 * rack) * (1.0 - read)
+    let point = float2 { 1.0 / shader_root_f32(30), 1.0 / shader_root_f32(31) }
+    if shader_root_f32(30) < 660.0 { blur *= 0.34 }
+    let field = dot(center, center) * (1.0 - stacked_view * 0.37)
+    // Use the same aperture falloff for grain and chromatic separation.
+    // Motion along the focal plane alone should never bring up the grain.
+    let soft = ramp(1.15, 3.9, blur)
+    let color = develop(uv, point * blur, blur, velocity, noise, soft)
+    let hood = 1.0 - 0.84 * ramp(0.055, 0.49, field)
+    let shadow = 1.0 - 0.83 * ramp(0.25, 0.015, uv.y) * ramp(0.67, 0.0, uv.x)
+    shadow *= 1.0 - (0.84 - intro * 0.17) * ramp(0.80, 1.0, uv.y)
+    let side = 0.956 * ramp(24.0, 25.65, t) * ramp(0.435 + outro * 0.25, 0.251 + outro * 0.196, uv.x)
+    if shader_root_f32(34) > 0.0 {
+        side = 0.75 * ramp(24.2, 26.1, t) * lerp(ramp(0.54, 0.38, uv.y), ramp(0.41, 0.5, uv.y), outro)
+    }
+    let caption = ramp(0.35, 0.65, t) * ramp(24.81, 24.3, t)
+    let edge_x = shader_root_f32(27)
+    let edge_y = shader_root_f32(32)
+    let mask = ramp(edge_y - 0.114, edge_y + 0.043, uv.y) * ramp(edge_x + 0.126, edge_x - 0.057, uv.x)
+    shadow *= 1.0 - 0.948 * caption * mask
+    shadow *= 1.0 - 0.78 * caption * ramp(0.183, 0.065, uv.y) * ramp(0.73, 0.902, uv.x)
+    shadow *= 1.0 - side
+    let shade = lerp(hood * shadow * (1.0 - 0.235 * outro), 1.0, read)
+    let base = grey(0.021)
+    let strength = lerp(0.002, 0.024 + 0.028 * shade, soft)
+    return emulsion(color * shade + base, strength, noise)
+}

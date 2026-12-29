@@ -167,8 +167,8 @@ cmp bin/main.nsc "bin/other image"
 cmp expected actual
 "$nsc" run --hybrid main.ns >actual
 cmp expected actual
-"$nsc" run "$root/sample/ns/main.ns" >actual
-"$ns" run "$root/sample/ns/main.ns" >expected
+"$nsc" run "$root/sample/ns/syntax.ns" >actual
+"$ns" run "$root/sample/ns/syntax.ns" >expected
 cmp expected actual
 printf '%s\n' 'use std' 'print("just a script\n")' >script.ns
 test "$("$nsc" run script.ns)" = "just a script"
@@ -351,6 +351,15 @@ printf '%s\n' 'use std' 'fn main() { assert false }' >extra.ns
 "$nsc" check extra.ns
 expect_failure "$nsc" run extra.ns
 grep -q 'assertion failed' "$tmp/error.log"
+
+# Check the exit status of an independently built image with a failing top-level assertion.
+echo 'assert 1 == 0' >assert.ns
+NS_EXECUTABLE=/usr/bin/false "$nsc" build --cpu assert.ns -o assert.nsc
+status=0
+"$nsc" run assert.nsc >assert.log 2>&1 || status=$?
+test "$status" = 1
+grep -q 'assertion failed' assert.log
+
 echo 'fn main() i32 { return "bad" }' >extra.ns
 expect_failure "$nsc" run extra.ns
 expect_failure "$nsc" build extra.ns -o bin/chosen.nsc

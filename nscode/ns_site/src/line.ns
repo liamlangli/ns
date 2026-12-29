@@ -1,0 +1,129 @@
+use simd
+use gpu
+use shader
+
+lit PRINT_WORDS = 16
+lit FOLDS_X = 16
+lit FOLDS_Y = 6
+let form_shader = 0u
+let shade_shader = 0u
+let shade_state = 0u
+let sheet_records = [f32]((COUPONS + BILLS) * PRINT_WORDS)
+let sheet_storage: u64 = 0
+
+fn init_line() {
+    form_shader = gpu_shader_graphics(vs_sheet, fs_sheet).resource_id
+    shade_shader = gpu_shader_graphics(vs_shadow, fs_shadow).resource_id
+    // At the widest shot, D16 may quantize a sheet and its own shadow
+    // to the same depth. Keep the sheet in front when the depths tie.
+    shade_state = pipeline_state(GPU_COMPARE_NEARER, false, GPU_BLEND_ALPHA)
+    sheet_storage = gpu_malloc((sheet_records.len * 4) as u64, GPU_MEM_DEVICE, "paper transforms")
+}
+
+fn sheet_matrix(offset: i32, a: sheet_pose) {
+    sheet_records[offset] = a.pos.x
+    sheet_records[offset + 1] = a.pos.y
+    sheet_records[offset + 2] = a.pos.z
+    sheet_records[offset + 3] = a.curl
+    sheet_records[offset + 4] = cosine(a.turn)
+    sheet_records[offset + 5] = sine(a.turn)
+    sheet_records[offset + 7] = a.scale
+}
+
+fn visible_forms() i32 {
+    let count = 0
+    let portrait = w < h * PAPER_PORTRAIT
+    let reach = lens[4] * 0.75 + lens[5] * 0.33 + 228.0
+    for i in 0 to COUPONS + BILLS {
+        let a = sheet_pose_at(i, elapsed, portrait)
+        let x = a.pos.x
+        if abs(x - lens[11]) > reach { continue }
+        if i < COUPONS {
+            if x <= TYPE_OUT - 123.0 || x >= PRESS_IN + 123.0 { continue }
+        } else if x <= PRESS_OUT - 169.0 || x >= WINDER_IN + 169.0 { continue }
+        let offset = count * PRINT_WORDS
+        sheet_matrix(offset, a)
+        sheet_matrix(offset + 8, sheet_pose_at(i, lens[26], portrait))
+        sheet_records[offset + 6] = i as f32
+        count += 1
+    }
+    return count
+}
+
+fn draw_line() {
+    if elapsed < 1.79 || elapsed >= 22.94 { return }
+    let count = visible_forms()
+    if count == 0 { return }
+    gpu_write(sheet_storage, sheet_records, (count * PRINT_WORDS * 4) as u64)
+    lens[0] = code_image as f32
+    gpu_set_root_data(lens, 192)
+    gpu_set_storage(sheet_storage)
+    gpu_set_state(solid_state)
+    gpu_set_shader(form_shader)
+    gpu_draw_vertices(0, 6 * FOLDS_X * FOLDS_Y, count)
+    // Each shadow sits just below its own sheet in the depth buffer.
+    // A higher sheet can therefore shadow both the pile and the moving belt.
+    gpu_set_state(shade_state)
+    gpu_set_shader(shade_shader)
+    gpu_draw_vertices(0, 6, count)
+    lens[0] = atlas as f32
+    gpu_set_root_data(lens, 192)
+}
+
+struct printed {
+    position: float4,
+    local: float2,
+    ink: float2,
+    motion: float3,
+    detail: float3
+}
+
+fn sheet_half(id: i32) float2 {
+    if id < COUPONS { return float2 { STUB_X, STUB_Y } }
+    return float2 { INVOICE_X, INVOICE_Y }
+}
+
+fn sheet_edge(id: i32, x: f32) f32 {
+    if id < COUPONS { return min(x - TYPE_OUT, PRESS_IN - x) }
+    return min(x - PRESS_OUT, WINDER_IN - x)
+}
+
+fn sheet_point(index: i32, q: float2, fold: f32) float3 {
+    let a = four(index)
+    let r = pair(index + 4)
+    let v = spin(q, r.x, r.y) * shader_buffer_f32(0, index + 7)
+    return float3 { a.x + v.x, a.y + v.y, a.z + a.w * fold }
+}
+
+fn vs_sheet() printed {
+    let index = shader_instance_id() * PRINT_WORDS
+    let id = shader_buffer_f32(0, index + 6) as i32
+    let vertex = shader_vertex_id()
+    let tile = vertex / 6
+    let offset = float2 { (tile % FOLDS_X) as f32, (tile / FOLDS_X) as f32 }
+    let uv = (offset + quad(vertex % 6)) / float2 { FOLDS_X as f32, FOLDS_Y as f32 }
+    let r = uv * 2.0 - 1.0
+    let q = r * sheet_half(id)
+    let u = r.x * r.x
+    let fold = u * u * (0.61 + 0.39 * r.y)
+    if id >= COUPONS { fold = u * (0.75 + 0.25 * r.x) + 0.28 * r.y * r.y }
+    let p = sheet_point(index, q, fold)
+    let current = project(p, 4)
+    let prev = project(sheet_point(index + 8, q, fold), 16)
+    let motion = movement(current, prev)
+    let shade = 1.0 - u * r.x * shader_buffer_f32(0, index + 3) * 0.0074
+    return printed { current, q, ink_address(id, q), motion, float3 { p.x, id as f32, shade } }
+}
+
+fn vs_shadow() printed {
+    let index = shader_instance_id() * PRINT_WORDS
+    let id = shader_buffer_f32(0, index + 6) as i32
+    let q = (quad(shader_vertex_id()) - 0.5) * (sheet_half(id) + 29.0) * 2.0
+    let point = sheet_point(index, q, 0.0)
+    let gap = 2.55 + (point.z - PAPER_BED) * 0.147
+    let cast = float3 { gap * 0.57, gap, -0.49 }
+    let p = project(point + cast, 4)
+    let prev = project(sheet_point(index + 8, q, 0.0) + cast, 16)
+    let info = float3 { point.x, id as f32, gap }
+    return printed { p, q, q, movement(p, prev), info }
+}

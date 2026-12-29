@@ -20,7 +20,7 @@ fn cs_reduction() void {
     let sum = workgroup_reduce_f32(lane, 0, value, false)
     if lane == 0 {
         let group = shader_workgroup_id_y() * REDUCE_GROUP_X + shader_workgroup_id_x()
-        shader_buffer_store_f32(1, group, sum)
+        kernel_buffer_store_f32(1, group, sum)
     }
 }
 

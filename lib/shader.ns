@@ -206,11 +206,14 @@ ref fn shader_root_f32(index: i32) f32
 // a vertex stage needs: Metal warns about a writable resource in a non-void
 // vertex fn and WebGPU rejects a read_write storage buffer there outright.
 ref fn shader_buffer_i32(buffer_index: i32, index: i32) i32
-ref fn shader_buffer_store_i32(buffer_index: i32, index: i32, value: i32)
+ref fn kernel_buffer_store_i32(buffer_index: i32, index: i32, value: i32)
 // Atomic add on a signed 32-bit storage buffer element; returns the previous value.
 ref fn shader_buffer_atomic_add_i32(buffer_index: i32, index: i32, value: i32) i32
 // Float views of the same 32-bit storage slots, preserving IEEE-754 bits.
 ref fn shader_buffer_f32(buffer_index: i32, index: i32) f32
+ref fn kernel_buffer_store_f32(buffer_index: i32, index: i32, value: f32)
+// Compatibility spellings for earlier programs. Both call the same builtins.
+ref fn shader_buffer_store_i32(buffer_index: i32, index: i32, value: i32)
 ref fn shader_buffer_store_f32(buffer_index: i32, index: i32, value: f32)
 // Packed read-only inputs. For f16/bf16 each u32 stores two elements, even
 // index in the low 16 bits. For fp4 each u32 stores eight E2M1 elements in

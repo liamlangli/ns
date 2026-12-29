@@ -1,0 +1,90 @@
+use gpu
+use simd
+
+// Measure submission through queue completion (boot's paceGPU option). A
+// 60 Hz display's vsync interval says nothing about actual GPU headroom.
+let quality = 1.0
+let factory_stage = 0
+let samples = 0
+let over = 0
+let under = 0
+let cooldown = 0
+
+fn gpu_frame_time(ms: f64) {
+    if cooldown > 0 {
+        cooldown -= 1
+        return
+    }
+    samples += 1
+    if ms > 7.9 { over += 1 }
+    if ms < 4.7 { under += 1 }
+    // Ignore single long compilations, GC or a backgrounded tab. Require
+    // sustained headroom before buying back a resolution step.
+    if over >= 4 && quality > 0.56 {
+        quality = max(0.55, quality - 0.15)
+        cooldown = 12
+    } else if samples >= 180 && under >= 171 && quality < 1.0 {
+        quality = min(1.0, quality + 0.15)
+        cooldown = 90
+    } else if samples < 180 {
+        if samples % 18 == 0 { over = 0 }
+        return
+    }
+    over = 0
+    under = 0
+    samples = 0
+}
+
+fn prewarm_scene(shader_id: u32, state: u32) {
+    gpu_pipeline_prewarm_pass(shader_id, state, scene_color, scene_velocity, 0u, 0u, scene_depth, GPU_PIPELINE_PRIORITY_NORMAL)
+}
+
+fn load_stage(step: i32) {
+    if step == 0 {
+        init_machines()
+        prewarm_scene(machine_shader, solid_state)
+        prewarm_scene(plate_shader, type_state)
+    } else if step == 1 {
+        init_line()
+        init_conveyors()
+        prewarm_scene(form_shader, solid_state)
+        prewarm_scene(shade_shader, shade_state)
+    } else if step == 2 {
+        init_output()
+        prewarm_scene(roll_shader, solid_state)
+        prewarm_scene(etching_shader, type_state)
+    } else if step == 3 {
+        init_packing()
+        prewarm_scene(parcel_shader, solid_state)
+    } else if step == 4 {
+        init_chassis()
+        prewarm_scene(chassis_shader, solid_state)
+        prewarm_scene(blade_shader, solid_state)
+        prewarm_scene(inscription_shader, type_state)
+    } else if step == 5 {
+        init_flow()
+        prewarm_scene(wire_shader, type_state)
+        prewarm_scene(packet_shader, solid_state)
+    } else {
+        // The sticker pipeline has had four scheduling intervals to compile.
+        bake_matrix()
+        if developed == 0u {
+            gpu_pipeline_prewarm_pass(lens_shader, flat_state, scene_color, 0u, 0u, 0u, 0u, GPU_PIPELINE_PRIORITY_NORMAL)
+            gpu_pipeline_prewarm_screen(present_shader, flat_state, false, GPU_PIPELINE_PRIORITY_NORMAL)
+        } else { gpu_pipeline_prewarm_screen(lens_shader, flat_state, false, GPU_PIPELINE_PRIORITY_NORMAL) }
+    }
+}
+
+// Keep startup work off the first keystrokes. Each batch can reuse the
+// source layout scratch after upload. A seek must be ready on this frame.
+fn prepare_factory() {
+    if factory_stage >= 7 { return }
+    let count = type_count
+    loop factory_stage < 7 {
+        let due = 0.115 + (factory_stage as f32) * 0.089
+        if elapsed == 0.0 && !reduced && idle < due { break }
+        load_stage(factory_stage)
+        factory_stage += 1
+    }
+    type_count = count
+}

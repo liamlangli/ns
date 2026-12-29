@@ -1,0 +1,143 @@
+use gpu
+use shader
+
+let scene_color = 0u
+let scene_velocity = 0u
+let scene_depth = 0u
+let developed = 0u
+let present_shader = 0u
+let rw = 0
+let rh = 0
+let board_shader = 0u
+let type_shader = 0u
+let cursor_shader = 0u
+let lens_shader = 0u
+let flat_state = 0u
+let type_state = 0u
+let solid_state = 0u
+let hud_state = 0u
+
+fn pipeline_state(depth: i32, write: bool, blend: i32) u32 {
+    return gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, depth, write, blend, GPU_COLOR_MASK_ALL)
+}
+
+fn init_renderer() {
+    flat_state = pipeline_state(GPU_COMPARE_ALWAYS, false, GPU_BLEND_OFF)
+    type_state = pipeline_state(GPU_COMPARE_NEARER_EQUAL, false, GPU_BLEND_ALPHA)
+    solid_state = pipeline_state(GPU_COMPARE_NEARER, true, GPU_BLEND_OFF)
+    hud_state = pipeline_state(GPU_COMPARE_ALWAYS, false, GPU_BLEND_ALPHA)
+    board_shader = gpu_shader_graphics(vs_film, fs_board).resource_id
+    type_shader = gpu_shader_graphics(vs_type, fs_type).resource_id
+    cursor_shader = gpu_shader_graphics(vs_cursor, fs_cursor).resource_id
+    lens_shader = gpu_shader_graphics(vs_film, fs_lens).resource_id
+    present_shader = gpu_shader_graphics(vs_film, fs_present).resource_id
+    type_buffer = gpu_malloc((type_data.len * 4) as u64, GPU_MEM_DEVICE, "glyph instances")
+}
+
+fn photo_target(name: str) u32 {
+    return gpu_texture_create(rw, rh, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, name)
+}
+
+fn fit_frame(width: i32, height: i32) {
+    let scale = min(1.5, (sqrt(2850000.0 / ((width as f64) * (height as f64))) as f32)) * quality
+    let x = max(1, ((width as f32) * scale + 0.5) as i32)
+    let y = max(1, ((height as f32) * scale + 0.5) as i32)
+    // At high pixel densities integrate the lens at the photograph's
+    // resolution. Only the final grain and type need full display resolution.
+    let resolve = (width as f32) * (height as f32) > (x as f32) * (y as f32) * 1.54
+    if x == rw && y == rh && (developed != 0u) == resolve { return }
+    if developed != 0u {
+        gpu_texture_destroy(developed)
+        developed = 0u
+    }
+    if rw > 0 {
+        gpu_texture_destroy(scene_color)
+        gpu_texture_destroy(scene_velocity)
+        gpu_texture_destroy(scene_depth)
+    }
+    rw = x
+    rh = y
+    if resolve { developed = photo_target("developed scene") }
+    scene_color = photo_target("photograph")
+    scene_velocity = photo_target("motion and focus")
+    scene_depth = gpu_texture_create(rw, rh, 1, GPU_PIXELFORMAT_DEPTH16, GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "scene depth")
+}
+
+fn draw_scene() {
+    gpu_pass_begin("macro", scene_color, scene_velocity, 0u, 0u, scene_depth, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
+    gpu_set_viewport(0, 0, rw, rh)
+    gpu_set_root_data(lens, 192)
+    gpu_set_shader(board_shader)
+    gpu_set_state(flat_state)
+    gpu_draw_vertices(0, 3, 1)
+    lens[0] = atlas as f32
+    gpu_set_root_data(lens, 192)
+    draw_chassis()
+    draw_conveyors()
+    draw_machines()
+    draw_line()
+    draw_output()
+    draw_packing()
+    draw_flow()
+    if elapsed < 3.95 {
+        gpu_set_shader(type_shader)
+        gpu_set_state(type_state)
+        gpu_set_storage(type_buffer)
+        gpu_draw_vertices(0, 6, type_count)
+        if arrival < ARRIVAL {
+            gpu_set_root_data(lens, 240)
+            gpu_set_shader(cursor_shader)
+            gpu_draw_vertices(0, 6, 3)
+        }
+    }
+    gpu_pass_end()
+}
+
+fn lens_pass(shader_id: u32) {
+    gpu_set_root_data(lens, 192)
+    gpu_set_shader(shader_id)
+    gpu_set_storage(blue_noise)
+    gpu_set_state(flat_state)
+    gpu_draw_vertices(0, 3, 1)
+}
+
+fn draw_frame(width: i32, height: i32) {
+    fit_frame(width, height)
+    prepare_factory()
+    camera_uniforms(width, height)
+    draw_scene()
+    lens[0] = scene_color as f32
+    lens[1] = scene_velocity as f32
+    let final_shader = lens_shader
+    if developed != 0u {
+        gpu_pass_begin("lens", developed, 0u, 0u, 0u, 0u, GPU_LOAD_DONTCARE, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
+        lens_pass(lens_shader)
+        gpu_pass_end()
+        lens[0] = developed as f32
+        final_shader = present_shader
+    }
+    gpu_screen_pass_begin("grain and captions", 0.0, 0.0, 0.0, 1.0)
+    lens_pass(final_shader)
+    flush_hud()
+    gpu_pass_end()
+    gpu_commit()
+}
+
+let packet_shader = 0u
+let wire_shader = 0u
+
+fn init_flow() {
+    wire_shader = gpu_shader_graphics(vs_wire, fs_wire).resource_id
+    packet_shader = gpu_shader_graphics(vs_packet, fs_packet).resource_id
+}
+
+fn draw_flow() {
+    if elapsed >= 21.1 {
+        gpu_set_shader(packet_shader)
+        gpu_set_state(solid_state)
+        gpu_draw_vertices(0, 6, PACKETS * LANES)
+        gpu_set_shader(wire_shader)
+        gpu_set_state(type_state)
+        gpu_draw_vertices(0, SECTIONS * 6, LANES)
+    }
+}

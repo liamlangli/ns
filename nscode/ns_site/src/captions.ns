@@ -1,0 +1,161 @@
+use simd
+
+let kinds = ["function", "shader", "kernel"]
+
+fn arrow_ne(x: f32, y: f32, r: f32, thickness: f32, ink: i32) {
+    rule(x - r, y + r, x + r, y - r, thickness, ink, 1.0)
+    rule(x - r * 0.62, y - r, x + r, y - r, thickness, ink, 1.0)
+    rule(x + r, y + r * 0.62, x + r, y - r, thickness, ink, 1.0)
+}
+
+fn expand_icon(x: f32, y: f32) {
+    if !can_expand { return }
+    let ink = FOG
+    if active(EXPAND) { ink = WHITE }
+    for i in 0 to 4 {
+        let dx = ((i % 2 * 2 - 1) as f32) * 8.0 * scale_ui
+        let dy = ((i / 2 * 2 - 1) as f32) * 8.0 * scale_ui
+        let t = 1.0
+        if full { t = 0.35 }
+        rule(x + dx * t, y + dy * t, x + dx * (1.35 - t), y + dy * t, 1.7, ink, 1.0)
+        rule(x + dx * t, y + dy * t, x + dx * t, y + dy * (1.35 - t), 1.7, ink, 1.0)
+    }
+    register(EXPAND, x - 19.0, y - 20.0, 38.0, 40.0)
+}
+
+fn title() {
+    let s = scale_ui
+    let large = (1.0 - ramp(0.0, 0.8, elapsed)) * (1.0 - read_mix)
+    let em = (30.0 + 20.0 * large) * s
+    if compact || h < 476.0 { em = (26.0 + 7.0 * large) * s }
+    em = max(1.0, min(em, (w - inset * 2.0 - 145.0 * s) / 5.5))
+    let y = inset + max(15.0 * s, em * 0.39)
+    let ink = PAPER
+    if active(RETURN_HOME) && (elapsed > 0.0 || reading) { ink = WHITE }
+    let right = text_at("nanoscript", BRAND, inset - em * 0.066, y, em, -0.032 * em, 0.012, ink)
+    if elapsed > 0.0 || reading { register(RETURN_HOME, inset - 5.0, inset - 8.0, right - inset + 10.0, em + 16.0) }
+}
+
+fn quick_actions() {
+    let s = scale_ui
+    let y = inset + 16.0 * s
+    let x = w - inset
+    let ink = PAPER
+    let visible = 1.0 - ramp(30.27, 31.1, elapsed)
+    if visible > 0.0 {
+        opacity = visible
+        if active(INSTALL) { ink = WHITE }
+        let text = tr("Install", "安装")
+        let size_px = 17.0 * s
+        let length_px = span(text, SANS, size_px, 0.0)
+        arrow_ne(x - 6.0 * s, y, 5.0 * s, 1.65 * s, ink)
+        x -= length_px + 23.0 * s
+        text_at(text, SANS, x, y, size_px, 0.0, 0.10, ink)
+        if visible > 0.5 { register(INSTALL, x - 9.0, y - 21.0, length_px + 42.0, 42.0) }
+        x -= 26.0 * s
+        bar(x, y - 7.0 * s, 1.0, 14.0 * s, PAPER, 0.31)
+        x = lerp(w - inset, x - 24.0 * s, visible)
+        opacity = 1.0
+    }
+    ink = FOG
+    if active(LANGUAGE) { ink = WHITE }
+    let lang = tr("中文", "EN")
+    let lang_size = 15.0 * s
+    let left = x - span(lang, SANS, lang_size, 0.0)
+    label(lang, left, y, lang_size, ink)
+    register(LANGUAGE, left - 11.0, y - 20.0, x - left + 22.0, 40.0)
+}
+
+fn compile_button() {
+    let a = (1.0 - ramp(0.0, 0.35, elapsed)) * (1.0 - read_mix) * ramp(5.35, ARRIVAL, arrival)
+    if a <= 0.0 || reading || playing { return }
+    let s = clamp(scale_ui, 0.78, 1.18)
+    if w < 600.0 { s = min(s, w / 455.0) }
+    let width = 150.0 * s
+    let height = 52.0 * s
+    let left = (w - width) * 0.5
+    let top = (h - height) * 0.5
+    opacity = a
+    box(left, top, width, height, 11.0 * s, 0.0, 0xececec, 0.139 + 0.106 * hover)
+    box(left, top, width, height, 11.0 * s, 0.95, PAPER, 0.23 + 0.18 * hover)
+    let em = 20.0 * s
+    let text = tr("compile", "编译")
+    let x = (w - span(text, MONO, em, 0.0)) * 0.5
+    mono(text, x, h * 0.5, em, PAPER)
+    register(PLAY, left - 3.0, top - 4.0, width + 6.0, height + 8.0)
+    opacity = 1.0
+}
+
+// Reserve the bottom line for the credit, including on short screens.
+fn player_row() f32 {
+    return h - max(inset + 8.0 * scale_ui, 42.0 * scale_ui + 5.0)
+}
+
+fn site_credit() {
+    let text = tr("Built entirely with ns", "这网站全部由ns构建")
+    let em = clamp(13.0 * scale_ui, 11.5, 16.0)
+    let spacing = em * 0.022
+    if chinese { em += 0.8 }
+    let x = (w - span(text, SANS, em, spacing)) * 0.5
+    let y = h - max(13.0, 19.0 * scale_ui)
+    opacity = 0.80
+    text_at(text, SANS, x, y, em, spacing, 0.057, FOG)
+    opacity = 1.0
+}
+
+fn opening_actions() {
+    let s = scale_ui
+    let y = player_row() - 4.0 * s
+    let right = w - inset
+    expand_icon(right - 10.0 * s, y)
+    let ink = FOG
+    if active(PREVIEW) { ink = WHITE }
+    register(PREVIEW, right - 128.0 * s, y - 22.0, 94.0 * s, 44.0)
+    mono(seconds[RUN_SECONDS as i32], right - 92.0 * s, y, 14.0 * s, ink)
+    if elapsed == 0.0 { source_targets() }
+}
+
+fn paint_hud() {
+    hud_count = 0
+    target_count = 0
+    compact = w < 700.0
+    scale_ui = clamp(min(w / 1360.0, h / 840.0), 0.755, 1.36)
+    inset = 52.0 * scale_ui
+    if compact {
+        scale_ui = clamp(min(w / 425.0, h / 560.0), 0.75, 1.12)
+        inset = 24.0 * scale_ui
+    }
+    if h < 490.0 { inset = 23.0 * scale_ui }
+    if w < 375.0 { inset = 16.0 }
+    if reading || read_mix > 0.0 { fit_reader() }
+    opacity = 1.0
+    title()
+    quick_actions()
+    site_credit()
+    if arrival < ARRIVAL {
+        compile_button()
+        keyboard_focus()
+        return
+    }
+    if elapsed < 0.35 && !sliding {
+        compile_button()
+        if reading { reader_actions() } else {
+            opacity = (1.0 - read_mix) * ramp(0.35, 0.0, elapsed)
+            opening_actions()
+        }
+        opacity = 1.0
+    } else {
+        chapter()
+        benchmark()
+        installation()
+        if elapsed < DURATION || sliding {
+            if playing && !sliding { opacity = ramp(0.35, 0.62, elapsed) * ramp(32.0, 31.74, elapsed) }
+            transport()
+        } else {
+            if !reduced { opacity = ramp(0.0, 0.065, tail) }
+            replay()
+        }
+        opacity = 1.0
+    }
+    keyboard_focus()
+}

@@ -48,6 +48,9 @@ nsc build main.ns -o bin/main.nsc
 nsc run bin/main.nsc
 ```
 
+See the [sample guide](sample/README.md) for runnable language examples,
+GPU shaders, networking and embedding Nanoscript in C.
+
 ## Multiplayer
 
 Use `net_mesh` for 2–8 player games. Each pair tries a direct connection and

@@ -42,15 +42,15 @@ The headline feature is a one-call static file server:
 use http
 
 fn main() {
-    let r = http_serve_static(8080, ".")   // serve "." on :8080, forever
+    let r = http_serve_static(18080, "sample/ns")
 }
 ```
 
 `http_serve_static` binds the port, accepts connections, maps each request path
 to a file beneath the root (rejecting `../` traversal), serves it with a
 `Content-Type` inferred from the extension, maps directory requests to
-`index.html`, and answers 404 for anything missing. See
-`sample/ns/http_server.ns`.
+`index.html`, and answers 404 for anything missing. The
+[HTTP sample](../sample/ns/http_server.ns) serves `sample/ns/` on all interfaces.
 
 ## TCP echo server
 
@@ -60,7 +60,7 @@ A custom server runs the accept loop in ns on top of the primitives:
 use net
 
 fn main() {
-    let server = net_tcp_listen(7000)
+    let server = net_tcp_listen_local(17000)
     if server >= 0 {
         for i in 0 to 16 {
             let client = net_tcp_accept(server)
@@ -77,7 +77,8 @@ fn main() {
 }
 ```
 
-See `sample/ns/tcp_echo.ns`.
+The [echo sample](../sample/ns/tcp_echo.ns) listens on loopback only.
+See the [client commands](../sample/README.md#networking) for both servers.
 
 ## Custom HTTP handling
 

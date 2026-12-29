@@ -844,8 +844,8 @@ fn gpu_tex_bc4_encode(bx: i32, by: i32, mip: i32, ch: i32, out_base: i32) void {
             bit = bit + 3
         }
     }
-    shader_buffer_store_i32(0, out_base, out.w0)
-    shader_buffer_store_i32(0, out_base + 1, out.w1)
+    kernel_buffer_store_i32(0, out_base, out.w0)
+    kernel_buffer_store_i32(0, out_base + 1, out.w1)
 }
 
 fn gpu_tex_bc1_encode(bx: i32, by: i32, mip: i32, out_base: i32) void {
@@ -917,8 +917,8 @@ fn gpu_tex_bc1_encode(bx: i32, by: i32, mip: i32, out_base: i32) void {
             w1 = w1 | (best << (i * 2))
         }
     }
-    shader_buffer_store_i32(0, out_base, c0 | (c1 << 16))
-    shader_buffer_store_i32(0, out_base + 1, w1)
+    kernel_buffer_store_i32(0, out_base, c0 | (c1 << 16))
+    kernel_buffer_store_i32(0, out_base + 1, w1)
 }
 
 fn gpu_tex_block_out_word(bx: i32, by: i32, words_per_block: i32) i32 {
@@ -1344,10 +1344,10 @@ fn cs_gpu_compress_bc7() void {
         }
     }
     let out_base = gpu_tex_block_out_word(bx, by, 4)
-    shader_buffer_store_i32(0, out_base, best.w0)
-    shader_buffer_store_i32(0, out_base + 1, best.w1)
-    shader_buffer_store_i32(0, out_base + 2, best.w2)
-    shader_buffer_store_i32(0, out_base + 3, best.w3)
+    kernel_buffer_store_i32(0, out_base, best.w0)
+    kernel_buffer_store_i32(0, out_base + 1, best.w1)
+    kernel_buffer_store_i32(0, out_base + 2, best.w2)
+    kernel_buffer_store_i32(0, out_base + 3, best.w3)
 }
 
 fn cs_gpu_compress_astc_4x4() void {
@@ -1409,10 +1409,10 @@ fn cs_gpu_compress_astc_4x4() void {
         out = gpu_tex_set_bit4(out, 126 - i * 2, (best >> 1) & 1)
     }
     let out_base = gpu_tex_block_out_word(bx, by, 4)
-    shader_buffer_store_i32(0, out_base, out.w0)
-    shader_buffer_store_i32(0, out_base + 1, out.w1)
-    shader_buffer_store_i32(0, out_base + 2, out.w2)
-    shader_buffer_store_i32(0, out_base + 3, out.w3)
+    kernel_buffer_store_i32(0, out_base, out.w0)
+    kernel_buffer_store_i32(0, out_base + 1, out.w1)
+    kernel_buffer_store_i32(0, out_base + 2, out.w2)
+    kernel_buffer_store_i32(0, out_base + 3, out.w3)
 }
 
 fn gpu_texture_mip_count(width: i32, height: i32) i32 {

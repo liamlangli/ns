@@ -9,6 +9,8 @@ Applications and developer tools written in Nanoscript:
 - **`ns_os/`** — a bare-metal AArch64 operating system written in Nanoscript
   with a macOS Hypervisor.framework VMM. See [ns_os/README.md](ns_os/README.md).
 - **[ns_relay/](ns_relay/README.md)** provides in-memory signaling, STUN and room-scoped relaying for 2–8 player games, with an [anonymous traffic dashboard](https://relay.liamlangli.com/).
+- **[ns_site/](ns_site/README.md)** is the Nanoscript website. Its interactive
+  journey from source tokens to GPU execution runs on a single WebGPU canvas.
 - **`ns_vision/`** — a live desktop window dome, built-in `ns_cpu` application
   runner (`.nsc`, `.ns`, `ns.mod`, and Git repositories), and WASM personal
   space, written in Nanoscript.

@@ -1,0 +1,13 @@
+// Run with the three examples in one compilation unit.
+fn main() {
+    assert fibonacci(0) == 0
+    assert fibonacci(1) == 1
+    assert fibonacci(12) == 144
+    assert fibonacci(42) == 267914296
+    assert radical_inverse(0, 2) == 0.0
+    assert radical_inverse(5, 2) == 0.625
+    assert abs(radical_inverse(4, 3) - 4.0 / 9.0) < 0.000001
+    assert gelu_value(0.0) == 0.0
+    assert abs(gelu_value(1.0) - 0.841192) < 0.00001
+    assert abs(gelu_value(-1.0) + 0.158808) < 0.00001
+}

@@ -385,22 +385,22 @@ fn bk_eval_un(op: i32, a: i32) i32 {
 // ---- storage buffer emit helpers ------------------------------------------
 fn bk_emit(out_base: i32, pc: i32, op: i32, dst: i32, a: i32, b: i32) void {
     let ip = (out_base + pc) * BIR_INST_STRIDE
-    shader_buffer_store_i32(BIR_BUF_INSTS, ip, op)
-    shader_buffer_store_i32(BIR_BUF_INSTS, ip + 1, dst)
-    shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, a)
-    shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, b)
+    kernel_buffer_store_i32(BIR_BUF_INSTS, ip, op)
+    kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 1, dst)
+    kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 2, a)
+    kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 3, b)
 }
 
 fn bk_write_hdr(bid: i32, st: i32, err: i32, off: i32, ic: i32, rc: i32, pc: i32, fc: i32, dc: i32) void {
     let hb = bid * BIR_HDR_STRIDE
-    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_STATUS, st)
-    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_ERR_CODE, err)
-    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_ERR_OFF, off)
-    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_INST_COUNT, ic)
-    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_REG_COUNT, rc)
-    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_PARAM_COUNT, pc)
-    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_FOLDED, fc)
-    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_DCE, dc)
+    kernel_buffer_store_i32(BIR_BUF_HDRS, hb + BH_STATUS, st)
+    kernel_buffer_store_i32(BIR_BUF_HDRS, hb + BH_ERR_CODE, err)
+    kernel_buffer_store_i32(BIR_BUF_HDRS, hb + BH_ERR_OFF, off)
+    kernel_buffer_store_i32(BIR_BUF_HDRS, hb + BH_INST_COUNT, ic)
+    kernel_buffer_store_i32(BIR_BUF_HDRS, hb + BH_REG_COUNT, rc)
+    kernel_buffer_store_i32(BIR_BUF_HDRS, hb + BH_PARAM_COUNT, pc)
+    kernel_buffer_store_i32(BIR_BUF_HDRS, hb + BH_FOLDED, fc)
+    kernel_buffer_store_i32(BIR_BUF_HDRS, hb + BH_DCE, dc)
 }
 
 fn bk_find_fn(key: i32, fn_count: i32) i32 {
@@ -685,7 +685,7 @@ fn cs_compile_block() void {
                     ej_sp = ej_sp + 1
                     // Patch JZ target to current ic
                     let jz_ip = (out_base + pc0) * BIR_INST_STRIDE
-                    shader_buffer_store_i32(BIR_BUF_INSTS, jz_ip + 3, ic)
+                    kernel_buffer_store_i32(BIR_BUF_INSTS, jz_ip + 3, ic)
                     p = bk_skip_ws(np + 4, end)
                     if bk_byte(p, end) == 123 {
                         p = p + 1
@@ -698,11 +698,11 @@ fn cs_compile_block() void {
                     continue
                 }
                 let jz_ip = (out_base + pc0) * BIR_INST_STRIDE
-                shader_buffer_store_i32(BIR_BUF_INSTS, jz_ip + 3, ic)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, jz_ip + 3, ic)
                 let cur_ej = ch_head
                 loop cur_ej >= 0 {
                     let eip = (out_base + ej_pc[cur_ej]) * BIR_INST_STRIDE
-                    shader_buffer_store_i32(BIR_BUF_INSTS, eip + 2, ic)
+                    kernel_buffer_store_i32(BIR_BUF_INSTS, eip + 2, ic)
                     cur_ej = ej_next[cur_ej]
                 }
                 continue
@@ -712,7 +712,7 @@ fn cs_compile_block() void {
                 let cur_ej = ch_head
                 loop cur_ej >= 0 {
                     let eip = (out_base + ej_pc[cur_ej]) * BIR_INST_STRIDE
-                    shader_buffer_store_i32(BIR_BUF_INSTS, eip + 2, ic)
+                    kernel_buffer_store_i32(BIR_BUF_INSTS, eip + 2, ic)
                     cur_ej = ej_next[cur_ej]
                 }
                 continue
@@ -727,7 +727,7 @@ fn cs_compile_block() void {
                 ic = ic + 1
                 last_op = BOP_JMP
                 let jz_ip = (out_base + pc1) * BIR_INST_STRIDE
-                shader_buffer_store_i32(BIR_BUF_INSTS, jz_ip + 3, ic)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, jz_ip + 3, ic)
                 continue
             }
             if k == 4 {
@@ -747,7 +747,7 @@ fn cs_compile_block() void {
                 ic = ic + 1
                 last_op = BOP_JMP
                 let jz_ip = (out_base + pc1) * BIR_INST_STRIDE
-                shader_buffer_store_i32(BIR_BUF_INSTS, jz_ip + 3, ic)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, jz_ip + 3, ic)
                 continue
             }
             continue
@@ -2257,16 +2257,16 @@ fn cs_optimize_block() void {
         }
         if op == BOP_MOV {
             if dst == a {
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_NOP)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_NOP)
                 dce = dce + 1
             } else if a >= 0 && a < 128 && reg_is_c[a] != 0 && dst >= 0 && dst < 128 {
                 let ck = reg_is_c[a]
                 let cv = reg_cval[a]
                 let cop = BOP_CONST
                 if ck == 2 { cop = BOP_FCONST }
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip, cop)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip, cop)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
                 reg_is_c[dst] = ck
                 reg_cval[dst] = cv
                 folded = folded + 1
@@ -2282,9 +2282,9 @@ fn cs_optimize_block() void {
         if op == BOP_NEG || op == BOP_NOT || op == BOP_BNOT {
             if a >= 0 && a < 128 && reg_is_c[a] == 1 && dst >= 0 && dst < 128 {
                 let cv = bk_eval_un(op, reg_cval[a])
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
                 reg_is_c[dst] = 1
                 reg_cval[dst] = cv
                 folded = folded + 1
@@ -2296,9 +2296,9 @@ fn cs_optimize_block() void {
         if op == BOP_FNEG {
             if a >= 0 && a < 128 && reg_is_c[a] == 2 && dst >= 0 && dst < 128 {
                 let cv = bk_eval_fneg(reg_cval[a])
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_FCONST)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_FCONST)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
                 reg_is_c[dst] = 2
                 reg_cval[dst] = cv
                 folded = folded + 1
@@ -2310,9 +2310,9 @@ fn cs_optimize_block() void {
         if op == BOP_I2F {
             if a >= 0 && a < 128 && reg_is_c[a] == 1 && dst >= 0 && dst < 128 {
                 let cv = f32_bits(reg_cval[a] as f32) as i32
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_FCONST)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_FCONST)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
                 reg_is_c[dst] = 2
                 reg_cval[dst] = cv
                 folded = folded + 1
@@ -2324,9 +2324,9 @@ fn cs_optimize_block() void {
         if op == BOP_F2I {
             if a >= 0 && a < 128 && reg_is_c[a] == 2 && dst >= 0 && dst < 128 {
                 let cv = f32_from_bits(reg_cval[a] as u32) as i32
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
                 reg_is_c[dst] = 1
                 reg_cval[dst] = cv
                 folded = folded + 1
@@ -2353,9 +2353,9 @@ fn cs_optimize_block() void {
                 let rty = bk_fres_type(op)
                 let ck = 1
                 if rty == BTY_F32 { ck = 2 }
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip, bk_const_op(rty))
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip, bk_const_op(rty))
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
                 reg_is_c[dst] = ck
                 reg_cval[dst] = cv
                 folded = folded + 1
@@ -2379,66 +2379,66 @@ fn cs_optimize_block() void {
             }
             if ca == 1 && cb == 1 && !((op == BOP_DIV || op == BOP_MOD) && vb == 0) {
                 let cv = bk_eval_bin(op, va, vb)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 2, cv)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
                 reg_is_c[dst] = 1
                 reg_cval[dst] = cv
                 folded = folded + 1
                 continue
             }
             if (cb == 1 && vb == 0) && (op == BOP_ADD || op == BOP_SUB || op == BOP_OR || op == BOP_XOR || op == BOP_SHL || op == BOP_SHR) {
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_MOV)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_MOV)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
                 reg_is_c[dst] = 0
                 folded = folded + 1
                 continue
             }
             if (cb == 1 && vb == 1) && (op == BOP_MUL || op == BOP_DIV) {
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_MOV)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_MOV)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
                 reg_is_c[dst] = 0
                 folded = folded + 1
                 continue
             }
             if (cb == 1 && vb == 0) && (op == BOP_MUL || op == BOP_AND) {
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, 0)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 2, 0)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
                 reg_is_c[dst] = 1
                 reg_cval[dst] = 0
                 folded = folded + 1
                 continue
             }
             if (ca == 1 && va == 0) && (op == BOP_ADD || op == BOP_OR || op == BOP_XOR) {
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_MOV)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, b)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_MOV)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 2, b)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
                 reg_is_c[dst] = 0
                 folded = folded + 1
                 continue
             }
             if (ca == 1 && va == 1) && op == BOP_MUL {
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_MOV)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, b)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_MOV)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 2, b)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
                 reg_is_c[dst] = 0
                 folded = folded + 1
                 continue
             }
             if (ca == 1 && va == 0) && (op == BOP_MUL || op == BOP_AND) {
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, 0)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 2, 0)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
                 reg_is_c[dst] = 1
                 reg_cval[dst] = 0
                 folded = folded + 1
                 continue
             }
             if a == b && (op == BOP_SUB || op == BOP_XOR) {
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 2, 0)
-                shader_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_CONST)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 2, 0)
+                kernel_buffer_store_i32(BIR_BUF_INSTS, ip + 3, 0)
                 reg_is_c[dst] = 1
                 reg_cval[dst] = 0
                 folded = folded + 1
@@ -2483,7 +2483,7 @@ fn cs_optimize_block() void {
             continue
         }
         if dst >= 0 && dst < 128 && live_reg[dst] == 0 {
-            shader_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_NOP)
+            kernel_buffer_store_i32(BIR_BUF_INSTS, ip, BOP_NOP)
             dce = dce + 1
         }
     }
@@ -2520,7 +2520,7 @@ fn cs_optimize_block() void {
         write_pc = write_pc + 1
     }
 
-    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_INST_COUNT, new_ic)
-    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_FOLDED, folded)
-    shader_buffer_store_i32(BIR_BUF_HDRS, hb + BH_DCE, dce)
+    kernel_buffer_store_i32(BIR_BUF_HDRS, hb + BH_INST_COUNT, new_ic)
+    kernel_buffer_store_i32(BIR_BUF_HDRS, hb + BH_FOLDED, folded)
+    kernel_buffer_store_i32(BIR_BUF_HDRS, hb + BH_DCE, dce)
 }

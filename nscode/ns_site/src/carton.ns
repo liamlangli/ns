@@ -1,0 +1,107 @@
+use simd
+use shader
+use gpu
+
+let parcel_shader = 0u
+
+fn init_packing() {
+    parcel_shader = gpu_shader_graphics(vs_carton, fs_carton).resource_id
+}
+
+fn draw_packing() {
+    if elapsed < BELT_START || elapsed > 22.94 { return }
+    gpu_set_state(solid_state)
+    gpu_set_shader(parcel_shader)
+    gpu_draw_vertices(0, ROUND_SEGMENTS * 6 * 4, 4)
+    gpu_set_storage(paper_text)
+    gpu_set_shader(etching_shader)
+    gpu_set_state(type_state)
+    gpu_draw_vertices(0, 6, paper_letters)
+}
+
+fn vs_carton() housing {
+    let id = shader_instance_id()
+    let v = turned_point(shader_vertex_id(), float3 { BOX_X, BOX_Y, 5.0 }, 2.0 * BOX_Z, 4.25, 0.0)
+    let p = v.point + float3 { 0.0, 0.0, BOX_Z }
+    let now = package_pose(id, shader_root_f32(14))
+    let prev = package_pose(id, shader_root_f32(26))
+    let q = carry(p, now)
+    let position = project(q, 4)
+    let motion = movement(position, project(carry(p, prev), 16))
+    let color = rgba(stage_ink(id as f32), id as f32)
+    return housing { position, p, yaw_vector(v.normal, now.along), eye_vector(q), color, motion, v.normal }
+}
+
+fn pulp(p: float2) f32 {
+    let fibre = hash21(float2 { floor(p.x * 1.55) as f32, floor(p.y * 4.1) as f32 })
+    let sheet = hash21(float2 { floor(p.x * 0.53) as f32, floor(p.y * 0.48) as f32 })
+    return (fibre + sheet * 0.45 - 0.725) * 0.107
+}
+
+fn waybill(p: float2, color: float3, i: f32) float3 {
+    let border = rectangle_distance(p, float2 { 99.0, 41.0 }, 5.0)
+    let label_color = float3 { 0.966, 0.954, 0.897 }
+    let dark = float3 { 0.087, 0.085, 0.08 }
+    let cell = floor((p.x + 90.0) / 1.46) as f32
+    let bar = hash21(float2 { cell + 0.256, i + 0.685 })
+    let code = ramp(0.43, 0.61, bar) * ramp(8.2, 7.5, abs(p.y - 24.5)) * ramp(85.9, 84.6, abs(p.x))
+    let rule = trace_line(p.y + 21.0, 0.6) * ramp(85.9, 84.6, abs(p.x))
+    let signal = ramp(4.25, 3.56, abs(p.y + 29.0)) * ramp(32.0, 31.0, abs(p.x + 54.0))
+    let stripe = ramp(3.7, 2.8, abs(p.y + 29.0)) * ramp(13.5, 12.5, abs(p.x - 72.0))
+    let tick = stripe * ramp(1.67, 1.09, repeat_dist(p.x, 5.0))
+    let sticker = mix(label_color, dark, max(rule * 0.63, max(code, tick)))
+    sticker = mix(sticker, color * 0.83, signal)
+    return sticker * (0.78 + ramp(0.06, -1.25, border) * 0.22)
+}
+
+fn handling_mark(q: float2) f32 {
+    let p = float2 { abs(q.x) - 8.0, q.y }
+    let head = max(abs(p.x) - (p.y + 12.0) * 0.66, p.y + 2.0)
+    let shaft = max(abs(p.x) - 1.87, abs(p.y - 1.0) - 8.0)
+    let base = max(abs(q.x) - 15.0, abs(q.y - 13.0) - 1.9)
+    return ramp(0.69, -0.38, min(shaft, min(head, base)))
+}
+
+fn paper_surface(p: float3, normal: float3, tint: float3, platform_id: f32) float3 {
+    let q = float2 { p.x, p.y }
+    let surface = float3 { 0.792, 0.661, 0.512 }
+    let tape = float3 { 0.685, 0.546, 0.394 }
+    let top = normal.z > 0.7
+    let vertical = q
+    if !top {
+        vertical.y = -p.z
+        if abs(normal.x) > 0.7 { vertical.x = p.y }
+        let lower = ramp(60.0, 27.0, vertical.y)
+        surface = surface * (0.69 + lower * 0.31)
+        let arrow = handling_mark(vertical - float2 { -83.0, 20.0 })
+        let stamp = trace_line(rectangle_distance(vertical - float2 { -83.0, 20.0 }, float2 { 21.0, 20.0 }, 2.0), 1.2)
+        surface = surface * (1.0 - max(stamp, arrow) * 0.777)
+        let base = vertical - float2 { 74.0, 29.0 }
+        let marks = trace_line(abs(base.y) - 6.0, 1.12) * ramp(28.0, 27.0, abs(base.x))
+        surface = surface * (1.0 - marks * 0.65)
+    }
+    let saw = fraction((q.x + 0.83) / 3.0)
+    let cut = 0.6 + abs(saw - 0.5) * 5.0
+    let seal = ramp(20.0, 18.9, abs(q.x)) * ramp(41.0 + cut, 39.0 + cut, p.z * -1.0)
+    let line = ramp(1.4, 0.35, abs(q.x))
+    let gloss = 0.023 * sine(q.x * 1.6) + 0.072 * sine(vertical.y * 0.13 + q.x * 0.04)
+    surface = mix(surface, tape + gloss, seal)
+    surface = surface * (1.0 - 0.42 * line * seal)
+    if top {
+        let d = rectangle_distance(q, float2 { 99.0, 41.0 }, 5.0)
+        let cast = rectangle_distance(q - float2 { 1.0, 2.6 }, float2 { 100.0, 41.0 }, 5.0)
+        surface = surface * (1.0 - ramp(2.0, -0.8, cast) * 0.24)
+        surface = mix(surface, waybill(q, tint, platform_id), ramp(0.41, -0.46, d))
+    }
+    return surface + pulp(vertical) + 0.007 * sine(p.x * 1.98)
+}
+
+fn fs_carton(g: housing) exposure {
+    let n = normalize(g.normal)
+    let diffuse = unit(dot(n, float3 { -0.442, -0.295, 0.847 }))
+    let exposure_level = 0.635 + diffuse * 0.456
+    let base = paper_surface(g.local, g.info, xyz(g.tin), g.tin.w)
+    let edge = ramp(0.0, 0.87, 1.0 - abs(n.z)) * ramp(47.0, 60.0, g.local.z)
+    let color = base * exposure_level + 0.082 * edge
+    return exposure { rgba(color, 1.0), rgba(g.motion, 1.0) }
+}

@@ -29,10 +29,10 @@ fn cs_scan_local() void {
     if end > n { end = n }
     let acc = 0
     for i in start to end {
-        shader_buffer_store_i32(BIR_BUF_OFFSETS, i, acc)
+        kernel_buffer_store_i32(BIR_BUF_OFFSETS, i, acc)
         acc = acc + shader_buffer_i32(BIR_BUF_SIZES, i)
     }
-    shader_buffer_store_i32(BIR_BUF_SCAN_TMP, cid, acc)
+    kernel_buffer_store_i32(BIR_BUF_SCAN_TMP, cid, acc)
 }
 
 fn cs_scan_chunks() void {
@@ -41,10 +41,10 @@ fn cs_scan_chunks() void {
     let nchunks = (n + BIR_SCAN_CHUNK - 1) / BIR_SCAN_CHUNK
     let acc = 0
     for cid in 0 to nchunks {
-        shader_buffer_store_i32(BIR_BUF_SCAN_TMP, nchunks + cid, acc)
+        kernel_buffer_store_i32(BIR_BUF_SCAN_TMP, nchunks + cid, acc)
         acc = acc + shader_buffer_i32(BIR_BUF_SCAN_TMP, cid)
     }
-    shader_buffer_store_i32(BIR_BUF_OFFSETS, n, acc)
+    kernel_buffer_store_i32(BIR_BUF_OFFSETS, n, acc)
 }
 
 fn cs_scan_add() void {
@@ -55,7 +55,7 @@ fn cs_scan_add() void {
     let cid = idx / BIR_SCAN_CHUNK
     let add = shader_buffer_i32(BIR_BUF_SCAN_TMP, nchunks + cid)
     let cur = shader_buffer_i32(BIR_BUF_OFFSETS, idx)
-    shader_buffer_store_i32(BIR_BUF_OFFSETS, idx, cur + add)
+    kernel_buffer_store_i32(BIR_BUF_OFFSETS, idx, cur + add)
 }
 
 // ---- Shared helpers for .nsc (ns_cpu v1) backend --------------------------
@@ -90,10 +90,10 @@ fn bcg_nsc_store_u16(word_base: i32, u_pos: i32, val: i32) void {
     let wi = word_base + (u_pos >> 1)
     let v = (val as u32) & 65535u
     if (u_pos & 1) == 0 {
-        shader_buffer_store_i32(BIR_BUF_OUT_CODE, wi, v as i32)
+        kernel_buffer_store_i32(BIR_BUF_OUT_CODE, wi, v as i32)
     } else {
         let prev = (shader_buffer_i32(BIR_BUF_OUT_CODE, wi) as u32) & 65535u
-        shader_buffer_store_i32(BIR_BUF_OUT_CODE, wi, (prev | (v << 16u)) as i32)
+        kernel_buffer_store_i32(BIR_BUF_OUT_CODE, wi, (prev | (v << 16u)) as i32)
     }
 }
 
@@ -144,10 +144,10 @@ fn bcg_nsc_alu_op(op: i32) i32 {
 
 fn bcg_nsc_store_cg(bid: i32, count: i32, regs: i32, extra: i32, st: i32) void {
     let cb = bid * BIR_CG_STRIDE
-    shader_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_COUNT, count)
-    shader_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_REGS, regs)
-    shader_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_EXTRA, extra)
-    shader_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_STATUS, st)
+    kernel_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_COUNT, count)
+    kernel_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_REGS, regs)
+    kernel_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_EXTRA, extra)
+    kernel_buffer_store_i32(BIR_BUF_CG_META, cb + BCG_STATUS, st)
 }
 
 // ---- Pass 3a: count packed i32 words per function for .nsc ----------------
@@ -159,7 +159,7 @@ fn cs_count_nsc() void {
     let hb = bid * BIR_HDR_STRIDE
     let st = shader_buffer_i32(BIR_BUF_HDRS, hb + BH_STATUS)
     if st != BST_OK {
-        shader_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
+        kernel_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
         bcg_nsc_store_cg(bid, 0, 0, 0, st)
         return
     }
@@ -176,7 +176,7 @@ fn cs_count_nsc() void {
         let b = shader_buffer_i32(BIR_BUF_INSTS, ip + 3)
         if op == BOP_CALL {
             if a < 0 || a >= block_count || b < 0 || b > 16 {
-                shader_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
+                kernel_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
                 bcg_nsc_store_cg(bid, 0, 0, 0, BST_FALLBACK)
                 return
             }
@@ -189,7 +189,7 @@ fn cs_count_nsc() void {
     if base_regs < 1 { base_regs = 1 }
     let nregs = base_regs + 2
     let words = (total_units + 1) / 2
-    shader_buffer_store_i32(BIR_BUF_SIZES, bid, words)
+    kernel_buffer_store_i32(BIR_BUF_SIZES, bid, words)
     bcg_nsc_store_cg(bid, total_units, nregs, 3, BST_OK)
 }
 
@@ -448,7 +448,7 @@ fn bcg_a64_cbnz_w9(rel: i32) u32 {
 }
 
 fn bcg_a64_put(fn_base: i32, w: i32, inst: u32) i32 {
-    shader_buffer_store_i32(BIR_BUF_OUT_CODE, fn_base + w, inst as i32)
+    kernel_buffer_store_i32(BIR_BUF_OUT_CODE, fn_base + w, inst as i32)
     return w + 1
 }
 
@@ -515,7 +515,7 @@ fn cs_count_aarch64() void {
     let hb = bid * BIR_HDR_STRIDE
     let st = shader_buffer_i32(BIR_BUF_HDRS, hb + BH_STATUS)
     if st != BST_OK {
-        shader_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
+        kernel_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
         bcg_nsc_store_cg(bid, 0, 0, 0, st)
         return
     }
@@ -530,7 +530,7 @@ fn cs_count_aarch64() void {
         if (my_sig & (1 << (1 + k))) != 0 { p_flts = p_flts + 1 } else { p_ints = p_ints + 1 }
     }
     if param_count > 16 || p_ints > 8 || p_flts > 8 {
-        shader_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
+        kernel_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
         bcg_nsc_store_cg(bid, 0, 0, 0, BST_FALLBACK)
         return
     }
@@ -545,7 +545,7 @@ fn cs_count_aarch64() void {
         let b = shader_buffer_i32(BIR_BUF_INSTS, ip + 3)
         if op == BOP_CALL {
             if a < 0 || a >= block_count || b < 0 || b > 16 {
-                shader_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
+                kernel_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
                 bcg_nsc_store_cg(bid, 0, 0, 0, BST_FALLBACK)
                 return
             }
@@ -556,7 +556,7 @@ fn cs_count_aarch64() void {
                 if (csig & (1 << (1 + k))) != 0 { cf = cf + 1 } else { ci = ci + 1 }
             }
             if ci > 8 || cf > 8 {
-                shader_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
+                kernel_buffer_store_i32(BIR_BUF_SIZES, bid, 0)
                 bcg_nsc_store_cg(bid, 0, 0, 0, BST_FALLBACK)
                 return
             }
@@ -568,7 +568,7 @@ fn cs_count_aarch64() void {
     if param_count > base_regs { base_regs = param_count }
     if base_regs < 1 { base_regs = 1 }
     let frame_bytes = ((16 + base_regs * 8 + 15) / 16) * 16
-    shader_buffer_store_i32(BIR_BUF_SIZES, bid, words)
+    kernel_buffer_store_i32(BIR_BUF_SIZES, bid, words)
     bcg_nsc_store_cg(bid, words, frame_bytes, param_count, BST_OK)
 }
 

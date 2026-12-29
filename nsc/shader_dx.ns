@@ -439,7 +439,7 @@ fn dx_expr(c: ref dx_ctx, id: i32, dst: i32) dx_value {
     }
     if k == NK_MEMBER { return dx_field(c, dx_expr(c, nd.a, -1), word) }
     if k == NK_CAST { return dx_cast(c, dx_expr(c, nd.a, -1), dx_type(c, nd.b)) }
-    if k == NK_CALL { return dx_call(c, dx_name(c, c.t.nodes[nd.a].tok), nd, dst) }
+    if k == NK_CALL { return dx_call(c, sh_storage_name(dx_name(c, c.t.nodes[nd.a].tok)), nd, dst) }
     if k == NK_DESIG { return dx_call(c, word, nd, dst) }
     if k == NK_FIELD_INIT && nd.a < 0 { return dx_expr(c, nd.b, dst) }
     if k == NK_BINARY { return dx_binary(c, nd, word, dst) }

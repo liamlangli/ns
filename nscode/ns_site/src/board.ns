@@ -1,0 +1,98 @@
+use shader
+use simd
+
+fn hash21(p: float2) f32 {
+    let a = fraction(p.x * 0.1031)
+    let b = fraction(p.y * 0.1031)
+    let c = fraction(p.x * 0.0973)
+    let d = a * (b + 33.33) + b * (c + 33.33) + c * (a + 33.33)
+    return fraction((a + b + d + d) * (c + d))
+}
+
+fn repeat_dist(x: f32, step: f32) f32 {
+    return abs(fraction(x / step + 0.5) - 0.5) * step
+}
+
+fn trace_line(delta: f32, size: f32) f32 { return unit(size + 0.5 - abs(delta)) }
+
+fn substrate(p: float2, uv: float2) float3 {
+    let light = ramp(0.92, 0.07, length(uv - float2 { 0.7, 0.28 }))
+    let cell = float2 { floor(p.x / 25.0) as f32, floor(p.y / 25.0) as f32 }
+    let seed = hash21(cell)
+    let x = repeat_dist(p.x, 25.0)
+    let y = repeat_dist(p.y, 25.0)
+    let d = length(float2 { x, y })
+    let grid = trace_line(min(x, y), 0.27)
+    let pins = ramp(2.0, 0.2, d) * (0.34 + seed * 0.65)
+    let brushed = hash21(float2 { floor(p.x * 0.165) as f32, floor(p.y * 1.47) as f32 })
+    let tone = (0.054 + 0.083 * light + 0.007 * seed + 0.012 * brushed) + grid * 0.027 + pins * 0.135
+    let col = grey(tone)
+    let cx = repeat_dist(p.x, 200.0)
+    let cy = repeat_dist(p.y, 200.0)
+    let mark = trace_line(min(cx, cy), 0.62) * ramp(7.4, 6.3, max(cx, cy))
+    return col + mark * 0.11
+}
+
+// Etched 45-degree bus traces terminate in staggered copper vias. These live
+// on the board, so their perspective and shutter agree with the moving parts.
+fn circuit(p: float2) float3 {
+    let row = floor((p.y + 600.0) / 100.0) as f32
+    let seed = hash21(float2 { row, 3.14 })
+    let local_y = fraction(p.y / 100.0) * 100.0
+    let bend = clamp(p.x - 470.0 + seed * 160.0, 0.0, 80.0)
+    let q = local_y + bend
+    let lane = floor(q / 12.5) as f32
+    let y = repeat_dist(q, 12.5)
+    let start = 460.0 + seed * 300.0 - lane * 29.0
+    let pad = length(float2 { p.x - start, y })
+    let track = trace_line(y, 0.77) * ramp(-1.0, 0.0, p.x - start)
+    let via = trace_line(pad - 2.85, 0.85)
+    let pulse = ramp(16.0, 0.0, repeat_dist(p.x - shader_root_f32(15) * 80.0 + seed * 720.0, 851.0))
+    let gold = grey(0.5)
+    let copper = gold * (0.145 * track + 0.45 * via)
+    return copper + grey(0.44) * (track * pulse)
+}
+
+// Narrow reflected light under the sockets, with a softer shadow displaced
+// towards the lower right. The contact term stays attached during the pan.
+fn workbench(p: float2, board: float3) float3 {
+    let gpu = p - float2 { 0.0, CARD_Y }
+    let cpu = p - float2 { CPU_X, CPU_Y }
+    let chassis = float2 { 636.0, 275.0 }
+    let socket = float2 { 219.0, 185.0 }
+    let d0 = rectangle_distance(gpu, chassis, 28.0)
+    let d1 = rectangle_distance(cpu, socket, 18.0)
+    let cast0 = rectangle_distance(gpu - float2 { 39.0, 50.0 }, chassis, 33.0)
+    let cast1 = rectangle_distance(cpu - float2 { 26.0, 34.0 }, socket, 25.0)
+    let contact = ramp(-12.0, 76.0, min(d0, d1))
+    let light = ramp(-18.0, 138.0, min(cast0, cast1))
+    let tint = grey(0.49) * ramp(224.0, -48.0, d0) +
+        grey(0.38) * ramp(134.0, -32.0, d1)
+    let seam = trace_line(d0 - 88.0, 1.2) + trace_line(d1 - 50.0, 1.2)
+    let rim = trace_line(d0 - 98.0, 0.65) + trace_line(d1 - 58.0, 0.65)
+    let c = board * (0.48 + light * 0.22) + tint * 0.19
+    return (c + (seam + rim) * 0.066) * (0.12 + 0.88 * contact) * (0.34 + 0.66 * light)
+}
+
+fn fs_board(pixel: film) exposure {
+    let uv = pixel.uv
+    let t = shader_root_f32(14)
+    let z = 0.0
+    if t >= 20.0 { z = -DIE_Z * DIE_SCALE }
+    let p = floor_point(uv, z)
+    let current = project(float3 { p.x, p.y, z }, 4)
+    let previous = project(float3 { p.x, p.y, z }, 16)
+    let board = float3 { 0.0, 0.0, 0.0 }
+    if t >= 20.0 {
+        let assembly = float2 { (p.x - DIE_X) / DIE_SCALE, p.y / DIE_SCALE + CARD_Y }
+        board = workbench(assembly, substrate(assembly, uv))
+    } else if t >= 2.8 {
+        board = factory_floor(p, t)
+    } else {
+        let light = 0.025 * ramp(0.8, 0.0, length(uv - 0.5))
+        board = (substrate(p, uv) + light) * 0.83
+        if t > 0.43 { board = mix(board, factory_floor(p, t), ramp(0.43, 2.8, t)) }
+    }
+    board = board * (1.0 - shader_root_f32(39) * 0.77)
+    return exposure { rgba(board, 1.0), rgba(movement(current, previous), 1.0) }
+}

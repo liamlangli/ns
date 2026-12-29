@@ -1,0 +1,198 @@
+use gpu
+use simd
+use shader
+
+// A swept section contains the rubber web, a raised guide on each side,
+// and the folded steel skirt underneath. Only the web travels.
+lit BELT_STEPS = 64
+lit RETURN_STEPS = 7
+lit RAIL_FACES = 9
+let conveyor_shader = 0u
+
+fn init_conveyors() {
+    conveyor_shader = gpu_shader_graphics(vs_conveyor, fs_conveyor).resource_id
+    prewarm_scene(conveyor_shader, solid_state)
+}
+
+fn draw_conveyors() {
+    if elapsed < 0.17 || elapsed > 22.94 { return }
+    // The runs are in assembly order. Submit the visible interval in one
+    // draw, retaining both lanes wherever the transport splits in two.
+    let reach = 0.5 * lens[4] + 505.0
+    let factor = abs(lens[7]) - abs(lens[8] * lens[10]) / 3.8
+    let first = RUNS
+    let end = 0
+    for i in 0 to RUNS {
+        let path = transport_lane(i)
+        let start = path.start
+        if i >= CARTON_RUN { start = LINKER_X + BELT_CENTER - BELT_HALF }
+        let gap = max(start - lens[11], lens[11] - path.end)
+        if gap * factor > reach { continue }
+        first = min(first, i)
+        end = i + 1
+        let offset = drive(i, elapsed)
+        lens[48 + i] = offset
+        lens[54 + i] = offset - drive(i, lens[26])
+    }
+    if first >= end { return }
+    if first < CARTON_RUN && end > ROLL_RUN {
+        for i in 0 to 4 {
+            let item = roll_pose(i, elapsed)
+            lens[60 + i] = item.center.x
+            if item.visible <= 0.0 { lens[60 + i] = -16384.0 }
+        }
+    }
+    lens[29] = first as f32
+    gpu_set_state(solid_state)
+    gpu_set_shader(conveyor_shader)
+    gpu_set_root_data(lens, 256)
+    gpu_draw_vertices(0, 12 * RAIL_FACES * (BELT_STEPS + RETURN_STEPS), end - first)
+    lens[29] = 0.0
+}
+
+struct tread {
+    position: float4,
+    local: float3,
+    normal: float3,
+    eye: float3,
+    motion: float3,
+    info: float4
+}
+
+// Return the horizontal and vertical section coordinates and the outward
+// normal. Both halves meet on the centerline with no overlaid top faces.
+fn rail_section(k: i32, half: f32, height: f32) float4 {
+    if k == 0 { return float4 { 0.0, 0.0, 0.0, 1.0 } }
+    if k == 1 { return float4 { half - RAIL, 0.0, 0.0, 1.0 } }
+    if k == 2 { return float4 { half - RAIL, 2.2, -1.0, 0.0 } }
+    if k == 3 { return float4 { half - RAIL + 1.47, 3.76, -0.3, 0.96 } }
+    if k == 4 { return float4 { half - 2.3, 3.76, 0.04, 1.0 } }
+    if k == 5 { return float4 { half - 0.3, 2.46, 0.79, 0.61 } }
+    if k == 6 { return float4 { half, -2.5, 1.0, 0.04 } }
+    if k == 7 { return float4 { half - 1.75, -4.4, 0.45, -0.88 } }
+    if k == 8 { return float4 { half - 1.75, -height + 2.0, 1.0, 0.0 } }
+    return float4 { half - 4.0, -height, 0.31, -0.95 }
+}
+
+// The internal runs meet the mouths flush. The exposed delivery end
+// wraps over an idler, keeping a flat bed under the entire last carton.
+fn belt_end(path: runway, k: i32, delivery: bool) float3 {
+    let left = path.start
+    let right = path.end
+    if delivery {
+        left = LINKER_X + BELT_CENTER - BELT_HALF
+        right -= 9.1
+        if k > BELT_STEPS {
+            let turn = (k - BELT_STEPS) as f32 * (PI * 0.5 / (RETURN_STEPS as f32))
+            return float3 { right + 9.1 * sine(turn), 9.1 * (cosine(turn) - 1.0), turn }
+        }
+    }
+    let u = (min(k, BELT_STEPS) as f32) / (BELT_STEPS as f32)
+    return float3 { lerp(left, right, u), 0.0, 0.0 }
+}
+
+fn vs_conveyor() tread {
+    let id = shader_instance_id() + (shader_root_f32(29) as i32)
+    let path = transport_lane(id)
+    let vertex = shader_vertex_id()
+    let uv = quad(vertex % 6)
+    let tile = vertex / 6
+    let section = tile / (BELT_STEPS + RETURN_STEPS)
+    let face = section % RAIL_FACES
+    let side = (section / RAIL_FACES) as f32 * 2.0 - 1.0
+    let k = tile % (BELT_STEPS + RETURN_STEPS) + (uv.x as i32)
+    let end = belt_end(path, k, id >= CARTON_RUN)
+    // Sweep about the actual rolling contact. The two ends of a slat
+    // cover different distances in a bend, but its mark under the load
+    // must travel exactly as far as the drive.
+    let g = stock_guide(id, end.x)
+    let width = run_width(id, path, end.x)
+    let height = path.level + end.y
+    if id >= CARTON_RUN { height -= TAPE_FLOOR }
+    let rib = rail_section(face + (uv.y as i32), width, height)
+    let y = side * rib.x
+    let q = across(g, y - stock_shift(id))
+    let p = float3 { q.x, q.y, path.level + end.y + rib.y }
+    let n = float3 { sine(end.z) * rib.w, side * rib.z, cosine(end.z) * rib.w }
+    let u = end.x - path.start
+    let speed = 0.0
+    if face == 0 {
+        speed = shader_root_f32(54 + id) / g.along.x
+        if id >= ROLL_RUN && id < CARTON_RUN {
+            u = path_length(path, end.x)
+            speed = shader_root_f32(54 + id)
+        }
+    }
+    let last = p - float3 { g.along.x * speed, g.along.y * speed, 0.0 }
+    let point = project(p, 4)
+    let motion = movement(point, project(last, 16))
+    let data = float4 { id as f32, width, end.x, face as f32 }
+    let local = float3 { u, y, rib.y }
+    return tread { point, local, yaw_vector(n, g.along), eye_vector(p), motion, data }
+}
+
+fn rail_tone(f: tread, gap: f32) f32 {
+    let p = f.local
+    let n = normalize(f.normal)
+    let v = normalize(f.eye)
+    let shine = studio(n * (2.0 * dot(n, v)) - v)
+    let brush = hash21(float2 { floor(p.x * 0.215) as f32, floor(p.y * 2.32) as f32 })
+    let shade = 0.218 + 0.146 * n.z + 0.31 * shine.x + 0.047 * brush
+    if f.info.w > 6.5 {
+        let roll = length(float2 { repeat_dist(p.x, 46.0), p.z + 11.0 })
+        let joint = ramp(1.4, 0.22, repeat_dist(p.x - 23.0, 46.0))
+        let pin = 0.17 * ramp(5.4, 3.6, roll) - 0.15 * ramp(2.7, 1.3, roll)
+        return 0.086 + shade * 0.27 + pin - 0.068 * joint + 0.093 * trace_line(p.z + 5.8, 0.59)
+    }
+    let screw = length(float2 { repeat_dist(p.x, 52.0), gap - 6.24 })
+    let stud = 0.21 * trace_line(screw - 2.75, 0.52) - 0.295 * ramp(2.37, 1.71, screw)
+    let seam = 0.156 * trace_line(gap - 2.46, 0.66) - 0.129 * trace_line(gap - 10.2, 0.57)
+    return shade + stud + seam
+}
+
+fn belt_tone(p: float3, gap: f32, id: i32) f32 {
+    let x = p.x - shader_root_f32(48 + id)
+    let slat = fraction(x / 25.6)
+    let ridge = ramp(0.0, 0.084, slat) * ramp(1.0, 0.91, slat)
+    let shine = ramp(0.41, 0.10, abs(slat - 0.35))
+    let join = trace_line(repeat_dist(x - 2.7, 25.6), 0.48)
+    let wear = hash21(float2 { floor(x * 1.32) as f32, floor(p.y * 1.18) as f32 })
+    let surface = 0.104 + 0.084 * ridge + 0.032 * shine + 0.061 * join + (wear - 0.5) * 0.033
+    if id < ROLL_RUN { surface *= 0.8 }
+    let lip = ramp(0.3, 5.0, gap - RAIL) * (1.0 - 0.31 * trace_line(gap - 19.0, 0.62))
+    return surface * (0.29 + 0.71 * lip)
+}
+
+fn load_shadow(id: i32, x: f32, y: f32) f32 {
+    if id < ROLL_RUN { return 0.0 }
+    if id < CARTON_RUN {
+        let o = 60 + (id - ROLL_RUN) * 2
+        let d = min(abs(x - shader_root_f32(o)), abs(x - shader_root_f32(o + 1)))
+        let cast = ramp(164.0, 12.0, d) * ramp(105.0, 61.0, abs(y - 7.0))
+        let contact = ramp(35.0, 0.0, d) * ramp(85.0, 67.0, abs(y))
+        return 0.685 * cast + 0.266 * contact
+    }
+    let travel = shader_root_f32(48 + id)
+    let dx = x - (LINKER_X + BOX_START + travel) - 5.0
+    if travel > BOX_PITCH { dx = min(abs(dx), abs(dx + BOX_PITCH)) }
+    if travel <= 0.0 { return 0.0 }
+    let d = rectangle_distance(float2 { dx, y - 8.0 }, float2 { BOX_X, BOX_Y }, 8.0)
+    return 0.932 * ramp(21.0, -9.0, d)
+}
+
+fn fs_conveyor(f: tread) exposure {
+    let id = (f.info.x + 0.5) as i32
+    let gap = f.info.y - abs(f.local.y)
+    let tone = 0.0
+    if f.info.w < 0.5 {
+        tone = belt_tone(f.local, gap, id)
+    } else { tone = rail_tone(f, gap) }
+    let shade = load_shadow(id, f.info.z, f.local.y - stock_shift(id))
+    let x = f.info.z
+    let path = transport_lane(id)
+    let head = ramp(0.0, 65.0, x - path.start)
+    let tail = ramp(0.0, 51.0, path.end - x)
+    if id >= CARTON_RUN { tail = 1.0 }
+    tone *= (1.0 - shade) * (0.24 + head * tail * 0.76)
+    return exposure { rgba(grey(tone), 1.0), rgba(f.motion, 1.0) }
+}

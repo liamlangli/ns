@@ -252,12 +252,13 @@ Named unions retain a member tag and payload through calls and struct
 fields. Container aliases preserve shared storage. Dictionaries and sets
 use `str` or `i32` keys. Iteration skips empty and deleted slots.
 
-The sample test disables the host compiler while building every file under
-`sample/ns`. It executes the 14 noninteractive images, including the expected
-failure in `assert.ns` and the PNG round trip from `rt.ns` to `image_copy.ns`.
-The three windowed programs and the two servers need a display or free
-ports for runtime testing. Set `NSC` to the absolute path of an installed
-launcher to test its SDK from the checkout.
+[The sample test](../test/nsc_samples_test.sh) builds every program in
+[`sample/ns`](../sample/README.md) with the host compiler disabled. It runs
+the noninteractive programs, compares the PNG from `ray_sphere.ns` with the
+copy from `image_copy.ns` and checks shader generation for both windowed
+programs. The windows and servers need a display or free ports to run.
+Set `NSC` to the absolute path of an installed launcher to test its SDK
+from the checkout.
 
 The bootstrap check compiles the first image with native nsc and uses it
 on NSCPU to compile the second. It compares the images byte for byte,

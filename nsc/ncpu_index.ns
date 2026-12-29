@@ -98,9 +98,9 @@ fn nidx_shader_host(name: str) i32 {
     if name == "shader_buffer_bf16" { return NRT_SH_BUFFER_BF16 }
     if name == "shader_buffer_fp4" { return NRT_SH_BUFFER_FP4 }
     if name == "shader_buffer_i32" { return NRT_SH_BUFFER_I32 }
-    if name == "shader_buffer_store_i32" { return NRT_SH_BUFFER_STORE_I32 }
+    if name == "kernel_buffer_store_i32" || name == "shader_buffer_store_i32" { return NRT_SH_BUFFER_STORE_I32 }
     if name == "shader_buffer_f32" { return NRT_SH_BUFFER_F32 }
-    if name == "shader_buffer_store_f32" { return NRT_SH_BUFFER_STORE_F32 }
+    if name == "kernel_buffer_store_f32" || name == "shader_buffer_store_f32" { return NRT_SH_BUFFER_STORE_F32 }
     if name == "shader_buffer_atomic_add_i32" { return NRT_SH_BUFFER_ATOMIC_ADD_I32 }
     if name == "shader_texture_size" || name == "shader_sample_texture_grad" || name == "shader_sample_mask_grad" ||
        name == "shader_sample_texture" || name == "shader_sample_texture_lod" ||

@@ -204,7 +204,7 @@ fn cs_wgsl_emit() void {
         for j in 0 to len { w = sk_put_b(w, sk_byte(a + j, total)) }
     }
     w = sk_flush(w)
-    shader_buffer_store_i32(SH_BUF_SIZES, lane, w.byte_len)
+    kernel_buffer_store_i32(SH_BUF_SIZES, lane, w.byte_len)
 }
 
 // Text lowering must not overwrite the linked program used by a resident

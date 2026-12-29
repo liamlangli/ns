@@ -288,8 +288,8 @@ fn sk_buffer_op_kind(key: i32) i32 {
     // 1=ld_f32, 2=ld_i32, 3=st_f32, 4=st_i32, 5=atomic_add, 6=ld_f16, 7=ld_bf16, 8=ld_fp4
     if key == SH_KEY_BUF_F32 { return 1 }
     if key == SH_KEY_BUF_I32 { return 2 }
-    if key == SH_KEY_BUF_ST_F32 { return 3 }
-    if key == SH_KEY_BUF_ST_I32 { return 4 }
+    if key == SH_KEY_KERNEL_ST_F32 || key == SH_KEY_BUF_ST_F32 { return 3 }
+    if key == SH_KEY_KERNEL_ST_I32 || key == SH_KEY_BUF_ST_I32 { return 4 }
     if key == SH_KEY_BUF_ATOMIC_ADD { return 5 }
     if key == SH_KEY_BUF_F16 { return 6 }
     if key == SH_KEY_BUF_BF16 { return 7 }
@@ -449,7 +449,7 @@ fn cs_shader_analyze() void {
                                     if shader_buffer_i32(SH_BUF_ANALYZE, ab + SH_ANA_CALLEES + k) == cid { dup = true }
                                 }
                                 if !dup {
-                                    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_CALLEES + callee_n, cid)
+                                    kernel_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_CALLEES + callee_n, cid)
                                     callee_n = callee_n + 1
                                 }
                             }
@@ -468,16 +468,16 @@ fn cs_shader_analyze() void {
         cur = tok.next
     }
 
-    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_USE, use_mask)
-    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_SREAD, sread)
-    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_SWRITE, swrite)
-    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_SATOMIC, satomic)
-    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_ST_LO, st_lo)
-    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_ST_HI, st_hi)
-    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_ST_M2, st_m2)
-    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_ST_M3, st_m3)
-    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_CALLEE_N, callee_n)
-    shader_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_STATUS, 1)
+    kernel_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_USE, use_mask)
+    kernel_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_SREAD, sread)
+    kernel_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_SWRITE, swrite)
+    kernel_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_SATOMIC, satomic)
+    kernel_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_ST_LO, st_lo)
+    kernel_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_ST_HI, st_hi)
+    kernel_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_ST_M2, st_m2)
+    kernel_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_ST_M3, st_m3)
+    kernel_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_CALLEE_N, callee_n)
+    kernel_buffer_store_i32(SH_BUF_ANALYZE, ab + SH_ANA_STATUS, 1)
 }
 
 // ---- Word-aligned packed UTF-8 writer helpers -----------------------------
@@ -490,7 +490,7 @@ fn sk_put_b(w_in: sk_writer, b: i32) sk_writer {
         if lane_b == 0 { cur = 0u }
         cur = cur | (((b & 255) as u32) << sh)
         if lane_b == 3 {
-            shader_buffer_store_i32(SH_BUF_OUT_CODE, w.word_base + (w.byte_len >> 2), cur as i32)
+            kernel_buffer_store_i32(SH_BUF_OUT_CODE, w.word_base + (w.byte_len >> 2), cur as i32)
             cur = 0u
         }
         w.acc = cur as i32
@@ -502,7 +502,7 @@ fn sk_put_b(w_in: sk_writer, b: i32) sk_writer {
 fn sk_flush(w_in: sk_writer) sk_writer {
     let w = w_in
     if w.mode != 0 && (w.byte_len & 3) != 0 {
-        shader_buffer_store_i32(SH_BUF_OUT_CODE, w.word_base + (w.byte_len >> 2), w.acc)
+        kernel_buffer_store_i32(SH_BUF_OUT_CODE, w.word_base + (w.byte_len >> 2), w.acc)
         w.acc = 0
     }
     return w
@@ -1554,12 +1554,12 @@ fn cs_shader_count_msl() void {
     if item_id >= item_n { return }
     let bytes = sk_run_work_item(item_id, 0, 0)
     let words = (bytes + 3) >> 2
-    shader_buffer_store_i32(SH_BUF_SIZES, item_id, words)
+    kernel_buffer_store_i32(SH_BUF_SIZES, item_id, words)
     let cb = item_id * BIR_CG_STRIDE
-    shader_buffer_store_i32(SH_BUF_CG_META, cb + 0, bytes)
-    shader_buffer_store_i32(SH_BUF_CG_META, cb + 1, words)
-    shader_buffer_store_i32(SH_BUF_CG_META, cb + 2, 0)
-    shader_buffer_store_i32(SH_BUF_CG_META, cb + 3, BST_OK)
+    kernel_buffer_store_i32(SH_BUF_CG_META, cb + 0, bytes)
+    kernel_buffer_store_i32(SH_BUF_CG_META, cb + 1, words)
+    kernel_buffer_store_i32(SH_BUF_CG_META, cb + 2, 0)
+    kernel_buffer_store_i32(SH_BUF_CG_META, cb + 3, BST_OK)
 }
 
 // ---- Pass 2b Kernel: Parallel Packed UTF-8 MSL Emitter --------------------
