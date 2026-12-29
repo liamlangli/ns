@@ -608,8 +608,8 @@ lit LENS_GIT_ADDED = 2
 lit LENS_GIT_DELETED = 3
 // Files a listing contributes to the outline's states; each also marks the
 // folders above it.
-lit LENS_GIT_STATE_FILES = 4096
-lit LENS_GIT_STATE_KEYS = 12288
+lit LENS_GIT_STATE_FILES = WORKSPACE_LIMIT
+lit LENS_GIT_STATE_KEYS = WORKSPACE_LIMIT * 3
 
 fn lens_git_kind(letter: i32) i32 {
     if letter == 65 {
@@ -638,7 +638,7 @@ fn col_git_kind(kind: i32) u32 {
 // The state of every changed path and of every folder above one, by path
 // relative to the root the listing came from. A folder whose changes are all
 // of one kind takes that kind; a mix reads as modified.
-let g_lens_git_states = [str: i32](16384)
+let g_lens_git_states = [str: i32](WORKSPACE_LIMIT * 4)
 let g_lens_git_states_root = ""
 let g_lens_git_states_text = ""
 
@@ -648,7 +648,7 @@ fn lens_git_states_apply(listed: str, root: str) {
     }
     g_lens_git_states_text = listed
     g_lens_git_states_root = root
-    let states = [str: i32](16384)
+    let states = [str: i32](WORKSPACE_LIMIT * 4)
     let files: i32 = 0
     let keys: i32 = 0
     let start: i32 = 0

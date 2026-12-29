@@ -36,6 +36,8 @@ let g_lens_profile_open_ms: f64 = 0.0
 let g_lens_profile_load_frames = 0
 let g_lens_profile_load_max: f64 = 0.0
 let g_lens_profile_load_interval: f64 = 0.0
+let g_lens_profile_load_slowest = 0
+let g_lens_profile_load_slowest_cpu: f64 = 0.0
 let g_lens_profile_first = lens_profile_cost {}
 let g_lens_profile_inactive = 0
 
@@ -162,7 +164,11 @@ fn lens_profile_advance(v: ref view, now: f64) bool {
     }
     let index = g_lens_profile_case
     if index < 0 {
-        if dt > g_lens_profile_load_interval { g_lens_profile_load_interval = dt }
+        if dt > g_lens_profile_load_interval {
+            g_lens_profile_load_interval = dt
+            g_lens_profile_load_slowest = g_lens_profile_load_frames
+            g_lens_profile_load_slowest_cpu = g_lens_profile_cost.cpu
+        }
         if g_workspace_root != "" {
             g_lens_profile_open_ms = (now - g_lens_profile_started) * 1000.0
             if g_lens_file_count > 0 { return lens_profile_next(v) }

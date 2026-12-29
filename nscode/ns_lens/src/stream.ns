@@ -266,7 +266,7 @@ fn lens_warm_pick() i32 {
         }
         if g_lens_editing && g_workspace_active == i { continue }
         let seen = g_lens_on_screen[i] != 0
-        if !seen && g_lens_file_count > LENS_OVERVIEW_FILES { continue }
+        if !seen && (g_lens_file_count > LENS_OVERVIEW_FILES || g_lens_close_view) { continue }
         let area = g_lens_w[i] * g_lens_h[i]
         if best < 0 || (seen && !best_seen) || (seen == best_seen && area > best_area) {
             if lens_io_is_pending(i) || lens_mini_queued(i) {

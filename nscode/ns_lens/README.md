@@ -221,10 +221,10 @@ or rotation released under 5 degrees snaps back to level or upright.
   focuses an empty leaf. A closer view can show a valid subset while a
   more detailed minimap loads. Glyphs appear at 0.18 scale and editing
   starts at 0.5.
-- Code has no fixed size. Each cached page is laid out once into retained
-  `ui` batches (syntax-highlighted glyphs, and token-coloured minimap bars)
-  and drawn scaled by the camera, so it zooms with its leaf. One
-  code-pixel-to-world ratio is shared by every leaf. Lines flow
+- Code has no fixed size. Each cached page retains syntax-highlighted glyphs,
+  token-coloured vector marks or a small image of the same marks. The camera
+  scales each page with its leaf. One code-pixel-to-world ratio is shared
+  by every leaf. Lines flow
   down newspaper columns across the leaf, preview and editor alike.
   Each file takes the largest font its leaf holds, with line
   height in fixed proportion to the glyphs; spare width spreads the columns,
@@ -286,38 +286,53 @@ or rotation released under 5 degrees snaps back to level or upright.
 
 ## Large repositories
 
-The shared filesystem snapshot holds up to **4096 files and directories**
-combined. The scanner reserves space for the current directory before descending
-into subdirectories. A notice on the overview identifies a full snapshot.
-Use **File > Ignore...** to exclude generated trees, or open a smaller folder.
-The limit affects the set of files on the map. It does not truncate a file.
+Lens requests a snapshot of up to **16,384 files and directories** combined.
+Other native callers of `os_dir_scan` keep the 4,096-entry default. The scanner
+reserves space for the current directory before descending into subdirectories.
+A notice identifies a full snapshot. Use **File > Ignore...** to exclude
+generated trees, or open a smaller folder. The limit affects which files reach
+the map. Each included source retains its full text.
 
-The native app opens its window before scanning. A worker owns directory
-enumeration, file watching and source measurements. The current map stays
-usable while a replacement snapshot is being built. The UI accepts complete
-results, restores open files by path, preserves unsaved edits and computes
-the treemap in memory. Superseded results are discarded.
+The native app opens its window before scanning. A worker handles enumeration,
+watching, source measurement and the default Code layout, including per-file
+font fits. The current map stays usable until a complete replacement is ready.
+The UI checks the selected mode, scope and font before adopting a layout,
+restores open files by path and preserves unsaved edits. Superseded results
+are discarded.
 
-Metrics use streamed file hashes and a 64 KiB read buffer. The cache under
-`bin/ns_lens/files/*.metrics4.cache` stores line counts and wrap measurements.
-Source and payload hashes validate cached records. The noninteractive layout path can also use
-`bin/ns_lens/index.cache`. Lens coalesces panel, outline and window state saves
-on a worker. `ns clean` preserves project state in `bin/ns_lens/`.
+The GUI hashes and measures the same source bytes in 64 KiB blocks. If long
+lines require a second pass, the scanner verifies that both reads match.
+A refresh can reuse the previous measurements after verifying the file hash.
+Noninteractive builds can also use the validated records in
+`bin/ns_lens/files/*.metrics4.cache` and `bin/ns_lens/index.cache`. Lens
+coalesces panel, outline and window state saves on a worker. `ns clean`
+preserves project state in `bin/ns_lens/`.
 
-Above 256 mapped files, Lens uses projected area to decide which leaves need
-detail. Camera motion and slow frames raise this threshold. Detail returns
-gradually when frames are fast again. Up to eight workers prepare minimap
-pages of up to 16 files each. Each worker reads contiguous source, checks
-its hash and lays out real tokens and Git rows. A page holds up to 32,768
-marks shared between its leaves. A dense leaf can omit rows to fit its
-budget. Files above 8 MiB skip the minimap and retain full text previews
-and editing.
+The overview draws outlines and filenames independently of source loading.
+Detailed files get their names first. The remaining labels share a budget
+of up to 2,048 names in descending order of file area. The budget drops
+during movement and on slow frames. Labels stay inside each border. A second
+line can fit a full name, and an ellipsis marks a shortened name. Very small files can show
+only an outline or stay empty. Above 256 mapped files, camera motion and
+slow frames raise the area needed for source detail. Larger visible files
+get priority. Up to eight workers prepare pages of up to 16 files each.
 
-Lens pauses background minimap uploads during camera motion. At rest it
-checks the 2 ms frame budget between slices of up to 2,048 marks. Only a
-completed batch matching the file, wrap width and Git or editor revision
-becomes visible. Lens trims up to 32 old batches per frame towards 1,024
-batches or 1.5 million vertices, keeping visible and active content available.
+Distant code uses small images computed from the actual syntax runs. Each
+pixel blends the colors of real marks in proportion to the area they cover.
+Indentation, wrapping and empty space follow the source. Lens checks the
+source hash, layout and colors before displaying a result. The image cache
+has five cell sizes from 16 to 256 pixels. It allocates up to four 1024×1024
+RGBA pages per size on demand, with a CPU copy of each page. The smallest
+size alone can hold 16,384 files. Lens uploads at most one 4 MiB page per
+frame and waits for the upload before drawing a reused cell.
+
+Closer views, edits and Git changes use vector marks. A worker page holds
+up to 32,768 marks shared between its files. Dense files can omit rows to
+fit. Files above 8 MiB skip the minimap and keep full previews and editing.
+Lens pauses background uploads during camera motion. At rest it checks a
+2 ms budget between slices of up to 2,048 vector marks. It retires up to 32
+batches per frame, defers new background batches at 4,096 batches or
+3 million vertices and keeps visible content available.
 
 In the nearest LOD, changes compare HEAD against the current edit buffer,
 including staged, unstaged and unsaved changes. Added lines have green
@@ -331,8 +346,8 @@ their own treemap leaf.
 
 A separate foreground worker loads complete source previews and measures
 wrapped rows. The preview cache holds 48 files. Glyph batches cover the
-visible rows and columns plus a small margin. A close view pauses background
-minimap loading. Lens keeps one edit buffer with 64 undo snapshots. Process
+visible rows and columns plus a small margin. A close view limits background
+minimap loading to two workers. Lens keeps one edit buffer with 64 undo snapshots. Process
 memory also includes the renderer, source text and pending work.
 
 Git operations, search and diffs run on workers. An empty or unavailable

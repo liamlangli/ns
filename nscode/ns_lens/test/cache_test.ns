@@ -2,6 +2,15 @@ use std
 use os
 use task
 
+fn check_text_snapshot(path: str) {
+    let measured = [i64](4)
+    let combined = [i64](4)
+    assert os_file_text_metrics(path, measured)
+    let hash = os_file_text_snapshot(path, combined)
+    assert hash.len == 64 && hash == os_file_hash(path)
+    for i in 0 to 4 { assert combined[i] == measured[i] }
+}
+
 fn main() {
     let root = "/tmp/ns_lens_cache_" + itos((os_time_us() % 2000000000) as i32)
     assert os_path_kind(root) == 0
@@ -40,11 +49,18 @@ fn main() {
     assert lens_read_source(path, 0 as i64, 8192) == ""
     assert lens_cache_get(file, os_file_hash(path), 8192) == ""
     assert g_lens_cache_found
+    check_text_snapshot(path)
     let empty_metrics = lens_file_metrics(path)
     assert empty_metrics.lines == 1 && empty_metrics.columns == 0
     let missing_metrics = [i64](4)
     assert !os_file_text_metrics(root + "/missing", missing_metrics)
     assert missing_metrics[0] == -1
+    missing_metrics[0] = 9
+    missing_metrics[3] = 9
+    assert os_file_text_snapshot(root + "/missing", missing_metrics) == ""
+    assert missing_metrics[0] == -1 && missing_metrics[3] == 0
+    assert os_write_file_atomic(path, "中文\r\n\tline\r\n") != 0
+    check_text_snapshot(path)
     assert os_write_file_atomic(path, "ab\ncd") != 0
     let initial_metrics = lens_file_metrics(path)
     assert initial_metrics.lines == 2 && initial_metrics.columns == 2
@@ -87,6 +103,7 @@ fn main() {
     // Past the width histogram the typical width falls back to the longest.
     assert large_metrics[2] == 524288
     assert large_metrics[3] == 3
+    check_text_snapshot(path)
     // A line past the width histogram is reread to count its wrapped rows:
     // nine 1000-byte lines set the width, and a 2500-byte line takes three.
     let thousand = ""
@@ -102,6 +119,7 @@ fn main() {
     assert os_file_text_metrics(path, long_metrics)
     assert long_metrics[0] == 10 && long_metrics[1] == 2500 && long_metrics[2] == 1000
     assert long_metrics[3] == 12
+    check_text_snapshot(path)
     assert os_write_file_atomic(path, "worker source") != 0
     workspace_init()
     let index = workspace_find("sample.ns")

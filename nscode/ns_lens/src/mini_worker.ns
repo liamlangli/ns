@@ -27,7 +27,7 @@ let g_mini_texts = [str](128)
 // entire pool, while up to 16 small leaves share it in disjoint slices.
 let g_mini_bars = [lens_mini_bar](262144)
 let g_mini_page_used = [i32](9)
-let g_mini_owner = [i32](4096)
+let g_mini_owner = [i32](WORKSPACE_LIMIT)
 let g_mini_page_end = [i32](9)
 let g_mini_page_next = [i32](9)
 let g_mini_page_ready = [bool](9)
@@ -47,6 +47,18 @@ fn lens_mini_generate(at: i32) {
         let hash = os_text_hash(text)
         if g_mini_hashes[at] != "" && g_mini_hashes[at] != hash { return }
         lens_str_slot_sync(g_mini_hashes, at, hash)
+    }
+    let grid = g_lens_pixel_grids[at]
+    if grid.side > 0 {
+        let count = lens_pixel_scan(at, text, job.wrap, syntax_language_for_path(path))
+        if count >= 0 {
+            job.size = size
+            job.lines = grid.lines
+            job.count = count
+            g_mini_jobs[at] = job
+            return
+        }
+        g_lens_pixel_grids[at] = lens_pixel_grid {}
     }
     let diff = lens_file_diff_parse(g_mini_patches[at])
     let plan = lens_mini_plan(text, diff, job.wrap, syntax_language_for_path(path), g_mini_bars, job.base, job.limit)
@@ -105,11 +117,19 @@ fn lens_mini_capacity(i: i32) i32 {
     return limit
 }
 
+// The same page offset addresses two pixels per reserved run. A job
+// can fall back to its vector slice without touching a neighbour.
+fn lens_mini_reserve(limit: i32, side: i32) i32 {
+    return clamp_i(limit, side * side / 2, LENS_MINI_RUNS)
+}
+
 fn lens_mini_assign(slot: i32, i: i32) {
     let at = g_mini_page_end[slot]
     let limit = lens_mini_capacity(i)
     let base = (slot - 1) * LENS_MINI_RUNS + g_mini_page_used[slot]
-    g_mini_page_used[slot] = g_mini_page_used[slot] + limit
+    let side = lens_tile_side(i)
+    g_mini_page_used[slot] = g_mini_page_used[slot] + lens_mini_reserve(limit, side)
+    lens_pixel_prepare(at, i, side, base * 2)
     g_mini_owner[i] = slot
     g_mini_paths[at] = workspace_path(i)
     g_mini_hashes[at] = g_workspace_index.hash[i]
@@ -129,6 +149,7 @@ fn lens_mini_start_buffer(i: i32, text: str, document: bool) bool {
     let job = g_mini_jobs[at]
     job.buffer = true
     if document {
+        g_lens_pixel_grids[at] = lens_pixel_grid {}
         job.version = g_doc_version
         job.revision = g_lens_diff_revision
         g_mini_patches[at] = g_lens_document_patch
@@ -139,36 +160,67 @@ fn lens_mini_start_buffer(i: i32, text: str, document: bool) bool {
     return true
 }
 
-// Give each free worker a high priority leaf first, then distribute the
-// remaining visible files in one scan instead of rescanning per file.
-fn lens_warm_cache() {
-    if g_lens_close_view { return }
-    let limit = clamp_i(os_cpu_count() - 1, 2, LENS_IO_WARM_CAP)
-    if lens_io_warm_active() >= limit { return }
-    let slots = [i32](8)
+fn lens_warm_pages(slots: [i32]) i32 {
     let count = 0
-    loop lens_io_warm_active() < limit {
+    let ordered = g_lens_file_count > LENS_OVERVIEW_FILES
+    let total = g_lens_order_count
+    if !ordered {
+        // Seed each page with the largest available leaf. Fill the rest
+        // from visible neighbours without another search for each one.
+        count = lens_warm_small(slots)
+        if count < slots.len { return count }
+        total = g_workspace_count
+    }
+    let used = count
+    let visible = g_lens_on_screen
+    let order = g_lens_file_order
+    let done = g_lens_source_done
+    for pos in 0 to total {
+        let i = pos
+        if ordered { i = order[pos] }
+        if g_lens_files[i] != 1 { continue }
+        if visible[i] == 0 || done[i] || g_lens_mini_document[i] { continue }
+        if g_lens_editing && g_workspace_active == i { continue }
+        if lens_io_is_pending(i) || lens_mini_queued(i) { continue }
+        let n = used % slots.len
+        if count < slots.len {
+            let slot = lens_mini_page(i)
+            if slot < 0 { break }
+            slots[count] = slot
+            count = count + 1
+        }
+        let slot = slots[n]
+        let need = lens_mini_reserve(lens_mini_capacity(i), lens_tile_side(i))
+        if g_mini_page_used[slot] + need <= LENS_MINI_RUNS {
+            lens_mini_assign(slot, i)
+        }
+        used = used + 1
+        if used == slots.len * LENS_MINI_PAGE { break }
+    }
+    return count
+}
+
+fn lens_warm_small(slots: [i32]) i32 {
+    let count = 0
+    for n in 0 to slots.len {
         let i = lens_warm_pick()
         if i < 0 { break }
         let slot = lens_mini_page(i)
         if slot < 0 { break }
         lens_mini_assign(slot, i)
-        slots[count] = slot
+        slots[n] = slot
         count = count + 1
     }
-    if count == 0 { return }
-    let used = 0
-    for i in 0 to g_workspace_count {
-        if used >= count * (LENS_MINI_PAGE - 1) { break }
-        if g_lens_on_screen[i] == 0 || g_lens_files[i] != 1 || g_lens_source_done[i] || g_lens_mini_document[i] { continue }
-        if g_lens_editing && g_workspace_active == i { continue }
-        if lens_io_is_pending(i) || lens_mini_queued(i) { continue }
-        let slot = slots[used % count]
-        used = used + 1
-        if g_mini_page_used[slot] + lens_mini_capacity(i) <= LENS_MINI_RUNS {
-            lens_mini_assign(slot, i)
-        }
-    }
+    return count
+}
+
+fn lens_warm_cache() {
+    let limit = clamp_i(os_cpu_count() - 1, 2, LENS_IO_WARM_CAP)
+    if g_lens_close_view { limit = 2 }
+    let available = limit - lens_io_warm_active()
+    if available <= 0 { return }
+    let slots = [i32](available)
+    let count = lens_warm_pages(slots)
     for n in 0 to count { lens_mini_launch(slots[n]) }
 }
 
@@ -191,6 +243,10 @@ fn lens_mini_accept(r: ref ui_renderer, slot: i32, at: i32) bool {
     if job.size < 0 || (hash != "" && hash != g_mini_hashes[at]) {
         lens_mini_invalidate(i)
         g_lens_source_done[i] = true
+        return true
+    }
+    if g_lens_pixel_grids[at].side > 0 {
+        lens_tile_publish(r, job, g_lens_pixel_grids[at], g_mini_hashes[at])
         return true
     }
     return lens_mini_upload(r, slot, job, g_mini_bars, g_mini_hashes[at])

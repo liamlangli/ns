@@ -1,0 +1,105 @@
+// Tiny code maps use area-filtered pixels. Every input is a real syntax
+// run from lens_mini_scan. An empty pixel stays transparent, even in a
+// dense file. Each worker owns disjoint slices of the accumulation buffer.
+use std
+use ui
+
+struct lens_pixel_grid {
+    side: i32, base: i32, lines: i32, rows: i32, theme: i32,
+    width: f64, height: f64, column: f64, pitch: f64,
+    left: f64, top: f64, advance: f64, bar_h: f64
+}
+
+struct lens_pixel_sum {
+    r: f64, g: f64, b: f64, coverage: f64
+}
+
+let g_lens_pixel_grids = [lens_pixel_grid](128)
+let g_lens_pixel_colors = [u32](1152)
+let g_lens_pixel_sums = [lens_pixel_sum](524288)
+let g_lens_pixel_rgba = [u32](524288)
+let g_lens_pixel_advance: f64 = 0.0
+let g_lens_pixel_scale: f64 = 1.0
+
+// Use the exact same column and row geometry as lens_emit_bars. The
+// one-pixel transparent margin keeps bilinear samples off adjacent files.
+fn lens_pixel_grid_make(layout: lens_flow_layout, side: i32, base: i32, advance: f64) lens_pixel_grid {
+    let width = layout.width / layout.fit
+    let height = layout.height / layout.fit - lens_header_h()
+    let sx = (side - 2) as f64 / width
+    let sy = (side - 2) as f64 / height
+    let bar_h = code_base_line_h() * 0.5
+    return lens_pixel_grid {
+        side, base, layout.count, layout.rows, g_setting_language,
+        width, height, layout.column_pitch * sx, layout.line_pitch * sy,
+        (code_base_gutter_w() + code_base_text_inset()) * sx,
+        (code_base_top_pad() + (layout.line_pitch - bar_h) * 0.5) * sy,
+        advance * sx, bar_h * sy
+    }
+}
+
+fn lens_pixel_prepare(at: i32, i: i32, side: i32, base: i32) {
+    g_lens_pixel_grids[at] = lens_pixel_grid {}
+    if side == 0 { return }
+    lens_code_flow(i, g_lens_source_rows[i])
+    let grid = lens_pixel_grid_make(g_lens_flow_cache[i], side, base, g_lens_pixel_advance)
+    let colors = lens_mini_palette()
+    for k in 0 to 9 { g_lens_pixel_colors[at * 9 + k] = colors[k] }
+    g_lens_pixel_grids[at] = grid
+}
+
+fn lens_pixel_add(grid: ref lens_pixel_grid, row: i32, indent: i32, length: i32, color: u32) {
+    let left = 1.0 + ((row / grid.rows) as f64) * grid.column + grid.left + (indent as f64) * grid.advance
+    let top = 1.0 + ((row % grid.rows) as f64) * grid.pitch + grid.top
+    let right = left + (length as f64) * grid.advance
+    let bottom = top + grid.bar_h
+    let edge = grid.side - 1
+    if left >= edge as f64 || top >= edge as f64 { return }
+    let x1 = clamp_i((right as i32) + 1, 1, edge)
+    let y1 = clamp_i((bottom as i32) + 1, 1, edge)
+    let red = (color & 255u) as f64
+    let green = ((color >> 8u) & 255u) as f64
+    let blue = ((color >> 16u) & 255u) as f64
+    let sums = g_lens_pixel_sums
+    for y in top as i32 to y1 {
+        let dy = clamp(bottom - (y as f64), 0.0, 1.0) - clamp(top - (y as f64), 0.0, 1.0)
+        let start = grid.base + y * grid.side
+        for x in left as i32 to x1 {
+            let dx = clamp(right - (x as f64), 0.0, 1.0) - clamp(left - (x as f64), 0.0, 1.0)
+            let weight = dx * dy
+            let p = sums[start + x]
+            p.r = p.r + red * weight
+            p.g = p.g + green * weight
+            p.b = p.b + blue * weight
+            p.coverage = p.coverage + weight
+            sums[start + x] = p
+        }
+    }
+}
+
+// Preserve the hue of each run. Where several marks share one pixel,
+// blend in proportion to covered area. Boost only subpixel opacity.
+fn lens_pixel_pack(p: lens_pixel_sum) u32 {
+    if p.coverage <= 0.0 { return 0u }
+    let r = (p.r / p.coverage + 0.5) as u32
+    let g = (p.g / p.coverage + 0.5) as u32
+    let b = (p.b / p.coverage + 0.5) as u32
+    let a = (sqrt(clamp(p.coverage * 1.6, 0.0, 1.0)) * 165.0 + 0.5) as u32
+    return r | (g << 8u) | (b << 16u) | (a << 24u)
+}
+
+fn lens_pixel_scan(at: i32, text: str, wrap: i32, language: i32) i32 {
+    let grid = g_lens_pixel_grids[at]
+    let end = grid.base + grid.side * grid.side
+    let sums = g_lens_pixel_sums
+    let rgba = g_lens_pixel_rgba
+    let out = lens_mini_writer(g_mini_bars, 0, 0, 0, 0, 1, -1, wrap, language, at + 1)
+    lens_mini_scan(ref out, text, lens_file_diff_none())
+    for n in grid.base to end {
+        rgba[n] = lens_pixel_pack(sums[n])
+        sums[n] = lens_pixel_sum {}
+    }
+    // File measurements and the wrapped row stream must agree exactly.
+    if grid.lines != out.row { return -1 }
+    return out.count
+}

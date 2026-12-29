@@ -1,0 +1,156 @@
+// Reuse the exact same cell for two different files. A newly staged
+// image cannot become visible until its own revision has been uploaded.
+use std
+use os
+use view
+use gpu
+use ui
+
+fn seed_tiles(available: bool) {
+    g_workspace_count = 2
+    g_workspace_root = "tiles"
+    g_lens_paths[0] = "a.ns"
+    g_lens_paths[1] = "b.ns"
+    g_lens_code_world = 0.01
+    g_lens_distance = 800.0
+    g_lens_pixel_advance = 7.0
+    for i in 0 to g_workspace_count {
+        g_lens_source_rows[i] = 3
+        g_lens_source_columns[i] = 20
+        g_lens_w[i] = 16.0
+        g_lens_h[i] = 12.0
+        g_lens_files[i] = 1
+        g_lens_leaf_fit[i] = lens_best_fit(i, 3)
+    }
+    lens_mini_remap()
+    if !available {
+        // Exercise staging and visibility on headless CI as well.
+        let n = lens_tile_first(16)
+        g_lens_tile_pages[n] = lens_tile_page(0u, 1, 16, 1, 0, 0, [i32](1), [u32](16 * LENS_TILE_PAGE))
+    }
+}
+
+fn check_cell(tile: lens_tile, blank: bool) {
+    let page = g_lens_tile_pages[tile.page - 1]
+    let visible = 0
+    assert tile.cell == 0
+    for y in 0 to 16 {
+        for x in 0 to 16 {
+            let pixel = page.pixels[y * LENS_TILE_PAGE + x]
+            assert pixel == g_lens_pixel_rgba[y * 16 + x]
+            if x == 0 || y == 0 || x == 15 || y == 15 { assert pixel == 0u }
+            if pixel != 0u { visible = visible + 1 }
+        }
+    }
+    assert (visible == 0) == blank && (tile.marks == 0) == blank
+}
+
+fn publish_tile(r: ref ui_renderer, text: str, blank: bool, available: bool) {
+    let wrap = lens_wrap_cols(0)
+    lens_pixel_prepare(0, 0, 16, 0)
+    let marks = lens_pixel_scan(0, text, wrap, 0)
+    assert marks >= 0
+    let job = lens_mini_job(0, wrap, 3, 0, text.len as i64, marks, 0, 64, false, true, -1, -1)
+    let hash = os_text_hash(text)
+    g_workspace_index.hash[0] = hash
+    let grid = g_lens_pixel_grids[0]
+    g_lens_pixel_advance = 8.0
+    lens_tile_publish(r, job, grid, hash)
+    assert !lens_mini_present(0)
+    g_lens_pixel_advance = 7.0
+    lens_tile_publish(r, job, grid, hash)
+    assert g_lens_tile_live == 1 && g_lens_tile_pending == 1
+    assert lens_mini_present(0) && !lens_mini_ready(0)
+    let tile = g_lens_tiles[0]
+    check_cell(tile, blank)
+    if available {
+        lens_tile_flush()
+        gpu_commit()
+    } else {
+        let page = g_lens_tile_pages[tile.page - 1]
+        page.uploaded = page.revision
+        g_lens_tile_pages[tile.page - 1] = page
+        g_lens_tile_pending = 0
+    }
+    assert lens_mini_ready(0) && g_lens_tile_pending == 0
+}
+
+fn check_reindex() {
+    let hashes = g_workspace_index.hash
+    lens_mini_remap()
+    lens_mini_restore_done(hashes)
+    assert lens_mini_ready(0) && g_lens_source_done[0]
+    g_lens_paths[0] = "b.ns"
+    g_lens_paths[1] = "a.ns"
+    hashes[1] = hashes[0]
+    hashes[0] = ""
+    lens_mini_remap()
+    lens_mini_restore_done(hashes)
+    assert !lens_mini_present(0) && lens_mini_ready(1)
+    assert g_lens_tile_live == 1
+    // The path and shape still match, the bytes no longer do.
+    hashes[1] = os_text_hash("  let x = 2\n\n")
+    lens_mini_remap()
+    lens_mini_restore_done(hashes)
+    assert !lens_mini_present(1) && !g_lens_source_done[1]
+    assert g_lens_tile_live == 0
+}
+
+fn check_full_tier(r: ref ui_renderer) {
+    // Four occupied pages. Only the fourth file is a legal eviction.
+    let first = lens_tile_first(32)
+    g_workspace_count = LENS_TILE_TIER
+    g_workspace_active = 0
+    g_lens_selected = 1
+    g_lens_on_screen[2] = LENS_LEAF_SOURCE
+    for i in 0 to g_workspace_count {
+        let n = first + i
+        g_lens_tile_pages[n] = lens_tile_page(0u, 1, 32, 0, 1, 1, [i32](1), [u32](1))
+        g_lens_tiles[i] = lens_tile(n + 1, 0, 1, 0, 1.0, 1.0)
+        g_lens_source_done[i] = true
+    }
+    g_lens_tile_live = g_workspace_count
+    assert lens_tile_page_for(r, 32) == first + 3
+    assert !lens_mini_present(3) && !g_lens_source_done[3] && g_lens_tile_live == 3
+    assert g_lens_tile_pages[first + 3].free == 1
+    let page = g_lens_tile_pages[first + 3]
+    page.free = 0
+    g_lens_tile_pages[first + 3] = page
+    assert lens_tile_page_for(r, 32) == -1
+    assert g_lens_tile_checked[first] == g_workspace_count
+    for i in 0 to 3 {
+        assert lens_mini_ready(i)
+        lens_mini_invalidate(i)
+    }
+    assert g_lens_tile_live == 0
+}
+
+fn check_full_vectors(r: ref ui_renderer) {
+    let job = lens_mini_job(0, 20, 3, 0, 10 as i64, 0, 0, 64, false, false, -1, -1)
+    g_lens_mini_live = LENS_MINI_BATCH_LIMIT
+    assert lens_mini_upload(r, 1, job, g_mini_bars, "")
+    assert g_lens_mini_deferred[0] && g_lens_source_done[0] && !lens_mini_present(0)
+    lens_mini_check(0, false)
+    assert g_lens_source_done[0]
+    g_lens_mini_live = 0
+    lens_mini_check(0, false)
+    assert !g_lens_mini_deferred[0] && !g_lens_source_done[0]
+}
+
+fn main() {
+    let v = view_create("Source tile test", 320, 200)
+    let available = gpu_request_device(v)
+    let r = ui_renderer_create(v)
+    seed_tiles(available)
+    publish_tile(r, "  let x = 1\n\n", false, available)
+    check_reindex()
+    publish_tile(r, "  \n\n", true, available)
+    g_setting_language = g_setting_language + 1
+    lens_mini_check(0, false)
+    assert !lens_mini_present(0) && g_lens_tile_live == 0
+    check_full_vectors(r)
+    check_full_tier(r)
+    ui_renderer_destroy(r)
+    view_close(v)
+    print("tiles_test: passed\n")
+}

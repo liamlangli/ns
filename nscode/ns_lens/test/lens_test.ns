@@ -86,9 +86,11 @@ fn main() {
     // The minimap name keeps its cap in a roomy leaf, shrinks in a narrow or
     // short one, and disappears once it would be unreadable.
     assert lens_name_px(1000.0, 400.0, 60.0) == LENS_NAME_MAX_PX
-    assert lens_name_px(64.0, 400.0, 60.0) == 8.0
+    assert lens_name_px(64.0, 400.0, 60.0) > 9.0
     assert lens_name_px(1000.0, 14.0, 60.0) == 7.0
-    assert lens_name_px(46.0, 400.0, 60.0) == 0.0
+    assert lens_name_px(46.0, 400.0, 60.0) > LENS_NAME_MIN_PX
+    assert lens_name_px(26.0, 30.0, 140.0) == LENS_NAME_MIN_PX
+    assert lens_name_px(12.0, 25.0, 40.0) == 0.0
     assert lens_name_px(1000.0, 10.0, 60.0) == 0.0
     assert lens_name_px(1000.0, 400.0, 0.0) == 0.0
     let overview = lens_detail_of(0, 0, 2, 8)

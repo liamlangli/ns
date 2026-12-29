@@ -69,7 +69,7 @@ lit LENS_COMMIT_W = 560.0
 lit LENS_COMMIT_LIST_Y = 84.0
 lit LENS_COMMIT_ROW_H = 22.0
 lit LENS_COMMIT_ROWS = 12
-lit LENS_COMMIT_FILES = 4096
+lit LENS_COMMIT_FILES = WORKSPACE_LIMIT
 // The Commit button runs one of these modes; the arrow beside it opens a menu
 // of them, which drops below the button.
 lit LENS_COMMIT_MODES = 3
@@ -103,9 +103,9 @@ let g_lens_commit_message = ""
 let g_lens_commit_changes: i32 = 0
 // Each listed file's path relative to the workspace root, its Git state, and
 // whether the commit takes it.
-let g_lens_commit_path = [str](4096)
-let g_lens_commit_kind = [i32](4096)
-let g_lens_commit_checked = [bool](4096)
+let g_lens_commit_path = [str](LENS_COMMIT_FILES)
+let g_lens_commit_kind = [i32](LENS_COMMIT_FILES)
+let g_lens_commit_checked = [bool](LENS_COMMIT_FILES)
 let g_lens_commit_scroll: i32 = 0
 // The mode the Commit button and Enter run, kept for the session.
 let g_lens_commit_mode: i32 = 0
@@ -1466,8 +1466,8 @@ fn lens_draw_activity(r: ref ui_renderer, y: f64, w: f64) {
         x = bar_x + bar_w + 52.0
     }
     let message = g_lens_message
-    if message == "" && g_workspace_count >= 4096 && !g_lens_close_view && !lens_history_active() {
-        message = "Map limited to 4096 entries. Use File > Ignore to narrow the scan."
+    if message == "" && g_workspace_count >= WORKSPACE_LIMIT && !g_lens_close_view && !lens_history_active() {
+        message = "Map limited to " + itos(WORKSPACE_LIMIT) + " entries. Use File > Ignore to narrow the scan."
     }
     draw_text_clipped(r, x, ty, w - x - 12.0, LENS_ACTIVITY_H, message, small_px(), col_muted())
 }

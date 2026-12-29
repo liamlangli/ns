@@ -20,9 +20,9 @@ ns lens --profile "D:\work\large project"
 Keep the window visible and at its original size. Lens opens the project,
 runs five scenes automatically and closes. No mouse or keyboard input is
 needed. The run uses the saved window size, starts in Code mode and leaves
-the saved view, panels, recent projects and editor alone. The usual file
-metrics cache is populated. Lens can inspect local Git status and skips
-automatic remote fetches during the run.
+the saved view, panels, recent projects and editor alone. The scanner hashes
+and measures source files in the background. Lens can inspect local Git
+status and skips automatic remote fetches during the run.
 
 ## Finding the report
 
@@ -53,12 +53,14 @@ also useful if the app stalls or the window is closed early.
 ## Reading the measurements
 
 The opening section includes the time to the first map, the worst UI frame
-and the initial scan. The scan separates watcher setup, enumeration, file
-measurement and UI publication. Worker time overlaps rendering.
+and the initial scan. `opening_slowest_frame` identifies the longest opening
+interval and `opening_slowest_cpu_ms` gives the time spent in its UI callback.
+The scan separates watcher setup, enumeration, file measurement and UI
+publication. Worker time overlaps rendering.
 When the window uses the Chinese fallback font, `fallback_font` separates
 background atlas decoding from the upload on the UI thread. It stays null
 until the font is ready.
-`at_snapshot_limit` means the snapshot reached 4096 entries, including
+`at_snapshot_limit` means the snapshot reached 16,384 entries, including
 directories. The count alone cannot tell how many additional files exist.
 
 | Scene | Workload |
@@ -101,7 +103,15 @@ even if all 120 intervals were collected before the scan finished.
   work on screen. Visible files include leaves skipped for size or missing
   source. These count toward `simplified_files` and stay out of the pending
   count. Higher `detail_reduction` values raise the size threshold for detail.
-  Resident minimaps, vertices and RSS are end-of-case counts.
+- `outlined_files` and `named_files` count the file borders and names drawn
+  each frame. Names include shortened labels. `drawn_minimaps` counts
+  nonempty source images and vector batches drawn in the view. A cached
+  image can be off screen or too small to draw.
+- `end_drawn_minimaps` and `end_pending_minimaps` describe the last sampled
+  frame. On large projects the overview can finish while sources are still
+  loading. `resident_minimaps` includes `resident_tiles`. `tile_pages` counts
+  allocated 4 MiB image pages. `minimap_vertices` covers the vector cache.
+  These cache counts and `rss_mib` are taken at the end of the scene.
 
 For an interactive run, set `NS_LENS_PERF=1` and launch Lens normally.
 It prints rolling CPU, render, flush and frame interval statistics every

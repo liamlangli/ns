@@ -45,13 +45,15 @@ extern char **environ;
 #endif
 #endif
 
-#define OS_MAX_ENTRIES 4096
+#define OS_DEFAULT_ENTRIES 4096
+#define OS_MAX_ENTRIES 16384
 #define OS_MAX_PATH 4096
 #define OS_MAX_NAME 256
 
 typedef struct os_file_entry {
-    char name[OS_MAX_PATH];
-    char path[OS_MAX_PATH];
+    // Offsets survive a growing path store. The basename is its suffix.
+    size_t name;
+    size_t path;
     i32 depth;
     i32 parent;
     i32 is_dir;
@@ -64,6 +66,9 @@ typedef struct os_scan_child {
 
 static os_file_entry os_entries[OS_MAX_ENTRIES];
 static i32 os_entry_count = 0;
+static char *os_entry_paths;
+static size_t os_entry_bytes, os_entry_capacity;
+static ns_bool os_scan_failed;
 
 #ifdef NS_WIN
 // Nanoscript paths are UTF-8. Wide Win32 APIs keep names the process ACP
@@ -1422,17 +1427,48 @@ static i32 os_scan_child_compare(const void *lhs, const void *rhs) {
 
 static i32 os_entry_push(const char *name, const char *path, i32 depth, i32 parent, i32 is_dir) {
     if (os_entry_count >= OS_MAX_ENTRIES) return -1;
+    size_t bytes = strlen(path) + 1;
+    size_t need = os_entry_bytes + bytes;
+    if (need > os_entry_capacity) {
+        size_t cap = os_entry_capacity ? os_entry_capacity * 2 : 16384;
+        if (cap < need) cap = need;
+        char *grown = realloc(os_entry_paths, cap);
+        if (!grown) {
+            os_scan_failed = true;
+            return -1;
+        }
+        os_entry_paths = grown;
+        os_entry_capacity = cap;
+    }
     i32 index = os_entry_count++;
     os_file_entry *entry = &os_entries[index];
-    snprintf(entry->name, sizeof(entry->name), "%s", name);
-    snprintf(entry->path, sizeof(entry->path), "%s", path);
+    memcpy(os_entry_paths + os_entry_bytes, path, bytes);
+    entry->path = os_entry_bytes;
+    entry->name = need - 1 - strlen(name);
+    os_entry_bytes = need;
     entry->depth = depth;
     entry->parent = parent;
     entry->is_dir = is_dir;
     return index;
 }
 
+// Large flat folders must not reallocate and copy the list for every file.
+static ns_bool os_scan_reserve(os_scan_child **children, i32 count, i32 *capacity) {
+    if (count < *capacity) return true;
+    size_t cap = count ? (size_t)count * 2 : 64;
+    os_scan_child *grown = cap <= INT_MAX && cap <= SIZE_MAX / sizeof(os_scan_child)
+        ? realloc(*children, cap * sizeof(os_scan_child)) : NULL;
+    if (!grown) {
+        os_scan_failed = true;
+        return false;
+    }
+    *children = grown;
+    *capacity = (i32)cap;
+    return true;
+}
+
 static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent, i32 limit) {
+    i32 capacity = 0;
 #ifdef NS_WIN
     // Keep paths comparable to caller-built children (e.g. root + "/src").
     const char separator = strchr(root, '/') ? '/' : '\\';
@@ -1450,9 +1486,7 @@ static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent, i32 l
             if (wcscmp(found.cFileName, L".") == 0 || wcscmp(found.cFileName, L"..") == 0 ||
                 wcscmp(found.cFileName, L".DS_Store") == 0) continue;
             if (!os_win_wide_to_utf8(found.cFileName, name, (i32)sizeof(name))) continue;
-            os_scan_child *grown = realloc(children, sizeof(os_scan_child) * (size_t)(count + 1));
-            if (!grown) break;
-            children = grown;
+            if (!os_scan_reserve(&children, count, &capacity)) break;
             snprintf(children[count].name, sizeof(children[count].name), "%s", name);
             children[count].is_dir = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
                                      (found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
@@ -1465,9 +1499,7 @@ static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent, i32 l
         if (handle == INVALID_HANDLE_VALUE) return;
         do {
             if (strcmp(found.cFileName, ".") == 0 || strcmp(found.cFileName, "..") == 0 || strcmp(found.cFileName, ".DS_Store") == 0) continue;
-            os_scan_child *grown = realloc(children, sizeof(os_scan_child) * (size_t)(count + 1));
-            if (!grown) break;
-            children = grown;
+            if (!os_scan_reserve(&children, count, &capacity)) break;
             snprintf(children[count].name, sizeof(children[count].name), "%s", found.cFileName);
             children[count].is_dir = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
                                      (found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
@@ -1489,9 +1521,7 @@ static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent, i32 l
         snprintf(path, sizeof(path), "%s/%s", root, item->d_name);
         struct stat info;
         if (lstat(path, &info) != 0) continue;
-        os_scan_child *grown = realloc(children, sizeof(os_scan_child) * (size_t)(count + 1));
-        if (!grown) break;
-        children = grown;
+        if (!os_scan_reserve(&children, count, &capacity)) break;
         snprintf(children[count].name, sizeof(children[count].name), "%s", item->d_name);
         children[count].is_dir = S_ISDIR(info.st_mode);
         count++;
@@ -1505,7 +1535,8 @@ static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent, i32 l
     i32 kept = 0;
     char path[OS_MAX_PATH];
     for (i32 i = 0; i < count && kept < limit - os_entry_count; i++) {
-        snprintf(path, sizeof(path), "%s%c%s", root, separator, children[i].name);
+        int length = snprintf(path, sizeof(path), "%s%c%s", root, separator, children[i].name);
+        if (length < 0 || (size_t)length >= sizeof(path)) continue;
         char relative[OS_MAX_PATH];
         os_relative_path(path, relative, sizeof(relative));
         if (strcmp(relative, "bin/ns_lens") == 0 || strncmp(relative, "bin/ns_lens/", 12) == 0) continue;
@@ -1513,7 +1544,7 @@ static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent, i32 l
         if (kept != i) children[kept] = children[i];
         kept++;
     }
-    for (i32 i = 0; i < kept; i++) {
+    for (i32 i = 0; i < kept && !os_scan_failed; i++) {
         snprintf(path, sizeof(path), "%s%c%s", root, separator, children[i].name);
         i32 index = os_entry_push(children[i].name, path, depth, parent, children[i].is_dir);
         i32 child_limit = limit - (kept - i - 1);
@@ -1524,9 +1555,11 @@ static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent, i32 l
     free(children);
 }
 
-i32 os_dir_scan(const char *path) {
+i32 os_dir_scan_limit(const char *path, i32 limit) {
     os_entry_count = 0;
-    if (!path || !path[0]) return -1;
+    os_entry_bytes = 0;
+    os_scan_failed = false;
+    if (!path || !path[0] || limit < 1 || limit > OS_MAX_ENTRIES) return -1;
 #ifdef NS_WIN
     DWORD attrs = os_win_attr(path);
     if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) return -1;
@@ -1536,8 +1569,20 @@ i32 os_dir_scan(const char *path) {
 #endif
     os_load_gitignore(path);
     os_load_lens_ignore(path);
-    os_dir_scan_recursive(path, 0, -1, OS_MAX_ENTRIES);
+    // A native caller may pass an entry path from the preceding snapshot.
+    char root[OS_MAX_PATH];
+    if (strlen(path) >= sizeof(root)) return -1;
+    memcpy(root, path, strlen(path) + 1);
+    os_dir_scan_recursive(root, 0, -1, limit);
+    if (os_scan_failed) {
+        os_entry_count = 0;
+        return -1;
+    }
     return os_entry_count;
+}
+
+i32 os_dir_scan(const char *path) {
+    return os_dir_scan_limit(path, OS_DEFAULT_ENTRIES);
 }
 
 // Child names of one directory, one per line, in no particular order; "" for
@@ -1606,12 +1651,12 @@ static os_file_entry *os_entry_at(i32 index) {
 
 const char *os_entry_name(i32 index) {
     os_file_entry *entry = os_entry_at(index);
-    return entry ? entry->name : "";
+    return entry ? os_entry_paths + entry->name : "";
 }
 
 const char *os_entry_path(i32 index) {
     os_file_entry *entry = os_entry_at(index);
-    return entry ? entry->path : "";
+    return entry ? os_entry_paths + entry->path : "";
 }
 
 i32 os_entry_depth(i32 index) {
@@ -2453,12 +2498,15 @@ static void os_text_width_count(u32 *widths, i64 columns, i64 *filled) {
 
 // Extra rows of every line at least OS_TEXT_WIDTH_BUCKETS wide when lines
 // wrap at `wrap` columns. Those widths are not in the histogram, so reread.
-static int os_text_long_rows(FILE *file, i64 wrap, i64 *rows) {
+static int os_text_long_rows(FILE *file, i64 wrap, i64 *rows, const ns_sha256_core_ctx *source) {
     if (fseek(file, 0, SEEK_SET) != 0) return 0;
+    ns_sha256_core_ctx check;
+    if (source) ns_sha256_core_init(&check);
     i64 columns = 0;
     u8 data[65536];
     size_t count;
     while ((count = fread(data, 1, sizeof(data), file)) > 0) {
+        if (source) ns_sha256_core_update(&check, data, count);
         for (size_t i = 0; i < count; i++) {
             if (data[i] == '\n') {
                 if (columns >= OS_TEXT_WIDTH_BUCKETS) *rows += (columns - 1) / wrap;
@@ -2467,22 +2515,24 @@ static int os_text_long_rows(FILE *file, i64 wrap, i64 *rows) {
         }
     }
     if (columns >= OS_TEXT_WIDTH_BUCKETS) *rows += (columns - 1) / wrap;
-    return !ferror(file);
+    if (ferror(file)) return 0;
+    if (!source) return 1;
+    // A concurrent write must not mix the layout of one file revision
+    // with the hash of another, even when size and mtime are unchanged.
+    ns_sha256_core_ctx first = *source;
+    u8 a[32], b[32];
+    ns_sha256_core_final(&first, a);
+    ns_sha256_core_final(&check, b);
+    return memcmp(a, b, sizeof(a)) == 0;
 }
 
-ns_bool os_file_text_metrics(const char *path, i64 *values) {
-    if (!values) return 0;
-    values[0] = -1;
-    values[1] = 0;
-    values[2] = 0;
-    values[3] = 0;
-    FILE *file = path ? os_fopen(path, "rb") : NULL;
-    if (!file) return 0;
+static ns_bool os_read_text_metrics(FILE *file, i64 *values, ns_sha256_core_ctx *hash) {
     i64 lines = 1, columns = 0, longest = 0, filled = 0;
     u32 widths[OS_TEXT_WIDTH_BUCKETS + 1] = {0};
     u8 data[65536];
     size_t count;
     while ((count = fread(data, 1, sizeof(data), file)) > 0) {
+        if (hash) ns_sha256_core_update(hash, data, count);
         for (size_t i = 0; i < count; i++) {
             if (data[i] == '\n') {
                 if (columns > longest) longest = columns;
@@ -2492,7 +2542,7 @@ ns_bool os_file_text_metrics(const char *path, i64 *values) {
             } else if (data[i] != '\r') columns++;
         }
     }
-    if (ferror(file)) { fclose(file); return 0; }
+    if (ferror(file)) return 0;
     if (columns > longest) longest = columns;
     os_text_width_count(widths, columns, &filled);
     i64 typical = 0, need = (filled * 9 + 9) / 10, seen = 0;
@@ -2507,12 +2557,9 @@ ns_bool os_file_text_metrics(const char *path, i64 *values) {
     i64 rows = lines;
     if (typical > 0) {
         for (i64 w = typical + 1; w < OS_TEXT_WIDTH_BUCKETS; w++) rows += (i64)widths[w] * ((w - 1) / typical);
-        if (widths[OS_TEXT_WIDTH_BUCKETS] > 0 && !os_text_long_rows(file, typical, &rows)) {
-            fclose(file);
-            return 0;
-        }
+        if (longest > typical && widths[OS_TEXT_WIDTH_BUCKETS] > 0 &&
+            !os_text_long_rows(file, typical, &rows, hash)) return 0;
     }
-    fclose(file);
     values[0] = lines;
     values[1] = longest;
     values[2] = typical;
@@ -2520,7 +2567,30 @@ ns_bool os_file_text_metrics(const char *path, i64 *values) {
     return 1;
 }
 
-const char *os_file_hash(const char *path) {
+static void os_reset_text_metrics(i64 *values) {
+    values[0] = -1;
+    values[1] = values[2] = values[3] = 0;
+}
+
+ns_bool os_file_text_metrics(const char *path, i64 *values) {
+    if (!values) return 0;
+    os_reset_text_metrics(values);
+    FILE *file = path ? os_fopen(path, "rb") : NULL;
+    if (!file) return 0;
+    ns_bool ok = os_read_text_metrics(file, values, NULL);
+    fclose(file);
+    return ok;
+}
+
+static ns_bool os_read_file_hash(FILE *file, ns_sha256_core_ctx *hash) {
+    u8 data[65536];
+    size_t size;
+    while ((size = fread(data, 1, sizeof(data), file)) > 0) ns_sha256_core_update(hash, data, size);
+    return !ferror(file);
+}
+
+// Hash and optionally measure the very same bytes through one file handle.
+static const char *os_file_snapshot(const char *path, i64 *values) {
     if (!path) return "";
     FILE *file = os_fopen(path, "rb");
     if (!file) return "";
@@ -2533,10 +2603,8 @@ const char *os_file_hash(const char *path) {
 #endif
     ns_sha256_core_ctx ctx;
     ns_sha256_core_init(&ctx);
-    u8 data[65536], digest[32];
-    size_t size;
-    while ((size = fread(data, 1, sizeof(data), file)) > 0) ns_sha256_core_update(&ctx, data, size);
-    int failed = ferror(file);
+    u8 digest[32];
+    int failed = values ? !os_read_text_metrics(file, values, &ctx) : !os_read_file_hash(file, &ctx);
     fclose(file);
 #ifdef NS_WIN
     wchar_t wide[OS_MAX_PATH];
@@ -2556,6 +2624,17 @@ const char *os_file_hash(const char *path) {
     ns_sha256_core_final(&ctx, digest);
     ns_sha256_core_hex(digest, os_hash_hex);
     return os_hash_hex;
+}
+
+const char *os_file_hash(const char *path) {
+    return os_file_snapshot(path, NULL);
+}
+
+const char *os_file_text_snapshot(const char *path, i64 *values) {
+    if (!values) return "";
+    const char *hash = os_file_snapshot(path, values);
+    if (!hash[0]) os_reset_text_metrics(values);
+    return hash;
 }
 
 #if !(defined(__APPLE__) && TARGET_OS_IPHONE)
