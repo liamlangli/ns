@@ -122,6 +122,7 @@ build_one() {
                         printf '%s\n' \
                             '#!/bin/sh' \
                             'here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)' \
+                            'export NS_APP_LAUNCH_DIR="$PWD"' \
                             "cd \"\$here/../share/nscode/$dir\" || exit 1" \
                             "exec \"\$here/.$base\" \"\$@\"" \
                             >"$bindir/$base"

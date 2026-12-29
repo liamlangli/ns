@@ -14,7 +14,7 @@ fn main() {
     // A launched app bundle starts inside its own resource directory, so
     // without an argument the shell's directory is the project to map; opened
     // from Finder or the Dock, the most recent project opens again.
-    g_workspace_root = recent_startup_root(os_env("NS_ARG0"), os_env("PWD"), os_cwd())
+    g_workspace_root = recent_startup_root(os_env("NS_ARG0"), lens_launch_pwd(), os_cwd())
     lens_mobile_start()
     let root = g_workspace_root
     g_workspace_root = ""

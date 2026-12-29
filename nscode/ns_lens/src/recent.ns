@@ -72,6 +72,16 @@ lit RECENT_NEW_WINDOW = "--new-window"
 // folder the launch named.
 let g_recent_restored = false
 
+// The Linux SDK wrapper changes directory to find assets. Save the caller's
+// directory separately so shell launches still target the caller's project.
+fn lens_launch_pwd() str {
+    if os_platform() == OS_PLATFORM_LINUX {
+        let dir = os_env("NS_APP_LAUNCH_DIR")
+        if dir != "" { return dir }
+    }
+    return os_env("PWD")
+}
+
 // The folder a starting Lens maps, from its argument, the shell's directory
 // and its working directory in that order. Started from Finder or the Dock it
 // lands in its own resource directory and reopens the most recent project

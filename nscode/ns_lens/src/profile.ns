@@ -259,7 +259,11 @@ fn lens_profile_run() {
     g_lens_continuous = true
     g_lens_perf_state = 1
     let cwd = os_cwd()
-    if os_platform() == OS_PLATFORM_MACOS && os_env("PWD") != "" { cwd = os_env("PWD") }
+    let platform = os_platform()
+    if platform == OS_PLATFORM_MACOS || platform == OS_PLATFORM_LINUX {
+        let pwd = lens_launch_pwd()
+        if pwd != "" { cwd = pwd }
+    }
     let second = ""
     if stof(os_env("NS_ARGC")) >= 2.0 { second = os_env("NS_ARG1") }
     let root = lens_profile_root(os_env("NS_ARG0"), second, cwd)
