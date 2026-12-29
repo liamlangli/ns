@@ -25,6 +25,7 @@
 #include <initguid.h>
 #include <windows.h>
 #include <d3d12.h>
+#include "gpu_dx12_capture.h"
 #include <dxgi1_6.h>
 #include <d3dcompiler.h>
 #include <stdarg.h>
@@ -1950,6 +1951,86 @@ static gpu_dx12_texture *dx12_tex_get(u32 id) {
     return t->used && t->resource ? t : NULL;
 }
 
+// WGC writes one shared image per window. Copy into a private texture so
+// later draws can keep sampling it while D3D11 prepares the next frame.
+// The worker holds its own COM references and never touches the frame ring.
+struct gpu_dx12_capture {
+    ID3D12Device *device;
+    ID3D12Fence *fence;
+    ID3D12Resource *image;
+    UINT64 last_read;
+    i32 width, height;
+};
+
+gpu_dx12_capture *gpu_dx12_capture_create(void) {
+    if (!_state.valid || !_state.device || !_state.fence) return NULL;
+    gpu_dx12_capture *c = calloc(1, sizeof(*c));
+    if (!c) return NULL;
+    c->device = _state.device;
+    c->fence = _state.fence;
+    ID3D12Device_AddRef(c->device);
+    ID3D12Fence_AddRef(c->fence);
+    return c;
+}
+
+void gpu_dx12_capture_destroy(gpu_dx12_capture *c) {
+    if (!c) return;
+    if (c->image) ID3D12Resource_Release(c->image);
+    ID3D12Fence_Release(c->fence);
+    ID3D12Device_Release(c->device);
+    free(c);
+}
+
+ns_bool gpu_dx12_capture_idle(gpu_dx12_capture *c) {
+    return !c->last_read || ID3D12Fence_GetCompletedValue(c->fence) >= c->last_read;
+}
+
+HANDLE gpu_dx12_capture_resize(gpu_dx12_capture *c, i32 width, i32 height) {
+    D3D12_HEAP_PROPERTIES heap = {0};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC desc = {0};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = (UINT64)width;
+    desc.Height = (UINT)height;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    ID3D12Resource *image = NULL;
+    if (FAILED(ID3D12Device_CreateCommittedResource(c->device, &heap, D3D12_HEAP_FLAG_SHARED, &desc,
+                D3D12_RESOURCE_STATE_COMMON, NULL, &IID_ID3D12Resource, (void **)&image))) return NULL;
+    HANDLE handle = NULL;
+    if (FAILED(ID3D12Device_CreateSharedHandle(c->device, (ID3D12DeviceChild *)image, NULL,
+                                               GENERIC_ALL, NULL, &handle))) {
+        ID3D12Resource_Release(image);
+        return NULL;
+    }
+    if (c->image) ID3D12Resource_Release(c->image);
+    c->image = image;
+    c->width = width;
+    c->height = height;
+    return handle;
+}
+
+ns_bool gpu_dx12_capture_copy(gpu_dx12_capture *c, u32 texture) {
+    gpu_dx12_texture *dst = dx12_tex_get(texture);
+    if (!dst || !c->image || c->device != _state.device || dst->pixel_format != PIXELFORMAT_BGRA8 ||
+        dst->width != c->width || dst->height != c->height) return false;
+    dx12_ensure_frame();
+    // Simultaneous-access textures promote from COMMON for the copy and
+    // decay back at ExecuteCommandLists. Both commit and flush signal +1.
+    dx12_transition(dst->resource, &dst->state, D3D12_RESOURCE_STATE_COPY_DEST);
+    ID3D12GraphicsCommandList_CopyResource(_state.command_list, dst->resource, c->image);
+    dx12_transition(dst->resource, &dst->state,
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    c->last_read = _state.fence_value + 1;
+    // Closing the window can release the worker's reference before submit.
+    ID3D12Resource_AddRef(c->image);
+    dx12_defer_release((IUnknown *)c->image);
+    return true;
+}
+
 static u32 dx12_texture_create_internal(i32 width, i32 height, i32 depth_or_layers,
                                         i32 format, u32 usage, i32 mip_count, i32 kind,
                                         i32 sample_count, const char *name) {
@@ -2227,6 +2308,8 @@ static void dx12_texture_upload(u32 tex, i32 mip, i32 layer, const void *data, u
     src_loc.PlacedFootprint = footprint;
     src_loc.PlacedFootprint.Offset += ring_off;
     ID3D12GraphicsCommandList_CopyTextureRegion(_state.command_list, &dst_loc, 0, 0, 0, &src_loc, NULL);
+    _state.perf_frame.upload_copies++;
+    _state.perf_frame.upload_bytes += total_bytes;
     dx12_transition(t->resource, &t->state,
                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     if (!use_ring) {
@@ -4076,6 +4159,7 @@ void gpu_commit(void) {
         _state.srv_cache_last_gpu.ptr = 0;
         dx12_reset_cl_cache();
         dx12_perf_log_frame();
+        if (_state.perf_log_enabled) memset(&_state.perf_frame, 0, sizeof(_state.perf_frame));
     }
     // Keep _state.frame_slot and _v2.ring_section strictly in lockstep.
     _state.frame_slot = (_state.frame_slot + 1) % GPU_SWAP_BUFFER_COUNT;

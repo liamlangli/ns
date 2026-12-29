@@ -40,6 +40,8 @@ fn test_frame_camera(fov: f32, aspect: f32, mode: i32, yaw: f32, pitch: f32) {
         let expected = camera_ray(u, 0.25, yaw, pitch, t, aspect, d)
         assert absf(ray.x - expected.x) + absf(ray.y - expected.y) + absf(ray.z - expected.z) < 0.0001
         let cam = camera_rotate(ray, rotation)
+        // A window whose center projects to an edge must still be captured.
+        assert capture_in_view(cam, 2400.0, 10.0, 10.0)
         let clip = camera_clip_scaled(cam, root[56], root[19], root[48], NEAR)
         let screen = camera_project(camera_space(expected, yaw, pitch), t, aspect, d)
         assert absf(clip.x / clip.w - screen.x) < 0.0001
@@ -47,7 +49,23 @@ fn test_frame_camera(fov: f32, aspect: f32, mode: i32, yaw: f32, pitch: f32) {
     }
 }
 
+fn test_capture_visibility() {
+    g_camera_mode = CAMERA_PERSPECTIVE
+    g_frame_w = 1000.0
+    g_frame_h = 1000.0
+    g_fov = PI * 0.5
+    root_camera()
+    assert capture_in_view(float3 { 0, 0, 1 }, 2400.0, 1030.0, 628.0)
+    assert !capture_in_view(float3 { 0, 0, -1 }, 2400.0, 1030.0, 628.0)
+    assert !capture_in_view(float3 { 1, 0, 0 }, 2400.0, 1030.0, 628.0)
+    assert !capture_in_view(float3 { 0, 1, 0 }, 2400.0, 1030.0, 628.0)
+    // Center outside, but part of the window remains in the viewport.
+    assert capture_in_view(dome_normal(50.0 * DEG, 0.0), 2400.0, 1030.0, 628.0)
+    assert !capture_in_view(dome_normal(70.0 * DEG, 0.0), 2400.0, 1030.0, 628.0)
+}
+
 fn main() {
+    test_capture_visibility()
     for ri in 0 to 4 {
         let radius: f32 = 300.0
         if ri == 1 { radius = 900.0 }

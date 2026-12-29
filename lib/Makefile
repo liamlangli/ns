@@ -16,7 +16,7 @@ endif
 $(NS_SDK_SHADER_HEADER): $(TARGET)$(NS_SUFFIX) $(NS_SDK_SHADER_INPUTS)
 	$(Q)$(call ns_step,SHADERS,lib/shaders,show) $(TARGET)$(NS_SUFFIX) run lib/shaders
 
-$(NS_BINDIR)/lib/ui.o $(NS_BINDIR)/lib/gpu.dx12.o: $(NS_SDK_SHADER_HEADER)
+$(NS_BINDIR)/lib/ui.o $(NS_BINDIR)/lib/gpu.dx12.o $(NS_BINDIR)/lib/desktop.win.o: $(NS_SDK_SHADER_HEADER)
 
 NS_ZLIB_DIR = third_party/zlib
 NS_ZLIB_INC = -I$(NS_ZLIB_DIR)

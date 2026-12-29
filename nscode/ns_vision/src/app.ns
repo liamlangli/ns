@@ -144,11 +144,38 @@ fn upload_panel_shapes() {
     }
 }
 
+// The curved surface fits in the sphere of the flat panel's half-diagonal.
+// Panini preserves the horizontal frustum. Inside it, the vertical extent
+// never exceeds the perspective frustum with the same tangent.
+fn capture_in_view(center: float3, radius: f32, width: f32, height: f32) bool {
+    let reach = 0.5 * sqrt(width * width + height * height) as f32
+    let depth = center.z * radius
+    let ty = g_root[18]
+    return depth >= -reach &&
+        absf(center.x * radius) <= depth * ty * g_root[19] + reach * g_root[57] &&
+        absf(center.y * radius) <= depth * ty + reach * g_root[58]
+}
+
+let g_capture_culled = [bool](64)
+
 fn update_panel_captures() {
+    let windows = os_platform() == OS_PLATFORM_WINDOWS
+    let basis = float4 { g_root[52], g_root[53], g_root[54], g_root[55] }
     let need_refresh = false
     for i in 0 to g_panel_count {
         let cap = g_panels[i].capture
+        g_capture_culled[i] = false
         if cap != 0 {
+            // Keep the first image for panel_ready and hit testing. Leaving
+            // the next frame unconsumed also stops further WGC copies.
+            if windows && g_panels[i].texture != 0u {
+                let p = g_panels[i]
+                let center = camera_rotate(dome_normal(p.a, p.e), basis)
+                if !capture_in_view(center, p.radius, p.width + 20.0, p.height + 60.0) {
+                    g_capture_culled[i] = true
+                    continue
+                }
+            }
             let texture = desktop_capture_texture(cap)
             if texture != 0u {
                 g_panels[i].texture = texture
@@ -172,7 +199,7 @@ fn draw_panels() {
         hovered = -1
     }
     for i in 0 to g_panel_count {
-        if !panel_ready(i) {
+        if g_capture_culled[i] || !panel_ready(i) {
             continue
         }
         let p = g_panels[i]
@@ -684,6 +711,7 @@ fn vision_controls(v: ref view, dt: f32) {
 }
 
 fn vision_draw_scene(v: ref view, now: f64) {
+    root_camera()
     update_panel_captures()
     scope_panels_tick(v, now)
     upload_panel_shapes()

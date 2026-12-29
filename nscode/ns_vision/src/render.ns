@@ -346,7 +346,7 @@ fn quad_projection(root: [f32], width: f32, screen: bool, lean: bool) i32 {
     root[42] = g_lean_pivot_x
     root[43] = g_lean_pivot_y
     root[44] = -1.0
-    if g_shape_addr != 0 {
+    if g_shape_addr != 0 && g_draw_panel >= 0 && g_shapes[g_draw_panel * SHAPE_STRIDE + 5] > 0.0 {
         root[44] = g_draw_panel as f32
     }
     root[34] = 0.0
@@ -794,7 +794,6 @@ fn draw_background_dots(root: [f32], dot_alpha: f32, grey: f32) {
 }
 
 fn render_begin() {
-    root_camera()
     let blend = ease(g_environment_blend)
     let current = g_environment
     let previous = g_environment_previous

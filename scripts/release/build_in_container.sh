@@ -156,6 +156,11 @@ NS
         : > "$share/.ns-resources"
     done
     wineserver -k 2>/dev/null || true
+    cl /nologo /TC /std:c11 /experimental:c11atomics /O2 /MD /DNS_WIN /D_CRT_SECURE_NO_WARNINGS \
+        /Iinclude /Iinclude/asm /Iinclude/os /Ibin /Ilib/include test/desktop_win_capture_test.c \
+        /Fobin/desktop_win_capture_test.obj /Febin/test_capture.exe /link bin/msvc-obj/view.imp.lib user32.lib gdi32.lib shell32.lib comdlg32.lib
+    wine bin/test_capture.exe
+    wineserver -k 2>/dev/null || true
     xvfb-run -a wine "$ns" run test/gpu_dx12_test.ns
     # Start a new Wine session on a display so the keyboard tests exercise
     # real window events. Only the test process gets the MinGit search path.
