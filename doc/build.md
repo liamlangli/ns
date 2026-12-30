@@ -116,6 +116,18 @@ Windows (MSVC under Wine) in amd64
 containers. It uploads the `ns-core` (including `ns` and `nsc`) and `ns-tool` archives, their `.sha256`
 checksums, the installers, and the install page to `liamlangli.com/ns`.
 
+After a successful SDK upload, each rebuilt platform keeps its incremental
+compiler cache and drops the temporary SDK copies and image build context.
+For Linux and Windows, `latest` points to the builder used for that platform.
+Older generated tags are removed unless a container still references them.
+Custom builder names are left alone. The release driver reclaims unused
+BuildKit cache and trims its virtual disk only when the builder history
+contains completed NS builds exclusively. Local release archives are kept.
+
+Failed builds, dry runs and installer-only uploads skip this cleanup.
+Set `NS_PRUNE_BUILD_CACHE=0` to keep local build caches and images for
+diagnostics. `NS_PRUNE_RELEASES` controls old releases on the server separately.
+
 The Windows release and Vision benchmark share [the image builder](../lib/release_builder.ns).
 It builds the Linux NS host first. [msvc_setup.ns](../scripts/release/msvc_setup.ns)
 fetches the pinned x64 compiler, SDK and MinGit packages and verifies SHA-256

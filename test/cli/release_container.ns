@@ -1,0 +1,26 @@
+// A private container CLI for the release cleanup regression test.
+use os
+use std
+use tooling
+
+fn main() i32 {
+    let argc = os_native_args()
+    let line = ""
+    for i in 0 to argc {
+        if i > 0 { line += " " }
+        line += tool_arg(i)
+    }
+    let log = os_env("NS_CLEANUP_LOG")
+    tool_write(log, os_read_file(log) + line + "\n")
+    if line == "image list --quiet" {
+        print("ns-release-linux:0000000000000001\nns-release-linux:0000000000000002\n")
+        print("ns-release-linux:0000000000000003\nns-release-linux:latest\nns-release-linux:dev\n")
+        print("ns-release-windows:0000000000000001\nother:0000000000000001\n")
+    }
+    if line == "list --all --format json" {
+        let active = "[{\"configuration\":{\"image\":{\"reference\":\"docker.io/library/ns-release-linux:0000000000000003\"}}}]"
+        print(active)
+    }
+    if tool_contains(line, "buildctl debug histories") { print(os_env("NS_CLEANUP_HISTORY")) }
+    return 0
+}

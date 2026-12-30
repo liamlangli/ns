@@ -513,6 +513,7 @@ ifneq ($(NS_OS), $(NS_WIN))
 	$(NS_RUN) test/nsc_projects_test.ns
 	$(NS_RUN) test/nsc_hlsl_test.ns
 	$(NS_RUN) test/ns_release_dedupe_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/ns_release_cleanup_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 endif
 	"$(CURDIR)/$(TARGET)$(NS_SUFFIX)" run --cpu test/project_shaders_test.ns
 ifneq ($(NS_WEBGPU_CHROME),)

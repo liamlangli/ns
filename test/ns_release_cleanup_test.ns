@@ -1,0 +1,51 @@
+use os
+use std
+use tooling
+use release_cleanup
+
+fn fixture(cache: str, platform: str, version: str, image: str) {
+    let work = cache + "/" + platform
+    for dir in ["src/bin", "home/.ns", "pkg-core", "pkg-tool", "image/packages"] {
+        assert os_make_dirs(work + "/" + dir) == 1
+    }
+    tool_write(work + "/home/.ns/VERSION", version + "\n")
+    tool_write(work + "/.builder", image)
+}
+
+fn main() {
+    let tmp = tool_tmp("ns-release-cleanup")
+    let cache = tmp + "/.cache"
+    let log = tmp + "/calls"
+    let keep = "ns-release-linux:0000000000000002"
+    tool_run(tool_arg(0) + "\nbuild\n--exe\ntest/cli/release_container.ns\n-o\n" + tmp + "/container", "")
+    // Never reach a real container daemon, even on hosts with one installed.
+    assert os_setenv("PATH", tmp) == 1
+    assert os_setenv("NS_CLEANUP_LOG", log) == 1
+    assert os_setenv("NS_CLEANUP_HISTORY", keep + "\n") == 1
+    fixture(cache, "linux-x86_64", "new", keep)
+    fixture(cache, "windows-x86_64", "old", "ns-release-windows:0000000000000001")
+    fixture(cache, "darwin-arm64", "new", "")
+    release_cleanup(cache, tool_lines("linux-x86_64\nwindows-x86_64"), "new")
+    let calls = os_read_file(log)
+    assert tool_contains(calls, "image tag " + keep + " ns-release-linux:latest\n")
+    assert tool_contains(calls, "image delete ns-release-linux:0000000000000001\n")
+    let deletes = tool_split(calls, "image delete ")
+    assert deletes.len == 2
+    assert tool_contains(calls, "buildctl prune --all\n")
+    assert tool_contains(calls, "fstrim /\n")
+    assert os_path_kind(cache + "/linux-x86_64/src/bin") == 2
+    for dir in ["home", "pkg-core", "pkg-tool", "image"] {
+        assert os_path_kind(cache + "/linux-x86_64/" + dir) == 0
+        assert os_path_kind(cache + "/windows-x86_64/" + dir) == 2
+        assert os_path_kind(cache + "/darwin-arm64/" + dir) == 2
+    }
+    tool_write(log, "")
+    fixture(cache, "linux-x86_64", "new", keep)
+    assert os_setenv("NS_CLEANUP_HISTORY", keep + "\nother:dev\n") == 1
+    release_cleanup(cache, tool_lines("linux-x86_64"), "new")
+    assert !tool_contains(os_read_file(log), "buildctl prune")
+    assert !release_builder_only("") && !release_builder_only(keep + "\nbusy\n")
+    assert !release_prune_images("linux", "private:custom")
+    assert os_remove_tree(tmp) == 1
+    print("PASS: release cleanup preserves current, active and unrelated builders.\n")
+}

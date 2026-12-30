@@ -4,6 +4,7 @@ use std
 use os
 use tooling
 use release_builder
+use release_cleanup
 use task
 
 lit OUT = "bin/release"
@@ -51,6 +52,8 @@ fn container_build(work: str, version: str, target: str) {
         image = release_builder(target, work)
     }
     print(run(cmd + image + "\nbin/ns\nrun\n--cpu\nscripts/release/build_in_container.ns\n" + target, ""))
+    // Preserve the exact image used, including a pinned builder override.
+    tool_write(work + "/.builder", image)
 }
 
 fn stage(work: str, platform: str, version: str) {
@@ -252,4 +255,7 @@ fn main() {
         return
     }
     upload(version, installers, all, files)
+    if !installers && os_env("NS_PRUNE_BUILD_CACHE") != "0" {
+        release_cleanup(OUT + "/.cache", tool_lines(selected), version)
+    }
 }

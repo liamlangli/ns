@@ -37,6 +37,10 @@ fn display_wrapper(path: str, name: str, workflow: bool) bool {
         code = tool_replace(code, "os_path_kind(\"/usr/bin/xvfb-run\")", "")
         code = tool_replace(code, "os_remove_path(\"/usr/bin/xvfb-run\")", "")
     }
+    // The old builder image name contains the wrapper's name as a prefix.
+    if path == "lib/release_cleanup.ns" {
+        code = tool_replace(code, "\"ns-xvfb-runtime:local\"", "")
+    }
     return tool_contains(code, "xvfb-run")
 }
 
